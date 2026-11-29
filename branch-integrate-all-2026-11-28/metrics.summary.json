@@ -1,0 +1,82 @@
+{
+  "title": "integrate/all-2026-11-28 against main: frame time per bench path",
+  "machine": "Apple M5 Ultra, 256 GB, macOS 27.2, release build, machine shared with other sessions (load average 10-18, another eo-app running outside the run guard)",
+  "metrics": [
+    {
+      "name": "street_walk median frame",
+      "unit": "ms",
+      "better": "lower",
+      "command": "eo-app --bench --check-max (release, default look, quality medium), runs interleaved main, merge, main, merge",
+      "before": [
+        5.647,
+        5.712
+      ],
+      "after": [
+        7.974,
+        7.284
+      ],
+      "beforeMedian": 5.6795,
+      "afterMedian": 7.629,
+      "changePercent": 34.3,
+      "verdict": "worse",
+      "chart": "charts/street-walk-median-frame.svg"
+    },
+    {
+      "name": "city_overview median frame",
+      "unit": "ms",
+      "better": "lower",
+      "command": "eo-app --bench --check-max (release, default look, quality medium), runs interleaved main, merge, main, merge",
+      "before": [
+        8.955,
+        9.035
+      ],
+      "after": [
+        8.943,
+        11.352
+      ],
+      "beforeMedian": 8.995000000000001,
+      "afterMedian": 10.1475,
+      "changePercent": 12.8,
+      "verdict": "within noise",
+      "chart": "charts/city-overview-median-frame.svg"
+    },
+    {
+      "name": "bay median frame",
+      "unit": "ms",
+      "better": "lower",
+      "command": "eo-app --bench --check-max (release, default look, quality medium), runs interleaved main, merge, main, merge",
+      "before": [
+        8.46,
+        8.621
+      ],
+      "after": [
+        9.292,
+        12.315
+      ],
+      "beforeMedian": 8.540500000000002,
+      "afterMedian": 10.8035,
+      "changePercent": 26.5,
+      "verdict": "worse",
+      "chart": "charts/bay-median-frame.svg"
+    },
+    {
+      "name": "street_walk props worker time on the path",
+      "unit": "ms",
+      "better": "lower",
+      "command": "eo-app --bench --check-max (release, default look, quality medium), runs interleaved main, merge, main, merge; the 'worker ms on the path ... props' figure",
+      "before": [
+        207.0,
+        169.0
+      ],
+      "after": [
+        1721.0,
+        1678.0
+      ],
+      "beforeMedian": 188.0,
+      "afterMedian": 1699.5,
+      "changePercent": 804.0,
+      "verdict": "worse",
+      "chart": "charts/street-walk-props-worker-time-on-the-path.svg"
+    }
+  ]
+}
