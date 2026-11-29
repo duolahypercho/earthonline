@@ -1,0 +1,40 @@
+{
+  "title": "A 6-shot --play-look capture no longer grows to 94 GiB",
+  "machine": "Mac Studio (Mac17,15), 256 GB unified memory, macOS 27.2, release build; one run per side, other sessions' runs queued behind a one-at-a-time guard",
+  "metrics": [
+    {
+      "name": "Peak memory footprint",
+      "unit": "GiB",
+      "better": "lower",
+      "command": "target/release/eo-app --shots <6 poses>.json --play-look --settle-timeout 60 --width 640 --height 360, sampled every 0.5 s with proc_pid_rusage (lifetime max footprint)",
+      "before": [
+        93.6
+      ],
+      "after": [
+        13.3
+      ],
+      "beforeMedian": 93.6,
+      "afterMedian": 13.3,
+      "changePercent": -85.8,
+      "verdict": "better",
+      "chart": "charts/peak-memory-footprint.svg"
+    },
+    {
+      "name": "Peak resident memory",
+      "unit": "GiB",
+      "better": "lower",
+      "command": "/usr/bin/time -l target/release/eo-app --shots <6 poses>.json --play-look --settle-timeout 60 --width 640 --height 360 (maximum resident set size)",
+      "before": [
+        92.8
+      ],
+      "after": [
+        10.9
+      ],
+      "beforeMedian": 92.8,
+      "afterMedian": 10.9,
+      "changePercent": -88.3,
+      "verdict": "better",
+      "chart": "charts/peak-resident-memory.svg"
+    }
+  ]
+}
