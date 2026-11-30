@@ -1,0 +1,38 @@
+{
+ "base": "main 32648d11 (play look)",
+ "after": "integrate/opt-in-2026-11-30 6f61aace (play look)",
+ "pairs": [
+  {
+   "name": "switches-off-card1-street-day",
+   "before": "before/switches-off-card1-street-day.jpg",
+   "after": "after/switches-off-card1-street-day.jpg",
+   "diff": "diff/switches-off-card1-street-day.jpg",
+   "changedPercent": 0.0,
+   "note": "every new switch off: identical to main"
+  },
+  {
+   "name": "switches-off-card3-canyon-golden",
+   "before": "before/switches-off-card3-canyon-golden.jpg",
+   "after": "after/switches-off-card3-canyon-golden.jpg",
+   "diff": "diff/switches-off-card3-canyon-golden.jpg",
+   "changedPercent": 0.0,
+   "note": "every new switch off: identical to main"
+  },
+  {
+   "name": "switches-off-v5-mission-houses",
+   "before": "before/switches-off-v5-mission-houses.jpg",
+   "after": "after/switches-off-v5-mission-houses.jpg",
+   "diff": "diff/switches-off-v5-mission-houses.jpg",
+   "changedPercent": 0.0,
+   "note": "every new switch off: identical to main"
+  },
+  {
+   "name": "all-switches-on-card2-crosswalk",
+   "before": "before/all-switches-on-card2-crosswalk.jpg",
+   "after": "after/all-switches-on-card2-crosswalk.jpg",
+   "diff": "diff/all-switches-on-card2-crosswalk.jpg",
+   "changedPercent": 7.04,
+   "note": "all six new switches on together (--npc-life --supermarket --interior-pbr --shop-patrons --grade-retune --audio-cues): renders, no crash; differences are walkers and traffic"
+  }
+ ]
+}
