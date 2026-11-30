@@ -1,0 +1,54 @@
+{
+ "base": "origin/main 17d39008 (fleet-v3 cars)",
+ "after": "integrate/gated-2026-11-30 (fleet-v4 on in the play look)",
+ "pairs": [
+  {
+   "name": "valencia-dusk",
+   "before": "before/valencia-dusk.jpg",
+   "after": "after/valencia-dusk.jpg",
+   "diff": "diff/valencia-dusk.jpg",
+   "changedPercent": 4.79,
+   "note": "Valencia St at dusk; blind critic preferred fleet-v4 (conf 3): LED lamps, framed grille, lit rear lamp bar; main has the red-ringed headlamp coupe"
+  },
+  {
+   "name": "valencia-dusk-coupes-1x",
+   "before": "before/valencia-dusk-coupes-1x.jpg",
+   "after": "after/valencia-dusk-coupes-1x.jpg",
+   "diff": "diff/valencia-dusk-coupes-1x.jpg",
+   "changedPercent": 13.43,
+   "note": "1:1 crop of the two coupes and the SUV"
+  },
+  {
+   "name": "columbus-afternoon",
+   "before": "before/columbus-afternoon.jpg",
+   "after": "after/columbus-afternoon.jpg",
+   "diff": "diff/columbus-afternoon.jpg",
+   "changedPercent": 7.08,
+   "note": "Columbus Ave; preferred fleet-v4 (conf 4): main's SUV has a black line across its rear quarter and a fin under the handle"
+  },
+  {
+   "name": "columbus-suv-2x",
+   "before": "before/columbus-suv-2x.jpg",
+   "after": "after/columbus-suv-2x.jpg",
+   "diff": "diff/columbus-suv-2x.jpg",
+   "changedPercent": 27.06,
+   "note": "2x crop of the near SUV"
+  },
+  {
+   "name": "24th-noe-day",
+   "before": "before/24th-noe-day.jpg",
+   "after": "after/24th-noe-day.jpg",
+   "diff": "diff/24th-noe-day.jpg",
+   "changedPercent": 3.8,
+   "note": "24th St; preferred fleet-v4 (conf 2): see-through glass, mesh grille; a small chevron fragment remains in one intake"
+  },
+  {
+   "name": "haight-above",
+   "before": "before/haight-above.jpg",
+   "after": "after/haight-above.jpg",
+   "diff": "diff/haight-above.jpg",
+   "changedPercent": 3.34,
+   "note": "Haight from a 6 m eye: the one pair the critic gave to MAIN (conf 3): from above, fleet-v4 windshields show bright grey cabins with no sky reflection"
+  }
+ ]
+}

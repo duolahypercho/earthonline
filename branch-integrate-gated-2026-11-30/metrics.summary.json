@@ -1,0 +1,106 @@
+{
+  "title": "fleet-v4 costs nothing on the bench paths",
+  "machine": "Apple M-series Mac Studio, macOS, release build, no other eo-app running (checked every 10 s), runs alternated main/branch",
+  "metrics": [
+    {
+      "name": "street_walk frame median",
+      "unit": "ms",
+      "better": "lower",
+      "command": "eo-app --bench --check-max (1920x1080, medium tier default; main binary vs this branch with --fleet-v4, which is what --play draws), one sample = that path's median frame in one full bench run",
+      "before": [
+        5.791,
+        5.788,
+        5.738,
+        5.909,
+        6.045
+      ],
+      "after": [
+        5.737,
+        5.816,
+        5.724,
+        6.104,
+        5.972
+      ],
+      "beforeMedian": 5.791,
+      "afterMedian": 5.816,
+      "changePercent": 0.4,
+      "verdict": "within noise",
+      "chart": "charts/street-walk-frame-median.svg"
+    },
+    {
+      "name": "city_overview frame median",
+      "unit": "ms",
+      "better": "lower",
+      "command": "eo-app --bench --check-max (1920x1080, medium tier default; main binary vs this branch with --fleet-v4, which is what --play draws), one sample = that path's median frame in one full bench run",
+      "before": [
+        9.149,
+        8.96,
+        9.154,
+        8.919,
+        9.142
+      ],
+      "after": [
+        8.907,
+        9.089,
+        8.934,
+        8.926,
+        9.192
+      ],
+      "beforeMedian": 9.142,
+      "afterMedian": 8.934,
+      "changePercent": -2.3,
+      "verdict": "better",
+      "chart": "charts/city-overview-frame-median.svg"
+    },
+    {
+      "name": "drive frame median",
+      "unit": "ms",
+      "better": "lower",
+      "command": "eo-app --bench --check-max (1920x1080, medium tier default; main binary vs this branch with --fleet-v4, which is what --play draws), one sample = that path's median frame in one full bench run",
+      "before": [
+        5.551,
+        5.707,
+        5.704,
+        5.554,
+        5.692
+      ],
+      "after": [
+        5.588,
+        5.622,
+        5.567,
+        5.729,
+        5.737
+      ],
+      "beforeMedian": 5.692,
+      "afterMedian": 5.622,
+      "changePercent": -1.2,
+      "verdict": "within noise",
+      "chart": "charts/drive-frame-median.svg"
+    },
+    {
+      "name": "rain_street_walk frame median",
+      "unit": "ms",
+      "better": "lower",
+      "command": "eo-app --bench --check-max (1920x1080, medium tier default; main binary vs this branch with --fleet-v4, which is what --play draws), one sample = that path's median frame in one full bench run",
+      "before": [
+        8.43,
+        8.634,
+        8.483,
+        8.36,
+        8.296
+      ],
+      "after": [
+        8.332,
+        8.37,
+        8.321,
+        8.457,
+        8.412
+      ],
+      "beforeMedian": 8.43,
+      "afterMedian": 8.37,
+      "changePercent": -0.7,
+      "verdict": "within noise",
+      "chart": "charts/rain-street-walk-frame-median.svg"
+    }
+  ]
+}
