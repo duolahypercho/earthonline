@@ -1,6 +1,6 @@
 ### Whole-city lane network, OSM table and lane openings off vs on
 
-Measured on Mac Studio (Apple silicon), macOS, release build of this branch merged with main 03e61a64; counts are deterministic (one run each side).
+Measured on Apple M5 Ultra, macOS 27.2, release build of this branch merged with main 03e61a64; the counts are deterministic (one run each side).
 
 | Metric | Before (median) | After (median) | Change | Verdict | Runs | Range before → after |
 |---|---:|---:|---:|---|---:|---|

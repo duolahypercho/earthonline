@@ -1,6 +1,6 @@
 {
  "title": "Whole-city lane network, OSM table and lane openings off vs on",
- "machine": "Mac Studio (Apple silicon), macOS, release build of this branch merged with main 03e61a64; counts are deterministic (one run each side)",
+ "machine": "Apple M5 Ultra, macOS 27.2, release build of this branch merged with main 03e61a64; the counts are deterministic (one run each side)",
  "metrics": [
   {
    "name": "Lanes in the main routable set",
