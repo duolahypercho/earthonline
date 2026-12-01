@@ -1,0 +1,22 @@
+{
+ "base": "same build, --no-osm-way-tags (the packed road directions, as main)",
+ "after": "same build, default (OSM way table)",
+ "pairs": [
+  {
+   "name": "Juan Bautista Circle, ring road (zoomed crop of the same frames)",
+   "before": "before/juan-bautista-ring-zoom.jpg",
+   "after": "after/juan-bautista-ring-zoom.jpg",
+   "diff": "diff/juan-bautista-ring-zoom.jpg",
+   "changedPercent": 5.351239669421488,
+   "note": "before: two cars drive away from the camera (tail lights), clockwise against the one-way ring; after: a car comes toward the camera, counter-clockwise as the real ring runs"
+  },
+  {
+   "name": "Juan Bautista Circle, south side, looking west",
+   "before": "before/juan-bautista-ring-south.jpg",
+   "after": "after/juan-bautista-ring-south.jpg",
+   "diff": "diff/juan-bautista-ring-south.jpg",
+   "changedPercent": 0.49676890432098764,
+   "note": "the real ring is one-way counter-clockwise: before, the cars drive away (tail lights, clockwise); after, a car comes toward the camera. Default look, 13:00, same pose and seed; captured by the branch's session on 2026-12-01 before main's ocean merge"
+  }
+ ]
+}

@@ -1,0 +1,22 @@
+{
+ "title": "Whole-city lane network, OSM table and lane openings off vs on",
+ "machine": "Mac Studio (Apple silicon), macOS, release build of this branch merged with main 03e61a64; counts are deterministic (one run each side)",
+ "metrics": [
+  {
+   "name": "Lanes in the main routable set",
+   "unit": "lanes",
+   "better": "higher",
+   "command": "target/release/examples/traffic_lab <out>.json --audit-network [--no-osm-way-tags --no-traffic-lane-openings]",
+   "before": 23491,
+   "after": 24334
+  },
+  {
+   "name": "Added lanes nothing enters",
+   "unit": "lanes",
+   "better": "lower",
+   "command": "target/release/examples/traffic_lab <out>.json --audit-network [--no-osm-way-tags --no-traffic-lane-openings]",
+   "before": 1251,
+   "after": 448
+  }
+ ]
+}
