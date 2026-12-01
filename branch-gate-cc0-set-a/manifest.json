@@ -1,0 +1,46 @@
+{
+ "base": "main 32648d11 (play look)",
+ "after": "gate/cc0-set-a, switch on (play look)",
+ "pairs": [
+  {
+   "name": "leaf-litter-presidio-path",
+   "before": "before/leaf-litter-presidio-path.jpg",
+   "after": "after/leaf-litter-presidio-path.jpg",
+   "diff": "diff/leaf-litter-presidio-path.jpg",
+   "changedPercent": 22.73,
+   "note": "--leaf-litter (now on in the play look): blind critic preferred it, conf 3"
+  },
+  {
+   "name": "leaf-litter-presidio-path-1x",
+   "before": "before/leaf-litter-presidio-path-1x.jpg",
+   "after": "after/leaf-litter-presidio-path-1x.jpg",
+   "diff": "diff/leaf-litter-presidio-path-1x.jpg",
+   "changedPercent": 32.88,
+   "note": "1:1 crop of the forest floor"
+  },
+  {
+   "name": "leaf-litter-sutro-trail",
+   "before": "before/leaf-litter-sutro-trail.jpg",
+   "after": "after/leaf-litter-sutro-trail.jpg",
+   "diff": "diff/leaf-litter-sutro-trail.jpg",
+   "changedPercent": 7.86,
+   "note": "--leaf-litter: preferred, conf 3 (main shows pale round \"sticker\" leaves)"
+  },
+  {
+   "name": "asphalt-cracks-hayes",
+   "before": "before/asphalt-cracks-hayes.jpg",
+   "after": "after/asphalt-cracks-hayes.jpg",
+   "diff": "diff/asphalt-cracks-hayes.jpg",
+   "changedPercent": 7.12,
+   "note": "--asphalt-cracks (now on in the play look): preferred, conf 2 (main shows pink/blue blotches in the sunlit asphalt)"
+  },
+  {
+   "name": "stucco-wear-37th-not-merged-on",
+   "before": "before/stucco-wear-37th-not-merged-on.jpg",
+   "after": "after/stucco-wear-37th-not-merged-on.jpg",
+   "diff": "diff/stucco-wear-37th-not-merged-on.jpg",
+   "changedPercent": 3.91,
+   "note": "--stucco-wear stays OFF: the critic preferred main in all 3 changed pairs (it adds false panel joints)"
+  }
+ ]
+}
