@@ -1,7 +1,7 @@
 //! The mapped bedding-out display at Conservatory Valley. The exact planting
 //! changes with the season. Flower forms and the foraging location are inferred.
 mod bed_contact;
-use crate::geometry::{MeshArrays, V3, shade, srgb_hex};
+use crate::geometry::{MeshArrays, Rgb, V3, cross, normalise, shade, srgb_hex, sub};
 use crate::ground_cover::tree_hash;
 use crate::plaza::footprint_bounds;
 use crate::set::{Structure, plain_material};
@@ -95,6 +95,12 @@ fn rail_tube(
     }
 }
 
+fn shaded_quad(mesh: &mut MeshArrays, q: [V3; 4], c: [Rgb; 4], n: V3) {
+    let idx: [u32; 4] = std::array::from_fn(|k| mesh.vertex(q[k], n, c[k]));
+    mesh.tri_idx(idx[0], idx[1], idx[2]);
+    mesh.tri_idx(idx[0], idx[2], idx[3]);
+}
+
 fn flights(
     stairs: &Stairs,
     ground: &dyn Fn(f64, f64) -> f64,
@@ -130,6 +136,29 @@ fn flights(
         .fold(0.0, f64::max);
     let y = |i: usize| y0 + lift + rise * i as f64 / n as f64;
     let point = |[x, z]: [f64; 2], y: f64| [x, y, z];
+    let mid = |line: Section| blend(line[0], line[1], 0.5);
+    let mid_low = mid(low);
+    let mid_high = mid(high);
+    let run = (mid_high[0] - mid_low[0]).hypot(mid_high[1] - mid_low[1]);
+    let axis = [(mid_high[0] - mid_low[0]) / run, (mid_high[1] - mid_low[1]) / run];
+    let tread = run / n as f64;
+    let step_rise = rise / n as f64;
+    let out_dir = [-axis[0], 0.0, -axis[1]];
+    let nosing_normal = normalise([out_dir[0] * 0.78, 0.62, out_dir[2] * 0.78]);
+    let across_vec = [low[1][0] - low[0][0], low[1][1] - low[0][1]];
+    let across_len = across_vec[0].hypot(across_vec[1]).max(1e-9);
+    let across_dir = [across_vec[0] / across_len, 0.0, across_vec[1] / across_len];
+    let orient = |mut q: [V3; 4], mut c: [Rgb; 4], want: V3| -> ([V3; 4], [Rgb; 4]) {
+        let g = cross(sub(q[1], q[0]), sub(q[3], q[0]));
+        if g[0] * want[0] + g[1] * want[1] + g[2] * want[2] < 0.0 {
+            q.reverse();
+            c.reverse();
+        }
+        (q, c)
+    };
+    let nosing_h = (step_rise * 0.28).clamp(0.020, step_rise * 0.36);
+    let overhang = (tread * 0.055).clamp(0.016, 0.028);
+    let shadow_h = (step_rise - nosing_h) * 0.34;
     let mut mesh = MeshArrays::new("conservatory:valley-steps");
     let mut floor = Vec::new();
     let mut walkable = Vec::new();
@@ -143,24 +172,97 @@ fn flights(
     for i in 0..n {
         let front = at(i as f64 / n as f64);
         let back = at((i + 1) as f64 / n as f64);
-        let a = front.map(|p| point(p, y(i)));
-        let b = front.map(|p| point(p, y(i + 1)));
-        let c = back.map(|p| point(p, y(i + 1)));
-        mesh.quad(a[0], a[1], b[1], b[0], srgb_hex(0x96877b));
-        walk(
-            &mut mesh,
-            &mut floor,
-            [b[0], b[1], c[1], c[0]],
-            srgb_hex(0xb8aa9d),
+        let front_lip = front.map(|p| [p[0] - axis[0] * overhang, p[1] - axis[1] * overhang]);
+        let y_bot = y(i);
+        let y_top = y(i + 1);
+        let y_lip_bot = y_top - nosing_h;
+        let y_cove_bot = y_lip_bot - shadow_h;
+        let step_tone = 0.985 + 0.03 * tree_hash(i as i64, 0, 71);
+        let tread_front = shade(srgb_hex(0xcbc4b8), step_tone);
+        let tread_back = shade(srgb_hex(0xaba498), step_tone);
+        let nosing_top = shade(srgb_hex(0xd1cac0), step_tone);
+        let nosing_bot = shade(srgb_hex(0xbdb6ab), step_tone);
+        let soffit_col = shade(srgb_hex(0x4b4640), step_tone);
+        let riser_cove = shade(srgb_hex(0x544f48), step_tone);
+        let riser_mid = shade(srgb_hex(0x807970), step_tone);
+        let riser_base = shade(srgb_hex(0x6e6860), step_tone);
+        let cheek_col = shade(srgb_hex(0x8a837a), step_tone);
+
+        let a = front.map(|p| point(p, y_bot));
+        let cove_lo = front.map(|p| point(p, y_cove_bot));
+        let cove_hi = front.map(|p| point(p, y_lip_bot));
+        let lip_lo = front_lip.map(|p| point(p, y_lip_bot));
+        let lip_hi = front_lip.map(|p| point(p, y_top));
+        let b = front.map(|p| point(p, y_top));
+        let c = back.map(|p| point(p, y_top));
+
+        // Recessed vertical riser: lower shaded concrete body + upper under-nosing shadow cove.
+        let (q, col) = orient(
+            [a[0], a[1], cove_lo[1], cove_lo[0]],
+            [riser_base, riser_base, riser_mid, riser_mid],
+            out_dir,
         );
+        shaded_quad(&mut mesh, q, col, out_dir);
+        let (q, col) = orient(
+            [cove_lo[0], cove_lo[1], cove_hi[1], cove_hi[0]],
+            [riser_mid, riser_mid, riser_cove, riser_cove],
+            out_dir,
+        );
+        shaded_quad(&mut mesh, q, col, out_dir);
+
+        // Overhanging tread nosing: shadowed soffit underside + sunlit bevelled bullnose lip.
+        let (q, col) = orient(
+            [cove_hi[0], cove_hi[1], lip_lo[1], lip_lo[0]],
+            [soffit_col; 4],
+            [0.0, -1.0, 0.0],
+        );
+        shaded_quad(&mut mesh, q, col, [0.0, -1.0, 0.0]);
+        let (q, col) = orient(
+            [lip_lo[0], lip_lo[1], lip_hi[1], lip_hi[0]],
+            [nosing_bot, nosing_bot, nosing_top, nosing_top],
+            out_dir,
+        );
+        shaded_quad(&mut mesh, q, col, nosing_normal);
+
+        // Sunlit concrete tread tapering slightly darker toward the back riser crease.
+        let (q, col) = orient(
+            [lip_hi[0], lip_hi[1], c[1], c[0]],
+            [tread_front, tread_front, tread_back, tread_back],
+            [0.0, 1.0, 0.0],
+        );
+        shaded_quad(&mut mesh, q, col, [0.0, 1.0, 0.0]);
+        let mut floor_q = [b[0], b[1], c[1], c[0]];
+        if (floor_q[1][0] - floor_q[0][0]) * (floor_q[2][2] - floor_q[0][2])
+            > (floor_q[1][2] - floor_q[0][2]) * (floor_q[2][0] - floor_q[0][0])
+        {
+            floor_q.reverse();
+        }
+        floor.extend([
+            [floor_q[0], floor_q[1], floor_q[2]],
+            [floor_q[0], floor_q[2], floor_q[3]],
+        ]);
+
+        // Side cheeks and nosing end-caps oriented outward along both flanks.
         for side in 0..2 {
+            let side_n = if side == 0 {
+                [-across_dir[0], 0.0, -across_dir[2]]
+            } else {
+                across_dir
+            };
             let foot = point(back[side], ground(back[side][0], back[side][1]));
             let base = point(front[side], ground(front[side][0], front[side][1]));
-            let mut q = [base, foot, c[side], b[side]];
-            if side == 1 {
-                q.reverse();
-            }
-            mesh.quad(q[0], q[1], q[2], q[3], srgb_hex(0x96877b));
+            let (q, col) = orient(
+                [base, foot, c[side], b[side]],
+                [cheek_col; 4],
+                side_n,
+            );
+            shaded_quad(&mut mesh, q, col, side_n);
+            let (q, col) = orient(
+                [lip_lo[side], cove_hi[side], b[side], lip_hi[side]],
+                [nosing_bot, nosing_bot, nosing_top, nosing_top],
+                side_n,
+            );
+            shaded_quad(&mut mesh, q, col, side_n);
         }
     }
     // A capsule follows a continuous incline through the flight. Its lower
@@ -207,6 +309,9 @@ fn flights(
         }
     }
     walkable.extend_from_slice(&floor[landing_start..]);
+    let mut steps = finish(mesh);
+    steps.cast = true;
+    steps.material.surface = Some("concrete".into());
     let mut paving = finish(apron);
     paving.material.surface = Some("park-path".into());
     let rail_id = "public-stair-circular-handrail";
@@ -215,15 +320,14 @@ fn flights(
     let radius = (d0 + d1) * 0.25;
     let top_height = (lo + hi) * 0.5 - radius;
     let extra = standards.metric_key(rail_id, "horizontalExtensionMin")?;
-    let mid = |line: Section| blend(line[0], line[1], 0.5);
-    let a = mid(low);
-    let b = mid(high);
-    let run = (b[0] - a[0]).hypot(b[1] - a[1]);
-    let axis = [(b[0] - a[0]) / run, (b[1] - a[1]) / run];
     let side = [-axis[1], 0.0, axis[0]];
-    let pin =
-        |distance: f64, height: f64| [a[0] + axis[0] * distance, height, a[1] + axis[1] * distance];
-    let tread = run / n as f64;
+    let pin = |distance: f64, height: f64| {
+        [
+            mid_low[0] + axis[0] * distance,
+            height,
+            mid_low[1] + axis[1] * distance,
+        ]
+    };
     // A tread's leading edge is one riser above the preceding tread.
     let height_at = |d: f64| y(1) + rise * d / run + top_height;
     let lower_return = pin(-tread - extra, height_at(-tread));
@@ -249,7 +353,7 @@ fn flights(
     railing.cast = true;
     railing.material = plain_material(0.54, 0.42, "sidewalk");
     Ok(Flight {
-        surfaces: vec![finish(mesh), paving, railing],
+        surfaces: vec![steps, paving, railing],
         floor,
         walkable,
         rails,
@@ -546,5 +650,100 @@ mod tests {
         assert!((14.0..17.0).contains(&span));
         assert!(garden.treads_and_landings.len() > 36 && !garden.flowers.is_empty());
         assert!(!garden.rails.is_empty());
+    }
+
+    #[test]
+    fn conservatory_stair_has_tread_riser_nosing_contrast_and_centered_handrail() {
+        let root = eo_data::DataPaths::discover().unwrap().repo_root;
+        let garden = build(
+            &root,
+            &|_, z| -0.24 * z,
+            Bedding {
+                detail: false,
+                birds: false,
+                turf_ground: None,
+            },
+        )
+        .unwrap();
+        let steps = garden
+            .surfaces
+            .iter()
+            .find(|s| s.name == "conservatory:valley-steps")
+            .expect("valley steps mesh");
+        assert!(steps.cast);
+        assert_eq!(steps.material.surface.as_deref(), Some("concrete"));
+
+        let luma = |c: &[f32]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+        let (mut tread_sum, mut tread_n) = (0.0_f64, 0usize);
+        let (mut nosing_sum, mut nosing_n) = (0.0_f64, 0usize);
+        let (mut riser_min, mut riser_sum, mut riser_n) = (f64::INFINITY, 0.0_f64, 0usize);
+        let mut soffit_n = 0usize;
+        for (n, c) in steps
+            .mesh
+            .normals
+            .chunks_exact(3)
+            .zip(steps.mesh.colors.chunks_exact(3))
+        {
+            let y = f64::from(luma(c));
+            if n[1] > 0.95 {
+                tread_sum += y;
+                tread_n += 1;
+            } else if n[1] > 0.4 {
+                nosing_sum += y;
+                nosing_n += 1;
+            } else if n[1] < -0.95 {
+                soffit_n += 1;
+            } else if n[2] > 0.8 {
+                riser_min = riser_min.min(y);
+                riser_sum += y;
+                riser_n += 1;
+            }
+        }
+        assert!(tread_n >= 18 * 4 && nosing_n >= 18 * 4 && riser_n >= 18 * 8 && soffit_n >= 18 * 4);
+        let tread_mean = tread_sum / tread_n as f64;
+        let nosing_mean = nosing_sum / nosing_n as f64;
+        let riser_mean = riser_sum / riser_n as f64;
+        assert!(
+            tread_mean > riser_mean * 2.0,
+            "tread luma {tread_mean:.3} should clearly exceed riser luma {riser_mean:.3}"
+        );
+        assert!(
+            nosing_mean > riser_min * 3.5,
+            "nosing luma {nosing_mean:.3} should clearly contrast with under-nosing shadow cove {riser_min:.3}"
+        );
+
+        // Verify the central handrail lies on the exact lateral midpoint of the surveyed flight.
+        let low_tri = garden.treads_and_landings[0];
+        let high_tri = garden.treads_and_landings[34];
+        let flight_mid_low = [
+            0.5 * (low_tri[0][0] + low_tri[1][0]),
+            0.5 * (low_tri[0][2] + low_tri[1][2]),
+        ];
+        let flight_mid_high = [
+            0.5 * (high_tri[0][0] + high_tri[1][0]),
+            0.5 * (high_tri[0][2] + high_tri[1][2]),
+        ];
+        let ax = [
+            flight_mid_high[0] - flight_mid_low[0],
+            flight_mid_high[1] - flight_mid_low[1],
+        ];
+        let alen = ax[0].hypot(ax[1]);
+        let lateral = [-ax[1] / alen, ax[0] / alen];
+        let rail = garden
+            .surfaces
+            .iter()
+            .find(|s| s.name == "conservatory:central-handrail")
+            .expect("central handrail mesh");
+        let (mut lat_min, mut lat_max) = (f64::INFINITY, f64::NEG_INFINITY);
+        for p in rail.mesh.positions.chunks_exact(3) {
+            let d = (f64::from(p[0]) - flight_mid_low[0]) * lateral[0]
+                + (f64::from(p[2]) - flight_mid_low[1]) * lateral[1];
+            lat_min = lat_min.min(d);
+            lat_max = lat_max.max(d);
+        }
+        assert!(
+            (lat_min + lat_max).abs() < 0.02,
+            "handrail should stay laterally centered on the flight: [{lat_min:.4}, {lat_max:.4}]"
+        );
     }
 }

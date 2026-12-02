@@ -387,6 +387,8 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--no-car-door-animation" => o.car_door_animation = false,
             "--house-eye-camera" => o.interior_eye = true,
             "--no-house-eye-camera" => o.interior_eye = false,
+            "--golden-gate-park-all" => a.set_golden_gate_park_all(true),
+            "--no-golden-gate-park-all" => a.set_golden_gate_park_all(false),
             "--golden-gate-park" => a.golden_gate_park = true,
             "--no-golden-gate-park" => a.golden_gate_park = false,
             "--park-widths" => a.park_widths = true,
@@ -4214,5 +4216,63 @@ mod play_defaults_tests {
             m = window::next_weather(m);
         }
         assert_eq!(m, window::WEATHER_CYCLE[0]);
+    }
+
+    #[test]
+    fn golden_gate_park_all_play_look_and_overrides() {
+        // Default `--play`, `--play --bench`, and `--play-look` stay 100% unchanged (all 27 park switches off).
+        for line in [
+            &["--play"][..],
+            &["--play", "--bench"][..],
+            &["--play", "--bench", "--play-look"][..],
+            &["--play", "--quality", "hyper"][..],
+        ] {
+            let (a, _, _) = parse_full(&raw(line)).unwrap();
+            assert!(!a.capture_park, "{line:?}");
+            assert!(
+                a.park_layer_flags().iter().all(|(_, on)| !*on),
+                "park layers must remain off by default in {line:?}"
+            );
+        }
+        assert!(
+            !play_look_switches()
+                .iter()
+                .any(|s| s.contains("golden-gate-park") || s.starts_with("--park-") || s.starts_with("--no-park-")),
+            "Golden Gate Park switches must stay opt-in outside play_look_switches"
+        );
+
+        // `--play --golden-gate-park-all` turns on all 27 park layers while keeping the play look intact.
+        let (base_a, _, base_g) = parse_full(&raw(&["--play"])).unwrap();
+        let (all_a, _, all_g) = parse_full(&raw(&["--play", "--golden-gate-park-all"])).unwrap();
+        assert!(!all_a.capture_park);
+        assert!(all_a.park_layer_flags().iter().all(|(_, on)| *on));
+        assert_eq!(format!("{:?}", all_a.look), format!("{:?}", base_a.look));
+        assert_eq!(format!("{:?}", all_a.props2), format!("{:?}", base_a.props2));
+        assert_eq!(all_g, base_g);
+
+        // Parity between `--play --golden-gate-park-all` and `--play-look --golden-gate-park-all`.
+        let main_all = crate::parse_args_from(&raw(&["--play-look", "--golden-gate-park-all"])).unwrap();
+        assert_eq!(all_a.park_layer_flags(), main_all.park_layer_flags());
+        assert_eq!(
+            crate::bench::shots::look_digest(&all_a),
+            crate::bench::shots::look_digest(&main_all)
+        );
+
+        // Any later `--no-park-*` or `--no-golden-gate-park` override clears only that layer.
+        for (i, (off_flag, _)) in all_a.park_layer_flags().iter().enumerate() {
+            let (overridden, _, _) = parse_full(&raw(&["--play", "--golden-gate-park-all", off_flag])).unwrap();
+            for (j, (name, on)) in overridden.park_layer_flags().iter().enumerate() {
+                assert_eq!(*on, i != j, "--play --golden-gate-park-all {off_flag}: expected {name} = {}", i != j);
+            }
+        }
+
+        // `--no-golden-gate-park-all` restores plain `--play` completely.
+        let (cleared, _, cleared_g) = parse_full(&raw(&["--play", "--golden-gate-park-all", "--no-golden-gate-park-all"])).unwrap();
+        assert!(cleared.park_layer_flags().iter().all(|(_, on)| !*on));
+        assert_eq!(cleared_g, base_g);
+        assert_eq!(
+            crate::bench::shots::look_digest(&cleared),
+            crate::bench::shots::look_digest(&base_a)
+        );
     }
 }

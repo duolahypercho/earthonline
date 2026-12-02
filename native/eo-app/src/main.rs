@@ -251,6 +251,73 @@ pub struct Args {
     pub audio_cues: bool,
 }
 
+impl Args {
+    /// Enable or disable Golden Gate Park and all 26 companion `--park-*` layers
+    /// (`--golden-gate-park-all` / `--no-golden-gate-park-all`).
+    pub fn set_golden_gate_park_all(&mut self, on: bool) {
+        self.golden_gate_park = on;
+        self.park_materials = on;
+        self.park_trees = on;
+        self.park_canopy = on;
+        self.park_crown_views = on;
+        self.park_ground_cover = on;
+        self.park_habitat = on;
+        self.park_margins = on;
+        self.park_aerial_ground = on;
+        self.park_polo_track = on;
+        self.park_cycle_alignment = on;
+        self.park_cycle_grade = on;
+        self.park_cycle_verge = on;
+        self.park_upper_track = on;
+        self.park_upper_wear = on;
+        self.park_verge_life = on;
+        self.park_turf_fibres = on;
+        self.park_polo_hedge = on;
+        self.park_conservatory = on;
+        self.park_flower_detail = on;
+        self.park_bed_edges = on;
+        self.park_bank_relief = on;
+        self.park_bank_flowers = on;
+        self.park_birds = on;
+        self.park_trails = on;
+        self.park_lake_optics = on;
+        self.park_widths = on;
+    }
+
+    #[cfg(test)]
+    pub fn park_layer_flags(&self) -> [(&'static str, bool); 27] {
+        [
+            ("--no-golden-gate-park", self.golden_gate_park),
+            ("--no-park-materials", self.park_materials),
+            ("--no-park-trees", self.park_trees),
+            ("--no-park-canopy", self.park_canopy),
+            ("--no-park-crown-views", self.park_crown_views),
+            ("--no-park-ground-cover", self.park_ground_cover),
+            ("--no-park-habitat", self.park_habitat),
+            ("--no-park-margins", self.park_margins),
+            ("--no-park-aerial-ground", self.park_aerial_ground),
+            ("--no-park-polo-track", self.park_polo_track),
+            ("--no-park-cycle-alignment", self.park_cycle_alignment),
+            ("--no-park-cycle-grade", self.park_cycle_grade),
+            ("--no-park-cycle-verge", self.park_cycle_verge),
+            ("--no-park-upper-track", self.park_upper_track),
+            ("--no-park-upper-wear", self.park_upper_wear),
+            ("--no-park-verge-life", self.park_verge_life),
+            ("--no-park-turf-fibres", self.park_turf_fibres),
+            ("--no-park-polo-hedge", self.park_polo_hedge),
+            ("--no-park-conservatory", self.park_conservatory),
+            ("--no-park-flower-detail", self.park_flower_detail),
+            ("--no-park-bed-edges", self.park_bed_edges),
+            ("--no-park-bank-relief", self.park_bank_relief),
+            ("--no-park-bank-flowers", self.park_bank_flowers),
+            ("--no-park-birds", self.park_birds),
+            ("--no-park-trails", self.park_trails),
+            ("--no-park-lake-optics", self.park_lake_optics),
+            ("--no-park-widths", self.park_widths),
+        ]
+    }
+}
+
 /// occlusion / hitch: one `Args` field, so `play.rs` and `ui.rs` name it once.
 #[derive(Clone, Debug)]
 pub struct PerfArgs {
@@ -568,6 +635,8 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             "--check-budget" => a.check_budget = true,
             "--budget-ms" => a.budget_ms = Some(val()?.parse()?),
             "--capture-golden-gate-park" => { a.capture_park = true; a.bench = true; }
+            "--golden-gate-park-all" => a.set_golden_gate_park_all(true),
+            "--no-golden-gate-park-all" => a.set_golden_gate_park_all(false),
             "--golden-gate-park" => a.golden_gate_park = true,
             "--no-golden-gate-park" => a.golden_gate_park = false,
             "--park-widths" => a.park_widths = true,
@@ -1148,6 +1217,7 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --yard-detail        Measured rear yards, fences, plantings & back stairs (requires EO_PARCELS_DIR)\n\
     --water-detail       Ocean wind texture, anisotropic lean & waterfront quay detail (--water-wind-texture, --water-lean)\n\
     --underwater-habitats Coastal & Bay seabed habitats, kelp reefs, Aquatic Park cove, intertidal rock & dive optics (--dive-site, --start-underwater)\n\
+    --golden-gate-park-all Golden Gate Park at 1:1 scale with all 26 --park-* layers (later --no-park-* flags override individual layers)\n\
     --landmark-access    Walkable landmark decks, towers & lifts\n\
   Life & Camera:\n\
     --crowd              Place-and-hour crowds, social groups, crosswalks, shading, capsules & idles\n\
@@ -2293,9 +2363,24 @@ fn load_world_with_footways(args: &Args, keep_footways: bool) -> Result<World> {
 /// every crate reads (`eo_data::groundscale`), before any thread starts; the
 /// mode parsers skip them. Then the scale is resolved once (an unapproved
 /// deviation or a bad value stops here) and named on one line.
+fn golden_gate_park_scale_default(args: &[String]) -> bool {
+    args.iter()
+        .rev()
+        .find(|v| {
+            matches!(
+                v.as_str(),
+                "--golden-gate-park"
+                    | "--no-golden-gate-park"
+                    | "--golden-gate-park-all"
+                    | "--no-golden-gate-park-all"
+            )
+        })
+        .is_some_and(|v| matches!(v.as_str(), "--golden-gate-park" | "--golden-gate-park-all"))
+}
+
 fn groundscale_flags() -> Result<()> {
     let a: Vec<String> = std::env::args().collect();
-    let site = a.iter().rev().find(|v| matches!(v.as_str(), "--golden-gate-park" | "--no-golden-gate-park")).is_some_and(|v| v == "--golden-gate-park");
+    let site = golden_gate_park_scale_default(&a);
     let value_of = |flag: &str| -> Result<Option<&str>> {
         match a.iter().position(|x| x == flag) {
             Some(i) => Ok(Some(a.get(i + 1).map(String::as_str).ok_or_else(|| anyhow::anyhow!("{flag} needs a value"))?)),
@@ -2571,5 +2656,59 @@ mod tests {
         assert!(!b.look.sky.phys_sky && !b.look.sky.ap_lut && !b.look.sky.atmosphere && !b.look.sky.sky_vis);
         assert!(!b.props2.signal_light && !b.props2.signal_models && !b.props2.signal_poles);
         assert!(!b.landmark_access);
+    }
+
+    /// `--golden-gate-park-all` turns on Golden Gate Park and all 26 companion `--park-*` layers
+    /// in one switch, honours any later `--no-park-*` / `--no-golden-gate-park*` overrides,
+    /// triggers the 1:1 park scale default, and leaves default runs and `--play-look` unchanged.
+    #[test]
+    fn golden_gate_park_all_expands_respects_overrides_and_keeps_defaults_unchanged() {
+        let raw = |line: &[&str]| line.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let parse = |line: &[&str]| super::parse_args_from(&raw(line)).unwrap();
+
+        // Plain runs and `--play-look` stay 100% opt-in (all 27 park switches off).
+        for line in [&[][..], &["--play-look"][..], &["--play-look", "--quality", "hyper"][..]] {
+            let a = parse(line);
+            assert!(!a.capture_park, "{line:?}");
+            assert!(
+                a.park_layer_flags().iter().all(|(_, on)| !*on),
+                "park layers must stay off by default for {line:?}"
+            );
+            assert!(!super::golden_gate_park_scale_default(&raw(line)), "{line:?}");
+        }
+
+        // Umbrella switch enables all 27 flags without touching capture/bench mode or play-look fields.
+        let all = parse(&["--golden-gate-park-all"]);
+        assert!(!all.capture_park && !all.bench);
+        assert!(all.park_layer_flags().iter().all(|(_, on)| *on));
+
+        let play_look = parse(&["--play-look"]);
+        let play_look_all = parse(&["--play-look", "--golden-gate-park-all"]);
+        assert!(play_look_all.park_layer_flags().iter().all(|(_, on)| *on));
+        assert_eq!(format!("{:?}", play_look_all.look), format!("{:?}", play_look.look));
+        assert_eq!(format!("{:?}", play_look_all.props2), format!("{:?}", play_look.props2));
+        assert_eq!(play_look_all.play_globals, play_look.play_globals);
+
+        // Every individual `--no-*` kill switch overrides only its own field after `--golden-gate-park-all`.
+        for (i, (off_flag, _)) in all.park_layer_flags().iter().enumerate() {
+            let overridden = parse(&["--golden-gate-park-all", off_flag]);
+            for (j, (name, on)) in overridden.park_layer_flags().iter().enumerate() {
+                assert_eq!(*on, i != j, "after --golden-gate-park-all {off_flag}, expected {name} = {}", i != j);
+            }
+        }
+
+        // Last-flag-wins semantics for `--no-golden-gate-park-all` and re-enabling after an off switch.
+        let cleared = parse(&["--golden-gate-park-all", "--no-golden-gate-park-all"]);
+        assert!(cleared.park_layer_flags().iter().all(|(_, on)| !*on));
+        let last_wins = parse(&["--no-park-birds", "--golden-gate-park-all", "--no-park-trails", "--park-trails"]);
+        assert!(last_wins.park_layer_flags().iter().all(|(_, on)| *on));
+
+        // 1:1 ground-scale trigger follows `--golden-gate-park` / `--golden-gate-park-all` last-wins order.
+        assert!(super::golden_gate_park_scale_default(&raw(&["--golden-gate-park-all"])));
+        assert!(super::golden_gate_park_scale_default(&raw(&["--golden-gate-park-all", "--no-park-birds"])));
+        assert!(!super::golden_gate_park_scale_default(&raw(&["--golden-gate-park-all", "--no-golden-gate-park"])));
+        assert!(!super::golden_gate_park_scale_default(&raw(&["--golden-gate-park-all", "--no-golden-gate-park-all"])));
+        assert!(!super::golden_gate_park_scale_default(&raw(&["--golden-gate-park", "--no-golden-gate-park-all"])));
+        assert!(super::golden_gate_park_scale_default(&raw(&["--no-golden-gate-park", "--golden-gate-park-all"])));
     }
 }
