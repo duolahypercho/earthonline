@@ -1334,14 +1334,27 @@ pub fn build_street_contract(
         if c.is_pedestrian_only() || tc.centerline.len() < 2 || tc.carriageway_polygon.len() < 3 {
             continue;
         }
+        let hl0 = sec.carriageway_half_left_at(0.0).max(0.5);
+        let hr0 = sec.carriageway_half_right_at(0.0).max(0.5);
+        let eff_hl = (hl0 * tc.left_scale).max(0.35);
+        let eff_hr = (hr0 * tc.right_scale).max(0.35);
+        let eff_half = eff_hl.min(eff_hr);
         let tl: Vec<TrafficLane> = sec
             .strips
             .iter()
             .filter(|s| s.kind.is_drivable_motor_lane())
-            .map(|s| TrafficLane {
-                direction: s.direction,
-                lateral: -s.center_u(), // eo-data TrafficLane uses (dz, -dx) = left_normal!
-                width: s.width(),
+            .map(|s| {
+                let u = s.center_u();
+                let u_scaled = if u < 0.0 {
+                    (u * tc.left_scale).clamp(-(eff_hl - 0.15).max(0.0), 0.0)
+                } else {
+                    (u * tc.right_scale).clamp(0.0, (eff_hr - 0.15).max(0.0))
+                };
+                TrafficLane {
+                    direction: s.direction,
+                    lateral: -u_scaled, // eo-data TrafficLane uses (dz, -dx) = left_normal!
+                    width: s.width().min(eff_half * 2.0),
+                }
             })
             .collect();
         let surface: Vec<[f64; 3]> = tc.centerline.iter().map(|p| [p[0], 0.0, p[1]]).collect();
@@ -1349,7 +1362,7 @@ pub fn build_street_contract(
         tp_sections.push(TrafficSection {
             way: c.source_way_ids.first().cloned().unwrap_or_else(|| c.id.to_string()),
             points: tc.centerline.clone(),
-            half: sec.max_carriage_half(),
+            half: eff_hl.max(eff_hr),
             walks: [sec.walk_right_m, sec.walk_left_m],
             walk_gaps: [Vec::new(), Vec::new()],
             lanes: tl,

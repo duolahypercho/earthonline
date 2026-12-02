@@ -25,6 +25,7 @@ pub mod network;
 pub mod report;
 pub mod section;
 pub mod structures_handoff;
+pub mod supertile;
 pub mod validate;
 
 use anyhow::Result;
