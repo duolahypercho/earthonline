@@ -1,0 +1,92 @@
+{
+  "title": "Wall-meter props pass timing and GPU memory (quality medium, 1920x1080)",
+  "machine": "Apple M5 Ultra, macOS 27.2, release build, 1920x1080, quality medium (shared machine; 4 paired runs: 1 full 19-path + 3 interleaved 5-path runs)",
+  "metrics": [
+    {
+      "name": "street_walk props passes median",
+      "unit": "ms",
+      "better": "lower",
+      "command": "native/target/release/eo-app --bench --check-max [--no-wall-meter-model | --wall-meter-model] (segment street_walk, props_passes_ms sum of medians)",
+      "before": [
+        0.616,
+        0.783,
+        0.947,
+        0.779
+      ],
+      "after": [
+        0.611,
+        0.916,
+        0.934,
+        0.612
+      ],
+      "beforeMedian": 0.781,
+      "afterMedian": 0.764,
+      "changePercent": -2.2,
+      "verdict": "within noise",
+      "chart": "charts/street-walk-props-passes-median.svg"
+    },
+    {
+      "name": "kit_street props passes median",
+      "unit": "ms",
+      "better": "lower",
+      "command": "native/target/release/eo-app --bench --check-max [--no-wall-meter-model | --wall-meter-model] (segment kit_street, props_passes_ms sum of medians)",
+      "before": [
+        0.793,
+        0.951,
+        1.097,
+        0.936
+      ],
+      "after": [
+        0.9,
+        0.994,
+        1.06,
+        0.824
+      ],
+      "beforeMedian": 0.9435,
+      "afterMedian": 0.9470000000000001,
+      "changePercent": 0.4,
+      "verdict": "within noise",
+      "chart": "charts/kit-street-props-passes-median.svg"
+    },
+    {
+      "name": "sidewalk_walk props passes median",
+      "unit": "ms",
+      "better": "lower",
+      "command": "native/target/release/eo-app --bench --check-max [--no-wall-meter-model | --wall-meter-model] (segment sidewalk_walk, props_passes_ms sum of medians)",
+      "before": [
+        0.82,
+        1.309,
+        1.167,
+        1.02
+      ],
+      "after": [
+        0.81,
+        0.995,
+        1.112,
+        0.966
+      ],
+      "beforeMedian": 1.0935000000000001,
+      "afterMedian": 0.9804999999999999,
+      "changePercent": -10.3,
+      "verdict": "within noise",
+      "chart": "charts/sidewalk-walk-props-passes-median.svg"
+    },
+    {
+      "name": "Props GPU memory",
+      "unit": "MB",
+      "better": "lower",
+      "command": "native/target/release/eo-app --bench --check-max [--no-wall-meter-model | --wall-meter-model] (bench JSON props.gpu_bytes / 1048576)",
+      "before": [
+        414.5
+      ],
+      "after": [
+        418.83
+      ],
+      "beforeMedian": 414.5,
+      "afterMedian": 418.83,
+      "changePercent": 1.0,
+      "verdict": "worse",
+      "chart": "charts/props-gpu-memory.svg"
+    }
+  ]
+}

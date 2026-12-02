@@ -1,0 +1,58 @@
+{
+  "title": "Hyper-realistic SF PG&E wall meters (surface + flush recessed) and realistic placement",
+  "base": "1c0e31a8 (--no-wall-meter-model)",
+  "after": "8879bd79 (--wall-meter-model)",
+  "createdAt": "2026-12-02T22:20:38.993383+00:00",
+  "diffThreshold": 24,
+  "embedded": false,
+  "pairs": [
+    {
+      "id": "gerke-alley",
+      "name": "gerke-alley",
+      "note": "Enclosed SF service alley (Gerke Alley, quality medium): surface-mounted PG&E 200A NEMA 3R meter panel + rigid conduit flush on alley corner pier",
+      "before": "before/gerke-alley.png",
+      "after": "after/gerke-alley.png",
+      "beforeSHA256": "c1fb80d5532e76e457a71c99eea3cd7a9e3674b7edab866c7ad37ccabbbd21af",
+      "afterSHA256": "6383e9d760dc56e211b1635a768950b1539c054a5abeec8be003b221c6d03164",
+      "identical": false,
+      "changedPercent": 3.89,
+      "diff": "diff/gerke-alley.png"
+    },
+    {
+      "id": "side-york",
+      "name": "side-york",
+      "note": "Residential side passage (York St, quality medium): surface-mounted PG&E meter tucked ~2 m back on exposed side wall off the public sidewalk",
+      "before": "before/side-york.png",
+      "after": "after/side-york.png",
+      "beforeSHA256": "fe7798b18984f507a5a1748fcfd38a481ed6bb4d3841dd78146525981e9a9464",
+      "afterSHA256": "630a8e6f4be030d72f52711bd001102ba79d04ee2e70e7fa17f458d8420952b4",
+      "identical": false,
+      "changedPercent": 5.39,
+      "diff": "diff/side-york.png"
+    },
+    {
+      "id": "recessed-irving",
+      "name": "recessed-irving",
+      "note": "Attached 1-2 storey Sunset rowhouse (Irving St, quality medium): flush recessed 200A meter cabinet door (22 mm proud) seated inside party-wall corner pier",
+      "before": "before/recessed-irving.png",
+      "after": "after/recessed-irving.png",
+      "beforeSHA256": "e145caf2b0f3c7f063f7c2a07154d28eb8e910adcc8f76fe568b539d555a4977",
+      "afterSHA256": "9631441475fd8713c2616a404853501b2297da57275f2c47c9e8b9ae6365be38",
+      "identical": false,
+      "changedPercent": 2.29,
+      "diff": "diff/recessed-irving.png"
+    },
+    {
+      "id": "commercial-cleaned",
+      "name": "commercial-cleaned",
+      "note": "Public commercial frontage (--no-surveyed-furniture): legacy primitive grey box + floating stub + white octagon completely removed",
+      "before": "before/commercial-cleaned.png",
+      "after": "after/commercial-cleaned.png",
+      "beforeSHA256": "98c6a2c184d2cc265d6cf96c67033d9feb56741536cc78cab9730a0cf75c582a",
+      "afterSHA256": "9c7e5edfa2f75458d4a70cf1dbf2f81d7d3c40cc7e06ba2ce2eed4612485260e",
+      "identical": false,
+      "changedPercent": 1.0,
+      "diff": "diff/commercial-cleaned.png"
+    }
+  ]
+}
