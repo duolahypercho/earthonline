@@ -1,21 +1,21 @@
 {
  "base": "main ab669f4b",
- "after": "fix/street-colour 05713310",
+ "after": "fix/street-colour 0ac42ad1 (white balance, sunlit meter, shade balance; the later merges of main are not in these captures)",
  "pairs": [
   {
    "name": "Hayes Street, 12:30 (street view)",
    "before": "before/hayes.jpg",
    "after": "after/hayes.jpg",
    "diff": "diff/hayes.jpg",
-   "changedPercent": 65.92404513888889,
-   "note": "half in tree shade: the meter no longer lifts the sunlit asphalt into the shoulder; the shade keeps its level"
+   "changedPercent": 67.11414930555556,
+   "note": "half in tree shade: the meter no longer lifts the sunlit asphalt into the shoulder, the shade keeps its level and loses half its sky-blue cast"
   },
   {
    "name": "Valencia Street, 12:30 (street view)",
    "before": "before/valencia.jpg",
    "after": "after/valencia.jpg",
    "diff": "diff/valencia.jpg",
-   "changedPercent": 0.07373649691358024,
+   "changedPercent": 0.0812596450617284,
    "note": "a sunlit street: metered as before (control)"
   },
   {
@@ -23,7 +23,7 @@
    "before": "before/card3-canyon-golden.jpg",
    "after": "after/card3-canyon-golden.jpg",
    "diff": "diff/card3-canyon-golden.jpg",
-   "changedPercent": 75.61284722222223,
+   "changedPercent": 75.21132330246914,
    "note": "the sunlit facades less blown, the shaded sidewalk where it was"
   },
   {
@@ -31,7 +31,7 @@
    "before": "before/card1-street-day.jpg",
    "after": "after/card1-street-day.jpg",
    "diff": "diff/card1-street-day.jpg",
-   "changedPercent": 82.8125,
+   "changedPercent": 83.0628375771605,
    "note": "the sunlit trackway concrete no longer near white; the shaded wall a little darker"
   },
   {
@@ -39,7 +39,7 @@
    "before": "before/v4-nob-hill-street.jpg",
    "after": "after/v4-nob-hill-street.jpg",
    "diff": "diff/v4-nob-hill-street.jpg",
-   "changedPercent": 76.10416666666666,
+   "changedPercent": 76.31544174382717,
    "note": "the sunlit roof deck keeps its texture"
   },
   {
@@ -47,7 +47,7 @@
    "before": "before/card6-night-street.jpg",
    "after": "after/card6-night-street.jpg",
    "diff": "diff/card6-night-street.jpg",
-   "changedPercent": 0.08473186728395062,
+   "changedPercent": 0.00019290123456790125,
    "note": "night: unchanged (control)"
   }
  ]
