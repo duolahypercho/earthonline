@@ -470,11 +470,16 @@ pub(super) fn add_park_regions(
             for u in 0..SIDE {
                 let k = (v + 1) * pitch + u + 1;
                 let (pos, delta) = samples[k];
-                let n = glam::Vec3::new(
-                    samples[k - 1].0[1] - samples[k + 1].0[1],
-                    (2.0 * step) as f32,
-                    samples[k - pitch].0[1] - samples[k + pitch].0[1],
-                );
+                // 3x3 Sobel-weighted gradient on the shared 1-ring halo damps
+                // diagonal 2 m heightfield ringing while staying exact on planes
+                // and seamless across patch boundaries.
+                let gx = (samples[k - pitch + 1].0[1] - samples[k - pitch - 1].0[1])
+                    + 2.0 * (samples[k + 1].0[1] - samples[k - 1].0[1])
+                    + (samples[k + pitch + 1].0[1] - samples[k + pitch - 1].0[1]);
+                let gz = (samples[k + pitch - 1].0[1] - samples[k - pitch - 1].0[1])
+                    + 2.0 * (samples[k + pitch].0[1] - samples[k - pitch].0[1])
+                    + (samples[k + pitch + 1].0[1] - samples[k - pitch + 1].0[1]);
+                let n = glam::Vec3::new(-gx, (8.0 * step) as f32, -gz);
                 p.verts.push(Vertex {
                     pos,
                     normal: eo_assets::glb::pack_normal(n),

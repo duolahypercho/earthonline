@@ -15,9 +15,9 @@ pub(super) fn seated_row(row: Section, road: Height<'_>, lawn: Height<'_>) -> [V
         let dx = row[2][0] - x;
         let dz = row[2][1] - z;
         // The geometric separation used by the rest of the path is numerical.
-        // Terminate it within its own footprint, slightly through the lawn to
-        // avoid a coplanar strip at the intersection.
-        let t = (2.5 * PAVEMENT_LIFT_M / dx.hypot(dz).max(f64::EPSILON)).min(0.25);
+        // Feather it gently across the outer rim and slightly into the lawn so
+        // there is neither a coplanar strip nor a bright tilted bevel crease.
+        let t = (6.5 * PAVEMENT_LIFT_M / dx.hypot(dz).max(f64::EPSILON)).min(0.25);
         (
             [x, lawn(x, z) - 0.1 * PAVEMENT_LIFT_M, z],
             top([x + dx * t, z + dz * t]),
