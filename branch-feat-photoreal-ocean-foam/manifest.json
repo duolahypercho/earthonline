@@ -1,0 +1,70 @@
+{
+  "title": "Photoreal ocean foam and surf lace",
+  "base": "ab669f4b (--no-water-foam-lace)",
+  "after": "feat/photoreal-ocean-foam (895ac1b7)",
+  "createdAt": "2026-12-02T00:42:57.583025+00:00",
+  "diffThreshold": 24,
+  "embedded": false,
+  "pairs": [
+    {
+      "id": "baker-beach-whitecaps-top-down",
+      "name": "Baker Beach whitecaps (top-down)",
+      "note": "Reproduces user screenshot: Voronoi spiderwebs replaced by 3D wind-sheared whitecaps and turquoise subsurface plumes",
+      "before": "before/baker-beach-whitecaps-top-down.png",
+      "after": "after/baker-beach-whitecaps-top-down.png",
+      "beforeSHA256": "c6c3559d7c2ccb76fa05577a14a33bed6940a26ae7cd9344e79cd8cd65a581cb",
+      "afterSHA256": "44d0da75e1fd4acb4e164d09c563529f380089928ee2f5d821e212c551900c93",
+      "identical": false,
+      "changedPercent": 7.81,
+      "diff": "diff/baker-beach-whitecaps-top-down.png"
+    },
+    {
+      "id": "ocean-beach-surf-aerial",
+      "name": "Ocean Beach surf (aerial)",
+      "note": "Cracked-mud Voronoi bores and dry-sand swash bleed replaced by fluid-advected multi-scale foam lace",
+      "before": "before/ocean-beach-surf-aerial.png",
+      "after": "after/ocean-beach-surf-aerial.png",
+      "beforeSHA256": "82239aeeb84d9b1d38188ec57595809a780f9e42eef05058909fcd8db6d3c2e7",
+      "afterSHA256": "af7cb620774f94f96d9b9fd82d0b62cc9de273eab453f911b71cf32211842368",
+      "identical": false,
+      "changedPercent": 22.57,
+      "diff": "diff/ocean-beach-surf-aerial.png"
+    },
+    {
+      "id": "ocean-beach-surf-grazing",
+      "name": "Ocean Beach surf (grazing)",
+      "note": "Sculpted sunlit 3D foam ridges, cool sky-shadowed crevices, gossamer veils and turquoise plumes",
+      "before": "before/ocean-beach-surf-grazing.png",
+      "after": "after/ocean-beach-surf-grazing.png",
+      "beforeSHA256": "f0713956a856c382ed0e83b9ceeef1ec7f729d37297516bd92151c26ba563102",
+      "afterSHA256": "df98a8fa00b783e6c60cb1be5eda1167776329a0c516df59bf0fa6e88216ecdc",
+      "identical": false,
+      "changedPercent": 18.49,
+      "diff": "diff/ocean-beach-surf-grazing.png"
+    },
+    {
+      "id": "ocean-beach-offshore-whitecaps-top-down",
+      "name": "Ocean Beach offshore whitecaps (top-down)",
+      "note": "Pixelated confetti and offshore Voronoi crackle replaced by silky wind-sheared streaks",
+      "before": "before/ocean-beach-offshore-whitecaps-top-down.png",
+      "after": "after/ocean-beach-offshore-whitecaps-top-down.png",
+      "beforeSHA256": "7f1f975d3925a4697fb4b1c95502b7c6de9e3b216497b9acd33837eb6b56439b",
+      "afterSHA256": "ebf73e2d024d09a0d56b17e9a2f5a0b6baf5e67bab2cbaff1c36e2a8f8c43ce6",
+      "identical": false,
+      "changedPercent": 3.5,
+      "diff": "diff/ocean-beach-offshore-whitecaps-top-down.png"
+    },
+    {
+      "id": "crissy-field-golden-gate",
+      "name": "Crissy Field & Golden Gate",
+      "note": "Sheltered Bay beach kept natural with soft Bay whitecaps",
+      "before": "before/crissy-field-golden-gate.png",
+      "after": "after/crissy-field-golden-gate.png",
+      "beforeSHA256": "700d9990aa45381df37534fbfe0da1c3c2419706022c2a72a23360390edc93f3",
+      "afterSHA256": "e076ca2b746b15d4c3f81be9e0be1596bc6c3269ad4546f5297bf604c71462fb",
+      "identical": false,
+      "changedPercent": 0.48,
+      "diff": "diff/crissy-field-golden-gate.png"
+    }
+  ]
+}

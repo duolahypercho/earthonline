@@ -1,0 +1,46 @@
+{
+  "title": "Water pass GPU median (--no-water-foam-lace vs new foam atlas)",
+  "machine": "Apple M5 Ultra (Metal), macOS, release build, 1920x1080 medium",
+  "metrics": [
+    {
+      "name": "Golden Gate water GPU",
+      "unit": "ms",
+      "better": "lower",
+      "command": "./target/release/eo-app --bench --check-max (matched ON vs --no-water-foam-lace OFF, 1920x1080 medium, 720 frames/segment)",
+      "before": 5.398,
+      "after": 1.635
+    },
+    {
+      "name": "Ocean Beach grazing water GPU",
+      "unit": "ms",
+      "better": "lower",
+      "command": "./target/release/eo-app --bench --check-max (matched ON vs --no-water-foam-lace OFF, 1920x1080 medium, 720 frames/segment)",
+      "before": 4.596,
+      "after": 2.143
+    },
+    {
+      "name": "Baker Beach top-down water GPU",
+      "unit": "ms",
+      "better": "lower",
+      "command": "./target/release/eo-app --bench --check-max (matched ON vs --no-water-foam-lace OFF, 1920x1080 medium, 720 frames/segment)",
+      "before": 2.956,
+      "after": 2.349
+    },
+    {
+      "name": "Ocean Beach aerial water GPU",
+      "unit": "ms",
+      "better": "lower",
+      "command": "./target/release/eo-app --bench --check-max (matched ON vs --no-water-foam-lace OFF, 1920x1080 medium, 720 frames/segment)",
+      "before": 2.765,
+      "after": 2.377
+    },
+    {
+      "name": "Bay dive water GPU",
+      "unit": "ms",
+      "better": "lower",
+      "command": "./target/release/eo-app --bench --check-max (matched ON vs --no-water-foam-lace OFF, 1920x1080 medium, 720 frames/segment)",
+      "before": 2.298,
+      "after": 1.639
+    }
+  ]
+}
