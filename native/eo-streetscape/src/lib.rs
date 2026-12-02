@@ -158,7 +158,13 @@ impl StreetscapeWorld {
         let network = network::clean_network(source, rb)?;
         let sections = section::build_sections_with_buildings(&network, &source.buildings, rb)?;
         let junctions = junction::build_junctions(&network, &sections, rb)?;
-        let blocks = blocks::build_blocks_and_sidewalks(&network, &sections, &junctions, rb)?;
+        let blocks = blocks::build_blocks_and_sidewalks_with_buildings(
+            &network,
+            &sections,
+            &junctions,
+            &source.buildings,
+            rb,
+        )?;
         let access = access::build_access_and_roadside(source, &network, &sections, &junctions, &blocks, rb)?;
         let mut contract = contract::build_street_contract(source, &network, &sections, &junctions, &blocks, &access, rb)?;
         let mut handoff = structures_handoff::build_structures_handoff(&network, &sections, rb)?;
@@ -196,12 +202,21 @@ impl StreetscapeWorld {
                 label: format!("Block {} ({:.0} m²)", b.id, b.area_m2),
                 points: b.kerb_loop.clone(),
             });
-            if let Some(ref inner) = b.sidewalk_inner_loop {
+            for sh in &b.frontage_shapes {
                 polygons.push(report::ReportPolygon {
                     layer: report::ReportLayerKind::Frontage,
-                    label: format!("Block {} interior", b.id),
-                    points: inner.clone(),
+                    label: format!("Block {} frontage", b.id),
+                    points: sh.outer.clone(),
                 });
+            }
+            if b.frontage_shapes.is_empty() {
+                if let Some(ref inner) = b.sidewalk_inner_loop {
+                    polygons.push(report::ReportPolygon {
+                        layer: report::ReportLayerKind::Frontage,
+                        label: format!("Block {} interior", b.id),
+                        points: inner.clone(),
+                    });
+                }
             }
         }
         for ext in &self.blocks.exterior_strips {
@@ -531,6 +546,9 @@ mod tests {
             "eo-streetscape SF Hard Set (32 sites, real buildings): buildings={total_buildings}, blocks={total_blocks}, in_road={total_in_road} (worst={worst_pen_m:.2}m), in_sidewalk={total_in_sw}, unpaved_gaps={total_gaps}, lanes_out={total_lanes_out}"
         );
         assert!(total_buildings > 500, "expected real SF buildings in Hard Set");
+        assert!(total_blocks >= 20, "alley-safe extraction must extract >= 20 SF Hard Set blocks, got {total_blocks}");
+        assert!(total_in_road <= 25, "building-envelope solver must keep building_in_carriageway <= 25, got {total_in_road}");
+        assert_eq!(total_in_sw, 0, "exact boolean sidewalk clipping must keep building_in_sidewalk == 0");
         assert_eq!(total_lanes_out, 0);
     }
 }

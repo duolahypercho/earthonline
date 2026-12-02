@@ -4,6 +4,12 @@
 //! zero new external dependencies. Operates in double-precision (`f64`) tile or
 //! world coordinates `[x, z]` (x east, z south).
 
+use i_overlay::core::fill_rule::FillRule;
+use i_overlay::core::overlay_rule::OverlayRule;
+use i_overlay::float::single::SingleFloatOverlay;
+use i_overlay::mesh::float::outline::offset::OutlineOffset;
+use i_overlay::mesh::float::style::{LineJoin, OutlineStyle};
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::f64::consts::PI;
 
@@ -791,6 +797,143 @@ impl SpatialIndex2D {
     }
 }
 
+/// Exact 2D polygon shape with positive-winding outer contour (`signed_area > 0`)
+/// and negative-winding interior holes (`signed_area < 0`), backed by `i_overlay`'s
+/// integer-grid snap-rounded boolean engine (`i64`).
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Shape2D {
+    pub outer: Vec<P2>,
+    pub holes: Vec<Vec<P2>>,
+}
+
+impl Shape2D {
+    pub fn from_outer(mut outer: Vec<P2>) -> Option<Self> {
+        outer = clean_ring(&outer, 1e-4);
+        if outer.len() < 3 || polygon_area(&outer) < 1e-4 {
+            return None;
+        }
+        ensure_positive_winding(&mut outer);
+        Some(Self { outer, holes: Vec::new() })
+    }
+
+    pub fn area(&self) -> f64 {
+        let a = polygon_area(&self.outer);
+        let h: f64 = self.holes.iter().map(|r| polygon_area(r)).sum();
+        (a - h).max(0.0)
+    }
+
+    pub fn to_contours(&self) -> Vec<Vec<P2>> {
+        let mut out = Vec::with_capacity(1 + self.holes.len());
+        let mut o = self.outer.clone();
+        ensure_positive_winding(&mut o);
+        out.push(o);
+        for hole in &self.holes {
+            let mut h = hole.clone();
+            if signed_area(&h) > 0.0 {
+                h.reverse();
+            }
+            if h.len() >= 3 {
+                out.push(h);
+            }
+        }
+        out
+    }
+}
+
+fn shapes_from_overlay(raw: Vec<Vec<Vec<P2>>>) -> Vec<Shape2D> {
+    let mut out = Vec::with_capacity(raw.len());
+    for mut shape in raw {
+        if shape.is_empty() {
+            continue;
+        }
+        let mut outer = clean_ring(&shape.remove(0), 1e-4);
+        if outer.len() < 3 || polygon_area(&outer) < 1e-4 {
+            continue;
+        }
+        ensure_positive_winding(&mut outer);
+        let mut holes = Vec::new();
+        for hole in shape {
+            let mut h = clean_ring(&hole, 1e-4);
+            if h.len() >= 3 && polygon_area(&h) >= 1e-4 {
+                if signed_area(&h) > 0.0 {
+                    h.reverse();
+                }
+                holes.push(h);
+            }
+        }
+        out.push(Shape2D { outer, holes });
+    }
+    out
+}
+
+fn clean_positive_contours(polys: &[Vec<P2>]) -> Vec<Vec<P2>> {
+    let mut out = Vec::with_capacity(polys.len());
+    for p in polys {
+        let mut r = clean_ring(p, 1e-4);
+        if r.len() >= 3 && polygon_area(&r) >= 1e-4 {
+            ensure_positive_winding(&mut r);
+            out.push(r);
+        }
+    }
+    out
+}
+
+/// Exact snap-rounded 2D union of simple polygons (`i64` integer grid).
+pub fn boolean_union(polys: &[Vec<P2>]) -> Vec<Shape2D> {
+    let subj = clean_positive_contours(polys);
+    if subj.is_empty() {
+        return Vec::new();
+    }
+    let empty: Vec<Vec<P2>> = Vec::new();
+    let res = subj.overlay_as::<i64>(&empty, OverlayRule::Union, FillRule::NonZero);
+    shapes_from_overlay(res)
+}
+
+/// Exact snap-rounded 2D boolean difference `subjects \ clips` (`i64` integer grid).
+pub fn boolean_difference(subjects: &[Shape2D], clips: &[Vec<P2>]) -> Vec<Shape2D> {
+    if subjects.is_empty() {
+        return Vec::new();
+    }
+    let subj_shapes: Vec<Vec<Vec<P2>>> = subjects.iter().map(Shape2D::to_contours).collect();
+    let clip_contours = clean_positive_contours(clips);
+    if clip_contours.is_empty() {
+        return subjects.to_vec();
+    }
+    let res = subj_shapes.overlay_as::<i64>(&clip_contours, OverlayRule::Difference, FillRule::NonZero);
+    shapes_from_overlay(res)
+}
+
+/// Exact snap-rounded 2D boolean intersection `subjects ∩ clips` (`i64` integer grid).
+pub fn boolean_intersection(subjects: &[Shape2D], clips: &[Vec<P2>]) -> Vec<Shape2D> {
+    if subjects.is_empty() || clips.is_empty() {
+        return Vec::new();
+    }
+    let subj_shapes: Vec<Vec<Vec<P2>>> = subjects.iter().map(Shape2D::to_contours).collect();
+    let clip_contours = clean_positive_contours(clips);
+    if clip_contours.is_empty() {
+        return Vec::new();
+    }
+    let res = subj_shapes.overlay_as::<i64>(&clip_contours, OverlayRule::Intersect, FillRule::NonZero);
+    shapes_from_overlay(res)
+}
+
+/// Exact snap-rounded 2D polygon offset (`delta_m > 0` expands outward, `delta_m < 0` insets inward),
+/// resolving self-intersections and splits automatically via `i_overlay`'s `i64` engine.
+pub fn boolean_offset(shapes: &[Shape2D], delta_m: f64) -> Vec<Shape2D> {
+    if shapes.is_empty() || delta_m.abs() < 1e-6 {
+        return shapes.to_vec();
+    }
+    let input: Vec<Vec<Vec<P2>>> = shapes.iter().map(Shape2D::to_contours).collect();
+    let style = OutlineStyle::new(delta_m).line_join(LineJoin::Miter(2.2));
+    let res = input.outline_as::<i64>(&style);
+    shapes_from_overlay(res)
+}
+
+/// True if point `p` lies inside `shape.outer` and outside every hole of `shape`.
+pub fn point_in_shape(p: P2, shape: &Shape2D) -> bool {
+    point_in_polygon(p, &shape.outer) && !shape.holes.iter().any(|h| point_in_polygon(p, h))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -826,5 +969,46 @@ mod tests {
         let (verts, tris) = triangulate_polygon(&sq, &[]);
         assert_eq!(verts.len(), 4);
         assert_eq!(tris.len(), 2);
+    }
+
+    #[test]
+    fn exact_booleans_handle_alley_indented_block_difference_and_offset() {
+        // Closed square road frame [0..100] x [0..100] with road width 10, PLUS a dead-end alley
+        // poking 35 m into the middle of the block from the south edge!
+        let south = vec![[0.0, 0.0], [100.0, 0.0], [100.0, 10.0], [0.0, 10.0]];
+        let north = vec![[0.0, 90.0], [100.0, 90.0], [100.0, 100.0], [0.0, 100.0]];
+        let west = vec![[0.0, 0.0], [10.0, 0.0], [10.0, 100.0], [0.0, 100.0]];
+        let east = vec![[90.0, 0.0], [100.0, 0.0], [100.0, 100.0], [90.0, 100.0]];
+        let alley = vec![[47.0, 5.0], [53.0, 5.0], [53.0, 45.0], [47.0, 45.0]];
+
+        let unified = boolean_union(&[south, north, west, east, alley]);
+        assert_eq!(unified.len(), 1, "connected road frame must union into 1 shape");
+        assert_eq!(unified[0].holes.len(), 1, "alley-indented block must survive as 1 exact hole");
+        let mut block_ring = unified[0].holes[0].clone();
+        ensure_positive_winding(&mut block_ring);
+        // Full 80x80 = 6400 minus 6x35 = 210 alley indentation = 6190 m^2!
+        assert!(
+            (polygon_area(&block_ring) - 6190.0).abs() < 0.5,
+            "expected alley-indented block area 6190, got {}",
+            polygon_area(&block_ring)
+        );
+
+        let block_shape = Shape2D::from_outer(block_ring).unwrap();
+        let inset = boolean_offset(&[block_shape.clone()], -3.0);
+        assert_eq!(inset.len(), 1);
+        assert!(
+            inset[0].area() < block_shape.area() - 500.0 && inset[0].area() > 4000.0,
+            "expected exact inward inset area, got {}",
+            inset[0].area()
+        );
+
+        // Subtract a building inside the block.
+        let bldg = vec![[15.0, 55.0], [40.0, 55.0], [40.0, 85.0], [15.0, 85.0]];
+        let open = boolean_difference(&inset, &[bldg]);
+        assert!(!open.is_empty());
+        assert!(
+            (open.iter().map(Shape2D::area).sum::<f64>() - (inset[0].area() - 750.0)).abs() < 1.0,
+            "building subtraction area mismatch"
+        );
     }
 }

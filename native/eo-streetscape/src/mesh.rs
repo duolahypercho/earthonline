@@ -11,8 +11,8 @@ use crate::access::AccessAndRoadsideLayout;
 use crate::blocks::BlockLayout;
 use crate::contract::{NoParkReason, StreetContract};
 use crate::geom2d::{
-    P2, arc_lengths, dist, normalize, offset_polyline_varying, point_in_polygon,
-    project_point_to_polyline, right_normal, scale, sub, triangulate_polygon, add,
+    P2, add, arc_lengths, dist, distance_to_ring_boundary, normalize, offset_polyline_varying,
+    point_in_polygon, project_point_to_polyline, right_normal, scale, sub, triangulate_polygon,
 };
 use crate::heights::{ElevationSampler, HeightSolution};
 use crate::junction::JunctionLayout;
@@ -453,23 +453,78 @@ pub fn build_meshes(
                 });
                 emit_tri(pts, curb_top_rgba, SurfaceKind::CurbTop, sems);
             }
-            // Sidewalk throughway + furnishing ring (between kerb_inner_loop and sidewalk_inner_loop).
-            let holes = b.sidewalk_inner_loop.iter().cloned().collect::<Vec<_>>();
-            let (sv, st) = triangulate_polygon(k_in, &holes);
-            for tri in st {
-                let pts = tri.map(|vi| [sv[vi][0], eval_walk_y(sv[vi], 1.5), sv[vi][1]]);
-                let sems = tri.map(|vi| VertexSemantics {
-                    surface_kind: SurfaceKind::Sidewalk as u8,
-                    material_id: material_id_for(SurfaceKind::Sidewalk),
-                    lane_id: 0,
-                    uv: [sv[vi][0] as f32, sv[vi][1] as f32],
-                    wheel_path_coord: -2.0,
-                    stop_line_dist_m: -1.0,
-                    gutter_dist_m: 0.5,
-                    wear_seed: b_seed,
-                    flags: sem_flags::NO_PARK_ZONE,
-                });
-                emit_tri(pts, walk_rgba, SurfaceKind::Sidewalk, sems);
+            // Sidewalk throughway + furnishing ring (building-clipped when available).
+            if !b.sidewalk_shapes.is_empty() {
+                for sh in &b.sidewalk_shapes {
+                    let (sv, st) = triangulate_polygon(&sh.outer, &sh.holes);
+                    for tri in st {
+                        let pts = tri.map(|vi| {
+                            let d_k = distance_to_ring_boundary(sv[vi], &b.kerb_loop);
+                            [sv[vi][0], eval_walk_y(sv[vi], d_k), sv[vi][1]]
+                        });
+                        let sems = tri.map(|vi| {
+                            let d_k = distance_to_ring_boundary(sv[vi], &b.kerb_loop) as f32;
+                            VertexSemantics {
+                                surface_kind: SurfaceKind::Sidewalk as u8,
+                                material_id: material_id_for(SurfaceKind::Sidewalk),
+                                lane_id: 0,
+                                uv: [sv[vi][0] as f32, sv[vi][1] as f32],
+                                wheel_path_coord: -2.0,
+                                stop_line_dist_m: -1.0,
+                                gutter_dist_m: d_k,
+                                wear_seed: b_seed,
+                                flags: sem_flags::NO_PARK_ZONE,
+                            }
+                        });
+                        emit_tri(pts, walk_rgba, SurfaceKind::Sidewalk, sems);
+                    }
+                }
+            } else {
+                let holes = b.sidewalk_inner_loop.iter().cloned().collect::<Vec<_>>();
+                let (sv, st) = triangulate_polygon(k_in, &holes);
+                for tri in st {
+                    let pts = tri.map(|vi| [sv[vi][0], eval_walk_y(sv[vi], 1.5), sv[vi][1]]);
+                    let sems = tri.map(|vi| {
+                        let d_k = distance_to_ring_boundary(sv[vi], &b.kerb_loop) as f32;
+                        VertexSemantics {
+                            surface_kind: SurfaceKind::Sidewalk as u8,
+                            material_id: material_id_for(SurfaceKind::Sidewalk),
+                            lane_id: 0,
+                            uv: [sv[vi][0] as f32, sv[vi][1] as f32],
+                            wheel_path_coord: -2.0,
+                            stop_line_dist_m: -1.0,
+                            gutter_dist_m: d_k,
+                            wear_seed: b_seed,
+                            flags: sem_flags::NO_PARK_ZONE,
+                        }
+                    });
+                    emit_tri(pts, walk_rgba, SurfaceKind::Sidewalk, sems);
+                }
+            }
+            // Exact building-fitted urban frontage paving bridging sidewalk to facades.
+            for sh in &b.frontage_shapes {
+                let (fv, ft) = triangulate_polygon(&sh.outer, &sh.holes);
+                for tri in ft {
+                    let pts = tri.map(|vi| {
+                        let d_k = distance_to_ring_boundary(fv[vi], &b.kerb_loop);
+                        [fv[vi][0], eval_walk_y(fv[vi], d_k.min(4.0)) + 0.004, fv[vi][1]]
+                    });
+                    let sems = tri.map(|vi| {
+                        let d_k = distance_to_ring_boundary(fv[vi], &b.kerb_loop) as f32;
+                        VertexSemantics {
+                            surface_kind: SurfaceKind::Sidewalk as u8,
+                            material_id: material_id_for(SurfaceKind::Sidewalk),
+                            lane_id: 0,
+                            uv: [fv[vi][0] as f32, fv[vi][1] as f32],
+                            wheel_path_coord: -2.0,
+                            stop_line_dist_m: -1.0,
+                            gutter_dist_m: d_k,
+                            wear_seed: b_seed ^ 0x51a3,
+                            flags: sem_flags::NO_PARK_ZONE,
+                        }
+                    });
+                    emit_tri(pts, walk_rgba, SurfaceKind::Sidewalk, sems);
+                }
             }
         } else {
             // Solid pedestrian island.
@@ -497,7 +552,7 @@ pub fn build_meshes(
         let skind = if ext.kind == StripKind::Verge { SurfaceKind::Grass } else { SurfaceKind::Sidewalk };
         let rgba = color_for_surface(skind);
         let seed = (ext.id & 0xFFFF_FFFF) as u32;
-        let (verts, tris) = triangulate_polygon(&ext.polygon, &[]);
+        let (verts, tris) = triangulate_polygon(&ext.polygon, &ext.holes);
         let tc = &jlayout.trimmed_corridors[ext.corridor_idx];
         let prof = &heights.profiles[ext.corridor_idx];
         for tri in tris {

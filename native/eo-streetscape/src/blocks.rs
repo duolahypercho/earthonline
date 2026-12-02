@@ -11,9 +11,10 @@
 //! intrusions, 0 holes!
 
 use crate::geom2d::{
-    P2, PlanarDcel, clean_ring, dist, ensure_positive_winding, inset_polygon,
+    BBoxItem, P2, Shape2D, SpatialIndex2D, add, bbox, boolean_difference, boolean_offset,
+    boolean_union, clean_ring, dist, ensure_positive_winding, inset_polygon, normalize,
     offset_polyline_varying, point_in_polygon, polygon_area, polygon_centroid,
-    polygons_strictly_overlap, right_normal, scale, add, sub, normalize,
+    polygons_strictly_overlap, right_normal, scale, sub,
 };
 use crate::junction::{JunctionLayout, TrimmedCorridor};
 use crate::network::{CleanedNetwork, LevelKind};
@@ -23,8 +24,8 @@ use anyhow::Result;
 use eo_data::standards::Rulebook;
 use serde::{Deserialize, Serialize};
 
-/// One enclosed city block extracted from the planar kerb graph, with unbroken
-/// perimeter sidewalk rings around all corners.
+/// One enclosed city block extracted from the exact unified road network, with unbroken
+/// perimeter sidewalk rings around all corners and dead-end alleys.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CityBlock {
     pub id: u64,
@@ -36,6 +37,12 @@ pub struct CityBlock {
     pub furnishing_inner_loop: Option<Vec<P2>>,
     /// Inner edge of sidewalk throughway (property / frontage line enclosing buildable core).
     pub sidewalk_inner_loop: Option<Vec<P2>>,
+    /// Exact building-clipped sidewalk shapes (used when buildings constrain the block perimeter).
+    #[serde(default)]
+    pub sidewalk_shapes: Vec<Shape2D>,
+    /// Exact building-fitted urban frontage paving between `sidewalk_inner_loop` and facades.
+    #[serde(default)]
+    pub frontage_shapes: Vec<Shape2D>,
     /// True if block is small/triangular and filled entirely as a pedestrian plaza/island.
     pub solid_pedestrian_island: bool,
     pub area_m2: f64,
@@ -50,6 +57,8 @@ pub struct ExteriorWalkStrip {
     pub side: i8,
     pub kind: StripKind,
     pub polygon: Vec<P2>,
+    #[serde(default)]
+    pub holes: Vec<Vec<P2>>,
 }
 
 /// Continuous pedestrian plaza / shared flush street area.
@@ -112,24 +121,61 @@ fn inside_any_ground_road(p: P2, jlayout: &JunctionLayout) -> bool {
     false
 }
 
-/// Run S4 City Block extraction & continuous block-perimeter sidewalk generation.
+/// Exact inward offset via `i_overlay`, returning all surviving inner shapes (handles concave
+/// alley-indented blocks and automatic splits with zero self-intersections).
+fn exact_inset_shapes(shape: &Shape2D, dist_m: f64) -> Vec<Shape2D> {
+    if dist_m <= 1e-4 {
+        return vec![shape.clone()];
+    }
+    let res = boolean_offset(std::slice::from_ref(shape), -dist_m);
+    if !res.is_empty() {
+        return res;
+    }
+    // Fallback for tiny slivers: try legacy single-ring safe_inset.
+    safe_inset(&shape.outer, dist_m)
+        .and_then(Shape2D::from_outer)
+        .into_iter()
+        .collect()
+}
+
+/// Largest outer ring from a set of shapes (for backward-compatible single-loop fields).
+fn largest_outer(shapes: &[Shape2D]) -> Option<Vec<P2>> {
+    shapes
+        .iter()
+        .max_by(|a, b| a.area().total_cmp(&b.area()))
+        .map(|s| s.outer.clone())
+}
+
+/// Run S4 City Block extraction & continuous block-perimeter sidewalk generation (no buildings).
 pub fn build_blocks_and_sidewalks(
     net: &CleanedNetwork,
     sections: &[CorridorSection],
     jlayout: &JunctionLayout,
     rb: &Rulebook,
 ) -> Result<BlockLayout> {
+    build_blocks_and_sidewalks_with_buildings(net, sections, jlayout, &[], rb)
+}
+
+/// Run S4 Alley-Safe City Block extraction, exact building-clipped sidewalks, and
+/// building-fitted urban frontage generation using `i_overlay` integer-grid booleans.
+pub fn build_blocks_and_sidewalks_with_buildings(
+    net: &CleanedNetwork,
+    sections: &[CorridorSection],
+    jlayout: &JunctionLayout,
+    buildings: &[Vec<P2>],
+    rb: &Rulebook,
+) -> Result<BlockLayout> {
     let curb_h = rb.curb_height()?;
     let furn_w = rb.sidewalk_furnishing_min()?;
     let through_w = rb.sidewalk_throughway_default()?;
     let default_walk = rb.sidewalk_width_residential()?;
+    let max_frontage_reach = rb.sidewalk_width_commercial()? * 4.5;
 
-    // 1. Gather all ground-level outer kerb boundary edges (corridor edges + junction corner fillets)
-    //    for curbed streets, and track shared plazas separately.
-    let mut kerb_segments: Vec<(P2, P2)> = Vec::new();
+    // 1. Collect all ground-level road polygons (corridors + junctions) and shared plazas.
+    let mut ground_road_polys: Vec<Vec<P2>> = Vec::new();
     let mut plazas: Vec<PlazaArea> = Vec::new();
 
-    for (tc, (c, sec)) in jlayout
+    for (tc, (c, _sec)) in jlayout
         .trimmed_corridors
         .iter()
         .zip(net.corridors.iter().zip(sections.iter()))
@@ -144,90 +190,170 @@ pub fn build_blocks_and_sidewalks(
             });
             continue;
         }
-        if !sec.has_kerb {
-            continue;
-        }
-        for w in tc.left_kerb_edge.windows(2) {
-            if dist(w[0], w[1]) > 1e-4 {
-                kerb_segments.push((w[0], w[1]));
-            }
-        }
-        for w in tc.right_kerb_edge.windows(2) {
-            if dist(w[0], w[1]) > 1e-4 {
-                kerb_segments.push((w[0], w[1]));
-            }
+        if tc.carriageway_polygon.len() >= 3 && polygon_area(&tc.carriageway_polygon) > 0.05 {
+            ground_road_polys.push(tc.carriageway_polygon.clone());
         }
     }
-
     for j in &jlayout.junctions {
         if j.level_id != 0 {
             continue;
         }
-        for cf in &j.corner_fillets {
-            for w in cf.kerb_points.windows(2) {
-                if dist(w[0], w[1]) > 1e-4 {
-                    kerb_segments.push((w[0], w[1]));
-                }
-            }
+        if j.polygon.len() >= 3 && polygon_area(&j.polygon) > 0.05 {
+            ground_road_polys.push(j.polygon.clone());
         }
     }
 
-    // 2. Build planar DCEL and extract all minimal enclosed bounded faces (city blocks!).
-    let dcel = PlanarDcel::from_segments(&kerb_segments, 0.08);
-    let raw_faces = dcel.extract_bounded_faces(2.0, 2_500_000.0);
+    // Build spatial indices for buildings and ground roads (O(log N) local clips).
+    let bldg_tree = if !buildings.is_empty() {
+        let items: Vec<BBoxItem> = buildings
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.len() >= 3 && polygon_area(r) >= 1.0)
+            .map(|(id, r)| {
+                let (min, max) = bbox(r);
+                BBoxItem { id, min, max }
+            })
+            .collect();
+        Some(SpatialIndex2D::bulk_load(items))
+    } else {
+        None
+    };
+
+    let road_tree = {
+        let items: Vec<BBoxItem> = ground_road_polys
+            .iter()
+            .enumerate()
+            .map(|(id, r)| {
+                let (min, max) = bbox(r);
+                BBoxItem { id, min, max }
+            })
+            .collect();
+        SpatialIndex2D::bulk_load(items)
+    };
+
+    // 2. Exact snap-rounded union of ALL ground-level road polygons!
+    //    Every interior hole of `unified_roads` is an exact, alley-safe enclosed city block
+    //    (dead-end alleys/stubs cleanly indent the block perimeter instead of dropping it,
+    //    and zero-road-overlap holds by mathematical construction!).
+    let unified_roads = boolean_union(&ground_road_polys);
 
     let mut blocks: Vec<CityBlock> = Vec::new();
     let mut kerb_loops: Vec<Vec<P2>> = Vec::new();
-    for (idx, mut face) in raw_faces.into_iter().enumerate() {
-        ensure_positive_winding(&mut face);
-        let centroid = polygon_centroid(&face);
-        // Exclude road-interior faces (only keep genuine enclosed city blocks / raised islands!).
-        if inside_any_ground_road(centroid, jlayout) {
-            continue;
-        }
-        // Double-check against multi-point probe slightly inset along an edge normal so concave
-        // U-shaped road faces cannot slip through.
-        let p0 = face[0];
-        let p1 = face[1];
-        let mid = [(p0[0] + p1[0]) * 0.5, (p0[1] + p1[1]) * 0.5];
-        let in_n = right_normal(normalize(sub(p1, p0)));
-        let probe = add(mid, scale(in_n, 0.25));
-        if point_in_polygon(probe, &face) && inside_any_ground_road(probe, jlayout) {
-            continue;
-        }
-        // Reject any DCEL face that overlaps a ground carriageway or junction (e.g. a dead-end
-        // stub or unjoined alley sticking into a block loop — prevents sidewalk-in-lane intrusion!).
-        if overlaps_any_ground_road_poly(&face, jlayout) {
-            continue;
-        }
+    let mut block_idx = 0usize;
 
-        let area_m2 = polygon_area(&face);
-        let kerb_inner = inset_polygon(&face, curb_h);
-        let total_sw = (curb_h + furn_w + through_w).max(default_walk);
-        let furn_inner = inset_polygon(&face, curb_h + furn_w);
-        let sw_inner = safe_inset(&face, total_sw);
-        let solid_island = sw_inner.is_none();
+    for shape in &unified_roads {
+        for raw_hole in &shape.holes {
+            let mut face = clean_ring(raw_hole, 1e-4);
+            if face.len() < 3 {
+                continue;
+            }
+            ensure_positive_winding(&mut face);
+            let area_m2 = polygon_area(&face);
+            if !(2.0..=2_500_000.0).contains(&area_m2) {
+                continue;
+            }
+            let centroid = polygon_centroid(&face);
+            // Defensive check: reject only if a completely disconnected road island floats
+            // strictly inside the hole (connected dead-end alleys already indented `face` cleanly).
+            if inside_any_ground_road(centroid, jlayout) || overlaps_any_ground_road_poly(&face, jlayout) {
+                continue;
+            }
+            let Some(block_shape) = Shape2D::from_outer(face.clone()) else {
+                continue;
+            };
 
-        let id = stable_id(
-            "block",
-            &format!("{idx}:{:.1}:{:.1}", centroid[0], centroid[1]),
-        );
-        kerb_loops.push(face.clone());
-        blocks.push(CityBlock {
-            id,
-            kerb_loop: face,
-            kerb_inner_loop: kerb_inner,
-            furnishing_inner_loop: furn_inner,
-            sidewalk_inner_loop: sw_inner,
-            solid_pedestrian_island: solid_island,
-            area_m2,
-        });
+            let kerb_in_shapes = exact_inset_shapes(&block_shape, curb_h);
+            let total_sw = (curb_h + furn_w + through_w).max(default_walk);
+            let furn_in_shapes = exact_inset_shapes(&block_shape, curb_h + furn_w);
+            let sw_in_shapes = boolean_offset(std::slice::from_ref(&block_shape), -total_sw);
+
+            let kerb_inner = largest_outer(&kerb_in_shapes);
+            let furn_inner = largest_outer(&furn_in_shapes);
+            let sw_inner = largest_outer(&sw_in_shapes);
+            let solid_island = sw_in_shapes.is_empty();
+
+            // Gather local buildings intersecting this block.
+            let local_bldgs: Vec<Vec<P2>> = if let Some(ref tree) = bldg_tree {
+                let (bmn, bmx) = bbox(&face);
+                tree.query_aabb(bmn, bmx)
+                    .into_iter()
+                    .map(|bi| buildings[bi].clone())
+                    .collect()
+            } else {
+                Vec::new()
+            };
+
+            // Build exact building-clipped sidewalk shapes: `(kerb_in \ sw_in) \ local_bldgs`.
+            let ped_band = if !kerb_in_shapes.is_empty() {
+                if !sw_in_shapes.is_empty() {
+                    let inner_outers: Vec<Vec<P2>> = sw_in_shapes.iter().map(|s| s.outer.clone()).collect();
+                    boolean_difference(&kerb_in_shapes, &inner_outers)
+                } else {
+                    kerb_in_shapes.clone()
+                }
+            } else {
+                vec![block_shape.clone()]
+            };
+            let sidewalk_shapes = if !local_bldgs.is_empty() {
+                boolean_difference(&ped_band, &local_bldgs)
+            } else {
+                ped_band
+            };
+
+            // Build exact building-fitted urban frontage paving inside `sw_in_shapes`:
+            // `(sw_in \ (deep_core_18m ∪ local_bldgs))`, ONLY when this urban block actually
+            // contains at least one building (leaving open parks/lawns unpaved!).
+            let frontage_shapes = if !local_bldgs.is_empty() && !sw_in_shapes.is_empty() {
+                let deep_core = boolean_offset(&sw_in_shapes, -max_frontage_reach);
+                let mut clips = local_bldgs.clone();
+                for core in &deep_core {
+                    clips.push(core.outer.clone());
+                }
+                boolean_difference(&sw_in_shapes, &clips)
+            } else {
+                Vec::new()
+            };
+
+            let id = stable_id(
+                "block",
+                &format!("{block_idx}:{:.1}:{:.1}", centroid[0], centroid[1]),
+            );
+            block_idx += 1;
+            kerb_loops.push(face.clone());
+            blocks.push(CityBlock {
+                id,
+                kerb_loop: face,
+                kerb_inner_loop: kerb_inner,
+                furnishing_inner_loop: furn_inner,
+                sidewalk_inner_loop: sw_inner,
+                sidewalk_shapes,
+                frontage_shapes,
+                solid_pedestrian_island: solid_island,
+                area_m2,
+            });
+        }
     }
 
+    // Index extracted blocks for fast exterior-strip clipping.
+    let block_tree = {
+        let items: Vec<BBoxItem> = blocks
+            .iter()
+            .enumerate()
+            .map(|(id, b)| {
+                let (min, max) = bbox(&b.kerb_loop);
+                BBoxItem { id, min, max }
+            })
+            .collect();
+        SpatialIndex2D::bulk_load(items)
+    };
+
     // 3. For ground corridors whose left or right kerb does NOT border an extracted interior block
-    //    (e.g., open-boundary corridors, single intersections, cul-de-sacs, rural verge/ditch roads),
-    //    build clean non-overlapping exterior sidewalk/verge strips strictly outside all road polygons.
+    //    (open-boundary corridors, single intersections, cul-de-sacs, rural verge/ditch roads),
+    //    build exact boolean-clipped exterior sidewalk/verge strips guaranteed clear of ALL roads,
+    //    ALL junctions, ALL blocks, ALL buildings, and ALL previously-emitted exterior walks!
     let mut exterior_strips: Vec<ExteriorWalkStrip> = Vec::new();
+    let mut emitted_ext_polys: Vec<(P2, P2, Vec<P2>)> = Vec::new();
+
     for (tc, (c, sec)) in jlayout
         .trimmed_corridors
         .iter()
@@ -236,7 +362,7 @@ pub fn build_blocks_and_sidewalks(
         if tc.level_id != 0 || c.level_kind != LevelKind::Ground || c.shared_plaza || c.is_pedestrian_only() {
             continue;
         }
-        if tc.centerline.len() < 2 {
+        if tc.centerline.len() < 2 || tc.carriageway_polygon.len() < 3 {
             continue;
         }
 
@@ -248,7 +374,7 @@ pub fn build_blocks_and_sidewalks(
             if outer_span <= 0.1 {
                 continue;
             }
-            // Probe midpoint slightly outside kerb to see if an interior CityBlock already owns this side!
+            // Probe midpoint slightly outside kerb to skip sides already enclosed by a CityBlock.
             let mid_i = tc.centerline.len() / 2;
             let p_a = tc.centerline[mid_i.saturating_sub(1)];
             let p_b = tc.centerline[mid_i.min(tc.centerline.len() - 1)];
@@ -256,16 +382,19 @@ pub fn build_blocks_and_sidewalks(
             let rn = right_normal(dir);
             let s_mid = tc.trim_start_m + dist(tc.centerline[0], p_b);
             let h_car = if side_sgn > 0 {
-                sec.carriageway_half_right_at(s_mid)
+                sec.carriageway_half_right_at(s_mid) * tc.right_scale
             } else {
-                sec.carriageway_half_left_at(s_mid)
+                sec.carriageway_half_left_at(s_mid) * tc.left_scale
             };
-            let probe = add(p_b, scale(rn, (side_sgn as f64) * (h_car + outer_span * 0.35)));
-            if blocks.iter().any(|b| point_in_polygon(probe, &b.kerb_loop)) {
+            let probe = add(p_b, scale(rn, (side_sgn as f64) * (h_car + outer_span.min(2.0) * 0.35)));
+            if block_tree
+                .query_aabb(probe, probe)
+                .into_iter()
+                .any(|bi| point_in_polygon(probe, &blocks[bi].kerb_loop))
+            {
                 continue;
             }
 
-            // Build exact exterior ribbon (clipped cleanly clear of any neighboring road/junction!).
             let s0 = tc.trim_start_m;
             let sign_f = side_sgn as f64;
             let inner_edge = offset_polyline_varying(&tc.centerline, |ds| {
@@ -289,23 +418,50 @@ pub fn build_blocks_and_sidewalks(
             let mut rev_outer = outer_edge;
             rev_outer.reverse();
             poly.extend(rev_outer);
-            let mut clean = clean_ring(&poly, 1e-4);
-            ensure_positive_winding(&mut clean);
-            if clean.len() < 3 || polygon_area(&clean) < 0.25 {
+            let Some(strip_shape) = Shape2D::from_outer(poly) else {
                 continue;
+            };
+            let (smn, smx) = bbox(&strip_shape.outer);
+
+            // Collect local clip obstacles: all ground roads/junctions, blocks, buildings, and prior ext strips.
+            let mut clips: Vec<Vec<P2>> = Vec::new();
+            for ri in road_tree.query_aabb(smn, smx) {
+                clips.push(ground_road_polys[ri].clone());
             }
-            // Strict no-intrusion guard: never emit an exterior sidewalk strip that overlaps a road/junction!
-            if overlaps_any_ground_road(&clean, tc, jlayout) {
-                continue;
+            for bi in block_tree.query_aabb(smn, smx) {
+                clips.push(blocks[bi].kerb_loop.clone());
             }
+            if let Some(ref tree) = bldg_tree {
+                for bi in tree.query_aabb(smn, smx) {
+                    clips.push(buildings[bi].clone());
+                }
+            }
+            for (emn, emx, ep) in &emitted_ext_polys {
+                if smn[0] <= emx[0] && smx[0] >= emn[0] && smn[1] <= emx[1] && smx[1] >= emn[1] {
+                    clips.push(ep.clone());
+                }
+            }
+
+            let clipped = boolean_difference(&[strip_shape], &clips);
             let kind = if c.rural_verge_ditch { StripKind::Verge } else { StripKind::SidewalkThroughway };
-            exterior_strips.push(ExteriorWalkStrip {
-                id: stable_id("extwalk", &format!("{}:{side_sgn}", c.id)),
-                corridor_idx: tc.corridor_idx,
-                side: side_sgn,
-                kind,
-                polygon: clean,
-            });
+            for (part_i, sh) in clipped.into_iter().enumerate() {
+                if sh.area() < 0.25 {
+                    continue;
+                }
+                if overlaps_any_ground_road(&sh.outer, tc, jlayout) {
+                    continue;
+                }
+                let (pmn, pmx) = bbox(&sh.outer);
+                emitted_ext_polys.push((pmn, pmx, sh.outer.clone()));
+                exterior_strips.push(ExteriorWalkStrip {
+                    id: stable_id("extwalk", &format!("{}:{side_sgn}:{part_i}", c.id)),
+                    corridor_idx: tc.corridor_idx,
+                    side: side_sgn,
+                    kind,
+                    polygon: sh.outer,
+                    holes: sh.holes,
+                });
+            }
         }
     }
 
@@ -384,5 +540,33 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn alley_indented_block_survives_and_clips_buildings_with_zero_intrusions() {
+        use crate::StreetscapeWorld;
+        use crate::heights::FlatElevation;
+        use crate::ingest::{GlobalFrame, SourceNetwork, SourceWay};
+        use crate::validate::validate_world;
+
+        let mut src = SourceNetwork::empty("alley-block", "us-ca-sf", GlobalFrame::at_lat_lon(37.78, -122.42, 1.0));
+        // 100 m x 100 m city block with a dead-end alley poking 40 m in from the south edge.
+        src.ways.push(SourceWay::simple("s", "South St", "residential", vec![[0.0, 0.0], [100.0, 0.0]]));
+        src.ways.push(SourceWay::simple("n", "North St", "residential", vec![[0.0, 100.0], [100.0, 100.0]]));
+        src.ways.push(SourceWay::simple("w", "West St", "residential", vec![[0.0, 0.0], [0.0, 100.0]]));
+        src.ways.push(SourceWay::simple("e", "East St", "residential", vec![[100.0, 0.0], [100.0, 100.0]]));
+        src.ways.push(SourceWay::simple("alley", "Dead End Pl", "service", vec![[50.0, 0.0], [50.0, 42.0]]));
+        // Building 1: slightly tight to west sidewalk; Building 2: recessed 10 m from north sidewalk.
+        src.buildings.push(vec![[5.5, 55.0], [35.0, 55.0], [35.0, 82.0], [5.5, 82.0]]);
+        src.buildings.push(vec![[62.0, 55.0], [88.0, 55.0], [88.0, 82.0], [62.0, 82.0]]);
+
+        let world = StreetscapeWorld::build(&src, &FlatElevation(0.0)).unwrap();
+        let rep = validate_world(&world);
+        assert!(rep.is_zero_error(), "alley-indented block failed validation: {rep:?}");
+        assert_eq!(world.blocks.blocks.len(), 1, "dead-end alley must indent block, never drop it");
+        assert!(!world.blocks.blocks[0].frontage_shapes.is_empty(), "urban block must emit frontage shapes");
+        assert_eq!(rep.building_in_carriageway, 0);
+        assert_eq!(rep.building_in_sidewalk, 0);
+        assert_eq!(rep.unpaved_urban_frontage_gaps, 0);
     }
 }

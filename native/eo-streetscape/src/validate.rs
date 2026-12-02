@@ -16,7 +16,7 @@
 use crate::StreetscapeWorld;
 use crate::geom2d::{
     BBoxItem, P2, SpatialIndex2D, bbox, dist, distance_to_ring_boundary, point_in_polygon,
-    polygon_area, polygon_centroid, polygons_strictly_overlap,
+    point_in_shape, polygon_area, polygon_centroid, polygons_strictly_overlap,
 };
 use crate::report::ReportDefect;
 use crate::section::StripKind;
@@ -417,7 +417,7 @@ pub fn validate_world(world: &StreetscapeWorld) -> ValidationReport {
     // 11. Building clearance & urban frontage gaps (when source building footprints are supplied).
     if !world.buildings.is_empty() {
         let mut sw_items: Vec<BBoxItem> = Vec::new();
-        let mut ext_walks: Vec<&[P2]> = Vec::new();
+        let mut ext_walks: Vec<&crate::blocks::ExteriorWalkStrip> = Vec::new();
         for ext in &world.blocks.exterior_strips {
             if matches!(
                 ext.kind,
@@ -429,7 +429,7 @@ pub fn validate_world(world: &StreetscapeWorld) -> ValidationReport {
                 let id = ext_walks.len();
                 let (mn, mx) = bbox(&ext.polygon);
                 sw_items.push(BBoxItem { id, min: mn, max: mx });
-                ext_walks.push(&ext.polygon);
+                ext_walks.push(ext);
             }
         }
         let ext_walk_tree = SpatialIndex2D::bulk_load(sw_items);
@@ -459,6 +459,11 @@ pub fn validate_world(world: &StreetscapeWorld) -> ValidationReport {
         }
         for ext in &world.blocks.exterior_strips {
             push_paved(&ext.polygon, &mut paved_polys, &mut paved_items);
+        }
+        for blk in &world.blocks.blocks {
+            for sh in &blk.frontage_shapes {
+                push_paved(&sh.outer, &mut paved_polys, &mut paved_items);
+            }
         }
         for lot in &world.access.parking_lots {
             push_paved(&lot.polygon, &mut paved_polys, &mut paved_items);
@@ -525,10 +530,11 @@ pub fn validate_world(world: &StreetscapeWorld) -> ValidationReport {
             let mut in_sw = false;
             for si in ext_walk_tree.query_aabb(bmn, bmx) {
                 let sw = ext_walks[si];
-                if samples
-                    .iter()
-                    .any(|&pt| point_in_polygon(pt, sw) && distance_to_ring_boundary(pt, sw) > 0.15)
-                {
+                if samples.iter().any(|&pt| {
+                    point_in_polygon(pt, &sw.polygon)
+                        && distance_to_ring_boundary(pt, &sw.polygon) > 0.15
+                        && !sw.holes.iter().any(|h| point_in_polygon(pt, h) || distance_to_ring_boundary(pt, h) <= 0.15)
+                }) {
                     in_sw = true;
                     break;
                 }
@@ -536,20 +542,30 @@ pub fn validate_world(world: &StreetscapeWorld) -> ValidationReport {
             if !in_sw {
                 for blk_i in block_tree.query_aabb(bmn, bmx) {
                     let blk = &world.blocks.blocks[blk_i];
-                    let hits_band = samples.iter().any(|&pt| {
-                        if !point_in_polygon(pt, &blk.kerb_loop)
-                            || distance_to_ring_boundary(pt, &blk.kerb_loop) <= 0.15
-                        {
-                            return false;
-                        }
-                        match &blk.sidewalk_inner_loop {
-                            Some(inner) => {
-                                !point_in_polygon(pt, inner)
-                                    && distance_to_ring_boundary(pt, inner) > 0.15
+                    let hits_band = if !blk.sidewalk_shapes.is_empty() {
+                        samples.iter().any(|&pt| {
+                            blk.sidewalk_shapes.iter().any(|sh| {
+                                point_in_shape(pt, sh)
+                                    && distance_to_ring_boundary(pt, &sh.outer) > 0.15
+                                    && sh.holes.iter().all(|h| distance_to_ring_boundary(pt, h) > 0.15)
+                            })
+                        })
+                    } else {
+                        samples.iter().any(|&pt| {
+                            if !point_in_polygon(pt, &blk.kerb_loop)
+                                || distance_to_ring_boundary(pt, &blk.kerb_loop) <= 0.15
+                            {
+                                return false;
                             }
-                            None => true,
-                        }
-                    });
+                            match &blk.sidewalk_inner_loop {
+                                Some(inner) => {
+                                    !point_in_polygon(pt, inner)
+                                        && distance_to_ring_boundary(pt, inner) > 0.15
+                                }
+                                None => true,
+                            }
+                        })
+                    };
                     if hits_band {
                         in_sw = true;
                         break;
