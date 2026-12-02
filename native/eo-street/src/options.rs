@@ -168,6 +168,11 @@ pub struct StreetOptions {
     /// zones, zero-fight surface cleanup, and retaining-wall verge closure.
     /// Off by default so the legacy `eo-street` builder stays the untouched fallback.
     pub streetscape: bool,
+    /// (`--streetscape-standalone` / `--no-streetscape-standalone`) Render streaming
+    /// `128 m` street tiles directly from `eo-streetscape`'s super-tile S0–S9 mesh
+    /// generator (with exact `i_overlay` alley-safe blocks, building-envelope corridors,
+    /// and native `VertexSemantics`), bypassing legacy ribbon emission. Off by default.
+    pub streetscape_standalone: bool,
     /// (`--frontage-fit` / `--no-frontage-fit`) Emit curb-distance `kerb` coordinates
     /// on frontage quads, corner-return sidewalks, and aprons so SF concrete scoring
     /// extends seamlessly to building facades; extend urban frontage reach up to
@@ -201,6 +206,17 @@ pub fn set_streetscape(on: bool) {
 
 pub fn streetscape() -> bool {
     STREETSCAPE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// `--streetscape-standalone` / `--no-streetscape-standalone` (default: false).
+static STREETSCAPE_STANDALONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_streetscape_standalone(on: bool) {
+    STREETSCAPE_STANDALONE.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn streetscape_standalone() -> bool {
+    STREETSCAPE_STANDALONE.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// `--survey-parking` for every street world this process builds (as `set_tapers`).
@@ -279,6 +295,10 @@ impl StreetOptions {
                 options.streetscape = true;
             } else if arg == "--no-streetscape" {
                 options.streetscape = false;
+            } else if arg == "--streetscape-standalone" {
+                options.streetscape_standalone = true;
+            } else if arg == "--no-streetscape-standalone" {
+                options.streetscape_standalone = false;
             } else if arg == "--frontage-fit" {
                 options.frontage_fit = true;
             } else if arg == "--no-frontage-fit" {
@@ -410,6 +430,7 @@ impl StreetOptions {
             survey_parking: survey_parking(),
             midblock: midblock(),
             streetscape: streetscape(),
+            streetscape_standalone: streetscape_standalone(),
             frontage_fit: frontage_fit(),
             scoring_pitch_m: CaStandards::bundled()?.metric("sidewalk-scoring-grid-sf")?,
         })
@@ -446,6 +467,7 @@ impl StreetOptions {
             (self.survey_parking, "survey-parking-v1"),
             (self.midblock, "midblock-v1"),
             (self.streetscape, "streetscape-v1"),
+            (self.streetscape_standalone, "streetscape-standalone-v1"),
             (self.frontage_fit, "frontage-fit-v1"),
         ] {
             if on {

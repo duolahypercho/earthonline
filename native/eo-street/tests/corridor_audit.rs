@@ -278,3 +278,61 @@ fn sf_frontage_fit_scores_all_sidewalks_and_closes_urban_gaps() {
         m.frontage_gaps_6_to_18m
     );
 }
+
+#[test]
+fn sf_standalone_streetscape_supertile_mesh_audit() {
+    let paths = DataPaths::discover().unwrap();
+    let city = City::load(&paths).unwrap();
+    let elev = ElevationGrid::load(&paths).unwrap();
+    let mut opts = StreetOptions::load().unwrap();
+    opts.streetscape_standalone = true;
+    let lift = opts.open_ground_lift;
+    let rings: Vec<Vec<[f64; 2]>> = city
+        .buildings
+        .iter()
+        .map(|b| b.ring.iter().map(|p| [p[0] as f64, p[1] as f64]).collect())
+        .collect();
+    let w = StreetWorld::build(
+        opts,
+        StreetCity::load().unwrap(),
+        Terrain {
+            grid: Arc::new(elev),
+            carpet_lift: lift,
+        },
+        BuildingIndex::new(rings),
+    );
+
+    let downtown_centers = [
+        [200.0, -400.0],
+        [450.0, -600.0],
+        [700.0, -750.0],
+        [-300.0, 200.0],
+    ];
+    let mut total_tris = 0usize;
+    let mut sidewalk_tris = 0usize;
+    let mut unscored_sidewalk_tris = 0usize;
+    for [x, z] in downtown_centers {
+        let k = eo_street::tile_key(x, z);
+        let mesh = w.tile_mesh(k);
+        assert_eq!(mesh.semantics.len(), mesh.positions.len(), "standalone tile {:?} must carry 1:1 semantics", k);
+        assert!(mesh.positions.iter().all(|p| p[0].is_finite() && p[1].is_finite() && p[2].is_finite()));
+        total_tris += mesh.triangles();
+        for (ti, &layer) in mesh.layers.iter().enumerate() {
+            if layer == Layer::Sidewalk {
+                sidewalk_tris += 1;
+                let i0 = mesh.indices[3 * ti] as usize;
+                let i1 = mesh.indices[3 * ti + 1] as usize;
+                let i2 = mesh.indices[3 * ti + 2] as usize;
+                if mesh.kerb[i0] < 0.0 || mesh.kerb[i1] < 0.0 || mesh.kerb[i2] < 0.0 {
+                    unscored_sidewalk_tris += 1;
+                }
+            }
+        }
+    }
+    eprintln!(
+        "SF --streetscape-standalone downtown audit (4 tiles): total_tris={total_tris}, sidewalk_tris={sidewalk_tris}, unscored_sidewalk_tris={unscored_sidewalk_tris}"
+    );
+    assert!(total_tris > 1_000, "expected substantial standalone streetscape mesh triangles, got {total_tris}");
+    assert!(sidewalk_tris > 100, "expected sidewalk/frontage triangles in standalone tiles");
+    assert_eq!(unscored_sidewalk_tris, 0, "every standalone sidewalk triangle must carry valid scoring kerb >= 0.0");
+}

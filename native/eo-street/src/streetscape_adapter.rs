@@ -24,12 +24,16 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 impl StreetWorld {
-    /// Lazily build and cache the `eo-streetscape` solved world for 128 m tile `key`
-    /// (plus a 32 m neighbor halo so tile boundaries and junctions solve seamlessly).
-    /// Returns `None` when `--streetscape` is off.
+    /// Lazily build and cache the `eo-streetscape` solved world for the streaming tile `key`.
+    /// When `--streetscape-standalone` is enabled, solves and caches a full `512 m` (`4×4` tile)
+    /// super-tile with a `256 m` context halo so full downtown blocks close cleanly and share
+    /// one cached solve across 16 streaming tiles. Returns `None` when both switches are off.
     pub fn streetscape_tile(&self, key: (i32, i32)) -> Option<Arc<StreetscapeWorld>> {
-        if !self.o.streetscape {
+        if !self.o.streetscape && !self.o.streetscape_standalone {
             return None;
+        }
+        if self.o.streetscape_standalone {
+            return self.streetscape_supertile(key);
         }
         if let Some(cached) = self.streetscape_cache.lock().unwrap().get(&key) {
             return cached.clone();
@@ -41,6 +45,235 @@ impl StreetWorld {
         }
         cache.insert(key, built.clone());
         built
+    }
+
+    /// Solve & cache a deterministic `512 m × 512 m` (`4×4` streaming tiles) super-tile
+    /// padded with a `256 m` halo (`1024 m × 1024 m` domain) containing `tile_key`.
+    pub fn streetscape_supertile(&self, tile_key: (i32, i32)) -> Option<Arc<StreetscapeWorld>> {
+        const CORE_TILES: i32 = 4;
+        let st_key = (tile_key.0.div_euclid(CORE_TILES), tile_key.1.div_euclid(CORE_TILES));
+        if let Some(cached) = self.streetscape_cache.lock().unwrap().get(&st_key) {
+            return cached.clone();
+        }
+        let built = self.build_streetscape_supertile(st_key, CORE_TILES, 256.0).map(Arc::new);
+        let mut cache = self.streetscape_cache.lock().unwrap();
+        if cache.len() > 32 {
+            cache.clear();
+        }
+        cache.insert(st_key, built.clone());
+        built
+    }
+
+    /// (`--streetscape-standalone`) Convert `eo-streetscape`'s S9 `StreetscapeTileMesh` for `key`
+    /// directly into a render-ready `TileMesh` with native `StreetMaterial` palette colors,
+    /// curb-distance scoring `kerb`, and exact 32-byte `VertexSemantics`.
+    pub(crate) fn build_standalone_streetscape_tile_mesh(&self, key: (i32, i32)) -> Option<TileMesh> {
+        let sw = self.streetscape_supertile(key)?;
+        let Some(stm) = sw.meshes.tiles.get(&key) else {
+            return Some(TileMesh::default());
+        };
+        let mat = crate::material::StreetMaterial::get();
+        let pack = |rgb: [u8; 3]| -> u32 { crate::mesh::rgba(rgb) };
+        let c_asphalt = pack(mat.asphalt_tint("default"));
+        let c_gutter = pack(mat.tint("gutterPan"));
+        let c_pad = pack(mat.tint("junction"));
+        let c_curb_face = pack(mat.tint("curbFace"));
+        let c_curb_top = pack(mat.tint("curbTop"));
+        let c_walk = pack(mat.tint("sidewalk"));
+        let c_ramp = pack(mat.tint("ramp"));
+        let c_verge = pack(mat.tint("verge"));
+        let c_bike = pack(mat.tint("markingBikeGreen"));
+
+        let map_layer = |sk: SurfaceKind| -> Layer {
+            match sk {
+                SurfaceKind::Asphalt
+                | SurfaceKind::Gutter
+                | SurfaceKind::JunctionPad
+                | SurfaceKind::ParkingLot
+                | SurfaceKind::BikeLane
+                | SurfaceKind::Median => Layer::Carriageway,
+                SurfaceKind::CurbFace | SurfaceKind::RetainingWall => Layer::CurbFace,
+                SurfaceKind::CurbTop => Layer::CurbTop,
+                SurfaceKind::Sidewalk | SurfaceKind::Plaza | SurfaceKind::DrivewayApron => Layer::Sidewalk,
+                SurfaceKind::CurbRamp => Layer::Ramp,
+                SurfaceKind::Verge | SurfaceKind::Grass => Layer::Verge,
+                SurfaceKind::Marking => Layer::Marking,
+            }
+        };
+
+        let pitch = self.o.scoring_pitch_m.max(0.5) as f32;
+        let period = 2.0 * pitch;
+        let wrap_walk_kerb = |d: f32| -> f32 {
+            if !d.is_finite() || d < 0.0 {
+                0.5
+            } else if d <= 6.20 {
+                d
+            } else {
+                let shift = (((d - pitch).max(0.0) / period).floor()) * period;
+                (d - shift).clamp(0.0, 6.20)
+            }
+        };
+
+        let n_verts = stm.positions.len();
+        let mut colors = Vec::with_capacity(n_verts);
+        let mut kerb = Vec::with_capacity(n_verts);
+        for i in 0..n_verts {
+            let sem = stm.semantics[i];
+            let sk = surface_kind_from_u8(sem.surface_kind);
+            let col = match sk {
+                SurfaceKind::Asphalt | SurfaceKind::ParkingLot | SurfaceKind::Median => c_asphalt,
+                SurfaceKind::Gutter => c_gutter,
+                SurfaceKind::JunctionPad => c_pad,
+                SurfaceKind::CurbFace => {
+                    if sem.flags & sem_flags::RED_CURB != 0 {
+                        stm.colors[i]
+                    } else {
+                        c_curb_face
+                    }
+                }
+                SurfaceKind::RetainingWall => c_curb_face,
+                SurfaceKind::CurbTop => c_curb_top,
+                SurfaceKind::Sidewalk | SurfaceKind::Plaza | SurfaceKind::DrivewayApron => c_walk,
+                SurfaceKind::CurbRamp => c_ramp,
+                SurfaceKind::Verge | SurfaceKind::Grass => c_verge,
+                SurfaceKind::BikeLane => c_bike,
+                SurfaceKind::Marking => stm.colors[i],
+            };
+            let k = match sk {
+                SurfaceKind::Sidewalk | SurfaceKind::Plaza | SurfaceKind::DrivewayApron => {
+                    wrap_walk_kerb(sem.gutter_dist_m)
+                }
+                SurfaceKind::CurbFace | SurfaceKind::RetainingWall => sem.uv[1].clamp(0.0, 6.20),
+                SurfaceKind::Asphalt | SurfaceKind::Gutter | SurfaceKind::BikeLane => {
+                    if sem.gutter_dist_m >= 0.0 {
+                        sem.gutter_dist_m.clamp(0.0, 6.20)
+                    } else {
+                        -1.0
+                    }
+                }
+                SurfaceKind::Marking => 0.5,
+                _ => -1.0,
+            };
+            colors.push(col);
+            kerb.push(k);
+        }
+
+        let layers: Vec<Layer> = stm.surface_kinds.iter().copied().map(map_layer).collect();
+        let mut m = TileMesh {
+            positions: stm.positions.clone(),
+            normals: stm.normals.clone(),
+            colors,
+            kerb,
+            indices: stm.indices.clone(),
+            layers,
+            edge_paving: Vec::new(),
+            semantics: stm.semantics.clone(),
+        };
+        self.apply_surface_overlays(key, &mut m);
+        Some(m)
+    }
+
+    fn build_streetscape_supertile(
+        &self,
+        st_key: (i32, i32),
+        core_tiles: i32,
+        halo_m: f64,
+    ) -> Option<StreetscapeWorld> {
+        let tx0 = st_key.0 * core_tiles;
+        let tx1 = tx0 + core_tiles;
+        let tz0 = st_key.1 * core_tiles;
+        let tz1 = tz0 + core_tiles;
+        let min_x = tx0 as f64 * STREET_TILE_M - halo_m;
+        let max_x = tx1 as f64 * STREET_TILE_M + halo_m;
+        let min_z = tz0 as f64 * STREET_TILE_M - halo_m;
+        let max_z = tz1 as f64 * STREET_TILE_M + halo_m;
+        let halo_tiles = (halo_m / STREET_TILE_M).ceil() as i32 + 1;
+
+        let scale = eo_data::groundscale::scale();
+        let mut net = SourceNetwork::empty(
+            &format!("sf-st-{}_{}", st_key.0, st_key.1),
+            "us-ca-sf",
+            GlobalFrame::at_lat_lon(37.778, -122.4194, scale),
+        );
+
+        let mut seen_roads = HashSet::new();
+        for tj in (tz0 - halo_tiles)..(tz1 + halo_tiles) {
+            for ti in (tx0 - halo_tiles)..(tx1 + halo_tiles) {
+                let Some(refs) = self.tiles.get(&(ti, tj)) else { continue };
+                for &(ei, _) in &refs.spans {
+                    let e = &self.plan.entries[ei as usize];
+                    if !seen_roads.insert(e.road) {
+                        continue;
+                    }
+                    let seg = &self.city.segments[e.road];
+                    if seg.points.len() < 2 {
+                        continue;
+                    }
+                    if !polyline_intersects_aabb(&seg.points, min_x, max_x, min_z, max_z) {
+                        continue;
+                    }
+                    let id = seg.street_id.clone().unwrap_or_else(|| seg.id.clone());
+                    let mut sw = SourceWay::simple(&id, &seg.street_name, &seg.highway, seg.points.clone());
+                    sw.oneway = match seg.oneway.as_str() {
+                        "increasing" | "true" | "yes" | "1" => SourceOneway::Forward,
+                        "decreasing" | "-1" => SourceOneway::Reverse,
+                        _ => SourceOneway::Both,
+                    };
+                    sw.lanes = seg.lanes.filter(|l| l.is_finite() && *l >= 1.0).map(|l| l.round() as u32);
+                    if seg.width.is_finite() && seg.width > 1.0 {
+                        sw.width_m = Some(seg.width);
+                    }
+                    sw.sidewalk_right_m = seg.sidewalk_left.or(seg.sidewalk_w);
+                    sw.sidewalk_left_m = seg.sidewalk_right.or(seg.sidewalk_w);
+                    if seg.parking[0] > 0.5 {
+                        sw.parking_right = ParkingSideHint::Parallel;
+                    }
+                    if seg.parking[1] > 0.5 {
+                        sw.parking_left = ParkingSideHint::Parallel;
+                    }
+                    if seg.cycle[0] > 0.5 {
+                        sw.bike_right = true;
+                    }
+                    if seg.cycle[1] > 0.5 {
+                        sw.bike_left = true;
+                    }
+                    sw.median_width_m = (seg.median > 0.2).then_some(seg.median);
+                    sw.bridge = seg.separated;
+                    sw.layer = if seg.separated { 1 } else { 0 };
+                    sw.maxspeed_mps = seg.maxspeed_kmh.filter(|v| *v > 1.0).map(|v| v / 3.6);
+                    net.ways.push(sw);
+                }
+            }
+        }
+        if net.ways.is_empty() {
+            return None;
+        }
+        let (sig_map, xing_map) = self.streetscape_poi_index();
+        for tj in (tz0 - halo_tiles)..(tz1 + halo_tiles) {
+            for ti in (tx0 - halo_tiles)..(tx1 + halo_tiles) {
+                let nk = (ti, tj);
+                if let Some(pts) = sig_map.get(&nk) {
+                    for &p in pts {
+                        if p[0] >= min_x && p[0] <= max_x && p[1] >= min_z && p[1] <= max_z {
+                            net.signals.push(p);
+                        }
+                    }
+                }
+                if let Some(pts) = xing_map.get(&nk) {
+                    for &p in pts {
+                        if p[0] >= min_x && p[0] <= max_x && p[1] >= min_z && p[1] <= max_z {
+                            net.crossings.push(p);
+                        }
+                    }
+                }
+            }
+        }
+        let b_pad = 32.0;
+        net.buildings = self
+            .buildings
+            .rings_in_aabb(min_x - b_pad, max_x + b_pad, min_z - b_pad, max_z + b_pad);
+        let sampler = GridElevationSampler(&self.terrain.grid);
+        StreetscapeWorld::build(&net, &sampler).ok()
     }
 
     /// Roadside furnishing/throughway bands exported by `eo-streetscape` for `eo-props`
@@ -742,6 +975,28 @@ impl StreetWorld {
             });
         }
         mesh.semantics = semantics;
+    }
+}
+
+fn surface_kind_from_u8(v: u8) -> SurfaceKind {
+    match v {
+        0 => SurfaceKind::Asphalt,
+        1 => SurfaceKind::Gutter,
+        2 => SurfaceKind::JunctionPad,
+        3 => SurfaceKind::CurbFace,
+        4 => SurfaceKind::CurbTop,
+        5 => SurfaceKind::Sidewalk,
+        6 => SurfaceKind::CurbRamp,
+        7 => SurfaceKind::Marking,
+        8 => SurfaceKind::Verge,
+        9 => SurfaceKind::Grass,
+        10 => SurfaceKind::DrivewayApron,
+        11 => SurfaceKind::ParkingLot,
+        12 => SurfaceKind::RetainingWall,
+        13 => SurfaceKind::Plaza,
+        14 => SurfaceKind::BikeLane,
+        15 => SurfaceKind::Median,
+        _ => SurfaceKind::Asphalt,
     }
 }
 

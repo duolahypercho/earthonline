@@ -1720,6 +1720,11 @@ impl StreetWorld {
 
     /// The near (full) street surface of one tile.
     pub fn tile_mesh(&self, key: (i32, i32)) -> TileMesh {
+        if self.o.streetscape_standalone {
+            if let Some(m) = self.build_standalone_streetscape_tile_mesh(key) {
+                return m;
+            }
+        }
         let mut m = self.draw_tile(key, true);
         if self.o.pavement_repairs {
             self.finish_paving(key, &mut m);
