@@ -57,7 +57,7 @@ impl StreetWorld {
         }
         let built = self.build_streetscape_supertile(st_key, CORE_TILES, 256.0).map(Arc::new);
         let mut cache = self.streetscape_cache.lock().unwrap();
-        if cache.len() > 32 {
+        if cache.len() > 512 {
             cache.clear();
         }
         cache.insert(st_key, built.clone());
