@@ -1938,6 +1938,17 @@ fn shade(in: VOut) -> vec4<f32> {
 // sf:TURF&LAWN_KEEP+
         hm_w = hm_w * nt_lawn_keep(s.albedo, hm.rgb); // (`--lawn-keep`) a mapped lawn keeps its tone where the image is not green turf
 // sf:end
+        if (SF_URBAN_LOT_GROUND) {
+            // (`--urban-lot-ground`) Keep flat built-up neutral paving lots free of 2 m NAIP
+            // aerial smears (bright rooftop glare, awnings, or warm blobs that trip `hm_cured`).
+            let v_rb = s.albedo.r / max(s.albedo.b, 1e-4);
+            let v_gr = s.albedo.g / max(s.albedo.r, 1e-4);
+            let v_gb = s.albedo.g / max(s.albedo.b, 1e-4);
+            let flat_lot = smoothstep(0.92, 0.96, n.y);
+            let not_green = 1.0 - smoothstep(1.04, 1.10, v_gr) * smoothstep(1.14, 1.22, v_gb);
+            let not_warm = 1.0 - smoothstep(1.22, 1.30, v_rb);
+            hm_w = hm_w * (1.0 - flat_lot * not_green * not_warm);
+        }
         s.albedo = mix(s.albedo, hm.rgb, hm_w);
     }
     hm_ground_w = hm_w; // (cc0.wgsl `hm_cured`: the scans and the turf read the survey's cured grass as grass)
