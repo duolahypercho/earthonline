@@ -865,6 +865,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             "--street-pbr" | "--no-street-pbr"
             | "--street-survey" | "--no-street-survey"
             | "--streetscape" | "--no-streetscape"
+            | "--streetscape-standalone" | "--no-streetscape-standalone"
             | "--streetscape-look" | "--no-streetscape-look"
             | "--frontage-fit" | "--no-frontage-fit"
             | "--urban-lot-ground" | "--no-urban-lot-ground"
@@ -1159,6 +1160,13 @@ pub fn pavement_age() -> bool {
 /// Off by default; the last of it and `--no-streetscape` wins.
 pub fn streetscape() -> bool {
     last_switch("streetscape").unwrap_or(false)
+}
+
+/// `--streetscape-standalone`: opt-in standalone super-tile `eo-streetscape` S0–S9 mesh
+/// generator (bypasses legacy ribbon emission with exact alley-safe blocks and building-fitted
+/// corridors). Off by default; the last of it and `--no-streetscape-standalone` wins.
+pub fn streetscape_standalone() -> bool {
+    last_switch("streetscape-standalone").unwrap_or(false)
 }
 
 /// `--streetscape-look`: layout-driven street & sidewalk PBR/weathering
@@ -2199,6 +2207,7 @@ fn main() -> Result<()> {
     eo_street::options::set_survey_parking(group_switch("survey-parking", "street-survey").unwrap_or(false));
     eo_street::options::set_midblock(group_switch("midblock-crossings", "street-survey").unwrap_or(false));
     eo_street::options::set_streetscape(streetscape());
+    eo_street::options::set_streetscape_standalone(streetscape_standalone());
     eo_street::options::set_frontage_fit(frontage_fit());
     let process_start = Instant::now();
     // `--connect ADDR|local` (online: window, --net-bench, --net-capture), see net.rs.

@@ -728,6 +728,7 @@ impl Flags {
                 | "--street-pbr" | "--no-street-pbr"
                 | "--street-survey" | "--no-street-survey"
                 | "--streetscape" | "--no-streetscape"
+                | "--streetscape-standalone" | "--no-streetscape-standalone"
                 | "--streetscape-look" | "--no-streetscape-look"
                 | "--frontage-fit" | "--no-frontage-fit"
                 | "--urban-lot-ground" | "--no-urban-lot-ground"

@@ -101,6 +101,7 @@ pub struct PlayGlobals {
     survey_parking: Option<bool>,
     midblock_crossings: Option<bool>,
     streetscape: Option<bool>,
+    streetscape_standalone: Option<bool>,
     frontage_fit: Option<bool>,
     rocketbox_motions: Option<bool>,
     palm_detail: Option<bool>,
@@ -149,6 +150,7 @@ impl PlayGlobals {
         if let Some(v) = self.survey_parking { eo_street::options::set_survey_parking(v); }
         if let Some(v) = self.midblock_crossings { eo_street::options::set_midblock(v); }
         if let Some(v) = self.streetscape { eo_street::options::set_streetscape(v); }
+        if let Some(v) = self.streetscape_standalone { eo_street::options::set_streetscape_standalone(v); }
         if let Some(v) = self.frontage_fit { eo_street::options::set_frontage_fit(v); }
         if let Some(v) = self.rocketbox_motions { eo_agents::motion::set_enabled(v); }
         if let Some(v) = self.palm_detail { eo_landmarks::features::set_palm_detail(v); }
@@ -633,6 +635,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--traffic-incidents" | "--no-traffic-incidents" => g.traffic_incidents = Some(s == "--traffic-incidents"),
             "--traffic-emergencies" | "--no-traffic-emergencies" => g.traffic_emergencies = Some(s == "--traffic-emergencies"),
             "--streetscape" | "--no-streetscape" => g.streetscape = Some(s == "--streetscape"),
+            "--streetscape-standalone" | "--no-streetscape-standalone" => g.streetscape_standalone = Some(s == "--streetscape-standalone"),
             "--frontage-fit" | "--no-frontage-fit" => g.frontage_fit = Some(s == "--frontage-fit"),
             "--structure-weather" => a.look.structure_weather = true,
             "--no-structure-weather" => a.look.structure_weather = false,
