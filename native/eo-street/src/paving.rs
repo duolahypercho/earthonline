@@ -195,9 +195,24 @@ impl PavingTile {
                     // A shoulder just beneath the asphalt still competes with
                     // the road at the tire contact. Give the pavement the
                     // same clearance underneath as at a paved junction.
-                    let below = o.marking_lift;
+                    // (`--frontage-fit`) Roadways and junction pads also own their
+                    // street-grade vertical envelope over sidewalks, frontages,
+                    // kerbs, and ramps so no sidewalk or corner apron can bury or
+                    // slash across an adjacent carriageway (e.g. parallel tertiary
+                    // corridors like Market Street), while overpasses stay untouched.
+                    let road_owns_walk = o.frontage_fit
+                        && matches!(f.kind, Surface::Road | Surface::Junction)
+                        && matches!(t.kind, Surface::Walk | Surface::Curb | Surface::Ramp);
+                    let walk_env = (o.curb_face_height * 4.0).max(0.75);
+                    let below = if road_owns_walk {
+                        walk_env
+                    } else {
+                        o.marking_lift
+                    };
                     let above = if t.kind == Surface::Bank {
                         o.verge_max_drop
+                    } else if road_owns_walk {
+                        walk_env
                     } else {
                         o.junction_paint_lift
                     };
@@ -348,7 +363,12 @@ impl StreetWorld {
                     + e.walks[0]
                         .max(e.walks[1])
                         .max(self.o.ramp_run + self.o.curb_top_width);
-                let extent = (width + self.o.frontage_reach).max(
+                let reach = if self.o.frontage_fit {
+                    self.o.frontage_reach * 3.0
+                } else {
+                    self.o.frontage_reach
+                };
+                let extent = (width + reach).max(
                     self.city.segments[e.road].right_of_way.unwrap_or(0.) * 0.5
                         + self.o.frontage_past_line,
                 );

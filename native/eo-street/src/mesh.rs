@@ -890,6 +890,9 @@ impl StreetWorld {
                 return if t <= limit + o.frontage_past_line + 1e-6 || to_line.is_none() { t } else { to_line.unwrap_or(0.0) };
             }
             if self.on_other_carriageway(x, z, ei) {
+                if o.frontage_fit {
+                    return (t - step).max(0.0);
+                }
                 return if t <= limit { 0.0 } else { to_line.unwrap_or(0.0) };
             }
             t += step;

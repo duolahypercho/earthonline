@@ -336,3 +336,159 @@ fn sf_standalone_streetscape_supertile_mesh_audit() {
     assert!(sidewalk_tris > 100, "expected sidewalk/frontage triangles in standalone tiles");
     assert_eq!(unscored_sidewalk_tris, 0, "every standalone sidewalk triangle must carry valid scoring kerb >= 0.0");
 }
+
+#[test]
+fn sf_market_street_corridor_coverage_and_clearance() {
+    let paths = DataPaths::discover().unwrap();
+    let city = City::load(&paths).unwrap();
+    let elev = ElevationGrid::load(&paths).unwrap();
+    let rings: Vec<Vec<[f64; 2]>> = city
+        .buildings
+        .iter()
+        .map(|b| b.ring.iter().map(|p| [p[0] as f64, p[1] as f64]).collect())
+        .collect();
+    let elev_arc = Arc::new(elev);
+
+    // 1. Standalone streetscape Market St corridor continuity from 3rd St to Montgomery:
+    //    no vanished block between (1754, -1337) and (1980, -1560) and terrain draping within 1.5 m.
+    let mut opts_st = StreetOptions::load().unwrap();
+    opts_st.streetscape_standalone = true;
+    let w_st = StreetWorld::build(
+        opts_st.clone(),
+        StreetCity::load().unwrap(),
+        Terrain {
+            grid: elev_arc.clone(),
+            carpet_lift: opts_st.open_ground_lift,
+        },
+        BuildingIndex::new(rings.clone()),
+    );
+    let mkt_tiles = [
+        eo_street::tile_key(1754.3, -1336.8),
+        eo_street::tile_key(1845.0, -1425.0),
+        eo_street::tile_key(1880.0, -1460.0),
+        eo_street::tile_key(1950.0, -1530.0),
+    ];
+    let mut unique_tiles = mkt_tiles.to_vec();
+    unique_tiles.sort_unstable();
+    unique_tiles.dedup();
+    let mut all_road_tris: Vec<[[f64; 3]; 3]> = Vec::new();
+    for k in &unique_tiles {
+        let m = w_st.tile_mesh(*k);
+        for (ti, &layer) in m.layers.iter().enumerate() {
+            if layer == Layer::Carriageway {
+                let tri = [0, 1, 2].map(|v| {
+                    let p = m.positions[m.indices[3 * ti + v] as usize];
+                    [p[0] as f64, p[1] as f64, p[2] as f64]
+                });
+                all_road_tris.push(tri);
+            }
+        }
+    }
+    let point_in_tri_xz = |px: f64, pz: f64, t: &[[f64; 3]; 3]| -> Option<f64> {
+        let (ax, az) = (t[0][0], t[0][2]);
+        let (bx, bz) = (t[1][0], t[1][2]);
+        let (cx, cz) = (t[2][0], t[2][2]);
+        let det = (bx - ax) * (cz - az) - (bz - az) * (cx - ax);
+        if det.abs() < 1e-9 {
+            return None;
+        }
+        let u = ((px - ax) * (cz - az) - (pz - az) * (cx - ax)) / det;
+        let v = ((bx - ax) * (pz - az) - (bz - az) * (px - ax)) / det;
+        if u >= -1e-4 && v >= -1e-4 && u + v <= 1.0 + 1e-4 {
+            Some(t[0][1] + u * (t[1][1] - t[0][1]) + v * (t[2][1] - t[0][1]))
+        } else {
+            None
+        }
+    };
+    let probes = [
+        (1775.0, -1357.0),
+        (1805.9, -1386.1),
+        (1835.0, -1415.0),
+        (1855.0, -1435.0),
+        (1872.9, -1452.6),
+        (1895.0, -1474.0),
+        (1915.8, -1495.0),
+        (1945.0, -1524.0),
+    ];
+    let mut covered = 0usize;
+    let mut max_terrain_err = 0.0f64;
+    for &(px, pz) in &probes {
+        let g = w_st.ground(px, pz);
+        if let Some(y) = all_road_tris
+            .iter()
+            .filter_map(|t| point_in_tri_xz(px, pz, t))
+            .min_by(|a, b| (a - g).abs().total_cmp(&(b - g).abs()))
+        {
+            covered += 1;
+            max_terrain_err = max_terrain_err.max((y - g).abs());
+        }
+    }
+    eprintln!(
+        "Market St standalone probe coverage: {covered}/{} probes hit carriageway, max |y - ground| = {max_terrain_err:.3} m",
+        probes.len()
+    );
+    assert!(
+        covered >= 7,
+        "Market St standalone corridor must stay continuous across 3rd..Montgomery, only {covered}/{} probes hit",
+        probes.len()
+    );
+    assert!(
+        max_terrain_err < 1.5,
+        "Market St standalone mesh must drape cleanly onto terrain (< 1.5 m), got {max_terrain_err:.3} m"
+    );
+
+    // 2. --frontage-fit Market St sidewalk-over-carriageway clipping verification vs baseline.
+    let count_walk_over_road = |frontage_fit: bool| -> usize {
+        let mut opts = StreetOptions::load().unwrap();
+        opts.frontage_fit = frontage_fit;
+        let w = StreetWorld::build(
+            opts.clone(),
+            StreetCity::load().unwrap(),
+            Terrain {
+                grid: elev_arc.clone(),
+                carpet_lift: opts.open_ground_lift,
+            },
+            BuildingIndex::new(rings.clone()),
+        );
+        let mut hits = 0usize;
+        for k in &unique_tiles {
+            let m = w.tile_mesh(*k);
+            let mut road_tris = Vec::new();
+            for (ti, &layer) in m.layers.iter().enumerate() {
+                if layer == Layer::Carriageway {
+                    road_tris.push([0, 1, 2].map(|v| {
+                        let p = m.positions[m.indices[3 * ti + v] as usize];
+                        [p[0] as f64, p[1] as f64, p[2] as f64]
+                    }));
+                }
+            }
+            for (ti, &layer) in m.layers.iter().enumerate() {
+                if layer != Layer::Sidewalk {
+                    continue;
+                }
+                let tri = [0, 1, 2].map(|v| {
+                    let p = m.positions[m.indices[3 * ti + v] as usize];
+                    [p[0] as f64, p[1] as f64, p[2] as f64]
+                });
+                let cx = (tri[0][0] + tri[1][0] + tri[2][0]) / 3.0;
+                let cy = (tri[0][1] + tri[1][1] + tri[2][1]) / 3.0;
+                let cz = (tri[0][2] + tri[1][2] + tri[2][2]) / 3.0;
+                if road_tris
+                    .iter()
+                    .filter_map(|rt| point_in_tri_xz(cx, cz, rt))
+                    .any(|ry| (cy - ry).abs() < 0.6)
+                {
+                    hits += 1;
+                }
+            }
+        }
+        hits
+    };
+    let base_over = count_walk_over_road(false);
+    let fit_over = count_walk_over_road(true);
+    eprintln!("Market St sidewalk-over-carriageway triangles: baseline={base_over} -> --frontage-fit={fit_over}");
+    assert!(
+        fit_over * 4 <= base_over.max(4),
+        "expected --frontage-fit to slash Market St sidewalk-over-carriageway overlaps (>75% reduction): baseline={base_over}, fit={fit_over}"
+    );
+}
