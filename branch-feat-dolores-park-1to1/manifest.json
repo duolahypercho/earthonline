@@ -1,0 +1,58 @@
+{
+  "title": "Mission Dolores Park 1:1 hardscape, landmarks, 3D lawn blades and botanical PBR",
+  "base": "origin/main (b3db4f7c)",
+  "after": "feat/dolores-park-1to1 (cbe8634b)",
+  "createdAt": "2026-12-02T20:40:45.360399+00:00",
+  "diffThreshold": 24,
+  "embedded": false,
+  "pairs": [
+    {
+      "id": "dolores-hero-ne",
+      "name": "dolores-hero-ne",
+      "note": "Full park SW-to-NE hero view: organic playground, red footbridge, 3D curved grass blades + clover drifts, alpha-cutout PBR palms/eucalyptus/pink plum, Mission High, 601 Dolores, clone-free picnickers, and SF sky/aerial haze",
+      "before": "before/dolores-hero-ne.png",
+      "after": "after/dolores-hero-ne.png",
+      "beforeSHA256": "836d73042c17be9fd7e39943f21f8ddc0275387175be828da1fdbfc56bd30fa7",
+      "afterSHA256": "c4dae1528e0102394206b0e914e15b745c575f3ca4b06577f18b80d87ad534d9",
+      "identical": false,
+      "changedPercent": 78.97,
+      "diff": "diff/dolores-hero-ne.png"
+    },
+    {
+      "id": "dolores-macro-detail",
+      "name": "dolores-macro-detail",
+      "note": "Close-up botanical PBR & hardscape: serrated Washingtonia fan palm + silver-taupe ringed bark + lacy concrete shadow, rounded crimson Metrosideros + Phormium flax, structural red footbridge + walkers, live oaks and weeping eucalyptus",
+      "before": "before/dolores-macro-detail.png",
+      "after": "after/dolores-macro-detail.png",
+      "beforeSHA256": "2675c3eeaebd307acd197408b954ff346d7df14c07be4d1c809d17fe92e5dee8",
+      "afterSHA256": "5f18b7644be82ed074bb20782395849c39b2a91bb7f5829f007a572eff27156e",
+      "identical": false,
+      "changedPercent": 74.85,
+      "diff": "diff/dolores-macro-detail.png"
+    },
+    {
+      "id": "dolores-mission-high",
+      "name": "dolores-mission-high",
+      "note": "Mission High School landmark replacing generic high-rise box: Spanish Colonial Revival clock tower with 48x18 turquoise/gold mosaic dome, terracotta roofs, NW annex, Canary date palm, and candid lawn visitors",
+      "before": "before/dolores-mission-high.png",
+      "after": "after/dolores-mission-high.png",
+      "beforeSHA256": "5ac21e7f7e4da4e3055b4caeb480be5d6ee3c4422b2872cedf9ee80deadf15d3",
+      "afterSHA256": "ee6de0e1adf1c381097f92b40a43a5726892c1cad766f147b38b95af5c353b01",
+      "identical": false,
+      "changedPercent": 80.02,
+      "diff": "diff/dolores-mission-high.png"
+    },
+    {
+      "id": "dolores-church-601",
+      "name": "dolores-church-601",
+      "note": "Dolores St landmarks replacing generic blocks: 601 Dolores red-brick Gothic Revival church, 651 Dolores spun-bronze dome, wind-leaning Washingtonia fan palms, and feathered Canary Island date palms",
+      "before": "before/dolores-church-601.png",
+      "after": "after/dolores-church-601.png",
+      "beforeSHA256": "18a88287c9963064e362fbe17343a1bbeb78a4919911269d72682a11692c2468",
+      "afterSHA256": "69263c770676655a8460d0d9b67d9f33b9e3077d07a1cd69b92bab10163344d5",
+      "identical": false,
+      "changedPercent": 72.74,
+      "diff": "diff/dolores-church-601.png"
+    }
+  ]
+}
