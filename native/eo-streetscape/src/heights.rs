@@ -188,6 +188,33 @@ impl HeightSolution {
         }
         y_sum / w_sum.max(1e-9)
     }
+
+    /// Evaluate smooth ground-draped elevation inside a junction area: exact mouth datum weld
+    /// within 1 m of every incident corridor mouth, transitioning smoothly to the local terrain
+    /// across wide sloped intersections (`level_id == 0`) so outer corners never hover or sink.
+    pub fn junction_surface_y_on_terrain(
+        &self,
+        j: &JunctionArea,
+        xz: P2,
+        terrain: &dyn ElevationSampler,
+    ) -> f64 {
+        let mouth_y = self.junction_surface_y(j, xz);
+        if j.level_id != 0 {
+            return mouth_y;
+        }
+        let ground_y = terrain.sample_ground(xz[0], xz[1]) + self.road_lift_m;
+        let mut d_mouth = f64::INFINITY;
+        for m in &j.leg_mouths {
+            let (_, _, d) = crate::geom2d::project_point_to_segment(xz, m.left_pt, m.right_pt);
+            d_mouth = d_mouth.min(d);
+        }
+        if !d_mouth.is_finite() {
+            return ground_y;
+        }
+        let t = ((d_mouth - 1.0) / 3.0).clamp(0.0, 1.0);
+        let smooth = t * t * (3.0 - 2.0 * t);
+        mouth_y + (ground_y - mouth_y) * smooth
+    }
 }
 
 /// Solve S8 unified 3D elevations after 2D layout is complete.

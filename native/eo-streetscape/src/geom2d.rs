@@ -236,6 +236,61 @@ pub fn slice_polyline(pts: &[P2], s0: f64, s1: f64) -> Vec<P2> {
     dedupe_polyline(&out, 1e-5)
 }
 
+/// Insert evenly spaced vertices along any polyline segment longer than `max_step_m`
+/// so curved or hilly corridors drape accurately over undulating terrain without chord sag.
+pub fn resample_polyline(pts: &[P2], max_step_m: f64) -> Vec<P2> {
+    if pts.len() < 2 || !max_step_m.is_finite() || max_step_m <= 0.1 {
+        return pts.to_vec();
+    }
+    let mut out = Vec::with_capacity(pts.len() * 2);
+    out.push(pts[0]);
+    for w in pts.windows(2) {
+        let d = dist(w[0], w[1]);
+        if d > max_step_m {
+            let n = (d / max_step_m).ceil() as usize;
+            for k in 1..n {
+                let t = k as f64 / n as f64;
+                out.push([
+                    w[0][0] + (w[1][0] - w[0][0]) * t,
+                    w[0][1] + (w[1][1] - w[0][1]) * t,
+                ]);
+            }
+        }
+        out.push(w[1]);
+    }
+    out
+}
+
+/// Deterministic longest-edge midpoint subdivision of a 2D triangle until all edges
+/// are `<= max_edge_m` (or `max_depth` is reached). Adjacent triangles sharing a longest
+/// edge split at the exact same midpoint, keeping terrain-draped surfaces watertight.
+pub fn subdivide_tri_2d(tri: [P2; 3], max_edge_m: f64, max_depth: u8) -> Vec<[P2; 3]> {
+    let mut out = Vec::new();
+    fn rec(t: [P2; 3], max_e2: f64, depth: u8, out: &mut Vec<[P2; 3]>) {
+        let d01 = len_sq(sub(t[1], t[0]));
+        let d12 = len_sq(sub(t[2], t[1]));
+        let d20 = len_sq(sub(t[0], t[2]));
+        let max_d = d01.max(d12).max(d20);
+        if depth == 0 || max_d <= max_e2 {
+            out.push(t);
+            return;
+        }
+        let (a, b, c) = if d01 >= d12 && d01 >= d20 {
+            (t[0], t[1], t[2])
+        } else if d12 >= d20 {
+            (t[1], t[2], t[0])
+        } else {
+            (t[2], t[0], t[1])
+        };
+        let m = [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5];
+        rec([c, a, m], max_e2, depth - 1, out);
+        rec([c, m, b], max_e2, depth - 1, out);
+    }
+    let max_e = max_edge_m.max(0.5);
+    rec(tri, max_e * max_e, max_depth, &mut out);
+    out
+}
+
 /// Closest point on segment `ab` to `p`: returns `(closest_pt, t in [0,1], dist)`.
 pub fn project_point_to_segment(p: P2, a: P2, b: P2) -> (P2, f64, f64) {
     let ab = sub(b, a);

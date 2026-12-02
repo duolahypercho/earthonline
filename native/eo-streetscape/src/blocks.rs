@@ -190,7 +190,13 @@ pub fn build_blocks_and_sidewalks_with_buildings(
             });
             continue;
         }
-        if tc.carriageway_polygon.len() >= 3 && polygon_area(&tc.carriageway_polygon) > 0.05 {
+        if !tc.clipped_shapes.is_empty() {
+            for sh in &tc.clipped_shapes {
+                if sh.outer.len() >= 3 && sh.area() > 0.05 {
+                    ground_road_polys.push(sh.outer.clone());
+                }
+            }
+        } else if tc.carriageway_polygon.len() >= 3 && polygon_area(&tc.carriageway_polygon) > 0.05 {
             ground_road_polys.push(tc.carriageway_polygon.clone());
         }
     }

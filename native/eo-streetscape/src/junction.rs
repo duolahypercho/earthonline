@@ -41,6 +41,11 @@ pub struct TrimmedCorridor {
     pub right_kerb_edge: Vec<P2>,
     /// Closed carriageway polygon (positive winding), exact match at both mouths.
     pub carriageway_polygon: Vec<P2>,
+    /// Non-empty when exact 2D boolean subtraction clipped an overlap against an adjacent
+    /// junction or wider parallel corridor; `mesh.rs` emits these exact shapes instead of
+    /// deleting the entire corridor.
+    #[serde(default)]
+    pub clipped_shapes: Vec<crate::geom2d::Shape2D>,
     /// Start mouth edge `[left_pt, right_pt]` in corridor local frame.
     pub start_mouth: [P2; 2],
     /// End mouth edge `[left_pt, right_pt]` in corridor local frame.
@@ -324,9 +329,12 @@ pub fn build_junctions(
                     || ca.end_cluster == cb.start_cluster
                     || ca.end_cluster == cb.end_cluster;
 
-                // Parallel side-by-side corridors (e.g. unmerged divided arterials/frontage roads):
-                // retreat each corridor's facing side smoothly toward their Voronoi midline!
-                if !share_cluster && dot(dir_a, dir_b).abs() > 0.72 {
+                // Parallel side-by-side corridors (e.g. unmerged divided arterials/frontage roads
+                // or acute parallel Market St forks): retreat each corridor's facing side smoothly
+                // toward their Voronoi midline instead of eating the corridor's length!
+                if (!share_cluster && dot(dir_a, dir_b).abs() > 0.72)
+                    || (share_cluster && dot(dir_a, dir_b).abs() > 0.88)
+                {
                     let mid_a = tci.centerline[tci.centerline.len() / 2];
                     let mid_b = tcj.centerline[tcj.centerline.len() / 2];
                     let mut clamped = false;
@@ -408,79 +416,50 @@ pub fn build_junctions(
         junctions = build_junction_areas(net, sections, &trimmed_corridors, &cluster_trims, lane_w, corner_r_min, corner_r_max, ramp_w, ramp_run);
     }
 
-    // Drop any corridor that was completely consumed inside merged/adjacent junction polygons
-    // or remains a duplicate overlapping ribbon on top of a wider same-level corridor!
-    for tc in &mut trimmed_corridors {
-        let overlaps_any = junctions.iter().any(|j| {
-            j.level_id == tc.level_id
-                && j.polygon.len() >= 3
-                && crate::geom2d::polygons_strictly_overlap(&tc.carriageway_polygon, &j.polygon, 0.10)
-        });
-        if overlaps_any {
-            tc.carriageway_polygon.clear();
-            tc.left_kerb_edge.clear();
-            tc.right_kerb_edge.clear();
-        }
-    }
-    let n_tc = trimmed_corridors.len();
-    let mut suppress_tc = vec![false; n_tc];
-    for a in 0..n_tc {
-        if suppress_tc[a] || trimmed_corridors[a].carriageway_polygon.len() < 3 {
+    // Step 1: Resolve any remaining overlapping same-level junction polygons via exact 2D
+    // boolean subtraction (keep higher-degree / larger primary junction intact; trim the
+    // subordinate junction cleanly instead of deleting it and leaving a hole in the street!).
+    let n_j = junctions.len();
+    let mut keep_j = vec![true; n_j];
+    // Order by (degree DESC, area DESC) so primary intersections always win cleanly.
+    let mut j_order: Vec<usize> = (0..n_j).collect();
+    j_order.sort_by(|&a, &b| {
+        let da = junctions[a].leg_mouths.len();
+        let db = junctions[b].leg_mouths.len();
+        db.cmp(&da).then_with(|| {
+            crate::geom2d::polygon_area(&junctions[b].polygon)
+                .total_cmp(&crate::geom2d::polygon_area(&junctions[a].polygon))
+        })
+    });
+    for oi in 0..j_order.len() {
+        let a = j_order[oi];
+        if !keep_j[a] || junctions[a].polygon.len() < 3 {
             continue;
         }
-        for b in (a + 1)..n_tc {
-            if suppress_tc[b]
-                || trimmed_corridors[b].level_id != trimmed_corridors[a].level_id
-                || trimmed_corridors[b].carriageway_polygon.len() < 3
+        for oj in (oi + 1)..j_order.len() {
+            let b = j_order[oj];
+            if !keep_j[b]
+                || junctions[a].level_id != junctions[b].level_id
+                || junctions[b].polygon.len() < 3
             {
                 continue;
             }
             if crate::geom2d::polygons_strictly_overlap(
-                &trimmed_corridors[a].carriageway_polygon,
-                &trimmed_corridors[b].carriageway_polygon,
-                0.10,
+                &junctions[a].polygon,
+                &junctions[b].polygon,
+                0.08,
             ) {
-                let area_a = crate::geom2d::polygon_area(&trimmed_corridors[a].carriageway_polygon);
-                let area_b = crate::geom2d::polygon_area(&trimmed_corridors[b].carriageway_polygon);
-                if area_a >= area_b {
-                    suppress_tc[b] = true;
+                let subj = crate::geom2d::Shape2D {
+                    outer: junctions[b].polygon.clone(),
+                    holes: junctions[b].holes.clone(),
+                };
+                let mut diff = crate::geom2d::boolean_difference(&[subj], &[junctions[a].polygon.clone()]);
+                diff.retain(|sh| sh.area() >= 1.0);
+                if let Some(best) = diff.into_iter().max_by(|x, y| x.area().total_cmp(&y.area())) {
+                    junctions[b].polygon = best.outer;
+                    junctions[b].holes = best.holes;
                 } else {
-                    suppress_tc[a] = true;
-                    break;
-                }
-            }
-        }
-    }
-    for (ci, tc) in trimmed_corridors.iter_mut().enumerate() {
-        if suppress_tc[ci] {
-            tc.carriageway_polygon.clear();
-            tc.left_kerb_edge.clear();
-            tc.right_kerb_edge.clear();
-        }
-    }
-
-    // Resolve any rare remaining pair of overlapping adjacent junction polygons on the same level
-    // by shrinking the smaller junction's excess outer perimeter or deduplicating absorbed clusters.
-    let n_j = junctions.len();
-    let mut keep_j = vec![true; n_j];
-    for a in 0..n_j {
-        if !keep_j[a] {
-            continue;
-        }
-        for b in (a + 1)..n_j {
-            if !keep_j[b] || junctions[a].level_id != junctions[b].level_id {
-                continue;
-            }
-            if crate::geom2d::polygons_strictly_overlap(&junctions[a].polygon, &junctions[b].polygon, 0.10) {
-                // Keep the higher-degree / larger primary junction polygon and let the subordinate
-                // 2-leg bend yield cleanly to avoid competing junction slabs.
-                let deg_a = junctions[a].leg_mouths.len();
-                let deg_b = junctions[b].leg_mouths.len();
-                if deg_a >= deg_b {
                     keep_j[b] = false;
-                } else {
-                    keep_j[a] = false;
-                    break;
                 }
             }
         }
@@ -490,6 +469,107 @@ pub fn build_junctions(
         .enumerate()
         .filter_map(|(i, j)| if keep_j[i] { Some(j) } else { None })
         .collect();
+
+    // Step 2: Resolve any residual corridor-vs-junction overlap via exact 2D boolean subtraction
+    // (never wipe out an entire 90 m boulevard block just because one corner grazed a junction!).
+    for tc in &mut trimmed_corridors {
+        if tc.carriageway_polygon.len() < 3 {
+            continue;
+        }
+        let clip_js: Vec<Vec<P2>> = junctions
+            .iter()
+            .filter(|j| {
+                j.level_id == tc.level_id
+                    && j.polygon.len() >= 3
+                    && crate::geom2d::polygons_strictly_overlap(
+                        &tc.carriageway_polygon,
+                        &j.polygon,
+                        0.08,
+                    )
+            })
+            .map(|j| j.polygon.clone())
+            .collect();
+        if clip_js.is_empty() {
+            continue;
+        }
+        if let Some(subj) = crate::geom2d::Shape2D::from_outer(tc.carriageway_polygon.clone()) {
+            let mut diff = crate::geom2d::boolean_difference(&[subj], &clip_js);
+            diff.retain(|sh| sh.area() >= 1.0);
+            if diff.is_empty() {
+                tc.carriageway_polygon.clear();
+                tc.left_kerb_edge.clear();
+                tc.right_kerb_edge.clear();
+                tc.clipped_shapes.clear();
+            } else {
+                diff.sort_by(|x, y| y.area().total_cmp(&x.area()));
+                tc.carriageway_polygon = diff[0].outer.clone();
+                tc.clipped_shapes = diff;
+            }
+        }
+    }
+
+    // Step 3: Resolve any residual corridor-vs-corridor overlap via exact 2D boolean subtraction
+    // (larger corridor keeps its full section; smaller overlapping corridor keeps its exact
+    // non-overlapping remainder instead of disappearing completely).
+    let n_tc = trimmed_corridors.len();
+    let mut tc_order: Vec<usize> = (0..n_tc).collect();
+    tc_order.sort_by(|&a, &b| {
+        crate::geom2d::polygon_area(&trimmed_corridors[b].carriageway_polygon)
+            .total_cmp(&crate::geom2d::polygon_area(&trimmed_corridors[a].carriageway_polygon))
+    });
+    for oi in 0..tc_order.len() {
+        let a = tc_order[oi];
+        if trimmed_corridors[a].carriageway_polygon.len() < 3 {
+            continue;
+        }
+        let level_a = trimmed_corridors[a].level_id;
+        let clips_a: Vec<Vec<P2>> = if trimmed_corridors[a].clipped_shapes.is_empty() {
+            vec![trimmed_corridors[a].carriageway_polygon.clone()]
+        } else {
+            trimmed_corridors[a]
+                .clipped_shapes
+                .iter()
+                .map(|s| s.outer.clone())
+                .collect()
+        };
+        for oj in (oi + 1)..tc_order.len() {
+            let b = tc_order[oj];
+            if trimmed_corridors[b].level_id != level_a
+                || trimmed_corridors[b].carriageway_polygon.len() < 3
+            {
+                continue;
+            }
+            let overlaps = clips_a.iter().any(|ca| {
+                crate::geom2d::polygons_strictly_overlap(
+                    ca,
+                    &trimmed_corridors[b].carriageway_polygon,
+                    0.08,
+                )
+            });
+            if !overlaps {
+                continue;
+            }
+            let subj_b: Vec<crate::geom2d::Shape2D> = if trimmed_corridors[b].clipped_shapes.is_empty() {
+                crate::geom2d::Shape2D::from_outer(trimmed_corridors[b].carriageway_polygon.clone())
+                    .into_iter()
+                    .collect()
+            } else {
+                trimmed_corridors[b].clipped_shapes.clone()
+            };
+            let mut diff = crate::geom2d::boolean_difference(&subj_b, &clips_a);
+            diff.retain(|sh| sh.area() >= 1.0);
+            if diff.is_empty() {
+                trimmed_corridors[b].carriageway_polygon.clear();
+                trimmed_corridors[b].left_kerb_edge.clear();
+                trimmed_corridors[b].right_kerb_edge.clear();
+                trimmed_corridors[b].clipped_shapes.clear();
+            } else {
+                diff.sort_by(|x, y| y.area().total_cmp(&x.area()));
+                trimmed_corridors[b].carriageway_polygon = diff[0].outer.clone();
+                trimmed_corridors[b].clipped_shapes = diff;
+            }
+        }
+    }
 
     Ok(JunctionLayout { trimmed_corridors, junctions })
 }
@@ -543,6 +623,7 @@ fn build_trimmed_corridors(
             left_kerb_edge,
             right_kerb_edge,
             carriageway_polygon,
+            clipped_shapes: Vec::new(),
             start_mouth,
             end_mouth,
         });
