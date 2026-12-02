@@ -1,0 +1,38 @@
+{
+ "base": "the same build with --no-sign-legends --no-even-sign-strokes (the previous output)",
+ "after": "the same build, defaults",
+ "pairs": [
+  {
+   "name": "a-close-three-stack",
+   "before": "before/a-close-three-stack.png",
+   "after": "after/a-close-three-stack.png",
+   "diff": "diff/a-close-three-stack.png",
+   "changedPercent": 8.6724609375,
+   "note": "posted three-stack at 2.5 m: this spot draws the battered wear"
+  },
+  {
+   "name": "b-three-stack",
+   "before": "before/b-three-stack.png",
+   "after": "after/b-three-stack.png",
+   "diff": "diff/b-three-stack.png",
+   "changedPercent": 2.3971679687500003,
+   "note": "the same stack from down the walk"
+  },
+  {
+   "name": "c-pole-pair",
+   "before": "before/c-pole-pair.png",
+   "after": "after/c-pole-pair.png",
+   "diff": "diff/c-pole-pair.png",
+   "changedPercent": 2.08837890625,
+   "note": "a pair strapped to a trolley support pole: this spot draws the rusty wear"
+  },
+  {
+   "name": "lettering",
+   "before": "before/lettering.png",
+   "after": "after/lettering.png",
+   "diff": "diff/lettering.png",
+   "changedPercent": 8.737113402061855,
+   "note": "the faces as printed (sheet render, not in-game); the real FHWA R7-8 at right for reference, unchanged"
+  }
+ ]
+}
