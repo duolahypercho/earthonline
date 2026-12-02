@@ -1,0 +1,186 @@
+{
+  "title": "Round 2 Overview Optimization (PR #34 b4dd98c7 -> perf/overview-10ms 04b70b16)",
+  "machine": "Apple M5 Ultra (Metal, 1920x1080, 5 interleaved pairs x 180 measured frames, shared host)",
+  "metrics": [
+    {
+      "name": "overview GPU (hyper)",
+      "unit": "ms",
+      "better": "lower",
+      "before": [
+        12.95,
+        10.77,
+        10.64,
+        10.72,
+        11.13
+      ],
+      "after": [
+        8.17,
+        8.25,
+        9.46,
+        8.5,
+        8.18
+      ],
+      "command": "./target/release/eo-app --bench --quality hyper --segments city_overview --frames 180 --warmup 20 --perf-log"
+    },
+    {
+      "name": "overview wall (hyper)",
+      "unit": "ms",
+      "better": "lower",
+      "before": [
+        13.09,
+        10.83,
+        10.68,
+        10.91,
+        12.86
+      ],
+      "after": [
+        8.18,
+        8.28,
+        9.5,
+        8.62,
+        8.2
+      ],
+      "command": "./target/release/eo-app --bench --quality hyper --segments city_overview --frames 180 --warmup 20 --perf-log"
+    },
+    {
+      "name": "overview p95 (hyper)",
+      "unit": "ms",
+      "better": "lower",
+      "before": [
+        94.4,
+        78.77,
+        87.13,
+        87.25,
+        115.69
+      ],
+      "after": [
+        14.49,
+        13.81,
+        25.33,
+        19.7,
+        14.29
+      ],
+      "command": "./target/release/eo-app --bench --quality hyper --segments city_overview --frames 180 --warmup 20 --perf-log"
+    },
+    {
+      "name": "overview GPU (play-look)",
+      "unit": "ms",
+      "better": "lower",
+      "before": [
+        18.62,
+        18.81,
+        19.12,
+        19.3,
+        18.78
+      ],
+      "after": [
+        13.95,
+        13.71,
+        13.84,
+        13.45,
+        22.72
+      ],
+      "command": "./target/release/eo-app --bench --play-look --quality hyper --segments city_overview --frames 180 --warmup 20 --perf-log"
+    },
+    {
+      "name": "overview early (play-look)",
+      "unit": "ms",
+      "better": "lower",
+      "before": [
+        12.62,
+        12.74,
+        12.86,
+        12.57,
+        12.73
+      ],
+      "after": [
+        8.65,
+        8.81,
+        8.82,
+        8.6,
+        9.3
+      ],
+      "command": "./target/release/eo-app --bench --play-look --quality hyper --segments city_overview --frames 180 --warmup 20 --perf-log"
+    },
+    {
+      "name": "overview p95 (play-look)",
+      "unit": "ms",
+      "better": "lower",
+      "before": [
+        95.6,
+        100.11,
+        99.32,
+        120.21,
+        92.63
+      ],
+      "after": [
+        29.39,
+        21.38,
+        26.08,
+        20.42,
+        33.75
+      ],
+      "command": "./target/release/eo-app --bench --play-look --quality hyper --segments city_overview --frames 180 --warmup 20 --perf-log"
+    },
+    {
+      "name": "overview CPU p95 (play)",
+      "unit": "ms",
+      "better": "lower",
+      "before": [
+        45.48,
+        47.1,
+        45.79,
+        64.19,
+        42.2
+      ],
+      "after": [
+        8.52,
+        6.51,
+        6.6,
+        6.23,
+        6.8
+      ],
+      "command": "./target/release/eo-app --bench --play-look --quality hyper --segments city_overview --frames 180 --warmup 20 --perf-log"
+    },
+    {
+      "name": "overview draws (play)",
+      "unit": "draws",
+      "better": "lower",
+      "before": [
+        31644,
+        31656,
+        31648,
+        31656,
+        31644
+      ],
+      "after": [
+        22465,
+        22451,
+        22468,
+        22460,
+        22465
+      ],
+      "command": "./target/release/eo-app --bench --play-look --quality hyper --segments city_overview --frames 180 --warmup 20 --perf-log"
+    },
+    {
+      "name": "street draws (play)",
+      "unit": "draws",
+      "better": "lower",
+      "before": [
+        10943,
+        10950,
+        10945,
+        10950,
+        10943
+      ],
+      "after": [
+        2504,
+        2501,
+        2503,
+        2501,
+        2504
+      ],
+      "command": "./target/release/eo-app --bench --play-look --quality hyper --segments city_overview --frames 180 --warmup 20 --perf-log"
+    }
+  ]
+}

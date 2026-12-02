@@ -1,0 +1,34 @@
+{
+  "base": "perf/ultra-frame-time (b4dd98c7)",
+  "after": "perf/overview-10ms (04b70b16)",
+  "pairs": [
+    {
+      "name": "city_overview",
+      "before": "before/city_overview.png",
+      "after": "after/city_overview.png",
+      "changedPercent": 0.01,
+      "note": "San Francisco overview at 18 km altitude (--play-look --quality hyper): peninsula, 4x4 street super-tiles, HLOD massing, bridges, clouds, and ocean match (RMSE 0.35/255, MAE 0.08/255)"
+    },
+    {
+      "name": "aerial_downtown",
+      "before": "before/aerial_downtown.png",
+      "after": "after/aerial_downtown.png",
+      "changedPercent": 0.05,
+      "note": "Downtown SF & Bay Bridge oblique aerial (--play-look --quality hyper): towers, far streets, Bay Bridge chunked WireRange cables, water, and East Bay terrain match (RMSE 0.59/255, MAE 0.08/255)"
+    },
+    {
+      "name": "beaver_street",
+      "before": "before/beaver_street.png",
+      "after": "after/beaver_street.png",
+      "changedPercent": 0.01,
+      "note": "21 Beaver St (--play-look --quality hyper): Beaver House timber, garden wall, and surroundings match under enabled house_photo_lod (RMSE 0.89/255, MAE 0.57/255; intra-run TAA RMS 2.45/255)"
+    },
+    {
+      "name": "street_folsom",
+      "before": "before/street_folsom.png",
+      "after": "after/street_folsom.png",
+      "changedPercent": 31.8,
+      "note": "Folsom St (--play-look --quality hyper): static buildings, elevated freeway, asphalt, and trees match; diff is moving foreground traffic advancing between runs plus CITY_STREET restoring SF_AAA_DETAIL parity with CITY_ALL on shaded sidewalk scoring"
+    }
+  ]
+}
