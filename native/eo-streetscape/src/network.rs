@@ -7,8 +7,9 @@
 //! - Tag ground / bridge / ramp / tunnel / cut-and-cover levels and deterministic 64-bit stable IDs.
 
 use crate::geom2d::{
-    P2, arc_lengths, bboxes_overlap, bbox, dedupe_polyline, dist, dot, intersect_segments,
-    normalize, polyline_length, project_point_to_polyline, sample_polyline, slice_polyline, sub,
+    BBoxItem, P2, SpatialIndex2D, arc_lengths, bbox, bboxes_overlap, dedupe_polyline, dist,
+    distance_to_ring_boundary, dot, intersect_segments, normalize, point_in_polygon,
+    polyline_length, project_point_to_polyline, sample_polyline, slice_polyline, sub,
 };
 use crate::ingest::{SourceNetwork, SourceOneway, SourceWay};
 use crate::stable_id;
@@ -123,6 +124,14 @@ pub struct CleanedNetwork {
     pub folded_footways: usize,
     pub merged_divided_pairs: usize,
     pub split_crossings: usize,
+    #[serde(default = "default_frame_scale")]
+    pub frame_scale: f64,
+    #[serde(default)]
+    pub covered_passages_filtered: usize,
+}
+
+fn default_frame_scale() -> f64 {
+    1.0
 }
 
 fn classify_level(w: &SourceWay) -> LevelKind {
@@ -176,16 +185,66 @@ pub fn clean_network(source: &SourceNetwork, rulebook: &Rulebook) -> Result<Clea
     let divided_merge_max_dist = lane_w * 4.5 + rulebook.twltl_width()?;
     let cluster_radius = (lane_w * 1.4 + curb_h * 4.0).max(2.5);
 
+    // 0. Index source building footprints (if supplied) so indoor/covered passages running
+    //    deep through a building footprint are isolated onto an underpass level (`level_id = -1`)
+    //    instead of carving open-air ground carriageways through buildings.
+    let bldg_tree = if !source.buildings.is_empty() {
+        let items: Vec<BBoxItem> = source
+            .buildings
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.len() >= 3)
+            .map(|(id, r)| {
+                let (min, max) = bbox(r);
+                BBoxItem { id, min, max }
+            })
+            .collect();
+        Some(SpatialIndex2D::bulk_load(items))
+    } else {
+        None
+    };
+    let mut covered_passages_filtered = 0usize;
+
     // 1. Separate vehicle/stair/plaza ways from candidate parallel footways/cycleways.
     let mut vehicle_ways: Vec<SourceWay> = Vec::new();
     let mut foot_ways: Vec<SourceWay> = Vec::new();
     for w in &source.ways {
         let pts = dedupe_polyline(&w.points, 1e-3);
-        if pts.len() < 2 || polyline_length(&pts) < 0.05 {
+        let way_len = polyline_length(&pts);
+        if pts.len() < 2 || way_len < 0.05 {
             continue;
         }
         let mut w_clean = w.clone();
         w_clean.points = pts;
+        if w_clean.layer == 0 && !w_clean.bridge && !w_clean.tunnel && !w_clean.cut_and_cover {
+            let mut is_covered = w_clean.covered;
+            if !is_covered {
+                if let Some(ref tree) = bldg_tree {
+                    let cum = arc_lengths(&w_clean.points);
+                    let n_samples = ((way_len / 3.0).ceil() as usize).clamp(3, 32);
+                    let mut inside_cnt = 0usize;
+                    for si in 0..n_samples {
+                        let s = way_len * (si as f64 + 0.5) / n_samples as f64;
+                        let (pt, _) = sample_polyline(&w_clean.points, &cum, s);
+                        let in_b = tree.query_aabb(pt, pt).into_iter().any(|bi| {
+                            let ring = &source.buildings[bi];
+                            point_in_polygon(pt, ring) && distance_to_ring_boundary(pt, ring) > 0.50
+                        });
+                        if in_b {
+                            inside_cnt += 1;
+                        }
+                    }
+                    if inside_cnt * 3 >= n_samples {
+                        is_covered = true;
+                    }
+                }
+            }
+            if is_covered {
+                w_clean.tunnel = true;
+                w_clean.layer = -1;
+                covered_passages_filtered += 1;
+            }
+        }
         if is_foldable_non_motor_way(&w_clean.highway) && !w_clean.stairway && !w_clean.shared_plaza {
             foot_ways.push(w_clean);
         } else {
@@ -812,6 +871,8 @@ pub fn clean_network(source: &SourceNetwork, rulebook: &Rulebook) -> Result<Clea
         folded_footways,
         merged_divided_pairs,
         split_crossings,
+        frame_scale: source.frame.scale,
+        covered_passages_filtered,
     })
 }
 

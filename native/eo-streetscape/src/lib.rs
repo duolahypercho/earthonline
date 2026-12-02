@@ -156,7 +156,7 @@ impl StreetscapeWorld {
     ) -> Result<Self> {
         let coverage = source.coverage_summary();
         let network = network::clean_network(source, rb)?;
-        let sections = section::build_sections(&network, rb)?;
+        let sections = section::build_sections_with_buildings(&network, &source.buildings, rb)?;
         let junctions = junction::build_junctions(&network, &sections, rb)?;
         let blocks = blocks::build_blocks_and_sidewalks(&network, &sections, &junctions, rb)?;
         let access = access::build_access_and_roadside(source, &network, &sections, &junctions, &blocks, rb)?;

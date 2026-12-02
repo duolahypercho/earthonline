@@ -115,6 +115,8 @@ pub struct SourceWay {
     pub bridge: bool,
     pub tunnel: bool,
     pub cut_and_cover: bool,
+    #[serde(default)]
+    pub covered: bool,
     pub layer: i8,
     pub roundabout: bool,
     pub stairway: bool,
@@ -153,6 +155,7 @@ impl SourceWay {
             bridge: false,
             tunnel: false,
             cut_and_cover: false,
+            covered: false,
             layer: 0,
             roundabout: false,
             stairway: false,

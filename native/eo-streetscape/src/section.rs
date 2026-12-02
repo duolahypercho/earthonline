@@ -5,6 +5,10 @@
 //! Mirrors lane order, travel directions, turn pockets, shoulders, and parking
 //! polarity automatically via `rulebook.driving_side()` (`DrivingSide::Right` vs `Left`).
 
+use crate::geom2d::{
+    BBoxItem, P2, SpatialIndex2D, arc_lengths, bbox, dot, intersect_lines, point_in_polygon,
+    polyline_length, right_normal, sample_polyline, sub,
+};
 use crate::ingest::{ParkingSideHint, SourceOneway, TaperHintKind};
 use crate::network::{CleanedNetwork, Corridor, LevelKind};
 use anyhow::Result;
@@ -162,6 +166,16 @@ impl TaperSpan {
     }
 }
 
+/// Recorded pinch where real-world building clearance is tighter than the rulebook minimum.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SectionConflict {
+    pub corridor_id: u64,
+    pub side: i8,
+    pub required_m: f64,
+    pub available_m: f64,
+    pub reason: String,
+}
+
 /// Full S2 parametric cross-section of one corridor.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CorridorSection {
@@ -184,6 +198,17 @@ pub struct CorridorSection {
     pub has_kerb: bool,
     pub speed_limit_mps: f64,
     pub tapers: Vec<TaperSpan>,
+    /// Signed lateral shift (`+` right, `-` left) applied by the Building-Envelope Corridor Solver.
+    #[serde(default)]
+    pub center_shift_u: f64,
+    /// Measured clearance from corridor centerline to nearest left/right building facade, if any.
+    #[serde(default)]
+    pub building_clear_left_m: Option<f64>,
+    #[serde(default)]
+    pub building_clear_right_m: Option<f64>,
+    /// Explicit conflicts recorded when real-world building envelopes are tighter than minimums.
+    #[serde(default)]
+    pub conflicts: Vec<SectionConflict>,
 }
 
 impl CorridorSection {
@@ -252,9 +277,182 @@ fn sidewalk_width_for_class(c: &Corridor, rb: &Rulebook) -> Result<f64> {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+struct BuildingClearance {
+    hard_left: Option<f64>,
+    hard_right: Option<f64>,
+    med_left: Option<f64>,
+    med_right: Option<f64>,
+}
+
+/// Measure strictly-local signed left (`-rn`) and right (`+rn`) building facade clearances
+/// along a ground corridor within bounded query radius `max_probe_m` (super-tile deterministic).
+fn measure_corridor_building_clearance(
+    pts: &[P2],
+    tree: &SpatialIndex2D,
+    buildings: &[Vec<P2>],
+    max_probe_m: f64,
+) -> BuildingClearance {
+    let total_len = polyline_length(pts);
+    if pts.len() < 2 || total_len < 0.2 {
+        return BuildingClearance::default();
+    }
+    let cum = arc_lengths(pts);
+    let end_guard = 0.5_f64.min(total_len * 0.08);
+    let span = (total_len - 2.0 * end_guard).max(0.0);
+    let n_samples = if span < 1.0 {
+        1
+    } else {
+        ((span / 2.5).ceil() as usize + 1).clamp(2, 48)
+    };
+
+    let mut left_hits: Vec<f64> = Vec::new();
+    let mut right_hits: Vec<f64> = Vec::new();
+    let mut hard_l = f64::INFINITY;
+    let mut hard_r = f64::INFINITY;
+
+    for si in 0..n_samples {
+        let s = if n_samples == 1 {
+            total_len * 0.5
+        } else {
+            end_guard + span * (si as f64 / (n_samples - 1) as f64)
+        };
+        let (p, dir) = sample_polyline(pts, &cum, s);
+        let rn = right_normal(dir);
+        let qmn = [p[0] - max_probe_m, p[1] - max_probe_m];
+        let qmx = [p[0] + max_probe_m, p[1] + max_probe_m];
+
+        let mut st_l = f64::INFINITY;
+        let mut st_r = f64::INFINITY;
+        for bi in tree.query_aabb(qmn, qmx) {
+            let ring = &buildings[bi];
+            if ring.len() < 3 || point_in_polygon(p, ring) {
+                continue;
+            }
+            for ei in 0..ring.len() {
+                let e0 = ring[ei];
+                let e1 = ring[(ei + 1) % ring.len()];
+                if let Some((_, u, tb)) = intersect_lines(p, rn, e0, sub(e1, e0)) {
+                    if (-1e-6..=1.0 + 1e-6).contains(&tb) && u.abs() <= max_probe_m {
+                        if u < 0.0 {
+                            st_l = st_l.min(-u);
+                        } else if u > 0.0 {
+                            st_r = st_r.min(u);
+                        }
+                    }
+                }
+                // Catch acute building corners projecting between sample stations.
+                let dp = sub(e0, p);
+                if dot(dp, dir).abs() <= 1.35 {
+                    let u = dot(dp, rn);
+                    if u.abs() <= max_probe_m {
+                        if u < 0.0 {
+                            st_l = st_l.min(-u);
+                        } else if u > 0.0 {
+                            st_r = st_r.min(u);
+                        }
+                    }
+                }
+            }
+        }
+        if st_l.is_finite() {
+            hard_l = hard_l.min(st_l);
+            left_hits.push(st_l);
+        }
+        if st_r.is_finite() {
+            hard_r = hard_r.min(st_r);
+            right_hits.push(st_r);
+        }
+    }
+
+    let median = |v: &mut Vec<f64>| -> Option<f64> {
+        if v.is_empty() {
+            return None;
+        }
+        v.sort_by(|a, b| a.total_cmp(b));
+        Some(v[v.len() / 2])
+    };
+    BuildingClearance {
+        hard_left: hard_l.is_finite().then_some(hard_l),
+        hard_right: hard_r.is_finite().then_some(hard_r),
+        med_left: median(&mut left_hits),
+        med_right: median(&mut right_hits),
+    }
+}
+
+/// Remove strips matching `pred` on one side (`is_right`: true => `u >= pivot`, false => `u <= pivot`)
+/// and shift outer strips on that side smoothly inward to close the removed width.
+fn drop_side_strips(strips: &mut Vec<StripSpec>, pivot: f64, is_right: bool, kind: StripKind) -> f64 {
+    let mut removed_w = 0.0;
+    let mut kept = Vec::with_capacity(strips.len());
+    // Process from inside outward so outer strips shift inward by cumulative removed width.
+    strips.sort_by(|a, b| {
+        let da = (a.center_u() - pivot).abs();
+        let db = (b.center_u() - pivot).abs();
+        da.total_cmp(&db)
+    });
+    for mut s in strips.drain(..) {
+        let on_side = if is_right {
+            s.center_u() >= pivot - 1e-6
+        } else {
+            s.center_u() <= pivot + 1e-6
+        };
+        if on_side && s.kind == kind {
+            removed_w += s.width();
+        } else {
+            if on_side && removed_w > 0.0 {
+                if is_right {
+                    s.u_lo -= removed_w;
+                    s.u_hi -= removed_w;
+                } else {
+                    s.u_lo += removed_w;
+                    s.u_hi += removed_w;
+                }
+            }
+            kept.push(s);
+        }
+    }
+    *strips = kept;
+    removed_w
+}
+
+/// Scale all carriageway strips on one side of `pivot` by `factor` (in `(0, 1.5]`) around `pivot`.
+fn scale_side_strips(strips: &mut [StripSpec], pivot: f64, is_right: bool, factor: f64) {
+    for s in strips.iter_mut() {
+        if !s.kind.is_carriageway() {
+            continue;
+        }
+        let on_side = if is_right {
+            s.u_lo >= pivot - 1e-5
+        } else {
+            s.u_hi <= pivot + 1e-5
+        };
+        if on_side {
+            s.u_lo = pivot + (s.u_lo - pivot) * factor;
+            s.u_hi = pivot + (s.u_hi - pivot) * factor;
+        } else if s.u_lo < pivot && s.u_hi > pivot {
+            // Strip straddling the pivot (e.g. centered single lane or median): scale only the side's portion.
+            if is_right {
+                s.u_hi = pivot + (s.u_hi - pivot) * factor;
+            } else {
+                s.u_lo = pivot + (s.u_lo - pivot) * factor;
+            }
+        }
+    }
+}
+
 /// Build S2 parametric cross-sections for every corridor in `net` using `rulebook`
 /// (zero street-dimension literals in Rust; all values read via `Rulebook`).
 pub fn build_sections(net: &CleanedNetwork, rb: &Rulebook) -> Result<Vec<CorridorSection>> {
+    build_sections_with_buildings(net, &[], rb)
+}
+
+/// Build S2 parametric cross-sections fitted to local `buildings` envelopes (D3 priority ladder).
+pub fn build_sections_with_buildings(
+    net: &CleanedNetwork,
+    buildings: &[Vec<P2>],
+    rb: &Rulebook,
+) -> Result<Vec<CorridorSection>> {
     let side = rb.driving_side();
     let lane_parking_w = rb.parking_parallel_width()?;
     let bike_w = rb.bike_lane_width_min()?;
@@ -274,6 +472,24 @@ pub fn build_sections(net: &CleanedNetwork, rb: &Rulebook) -> Result<Vec<Corrido
     let turn_taper_m = rb.taper_turn_bay_urban()?;
     let turn_storage_m = rb.turn_storage_min()?;
     let transit_w = rb.lane_width_transit()?;
+    let veh_max_w = rb.vehicle_width_max()?;
+    let max_frontage_ext = rb.sidewalk_width_commercial()? * 4.5;
+    let bldg_probe_m = (rb.sidewalk_width_commercial()? * 7.0).max(26.0);
+
+    let bldg_tree = if !buildings.is_empty() {
+        let items: Vec<BBoxItem> = buildings
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.len() >= 3)
+            .map(|(id, r)| {
+                let (min, max) = bbox(r);
+                BBoxItem { id, min, max }
+            })
+            .collect();
+        Some(SpatialIndex2D::bulk_load(items))
+    } else {
+        None
+    };
 
     let mut sections = Vec::with_capacity(net.corridors.len());
 
@@ -311,6 +527,10 @@ pub fn build_sections(net: &CleanedNetwork, rb: &Rulebook) -> Result<Vec<Corrido
                 has_kerb: false,
                 speed_limit_mps: rb.ped_walk_speed_mps()?,
                 tapers: Vec::new(),
+                center_shift_u: 0.0,
+                building_clear_left_m: None,
+                building_clear_right_m: None,
+                conflicts: Vec::new(),
             });
             continue;
         }
@@ -605,8 +825,211 @@ pub fn build_sections(net: &CleanedNetwork, rb: &Rulebook) -> Result<Vec<Corrido
             cursor_l -= gutter_w;
         }
 
-        let mut carriage_right_m = cursor_r;
-        let mut carriage_left_m = -cursor_l;
+        // Honor explicit surveyed `width_override_m` before building-envelope fitting.
+        if let Some(wm) = c.width_override_m.filter(|v| v.is_finite() && *v > veh_max_w) {
+            let mut cur_cw = cursor_r - cursor_l;
+            if wm < cur_cw - 0.15 {
+                // Drop optional curbside parking symmetrically first if over surveyed width.
+                if cur_cw - wm > lane_parking_w * 0.5 {
+                    let dr = drop_side_strips(&mut strips, 0.0, true, StripKind::Parking);
+                    cursor_r -= dr;
+                    let dl = drop_side_strips(&mut strips, 0.0, false, StripKind::Parking);
+                    cursor_l += dl;
+                    cur_cw = cursor_r - cursor_l;
+                }
+                if cur_cw > wm + 0.15 {
+                    let factor = (wm / cur_cw).clamp(0.55, 1.0);
+                    scale_side_strips(&mut strips, 0.0, true, factor);
+                    scale_side_strips(&mut strips, 0.0, false, factor);
+                    cursor_r *= factor;
+                    cursor_l *= factor;
+                }
+            } else if wm > cur_cw + 0.25 {
+                let factor = (wm / cur_cw).clamp(1.0, 1.45);
+                scale_side_strips(&mut strips, 0.0, true, factor);
+                scale_side_strips(&mut strips, 0.0, false, factor);
+                cursor_r *= factor;
+                cursor_l *= factor;
+            }
+        }
+
+        let mut center_shift_u = 0.0;
+        let mut conflicts: Vec<SectionConflict> = Vec::new();
+        let default_sw = if has_kerb { sidewalk_width_for_class(c, rb)? } else { 0.0 };
+        let mut sw_l = if has_kerb { c.sidewalk_left_m.unwrap_or(default_sw) } else { 0.0 };
+        let mut sw_r = if has_kerb { c.sidewalk_right_m.unwrap_or(default_sw) } else { 0.0 };
+        let kerb_w = if has_kerb { curb_h } else { 0.0 };
+
+        // Building-Envelope Corridor Solver (D3 priority ladder, strictly local & deterministic).
+        let bldg_clear = if let Some(ref tree) = bldg_tree {
+            if c.level_kind == LevelKind::Ground && !c.is_motorway_or_ramp() {
+                measure_corridor_building_clearance(&c.points, tree, buildings, bldg_probe_m)
+            } else {
+                BuildingClearance::default()
+            }
+        } else {
+            BuildingClearance::default()
+        };
+
+        let wall_margin = 0.14;
+        let lim_l = bldg_clear.hard_left.map(|d| (d - wall_margin).max(0.0));
+        let lim_r = bldg_clear.hard_right.map(|d| (d - wall_margin).max(0.0));
+
+        if lim_l.is_some() || lim_r.is_some() {
+            let cw_l0 = -cursor_l;
+            let cw_r0 = cursor_r;
+            let need_l = cw_l0 + kerb_w + sw_l;
+            let need_r = cw_r0 + kerb_w + sw_r;
+
+            // Priority 1: Bounded lateral shift toward the side with slack, always keeping u=0 inside asphalt.
+            let max_shift_cap = (lw * 0.65).min(2.0);
+            let max_shift_right = (cw_l0 - 0.35).max(0.0).min(max_shift_cap);
+            let max_shift_left = (cw_r0 - 0.35).max(0.0).min(max_shift_cap);
+            if let Some(ll) = lim_l {
+                if ll < need_l {
+                    let slack_r = lim_r.map_or(max_shift_right, |lr| (lr - need_r).max(0.0));
+                    let s = (need_l - ll).min(slack_r).min(max_shift_right);
+                    if s > 0.02 {
+                        center_shift_u = s;
+                    }
+                }
+            }
+            if center_shift_u == 0.0 {
+                if let Some(lr) = lim_r {
+                    if lr < need_r {
+                        let slack_l = lim_l.map_or(max_shift_left, |ll| (ll - need_l).max(0.0));
+                        let s = (need_r - lr).min(slack_l).min(max_shift_left);
+                        if s > 0.02 {
+                            center_shift_u = -s;
+                        }
+                    }
+                }
+            }
+            if center_shift_u != 0.0 {
+                for s in &mut strips {
+                    s.u_lo += center_shift_u;
+                    s.u_hi += center_shift_u;
+                }
+                cursor_l += center_shift_u;
+                cursor_r += center_shift_u;
+            }
+
+            // Priority 2: Trim each tight side independently (drop parking -> trim sidewalk sub-zones
+            // -> narrow lanes toward vehicle_width_max -> record conflict if still tight).
+            for is_right in [false, true] {
+                let Some(lim) = (if is_right { lim_r } else { lim_l }) else {
+                    continue;
+                };
+                let cw_side = |cl: f64, cr: f64| if is_right { cr } else { -cl };
+                let sw_side = if is_right { &mut sw_r } else { &mut sw_l };
+
+                // 2a. Drop optional curbside parking on the tight side.
+                if cw_side(cursor_l, cursor_r) + kerb_w + *sw_side > lim {
+                    let dropped = drop_side_strips(&mut strips, center_shift_u, is_right, StripKind::Parking);
+                    if is_right {
+                        cursor_r = (cursor_r - dropped).max(center_shift_u + 0.35);
+                    } else {
+                        cursor_l = (cursor_l + dropped).min(center_shift_u - 0.35);
+                    }
+                }
+                // 2b. Drop optional bike buffer if still tight.
+                if cw_side(cursor_l, cursor_r) + kerb_w + *sw_side > lim {
+                    let dropped = drop_side_strips(&mut strips, center_shift_u, is_right, StripKind::BikeBuffer);
+                    if is_right {
+                        cursor_r = (cursor_r - dropped).max(center_shift_u + 0.35);
+                    } else {
+                        cursor_l = (cursor_l + dropped).min(center_shift_u - 0.35);
+                    }
+                }
+                // 2c. Trim optional sidewalk sub-zones down to `through_min`.
+                if has_kerb && cw_side(cursor_l, cursor_r) + kerb_w + *sw_side > lim {
+                    let avail_sw = (lim - cw_side(cursor_l, cursor_r) - kerb_w).max(through_min);
+                    *sw_side = sw_side.min(avail_sw);
+                }
+                // 2d. If carriageway + kerb + through_min still exceeds facade clearance, compress
+                //     carriageway strips on that side around `center_shift_u`.
+                let cur_cw = cw_side(cursor_l, cursor_r);
+                let target_cw_with_walk = lim - kerb_w - if has_kerb { through_min } else { 0.0 };
+                if cur_cw > target_cw_with_walk && cur_cw > 0.4 {
+                    let cur_span = if is_right {
+                        (cursor_r - center_shift_u).max(0.1)
+                    } else {
+                        (center_shift_u - cursor_l).max(0.1)
+                    };
+                    // Prefer keeping at least one vehicle-width half-clearance; if even carriageway alone
+                    // exceeds building clearance, fit strictly inside `lim - kerb_w` and log a conflict.
+                    let min_legal = (veh_max_w * 0.5 + gutter_w).min(cur_cw);
+                    let want_cw = if lim > min_legal + kerb_w {
+                        target_cw_with_walk.max(min_legal)
+                    } else {
+                        (lim - kerb_w).max(0.45)
+                    };
+                    if want_cw < cur_cw {
+                        let new_span = if is_right {
+                            (want_cw - center_shift_u).max(0.25)
+                        } else {
+                            (want_cw + center_shift_u).max(0.25)
+                        };
+                        let factor = (new_span / cur_span).clamp(0.15, 1.0);
+                        scale_side_strips(&mut strips, center_shift_u, is_right, factor);
+                        if is_right {
+                            cursor_r = center_shift_u + cur_span * factor;
+                        } else {
+                            cursor_l = center_shift_u - cur_span * factor;
+                        }
+                        if want_cw < min_legal - 0.05 {
+                            conflicts.push(SectionConflict {
+                                corridor_id: c.id,
+                                side: if is_right { 1 } else { -1 },
+                                required_m: min_legal + kerb_w,
+                                available_m: lim,
+                                reason: "carriageway narrowed below vehicle_width_max half to clear building facade".into(),
+                            });
+                        }
+                    }
+                }
+                // 2e. Final sidewalk fit: never let sidewalk penetrate building facade; log conflict if < through_min.
+                if has_kerb {
+                    let max_sw = (lim - cw_side(cursor_l, cursor_r) - kerb_w).max(0.0);
+                    if *sw_side > max_sw {
+                        if max_sw < through_min - 0.02 {
+                            conflicts.push(SectionConflict {
+                                corridor_id: c.id,
+                                side: if is_right { 1 } else { -1 },
+                                required_m: through_min,
+                                available_m: max_sw,
+                                reason: "sidewalk narrowed below ADA throughway minimum to clear building facade".into(),
+                            });
+                        }
+                        *sw_side = max_sw;
+                    }
+                }
+            }
+        }
+
+        // Priority 3: Extend urban frontage cleanly to recessed facades (up to `max_frontage_ext`),
+        // strictly capped by `lim` so protruding neighboring buildings are never touched.
+        if has_kerb {
+            for (is_right, med_opt, lim_opt, cw_val) in [
+                (false, bldg_clear.med_left, lim_l, -cursor_l),
+                (true, bldg_clear.med_right, lim_r, cursor_r),
+            ] {
+                if let Some(med) = med_opt {
+                    let target_outer = match lim_opt {
+                        Some(lim) => (med - wall_margin).min(lim),
+                        None => (med - wall_margin).max(0.0),
+                    };
+                    let sw_side = if is_right { &mut sw_r } else { &mut sw_l };
+                    let cur_outer = cw_val + kerb_w + *sw_side;
+                    if target_outer > cur_outer + 0.25 && (target_outer - cur_outer) <= max_frontage_ext {
+                        *sw_side = (target_outer - cw_val - kerb_w).max(*sw_side);
+                    }
+                }
+            }
+        }
+
+        let mut carriage_right_m = cursor_r.max(0.35);
+        let mut carriage_left_m = (-cursor_l).max(0.35);
 
         // Kerb / barrier / sidewalk zones / rural verge+ditch.
         let mut kerb_l = 0.0;
@@ -670,9 +1093,6 @@ pub fn build_sections(net: &CleanedNetwork, rb: &Rulebook) -> Result<Vec<Corrido
             verge_l = vw + dw;
             verge_r = vw + dw;
         } else if has_kerb {
-            let default_sw = sidewalk_width_for_class(c, rb)?;
-            let sw_l = c.sidewalk_left_m.unwrap_or(default_sw);
-            let sw_r = c.sidewalk_right_m.unwrap_or(default_sw);
             kerb_l = curb_h;
             kerb_r = curb_h;
 
@@ -690,13 +1110,15 @@ pub fn build_sections(net: &CleanedNetwork, rb: &Rulebook) -> Result<Vec<Corrido
                     parking_hint: ParkingSideHint::None,
                 });
                 ord += 1;
-                if sw >= through_min {
+                if sw >= through_min || (sw > 0.25 && (lim_l.is_some() || lim_r.is_some())) {
                     let mut u = k1;
                     let avail = sw;
-                    let f_w = if avail >= through_min + furn_z + front_z { furn_z } else { 0.0 };
-                    let e_w = if avail >= through_min + f_w + edge_z { edge_z } else { 0.0 };
-                    let fr_w = if avail >= through_min + f_w + e_w + front_z { front_z } else { 0.0 };
-                    let th_w = (avail - f_w - e_w - fr_w).max(through_min.min(avail));
+                    let base_sw = avail.min(default_sw.max(through_min));
+                    let f_w = if base_sw >= through_min + furn_z + front_z { furn_z } else { 0.0 };
+                    let e_w = if base_sw >= through_min + f_w + edge_z { edge_z } else { 0.0 };
+                    let base_fr = if base_sw >= through_min + f_w + e_w + front_z { front_z } else { 0.0 };
+                    let th_w = (base_sw - f_w - e_w - base_fr).max(through_min.min(avail));
+                    let fr_w = (avail - f_w - e_w - th_w).max(0.0);
                     for (kind, w) in [
                         (StripKind::EdgeZone, e_w),
                         (StripKind::FurnishingPlanting, f_w),
@@ -808,6 +1230,10 @@ pub fn build_sections(net: &CleanedNetwork, rb: &Rulebook) -> Result<Vec<Corrido
             has_kerb,
             speed_limit_mps: speed_mps,
             tapers,
+            center_shift_u,
+            building_clear_left_m: bldg_clear.hard_left,
+            building_clear_right_m: bldg_clear.hard_right,
+            conflicts,
         });
     }
 
@@ -902,5 +1328,43 @@ mod tests {
         let src_split = build_world_hardset_network("lane-split-1to2-turn-pocket").unwrap();
         let sec_split = build_sections(&clean_network(&src_split, &rb).unwrap(), &rb).unwrap();
         assert!(sec_split.iter().any(|s| s.tapers.iter().any(|t| t.kind == TaperKind::TurnPocket)));
+    }
+
+    #[test]
+    fn building_envelope_solver_obeys_d3_priority_ladder_and_clears_buildings() {
+        use crate::StreetscapeWorld;
+        use crate::heights::FlatElevation;
+        use crate::ingest::{GlobalFrame, ParkingSideHint, SourceNetwork, SourceWay};
+        use crate::validate::validate_world;
+
+        let rb = Rulebook::bundled("us-ca-sf").unwrap();
+        // 1. Asymmetric corridor: tight wall at left (-8.0 m), wide setback at right (+16.0 m).
+        //    Nominal 2-lane + 2-parking + 2-sidewalk needs ~10.3 m each side -> shifts RIGHT cleanly!
+        let mut src = SourceNetwork::empty("bldg-shift", "us-ca-sf", GlobalFrame::at_lat_lon(37.78, -122.42, 1.0));
+        let mut w = SourceWay::simple("st-1", "Tight St", "secondary", vec![[0.0, 0.0], [80.0, 0.0]]);
+        w.lanes = Some(2);
+        w.parking_left = ParkingSideHint::Parallel;
+        w.parking_right = ParkingSideHint::Parallel;
+        src.ways.push(w);
+        // Right normal of (1, 0) is (0, +1); left normal is (0, -1).
+        src.buildings.push(vec![[5.0, -28.0], [75.0, -28.0], [75.0, -8.0], [5.0, -8.0]]);
+        src.buildings.push(vec![[5.0, 16.0], [75.0, 16.0], [75.0, 36.0], [5.0, 36.0]]);
+        // Covered passage inside left building must isolate to level -1.
+        let passage = SourceWay::simple("garage-1", "Garage Entry", "service", vec![[20.0, -24.0], [55.0, -24.0]]);
+        src.ways.push(passage);
+
+        let world = StreetscapeWorld::build_with_rulebook(&src, &rb, &FlatElevation(0.0)).unwrap();
+        let rep = validate_world(&world);
+        assert!(rep.is_zero_error(), "validation failed: {rep:?}");
+        assert_eq!(world.network.covered_passages_filtered, 1, "indoor passage must isolate to level -1");
+        assert_eq!(rep.building_in_carriageway, 0, "carriageway must clear both facades");
+        assert_eq!(rep.building_in_sidewalk, 0, "sidewalk must clear both facades");
+        assert_eq!(rep.unpaved_urban_frontage_gaps, 0, "recessed right facade must be bridged by Frontage");
+        let main_sec = world.sections.iter().find(|s| s.building_clear_left_m.is_some()).unwrap();
+        assert!(main_sec.center_shift_u > 0.5, "expected rightward shift away from tight left wall, got {}", main_sec.center_shift_u);
+        assert!(
+            main_sec.carriage_right_m + main_sec.kerb_width_right_m + main_sec.walk_right_m > 15.0,
+            "expected right frontage to reach 16 m facade"
+        );
     }
 }
