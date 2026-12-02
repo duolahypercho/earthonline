@@ -101,6 +101,7 @@ pub struct PlayGlobals {
     survey_parking: Option<bool>,
     midblock_crossings: Option<bool>,
     streetscape: Option<bool>,
+    frontage_fit: Option<bool>,
     rocketbox_motions: Option<bool>,
     palm_detail: Option<bool>,
     mown_grass: Option<bool>,
@@ -148,6 +149,7 @@ impl PlayGlobals {
         if let Some(v) = self.survey_parking { eo_street::options::set_survey_parking(v); }
         if let Some(v) = self.midblock_crossings { eo_street::options::set_midblock(v); }
         if let Some(v) = self.streetscape { eo_street::options::set_streetscape(v); }
+        if let Some(v) = self.frontage_fit { eo_street::options::set_frontage_fit(v); }
         if let Some(v) = self.rocketbox_motions { eo_agents::motion::set_enabled(v); }
         if let Some(v) = self.palm_detail { eo_landmarks::features::set_palm_detail(v); }
         if let Some(v) = self.mown_grass { eo_landmarks::ground_cover::set_mown_grass(v); }
@@ -631,6 +633,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--traffic-incidents" | "--no-traffic-incidents" => g.traffic_incidents = Some(s == "--traffic-incidents"),
             "--traffic-emergencies" | "--no-traffic-emergencies" => g.traffic_emergencies = Some(s == "--traffic-emergencies"),
             "--streetscape" | "--no-streetscape" => g.streetscape = Some(s == "--streetscape"),
+            "--frontage-fit" | "--no-frontage-fit" => g.frontage_fit = Some(s == "--frontage-fit"),
             "--structure-weather" => a.look.structure_weather = true,
             "--no-structure-weather" => a.look.structure_weather = false,
             "--car-signals" => a.look.car_signals = true,
@@ -729,6 +732,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--road-wear" | "--no-road-wear" => g.road_wear = Some(s == "--road-wear"),
             "--pavement-age" | "--no-pavement-age" => g.pavement_age = Some(s == "--pavement-age"),
             "--streetscape-look" | "--no-streetscape-look" => {}
+            "--urban-lot-ground" | "--no-urban-lot-ground" => {}
             "--facade-glass" | "--no-facade-glass" | "--far-facades" | "--no-far-facades" => {}
             "--traffic-street-plan" | "--no-traffic-street-plan" | "--no-traffic-passing" | "--no-traffic-model-footprints"
             | "--traffic-bend-braking" | "--no-traffic-bend-braking" => {}

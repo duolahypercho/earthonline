@@ -866,6 +866,8 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             | "--street-survey" | "--no-street-survey"
             | "--streetscape" | "--no-streetscape"
             | "--streetscape-look" | "--no-streetscape-look"
+            | "--frontage-fit" | "--no-frontage-fit"
+            | "--urban-lot-ground" | "--no-urban-lot-ground"
             | "--road-wear" | "--no-road-wear" | "--pavement-age" | "--no-pavement-age"
             | "--street-tapers" | "--no-street-tapers" | "--bikeways" | "--no-bikeways"
             | "--survey-parking" | "--no-survey-parking" | "--midblock-crossings" | "--no-midblock-crossings" => {}
@@ -1165,6 +1167,20 @@ pub fn streetscape() -> bool {
 /// Off by default; the last of it and `--no-streetscape-look` wins.
 pub fn streetscape_look() -> bool {
     last_switch("streetscape-look").unwrap_or(false)
+}
+
+/// `--frontage-fit`: opt-in scored frontage/corner sidewalks, urban frontage gap fill,
+/// and facade-clamped sidewalk widths (propagated to `StreetOptions::frontage_fit`).
+/// Off by default; the last of it and `--no-frontage-fit` wins.
+pub fn frontage_fit() -> bool {
+    last_switch("frontage-fit").unwrap_or(false)
+}
+
+/// `--urban-lot-ground`: opt-in shader switch (`SF_URBAN_LOT_GROUND`) that shades flat
+/// neutral/cool urban lot gaps as worn urban concrete & asphalt instead of rocky gravel.
+/// Off by default; the last of it and `--no-urban-lot-ground` wins.
+pub fn urban_lot_ground() -> bool {
+    last_switch("urban-lot-ground").unwrap_or(false)
 }
 
 pub fn street_tapers() -> bool {
@@ -2183,6 +2199,7 @@ fn main() -> Result<()> {
     eo_street::options::set_survey_parking(group_switch("survey-parking", "street-survey").unwrap_or(false));
     eo_street::options::set_midblock(group_switch("midblock-crossings", "street-survey").unwrap_or(false));
     eo_street::options::set_streetscape(streetscape());
+    eo_street::options::set_frontage_fit(frontage_fit());
     let process_start = Instant::now();
     // `--connect ADDR|local` (online: window, --net-bench, --net-capture), see net.rs.
     if let Some(r) = net::intercept(process_start) {

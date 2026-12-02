@@ -370,6 +370,10 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
     if streetscape_look {
         features.street |= eo_render::look::STREETSCAPE_LOOK;
     }
+    let urban_lot_ground = opt_street_switch("urban-lot-ground", crate::urban_lot_ground());
+    if urban_lot_ground {
+        features.street |= eo_render::look::URBAN_LOT_GROUND;
+    }
     // (the CC0 set A uses, eo-render cc0.rs `SET_A_*`: `--roof-bitumen`, `--stucco-wear`,
     // `--asphalt-cracks`, `--leaf-litter`, `--trail-ground`) opt-in in every mode, in no tier and
     // not in the play look, the last of `--<name>` / `--no-<name>` winning; set before the shaders,
