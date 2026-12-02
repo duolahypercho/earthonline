@@ -1,0 +1,38 @@
+{
+ "base": "main 0c7f4742",
+ "after": "fix 50fc12f1 (play look, --npc-life, 1920x1080 captures shown at 1280x720; changed pixels > 12/255 at full size)",
+ "pairs": [
+  {
+   "name": "Powell St, 07:00, sun -0.1 deg",
+   "before": "before/powell_0700.png",
+   "after": "after/powell_0700.png",
+   "diff": "diff/powell_0700.png",
+   "changedPercent": 9.864197530864198,
+   "note": "the sun on the horizon: no person or car drawn on main, drawn with the fix; the ground is 5 % darker with the people in frame (likely the frame meter)"
+  },
+  {
+   "name": "Powell St, 06:30, sun -6.0 deg",
+   "before": "before/powell_0630.png",
+   "after": "after/powell_0630.png",
+   "diff": "diff/powell_0630.png",
+   "changedPercent": 11.215856481481481,
+   "note": "civil dawn under the street lamps: no person or car drawn on main, drawn with the fix; the lamp pool is 8 % brighter (likely the frame meter)"
+  },
+  {
+   "name": "Powell St, 07:03, sun +0.5 deg",
+   "before": "before/powell_0703.png",
+   "after": "after/powell_0703.png",
+   "diff": "diff/powell_0703.png",
+   "changedPercent": 0.0035204475308641976,
+   "note": "the sun just over the horizon: a cascade is refreshed, so main already drew them; unchanged"
+  },
+  {
+   "name": "Powell St, 22:00, sun -33 deg",
+   "before": "before/powell_2200.png",
+   "after": "after/powell_2200.png",
+   "diff": "diff/powell_2200.png",
+   "changedPercent": 0.026909722222222224,
+   "note": "the moon is the key and its cascades run, so main already drew them; unchanged"
+  }
+ ]
+}
