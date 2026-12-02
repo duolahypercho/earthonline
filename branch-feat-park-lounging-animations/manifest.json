@@ -1,0 +1,58 @@
+{
+  "title": "Living park-lounging and lying-down animations for players and Dolores Park",
+  "base": "origin/main (b80ad9fe)",
+  "after": "feat/park-lounging-animations (7d62a0d8)",
+  "createdAt": "2026-12-02T23:06:51.206003+00:00",
+  "diffThreshold": 24,
+  "embedded": false,
+  "pairs": [
+    {
+      "id": "lounge-a1-side",
+      "name": "lounge-a1-side",
+      "note": "Zone A1 hillside trio: replaces stiff one-knee crouches and standing with slope-aligned LieBack (F), LieSide propped on bent elbow (M), and relaxed SitLounge (F)",
+      "before": "before/lounge-a1-side.png",
+      "after": "after/lounge-a1-side.png",
+      "beforeSHA256": "bdb114c2bae4444c8b1cae814d9c5cd1cd45c58aad58c77610c28c9a9afb72f9",
+      "afterSHA256": "a3fec56148b66d09ba77ee9cc7d431b53385e6bb5cd56865907924a6b470d601",
+      "identical": false,
+      "changedPercent": 7.78,
+      "diff": "diff/lounge-a1-side.png"
+    },
+    {
+      "id": "lounge-b0-lieback-m",
+      "name": "lounge-b0-lieback-m",
+      "note": "Zone B0 blanket close-up: replaces awkward one-knee crouch with flat grounded male LieBack watching the clouds with hands behind head and zero prop clipping",
+      "before": "before/lounge-b0-lieback-m.png",
+      "after": "after/lounge-b0-lieback-m.png",
+      "beforeSHA256": "0f87f8e03d21b7489e3d362d4a03b9a42aeffac542c42637b716664f1e3a9b8c",
+      "afterSHA256": "24fecb37e6d5bfd82a181e3f2aeb7e38cab87aeaaec78becedda62d86739f61c",
+      "identical": false,
+      "changedPercent": 4.37,
+      "diff": "diff/lounge-b0-lieback-m.png"
+    },
+    {
+      "id": "lounge-b6-stomach-m",
+      "name": "lounge-b6-stomach-m",
+      "note": "Zone B6 hillside lawn: replaces upright standing pair with male LieStomach propped on parallel forearms and female LieSide propped on bent elbow",
+      "before": "before/lounge-b6-stomach-m.png",
+      "after": "after/lounge-b6-stomach-m.png",
+      "beforeSHA256": "ad3664bdd18d730d2aabe6152f52400977a8dc7ddc11a5e84ae6396d3afcb38f",
+      "afterSHA256": "7a71644be9e74dc0980a0fca127fd11236e72723075df2f27da288663fc7bef2",
+      "identical": false,
+      "changedPercent": 8.36,
+      "diff": "diff/lounge-b6-stomach-m.png"
+    },
+    {
+      "id": "dolores-lawn-close",
+      "name": "dolores-lawn-close",
+      "note": "Mission Dolores Park upper lawn overview: transforms standing pairs and crouches across all sunlit blankets into relaxed sunbathing and lounging groups",
+      "before": "before/dolores-lawn-close.png",
+      "after": "after/dolores-lawn-close.png",
+      "beforeSHA256": "5ba5c644d76a3afdb01fe94ca2ab5535b8a1ff575267c0fb37076bd401d1aef2",
+      "afterSHA256": "7c14c2e2e7cf8182e7c8b57636df22e8877db52f04e0fbc1be6af840aaba6abb",
+      "identical": false,
+      "changedPercent": 1.23,
+      "diff": "diff/dolores-lawn-close.png"
+    }
+  ]
+}
