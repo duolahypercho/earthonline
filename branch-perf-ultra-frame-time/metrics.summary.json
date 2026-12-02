@@ -1,0 +1,153 @@
+{
+  "title": "Max Cinematic + Ultra (--play-look --quality hyper) GPU & Draw Performance",
+  "machine": "Apple M5 Ultra (Metal, 1920x1080, 3 interleaved pairs x 40 measured frames)",
+  "metrics": [
+    {
+      "name": "street_walk GPU",
+      "unit": "ms",
+      "better": "lower",
+      "command": "./target/release/eo-app --bench --play-look --quality hyper --segments street_walk,kit_street,bay,city_overview --frames 40 --warmup 15",
+      "before": [
+        28.43,
+        25.19,
+        25.09
+      ],
+      "after": [
+        15.49,
+        14.54,
+        15.2
+      ],
+      "beforeMedian": 25.19,
+      "afterMedian": 15.2,
+      "changePercent": -39.7,
+      "verdict": "better",
+      "chart": "charts/street-walk-gpu.svg"
+    },
+    {
+      "name": "street_walk early city",
+      "unit": "ms",
+      "better": "lower",
+      "command": "./target/release/eo-app --bench --play-look --quality hyper --segments street_walk,kit_street,bay,city_overview --frames 40 --warmup 15",
+      "before": [
+        14.58,
+        14.99,
+        14.5
+      ],
+      "after": [
+        5.98,
+        5.91,
+        5.91
+      ],
+      "beforeMedian": 14.58,
+      "afterMedian": 5.91,
+      "changePercent": -59.5,
+      "verdict": "better",
+      "chart": "charts/street-walk-early-city.svg"
+    },
+    {
+      "name": "kit_street GPU",
+      "unit": "ms",
+      "better": "lower",
+      "command": "./target/release/eo-app --bench --play-look --quality hyper --segments street_walk,kit_street,bay,city_overview --frames 40 --warmup 15",
+      "before": [
+        25.67,
+        24.2,
+        22.3
+      ],
+      "after": [
+        13.78,
+        14.26,
+        13.98
+      ],
+      "beforeMedian": 24.2,
+      "afterMedian": 13.98,
+      "changePercent": -42.2,
+      "verdict": "better",
+      "chart": "charts/kit-street-gpu.svg"
+    },
+    {
+      "name": "city_overview GPU",
+      "unit": "ms",
+      "better": "lower",
+      "command": "./target/release/eo-app --bench --play-look --quality hyper --segments street_walk,kit_street,bay,city_overview --frames 40 --warmup 15",
+      "before": [
+        53.95,
+        51.26,
+        46.85
+      ],
+      "after": [
+        21.97,
+        22.09,
+        22.51
+      ],
+      "beforeMedian": 51.26,
+      "afterMedian": 22.09,
+      "changePercent": -56.9,
+      "verdict": "better",
+      "chart": "charts/city-overview-gpu.svg"
+    },
+    {
+      "name": "city_overview early city",
+      "unit": "ms",
+      "better": "lower",
+      "command": "./target/release/eo-app --bench --play-look --quality hyper --segments street_walk,kit_street,bay,city_overview --frames 40 --warmup 15",
+      "before": [
+        39.75,
+        39.87,
+        37.06
+      ],
+      "after": [
+        12.87,
+        12.96,
+        13.16
+      ],
+      "beforeMedian": 39.75,
+      "afterMedian": 12.96,
+      "changePercent": -67.4,
+      "verdict": "better",
+      "chart": "charts/city-overview-early-city.svg"
+    },
+    {
+      "name": "probe_grid GPU (street)",
+      "unit": "ms",
+      "better": "lower",
+      "command": "./target/release/eo-app --bench --play-look --quality hyper --segments street_walk,kit_street,bay,city_overview --frames 40 --warmup 15",
+      "before": [
+        1.95,
+        2.14,
+        1.89
+      ],
+      "after": [
+        0.74,
+        0.73,
+        0.8
+      ],
+      "beforeMedian": 1.95,
+      "afterMedian": 0.74,
+      "changePercent": -62.1,
+      "verdict": "better",
+      "chart": "charts/probe-grid-gpu-street.svg"
+    },
+    {
+      "name": "CPU draws/frame (street)",
+      "unit": "draws",
+      "better": "lower",
+      "command": "./target/release/eo-app --bench --play-look --quality hyper --segments street_walk,kit_street,bay,city_overview --frames 40 --warmup 15",
+      "before": [
+        70320.0,
+        70339.0,
+        70302.0
+      ],
+      "after": [
+        18529.0,
+        18529.0,
+        18529.0
+      ],
+      "beforeMedian": 70320.0,
+      "afterMedian": 18529.0,
+      "changePercent": -73.7,
+      "verdict": "better",
+      "chart": "charts/cpu-draws-frame-street.svg"
+    }
+  ]
+}

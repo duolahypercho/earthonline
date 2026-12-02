@@ -1,0 +1,20 @@
+{
+  "base": "origin/main (ab669f4b)",
+  "after": "perf/ultra-frame-time (1a943027)",
+  "pairs": [
+    {
+      "name": "street_folsom",
+      "before": "before/street_folsom.png",
+      "after": "after/street_folsom.png",
+      "changedPercent": 21.38,
+      "note": "Folsom St (--play-look --quality hyper): static buildings, elevated freeway (CITY_SPECIAL), streets, shadows, and leaf-PBR trees match; pixel diff is moving foreground traffic advancing between runs"
+    },
+    {
+      "name": "beaver_street",
+      "before": "before/beaver_street.png",
+      "after": "after/beaver_street.png",
+      "changedPercent": 0.0,
+      "note": "21 Beaver St (--play-look --quality hyper): static CITY_SPECIAL house timber + CITY_GENERAL buildings + shadows match (RMSE 0.22/255, MAE 0.047/255)"
+    }
+  ]
+}
