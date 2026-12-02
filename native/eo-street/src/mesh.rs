@@ -388,6 +388,102 @@ impl TileMesh {
     }
 }
 
+/// (`--frontage-fit`) Emit curb-scored frontage quads from `walk` to `walk + fa` / `walk + fb`.
+/// Whenever `walk + max(fa, fb) > 6.20 m`, slices the trapezoid along constant-depth iso-lines
+/// spaced by `2 * pitch` (including `fa` and `fb`) and wraps `kerb` by exact integer multiples
+/// of `2 * pitch` into `[pitch, 6.20]`, preserving continuous `fract(kerb / pitch)` and exact
+/// unit `|grad(kerb)| == 1.0` without saturating `eo-render`'s 8-bit `0..=6.35 m` packing.
+#[allow(clippy::too_many_arguments)]
+fn emit_frontage_quads(
+    m: &mut TileMesh,
+    a: &Frame,
+    b: &Frame,
+    side: f64,
+    half: f64,
+    walk: f64,
+    fa: f64,
+    fb: f64,
+    ya: f64,
+    yb: f64,
+    walk_tint: [u8; 3],
+    pitch: f64,
+) {
+    let f_max = fa.max(fb);
+    if f_max <= 1e-4 {
+        return;
+    }
+    if walk + f_max <= 6.20 || pitch <= 0.1 {
+        let k0 = walk.min(6.20) as f32;
+        m.quad_kerb(
+            Layer::Sidewalk,
+            [
+                p3(a.at(side * (half + walk)), ya),
+                p3(b.at(side * (half + walk)), yb),
+                p3(b.at(side * (half + walk + fb)), yb),
+                p3(a.at(side * (half + walk + fa)), ya),
+            ],
+            [walk_tint; 4],
+            [k0, k0, (walk + fb).min(6.20) as f32, (walk + fa).min(6.20) as f32],
+        );
+        return;
+    }
+    let period = 2.0 * pitch;
+    let mut cuts = vec![0.0, f_max];
+    let mut c = period;
+    while c < f_max - 1e-4 {
+        cuts.push(c);
+        c += period;
+    }
+    if fa > 1e-4 && fa < f_max - 1e-4 {
+        cuts.push(fa);
+    }
+    if fb > 1e-4 && fb < f_max - 1e-4 {
+        cuts.push(fb);
+    }
+    cuts.sort_by(|x, y| x.total_cmp(y));
+    cuts.dedup_by(|x, y| (*x - *y).abs() < 1e-4);
+
+    let pt = |t: f64, d: f64| -> [f64; 3] {
+        let pa = a.at(side * (half + walk + d));
+        let pb = b.at(side * (half + walk + d));
+        [pa[0] + (pb[0] - pa[0]) * t, ya + (yb - ya) * t, pa[1] + (pb[1] - pa[1]) * t]
+    };
+    let t_range = |d: f64| -> (f64, f64) {
+        if d <= fa.min(fb) + 1e-6 || (fb - fa).abs() < 1e-6 {
+            (0.0, 1.0)
+        } else if fa < fb {
+            (((d - fa) / (fb - fa)).clamp(0.0, 1.0), 1.0)
+        } else {
+            (0.0, ((d - fa) / (fb - fa)).clamp(0.0, 1.0))
+        }
+    };
+
+    for w in cuts.windows(2) {
+        let (c0, c1) = (w[0], w[1]);
+        if c1 - c0 <= 1e-4 {
+            continue;
+        }
+        let (t0_l, t0_r) = t_range(c0);
+        let (t1_l, t1_r) = t_range(c1);
+        if (t0_r - t0_l) < 1e-5 && (t1_r - t1_l) < 1e-5 {
+            continue;
+        }
+        let k_shift = if walk + c1 <= 6.20 {
+            0.0
+        } else {
+            (((walk + c0) - pitch).max(0.0) / period).floor() * period
+        };
+        let k0 = (walk + c0 - k_shift).clamp(0.0, 6.20) as f32;
+        let k1 = (walk + c1 - k_shift).clamp(0.0, 6.20) as f32;
+        m.quad_kerb(
+            Layer::Sidewalk,
+            [pt(t0_l, c0), pt(t0_r, c0), pt(t1_r, c1), pt(t1_l, c1)],
+            [walk_tint; 4],
+            [k0, k0, k1, k1],
+        );
+    }
+}
+
 fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
@@ -760,14 +856,36 @@ impl StreetWorld {
         let limit = to_line.unwrap_or(o.frontage_reach);
         let far = match to_line {
             Some(l) => (l + o.frontage_past_line).max(o.frontage_reach),
-            None => o.frontage_reach,
+            None => {
+                if o.frontage_fit {
+                    o.frontage_reach * 3.0
+                } else {
+                    o.frontage_reach
+                }
+            }
         };
         let step = o.frontage_step.max(0.05);
+        let base_ground = if o.frontage_fit {
+            let bx = f.x + f.nx * (side * base) * f.miter;
+            let bz = f.z + f.nz * (side * base) * f.miter;
+            self.ground(bx, bz)
+        } else {
+            0.0
+        };
         let mut t = step;
         while t <= far + 1e-6 {
             let u = side * (base + t);
             let x = f.x + f.nx * u * f.miter;
             let z = f.z + f.nz * u * f.miter;
+            if o.frontage_fit && t > o.frontage_reach + 1e-6 {
+                // Beyond nominal reach, only extend across level urban ground (never cantilever over steep slopes/parks)
+                // and stop immediately before any junction pad.
+                if (self.ground(x, z) - base_ground).abs() > o.front_grade_max_relief_m
+                    || self.pads.on_other_pad(x, z, usize::MAX)
+                {
+                    return to_line.unwrap_or(0.0);
+                }
+            }
             if self.buildings.contains(x, z) {
                 return if t <= limit + o.frontage_past_line + 1e-6 || to_line.is_none() { t } else { to_line.unwrap_or(0.0) };
             }
@@ -777,6 +895,32 @@ impl StreetWorld {
             t += step;
         }
         to_line.unwrap_or(0.0)
+    }
+
+    /// (`--frontage-fit`) If a building intrudes inside the nominal sidewalk outer edge,
+    /// trim the walk back to the facade without going below `sidewalk_clear_path_min`.
+    fn fit_walk_to_building(&self, f: &Frame, side: f64, half: f64, walk: f64) -> (f64, bool) {
+        let min_w = self.o.sidewalk_clear_path_min;
+        if walk <= min_w + 0.05 {
+            return (walk, false);
+        }
+        let step = self.o.frontage_step.max(0.05);
+        let check = |w: f64| {
+            let u = side * (half + w);
+            self.buildings.contains(f.x + f.nx * u * f.miter, f.z + f.nz * u * f.miter)
+        };
+        if !check(walk) {
+            return (walk, false);
+        }
+        let mut w = walk - step;
+        while w > min_w {
+            if !check(w) {
+                // Step back out one increment to tuck cleanly against the wall without a hairline gap.
+                return ((w + step * 0.5).min(walk), true);
+            }
+            w -= step;
+        }
+        (min_w.min(walk), true)
     }
 
     // -----------------------------------------------------------------------
@@ -988,8 +1132,17 @@ impl StreetWorld {
             );
             // (`seams`) a walk narrowed to a busier one alongside meets it at its edge;
             // (`--street-tapers`) the walk widens over a taper, its outer edge held at `half + walk`.
-            let (wwa, wwb) = (g.walk_at(k, i, walk), g.walk_at(k, i + 1, walk));
+            let (mut wwa, mut wwb) = (g.walk_at(k, i, walk), g.walk_at(k, i + 1, walk));
             let met = g.walk_met(k, i, walk) || g.walk_met(k, i + 1, walk);
+            let (mut trim_a, mut trim_b) = (false, false);
+            if o.frontage_fit && !met {
+                let (wa_fit, ta) = self.fit_walk_to_building(&a, side, half, wwa);
+                let (wb_fit, tb) = self.fit_walk_to_building(&b, side, half, wwb);
+                wwa = wa_fit;
+                wwb = wb_fit;
+                trim_a = ta;
+                trim_b = tb;
+            }
             let outer_y = |j: usize, d: f64, w: f64, h: f64| g.walk_y[k].get(j).copied().filter(|y| y.is_finite()).unwrap_or_else(|| o.sidewalk_surface_y(d, half + w, h));
             let (eya, eyb) = (outer_y(i, da, wwa, ha), outer_y(i + 1, db, wwb, hb));
             let (wa, wb) = (half + wwa - ha, half + wwb - hb);
@@ -1010,22 +1163,33 @@ impl StreetWorld {
                 continue;
             }
             // Frontage: level with the walk edge, FRONTAGE_LIFT_M proud.
-            let (fa, fb) = if met { (0.0, 0.0) } else { (self.frontage_depth(ei, &a, side, walk), self.frontage_depth(ei, &b, side, walk)) };
+            let (fa, fb) = if met {
+                (0.0, 0.0)
+            } else {
+                (
+                    if trim_a { 0.0 } else { self.frontage_depth(ei, &a, side, walk) },
+                    if trim_b { 0.0 } else { self.frontage_depth(ei, &b, side, walk) },
+                )
+            };
             let step = o.frontage_step;
             let (mut ox_a, mut ox_b, mut oy_a, mut oy_b) = (ha + wa.max(ra), hb + wb.max(rb), eya, eyb);
             if fa > step || fb > step {
                 let (ya, yb) = (eya + o.frontage_lift, eyb + o.frontage_lift);
-                m.quad(
-                    Layer::Sidewalk,
-                    [
-                        p3(a.at(side * (half + walk)), ya),
-                        p3(b.at(side * (half + walk)), yb),
-                        p3(b.at(side * (half + walk + fb)), yb),
-                        p3(a.at(side * (half + walk + fa)), ya),
-                    ],
-                    [walk_tint; 4],
-                    None,
-                );
+                if o.frontage_fit {
+                    emit_frontage_quads(m, &a, &b, side, half, walk, fa, fb, ya, yb, walk_tint, o.scoring_pitch_m);
+                } else {
+                    m.quad(
+                        Layer::Sidewalk,
+                        [
+                            p3(a.at(side * (half + walk)), ya),
+                            p3(b.at(side * (half + walk)), yb),
+                            p3(b.at(side * (half + walk + fb)), yb),
+                            p3(a.at(side * (half + walk + fa)), ya),
+                        ],
+                        [walk_tint; 4],
+                        None,
+                    );
+                }
                 ox_a += fa;
                 ox_b += fb;
                 oy_a = ya;
@@ -2007,12 +2171,12 @@ impl StreetWorld {
         );
         if wa > ra + 0.02 || wb > rb + 0.02 {
             let (wa2, wb2) = (wa.max(ra), wb.max(rb));
-            m.quad(
-                Layer::Sidewalk,
-                [p3(off(sa, ra), walk_y(da, ra)), p3(off(sb, rb), walk_y(db, rb)), p3(off(sb, wb2), walk_y(db, wb2)), p3(off(sa, wa2), walk_y(da, wa2))],
-                [WALK(); 4],
-                None,
-            );
+            let pts = [p3(off(sa, ra), walk_y(da, ra)), p3(off(sb, rb), walk_y(db, rb)), p3(off(sb, wb2), walk_y(db, wb2)), p3(off(sa, wa2), walk_y(da, wa2))];
+            if o.frontage_fit {
+                m.quad_kerb(Layer::Sidewalk, pts, [WALK(); 4], [ra as f32, rb as f32, wb2 as f32, wa2 as f32]);
+            } else {
+                m.quad(Layer::Sidewalk, pts, [WALK(); 4], None);
+            }
         }
         let (wa2, wb2) = (wa.max(ra), wb.max(rb));
         if with_edges { self.ring_edge(m, off(sa, wa2), walk_y(da, wa2), sa.out, off(sb, wb2), walk_y(db, wb2), sb.out, leg); }
@@ -2210,12 +2374,12 @@ impl StreetWorld {
                 continue;
             }
             let (ya, yb) = (o.sidewalk_surface_y(da, h + w, ha), o.sidewalk_surface_y(db, h + w, hb));
-            m.quad(
-                Layer::Sidewalk,
-                [p3(a.at(side * ha), o.curb_top_y(da)), p3(b.at(side * hb), o.curb_top_y(db)), p3(b.at(side * (h + w)), yb), p3(a.at(side * (h + w)), ya)],
-                [self.run_tints(ei).1; 4],
-                None,
-            );
+            let pts = [p3(a.at(side * ha), o.curb_top_y(da)), p3(b.at(side * hb), o.curb_top_y(db)), p3(b.at(side * (h + w)), yb), p3(a.at(side * (h + w)), ya)];
+            if o.frontage_fit {
+                m.quad_kerb(Layer::Sidewalk, pts, [self.run_tints(ei).1; 4], [0.0, 0.0, w.min(6.2) as f32, w.min(6.2) as f32]);
+            } else {
+                m.quad(Layer::Sidewalk, pts, [self.run_tints(ei).1; 4], None);
+            }
         }
         self.trim_arterial_footway(m, ei, first_footway.0, first_footway.1);
     }

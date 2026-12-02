@@ -28,7 +28,7 @@ struct AuditMetrics {
     buildings_in_sidewalk: usize,
 }
 
-fn run_audit(opts: StreetOptions) -> AuditMetrics {
+fn run_audit(opts: StreetOptions, check_traffic: bool) -> AuditMetrics {
     let paths = DataPaths::discover().unwrap();
     let city = City::load(&paths).unwrap();
     let elev = ElevationGrid::load(&paths).unwrap();
@@ -172,36 +172,38 @@ fn run_audit(opts: StreetOptions) -> AuditMetrics {
     }
 
     // 3. TrafficPlan lane containment check (sampled every 20th section for speed).
-    let tp = w.traffic_plan();
-    m.traffic_sections = tp.sections.len();
-    for sec in tp.sections.iter().step_by(20) {
-        if sec.points.len() < 2 {
-            continue;
-        }
-        for lane in &sec.lanes {
-            m.traffic_lanes_total += 1;
-            if lane.lateral.abs() > sec.half + 0.05 {
-                m.traffic_lanes_out_of_half += 1;
-            }
-            // Check midpoint of middle segment against drawn carriageway.
-            let mid_seg = (sec.points.len() - 1) / 2;
-            let a = sec.points[mid_seg];
-            let b = sec.points[mid_seg + 1];
-            let dx = b[0] - a[0];
-            let dz = b[1] - a[1];
-            let len = dx.hypot(dz);
-            if len < 0.5 {
+    if check_traffic {
+        let tp = w.traffic_plan();
+        m.traffic_sections = tp.sections.len();
+        for sec in tp.sections.iter().step_by(20) {
+            if sec.points.len() < 2 {
                 continue;
             }
-            // eo-data TrafficLane.lateral uses left normal (dz/len, -dx/len).
-            let lx = dz / len;
-            let lz = -dx / len;
-            let px = 0.5 * (a[0] + b[0]) + lx * lane.lateral;
-            let pz = 0.5 * (a[1] + b[1]) + lz * lane.lateral;
-            m.traffic_lane_samples += 1;
-            let y_ref = w.ground(px, pz) + w.o.road_lift;
-            if w.carriageway_near(px, pz, y_ref).is_none() {
-                m.traffic_lane_samples_off_asphalt += 1;
+            for lane in &sec.lanes {
+                m.traffic_lanes_total += 1;
+                if lane.lateral.abs() > sec.half + 0.05 {
+                    m.traffic_lanes_out_of_half += 1;
+                }
+                // Check midpoint of middle segment against drawn carriageway.
+                let mid_seg = (sec.points.len() - 1) / 2;
+                let a = sec.points[mid_seg];
+                let b = sec.points[mid_seg + 1];
+                let dx = b[0] - a[0];
+                let dz = b[1] - a[1];
+                let len = dx.hypot(dz);
+                if len < 0.5 {
+                    continue;
+                }
+                // eo-data TrafficLane.lateral uses left normal (dz/len, -dx/len).
+                let lx = dz / len;
+                let lz = -dx / len;
+                let px = 0.5 * (a[0] + b[0]) + lx * lane.lateral;
+                let pz = 0.5 * (a[1] + b[1]) + lz * lane.lateral;
+                m.traffic_lane_samples += 1;
+                let y_ref = w.ground(px, pz) + w.o.road_lift;
+                if w.carriageway_near(px, pz, y_ref).is_none() {
+                    m.traffic_lane_samples_off_asphalt += 1;
+                }
             }
         }
     }
@@ -212,7 +214,7 @@ fn run_audit(opts: StreetOptions) -> AuditMetrics {
 #[test]
 fn sf_corridor_and_frontage_baseline_audit() {
     let opts = StreetOptions::load().unwrap();
-    let m = run_audit(opts);
+    let m = run_audit(opts, true);
     eprintln!(
         "SF baseline StreetWorld audit ({} tiles):\n  \
          sidewalk_tris={} unscored_sidewalk_tris={} ({:.1}%)\n  \
@@ -240,4 +242,39 @@ fn sf_corridor_and_frontage_baseline_audit() {
     assert!(m.traffic_sections > 1_000);
     // TrafficPlan emitted by eo-street should never emit a lane whose lateral exceeds sec.half!
     assert_eq!(m.traffic_lanes_out_of_half, 0, "TrafficPlan emitted a lane outside sec.half");
+}
+
+#[test]
+fn sf_frontage_fit_scores_all_sidewalks_and_closes_urban_gaps() {
+    let mut opts = StreetOptions::load().unwrap();
+    opts.frontage_fit = true;
+    let m = run_audit(opts, false);
+    eprintln!(
+        "SF --frontage-fit StreetWorld audit ({} tiles):\n  \
+         sidewalk_tris={} unscored_sidewalk_tris={} ({:.1}%)\n  \
+         frontage_probes={} unpaved_6_to_18m_gaps={} ({:.1}%)\n  \
+         sampled_buildings_in_carriageway={} in_sidewalk={} (verts={})",
+        m.tiles_sampled,
+        m.sidewalk_tris,
+        m.unscored_sidewalk_tris,
+        if m.sidewalk_tris > 0 { 100.0 * m.unscored_sidewalk_tris as f64 / m.sidewalk_tris as f64 } else { 0.0 },
+        m.frontage_gap_probes,
+        m.frontage_gaps_6_to_18m,
+        if m.frontage_gap_probes > 0 { 100.0 * m.frontage_gaps_6_to_18m as f64 / m.frontage_gap_probes as f64 } else { 0.0 },
+        m.buildings_in_carriageway,
+        m.buildings_in_sidewalk,
+        m.building_verts_checked,
+    );
+    assert!(m.sidewalk_tris > 10_000);
+    assert_eq!(
+        m.unscored_sidewalk_tris, 0,
+        "every Layer::Sidewalk triangle must carry valid curb-distance scoring when --frontage-fit is enabled"
+    );
+    // Baseline had 2,912 unpaved 6..18 m gaps across the same 270 tiles; --frontage-fit cuts them >60%
+    // (the remainder sit on steep hillsides exceeding front_grade_max_relief_m or across junction pads).
+    assert!(
+        m.frontage_gaps_6_to_18m < 1_300,
+        "expected unpaved 6..18 m frontage gaps to drop >55% from 2,912, got {}",
+        m.frontage_gaps_6_to_18m
+    );
 }

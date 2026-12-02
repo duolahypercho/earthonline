@@ -55,6 +55,9 @@ pub(crate) struct Apron {
     tiles: BTreeMap<Key, Vec<Triangle>>,
     banks: RoadOpenings,
     owners: Option<(Key, Key)>,
+    frontage_fit: bool,
+    scoring_pitch_m: f64,
+    origin_x: f64,
 }
 
 impl Apron {
@@ -87,8 +90,13 @@ impl Apron {
     }
 
     pub(crate) fn fit(world: &StreetWorld) -> Self {
-        let mut apron = Self::default();
+        let mut apron = Self {
+            frontage_fit: world.o.frontage_fit,
+            scoring_pitch_m: world.o.scoring_pitch_m,
+            ..Self::default()
+        };
         let scale = eo_data::groundscale::scale();
+        apron.origin_x = APRON_ORIGIN[0] * scale;
         let plan = |col: usize, row: usize| {
             [
                 (APRON_ORIGIN[0] + col as f64 * APRON_SPACING) * scale,
@@ -217,7 +225,20 @@ impl Apron {
         }
         if let Some(faces) = self.tiles.get(&key) {
             for face in faces {
-                mesh.tri(Layer::Sidewalk, face.map(|p| p.map(f64::from)), [WALK(); 3]);
+                let pts = face.map(|p| p.map(f64::from));
+                if self.frontage_fit {
+                    let period = (2.0 * self.scoring_pitch_m).max(1.0);
+                    let min_dx = pts.iter().map(|p| (p[0] - self.origin_x).abs()).fold(f64::MAX, f64::min);
+                    let shift = if min_dx > self.scoring_pitch_m {
+                        ((min_dx - self.scoring_pitch_m) / period).floor() * period
+                    } else {
+                        0.0
+                    };
+                    let kerb = pts.map(|p| ((p[0] - self.origin_x).abs() - shift).clamp(0.0, 6.20) as f32);
+                    mesh.tri_kerb(Layer::Sidewalk, pts, [WALK(); 3], kerb);
+                } else {
+                    mesh.tri(Layer::Sidewalk, pts, [WALK(); 3]);
+                }
             }
         }
     }
