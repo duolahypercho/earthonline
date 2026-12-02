@@ -1,0 +1,30 @@
+{
+  "title": "Real-skeleton phone grip bend and eo-agents test coverage",
+  "machine": "Apple M5 Ultra (36 cores), macOS 27.2, release build",
+  "metrics": [
+    {
+      "name": "Female OnPhoneLeft curl",
+      "unit": "deg",
+      "better": "higher",
+      "command": "cargo test --release -p eo-agents --test people_motion phone_grip_curls_fingers_and_keeps_ear_clearance -- --nocapture",
+      "before": 24.5,
+      "after": 81.2
+    },
+    {
+      "name": "Male OnPhoneLeft curl",
+      "unit": "deg",
+      "better": "higher",
+      "command": "cargo test --release -p eo-agents --test people_motion phone_grip_curls_fingers_and_keeps_ear_clearance -- --nocapture",
+      "before": 35.3,
+      "after": 87.2
+    },
+    {
+      "name": "eo-agents passing tests",
+      "unit": "tests",
+      "better": "higher",
+      "command": "cd native && cargo test --release -p eo-agents --tests",
+      "before": 62,
+      "after": 65
+    }
+  ]
+}

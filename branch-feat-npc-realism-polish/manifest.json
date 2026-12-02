@@ -1,0 +1,46 @@
+{
+  "title": "NPC realism polish: curled phone finger grips, smooth locomotion, and free-hands prop walks",
+  "base": "7b65ae89 (PR #36 / f21e3c69)",
+  "after": "c3bf099b",
+  "createdAt": "2026-12-02T07:33:31.656130+00:00",
+  "diffThreshold": 24,
+  "embedded": true,
+  "pairs": [
+    {
+      "id": "curled-phone-grip-zoom",
+      "name": "curled-phone-grip-zoom",
+      "note": "Identical crop (60,210,320,470) upscaled 2x on frame 0102 of market_st_sidewalk_macro: flat open 100STYLE fingers replaced with anatomically linked 3-phalanx curl exposing the triple-lens camera island",
+      "before": "before/curled-phone-grip-zoom.png",
+      "after": "after/curled-phone-grip-zoom.png",
+      "beforeSHA256": "aa05d9dd6709140eb81589ced26386a4a3480a5fd8dfa5f151bee30a85dae77c",
+      "afterSHA256": "c1e36d1ee0daf2a0852ec82647f5823cd41ccb9f76fbc109468d832a1145c56c",
+      "identical": false,
+      "changedPercent": 40.86,
+      "diff": "diff/curled-phone-grip-zoom.png"
+    },
+    {
+      "id": "market-st-caller-closeup",
+      "name": "market-st-caller-closeup",
+      "note": "Identical crop (0,140,560,740) on frame 0100 of market_st_sidewalk_macro: curled phone grip and smoothly slewed stride posture",
+      "before": "before/market-st-caller-closeup.png",
+      "after": "after/market-st-caller-closeup.png",
+      "beforeSHA256": "cf019c64f7a01220ef0c650932f694189d8aae8cfb137087b53809598c582463",
+      "afterSHA256": "4e89d923ce7aa5786e51d134d5bc20c2cdbb157be9ea5ba4cc4cbb2597387da9",
+      "identical": false,
+      "changedPercent": 15.4,
+      "diff": "diff/market-st-caller-closeup.png"
+    },
+    {
+      "id": "market-st-sidewalk-full",
+      "name": "market-st-sidewalk-full",
+      "note": "Full 1920x1080 frame 0100 of market_st_sidewalk_macro (--crowd --npc-life --agent-density 3): subtle cadence breathing and smooth heading/speed transitions",
+      "before": "before/market-st-sidewalk-full.png",
+      "after": "after/market-st-sidewalk-full.png",
+      "beforeSHA256": "b3fdc445f6fdd7135fc8bb038969b798ec6596909036d6f9ee957cdb2bd1cd90",
+      "afterSHA256": "6246c58d32dcb4190be34f1e0b793ab45db405c8bfd5ef4a3df857d1abfffb73",
+      "identical": false,
+      "changedPercent": 7.78,
+      "diff": "diff/market-st-sidewalk-full.png"
+    }
+  ]
+}
