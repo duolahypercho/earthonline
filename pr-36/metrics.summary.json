@@ -1,0 +1,190 @@
+{
+  "title": "PR #36 frame timings, test coverage, and smartphone asset metrics",
+  "machine": "Apple M5 Ultra (36 cores), macOS 27.2, release build",
+  "metrics": [
+    {
+      "name": "Medium street CPU",
+      "unit": "ms",
+      "better": "lower",
+      "command": "eo-app --bench --segments street_walk --frames 240 --warmup 30 (runs 2-6, run 1 discarded)",
+      "before": [
+        2.83,
+        2.578,
+        1.906,
+        2.73,
+        2.997
+      ],
+      "after": [
+        2.681,
+        2.606,
+        2.6,
+        2.403,
+        2.469
+      ],
+      "beforeMedian": 2.73,
+      "afterMedian": 2.6,
+      "changePercent": -4.8,
+      "verdict": "within noise",
+      "chart": "charts/medium-street-cpu.svg"
+    },
+    {
+      "name": "Medium street GPU",
+      "unit": "ms",
+      "better": "lower",
+      "command": "eo-app --bench --segments street_walk --frames 240 --warmup 30 (runs 2-6, run 1 discarded; gpu_serial_ms sum)",
+      "before": [
+        5.279,
+        4.287,
+        6.572,
+        4.26,
+        5.285
+      ],
+      "after": [
+        5.538,
+        4.286,
+        4.347,
+        4.442,
+        4.315
+      ],
+      "beforeMedian": 5.279,
+      "afterMedian": 4.347,
+      "changePercent": -17.7,
+      "verdict": "within noise",
+      "chart": "charts/medium-street-gpu.svg"
+    },
+    {
+      "name": "NPC-life street CPU",
+      "unit": "ms",
+      "better": "lower",
+      "command": "eo-app --bench --segments street_walk,sidewalk_walk --frames 240 --warmup 30 --crowd --npc-life (runs 2-6)",
+      "before": [
+        2.644,
+        2.651,
+        2.956,
+        2.677,
+        2.814
+      ],
+      "after": [
+        2.215,
+        2.576,
+        1.911,
+        2.873,
+        2.862
+      ],
+      "beforeMedian": 2.677,
+      "afterMedian": 2.576,
+      "changePercent": -3.8,
+      "verdict": "within noise",
+      "chart": "charts/npc-life-street-cpu.svg"
+    },
+    {
+      "name": "NPC-life street GPU",
+      "unit": "ms",
+      "better": "lower",
+      "command": "eo-app --bench --segments street_walk,sidewalk_walk --frames 240 --warmup 30 --crowd --npc-life (runs 2-6; gpu_serial_ms sum)",
+      "before": [
+        4.368,
+        4.481,
+        4.341,
+        4.352,
+        4.988
+      ],
+      "after": [
+        5.284,
+        4.334,
+        6.477,
+        5.594,
+        5.193
+      ],
+      "beforeMedian": 4.368,
+      "afterMedian": 5.284,
+      "changePercent": 21.0,
+      "verdict": "within noise",
+      "chart": "charts/npc-life-street-gpu.svg"
+    },
+    {
+      "name": "NPC-life sidewalk CPU",
+      "unit": "ms",
+      "better": "lower",
+      "command": "eo-app --bench --segments street_walk,sidewalk_walk --frames 240 --warmup 30 --crowd --npc-life (runs 2-6)",
+      "before": [
+        2.675,
+        2.8,
+        2.513,
+        2.493,
+        2.451
+      ],
+      "after": [
+        2.756,
+        2.748,
+        1.908,
+        2.574,
+        2.471
+      ],
+      "beforeMedian": 2.513,
+      "afterMedian": 2.574,
+      "changePercent": 2.4,
+      "verdict": "within noise",
+      "chart": "charts/npc-life-sidewalk-cpu.svg"
+    },
+    {
+      "name": "NPC-life sidewalk GPU",
+      "unit": "ms",
+      "better": "lower",
+      "command": "eo-app --bench --segments street_walk,sidewalk_walk --frames 240 --warmup 30 --crowd --npc-life (runs 2-6; gpu_serial_ms sum)",
+      "before": [
+        4.55,
+        4.156,
+        4.514,
+        4.48,
+        4.522
+      ],
+      "after": [
+        5.541,
+        5.707,
+        4.527,
+        4.515,
+        4.507
+      ],
+      "beforeMedian": 4.514,
+      "afterMedian": 4.527,
+      "changePercent": 0.3,
+      "verdict": "within noise",
+      "chart": "charts/npc-life-sidewalk-gpu.svg"
+    },
+    {
+      "name": "eo-sim npc_life tests",
+      "unit": "tests",
+      "better": "higher",
+      "command": "cd native && cargo test --release -p eo-sim --test npc_life",
+      "before": [
+        13.0
+      ],
+      "after": [
+        21.0
+      ],
+      "beforeMedian": 13.0,
+      "afterMedian": 21.0,
+      "changePercent": 61.5,
+      "verdict": "better",
+      "chart": "charts/eo-sim-npc-life-tests.svg"
+    },
+    {
+      "name": "Smartphone prop mesh",
+      "unit": "tris",
+      "better": "higher",
+      "command": "python3 -c \"import json; print(json.load(open('public/assets/props/handheld/smartphone.provenance.json'))['triangles'])\"",
+      "before": [
+        168.0
+      ],
+      "after": [
+        3268.0
+      ],
+      "beforeMedian": 168.0,
+      "afterMedian": 3268.0,
+      "changePercent": 1845.2,
+      "verdict": "better",
+      "chart": "charts/smartphone-prop-mesh.svg"
+    }
+  ]
+}

@@ -1,0 +1,58 @@
+{
+  "title": "NPC-life deadlock fixes, off-sight spawning, IGN fade, and Blender smartphone",
+  "base": "ab669f4b",
+  "after": "7b65ae89",
+  "createdAt": "2026-12-02T03:36:43.986332+00:00",
+  "diffThreshold": 24,
+  "embedded": false,
+  "pairs": [
+    {
+      "id": "smartphone-prop-studio",
+      "name": "smartphone-prop-studio",
+      "note": "Headless Blender Cycles render (1280x720): procedural 168-tri slab replaced with 3,268-tri unbranded titanium/glass/triple-camera smartphone",
+      "before": "before/smartphone-prop-studio.png",
+      "after": "after/smartphone-prop-studio.png",
+      "beforeSHA256": "756edac48803ecd30d4a8f06fd9ab194b4af5c0c27dbcaaf63456fa63d910b7b",
+      "afterSHA256": "2fb4f438e2fb0da50b6c1c34369b72c3c19a54dbc6c19f7eab3c8568ff6f701d",
+      "identical": false,
+      "changedPercent": 41.88,
+      "diff": "diff/smartphone-prop-studio.png"
+    },
+    {
+      "id": "market-st-phone-caller",
+      "name": "market-st-phone-caller",
+      "note": "Identical crop (0,140,560,740) on frame 0100 of market_st_sidewalk_macro (--crowd --npc-life --agent-density 3): handset moves from hanging right hand into upright raised left palm at the ear",
+      "before": "before/market-st-phone-caller.png",
+      "after": "after/market-st-phone-caller.png",
+      "beforeSHA256": "b83ae1a5daa14086b5dc41bd9986b69cf84d53f075f5708dee27af1b0763143f",
+      "afterSHA256": "cf019c64f7a01220ef0c650932f694189d8aae8cfb137087b53809598c582463",
+      "identical": false,
+      "changedPercent": 26.12,
+      "diff": "diff/market-st-phone-caller.png"
+    },
+    {
+      "id": "market-st-sidewalk-flow",
+      "name": "market-st-sidewalk-flow",
+      "note": "Full 1920x1080 frame 0100 of market_st_sidewalk_macro: walkers squeeze past the stationary sidewalk group instead of bunching behind it, with upright smartphone in hand",
+      "before": "before/market-st-sidewalk-flow.png",
+      "after": "after/market-st-sidewalk-flow.png",
+      "beforeSHA256": "68d84ac1e9a03a43c5d8668010376bccd6532eea86cb55938889a0699a9411a7",
+      "afterSHA256": "b3fdc445f6fdd7135fc8bb038969b798ec6596909036d6f9ee957cdb2bd1cd90",
+      "identical": false,
+      "changedPercent": 11.46,
+      "diff": "diff/market-st-sidewalk-flow.png"
+    },
+    {
+      "id": "bay-market-evening-rush",
+      "name": "bay-market-evening-rush",
+      "note": "Full 1920x1080 frame 0070 of bay_market_evening_rush (--crowd --npc-life --agent-density 3, 17:00): continuous pedestrian and vehicle progression on Howard St. and 2nd St. sidewalks",
+      "before": "before/bay-market-evening-rush.png",
+      "after": "after/bay-market-evening-rush.png",
+      "beforeSHA256": "854377694c41a6e69402de03c9b0ad7843b2f79306a85f2e16618b9e20cb3381",
+      "afterSHA256": "1b29910461817d40cbcc5ee646f4d3b664b806fb2ad23cf139ad94016350ac2a",
+      "identical": false,
+      "changedPercent": 3.81,
+      "diff": "diff/bay-market-evening-rush.png"
+    }
+  ]
+}
