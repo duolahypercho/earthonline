@@ -1,0 +1,46 @@
+{
+  "title": "DevLogs Mode: Settings toggle and live HUD drawer",
+  "base": "ab669f4b",
+  "after": "feat/devlogs-mode (bebcfb73)",
+  "createdAt": "2026-12-02T00:46:58.541998+00:00",
+  "diffThreshold": 24,
+  "embedded": false,
+  "pairs": [
+    {
+      "id": "settings-interface",
+      "name": "settings-interface",
+      "note": "Adds DevLogs Mode toggle row under Settings -> Interface and Perf Readout + DevLogs Mode chips in Active HUD Modules",
+      "before": "before/settings-interface.png",
+      "after": "after/settings-interface.png",
+      "beforeSHA256": "b8fac8e0ae3b654e179f2cbc9005a3bc4fe69fbab5693bd040633f886861a94d",
+      "afterSHA256": "3314ed6b076981a1d1624d4567cd60556e9a73c534f174a9793e716798be9962",
+      "identical": false,
+      "changedPercent": 0.5,
+      "diff": "diff/settings-interface.png"
+    },
+    {
+      "id": "hud-devlogs",
+      "name": "hud-devlogs",
+      "note": "Live translucent DevLogs HUD drawer (--devlogs / F9) streaming [DEV:*] and [PERF:*] lines cleanly below the compass ribbon",
+      "before": "before/hud-devlogs.png",
+      "after": "after/hud-devlogs.png",
+      "beforeSHA256": "c758b5960c57dddc8a0bffbea7fadd2a15707967d1a29b908b37c82bff2674d1",
+      "afterSHA256": "6e311fd95495099528c1c7edf9dd53dabfdbe9ecddc19aec727f1aeebbcfb013",
+      "identical": false,
+      "changedPercent": 14.8,
+      "diff": "diff/hud-devlogs.png"
+    },
+    {
+      "id": "hud-default-off",
+      "name": "hud-default-off",
+      "note": "Default HUD with DevLogs Mode off stays visually unchanged",
+      "before": "before/hud-default-off.png",
+      "after": "after/hud-default-off.png",
+      "beforeSHA256": "c758b5960c57dddc8a0bffbea7fadd2a15707967d1a29b908b37c82bff2674d1",
+      "afterSHA256": "fa612e42073dddffa9309dc36b36745312173ca0ae1bb593daf486ab85d53826",
+      "identical": false,
+      "changedPercent": 0.84,
+      "diff": "diff/hud-default-off.png"
+    }
+  ]
+}
