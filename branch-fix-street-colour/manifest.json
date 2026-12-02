@@ -1,0 +1,54 @@
+{
+ "base": "main ab669f4b",
+ "after": "fix/street-colour 05713310",
+ "pairs": [
+  {
+   "name": "Hayes Street, 12:30 (street view)",
+   "before": "before/hayes.jpg",
+   "after": "after/hayes.jpg",
+   "diff": "diff/hayes.jpg",
+   "changedPercent": 65.92404513888889,
+   "note": "half in tree shade: the meter no longer lifts the sunlit asphalt into the shoulder; the shade keeps its level"
+  },
+  {
+   "name": "Valencia Street, 12:30 (street view)",
+   "before": "before/valencia.jpg",
+   "after": "after/valencia.jpg",
+   "diff": "diff/valencia.jpg",
+   "changedPercent": 0.07373649691358024,
+   "note": "a sunlit street: metered as before (control)"
+  },
+  {
+   "name": "Golden-hour canyon (scene card 3)",
+   "before": "before/card3-canyon-golden.jpg",
+   "after": "after/card3-canyon-golden.jpg",
+   "diff": "diff/card3-canyon-golden.jpg",
+   "changedPercent": 75.61284722222223,
+   "note": "the sunlit facades less blown, the shaded sidewalk where it was"
+  },
+  {
+   "name": "Street by day (scene card 1)",
+   "before": "before/card1-street-day.jpg",
+   "after": "after/card1-street-day.jpg",
+   "diff": "diff/card1-street-day.jpg",
+   "changedPercent": 82.8125,
+   "note": "the sunlit trackway concrete no longer near white; the shaded wall a little darker"
+  },
+  {
+   "name": "Nob Hill rooftops (view v4)",
+   "before": "before/v4-nob-hill-street.jpg",
+   "after": "after/v4-nob-hill-street.jpg",
+   "diff": "diff/v4-nob-hill-street.jpg",
+   "changedPercent": 76.10416666666666,
+   "note": "the sunlit roof deck keeps its texture"
+  },
+  {
+   "name": "Night street (scene card 6)",
+   "before": "before/card6-night-street.jpg",
+   "after": "after/card6-night-street.jpg",
+   "diff": "diff/card6-night-street.jpg",
+   "changedPercent": 0.08473186728395062,
+   "note": "night: unchanged (control)"
+  }
+ ]
+}
