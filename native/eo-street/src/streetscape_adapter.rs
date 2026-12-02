@@ -172,6 +172,12 @@ impl StreetWorld {
                 }
             }
         }
+        // Populate local building footprints within tile + halo + 32 m corridor-probe margin
+        // so S1 covered-passage filtering and the S2 Building-Envelope Corridor Solver run on real walls.
+        let b_pad = 32.0;
+        net.buildings = self
+            .buildings
+            .rings_in_aabb(min_x - b_pad, max_x + b_pad, min_z - b_pad, max_z + b_pad);
         let sampler = GridElevationSampler(&self.terrain.grid);
         StreetscapeWorld::build(&net, &sampler).ok()
     }
