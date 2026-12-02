@@ -575,16 +575,23 @@ pub fn build_meshes(
                 };
                 [p[0], y, p[1]]
             });
-            let sems = tri.map(|vi| VertexSemantics {
-                surface_kind: skind as u8,
-                material_id: material_id_for(skind),
-                lane_id: 0,
-                uv: [verts[vi][0] as f32, verts[vi][1] as f32],
-                wheel_path_coord: -2.0,
-                stop_line_dist_m: -1.0,
-                gutter_dist_m: 0.5,
-                wear_seed: seed,
-                flags: sem_flags::NO_PARK_ZONE,
+            let sems = tri.map(|vi| {
+                let d_k = if skind == SurfaceKind::Sidewalk && tc.carriageway_polygon.len() >= 3 {
+                    distance_to_ring_boundary(verts[vi], &tc.carriageway_polygon) as f32
+                } else {
+                    0.5
+                };
+                VertexSemantics {
+                    surface_kind: skind as u8,
+                    material_id: material_id_for(skind),
+                    lane_id: 0,
+                    uv: [verts[vi][0] as f32, verts[vi][1] as f32],
+                    wheel_path_coord: -2.0,
+                    stop_line_dist_m: -1.0,
+                    gutter_dist_m: d_k,
+                    wear_seed: seed,
+                    flags: sem_flags::NO_PARK_ZONE,
+                }
             });
             emit_tri(pts, rgba, skind, sems);
         }
