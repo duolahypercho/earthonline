@@ -15,10 +15,11 @@
 
 use crate::StreetscapeWorld;
 use crate::geom2d::{
-    BBoxItem, P2, SpatialIndex2D, bbox, dist, point_in_polygon, polygon_area,
-    polygon_centroid, polygons_strictly_overlap,
+    BBoxItem, P2, SpatialIndex2D, bbox, dist, distance_to_ring_boundary, point_in_polygon,
+    polygon_area, polygon_centroid, polygons_strictly_overlap,
 };
 use crate::report::ReportDefect;
+use crate::section::StripKind;
 use crate::SurfaceKind;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -34,6 +35,11 @@ pub struct ValidationReport {
     pub illegal_parking_bays: usize,
     pub signal_contradictions: usize,
     pub lane_disconnects: usize,
+    pub traffic_lane_out_of_asphalt: usize,
+    pub building_in_carriageway: usize,
+    pub max_building_road_penetration_m: f64,
+    pub building_in_sidewalk: usize,
+    pub unpaved_urban_frontage_gaps: usize,
     pub defects: Vec<ReportDefect>,
 }
 
@@ -48,6 +54,13 @@ impl ValidationReport {
             + self.illegal_parking_bays
             + self.signal_contradictions
             + self.lane_disconnects
+            + self.traffic_lane_out_of_asphalt
+    }
+
+    pub fn building_errors(&self) -> usize {
+        self.building_in_carriageway
+            + self.building_in_sidewalk
+            + self.unpaved_urban_frontage_gaps
     }
 
     pub fn is_zero_error(&self) -> bool {
@@ -345,6 +358,264 @@ pub fn validate_world(world: &StreetscapeWorld) -> ValidationReport {
                     pos: j.center,
                     message: format!("Junction {} has incoming & outgoing motor legs but 0 turn arcs", j.cluster_id),
                 });
+            }
+        }
+    }
+
+    // 10. Traffic lane containment: every drivable motor lane centerline must lie inside
+    //     a same-level road polygon (corridor carriageway or junction pad) within 0.15 m.
+    let point_on_asphalt = |pt: P2, lvl: i8| -> bool {
+        let pad = 0.25;
+        let mn = [pt[0] - pad, pt[1] - pad];
+        let mx = [pt[0] + pad, pt[1] + pad];
+        for ri in rtree.query_aabb(mn, mx) {
+            let (r_lvl, _, rpoly, _) = road_polys[ri];
+            if r_lvl != lvl {
+                continue;
+            }
+            if point_in_polygon(pt, rpoly) || distance_to_ring_boundary(pt, rpoly) <= 0.15 {
+                return true;
+            }
+        }
+        false
+    };
+    for lane in &world.contract.traffic_graph.lanes {
+        if !lane.kind.is_drivable_motor_lane() || lane.centerline_3d.len() < 2 {
+            continue;
+        }
+        let mut out_pt: Option<P2> = None;
+        for w in lane.centerline_3d.windows(2) {
+            let a = [w[0][0], w[0][2]];
+            let b = [w[1][0], w[1][2]];
+            let mid = [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5];
+            for pt in [a, mid, b] {
+                if !point_on_asphalt(pt, lane.level_id) {
+                    out_pt = Some(pt);
+                    break;
+                }
+            }
+            if out_pt.is_some() {
+                break;
+            }
+        }
+        if let Some(pt) = out_pt {
+            rep.traffic_lane_out_of_asphalt += 1;
+            if rep.defects.len() < 64 {
+                rep.defects.push(ReportDefect {
+                    code: "LANE_OUT_OF_ASPHALT".into(),
+                    severity: "error".into(),
+                    pos: pt,
+                    message: format!(
+                        "Traffic lane {} (corridor {}) leaves level-{} asphalt",
+                        lane.id, lane.corridor_id, lane.level_id
+                    ),
+                });
+            }
+        }
+    }
+
+    // 11. Building clearance & urban frontage gaps (when source building footprints are supplied).
+    if !world.buildings.is_empty() {
+        let mut sw_items: Vec<BBoxItem> = Vec::new();
+        let mut ext_walks: Vec<&[P2]> = Vec::new();
+        for ext in &world.blocks.exterior_strips {
+            if matches!(
+                ext.kind,
+                StripKind::SidewalkThroughway
+                    | StripKind::FurnishingPlanting
+                    | StripKind::EdgeZone
+            ) && ext.polygon.len() >= 3
+            {
+                let id = ext_walks.len();
+                let (mn, mx) = bbox(&ext.polygon);
+                sw_items.push(BBoxItem { id, min: mn, max: mx });
+                ext_walks.push(&ext.polygon);
+            }
+        }
+        let ext_walk_tree = SpatialIndex2D::bulk_load(sw_items);
+
+        let mut block_items: Vec<BBoxItem> = Vec::new();
+        for (bi, b) in world.blocks.blocks.iter().enumerate() {
+            if b.kerb_loop.len() >= 3 {
+                let (mn, mx) = bbox(&b.kerb_loop);
+                block_items.push(BBoxItem { id: bi, min: mn, max: mx });
+            }
+        }
+        let block_tree = SpatialIndex2D::bulk_load(block_items);
+
+        let mut paved_polys: Vec<&[P2]> = Vec::new();
+        let mut paved_items: Vec<BBoxItem> = Vec::new();
+        fn push_paved<'a>(
+            ring: &'a [P2],
+            polys: &mut Vec<&'a [P2]>,
+            items: &mut Vec<BBoxItem>,
+        ) {
+            if ring.len() >= 3 {
+                let id = polys.len();
+                let (mn, mx) = bbox(ring);
+                items.push(BBoxItem { id, min: mn, max: mx });
+                polys.push(ring);
+            }
+        }
+        for ext in &world.blocks.exterior_strips {
+            push_paved(&ext.polygon, &mut paved_polys, &mut paved_items);
+        }
+        for lot in &world.access.parking_lots {
+            push_paved(&lot.polygon, &mut paved_polys, &mut paved_items);
+        }
+        for d in &world.access.driveways {
+            push_paved(&d.apron_polygon, &mut paved_polys, &mut paved_items);
+        }
+        for plaza in &world.contract.pedestrian_graph.plazas {
+            push_paved(plaza, &mut paved_polys, &mut paved_items);
+        }
+        let paved_tree = SpatialIndex2D::bulk_load(paved_items);
+
+        let sample_ring = |ring: &[P2]| -> Vec<P2> {
+            let mut pts = Vec::with_capacity(ring.len() * 2);
+            for i in 0..ring.len() {
+                let a = ring[i];
+                let b = ring[(i + 1) % ring.len()];
+                pts.push(a);
+                pts.push([(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5]);
+            }
+            pts
+        };
+
+        for (bi, bldg) in world.buildings.iter().enumerate() {
+            if bldg.len() < 3 || polygon_area(bldg) < 1.0 {
+                continue;
+            }
+            let (bmn, bmx) = bbox(bldg);
+            let samples = sample_ring(bldg);
+
+            // 11a. Building encroachment into ground-level carriageway (> 0.15 m).
+            let mut max_pen = 0.0f64;
+            for ri in rtree.query_aabb(bmn, bmx) {
+                let (lvl, _, rpoly, _) = road_polys[ri];
+                if lvl != 0 || !polygons_strictly_overlap(bldg, rpoly, 0.15) {
+                    continue;
+                }
+                for &pt in &samples {
+                    if point_in_polygon(pt, rpoly) {
+                        max_pen = max_pen.max(distance_to_ring_boundary(pt, rpoly));
+                    }
+                }
+                for &pt in rpoly {
+                    if point_in_polygon(pt, bldg) {
+                        max_pen = max_pen.max(distance_to_ring_boundary(pt, bldg));
+                    }
+                }
+            }
+            let in_road = max_pen > 0.15;
+            if in_road {
+                rep.building_in_carriageway += 1;
+                rep.max_building_road_penetration_m = rep.max_building_road_penetration_m.max(max_pen);
+                if rep.defects.len() < 64 {
+                    rep.defects.push(ReportDefect {
+                        code: "BUILDING_IN_ROAD".into(),
+                        severity: "error".into(),
+                        pos: polygon_centroid(bldg),
+                        message: format!("Building {bi} encroaches {max_pen:.2}m into carriageway"),
+                    });
+                }
+            }
+
+            // 11b. Building encroachment into pedestrian sidewalk (> 0.15 m).
+            let mut in_sw = false;
+            for si in ext_walk_tree.query_aabb(bmn, bmx) {
+                let sw = ext_walks[si];
+                if samples
+                    .iter()
+                    .any(|&pt| point_in_polygon(pt, sw) && distance_to_ring_boundary(pt, sw) > 0.15)
+                {
+                    in_sw = true;
+                    break;
+                }
+            }
+            if !in_sw {
+                for blk_i in block_tree.query_aabb(bmn, bmx) {
+                    let blk = &world.blocks.blocks[blk_i];
+                    let hits_band = samples.iter().any(|&pt| {
+                        if !point_in_polygon(pt, &blk.kerb_loop)
+                            || distance_to_ring_boundary(pt, &blk.kerb_loop) <= 0.15
+                        {
+                            return false;
+                        }
+                        match &blk.sidewalk_inner_loop {
+                            Some(inner) => {
+                                !point_in_polygon(pt, inner)
+                                    && distance_to_ring_boundary(pt, inner) > 0.15
+                            }
+                            None => true,
+                        }
+                    });
+                    if hits_band {
+                        in_sw = true;
+                        break;
+                    }
+                }
+            }
+            if in_sw {
+                rep.building_in_sidewalk += 1;
+                if rep.defects.len() < 64 {
+                    rep.defects.push(ReportDefect {
+                        code: "BUILDING_IN_SIDEWALK".into(),
+                        severity: "error".into(),
+                        pos: polygon_centroid(bldg),
+                        message: format!("Building {bi} encroaches >0.15m into sidewalk"),
+                    });
+                }
+            }
+
+            // 11c. Unpaved urban frontage gap: street-facing building (<= 35 m from ground road)
+            //      that sits > 6.0 m and <= 25.0 m from any paved sidewalk/frontage/plaza/lot.
+            if !in_road && !in_sw {
+                let pad_road = 35.0;
+                let mut d_road = f64::INFINITY;
+                for ri in rtree.query_aabb(
+                    [bmn[0] - pad_road, bmn[1] - pad_road],
+                    [bmx[0] + pad_road, bmx[1] + pad_road],
+                ) {
+                    let (lvl, _, rpoly, _) = road_polys[ri];
+                    if lvl != 0 {
+                        continue;
+                    }
+                    for &pt in &samples {
+                        d_road = d_road.min(distance_to_ring_boundary(pt, rpoly));
+                    }
+                }
+                if d_road <= 35.0 {
+                    let pad_sw = 26.0;
+                    let mut d_paved = f64::INFINITY;
+                    let qmn = [bmn[0] - pad_sw, bmn[1] - pad_sw];
+                    let qmx = [bmx[0] + pad_sw, bmx[1] + pad_sw];
+                    for pi in paved_tree.query_aabb(qmn, qmx) {
+                        let poly = paved_polys[pi];
+                        for &pt in &samples {
+                            if point_in_polygon(pt, poly) {
+                                d_paved = 0.0;
+                                break;
+                            }
+                            d_paved = d_paved.min(distance_to_ring_boundary(pt, poly));
+                        }
+                        if d_paved <= 0.0 {
+                            break;
+                        }
+                    }
+                    if d_paved > 0.0 {
+                        for blk_i in block_tree.query_aabb(qmn, qmx) {
+                            let blk = &world.blocks.blocks[blk_i];
+                            let edge_ring = blk.sidewalk_inner_loop.as_deref().unwrap_or(&blk.kerb_loop);
+                            for &pt in &samples {
+                                d_paved = d_paved.min(distance_to_ring_boundary(pt, edge_ring));
+                            }
+                        }
+                    }
+                    if d_paved > 6.0 && d_paved <= 25.0 {
+                        rep.unpaved_urban_frontage_gaps += 1;
+                    }
+                }
             }
         }
     }

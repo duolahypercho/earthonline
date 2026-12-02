@@ -16,8 +16,8 @@ use crate::access::AccessAndRoadsideLayout;
 use crate::blocks::BlockLayout;
 use crate::geom2d::{
     P2, add, arc_lengths, cross, dist, dot, ensure_positive_winding, intersect_segments,
-    left_normal, normalize, offset_polyline, polygons_strictly_overlap, right_normal,
-    sample_polyline, scale, sub,
+    left_normal, normalize, offset_polyline, offset_polyline_varying, polygons_strictly_overlap,
+    right_normal, sample_polyline, scale, sub,
 };
 use crate::ingest::{LotStallAngle, ParkingSideHint, SourceNetwork};
 use crate::junction::{CurbRampSpec, JunctionLayout};
@@ -356,7 +356,7 @@ pub fn build_street_contract(
         .iter()
         .zip(net.corridors.iter().zip(sections.iter()))
     {
-        if c.is_pedestrian_only() || tc.centerline.len() < 2 {
+        if c.is_pedestrian_only() || tc.centerline.len() < 2 || tc.carriageway_polygon.len() < 3 {
             continue;
         }
         let way_id = c.source_way_ids.first().cloned().unwrap_or_else(|| c.id.to_string());
@@ -388,11 +388,28 @@ pub fn build_street_contract(
                 acc
             });
 
+        let hl0 = sec.carriageway_half_left_at(0.0).max(0.5);
+        let hr0 = sec.carriageway_half_right_at(0.0).max(0.5);
         let mut c_lane_indices = Vec::new();
         for s in &sec.strips {
             if s.kind.is_drivable_motor_lane() || s.kind == StripKind::BikeOnly {
                 let u = s.center_u();
-                let mut pts2 = offset_polyline(&tc.centerline, u);
+                let mut pts2 = offset_polyline_varying(&tc.centerline, |ds| {
+                    let cur_s = tc.trim_start_m + ds;
+                    let cur_hl = sec.carriageway_half_left_at(cur_s) * tc.left_scale;
+                    let cur_hr = sec.carriageway_half_right_at(cur_s) * tc.right_scale;
+                    if u < 0.0 {
+                        let ratio = (cur_hl / hl0).clamp(0.0, 1.0);
+                        let max_neg = (cur_hl - 0.15).max(0.0);
+                        (u * ratio).clamp(-max_neg, 0.0)
+                    } else if u > 0.0 {
+                        let ratio = (cur_hr / hr0).clamp(0.0, 1.0);
+                        let max_pos = (cur_hr - 0.15).max(0.0);
+                        (u * ratio).clamp(0.0, max_pos)
+                    } else {
+                        0.0
+                    }
+                });
                 if s.direction < 0 {
                     pts2.reverse();
                 }
@@ -1314,7 +1331,7 @@ pub fn build_street_contract(
         .iter()
         .zip(net.corridors.iter().zip(sections.iter()))
     {
-        if c.is_pedestrian_only() || tc.centerline.len() < 2 {
+        if c.is_pedestrian_only() || tc.centerline.len() < 2 || tc.carriageway_polygon.len() < 3 {
             continue;
         }
         let tl: Vec<TrafficLane> = sec

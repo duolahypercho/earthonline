@@ -126,6 +126,7 @@ pub struct StreetscapeWorld {
     pub name: String,
     pub rulebook_id: String,
     pub coverage: report::CoverageSummary,
+    pub buildings: Vec<Vec<geom2d::P2>>,
     pub network: network::CleanedNetwork,
     pub sections: Vec<section::CorridorSection>,
     pub junctions: junction::JunctionLayout,
@@ -169,6 +170,7 @@ impl StreetscapeWorld {
             name: source.name.clone(),
             rulebook_id: rb.id().to_string(),
             coverage,
+            buildings: source.buildings.clone(),
             network,
             sections,
             junctions,
@@ -484,5 +486,51 @@ mod tests {
         assert!(total_corridors > 200);
         assert!(total_junctions > 50);
         assert!(total_bays > 50);
+    }
+
+    #[test]
+    fn sf_hardset_with_real_buildings_audit() {
+        let paths = eo_data::DataPaths::discover().unwrap();
+        let sim = eo_data::sim_source::SimSource::load(&paths).unwrap();
+        let city = eo_data::City::load(&paths).unwrap();
+        let elev = eo_data::ElevationGrid::load(&paths).unwrap();
+        let sampler = heights::GridElevationSampler(&elev);
+
+        let mut total_buildings = 0usize;
+        let mut total_in_road = 0usize;
+        let mut worst_pen_m = 0.0f64;
+        let mut total_in_sw = 0usize;
+        let mut total_gaps = 0usize;
+        let mut total_blocks = 0usize;
+        let mut total_lanes_out = 0usize;
+
+        for site in hardset::SF_HARD_SET {
+            let src = ingest::SourceNetwork::from_sf_sim_source(
+                site.id,
+                &sim,
+                Some(&city),
+                Some((site.game_xz_1_25x, site.radius_m)),
+            );
+            total_buildings += src.buildings.len();
+            let w = StreetscapeWorld::build(&src, &sampler).unwrap();
+            let rep = validate_world(&w);
+            assert!(
+                rep.is_zero_error(),
+                "SF Hard Set site {} (with buildings) failed core validation: {:?}",
+                site.id,
+                rep
+            );
+            total_in_road += rep.building_in_carriageway;
+            worst_pen_m = worst_pen_m.max(rep.max_building_road_penetration_m);
+            total_in_sw += rep.building_in_sidewalk;
+            total_gaps += rep.unpaved_urban_frontage_gaps;
+            total_blocks += w.blocks.blocks.len();
+            total_lanes_out += rep.traffic_lane_out_of_asphalt;
+        }
+        eprintln!(
+            "eo-streetscape SF Hard Set (32 sites, real buildings): buildings={total_buildings}, blocks={total_blocks}, in_road={total_in_road} (worst={worst_pen_m:.2}m), in_sidewalk={total_in_sw}, unpaved_gaps={total_gaps}, lanes_out={total_lanes_out}"
+        );
+        assert!(total_buildings > 500, "expected real SF buildings in Hard Set");
+        assert_eq!(total_lanes_out, 0);
     }
 }
