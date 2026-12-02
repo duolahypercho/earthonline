@@ -1,0 +1,52 @@
+{
+ "base": "switches off (main's look: plans and tile keys identical to main)",
+ "after": "--stucco-variety --wall-palette-v2",
+ "pairs": [
+  {
+   "name": "37th Ave, Outer Sunset: the house row (zoomed crop)",
+   "before": "before/sunset-37th-row.jpg",
+   "after": "after/sunset-37th-row.jpg",
+   "diff": "diff/sunset-37th-row.jpg",
+   "changedPercent": 22.83,
+   "note": "yellow curved bay -> mint flat bay with surrounds; a salmon house further down; dark aluminium frames next door"
+  },
+  {
+   "name": "36th Ave, Outer Sunset, afternoon: the house row (zoomed crop)",
+   "before": "before/sunset-36th-row.jpg",
+   "after": "after/sunset-36th-row.jpg",
+   "diff": "diff/sunset-36th-row.jpg",
+   "changedPercent": 29.75,
+   "note": "peach curved bay -> blue-grey flat bay; white tile-roofed cottage -> yellow"
+  },
+  {
+   "name": "37th Ave street, full frame",
+   "before": "before/sunset-37th-street.jpg",
+   "after": "after/sunset-37th-street.jpg",
+   "diff": "diff/sunset-37th-street.jpg",
+   "changedPercent": 5.98
+  },
+  {
+   "name": "36th Ave afternoon, full frame",
+   "before": "before/sunset-36th-afternoon.jpg",
+   "after": "after/sunset-36th-afternoon.jpg",
+   "diff": "diff/sunset-36th-afternoon.jpg",
+   "changedPercent": 9.72
+  },
+  {
+   "name": "37th Ave close-up",
+   "before": "before/sunset-37th-close.jpg",
+   "after": "after/sunset-37th-close.jpg",
+   "diff": "diff/sunset-37th-close.jpg",
+   "changedPercent": 24.62,
+   "note": "paint shift only: this lot is one where the curved bay stays"
+  },
+  {
+   "name": "Richmond, 40th Ave close-up (control)",
+   "before": "before/richmond-40th-close.jpg",
+   "after": "after/richmond-40th-close.jpg",
+   "diff": "diff/richmond-40th-close.jpg",
+   "changedPercent": 0.0,
+   "note": "a wood-shingle house, not a stucco row: unchanged"
+  }
+ ]
+}

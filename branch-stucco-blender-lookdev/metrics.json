@@ -1,0 +1,38 @@
+{
+ "title": "No frame cost from the switches",
+ "machine": "Apple M5 Ultra, macOS, release build, 1920x1080, quality medium; shared machine, one paired run a side (on then off, back to back)",
+ "metrics": [
+  {
+   "name": "kit_street frame median",
+   "unit": "ms",
+   "better": "lower",
+   "command": "native/target/release/eo-app --bench --check-max [--stucco-variety --wall-palette-v2]  (path kit_street, 720 frames)",
+   "before": 5.805,
+   "after": 5.781
+  },
+  {
+   "name": "street_walk frame median",
+   "unit": "ms",
+   "better": "lower",
+   "command": "native/target/release/eo-app --bench --check-max [--stucco-variety --wall-palette-v2]  (path street_walk, 720 frames)",
+   "before": 5.8,
+   "after": 5.846
+  },
+  {
+   "name": "authored_street frame median",
+   "unit": "ms",
+   "better": "lower",
+   "command": "native/target/release/eo-app --bench --check-max [--stucco-variety --wall-palette-v2]  (path authored_street, 720 frames)",
+   "before": 6.152,
+   "after": 6.154
+  },
+  {
+   "name": "Kit triangles resident at the first path",
+   "unit": "triangles",
+   "better": "lower",
+   "command": "native/target/release/eo-app --bench --check-max [--stucco-variety --wall-palette-v2]  (bench JSON kit.at_first_path.resident_triangles)",
+   "before": 1242088,
+   "after": 1241628
+  }
+ ]
+}

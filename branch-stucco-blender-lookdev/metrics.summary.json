@@ -1,0 +1,74 @@
+{
+  "title": "No frame cost from the switches",
+  "machine": "Apple M5 Ultra, macOS, release build, 1920x1080, quality medium; shared machine, one paired run a side (on then off, back to back)",
+  "metrics": [
+    {
+      "name": "kit_street frame median",
+      "unit": "ms",
+      "better": "lower",
+      "command": "native/target/release/eo-app --bench --check-max [--stucco-variety --wall-palette-v2]  (path kit_street, 720 frames)",
+      "before": [
+        5.805
+      ],
+      "after": [
+        5.781
+      ],
+      "beforeMedian": 5.805,
+      "afterMedian": 5.781,
+      "changePercent": -0.4,
+      "verdict": "better",
+      "chart": "charts/kit-street-frame-median.svg"
+    },
+    {
+      "name": "street_walk frame median",
+      "unit": "ms",
+      "better": "lower",
+      "command": "native/target/release/eo-app --bench --check-max [--stucco-variety --wall-palette-v2]  (path street_walk, 720 frames)",
+      "before": [
+        5.8
+      ],
+      "after": [
+        5.846
+      ],
+      "beforeMedian": 5.8,
+      "afterMedian": 5.846,
+      "changePercent": 0.8,
+      "verdict": "worse",
+      "chart": "charts/street-walk-frame-median.svg"
+    },
+    {
+      "name": "authored_street frame median",
+      "unit": "ms",
+      "better": "lower",
+      "command": "native/target/release/eo-app --bench --check-max [--stucco-variety --wall-palette-v2]  (path authored_street, 720 frames)",
+      "before": [
+        6.152
+      ],
+      "after": [
+        6.154
+      ],
+      "beforeMedian": 6.152,
+      "afterMedian": 6.154,
+      "changePercent": 0.0,
+      "verdict": "worse",
+      "chart": "charts/authored-street-frame-median.svg"
+    },
+    {
+      "name": "Kit triangles resident at the first path",
+      "unit": "triangles",
+      "better": "lower",
+      "command": "native/target/release/eo-app --bench --check-max [--stucco-variety --wall-palette-v2]  (bench JSON kit.at_first_path.resident_triangles)",
+      "before": [
+        1242088.0
+      ],
+      "after": [
+        1241628.0
+      ],
+      "beforeMedian": 1242088.0,
+      "afterMedian": 1241628.0,
+      "changePercent": -0.0,
+      "verdict": "better",
+      "chart": "charts/kit-triangles-resident-at-the-first-path.svg"
+    }
+  ]
+}
