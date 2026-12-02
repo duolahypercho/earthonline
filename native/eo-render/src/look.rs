@@ -651,6 +651,10 @@ pub const PAVEMENT_AGE: u32 = 256;
 /// consuming explicit per-vertex layout semantics from `eo-streetscape` with clean
 /// legacy `eo-street` fallback. Off by default (compiled out via `SF_STREETSCAPE_LOOK`).
 pub const STREETSCAPE_LOOK: u32 = 512;
+/// `--urban-lot-ground` (cc0.wgsl `cc0_ground_sets`, `cc0_ground`): shade flat neutral/cool
+/// built-up urban lot gaps as worn urban concrete & asphalt instead of rocky gravel + hillside scrub.
+/// Off by default (compiled out via `SF_URBAN_LOT_GROUND`).
+pub const URBAN_LOT_GROUND: u32 = 1024;
 /// Every natural-detail bit.
 pub const NATURE_ALL: u32 = NATURE_FOLIAGE | NATURE_LOD_FADE | NATURE_TURF | NATURE_PALM | NATURE_HILLS | NATURE_COVER | NATURE_BARE | NATURE_PALM_VARIETY | NATURE_CROWN | NATURE_FAR_PALMS | NATURE_PROP_FAR | NATURE_HILL_RELIEF | NATURE_LEAF_SHADE | NATURE_WET_FOLIAGE | NATURE_LAWN_ALBEDO | NATURE_LAWN_PATTERN | NATURE_LAWN_TONE | NATURE_LAWN_KEEP;
 
@@ -1753,6 +1757,7 @@ impl ShaderFeatures {
                 ("SF_ROAD_WEAR", self.street & ROAD_WEAR != 0),
                 ("SF_PAVEMENT_AGE", self.street & PAVEMENT_AGE != 0),
                 ("SF_STREETSCAPE_LOOK", self.street & STREETSCAPE_LOOK != 0),
+                ("SF_URBAN_LOT_GROUND", self.street & URBAN_LOT_GROUND != 0),
                 ("SF_STRUCTURE_WEATHER", self.structure_weather),
                 ("SF_CAR_SIGNALS", self.car_signals),
                 // the light track
@@ -1911,6 +1916,7 @@ fn sf_select_with(src: &str, weather_fx_floor: bool, aaa_buildings: bool) -> Str
         "ROAD_WEAR" => f.street & ROAD_WEAR != 0,
         "PAVEMENT_AGE" => f.street & PAVEMENT_AGE != 0,
         "STREETSCAPE_LOOK" => f.street & STREETSCAPE_LOOK != 0 && weather_fx_floor,
+        "URBAN_LOT_GROUND" => f.street & URBAN_LOT_GROUND != 0,
         "STRUCTURE_WEATHER" => f.structure_weather && weather_fx_floor,
         "CAR_SIGNALS" => f.car_signals,
         // (the CC0 set A uses, cc0.rs `SET_A_*`) each use's code out of every pipeline without it
@@ -2156,6 +2162,7 @@ pub fn city_shader_source_class(class: u32) -> String {
                 "SF_PLAZA_SETTS",
                 "SF_WALK_RELIEF",
                 "SF_STREETSCAPE_LOOK",
+                "SF_URBAN_LOT_GROUND",
                 "SF_STRUCTURE_WEATHER",
                 "SF_CAR_SIGNALS",
                 "LK_INTERIOR_PBR",
@@ -2192,6 +2199,7 @@ pub fn city_shader_source_blend() -> String {
             "SF_PLAZA_SETTS",
             "SF_WALK_RELIEF",
             "SF_STREETSCAPE_LOOK",
+            "SF_URBAN_LOT_GROUND",
             "SF_STRUCTURE_WEATHER",
             "SF_CAR_SIGNALS",
             "SF_FAR_FACADE",
@@ -2240,6 +2248,7 @@ pub fn props_city_source(src: String) -> String {
             "SF_PLAZA_SETTS",
             "SF_WALK_RELIEF",
             "SF_STREETSCAPE_LOOK",
+            "SF_URBAN_LOT_GROUND",
             "SF_STRUCTURE_WEATHER",
             "SF_CAR_SIGNALS",
             "SF_FACADE_GLASS",
@@ -2526,6 +2535,7 @@ pub fn city_shader_source_variant_probes(ambient: crate::ambient::ShaderLevels, 
                 "SF_PLAZA_SETTS",
                 "SF_WALK_RELIEF",
                 "SF_STREETSCAPE_LOOK",
+                "SF_URBAN_LOT_GROUND",
                 "SF_STRUCTURE_WEATHER",
                 "SF_FACADE_GLASS",
                 "SF_FACADE_WEATHER",
@@ -2566,6 +2576,7 @@ pub fn city_shader_source_variant_probes(ambient: crate::ambient::ShaderLevels, 
             "SF_ROAD_WEAR",
             "SF_PAVEMENT_AGE",
             "SF_STREETSCAPE_LOOK",
+            "SF_URBAN_LOT_GROUND",
             "SF_STRUCTURE_WEATHER",
             "SF_CAR_SIGNALS",
             "SF_FACADE_GLASS",

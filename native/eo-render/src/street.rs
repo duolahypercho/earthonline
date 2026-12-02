@@ -1270,4 +1270,36 @@ mod tests {
             });
         }
     }
+
+    #[test]
+    fn urban_lot_ground_shaders_validate_on_and_off() {
+        use crate::look::{AAA_DETAIL, CITY_GENERAL, CITY_LANDMARK, CITY_STREET, URBAN_LOT_GROUND, ShaderFeatures, city_shader_source_class, with_shader_features};
+        let validate = |label: &str, src: &str| {
+            let module = wgpu::naga::front::wgsl::parse_str(src).unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(src)));
+            wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all())
+                .validate(&module)
+                .unwrap_or_else(|e| panic!("{label}: {e:?}"));
+        };
+        with_shader_features(ShaderFeatures::NONE, || {
+            let s = city_shader_source_class(CITY_GENERAL);
+            assert!(s.contains("const SF_URBAN_LOT_GROUND: bool = false;"));
+            validate("urban-lot-off", &s);
+        });
+        for f in [
+            ShaderFeatures { street: URBAN_LOT_GROUND, ..ShaderFeatures::NONE },
+            ShaderFeatures { street: URBAN_LOT_GROUND, aaa_buildings: AAA_DETAIL, ..ShaderFeatures::NONE },
+        ] {
+            with_shader_features(f, || {
+                for (name, class) in [("street", CITY_STREET), ("general", CITY_GENERAL), ("landmark", CITY_LANDMARK)] {
+                    let s = city_shader_source_class(class);
+                    validate(&format!("urban-lot-{name}"), &s);
+                    if class == CITY_STREET || class == CITY_GENERAL {
+                        assert!(s.contains("const SF_URBAN_LOT_GROUND: bool = true;"), "{name}");
+                    } else {
+                        assert!(s.contains("const SF_URBAN_LOT_GROUND: bool = false;"), "{name} folded false");
+                    }
+                }
+            });
+        }
+    }
 }

@@ -760,6 +760,11 @@ fn cc0_ground_sets(c: vec3<f32>) -> vec3<i32> {
     if (CC0_GROUND2_PAVING && c.g >= c.r * 0.999 && c.g <= c.r * 1.06 && c.r >= c.b && c.r <= c.b * 1.2) {
         return vec3<i32>(CC0_L_CONCRETE_FLOOR_WORN_001, CC0_L_CONCRETE_FLOOR_WORN_001, 55);
     }
+    if (SF_URBAN_LOT_GROUND) {
+        // (`--urban-lot-ground`) Neutral/cool built-up lots and setbacks between buildings
+        // render as worn concrete & asphalt rather than rocky gravel + park dirt.
+        return vec3<i32>(CC0_L_CONCRETE_FLOOR_WORN_001, CC0_L_WORN_ASPHALT, 48);
+    }
     return vec3<i32>(CC0_L_GRAVEL_FLOOR_03, CC0_L_PARK_DIRT, 55); // hard yards, courts, lots
 }
 
@@ -1058,7 +1063,8 @@ fn cc0_ground(s: ptr<function, Surface>, world: vec3<f32>, n: vec3<f32>, dpx: ve
     // olive-sage & sun-dappled dry-gold, break up bare urban hillside yards/backlots out to 950 m,
     // and texture steep neutral-grey urban cut-banks/slopes (`05a` & `05b` terrain blobs).
     var aaa_tn = vec2<f32>(0.0);
-    let aaa_paved = SF_AAA_DETAIL && n.y > 0.97 && world.y < LM_SEA_LEVEL_Y + 6.5 && hm_ground_w < 0.05 && sets.x == CC0_L_CONCRETE_FLOOR_WORN_001;
+    let urban_lot = SF_URBAN_LOT_GROUND && n.y > 0.94 && sets.x == CC0_L_CONCRETE_FLOOR_WORN_001;
+    let aaa_paved = urban_lot || (SF_AAA_DETAIL && n.y > 0.97 && world.y < LM_SEA_LEVEL_Y + 6.5 && hm_ground_w < 0.05 && sets.x == CC0_L_CONCRETE_FLOOR_WORN_001);
     if (SF_AAA_DETAIL && !aaa_paved) {
         let fw_g = max(length(dpx), length(dpy));
         let mid_fade = 1.0 - smoothstep(550.0, 1050.0, dist);
