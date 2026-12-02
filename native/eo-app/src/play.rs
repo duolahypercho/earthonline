@@ -602,6 +602,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--soft-shadows" | "--no-soft-shadows" => a.look.soft_shadows = s == "--soft-shadows",
             "--screen-gi" | "--no-screen-gi" => screen_gi = Some(s == "--screen-gi"),
             "--sun-bounce-reach" | "--no-sun-bounce-reach" => a.look.sun_bounce_reach = s == "--sun-bounce-reach",
+            "--canopy-light" | "--no-canopy-light" => a.look.canopy_light = s == "--canopy-light", // (eo-render canopy.rs)
             "--no-vol-sky-state" | "--no-measured-aerosol" | "--no-wb-high-sun" => {} // eo-look daylight crate switches
             "--wet-surfaces" | "--no-wet-surfaces" => wet_surfaces = Some(s == "--wet-surfaces"),
             "--car-finish" | "--no-car-finish" => {
@@ -972,6 +973,8 @@ fn play_look_defaults_with(
     a.look.occluder_light = a.look.lighting.ambient_volume > 0 && query("--occluder-light", "--no-occluder-light", Some(("--screen-gi", "--no-screen-gi")));
     a.look.sun_bounce = a.look.lighting.far_shadows > 0 && query("--sun-bounce", "--no-sun-bounce", Some(("--screen-gi", "--no-screen-gi")));
     a.look.screen_gi = query("--screen-gi", "--no-screen-gi", None);
+    // (2026-12-01) the street trees' crowns over the ground: their shade not lit by the open sky (eo-render canopy.rs)
+    a.look.canopy_light = a.look.ao && query("--canopy-light", "--no-canopy-light", None);
     a.look.soft_shadows = query("--soft-shadows", "--no-soft-shadows", None);
     // 5. Reflect track (`--wet-surfaces`)
     a.look.sky.wet_surfaces = query("--wet-surfaces", "--no-wet-surfaces", None);

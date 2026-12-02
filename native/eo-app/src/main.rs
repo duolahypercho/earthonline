@@ -661,6 +661,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             // canonical group 2: indirect light & bounce (`--screen-gi` / `--no-screen-gi`, expanded after tier.apply)
             "--screen-gi" | "--no-screen-gi" => screen_gi = Some(s == "--screen-gi"),
             "--sun-bounce-reach" | "--no-sun-bounce-reach" => a.look.sun_bounce_reach = s == "--sun-bounce-reach",
+            "--canopy-light" | "--no-canopy-light" => a.look.canopy_light = s == "--canopy-light", // (eo-render canopy.rs)
             // weather (a preset or the shared schedule) and the stage switches.
             "--weather" => {
                 let v = val()?;

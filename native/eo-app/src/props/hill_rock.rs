@@ -33,5 +33,5 @@ pub(super) fn cook_mid(veg: Option<&vegetation::VegGround>, key: Key) -> TilePac
         eo_landmarks::hill_rock::plant(x0, z0, x0 + t, z0 + t, &|x, z| v.site(x, z), &mut plants);
         vegetation::instances(&plants, &mut instances, &mut extra_counts);
     }
-    TilePack { key, ring: RING_MID, instances, lives: vec![], parked: vec![], counts: HashMap::new(), ms: t0.elapsed().as_secs_f64() * 1e3, wires: vec![], lights: vec![], overhead_ms: 0.0, extra_counts, far: vec![] }
+    TilePack { key, ring: RING_MID, instances, lives: vec![], parked: vec![], counts: HashMap::new(), ms: t0.elapsed().as_secs_f64() * 1e3, wires: vec![], lights: vec![], overhead_ms: 0.0, extra_counts, far: vec![], crowns: vec![] }
 }

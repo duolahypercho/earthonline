@@ -409,3 +409,18 @@ fn the_grade_retune_is_opt_in_everywhere() {
     assert!(main_parse(&["--no-grade-retune", "--grade-retune"]).look.grade_retune, "the last wins");
     assert!(crate::net::parse_connect_for_test(&raw(&["--connect", "local", "--grade-retune", "--no-grade-retune"])).is_ok(), "--connect accepts both forms");
 }
+
+/// The play look lights the street trees' shade by what their crowns leave of the sky
+/// (`--canopy-light`, eo-render canopy.rs), with its kill switch; outside the play look
+/// it stays opt-in.
+#[test]
+fn play_look_lights_tree_shade_through_the_crowns() {
+    assert!(play(&[]).0.look.canopy_light, "on in --play");
+    assert!(main_parse(&["--play-look"]).look.canopy_light, "on in --play-look shots");
+    assert!(!main_parse(&["--play-look", "--no-canopy-light"]).look.canopy_light, "--no-canopy-light");
+    assert!(!play(&["--no-canopy-light"]).0.look.canopy_light, "--play --no-canopy-light");
+    assert!(!main_parse(&[]).look.canopy_light, "opt-in outside the play look");
+    assert!(main_parse(&["--canopy-light"]).look.canopy_light, "--canopy-light alone");
+    let (on, off) = (main_parse(&["--play-look"]), main_parse(&["--play-look", "--no-canopy-light"]));
+    assert_eq!((off.look.ao, off.look.screen_gi, off.look.sun_bounce), (on.look.ao, on.look.screen_gi, on.look.sun_bounce), "the occlusion pass's other parts stay");
+}

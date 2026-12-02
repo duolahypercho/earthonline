@@ -304,6 +304,8 @@ mod tests {
         sets.push(("soft shadows".into(), look::ShaderFeatures { soft_shadows: true, ..none })); // (`--soft-shadows`)
         sets.push(("screen gi".into(), look::ShaderFeatures { screen_gi: true, ..none })); // (`--screen-gi`)
         sets.push(("screen gi + sun bounce".into(), look::ShaderFeatures { screen_gi: true, sun_bounce: true, ..none }));
+        sets.push(("canopy light".into(), look::ShaderFeatures { canopy_light: true, ..none })); // (`--canopy-light`)
+        sets.push(("canopy light + screen gi + sun bounce".into(), look::ShaderFeatures { canopy_light: true, screen_gi: true, sun_bounce: true, ..none }));
         sets.push(("occluder light".into(), look::ShaderFeatures { occluder_light: true, ..none })); // (`--occluder-light`)
         sets.push(("occluder light + sun bounce + every lighting part".into(), look::ShaderFeatures { occluder_light: true, sun_bounce: true, screen_gi: true, lx_bits: u32::MAX, car_materials: true, cinematic: true, ..none }));
         sets.push(("wet surfaces".into(), look::ShaderFeatures { wet_surfaces: true, ..none })); // (`--wet-surfaces`)
@@ -526,6 +528,7 @@ mod tests {
                 // (`--sun-bounce`) the occlusion pass, with its gather or the stub.
                 let ao = look::ao_shader_source();
                 assert_eq!(ao.contains("var ao_far_map"), f.sun_bounce, "{name}: the gather's binding only with the feature");
+                assert_eq!(ao.contains("var cn_map"), f.canopy_light, "{name}: (`--canopy-light`) the crowns' map bound only with the feature");
                 parse(&format!("{name}: occlusion pass"), &ao);
                 // (`--screen-gi`) the gather's entry and its history only with the feature; the filter's own module.
                 assert_eq!(ao.contains("fn ao_gi_main"), f.screen_gi, "{name}: the gather only with the feature");
@@ -607,6 +610,7 @@ mod tests {
                 facade_weather: false,
                 canyon_glass: false,
                 sun_bounce: false,
+                canopy_light: false,
                 ao_albedo: false,
                 soft_shadows: false,
                 screen_gi: false,
@@ -647,6 +651,11 @@ mod tests {
         assert!(!look::ShaderFeatures::NONE.limit(&sb).sun_bounce);
         assert!(look::ShaderFeatures::ALL.limit(&sb).sun_bounce);
         assert!(look::ShaderFeatures::NONE.wgsl().contains("const SF_SUN_BOUNCE: bool = false;"));
+        // (`--canopy-light`) the same (its code is canopy.rs's, appended by `ao_shader_source`).
+        let cl = look::LookOptions { canopy_light: true, ..on };
+        assert!(look::ShaderFeatures::of(&cl, false, false, false).canopy_light);
+        assert!(!look::ShaderFeatures::NONE.limit(&cl).canopy_light);
+        assert!(look::ShaderFeatures::ALL.limit(&cl).canopy_light);
         // (`--ao-albedo`) the same.
         let aa = look::LookOptions { ao_albedo: true, ..on };
         assert!(look::ShaderFeatures::of(&aa, false, false, false).ao_albedo);

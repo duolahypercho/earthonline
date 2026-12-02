@@ -235,7 +235,10 @@ fn ao_gi_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         vis = 1.0;
     }
     vis = 1.0 - AO_INTENSITY * (1.0 - vis);
-    gi_store(hp, vec4<f32>(bounce + sun_b, vis), world);
+    // (`--canopy-light`, canopy.rs) the crowns over the point, as in `ao_main`.
+    let canopy_k = ao_canopy(world, N);
+    vis = vis * (1.0 - canopy_k.w);
+    gi_store(hp, vec4<f32>(bounce + sun_b + canopy_k.rgb, vis), world);
 }
 
 // A slice's weight in the gather's mean (plen x its whole cosine-weighted arc), from its angle alone.

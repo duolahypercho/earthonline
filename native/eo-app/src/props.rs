@@ -495,6 +495,9 @@ fn lamp_seed(foot: [f64; 3]) -> u32 {
 struct LibFacts {
     species: usize,
     tree_dims: Vec<[f32; 2]>,
+    /// (`--canopy-light`) per street species its crown's base over the ground (m; its ez-tree
+    /// clearance, else eo-render `canopy::CROWN_BASE_SHARE` of its height).
+    tree_clear: Vec<f32>,
     sign_variants: usize,
     /// the ground the vegetation and hill rock stand on (None: none planted).
     veg: Option<Arc<vegetation::VegGround>>,
@@ -549,6 +552,28 @@ fn tree_model(facts: &LibFacts, p: &eo_props::Prop) -> Option<(u32, [f32; 3], f3
         Some(m) => m,
         None => (lib2::TREE_BASE + (eo_props::arbor::untag_variant(p.variant).0 as u32 % facts.species as u32), p.scale, 0.0),
     })
+}
+
+/// (`--canopy-light`) A tile's street trees' crowns (eo-render canopy.rs): each tree prop's
+/// species size times its scale (height, half crown: `tree_dims`), its crown's base
+/// (`tree_clear`, under 0.8 of its height), on the ground at its foot.
+fn tree_crowns(facts: &LibFacts, props: &[eo_props::Prop]) -> Vec<eo_render::canopy::Crown> {
+    if facts.tree_dims.is_empty() {
+        return vec![];
+    }
+    props
+        .iter()
+        .filter(|p| p.model == Model::Tree)
+        .filter_map(|p| {
+            let i = eo_props::arbor::untag_variant(p.variant).0 as usize % facts.tree_dims.len();
+            let d = facts.tree_dims.get(i)?;
+            let h = d[0] as f64 * p.scale[1] as f64;
+            let r = d[1] as f64 * p.scale[0] as f64;
+            let clear = facts.tree_clear.get(i).map_or(h * eo_render::canopy::CROWN_BASE_SHARE, |c| *c as f64 * p.scale[1] as f64).min(0.8 * h);
+            let g = p.pos[1];
+            (h > 0.5 && r > 0.2).then_some(eo_render::canopy::Crown { x: p.pos[0], z: p.pos[2], ground_y: g, base_y: g + clear, top_y: g + h, radius: r })
+        })
+        .collect()
 }
 
 /// (`--tree-impostors`) A tree prop's far record: its form's impostor at its place, size, yaw and
@@ -690,6 +715,8 @@ struct TilePack {
     extra_counts: HashMap<&'static str, usize>,
     /// (`--tree-impostors`) the far trees this tile settles (`far_patches`).
     far: Vec<(eo_render::hlod_trees::PatchKey, eo_render::hlod_trees::FarTree)>,
+    /// (`--canopy-light`) the tile's street trees' crowns (`tree_crowns`; eo-render canopy.rs).
+    crowns: Vec<eo_render::canopy::Crown>,
 }
 
 enum Slot {
@@ -789,6 +816,11 @@ pub struct PropsRuntime {
     lamp_words: Vec<u32>,
     last_lamp_words: Vec<u32>,
     tiles_dirty: bool,
+    /// (`--canopy-light`) the resident tiles' crowns, the map's crowns changed since its last
+    /// raster, and the raster on its thread (eo-render canopy.rs; `pump_canopy`).
+    crowns: HashMap<Key, Arc<Vec<eo_render::canopy::Crown>>>,
+    canopy_dirty: bool,
+    canopy_rx: Option<Receiver<([f64; 2], Vec<[f32; 2]>)>>,
     evicting: bool,
     empty_instances: Vec<GpuPropInstance>,
     empty_wires: Vec<GpuWireSeg>,
@@ -853,6 +885,9 @@ impl PropsRuntime {
             lamp_words: vec![],
             last_lamp_words: vec![],
             tiles_dirty: false,
+            crowns: HashMap::new(),
+            canopy_dirty: false,
+            canopy_rx: None,
             evicting: false,
             empty_instances: vec![],
             empty_wires: vec![],
@@ -1098,7 +1133,8 @@ impl PropsRuntime {
                         .flatten()
                         .and_then(|r| r.map_err(|e| eprintln!("tree impostors: forms not read ({e:#}); the far trees stay cards")).ok())
                         .map(|(layout, dims)| TiFacts { layout, dims });
-                    let facts = LibFacts { species: lib.tree_species.len(), tree_dims: lib.tree_dims.clone(), sign_variants: overhead_js.as_ref().map(|o| o.sign_variants.len()).unwrap_or(0), veg, sockets, sign_faces, signal_poles, signal_pole_variants: p2.signal_pole_variants, name_signs, push_buttons: p2.push_buttons, pole_cut: p2.pole_cut, level_arm_diameter: p2.arm_diameter, cabinet_model, pull_boxes: p2.pull_boxes, sign_channels: p2.sign_channels, arbor: arbor_drawn.zip(ez.as_deref()).map(|(a, e)| ArborFacts::new(e, a, lib.tree_species.len())), ti: ti_facts, supermarket };
+                    let tree_clear = lib.tree_species.iter().zip(&lib.tree_dims).map(|(id, d)| eo_props::eztree::ez_species(id).ok().and_then(|s| s.clearance_m).unwrap_or(d[0] as f64 * eo_render::canopy::CROWN_BASE_SHARE) as f32).collect();
+                    let facts = LibFacts { species: lib.tree_species.len(), tree_dims: lib.tree_dims.clone(), tree_clear, sign_variants: overhead_js.as_ref().map(|o| o.sign_variants.len()).unwrap_or(0), veg, sockets, sign_faces, signal_poles, signal_pole_variants: p2.signal_pole_variants, name_signs, push_buttons: p2.push_buttons, pole_cut: p2.pole_cut, level_arm_diameter: p2.arm_diameter, cabinet_model, pull_boxes: p2.pull_boxes, sign_channels: p2.sign_channels, arbor: arbor_drawn.zip(ez.as_deref()).map(|(a, e)| ArborFacts::new(e, a, lib.tree_species.len())), ti: ti_facts, supermarket };
                     // (`--tree-impostors`) the set baked (or read from the cache) and every list tree's far
                     // record estimated, each on a thread of its own
                     let ti = match (&facts.ti, &ez) {
@@ -1263,7 +1299,44 @@ impl PropsRuntime {
                 && self.rings.iter().all(|r| r.outbox.is_empty() && r.pending.lock().unwrap().is_empty() && r.slots.values().all(|s| matches!(s, Slot::Resident { .. })))
                 // (`--tree-impostors`) the far trees' impostors up and their estimates and patches written
                 && self.ti.as_ref().is_none_or(|t| t.supplied && t.estimated && t.drawn)
-                && self.ti_waiting.is_empty())
+                && self.ti_waiting.is_empty()
+                // (`--canopy-light`) the crowns' map rastered from the resident tiles and written
+                && self.canopy_rx.is_none()
+                && !self.canopy_dirty)
+    }
+
+    /// (`--canopy-light`) The crowns' map round the eye (eo-render canopy.rs): a raster done on
+    /// its thread is written; a new one starts when the eye's snapped origin moved or the
+    /// resident tiles' crowns changed (one at a time; the old map stays bound meanwhile).
+    fn pump_canopy(&mut self, ctx: &GpuContext, renderer: &Renderer, eye: Vec3) {
+        use eo_render::canopy as cn;
+        let Some(map) = renderer.look.canopy() else {
+            self.canopy_dirty = false;
+            return;
+        };
+        if let Some(rx) = self.canopy_rx.as_ref() {
+            match rx.try_recv() {
+                Ok((origin, texels)) => {
+                    map.write(&ctx.queue, origin, &texels);
+                    self.canopy_rx = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => return,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.canopy_rx = None,
+            }
+        }
+        let origin = cn::origin_for([eye.x as f64, eye.z as f64]);
+        if map.origin() == Some(origin) && !self.canopy_dirty {
+            return;
+        }
+        let span = cn::N as f64 * cn::TEXEL_M;
+        let inside = |c: &&cn::Crown| c.x > origin[0] - cn::REACH_M && c.x < origin[0] + span + cn::REACH_M && c.z > origin[1] - cn::REACH_M && c.z < origin[1] + span + cn::REACH_M;
+        let crowns: Vec<cn::Crown> = self.crowns.values().flat_map(|v| v.iter()).filter(inside).copied().collect();
+        self.canopy_dirty = false;
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.canopy_rx = Some(rx);
+        std::thread::spawn(move || {
+            let _ = tx.send((origin, cn::raster(&crowns, origin)));
+        });
     }
 
     /// Resident tiles no longer wanted are still being evicted, a few a pump
@@ -1506,6 +1579,9 @@ impl PropsRuntime {
             }
             uploads.cancel(|tag| tag & TAG_PROPS == 0 || tag & (eo_render::kit::TAG_KIT | eo_render::street::TAG_STREET | (1 << 60) | (1 << 61) | TAG_FINE | TAG_MID | TAG_BOATS) != 0 || !gone_set.contains(&untag(tag)));
             for k in gone {
+                if self.crowns.remove(&k).is_some() {
+                    self.canopy_dirty = true;
+                }
                 if let Some(Slot::Resident { at, n, lamps, wire_at, wire_n, light_at, light_n, .. }) = self.slots.remove(&k) {
                     if self.empty_instances.len() < n as usize {
                         self.empty_instances.resize(n as usize, EMPTY);
@@ -1640,6 +1716,11 @@ impl PropsRuntime {
                 );
                 if pack.ring == 0 {
                     self.tiles_dirty = true;
+                    let crowns = std::mem::take(&mut pack.crowns);
+                    if !crowns.is_empty() || self.crowns.contains_key(&pack.key) {
+                        self.crowns.insert(pack.key, Arc::new(crowns));
+                        self.canopy_dirty = true;
+                    }
                 }
                 self.parked_dirty = true;
             }
@@ -1671,6 +1752,7 @@ impl PropsRuntime {
             renderer.look.sky.set_props_tiles(&ctx.queue, self.slots.iter().filter(|(_, s)| matches!(s, Slot::Resident { .. })).map(|(k, _)| *k));
             self.tiles_dirty = false;
         }
+        self.pump_canopy(ctx, renderer, eye);
         if self.light_count_written != Some(lend) {
             gpu.set_light_count(&ctx.queue, lend);
             self.light_count_written = Some(lend);
@@ -2190,7 +2272,7 @@ fn cook_fine(world: &PropsWorld, veg: Option<&vegetation::VegGround>, key: Key) 
         let (x0, z0) = (key.0 as f64 * c, key.1 as f64 * c);
         ground_plants::cell_instances(world, x0, z0, x0 + c, z0 + c, eo_look::sun::day_of_year(), &mut instances, &mut extra_counts);
     }
-    TilePack { key, ring: RING_FINE, instances, lives: vec![], parked: vec![], counts: HashMap::new(), ms: t0.elapsed().as_secs_f64() * 1e3, wires: vec![], lights: vec![], overhead_ms: 0.0, extra_counts, far: vec![] }
+    TilePack { key, ring: RING_FINE, instances, lives: vec![], parked: vec![], counts: HashMap::new(), ms: t0.elapsed().as_secs_f64() * 1e3, wires: vec![], lights: vec![], overhead_ms: 0.0, extra_counts, far: vec![], crowns: vec![] }
 }
 
 /// (`--supermarket`) Whether a street prop at `pos` stands on the walkable market's floor (local
@@ -2622,7 +2704,7 @@ fn cook(world: &PropsWorld, source: &eo_sim::native::NativeSource, junctions: &M
             GroundedParkedCar { car, y: y as f32, rot: rot.to_array() }
         })
         .collect();
-    TilePack { key, ring: 0, instances, lives, parked, counts, ms: t0.elapsed().as_secs_f64() * 1e3, wires, lights, overhead_ms, extra_counts, far }
+    TilePack { key, ring: 0, instances, lives, parked, counts, ms: t0.elapsed().as_secs_f64() * 1e3, wires, lights, overhead_ms, extra_counts, far, crowns: tree_crowns(facts, &props) }
 }
 
 

@@ -310,6 +310,13 @@ pub struct LookOptions {
     /// On by default; `--no-sun-bounce-reach` keeps the 32 m disc (the frame
     /// as before).
     pub sun_bounce_reach: bool,
+    /// (`--canopy-light`; canopy.rs, surfaces_ao.wgsl `ao_canopy`) the street trees'
+    /// crowns over the ground in a map round the eye: the occlusion pass takes the
+    /// sky they hide off the light of a surface under them and adds the sun's beam
+    /// they scatter down through their leaves. Needs `ao`; eo-app writes the map
+    /// (`CanopyGpu::write`). Off: the frame as before (its code compiled out,
+    /// `ShaderFeatures::canopy_light`).
+    pub canopy_light: bool,
     /// The occlusion's multi-bounce at each surface's own diffuse albedo, per
     /// channel, on the indirect diffuse (`--ao-albedo`; surfaces_ao_use.wgsl
     /// `ao_multi_bounce_albedo`) instead of the JS's single albedo of 0.7.
@@ -691,6 +698,7 @@ impl Default for LookOptions {
             look: eo_look::cinematic::LookProfile::Default,
             sun_bounce: false,
             sun_bounce_reach: true,
+            canopy_light: false,
             ao_albedo: false,
             soft_shadows: false,
             screen_gi: false,
@@ -1109,6 +1117,8 @@ pub struct LookGpu {
     ao_bgl: wgpu::BindGroupLayout,
     /// (`--sun-bounce`) the occlusion pass has the sun bounce compiled in: its binding 5 is the far sun map.
     ao_sun: bool,
+    /// (`--canopy-light`) the crowns' map round the eye, bound at 9 and 10 when compiled in.
+    canopy: Option<crate::canopy::CanopyGpu>,
     /// (`--screen-gi`) the gather and its filter, when compiled in.
     ao_gi: Option<AoGiPipelines>,
     ao_sampler: wgpu::Sampler,
@@ -1363,6 +1373,9 @@ pub struct ShaderFeatures {
     /// The sun bounce (`--sun-bounce`; `SF_SUN_BOUNCE`): the occlusion pass's
     /// gather (surfaces_ao_sun.wgsl, its binding 5; `ao_shader_source`).
     pub sun_bounce: bool,
+    /// The crowns over the ground (`--canopy-light`; canopy.rs): the occlusion pass's
+    /// `ao_canopy` and its bindings 9 and 10 (`ao_shader_source`); a stub without it.
+    pub canopy_light: bool,
     /// The occlusion's multi-bounce at the surface's albedo (`--ao-albedo`; `SF_AO_ALBEDO`, look_light.wgsl).
     pub ao_albedo: bool,
     /// The sun's penumbra (`--soft-shadows`; `SF_SOFT_SHADOWS`, look_light.wgsl `lk_cascade_soft`).
@@ -1485,7 +1498,7 @@ impl ShaderFeatures {
         rt_gi: false, rt_reflect: false, phys_sky: true, ap_lut: true, house: true, blender_camera: true, player_contact: true, photo_mode: true, landmark_access: true, far_facade: true, seabed: true, cove_sediment: true,
         facade_glass: true, far_facades: true, facade_weather: true, canyon_glass: true, far_relief: false, facade_patina: false, window_depth: false, // the facades track
         street_pbr: false, street: 0, // the street track
-        sun_bounce: true, ao_albedo: true, soft_shadows: true, screen_gi: true, occluder_light: true, // the light track
+        sun_bounce: true, canopy_light: true, ao_albedo: true, soft_shadows: true, screen_gi: true, occluder_light: true, // the light track
         wet_surfaces: true, screen_reflect: true, probe_sky: true, wet_relief: true, lamp_streaks: true, // the reflect track
         camera: true, camera_bits: 0, // the camera track
         car_materials: true, car_reflections: true, car_lamps: false, car_wet: false, car_finish: false, // the vehicles track
@@ -1508,7 +1521,7 @@ impl ShaderFeatures {
         rt_gi: false, rt_reflect: false, phys_sky: true, ap_lut: true, house: false, blender_camera: false, player_contact: false, photo_mode: false, landmark_access: false, far_facade: true, seabed: false, cove_sediment: false,
         facade_glass: false, far_facades: false, facade_weather: false, canyon_glass: false, far_relief: false, facade_patina: false, window_depth: false, // the facades track
         street_pbr: false, street: 0, // the street track
-        sun_bounce: false, ao_albedo: false, soft_shadows: false, screen_gi: false, occluder_light: false, // the light track
+        sun_bounce: false, canopy_light: false, ao_albedo: false, soft_shadows: false, screen_gi: false, occluder_light: false, // the light track
         wet_surfaces: false, screen_reflect: false, probe_sky: false, wet_relief: false, lamp_streaks: false, // the reflect track
         camera: false, camera_bits: 0, // the camera track
         car_materials: false, car_reflections: false, car_lamps: false, car_wet: false, car_finish: false, // the vehicles track
@@ -1560,6 +1573,7 @@ impl ShaderFeatures {
             street_pbr: false,
             street: 0,
             sun_bounce: o.sun_bounce,
+            canopy_light: o.canopy_light,
             ao_albedo: o.ao_albedo,
             soft_shadows: o.soft_shadows,
             screen_gi: o.screen_gi,
@@ -1655,6 +1669,7 @@ impl ShaderFeatures {
         l.blender_camera &= self.blender_camera;
         l.cove_sediment &= self.cove_sediment;
         l.sun_bounce &= self.sun_bounce;
+        l.canopy_light &= self.canopy_light;
         l.ao_albedo &= self.ao_albedo;
         l.soft_shadows &= self.soft_shadows;
         l.screen_gi &= self.screen_gi;
@@ -2679,6 +2694,8 @@ pub fn ao_shader_source() -> String {
             s.push_str("var<private> sb_near_m: f32 = AO_RADIUS_M;\nvar<private> sb_samples: i32 = 0;\nconst SB_SAMPLES_WITH_HISTORY: i32 = 0;\n");
         }
     }
+    // (`--canopy-light`) the crowns over the ground (canopy.rs, its bindings 9 and 10), or the stub.
+    s.push_str(&if shader_features().canopy_light { crate::canopy::wgsl() } else { crate::canopy::WGSL_STUB.to_string() });
     if shader_features().screen_gi {
         // (`--screen-gi`) the gather (eo-look `screen_gi`'s constants).
         s.push_str(&gi_constants());
@@ -3027,6 +3044,12 @@ impl LookGpu {
             // (`--sun-bounce`) the far sun map (ring 1's layer read with textureLoad).
             ao_entries.push(entry(5, cs, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Depth, view_dimension: wgpu::TextureViewDimension::D2Array, multisampled: false }));
         }
+        // (`--canopy-light`) the crowns' map and its params (canopy.rs), in the gather's layout too.
+        let canopy = shader_features().canopy_light.then(|| crate::canopy::CanopyGpu::new(device));
+        if canopy.is_some() {
+            ao_entries.push(entry(9, cs, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: false }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }));
+            ao_entries.push(entry(10, cs, ubuf));
+        }
         let ao_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("ao-bgl"), entries: &ao_entries });
         let ao_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("ao-layout"), bind_group_layouts: &[Some(&ao_bgl)], immediate_size: 0 });
         let ao_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -3274,6 +3297,7 @@ impl LookGpu {
             ao_pipeline,
             ao_bgl,
             ao_sun,
+            canopy,
             ao_gi,
             ao_sampler,
             ao_dummy,
@@ -3567,6 +3591,11 @@ impl LookGpu {
                 if let Some(f) = far.as_ref() {
                     entries.push(wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(f) });
                 }
+                if let Some(c) = self.canopy.as_ref() {
+                    // (`--canopy-light`) the crowns' map and its params
+                    entries.push(wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::TextureView(&c.view) });
+                    entries.push(wgpu::BindGroupEntry { binding: 10, resource: c.params.as_entire_binding() });
+                }
                 entries.push(wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(&g.hist) });
                 entries.push(wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&g.hist_z) });
                 entries.push(wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::Sampler(&self.ao_sampler) });
@@ -3612,6 +3641,11 @@ impl LookGpu {
             ];
             if let Some(f) = far.as_ref() {
                 entries.push(wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(f) });
+            }
+            if let Some(c) = self.canopy.as_ref() {
+                // (`--canopy-light`) the crowns' map and its params
+                entries.push(wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::TextureView(&c.view) });
+                entries.push(wgpu::BindGroupEntry { binding: 10, resource: c.params.as_entire_binding() });
             }
             let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("ao-bg"), layout: &self.ao_bgl, entries: &entries });
             t.bind = Some((dt.clone(), ht.clone(), bg));
@@ -5062,5 +5096,13 @@ mod market_shader_tests {
         assert!(ShaderFeatures::of(&rt, false, false, false).rt_refine);
         assert!(!ShaderFeatures::NONE.limit(&LookOptions { interior_pbr: true, rt_refine: true, ..o }).interior_pbr);
         assert!(!ShaderFeatures::ALL.supermarket && !ShaderFeatures::ALL.interior_pbr && !ShaderFeatures::ALL.rt_refine);
+    }
+}
+
+impl LookGpu {
+    /// (`--canopy-light`) the crowns' map round the eye (canopy.rs), when compiled in: eo-app
+    /// writes it (`CanopyGpu::write`) as the props' tiles and the eye move.
+    pub fn canopy(&self) -> Option<&crate::canopy::CanopyGpu> {
+        self.canopy.as_ref()
     }
 }

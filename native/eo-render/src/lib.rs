@@ -41,6 +41,7 @@ pub mod hlod_bake; // hlod
 pub mod hlod_district; // hlod
 pub mod hlod_lights; // hlod
 mod cove_canopy;
+pub mod canopy; // (`--canopy-light`) the street trees' crowns over the ground, for the occlusion pass
 pub mod impostor_bake; // (`--tree-impostors`) the distant trees' octahedral impostors' bake
 pub mod tree_impostors; // (`--tree-impostors`) their draw
 pub mod hlod_trees; // hlod
