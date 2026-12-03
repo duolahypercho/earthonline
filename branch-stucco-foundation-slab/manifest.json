@@ -1,22 +1,30 @@
 {
- "base": "the front apron (PR 52)",
- "after": "the foundation slab (this PR)",
+ "base": "see each pair",
+ "after": "this PR (front-walk-floor-v5)",
  "pairs": [
   {
-   "name": "37th Ave close-up, --front-walk-floor alone",
-   "before": "before/37th-close-full.jpg",
-   "after": "after/37th-close-full.jpg",
-   "diff": "diff/37th-close-full.jpg",
-   "changedPercent": 2.83,
-   "note": null
+   "name": "37th Ave close-up, the wall's foot: PR 52's front apron vs this PR",
+   "before": "before/pit-foot.jpg",
+   "after": "after/pit-foot.jpg",
+   "diff": "diff/pit-foot.jpg",
+   "changedPercent": 7.19,
+   "note": "before: --front-walk-floor as in PR 52 (front apron: a black pit under the stair); after: this PR with all four stucco switches (the walk's concrete runs to the wall)"
   },
   {
-   "name": "37th Ave close-up, the wall's foot (zoomed crop)",
-   "before": "before/37th-close-foot.jpg",
-   "after": "after/37th-close-foot.jpg",
-   "diff": "diff/37th-close-foot.jpg",
-   "changedPercent": 10.01,
-   "note": "black pit at the foot of the wall -> the foundation slab"
+   "name": "37th Ave close-up",
+   "before": "before/close.jpg",
+   "after": "after/close.jpg",
+   "diff": "diff/close.jpg",
+   "changedPercent": 76.58,
+   "note": "before: --stucco-variety --wall-palette-v2 (what the owner saw); after: + --stucco-storey-heights --front-walk-floor with this PR"
+  },
+  {
+   "name": "The owner's screenshot spot, 37th Ave",
+   "before": "before/owner-spot.jpg",
+   "after": "after/owner-spot.jpg",
+   "diff": "diff/owner-spot.jpg",
+   "changedPercent": 35.15,
+   "note": "same flags as above"
   }
  ]
 }
