@@ -1,0 +1,38 @@
+{
+ "title": "Houses on the walk, at the measured height",
+ "machine": "deterministic counts on the 37th Avenue block (Outer Sunset, Noriega to Ortega, 120 m round 37.752461 N 122.495712 W), release build of this branch merged with main 877d7096",
+ "metrics": [
+  {
+   "name": "Houses >5 cm below their walk",
+   "unit": "of 48",
+   "better": "lower",
+   "command": "EO_PROBE_WALK_FLOOR=0|1 cargo run --release -p eo-render --example front_yard_probe",
+   "before": 16,
+   "after": 0
+  },
+  {
+   "name": "Deepest house below walk (0: none)",
+   "unit": "m",
+   "better": "lower",
+   "command": "cargo test --release -p eo-render --test front_walk_floor -- --nocapture",
+   "before": 0.48,
+   "after": 0.0
+  },
+  {
+   "name": "Median stucco row height",
+   "unit": "m",
+   "better": "higher",
+   "command": "cargo test --release -p eo-kit --test stucco_storey_heights -- --nocapture",
+   "before": 5.9,
+   "after": 6.45
+  },
+  {
+   "name": "Stucco fronts under 6.33 m",
+   "unit": "of 58",
+   "better": "lower",
+   "command": "cargo test --release -p eo-kit --test stucco_storey_heights -- --nocapture",
+   "before": 53,
+   "after": 0
+  }
+ ]
+}
