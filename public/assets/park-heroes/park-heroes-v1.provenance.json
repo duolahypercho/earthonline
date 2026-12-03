@@ -1,0 +1,574 @@
+{
+  "version": "park-heroes-v1",
+  "note": "Golden Gate Park & San Francisco landmark AAA hero GLBs sculpted and Cycles-baked by scripts/assets/build-park-heroes-v1.py (zero external downloads or generated meshes). Frame: glTF Y-up, single `body` material carrying 1024x1024 baseline-JPEG albedo, tangent-space normal, and ORM (R=AO, G=roughness, B=metalness) textures.",
+  "assets": {
+    "conservatory_victorian_bench": {
+      "path": "public/assets/park-heroes/conservatory_victorian_bench-v1.glb",
+      "url": "/assets/park-heroes/conservatory_victorian_bench-v1.glb",
+      "slot": "conservatory_vestibule_and_east_wing_benches",
+      "pivotAnchor": "floor center (0, 0, 0); long axis along +X, bench faces +Z, seat height 0.45m",
+      "sha256": "d8c1dc5c4777ee7c2c86572a899df8a3f740c9164b24f3aa304ec8b879a52b10",
+      "bytes": 489604,
+      "triangles": 5112,
+      "dimensionsM": [
+        1.52,
+        0.892,
+        0.5803
+      ],
+      "boundsM": {
+        "min": [
+          -0.76,
+          0,
+          -0.2948
+        ],
+        "max": [
+          0.76,
+          0.892,
+          0.2854
+        ]
+      },
+      "atlasPx": 1024,
+      "materials": [
+        "body"
+      ],
+      "maps": {
+        "baseColor": true,
+        "normal": true,
+        "metallicRoughness": true
+      },
+      "images": [
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            1024,
+            1024
+          ],
+          "bytes": 70837
+        },
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            1024,
+            1024
+          ],
+          "bytes": 63702
+        },
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            1024,
+            1024
+          ],
+          "bytes": 116516
+        }
+      ],
+      "source": {
+        "generator": "procedural Blender 5.1 model + Cycles-baked albedo/normal/ORM atlas (scripts/assets/build-park-heroes-v1.py)",
+        "script": "scripts/assets/build-park-heroes-v1.py",
+        "scriptSha256": "df962fb72809f701105037d9977b3fd6e1a6a48d80f01c9055ab4147b6959a86",
+        "blender": "5.1.2",
+        "license": "authored for this repository"
+      }
+    },
+    "conservatory_watering_clutter": {
+      "path": "public/assets/park-heroes/conservatory_watering_clutter-v1.glb",
+      "url": "/assets/park-heroes/conservatory_watering_clutter-v1.glb",
+      "slot": "conservatory_lived_in_watering_station",
+      "pivotAnchor": "floor center (0, 0, 0); spigot & grate on -X, coiled hose & watering can on +X, facing +Z",
+      "sha256": "ba1ea365c850522ef541d3d81ed5a79dd223fbfe125e2365034ce66378cacd69",
+      "bytes": 476872,
+      "triangles": 5508,
+      "dimensionsM": [
+        0.9191,
+        0.7185,
+        0.5203
+      ],
+      "boundsM": {
+        "min": [
+          -0.369,
+          -0.0035,
+          -0.2668
+        ],
+        "max": [
+          0.5501,
+          0.715,
+          0.2535
+        ]
+      },
+      "atlasPx": 1024,
+      "materials": [
+        "body"
+      ],
+      "maps": {
+        "baseColor": true,
+        "normal": true,
+        "metallicRoughness": true
+      },
+      "images": [
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            1024,
+            1024
+          ],
+          "bytes": 32369
+        },
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            1024,
+            1024
+          ],
+          "bytes": 98510
+        },
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            1024,
+            1024
+          ],
+          "bytes": 130706
+        }
+      ],
+      "source": {
+        "generator": "procedural Blender 5.1 model + Cycles-baked albedo/normal/ORM atlas (scripts/assets/build-park-heroes-v1.py)",
+        "script": "scripts/assets/build-park-heroes-v1.py",
+        "scriptSha256": "df962fb72809f701105037d9977b3fd6e1a6a48d80f01c9055ab4147b6959a86",
+        "blender": "5.1.2",
+        "license": "authored for this repository"
+      }
+    },
+    "highland_fern_cluster": {
+      "path": "public/assets/park-heroes/highland_fern_cluster-v1.glb",
+      "url": "/assets/park-heroes/highland_fern_cluster-v1.glb",
+      "slot": "conservatory_west_wing_rockery_and_dome_ferns",
+      "pivotAnchor": "root crown base (0, 0, 0); sits on West Wing volcanic basalt rockery & Palm Dome beds",
+      "sha256": "df2df2ea16372153b58bddd84e7c70642f9d90f824412988caca1e381c40b6b9",
+      "bytes": 1135124,
+      "triangles": 12952,
+      "dimensionsM": [
+        1.2977,
+        0.5797,
+        1.2957
+      ],
+      "boundsM": {
+        "min": [
+          -0.6479,
+          0,
+          -0.6489
+        ],
+        "max": [
+          0.6499,
+          0.5797,
+          0.6468
+        ]
+      },
+      "atlasPx": 1024,
+      "materials": [
+        "body"
+      ],
+      "maps": {
+        "baseColor": true,
+        "normal": true,
+        "metallicRoughness": true
+      },
+      "images": [
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            1024,
+            1024
+          ],
+          "bytes": 35392
+        },
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            1024,
+            1024
+          ],
+          "bytes": 133136
+        },
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            1024,
+            1024
+          ],
+          "bytes": 223918
+        }
+      ],
+      "source": {
+        "generator": "procedural Blender 5.1 model + Cycles-baked albedo/normal/ORM atlas (scripts/assets/build-park-heroes-v1.py)",
+        "script": "scripts/assets/build-park-heroes-v1.py",
+        "scriptSha256": "df962fb72809f701105037d9977b3fd6e1a6a48d80f01c9055ab4147b6959a86",
+        "blender": "5.1.2",
+        "license": "authored for this repository"
+      }
+    },
+    "orchid_terracotta_hero": {
+      "path": "public/assets/park-heroes/orchid_terracotta_hero-v1.glb",
+      "url": "/assets/park-heroes/orchid_terracotta_hero-v1.glb",
+      "slot": "conservatory_east_wing_orchid_pots",
+      "pivotAnchor": "saucer bottom center (0, 0, 0); sits flush on East Wing redwood staging shelves",
+      "sha256": "e096df49c968bdd82f7d30e400c903e745220c1703779f4dd7b9a955988cc584",
+      "bytes": 836416,
+      "triangles": 12780,
+      "dimensionsM": [
+        0.3837,
+        0.6848,
+        0.3533
+      ],
+      "boundsM": {
+        "min": [
+          -0.1834,
+          0,
+          -0.1772
+        ],
+        "max": [
+          0.2002,
+          0.6848,
+          0.1761
+        ]
+      },
+      "atlasPx": 1024,
+      "materials": [
+        "body"
+      ],
+      "maps": {
+        "baseColor": true,
+        "normal": true,
+        "metallicRoughness": true
+      },
+      "images": [
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            1024,
+            1024
+          ],
+          "bytes": 37323
+        },
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            1024,
+            1024
+          ],
+          "bytes": 123285
+        },
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            1024,
+            1024
+          ],
+          "bytes": 147911
+        }
+      ],
+      "source": {
+        "generator": "procedural Blender 5.1 model + Cycles-baked albedo/normal/ORM atlas (scripts/assets/build-park-heroes-v1.py)",
+        "script": "scripts/assets/build-park-heroes-v1.py",
+        "scriptSha256": "df962fb72809f701105037d9977b3fd6e1a6a48d80f01c9055ab4147b6959a86",
+        "blender": "5.1.2",
+        "license": "authored for this repository"
+      }
+    },
+    "victoria_lily_flower": {
+      "path": "public/assets/park-heroes/victoria_lily_flower-v1.glb",
+      "url": "/assets/park-heroes/victoria_lily_flower-v1.glb",
+      "slot": "conservatory_water_lily_blossoms",
+      "pivotAnchor": "waterline calyx base (0, 0, 0); petals open upward along +Y",
+      "sha256": "8f9c4e85435854bf376a32949511e19dc40eed1045560b6b37576466dcb57a4f",
+      "bytes": 719528,
+      "triangles": 9618,
+      "dimensionsM": [
+        0.249,
+        0.0993,
+        0.2609
+      ],
+      "boundsM": {
+        "min": [
+          -0.1245,
+          -0.008,
+          -0.1305
+        ],
+        "max": [
+          0.1245,
+          0.0913,
+          0.1305
+        ]
+      },
+      "atlasPx": 1024,
+      "materials": [
+        "body"
+      ],
+      "maps": {
+        "baseColor": true,
+        "normal": true,
+        "metallicRoughness": true
+      },
+      "images": [
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            1024,
+            1024
+          ],
+          "bytes": 35637
+        },
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            1024,
+            1024
+          ],
+          "bytes": 185705
+        },
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            1024,
+            1024
+          ],
+          "bytes": 108547
+        }
+      ],
+      "source": {
+        "generator": "procedural Blender 5.1 model + Cycles-baked albedo/normal/ORM atlas (scripts/assets/build-park-heroes-v1.py)",
+        "script": "scripts/assets/build-park-heroes-v1.py",
+        "scriptSha256": "df962fb72809f701105037d9977b3fd6e1a6a48d80f01c9055ab4147b6959a86",
+        "blender": "5.1.2",
+        "license": "authored for this repository"
+      }
+    },
+    "victoria_lily_pad": {
+      "path": "public/assets/park-heroes/victoria_lily_pad-v1.glb",
+      "url": "/assets/park-heroes/victoria_lily_pad-v1.glb",
+      "slot": "conservatory_west_wing_pool_and_dome_basin",
+      "pivotAnchor": "waterline center (0, 0, 0); upturned rim rises to +Y",
+      "sha256": "9d135ab940ff038fd1e0d7db3976bd5a8def8b591e5f571a31f331f4e49c7438",
+      "bytes": 421024,
+      "triangles": 4192,
+      "dimensionsM": [
+        1.0295,
+        0.1118,
+        1.0272
+      ],
+      "boundsM": {
+        "min": [
+          -0.5067,
+          -0.014,
+          -0.517
+        ],
+        "max": [
+          0.5227,
+          0.0978,
+          0.5102
+        ]
+      },
+      "atlasPx": 1024,
+      "materials": [
+        "body"
+      ],
+      "maps": {
+        "baseColor": true,
+        "normal": true,
+        "metallicRoughness": true
+      },
+      "images": [
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            1024,
+            1024
+          ],
+          "bytes": 85597
+        },
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            1024,
+            1024
+          ],
+          "bytes": 61376
+        },
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            1024,
+            1024
+          ],
+          "bytes": 112196
+        }
+      ],
+      "source": {
+        "generator": "procedural Blender 5.1 model + Cycles-baked albedo/normal/ORM atlas (scripts/assets/build-park-heroes-v1.py)",
+        "script": "scripts/assets/build-park-heroes-v1.py",
+        "scriptSha256": "df962fb72809f701105037d9977b3fd6e1a6a48d80f01c9055ab4147b6959a86",
+        "blender": "5.1.2",
+        "license": "authored for this repository"
+      }
+    },
+    "windmill_crown_gear": {
+      "path": "public/assets/park-heroes/windmill_crown_gear-v1.glb",
+      "url": "/assets/park-heroes/windmill_crown_gear-v1.glb",
+      "slot": "dutch_and_murphy_windmill_crown_gearwheel",
+      "pivotAnchor": "gearwheel center (0, 0, 0); exact Dutch r_gear=1.24m, bore r=0.215m (Murphy scales XZ by 0.8871)",
+      "sha256": "83616145c6b7cbdb7e179750fa0ecce1adb7cfcd40d17fb51deccd0531e23ac7",
+      "bytes": 1307476,
+      "triangles": 18000,
+      "dimensionsM": [
+        2.6117,
+        0.3935,
+        2.6117
+      ],
+      "boundsM": {
+        "min": [
+          -1.3059,
+          -0.18,
+          -1.3059
+        ],
+        "max": [
+          1.3059,
+          0.2135,
+          1.3059
+        ]
+      },
+      "atlasPx": 1024,
+      "materials": [
+        "body"
+      ],
+      "maps": {
+        "baseColor": true,
+        "normal": true,
+        "metallicRoughness": true
+      },
+      "images": [
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            1024,
+            1024
+          ],
+          "bytes": 121230
+        },
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            1024,
+            1024
+          ],
+          "bytes": 94886
+        },
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            1024,
+            1024
+          ],
+          "bytes": 185965
+        }
+      ],
+      "source": {
+        "generator": "procedural Blender 5.1 model + Cycles-baked albedo/normal/ORM atlas (scripts/assets/build-park-heroes-v1.py)",
+        "script": "scripts/assets/build-park-heroes-v1.py",
+        "scriptSha256": "df962fb72809f701105037d9977b3fd6e1a6a48d80f01c9055ab4147b6959a86",
+        "blender": "5.1.2",
+        "license": "authored for this repository"
+      }
+    },
+    "windmill_iron_collar": {
+      "path": "public/assets/park-heroes/windmill_iron_collar-v1.glb",
+      "url": "/assets/park-heroes/windmill_iron_collar-v1.glb",
+      "slot": "dutch_and_murphy_windmill_iron_collars",
+      "pivotAnchor": "shaft collar center (0, 0, 0); fits r_shaft=0.22m vertical oak drive shaft",
+      "sha256": "23ffcb6bd47f51bca0db2adccfedc9240acc259838ccd50cfadeeb64b2bf8be3",
+      "bytes": 298620,
+      "triangles": 2096,
+      "dimensionsM": [
+        0.648,
+        0.124,
+        0.504
+      ],
+      "boundsM": {
+        "min": [
+          -0.324,
+          -0.062,
+          -0.252
+        ],
+        "max": [
+          0.324,
+          0.062,
+          0.252
+        ]
+      },
+      "atlasPx": 1024,
+      "materials": [
+        "body"
+      ],
+      "maps": {
+        "baseColor": true,
+        "normal": true,
+        "metallicRoughness": true
+      },
+      "images": [
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            1024,
+            1024
+          ],
+          "bytes": 42272
+        },
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            1024,
+            1024
+          ],
+          "bytes": 63062
+        },
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            1024,
+            1024
+          ],
+          "bytes": 100441
+        }
+      ],
+      "source": {
+        "generator": "procedural Blender 5.1 model + Cycles-baked albedo/normal/ORM atlas (scripts/assets/build-park-heroes-v1.py)",
+        "script": "scripts/assets/build-park-heroes-v1.py",
+        "scriptSha256": "df962fb72809f701105037d9977b3fd6e1a6a48d80f01c9055ab4147b6959a86",
+        "blender": "5.1.2",
+        "license": "authored for this repository"
+      }
+    }
+  }
+}
