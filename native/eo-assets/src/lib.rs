@@ -10,6 +10,7 @@ pub mod glb;
 pub mod interiors;
 pub mod jpeg;
 pub mod kit;
+pub mod park_models; // CC0 scanned park models (external/park-models) & shared textured GLB loader
 pub mod street_maps;
 pub mod manifest;
 pub mod placement;

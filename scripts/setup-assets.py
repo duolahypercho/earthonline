@@ -11,6 +11,7 @@ exactly those files into one git-ignored folder per set:
     external/people-motions  native/assets/rocketbox-motions-manifest.json
     external/people-styles   native/assets/100style-manifest.json
     external/cc0             native/assets/cc0-manifest.json
+    external/park-models     native/assets/park-models-manifest.json
     external/audio           native/assets/audio-manifest.json
     external/sign-art        native/eo-props/data/sign-art-manifest.json
     external/dem             native/assets/dem-manifest.json
@@ -92,6 +93,7 @@ SETS = [
     ('people-motions', 'EO_PEOPLE_MOTIONS_ROOT', 'native/assets/rocketbox-motions-manifest.json'),
     ('people-styles', 'EO_PEOPLE_STYLES_ROOT', 'native/assets/100style-manifest.json'),
     ('cc0', 'EO_CC0_ROOT', 'native/assets/cc0-manifest.json'),
+    ('park-models', 'EO_PARK_MODELS_ROOT', 'native/assets/park-models-manifest.json'),
     ('audio', 'EO_AUDIO_ROOT', 'native/assets/audio-manifest.json'),
     ('sign-art', 'EO_SIGN_ART_ROOT', 'native/eo-props/data/sign-art-manifest.json'),
     ('dem', 'EO_DEM_ROOT', 'native/assets/dem-manifest.json'),
@@ -211,6 +213,7 @@ PLANS = {
     'people-motions': plan_files,
     'people-styles': plan_files,
     'cc0': plan_cc0,
+    'park-models': plan_cc0,
     'audio': plan_audio,
     'sign-art': plan_sign_art,
     'dem': plan_dem,

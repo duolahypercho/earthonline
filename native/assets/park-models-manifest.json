@@ -1,0 +1,3781 @@
+{
+  "schema": 1,
+  "generatedBy": "native/tools/fetch-park-models.mjs",
+  "licence": "CC0-1.0",
+  "rootEnv": "EO_PARK_MODELS_ROOT",
+  "note": "Optional CC0 1.0 Poly Haven 2K scanned botanical & park micro-clutter glTF models for Golden Gate Park (--park-aaa-assets). Downloaded into git-ignored external/park-models/ via `python3 scripts/setup-assets.py --only park-models` or `node native/tools/fetch-park-models.mjs`. Every file is verified by exact byte size and SHA-256 before loading.",
+  "downloadedBytes": 115836669,
+  "assets": [
+    {
+      "source": "polyhaven",
+      "id": "potted_plant_04",
+      "slot": "potted_succulent",
+      "name": "Potted Plant 04",
+      "category": "botanical",
+      "use": "Conservatory Potted Plants gallery, stone ledges, and potting bench potted aloe/succulent specimen",
+      "page": "https://polyhaven.com/a/potted_plant_04",
+      "authors": [
+        "James Ray Cock"
+      ],
+      "licence": "CC0-1.0",
+      "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/potted_plant_04/potted_plant_04_2k.gltf",
+      "path": "potted_plant_04/potted_plant_04_2k.gltf",
+      "bytes": 6257478,
+      "sha256": "3f9502718be285a6614622774a6b19fd9014e2d5e05e6a08f822321dd157e6d5",
+      "triangles": 8929,
+      "vertices": 5882,
+      "dimensions_m": [
+        0.1679,
+        0.2675,
+        0.1848
+      ],
+      "bounds_min_m": [
+        -0.0839,
+        0.0004,
+        -0.0839
+      ],
+      "bounds_max_m": [
+        0.0839,
+        0.2678,
+        0.1008
+      ],
+      "pivot_offset_m": [
+        0,
+        -0.0004,
+        -0.0084
+      ],
+      "multi_node": false,
+      "recommended_nodes": null,
+      "nodes": [
+        {
+          "name": "potted_plant_04_dirt",
+          "triangles": 411,
+          "vertices": 320,
+          "dimensions_m": [
+            0.1564,
+            0.0192,
+            0.1562
+          ],
+          "bounds_min_m": [
+            -0.0789,
+            0.1342,
+            -0.0786
+          ],
+          "bounds_max_m": [
+            0.0775,
+            0.1534,
+            0.0776
+          ],
+          "pivot_offset_m": [
+            0.0007,
+            -0.1342,
+            0.0005
+          ],
+          "materials": [
+            "potted_plant_04"
+          ]
+        },
+        {
+          "name": "potted_plant_04_ground",
+          "triangles": 1380,
+          "vertices": 846,
+          "dimensions_m": [
+            0.1473,
+            0.0217,
+            0.1489
+          ],
+          "bounds_min_m": [
+            -0.0743,
+            0.1327,
+            -0.0755
+          ],
+          "bounds_max_m": [
+            0.073,
+            0.1545,
+            0.0734
+          ],
+          "pivot_offset_m": [
+            0.0006,
+            -0.1327,
+            0.0011
+          ],
+          "materials": [
+            "potted_plant_04"
+          ]
+        },
+        {
+          "name": "potted_plant_04_plant",
+          "triangles": 3394,
+          "vertices": 2241,
+          "dimensions_m": [
+            0.1461,
+            0.1323,
+            0.1731
+          ],
+          "bounds_min_m": [
+            -0.0624,
+            0.1355,
+            -0.0723
+          ],
+          "bounds_max_m": [
+            0.0837,
+            0.2678,
+            0.1008
+          ],
+          "pivot_offset_m": [
+            -0.0107,
+            -0.1355,
+            -0.0142
+          ],
+          "materials": [
+            "potted_plant_04"
+          ]
+        },
+        {
+          "name": "potted_plant_04_pot",
+          "triangles": 3744,
+          "vertices": 2475,
+          "dimensions_m": [
+            0.1679,
+            0.1551,
+            0.1679
+          ],
+          "bounds_min_m": [
+            -0.0839,
+            0.0004,
+            -0.0839
+          ],
+          "bounds_max_m": [
+            0.0839,
+            0.1554,
+            0.0839
+          ],
+          "pivot_offset_m": [
+            0,
+            -0.0004,
+            0
+          ],
+          "materials": [
+            "potted_plant_04"
+          ]
+        }
+      ],
+      "materials": [
+        {
+          "name": "potted_plant_04",
+          "alpha_mode": "OPAQUE",
+          "alpha_cutoff": 0.5,
+          "double_sided": true,
+          "base_color": [
+            1,
+            1,
+            1,
+            1
+          ],
+          "metallic": 0,
+          "roughness": 1,
+          "albedo_tex": "textures/potted_plant_04_diff_2k.jpg",
+          "normal_tex": "textures/potted_plant_04_nor_gl_2k.jpg",
+          "orm_tex": "textures/potted_plant_04_arm_2k.jpg",
+          "occlusion_tex": null
+        }
+      ],
+      "textures": [
+        {
+          "path": "textures/potted_plant_04_arm_2k.jpg",
+          "format": "jpeg",
+          "sof": "SOF0",
+          "width": 2048,
+          "height": 2048,
+          "channels": 3
+        },
+        {
+          "path": "textures/potted_plant_04_diff_2k.jpg",
+          "format": "jpeg",
+          "sof": "SOF0",
+          "width": 2048,
+          "height": 2048,
+          "channels": 3
+        },
+        {
+          "path": "textures/potted_plant_04_nor_gl_2k.jpg",
+          "format": "jpeg",
+          "sof": "SOF0",
+          "width": 2048,
+          "height": 2048,
+          "channels": 3
+        }
+      ],
+      "files": [
+        {
+          "role": "gltf",
+          "path": "potted_plant_04/potted_plant_04_2k.gltf",
+          "resolution": "2k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/potted_plant_04/potted_plant_04_2k.gltf",
+          "bytes": 7081,
+          "sha256": "3f9502718be285a6614622774a6b19fd9014e2d5e05e6a08f822321dd157e6d5",
+          "md5": "b3c03c7c8200f603029c3540a9995cbd"
+        },
+        {
+          "role": "bin",
+          "path": "potted_plant_04/potted_plant_04.bin",
+          "resolution": "2k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/8k/potted_plant_04/potted_plant_04.bin",
+          "bytes": 241800,
+          "sha256": "158c1d27503d4845eb3573f00c01ae3f4f77f1d6ca8754c67bf1762745946f7f",
+          "md5": "03774ca8e28e2aa30fb26cb68d5e0093"
+        },
+        {
+          "role": "orm",
+          "path": "potted_plant_04/textures/potted_plant_04_arm_2k.jpg",
+          "resolution": "2k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/potted_plant_04/potted_plant_04_arm_2k.jpg",
+          "bytes": 1480527,
+          "sha256": "95fed5f61ce04485b9233f81459fa4f2c7e51ed93a96f8e4470a0db75ce16288",
+          "md5": "f082178308dea1cd23598786603bda6d"
+        },
+        {
+          "role": "albedo",
+          "path": "potted_plant_04/textures/potted_plant_04_diff_2k.jpg",
+          "resolution": "2k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/potted_plant_04/potted_plant_04_diff_2k.jpg",
+          "bytes": 1804144,
+          "sha256": "088004de42f405aaa5e14b22f9376e066d3b1ba58e957ad7a67a14697f086bcf",
+          "md5": "5027506c5e268ac90a12c59af29fdd6b"
+        },
+        {
+          "role": "normal",
+          "path": "potted_plant_04/textures/potted_plant_04_nor_gl_2k.jpg",
+          "resolution": "2k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/potted_plant_04/potted_plant_04_nor_gl_2k.jpg",
+          "bytes": 2723926,
+          "sha256": "d4ba8dce3a46ab10bf95cf643838222f50778c718fe16acf0f95cba9b599b8a7",
+          "md5": "2e6ce98447b27e7a28d1c274b46c1448"
+        }
+      ]
+    },
+    {
+      "source": "polyhaven",
+      "id": "potted_plant_02",
+      "slot": "potted_tropical_large",
+      "name": "Potted Plant 02",
+      "category": "botanical",
+      "use": "Conservatory Palm House & East/West gallery floor terracotta potted tropical broadleaf specimen",
+      "page": "https://polyhaven.com/a/potted_plant_02",
+      "authors": [
+        "Rico Cilliers"
+      ],
+      "licence": "CC0-1.0",
+      "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/potted_plant_02/potted_plant_02_2k.gltf",
+      "path": "potted_plant_02/potted_plant_02_2k.gltf",
+      "bytes": 5106025,
+      "sha256": "80ab49cb61737244f50b805ddde3dd64e461b2a244817f8882e95a97c916d158",
+      "triangles": 69806,
+      "vertices": 44794,
+      "dimensions_m": [
+        0.7012,
+        0.8412,
+        0.6574
+      ],
+      "bounds_min_m": [
+        -0.3967,
+        0.0001,
+        -0.4203
+      ],
+      "bounds_max_m": [
+        0.3045,
+        0.8412,
+        0.2371
+      ],
+      "pivot_offset_m": [
+        0.0461,
+        -0.0001,
+        0.0916
+      ],
+      "multi_node": false,
+      "recommended_nodes": [
+        "potted_plant_02_pot",
+        "potted_plant_02_leaves"
+      ],
+      "nodes": [
+        {
+          "name": "potted_plant_02_dirt",
+          "triangles": 53930,
+          "vertices": 34606,
+          "dimensions_m": [
+            0.4142,
+            0.0439,
+            0.4109
+          ],
+          "bounds_min_m": [
+            -0.2076,
+            0.2969,
+            -0.2079
+          ],
+          "bounds_max_m": [
+            0.2066,
+            0.3408,
+            0.2029
+          ],
+          "pivot_offset_m": [
+            0.0005,
+            -0.2969,
+            0.0025
+          ],
+          "materials": [
+            "potted_plant_02_pot"
+          ]
+        },
+        {
+          "name": "potted_plant_02_leaves",
+          "triangles": 10692,
+          "vertices": 7348,
+          "dimensions_m": [
+            0.7012,
+            0.6326,
+            0.6432
+          ],
+          "bounds_min_m": [
+            -0.3967,
+            0.2087,
+            -0.4203
+          ],
+          "bounds_max_m": [
+            0.3045,
+            0.8412,
+            0.2229
+          ],
+          "pivot_offset_m": [
+            0.0461,
+            -0.2087,
+            0.0987
+          ],
+          "materials": [
+            "potted_plant_02_leaves"
+          ]
+        },
+        {
+          "name": "potted_plant_02_pot",
+          "triangles": 5184,
+          "vertices": 2840,
+          "dimensions_m": [
+            0.4741,
+            0.3361,
+            0.4741
+          ],
+          "bounds_min_m": [
+            -0.2371,
+            0.0001,
+            -0.2371
+          ],
+          "bounds_max_m": [
+            0.2371,
+            0.3362,
+            0.2371
+          ],
+          "pivot_offset_m": [
+            0,
+            -0.0001,
+            0
+          ],
+          "materials": [
+            "potted_plant_02_pot"
+          ]
+        }
+      ],
+      "materials": [
+        {
+          "name": "potted_plant_02_pot",
+          "alpha_mode": "OPAQUE",
+          "alpha_cutoff": 0.5,
+          "double_sided": true,
+          "base_color": [
+            1,
+            1,
+            1,
+            1
+          ],
+          "metallic": 0,
+          "roughness": 1,
+          "albedo_tex": "textures/potted_plant_02_pot_diff_2k.jpg",
+          "normal_tex": "textures/potted_plant_02_pot_nor_gl_2k.jpg",
+          "orm_tex": "textures/potted_plant_02_pot_rough_2k.jpg",
+          "occlusion_tex": null
+        },
+        {
+          "name": "potted_plant_02_leaves",
+          "alpha_mode": "MASK",
+          "alpha_cutoff": 0.5,
+          "double_sided": true,
+          "base_color": [
+            1,
+            1,
+            1,
+            1
+          ],
+          "metallic": 0,
+          "roughness": 1,
+          "albedo_tex": "textures/potted_plant_02_leaves_diff_2k.jpg",
+          "normal_tex": "textures/potted_plant_02_leaves_nor_gl_2k.jpg",
+          "orm_tex": "textures/potted_plant_02_leaves_rough_2k.jpg",
+          "occlusion_tex": null,
+          "alpha_tex": "textures/potted_plant_02_leaves_alpha_2k.png"
+        }
+      ],
+      "textures": [
+        {
+          "path": "textures/potted_plant_02_leaves_diff_2k.jpg",
+          "format": "jpeg",
+          "sof": "SOF0",
+          "width": 2048,
+          "height": 2048,
+          "channels": 3
+        },
+        {
+          "path": "textures/potted_plant_02_leaves_nor_gl_2k.jpg",
+          "format": "jpeg",
+          "sof": "SOF0",
+          "width": 2048,
+          "height": 2048,
+          "channels": 3
+        },
+        {
+          "path": "textures/potted_plant_02_leaves_rough_2k.jpg",
+          "format": "jpeg",
+          "sof": "SOF0",
+          "width": 2048,
+          "height": 2048,
+          "channels": 1
+        },
+        {
+          "path": "textures/potted_plant_02_pot_diff_2k.jpg",
+          "format": "jpeg",
+          "sof": "SOF0",
+          "width": 2048,
+          "height": 2048,
+          "channels": 3
+        },
+        {
+          "path": "textures/potted_plant_02_pot_nor_gl_2k.jpg",
+          "format": "jpeg",
+          "sof": "SOF0",
+          "width": 2048,
+          "height": 2048,
+          "channels": 3
+        },
+        {
+          "path": "textures/potted_plant_02_pot_rough_2k.jpg",
+          "format": "jpeg",
+          "sof": "SOF0",
+          "width": 2048,
+          "height": 2048,
+          "channels": 1
+        },
+        {
+          "path": "textures/potted_plant_02_leaves_alpha_2k.png",
+          "format": "png",
+          "width": 2048,
+          "height": 2048
+        }
+      ],
+      "files": [
+        {
+          "role": "gltf",
+          "path": "potted_plant_02/potted_plant_02_2k.gltf",
+          "resolution": "2k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/potted_plant_02/potted_plant_02_2k.gltf",
+          "bytes": 6653,
+          "sha256": "80ab49cb61737244f50b805ddde3dd64e461b2a244817f8882e95a97c916d158",
+          "md5": "9161f84da94065f5b3888347c0f275ce"
+        },
+        {
+          "role": "bin",
+          "path": "potted_plant_02/potted_plant_02.bin",
+          "resolution": "2k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/8k/potted_plant_02/potted_plant_02.bin",
+          "bytes": 1852244,
+          "sha256": "9c9812482c78a59789ed32fa842b4cbd9365e09c900c31ebb998e5efe627fe97",
+          "md5": "cdbd4619b2596c9c469ad34676085fa8"
+        },
+        {
+          "role": "albedo",
+          "path": "potted_plant_02/textures/potted_plant_02_leaves_diff_2k.jpg",
+          "resolution": "2k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/potted_plant_02/potted_plant_02_leaves_diff_2k.jpg",
+          "bytes": 584084,
+          "sha256": "f70de9a4b735b740e79d4e7720a47eae5e2bb4a289880cdae5905d156223bd7d",
+          "md5": "96aa3bba976e762eedced66d9832c2a5"
+        },
+        {
+          "role": "normal",
+          "path": "potted_plant_02/textures/potted_plant_02_leaves_nor_gl_2k.jpg",
+          "resolution": "2k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/potted_plant_02/potted_plant_02_leaves_nor_gl_2k.jpg",
+          "bytes": 481780,
+          "sha256": "2ae648b12ea457fb720f9adc6f8dc9feb8d5409e43f3b9f2ce7f089b3eef12f6",
+          "md5": "c187345d2875a28be93e61db4dd61558"
+        },
+        {
+          "role": "roughness",
+          "path": "potted_plant_02/textures/potted_plant_02_leaves_rough_2k.jpg",
+          "resolution": "2k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/potted_plant_02/potted_plant_02_leaves_rough_2k.jpg",
+          "bytes": 435284,
+          "sha256": "399e61a82069b3e344cece76c128f84a664dd44719331450877b671906e01e27",
+          "md5": "0b1e1d0c38da3a5d73dc1274fc739fa0"
+        },
+        {
+          "role": "albedo",
+          "path": "potted_plant_02/textures/potted_plant_02_pot_diff_2k.jpg",
+          "resolution": "2k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/potted_plant_02/potted_plant_02_pot_diff_2k.jpg",
+          "bytes": 596006,
+          "sha256": "21672040b5de49e7dae07452431b4fe5cf401494f5ab5157b5f54a146cc68383",
+          "md5": "d7c6055680866af21f73e14a57bbd7d3"
+        },
+        {
+          "role": "normal",
+          "path": "potted_plant_02/textures/potted_plant_02_pot_nor_gl_2k.jpg",
+          "resolution": "2k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/potted_plant_02/potted_plant_02_pot_nor_gl_2k.jpg",
+          "bytes": 494387,
+          "sha256": "8e8c2e96de90e793712a9db8a6cea7a38f7fd5ec489b8134b586a42ebbbfcb11",
+          "md5": "0b333cfc921defac311dc9232f2f01b9"
+        },
+        {
+          "role": "roughness",
+          "path": "potted_plant_02/textures/potted_plant_02_pot_rough_2k.jpg",
+          "resolution": "2k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/potted_plant_02/potted_plant_02_pot_rough_2k.jpg",
+          "bytes": 426559,
+          "sha256": "c1f341bfa5e610dab2fd31aad4068fa20cf957b098912da5949bca996d7649bf",
+          "md5": "08a89ef59d4fd0b19a925cc4d2c512af"
+        },
+        {
+          "role": "alpha",
+          "material": "potted_plant_02_leaves",
+          "path": "potted_plant_02/textures/potted_plant_02_leaves_alpha_2k.png",
+          "resolution": "2k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/2k/potted_plant_02/potted_plant_02_leaves_alpha_2k.png",
+          "bytes": 229028,
+          "sha256": "487f86c1fc838dcd24bf67f9bd99706e3415271cecd34ce2ddaca9021707c781",
+          "md5": "80acd843660a7ae5d23808fd9db2ae11"
+        }
+      ]
+    },
+    {
+      "source": "polyhaven",
+      "id": "calathea_orbifolia_01",
+      "slot": "calathea_tropical_cluster",
+      "name": "Calathea Orbifolia 01",
+      "category": "botanical",
+      "use": "Conservatory Lowland & Highland Tropics striped broadleaf tropical prayer plant (5 individual plant nodes _a.._e)",
+      "page": "https://polyhaven.com/a/calathea_orbifolia_01",
+      "authors": [
+        "Rob Tuytel",
+        "Rico Cilliers"
+      ],
+      "licence": "CC0-1.0",
+      "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/calathea_orbifolia_01/calathea_orbifolia_01_2k.gltf",
+      "path": "calathea_orbifolia_01/calathea_orbifolia_01_2k.gltf",
+      "bytes": 5873959,
+      "sha256": "d6584f61dda3140304152cfcab411ffeb2fe53a90eb642d7a6e993d73ebe9a53",
+      "triangles": 16688,
+      "vertices": 9620,
+      "dimensions_m": [
+        2.4915,
+        0.4243,
+        1.1936
+      ],
+      "bounds_min_m": [
+        -1.2937,
+        -0.0084,
+        -0.3155
+      ],
+      "bounds_max_m": [
+        1.1978,
+        0.4159,
+        0.8781
+      ],
+      "pivot_offset_m": [
+        0.048,
+        0.0084,
+        -0.2813
+      ],
+      "multi_node": true,
+      "recommended_nodes": null,
+      "nodes": [
+        {
+          "name": "calathea_orbifolia_01_a",
+          "triangles": 5904,
+          "vertices": 3388,
+          "dimensions_m": [
+            0.6006,
+            0.4243,
+            0.5256
+          ],
+          "bounds_min_m": [
+            -1.2937,
+            -0.0084,
+            -0.3155
+          ],
+          "bounds_max_m": [
+            -0.6931,
+            0.4159,
+            0.2101
+          ],
+          "pivot_offset_m": [
+            0.9934,
+            0.0084,
+            0.0527
+          ],
+          "materials": [
+            "calathea_orbifolia_01"
+          ]
+        },
+        {
+          "name": "calathea_orbifolia_01_b",
+          "triangles": 3446,
+          "vertices": 1990,
+          "dimensions_m": [
+            0.3474,
+            0.3032,
+            0.4403
+          ],
+          "bounds_min_m": [
+            -0.1784,
+            -0.006,
+            -0.1975
+          ],
+          "bounds_max_m": [
+            0.169,
+            0.2972,
+            0.2428
+          ],
+          "pivot_offset_m": [
+            0.0047,
+            0.006,
+            -0.0227
+          ],
+          "materials": [
+            "calathea_orbifolia_01"
+          ]
+        },
+        {
+          "name": "calathea_orbifolia_01_c",
+          "triangles": 3542,
+          "vertices": 2042,
+          "dimensions_m": [
+            0.3752,
+            0.284,
+            0.3838
+          ],
+          "bounds_min_m": [
+            0.8226,
+            -0.0046,
+            -0.2287
+          ],
+          "bounds_max_m": [
+            1.1978,
+            0.2793,
+            0.1551
+          ],
+          "pivot_offset_m": [
+            -1.0102,
+            0.0046,
+            0.0368
+          ],
+          "materials": [
+            "calathea_orbifolia_01"
+          ]
+        },
+        {
+          "name": "calathea_orbifolia_01_d",
+          "triangles": 1802,
+          "vertices": 1048,
+          "dimensions_m": [
+            0.2264,
+            0.1304,
+            0.1631
+          ],
+          "bounds_min_m": [
+            -0.5789,
+            -0.0035,
+            0.7025
+          ],
+          "bounds_max_m": [
+            -0.3525,
+            0.1268,
+            0.8656
+          ],
+          "pivot_offset_m": [
+            0.4657,
+            0.0035,
+            -0.784
+          ],
+          "materials": [
+            "calathea_orbifolia_01"
+          ]
+        },
+        {
+          "name": "calathea_orbifolia_01_e",
+          "triangles": 1994,
+          "vertices": 1152,
+          "dimensions_m": [
+            0.2128,
+            0.1516,
+            0.2516
+          ],
+          "bounds_min_m": [
+            0.3909,
+            -0.0044,
+            0.6265
+          ],
+          "bounds_max_m": [
+            0.6037,
+            0.1472,
+            0.8781
+          ],
+          "pivot_offset_m": [
+            -0.4973,
+            0.0044,
+            -0.7523
+          ],
+          "materials": [
+            "calathea_orbifolia_01"
+          ]
+        }
+      ],
+      "materials": [
+        {
+          "name": "calathea_orbifolia_01",
+          "alpha_mode": "MASK",
+          "alpha_cutoff": 0.5,
+          "double_sided": true,
+          "base_color": [
+            1,
+            1,
+            1,
+            1
+          ],
+          "metallic": 0,
+          "roughness": 1,
+          "albedo_tex": "textures/calathea_orbifolia_01_diff_2k.jpg",
+          "normal_tex": "textures/calathea_orbifolia_01_nor_gl_2k.jpg",
+          "orm_tex": "textures/calathea_orbifolia_01_arm_2k.jpg",
+          "occlusion_tex": null,
+          "alpha_tex": "textures/calathea_orbifolia_01_alpha_2k.png"
+        }
+      ],
+      "textures": [
+        {
+          "path": "textures/calathea_orbifolia_01_arm_2k.jpg",
+          "format": "jpeg",
+          "sof": "SOF0",
+          "width": 2048,
+          "height": 2048,
+          "channels": 3
+        },
+        {
+          "path": "textures/calathea_orbifolia_01_diff_2k.jpg",
+          "format": "jpeg",
+          "sof": "SOF0",
+          "width": 2048,
+          "height": 2048,
+          "channels": 3
+        },
+        {
+          "path": "textures/calathea_orbifolia_01_nor_gl_2k.jpg",
+          "format": "jpeg",
+          "sof": "SOF0",
+          "width": 2048,
+          "height": 2048,
+          "channels": 3
+        },
+        {
+          "path": "textures/calathea_orbifolia_01_alpha_2k.png",
+          "format": "png",
+          "width": 2048,
+          "height": 2048
+        }
+      ],
+      "files": [
+        {
+          "role": "gltf",
+          "path": "calathea_orbifolia_01/calathea_orbifolia_01_2k.gltf",
+          "resolution": "2k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/calathea_orbifolia_01/calathea_orbifolia_01_2k.gltf",
+          "bytes": 9309,
+          "sha256": "d6584f61dda3140304152cfcab411ffeb2fe53a90eb642d7a6e993d73ebe9a53",
+          "md5": "7251c23c59a6db7ce5c1cfaad27d7d65"
+        },
+        {
+          "role": "bin",
+          "path": "calathea_orbifolia_01/calathea_orbifolia_01.bin",
+          "resolution": "2k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/8k/calathea_orbifolia_01/calathea_orbifolia_01.bin",
+          "bytes": 407968,
+          "sha256": "df1668bcb44914abac046217bbdae9867a3702198f7c374135f2b4456df8b038",
+          "md5": "71dd2ea7aaba98bbd675db12ae382bbd"
+        },
+        {
+          "role": "orm",
+          "path": "calathea_orbifolia_01/textures/calathea_orbifolia_01_arm_2k.jpg",
+          "resolution": "2k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/calathea_orbifolia_01/calathea_orbifolia_01_arm_2k.jpg",
+          "bytes": 1426349,
+          "sha256": "f914f9887c7c6a483aa8036ac6c24818f08b9bbea2a3c4ddbde48bfc91a0e610",
+          "md5": "cc5a8335c59ade77774317c5887445e3"
+        },
+        {
+          "role": "albedo",
+          "path": "calathea_orbifolia_01/textures/calathea_orbifolia_01_diff_2k.jpg",
+          "resolution": "2k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/calathea_orbifolia_01/calathea_orbifolia_01_diff_2k.jpg",
+          "bytes": 1584695,
+          "sha256": "05d7612420762e5a52a91c6f94ef454fd1d50feb3543d14f85c1b6219845bf39",
+          "md5": "5b0decf990d22c320f0f605e95597716"
+        },
+        {
+          "role": "normal",
+          "path": "calathea_orbifolia_01/textures/calathea_orbifolia_01_nor_gl_2k.jpg",
+          "resolution": "2k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/calathea_orbifolia_01/calathea_orbifolia_01_nor_gl_2k.jpg",
+          "bytes": 2319308,
+          "sha256": "ff40a3028646fcb41b9264930b1ce681a3f1673651731ad358fb2153b924788f",
+          "md5": "724c07c81ee421650af108280630929c"
+        },
+        {
+          "role": "alpha",
+          "material": "calathea_orbifolia_01",
+          "path": "calathea_orbifolia_01/textures/calathea_orbifolia_01_alpha_2k.png",
+          "resolution": "2k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/2k/calathea_orbifolia_01/calathea_orbifolia_01_alpha_2k.png",
+          "bytes": 126330,
+          "sha256": "ce031190b09dbf9e30b77cf063d17bee48301e2b79abe4af3217c18852cabbd4",
+          "md5": "389226faf0cbd6f4be2064ce073b0e73"
+        }
+      ]
+    },
+    {
+      "source": "polyhaven",
+      "id": "anthurium_botany_01",
+      "slot": "anthurium_tropical_cluster",
+      "name": "Anthurium Botany 01",
+      "category": "botanical",
+      "use": "Conservatory Lowland Tropics & Aquatic gallery lush broadleaf aroid focal clumps (6 individual plant nodes)",
+      "page": "https://polyhaven.com/a/anthurium_botany_01",
+      "authors": [
+        "Rob Tuytel",
+        "Rico Cilliers"
+      ],
+      "licence": "CC0-1.0",
+      "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/anthurium_botany_01/anthurium_botany_01_2k.gltf",
+      "path": "anthurium_botany_01/anthurium_botany_01_2k.gltf",
+      "bytes": 7150361,
+      "sha256": "ecee0d5cdf4b80b001ba59388ea9cd8b2d1e5d9c89ec070f000605747518aa95",
+      "triangles": 67152,
+      "vertices": 41917,
+      "dimensions_m": [
+        2.7961,
+        0.4997,
+        1.7978
+      ],
+      "bounds_min_m": [
+        -1.42,
+        -0.0103,
+        -1.146
+      ],
+      "bounds_max_m": [
+        1.3761,
+        0.4893,
+        0.6517
+      ],
+      "pivot_offset_m": [
+        0.022,
+        0.0103,
+        0.2471
+      ],
+      "multi_node": true,
+      "recommended_nodes": null,
+      "nodes": [
+        {
+          "name": "anthurium_botany_01_a",
+          "triangles": 15808,
+          "vertices": 9703,
+          "dimensions_m": [
+            0.8962,
+            0.4997,
+            1.1419
+          ],
+          "bounds_min_m": [
+            -1.42,
+            -0.0103,
+            -0.4901
+          ],
+          "bounds_max_m": [
+            -0.5238,
+            0.4893,
+            0.6517
+          ],
+          "pivot_offset_m": [
+            0.9719,
+            0.0103,
+            -0.0808
+          ],
+          "materials": [
+            "anthurium_botany_01"
+          ]
+        },
+        {
+          "name": "anthurium_botany_01_b",
+          "triangles": 15544,
+          "vertices": 9568,
+          "dimensions_m": [
+            0.7567,
+            0.4717,
+            0.5716
+          ],
+          "bounds_min_m": [
+            -0.3785,
+            -0.0068,
+            -0.3044
+          ],
+          "bounds_max_m": [
+            0.3782,
+            0.465,
+            0.2673
+          ],
+          "pivot_offset_m": [
+            0.0001,
+            0.0068,
+            0.0186
+          ],
+          "materials": [
+            "anthurium_botany_01"
+          ]
+        },
+        {
+          "name": "anthurium_botany_01_c",
+          "triangles": 9072,
+          "vertices": 5656,
+          "dimensions_m": [
+            0.6009,
+            0.3587,
+            0.6574
+          ],
+          "bounds_min_m": [
+            0.7752,
+            -0.0069,
+            -0.3392
+          ],
+          "bounds_max_m": [
+            1.3761,
+            0.3518,
+            0.3182
+          ],
+          "pivot_offset_m": [
+            -1.0756,
+            0.0069,
+            0.0105
+          ],
+          "materials": [
+            "anthurium_botany_01"
+          ]
+        },
+        {
+          "name": "anthurium_botany_04_d",
+          "triangles": 10360,
+          "vertices": 6557,
+          "dimensions_m": [
+            0.4809,
+            0.3012,
+            0.3507
+          ],
+          "bounds_min_m": [
+            -1.2481,
+            -0.0049,
+            -1.146
+          ],
+          "bounds_max_m": [
+            -0.7672,
+            0.2963,
+            -0.7953
+          ],
+          "pivot_offset_m": [
+            1.0077,
+            0.0049,
+            0.9706
+          ],
+          "materials": [
+            "anthurium_botany_01"
+          ]
+        },
+        {
+          "name": "anthurium_botany_05_e",
+          "triangles": 7664,
+          "vertices": 4863,
+          "dimensions_m": [
+            0.3199,
+            0.1586,
+            0.2901
+          ],
+          "bounds_min_m": [
+            -0.2031,
+            -0.0036,
+            -1.0675
+          ],
+          "bounds_max_m": [
+            0.1167,
+            0.155,
+            -0.7774
+          ],
+          "pivot_offset_m": [
+            0.0432,
+            0.0036,
+            0.9225
+          ],
+          "materials": [
+            "anthurium_botany_01"
+          ]
+        },
+        {
+          "name": "anthurium_botany_06_f",
+          "triangles": 8704,
+          "vertices": 5570,
+          "dimensions_m": [
+            0.3132,
+            0.1395,
+            0.2787
+          ],
+          "bounds_min_m": [
+            0.867,
+            -0.0043,
+            -1.1035
+          ],
+          "bounds_max_m": [
+            1.1802,
+            0.1352,
+            -0.8248
+          ],
+          "pivot_offset_m": [
+            -1.0236,
+            0.0043,
+            0.9641
+          ],
+          "materials": [
+            "anthurium_botany_01"
+          ]
+        }
+      ],
+      "materials": [
+        {
+          "name": "anthurium_botany_01",
+          "alpha_mode": "MASK",
+          "alpha_cutoff": 0.5,
+          "double_sided": true,
+          "base_color": [
+            1,
+            1,
+            1,
+            1
+          ],
+          "metallic": 0,
+          "roughness": 1,
+          "albedo_tex": "textures/anthurium_botany_01_diff_2k.jpg",
+          "normal_tex": "textures/anthurium_botany_01_nor_gl_2k.jpg",
+          "orm_tex": "textures/anthurium_botany_01_arm_2k.jpg",
+          "occlusion_tex": null,
+          "alpha_tex": "textures/anthurium_botany_01_alpha_2k.png"
+        }
+      ],
+      "textures": [
+        {
+          "path": "textures/anthurium_botany_01_arm_2k.jpg",
+          "format": "jpeg",
+          "sof": "SOF0",
+          "width": 2048,
+          "height": 2048,
+          "channels": 3
+        },
+        {
+          "path": "textures/anthurium_botany_01_diff_2k.jpg",
+          "format": "jpeg",
+          "sof": "SOF0",
+          "width": 2048,
+          "height": 2048,
+          "channels": 3
+        },
+        {
+          "path": "textures/anthurium_botany_01_nor_gl_2k.jpg",
+          "format": "jpeg",
+          "sof": "SOF0",
+          "width": 2048,
+          "height": 2048,
+          "channels": 3
+        },
+        {
+          "path": "textures/anthurium_botany_01_alpha_2k.png",
+          "format": "png",
+          "width": 2048,
+          "height": 2048
+        }
+      ],
+      "files": [
+        {
+          "role": "gltf",
+          "path": "anthurium_botany_01/anthurium_botany_01_2k.gltf",
+          "resolution": "2k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/anthurium_botany_01/anthurium_botany_01_2k.gltf",
+          "bytes": 10675,
+          "sha256": "ecee0d5cdf4b80b001ba59388ea9cd8b2d1e5d9c89ec070f000605747518aa95",
+          "md5": "3d277dfee757d3709b222dd72bc73379"
+        },
+        {
+          "role": "bin",
+          "path": "anthurium_botany_01/anthurium_botany_01.bin",
+          "resolution": "2k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/8k/anthurium_botany_01/anthurium_botany_01.bin",
+          "bytes": 1744256,
+          "sha256": "6a23daf128e297ad99e984bec11bdea3c6eab64e52d07cbdc948ace5a05b2e25",
+          "md5": "121f1e490c98ea71ebb1a61a2246c585"
+        },
+        {
+          "role": "orm",
+          "path": "anthurium_botany_01/textures/anthurium_botany_01_arm_2k.jpg",
+          "resolution": "2k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/anthurium_botany_01/anthurium_botany_01_arm_2k.jpg",
+          "bytes": 1833646,
+          "sha256": "81bcc96fa59e09169df48cf2eb930361c4df157a8114e7f3149c97934d47aadc",
+          "md5": "5e327c9486f0470a7808b6cea99993b4"
+        },
+        {
+          "role": "albedo",
+          "path": "anthurium_botany_01/textures/anthurium_botany_01_diff_2k.jpg",
+          "resolution": "2k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/anthurium_botany_01/anthurium_botany_01_diff_2k.jpg",
+          "bytes": 1565878,
+          "sha256": "7ef41c8fb14951c8fb74e9924a60ce6b2fc8c150b8f0c21e59af29b88df36762",
+          "md5": "0fc12b2b2db969ff4f5cc783ffdb807c"
+        },
+        {
+          "role": "normal",
+          "path": "anthurium_botany_01/textures/anthurium_botany_01_nor_gl_2k.jpg",
+          "resolution": "2k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/anthurium_botany_01/anthurium_botany_01_nor_gl_2k.jpg",
+          "bytes": 1900025,
+          "sha256": "515f9168577d727bd208d8f8e521c8c6ac318fc9d5c65f29510a5b861608c639",
+          "md5": "d91661ccf57f931fbc22d5b1cd1db92b"
+        },
+        {
+          "role": "alpha",
+          "material": "anthurium_botany_01",
+          "path": "anthurium_botany_01/textures/anthurium_botany_01_alpha_2k.png",
+          "resolution": "2k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/2k/anthurium_botany_01/anthurium_botany_01_alpha_2k.png",
+          "bytes": 95881,
+          "sha256": "77b48de549a9612b271af990016884eab3efe344b4b0704298b4b5e9ffc64280",
+          "md5": "2a14dde9381b983427adcba195c7d6c6"
+        }
+      ]
+    },
+    {
+      "source": "polyhaven",
+      "id": "fern_02",
+      "slot": "woodland_fern_cluster",
+      "name": "Fern 02",
+      "category": "botanical",
+      "use": "Conservatory Highland Tropics understory, pond rock edges, and Golden Gate Park shaded woodland ferns (4 individual fern nodes _a.._d)",
+      "page": "https://polyhaven.com/a/fern_02",
+      "authors": [
+        "Rob Tuytel",
+        "Rico Cilliers"
+      ],
+      "licence": "CC0-1.0",
+      "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/fern_02/fern_02_2k.gltf",
+      "path": "fern_02/fern_02_2k.gltf",
+      "bytes": 3623338,
+      "sha256": "50540d37531f93fd693d5340d5b3095c9d6d2834fa05c74bea797d54f290cb6a",
+      "triangles": 6232,
+      "vertices": 4337,
+      "dimensions_m": [
+        1.9725,
+        0.4277,
+        1.724
+      ],
+      "bounds_min_m": [
+        -0.5281,
+        -0.0305,
+        -0.4219
+      ],
+      "bounds_max_m": [
+        1.4444,
+        0.3972,
+        1.3022
+      ],
+      "pivot_offset_m": [
+        -0.4581,
+        0.0305,
+        -0.4401
+      ],
+      "multi_node": true,
+      "recommended_nodes": null,
+      "nodes": [
+        {
+          "name": "fern_02_a",
+          "triangles": 784,
+          "vertices": 544,
+          "dimensions_m": [
+            0.5519,
+            0.2868,
+            0.6134
+          ],
+          "bounds_min_m": [
+            -0.2977,
+            -0.0288,
+            0.6887
+          ],
+          "bounds_max_m": [
+            0.2543,
+            0.258,
+            1.3022
+          ],
+          "pivot_offset_m": [
+            0.0217,
+            0.0288,
+            -0.9954
+          ],
+          "materials": [
+            "fern_02"
+          ]
+        },
+        {
+          "name": "fern_02_b",
+          "triangles": 2384,
+          "vertices": 1660,
+          "dimensions_m": [
+            0.9897,
+            0.4277,
+            0.8937
+          ],
+          "bounds_min_m": [
+            -0.5281,
+            -0.0305,
+            -0.4219
+          ],
+          "bounds_max_m": [
+            0.4616,
+            0.3972,
+            0.4718
+          ],
+          "pivot_offset_m": [
+            0.0333,
+            0.0305,
+            -0.025
+          ],
+          "materials": [
+            "fern_02"
+          ]
+        },
+        {
+          "name": "fern_02_c",
+          "triangles": 2248,
+          "vertices": 1568,
+          "dimensions_m": [
+            0.8743,
+            0.349,
+            0.7652
+          ],
+          "bounds_min_m": [
+            0.5701,
+            -0.0288,
+            -0.4173
+          ],
+          "bounds_max_m": [
+            1.4444,
+            0.3202,
+            0.3479
+          ],
+          "pivot_offset_m": [
+            -1.0072,
+            0.0288,
+            0.0347
+          ],
+          "materials": [
+            "fern_02"
+          ]
+        },
+        {
+          "name": "fern_02_d",
+          "triangles": 816,
+          "vertices": 565,
+          "dimensions_m": [
+            0.5728,
+            0.2131,
+            0.5933
+          ],
+          "bounds_min_m": [
+            0.7092,
+            -0.0136,
+            0.6479
+          ],
+          "bounds_max_m": [
+            1.282,
+            0.1995,
+            1.2411
+          ],
+          "pivot_offset_m": [
+            -0.9956,
+            0.0136,
+            -0.9445
+          ],
+          "materials": [
+            "fern_02"
+          ]
+        }
+      ],
+      "materials": [
+        {
+          "name": "fern_02",
+          "alpha_mode": "MASK",
+          "alpha_cutoff": 0.5,
+          "double_sided": true,
+          "base_color": [
+            1,
+            1,
+            1,
+            1
+          ],
+          "metallic": 0,
+          "roughness": 1,
+          "albedo_tex": "textures/fern_02_diff_2k.jpg",
+          "normal_tex": "textures/fern_02_nor_gl_2k.jpg",
+          "orm_tex": "textures/fern_02_arm_2k.jpg",
+          "occlusion_tex": null,
+          "alpha_tex": "textures/fern_02_alpha_2k.png"
+        }
+      ],
+      "textures": [
+        {
+          "path": "textures/fern_02_arm_2k.jpg",
+          "format": "jpeg",
+          "sof": "SOF0",
+          "width": 2048,
+          "height": 2048,
+          "channels": 3
+        },
+        {
+          "path": "textures/fern_02_diff_2k.jpg",
+          "format": "jpeg",
+          "sof": "SOF0",
+          "width": 2048,
+          "height": 2048,
+          "channels": 3
+        },
+        {
+          "path": "textures/fern_02_nor_gl_2k.jpg",
+          "format": "jpeg",
+          "sof": "SOF0",
+          "width": 2048,
+          "height": 2048,
+          "channels": 3
+        },
+        {
+          "path": "textures/fern_02_alpha_2k.png",
+          "format": "png",
+          "width": 2048,
+          "height": 2048
+        }
+      ],
+      "files": [
+        {
+          "role": "gltf",
+          "path": "fern_02/fern_02_2k.gltf",
+          "resolution": "2k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/fern_02/fern_02_2k.gltf",
+          "bytes": 6899,
+          "sha256": "50540d37531f93fd693d5340d5b3095c9d6d2834fa05c74bea797d54f290cb6a",
+          "md5": "904c73900125e017f5e76ac1cdd906fe"
+        },
+        {
+          "role": "bin",
+          "path": "fern_02/fern_02.bin",
+          "resolution": "2k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/8k/fern_02/fern_02.bin",
+          "bytes": 176176,
+          "sha256": "fe1abb762bcbbc7ad9e86925c8080437a62add257d9280e9142fdc85c226e64c",
+          "md5": "c061e9255f7d36ae9ce0e92ef3e100b2"
+        },
+        {
+          "role": "orm",
+          "path": "fern_02/textures/fern_02_arm_2k.jpg",
+          "resolution": "2k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/fern_02/fern_02_arm_2k.jpg",
+          "bytes": 850856,
+          "sha256": "1eaf9bd29e2d83a77ca5d89bdddebcd9216b8b4ba244644580fe5b89bbe713f1",
+          "md5": "7f7b46e813a3cb4811405191de0ecdce"
+        },
+        {
+          "role": "albedo",
+          "path": "fern_02/textures/fern_02_diff_2k.jpg",
+          "resolution": "2k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/fern_02/fern_02_diff_2k.jpg",
+          "bytes": 993703,
+          "sha256": "9ee18172170728050871772e2cd6d8d37b52f9138e61b49b04486623f9caf84b",
+          "md5": "ba8bbb9dc9ff55bdc081565cd926d776"
+        },
+        {
+          "role": "normal",
+          "path": "fern_02/textures/fern_02_nor_gl_2k.jpg",
+          "resolution": "2k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/fern_02/fern_02_nor_gl_2k.jpg",
+          "bytes": 1365615,
+          "sha256": "dfe1ac4a428d21f7c134411500177d66b8dd800c8fec6f0040c50f44414a777b",
+          "md5": "00936dff4661dc9fe1f2fbe6c000615a"
+        },
+        {
+          "role": "alpha",
+          "material": "fern_02",
+          "path": "fern_02/textures/fern_02_alpha_2k.png",
+          "resolution": "2k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/png/2k/fern_02/fern_02_alpha_2k.png",
+          "bytes": 230089,
+          "sha256": "f51eb9b8f9f4b25a882f8fe12d1ef53ba69448bac7e71396ec1f05b684e9ea75",
+          "md5": "ff18f7e8e869c58eac8f9c7d7c519f4a"
+        }
+      ]
+    },
+    {
+      "source": "polyhaven",
+      "id": "planter_pot_clay",
+      "slot": "terracotta_pot_weathered",
+      "name": "Planter Pot Clay",
+      "category": "planter",
+      "use": "Mossy weathered terracotta clay pot for Conservatory potting benches, alcoves, and grouped planter staging",
+      "page": "https://polyhaven.com/a/planter_pot_clay",
+      "authors": [
+        "Amal Kumar"
+      ],
+      "licence": "CC0-1.0",
+      "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/planter_pot_clay/planter_pot_clay_2k.gltf",
+      "path": "planter_pot_clay/planter_pot_clay_2k.gltf",
+      "bytes": 5958575,
+      "sha256": "04d36b78db26de0771456fb88dd5f07db2e2b5b1ab15b81056159bac6ef89299",
+      "triangles": 3080,
+      "vertices": 1863,
+      "dimensions_m": [
+        0.266,
+        0.2219,
+        0.2635
+      ],
+      "bounds_min_m": [
+        -0.134,
+        0.0004,
+        -0.1203
+      ],
+      "bounds_max_m": [
+        0.132,
+        0.2223,
+        0.1432
+      ],
+      "pivot_offset_m": [
+        0.001,
+        -0.0004,
+        -0.0114
+      ],
+      "multi_node": false,
+      "recommended_nodes": null,
+      "nodes": [
+        {
+          "name": "planter_pot_clay",
+          "triangles": 3080,
+          "vertices": 1863,
+          "dimensions_m": [
+            0.266,
+            0.2219,
+            0.2635
+          ],
+          "bounds_min_m": [
+            -0.134,
+            0.0004,
+            -0.1203
+          ],
+          "bounds_max_m": [
+            0.132,
+            0.2223,
+            0.1432
+          ],
+          "pivot_offset_m": [
+            0.001,
+            -0.0004,
+            -0.0114
+          ],
+          "materials": [
+            "planter_pot_clay"
+          ]
+        }
+      ],
+      "materials": [
+        {
+          "name": "planter_pot_clay",
+          "alpha_mode": "OPAQUE",
+          "alpha_cutoff": 0.5,
+          "double_sided": true,
+          "base_color": [
+            1,
+            1,
+            1,
+            1
+          ],
+          "metallic": 0,
+          "roughness": 1,
+          "albedo_tex": "textures/planter_pot_clay_diff_2k.jpg",
+          "normal_tex": "textures/planter_pot_clay_nor_gl_2k.jpg",
+          "orm_tex": "textures/planter_pot_clay_arm_2k.jpg",
+          "occlusion_tex": null
+        }
+      ],
+      "textures": [
+        {
+          "path": "textures/planter_pot_clay_arm_2k.jpg",
+          "format": "jpeg",
+          "sof": "SOF0",
+          "width": 2048,
+          "height": 2048,
+          "channels": 3
+        },
+        {
+          "path": "textures/planter_pot_clay_diff_2k.jpg",
+          "format": "jpeg",
+          "sof": "SOF0",
+          "width": 2048,
+          "height": 2048,
+          "channels": 3
+        },
+        {
+          "path": "textures/planter_pot_clay_nor_gl_2k.jpg",
+          "format": "jpeg",
+          "sof": "SOF0",
+          "width": 2048,
+          "height": 2048,
+          "channels": 3
+        }
+      ],
+      "files": [
+        {
+          "role": "gltf",
+          "path": "planter_pot_clay/planter_pot_clay_2k.gltf",
+          "resolution": "2k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/planter_pot_clay/planter_pot_clay_2k.gltf",
+          "bytes": 2813,
+          "sha256": "04d36b78db26de0771456fb88dd5f07db2e2b5b1ab15b81056159bac6ef89299",
+          "md5": "aada56568f8bff1b61f9a0fdc69a6082"
+        },
+        {
+          "role": "bin",
+          "path": "planter_pot_clay/planter_pot_clay.bin",
+          "resolution": "2k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/4k/planter_pot_clay/planter_pot_clay.bin",
+          "bytes": 78096,
+          "sha256": "effd0a038a75a054e55e2f5f71a84c57c1c6efc4e453ae3e62d4ce5167a2913c",
+          "md5": "93aa55f6378a47c3e2d03eb5b98da8b0"
+        },
+        {
+          "role": "orm",
+          "path": "planter_pot_clay/textures/planter_pot_clay_arm_2k.jpg",
+          "resolution": "2k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/planter_pot_clay/planter_pot_clay_arm_2k.jpg",
+          "bytes": 2311213,
+          "sha256": "0f315973c8126a62261660b28b45d7727628a9b3e912c9fd435f99dfd309a25b",
+          "md5": "389e1c9bdd359ccd2bd9e8ea0245a0a3"
+        },
+        {
+          "role": "albedo",
+          "path": "planter_pot_clay/textures/planter_pot_clay_diff_2k.jpg",
+          "resolution": "2k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/planter_pot_clay/planter_pot_clay_diff_2k.jpg",
+          "bytes": 2097198,
+          "sha256": "df68fcd5f8be67b2e61f82619a60de71b21176df1e4d19afc2635bc9fc1c70d3",
+          "md5": "24c6aee9f07cee0df6a665cba541bb45"
+        },
+        {
+          "role": "normal",
+          "path": "planter_pot_clay/textures/planter_pot_clay_nor_gl_2k.jpg",
+          "resolution": "2k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/planter_pot_clay/planter_pot_clay_nor_gl_2k.jpg",
+          "bytes": 1469255,
+          "sha256": "db5ec3351dc70c1148ec11c62abc9613ffb87534e3da4475df391b6589dc41fb",
+          "md5": "875b7e438c4426f9ad05620cd81da2b4"
+        }
+      ]
+    },
+    {
+      "source": "polyhaven",
+      "id": "planter_box_01",
+      "slot": "wooden_planter_box",
+      "name": "Planter Box 01",
+      "category": "planter",
+      "use": "Weathered timber rectangular planter box for Conservatory exterior terrace, side aisles, and Dahlia/garden beds",
+      "page": "https://polyhaven.com/a/planter_box_01",
+      "authors": [
+        "James Ray Cock"
+      ],
+      "licence": "CC0-1.0",
+      "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/planter_box_01/planter_box_01_2k.gltf",
+      "path": "planter_box_01/planter_box_01_2k.gltf",
+      "bytes": 7990513,
+      "sha256": "949c6988e3a69f002f714c2055ecdd80c4103daff745cda3242ca0e43db06e76",
+      "triangles": 8094,
+      "vertices": 6313,
+      "dimensions_m": [
+        0.9126,
+        0.425,
+        0.4137
+      ],
+      "bounds_min_m": [
+        -0.4567,
+        0,
+        -0.2071
+      ],
+      "bounds_max_m": [
+        0.4559,
+        0.425,
+        0.2065
+      ],
+      "pivot_offset_m": [
+        0.0004,
+        0,
+        0.0003
+      ],
+      "multi_node": false,
+      "recommended_nodes": null,
+      "nodes": [
+        {
+          "name": "planter_box_01",
+          "triangles": 8094,
+          "vertices": 6313,
+          "dimensions_m": [
+            0.9126,
+            0.425,
+            0.4137
+          ],
+          "bounds_min_m": [
+            -0.4567,
+            0,
+            -0.2071
+          ],
+          "bounds_max_m": [
+            0.4559,
+            0.425,
+            0.2065
+          ],
+          "pivot_offset_m": [
+            0.0004,
+            0,
+            0.0003
+          ],
+          "materials": [
+            "planter_box_01"
+          ]
+        }
+      ],
+      "materials": [
+        {
+          "name": "planter_box_01",
+          "alpha_mode": "OPAQUE",
+          "alpha_cutoff": 0.5,
+          "double_sided": true,
+          "base_color": [
+            1,
+            1,
+            1,
+            1
+          ],
+          "metallic": 1,
+          "roughness": 1,
+          "albedo_tex": "textures/planter_box_01_diff_2k.jpg",
+          "normal_tex": "textures/planter_box_01_nor_gl_2k.jpg",
+          "orm_tex": "textures/planter_box_01_arm_2k.jpg",
+          "occlusion_tex": null
+        }
+      ],
+      "textures": [
+        {
+          "path": "textures/planter_box_01_arm_2k.jpg",
+          "format": "jpeg",
+          "sof": "SOF0",
+          "width": 2048,
+          "height": 2048,
+          "channels": 3
+        },
+        {
+          "path": "textures/planter_box_01_diff_2k.jpg",
+          "format": "jpeg",
+          "sof": "SOF0",
+          "width": 2048,
+          "height": 2048,
+          "channels": 3
+        },
+        {
+          "path": "textures/planter_box_01_nor_gl_2k.jpg",
+          "format": "jpeg",
+          "sof": "SOF0",
+          "width": 2048,
+          "height": 2048,
+          "channels": 3
+        }
+      ],
+      "files": [
+        {
+          "role": "gltf",
+          "path": "planter_box_01/planter_box_01_2k.gltf",
+          "resolution": "2k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/planter_box_01/planter_box_01_2k.gltf",
+          "bytes": 2787,
+          "sha256": "949c6988e3a69f002f714c2055ecdd80c4103daff745cda3242ca0e43db06e76",
+          "md5": "eefd4c952e67a2ea290f0f3fec67af9c"
+        },
+        {
+          "role": "bin",
+          "path": "planter_box_01/planter_box_01.bin",
+          "resolution": "2k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/8k/planter_box_01/planter_box_01.bin",
+          "bytes": 250580,
+          "sha256": "cc97bc9ee05a90c78e27ca575a83eba86955e863dea8a12826f6ff02c2c11db3",
+          "md5": "644c9dedd7c8b090a10fa2be597d36bb"
+        },
+        {
+          "role": "orm",
+          "path": "planter_box_01/textures/planter_box_01_arm_2k.jpg",
+          "resolution": "2k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/planter_box_01/planter_box_01_arm_2k.jpg",
+          "bytes": 2612579,
+          "sha256": "58763cec7101451530347be30113574c64f5044b695da9e6bacb6318150bba00",
+          "md5": "57b96c89777b609598f339f857198fba"
+        },
+        {
+          "role": "albedo",
+          "path": "planter_box_01/textures/planter_box_01_diff_2k.jpg",
+          "resolution": "2k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/planter_box_01/planter_box_01_diff_2k.jpg",
+          "bytes": 2351123,
+          "sha256": "2b3e15dc8759344a6ab8757e0ef72bc3dbad4c6273d090b006c0caa00f0400d9",
+          "md5": "09d452dd404ee124d840bb056ea5cc46"
+        },
+        {
+          "role": "normal",
+          "path": "planter_box_01/textures/planter_box_01_nor_gl_2k.jpg",
+          "resolution": "2k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/planter_box_01/planter_box_01_nor_gl_2k.jpg",
+          "bytes": 2773444,
+          "sha256": "b70b7c4a7c125239819e987becda1659db4a20207d3120746817a2ca897184bf",
+          "md5": "5c47dfb2effccc6cb8e543c1965f0b9c"
+        }
+      ]
+    },
+    {
+      "source": "polyhaven",
+      "id": "seeding_tray_01",
+      "slot": "seedling_tray",
+      "name": "Seedling Tray 01",
+      "category": "planter",
+      "use": "Conservatory propagation seedling tray for lived-in greenhouse potting bench micro-clutter",
+      "page": "https://polyhaven.com/a/seeding_tray_01",
+      "authors": [
+        "Satyaki Mandal"
+      ],
+      "licence": "CC0-1.0",
+      "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/seeding_tray_01/seeding_tray_01_2k.gltf",
+      "path": "seeding_tray_01/seeding_tray_01_2k.gltf",
+      "bytes": 6627843,
+      "sha256": "c14e186c3e48e9def50280d590e474029152e8eb812bdc1df9c023cf1f59119e",
+      "triangles": 8334,
+      "vertices": 5818,
+      "dimensions_m": [
+        0.2202,
+        0.0608,
+        0.2202
+      ],
+      "bounds_min_m": [
+        -0.1101,
+        0.0007,
+        -0.1101
+      ],
+      "bounds_max_m": [
+        0.1101,
+        0.0614,
+        0.1101
+      ],
+      "pivot_offset_m": [
+        0,
+        -0.0007,
+        0
+      ],
+      "multi_node": false,
+      "recommended_nodes": null,
+      "nodes": [
+        {
+          "name": "seeding_tray_01",
+          "triangles": 8334,
+          "vertices": 5818,
+          "dimensions_m": [
+            0.2202,
+            0.0608,
+            0.2202
+          ],
+          "bounds_min_m": [
+            -0.1101,
+            0.0007,
+            -0.1101
+          ],
+          "bounds_max_m": [
+            0.1101,
+            0.0614,
+            0.1101
+          ],
+          "pivot_offset_m": [
+            0,
+            -0.0007,
+            0
+          ],
+          "materials": [
+            "seeding_tray_01"
+          ]
+        }
+      ],
+      "materials": [
+        {
+          "name": "seeding_tray_01",
+          "alpha_mode": "OPAQUE",
+          "alpha_cutoff": 0.5,
+          "double_sided": true,
+          "base_color": [
+            1,
+            1,
+            1,
+            1
+          ],
+          "metallic": 1,
+          "roughness": 1,
+          "albedo_tex": "textures/seeding_tray_01_diff_2k.jpg",
+          "normal_tex": "textures/seeding_tray_01_nor_gl_2k.jpg",
+          "orm_tex": "textures/seeding_tray_01_arm_2k.jpg",
+          "occlusion_tex": null
+        }
+      ],
+      "textures": [
+        {
+          "path": "textures/seeding_tray_01_arm_2k.jpg",
+          "format": "jpeg",
+          "sof": "SOF0",
+          "width": 2048,
+          "height": 2048,
+          "channels": 3
+        },
+        {
+          "path": "textures/seeding_tray_01_diff_2k.jpg",
+          "format": "jpeg",
+          "sof": "SOF0",
+          "width": 2048,
+          "height": 2048,
+          "channels": 3
+        },
+        {
+          "path": "textures/seeding_tray_01_nor_gl_2k.jpg",
+          "format": "jpeg",
+          "sof": "SOF0",
+          "width": 2048,
+          "height": 2048,
+          "channels": 3
+        }
+      ],
+      "files": [
+        {
+          "role": "gltf",
+          "path": "seeding_tray_01/seeding_tray_01_2k.gltf",
+          "resolution": "2k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/seeding_tray_01/seeding_tray_01_2k.gltf",
+          "bytes": 2796,
+          "sha256": "c14e186c3e48e9def50280d590e474029152e8eb812bdc1df9c023cf1f59119e",
+          "md5": "bed0890d0016a4959fb71660eeff9521"
+        },
+        {
+          "role": "bin",
+          "path": "seeding_tray_01/seeding_tray_01.bin",
+          "resolution": "2k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/8k/seeding_tray_01/seeding_tray_01.bin",
+          "bytes": 236180,
+          "sha256": "7de298c9c9f2e0c4f59088223a98a4f370b2e1ea3ffd62ab4e09769eba3dc644",
+          "md5": "178027e1360ddc7f186c615a7a65ac55"
+        },
+        {
+          "role": "orm",
+          "path": "seeding_tray_01/textures/seeding_tray_01_arm_2k.jpg",
+          "resolution": "2k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/seeding_tray_01/seeding_tray_01_arm_2k.jpg",
+          "bytes": 2881936,
+          "sha256": "ee54e414d411ba03fb3b7322fc9b211d804371976a83e9da3946d98c8185ad58",
+          "md5": "71194ce61beda67bcb44e5effd1f6380"
+        },
+        {
+          "role": "albedo",
+          "path": "seeding_tray_01/textures/seeding_tray_01_diff_2k.jpg",
+          "resolution": "2k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/seeding_tray_01/seeding_tray_01_diff_2k.jpg",
+          "bytes": 1771536,
+          "sha256": "bdaded0cb4c46486abacef629e46a7d6f306675e26cf75a9e70908c53e1a4d48",
+          "md5": "fc877bed63f8a1ce3308752a339323a7"
+        },
+        {
+          "role": "normal",
+          "path": "seeding_tray_01/textures/seeding_tray_01_nor_gl_2k.jpg",
+          "resolution": "2k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/seeding_tray_01/seeding_tray_01_nor_gl_2k.jpg",
+          "bytes": 1735395,
+          "sha256": "d1d182931374015fde6e901ed85fae32814ed8753571e2565d56f49a6d74d4d0",
+          "md5": "31f64269c83970f13cca63faf0af1f44"
+        }
+      ]
+    },
+    {
+      "source": "polyhaven",
+      "id": "watering_can_metal_01",
+      "slot": "watering_can_metal",
+      "name": "Watering Can Metal 01",
+      "category": "clutter",
+      "use": "Weathered galvanized metal watering can beside Conservatory planting beds, Potted Plants gallery, and exterior beds",
+      "page": "https://polyhaven.com/a/watering_can_metal_01",
+      "authors": [
+        "Charles Nderitu"
+      ],
+      "licence": "CC0-1.0",
+      "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/watering_can_metal_01/watering_can_metal_01_2k.gltf",
+      "path": "watering_can_metal_01/watering_can_metal_01_2k.gltf",
+      "bytes": 9070007,
+      "sha256": "8d6e833fdca566bd3e0e7a53c5fd1e5544f912132ddea00364561a6b9fc8e70f",
+      "triangles": 11837,
+      "vertices": 7741,
+      "dimensions_m": [
+        0.191,
+        0.1968,
+        0.4523
+      ],
+      "bounds_min_m": [
+        -0.0953,
+        -0.001,
+        -0.1747
+      ],
+      "bounds_max_m": [
+        0.0957,
+        0.1958,
+        0.2776
+      ],
+      "pivot_offset_m": [
+        -0.0002,
+        0.001,
+        -0.0515
+      ],
+      "multi_node": false,
+      "recommended_nodes": null,
+      "nodes": [
+        {
+          "name": "watering_can_metal_01",
+          "triangles": 11837,
+          "vertices": 7741,
+          "dimensions_m": [
+            0.191,
+            0.1968,
+            0.4523
+          ],
+          "bounds_min_m": [
+            -0.0953,
+            -0.001,
+            -0.1747
+          ],
+          "bounds_max_m": [
+            0.0957,
+            0.1958,
+            0.2776
+          ],
+          "pivot_offset_m": [
+            -0.0002,
+            0.001,
+            -0.0515
+          ],
+          "materials": [
+            "watering_can_metal_01"
+          ]
+        }
+      ],
+      "materials": [
+        {
+          "name": "watering_can_metal_01",
+          "alpha_mode": "OPAQUE",
+          "alpha_cutoff": 0.5,
+          "double_sided": true,
+          "base_color": [
+            1,
+            1,
+            1,
+            1
+          ],
+          "metallic": 1,
+          "roughness": 1,
+          "albedo_tex": "textures/watering_can_metal_01_diff_2k.jpg",
+          "normal_tex": "textures/watering_can_metal_01_nor_gl_2k.jpg",
+          "orm_tex": "textures/watering_can_metal_01_arm_2k.jpg",
+          "occlusion_tex": null
+        }
+      ],
+      "textures": [
+        {
+          "path": "textures/watering_can_metal_01_arm_2k.jpg",
+          "format": "jpeg",
+          "sof": "SOF0",
+          "width": 2048,
+          "height": 2048,
+          "channels": 3
+        },
+        {
+          "path": "textures/watering_can_metal_01_diff_2k.jpg",
+          "format": "jpeg",
+          "sof": "SOF0",
+          "width": 2048,
+          "height": 2048,
+          "channels": 3
+        },
+        {
+          "path": "textures/watering_can_metal_01_nor_gl_2k.jpg",
+          "format": "jpeg",
+          "sof": "SOF0",
+          "width": 2048,
+          "height": 2048,
+          "channels": 3
+        }
+      ],
+      "files": [
+        {
+          "role": "gltf",
+          "path": "watering_can_metal_01/watering_can_metal_01_2k.gltf",
+          "resolution": "2k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/watering_can_metal_01/watering_can_metal_01_2k.gltf",
+          "bytes": 3183,
+          "sha256": "8d6e833fdca566bd3e0e7a53c5fd1e5544f912132ddea00364561a6b9fc8e70f",
+          "md5": "c15d3acf2748e3ad1f148f60adf092e2"
+        },
+        {
+          "role": "orm",
+          "path": "watering_can_metal_01/textures/watering_can_metal_01_arm_2k.jpg",
+          "resolution": "2k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/watering_can_metal_01/watering_can_metal_01_arm_2k.jpg",
+          "bytes": 3513819,
+          "sha256": "026db74adbfd2667b4ff19f532ec102bc9e695d4775928b791e3e563a463758c",
+          "md5": "dc3592323300ba283966fe43137724b5"
+        },
+        {
+          "role": "albedo",
+          "path": "watering_can_metal_01/textures/watering_can_metal_01_diff_2k.jpg",
+          "resolution": "2k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/watering_can_metal_01/watering_can_metal_01_diff_2k.jpg",
+          "bytes": 2313409,
+          "sha256": "3878590d871c1932478ba85a87f2606836bed667d1e068bee278c8e112032a3d",
+          "md5": "1cf3604eb619abed45c75ae5cd628453"
+        },
+        {
+          "role": "normal",
+          "path": "watering_can_metal_01/textures/watering_can_metal_01_nor_gl_2k.jpg",
+          "resolution": "2k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/watering_can_metal_01/watering_can_metal_01_nor_gl_2k.jpg",
+          "bytes": 2920860,
+          "sha256": "bd3b2d0e87ffa021d337e1e3a69d25f88bc4b442b0ce412a52253e86b669997d",
+          "md5": "845561f88023756fa2f146de74859191"
+        },
+        {
+          "role": "bin",
+          "path": "watering_can_metal_01/watering_can_metal_01.bin",
+          "resolution": "2k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/8k/watering_can_metal_01/watering_can_metal_01.bin",
+          "bytes": 318736,
+          "sha256": "8d8db62f70b3a0a8887dbc31f6507bd2dfb93b2878527cc06362dca766493a32",
+          "md5": "26a41806730e420dc894a685d9a80fe3"
+        }
+      ]
+    },
+    {
+      "source": "polyhaven",
+      "id": "garden_hose_wall_mounted_01",
+      "slot": "garden_hose_reel",
+      "name": "Garden Hose Wall Mounted 01",
+      "category": "clutter",
+      "use": "Wall-mounted coiled garden hose on metal bracket for Conservatory service walls and gardener alcoves",
+      "page": "https://polyhaven.com/a/garden_hose_wall_mounted_01",
+      "authors": [
+        "Kuutti Siitonen"
+      ],
+      "licence": "CC0-1.0",
+      "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/garden_hose_wall_mounted_01/garden_hose_wall_mounted_01_2k.gltf",
+      "path": "garden_hose_wall_mounted_01/garden_hose_wall_mounted_01_2k.gltf",
+      "bytes": 9582465,
+      "sha256": "92ded49d5e47a84059f5d67a290e628c7132ef7b9a2e6ee3a11f700e36876e65",
+      "triangles": 11684,
+      "vertices": 7237,
+      "dimensions_m": [
+        0.4667,
+        0.557,
+        0.2503
+      ],
+      "bounds_min_m": [
+        -0.2343,
+        -0.3017,
+        -0.0058
+      ],
+      "bounds_max_m": [
+        0.2324,
+        0.2553,
+        0.2445
+      ],
+      "pivot_offset_m": [
+        0.001,
+        0.3017,
+        -0.1194
+      ],
+      "multi_node": false,
+      "recommended_nodes": null,
+      "nodes": [
+        {
+          "name": "garden_hose",
+          "triangles": 11340,
+          "vertices": 6859,
+          "dimensions_m": [
+            0.4667,
+            0.557,
+            0.2433
+          ],
+          "bounds_min_m": [
+            -0.2343,
+            -0.3017,
+            -0.0028
+          ],
+          "bounds_max_m": [
+            0.2324,
+            0.2553,
+            0.2405
+          ],
+          "pivot_offset_m": [
+            0.001,
+            0.3017,
+            -0.1189
+          ],
+          "materials": [
+            "garden_hose_wall_mounted_01"
+          ]
+        },
+        {
+          "name": "garden_hose_wall_bracket",
+          "triangles": 344,
+          "vertices": 378,
+          "dimensions_m": [
+            0.0341,
+            0.1926,
+            0.2503
+          ],
+          "bounds_min_m": [
+            -0.0171,
+            -0.0208,
+            -0.0058
+          ],
+          "bounds_max_m": [
+            0.0171,
+            0.1718,
+            0.2445
+          ],
+          "pivot_offset_m": [
+            0,
+            0.0208,
+            -0.1194
+          ],
+          "materials": [
+            "garden_hose_wall_mounted_01"
+          ]
+        }
+      ],
+      "materials": [
+        {
+          "name": "garden_hose_wall_mounted_01",
+          "alpha_mode": "OPAQUE",
+          "alpha_cutoff": 0.5,
+          "double_sided": true,
+          "base_color": [
+            1,
+            1,
+            1,
+            1
+          ],
+          "metallic": 1,
+          "roughness": 1,
+          "albedo_tex": "textures/garden_hose_wall_mounted_01_diff_2k.jpg",
+          "normal_tex": "textures/garden_hose_wall_mounted_01_nor_gl_2k.jpg",
+          "orm_tex": "textures/garden_hose_wall_mounted_01_arm_2k.jpg",
+          "occlusion_tex": null
+        }
+      ],
+      "textures": [
+        {
+          "path": "textures/garden_hose_wall_mounted_01_arm_2k.jpg",
+          "format": "jpeg",
+          "sof": "SOF0",
+          "width": 2048,
+          "height": 2048,
+          "channels": 3
+        },
+        {
+          "path": "textures/garden_hose_wall_mounted_01_diff_2k.jpg",
+          "format": "jpeg",
+          "sof": "SOF0",
+          "width": 2048,
+          "height": 2048,
+          "channels": 3
+        },
+        {
+          "path": "textures/garden_hose_wall_mounted_01_nor_gl_2k.jpg",
+          "format": "jpeg",
+          "sof": "SOF0",
+          "width": 2048,
+          "height": 2048,
+          "channels": 3
+        }
+      ],
+      "files": [
+        {
+          "role": "gltf",
+          "path": "garden_hose_wall_mounted_01/garden_hose_wall_mounted_01_2k.gltf",
+          "resolution": "2k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/garden_hose_wall_mounted_01/garden_hose_wall_mounted_01_2k.gltf",
+          "bytes": 4432,
+          "sha256": "92ded49d5e47a84059f5d67a290e628c7132ef7b9a2e6ee3a11f700e36876e65",
+          "md5": "72e01f6e2cf553405aefe05a8f712d07"
+        },
+        {
+          "role": "bin",
+          "path": "garden_hose_wall_mounted_01/garden_hose_wall_mounted_01.bin",
+          "resolution": "2k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/8k/garden_hose_wall_mounted_01/garden_hose_wall_mounted_01.bin",
+          "bytes": 301688,
+          "sha256": "f55d43656b3be5a968eaa4ac6b833e11e466c8f7fb32615861c432d527a70296",
+          "md5": "ad482237273f1d551176350f324ea8e7"
+        },
+        {
+          "role": "orm",
+          "path": "garden_hose_wall_mounted_01/textures/garden_hose_wall_mounted_01_arm_2k.jpg",
+          "resolution": "2k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/garden_hose_wall_mounted_01/garden_hose_wall_mounted_01_arm_2k.jpg",
+          "bytes": 3328146,
+          "sha256": "c01b6fe7098a58c993dec4913678ebf2e364024a1ad971ad99802ec660fc9aab",
+          "md5": "e9176c318d302cfec5cd6e33fa783a89"
+        },
+        {
+          "role": "albedo",
+          "path": "garden_hose_wall_mounted_01/textures/garden_hose_wall_mounted_01_diff_2k.jpg",
+          "resolution": "2k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/garden_hose_wall_mounted_01/garden_hose_wall_mounted_01_diff_2k.jpg",
+          "bytes": 3154493,
+          "sha256": "e7de0ee433b3b9e639531cdf07571c464f75dec6718f0352c2d05a9393eec048",
+          "md5": "80b30a3eb16d4816e9afc3228ea325e3"
+        },
+        {
+          "role": "normal",
+          "path": "garden_hose_wall_mounted_01/textures/garden_hose_wall_mounted_01_nor_gl_2k.jpg",
+          "resolution": "2k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/garden_hose_wall_mounted_01/garden_hose_wall_mounted_01_nor_gl_2k.jpg",
+          "bytes": 2793706,
+          "sha256": "d81d308fbca57bde51d36a4bba75dd1e9c71527ce3c071674fee1c5e7ab63f0c",
+          "md5": "50ec12c0d7058ffbda25d80c83749adb"
+        }
+      ]
+    },
+    {
+      "source": "polyhaven",
+      "id": "trowel_01",
+      "slot": "garden_trowel",
+      "name": "Trowel 01",
+      "category": "clutter",
+      "use": "Wooden-handle hand garden trowel resting on Conservatory potting benches and planter rims",
+      "page": "https://polyhaven.com/a/trowel_01",
+      "authors": [
+        "Satyaki Mandal"
+      ],
+      "licence": "CC0-1.0",
+      "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/trowel_01/trowel_01_2k.gltf",
+      "path": "trowel_01/trowel_01_2k.gltf",
+      "bytes": 6944193,
+      "sha256": "6cdc715ddaa02aec3554b9852ef4fe6e38a358969965391d3afbcc4d90c72b45",
+      "triangles": 5242,
+      "vertices": 3016,
+      "dimensions_m": [
+        0.0991,
+        0.1026,
+        0.3469
+      ],
+      "bounds_min_m": [
+        -0.0496,
+        -0.0472,
+        -0.1399
+      ],
+      "bounds_max_m": [
+        0.0496,
+        0.0554,
+        0.207
+      ],
+      "pivot_offset_m": [
+        0,
+        0.0472,
+        -0.0335
+      ],
+      "multi_node": false,
+      "recommended_nodes": null,
+      "nodes": [
+        {
+          "name": "trowel_01",
+          "triangles": 5242,
+          "vertices": 3016,
+          "dimensions_m": [
+            0.0991,
+            0.1026,
+            0.3469
+          ],
+          "bounds_min_m": [
+            -0.0496,
+            -0.0472,
+            -0.1399
+          ],
+          "bounds_max_m": [
+            0.0496,
+            0.0554,
+            0.207
+          ],
+          "pivot_offset_m": [
+            0,
+            0.0472,
+            -0.0335
+          ],
+          "materials": [
+            "trowel_01"
+          ]
+        }
+      ],
+      "materials": [
+        {
+          "name": "trowel_01",
+          "alpha_mode": "OPAQUE",
+          "alpha_cutoff": 0.5,
+          "double_sided": true,
+          "base_color": [
+            1,
+            1,
+            1,
+            1
+          ],
+          "metallic": 1,
+          "roughness": 1,
+          "albedo_tex": "textures/trowel_01_diff_2k.jpg",
+          "normal_tex": "textures/trowel_01_nor_gl_2k.jpg",
+          "orm_tex": "textures/trowel_01_arm_2k.jpg",
+          "occlusion_tex": null
+        }
+      ],
+      "textures": [
+        {
+          "path": "textures/trowel_01_arm_2k.jpg",
+          "format": "jpeg",
+          "sof": "SOF0",
+          "width": 2048,
+          "height": 2048,
+          "channels": 3
+        },
+        {
+          "path": "textures/trowel_01_diff_2k.jpg",
+          "format": "jpeg",
+          "sof": "SOF0",
+          "width": 2048,
+          "height": 2048,
+          "channels": 3
+        },
+        {
+          "path": "textures/trowel_01_nor_gl_2k.jpg",
+          "format": "jpeg",
+          "sof": "SOF0",
+          "width": 2048,
+          "height": 2048,
+          "channels": 3
+        }
+      ],
+      "files": [
+        {
+          "role": "gltf",
+          "path": "trowel_01/trowel_01_2k.gltf",
+          "resolution": "2k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/trowel_01/trowel_01_2k.gltf",
+          "bytes": 2738,
+          "sha256": "6cdc715ddaa02aec3554b9852ef4fe6e38a358969965391d3afbcc4d90c72b45",
+          "md5": "630524044e5303d3523aad34787dcd84"
+        },
+        {
+          "role": "orm",
+          "path": "trowel_01/textures/trowel_01_arm_2k.jpg",
+          "resolution": "2k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/trowel_01/trowel_01_arm_2k.jpg",
+          "bytes": 2166995,
+          "sha256": "47c9d60b89e75897a9506cd4f65d14dacd610b79ae3296f5411cec920439f5ce",
+          "md5": "a92c46cb66242bd05f1bc055b202a82d"
+        },
+        {
+          "role": "albedo",
+          "path": "trowel_01/textures/trowel_01_diff_2k.jpg",
+          "resolution": "2k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/trowel_01/trowel_01_diff_2k.jpg",
+          "bytes": 1709677,
+          "sha256": "684b99172c0b39573a239ef275a0f4de5537a77cb322b12ff5d413c685986ce7",
+          "md5": "da005751d13489a6ea4cfe3781c9dd4d"
+        },
+        {
+          "role": "normal",
+          "path": "trowel_01/textures/trowel_01_nor_gl_2k.jpg",
+          "resolution": "2k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/trowel_01/trowel_01_nor_gl_2k.jpg",
+          "bytes": 2936819,
+          "sha256": "d64199b1030b7174cb25648dc25bc5535638afc4936b5e0ee88f2abe15b146cd",
+          "md5": "69f90360de519892f72a8c8752d6eda6"
+        },
+        {
+          "role": "bin",
+          "path": "trowel_01/trowel_01.bin",
+          "resolution": "2k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/8k/trowel_01/trowel_01.bin",
+          "bytes": 127964,
+          "sha256": "458119c747365f7e06637810de0391949567055a2df0a07cea8161764b7e1f65",
+          "md5": "51a7d1d10f08d8b184b49069e3aac207"
+        }
+      ]
+    },
+    {
+      "source": "polyhaven",
+      "id": "rusted_spade_01",
+      "slot": "garden_spade",
+      "name": "Rusted Spade 01",
+      "category": "clutter",
+      "use": "Weathered garden spade leaning against Conservatory planter boxes, service alcoves, or exterior garden beds",
+      "page": "https://polyhaven.com/a/rusted_spade_01",
+      "authors": [
+        "Blemonade"
+      ],
+      "licence": "CC0-1.0",
+      "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/rusted_spade_01/rusted_spade_01_2k.gltf",
+      "path": "rusted_spade_01/rusted_spade_01_2k.gltf",
+      "bytes": 8533538,
+      "sha256": "8cfb0ad8fc67f1eaa973373a52a28223359b3260660a7b85e859d88d4387d979",
+      "triangles": 11436,
+      "vertices": 6639,
+      "dimensions_m": [
+        0.1681,
+        1.1009,
+        0.0456
+      ],
+      "bounds_min_m": [
+        -0.0841,
+        -0.5032,
+        -0.023
+      ],
+      "bounds_max_m": [
+        0.0841,
+        0.5977,
+        0.0226
+      ],
+      "pivot_offset_m": [
+        0,
+        0.5032,
+        0.0002
+      ],
+      "multi_node": false,
+      "recommended_nodes": null,
+      "nodes": [
+        {
+          "name": "rusted_spade_01",
+          "triangles": 11436,
+          "vertices": 6639,
+          "dimensions_m": [
+            0.1681,
+            1.1009,
+            0.0456
+          ],
+          "bounds_min_m": [
+            -0.0841,
+            -0.5032,
+            -0.023
+          ],
+          "bounds_max_m": [
+            0.0841,
+            0.5977,
+            0.0226
+          ],
+          "pivot_offset_m": [
+            0,
+            0.5032,
+            0.0002
+          ],
+          "materials": [
+            "rusted_spade_01"
+          ]
+        }
+      ],
+      "materials": [
+        {
+          "name": "rusted_spade_01",
+          "alpha_mode": "OPAQUE",
+          "alpha_cutoff": 0.5,
+          "double_sided": true,
+          "base_color": [
+            1,
+            1,
+            1,
+            1
+          ],
+          "metallic": 1,
+          "roughness": 1,
+          "albedo_tex": "textures/rusted_spade_01_diff_2k.jpg",
+          "normal_tex": "textures/rusted_spade_01_nor_gl_2k.jpg",
+          "orm_tex": "textures/rusted_spade_01_arm_2k.jpg",
+          "occlusion_tex": null
+        }
+      ],
+      "textures": [
+        {
+          "path": "textures/rusted_spade_01_arm_2k.jpg",
+          "format": "jpeg",
+          "sof": "SOF0",
+          "width": 2048,
+          "height": 2048,
+          "channels": 3
+        },
+        {
+          "path": "textures/rusted_spade_01_diff_2k.jpg",
+          "format": "jpeg",
+          "sof": "SOF0",
+          "width": 2048,
+          "height": 2048,
+          "channels": 3
+        },
+        {
+          "path": "textures/rusted_spade_01_nor_gl_2k.jpg",
+          "format": "jpeg",
+          "sof": "SOF0",
+          "width": 2048,
+          "height": 2048,
+          "channels": 3
+        }
+      ],
+      "files": [
+        {
+          "role": "gltf",
+          "path": "rusted_spade_01/rusted_spade_01_2k.gltf",
+          "resolution": "2k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/rusted_spade_01/rusted_spade_01_2k.gltf",
+          "bytes": 2799,
+          "sha256": "8cfb0ad8fc67f1eaa973373a52a28223359b3260660a7b85e859d88d4387d979",
+          "md5": "d94788e06395a2f1c795788396760fc1"
+        },
+        {
+          "role": "bin",
+          "path": "rusted_spade_01/rusted_spade_01.bin",
+          "resolution": "2k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/4k/rusted_spade_01/rusted_spade_01.bin",
+          "bytes": 281064,
+          "sha256": "43b162f092edc382e6f10fc9df1ae0fd1101cfc0f7d7d545773b37114c94310f",
+          "md5": "711dd23b96e5083ab06623eb7660dacd"
+        },
+        {
+          "role": "orm",
+          "path": "rusted_spade_01/textures/rusted_spade_01_arm_2k.jpg",
+          "resolution": "2k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/rusted_spade_01/rusted_spade_01_arm_2k.jpg",
+          "bytes": 2821399,
+          "sha256": "b8d45d3805111468d3308edb98b2c7b428cf96fc2e005094c119243f7530269d",
+          "md5": "93963d9bfc8d4692a490cc471f105b23"
+        },
+        {
+          "role": "albedo",
+          "path": "rusted_spade_01/textures/rusted_spade_01_diff_2k.jpg",
+          "resolution": "2k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/rusted_spade_01/rusted_spade_01_diff_2k.jpg",
+          "bytes": 2296492,
+          "sha256": "e9b1c2895dbfa8b77796a7dad8e0cd513342c39b7727486df44a856a98f57648",
+          "md5": "240e373fe93d4be79cf3eacc5f3f70eb"
+        },
+        {
+          "role": "normal",
+          "path": "rusted_spade_01/textures/rusted_spade_01_nor_gl_2k.jpg",
+          "resolution": "2k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/rusted_spade_01/rusted_spade_01_nor_gl_2k.jpg",
+          "bytes": 3131784,
+          "sha256": "e24d7be8baeffc9ebcf8abfe4bcfaa66213510df0b85361d46c2abd6c13b4b36",
+          "md5": "bafaa2fd8eed4d385604c67f934e76fa"
+        }
+      ]
+    },
+    {
+      "source": "polyhaven",
+      "id": "wooden_bucket_01",
+      "slot": "wooden_garden_bucket",
+      "name": "Wooden Bucket 01",
+      "category": "clutter",
+      "use": "Weathered timber bucket with iron bail handle for Conservatory water alcoves and Dutch/Murphy Windmill workshop",
+      "page": "https://polyhaven.com/a/wooden_bucket_01",
+      "authors": [
+        "James Ray Cock"
+      ],
+      "licence": "CC0-1.0",
+      "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/wooden_bucket_01/wooden_bucket_01_2k.gltf",
+      "path": "wooden_bucket_01/wooden_bucket_01_2k.gltf",
+      "bytes": 8503949,
+      "sha256": "00fbe1118716d6dff68b08b88a2b630b458e0fae219fc4c183aecc0612367538",
+      "triangles": 5116,
+      "vertices": 3991,
+      "dimensions_m": [
+        0.367,
+        0.5499,
+        0.3422
+      ],
+      "bounds_min_m": [
+        -0.1844,
+        0.0001,
+        -0.17
+      ],
+      "bounds_max_m": [
+        0.1825,
+        0.55,
+        0.1723
+      ],
+      "pivot_offset_m": [
+        0.001,
+        -0.0001,
+        -0.0011
+      ],
+      "multi_node": false,
+      "recommended_nodes": null,
+      "nodes": [
+        {
+          "name": "wooden_bucket_01",
+          "triangles": 4484,
+          "vertices": 3606,
+          "dimensions_m": [
+            0.347,
+            0.349,
+            0.3422
+          ],
+          "bounds_min_m": [
+            -0.1733,
+            0.0001,
+            -0.17
+          ],
+          "bounds_max_m": [
+            0.1737,
+            0.3492,
+            0.1723
+          ],
+          "pivot_offset_m": [
+            -0.0002,
+            -0.0001,
+            -0.0011
+          ],
+          "materials": [
+            "wooden_bucket_01"
+          ]
+        },
+        {
+          "name": "wooden_bucket_01_handle",
+          "triangles": 632,
+          "vertices": 385,
+          "dimensions_m": [
+            0.367,
+            0.2364,
+            0.0082
+          ],
+          "bounds_min_m": [
+            -0.1844,
+            0.3136,
+            -0.0036
+          ],
+          "bounds_max_m": [
+            0.1825,
+            0.55,
+            0.0045
+          ],
+          "pivot_offset_m": [
+            0.001,
+            -0.3136,
+            -0.0004
+          ],
+          "materials": [
+            "wooden_bucket_01"
+          ]
+        }
+      ],
+      "materials": [
+        {
+          "name": "wooden_bucket_01",
+          "alpha_mode": "OPAQUE",
+          "alpha_cutoff": 0.5,
+          "double_sided": true,
+          "base_color": [
+            1,
+            1,
+            1,
+            1
+          ],
+          "metallic": 1,
+          "roughness": 1,
+          "albedo_tex": "textures/wooden_bucket_01_diff_2k.jpg",
+          "normal_tex": "textures/wooden_bucket_01_nor_gl_2k.jpg",
+          "orm_tex": "textures/wooden_bucket_01_arm_2k.jpg",
+          "occlusion_tex": null
+        }
+      ],
+      "textures": [
+        {
+          "path": "textures/wooden_bucket_01_arm_2k.jpg",
+          "format": "jpeg",
+          "sof": "SOF0",
+          "width": 2048,
+          "height": 2048,
+          "channels": 3
+        },
+        {
+          "path": "textures/wooden_bucket_01_diff_2k.jpg",
+          "format": "jpeg",
+          "sof": "SOF0",
+          "width": 2048,
+          "height": 2048,
+          "channels": 3
+        },
+        {
+          "path": "textures/wooden_bucket_01_nor_gl_2k.jpg",
+          "format": "jpeg",
+          "sof": "SOF0",
+          "width": 2048,
+          "height": 2048,
+          "channels": 3
+        }
+      ],
+      "files": [
+        {
+          "role": "gltf",
+          "path": "wooden_bucket_01/wooden_bucket_01_2k.gltf",
+          "resolution": "2k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/wooden_bucket_01/wooden_bucket_01_2k.gltf",
+          "bytes": 4248,
+          "sha256": "00fbe1118716d6dff68b08b88a2b630b458e0fae219fc4c183aecc0612367538",
+          "md5": "52a2fe64f09c9480facc0631e121eaef"
+        },
+        {
+          "role": "orm",
+          "path": "wooden_bucket_01/textures/wooden_bucket_01_arm_2k.jpg",
+          "resolution": "2k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/wooden_bucket_01/wooden_bucket_01_arm_2k.jpg",
+          "bytes": 2758514,
+          "sha256": "7db02f629d749be87377661df227d4872472c566dec0592ca7e447a95f7305d3",
+          "md5": "d7e45f8c8e827474c25a8ab36e77d4dc"
+        },
+        {
+          "role": "albedo",
+          "path": "wooden_bucket_01/textures/wooden_bucket_01_diff_2k.jpg",
+          "resolution": "2k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/wooden_bucket_01/wooden_bucket_01_diff_2k.jpg",
+          "bytes": 2656660,
+          "sha256": "81c56fadd487ed6ee106f2c02fda074851df3935a3780862e7237f2832475179",
+          "md5": "2cd2c5932fa159c0a6461dbb0e87802e"
+        },
+        {
+          "role": "normal",
+          "path": "wooden_bucket_01/textures/wooden_bucket_01_nor_gl_2k.jpg",
+          "resolution": "2k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/wooden_bucket_01/wooden_bucket_01_nor_gl_2k.jpg",
+          "bytes": 2926119,
+          "sha256": "842de72ec1638dc1cca8656dccef0bf4aa7455d08acb49da297fee2e0247599f",
+          "md5": "6fd04a013a65b7a645537e489418dbfd"
+        },
+        {
+          "role": "bin",
+          "path": "wooden_bucket_01/wooden_bucket_01.bin",
+          "resolution": "2k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/8k/wooden_bucket_01/wooden_bucket_01.bin",
+          "bytes": 158408,
+          "sha256": "7dbce867270cbb1efe7b0970ebeb9b0d40dd53bcb62f57bfa541c04726ed4b7e",
+          "md5": "a93114e5fadd149de908464de7b42550"
+        }
+      ]
+    },
+    {
+      "source": "polyhaven",
+      "id": "wine_barrel_01",
+      "slot": "oak_garden_barrel",
+      "name": "Wine Barrel 01",
+      "category": "clutter",
+      "use": "Weathered oak barrel with iron hoops for rustic Conservatory/garden rain barrel and Dutch Windmill historic workshop prop",
+      "page": "https://polyhaven.com/a/wine_barrel_01",
+      "authors": [
+        "James Ray Cock"
+      ],
+      "licence": "CC0-1.0",
+      "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/wine_barrel_01/wine_barrel_01_2k.gltf",
+      "path": "wine_barrel_01/wine_barrel_01_2k.gltf",
+      "bytes": 2232743,
+      "sha256": "cfff0c36ffde5ba24adf1ea499a7219a9369b870b7214d0bd1b554d758c279c9",
+      "triangles": 10820,
+      "vertices": 10031,
+      "dimensions_m": [
+        0.7419,
+        0.8713,
+        0.756
+      ],
+      "bounds_min_m": [
+        -0.3709,
+        0.0007,
+        -0.371
+      ],
+      "bounds_max_m": [
+        0.371,
+        0.8719,
+        0.3851
+      ],
+      "pivot_offset_m": [
+        0,
+        -0.0007,
+        -0.0071
+      ],
+      "multi_node": false,
+      "recommended_nodes": null,
+      "nodes": [
+        {
+          "name": "wine_barrel_01",
+          "triangles": 10204,
+          "vertices": 9342,
+          "dimensions_m": [
+            0.7419,
+            0.8713,
+            0.7419
+          ],
+          "bounds_min_m": [
+            -0.3709,
+            0.0007,
+            -0.371
+          ],
+          "bounds_max_m": [
+            0.371,
+            0.8719,
+            0.371
+          ],
+          "pivot_offset_m": [
+            0,
+            -0.0007,
+            0
+          ],
+          "materials": [
+            "wine_barrel_01"
+          ]
+        },
+        {
+          "name": "wine_barrel_01_base",
+          "triangles": 224,
+          "vertices": 288,
+          "dimensions_m": [
+            0.5787,
+            0.0153,
+            0.5788
+          ],
+          "bounds_min_m": [
+            -0.2894,
+            0.0352,
+            -0.2894
+          ],
+          "bounds_max_m": [
+            0.2894,
+            0.0505,
+            0.2894
+          ],
+          "pivot_offset_m": [
+            0,
+            -0.0352,
+            0
+          ],
+          "materials": [
+            "wine_barrel_01"
+          ]
+        },
+        {
+          "name": "wine_barrel_01_bung",
+          "triangles": 168,
+          "vertices": 113,
+          "dimensions_m": [
+            0.0524,
+            0.0524,
+            0.0422
+          ],
+          "bounds_min_m": [
+            -0.0238,
+            0.4101,
+            0.3429
+          ],
+          "bounds_max_m": [
+            0.0286,
+            0.4625,
+            0.3851
+          ],
+          "pivot_offset_m": [
+            -0.0024,
+            -0.4101,
+            -0.364
+          ],
+          "materials": [
+            "wine_barrel_01"
+          ]
+        },
+        {
+          "name": "wine_barrel_01_Lid",
+          "triangles": 224,
+          "vertices": 288,
+          "dimensions_m": [
+            0.5787,
+            0.0153,
+            0.5788
+          ],
+          "bounds_min_m": [
+            -0.2894,
+            0.822,
+            -0.2894
+          ],
+          "bounds_max_m": [
+            0.2894,
+            0.8373,
+            0.2894
+          ],
+          "pivot_offset_m": [
+            0,
+            -0.822,
+            0
+          ],
+          "materials": [
+            "wine_barrel_01"
+          ]
+        }
+      ],
+      "materials": [
+        {
+          "name": "wine_barrel_01",
+          "alpha_mode": "OPAQUE",
+          "alpha_cutoff": 0.5,
+          "double_sided": true,
+          "base_color": [
+            1,
+            1,
+            1,
+            1
+          ],
+          "metallic": 1,
+          "roughness": 1,
+          "albedo_tex": "textures/wine_barrel_01_diff_2k.jpg",
+          "normal_tex": "textures/wine_barrel_01_nor_gl_2k.jpg",
+          "orm_tex": "textures/wine_barrel_01_arm_2k.jpg",
+          "occlusion_tex": null
+        }
+      ],
+      "textures": [
+        {
+          "path": "textures/wine_barrel_01_arm_2k.jpg",
+          "format": "jpeg",
+          "sof": "SOF0",
+          "width": 2048,
+          "height": 2048,
+          "channels": 3
+        },
+        {
+          "path": "textures/wine_barrel_01_diff_2k.jpg",
+          "format": "jpeg",
+          "sof": "SOF0",
+          "width": 2048,
+          "height": 2048,
+          "channels": 3
+        },
+        {
+          "path": "textures/wine_barrel_01_nor_gl_2k.jpg",
+          "format": "jpeg",
+          "sof": "SOF0",
+          "width": 2048,
+          "height": 2048,
+          "channels": 3
+        }
+      ],
+      "files": [
+        {
+          "role": "gltf",
+          "path": "wine_barrel_01/wine_barrel_01_2k.gltf",
+          "resolution": "2k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/wine_barrel_01/wine_barrel_01_2k.gltf",
+          "bytes": 6673,
+          "sha256": "cfff0c36ffde5ba24adf1ea499a7219a9369b870b7214d0bd1b554d758c279c9",
+          "md5": "d539ff427a5712be4133ffc8489b093b"
+        },
+        {
+          "role": "orm",
+          "path": "wine_barrel_01/textures/wine_barrel_01_arm_2k.jpg",
+          "resolution": "2k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/wine_barrel_01/wine_barrel_01_arm_2k.jpg",
+          "bytes": 579968,
+          "sha256": "a8902e757c8fe2a80a851bf419906da641fd3829f5f21e5c6cd13016ee13180b",
+          "md5": "05f9953cd7d08c3cd4ae197c84262a3e"
+        },
+        {
+          "role": "albedo",
+          "path": "wine_barrel_01/textures/wine_barrel_01_diff_2k.jpg",
+          "resolution": "2k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/wine_barrel_01/wine_barrel_01_diff_2k.jpg",
+          "bytes": 728748,
+          "sha256": "6a76da96d9bbe957fcab8021fc2710bf153eb98d22ff1439fa5093c7c90a7fdb",
+          "md5": "dbc89b97cee96eae289c8786c7d99351"
+        },
+        {
+          "role": "normal",
+          "path": "wine_barrel_01/textures/wine_barrel_01_nor_gl_2k.jpg",
+          "resolution": "2k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/wine_barrel_01/wine_barrel_01_nor_gl_2k.jpg",
+          "bytes": 531442,
+          "sha256": "a241d134de243f3f52e12e883eeeda881a4604d17486a94b7b994b33de08eacb",
+          "md5": "9ba30a934324a4bb078bcb1e220b062f"
+        },
+        {
+          "role": "bin",
+          "path": "wine_barrel_01/wine_barrel_01.bin",
+          "resolution": "2k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/8k/wine_barrel_01/wine_barrel_01.bin",
+          "bytes": 385912,
+          "sha256": "d827c31afed824b923ea9168462c93ab3ad3a88c4a68b155bd35efb1a02cbf00",
+          "md5": "84f578460020912056a1e3fbe3ec1b97"
+        }
+      ]
+    },
+    {
+      "source": "polyhaven",
+      "id": "rock_moss_set_02",
+      "slot": "mossy_boulder_set",
+      "name": "Rock Moss Set 02",
+      "category": "nature",
+      "use": "7 mossy photogrammetry boulders (rock07..rock13, ~8k tris each) for Conservatory pond/waterfall rockwork and Golden Gate Park Blue Heron Lake / Strawberry Hill banks",
+      "page": "https://polyhaven.com/a/rock_moss_set_02",
+      "authors": [
+        "Kless Gyzen"
+      ],
+      "licence": "CC0-1.0",
+      "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/rock_moss_set_02/rock_moss_set_02_2k.gltf",
+      "path": "rock_moss_set_02/rock_moss_set_02_2k.gltf",
+      "bytes": 3581402,
+      "sha256": "d17cf3d4ea94bdc5007b249cdc2f42c8525cf312043a90c6762361ef5c03fd4a",
+      "triangles": 57647,
+      "vertices": 30334,
+      "dimensions_m": [
+        8.2782,
+        1.3684,
+        3.4104
+      ],
+      "bounds_min_m": [
+        -3.8086,
+        -0.3152,
+        -1.9145
+      ],
+      "bounds_max_m": [
+        4.4695,
+        1.0532,
+        1.4959
+      ],
+      "pivot_offset_m": [
+        -0.3304,
+        0.3152,
+        0.2093
+      ],
+      "multi_node": true,
+      "recommended_nodes": null,
+      "nodes": [
+        {
+          "name": "rock_moss_set_02_rock07",
+          "triangles": 9826,
+          "vertices": 5173,
+          "dimensions_m": [
+            1.693,
+            0.7448,
+            1.2151
+          ],
+          "bounds_min_m": [
+            -3.8086,
+            -0.0929,
+            0.1163
+          ],
+          "bounds_max_m": [
+            -2.1156,
+            0.6519,
+            1.3315
+          ],
+          "pivot_offset_m": [
+            2.9621,
+            0.0929,
+            -0.7239
+          ],
+          "materials": [
+            "rock_moss_set_02"
+          ]
+        },
+        {
+          "name": "rock_moss_set_02_rock08",
+          "triangles": 8000,
+          "vertices": 4154,
+          "dimensions_m": [
+            1.2063,
+            0.5287,
+            0.9836
+          ],
+          "bounds_min_m": [
+            -1.5019,
+            -0.011,
+            0.2847
+          ],
+          "bounds_max_m": [
+            -0.2955,
+            0.5177,
+            1.2684
+          ],
+          "pivot_offset_m": [
+            0.8987,
+            0.011,
+            -0.7766
+          ],
+          "materials": [
+            "rock_moss_set_02"
+          ]
+        },
+        {
+          "name": "rock_moss_set_02_rock09",
+          "triangles": 7894,
+          "vertices": 4109,
+          "dimensions_m": [
+            1.6289,
+            0.6099,
+            1.0115
+          ],
+          "bounds_min_m": [
+            0.0762,
+            -0.0379,
+            0.2028
+          ],
+          "bounds_max_m": [
+            1.7051,
+            0.572,
+            1.2142
+          ],
+          "pivot_offset_m": [
+            -0.8907,
+            0.0379,
+            -0.7085
+          ],
+          "materials": [
+            "rock_moss_set_02"
+          ]
+        },
+        {
+          "name": "rock_moss_set_02_rock10",
+          "triangles": 8000,
+          "vertices": 4162,
+          "dimensions_m": [
+            2.2029,
+            0.7685,
+            1.5516
+          ],
+          "bounds_min_m": [
+            2.2666,
+            -0.0243,
+            -0.0557
+          ],
+          "bounds_max_m": [
+            4.4695,
+            0.7441,
+            1.4959
+          ],
+          "pivot_offset_m": [
+            -3.368,
+            0.0243,
+            -0.7201
+          ],
+          "materials": [
+            "rock_moss_set_02"
+          ]
+        },
+        {
+          "name": "rock_moss_set_02_rock11",
+          "triangles": 8000,
+          "vertices": 4230,
+          "dimensions_m": [
+            1.9537,
+            1.3105,
+            1.5289
+          ],
+          "bounds_min_m": [
+            -3.1102,
+            -0.2573,
+            -1.9145
+          ],
+          "bounds_max_m": [
+            -1.1565,
+            1.0532,
+            -0.3856
+          ],
+          "pivot_offset_m": [
+            2.1334,
+            0.2573,
+            1.15
+          ],
+          "materials": [
+            "rock_moss_set_02"
+          ]
+        },
+        {
+          "name": "rock_moss_set_02_rock12",
+          "triangles": 7999,
+          "vertices": 4317,
+          "dimensions_m": [
+            1.5796,
+            0.736,
+            1.4435
+          ],
+          "bounds_min_m": [
+            -0.598,
+            -0.0322,
+            -1.6871
+          ],
+          "bounds_max_m": [
+            0.9816,
+            0.7038,
+            -0.2436
+          ],
+          "pivot_offset_m": [
+            -0.1918,
+            0.0322,
+            0.9654
+          ],
+          "materials": [
+            "rock_moss_set_02"
+          ]
+        },
+        {
+          "name": "rock_moss_set_02_rock13",
+          "triangles": 7928,
+          "vertices": 4189,
+          "dimensions_m": [
+            2.0914,
+            1.2564,
+            1.1383
+          ],
+          "bounds_min_m": [
+            1.5807,
+            -0.3152,
+            -1.6926
+          ],
+          "bounds_max_m": [
+            3.6721,
+            0.9413,
+            -0.5543
+          ],
+          "pivot_offset_m": [
+            -2.6264,
+            0.3152,
+            1.1234
+          ],
+          "materials": [
+            "rock_moss_set_02"
+          ]
+        }
+      ],
+      "materials": [
+        {
+          "name": "rock_moss_set_02",
+          "alpha_mode": "OPAQUE",
+          "alpha_cutoff": 0.5,
+          "double_sided": true,
+          "base_color": [
+            1,
+            1,
+            1,
+            1
+          ],
+          "metallic": 0,
+          "roughness": 1,
+          "albedo_tex": "textures/rock_moss_set_02_diff_2k.jpg",
+          "normal_tex": "textures/rock_moss_set_02_nor_gl_2k.jpg",
+          "orm_tex": "textures/rock_moss_set_02_rough_2k.jpg",
+          "occlusion_tex": null
+        }
+      ],
+      "textures": [
+        {
+          "path": "textures/rock_moss_set_02_diff_2k.jpg",
+          "format": "jpeg",
+          "sof": "SOF0",
+          "width": 2048,
+          "height": 2048,
+          "channels": 3
+        },
+        {
+          "path": "textures/rock_moss_set_02_nor_gl_2k.jpg",
+          "format": "jpeg",
+          "sof": "SOF0",
+          "width": 2048,
+          "height": 2048,
+          "channels": 3
+        },
+        {
+          "path": "textures/rock_moss_set_02_rough_2k.jpg",
+          "format": "jpeg",
+          "sof": "SOF0",
+          "width": 2048,
+          "height": 2048,
+          "channels": 1
+        }
+      ],
+      "files": [
+        {
+          "role": "gltf",
+          "path": "rock_moss_set_02/rock_moss_set_02_2k.gltf",
+          "resolution": "2k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/rock_moss_set_02/rock_moss_set_02_2k.gltf",
+          "bytes": 11608,
+          "sha256": "d17cf3d4ea94bdc5007b249cdc2f42c8525cf312043a90c6762361ef5c03fd4a",
+          "md5": "6161594df6870389d65b7d95fa6461b0"
+        },
+        {
+          "role": "bin",
+          "path": "rock_moss_set_02/rock_moss_set_02.bin",
+          "resolution": "2k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/8k/rock_moss_set_02/rock_moss_set_02.bin",
+          "bytes": 1316572,
+          "sha256": "2df9d8eaaca4207529b0f613d4886d3962d0b9ffc0cdfd2bc4bf35dbcd391cb5",
+          "md5": "a63878339f14feceab7347cc28110eaa"
+        },
+        {
+          "role": "albedo",
+          "path": "rock_moss_set_02/textures/rock_moss_set_02_diff_2k.jpg",
+          "resolution": "2k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/rock_moss_set_02/rock_moss_set_02_diff_2k.jpg",
+          "bytes": 750955,
+          "sha256": "796cbab6ee2708f443f5a57e9081ac8747c703ab035e9cf3a438147bcde187f0",
+          "md5": "338ebc76d5472e04b93c603dccc10bdc"
+        },
+        {
+          "role": "normal",
+          "path": "rock_moss_set_02/textures/rock_moss_set_02_nor_gl_2k.jpg",
+          "resolution": "2k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/rock_moss_set_02/rock_moss_set_02_nor_gl_2k.jpg",
+          "bytes": 1000512,
+          "sha256": "5d2d7095a4ad459b40d3da2c5d9083e0735484a7df6033ac696e4379fb2e86f3",
+          "md5": "18014eba605072a91ac27b2ba0ebc77a"
+        },
+        {
+          "role": "roughness",
+          "path": "rock_moss_set_02/textures/rock_moss_set_02_rough_2k.jpg",
+          "resolution": "2k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/rock_moss_set_02/rock_moss_set_02_rough_2k.jpg",
+          "bytes": 501755,
+          "sha256": "89a178fc23de0c3df2f316a869bcd74a3c17bc646405a3ba66e4c6c51230a9e6",
+          "md5": "802ec244c86d10888efad97737adc938"
+        }
+      ]
+    },
+    {
+      "source": "polyhaven",
+      "id": "dry_branches_medium_01",
+      "slot": "fallen_woodland_branch_set",
+      "name": "Dry Branches Medium 01",
+      "category": "nature",
+      "use": "3 weathered fallen woodland branches (_a.._c, ~5.5k tris each) for Golden Gate Park cypress/eucalyptus understory and Strawberry Hill floor",
+      "page": "https://polyhaven.com/a/dry_branches_medium_01",
+      "authors": [
+        "Rico Cilliers"
+      ],
+      "licence": "CC0-1.0",
+      "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/dry_branches_medium_01/dry_branches_medium_01_2k.gltf",
+      "path": "dry_branches_medium_01/dry_branches_medium_01_2k.gltf",
+      "bytes": 10805523,
+      "sha256": "95d29c7dc5cf55b6b06ac0999ffc6773d4929ac3a77d0e9c8e2e2dcfa68894df",
+      "triangles": 16803,
+      "vertices": 11386,
+      "dimensions_m": [
+        1.0595,
+        0.341,
+        1.2992
+      ],
+      "bounds_min_m": [
+        -0.5474,
+        -0.0165,
+        -0.6898
+      ],
+      "bounds_max_m": [
+        0.512,
+        0.3245,
+        0.6093
+      ],
+      "pivot_offset_m": [
+        0.0177,
+        0.0165,
+        0.0403
+      ],
+      "multi_node": true,
+      "recommended_nodes": null,
+      "nodes": [
+        {
+          "name": "dry_branches_medium_01_a",
+          "triangles": 5933,
+          "vertices": 4252,
+          "dimensions_m": [
+            0.3231,
+            0.341,
+            1.2992
+          ],
+          "bounds_min_m": [
+            -0.5474,
+            -0.0165,
+            -0.6898
+          ],
+          "bounds_max_m": [
+            -0.2244,
+            0.3245,
+            0.6093
+          ],
+          "pivot_offset_m": [
+            0.3859,
+            0.0165,
+            0.0403
+          ],
+          "materials": [
+            "dry_branches_medium_01"
+          ]
+        },
+        {
+          "name": "dry_branches_medium_01_b",
+          "triangles": 5254,
+          "vertices": 3493,
+          "dimensions_m": [
+            0.1512,
+            0.1419,
+            1.0385
+          ],
+          "bounds_min_m": [
+            -0.0426,
+            -0.0018,
+            -0.5171
+          ],
+          "bounds_max_m": [
+            0.1086,
+            0.1401,
+            0.5214
+          ],
+          "pivot_offset_m": [
+            -0.033,
+            0.0018,
+            -0.0022
+          ],
+          "materials": [
+            "dry_branches_medium_01"
+          ]
+        },
+        {
+          "name": "dry_branches_medium_01_c",
+          "triangles": 5616,
+          "vertices": 3641,
+          "dimensions_m": [
+            0.1306,
+            0.1433,
+            0.7771
+          ],
+          "bounds_min_m": [
+            0.3815,
+            -0.0046,
+            -0.4556
+          ],
+          "bounds_max_m": [
+            0.512,
+            0.1386,
+            0.3215
+          ],
+          "pivot_offset_m": [
+            -0.4468,
+            0.0046,
+            0.067
+          ],
+          "materials": [
+            "dry_branches_medium_01"
+          ]
+        }
+      ],
+      "materials": [
+        {
+          "name": "dry_branches_medium_01",
+          "alpha_mode": "OPAQUE",
+          "alpha_cutoff": 0.5,
+          "double_sided": true,
+          "base_color": [
+            1,
+            1,
+            1,
+            1
+          ],
+          "metallic": 0,
+          "roughness": 1,
+          "albedo_tex": "textures/dry_branches_medium_01_diff_2k.jpg",
+          "normal_tex": "textures/dry_branches_medium_01_nor_gl_2k.jpg",
+          "orm_tex": "textures/dry_branches_medium_01_arm_2k.jpg",
+          "occlusion_tex": null
+        }
+      ],
+      "textures": [
+        {
+          "path": "textures/dry_branches_medium_01_arm_2k.jpg",
+          "format": "jpeg",
+          "sof": "SOF0",
+          "width": 2048,
+          "height": 2048,
+          "channels": 3
+        },
+        {
+          "path": "textures/dry_branches_medium_01_diff_2k.jpg",
+          "format": "jpeg",
+          "sof": "SOF0",
+          "width": 2048,
+          "height": 2048,
+          "channels": 3
+        },
+        {
+          "path": "textures/dry_branches_medium_01_nor_gl_2k.jpg",
+          "format": "jpeg",
+          "sof": "SOF0",
+          "width": 2048,
+          "height": 2048,
+          "channels": 3
+        }
+      ],
+      "files": [
+        {
+          "role": "gltf",
+          "path": "dry_branches_medium_01/dry_branches_medium_01_2k.gltf",
+          "resolution": "2k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/dry_branches_medium_01/dry_branches_medium_01_2k.gltf",
+          "bytes": 5844,
+          "sha256": "95d29c7dc5cf55b6b06ac0999ffc6773d4929ac3a77d0e9c8e2e2dcfa68894df",
+          "md5": "48cebd47ff47f1c166e32bf2846fc5f8"
+        },
+        {
+          "role": "bin",
+          "path": "dry_branches_medium_01/dry_branches_medium_01.bin",
+          "resolution": "2k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/8k/dry_branches_medium_01/dry_branches_medium_01.bin",
+          "bytes": 465172,
+          "sha256": "969da1e8cbb2d8201e7fa0fc0dac5b19ef354b32c3d8c62dd9faa7cb3833d8ca",
+          "md5": "10de852c8bf38e3f3ca5fb1d6c8de9d0"
+        },
+        {
+          "role": "orm",
+          "path": "dry_branches_medium_01/textures/dry_branches_medium_01_arm_2k.jpg",
+          "resolution": "2k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/dry_branches_medium_01/dry_branches_medium_01_arm_2k.jpg",
+          "bytes": 2959483,
+          "sha256": "53cf4afec248f49ccea0a49975ec9ba0a91bae2124adc802fd80568e17019751",
+          "md5": "7610240aa1aafb3c6cfa5c7f89051c33"
+        },
+        {
+          "role": "albedo",
+          "path": "dry_branches_medium_01/textures/dry_branches_medium_01_diff_2k.jpg",
+          "resolution": "2k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/dry_branches_medium_01/dry_branches_medium_01_diff_2k.jpg",
+          "bytes": 2815859,
+          "sha256": "dcabdd1c0c4d801f5c0ce6376f42daba2a632a5433ea679d38bf4e44e5b4ead2",
+          "md5": "5f7ca4d25884545bd9b2063e43c0595c"
+        },
+        {
+          "role": "normal",
+          "path": "dry_branches_medium_01/textures/dry_branches_medium_01_nor_gl_2k.jpg",
+          "resolution": "2k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/dry_branches_medium_01/dry_branches_medium_01_nor_gl_2k.jpg",
+          "bytes": 4559165,
+          "sha256": "62c2352a8b194889cb6a9430e74fff044a6fa0b34c579d8d5be1b3fd539b7f14",
+          "md5": "385022548e1a3b84be6c4ab2e103aa4f"
+        }
+      ]
+    },
+    {
+      "source": "polyhaven",
+      "id": "painted_wooden_bench",
+      "slot": "rustic_garden_bench",
+      "name": "Painted Wooden Bench",
+      "category": "furniture",
+      "use": "Lightweight weathered rustic wooden garden bench (630 tris) for Golden Gate Park shaded woodland and lakeside overlooks",
+      "page": "https://polyhaven.com/a/painted_wooden_bench",
+      "authors": [
+        "Kirill Sannikov"
+      ],
+      "licence": "CC0-1.0",
+      "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/painted_wooden_bench/painted_wooden_bench_2k.gltf",
+      "path": "painted_wooden_bench/painted_wooden_bench_2k.gltf",
+      "bytes": 7994757,
+      "sha256": "0321bf315d23f82d925353728632e32dad4d7fee8b75f58c3cc3a249635e96a3",
+      "triangles": 630,
+      "vertices": 677,
+      "dimensions_m": [
+        1.1649,
+        0.8893,
+        0.4965
+      ],
+      "bounds_min_m": [
+        -0.5761,
+        -0.0005,
+        -0.2537
+      ],
+      "bounds_max_m": [
+        0.5889,
+        0.8888,
+        0.2428
+      ],
+      "pivot_offset_m": [
+        -0.0064,
+        0.0005,
+        0.0054
+      ],
+      "multi_node": false,
+      "recommended_nodes": null,
+      "nodes": [
+        {
+          "name": "painted_wooden_bench",
+          "triangles": 630,
+          "vertices": 677,
+          "dimensions_m": [
+            1.1649,
+            0.8893,
+            0.4965
+          ],
+          "bounds_min_m": [
+            -0.5761,
+            -0.0005,
+            -0.2537
+          ],
+          "bounds_max_m": [
+            0.5889,
+            0.8888,
+            0.2428
+          ],
+          "pivot_offset_m": [
+            -0.0064,
+            0.0005,
+            0.0054
+          ],
+          "materials": [
+            "painted_wooden_bench"
+          ]
+        }
+      ],
+      "materials": [
+        {
+          "name": "painted_wooden_bench",
+          "alpha_mode": "OPAQUE",
+          "alpha_cutoff": 0.5,
+          "double_sided": true,
+          "base_color": [
+            1,
+            1,
+            1,
+            1
+          ],
+          "metallic": 0,
+          "roughness": 1,
+          "albedo_tex": "textures/painted_wooden_bench_diff_2k.jpg",
+          "normal_tex": "textures/painted_wooden_bench_nor_gl_2k.jpg",
+          "orm_tex": "textures/painted_wooden_bench_arm_2k.jpg",
+          "occlusion_tex": null
+        }
+      ],
+      "textures": [
+        {
+          "path": "textures/painted_wooden_bench_arm_2k.jpg",
+          "format": "jpeg",
+          "sof": "SOF0",
+          "width": 2048,
+          "height": 2048,
+          "channels": 3
+        },
+        {
+          "path": "textures/painted_wooden_bench_diff_2k.jpg",
+          "format": "jpeg",
+          "sof": "SOF0",
+          "width": 2048,
+          "height": 2048,
+          "channels": 3
+        },
+        {
+          "path": "textures/painted_wooden_bench_nor_gl_2k.jpg",
+          "format": "jpeg",
+          "sof": "SOF0",
+          "width": 2048,
+          "height": 2048,
+          "channels": 3
+        }
+      ],
+      "files": [
+        {
+          "role": "gltf",
+          "path": "painted_wooden_bench/painted_wooden_bench_2k.gltf",
+          "resolution": "2k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/2k/painted_wooden_bench/painted_wooden_bench_2k.gltf",
+          "bytes": 2835,
+          "sha256": "0321bf315d23f82d925353728632e32dad4d7fee8b75f58c3cc3a249635e96a3",
+          "md5": "2977ba5644963b449ad3372c3e5e7dc5"
+        },
+        {
+          "role": "bin",
+          "path": "painted_wooden_bench/painted_wooden_bench.bin",
+          "resolution": "2k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/gltf/4k/painted_wooden_bench/painted_wooden_bench.bin",
+          "bytes": 25444,
+          "sha256": "5799bcb20924105cccd6424de8cdb8e67eb57fddc19c395befeac634a7b2e013",
+          "md5": "ed331b50f955852f007313c1a75c2e2d"
+        },
+        {
+          "role": "orm",
+          "path": "painted_wooden_bench/textures/painted_wooden_bench_arm_2k.jpg",
+          "resolution": "2k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/painted_wooden_bench/painted_wooden_bench_arm_2k.jpg",
+          "bytes": 2232819,
+          "sha256": "fb51834034b251cba6b37387ca962fbf4181a0d63a5c747a3aa7460903582ed8",
+          "md5": "85abb03024e970c08fcc2163a38b564c"
+        },
+        {
+          "role": "albedo",
+          "path": "painted_wooden_bench/textures/painted_wooden_bench_diff_2k.jpg",
+          "resolution": "2k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/painted_wooden_bench/painted_wooden_bench_diff_2k.jpg",
+          "bytes": 2210706,
+          "sha256": "1a0d4439212e01daad3437511defd9551db16f4d076129a73d5d6b2028b9cc57",
+          "md5": "2b497deb0d615cae13454400672b724f"
+        },
+        {
+          "role": "normal",
+          "path": "painted_wooden_bench/textures/painted_wooden_bench_nor_gl_2k.jpg",
+          "resolution": "2k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/painted_wooden_bench/painted_wooden_bench_nor_gl_2k.jpg",
+          "bytes": 3522953,
+          "sha256": "bb1992b136c436feb585fca9731d9e8f26e7397ed45a7e93efd1e5f6f68e3d36",
+          "md5": "02fe51467ced6a748de37c8563d3d543"
+        }
+      ]
+    }
+  ]
+}
