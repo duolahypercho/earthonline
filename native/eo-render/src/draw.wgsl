@@ -54,9 +54,13 @@ const F_THIN_GLASS: u32 = 16u;
 const F_STREET: u32 = 32u;
 const F_FRONT_DAYLIGHT: u32 = 64u;
 const F_STOOP_LIGHT: u32 = 262144u;
-// sf:SUPERMARKET+
-// (`--supermarket`) direct UV0-mapped maps (authored.rs F_UV0_MAPS): the vertex colour packs the f16 x 2 UV0.
+// sf:UV0_MAPS+
+// (`--supermarket`, `--park-aaa-assets`) direct UV0-mapped maps (authored.rs F_UV0_MAPS): vertex colour packs f16 x 2 UV0.
 const F_UV0_MAPS: u32 = 524288u;
+// sf:end
+// sf:PARK_AAA+
+// (`--park-aaa-assets`) alpha-cutout discard (authored.rs F_ALPHA_MASK); base.a holds alpha_cutoff.
+const F_ALPHA_MASK: u32 = 1048576u;
 // sf:end
 const F_JOINERY_LIGHT: u32 = 128u;
 const WALL_DAYLIGHT_BIT: u32 = 0x80000000u;
@@ -250,11 +254,12 @@ fn vs(
     if (house_bit(o.kind, FITTED_ROOM_BIT)) {
         out.ft = unpack2x16float(pack4x8unorm(color));
     }
-// sf:SUPERMARKET+
-    // (`--supermarket`) a hand-built model's UV0-mapped material: the colour bytes are its UV0, the tint white.
-    if (kind == 4u && (materials[out.material].flags & F_UV0_MAPS) != 0u) {
+// sf:UV0_MAPS+
+    // (`--supermarket`, `--park-aaa-assets`) a hand-built model's UV0-mapped material: the colour bytes are its UV0, the tint white.
+    if ((kind == 4u || kind == 9u) && (materials[out.material].flags & F_UV0_MAPS) != 0u) {
         out.ft = unpack2x16float(pack4x8unorm(color));
         out.color = vec3<f32>(1.0);
+        out.aux.x = 255.0;
     }
 // sf:end
     if (kind == 5u) {
@@ -1885,6 +1890,9 @@ fn shade(in: VOut) -> vec4<f32> {
 // sf:HYBRID_ROOMS+
     var hybrid_tier_a_glass = false;
 // sf:end
+// sf:PARK_AAA+
+    var park_aaa_discard = false;
+// sf:end
     if (street_class) {
         let sk = objects[in.object].kind & 255u;
         if (CITY_CLASS == CITY_STREET && (m.flags & F_STREET) == 0u) {
@@ -2297,21 +2305,21 @@ fn shade(in: VOut) -> vec4<f32> {
             tz = vec3<f32>(tz.xy * str + n.xy, abs(tz.z) * n.z);
             s.n = normalize(tx.zyx * w.x + ty.xzy * w.y + tz.xyz * w.z);
         }
-// sf:SUPERMARKET-
+// sf:UV0_MAPS-
     }
-// sf:SUPERMARKET+
+// sf:UV0_MAPS+
     } else if ((m.flags & F_UV0_MAPS) != 0u && m.layer >= 0) {
-        // (`--supermarket`) direct UV0-mapped PBR maps (512 x 512: albedo sRGB, normal tangent-space +Y, ORM).
-// sf:SUPERMARKET&!TAAU+
+        // (`--supermarket`, `--park-aaa-assets`) direct UV0-mapped PBR maps (512 x 512: albedo sRGB, normal tangent-space +Y, ORM).
+// sf:UV0_MAPS&!TAAU+
         let alb = textureSampleGrad(kit_albedo, kit_sampler, in.ft, m.layer, scan_dx, scan_dy);
         let orm = textureSampleGrad(kit_orm, kit_sampler, in.ft, m.layer, scan_dx, scan_dy);
         let bump = textureSampleGrad(kit_normal, kit_sampler, in.ft, m.layer, scan_dx, scan_dy).xyz * 2.0 - 1.0;
-// sf:SUPERMARKET&TAAU+
+// sf:UV0_MAPS&TAAU+
         let gs_u0 = taau_grad_scale();
         let alb = textureSampleGrad(kit_albedo, kit_sampler, in.ft, m.layer, scan_dx * gs_u0, scan_dy * gs_u0);
         let orm = textureSampleGrad(kit_orm, kit_sampler, in.ft, m.layer, scan_dx * gs_u0, scan_dy * gs_u0);
         let bump = textureSampleGrad(kit_normal, kit_sampler, in.ft, m.layer, scan_dx * gs_u0, scan_dy * gs_u0).xyz * 2.0 - 1.0;
-// sf:SUPERMARKET+
+// sf:UV0_MAPS+
         s.albedo = alb.rgb * m.base.rgb;
         s.ao = orm.r * 0.85 + 0.15;
         s.rough = mix(orm.g, m.params.x, m.rough_flatten);
@@ -2331,7 +2339,16 @@ fn shade(in: VOut) -> vec4<f32> {
                 }
             }
         }
+// sf:PARK_AAA+
+        if ((m.flags & F_ALPHA_MASK) != 0u) {
+            if (alb.a < m.base.a) {
+                park_aaa_discard = true;
+            }
+            s.alpha = 1.0;
+        } else if ((m.flags & F_BLEND) != 0u) {
+// sf:UV0_MAPS&!PARK_AAA+
         if ((m.flags & F_BLEND) != 0u) {
+// sf:UV0_MAPS+
             s.alpha = clamp(m.base.a * alb.a, 0.0, 1.0);
             if ((m.flags & F_GLASS) != 0u) {
                 let nv = clamp(dot(s.n, v), 0.0, 1.0);
@@ -3370,6 +3387,11 @@ fn shade(in: VOut) -> vec4<f32> {
     if (bore_mix >= 0.0) {
         return mix(bore_interior, lit, bore_mix);
     }
+// sf:PARK_AAA+
+    if (park_aaa_discard) {
+        discard;
+    }
+// sf:end
     return lit;
 }
 

@@ -44,6 +44,13 @@ pub struct SiteOptions {
     pub lake_optics: bool,
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct OutdoorAaaAnchors {
+    pub boulders: Vec<eo_landmarks::park_aaa::PlacementAnchor>,
+    pub branches: Vec<eo_landmarks::park_aaa::PlacementAnchor>,
+    pub benches: Vec<eo_landmarks::park_aaa::PlacementAnchor>,
+}
+
 pub struct Preview {
     site: Park,
     pub terrain_patches: eo_render::scene::terrain_detail::ParkPatches,
@@ -57,6 +64,7 @@ pub struct Preview {
     excluded_buildings: Vec<&'static str>,
     windmill_camera: eo_landmarks::park_buildings::WindmillCamera,
     conservatory_cameras: Option<eo_landmarks::conservatory::InteriorCameras>,
+    pub outdoor_aaa: OutdoorAaaAnchors,
     survey: Option<std::collections::BTreeMap<(i32, i32), Vec<PlacedCrown>>>,
     woodland: HashMap<(i32, i32), Vec<eo_landmarks::ground_cover::ParkTree>>,
     flowers: HashMap<(i32, i32), Vec<eo_landmarks::vegetation::Plant>>,
@@ -583,6 +591,83 @@ impl Preview {
                 .or_default()
                 .push(tree);
         }
+        // Curated outdoor Golden Gate Park anchors for opt-in `--park-aaa-assets` (mossy shoreline
+        // boulders, fallen woodland branches, rustic garden benches), each verified dry and clear
+        // of mapped walkways, trails, roads, and buildings.
+        let mut outdoor_aaa = OutdoorAaaAnchors::default();
+        let clear_outdoor = |x: f64, z: f64, pad: f64| -> bool {
+            site.contains(x, z)
+                && site.lake_level_at(x, z).is_none()
+                && !blocked(x, z)
+                && !blocked(x + pad, z)
+                && !blocked(x - pad, z)
+                && !blocked(x, z + pad)
+                && !blocked(x, z - pad)
+        };
+        let boulder_specs: [([f64; 2], f64, f64, u32); 10] = [
+            // North Lake east bank & wooded rocky margin
+            ([-7259.2, 922.4], 0.45, 0.72, 0),
+            ([-7260.4, 926.1], 1.85, 0.85, 1),
+            ([-7258.0, 917.2], 2.90, 0.78, 2),
+            ([-7267.8, 928.5], 0.95, 0.92, 3),
+            ([-7269.2, 922.8], 4.10, 0.80, 4),
+            // Blue Heron Lake / Rustic Bridge / Strawberry Hill wooded rocky shore
+            ([-5044.5, 1118.2], 1.15, 0.88, 5),
+            ([-5035.0, 1114.6], 2.40, 0.76, 6),
+            ([-5027.4, 1116.8], 3.70, 0.84, 0),
+            ([-5011.2, 1108.5], 5.10, 0.90, 2),
+            ([-5008.6, 1115.2], 0.60, 0.74, 4),
+        ];
+        for (raw_xz, yaw, sc, variant) in boulder_specs {
+            let [x, z] = groundscale::plan(raw_xz);
+            if clear_outdoor(x, z, 0.85) {
+                let y = drawn_ground(x, z) - 0.08;
+                outdoor_aaa.boulders.push(eo_landmarks::park_aaa::PlacementAnchor {
+                    pos: [x, y, z],
+                    yaw,
+                    scale: [sc, sc, sc],
+                    variant,
+                });
+            }
+        }
+        let branch_specs: [([f64; 2], f64, f64, u32); 6] = [
+            ([-7259.6, 920.8], 0.82, 0.95, 0),
+            ([-7261.0, 924.8], 2.15, 1.05, 1),
+            ([-7257.5, 923.5], 4.25, 0.90, 2),
+            ([-5047.0, 1120.5], 1.40, 1.00, 0),
+            ([-5038.5, 1116.4], 3.10, 0.92, 1),
+            ([-5024.0, 1119.2], 5.05, 1.08, 2),
+        ];
+        for (raw_xz, yaw, sc, variant) in branch_specs {
+            let [x, z] = groundscale::plan(raw_xz);
+            if clear_outdoor(x, z, 0.65) {
+                let y = drawn_ground(x, z) - 0.03;
+                outdoor_aaa.branches.push(eo_landmarks::park_aaa::PlacementAnchor {
+                    pos: [x, y, z],
+                    yaw,
+                    scale: [sc, sc, sc],
+                    variant,
+                });
+            }
+        }
+        let bench_specs: [([f64; 2], f64, u32); 4] = [
+            ([-5049.2, 1121.4], 1.25, 0),
+            ([-5031.5, 1117.5], 2.65, 1),
+            ([-3596.5, 654.0], 0.35, 2),
+            ([-3542.5, 668.0], -0.45, 3),
+        ];
+        for (raw_xz, yaw, variant) in bench_specs {
+            let [x, z] = groundscale::plan(raw_xz);
+            if clear_outdoor(x, z, 0.95) {
+                let y = drawn_ground(x, z);
+                outdoor_aaa.benches.push(eo_landmarks::park_aaa::PlacementAnchor {
+                    pos: [x, y, z],
+                    yaw,
+                    scale: [1.0, 1.0, 1.0],
+                    variant,
+                });
+            }
+        }
         let trail_mask = trails.map(|paths| {
             structures.extend(paths.surfaces);
             bridge.deck.extend(paths.walkable);
@@ -625,6 +710,7 @@ impl Preview {
                 excluded_buildings,
                 windmill_camera,
                 conservatory_cameras,
+                outdoor_aaa,
                 woodland,
                 flowers,
                 survey,

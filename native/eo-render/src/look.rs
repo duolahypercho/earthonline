@@ -1375,7 +1375,7 @@ pub fn city_shader_source() -> String {
 /// the far-layer threshold.
 pub fn city_shader_source_far() -> String {
     fold_const_false(
-        city_shader_source_variant_ex(crate::ambient::ShaderLevels::Plane, ShadowLevels::Far, true, false, false),
+        city_shader_source_variant_ex(crate::ambient::ShaderLevels::Plane, ShadowLevels::Far, true, false, false, false),
         &[
             "SF_HOUSE",
             "SF_STRUCTURES",
@@ -1429,7 +1429,7 @@ pub fn city_shader_source_far() -> String {
 /// house, vehicle, structure and seabed features wires never reach.
 pub fn city_shader_source_wire() -> String {
     fold_const_false(
-        city_shader_source_variant_ex(crate::ambient::ShaderLevels::Full, ShadowLevels::Full, true, false, false),
+        city_shader_source_variant_ex(crate::ambient::ShaderLevels::Full, ShadowLevels::Full, true, false, false, false),
         &[
             "SF_HOUSE",
             "SF_STRUCTURES",
@@ -1791,6 +1791,10 @@ pub struct ShaderFeatures {
     /// off its floor and its horizontal display glass. The world's: eo-app sets it with the
     /// market loaded (`of` leaves it off; `ALL` and `NONE` too: new code, the shaders as before).
     pub supermarket: bool,
+    /// Golden Gate Park AAA textured GLB assets (eo-app `--park-aaa-assets`; `// sf:PARK_AAA`,
+    /// `// sf:UV0_MAPS`): UV0-mapped PBR maps (`authored::F_UV0_MAPS`) + `AlphaMode::Mask` cutout
+    /// (`authored::F_ALPHA_MASK`) on landmark hero & CC0 GLBs. Opt-in (`ALL` and `NONE` leave it false).
+    pub park_aaa: bool,
     /// The market's interior shading (`--interior-pbr` with `--supermarket`;
     /// `// sf:INTERIOR_PBR`, `LK_INTERIOR_PBR`). The world's, as `supermarket`.
     pub interior_pbr: bool,
@@ -1862,6 +1866,7 @@ impl ShaderFeatures {
         shop_patrons: false,
         grade_retune: false,
         supermarket: false,
+        park_aaa: false,
         interior_pbr: false,
         rt_refine: false,
         unified_reflect: false,
@@ -1897,6 +1902,7 @@ impl ShaderFeatures {
         shop_patrons: false,
         grade_retune: false,
         supermarket: false,
+        park_aaa: false,
         interior_pbr: false,
         rt_refine: false,
         unified_reflect: false,
@@ -1987,6 +1993,7 @@ impl ShaderFeatures {
             shop_patrons: o.sky.shop_light > 0 && o.shop_patrons,
             grade_retune: o.look.is_cinematic() && o.grade_retune,
             supermarket: false,
+            park_aaa: false,
             interior_pbr: false,
             rt_refine: o.rt_refine && (o.lighting.rt_gi || o.lighting.rt_reflect || o.glass_rt || o.rt_shadows),
             unified_reflect: o.unified_reflect || o.glass_rt,
@@ -2313,10 +2320,14 @@ fn night_gain(on: bool, f: &LookFrame) -> f32 {
 /// at the edge of what Apple's compiler takes (the props' cut-out) compiles as
 /// before, and with a bit in it holds its code alone, not the code it replaces.
 pub fn sf_select(src: &str) -> String {
-    sf_select_with(src, true, true)
+    sf_select_with_mask(src, true, true, true)
 }
 
 fn sf_select_with(src: &str, weather_fx_floor: bool, aaa_buildings: bool) -> String {
+    sf_select_with_mask(src, weather_fx_floor, aaa_buildings, true)
+}
+
+fn sf_select_with_mask(src: &str, weather_fx_floor: bool, aaa_buildings: bool, park_aaa_mask: bool) -> String {
     let f = shader_features();
     let on = |name: &str| match name {
         "FOLIAGE" => f.nature & NATURE_FOLIAGE != 0,
@@ -2361,6 +2372,8 @@ fn sf_select_with(src: &str, weather_fx_floor: bool, aaa_buildings: bool) -> Str
         // (`--supermarket`, `--interior-pbr`) the market's code in the city's pipelines only (not the
         // far layer's, the props' or the agents'), and in the traced scene's: the shaders as before without it
         "SUPERMARKET" => f.supermarket && weather_fx_floor,
+        "UV0_MAPS" => (f.supermarket || f.park_aaa) && weather_fx_floor,
+        "PARK_AAA" => f.park_aaa && weather_fx_floor && park_aaa_mask,
         "INTERIOR_PBR" => f.interior_pbr && f.supermarket && weather_fx_floor,
         // (`--rt-refine`) the traced light's refinements (rt_*.wgsl)
         "RT_REFINE" => f.rt_refine,
@@ -2641,7 +2654,8 @@ pub fn city_shader_source_class(class: u32) -> String {
         CITY_GENERAL | CITY_LANDMARK | CITY_SPECIAL => false,
         _ => f.street & STREETSCAPE_LOOK != 0,
     };
-    let src = city_shader_source_variant_ex(crate::ambient::ShaderLevels::Full, ShadowLevels::Full, true, house_v, streetscape_v);
+    let park_aaa_mask = class == CITY_GENERAL || class == 0;
+    let src = city_shader_source_variant_ex(crate::ambient::ShaderLevels::Full, ShadowLevels::Full, true, house_v, streetscape_v, park_aaa_mask);
     debug_assert_eq!(src.matches(CITY_CLASS_ALL_WGSL).count(), 1);
     let s = src.replacen(CITY_CLASS_ALL_WGSL, &format!("const CITY_CLASS: u32 = {class}u; // (look.rs city_shader_source_class)\n"), 1);
     match class {
@@ -2856,7 +2870,7 @@ pub fn city_shader_source_class(class: u32) -> String {
 pub fn city_shader_source_blend() -> String {
     let f = shader_features();
     fold_const_false(
-        city_shader_source_variant_ex(crate::ambient::ShaderLevels::Full, ShadowLevels::Full, true, f.house, false),
+        city_shader_source_variant_ex(crate::ambient::ShaderLevels::Full, ShadowLevels::Full, true, f.house, false, false),
         &[
             "SF_STREET_PBR",
             "SF_STREET_WEAR",
@@ -2906,8 +2920,10 @@ pub fn city_shader_source_blend() -> String {
 /// Folds out every feature that is dynamically skipped in probe faces (`!probe`, `copy_step.z < 0.5`)
 /// plus high-frequency camera-only surface detail, speeding up both pipeline compile and Ultra `probe_grid`.
 pub fn city_shader_source_probe() -> String {
+    // Omit `PARK_AAA` (`discard`) from 128 px cubemap probe faces so the combined `CITY_ALL`
+    // probe shader stays well under Apple AGX's Metal compiler IR limit while keeping `UV0_MAPS`.
     fold_const_false(
-        city_shader_source_variant_ex(crate::ambient::ShaderLevels::Full, ShadowLevels::Full, true, false, false),
+        city_shader_source_variant_ex(crate::ambient::ShaderLevels::Full, ShadowLevels::Full, true, false, false, false),
         &[
             // Strictly dead when `frame.copy_step.z > 0.5` or skipped by `probe_cull.wgsl`:
             "SF_SOFT_SHADOWS",
@@ -3357,15 +3373,15 @@ pub fn props_city_base_source() -> String {
 pub fn city_shader_source_variant_probes(ambient: crate::ambient::ShaderLevels, shadow: ShadowLevels, single_probe: bool) -> String {
     let f = shader_features();
     let streetscape_on = single_probe && shadow != ShadowLevels::Far && (f.street & STREETSCAPE_LOOK != 0);
-    city_shader_source_variant_ex(ambient, shadow, single_probe, f.house && single_probe && shadow != ShadowLevels::Far, streetscape_on)
+    city_shader_source_variant_ex(ambient, shadow, single_probe, f.house && single_probe && shadow != ShadowLevels::Far, streetscape_on, true)
 }
 
-fn city_shader_source_variant_ex(ambient: crate::ambient::ShaderLevels, shadow: ShadowLevels, single_probe: bool, house_varyings: bool, streetscape_varyings: bool) -> String {
+fn city_shader_source_variant_ex(ambient: crate::ambient::ShaderLevels, shadow: ShadowLevels, single_probe: bool, house_varyings: bool, streetscape_varyings: bool, park_aaa_mask: bool) -> String {
     // The far layer (`ShadowLevels::Far`: hlod-draw, hlod-trees, hlod-lights) lies past
     // street-level puddle/rain-ring range and stands at Apple's shader compiler's limit.
     // `single_probe` is true for city & far-layer building shaders and false for props/agents,
     // keeping `AAA_BUILDINGS` compiled out of `prop-cutout` and `agents`.
-    let mut s = sf_select_with(&city_shader_parts_ex(ambient, shadow, single_probe, house_varyings, streetscape_varyings), single_probe && shadow != ShadowLevels::Far, single_probe); // the natural-detail, weather-fx and building blocks (`// sf:`) of the features compiled in
+    let mut s = sf_select_with_mask(&city_shader_parts_ex(ambient, shadow, single_probe, house_varyings, streetscape_varyings), single_probe && shadow != ShadowLevels::Far, single_probe, park_aaa_mask); // the natural-detail, weather-fx and building blocks (`// sf:`) of the features compiled in
     if ambient == crate::ambient::ShaderLevels::Plane {
         // (`--occluder-light`) the plane-only pipelines (the far layer, the props) keep the
         // stand-in for the blocked sky: on Apple's GPU `hlod-draw` failed to build with the
@@ -6255,6 +6271,48 @@ mod market_shader_tests {
                     }
                 });
             }
+        }
+    }
+
+    #[test]
+    fn park_aaa_uv0_and_alpha_mask_validate_and_stay_opt_in() {
+        // Off by default in ALL / NONE (zero F_ALPHA_MASK or F_UV0_MAPS bleed).
+        with_shader_features(ShaderFeatures::ALL, || {
+            for (label, src) in sources() {
+                assert!(!src.contains("F_ALPHA_MASK"), "{label}: F_ALPHA_MASK leaked when park_aaa is off");
+                assert!(!src.contains("park_aaa_discard"), "{label}: park_aaa_discard leaked when park_aaa is off");
+                assert!(!src.contains("// sf:PARK_AAA") && !src.contains("// sf:UV0_MAPS"), "{label}: unresolved marker");
+            }
+        });
+        // On with park_aaa alone, with supermarket, and with TAAU: every pipeline validates under naga.
+        for (supermarket, taau, aaa) in [
+            (false, false, 0),
+            (false, true, AAA_ALL),
+            (true, true, AAA_ALL),
+        ] {
+            let f = ShaderFeatures {
+                park_aaa: true,
+                supermarket,
+                taau,
+                aaa_buildings: aaa,
+                rt_gi: true,
+                rt_reflect: true,
+                ..ShaderFeatures::ALL
+            };
+            with_shader_features(f, || {
+                for (label, src) in sources() {
+                    let what = format!("{label} (park_aaa, market {supermarket}, taau {taau}, aaa {aaa})");
+                    validate(&what, &src);
+                    let uv0_here = matches!(
+                        label,
+                        "city" | "city general" | "city street" | "city landmark" | "city special" | "city probe" | "city blend" | "rt-gi" | "rt-reflect"
+                    );
+                    let mask_here = matches!(label, "city" | "city general");
+                    assert_eq!(src.contains("F_UV0_MAPS"), uv0_here, "{what}: F_UV0_MAPS");
+                    assert_eq!(src.contains("F_ALPHA_MASK"), mask_here, "{what}: F_ALPHA_MASK");
+                    assert_eq!(src.contains("fn lt_interior_shop"), supermarket && label == "gather", "{what}: shop gather");
+                }
+            });
         }
     }
 

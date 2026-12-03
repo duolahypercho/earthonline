@@ -983,6 +983,7 @@ fn default_args() -> Args {
         park_trails: false,
         park_lake_optics: false,
         park_widths: false,
+        park_aaa_assets: false,
         bench: false,
         start_underwater: false,
         dive_site: None,

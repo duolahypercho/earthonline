@@ -1364,8 +1364,9 @@ impl Renderer {
             },
             count: None,
         };
-        // (`--supermarket`) the vertex stage reads a model's material for its UV0 maps (draw.wgsl `vs`).
-        let materials_vis = if look::shader_features().supermarket { vf } else { fs };
+        // (`--supermarket`, `--park-aaa-assets`) the vertex stage reads a model's material for its UV0 maps (draw.wgsl `vs`).
+        let sf = look::shader_features();
+        let materials_vis = if sf.supermarket || sf.park_aaa { vf } else { fs };
         let mut draw_entries = vec![
                 buf_entry(0, vf, wgpu::BufferBindingType::Uniform),
                 buf_entry(1, vf, storage(true)),

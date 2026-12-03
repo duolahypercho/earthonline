@@ -274,6 +274,9 @@ fn push_barrier_box(barrier: &mut Vec<[V3; 3]>, p: &[V3; 8]) {
 
 /// Shared geometric frame & elevation survey for one octagonal windmill.
 struct WindmillFrame {
+    name: &'static str,
+    murphy: bool,
+    door_yaw: f64,
     cx: f64,
     cz: f64,
     /// Local +u (right) unit vector in world XZ.
@@ -346,6 +349,9 @@ impl WindmillFrame {
         let r_gear = if spec.murphy { 1.10 } else { 1.24 };
 
         Self {
+            name: spec.name,
+            murphy: spec.murphy,
+            door_yaw: spec.door_yaw,
             cx,
             cz,
             right,
@@ -1499,50 +1505,82 @@ fn build_windmill_interior_furnishings(
         );
     }
     // 4 forged-iron binding collars on the shaft, each with twin clamp lugs, cross-bolts & forged rivets.
-    for h_band in [0.88, 1.82, 2.74, 3.74] {
-        let yb = f.floor_y + h_band;
-        iron.lathe(
-            f.cx,
-            f.cz,
-            &[
-                [r_shaft, yb - 0.068],
-                [r_shaft + 0.028, yb - 0.056],
-                [r_shaft + 0.028, yb + 0.056],
-                [r_shaft, yb + 0.068],
-            ],
-            12,
-            iron_col,
-            None,
-            None,
-        );
-        // Protruding forged clamp lugs + transverse hex clamp bolts on opposite sides of each band.
-        for side in [-1.0, 1.0] {
-            iron.beam(
-                f.pt(side * r_shaft, yb, -0.04),
-                f.pt(side * (r_shaft + 0.078), yb, -0.04),
-                0.052,
-                0.072,
+    let aaa_sup = crate::park_aaa::suppressed();
+    let collar_heights: [f64; 4] = [0.88, 1.82, 2.74, 3.74];
+    let collar_positions = collar_heights.map(|h| [f.cx, f.floor_y + h, f.cz]);
+    let y_gear = f.floor_y + 3.18;
+    let wm_scale = if f.murphy { 0.88 } else { 1.0 };
+    crate::park_aaa::record_windmill_anchor(crate::park_aaa::WindmillAnchor {
+        name: f.name,
+        is_murphy: f.murphy,
+        center: [f.cx, f.cz],
+        floor_y: f.floor_y,
+        door_yaw: f.door_yaw,
+        gear_pos: [f.cx, y_gear, f.cz],
+        gear_radius_m: f.r_gear,
+        collar_positions,
+        floor_props: vec![
+            // Historic wooden barrel & bucket tucked cleanly against the west inner wall (clear of walk circle!)
+            crate::park_aaa::PlacementAnchor {
+                pos: f.pt(-2.85 * wm_scale, f.floor_y, -1.25 * wm_scale),
+                yaw: f.door_yaw + 0.42,
+                scale: [1.0, 1.0, 1.0],
+                variant: 0,
+            },
+            crate::park_aaa::PlacementAnchor {
+                pos: f.pt(-2.35 * wm_scale, f.floor_y, -2.02 * wm_scale),
+                yaw: f.door_yaw + 1.15,
+                scale: [1.0, 1.0, 1.0],
+                variant: 1,
+            },
+        ],
+    });
+    if (aaa_sup & crate::park_aaa::SUPPRESS_WINDMILL_COLLARS) == 0 {
+        for h_band in collar_heights {
+            let yb = f.floor_y + h_band;
+            iron.lathe(
+                f.cx,
+                f.cz,
+                &[
+                    [r_shaft, yb - 0.068],
+                    [r_shaft + 0.028, yb - 0.056],
+                    [r_shaft + 0.028, yb + 0.056],
+                    [r_shaft, yb + 0.068],
+                ],
+                12,
                 iron_col,
+                None,
+                None,
             );
-            iron.beam(
-                f.pt(side * (r_shaft + 0.052), yb, -0.095),
-                f.pt(side * (r_shaft + 0.052), yb, 0.015),
-                0.024,
-                0.024,
-                iron_bolt,
-            );
-        }
-        // 8 raised forged-iron rivet studs spaced evenly around each binding band.
-        for r_idx in 0..8 {
-            let ang = (r_idx as f64 + 0.5) * FRAC_PI_4;
-            let (sn, cs) = ang.sin_cos();
-            iron.beam(
-                f.pt((r_shaft + 0.020) * sn, yb, (r_shaft + 0.020) * cs),
-                f.pt((r_shaft + 0.044) * sn, yb, (r_shaft + 0.044) * cs),
-                0.020,
-                0.020,
-                iron_bolt,
-            );
+            // Protruding forged clamp lugs + transverse hex clamp bolts on opposite sides of each band.
+            for side in [-1.0, 1.0] {
+                iron.beam(
+                    f.pt(side * r_shaft, yb, -0.04),
+                    f.pt(side * (r_shaft + 0.078), yb, -0.04),
+                    0.052,
+                    0.072,
+                    iron_col,
+                );
+                iron.beam(
+                    f.pt(side * (r_shaft + 0.052), yb, -0.095),
+                    f.pt(side * (r_shaft + 0.052), yb, 0.015),
+                    0.024,
+                    0.024,
+                    iron_bolt,
+                );
+            }
+            // 8 raised forged-iron rivet studs spaced evenly around each binding band.
+            for r_idx in 0..8 {
+                let ang = (r_idx as f64 + 0.5) * FRAC_PI_4;
+                let (sn, cs) = ang.sin_cos();
+                iron.beam(
+                    f.pt((r_shaft + 0.020) * sn, yb, (r_shaft + 0.020) * cs),
+                    f.pt((r_shaft + 0.044) * sn, yb, (r_shaft + 0.044) * cs),
+                    0.020,
+                    0.020,
+                    iron_bolt,
+                );
+            }
         }
     }
     // Ceiling forged-iron journal bearing flange around shaft + 8 bolt heads.
@@ -1573,99 +1611,100 @@ fn build_windmill_interior_furnishings(
     }
 
     // Large horizontal spoked wooden crown/spur gearwheel at y = floor_y + 3.18 m (`timber_planks`).
-    let y_gear = f.floor_y + 3.18;
-    let rim_h = 0.19;
-    let r_rim_out = f.r_gear;
-    let r_rim_in = r_rim_out - 0.21;
-    // Mortised octagonal oak hub collar + forged-iron key wedge band clamping gear spokes to the drive shaft.
-    timber_planks.lathe(
-        f.cx,
-        f.cz,
-        &[
-            [r_shaft + 0.02, y_gear - 0.16],
-            [r_shaft + 0.12, y_gear - 0.13],
-            [r_shaft + 0.12, y_gear + 0.13],
-            [r_shaft + 0.02, y_gear + 0.16],
-        ],
-        12,
-        oak_dark,
-        None,
-        None,
-    );
-    let rim_segs = 24usize;
-    for i in 0..rim_segs {
-        let a0 = TAU * i as f64 / rim_segs as f64;
-        let a1 = TAU * (i + 1) as f64 / rim_segs as f64;
-        let ring_pt = |r: f64, ang: f64, y: f64| f.pt(r * ang.sin(), y, r * ang.cos());
-        let y0 = y_gear - rim_h * 0.5;
-        let y1 = y_gear + rim_h * 0.5;
-        let rim_col = shade(oak_gear, 0.90 + 0.16 * tree_hash(i as i64, 9, 841));
-        let b = [
-            ring_pt(r_rim_in, a0, y0),
-            ring_pt(r_rim_out, a0, y0),
-            ring_pt(r_rim_out, a1, y0),
-            ring_pt(r_rim_in, a1, y0),
-        ];
-        let t = [
-            ring_pt(r_rim_in, a0, y1),
-            ring_pt(r_rim_out, a0, y1),
-            ring_pt(r_rim_out, a1, y1),
-            ring_pt(r_rim_in, a1, y1),
-        ];
-        timber_planks.hexahedron(b, t, rim_col, ALL);
-    }
-    // 8 radial oak spokes + diagonal knee braces connecting central shaft hub to gear rim.
-    for i in 0..8 {
-        let ang = (i as f64 + 0.25) * FRAC_PI_4;
-        let (sn, cs) = ang.sin_cos();
-        timber_planks.beam(
-            f.pt(0.20 * sn, y_gear, 0.20 * cs),
-            f.pt((r_rim_in + 0.04) * sn, y_gear, (r_rim_in + 0.04) * cs),
-            0.11,
-            0.13,
-            oak_beam,
-        );
-        timber_planks.beam(
-            f.pt(0.22 * sn, y_gear - 0.34, 0.22 * cs),
-            f.pt((r_rim_in - 0.02) * sn, y_gear - 0.05, (r_rim_in - 0.02) * cs),
-            0.078,
-            0.088,
+    if (aaa_sup & crate::park_aaa::SUPPRESS_WINDMILL_GEAR) == 0 {
+        let rim_h = 0.19;
+        let r_rim_out = f.r_gear;
+        let r_rim_in = r_rim_out - 0.21;
+        // Mortised octagonal oak hub collar + forged-iron key wedge band clamping gear spokes to the drive shaft.
+        timber_planks.lathe(
+            f.cx,
+            f.cz,
+            &[
+                [r_shaft + 0.02, y_gear - 0.16],
+                [r_shaft + 0.12, y_gear - 0.13],
+                [r_shaft + 0.12, y_gear + 0.13],
+                [r_shaft + 0.02, y_gear + 0.16],
+            ],
+            12,
             oak_dark,
+            None,
+            None,
         );
-        // Forged-iron spoke bolt plate on underside of gear rim.
-        iron.beam(
-            f.pt((r_rim_in + 0.09) * sn, y_gear - rim_h * 0.5 - 0.018, (r_rim_in + 0.09) * cs),
-            f.pt((r_rim_in + 0.09) * sn, y_gear + rim_h * 0.5 + 0.018, (r_rim_in + 0.09) * cs),
-            0.024,
-            0.024,
-            iron_bolt,
-        );
-    }
-    // 48 finely spaced hardwood spur gear cogs around the outer perimeter + 36 crown pegs.
-    let cogs = 48usize;
-    for i in 0..cogs {
-        let ang = TAU * i as f64 / cogs as f64;
-        let (sn, cs) = ang.sin_cos();
-        timber_planks.beam(
-            f.pt((r_rim_out - 0.02) * sn, y_gear, (r_rim_out - 0.02) * cs),
-            f.pt((r_rim_out + 0.078) * sn, y_gear, (r_rim_out + 0.078) * cs),
-            0.046,
-            0.13,
-            oak_cog,
-        );
-    }
-    let pegs = 36usize;
-    let r_peg = (r_rim_in + r_rim_out) * 0.5;
-    for i in 0..pegs {
-        let ang = TAU * i as f64 / pegs as f64;
-        let (sn, cs) = ang.sin_cos();
-        timber_planks.beam(
-            f.pt(r_peg * sn, y_gear + rim_h * 0.45, r_peg * cs),
-            f.pt(r_peg * sn, y_gear + rim_h * 0.45 + 0.10, r_peg * cs),
-            0.044,
-            0.044,
-            oak_cog,
-        );
+        let rim_segs = 24usize;
+        for i in 0..rim_segs {
+            let a0 = TAU * i as f64 / rim_segs as f64;
+            let a1 = TAU * (i + 1) as f64 / rim_segs as f64;
+            let ring_pt = |r: f64, ang: f64, y: f64| f.pt(r * ang.sin(), y, r * ang.cos());
+            let y0 = y_gear - rim_h * 0.5;
+            let y1 = y_gear + rim_h * 0.5;
+            let rim_col = shade(oak_gear, 0.90 + 0.16 * tree_hash(i as i64, 9, 841));
+            let b = [
+                ring_pt(r_rim_in, a0, y0),
+                ring_pt(r_rim_out, a0, y0),
+                ring_pt(r_rim_out, a1, y0),
+                ring_pt(r_rim_in, a1, y0),
+            ];
+            let t = [
+                ring_pt(r_rim_in, a0, y1),
+                ring_pt(r_rim_out, a0, y1),
+                ring_pt(r_rim_out, a1, y1),
+                ring_pt(r_rim_in, a1, y1),
+            ];
+            timber_planks.hexahedron(b, t, rim_col, ALL);
+        }
+        // 8 radial oak spokes + diagonal knee braces connecting central shaft hub to gear rim.
+        for i in 0..8 {
+            let ang = (i as f64 + 0.25) * FRAC_PI_4;
+            let (sn, cs) = ang.sin_cos();
+            timber_planks.beam(
+                f.pt(0.20 * sn, y_gear, 0.20 * cs),
+                f.pt((r_rim_in + 0.04) * sn, y_gear, (r_rim_in + 0.04) * cs),
+                0.11,
+                0.13,
+                oak_beam,
+            );
+            timber_planks.beam(
+                f.pt(0.22 * sn, y_gear - 0.34, 0.22 * cs),
+                f.pt((r_rim_in - 0.02) * sn, y_gear - 0.05, (r_rim_in - 0.02) * cs),
+                0.078,
+                0.088,
+                oak_dark,
+            );
+            // Forged-iron spoke bolt plate on underside of gear rim.
+            iron.beam(
+                f.pt((r_rim_in + 0.09) * sn, y_gear - rim_h * 0.5 - 0.018, (r_rim_in + 0.09) * cs),
+                f.pt((r_rim_in + 0.09) * sn, y_gear + rim_h * 0.5 + 0.018, (r_rim_in + 0.09) * cs),
+                0.024,
+                0.024,
+                iron_bolt,
+            );
+        }
+        // 48 finely spaced hardwood spur gear cogs around the outer perimeter + 36 crown pegs.
+        let cogs = 48usize;
+        for i in 0..cogs {
+            let ang = TAU * i as f64 / cogs as f64;
+            let (sn, cs) = ang.sin_cos();
+            timber_planks.beam(
+                f.pt((r_rim_out - 0.02) * sn, y_gear, (r_rim_out - 0.02) * cs),
+                f.pt((r_rim_out + 0.078) * sn, y_gear, (r_rim_out + 0.078) * cs),
+                0.046,
+                0.13,
+                oak_cog,
+            );
+        }
+        let pegs = 36usize;
+        let r_peg = (r_rim_in + r_rim_out) * 0.5;
+        for i in 0..pegs {
+            let ang = TAU * i as f64 / pegs as f64;
+            let (sn, cs) = ang.sin_cos();
+            timber_planks.beam(
+                f.pt(r_peg * sn, y_gear + rim_h * 0.45, r_peg * cs),
+                f.pt(r_peg * sn, y_gear + rim_h * 0.45 + 0.10, r_peg * cs),
+                0.044,
+                0.044,
+                oak_cog,
+            );
+        }
     }
 
     // 6. Corner wooden staircase climbing along Facet 2 (East) & Facet 3 (NE) to upper loft.
@@ -2425,5 +2464,41 @@ mod tests {
                 cam.eye[1] - frame.floor_y
             );
         }
+    }
+
+    #[test]
+    fn windmill_aaa_suppression_removes_gear_and_collars_and_records_anchors() {
+        use crate::park_aaa::*;
+        let ground = |_x: f64, _z: f64| 10.0;
+        for spec in [DUTCH_SPEC, MURPHY_SPEC] {
+            let r = spec.base_ft * FOOT_M * 0.5;
+            let ring: Vec<[f64; 2]> = (0..8)
+                .map(|k| {
+                    let a = (k as f64 + 0.5) * FRAC_PI_4;
+                    [100.0 + r * a.sin(), -50.0 + r * a.cos()]
+                })
+                .collect();
+            let base = with_test_suppressed(0, || windmill_structures(spec, &ring, &ground));
+            let sup = with_test_suppressed(SUPPRESS_WINDMILL_GEAR | SUPPRESS_WINDMILL_COLLARS, || {
+                windmill_structures(spec, &ring, &ground)
+            });
+            let tris = |parts: &[Structure], suffix: &str| -> usize {
+                let want = format!("{}{suffix}", spec.name);
+                parts.iter().find(|s| s.name == want).map_or(0, |s| s.mesh.indices.len() / 3)
+            };
+            assert!(
+                tris(&sup, ":timber-planks") < tris(&base, ":timber-planks"),
+                "{}: crown gear suppression must remove procedural gear triangles",
+                spec.name
+            );
+            assert!(
+                tris(&sup, ":iron") < tris(&base, ":iron"),
+                "{}: collar suppression must remove procedural shaft collar triangles",
+                spec.name
+            );
+        }
+        let (_, windmills) = snapshot_anchors();
+        assert!(windmills.iter().any(|w| w.name == "dutch-windmill" && (w.gear_radius_m - 1.24).abs() < 1e-6));
+        assert!(windmills.iter().any(|w| w.name == "murphy-windmill" && (w.gear_radius_m - 1.10).abs() < 1e-6));
     }
 }

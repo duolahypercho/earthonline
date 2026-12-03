@@ -117,7 +117,7 @@ fn rt_fetch_local_light(i: u32) -> RtLocalLight {
 const RT_F_VERTEX_COLOUR: u32 = 1u;
 const RT_F_TEXTURED: u32 = 2u;
 const RT_F_GLASS: u32 = 8u;
-// sf:SUPERMARKET+
+// sf:UV0_MAPS+
 const RT_F_UV0_MAPS: u32 = 524288u;
 // sf:end
 // glazing reflects, it scatters little (a clean pane's diffuse share).
@@ -373,8 +373,8 @@ fn rt_albedo(g: RtGeo, colour: u32, hit_p: vec3<f32>, n: vec3<f32>, dist: f32) -
     return clamp(a, vec3<f32>(0.0), vec3<f32>(0.95));
 }
 
-// sf:SUPERMARKET+
-// (`--supermarket`) A UV0-mapped material's albedo at a hit: its map at mip 1.5 at the UV0 the
+// sf:UV0_MAPS+
+// (`--supermarket`, `--park-aaa-assets`) A UV0-mapped material's albedo at a hit: its map at mip 1.5 at the UV0 the
 // triangle's colour bytes carry (draw.wgsl `vs`), interpolated, over its tint; the layer's
 // mean until the map has landed.
 fn rt_uv0_albedo(m: RtMat, c0: u32, c1: u32, c2: u32, bary: vec2<f32>) -> vec3<f32> {
@@ -915,17 +915,22 @@ fn rt_hit(o: vec3<f32>, d: vec3<f32>, tmin: f32, tmax: f32) -> RtHit {
             }
         }
     }
-// sf:SUPERMARKET+
-    // (`--supermarket`) a UV0-mapped surface: its map's texel at the hit, not the layer's mean
+// sf:UV0_MAPS+
+    // (`--supermarket`, `--park-aaa-assets`) a UV0-mapped surface: its map's texel at the hit, not the layer's mean
     let mu = rt_mats[mi];
-    if ((mu.flags & RT_F_UV0_MAPS) != 0u && (mu.flags & RT_F_GLASS) == 0u && mu.layer >= 0 && u32(mu.layer) < arrayLength(&rt_layer_mean)) {
+    let is_uv0 = (mu.flags & RT_F_UV0_MAPS) != 0u;
+    if (is_uv0 && (mu.flags & RT_F_GLASS) == 0u && mu.layer >= 0 && u32(mu.layer) < arrayLength(&rt_layer_mean)) {
         let c1 = rt_verts[(g.base_vertex + rt_idx[at + 1u]) * 5u + 4u];
         let c2 = rt_verts[(g.base_vertex + rt_idx[at + 2u]) * 5u + 4u];
         r.albedo = rt_uv0_albedo(mu, colour, c1, c2, h.barycentrics);
     }
 // sf:end
     // Procedural curtain-wall / punched-window shading on far boxes (kind 0) and landmark towers (kind 9/10).
+// sf:UV0_MAPS+
+    if (!is_uv0 && (kind == 0u || kind == 9u || kind == 10u) && (r.flags & RT_F_GLASS) == 0u && abs(n.y) < 0.35) {
+// sf:UV0_MAPS-
     if ((kind == 0u || kind == 9u || kind == 10u) && (r.flags & RT_F_GLASS) == 0u && abs(n.y) < 0.35) {
+// sf:end
         let tf = rt_tower_facade(r.albedo, hit_p, n, h.t, kind == 9u || kind == 10u);
         r.albedo = tf.rgb;
         if (tf.a > 0.35) {

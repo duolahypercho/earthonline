@@ -17,6 +17,7 @@ mod car_access;
 mod house;
 mod supermarket; // the walkable Bay Market (`--supermarket`)
 mod park;
+mod park_aaa_assets;
 mod play;
 mod props; // props
 mod bench;
@@ -89,6 +90,7 @@ pub struct Args {
     pub park_trails: bool,
     pub park_lake_optics: bool,
     pub park_widths: bool,
+    pub park_aaa_assets: bool,
     pub interior_lighting: bool,
     pub house_finishes: bool,
     pub house_patina: bool,
@@ -300,10 +302,11 @@ impl Args {
         self.park_trails = on;
         self.park_lake_optics = on;
         self.park_widths = on;
+        self.park_aaa_assets = on;
     }
 
     #[cfg(test)]
-    pub fn park_layer_flags(&self) -> [(&'static str, bool); 27] {
+    pub fn park_layer_flags(&self) -> [(&'static str, bool); 28] {
         [
             ("--no-golden-gate-park", self.golden_gate_park),
             ("--no-park-materials", self.park_materials),
@@ -332,6 +335,7 @@ impl Args {
             ("--no-park-trails", self.park_trails),
             ("--no-park-lake-optics", self.park_lake_optics),
             ("--no-park-widths", self.park_widths),
+            ("--no-park-aaa-assets", self.park_aaa_assets),
         ]
     }
 }
@@ -526,6 +530,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
         park_trails: false,
         park_lake_optics: false,
         park_widths: false,
+        park_aaa_assets: false,
         bench: false,
         start_underwater: false,
         dive_site: None,
@@ -675,6 +680,8 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             "--no-golden-gate-park" => a.golden_gate_park = false,
             "--park-widths" => a.park_widths = true,
             "--no-park-widths" => a.park_widths = false,
+            "--park-aaa-assets" => a.park_aaa_assets = true,
+            "--no-park-aaa-assets" => a.park_aaa_assets = false,
             "--park-lake-optics" => a.park_lake_optics = true,
             "--no-park-lake-optics" => a.park_lake_optics = false,
             "--park-trails" => a.park_trails = true,
@@ -1478,6 +1485,9 @@ pub struct World {
     /// (`--supermarket`) the market's UV0 map layers in the kit texture array, after the
     /// shore rock's and before the house's (0 without it).
     pub supermarket_layer_count: u32,
+    /// (`--park-aaa-assets`) Golden Gate Park UV0-mapped hero & CC0 GLB texture layers in the
+    /// kit texture array, after the market's and before the house's (0 without it).
+    pub park_aaa_layer_count: u32,
     /// (`--supermarket`) the walkable Bay Market and where its doors and objects are in the scene.
     pub supermarket: Option<Arc<supermarket::Supermarket>>,
     pub supermarket_handles: Option<supermarket::SupermarketSceneHandles>,
@@ -1787,6 +1797,21 @@ fn load_world_with_footways(args: &Args, keep_footways: bool) -> Result<World> {
         let ground = |x, z| street_world.as_ref().map_or_else(|| elevation.ground(x, z), |w| w.surface_at(x, z, None));
         Some(supermarket::Supermarket::load(record, &ground, &paths.repo_root, kit_lib.as_ref().unwrap(), &mut authored.materials)?)
     } else { None };
+    // (`--park-aaa-assets`) Golden Gate Park Cycles-baked hero & CC0 scanned GLBs (strictly opt-in;
+    // suppresses only procedural stand-ins whose GLBs actually loaded from disk).
+    eo_landmarks::park_aaa::clear_anchors();
+    let mut park_aaa_loaded = if args.golden_gate_park && args.park_aaa_assets && kit_lib.is_some() {
+        let loaded = park_aaa_assets::ParkAaaAssets::load(
+            &paths.repo_root,
+            args.park_conservatory,
+            &mut authored.materials,
+        );
+        eo_landmarks::park_aaa::set_suppressed(loaded.suppression_mask());
+        (!loaded.is_empty()).then_some(loaded)
+    } else {
+        eo_landmarks::park_aaa::set_suppressed(0);
+        None
+    };
     // Kit buildings: every building the authored registry does not draw.
     let t = Instant::now();
     let mut kit_set = None;
@@ -1839,10 +1864,13 @@ fn load_world_with_footways(args: &Args, keep_footways: bool) -> Result<World> {
     let house_has_scans = finishes.as_ref().is_some_and(|f| !f.scans.is_empty());
     let finish_maps = finishes.map(house::Finishes::into_maps).unwrap_or_default();
     let house_layer_count = finish_maps.len() as u32;
-    // (`--supermarket`) the market's UV0 maps: their layers after the shore rock's, before the house's.
+    // (`--supermarket`) the market's UV0 maps: their layers after the shore rock's, before park AAA & house.
     let supermarket_maps = supermarket_loaded.as_mut().map(supermarket::Supermarket::take_texture_maps).unwrap_or_default();
     let supermarket_layer_count = supermarket_maps.len() as u32;
     let supermarket = supermarket_loaded.map(Arc::new);
+    // (`--park-aaa-assets`) Golden Gate Park UV0 maps: after the market's, before the house's.
+    let park_aaa_maps = park_aaa_loaded.as_mut().map(park_aaa_assets::ParkAaaAssets::take_texture_maps).unwrap_or_default();
+    let park_aaa_layer_count = park_aaa_maps.len() as u32;
     let kit_prepare_ms = t.elapsed().as_secs_f64() * 1e3;
     let mut street_parts = None;
     if let Some(sw) = &street_world {
@@ -1862,8 +1890,12 @@ fn load_world_with_footways(args: &Args, keep_footways: bool) -> Result<World> {
             let first = authored.materials.layers.len() + usize::from(rock_maps.is_some());
             supermarket::Supermarket::bind_texture_layers(&mut authored.materials, first);
         }
+        if !park_aaa_maps.is_empty() {
+            let first = authored.materials.layers.len() + usize::from(rock_maps.is_some()) + supermarket_maps.len();
+            park_aaa_assets::ParkAaaAssets::bind_texture_layers(&mut authored.materials, first);
+        }
         if house_has_scans {
-            house::Scan::bind(&mut authored.materials, usize::from(rock_maps.is_some()) + supermarket_maps.len());
+            house::Scan::bind(&mut authored.materials, usize::from(rock_maps.is_some()) + supermarket_maps.len() + park_aaa_maps.len());
         }
         let layers = authored.materials.layers.clone();
         if let Some(maps) = &rock_maps {
@@ -1895,6 +1927,7 @@ fn load_world_with_footways(args: &Args, keep_footways: bool) -> Result<World> {
                     // its materials address from their first layer and draw.wgsl from the array's end.
                     maps.extend(rock_maps);
                     maps.extend(supermarket_maps);
+                    maps.extend(park_aaa_maps);
                     maps.extend(finish_maps);
                     (KitUpload::build(&maps), t.elapsed().as_secs_f64() * 1e3)
                 })
@@ -2047,6 +2080,7 @@ fn load_world_with_footways(args: &Args, keep_footways: bool) -> Result<World> {
         })?;
         (Some(Arc::new(site)), structures)
     } else { (None, Vec::new()) };
+    eo_landmarks::park_aaa::set_suppressed(0);
     let shore_press = landmark_set.as_ref().and_then(|s| s.press.clone());
     // a terrain vertex's colour from the open-space ground: beach
     // sand (its shore distance, metres inland, in the alpha byte: 1.5 a metre
@@ -2292,6 +2326,21 @@ fn load_world_with_footways(args: &Args, keep_footways: bool) -> Result<World> {
     let house_vertex_base = scene.vertices.len();
     if let Some(house) = &house { house.append(&mut scene, &authored.materials, args.house_photo_lod); }
     let supermarket_handles = supermarket.as_ref().map(|sm| sm.append(&mut scene, &authored.materials)); // (`--supermarket`)
+    if let Some(park_aaa) = &park_aaa_loaded {
+        let (cons_anchors, wm_anchors) = eo_landmarks::park_aaa::snapshot_anchors();
+        let outdoor = park.as_ref().map(|p| &p.outdoor_aaa);
+        let stats = park_aaa.append(
+            &mut scene,
+            &authored.materials,
+            cons_anchors.as_ref(),
+            &wm_anchors,
+            outdoor,
+        );
+        eprintln!(
+            "park aaa assets: placed {} instances ({} tris, {} texture layers, {} hero / {} cc0 slots)",
+            stats.instances, stats.triangles, park_aaa_layer_count, stats.hero_slots, stats.cc0_slots
+        );
+    }
     let mut dive_sites = vec![];
     if args.look.water && (args.underwater_habitats || args.cove_detail || args.dive_site.is_some() || args.capture || args.bench)
         && let (Some(data), Some(height)) = (&water, &carpet_fn)
@@ -2445,7 +2494,7 @@ fn load_world_with_footways(args: &Args, keep_footways: bool) -> Result<World> {
         Some(Err(_)) => anyhow::bail!("the place index loader panicked"),
         None => None,
     };
-    let mut world = World { park, places, terrain_grid: None, scene_released: false, marine_floor: None, house_layer_count, supermarket_layer_count, supermarket, supermarket_handles, house_vertex_base, house, paths, city, elevation, scene, authored: Arc::new(authored), kit_rx, kit: kit_set, kit_city_rx, shop_lights, street, load_ms, street_maps, facade_detail, water, dive_sites, landmarks, hlod, hlod_trees, structures, structures_drawn, berths: Arc::new(berths), pier_piles, fleet, fleet_bodies, footway_decks: Arc::new(footway_decks), bridge_walk, promenades }; // hlod
+    let mut world = World { park, places, terrain_grid: None, scene_released: false, marine_floor: None, house_layer_count, supermarket_layer_count, park_aaa_layer_count, supermarket, supermarket_handles, house_vertex_base, house, paths, city, elevation, scene, authored: Arc::new(authored), kit_rx, kit: kit_set, kit_city_rx, shop_lights, street, load_ms, street_maps, facade_detail, water, dive_sites, landmarks, hlod, hlod_trees, structures, structures_drawn, berths: Arc::new(berths), pier_piles, fleet, fleet_bodies, footway_decks: Arc::new(footway_decks), bridge_walk, promenades }; // hlod
     let marine = args.look.ocean_life && args.look.water;
     // the vegetation's (props.rs) and the ocean floor's ground, copied before the scene's vertices are freed.
     if marine || eo_landmarks::vegetation::switches().any() {

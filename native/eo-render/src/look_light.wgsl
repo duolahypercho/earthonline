@@ -767,10 +767,10 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
     }
 // sf:AAA_BUILDINGS+
     var dry_flat_roof = false;
-// sf:AAA_BUILDINGS&!SUPERMARKET+
+// sf:AAA_BUILDINGS&!UV0_MAPS+
     if (SF_AAA_BRDF && skyu.wet.x < 0.02 && ng.y > 0.65 && s.env <= 0 && (!SF_HOUSE || (objects[object].kind & 0xfffffe00u) == 0u)) {
-// sf:AAA_BUILDINGS&SUPERMARKET+
-    // (`--supermarket`) not on a UV0-mapped surface: the market's floor and goods are no roof
+// sf:AAA_BUILDINGS&UV0_MAPS+
+    // (`--supermarket`, `--park-aaa-assets`) not on a UV0-mapped surface: market goods and park heroes are no roof
     if (SF_AAA_BRDF && skyu.wet.x < 0.02 && ng.y > 0.65 && s.env <= 0 && (!SF_HOUSE || (objects[object].kind & 0xfffffe00u) == 0u) && (m.flags & F_UV0_MAPS) == 0u) {
 // sf:AAA_BUILDINGS+
         let rk = objects[object].kind & 255u;

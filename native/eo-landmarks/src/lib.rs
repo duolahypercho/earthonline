@@ -157,3 +157,157 @@ pub struct LandmarkLight {
     pub penumbra: f32,
     pub source_lift_m: f32,
 }
+
+/// Opt-in procedural-slot suppression flags & world-space placement anchors
+/// for `--park-aaa-assets` (Conservatory of Flowers & Dutch/Murphy Windmills).
+///
+/// Every bit defaults to `0` (all procedural meshes intact). Only slots whose
+/// replacement GLB actually loaded from disk are set before landmark build,
+/// guaranteeing zero double geometry and automatic per-slot procedural fallback
+/// when optional external CC0 models are absent.
+pub mod park_aaa {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::{Mutex, OnceLock};
+
+    /// West Wing Aquatic Pool giant *Victoria amazonica* platters (`victoria_lily_pad-v1.glb`).
+    pub const SUPPRESS_VICTORIA_PADS: u32 = 1 << 0;
+    /// West Wing & Central Palm Dome water-lily blooms (`victoria_lily_flower-v1.glb`).
+    pub const SUPPRESS_LILY_FLOWERS: u32 = 1 << 1;
+    /// Central Palm Dome octagonal basin lily pads (`victoria_lily_pad-v1.glb`).
+    pub const SUPPRESS_BASIN_PADS: u32 = 1 << 2;
+    /// East Wing staging-bench orchid terracotta pots (`orchid_terracotta_hero-v1.glb`).
+    pub const SUPPRESS_EAST_ORCHID_POTS: u32 = 1 << 3;
+    /// East Wing staging-bench non-orchid pots (Poly Haven CC0 potted botanicals & clay planters).
+    pub const SUPPRESS_EAST_CC0_POTS: u32 = 1 << 4;
+    /// Conservatory 3 Victorian slatted visitor benches (`conservatory_victorian_bench-v1.glb`).
+    pub const SUPPRESS_VICTORIAN_BENCHES: u32 = 1 << 5;
+    /// Conservatory floor drain grates / plaques at lived-in watering clutter spots (`conservatory_watering_clutter-v1.glb`).
+    pub const SUPPRESS_WATERING_CLUTTER: u32 = 1 << 6;
+    /// West Wing foreground rockery fern clusters (`highland_fern_cluster-v1.glb` / `fern_02`).
+    pub const SUPPRESS_WEST_FERNS: u32 = 1 << 7;
+    /// West Wing foreground basalt boulders replaced by scanned Poly Haven mossy boulders (`rock_moss_set_02`).
+    pub const SUPPRESS_WEST_ROCKERY_FRONT: u32 = 1 << 8;
+    /// Dutch & Murphy Windmill procedural 48-cog spoked crown gearwheel (`windmill_crown_gear-v1.glb`).
+    pub const SUPPRESS_WINDMILL_GEAR: u32 = 1 << 9;
+    /// Dutch & Murphy Windmill 4 procedural forged-iron shaft binding collars (`windmill_iron_collar-v1.glb`).
+    pub const SUPPRESS_WINDMILL_COLLARS: u32 = 1 << 10;
+    /// Conservatory South Vestibule foreground planter specimens replaced by CC0 potted tropicals.
+    pub const SUPPRESS_VESTIBULE_PLANTERS: u32 = 1 << 11;
+
+    static SUPPRESSED: AtomicU32 = AtomicU32::new(0);
+
+    #[cfg(test)]
+    thread_local! {
+        static TEST_SUPPRESSED: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+    }
+
+    pub fn suppressed() -> u32 {
+        #[cfg(test)]
+        if let Some(mask) = TEST_SUPPRESSED.with(|c| c.get()) {
+            return mask;
+        }
+        SUPPRESSED.load(Ordering::Relaxed)
+    }
+
+    pub fn set_suppressed(mask: u32) {
+        SUPPRESSED.store(mask, Ordering::Relaxed);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_test_suppressed<T>(mask: u32, f: impl FnOnce() -> T) -> T {
+        struct Reset(Option<u32>);
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                TEST_SUPPRESSED.with(|c| c.set(self.0));
+            }
+        }
+        let prev = TEST_SUPPRESSED.with(|c| c.replace(Some(mask)));
+        let _guard = Reset(prev);
+        f()
+    }
+
+    #[inline]
+    pub fn is_suppressed(bit: u32) -> bool {
+        (SUPPRESSED.load(Ordering::Relaxed) & bit) != 0
+    }
+
+    /// World-space placement anchor matching right-handed Y-up `R_y(yaw)` GLB orientation.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct PlacementAnchor {
+        pub pos: [f64; 3],
+        pub yaw: f64,
+        pub scale: [f64; 3],
+        pub variant: u32,
+    }
+
+    /// Exact world-space Conservatory interior anchor coordinates recorded directly
+    /// from `conservatory_interior::build_structures` so GLBs sit flush on every
+    /// water surface, brick walk, staging bench shelf, stone planter, and rock ledge.
+    #[derive(Clone, Debug, Default)]
+    pub struct ConservatoryAnchors {
+        pub site_yaw: f64,
+        pub floor_y: f64,
+        pub west_victoria_pads: Vec<PlacementAnchor>,
+        pub basin_pads: Vec<PlacementAnchor>,
+        pub lily_flowers: Vec<PlacementAnchor>,
+        pub east_orchid_pots: Vec<PlacementAnchor>,
+        pub east_cc0_pots: Vec<PlacementAnchor>,
+        pub benches: Vec<PlacementAnchor>,
+        pub watering_clutter: Vec<PlacementAnchor>,
+        pub west_ferns: Vec<PlacementAnchor>,
+        pub west_boulders: Vec<PlacementAnchor>,
+        pub vestibule_planters: Vec<PlacementAnchor>,
+        pub dome_planter_accents: Vec<PlacementAnchor>,
+    }
+
+    /// Exact world-space Windmill ground-chamber anchors recorded directly from
+    /// `park_buildings::windmill_structures` for Dutch & Murphy Windmills.
+    #[derive(Clone, Debug)]
+    pub struct WindmillAnchor {
+        pub name: &'static str,
+        pub is_murphy: bool,
+        pub center: [f64; 2],
+        pub floor_y: f64,
+        pub door_yaw: f64,
+        pub gear_pos: [f64; 3],
+        pub gear_radius_m: f64,
+        pub collar_positions: [[f64; 3]; 4],
+        pub floor_props: Vec<PlacementAnchor>,
+    }
+
+    #[derive(Default)]
+    struct AnchorStore {
+        conservatory: Option<ConservatoryAnchors>,
+        windmills: Vec<WindmillAnchor>,
+    }
+
+    fn store() -> &'static Mutex<AnchorStore> {
+        static STORE: OnceLock<Mutex<AnchorStore>> = OnceLock::new();
+        STORE.get_or_init(|| Mutex::new(AnchorStore::default()))
+    }
+
+    pub fn clear_anchors() {
+        let mut s = store().lock().unwrap_or_else(|e| e.into_inner());
+        s.conservatory = None;
+        s.windmills.clear();
+    }
+
+    pub fn record_conservatory_anchors(anchors: ConservatoryAnchors) {
+        let mut s = store().lock().unwrap_or_else(|e| e.into_inner());
+        s.conservatory = Some(anchors);
+    }
+
+    pub fn record_windmill_anchor(anchor: WindmillAnchor) {
+        let mut s = store().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(existing) = s.windmills.iter_mut().find(|w| w.name == anchor.name) {
+            *existing = anchor;
+        } else {
+            s.windmills.push(anchor);
+        }
+    }
+
+    pub fn snapshot_anchors() -> (Option<ConservatoryAnchors>, Vec<WindmillAnchor>) {
+        let s = store().lock().unwrap_or_else(|e| e.into_inner());
+        (s.conservatory.clone(), s.windmills.clone())
+    }
+}

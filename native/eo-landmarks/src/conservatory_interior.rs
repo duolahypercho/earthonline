@@ -988,6 +988,21 @@ pub(super) fn build_structures(
     inside: &mut MeshArrays,
     mut metal_m: MeshArrays,
 ) -> Vec<Structure> {
+    use crate::park_aaa::{
+        self, ConservatoryAnchors, PlacementAnchor, SUPPRESS_BASIN_PADS, SUPPRESS_EAST_CC0_POTS,
+        SUPPRESS_EAST_ORCHID_POTS, SUPPRESS_LILY_FLOWERS, SUPPRESS_VESTIBULE_PLANTERS,
+        SUPPRESS_VICTORIA_PADS, SUPPRESS_VICTORIAN_BENCHES, SUPPRESS_WATERING_CLUTTER,
+        SUPPRESS_WEST_FERNS, SUPPRESS_WEST_ROCKERY_FRONT,
+    };
+
+    let sup = park_aaa::suppressed();
+    let site_yaw = (-site.axis[1]).atan2(site.axis[0]);
+    let mut anchors = ConservatoryAnchors {
+        site_yaw,
+        floor_y: site.floor + FLOOR_H,
+        ..Default::default()
+    };
+
     let mut floor_m = MeshArrays::new("conservatory:interior-floor");
     let mut water_m = MeshArrays::new("conservatory:interior-water");
     let mut stone_m = MeshArrays::new("conservatory:interior-stone");
@@ -1477,7 +1492,21 @@ pub(super) fn build_structures(
     }
 
     // Flush Cast-Iron Victorian Floor Drainage Grates along walkway curb edges (zero walk obstruction!)
-    for &(du, dv) in &[
+    let clutter_spots: [(f64, f64, f64); 4] = [
+        (-12.2, -2.14, site_yaw),                                    // West Wing foreground pool wall
+        (-20.4, -2.14, site_yaw),                                    // West Wing mid pool wall
+        (12.2, -2.20, site_yaw),                                     // East Wing north bench aisle edge
+        (-3.60, 3.35, site_yaw + (3.60_f64).atan2(-3.35)),           // Palm Dome SW curb recess facing basin
+    ];
+    for (idx, &(cu, cv, cyaw)) in clutter_spots.iter().enumerate() {
+        anchors.watering_clutter.push(PlacementAnchor {
+            pos: site.point(cu, FLOOR_H, cv),
+            yaw: cyaw,
+            scale: [1.0, 1.0, 1.0],
+            variant: idx as u32,
+        });
+    }
+    for (idx, &(du, dv)) in [
         (-3.60_f64, 3.35),
         (3.60, 3.35),
         (-3.60, -3.55),
@@ -1488,7 +1517,14 @@ pub(super) fn build_structures(
         (12.2, -2.14),
         (18.0, -2.14),
         (23.8, -2.14),
-    ] {
+    ]
+    .iter()
+    .enumerate()
+    {
+        // Indices 0, 4, 7 sit directly under hero watering-clutter assemblies (which carry their own floor grate).
+        if (sup & SUPPRESS_WATERING_CLUTTER) != 0 && matches!(idx, 0 | 4 | 7) {
+            continue;
+        }
         floor_drain_grate(&mut metal_m, site, du, dv, iron);
     }
 
@@ -1536,9 +1572,21 @@ pub(super) fn build_structures(
         );
     }
     // Matching Victorian Slatted Visitor Benches tucked cleanly into side alcoves (aisles 100% open!)
-    for &(bu, bv0, bv1) in &[(-2.55_f64, 10.95, 12.45), (8.65, -4.6, -2.85), (8.65, 0.65, 2.40)] {
-        let seat_y = FLOOR_H + 0.45;
+    for (b_idx, &(bu, bv0, bv1)) in [(-2.55_f64, 10.95, 12.45), (8.65, -4.6, -2.85), (8.65, 0.65, 2.40)]
+        .iter()
+        .enumerate()
+    {
         let dir = if bu < 0.0 { 1.0 } else { -1.0 };
+        anchors.benches.push(PlacementAnchor {
+            pos: site.point(bu, FLOOR_H, (bv0 + bv1) * 0.5),
+            yaw: site_yaw + dir * std::f64::consts::FRAC_PI_2,
+            scale: [1.0, 1.0, 1.0],
+            variant: b_idx as u32,
+        });
+        if (sup & SUPPRESS_VICTORIAN_BENCHES) != 0 {
+            continue;
+        }
+        let seat_y = FLOOR_H + 0.45;
         let w = 0.48;
         // 3 slatted redwood seat planks with subtle spacing
         for s in 0..3 {
@@ -1632,6 +1680,26 @@ pub(super) fn build_structures(
                         1 => (0.130 + 0.042 * tree_hash(seed, 3, 703), 0.215 + 0.070 * tree_hash(seed, 4, 704)),
                         _ => (0.108 + 0.032 * tree_hash(seed, 3, 703), 0.265 + 0.075 * tree_hash(seed, 4, 704)),
                     };
+                    let pot_kind = seed.rem_euclid(4) as u32;
+                    let pot_scale_xz = (pot_r / 0.14).clamp(0.75, 1.28);
+                    let pot_scale_y = (pot_h / 0.22).clamp(0.80, 1.25);
+                    let pot_anchor = PlacementAnchor {
+                        pos: site.point(pu, shelf_y, pv),
+                        yaw: site_yaw + tree_hash(seed, 7, 714) * TAU,
+                        scale: [pot_scale_xz, pot_scale_y, pot_scale_xz],
+                        variant: pot_kind,
+                    };
+                    if pot_kind == 2 {
+                        anchors.east_orchid_pots.push(pot_anchor);
+                        if (sup & SUPPRESS_EAST_ORCHID_POTS) != 0 {
+                            continue;
+                        }
+                    } else {
+                        anchors.east_cc0_pots.push(pot_anchor);
+                        if (sup & SUPPRESS_EAST_CC0_POTS) != 0 {
+                            continue;
+                        }
+                    }
                     let wp = site.point(pu, 0.0, pv);
                     let pot_col = shade(terracotta, 0.80 + 0.36 * tree_hash(seed, 5, 705));
                     // Optional terracotta clay drip saucer under ~45% of pots
@@ -1824,10 +1892,26 @@ pub(super) fn build_structures(
             if i % 2 == 0 { srgb_hex(0x3a6c27) } else { srgb_hex(0x4f8331) },
             0.84 + 0.28 * tree_hash(i, 3, 804),
         );
-        lily_pad(inside, site, u, v, basin_water_y, pr, 0.0, a + 1.1, pad_col, pad_col);
+        anchors.basin_pads.push(PlacementAnchor {
+            pos: site.point(u, basin_water_y, v),
+            yaw: site_yaw + a + 1.1,
+            scale: [pr * 2.0, 0.44, pr * 2.0],
+            variant: i as u32,
+        });
+        if (sup & SUPPRESS_BASIN_PADS) == 0 {
+            lily_pad(inside, site, u, v, basin_water_y, pr, 0.0, a + 1.1, pad_col, pad_col);
+        }
         if i % 2 == 0 && i < 14 {
             let bcol = if i % 4 == 0 { srgb_hex(0xf3eef0) } else { srgb_hex(0xea9bb5) };
-            water_blossom(inside, site, [u, basin_water_y + 0.01, v], 0.095, bcol, srgb_hex(0xf2c849));
+            anchors.lily_flowers.push(PlacementAnchor {
+                pos: site.point(u, basin_water_y + 0.008, v),
+                yaw: site_yaw + a,
+                scale: [0.85, 0.85, 0.85],
+                variant: (i / 2) as u32,
+            });
+            if (sup & SUPPRESS_LILY_FLOWERS) == 0 {
+                water_blossom(inside, site, [u, basin_water_y + 0.01, v], 0.095, bcol, srgb_hex(0xf2c849));
+            }
         }
     }
 
@@ -1850,24 +1934,43 @@ pub(super) fn build_structures(
         };
         let radius = 0.34 + 0.33 * tree_hash(i, 2, 823);
         let rim_h = (0.068 + 0.036 * (radius / 0.65)).clamp(0.065, 0.104);
-        let pad_col = shade(srgb_hex(0x4b802b), 0.84 + 0.28 * tree_hash(i, 3, 824));
-        // Authentic Victoria amazonica deep crimson-bronze upturned outer wall
-        let rim_outer_col = shade(srgb_hex(0x632428), 0.86 + 0.28 * tree_hash(i, 4, 825));
-        lily_pad(inside, site, u, v, pool_water_y, radius, rim_h, tree_hash(i, 5, 826) * TAU, pad_col, rim_outer_col);
+        let notch_ang = tree_hash(i, 5, 826) * TAU;
+        anchors.west_victoria_pads.push(PlacementAnchor {
+            pos: site.point(u, pool_water_y, v),
+            yaw: site_yaw + notch_ang,
+            scale: [radius * 2.0, rim_h / 0.10, radius * 2.0],
+            variant: i as u32,
+        });
+        if (sup & SUPPRESS_VICTORIA_PADS) == 0 {
+            let pad_col = shade(srgb_hex(0x4b802b), 0.84 + 0.28 * tree_hash(i, 3, 824));
+            // Authentic Victoria amazonica deep crimson-bronze upturned outer wall
+            let rim_outer_col = shade(srgb_hex(0x632428), 0.86 + 0.28 * tree_hash(i, 4, 825));
+            lily_pad(inside, site, u, v, pool_water_y, radius, rim_h, notch_ang, pad_col, rim_outer_col);
+        }
     }
     for i in 0..30 {
         let u = -25.4 + 15.0 * tree_hash(i, 0, 831);
         let v = -5.35 + 2.45 * tree_hash(i, 1, 832);
         let radius = 0.12 + 0.13 * tree_hash(i, 2, 833);
         let pad_col = shade(srgb_hex(0x376625), 0.80 + 0.36 * tree_hash(i, 3, 834));
-        lily_pad(inside, site, u, v, pool_water_y, radius, 0.0, tree_hash(i, 4, 835) * TAU, pad_col, pad_col);
+        let ang = tree_hash(i, 4, 835) * TAU;
+        lily_pad(inside, site, u, v, pool_water_y, radius, 0.0, ang, pad_col, pad_col);
         if i % 2 == 0 {
             let bcol = match (i / 2) % 3 {
                 0 => srgb_hex(0xe980a8),
                 1 => srgb_hex(0xf6f0ea),
                 _ => srgb_hex(0xf2b5ce),
             };
-            water_blossom(inside, site, [u, pool_water_y + 0.015, v], 0.105, bcol, srgb_hex(0xf4cf4e));
+            let fscale = 0.95 + 0.25 * tree_hash(i, 2, 833);
+            anchors.lily_flowers.push(PlacementAnchor {
+                pos: site.point(u, pool_water_y + 0.010, v),
+                yaw: site_yaw + ang,
+                scale: [fscale, fscale, fscale],
+                variant: ((i / 2) % 3) as u32,
+            });
+            if (sup & SUPPRESS_LILY_FLOWERS) == 0 {
+                water_blossom(inside, site, [u, pool_water_y + 0.015, v], 0.105, bcol, srgb_hex(0xf4cf4e));
+            }
         }
     }
 
@@ -1896,50 +1999,73 @@ pub(super) fn build_structures(
             _ => srgb_hex(0x2f2e2b),
         };
         let rock_col = shade(rock_base, 0.84 + 0.32 * tree_hash(i, 5, 856));
-        basalt_boulder(&mut rock_m, site, u, v, FLOOR_H + 0.10, rx, rz, rh, rock_col, i * 19 + 7);
-        // Secondary interlocking craggy lava outcrop shelf beside the main boulder for natural geology
-        if i % 2 == 0 {
-            let off_u = (tree_hash(i, 7, 858) - 0.5) * 0.52;
-            let off_v = (tree_hash(i, 8, 859) - 0.5) * 0.38;
-            basalt_boulder(
-                &mut rock_m,
-                site,
-                (u + off_u).clamp(-26.3, -9.2),
-                (v + off_v).clamp(0.46, 3.85),
-                FLOOR_H + 0.10,
-                rx * 0.72,
-                rz * 0.68,
-                rh * 0.62,
-                shade(srgb_hex(0x33312d), 0.86 + 0.28 * tree_hash(i, 9, 859)),
-                i * 23 + 31,
-            );
+        let front_rock = depth < 0.36 && i % 2 == 0;
+        if front_rock {
+            anchors.west_boulders.push(PlacementAnchor {
+                pos: site.point(u, FLOOR_H + 0.18, v),
+                yaw: site_yaw + tree_hash(i, 5, 856) * TAU,
+                scale: [rx * 2.0, rh, rz * 2.0],
+                variant: i as u32,
+            });
+        }
+        if !(front_rock && (sup & SUPPRESS_WEST_ROCKERY_FRONT) != 0) {
+            basalt_boulder(&mut rock_m, site, u, v, FLOOR_H + 0.10, rx, rz, rh, rock_col, i * 19 + 7);
+            // Secondary interlocking craggy lava outcrop shelf beside the main boulder for natural geology
+            if i % 2 == 0 {
+                let off_u = (tree_hash(i, 7, 858) - 0.5) * 0.52;
+                let off_v = (tree_hash(i, 8, 859) - 0.5) * 0.38;
+                basalt_boulder(
+                    &mut rock_m,
+                    site,
+                    (u + off_u).clamp(-26.3, -9.2),
+                    (v + off_v).clamp(0.46, 3.85),
+                    FLOOR_H + 0.10,
+                    rx * 0.72,
+                    rz * 0.68,
+                    rh * 0.62,
+                    shade(srgb_hex(0x33312d), 0.86 + 0.28 * tree_hash(i, 9, 859)),
+                    i * 23 + 31,
+                );
+            }
         }
         // Dense cascading cloud-forest ferns, glossy broad leaves, bromeliads & highland orchids
         // spilling organically over the volcanic basalt ledges!
         let top_y = FLOOR_H + 0.12 + rh * 0.84;
-        for k in 0..8 {
-            let a = TAU * (k as f64 / 8.0 + 0.14 * tree_hash(i, k, 860));
-            let len = 0.44 + 0.44 * tree_hash(i, k, 861);
-            let fcol = shade(
-                match (i + k) % 3 {
-                    0 => srgb_hex(0x3a6f2a),
-                    1 => srgb_hex(0x4c8231),
-                    _ => srgb_hex(0x2b5825),
-                },
-                0.78 + 0.40 * tree_hash(i, k, 862),
-            );
-            pinnate_frond(
-                inside,
-                site,
-                [u, top_y, v - 0.08],
-                a,
-                len,
-                0.96,
-                0.14,
-                8,
-                fcol,
-                &west_rock_bound,
-            );
+        let front_fern = depth < 0.62 && i % 3 == 0;
+        if front_fern {
+            let fs = 0.72 + 0.38 * tree_hash(i, 2, 861);
+            anchors.west_ferns.push(PlacementAnchor {
+                pos: site.point(u, top_y - 0.06, v - 0.06),
+                yaw: site_yaw + tree_hash(i, 0, 860) * TAU,
+                scale: [fs, fs, fs],
+                variant: i as u32,
+            });
+        }
+        if !(front_fern && (sup & SUPPRESS_WEST_FERNS) != 0) {
+            for k in 0..8 {
+                let a = TAU * (k as f64 / 8.0 + 0.14 * tree_hash(i, k, 860));
+                let len = 0.44 + 0.44 * tree_hash(i, k, 861);
+                let fcol = shade(
+                    match (i + k) % 3 {
+                        0 => srgb_hex(0x3a6f2a),
+                        1 => srgb_hex(0x4c8231),
+                        _ => srgb_hex(0x2b5825),
+                    },
+                    0.78 + 0.40 * tree_hash(i, k, 862),
+                );
+                pinnate_frond(
+                    inside,
+                    site,
+                    [u, top_y, v - 0.08],
+                    a,
+                    len,
+                    0.96,
+                    0.14,
+                    8,
+                    fcol,
+                    &west_rock_bound,
+                );
+            }
         }
         if i % 2 == 1 {
             for k in 0..5 {
@@ -2144,6 +2270,17 @@ pub(super) fn build_structures(
             [u_cl, p[1].clamp(FLOOR_H + 0.3, 3.05), p[2].clamp(8.15, 14.78)]
         };
         let root = porch_side_bound([u, h, v]);
+        if i % 4 == 0 {
+            anchors.vestibule_planters.push(PlacementAnchor {
+                pos: site.point(root[0], FLOOR_H + 0.38, root[2]),
+                yaw: site_yaw + tree_hash(i, 0, 945) * TAU,
+                scale: [1.0, 1.0, 1.0],
+                variant: (i / 4) as u32,
+            });
+            if (sup & SUPPRESS_VESTIBULE_PLANTERS) != 0 {
+                continue;
+            }
+        }
         ringed_palm_trunk(inside, site, [root[0], FLOOR_H + 0.32, root[2]], root, 0.055, 0.038, srgb_hex(0x4a4332));
         for k in 0..7 {
             let a = TAU * (k as f64 / 7.0 + 0.12 * tree_hash(i, k, 945));
@@ -2195,6 +2332,18 @@ pub(super) fn build_structures(
             }
         }
     }
+
+    // Curated Palm Dome foreground planter bed accents behind outer stone curbs (strictly clear of circular brick walk!)
+    for (idx, &ang) in [0.58_f64, 1.04, 2.36, 2.86, 3.40, 3.90, 5.14, 5.66].iter().enumerate() {
+        let r = 5.76;
+        anchors.dome_planter_accents.push(PlacementAnchor {
+            pos: site.point(r * ang.sin(), FLOOR_H + 0.35, r * ang.cos()),
+            yaw: site_yaw + ang + PI,
+            scale: [1.0, 1.0, 1.0],
+            variant: idx as u32,
+        });
+    }
+    park_aaa::record_conservatory_anchors(anchors);
 
     let interior_floor_y = site.floor + FLOOR_H;
     vec![
@@ -2412,5 +2561,54 @@ mod tests {
             assert!((1.55..1.85).contains(&eye_h), "unexpected interior camera height {eye_h:.2} m");
             assert!(cam.target[1] > cam.eye[1], "interior camera should look slightly up into vault");
         }
+    }
+
+    #[test]
+    fn conservatory_aaa_suppression_removes_replaced_procedural_geometry_and_records_anchors() {
+        use crate::park_aaa::*;
+        let ring = test_ring();
+        let ground = |_x: f64, _z: f64| 12.0;
+
+        let baseline = with_test_suppressed(0, || build(&ring, &ground));
+        let (anchors, _) = snapshot_anchors();
+        let anchors = anchors.expect("conservatory anchors recorded");
+        assert_eq!(anchors.west_victoria_pads.len(), 15);
+        assert_eq!(anchors.basin_pads.len(), 18);
+        assert_eq!(anchors.lily_flowers.len(), 22);
+        assert_eq!(anchors.benches.len(), 3);
+        assert_eq!(anchors.watering_clutter.len(), 4);
+        assert_eq!(anchors.vestibule_planters.len(), 4);
+        assert_eq!(anchors.dome_planter_accents.len(), 8);
+        assert!(!anchors.east_orchid_pots.is_empty());
+        assert!(!anchors.east_cc0_pots.is_empty());
+        assert!(!anchors.west_ferns.is_empty());
+        assert!(!anchors.west_boulders.is_empty());
+
+        let tris = |parts: &[crate::set::Structure], name: &str| -> usize {
+            parts.iter().find(|s| s.name == name).map_or(0, |s| s.mesh.indices.len() / 3)
+        };
+
+        let full_mask = SUPPRESS_VICTORIA_PADS
+            | SUPPRESS_LILY_FLOWERS
+            | SUPPRESS_BASIN_PADS
+            | SUPPRESS_EAST_ORCHID_POTS
+            | SUPPRESS_EAST_CC0_POTS
+            | SUPPRESS_VICTORIAN_BENCHES
+            | SUPPRESS_WATERING_CLUTTER
+            | SUPPRESS_WEST_FERNS
+            | SUPPRESS_WEST_ROCKERY_FRONT
+            | SUPPRESS_VESTIBULE_PLANTERS;
+        let suppressed = with_test_suppressed(full_mask, || build(&ring, &ground));
+        assert_eq!(tris(&suppressed, "conservatory:interior-terracotta"), 0, "all procedural East Wing pots suppressed");
+        assert!(tris(&suppressed, "conservatory:collection") < tris(&baseline, "conservatory:collection"));
+        assert!(tris(&suppressed, "conservatory:interior-wood") < tris(&baseline, "conservatory:interior-wood"));
+        assert!(tris(&suppressed, "conservatory:interior-metal") < tris(&baseline, "conservatory:interior-metal"));
+        assert!(tris(&suppressed, "conservatory:interior-rockery") < tris(&baseline, "conservatory:interior-rockery"));
+
+        // Partial hero-only mask (simulating missing external CC0 models): only orchid pots are suppressed!
+        let hero_only = with_test_suppressed(SUPPRESS_EAST_ORCHID_POTS, || build(&ring, &ground));
+        let pots_hero = tris(&hero_only, "conservatory:interior-terracotta");
+        let pots_base = tris(&baseline, "conservatory:interior-terracotta");
+        assert!(pots_hero > 0 && pots_hero < pots_base, "fallback keeps non-orchid procedural pots ({pots_hero} vs {pots_base})");
     }
 }

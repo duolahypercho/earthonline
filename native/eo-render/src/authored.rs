@@ -43,10 +43,13 @@ pub const F_FRONT_DAYLIGHT: u32 = 64;
 pub const F_JOINERY_LIGHT: u32 = 128;
 /// Registered diffuse light on the fitted entrance clay.
 pub const F_STOOP_LIGHT: u32 = 1 << 18;
-/// (`--supermarket`) Direct UV0-mapped PBR maps: albedo, normal and ORM layers in the
-/// kit texture array, the vertex colour packing the f16 x 2 UV0 (draw.wgsl, compiled
-/// in only with `ShaderFeatures::supermarket`: no material carries it otherwise).
+/// (`--supermarket`, `--park-aaa-assets`) Direct UV0-mapped PBR maps: albedo, normal and ORM
+/// layers in the kit texture array, the vertex colour packing the f16 x 2 UV0 (draw.wgsl,
+/// compiled in only with `ShaderFeatures::supermarket` or `ShaderFeatures::park_aaa`).
 pub const F_UV0_MAPS: u32 = 1 << 19;
+/// (`--park-aaa-assets`) Alpha-cutout discard for UV0-mapped glTF `AlphaMode::Mask` foliage
+/// (`base.a` carries `alpha_cutoff`; compiled in only with `ShaderFeatures::park_aaa`).
+pub const F_ALPHA_MASK: u32 = 1 << 20;
 /// Playable house material routed to `CITY_SPECIAL` (`cull.wgsl::city_class`) so
 /// `CITY_GENERAL` can compile out `SF_HOUSE` and `HOUSE_VARYINGS` for all other buildings.
 pub const F_HOUSE_SPECIAL: u32 = 1 << 24;
