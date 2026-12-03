@@ -1492,11 +1492,14 @@ pub(super) fn build_structures(
     }
 
     // Flush Cast-Iron Victorian Floor Drainage Grates along walkway curb edges (zero walk obstruction!)
+    // Hero watering-clutter assemblies extend 0.267 m toward -v behind their anchor, so keep
+    // >= 0.34 m clearance from the West Wing pool curb (`v = -2.35`), East Wing north bench
+    // (`v = -2.45`), and Palm Dome outer curb (`r = 5.22`) to prevent angled plaque wall clipping.
     let clutter_spots: [(f64, f64, f64); 4] = [
-        (-12.2, -2.14, site_yaw),                                    // West Wing foreground pool wall
-        (-20.4, -2.14, site_yaw),                                    // West Wing mid pool wall
-        (12.2, -2.20, site_yaw),                                     // East Wing north bench aisle edge
-        (-3.60, 3.35, site_yaw + (3.60_f64).atan2(-3.35)),           // Palm Dome SW curb recess facing basin
+        (-12.2, -2.00, site_yaw),                                    // West Wing foreground pool wall
+        (-20.4, -2.00, site_yaw),                                    // West Wing mid pool wall
+        (12.2, -2.12, site_yaw),                                     // East Wing north bench aisle edge
+        (-3.55, 3.30, site_yaw + (3.55_f64).atan2(-3.30)),           // Palm Dome SW curb recess facing basin
     ];
     for (idx, &(cu, cv, cyaw)) in clutter_spots.iter().enumerate() {
         anchors.watering_clutter.push(PlacementAnchor {

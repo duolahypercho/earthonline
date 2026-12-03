@@ -630,11 +630,10 @@ impl Preview {
                 });
             }
         }
-        let branch_specs: [([f64; 2], f64, f64, u32); 6] = [
+        let branch_specs: [([f64; 2], f64, f64, u32); 5] = [
             ([-7259.6, 920.8], 0.82, 0.95, 0),
             ([-7261.0, 924.8], 2.15, 1.05, 1),
             ([-7257.5, 923.5], 4.25, 0.90, 2),
-            ([-5047.0, 1120.5], 1.40, 1.00, 0),
             ([-5038.5, 1116.4], 3.10, 0.92, 1),
             ([-5024.0, 1119.2], 5.05, 1.08, 2),
         ];
@@ -650,24 +649,9 @@ impl Preview {
                 });
             }
         }
-        let bench_specs: [([f64; 2], f64, u32); 4] = [
-            ([-5049.2, 1121.4], 1.25, 0),
-            ([-5031.5, 1117.5], 2.65, 1),
-            ([-3596.5, 654.0], 0.35, 2),
-            ([-3542.5, 668.0], -0.45, 3),
-        ];
-        for (raw_xz, yaw, variant) in bench_specs {
-            let [x, z] = groundscale::plan(raw_xz);
-            if clear_outdoor(x, z, 0.95) {
-                let y = drawn_ground(x, z);
-                outdoor_aaa.benches.push(eo_landmarks::park_aaa::PlacementAnchor {
-                    pos: [x, y, z],
-                    yaw,
-                    scale: [1.0, 1.0, 1.0],
-                    variant,
-                });
-            }
-        }
+        // Golden Gate Park already renders 154 surveyed mapped timber benches cleanly along
+        // its paths; omit ad-hoc outdoor `rustic_garden_bench` placements so no unmapped
+        // bench collides with Conservatory Valley flowerbeds or shoreline willow thickets.
         let trail_mask = trails.map(|paths| {
             structures.extend(paths.surfaces);
             bridge.deck.extend(paths.walkable);
