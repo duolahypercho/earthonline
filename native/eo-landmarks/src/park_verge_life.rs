@@ -24,6 +24,7 @@ pub enum Form {
     WoodlandIvy,
     FallenLog,
     LeafLitter,
+    MossyRoots,
     Cock,
     Hen,
     ParkBench,
@@ -31,7 +32,7 @@ pub enum Form {
     ParkBollard,
 }
 
-pub const FORMS: [Form; 15] = [
+pub const FORMS: [Form; 16] = [
     Form::BentGrass,
     Form::Daisy,
     Form::Plantain,
@@ -42,6 +43,7 @@ pub const FORMS: [Form; 15] = [
     Form::WoodlandIvy,
     Form::FallenLog,
     Form::LeafLitter,
+    Form::MossyRoots,
     Form::Cock,
     Form::Hen,
     Form::ParkBench,
@@ -74,6 +76,7 @@ impl Form {
             Self::WoodlandIvy => "woodland ivy groundcover patches",
             Self::FallenLog => "mossy fallen woodland logs",
             Self::LeafLitter => "fallen eucalyptus leaf and bark litter",
+            Self::MossyRoots => "mossy woodland root flares",
             Self::Cock => "male Brewer's blackbirds",
             Self::Hen => "female Brewer's blackbirds",
             Self::ParkBench => "Golden Gate Park timber benches",
@@ -476,74 +479,123 @@ pub fn place(
             }
         }
 
-        // 3. Woodland coastal ivy / sorrel groundcover & mossy fallen logs on shaded
-        // and wooded slopes (Strawberry Hill, Blue Heron Lake woods, North Lake banks).
-        // Strict path clearance (`pixel[0] >= 196`, ~2.4 m off tread) guarantees zero leaves overhang trails.
+        // 3. Woodland coastal ivy / sorrel groundcover, weathered fallen eucalyptus logs,
+        // and mossy surface root flares on shaded & sunlit wooded slopes (Strawberry Hill,
+        // Blue Heron Lake woods, North Lake banks) and shaded woodland trail margins.
+        // Path clearance gates (`pixel[0] >= 168 / 184 / 194`) guarantee zero encroachment.
         let in_wood_focus = in_woodland_focus_zone(cell_x, cell_z);
         let wood_slot = if in_wood_focus {
-            u.rem_euclid(3) == 0 && v.rem_euclid(3) == 0
+            (u + v).rem_euclid(2) == 0
         } else {
             u.rem_euclid(5) == 0 && v.rem_euclid(5) == 0
         };
-        if wood_slot && pixel[0] >= 196 {
+        if wood_slot && pixel[0] >= 168 {
             let x = margins.origin[0] + (u as f64 + 0.15 + 0.70 * r(9501)) * margins.cell;
             let z = margins.origin[1] + (v as f64 + 0.15 + 0.70 * r(9502)) * margins.cell;
             if !garden.is_some_and(|g| g.contains_scaled(x, z, 0.90)) && dry(x, z) {
                 if let Some(s) = cover.sample(x, z) {
                     let bank_near = pixel[1] < 190;
-                    if s.canopy >= 0.28 || (bank_near && s.canopy >= 0.16) {
-                        let grad = slope_grad(ground, x, z, 0.45);
-                        let slope = grad[0].hypot(grad[1]);
-                        if slope < 0.92 {
-                            let drift = field(x / scale, z / scale, 10.5, 9511);
-                            let ivy_prob = (0.24 + 0.56 * f64::from(s.canopy) + if bank_near { 0.16 } else { 0.0 })
-                                * (0.35 + 0.90 * drift);
+                    let grad = slope_grad(ground, x, z, 0.45);
+                    let slope = grad[0].hypot(grad[1]);
+                    let wooded_site = if in_wood_focus {
+                        !mown && (s.canopy >= 0.06 || slope >= 0.11 || bank_near)
+                    } else {
+                        s.canopy >= 0.28 || (bank_near && s.canopy >= 0.16)
+                    };
+                    if wooded_site && slope < 0.95 {
+                        let drift = field(x / scale, z / scale, 10.5, 9511);
+                        if pixel[0] >= 184 {
+                            let base_ivy = if in_wood_focus {
+                                0.56 + 0.36 * f64::from(s.canopy).max(0.34)
+                            } else {
+                                0.24 + 0.56 * f64::from(s.canopy)
+                            };
+                            let ivy_prob = (base_ivy + if bank_near { 0.16 } else { 0.0 })
+                                * (0.46 + 0.82 * drift);
                             if r(9503) < ivy_prob {
                                 let spread = if in_wood_focus {
-                                    (0.95 + 0.45 * r(9504)) as f32
+                                    (1.04 + 0.44 * r(9504)) as f32
                                 } else {
                                     (1.08 + 0.48 * r(9504)) as f32
                                 };
-                                let height = (0.82 + 0.46 * r(9505)) as f32;
-                                let shade = (0.80 + 0.26 * r(9506)) as f32;
-                                let warm = (0.94 + 0.12 * r(9507)) as f32;
+                                let height = (0.82 + 0.42 * r(9505)) as f32;
+                                let shade = (0.58 + 0.28 * r(9506)) as f32;
+                                let warm = (0.90 + 0.10 * r(9507)) as f32;
                                 emit(Plant {
                                     kind: Kind::Verge(Form::WoodlandIvy),
-                                    pos: [x, ground(x, z) - 0.02, z],
+                                    pos: [x, ground(x, z) - 0.025, z],
                                     yaw: std::f64::consts::TAU * r(9508),
                                     scale: [spread, height, spread],
                                     rank: r(9509) as f32,
-                                    tint: [shade * warm, shade * 1.02, shade * 0.94],
+                                    tint: [shade * warm, shade * 0.96, shade * 0.86],
                                     grad: grad.map(|g| g.clamp(-0.95, 0.95) as f32),
                                     tip: TIP_NONE,
                                 });
                                 counts[Form::WoodlandIvy as usize] += 1;
-                            } else if pixel[0] >= 204
-                                && s.canopy >= 0.44
-                                && (0.10..0.62).contains(&slope)
-                                && r(9520) < if in_wood_focus { 0.10 } else { 0.045 }
-                            {
-                                // Natural mossy fallen eucalyptus/cypress log nestled on wooded slopes.
-                                let len = (0.85 + 0.50 * r(9521)) as f32;
-                                let girth = (0.82 + 0.36 * r(9522)) as f32;
-                                let tone = (0.90 + 0.20 * r(9523)) as f32;
-                                // Prefer contour-hugging orientation on steeper slopes.
-                                let yaw = if slope > 0.20 {
-                                    grad[1].atan2(-grad[0]) + (r(9524) - 0.5) * 0.85
+                            }
+                        }
+                        // Decoupled weathered mossy fallen eucalyptus/cypress logs nestled among ferns & ivy.
+                        if pixel[0] >= 194
+                            && (if in_wood_focus {
+                                u.rem_euclid(2) == 0 && (s.canopy >= 0.12 || slope >= 0.14)
+                            } else {
+                                s.canopy >= 0.44
+                            })
+                            && (0.06..0.72).contains(&slope)
+                            && r(9520) < if in_wood_focus { 0.16 } else { 0.045 }
+                        {
+                            let lx = x + (r(9526) - 0.5) * 0.85;
+                            let lz = z + (r(9527) - 0.5) * 0.85;
+                            if dry(lx, lz) && !garden.is_some_and(|g| g.contains_scaled(lx, lz, 1.10)) {
+                                let lgrad = slope_grad(ground, lx, lz, 0.45);
+                                let lslope = lgrad[0].hypot(lgrad[1]);
+                                let len = (1.02 + 0.58 * r(9521)) as f32;
+                                let girth = (0.94 + 0.40 * r(9522)) as f32;
+                                let tone = (0.88 + 0.22 * r(9523)) as f32;
+                                let yaw = if lslope > 0.18 {
+                                    lgrad[1].atan2(-lgrad[0]) + (r(9524) - 0.5) * 0.85
                                 } else {
                                     std::f64::consts::TAU * r(9524)
                                 };
                                 emit(Plant {
                                     kind: Kind::Verge(Form::FallenLog),
-                                    pos: [x, ground(x, z) - 0.035, z],
+                                    pos: [lx, ground(lx, lz) - 0.040, lz],
                                     yaw,
                                     scale: [girth, girth, len],
                                     rank: r(9525) as f32,
                                     tint: [tone, tone, tone],
-                                    grad: grad.map(|g| g.clamp(-0.65, 0.65) as f32),
+                                    grad: lgrad.map(|g| g.clamp(-0.65, 0.65) as f32),
                                     tip: TIP_NONE,
                                 });
                                 counts[Form::FallenLog as usize] += 1;
+                            }
+                        }
+                        // Gnarled mossy eucalyptus/cypress root flares along shaded trail verges & hillside woods.
+                        let near_trail_verge = (168..=194).contains(&pixel[0]);
+                        let root_prob = if in_wood_focus {
+                            if near_trail_verge { 0.16 } else { 0.10 }
+                        } else {
+                            0.045
+                        };
+                        if (s.canopy >= 0.10 || slope >= 0.12) && r(9540) < root_prob {
+                            let rx = x + (r(9541) - 0.5) * 0.65;
+                            let rz = z + (r(9542) - 0.5) * 0.65;
+                            if dry(rx, rz) && !garden.is_some_and(|g| g.contains_scaled(rx, rz, 0.95)) {
+                                let rgrad = slope_grad(ground, rx, rz, 0.35);
+                                let spread = (0.92 + 0.48 * r(9543)) as f32;
+                                let rh = (0.90 + 0.38 * r(9544)) as f32;
+                                let tone = (0.86 + 0.22 * r(9545)) as f32;
+                                emit(Plant {
+                                    kind: Kind::Verge(Form::MossyRoots),
+                                    pos: [rx, ground(rx, rz) - 0.030, rz],
+                                    yaw: std::f64::consts::TAU * r(9546),
+                                    scale: [spread, rh, spread],
+                                    rank: r(9547) as f32,
+                                    tint: [tone, tone, tone],
+                                    grad: rgrad.map(|g| g.clamp(-0.85, 0.85) as f32),
+                                    tip: TIP_NONE,
+                                });
+                                counts[Form::MossyRoots as usize] += 1;
                             }
                         }
                     }
@@ -758,10 +810,12 @@ mod tests {
         }
         assert_eq!(Form::LawnSward as u32, 6);
         assert_eq!(Form::LeafLitter as u32, 9);
+        assert_eq!(Form::MossyRoots as u32, 10);
         assert!((Form::LawnSward as u8) < Form::Cock as u8);
         assert!((Form::WoodlandIvy as u8) < Form::Cock as u8);
         assert!((Form::FallenLog as u8) < Form::Cock as u8);
         assert!((Form::LeafLitter as u8) < Form::Cock as u8);
+        assert!((Form::MossyRoots as u8) < Form::Cock as u8);
         assert!((Form::ParkBench as u8) > Form::Hen as u8);
         assert!((Form::ParkLamp as u8) > Form::Hen as u8);
         assert!((Form::ParkBollard as u8) > Form::Hen as u8);
@@ -769,6 +823,7 @@ mod tests {
         assert!(Form::WoodlandIvy.is_plant());
         assert!(!Form::FallenLog.is_plant());
         assert!(!Form::LeafLitter.is_plant());
+        assert!(!Form::MossyRoots.is_plant());
         assert!(!Form::ParkBench.is_plant());
         assert!(!Form::ParkLamp.is_plant());
         assert!(!Form::ParkBollard.is_plant());

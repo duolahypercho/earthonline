@@ -182,26 +182,26 @@ impl Habitat {
         // Blue Heron Lake woods) and North Lake banks with layered sword-fern banks and coastal
         // coffeeberry/toyon understory. eo-app clips all sites off mapped trails and lake water.
         for (zone_salt, x0, x1, z0, z1, step, base_p, gain_p) in [
-            (2100u32, -5108i32, -4860i32, 956i32, 1148i32, 3i32, 0.42f64, 0.54f64), // Strawberry Hill slopes
-            (2400u32, -7380i32, -7184i32, 840i32, 1012i32, 4i32, 0.30f64, 0.56f64), // North Lake wooded shores
+            (2100u32, -5136i32, -4854i32, 950i32, 1152i32, 2i32, 0.58f64, 0.38f64), // Strawberry Hill slopes
+            (2400u32, -7386i32, -7180i32, 834i32, 1018i32, 2i32, 0.50f64, 0.44f64), // North Lake wooded shores
         ] {
             let mut z = z0;
             while z <= z1 {
                 let mut x = x0;
                 while x <= x1 {
                     let (ix, iz) = (x as i64, z as i64);
-                    let macro_drift = field(f64::from(x), f64::from(z), 16.0, zone_salt);
-                    let micro_drift = field(f64::from(x), f64::from(z), 6.5, zone_salt + 1);
-                    let prob = base_p + gain_p * macro_drift * (0.55 + 0.45 * micro_drift);
+                    let macro_drift = field(f64::from(x), f64::from(z), 15.0, zone_salt);
+                    let micro_drift = field(f64::from(x), f64::from(z), 5.8, zone_salt + 1);
+                    let prob = base_p + gain_p * macro_drift * (0.52 + 0.48 * micro_drift);
                     if hash(ix, iz, zone_salt + 2) < prob {
-                        let dx = ((hash(ix, iz, zone_salt + 3) - 0.5) * f64::from(step) * 0.90) as f32;
-                        let dz = ((hash(ix, iz, zone_salt + 4) - 0.5) * f64::from(step) * 0.90) as f32;
+                        let dx = ((hash(ix, iz, zone_salt + 3) - 0.5) * f64::from(step) * 0.94) as f32;
+                        let dz = ((hash(ix, iz, zone_salt + 4) - 0.5) * f64::from(step) * 0.94) as f32;
                         let roll = hash(ix, iz, zone_salt + 5);
-                        let (form, understory) = if roll < 0.56 {
+                        let (form, understory) = if roll < 0.64 {
                             (2, Understory::SwordFern)
-                        } else if roll < 0.78 {
+                        } else if roll < 0.82 {
                             (3, Understory::WoodlandScrub)
-                        } else if roll < 0.90 {
+                        } else if roll < 0.91 {
                             (3, Understory::ToyonShrub)
                         } else {
                             (2, Understory::WoodlandSward)
@@ -288,15 +288,15 @@ impl PlantSite {
                 }
             }
             Understory::SwordFern => {
-                let size = (0.95 + 0.85 * self.noise(405)) as f32;
-                let width = size * (1.02 + 0.44 * self.noise(406)) as f32;
+                let size = (0.94 + 0.72 * self.noise(405)) as f32;
+                let width = size * (1.02 + 0.36 * self.noise(406)) as f32;
                 let shade = (0.68 + 0.44 * self.noise(407)) as f32;
                 let hue = (0.92 + 0.18 * self.noise(408)) as f32;
                 Plant {
                     kind: Kind::Bank(BankForm::Fern),
-                    pos: [x, ground - 0.14, z],
+                    pos: [x, ground - 0.06, z],
                     yaw: self.noise(404) * std::f64::consts::TAU,
-                    scale: [width * 1.28, size * 1.18, width * 1.28],
+                    scale: [width * 1.18, size * 1.12, width * 1.18],
                     rank: self.noise(409) as f32,
                     tint: [shade * 0.90, shade * hue, shade * 0.84],
                     grad: [0.0; 2],
@@ -304,15 +304,15 @@ impl PlantSite {
                 }
             }
             Understory::WoodlandScrub => {
-                // Compact coreless coastal-evergreen shrub (BankForm::Willow, h=2.45m -> ~0.9..1.5m)
+                // Compact coreless coastal-evergreen shrub (BankForm::Willow, h=2.45m -> ~1.1..1.7m)
                 // sunk cleanly into slope soil so zero bottom edges or grey cores ever show.
-                let h = (0.36 + 0.26 * self.noise(405)) as f32;
-                let w = (0.44 + 0.30 * self.noise(406)) as f32;
+                let h = (0.44 + 0.28 * self.noise(405)) as f32;
+                let w = (0.50 + 0.32 * self.noise(406)) as f32;
                 let shade = (0.66 + 0.32 * self.noise(407)) as f32;
                 let hue = (0.92 + 0.16 * self.noise(408)) as f32;
                 Plant {
                     kind: Kind::Bank(BankForm::Willow),
-                    pos: [x, ground - 0.20, z],
+                    pos: [x, ground - 0.18, z],
                     yaw: self.noise(404) * std::f64::consts::TAU,
                     scale: [w, h, w],
                     rank: self.noise(409) as f32,
@@ -323,12 +323,12 @@ impl PlantSite {
             }
             Understory::ToyonShrub => {
                 // Deeper olive-emerald coastal woodland shrub variant (coreless airy sprays).
-                let h = (0.32 + 0.24 * self.noise(405)) as f32;
-                let w = (0.40 + 0.28 * self.noise(406)) as f32;
+                let h = (0.38 + 0.26 * self.noise(405)) as f32;
+                let w = (0.46 + 0.30 * self.noise(406)) as f32;
                 let shade = (0.62 + 0.30 * self.noise(407)) as f32;
                 Plant {
                     kind: Kind::Bank(BankForm::Willow),
-                    pos: [x, ground - 0.20, z],
+                    pos: [x, ground - 0.18, z],
                     yaw: self.noise(404) * std::f64::consts::TAU,
                     scale: [w, h, w],
                     rank: self.noise(409) as f32,

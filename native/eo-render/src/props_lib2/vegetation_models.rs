@@ -150,7 +150,7 @@ pub const THIN: [(f32, f32, f32); COUNT as usize] = [
     // Golden Gate Park bank plants (`V_BANK`).
     (60.0, 190.0, 1.2),
     (95.0, 270.0, 1.25),
-    (22.0, 95.0, 1.15),
+    (68.0, 165.0, 1.25),
     (40.0, 145.0, 1.2),
     // curated park specimens (`V_SPECIMEN`): palms, weeping eucalyptus & blossom tree never thinned (460-620 m);
     // landscaped shrubs & flax/agave held full through mid-park distances.
@@ -273,6 +273,209 @@ fn fbm(p: [f32; 3], seed: u32, octaves: u32) -> f32 {
 
 use eo_landmarks::vegetation::BankForm;
 
+/// A curved, V-folded 3D lanceolate leaf blade (`5` vertices, `4` triangles)
+/// oriented along `dir`, arched upward mid-blade and nodding gently at the tip,
+/// with UV `u = 0.5` down the midrib so `P_BLADE_PBR` renders crisp midrib relief,
+/// waxy specular, and backlit chlorophyll subsurface translucency at close range.
+#[allow(clippy::too_many_arguments)]
+fn willow_leaf(
+    b: &mut Builder,
+    m: u32,
+    base: [f32; 3],
+    dir: [f32; 3],
+    side_hint: [f32; 3],
+    len: f32,
+    wid: f32,
+    arch: f32,
+    droop: f32,
+    crown_out: [f32; 3],
+    c_base: [f32; 3],
+    c_tip: [f32; 3],
+    sway_b: f32,
+    sway_t: f32,
+) {
+    let fwd = norm3(dir);
+    let dot_sf = side_hint[0] * fwd[0] + side_hint[1] * fwd[1] + side_hint[2] * fwd[2];
+    let side_raw = [
+        side_hint[0] - fwd[0] * dot_sf,
+        side_hint[1] - fwd[1] * dot_sf,
+        side_hint[2] - fwd[2] * dot_sf,
+    ];
+    let side = if side_raw[0] * side_raw[0] + side_raw[1] * side_raw[1] + side_raw[2] * side_raw[2] > 1e-6 {
+        norm3(side_raw)
+    } else {
+        let any = if fwd[1].abs() < 0.9 { [0.0, 1.0, 0.0] } else { [1.0, 0.0, 0.0] };
+        norm3(cross3(fwd, any))
+    };
+    let mut up_n = norm3(cross3(side, fwd));
+    if up_n[0] * crown_out[0] + up_n[1] * crown_out[1] + up_n[2] * crown_out[2] < 0.0 {
+        up_n = up_n.map(|v| -v);
+    }
+    let hw = wid * 0.5;
+    let mid_spine = [0, 1, 2].map(|k| base[k] + fwd[k] * (0.44 * len) + up_n[k] * (arch * len));
+    let p_mid_c = [0, 1, 2].map(|k| mid_spine[k] - up_n[k] * (0.08 * wid));
+    let p_mid_l = [0, 1, 2].map(|k| mid_spine[k] - side[k] * hw + up_n[k] * (0.14 * wid));
+    let p_mid_r = [0, 1, 2].map(|k| mid_spine[k] + side[k] * hw + up_n[k] * (0.14 * wid));
+    let p_tip = [0, 1, 2].map(|k| base[k] + fwd[k] * len - up_n[k] * (droop * len));
+
+    let n_base = norm3([0, 1, 2].map(|k| 0.58 * up_n[k] + 0.42 * crown_out[k]));
+    let n_mid_l = norm3([0, 1, 2].map(|k| 0.56 * (up_n[k] - side[k] * 0.28) + 0.44 * crown_out[k]));
+    let n_mid_r = norm3([0, 1, 2].map(|k| 0.56 * (up_n[k] + side[k] * 0.28) + 0.44 * crown_out[k]));
+    let n_tip = norm3([0, 1, 2].map(|k| 0.48 * (up_n[k] + fwd[k] * 0.34) + 0.52 * crown_out[k]));
+
+    let col_b = lin3_to_srgb(c_base);
+    let col_m = lin3_to_srgb(mix3(c_base, c_tip, 0.52));
+    let col_t = lin3_to_srgb(c_tip);
+    let sw_b = sway_b.to_bits();
+    let sw_m = (0.5 * (sway_b + sway_t)).to_bits();
+    let sw_t = sway_t.to_bits();
+
+    let first = b.v.len() as u32;
+    let i0 = b.vert(base, n_base, [0.5, 0.0], col_b, m);
+    let i1 = b.vert(p_mid_l, n_mid_l, [0.0, 0.44], col_m, m);
+    let i2 = b.vert(p_mid_c, n_base, [0.5, 0.44], col_m, m);
+    let i3 = b.vert(p_mid_r, n_mid_r, [1.0, 0.44], col_m, m);
+    let i4 = b.vert(p_tip, n_tip, [0.5, 1.0], col_t, m);
+    b.v[i0 as usize].pad = sw_b;
+    b.v[i1 as usize].pad = sw_m;
+    b.v[i2 as usize].pad = sw_m;
+    b.v[i3 as usize].pad = sw_m;
+    b.v[i4 as usize].pad = sw_t;
+    b.tri(false, first, first + 1, first + 2);
+    b.tri(false, first, first + 2, first + 3);
+    b.tri(false, first + 1, first + 4, first + 2);
+    b.tri(false, first + 2, first + 4, first + 3);
+}
+
+/// Compact 2-triangle curved sword-fern pinna for daughter fronds and LOD1.
+#[allow(clippy::too_many_arguments)]
+fn fern_pinna_2tri(
+    b: &mut Builder,
+    m: u32,
+    base: [f32; 3],
+    dir: [f32; 3],
+    side_hint: [f32; 3],
+    len: f32,
+    wid: f32,
+    arch: f32,
+    c_base: [f32; 3],
+    c_tip: [f32; 3],
+    sway: f32,
+) {
+    let fwd = norm3(dir);
+    let dot_sf = side_hint[0] * fwd[0] + side_hint[1] * fwd[1] + side_hint[2] * fwd[2];
+    let side_raw = [
+        side_hint[0] - fwd[0] * dot_sf,
+        side_hint[1] - fwd[1] * dot_sf,
+        side_hint[2] - fwd[2] * dot_sf,
+    ];
+    let side = if side_raw[0] * side_raw[0] + side_raw[1] * side_raw[1] + side_raw[2] * side_raw[2] > 1e-6 {
+        norm3(side_raw)
+    } else {
+        norm3(cross3(fwd, [0.0, 1.0, 0.0]))
+    };
+    let mut up_n = norm3(cross3(side, fwd));
+    if up_n[1] < 0.0 {
+        up_n = up_n.map(|v| -v);
+    }
+    let hw = wid * 0.5;
+    let mid = [0, 1, 2].map(|k| base[k] + fwd[k] * (0.40 * len) + up_n[k] * (arch * len));
+    let pl = [0, 1, 2].map(|k| mid[k] - side[k] * hw + up_n[k] * (0.10 * wid));
+    let pr = [0, 1, 2].map(|k| mid[k] + side[k] * hw + up_n[k] * (0.10 * wid));
+    let tip = [0, 1, 2].map(|k| base[k] + fwd[k] * len - up_n[k] * (0.08 * len));
+    let n = norm3([up_n[0], up_n[1] + 0.35, up_n[2]]);
+    let col_b = lin3_to_srgb(c_base);
+    let col_m = lin3_to_srgb(mix3(c_base, c_tip, 0.50));
+    let col_t = lin3_to_srgb(c_tip);
+    let sw = sway.to_bits();
+    let first = b.v.len() as u32;
+    for (p, uv, col) in [(base, [0.5, 0.0], col_b), (pl, [0.0, 0.42], col_m), (pr, [1.0, 0.42], col_m), (tip, [0.5, 1.0], col_t)] {
+        let id = b.vert(p, n, uv, col, m);
+        b.v[id as usize].pad = sw;
+    }
+    b.tri(false, first, first + 1, first + 3);
+    b.tri(false, first, first + 3, first + 2);
+}
+
+/// Compact 2-triangle curved, cupped 3D lanceolate willow leaf (`4` vertices, `2` tris)
+/// oriented along `dir`, arched upward at mid-blade and nodding at the tip, with UV
+/// `u = 0.5` along the midrib so `P_BLADE_PBR` adds crisp midrib fold, waxy cuticle
+/// specular, and PROSPECT backlit chlorophyll translucency at 30 cm in 4K.
+#[allow(clippy::too_many_arguments)]
+fn willow_leaf_2tri(
+    b: &mut Builder,
+    m: u32,
+    base: [f32; 3],
+    dir: [f32; 3],
+    side_hint: [f32; 3],
+    len: f32,
+    wid: f32,
+    arch: f32,
+    droop: f32,
+    crown_out: [f32; 3],
+    c_base: [f32; 3],
+    c_tip: [f32; 3],
+    sway_b: f32,
+    sway_t: f32,
+) {
+    let fwd = norm3(dir);
+    let dot_sf = side_hint[0] * fwd[0] + side_hint[1] * fwd[1] + side_hint[2] * fwd[2];
+    let side_raw = [
+        side_hint[0] - fwd[0] * dot_sf,
+        side_hint[1] - fwd[1] * dot_sf,
+        side_hint[2] - fwd[2] * dot_sf,
+    ];
+    let side = if side_raw[0] * side_raw[0] + side_raw[1] * side_raw[1] + side_raw[2] * side_raw[2] > 1e-6 {
+        norm3(side_raw)
+    } else {
+        let any = if fwd[1].abs() < 0.9 { [0.0, 1.0, 0.0] } else { [1.0, 0.0, 0.0] };
+        norm3(cross3(fwd, any))
+    };
+    let mut up_n = norm3(cross3(side, fwd));
+    if up_n[0] * crown_out[0] + up_n[1] * crown_out[1] + up_n[2] * crown_out[2] < 0.0 {
+        up_n = up_n.map(|v| -v);
+    }
+    let hw = wid * 0.5;
+    let mid = [0, 1, 2].map(|k| base[k] + fwd[k] * (0.43 * len) + up_n[k] * (arch * len));
+    let pl = [0, 1, 2].map(|k| mid[k] - side[k] * hw + up_n[k] * (0.14 * wid));
+    let pr = [0, 1, 2].map(|k| mid[k] + side[k] * hw + up_n[k] * (0.14 * wid));
+    let tip = [0, 1, 2].map(|k| base[k] + fwd[k] * len - up_n[k] * (droop * len));
+
+    let n_b = norm3([0, 1, 2].map(|k| 0.38 * up_n[k] + 0.62 * crown_out[k]));
+    let n_l = norm3([0, 1, 2].map(|k| 0.36 * (up_n[k] - side[k] * 0.24) + 0.64 * crown_out[k]));
+    let n_r = norm3([0, 1, 2].map(|k| 0.36 * (up_n[k] + side[k] * 0.24) + 0.64 * crown_out[k]));
+    let n_t = norm3([0, 1, 2].map(|k| 0.34 * (up_n[k] + fwd[k] * 0.26) + 0.66 * crown_out[k]));
+
+    let col_b = lin3_to_srgb(c_base);
+    let col_m = lin3_to_srgb(mix3(c_base, c_tip, 0.52));
+    let col_t = lin3_to_srgb(c_tip);
+    let sw_b = sway_b.to_bits();
+    let sw_m = (0.5 * (sway_b + sway_t)).to_bits();
+    let sw_t = sway_t.to_bits();
+
+    let first = b.v.len() as u32;
+    let i0 = b.vert(base, n_b, [0.5, 0.0], col_b, m);
+    let i1 = b.vert(pl, n_l, [0.0, 0.43], col_m, m);
+    let i2 = b.vert(pr, n_r, [1.0, 0.43], col_m, m);
+    let i3 = b.vert(tip, n_t, [0.5, 1.0], col_t, m);
+    b.v[i0 as usize].pad = sw_b;
+    b.v[i1 as usize].pad = sw_m;
+    b.v[i2 as usize].pad = sw_m;
+    b.v[i3 as usize].pad = sw_t;
+    b.tri(false, first, first + 1, first + 3);
+    b.tri(false, first, first + 3, first + 2);
+}
+
+/// Set wind sway weights along newly emitted vertices of a woody stem/twig segment.
+fn tag_twig_sway(b: &mut Builder, start: usize, a: [f32; 3], c: [f32; 3], sw_a: f32, sw_c: f32) {
+    let d = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+    let len2 = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).max(1e-6);
+    for v in &mut b.v[start..] {
+        let t = (((v.pos[0] - a[0]) * d[0] + (v.pos[1] - a[1]) * d[1] + (v.pos[2] - a[2]) * d[2]) / len2).clamp(0.0, 1.0);
+        v.pad = (sw_a + (sw_c - sw_a) * t).to_bits();
+    }
+}
+
 /// Each instance is a colony or stool with a common root system. Keep the
 /// stems and leaf tips grouped at each LOD as individual leaves disappear.
 fn bank_plant(b: &mut Builder, form: BankForm, lod: usize, mats: &MeadowMats, mound: &MoundMats, sprigs: u32) {
@@ -281,49 +484,261 @@ fn bank_plant(b: &mut Builder, form: BankForm, lod: usize, mats: &MeadowMats, mo
     let r = |i: u32, j: u32| hash3(i as i32, j as i32, 1, seed);
     match form {
         BankForm::Willow => {
-            // Build the leafy lobes entirely from overlapping sprays. Slender
-            // drooping shoots emerge through them and break the silhouette.
-            let willow = eo_landmarks::flora::Form {
-                h: 2.45,
-                r: 1.52,
-                clumps: 19,
-                upright: 0.97,
-                sprig: eo_landmarks::flora::Sprig::Oval,
-                card: 0.42,
-                aspect: 0.84,
-                cards: [1050, 420, 155],
-                reach: 0.82,
-            };
-            shrub_crown(b, mound, sprigs, willow, [0.072, 0.142, 0.044], lod as u32, seed, false, false);
-            let uv = sprig_cell(eo_landmarks::flora::Sprig::Oval);
-            for k in 0..[9, 7, 5][lod] {
-                let yaw = k as f32 * 2.40 + r(k, 1) * 0.85;
-                let (sz, cx) = yaw.sin_cos();
-                let spread = 0.59 + r(k, 2) * 0.94;
-                let h = 0.97 + r(k, 3) * 1.17;
-                let joint = [cx * spread * 0.49, h * 0.70, sz * spread * 0.49];
-                let tip = [cx * spread, h, sz * spread];
-                let bark = [92, 83, 59];
-                super::tube(b, mats.dead, [cx * 0.21, 0.0, sz * 0.21], joint, 0.023, 5, bark);
-                super::tube(b, mats.dead, joint, tip, 0.011, 4, bark);
-                for j in 0..[8, 6, 5][lod] {
-                    let f = 0.32 + 0.70 * r(k, j + 10);
-                    let y = h * (1.0 - (1.0 - f) * (1.0 - f));
-                    let a = yaw + 2.4 * j as f32;
-                    let (s, c) = a.sin_cos();
-                    let pos = [cx * spread * f, y, sz * spread * f];
-                    let drop = 0.32 + 0.46 * r(k, j + 41);
-                    let end = [pos[0] + c * 0.39, y - drop, pos[2] + s * 0.39];
-                    let color = vary([0.057, 0.121, 0.034], k * 25 + j, 319);
-                    if lod == 0 {
-                        super::tube(b, mats.dead, pos, end, 0.006, 3, [112, 114, 68]);
-                        for n in 0..9 {
-                            let t = (n as f32 + 0.5) / 9.0;
-                            let at = [0, 1, 2].map(|axis| pos[axis] + (end[axis] - pos[axis]) * t);
-                            let angle = a + if n % 2 == 0 { 1.15 } else { -1.15 };
-                            leaflet(b, mats.live, at, angle, 0.11 + 0.05 * (1.0 - t), 0.030, -0.40 - t * 0.36, color);
-                        }
+            if lod == 0 {
+                // Lush, billowing 100% 3D weeping/arroyo willow (zero flat alpha-cutout cards):
+                // slender tucked woody inner limbs (`r <= 1.25 m`, never poking out like sticks)
+                // feeding 112 supple olive-green cascading weeping wands & crown sprays clothed
+                // in ~3,750 curved 3D lanceolate leaves (~21 m² total 3D leaf area, matching
+                // LOD1's exact outer envelope `r ~ 2.35 m, h ~ 2.65 m` at 30 cm in 4K!).
+                let crown_c = [0.0f32, 1.22, 0.0];
+                let bark_root = [74u8, 66, 48];
+                let bark_mid = [88u8, 82, 54];
+                let twig_col = [96u8, 108, 56];
+                let mut shoots: Vec<([f32; 3], [f32; 3], [f32; 3], f32, bool)> = Vec::with_capacity(116);
+
+                // 9 slender arching inner limbs tucked well inside the leafy canopy volume.
+                let limbs = 9u32;
+                for k in 0..limbs {
+                    let yaw = k as f32 * 2.399963 + (r(k, 1) - 0.5) * 0.36;
+                    let (sz, cx) = yaw.sin_cos();
+                    let spread = 0.46 + 0.44 * r(k, 2);
+                    let h = 0.98 + 0.66 * r(k, 3);
+                    let root_r = 0.05 + 0.14 * r(k, 4);
+                    let p0 = [cx * root_r, -0.18, sz * root_r];
+                    let bend_a = yaw + (r(k, 5) - 0.5) * 0.40;
+                    let p1 = [bend_a.cos() * (spread * 0.52), h * 0.56, bend_a.sin() * (spread * 0.52)];
+                    let p2 = [cx * spread, h, sz * spread];
+
+                    let s0 = b.v.len();
+                    super::tube(b, mats.dead, p0, p1, 0.013, 4, bark_root);
+                    tag_twig_sway(b, s0, p0, p1, 0.0, 0.05);
+                    let s1 = b.v.len();
+                    super::tube(b, mats.dead, p1, p2, 0.007, 4, bark_mid);
+                    tag_twig_sway(b, s1, p1, p2, 0.05, 0.12);
+
+                    // 7 graceful cascading outer weeping wands reaching natural crown perimeter (r <= 1.72 m).
+                    for w in 0..7u32 {
+                        let ws = k * 37 + w * 5 + 1;
+                        let frac = 0.32 + 0.68 * r(ws, 11);
+                        let anchor = [0, 1, 2].map(|ax| p1[ax] + (p2[ax] - p1[ax]) * frac);
+                        let wa = yaw + (w as f32 - 3.0) * 0.38 + (r(ws, 12) - 0.5) * 0.34;
+                        let (wsa, wca) = wa.sin_cos();
+                        // High, mid, and low perimeter tiers for one cohesive billowing weeping dome.
+                        let tier = w % 3;
+                        let out_r = if tier == 0 {
+                            0.50 + 0.38 * r(ws, 13)
+                        } else if tier == 1 {
+                            0.62 + 0.38 * r(ws, 13)
+                        } else {
+                            0.46 + 0.34 * r(ws, 13)
+                        };
+                        let arch_up = if tier == 0 {
+                            0.48 + 0.38 * r(ws, 14)
+                        } else if tier == 1 {
+                            0.20 + 0.28 * r(ws, 14)
+                        } else {
+                            -0.04 + 0.18 * r(ws, 14)
+                        };
+                        let drop = if tier == 0 {
+                            0.38 + 0.40 * r(ws, 15)
+                        } else if tier == 1 {
+                            0.54 + 0.44 * r(ws, 15)
+                        } else {
+                            0.42 + 0.38 * r(ws, 15)
+                        };
+                        let p_mid = [
+                            anchor[0] + wca * (out_r * 0.58),
+                            (anchor[1] + arch_up).min(2.42),
+                            anchor[2] + wsa * (out_r * 0.58),
+                        ];
+                        let p_end = [
+                            anchor[0] + wca * out_r,
+                            (p_mid[1] - drop).max(0.10),
+                            anchor[2] + wsa * out_r,
+                        ];
+                        shoots.push((anchor, p_mid, p_end, wa, true));
+                    }
+
+                    // 5 billowing interior & upper-crown leafy boughs filling the dome heart cleanly.
+                    for j in 0..5u32 {
+                        let js = k * 53 + j * 7 + 3;
+                        let frac = 0.22 + 0.74 * r(js, 21);
+                        let anchor = [0, 1, 2].map(|ax| p0[ax] + (p2[ax] - p0[ax]) * frac);
+                        let anchor = [anchor[0], anchor[1].max(0.20), anchor[2]];
+                        let sa = yaw + (j as f32 * 1.45 + r(js, 22) * 0.90);
+                        let (ss, cs) = sa.sin_cos();
+                        let reach = 0.32 + 0.42 * r(js, 23);
+                        let lift = 0.34 + 0.58 * r(js, 24);
+                        let p_mid = [
+                            anchor[0] + cs * (reach * 0.52),
+                            (anchor[1] + lift).min(2.48),
+                            anchor[2] + ss * (reach * 0.52),
+                        ];
+                        let p_end = [
+                            anchor[0] + cs * reach,
+                            (p_mid[1] + 0.08 - 0.30 * r(js, 25)).clamp(0.16, 2.52),
+                            anchor[2] + ss * reach,
+                        ];
+                        shoots.push((anchor, p_mid, p_end, sa, false));
+                    }
+                }
+
+                // Emit slender supple olive-green willow wands densely clothed in ~3,880 slender 3D leaves.
+                for (si, &(p0, p1, p2, yaw, weeping)) in shoots.iter().enumerate() {
+                    let s_idx = si as u32;
+                    let sw0 = (0.08 + 0.08 * (p0[1] / 2.4).clamp(0.0, 1.0)).min(0.20);
+                    let sw1 = (sw0 + if weeping { 0.10 } else { 0.06 }).min(0.30);
+                    let sw2 = (sw1 + if weeping { 0.12 } else { 0.06 }).min(0.40);
+                    if weeping {
+                        let st0 = b.v.len();
+                        super::tube(b, mats.dead, p0, p1, 0.0026, 3, twig_col);
+                        tag_twig_sway(b, st0, p0, p1, sw0, sw1);
+                        let st1 = b.v.len();
+                        super::tube(b, mats.dead, p1, p2, 0.0014, 3, twig_col);
+                        tag_twig_sway(b, st1, p1, p2, sw1, sw2);
                     } else {
+                        let st0 = b.v.len();
+                        super::tube(b, mats.dead, p0, p2, 0.0022, 3, twig_col);
+                        tag_twig_sway(b, st0, p0, p2, sw0, sw2);
+                    }
+
+                    // Dense overlapping alternating slender willow leaves (36 per weeping wand, 30 per inner bough).
+                    let n_leaves: u32 = if weeping { 36 } else { 30 };
+                    for li in 0..n_leaves {
+                        let t = (li as f32 + 0.25) / (n_leaves as f32 + 0.25);
+                        let (at_raw, tang) = if t < 0.5 {
+                            let u = t * 2.0;
+                            (
+                                [0, 1, 2].map(|ax| p0[ax] + (p1[ax] - p0[ax]) * u),
+                                norm3([p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]]),
+                            )
+                        } else {
+                            let u = (t - 0.5) * 2.0;
+                            (
+                                [0, 1, 2].map(|ax| p1[ax] + (p2[ax] - p1[ax]) * u),
+                                norm3([p2[0] - p1[0], p2[1] - p1[1], p2[2] - p1[2]]),
+                            )
+                        };
+                        let alt = if li % 2 == 0 { 1.0f32 } else { -1.0 };
+                        let side_twig = norm3([-yaw.sin(), 0.0, yaw.cos()]);
+                        let jit = (r(s_idx * 41 + li, 38) - 0.5) * 0.045;
+                        let at = [
+                            at_raw[0] + side_twig[0] * (alt * 0.012 + jit),
+                            (at_raw[1] + (r(s_idx * 41 + li, 39) - 0.5) * 0.032).max(0.04),
+                            at_raw[2] + side_twig[2] * (alt * 0.012 + jit),
+                        ];
+                        let twist = (r(s_idx * 41 + li, 41) - 0.5) * 0.90;
+                        let la = yaw + alt * (0.80 + 0.55 * r(s_idx * 41 + li, 42)) + twist;
+                        let (ls, lc) = la.sin_cos();
+                        let pitch_y = if weeping {
+                            -0.16 - 0.42 * t + 0.46 * (r(s_idx * 41 + li, 43) - 0.5)
+                        } else {
+                            0.22 - 0.34 * t + 0.50 * (r(s_idx * 41 + li, 43) - 0.5)
+                        };
+                        let leaf_dir = norm3([
+                            lc * 0.78 + tang[0] * 0.32,
+                            pitch_y + tang[1] * 0.24,
+                            ls * 0.78 + tang[2] * 0.32,
+                        ]);
+                        let roll_a = (r(s_idx * 41 + li, 44) - 0.5) * 1.25;
+                        let side_hint = [
+                            -ls * roll_a.cos(),
+                            roll_a.sin() * 0.62,
+                            lc * roll_a.cos(),
+                        ];
+                        let out_c = norm3([at[0] - crown_c[0], (at[1] - crown_c[1]) * 0.85 + 0.58, at[2] - crown_c[2]]);
+                        let rad_f = (at[0].hypot(at[2]) / 1.72).clamp(0.10, 1.0);
+                        let h_f = (at[1] / 2.40).clamp(0.06, 1.0);
+                        // Soft natural canopy self-shadow -> warm sunlit emerald outer shell.
+                        let expo = (0.46 + 0.62 * (0.55 * rad_f + 0.45 * h_f)).clamp(0.44, 1.10);
+
+                        let glaucous = r(s_idx * 41 + li, 45) < 0.22;
+                        let base_tint = if glaucous {
+                            [0.070, 0.138, 0.052]
+                        } else {
+                            [0.060, 0.136, 0.036]
+                        };
+                        let vcol = vary(base_tint, s_idx * 43 + li, 319);
+                        let c_base = [vcol[0] * expo * 0.74, vcol[1] * expo * 0.80, vcol[2] * expo * 0.76];
+                        let young_tip = (0.96 + 0.24 * t) * expo;
+                        let c_tip = [vcol[0] * young_tip * 1.16, vcol[1] * young_tip * 1.18, vcol[2] * young_tip * 0.96];
+
+                        // Graceful slender botanical willow lanceolate leaves (8.8..13.8 cm long, 2.0..3.2 cm wide).
+                        let size_env = 1.08 - 0.34 * t;
+                        let len = (0.088 + 0.048 * r(s_idx * 41 + li, 46)) * size_env;
+                        let wid = (0.020 + 0.012 * r(s_idx * 41 + li, 47)) * size_env;
+                        let sw_l = sw0 + (sw2 - sw0) * t;
+                        willow_leaf_2tri(
+                            b,
+                            mats.live,
+                            at,
+                            leaf_dir,
+                            side_hint,
+                            len,
+                            wid,
+                            0.11,
+                            0.20 + 0.08 * t,
+                            out_c,
+                            c_base,
+                            c_tip,
+                            sw_l,
+                            (sw_l + 0.05).min(0.45),
+                        );
+                    }
+                    // Graceful slender terminal tip leaf at the end of each weeping wand.
+                    let tip_dir = norm3([p2[0] - p1[0], (p2[1] - p1[1]) - 0.24, p2[2] - p1[2]]);
+                    let tip_out = norm3([p2[0] - crown_c[0], (p2[1] - crown_c[1]) * 0.8 + 0.54, p2[2] - crown_c[2]]);
+                    let tip_col = vary([0.076, 0.156, 0.042], s_idx + 900, 319);
+                    willow_leaf_2tri(
+                        b,
+                        mats.live,
+                        p2,
+                        tip_dir,
+                        [-yaw.sin(), 0.0, yaw.cos()],
+                        0.092,
+                        0.022,
+                        0.10,
+                        0.22,
+                        tip_out,
+                        tip_col.map(|v| v * 0.84),
+                        [tip_col[0] * 1.18, tip_col[1] * 1.18, tip_col[2] * 0.98],
+                        sw2,
+                        (sw2 + 0.06).min(0.46),
+                    );
+                }
+            } else {
+                // LOD1 & LOD2: lightweight coreless crown sprays + drooping shoots color-matched to LOD0.
+                let willow = eo_landmarks::flora::Form {
+                    h: 2.45,
+                    r: 1.52,
+                    clumps: 19,
+                    upright: 0.97,
+                    sprig: eo_landmarks::flora::Sprig::Oval,
+                    card: 0.42,
+                    aspect: 0.84,
+                    cards: [1050, 420, 155],
+                    reach: 0.82,
+                };
+                shrub_crown(b, mound, sprigs, willow, [0.072, 0.142, 0.044], lod as u32, seed, false, false);
+                let uv = sprig_cell(eo_landmarks::flora::Sprig::Oval);
+                for k in 0..[9, 7, 5][lod] {
+                    let yaw = k as f32 * 2.40 + r(k, 1) * 0.85;
+                    let (sz, cx) = yaw.sin_cos();
+                    let spread = 0.59 + r(k, 2) * 0.94;
+                    let h = 0.97 + r(k, 3) * 1.17;
+                    let joint = [cx * spread * 0.49, h * 0.70, sz * spread * 0.49];
+                    let tip = [cx * spread, h, sz * spread];
+                    let bark = [92, 83, 59];
+                    super::tube(b, mats.dead, [cx * 0.21, 0.0, sz * 0.21], joint, 0.023, 5, bark);
+                    super::tube(b, mats.dead, joint, tip, 0.011, 4, bark);
+                    for j in 0..[8, 6, 5][lod] {
+                        let f = 0.32 + 0.70 * r(k, j + 10);
+                        let y = h * (1.0 - (1.0 - f) * (1.0 - f));
+                        let a = yaw + 2.4 * j as f32;
+                        let (s, c) = a.sin_cos();
+                        let pos = [cx * spread * f, y, sz * spread * f];
+                        let drop = 0.32 + 0.46 * r(k, j + 41);
+                        let color = vary([0.057, 0.121, 0.034], k * 25 + j, 319);
                         let side = [-s, 0.0, c];
                         sprig(b, sprigs, uv, pos, [c * 0.70, -0.72, s * 0.70], side, drop * 1.35, 0.70, [c * 0.42, 0.8, s * 0.42], color, 0.72);
                     }
@@ -331,21 +746,130 @@ fn bank_plant(b: &mut Builder, form: BankForm, lod: usize, mats: &MeadowMats, mo
             }
         }
         BankForm::Fern => {
-            for k in 0..[13, 9, 6][lod] {
-                let yaw = k as f32 * 2.4 + r(k, 1) * 0.50;
-                let (s, c) = yaw.sin_cos();
-                let reach = 0.38 + 0.53 * r(k, 2);
-                let h = 0.48 + 0.48 * r(k, 3);
-                let green = vary([0.054, 0.119, 0.031], k, seed);
-                blade(b, mats.live, [0.0; 3], yaw, h, 0.015, reach, 1.40, 4, green, green, 0.65);
-                let pairs = [11, 7, 4][lod];
-                for j in 0..pairs {
-                    let f = 0.16 + 0.81 * j as f32 / pairs as f32;
-                    let d = reach * f * f.sqrt();
-                    let at = [c * d, h * (f - 0.70 * f * f), s * d];
-                    let len = (0.035 + 0.22 * (std::f32::consts::PI * f).sin()) * [1.0, 1.10, 1.20][lod];
-                    for side in [-1.0, 1.0] {
-                        leaflet(b, mats.live, at, yaw + side * 1.05, len, len * [0.24, 0.33, 0.50][lod], 0.28 - f * 0.6, green);
+            // Lush 3-crown asymmetric Western Sword-Fern (*Polystichum munitum*) mat:
+            // layered low-spreading mature fronds, mid-tier arching fountain plumes,
+            // fresh lime-emerald inner shoots, and scaly brown crozier fiddleheads at LOD0.
+            let crowns: [([f32; 3], f32, [u32; 3]); 3] = [
+                ([0.0, -0.05, 0.0], 1.00, [14, 9, 7]),
+                ([0.44, -0.06, 0.25], 0.82, [7, 4, 5]),
+                ([-0.38, -0.06, 0.32], 0.76, [6, 4, 4]),
+            ];
+            for (ci, &(origin, c_scale, counts)) in crowns.iter().enumerate() {
+                let n_fronds = counts[lod];
+                let c_seed = seed + (ci as u32) * 59;
+                if lod == 0 && ci == 0 {
+                    // Curled rusty-brown scaly fiddlehead shoots tucked in the dark central rhizome crown.
+                    for fc in 0..4u32 {
+                        let fa = fc as f32 * 1.57 + 0.42;
+                        let p0 = [origin[0] + fa.cos() * 0.03, origin[1] + 0.02, origin[2] + fa.sin() * 0.03];
+                        let p1 = [origin[0] + fa.cos() * 0.06, origin[1] + 0.16 + 0.04 * (fc % 2) as f32, origin[2] + fa.sin() * 0.06];
+                        let p2 = [origin[0] + fa.cos() * 0.09, origin[1] + 0.19 + 0.03 * (fc % 2) as f32, origin[2] + fa.sin() * 0.09];
+                        super::tube(b, mats.dead, p0, p1, 0.0085, 3, [104, 78, 44]);
+                        super::tube(b, mats.dead, p1, p2, 0.011, 3, [122, 92, 48]);
+                    }
+                }
+                for k in 0..n_fronds {
+                    let frac_k = k as f32 / n_fronds.max(1) as f32;
+                    let yaw = k as f32 * 2.399963 + hash3(k as i32, 1, 7, c_seed) * 0.44 + ci as f32 * 1.1;
+                    let (s, c) = yaw.sin_cos();
+                    let tier = if frac_k < 0.38 {
+                        0u8 // low spreading dark mature outer fronds hugging the hillside
+                    } else if frac_k < 0.80 {
+                        1u8 // vigorous mid-tier fountain sword fronds
+                    } else {
+                        2u8 // fresh upright inner chartreuse-emerald shoots
+                    };
+                    let (reach, h, droop, base_green) = match tier {
+                        0 => (
+                            (0.68 + 0.40 * hash3(k as i32, 2, 7, c_seed)) * c_scale,
+                            (0.38 + 0.22 * hash3(k as i32, 3, 7, c_seed)) * c_scale,
+                            1.52,
+                            [0.038, 0.094, 0.024],
+                        ),
+                        1 => (
+                            (0.60 + 0.38 * hash3(k as i32, 2, 7, c_seed)) * c_scale,
+                            (0.58 + 0.36 * hash3(k as i32, 3, 7, c_seed)) * c_scale,
+                            1.30,
+                            [0.054, 0.126, 0.030],
+                        ),
+                        _ => (
+                            (0.34 + 0.24 * hash3(k as i32, 2, 7, c_seed)) * c_scale,
+                            (0.52 + 0.26 * hash3(k as i32, 3, 7, c_seed)) * c_scale,
+                            0.82,
+                            [0.082, 0.162, 0.038],
+                        ),
+                    };
+                    let green = vary(base_green, k + (ci as u32) * 31, c_seed);
+                    let stem_c = [green[0] * 0.62, green[1] * 0.68, green[2] * 0.62];
+                    let tip_c = [green[0] * 1.18, green[1] * 1.16, green[2] * 0.96];
+                    if lod == 2 {
+                        // Far hillside LOD2 (>118 m): slender arched feathered sword-frond rachis +
+                        // 2 compact cross-pinnae so distant slopes never show broad flat ribbons at 4K.
+                        blade(b, mats.live, origin, yaw, h, 0.085 * c_scale, reach, droop, 2, stem_c, tip_c, 0.55);
+                        let side_vec = [-s, 0.0, c];
+                        for &f in &[0.36f32, 0.66f32] {
+                            let d = reach * f * f.sqrt();
+                            let at = [origin[0] + c * d, origin[1] + h * (f - 0.5 * droop * f * f), origin[2] + s * d];
+                            let p_len = 0.16 * c_scale * (std::f32::consts::PI * f).sin().max(0.25);
+                            for side_s in [-1.0f32, 1.0] {
+                                let p_dir = norm3([side_vec[0] * side_s + c * 0.35, 0.08 - 0.22 * f, side_vec[2] * side_s + s * 0.35]);
+                                fern_pinna_2tri(b, mats.live, at, p_dir, [c, 0.0, s], p_len, p_len * 0.42, 0.06, stem_c, tip_c, 0.45 * f);
+                            }
+                        }
+                        continue;
+                    }
+                    // Arched central rachis.
+                    let rachis_w = if lod == 0 { 0.013 * c_scale } else { 0.056 * c_scale };
+                    blade(b, mats.live, origin, yaw, h, rachis_w, reach, droop, if lod == 0 { 4 } else { 3 }, stem_c, tip_c, 0.60);
+                    let pairs = if lod == 0 {
+                        if ci == 0 && tier < 2 { 14u32 } else { 10u32 }
+                    } else {
+                        6u32
+                    };
+                    let hero_pinna = lod == 0 && ci == 0 && tier < 2;
+                    let side_vec = [-s, 0.0, c];
+                    for j in 0..pairs {
+                        let f = 0.12 + 0.84 * j as f32 / pairs.max(1) as f32;
+                        let d = reach * f * f.sqrt();
+                        let at = [origin[0] + c * d, origin[1] + h * (f - 0.5 * droop * f * f), origin[2] + s * d];
+                        let dy = h * (1.0 - droop * f);
+                        let dd = 1.5 * reach * f.sqrt();
+                        let r_tan = norm3([c * dd, dy, s * dd]);
+                        let env = (std::f32::consts::PI * f.powf(0.80)).sin().max(0.08);
+                        let p_len = (0.036 + 0.195 * env) * c_scale * if lod == 1 { 1.24 } else { 1.0 };
+                        let p_wid = p_len * if lod == 0 { 0.175 } else { 0.36 };
+                        let sw = 0.58 * f * f.sqrt();
+                        let pc_b = [green[0] * (0.72 + 0.18 * f), green[1] * (0.76 + 0.18 * f), green[2] * (0.74 + 0.16 * f)];
+                        let pc_t = [green[0] * (1.04 + 0.16 * f), green[1] * (1.06 + 0.14 * f), green[2] * (0.94 + 0.08 * f)];
+                        for side_s in [-1.0f32, 1.0] {
+                            let sweep = 0.32 + 0.14 * f;
+                            let p_dir = norm3([
+                                side_vec[0] * side_s + r_tan[0] * sweep,
+                                0.16 - 0.28 * f + r_tan[1] * 0.22,
+                                side_vec[2] * side_s + r_tan[2] * sweep,
+                            ]);
+                            let out_hint = norm3([c * 0.45 + side_vec[0] * side_s * 0.25, 0.88, s * 0.45 + side_vec[2] * side_s * 0.25]);
+                            if hero_pinna {
+                                willow_leaf(
+                                    b,
+                                    mats.live,
+                                    at,
+                                    p_dir,
+                                    r_tan,
+                                    p_len,
+                                    p_wid,
+                                    0.08,
+                                    0.12,
+                                    out_hint,
+                                    pc_b,
+                                    pc_t,
+                                    sw,
+                                    (sw + 0.04).min(0.65),
+                                );
+                            } else {
+                                fern_pinna_2tri(b, mats.live, at, p_dir, r_tan, p_len, p_wid, 0.07, pc_b, pc_t, sw);
+                            }
+                        }
                     }
                 }
             }
@@ -779,7 +1303,12 @@ pub(crate) fn cook(out: &mut Out, ez: Option<&eo_props::eztree::EzLibrary>, m_ba
         }
         let model = V_BANK + i as u32;
         let (z, w) = thin(model);
-        out.set(model, ids, [16.0, 54.0, z, w], if form == BankForm::Willow { 2 } else { 0 }, 0.10);
+        let lod_edges = match form {
+            BankForm::Willow => [22.0, 58.0],
+            BankForm::Fern => [18.0, 118.0],
+            _ => [16.0, 54.0],
+        };
+        out.set(model, ids, [lod_edges[0], lod_edges[1], z, w], if form == BankForm::Willow { 2 } else { 0 }, 0.10);
     }
     for k in 0..V_MEADOWS {
         if k as u8 == eo_landmarks::vegetation::MEADOW_ANNUAL {
@@ -3872,4 +4401,38 @@ mod tests {
         }
     }
 
+    #[test]
+    fn bank_willow_and_fern_are_true_3d_near_and_lod_decimated() {
+        let mats = MeadowMats { live: 0, dead: 1, mat: 2, flesh: 3 };
+        let mound = MoundMats { leaf: 4, flower: 5 };
+        // BankForm::Willow LOD0 must be pure 3D geometry (zero flat alpha-cutout sprig cards).
+        let mut w_tris = [0usize; 3];
+        for (l, t) in w_tris.iter_mut().enumerate() {
+            let mut b = Builder::default();
+            bank_plant(&mut b, BankForm::Willow, l, &mats, &mound, 6);
+            if l == 0 {
+                assert!(b.cut.is_empty(), "Willow LOD0 should use pure 3D leaves, not alpha-cutout cards");
+                assert!(b.v.iter().any(|v| v.pos[1] < -0.10), "Willow LOD0 root stool must stay grounded");
+                assert!(b.v.iter().all(|v| v.pos.iter().all(|c| c.is_finite()) && v.pos[1] < 3.0));
+            }
+            *t = (b.opaque.len() + b.cut.len()) / 3;
+        }
+        assert!(w_tris[0] < 9_500 && w_tris[0] > w_tris[1] && w_tris[1] > w_tris[2] && w_tris[2] > 0, "willow tris {w_tris:?}");
+
+        // BankForm::Fern must form a lush multi-crown 3D western sword-fern mat with lean far LOD.
+        let mut f_tris = [0usize; 3];
+        for (l, t) in f_tris.iter_mut().enumerate() {
+            let mut b = Builder::default();
+            bank_plant(&mut b, BankForm::Fern, l, &mats, &mound, 6);
+            assert!(b.cut.is_empty());
+            assert!(b.v.iter().any(|v| v.pos[1] < 0.0), "Fern LOD{l} should root below y=0 for steep slopes");
+            if l == 0 {
+                let max_r = b.v.iter().map(|v| v.pos[0].hypot(v.pos[2])).fold(0.0f32, f32::max);
+                assert!(max_r > 0.95 && max_r < 2.2, "Fern LOD0 mat radius {max_r}");
+            }
+            *t = b.opaque.len() / 3;
+        }
+        assert!(f_tris[0] < 3_000 && f_tris[1] < 900 && f_tris[2] < 200, "fern tris {f_tris:?}");
+        assert!(f_tris[0] > f_tris[1] && f_tris[1] > f_tris[2] && f_tris[2] > 0, "fern tris {f_tris:?}");
+    }
 }

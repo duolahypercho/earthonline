@@ -5,7 +5,7 @@ use crate::geometry::{MeshArrays, Rgb, V3, cross, normalise, shade, srgb_hex, su
 use crate::ground_cover::tree_hash;
 use crate::plaza::footprint_bounds;
 use crate::set::{Structure, plain_material};
-use crate::vegetation::{Kind, Plant, TIP_NONE};
+use crate::vegetation::{Kind, Plant, TIP_NONE, field};
 use crate::waterfront::{point_in_ring, ring_distance};
 use anyhow::{Result, ensure};
 use flate2::read::GzDecoder;
@@ -502,7 +502,7 @@ pub fn build(
                 }
             }
         }
-        let spacing = if detailed { 0.39 } else { 0.55 };
+        let spacing = if detailed { 0.34 } else { 0.55 };
         let center = [
             (bounds.min_x + bounds.max_x) * 0.5,
             (bounds.min_z + bounds.max_z) * 0.5,
@@ -513,30 +513,92 @@ pub fn build(
                 (bounds.min_x / spacing).floor() as i64..=(bounds.max_x / spacing).ceil() as i64
             {
                 let h = |k| tree_hash(ix, iz, k);
-                let x =
-                    (ix as f64 + 0.16 + 0.26 * h(2) + 0.47 * (iz.rem_euclid(2) as f64)) * spacing;
-                let z = (iz as f64 + 0.22 + 0.30 * h(3)) * spacing;
+                // Break up rigid planting-lattice rows with full-cell jitter + smooth organic drift.
+                let (x, z) = if detailed {
+                    let bx = (ix as f64 + 0.06 + 0.88 * h(2)) * spacing;
+                    let bz = (iz as f64 + 0.06 + 0.88 * h(3)) * spacing;
+                    let wx = (field(bx, bz, 1.75, 311) - 0.5) * 0.28;
+                    let wz = (field(bx, bz, 1.75, 312) - 0.5) * 0.28;
+                    (bx + wx, bz + wz)
+                } else {
+                    (
+                        (ix as f64 + 0.16 + 0.26 * h(2) + 0.47 * (iz.rem_euclid(2) as f64))
+                            * spacing,
+                        (iz as f64 + 0.22 + 0.30 * h(3)) * spacing,
+                    )
+                };
                 if !point_in_ring(&ring, x, z) {
                     continue;
                 }
                 let rim = ring_distance(&ring, x, z);
-                if rim < if turf_ground.is_some() { 0.055 } else { 0.18 } {
+                let edge_wave = field(x, z, 1.35, 331);
+                let min_rim = if turf_ground.is_some() {
+                    0.042 + 0.065 * edge_wave
+                } else if detailed {
+                    0.14 + 0.075 * edge_wave
+                } else {
+                    0.18
+                };
+                if rim < min_rim {
                     continue;
                 }
-                let violet = (bed.way % 3 == 1) ^ (rim < 0.62);
+                let dist_center = (x - center[0]).hypot(z - center[1]);
+                let vigor = field(x, z, 2.05, 321);
+                let clump = field(x, z, 0.88, 322);
+                // Subtle organic breathing pockets of redwood mulch & shed petals between dense bloom drifts.
+                if detailed
+                    && clump < 0.16
+                    && h(12) < 0.30
+                    && !(bed.way == NECTAR_BED && dist_center < 1.25)
+                {
+                    continue;
+                }
+                let border_band = if detailed {
+                    0.50 + 0.30 * field(x, z, 1.65, 337)
+                } else {
+                    0.62
+                };
+                let mut violet = (bed.way % 3 == 1) ^ (rim < border_band);
+                if detailed && (rim - border_band).abs() < 0.20 && h(14) < 0.26 {
+                    violet = !violet;
+                }
                 let y = ground(x, z)
                     + if turf_ground.is_some() {
                         bed_contact::soil_lift(rim)
                     } else {
                         0.11
                     };
-                let size = (0.65 + 0.21 * h(4)) as f32;
+                let size = if detailed {
+                    let s = 0.54 + 0.42 * (0.56 * h(4) + 0.44 * vigor);
+                    // Keep center scarlet sage of NECTAR_BED inside hummingbird hover height range.
+                    if bed.way == NECTAR_BED && dist_center < 1.35 {
+                        s.clamp(0.64, 0.90) as f32
+                    } else {
+                        s as f32
+                    }
+                } else {
+                    (0.65 + 0.21 * h(4)) as f32
+                };
+                let accent_patch = field(x, z, 1.25, 343);
                 let flower = if detailed {
                     let form = if bed.way == NECTAR_BED {
-                        2
+                        if dist_center < 1.35 {
+                            2
+                        } else if rim < 0.62 + 0.16 * edge_wave && accent_patch > 0.60 && h(15) < 0.44
+                        {
+                            // Royal-violet pansy edging clusters hugging the crimson salvia border.
+                            1
+                        } else if accent_patch < 0.24 && rim > 0.42 && h(16) < 0.28 {
+                            // Occasional sunlit golden-amber marigold accents tucked in natural pockets.
+                            0
+                        } else {
+                            2
+                        }
                     } else if violet {
-                        1
+                        if accent_patch > 0.78 && h(15) < 0.14 { 0 } else { 1 }
                     } else if bed.way % 5 == 0 {
+                        if rim < 0.55 && accent_patch > 0.64 && h(15) < 0.24 { 1 } else { 2 }
+                    } else if accent_patch > 0.74 && h(15) < 0.14 {
                         2
                     } else {
                         0
@@ -545,24 +607,35 @@ pub fn build(
                 } else {
                     Kind::Flower(u8::from(violet))
                 };
-                if birds && bed.way == NECTAR_BED {
-                    let distance = (x - center[0]).hypot(z - center[1]);
-                    if nectar.is_none_or(|(best, _)| distance < best) {
+                let yaw = std::f64::consts::TAU * h(1);
+                let spread = if turf_ground.is_some() {
+                    (1.02 + 0.34 * h(7)) as f32
+                } else if detailed {
+                    (0.94 + 0.28 * h(7)) as f32
+                } else {
+                    1.0
+                };
+                let scale = [size * spread, size, size * spread];
+                if birds
+                    && bed.way == NECTAR_BED
+                    && matches!(flower, Kind::Bedding(2) | Kind::Flower(_))
+                {
+                    if nectar.is_none_or(|(best, _)| dist_center < best) {
                         // The body hovers east of a flower with its bill facing west.
                         // The first red spike is offset from its clump's root.
-                        let yaw = std::f64::consts::TAU * h(1);
-                        let size = f64::from(size);
+                        let size_xz = f64::from(scale[0]);
+                        let size_y = f64::from(scale[1]);
                         let (reach, height) = if detailed {
                             (
-                                size * 0.235 * (0.35_f64 / 8.0).sqrt(),
-                                size * (0.35 + 0.10 * (2.86_f64 * 2.7).sin().abs()),
+                                size_xz * 0.235 * (0.35_f64 / 8.0).sqrt(),
+                                size_y * (0.35 + 0.10 * (2.86_f64 * 2.7).sin().abs()),
                             )
                         } else {
-                            (0.0, size * 0.38)
+                            (0.0, size_y * 0.38)
                         };
                         let heading = 2.86 - yaw;
                         nectar = Some((
-                            distance,
+                            dist_center,
                             [
                                 x + reach * heading.cos() + 0.072,
                                 y + height - 0.019,
@@ -574,18 +647,43 @@ pub fn build(
                 plants.push(Plant {
                     kind: flower,
                     pos: [x, y, z],
-                    yaw: std::f64::consts::TAU * h(1),
-                    scale: if turf_ground.is_some() {
-                        let spread = (1.14 + 0.20 * h(7)) as f32;
-                        [size * spread, size, size * spread]
-                    } else {
-                        [size; 3]
-                    },
+                    yaw,
+                    scale,
                     rank: h(5) as f32,
                     tint: [1.0; 3],
                     grad: [0.0; 2],
                     tip: TIP_NONE,
                 });
+                // Emit tight organic companion sub-clumps in high-vigor drifts so blooms cluster naturally.
+                if detailed && vigor > 0.52 && clump > 0.48 && h(13) < 0.38 {
+                    let sub_ang = h(17) * std::f64::consts::TAU;
+                    let sub_r = 0.13 + 0.09 * h(18);
+                    let sx = x + sub_ang.cos() * sub_r;
+                    let sz = z + sub_ang.sin() * sub_r;
+                    if point_in_ring(&ring, sx, sz) {
+                        let srim = ring_distance(&ring, sx, sz);
+                        if srim >= min_rim {
+                            let sy = ground(sx, sz)
+                                + if turf_ground.is_some() {
+                                    bed_contact::soil_lift(srim)
+                                } else {
+                                    0.11
+                                };
+                            let sub_h = (size * (0.64 + 0.24 * h(19) as f32)).clamp(0.42, 0.86);
+                            let sub_sp = (0.94 + 0.30 * h(20)) as f32;
+                            plants.push(Plant {
+                                kind: flower,
+                                pos: [sx, sy, sz],
+                                yaw: std::f64::consts::TAU * h(21),
+                                scale: [sub_h * sub_sp, sub_h, sub_h * sub_sp],
+                                rank: h(22) as f32,
+                                tint: [1.0; 3],
+                                grad: [0.0; 2],
+                                tip: TIP_NONE,
+                            });
+                        }
+                    }
+                }
                 if detailed || turf_ground.is_some() {
                     continue;
                 }

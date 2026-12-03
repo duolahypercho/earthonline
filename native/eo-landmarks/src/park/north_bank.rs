@@ -132,24 +132,26 @@ impl Park {
                 }
 
                 // 2. Layered woodland sword ferns carpeting the rising shore slopes behind the water.
-                let fern_chance = 0.24 + 0.64 * bank_drift;
+                let fern_chance = 0.42 + 0.56 * bank_drift;
                 if r(120) < fern_chance {
-                    let count = 1 + usize::from(bank_drift > 0.52);
+                    let count = 1
+                        + usize::from(bank_drift > 0.36)
+                        + usize::from(bank_drift > 0.72);
                     for k in 0..count {
                         let s = 122 + 17 * k as u32;
-                        let offset = -(0.55 + 4.4 * r(s));
-                        let x = sx - uz * wet_side * offset * scale + ux * (r(s + 1) - 0.5) * 0.9;
-                        let z = sz + ux * wet_side * offset * scale + uz * (r(s + 1) - 0.5) * 0.9;
+                        let offset = -(0.50 + 7.2 * r(s));
+                        let x = sx - uz * wet_side * offset * scale + ux * (r(s + 1) - 0.5) * 1.05;
+                        let z = sz + ux * wet_side * offset * scale + uz * (r(s + 1) - 0.5) * 1.05;
                         if blocked(x, z) || self.blocks_planting(x, z) || lake.outline.contains(x, z)
                         {
                             continue;
                         }
                         let relative = ground(x, z) - lake.level;
-                        if !(0.06..=3.6).contains(&relative) {
+                        if !(0.06..=5.2).contains(&relative) {
                             continue;
                         }
-                        let w = 0.85 + 0.68 * r(s + 2);
-                        let h = 0.78 + 0.62 * r(s + 3);
+                        let w = 0.92 + 0.72 * r(s + 2);
+                        let h = 0.82 + 0.64 * r(s + 3);
                         let shade = (0.72 + 0.34 * r(s + 4)) as f32;
                         plants.push(make_plant(
                             Kind::Bank(BankForm::Fern),
@@ -164,17 +166,18 @@ impl Park {
                     }
                 }
 
-                // 3. Coastal ivy groundcover patches & occasional mossy bank logs on the wooded shore.
-                if station % 2 == 0 && r(200) < 0.34 + 0.48 * bank_drift {
-                    let offset = -(0.75 + 4.8 * r(201));
+                // 3. Coastal ivy groundcover patches, weathered fallen logs, and mossy root flares
+                // carpeting the damp wooded bank behind the shore.
+                if r(200) < 0.46 + 0.46 * bank_drift {
+                    let offset = -(0.65 + 6.8 * r(201));
                     let x = sx - uz * wet_side * offset * scale;
                     let z = sz + ux * wet_side * offset * scale;
                     if !blocked(x, z) && !self.blocks_planting(x, z) && !lake.outline.contains(x, z)
                     {
                         let relative = ground(x, z) - lake.level;
-                        if (0.10..=3.8).contains(&relative) {
-                            let w = 0.95 + 0.62 * r(202);
-                            let h = 0.78 + 0.42 * r(203);
+                        if (0.10..=5.2).contains(&relative) {
+                            let w = 1.02 + 0.66 * r(202);
+                            let h = 0.82 + 0.44 * r(203);
                             let shade = (0.82 + 0.24 * r(204)) as f32;
                             plants.push(make_plant(
                                 Kind::Verge(VergeForm::WoodlandIvy),
@@ -189,16 +192,16 @@ impl Park {
                         }
                     }
                 }
-                if station % 7 == 3 && r(240) < 0.22 {
-                    let offset = -(0.65 + 2.2 * r(241));
+                if station % 4 == 1 && r(240) < 0.34 {
+                    let offset = -(0.60 + 4.2 * r(241));
                     let x = sx - uz * wet_side * offset * scale;
                     let z = sz + ux * wet_side * offset * scale;
                     if !blocked(x, z) && !self.blocks_planting(x, z) && !lake.outline.contains(x, z)
                     {
                         let relative = ground(x, z) - lake.level;
-                        if (0.10..=1.9).contains(&relative) {
-                            let girth = 0.82 + 0.35 * r(242);
-                            let len = 0.88 + 0.45 * r(243);
+                        if (0.10..=3.4).contains(&relative) {
+                            let girth = 0.84 + 0.40 * r(242);
+                            let len = 0.90 + 0.50 * r(243);
                             let tone = (0.84 + 0.22 * r(244)) as f32;
                             let shore_yaw = ux.atan2(uz) + (r(245) - 0.5) * 0.7;
                             plants.push(make_plant(
@@ -210,6 +213,30 @@ impl Park {
                                 r(246) as f32,
                                 [tone; 3],
                                 0.65,
+                            ));
+                        }
+                    }
+                }
+                if station % 3 == 0 && r(252) < 0.40 {
+                    let offset = -(0.55 + 4.8 * r(253));
+                    let x = sx - uz * wet_side * offset * scale;
+                    let z = sz + ux * wet_side * offset * scale;
+                    if !blocked(x, z) && !self.blocks_planting(x, z) && !lake.outline.contains(x, z)
+                    {
+                        let relative = ground(x, z) - lake.level;
+                        if (0.08..=3.8).contains(&relative) {
+                            let spread = 0.85 + 0.45 * r(254);
+                            let h = 0.82 + 0.36 * r(255);
+                            let tone = (0.86 + 0.22 * r(256)) as f32;
+                            plants.push(make_plant(
+                                Kind::Verge(VergeForm::MossyRoots),
+                                x,
+                                z,
+                                [spread as f32, h as f32, spread as f32],
+                                r(257) * std::f64::consts::TAU,
+                                r(258) as f32,
+                                [tone; 3],
+                                0.85,
                             ));
                         }
                     }
