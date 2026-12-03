@@ -1,0 +1,46 @@
+{
+ "base": "--stucco-variety --wall-palette-v2 (what the owner saw)",
+ "after": "+ --stucco-storey-heights --front-walk-floor",
+ "pairs": [
+  {
+   "name": "The owner's screenshot spot, 37th Ave (west side)",
+   "before": "before/stepped-front.jpg",
+   "after": "after/stepped-front.jpg",
+   "diff": "diff/stepped-front.jpg",
+   "changedPercent": 38.1,
+   "note": "the stepped front floored at the walk; the garage stands on a threshold; the storeys re-proportioned"
+  },
+  {
+   "name": "37th Ave close-up",
+   "before": "before/37th-close.jpg",
+   "after": "after/37th-close.jpg",
+   "diff": "diff/37th-close.jpg",
+   "changedPercent": 12.06,
+   "note": "the house lifted to the walk; a foundation slab (slightly darker concrete) at the wall's foot"
+  },
+  {
+   "name": "37th Ave, the house row (zoomed crop)",
+   "before": "before/37th-row.jpg",
+   "after": "after/37th-row.jpg",
+   "diff": "diff/37th-row.jpg",
+   "changedPercent": 18.53,
+   "note": "taller fronts: the measured parapet and roof zone"
+  },
+  {
+   "name": "36th Ave, afternoon (zoomed crop)",
+   "before": "before/36th-row.jpg",
+   "after": "after/36th-row.jpg",
+   "diff": "diff/36th-row.jpg",
+   "changedPercent": 12.84,
+   "note": "taller fronts"
+  },
+  {
+   "name": "Richmond, 40th Ave close-up (a wood-shingle house)",
+   "before": "before/richmond-close.jpg",
+   "after": "after/richmond-close.jpg",
+   "diff": "diff/richmond-close.jpg",
+   "changedPercent": 23.02,
+   "note": "lifted to its walk on a sloping lot: its concrete foundation now shows"
+  }
+ ]
+}
