@@ -7,7 +7,7 @@
 mod north_bank;
 mod cycle_verge;
 
-use crate::geometry::{MeshArrays, V3, shade, srgb_hex};
+use crate::geometry::{MeshArrays, Rgb, V3, cross, shade, srgb_hex, sub};
 use crate::ground_cover::{ParkTree, tree_hash};
 use crate::park_relief::ParkRelief;
 use crate::plaza::{Area, Bounds, footprint_bounds};
@@ -465,8 +465,13 @@ impl Park {
                 structures.push(lake.understory(bridge, land, ground, blocked));
             }
         }
+        let bridge_water_y = self
+            .lakes
+            .iter()
+            .find(|l| l.outline.area.id == BLUE_HERON)
+            .map(|l| l.level);
         for bridge in &self.bridges {
-            structures.push(bridge.build(ground, &mut collision));
+            structures.extend(bridge.build(ground, bridge_water_y, &mut collision));
         }
         let mut paths = MeshArrays::new("golden-gate-park:path-paving");
         let mut track = MeshArrays::new("golden-gate-park:polo-cycle-track");
@@ -834,15 +839,89 @@ fn woodland(
     trees
 }
 
+/// Emit a planar quad oriented so its geometric normal aligns with `outward`.
+fn oriented_quad(mesh: &mut MeshArrays, q: [V3; 4], outward: V3, color: Rgb) {
+    let n = cross(sub(q[1], q[0]), sub(q[3], q[0]));
+    if n[0] * n[0] + n[1] * n[1] + n[2] * n[2] <= 1e-18 {
+        return;
+    }
+    let dot = n[0] * outward[0] + n[1] * outward[1] + n[2] * outward[2];
+    if dot >= 0.0 {
+        mesh.quad(q[0], q[1], q[2], q[3], color);
+    } else {
+        mesh.quad(q[3], q[2], q[1], q[0], color);
+    }
+}
+
+/// Emit a watertight 6-face masonry stone block (`b`: bottom loop, `t`: matching top loop),
+/// orienting every face strictly outward from the block centroid.
+fn solid_block(
+    mesh: &mut MeshArrays,
+    b: [V3; 4],
+    t: [V3; 4],
+    color: Rgb,
+    shade_top: f64,
+    shade_bot: f64,
+) {
+    let mut c = [0.0; 3];
+    for p in b.iter().chain(t.iter()) {
+        c[0] += p[0] * 0.125;
+        c[1] += p[1] * 0.125;
+        c[2] += p[2] * 0.125;
+    }
+    let emit = |mesh: &mut MeshArrays, q: [V3; 4], col: Rgb| {
+        let mid = [
+            (q[0][0] + q[1][0] + q[2][0] + q[3][0]) * 0.25,
+            (q[0][1] + q[1][1] + q[2][1] + q[3][1]) * 0.25,
+            (q[0][2] + q[1][2] + q[2][2] + q[3][2]) * 0.25,
+        ];
+        oriented_quad(mesh, q, sub(mid, c), col);
+    };
+    for i in 0..4 {
+        let j = (i + 1) % 4;
+        emit(mesh, [b[i], b[j], t[j], t[i]], color);
+    }
+    emit(mesh, t, shade(color, shade_top));
+    emit(mesh, b, shade(color, shade_bot));
+}
+
+fn bridge_structure(
+    name: String,
+    surface: &str,
+    roughness: f64,
+    floor_y: f64,
+    mesh: MeshArrays,
+) -> Structure {
+    Structure {
+        name,
+        cast: true,
+        footway: false,
+        kit: None,
+        material: crate::data::Material {
+            surface: Some(surface.into()),
+            surface_options: Some(serde_json::json!({ "floorY": floor_y })),
+            ..plain_material(roughness, 0.0, "sidewalk")
+        },
+        mesh: mesh.freeze(),
+    }
+}
+
 impl BridgeSite {
-    fn build(
+    /// Build sculpted historic stone bridge structures (`rustic-stone-bridge` or
+    /// `roman-bridge`) with distinct PBR surface tags (`park-bridge-rustic`,
+    /// `park-bridge-roman`, `park-bridge-cobble`, `park-bridge-brick`), 3D radial
+    /// arch ring voussoirs & proud keystone, overhanging parapet capstones,
+    /// flared shoreline wing-wall abutments, and cobblestone approach aprons.
+    pub fn build(
         &self,
         ground: &dyn Fn(f64, f64) -> f64,
+        lake_level: Option<f64>,
         collision: &mut BridgeCollision,
-    ) -> Structure {
+    ) -> Vec<Structure> {
         let [a, b] = self.ends;
         let d = [b[0] - a[0], b[1] - a[1]];
         let length = d[0].hypot(d[1]);
+        let fwd = [d[0] / length, d[1] / length];
         let side = [-d[1] / length, d[0] / length];
         let grade = [ground(a[0], a[1]), ground(b[0], b[1])];
         let rustic = self.name == BRIDGE_WAYS[0].1;
@@ -851,6 +930,9 @@ impl BridgeSite {
         let shoulder = half + parapet;
         let rise = length * if rustic { 0.11 } else { 0.065 };
         let y0 = grade[0].min(grade[1]) - 1.6;
+        let floor_y = lake_level.unwrap_or(y0 + 1.6);
+        let wall_h = if rustic { 0.60 } else { 0.64 };
+
         let top = |s: f64| grade[0] * (1.0 - s) + grade[1] * s + 4.0 * rise * s * (1.0 - s);
         let arch = |s: f64| {
             let u = (2.0 * s - 1.0).abs();
@@ -864,136 +946,772 @@ impl BridgeSite {
                 a[1] + s * d[1] + v * side[1],
             ]
         };
-        let mut mesh = MeshArrays::new(self.name);
-        let spans = (length / 0.66).ceil() as usize;
-        let face = srgb_hex(if rustic { 0x8c897a } else { 0xc0b9a6 });
-        let tread = srgb_hex(0x79746a);
+
+        let mut stone_mesh = MeshArrays::new(self.name);
+        let mut cobble_mesh = MeshArrays::new(&format!("{}:cobble", self.name));
+        let mut brick_mesh = rustic.then(|| MeshArrays::new(&format!("{}:brick-arch", self.name)));
+
+        let mut spans = (length / 0.55).ceil().max(13.0) as usize;
+        if spans % 2 == 0 {
+            spans += 1;
+        }
+        // Earthy SF red-chert/fieldstone base for 1893 Rustic Stone Bridge;
+        // weathered warm sandstone/limestone ashlar base for 1894 Roman Bridge.
+        let stone_base = srgb_hex(if rustic { 0x9a8272 } else { 0xc8bfab });
+        let cobble_base = srgb_hex(0x8d877d);
+        let brick_base = srgb_hex(0x8e4c3b);
+
         let push = |out: &mut Vec<Triangle>, q: [V3; 4]| {
             out.push([q[0], q[1], q[2]]);
             out.push([q[0], q[2], q[3]]);
         };
+
+        // 1. Main bridge spans: cobblestone deck, vaulted arch soffit, spandrels,
+        // inner parapets, collision envelopes, and Roman deck stringcourse molding.
         for i in 0..spans {
             let s0 = i as f64 / spans as f64;
             let s1 = (i + 1) as f64 / spans as f64;
             let (d0, d1) = (top(s0), top(s1));
             let (f0, f1) = (arch(s0), arch(s1));
-            let deck = [
+
+            // Walkable collision deck keeps the exact mapped clear width.
+            let col_deck = [
                 p(s0, -half, d0),
                 p(s0, half, d0),
                 p(s1, half, d1),
                 p(s1, -half, d1),
             ];
-            mesh.quad(
-                deck[0],
-                deck[1],
-                deck[2],
-                deck[3],
-                shade(tread, 0.93 + 0.13 * tree_hash(i as i64, 2, 68)),
+            push(&mut collision.deck, col_deck);
+
+            // Rendered cobble deck tucks 3 cm beneath the inner parapet bases (zero light seam).
+            let deck_v = half + 0.03;
+            let vis_deck = [
+                p(s0, -deck_v, d0),
+                p(s0, deck_v, d0),
+                p(s1, deck_v, d1),
+                p(s1, -deck_v, d1),
+            ];
+            oriented_quad(
+                &mut cobble_mesh,
+                vis_deck,
+                [0.0, 1.0, 0.0],
+                shade(cobble_base, 0.94 + 0.12 * tree_hash(i as i64, 2, 68)),
             );
-            push(&mut collision.deck, deck);
-            let color = shade(face, 0.76 + 0.35 * tree_hash(i as i64, 2, 56));
-            mesh.quad(
-                p(s0, -shoulder, f0),
-                p(s1, -shoulder, f1),
-                p(s1, shoulder, f1),
-                p(s0, shoulder, f0),
-                shade(color, 0.51),
-            );
+
+            // Vaulted arch barrel soffit (red brick on Rustic Stone Bridge, ashlar stone on Roman).
+            let soffit_w = shoulder - 0.01;
+            let df_ds = (f1 - f0) / ((s1 - s0) * length).max(1e-6);
+            let soffit_out = [df_ds * fwd[0], -1.0, df_ds * fwd[1]];
+            let soffit_q = [
+                p(s0, -soffit_w, f0),
+                p(s1, -soffit_w, f1),
+                p(s1, soffit_w, f1),
+                p(s0, soffit_w, f0),
+            ];
+            let block_var = 0.88 + 0.18 * tree_hash(i as i64, 2, 56);
+            if let Some(brick) = brick_mesh.as_mut() {
+                oriented_quad(
+                    brick,
+                    soffit_q,
+                    soffit_out,
+                    shade(brick_base, 0.86 + 0.16 * tree_hash(i as i64, 7, 61)),
+                );
+            } else {
+                oriented_quad(
+                    &mut stone_mesh,
+                    soffit_q,
+                    soffit_out,
+                    shade(stone_base, 0.82 * block_var),
+                );
+            }
+
+            let wall_col = shade(stone_base, block_var);
             for sign in [-1.0, 1.0] {
                 let outer = shoulder * sign;
                 let inner = half * sign;
-                let n = [side[0] * sign, 0.0, side[1] * sign];
-                let wall = [
-                    p(s0, outer, f0),
-                    p(s1, outer, f1),
-                    p(s1, outer, d1 + 0.59),
-                    p(s0, outer, d0 + 0.59),
-                ];
-                let wall = if sign > 0.0 {
-                    wall
-                } else {
-                    [wall[1], wall[0], wall[3], wall[2]]
-                };
-                mesh.quad_n(wall[0], wall[1], wall[2], wall[3], shade(color, 0.83), n);
-                // The rough arch stones project beyond the infill and run
-                // continuously above the line of the opening.
-                let lip = outer + sign * 0.065;
-                let arch_stone = [
-                    p(s0, lip, f0 + 0.035),
-                    p(s1, lip, f1 + 0.035),
-                    p(s1, lip, f1 + 0.43),
-                    p(s0, lip, f0 + 0.43),
-                ];
-                let t = if sign > 0.0 {
-                    arch_stone
-                } else {
-                    [arch_stone[1], arch_stone[0], arch_stone[3], arch_stone[2]]
-                };
-                mesh.quad_n(t[0], t[1], t[2], t[3], color, n);
-                let h0 = d0 + 0.66 + 0.06 * tree_hash(i as i64, 4, 70);
-                let h1 = d1 + 0.66 + 0.06 * tree_hash(i as i64 + 1, 4, 70);
-                let rail = [
+                let n_out = [side[0] * sign, 0.0, side[1] * sign];
+                let n_in = [-n_out[0], 0.0, -n_out[2]];
+
+                // Exterior spandrel + parapet masonry face.
+                oriented_quad(
+                    &mut stone_mesh,
+                    [
+                        p(s0, outer, f0),
+                        p(s1, outer, f1),
+                        p(s1, outer, d1 + wall_h),
+                        p(s0, outer, d0 + wall_h),
+                    ],
+                    n_out,
+                    shade(wall_col, 0.92),
+                );
+
+                // Inner parapet face tucked cleanly into the cobble deck.
+                oriented_quad(
+                    &mut stone_mesh,
+                    [
+                        p(s0, inner, d0 - 0.04),
+                        p(s1, inner, d1 - 0.04),
+                        p(s1, inner, d1 + wall_h),
+                        p(s0, inner, d0 + wall_h),
+                    ],
+                    n_in,
+                    shade(wall_col, 0.96),
+                );
+
+                // Parapet collision barrier matches full waist-high coping crest.
+                let rail_col = [
                     p(s0, inner, d0),
                     p(s1, inner, d1),
-                    p(s1, inner, h1),
-                    p(s0, inner, h0),
+                    p(s1, inner, d1 + wall_h + 0.16),
+                    p(s0, inner, d0 + wall_h + 0.16),
                 ];
-                let rail = if sign < 0.0 {
-                    rail
+                let rail_col = if sign < 0.0 {
+                    rail_col
                 } else {
-                    [rail[1], rail[0], rail[3], rail[2]]
+                    [rail_col[1], rail_col[0], rail_col[3], rail_col[2]]
                 };
-                mesh.quad_n(
-                    rail[0],
-                    rail[1],
-                    rail[2],
-                    rail[3],
-                    shade(color, 0.92),
-                    n.map(|x| -x),
-                );
-                push(&mut collision.parapets, rail);
-                let cap = [
-                    p(s0, outer, h0),
-                    p(s1, outer, h1),
-                    p(s1, inner, h1),
-                    p(s0, inner, h0),
-                ];
-                let cap = if sign < 0.0 {
-                    cap
-                } else {
-                    [cap[1], cap[0], cap[3], cap[2]]
-                };
-                mesh.quad_n(
-                    cap[0],
-                    cap[1],
-                    cap[2],
-                    cap[3],
-                    shade(color, 1.14),
-                    [0.0, 1.0, 0.0],
-                );
-                // A short bevel makes the parapet's silhouette and stone
-                // edges read from the lake and from the deck.
-                let bevel = [
-                    p(s0, outer, d0 + 0.59),
-                    p(s1, outer, d1 + 0.59),
-                    p(s1, outer, h1),
-                    p(s0, outer, h0),
-                ];
-                mesh.quad_n(bevel[0], bevel[1], bevel[2], bevel[3], color, n);
+                push(&mut collision.parapets, rail_col);
+
+                // Roman Bridge classical deck-level stringcourse / belt course molding.
+                if !rustic {
+                    let v_in = outer - sign * 0.02;
+                    let v_out = outer + sign * 0.062;
+                    let v_bevel = outer + sign * 0.046;
+                    let yb0 = d0 - 0.13;
+                    let yb1 = d1 - 0.13;
+                    let yt0 = d0 + 0.03;
+                    let yt1 = d1 + 0.03;
+                    solid_block(
+                        &mut stone_mesh,
+                        [
+                            p(s0, v_in, yb0),
+                            p(s1, v_in, yb1),
+                            p(s1, v_out, yb1),
+                            p(s0, v_out, yb0),
+                        ],
+                        [
+                            p(s0, v_in, yt0),
+                            p(s1, v_in, yt1),
+                            p(s1, v_bevel, yt1),
+                            p(s0, v_bevel, yt0),
+                        ],
+                        shade(stone_base, 1.04),
+                        1.08,
+                        0.74,
+                    );
+                }
             }
         }
-        Structure {
-            name: self.name.into(),
-            cast: true,
-            footway: false,
-            kit: None,
-            material: crate::data::Material {
-                surface: Some(if rustic { "park-masonry" } else { "lm-carved-limestone" }.into()),
-                surface_options: (!rustic).then(|| serde_json::json!({ "floorY": y0 + 1.6 })),
-                ..plain_material(0.89, 0.0, "sidewalk")
-            },
-            mesh: mesh.freeze(),
+
+        // Watertight abutment end bulkheads closing the arch underside at s = 0 and s = 1.
+        for (s_end, out_dir) in [(0.0, -1.0), (1.0, 1.0)] {
+            let y_top = top(s_end);
+            oriented_quad(
+                &mut stone_mesh,
+                [
+                    p(s_end, -shoulder, y0),
+                    p(s_end, shoulder, y0),
+                    p(s_end, shoulder, y_top),
+                    p(s_end, -shoulder, y_top),
+                ],
+                [fwd[0] * out_dir, 0.0, fwd[1] * out_dir],
+                shade(stone_base, 0.80),
+            );
         }
+
+        // 2. Sculpted 3D radial arch ring voussoirs + proud central trapezoidal keystone.
+        let s_min = 0.115;
+        let s_max = 0.885;
+        let mut n_v = ((length * (s_max - s_min)) / 0.50)
+            .round()
+            .clamp(11.0, 23.0) as usize;
+        if n_v % 2 == 0 {
+            n_v += 1;
+        }
+        let mid_v = n_v / 2;
+        let arch_radial = |s: f64| -> (f64, f64) {
+            let eps = 0.004;
+            let sa = (s - eps).max(0.111);
+            let sb = (s + eps).min(0.889);
+            let ds_m = (sb - sa) * length;
+            let dy = arch(sb) - arch(sa);
+            let l = ds_m.hypot(dy).max(1e-6);
+            (-dy / l, ds_m / l)
+        };
+
+        for vi in 0..n_v {
+            let is_key = vi == mid_v;
+            let gap_s = 0.007 / length;
+            let vs0 = s_min + (s_max - s_min) * (vi as f64 / n_v as f64) + gap_s;
+            let vs1 = s_min + (s_max - s_min) * ((vi + 1) as f64 / n_v as f64) - gap_s;
+            let (r0s, r0y) = arch_radial(vs0);
+            let (r1s, r1y) = arch_radial(vs1);
+            let (in_y0, in_y1) = (arch(vs0), arch(vs1));
+            // Slightly tuck intrados 1.5 cm inside the barrel curve so no light leaks.
+            let s_in0 = vs0 - 0.015 * r0s / length;
+            let y_in0 = in_y0 - 0.015 * r0y;
+            let s_in1 = vs1 - 0.015 * r1s / length;
+            let y_in1 = in_y1 - 0.015 * r1y;
+
+            for sign in [-1.0, 1.0] {
+                let outer = shoulder * sign;
+                let h_ring = if rustic {
+                    if is_key {
+                        0.56
+                    } else {
+                        0.38 + 0.12 * tree_hash(vi as i64, sign as i64, 301)
+                    }
+                } else if is_key {
+                    0.54
+                } else {
+                    0.40
+                };
+                let proj = if rustic {
+                    if is_key {
+                        0.115
+                    } else {
+                        0.072 + 0.026 * tree_hash(vi as i64, sign as i64, 302)
+                    }
+                } else if is_key {
+                    0.105
+                } else {
+                    0.064
+                };
+                let key_flare = if is_key {
+                    (if rustic { 0.042 } else { 0.036 }) / length
+                } else {
+                    0.0
+                };
+                let s_out0 = (vs0 + h_ring * r0s / length - key_flare).clamp(0.01, 0.99);
+                let s_out1 = (vs1 + h_ring * r1s / length + key_flare).clamp(0.01, 0.99);
+                let max_y0 = if rustic {
+                    top(s_out0) + wall_h - 0.03
+                } else if is_key {
+                    top(s_out0) + 0.04
+                } else {
+                    top(s_out0) - 0.14
+                };
+                let max_y1 = if rustic {
+                    top(s_out1) + wall_h - 0.03
+                } else if is_key {
+                    top(s_out1) + 0.04
+                } else {
+                    top(s_out1) - 0.14
+                };
+                let y_out0 = (in_y0 + h_ring * r0y).min(max_y0);
+                let y_out1 = (in_y1 + h_ring * r1y).min(max_y1);
+
+                let v_back = outer - sign * 0.03;
+                let v_front = outer + sign * proj;
+                let v_col = shade(
+                    stone_base,
+                    if is_key {
+                        1.07
+                    } else {
+                        0.93 + 0.15 * tree_hash(vi as i64, sign as i64, 305)
+                    },
+                );
+                solid_block(
+                    &mut stone_mesh,
+                    [
+                        p(s_in0, v_back, y_in0),
+                        p(s_in1, v_back, y_in1),
+                        p(s_in1, v_front, y_in1),
+                        p(s_in0, v_front, y_in0),
+                    ],
+                    [
+                        p(s_out0, v_back, y_out0),
+                        p(s_out1, v_back, y_out1),
+                        p(s_out1, v_front, y_out1),
+                        p(s_out0, v_front, y_out0),
+                    ],
+                    v_col,
+                    1.08,
+                    0.76,
+                );
+
+                // Classical molded cap crown atop the Roman Bridge keystone.
+                if !rustic && is_key {
+                    let cap_s0 = (s_out0 - 0.022 / length).clamp(0.01, 0.99);
+                    let cap_s1 = (s_out1 + 0.022 / length).clamp(0.01, 0.99);
+                    let v_cap = v_front + sign * 0.022;
+                    let yb = y_out0.min(y_out1) - 0.01;
+                    let yt = yb + 0.055;
+                    solid_block(
+                        &mut stone_mesh,
+                        [
+                            p(cap_s0, v_back, yb),
+                            p(cap_s1, v_back, yb),
+                            p(cap_s1, v_cap, yb),
+                            p(cap_s0, v_cap, yb),
+                        ],
+                        [
+                            p(cap_s0, v_back, yt),
+                            p(cap_s1, v_back, yt),
+                            p(cap_s1, v_front + sign * 0.008, yt),
+                            p(cap_s0, v_front + sign * 0.008, yt),
+                        ],
+                        shade(stone_base, 1.09),
+                        1.10,
+                        0.76,
+                    );
+                }
+            }
+        }
+
+        // 3. Sculpted overhanging parapet capstones (rugged boulder slabs on Rustic;
+        // classical 2-tier molded overhanging coping on Roman), running cleanly between corner piers.
+        let cap_pad = (0.12 / length).min(0.08);
+        let cap_span = (1.0 - 2.0 * cap_pad).max(0.2);
+        let cap_len = if rustic { 0.88 } else { 1.15 };
+        let n_caps = ((length * cap_span) / cap_len).round().max(5.0) as usize;
+        let cap_gap = (if rustic { 0.015 } else { 0.009 }) / length;
+        for ci in 0..n_caps {
+            let cs0 = cap_pad + cap_span * (ci as f64 / n_caps as f64) + cap_gap;
+            let cs1 = cap_pad + cap_span * ((ci + 1) as f64 / n_caps as f64) - cap_gap;
+            let yb0 = top(cs0) + wall_h - 0.015;
+            let yb1 = top(cs1) + wall_h - 0.015;
+            for sign in [-1.0, 1.0] {
+                let outer = shoulder * sign;
+                let inner = half * sign;
+                let c_col = shade(
+                    stone_base,
+                    0.96 + 0.14 * tree_hash(ci as i64, sign as i64, 405),
+                );
+                if rustic {
+                    let h_jit = tree_hash(ci as i64, sign as i64, 401);
+                    let o_jit = tree_hash(ci as i64, sign as i64, 402);
+                    let over_out = 0.055 + 0.028 * o_jit;
+                    let over_in = 0.025 + 0.015 * o_jit;
+                    let t_lo = 0.095 + 0.030 * h_jit;
+                    let t_hi = 0.045 + 0.032 * tree_hash(ci as i64, sign as i64, 403);
+                    let v0 = inner - sign * over_in;
+                    let v1 = outer + sign * over_out;
+                    // Lower overhanging rough-hewn flagstone slab.
+                    solid_block(
+                        &mut stone_mesh,
+                        [
+                            p(cs0, v0, yb0),
+                            p(cs1, v0, yb1),
+                            p(cs1, v1, yb1),
+                            p(cs0, v1, yb0),
+                        ],
+                        [
+                            p(cs0, v0 + sign * 0.014, yb0 + t_lo),
+                            p(cs1, v0 + sign * 0.014, yb1 + t_lo),
+                            p(cs1, v1 - sign * 0.018, yb1 + t_lo),
+                            p(cs0, v1 - sign * 0.018, yb0 + t_lo),
+                        ],
+                        c_col,
+                        1.06,
+                        0.72,
+                    );
+                    // Upper chamfered rugged boulder capstone crest.
+                    let in_s = 0.040 / length;
+                    let bs0 = (cs0 + in_s).min((cs0 + cs1) * 0.5);
+                    let bs1 = (cs1 - in_s).max((cs0 + cs1) * 0.5);
+                    let bv0 = v0 + sign * 0.038;
+                    let bv1 = v1 - sign * 0.045;
+                    let tv0 = bv0 + sign * 0.042;
+                    let tv1 = bv1 - sign * 0.045;
+                    solid_block(
+                        &mut stone_mesh,
+                        [
+                            p(bs0, bv0, yb0 + t_lo - 0.006),
+                            p(bs1, bv0, yb1 + t_lo - 0.006),
+                            p(bs1, bv1, yb1 + t_lo - 0.006),
+                            p(bs0, bv1, yb0 + t_lo - 0.006),
+                        ],
+                        [
+                            p(bs0 + in_s * 0.8, tv0, yb0 + t_lo + t_hi),
+                            p(bs1 - in_s * 0.8, tv0, yb1 + t_lo + t_hi),
+                            p(bs1 - in_s * 0.8, tv1, yb1 + t_lo + t_hi),
+                            p(bs0 + in_s * 0.8, tv1, yb0 + t_lo + t_hi),
+                        ],
+                        shade(c_col, 1.04),
+                        1.10,
+                        0.82,
+                    );
+                } else {
+                    // Classical Roman 2-tier molded overhanging cornice coping.
+                    let v0 = inner - sign * 0.038;
+                    let v1 = outer + sign * 0.068;
+                    let t_lo = 0.062;
+                    let t_hi = 0.058;
+                    solid_block(
+                        &mut stone_mesh,
+                        [
+                            p(cs0, v0, yb0),
+                            p(cs1, v0, yb1),
+                            p(cs1, v1, yb1),
+                            p(cs0, v1, yb0),
+                        ],
+                        [
+                            p(cs0, v0, yb0 + t_lo),
+                            p(cs1, v0, yb1 + t_lo),
+                            p(cs1, v1, yb1 + t_lo),
+                            p(cs0, v1, yb0 + t_lo),
+                        ],
+                        shade(c_col, 1.02),
+                        1.06,
+                        0.74,
+                    );
+                    let uv0 = inner - sign * 0.018;
+                    let uv1 = outer + sign * 0.036;
+                    let tv0 = uv0 + sign * 0.026;
+                    let tv1 = uv1 - sign * 0.028;
+                    solid_block(
+                        &mut stone_mesh,
+                        [
+                            p(cs0, uv0, yb0 + t_lo - 0.005),
+                            p(cs1, uv0, yb1 + t_lo - 0.005),
+                            p(cs1, uv1, yb1 + t_lo - 0.005),
+                            p(cs0, uv1, yb0 + t_lo - 0.005),
+                        ],
+                        [
+                            p(cs0, tv0, yb0 + t_lo + t_hi),
+                            p(cs1, tv0, yb1 + t_lo + t_hi),
+                            p(cs1, tv1, yb1 + t_lo + t_hi),
+                            p(cs0, tv1, yb0 + t_lo + t_hi),
+                        ],
+                        shade(c_col, 1.05),
+                        1.10,
+                        0.84,
+                    );
+                }
+            }
+        }
+
+        // 4. Corner piers, flared shoreline wing-wall abutments, terminal stone newel piers,
+        // and flared cobblestone approach aprons at BOTH shoreline ends.
+        let flare = if rustic {
+            26.0_f64.to_radians()
+        } else {
+            24.0_f64.to_radians()
+        };
+        let wing_len = if rustic { 2.25 } else { 2.10 };
+        let apron_len = 1.65_f64.min(length * 0.25);
+
+        for (end_idx, out_dir) in [(0usize, -1.0_f64), (1usize, 1.0_f64)] {
+            let e_pt = self.ends[end_idx];
+            let fwd_e = [out_dir * fwd[0], out_dir * fwd[1]];
+
+            // 4a. Flared cobblestone approach apron blending bridge end cleanly onto bank.
+            let apron_steps = 4usize;
+            let apron_xy = |u: f64, v_signed: f64| {
+                [
+                    e_pt[0] + u * fwd_e[0] + v_signed * side[0],
+                    e_pt[1] + u * fwd_e[1] + v_signed * side[1],
+                ]
+            };
+            let apron_y = |u: f64, v_signed: f64, t: f64| {
+                if t <= 1e-6 {
+                    return grade[end_idx];
+                }
+                let [wx, wz] = apron_xy(u, v_signed);
+                let g = ground(wx, wz);
+                let target = g + 0.050 * (1.0 - 0.70 * t);
+                let blend = t * t * (3.0 - 2.0 * t);
+                grade[end_idx] * (1.0 - blend) + target * blend
+            };
+            let apron_hw = |u: f64| half + 0.03 + (u - 0.34).max(0.0) * flare.tan();
+            for k in 0..apron_steps {
+                let t0 = k as f64 / apron_steps as f64;
+                let t1 = (k + 1) as f64 / apron_steps as f64;
+                let (u0, u1) = (apron_len * t0, apron_len * t1);
+                let (hw0, hw1) = (apron_hw(u0), apron_hw(u1));
+                let c00 = apron_xy(u0, -hw0);
+                let c10 = apron_xy(u1, -hw1);
+                let c11 = apron_xy(u1, hw1);
+                let c01 = apron_xy(u0, hw0);
+                let y00 = apron_y(u0, -hw0, t0);
+                let y10 = apron_y(u1, -hw1, t1);
+                let y11 = apron_y(u1, hw1, t1);
+                let y01 = apron_y(u0, hw0, t0);
+                let col = shade(
+                    cobble_base,
+                    0.93 + 0.11 * tree_hash(end_idx as i64 * 10 + k as i64, 5, 73),
+                );
+                let skirt = 0.14;
+                solid_block(
+                    &mut cobble_mesh,
+                    [
+                        [c00[0], y00 - skirt, c00[1]],
+                        [c10[0], y10 - skirt, c10[1]],
+                        [c11[0], y11 - skirt, c11[1]],
+                        [c01[0], y01 - skirt, c01[1]],
+                    ],
+                    [
+                        [c00[0], y00, c00[1]],
+                        [c10[0], y10, c10[1]],
+                        [c11[0], y11, c11[1]],
+                        [c01[0], y01, c01[1]],
+                    ],
+                    col,
+                    1.0,
+                    0.75,
+                );
+            }
+
+            // 4b. Left & right corner piers, flared wing walls, and terminal shore piers.
+            for sign in [-1.0_f64, 1.0_f64] {
+                let lat_e = [sign * side[0], sign * side[1]];
+                let pt_e = |u: f64, v: f64, y: f64| {
+                    [
+                        e_pt[0] + u * fwd_e[0] + v * lat_e[0],
+                        y,
+                        e_pt[1] + u * fwd_e[1] + v * lat_e[1],
+                    ]
+                };
+
+                // Corner bridge pier / classical pilaster at transition to wing wall.
+                let pier_out = if rustic { 0.085 } else { 0.105 };
+                let pier_u0 = -0.14;
+                let pier_u1 = 0.40;
+                let pier_v0 = half - 0.01;
+                let pier_v1 = shoulder + pier_out;
+                let pier_c = pt_e(0.5 * (pier_u0 + pier_u1), 0.5 * (pier_v0 + pier_v1), 0.0);
+                let pier_bot = (ground(pier_c[0], pier_c[2]) - 1.25).min(y0);
+                let pier_top = grade[end_idx] + wall_h + if rustic { 0.14 } else { 0.18 };
+                let pier_col = shade(
+                    stone_base,
+                    0.96 + 0.08 * tree_hash(end_idx as i64, sign as i64, 501),
+                );
+                solid_block(
+                    &mut stone_mesh,
+                    [
+                        pt_e(pier_u0, pier_v0, pier_bot),
+                        pt_e(pier_u1, pier_v0, pier_bot),
+                        pt_e(pier_u1, pier_v1, pier_bot),
+                        pt_e(pier_u0, pier_v1, pier_bot),
+                    ],
+                    [
+                        pt_e(pier_u0, pier_v0, pier_top),
+                        pt_e(pier_u1, pier_v0, pier_top),
+                        pt_e(pier_u1, pier_v1, pier_top),
+                        pt_e(pier_u0, pier_v1, pier_top),
+                    ],
+                    pier_col,
+                    1.06,
+                    0.75,
+                );
+                // Overhanging pier cap + chamfered crown block.
+                let po = if rustic { 0.055 } else { 0.068 };
+                let pc_h = if rustic { 0.10 } else { 0.07 };
+                solid_block(
+                    &mut stone_mesh,
+                    [
+                        pt_e(pier_u0 - po, pier_v0 - po * 0.5, pier_top - 0.01),
+                        pt_e(pier_u1 + po, pier_v0 - po * 0.5, pier_top - 0.01),
+                        pt_e(pier_u1 + po, pier_v1 + po, pier_top - 0.01),
+                        pt_e(pier_u0 - po, pier_v1 + po, pier_top - 0.01),
+                    ],
+                    [
+                        pt_e(pier_u0 - po * 0.6, pier_v0 - po * 0.3, pier_top + pc_h),
+                        pt_e(pier_u1 + po * 0.6, pier_v0 - po * 0.3, pier_top + pc_h),
+                        pt_e(pier_u1 + po * 0.6, pier_v1 + po * 0.6, pier_top + pc_h),
+                        pt_e(pier_u0 - po * 0.6, pier_v1 + po * 0.6, pier_top + pc_h),
+                    ],
+                    shade(pier_col, 1.04),
+                    1.10,
+                    0.74,
+                );
+                // Stepped stone crown atop corner pier.
+                let crown_in = 0.07;
+                let crown_h = if rustic { 0.065 } else { 0.075 };
+                solid_block(
+                    &mut stone_mesh,
+                    [
+                        pt_e(pier_u0 + 0.01, pier_v0 + 0.02, pier_top + pc_h - 0.005),
+                        pt_e(pier_u1 - 0.01, pier_v0 + 0.02, pier_top + pc_h - 0.005),
+                        pt_e(pier_u1 - 0.01, pier_v1 - 0.01, pier_top + pc_h - 0.005),
+                        pt_e(pier_u0 + 0.01, pier_v1 - 0.01, pier_top + pc_h - 0.005),
+                    ],
+                    [
+                        pt_e(pier_u0 + crown_in, pier_v0 + crown_in, pier_top + pc_h + crown_h),
+                        pt_e(pier_u1 - crown_in, pier_v0 + crown_in, pier_top + pc_h + crown_h),
+                        pt_e(pier_u1 - crown_in, pier_v1 - crown_in, pier_top + pc_h + crown_h),
+                        pt_e(pier_u0 + crown_in, pier_v1 - crown_in, pier_top + pc_h + crown_h),
+                    ],
+                    shade(pier_col, 1.07),
+                    1.12,
+                    0.82,
+                );
+
+                // Flared shoreline wing-wall abutment descending smoothly into bank.
+                let w_dir = [
+                    flare.cos() * fwd_e[0] + flare.sin() * lat_e[0],
+                    flare.cos() * fwd_e[1] + flare.sin() * lat_e[1],
+                ];
+                let w_out = [
+                    -flare.sin() * fwd_e[0] + flare.cos() * lat_e[0],
+                    -flare.sin() * fwd_e[1] + flare.cos() * lat_e[1],
+                ];
+                let w_origin = [
+                    e_pt[0] + 0.34 * fwd_e[0] + half * lat_e[0],
+                    e_pt[1] + 0.34 * fwd_e[1] + half * lat_e[1],
+                ];
+                let pt_w = |l: f64, t_off: f64, y: f64| {
+                    [
+                        w_origin[0] + l * w_dir[0] + t_off * w_out[0],
+                        y,
+                        w_origin[1] + l * w_dir[1] + t_off * w_out[1],
+                    ]
+                };
+                let tip_pt = pt_w(wing_len, parapet * 0.5, 0.0);
+                let g_tip = ground(tip_pt[0], tip_pt[2]);
+                let start_top = grade[end_idx] + wall_h - 0.02;
+                let end_top = (g_tip + 0.44)
+                    .min(start_top - 0.14)
+                    .max(g_tip + 0.28);
+
+                let wing_segs = 4usize;
+                for wi in 0..wing_segs {
+                    let f0 = wi as f64 / wing_segs as f64;
+                    let f1 = (wi + 1) as f64 / wing_segs as f64;
+                    let (l0, l1) = (wing_len * f0, wing_len * f1);
+                    let ht0 = start_top * (1.0 - f0) + end_top * f0;
+                    let ht1 = start_top * (1.0 - f1) + end_top * f1;
+                    let mid_w = pt_w(0.5 * (l0 + l1), parapet * 0.5, 0.0);
+                    let w_bot = (ground(mid_w[0], mid_w[2]) - 1.25).min(y0 + 0.35);
+                    let w_col = shade(
+                        stone_base,
+                        0.92 + 0.12 * tree_hash(end_idx as i64 * 10 + wi as i64, sign as i64, 520),
+                    );
+                    solid_block(
+                        &mut stone_mesh,
+                        [
+                            pt_w(l0, 0.0, w_bot),
+                            pt_w(l1, 0.0, w_bot),
+                            pt_w(l1, parapet, w_bot),
+                            pt_w(l0, parapet, w_bot),
+                        ],
+                        [
+                            pt_w(l0, 0.0, ht0),
+                            pt_w(l1, 0.0, ht1),
+                            pt_w(l1, parapet, ht1),
+                            pt_w(l0, parapet, ht0),
+                        ],
+                        w_col,
+                        1.04,
+                        0.74,
+                    );
+                    // Wing-wall inner collision barrier oriented inward toward the approach walkway.
+                    let mut w_col_q = [
+                        pt_w(l0, 0.0, w_bot.max(ht0 - 1.2)),
+                        pt_w(l1, 0.0, w_bot.max(ht1 - 1.2)),
+                        pt_w(l1, 0.0, ht1 + 0.14),
+                        pt_w(l0, 0.0, ht0 + 0.14),
+                    ];
+                    let wn = cross(sub(w_col_q[1], w_col_q[0]), sub(w_col_q[3], w_col_q[0]));
+                    if wn[0] * (-w_out[0]) + wn[2] * (-w_out[1]) < 0.0 {
+                        w_col_q = [w_col_q[1], w_col_q[0], w_col_q[3], w_col_q[2]];
+                    }
+                    push(&mut collision.parapets, w_col_q);
+
+                    // Overhanging wing-wall coping capstone.
+                    let wo = if rustic { 0.055 } else { 0.060 };
+                    let cap_h = if rustic { 0.12 } else { 0.10 };
+                    let g_l = 0.010;
+                    solid_block(
+                        &mut stone_mesh,
+                        [
+                            pt_w(l0 + g_l, -wo * 0.6, ht0 - 0.015),
+                            pt_w(l1 - g_l, -wo * 0.6, ht1 - 0.015),
+                            pt_w(l1 - g_l, parapet + wo, ht1 - 0.015),
+                            pt_w(l0 + g_l, parapet + wo, ht0 - 0.015),
+                        ],
+                        [
+                            pt_w(l0 + g_l, -wo * 0.25, ht0 + cap_h),
+                            pt_w(l1 - g_l, -wo * 0.25, ht1 + cap_h),
+                            pt_w(l1 - g_l, parapet + wo * 0.55, ht1 + cap_h),
+                            pt_w(l0 + g_l, parapet + wo * 0.55, ht0 + cap_h),
+                        ],
+                        shade(w_col, 1.06),
+                        1.10,
+                        0.74,
+                    );
+                }
+
+                // Grounded terminal shoreline newel pier / stone bollard at flared wing end.
+                let tip_len = if rustic { 0.56 } else { 0.46 };
+                let tl0 = wing_len - 0.06;
+                let tl1 = wing_len + tip_len;
+                let tw0 = -0.06;
+                let tw1 = parapet + 0.10;
+                let tip_bot = (g_tip - 1.30).min(y0 + 0.45);
+                let tip_top = end_top + if rustic { 0.16 } else { 0.18 };
+                let tip_col = shade(stone_base, 0.98);
+                solid_block(
+                    &mut stone_mesh,
+                    [
+                        pt_w(tl0, tw0, tip_bot),
+                        pt_w(tl1, tw0, tip_bot),
+                        pt_w(tl1, tw1, tip_bot),
+                        pt_w(tl0, tw1, tip_bot),
+                    ],
+                    [
+                        pt_w(tl0, tw0, tip_top),
+                        pt_w(tl1, tw0, tip_top),
+                        pt_w(tl1, tw1, tip_top),
+                        pt_w(tl0, tw1, tip_top),
+                    ],
+                    tip_col,
+                    1.06,
+                    0.74,
+                );
+                let to = 0.05;
+                let tc_h = if rustic { 0.09 } else { 0.075 };
+                solid_block(
+                    &mut stone_mesh,
+                    [
+                        pt_w(tl0 - to, tw0 - to, tip_top - 0.01),
+                        pt_w(tl1 + to, tw0 - to, tip_top - 0.01),
+                        pt_w(tl1 + to, tw1 + to, tip_top - 0.01),
+                        pt_w(tl0 - to, tw1 + to, tip_top - 0.01),
+                    ],
+                    [
+                        pt_w(tl0 + 0.03, tw0 + 0.03, tip_top + tc_h),
+                        pt_w(tl1 - 0.03, tw0 + 0.03, tip_top + tc_h),
+                        pt_w(tl1 - 0.03, tw1 - 0.03, tip_top + tc_h),
+                        pt_w(tl0 + 0.03, tw1 - 0.03, tip_top + tc_h),
+                    ],
+                    shade(tip_col, 1.06),
+                    1.12,
+                    0.76,
+                );
+            }
+        }
+
+        let mut out = Vec::with_capacity(if rustic { 3 } else { 2 });
+        out.push(bridge_structure(
+            self.name.into(),
+            if rustic {
+                "park-bridge-rustic"
+            } else {
+                "park-bridge-roman"
+            },
+            if rustic { 0.90 } else { 0.86 },
+            floor_y,
+            stone_mesh,
+        ));
+        out.push(bridge_structure(
+            format!("{}:cobble", self.name),
+            "park-bridge-cobble",
+            0.88,
+            floor_y,
+            cobble_mesh,
+        ));
+        if let Some(brick) = brick_mesh {
+            out.push(bridge_structure(
+                format!("{}:brick-arch", self.name),
+                "park-bridge-brick",
+                0.90,
+                floor_y,
+                brick,
+            ));
+        }
+        out
     }
 }
 
@@ -1046,5 +1764,123 @@ mod grove_tests {
             counts.iter().all(|&n| n > 10),
             "lakeshore species counts {counts:?}"
         );
+    }
+
+    #[test]
+    fn rustic_and_roman_bridges_emit_distinct_4k_surfaces_sculpted_details_and_intact_collision() {
+        let lake_y = 66.25;
+        let ground = |x: f64, _z: f64| lake_y + 0.85 + 0.015 * x;
+
+        for (name, want_stone, want_brick) in [
+            (BRIDGE_WAYS[0].1, "park-bridge-rustic", true),
+            (BRIDGE_WAYS[1].1, "park-bridge-roman", false),
+        ] {
+            let site = BridgeSite {
+                name,
+                ends: [[0.0, 0.0], [16.0, 0.0]],
+                clear_width: 3.4,
+            };
+            let mut col = BridgeCollision::default();
+            let parts = site.build(&ground, Some(lake_y), &mut col);
+
+            let surfaces: Vec<Option<&str>> = parts
+                .iter()
+                .map(|s| s.material.surface.as_deref())
+                .collect();
+            assert!(
+                surfaces.contains(&Some(want_stone)),
+                "{name}: missing {want_stone} in {surfaces:?}"
+            );
+            assert!(
+                surfaces.contains(&Some("park-bridge-cobble")),
+                "{name}: missing park-bridge-cobble in {surfaces:?}"
+            );
+            assert_eq!(
+                surfaces.contains(&Some("park-bridge-brick")),
+                want_brick,
+                "{name}: unexpected brick arch surface presence in {surfaces:?}"
+            );
+
+            for part in &parts {
+                assert_eq!(
+                    part.material
+                        .surface_options
+                        .as_ref()
+                        .and_then(|o| o.get("floorY"))
+                        .and_then(|v| v.as_f64()),
+                    Some(lake_y),
+                    "{}: floorY must carry exact lake waterline",
+                    part.name
+                );
+                assert!(part.mesh.triangles() > 0, "{} has no triangles", part.name);
+                assert!(
+                    part.mesh.positions.iter().all(|v| v.is_finite())
+                        && part.mesh.normals.iter().all(|v| v.is_finite()),
+                    "{} has non-finite geometry",
+                    part.name
+                );
+                for n in part.mesh.normals.chunks_exact(3) {
+                    let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+                    assert!((len - 1.0).abs() < 1e-3, "{} non-unit normal {n:?}", part.name);
+                }
+            }
+
+            // Verify sculpted architecture on the primary masonry mesh:
+            // - protruding arch keystone/voussoirs & overhanging capstones exceed bare shoulder
+            // - flared shoreline wing-wall abutments extend well past both bridge ends (x < -1.5, x > 17.5)
+            //   and flare outward well past the bridge shoulder (|z| > shoulder + 0.5)
+            let stone = &parts[0].mesh;
+            let half = site.clear_width * 0.5;
+            let shoulder = half + if want_brick { 0.47 } else { 0.32 };
+            let mut min_x = f32::INFINITY;
+            let mut max_x = f32::NEG_INFINITY;
+            let mut max_abs_z_mid = 0.0_f32;
+            let mut max_abs_z_wing = 0.0_f32;
+            for p in stone.positions.chunks_exact(3) {
+                min_x = min_x.min(p[0]);
+                max_x = max_x.max(p[0]);
+                if (6.5..=9.5).contains(&p[0]) {
+                    max_abs_z_mid = max_abs_z_mid.max(p[2].abs());
+                }
+                if p[0] < -0.5 || p[0] > 16.5 {
+                    max_abs_z_wing = max_abs_z_wing.max(p[2].abs());
+                }
+            }
+            assert!(
+                min_x < -1.8 && max_x > 17.8,
+                "{name}: flared wing walls must extend cleanly onto both banks (x in {min_x:.2}..{max_x:.2})"
+            );
+            assert!(
+                f64::from(max_abs_z_mid) > shoulder + 0.08,
+                "{name}: keystone/voussoirs & capstones must protrude past spandrel shoulder ({max_abs_z_mid:.3} vs {shoulder:.3})"
+            );
+            assert!(
+                f64::from(max_abs_z_wing) > shoulder + 0.55,
+                "{name}: wing walls must flare outward past shoulder ({max_abs_z_wing:.3} vs {shoulder:.3})"
+            );
+
+            // Verify cobblestone approach aprons extend beyond both ends of the span.
+            let cobble = &parts[1].mesh;
+            let c_min_x = cobble.positions.chunks_exact(3).map(|p| p[0]).fold(f32::INFINITY, f32::min);
+            let c_max_x = cobble.positions.chunks_exact(3).map(|p| p[0]).fold(f32::NEG_INFINITY, f32::max);
+            assert!(
+                c_min_x < -1.0 && c_max_x > 17.0,
+                "{name}: cobble approach aprons must extend past bridge ends ({c_min_x:.2}..{c_max_x:.2})"
+            );
+
+            // Verify collision deck & parapets stay intact and continuous across the clear width.
+            assert!(col.deck.len() >= 26, "{name}: collision deck too sparse");
+            assert!(col.parapets.len() >= 52, "{name}: collision parapets too sparse");
+            for tri in &col.deck {
+                let n = cross(sub(tri[1], tri[0]), sub(tri[2], tri[0]));
+                assert!(n[1] > 0.0, "{name}: collision deck triangle must face upward");
+                for v in tri {
+                    assert!(
+                        v[2].abs() <= half + 1e-6,
+                        "{name}: deck collision width exceeded clear_width ({v:?})"
+                    );
+                }
+            }
+        }
     }
 }
