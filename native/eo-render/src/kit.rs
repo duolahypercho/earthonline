@@ -508,48 +508,41 @@ pub fn kit_floor(kc: &KitCity, streets: &eo_street::StreetWorld, b: u32) -> (eo_
     (floor, foundation, front)
 }
 
-/// The smallest stepped-front projection `front_apron` paves (m out of the front
-/// edge, and its area in m²): below them the outline is the drawn wall.
-const APRON_MIN_OUT_M: f64 = 0.1;
-const APRON_MIN_AREA_M2: f64 = 0.1;
+/// The smallest slab drawn (m²).
+const SLAB_MIN_AREA_M2: f64 = 0.1;
+/// How far the slab's top lies under the floor (m): under the street's paving,
+/// which with `--front-walk-floor` runs on into the outline at the floor's
+/// level and draws its visible part in the walk's own concrete; the slab shows
+/// only where the paving does not reach (deeper inside the house).
+const SLAB_BELOW_FLOOR_M: f64 = 0.03;
 
-/// (`--front-walk-floor`) The part of a kit building's outline in front of its
-/// archetype front edge: a stepped front's projecting bay or garage, which the
-/// facade drawn on the front edge leaves out and the street pass leaves
-/// unpaved (it is inside the outline). The outline clipped to the front edge's
-/// outer side, or None when it does not stand proud of it.
-pub fn front_apron(ring: &[[f64; 2]], e: &eo_street::grounding::FrontEdge) -> Option<Vec<[f64; 2]>> {
+/// (`--front-walk-floor`) A kit building's foundation slab: its whole outline,
+/// floored at the floor. The street pass paves up to the outline and no further,
+/// and the walls the kit draws stand inside it where it straightens a stepped or
+/// notched outline (a bay or garage projecting past the archetype front edge, a
+/// notch in a back wall) or cuts a recess (an entry, a stair porch, a garage):
+/// without the slab those strips stood over the lowered ground inside the
+/// outline (dark pits at a wall's foot). Inside closed walls it is hidden. The
+/// outline without its closing point, or None for a sliver.
+pub fn footprint_slab(ring: &[[f64; 2]]) -> Option<Vec<[f64; 2]>> {
     let r = eo_street::grounding::open_ring(ring);
-    let out = |p: [f64; 2]| (p[0] - e.start[0]) * e.n[0] + (p[1] - e.start[1]) * e.n[1];
-    if r.len() < 3 || r.iter().map(|p| out(*p)).fold(f64::MIN, f64::max) < APRON_MIN_OUT_M {
-        return None;
-    }
-    let mut clip = vec![];
-    for k in 0..r.len() {
+    let area = (0..r.len()).map(|k| {
         let (a, b) = (r[k], r[(k + 1) % r.len()]);
-        let (da, db) = (out(a), out(b));
-        if da >= 0.0 {
-            clip.push(a);
-        }
-        if (da >= 0.0) != (db >= 0.0) {
-            let t = da / (da - db);
-            clip.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
-        }
-    }
-    let area = (0..clip.len()).map(|k| {
-        let (a, b) = (clip[k], clip[(k + 1) % clip.len()]);
         a[0] * b[1] - b[0] * a[1]
     });
-    (clip.len() >= 3 && area.sum::<f64>().abs() / 2.0 >= APRON_MIN_AREA_M2).then_some(clip)
+    (r.len() >= 3 && area.sum::<f64>().abs() / 2.0 >= SLAB_MIN_AREA_M2).then_some(r)
 }
 
-/// A flat polygon at `y` as triangles facing both ways (a front apron).
+/// A flat polygon at `y` as triangles facing both ways (a foundation slab), its
+/// normal straight up (a kit vertex's packed normal: 0 does not decode to up,
+/// and the paving drew black).
 fn apron_triangles(poly: &[[f64; 2]], y: f32, color: u32, verts: &mut Vec<Vertex>, idx: &mut Vec<u32>) {
     let mut tri: Vec<u32> = vec![];
     earcut::Earcut::<f64>::new().earcut(poly.iter().copied(), &[] as &[u32], &mut tri);
     let o = verts.len() as u32;
+    let up = eo_assets::glb::pack_normal(Vec3::Y);
     for p in poly {
-        verts.push(Vertex { pos: [p[0] as f32, y, p[1] as f32], normal: 0, color });
+        verts.push(Vertex { pos: [p[0] as f32, y, p[1] as f32], normal: up, color });
     }
     for t in tri.chunks_exact(3) {
         idx.extend_from_slice(&[o + t[0], o + t[1], o + t[2], o + t[0], o + t[2], o + t[1]]);
@@ -946,11 +939,11 @@ pub fn cook_tile(ctx: &CookContext, tile: u32) -> ([Pack; 2], CookStats) {
         let i = b as usize;
         let (base_y, skirt, apron) = match &set.streets {
             Some(sw) => {
-                let (floor, f, front) = kit_floor(kc, sw, b);
-                // (`--front-walk-floor`) the outline in front of the drawn wall, paved at the floor
+                let (floor, f, _) = kit_floor(kc, sw, b);
+                // (`--front-walk-floor`) the foundation slab: the outline floored at the floor
                 let apron = if eo_street::grounding::front_walk_floor() {
                     let ring: Vec<[f64; 2]> = kc.records[i].polygon.iter().map(|p| [p.x, p.z]).collect();
-                    front.and_then(|e| front_apron(&ring, &e)).map(|p| (p, (floor.y + sw.o.frontage_lift) as f32))
+                    footprint_slab(&ring).map(|p| (p, (floor.y - SLAB_BELOW_FLOOR_M) as f32))
                 } else {
                     None
                 };
@@ -1138,10 +1131,10 @@ pub fn cook_tile(ctx: &CookContext, tile: u32) -> ([Pack; 2], CookStats) {
                     splits.push((split_start, pack.indices.len() as u32 - split_start, skirt_pal));
                 }
             }
-            // (`--front-walk-floor`) a stepped front's projection paved at the floor, as the
-            // skirt's concrete (none without it: the packs as before).
+            // (`--front-walk-floor`) the foundation slab at the floor, as the skirt's concrete
+            // (none without it: the packs as before).
             if let Some((poly, y)) = &apron {
-                let color = 0xd8d8d8 | ((skirt_pal as u32) << 24);
+                let color = 0xffffff | ((skirt_pal as u32) << 24);
                 let (mut av, mut ai) = (vec![], vec![]);
                 apron_triangles(poly, *y, color, &mut av, &mut ai);
                 if !ai.is_empty() {
@@ -1231,7 +1224,7 @@ pub fn inputs_key_with(repo_root: &Path, palette: &[String], streets: bool, stre
         // Slice 4: floors and skirts stand on the street surface.
         h.update(eo_street::STREET_PORT_VERSION.as_bytes());
         h.update(eo_street::STREET_SOURCE_HASH.as_bytes());
-        // (`--front-walk-floor`) floors raised to the walk and stepped fronts paved (off: the key is unchanged)
+        // (`--front-walk-floor`) floors raised to the walk and foundation slabs (off: the key is unchanged)
         let walk = eo_street::grounding::cache_tag();
         if !walk.is_empty() {
             h.update(walk.as_bytes());

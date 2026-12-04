@@ -43,7 +43,7 @@ pub fn front_walk_floor() -> bool {
 
 /// A tag for the kit tile cache key (empty when off: the key is unchanged).
 pub fn cache_tag() -> &'static str {
-    if front_walk_floor() { "front-walk-floor-v1" } else { "" }
+    if front_walk_floor() { "front-walk-floor-v5" } else { "" }
 }
 
 /// A footprint edge in world metres, `n` its outward normal.

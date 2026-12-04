@@ -1281,7 +1281,7 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --stucco-variety     Stucco row houses vary their fronts within their style, house to house (off in all presets)\n\
     --wall-palette-v2    The stucco wall palette measured from the street: fewer near-white rows (off in all presets)\n\
     --stucco-storey-heights Stucco rows as tall as SF Planning's measured garage + living storey + roof zone (off in all presets)\n\
-    --front-walk-floor   Kit floors raised to the walk beside their front; stepped fronts paved (off in all presets)\n\
+    --front-walk-floor   Kit floors raised to the walk beside their front; front yards paved to the facade; foundation slabs (off in all presets)\n\
     --street-pbr         Physically based street surfaces, aggregate, setts, walk relief & wear (--road-wear, --pavement-age, --grime, --street-life)\n\
     --street-survey      Surveyed street geometry: tapers, bikeways, parking & midblock crossings (--street-tapers, --bikeways, --survey-parking, --midblock-crossings)\n\
     --signals            Modelled traffic signals, mast arms, cabinets, signs & street furniture (--signal-light, --surveyed-furniture, --stand-ins, --poster-hoardings)\n\
@@ -1398,7 +1398,7 @@ pub fn street_pbr() -> bool {
 /// stucco row varies its facade within its style), `--wall-palette-v2` (the stucco palette
 /// measured from the street), `--stucco-storey-heights` (stucco rows at least as tall as
 /// the type's measured section) and `--front-walk-floor` (kit floors raised to the walk
-/// beside their front, stepped fronts paved), with their `--no-` forms. Sets the switch when `flag` is one of
+/// beside their front, front yards paved, foundation slabs), with their `--no-` forms. Sets the switch when `flag` is one of
 /// them and says so. Every argument parser (this one, `--play`, `--ui`, `--connect`) passes its
 /// flags here before any kit tile is cooked; their tags join the tile cache key, so off, the
 /// tiles are as before.

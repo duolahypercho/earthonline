@@ -76,7 +76,7 @@ fn front_walk_floor_lifts_the_sunk_houses_and_is_opt_in() {
 
     // On (a new street world: its tiles are drawn with the switch as it stands).
     eo_street::grounding::set_front_walk_floor(true);
-    assert_eq!(eo_street::grounding::cache_tag(), "front-walk-floor-v1");
+    assert_eq!(eo_street::grounding::cache_tag(), "front-walk-floor-v5");
     let on = floors(&kc, &street_world(&city, &elev), &picks);
     eprintln!("on {:.2} m", sunk(&on));
     assert!(sunk(&on) <= BURIED_TOL_M, "on, a house is {:.2} m below its walk", sunk(&on));

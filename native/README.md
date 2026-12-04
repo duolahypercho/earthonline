@@ -1458,10 +1458,14 @@ paving beside its front (`front_walk_level`, the median over the floor
 probes of the first drawn surface past the outlines) is raised to it, by at
 most `frontClampM`, never lowered. With it the front yard's paving is read
 every metre along a span (`FRONTAGE_SAMPLE_M`) instead of at the span's two
-frames, so it reaches each house's own facade. And a stepped front's
-projection (the outline in front of the archetype front edge, which the
-drawn wall leaves out) is paved at the floor in the skirt's concrete
-(eo-render `kit::front_apron`). Without it, houses stood up to 0.48 m below
+frames, so it reaches each house's own facade, and runs on into the
+outline up to 6 m (`FRONTAGE_INTO_OUTLINE_M`) or until it leaves it: where
+the kit's walls stand inside the outline (a straightened stepped or notched
+outline, an entry, stair or garage recess) the strip is paved in the walk's
+own concrete, level with the yard; it had stood over the lowered ground
+inside the outline as a dark pit. Under it each house's outline is floored
+3 cm below its floor, a foundation slab (eo-render `kit::footprint_slab`),
+showing only where the paving does not reach. Without it, houses stood up to 0.48 m below
 the walk with a strip of lowered ground against their wall; on the 37th
 Avenue block every street-front house now stands at or above its walk
 (`eo-render/tests/front_walk_floor.rs`; probe:

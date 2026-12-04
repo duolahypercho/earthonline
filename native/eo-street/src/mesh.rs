@@ -39,6 +39,10 @@ pub(crate) use apron::Apron;
 /// not a street standard.
 const FRONTAGE_SAMPLE_M: f64 = 1.0;
 const FRONTAGE_SAMPLES_MAX: f64 = 64.0;
+/// (`--front-walk-floor`) How far the frontage runs on into a building's
+/// outline (m): the deepest recess a front cuts (a stucco row's stair porch,
+/// about 5 m), with room to spare; it stops sooner where it leaves the outline.
+const FRONTAGE_INTO_OUTLINE_M: f64 = 6.0;
 
 use crate::plan::{self, Approach, CurbStation, Entry, Frame, Node, RampWin};
 use crate::{Layer, StreetWorld};
@@ -781,7 +785,22 @@ impl StreetWorld {
             let x = f.x + f.nx * u * f.miter;
             let z = f.z + f.nz * u * f.miter;
             if self.buildings.contains(x, z) {
-                return if t <= limit + o.frontage_past_line + 1e-6 || to_line.is_none() { t } else { to_line.unwrap_or(0.0) };
+                let met = if t <= limit + o.frontage_past_line + 1e-6 || to_line.is_none() { t } else { return to_line.unwrap_or(0.0) };
+                // (`--front-walk-floor`) on into the outline, up to FRONTAGE_INTO_OUTLINE_M or
+                // until it leaves it: the recesses and the strips the kit's straightened walls
+                // leave inside it are paved in the walk's own concrete, level with the yard.
+                if !crate::grounding::front_walk_floor() {
+                    return met;
+                }
+                let mut d = met;
+                while d < met + FRONTAGE_INTO_OUTLINE_M {
+                    let u = side * (base + d + step);
+                    if !self.buildings.contains(f.x + f.nx * u * f.miter, f.z + f.nz * u * f.miter) {
+                        break;
+                    }
+                    d += step;
+                }
+                return d;
             }
             if self.on_other_carriageway(x, z, ei) {
                 return if t <= limit { 0.0 } else { to_line.unwrap_or(0.0) };
