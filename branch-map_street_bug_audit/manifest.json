@@ -1,0 +1,82 @@
+{
+  "title": "SF Street Bug Fixes & Streetscape Overhaul",
+  "base": "ab669f4b (--play-look)",
+  "after": "f1d01ddf (--play-look --streetscape --streetscape-look)",
+  "createdAt": "2026-12-04T21:16:20.869171+00:00",
+  "diffThreshold": 24,
+  "embedded": false,
+  "pairs": [
+    {
+      "id": "holladay-ave-miter-doorstep",
+      "name": "Holladay Ave Miter & Doorstep",
+      "note": "Replaces stray lane blotch and jagged doorstep apron with continuous CA MUTCD double-yellow centerline, curved curb top, and scored concrete slabs into the steps.",
+      "before": "before/holladay-ave-miter-doorstep.png",
+      "after": "after/holladay-ave-miter-doorstep.png",
+      "beforeSHA256": "c4cc32ba94f0935a7adfb41e99c028c79c2d062973950061ca423533c346b028",
+      "afterSHA256": "ee63e869eb9552257ebd805fe156e3aa9434390820712236fed7bc251afd4198",
+      "identical": false,
+      "changedPercent": 28.08,
+      "diff": "diff/holladay-ave-miter-doorstep.png"
+    },
+    {
+      "id": "presidio-pkwy-viaduct-slot-taper",
+      "name": "Presidio Pkwy Viaduct-Slot Taper",
+      "note": "Seals the hollow grass-filled chasm with a flush squared concrete median deck (0/501,600 green roadway px) and removes the floating concrete bar crossing the right lanes.",
+      "before": "before/presidio-pkwy-viaduct-slot-taper.png",
+      "after": "after/presidio-pkwy-viaduct-slot-taper.png",
+      "beforeSHA256": "000440daea5d468268eb6faf154f2822e46da1cde279c132191f722e08b29618",
+      "afterSHA256": "c6607473f998478a5332aded43367d99da821a376a89f87104b75b8d14e34ecb",
+      "identical": false,
+      "changedPercent": 61.96,
+      "diff": "diff/presidio-pkwy-viaduct-slot-taper.png"
+    },
+    {
+      "id": "geneva-ave-lane-drop-taper",
+      "name": "Geneva Ave Lane-Drop Taper",
+      "note": "Removes the concrete sidewalk wedge jutting into the intersection and centerline weeds, restoring full open asphalt lanes, crisp markings, and a green bike lane.",
+      "before": "before/geneva-ave-lane-drop-taper.png",
+      "after": "after/geneva-ave-lane-drop-taper.png",
+      "beforeSHA256": "adea5ed49578aa83013955619c7205931c09a746bc9c2cdb205b91449a869cce",
+      "afterSHA256": "956ed19f7e66b72947ab127951600dd8ed367d17d9adf13e3f8ff1eec00235e7",
+      "identical": false,
+      "changedPercent": 49.24,
+      "diff": "diff/geneva-ave-lane-drop-taper.png"
+    },
+    {
+      "id": "market-st-2nd-st-transit-corridor",
+      "name": "Market St & 2nd St Transit Corridor",
+      "note": "Moves Muni streetcar rails off the pedestrian sidewalk into a dedicated street concrete trackway and removes the diagonal sidewalk bleed spike.",
+      "before": "before/market-st-2nd-st-transit-corridor.png",
+      "after": "after/market-st-2nd-st-transit-corridor.png",
+      "beforeSHA256": "3ea4e05f7e435ef2e923fc4f67cf8f937cc3a61724af4113bfdc06faecc021b8",
+      "afterSHA256": "677e09fed7917c36a998dc85793e2c08866caf4ecab4f4f8a93664ef01a6e07d",
+      "identical": false,
+      "changedPercent": 34.58,
+      "diff": "diff/market-st-2nd-st-transit-corridor.png"
+    },
+    {
+      "id": "polk-fell-markings-bike-lanes",
+      "name": "Polk & Fell Markings & Bike Lanes",
+      "note": "Replaces cramped faded curbside strip with full-width green CA MUTCD buffered bike lanes and clean intersection lane markings.",
+      "before": "before/polk-fell-markings-bike-lanes.png",
+      "after": "after/polk-fell-markings-bike-lanes.png",
+      "beforeSHA256": "6d930ca913bd7fff1bdbd17aa209acd8633a0f06c6afbe3209dec24503de5ca8",
+      "afterSHA256": "9e1c212df3e48cc138768c6aa523992a42749d9fea5de1f0dea05a0468c88701",
+      "identical": false,
+      "changedPercent": 56.72,
+      "diff": "diff/polk-fell-markings-bike-lanes.png"
+    },
+    {
+      "id": "ferry-building-market-st-plaza",
+      "name": "Ferry Building Market St Plaza",
+      "note": "Eliminates grey asphalt polygons bleeding and z-fighting across the cobblestone pedestrian plaza.",
+      "before": "before/ferry-building-market-st-plaza.png",
+      "after": "after/ferry-building-market-st-plaza.png",
+      "beforeSHA256": "dd69a725dcf1f289b2242bd3903243d48531f1aaaaad5c6c836d7aaa5c6a053f",
+      "afterSHA256": "cafb60ad0e44d9a31e59301780f118f4a217c3e3dadf3cf274eb4716cec860df",
+      "identical": false,
+      "changedPercent": 22.04,
+      "diff": "diff/ferry-building-market-st-plaza.png"
+    }
+  ]
+}

@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Evidence · SF Street Bug Fixes &amp; Streetscape Overhaul</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&display=swap">
+<style>
+:root{--bg:#F6F5F2;--panel:#FFF;--ink:#16161A;--muted:#5E5E66;--line:rgba(22,22,26,.12);--accent:#D9361E;--ok:#0A7A45;
+--sans:"Geist",ui-sans-serif,-apple-system,system-ui,sans-serif;--mono:"Geist Mono",ui-monospace,Menlo,monospace;--ease:cubic-bezier(.16,1,.3,1)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0E0E10;--panel:#17171A;--ink:#F2F2F0;--muted:#A0A0A8;--line:rgba(242,242,240,.12);--accent:#FF5A3C;--ok:#2BC77A}}
+:root[data-theme="dark"]{--bg:#0E0E10;--panel:#17171A;--ink:#F2F2F0;--muted:#A0A0A8;--line:rgba(242,242,240,.12);--accent:#FF5A3C;--ok:#2BC77A}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 var(--sans)}
+main{max-width:1440px;margin:0 auto;padding:clamp(24px,4vw,56px) 16px 80px}
+.mast{display:grid;gap:6px;border-bottom:2px solid var(--ink);padding-bottom:20px;margin-bottom:36px}
+.kicker{font:500 12px var(--mono);letter-spacing:.14em;text-transform:uppercase;color:var(--accent)}
+h1{font:600 clamp(28px,1rem + 3vw,52px)/1.05 var(--sans);letter-spacing:-.02em;margin:0}
+.meta{font:13px var(--mono);color:var(--muted)}
+.pair{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:20px;margin-bottom:28px;box-shadow:0 1px 0 rgba(0,0,0,.03),0 12px 32px -20px rgba(0,0,0,.25)}
+.pair header{display:flex;justify-content:space-between;align-items:baseline;gap:12px;flex-wrap:wrap}
+h2{margin:0;font:600 19px var(--sans)}.note{margin:6px 0 14px;color:var(--muted)}
+.chg{font:500 12px var(--mono);padding:3px 9px;border-radius:99px;background:color-mix(in oklab,var(--accent) 14%,transparent);color:var(--accent)}
+.chg[data-zero="true"]{background:color-mix(in oklab,var(--ok) 14%,transparent);color:var(--ok)}
+.tabs{display:flex;gap:4px;margin:10px 0 14px}
+.tabs button{font:500 13px var(--sans);color:var(--muted);background:none;border:1px solid transparent;border-radius:8px;padding:5px 11px;cursor:pointer;transition:background .15s var(--ease)}
+.tabs button:hover{background:var(--line)}.tabs button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.tabs button[aria-selected="true"]{color:var(--ink);border-color:var(--line);background:var(--bg)}
+.view>*{display:none}.view[data-view="side"] .v-side,.view[data-view="slide"] .v-slide,.view[data-view="diff"] .v-diff{display:grid}
+.v-side{grid-template-columns:1fr 1fr;gap:14px;margin:0}.v-side div{min-width:0}
+figcaption{font:500 12px var(--mono);color:var(--muted);margin-bottom:6px}
+img{max-width:100%;height:auto;display:block;border-radius:8px;border:1px solid var(--line)}
+.v-slide{position:relative;max-width:1100px}.v-slide>img{width:100%}
+.v-slide .top{position:absolute;inset:0;clip-path:inset(0 0 0 50%)}.v-slide .top img{width:100%}
+.v-slide input{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:ew-resize;margin:0}
+.v-slide .lb,.v-slide .la{position:absolute;top:10px;font:500 11px var(--mono);background:var(--ink);color:var(--bg);padding:2px 7px;border-radius:5px;pointer-events:none}
+.v-slide .lb{left:10px}.v-slide .la{right:10px}
+@media (max-width:760px){.v-side{grid-template-columns:1fr}}
+</style></head><body><main>
+<header class="mast"><span class="kicker">z-stack:evidence</span><h1>SF Street Bug Fixes &amp; Streetscape Overhaul</h1>
+<span class="meta">before ab669f4b (--play-look) → after f1d01ddf (--play-look --streetscape --streetscape-look) · 6 pair(s) · 2026-12-04 15:16</span></header>
+
+<section class="pair" aria-labelledby="h-holladay-ave-miter-doorstep">
+  <header>
+    <h2 id="h-holladay-ave-miter-doorstep">Holladay Ave Miter &amp; Doorstep</h2>
+    <span class="chg" data-zero="false">28.08% changed</span>
+  </header>
+  <p class="note">Replaces stray lane blotch and jagged doorstep apron with continuous CA MUTCD double-yellow centerline, curved curb top, and scored concrete slabs into the steps.</p>
+  <div class="tabs" role="tablist"><button role="tab" data-view="side" aria-selected="true">Side by side</button><button role="tab" data-view="slide">Slider</button><button role="tab" data-view="diff">Diff</button></div>
+  <div class="view" data-view="side">
+    <figure class="v-side"><div><figcaption>Before · ab669f4b (--play-look)</figcaption><img src="before/holladay-ave-miter-doorstep.png" alt="Before"></div>
+    <div><figcaption>After · f1d01ddf (--play-look --streetscape --streetscape-look)</figcaption><img src="after/holladay-ave-miter-doorstep.png" alt="After"></div></figure>
+    <div class="v-slide"><img src="before/holladay-ave-miter-doorstep.png" alt="Before"><div class="top"><img src="after/holladay-ave-miter-doorstep.png" alt="After"></div>
+      <input type="range" min="0" max="100" value="50" aria-label="Reveal after image"><span class="lb">Before</span><span class="la">After</span></div>
+    <img class="v-diff" src="diff/holladay-ave-miter-doorstep.png" alt="Changed pixels for Holladay Ave Miter &amp; Doorstep">
+  </div>
+</section>
+<section class="pair" aria-labelledby="h-presidio-pkwy-viaduct-slot-taper">
+  <header>
+    <h2 id="h-presidio-pkwy-viaduct-slot-taper">Presidio Pkwy Viaduct-Slot Taper</h2>
+    <span class="chg" data-zero="false">61.96% changed</span>
+  </header>
+  <p class="note">Seals the hollow grass-filled chasm with a flush squared concrete median deck (0/501,600 green roadway px) and removes the floating concrete bar crossing the right lanes.</p>
+  <div class="tabs" role="tablist"><button role="tab" data-view="side" aria-selected="true">Side by side</button><button role="tab" data-view="slide">Slider</button><button role="tab" data-view="diff">Diff</button></div>
+  <div class="view" data-view="side">
+    <figure class="v-side"><div><figcaption>Before · ab669f4b (--play-look)</figcaption><img src="before/presidio-pkwy-viaduct-slot-taper.png" alt="Before"></div>
+    <div><figcaption>After · f1d01ddf (--play-look --streetscape --streetscape-look)</figcaption><img src="after/presidio-pkwy-viaduct-slot-taper.png" alt="After"></div></figure>
+    <div class="v-slide"><img src="before/presidio-pkwy-viaduct-slot-taper.png" alt="Before"><div class="top"><img src="after/presidio-pkwy-viaduct-slot-taper.png" alt="After"></div>
+      <input type="range" min="0" max="100" value="50" aria-label="Reveal after image"><span class="lb">Before</span><span class="la">After</span></div>
+    <img class="v-diff" src="diff/presidio-pkwy-viaduct-slot-taper.png" alt="Changed pixels for Presidio Pkwy Viaduct-Slot Taper">
+  </div>
+</section>
+<section class="pair" aria-labelledby="h-geneva-ave-lane-drop-taper">
+  <header>
+    <h2 id="h-geneva-ave-lane-drop-taper">Geneva Ave Lane-Drop Taper</h2>
+    <span class="chg" data-zero="false">49.24% changed</span>
+  </header>
+  <p class="note">Removes the concrete sidewalk wedge jutting into the intersection and centerline weeds, restoring full open asphalt lanes, crisp markings, and a green bike lane.</p>
+  <div class="tabs" role="tablist"><button role="tab" data-view="side" aria-selected="true">Side by side</button><button role="tab" data-view="slide">Slider</button><button role="tab" data-view="diff">Diff</button></div>
+  <div class="view" data-view="side">
+    <figure class="v-side"><div><figcaption>Before · ab669f4b (--play-look)</figcaption><img src="before/geneva-ave-lane-drop-taper.png" alt="Before"></div>
+    <div><figcaption>After · f1d01ddf (--play-look --streetscape --streetscape-look)</figcaption><img src="after/geneva-ave-lane-drop-taper.png" alt="After"></div></figure>
+    <div class="v-slide"><img src="before/geneva-ave-lane-drop-taper.png" alt="Before"><div class="top"><img src="after/geneva-ave-lane-drop-taper.png" alt="After"></div>
+      <input type="range" min="0" max="100" value="50" aria-label="Reveal after image"><span class="lb">Before</span><span class="la">After</span></div>
+    <img class="v-diff" src="diff/geneva-ave-lane-drop-taper.png" alt="Changed pixels for Geneva Ave Lane-Drop Taper">
+  </div>
+</section>
+<section class="pair" aria-labelledby="h-market-st-2nd-st-transit-corridor">
+  <header>
+    <h2 id="h-market-st-2nd-st-transit-corridor">Market St &amp; 2nd St Transit Corridor</h2>
+    <span class="chg" data-zero="false">34.58% changed</span>
+  </header>
+  <p class="note">Moves Muni streetcar rails off the pedestrian sidewalk into a dedicated street concrete trackway and removes the diagonal sidewalk bleed spike.</p>
+  <div class="tabs" role="tablist"><button role="tab" data-view="side" aria-selected="true">Side by side</button><button role="tab" data-view="slide">Slider</button><button role="tab" data-view="diff">Diff</button></div>
+  <div class="view" data-view="side">
+    <figure class="v-side"><div><figcaption>Before · ab669f4b (--play-look)</figcaption><img src="before/market-st-2nd-st-transit-corridor.png" alt="Before"></div>
+    <div><figcaption>After · f1d01ddf (--play-look --streetscape --streetscape-look)</figcaption><img src="after/market-st-2nd-st-transit-corridor.png" alt="After"></div></figure>
+    <div class="v-slide"><img src="before/market-st-2nd-st-transit-corridor.png" alt="Before"><div class="top"><img src="after/market-st-2nd-st-transit-corridor.png" alt="After"></div>
+      <input type="range" min="0" max="100" value="50" aria-label="Reveal after image"><span class="lb">Before</span><span class="la">After</span></div>
+    <img class="v-diff" src="diff/market-st-2nd-st-transit-corridor.png" alt="Changed pixels for Market St &amp; 2nd St Transit Corridor">
+  </div>
+</section>
+<section class="pair" aria-labelledby="h-polk-fell-markings-bike-lanes">
+  <header>
+    <h2 id="h-polk-fell-markings-bike-lanes">Polk &amp; Fell Markings &amp; Bike Lanes</h2>
+    <span class="chg" data-zero="false">56.72% changed</span>
+  </header>
+  <p class="note">Replaces cramped faded curbside strip with full-width green CA MUTCD buffered bike lanes and clean intersection lane markings.</p>
+  <div class="tabs" role="tablist"><button role="tab" data-view="side" aria-selected="true">Side by side</button><button role="tab" data-view="slide">Slider</button><button role="tab" data-view="diff">Diff</button></div>
+  <div class="view" data-view="side">
+    <figure class="v-side"><div><figcaption>Before · ab669f4b (--play-look)</figcaption><img src="before/polk-fell-markings-bike-lanes.png" alt="Before"></div>
+    <div><figcaption>After · f1d01ddf (--play-look --streetscape --streetscape-look)</figcaption><img src="after/polk-fell-markings-bike-lanes.png" alt="After"></div></figure>
+    <div class="v-slide"><img src="before/polk-fell-markings-bike-lanes.png" alt="Before"><div class="top"><img src="after/polk-fell-markings-bike-lanes.png" alt="After"></div>
+      <input type="range" min="0" max="100" value="50" aria-label="Reveal after image"><span class="lb">Before</span><span class="la">After</span></div>
+    <img class="v-diff" src="diff/polk-fell-markings-bike-lanes.png" alt="Changed pixels for Polk &amp; Fell Markings &amp; Bike Lanes">
+  </div>
+</section>
+<section class="pair" aria-labelledby="h-ferry-building-market-st-plaza">
+  <header>
+    <h2 id="h-ferry-building-market-st-plaza">Ferry Building Market St Plaza</h2>
+    <span class="chg" data-zero="false">22.04% changed</span>
+  </header>
+  <p class="note">Eliminates grey asphalt polygons bleeding and z-fighting across the cobblestone pedestrian plaza.</p>
+  <div class="tabs" role="tablist"><button role="tab" data-view="side" aria-selected="true">Side by side</button><button role="tab" data-view="slide">Slider</button><button role="tab" data-view="diff">Diff</button></div>
+  <div class="view" data-view="side">
+    <figure class="v-side"><div><figcaption>Before · ab669f4b (--play-look)</figcaption><img src="before/ferry-building-market-st-plaza.png" alt="Before"></div>
+    <div><figcaption>After · f1d01ddf (--play-look --streetscape --streetscape-look)</figcaption><img src="after/ferry-building-market-st-plaza.png" alt="After"></div></figure>
+    <div class="v-slide"><img src="before/ferry-building-market-st-plaza.png" alt="Before"><div class="top"><img src="after/ferry-building-market-st-plaza.png" alt="After"></div>
+      <input type="range" min="0" max="100" value="50" aria-label="Reveal after image"><span class="lb">Before</span><span class="la">After</span></div>
+    <img class="v-diff" src="diff/ferry-building-market-st-plaza.png" alt="Changed pixels for Ferry Building Market St Plaza">
+  </div>
+</section>
+</main><script>
+document.querySelectorAll('.pair').forEach(function(pair){
+  var view=pair.querySelector('.view');
+  pair.querySelectorAll('.tabs button').forEach(function(b){b.addEventListener('click',function(){
+    pair.querySelectorAll('.tabs button').forEach(function(x){x.setAttribute('aria-selected',x===b)});
+    view.dataset.view=b.dataset.view;});});
+  var range=pair.querySelector('input[type=range]'),top=pair.querySelector('.top');
+  range.addEventListener('input',function(){top.style.clipPath='inset(0 0 0 '+range.value+'%)';});
+});
+</script></body></html>
