@@ -1,0 +1,66 @@
+{
+  "commit": "64b1ca5841246dd73bcd50c6340c241f0e1e3427",
+  "pr_head": "5ee4419f7d2dae8acb76ce390157ec79f5ee3057",
+  "identical_tree": "09d2ac9bed1fadecc9c18c3f2206bc3c2777d589",
+  "archive": "EarthOnline-64b1ca58-macos-arm64.zip",
+  "archive_sha256": "c242c48733f47e2c69f73e95fbeb2fd67ec759e0d0a5f4b3a7b9e4e77d93b0f7",
+  "binary_sha256": "247cbc1cdfa11eb9b2f365085aa6b9fec1187ed8bd099de715b5bc237116a590",
+  "archive_bytes": 529101031,
+  "replay_exit": 0,
+  "trace_matched_compared_to_checkout": true,
+  "frames": 390,
+  "frames_four_wheels_down": 390,
+  "motion": {
+    "start_kmh": 100,
+    "left_yaw_deg": 1.2351038068827156,
+    "countersteer_yaw_deg": 2.4283837868764233,
+    "left_yaw_rate_dps": 10.773659505248496,
+    "countersteer_yaw_rate_dps": -3.5280975035032975,
+    "target_peak_mps": 15.405806541442871,
+    "chassis_peak_rise_m": 0.02801835536956787,
+    "target_peak_rise_m": 0.09143123030662537,
+    "fully_airborne_ticks": 0,
+    "near_stop_tick": 158,
+    "reverse_tick": 161,
+    "range_change_speed_mps": 0.2166427769207962,
+    "final_forward_mps": -6.231315543616944
+  },
+  "player_step": {
+    "median": 0.011583999999999999,
+    "p95": 0.016667,
+    "max": 0.06229200000000001,
+    "n": 390
+  },
+  "command": [
+    "play.command",
+    "--bench",
+    "--no-render",
+    "--replay-physics",
+    "keyboard_drive.trace.json",
+    "--no-structures",
+    "--no-tunnels"
+  ],
+  "installer_file_counts": {
+    "people": 463,
+    "people-motions": 329,
+    "people-styles": 25,
+    "radio": 4
+  },
+  "playable_builds": {
+    "EarthOnline-linux-x64": {
+      "url": "https://github.com/duolahypercho/earthonline/actions/runs/47301624471/artifacts/15826055438",
+      "artifact_sha256": "sha256:8ba6178494c172f9e1b355411ad3354f2b7704197c433659168033313ce4a0ec",
+      "bytes": 640896223
+    },
+    "EarthOnline-windows-x64": {
+      "url": "https://github.com/duolahypercho/earthonline/actions/runs/47301624471/artifacts/15825122330",
+      "artifact_sha256": "sha256:601a925e53dfef3a158fd65aac8d09be2ff60c9f574d386e9a878bf900bb8868",
+      "bytes": 525653160
+    },
+    "EarthOnline-macos-arm64": {
+      "url": "https://github.com/duolahypercho/earthonline/actions/runs/47301624471/artifacts/15825056366",
+      "artifact_sha256": "sha256:5117a6766577e5eb34bd5df5ea3868d0fc9139287e9f0b103c8705aae9d72082",
+      "bytes": 529101217
+    }
+  }
+}

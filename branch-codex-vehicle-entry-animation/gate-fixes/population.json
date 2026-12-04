@@ -1,0 +1,54 @@
+{
+  "base": "cf1c38262f4f3f22f537ed5b3658a4cc47631c08",
+  "simulation_and_rendering_match": true,
+  "checkpoints": [
+    {
+      "tick": 150,
+      "simulation_hash": "0x295f0cf9c4538901",
+      "render_hash": "0xefbb85602ca17a13",
+      "vehicles": 80,
+      "walkers": 120,
+      "drawn_instances": 200
+    },
+    {
+      "tick": 300,
+      "simulation_hash": "0x863701cb140d6422",
+      "render_hash": "0x681e7c85a2cf0bfe",
+      "vehicles": 80,
+      "walkers": 120,
+      "drawn_instances": 200
+    },
+    {
+      "tick": 450,
+      "simulation_hash": "0x813ad9c0adbb12a5",
+      "render_hash": "0x54a7b490c08a4de0",
+      "vehicles": 80,
+      "walkers": 120,
+      "drawn_instances": 200
+    },
+    {
+      "tick": 600,
+      "simulation_hash": "0x3e99aeee56f5a82f",
+      "render_hash": "0x6d5a5d34cced8838",
+      "vehicles": 80,
+      "walkers": 120,
+      "drawn_instances": 200
+    },
+    {
+      "tick": 750,
+      "simulation_hash": "0xfd7db3d1bb766d68",
+      "render_hash": "0x704f4f295e9b8ee4",
+      "vehicles": 80,
+      "walkers": 120,
+      "drawn_instances": 200
+    },
+    {
+      "tick": 900,
+      "simulation_hash": "0x607656628eea44cf",
+      "render_hash": "0x0ff6c5c7cd44cf19",
+      "vehicles": 80,
+      "walkers": 120,
+      "drawn_instances": 200
+    }
+  ]
+}

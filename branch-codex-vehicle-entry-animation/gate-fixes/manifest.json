@@ -1,0 +1,34 @@
+{
+  "title": "Vehicle update and street lighting",
+  "base": "a24e1ca6",
+  "after": "5ee4419f",
+  "createdAt": "2026-12-04T09:00:05.895250+00:00",
+  "diffThreshold": 24,
+  "embedded": false,
+  "pairs": [
+    {
+      "id": "night-crossing",
+      "name": "Night crossing",
+      "note": "Held crossing and office facade at night.",
+      "before": "before/night-crossing.png",
+      "after": "after/night-crossing.png",
+      "beforeSHA256": "0dc736c7478ab53bdc4a5af1211f2568527665701c0e19ecfea319659cc3537a",
+      "afterSHA256": "c338ef4cbd76c8edceb4b08ade10ec35874f4c472a7931c9c38de9cc1b4c577f",
+      "identical": false,
+      "changedPercent": 0.84,
+      "diff": "diff/night-crossing.png"
+    },
+    {
+      "id": "downtown-and-hillside",
+      "name": "Downtown and hillside",
+      "note": "Held elevated route looking across downtown toward the hillside in daylight.",
+      "before": "before/downtown-and-hillside.png",
+      "after": "after/downtown-and-hillside.png",
+      "beforeSHA256": "ac1b61c95891bed2ee66d19bd9f1e1b818dec3a2d3b93a14d6670e3da72026ac",
+      "afterSHA256": "76501a58cacf0f2c5dfdc451d0169ffa62ceea7f289e32284c30a8251ff7e8cb",
+      "identical": false,
+      "changedPercent": 0.0,
+      "diff": "diff/downtown-and-hillside.png"
+    }
+  ]
+}
