@@ -1,0 +1,31 @@
+{
+  "title": "Measurements",
+  "machine": "",
+  "metrics": [
+    {
+      "name": "Inland prop instance uploads",
+      "unit": "bytes per sampled frame",
+      "better": "lower",
+      "command": "eo-app --bench --segments kit_street",
+      "before": [
+        25248.0,
+        25248.0,
+        25248.0,
+        25248.0,
+        25248.0
+      ],
+      "after": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "beforeMedian": 25248.0,
+      "afterMedian": 0.0,
+      "changePercent": -100.0,
+      "verdict": "better",
+      "chart": "charts/inland-prop-instance-uploads.svg"
+    }
+  ]
+}

@@ -1,0 +1,320 @@
+{
+  "before": {
+    "pass": false,
+    "cameras": 90,
+    "size": [
+      1920,
+      1080
+    ],
+    "histories": [
+      "warm",
+      "cold",
+      "stale"
+    ],
+    "all": {
+      "visible": 73180,
+      "not_drawn": 0,
+      "depth_mismatches": 0,
+      "display": 11816,
+      "hdr": 23765,
+      "off_repeat_display": 236,
+      "off_repeat_hdr": 2107
+    },
+    "by_path": {
+      "street_walk": {
+        "visible": 597,
+        "not_drawn": 0,
+        "depth_mismatches": 0,
+        "display": 0,
+        "hdr": 215,
+        "off_repeat_display": 0,
+        "off_repeat_hdr": 46
+      },
+      "elevated_sweep": {
+        "visible": 4466,
+        "not_drawn": 0,
+        "depth_mismatches": 0,
+        "display": 165,
+        "hdr": 3755,
+        "off_repeat_display": 19,
+        "off_repeat_hdr": 459
+      },
+      "city_overview": {
+        "visible": 57421,
+        "not_drawn": 0,
+        "depth_mismatches": 0,
+        "display": 0,
+        "hdr": 0,
+        "off_repeat_display": 0,
+        "off_repeat_hdr": 0
+      },
+      "authored_street": {
+        "visible": 593,
+        "not_drawn": 0,
+        "depth_mismatches": 0,
+        "display": 3,
+        "hdr": 543,
+        "off_repeat_display": 0,
+        "off_repeat_hdr": 70
+      },
+      "kit_street": {
+        "visible": 292,
+        "not_drawn": 0,
+        "depth_mismatches": 0,
+        "display": 30,
+        "hdr": 513,
+        "off_repeat_display": 9,
+        "off_repeat_hdr": 172
+      },
+      "drive": {
+        "visible": 222,
+        "not_drawn": 0,
+        "depth_mismatches": 0,
+        "display": 11056,
+        "hdr": 13521,
+        "off_repeat_display": 40,
+        "off_repeat_hdr": 255
+      },
+      "sidewalk_walk": {
+        "visible": 549,
+        "not_drawn": 0,
+        "depth_mismatches": 0,
+        "display": 115,
+        "hdr": 786,
+        "off_repeat_display": 21,
+        "off_repeat_hdr": 175
+      },
+      "waterfront": {
+        "visible": 734,
+        "not_drawn": 0,
+        "depth_mismatches": 0,
+        "display": 72,
+        "hdr": 602,
+        "off_repeat_display": 15,
+        "off_repeat_hdr": 100
+      },
+      "bay": {
+        "visible": 3910,
+        "not_drawn": 0,
+        "depth_mismatches": 0,
+        "display": 106,
+        "hdr": 731,
+        "off_repeat_display": 20,
+        "off_repeat_hdr": 189
+      },
+      "bay_dive": {
+        "visible": 1697,
+        "not_drawn": 0,
+        "depth_mismatches": 0,
+        "display": 51,
+        "hdr": 279,
+        "off_repeat_display": 16,
+        "off_repeat_hdr": 57
+      },
+      "bay_bridge": {
+        "visible": 798,
+        "not_drawn": 0,
+        "depth_mismatches": 0,
+        "display": 104,
+        "hdr": 1123,
+        "off_repeat_display": 5,
+        "off_repeat_hdr": 125
+      },
+      "golden_gate": {
+        "visible": 1037,
+        "not_drawn": 0,
+        "depth_mismatches": 0,
+        "display": 52,
+        "hdr": 507,
+        "off_repeat_display": 9,
+        "off_repeat_hdr": 137
+      },
+      "park": {
+        "visible": 303,
+        "not_drawn": 0,
+        "depth_mismatches": 0,
+        "display": 16,
+        "hdr": 190,
+        "off_repeat_display": 6,
+        "off_repeat_hdr": 73
+      },
+      "turn_around": {
+        "visible": 180,
+        "not_drawn": 0,
+        "depth_mismatches": 0,
+        "display": 31,
+        "hdr": 345,
+        "off_repeat_display": 76,
+        "off_repeat_hdr": 180
+      },
+      "turn_around_authored": {
+        "visible": 381,
+        "not_drawn": 0,
+        "depth_mismatches": 0,
+        "display": 15,
+        "hdr": 655,
+        "off_repeat_display": 0,
+        "off_repeat_hdr": 69
+      }
+    }
+  },
+  "after": {
+    "pass": false,
+    "cameras": 90,
+    "size": [
+      1920,
+      1080
+    ],
+    "histories": [
+      "warm",
+      "cold",
+      "stale"
+    ],
+    "all": {
+      "visible": 73183,
+      "not_drawn": 0,
+      "depth_mismatches": 0,
+      "display": 2526,
+      "hdr": 9533,
+      "off_repeat_display": 73,
+      "off_repeat_hdr": 1408
+    },
+    "by_path": {
+      "street_walk": {
+        "visible": 598,
+        "not_drawn": 0,
+        "depth_mismatches": 0,
+        "display": 0,
+        "hdr": 194,
+        "off_repeat_display": 0,
+        "off_repeat_hdr": 7
+      },
+      "elevated_sweep": {
+        "visible": 4466,
+        "not_drawn": 0,
+        "depth_mismatches": 0,
+        "display": 8,
+        "hdr": 1105,
+        "off_repeat_display": 2,
+        "off_repeat_hdr": 235
+      },
+      "city_overview": {
+        "visible": 57421,
+        "not_drawn": 0,
+        "depth_mismatches": 0,
+        "display": 0,
+        "hdr": 0,
+        "off_repeat_display": 0,
+        "off_repeat_hdr": 1
+      },
+      "authored_street": {
+        "visible": 593,
+        "not_drawn": 0,
+        "depth_mismatches": 0,
+        "display": 0,
+        "hdr": 350,
+        "off_repeat_display": 0,
+        "off_repeat_hdr": 32
+      },
+      "kit_street": {
+        "visible": 291,
+        "not_drawn": 0,
+        "depth_mismatches": 0,
+        "display": 0,
+        "hdr": 316,
+        "off_repeat_display": 0,
+        "off_repeat_hdr": 82
+      },
+      "drive": {
+        "visible": 222,
+        "not_drawn": 0,
+        "depth_mismatches": 0,
+        "display": 82,
+        "hdr": 721,
+        "off_repeat_display": 35,
+        "off_repeat_hdr": 404
+      },
+      "sidewalk_walk": {
+        "visible": 549,
+        "not_drawn": 0,
+        "depth_mismatches": 0,
+        "display": 2390,
+        "hdr": 4863,
+        "off_repeat_display": 2,
+        "off_repeat_hdr": 99
+      },
+      "waterfront": {
+        "visible": 734,
+        "not_drawn": 0,
+        "depth_mismatches": 0,
+        "display": 2,
+        "hdr": 80,
+        "off_repeat_display": 0,
+        "off_repeat_hdr": 29
+      },
+      "bay": {
+        "visible": 3910,
+        "not_drawn": 0,
+        "depth_mismatches": 0,
+        "display": 1,
+        "hdr": 297,
+        "off_repeat_display": 0,
+        "off_repeat_hdr": 99
+      },
+      "bay_dive": {
+        "visible": 1697,
+        "not_drawn": 0,
+        "depth_mismatches": 0,
+        "display": 0,
+        "hdr": 78,
+        "off_repeat_display": 0,
+        "off_repeat_hdr": 33
+      },
+      "bay_bridge": {
+        "visible": 798,
+        "not_drawn": 0,
+        "depth_mismatches": 0,
+        "display": 0,
+        "hdr": 33,
+        "off_repeat_display": 0,
+        "off_repeat_hdr": 3
+      },
+      "golden_gate": {
+        "visible": 1037,
+        "not_drawn": 0,
+        "depth_mismatches": 0,
+        "display": 6,
+        "hdr": 221,
+        "off_repeat_display": 1,
+        "off_repeat_hdr": 103
+      },
+      "park": {
+        "visible": 303,
+        "not_drawn": 0,
+        "depth_mismatches": 0,
+        "display": 0,
+        "hdr": 82,
+        "off_repeat_display": 0,
+        "off_repeat_hdr": 26
+      },
+      "turn_around": {
+        "visible": 180,
+        "not_drawn": 0,
+        "depth_mismatches": 0,
+        "display": 23,
+        "hdr": 607,
+        "off_repeat_display": 33,
+        "off_repeat_hdr": 230
+      },
+      "turn_around_authored": {
+        "visible": 384,
+        "not_drawn": 0,
+        "depth_mismatches": 0,
+        "display": 14,
+        "hdr": 586,
+        "off_repeat_display": 0,
+        "off_repeat_hdr": 25
+      }
+    }
+  }
+}

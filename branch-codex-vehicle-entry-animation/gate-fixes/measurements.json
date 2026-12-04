@@ -1,0 +1,1823 @@
+{
+  "before": "a24e1ca6",
+  "after": "5ee4419f",
+  "adapter": {
+    "name": "Apple M5 Ultra",
+    "backend": "Metal",
+    "device_type": "IntegratedGpu",
+    "driver": "",
+    "driver_info": ""
+  },
+  "settings": {
+    "width": 1920,
+    "height": 1080,
+    "msaa": 1,
+    "vsync": false,
+    "fov_y_deg": 52.0
+  },
+  "fields": [
+    "median",
+    "p95",
+    "max"
+  ],
+  "city_gates": {
+    "before": {
+      "max_failures": [
+        "city_overview MAX 11.334 ms",
+        "drive MAX 27.935 ms",
+        "sidewalk_walk MAX 10.196 ms",
+        "bay MAX 12.391 ms",
+        "turn_around MAX 11.760 ms",
+        "turn_around_authored MAX 55.480 ms",
+        "rain_street_walk MAX 23.047 ms",
+        "fog_elevated_sweep MAX 21.572 ms",
+        "night_kit_street MAX 10.990 ms",
+        "night_waterfront MAX 10.680 ms"
+      ],
+      "median_failures": [],
+      "p95_failures": [
+        "rain_street_walk",
+        "fog_elevated_sweep"
+      ]
+    },
+    "after": {
+      "max_failures": [
+        "elevated_sweep MAX 10.099 ms",
+        "city_overview MAX 21.627 ms",
+        "authored_street MAX 10.133 ms",
+        "kit_street MAX 10.061 ms",
+        "drive MAX 26.889 ms",
+        "sidewalk_walk MAX 10.570 ms",
+        "waterfront MAX 12.013 ms",
+        "bay MAX 10.378 ms",
+        "turn_around MAX 14.027 ms",
+        "turn_around_authored MAX 10.326 ms",
+        "fog_elevated_sweep MAX 10.107 ms",
+        "night_waterfront MAX 20.664 ms"
+      ],
+      "median_failures": [],
+      "p95_failures": [
+        "night_waterfront"
+      ]
+    }
+  },
+  "city": {
+    "street_walk": {
+      "before": {
+        "median": 5.959542,
+        "p95": 7.113875,
+        "max": 7.687667,
+        "worst_frame_breakdown": {
+          "frame": 743,
+          "cause": "GPU 5.58 ms (longest pass gpu_wire_overlay 2.51)",
+          "total_ms": 7.687667,
+          "gpu_ms": 5.581209,
+          "cpu_wall_ms": 2.106458,
+          "cpu_on_thread_ms": 2.080996640452972,
+          "write_bytes_by_target": {
+            "prop_instances": 25248
+          }
+        },
+        "frames_over_budget": 0,
+        "sampled_prop_instance_bytes": [
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248
+        ]
+      },
+      "after": {
+        "median": 6.565251,
+        "p95": 7.516167,
+        "max": 9.621417000000001,
+        "worst_frame_breakdown": {
+          "frame": 74,
+          "cause": "render thread off the CPU: wall 5.17 ms, ran 2.56 ms (longest phase props_pump 3.03)",
+          "total_ms": 9.621417000000001,
+          "gpu_ms": 4.447667,
+          "cpu_wall_ms": 5.17375,
+          "cpu_on_thread_ms": 2.5563900362999123,
+          "write_bytes_by_target": {
+            "prop_instances": 24864
+          }
+        },
+        "frames_over_budget": 0,
+        "sampled_prop_instance_bytes": [
+          24864,
+          24864,
+          24864,
+          24864,
+          24864,
+          24864,
+          24864,
+          24864,
+          24864,
+          24864,
+          24864,
+          24864
+        ]
+      },
+      "delta_ms": {
+        "median": 0.605709,
+        "p95": 0.4022920000000001,
+        "max": 1.9337500000000007
+      },
+      "frames": {
+        "before": 720,
+        "after": 720
+      },
+      "warmup_frames": {
+        "before": 60,
+        "after": 60
+      },
+      "realtime_camera": false
+    },
+    "elevated_sweep": {
+      "before": {
+        "median": 6.749542,
+        "p95": 7.6235420000000005,
+        "max": 9.559082,
+        "worst_frame_breakdown": {
+          "frame": 442,
+          "cause": "GPU 5.75 ms (longest pass gpu_water_copy 1.75)",
+          "total_ms": 9.559082,
+          "gpu_ms": 5.752666,
+          "cpu_wall_ms": 3.806416,
+          "cpu_on_thread_ms": 3.6223496756452724,
+          "write_bytes_by_target": {
+            "vertex": 2970880,
+            "index": 958080,
+            "object": 6848,
+            "group": 3332,
+            "age": 640,
+            "prop_instances": 25248,
+            "other": 16
+          }
+        },
+        "frames_over_budget": 0,
+        "sampled_prop_instance_bytes": [
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248
+        ]
+      },
+      "after": {
+        "median": 7.297376,
+        "p95": 8.816376,
+        "max": 10.099,
+        "worst_frame_breakdown": {
+          "frame": 494,
+          "cause": "GPU 5.15 ms (longest pass gpu_water_copy 2.12)",
+          "total_ms": 10.099,
+          "gpu_ms": 5.14975,
+          "cpu_wall_ms": 4.949249999999999,
+          "cpu_on_thread_ms": 4.932740518212542,
+          "write_bytes_by_target": {
+            "vertex": 3014020,
+            "index": 913956,
+            "object": 4352,
+            "group": 1096,
+            "age": 400,
+            "prop_instances": 24240
+          }
+        },
+        "frames_over_budget": 4,
+        "sampled_prop_instance_bytes": [
+          24240,
+          24240,
+          24864,
+          24240,
+          24240,
+          15312,
+          24240,
+          24240,
+          24240,
+          24240,
+          24240,
+          24240
+        ]
+      },
+      "delta_ms": {
+        "median": 0.5478339999999999,
+        "p95": 1.1928339999999995,
+        "max": 0.5399180000000001
+      },
+      "frames": {
+        "before": 720,
+        "after": 720
+      },
+      "warmup_frames": {
+        "before": 60,
+        "after": 60
+      },
+      "realtime_camera": false
+    },
+    "city_overview": {
+      "before": {
+        "median": 7.362833,
+        "p95": 7.849333,
+        "max": 11.334416000000001,
+        "worst_frame_breakdown": {
+          "frame": 420,
+          "cause": "GPU 7.28 ms (longest pass gpu_water_copy 218731643.27)",
+          "total_ms": 11.334416000000001,
+          "gpu_ms": 7.278333,
+          "cpu_wall_ms": 4.056083,
+          "cpu_on_thread_ms": 3.6759724503468534,
+          "write_bytes_by_target": {
+            "prop_instances": 25248
+          }
+        },
+        "frames_over_budget": 1,
+        "sampled_prop_instance_bytes": [
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248
+        ]
+      },
+      "after": {
+        "median": 7.688459,
+        "p95": 9.058292,
+        "max": 21.627292,
+        "worst_frame_breakdown": {
+          "frame": 373,
+          "cause": "GPU 17.10 ms (longest pass gpu_untimed (agents compute/casters, gaps, other processes) 8.81)",
+          "total_ms": 21.627292,
+          "gpu_ms": 17.098917,
+          "cpu_wall_ms": 4.5283750000000005,
+          "cpu_on_thread_ms": 4.378770809863562,
+          "write_bytes_by_target": {}
+        },
+        "frames_over_budget": 11,
+        "sampled_prop_instance_bytes": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      "delta_ms": {
+        "median": 0.32562599999999975,
+        "p95": 1.2089590000000001,
+        "max": 10.292876
+      },
+      "frames": {
+        "before": 720,
+        "after": 720
+      },
+      "warmup_frames": {
+        "before": 60,
+        "after": 60
+      },
+      "realtime_camera": false
+    },
+    "authored_street": {
+      "before": {
+        "median": 6.744833,
+        "p95": 7.483292,
+        "max": 8.349209,
+        "worst_frame_breakdown": {
+          "frame": 346,
+          "cause": "GPU 5.91 ms (longest pass gpu_wire_overlay 2.67)",
+          "total_ms": 8.349209,
+          "gpu_ms": 5.907167,
+          "cpu_wall_ms": 2.4420420000000003,
+          "cpu_on_thread_ms": 2.4397737515155304,
+          "write_bytes_by_target": {
+            "prop_instances": 25248
+          }
+        },
+        "frames_over_budget": 0,
+        "sampled_prop_instance_bytes": [
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248
+        ]
+      },
+      "after": {
+        "median": 6.874333999999999,
+        "p95": 7.604165999999999,
+        "max": 10.133001,
+        "worst_frame_breakdown": {
+          "frame": 374,
+          "cause": "GPU 5.07 ms (longest pass gpu_wire_overlay 2.07)",
+          "total_ms": 10.133001,
+          "gpu_ms": 5.072417,
+          "cpu_wall_ms": 5.0605839999999995,
+          "cpu_on_thread_ms": 2.6216047064713983,
+          "write_bytes_by_target": {
+            "prop_instances": 24864
+          }
+        },
+        "frames_over_budget": 1,
+        "sampled_prop_instance_bytes": [
+          24864,
+          24864,
+          24864,
+          24864,
+          24864,
+          24864,
+          39456,
+          24864,
+          24864,
+          24864,
+          24864,
+          24864
+        ]
+      },
+      "delta_ms": {
+        "median": 0.12950099999999942,
+        "p95": 0.1208739999999997,
+        "max": 1.783792
+      },
+      "frames": {
+        "before": 720,
+        "after": 720
+      },
+      "warmup_frames": {
+        "before": 60,
+        "after": 60
+      },
+      "realtime_camera": false
+    },
+    "kit_street": {
+      "before": {
+        "median": 6.580209,
+        "p95": 8.581624000000001,
+        "max": 9.787126,
+        "worst_frame_breakdown": {
+          "frame": 549,
+          "cause": "GPU 7.24 ms (longest pass gpu_water_copy 218746289.07)",
+          "total_ms": 9.787126,
+          "gpu_ms": 7.240167,
+          "cpu_wall_ms": 2.546959,
+          "cpu_on_thread_ms": 2.535894762577339,
+          "write_bytes_by_target": {
+            "prop_instances": 25248
+          }
+        },
+        "frames_over_budget": 0,
+        "sampled_prop_instance_bytes": [
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248
+        ]
+      },
+      "after": {
+        "median": 6.707416,
+        "p95": 8.6085,
+        "max": 10.061416999999999,
+        "worst_frame_breakdown": {
+          "frame": 555,
+          "cause": "GPU 7.99 ms (longest pass gpu_post 5.02)",
+          "total_ms": 10.061416999999999,
+          "gpu_ms": 7.990542,
+          "cpu_wall_ms": 2.070875,
+          "cpu_on_thread_ms": 2.074352234322193,
+          "write_bytes_by_target": {}
+        },
+        "frames_over_budget": 1,
+        "sampled_prop_instance_bytes": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      "delta_ms": {
+        "median": 0.1272070000000003,
+        "p95": 0.0268759999999979,
+        "max": 0.27429099999999806
+      },
+      "frames": {
+        "before": 720,
+        "after": 720
+      },
+      "warmup_frames": {
+        "before": 60,
+        "after": 60
+      },
+      "realtime_camera": false
+    },
+    "drive": {
+      "before": {
+        "median": 6.1573329999999995,
+        "p95": 7.1757919999999995,
+        "max": 27.935042000000003,
+        "worst_frame_breakdown": {
+          "frame": 9578,
+          "cause": "render thread CPU 23.30 ms (ran 23.23; longest phase finish 22.71)",
+          "total_ms": 27.935042000000003,
+          "gpu_ms": 4.63125,
+          "cpu_wall_ms": 23.303792,
+          "cpu_on_thread_ms": 23.227536077495156,
+          "write_bytes_by_target": {
+            "prop_instances": 25248
+          }
+        },
+        "frames_over_budget": 20,
+        "sampled_prop_instance_bytes": [
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248
+        ]
+      },
+      "after": {
+        "median": 6.382416000000001,
+        "p95": 7.384667,
+        "max": 26.889375,
+        "worst_frame_breakdown": {
+          "frame": 7082,
+          "cause": "render thread off the CPU: wall 15.14 ms, ran 2.47 ms (longest phase finish 13.52)",
+          "total_ms": 26.889375,
+          "gpu_ms": 11.746666,
+          "cpu_wall_ms": 15.142709,
+          "cpu_on_thread_ms": 2.4716905745399926,
+          "write_bytes_by_target": {}
+        },
+        "frames_over_budget": 25,
+        "sampled_prop_instance_bytes": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      "delta_ms": {
+        "median": 0.22508300000000148,
+        "p95": 0.2088750000000008,
+        "max": -1.0456670000000017
+      },
+      "frames": {
+        "before": 13261,
+        "after": 13307
+      },
+      "warmup_frames": {
+        "before": 211,
+        "after": 219
+      },
+      "realtime_camera": true
+    },
+    "sidewalk_walk": {
+      "before": {
+        "median": 6.895708,
+        "p95": 8.435125,
+        "max": 10.195833,
+        "worst_frame_breakdown": {
+          "frame": 64,
+          "cause": "GPU 8.60 ms (longest pass gpu_water_copy 218821569.97)",
+          "total_ms": 10.195833,
+          "gpu_ms": 8.6035,
+          "cpu_wall_ms": 1.592333,
+          "cpu_on_thread_ms": 1.592558910193113,
+          "write_bytes_by_target": {
+            "prop_instances": 25248
+          }
+        },
+        "frames_over_budget": 1,
+        "sampled_prop_instance_bytes": [
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248
+        ]
+      },
+      "after": {
+        "median": 7.3227079999999996,
+        "p95": 8.763958,
+        "max": 10.570125,
+        "worst_frame_breakdown": {
+          "frame": 157,
+          "cause": "GPU 7.88 ms (longest pass gpu_post 4.25)",
+          "total_ms": 10.570125,
+          "gpu_ms": 7.877,
+          "cpu_wall_ms": 2.693125,
+          "cpu_on_thread_ms": 2.6925352359494306,
+          "write_bytes_by_target": {}
+        },
+        "frames_over_budget": 3,
+        "sampled_prop_instance_bytes": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      "delta_ms": {
+        "median": 0.4269999999999996,
+        "p95": 0.32883300000000126,
+        "max": 0.3742920000000005
+      },
+      "frames": {
+        "before": 720,
+        "after": 720
+      },
+      "warmup_frames": {
+        "before": 60,
+        "after": 60
+      },
+      "realtime_camera": false
+    },
+    "waterfront": {
+      "before": {
+        "median": 6.853916,
+        "p95": 7.666958,
+        "max": 8.699792,
+        "worst_frame_breakdown": {
+          "frame": 138,
+          "cause": "GPU 6.68 ms (longest pass gpu_wire_overlay 3.40)",
+          "total_ms": 8.699792,
+          "gpu_ms": 6.680167,
+          "cpu_wall_ms": 2.019625,
+          "cpu_on_thread_ms": 2.0198331786833323,
+          "write_bytes_by_target": {
+            "prop_instances": 25248
+          }
+        },
+        "frames_over_budget": 0,
+        "sampled_prop_instance_bytes": [
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248
+        ]
+      },
+      "after": {
+        "median": 7.130666,
+        "p95": 8.051667,
+        "max": 12.013292,
+        "worst_frame_breakdown": {
+          "frame": 771,
+          "cause": "render thread off the CPU: wall 6.66 ms, ran 3.38 ms (longest phase finish 5.71)",
+          "total_ms": 12.013292,
+          "gpu_ms": 5.356584,
+          "cpu_wall_ms": 6.656708,
+          "cpu_on_thread_ms": 3.378479409187633,
+          "write_bytes_by_target": {
+            "prop_instances": 24864
+          }
+        },
+        "frames_over_budget": 1,
+        "sampled_prop_instance_bytes": [
+          24864,
+          24864,
+          24864,
+          24864,
+          24864,
+          30240,
+          24864,
+          24864,
+          24864,
+          24864,
+          24864,
+          24864
+        ]
+      },
+      "delta_ms": {
+        "median": 0.27674999999999983,
+        "p95": 0.38470899999999997,
+        "max": 3.3134999999999994
+      },
+      "frames": {
+        "before": 720,
+        "after": 720
+      },
+      "warmup_frames": {
+        "before": 60,
+        "after": 60
+      },
+      "realtime_camera": false
+    },
+    "bay": {
+      "before": {
+        "median": 8.778833,
+        "p95": 9.549707999999999,
+        "max": 12.390708,
+        "worst_frame_breakdown": {
+          "frame": 97,
+          "cause": "GPU 7.13 ms (longest pass gpu_wire_overlay 3.58)",
+          "total_ms": 12.390708,
+          "gpu_ms": 7.125666,
+          "cpu_wall_ms": 5.265042,
+          "cpu_on_thread_ms": 4.465897669138679,
+          "write_bytes_by_target": {
+            "prop_instances": 25248
+          }
+        },
+        "frames_over_budget": 13,
+        "sampled_prop_instance_bytes": [
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248
+        ]
+      },
+      "after": {
+        "median": 8.7295,
+        "p95": 9.827333,
+        "max": 10.378374,
+        "worst_frame_breakdown": {
+          "frame": 125,
+          "cause": "GPU 7.11 ms (longest pass gpu_wire_overlay 3.55)",
+          "total_ms": 10.378374,
+          "gpu_ms": 7.109583,
+          "cpu_wall_ms": 3.2687910000000002,
+          "cpu_on_thread_ms": 3.274210038803355,
+          "write_bytes_by_target": {
+            "prop_instances": 24864
+          }
+        },
+        "frames_over_budget": 15,
+        "sampled_prop_instance_bytes": [
+          24864,
+          24864,
+          24864,
+          24864,
+          24864,
+          24864,
+          24864,
+          24864,
+          24864,
+          24864,
+          24864,
+          24912
+        ]
+      },
+      "delta_ms": {
+        "median": -0.04933300000000074,
+        "p95": 0.27762500000000045,
+        "max": -2.012333999999999
+      },
+      "frames": {
+        "before": 720,
+        "after": 720
+      },
+      "warmup_frames": {
+        "before": 60,
+        "after": 60
+      },
+      "realtime_camera": false
+    },
+    "bay_dive": {
+      "before": {
+        "median": 6.2837499999999995,
+        "p95": 7.409000000000001,
+        "max": 8.66,
+        "worst_frame_breakdown": {
+          "frame": 286,
+          "cause": "GPU 5.17 ms (longest pass gpu_post 3.24)",
+          "total_ms": 8.66,
+          "gpu_ms": 5.172208,
+          "cpu_wall_ms": 3.487792,
+          "cpu_on_thread_ms": 3.12257941567552,
+          "write_bytes_by_target": {
+            "prop_instances": 25248
+          }
+        },
+        "frames_over_budget": 0,
+        "sampled_prop_instance_bytes": [
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248
+        ]
+      },
+      "after": {
+        "median": 6.139459,
+        "p95": 7.442833,
+        "max": 7.987541,
+        "worst_frame_breakdown": {
+          "frame": 759,
+          "cause": "GPU 5.29 ms (longest pass gpu_wire_overlay 2.70)",
+          "total_ms": 7.987541,
+          "gpu_ms": 5.28925,
+          "cpu_wall_ms": 2.6982909999999998,
+          "cpu_on_thread_ms": 2.6677101013894102,
+          "write_bytes_by_target": {
+            "prop_instances": 24864
+          }
+        },
+        "frames_over_budget": 0,
+        "sampled_prop_instance_bytes": [
+          24864,
+          24864,
+          24864,
+          24864,
+          24864,
+          24864,
+          24864,
+          24864,
+          24864,
+          24864,
+          24864,
+          24864
+        ]
+      },
+      "delta_ms": {
+        "median": -0.14429099999999906,
+        "p95": 0.03383299999999956,
+        "max": -0.6724589999999999
+      },
+      "frames": {
+        "before": 720,
+        "after": 720
+      },
+      "warmup_frames": {
+        "before": 60,
+        "after": 60
+      },
+      "realtime_camera": false
+    },
+    "bay_bridge": {
+      "before": {
+        "median": 7.129709,
+        "p95": 7.9381260000000005,
+        "max": 8.592542,
+        "worst_frame_breakdown": {
+          "frame": 616,
+          "cause": "GPU 6.40 ms (longest pass gpu_post 2.82)",
+          "total_ms": 8.592542,
+          "gpu_ms": 6.402667,
+          "cpu_wall_ms": 2.189875,
+          "cpu_on_thread_ms": 2.1690759852369226,
+          "write_bytes_by_target": {
+            "prop_instances": 25248
+          }
+        },
+        "frames_over_budget": 0,
+        "sampled_prop_instance_bytes": [
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25392,
+          25248,
+          25248,
+          25248,
+          25248
+        ]
+      },
+      "after": {
+        "median": 7.082250999999999,
+        "p95": 7.756499,
+        "max": 8.293167,
+        "worst_frame_breakdown": {
+          "frame": 621,
+          "cause": "GPU 6.27 ms (longest pass gpu_wire_overlay 2.82)",
+          "total_ms": 8.293167,
+          "gpu_ms": 6.269834,
+          "cpu_wall_ms": 2.023333,
+          "cpu_on_thread_ms": 2.0264113155588936,
+          "write_bytes_by_target": {
+            "prop_instances": 24864
+          }
+        },
+        "frames_over_budget": 0,
+        "sampled_prop_instance_bytes": [
+          24864,
+          24864,
+          24864,
+          24864,
+          24864,
+          24864,
+          24864,
+          24864,
+          24864,
+          24864,
+          24864,
+          24864
+        ]
+      },
+      "delta_ms": {
+        "median": -0.047458000000000666,
+        "p95": -0.18162700000000065,
+        "max": -0.2993749999999995
+      },
+      "frames": {
+        "before": 720,
+        "after": 720
+      },
+      "warmup_frames": {
+        "before": 60,
+        "after": 60
+      },
+      "realtime_camera": false
+    },
+    "golden_gate": {
+      "before": {
+        "median": 7.107251,
+        "p95": 7.572334,
+        "max": 8.461749000000001,
+        "worst_frame_breakdown": {
+          "frame": 230,
+          "cause": "GPU 6.34 ms (longest pass gpu_wire_overlay 3.37)",
+          "total_ms": 8.461749000000001,
+          "gpu_ms": 6.336583,
+          "cpu_wall_ms": 2.125166,
+          "cpu_on_thread_ms": 2.118412087744516,
+          "write_bytes_by_target": {
+            "prop_instances": 25248
+          }
+        },
+        "frames_over_budget": 0,
+        "sampled_prop_instance_bytes": [
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          26400,
+          25248,
+          25248,
+          25248,
+          25248
+        ]
+      },
+      "after": {
+        "median": 7.036917,
+        "p95": 7.395709,
+        "max": 7.964917,
+        "worst_frame_breakdown": {
+          "frame": 515,
+          "cause": "GPU 5.84 ms (longest pass gpu_wire_overlay 2.58)",
+          "total_ms": 7.964917,
+          "gpu_ms": 5.837292,
+          "cpu_wall_ms": 2.127625,
+          "cpu_on_thread_ms": 2.079400175240956,
+          "write_bytes_by_target": {
+            "prop_instances": 22464
+          }
+        },
+        "frames_over_budget": 0,
+        "sampled_prop_instance_bytes": [
+          22464,
+          31200,
+          22464,
+          22464,
+          22464,
+          20832,
+          22464,
+          22464,
+          20976,
+          22464,
+          22464,
+          22464
+        ]
+      },
+      "delta_ms": {
+        "median": -0.0703339999999999,
+        "p95": -0.1766249999999996,
+        "max": -0.4968320000000013
+      },
+      "frames": {
+        "before": 720,
+        "after": 720
+      },
+      "warmup_frames": {
+        "before": 60,
+        "after": 60
+      },
+      "realtime_camera": false
+    },
+    "park": {
+      "before": {
+        "median": 6.040875000000001,
+        "p95": 7.2212510000000005,
+        "max": 8.263917,
+        "worst_frame_breakdown": {
+          "frame": 436,
+          "cause": "GPU 4.20 ms (longest pass gpu_water_copy 1624.59)",
+          "total_ms": 8.263917,
+          "gpu_ms": 4.202375,
+          "cpu_wall_ms": 4.061541999999999,
+          "cpu_on_thread_ms": 2.2510315841509905,
+          "write_bytes_by_target": {
+            "vertex": 3932160,
+            "prop_instances": 25248
+          }
+        },
+        "frames_over_budget": 0,
+        "sampled_prop_instance_bytes": [
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248
+        ]
+      },
+      "after": {
+        "median": 5.862084,
+        "p95": 7.088792,
+        "max": 7.786290999999999,
+        "worst_frame_breakdown": {
+          "frame": 747,
+          "cause": "GPU 4.67 ms (longest pass gpu_wire_overlay 1.59)",
+          "total_ms": 7.786290999999999,
+          "gpu_ms": 4.669833,
+          "cpu_wall_ms": 3.1164579999999997,
+          "cpu_on_thread_ms": 3.1101514582551006,
+          "write_bytes_by_target": {
+            "object": 576,
+            "group": 288,
+            "age": 144,
+            "prop_instances": 24864
+          }
+        },
+        "frames_over_budget": 0,
+        "sampled_prop_instance_bytes": [
+          24864,
+          24864,
+          24864,
+          24864,
+          24864,
+          24864,
+          24864,
+          24864,
+          24864,
+          24864,
+          24864,
+          24864
+        ]
+      },
+      "delta_ms": {
+        "median": -0.17879100000000037,
+        "p95": -0.13245900000000077,
+        "max": -0.4776259999999999
+      },
+      "frames": {
+        "before": 720,
+        "after": 720
+      },
+      "warmup_frames": {
+        "before": 60,
+        "after": 60
+      },
+      "realtime_camera": false
+    },
+    "turn_around": {
+      "before": {
+        "median": 6.617333,
+        "p95": 7.0536259999999995,
+        "max": 11.760124999999999,
+        "worst_frame_breakdown": {
+          "frame": 1842,
+          "cause": "GPU 9.57 ms (longest pass gpu_water_copy 218874836.24)",
+          "total_ms": 11.760124999999999,
+          "gpu_ms": 9.565209,
+          "cpu_wall_ms": 2.194916,
+          "cpu_on_thread_ms": 2.1583684295911505,
+          "write_bytes_by_target": {
+            "prop_instances": 25248
+          }
+        },
+        "frames_over_budget": 3,
+        "sampled_prop_instance_bytes": [
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248
+        ]
+      },
+      "after": {
+        "median": 6.164790999999999,
+        "p95": 6.678749,
+        "max": 14.027209000000001,
+        "worst_frame_breakdown": {
+          "frame": 2354,
+          "cause": "GPU 12.51 ms (longest pass gpu_untimed (agents compute/casters, gaps, other processes) 2.49)",
+          "total_ms": 14.027209000000001,
+          "gpu_ms": 12.505667,
+          "cpu_wall_ms": 1.5215420000000002,
+          "cpu_on_thread_ms": 1.5240956314933032,
+          "write_bytes_by_target": {}
+        },
+        "frames_over_budget": 2,
+        "sampled_prop_instance_bytes": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      "delta_ms": {
+        "median": -0.4525420000000011,
+        "p95": -0.3748769999999997,
+        "max": 2.2670840000000023
+      },
+      "frames": {
+        "before": 2605,
+        "after": 2596
+      },
+      "warmup_frames": {
+        "before": 195,
+        "after": 200
+      },
+      "realtime_camera": true
+    },
+    "turn_around_authored": {
+      "before": {
+        "median": 6.204875,
+        "p95": 8.878166,
+        "max": 55.480333,
+        "worst_frame_breakdown": {
+          "frame": 1908,
+          "cause": "render thread off the CPU: wall 51.35 ms, ran 3.92 ms (longest phase finish 47.75)",
+          "total_ms": 55.480333,
+          "gpu_ms": 4.129792,
+          "cpu_wall_ms": 51.350541,
+          "cpu_on_thread_ms": 3.922545217791888,
+          "write_bytes_by_target": {
+            "prop_instances": 25248
+          }
+        },
+        "frames_over_budget": 97,
+        "sampled_prop_instance_bytes": [
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248
+        ]
+      },
+      "after": {
+        "median": 5.008125,
+        "p95": 6.414790999999999,
+        "max": 10.326125000000001,
+        "worst_frame_breakdown": {
+          "frame": 1314,
+          "cause": "GPU 6.85 ms (longest pass gpu_post 1.57)",
+          "total_ms": 10.326125000000001,
+          "gpu_ms": 6.848708,
+          "cpu_wall_ms": 3.477417,
+          "cpu_on_thread_ms": 3.0203199399173863,
+          "write_bytes_by_target": {}
+        },
+        "frames_over_budget": 1,
+        "sampled_prop_instance_bytes": [
+          0,
+          0,
+          24864,
+          24864,
+          0,
+          0,
+          24864,
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      "delta_ms": {
+        "median": -1.1967500000000006,
+        "p95": -2.463375000000001,
+        "max": -45.154208
+      },
+      "frames": {
+        "before": 2730,
+        "after": 3133
+      },
+      "warmup_frames": {
+        "before": 197,
+        "after": 203
+      },
+      "realtime_camera": true
+    },
+    "rain_street_walk": {
+      "before": {
+        "median": 8.048291,
+        "p95": 10.251459,
+        "max": 23.046625,
+        "worst_frame_breakdown": {
+          "frame": 742,
+          "cause": "GPU 20.22 ms (longest pass gpu_water_copy 3.44)",
+          "total_ms": 23.046625,
+          "gpu_ms": 20.21875,
+          "cpu_wall_ms": 2.827875,
+          "cpu_on_thread_ms": 2.7667601818636336,
+          "write_bytes_by_target": {
+            "prop_instances": 25248
+          }
+        },
+        "frames_over_budget": 49,
+        "sampled_prop_instance_bytes": [
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248
+        ]
+      },
+      "after": {
+        "median": 7.239083,
+        "p95": 8.836458,
+        "max": 9.8095,
+        "worst_frame_breakdown": {
+          "frame": 690,
+          "cause": "GPU 7.47 ms (longest pass gpu_wire_overlay 3.70)",
+          "total_ms": 9.8095,
+          "gpu_ms": 7.465875,
+          "cpu_wall_ms": 2.343625,
+          "cpu_on_thread_ms": 2.3404260858680686,
+          "write_bytes_by_target": {
+            "prop_instances": 24864
+          }
+        },
+        "frames_over_budget": 0,
+        "sampled_prop_instance_bytes": [
+          24864,
+          24864,
+          24864,
+          24864,
+          24864,
+          24864,
+          24864,
+          24864,
+          24864,
+          24864,
+          24864,
+          24864
+        ]
+      },
+      "delta_ms": {
+        "median": -0.8092080000000008,
+        "p95": -1.4150010000000002,
+        "max": -13.237124999999999
+      },
+      "frames": {
+        "before": 720,
+        "after": 720
+      },
+      "warmup_frames": {
+        "before": 60,
+        "after": 60
+      },
+      "realtime_camera": false
+    },
+    "fog_elevated_sweep": {
+      "before": {
+        "median": 9.649583,
+        "p95": 10.867458,
+        "max": 21.5715,
+        "worst_frame_breakdown": {
+          "frame": 718,
+          "cause": "GPU 18.39 ms (longest pass gpu_water_copy 2503.02)",
+          "total_ms": 21.5715,
+          "gpu_ms": 18.391958,
+          "cpu_wall_ms": 3.179542,
+          "cpu_on_thread_ms": 3.170451429028686,
+          "write_bytes_by_target": {
+            "vertex": 3214200,
+            "index": 715672,
+            "object": 2112,
+            "group": 964,
+            "age": 416,
+            "prop_instances": 25248,
+            "other": 16
+          }
+        },
+        "frames_over_budget": 215,
+        "sampled_prop_instance_bytes": [
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248
+        ]
+      },
+      "after": {
+        "median": 8.708292,
+        "p95": 9.536791000000001,
+        "max": 10.107166,
+        "worst_frame_breakdown": {
+          "frame": 492,
+          "cause": "GPU 6.87 ms (longest pass gpu_wire_overlay 3.68)",
+          "total_ms": 10.107166,
+          "gpu_ms": 6.865416,
+          "cpu_wall_ms": 3.2417499999999997,
+          "cpu_on_thread_ms": 3.246631117786957,
+          "write_bytes_by_target": {
+            "vertex": 2969440,
+            "index": 960832,
+            "object": 6144,
+            "group": 2888,
+            "age": 336,
+            "prop_instances": 24240,
+            "other": 32
+          }
+        },
+        "frames_over_budget": 2,
+        "sampled_prop_instance_bytes": [
+          24240,
+          24240,
+          1584,
+          24240,
+          1584,
+          24864,
+          17904,
+          24240,
+          48,
+          24912,
+          24240,
+          1584
+        ]
+      },
+      "delta_ms": {
+        "median": -0.9412909999999997,
+        "p95": -1.3306669999999983,
+        "max": -11.464334000000001
+      },
+      "frames": {
+        "before": 720,
+        "after": 720
+      },
+      "warmup_frames": {
+        "before": 60,
+        "after": 60
+      },
+      "realtime_camera": false
+    },
+    "night_kit_street": {
+      "before": {
+        "median": 7.198,
+        "p95": 9.274083,
+        "max": 10.989958999999999,
+        "worst_frame_breakdown": {
+          "frame": 568,
+          "cause": "GPU 7.66 ms (longest pass gpu_water_copy 218914539.42)",
+          "total_ms": 10.989958999999999,
+          "gpu_ms": 7.662792,
+          "cpu_wall_ms": 3.3271669999999998,
+          "cpu_on_thread_ms": 3.3022379600025,
+          "write_bytes_by_target": {
+            "prop_instances": 25248
+          }
+        },
+        "frames_over_budget": 11,
+        "sampled_prop_instance_bytes": [
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248
+        ]
+      },
+      "after": {
+        "median": 6.41225,
+        "p95": 8.272333,
+        "max": 9.812000000000001,
+        "worst_frame_breakdown": {
+          "frame": 569,
+          "cause": "GPU 7.62 ms (longest pass gpu_post 3.97)",
+          "total_ms": 9.812000000000001,
+          "gpu_ms": 7.615417,
+          "cpu_wall_ms": 2.1965830000000004,
+          "cpu_on_thread_ms": 2.1864643885342345,
+          "write_bytes_by_target": {}
+        },
+        "frames_over_budget": 0,
+        "sampled_prop_instance_bytes": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      "delta_ms": {
+        "median": -0.7857500000000002,
+        "p95": -1.0017499999999995,
+        "max": -1.1779589999999978
+      },
+      "frames": {
+        "before": 720,
+        "after": 720
+      },
+      "warmup_frames": {
+        "before": 60,
+        "after": 60
+      },
+      "realtime_camera": false
+    },
+    "night_waterfront": {
+      "before": {
+        "median": 8.41525,
+        "p95": 9.458376,
+        "max": 10.679791,
+        "worst_frame_breakdown": {
+          "frame": 765,
+          "cause": "GPU 8.12 ms (longest pass gpu_wire_overlay 5.58)",
+          "total_ms": 10.679791,
+          "gpu_ms": 8.119291,
+          "cpu_wall_ms": 2.5604999999999998,
+          "cpu_on_thread_ms": 2.561101716510718,
+          "write_bytes_by_target": {
+            "prop_instances": 25248
+          }
+        },
+        "frames_over_budget": 10,
+        "sampled_prop_instance_bytes": [
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          25248,
+          30624,
+          25248,
+          25248,
+          25248
+        ]
+      },
+      "after": {
+        "median": 7.692709,
+        "p95": 16.213208,
+        "max": 20.664082,
+        "worst_frame_breakdown": {
+          "frame": 120,
+          "cause": "GPU 19.00 ms (longest pass gpu_water_copy 11.47)",
+          "total_ms": 20.664082,
+          "gpu_ms": 18.995791,
+          "cpu_wall_ms": 1.668291,
+          "cpu_on_thread_ms": 1.6708394041807486,
+          "write_bytes_by_target": {
+            "prop_instances": 24864
+          }
+        },
+        "frames_over_budget": 44,
+        "sampled_prop_instance_bytes": [
+          24864,
+          24864,
+          24864,
+          24864,
+          24864,
+          24864,
+          24864,
+          24864,
+          24864,
+          24864,
+          24864,
+          24864
+        ]
+      },
+      "delta_ms": {
+        "median": -0.7225410000000005,
+        "p95": 6.754832000000002,
+        "max": 9.984291
+      },
+      "frames": {
+        "before": 720,
+        "after": 720
+      },
+      "warmup_frames": {
+        "before": 60,
+        "after": 60
+      },
+      "realtime_camera": false
+    }
+  },
+  "inland_repetitions": [
+    {
+      "run": 1,
+      "side": "before",
+      "path": "kit_street",
+      "frames": 720,
+      "available_hitch_samples": 12,
+      "worst_frame_prop_instance_upload_bytes": [
+        25248,
+        25248,
+        25248,
+        25248,
+        25248,
+        25248,
+        25248,
+        25248,
+        25248,
+        25248,
+        25248,
+        25248
+      ],
+      "frame_total_ms": {
+        "median": 6.4055,
+        "p95": 8.435083,
+        "max": 10.583584
+      }
+    },
+    {
+      "run": 1,
+      "side": "after",
+      "path": "kit_street",
+      "frames": 720,
+      "available_hitch_samples": 79,
+      "worst_frame_prop_instance_upload_bytes": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "frame_total_ms": {
+        "median": 6.5250010000000005,
+        "p95": 15.6255,
+        "max": 18.234834
+      }
+    },
+    {
+      "run": 2,
+      "side": "before",
+      "path": "kit_street",
+      "frames": 720,
+      "available_hitch_samples": 72,
+      "worst_frame_prop_instance_upload_bytes": [
+        25248,
+        25248,
+        25248,
+        25248,
+        25248,
+        25248,
+        25248,
+        25248,
+        25248,
+        25248,
+        25248,
+        25248
+      ],
+      "frame_total_ms": {
+        "median": 6.661001000000001,
+        "p95": 16.856125,
+        "max": 19.388125000000002
+      }
+    },
+    {
+      "run": 2,
+      "side": "after",
+      "path": "kit_street",
+      "frames": 720,
+      "available_hitch_samples": 12,
+      "worst_frame_prop_instance_upload_bytes": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "frame_total_ms": {
+        "median": 6.257417,
+        "p95": 8.338625,
+        "max": 9.844749
+      }
+    },
+    {
+      "run": 3,
+      "side": "before",
+      "path": "kit_street",
+      "frames": 720,
+      "available_hitch_samples": 138,
+      "worst_frame_prop_instance_upload_bytes": [
+        25248,
+        25248,
+        25248,
+        25248,
+        25248,
+        25248,
+        25248,
+        25248,
+        25248,
+        25248,
+        25248,
+        25248
+      ],
+      "frame_total_ms": {
+        "median": 6.532876,
+        "p95": 17.573875,
+        "max": 25.364208
+      }
+    },
+    {
+      "run": 3,
+      "side": "after",
+      "path": "kit_street",
+      "frames": 720,
+      "available_hitch_samples": 12,
+      "worst_frame_prop_instance_upload_bytes": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "frame_total_ms": {
+        "median": 6.463709000000001,
+        "p95": 8.280167,
+        "max": 9.888042
+      }
+    },
+    {
+      "run": 4,
+      "side": "before",
+      "path": "kit_street",
+      "frames": 720,
+      "available_hitch_samples": 12,
+      "worst_frame_prop_instance_upload_bytes": [
+        25248,
+        25248,
+        25248,
+        25248,
+        25248,
+        25248,
+        25248,
+        25248,
+        25248,
+        25248,
+        25248,
+        25248
+      ],
+      "frame_total_ms": {
+        "median": 6.385167000000001,
+        "p95": 8.422666,
+        "max": 10.375417
+      }
+    },
+    {
+      "run": 4,
+      "side": "after",
+      "path": "kit_street",
+      "frames": 720,
+      "available_hitch_samples": 12,
+      "worst_frame_prop_instance_upload_bytes": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "frame_total_ms": {
+        "median": 6.207498999999999,
+        "p95": 8.275416,
+        "max": 10.301917000000001
+      }
+    },
+    {
+      "run": 5,
+      "side": "before",
+      "path": "kit_street",
+      "frames": 720,
+      "available_hitch_samples": 35,
+      "worst_frame_prop_instance_upload_bytes": [
+        25248,
+        25248,
+        25248,
+        25248,
+        25248,
+        25248,
+        25248,
+        25248,
+        25248,
+        25248,
+        25248,
+        25248
+      ],
+      "frame_total_ms": {
+        "median": 6.47525,
+        "p95": 9.423167,
+        "max": 20.015209000000002
+      }
+    },
+    {
+      "run": 5,
+      "side": "after",
+      "path": "kit_street",
+      "frames": 720,
+      "available_hitch_samples": 76,
+      "worst_frame_prop_instance_upload_bytes": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "frame_total_ms": {
+        "median": 6.270417,
+        "p95": 17.357417,
+        "max": 24.192999999999998
+      }
+    }
+  ]
+}

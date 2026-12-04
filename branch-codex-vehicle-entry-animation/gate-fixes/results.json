@@ -1,0 +1,80 @@
+{
+  "test_matrix": {
+    "passed": 1096,
+    "failed": 2,
+    "ignored": 4
+  },
+  "failed_tests": [
+    "standard_paths_stay_under_10ms_median",
+    "occlusion_never_culls_a_visible_object_on_any_bench_path"
+  ],
+  "final_renderer": {
+    "passed": 446,
+    "failed": 0,
+    "ignored": 1
+  },
+  "city": {
+    "before": {
+      "max_failures": [
+        "city_overview MAX 11.334 ms",
+        "drive MAX 27.935 ms",
+        "sidewalk_walk MAX 10.196 ms",
+        "bay MAX 12.391 ms",
+        "turn_around MAX 11.760 ms",
+        "turn_around_authored MAX 55.480 ms",
+        "rain_street_walk MAX 23.047 ms",
+        "fog_elevated_sweep MAX 21.572 ms",
+        "night_kit_street MAX 10.990 ms",
+        "night_waterfront MAX 10.680 ms"
+      ],
+      "median_failures": [],
+      "p95_failures": [
+        "rain_street_walk",
+        "fog_elevated_sweep"
+      ]
+    },
+    "after": {
+      "max_failures": [
+        "elevated_sweep MAX 10.099 ms",
+        "city_overview MAX 21.627 ms",
+        "authored_street MAX 10.133 ms",
+        "kit_street MAX 10.061 ms",
+        "drive MAX 26.889 ms",
+        "sidewalk_walk MAX 10.570 ms",
+        "waterfront MAX 12.013 ms",
+        "bay MAX 10.378 ms",
+        "turn_around MAX 14.027 ms",
+        "turn_around_authored MAX 10.326 ms",
+        "fog_elevated_sweep MAX 10.107 ms",
+        "night_waterfront MAX 20.664 ms"
+      ],
+      "median_failures": [],
+      "p95_failures": [
+        "night_waterfront"
+      ]
+    }
+  },
+  "camera": {
+    "visible": 73183,
+    "not_drawn": 0,
+    "depth_mismatches": 0,
+    "display": 2526,
+    "hdr": 9533,
+    "off_repeat_display": 73,
+    "off_repeat_hdr": 1408
+  },
+  "camera_before": {
+    "visible": 73180,
+    "not_drawn": 0,
+    "depth_mismatches": 0,
+    "display": 11816,
+    "hdr": 23765,
+    "off_repeat_display": 236,
+    "off_repeat_hdr": 2107
+  },
+  "upload_median": {
+    "before": 25248.0,
+    "after": 0.0
+  },
+  "paths": 19
+}
