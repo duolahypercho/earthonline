@@ -1,0 +1,722 @@
+{
+  "schema": 1,
+  "generatedBy": "native/tools/fetch-park-textures-4k.mjs",
+  "licence": "CC0-1.0",
+  "rootEnv": "EO_PARK_TEXTURES_4K_ROOT",
+  "resolution": 4096,
+  "note": "Optional true 4K (4096x4096) CC0 1.0 Poly Haven photogrammetry PBR sets for Golden Gate Park bridges, masonry, cobbles, rockwork, timber, and landmarks (--park-aaa-assets). Downloaded into git-ignored external/park-textures-4k/ via `python3 scripts/setup-assets.py --only park-textures-4k` or `node native/tools/fetch-park-textures-4k.mjs`. Every file is verified by exact byte size and SHA-256 before cooking to cached BC7/BC5 mips.",
+  "downloadedBytes": 426575462,
+  "assets": [
+    {
+      "layer": 0,
+      "slot": "bridge_rustic_stone",
+      "source": "polyhaven",
+      "id": "rock_wall_15",
+      "name": "Rock Wall 15",
+      "page": "https://polyhaven.com/a/rock_wall_15",
+      "authors": [
+        "Dimitrios Savva"
+      ],
+      "licence": "CC0-1.0",
+      "size_m": [
+        1.85,
+        1.85
+      ],
+      "use": "1893 Rustic Stone Bridge rugged unhewn embedded fieldstone masonry, arch voussoirs, and wing walls",
+      "files": [
+        {
+          "role": "albedo",
+          "path": "rock_wall_15/rock_wall_15_diff_4k.jpg",
+          "resolution": "4k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/rock_wall_15/rock_wall_15_diff_4k.jpg",
+          "bytes": 14093507,
+          "sha256": "2ebaa78fd44ab57cb5e6abe032340cdfddf6eaf550e78ffb44b62ef51e1b1292",
+          "md5": "2f229d5ca8bea6cbb2effddaf8de00f6",
+          "width": 4096,
+          "height": 4096,
+          "channels": 3,
+          "sof": "SOF0"
+        },
+        {
+          "role": "normal",
+          "path": "rock_wall_15/rock_wall_15_nor_gl_4k.jpg",
+          "resolution": "4k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/rock_wall_15/rock_wall_15_nor_gl_4k.jpg",
+          "bytes": 16765968,
+          "sha256": "39a2570b263baefafbb3dbc4bc03599c3812ee1551ba0028a9cb8615228f962a",
+          "md5": "007cc3e1135043977d39bc89a32bcb8c",
+          "width": 4096,
+          "height": 4096,
+          "channels": 3,
+          "sof": "SOF0"
+        },
+        {
+          "role": "arm",
+          "path": "rock_wall_15/rock_wall_15_arm_4k.jpg",
+          "resolution": "4k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/rock_wall_15/rock_wall_15_arm_4k.jpg",
+          "bytes": 9077782,
+          "sha256": "c4d1ff6e3892fac1f6256c19ff4f175b6128dacd702b3d70997e663cfa38aba8",
+          "md5": "1b80aca8011ec64b79883d07818e2b80",
+          "width": 4096,
+          "height": 4096,
+          "channels": 3,
+          "sof": "SOF0"
+        },
+        {
+          "role": "height",
+          "path": "rock_wall_15/rock_wall_15_disp_4k.jpg",
+          "resolution": "4k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/rock_wall_15/rock_wall_15_disp_4k.jpg",
+          "bytes": 3211336,
+          "sha256": "5911872b9ab1fb1f2bfbc2b61883bacd4b72e4147c0b7dec81a82facd0271687",
+          "md5": "64dd56ba33da5283522009820b7505e1",
+          "width": 4096,
+          "height": 4096,
+          "channels": 1,
+          "sof": "SOF0"
+        }
+      ]
+    },
+    {
+      "layer": 1,
+      "slot": "bridge_roman_ashlar",
+      "source": "polyhaven",
+      "id": "old_stone_wall_02",
+      "name": "Old Stone Wall 02",
+      "page": "https://polyhaven.com/a/old_stone_wall_02",
+      "authors": [
+        "Charlotte Baglioni"
+      ],
+      "licence": "CC0-1.0",
+      "size_m": [
+        2.085,
+        2.085
+      ],
+      "use": "Roman Bridge aged rough-cut coursed ashlar stone blocks and park retaining walls",
+      "files": [
+        {
+          "role": "albedo",
+          "path": "old_stone_wall_02/old_stone_wall_02_diff_4k.jpg",
+          "resolution": "4k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/old_stone_wall_02/old_stone_wall_02_diff_4k.jpg",
+          "bytes": 14203055,
+          "sha256": "6cfd10f8dbc5c94826a98c2c68ce19b29bbbd6fd483f551e31ef7dedb17a9bde",
+          "md5": "74b5a77960ea2920004752c45d220f44",
+          "width": 4096,
+          "height": 4096,
+          "channels": 3,
+          "sof": "SOF0"
+        },
+        {
+          "role": "normal",
+          "path": "old_stone_wall_02/old_stone_wall_02_nor_gl_4k.jpg",
+          "resolution": "4k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/old_stone_wall_02/old_stone_wall_02_nor_gl_4k.jpg",
+          "bytes": 15815147,
+          "sha256": "5eaef1cbc330fc3d945c0de107ccb4650ee2233562e5407c93d2a4dfe691b58a",
+          "md5": "4111f50ecd1a44539547b8de966ca3be",
+          "width": 4096,
+          "height": 4096,
+          "channels": 3,
+          "sof": "SOF0"
+        },
+        {
+          "role": "arm",
+          "path": "old_stone_wall_02/old_stone_wall_02_arm_4k.jpg",
+          "resolution": "4k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/old_stone_wall_02/old_stone_wall_02_arm_4k.jpg",
+          "bytes": 6599911,
+          "sha256": "4d77d1ccb87f44b92354fe3f7ae33a37c736719fda78369f069eab5254518361",
+          "md5": "642c19390cff05b850bf237e297207db",
+          "width": 4096,
+          "height": 4096,
+          "channels": 3,
+          "sof": "SOF0"
+        },
+        {
+          "role": "height",
+          "path": "old_stone_wall_02/old_stone_wall_02_disp_4k.jpg",
+          "resolution": "4k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/old_stone_wall_02/old_stone_wall_02_disp_4k.jpg",
+          "bytes": 2272826,
+          "sha256": "f8afbc5650997895eddcd4917636bec093886a25901f1e167f59a33a833f37ac",
+          "md5": "b7bd1a446296fe9f70379f38c3295397",
+          "width": 4096,
+          "height": 4096,
+          "channels": 1,
+          "sof": "SOF0"
+        }
+      ]
+    },
+    {
+      "layer": 2,
+      "slot": "bridge_cobble_deck",
+      "source": "polyhaven",
+      "id": "mossy_cobblestone",
+      "name": "Mossy Cobblestone",
+      "page": "https://polyhaven.com/a/mossy_cobblestone",
+      "authors": [
+        "Sơn Nguyễn"
+      ],
+      "licence": "CC0-1.0",
+      "size_m": [
+        2,
+        2
+      ],
+      "use": "Bridge mossy cobblestone walkway decks and lakefront stone approach aprons",
+      "files": [
+        {
+          "role": "albedo",
+          "path": "mossy_cobblestone/mossy_cobblestone_diff_4k.jpg",
+          "resolution": "4k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/mossy_cobblestone/mossy_cobblestone_diff_4k.jpg",
+          "bytes": 19894207,
+          "sha256": "da76a020da2185e74b5c0043c1f9759e7726d33fff8f615d4208615daf5696d9",
+          "md5": "08891ecadf2760de9c8cf8041b68c473",
+          "width": 4096,
+          "height": 4096,
+          "channels": 3,
+          "sof": "SOF0"
+        },
+        {
+          "role": "normal",
+          "path": "mossy_cobblestone/mossy_cobblestone_nor_gl_4k.jpg",
+          "resolution": "4k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/mossy_cobblestone/mossy_cobblestone_nor_gl_4k.jpg",
+          "bytes": 16684281,
+          "sha256": "c93ff437d0eabccb3476f78c282e251bae53474d68d0e33fc57d5ad2aef9acb8",
+          "md5": "c286ec0a8eaffe51d072b501973dc00f",
+          "width": 4096,
+          "height": 4096,
+          "channels": 3,
+          "sof": "SOF0"
+        },
+        {
+          "role": "arm",
+          "path": "mossy_cobblestone/mossy_cobblestone_arm_4k.jpg",
+          "resolution": "4k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/mossy_cobblestone/mossy_cobblestone_arm_4k.jpg",
+          "bytes": 13546177,
+          "sha256": "44cbee7f6d91dfc2681024518218d7d7ec7536749d806ea2e7278f128b374f6a",
+          "md5": "3c261a429e08d87030a829cdc876d2c4",
+          "width": 4096,
+          "height": 4096,
+          "channels": 3,
+          "sof": "SOF0"
+        },
+        {
+          "role": "height",
+          "path": "mossy_cobblestone/mossy_cobblestone_disp_4k.jpg",
+          "resolution": "4k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/mossy_cobblestone/mossy_cobblestone_disp_4k.jpg",
+          "bytes": 3783807,
+          "sha256": "be8c6fa863747dad3efba1ccd287c18500d1e3c337cea5ccfaad190975d0660d",
+          "md5": "e8554614fb74aa1bc79f89cd3f174fae",
+          "width": 4096,
+          "height": 4096,
+          "channels": 1,
+          "sof": "SOF0"
+        }
+      ]
+    },
+    {
+      "layer": 3,
+      "slot": "bridge_brick_arch",
+      "source": "polyhaven",
+      "id": "medieval_red_brick",
+      "name": "Medieval Red Brick",
+      "page": "https://polyhaven.com/a/medieval_red_brick",
+      "authors": [
+        "Rob Tuytel"
+      ],
+      "licence": "CC0-1.0",
+      "size_m": [
+        2,
+        2
+      ],
+      "use": "Rustic Stone Bridge vaulted underside red-brick arch soffit and Windmill aged masonry",
+      "files": [
+        {
+          "role": "albedo",
+          "path": "medieval_red_brick/medieval_red_brick_diff_4k.jpg",
+          "resolution": "4k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/medieval_red_brick/medieval_red_brick_diff_4k.jpg",
+          "bytes": 13394923,
+          "sha256": "90636edd1744353088b35596a18d3f3395cbf822b9f1b1f20e20b30598c7b5e4",
+          "md5": "00d807d467c0f0170edc955417b6e3e5",
+          "width": 4096,
+          "height": 4096,
+          "channels": 3,
+          "sof": "SOF0"
+        },
+        {
+          "role": "normal",
+          "path": "medieval_red_brick/medieval_red_brick_nor_gl_4k.jpg",
+          "resolution": "4k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/medieval_red_brick/medieval_red_brick_nor_gl_4k.jpg",
+          "bytes": 17322847,
+          "sha256": "575846de080f7ccbd89640d643deac9a78e2e579cd215a06fdfe178fde013c74",
+          "md5": "0a839c21eef49e57041dbd826f69d4ad",
+          "width": 4096,
+          "height": 4096,
+          "channels": 3,
+          "sof": "SOF0"
+        },
+        {
+          "role": "arm",
+          "path": "medieval_red_brick/medieval_red_brick_arm_4k.jpg",
+          "resolution": "4k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/medieval_red_brick/medieval_red_brick_arm_4k.jpg",
+          "bytes": 10329030,
+          "sha256": "a81e080f3ade404bfa6ec5810b34196136afda712b2eb7125f832973f01d176d",
+          "md5": "e81e7540337ed51f80da70940618c917",
+          "width": 4096,
+          "height": 4096,
+          "channels": 3,
+          "sof": "SOF0"
+        },
+        {
+          "role": "height",
+          "path": "medieval_red_brick/medieval_red_brick_disp_4k.jpg",
+          "resolution": "4k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/medieval_red_brick/medieval_red_brick_disp_4k.jpg",
+          "bytes": 4143719,
+          "sha256": "175fd625ab6990b784f973c3392cf766f637ef9b7daf42c1e13b92a516f0db39",
+          "md5": "038e6b842b27944af24e6075cfe94763",
+          "width": 4096,
+          "height": 4096,
+          "channels": 1,
+          "sof": "SOF0"
+        }
+      ]
+    },
+    {
+      "layer": 4,
+      "slot": "park_mossy_rock",
+      "source": "polyhaven",
+      "id": "mossy_rock",
+      "name": "Mossy Rock",
+      "page": "https://polyhaven.com/a/mossy_rock",
+      "authors": [
+        "Rob Tuytel"
+      ],
+      "licence": "CC0-1.0",
+      "size_m": [
+        3,
+        3
+      ],
+      "use": "Shoreline mossy boulders, Strawberry Hill outcrops, and Conservatory West Wing rockery",
+      "files": [
+        {
+          "role": "albedo",
+          "path": "mossy_rock/mossy_rock_diff_4k.jpg",
+          "resolution": "4k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/mossy_rock/mossy_rock_diff_4k.jpg",
+          "bytes": 16932614,
+          "sha256": "8539134365192ee4ed0dc9973b8316fa5e78e53be643d3fda8d89e068213085b",
+          "md5": "c9374b25a241c712aa86c2d24ec5329a",
+          "width": 4096,
+          "height": 4096,
+          "channels": 3,
+          "sof": "SOF0"
+        },
+        {
+          "role": "normal",
+          "path": "mossy_rock/mossy_rock_nor_gl_4k.jpg",
+          "resolution": "4k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/mossy_rock/mossy_rock_nor_gl_4k.jpg",
+          "bytes": 16639355,
+          "sha256": "544063eaadaf5ff5f0d723b3f23753cdd1c6a7276752e81e8b90087e10fdb7a1",
+          "md5": "6c5150d647f8803499f820d61482eb37",
+          "width": 4096,
+          "height": 4096,
+          "channels": 3,
+          "sof": "SOF0"
+        },
+        {
+          "role": "arm",
+          "path": "mossy_rock/mossy_rock_arm_4k.jpg",
+          "resolution": "4k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/mossy_rock/mossy_rock_arm_4k.jpg",
+          "bytes": 15011150,
+          "sha256": "8a584950511e854a0cf165100cb609243737ad287c6aea472fc2d13049716e74",
+          "md5": "c3d437e4f6d81178dfdf931afc664c66",
+          "width": 4096,
+          "height": 4096,
+          "channels": 3,
+          "sof": "SOF0"
+        },
+        {
+          "role": "height",
+          "path": "mossy_rock/mossy_rock_disp_4k.jpg",
+          "resolution": "4k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/mossy_rock/mossy_rock_disp_4k.jpg",
+          "bytes": 1897650,
+          "sha256": "5793b70e65a84f1b776fb55476c4b148173639b964a3c92fb7a62bd6da52344c",
+          "md5": "7bb6b2458470e395286bb2c033c9cf9f",
+          "width": 4096,
+          "height": 4096,
+          "channels": 1,
+          "sof": "SOF0"
+        }
+      ]
+    },
+    {
+      "layer": 5,
+      "slot": "park_weathered_timber",
+      "source": "polyhaven",
+      "id": "rough_wood",
+      "name": "Rough Wood",
+      "page": "https://polyhaven.com/a/rough_wood",
+      "authors": [
+        "Rob Tuytel"
+      ],
+      "licence": "CC0-1.0",
+      "size_m": [
+        0.5,
+        0.5
+      ],
+      "use": "Seamless rough-sawn weathered oak/timber grain for Windmill posts, beams, and park timber stairs",
+      "files": [
+        {
+          "role": "albedo",
+          "path": "rough_wood/rough_wood_diff_4k.jpg",
+          "resolution": "4k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/rough_wood/rough_wood_diff_4k.jpg",
+          "bytes": 8069907,
+          "sha256": "2a7714192151b892e1fc3850e0d83beac385b933e7615b356d5537aa42ad3410",
+          "md5": "3c6d37c559b9dd8ab9bf2d192f0ae629",
+          "width": 4096,
+          "height": 4096,
+          "channels": 3,
+          "sof": "SOF0"
+        },
+        {
+          "role": "normal",
+          "path": "rough_wood/rough_wood_nor_gl_4k.jpg",
+          "resolution": "4k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/rough_wood/rough_wood_nor_gl_4k.jpg",
+          "bytes": 7089554,
+          "sha256": "6d01bfa129d42d90a6b58bdc1dcf358a37bbbeca9422ac6e974ed2457ff01c05",
+          "md5": "c5b3e30e8f00b38c93404f2b70c51729",
+          "width": 4096,
+          "height": 4096,
+          "channels": 3,
+          "sof": "SOF0"
+        },
+        {
+          "role": "arm",
+          "path": "rough_wood/rough_wood_arm_4k.jpg",
+          "resolution": "4k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/rough_wood/rough_wood_arm_4k.jpg",
+          "bytes": 2365401,
+          "sha256": "e9f19a69a76a9fd93e290634fe1691aa7c2d2763811c7cc2e3e94dab172ce661",
+          "md5": "c26de6fd2f6f6a92ef25318c4a876a4d",
+          "width": 4096,
+          "height": 4096,
+          "channels": 3,
+          "sof": "SOF0"
+        },
+        {
+          "role": "height",
+          "path": "rough_wood/rough_wood_disp_4k.jpg",
+          "resolution": "4k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/rough_wood/rough_wood_disp_4k.jpg",
+          "bytes": 1153644,
+          "sha256": "f4b75f2904617e17f0bb07a71a5abedb4c40dda5c61181df1e37ca69d29505e2",
+          "md5": "542fcd5f809b2a969a18945b3a0ac7f5",
+          "width": 4096,
+          "height": 4096,
+          "channels": 1,
+          "sof": "SOF0"
+        }
+      ]
+    },
+    {
+      "layer": 6,
+      "slot": "park_aged_concrete",
+      "source": "polyhaven",
+      "id": "concrete_wall_008",
+      "name": "Concrete Wall 008",
+      "page": "https://polyhaven.com/a/concrete_wall_008",
+      "authors": [
+        "Dario Barresi",
+        "Charlotte Baglioni"
+      ],
+      "licence": "CC0-1.0",
+      "size_m": [
+        2.71,
+        2.71
+      ],
+      "use": "Weathered historic concrete for Conservatory Valley stairs, copings, and curbs",
+      "files": [
+        {
+          "role": "albedo",
+          "path": "concrete_wall_008/concrete_wall_008_diff_4k.jpg",
+          "resolution": "4k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/concrete_wall_008/concrete_wall_008_diff_4k.jpg",
+          "bytes": 11173378,
+          "sha256": "9452c58ce2256afe9e96f04952712a1c22c012b61dc048ad10a18e62f6c26c63",
+          "md5": "1dd6f4682c932eceabd934a1b2997fe7",
+          "width": 4096,
+          "height": 4096,
+          "channels": 3,
+          "sof": "SOF0"
+        },
+        {
+          "role": "normal",
+          "path": "concrete_wall_008/concrete_wall_008_nor_gl_4k.jpg",
+          "resolution": "4k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/concrete_wall_008/concrete_wall_008_nor_gl_4k.jpg",
+          "bytes": 9299355,
+          "sha256": "52de09b25a87b1c21435b8cae0d946d9a29141188cac827f240c9392466f853d",
+          "md5": "33a8d5b8f3432305444707595fb3e679",
+          "width": 4096,
+          "height": 4096,
+          "channels": 3,
+          "sof": "SOF0"
+        },
+        {
+          "role": "arm",
+          "path": "concrete_wall_008/concrete_wall_008_arm_4k.jpg",
+          "resolution": "4k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/concrete_wall_008/concrete_wall_008_arm_4k.jpg",
+          "bytes": 9101975,
+          "sha256": "7478f4ee4068cc9925b88588d6ecd05f2f95cc9dde23855db19b4f1bb5d02f67",
+          "md5": "217f7248c0624a0ed24672d6c4946620",
+          "width": 4096,
+          "height": 4096,
+          "channels": 3,
+          "sof": "SOF0"
+        },
+        {
+          "role": "height",
+          "path": "concrete_wall_008/concrete_wall_008_disp_4k.jpg",
+          "resolution": "4k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/concrete_wall_008/concrete_wall_008_disp_4k.jpg",
+          "bytes": 2326764,
+          "sha256": "1e2c31fcc2256708d48397e1da0d7b74ef69a30a4e2ae20b437e23291471e0ec",
+          "md5": "fe221d3feb025adb10f96ef39ce8240e",
+          "width": 4096,
+          "height": 4096,
+          "channels": 1,
+          "sof": "SOF0"
+        }
+      ]
+    },
+    {
+      "layer": 7,
+      "slot": "park_herringbone_4k",
+      "source": "polyhaven",
+      "id": "herringbone_pavement",
+      "name": "Herringbone Pavement",
+      "page": "https://polyhaven.com/a/herringbone_pavement",
+      "authors": [
+        "Charlotte Baglioni"
+      ],
+      "licence": "CC0-1.0",
+      "size_m": [
+        2,
+        2
+      ],
+      "use": "True 4K herringbone red brick pavers for Conservatory interior aisles and walkways",
+      "files": [
+        {
+          "role": "albedo",
+          "path": "herringbone_pavement/herringbone_pavement_diff_4k.jpg",
+          "resolution": "4k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/herringbone_pavement/herringbone_pavement_diff_4k.jpg",
+          "bytes": 15438473,
+          "sha256": "f01e2bb6760de337b264e31fb54f67d99c5147a934e24a3e42b51cdde31bf41d",
+          "md5": "c8edcf00deb86b2db37dbbb171b626d2",
+          "width": 4096,
+          "height": 4096,
+          "channels": 3,
+          "sof": "SOF0"
+        },
+        {
+          "role": "normal",
+          "path": "herringbone_pavement/herringbone_pavement_nor_gl_4k.jpg",
+          "resolution": "4k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/herringbone_pavement/herringbone_pavement_nor_gl_4k.jpg",
+          "bytes": 17485308,
+          "sha256": "60d0f17163461265ed52e9d38cf2dcd551a3365e367c292d9fe752b3d750726c",
+          "md5": "5d69f9ac11f055680dabc46d9062f5f3",
+          "width": 4096,
+          "height": 4096,
+          "channels": 3,
+          "sof": "SOF0"
+        },
+        {
+          "role": "arm",
+          "path": "herringbone_pavement/herringbone_pavement_arm_4k.jpg",
+          "resolution": "4k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/herringbone_pavement/herringbone_pavement_arm_4k.jpg",
+          "bytes": 12710779,
+          "sha256": "51ae32fa17de1d4e7725c831aa912516c0e85ee76f6f3a892b3ea001496b5c8b",
+          "md5": "ee988b450dbe6e0bb9919eebfc705270",
+          "width": 4096,
+          "height": 4096,
+          "channels": 3,
+          "sof": "SOF0"
+        },
+        {
+          "role": "height",
+          "path": "herringbone_pavement/herringbone_pavement_disp_4k.jpg",
+          "resolution": "4k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/herringbone_pavement/herringbone_pavement_disp_4k.jpg",
+          "bytes": 5283038,
+          "sha256": "d7ac6d46d81ea032cd0ebeb27657c31d6de3f77886674baeacf39a9990b5a972",
+          "md5": "d5382dfc89aa3fc7f1d459a734ef9936",
+          "width": 4096,
+          "height": 4096,
+          "channels": 1,
+          "sof": "SOF0"
+        }
+      ]
+    },
+    {
+      "layer": 8,
+      "slot": "park_woodland_floor_4k",
+      "source": "polyhaven",
+      "id": "brown_mud_leaves_01",
+      "name": "Brown Mud Leaves 01",
+      "page": "https://polyhaven.com/a/brown_mud_leaves_01",
+      "authors": [
+        "Rob Tuytel"
+      ],
+      "licence": "CC0-1.0",
+      "size_m": [
+        1.3,
+        1.3
+      ],
+      "use": "True 4K mossy forest soil, twigs, and leaf litter for Golden Gate Park trails and Strawberry Hill",
+      "files": [
+        {
+          "role": "albedo",
+          "path": "brown_mud_leaves_01/brown_mud_leaves_01_diff_4k.jpg",
+          "resolution": "4k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/brown_mud_leaves_01/brown_mud_leaves_01_diff_4k.jpg",
+          "bytes": 15548852,
+          "sha256": "bfca3a9db391ac14750705d6903daaf09e221baa2e60e97836efb8a4d3e230a4",
+          "md5": "202df9690c111c6b3c4c5165fc95fb59",
+          "width": 4096,
+          "height": 4096,
+          "channels": 3,
+          "sof": "SOF0"
+        },
+        {
+          "role": "normal",
+          "path": "brown_mud_leaves_01/brown_mud_leaves_01_nor_gl_4k.jpg",
+          "resolution": "4k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/brown_mud_leaves_01/brown_mud_leaves_01_nor_gl_4k.jpg",
+          "bytes": 19842690,
+          "sha256": "6404b1cc9d118a7127391a2a52274816b976a18a34bb709dc8e722fe17ccdcfd",
+          "md5": "0b634270a4cf17f233790bb9a8eeae6e",
+          "width": 4096,
+          "height": 4096,
+          "channels": 3,
+          "sof": "SOF0"
+        },
+        {
+          "role": "arm",
+          "path": "brown_mud_leaves_01/brown_mud_leaves_01_arm_4k.jpg",
+          "resolution": "4k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/brown_mud_leaves_01/brown_mud_leaves_01_arm_4k.jpg",
+          "bytes": 13083965,
+          "sha256": "13715b96862240b409334a4c37644312f7972533679189033e408b8611578117",
+          "md5": "803762208791b888b81cabba144e2f44",
+          "width": 4096,
+          "height": 4096,
+          "channels": 3,
+          "sof": "SOF0"
+        },
+        {
+          "role": "height",
+          "path": "brown_mud_leaves_01/brown_mud_leaves_01_disp_4k.jpg",
+          "resolution": "4k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/brown_mud_leaves_01/brown_mud_leaves_01_disp_4k.jpg",
+          "bytes": 5168875,
+          "sha256": "6d7f6ecf341ffc76a2732eb010915e1235a32f8f5bca0c66150c470d8bcd11ff",
+          "md5": "c4bf533f73837968c0a19abf326cb3e0",
+          "width": 4096,
+          "height": 4096,
+          "channels": 1,
+          "sof": "SOF0"
+        }
+      ]
+    },
+    {
+      "layer": 9,
+      "slot": "park_carved_limestone_4k",
+      "source": "polyhaven",
+      "id": "white_sandstone_blocks_02",
+      "name": "White Sandstone Blocks 02",
+      "page": "https://polyhaven.com/a/white_sandstone_blocks_02",
+      "authors": [
+        "Rob Tuytel"
+      ],
+      "licence": "CC0-1.0",
+      "size_m": [
+        2,
+        2
+      ],
+      "use": "True 4K weathered sandstone/limestone ashlar for Conservatory pool curbs, pedestals, and Windmill plinth",
+      "files": [
+        {
+          "role": "albedo",
+          "path": "white_sandstone_blocks_02/white_sandstone_blocks_02_diff_4k.jpg",
+          "resolution": "4k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/white_sandstone_blocks_02/white_sandstone_blocks_02_diff_4k.jpg",
+          "bytes": 15017717,
+          "sha256": "2f0df223cc49b7743697980081dd1e458cdd7c785b103a06af538ee3865f26a0",
+          "md5": "6a7f3109b5d729fd570d8bdbc9f0e023",
+          "width": 4096,
+          "height": 4096,
+          "channels": 3,
+          "sof": "SOF0"
+        },
+        {
+          "role": "normal",
+          "path": "white_sandstone_blocks_02/white_sandstone_blocks_02_nor_gl_4k.jpg",
+          "resolution": "4k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/white_sandstone_blocks_02/white_sandstone_blocks_02_nor_gl_4k.jpg",
+          "bytes": 10973933,
+          "sha256": "cd85c776b2b973fcac016167c0f25d6009a070bb4a8098aa71429c06c01226ae",
+          "md5": "75fe79eb27ca429f93252f084e08e450",
+          "width": 4096,
+          "height": 4096,
+          "channels": 3,
+          "sof": "SOF0"
+        },
+        {
+          "role": "arm",
+          "path": "white_sandstone_blocks_02/white_sandstone_blocks_02_arm_4k.jpg",
+          "resolution": "4k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/white_sandstone_blocks_02/white_sandstone_blocks_02_arm_4k.jpg",
+          "bytes": 11250532,
+          "sha256": "dc0912feb69eb237b4e643c92b290b138612b7d9019a2e09e170d94726a8e869",
+          "md5": "8f46b09a87708f860d7851417ff3ba0b",
+          "width": 4096,
+          "height": 4096,
+          "channels": 3,
+          "sof": "SOF0"
+        },
+        {
+          "role": "height",
+          "path": "white_sandstone_blocks_02/white_sandstone_blocks_02_disp_4k.jpg",
+          "resolution": "4k",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/white_sandstone_blocks_02/white_sandstone_blocks_02_disp_4k.jpg",
+          "bytes": 2572030,
+          "sha256": "2c64216a38bd1fb6667105bf096e6038b17007349856047fd3e129b335020e69",
+          "md5": "f87fbf25731de638afef9afb75f35cba",
+          "width": 4096,
+          "height": 4096,
+          "channels": 1,
+          "sof": "SOF0"
+        }
+      ]
+    }
+  ]
+}
