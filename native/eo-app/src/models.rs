@@ -542,7 +542,9 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
         let t = std::time::Instant::now();
         match eo_assets::park_textures_4k::root() {
             Some(root) => {
-                let cache = eo_assets::park_textures_4k::cache_root(cache_dir(args).as_deref());
+                // `load_all_cached` calls `park_textures_4k::cache_root` internally, so pass
+                // the top-level native cache dir directly (never pre-append `park-textures-4k/`).
+                let cache = cache_dir(args);
                 match eo_assets::park_textures_4k::load_all_cached(&root, cache.as_deref()) {
                     Ok(sets) => {
                         let cached = sets.iter().filter(|s| s.from_cache).count();
