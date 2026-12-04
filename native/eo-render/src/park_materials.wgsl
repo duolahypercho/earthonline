@@ -333,14 +333,33 @@ fn park_soil(s: ptr<function, Surface>, p: vec3<f32>, n: vec3<f32>, dx: vec3<f32
     park_lawn_velvet(s, p, n, px, woodland, mask);
     let near = 1.0 - smoothstep(65.0, 165.0, distance(frame.cam_pos.xyz, p));
     if (near <= 0.0) { return; }
+    let use_4k = SF_PARK_PBR4K && park_pbr4k_on();
+    let wood_w = clamp(max(forest, woodland) * mask * near, 0.0, 1.0);
+    if (use_4k && wood_w > 0.04) {
+        // Real 4K photogrammetry woodland floor & leaf litter (`brown_mud_leaves_01`) on Strawberry Hill
+        // and shaded tree stands (triplanar-safe on steep wooded slopes), keeping manicured open lawns crisp.
+        let p4 = park_pbr4k_triplanar(
+            p, (*s).n, dx, dy,
+            PARK_4K_WOODLAND_FLOOR, vec2<f32>(1.0, 1.0),
+            0.012, 4.0, 14.0, 0.45, 0.88,
+        );
+        let shade_m = 0.62 + 0.36 * st_noise(p.xz * 0.28 + vec2<f32>(3.1, 7.4));
+        let forest_alb = p4.alb * vec3<f32>(0.84, 0.88, 0.82) * shade_m * mix(1.0, p4.self_sh, 0.55);
+        (*s).albedo = mix((*s).albedo, forest_alb, wood_w * 0.86);
+        (*s).n = normalize(mix((*s).n, p4.n, wood_w * 0.88));
+        (*s).rough = mix((*s).rough, clamp(p4.rough, 0.78, 0.98), wood_w * 0.85);
+        (*s).ao = clamp((*s).ao * mix(1.0, mix(0.55, 1.0, p4.ao) * mix(1.0, p4.self_sh, 0.40), wood_w * 0.80), 0.22, 1.0);
+        if (wood_w > 0.85) { return; }
+    }
     if (!cc0_on(CC0_RUN_GROUND)) {
-        park_turf_procedural(s, p, (*s).n, px, near * mask, max(forest, woodland));
+        park_turf_procedural(s, p, (*s).n, px, near * mask * select(1.0, 1.0 - wood_w * 0.85, use_4k), max(forest, woodland));
         return;
     }
     let turf = select(CC0_L_LEAFY_GRASS, CC0_L_WITHERED_GRASS, dry > 0.58);
-    let layer = select(turf, CC0_L_FOREST_FLOOR, max(forest, woodland) > 0.45);
+    let layer = select(turf, CC0_L_FOREST_FLOOR, max(forest, woodland) > 0.45 && !use_4k);
     let tap = cc0_ground_tap(p, dx, dy, layer, 0.27, true);
-    cc0_ground_apply(s, (*s).n, tap.alb.rgb, tap.rough, tap.ao, tap.n * near * mask, near * mask);
+    let cc0_w = near * mask * select(1.0, 1.0 - wood_w * 0.85, use_4k);
+    cc0_ground_apply(s, (*s).n, tap.alb.rgb, tap.rough, tap.ao, tap.n * cc0_w, cc0_w);
 }
 
 // Open-ground colour is derived from the local relative vegetation index.
@@ -357,18 +376,34 @@ fn park_observed_soil(s: ptr<function, Surface>, p: vec3<f32>, n: vec3<f32>, dx:
     park_lawn_velvet(s, p, n, px, woodland, 1.0);
     let near = 1.0 - smoothstep(65.0, 165.0, distance(frame.cam_pos.xyz, p));
     if (near <= 0.0) { return; }
+    let use_4k = SF_PARK_PBR4K && park_pbr4k_on();
     let forest_mix = max(litter, woodland * 0.95);
+    let wood4k_w = clamp(forest_mix * near, 0.0, 1.0);
+    if (use_4k && wood4k_w > 0.04) {
+        let p4 = park_pbr4k_triplanar(
+            p, (*s).n, dx, dy,
+            PARK_4K_WOODLAND_FLOOR, vec2<f32>(1.0, 1.0),
+            0.012, 4.0, 14.0, 0.45, 0.88,
+        );
+        let shade_m = 0.60 + 0.36 * st_noise(p.xz * 0.28 + vec2<f32>(5.4, 2.9));
+        let forest_alb = p4.alb * vec3<f32>(0.84, 0.88, 0.82) * shade_m * mix(1.0, p4.self_sh, 0.55);
+        (*s).albedo = mix((*s).albedo, forest_alb, wood4k_w * 0.86);
+        (*s).n = normalize(mix((*s).n, p4.n, wood4k_w * 0.88));
+        (*s).rough = mix((*s).rough, clamp(p4.rough, 0.78, 0.98), wood4k_w * 0.85);
+        (*s).ao = clamp((*s).ao * mix(1.0, mix(0.55, 1.0, p4.ao) * mix(1.0, p4.self_sh, 0.40), wood4k_w * 0.80), 0.22, 1.0);
+        if (wood4k_w > 0.85) { return; }
+    }
     if (!cc0_on(CC0_RUN_GROUND)) {
-        park_turf_procedural(s, p, (*s).n, px, near, forest_mix);
+        park_turf_procedural(s, p, (*s).n, px, near * select(1.0, 1.0 - wood4k_w * 0.85, use_4k), forest_mix);
         return;
     }
     let green = (*s).albedo.g / max((*s).albedo.r, 0.001);
     let live = smoothstep(0.84, 1.44, green);
     let ground_layer = select(CC0_L_WITHERED_GRASS, CC0_L_LEAFY_GRASS, live >= 0.5);
     // No extra scan in a closed stand. Two scans only where materials meet.
-    let first = select(ground_layer, CC0_L_FOREST_FLOOR, forest_mix > 0.96);
+    let first = select(ground_layer, CC0_L_FOREST_FLOOR, forest_mix > 0.96 && !use_4k);
     var tap = cc0_ground_tap(p, dx, dy, first, 0.27, true);
-    if (forest_mix > 0.02 && forest_mix <= 0.96) {
+    if (!use_4k && forest_mix > 0.02 && forest_mix <= 0.96) {
         let other = cc0_ground_tap(p, dx, dy, CC0_L_FOREST_FLOOR, 0.27, true);
         tap.alb = mix(tap.alb, other.alb, forest_mix);
         tap.n = mix(tap.n, other.n, forest_mix);
@@ -383,8 +418,9 @@ fn park_observed_soil(s: ptr<function, Surface>, p: vec3<f32>, n: vec3<f32>, dx:
         tap.rough = mix(tap.rough, other.rough, blend);
         tap.ao = mix(tap.ao, other.ao, blend);
     }
+    let cc0_w = near * select(1.0, 1.0 - wood4k_w * 0.85, use_4k);
     let n_strength = mix(1.0, 1.38, woodland);
-    cc0_ground_apply(s, (*s).n, tap.alb.rgb, tap.rough, tap.ao, tap.n * near * n_strength, near);
+    cc0_ground_apply(s, (*s).n, tap.alb.rgb, tap.rough, tap.ao, tap.n * cc0_w * n_strength, cc0_w);
 }
 
 // At aerial footprints a single pixel integrates many blades and stones.
@@ -500,6 +536,28 @@ fn park_trail(s: ptr<function, Surface>, p: vec3<f32>, n: vec3<f32>, dx: vec3<f3
     let near = 1.0 - smoothstep(65.0, 140.0, distance(frame.cam_pos.xyz, p));
     (*s).rough = 0.89;
     if (near <= 0.0) { return; }
+    if (SF_PARK_PBR4K && park_pbr4k_on() && (finish == 1 || finish == 4 || finish == 5)) {
+        let lay4 = select(select(PARK_4K_BRIDGE_COBBLE, PARK_4K_WOODLAND_FLOOR, finish == 4), PARK_4K_AGED_CONCRETE, finish == 1);
+        let d4 = select(select(0.016, 0.012, finish == 4), 0.008, finish == 1);
+        let p4 = park_pbr4k_triplanar(
+            p, n, dx, dy,
+            lay4, vec2<f32>(1.0, 1.0),
+            d4, 4.5, 16.0, 0.52, 0.90,
+        );
+        let macro_t = 0.88 + 0.22 * st_noise(p.xz * 0.34 + vec2<f32>(2.7, 8.1));
+        var t_alb = p4.alb * macro_t;
+        if (finish == 1) {
+            let rel_c = clamp(p4.alb / vec3<f32>(0.267, 0.238, 0.161), vec3<f32>(0.45), vec3<f32>(1.50));
+            t_alb = (*s).albedo * rel_c * macro_t;
+        } else if (finish == 4) {
+            t_alb = p4.alb * vec3<f32>(0.82, 0.86, 0.80) * macro_t;
+        }
+        (*s).albedo = mix((*s).albedo, t_alb * mix(1.0, p4.self_sh, 0.60), near * 0.92);
+        (*s).n = normalize(mix(n, p4.n, near * 0.90));
+        (*s).rough = mix((*s).rough, clamp(p4.rough, 0.58, 0.98), near * 0.88);
+        (*s).ao = clamp((*s).ao * mix(1.0, mix(0.48, 1.0, p4.ao) * mix(1.0, p4.self_sh, 0.45), near * 0.85), 0.20, 1.0);
+        return;
+    }
     if (!cc0_on(CC0_RUN_GROUND)) {
         let px = max(length(park_smooth_deriv(p, n, dx)), length(park_smooth_deriv(p, n, dy)));
         if (finish == 1 || finish == 5) {
@@ -566,6 +624,51 @@ fn park_blocks_pom_h(uv: vec2<f32>) -> f32 {
 }
 
 fn park_masonry(s: ptr<function, Surface>, world: vec3<f32>, n: vec3<f32>, dpx: vec3<f32>, dpy: vec3<f32>) {
+    // True 4K photogrammetry unhewn fieldstone (`rock_wall_15`) with seamless 3D triplanar POM,
+    // sun self-shadowing, real-crevice moss & lake waterline darkening — ZERO synthetic `park_blocks` grid.
+    if (SF_PARK_PBR4K && park_pbr4k_on()) {
+        let p4 = park_pbr4k_triplanar(
+            world, n, dpx, dpy,
+            PARK_4K_BRIDGE_RUSTIC, vec2<f32>(1.0, 1.0),
+            0.026, 5.5, 18.0, 0.64, 0.94,
+        );
+        let wp = p4.world_p;
+        let v_lum = dot((*s).albedo, vec3<f32>(0.2126, 0.7152, 0.0722));
+        let v_shade = clamp(v_lum / 0.24, 0.68, 1.28);
+        let macro_p = st_noise(wp.xz * 0.36 + vec2<f32>(wp.y * 0.45, 3.1));
+        let moss_n = 0.58 * st_noise(wp.xz * 1.45 + vec2<f32>(wp.y * 1.1, 7.3))
+                   + 0.42 * st_noise(wp.xz * 5.4 + vec2<f32>(2.1, 13.4));
+        let crevice = 1.0 - smoothstep(0.10, 0.44, p4.h);
+
+        var alb = p4.alb * vec3<f32>(1.04, 0.98, 0.93) * v_shade * (0.88 + 0.22 * macro_p);
+        var rough = clamp(p4.rough + (0.5 - macro_p) * 0.06, 0.54, 0.98);
+        var ao = (*s).ao * mix(0.46, 1.0, p4.ao);
+
+        let moss_col = mix(vec3<f32>(0.028, 0.064, 0.019), vec3<f32>(0.062, 0.112, 0.028), macro_p);
+        let crevice_moss = smoothstep(0.42, 0.76, moss_n + 0.30 * crevice + select(0.0, 0.16, n.y > 0.65)) * (0.28 + 0.56 * crevice);
+        alb = mix(alb, moss_col, crevice_moss * 0.60);
+
+        if (SF_PARK_MARGINS) {
+            let margin = park_margin_sample(wp.xz);
+            if (margin.y < 8.5) {
+                let h_water = wp.y - margin.z;
+                let wet_band = 1.0 - smoothstep(-0.08, 0.48 + 0.24 * moss_n, h_water);
+                let water_moss = (1.0 - smoothstep(0.05, 1.35 + 0.45 * moss_n, h_water)) * smoothstep(0.32, 0.74, moss_n + 0.25 * crevice);
+                alb = alb * mix(1.0, 0.50, wet_band);
+                alb = mix(alb, moss_col * 0.85, water_moss * 0.66);
+                rough = clamp(mix(rough, 0.26, wet_band * 0.78), 0.24, 0.98);
+                ao = ao * (1.0 - 0.24 * wet_band);
+            }
+        }
+
+        (*s).albedo = alb * mix(1.0, p4.self_sh, 0.66);
+        (*s).n = p4.n;
+        (*s).rough = rough;
+        (*s).ao = clamp(ao * mix(1.0, p4.self_sh, 0.50), 0.18, 1.0);
+        (*s).metal = 0.0;
+        return;
+    }
+
     let fr = fa_frame(n);
     let p0 = vec2<f32>(dot(world, fr.t), dot(world, fr.b));
     let dx = vec2<f32>(dot(dpx, fr.t), dot(dpx, fr.b));
@@ -706,6 +809,45 @@ fn park_masonry(s: ptr<function, Surface>, world: vec3<f32>, n: vec3<f32>, dpx: 
 // CC0 rock scan + full procedural multi-octave fracture/grain fallback, plus
 // glossy wet lake waterline darkening and mossy crowns.
 fn park_lake_stone(s: ptr<function, Surface>, world: vec3<f32>, n: vec3<f32>, dpx: vec3<f32>, dpy: vec3<f32>) {
+    // True 4K photogrammetry mossy boulder rock (`mossy_rock`) with seamless 3D triplanar POM,
+    // sun self-shadowing, natural coastal lichen/moss crowns, and glossy wet lake waterline rim.
+    if (SF_PARK_PBR4K && park_pbr4k_on()) {
+        let p4 = park_pbr4k_triplanar(
+            world, n, dpx, dpy,
+            PARK_4K_MOSSY_ROCK, vec2<f32>(1.0, 1.0),
+            0.026, 5.0, 18.0, 0.62, 0.96,
+        );
+        let wp = p4.world_p;
+        let macro_r = lm_noise(wp * 0.65 + vec3<f32>(2.4, 7.1, 5.3)) * 0.5 + 0.5;
+        let lichen = smoothstep(0.48, 0.84, lm_noise(wp * 4.2 + vec3<f32>(3.1, 9.4, 1.8))) * smoothstep(0.28, 0.78, p4.n.y);
+        let crevice = 1.0 - smoothstep(0.12, 0.46, p4.h);
+
+        var alb = p4.alb * (0.84 + 0.30 * macro_r);
+        alb = mix(alb, vec3<f32>(0.13, 0.145, 0.082), lichen * 0.22);
+        var rough = clamp(p4.rough + (0.5 - macro_r) * 0.06, 0.52, 0.98);
+        var ao = (*s).ao * mix(0.45, 1.0, p4.ao);
+
+        if (SF_PARK_MARGINS) {
+            let margin = park_margin_sample(wp.xz);
+            if (margin.y < 8.5) {
+                let h_water = wp.y - margin.z;
+                let wet = 1.0 - smoothstep(-0.04, 0.30 + 0.14 * macro_r, h_water);
+                let moss = (1.0 - smoothstep(0.08, 0.78, h_water)) * smoothstep(0.14, 0.68, p4.n.y + 0.35 * (macro_r - 0.5) + 0.25 * crevice);
+                alb = alb * mix(1.0, 0.45, wet);
+                alb = mix(alb, vec3<f32>(0.024, 0.058, 0.017), moss * 0.58);
+                rough = clamp(mix(rough, 0.22, wet * 0.86), 0.18, 0.98);
+                ao = ao * (1.0 - 0.22 * wet);
+            }
+        }
+
+        (*s).albedo = alb * mix(1.0, p4.self_sh, 0.64);
+        (*s).n = p4.n;
+        (*s).rough = rough;
+        (*s).ao = clamp(ao * mix(1.0, p4.self_sh, 0.48), 0.20, 1.0);
+        (*s).metal = 0.0;
+        return;
+    }
+
     let frame = fa_frame(n);
     let p = vec2<f32>(dot(world, frame.t), dot(world, frame.b));
     let dx = vec2<f32>(dot(dpx, frame.t), dot(dpx, frame.b));

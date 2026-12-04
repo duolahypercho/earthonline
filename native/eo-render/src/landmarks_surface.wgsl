@@ -1078,6 +1078,292 @@ fn lm_pom_sun_duv(n: vec3<f32>, ft: vec3<f32>, fb: vec3<f32>, depth_m: f32) -> v
     return vec2<f32>(dot(l, ft), dot(l, fb)) * (depth_m / nl);
 }
 
+// Phase 8: True 4K (4096x4096) CC0 Photogrammetry Height-Map POM + Sun Self-Shadowing Engine.
+// Drives park bridges, stonework, woodland floor, Conservatory & Windmill surfaces directly from
+// real 4K scanned Albedo + OpenGL +Y Normal + Roughness/AO/Height (`park_pbr4k_*`) with zero
+// competing synthetic grids, using per-layer calibrated displacement spans so POM traverses exact
+// physical relief depth without dead-space lateral offset.
+struct Park4kSample {
+    alb: vec3<f32>,
+    n: vec3<f32>,
+    rough: f32,
+    ao: f32,
+    h: f32,
+    metal: f32,
+    self_sh: f32,
+    world_p: vec3<f32>,
+};
+
+fn park_pbr4k_hrange(layer: i32) -> vec2<f32> {
+    if (layer == PARK_4K_BRIDGE_RUSTIC) { return vec2<f32>(0.34, 0.74); }
+    if (layer == PARK_4K_BRIDGE_ROMAN) { return vec2<f32>(0.36, 0.54); }
+    if (layer == PARK_4K_BRIDGE_COBBLE) { return vec2<f32>(0.25, 0.64); }
+    if (layer == PARK_4K_BRIDGE_BRICK) { return vec2<f32>(0.44, 0.87); }
+    if (layer == PARK_4K_MOSSY_ROCK) { return vec2<f32>(0.30, 0.86); }
+    if (layer == PARK_4K_WEATHERED_TIMBER) { return vec2<f32>(0.42, 0.94); }
+    if (layer == PARK_4K_AGED_CONCRETE) { return vec2<f32>(0.56, 0.62); }
+    if (layer == PARK_4K_HERRINGBONE) { return vec2<f32>(0.36, 0.68); }
+    if (layer == PARK_4K_WOODLAND_FLOOR) { return vec2<f32>(0.18, 0.40); }
+    return vec2<f32>(0.56, 0.92); // PARK_4K_CARVED_LIMESTONE
+}
+
+fn park_pbr4k_norm_h(raw_h: f32, hr: vec2<f32>) -> f32 {
+    return clamp((raw_h - hr.x) / max(hr.y - hr.x, 0.02), 0.0, 1.0);
+}
+
+fn park_pbr4k_frame_normal(n: vec3<f32>, te: vec3<f32>, be: vec3<f32>, tn: vec2<f32>, strength: f32) -> vec3<f32> {
+    let t = clamp(tn * strength, vec2<f32>(-0.92), vec2<f32>(0.92));
+    let z = sqrt(max(0.06, 1.0 - dot(t, t)));
+    return normalize(te * t.x + be * t.y + n * z);
+}
+
+// Core raymarched 4K height-map POM + 2-tap directional sun self-shadowing on any tangent plane
+// `(te, be)` where image `+u` aligns with `+te` and image `+v` aligns with `-be` (OpenGL +Y up).
+fn park_pbr4k_pom_plane(
+    world: vec3<f32>,
+    n: vec3<f32>,
+    te: vec3<f32>,
+    be: vec3<f32>,
+    q0: vec2<f32>,
+    gx: vec2<f32>,
+    gy: vec2<f32>,
+    inv: vec2<f32>,
+    fp: f32,
+    layer: i32,
+    depth_m: f32,
+    d_near: f32,
+    d_far: f32,
+    shadow_str: f32,
+    norm_str: f32,
+) -> Park4kSample {
+    let hr = park_pbr4k_hrange(layer);
+    let v_vec = frame.cam_pos.xyz - world;
+    let cam_dist = length(v_vec);
+    let v_dir = v_vec / max(cam_dist, 1e-4);
+    let nv = max(dot(v_dir, n), 0.0);
+    let pom_w = (1.0 - lm_ss(d_near, d_far, cam_dist))
+        * (1.0 - lm_ss(0.010, 0.048, fp))
+        * lm_ss(0.12, 0.40, nv);
+    let eff_depth = depth_m * pom_w;
+
+    var q_hit = q0;
+    var hit_h = park_pbr4k_norm_h(park_pbr4k_height(q0, gx, gy, layer), hr);
+    var d_world = vec3<f32>(0.0);
+
+    if (pom_w > 0.01 && eff_depth > 0.0004) {
+        let n_steps = select(6, 10, fp < 0.005 || nv < 0.55);
+        let inv_st = 1.0 / f32(n_steps);
+        let vz = max(nv, 0.34);
+        let duv_view = vec2<f32>(-dot(v_dir, te), dot(v_dir, be)) * (eff_depth / vz) * inv;
+        let step_q = duv_view * inv_st;
+
+        var cur_l = 1.0;
+        var cur_q = q0;
+        var cur_h = hit_h;
+        var prev_l = 1.0;
+        var prev_h = cur_h;
+        var prev_q = cur_q;
+        for (var i = 0; i < n_steps; i = i + 1) {
+            if (cur_h >= cur_l) {
+                break;
+            }
+            prev_l = cur_l;
+            prev_h = cur_h;
+            prev_q = cur_q;
+            cur_l = cur_l - inv_st;
+            cur_q = cur_q + step_q;
+            cur_h = park_pbr4k_norm_h(park_pbr4k_height(cur_q, gx, gy, layer), hr);
+        }
+        let after_d = cur_h - cur_l;
+        let before_d = prev_l - prev_h;
+        let t_ref = clamp(before_d / max(after_d + before_d, 1e-4), 0.0, 1.0);
+        q_hit = mix(prev_q, cur_q, t_ref);
+        hit_h = clamp(mix(prev_h, cur_h, t_ref), 0.0, 1.0);
+        let dq_m = (q_hit - q0) / max(inv, vec2<f32>(1e-4));
+        d_world = te * dq_m.x - be * dq_m.y;
+    }
+
+    var self_sh = 1.0;
+    let l_dir = look.key_dir.xyz;
+    let nl_g = dot(l_dir, n);
+    if (pom_w > 0.01 && shadow_str > 0.01 && nl_g > 0.06 && hit_h < 0.94) {
+        let lz = max(nl_g, 0.28);
+        let duv_sun = vec2<f32>(dot(l_dir, te), -dot(l_dir, be)) * (eff_depth / lz) * inv;
+        let climb = 1.0 - hit_h;
+        let h1 = park_pbr4k_norm_h(park_pbr4k_height(q_hit + duv_sun * (climb * 0.42), gx, gy, layer), hr);
+        let h2 = park_pbr4k_norm_h(park_pbr4k_height(q_hit + duv_sun * (climb * 0.86), gx, gy, layer), hr);
+        let occ = clamp(max((h1 - (hit_h + climb * 0.42)) * 2.9, (h2 - (hit_h + climb * 0.86)) * 2.2), 0.0, 1.0)
+            * pom_w * lm_ss(0.06, 0.24, nl_g);
+        self_sh = 1.0 - occ * shadow_str;
+    }
+
+    let tap = park_pbr4k_tap(q_hit, gx, gy, layer);
+    var out: Park4kSample;
+    out.alb = tap.alb;
+    out.n = park_pbr4k_frame_normal(n, te, be, tap.n, norm_str);
+    out.rough = tap.rough;
+    out.ao = tap.ao;
+    out.h = park_pbr4k_norm_h(tap.h, hr);
+    out.metal = tap.metal;
+    out.self_sh = self_sh;
+    out.world_p = world + d_world;
+    return out;
+}
+
+// Architectural 4K PBR + Height-Map POM sampler:
+// - Vertical/steep faces (`abs(n.y) < 0.62`): exact horizontal courses along `fa_frame(n)` at any yaw
+//   using landmark-local coordinates so distant park coordinates (~5000 m) never jump across triangles.
+// - Horizontal/gently arched decks & tops (`abs(n.y) >= 0.62`): continuous world `(X, Z)` projection
+//   with zero 180-degree flip across arched bridge crests or sloped floors.
+fn park_pbr4k_sample(
+    world: vec3<f32>,
+    local_p: vec3<f32>,
+    n: vec3<f32>,
+    ft: vec3<f32>,
+    fb: vec3<f32>,
+    dpx: vec3<f32>,
+    dpy: vec3<f32>,
+    layer: i32,
+    uv_scale: vec2<f32>,
+    uv_bias: vec2<f32>,
+    rot90: bool,
+    depth_m: f32,
+    d_near: f32,
+    d_far: f32,
+    shadow_str: f32,
+    norm_str: f32,
+) -> Park4kSample {
+    let inv = vec2<f32>(park_pbr4k_inv(layer)) * uv_scale;
+    if (abs(n.y) >= 0.62) {
+        let t0 = normalize(vec3<f32>(1.0, 0.0, 0.0) - n * n.x);
+        let b0 = normalize(cross(n, t0));
+        let te = select(t0, b0, rot90);
+        let be = select(b0, -t0, rot90);
+        let sy = select(1.0, -1.0, n.y < 0.0);
+        let q_raw = vec2<f32>(world.x, world.z * sy);
+        let dx_raw = vec2<f32>(dpx.x, dpx.z * sy);
+        let dy_raw = vec2<f32>(dpy.x, dpy.z * sy);
+        let q_rot = vec2<f32>(-world.z * sy, world.x);
+        let dx_rot = vec2<f32>(-dpx.z * sy, dpx.x);
+        let dy_rot = vec2<f32>(-dpy.z * sy, dpy.x);
+        let q0 = select(q_raw, q_rot, rot90) * inv + uv_bias;
+        let gx = select(dx_raw, dx_rot, rot90) * inv;
+        let gy = select(dy_raw, dy_rot, rot90) * inv;
+        let fp = max(length(dpx.xz), length(dpy.xz));
+        return park_pbr4k_pom_plane(world, n, te, be, q0, gx, gy, inv, fp, layer, depth_m, d_near, d_far, shadow_str, norm_str);
+    }
+    let te = select(ft, fb, rot90);
+    let be = select(fb, -ft, rot90);
+    let uv_e = vec2<f32>(dot(local_p, te), dot(local_p, be));
+    let du_e = vec2<f32>(dot(dpx, te), dot(dpx, be));
+    let dv_e = vec2<f32>(dot(dpy, te), dot(dpy, be));
+    let q0 = vec2<f32>(uv_e.x, -uv_e.y) * inv + uv_bias;
+    let gx = vec2<f32>(du_e.x, -du_e.y) * inv;
+    let gy = vec2<f32>(dv_e.x, -dv_e.y) * inv;
+    let fp = max(length(du_e), length(dv_e));
+    return park_pbr4k_pom_plane(world, n, te, be, q0, gx, gy, inv, fp, layer, depth_m, d_near, d_far, shadow_str, norm_str);
+}
+
+// Seamless 3D world-space triplanar 4K PBR + dominant-axis Height-Map POM for rounded boulders,
+// craggy rockery, and curved vaulted bridge arch barrels (zero UV flips, stretching, or seams).
+fn park_pbr4k_triplanar(
+    world: vec3<f32>,
+    n: vec3<f32>,
+    dpx: vec3<f32>,
+    dpy: vec3<f32>,
+    layer: i32,
+    uv_scale: vec2<f32>,
+    depth_m: f32,
+    d_near: f32,
+    d_far: f32,
+    shadow_str: f32,
+    norm_str: f32,
+) -> Park4kSample {
+    let inv = vec2<f32>(park_pbr4k_inv(layer)) * uv_scale;
+    let an = abs(n);
+    let w3 = pow(an, vec3<f32>(6.0));
+    let wn = w3 / max(w3.x + w3.y + w3.z, 1e-5);
+
+    let sx = select(-1.0, 1.0, n.x >= 0.0);
+    let sy = select(-1.0, 1.0, n.y >= 0.0);
+    let sz = select(-1.0, 1.0, n.z >= 0.0);
+
+    let tx_raw = vec3<f32>(0.0, 0.0, -sx);
+    let ty_raw = vec3<f32>(1.0, 0.0, 0.0);
+    let tz_raw = vec3<f32>(sz, 0.0, 0.0);
+
+    let qx = vec2<f32>(-world.z * sx, -world.y) * inv;
+    let gxx = vec2<f32>(-dpx.z * sx, -dpx.y) * inv;
+    let gyx = vec2<f32>(-dpy.z * sx, -dpy.y) * inv;
+
+    let qy = vec2<f32>(world.x, world.z * sy) * inv;
+    let gxy = vec2<f32>(dpx.x, dpx.z * sy) * inv;
+    let gyy = vec2<f32>(dpy.x, dpy.z * sy) * inv;
+
+    let qz = vec2<f32>(world.x * sz, -world.y) * inv;
+    let gxz = vec2<f32>(dpx.x * sz, -dpx.y) * inv;
+    let gyz = vec2<f32>(dpy.x * sz, -dpy.y) * inv;
+
+    let dom_x = an.x >= an.y && an.x >= an.z;
+    let dom_y = !dom_x && an.y >= an.z;
+
+    let t_raw = select(select(tz_raw, ty_raw, dom_y), tx_raw, dom_x);
+    let te_v = t_raw - n * dot(t_raw, n);
+    let te = te_v / max(length(te_v), 1e-4);
+    let be = normalize(cross(n, te));
+    let q0 = select(select(qz, qy, dom_y), qx, dom_x);
+    let gx = select(select(gxz, gxy, dom_y), gxx, dom_x);
+    let gy = select(select(gyz, gyy, dom_y), gyx, dom_x);
+    let fp = max(length(dpx), length(dpy));
+
+    var res = park_pbr4k_pom_plane(world, n, te, be, q0, gx, gy, inv, fp, layer, depth_m, d_near, d_far, shadow_str, norm_str);
+    let w_dom = select(select(wn.z, wn.y, dom_y), wn.x, dom_x);
+    if (w_dom < 0.94) {
+        let hr = park_pbr4k_hrange(layer);
+        let rem = 1.0 - w_dom;
+        // Blend the strongest secondary orthogonal plane smoothly across curved edges/arch haunches.
+        var sec_x = false;
+        var sec_y = false;
+        if (dom_x) {
+            sec_y = an.y >= an.z;
+        } else if (dom_y) {
+            sec_x = an.x >= an.z;
+        } else {
+            sec_x = an.x >= an.y;
+            sec_y = !sec_x;
+        }
+        let qs = select(select(qz, qy, sec_y), qx, sec_x);
+        let gxs = select(select(gxz, gxy, sec_y), gxx, sec_x);
+        let gys = select(select(gyz, gyy, sec_y), gyx, sec_x);
+        let ts_raw = select(select(tz_raw, ty_raw, sec_y), tx_raw, sec_x);
+        let ts_v = ts_raw - n * dot(ts_raw, n);
+        let ts = ts_v / max(length(ts_v), 1e-4);
+        let bs = normalize(cross(n, ts));
+        let tap_s = park_pbr4k_tap(qs, gxs, gys, layer);
+        let ns = park_pbr4k_frame_normal(n, ts, bs, tap_s.n, norm_str);
+        res.alb = mix(res.alb, tap_s.alb, rem);
+        res.n = normalize(mix(res.n, ns, rem));
+        res.rough = mix(res.rough, tap_s.rough, rem);
+        res.ao = mix(res.ao, tap_s.ao, rem);
+        res.h = mix(res.h, park_pbr4k_norm_h(tap_s.h, hr), rem);
+    }
+    return res;
+}
+
+// Resolve local lake water level (`floor_y` from bridge `surface_options`, else `park_margin_sample`).
+fn park_bridge_water_level(world: vec3<f32>, floor_y: f32) -> vec2<f32> {
+    if (abs(floor_y) > 0.01) {
+        return vec2<f32>(floor_y, 1.0);
+    }
+    if (SF_PARK_MARGINS) {
+        let mg = park_margin_sample(world.xz);
+        if (mg.y < 10.0) {
+            return vec2<f32>(mg.z, 1.0);
+        }
+    }
+    return vec2<f32>(0.0, 0.0);
+}
+
 // Crisp mirror reflection of the Conservatory of Flowers glasshouse vault:
 // deep moody glass panes, high-contrast razor-sharp curved white Victorian structural arch ribs & purlins,
 // warm sunlit dome glow, and dark obsidian-emerald tropical palm/fern bank silhouettes.
@@ -1303,8 +1589,70 @@ fn lm_conservatory_floor(
     }
 
     // Damp weathered red herringbone brick walkway (Palm Dome & West/East Wings):
-    // adaptive 6/10-step POM + directional self-shadowing + 4K kiln-clay/quartz grit + physical
-    // depression-first greenhouse watering puddles with capillary meniscus glints.
+    // True 4K photogrammetry herringbone brick (`herringbone_pavement`) with height-map POM,
+    // 2-tap sun self-shadowing, authentic terracotta-brick warmth & physical greenhouse watering
+    // puddles reflecting curved white Victorian roof ribs unconditionally across all backends.
+    if (SF_PARK_PBR4K && park_pbr4k_on()) {
+        let p4 = park_pbr4k_sample(
+            world, world, n, ft, fb, dpx, dpy,
+            PARK_4K_HERRINGBONE, vec2<f32>(1.0, 1.0), vec2<f32>(0.0), false,
+            0.014, 4.5, 16.0, 0.62, 0.94,
+        );
+        let wp = p4.world_p;
+        let hit_h = p4.h;
+        let mortar = 1.0 - lm_ss(0.14, 0.42, hit_h);
+        let wear = lm_noise(wp * 1.45 + vec3<f32>(5.4, 0.0, 2.8)) * 0.5 + 0.5;
+        let warm_var = lm_noise(wp * 0.55 + vec3<f32>(2.1, 0.0, 7.9)) * 0.5 + 0.5;
+
+        // Harmonize real 4K herringbone photogrammetry (`mean_rgb=[0.113,0.084,0.058]`) to authentic
+        // Conservatory weathered kiln-fired terracotta red brick while keeping recessed mortar earthy grey.
+        let brick_tint = mix(vec3<f32>(2.10, 1.18, 1.00), vec3<f32>(2.68, 1.54, 1.24), warm_var);
+        let mortar_tint = vec3<f32>(0.78, 0.84, 0.88);
+        let dry_col = p4.alb * mix(brick_tint, mortar_tint, mortar * 0.85) * (0.88 + 0.22 * wear);
+
+        // Broad, smoothly feathered organic watering-runoff sheets pooling first in real scanned mortar joints.
+        let wet_field = lm_noise(wp * vec3<f32>(0.28, 0.4, 0.42) + vec3<f32>(1.9, 0.0, 6.3)) * 0.70
+            + lm_noise(wp * 1.15 + vec3<f32>(8.2, 0.0, 3.1)) * 0.30;
+        let water_level = lm_ss(-0.02, 0.66, wet_field) * 0.94;
+        let puddle = lm_ss(hit_h - 0.14, hit_h + 0.08, water_level);
+        let meniscus = exp(-abs(water_level - hit_h) / 0.055) * lm_ss(0.10, 0.36, water_level);
+        let mortar_damp = lm_ss(-0.28, 0.24, wet_field) * mortar * 0.82;
+        let damp = clamp(lm_ss(-0.22, 0.46, wet_field) * 0.78 + puddle * 0.55 + mortar_damp * 0.35 + meniscus * 0.28, 0.0, 1.0);
+
+        let wet_darken = mix(vec3<f32>(1.0), vec3<f32>(0.72, 0.62, 0.56), damp);
+        let sh_eff = mix(1.0, p4.self_sh, 0.66 * (1.0 - puddle * 0.45));
+        let final_col = dry_col * wet_darken * sh_eff;
+        let bn = normalize(mix(p4.n, n, puddle * 0.94));
+
+        let rough_dry = clamp(p4.rough + 0.08 * mortar, 0.66, 0.96);
+        let rough_damp = clamp(0.24 + 0.20 * p4.rough + 0.12 * mortar - 0.08 * meniscus, 0.18, 0.52);
+        let rough_puddle = clamp(0.046 + 0.045 * (1.0 - puddle), 0.044, 0.11);
+        let final_rough = mix(mix(rough_dry, rough_damp, damp), rough_puddle, puddle);
+
+        (*s).albedo = final_col;
+        (*s).ao = clamp((*s).ao * mix(0.42, 1.0, p4.ao) * mix(1.0, p4.self_sh, 0.52), 0.18, 1.0);
+        (*s).n = bn;
+        (*s).rough = final_rough;
+        (*s).metal = 0.0;
+
+        let sheen_w = clamp(puddle + meniscus * 0.28 + damp * 0.18 * (1.0 - mortar), 0.0, 1.0);
+        if (sheen_w > 0.02) {
+            let v_b = normalize(frame.cam_pos.xyz - wp);
+            let r_b = reflect(-v_b, bn);
+            let vault_r = lm_conservatory_vault_refl(wp, r_b);
+            let nv_b = max(dot(bn, v_b), 0.02);
+            let fres_b = 0.042 + 0.92 * pow(1.0 - nv_b, 4.1);
+            let pool_mask = clamp(mix(damp * 0.14 + meniscus * 0.18, 1.0, puddle * (1.0 - mortar * 0.25)), 0.0, 1.0);
+            rm_emit = rm_emit + vault_r * (fres_b * pool_mask * 0.86);
+        }
+// sf:AAA_BUILDINGS+
+        aaa_bldg_on = true;
+        aaa_glass_cov = 0.0;
+// sf:end
+        return;
+    }
+
+    // Fallback when 4K park PBR textures are not loaded: Phase 6 procedural herringbone POM + CC0 grain.
     let keep_4k_b = lm_4k_keep(fp);
     let pom_w = lm_pom_weight(world, n, fp, 4.5, 16.0);
     let depth_b = 0.014 * pom_w;
@@ -1778,12 +2126,54 @@ fn lm_carved_limestone(
     dv: vec2<f32>,
     floor_y: f32,
 ) {
+    let has_floor = abs(floor_y) > 0.01;
+    if (SF_PARK_PBR4K && park_pbr4k_on()) {
+        // True 4K photogrammetry weathered sandstone/limestone ashlar (`white_sandstone_blocks_02`)
+        // with seamless 3D triplanar POM, sun self-shadowing, rising damp & greenhouse moss.
+        let p4 = park_pbr4k_triplanar(
+            world, n, dpx, dpy,
+            PARK_4K_CARVED_LIMESTONE, vec2<f32>(1.0, 1.0),
+            0.016, 4.5, 16.0, 0.58, 0.92,
+        );
+        let wp = p4.world_p;
+        let rel_alb = clamp(p4.alb / vec3<f32>(0.464, 0.387, 0.294), vec3<f32>(0.34), vec3<f32>(1.60));
+        let macro_s = lm_noise(wp * 0.45 + vec3<f32>(4.1, 2.3, 8.7)) * 0.5 + 0.5;
+        let crevice = 1.0 - lm_ss(0.12, 0.46, p4.h);
+
+        var alb = (*s).albedo * rel_alb * (0.91 + 0.16 * macro_s);
+        // Calibrate dry limestone roughness matte (`0.70..0.96`; raw sandstone scan has mean 0.53).
+        var rough = clamp(mix(0.70, 0.96, p4.rough) + 0.08 * crevice, 0.64, 0.97);
+        var ao = (*s).ao * mix(0.46, 1.0, p4.ao);
+
+        if (has_floor) {
+            let y_ref = wp.y - floor_y;
+            let damp_m = 1.0 - lm_ss(-0.10, 0.52, y_ref);
+            let moss_n = lm_ss(0.02, 0.68, (macro_s * 2.0 - 1.0) * 0.55 + lm_noise(wp * 2.4 + vec3<f32>(1.9, 7.2, 4.4)) * 0.45 + crevice * 0.35);
+            let moss = (1.0 - lm_ss(-0.08, 0.46, y_ref)) * moss_n;
+            let moss_col = mix(vec3<f32>(0.036, 0.082, 0.020), vec3<f32>(0.078, 0.148, 0.030), macro_s);
+            alb = alb * mix(1.0, 0.58, damp_m);
+            alb = mix(alb, moss_col, moss * 0.54);
+            rough = clamp(mix(rough, 0.34, damp_m * 0.65) + 0.14 * moss, 0.30, 0.97);
+            ao = ao * (1.0 - 0.24 * damp_m);
+        }
+
+        (*s).albedo = alb * mix(1.0, p4.self_sh, 0.65);
+        (*s).rough = rough;
+        (*s).ao = clamp(ao * mix(1.0, p4.self_sh, 0.50), 0.20, 1.0);
+        (*s).n = p4.n;
+        (*s).metal = 0.0;
+// sf:AAA_BUILDINGS+
+        aaa_bldg_on = true;
+        aaa_glass_cov = 0.0;
+// sf:end
+        return;
+    }
+
     let fp = max(length(du), length(dv));
     let near_s = 1.0 - lm_ss(0.025, 0.22, fp);
     let keep_fine = 1.0 - lm_ss(0.008, 0.075, fp);
     let keep_4k = lm_4k_keep(fp);
     let is_cap = abs(n.y) >= 0.70;
-    let has_floor = abs(floor_y) > 0.01;
     let y_ref0 = select(world.y, world.y - floor_y, has_floor);
     let coord_y0 = select(y_ref0, uv.y, is_cap);
 
@@ -1984,6 +2374,69 @@ fn lm_oak_vertical(
     let keep_fine = 1.0 - lm_ss(0.006, 0.068, fp);
     let keep_4k = lm_4k_keep(fp);
     let end_grain = abs(n.y) >= 0.80;
+    let has_floor = abs(floor_y) > 0.01;
+
+    // True 4K photogrammetry vertical rough-sawn weathered oak (`rough_wood`, strictly vertical grain,
+    // ZERO horizontal plank seams): seamless 3D triplanar POM across cylindrical shafts, octagonal posts & jambs.
+    if (SF_PARK_PBR4K && park_pbr4k_on() && !end_grain) {
+        let p4 = park_pbr4k_triplanar(
+            world, n, dpx, dpy,
+            PARK_4K_WEATHERED_TIMBER, vec2<f32>(1.0, 0.52),
+            0.013, 4.0, 14.0, 0.60, 0.92,
+        );
+        let wp = p4.world_p;
+        let rel_alb = clamp(p4.alb / vec3<f32>(0.154, 0.130, 0.102), vec3<f32>(0.26), vec3<f32>(1.78));
+        let broad = lm_noise(vec3<f32>(wp.x * 1.1, wp.y * 0.55, wp.z * 1.1) + vec3<f32>(3.2, 1.4, 7.8));
+        let check_crevice = 1.0 - lm_ss(0.14, 0.48, p4.h);
+
+        // Historic mortise-and-tenon oak joinery trunnel pegs near horizontal mortise levels.
+        let peg_u = dot(wp, ft);
+        let peg_cell = floor(vec2<f32>(peg_u / 0.42, wp.y / 1.65));
+        let peg_has = step(0.58, lm_cell_hash(vec3<f32>(peg_cell.x, peg_cell.y, 91.0)));
+        let peg_off = vec2<f32>(
+            0.30 + 0.40 * lm_cell_hash(vec3<f32>(peg_cell.x, peg_cell.y, 97.0)),
+            0.22 + 0.14 * lm_cell_hash(vec3<f32>(peg_cell.x, peg_cell.y, 103.0)),
+        );
+        let peg_delta = (fract(vec2<f32>(peg_u / 0.42, wp.y / 1.65)) - peg_off) * vec2<f32>(0.42, 1.65);
+        let peg_r = length(peg_delta);
+        let peg_face = (1.0 - lm_ss(0.011, 0.0145, peg_r)) * peg_has * keep_fine;
+        let peg_ring = (1.0 - lm_ss(0.0115, 0.0175, peg_r)) * lm_ss(0.0085, 0.0125, peg_r) * peg_has * keep_fine;
+
+        var alb = (*s).albedo * rel_alb * (1.0 + 0.08 * broad);
+        alb = mix(alb, (*s).albedo * vec3<f32>(0.76, 0.64, 0.48), peg_face * 0.80);
+        alb = alb * (1.0 - 0.52 * peg_ring) * mix(1.0, p4.self_sh, 0.66);
+
+        // Calibrate oiled historic oak satin ridges vs matte dusty vertical seasoning checks.
+        var rough = clamp(mix(0.48, 0.88, p4.rough) + 0.16 * check_crevice + 0.10 * peg_ring, 0.44, 0.96);
+        var ao = (*s).ao * mix(0.40, 1.0, p4.ao) * (1.0 - 0.34 * peg_ring) * mix(1.0, p4.self_sh, 0.52);
+
+        if (has_floor) {
+            let base_d = 1.0 - lm_ss(-0.05, 0.48, wp.y - floor_y);
+            alb = alb * mix(1.0, 0.70, base_d);
+            ao = ao * (1.0 - 0.24 * base_d);
+        }
+
+        (*s).albedo = alb;
+        (*s).rough = rough;
+        (*s).ao = clamp(ao, 0.20, 1.0);
+        (*s).n = p4.n;
+        (*s).metal = 0.0;
+
+        if (has_floor) {
+            let h_rel = max(wp.y - floor_y, 0.0);
+            let low_w = 1.0 - lm_ss(0.4, 4.4, h_rel);
+            let under_w = lm_ss(-0.05, -0.75, p4.n.y);
+            let bounce_w = clamp(low_w * 0.55 + under_w * 0.75, 0.0, 1.0);
+            let env_i = mix(look.ambient.w * look.env_class.y, 1.0, lk_phys());
+            let irr = look.hemi_sky.xyz + look.key.xyz * max(look.key_dir.y, 0.0) * 0.24;
+            rm_emit = rm_emit + alb * vec3<f32>(0.64, 0.38, 0.19) * irr * (0.11 * bounce_w * (*s).ao * env_i / LK_PI);
+        }
+// sf:AAA_BUILDINGS+
+        aaa_bldg_on = true;
+        aaa_glass_cov = 0.0;
+// sf:end
+        return;
+    }
 
     // Adaptive 6/10-step POM carving vertical oak seasoning checks and hand-hewn fiber relief.
     let pom_w = lm_pom_weight(world, n, fp, 4.0, 14.0);
@@ -2071,7 +2524,6 @@ fn lm_oak_vertical(
     var ao = (*s).ao * (1.0 - 0.48 * g0.y * keep_med - 0.18 * g0.z * keep_med - 0.34 * peg_ring) * mix(1.0, self_sh, 0.50);
 
     // Damp darkening near brick/plank floor + warm Windmill hearth & plank-floor radiosity bounce.
-    let has_floor = abs(floor_y) > 0.01;
     if (has_floor) {
         let base_d = 1.0 - lm_ss(-0.05, 0.48, world_p.y - floor_y);
         alb = alb * mix(1.0, 0.70, base_d);
@@ -2158,6 +2610,88 @@ fn lm_timber_plank(
     let keep_fine = 1.0 - lm_ss(0.005, 0.06, fp);
     let keep_4k = lm_4k_keep(fp);
     let is_floor = abs(n.y) >= 0.65;
+
+    // True 4K photogrammetry weathered timber (`rough_wood` rotated 90° along board length with
+    // per-plank hash offset so adjacent boards never repeat) + carved plank bevels & rose-head nails.
+    if (SF_PARK_PBR4K && park_pbr4k_on()) {
+        let plank_w = select(0.19, 0.17, is_floor);
+        let plank_l = 2.35;
+        let p_along0 = select(uv.x, world.x, is_floor);
+        let p_across0 = select(uv.y, world.z, is_floor);
+        let row = floor(p_across0 / plank_w);
+        let stagger = lm_cell_hash(vec3<f32>(row, 13.0, 7.0)) * plank_l;
+        let col = floor((p_along0 + stagger) / plank_l);
+        let f_across = fract(p_across0 / plank_w);
+        let f_along = fract((p_along0 + stagger) / plank_l);
+
+        let bv = lm_cell_hash(vec3<f32>(col, row, 23.0)) - 0.5;
+        let bh = lm_cell_hash(vec3<f32>(col, row, 41.0)) - 0.5;
+        let board_bias = vec2<f32>(
+            lm_cell_hash(vec3<f32>(col, row, 53.0)),
+            lm_cell_hash(vec3<f32>(col, row, 67.0)),
+        );
+        let p4 = park_pbr4k_sample(
+            world, world, n, ft, fb, dpx, dpy,
+            PARK_4K_WEATHERED_TIMBER, vec2<f32>(1.0, 0.50), board_bias, true,
+            0.011, 4.0, 14.0, 0.58, 0.90,
+        );
+        let wp = p4.world_p;
+
+        let seam_long = 1.0 - lm_ss(0.0, 0.028, min(f_across, 1.0 - f_across));
+        let seam_butt = 1.0 - lm_ss(0.0, 0.0045, min(f_along, 1.0 - f_along));
+        let groove = clamp(seam_long + seam_butt * 0.85, 0.0, 1.0) * keep_med;
+
+        // Historic forged-iron rose-head nails in pairs near floorboard butt joints.
+        let end_dist = min(f_along, 1.0 - f_along) * plank_l;
+        let nail_y = min(abs(f_across - 0.24), abs(f_across - 0.76)) * plank_w;
+        let nail_r = length(vec2<f32>(end_dist - 0.042, nail_y));
+        let nail_head = select(0.0, (1.0 - lm_ss(0.0045, 0.0072, nail_r)) * keep_fine, is_floor);
+        let nail_halo = select(0.0, (1.0 - lm_ss(0.007, 0.018, nail_r)) * (1.0 - nail_head) * keep_fine, is_floor);
+
+        let rel_alb = clamp(p4.alb / vec3<f32>(0.154, 0.130, 0.102), vec3<f32>(0.28), vec3<f32>(1.72));
+        let wear = lm_noise(wp * 0.72 + vec3<f32>(4.4, 1.1, 8.9)) * 0.5 + 0.5;
+        let plank_tint = vec3<f32>(1.0 + 0.060 * bh, 1.0 + 0.020 * bh, 1.0 - 0.060 * bh);
+        var alb = (*s).albedo * plank_tint * rel_alb * (1.0 + 0.14 * bv) * (0.90 + 0.18 * wear);
+        alb = mix(alb, vec3<f32>(0.055, 0.052, 0.048), nail_head * 0.90);
+        alb = alb * (1.0 - 0.54 * groove - 0.24 * nail_halo) * mix(1.0, p4.self_sh, 0.65);
+
+        let base_r = select(mix(0.56, 0.86, p4.rough), mix(mix(0.54, 0.82, p4.rough), 0.36, lm_ss(0.32, 0.78, wear)), is_floor);
+        var rough = clamp(mix(base_r + 0.22 * groove, 0.36, nail_head), 0.30, 0.96);
+        var ao = (*s).ao * mix(0.45, 1.0, p4.ao) * (1.0 - 0.42 * groove - 0.35 * nail_head) * mix(1.0, p4.self_sh, 0.50);
+
+        let has_floor = abs(floor_y) > 0.01;
+        if (!is_floor && has_floor) {
+            let base_d = 1.0 - lm_ss(-0.05, 0.35, wp.y - floor_y);
+            alb = alb * mix(1.0, 0.78, base_d);
+            ao = ao * (1.0 - 0.20 * base_d);
+        }
+
+        // Subtle physical chamfer tilt along board groove edges combined with real 4K wood normal.
+        var bn = p4.n;
+        if (groove > 0.02) {
+            let edge_dir = select(-1.0, 1.0, f_across < 0.5);
+            let across_v = select(fb, vec3<f32>(0.0, 0.0, 1.0), is_floor);
+            bn = normalize(bn + across_v * (edge_dir * 0.32 * groove));
+        }
+
+        (*s).albedo = alb;
+        (*s).rough = rough;
+        (*s).ao = clamp(ao, 0.20, 1.0);
+        (*s).n = bn;
+        (*s).metal = 0.0;
+
+        if (has_floor && bn.y < 0.25) {
+            let under_w = lm_ss(0.25, -0.78, bn.y);
+            let env_i = mix(look.ambient.w * look.env_class.y, 1.0, lk_phys());
+            let irr = look.hemi_sky.xyz + look.key.xyz * max(look.key_dir.y, 0.0) * 0.24;
+            rm_emit = rm_emit + alb * vec3<f32>(0.66, 0.39, 0.19) * irr * (0.12 * under_w * (*s).ao * env_i / LK_PI);
+        }
+// sf:AAA_BUILDINGS+
+        aaa_bldg_on = true;
+        aaa_glass_cov = 0.0;
+// sf:end
+        return;
+    }
 
     // Adaptive 5/8-step POM on hardwood plank seams & hand-planed board height variation.
     let pom_w = lm_pom_weight(world, n, fp, 4.0, 14.0);
@@ -2561,6 +3095,48 @@ fn lm_basalt_rockery(
     du: vec2<f32>,
     dv: vec2<f32>,
 ) {
+    // True 4K photogrammetry mossy boulder rock (`mossy_rock`) with seamless 3D triplanar POM,
+    // deepened to West Wing volcanic charcoal basalt with lush sunlit emerald moss cushions & mist sheen.
+    if (SF_PARK_PBR4K && park_pbr4k_on()) {
+        let p4 = park_pbr4k_triplanar(
+            world, n, dpx, dpy,
+            PARK_4K_MOSSY_ROCK, vec2<f32>(1.6, 1.6),
+            0.024, 4.0, 14.0, 0.62, 0.96,
+        );
+        let wp = p4.world_p;
+        let scan_moss = lm_ss(0.006, 0.055, p4.alb.g - p4.alb.r * 0.92);
+        let basalt_rock = p4.alb * vec3<f32>(0.42, 0.44, 0.48);
+        let moss_n = lm_noise(wp * 2.8 + vec3<f32>(7.4, 2.2, 11.8)) * 0.58
+            + lm_noise(wp * 9.2 + vec3<f32>(1.5, 6.9, 4.3)) * 0.42;
+        let crevice = 1.0 - lm_ss(0.14, 0.48, p4.h);
+        let up_moss = lm_ss(0.12, 0.72, p4.n.y) * lm_ss(-0.08, 0.48, moss_n + 0.30 * crevice);
+        let moss_mask = clamp(max(scan_moss * 0.88, up_moss * 0.86), 0.0, 0.92);
+        let moss_var = 0.5 + 0.5 * lm_noise(wp * 14.0 + vec3<f32>(3.3, 9.1, 5.5));
+        let moss_col = mix(vec3<f32>(0.044, 0.116, 0.020), vec3<f32>(0.118, 0.220, 0.034), moss_var)
+            * clamp(p4.ao * 1.15, 0.45, 1.15);
+
+        let wet_mist = lm_ss(-0.18, 0.52, lm_noise(wp * 2.2 + vec3<f32>(9.2, 4.1, 2.7)) + 0.28 * p4.n.y);
+        let alb = mix(basalt_rock * mix(1.0, 0.74, wet_mist), moss_col, moss_mask * 0.88) * mix(1.0, p4.self_sh, 0.64);
+        let rough = clamp(mix(mix(p4.rough * 0.72, 0.20, wet_mist), 0.88, moss_mask), 0.18, 0.96);
+        let ao = clamp((*s).ao * mix(0.42, 1.0, p4.ao) * mix(1.0, p4.self_sh, 0.52), 0.18, 1.0);
+
+        (*s).albedo = alb;
+        (*s).rough = rough;
+        (*s).ao = ao;
+        (*s).n = p4.n;
+        (*s).metal = 0.0;
+
+        if (moss_mask > 0.05) {
+            let env_i = mix(look.ambient.w * look.env_class.y, 1.0, lk_phys());
+            rm_emit = rm_emit + moss_col * (look.hemi_sky.xyz + look.key.xyz * max(look.key_dir.y, 0.0) * 0.12) * (0.055 * moss_mask * ao * env_i / LK_PI);
+        }
+// sf:AAA_BUILDINGS+
+        aaa_bldg_on = true;
+        aaa_glass_cov = 0.0;
+// sf:end
+        return;
+    }
+
     let fp = max(length(du), length(dv));
     let keep_med = 1.0 - lm_ss(0.02, 0.18, fp);
     let keep_fine = 1.0 - lm_ss(0.005, 0.058, fp);
@@ -2834,10 +3410,60 @@ fn lm_park_concrete(
 ) {
     let fp = max(length(du), length(dv));
     let keep_joint = 1.0 - lm_ss(0.03, 0.28, fp);
+    let is_tread = n.y > 0.65;
+
+    // True 4K photogrammetry weathered historic concrete (`concrete_wall_008`) with seamless 3D
+    // triplanar POM, poured control joints, foot-traffic tread polish & damp darkened risers.
+    if (SF_PARK_PBR4K && park_pbr4k_on()) {
+        let p4 = park_pbr4k_triplanar(
+            world, n, dpx, dpy,
+            PARK_4K_AGED_CONCRETE, vec2<f32>(1.0, 1.0),
+            0.010, 4.5, 16.0, 0.52, 0.90,
+        );
+        let wp = p4.world_p;
+        let rel_alb = clamp(p4.alb / vec3<f32>(0.267, 0.238, 0.161), vec3<f32>(0.42), vec3<f32>(1.55));
+        let macro_c = lm_noise(wp * 0.42 + vec3<f32>(3.7, 1.9, 8.2));
+        let bay_w = 2.4;
+        let bay_i = floor(uv.x / bay_w);
+        let bay_v = (lm_cell_hash(vec3<f32>(bay_i, floor(wp.y * 2.5), 37.0)) - 0.5) * 0.08;
+        let joint_d = lm_line(uv.x, bay_w);
+        let joint = (1.0 - lm_ss(0.005, 0.022, joint_d)) * keep_joint;
+
+        var alb = (*s).albedo * rel_alb * (1.0 + 0.08 * macro_c + bay_v);
+        var rough = clamp(mix(0.70, 0.95, p4.rough) + 0.08 * joint, 0.60, 0.97);
+        var ao = (*s).ao * mix(0.55, 1.0, p4.ao) * (1.0 - 0.34 * joint);
+
+        if (is_tread) {
+            let traffic = lm_ss(-0.25, 0.55, lm_noise(wp * vec3<f32>(0.55, 0.5, 0.55) + vec3<f32>(1.2, 0.0, 5.4)));
+            alb = alb * mix(0.92, 1.04, traffic);
+            rough = clamp(rough - 0.10 * traffic, 0.58, 0.97);
+        } else {
+            let drip = lm_ss(0.10, 0.78, lm_noise(vec3<f32>(uv.x * 4.8, wp.y * 0.75, 6.3)));
+            let riser_damp = 0.45 + 0.55 * drip;
+            alb = alb * mix(vec3<f32>(0.88, 0.88, 0.85), vec3<f32>(0.72, 0.73, 0.68), riser_damp * 0.65);
+            ao = ao * (1.0 - 0.22 * riser_damp);
+        }
+        if (abs(floor_y) > 0.01) {
+            let base_m = 1.0 - lm_ss(-0.08, 0.45, wp.y - floor_y);
+            alb = alb * mix(1.0, 0.74, base_m);
+            ao = ao * (1.0 - 0.20 * base_m);
+        }
+
+        (*s).albedo = alb * (1.0 - 0.36 * joint) * mix(1.0, p4.self_sh, 0.58);
+        (*s).rough = rough;
+        (*s).ao = clamp(ao * mix(1.0, p4.self_sh, 0.45), 0.22, 1.0);
+        (*s).n = p4.n;
+        (*s).metal = 0.0;
+// sf:AAA_BUILDINGS+
+        aaa_bldg_on = true;
+        aaa_glass_cov = 0.0;
+// sf:end
+        return;
+    }
+
     let keep_med = 1.0 - lm_ss(0.015, 0.16, fp);
     let keep_fine = 1.0 - lm_ss(0.005, 0.055, fp);
     let keep_4k = lm_4k_keep(fp);
-    let is_tread = n.y > 0.65;
 
     // Multi-scale concrete weathering & 4K exposed salt-and-pepper quartz/sand aggregate.
     let macro_c = lm_noise(world * 0.42 + vec3<f32>(3.7, 1.9, 8.2));
@@ -2949,11 +3575,46 @@ fn lm_aged_brick(
     dv: vec2<f32>,
     floor_y: f32,
 ) {
+    let is_floor = abs(n.y) >= 0.65;
+
+    // True 4K photogrammetry historic kiln-fired red brickwork (`medieval_red_brick`) with seamless
+    // 3D triplanar POM, sun self-shadowing, hearth soot patina & damp base darkening. Zero synthetic grid.
+    if (SF_PARK_PBR4K && park_pbr4k_on()) {
+        let p4 = park_pbr4k_triplanar(
+            world, n, dpx, dpy,
+            PARK_4K_BRIDGE_BRICK, vec2<f32>(1.0, 1.0),
+            0.015, 4.0, 14.0, 0.60, 0.94,
+        );
+        let wp = p4.world_p;
+        let soot = lm_noise(wp * 1.2 + vec3<f32>(5.2, 2.3, 8.7)) * 0.5 + 0.5;
+        let rel_alb = clamp(p4.alb / vec3<f32>(0.229, 0.134, 0.089), vec3<f32>(0.34), vec3<f32>(1.65));
+        // Preserve pure real 4K red-brick & pale lime-mortar photography while harmonizing slightly with vertex tint.
+        var alb = mix(p4.alb, (*s).albedo * rel_alb, 0.32) * (0.86 + 0.24 * soot);
+        var rough = clamp(p4.rough - select(0.0, 0.12 * soot, is_floor), 0.56, 0.97);
+        var ao = (*s).ao * mix(0.46, 1.0, p4.ao);
+
+        if (!is_floor && abs(floor_y) > 0.01) {
+            let base_d = 1.0 - lm_ss(-0.05, 0.45, wp.y - floor_y);
+            alb = alb * mix(1.0, 0.76, base_d);
+            ao = ao * (1.0 - 0.20 * base_d);
+        }
+
+        (*s).albedo = alb * mix(1.0, p4.self_sh, 0.66);
+        (*s).rough = rough;
+        (*s).ao = clamp(ao * mix(1.0, p4.self_sh, 0.50), 0.18, 1.0);
+        (*s).n = p4.n;
+        (*s).metal = 0.0;
+// sf:AAA_BUILDINGS+
+        aaa_bldg_on = true;
+        aaa_glass_cov = 0.0;
+// sf:end
+        return;
+    }
+
     let fp = max(length(du), length(dv));
     let keep_b = 1.0 - lm_ss(0.010, 0.085, fp);
     let keep_fine = 1.0 - lm_ss(0.004, 0.045, fp);
     let keep_4k = lm_4k_keep(fp);
-    let is_floor = abs(n.y) >= 0.65;
 
     // Adaptive 6/10-step POM on running-bond brick mortar joints & uneven kiln faces.
     let pom_w = lm_pom_weight(world, n, fp, 4.0, 14.0);
@@ -3276,6 +3937,303 @@ fn lm_conservatory_botanical(
 // sf:end
 }
 
+// -19.0 ("park-bridge-rustic"):
+// Historic 1893 Golden Gate Park Rustic Stone Bridge (Blue Heron Lake South):
+// True 4K photogrammetry unhewn fieldstone (`rock_wall_15`) with height-map POM,
+// 2-tap sun self-shadowing, SF red-chert warmth, real-crevice moss, and exact
+// Blue Heron Lake capillary waterline darkening. Zero competing procedural grid.
+fn lm_bridge_rustic(
+    s: ptr<function, Surface>,
+    m: Material,
+    world: vec3<f32>,
+    n: vec3<f32>,
+    dpx: vec3<f32>,
+    dpy: vec3<f32>,
+    ft: vec3<f32>,
+    fb: vec3<f32>,
+    floor_y: f32,
+) {
+    if (!SF_PARK_PBR4K || !park_pbr4k_on()) {
+        park_masonry(s, world, n, dpx, dpy);
+// sf:AAA_BUILDINGS+
+        aaa_bldg_on = true;
+        aaa_glass_cov = 0.0;
+// sf:end
+        return;
+    }
+    let local_p = world - vec3<f32>(m.params.z, 0.0, m.params.w);
+    let p4 = park_pbr4k_sample(
+        world, local_p, n, ft, fb, dpx, dpy,
+        PARK_4K_BRIDGE_RUSTIC, vec2<f32>(1.0, 1.0), vec2<f32>(0.0), false,
+        0.030, 6.0, 20.0, 0.66, 0.95,
+    );
+    let wp = p4.world_p;
+
+    // Preserve sculpted architectural value contrast across voussoirs, keystone, capstones & parapets
+    // without crushing the real 4K photogrammetry fieldstone albedo.
+    let v_lum = dot((*s).albedo, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let v_shade = clamp(v_lum / 0.25, 0.66, 1.30);
+    // Gentle non-tiling macro mineral patina + subtle SF red-chert iron-oxide warmth.
+    let macro_p = lm_noise(wp * 0.34 + vec3<f32>(3.1, 1.7, 5.4)) * 0.5 + 0.5;
+    let med_p = lm_noise(wp * 1.25 + vec3<f32>(8.7, 4.2, 2.9)) * 0.5 + 0.5;
+    let chert_tint = mix(vec3<f32>(0.97, 0.95, 0.93), vec3<f32>(1.10, 0.99, 0.90), macro_p);
+    var alb = p4.alb * chert_tint * v_shade * (0.90 + 0.18 * med_p);
+    var rough = clamp(p4.rough + (0.5 - med_p) * 0.06, 0.54, 0.98);
+    var ao = (*s).ao * mix(0.45, 1.0, p4.ao);
+
+    // Height-guided velvet coastal moss thriving inside real scanned mortar crevices & boulder capstone crowns.
+    let crevice = 1.0 - lm_ss(0.10, 0.44, p4.h);
+    let moss_n = lm_noise(wp * 1.15 + vec3<f32>(6.4, 2.3, 9.1)) * 0.58
+        + lm_noise(wp * 4.8 + vec3<f32>(2.1, 7.6, 4.5)) * 0.42;
+    let cap_moss = lm_ss(0.32, 0.84, p4.n.y) * lm_ss(0.08, 0.58, moss_n + 0.28 * crevice);
+    let joint_moss = crevice * lm_ss(0.16, 0.68, moss_n + (1.0 - p4.ao) * 0.45);
+    let moss_w = clamp(max(cap_moss * 0.72, joint_moss * 0.66), 0.0, 0.78);
+    let moss_col = mix(vec3<f32>(0.026, 0.064, 0.017), vec3<f32>(0.064, 0.118, 0.026), med_p);
+    alb = mix(alb, moss_col, moss_w);
+    rough = mix(rough, 0.92, moss_w * 0.65);
+
+    // Exact Blue Heron Lake capillary waterline darkening, wet sheen & lush damp shoreline moss.
+    let wl = park_bridge_water_level(wp, floor_y);
+    if (wl.y > 0.5) {
+        let h_w = wp.y - wl.x;
+        let wet_cap = 1.0 - lm_ss(-0.08, 0.52 + 0.22 * macro_p, h_w);
+        let damp_shore = 1.0 - lm_ss(0.06, 1.45 + 0.38 * macro_p, h_w);
+        let shore_moss = damp_shore * lm_ss(-0.05, 0.52, moss_n + 0.35 * crevice);
+        alb = alb * mix(1.0, 0.48, wet_cap) * mix(1.0, 0.80, damp_shore * (1.0 - wet_cap));
+        alb = mix(alb, moss_col * 0.82, shore_moss * 0.66);
+        rough = clamp(mix(rough, 0.24, wet_cap * 0.82), 0.22, 0.98);
+        ao = ao * (1.0 - 0.24 * wet_cap);
+    }
+
+    (*s).albedo = alb * mix(1.0, p4.self_sh, 0.68);
+    (*s).n = p4.n;
+    (*s).rough = rough;
+    (*s).ao = clamp(ao * mix(1.0, p4.self_sh, 0.52), 0.18, 1.0);
+    (*s).metal = 0.0;
+// sf:AAA_BUILDINGS+
+    aaa_bldg_on = true;
+    aaa_glass_cov = 0.0;
+// sf:end
+}
+
+// -20.0 ("park-bridge-roman"):
+// Historic Roman Bridge (Blue Heron Lake North):
+// True 4K photogrammetry rough-cut classical coursed ashlar (`old_stone_wall_02`)
+// with height-map POM, 2-tap sun self-shadowing, warm sandstone patina, exact lake
+// capillary waterline darkening, and gentle lake-water bounce on the vaulted soffit.
+fn lm_bridge_roman(
+    s: ptr<function, Surface>,
+    m: Material,
+    world: vec3<f32>,
+    n: vec3<f32>,
+    dpx: vec3<f32>,
+    dpy: vec3<f32>,
+    ft: vec3<f32>,
+    fb: vec3<f32>,
+    uv: vec2<f32>,
+    du: vec2<f32>,
+    dv: vec2<f32>,
+    floor_y: f32,
+) {
+    if (!SF_PARK_PBR4K || !park_pbr4k_on()) {
+        lm_carved_limestone(s, world, n, dpx, dpy, ft, fb, uv, du, dv, floor_y);
+        return;
+    }
+    let local_p = world - vec3<f32>(m.params.z, 0.0, m.params.w);
+    var p4: Park4kSample;
+    if (n.y < -0.35) {
+        // Curved underside classical ashlar barrel vault soffit: seamless 3D triplanar POM.
+        p4 = park_pbr4k_triplanar(
+            world, n, dpx, dpy,
+            PARK_4K_BRIDGE_ROMAN, vec2<f32>(1.0, 1.0),
+            0.020, 6.0, 18.0, 0.58, 0.92,
+        );
+    } else {
+        p4 = park_pbr4k_sample(
+            world, local_p, n, ft, fb, dpx, dpy,
+            PARK_4K_BRIDGE_ROMAN, vec2<f32>(1.0, 1.0), vec2<f32>(0.0), false,
+            0.022, 6.0, 20.0, 0.62, 0.94,
+        );
+    }
+    let wp = p4.world_p;
+
+    let v_lum = dot((*s).albedo, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let v_shade = clamp(v_lum / 0.50, 0.68, 1.26);
+    let macro_p = lm_noise(wp * 0.30 + vec3<f32>(5.2, 2.8, 1.9)) * 0.5 + 0.5;
+    let med_p = lm_noise(wp * 1.15 + vec3<f32>(11.4, 3.6, 7.2)) * 0.5 + 0.5;
+    let roman_tint = mix(vec3<f32>(1.08, 1.09, 1.05), vec3<f32>(1.22, 1.17, 1.09), macro_p);
+    var alb = p4.alb * roman_tint * v_shade * (0.91 + 0.16 * med_p);
+    var rough = clamp(p4.rough + (0.5 - med_p) * 0.05, 0.58, 0.98);
+    var ao = (*s).ao * mix(0.50, 1.0, p4.ao);
+
+    // Subtle weathered coastal lichen/moss in real scanned ashlar joints and coping ledges.
+    let crevice = 1.0 - lm_ss(0.12, 0.44, p4.h);
+    let moss_n = lm_noise(wp * 1.35 + vec3<f32>(4.1, 6.3, 8.7)) * 0.6 + lm_noise(wp * 4.4) * 0.4;
+    let moss_w = clamp((crevice * 0.52 + lm_ss(0.42, 0.88, p4.n.y) * 0.36) * lm_ss(0.20, 0.74, moss_n), 0.0, 0.55);
+    let moss_col = mix(vec3<f32>(0.048, 0.084, 0.028), vec3<f32>(0.115, 0.132, 0.068), med_p);
+    alb = mix(alb, moss_col, moss_w);
+
+    // Exact Blue Heron Lake capillary waterline darkening along abutments & arch springings.
+    let wl = park_bridge_water_level(wp, floor_y);
+    if (wl.y > 0.5) {
+        let h_w = wp.y - wl.x;
+        let wet_cap = 1.0 - lm_ss(-0.08, 0.48 + 0.20 * macro_p, h_w);
+        let damp_shore = 1.0 - lm_ss(0.05, 1.25 + 0.32 * macro_p, h_w);
+        alb = alb * mix(1.0, 0.52, wet_cap) * mix(1.0, 0.84, damp_shore * (1.0 - wet_cap));
+        alb = mix(alb, vec3<f32>(0.032, 0.068, 0.022), damp_shore * lm_ss(0.05, 0.58, moss_n + 0.30 * crevice) * 0.50);
+        rough = clamp(mix(rough, 0.28, wet_cap * 0.78), 0.25, 0.98);
+        ao = ao * (1.0 - 0.22 * wet_cap);
+    }
+
+    (*s).albedo = alb * mix(1.0, p4.self_sh, 0.66);
+    (*s).n = p4.n;
+    (*s).rough = rough;
+    (*s).ao = clamp(ao * mix(1.0, p4.self_sh, 0.50), 0.20, 1.0);
+    (*s).metal = 0.0;
+
+    // Gentle upward emerald-slate lake-water reflection bounce illuminating the arched stone soffit.
+    if (p4.n.y < -0.15) {
+        let under_w = lm_ss(-0.15, -0.78, p4.n.y);
+        let env_i = mix(look.ambient.w * look.env_class.y, 1.0, lk_phys());
+        let irr = look.hemi_sky.xyz + look.key.xyz * max(look.key_dir.y, 0.0) * 0.24;
+        rm_emit = rm_emit + (*s).albedo * vec3<f32>(0.34, 0.54, 0.46) * irr * (0.11 * under_w * (*s).ao * env_i / LK_PI);
+    }
+// sf:AAA_BUILDINGS+
+    aaa_bldg_on = true;
+    aaa_glass_cov = 0.0;
+// sf:end
+}
+
+// -21.0 ("park-bridge-cobble"):
+// Bridge arched cobblestone walkways & shoreline stone approach aprons:
+// True 4K photogrammetry worn mossy cobblestones (`mossy_cobblestone`) with height-map POM,
+// 2-tap sun self-shadowing, satin foot-worn stone crowns, and damp lakeside approach patina.
+fn lm_bridge_cobble(
+    s: ptr<function, Surface>,
+    m: Material,
+    world: vec3<f32>,
+    n: vec3<f32>,
+    dpx: vec3<f32>,
+    dpy: vec3<f32>,
+    ft: vec3<f32>,
+    fb: vec3<f32>,
+    floor_y: f32,
+) {
+    if (!SF_PARK_PBR4K || !park_pbr4k_on()) {
+        park_masonry(s, world, n, dpx, dpy);
+// sf:AAA_BUILDINGS+
+        aaa_bldg_on = true;
+        aaa_glass_cov = 0.0;
+// sf:end
+        return;
+    }
+    let local_p = world - vec3<f32>(m.params.z, 0.0, m.params.w);
+    let p4 = park_pbr4k_sample(
+        world, local_p, n, ft, fb, dpx, dpy,
+        PARK_4K_BRIDGE_COBBLE, vec2<f32>(1.0, 1.0), vec2<f32>(0.0), false,
+        0.020, 5.0, 18.0, 0.60, 0.94,
+    );
+    let wp = p4.world_p;
+
+    let v_lum = dot((*s).albedo, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let v_shade = clamp(v_lum / 0.24, 0.72, 1.24);
+    let macro_p = lm_noise(wp * 0.36 + vec3<f32>(2.4, 0.0, 6.8)) * 0.5 + 0.5;
+    let damp_p = lm_ss(0.18, 0.72, lm_noise(wp * 0.85 + vec3<f32>(9.1, 0.0, 3.7)));
+    let crown = lm_ss(0.48, 0.84, p4.h);
+    let joint = 1.0 - lm_ss(0.10, 0.38, p4.h);
+
+    var alb = p4.alb * v_shade * (0.90 + 0.18 * macro_p);
+    // Subtle satin foot-traffic polish on raised cobble crowns vs matte mossy damp earth in deep crevices.
+    var rough = clamp(p4.rough - 0.18 * crown - 0.12 * damp_p * crown + 0.10 * joint, 0.42, 0.98);
+    var ao = (*s).ao * mix(0.46, 1.0, p4.ao);
+
+    let wl = park_bridge_water_level(wp, floor_y);
+    if (wl.y > 0.5) {
+        let h_w = wp.y - wl.x;
+        let wet_apron = 1.0 - lm_ss(0.05, 0.85 + 0.25 * macro_p, h_w);
+        alb = alb * mix(1.0, 0.62, wet_apron);
+        rough = clamp(mix(rough, 0.30, wet_apron * 0.75), 0.26, 0.98);
+        ao = ao * (1.0 - 0.16 * wet_apron);
+    }
+
+    (*s).albedo = alb * mix(1.0, p4.self_sh, 0.65);
+    (*s).n = p4.n;
+    (*s).rough = rough;
+    (*s).ao = clamp(ao * mix(1.0, p4.self_sh, 0.50), 0.20, 1.0);
+    (*s).metal = 0.0;
+// sf:AAA_BUILDINGS+
+    aaa_bldg_on = true;
+    aaa_glass_cov = 0.0;
+// sf:end
+}
+
+// -22.0 ("park-bridge-brick"):
+// Historic Rustic Stone Bridge vaulted underside red-brick arch barrel soffit:
+// Seamless 3D triplanar 4K photogrammetry historic red brickwork (`medieval_red_brick`)
+// with height-map POM, 2-tap sun self-shadowing, damp mineral efflorescence & waterline
+// darkening, and soft emerald lake-water upward bounce illuminating the vaulted arch.
+fn lm_bridge_brick(
+    s: ptr<function, Surface>,
+    world: vec3<f32>,
+    n: vec3<f32>,
+    dpx: vec3<f32>,
+    dpy: vec3<f32>,
+    ft: vec3<f32>,
+    fb: vec3<f32>,
+    uv: vec2<f32>,
+    du: vec2<f32>,
+    dv: vec2<f32>,
+    floor_y: f32,
+) {
+    if (!SF_PARK_PBR4K || !park_pbr4k_on()) {
+        lm_aged_brick(s, world, n, dpx, dpy, ft, fb, uv, du, dv, floor_y);
+        return;
+    }
+    let p4 = park_pbr4k_triplanar(
+        world, n, dpx, dpy,
+        PARK_4K_BRIDGE_BRICK, vec2<f32>(1.0, 1.0),
+        0.016, 5.0, 16.0, 0.58, 0.94,
+    );
+    let wp = p4.world_p;
+
+    let v_lum = dot((*s).albedo, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let v_shade = clamp(v_lum / 0.12, 0.72, 1.24);
+    let soot_n = lm_noise(wp * 0.75 + vec3<f32>(3.8, 1.9, 6.2)) * 0.5 + 0.5;
+    let efflor = lm_ss(0.58, 0.88, lm_noise(wp * 2.2 + vec3<f32>(7.4, 4.1, 2.3))) * (1.0 - lm_ss(0.14, 0.48, p4.h));
+
+    var alb = p4.alb * v_shade * (0.86 + 0.24 * soot_n);
+    alb = mix(alb, vec3<f32>(0.42, 0.40, 0.36), efflor * 0.24);
+    var rough = clamp(p4.rough + (0.5 - soot_n) * 0.06, 0.56, 0.98);
+    var ao = (*s).ao * mix(0.48, 1.0, p4.ao);
+
+    let wl = park_bridge_water_level(wp, floor_y);
+    if (wl.y > 0.5) {
+        let h_w = wp.y - wl.x;
+        let wet_cap = 1.0 - lm_ss(-0.08, 0.50 + 0.20 * soot_n, h_w);
+        alb = alb * mix(1.0, 0.52, wet_cap);
+        rough = clamp(mix(rough, 0.30, wet_cap * 0.76), 0.26, 0.98);
+        ao = ao * (1.0 - 0.22 * wet_cap);
+    }
+
+    (*s).albedo = alb * mix(1.0, p4.self_sh, 0.64);
+    (*s).n = p4.n;
+    (*s).rough = rough;
+    (*s).ao = clamp(ao * mix(1.0, p4.self_sh, 0.48), 0.18, 1.0);
+    (*s).metal = 0.0;
+
+    // Reflected Blue Heron Lake water-surface bounce illuminating the vaulted red-brick arch soffit.
+    if (p4.n.y < -0.10) {
+        let under_w = lm_ss(-0.10, -0.78, p4.n.y);
+        let env_i = mix(look.ambient.w * look.env_class.y, 1.0, lk_phys());
+        let irr = look.hemi_sky.xyz + look.key.xyz * max(look.key_dir.y, 0.0) * 0.26;
+        rm_emit = rm_emit + (*s).albedo * vec3<f32>(0.36, 0.56, 0.46) * irr * (0.14 * under_w * (*s).ao * env_i / LK_PI);
+    }
+// sf:AAA_BUILDINGS+
+    aaa_bldg_on = true;
+    aaa_glass_cov = 0.0;
+// sf:end
+}
+
 fn lm_conservatory_surface(
     s: ptr<function, Surface>,
     m: Material,
@@ -3384,7 +4342,23 @@ fn lm_conservatory_surface(
         lm_aged_brick(s, world, n, dpx, dpy, ft, fb, uv, du, dv, floor_y);
         return;
     }
-    lm_sail_canvas(s, world, n, dpx, dpy, uv, du, dv);
+    if (tag > -18.5) {
+        lm_sail_canvas(s, world, n, dpx, dpy, uv, du, dv);
+        return;
+    }
+    if (tag > LM_PARK_BRIDGE_RUSTIC - 0.5) {
+        lm_bridge_rustic(s, m, world, n, dpx, dpy, ft, fb, floor_y);
+        return;
+    }
+    if (tag > LM_PARK_BRIDGE_ROMAN - 0.5) {
+        lm_bridge_roman(s, m, world, n, dpx, dpy, ft, fb, uv, du, dv, floor_y);
+        return;
+    }
+    if (tag > LM_PARK_BRIDGE_COBBLE - 0.5) {
+        lm_bridge_cobble(s, m, world, n, dpx, dpy, ft, fb, floor_y);
+        return;
+    }
+    lm_bridge_brick(s, world, n, dpx, dpy, ft, fb, uv, du, dv, floor_y);
 }
 
 fn lm_building_surface(s: ptr<function, Surface>, m: Material, kind: u32, world: vec3<f32>, n: vec3<f32>, dpx: vec3<f32>, dpy: vec3<f32>) {
