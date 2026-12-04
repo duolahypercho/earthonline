@@ -735,6 +735,14 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
             let cam = crate::park::windmill_interior_camera(&world, aspect, args.far);
             segs.push(Segment { name: "park_windmill_interior", description: "Eye-level inside the Dutch Windmill octagonal timber ground chamber".into(), camera: Box::new(move |_, _| cam), frames: args.frames, paced: false, streams: false });
         }
+        if only.iter().any(|s| s == "park_rustic_bridge") {
+            let cam = crate::park::rustic_bridge_camera(&world, aspect, args.far);
+            segs.push(Segment { name: "park_rustic_bridge", description: "Close-up oblique view of the Rustic Stone Bridge across Blue Heron Lake".into(), camera: Box::new(move |_, _| cam), frames: args.frames, paced: false, streams: false });
+        }
+        if only.iter().any(|s| s == "park_roman_bridge") {
+            let cam = crate::park::roman_bridge_camera(&world, aspect, args.far);
+            segs.push(Segment { name: "park_roman_bridge", description: "Close-up oblique view of the Roman Bridge across Blue Heron Lake".into(), camera: Box::new(move |_, _| cam), frames: args.frames, paced: false, streams: false });
+        }
         segs.retain(|s| only.iter().any(|o| o == s.name));
     }
     anyhow::ensure!(!segs.is_empty() || args.capture_park, "no matching benchmark path");
@@ -2310,6 +2318,8 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
                         | "park_conservatory_wing"
                         | "park_conservatory_east"
                         | "park_windmill_interior"
+                        | "park_rustic_bridge"
+                        | "park_roman_bridge"
                 );
                 let (i, moved) = if is_interior { (i, None) } else { clear_path_frame(seg, i, total) };
                 if let Some(m) = moved {

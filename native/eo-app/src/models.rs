@@ -330,10 +330,11 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
     };
     // (`--supermarket`, `--interior-pbr`) the market's materials and lights, and its interior shading: with
     // the market loaded (its interior only with the option on); off, compiled out (the frame as before).
-    // (`--park-aaa-assets`) Golden Gate Park UV0-mapped textured hero/CC0 GLB assets + alpha-cutout foliage.
+    // (`--park-aaa-assets`) Golden Gate Park UV0-mapped textured hero/CC0 GLB assets + alpha-cutout
+    // foliage + true-4K photogrammetry park PBR arrays (`@binding(38..40)`).
     let features = eo_render::look::ShaderFeatures {
         supermarket: world.supermarket.is_some(),
-        park_aaa: world.park_aaa_layer_count > 0,
+        park_aaa: world.park_aaa_layer_count > 0 || (world.park.is_some() && args.park_aaa_assets),
         interior_pbr: world.supermarket.is_some() && args.look.interior_pbr,
         ..features
     };
@@ -533,6 +534,47 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
                 eprintln!("cc0: downloads present at {} ({checked:.0} ms to check), {:.1} MB of arrays, tables and decal buffers allocated in {:.0} ms", eo_assets::cc0::root().unwrap_or_default().display(), b as f64 / 1e6, t.elapsed().as_secs_f64() * 1e3 - checked);
             }
             Err(e) => crate::cc0_runtime::say_unavailable(&e),
+        }
+    }
+    // (`--park-aaa-assets`) True-4K CC0 photogrammetry PBR arrays for Golden Gate Park bridges,
+    // rockery, stone walls, timber, concrete, paving, and woodland ground (`@binding(38..40)`).
+    if features.park_aaa && ctx.bc {
+        let t = std::time::Instant::now();
+        match eo_assets::park_textures_4k::root() {
+            Some(root) => {
+                let cache = eo_assets::park_textures_4k::cache_root(cache_dir(args).as_deref());
+                match eo_assets::park_textures_4k::load_all_cached(&root, cache.as_deref()) {
+                    Ok(sets) => {
+                        let cached = sets.iter().filter(|s| s.from_cache).count();
+                        let layers: Vec<eo_render::park_pbr4k::ParkPbr4kLayer> =
+                            sets.into_iter().map(Into::into).collect();
+                        match r.attach_park_pbr4k(ctx, &layers) {
+                            Ok(bytes) if bytes > 0 => {
+                                eprintln!(
+                                    "park-4k: uploaded {} layers ({cached} cached, {:.1} MB BC7/BC5) in {:.0} ms",
+                                    layers.len(),
+                                    bytes as f64 / 1e6,
+                                    t.elapsed().as_secs_f64() * 1e3
+                                );
+                            }
+                            Ok(_) => {}
+                            Err(e) => eprintln!("park-4k: GPU upload failed ({e:#}); falling back to Phase 6 shaders"),
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!(
+                            "park-4k: 4K textures unavailable at {} ({e:#}); falling back to Phase 6 shaders",
+                            root.display()
+                        );
+                    }
+                }
+            }
+            None => {
+                eprintln!(
+                    "park-4k: 4K textures unavailable ({}); falling back to Phase 6 shaders",
+                    eo_assets::park_textures_4k::EXTERNAL_SET.looked_in()
+                );
+            }
         }
     }
     if let Some(l) = &world.landmarks {

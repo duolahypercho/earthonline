@@ -1033,6 +1033,92 @@ pub fn windmill_interior_camera(world: &crate::World, aspect: f32, far: f32) -> 
     look_at_v3(cam.eye, cam.target, aspect, far)
 }
 
+/// Eye-level close-up across Blue Heron Lake framing a historic arched stone footbridge
+/// from the sunlit south/west channel side so sculpted voussoirs, keystone, 4K masonry,
+/// cobble deck edge, arch soffit, and capillary waterline darkening fill the frame cleanly.
+fn bridge_closeup_camera(
+    world: &crate::World,
+    street_id: &str,
+    fallback_mid: [f64; 2],
+    side_dist_m: f64,
+    along_offset_m: f64,
+    eye_over_water_m: f64,
+    target_over_water_m: f64,
+    fov_y_deg: f32,
+    aspect: f32,
+    far: f32,
+) -> Camera {
+    let ends = world
+        .street
+        .as_ref()
+        .and_then(|s| {
+            s.world
+                .city
+                .segments
+                .iter()
+                .find(|seg| seg.street_id.as_deref() == Some(street_id))
+                .and_then(|seg| Some([*seg.points.first()?, *seg.points.last()?]))
+        })
+        .unwrap_or_else(|| {
+            let [mx, mz] = groundscale::plan(fallback_mid);
+            [[mx - 7.0, mz], [mx + 7.0, mz]]
+        });
+    let [a, b] = ends;
+    let mid = [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5];
+    let d = [b[0] - a[0], b[1] - a[1]];
+    let len = d[0].hypot(d[1]).max(1e-6);
+    let along = [d[0] / len, d[1] / len];
+    // Pick the normal pointing toward sunlit south (+z), breaking ties toward west (-x).
+    let mut side = [-along[1], along[0]];
+    if side[1] < -0.15 || (side[1].abs() <= 0.15 && side[0] > 0.0) {
+        side = [-side[0], -side[1]];
+    }
+    let ex = mid[0] + side[0] * side_dist_m + along[0] * along_offset_m;
+    let ez = mid[1] + side[1] * side_dist_m + along[1] * along_offset_m;
+    let water_y = world
+        .park
+        .as_ref()
+        .and_then(|p| p.site.lake_level_at(mid[0], mid[1]).or_else(|| p.site.lake_level_at(ex, ez)))
+        .unwrap_or_else(|| world.elevation.ground(mid[0], mid[1]));
+    let eye = Vec3::new(ex as f32, (water_y + eye_over_water_m) as f32, ez as f32);
+    let target = Vec3::new(mid[0] as f32, (water_y + target_over_water_m) as f32, mid[1] as f32);
+    crate::bench::look_at(eye, target, far, aspect, fov_y_deg)
+}
+
+/// Close-up oblique view of the 1893 Rustic Stone Bridge across Blue Heron Lake's south channel
+/// (framing rusticated red-chert voussoirs, keystone, red-brick vaulted soffit, and waterline moss).
+pub fn rustic_bridge_camera(world: &crate::World, aspect: f32, far: f32) -> Camera {
+    bridge_closeup_camera(
+        world,
+        BRIDGE_WAYS[0].0,
+        RUSTIC_BRIDGE,
+        11.5,
+        -4.0,
+        2.35,
+        1.55,
+        52.0,
+        aspect,
+        far,
+    )
+}
+
+/// Close-up oblique view of the 1895 Roman Bridge across Blue Heron Lake's north channel
+/// (framing classical dressed sandstone voussoirs, belt course, molded parapet cornice, and waterline).
+pub fn roman_bridge_camera(world: &crate::World, aspect: f32, far: f32) -> Camera {
+    bridge_closeup_camera(
+        world,
+        BRIDGE_WAYS[1].0,
+        [-5032.0, 998.0],
+        11.5,
+        -3.5,
+        2.30,
+        1.45,
+        52.0,
+        aspect,
+        far,
+    )
+}
+
 /// The matched duck-view camera beside the east bank of North Lake.
 pub fn north_bank_camera(world: &crate::World, aspect: f32, far: f32) -> Camera {
     let [x,z] = groundscale::plan([-7261.56556215263,919.2475521067752]);
@@ -1594,5 +1680,85 @@ mod tests {
             "conservatory walkthrough: standing player walked Valley stair top -> open vestibule -> Palm Dome -> West Wing -> East Wing at floor y={:.3} m",
             player.character.feet().y
         );
+    }
+
+    #[test]
+    fn bridge_closeup_cameras_frame_both_historic_arches_over_open_water() {
+        let paths = DataPaths::discover().unwrap();
+        let city = City::load(&paths).unwrap();
+        let elevation = Arc::new(ElevationGrid::load(&paths).unwrap());
+        let streets = Arc::new(StreetGround::build(&city, elevation.clone()).unwrap());
+        let (park, _) = Preview::build(
+            &paths.repo_root,
+            &city,
+            &elevation,
+            None,
+            Some(&streets.world),
+            SiteOptions {
+                water: true,
+                ground_cover: false,
+                habitat: false,
+                margins: true,
+                polo_track: false,
+                cycle_alignment: false,
+                cycle_grade: false,
+                cycle_verge: false,
+                upper_track: false,
+                upper_wear: false,
+                verge_life: false,
+                turf_fibres: false,
+                polo_hedge: false,
+                canopy: false,
+                conservatory: false,
+                flower_detail: false,
+                bed_edges: false,
+                bank_relief: true,
+                bank_flowers: false,
+                birds: false,
+                trails: false,
+                widths: true,
+                lake_optics: false,
+            },
+        )
+        .unwrap();
+        for (street_id, label, side_dist, along_off) in [
+            (BRIDGE_WAYS[0].0, "rustic", 11.5, -4.0),
+            (BRIDGE_WAYS[1].0, "roman", 11.5, -3.5),
+        ] {
+            let seg = streets
+                .world
+                .city
+                .segments
+                .iter()
+                .find(|s| s.street_id.as_deref() == Some(street_id))
+                .expect("bridge street segment");
+            let a = *seg.points.first().unwrap();
+            let b = *seg.points.last().unwrap();
+            let mid = [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5];
+            let d = [b[0] - a[0], b[1] - a[1]];
+            let len = d[0].hypot(d[1]);
+            let along = [d[0] / len, d[1] / len];
+            let mut side = [-along[1], along[0]];
+            if side[1] < -0.15 || (side[1].abs() <= 0.15 && side[0] > 0.0) {
+                side = [-side[0], -side[1]];
+            }
+            let ex = mid[0] + side[0] * side_dist + along[0] * along_off;
+            let ez = mid[1] + side[1] * side_dist + along[1] * along_off;
+            let water_mid = park.site.lake_level_at(mid[0], mid[1]);
+            let water_eye = park.site.lake_level_at(ex, ez);
+            let ground_eye = park.ground_y(ex, ez, elevation.ground(ex, ez));
+            let opp_x = mid[0] - side[0] * side_dist + along[0] * along_off;
+            let opp_z = mid[1] - side[1] * side_dist + along[1] * along_off;
+            let water_opp = park.site.lake_level_at(opp_x, opp_z);
+            eprintln!(
+                "{label}: a={a:?} b={b:?} len={len:.2}m mid={mid:?} along=({:.3},{:.3}) side=({:.3},{:.3}) eye=({ex:.2},{ez:.2}) water_mid={water_mid:?} water_eye={water_eye:?} ground_eye={ground_eye:.2} water_opp={water_opp:?}",
+                along[0], along[1], side[0], side[1]
+            );
+            assert!(water_mid.is_some(), "{label} midpoint should sit over Blue Heron Lake");
+            assert!(
+                water_eye.is_some(),
+                "{label} camera eye ({ex:.2}, {ez:.2}) should sit over open Blue Heron Lake water (opp={water_opp:?})"
+            );
+        }
     }
 }

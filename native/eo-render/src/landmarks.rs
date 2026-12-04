@@ -119,6 +119,10 @@ pub fn detail_surface_tag(kind: Option<&str>, options: Option<&serde_json::Value
         "lm-park-concrete" => Some(-16.0),
         "lm-aged-brick" => Some(-17.0),
         "lm-sail-canvas" => Some(-18.0),
+        "park-bridge-rustic" => Some(-19.0),
+        "park-bridge-roman" => Some(-20.0),
+        "park-bridge-cobble" => Some(-21.0),
+        "park-bridge-brick" => Some(-22.0),
         _ => None,
     }
 }
@@ -708,6 +712,10 @@ pub fn landmarks_constants_wgsl() -> String {
         ("LM_LITTORAL", format!("{}u", SURFACE_LITTORAL)),
         ("LM_PARK_TRAIL", format!("{}u", SURFACE_PARK_TRAIL)),
         ("LM_PARK_STONE", format!("{}u", SURFACE_PARK_STONE)),
+        ("LM_PARK_BRIDGE_RUSTIC", f(-19.0)),
+        ("LM_PARK_BRIDGE_ROMAN", f(-20.0)),
+        ("LM_PARK_BRIDGE_COBBLE", f(-21.0)),
+        ("LM_PARK_BRIDGE_BRICK", f(-22.0)),
         ("LM_SURFACE_SHIFT", format!("{}u", SURFACE_SHIFT)),
         ("LM_SURFACE_HIGH_SHIFT", format!("{}u", SURFACE_HIGH_SHIFT)),
         ("LM_SEA_LEVEL_Y", f(js.sea_level_y)),
@@ -1461,6 +1469,10 @@ mod bridge_pavement_tests {
             ("lm-park-concrete", Some(serde_json::json!({ "floorY": 69.0 })), -16.0, 69.0),
             ("lm-aged-brick", Some(serde_json::json!({ "floorY": 18.5 })), -17.0, 18.5),
             ("lm-sail-canvas", None, -18.0, 0.0),
+            ("park-bridge-rustic", Some(serde_json::json!({ "floorY": 81.2 })), -19.0, 81.2),
+            ("park-bridge-roman", Some(serde_json::json!({ "floorY": 81.2 })), -20.0, 81.2),
+            ("park-bridge-cobble", Some(serde_json::json!({ "floorY": 81.2 })), -21.0, 81.2),
+            ("park-bridge-brick", Some(serde_json::json!({ "floorY": 81.2 })), -22.0, 81.2),
         ];
         for (tag, opts, expected_id, expected_floor) in cases {
             assert_eq!(surface_code(Some(tag)), SURFACE_PRECAST, "{tag}");
