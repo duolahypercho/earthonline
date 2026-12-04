@@ -1,0 +1,32 @@
+[
+  {
+    "name": "car_access",
+    "frames": 450,
+    "entry_handoff_ticks": 110,
+    "rendered": true
+  },
+  {
+    "name": "boat_access",
+    "frames": 150,
+    "entry_handoff_ticks": 39,
+    "rendered": true
+  },
+  {
+    "name": "boat_board",
+    "frames": 150,
+    "entry_handoff_ticks": 103,
+    "rendered": true
+  },
+  {
+    "name": "npc_driver",
+    "frames": 90,
+    "entry_handoff_ticks": null,
+    "rendered": true
+  },
+  {
+    "name": "bicycle_mount",
+    "frames": 220,
+    "entry_handoff_ticks": 52,
+    "rendered": true
+  }
+]

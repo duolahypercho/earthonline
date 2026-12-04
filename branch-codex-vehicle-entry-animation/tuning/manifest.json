@@ -1,0 +1,58 @@
+{
+  "title": "Vehicle entry at matching frames",
+  "base": "Prior playing build 1cf0558f8ca5",
+  "after": "Updated release e2e765b4c1f2",
+  "createdAt": "2026-12-03T23:58:19.700231+00:00",
+  "diffThreshold": 24,
+  "embedded": false,
+  "pairs": [
+    {
+      "id": "driver-crossing-the-sill",
+      "name": "Driver crossing the sill",
+      "note": "Frame 53. The open leaf has cleared the driver\u2019s standing position and the right leg leads into the footwell.",
+      "before": "before/driver-crossing-the-sill.png",
+      "after": "after/driver-crossing-the-sill.png",
+      "beforeSHA256": "bd936e0907e28d3f4cfa4ed53059b0ec25c5cb15d52e3924207f72ef930a8844",
+      "afterSHA256": "199794c53a46173844394b24f4bb877a700bc5e3e3eea0900d30f73ab81c55d8",
+      "identical": false,
+      "changedPercent": 3.18,
+      "diff": "diff/driver-crossing-the-sill.png"
+    },
+    {
+      "id": "climbing-aboard",
+      "name": "Climbing aboard",
+      "note": "Frame 66. The swimmer brings a shoe over the yacht\u2019s side before moving into the cockpit.",
+      "before": "before/climbing-aboard.png",
+      "after": "after/climbing-aboard.png",
+      "beforeSHA256": "94924241096723b431ac936be0cf8969b9cc495f5eedc3105fbdb78024e3f8fe",
+      "afterSHA256": "c850fee6564d494c48b398933bd1cb41b7b449c36ac708c414af7652bc804078",
+      "identical": false,
+      "changedPercent": 2.35,
+      "diff": "diff/climbing-aboard.png"
+    },
+    {
+      "id": "taking-the-wheel",
+      "name": "Taking the wheel",
+      "note": "Frame 30. The pilot has begun reaching towards the wheel while settling at the helm.",
+      "before": "before/taking-the-wheel.png",
+      "after": "after/taking-the-wheel.png",
+      "beforeSHA256": "0bfc9ed492f95aa9a973214923d0ff10fab0c687f843d62e13197a49c04f8a77",
+      "afterSHA256": "07bf0292a78d52c617243edd6082adb4a6dbb0147bc39d2547ed3c48fb177d52",
+      "identical": false,
+      "changedPercent": 1.21,
+      "diff": "diff/taking-the-wheel.png"
+    },
+    {
+      "id": "mounting-the-bicycle",
+      "name": "Mounting the bicycle",
+      "note": "Frame 29. The rider shifts over the frame with both arms extended and the trailing knee bent.",
+      "before": "before/mounting-the-bicycle.png",
+      "after": "after/mounting-the-bicycle.png",
+      "beforeSHA256": "5548bca01a28fb399a7e6957354a5709d172b86c5eaca7d08143de08fc02c1b2",
+      "afterSHA256": "7f4081c88328d33e6d2d257a9697f25e55e1e3be264367cf1ba93758e72b9e67",
+      "identical": false,
+      "changedPercent": 4.84,
+      "diff": "diff/mounting-the-bicycle.png"
+    }
+  ]
+}

@@ -1,0 +1,22 @@
+{
+  "title": "Driver at the start of the street route",
+  "base": "main cf1c3826",
+  "after": "PR 580750df with visible occupants",
+  "createdAt": "2026-12-04T02:27:47.757302+00:00",
+  "diffThreshold": 24,
+  "embedded": false,
+  "pairs": [
+    {
+      "id": "street-driving",
+      "name": "Street driving",
+      "note": "Frame 0 of the same street route. The PR enables visible vehicle occupants.",
+      "before": "before/street-driving.png",
+      "after": "after/street-driving.png",
+      "beforeSHA256": "94d2e25252ef5d06296c8a67c9bb6e4167cf937e7980060fe87932565da71a21",
+      "afterSHA256": "bf7150be21cf978725f4173f749def4c1bbc1e8f3c1f9be67b9d60633f0b462d",
+      "identical": false,
+      "changedPercent": 5.15,
+      "diff": "diff/street-driving.png"
+    }
+  ]
+}

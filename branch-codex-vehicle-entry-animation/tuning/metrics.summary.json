@@ -1,0 +1,74 @@
+{
+  "title": "Entry time from the first playable animation to the refined animation",
+  "machine": "Apple M5 Ultra \u00b7 native release \u00b7 deterministic 60 Hz simulation",
+  "metrics": [
+    {
+      "name": "Sedan entry",
+      "unit": "ticks",
+      "better": "lower",
+      "command": "eo-app --play --bench --segments car_access --width 960 --height 540 --time-of-day 13 --no-structures --no-tunnels --no-crowd --boat-interiors --vehicle-entry --vehicle-occupants --ride-bicycle --bicycle-color teal",
+      "before": [
+        123.0
+      ],
+      "after": [
+        110.0
+      ],
+      "beforeMedian": 123.0,
+      "afterMedian": 110.0,
+      "changePercent": -10.6,
+      "verdict": "better",
+      "chart": "charts/sedan-entry.svg"
+    },
+    {
+      "name": "Yacht boarding",
+      "unit": "ticks",
+      "better": "lower",
+      "command": "eo-app --play --bench --segments boat_board --width 960 --height 540 --time-of-day 13 --no-structures --no-tunnels --no-crowd --boat-interiors --vehicle-entry --vehicle-occupants --ride-bicycle --bicycle-color teal",
+      "before": [
+        121.0
+      ],
+      "after": [
+        103.0
+      ],
+      "beforeMedian": 121.0,
+      "afterMedian": 103.0,
+      "changePercent": -14.9,
+      "verdict": "better",
+      "chart": "charts/yacht-boarding.svg"
+    },
+    {
+      "name": "Taking the helm",
+      "unit": "ticks",
+      "better": "lower",
+      "command": "eo-app --play --bench --segments boat_access --width 960 --height 540 --time-of-day 13 --no-structures --no-tunnels --no-crowd --boat-interiors --vehicle-entry --vehicle-occupants --ride-bicycle --bicycle-color teal",
+      "before": [
+        45.0
+      ],
+      "after": [
+        39.0
+      ],
+      "beforeMedian": 45.0,
+      "afterMedian": 39.0,
+      "changePercent": -13.3,
+      "verdict": "better",
+      "chart": "charts/taking-the-helm.svg"
+    },
+    {
+      "name": "Bicycle mount",
+      "unit": "ticks",
+      "better": "lower",
+      "command": "eo-app --play --bench --segments bicycle_mount --width 960 --height 540 --time-of-day 13 --no-structures --no-tunnels --no-crowd --boat-interiors --vehicle-entry --vehicle-occupants --ride-bicycle --bicycle-color teal",
+      "before": [
+        60.0
+      ],
+      "after": [
+        52.0
+      ],
+      "beforeMedian": 60.0,
+      "afterMedian": 52.0,
+      "changePercent": -13.3,
+      "verdict": "better",
+      "chart": "charts/bicycle-mount.svg"
+    }
+  ]
+}

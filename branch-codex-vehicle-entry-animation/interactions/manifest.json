@@ -1,0 +1,70 @@
+{
+  "title": "Interactive vehicle features",
+  "base": "PR switches off",
+  "after": "PR switches on",
+  "createdAt": "2026-12-04T02:27:48.159761+00:00",
+  "diffThreshold": 24,
+  "embedded": false,
+  "pairs": [
+    {
+      "id": "driver-door",
+      "name": "Driver door",
+      "note": "Frame 67. The character is moving through the open driver door.",
+      "before": "before/driver-door.png",
+      "after": "after/driver-door.png",
+      "beforeSHA256": "f49a5692ecfee89c07051a176c032cabb4052f022c081ef300d1cc82bdcd8ca6",
+      "afterSHA256": "0366e9ad718c1162f104d128fb6d4dc6b92af955c30ed2745efcfb935e172ef2",
+      "identical": false,
+      "changedPercent": 7.35,
+      "diff": "diff/driver-door.png"
+    },
+    {
+      "id": "yacht-boarding",
+      "name": "Yacht boarding",
+      "note": "Frame 60. The swimmer is crossing the gunwale.",
+      "before": "before/yacht-boarding.png",
+      "after": "after/yacht-boarding.png",
+      "beforeSHA256": "1fbc8f9f15657deb5f5ce8bba18496f64d48e30e220526c7a74c83569f805b1f",
+      "afterSHA256": "a172b9c6ce20efbba5d235134664ea020661066981816d0c513eb815ecadfce0",
+      "identical": false,
+      "changedPercent": 1.67,
+      "diff": "diff/yacht-boarding.png"
+    },
+    {
+      "id": "yacht-helm",
+      "name": "Yacht helm",
+      "note": "Frame 15. The person approaches the wheel before taking control.",
+      "before": "before/yacht-helm.png",
+      "after": "after/yacht-helm.png",
+      "beforeSHA256": "f575781058b8708b2c9b9a5fdc813ad6efcb5f0ea40d39e208a225dd732026dc",
+      "afterSHA256": "efc43317d6afbbd4dc54c9cf0931eb9bcefe5247f5a40a077ca757d816b4fabd",
+      "identical": false,
+      "changedPercent": 6.28,
+      "diff": "diff/yacht-helm.png"
+    },
+    {
+      "id": "commuter-bicycle",
+      "name": "Commuter bicycle",
+      "note": "Frame 34. The rider brings a leg across the frame.",
+      "before": "before/commuter-bicycle.png",
+      "after": "after/commuter-bicycle.png",
+      "beforeSHA256": "3af63a0a4aa0f9f4efabda607d3d53871b72069923774e24377a3b813ff2ab6f",
+      "afterSHA256": "f88ce2a8a1f125636aaf443425fb772e264f7f4b9efc3b11ae4de40a56ebd71e",
+      "identical": false,
+      "changedPercent": 8.47,
+      "diff": "diff/commuter-bicycle.png"
+    },
+    {
+      "id": "resident-driver",
+      "name": "Resident driver",
+      "note": "The car uses the avatar assigned to its seated driver.",
+      "before": "before/resident-driver.png",
+      "after": "after/resident-driver.png",
+      "beforeSHA256": "b43f658da13a5a078d06fd67248182e17da4540ab89a3e172885ae7788368a10",
+      "afterSHA256": "4c2a02773c5ffcb1dd08faf838e5645f430b718114b217cb1f3e2bb4a3dfed9a",
+      "identical": false,
+      "changedPercent": 4.66,
+      "diff": "diff/resident-driver.png"
+    }
+  ]
+}

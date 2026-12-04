@@ -1,0 +1,54 @@
+{
+  "title": "Entry time from the first playable animation to the refined animation",
+  "machine": "Apple M5 Ultra \u00b7 native release \u00b7 deterministic 60 Hz simulation",
+  "metrics": [
+    {
+      "name": "Sedan entry",
+      "unit": "ticks",
+      "better": "lower",
+      "before": [
+        123
+      ],
+      "after": [
+        110
+      ],
+      "command": "eo-app --play --bench --segments car_access --width 960 --height 540 --time-of-day 13 --no-structures --no-tunnels --no-crowd --boat-interiors --vehicle-entry --vehicle-occupants --ride-bicycle --bicycle-color teal"
+    },
+    {
+      "name": "Yacht boarding",
+      "unit": "ticks",
+      "better": "lower",
+      "before": [
+        121
+      ],
+      "after": [
+        103
+      ],
+      "command": "eo-app --play --bench --segments boat_board --width 960 --height 540 --time-of-day 13 --no-structures --no-tunnels --no-crowd --boat-interiors --vehicle-entry --vehicle-occupants --ride-bicycle --bicycle-color teal"
+    },
+    {
+      "name": "Taking the helm",
+      "unit": "ticks",
+      "better": "lower",
+      "before": [
+        45
+      ],
+      "after": [
+        39
+      ],
+      "command": "eo-app --play --bench --segments boat_access --width 960 --height 540 --time-of-day 13 --no-structures --no-tunnels --no-crowd --boat-interiors --vehicle-entry --vehicle-occupants --ride-bicycle --bicycle-color teal"
+    },
+    {
+      "name": "Bicycle mount",
+      "unit": "ticks",
+      "better": "lower",
+      "before": [
+        60
+      ],
+      "after": [
+        52
+      ],
+      "command": "eo-app --play --bench --segments bicycle_mount --width 960 --height 540 --time-of-day 13 --no-structures --no-tunnels --no-crowd --boat-interiors --vehicle-entry --vehicle-occupants --ride-bicycle --bicycle-color teal"
+    }
+  ]
+}
