@@ -4016,11 +4016,44 @@ fn lm_bridge_rustic(
 // sf:end
 }
 
+// Bridge-aligned vaulted barrel-arch 4K PBR + Height-Map POM sampler:
+// aligns brick/ashlar courses strictly parallel to the bridge's `side_v` width axis (zero diagonal
+// skew on oblique bridges) while smoothly advancing courses along the curved `along_v` arch arc.
+fn park_pbr4k_arch_barrel(
+    world: vec3<f32>,
+    local_p: vec3<f32>,
+    n: vec3<f32>,
+    dpx: vec3<f32>,
+    dpy: vec3<f32>,
+    along_v: vec3<f32>,
+    side_v: vec3<f32>,
+    layer: i32,
+    uv_scale: vec2<f32>,
+    uv_bias: vec2<f32>,
+    depth_m: f32,
+    d_near: f32,
+    d_far: f32,
+    shadow_str: f32,
+    norm_str: f32,
+) -> Park4kSample {
+    let te_v = side_v - n * dot(side_v, n);
+    let te = te_v / max(length(te_v), 1e-4);
+    let be = normalize(cross(n, te));
+    let inv = vec2<f32>(park_pbr4k_inv(layer)) * uv_scale;
+    // Across width (`+side_v` = `+te`) drives texture `+u`; along arch (`+along_v` = `-be` at crown) drives `+v`.
+    let q0 = vec2<f32>(dot(local_p, side_v), dot(local_p, along_v)) * inv + uv_bias;
+    let gx = vec2<f32>(dot(dpx, side_v), dot(dpx, along_v)) * inv;
+    let gy = vec2<f32>(dot(dpy, side_v), dot(dpy, along_v)) * inv;
+    let fp = max(length(dpx), length(dpy));
+    return park_pbr4k_pom_plane(world, n, te, be, q0, gx, gy, inv, fp, layer, depth_m, d_near, d_far, shadow_str, norm_str);
+}
+
 // -20.0 ("park-bridge-roman"):
 // Historic Roman Bridge (Blue Heron Lake North):
 // True 4K photogrammetry rough-cut classical coursed ashlar (`old_stone_wall_02`)
-// with height-map POM, 2-tap sun self-shadowing, warm sandstone patina, exact lake
-// capillary waterline darkening, and gentle lake-water bounce on the vaulted soffit.
+// with height-map POM, course-aligned incommensurate dual-tile anti-tiling & blotch leveling,
+// arch-aligned soffit courses, warm sandstone patina, exact lake capillary waterline darkening,
+// and gentle lake-water bounce on the vaulted soffit.
 fn lm_bridge_roman(
     s: ptr<function, Surface>,
     m: Material,
@@ -4040,29 +4073,101 @@ fn lm_bridge_roman(
         return;
     }
     let local_p = world - vec3<f32>(m.params.z, 0.0, m.params.w);
+    // Surveyed Roman Bridge span axis (OSM way 182780479) so vaulted soffit courses run squarely across the arch.
+    let roman_along = vec3<f32>(-0.383717, 0.0, 0.923451);
+    let roman_side = vec3<f32>(-0.923451, 0.0, -0.383717);
+    let use_barrel = n.y < -0.35 && abs(dot(n, roman_side)) < 0.75;
+
+    // Non-periodic multi-scale blend mask mixing two course-aligned horizontal periods (`1.0` vs `0.86`,
+    // shifted `0.47` in U while holding vertical course scale `1.0` identical) so the 2.085 m stone tile
+    // never repeats visibly across the 24 m spandrel or underside vault.
+    let tile_n = lm_noise(world * 0.21 + vec3<f32>(2.7, 0.4, 6.1)) * 0.65
+        + lm_noise(world * 0.48 + vec3<f32>(9.3, 1.8, 3.4)) * 0.35;
+    let tile_w = lm_ss(-0.26, 0.26, tile_n);
+
     var p4: Park4kSample;
-    if (n.y < -0.35) {
-        // Curved underside classical ashlar barrel vault soffit: seamless 3D triplanar POM.
-        p4 = park_pbr4k_triplanar(
-            world, n, dpx, dpy,
-            PARK_4K_BRIDGE_ROMAN, vec2<f32>(1.0, 1.0),
-            0.020, 6.0, 18.0, 0.58, 0.92,
-        );
+    if (tile_w <= 0.04) {
+        if (use_barrel) {
+            p4 = park_pbr4k_arch_barrel(
+                world, local_p, n, dpx, dpy, roman_along, roman_side,
+                PARK_4K_BRIDGE_ROMAN, vec2<f32>(1.0, 1.0), vec2<f32>(0.0),
+                0.020, 6.0, 18.0, 0.58, 0.92,
+            );
+        } else {
+            p4 = park_pbr4k_sample(
+                world, local_p, n, ft, fb, dpx, dpy,
+                PARK_4K_BRIDGE_ROMAN, vec2<f32>(1.0, 1.0), vec2<f32>(0.0), false,
+                0.022, 6.0, 20.0, 0.62, 0.94,
+            );
+        }
+    } else if (tile_w >= 0.96) {
+        if (use_barrel) {
+            p4 = park_pbr4k_arch_barrel(
+                world, local_p, n, dpx, dpy, roman_along, roman_side,
+                PARK_4K_BRIDGE_ROMAN, vec2<f32>(0.86, 1.0), vec2<f32>(0.47, 0.0),
+                0.020, 6.0, 18.0, 0.58, 0.92,
+            );
+        } else {
+            p4 = park_pbr4k_sample(
+                world, local_p, n, ft, fb, dpx, dpy,
+                PARK_4K_BRIDGE_ROMAN, vec2<f32>(0.86, 1.0), vec2<f32>(0.47, 0.0), false,
+                0.022, 6.0, 20.0, 0.62, 0.94,
+            );
+        }
     } else {
-        p4 = park_pbr4k_sample(
-            world, local_p, n, ft, fb, dpx, dpy,
-            PARK_4K_BRIDGE_ROMAN, vec2<f32>(1.0, 1.0), vec2<f32>(0.0), false,
-            0.022, 6.0, 20.0, 0.62, 0.94,
-        );
+        var p4_a: Park4kSample;
+        var p4_b: Park4kSample;
+        if (use_barrel) {
+            p4_a = park_pbr4k_arch_barrel(
+                world, local_p, n, dpx, dpy, roman_along, roman_side,
+                PARK_4K_BRIDGE_ROMAN, vec2<f32>(1.0, 1.0), vec2<f32>(0.0),
+                0.020, 6.0, 18.0, 0.58, 0.92,
+            );
+            p4_b = park_pbr4k_arch_barrel(
+                world, local_p, n, dpx, dpy, roman_along, roman_side,
+                PARK_4K_BRIDGE_ROMAN, vec2<f32>(0.86, 1.0), vec2<f32>(0.47, 0.0),
+                0.020, 6.0, 18.0, 0.58, 0.92,
+            );
+        } else {
+            p4_a = park_pbr4k_sample(
+                world, local_p, n, ft, fb, dpx, dpy,
+                PARK_4K_BRIDGE_ROMAN, vec2<f32>(1.0, 1.0), vec2<f32>(0.0), false,
+                0.022, 6.0, 20.0, 0.62, 0.94,
+            );
+            p4_b = park_pbr4k_sample(
+                world, local_p, n, ft, fb, dpx, dpy,
+                PARK_4K_BRIDGE_ROMAN, vec2<f32>(0.86, 1.0), vec2<f32>(0.47, 0.0), false,
+                0.022, 6.0, 20.0, 0.62, 0.94,
+            );
+        }
+        // Height-aware blend keeps individual ashlar blocks crisp without double-exposure ghosting.
+        let bw = lm_ss(0.16, 0.84, tile_w + (p4_b.h - p4_a.h) * 0.24);
+        p4.alb = mix(p4_a.alb, p4_b.alb, bw);
+        p4.n = normalize(mix(p4_a.n, p4_b.n, bw));
+        p4.rough = mix(p4_a.rough, p4_b.rough, bw);
+        p4.ao = mix(p4_a.ao, p4_b.ao, bw);
+        p4.h = mix(p4_a.h, p4_b.h, bw);
+        p4.metal = 0.0;
+        p4.self_sh = mix(p4_a.self_sh, p4_b.self_sh, bw);
+        p4.world_p = mix(p4_a.world_p, p4_b.world_p, bw);
     }
     let wp = p4.world_p;
 
+    // Gentle outlier blotch contrast leveling around `old_stone_wall_02`'s mean luminance (0.192),
+    // softening dark periodic blotches while preserving 100% of crisp mortar joints & stone grain.
+    let raw_l = max(dot(p4.alb, vec3<f32>(0.2126, 0.7152, 0.0722)), 0.015);
+    let eq_l = mix(raw_l, 0.192, 0.34);
+    let leveled_alb = p4.alb * (eq_l / raw_l);
+
     let v_lum = dot((*s).albedo, vec3<f32>(0.2126, 0.7152, 0.0722));
     let v_shade = clamp(v_lum / 0.50, 0.68, 1.26);
-    let macro_p = lm_noise(wp * 0.30 + vec3<f32>(5.2, 2.8, 1.9)) * 0.5 + 0.5;
+    // Broad non-repeating sandstone quarry tone & coastal rain-wash patina across the 24 m span.
+    let broad_p = lm_noise(wp * 0.13 + vec3<f32>(1.4, 3.9, 8.2)) * 0.5 + 0.5;
+    let macro_p = lm_noise(wp * 0.36 + vec3<f32>(5.2, 2.8, 1.9)) * 0.5 + 0.5;
     let med_p = lm_noise(wp * 1.15 + vec3<f32>(11.4, 3.6, 7.2)) * 0.5 + 0.5;
-    let roman_tint = mix(vec3<f32>(1.08, 1.09, 1.05), vec3<f32>(1.22, 1.17, 1.09), macro_p);
-    var alb = p4.alb * roman_tint * v_shade * (0.91 + 0.16 * med_p);
+    let rain_wash = lm_noise(vec3<f32>(dot(local_p, roman_along) * 0.58, wp.y * 0.18, 4.7)) * 0.5 + 0.5;
+    let roman_tint = mix(vec3<f32>(1.06, 1.08, 1.05), vec3<f32>(1.24, 1.18, 1.08), broad_p * 0.60 + macro_p * 0.40);
+    var alb = leveled_alb * roman_tint * v_shade * (0.86 + 0.16 * broad_p + 0.12 * med_p) * (0.93 + 0.14 * rain_wash);
     var rough = clamp(p4.rough + (0.5 - med_p) * 0.05, 0.58, 0.98);
     var ao = (*s).ao * mix(0.50, 1.0, p4.ao);
 
@@ -4169,11 +4274,12 @@ fn lm_bridge_cobble(
 
 // -22.0 ("park-bridge-brick"):
 // Historic Rustic Stone Bridge vaulted underside red-brick arch barrel soffit:
-// Seamless 3D triplanar 4K photogrammetry historic red brickwork (`medieval_red_brick`)
-// with height-map POM, 2-tap sun self-shadowing, damp mineral efflorescence & waterline
-// darkening, and soft emerald lake-water upward bounce illuminating the vaulted arch.
+// Bridge-aligned vaulted barrel 4K photogrammetry historic red brickwork (`medieval_red_brick`,
+// zero diagonal skew, bold historic scale `0.74`) with height-map POM, 2-tap sun self-shadowing,
+// damp mineral efflorescence & waterline darkening, and soft emerald lake-water upward bounce.
 fn lm_bridge_brick(
     s: ptr<function, Surface>,
+    m: Material,
     world: vec3<f32>,
     n: vec3<f32>,
     dpx: vec3<f32>,
@@ -4189,19 +4295,33 @@ fn lm_bridge_brick(
         lm_aged_brick(s, world, n, dpx, dpy, ft, fb, uv, du, dv, floor_y);
         return;
     }
-    let p4 = park_pbr4k_triplanar(
-        world, n, dpx, dpy,
-        PARK_4K_BRIDGE_BRICK, vec2<f32>(1.0, 1.0),
-        0.016, 5.0, 16.0, 0.58, 0.94,
-    );
+    let local_p = world - vec3<f32>(m.params.z, 0.0, m.params.w);
+    // Surveyed 1893 Rustic Stone Bridge span axis (OSM way 61154847) so brick courses run straight across the arch.
+    let rustic_along = vec3<f32>(0.470128, 0.0, -0.882598);
+    let rustic_side = vec3<f32>(0.882598, 0.0, 0.470128);
+    var p4: Park4kSample;
+    if (abs(dot(n, rustic_side)) < 0.75) {
+        p4 = park_pbr4k_arch_barrel(
+            world, local_p, n, dpx, dpy, rustic_along, rustic_side,
+            PARK_4K_BRIDGE_BRICK, vec2<f32>(0.74, 0.74), vec2<f32>(0.0),
+            0.017, 5.0, 16.0, 0.58, 0.94,
+        );
+    } else {
+        p4 = park_pbr4k_triplanar(
+            world, n, dpx, dpy,
+            PARK_4K_BRIDGE_BRICK, vec2<f32>(0.74, 0.74),
+            0.017, 5.0, 16.0, 0.58, 0.94,
+        );
+    }
     let wp = p4.world_p;
 
     let v_lum = dot((*s).albedo, vec3<f32>(0.2126, 0.7152, 0.0722));
     let v_shade = clamp(v_lum / 0.12, 0.72, 1.24);
+    let broad_soot = lm_noise(wp * 0.22 + vec3<f32>(1.6, 4.3, 8.9)) * 0.5 + 0.5;
     let soot_n = lm_noise(wp * 0.75 + vec3<f32>(3.8, 1.9, 6.2)) * 0.5 + 0.5;
     let efflor = lm_ss(0.58, 0.88, lm_noise(wp * 2.2 + vec3<f32>(7.4, 4.1, 2.3))) * (1.0 - lm_ss(0.14, 0.48, p4.h));
 
-    var alb = p4.alb * v_shade * (0.86 + 0.24 * soot_n);
+    var alb = p4.alb * v_shade * (0.82 + 0.16 * broad_soot + 0.16 * soot_n);
     alb = mix(alb, vec3<f32>(0.42, 0.40, 0.36), efflor * 0.24);
     var rough = clamp(p4.rough + (0.5 - soot_n) * 0.06, 0.56, 0.98);
     var ao = (*s).ao * mix(0.48, 1.0, p4.ao);
@@ -4358,7 +4478,7 @@ fn lm_conservatory_surface(
         lm_bridge_cobble(s, m, world, n, dpx, dpy, ft, fb, floor_y);
         return;
     }
-    lm_bridge_brick(s, world, n, dpx, dpy, ft, fb, uv, du, dv, floor_y);
+    lm_bridge_brick(s, m, world, n, dpx, dpy, ft, fb, uv, du, dv, floor_y);
 }
 
 fn lm_building_surface(s: ptr<function, Surface>, m: Material, kind: u32, world: vec3<f32>, n: vec3<f32>, dpx: vec3<f32>, dpy: vec3<f32>) {
