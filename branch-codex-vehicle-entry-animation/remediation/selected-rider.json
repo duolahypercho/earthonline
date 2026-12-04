@@ -1,0 +1,126 @@
+{
+  "schema_version": 2,
+  "build": {
+    "commit": "1a2cdd84cf64ef909a47e147c794fdf072ec9b61",
+    "profile": "release",
+    "checkout_commit": "1a2cdd84cf64ef909a47e147c794fdf072ec9b61",
+    "checkout_changed_tracked_files": 16
+  },
+  "binary_sha256": "d6c9b79e7bf524fd9b0b737516c53e2323a21d3ddf884dbb2bc2748d5210bdeb",
+  "command": [
+    "eo-app",
+    "--play",
+    "--bench",
+    "--segments",
+    "bicycle_ride",
+    "--capture",
+    "--capture-every",
+    "4",
+    "--width",
+    "1280",
+    "--height",
+    "720",
+    "--time-of-day",
+    "13",
+    "--no-structures",
+    "--no-tunnels",
+    "--no-crowd",
+    "--vehicle-entry",
+    "--vehicle-occupants",
+    "--ride-bicycle",
+    "--bicycle-color",
+    "blue",
+    "--test-character",
+    "civilian-m-01-player",
+    "--cache",
+    "cache",
+    "--out",
+    "capture/selected-rider"
+  ],
+  "width": 1280,
+  "height": 720,
+  "look_digest": "b29190d45e4e4507efefcdbe8b81cd9c1a8f7113e0e5abcbf253e96d3434c415",
+  "segments": [
+    {
+      "name": "bicycle_ride",
+      "frames": 435,
+      "entry_handoff_ticks": 52,
+      "rendered": true,
+      "keyboard_drive": null,
+      "resident_fixture": null,
+      "distance_m": 8.59028886659663,
+      "climbed_m": 0.48547889305778824,
+      "steepest_grade_travelled": 0.0,
+      "intersections_crossed": 0,
+      "collision_tiles_streamed": 0,
+      "player_step_ms": {
+        "median": 0.07225,
+        "p95": 0.112792,
+        "max": 0.194,
+        "n": 435
+      },
+      "player_step_definition": "input pilot + Player::advance (fixed 1/60 s step: controller or car + Rapier world step) + collision tile pump (owner-thread insert/remove) + camera rig with its probes",
+      "collision_pump_ms": {
+        "median": 0.005125,
+        "p95": 0.006917,
+        "max": 0.017124999999999998,
+        "n": 435
+      },
+      "fixed_step_ms": {
+        "median": 0.06112499999999999,
+        "p95": 0.10008399999999999,
+        "max": 0.172375,
+        "n": 435
+      },
+      "camera_ms": {
+        "median": 0.004667,
+        "p95": 0.010916,
+        "max": 0.037208,
+        "n": 435
+      },
+      "tile_insert_ms_max": 0.003583,
+      "tile_remove_ms_max": 0.0,
+      "tile_cook_ms_max_worker": 75.47079099999999,
+      "frame_cpu_ms": {
+        "median": 1.836667,
+        "p95": 193.12966600000001,
+        "max": 269.657583,
+        "n": 435
+      },
+      "median_verdict": "PASS",
+      "max_verdict": "PASS",
+      "min_ground_gap_m": -0.0013279467821121216,
+      "frames_feet_under_ground": 0,
+      "first_floor_breach": null,
+      "frames_four_wheels_down": 0,
+      "peak_physical_walkers": 0,
+      "walker_vehicle_impacts": 0,
+      "brake_hold_drift_m": null,
+      "player_step_on_cpu_ms": {
+        "median": 0.07191226060171238,
+        "p95": 0.11228516123292293,
+        "max": 0.17203305437510152,
+        "n": 435
+      },
+      "player_step_off_cpu_ms": {
+        "median": 0.0,
+        "p95": 0.0,
+        "max": 0.03330035629373165,
+        "n": 435
+      },
+      "longest_step": {
+        "frame": 433,
+        "wall_ms": 0.194,
+        "ran_ms": 0.16069964370626835,
+        "fixed_step_ms": 0.172375,
+        "collision_pump_ms": 0.006208,
+        "camera_ms": 0.015417000000000002
+      },
+      "thread_priority": 33
+    }
+  ],
+  "budget": {
+    "median_ms": 0.5,
+    "hitch_ms": 2.0
+  }
+}

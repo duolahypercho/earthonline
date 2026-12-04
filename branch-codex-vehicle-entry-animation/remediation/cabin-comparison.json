@@ -1,0 +1,22 @@
+{
+  "title": "Cabin glazing during boarding",
+  "base": "1a2cdd84",
+  "after": "bcfacb59",
+  "createdAt": "2026-12-04T04:41:54.713477+00:00",
+  "diffThreshold": 24,
+  "embedded": true,
+  "pairs": [
+    {
+      "id": "cabin-windows",
+      "name": "cabin-windows",
+      "note": "Same boat, camera, lighting and tick. The panes transmit the finished scene and reflect the sky without a screen-door pattern.",
+      "before": "before/cabin-windows.png",
+      "after": "after/cabin-windows.png",
+      "beforeSHA256": "1e41480d2af12fa79c3c96494e40d7fcda02060f830d05a8d3355b006a562750",
+      "afterSHA256": "894ddd8c0125e79308a9dbfe544b3a5058ffaceaba29d50e64af7dd72eb4ce95",
+      "identical": false,
+      "changedPercent": 2.9,
+      "diff": "diff/cabin-windows.png"
+    }
+  ]
+}

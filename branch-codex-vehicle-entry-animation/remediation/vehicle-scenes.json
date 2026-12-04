@@ -1,0 +1,293 @@
+{
+  "schema_version": 2,
+  "build": {
+    "commit": "e76e6b81628e6d0339737a059dda5b1f55cfab0c",
+    "profile": "release",
+    "checkout_commit": "e76e6b81628e6d0339737a059dda5b1f55cfab0c",
+    "checkout_changed_tracked_files": 0
+  },
+  "binary_sha256": "aab933cd9ecac167fd6caa01c8501e9aa8308662b9dae89f2ecfc9264cdd3a10",
+  "command": [
+    "eo-app",
+    "--play",
+    "--bench",
+    "--segments",
+    "van_kerb,fishing_dock,npc_turn",
+    "--capture",
+    "--capture-every",
+    "4",
+    "--vehicle-entry",
+    "--vehicle-occupants",
+    "--boat-interiors",
+    "--width",
+    "960",
+    "--height",
+    "540",
+    "--time-of-day",
+    "13",
+    "--no-crowd",
+    "--no-structures",
+    "--no-tunnels",
+    "--out",
+    "capture/vehicle-scenes"
+  ],
+  "width": 960,
+  "height": 540,
+  "look_digest": "44ff7c81764a7b7e1d123e9b76ad22c6c3b19c978e80213655840a000727cb8f",
+  "segments": [
+    {
+      "name": "van_kerb",
+      "frames": 450,
+      "entry_handoff_ticks": 108,
+      "rendered": true,
+      "keyboard_drive": null,
+      "dock_to_helm": null,
+      "resident_turn": null,
+      "resident_fixture": null,
+      "distance_m": 3.1071353931730474,
+      "climbed_m": 0.030910066933330427,
+      "steepest_grade_travelled": 0.0,
+      "intersections_crossed": 0,
+      "collision_tiles_streamed": 0,
+      "player_step_ms": {
+        "median": 0.055708999999999995,
+        "p95": 0.096875,
+        "max": 0.20024999999999998,
+        "n": 450
+      },
+      "player_step_definition": "input pilot + Player::advance (fixed 1/60 s step: controller or car + Rapier world step) + collision tile pump (owner-thread insert/remove) + camera rig with its probes",
+      "collision_pump_ms": {
+        "median": 0.006083,
+        "p95": 0.008,
+        "max": 0.030542,
+        "n": 450
+      },
+      "fixed_step_ms": {
+        "median": 0.044292000000000005,
+        "p95": 0.079916,
+        "max": 0.154083,
+        "n": 450
+      },
+      "camera_ms": {
+        "median": 0.009208000000000001,
+        "p95": 0.0185,
+        "max": 0.045125,
+        "n": 450
+      },
+      "tile_insert_ms_max": 0.0026249999999999997,
+      "tile_remove_ms_max": 0.0,
+      "tile_cook_ms_max_worker": 31.644667000000002,
+      "frame_cpu_ms": {
+        "median": 2.070916,
+        "p95": 115.18754100000001,
+        "max": 251.702375,
+        "n": 450
+      },
+      "median_verdict": "PASS",
+      "max_verdict": "PASS",
+      "min_ground_gap_m": 0.0006509574595838785,
+      "frames_feet_under_ground": 0,
+      "first_floor_breach": null,
+      "frames_four_wheels_down": 251,
+      "peak_physical_walkers": 0,
+      "walker_vehicle_impacts": 0,
+      "brake_hold_drift_m": null,
+      "player_step_on_cpu_ms": {
+        "median": 0.05570510336503968,
+        "p95": 0.09695395844709705,
+        "max": 0.1667413295419036,
+        "n": 450
+      },
+      "player_step_off_cpu_ms": {
+        "median": 0.0,
+        "p95": 0.00537710155265296,
+        "max": 0.03546304368476974,
+        "n": 450
+      },
+      "longest_step": {
+        "frame": 369,
+        "wall_ms": 0.20024999999999998,
+        "ran_ms": 0.1667413295419036,
+        "fixed_step_ms": 0.154083,
+        "collision_pump_ms": 0.00675,
+        "camera_ms": 0.039417
+      },
+      "thread_priority": 33
+    },
+    {
+      "name": "fishing_dock",
+      "frames": 420,
+      "entry_handoff_ticks": 276,
+      "rendered": true,
+      "keyboard_drive": null,
+      "dock_to_helm": {
+        "starting_dock": [
+          -142.75356404471168,
+          -0.10000000149011612,
+          -4312.821934135009
+        ],
+        "on_deck_tick": 96,
+        "at_helm_tick": 277
+      },
+      "resident_turn": null,
+      "resident_fixture": null,
+      "distance_m": 5.776489181994933,
+      "climbed_m": 0.9946983448521917,
+      "steepest_grade_travelled": 0.0,
+      "intersections_crossed": 0,
+      "collision_tiles_streamed": 0,
+      "player_step_ms": {
+        "median": 0.271416,
+        "p95": 0.450708,
+        "max": 0.59925,
+        "n": 420
+      },
+      "player_step_definition": "input pilot + Player::advance (fixed 1/60 s step: controller or car + Rapier world step) + collision tile pump (owner-thread insert/remove) + camera rig with its probes",
+      "collision_pump_ms": {
+        "median": 0.004583,
+        "p95": 0.006375,
+        "max": 0.030040999999999998,
+        "n": 420
+      },
+      "fixed_step_ms": {
+        "median": 0.24937499999999999,
+        "p95": 0.33475,
+        "max": 0.494917,
+        "n": 420
+      },
+      "camera_ms": {
+        "median": 0.014541,
+        "p95": 0.169209,
+        "max": 0.265,
+        "n": 420
+      },
+      "tile_insert_ms_max": 0.002333,
+      "tile_remove_ms_max": 0.008333,
+      "tile_cook_ms_max_worker": 44.285166000000004,
+      "frame_cpu_ms": {
+        "median": 2.43425,
+        "p95": 116.584083,
+        "max": 120.12325,
+        "n": 420
+      },
+      "median_verdict": "PASS",
+      "max_verdict": "PASS",
+      "min_ground_gap_m": -0.001141786575317369,
+      "frames_feet_under_ground": 0,
+      "first_floor_breach": null,
+      "frames_four_wheels_down": 0,
+      "peak_physical_walkers": 0,
+      "walker_vehicle_impacts": 0,
+      "brake_hold_drift_m": null,
+      "player_step_on_cpu_ms": {
+        "median": 0.27123589588150737,
+        "p95": 0.44197701743641016,
+        "max": 0.5379720257483906,
+        "n": 420
+      },
+      "player_step_off_cpu_ms": {
+        "median": 0.0,
+        "p95": 0.026095934191613046,
+        "max": 0.08335334060721206,
+        "n": 420
+      },
+      "longest_step": {
+        "frame": 236,
+        "wall_ms": 0.59925,
+        "ran_ms": 0.5379720257483906,
+        "fixed_step_ms": 0.328125,
+        "collision_pump_ms": 0.006125,
+        "camera_ms": 0.265
+      },
+      "thread_priority": 33
+    },
+    {
+      "name": "npc_turn",
+      "frames": 150,
+      "entry_handoff_ticks": null,
+      "rendered": true,
+      "keyboard_drive": null,
+      "dock_to_helm": null,
+      "resident_turn": {
+        "travelled_m": 8.960140228271484,
+        "frames": 150,
+        "wheel_angle_rad": 0.2404724806547165,
+        "hands_turned": true
+      },
+      "resident_fixture": null,
+      "distance_m": 0.0,
+      "climbed_m": 0.0,
+      "steepest_grade_travelled": 0.0,
+      "intersections_crossed": 0,
+      "collision_tiles_streamed": 0,
+      "player_step_ms": {
+        "median": 0.083792,
+        "p95": 0.094959,
+        "max": 0.158792,
+        "n": 150
+      },
+      "player_step_definition": "input pilot + Player::advance (fixed 1/60 s step: controller or car + Rapier world step) + collision tile pump (owner-thread insert/remove) + camera rig with its probes",
+      "collision_pump_ms": {
+        "median": 0.005332999999999999,
+        "p95": 0.00675,
+        "max": 0.010875,
+        "n": 150
+      },
+      "fixed_step_ms": {
+        "median": 0.063334,
+        "p95": 0.07200000000000001,
+        "max": 0.10275000000000001,
+        "n": 150
+      },
+      "camera_ms": {
+        "median": 0.014584,
+        "p95": 0.017292,
+        "max": 0.058,
+        "n": 150
+      },
+      "tile_insert_ms_max": 0.0027080000000000003,
+      "tile_remove_ms_max": 0.0,
+      "tile_cook_ms_max_worker": 3.467917,
+      "frame_cpu_ms": {
+        "median": 1.942042,
+        "p95": 109.145458,
+        "max": 154.330834,
+        "n": 150
+      },
+      "median_verdict": "PASS",
+      "max_verdict": "PASS",
+      "min_ground_gap_m": 0.0010045170783996582,
+      "frames_feet_under_ground": 0,
+      "first_floor_breach": null,
+      "frames_four_wheels_down": 0,
+      "peak_physical_walkers": 0,
+      "walker_vehicle_impacts": 0,
+      "brake_hold_drift_m": null,
+      "player_step_on_cpu_ms": {
+        "median": 0.08412062577338915,
+        "p95": 0.09412010580588712,
+        "max": 0.12411854590338102,
+        "n": 150
+      },
+      "player_step_off_cpu_ms": {
+        "median": 0.0,
+        "p95": 0.0,
+        "max": 0.03467345409661897,
+        "n": 150
+      },
+      "longest_step": {
+        "frame": 11,
+        "wall_ms": 0.158792,
+        "ran_ms": 0.12411854590338102,
+        "fixed_step_ms": 0.093917,
+        "collision_pump_ms": 0.006875,
+        "camera_ms": 0.058
+      },
+      "thread_priority": 33
+    }
+  ],
+  "budget": {
+    "median_ms": 0.5,
+    "hitch_ms": 2.0
+  }
+}

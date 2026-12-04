@@ -1,0 +1,2056 @@
+{
+  "control": {
+    "card1-street-day": {
+      "build": {
+        "commit": "e76e6b81628e6d0339737a059dda5b1f55cfab0c",
+        "profile": "release",
+        "checkout_commit": "e76e6b81628e6d0339737a059dda5b1f55cfab0c",
+        "checkout_changed_tracked_files": 0
+      },
+      "width": 2560,
+      "height": 1440,
+      "card": {
+        "number": 1,
+        "category": "pedestrian eye-level commercial street, clear day",
+        "sub_frame": null,
+        "place": "Market Street's footway 188 m up from The Embarcadero (2.4 m from the kerb), eye 1.7 m, looking up Market Street away from the Ferry Building",
+        "honoured": true,
+        "unmet": [],
+        "corridor": "the Ferry Building / Embarcadero hero corridor (Docs/VISUAL_QUALITY_GATE.md, minimum next quality milestone)"
+      },
+      "time_of_day": 12.0,
+      "weather": "clear",
+      "sky": {
+        "options": "SkyOptions { clouds: true, cloud_shadows: true, fog: true, shafts: true, moon_stars: true, lights: true, sprites: true, wet: true, rain: true, ssr: true, taa: true, bloom: true, adaptation: true, meter: true, atmosphere: true, contact: true, cumulus: false, cove_cumulus: true, cloud_depth_haze: false, phys_sky: true, ap_lut: true, filmic: true, ev100: true, sky_vis: true, night_shaping: true, wet_surfaces: true, screen_reflect: true, probe_sky: false, wet_relief: true, lamp_streaks: true, volumetric_clouds: true, weather_fx: true, weather: Preset(Clear), continuous_weather: true, seed: 4069400986, world_time_s: 0.0, quality: 1, moon_day: 0.0, shop_light: 1, cinematic: true, cine_camera: true, cam_bits: 7679, night_photometry: true, lamp_bounce: true, urban_sky: true, office_floors: true, room_depth: true, lamp_units: true, luminaires: true, rear_lamps: true, signal_spill: true, lit_rooms: true, wire_light: true, aaa_aerial: true, fair_cumulus: true, haze_medium: true, sky_ground_light: true, neon_lights: true, wet_override: None, vehicle_signal_lights: true, god_rays: true, marine_fog: true, taa_polish: true, render_scale: 1.0, rcas: true, auto_exposure_v2: true, dof: true, motion_blur: true, bloom_karis: true }",
+        "weather": {
+          "kind": "clear",
+          "severity": 0.0,
+          "rain_mm_h": 0.0,
+          "wetness": 0.0,
+          "puddle_fill": 0.0
+        },
+        "exposure_target": 0.3662099385736589,
+        "lamps": 47128,
+        "waterside_cells": 150603,
+        "sky_bytes": 276349892
+      },
+      "notes": [],
+      "command": [
+        "eo-app",
+        "--scene-cards",
+        "--play-look",
+        "--vehicle-occupants",
+        "--card8-fps",
+        "30",
+        "--no-palm-leaflets",
+        "--no-walk-scoring",
+        "--out",
+        "capture"
+      ],
+      "look_digest": "a4cda1c69b4924ebe9b540be2a785cd4b041c4793affe2d5eaa36fac25140ff6",
+      "resolved": {
+        "eye": [
+          2576.81396484375,
+          4.635355472564697,
+          -2138.99658203125
+        ],
+        "yaw_rad": -2.359095335006714,
+        "pitch_rad": 0.0,
+        "yaw_deg": -135.16620616488575,
+        "pitch_deg": 0.0,
+        "heading_deg": 224.83379383511425,
+        "tilt_deg": 90.0,
+        "forward": [
+          -0.7050526142120361,
+          0.0,
+          0.7091550230979919
+        ],
+        "fov_y_deg": 52.0,
+        "near": 0.5,
+        "far": 4200.0,
+        "aspect": 1.7777777910232544,
+        "look_at": null,
+        "distance_to_look_at_m": null,
+        "eye_geodetic": {
+          "lat": 37.793475584365446,
+          "lon": -122.39597075701032,
+          "alt_msl_m": 4.62815924133001,
+          "drawn_ground_y": 2.235981156173433,
+          "above_drawn_ground_m": 2.399374316391264
+        },
+        "look_at_geodetic": null,
+        "axes": "x east, y up, z south, metres; yaw 0 looks north (-z), positive toward east (+x); pitch up positive"
+      },
+      "agents": {
+        "on": true,
+        "ready": true,
+        "density": 1,
+        "vehicles": 82,
+        "people": 402,
+        "people_drawable": true,
+        "people_source": "rocketbox"
+      },
+      "settled": true,
+      "blocked_view": null,
+      "eye_inside_building": null,
+      "png_sha256": "81145d7267125b0193064dd75eb8e42d37ef2cdfa25dfcc48c0ecf88d1bbbc5a"
+    },
+    "card2-crosswalk-traffic": {
+      "build": {
+        "commit": "e76e6b81628e6d0339737a059dda5b1f55cfab0c",
+        "profile": "release",
+        "checkout_commit": "e76e6b81628e6d0339737a059dda5b1f55cfab0c",
+        "checkout_changed_tracked_files": 0
+      },
+      "width": 2560,
+      "height": 1440,
+      "card": {
+        "number": 2,
+        "category": "intersection/crosswalk with traffic and pedestrians",
+        "sub_frame": null,
+        "place": "the junction of The Embarcadero, Washington Street, The Embarcadero at (2647, -2594), 269 m from the Ferry Building, 18.6 m along the approach at the midpoint of the 3.6 m painted crossing band, eye 1.7 m",
+        "honoured": true,
+        "unmet": [],
+        "corridor": "the Ferry Building / Embarcadero hero corridor (Docs/VISUAL_QUALITY_GATE.md, minimum next quality milestone)"
+      },
+      "time_of_day": 12.0,
+      "weather": "clear",
+      "sky": {
+        "options": "SkyOptions { clouds: true, cloud_shadows: true, fog: true, shafts: true, moon_stars: true, lights: true, sprites: true, wet: true, rain: true, ssr: true, taa: true, bloom: true, adaptation: true, meter: true, atmosphere: true, contact: true, cumulus: false, cove_cumulus: true, cloud_depth_haze: false, phys_sky: true, ap_lut: true, filmic: true, ev100: true, sky_vis: true, night_shaping: true, wet_surfaces: true, screen_reflect: true, probe_sky: false, wet_relief: true, lamp_streaks: true, volumetric_clouds: true, weather_fx: true, weather: Preset(Clear), continuous_weather: true, seed: 4069400986, world_time_s: 0.0, quality: 1, moon_day: 0.0, shop_light: 1, cinematic: true, cine_camera: true, cam_bits: 7679, night_photometry: true, lamp_bounce: true, urban_sky: true, office_floors: true, room_depth: true, lamp_units: true, luminaires: true, rear_lamps: true, signal_spill: true, lit_rooms: true, wire_light: true, aaa_aerial: true, fair_cumulus: true, haze_medium: true, sky_ground_light: true, neon_lights: true, wet_override: None, vehicle_signal_lights: true, god_rays: true, marine_fog: true, taa_polish: true, render_scale: 1.0, rcas: true, auto_exposure_v2: true, dof: true, motion_blur: true, bloom_karis: true }",
+        "weather": {
+          "kind": "clear",
+          "severity": 0.0,
+          "rain_mm_h": 0.0,
+          "wetness": 0.0,
+          "puddle_fill": 0.0
+        },
+        "exposure_target": 0.3662080754179329,
+        "lamps": 47128,
+        "waterside_cells": 150603,
+        "sky_bytes": 276349892
+      },
+      "notes": [],
+      "command": [
+        "eo-app",
+        "--scene-cards",
+        "--play-look",
+        "--vehicle-occupants",
+        "--card8-fps",
+        "30",
+        "--no-palm-leaflets",
+        "--no-walk-scoring",
+        "--out",
+        "capture"
+      ],
+      "look_digest": "a4cda1c69b4924ebe9b540be2a785cd4b041c4793affe2d5eaa36fac25140ff6",
+      "resolved": {
+        "eye": [
+          2670.297607421875,
+          4.330608367919922,
+          -2588.192138671875
+        ],
+        "yaw_rad": -2.0199947357177734,
+        "pitch_rad": -0.019999999552965164,
+        "yaw_deg": -115.73717299527254,
+        "pitch_deg": -1.1459155646484371,
+        "heading_deg": 244.26282700472746,
+        "tilt_deg": 88.85408443535157,
+        "forward": [
+          -0.9006153345108032,
+          -0.019998665899038315,
+          0.43415674567222595
+        ],
+        "fov_y_deg": 52.0,
+        "near": 0.5,
+        "far": 4200.0,
+        "aspect": 1.7777777910232544,
+        "look_at": null,
+        "distance_to_look_at_m": null,
+        "eye_geodetic": {
+          "lat": 37.796725502477415,
+          "lon": -122.39512077287975,
+          "alt_msl_m": 4.386510996767407,
+          "drawn_ground_y": 1.9204868557625743,
+          "above_drawn_ground_m": 2.410121512157348
+        },
+        "look_at_geodetic": null,
+        "axes": "x east, y up, z south, metres; yaw 0 looks north (-z), positive toward east (+x); pitch up positive"
+      },
+      "agents": {
+        "on": true,
+        "ready": true,
+        "density": 1,
+        "vehicles": 100,
+        "people": 417,
+        "people_drawable": true,
+        "people_source": "rocketbox"
+      },
+      "settled": true,
+      "blocked_view": null,
+      "eye_inside_building": null,
+      "png_sha256": "09551ddc00117a845e9e08d32b673784e4c061b3db959e8a30c00bef4d933094"
+    },
+    "card3-canyon-golden": {
+      "build": {
+        "commit": "e76e6b81628e6d0339737a059dda5b1f55cfab0c",
+        "profile": "release",
+        "checkout_commit": "e76e6b81628e6d0339737a059dda5b1f55cfab0c",
+        "checkout_changed_tracked_files": 0
+      },
+      "width": 2560,
+      "height": 1440,
+      "card": {
+        "number": 3,
+        "category": "dense building canyon at golden hour",
+        "sub_frame": null,
+        "place": "California Street's footway 200 m from its east end (among the Embarcadero Center and Financial District towers), eye 1.7 m, looking up the street, raised 6 degrees",
+        "honoured": true,
+        "unmet": [],
+        "corridor": "the Ferry Building / Embarcadero hero corridor (Docs/VISUAL_QUALITY_GATE.md, minimum next quality milestone)"
+      },
+      "time_of_day": 18.5,
+      "weather": "clear",
+      "sky": {
+        "options": "SkyOptions { clouds: true, cloud_shadows: true, fog: true, shafts: true, moon_stars: true, lights: true, sprites: true, wet: true, rain: true, ssr: true, taa: true, bloom: true, adaptation: true, meter: true, atmosphere: true, contact: true, cumulus: false, cove_cumulus: true, cloud_depth_haze: false, phys_sky: true, ap_lut: true, filmic: true, ev100: true, sky_vis: true, night_shaping: true, wet_surfaces: true, screen_reflect: true, probe_sky: false, wet_relief: true, lamp_streaks: true, volumetric_clouds: true, weather_fx: true, weather: Preset(Clear), continuous_weather: true, seed: 4069400986, world_time_s: 0.0, quality: 1, moon_day: 0.0, shop_light: 1, cinematic: true, cine_camera: true, cam_bits: 7679, night_photometry: true, lamp_bounce: true, urban_sky: true, office_floors: true, room_depth: true, lamp_units: true, luminaires: true, rear_lamps: true, signal_spill: true, lit_rooms: true, wire_light: true, aaa_aerial: true, fair_cumulus: true, haze_medium: true, sky_ground_light: true, neon_lights: true, wet_override: None, vehicle_signal_lights: true, god_rays: true, marine_fog: true, taa_polish: true, render_scale: 1.0, rcas: true, auto_exposure_v2: true, dof: true, motion_blur: true, bloom_karis: true }",
+        "weather": {
+          "kind": "clear",
+          "severity": 0.0,
+          "rain_mm_h": 0.0,
+          "wetness": 0.0,
+          "puddle_fill": 0.0
+        },
+        "exposure_target": 3.974625035081923,
+        "lamps": 47128,
+        "waterside_cells": 150603,
+        "sky_bytes": 276349892
+      },
+      "notes": [],
+      "command": [
+        "eo-app",
+        "--scene-cards",
+        "--play-look",
+        "--vehicle-occupants",
+        "--card8-fps",
+        "30",
+        "--no-palm-leaflets",
+        "--no-walk-scoring",
+        "--out",
+        "capture"
+      ],
+      "look_digest": "a4cda1c69b4924ebe9b540be2a785cd4b041c4793affe2d5eaa36fac25140ff6",
+      "resolved": {
+        "eye": [
+          2337.454345703125,
+          4.940921783447266,
+          -2143.869873046875
+        ],
+        "yaw_rad": -1.727683663368225,
+        "pitch_rad": 0.10471975803375244,
+        "yaw_deg": -98.98898224470017,
+        "pitch_deg": 6.000000166965211,
+        "heading_deg": 261.0110177552998,
+        "tilt_deg": 96.00000016696521,
+        "forward": [
+          -0.9823076128959656,
+          0.10452846437692642,
+          0.15538860857486725
+        ],
+        "fov_y_deg": 52.0,
+        "near": 0.5,
+        "far": 4200.0,
+        "aspect": 1.7777777910232544,
+        "look_at": null,
+        "distance_to_look_at_m": null,
+        "eye_geodetic": {
+          "lat": 37.79351084249858,
+          "lon": -122.39814709366297,
+          "alt_msl_m": 4.875825380924548,
+          "drawn_ground_y": 2.5254820126135904,
+          "above_drawn_ground_m": 2.4154397708336752
+        },
+        "look_at_geodetic": null,
+        "axes": "x east, y up, z south, metres; yaw 0 looks north (-z), positive toward east (+x); pitch up positive"
+      },
+      "agents": {
+        "on": true,
+        "ready": true,
+        "density": 1,
+        "vehicles": 101,
+        "people": 486,
+        "people_drawable": true,
+        "people_source": "rocketbox"
+      },
+      "settled": true,
+      "blocked_view": null,
+      "eye_inside_building": null,
+      "png_sha256": "d2b64d096aca165e4337af59a7a15192c04db344b85957eb6bd29193b941b0ce"
+    },
+    "card4-waterfront-day": {
+      "build": {
+        "commit": "e76e6b81628e6d0339737a059dda5b1f55cfab0c",
+        "profile": "release",
+        "checkout_commit": "e76e6b81628e6d0339737a059dda5b1f55cfab0c",
+        "checkout_changed_tracked_files": 0
+      },
+      "width": 2560,
+      "height": 1440,
+      "card": {
+        "number": 4,
+        "category": "shoreline/waterfront at daylight",
+        "sub_frame": null,
+        "place": "the Embarcadero promenade south-east of the Ferry Building, eye 1.7 m, looking out over the bay",
+        "honoured": true,
+        "unmet": [],
+        "corridor": "the Ferry Building / Embarcadero hero corridor (Docs/VISUAL_QUALITY_GATE.md, minimum next quality milestone)"
+      },
+      "time_of_day": 12.0,
+      "weather": "clear",
+      "sky": {
+        "options": "SkyOptions { clouds: true, cloud_shadows: true, fog: true, shafts: true, moon_stars: true, lights: true, sprites: true, wet: true, rain: true, ssr: true, taa: true, bloom: true, adaptation: true, meter: true, atmosphere: true, contact: true, cumulus: false, cove_cumulus: true, cloud_depth_haze: false, phys_sky: true, ap_lut: true, filmic: true, ev100: true, sky_vis: true, night_shaping: true, wet_surfaces: true, screen_reflect: true, probe_sky: false, wet_relief: true, lamp_streaks: true, volumetric_clouds: true, weather_fx: true, weather: Preset(Clear), continuous_weather: true, seed: 4069400986, world_time_s: 0.0, quality: 1, moon_day: 0.0, shop_light: 1, cinematic: true, cine_camera: true, cam_bits: 7679, night_photometry: true, lamp_bounce: true, urban_sky: true, office_floors: true, room_depth: true, lamp_units: true, luminaires: true, rear_lamps: true, signal_spill: true, lit_rooms: true, wire_light: true, aaa_aerial: true, fair_cumulus: true, haze_medium: true, sky_ground_light: true, neon_lights: true, wet_override: None, vehicle_signal_lights: true, god_rays: true, marine_fog: true, taa_polish: true, render_scale: 1.0, rcas: true, auto_exposure_v2: true, dof: true, motion_blur: true, bloom_karis: true }",
+        "weather": {
+          "kind": "clear",
+          "severity": 0.0,
+          "rain_mm_h": 0.0,
+          "wetness": 0.0,
+          "puddle_fill": 0.0
+        },
+        "exposure_target": 0.3662073824987155,
+        "lamps": 47128,
+        "waterside_cells": 150603,
+        "sky_bytes": 276349892
+      },
+      "notes": [],
+      "command": [
+        "eo-app",
+        "--scene-cards",
+        "--play-look",
+        "--vehicle-occupants",
+        "--card8-fps",
+        "30",
+        "--no-palm-leaflets",
+        "--no-walk-scoring",
+        "--out",
+        "capture"
+      ],
+      "look_digest": "a4cda1c69b4924ebe9b540be2a785cd4b041c4793affe2d5eaa36fac25140ff6",
+      "resolved": {
+        "eye": [
+          3080.8837890625,
+          3.0087928771972656,
+          -2084.7646484375
+        ],
+        "yaw_rad": 1.4625122547149658,
+        "pitch_rad": -0.029999999329447746,
+        "yaw_deg": 83.79577968132958,
+        "pitch_deg": -1.7188733469726556,
+        "heading_deg": 83.79577968132958,
+        "tilt_deg": 88.28112665302734,
+        "forward": [
+          0.9936956763267517,
+          -0.029995499178767204,
+          -0.10802395641803741
+        ],
+        "fov_y_deg": 52.0,
+        "near": 0.5,
+        "far": 4200.0,
+        "aspect": 1.7777777910232544,
+        "look_at": null,
+        "distance_to_look_at_m": null,
+        "eye_geodetic": {
+          "lat": 37.79308321774332,
+          "lon": -122.39138758781125,
+          "alt_msl_m": 3.2068533383445725,
+          "drawn_ground_y": 1.209697694263465,
+          "above_drawn_ground_m": 1.7990951829338007
+        },
+        "look_at_geodetic": null,
+        "axes": "x east, y up, z south, metres; yaw 0 looks north (-z), positive toward east (+x); pitch up positive"
+      },
+      "agents": {
+        "on": true,
+        "ready": true,
+        "density": 1,
+        "vehicles": 103,
+        "people": 423,
+        "people_drawable": true,
+        "people_source": "rocketbox"
+      },
+      "settled": true,
+      "blocked_view": null,
+      "eye_inside_building": null,
+      "png_sha256": "51cbe073eafcfe352620787beea5570dcc3eb4c3eacd8fca297bb57ce05f4fd2"
+    },
+    "card5-wet-drizzle": {
+      "build": {
+        "commit": "e76e6b81628e6d0339737a059dda5b1f55cfab0c",
+        "profile": "release",
+        "checkout_commit": "e76e6b81628e6d0339737a059dda5b1f55cfab0c",
+        "checkout_changed_tracked_files": 0
+      },
+      "width": 2560,
+      "height": 1440,
+      "card": {
+        "number": 5,
+        "category": "wet street during drizzle or immediately after rain",
+        "sub_frame": null,
+        "place": "The Embarcadero's footway on the side of the Ferry Building, 31 m south-east of it, 2 m from the kerb, eye 1.7 m, looking north-west along the road",
+        "honoured": true,
+        "unmet": [],
+        "corridor": "the Ferry Building / Embarcadero hero corridor (Docs/VISUAL_QUALITY_GATE.md, minimum next quality milestone)"
+      },
+      "time_of_day": 16.0,
+      "weather": "drizzle",
+      "sky": {
+        "options": "SkyOptions { clouds: true, cloud_shadows: true, fog: true, shafts: true, moon_stars: true, lights: true, sprites: true, wet: true, rain: true, ssr: true, taa: true, bloom: true, adaptation: true, meter: true, atmosphere: true, contact: true, cumulus: false, cove_cumulus: true, cloud_depth_haze: false, phys_sky: true, ap_lut: true, filmic: true, ev100: true, sky_vis: true, night_shaping: true, wet_surfaces: true, screen_reflect: true, probe_sky: false, wet_relief: true, lamp_streaks: true, volumetric_clouds: true, weather_fx: true, weather: Preset(Drizzle), continuous_weather: true, seed: 4069400986, world_time_s: 0.0, quality: 1, moon_day: 0.0, shop_light: 1, cinematic: true, cine_camera: true, cam_bits: 7679, night_photometry: true, lamp_bounce: true, urban_sky: true, office_floors: true, room_depth: true, lamp_units: true, luminaires: true, rear_lamps: true, signal_spill: true, lit_rooms: true, wire_light: true, aaa_aerial: true, fair_cumulus: true, haze_medium: true, sky_ground_light: true, neon_lights: true, wet_override: None, vehicle_signal_lights: true, god_rays: true, marine_fog: true, taa_polish: true, render_scale: 1.0, rcas: true, auto_exposure_v2: true, dof: true, motion_blur: true, bloom_karis: true }",
+        "weather": {
+          "kind": "drizzle",
+          "severity": 2.0,
+          "rain_mm_h": 0.5,
+          "wetness": 0.47006451168243146,
+          "puddle_fill": 0.1
+        },
+        "exposure_target": 1.6724340673703462,
+        "lamps": 47128,
+        "waterside_cells": 150603,
+        "sky_bytes": 276349892
+      },
+      "notes": [],
+      "command": [
+        "eo-app",
+        "--scene-cards",
+        "--play-look",
+        "--vehicle-occupants",
+        "--card8-fps",
+        "30",
+        "--no-palm-leaflets",
+        "--no-walk-scoring",
+        "--out",
+        "capture"
+      ],
+      "look_digest": "a4cda1c69b4924ebe9b540be2a785cd4b041c4793affe2d5eaa36fac25140ff6",
+      "resolved": {
+        "eye": [
+          2829.5048828125,
+          4.540407180786133,
+          -2365.9111328125
+        ],
+        "yaw_rad": -0.8021896481513977,
+        "pitch_rad": -0.029999999329447746,
+        "yaw_deg": -45.96208120815957,
+        "pitch_deg": -1.7188733469726556,
+        "heading_deg": 314.0379187918404,
+        "tilt_deg": 88.28112665302734,
+        "forward": [
+          -0.7185564637184143,
+          -0.029995499178767204,
+          -0.6948214769363403
+        ],
+        "fov_y_deg": 52.0,
+        "near": 0.5,
+        "far": 4200.0,
+        "aspect": 1.7777777910232544,
+        "look_at": null,
+        "distance_to_look_at_m": null,
+        "eye_geodetic": {
+          "lat": 37.79511730520963,
+          "lon": -122.393673207789,
+          "alt_msl_m": 4.594697567543617,
+          "drawn_ground_y": 1.9285480662125807,
+          "above_drawn_ground_m": 2.6118591145735524
+        },
+        "look_at_geodetic": null,
+        "axes": "x east, y up, z south, metres; yaw 0 looks north (-z), positive toward east (+x); pitch up positive"
+      },
+      "agents": {
+        "on": true,
+        "ready": true,
+        "density": 1,
+        "vehicles": 91,
+        "people": 634,
+        "people_drawable": true,
+        "people_source": "rocketbox"
+      },
+      "settled": true,
+      "blocked_view": null,
+      "eye_inside_building": null,
+      "png_sha256": "81d5c539814f7bee0c7771a5197c8ae4ce7f3bf76c6eef2a734d896d73b6efb7"
+    },
+    "card6-night-street": {
+      "build": {
+        "commit": "e76e6b81628e6d0339737a059dda5b1f55cfab0c",
+        "profile": "release",
+        "checkout_commit": "e76e6b81628e6d0339737a059dda5b1f55cfab0c",
+        "checkout_changed_tracked_files": 0
+      },
+      "width": 2560,
+      "height": 1440,
+      "card": {
+        "number": 6,
+        "category": "night street with shop, vehicle, and street lighting",
+        "sub_frame": null,
+        "place": "Market Street's footway 188 m up from The Embarcadero (2.4 m from the kerb), eye 1.7 m, looking up Market Street away from the Ferry Building",
+        "honoured": true,
+        "unmet": [],
+        "corridor": "the Ferry Building / Embarcadero hero corridor (Docs/VISUAL_QUALITY_GATE.md, minimum next quality milestone)"
+      },
+      "time_of_day": 21.0,
+      "weather": "clear",
+      "sky": {
+        "options": "SkyOptions { clouds: true, cloud_shadows: true, fog: true, shafts: true, moon_stars: true, lights: true, sprites: true, wet: true, rain: true, ssr: true, taa: true, bloom: true, adaptation: true, meter: true, atmosphere: true, contact: true, cumulus: false, cove_cumulus: true, cloud_depth_haze: false, phys_sky: true, ap_lut: true, filmic: true, ev100: true, sky_vis: true, night_shaping: true, wet_surfaces: true, screen_reflect: true, probe_sky: false, wet_relief: true, lamp_streaks: true, volumetric_clouds: true, weather_fx: true, weather: Preset(Clear), continuous_weather: true, seed: 4069400986, world_time_s: 0.0, quality: 1, moon_day: 0.0, shop_light: 1, cinematic: true, cine_camera: true, cam_bits: 7679, night_photometry: true, lamp_bounce: true, urban_sky: true, office_floors: true, room_depth: true, lamp_units: true, luminaires: true, rear_lamps: true, signal_spill: true, lit_rooms: true, wire_light: true, aaa_aerial: true, fair_cumulus: true, haze_medium: true, sky_ground_light: true, neon_lights: true, wet_override: None, vehicle_signal_lights: true, god_rays: true, marine_fog: true, taa_polish: true, render_scale: 1.0, rcas: true, auto_exposure_v2: true, dof: true, motion_blur: true, bloom_karis: true }",
+        "weather": {
+          "kind": "clear",
+          "severity": 0.0,
+          "rain_mm_h": 0.0,
+          "wetness": 0.0,
+          "puddle_fill": 0.0
+        },
+        "exposure_target": 1.6082967269163086,
+        "lamps": 47128,
+        "waterside_cells": 150603,
+        "sky_bytes": 276349892
+      },
+      "notes": [],
+      "command": [
+        "eo-app",
+        "--scene-cards",
+        "--play-look",
+        "--vehicle-occupants",
+        "--card8-fps",
+        "30",
+        "--no-palm-leaflets",
+        "--no-walk-scoring",
+        "--out",
+        "capture"
+      ],
+      "look_digest": "a4cda1c69b4924ebe9b540be2a785cd4b041c4793affe2d5eaa36fac25140ff6",
+      "resolved": {
+        "eye": [
+          2576.81396484375,
+          4.635355472564697,
+          -2138.99658203125
+        ],
+        "yaw_rad": -2.359095335006714,
+        "pitch_rad": 0.0,
+        "yaw_deg": -135.16620616488575,
+        "pitch_deg": 0.0,
+        "heading_deg": 224.83379383511425,
+        "tilt_deg": 90.0,
+        "forward": [
+          -0.7050526142120361,
+          0.0,
+          0.7091550230979919
+        ],
+        "fov_y_deg": 52.0,
+        "near": 0.5,
+        "far": 4200.0,
+        "aspect": 1.7777777910232544,
+        "look_at": null,
+        "distance_to_look_at_m": null,
+        "eye_geodetic": {
+          "lat": 37.793475584365446,
+          "lon": -122.39597075701032,
+          "alt_msl_m": 4.62815924133001,
+          "drawn_ground_y": 2.235981156173433,
+          "above_drawn_ground_m": 2.399374316391264
+        },
+        "look_at_geodetic": null,
+        "axes": "x east, y up, z south, metres; yaw 0 looks north (-z), positive toward east (+x); pitch up positive"
+      },
+      "agents": {
+        "on": true,
+        "ready": true,
+        "density": 1,
+        "vehicles": 82,
+        "people": 81,
+        "people_drawable": true,
+        "people_source": "rocketbox"
+      },
+      "settled": true,
+      "blocked_view": null,
+      "eye_inside_building": null,
+      "png_sha256": "e4dfd3e78f1988d32df57573e767eb8cdc75d66816c5c3484dad3d271e7374d6"
+    },
+    "card7a-standing": {
+      "build": {
+        "commit": "e76e6b81628e6d0339737a059dda5b1f55cfab0c",
+        "profile": "release",
+        "checkout_commit": "e76e6b81628e6d0339737a059dda5b1f55cfab0c",
+        "checkout_changed_tracked_files": 0
+      },
+      "width": 2560,
+      "height": 1440,
+      "card": {
+        "number": 7,
+        "category": "third-person character standing, walking, and stopping at a curb",
+        "sub_frame": "7a-standing",
+        "place": "a third-person character on The Embarcadero's footway across from the Ferry Building, facing the road, standing (3 m from the kerb edge, 10.3 m from the centreline), the on-foot camera rig behind it: boom 3.80 m at 7.1 degrees over the pivot (1.43 m), shoulder 0.5 m, lens 50 degrees",
+        "honoured": true,
+        "unmet": [],
+        "corridor": "the Ferry Building / Embarcadero hero corridor (Docs/VISUAL_QUALITY_GATE.md, minimum next quality milestone)"
+      },
+      "time_of_day": 12.0,
+      "weather": "clear",
+      "sky": {
+        "options": "SkyOptions { clouds: true, cloud_shadows: true, fog: true, shafts: true, moon_stars: true, lights: true, sprites: true, wet: true, rain: true, ssr: true, taa: true, bloom: true, adaptation: true, meter: true, atmosphere: true, contact: true, cumulus: false, cove_cumulus: true, cloud_depth_haze: false, phys_sky: true, ap_lut: true, filmic: true, ev100: true, sky_vis: true, night_shaping: true, wet_surfaces: true, screen_reflect: true, probe_sky: false, wet_relief: true, lamp_streaks: true, volumetric_clouds: true, weather_fx: true, weather: Preset(Clear), continuous_weather: true, seed: 4069400986, world_time_s: 0.0, quality: 1, moon_day: 0.0, shop_light: 1, cinematic: true, cine_camera: true, cam_bits: 7679, night_photometry: true, lamp_bounce: true, urban_sky: true, office_floors: true, room_depth: true, lamp_units: true, luminaires: true, rear_lamps: true, signal_spill: true, lit_rooms: true, wire_light: true, aaa_aerial: true, fair_cumulus: true, haze_medium: true, sky_ground_light: true, neon_lights: true, wet_override: None, vehicle_signal_lights: true, god_rays: true, marine_fog: true, taa_polish: true, render_scale: 1.0, rcas: true, auto_exposure_v2: true, dof: true, motion_blur: true, bloom_karis: true }",
+        "weather": {
+          "kind": "clear",
+          "severity": 0.0,
+          "rain_mm_h": 0.0,
+          "wetness": 0.0,
+          "puddle_fill": 0.0
+        },
+        "exposure_target": 0.36620819302847707,
+        "lamps": 47128,
+        "waterside_cells": 150603,
+        "sky_bytes": 276349892
+      },
+      "notes": [],
+      "command": [
+        "eo-app",
+        "--scene-cards",
+        "--play-look",
+        "--vehicle-occupants",
+        "--card8-fps",
+        "30",
+        "--no-palm-leaflets",
+        "--no-walk-scoring",
+        "--out",
+        "capture"
+      ],
+      "look_digest": "a4cda1c69b4924ebe9b540be2a785cd4b041c4793affe2d5eaa36fac25140ff6",
+      "resolved": {
+        "eye": [
+          2789.06005859375,
+          4.583738803863525,
+          -2374.55810546875
+        ],
+        "yaw_rad": 0.9431395530700684,
+        "pitch_rad": -0.12400174885988235,
+        "yaw_deg": 54.03791588276964,
+        "pitch_deg": -7.104776861912427,
+        "heading_deg": 54.03791588276964,
+        "tilt_deg": 82.89522313808757,
+        "forward": [
+          0.8031908869743347,
+          -0.12368421256542206,
+          -0.5827406048774719
+        ],
+        "fov_y_deg": 50.0,
+        "near": 0.5,
+        "far": 4200.0,
+        "aspect": 1.7777777910232544,
+        "look_at": null,
+        "distance_to_look_at_m": null,
+        "eye_geodetic": {
+          "lat": 37.7951798658308,
+          "lon": -122.39404094547874,
+          "alt_msl_m": 4.545756042076599,
+          "drawn_ground_y": 2.3899138089346303,
+          "above_drawn_ground_m": 2.193824994928895
+        },
+        "look_at_geodetic": null,
+        "axes": "x east, y up, z south, metres; yaw 0 looks north (-z), positive toward east (+x); pitch up positive"
+      },
+      "agents": {
+        "on": true,
+        "ready": true,
+        "density": 1,
+        "vehicles": 87,
+        "people": 714,
+        "people_drawable": true,
+        "people_source": "rocketbox"
+      },
+      "settled": true,
+      "blocked_view": null,
+      "eye_inside_building": null,
+      "png_sha256": "83e4a28393a15db4d0f84c8c11a5d5b90b5bd894118fa277d98da0947cc95862"
+    },
+    "card7b-walking": {
+      "build": {
+        "commit": "e76e6b81628e6d0339737a059dda5b1f55cfab0c",
+        "profile": "release",
+        "checkout_commit": "e76e6b81628e6d0339737a059dda5b1f55cfab0c",
+        "checkout_changed_tracked_files": 0
+      },
+      "width": 2560,
+      "height": 1440,
+      "card": {
+        "number": 7,
+        "category": "third-person character standing, walking, and stopping at a curb",
+        "sub_frame": "7b-walking",
+        "place": "a third-person character on The Embarcadero's footway across from the Ferry Building, facing the road, walking toward the kerb (1.6 m from the kerb edge, 10.3 m from the centreline), the on-foot camera rig behind it: boom 3.80 m at 7.1 degrees over the pivot (1.43 m), shoulder 0.5 m, lens 50 degrees",
+        "honoured": true,
+        "unmet": [],
+        "corridor": "the Ferry Building / Embarcadero hero corridor (Docs/VISUAL_QUALITY_GATE.md, minimum next quality milestone)"
+      },
+      "time_of_day": 12.0,
+      "weather": "clear",
+      "sky": {
+        "options": "SkyOptions { clouds: true, cloud_shadows: true, fog: true, shafts: true, moon_stars: true, lights: true, sprites: true, wet: true, rain: true, ssr: true, taa: true, bloom: true, adaptation: true, meter: true, atmosphere: true, contact: true, cumulus: false, cove_cumulus: true, cloud_depth_haze: false, phys_sky: true, ap_lut: true, filmic: true, ev100: true, sky_vis: true, night_shaping: true, wet_surfaces: true, screen_reflect: true, probe_sky: false, wet_relief: true, lamp_streaks: true, volumetric_clouds: true, weather_fx: true, weather: Preset(Clear), continuous_weather: true, seed: 4069400986, world_time_s: 0.0, quality: 1, moon_day: 0.0, shop_light: 1, cinematic: true, cine_camera: true, cam_bits: 7679, night_photometry: true, lamp_bounce: true, urban_sky: true, office_floors: true, room_depth: true, lamp_units: true, luminaires: true, rear_lamps: true, signal_spill: true, lit_rooms: true, wire_light: true, aaa_aerial: true, fair_cumulus: true, haze_medium: true, sky_ground_light: true, neon_lights: true, wet_override: None, vehicle_signal_lights: true, god_rays: true, marine_fog: true, taa_polish: true, render_scale: 1.0, rcas: true, auto_exposure_v2: true, dof: true, motion_blur: true, bloom_karis: true }",
+        "weather": {
+          "kind": "clear",
+          "severity": 0.0,
+          "rain_mm_h": 0.0,
+          "wetness": 0.0,
+          "puddle_fill": 0.0
+        },
+        "exposure_target": 0.36620819302847707,
+        "lamps": 47128,
+        "waterside_cells": 150603,
+        "sky_bytes": 276349892
+      },
+      "notes": [],
+      "command": [
+        "eo-app",
+        "--scene-cards",
+        "--play-look",
+        "--vehicle-occupants",
+        "--card8-fps",
+        "30",
+        "--no-palm-leaflets",
+        "--no-walk-scoring",
+        "--out",
+        "capture"
+      ],
+      "look_digest": "a4cda1c69b4924ebe9b540be2a785cd4b041c4793affe2d5eaa36fac25140ff6",
+      "resolved": {
+        "eye": [
+          2790.193359375,
+          4.562739372253418,
+          -2375.380126953125
+        ],
+        "yaw_rad": 0.9431395530700684,
+        "pitch_rad": -0.12400174885988235,
+        "yaw_deg": 54.03791588276964,
+        "pitch_deg": -7.104776861912427,
+        "heading_deg": 54.03791588276964,
+        "tilt_deg": 82.89522313808757,
+        "forward": [
+          0.8031908869743347,
+          -0.12368421256542206,
+          -0.5827406048774719
+        ],
+        "fov_y_deg": 50.0,
+        "near": 0.5,
+        "far": 4200.0,
+        "aspect": 1.7777777910232544,
+        "look_at": null,
+        "distance_to_look_at_m": null,
+        "eye_geodetic": {
+          "lat": 37.79518581313476,
+          "lon": -122.39403064113401,
+          "alt_msl_m": 4.52862329054258,
+          "drawn_ground_y": 2.37058040855419,
+          "above_drawn_ground_m": 2.192158963699228
+        },
+        "look_at_geodetic": null,
+        "axes": "x east, y up, z south, metres; yaw 0 looks north (-z), positive toward east (+x); pitch up positive"
+      },
+      "agents": {
+        "on": true,
+        "ready": true,
+        "density": 1,
+        "vehicles": 87,
+        "people": 712,
+        "people_drawable": true,
+        "people_source": "rocketbox"
+      },
+      "settled": true,
+      "blocked_view": null,
+      "eye_inside_building": null,
+      "png_sha256": "cdd449be12feecdb293b2f67c9126b9f0e922e7d7e7effe600bdfba4d156e7d7"
+    },
+    "card7c-stopped-at-kerb": {
+      "build": {
+        "commit": "e76e6b81628e6d0339737a059dda5b1f55cfab0c",
+        "profile": "release",
+        "checkout_commit": "e76e6b81628e6d0339737a059dda5b1f55cfab0c",
+        "checkout_changed_tracked_files": 0
+      },
+      "width": 2560,
+      "height": 1440,
+      "card": {
+        "number": 7,
+        "category": "third-person character standing, walking, and stopping at a curb",
+        "sub_frame": "7c-stopped-at-kerb",
+        "place": "a third-person character on The Embarcadero's footway across from the Ferry Building, facing the road, stopped at the kerb (0.35 m from the kerb edge, 10.3 m from the centreline), the on-foot camera rig behind it: boom 3.80 m at 7.1 degrees over the pivot (1.43 m), shoulder 0.5 m, lens 50 degrees",
+        "honoured": true,
+        "unmet": [],
+        "corridor": "the Ferry Building / Embarcadero hero corridor (Docs/VISUAL_QUALITY_GATE.md, minimum next quality milestone)"
+      },
+      "time_of_day": 12.0,
+      "weather": "clear",
+      "sky": {
+        "options": "SkyOptions { clouds: true, cloud_shadows: true, fog: true, shafts: true, moon_stars: true, lights: true, sprites: true, wet: true, rain: true, ssr: true, taa: true, bloom: true, adaptation: true, meter: true, atmosphere: true, contact: true, cumulus: false, cove_cumulus: true, cloud_depth_haze: false, phys_sky: true, ap_lut: true, filmic: true, ev100: true, sky_vis: true, night_shaping: true, wet_surfaces: true, screen_reflect: true, probe_sky: false, wet_relief: true, lamp_streaks: true, volumetric_clouds: true, weather_fx: true, weather: Preset(Clear), continuous_weather: true, seed: 4069400986, world_time_s: 0.0, quality: 1, moon_day: 0.0, shop_light: 1, cinematic: true, cine_camera: true, cam_bits: 7679, night_photometry: true, lamp_bounce: true, urban_sky: true, office_floors: true, room_depth: true, lamp_units: true, luminaires: true, rear_lamps: true, signal_spill: true, lit_rooms: true, wire_light: true, aaa_aerial: true, fair_cumulus: true, haze_medium: true, sky_ground_light: true, neon_lights: true, wet_override: None, vehicle_signal_lights: true, god_rays: true, marine_fog: true, taa_polish: true, render_scale: 1.0, rcas: true, auto_exposure_v2: true, dof: true, motion_blur: true, bloom_karis: true }",
+        "weather": {
+          "kind": "clear",
+          "severity": 0.0,
+          "rain_mm_h": 0.0,
+          "wetness": 0.0,
+          "puddle_fill": 0.0
+        },
+        "exposure_target": 0.36620819302847707,
+        "lamps": 47128,
+        "waterside_cells": 150603,
+        "sky_bytes": 276349892
+      },
+      "notes": [],
+      "command": [
+        "eo-app",
+        "--scene-cards",
+        "--play-look",
+        "--vehicle-occupants",
+        "--card8-fps",
+        "30",
+        "--no-palm-leaflets",
+        "--no-walk-scoring",
+        "--out",
+        "capture"
+      ],
+      "look_digest": "a4cda1c69b4924ebe9b540be2a785cd4b041c4793affe2d5eaa36fac25140ff6",
+      "resolved": {
+        "eye": [
+          2791.205078125,
+          4.543989658355713,
+          -2376.1142578125
+        ],
+        "yaw_rad": 0.9431395530700684,
+        "pitch_rad": -0.12400174885988235,
+        "yaw_deg": 54.03791588276964,
+        "pitch_deg": -7.104776861912427,
+        "heading_deg": 54.03791588276964,
+        "tilt_deg": 82.89522313808757,
+        "forward": [
+          0.8031908869743347,
+          -0.12368421256542206,
+          -0.5827406048774719
+        ],
+        "fov_y_deg": 50.0,
+        "near": 0.5,
+        "far": 4200.0,
+        "aspect": 1.7777777910232544,
+        "look_at": null,
+        "distance_to_look_at_m": null,
+        "eye_geodetic": {
+          "lat": 37.79519112455233,
+          "lon": -122.39402144225325,
+          "alt_msl_m": 4.513433747995344,
+          "drawn_ground_y": 2.352779551801845,
+          "above_drawn_ground_m": 2.191210106553868
+        },
+        "look_at_geodetic": null,
+        "axes": "x east, y up, z south, metres; yaw 0 looks north (-z), positive toward east (+x); pitch up positive"
+      },
+      "agents": {
+        "on": true,
+        "ready": true,
+        "density": 1,
+        "vehicles": 87,
+        "people": 710,
+        "people_drawable": true,
+        "people_source": "rocketbox"
+      },
+      "settled": true,
+      "blocked_view": null,
+      "eye_inside_building": null,
+      "png_sha256": "10cb2b48ceca49c90b2eb182c8bc82cee69a003feb63962ca5e594b551012a96"
+    },
+    "card8-traversal": {
+      "build": {
+        "commit": "e76e6b81628e6d0339737a059dda5b1f55cfab0c",
+        "profile": "release",
+        "checkout_commit": "e76e6b81628e6d0339737a059dda5b1f55cfab0c",
+        "checkout_changed_tracked_files": 0
+      },
+      "width": 2560,
+      "height": 1440,
+      "card": {
+        "number": 8,
+        "category": "moving traversal clip (30 seconds) crossing a tile boundary",
+        "honoured": true,
+        "unmet": [],
+        "place": "the Embarcadero promenade south-east of the Ferry Building: a straight line fitted to The Embarcadero's line over 525 m, on average 34.9 m from it toward the water (4 m past the carriageway, 4 m inland of the shore, smoothed over 50 m), eye 1.7 m over the drawn surface, looking along the path",
+        "corridor": "the Ferry Building / Embarcadero hero corridor (Docs/VISUAL_QUALITY_GATE.md, minimum next quality milestone)"
+      },
+      "time_of_day": 12.0,
+      "weather": "clear",
+      "sky": {
+        "options": "SkyOptions { clouds: true, cloud_shadows: true, fog: true, shafts: true, moon_stars: true, lights: true, sprites: true, wet: true, rain: true, ssr: true, taa: true, bloom: true, adaptation: true, meter: true, atmosphere: true, contact: true, cumulus: false, cove_cumulus: true, cloud_depth_haze: false, phys_sky: true, ap_lut: true, filmic: true, ev100: true, sky_vis: true, night_shaping: true, wet_surfaces: true, screen_reflect: true, probe_sky: false, wet_relief: true, lamp_streaks: true, volumetric_clouds: true, weather_fx: true, weather: Preset(Clear), continuous_weather: true, seed: 4069400986, world_time_s: 0.0, quality: 1, moon_day: 0.0, shop_light: 1, cinematic: true, cine_camera: true, cam_bits: 7679, night_photometry: true, lamp_bounce: true, urban_sky: true, office_floors: true, room_depth: true, lamp_units: true, luminaires: true, rear_lamps: true, signal_spill: true, lit_rooms: true, wire_light: true, aaa_aerial: true, fair_cumulus: true, haze_medium: true, sky_ground_light: true, neon_lights: true, wet_override: None, vehicle_signal_lights: true, god_rays: true, marine_fog: true, taa_polish: true, render_scale: 1.0, rcas: true, auto_exposure_v2: true, dof: true, motion_blur: true, bloom_karis: true }",
+        "weather": {
+          "kind": "clear",
+          "severity": 0.0,
+          "rain_mm_h": 0.0,
+          "wetness": 0.0,
+          "puddle_fill": 0.0
+        },
+        "exposure_target": 0.36601627739506154,
+        "lamps": 47128,
+        "waterside_cells": 150603,
+        "sky_bytes": 276349892
+      },
+      "notes": [
+        "the frames ran at 11.3 Hz, not 60 (the last started 127275 ms after its slot): the camera moves by the frame index, so the path and the frames are exact, but streaming and the other threads had 5.3 x the wall time per metre that 60 Hz would give them"
+      ],
+      "command": [
+        "eo-app",
+        "--scene-cards",
+        "--play-look",
+        "--vehicle-occupants",
+        "--card8-fps",
+        "30",
+        "--no-palm-leaflets",
+        "--no-walk-scoring",
+        "--out",
+        "capture"
+      ],
+      "look_digest": "a4cda1c69b4924ebe9b540be2a785cd4b041c4793affe2d5eaa36fac25140ff6",
+      "resolved": {
+        "eye": [
+          2829.72900390625,
+          4.5709075927734375,
+          -2370.8857421875
+        ],
+        "yaw_rad": 2.469409465789795,
+        "pitch_rad": -0.029999999329447746,
+        "yaw_deg": 141.4867402794105,
+        "pitch_deg": -1.7188733469726556,
+        "heading_deg": 141.4867402794105,
+        "tilt_deg": 88.28112665302734,
+        "forward": [
+          0.6224155426025391,
+          -0.029995499178767204,
+          0.7821120023727417
+        ],
+        "fov_y_deg": 52.0,
+        "near": 0.5,
+        "far": 4200.0,
+        "aspect": 1.7777777910232544,
+        "look_at": null,
+        "distance_to_look_at_m": null,
+        "eye_geodetic": {
+          "lat": 37.795153296378444,
+          "lon": -122.39367117000606,
+          "alt_msl_m": 4.62658494688048,
+          "drawn_ground_y": 1.9216132294647867,
+          "above_drawn_ground_m": 2.649294363308651
+        },
+        "look_at_geodetic": null,
+        "axes": "x east, y up, z south, metres; yaw 0 looks north (-z), positive toward east (+x); pitch up positive"
+      },
+      "agents": {
+        "on": true,
+        "ready": true,
+        "density": 1,
+        "vehicles": 89,
+        "people": 664,
+        "people_drawable": true,
+        "people_source": "rocketbox"
+      },
+      "settled": true,
+      "blocked_view": null,
+      "eye_inside_building": null,
+      "sequence": {
+        "seconds": 30.0,
+        "speed_mps": 5.6,
+        "length_m": 168.0,
+        "sim_fps": 60,
+        "written_fps": 30.0,
+        "written_frames": 901,
+        "start": [
+          2829.72900390625,
+          4.5709075927734375,
+          -2370.8857421875
+        ],
+        "end": [
+          2940.825927734375,
+          3.980792760848999,
+          -2255.95947265625
+        ],
+        "start_resolved": {
+          "eye": [
+            2829.72900390625,
+            4.5709075927734375,
+            -2370.8857421875
+          ],
+          "yaw_rad": 2.469409465789795,
+          "pitch_rad": -0.029999999329447746,
+          "yaw_deg": 141.4867402794105,
+          "pitch_deg": -1.7188733469726556,
+          "heading_deg": 141.4867402794105,
+          "tilt_deg": 88.28112665302734,
+          "forward": [
+            0.6224155426025391,
+            -0.029995499178767204,
+            0.7821120023727417
+          ],
+          "fov_y_deg": 52.0,
+          "near": 0.5,
+          "far": 4200.0,
+          "aspect": 1.7777777910232544,
+          "look_at": null,
+          "distance_to_look_at_m": null,
+          "eye_geodetic": {
+            "lat": 37.795153296378444,
+            "lon": -122.39367117000606,
+            "alt_msl_m": 4.62658494688048,
+            "drawn_ground_y": 1.9216132294647867,
+            "above_drawn_ground_m": 2.649294363308651
+          },
+          "look_at_geodetic": null,
+          "axes": "x east, y up, z south, metres; yaw 0 looks north (-z), positive toward east (+x); pitch up positive"
+        },
+        "pacing": "every frame waits for its 1/60 s slot of wall time; the camera is placed by the frame index; streaming, traffic, props, water and clouds run as in play",
+        "tile_m": 128.0,
+        "tile_crossings": [
+          {
+            "sim_frame": 900,
+            "t_s": 15.0,
+            "written_frame": 450,
+            "from": [
+              22,
+              -19
+            ],
+            "to": [
+              22,
+              -18
+            ],
+            "eye": [
+              2880.460205078125,
+              4.841938018798828,
+              -2303.93896484375
+            ]
+          }
+        ],
+        "latest_start_ms": 127274.603167,
+        "achieved_fps": 11.265729413838677
+      }
+    }
+  },
+  "candidate": {
+    "card1-street-day": {
+      "build": {
+        "commit": "e76e6b81628e6d0339737a059dda5b1f55cfab0c",
+        "profile": "release",
+        "checkout_commit": "e76e6b81628e6d0339737a059dda5b1f55cfab0c",
+        "checkout_changed_tracked_files": 0
+      },
+      "width": 2560,
+      "height": 1440,
+      "card": {
+        "number": 1,
+        "category": "pedestrian eye-level commercial street, clear day",
+        "sub_frame": null,
+        "place": "Market Street's footway 188 m up from The Embarcadero (2.4 m from the kerb), eye 1.7 m, looking up Market Street away from the Ferry Building",
+        "honoured": true,
+        "unmet": [],
+        "corridor": "the Ferry Building / Embarcadero hero corridor (Docs/VISUAL_QUALITY_GATE.md, minimum next quality milestone)"
+      },
+      "time_of_day": 12.0,
+      "weather": "clear",
+      "sky": {
+        "options": "SkyOptions { clouds: true, cloud_shadows: true, fog: true, shafts: true, moon_stars: true, lights: true, sprites: true, wet: true, rain: true, ssr: true, taa: true, bloom: true, adaptation: true, meter: true, atmosphere: true, contact: true, cumulus: false, cove_cumulus: true, cloud_depth_haze: false, phys_sky: true, ap_lut: true, filmic: true, ev100: true, sky_vis: true, night_shaping: true, wet_surfaces: true, screen_reflect: true, probe_sky: false, wet_relief: true, lamp_streaks: true, volumetric_clouds: true, weather_fx: true, weather: Preset(Clear), continuous_weather: true, seed: 4069400986, world_time_s: 0.0, quality: 1, moon_day: 0.0, shop_light: 1, cinematic: true, cine_camera: true, cam_bits: 7679, night_photometry: true, lamp_bounce: true, urban_sky: true, office_floors: true, room_depth: true, lamp_units: true, luminaires: true, rear_lamps: true, signal_spill: true, lit_rooms: true, wire_light: true, aaa_aerial: true, fair_cumulus: true, haze_medium: true, sky_ground_light: true, neon_lights: true, wet_override: None, vehicle_signal_lights: true, god_rays: true, marine_fog: true, taa_polish: true, render_scale: 1.0, rcas: true, auto_exposure_v2: true, dof: true, motion_blur: true, bloom_karis: true }",
+        "weather": {
+          "kind": "clear",
+          "severity": 0.0,
+          "rain_mm_h": 0.0,
+          "wetness": 0.0,
+          "puddle_fill": 0.0
+        },
+        "exposure_target": 0.3662099385736589,
+        "lamps": 47128,
+        "waterside_cells": 150603,
+        "sky_bytes": 276349892
+      },
+      "notes": [],
+      "command": [
+        "eo-app",
+        "--scene-cards",
+        "--play-look",
+        "--vehicle-occupants",
+        "--card8-fps",
+        "30",
+        "--palm-leaflets",
+        "--walk-scoring",
+        "--out",
+        "capture"
+      ],
+      "look_digest": "a27190fc8c8e5fe60a0b9ff78537b1e73058445783822de71649a7be4563b91f",
+      "resolved": {
+        "eye": [
+          2576.81396484375,
+          4.635355472564697,
+          -2138.99658203125
+        ],
+        "yaw_rad": -2.359095335006714,
+        "pitch_rad": 0.0,
+        "yaw_deg": -135.16620616488575,
+        "pitch_deg": 0.0,
+        "heading_deg": 224.83379383511425,
+        "tilt_deg": 90.0,
+        "forward": [
+          -0.7050526142120361,
+          0.0,
+          0.7091550230979919
+        ],
+        "fov_y_deg": 52.0,
+        "near": 0.5,
+        "far": 4200.0,
+        "aspect": 1.7777777910232544,
+        "look_at": null,
+        "distance_to_look_at_m": null,
+        "eye_geodetic": {
+          "lat": 37.793475584365446,
+          "lon": -122.39597075701032,
+          "alt_msl_m": 4.62815924133001,
+          "drawn_ground_y": 2.235981156173433,
+          "above_drawn_ground_m": 2.399374316391264
+        },
+        "look_at_geodetic": null,
+        "axes": "x east, y up, z south, metres; yaw 0 looks north (-z), positive toward east (+x); pitch up positive"
+      },
+      "agents": {
+        "on": true,
+        "ready": true,
+        "density": 1,
+        "vehicles": 82,
+        "people": 402,
+        "people_drawable": true,
+        "people_source": "rocketbox"
+      },
+      "settled": true,
+      "blocked_view": null,
+      "eye_inside_building": null,
+      "png_sha256": "be08b83a50bcd166a05b969d2527717467f8d9609454bec76fc78103b022a97e"
+    },
+    "card2-crosswalk-traffic": {
+      "build": {
+        "commit": "e76e6b81628e6d0339737a059dda5b1f55cfab0c",
+        "profile": "release",
+        "checkout_commit": "e76e6b81628e6d0339737a059dda5b1f55cfab0c",
+        "checkout_changed_tracked_files": 0
+      },
+      "width": 2560,
+      "height": 1440,
+      "card": {
+        "number": 2,
+        "category": "intersection/crosswalk with traffic and pedestrians",
+        "sub_frame": null,
+        "place": "the junction of The Embarcadero, Washington Street, The Embarcadero at (2647, -2594), 269 m from the Ferry Building, 18.6 m along the approach at the midpoint of the 3.6 m painted crossing band, eye 1.7 m",
+        "honoured": true,
+        "unmet": [],
+        "corridor": "the Ferry Building / Embarcadero hero corridor (Docs/VISUAL_QUALITY_GATE.md, minimum next quality milestone)"
+      },
+      "time_of_day": 12.0,
+      "weather": "clear",
+      "sky": {
+        "options": "SkyOptions { clouds: true, cloud_shadows: true, fog: true, shafts: true, moon_stars: true, lights: true, sprites: true, wet: true, rain: true, ssr: true, taa: true, bloom: true, adaptation: true, meter: true, atmosphere: true, contact: true, cumulus: false, cove_cumulus: true, cloud_depth_haze: false, phys_sky: true, ap_lut: true, filmic: true, ev100: true, sky_vis: true, night_shaping: true, wet_surfaces: true, screen_reflect: true, probe_sky: false, wet_relief: true, lamp_streaks: true, volumetric_clouds: true, weather_fx: true, weather: Preset(Clear), continuous_weather: true, seed: 4069400986, world_time_s: 0.0, quality: 1, moon_day: 0.0, shop_light: 1, cinematic: true, cine_camera: true, cam_bits: 7679, night_photometry: true, lamp_bounce: true, urban_sky: true, office_floors: true, room_depth: true, lamp_units: true, luminaires: true, rear_lamps: true, signal_spill: true, lit_rooms: true, wire_light: true, aaa_aerial: true, fair_cumulus: true, haze_medium: true, sky_ground_light: true, neon_lights: true, wet_override: None, vehicle_signal_lights: true, god_rays: true, marine_fog: true, taa_polish: true, render_scale: 1.0, rcas: true, auto_exposure_v2: true, dof: true, motion_blur: true, bloom_karis: true }",
+        "weather": {
+          "kind": "clear",
+          "severity": 0.0,
+          "rain_mm_h": 0.0,
+          "wetness": 0.0,
+          "puddle_fill": 0.0
+        },
+        "exposure_target": 0.3662080754179329,
+        "lamps": 47128,
+        "waterside_cells": 150603,
+        "sky_bytes": 276349892
+      },
+      "notes": [],
+      "command": [
+        "eo-app",
+        "--scene-cards",
+        "--play-look",
+        "--vehicle-occupants",
+        "--card8-fps",
+        "30",
+        "--palm-leaflets",
+        "--walk-scoring",
+        "--out",
+        "capture"
+      ],
+      "look_digest": "a27190fc8c8e5fe60a0b9ff78537b1e73058445783822de71649a7be4563b91f",
+      "resolved": {
+        "eye": [
+          2670.297607421875,
+          4.330608367919922,
+          -2588.192138671875
+        ],
+        "yaw_rad": -2.0199947357177734,
+        "pitch_rad": -0.019999999552965164,
+        "yaw_deg": -115.73717299527254,
+        "pitch_deg": -1.1459155646484371,
+        "heading_deg": 244.26282700472746,
+        "tilt_deg": 88.85408443535157,
+        "forward": [
+          -0.9006153345108032,
+          -0.019998665899038315,
+          0.43415674567222595
+        ],
+        "fov_y_deg": 52.0,
+        "near": 0.5,
+        "far": 4200.0,
+        "aspect": 1.7777777910232544,
+        "look_at": null,
+        "distance_to_look_at_m": null,
+        "eye_geodetic": {
+          "lat": 37.796725502477415,
+          "lon": -122.39512077287975,
+          "alt_msl_m": 4.386510996767407,
+          "drawn_ground_y": 1.9204868557625743,
+          "above_drawn_ground_m": 2.410121512157348
+        },
+        "look_at_geodetic": null,
+        "axes": "x east, y up, z south, metres; yaw 0 looks north (-z), positive toward east (+x); pitch up positive"
+      },
+      "agents": {
+        "on": true,
+        "ready": true,
+        "density": 1,
+        "vehicles": 100,
+        "people": 417,
+        "people_drawable": true,
+        "people_source": "rocketbox"
+      },
+      "settled": true,
+      "blocked_view": null,
+      "eye_inside_building": null,
+      "png_sha256": "10d0bce31aa11f0f0c283d2dc98917bd5c31707ace6f9357d173241644533b22"
+    },
+    "card3-canyon-golden": {
+      "build": {
+        "commit": "e76e6b81628e6d0339737a059dda5b1f55cfab0c",
+        "profile": "release",
+        "checkout_commit": "e76e6b81628e6d0339737a059dda5b1f55cfab0c",
+        "checkout_changed_tracked_files": 0
+      },
+      "width": 2560,
+      "height": 1440,
+      "card": {
+        "number": 3,
+        "category": "dense building canyon at golden hour",
+        "sub_frame": null,
+        "place": "California Street's footway 200 m from its east end (among the Embarcadero Center and Financial District towers), eye 1.7 m, looking up the street, raised 6 degrees",
+        "honoured": true,
+        "unmet": [],
+        "corridor": "the Ferry Building / Embarcadero hero corridor (Docs/VISUAL_QUALITY_GATE.md, minimum next quality milestone)"
+      },
+      "time_of_day": 18.5,
+      "weather": "clear",
+      "sky": {
+        "options": "SkyOptions { clouds: true, cloud_shadows: true, fog: true, shafts: true, moon_stars: true, lights: true, sprites: true, wet: true, rain: true, ssr: true, taa: true, bloom: true, adaptation: true, meter: true, atmosphere: true, contact: true, cumulus: false, cove_cumulus: true, cloud_depth_haze: false, phys_sky: true, ap_lut: true, filmic: true, ev100: true, sky_vis: true, night_shaping: true, wet_surfaces: true, screen_reflect: true, probe_sky: false, wet_relief: true, lamp_streaks: true, volumetric_clouds: true, weather_fx: true, weather: Preset(Clear), continuous_weather: true, seed: 4069400986, world_time_s: 0.0, quality: 1, moon_day: 0.0, shop_light: 1, cinematic: true, cine_camera: true, cam_bits: 7679, night_photometry: true, lamp_bounce: true, urban_sky: true, office_floors: true, room_depth: true, lamp_units: true, luminaires: true, rear_lamps: true, signal_spill: true, lit_rooms: true, wire_light: true, aaa_aerial: true, fair_cumulus: true, haze_medium: true, sky_ground_light: true, neon_lights: true, wet_override: None, vehicle_signal_lights: true, god_rays: true, marine_fog: true, taa_polish: true, render_scale: 1.0, rcas: true, auto_exposure_v2: true, dof: true, motion_blur: true, bloom_karis: true }",
+        "weather": {
+          "kind": "clear",
+          "severity": 0.0,
+          "rain_mm_h": 0.0,
+          "wetness": 0.0,
+          "puddle_fill": 0.0
+        },
+        "exposure_target": 3.974625035081923,
+        "lamps": 47128,
+        "waterside_cells": 150603,
+        "sky_bytes": 276349892
+      },
+      "notes": [],
+      "command": [
+        "eo-app",
+        "--scene-cards",
+        "--play-look",
+        "--vehicle-occupants",
+        "--card8-fps",
+        "30",
+        "--palm-leaflets",
+        "--walk-scoring",
+        "--out",
+        "capture"
+      ],
+      "look_digest": "a27190fc8c8e5fe60a0b9ff78537b1e73058445783822de71649a7be4563b91f",
+      "resolved": {
+        "eye": [
+          2337.454345703125,
+          4.940921783447266,
+          -2143.869873046875
+        ],
+        "yaw_rad": -1.727683663368225,
+        "pitch_rad": 0.10471975803375244,
+        "yaw_deg": -98.98898224470017,
+        "pitch_deg": 6.000000166965211,
+        "heading_deg": 261.0110177552998,
+        "tilt_deg": 96.00000016696521,
+        "forward": [
+          -0.9823076128959656,
+          0.10452846437692642,
+          0.15538860857486725
+        ],
+        "fov_y_deg": 52.0,
+        "near": 0.5,
+        "far": 4200.0,
+        "aspect": 1.7777777910232544,
+        "look_at": null,
+        "distance_to_look_at_m": null,
+        "eye_geodetic": {
+          "lat": 37.79351084249858,
+          "lon": -122.39814709366297,
+          "alt_msl_m": 4.875825380924548,
+          "drawn_ground_y": 2.5254820126135904,
+          "above_drawn_ground_m": 2.4154397708336752
+        },
+        "look_at_geodetic": null,
+        "axes": "x east, y up, z south, metres; yaw 0 looks north (-z), positive toward east (+x); pitch up positive"
+      },
+      "agents": {
+        "on": true,
+        "ready": true,
+        "density": 1,
+        "vehicles": 101,
+        "people": 486,
+        "people_drawable": true,
+        "people_source": "rocketbox"
+      },
+      "settled": true,
+      "blocked_view": null,
+      "eye_inside_building": null,
+      "png_sha256": "f0ecd95b2e04b44c92fb0ea0662d09f444f633cab77f7152561e4bff2b1f3bb5"
+    },
+    "card4-waterfront-day": {
+      "build": {
+        "commit": "e76e6b81628e6d0339737a059dda5b1f55cfab0c",
+        "profile": "release",
+        "checkout_commit": "e76e6b81628e6d0339737a059dda5b1f55cfab0c",
+        "checkout_changed_tracked_files": 0
+      },
+      "width": 2560,
+      "height": 1440,
+      "card": {
+        "number": 4,
+        "category": "shoreline/waterfront at daylight",
+        "sub_frame": null,
+        "place": "the Embarcadero promenade south-east of the Ferry Building, eye 1.7 m, looking out over the bay",
+        "honoured": true,
+        "unmet": [],
+        "corridor": "the Ferry Building / Embarcadero hero corridor (Docs/VISUAL_QUALITY_GATE.md, minimum next quality milestone)"
+      },
+      "time_of_day": 12.0,
+      "weather": "clear",
+      "sky": {
+        "options": "SkyOptions { clouds: true, cloud_shadows: true, fog: true, shafts: true, moon_stars: true, lights: true, sprites: true, wet: true, rain: true, ssr: true, taa: true, bloom: true, adaptation: true, meter: true, atmosphere: true, contact: true, cumulus: false, cove_cumulus: true, cloud_depth_haze: false, phys_sky: true, ap_lut: true, filmic: true, ev100: true, sky_vis: true, night_shaping: true, wet_surfaces: true, screen_reflect: true, probe_sky: false, wet_relief: true, lamp_streaks: true, volumetric_clouds: true, weather_fx: true, weather: Preset(Clear), continuous_weather: true, seed: 4069400986, world_time_s: 0.0, quality: 1, moon_day: 0.0, shop_light: 1, cinematic: true, cine_camera: true, cam_bits: 7679, night_photometry: true, lamp_bounce: true, urban_sky: true, office_floors: true, room_depth: true, lamp_units: true, luminaires: true, rear_lamps: true, signal_spill: true, lit_rooms: true, wire_light: true, aaa_aerial: true, fair_cumulus: true, haze_medium: true, sky_ground_light: true, neon_lights: true, wet_override: None, vehicle_signal_lights: true, god_rays: true, marine_fog: true, taa_polish: true, render_scale: 1.0, rcas: true, auto_exposure_v2: true, dof: true, motion_blur: true, bloom_karis: true }",
+        "weather": {
+          "kind": "clear",
+          "severity": 0.0,
+          "rain_mm_h": 0.0,
+          "wetness": 0.0,
+          "puddle_fill": 0.0
+        },
+        "exposure_target": 0.3662073824987155,
+        "lamps": 47128,
+        "waterside_cells": 150603,
+        "sky_bytes": 276349892
+      },
+      "notes": [],
+      "command": [
+        "eo-app",
+        "--scene-cards",
+        "--play-look",
+        "--vehicle-occupants",
+        "--card8-fps",
+        "30",
+        "--palm-leaflets",
+        "--walk-scoring",
+        "--out",
+        "capture"
+      ],
+      "look_digest": "a27190fc8c8e5fe60a0b9ff78537b1e73058445783822de71649a7be4563b91f",
+      "resolved": {
+        "eye": [
+          3080.8837890625,
+          3.0087928771972656,
+          -2084.7646484375
+        ],
+        "yaw_rad": 1.4625122547149658,
+        "pitch_rad": -0.029999999329447746,
+        "yaw_deg": 83.79577968132958,
+        "pitch_deg": -1.7188733469726556,
+        "heading_deg": 83.79577968132958,
+        "tilt_deg": 88.28112665302734,
+        "forward": [
+          0.9936956763267517,
+          -0.029995499178767204,
+          -0.10802395641803741
+        ],
+        "fov_y_deg": 52.0,
+        "near": 0.5,
+        "far": 4200.0,
+        "aspect": 1.7777777910232544,
+        "look_at": null,
+        "distance_to_look_at_m": null,
+        "eye_geodetic": {
+          "lat": 37.79308321774332,
+          "lon": -122.39138758781125,
+          "alt_msl_m": 3.2068533383445725,
+          "drawn_ground_y": 1.209697694263465,
+          "above_drawn_ground_m": 1.7990951829338007
+        },
+        "look_at_geodetic": null,
+        "axes": "x east, y up, z south, metres; yaw 0 looks north (-z), positive toward east (+x); pitch up positive"
+      },
+      "agents": {
+        "on": true,
+        "ready": true,
+        "density": 1,
+        "vehicles": 103,
+        "people": 423,
+        "people_drawable": true,
+        "people_source": "rocketbox"
+      },
+      "settled": true,
+      "blocked_view": null,
+      "eye_inside_building": null,
+      "png_sha256": "5a53328103c510b4ae57eedef699fef26167be59c20cd46a4dabda3f3de9c2dc"
+    },
+    "card5-wet-drizzle": {
+      "build": {
+        "commit": "e76e6b81628e6d0339737a059dda5b1f55cfab0c",
+        "profile": "release",
+        "checkout_commit": "e76e6b81628e6d0339737a059dda5b1f55cfab0c",
+        "checkout_changed_tracked_files": 0
+      },
+      "width": 2560,
+      "height": 1440,
+      "card": {
+        "number": 5,
+        "category": "wet street during drizzle or immediately after rain",
+        "sub_frame": null,
+        "place": "The Embarcadero's footway on the side of the Ferry Building, 31 m south-east of it, 2 m from the kerb, eye 1.7 m, looking north-west along the road",
+        "honoured": true,
+        "unmet": [],
+        "corridor": "the Ferry Building / Embarcadero hero corridor (Docs/VISUAL_QUALITY_GATE.md, minimum next quality milestone)"
+      },
+      "time_of_day": 16.0,
+      "weather": "drizzle",
+      "sky": {
+        "options": "SkyOptions { clouds: true, cloud_shadows: true, fog: true, shafts: true, moon_stars: true, lights: true, sprites: true, wet: true, rain: true, ssr: true, taa: true, bloom: true, adaptation: true, meter: true, atmosphere: true, contact: true, cumulus: false, cove_cumulus: true, cloud_depth_haze: false, phys_sky: true, ap_lut: true, filmic: true, ev100: true, sky_vis: true, night_shaping: true, wet_surfaces: true, screen_reflect: true, probe_sky: false, wet_relief: true, lamp_streaks: true, volumetric_clouds: true, weather_fx: true, weather: Preset(Drizzle), continuous_weather: true, seed: 4069400986, world_time_s: 0.0, quality: 1, moon_day: 0.0, shop_light: 1, cinematic: true, cine_camera: true, cam_bits: 7679, night_photometry: true, lamp_bounce: true, urban_sky: true, office_floors: true, room_depth: true, lamp_units: true, luminaires: true, rear_lamps: true, signal_spill: true, lit_rooms: true, wire_light: true, aaa_aerial: true, fair_cumulus: true, haze_medium: true, sky_ground_light: true, neon_lights: true, wet_override: None, vehicle_signal_lights: true, god_rays: true, marine_fog: true, taa_polish: true, render_scale: 1.0, rcas: true, auto_exposure_v2: true, dof: true, motion_blur: true, bloom_karis: true }",
+        "weather": {
+          "kind": "drizzle",
+          "severity": 2.0,
+          "rain_mm_h": 0.5,
+          "wetness": 0.47006451168243146,
+          "puddle_fill": 0.1
+        },
+        "exposure_target": 1.6724340673703462,
+        "lamps": 47128,
+        "waterside_cells": 150603,
+        "sky_bytes": 276349892
+      },
+      "notes": [],
+      "command": [
+        "eo-app",
+        "--scene-cards",
+        "--play-look",
+        "--vehicle-occupants",
+        "--card8-fps",
+        "30",
+        "--palm-leaflets",
+        "--walk-scoring",
+        "--out",
+        "capture"
+      ],
+      "look_digest": "a27190fc8c8e5fe60a0b9ff78537b1e73058445783822de71649a7be4563b91f",
+      "resolved": {
+        "eye": [
+          2829.5048828125,
+          4.540407180786133,
+          -2365.9111328125
+        ],
+        "yaw_rad": -0.8021896481513977,
+        "pitch_rad": -0.029999999329447746,
+        "yaw_deg": -45.96208120815957,
+        "pitch_deg": -1.7188733469726556,
+        "heading_deg": 314.0379187918404,
+        "tilt_deg": 88.28112665302734,
+        "forward": [
+          -0.7185564637184143,
+          -0.029995499178767204,
+          -0.6948214769363403
+        ],
+        "fov_y_deg": 52.0,
+        "near": 0.5,
+        "far": 4200.0,
+        "aspect": 1.7777777910232544,
+        "look_at": null,
+        "distance_to_look_at_m": null,
+        "eye_geodetic": {
+          "lat": 37.79511730520963,
+          "lon": -122.393673207789,
+          "alt_msl_m": 4.594697567543617,
+          "drawn_ground_y": 1.9285480662125807,
+          "above_drawn_ground_m": 2.6118591145735524
+        },
+        "look_at_geodetic": null,
+        "axes": "x east, y up, z south, metres; yaw 0 looks north (-z), positive toward east (+x); pitch up positive"
+      },
+      "agents": {
+        "on": true,
+        "ready": true,
+        "density": 1,
+        "vehicles": 91,
+        "people": 634,
+        "people_drawable": true,
+        "people_source": "rocketbox"
+      },
+      "settled": true,
+      "blocked_view": null,
+      "eye_inside_building": null,
+      "png_sha256": "d3c1d3549c041e43de87db057dcde7a28110ca2264f078aae5c3999463f99f2c"
+    },
+    "card6-night-street": {
+      "build": {
+        "commit": "e76e6b81628e6d0339737a059dda5b1f55cfab0c",
+        "profile": "release",
+        "checkout_commit": "e76e6b81628e6d0339737a059dda5b1f55cfab0c",
+        "checkout_changed_tracked_files": 0
+      },
+      "width": 2560,
+      "height": 1440,
+      "card": {
+        "number": 6,
+        "category": "night street with shop, vehicle, and street lighting",
+        "sub_frame": null,
+        "place": "Market Street's footway 188 m up from The Embarcadero (2.4 m from the kerb), eye 1.7 m, looking up Market Street away from the Ferry Building",
+        "honoured": true,
+        "unmet": [],
+        "corridor": "the Ferry Building / Embarcadero hero corridor (Docs/VISUAL_QUALITY_GATE.md, minimum next quality milestone)"
+      },
+      "time_of_day": 21.0,
+      "weather": "clear",
+      "sky": {
+        "options": "SkyOptions { clouds: true, cloud_shadows: true, fog: true, shafts: true, moon_stars: true, lights: true, sprites: true, wet: true, rain: true, ssr: true, taa: true, bloom: true, adaptation: true, meter: true, atmosphere: true, contact: true, cumulus: false, cove_cumulus: true, cloud_depth_haze: false, phys_sky: true, ap_lut: true, filmic: true, ev100: true, sky_vis: true, night_shaping: true, wet_surfaces: true, screen_reflect: true, probe_sky: false, wet_relief: true, lamp_streaks: true, volumetric_clouds: true, weather_fx: true, weather: Preset(Clear), continuous_weather: true, seed: 4069400986, world_time_s: 0.0, quality: 1, moon_day: 0.0, shop_light: 1, cinematic: true, cine_camera: true, cam_bits: 7679, night_photometry: true, lamp_bounce: true, urban_sky: true, office_floors: true, room_depth: true, lamp_units: true, luminaires: true, rear_lamps: true, signal_spill: true, lit_rooms: true, wire_light: true, aaa_aerial: true, fair_cumulus: true, haze_medium: true, sky_ground_light: true, neon_lights: true, wet_override: None, vehicle_signal_lights: true, god_rays: true, marine_fog: true, taa_polish: true, render_scale: 1.0, rcas: true, auto_exposure_v2: true, dof: true, motion_blur: true, bloom_karis: true }",
+        "weather": {
+          "kind": "clear",
+          "severity": 0.0,
+          "rain_mm_h": 0.0,
+          "wetness": 0.0,
+          "puddle_fill": 0.0
+        },
+        "exposure_target": 1.6082967269163086,
+        "lamps": 47128,
+        "waterside_cells": 150603,
+        "sky_bytes": 276349892
+      },
+      "notes": [],
+      "command": [
+        "eo-app",
+        "--scene-cards",
+        "--play-look",
+        "--vehicle-occupants",
+        "--card8-fps",
+        "30",
+        "--palm-leaflets",
+        "--walk-scoring",
+        "--out",
+        "capture"
+      ],
+      "look_digest": "a27190fc8c8e5fe60a0b9ff78537b1e73058445783822de71649a7be4563b91f",
+      "resolved": {
+        "eye": [
+          2576.81396484375,
+          4.635355472564697,
+          -2138.99658203125
+        ],
+        "yaw_rad": -2.359095335006714,
+        "pitch_rad": 0.0,
+        "yaw_deg": -135.16620616488575,
+        "pitch_deg": 0.0,
+        "heading_deg": 224.83379383511425,
+        "tilt_deg": 90.0,
+        "forward": [
+          -0.7050526142120361,
+          0.0,
+          0.7091550230979919
+        ],
+        "fov_y_deg": 52.0,
+        "near": 0.5,
+        "far": 4200.0,
+        "aspect": 1.7777777910232544,
+        "look_at": null,
+        "distance_to_look_at_m": null,
+        "eye_geodetic": {
+          "lat": 37.793475584365446,
+          "lon": -122.39597075701032,
+          "alt_msl_m": 4.62815924133001,
+          "drawn_ground_y": 2.235981156173433,
+          "above_drawn_ground_m": 2.399374316391264
+        },
+        "look_at_geodetic": null,
+        "axes": "x east, y up, z south, metres; yaw 0 looks north (-z), positive toward east (+x); pitch up positive"
+      },
+      "agents": {
+        "on": true,
+        "ready": true,
+        "density": 1,
+        "vehicles": 82,
+        "people": 81,
+        "people_drawable": true,
+        "people_source": "rocketbox"
+      },
+      "settled": true,
+      "blocked_view": null,
+      "eye_inside_building": null,
+      "png_sha256": "53c67ee47c837d5153037007b07fd79d158c13e7ec8797449c65c19c8085f6ac"
+    },
+    "card7a-standing": {
+      "build": {
+        "commit": "e76e6b81628e6d0339737a059dda5b1f55cfab0c",
+        "profile": "release",
+        "checkout_commit": "e76e6b81628e6d0339737a059dda5b1f55cfab0c",
+        "checkout_changed_tracked_files": 0
+      },
+      "width": 2560,
+      "height": 1440,
+      "card": {
+        "number": 7,
+        "category": "third-person character standing, walking, and stopping at a curb",
+        "sub_frame": "7a-standing",
+        "place": "a third-person character on The Embarcadero's footway across from the Ferry Building, facing the road, standing (3 m from the kerb edge, 10.3 m from the centreline), the on-foot camera rig behind it: boom 3.80 m at 7.1 degrees over the pivot (1.43 m), shoulder 0.5 m, lens 50 degrees",
+        "honoured": true,
+        "unmet": [],
+        "corridor": "the Ferry Building / Embarcadero hero corridor (Docs/VISUAL_QUALITY_GATE.md, minimum next quality milestone)"
+      },
+      "time_of_day": 12.0,
+      "weather": "clear",
+      "sky": {
+        "options": "SkyOptions { clouds: true, cloud_shadows: true, fog: true, shafts: true, moon_stars: true, lights: true, sprites: true, wet: true, rain: true, ssr: true, taa: true, bloom: true, adaptation: true, meter: true, atmosphere: true, contact: true, cumulus: false, cove_cumulus: true, cloud_depth_haze: false, phys_sky: true, ap_lut: true, filmic: true, ev100: true, sky_vis: true, night_shaping: true, wet_surfaces: true, screen_reflect: true, probe_sky: false, wet_relief: true, lamp_streaks: true, volumetric_clouds: true, weather_fx: true, weather: Preset(Clear), continuous_weather: true, seed: 4069400986, world_time_s: 0.0, quality: 1, moon_day: 0.0, shop_light: 1, cinematic: true, cine_camera: true, cam_bits: 7679, night_photometry: true, lamp_bounce: true, urban_sky: true, office_floors: true, room_depth: true, lamp_units: true, luminaires: true, rear_lamps: true, signal_spill: true, lit_rooms: true, wire_light: true, aaa_aerial: true, fair_cumulus: true, haze_medium: true, sky_ground_light: true, neon_lights: true, wet_override: None, vehicle_signal_lights: true, god_rays: true, marine_fog: true, taa_polish: true, render_scale: 1.0, rcas: true, auto_exposure_v2: true, dof: true, motion_blur: true, bloom_karis: true }",
+        "weather": {
+          "kind": "clear",
+          "severity": 0.0,
+          "rain_mm_h": 0.0,
+          "wetness": 0.0,
+          "puddle_fill": 0.0
+        },
+        "exposure_target": 0.36620819302847707,
+        "lamps": 47128,
+        "waterside_cells": 150603,
+        "sky_bytes": 276349892
+      },
+      "notes": [],
+      "command": [
+        "eo-app",
+        "--scene-cards",
+        "--play-look",
+        "--vehicle-occupants",
+        "--card8-fps",
+        "30",
+        "--palm-leaflets",
+        "--walk-scoring",
+        "--out",
+        "capture"
+      ],
+      "look_digest": "a27190fc8c8e5fe60a0b9ff78537b1e73058445783822de71649a7be4563b91f",
+      "resolved": {
+        "eye": [
+          2789.06005859375,
+          4.583738803863525,
+          -2374.55810546875
+        ],
+        "yaw_rad": 0.9431395530700684,
+        "pitch_rad": -0.12400174885988235,
+        "yaw_deg": 54.03791588276964,
+        "pitch_deg": -7.104776861912427,
+        "heading_deg": 54.03791588276964,
+        "tilt_deg": 82.89522313808757,
+        "forward": [
+          0.8031908869743347,
+          -0.12368421256542206,
+          -0.5827406048774719
+        ],
+        "fov_y_deg": 50.0,
+        "near": 0.5,
+        "far": 4200.0,
+        "aspect": 1.7777777910232544,
+        "look_at": null,
+        "distance_to_look_at_m": null,
+        "eye_geodetic": {
+          "lat": 37.7951798658308,
+          "lon": -122.39404094547874,
+          "alt_msl_m": 4.545756042076599,
+          "drawn_ground_y": 2.3899138089346303,
+          "above_drawn_ground_m": 2.193824994928895
+        },
+        "look_at_geodetic": null,
+        "axes": "x east, y up, z south, metres; yaw 0 looks north (-z), positive toward east (+x); pitch up positive"
+      },
+      "agents": {
+        "on": true,
+        "ready": true,
+        "density": 1,
+        "vehicles": 87,
+        "people": 714,
+        "people_drawable": true,
+        "people_source": "rocketbox"
+      },
+      "settled": true,
+      "blocked_view": null,
+      "eye_inside_building": null,
+      "png_sha256": "e57ce5649903eec96e4cd8d858f53e2e546e89e5c4980b056b61a6f16b5acf05"
+    },
+    "card7b-walking": {
+      "build": {
+        "commit": "e76e6b81628e6d0339737a059dda5b1f55cfab0c",
+        "profile": "release",
+        "checkout_commit": "e76e6b81628e6d0339737a059dda5b1f55cfab0c",
+        "checkout_changed_tracked_files": 0
+      },
+      "width": 2560,
+      "height": 1440,
+      "card": {
+        "number": 7,
+        "category": "third-person character standing, walking, and stopping at a curb",
+        "sub_frame": "7b-walking",
+        "place": "a third-person character on The Embarcadero's footway across from the Ferry Building, facing the road, walking toward the kerb (1.6 m from the kerb edge, 10.3 m from the centreline), the on-foot camera rig behind it: boom 3.80 m at 7.1 degrees over the pivot (1.43 m), shoulder 0.5 m, lens 50 degrees",
+        "honoured": true,
+        "unmet": [],
+        "corridor": "the Ferry Building / Embarcadero hero corridor (Docs/VISUAL_QUALITY_GATE.md, minimum next quality milestone)"
+      },
+      "time_of_day": 12.0,
+      "weather": "clear",
+      "sky": {
+        "options": "SkyOptions { clouds: true, cloud_shadows: true, fog: true, shafts: true, moon_stars: true, lights: true, sprites: true, wet: true, rain: true, ssr: true, taa: true, bloom: true, adaptation: true, meter: true, atmosphere: true, contact: true, cumulus: false, cove_cumulus: true, cloud_depth_haze: false, phys_sky: true, ap_lut: true, filmic: true, ev100: true, sky_vis: true, night_shaping: true, wet_surfaces: true, screen_reflect: true, probe_sky: false, wet_relief: true, lamp_streaks: true, volumetric_clouds: true, weather_fx: true, weather: Preset(Clear), continuous_weather: true, seed: 4069400986, world_time_s: 0.0, quality: 1, moon_day: 0.0, shop_light: 1, cinematic: true, cine_camera: true, cam_bits: 7679, night_photometry: true, lamp_bounce: true, urban_sky: true, office_floors: true, room_depth: true, lamp_units: true, luminaires: true, rear_lamps: true, signal_spill: true, lit_rooms: true, wire_light: true, aaa_aerial: true, fair_cumulus: true, haze_medium: true, sky_ground_light: true, neon_lights: true, wet_override: None, vehicle_signal_lights: true, god_rays: true, marine_fog: true, taa_polish: true, render_scale: 1.0, rcas: true, auto_exposure_v2: true, dof: true, motion_blur: true, bloom_karis: true }",
+        "weather": {
+          "kind": "clear",
+          "severity": 0.0,
+          "rain_mm_h": 0.0,
+          "wetness": 0.0,
+          "puddle_fill": 0.0
+        },
+        "exposure_target": 0.36620819302847707,
+        "lamps": 47128,
+        "waterside_cells": 150603,
+        "sky_bytes": 276349892
+      },
+      "notes": [],
+      "command": [
+        "eo-app",
+        "--scene-cards",
+        "--play-look",
+        "--vehicle-occupants",
+        "--card8-fps",
+        "30",
+        "--palm-leaflets",
+        "--walk-scoring",
+        "--out",
+        "capture"
+      ],
+      "look_digest": "a27190fc8c8e5fe60a0b9ff78537b1e73058445783822de71649a7be4563b91f",
+      "resolved": {
+        "eye": [
+          2790.193359375,
+          4.562739372253418,
+          -2375.380126953125
+        ],
+        "yaw_rad": 0.9431395530700684,
+        "pitch_rad": -0.12400174885988235,
+        "yaw_deg": 54.03791588276964,
+        "pitch_deg": -7.104776861912427,
+        "heading_deg": 54.03791588276964,
+        "tilt_deg": 82.89522313808757,
+        "forward": [
+          0.8031908869743347,
+          -0.12368421256542206,
+          -0.5827406048774719
+        ],
+        "fov_y_deg": 50.0,
+        "near": 0.5,
+        "far": 4200.0,
+        "aspect": 1.7777777910232544,
+        "look_at": null,
+        "distance_to_look_at_m": null,
+        "eye_geodetic": {
+          "lat": 37.79518581313476,
+          "lon": -122.39403064113401,
+          "alt_msl_m": 4.52862329054258,
+          "drawn_ground_y": 2.37058040855419,
+          "above_drawn_ground_m": 2.192158963699228
+        },
+        "look_at_geodetic": null,
+        "axes": "x east, y up, z south, metres; yaw 0 looks north (-z), positive toward east (+x); pitch up positive"
+      },
+      "agents": {
+        "on": true,
+        "ready": true,
+        "density": 1,
+        "vehicles": 87,
+        "people": 712,
+        "people_drawable": true,
+        "people_source": "rocketbox"
+      },
+      "settled": true,
+      "blocked_view": null,
+      "eye_inside_building": null,
+      "png_sha256": "4c9540f5f92ef2db6e017808b57a8e0443c1502d97957f64363707fb38c222ef"
+    },
+    "card7c-stopped-at-kerb": {
+      "build": {
+        "commit": "e76e6b81628e6d0339737a059dda5b1f55cfab0c",
+        "profile": "release",
+        "checkout_commit": "e76e6b81628e6d0339737a059dda5b1f55cfab0c",
+        "checkout_changed_tracked_files": 0
+      },
+      "width": 2560,
+      "height": 1440,
+      "card": {
+        "number": 7,
+        "category": "third-person character standing, walking, and stopping at a curb",
+        "sub_frame": "7c-stopped-at-kerb",
+        "place": "a third-person character on The Embarcadero's footway across from the Ferry Building, facing the road, stopped at the kerb (0.35 m from the kerb edge, 10.3 m from the centreline), the on-foot camera rig behind it: boom 3.80 m at 7.1 degrees over the pivot (1.43 m), shoulder 0.5 m, lens 50 degrees",
+        "honoured": true,
+        "unmet": [],
+        "corridor": "the Ferry Building / Embarcadero hero corridor (Docs/VISUAL_QUALITY_GATE.md, minimum next quality milestone)"
+      },
+      "time_of_day": 12.0,
+      "weather": "clear",
+      "sky": {
+        "options": "SkyOptions { clouds: true, cloud_shadows: true, fog: true, shafts: true, moon_stars: true, lights: true, sprites: true, wet: true, rain: true, ssr: true, taa: true, bloom: true, adaptation: true, meter: true, atmosphere: true, contact: true, cumulus: false, cove_cumulus: true, cloud_depth_haze: false, phys_sky: true, ap_lut: true, filmic: true, ev100: true, sky_vis: true, night_shaping: true, wet_surfaces: true, screen_reflect: true, probe_sky: false, wet_relief: true, lamp_streaks: true, volumetric_clouds: true, weather_fx: true, weather: Preset(Clear), continuous_weather: true, seed: 4069400986, world_time_s: 0.0, quality: 1, moon_day: 0.0, shop_light: 1, cinematic: true, cine_camera: true, cam_bits: 7679, night_photometry: true, lamp_bounce: true, urban_sky: true, office_floors: true, room_depth: true, lamp_units: true, luminaires: true, rear_lamps: true, signal_spill: true, lit_rooms: true, wire_light: true, aaa_aerial: true, fair_cumulus: true, haze_medium: true, sky_ground_light: true, neon_lights: true, wet_override: None, vehicle_signal_lights: true, god_rays: true, marine_fog: true, taa_polish: true, render_scale: 1.0, rcas: true, auto_exposure_v2: true, dof: true, motion_blur: true, bloom_karis: true }",
+        "weather": {
+          "kind": "clear",
+          "severity": 0.0,
+          "rain_mm_h": 0.0,
+          "wetness": 0.0,
+          "puddle_fill": 0.0
+        },
+        "exposure_target": 0.36620819302847707,
+        "lamps": 47128,
+        "waterside_cells": 150603,
+        "sky_bytes": 276349892
+      },
+      "notes": [],
+      "command": [
+        "eo-app",
+        "--scene-cards",
+        "--play-look",
+        "--vehicle-occupants",
+        "--card8-fps",
+        "30",
+        "--palm-leaflets",
+        "--walk-scoring",
+        "--out",
+        "capture"
+      ],
+      "look_digest": "a27190fc8c8e5fe60a0b9ff78537b1e73058445783822de71649a7be4563b91f",
+      "resolved": {
+        "eye": [
+          2791.205078125,
+          4.543989658355713,
+          -2376.1142578125
+        ],
+        "yaw_rad": 0.9431395530700684,
+        "pitch_rad": -0.12400174885988235,
+        "yaw_deg": 54.03791588276964,
+        "pitch_deg": -7.104776861912427,
+        "heading_deg": 54.03791588276964,
+        "tilt_deg": 82.89522313808757,
+        "forward": [
+          0.8031908869743347,
+          -0.12368421256542206,
+          -0.5827406048774719
+        ],
+        "fov_y_deg": 50.0,
+        "near": 0.5,
+        "far": 4200.0,
+        "aspect": 1.7777777910232544,
+        "look_at": null,
+        "distance_to_look_at_m": null,
+        "eye_geodetic": {
+          "lat": 37.79519112455233,
+          "lon": -122.39402144225325,
+          "alt_msl_m": 4.513433747995344,
+          "drawn_ground_y": 2.352779551801845,
+          "above_drawn_ground_m": 2.191210106553868
+        },
+        "look_at_geodetic": null,
+        "axes": "x east, y up, z south, metres; yaw 0 looks north (-z), positive toward east (+x); pitch up positive"
+      },
+      "agents": {
+        "on": true,
+        "ready": true,
+        "density": 1,
+        "vehicles": 87,
+        "people": 710,
+        "people_drawable": true,
+        "people_source": "rocketbox"
+      },
+      "settled": true,
+      "blocked_view": null,
+      "eye_inside_building": null,
+      "png_sha256": "2ec6e35d2203a7b8fdd6b13f65479c249fcf7aa229f9ddb353293e814c01e14f"
+    },
+    "card8-traversal": {
+      "build": {
+        "commit": "e76e6b81628e6d0339737a059dda5b1f55cfab0c",
+        "profile": "release",
+        "checkout_commit": "e76e6b81628e6d0339737a059dda5b1f55cfab0c",
+        "checkout_changed_tracked_files": 0
+      },
+      "width": 2560,
+      "height": 1440,
+      "card": {
+        "number": 8,
+        "category": "moving traversal clip (30 seconds) crossing a tile boundary",
+        "honoured": true,
+        "unmet": [],
+        "place": "the Embarcadero promenade south-east of the Ferry Building: a straight line fitted to The Embarcadero's line over 525 m, on average 34.9 m from it toward the water (4 m past the carriageway, 4 m inland of the shore, smoothed over 50 m), eye 1.7 m over the drawn surface, looking along the path",
+        "corridor": "the Ferry Building / Embarcadero hero corridor (Docs/VISUAL_QUALITY_GATE.md, minimum next quality milestone)"
+      },
+      "time_of_day": 12.0,
+      "weather": "clear",
+      "sky": {
+        "options": "SkyOptions { clouds: true, cloud_shadows: true, fog: true, shafts: true, moon_stars: true, lights: true, sprites: true, wet: true, rain: true, ssr: true, taa: true, bloom: true, adaptation: true, meter: true, atmosphere: true, contact: true, cumulus: false, cove_cumulus: true, cloud_depth_haze: false, phys_sky: true, ap_lut: true, filmic: true, ev100: true, sky_vis: true, night_shaping: true, wet_surfaces: true, screen_reflect: true, probe_sky: false, wet_relief: true, lamp_streaks: true, volumetric_clouds: true, weather_fx: true, weather: Preset(Clear), continuous_weather: true, seed: 4069400986, world_time_s: 0.0, quality: 1, moon_day: 0.0, shop_light: 1, cinematic: true, cine_camera: true, cam_bits: 7679, night_photometry: true, lamp_bounce: true, urban_sky: true, office_floors: true, room_depth: true, lamp_units: true, luminaires: true, rear_lamps: true, signal_spill: true, lit_rooms: true, wire_light: true, aaa_aerial: true, fair_cumulus: true, haze_medium: true, sky_ground_light: true, neon_lights: true, wet_override: None, vehicle_signal_lights: true, god_rays: true, marine_fog: true, taa_polish: true, render_scale: 1.0, rcas: true, auto_exposure_v2: true, dof: true, motion_blur: true, bloom_karis: true }",
+        "weather": {
+          "kind": "clear",
+          "severity": 0.0,
+          "rain_mm_h": 0.0,
+          "wetness": 0.0,
+          "puddle_fill": 0.0
+        },
+        "exposure_target": 0.36601700382097424,
+        "lamps": 47128,
+        "waterside_cells": 150603,
+        "sky_bytes": 276349892
+      },
+      "notes": [
+        "the frames ran at 11.1 Hz, not 60 (the last started 129725 ms after its slot): the camera moves by the frame index, so the path and the frames are exact, but streaming and the other threads had 5.4 x the wall time per metre that 60 Hz would give them"
+      ],
+      "command": [
+        "eo-app",
+        "--scene-cards",
+        "--play-look",
+        "--vehicle-occupants",
+        "--card8-fps",
+        "30",
+        "--palm-leaflets",
+        "--walk-scoring",
+        "--out",
+        "capture"
+      ],
+      "look_digest": "a27190fc8c8e5fe60a0b9ff78537b1e73058445783822de71649a7be4563b91f",
+      "resolved": {
+        "eye": [
+          2829.72900390625,
+          4.5709075927734375,
+          -2370.8857421875
+        ],
+        "yaw_rad": 2.469409465789795,
+        "pitch_rad": -0.029999999329447746,
+        "yaw_deg": 141.4867402794105,
+        "pitch_deg": -1.7188733469726556,
+        "heading_deg": 141.4867402794105,
+        "tilt_deg": 88.28112665302734,
+        "forward": [
+          0.6224155426025391,
+          -0.029995499178767204,
+          0.7821120023727417
+        ],
+        "fov_y_deg": 52.0,
+        "near": 0.5,
+        "far": 4200.0,
+        "aspect": 1.7777777910232544,
+        "look_at": null,
+        "distance_to_look_at_m": null,
+        "eye_geodetic": {
+          "lat": 37.795153296378444,
+          "lon": -122.39367117000606,
+          "alt_msl_m": 4.62658494688048,
+          "drawn_ground_y": 1.9216132294647867,
+          "above_drawn_ground_m": 2.649294363308651
+        },
+        "look_at_geodetic": null,
+        "axes": "x east, y up, z south, metres; yaw 0 looks north (-z), positive toward east (+x); pitch up positive"
+      },
+      "agents": {
+        "on": true,
+        "ready": true,
+        "density": 1,
+        "vehicles": 89,
+        "people": 664,
+        "people_drawable": true,
+        "people_source": "rocketbox"
+      },
+      "settled": true,
+      "blocked_view": null,
+      "eye_inside_building": null,
+      "sequence": {
+        "seconds": 30.0,
+        "speed_mps": 5.6,
+        "length_m": 168.0,
+        "sim_fps": 60,
+        "written_fps": 30.0,
+        "written_frames": 901,
+        "start": [
+          2829.72900390625,
+          4.5709075927734375,
+          -2370.8857421875
+        ],
+        "end": [
+          2940.825927734375,
+          3.980792760848999,
+          -2255.95947265625
+        ],
+        "start_resolved": {
+          "eye": [
+            2829.72900390625,
+            4.5709075927734375,
+            -2370.8857421875
+          ],
+          "yaw_rad": 2.469409465789795,
+          "pitch_rad": -0.029999999329447746,
+          "yaw_deg": 141.4867402794105,
+          "pitch_deg": -1.7188733469726556,
+          "heading_deg": 141.4867402794105,
+          "tilt_deg": 88.28112665302734,
+          "forward": [
+            0.6224155426025391,
+            -0.029995499178767204,
+            0.7821120023727417
+          ],
+          "fov_y_deg": 52.0,
+          "near": 0.5,
+          "far": 4200.0,
+          "aspect": 1.7777777910232544,
+          "look_at": null,
+          "distance_to_look_at_m": null,
+          "eye_geodetic": {
+            "lat": 37.795153296378444,
+            "lon": -122.39367117000606,
+            "alt_msl_m": 4.62658494688048,
+            "drawn_ground_y": 1.9216132294647867,
+            "above_drawn_ground_m": 2.649294363308651
+          },
+          "look_at_geodetic": null,
+          "axes": "x east, y up, z south, metres; yaw 0 looks north (-z), positive toward east (+x); pitch up positive"
+        },
+        "pacing": "every frame waits for its 1/60 s slot of wall time; the camera is placed by the frame index; streaming, traffic, props, water and clouds run as in play",
+        "tile_m": 128.0,
+        "tile_crossings": [
+          {
+            "sim_frame": 900,
+            "t_s": 15.0,
+            "written_frame": 450,
+            "from": [
+              22,
+              -19
+            ],
+            "to": [
+              22,
+              -18
+            ],
+            "eye": [
+              2880.460205078125,
+              4.841938018798828,
+              -2303.93896484375
+            ]
+          }
+        ],
+        "latest_start_ms": 129724.60175,
+        "achieved_fps": 11.100242623190528
+      }
+    }
+  }
+}

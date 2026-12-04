@@ -1,0 +1,133 @@
+{
+  "schema_version": 2,
+  "build": {
+    "commit": "e76e6b81628e6d0339737a059dda5b1f55cfab0c",
+    "profile": "release",
+    "checkout_commit": "e76e6b81628e6d0339737a059dda5b1f55cfab0c",
+    "checkout_changed_tracked_files": 0
+  },
+  "binary_sha256": "aab933cd9ecac167fd6caa01c8501e9aa8308662b9dae89f2ecfc9264cdd3a10",
+  "command": [
+    "eo-app",
+    "--play",
+    "--bench",
+    "--replay-physics",
+    "keyboard-trace.json",
+    "--capture",
+    "--capture-every",
+    "5",
+    "--width",
+    "960",
+    "--height",
+    "540",
+    "--time-of-day",
+    "13",
+    "--no-crowd",
+    "--no-structures",
+    "--no-tunnels",
+    "--out",
+    "capture/keyboard-replay"
+  ],
+  "width": 960,
+  "height": 540,
+  "look_digest": "54956b001d8ec7465eaf2095947970ec5faccdffaa0caf2be776c9490712cb2e",
+  "segments": [
+    {
+      "name": "keyboard_drive",
+      "frames": 390,
+      "entry_handoff_ticks": null,
+      "rendered": true,
+      "keyboard_drive": {
+        "start_kmh": 100,
+        "left_yaw_deg": 1.2351038068827156,
+        "countersteer_yaw_deg": 2.4283837868764233,
+        "left_yaw_rate_dps": 10.773659505248496,
+        "countersteer_yaw_rate_dps": -3.5280975035032975,
+        "target_peak_mps": 15.405806541442871,
+        "chassis_peak_rise_m": 0.02801835536956787,
+        "target_peak_rise_m": 0.09143123030662537,
+        "fully_airborne_ticks": 0,
+        "near_stop_tick": 158,
+        "reverse_tick": 161,
+        "range_change_speed_mps": 0.2166427769207962,
+        "final_forward_mps": -6.231315543616944
+      },
+      "dock_to_helm": null,
+      "resident_turn": null,
+      "resident_fixture": null,
+      "distance_m": 52.248652953925756,
+      "climbed_m": 3.0428630293951784,
+      "steepest_grade_travelled": 0.08442618439887994,
+      "intersections_crossed": 0,
+      "collision_tiles_streamed": 0,
+      "player_step_ms": {
+        "median": 0.071375,
+        "p95": 0.100041,
+        "max": 0.128167,
+        "n": 390
+      },
+      "player_step_definition": "input pilot + Player::advance (fixed 1/60 s step: controller or car + Rapier world step) + collision tile pump (owner-thread insert/remove) + camera rig with its probes",
+      "collision_pump_ms": {
+        "median": 0.0052499999999999995,
+        "p95": 0.006375,
+        "max": 0.012917,
+        "n": 390
+      },
+      "fixed_step_ms": {
+        "median": 0.061583,
+        "p95": 0.089791,
+        "max": 0.117625,
+        "n": 390
+      },
+      "camera_ms": {
+        "median": 0.003959,
+        "p95": 0.0048330000000000005,
+        "max": 0.012041999999999999,
+        "n": 390
+      },
+      "tile_insert_ms_max": 0.008084,
+      "tile_remove_ms_max": 0.0,
+      "tile_cook_ms_max_worker": 66.197041,
+      "frame_cpu_ms": {
+        "median": 1.921834,
+        "p95": 109.864542,
+        "max": 234.0795,
+        "n": 390
+      },
+      "median_verdict": "PASS",
+      "max_verdict": "PASS",
+      "min_ground_gap_m": -0.15270636975765228,
+      "frames_feet_under_ground": 0,
+      "first_floor_breach": null,
+      "frames_four_wheels_down": 390,
+      "peak_physical_walkers": 0,
+      "walker_vehicle_impacts": 0,
+      "brake_hold_drift_m": null,
+      "player_step_on_cpu_ms": {
+        "median": 0.07158076310115309,
+        "p95": 0.09428905346707915,
+        "max": 0.11866329177213213,
+        "n": 390
+      },
+      "player_step_off_cpu_ms": {
+        "median": 0.0,
+        "p95": 0.004503113183963001,
+        "max": 0.017918621011843383,
+        "n": 390
+      },
+      "longest_step": {
+        "frame": 30,
+        "wall_ms": 0.128167,
+        "ran_ms": 0.11533039592512734,
+        "fixed_step_ms": 0.117625,
+        "collision_pump_ms": 0.005125,
+        "camera_ms": 0.005417
+      },
+      "thread_priority": 33
+    }
+  ],
+  "budget": {
+    "median_ms": 0.5,
+    "hitch_ms": 2.0
+  }
+}
