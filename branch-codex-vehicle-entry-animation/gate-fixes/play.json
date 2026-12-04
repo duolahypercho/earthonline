@@ -1,0 +1,97 @@
+{
+  "highway": {
+    "start_kmh": 100,
+    "left_yaw_deg": 1.2351038068827156,
+    "countersteer_yaw_deg": 2.4283837868764233,
+    "left_yaw_rate_dps": 10.773659505248496,
+    "countersteer_yaw_rate_dps": -3.5280975035032975,
+    "target_peak_mps": 15.405806541442871,
+    "chassis_peak_rise_m": 0.02801835536956787,
+    "target_peak_rise_m": 0.09143123030662537,
+    "fully_airborne_ticks": 0,
+    "near_stop_tick": 158,
+    "reverse_tick": 161,
+    "range_change_speed_mps": 0.2166427769207962,
+    "final_forward_mps": -6.231315543616944
+  },
+  "replayed_ticks": 390,
+  "input_trace_sha256": "20b91232fd67a327cb9ce4fc82b16ebfdae38971c3d5ee81aaea0d428b4031e1",
+  "van_kerb": {
+    "frames": 450,
+    "entry_handoff_ticks": 108,
+    "player_step_ms": {
+      "median": 0.06579099999999999,
+      "p95": 0.259792,
+      "max": 5.443459000000001,
+      "n": 450
+    },
+    "player_step_off_cpu_ms": {
+      "median": 0.0,
+      "p95": 0.13792569181714218,
+      "max": 5.306553397271757,
+      "n": 450
+    }
+  },
+  "fishing_dock": {
+    "frames": 420,
+    "entry_handoff_ticks": 276,
+    "dock_to_helm": {
+      "starting_dock": [
+        -142.75356404471168,
+        -0.10000000149011612,
+        -4312.821934135009
+      ],
+      "on_deck_tick": 96,
+      "at_helm_tick": 277
+    },
+    "player_step_ms": {
+      "median": 0.351541,
+      "p95": 0.703083,
+      "max": 3.57975,
+      "n": 420
+    },
+    "player_step_off_cpu_ms": {
+      "median": 0.0,
+      "p95": 0.3052175800393714,
+      "max": 3.280857882507515,
+      "n": 420
+    }
+  },
+  "npc_turn": {
+    "frames": 150,
+    "resident_turn": {
+      "travelled_m": 8.960140228271484,
+      "frames": 150,
+      "wheel_angle_rad": 0.2404724806547165,
+      "hands_turned": true
+    },
+    "player_step_ms": {
+      "median": 0.091542,
+      "p95": 0.21875,
+      "max": 0.415,
+      "n": 150
+    },
+    "player_step_off_cpu_ms": {
+      "median": 0.0,
+      "p95": 0.09638527350210921,
+      "max": 0.311424622559635,
+      "n": 150
+    }
+  },
+  "bicycle_ride": {
+    "frames": 435,
+    "entry_handoff_ticks": 52,
+    "player_step_ms": {
+      "median": 0.076708,
+      "p95": 0.11654099999999999,
+      "max": 0.2195,
+      "n": 435
+    },
+    "player_step_off_cpu_ms": {
+      "median": 0.0,
+      "p95": 0.0,
+      "max": 0.051766715086122655,
+      "n": 435
+    }
+  }
+}
