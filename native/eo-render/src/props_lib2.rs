@@ -48,6 +48,7 @@ pub mod park_botanical_atlas;
 pub mod arbor_models;
 /// The street's ground plants (eo-props `ground_plants`; `--basin-plants` .. `--wall-ivy`), after the yards' models.
 pub mod ground_plant_models;
+pub mod chain_link_models; // the chain-link fence (`--underpass-dressing`)
 mod conservatory_models;
 mod monkeyflower;
 mod tea_tree;
@@ -103,7 +104,9 @@ pub const MONKEYFLOWER_BASE: u32 = CUT_TURF + 1;
 pub const TEA_TREE_BASE: u32 = MONKEYFLOWER_BASE + 3;
 pub const WORN_TURF_BASE: u32 = TEA_TREE_BASE + 5;
 pub const VERGE_LIFE_BASE: u32 = WORN_TURF_BASE + 5;
-pub const RENDER_MODEL_COUNT: usize = VERGE_LIFE_BASE as usize + eo_landmarks::park_verge_life::FORMS.len();
+/// The chain-link fence's models (`--underpass-dressing`, `chain_link_models`), the library's last.
+pub const CHAIN_LINK_BASE: u32 = VERGE_LIFE_BASE + eo_landmarks::park_verge_life::FORMS.len() as u32;
+pub const RENDER_MODEL_COUNT: usize = CHAIN_LINK_BASE as usize + chain_link_models::COUNT as usize;
 /// A pole lamp leaves out the triangles of its light's mesh wholly below this (m over its foot):
 /// the district lights' base cover (`lampCobra-v2`, `lampBanner-v2`: 0.185 m round to 0.39 m
 /// up, wider than the mast pole). The post (one tube from 0.3 m inside the cover to its top)

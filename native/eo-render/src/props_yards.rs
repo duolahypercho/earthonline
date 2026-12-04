@@ -55,11 +55,15 @@ fn select_tag(src: &str, tag: &str, keep: bool) -> String {
 /// stripped out completely, so `pr_shade` keeps its IR budget under Apple Metal's
 /// compiler limit.
 pub fn draw_wgsl() -> String {
-    draw_wgsl_for(eo_props::yards::enabled(), eo_props::yards::plants_enabled(), eo_props::yards::wood_enabled(), eo_props::eztree::tree_crowns_enabled())
+    let chain = if eo_props::underpass::enabled() { eo_props::underpass::ChainLink::bundled().ok() } else { None };
+    draw_wgsl_for(eo_props::yards::enabled(), eo_props::yards::plants_enabled(), eo_props::yards::wood_enabled(), eo_props::eztree::tree_crowns_enabled(), chain.as_ref())
 }
 
-pub(crate) fn draw_wgsl_for(yd: bool, plants: bool, wood: bool, cr: bool) -> String {
-    let base = select_tag(&select_tag(include_str!("props_draw.wgsl"), "yd", yd), "cr", cr);
+/// `chain`: the chain-link fabric's shading (`--underpass-dressing`, props_lib2
+/// `chain_link_models`) with its sizes; None strips its `cl:` call out.
+pub(crate) fn draw_wgsl_for(yd: bool, plants: bool, wood: bool, cr: bool, chain: Option<&eo_props::underpass::ChainLink>) -> String {
+    let base = select_tag(&select_tag(&select_tag(include_str!("props_draw.wgsl"), "yd", yd), "cr", cr), "cl", chain.is_some());
+    let chain = chain.map(crate::props_lib2::chain_link_models::wgsl).unwrap_or_default();
     // (the weathering and the framing's timber come with the yards' plants, `--no-yard-plants` off.)
     let fence = if yd {
         format!("const PR_FENCE_AGED: bool = {plants};\nconst PR_YARD_WOOD: bool = {wood};\n{}", include_str!("props_yards.wgsl"))
@@ -67,7 +71,7 @@ pub(crate) fn draw_wgsl_for(yd: bool, plants: bool, wood: bool, cr: bool) -> Str
         String::new()
     };
     let crowns = if cr { CROWN_WGSL } else { "" };
-    format!("{base}\n{fence}\n{crowns}")
+    format!("{base}\n{fence}\n{crowns}\n{chain}")
 }
 
 /// `pr_fence` without `--yard-detail`: kept for `props_yards::tests` signature check.
@@ -229,18 +233,20 @@ mod tests {
             false,
         ));
         let types = crate::props::pr_types_src();
-        for yd in [false, true] {
-            for cr in [false, true] {
-                let draw = crate::look::sf_select(&super::draw_wgsl_for(yd, true, true, cr));
+        let spec = eo_props::underpass::ChainLink::bundled().unwrap();
+        for (yd, cr, cl) in [(false, false, false), (true, false, false), (false, true, false), (true, true, false), (false, false, true), (true, true, true)] {
+            {
+                let draw = crate::look::sf_select(&super::draw_wgsl_for(yd, true, true, cr, cl.then_some(&spec)));
+                assert_eq!(draw.contains("pr_chain_fabric(&s"), cl, "cl={cl}: pr_chain_fabric presence");
                 assert_eq!(draw.contains("pr_fence(&s"), yd, "yd={yd} cr={cr}: pr_fence presence");
                 assert_eq!(draw.contains("pr_yard_item(&s"), yd, "yd={yd} cr={cr}: pr_yard_item presence");
                 assert_eq!(draw.contains("pr_crown_leaves(&s"), cr, "yd={yd} cr={cr}: pr_crown_leaves presence");
                 assert_eq!(draw.contains("pr_crown_edge("), cr, "yd={yd} cr={cr}: pr_crown_edge presence");
                 let src = format!("{city}\n{types}\n{draw}");
-                let module = naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("yd={yd} cr={cr}: {}", e.emit_to_string(&src)));
+                let module = naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("yd={yd} cr={cr} cl={cl}: {}", e.emit_to_string(&src)));
                 naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
                     .validate(&module)
-                    .unwrap_or_else(|e| panic!("yd={yd} cr={cr}: {}", e.emit_to_string(&src)));
+                    .unwrap_or_else(|e| panic!("yd={yd} cr={cr} cl={cl}: {}", e.emit_to_string(&src)));
             }
         }
     }

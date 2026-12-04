@@ -1,0 +1,357 @@
+{
+ "site": "7th Street and Harrison Street under I-80, San Francisco",
+ "centre": [
+  37.77534,
+  -122.40564
+ ],
+ "rules": {
+  "siteRadiusM": 160.0,
+  "lotUnderBridgeM": 12.0,
+  "fenceAlongLotM": 3.0,
+  "fenceAlongShare": 0.6
+ },
+ "osm": {
+  "file": "SanFrancisco.osm.gz",
+  "sha256": "adf13b0a70df1c2d0134bf305a52d7589f0e8cd2d9ef3a06646102e60346c7ef"
+ },
+ "lots": [
+  {
+   "osmWay": 945537434,
+   "tags": {
+    "access": "yes",
+    "amenity": "parking",
+    "name": "7th St./Harrison Lot",
+    "operator": "SFMTA",
+    "parking": "surface",
+    "surface": "asphalt"
+   }
+  },
+  {
+   "osmWay": 945537435,
+   "tags": {
+    "amenity": "parking"
+   }
+  },
+  {
+   "osmWay": 1181904669,
+   "tags": {
+    "access": "private",
+    "amenity": "parking",
+    "parking": "surface",
+    "surface": "asphalt"
+   }
+  }
+ ],
+ "fences": [
+  {
+   "osmWay": 1181904667,
+   "points": [
+    [
+     37.7754019,
+     -122.4057518
+    ],
+    [
+     37.775426,
+     -122.4057814
+    ],
+    [
+     37.7754379,
+     -122.4057961
+    ],
+    [
+     37.7754065,
+     -122.4058369
+    ],
+    [
+     37.7754213,
+     -122.405855
+    ],
+    [
+     37.7754303,
+     -122.4058661
+    ],
+    [
+     37.7753933,
+     -122.4059143
+    ],
+    [
+     37.775531,
+     -122.4060834
+    ]
+   ],
+   "fenceType": "CL-6",
+   "evidence": "OSM fence_type=chain_link",
+   "alongLotShare": 1.0,
+   "outward": "left"
+  },
+  {
+   "osmWay": 1181904669,
+   "points": [
+    [
+     37.7750825,
+     -122.4055667
+    ],
+    [
+     37.7752702,
+     -122.4058012
+    ],
+    [
+     37.7753415,
+     -122.4057199
+    ],
+    [
+     37.7753832,
+     -122.4057697
+    ],
+    [
+     37.7754019,
+     -122.4057518
+    ],
+    [
+     37.7757076,
+     -122.4054047
+    ],
+    [
+     37.7756712,
+     -122.4053457
+    ],
+    [
+     37.7765097,
+     -122.4043111
+    ],
+    [
+     37.77635,
+     -122.4041309
+    ],
+    [
+     37.7759344,
+     -122.4046464
+    ],
+    [
+     37.775864,
+     -122.4047988
+    ],
+    [
+     37.7757171,
+     -122.4048982
+    ],
+    [
+     37.7751789,
+     -122.4054194
+    ],
+    [
+     37.7751913,
+     -122.4054352
+    ],
+    [
+     37.7750825,
+     -122.4055667
+    ]
+   ],
+   "fenceType": "CL-6",
+   "evidence": "INFERRED chain link: a lot perimeter on the I-80 right-of-way (Mapillary 7th Street imagery 2014-02-03, 2025-08-19 shows chain link there)",
+   "alongLotShare": 1.0,
+   "outward": "right"
+  },
+  {
+   "osmWay": 1271901453,
+   "points": [
+    [
+     37.7745521,
+     -122.4064795
+    ],
+    [
+     37.7744672,
+     -122.4062626
+    ],
+    [
+     37.7744315,
+     -122.4062175
+    ]
+   ],
+   "fenceType": "CL-6",
+   "evidence": "INFERRED chain link: a lot perimeter on the I-80 right-of-way (Mapillary 7th Street imagery 2014-02-03, 2025-08-19 shows chain link there)",
+   "alongLotShare": 1.0,
+   "outward": "right"
+  },
+  {
+   "osmWay": 1271901456,
+   "points": [
+    [
+     37.7745521,
+     -122.4064795
+    ],
+    [
+     37.7746061,
+     -122.4066334
+    ],
+    [
+     37.7748497,
+     -122.4065591
+    ],
+    [
+     37.7752616,
+     -122.4063032
+    ],
+    [
+     37.7752759,
+     -122.4062872
+    ],
+    [
+     37.7752849,
+     -122.4062645
+    ],
+    [
+     37.7752833,
+     -122.4062381
+    ],
+    [
+     37.7751165,
+     -122.4060074
+    ],
+    [
+     37.7750706,
+     -122.406071
+    ],
+    [
+     37.7750455,
+     -122.4060355
+    ],
+    [
+     37.7750219,
+     -122.4060022
+    ],
+    [
+     37.7750673,
+     -122.4059557
+    ],
+    [
+     37.7748317,
+     -122.4056577
+    ],
+    [
+     37.7747776,
+     -122.4056739
+    ]
+   ],
+   "fenceType": "CL-6",
+   "evidence": "INFERRED chain link: a lot perimeter on the I-80 right-of-way (Mapillary 7th Street imagery 2014-02-03, 2025-08-19 shows chain link there)",
+   "alongLotShare": 0.96,
+   "outward": "right",
+   "windscreen": [
+    {
+     "segment": 6,
+     "streetSide": "left"
+    },
+    {
+     "segment": 8,
+     "streetSide": "left"
+    },
+    {
+     "segment": 9,
+     "streetSide": "left"
+    },
+    {
+     "segment": 11,
+     "streetSide": "left"
+    }
+   ],
+   "windscreenEvidence": "Mapillary image by marker_geo1, 2025-08-19, 7th Street under I-80 looking northwest: black windscreen on the chain link on the southwest side (viewed, not downloaded)"
+  },
+  {
+   "osmWay": 1271901459,
+   "points": [
+    [
+     37.7733376,
+     -122.4062882
+    ],
+    [
+     37.7733584,
+     -122.4063204
+    ],
+    [
+     37.7733424,
+     -122.4063441
+    ],
+    [
+     37.7733277,
+     -122.4063657
+    ],
+    [
+     37.7732494,
+     -122.4062926
+    ],
+    [
+     37.7731506,
+     -122.4064251
+    ],
+    [
+     37.7731827,
+     -122.4066182
+    ],
+    [
+     37.7738191,
+     -122.4065001
+    ],
+    [
+     37.7740287,
+     -122.406421
+    ],
+    [
+     37.7743182,
+     -122.4062758
+    ],
+    [
+     37.7744315,
+     -122.4062175
+    ]
+   ],
+   "fenceType": "CL-6",
+   "evidence": "INFERRED chain link: a lot perimeter on the I-80 right-of-way (Mapillary 7th Street imagery 2014-02-03, 2025-08-19 shows chain link there)",
+   "alongLotShare": 0.97,
+   "outward": "left"
+  }
+ ],
+ "gates": [
+  {
+   "osmNode": 10975605830,
+   "lat": 37.775426,
+   "lon": -122.4057814,
+   "fenceWay": 1181904667,
+   "vertex": 1,
+   "tags": {
+    "barrier": "gate"
+   }
+  },
+  {
+   "osmNode": 10975605834,
+   "lat": 37.7754213,
+   "lon": -122.405855,
+   "fenceWay": 1181904667,
+   "vertex": 4,
+   "tags": {
+    "barrier": "gate"
+   }
+  },
+  {
+   "osmNode": 5435466347,
+   "lat": 37.7750455,
+   "lon": -122.4060355,
+   "fenceWay": 1271901456,
+   "vertex": 9,
+   "tags": {
+    "barrier": "gate"
+   }
+  },
+  {
+   "osmNode": 11811112204,
+   "lat": 37.7733424,
+   "lon": -122.4063441,
+   "fenceWay": 1271901459,
+   "vertex": 2,
+   "tags": {
+    "barrier": "gate"
+   }
+  }
+ ]
+}

@@ -1339,6 +1339,13 @@ impl PropLibrary {
             if eo_props::yards::backs_enabled() {
                 crate::props_lib2::yard_backs::cook(&mut out); // the houses' backs (`--no-yard-stairs`: the library as before)
             }
+            if eo_props::underpass::enabled() {
+                // the chain-link fence (`--underpass-dressing`; off: the library as before)
+                match eo_props::underpass::ChainLink::bundled() {
+                    Ok(spec) => crate::props_lib2::chain_link_models::cook(&mut out, &spec),
+                    Err(e) => out.missing.push(format!("chain-link fence: {e:#}")),
+                }
+            }
             // the ground plants (`--basin-plants` .. `--wall-ivy`; none on: the library as before)
             crate::props_lib2::ground_plant_models::cook(&mut out);
             // (`--arbor`) the arbor trees, the library's last meshes (off: the library as before)

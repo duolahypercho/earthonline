@@ -1226,7 +1226,9 @@ impl PropsRuntime {
                         eprintln!("props2: {} boats moored", boats.len());
                     }
                     eprintln!("props2: library ready in {library_ms:.0} ms ({} meshes, {} tree species, {} sign variants)", lib.meshes.len(), facts.species, facts.sign_variants);
-                    let fences = crate::yards::fence_instances(&world); // `--yard-detail`
+                    let mut fences = crate::yards::fence_instances(&world); // `--yard-detail`
+                    // the 7th & Harrison underpass's chain-link fences (`--underpass-dressing`), in the same block.
+                    fences.extend(crate::underpass::instances(&world, &eo_data::geo::GeoFrame::of_city(&city.meta)));
                     Ok(Loaded { world, lib, source, facts, wire_look, boats, fences, ti })
                 })();
                 let _ = tx.send(r.map_err(|e| format!("{e:#}")));

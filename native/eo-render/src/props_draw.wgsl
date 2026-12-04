@@ -1592,6 +1592,17 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
         pr_yard_item(&s, inst, m.params.w, in.local, in.uv, dlx, dly); // the yards' objects and back stairs (props_yards.wgsl)
     }
 // yd:end
+// cl:on+
+    if (inst.model == PR_CHAIN_FABRIC) {
+        pr_chain_fabric(&s, inst, in.local, in.world, in.clip.xy, dlx, dly); // chain-link fabric (props_lib2 chain_link_models.rs, `--underpass-dressing`)
+    }
+    if (inst.model == PR_CHAIN_SCREEN) {
+        pr_windscreen(&s, inst, in.local, dlx, dly); // its black windscreen
+    }
+    if (inst.model >= PR_CHAIN_FABRIC && inst.model <= PR_CHAIN_SCREEN) {
+        s.ao = s.ao * pr_chain_sky(inst); // the sky past the decks overhead
+    }
+// cl:end
     m.emissive = vec4<f32>(0.0);
 // sl:on+
     // (`--signal-light`) a lens's, a face's or a lit visor's pixel, marked for the bounce (`PR_SL_AO_MARK`).

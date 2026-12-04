@@ -3930,6 +3930,60 @@
     {"id": "tubular-marker", "topic": "pavement markings", "value": {"minHeight": 28, "minWidth": 2}, "unit": "in", "metricValue": {"minHeight": 0.711, "minWidth": 0.051}, "condition": "Tubular markers for permanent installations: at least 28 in high and 2 in wide facing road users, affixed to the pavement; normally spaced no greater than N (Section 3B.14: N is one broken line segment plus its gap; where supplementing channelizing or edge lines, raised markers no greater than N/2, Section 3B.16 B.1). Channelizing devices for bicycle facilities should be tubular markers (Section 9E.17 para 04).", "source": "FHWA MUTCD 11th Edition (2023), the base text of the California MUTCD 2026 Edition; read from the FHWA PDF text extracted 2026-11-25; California amendments to these sections not re-checked", "section": "Section 3I.02 paras 01-02, p. 632; Section 3B.16 para 01 B.1, p. 570; Section 9E.17 para 04, p. 1110", "url": "https://mutcd.fhwa.dot.gov/pdfs/11th_Edition/part3.pdf", "quote": "Tubular markers for permanent installations shall be a minimum of 28 inches in height and shall be a minimum of 2 inches wide facing road users.", "applicability": "binding statewide", "confidence": "secondary"},
     {"id": "shared-use-path-center-line", "topic": "pavement markings", "value": {"segment": 3, "gap": 9}, "unit": "ft", "metricValue": {"segment": 0.914, "gap": 2.743}, "condition": "Two directions of bicycle travel on one facility: a broken yellow center line where passing is permitted, a solid yellow one where it is not; broken lines on shared-use paths a nominal 3 ft segment with a 9 ft gap", "source": "FHWA MUTCD 11th Edition (2023), the base text of the California MUTCD 2026 Edition; read from the FHWA PDF text extracted 2026-11-25; California amendments to these sections not re-checked", "section": "Section 9E.13 paras 01-02, p. 1105; Figure 9E-13", "url": "https://mutcd.fhwa.dot.gov/pdfs/11th_Edition/part9.pdf", "quote": "Broken lines used on shared-use paths should have a nominal 3-foot segment with a 9-foot gap.", "applicability": "guidance", "confidence": "secondary"},
     {"id": "separated-bike-lane-buffer", "topic": "bike lane width", "value": {"chevronsRequiredFromFt": 2, "chevronSpacingMinFt": 10}, "unit": "ft", "metricValue": {"chevronsRequiredFrom": 0.61, "chevronSpacingMin": 3.048}, "condition": "Separated (Class IV) bicycle lane: the marked buffer bounded by solid longitudinal lines; a buffer 2 ft or wider shall carry chevron or diagonal markings unless a raised island or other physical divider, or an on-street parking lane, occupies most of it; their spacing should be 10 ft or more. Directional arrows shall be used with the bicycle lane symbol, downstream of it (para 11).", "source": "FHWA MUTCD 11th Edition (2023), the base text of the California MUTCD 2026 Edition; read from the FHWA PDF text extracted 2026-11-25; California amendments to these sections not re-checked", "section": "Section 9E.07 paras 11, 14-16, p. 1098; Figure 9E-7", "url": "https://mutcd.fhwa.dot.gov/pdfs/11th_Edition/part9.pdf", "quote": "A marked buffer space that is 2 feet or wider for a separated bicycle lane, including those buffer spaces where tubular markers are provided, shall use chevron or diagonal markings within the buffer, unless physical separation is provided that occupies the majority of the buffer space", "applicability": "binding statewide", "confidence": "secondary"},
-    {"id": "colored-pavement-green-chromaticity", "topic": "pavement markings", "value": {"daytimeCorners": [[0.026, 0.399], [0.166, 0.364], [0.286, 0.446], [0.207, 0.771]]}, "unit": "CIE 1931 xy (D65, 2 degree observer, 45/0 geometry)", "metricValue": {"daytimeCorners": [[0.026, 0.399], [0.166, 0.364], [0.286, 0.446], [0.207, 0.771]]}, "condition": "Green colored pavement (bike lanes, extensions, boxes) must fall inside the green daytime chromaticity box of 23 CFR 655 Subpart F Appendix Table 1, which MUTCD Section 3H.01 para 06 names as the acceptable colors for traffic control devices (chromaticity only; the table's luminance factors are for retroreflective sheeting)", "source": "23 CFR Part 655 Subpart F, Appendix, Table 1 (Daytime Color Specification Limits), Code of Federal Regulations 2024 edition (govinfo XML retrieved 2026-11-25); FHWA MUTCD 11th Edition Section 3H.01 para 06, p. 622", "section": "23 CFR 655 Subpart F Appendix Table 1 (Green); MUTCD 11th Ed. Section 3H.01 para 06", "url": "https://www.govinfo.gov/content/pkg/CFR-2024-title23-vol1/xml/CFR-2024-title23-vol1-part655.xml", "quote": "Green 0.026 0.399 0.166 0.364 0.286 0.446 0.207 0.771", "applicability": "binding statewide", "confidence": "primary-source-checked"}
+    {"id": "colored-pavement-green-chromaticity", "topic": "pavement markings", "value": {"daytimeCorners": [[0.026, 0.399], [0.166, 0.364], [0.286, 0.446], [0.207, 0.771]]}, "unit": "CIE 1931 xy (D65, 2 degree observer, 45/0 geometry)", "metricValue": {"daytimeCorners": [[0.026, 0.399], [0.166, 0.364], [0.286, 0.446], [0.207, 0.771]]}, "condition": "Green colored pavement (bike lanes, extensions, boxes) must fall inside the green daytime chromaticity box of 23 CFR 655 Subpart F Appendix Table 1, which MUTCD Section 3H.01 para 06 names as the acceptable colors for traffic control devices (chromaticity only; the table's luminance factors are for retroreflective sheeting)", "source": "23 CFR Part 655 Subpart F, Appendix, Table 1 (Daytime Color Specification Limits), Code of Federal Regulations 2024 edition (govinfo XML retrieved 2026-11-25); FHWA MUTCD 11th Edition Section 3H.01 para 06, p. 622", "section": "23 CFR 655 Subpart F Appendix Table 1 (Green); MUTCD 11th Ed. Section 3H.01 para 06", "url": "https://www.govinfo.gov/content/pkg/CFR-2024-title23-vol1/xml/CFR-2024-title23-vol1-part655.xml", "quote": "Green 0.026 0.399 0.166 0.364 0.286 0.446 0.207 0.771", "applicability": "binding statewide", "confidence": "primary-source-checked"},
+    {
+      "id": "chain-link-fence-cl6",
+      "topic": "fences",
+      "value": {
+        "fabricHeight": 6,
+        "postSpacingMax": 10,
+        "linePostOd": 2.38,
+        "gatePostOd": 3.5,
+        "braceOd": 2.38,
+        "braceBelowTop": 1,
+        "fabricClearanceMax": 2,
+        "gateWidthMax": 12
+      },
+      "unit": "ft (fabricHeight, postSpacingMax, braceBelowTop, gateWidthMax); in (linePostOd, gatePostOd, braceOd, fabricClearanceMax)",
+      "metricValue": {
+        "fabricHeight": 1.829,
+        "postSpacingMax": 3.048,
+        "linePostOd": 0.0605,
+        "gatePostOd": 0.0889,
+        "braceOd": 0.0605,
+        "braceBelowTop": 0.305,
+        "fabricClearanceMax": 0.051,
+        "gateWidthMax": 3.658
+      },
+      "condition": "Type CL-6 chain link fence, 6 ft fabric, not slatted (Typical Member Dimensions and Gate Post rows 6'-0\" NO): round-pipe line posts at 10 ft Max, top and bottom tension wires, the brace 1 ft under the top at braced line posts; fences on State right-of-way such as the lots under the I-80 viaduct in SoMa",
+      "source": "Caltrans 2026 Standard Plans (plans approval date 2026-09-18; sheet dated 7-1-26)",
+      "section": "Standard Plan A85 Chain Link Fence, book p. 157: Typical Member Dimensions and Gate Post tables; Corner Post (2\" Max fabric clearance); Chain Link Gate Installation; Braced Line Post Installation (Type CL-6 = 6'-0\")",
+      "url": "https://dot.ca.gov/-/media/dot-media/programs/design/documents/2026-standard-plans_locked-final-a11y.pdf",
+      "quote": "Maximum Gate Width is 12'-0\"",
+      "applicability": "state highway only",
+      "confidence": "primary-source-checked"
+    },
+    {
+      "id": "chain-link-fabric",
+      "topic": "fences",
+      "value": {
+        "mesh": 2,
+        "wireDiameter": 0.148,
+        "tensionWire": 0.177
+      },
+      "unit": "in",
+      "metricValue": {
+        "mesh": 0.0508,
+        "wireDiameter": 0.00376,
+        "tensionWire": 0.0045
+      },
+      "condition": "Chain link fabric over 60 in wide: 2 in mesh, Gauge 9 (0.148 in steel wire gauge), hot-dipped galvanized, stretched on the outward side of the posts; the bottom tension wire 7 Gage (0.177 in), A85's top tension wire taken alike. Caltrans A85 leaves the fabric to Standard Specifications Section 80 (not read); this is a Bay Area city's adopted specification",
+      "source": "City of Daly City Standard Specifications, Section 02445 Fences and Gates (06/23/03)",
+      "section": "2.01 Fabric, A; 2.02 Posts and Rails, C; 3.02 Fence Fabric, A",
+      "url": "https://www.dalycity.org/DocumentCenter/View/1633/02445-Fences-and-Gates-PDF",
+      "quote": "Gauge 9 for over sixty inches (60\") wide",
+      "applicability": "local agency standard",
+      "confidence": "secondary"
+    }
   ]
 }

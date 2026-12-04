@@ -398,10 +398,16 @@ pub(crate) fn pr_types_src() -> String {
 }
 
 pub(crate) fn pr_types_src_with(birds: bool, bank_flowers: bool, verge_life: bool) -> String {
+    // the chain-link fabric (props_lib2.rs `CHAIN_LINK_BASE`, `--underpass-dressing`): sheared along its length by its grade.
+    let chain = format!(
+        "const PR_CHAIN_FABRIC: u32 = {}u;\nconst PR_CHAIN_SCREEN: u32 = {}u;\n",
+        crate::props_lib2::CHAIN_LINK_BASE + crate::props_lib2::chain_link_models::FABRIC,
+        crate::props_lib2::CHAIN_LINK_BASE + crate::props_lib2::chain_link_models::WINDSCREEN
+    );
     let boats = crate::props_lib2::BOAT_BASE..crate::props_lib2::SIGN_MODEL_BASE;
     let verge_base = crate::props_lib2::VERGE_LIFE_BASE;
     let blackbird_base = verge_base + eo_landmarks::park_verge_life::Form::Cock as u32;
-    format!(
+    chain + &format!(
         "const PR_VERGE_LIFE: bool = {verge_life};\nconst PR_VERGE_BASE: u32 = {verge_base}u;\nconst PR_BLACKBIRD: u32 = {blackbird_base}u;\nconst PR_BIRDS: bool = {birds};\nconst PR_BANK_FLOWERS: bool = {bank_flowers};\nconst PR_HUMMINGBIRD: u32 = {}u;\nconst PR_MONKEYFLOWER_BASE: u32 = {}u;\nconst PR_WORN_TURF_BASE: u32 = {}u;\n{}\n{}\nconst PR_BOAT_START: u32 = {}u;\nconst PR_BOAT_END: u32 = {}u;\n// the rear-yard fence (props_lib2.rs `YARD_FENCE`, `--yard-detail`): sheared along its length (local +Z) by its grade.\nconst PR_YARD_FENCE: u32 = {}u;\n// the yards' objects and the houses' backs (props_lib2.rs `YARD_ITEM_BASE` .. the end of `YARD_BACK_BASE`'s).\nconst PR_YARD_ITEM_BASE: u32 = {}u;\nconst PR_YARD_ITEM_END: u32 = {}u;\n{}",
         crate::props_lib2::HUMMINGBIRD,
         crate::props_lib2::MONKEYFLOWER_BASE,
@@ -1711,7 +1717,9 @@ impl PropsGpu {
         for (id, m) in lib.models.iter().enumerate() {
             let id = id as u32;
             let is_boat = id >= crate::props_lib2::BOAT_BASE && id < crate::props_lib2::SIGN_MODEL_BASE;
-            let is_yard = id >= crate::props_lib2::YARD_FENCE && id < yard_end;
+            // (the chain-link fence, `--underpass-dressing`, is drawn in the yards' off-street block too)
+            let chain = crate::props_lib2::CHAIN_LINK_BASE..crate::props_lib2::CHAIN_LINK_BASE + crate::props_lib2::chain_link_models::COUNT;
+            let is_yard = (id >= crate::props_lib2::YARD_FENCE && id < yard_end) || chain.contains(&id);
             let is_veg = id >= veg_start && id < veg_end;
             // Conservative per-unit-scale half-extent covering model radius, center offset,
             // slope shear/lean, wind sway and boat roll (`pr_sphere` in props_cull.wgsl).

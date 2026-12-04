@@ -112,7 +112,8 @@ carries its sources under `meta.sources`.
 - **OpenStreetMap**: © OpenStreetMap contributors, Open Database License
   (ODbL) 1.0, https://www.openstreetmap.org/copyright. Used in
   `sf-city.json.gz`, `sf-lots-parks.json.gz`, `sf-map-citywide.json.gz`,
-  `building-metadata/` and the [traffic stop controls](native/eo-data/data/sf-traffic-stops.NOTICE.txt),
+  `building-metadata/`, the [traffic stop controls](native/eo-data/data/sf-traffic-stops.NOTICE.txt)
+  and the [7th & Harrison underpass site](native/eo-props/data/underpass-7th-harrison.NOTICE.txt),
   and through the street grades of `native/assets/sf-decks-v1.json`.
   These are Derivative Databases of OpenStreetMap and
   are offered under the ODbL; publishing a modified version of them obliges

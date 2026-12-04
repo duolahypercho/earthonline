@@ -26,6 +26,7 @@ mod bench;
 mod boat_interiors;
 mod boats; // the moored boats' poses each frame (on the drawn sea, the physics near the player)
 mod yards; // the measured rear-yard fences' block of the props arena (`--yard-detail`)
+mod underpass; // the 7th & Harrison underpass's fences, in the same block (`--underpass-dressing`)
 mod dive_sites;
 mod environment;
 mod ocean_habitat;
@@ -1167,6 +1168,8 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             "--low-camera" | "--default-camera" => {}
             // canonical groups 18 & 26: rear yards (`--yard-detail`), distant tree crowns (`--tree-crowns`) & per-species distant forms (`--species-lod`), applied in `roofs_flags`
             "--yard-detail" | "--no-yard-detail" | "--tree-crowns" | "--no-tree-crowns" | "--species-lod" | "--no-species-lod" => {}
+            // the 7th & Harrison underpass dressing (eo-props `underpass`, eo-app underpass.rs), applied in `roofs_flags`
+            "--underpass-dressing" | "--no-underpass-dressing" => {}
             "--no-external" => {} // read by `external_flag` (main): the optional sets only from their variables
             // the Golden Gate photo-realism pass's switches, each read by its crate from the command line
             // (the bridges' own are in eo_landmarks::suspension::SWITCHES, above).
@@ -1292,6 +1295,7 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --arbor              Generated hero street-tree species, their own branching and leaf cards (--leaf-pbr two-faced leaves)\n\
     --tree-impostors     Distant trees as octahedral impostors of the near forms (--no-tree-impostor-shadow)\n\
     --yard-detail        Measured rear yards, fences, plantings & back stairs (requires EO_PARCELS_DIR)\n\
+    --underpass-dressing The 7th & Harrison lots under I-80 dressed: OSM fences as Caltrans A85 chain link\n\
     --water-detail       Ocean wind texture, anisotropic lean & waterfront quay detail (--water-wind-texture, --water-lean)\n\
     --underwater-habitats Coastal & Bay seabed habitats, kelp reefs, Aquatic Park cove, intertidal rock & dive optics (--dive-site, --start-underwater)\n\
     --golden-gate-park-all Golden Gate Park at 1:1 scale with all 26 --park-* layers (later --no-park-* flags override individual layers)\n\
@@ -2698,6 +2702,8 @@ fn roofs_flags() {
     eo_props::eztree::crown::set_tree_crowns_enabled(has("--tree-crowns") && !has("--no-tree-crowns"));
     // `--species-lod` (off by default): each street species' own window and far forms; the last wins.
     eo_props::eztree::set_species_lod_enabled(last_switch("species-lod").unwrap_or(false));
+    // `--underpass-dressing` (off by default): the 7th & Harrison underpass's chain-link fences; the last wins.
+    eo_props::underpass::set_enabled(last_switch("underpass-dressing").unwrap_or(false));
 }
 
 /// `--no-external`: the optional sets are read only from the folders their
