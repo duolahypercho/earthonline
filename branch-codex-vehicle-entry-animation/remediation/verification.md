@@ -1,21 +1,21 @@
 # Vehicle playtest and release verification
 
-The game code in this pass is `e76e6b81`. The following commit, `2ab7ce79`, changes the controls and switch documentation. The new roadway replay, vehicle scenes and corridor captures ran from a clean release checkout. The bicycle and glazing comparisons identify their own code revisions in their source records.
+The final release is `a24e1ca6`. The highway, entry scenes and corridor use the clean `e76e6b81` release. Commit `2ab7ce79` clarified the controls, and the final commit marks the two close motor-yacht instrument panels. The installed-driver playback and all frame-cost tables use the final release. The bicycle and glazing comparisons identify their own code revisions in their source records.
 
 ## Fresh installation
 
-The macOS arm64 zip was extracted into a new directory. The bundled launcher lists 821 optional files in four pinned manifests, totaling 864.6 MB. The first installation fetched and verified all four packs from their published sources. A deliberately damaged file was restored on a subsequent run. The final archive reused these individually verified downloads. With the source checkout, build directory and network access denied, its launcher rechecked all 821 files with zero requests, the packaged bicycle simulation finished, and both stations decoded nonzero stereo samples from both credited tracks. The launcher's archive test also checks Unix executable bits before extraction.
+The macOS arm64 zip was extracted into a new directory. The bundled launcher lists 821 optional files in four pinned manifests, totaling 864.6 MB. The first installation fetched and verified all four packs from their published sources. A deliberately damaged file was restored on a subsequent run. The final archive reused these individually verified downloads. With the source checkout, build directory and network access denied, its launcher rechecked all 821 files with zero requests, the packaged bicycle completed its ride and both stations decoded nonzero stereo samples from both credited tracks. The installed build also drew a stationary resident for 90 frames and a moving, steering resident for 150 frames. [Installed resident measurements](installed-drivers.json) The launcher's archive test also checks Unix executable bits before extraction.
 
 | File | Bytes | SHA-256 |
 | --- | ---: | --- |
-| macOS arm64 playtest zip | 529094647 | `29ec9afe47af90447145ee02c4aceebe2b8091a17cf13866d4f9c945c6ad9951` |
-| eo-app in this archive | 83349848 | `aab933cd9ecac167fd6caa01c8501e9aa8308662b9dae89f2ecfc9264cdd3a10` |
+| macOS arm64 playtest zip | 529106914 | `18d2286ef74a4faae5af6177e8d2dbd6a632e7840f8a1a6e229f409658046d04` |
+| eo-app in this archive | 83357960 | `86ecb91cf6b0b2818ac35d65d70db12d49fe5fdb524348eaccee9c54d7f6e6a6` |
 
 On macOS, run `./play-vehicles.command` from the unpacked folder. Windows has `play-vehicles.bat` and Linux has `./play-vehicles.sh`. The street start puts the player beside a bicycle and car. Use `--drive-boat` for the marina and `--bicycle-color red` or `--bicycle-color blue` for an explicit frame color. Press F to enter or board. Walk to a boat's wheel and press F to take the helm. In a moving car, hold S to brake, keeping it held to select reverse near rest.
 
 ```sh
 scripts/release/package.sh macos-arm64 release-out
-python3 scripts/release/check-package.py release-out/EarthOnline-e76e6b81-macos-arm64.zip
+python3 scripts/release/check-package.py release-out/EarthOnline-a24e1ca6-macos-arm64.zip
 ./play-vehicles.command --dry-run
 ./play-vehicles.command --install-only
 ```
@@ -45,7 +45,7 @@ eo-app --play --bench --segments bicycle_ride --vehicle-entry --vehicle-occupant
 
 ## Tests and provenance
 
-The release build, asset lock, whitespace check and nine-file Blender reproduction passed. Blender 5.3.0 independently rebuilt eight walkable boat GLBs plus their provenance byte-for-byte. The asset lock contains 251 entries and 244 distinct objects. The release renderer unit suite passed 446 tests with one ignored. All 89 agent tests passed. The separate simulation suite passed 208 tests. Four palm tests verified surveyed positions, species proportions and the original triangle count.
+The nine-crate release run reported 1,417 passed, three failed and four ignored. The separate simulation suite adds 208 passes, for 1,625 passes across the ten crates. The release build, asset lock, whitespace check and nine-file Blender reproduction passed. Blender 5.3.0 independently rebuilt eight walkable boat GLBs plus their provenance byte-for-byte. The asset lock contains 251 entries and 244 distinct objects. The release renderer unit suite passed 446 tests with one ignored. All 89 agent tests passed. Four palm tests verified surveyed positions, species proportions and the original triangle count.
 
 ```sh
 cargo build --release --offline
@@ -61,7 +61,17 @@ git diff --check origin/main...HEAD
 
 The feature-off population test produced the same six simulation/render hash pairs on clean main as on this branch. Both differed from the test's stored values. The Metal occlusion and frame-budget tests also failed. The renderer unit-suite draw-range failure reported in the earlier review has been repaired. The repository's existing thresholds and population fingerprints are intact.
 
+## Fleet size and instrument faces
+
+The Blender workshop contains eight collections, each with its own hull and individual fittings. The complete longitudinal mesh extents in metres are 3.37 for the personal watercraft, 10.52 for the sailing yachts, 12.68 for the fishing boats and 13.28 for the motor yachts. Bounding boxes include projecting equipment. Deck collision, access points, clearances and all eight sets of routes match the exported physical geometry. There are five routes per motor yacht, four per sailing yacht, two per fishing boat and one aft access point per personal watercraft. The real character controller and close-model loader passed their focused tests on the final export. [Dimensions and source hashes](fleet-scale.json)
+
+The two fishing boats have separately modeled drinkware, including a rolled enamel rim and handle, a collapsible cup, a steel flask and a spouted coffee pot. The motor-yacht panels identify RPM, fuel and oil pressure in the skipper's direction of view. The original strokes mark a 0–4,000 RPM diesel tachometer, E–½–F fuel gauge and 0–80 psi oil gauge. The scales follow the manufacturer's published instrument ranges. On each yacht the close export adds 272 triangles and 18,144 bytes. The printed scales and displayed positions are static. [Instrument range reference](https://fariabeede.com/site_manuals/Faria_Beede-fm-002-0001-catalog-2020-Aftermarket.pdf#page=13) · [Matched Blender instrument views](yacht-dials.jpg) · [In-game helm at the driving handoff](yacht-helm-in-game.jpg) · [Fishing-boat fittings](boat-cabin-fittings.jpg)
+
+The final eight GLBs and their provenance matched a second independent Blender build byte-for-byte. All recorded hull bounds and collision, boarding and helm records match the preceding export. Both loader tests and all eight boat-control tests passed against the final data.
+
 ## Corridor
+
+The corridor ran with the optional scanned-surface set installed. Its startup loaded 51 material sets. The four vehicle-launcher packs cover people, movement and radio, and the unpacked vehicle check used the built-in surface fallback.
 
 The Ferry Building run contains nine 2560 × 1440 stills for seven categories, including three character poses, and one moving category. The off/on pairs use the same clean binary, camera, world time, weather, population and look settings apart from the two named feature switches. All stills settled and all eight categories met the native capture checks. The 30-second path travels 168 m at 5.6 m/s and crosses a 128 m tile boundary at 15 s. The quick public preview samples the 30 Hz image sequence. Native capture speed includes GPU readback and PNG I/O.
 
@@ -71,3 +81,14 @@ The daylight comparison removes the diagonal cosmetic grid from the tram track b
 eo-app --scene-cards --play-look --vehicle-occupants --card8-fps 30 --no-palm-leaflets --no-walk-scoring --out control
 eo-app --scene-cards --play-look --vehicle-occupants --card8-fps 30 --palm-leaflets --walk-scoring --out candidate
 ```
+
+A second matched run saved every simulation frame of both 30-second clips, with 1,801 indexed sources per side including the endpoint. Each 2560 × 1440 review movie plays 1,800 frames at 60 FPS and crosses the tile boundary at 15 s. All scene categories are present. Five locally prepared, randomly labeled review packets contain the nine full-resolution stills and movie on each side and a blank score form. No reviewers were contacted and no scores have been collected.
+
+```sh
+eo-app --scene-cards --shots-only card8-traversal --play-look --vehicle-occupants --card8-fps 60 --no-palm-leaflets --no-walk-scoring --out control-60
+eo-app --scene-cards --shots-only card8-traversal --play-look --vehicle-occupants --card8-fps 60 --palm-leaflets --walk-scoring --out candidate-60
+```
+
+The archive supplied the regular fleet for the driver and bicycle playtests. The two optional traffic bodies named `roboCab` and `urbanUtility` have catalog receipts without shipped mesh files, so traffic uses the available bodies. [Installed-game captures](installed-resident.jpg)
+
+The five-run controlled cabin measurements and the complete on/off city benchmark use the same `a24e1ca6` release on this shared Mac. [Frame costs for all 19 city paths](frame-times.md) · [Measurements](measurements.json)

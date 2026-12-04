@@ -1,0 +1,10 @@
+{
+  "build": "a24e1ca610d2c9bd1083fcad040670311807fe31",
+  "archive_file": "EarthOnline-a24e1ca6-macos-arm64.zip",
+  "archive_sha256": "18d2286ef74a4faae5af6177e8d2dbd6a632e7840f8a1a6e229f409658046d04",
+  "archive_bytes": 529106914,
+  "binary_sha256": "86ecb91cf6b0b2818ac35d65d70db12d49fe5fdb524348eaccee9c54d7f6e6a6",
+  "binary_bytes": 83357960,
+  "pinned_files": 821,
+  "first_download_megabytes": 864.6
+}

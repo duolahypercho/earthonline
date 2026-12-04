@@ -1,0 +1,913 @@
+{
+  "build": "a24e1ca610d2c9bd1083fcad040670311807fe31",
+  "adapter": {
+    "name": "Apple M5 Ultra",
+    "backend": "Metal",
+    "device_type": "IntegratedGpu",
+    "driver": "",
+    "driver_info": ""
+  },
+  "resolution": [
+    1920,
+    1080
+  ],
+  "units": "ms",
+  "medium_city_run_count_per_setting": 1,
+  "shared_host": true,
+  "city": {
+    "off": {
+      "street_walk": {
+        "median": 5.848458,
+        "p95": 7.0623320000000005,
+        "p99": 7.488625,
+        "min": 4.443708,
+        "max": 8.086708,
+        "n": 720
+      },
+      "elevated_sweep": {
+        "median": 6.619875,
+        "p95": 7.450417,
+        "p99": 7.879583,
+        "min": 5.928417,
+        "max": 9.218459,
+        "n": 720
+      },
+      "city_overview": {
+        "median": 7.023833,
+        "p95": 7.457542,
+        "p99": 7.697625,
+        "min": 6.287209,
+        "max": 9.185541,
+        "n": 720
+      },
+      "authored_street": {
+        "median": 6.247124,
+        "p95": 6.896749,
+        "p99": 7.292833,
+        "min": 5.139916,
+        "max": 9.085708,
+        "n": 720
+      },
+      "kit_street": {
+        "median": 6.115791000000001,
+        "p95": 8.335208,
+        "p99": 8.893084,
+        "min": 5.277793,
+        "max": 9.730666,
+        "n": 720
+      },
+      "drive": {
+        "median": 5.9045000000000005,
+        "p95": 6.820791,
+        "p99": 7.51925,
+        "min": 3.907833,
+        "max": 23.787374,
+        "n": 13396
+      },
+      "sidewalk_walk": {
+        "median": 6.913625,
+        "p95": 8.121125000000001,
+        "p99": 8.877083,
+        "min": 5.686834,
+        "max": 9.548376000000001,
+        "n": 720
+      },
+      "waterfront": {
+        "median": 6.6995830000000005,
+        "p95": 7.4732069999999995,
+        "p99": 7.817667,
+        "min": 5.099,
+        "max": 8.420833,
+        "n": 720
+      },
+      "bay": {
+        "median": 8.475084,
+        "p95": 9.04475,
+        "p99": 9.247334,
+        "min": 7.638292,
+        "max": 9.460416,
+        "n": 720
+      },
+      "bay_dive": {
+        "median": 5.848374,
+        "p95": 6.900417000000001,
+        "p99": 7.070875,
+        "min": 4.251916,
+        "max": 7.2355,
+        "n": 720
+      },
+      "bay_bridge": {
+        "median": 6.827833,
+        "p95": 7.666458,
+        "p99": 8.067499999999999,
+        "min": 5.99775,
+        "max": 8.448540999999999,
+        "n": 720
+      },
+      "golden_gate": {
+        "median": 6.99275,
+        "p95": 7.366583,
+        "p99": 7.521249,
+        "min": 6.5665000000000004,
+        "max": 8.330376000000001,
+        "n": 720
+      },
+      "park": {
+        "median": 5.61525,
+        "p95": 6.3084999999999996,
+        "p99": 6.710082,
+        "min": 4.7001669999999995,
+        "max": 7.095292,
+        "n": 720
+      },
+      "turn_around": {
+        "median": 5.928291,
+        "p95": 6.409208,
+        "p99": 8.095042,
+        "min": 5.537458,
+        "max": 13.598916000000001,
+        "n": 2599
+      },
+      "turn_around_authored": {
+        "median": 4.942333,
+        "p95": 6.411041,
+        "p99": 6.57875,
+        "min": 4.520124,
+        "max": 7.819624000000001,
+        "n": 3119
+      },
+      "rain_street_walk": {
+        "median": 7.118791,
+        "p95": 8.682958,
+        "p99": 9.162333,
+        "min": 4.743416,
+        "max": 9.813208,
+        "n": 720
+      },
+      "fog_elevated_sweep": {
+        "median": 8.842,
+        "p95": 9.684709,
+        "p99": 9.977708,
+        "min": 7.698793,
+        "max": 10.5305,
+        "n": 720
+      },
+      "night_kit_street": {
+        "median": 6.754333,
+        "p95": 8.718499000000001,
+        "p99": 9.521999999999998,
+        "min": 5.710666,
+        "max": 10.552208,
+        "n": 720
+      },
+      "night_waterfront": {
+        "median": 7.738041000000001,
+        "p95": 8.593334,
+        "p99": 9.155249999999999,
+        "min": 5.378876,
+        "max": 9.636583,
+        "n": 720
+      }
+    },
+    "on": {
+      "street_walk": {
+        "median": 6.024209,
+        "p95": 7.01825,
+        "p99": 7.425000000000001,
+        "min": 4.55125,
+        "max": 7.984208,
+        "n": 720
+      },
+      "elevated_sweep": {
+        "median": 6.7874170000000005,
+        "p95": 7.743499999999999,
+        "p99": 8.384292,
+        "min": 5.922917,
+        "max": 11.186375,
+        "n": 720
+      },
+      "city_overview": {
+        "median": 7.051791,
+        "p95": 7.505125,
+        "p99": 7.673458,
+        "min": 6.213333,
+        "max": 7.84275,
+        "n": 720
+      },
+      "authored_street": {
+        "median": 6.224,
+        "p95": 6.833499,
+        "p99": 7.1569590000000005,
+        "min": 5.107875,
+        "max": 7.599833,
+        "n": 720
+      },
+      "kit_street": {
+        "median": 6.223,
+        "p95": 8.247626,
+        "p99": 8.878916,
+        "min": 5.241833,
+        "max": 9.20725,
+        "n": 720
+      },
+      "drive": {
+        "median": 5.926584,
+        "p95": 7.115583,
+        "p99": 8.403500000000001,
+        "min": 4.256042,
+        "max": 26.157709,
+        "n": 13226
+      },
+      "sidewalk_walk": {
+        "median": 6.979917,
+        "p95": 8.822124,
+        "p99": 9.472792,
+        "min": 5.73475,
+        "max": 9.913499,
+        "n": 720
+      },
+      "waterfront": {
+        "median": 6.7314169999999995,
+        "p95": 7.791582999999999,
+        "p99": 8.32425,
+        "min": 5.24925,
+        "max": 9.240291,
+        "n": 720
+      },
+      "bay": {
+        "median": 8.944417,
+        "p95": 9.658166999999999,
+        "p99": 10.054124999999999,
+        "min": 7.967708,
+        "max": 10.346791,
+        "n": 720
+      },
+      "bay_dive": {
+        "median": 6.004958,
+        "p95": 7.4775,
+        "p99": 7.909209,
+        "min": 4.435124,
+        "max": 8.33975,
+        "n": 720
+      },
+      "bay_bridge": {
+        "median": 7.045458,
+        "p95": 7.910290999999999,
+        "p99": 8.968,
+        "min": 6.018165999999999,
+        "max": 10.353542000000001,
+        "n": 720
+      },
+      "golden_gate": {
+        "median": 6.949209,
+        "p95": 7.4890419999999995,
+        "p99": 7.868875,
+        "min": 6.406333,
+        "max": 8.548916,
+        "n": 720
+      },
+      "park": {
+        "median": 5.808541,
+        "p95": 6.586584,
+        "p99": 6.9012080000000005,
+        "min": 4.848667,
+        "max": 7.4944999999999995,
+        "n": 720
+      },
+      "turn_around": {
+        "median": 5.908042,
+        "p95": 6.381793,
+        "p99": 8.128916,
+        "min": 5.503458,
+        "max": 11.160540999999998,
+        "n": 2575
+      },
+      "turn_around_authored": {
+        "median": 5.0620829999999994,
+        "p95": 6.3445,
+        "p99": 6.583833,
+        "min": 4.532625,
+        "max": 7.2525010000000005,
+        "n": 3075
+      },
+      "rain_street_walk": {
+        "median": 7.201417,
+        "p95": 8.753125,
+        "p99": 9.119292000000002,
+        "min": 4.783792,
+        "max": 9.842875,
+        "n": 720
+      },
+      "fog_elevated_sweep": {
+        "median": 8.771875,
+        "p95": 9.708667,
+        "p99": 10.106042,
+        "min": 7.661417,
+        "max": 10.483375,
+        "n": 720
+      },
+      "night_kit_street": {
+        "median": 6.344834,
+        "p95": 8.182,
+        "p99": 9.067916,
+        "min": 5.435291,
+        "max": 9.568291,
+        "n": 720
+      },
+      "night_waterfront": {
+        "median": 7.606708,
+        "p95": 8.575792,
+        "p99": 9.105542,
+        "min": 5.195625,
+        "max": 9.614916999999998,
+        "n": 720
+      }
+    }
+  },
+  "city_gates": {
+    "off": {
+      "gate": {
+        "budget_ms": 10.0,
+        "enforced_on": [
+          "street_walk",
+          "elevated_sweep",
+          "authored_street",
+          "kit_street",
+          "sidewalk_walk"
+        ],
+        "ran": [
+          "street_walk",
+          "elevated_sweep",
+          "authored_street",
+          "kit_street",
+          "sidewalk_walk"
+        ],
+        "verdict": "PASS",
+        "rule": "median frame total (CPU pump+encode+submit + GPU) under the budget",
+        "failures": []
+      },
+      "max_gate": {
+        "budget_ms": 10.0,
+        "enforced": true,
+        "failures": [
+          "drive MAX 23.787 ms",
+          "turn_around MAX 13.599 ms",
+          "fog_elevated_sweep MAX 10.530 ms",
+          "night_kit_street MAX 10.552 ms"
+        ]
+      }
+    },
+    "on": {
+      "gate": {
+        "budget_ms": 10.0,
+        "enforced_on": [
+          "street_walk",
+          "elevated_sweep",
+          "authored_street",
+          "kit_street",
+          "sidewalk_walk"
+        ],
+        "ran": [
+          "street_walk",
+          "elevated_sweep",
+          "authored_street",
+          "kit_street",
+          "sidewalk_walk"
+        ],
+        "verdict": "PASS",
+        "rule": "median frame total (CPU pump+encode+submit + GPU) under the budget",
+        "failures": []
+      },
+      "max_gate": {
+        "budget_ms": 10.0,
+        "enforced": true,
+        "failures": [
+          "elevated_sweep MAX 11.186 ms",
+          "drive MAX 26.158 ms",
+          "bay MAX 10.347 ms",
+          "bay_bridge MAX 10.354 ms",
+          "turn_around MAX 11.161 ms",
+          "fog_elevated_sweep MAX 10.483 ms"
+        ]
+      }
+    }
+  },
+  "city_at_or_over_10_ms": {
+    "off": {
+      "median": 0,
+      "p95": 0,
+      "max": 4
+    },
+    "on": {
+      "median": 0,
+      "p95": 0,
+      "max": 6
+    }
+  },
+  "cabin_runs": {
+    "0": [
+      {
+        "run": 1,
+        "cars": 8,
+        "visible_driver_instances": 0,
+        "warmup_frames": 30,
+        "completed_frame_wall_ms": {
+          "median": 8.669375,
+          "p95": 10.083416,
+          "max": 10.730208,
+          "n": 180
+        },
+        "gpu_cull_to_post_ms": {
+          "median": 6.7829999999999995,
+          "p95": 8.2845,
+          "max": 8.655875,
+          "n": 180
+        },
+        "frame_cpu_ms": {
+          "median": 1.571375,
+          "p95": 2.134458,
+          "max": 3.221209,
+          "n": 180
+        }
+      },
+      {
+        "run": 2,
+        "cars": 8,
+        "visible_driver_instances": 0,
+        "warmup_frames": 30,
+        "completed_frame_wall_ms": {
+          "median": 8.446584,
+          "p95": 9.219750000000001,
+          "max": 11.042333,
+          "n": 180
+        },
+        "gpu_cull_to_post_ms": {
+          "median": 6.854334,
+          "p95": 7.31475,
+          "max": 9.469709,
+          "n": 180
+        },
+        "frame_cpu_ms": {
+          "median": 1.354166,
+          "p95": 1.862041,
+          "max": 2.355542,
+          "n": 180
+        }
+      },
+      {
+        "run": 3,
+        "cars": 8,
+        "visible_driver_instances": 0,
+        "warmup_frames": 30,
+        "completed_frame_wall_ms": {
+          "median": 8.424916,
+          "p95": 9.1235,
+          "max": 10.181375,
+          "n": 180
+        },
+        "gpu_cull_to_post_ms": {
+          "median": 6.804749999999999,
+          "p95": 7.250249999999999,
+          "max": 8.57925,
+          "n": 180
+        },
+        "frame_cpu_ms": {
+          "median": 1.313541,
+          "p95": 1.955625,
+          "max": 2.388791,
+          "n": 180
+        }
+      },
+      {
+        "run": 4,
+        "cars": 8,
+        "visible_driver_instances": 0,
+        "warmup_frames": 30,
+        "completed_frame_wall_ms": {
+          "median": 9.624083,
+          "p95": 12.149416,
+          "max": 16.403458,
+          "n": 180
+        },
+        "gpu_cull_to_post_ms": {
+          "median": 6.937666,
+          "p95": 8.329583999999999,
+          "max": 9.361167,
+          "n": 180
+        },
+        "frame_cpu_ms": {
+          "median": 2.37825,
+          "p95": 3.96175,
+          "max": 7.261042,
+          "n": 180
+        }
+      },
+      {
+        "run": 5,
+        "cars": 8,
+        "visible_driver_instances": 0,
+        "warmup_frames": 30,
+        "completed_frame_wall_ms": {
+          "median": 8.689917,
+          "p95": 9.475458000000001,
+          "max": 10.858542,
+          "n": 180
+        },
+        "gpu_cull_to_post_ms": {
+          "median": 6.860291999999999,
+          "p95": 7.651249999999999,
+          "max": 8.542708,
+          "n": 180
+        },
+        "frame_cpu_ms": {
+          "median": 1.518,
+          "p95": 2.032042,
+          "max": 2.4341660000000003,
+          "n": 180
+        }
+      }
+    ],
+    "1": [
+      {
+        "run": 1,
+        "cars": 8,
+        "visible_driver_instances": 1,
+        "warmup_frames": 30,
+        "completed_frame_wall_ms": {
+          "median": 8.804334,
+          "p95": 10.228958,
+          "max": 11.964667,
+          "n": 180
+        },
+        "gpu_cull_to_post_ms": {
+          "median": 6.842083,
+          "p95": 8.20275,
+          "max": 8.600999999999999,
+          "n": 180
+        },
+        "frame_cpu_ms": {
+          "median": 1.633959,
+          "p95": 2.158292,
+          "max": 3.1415,
+          "n": 180
+        }
+      },
+      {
+        "run": 2,
+        "cars": 8,
+        "visible_driver_instances": 1,
+        "warmup_frames": 30,
+        "completed_frame_wall_ms": {
+          "median": 8.565,
+          "p95": 10.033999999999999,
+          "max": 10.465333000000001,
+          "n": 180
+        },
+        "gpu_cull_to_post_ms": {
+          "median": 6.879042,
+          "p95": 8.047457999999999,
+          "max": 8.627459,
+          "n": 180
+        },
+        "frame_cpu_ms": {
+          "median": 1.417584,
+          "p95": 1.9764169999999999,
+          "max": 2.732917,
+          "n": 180
+        }
+      },
+      {
+        "run": 3,
+        "cars": 8,
+        "visible_driver_instances": 1,
+        "warmup_frames": 30,
+        "completed_frame_wall_ms": {
+          "median": 8.551625,
+          "p95": 9.357416,
+          "max": 10.491125,
+          "n": 180
+        },
+        "gpu_cull_to_post_ms": {
+          "median": 6.836875,
+          "p95": 7.374333,
+          "max": 8.622459,
+          "n": 180
+        },
+        "frame_cpu_ms": {
+          "median": 1.4537090000000001,
+          "p95": 1.9989589999999997,
+          "max": 2.4894589999999996,
+          "n": 180
+        }
+      },
+      {
+        "run": 4,
+        "cars": 8,
+        "visible_driver_instances": 1,
+        "warmup_frames": 30,
+        "completed_frame_wall_ms": {
+          "median": 9.025500000000001,
+          "p95": 10.576042000000001,
+          "max": 12.238584,
+          "n": 180
+        },
+        "gpu_cull_to_post_ms": {
+          "median": 6.830667,
+          "p95": 8.258084,
+          "max": 9.364791,
+          "n": 180
+        },
+        "frame_cpu_ms": {
+          "median": 1.7955,
+          "p95": 2.451333,
+          "max": 2.879042,
+          "n": 180
+        }
+      },
+      {
+        "run": 5,
+        "cars": 8,
+        "visible_driver_instances": 1,
+        "warmup_frames": 30,
+        "completed_frame_wall_ms": {
+          "median": 8.706875,
+          "p95": 9.410791999999999,
+          "max": 10.663459,
+          "n": 180
+        },
+        "gpu_cull_to_post_ms": {
+          "median": 6.841333,
+          "p95": 7.41975,
+          "max": 8.454915999999999,
+          "n": 180
+        },
+        "frame_cpu_ms": {
+          "median": 1.561041,
+          "p95": 2.227584,
+          "max": 2.4373329999999997,
+          "n": 180
+        }
+      }
+    ],
+    "8": [
+      {
+        "run": 1,
+        "cars": 8,
+        "visible_driver_instances": 8,
+        "warmup_frames": 30,
+        "completed_frame_wall_ms": {
+          "median": 8.644333000000001,
+          "p95": 9.721292,
+          "max": 10.624667,
+          "n": 180
+        },
+        "gpu_cull_to_post_ms": {
+          "median": 6.849625,
+          "p95": 8.159291999999999,
+          "max": 8.834875,
+          "n": 180
+        },
+        "frame_cpu_ms": {
+          "median": 1.509916,
+          "p95": 2.064958,
+          "max": 2.4329590000000003,
+          "n": 180
+        }
+      },
+      {
+        "run": 2,
+        "cars": 8,
+        "visible_driver_instances": 8,
+        "warmup_frames": 30,
+        "completed_frame_wall_ms": {
+          "median": 8.537584,
+          "p95": 9.593542,
+          "max": 10.471458,
+          "n": 180
+        },
+        "gpu_cull_to_post_ms": {
+          "median": 6.853,
+          "p95": 7.434125,
+          "max": 8.502625,
+          "n": 180
+        },
+        "frame_cpu_ms": {
+          "median": 1.470042,
+          "p95": 2.1042919999999996,
+          "max": 3.333792,
+          "n": 180
+        }
+      },
+      {
+        "run": 3,
+        "cars": 8,
+        "visible_driver_instances": 8,
+        "warmup_frames": 30,
+        "completed_frame_wall_ms": {
+          "median": 8.308708,
+          "p95": 8.938,
+          "max": 10.722000000000001,
+          "n": 180
+        },
+        "gpu_cull_to_post_ms": {
+          "median": 6.787916,
+          "p95": 7.242875,
+          "max": 8.820291,
+          "n": 180
+        },
+        "frame_cpu_ms": {
+          "median": 1.229541,
+          "p95": 1.747792,
+          "max": 1.9737079999999998,
+          "n": 180
+        }
+      },
+      {
+        "run": 4,
+        "cars": 8,
+        "visible_driver_instances": 8,
+        "warmup_frames": 30,
+        "completed_frame_wall_ms": {
+          "median": 8.828875,
+          "p95": 9.707708,
+          "max": 10.657041000000001,
+          "n": 180
+        },
+        "gpu_cull_to_post_ms": {
+          "median": 6.843417,
+          "p95": 7.415083,
+          "max": 8.725791,
+          "n": 180
+        },
+        "frame_cpu_ms": {
+          "median": 1.6617089999999999,
+          "p95": 2.19525,
+          "max": 3.349833,
+          "n": 180
+        }
+      },
+      {
+        "run": 5,
+        "cars": 8,
+        "visible_driver_instances": 8,
+        "warmup_frames": 30,
+        "completed_frame_wall_ms": {
+          "median": 8.810958000000001,
+          "p95": 10.274875,
+          "max": 10.995334000000001,
+          "n": 180
+        },
+        "gpu_cull_to_post_ms": {
+          "median": 6.900125,
+          "p95": 8.275291,
+          "max": 8.7515,
+          "n": 180
+        },
+        "frame_cpu_ms": {
+          "median": 1.616167,
+          "p95": 2.219,
+          "max": 3.148958,
+          "n": 180
+        }
+      }
+    ]
+  },
+  "cabin_aggregation": "median of the five medians, median of the five p95s, maximum across all runs per occupancy and metric",
+  "cabins": {
+    "0": {
+      "completed_frame_wall_ms": {
+        "median": 8.669375,
+        "p95": 9.475458000000001,
+        "worst": 16.403458
+      },
+      "gpu_cull_to_post_ms": {
+        "median": 6.854334,
+        "p95": 7.651249999999999,
+        "worst": 9.469709
+      },
+      "frame_cpu_ms": {
+        "median": 1.518,
+        "p95": 2.032042,
+        "worst": 7.261042
+      }
+    },
+    "1": {
+      "completed_frame_wall_ms": {
+        "median": 8.706875,
+        "p95": 10.033999999999999,
+        "worst": 12.238584
+      },
+      "gpu_cull_to_post_ms": {
+        "median": 6.841333,
+        "p95": 8.047457999999999,
+        "worst": 9.364791
+      },
+      "frame_cpu_ms": {
+        "median": 1.561041,
+        "p95": 2.158292,
+        "worst": 3.1415
+      }
+    },
+    "8": {
+      "completed_frame_wall_ms": {
+        "median": 8.644333000000001,
+        "p95": 9.707708,
+        "worst": 10.995334000000001
+      },
+      "gpu_cull_to_post_ms": {
+        "median": 6.849625,
+        "p95": 7.434125,
+        "worst": 8.834875
+      },
+      "frame_cpu_ms": {
+        "median": 1.509916,
+        "p95": 2.1042919999999996,
+        "worst": 3.349833
+      }
+    }
+  },
+  "independent_single_condition_runs_in_order_8_1_0": {
+    "8": {
+      "cars": 8,
+      "visible_driver_instances": 8,
+      "warmup_frames": 30,
+      "completed_frame_wall_ms": {
+        "median": 8.673458,
+        "p95": 10.168917,
+        "max": 10.858792000000001,
+        "n": 180
+      },
+      "gpu_cull_to_post_ms": {
+        "median": 6.803249999999999,
+        "p95": 8.295499999999999,
+        "max": 8.946209,
+        "n": 180
+      },
+      "frame_cpu_ms": {
+        "median": 1.586834,
+        "p95": 2.154625,
+        "max": 2.8755,
+        "n": 180
+      }
+    },
+    "1": {
+      "cars": 8,
+      "visible_driver_instances": 1,
+      "warmup_frames": 30,
+      "completed_frame_wall_ms": {
+        "median": 8.884292,
+        "p95": 10.055791,
+        "max": 11.161542,
+        "n": 180
+      },
+      "gpu_cull_to_post_ms": {
+        "median": 6.8302499999999995,
+        "p95": 8.120708,
+        "max": 9.120292,
+        "n": 180
+      },
+      "frame_cpu_ms": {
+        "median": 1.725458,
+        "p95": 2.339875,
+        "max": 2.736333,
+        "n": 180
+      }
+    },
+    "0": {
+      "cars": 8,
+      "visible_driver_instances": 0,
+      "warmup_frames": 30,
+      "completed_frame_wall_ms": {
+        "median": 8.837125,
+        "p95": 9.731416,
+        "max": 11.213875,
+        "n": 180
+      },
+      "gpu_cull_to_post_ms": {
+        "median": 6.835249999999999,
+        "p95": 7.469291999999999,
+        "max": 8.921666,
+        "n": 180
+      },
+      "frame_cpu_ms": {
+        "median": 1.668417,
+        "p95": 2.349042,
+        "max": 2.727458,
+        "n": 180
+      }
+    }
+  },
+  "host_observation": {
+    "metric": "macOS AGX Accelerator device utilization across all apps. Counts of game processes use executable paths only. Percentages have no per-process attribution.",
+    "logical_cpu_count": 36,
+    "total_samples": 886,
+    "between_game_samples": 16,
+    "between_game_gpu_median_pct": 0.0,
+    "between_game_gpu_range_pct": [
+      0,
+      92
+    ],
+    "sampled_cabin_seconds": 140,
+    "other_game_present_samples_during_cabins": 0
+  }
+}

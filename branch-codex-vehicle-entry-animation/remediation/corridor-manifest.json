@@ -1024,6 +1024,179 @@
         "latest_start_ms": 127274.603167,
         "achieved_fps": 11.265729413838677
       }
+    },
+    "card8-60hz": {
+      "build": {
+        "commit": "e76e6b81628e6d0339737a059dda5b1f55cfab0c",
+        "profile": "release",
+        "checkout_commit": "e76e6b81628e6d0339737a059dda5b1f55cfab0c",
+        "checkout_changed_tracked_files": 0
+      },
+      "width": 2560,
+      "height": 1440,
+      "card": {
+        "number": 8,
+        "category": "moving traversal clip (30 seconds) crossing a tile boundary",
+        "honoured": true,
+        "unmet": [],
+        "place": "the Embarcadero promenade south-east of the Ferry Building: a straight line fitted to The Embarcadero's line over 525 m, on average 34.9 m from it toward the water (4 m past the carriageway, 4 m inland of the shore, smoothed over 50 m), eye 1.7 m over the drawn surface, looking along the path",
+        "corridor": "the Ferry Building / Embarcadero hero corridor (Docs/VISUAL_QUALITY_GATE.md, minimum next quality milestone)"
+      },
+      "time_of_day": 12.0,
+      "weather": "clear",
+      "sky": {
+        "options": "SkyOptions { clouds: true, cloud_shadows: true, fog: true, shafts: true, moon_stars: true, lights: true, sprites: true, wet: true, rain: true, ssr: true, taa: true, bloom: true, adaptation: true, meter: true, atmosphere: true, contact: true, cumulus: false, cove_cumulus: true, cloud_depth_haze: false, phys_sky: true, ap_lut: true, filmic: true, ev100: true, sky_vis: true, night_shaping: true, wet_surfaces: true, screen_reflect: true, probe_sky: false, wet_relief: true, lamp_streaks: true, volumetric_clouds: true, weather_fx: true, weather: Preset(Clear), continuous_weather: true, seed: 4069400986, world_time_s: 0.0, quality: 1, moon_day: 0.0, shop_light: 1, cinematic: true, cine_camera: true, cam_bits: 7679, night_photometry: true, lamp_bounce: true, urban_sky: true, office_floors: true, room_depth: true, lamp_units: true, luminaires: true, rear_lamps: true, signal_spill: true, lit_rooms: true, wire_light: true, aaa_aerial: true, fair_cumulus: true, haze_medium: true, sky_ground_light: true, neon_lights: true, wet_override: None, vehicle_signal_lights: true, god_rays: true, marine_fog: true, taa_polish: true, render_scale: 1.0, rcas: true, auto_exposure_v2: true, dof: true, motion_blur: true, bloom_karis: true }",
+        "weather": {
+          "kind": "clear",
+          "severity": 0.0,
+          "rain_mm_h": 0.0,
+          "wetness": 0.0,
+          "puddle_fill": 0.0
+        },
+        "exposure_target": 0.36601700382097424,
+        "lamps": 47128,
+        "waterside_cells": 150603,
+        "sky_bytes": 276349892
+      },
+      "notes": [
+        "the frames ran at 5.6 Hz, not 60 (the last started 287343 ms after its slot): the camera moves by the frame index, so the path and the frames are exact, but streaming and the other threads had 10.7 x the wall time per metre that 60 Hz would give them"
+      ],
+      "command": [
+        "eo-app",
+        "--scene-cards",
+        "--shots-only",
+        "card8-traversal",
+        "--play-look",
+        "--vehicle-occupants",
+        "--card8-fps",
+        "60",
+        "--no-palm-leaflets",
+        "--no-walk-scoring",
+        "--out",
+        "capture"
+      ],
+      "look_digest": "a4cda1c69b4924ebe9b540be2a785cd4b041c4793affe2d5eaa36fac25140ff6",
+      "resolved": {
+        "eye": [
+          2829.72900390625,
+          4.5709075927734375,
+          -2370.8857421875
+        ],
+        "yaw_rad": 2.469409465789795,
+        "pitch_rad": -0.029999999329447746,
+        "yaw_deg": 141.4867402794105,
+        "pitch_deg": -1.7188733469726556,
+        "heading_deg": 141.4867402794105,
+        "tilt_deg": 88.28112665302734,
+        "forward": [
+          0.6224155426025391,
+          -0.029995499178767204,
+          0.7821120023727417
+        ],
+        "fov_y_deg": 52.0,
+        "near": 0.5,
+        "far": 4200.0,
+        "aspect": 1.7777777910232544,
+        "look_at": null,
+        "distance_to_look_at_m": null,
+        "eye_geodetic": {
+          "lat": 37.795153296378444,
+          "lon": -122.39367117000606,
+          "alt_msl_m": 4.62658494688048,
+          "drawn_ground_y": 1.9216132294647867,
+          "above_drawn_ground_m": 2.649294363308651
+        },
+        "look_at_geodetic": null,
+        "axes": "x east, y up, z south, metres; yaw 0 looks north (-z), positive toward east (+x); pitch up positive"
+      },
+      "agents": {
+        "on": true,
+        "ready": true,
+        "density": 1,
+        "vehicles": 89,
+        "people": 664,
+        "people_drawable": true,
+        "people_source": "rocketbox"
+      },
+      "settled": true,
+      "blocked_view": null,
+      "eye_inside_building": null,
+      "sequence": {
+        "seconds": 30.0,
+        "speed_mps": 5.6,
+        "length_m": 168.0,
+        "sim_fps": 60,
+        "written_fps": 60.0,
+        "written_frames": 1801,
+        "start": [
+          2829.72900390625,
+          4.5709075927734375,
+          -2370.8857421875
+        ],
+        "end": [
+          2940.825927734375,
+          3.980792760848999,
+          -2255.95947265625
+        ],
+        "start_resolved": {
+          "eye": [
+            2829.72900390625,
+            4.5709075927734375,
+            -2370.8857421875
+          ],
+          "yaw_rad": 2.469409465789795,
+          "pitch_rad": -0.029999999329447746,
+          "yaw_deg": 141.4867402794105,
+          "pitch_deg": -1.7188733469726556,
+          "heading_deg": 141.4867402794105,
+          "tilt_deg": 88.28112665302734,
+          "forward": [
+            0.6224155426025391,
+            -0.029995499178767204,
+            0.7821120023727417
+          ],
+          "fov_y_deg": 52.0,
+          "near": 0.5,
+          "far": 4200.0,
+          "aspect": 1.7777777910232544,
+          "look_at": null,
+          "distance_to_look_at_m": null,
+          "eye_geodetic": {
+            "lat": 37.795153296378444,
+            "lon": -122.39367117000606,
+            "alt_msl_m": 4.62658494688048,
+            "drawn_ground_y": 1.9216132294647867,
+            "above_drawn_ground_m": 2.649294363308651
+          },
+          "look_at_geodetic": null,
+          "axes": "x east, y up, z south, metres; yaw 0 looks north (-z), positive toward east (+x); pitch up positive"
+        },
+        "pacing": "every frame waits for its 1/60 s slot of wall time; the camera is placed by the frame index; streaming, traffic, props, water and clouds run as in play",
+        "tile_m": 128.0,
+        "tile_crossings": [
+          {
+            "sim_frame": 900,
+            "t_s": 15.0,
+            "written_frame": 900,
+            "from": [
+              22,
+              -19
+            ],
+            "to": [
+              22,
+              -18
+            ],
+            "eye": [
+              2880.460205078125,
+              4.841938018798828,
+              -2303.93896484375
+            ]
+          }
+        ],
+        "latest_start_ms": 287343.16625,
+        "achieved_fps": 5.6320606952304475
+      },
+      "media_sha256": "3a7b735f6298d401223e3d2db7ac6a5b529b11cc6fd42cfe3c1d54a926ada110"
     }
   },
   "candidate": {
@@ -2051,6 +2224,179 @@
         "latest_start_ms": 129724.60175,
         "achieved_fps": 11.100242623190528
       }
+    },
+    "card8-60hz": {
+      "build": {
+        "commit": "e76e6b81628e6d0339737a059dda5b1f55cfab0c",
+        "profile": "release",
+        "checkout_commit": "e76e6b81628e6d0339737a059dda5b1f55cfab0c",
+        "checkout_changed_tracked_files": 0
+      },
+      "width": 2560,
+      "height": 1440,
+      "card": {
+        "number": 8,
+        "category": "moving traversal clip (30 seconds) crossing a tile boundary",
+        "honoured": true,
+        "unmet": [],
+        "place": "the Embarcadero promenade south-east of the Ferry Building: a straight line fitted to The Embarcadero's line over 525 m, on average 34.9 m from it toward the water (4 m past the carriageway, 4 m inland of the shore, smoothed over 50 m), eye 1.7 m over the drawn surface, looking along the path",
+        "corridor": "the Ferry Building / Embarcadero hero corridor (Docs/VISUAL_QUALITY_GATE.md, minimum next quality milestone)"
+      },
+      "time_of_day": 12.0,
+      "weather": "clear",
+      "sky": {
+        "options": "SkyOptions { clouds: true, cloud_shadows: true, fog: true, shafts: true, moon_stars: true, lights: true, sprites: true, wet: true, rain: true, ssr: true, taa: true, bloom: true, adaptation: true, meter: true, atmosphere: true, contact: true, cumulus: false, cove_cumulus: true, cloud_depth_haze: false, phys_sky: true, ap_lut: true, filmic: true, ev100: true, sky_vis: true, night_shaping: true, wet_surfaces: true, screen_reflect: true, probe_sky: false, wet_relief: true, lamp_streaks: true, volumetric_clouds: true, weather_fx: true, weather: Preset(Clear), continuous_weather: true, seed: 4069400986, world_time_s: 0.0, quality: 1, moon_day: 0.0, shop_light: 1, cinematic: true, cine_camera: true, cam_bits: 7679, night_photometry: true, lamp_bounce: true, urban_sky: true, office_floors: true, room_depth: true, lamp_units: true, luminaires: true, rear_lamps: true, signal_spill: true, lit_rooms: true, wire_light: true, aaa_aerial: true, fair_cumulus: true, haze_medium: true, sky_ground_light: true, neon_lights: true, wet_override: None, vehicle_signal_lights: true, god_rays: true, marine_fog: true, taa_polish: true, render_scale: 1.0, rcas: true, auto_exposure_v2: true, dof: true, motion_blur: true, bloom_karis: true }",
+        "weather": {
+          "kind": "clear",
+          "severity": 0.0,
+          "rain_mm_h": 0.0,
+          "wetness": 0.0,
+          "puddle_fill": 0.0
+        },
+        "exposure_target": 0.36601700382097424,
+        "lamps": 47128,
+        "waterside_cells": 150603,
+        "sky_bytes": 276349892
+      },
+      "notes": [
+        "the frames ran at 5.8 Hz, not 60 (the last started 277010 ms after its slot): the camera moves by the frame index, so the path and the frames are exact, but streaming and the other threads had 10.3 x the wall time per metre that 60 Hz would give them"
+      ],
+      "command": [
+        "eo-app",
+        "--scene-cards",
+        "--shots-only",
+        "card8-traversal",
+        "--play-look",
+        "--vehicle-occupants",
+        "--card8-fps",
+        "60",
+        "--palm-leaflets",
+        "--walk-scoring",
+        "--out",
+        "capture"
+      ],
+      "look_digest": "a27190fc8c8e5fe60a0b9ff78537b1e73058445783822de71649a7be4563b91f",
+      "resolved": {
+        "eye": [
+          2829.72900390625,
+          4.5709075927734375,
+          -2370.8857421875
+        ],
+        "yaw_rad": 2.469409465789795,
+        "pitch_rad": -0.029999999329447746,
+        "yaw_deg": 141.4867402794105,
+        "pitch_deg": -1.7188733469726556,
+        "heading_deg": 141.4867402794105,
+        "tilt_deg": 88.28112665302734,
+        "forward": [
+          0.6224155426025391,
+          -0.029995499178767204,
+          0.7821120023727417
+        ],
+        "fov_y_deg": 52.0,
+        "near": 0.5,
+        "far": 4200.0,
+        "aspect": 1.7777777910232544,
+        "look_at": null,
+        "distance_to_look_at_m": null,
+        "eye_geodetic": {
+          "lat": 37.795153296378444,
+          "lon": -122.39367117000606,
+          "alt_msl_m": 4.62658494688048,
+          "drawn_ground_y": 1.9216132294647867,
+          "above_drawn_ground_m": 2.649294363308651
+        },
+        "look_at_geodetic": null,
+        "axes": "x east, y up, z south, metres; yaw 0 looks north (-z), positive toward east (+x); pitch up positive"
+      },
+      "agents": {
+        "on": true,
+        "ready": true,
+        "density": 1,
+        "vehicles": 89,
+        "people": 664,
+        "people_drawable": true,
+        "people_source": "rocketbox"
+      },
+      "settled": true,
+      "blocked_view": null,
+      "eye_inside_building": null,
+      "sequence": {
+        "seconds": 30.0,
+        "speed_mps": 5.6,
+        "length_m": 168.0,
+        "sim_fps": 60,
+        "written_fps": 60.0,
+        "written_frames": 1801,
+        "start": [
+          2829.72900390625,
+          4.5709075927734375,
+          -2370.8857421875
+        ],
+        "end": [
+          2940.825927734375,
+          3.980792760848999,
+          -2255.95947265625
+        ],
+        "start_resolved": {
+          "eye": [
+            2829.72900390625,
+            4.5709075927734375,
+            -2370.8857421875
+          ],
+          "yaw_rad": 2.469409465789795,
+          "pitch_rad": -0.029999999329447746,
+          "yaw_deg": 141.4867402794105,
+          "pitch_deg": -1.7188733469726556,
+          "heading_deg": 141.4867402794105,
+          "tilt_deg": 88.28112665302734,
+          "forward": [
+            0.6224155426025391,
+            -0.029995499178767204,
+            0.7821120023727417
+          ],
+          "fov_y_deg": 52.0,
+          "near": 0.5,
+          "far": 4200.0,
+          "aspect": 1.7777777910232544,
+          "look_at": null,
+          "distance_to_look_at_m": null,
+          "eye_geodetic": {
+            "lat": 37.795153296378444,
+            "lon": -122.39367117000606,
+            "alt_msl_m": 4.62658494688048,
+            "drawn_ground_y": 1.9216132294647867,
+            "above_drawn_ground_m": 2.649294363308651
+          },
+          "look_at_geodetic": null,
+          "axes": "x east, y up, z south, metres; yaw 0 looks north (-z), positive toward east (+x); pitch up positive"
+        },
+        "pacing": "every frame waits for its 1/60 s slot of wall time; the camera is placed by the frame index; streaming, traffic, props, water and clouds run as in play",
+        "tile_m": 128.0,
+        "tile_crossings": [
+          {
+            "sim_frame": 900,
+            "t_s": 15.0,
+            "written_frame": 900,
+            "from": [
+              22,
+              -19
+            ],
+            "to": [
+              22,
+              -18
+            ],
+            "eye": [
+              2880.460205078125,
+              4.841938018798828,
+              -2303.93896484375
+            ]
+          }
+        ],
+        "latest_start_ms": 277009.784459,
+        "achieved_fps": 5.820134370970008
+      },
+      "media_sha256": "ae5b764bda5e8713d3da3ea0f1c5a7241ab583aa69d3d8ac50cdb2865598a369"
     }
   }
 }

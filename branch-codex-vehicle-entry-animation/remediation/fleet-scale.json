@@ -1,0 +1,130 @@
+{
+  "units": "metres, extents of the entire visible model including fittings",
+  "boats": [
+    {
+      "hull": "fishingBoat-a",
+      "longitudinal_extent_m": 12.68,
+      "athwartship_extent_m": 5.07,
+      "near_detail_triangles": 16971,
+      "separate_blended_materials": [
+        "Marine glazing"
+      ],
+      "deck_stations": 2,
+      "routes": [
+        "starboard_ladder_to_wheelhouse",
+        "port_ladder_to_wheelhouse"
+      ],
+      "file_sha256": "3c875e9d3671ce80cf1e20e331d3c38a637db9fadfa80602ee9b193ab2a5a8ea"
+    },
+    {
+      "hull": "fishingBoat-b",
+      "longitudinal_extent_m": 12.68,
+      "athwartship_extent_m": 5.07,
+      "near_detail_triangles": 17227,
+      "separate_blended_materials": [
+        "Marine glazing"
+      ],
+      "deck_stations": 2,
+      "routes": [
+        "starboard_ladder_to_wheelhouse",
+        "port_ladder_to_wheelhouse"
+      ],
+      "file_sha256": "e320b31c313728cf2f492d3c4b731b7a3d4767a907c7ff261991718170a02afa"
+    },
+    {
+      "hull": "jetSki-a",
+      "longitudinal_extent_m": 3.37,
+      "athwartship_extent_m": 1.27,
+      "near_detail_triangles": 7516,
+      "separate_blended_materials": [],
+      "deck_stations": 1,
+      "routes": [
+        "aft_recovery_platform"
+      ],
+      "file_sha256": "21919cb7823b7bc2f1295ba5252982b8c9ab8883e8ac0bbe27f44502e44d6ecb"
+    },
+    {
+      "hull": "jetSki-b",
+      "longitudinal_extent_m": 3.37,
+      "athwartship_extent_m": 1.27,
+      "near_detail_triangles": 7516,
+      "separate_blended_materials": [],
+      "deck_stations": 1,
+      "routes": [
+        "aft_recovery_platform"
+      ],
+      "file_sha256": "04e42e930edcf85d393a9fd1e0f062b23b68db294dacd968222857f43a47d734"
+    },
+    {
+      "hull": "motorYacht-a",
+      "longitudinal_extent_m": 13.28,
+      "athwartship_extent_m": 4.59,
+      "near_detail_triangles": 18890,
+      "separate_blended_materials": [
+        "Marine glazing"
+      ],
+      "deck_stations": 4,
+      "routes": [
+        "Aft cockpit to salon",
+        "Salon to lower landing",
+        "Crouched access to forward cabin",
+        "Aft cockpit to flybridge",
+        "Crouched starboard walkway to foredeck"
+      ],
+      "file_sha256": "d608e14ff35d2987418c0338614722d36ed9725aed4e395352147838401b2b9b"
+    },
+    {
+      "hull": "motorYacht-b",
+      "longitudinal_extent_m": 13.28,
+      "athwartship_extent_m": 4.59,
+      "near_detail_triangles": 19117,
+      "separate_blended_materials": [
+        "Marine glazing"
+      ],
+      "deck_stations": 4,
+      "routes": [
+        "Aft cockpit to salon",
+        "Salon to lower landing",
+        "Crouched access to forward cabin",
+        "Aft cockpit to flybridge",
+        "Crouched starboard walkway to foredeck"
+      ],
+      "file_sha256": "d613d82612f56bf8be639bd57930e3a3378ecca8781a2f07db12f369575c0cd2"
+    },
+    {
+      "hull": "sailYacht-a",
+      "longitudinal_extent_m": 10.52,
+      "athwartship_extent_m": 3.81,
+      "near_detail_triangles": 17504,
+      "separate_blended_materials": [
+        "Marine glazing"
+      ],
+      "deck_stations": 4,
+      "routes": [
+        "Stern boarding gate to wheel",
+        "Cockpit to main cabin",
+        "Crouched access to V-berth",
+        "Starboard deck to foredeck"
+      ],
+      "file_sha256": "7196aacf616c49f22976cc2757782d00fc0ba3baa27aca97f2f18e94110633b2"
+    },
+    {
+      "hull": "sailYacht-b",
+      "longitudinal_extent_m": 10.52,
+      "athwartship_extent_m": 3.81,
+      "near_detail_triangles": 16753,
+      "separate_blended_materials": [
+        "Marine glazing"
+      ],
+      "deck_stations": 4,
+      "routes": [
+        "Stern boarding gate to wheel",
+        "Cockpit to main cabin",
+        "Crouched access to V-berth",
+        "Starboard deck to foredeck"
+      ],
+      "file_sha256": "dfed12a8f21c41834d3c0e08a20f60485fa80b7d0ba75094c816369e8cecb485"
+    }
+  ],
+  "build": "a24e1ca610d2c9bd1083fcad040670311807fe31"
+}
