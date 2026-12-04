@@ -308,8 +308,145 @@ fn streetscape_surface_is_closed_zero_fights_and_populates_semantics() {
     assert!(ground * 10_000 <= probes * 12, "ground above the street {ground} of {probes}");
 }
 
+/// The street triangles round a tile (its 3 x 3 neighbourhood) on a plan grid, for
+/// point queries.
+struct Around {
+    x0: f64,
+    z0: f64,
+    n: i64,
+    cells: Vec<Vec<u32>>,
+    tris: Vec<([[f64; 3]; 3], eo_street::Layer)>,
+}
+
+impl Around {
+    const CELL_M: f64 = 2.0;
+
+    fn new(w: &StreetWorld, k: (i32, i32)) -> Self {
+        let tile = eo_street::STREET_TILE_M;
+        let (x0, z0) = (k.0 as f64 * tile - tile, k.1 as f64 * tile - tile);
+        let n = (3.0 * tile / Self::CELL_M).ceil() as i64;
+        let mut g = Around { x0, z0, n, cells: vec![vec![]; (n * n) as usize], tris: vec![] };
+        for j in -1..=1 {
+            for i in -1..=1 {
+                let m = w.cached_mesh((k.0 + i, k.1 + j));
+                for t in 0..m.layers.len() {
+                    let p = [0, 1, 2].map(|q| m.positions[m.indices[3 * t + q] as usize].map(f64::from));
+                    let lo = p.iter().fold([f64::MAX; 2], |a, q| [a[0].min(q[0]), a[1].min(q[2])]);
+                    let hi = p.iter().fold([f64::MIN; 2], |a, q| [a[0].max(q[0]), a[1].max(q[2])]);
+                    let (i0, i1) = (g.cell(lo[0], x0).max(0), g.cell(hi[0], x0).min(n - 1));
+                    let (j0, j1) = (g.cell(lo[1], z0).max(0), g.cell(hi[1], z0).min(n - 1));
+                    if i0 > i1 || j0 > j1 {
+                        continue;
+                    }
+                    let id = g.tris.len() as u32;
+                    g.tris.push((p, m.layers[t]));
+                    for jj in j0..=j1 {
+                        for ii in i0..=i1 {
+                            g.cells[(jj * n + ii) as usize].push(id);
+                        }
+                    }
+                }
+            }
+        }
+        g
+    }
+
+    fn cell(&self, v: f64, o: f64) -> i64 {
+        ((v - o) / Self::CELL_M).floor() as i64
+    }
+
+    fn ids(&self, x: f64, z: f64, ring: i64) -> impl Iterator<Item = usize> + '_ {
+        let (i, j) = (self.cell(x, self.x0), self.cell(z, self.z0));
+        (j - ring..=j + ring)
+            .flat_map(move |jj| (i - ring..=i + ring).map(move |ii| (ii, jj)))
+            .filter(|&(ii, jj)| ii >= 0 && jj >= 0 && ii < self.n && jj < self.n)
+            .flat_map(move |(ii, jj)| self.cells[(jj * self.n + ii) as usize].iter().map(|&id| id as usize))
+    }
+
+    /// Barycentric weights of (x, z) in triangle `id`, if it is not degenerate in plan.
+    fn weights(&self, id: usize, x: f64, z: f64) -> Option<[f64; 3]> {
+        let p = &self.tris[id].0;
+        let (ax, az, bx, bz, cx, cz) = (p[0][0], p[0][2], p[1][0], p[1][2], p[2][0], p[2][2]);
+        let det = (bz - cz) * (ax - cx) + (cx - bx) * (az - cz);
+        if det.abs() < 1e-12 {
+            return None;
+        }
+        let wa = ((bz - cz) * (x - cx) + (cx - bx) * (z - cz)) / det;
+        let wb = ((cz - az) * (x - cx) + (ax - cx) * (z - cz)) / det;
+        Some([wa, wb, 1.0 - wa - wb])
+    }
+
+    /// Every triangle drawn over (x, z): its id, layer and height there.
+    fn hits(&self, x: f64, z: f64) -> Vec<(usize, eo_street::Layer, f64)> {
+        self.ids(x, z, 0)
+            .filter_map(|id| {
+                let w = self.weights(id, x, z)?;
+                let p = &self.tris[id].0;
+                w.iter().all(|&q| q >= -1e-6).then(|| (id, self.tris[id].1, w[0] * p[0][1] + w[1] * p[1][1] + w[2] * p[2][1]))
+            })
+            .collect()
+    }
+
+    /// The height ranges of the kerb faces whose plan line passes within `d` of (x, z).
+    fn faces_near(&self, x: f64, z: f64, d: f64) -> Vec<[f64; 2]> {
+        let mut out = vec![];
+        for id in self.ids(x, z, 1) {
+            let (p, l) = &self.tris[id];
+            if *l != eo_street::Layer::CurbFace {
+                continue;
+            }
+            // the face's plan line: its two corners furthest apart in plan
+            let (mut a, mut b, mut far) = (0, 1, -1.0);
+            for i in 0..3 {
+                for j in (i + 1)..3 {
+                    let dd = (p[i][0] - p[j][0]).hypot(p[i][2] - p[j][2]);
+                    if dd > far {
+                        (a, b, far) = (i, j, dd);
+                    }
+                }
+            }
+            let (a, b) = (p[a], p[b]);
+            let (dx, dz) = (b[0] - a[0], b[2] - a[2]);
+            let l2 = dx * dx + dz * dz;
+            if l2 < 1e-12 {
+                continue;
+            }
+            let u = (((x - a[0]) * dx + (z - a[2]) * dz) / l2).clamp(0.0, 1.0);
+            if (x - a[0] - dx * u).hypot(z - a[2] - dz * u) <= d {
+                out.push(p.iter().fold([f64::MAX, f64::MIN], |r, q| [r[0].min(q[1]), r[1].max(q[1])]));
+            }
+        }
+        out
+    }
+}
+
+/// `--streetscape`'s verge banks meet the paving's edge, watertight, and never stand
+/// over the paving.
+///
+/// Every 20th street tile. Along every edge of the tile's paving triangles (carriageway,
+/// kerb top, footway, ramp) at least `SEAM_SPACING_M` long, every `SEAM_SPACING_M` from
+/// 5 cm in from its ends: where the paving does not go on `SEAM_DETECT_M` outside the edge
+/// (at its level, within 2 m) and a bank is drawn there, the point is a bank at the edge.
+/// Each must be watertight:
+///
+///   crack   no surface (paving, bank or ground) `SEAM_CRACK_M` outside the edge: a slit
+///           down past the street (2 mm is two f32 steps at the city's 10 km extent, the
+///           finest gap f32 positions hold apart from their rounding)
+///   step    the bank's surface `SEAM_CRACK_M` outside the edge more than `SEAM_STEP_M`
+///           above or below the paving's edge, with no kerb face within 3 cm closing it:
+///           an open slot
+///
+/// and there must be as many as main's `--streetscape` drew (17d39008: 294,615). Bank
+/// samples over paving (four in each bank triangle with paving under it) must stand no
+/// more than 1 cm above it, near a building or not.
 #[test]
-fn streetscape_verge_banks_stay_off_the_paving_zero_pokes() {
+fn streetscape_verge_banks_meet_the_paving_edge_watertight() {
+    const SEAM_SPACING_M: f64 = 0.2;
+    const SEAM_DETECT_M: f64 = 0.05;
+    const SEAM_CRACK_M: f64 = 0.002;
+    const SEAM_STEP_M: f64 = 0.01;
+    const LEVEL_M: f64 = 2.0;
+    const MAIN_BANK_AT_EDGE: usize = 294_615;
     let paths = DataPaths::discover().unwrap();
     let city = City::load(&paths).unwrap();
     let elev = ElevationGrid::load(&paths).unwrap();
@@ -318,61 +455,101 @@ fn streetscape_verge_banks_stay_off_the_paving_zero_pokes() {
     let lift = o.open_ground_lift;
     let rings = city.buildings.iter().map(|b| b.ring.iter().map(|p| [p[0] as f64, p[1] as f64]).collect()).collect();
     let w = StreetWorld::build(o, StreetCity::load().unwrap(), Terrain { grid: Arc::new(elev), carpet_lift: lift }, BuildingIndex::new(rings));
-    let tri_h = |m: &eo_street::TileMesh, t: usize, x: f64, z: f64| -> Option<f64> {
-        let [a, b, c] = [m.indices[3 * t], m.indices[3 * t + 1], m.indices[3 * t + 2]].map(|i| m.positions[i as usize]);
-        let (ax, az, bx, bz, cx, cz) = (a[0] as f64, a[2] as f64, b[0] as f64, b[2] as f64, c[0] as f64, c[2] as f64);
-        let det = (bz - cz) * (ax - cx) + (cx - bx) * (az - cz);
-        if det.abs() < 1e-12 {
-            return None;
-        }
-        let wa = ((bz - cz) * (x - cx) + (cx - bx) * (z - cz)) / det;
-        let wb = ((cz - az) * (x - cx) + (ax - cx) * (z - cz)) / det;
-        let wc = 1.0 - wa - wb;
-        if wa < -1e-6 || wb < -1e-6 || wc < -1e-6 {
-            return None;
-        }
-        Some(wa * a[1] as f64 + wb * b[1] as f64 + wc * c[1] as f64)
-    };
-    let (mut samples, mut pokes, mut near_building) = (0usize, 0usize, 0usize);
+    use eo_street::Layer;
+    let paving = |l: Layer| matches!(l, Layer::Sidewalk | Layer::CurbTop | Layer::Ramp | Layer::Carriageway);
+    let (mut at_edge, mut cracks, mut steps, mut closed) = (0usize, 0usize, 0usize, 0usize);
+    let (mut over, mut pokes, mut near_building) = (0usize, 0usize, 0usize);
+    let (mut crack_at, mut step_at, mut poke_at) = (vec![], vec![], vec![]);
     for k in w.tile_keys().into_iter().step_by(20) {
         let center = w.cached_mesh(k);
-        let around: Vec<_> = (-1..=1).flat_map(|j| (-1..=1).map(move |i| (k.0 + i, k.1 + j))).map(|kk| w.cached_mesh(kk)).collect();
-        for (t, layer) in center.layers.iter().enumerate() {
-            if *layer != eo_street::Layer::Verge {
-                continue;
-            }
-            let [a, b, c] = [center.indices[3 * t], center.indices[3 * t + 1], center.indices[3 * t + 2]].map(|i| center.positions[i as usize]);
-            for (wa, wb) in [(1.0 / 3.0, 1.0 / 3.0), (0.6, 0.2), (0.2, 0.6), (0.2, 0.2)] {
-                let wc = 1.0 - wa - wb;
-                let x = a[0] as f64 * wa + b[0] as f64 * wb + c[0] as f64 * wc;
-                let z = a[2] as f64 * wa + b[2] as f64 * wb + c[2] as f64 * wc;
-                let vy = a[1] as f64 * wa + b[1] as f64 * wb + c[1] as f64 * wc;
-                let mut paved: Option<f64> = None;
-                for m in &around {
-                    for (u, l2) in m.layers.iter().enumerate() {
-                        if matches!(l2, eo_street::Layer::Sidewalk | eo_street::Layer::CurbTop | eo_street::Layer::Ramp | eo_street::Layer::Carriageway) {
-                            if let Some(h) = tri_h(m, u, x, z) {
-                                paved = Some(paved.map_or(h, |p: f64| p.max(h)));
-                            }
+        let g = Around::new(&w, k);
+        for t in 0..center.layers.len() {
+            let p = [0, 1, 2].map(|q| center.positions[center.indices[3 * t + q] as usize].map(f64::from));
+            if center.layers[t] == Layer::Verge {
+                // bank samples over paving
+                for (wa, wb) in [(1.0 / 3.0, 1.0 / 3.0), (0.6, 0.2), (0.2, 0.6), (0.2, 0.2)] {
+                    let wc = 1.0 - wa - wb;
+                    let (x, z) = (p[0][0] * wa + p[1][0] * wb + p[2][0] * wc, p[0][2] * wa + p[1][2] * wb + p[2][2] * wc);
+                    let vy = p[0][1] * wa + p[1][1] * wb + p[2][1] * wc;
+                    let Some(h) = g.hits(x, z).into_iter().filter(|(_, l, _)| paving(*l)).map(|(_, _, h)| h).reduce(f64::max) else { continue };
+                    over += 1;
+                    if vy > h + 0.01 {
+                        pokes += 1;
+                        if poke_at.len() < 6 {
+                            poke_at.push(([x, z], vy - h));
+                        }
+                        if (0..8).any(|q| {
+                            let ang = q as f64 * std::f64::consts::FRAC_PI_4;
+                            w.buildings.contains(x + 2.0 * ang.cos(), z + 2.0 * ang.sin())
+                        }) {
+                            near_building += 1;
                         }
                     }
                 }
-                let Some(p) = paved else { continue };
-                samples += 1;
-                if vy > p + 0.01 {
-                    pokes += 1;
-                    if (0..8).any(|q| {
-                        let ang = q as f64 * std::f64::consts::FRAC_PI_4;
-                        w.buildings.contains(x + 2.0 * ang.cos(), z + 2.0 * ang.sin())
-                    }) {
-                        near_building += 1;
+                continue;
+            }
+            if !paving(center.layers[t]) {
+                continue;
+            }
+            // the seam along each of the paving triangle's edges
+            for e in 0..3 {
+                let (a, b, c) = (p[e], p[(e + 1) % 3], p[(e + 2) % 3]);
+                let (dx, dz) = (b[0] - a[0], b[2] - a[2]);
+                let len = dx.hypot(dz);
+                if len < SEAM_SPACING_M {
+                    continue;
+                }
+                let mut nrm = [-dz / len, dx / len];
+                if (c[0] - a[0]) * nrm[0] + (c[2] - a[2]) * nrm[1] > 0.0 {
+                    nrm = [-nrm[0], -nrm[1]];
+                }
+                let mut s = 0.05;
+                while s <= len - 0.05 {
+                    let u = s / len;
+                    s += SEAM_SPACING_M;
+                    let (x, z, y) = (a[0] + dx * u, a[2] + dz * u, a[1] + (b[1] - a[1]) * u);
+                    let out = |d: f64| g.hits(x + nrm[0] * d, z + nrm[1] * d).into_iter().filter(|(_, _, h)| (h - y).abs() < LEVEL_M).collect::<Vec<_>>();
+                    let detect = out(SEAM_DETECT_M);
+                    if detect.iter().any(|(_, l, _)| paving(*l)) || !detect.iter().any(|(_, l, _)| *l == Layer::Verge) {
+                        continue;
+                    }
+                    at_edge += 1;
+                    let hair = out(SEAM_CRACK_M);
+                    if !hair.iter().any(|(_, l, _)| paving(*l) || matches!(l, Layer::Verge | Layer::Ground)) {
+                        cracks += 1;
+                        if crack_at.len() < 6 {
+                            crack_at.push([x, z]);
+                        }
+                        continue;
+                    }
+                    if hair.iter().any(|(_, l, _)| paving(*l)) {
+                        continue; // the paving goes on past this edge here (a corner)
+                    }
+                    // the bank's surface just outside the edge
+                    let Some(yb) = hair.iter().filter(|(_, l, _)| *l == Layer::Verge).map(|(_, _, h)| *h).min_by(|p, q| (p - y).abs().total_cmp(&(q - y).abs())) else { continue };
+                    if (yb - y).abs() > SEAM_STEP_M {
+                        let (lo, hi) = (yb.min(y), yb.max(y));
+                        if g.faces_near(x, z, 0.03).iter().any(|r| r[0] <= lo + SEAM_STEP_M && r[1] >= hi - SEAM_STEP_M) {
+                            closed += 1;
+                        } else {
+                            steps += 1;
+                            if step_at.len() < 6 {
+                                step_at.push(([x, z], yb - y));
+                            }
+                        }
                     }
                 }
             }
         }
     }
-    println!("--streetscape verge samples over paving {samples}: above it by > 1 cm {pokes}, {near_building} within 2 m of a building");
-    assert!(samples > 10_000);
+    println!(
+        "--streetscape banks at the paving's edge {at_edge}: cracks (no surface {SEAM_CRACK_M} m out) {cracks} {crack_at:?}; \
+         open steps > {SEAM_STEP_M} m {steps} {step_at:?} ({closed} closed by a kerb face); \
+         bank samples over paving {over}: above it by > 1 cm {pokes} {poke_at:?}, {near_building} within 2 m of a building"
+    );
+    assert!(at_edge >= MAIN_BANK_AT_EDGE, "banks at the paving's edge {at_edge}, main drew {MAIN_BANK_AT_EDGE}");
+    assert_eq!(cracks, 0, "--streetscape must have 0 cracks between a bank and the paving");
+    assert_eq!(steps, 0, "--streetscape must have 0 open steps between a bank and the paving");
     assert_eq!(pokes, 0, "--streetscape must have 0 verge banks poking over paving");
     assert_eq!(near_building, 0, "--streetscape must have 0 verge banks over paving beside buildings");
 }
