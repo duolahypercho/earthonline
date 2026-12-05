@@ -106,6 +106,11 @@ struct Look {
     deck_room_min: vec4<f32>,
     deck_room_max: vec4<f32>,
     deck_player: vec4<f32>,
+    // the lift cars this frame (lift_car.rs `uniform`; lift_car.wgsl, the LIFT_CAR feature): each shown car's floor
+    // middle and its heading (out of its doors `(sin w, cos w)`); x past 1e8: none.
+    lift_cars: array<vec4<f32>, 16>,
+    // each car's light scale, four a row (lift_car.rs `light_scales`: 1, or in a station the station's)
+    lift_light: array<vec4<f32>, 4>,
     // the lighting additions (look.rs `LightingOptions`), all zero while every one is off.
     // Rows (look.rs `LX_*`):
     //   0      flags: x the feature bits (read `bitcast<u32>(look.lx[0].x) & LX_BIT_*`,

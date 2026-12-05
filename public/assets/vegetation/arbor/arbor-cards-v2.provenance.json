@@ -1,0 +1,421 @@
+{
+  "version": "arbor-cards-v2",
+  "generator": "scripts/vegetation/bake-twig-cards.py",
+  "generatorSha256": "dfd8f109a28c885aea695bd44fca84e792281e262425aa18fa1e97db4ce9679f",
+  "blender": "4.5.3 LTS",
+  "engine": "CYCLES (CPU)",
+  "samples": 48,
+  "seed": 1729,
+  "licence": "CC0-1.0 (procedural; made by the generator above from no outside image or model)",
+  "layout": {
+    "tile": 512,
+    "auxTile": 256,
+    "cols": 3,
+    "rows": 2,
+    "cardsPerTile": 2,
+    "card": "a tile's left half is card 0, its right half card 1; a card's stem at its bottom centre, its tip up"
+  },
+  "channels": {
+    "albedo": "sRGB albedo of the face the camera sees; alpha the leaf mask (straight)",
+    "normal": "RGB the card-frame shading normal (x right, y up the card, z out; OpenGL, 0.5 + 0.5 n); A the leaves' ambient occlusion (Cycles AO, 4 cm)",
+    "orm": "R the lower face's share; G roughness; B metalness (0); A thickness (1 = 0.6 mm)"
+  },
+  "colourReference": {
+    "colorchecker_foliage": {
+      "srgb8": [
+        87,
+        108,
+        67
+      ],
+      "linear": [
+        0.0953,
+        0.1499,
+        0.0561
+      ],
+      "Y": 0.133,
+      "source": "X-Rite ColorChecker Classic, foliage patch"
+    },
+    "lopex93": {
+      "visibleReflectanceUpperFace": [
+        0.07,
+        0.11
+      ],
+      "source": "Hosgood, Jacquemoud et al. 1995, Leaf Optical Properties EXperiment 93 (LOPEX93), JRC EUR 16095 EN"
+    },
+    "rule": "each species keeps the foliage patch's chromaticity, its upper-face luminance inside the LOPEX93 range by its cited description; these are modelling values bounded by those measurements"
+  },
+  "alphaTest": 0.5,
+  "files": {
+    "albedo": {
+      "file": "arbor-cards-albedo-v2.png",
+      "sha256": "160eb95601a24cdceb12e9cae07f1169201ea9b4587fb010564395c6fd49c6cb",
+      "width": 1536,
+      "height": 1024
+    },
+    "normal": {
+      "file": "arbor-cards-normal-v2.png",
+      "sha256": "2087774ea7f4e055e6a0727584350744649b5980282d13bc5ee6abf7903319be",
+      "width": 768,
+      "height": 512
+    },
+    "orm": {
+      "file": "arbor-cards-orm-v2.png",
+      "sha256": "7e2521224d87cd400ad392d8bee8fb55afdd0ba384054c26d129a45a552521fa",
+      "width": 768,
+      "height": 512
+    }
+  },
+  "species": {
+    "london-plane": {
+      "tile": 0,
+      "latin": "Platanus x hispanica",
+      "genus": "Platanus",
+      "cardM": [
+        0.35,
+        0.7
+      ],
+      "leafLengthM": [
+        0.15,
+        0.18
+      ],
+      "leavesPerCard": [
+        18,
+        17
+      ],
+      "sprayFit": [
+        0.6662,
+        0.6747
+      ],
+      "opaqueFraction": [
+        0.2474,
+        0.2663
+      ],
+      "meanAlbedoLinear": [
+        [
+          0.07969,
+          0.11309,
+          0.04095
+        ],
+        [
+          0.0805,
+          0.11256,
+          0.03797
+        ]
+      ],
+      "upperLinear": [
+        0.078,
+        0.114,
+        0.04
+      ],
+      "lowerLinear": [
+        0.112,
+        0.152,
+        0.074
+      ],
+      "upperY": 0.101,
+      "lowerY": 0.1379,
+      "roughness": [
+        0.62,
+        0.78
+      ],
+      "thicknessMm": 0.2,
+      "transmission": 1.0,
+      "sources": [
+        "https://plants.ces.ncsu.edu/plants/platanus-x-acerifolia/"
+      ]
+    },
+    "water-gum": {
+      "tile": 1,
+      "latin": "Tristaniopsis laurina",
+      "genus": "Tristaniopsis",
+      "cardM": [
+        0.28,
+        0.56
+      ],
+      "leafLengthM": [
+        0.07,
+        0.12
+      ],
+      "leavesPerCard": [
+        49,
+        49
+      ],
+      "sprayFit": [
+        0.9293,
+        0.8518
+      ],
+      "opaqueFraction": [
+        0.2399,
+        0.1964
+      ],
+      "meanAlbedoLinear": [
+        [
+          0.05952,
+          0.08764,
+          0.03888
+        ],
+        [
+          0.05938,
+          0.08849,
+          0.0373
+        ]
+      ],
+      "upperLinear": [
+        0.052,
+        0.085,
+        0.036
+      ],
+      "lowerLinear": [
+        0.085,
+        0.122,
+        0.064
+      ],
+      "upperY": 0.0744,
+      "lowerY": 0.1099,
+      "roughness": [
+        0.38,
+        0.7
+      ],
+      "thicknessMm": 0.3,
+      "transmission": 0.75,
+      "sources": [
+        "https://selectree.calpoly.edu/tree-detail/tristaniopsis-laurina",
+        "https://keys.landcareresearch.co.nz/nzmyrtaceae/key/nzmyrtaceae/Media/Html/entities/Tristaniopsis_laurina.htm"
+      ]
+    },
+    "nz-christmas-tree": {
+      "tile": 2,
+      "latin": "Metrosideros excelsa",
+      "genus": "Metrosideros",
+      "cardM": [
+        0.28,
+        0.56
+      ],
+      "leafLengthM": [
+        0.06,
+        0.1
+      ],
+      "leavesPerCard": [
+        57,
+        54
+      ],
+      "sprayFit": [
+        0.905,
+        0.9106
+      ],
+      "opaqueFraction": [
+        0.2785,
+        0.2859
+      ],
+      "meanAlbedoLinear": [
+        [
+          0.07887,
+          0.10487,
+          0.0609
+        ],
+        [
+          0.10389,
+          0.12743,
+          0.07986
+        ]
+      ],
+      "upperLinear": [
+        0.049,
+        0.08,
+        0.036
+      ],
+      "lowerLinear": [
+        0.3,
+        0.31,
+        0.262
+      ],
+      "upperY": 0.0702,
+      "lowerY": 0.3044,
+      "roughness": [
+        0.42,
+        0.88
+      ],
+      "thicknessMm": 0.45,
+      "transmission": 0.55,
+      "sources": [
+        "https://keys.landcareresearch.co.nz/nzmyrtaceae/key/nzmyrtaceae/Media/Html/entities/Metrosideros_excelsa.htm",
+        "https://www.rhs.org.uk/Plants/11097/wd/Details"
+      ]
+    },
+    "indian-laurel-fig": {
+      "tile": 3,
+      "latin": "Ficus microcarpa",
+      "genus": "Ficus",
+      "cardM": [
+        0.28,
+        0.56
+      ],
+      "leafLengthM": [
+        0.05,
+        0.08
+      ],
+      "leavesPerCard": [
+        72,
+        71
+      ],
+      "sprayFit": [
+        1.0,
+        1.0
+      ],
+      "opaqueFraction": [
+        0.2668,
+        0.2681
+      ],
+      "meanAlbedoLinear": [
+        [
+          0.05382,
+          0.08086,
+          0.03548
+        ],
+        [
+          0.0539,
+          0.08283,
+          0.03462
+        ]
+      ],
+      "upperLinear": [
+        0.044,
+        0.075,
+        0.03
+      ],
+      "lowerLinear": [
+        0.075,
+        0.115,
+        0.05
+      ],
+      "upperY": 0.0652,
+      "lowerY": 0.1018,
+      "roughness": [
+        0.32,
+        0.62
+      ],
+      "thicknessMm": 0.35,
+      "transmission": 0.7,
+      "sources": [
+        "https://plants.ces.ncsu.edu/plants/ficus-microcarpa/"
+      ]
+    },
+    "brisbane-box": {
+      "tile": 4,
+      "latin": "Lophostemon confertus",
+      "genus": "Lophostemon",
+      "cardM": [
+        0.35,
+        0.7
+      ],
+      "leafLengthM": [
+        0.1,
+        0.15
+      ],
+      "leavesPerCard": [
+        58,
+        58
+      ],
+      "sprayFit": [
+        1.0,
+        0.9101
+      ],
+      "opaqueFraction": [
+        0.3353,
+        0.2791
+      ],
+      "meanAlbedoLinear": [
+        [
+          0.06494,
+          0.09541,
+          0.03993
+        ],
+        [
+          0.0701,
+          0.10116,
+          0.04388
+        ]
+      ],
+      "upperLinear": [
+        0.056,
+        0.091,
+        0.037
+      ],
+      "lowerLinear": [
+        0.09,
+        0.135,
+        0.07
+      ],
+      "upperY": 0.0797,
+      "lowerY": 0.1207,
+      "roughness": [
+        0.4,
+        0.72
+      ],
+      "thicknessMm": 0.35,
+      "transmission": 0.7,
+      "sources": [
+        "https://keys.landcareresearch.co.nz/nzmyrtaceae/key/nzmyrtaceae/Media/Html/entities/Lophostemon_confertus.htm",
+        "https://trees.stanford.edu/ENCYC/TRIcon.htm"
+      ]
+    },
+    "southern-magnolia": {
+      "tile": 5,
+      "latin": "Magnolia grandiflora",
+      "genus": "Magnolia",
+      "cardM": [
+        0.35,
+        0.7
+      ],
+      "leafLengthM": [
+        0.14,
+        0.2
+      ],
+      "leavesPerCard": [
+        22,
+        21
+      ],
+      "sprayFit": [
+        0.7181,
+        0.8075
+      ],
+      "opaqueFraction": [
+        0.223,
+        0.2772
+      ],
+      "meanAlbedoLinear": [
+        [
+          0.05971,
+          0.06776,
+          0.03152
+        ],
+        [
+          0.04187,
+          0.06591,
+          0.02764
+        ]
+      ],
+      "upperLinear": [
+        0.036,
+        0.064,
+        0.027
+      ],
+      "lowerLinear": [
+        0.12,
+        0.075,
+        0.04
+      ],
+      "upperY": 0.0554,
+      "lowerY": 0.082,
+      "roughness": [
+        0.3,
+        0.9
+      ],
+      "thicknessMm": 0.5,
+      "transmission": 0.45,
+      "sources": [
+        "https://plants.ces.ncsu.edu/plants/magnolia-grandiflora/"
+      ]
+    }
+  }
+}

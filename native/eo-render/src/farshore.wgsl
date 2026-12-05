@@ -41,7 +41,7 @@ struct FarU {
     // w the sea sheet inside the city grid (1/0)
     rim: vec4<f32>,
     // x 1: the grass's dryness is the look's per-frame season (look.tone2.w, the date in
-    // force), 0: misc.x (read at load); y, z, w unused
+    // force), 0: misc.x (read at load); y 1: close-up mountain detail/shadows on; z, w unused
     season: vec4<f32>,
 };
 
@@ -54,6 +54,8 @@ struct FarU {
 @group(0) @binding(5) var fs_outer: texture_2d<f32>; // the outer ring's heights (stage L5, the cinematic look)
 
 @group(1) @binding(0) var<uniform> look: Look;
+@group(1) @binding(1) var lk_shadow_map: texture_depth_2d_array;
+@group(1) @binding(2) var lk_shadow_cmp: sampler_comparison;
 
 const FS_PI: f32 = 3.14159265;
 // metres the land inside the city grid is drawn under the city's own ground
@@ -69,8 +71,34 @@ fn fs_lift(y: f32) -> f32 {
     return select(y, fu.frame.z + d * fu.frame.y, d > 0.0);
 }
 
-fn fs_h(p: vec2<f32>, mip: f32) -> f32 {
-    var y = textureSampleLevel(fs_height, fs_samp, fs_uv(p), mip).r;
+// Decode the Rg16Float (hi, lo) height pair. When `exact` is true at mip 0,
+// perform full f32 bilinear interpolation via `textureLoad` so close-up slopes
+// and vertex positions match `FarTerrain::sample_game` with zero 8-bit
+// sub-texel staircasing.
+fn fs_sample_rg16(tex: texture_2d<f32>, uv: vec2<f32>, mip: f32, exact: bool) -> f32 {
+    if (exact && mip <= 0.001) {
+        let dims = textureDimensions(tex, 0);
+        let mx = vec2<i32>(dims) - vec2<i32>(1);
+        let fc = uv * vec2<f32>(dims) - vec2<f32>(0.5);
+        let i0 = clamp(vec2<i32>(floor(fc)), vec2<i32>(0), mx);
+        let i1 = min(i0 + vec2<i32>(1), mx);
+        let f = clamp(fc - vec2<f32>(i0), vec2<f32>(0.0), vec2<f32>(1.0));
+        let s00 = textureLoad(tex, i0, 0);
+        let s10 = textureLoad(tex, vec2<i32>(i1.x, i0.y), 0);
+        let s01 = textureLoad(tex, vec2<i32>(i0.x, i1.y), 0);
+        let s11 = textureLoad(tex, i1, 0);
+        let h00 = s00.r + s00.g;
+        let h10 = s10.r + s10.g;
+        let h01 = s01.r + s01.g;
+        let h11 = s11.r + s11.g;
+        return mix(mix(h00, h10, f.x), mix(h01, h11, f.x), f.y);
+    }
+    let s = textureSampleLevel(tex, fs_samp, uv, mip);
+    return s.r + s.g;
+}
+
+fn fs_h_with(p: vec2<f32>, mip: f32, exact: bool) -> f32 {
+    var y = fs_sample_rg16(fs_height, fs_uv(p), mip, exact);
     if (SF_CINEMATIC && fu.ring.z > 0.5) {
         // Under the cinematic look the outer ring carries on past this cook, so the
         // cook's rim (its last rim.x m fall to the sea floor) hands over to the ring's
@@ -82,11 +110,19 @@ fn fs_h(p: vec2<f32>, mip: f32) -> f32 {
         let d = min(min(q.x - e0.x, e1.x - q.x), min(q.y - e0.y, e1.y - q.y));
         if (d < fu.rim.x) {
             let t = smoothstep(0.0, fu.rim.x, d);
-            let o = textureSampleLevel(fs_outer, fs_samp, (q - fu.otex.xy) * fu.otex.zw, max(mip - fu.rim.z, 0.0)).r;
+            let o = fs_sample_rg16(fs_outer, (q - fu.otex.xy) * fu.otex.zw, max(mip - fu.rim.z, 0.0), false);
             y = y + (1.0 - t) * (o - fu.rim.y);
         }
     }
     return fs_lift(y);
+}
+
+fn fs_h(p: vec2<f32>, mip: f32) -> f32 {
+    return fs_h_with(p, mip, false);
+}
+
+fn fs_h_exact(p: vec2<f32>, mip: f32) -> f32 {
+    return fs_h_with(p, mip, true);
 }
 
 // The skirt (stage L5): the outermost layer's edge vertices moved ring.w further
@@ -137,7 +173,10 @@ fn fs_vs(@location(0) g: vec2<u32>, @location(1) inst: vec4<f32>) -> FsOut {
     let gf = vec2<f32>(g);
     let p = inst.xy + gf * sp;
     // CDLOD morph: past `lod.z` of this level's range the odd vertices slide onto the next level's lattice.
-    let h0 = fs_h(p, level);
+    // Sub-zero levels subdivide level 0 near the camera at mip 0 for < 1 cm ground contact.
+    let mip0 = max(level, 0.0);
+    let mip1 = max(level + 1.0, 0.0);
+    let h0 = fs_h_exact(p, mip0);
     let d = distance(vec3<f32>(p.x, h0, p.y), fu.cam.xyz);
     let r = fu.lod.w * exp2(level);
     var m = clamp((d - r * fu.lod.z) / (r * (1.0 - fu.lod.z)), 0.0, 1.0);
@@ -146,7 +185,10 @@ fn fs_vs(@location(0) g: vec2<u32>, @location(1) inst: vec4<f32>) -> FsOut {
     }
     let odd = fract(gf * 0.5) * 2.0;
     let pm = p - odd * sp * m;
-    let h = mix(fs_h(pm, level), fs_h(pm, level + 1.0), m);
+    var h = fs_h_exact(pm, mip0);
+    if (m > 0.0 && mip1 > mip0) {
+        h = mix(h, fs_h_exact(pm, mip1), m);
+    }
     let in_reach = all(pm >= fu.reach.xy) && all(pm <= fu.reach.zw);
     // Outside the sea's reach this layer draws the water itself, at sea level,
     // but only south of the grid (the South Bay, where the sea does not reach);
@@ -372,7 +414,14 @@ fn fs_cover(p: vec2<f32>, n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, fp: f32, woo
     // the grass: drier on the south faces and the ridges, greener in the swales
     let dry_g = clamp(dry + 0.22 * south - 0.18 * smoothstep(0.5, 0.7, valley), 0.0, 1.0);
     let tone = 0.82 + 0.36 * fs_fbm(p + vec2<f32>(41.0, 5.0), 120.0, 4, fp);
+// sf:end
+// sf:HILLS&!NATURAL_GROUND+
     var grass = mix(vec3<f32>(0.065, 0.100, 0.034), vec3<f32>(0.230, 0.172, 0.092), dry_g) * tone;
+// sf:end
+// sf:HILLS&NATURAL_GROUND+
+    var grass = ng_far_grass(dry_g, 0.5 * clamp(north, 0.0, 1.0) + 0.6 * smoothstep(0.5, 0.7, valley)) * tone; // (`--natural-ground`) the city's sward seen from afar
+// sf:end
+// sf:HILLS+
     grass = mix(grass, vec3<f32>(0.165, 0.152, 0.128), rock * 0.85); // weathered sandstone and greywacke
     grass = mix(grass, vec3<f32>(0.065, 0.075, 0.048), marsh);
     let town = vec3<f32>(0.092, 0.094, 0.088) * (0.75 + 0.55 * fs_fbm(p + vec2<f32>(3.0, 77.0), 200.0, 4, fp));
@@ -463,6 +512,80 @@ fn fs_relief(p: vec2<f32>, n0: vec3<f32>, fp: f32, slope: f32) -> vec3<f32> {
 }
 
 // sf:end
+// City cascade sun shadow on close-up farshore mountains (players, vehicles,
+// bridges, props standing on Marin Headlands / Mt. Tam / Angel Island / San Bruno Mtn).
+// Skipped immediately past the shadow cascades so distant hills cost zero fetches.
+fn fs_cascade_shadow(world: vec3<f32>, ng: vec3<f32>) -> f32 {
+    if (fu.season.y < 0.5 || look.key_dir.w <= 0.0) {
+        return 1.0;
+    }
+    let vd = dot(world - look.cam_pos.xyz, look.cam_fwd.xyz);
+    let split = look.cascade_split;
+    if (vd <= 0.0 || vd >= split.z) {
+        return 1.0;
+    }
+    var c = 0;
+    if (vd > split.x) {
+        c = 1;
+    }
+    if (vd > split.y) {
+        c = 2;
+    }
+    let b = look.cascade_bias[c];
+    let p = world + ng * b.x;
+    let clip = look.cascade_vp[c] * vec4<f32>(p, 1.0);
+    let uv = vec2<f32>(clip.x * 0.5 + 0.5, 0.5 - clip.y * 0.5);
+    if (uv.x <= 0.0 || uv.x >= 1.0 || uv.y <= 0.0 || uv.y >= 1.0 || clip.z <= 0.0 || clip.z >= 1.0) {
+        return 1.0;
+    }
+    let z = clip.z + b.y;
+    let texel = 1.0 / f32(textureDimensions(lk_shadow_map).x);
+    let h = 0.5 * texel;
+    let vis = 0.25 * (textureSampleCompareLevel(lk_shadow_map, lk_shadow_cmp, uv + vec2<f32>(-h, -h), c, z)
+        + textureSampleCompareLevel(lk_shadow_map, lk_shadow_cmp, uv + vec2<f32>(h, -h), c, z)
+        + textureSampleCompareLevel(lk_shadow_map, lk_shadow_cmp, uv + vec2<f32>(-h, h), c, z)
+        + textureSampleCompareLevel(lk_shadow_map, lk_shadow_cmp, uv + vec2<f32>(h, h), c, z));
+    let fade = lk_smooth(split.w, split.z, vd);
+    return mix(1.0, mix(vis, 1.0, fade), look.key_dir.w);
+}
+
+// Orthogonal rotation for isotropic multi-octave close-up terrain detail
+// (eliminates grid-aligned corduroy/washboard striping at grazing angles).
+fn fs_rot(p: vec2<f32>, c: f32, s: f32) -> vec2<f32> {
+    return vec2<f32>(p.x * c - p.y * s, p.x * s + p.y * c);
+}
+
+// Close-up coastal hillside surface micro-height (0..1) using domain-warped,
+// golden-angle rotated octaves (4.8 m down to 0.024 m soil crumbs & gravel grit)
+// anti-aliased against pixel footprint `fp` so close-up farshore slopes show crisp
+// organic soil, dry grass thatch, and gravelly scree with zero striping or smooth mud.
+fn fs_micro_h(p: vec2<f32>, fp: f32) -> f32 {
+    let k0 = 1.0 - smoothstep(0.90, 2.40, fp);
+    let k1 = 1.0 - smoothstep(0.32, 0.95, fp);
+    let k2 = 1.0 - smoothstep(0.10, 0.34, fp);
+    let k3 = 1.0 - smoothstep(0.025, 0.11, fp);
+    let k4 = 1.0 - smoothstep(0.008, 0.038, fp);
+    let k5 = 1.0 - smoothstep(0.003, 0.015, fp);
+    let w = vec2<f32>(
+        fs_noise(fs_rot(p, 0.80, 0.60) / 13.5 + vec2<f32>(4.1, 19.7)),
+        fs_noise(fs_rot(p, -0.60, 0.80) / 13.5 + vec2<f32>(31.3, 7.9)),
+    ) - vec2<f32>(0.5);
+    let pw = p + w * 3.2;
+    let p0 = fs_rot(pw, 0.80, -0.60) / 4.80 + vec2<f32>(3.1, 17.4);
+    let p1 = fs_rot(pw, -0.36, -0.933) / 1.65 + vec2<f32>(29.7, 5.2);
+    let p2 = fs_rot(pw, -0.88, 0.475) / 0.52 + vec2<f32>(11.3, 41.9);
+    let p3 = fs_rot(p, 0.22, 0.975) / 0.15 + vec2<f32>(53.1, 19.7);
+    let p4 = fs_rot(p, 0.93, -0.37) / 0.058 + vec2<f32>(17.9, 83.4);
+    let p5 = fs_rot(p, -0.52, -0.854) / 0.024 + vec2<f32>(91.2, 13.6);
+    let n0 = mix(0.5, fs_noise(p0), k0);
+    let n1 = mix(0.5, fs_noise(p1), k1);
+    let n2 = mix(0.5, fs_noise(p2), k2);
+    let n3 = mix(0.5, fs_noise(p3), k3);
+    let n4 = mix(0.5, fs_noise(p4), k4);
+    let n5 = mix(0.5, fs_noise(p5), k5);
+    return 0.24 * n0 + 0.22 * n1 + 0.18 * n2 + 0.15 * n3 + 0.12 * n4 + 0.09 * n5;
+}
+
 @fragment
 fn fs_fs(i: FsOut) -> @location(0) vec4<f32> {
     let h = i.hr.x;
@@ -481,8 +604,9 @@ fn fs_fs(i: FsOut) -> @location(0) vec4<f32> {
     let fp = dist * fu.misc.y;
     let mip = clamp(log2(max(fp, 1.0) / fu.lod.x), 0.0, 6.0); // the full 40 m relief wherever a pixel resolves it
     let e = fu.lod.x * exp2(floor(mip));
-    let hx = fs_h(p + vec2<f32>(e, 0.0), mip) - fs_h(p - vec2<f32>(e, 0.0), mip);
-    let hz = fs_h(p + vec2<f32>(0.0, e), mip) - fs_h(p - vec2<f32>(0.0, e), mip);
+    let near_exact = fu.season.y > 0.5 && fp < 2.0;
+    let hx = fs_h_with(p + vec2<f32>(e, 0.0), mip, near_exact) - fs_h_with(p - vec2<f32>(e, 0.0), mip, near_exact);
+    let hz = fs_h_with(p + vec2<f32>(0.0, e), mip, near_exact) - fs_h_with(p - vec2<f32>(0.0, e), mip, near_exact);
 // sf:HILL_RELIEF-
     let n = normalize(vec3<f32>(-hx / (2.0 * e), 1.0, -hz / (2.0 * e)));
     let slope = length(vec2<f32>(hx, hz)) / (2.0 * e);
@@ -491,6 +615,48 @@ fn fs_fs(i: FsOut) -> @location(0) vec4<f32> {
     let slope = length(vec2<f32>(hx, hz)) / (2.0 * e);
     let n = fs_relief(p, normalize(vec3<f32>(-hx / (2.0 * e), 1.0, -hz / (2.0 * e))), fp, slope); // (`--hill-relief`)
 // sf:end
+    var n_lit = n;
+    let close = select(0.0, 1.0 - smoothstep(0.02, 0.35, fp), fu.season.y > 0.5 && fp < 0.35);
+    var micro_tint = vec3<f32>(1.0);
+    var micro_earth = vec3<f32>(0.15, 0.13, 0.09);
+    var micro_blend = 0.0;
+    if (close > 0.0) {
+        let md = max(fp * 0.95, 0.014);
+        let mh = fs_micro_h(p, fp);
+        let mgx = (fs_micro_h(p + vec2<f32>(md, 0.0), fp) - fs_micro_h(p - vec2<f32>(md, 0.0), fp)) / (2.0 * md);
+        let mgz = (fs_micro_h(p + vec2<f32>(0.0, md), fp) - fs_micro_h(p - vec2<f32>(0.0, md), fp)) / (2.0 * md);
+        let bump = close * mix(0.28, 0.44, smoothstep(0.10, 0.55, slope));
+        n_lit = normalize(vec3<f32>(n.x - mgx * bump, n.y, n.z - mgz * bump));
+        // Multi-scale isotropic coastal ground beneath grass: golden dry thatch litter,
+        // granular sandy loam, soil crumbs, pebbles, and Franciscan chert scree.
+        let p_mac = fs_noise(fs_rot(p, 0.64, -0.77) / 9.5 + vec2<f32>(13.7, 2.9));
+        let p_clump = fs_noise(fs_rot(p, -0.77, -0.64) / 2.2 + vec2<f32>(41.2, 18.5));
+        let kf_grit = 1.0 - smoothstep(0.005, 0.045, fp);
+        let p_grit = mix(0.5, fs_noise(fs_rot(p, 0.91, 0.41) / 0.065 + vec2<f32>(7.3, 61.1)), kf_grit);
+        let p_peb = mix(0.5, fs_noise(fs_rot(p, -0.44, 0.898) / 0.026 + vec2<f32>(37.1, 19.4)), 1.0 - smoothstep(0.002, 0.018, fp));
+        // Crisp directional dry grass-litter straw streaks (two crossed rotated bands so zero tiling).
+        let t_a = fs_noise(vec2<f32>(dot(p, vec2<f32>(0.83, 0.56)) / 0.24, dot(p, vec2<f32>(-0.56, 0.83)) / 0.032) + vec2<f32>(5.1, 19.2));
+        let t_b = fs_noise(vec2<f32>(dot(p, vec2<f32>(-0.34, 0.94)) / 0.22, dot(p, vec2<f32>(-0.94, -0.34)) / 0.030) + vec2<f32>(42.7, 8.3));
+        let thatch = smoothstep(0.54, 0.84, max(t_a, t_b)) * kf_grit;
+        let pebble = smoothstep(0.66, 0.88, p_peb * 0.65 + p_grit * 0.35) * kf_grit;
+        let dry_s = mix(fu.misc.x, look.tone2.w, fu.season.x);
+        let straw = mix(vec3<f32>(0.115, 0.130, 0.055), vec3<f32>(0.265, 0.205, 0.108), dry_s);
+        let loam = vec3<f32>(0.112, 0.092, 0.062);
+        let dirt = vec3<f32>(0.205, 0.160, 0.110);
+        let chert = vec3<f32>(0.195, 0.145, 0.112);
+        let pale_grit = vec3<f32>(0.285, 0.245, 0.185);
+        var surf = mix(loam, straw, smoothstep(0.24, 0.72, p_mac * 0.55 + p_clump * 0.45));
+        let bare_w = smoothstep(0.46, 0.78, p_clump * 0.55 + mh * 0.45) * (0.45 + 0.55 * smoothstep(0.10, 0.45, slope));
+        surf = mix(surf, dirt, bare_w * 0.78);
+        let scree_w = smoothstep(0.55, 0.82, mh * 0.65 + p_grit * 0.35) * (0.25 + 0.75 * smoothstep(0.12, 0.48, slope));
+        surf = mix(surf, chert, scree_w * 0.68);
+        surf = mix(surf, straw * 1.18, thatch * 0.62);
+        surf = mix(surf, pale_grit, pebble * 0.48);
+        let micro_ao = clamp(0.64 + 0.68 * mh + 0.36 * (p_grit - 0.5) + 0.24 * (p_peb - 0.5), 0.45, 1.38);
+        micro_earth = surf * micro_ao;
+        micro_tint = mix(vec3<f32>(1.0), vec3<f32>(micro_ao) * mix(vec3<f32>(0.92, 0.94, 0.86), vec3<f32>(1.10, 1.04, 0.92), mh), close);
+        micro_blend = close * 0.84;
+    }
     let c = textureSampleLevel(fs_class, fs_samp, fs_uv(p), max(mip - 1.0, 0.0));
     let urban = c.r;
     let lake = c.g;
@@ -501,8 +667,8 @@ fn fs_fs(i: FsOut) -> @location(0) vec4<f32> {
     let valley = sh.g;
 
     let l = look.key_dir.xyz;
-    let hemi = mix(look.hemi_ground.xyz, look.hemi_sky.xyz, n.y * 0.5 + 0.5);
-    let irr = hemi + look.ambient.xyz + fs_sh(n) * look.ambient.w * look.env_class.w;
+    let hemi = mix(look.hemi_ground.xyz, look.hemi_sky.xyz, n_lit.y * 0.5 + 0.5);
+    let irr = hemi + look.ambient.xyz + fs_sh(n_lit) * look.ambient.w * look.env_class.w;
     var lit: vec3<f32>;
     if (h < sea || lake > 0.5) {
         lit = fs_water(world, v, irr);
@@ -535,12 +701,12 @@ fn fs_fs(i: FsOut) -> @location(0) vec4<f32> {
         // the shore itself (the last metres above the sea: riprap, wet mud, piers'
         // shade) is a dark contact line, not a strip of sunlit dry grass
         alb = mix(alb, vec3<f32>(0.045, 0.046, 0.042), smoothstep(fu.frame.z + 4.0, fu.frame.z + 0.5, h) * (1.0 - lake));
-        let nl = max(dot(n, l), 0.0);
+        let nl = max(dot(n_lit, l), 0.0);
         var key = vec3<f32>(0.0);
         if (nl > 0.0) {
-            key = look.key.xyz * nl * fs_self_shadow(world, l) * sky_cloud_transmittance(world);
+            key = look.key.xyz * nl * fs_self_shadow(world, l) * fs_cascade_shadow(world, n) * sky_cloud_transmittance(world);
         }
-        let rim = look.rim.xyz * max(dot(n, look.rim_dir.xyz), 0.0);
+        let rim = look.rim.xyz * max(dot(n_lit, look.rim_dir.xyz), 0.0);
         // the sky light a valley or the foot of a slope does not see (the cook's
         // horizon-based sky visibility)
         let ao = pow(mix(0.15, 1.0, sky_vis), 2.0);
@@ -551,14 +717,19 @@ fn fs_fs(i: FsOut) -> @location(0) vec4<f32> {
         // (`--hill-cover`) the mosaic and its crowns, lit as the geometric-optical model sees them
         let shore = smoothstep(fu.frame.z + 4.0, fu.frame.z + 0.5, h) * (1.0 - lake);
         let wood_in = 1.4 * wood + 0.6 * smoothstep(0.52, 0.72, valley) + 0.45 * smoothstep(0.1, 0.7, north) - 0.3 * smoothstep(0.47, 0.32, valley);
-        let cv = fs_cover(p, n, v, l, fp, wood_in, slope, valley, north, dry, urban, marsh, shore);
-        lit = (cv.sun * key + cv.sky * (rim + irr * ao)) / FS_PI;
+        let cv = fs_cover(p, n_lit, v, l, fp, wood_in, slope, valley, north, dry, urban, marsh, shore);
+        let cv_sun = mix(cv.sun * micro_tint, micro_earth, micro_blend * 0.55);
+        let cv_sky = mix(cv.sky * micro_tint, micro_earth, micro_blend * 0.55);
+        lit = (cv_sun * key + cv_sky * (rim + irr * ao)) / FS_PI;
 // sf:end
         if (FS_MARIN) {
             let uv = (p - FS_MARIN_IMAGE.xy) / FS_MARIN_IMAGE.zw;
             if (all(uv >= vec2<f32>(0.0)) && all(uv < vec2<f32>(1.0))) {
                 let aerial = textureSampleLevel(fs_marin, fs_samp, uv, 0.0);
-                lit = mix(lit, aerial.rgb * (key + rim + irr * ao) / FS_PI, aerial.a);
+                // Blend coarse 13.75 m NAIP overview with isotropic close-up coastal earth/grass/chert
+                // near the camera while keeping distant aerial colour 100% unchanged (micro_blend == 0).
+                let marin_alb = mix(aerial.rgb * micro_tint, micro_earth, micro_blend);
+                lit = mix(lit, marin_alb * (key + rim + irr * ao) / FS_PI, aerial.a);
             }
         }
         // The built-up flats by night: an even warm glow standing in for their lights (no lighting data).

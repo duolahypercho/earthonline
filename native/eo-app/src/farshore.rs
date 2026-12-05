@@ -4,7 +4,7 @@
 //! or `EO_FARSHORE=0` leaves it out (the "before" of every comparison).
 
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
 type Job = JoinHandle<anyhow::Result<Option<eo_farshore::FarTerrain>>>;
@@ -27,23 +27,35 @@ pub fn spawn(repo_root: &Path, cache: Option<PathBuf>) {
     *JOB.lock().unwrap() = Some(std::thread::spawn(move || eo_farshore::load_or_bake(&root, cache.as_deref())));
 }
 
-/// Hand the far terrain to the renderer over the world's elevation grid (the
-/// ground plan's extent) and the sea's reach. Returns the bytes allocated.
-pub fn attach(ctx: &eo_render::GpuContext, r: &eo_render::Renderer, world: &crate::World) -> u64 {
-    let Some(job) = JOB.lock().unwrap().take() else {
-        return 0;
-    };
-    let t = std::time::Instant::now();
-    let terrain = match job.join() {
-        Ok(Ok(Some(t))) => t,
-        Ok(Ok(None)) => return 0,
+/// Join the background far-terrain load once and share it with both the
+/// renderer (`attach`) and the physics collision world (`WorldGround`).
+pub fn take() -> Option<Arc<eo_farshore::FarTerrain>> {
+    let job = JOB.lock().unwrap().take()?;
+    match job.join() {
+        Ok(Ok(Some(t))) => Some(Arc::new(t)),
+        Ok(Ok(None)) => None,
         Ok(Err(e)) => {
             eprintln!("farshore: no far terrain: {e:#}");
-            return 0;
+            None
         }
         Err(_) => {
             eprintln!("farshore: no far terrain: the load thread panicked");
-            return 0;
+            None
+        }
+    }
+}
+
+/// Hand the far terrain to the renderer over the world's elevation grid (the
+/// ground plan's extent) and the sea's reach. Returns the bytes allocated.
+pub fn attach(ctx: &eo_render::GpuContext, r: &eo_render::Renderer, world: &crate::World) -> u64 {
+    let t = std::time::Instant::now();
+    let fallback;
+    let terrain = match world.farshore.as_deref() {
+        Some(terrain) => terrain,
+        None => {
+            fallback = take();
+            let Some(terrain) = fallback.as_deref() else { return 0; };
+            terrain
         }
     };
     let waited = t.elapsed().as_secs_f64() * 1e3;

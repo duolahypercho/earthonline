@@ -2014,7 +2014,8 @@ fn main() -> Result<()> {
         let mut sample_tiles: Vec<((i32, i32), String)> = vec![];
         let mut seen_t: HashSet<(i32, i32)> = HashSet::new();
         for site in eo_streetscape::hardset::SF_HARD_SET.iter().rev().take(15) {
-            let tk = eo_street::tile_key(site.game_xz_1_25x[0], site.game_xz_1_25x[1]);
+            let [sx, sz] = site.game_xz();
+            let tk = eo_street::tile_key(sx, sz);
             if seen_t.insert(tk) {
                 sample_tiles.push((tk, format!("hardset: {}", site.id)));
             }

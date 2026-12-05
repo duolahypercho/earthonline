@@ -134,7 +134,7 @@ impl VehicleConfig {
         s.braking_scale = 1.0;
         s.tyre_friction = r.dry_tire_grip;
         s.engine_power_w = r.power_hp * 745.699872;
-        s.max_suspension_force = 3.0 * curb_mass * crate::tuning::GRAVITY_MPS2 / 4.0;
+        s.max_suspension_force = 4.5 * curb_mass * crate::tuning::GRAVITY_MPS2 / 4.0;
         s
     }
 }

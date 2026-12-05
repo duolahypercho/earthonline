@@ -355,11 +355,24 @@ impl Player {
         if !world.lockstep {
             let start = self.position(world);
             let (end, radius) = match self.mode {
-                Mode::OnFoot => (start + self.character.support_velocity * dt, tuning::capsule::RADIUS_M + speed::SPRINT_MPS * dt),
+                Mode::OnFoot => {
+                    let vel = DVec3::new(
+                        self.character.support_velocity.x + self.momentum.vx,
+                        self.character.support_velocity.y + self.character.vertical_velocity,
+                        self.character.support_velocity.z + self.momentum.vz,
+                    );
+                    (
+                        start + vel * dt,
+                        tuning::capsule::RADIUS_M + speed::SPRINT_MPS * dt,
+                    )
+                }
                 Mode::Driving(i) => {
                     let car = &self.vehicles[i];
                     let velocity = world.physics.bodies[car.body].linvel().to_array().map(f64::from);
-                    (start + DVec3::from_array(velocity) * dt, car.spec.length.hypot(car.spec.width) * 0.5)
+                    (
+                        start + DVec3::from_array(velocity) * dt,
+                        car.spec.length.hypot(car.spec.width) * 0.5,
+                    )
                 }
                 Mode::Cycling(i) => {
                     let bike = &self.bicycles[i];
@@ -376,29 +389,40 @@ impl Player {
         for (i, bike) in self.bicycles.iter().enumerate() {
             if self.mode != Mode::Cycling(i) { bike.stream_parked(world); }
         }
-        // A landmark lift: the ride holds the body still; it changes stops in the dark.
-        if self.lift.is_none() && input.interact && self.mode == Mode::OnFoot {
-            if let Some((i, up)) = crate::lift::stop_near(&world.buildings.decks.lifts, self.character.feet()) {
-                self.lift = Some(crate::lift::LiftRide { lift: i as u32, up, step: 0 });
-                self.momentum.reset();
+        // A lift: interact at a stop calls the car; the ride carries the body in, up or down and out (lift.rs).
+        // Interact again before the body is in chooses another lift serving the stop.
+        if input.interact && self.mode == Mode::OnFoot {
+            let lifts = &world.buildings.decks.lifts;
+            match self.lift {
+                None => {
+                    if let Some((i, up)) = crate::lift::stop_near(lifts, self.character.feet()) {
+                        self.lift = Some(crate::lift::LiftRide { lift: i as u32, up, step: 0 });
+                        self.momentum.reset();
+                    }
+                }
+                Some(r) => {
+                    if let Some(other) = crate::lift::retarget(lifts, r) {
+                        self.lift = Some(other);
+                    }
+                }
             }
         }
         if let Some(mut r) = self.lift {
             r.step += 1;
-            if r.step == crate::lift::MOVE_STEP {
-                if let Some(l) = world.buildings.decks.lifts.get(r.lift as usize) {
-                    let (feet, yaw) = crate::lift::arrival(world, l, r.up);
-                    self.character.teleport_feet(feet);
-                    self.yaw = yaw;
-                    self.facing_yaw = yaw;
-                    self.on_foot_cam.seed(feet, self.last_camera_distance);
-                }
+            let mut done = true;
+            if let Some(l) = world.buildings.decks.lifts.get(r.lift as usize) {
+                let (feet, yaw) = crate::lift::body(world, l, r, self.character.feet(), self.yaw);
+                self.character.teleport_feet(feet);
+                self.yaw = yaw;
+                self.facing_yaw = yaw;
+                self.on_foot_cam.seed(feet, self.last_camera_distance);
+                done = r.step >= crate::lift::ride_steps(l);
             }
             self.momentum.reset();
             self.sprint_held_s = 0.0;
             self.sprint = 0.0;
             self.ground_speed = 0.0;
-            self.lift = (r.step < crate::lift::RIDE_STEPS).then_some(r);
+            self.lift = (!done).then_some(r);
             for v in &mut self.vehicles {
                 v.park_with_weather(world, &self.weather);
             }
@@ -554,9 +578,12 @@ impl Player {
         if input.jump && !crouched {
             self.character.jump(speed::JUMP_MPS);
         }
+        // a running escalator under a grounded body carries it along its belt, up or down the incline with it;
+        // the walker's own stride on it is what is left
+        let belt = if self.character.grounded { self.character.ride(world, world.buildings.decks.belt_velocity(before) * dt) } else { DVec3::ZERO };
         let (result, floor) = self.character.step_before_physics(world, dx, dz, true);
         let after = self.character.feet();
-        let relative = after - before - result.support_motion;
+        let relative = after - before - result.support_motion - belt;
         self.momentum.settle(relative.x, relative.z, dt, after.x, after.z);
         let moved = relative.x.hypot(relative.z);
         self.ground_speed = moved / dt;
@@ -639,7 +666,22 @@ impl Player {
             return None;
         }
         let lifts = &world.buildings.decks.lifts;
-        crate::lift::stop_near(lifts, self.character.feet()).map(|(i, up)| crate::lift::LiftPrompt { name: lifts[i].name.clone(), up })
+        crate::lift::stop_near(lifts, self.character.feet()).map(|(i, up)| crate::lift::prompt(lifts, i, up))
+    }
+
+    /// In the car while the body is not yet in: the other floor interact would choose (lift.rs `retarget`), and
+    /// the floor this ride goes to.
+    pub fn lift_choice(&self, world: &CollisionWorld) -> Option<(crate::lift::LiftPrompt, crate::lift::LiftPrompt)> {
+        let r = self.lift?;
+        let lifts = &world.buildings.decks.lifts;
+        let other = crate::lift::retarget(lifts, r)?;
+        Some((crate::lift::prompt(lifts, other.lift as usize, other.up), crate::lift::prompt(lifts, r.lift as usize, r.up)))
+    }
+
+    /// The car of the ride in progress (lift.rs `car_state`), with its lift's index.
+    pub fn lift_car(&self, world: &CollisionWorld) -> Option<(usize, crate::lift::CarState)> {
+        let r = self.lift?;
+        world.buildings.decks.lifts.get(r.lift as usize).map(|l| (r.lift as usize, crate::lift::car_state(l, r)))
     }
 
     /// The screen's darkness of a lift ride this step (0 clear, 1 black).

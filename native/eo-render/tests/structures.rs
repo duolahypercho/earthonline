@@ -176,8 +176,12 @@ fn city() -> City {
     let ctx = ctx();
     let (av, ai, ao) = prepared.arena_needs();
     let arena = StructuresArena { vertex_base: 0, vertex_capacity: av, index_base: 0, index_capacity: ai, object_base: 0, object_capacity: ao };
-    let placement = Placement { group_base: 0, street_material: 1, concrete_material: 2 };
-    let mut materials = vec![eo_render::authored::GpuMaterial::vertex_colour(), eo_render::street::street_material()];
+    let placement = Placement { group_base: 0, street_material: 1, steel_material: 2, concrete_material: 3 };
+    let mut materials = vec![
+        eo_render::authored::GpuMaterial::vertex_colour(),
+        eo_render::street::street_material(),
+        eo_render::structures::bridge_steel_material(),
+    ];
     materials.extend(prepared.materials());
     let objects = prepared.objects(placement, arena);
     let groups = prepared.groups();

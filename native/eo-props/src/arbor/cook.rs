@@ -55,6 +55,7 @@ const SOURCES: &[&[u8]] = &[
     include_bytes!("variety.rs"),
     include_bytes!("cards.rs"),
     include_bytes!("cook.rs"),
+    include_bytes!("grow2.rs"),
 ];
 
 /// The switches that change the cook (eo-app `--crown-v2`, `--crown-bake`, `--trunk-base`,
@@ -67,28 +68,35 @@ pub struct CookFlags {
     pub crown_bake: bool,
     pub trunk_base: bool,
     pub cards_v2: bool,
+    /// (`--arbor2`, with `--arbor`; off by default) the grown trees (`grow2.rs`, `mesh.rs` `wood2`).
+    pub arbor2: bool,
 }
 
 impl CookFlags {
     /// Every switch off: the base's cook.
-    pub const OFF: CookFlags = CookFlags { crown_v2: false, crown_bake: false, trunk_base: false, cards_v2: false };
+    pub const OFF: CookFlags = CookFlags { crown_v2: false, crown_bake: false, trunk_base: false, cards_v2: false, arbor2: false };
     /// The switches whose code is in the cook (each package sets its own `*_LIVE` when it lands).
-    pub const LIVE: CookFlags = CookFlags { crown_v2: super::card_geo::CROWN_V2_LIVE, crown_bake: super::crown_bake::LIVE, trunk_base: super::mesh::TRUNK_BASE_LIVE, cards_v2: super::cards::CARDS_V2_LIVE };
+    pub const LIVE: CookFlags = CookFlags { crown_v2: super::card_geo::CROWN_V2_LIVE, crown_bake: super::crown_bake::LIVE, trunk_base: super::mesh::TRUNK_BASE_LIVE, cards_v2: super::cards::CARDS_V2_LIVE, arbor2: true };
 
     /// The flags the cook acts on: those asked for whose code is in.
     pub fn effective(self) -> CookFlags {
         let l = Self::LIVE;
-        CookFlags { crown_v2: self.crown_v2 && l.crown_v2, crown_bake: self.crown_bake && l.crown_bake, trunk_base: self.trunk_base && l.trunk_base, cards_v2: self.cards_v2 && l.cards_v2 }
+        CookFlags { crown_v2: self.crown_v2 && l.crown_v2, crown_bake: self.crown_bake && l.crown_bake, trunk_base: self.trunk_base && l.trunk_base, cards_v2: self.cards_v2 && l.cards_v2, arbor2: self.arbor2 && l.arbor2 }
     }
     fn bits(self) -> u8 {
-        u8::from(self.crown_v2) | u8::from(self.crown_bake) << 1 | u8::from(self.trunk_base) << 2 | u8::from(self.cards_v2) << 3
+        u8::from(self.crown_v2) | u8::from(self.crown_bake) << 1 | u8::from(self.trunk_base) << 2 | u8::from(self.cards_v2) << 3 | u8::from(self.arbor2) << 4
     }
     fn from_bits(b: u8) -> CookFlags {
-        CookFlags { crown_v2: b & 1 != 0, crown_bake: b & 2 != 0, trunk_base: b & 4 != 0, cards_v2: b & 8 != 0 }
+        CookFlags { crown_v2: b & 1 != 0, crown_bake: b & 2 != 0, trunk_base: b & 4 != 0, cards_v2: b & 8 != 0, arbor2: b & 16 != 0 }
     }
-    /// The key's bytes: the flags by name, so a reordered struct keys the same.
-    fn key_text(self) -> String {
-        format!("crown_v2={} crown_bake={} trunk_base={} cards_v2={}", self.crown_v2, self.crown_bake, self.trunk_base, self.cards_v2)
+    /// The key's bytes: the flags by name, so a reordered struct keys the same (`arbor2` named only
+    /// when on, so the cook without it keys as before).
+    pub(super) fn key_text(self) -> String {
+        let mut s = format!("crown_v2={} crown_bake={} trunk_base={} cards_v2={}", self.crown_v2, self.crown_bake, self.trunk_base, self.cards_v2);
+        if self.arbor2 {
+            s += " arbor2=true";
+        }
+        s
     }
 }
 
@@ -97,6 +105,16 @@ static FLAGS: AtomicU8 = AtomicU8::new(0);
 /// Set before the first cook (eo-app, from the switches).
 pub fn set_cook_flags(f: CookFlags) {
     FLAGS.store(f.bits(), Ordering::Relaxed);
+}
+
+/// (`--arbor2`) Set the grown trees on or off, leaving the other flags as they are (eo-app, after
+/// the vegetation programme's switches: `set_cook_flags`).
+pub fn set_arbor2(on: bool) {
+    if on {
+        FLAGS.fetch_or(16, Ordering::Relaxed);
+    } else {
+        FLAGS.fetch_and(!16, Ordering::Relaxed);
+    }
 }
 
 /// The cook's flags as set (asked for).
@@ -154,7 +172,7 @@ pub(super) fn cache_key(flags: CookFlags) -> String {
     }
     h.update(flags.key_text().as_bytes());
     h.update(Sha256::digest(super::budget::BUDGET_JSON.as_bytes()));
-    h.update(Sha256::digest(super::CARDS_PROVENANCE.as_bytes()));
+    h.update(Sha256::digest(super::cards::provenance_for(&flags).as_bytes()));
     h.update(crate::eztree::EZTREE_JS_GZ);
     h.finalize()[..16].iter().map(|b| format!("{b:02x}")).collect()
 }

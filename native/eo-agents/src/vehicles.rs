@@ -24,7 +24,31 @@
 use crate::{AgentMaterial, AgentVertex, F_BLEND, F_GLASS, M_BRAKE, M_DRL, M_HEAD, M_INDICATOR, M_PAINT, M_REVERSE, M_TAIL, PART_DRIVER_DOOR, hex_linear, tag};
 use anyhow::{Result, anyhow, bail};
 use glam::{Mat3, Mat4, Vec3};
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+
+/// Cabin seat, steering wheel, and door-hinge metadata extracted per vehicle body
+/// (stored in `Library::meta.vehicle_cabins` for NPC car entry/exit and seated drivers).
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct VehicleCabinMeta {
+    /// Driver seat hip/cushion anchor in body space (from GLB `Seat_FL`, else synthesized).
+    pub driver_seat: [f32; 3],
+    /// Front passenger seat anchor in body space (from GLB `Seat_FR` if present).
+    pub passenger_seat: Option<[f32; 3]>,
+    /// Steering wheel rim center in body space (from `SteeringWheel_*` centroid, else synthesized).
+    pub steering_wheel: [f32; 3],
+    /// Driver door hinge pivot (xyz) and signed max open angle radians (w).
+    pub driver_door_pivot: [f32; 4],
+    /// Driver door unit hinge axis in body space.
+    pub driver_door_axis: [f32; 3],
+    /// Front passenger door hinge pivot (xyz) and signed max open angle radians (w).
+    pub passenger_door_pivot: [f32; 4],
+    /// Front passenger door unit hinge axis in body space.
+    pub passenger_door_axis: [f32; 3],
+    /// Standing station outside the driver door (body space) for `ApproachCar`/`EnterCar`/`ExitCar`.
+    pub door_stand_offset: [f32; 3],
+}
 
 /// One cooked LOD of a body (body frame: +y up, +z nose, ground at y = 0).
 #[derive(Clone, Debug, Default)]
@@ -37,8 +61,13 @@ pub struct CookedBody {
     /// Wheel pivots FL, FR, RL, RR (None when the rig lacks one).
     pub pivots: [Option<[f32; 3]>; 4],
     pub driver_door: Option<DriverDoor>,
+    pub passenger_door: Option<DriverDoor>,
+    /// Driver & front-passenger seat anchors from GLB `Seat_FL` / `Seat_FR`.
     pub driver_seat: Option<[f32; 3]>,
     pub driver_handle: Option<[f32; 3]>,
+    pub passenger_seat: Option<[f32; 3]>,
+    /// Steering wheel center in body space.
+    pub steering_wheel: Option<[f32; 3]>,
     pub min: [f32; 3],
     pub max: [f32; 3],
     pub triangles: u32,
@@ -373,6 +402,8 @@ fn cook_rigged(bytes: &[u8], lamps: &LampColours, car_materials: bool, panels: b
     // (node, parent world, moving-part tag inherited)
     let mut stack: Vec<(gltf::Node, Mat4, u32)> = scene.nodes().map(|n| (n, Mat4::IDENTITY, 0)).collect();
     let (mut mn, mut mx) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+    let mut steer_sum = Vec3::ZERO;
+    let mut steer_cnt = 0u32;
     // (`--car-panels`) each vertex's normal before its packing, for the panels' filter
     let mut normals_f: Vec<Vec3> = vec![];
     while let Some((node, parent, inherited)) = stack.pop() {
@@ -407,6 +438,26 @@ fn cook_rigged(bytes: &[u8], lamps: &LampColours, car_materials: bool, panels: b
                 out.driver_door = Some(DriverDoor { axis: axis.to_array(), pivot_and_angle: pivot.extend(angle).to_array() });
                 part = PART_DRIVER_DOOR;
             }
+        } else if name == "Door_FR"
+            && let Some(extras) = node.extras()
+            && let Ok(hinge) = serde_json::from_str::<Hinge>(extras.get())
+        {
+            let axis = world.transform_vector3(Vec3::from_array(hinge.hinge_axis)).normalize_or_zero();
+            let angle = hinge.open_sign * hinge.open_limit_radians;
+            if axis.is_finite() && axis != Vec3::ZERO && angle.is_finite() && angle != 0.0 {
+                let pivot = world.transform_point3(Vec3::ZERO);
+                out.passenger_door = Some(DriverDoor { axis: axis.to_array(), pivot_and_angle: pivot.extend(angle).to_array() });
+            }
+        } else if name == "Seat_FL" {
+            let p = world.transform_point3(Vec3::ZERO);
+            if p.is_finite() && p.length_squared() > 1e-4 {
+                out.driver_seat = Some(p.to_array());
+            }
+        } else if name == "Seat_FR" {
+            let p = world.transform_point3(Vec3::ZERO);
+            if p.is_finite() && p.length_squared() > 1e-4 {
+                out.passenger_seat = Some(p.to_array());
+            }
         }
         if bicycle {
             part = match name {
@@ -425,6 +476,7 @@ fn cook_rigged(bytes: &[u8], lamps: &LampColours, car_materials: bool, panels: b
             continue;
         }
         let Some(mesh) = node.mesh() else { continue };
+        let is_steer_wheel = name == "SteeringWheel_Hub" || name == "SteeringWheel_Rim";
         let normal_m = Mat3::from_mat4(world).inverse().transpose();
         for p in mesh.primitives() {
             if p.mode() != gltf::mesh::Mode::Triangles {
@@ -481,6 +533,10 @@ fn cook_rigged(bytes: &[u8], lamps: &LampColours, car_materials: bool, panels: b
                 let wp = world.transform_point3(Vec3::from(*p3));
                 mn = mn.min(wp);
                 mx = mx.max(wp);
+                if is_steer_wheel {
+                    steer_sum += wp;
+                    steer_cnt += 1;
+                }
                 let n = normals.as_ref().map(|n| normal_m * Vec3::from(n[i])).unwrap_or(Vec3::Y);
                 let uv = match plate {
                     Some((lo, size, rear)) => {
@@ -516,12 +572,76 @@ fn cook_rigged(bytes: &[u8], lamps: &LampColours, car_materials: bool, panels: b
     if out.vertices.is_empty() {
         bail!("body has no geometry");
     }
+    if steer_cnt > 0 {
+        out.steering_wheel = Some((steer_sum / steer_cnt as f32).to_array());
+    }
     out.min = mn.to_array();
     out.max = mx.to_array();
     if panels {
         filter_body_panels(&mut out, &mut normals_f);
     }
     Ok(out)
+}
+
+/// Synthesize a physically accurate A-pillar driver-door hinge fallback for any
+/// vehicle body lacking an explicit `Door_FL` hinge extra in its GLB.
+pub fn synthesize_driver_door(min: [f32; 3], max: [f32; 3], pivots: [Option<[f32; 3]>; 4]) -> DriverDoor {
+    let h = (max[1] - min[1]).max(1.0);
+    let fl_z = pivots[0].map(|p| p[2]).unwrap_or(max[2] * 0.58);
+    let pivot_x = (max[0] * 0.94).max(0.75);
+    let pivot_y = min[1].max(0.0) + h * 0.52;
+    let pivot_z = fl_z * 0.56;
+    DriverDoor {
+        axis: [-0.05, 0.99875, 0.0],
+        pivot_and_angle: [pivot_x, pivot_y, pivot_z, -1.15],
+    }
+}
+
+/// Build complete `VehicleCabinMeta` (driver/passenger seats, steering wheel,
+/// driver & passenger door hinges with A-pillar fallback, and outside door station)
+/// from the finest available cooked LOD of a vehicle body.
+pub fn cabin_meta_from_body(body: &CookedBody) -> VehicleCabinMeta {
+    let h = (body.max[1] - body.min[1]).max(1.0);
+    let driver_door = body
+        .driver_door
+        .unwrap_or_else(|| synthesize_driver_door(body.min, body.max, body.pivots));
+    let passenger_door = body.passenger_door.unwrap_or(DriverDoor {
+        axis: [-driver_door.axis[0], driver_door.axis[1], driver_door.axis[2]],
+        pivot_and_angle: [
+            -driver_door.pivot_and_angle[0],
+            driver_door.pivot_and_angle[1],
+            driver_door.pivot_and_angle[2],
+            -driver_door.pivot_and_angle[3],
+        ],
+    });
+    let driver_seat = body.driver_seat.unwrap_or([
+        (body.max[0] * 0.40).clamp(0.32, 0.52),
+        body.min[1].max(0.0) + h * 0.34,
+        0.02,
+    ]);
+    let passenger_seat = body
+        .passenger_seat
+        .or(Some([-driver_seat[0], driver_seat[1], driver_seat[2]]));
+    let steering_wheel = body.steering_wheel.unwrap_or([
+        driver_seat[0],
+        driver_seat[1] + 0.46,
+        driver_seat[2] + 0.31,
+    ]);
+    let door_stand_offset = [
+        body.max[0].max(driver_door.pivot_and_angle[0]) + 0.48,
+        0.0,
+        driver_seat[2] + 0.08,
+    ];
+    VehicleCabinMeta {
+        driver_seat,
+        passenger_seat,
+        steering_wheel,
+        driver_door_pivot: driver_door.pivot_and_angle,
+        driver_door_axis: driver_door.axis,
+        passenger_door_pivot: passenger_door.pivot_and_angle,
+        passenger_door_axis: passenger_door.axis,
+        door_stand_offset,
+    }
 }
 
 /// (`--car-panels`) `filter_panel_normals` over a cooked body's paint (the

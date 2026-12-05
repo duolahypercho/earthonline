@@ -310,3 +310,55 @@ mod stacked_portal_tests {
         assert!(polygons[0].iter().all(|p| p[1] >= 5.));
     }
 }
+
+/// Terrain cuts from outside the structures (eo-render `kit::garage_terrain_cuts`: the parking
+/// garages' excavations), filed on the structures' plan grid as `StructureWorld` files its own
+/// tunnels' cuts, so the renderer's terrain and the collision heightfield take both alike.
+#[derive(Clone, Debug, Default)]
+pub struct CutIndex {
+    cuts: Vec<crate::TerrainCut>,
+    grid: std::collections::HashMap<(i32, i32), Vec<u32>>,
+}
+
+impl CutIndex {
+    pub fn new(cuts: Vec<crate::TerrainCut>) -> Self {
+        let mut grid: std::collections::HashMap<(i32, i32), Vec<u32>> = Default::default();
+        for (i, cut) in cuts.iter().enumerate() {
+            for gz in crate::index::cell_of(cut.min[1])..=crate::index::cell_of(cut.max[1]) {
+                for gx in crate::index::cell_of(cut.min[0])..=crate::index::cell_of(cut.max[0]) {
+                    grid.entry((gx, gz)).or_default().push(i as u32);
+                }
+            }
+        }
+        Self { cuts, grid }
+    }
+
+    pub fn terrain_cuts(&self) -> &[crate::TerrainCut] {
+        &self.cuts
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.cuts.is_empty()
+    }
+
+    /// The cuts whose bounds meet the box (as `StructureWorld::terrain_cuts_in`).
+    pub fn terrain_cuts_in(&self, min: [f64; 2], max: [f64; 2]) -> Vec<&crate::TerrainCut> {
+        let mut ids: Vec<u32> = vec![];
+        for gz in crate::index::cell_of(min[1])..=crate::index::cell_of(max[1]) {
+            for gx in crate::index::cell_of(min[0])..=crate::index::cell_of(max[0]) {
+                if let Some(v) = self.grid.get(&(gx, gz)) {
+                    ids.extend(v);
+                }
+            }
+        }
+        ids.sort_unstable();
+        ids.dedup();
+        ids.into_iter().map(|i| &self.cuts[i as usize]).filter(|c| c.max[0] >= min[0] && c.min[0] <= max[0] && c.max[1] >= min[1] && c.min[1] <= max[1]).collect()
+    }
+
+    /// The lowest-floored cut holding (x, z) (as `StructureWorld::terrain_cut_at`).
+    pub fn terrain_cut_at(&self, x: f64, z: f64) -> Option<&crate::TerrainCut> {
+        let ids = self.grid.get(&(crate::index::cell_of(x), crate::index::cell_of(z)))?;
+        ids.iter().map(|&i| &self.cuts[i as usize]).filter(|c| c.contains(x, z)).min_by(|a, b| a.floor.total_cmp(&b.floor))
+    }
+}

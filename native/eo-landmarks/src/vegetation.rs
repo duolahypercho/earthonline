@@ -2101,9 +2101,14 @@ pub fn plant_mound(x: f64, z: f64, ix: i64, iz: i64, s: &Site, bloom: f64, g: Gr
         let sy = h / form.h;
         let sx = sy * (0.85 + 0.3 * hash(ix, iz, 120) as f32);
         let (jx, jz) = (hash(ix, iz, 121) - 0.5, hash(ix, iz, 122) - 0.5);
+        let grad = s.grad();
+        let dx = jx * 0.7;
+        let dz = jz * 0.7;
+        let dy = dx * grad[0] as f64 + dz * grad[1] as f64;
+        let slope_sink = 0.14 + 0.24 * grad[0].hypot(grad[1]) as f64;
         let v = (0.88 + 0.22 * hash(ix, iz, 123) + 0.16 * (field(x, z, 25.0, 124) - 0.5)) as f32;
         let season = if kind == crate::flora::MEADOW_POISON_OAK { crate::flora::poison_oak_season(day_of_year) } else { [1.0; 3] };
-        let plant = Plant { kind: Kind::Meadow(kind), pos: [x + jx * 0.7, s.y - 0.12, z + jz * 0.7], yaw: hash(ix, iz, 125) * std::f64::consts::TAU, scale: [sx, sy, sx * (0.85 + 0.3 * hash(ix, iz, 126) as f32)], rank: hash(ix, iz, 127) as f32, tint: season.map(|c| c * v), grad: s.grad(), tip: TIP_NONE };
+        let plant = Plant { kind: Kind::Meadow(kind), pos: [x + dx, s.y + dy - slope_sink, z + dz], yaw: hash(ix, iz, 125) * std::f64::consts::TAU, scale: [sx, sy, sx * (0.85 + 0.3 * hash(ix, iz, 126) as f32)], rank: hash(ix, iz, 127) as f32, tint: season.map(|c| c * v), grad, tip: TIP_NONE };
         out.push(plant);
         if fl.flowers {
             push_bloom(&plant, kind, form.h, day_of_year, hash(ix, iz, 128) < 0.5, out);
@@ -2122,9 +2127,14 @@ pub fn plant_mound(x: f64, z: f64, ix: i64, iz: i64, s: &Site, bloom: f64, g: Gr
     let h = (0.5 + 0.55 * field(x, z, 20.0, 118) + 0.45 * hash(ix, iz, 119)) as f32;
     let w = (0.8 + 0.5 * hash(ix, iz, 120)) as f32 * (0.85 + 0.25 * h);
     let (jx, jz) = (hash(ix, iz, 121) - 0.5, hash(ix, iz, 122) - 0.5);
+    let grad = s.grad();
+    let dx = jx * 0.7;
+    let dz = jz * 0.7;
+    let dy = dx * grad[0] as f64 + dz * grad[1] as f64;
+    let slope_sink = 0.14 + 0.24 * grad[0].hypot(grad[1]) as f64;
     // each mound its own value, and a 25 m field of lighter and darker stands.
     let v = (0.82 + 0.26 * hash(ix, iz, 123) + 0.2 * (field(x, z, 25.0, 124) - 0.5)) as f32;
-    out.push(Plant { kind: Kind::Meadow(kind), pos: [x + jx * 0.7, s.y - 0.12, z + jz * 0.7], yaw: hash(ix, iz, 125) * std::f64::consts::TAU, scale: [w, h, w * (0.85 + 0.3 * hash(ix, iz, 126) as f32)], rank: hash(ix, iz, 127) as f32, tint: [v; 3], grad: s.grad(), tip: TIP_NONE });
+    out.push(Plant { kind: Kind::Meadow(kind), pos: [x + dx, s.y + dy - slope_sink, z + dz], yaw: hash(ix, iz, 125) * std::f64::consts::TAU, scale: [w, h, w * (0.85 + 0.3 * hash(ix, iz, 126) as f32)], rank: hash(ix, iz, 127) as f32, tint: [v; 3], grad, tip: TIP_NONE });
 }
 
 /// The lamp word's alpha for a plant with no tip colour (what every instance carried before).
@@ -2654,13 +2664,15 @@ mod tests {
         let flat_lawn = |_x: f64, _z: f64| {
             Some(Site { y: 35.0, normal: [0.0, 1.0, 0.0], ground: [0.06, 0.10, 0.04], cover: Some(Cover::Lawn), lithology: Lithology::Sandstone, shore_m: 1500.0, hollow_m: 0.0 })
         };
-        // Partition Mission Dolores Park across 128 m tiles and verify exact count parity with one big box.
+        // Partition Mission Dolores Park across 128 m tiles and verify exact count parity with one big box
+        // (the park's box surveyed, on the process's ground plan).
+        let (bx0, bz0, bx1, bz1) = (-960.0 * scale, 1760.0 * scale, -480.0 * scale, 2320.0 * scale);
         let mut whole = Vec::new();
-        plant_dolores_park(-1200.0, 2200.0, -600.0, 2900.0, &flat_lawn, &mut whole);
+        plant_dolores_park(bx0, bz0, bx1, bz1, &flat_lawn, &mut whole);
         assert_eq!(whole.len(), DOLORES_PARK_PLANTS.len(), "every curated plant places on open ground");
         let mut tiled = Vec::new();
-        for ix in -10..-4 {
-            for iz in 17..23 {
+        for ix in (bx0 / 128.0).floor() as i64..(bx1 / 128.0).ceil() as i64 {
+            for iz in (bz0 / 128.0).floor() as i64..(bz1 / 128.0).ceil() as i64 {
                 let (x0, z0) = (ix as f64 * 128.0, iz as f64 * 128.0);
                 plant_dolores_park(x0, z0, x0 + 128.0, z0 + 128.0, &flat_lawn, &mut tiled);
             }

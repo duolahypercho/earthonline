@@ -19,8 +19,10 @@ pub const INDUSTRIAL_SHED: &str = "industrial-shed";
 pub const STUCCO_ROW: &str = "stucco-row";
 pub const EDWARDIAN_FLATS: &str = "edwardian-flats";
 pub const COTTAGE_GARAGE: &str = "cottage-garage";
+/// (`--garage-structures`) an open-deck multi-storey garage (`garages::reclassify`).
+pub const PARKING_STRUCTURE: &str = "parking-structure";
 
-pub const ARCHETYPE_IDS: [&str; 11] = [
+pub const ARCHETYPE_IDS: [&str; 12] = [
     BAY_WINDOW_APARTMENT,
     VICTORIAN_ROW,
     SOMA_WAREHOUSE,
@@ -32,6 +34,7 @@ pub const ARCHETYPE_IDS: [&str; 11] = [
     STUCCO_ROW,
     EDWARDIAN_FLATS,
     COTTAGE_GARAGE,
+    PARKING_STRUCTURE,
 ];
 
 pub const STOREY_METRES: f64 = 3.2;

@@ -233,6 +233,9 @@ fn ls_key(l: LsLight) -> vec4<u32> {
     // secondary/accent local lights rank after streetlamps and headlights, nearest first among them.
     let tier1 = l.kind == SHOP_KIND || l.kind == NEON_KIND || l.kind == NT_SIGNAL_KIND || l.kind == NT_REAR_KIND || l.kind == 8u || l.kind == 2u;
     var d2 = select(dot(d, d), dot(d, d) + LS_SHOP_RANK_M2, tier1);
+// sf:GARAGE_LIGHTS+
+    d2 = select(d2, dot(d, d) + LS_SHOP_RANK_M2, l.kind == GL_KIND || l.kind == GL_DECK_KIND); // (`--garage-lights`) ranked as the shops: no lamp's map for them
+// sf:end
     if (LT_LAMP_BOUNCE && l.kind == LT_BOUNCE_KIND) {
         d2 = dot(d, d) + 2.0 * LS_SHOP_RANK_M2;
     }
@@ -885,9 +888,9 @@ fn ls_cull_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (g.index_count < 3u) {
         return;
     }
-    // a parked car (eo-app props: stopped, speed 0, wheels never turned) is part of the
-    // street a lamp's map keeps; moving things only in the maps drawn every frame.
-    let parked = (a.flags & 16384u) != 0u || (a.flags == 2u && a.speed == 0.0 && a.anim == 0.0);
+    // a parked car (AG_FLAG_PARKED, or eo-app props: stopped, speed 0, wheels never turned) is part of
+    // the street a lamp's map keeps; moving things only in the maps drawn every frame.
+    let parked = ((a.flags & 16384u) != 0u) || (a.flags == 2u && a.speed == 0.0 && a.anim == 0.0);
     let c = a.pos + ls_rotate(a.rot, m.center * a.scale);
     let rad = m.radius * a.scale;
     for (var r = 0u; r < LS_REDRAWS; r = r + 1u) {

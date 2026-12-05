@@ -100,6 +100,9 @@ pub struct Frozen {
     /// vertex's baked sky visibility, 0..1, which the city shader spends on
     /// its indirect light; None elsewhere (the open sky).
     pub sky: Option<Vec<f32>>,
+    /// Each vertex's spare normal byte (a snorm8), where a part carries a coordinate of its own (a lift door leaf's
+    /// across coordinate, lift_car.rs `door_tags`); None elsewhere (0).
+    pub tags: Option<Vec<i8>>,
 }
 
 impl Frozen {
@@ -434,6 +437,7 @@ impl MeshArrays {
             min_y: self.min_y,
             max_y: self.max_y,
             sky: None,
+            tags: None,
         }
     }
 }

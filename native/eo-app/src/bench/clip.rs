@@ -56,6 +56,9 @@ struct Clip {
     /// The world clock at the first frame, s (`world_time_s`; `--world-time` without it).
     world_time: Option<f64>,
     keys: Vec<Key>,
+    /// (`ride`) A lift ride seen from the rider's eye: the lift's id, up from its bottom stop or down from its
+    /// top, the seconds stood at the stop before interact; the keys are then the ride's (none needed).
+    ride: Option<(String, bool, f64)>,
 }
 
 fn load(path: &Path) -> Result<Vec<Clip>> {
@@ -77,9 +80,21 @@ fn parse(v: Value) -> Result<Vec<Clip>> {
     let mut out = vec![];
     for c in list {
         let name = c.get("name").and_then(Value::as_str).ok_or_else(|| anyhow!("a clip has no name"))?.to_string();
+        let ride = match c.get("ride") {
+            None | Some(Value::Null) => None,
+            Some(r) => Some((
+                r.get("lift").and_then(Value::as_str).ok_or_else(|| anyhow!("clip {name}: a ride names no lift"))?.to_string(),
+                r.get("up").and_then(Value::as_bool).unwrap_or(true),
+                r.get("after_s").and_then(Value::as_f64).unwrap_or(1.0).max(0.0),
+            )),
+        };
         let mut keys = vec![];
-        for k in c.get("keys").and_then(Value::as_array).ok_or_else(|| anyhow!("clip {name}: no keys"))? {
+        for k in c.get("keys").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]) {
             keys.push(Key { t: k.get("t").and_then(Value::as_f64).ok_or_else(|| anyhow!("clip {name}: a key has no t"))?, eye: v3(k, "eye")?, at: v3(k, "look_at")? });
+        }
+        if ride.is_some() && keys.is_empty() {
+            // the ride's camera: placeholder keys (the frames are the rider's)
+            keys = vec![Key { t: 0.0, eye: DVec3::ZERO, at: DVec3::NEG_Z }, Key { t: 1.0, eye: DVec3::ZERO, at: DVec3::NEG_Z }];
         }
         if keys.len() < 2 || keys.windows(2).any(|w| w[1].t <= w[0].t) {
             bail!("clip {name}: give two or more keys in increasing t");
@@ -97,7 +112,7 @@ fn parse(v: Value) -> Result<Vec<Clip>> {
             None | Some(Value::Null) => None,
             Some(t) => Some(t.as_f64().filter(|t| (0.0..=1.0e9).contains(t)).ok_or_else(|| anyhow!("clip {name}: world_time_s is not 0 to 1e9 s"))?),
         };
-        out.push(Clip { name, seconds: seconds.clamp(0.1, 600.0), fps: f("fps", 10.0).clamp(1.0, 60.0), hour: f("time_of_day", 13.0), fov: f("fov", eo_render::camera::GAME_FOV_Y_DEG as f64), day, sky, weather, world_time, keys });
+        out.push(Clip { name, seconds: seconds.clamp(0.1, 600.0), fps: f("fps", 10.0).clamp(1.0, 60.0), hour: f("time_of_day", 13.0), fov: f("fov", eo_render::camera::GAME_FOV_Y_DEG as f64), day, sky, weather, world_time, keys, ride });
     }
     Ok(out)
 }
@@ -143,8 +158,27 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
     let frames = (c.seconds * 60.0).round() as usize;
     let t0k = c.keys[0].t;
     let world = io.world;
+    // (`ride`) the lift and the ride at frame i: the rider stands `after_s` at the stop, then interacts
+    let ride = match &c.ride {
+        Some((id, up, after)) => {
+            let i = world.lift_defs.iter().position(|l| &l.id == id).ok_or_else(|| anyhow!("clip {}: no lift {id} (lifts: {:?})", c.name, world.lift_defs.iter().map(|l| &l.id).collect::<Vec<_>>()))?;
+            Some((i, *up, (after * 60.0).round() as usize))
+        }
+        None => None,
+    };
+    let ride_at = |i: usize| ride.map(|(l, up, lead)| (l, eo_player::lift::LiftRide { lift: l as u32, up, step: i.saturating_sub(lead) as u32 }));
     let cam_at = |i: usize| {
-        let mut cam = camera_at(c, t0k + i as f64 / 60.0, far, aspect);
+        let mut cam = match ride_at(i) {
+            Some((l, r)) => {
+                let def = &world.lift_defs[l];
+                let r = eo_player::lift::LiftRide { step: r.step.min(eo_player::lift::ride_steps(def)), ..r };
+                let (feet, yaw) = eo_player::lift::rider(def, r);
+                let eye = feet + DVec3::Y * f64::from(crate::bench::EYE_HEIGHT_M);
+                let d = DVec3::new(yaw.sin(), 0.0, yaw.cos());
+                shots::camera(eye, d.x.atan2(-d.z), -0.06, c.fov, far, aspect)
+            }
+            None => camera_at(c, t0k + i as f64 / 60.0, far, aspect),
+        };
         crate::ocean_habitat::dive_lens(world, &mut cam);
         cam
     };
@@ -206,6 +240,15 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
             io.ctx.device.poll(eo_render::wgpu::PollType::Wait { submission_index: Some(subs[i - 2].clone()), timeout: None }).map_err(|e| anyhow!("{e}"))?;
         }
         let cam = cam_at(i);
+        // (`ride`) the car and its doors where the ride has them (lifts.rs), the doors closing after it
+        if let (Some((l, r)), Some(cars)) = (ride_at(i), world.lift_cars.as_ref()) {
+            let def = &world.lift_defs[l];
+            let on = (r.step < eo_player::lift::ride_steps(def)).then(|| (l, eo_player::lift::car_state(def, r)));
+            let writes = cars.lock().map_err(|_| anyhow!("the lift cars' lock"))?.update(on, 1.0 / 60.0);
+            for (at, v) in writes {
+                io.renderer.write_vertices(&io.ctx.queue, at, &v);
+            }
+        }
         io.renderer.observe_view(&cam, Some(view_t0 + i as f64 / 60.0));
         io.models.set_camera(cam.eye);
         let pf = io.models.pump(io.ctx, io.renderer, io.world, cam.eye)?;

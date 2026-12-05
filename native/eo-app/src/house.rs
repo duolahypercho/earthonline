@@ -567,6 +567,13 @@ pub struct House {
     photo: bool,
     glazing: bool,
     entry: Option<DVec3>,
+    /// (`--scale-card`) the manifest's collision boxes as built, by index: the
+    /// authored corners (parcel units) and, for a furniture or grounded
+    /// component, its eight corners through that placement; None where the
+    /// fitted dining replaced the box.
+    measure_boxes: Vec<Option<([Point; 2], Option<[Point; 8]>)>>,
+    /// (`--scale-card`) each metric assembly's components and its boxes.
+    measure_assemblies: Vec<(Vec<String>, Vec<usize>)>,
 }
 
 impl House {
@@ -609,6 +616,7 @@ impl House {
             .fold(f64::NEG_INFINITY, f64::max)
             + 0.22;
         let mut layout = dimensions::Layout::new(&manifest.metric_assemblies, manifest.boxes.len(), across, back, height_scale)?;
+        let measure_assemblies = manifest.metric_assemblies.iter().map(|g| (g.components.clone(), g.boxes.clone())).collect();
         // The shell sits on the high corner of the footprint. Each freestanding
         // planter instead stands on its own sampled yard grade, mesh and collider together.
         for component in &manifest.ground_components {
@@ -807,6 +815,8 @@ impl House {
             photo,
             glazing: finishes.is_some_and(|f| f.glazing),
             entry: None,
+            measure_boxes: vec![],
+            measure_assemblies,
         };
         if let Some(fit) = fitted_recipe {
             for pts in &fit.boxes {
@@ -814,12 +824,14 @@ impl House {
             }
         }
         for (index, ([a, b], matrix)) in manifest.boxes.into_iter().zip(layout.boxes).enumerate() {
-            if fitted_recipe.is_some_and(|r|r.replaced_boxes.contains(&index)) { continue; }
+            if fitted_recipe.is_some_and(|r|r.replaced_boxes.contains(&index)) { h.measure_boxes.push(None); continue; }
             if let Some(m) = matrix {
                 let pts = corners(a, b).map(|p| m.transform_point3(DVec3::from(p)).to_array());
                 h.solid_box_corners(&pts);
+                h.measure_boxes.push(Some(([a, b], Some(pts))));
             } else {
                 h.solid_box(a, b);
+                h.measure_boxes.push(Some(([a, b], None)));
             }
         }
         for (i,ramp) in manifest.ramps.into_iter().enumerate() {
@@ -1009,10 +1021,15 @@ impl House {
             return;
         };
         let start = a[2];
+        // (`--front-yards`) the street paves the front yard up to the facade, at the
+        // walk's level: the private path still runs to the public paving, the street's
+        // right of way, and lies on the yard paving between (`ground` reads it). Off:
+        // any paving, as before.
+        let yards = eo_street::grounding::front_yards();
         let edge = |x, start| -> Option<f64> {
             let paved = |z| {
                 let p = self.point(x, 0., z);
-                street.paved_layer_at(p.x, p.z)
+                street.paved_layer_at(p.x, p.z).filter(|_| !yards || street.in_right_of_way(p.x, p.z))
             };
             if paved(start).is_some() {
                 return None;
@@ -1300,6 +1317,79 @@ impl House {
     }
     pub fn by_bed(&self, p: DVec3) -> bool {
         p.distance(self.wake_position()) < 1.45
+    }
+
+    /// (`--scale-card`) The collision boxes of the furniture assembly that
+    /// holds `component` (the manifest's `metric_assemblies`), each as its
+    /// eight corners in the world (empty without furniture).
+    pub fn assembly_boxes(&self, component: &str) -> Vec<[DVec3; 8]> {
+        self.measure_assemblies
+            .iter()
+            .filter(|(names, _)| names.iter().any(|n| n == component))
+            .flat_map(|(_, boxes)| boxes.iter().filter_map(|&i| self.measure_boxes.get(i).cloned().flatten()))
+            .filter_map(|(_, placed)| placed)
+            .map(|c| c.map(|[x, y, z]| self.point(x, y, z)))
+            .collect()
+    }
+
+    /// (`--scale-card`) Every component name of the manifest's furniture
+    /// assemblies (`metric_assemblies`), for `assembly_boxes`.
+    pub fn assembly_components(&self) -> Vec<String> {
+        self.measure_assemblies.iter().flat_map(|(names, _)| names.iter().cloned()).collect()
+    }
+
+    /// (`--scale-card`) The doorways in the shell's walls, from the
+    /// manifest's collision boxes (`doorway_gaps`), in the world.
+    pub fn doorways(&self) -> Vec<Doorway> {
+        let shell: Vec<[Point; 2]> = self.measure_boxes.iter().flatten().filter(|(_, placed)| placed.is_none()).map(|(a, _)| *a).collect();
+        doorway_gaps(&shell)
+            .into_iter()
+            .map(|g| {
+                let at = |s: f64| if g.along == 0 { self.point(s, g.floor, g.plane) } else { self.point(g.plane, g.floor, s) };
+                let jambs = [at(g.s0), at(g.s1)];
+                let d = jambs[1] - jambs[0];
+                Doorway {
+                    jambs,
+                    width_m: DVec2::new(d.x, d.z).length(),
+                    height_m: (g.head - g.floor) * self.height_scale,
+                    normal: DVec3::new(-d.z, 0.0, d.x).normalize_or_zero(),
+                    floor_units: g.floor,
+                }
+            })
+            .collect()
+    }
+
+    /// (`--scale-card`) The rooms' extent in the parcel's units (across, height, back).
+    pub fn room_bounds_units(&self) -> (Vec3, Vec3) {
+        (Self::ROOM_MIN, Self::ROOM_MAX)
+    }
+
+    /// (`--scale-card`) A world height in the parcel's units over its floor.
+    pub fn floor_units_of(&self, y: f64) -> f64 {
+        (y - self.floor) / self.height_scale
+    }
+
+    /// (`--scale-card`) The highest walking surface of the house's collision
+    /// under (x, z) at or below `below` (world y), if any.
+    pub fn floor_below(&self, x: f64, z: f64, below: f64) -> Option<f64> {
+        let mut best: Option<f64> = None;
+        for [a, b, c] in &self.collision.walk {
+            let (v0, v1, p) = ([b[0] - a[0], b[2] - a[2]], [c[0] - a[0], c[2] - a[2]], [x - a[0], z - a[2]]);
+            let det = v0[0] * v1[1] - v1[0] * v0[1];
+            if det.abs() < 1e-12 {
+                continue;
+            }
+            let u = (p[0] * v1[1] - v1[0] * p[1]) / det;
+            let v = (v0[0] * p[1] - p[0] * v0[1]) / det;
+            if u < -1e-9 || v < -1e-9 || u + v > 1.0 + 1e-9 {
+                continue;
+            }
+            let y = a[1] + u * (b[1] - a[1]) + v * (c[1] - a[1]);
+            if y <= below + 1e-6 && best.is_none_or(|h| y > h) {
+                best = Some(y);
+            }
+        }
+        best
     }
     fn bounds(&self, min: [f32; 3], max: [f32; 3]) -> ([f32; 3], [f32; 3]) {
         let mut lo = Vec3::splat(f32::INFINITY);
@@ -1764,4 +1854,119 @@ fn plaster_finish(name: &str) -> bool {
 
 fn door_paint(name: &str) -> bool {
     name.starts_with("front-door-paint@") || name.starts_with("front-door-moulding@")
+}
+
+/// (`--scale-card`) A doorway in the house's walls, in the world.
+#[derive(Clone, Debug)]
+pub struct Doorway {
+    /// The two jambs' feet on the floor.
+    pub jambs: [DVec3; 2],
+    /// The opening's width between the jambs and its height from the floor to the head, metres.
+    pub width_m: f64,
+    pub height_m: f64,
+    /// The wall's horizontal normal (unit; either side).
+    pub normal: DVec3,
+    /// The floor's height in the parcel's units (which storey).
+    pub floor_units: f64,
+}
+
+/// A doorway found among a shell's boxes (parcel units): along axis `along`
+/// (0 x, 2 z) from `s0` to `s1` in the wall whose middle is at `plane` on the
+/// other horizontal axis, from `floor` up to `head`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Gap {
+    along: usize,
+    plane: f64,
+    s0: f64,
+    s1: f64,
+    floor: f64,
+    head: f64,
+}
+
+/// The doorways among a shell's axis-aligned boxes: a gap of 0.5 to 2.5
+/// units between two wall boxes (thin across one horizontal axis) in one
+/// plane on one floor, each at least 1.9 units tall, closed above by a box of
+/// that plane spanning the gap at least 1.7 units over the floor (the head)
+/// and open down to the floor (a box across the gap's foot is a window's
+/// sill, and no head is a passage, not a door).
+fn doorway_gaps(boxes: &[[Point; 2]]) -> Vec<Gap> {
+    const THIN: f64 = 0.35;
+    const SAME: f64 = 0.02;
+    let walls: Vec<(usize, [Point; 2])> = boxes
+        .iter()
+        .filter_map(|&[lo, hi]| {
+            let (dx, dz) = (hi[0] - lo[0], hi[2] - lo[2]);
+            if dz <= THIN && dx > dz {
+                Some((0, [lo, hi]))
+            } else if dx <= THIN && dz > dx {
+                Some((2, [lo, hi]))
+            } else {
+                None
+            }
+        })
+        .collect();
+    let mut out: Vec<Gap> = vec![];
+    for &(along, a) in &walls {
+        let t = 2 - along;
+        let on_plane = |c: &[Point; 2]| (c[0][t] - a[0][t]).abs() <= SAME && (c[1][t] - a[1][t]).abs() <= SAME;
+        let floor = a[0][1];
+        for &(other, b) in &walls {
+            if other != along || !on_plane(&b) || (b[0][1] - floor).abs() > SAME {
+                continue;
+            }
+            let (s0, s1) = (a[1][along], b[0][along]);
+            if !(0.5..=2.5).contains(&(s1 - s0)) || a[1][1] - floor < 1.9 || b[1][1] - floor < 1.9 {
+                continue;
+            }
+            // open to the floor: nothing of the plane across the gap's foot
+            let across = |c: &[Point; 2]| on_plane(c) && c[0][along] < s1 - SAME && c[1][along] > s0 + SAME;
+            if boxes.iter().any(|c| across(c) && c[0][1] <= floor + 0.05 && c[1][1] > floor + 0.1) {
+                continue;
+            }
+            // closed above: the lowest head of the plane spanning the whole gap
+            let head = boxes
+                .iter()
+                .filter(|c| on_plane(c) && c[0][along] <= s0 + SAME && c[1][along] >= s1 - SAME && c[0][1] >= floor + 1.7)
+                .map(|c| c[0][1])
+                .fold(f64::INFINITY, f64::min);
+            if head.is_finite() {
+                let g = Gap { along, plane: (a[0][t] + a[1][t]) * 0.5, s0, s1, floor, head };
+                if !out.contains(&g) {
+                    out.push(g);
+                }
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod doorway_tests {
+    use super::*;
+
+    /// The bedroom partition of the furnished terrace (its manifest's boxes 161 to
+    /// 163): a doorway 1.35 units wide and 2.35 tall; the front wall's window
+    /// (a sill under it) and a partition open to the ceiling are not doorways.
+    #[test]
+    fn a_partition_gap_under_a_head_is_a_doorway_and_a_window_or_a_passage_is_not() {
+        let f = 10.0 / 3.0;
+        let boxes = [
+            [[0.14, f, 8.45], [3.5, 6.507, 8.59]],
+            [[4.85, f, 8.45], [5.1, 6.507, 8.59]],
+            [[3.5, 5.683, 8.45], [4.85, 6.507, 8.59]],
+            // a window: jambs, a sill and a head in the front wall
+            [[0.0, f, 0.0], [0.7, 6.667, 0.15]],
+            [[0.7, f, 0.0], [4.6, 4.193, 0.15]],
+            [[0.7, 5.883, 0.0], [4.6, 6.667, 0.15]],
+            [[4.6, f, 0.0], [5.2, 6.667, 0.15]],
+            // a passage: two partitions with no head over the gap
+            [[0.14, f, 4.15], [1.0, 6.507, 4.29]],
+            [[2.0, f, 4.15], [2.72, 6.507, 4.29]],
+        ];
+        let gaps = doorway_gaps(&boxes);
+        assert_eq!(gaps.len(), 1, "{gaps:?}");
+        let g = gaps[0];
+        assert_eq!((g.along, g.s0, g.s1), (0, 3.5, 4.85));
+        assert!((g.plane - 8.52).abs() < 1e-9 && (g.floor - f).abs() < 1e-12 && (g.head - 5.683).abs() < 1e-12);
+    }
 }

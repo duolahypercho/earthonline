@@ -354,6 +354,12 @@ fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
                 let long_w = smoothstep(85.0, 130.0, s.v.g);
                 vis_rt = mix(vis_rt, vis_csm, long_w);
             }
+// sf:SHADE_FIX+
+            // (`--shade-fix`, shade_fix.rs) the traced pass only adds shadow: it never lights a texel
+            // the raster map has in shade, since a crown missing from the traced scene (or larger than
+            // its stand-in) would otherwise lose its leaf shadow to full sun.
+            vis_rt = min(vis_rt, vis_csm);
+// sf:end
             let sun_unshad = max(gk.rgb, vec3<f32>(0.0));
             add = add + fade * sun_unshad * (vis_rt - vis_csm);
             if (rc_view.shadow_dbg.x > 0.5) {

@@ -1,6 +1,6 @@
-//! `--stucco-storey-heights`: opt-in, keyed, and every stucco row at least as
-//! tall as the type's measured section. One test in its own binary: the switch
-//! is a process-wide static.
+//! `--stucco-storey-heights`: on by default (the 1:1 world), keyed, and every
+//! stucco row at least as tall as the type's measured section; off, the storeys
+//! of before. One test in its own binary: the switch is a process-wide static.
 
 use eo_kit::archetypes::stucco_row;
 use eo_kit::city::KitCity;
@@ -22,7 +22,8 @@ fn plan_of(kc: &KitCity, i: usize) -> Option<(String, bool, bool, f64, Vec<f64>)
 }
 
 #[test]
-fn storey_heights_are_opt_in_keyed_and_reach_the_measured_section() {
+fn storey_heights_are_on_by_default_keyed_and_reach_the_measured_section() {
+    assert!(stucco_row::storey_heights(), "on by default");
     let root = eo_kit::repo_root().expect("repo root");
     let (city, kc) = KitCity::load(&root).expect("city");
     // the 37th Avenue block (Outer Sunset), as tests/stucco_variety.rs

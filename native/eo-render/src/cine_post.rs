@@ -138,7 +138,8 @@ pub struct CineUniform {
     pub cam8: [f32; 4],
     /// (`--auto-exposure-v2`) x tunnel-bore awareness (`0..1`, expands daytime stop-down
     /// headroom looking out sunlit tunnel mouths), y `auto_exposure_v2` enabled (`1/0`);
-    /// zw reserved. Zero without the feature.
+    /// z (`--air-lens`) the highlights' push knee (EV over grey; read only behind `SF_AIR_LENS`,
+    /// `air_lens_terms`); w reserved. Zero without the features.
     pub cam9: [f32; 4],
 }
 
@@ -148,6 +149,17 @@ pub const CAM_ADAPT_RATE_RISE: f64 = 1.1;
 pub const CAM_ADAPT_DEADBAND_EV: f64 = 0.03;
 /// (`--auto-exposure-v2`) daytime stop-down headroom (EV) so glare and tunnel exits adapt smoothly.
 pub const CAM_MAX_CUT_EV_DAY_V2: f64 = 1.0;
+/// (`--garage-enclosure`) daytime auto-exposure lift headroom (EV) when the eye stands inside a
+/// covered parking garage storey (~500 lux multi-bounce interior vs ~85,000 lux noon street,
+/// bounded so sunlit exterior streetscapes outside open bays stay readable rather than `#FFFFFF`). INFERRED.
+pub const CAM_GARAGE_INDOOR_LIFT_EV: f64 = 6.6;
+/// (`--garage-enclosure`) daytime indoor key compensation (EV over middle grey) so covered decks
+/// hold moody architectural shadow contrast (`floor_Y ~ 0.09-0.15`, `ceil/floor ~ 0.50-0.78`)
+/// without washing out interiors or blowing out open perimeter bays. INFERRED.
+pub const CAM_GARAGE_INDOOR_COMP_EV: f64 = -0.22;
+/// (`--garage-enclosure`) daytime indoor histogram metering window balancing dark shaded bays and
+/// luminous open perimeter edges. INFERRED.
+pub const CAM_GARAGE_INDOOR_WINDOW: [f64; 2] = [0.28, 0.85];
 
 /// (`--auto-exposure-v2`) tunnel-bore awareness factor (`0.0` outside a tunnel,
 /// smoothly rising to `1.0` over `structures::BORE_ADAPT_M` inside a bore) for `cine.cam9.x`.
@@ -200,6 +212,46 @@ impl CineUniform {
             u.cam4[3] = 0.0;
         }
         u
+    }
+
+    /// Smoothly disable outdoor sunlit-street metering (`--sunlit-meter`, `cam8.z`), outdoor blue-sky shade
+    /// colour correction (`--shade-balance`, `cam8.w`), and daytime stop-down cut (`cam1.w`) while the eye is
+    /// inside an artificially lit finished lift car (`lift_car_w` in `0..1`, `0` outdoors and when
+    /// `--no-lift-interior` is set), where `look.key.w` is already calibrated to the car's own four downlights.
+    pub fn apply_lift_car_indoor(&mut self, lift_car_w: f64) {
+        let outdoor = (1.0 - lift_car_w.clamp(0.0, 1.0)) as f32;
+        if outdoor < 1.0 {
+            self.cam8[2] *= outdoor;
+            self.cam8[3] *= outdoor;
+            self.cam1[3] *= outdoor;
+        }
+    }
+
+    /// (`--garage-enclosure`) Adapt the camera meter for an eye standing inside a covered parking
+    /// garage storey (`indoor` in `0.0..=1.0`, `0.0` outside every garage or when enclosure is off):
+    /// opens daytime lift headroom from 2.5 EV up to `CAM_GARAGE_INDOOR_LIFT_EV`, releases the
+    /// outdoor `--sunlit-meter` hold and `--shade-balance` cast correction so bright perimeter bays
+    /// do not pin interior exposure to outdoor noon sun, and brings daytime key compensation to
+    /// `CAM_GARAGE_INDOOR_COMP_EV`. Exact no-op when `indoor <= 0.0`.
+    pub fn apply_garage_indoor(&mut self, indoor: f32, sun_alt_deg: f64) {
+        let w = indoor.clamp(0.0, 1.0);
+        if w <= 0.0 {
+            return;
+        }
+        let day = day_share(sun_alt_deg);
+        let t = (w as f64) * day;
+        let lift = self.cam0[2] as f64;
+        if CAM_GARAGE_INDOOR_LIFT_EV > lift {
+            self.cam0[2] = (lift + (CAM_GARAGE_INDOOR_LIFT_EV - lift) * t) as f32;
+        }
+        let comp = self.cam1[2] as f64;
+        self.cam1[2] = (comp + (CAM_GARAGE_INDOOR_COMP_EV - comp) * t) as f32;
+        let w0 = self.cam1[0] as f64;
+        let w1 = self.cam1[1] as f64;
+        self.cam1[0] = (w0 + (CAM_GARAGE_INDOOR_WINDOW[0] - w0) * t) as f32;
+        self.cam1[1] = (w1 + (CAM_GARAGE_INDOOR_WINDOW[1] - w1) * t) as f32;
+        self.cam8[2] *= 1.0 - w;
+        self.cam8[3] *= 1.0 - w;
     }
 
     /// (`--cine-camera`) as `with_camera` for the later features `bits` (`CAM_BIT_*`).
@@ -537,6 +589,62 @@ pub const CAM_SHARPEN_STRONG_STOPS: f64 = 0.15;
 /// may take the pixel (a share of the range).
 pub const CAM_SHARPEN_DETAIL: f64 = 0.65;
 pub const CAM_SHARPEN_OVERSHOOT: f64 = 0.08;
+
+/// (`--air-lens`) the highlights' room by day (EV over middle grey, after the meter): the frame's
+/// brightest 1 % (`CAM_RANGE_SHARE`) is brought inside it by the local exposure. The model's 2.8
+/// (2.5 under `--camera-tone`) put every sunlit frame's top near sRGB 210-217 (the curve's +2.5 EV),
+/// where six openly licensed San Francisco street photographs (street-colour-check/real, A-J) reach
+/// a 99th percentile of 227-250 (median 240) and a 99.9th of 245-255: 3.6 EV draws the 99th
+/// percentile at about 238 on the curve (`agx_per_channel`), its 99.9th short of white.
+pub const CAM_AIR_HIGHLIGHT_ROOM_EV: f64 = 3.6;
+/// (`--air-lens`) by day a frame whose brightest sources fall short is expanded over a knee as
+/// the night's is (`cam_push`: a stills camera's curve, steeper than the film-like sigmoid's
+/// shoulder, puts a sunlit wall near white): the frame's brightest 0.1 % (`CAM_TOP_SHARE`) are
+/// placed at `CAM_AIR_DAY_TOP_EV` over grey (sRGB ~241 on the curve) by at most
+/// `CAM_AIR_DAY_EXPAND`, over `CAM_AIR_DAY_PUSH_KNEE_EV` (under it, the mid-tones keep their
+/// level). The photographs above hold their 95th percentile at 197-226 and their 99.9th at
+/// 246-255; the model's sunlit frames 166-206 and 205-222 (the play look's cards 1, 2, 4, 7, 8),
+/// with the mid-tones matched (50th percentile 78-141 against 74-137).
+pub const CAM_AIR_DAY_TOP_EV: f64 = 3.8;
+pub const CAM_AIR_DAY_EXPAND: f64 = 1.6;
+pub const CAM_AIR_DAY_PUSH_KNEE_EV: f64 = 1.0;
+/// (`--air-lens`, with `--white-balance`) the colour rendering's chroma by day (1: the scene's):
+/// the photographs' mean HSV saturation is 46-80 of 255 against the model's sunlit cards' 23-34,
+/// part of it their content (paint, signals, foliage); a camera's standard profile carries ~8 %
+/// more chroma than a neutral one (INFERRED), and the highlights' expansion fades some (`CAM_HUE_EV`).
+pub const CAM_AIR_DAY_CHROMA: f64 = 1.08;
+/// (`--air-lens`) the night's key raised by this much (EV, faded out by day with `day_share`), and
+/// the meter's largest lift with it (the night meter sits at its lift, so the key alone moved
+/// nothing): the model's -1.4 EV drew a lit SoMa street at a median of sRGB 23 at the end of
+/// nautical twilight and a night street at 27; a city night photograph's median sits about 30-45
+/// (INFERRED), dark but legible.
+pub const CAM_AIR_NIGHT_KEY_EV: f64 = 0.55;
+/// (`--air-lens`, `--camera-sharpen`) the unsharp band fades out where its 3 x 3 neighbourhood's
+/// range (range-compressed, over its brightest) passes the first share and is gone at the second
+/// (a silhouette against the sky, a pole, a palm's fronds), and takes no overshoot: the band's 8 %
+/// past the range drew a bright ring round dark shapes against a bright sky. Texture under the
+/// first share (mortar, cracks, grain of a wall) keeps the band's whole gain.
+pub const CAM_AIR_SHARPEN_EDGE: [f64; 2] = [0.18, 0.45];
+
+/// (`--air-lens`) the camera's terms the switch moves (the uniform's; the sharpen's edge and the
+/// push's knee are its shaders', `SF_AIR_LENS`): by day the highlights' room
+/// (`CAM_AIR_HIGHLIGHT_ROOM_EV`), the highlights' expansion (`CAM_AIR_DAY_*`; `cam9.z` the push's
+/// knee, the night's knee by night) and the chroma (`CAM_AIR_DAY_CHROMA`, where the white
+/// balance's colour rendering is on: `cam7.w` > 0); by night the key and the meter's lift
+/// (`CAM_AIR_NIGHT_KEY_EV`). The white balance, the curve and the grade are the model's.
+pub fn air_lens_terms(u: &mut CineUniform, sun_alt_deg: f64) {
+    let day = day_share(sun_alt_deg);
+    let room = u.cam3[1] as f64;
+    u.cam3[1] = (room + (CAM_AIR_HIGHLIGHT_ROOM_EV.max(room) - room) * day) as f32;
+    u.cam1[2] += (CAM_AIR_NIGHT_KEY_EV * (1.0 - day)) as f32;
+    u.cam0[2] += (CAM_AIR_NIGHT_KEY_EV * (1.0 - day)) as f32;
+    u.cam4[0] += ((CAM_AIR_DAY_EXPAND - 1.0) * day) as f32;
+    u.cam4[1] += ((CAM_AIR_DAY_TOP_EV - u.cam4[1] as f64) * day) as f32;
+    u.cam9[2] = (u.cam3[3] as f64 + (CAM_AIR_DAY_PUSH_KNEE_EV - u.cam3[3] as f64) * day) as f32;
+    if u.cam7[3] > 0.0 {
+        u.cam7[3] *= (1.0 + (CAM_AIR_DAY_CHROMA - 1.0) * day) as f32;
+    }
+}
 
 /// (`--lens-flare`) the most point sources the meter keeps a frame.
 pub const CAM_FLARE_SOURCES: u32 = 64;
@@ -1021,13 +1129,20 @@ pub const CAM_BLOOM_MIST_EV: [f64; 2] = [0.8, 3.0];
 pub const CAM_BLOOM_CAP: f64 = 24.0;
 /// The levels' weights (half resolution to 1/128), summing to 1 and weighted toward
 /// cinema-lens inner-to-mid octaves so sunlit glass mullions, water glints, and backlit
-/// foliage bloom with a silky photographic halo rather than razor-digital edges.
+/// foliage bloom with a silky photographic halo rather than razor-digital edges (`--cinematic-shaders`).
 pub const CAM_BLOOM_WEIGHTS: [f64; crate::sky::CAM_BLOOM_LEVELS] = [0.32, 0.24, 0.17, 0.12, 0.075, 0.045, 0.03];
+/// Baseline tight inner-octave bloom weights restored when `--no-cinematic-shaders` is active.
+pub const CAM_BLOOM_WEIGHTS_LEGACY: [f64; crate::sky::CAM_BLOOM_LEVELS] = [0.42, 0.27, 0.15, 0.08, 0.04, 0.025, 0.015];
 
 /// The level weights for sky.rs (`--cine-camera`).
 pub fn bloom_level_weights() -> [f32; crate::sky::CAM_BLOOM_LEVELS] {
-    let s: f64 = CAM_BLOOM_WEIGHTS.iter().sum();
-    CAM_BLOOM_WEIGHTS.map(|v| (v / s) as f32)
+    let weights = if crate::look::shader_features().cinematic_shaders {
+        CAM_BLOOM_WEIGHTS
+    } else {
+        CAM_BLOOM_WEIGHTS_LEGACY
+    };
+    let s: f64 = weights.iter().sum();
+    weights.map(|v| (v / s) as f32)
 }
 
 /// The bloom's WGSL constants and its prefilter's switch (sky.rs composes it before sky_bloom.wgsl);
@@ -1542,6 +1657,8 @@ fn later_wgsl() -> String {
         f(CAM_FLARE_GHOST_GAIN),
         CAM_STARS_STRUCT_WGSL,
     );
+    // (`--air-lens`) the sharpen's edge (read only behind `SF_AIR_LENS`)
+    o += &format!("const CAM_AIR_SHARPEN_EDGE: vec2<f32> = vec2<f32>({}, {});\n", f(CAM_AIR_SHARPEN_EDGE[0]), f(CAM_AIR_SHARPEN_EDGE[1]));
     o
 }
 
@@ -1580,7 +1697,8 @@ pub fn shader_source() -> String {
             } else {
                 "\nfn cam_spikes(pos: vec2<f32>, dims: vec2<f32>) -> vec3<f32> {\n    return vec3<f32>(0.0);\n}\n".to_string()
             },
-            include_str!("look_cine_camera.wgsl")
+            // (`--npc-hero`) the portrait focus (`// sf:PORTRAIT_DOF+`), compiled in only with it.
+            crate::look::sf_select(include_str!("look_cine_camera.wgsl"))
         )
     } else {
         "\nfn cine_camera(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {\n    return vec4<f32>(0.0);\n}\n".to_string()
@@ -1656,6 +1774,8 @@ pub struct CineGpu {
     uploads: std::sync::atomic::AtomicU64,
     /// (`--cine-camera`) the camera model's meter, made only when its code is compiled in.
     camera: Option<CameraGpu>,
+    /// (`--npc-hero`, under the camera model) the portrait focus `(focus_m, f_number)`, None as before.
+    portrait_dof: Mutex<Option<(f32, f32)>>,
 }
 
 /// (`--cine-camera`) the meter's passes and their buffers; the grid's are sized with the frame.
@@ -1958,7 +2078,7 @@ impl CineGpu {
                 .collect()
         };
         let camera = camera_in.then(|| CameraGpu::new(device));
-        Self { pipeline, bgl, uniform, uniform_upstream, photo, lut, lut_view, sampler, keys, cam_keys, wb_keys, last: Mutex::new(None), uploads: Default::default(), camera }
+        Self { pipeline, bgl, uniform, uniform_upstream, photo, lut, lut_view, sampler, keys, cam_keys, wb_keys, last: Mutex::new(None), uploads: Default::default(), camera, portrait_dof: Mutex::new(None) }
     }
 
     /// One bind group per post source (the HDR scene, the resolved history 0, 1).
@@ -2065,12 +2185,19 @@ impl CineGpu {
     /// Returns whether it was.
     /// `camera`: the camera model draws this frame (`--cine-camera`; sky.rs `camera_on`):
     /// its uniform terms, its meter's passes and its grade's keys.
+    /// (`--npc-hero`) Focus the camera model's depth of field on `(focus_m, f_number)`; None: its own focus.
+    pub(crate) fn set_portrait_dof(&self, target: Option<(f32, f32)>) {
+        *self.portrait_dof.lock().unwrap() = target;
+    }
+
     pub(crate) fn write(&self, queue: &wgpu::Queue, photo: Option<&crate::photo::PhotoUniform>, sun_alt_deg: f64, hour: f64, overcast: f64, camera: bool) -> bool {
-        self.write_with_options(queue, photo, sun_alt_deg, hour, overcast, camera, None, false, true)
+        self.write_with_options(queue, photo, sun_alt_deg, hour, overcast, camera, None, false, true, 0.0, 0.0)
     }
 
     /// As `write`, with Pillar 5 `--auto-exposure-v2`, tunnel-bore awareness (`bore_depth_m`),
-    /// and legacy single-pass DoF bypass (`allow_legacy_dof = false` when `--dof` or `--no-dof`).
+    /// legacy single-pass DoF bypass (`allow_legacy_dof = false` when `--dof` or `--no-dof`),
+    /// lift-car indoor adaptation weight (`lift_car_w`, `0.0` outside finished lift cars),
+    /// and covered-garage indoor exposure share (`garage_indoor` in `0.0..=1.0`).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn write_with_options(
         &self,
@@ -2083,12 +2210,17 @@ impl CineGpu {
         bore_depth_m: Option<f64>,
         auto_exp_v2: bool,
         allow_legacy_dof: bool,
+        lift_car_w: f64,
+        garage_indoor: f32,
     ) -> bool {
         let camera = camera && self.camera.is_some();
         let w = grade::key_weights(sun_alt_deg, hour, overcast);
         let bits = crate::look::shader_features().camera_bits;
         let mut u = if camera {
-            CineUniform::with_camera_v2(sun_alt_deg, bits, auto_exp_v2, bore_depth_m, allow_legacy_dof)
+            let mut u = CineUniform::with_camera_v2(sun_alt_deg, bits, auto_exp_v2, bore_depth_m, allow_legacy_dof);
+            u.apply_lift_car_indoor(lift_car_w);
+            u.apply_garage_indoor(garage_indoor, sun_alt_deg);
+            u
         } else {
             CineUniform::new()
         };
@@ -2098,6 +2230,18 @@ impl CineGpu {
             // (`--camera-hue`) the hour's balance kept, its saturation not (the colour is the scene's).
             let sat = if bits & CAM_BIT_HUE != 0 { if bits & CAM_BIT_CHROMA != 0 { CAM_HUE_CHROMA } else { 1.0 } } else { wb_preset_sat_with(self.wb_keys, &w) };
             u.cam7 = [p[0] as f32, p[1] as f32, p[2] as f32, sat as f32];
+        }
+        if camera && crate::look::shader_features().air_lens {
+            air_lens_terms(&mut u, sun_alt_deg);
+        }
+        // (`--npc-hero`) the portrait focus in the bloom's spare words (look_cine_camera.wgsl `cam_coc`).
+        if camera && crate::look::shader_features().portrait_dof {
+            if let Some((focus_m, f_num)) = *self.portrait_dof.lock().unwrap() {
+                if focus_m.is_finite() && focus_m > 0.20 && f_num.is_finite() && f_num > 0.5 {
+                    u.bloom[2] = 1.0 / focus_m.max(0.25);
+                    u.bloom[3] = f_num.clamp(1.4, 16.0);
+                }
+            }
         }
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&u));
         queue.write_buffer(&self.uniform_upstream, 0, bytemuck::bytes_of(&CineUniform { bloom: [u.bloom[0], 1.0, 0.0, 0.0], ..u }));
@@ -2876,6 +3020,15 @@ mod tests {
         assert_eq!(on.cam8[1], base.cam8[1], "cam8.y print offset preserved");
         assert_eq!(on.cam8[2], day_share(30.0) as f32, "cam8.z sunlit-meter preserved");
         assert_eq!(on.cam8[3], day_share(30.0) as f32, "cam8.w shade-balance preserved");
+
+        let mut out_eq = on;
+        out_eq.apply_lift_car_indoor(0.0);
+        assert_eq!(out_eq, on, "lift_car_w=0.0 must be bit-identical outdoors");
+        let mut indoor = on;
+        indoor.apply_lift_car_indoor(1.0);
+        assert_eq!(indoor.cam8[2], 0.0, "sunlit-meter off inside lift car");
+        assert_eq!(indoor.cam8[3], 0.0, "shade-balance off inside lift car");
+        assert_eq!(indoor.cam1[3], 0.0, "daytime v2 stop-down off inside lift car");
     }
 
     /// (`--bloom-karis`, `--rcas`, `--dof`, Photo Mode + `--cine-camera`)
@@ -2978,6 +3131,73 @@ mod tests {
         assert!(karis < plain * 0.25, "Karis must suppress isolated firefly (~4:1+): karis={karis} plain={plain}");
     }
 
+    /// (`--air-lens`) the volume, the resolve and the post pass validate with the switch's code
+    /// in; without it the resolve's colour of the air is compiled out; its camera terms move
+    /// only the day's highlights (room, expansion, chroma) and the night's key.
+    #[test]
+    fn the_air_lens_validates_and_moves_only_its_terms() {
+        let validate = |name: &str, src: &str| {
+            let module = naga::front::wgsl::parse_str(src).unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(src)));
+            naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all()).validate(&module).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+            module
+        };
+        let (vol_src, _) = include_str!("sky_volume.wgsl").split_once("// ---- noise module").expect("noise marker");
+        for air_lens in [false, true] {
+            let f = crate::look::ShaderFeatures { cinematic: true, camera: true, camera_bits: CAM_BITS_ALL, air_lens, ..crate::look::ShaderFeatures::ALL };
+            crate::look::with_shader_features(f, || {
+                let common = crate::look::look_common_source();
+                assert!(common.contains(&format!("const SF_AIR_LENS: bool = {air_lens};")));
+                validate("sky_volume (air-lens)", &format!("{common}\n{vol_src}\n{}", include_str!("sky_clouds.wgsl")));
+                let rs = format!("{common}\n{}", crate::look::sf_select(include_str!("sky_resolve.wgsl")));
+                assert_eq!(rs.contains("fn rs_air_chroma"), air_lens, "the resolve's colour of the air only with the switch");
+                validate("sky_resolve (air-lens)", &rs);
+                let post = shader_source();
+                assert!(post.contains("const CAM_AIR_SHARPEN_EDGE"));
+                validate("look_cine.wgsl + camera (air-lens)", &post);
+            });
+        }
+        for alt in [-20.0, -10.0, -4.0, 2.0, 30.0, 60.0] {
+            let base = CineUniform::with_camera_bits(alt, CAM_BITS_ALL);
+            let mut u = base;
+            air_lens_terms(&mut u, alt);
+            let day = day_share(alt);
+            assert!(u.cam3[1] >= base.cam3[1] && u.cam3[1] <= CAM_AIR_HIGHLIGHT_ROOM_EV.max(base.cam3[1] as f64) as f32 + 1e-6);
+            assert!((u.cam1[2] - base.cam1[2] - (CAM_AIR_NIGHT_KEY_EV * (1.0 - day)) as f32).abs() < 1e-6);
+            assert!((u.cam0[2] - base.cam0[2] - (CAM_AIR_NIGHT_KEY_EV * (1.0 - day)) as f32).abs() < 1e-6, "the night's lift moves with its key");
+            assert!((u.cam4[0] as f64 - base.cam4[0] as f64 - (CAM_AIR_DAY_EXPAND - 1.0) * day).abs() < 1e-5);
+            assert!(u.cam4[1] <= base.cam4[1] + 1e-6 && u.cam4[1] as f64 >= CAM_AIR_DAY_TOP_EV - 1e-5);
+            // the push's knee: the model's at night, `CAM_AIR_DAY_PUSH_KNEE_EV` by day
+            assert!((u.cam9[2] as f64 - (base.cam3[3] as f64 + (CAM_AIR_DAY_PUSH_KNEE_EV - base.cam3[3] as f64) * day)).abs() < 1e-5);
+            assert_eq!(CineUniform { cam3: base.cam3, cam1: base.cam1, cam0: base.cam0, cam4: base.cam4, cam9: base.cam9, ..u }, base, "nothing else moves at {alt}");
+            // the chroma only where the white balance's colour rendering is on
+            let mut wb = base;
+            wb.cam7[3] = 1.0;
+            air_lens_terms(&mut wb, alt);
+            assert!((wb.cam7[3] as f64 - (1.0 + (CAM_AIR_DAY_CHROMA - 1.0) * day)).abs() < 1e-5);
+        }
+        // by day the frame's brightest 0.1 % land near the photographs' 99.9th, short of white.
+        let srgb = |l: f64| 255.0 * if l <= 0.0031308 { 12.92 * l } else { 1.055 * l.powf(1.0 / 2.4) - 0.055 };
+        let top = srgb(agx_per_channel([0.18 * 2f64.powf(CAM_AIR_DAY_TOP_EV); 3], CAM_PRINT_TOE_DAY)[1]);
+        assert!((236.0..250.0).contains(&top), "{top}");
+        assert!(CAM_AIR_DAY_PUSH_KNEE_EV > 0.0 && CAM_AIR_DAY_PUSH_KNEE_EV < CAM_AIR_DAY_TOP_EV && CAM_AIR_DAY_EXPAND <= 2.0);
+        // the city's aerosol layer is one medium in the volume and the resolve's colour of the air.
+        let konst = |src: &str, name: &str| -> f32 {
+            let at = src.find(&format!("const {name}: f32 = ")).unwrap_or_else(|| panic!("{name}"));
+            let rest = &src[at + name.len() + 14..];
+            rest[..rest.find(';').expect("a ;")].parse().expect("a number")
+        };
+        let (vol, rs) = (include_str!("sky_volume.wgsl"), include_str!("sky_resolve.wgsl"));
+        assert_eq!(konst(vol, "VOL_AIR_URBAN_EXT_KM"), konst(rs, "RS_AIR_URBAN_EXT_KM"));
+        assert_eq!(konst(vol, "VOL_AIR_URBAN_H_KM"), konst(rs, "RS_AIR_URBAN_H_KM"));
+        let mut noon = CineUniform::with_camera_bits(60.0, CAM_BITS_ALL);
+        air_lens_terms(&mut noon, 60.0);
+        assert!((noon.cam3[1] as f64 - CAM_AIR_HIGHLIGHT_ROOM_EV).abs() < 1e-6, "the day's room");
+        // the room's 99th percentile lands near the photographs' 240 on the curve, short of white.
+        let srgb = |l: f64| 255.0 * if l <= 0.0031308 { 12.92 * l } else { 1.055 * l.powf(1.0 / 2.4) - 0.055 };
+        let top = srgb(agx_per_channel([0.18 * 2f64.powf(CAM_AIR_HIGHLIGHT_ROOM_EV); 3], CAM_PRINT_TOE_DAY)[1]);
+        assert!((232.0..246.0).contains(&top), "{top}");
+    }
+
     #[test]
     fn filmic_halation_and_4k_resolution_independent_helpers_present_and_bounded() {
         let wsum: f64 = CAM_BLOOM_WEIGHTS.iter().sum();
@@ -2990,5 +3210,31 @@ mod tests {
         assert!(cam_src.contains("fn cam_grain_4k("));
         assert!(cam_src.contains("dims.y > 1440.0"));
         assert!(cine_src.contains("2.8 / 1080.0"));
+    }
+
+    #[test]
+    fn garage_indoor_exposure_opens_daytime_headroom_and_is_noop_outdoors() {
+        let bits = CAM_BIT_TONE | CAM_BIT_PRINT | CAM_BIT_METER | CAM_BIT_SUNLIT | CAM_BIT_SHADE_BAL;
+        let base_day = CineUniform::with_camera_v2(52.0, bits, true, None, false);
+        let mut out = base_day;
+        out.apply_garage_indoor(0.0, 52.0);
+        assert_eq!(bytemuck::bytes_of(&out), bytemuck::bytes_of(&base_day), "0.0 must be bit-identical");
+
+        let mut inside_day = base_day;
+        inside_day.apply_garage_indoor(1.0, 52.0);
+        assert!((inside_day.cam0[2] as f64 - CAM_GARAGE_INDOOR_LIFT_EV).abs() < 1e-4, "day lift headroom: {}", inside_day.cam0[2]);
+        assert!((inside_day.cam1[0] as f64 - CAM_GARAGE_INDOOR_WINDOW[0]).abs() < 1e-4, "day indoor window lo: {}", inside_day.cam1[0]);
+        assert!((inside_day.cam1[1] as f64 - CAM_GARAGE_INDOOR_WINDOW[1]).abs() < 1e-4, "day indoor window hi: {}", inside_day.cam1[1]);
+        assert!((inside_day.cam1[2] as f64 - CAM_GARAGE_INDOOR_COMP_EV).abs() < 1e-4, "day indoor comp: {}", inside_day.cam1[2]);
+        assert_eq!(inside_day.cam8[2], 0.0, "sunlit-meter hold released indoors");
+        assert_eq!(inside_day.cam8[3], 0.0, "shade-balance released indoors");
+
+        let base_night = CineUniform::with_camera_v2(-20.0, bits, true, None, false);
+        let mut inside_night = base_night;
+        inside_night.apply_garage_indoor(1.0, -20.0);
+        assert!((inside_night.cam0[2] - base_night.cam0[2]).abs() < 1e-6, "night lift unchanged");
+        assert!((inside_night.cam1[0] - base_night.cam1[0]).abs() < 1e-6, "night window lo unchanged");
+        assert!((inside_night.cam1[1] - base_night.cam1[1]).abs() < 1e-6, "night window hi unchanged");
+        assert!((inside_night.cam1[2] - base_night.cam1[2]).abs() < 1e-6, "night comp unchanged");
     }
 }

@@ -114,12 +114,20 @@ pub struct Knob {
     pub measured_ms: Option<std::collections::BTreeMap<String, f64>>,
 }
 
+/// (`--arbor2`) The grown trees' near level: its wood this many times the share's, the cap
+/// raised by the extra (the leaves keep their room).
+#[derive(Clone, Copy, Debug, Deserialize)]
+pub struct Arbor2 {
+    pub near_wood_factor: f64,
+}
+
 #[derive(Clone, Debug, Deserialize)]
 pub struct Table {
     pub version: u32,
     pub size_class_m: SizeClassM,
     pub v1: V1,
     pub v2: V2,
+    pub arbor2: Arbor2,
     pub knobs: Vec<Knob>,
 }
 
@@ -184,9 +192,19 @@ impl LevelBudget {
     }
 }
 
-/// A level's budget for a variant of size class `size` under the cook's flags (only
-/// `crown_v2` is read).
+/// A level's budget for a variant of size class `size` under the cook's flags (`crown_v2`, and
+/// `arbor2`: its near level's wood `Arbor2::near_wood_factor` times the share's, the cap raised
+/// by the extra so the leaves keep their room).
 pub fn level(level: Level, size: SizeClass, flags: &CookFlags) -> LevelBudget {
+    let b = level_base(level, size, flags);
+    if !(flags.arbor2 && level == Level::Near) {
+        return b;
+    }
+    let extra = (b.wood_limit * (table().arbor2.near_wood_factor - 1.0)).max(0.0).floor();
+    LevelBudget { cap: b.cap + extra as usize, wood_limit: b.wood_limit + extra, ..b }
+}
+
+fn level_base(level: Level, size: SizeClass, flags: &CookFlags) -> LevelBudget {
     let t = table();
     if !flags.crown_v2 {
         let l = match level {
@@ -280,6 +298,24 @@ mod tests {
         let near = |s| level(Level::Near, s, &v2).cap;
         assert_eq!((near(SizeClass::Small), near(SizeClass::Medium), near(SizeClass::Large)), (5000, 7000, 9000));
         assert!(level(Level::Near, SizeClass::Medium, &v2).trunk_allowance <= 300);
+    }
+
+    /// (`--arbor2`) the near level's wood three times the share's and its cap raised by the
+    /// extra, the leaves' room as without it; the mid and far levels as without it.
+    #[test]
+    fn the_grown_trees_near_wood_is_three_times_with_the_leaves_room_kept() {
+        for base in [CookFlags::OFF, CookFlags { crown_v2: true, ..CookFlags::OFF }] {
+            let grown = CookFlags { arbor2: true, ..base };
+            for s in [SizeClass::Small, SizeClass::Medium, SizeClass::Large] {
+                let (a, b) = (level(Level::Near, s, &base), level(Level::Near, s, &grown));
+                assert!((b.wood_limit - 3.0 * a.wood_limit).abs() <= 1.0, "{s:?}: {} vs {}", b.wood_limit, a.wood_limit);
+                assert_eq!(b.cap - a.cap, (b.wood_limit - a.wood_limit) as usize);
+                assert_eq!(a.leaf_room(a.wood_limit as usize), b.leaf_room(b.wood_limit as usize), "{s:?}: the leaves keep their room");
+                for l in [Level::Mid, Level::Far] {
+                    assert_eq!(level(l, s, &base).cap, level(l, s, &grown).cap);
+                }
+            }
+        }
     }
 
     /// The knob ladder: ten rungs in order, each with an estimated saving on street_walk that is a

@@ -12,6 +12,8 @@ pub const LOD_DISTANCE_M: [f64; 3] = [65.0, 170.0, 470.0];
 const LOD1_DROP: &[&str] = &[
     "mullion", "transom", "dentil", "jamb", "corbel", "bay-sash", "fire-escape-rail", "fire-escape-ladder", "slat", "blade-bracket", "gate-picket",
     "roof-solar-rack", "shop-detail", "sign-lamp",
+    // (`--garage-ceiling`) a garage storey's services under its soffit: past 65 m, inside and dark
+    "ceiling-pipe", "pipe-coupling", "pipe-hanger", "ceiling-conduit", "junction-box",
 ];
 /// In high-detail mode (`typology::detail_enabled()`), retain window mullions,
 /// transoms, casings (`jamb`), bay sashes, corbels, and fire-escape rails across
@@ -19,10 +21,12 @@ const LOD1_DROP: &[&str] = &[
 const LOD1_DETAIL_DROP: &[&str] = &[
     "dentil", "fire-escape-ladder", "slat", "blade-bracket", "gate-picket",
     "roof-solar-rack", "shop-detail", "sign-lamp", "stoop-tread", "roller-hardware",
+    "ceiling-pipe", "pipe-coupling", "pipe-hanger", "ceiling-conduit", "junction-box",
 ];
 const LOD2_EXTRA_DROP: &[&str] = &[
     "frame", "sill", "cornice-bracket", "window-head", "window-surround", "door-frame", "recess", "door-leaf", "stall-riser", "threshold", "signband", "blade-sign",
     "sign-text", "canopy-rod", "fire-escape", "gate-rail", "gate-post", "roof-vent", "roof-plant-detail", "roof-curb", "roof-solar-step",
+    "deck-marking", "ceiling-beam",
 ];
 /// In high-detail mode (`typology::detail_enabled()`), keep primary silhouette and
 /// depth-reading architectural relief intact through LOD2 (170-470 m): cornices,
@@ -33,6 +37,10 @@ const LOD2_DETAIL_EXTRA_DROP: &[&str] = &[
     "frame", "mullion", "transom", "bay-sash", "door-leaf", "threshold", "signband", "blade-sign", "sign-text", "canopy-rod",
     "fire-escape-rail", "gate-rail", "gate-post", "roof-vent", "roof-plant-detail", "roof-solar-step",
     "pier-bevel", "bmu-track", "roof-deck-rail", "stoop-rail", "stoop-tread", "roller-hardware", "porch-lantern",
+    // (`--garage-deck-finish`) a garage deck's stall lines: past 170 m, under a pixel
+    "deck-marking",
+    // (`--garage-ceiling`) its ceiling's beams, seen only through the open bays
+    "ceiling-beam",
 ];
 
 pub fn lod1_drops(kind: &str) -> bool {

@@ -164,11 +164,23 @@ fn meets_the_city_grid() {
         eprintln!("skipped: no DEM and no cooked file");
         return;
     };
-    // The surveyed grid (plan 1, heights 1), and the grid as the game loads it
-    // (`ElevationGrid::load`: the process's ground plan, 1.25 and heights 1.25 by default).
+    // The surveyed grid (plan 1, heights 1), the grid as the game loads it
+    // (`ElevationGrid::load`: the process's ground plan, 1:1 by default since the
+    // 1.25 plan was withdrawn on 2026-12-03), and that trial's frame (plan 1.25,
+    // heights 1.25: `--ground-scale 1.25 --height-scale 1.25`), as `load` scales it.
     let paths = eo_data::DataPaths::discover().unwrap();
-    let cases = [(grid_unscaled(), 1.0, 1.0), (ElevationGrid::load(&paths).unwrap(), eo_data::groundscale::scale(), eo_data::groundscale::height_scale())];
-    assert_eq!((cases[1].1, cases[1].2), (1.25, 1.25), "the approved ground plan");
+    let trial = {
+        let mut g = grid_unscaled();
+        g.meta.origin_x *= 1.25;
+        g.meta.origin_z *= 1.25;
+        g.meta.cell_size *= 1.25;
+        g.height_scale = 1.25;
+        g
+    };
+    let cases = [(grid_unscaled(), 1.0, 1.0), (ElevationGrid::load(&paths).unwrap(), eo_data::groundscale::scale(), eo_data::groundscale::height_scale()), (trial, 1.25, 1.25)];
+    if std::env::var("EO_GROUND_SCALE").is_err() {
+        assert_eq!((cases[1].1, cases[1].2), (1.0, 1.0), "the surveyed plan (the 1.25 plan withdrawn)");
+    }
     for (gs, s, hs) in cases {
         let (x0, z0, x1, z1) = (gs.meta.origin_x, gs.meta.origin_z, gs.max_x(), gs.max_z());
         // Along the four edges, 2 m outside (game metres), land only (the sea is not drawn by either there).
@@ -236,7 +248,7 @@ fn bridges_land_on_the_far_shore() {
         eprintln!("skipped: no DEM and no cooked file");
         return;
     };
-    // The process's ground plan (`groundscale::plan`, 1.25 by default) and heights.
+    // The process's ground plan (`groundscale::plan`, 1:1 by default) and heights.
     let (s, hs) = (eo_data::groundscale::scale(), eo_data::groundscale::height_scale());
     for (name, lat, lon, lo, hi) in [
         ("Bay Bridge east touchdown (Oakland)", 37.8255, -122.2930, 0.0, 15.0),

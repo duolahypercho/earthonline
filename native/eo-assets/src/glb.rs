@@ -264,7 +264,20 @@ pub fn cook_furnished_glb_filtered(
     Ok((model, light, contact, cut))
 }
 
-fn cook_mesh(bytes: &[u8], mut uv: Option<&mut Vec<[f32; 2]>>, mut visibility: Option<&mut Vec<f32>>, mut cut: Option<&mut CutPattern>, placements: Option<&std::collections::HashMap<String, Mat4>>, omit_mesh: Option<&dyn Fn(&str) -> bool>) -> Result<CookedModel> {
+fn cook_mesh(bytes: &[u8], uv: Option<&mut Vec<[f32; 2]>>, visibility: Option<&mut Vec<f32>>, cut: Option<&mut CutPattern>, placements: Option<&std::collections::HashMap<String, Mat4>>, omit_mesh: Option<&dyn Fn(&str) -> bool>) -> Result<CookedModel> {
+    cook_mesh_colored(bytes, uv, visibility, cut, placements, omit_mesh, None)
+}
+
+/// Return each vertex's first colour (COLOR_0, linear RGB) in the same vertex order as the cooked mesh: a baked
+/// light per vertex (the Embarcadero station's Cycles bake). A primitive without COLOR_0 is refused.
+pub fn cook_glb_with_colors(bytes: &[u8]) -> Result<(CookedModel, Vec<[f32; 3]>)> {
+    let mut colors = Vec::new();
+    let model = cook_mesh_colored(bytes, None, None, None, None, None, Some(&mut colors))?;
+    Ok((model, colors))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn cook_mesh_colored(bytes: &[u8], mut uv: Option<&mut Vec<[f32; 2]>>, mut visibility: Option<&mut Vec<f32>>, mut cut: Option<&mut CutPattern>, placements: Option<&std::collections::HashMap<String, Mat4>>, omit_mesh: Option<&dyn Fn(&str) -> bool>, mut colors: Option<&mut Vec<[f32; 3]>>) -> Result<CookedModel> {
     let gltf = gltf::Gltf::from_slice(bytes).map_err(|e| anyhow!("glTF parse: {e}"))?;
     let blob = gltf.blob.as_deref();
     let doc = &gltf.document;
@@ -316,6 +329,11 @@ fn cook_mesh(bytes: &[u8], mut uv: Option<&mut Vec<[f32; 2]>>, mut visibility: O
             let positions: Vec<[f32; 3]> =
                 reader.read_positions().ok_or_else(|| anyhow!("primitive without POSITION"))?.collect();
             let normals: Option<Vec<[f32; 3]>> = reader.read_normals().map(|n| n.collect());
+            if let Some(colors) = colors.as_deref_mut() {
+                let c: Vec<[f32; 4]> = reader.read_colors(0).ok_or_else(|| anyhow!("primitive without COLOR_0"))?.into_rgba_f32().collect();
+                anyhow::ensure!(c.len() == positions.len(), "colour count differs from POSITION");
+                colors.extend(c.iter().map(|v| [v[0], v[1], v[2]]));
+            }
             if let Some(uv) = uv.as_deref_mut() {
                 let coords = reader.read_tex_coords(0).ok_or_else(|| anyhow!("primitive without TEXCOORD_0"))?.into_f32();
                 anyhow::ensure!(coords.len() == positions.len(), "texture coordinate count differs from POSITION");

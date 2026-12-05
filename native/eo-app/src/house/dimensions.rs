@@ -8,8 +8,8 @@ use std::collections::HashMap;
 #[derive(Deserialize)]
 pub(super) struct MetricAssembly {
     anchor: Point,
-    components: Vec<String>,
-    boxes: Vec<usize>,
+    pub(super) components: Vec<String>,
+    pub(super) boxes: Vec<usize>,
 }
 
 pub(super) struct Layout {

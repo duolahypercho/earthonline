@@ -1,0 +1,250 @@
+{
+  "url": "/assets/ocean/reef-life.glb",
+  "bytes": 1096700,
+  "sha256": "87761adfb05c9cd19a432542b2d2ca9eda23abd283e92e13aedf74795c4ab557",
+  "source": "procedural",
+  "builder": "scripts/blender-ocean/export_reef_life.py",
+  "builderSha256": "eff7a6f29b7453099d43617d294a3c7aed25cc07363c6b1c1d694276961b5831",
+  "author": "Earth Online contributors",
+  "license": "Project license (LICENSE)",
+  "blender": "5.3.0",
+  "description": "Original procedural geometry and vertex pigments: Franciscan Complex rock families (greenstone, pillow basalt, bedded greywacke, ribbed chert, boulder piles, slabs) with two levels of detail, cobbles, shell fragments, and the attached life of a Northern California rocky reef and the Bay's near-shore rock (urchins, sea stars, plumose and strawberry anemones, sponges, articulated coralline and foliose red algae, Pterygophora and Laminaria understory kelps, mussels, barnacles). No scan, texture or third-party geometry.",
+  "references": [
+    "Schlocker 1974, USGS Professional Paper 782, Geology of the San Francisco North quadrangle",
+    "Blake, Graymer and Jones 2000, USGS Miscellaneous Field Studies Map MF-2337",
+    "Cochrane et al. 2015, USGS Open-File Report 2015-1068, California State Waters Map Series - Offshore San Francisco",
+    "Abbott and Hollenberg 1976, Marine Algae of California, Stanford University Press",
+    "Morris, Abbott and Haderlie 1980, Intertidal Invertebrates of California, Stanford University Press",
+    "Lee, Elvin and Reiswig 2007, The Sponges of California, California Academy of Sciences",
+    "Cohen and Carlton 1995, Nonindigenous Aquatic Species in a United States Estuary (USFWS / NOAA Sea Grant)",
+    "CDFW, California's Living Marine Resources / Enhanced Status Reports: red and purple sea urchins"
+  ],
+  "meshes": [
+    {
+      "name": "greenstone-block",
+      "vertices": 2183,
+      "triangles": 2200
+    },
+    {
+      "name": "greenstone-block-lod1",
+      "vertices": 500,
+      "triangles": 480
+    },
+    {
+      "name": "greenstone-split",
+      "vertices": 2689,
+      "triangles": 2200
+    },
+    {
+      "name": "greenstone-split-lod1",
+      "vertices": 639,
+      "triangles": 480
+    },
+    {
+      "name": "pillow-mound",
+      "vertices": 2626,
+      "triangles": 2200
+    },
+    {
+      "name": "pillow-mound-lod1",
+      "vertices": 682,
+      "triangles": 480
+    },
+    {
+      "name": "greywacke-ledge",
+      "vertices": 2614,
+      "triangles": 2200
+    },
+    {
+      "name": "greywacke-ledge-lod1",
+      "vertices": 616,
+      "triangles": 480
+    },
+    {
+      "name": "greywacke-tilted",
+      "vertices": 1535,
+      "triangles": 2200
+    },
+    {
+      "name": "greywacke-tilted-lod1",
+      "vertices": 307,
+      "triangles": 480
+    },
+    {
+      "name": "chert-ribs",
+      "vertices": 2717,
+      "triangles": 2200
+    },
+    {
+      "name": "chert-ribs-lod1",
+      "vertices": 412,
+      "triangles": 480
+    },
+    {
+      "name": "boulder-pile",
+      "vertices": 2479,
+      "triangles": 2200
+    },
+    {
+      "name": "boulder-pile-lod1",
+      "vertices": 671,
+      "triangles": 480
+    },
+    {
+      "name": "slab-overhang",
+      "vertices": 2651,
+      "triangles": 2200
+    },
+    {
+      "name": "slab-overhang-lod1",
+      "vertices": 503,
+      "triangles": 480
+    },
+    {
+      "name": "cobble-round",
+      "vertices": 381,
+      "triangles": 640
+    },
+    {
+      "name": "cobble-angular",
+      "vertices": 466,
+      "triangles": 640
+    },
+    {
+      "name": "cobble-slab",
+      "vertices": 478,
+      "triangles": 640
+    },
+    {
+      "name": "urchin-purple",
+      "vertices": 601,
+      "triangles": 297
+    },
+    {
+      "name": "urchin-red",
+      "vertices": 664,
+      "triangles": 318
+    },
+    {
+      "name": "bat-star",
+      "vertices": 315,
+      "triangles": 540
+    },
+    {
+      "name": "ochre-star",
+      "vertices": 315,
+      "triangles": 540
+    },
+    {
+      "name": "plumose-anemone",
+      "vertices": 1598,
+      "triangles": 2072
+    },
+    {
+      "name": "strawberry-anemones",
+      "vertices": 308,
+      "triangles": 294
+    },
+    {
+      "name": "sponge-cushion",
+      "vertices": 132,
+      "triangles": 220
+    },
+    {
+      "name": "coralline-tuft",
+      "vertices": 168,
+      "triangles": 168
+    },
+    {
+      "name": "red-tuft",
+      "vertices": 704,
+      "triangles": 912
+    },
+    {
+      "name": "pterygophora",
+      "vertices": 377,
+      "triangles": 504
+    },
+    {
+      "name": "laminaria",
+      "vertices": 290,
+      "triangles": 384
+    },
+    {
+      "name": "mussel-clump",
+      "vertices": 270,
+      "triangles": 432
+    },
+    {
+      "name": "barnacle-cluster",
+      "vertices": 247,
+      "triangles": 234
+    },
+    {
+      "name": "shell-clam",
+      "vertices": 20,
+      "triangles": 24
+    },
+    {
+      "name": "shell-mussel",
+      "vertices": 20,
+      "triangles": 24
+    },
+    {
+      "name": "urchin-purple-lod1",
+      "vertices": 183,
+      "triangles": 99
+    },
+    {
+      "name": "urchin-red-lod1",
+      "vertices": 192,
+      "triangles": 102
+    }
+  ],
+  "rockTops": {
+    "greenstone-block": {
+      "top": 1.0578202889581418,
+      "origin_top": 1.0
+    },
+    "greenstone-split": {
+      "top": 1.2042989528461476,
+      "origin_top": 1.0
+    },
+    "pillow-mound": {
+      "top": 1.0974247888781996,
+      "origin_top": 1.0
+    },
+    "greywacke-ledge": {
+      "top": 1.041883261722954,
+      "origin_top": 1.0
+    },
+    "greywacke-tilted": {
+      "top": 1.0004902144355077,
+      "origin_top": 1.0
+    },
+    "chert-ribs": {
+      "top": 1.1281267639866293,
+      "origin_top": 1.0
+    },
+    "boulder-pile": {
+      "top": 1.0198971622547142,
+      "origin_top": 1.0
+    },
+    "slab-overhang": {
+      "top": 1.26,
+      "origin_top": 1.0
+    },
+    "cobble-round": {
+      "top": 1.0098390910462514,
+      "origin_top": 1.0
+    },
+    "cobble-angular": {
+      "top": 1.0096977680036434,
+      "origin_top": 1.0
+    },
+    "cobble-slab": {
+      "top": 1.074011477057667,
+      "origin_top": 1.0
+    }
+  }
+}

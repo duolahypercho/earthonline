@@ -158,6 +158,147 @@ fn rs_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
     textureStore(rs_out_b, hp, vec4<f32>(n, vd));
 }
 
+// sf:RT_CONTACT+
+// ---------------------------------------------------------------------------
+// (`--rt-contact`) Stage 1b: contact refinement. A half-resolution texel holds the sample of
+// one pixel of its 2 x 2 quad; where the sun's visibility changes round it (a 3 x 3 of
+// samples that disagree) near its blocker, or where it sits in a close blocker's shade (a
+// tyre's, a shoe's, a pole's foot), the quad's other three pixels are traced too (each its
+// own position, normal and point on the solar disc) and the texel keeps their mean: the
+// shadow's edge as the full-resolution pixels see it (a thin pole's line is not missed, and
+// the composite's bilinear upsample reads a coverage, not a 2-pixel stair step).
+// Writes rs_out_a (vis, blocker_dist_m, 0, foliage) like the trace; the temporal stage reads it.
+// ---------------------------------------------------------------------------
+
+// The trace's sample at full-resolution pixel `px` on the texel's plane (`n0`, camera-relative
+// `c0`), or vis < 0 when the pixel is another surface (or sky).
+fn rs_contact_sample(px: vec2<i32>, c0: vec3<f32>, n0: vec3<f32>, vd0: f32, salt: vec2<f32>) -> vec3<f32> {
+    let gn = textureLoad(rs_gb_n, px, 0);
+    if (gn.a < 0.25) {
+        return vec3<f32>(-1.0, 0.0, 0.0);
+    }
+    let c = rs_pos(px);
+    if (c.w <= 0.0) {
+        return vec3<f32>(-1.0, 0.0, 0.0);
+    }
+    let vd = dot(c.xyz, rs.fwd.xyz);
+    // the texel's own surface only (the composite tests the texel's depth against the pixel's)
+    if (abs(dot(c.xyz - c0, n0)) > 0.02 + 0.004 * vd0) {
+        return vec3<f32>(-1.0, 0.0, 0.0);
+    }
+    let v = normalize(-c.xyz);
+    var n = normalize(gn.xyz * 2.0 - 1.0);
+    if (dot(n, v) < 0.0) {
+        n = -n;
+    }
+    if (dot(n, n0) < 0.7) {
+        return vec3<f32>(-1.0, 0.0, 0.0);
+    }
+    let l_sun = normalize(look.key_dir.xyz);
+    let nl = dot(n, l_sun);
+    let back_eps = select(0.0, -0.03, gn.a >= 0.85);
+    if (nl <= back_eps) {
+        return vec3<f32>(0.0, 0.0, 0.0);
+    }
+    let p_f = vec2<f32>(px) + salt;
+    let ign0 = fract(52.9829189 * fract(dot(p_f, vec2<f32>(0.06711056, 0.00583715))));
+    let ign1 = fract(52.9829189 * fract(dot(p_f + vec2<f32>(17.0, 31.0), vec2<f32>(0.06711056, 0.00583715))));
+    let frame_u = u32(rs.cam.w);
+    let r2 = f32(frame_u % 4096u) * vec2<f32>(0.7548776662, 0.5698402910);
+    let u = fract(vec2<f32>(ign0, ign1) + r2);
+    let jitter_w = smoothstep(0.005, 0.04, nl);
+    let r_disc = sqrt(u.x) * rs.params.z * jitter_w;
+    let phi = 6.2831853 * u.y;
+    let tb = rt_basis(l_sun);
+    var l_ray = normalize(l_sun + (tb[0] * cos(phi) + tb[1] * sin(phi)) * r_disc);
+    if (dot(l_ray, n) < 0.002) {
+        l_ray = l_sun;
+    }
+    let world = c.xyz + rs.cam.xyz;
+    let graz = 1.0 - smoothstep(0.05, 0.45, max(nl, 0.0));
+    let n_off = min(rs.params.x, max(0.004, vd * 0.0018)) + rs.params.y * vd + 0.015 * graz * (1.0 + 0.01 * vd);
+    let tmin = clamp(vd * 0.0008, 0.004, 0.035);
+    let res = rt_sun_visibility_primary(world + n * n_off, l_ray, tmin, rs.fwd.w);
+    return vec3<f32>(clamp(res.x, 0.0, 1.0), clamp(res.y, 0.0, rs.fwd.w), clamp(res.z, 0.0, 1.0));
+}
+
+@compute @workgroup_size(8, 8)
+fn rs_refine(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if (gid.x >= rs.size.x || gid.y >= rs.size.y) {
+        return;
+    }
+    let hp = vec2<i32>(gid.xy);
+    let cur = textureLoad(rs_in_a, hp, 0);
+    let dims = vec2<i32>(rs.size.xy);
+    let full = vec2<i32>(rs.size.zw);
+    let px = min(hp * 2, full - 1);
+    let gn = textureLoad(rs_gb_n, px, 0);
+    let c = rs_pos(px);
+    let vd = dot(c.xyz, rs.fwd.xyz);
+    let l_len2 = dot(look.key_dir.xyz, look.key_dir.xyz);
+    if (gn.a < 0.25 || c.w <= 0.0 || vd <= 0.0 || vd >= rs.limits.y || look.key_dir.w <= 0.0 || look.sun.y <= -0.02 || l_len2 < 1e-6) {
+        textureStore(rs_out_a, hp, cur);
+        return;
+    }
+    var n0 = normalize(gn.xyz * 2.0 - 1.0);
+    if (dot(n0, -c.xyz) < 0.0) {
+        n0 = -n0;
+    }
+    // a face turned from the sun is shade already (the trace marks it vis 0 at distance 0)
+    if (dot(n0, look.key_dir.xyz * inverseSqrt(l_len2)) <= select(0.0, -0.03, gn.a >= 0.85) || (cur.x < 0.01 && cur.y <= 0.0)) {
+        textureStore(rs_out_a, hp, cur);
+        return;
+    }
+    // Disagreement round the texel, and the nearest blocker that shades any of it.
+    var vmin = cur.x;
+    var vmax = cur.x;
+    var bd = select(rs.fwd.w, cur.y, cur.x < 0.99);
+    for (var dy = -1; dy <= 1; dy++) {
+        for (var dx = -1; dx <= 1; dx++) {
+            let q = clamp(hp + vec2<i32>(dx, dy), vec2<i32>(0), dims - 1);
+            let s = textureLoad(rs_in_a, q, 0);
+            if (s.x < 0.01 && s.y <= 0.0) {
+                continue;
+            }
+            vmin = min(vmin, s.x);
+            vmax = max(vmax, s.x);
+            if (s.x < 0.99) {
+                bd = min(bd, s.y);
+            }
+        }
+    }
+    // An edge near its blocker (farther off the penumbra is wider than the quad and the a-trous
+    // filter's reach takes it), or a close blocker's own shade (contact: 1.5 m).
+    let edge = vmax - vmin > 0.5 && bd < 4.0;
+    let contact = cur.x < 0.99 && cur.y < 1.5;
+    if (!(edge || contact)) {
+        textureStore(rs_out_a, hp, cur);
+        return;
+    }
+    var vis_sum = cur.x;
+    var bd_min = select(rs.fwd.w, cur.y, cur.x < 0.99);
+    var fol = cur.a;
+    var cnt = 1.0;
+    let offs = array<vec2<i32>, 3>(vec2<i32>(1, 0), vec2<i32>(0, 1), vec2<i32>(1, 1));
+    for (var k = 0; k < 3; k++) {
+        let sp = min(px + offs[k], full - 1);
+        let s = rs_contact_sample(sp, c.xyz, n0, vd, vec2<f32>(f32(k) * 7.0 + 3.0, f32(k) * 13.0 + 5.0));
+        if (s.x < 0.0) {
+            continue;
+        }
+        vis_sum = vis_sum + s.x;
+        if (s.x < 0.99) {
+            bd_min = min(bd_min, s.y);
+        }
+        fol = max(fol, s.z);
+        cnt = cnt + 1.0;
+    }
+    let vis = vis_sum / cnt;
+    let out_bd = select(cur.y, bd_min, vis < 0.99);
+    textureStore(rs_out_a, hp, vec4<f32>(vis, out_bd, 0.0, fol));
+}
+
+// sf:end
 // ---------------------------------------------------------------------------
 // Stage 2: temporal. Reprojects history with depth/normal rejection, clamps
 // tightly to this frame's 3x3 neighborhood (1.5 sigma intersected with [min, max])

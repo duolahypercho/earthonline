@@ -25,6 +25,9 @@ struct Tile {
 struct Record {
     #[serde(rename = "groundFloor", default)]
     ground_floor: Option<GroundFloor>,
+    /// The recorded storey count (the assessor's roll, where the tile has one).
+    #[serde(default)]
+    storeys: Option<f64>,
 }
 #[derive(Deserialize)]
 struct GroundFloor {
@@ -49,12 +52,14 @@ struct Unit {
 /// entry are present (an empty list means "recorded, no shop").
 pub struct Tenancy {
     pub units: HashMap<String, Vec<TenancyUnit>>,
+    /// Raw id -> the storeys its metadata records (eo-kit `garages::deck_count` reads them).
+    pub storeys: HashMap<String, f64>,
     pub tiles_read: usize,
 }
 
 impl Tenancy {
     pub fn empty() -> Self {
-        Self { units: HashMap::new(), tiles_read: 0 }
+        Self { units: HashMap::new(), storeys: HashMap::new(), tiles_read: 0 }
     }
 
     pub fn load(repo_root: &Path) -> anyhow_lite::Result<Self> {
@@ -72,6 +77,9 @@ impl Tenancy {
                 for (id, rec) in tile.buildings {
                     if out.units.contains_key(&id) {
                         continue;
+                    }
+                    if let Some(n) = rec.storeys.filter(|n| n.is_finite() && *n >= 1.0) {
+                        out.storeys.insert(id.clone(), n);
                     }
                     let units = rec
                         .ground_floor

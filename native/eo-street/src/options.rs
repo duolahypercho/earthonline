@@ -152,6 +152,12 @@ pub struct StreetOptions {
     /// and arrow after each intersection. Off, the default: as before. The
     /// island is part of the collision world (the handshake compares it).
     pub bikeways: bool,
+    /// (`--bike-lane-green`, with `--bikeways`) the bike lane's green colored
+    /// pavement drawn at the standards' colour: its linear albedo written as
+    /// the sRGB bytes the street shader decodes (`bikeway::srgb_bytes`). Off:
+    /// as before, the linear values written as they are and decoded a second
+    /// time (a near-black green at about a fifth of `bikeway::GREEN_LUMINANCE`).
+    pub bike_lane_green: bool,
     /// (`--survey-parking`, `StreetCity::apply_parking_survey`) a kerbside bike
     /// lane's side that the city's parking regulations or meters show cars park
     /// along, and that the street data drew with no parking lane, given one
@@ -165,11 +171,39 @@ pub struct StreetOptions {
     /// run, kerb ramps both sides, limit lines for the traffic arriving, the
     /// lane lines and a bike lane's island broken across it. Off: as before.
     pub midblock: bool,
+    /// (`--lot-surface`, `lots::LotSet`) the open-air car parks drawn as
+    /// paving with their stalls (laid out from the lot survey and the CBC's
+    /// accessible spaces) instead of the aerial map's asphalt tone on the
+    /// terrain. Off, the default: as before.
+    pub lot_surface: bool,
+    /// (`--no-lot-oil`, with `--lot-surface`) the oil drips under the lots' stalls. On by default with the lots.
+    pub lot_oil: bool,
+    /// (`--kerb-stalls`, `StreetWorld::plan_kerb_stalls`, parking plan P10) the metered kerbs'
+    /// parallel stalls marked (T and L marks, from the city's meter inventory). Off, the
+    /// default: as before.
+    pub kerb_stalls: bool,
     /// (`--streetscape` / `--no-streetscape`) Opt-in worldwide `eo-streetscape`
     /// layout, per-vertex `VertexSemantics`, bound `StreetContract`, roadside
     /// zones, zero-fight surface cleanup, and retaining-wall verge closure.
     /// Off by default so the legacy `eo-street` builder stays the untouched fallback.
     pub streetscape: bool,
+    /// (`--market-brick`, crate::special_paving) Market Street's footways
+    /// between the cross streets the standards table cites laid in red brick
+    /// herringbone, as surveyed, instead of scored concrete. Colour and the
+    /// renderer's footway terms only: no vertex moves (the collision world and
+    /// the kit's floors are unchanged). Off, the default: as before.
+    pub market_brick: bool,
+}
+
+/// `--market-brick` for every street world this process builds (as `set_tapers`).
+static MARKET_BRICK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_market_brick(on: bool) {
+    MARKET_BRICK.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn market_brick() -> bool {
+    MARKET_BRICK.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// `--streetscape` / `--no-streetscape` for every street world this process builds (default: false).
@@ -204,6 +238,39 @@ pub fn midblock() -> bool {
     MIDBLOCK.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// `--lot-surface` for every street world this process builds.
+static LOT_SURFACE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_lot_surface(on: bool) {
+    LOT_SURFACE.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn lot_surface() -> bool {
+    LOT_SURFACE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// `--no-lot-oil` for every street world this process builds (on unless switched off).
+static LOT_OIL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub fn set_lot_oil(on: bool) {
+    LOT_OIL.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn lot_oil() -> bool {
+    LOT_OIL.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// `--kerb-stalls` for every street world this process builds.
+static KERB_STALLS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_kerb_stalls(on: bool) {
+    KERB_STALLS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn kerb_stalls() -> bool {
+    KERB_STALLS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// `--bikeways` for every street world this process builds (as `set_tapers`).
 static BIKEWAYS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -213,6 +280,17 @@ pub fn set_bikeways(on: bool) {
 
 pub fn bikeways() -> bool {
     BIKEWAYS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// `--bike-lane-green` for every street world this process builds (as `set_bikeways`).
+static BIKE_LANE_GREEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_bike_lane_green(on: bool) {
+    BIKE_LANE_GREEN.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn bike_lane_green() -> bool {
+    BIKE_LANE_GREEN.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// `--street-tapers` for every street world this process builds (eo-app,
@@ -384,9 +462,14 @@ impl StreetOptions {
             landings: vec![],
             tapers: tapers(),
             bikeways: bikeways(),
+            bike_lane_green: bike_lane_green(),
             survey_parking: survey_parking(),
             midblock: midblock(),
+            lot_surface: lot_surface(),
+            lot_oil: lot_oil(),
+            kerb_stalls: kerb_stalls(),
             streetscape: streetscape(),
+            market_brick: market_brick(),
         })
     }
 
@@ -420,6 +503,9 @@ impl StreetOptions {
             (self.tapers, "tapers-v1"),
             (self.survey_parking, "survey-parking-v1"),
             (self.midblock, "midblock-v1"),
+            (self.lot_surface, "lot-surface-v1"),
+            (self.lot_surface && self.lot_oil, "lot-oil-v1"),
+            (self.kerb_stalls, "kerb-stalls-v1"),
             (self.streetscape, "streetscape-v1"),
         ] {
             if on {

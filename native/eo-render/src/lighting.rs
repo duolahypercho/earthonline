@@ -531,8 +531,8 @@ mod tests {
                     crate::agents::car_wgsl(), // (`--car-panels`, `--car-lamps`)
                     include_str!("agents_types.wgsl"),
                     include_str!("agents_common.wgsl"),
-                    include_str!("agents_draw.wgsl"),
-                    include_str!("sky_velocity.wgsl")
+                    crate::look::sf_select(include_str!("agents_draw.wgsl")),
+                    crate::look::sf_select(include_str!("sky_velocity.wgsl"))
                 );
                 parse(&format!("{name}: agents"), &agents);
                 // (`--sun-bounce`) the occlusion pass, with its gather or the stub.

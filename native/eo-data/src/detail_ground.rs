@@ -16,7 +16,11 @@ use std::sync::{Arc, RwLock};
 /// no detail (the caller's own ground then).
 pub type Provider = Arc<dyn Fn(f64, f64) -> Option<f64> + Send + Sync>;
 
+/// Coverage predicate: whether any detail-ground patch overlaps `[min_x, min_z]..[max_x, max_z]`.
+pub type Coverage = Arc<dyn Fn([f64; 2], [f64; 2]) -> bool + Send + Sync>;
+
 static PROVIDER: RwLock<Option<Provider>> = RwLock::new(None);
+static COVERAGE: RwLock<Option<Coverage>> = RwLock::new(None);
 /// 0 until a provider is first set; bumped by every `set_provider`.
 static REVISION: AtomicU64 = AtomicU64::new(0);
 
@@ -25,6 +29,34 @@ static REVISION: AtomicU64 = AtomicU64::new(0);
 pub fn set_provider(f: Box<dyn Fn(f64, f64) -> Option<f64> + Send + Sync>) {
     *PROVIDER.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::from(f));
     REVISION.fetch_add(1, Ordering::AcqRel);
+}
+
+/// Install (or replace) the optional patch-coverage predicate matching the
+/// active provider, so collision tile cookers know which tiles carry 2 m relief.
+pub fn set_coverage(f: Box<dyn Fn([f64; 2], [f64; 2]) -> bool + Send + Sync>) {
+    *COVERAGE.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::from(f));
+}
+
+/// Snapshot the active provider handle so callers doing bulk queries (such as
+/// heightfield tile cooks) avoid locking on every sample.
+pub fn provider() -> Option<Provider> {
+    if REVISION.load(Ordering::Acquire) == 0 {
+        return None;
+    }
+    PROVIDER.read().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// Snapshot the active coverage predicate handle, if installed.
+pub fn coverage() -> Option<Coverage> {
+    if REVISION.load(Ordering::Acquire) == 0 {
+        return None;
+    }
+    COVERAGE.read().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// Whether any active detail-ground patch overlaps `[min_x, min_z]..[max_x, max_z]`.
+pub fn has_detail_in(min: [f64; 2], max: [f64; 2]) -> bool {
+    coverage().is_some_and(|c| c(min, max))
 }
 
 /// The detail ground's drawn height at game (x, z), m; None with no provider

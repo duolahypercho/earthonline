@@ -742,7 +742,7 @@ pub fn load_or_bake(inp: &Inputs, cache_dir: Option<&Path>) -> Result<ImpostorSe
         hash_mesh(&mut h, m);
     }
     if let Some(a) = inp.arbor {
-        h.update(eo_props::arbor::CARDS_PROVENANCE.as_bytes());
+        h.update(eo_props::arbor::cards_provenance().as_bytes());
         let _ = a;
         for m in &arbors {
             hash_mesh(&mut h, m);

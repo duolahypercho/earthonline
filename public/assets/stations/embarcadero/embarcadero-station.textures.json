@@ -1,0 +1,490 @@
+{
+ "builder": "scripts/blender-subway/build_embarcadero.py --texture-spec",
+ "frame": "a material's textures run in the station's frame: along the box, across it and up (the game's)",
+ "materials": {
+  "beam": {
+   "set": "wood_textured_concrete",
+   "repeat_m": 2.0,
+   "albedo": [
+    0.42,
+    0.41,
+    0.39
+   ],
+   "flatten": 0.0,
+   "saturation": 0.3,
+   "tile_tone": null,
+   "tile_shift": null,
+   "joints": null,
+   "roughness": {
+    "base": 0.0,
+    "gain": 1.8
+   },
+   "normal": 1.0
+  },
+  "brake_dust": {
+   "set": "dirty_concrete",
+   "repeat_m": 1.5,
+   "albedo": [
+    0.14,
+    0.13,
+    0.12
+   ],
+   "flatten": 0.0,
+   "saturation": 0.3,
+   "tile_tone": null,
+   "tile_shift": null,
+   "joints": null,
+   "roughness": {
+    "base": 0.85,
+    "gain": 0.0
+   },
+   "normal": 0.0
+  },
+  "brake_dust_light": {
+   "set": "dirty_concrete",
+   "repeat_m": 1.5,
+   "albedo": [
+    0.3,
+    0.28,
+    0.26
+   ],
+   "flatten": 0.0,
+   "saturation": 0.3,
+   "tile_tone": null,
+   "tile_shift": null,
+   "joints": null,
+   "roughness": {
+    "base": 0.85,
+    "gain": 0.0
+   },
+   "normal": 0.0
+  },
+  "bronze_tile": {
+   "set": "rectangular_facade_tiles",
+   "repeat_m": 1.5,
+   "albedo": [
+    0.34,
+    0.24,
+    0.16
+   ],
+   "flatten": 0.0,
+   "saturation": 1.0,
+   "tile_tone": null,
+   "tile_shift": null,
+   "joints": null,
+   "roughness": {
+    "base": 0.0,
+    "gain": 0.88
+   },
+   "normal": 1.0
+  },
+  "ceiling": {
+   "set": "concrete_wall_008",
+   "repeat_m": 2.5,
+   "albedo": [
+    0.15,
+    0.15,
+    0.14
+   ],
+   "flatten": 0.0,
+   "saturation": 0.3,
+   "tile_tone": null,
+   "tile_shift": null,
+   "joints": null,
+   "roughness": {
+    "base": 0.0,
+    "gain": 1.8
+   },
+   "normal": 1.0
+  },
+  "concourse_ceiling": {
+   "set": "concrete_wall_008",
+   "repeat_m": 2.5,
+   "albedo": [
+    0.48,
+    0.44,
+    0.37
+   ],
+   "flatten": 0.0,
+   "saturation": 0.55,
+   "tile_tone": null,
+   "tile_shift": null,
+   "joints": null,
+   "roughness": {
+    "base": 0.0,
+    "gain": 1.7
+   },
+   "normal": 1.0
+  },
+  "concrete": {
+   "set": "concrete_wall_008",
+   "repeat_m": 2.5,
+   "albedo": [
+    0.36,
+    0.35,
+    0.33
+   ],
+   "flatten": 0.0,
+   "saturation": 0.35,
+   "tile_tone": null,
+   "tile_shift": null,
+   "joints": null,
+   "roughness": {
+    "base": 0.0,
+    "gain": 1.7
+   },
+   "normal": 1.0
+  },
+  "grate": {
+   "set": "Grate002",
+   "repeat_m": 0.4,
+   "albedo": [
+    0.11961,
+    0.1115,
+    0.11231
+   ],
+   "flatten": 0.0,
+   "saturation": 1.0,
+   "tile_tone": null,
+   "tile_shift": null,
+   "joints": null,
+   "roughness": {
+    "base": 0.0,
+    "gain": 0.84
+   },
+   "normal": 1.0
+  },
+  "marble": {
+   "set": "Marble012",
+   "repeat_m": 0.8,
+   "albedo": [
+    0.4166,
+    0.42179,
+    0.46548
+   ],
+   "flatten": 0.32,
+   "saturation": 1.0,
+   "tile_tone": [
+    0.6,
+    0.6,
+    0.93
+   ],
+   "tile_shift": [
+    0.6,
+    0.6
+   ],
+   "joints": {
+    "tile_m": [
+     0.6,
+     0.6
+    ],
+    "width_m": 0.0108,
+    "colour": [
+     0.24,
+     0.24,
+     0.23
+    ]
+   },
+   "roughness": {
+    "base": 0.3,
+    "gain": 1.35
+   },
+   "normal": 1.0
+  },
+  "marble_wall": {
+   "set": "Marble012",
+   "repeat_m": 1.2,
+   "albedo": [
+    0.39577,
+    0.4007,
+    0.44197
+   ],
+   "flatten": 0.3,
+   "saturation": 1.0,
+   "tile_tone": null,
+   "tile_shift": [
+    1.2,
+    0.6
+   ],
+   "joints": null,
+   "roughness": {
+    "base": 0.38,
+    "gain": 1.4
+   },
+   "normal": 1.0
+  },
+  "nosing": {
+   "set": "concrete_floor_worn_001",
+   "repeat_m": 0.8,
+   "albedo": [
+    0.44,
+    0.44,
+    0.42
+   ],
+   "flatten": 0.0,
+   "saturation": 0.3,
+   "tile_tone": null,
+   "tile_shift": null,
+   "joints": null,
+   "roughness": {
+    "base": 0.0,
+    "gain": 0.96
+   },
+   "normal": 1.0
+  },
+  "panel_wall": {
+   "set": "plastered_wall_02",
+   "repeat_m": 4.0,
+   "albedo": [
+    0.20753,
+    0.29067,
+    0.22848
+   ],
+   "flatten": 0.0,
+   "saturation": 1.0,
+   "tile_tone": null,
+   "tile_shift": null,
+   "joints": {
+    "tile_m": [
+     1.5,
+     1.1
+    ],
+    "width_m": 0.018,
+    "colour": [
+     0.06,
+     0.07,
+     0.07
+    ]
+   },
+   "roughness": {
+    "base": 0.24,
+    "gain": 0.0
+   },
+   "normal": 0.0
+  },
+  "poster0": {
+   "set": "coast_sand_04",
+   "repeat_m": 1.4,
+   "albedo": [
+    0.11342,
+    0.08905,
+    0.05173
+   ],
+   "flatten": 0.0,
+   "saturation": 1.0,
+   "tile_tone": null,
+   "tile_shift": null,
+   "joints": null,
+   "roughness": {
+    "base": 0.28,
+    "gain": 0.0
+   },
+   "normal": 0.0
+  },
+  "poster1": {
+   "set": "leafy_grass",
+   "repeat_m": 1.4,
+   "albedo": [
+    0.31105,
+    0.22929,
+    0.10102
+   ],
+   "flatten": 0.0,
+   "saturation": 1.0,
+   "tile_tone": null,
+   "tile_shift": null,
+   "joints": null,
+   "roughness": {
+    "base": 0.28,
+    "gain": 0.0
+   },
+   "normal": 0.0
+  },
+  "poster2": {
+   "set": "white_sandstone_blocks_02",
+   "repeat_m": 1.4,
+   "albedo": [
+    0.45335,
+    0.37503,
+    0.28333
+   ],
+   "flatten": 0.0,
+   "saturation": 1.0,
+   "tile_tone": null,
+   "tile_shift": null,
+   "joints": null,
+   "roughness": {
+    "base": 0.28,
+    "gain": 0.0
+   },
+   "normal": 0.0
+  },
+  "poster3": {
+   "set": "red_bricks_04",
+   "repeat_m": 1.4,
+   "albedo": [
+    0.12105,
+    0.04463,
+    0.01367
+   ],
+   "flatten": 0.0,
+   "saturation": 1.0,
+   "tile_tone": null,
+   "tile_shift": null,
+   "joints": null,
+   "roughness": {
+    "base": 0.28,
+    "gain": 0.0
+   },
+   "normal": 0.0
+  },
+  "poster4": {
+   "set": "clay_roof_tiles_02",
+   "repeat_m": 1.4,
+   "albedo": [
+    0.29868,
+    0.08266,
+    0.02523
+   ],
+   "flatten": 0.0,
+   "saturation": 1.0,
+   "tile_tone": null,
+   "tile_shift": null,
+   "joints": null,
+   "roughness": {
+    "base": 0.28,
+    "gain": 0.0
+   },
+   "normal": 0.0
+  },
+  "poster5": {
+   "set": "cobblestone_floor_08",
+   "repeat_m": 1.4,
+   "albedo": [
+    0.29539,
+    0.26866,
+    0.22462
+   ],
+   "flatten": 0.0,
+   "saturation": 1.0,
+   "tile_tone": null,
+   "tile_shift": null,
+   "joints": null,
+   "roughness": {
+    "base": 0.28,
+    "gain": 0.0
+   },
+   "normal": 0.0
+  },
+  "poster6": {
+   "set": "forest_floor",
+   "repeat_m": 1.4,
+   "albedo": [
+    0.36377,
+    0.22106,
+    0.10037
+   ],
+   "flatten": 0.0,
+   "saturation": 1.0,
+   "tile_tone": null,
+   "tile_shift": null,
+   "joints": null,
+   "roughness": {
+    "base": 0.28,
+    "gain": 0.0
+   },
+   "normal": 0.0
+  },
+  "poster7": {
+   "set": "granite_wall",
+   "repeat_m": 1.4,
+   "albedo": [
+    0.16933,
+    0.11725,
+    0.06819
+   ],
+   "flatten": 0.0,
+   "saturation": 1.0,
+   "tile_tone": null,
+   "tile_shift": null,
+   "joints": null,
+   "roughness": {
+    "base": 0.28,
+    "gain": 0.0
+   },
+   "normal": 0.0
+  },
+  "trackbed": {
+   "set": "dirty_concrete",
+   "repeat_m": 2.0,
+   "albedo": [
+    0.11,
+    0.11,
+    0.105
+   ],
+   "flatten": 0.0,
+   "saturation": 0.3,
+   "tile_tone": null,
+   "tile_shift": null,
+   "joints": null,
+   "roughness": {
+    "base": 0.0,
+    "gain": 1.84
+   },
+   "normal": 1.0
+  },
+  "trackwall": {
+   "set": "plastered_wall_02",
+   "repeat_m": 3.0,
+   "albedo": [
+    0.58,
+    0.56,
+    0.53
+   ],
+   "flatten": 0.0,
+   "saturation": 0.22,
+   "tile_tone": [
+    2.4,
+    6.0,
+    0.9
+   ],
+   "tile_shift": null,
+   "joints": {
+    "tile_m": [
+     2.4,
+     6.0
+    ],
+    "width_m": 0.0168,
+    "colour": [
+     0.28,
+     0.27,
+     0.25
+    ]
+   },
+   "roughness": {
+    "base": 0.0,
+    "gain": 1.36
+   },
+   "normal": 1.0
+  },
+  "tunnel": {
+   "set": "concrete_wall_008",
+   "repeat_m": 2.5,
+   "albedo": [
+    0.06,
+    0.06,
+    0.06
+   ],
+   "flatten": 0.0,
+   "saturation": 0.3,
+   "tile_tone": null,
+   "tile_shift": null,
+   "joints": null,
+   "roughness": {
+    "base": 0.9,
+    "gain": 0.0
+   },
+   "normal": 1.0
+  }
+ }
+}

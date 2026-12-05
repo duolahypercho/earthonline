@@ -1791,6 +1791,7 @@ impl Region {
             let mut ambient_inputs = Vec::new();
             let mut extra_peds = Vec::with_capacity(self.crowd.walkers.len());
             if !self.crowd.walkers.is_empty() {
+                let mut active_keys = Vec::with_capacity(self.crowd.walkers.len());
                 let mut new_keys = Vec::new();
                 for (wi, w) in self.crowd.walkers.iter().enumerate() {
                     let yaw = if w.yaw.is_finite() { w.yaw } else { 0.0 };
@@ -1809,8 +1810,11 @@ impl Region {
                     });
                     if life.enable_social {
                         let is_party_follower = w.party.is_some_and(|p| p.slot > 0);
-                        if !is_party_follower && self.ambient_social_seeded.insert(w.key) {
-                            new_keys.push(w.key);
+                        if !is_party_follower {
+                            active_keys.push(w.key);
+                            if self.ambient_social_seeded.insert(w.key) {
+                                new_keys.push(w.key);
+                            }
                         }
                         ambient_inputs.push(SocialActorInput {
                             citizen_id: w.key,
@@ -1822,8 +1826,12 @@ impl Region {
                         });
                     }
                 }
-                if life.enable_social && new_keys.len() >= 2 {
-                    life.social.graph.seed_ambient_sparse(&new_keys, self.cfg.seed_int ^ 0x51a7_c0de);
+                if life.enable_social && !new_keys.is_empty() && active_keys.len() >= 2 {
+                    life.social.graph.seed_ambient_sparse_against(
+                        &new_keys,
+                        &active_keys,
+                        self.cfg.seed_int ^ 0x51a7_c0de,
+                    );
                 }
             }
             life.focus_yaw = self.focus.yaw;

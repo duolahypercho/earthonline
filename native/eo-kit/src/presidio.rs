@@ -79,7 +79,7 @@ pub const SHINGLE: &str = "painted-shingle";
 pub const CLAPBOARD: &str = "painted-clapboard";
 
 /// Archetypes whose flat roof keeps its membrane (warehouses, civic blocks, towers).
-const FLAT_KEPT: [&str; 4] = ["soma-warehouse", "civic-concrete", "industrial-shed", "downtown-tower"];
+const FLAT_KEPT: [&str; 5] = ["soma-warehouse", "civic-concrete", "industrial-shed", "downtown-tower", "parking-structure"];
 /// The tallest a building takes the tile on its flat cap.
 const TILE_MAX_STOREYS: f64 = 3.0;
 

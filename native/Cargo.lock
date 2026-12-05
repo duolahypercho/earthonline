@@ -774,6 +774,7 @@ dependencies = [
  "anyhow",
  "eo-assets",
  "eo-data",
+ "eo-farshore",
  "eo-landmarks",
  "eo-player",
  "eo-sky",
@@ -791,6 +792,8 @@ dependencies = [
  "anyhow",
  "earcut",
  "eo-data",
+ "eo-farshore",
+ "eo-hills",
  "eo-landmarks",
  "eo-street",
  "eo-structures",
@@ -890,6 +893,7 @@ name = "eo-street"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "earcut",
  "eo-data",
  "eo-streetscape",
  "flate2",

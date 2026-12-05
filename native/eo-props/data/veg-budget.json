@@ -23,6 +23,10 @@
     "far": { "cap": { "small": 320, "medium": 320, "large": 320 }, "trunk_allowance": 0 },
     "note": "hulls included in the caps; under v2 the trunk allowance comes off the cap first, then the wood takes wood_share of the rest and the leaves the remainder"
   },
+  "arbor2": {
+    "near_wood_factor": 3.0,
+    "note": "(--arbor2) the grown trees' near level: three times its wood, its cap raised by the extra so the leaves keep their room. Every card hangs on drawn wood (arbor mesh.rs rehome); at the shares above the crowns pulled in to 55-73 % of their spread, at three times the wood 86-98 % (tests_arbor2::connect_probe). Owner approved 2026-12-02; the mid and far levels as above."
+  },
   "knobs": [
     { "rank": 1, "knob": "tier C near caps", "param": "tier_c_near_cap_tris", "now": 5000, "pulled": 4000, "estimate_ms": { "street_walk": [-0.06, -0.03], "kit_street": [-0.04, -0.02], "sidewalk_walk": [-0.05, -0.02] }, "measured_ms": null },
     { "rank": 2, "knob": "shrub near radius, hedges as shells only", "param": "shrub_near_radius_m", "now": 40, "pulled": 25, "estimate_ms": { "street_walk": [-0.12, -0.06], "sidewalk_walk": [-0.12, -0.06], "kit_street": [-0.08, -0.04] }, "measured_ms": null },

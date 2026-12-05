@@ -1,0 +1,21 @@
+sf-garages.json.gz - San Francisco's parking garages among the game's buildings, with their entrances and
+the city's capacities
+
+Contains information from OpenStreetMap, which is made available here under the
+Open Database License (ODbL) 1.0: https://opendatacommons.org/licenses/odbl/1-0/
+© OpenStreetMap contributors - https://www.openstreetmap.org/copyright
+and from DataSF (City and County of San Francisco), PDDL 1.0: Building Footprints (in sf-footprints.json.gz)
+and SFMTA Managed Off-street Parking (in sf-parking.json.gz).
+
+Inputs (in this folder):
+  sf-city.json.gz          sha256 f1f41c398c24f6636c593a1aefb14e8e4d016b0a800d8f81d0fe7ad522639f1d
+  sf-footprints.json.gz    sha256 e2e5ab9f27acf0a83bbc9a0ed15f88d64fe9645b0dd6c8cfc893f908107eeb74
+  sf-lots-parks.json.gz    sha256 c790343c892594a51f0e426dcd45d6fc27826251abb923e9b41ddb31fd4b5d69
+  sf-parking-osm.json.gz   sha256 6ddc11b90e42dcdfe2dbf5d18a53e4d8e8083c1bf8a3075ba923d6033926fbe2
+  sf-parking.json.gz       sha256 7504fa571c172a51bb6e3dad605a3ff55b7106e4a8ede01bb4e2299b9b7dde9f
+Produced by:   scripts/world-data/build-sf-garages.py (sf-garages-v1)
+Output sha256: 7d215bfb527a8ac692cb41fe47615ce23adcef36cc0a5f892b499b59698053c6 (sf-garages.json.gz)
+
+Kept: 154 garage buildings (103 multi-storey, 8 rooftop, 7 underground, 36 unknown); 52 with mapped entrances (96 entrances); 13 matched to an SFMTA garage or lot with its capacity.
+Surveyed floor-to-floor: {'garages': 23, 'quartiles': [2.767, 3.0, 3.167]} (height / levels, the extract's 3.2 m default left out).
+Method: see the builder's docstring. Any public use must keep this attribution and share derivative databases under the ODbL.

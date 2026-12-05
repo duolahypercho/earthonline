@@ -32,6 +32,19 @@ public/data/sf/*.json.gz
 # ...and kerbside parking / mid-block crossing survey (DataSF hi6h-neyh +
 # 8vzz-qzz9 + ybh5-27n2, PDDL-1.0, 0.39 MB; see sf-street-survey.NOTICE.txt).
 !public/data/sf/sf-street-survey.json.gz
+# ...and the parking supply: on-street spaces per segment, city garages and
+# lots, meters, kerb regulations and blue zones (DataSF 9ivs-nf5y + vqzx-t7c4 +
+# 8vzz-qzz9 + hi6h-neyh + g69s-9jxr, PDDL-1.0, 0.87 MB; see sf-parking.NOTICE.txt).
+!public/data/sf/sf-parking.json.gz
+# ...and OSM's street parking sides, mapped stalls, garage entrances and point
+# car parks (ODbL, 0.22 MB; see sf-parking-osm.NOTICE.txt).
+!public/data/sf/sf-parking-osm.json.gz
+# ...and the car parks' layouts measured from OSM's mapped stalls (ODbL, 2 KB; see
+# sf-lot-survey.NOTICE.txt). `--lot-surface` reads it.
+!public/data/sf/sf-lot-survey.json.gz
+# ...and the parking garages among the buildings, with entrances and capacities (ODbL +
+# PDDL, 5 KB; see sf-garages.NOTICE.txt). `--garage-structures` reads it.
+!public/data/sf/sf-garages.json.gz
 # ...and the street tree inventory with trunk diameters (DataSF tkzw-k3nq,
 # PDDL-1.0, 1.29 MB; see sf-tree-sizes.NOTICE.txt).
 !public/data/sf/sf-tree-sizes.json.gz

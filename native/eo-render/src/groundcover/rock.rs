@@ -50,10 +50,10 @@ pub const MIN_PX: f32 = 0.8;
 /// `RIM_NOISE_PER_M` cycles a scan metre (all INFERRED: enough that the
 /// straight line where the scan stopped breaks into a ragged edge and
 /// tucks under the ground, not so much that the rock's face goes).
-pub const RIM_FRAY_SHARE: f32 = 0.2;
-pub const RIM_FRAY_MIN_M: f32 = 0.25;
-pub const RIM_SINK_SHARE: f32 = 0.5;
-pub const RIM_NOISE_PER_M: f32 = 1.6;
+pub const RIM_FRAY_SHARE: f32 = scans::RIM_FRAY_SHARE;
+pub const RIM_FRAY_MIN_M: f32 = scans::RIM_FRAY_MIN_M;
+pub const RIM_SINK_SHARE: f32 = scans::RIM_SINK_SHARE;
+pub const RIM_NOISE_PER_M: f32 = scans::RIM_NOISE_PER_M;
 /// The farthest a piece is drawn (m, the drawn world): the far terrain's
 /// band starts beyond it (INFERRED).
 pub const MAX_DISTANCE_M: f32 = 2600.0;

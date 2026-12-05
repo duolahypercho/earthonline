@@ -58,6 +58,9 @@ pub mod lit_fog; // the lit fog hook (lighting)
 pub mod look;
 pub mod occlusion; // occlusion
 pub mod pace;
+pub mod people_hero; // (`--npc-hero`, `--player-dna`) the near-field hero people: skin, subsurface, eyes, hair, morphs, live poses
+pub mod people_hero_probe; // (`--npc-hero`) the hero's local street reflection and SH9 bounce probe
+pub mod people_strands; // (`--player-dna`) the digital humans' strand hair and its deep opacity map
 pub mod photo; // the photographic finish's post pass (`--photo-finish`, stage W4)
 pub mod photo_mode; // photo mode: depth of field and its finish
 pub mod cine_post; // the cinematic look's post pass (`--look cinematic`, stage L1)
@@ -71,18 +74,29 @@ pub mod yards; // the rear yards' ground classes in the terrain's shader (`--yar
 pub mod probe; // facade
 pub mod probe_grid; // the reflection probes on the streets round the camera (lighting)
 pub mod front_daylight; // the playable house's measured garden daylight (`--house-front-daylight`)
+pub mod front_yard; // (`--front-yards`) the houses' front yards dressed: driveways, entry paths, beds, lawns
+pub mod ground_level; // (`--ground-level`) houses that meet their street: the planned fronts the yards are drawn from
 pub mod window_optics; // the playable house's traced window optics (`--house-window-optics`)
 pub mod rooms;
 pub mod hybrid_rooms; // (`--hybrid-rooms`) Stage 2 Tier A real instanced 3D interior rooms
+pub mod light_balance; // (`--light-balance`) indirect light of the right amount and kind
 pub mod rt_composite; // the ray-traced passes' G-buffer and deferred composite (`--rt-gi`, `--rt-reflect`, `--rt-shadows`)
 pub mod rt_gi; // ray-traced one-bounce diffuse light (`--rt-gi`)
 pub mod rt_reflect; // ray-traced reflections (`--rt-reflect`)
 pub mod rt_scene; // the traced scene every ray-traced pass shares (`--rt-gi`, `--rt-reflect`, `--rt-shadows`)
 pub mod rt_shadow; // primary hardware ray-traced sun shadows (`--rt-shadows`)
+pub mod shade_fix; // (`--shade-fix`) the traced sun shadow only darkens; every drawn park crown traced
+pub mod rt_contact; // ray-traced contact grounding: near-field occlusion (`--rt-contact`)
+pub mod garage_lights;
+pub mod garage_ceiling;
+pub mod garage_stalls;
 pub mod shop_lights; // lit shop windows at night (`--shop-light`, stage N1)
 pub mod sign_letters; // the shop signs' words (`--facade-clutter`, stage S1)
 pub mod aerial_ground; // the open ground's colour from the aerial survey (`--no-aerial-ground`, Docs/HILLS-PLAN.md H2)
 pub mod sky; // sky
+pub mod station; // (`--subway-art`) the station's CC0 textures under its baked light (draw.wgsl `st_textured`)
+pub mod escalators;
+pub mod lift_car; // (`--subway`) the running escalators' steps along their belts (draw.wgsl `esc_move`)
 pub mod skyline_field; // citywide 2.5D skyline heightfield + horizon sky-vis / bent normal / distant sun shadows
 mod sky_reflect; // (`--screen-reflect`) the histories' mip chain (the reflect track)
 pub mod smooth_time; // the drawn hour following the clock (`--smooth-time`)
@@ -95,6 +109,7 @@ pub mod view_detail;
 pub mod weathering; // surface weathering that reads (`--grime`, stage W1)
 pub mod street_life; // litter, graffiti, posters (`--street-life`, stage W2b)
 pub mod street_pbr; // the street's physically based surface (`--street-pbr`)
+pub mod kerb_cuts; // (`--street-dress`) the kit's garage doors the street cuts its kerbs at
 pub mod seabed;
 pub mod ocean_life;
 pub mod draw_ranges; // the fixed-slot lists drawn in conservative ranges
@@ -751,6 +766,10 @@ pub struct Renderer {
     probe_draw_bg: std::sync::Mutex<[wgpu::BindGroup; 2]>,
     /// the scene probe.
     pub probe: probe::ProbeGpu,
+    /// (`--npc-hero`) the hero's 64 px street reflection and SH9 bounce probe round the
+    /// nearest hero, and its six faces' group 0s for both front cubes (None without it).
+    hero_probe: Option<people_hero_probe::HeroProbeGpu>,
+    hero_probe_draw_bgs: Option<std::sync::Mutex<[[wgpu::BindGroup; 6]; 2]>>,
     // what group 0 is rebuilt from when the street sets arrive.
     draw_bgl: wgpu::BindGroupLayout,
     kit_sampler: wgpu::Sampler,
@@ -846,6 +865,8 @@ pub struct Renderer {
     rt_gi: Option<rt_gi::RtGi>,
     rt_reflect: Option<rt_reflect::RtReflect>,
     rt_shadow: Option<rt_shadow::RtShadow>,
+    /// (`--rt-contact`) the traced near-field occlusion folded into the occlusion target.
+    rt_contact: Option<rt_contact::RtContact>,
     /// grade-separated roads, attached once built (`attach_structures`).
     pub structures: std::sync::OnceLock<structures::StructuresGpu>,
     /// (no multi-draw-indirect-count) the CPU copy of the object table and the
@@ -858,6 +879,9 @@ pub struct Renderer {
     last_frustum: std::sync::Mutex<Option<[[f32; 4]; 6]>>,
     /// photo mode's depth of field and finish (photo_mode.rs); nothing runs until a photo is set.
     pub photo_mode: photo_mode::PhotoModeGpu,
+    /// (`--scale-card`) the scene depth is stored after the frame for a bench to read back
+    /// (`set_keep_depth`; off: the depth is kept or discarded as before).
+    keep_depth_readback: std::sync::atomic::AtomicBool,
     /// Pillar 5 subtle real-time gameplay depth of field (`--dof`; `None` when compiled out for 0 VRAM on `medium`).
     pub dof: Option<dof::DofPass>,
     /// Pillar 5 per-pixel camera & object motion blur (`--motion-blur`; `None` when compiled out for 0 VRAM on `medium`).
@@ -1712,6 +1736,32 @@ impl Renderer {
         let street_sem_gpu = street::StreetSemGpu::new(d); // per-vertex streetscape semantics (`--streetscape-look`)
         let draw_bg = [0, 1].map(|f| make_draw_bg(d, &draw_bgl, &frame_buf, &object_buf, &material_buf, [&albedo_tex, &normal_tex, &orm_tex], &sampler, [&street_albedo, &street_nra], &street_sampler, &facade_gpu, &probe_gpu.cube_views[f], &probe_gpu.sampler, &probe_gpu.lobe_buf, &cc0_gpu, &sign_gpu.view, &aerial_gpu.view, &rooms_gpu.view, rooms_gpu.nrd_view(), &yard_gpu.buf, street_sem_gpu.buffer(), park_margins.as_ref(), park_aerial.as_ref(), park_pbr4k.as_ref()));
         let probe_bg = [0, 1].map(|f| make_draw_bg(d, &draw_bgl, &probe_gpu.frame_buf, &object_buf, &material_buf, [&albedo_tex, &normal_tex, &orm_tex], &sampler, [&street_albedo, &street_nra], &street_sampler, &facade_gpu, &probe_gpu.cube_views[f], &probe_gpu.sampler, &probe_gpu.lobe_buf, &cc0_gpu, &sign_gpu.view, &aerial_gpu.view, &rooms_gpu.view, rooms_gpu.nrd_view(), &yard_gpu.buf, street_sem_gpu.buffer(), park_margins.as_ref(), park_aerial.as_ref(), park_pbr4k.as_ref()));
+        // (`--npc-hero`) the hero probe, made only with it.
+        let (hero_probe, hero_probe_draw_bgs) = if people_hero::hero_features().hero_probe {
+            let hp = people_hero_probe::HeroProbeGpu::new(
+                d,
+                &people_hero_probe::HeroProbeInit {
+                    objects: &object_buf,
+                    groups: &group_buf,
+                    object_count,
+                    look_buf: look_gpu.look_buffer(),
+                    draw_module: &probe_draw_module,
+                    draw_layout: &draw_layout,
+                    vertex_stride: std::mem::size_of::<Vertex>() as u64,
+                    attrs: &attrs,
+                    depth_format: DEPTH_FORMAT,
+                },
+            );
+            let bgs = [0, 1].map(|f| {
+                std::array::from_fn(|face| {
+                    make_draw_bg(d, &draw_bgl, &hp.frame_bufs[face], &object_buf, &material_buf, [&albedo_tex, &normal_tex, &orm_tex], &sampler, [&street_albedo, &street_nra], &street_sampler, &facade_gpu, &probe_gpu.cube_views[f], &probe_gpu.sampler, &probe_gpu.lobe_buf, &cc0_gpu, &sign_gpu.view, &aerial_gpu.view, &rooms_gpu.view, rooms_gpu.nrd_view(), &yard_gpu.buf, street_sem_gpu.buffer(), park_margins.as_ref(), park_aerial.as_ref(), park_pbr4k.as_ref())
+                })
+            });
+            (Some(hp), Some(std::sync::Mutex::new(bgs)))
+        } else {
+            (None, None)
+        };
+        let hero_probe_bytes = hero_probe.as_ref().map_or(0, |p| p.bytes);
 
         let bytes = GpuBytes {
             vertex: vb_bytes,
@@ -1720,7 +1770,7 @@ impl Renderer {
             draws: draw_bytes + (COUNTER_WORDS * 4) as u64 + occlusion_gpu.vis_buf.size(), // + per-object flags
             materials: std::mem::size_of_val(init.materials) as u64,
             groups: std::mem::size_of_val(groups.as_slice()) as u64 + hlod_map_buf.size() + hlod_state_buf.size() + hlod_flags_buf.size(), // + the far layer's per-group words
-            textures: ab + nb + mb + look_gpu.bytes + facade_gpu.bytes + probe_gpu.bytes + sign_gpu.bytes + aerial_gpu.bytes + rooms_gpu.bytes + field.map_or(0, |f| f.rgba.len() as u64) + hybrid_rooms.as_ref().map_or(0, |h| h.bytes), // shadow map, shadow lists, uniforms; ages, weather; signs, aerial ground, room atlas, park margins & Tier A rooms
+            textures: ab + nb + mb + look_gpu.bytes + facade_gpu.bytes + probe_gpu.bytes + hero_probe_bytes + sign_gpu.bytes + aerial_gpu.bytes + rooms_gpu.bytes + field.map_or(0, |f| f.rgba.len() as u64) + hybrid_rooms.as_ref().map_or(0, |h| h.bytes), // shadow map, shadow lists, uniforms; ages, weather; hero probe, signs, aerial ground, room atlas, park margins & Tier A rooms
         };
         // (`--rt-gi`, `--rt-reflect`, `--glass-rt`) the traced scene with its static cells, far boxes, and passes.
         let rt_scene = rt_live.then(|| {
@@ -1844,10 +1894,15 @@ impl Renderer {
             eprintln!("rt-shadow: on ({:?})", r.config);
             r
         });
+        let rt_contact = rt_scene.as_ref().filter(|_| rt_features.rt_contact).map(|s| {
+            let r = rt_contact::RtContact::new(d, &ctx.queue, s);
+            eprintln!("rt-contact: on ({:?})", r.config);
+            r
+        });
         let groundcover = groundcover::GroundCover::default();
         groundcover.set_debug_ids(init.debug_ids);
         if n == 1 {
-            groundcover.init_lawn(d, look_gpu.main_bind_group_layout(), init.sample_count, init.debug_ids, init.objects, init.vertices, init.indices);
+            groundcover.init_lawn(d, look_gpu.main_bind_group_layout(), init.sample_count, init.debug_ids, init.objects, init.vertices, init.indices, &aerial_gpu.view);
         }
         if devlog::channel_on(devlog::Channel::Gpu) {
             let vram_mb = (bytes.vertex + bytes.index + bytes.objects + bytes.draws + bytes.materials + bytes.groups + bytes.textures) as f64 / 1e6;
@@ -1922,6 +1977,8 @@ impl Renderer {
             blend_rt_draw_bgl,
             probe_draw_bg: std::sync::Mutex::new(probe_bg),
             probe: probe_gpu,
+            hero_probe,
+            hero_probe_draw_bgs,
             draw_bgl,
             kit_sampler: sampler,
             street_sampler,
@@ -1979,13 +2036,27 @@ impl Renderer {
             rt_gi,
             rt_reflect,
             rt_shadow,
+            rt_contact,
             ranges: (!ctx.compaction() && n == 1 && pace::draw_ranges_on()).then(|| std::sync::Mutex::new(draw_ranges::DrawRanges::new(&objects, hlod::HlodOptions::from_env().on))),
             frame_ranges: std::sync::Mutex::new(None),
             last_frustum: std::sync::Mutex::new(None),
             photo_mode: photo_mode::PhotoModeGpu::new(&ctx.device, &ctx.queue), // photo mode
+            keep_depth_readback: std::sync::atomic::AtomicBool::new(false),
             dof: look::shader_features().dof.then(|| dof::DofPass::new(&ctx.device)),
             motion_blur: look::shader_features().motion_blur.then(|| motion_blur::MotionBlurPass::new(&ctx.device)),
         })
+    }
+
+    /// (`--scale-card`) Keep the scene depth stored after each frame (a bench reads it
+    /// back with `scene_depth`); off by default, when the frame keeps or discards it as before.
+    pub fn set_keep_depth(&self, on: bool) {
+        self.keep_depth_readback.store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// (`--scale-card`) The depth the scene was drawn into last frame: the TAAU target's
+    /// own depth when the scene renders at a scaled size, else `depth` (the caller's).
+    pub fn scene_depth(&self, depth: &wgpu::TextureView) -> wgpu::TextureView {
+        self.look.scaled_depth_view().unwrap_or_else(|| depth.clone())
     }
 
     /// Bytes allocated by Pillar 5 gameplay DoF (`0` when compiled out / off).
@@ -2061,6 +2132,11 @@ impl Renderer {
     /// (`--rt-shadows`) The primary hardware RT sun shadows pass, when it runs.
     pub fn rt_shadow(&self) -> Option<&rt_shadow::RtShadow> {
         self.rt_shadow.as_ref()
+    }
+
+    /// (`--rt-contact`) The traced near-field occlusion pass, when it runs.
+    pub fn rt_contact(&self) -> Option<&rt_contact::RtContact> {
+        self.rt_contact.as_ref()
     }
 
     /// (`--rt-gi`, `--rt-reflect`) The G-buffer and composite, when a traced pass runs.
@@ -2457,6 +2533,12 @@ impl Renderer {
         &self.look.device
     }
 
+    /// Rewrite static vertices in place from `vertex_at` (a lift's car and doors, moved on a ride: eo-app
+    /// lifts.rs). Their objects' bounds stay as built; the ray-traced scene keeps the geometry it was built with.
+    pub fn write_vertices(&self, queue: &wgpu::Queue, vertex_at: u32, vertices: &[Vertex]) {
+        queue.write_buffer(&self.vertex_buf, vertex_at as u64 * std::mem::size_of::<Vertex>() as u64, bytemuck::cast_slice(vertices));
+    }
+
     fn write_untimed(&self, queue: &wgpu::Queue, target: upload::Target, offset: u64, data: &[u8]) {
         use upload::Target;
         match target {
@@ -2619,10 +2701,32 @@ impl Renderer {
                 if let Some(pl) = a.rt_person_library() {
                     s.set_person_library(pl);
                 }
+                a.enable_car_rt(s.bind_group_layout()); // (`--car-rt`) the cars' traced pipelines; nothing without it
+            }
+            if let Some(hp) = &self.hero_probe {
+                a.bind_hero_probe(hp.cube_view.clone(), hp.sh_buf.clone()); // (`--npc-hero`)
             }
             let _ = self.agents.set(a);
         }
         Ok(())
+    }
+
+    /// (`--npc-hero`) The hero probe (None without it).
+    pub fn hero_probe(&self) -> Option<&people_hero_probe::HeroProbeGpu> {
+        self.hero_probe.as_ref()
+    }
+
+    /// (`--npc-hero`) Lock the portrait focus to `(focus_m, f_number)`, or `None` to follow
+    /// the nearest hero's eyes (under the camera model only).
+    pub fn set_portrait_dof_focus(&self, target: Option<(f32, f32)>) {
+        self.look.set_portrait_dof(target);
+    }
+
+    /// (`--player-dna`) Upload the cooked `.eohair` strand grooms to the hero renderer.
+    pub fn upload_strand_grooms(&self, grooms: &[eo_agents::HeroStrandGroom]) {
+        if let Some(a) = self.agents.get() {
+            a.upload_hero_strand_grooms(grooms);
+        }
     }
 
     /// build the street prop renderer over a cooked library (once; later calls are ignored).
@@ -2793,6 +2897,15 @@ impl Renderer {
             *slot.lock().unwrap() = brt;
         }
         *self.probe_draw_bg.lock().unwrap() = pbg;
+        // (`--npc-hero`) the hero probe's faces likewise.
+        if let (Some(hp), Some(hp_bgs)) = (&self.hero_probe, &self.hero_probe_draw_bgs) {
+            let bgs = [0, 1].map(|f| {
+                std::array::from_fn(|face| {
+                    make_draw_bg(device, &self.draw_bgl, &hp.frame_bufs[face], &self.object_buf, &self._material_buf, kit, &self.kit_sampler, [&st[0], &st[1]], &self.street_sampler, &self.facade, &self.probe.cube_views[f], &self.probe.sampler, &self.probe.lobe_buf, &self.cc0, &self.signs.view, &self.aerial.view, &self.rooms.view, self.rooms.nrd_view(), &self.yards.buf, self.street_sem.buffer(), self.park_margins.as_ref(), self.park_aerial.as_ref(), self.park_pbr4k.as_ref())
+                })
+            });
+            *hp_bgs.lock().unwrap() = bgs;
+        }
     }
 
     /// Upload the 10-layer true-4K park PBR texture arrays (`@group(0)` bindings `38..40`,
@@ -3043,6 +3156,13 @@ impl Renderer {
             }
             self.probe.update(queue, probe_eye, self.look.time_of_day(), sky_up, probe_on && !grid, bytemuck::cast_ref(&frame));
             self.probe_grid.update(self, queue, cam, bytemuck::cast_ref(&frame), probe_on, cut);
+            // (`--npc-hero`) the hero probe round the eye, and only while a hero is drawn (they stand within the live-pose
+            // radius of it; without one nothing reads the probe). The eye moves smoothly where the
+            // nearest hero jumps from one person to the next, which recaptured a face every frame.
+            if let Some(hp) = &self.hero_probe {
+                let on = self.agents.get().is_some_and(|a| a.hero_probe_anchor(cam.eye).is_some());
+                hp.update(queue, cam.eye, self.look.time_of_day(), sky_up, on, bytemuck::cast_ref(&frame));
+            }
         }
         // the rig is solved for the probe's measured transfer (keyFillBalance
         // with `bakedProbeDiffuseYield(model, transfer)`), else the JS fallback yield.
@@ -3059,19 +3179,32 @@ impl Renderer {
         } else {
             self.look.set_bore_depth(None);
         }
+        if let Some(w) = self.water.get() {
+            // (water-look, `--dive-meter`) under the water the exposure is the dive's own meter's (sky.rs `set_dive`)
+            self.look.sky.set_dive(water::uw_fx_on(water::UW_FX_METER) && w.eye_submerged(cam, mapped_ocean.as_ref().map(|v| v.wet)));
+        }
+        self.look.set_garage_indoor(garage_lights::eye_indoor_share([cam.eye.x, cam.eye.y, cam.eye.z]));
+        // (`--npc-hero` under the camera model) the portrait focus on the nearest hero's eyes.
+        if look::shader_features().portrait_dof {
+            self.look.set_portrait_dof_auto(self.agents.get().and_then(|a| a.nearest_hero_eye_dist(cam.eye)).map(people_hero::portrait_dof_params));
+        }
         self.look.update(queue, cam, frame.copy_step[0]); // look
         // photo mode (nothing without a photo set), after the look: this frame's exposure and bloom.
         let out_size = self.look.out_size();
         self.photo_mode.update(queue, cam, out_size, self.look.post_bloom(), self.look.sky.drawn_exposure().unwrap_or(1.0));
-        // Pillar 5 subtle real-time gameplay DoF & per-pixel Motion Blur (suppressed while Photo Mode is active).
+        // Pillar 5 subtle real-time gameplay DoF & per-pixel Motion Blur (suppressed while Photo Mode is active;
+        // also suppressed inside moving finished lift cars so static-world reprojection never smears the cab, and
+        // when standing right in front of an open lift doorway so half-res near-DoF never blurs the doorway frame).
         let photo_active = self.photo_mode.active();
+        let lift_eye_w = crate::lift_car::eye_weight(cam.eye).0;
+        let lift_door_w = crate::lift_car::near_doorway_weight(cam.eye);
         if let Some(dof) = &self.dof {
             let nightness = eo_sky::night::nightness(self.look.frame().model.sun.altitude_deg) as f32;
-            let enabled = !photo_active && self.look.options.sky.dof;
+            let enabled = !photo_active && self.look.options.sky.dof && lift_door_w <= 0.15;
             dof.update(queue, cam, out_size, nightness, dof::DofParams { enabled, nightness, ..Default::default() });
         }
         if let Some(mb) = &self.motion_blur {
-            let enabled = !photo_active && self.look.options.sky.motion_blur;
+            let enabled = !photo_active && self.look.options.sky.motion_blur && lift_eye_w <= 0.5;
             let taps = if self.look.options.photo_finish >= 2 || self.look.options.lighting.lit_fog >= 2 {
                 motion_blur::TAPS_HYPER
             } else {
@@ -3107,6 +3240,7 @@ impl Renderer {
         if let Some(a) = self.agents.get() {
             a.set_camera_late(occlusion && self.compact && fx & facade::RUN_AGENT_HZB != 0); // the camera view against this frame's pyramid
             a.update(queue, cam, &self.look, 0.0); // agents
+            a.update_hero(queue, cam, &self.look, self.look.sky.world_time()); // (`--npc-hero`) the heroes, on the world's clock
         }
         if let Some(p) = self.props.get() {
             p.set_cc0_run(self.cc0.run_bits()); // the tree basins' soil scan
@@ -3408,6 +3542,11 @@ impl Renderer {
             let _flipped = self.probe.encode(enc, &self.vertex_buf, &self.index_buf, &pbg, &self.look, ts.map(|(q, b)| (q, b + Q_PROBE)), probe_bound);
         }
         self.probe_grid.encode(enc, self, lts); // the probe grid's face (lighting)
+        // (`--npc-hero`) the hero probe's faces.
+        if let (Some(hp), Some(hp_bgs)) = (&self.hero_probe, &self.hero_probe_draw_bgs) {
+            let bgs = hp_bgs.lock().unwrap()[self.probe.front().0].clone();
+            hp.encode(enc, &self.vertex_buf, &self.index_buf, &bgs, &self.look);
+        }
         // the frame's lights (lamps, headlamps) gathered and clustered before the city reads them.
         self.look.encode_sky_lights(enc, self.agents.get(), self.props.get(), ts);
         // lamp and headlight shadow maps from this frame's lights, before the city samples them (lighting).
@@ -3473,6 +3612,8 @@ impl Renderer {
         // `scene.update()` ran for this view, and `scene.live()` is true); fall back to `blend_pipeline`
         // otherwise so high-altitude or frame-0 glass never traces an unbuilt or stale TLAS.
         let use_blend_rt = rt.is_some() && self.blend_rt_pipeline.is_some();
+        // (`--car-rt`) the traced scene's group for the cars' traced pipelines, when it was built for this view.
+        let car_rt_bg = rt.as_ref().map(|(s, _, _)| s.bind_group());
         let active_blend = if use_blend_rt { self.blend_rt_pipeline.as_ref().unwrap() } else { &self.blend_pipeline };
         // the bridges' wire members over the resolved frame (single-sample depth only), not in the glass pass.
         let wire_overlay = !self.debug_ids && depth.texture().sample_count() == 1 && self.landmarks.get().is_some_and(|l| l.overlay());
@@ -3484,6 +3625,10 @@ impl Renderer {
         let keep_depth = keep_depth || (self.photo_mode.active() && active_depth.texture().usage().contains(wgpu::TextureUsages::TEXTURE_BINDING) && active_depth.texture().sample_count() == 1);
         // (`--car-contact`) the cars' occlusion of the street reads it after the city pass.
         let keep_depth = keep_depth || self.agents.get().is_some_and(|a| a.contact_reads(active_depth));
+        // (`--npc-hero`) the heroes' subsurface pass reads it after the city pass.
+        let keep_depth = keep_depth || self.agents.get().is_some_and(|a| a.hero_reads_depth(active_depth));
+        // (`--scale-card`) a bench reads the scene depth back after the frame.
+        let keep_depth = keep_depth || self.keep_depth_readback.load(std::sync::atomic::Ordering::Relaxed);
         let draw_bg = self.draw_bg.lock().unwrap()[self.probe.front().0].clone(); // the front cube's
         let blend_rt_draw_bg = self.blend_rt_draw_bg.as_ref().map(|m| m.lock().unwrap()[self.probe.front().0].clone());
         let frame_ranges = self.frame_ranges.lock().unwrap().clone(); // (fixed-slot lists) this frame's ranges
@@ -3637,7 +3782,7 @@ impl Renderer {
                     }
                     if let Some(a) = self.agents.get() {
                         // moving things after the opaque city, then the city buffers again.
-                        a.draw_opaque(&mut pass, &self.look);
+                        a.draw_opaque_rt(&mut pass, &self.look, car_rt_bg);
                         pass.set_vertex_buffer(0, self.vertex_buf.slice(..));
                         pass.set_index_buffer(self.index_buf.slice(..), wgpu::IndexFormat::Uint32);
                     }
@@ -3696,7 +3841,7 @@ impl Renderer {
             }
             if last && !water_on {
                 if let Some(a) = self.agents.get() {
-                    a.draw_glass(&mut pass, &self.look); // glass and lenses after the city glass
+                    a.draw_glass_rt(&mut pass, &self.look, car_rt_bg); // glass and lenses after the city glass
                 }
                 if let Some(p) = self.props.get() { p.draw_boat_glass(&mut pass, &self.look); }
                 if let Some(l) = self.landmarks.get().filter(|_| !wire_overlay) {
@@ -3802,6 +3947,7 @@ impl Renderer {
         }
         if let Some(a) = self.agents.get() {
             a.encode_contact(enc, &self.look, &hdr, active_depth); // (`--car-contact`) the street round the cars, before the water and the occlusion pass
+            a.encode_hero_ssss(enc, &self.look, &hdr, active_depth); // (`--npc-hero`) the heroes' separable subsurface blur
         }
         // the FFT (+ the plain patch cull), the frame copy and the water
         // pass, the city's and the agents' glass drawn over it in the same pass.
@@ -3830,7 +3976,7 @@ impl Renderer {
                     pass.multi_draw_indexed_indirect(&self.draw_buf, self.object_count as u64 * DRAW_ARGS_BYTES, self.object_count - self.blend_first);
                 }
                 if let Some(a) = self.agents.get() {
-                    a.draw_glass(pass, &self.look);
+                    a.draw_glass_rt(pass, &self.look, car_rt_bg);
                 }
                 if let Some(p) = self.props.get() { p.draw_boat_glass(pass, &self.look); }
                 if let Some(l) = self.landmarks.get().filter(|_| !wire_overlay) {
@@ -3871,6 +4017,9 @@ impl Renderer {
             }
         }
         self.look.encode_ao(enc, active_depth, &hdr, ts); // surfaces
+        if let (Some(c), Some((scene, _, _))) = (&self.rt_contact, &rt) {
+            c.encode(enc, scene, &self.look, active_depth); // (`--rt-contact`) the traced near field into the occlusion target
+        }
         // Staged HDR chain:
         //   sky_resolve -> [taau depth upsample] -> [post-resolve non-history wire overlay]
         //   -> DoF -> Motion Blur -> cine_camera adapt -> sky_bloom (with cam_state sync)

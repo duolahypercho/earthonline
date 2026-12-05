@@ -14,6 +14,10 @@ use serde_json::Value;
 fn kit_appearance_matches_the_js() {
     eo_data::groundscale::pin(1.0); // the JS game this compares with is 1:1
     eo_kit::typology::pin(false); // ... and draws the port's one window module per archetype
+    // ... and has neither the measured stucco storeys nor the standard door leaves
+    // (`--stucco-storey-heights`, `--real-doors`, on by default in the port)
+    eo_kit::archetypes::stucco_row::set_storey_heights(false);
+    eo_kit::elevation::set_real_doors(false);
     let root = eo_kit::repo_root().expect("repo root");
     let (_city, kc) = eo_kit::city::KitCity::load(&root).expect("city");
     let by_id: std::collections::HashMap<&str, usize> = kc.records.iter().enumerate().map(|(i, r)| (r.id.as_str(), i)).collect();

@@ -1,7 +1,8 @@
-//! the shipped street size on the real city. The default scale
-//! is read through the approved ground-plan deviations (1.25); the city at
-//! that scale is compared with the same city as surveyed (1:1) in this one
-//! process (`City::load_at`).
+//! the street size on the real city. The default scale is read through the
+//! ground-plan deviations: 1.0 since they were withdrawn on 2026-12-03 (a
+//! true 1:1 city). The withdrawn 1.25 plan still draws for A/B
+//! (`--ground-scale 1.25`), so its transform is compared with the same city
+//! as surveyed (1:1) in this one process (`City::load_at`).
 //!
 //!   cargo test --release -p eo-data --test ground_plan -- --nocapture
 
@@ -30,12 +31,14 @@ fn boundary_dist(p: [f64; 2], q: &[[f64; 2]]) -> f64 {
 }
 
 #[test]
-fn the_default_is_the_approved_deviation_and_every_entry_names_a_known_standard() {
+fn the_default_is_the_surveyed_plan_and_every_entry_names_a_known_standard() {
     if std::env::var("EO_GROUND_SCALE").is_ok() {
         eprintln!("EO_GROUND_SCALE is set; the default is not under test here");
         return;
     }
-    assert_eq!(groundscale::scale(), 1.25, "the default comes from the approved ground-plan deviations");
+    assert_eq!(groundscale::scale(), 1.0, "the 1.25 plan is withdrawn: the city is drawn 1:1");
+    assert_eq!(groundscale::height_scale(), 1.0, "and its heights are the surveyed ones");
+    assert!(groundscale::cache_tag().split_whitespace().all(|w| w != "groundscale" && w != "heights"), "the surveyed world's cache keys");
     assert_eq!(groundscale::scale(), standards::ground_plan_scale().unwrap());
     let ca = CaStandards::load(&paths()).unwrap();
     ca.check_deviations(standards::CALIFORNIA_STREET_DEVIATIONS).expect("every deviation names a standard of the table");
@@ -45,6 +48,7 @@ fn the_default_is_the_approved_deviation_and_every_entry_names_a_known_standard(
     bad[0].standard = "no-such-standard";
     assert!(ca.check_deviations(&bad).is_err());
     let mut bad = standards::CALIFORNIA_STREET_DEVIATIONS.to_vec();
+    bad[1].status = DeviationStatus::Approved;
     bad[1].approved_on = None;
     assert!(ca.check_deviations(&bad).is_err());
     bad[1].status = DeviationStatus::Pending;
@@ -54,11 +58,8 @@ fn the_default_is_the_approved_deviation_and_every_entry_names_a_known_standard(
 
 #[test]
 fn hand_built_buildings_move_whole_and_their_neighbours_close_the_strip() {
-    let s = groundscale::scale();
-    if s == 1.0 {
-        eprintln!("scale 1: nothing to compare");
-        return;
-    }
+    // the process's plan when it is scaled (`EO_GROUND_SCALE`), else the withdrawn 1.25 trial
+    let s = if groundscale::scale() != 1.0 { groundscale::scale() } else { 1.25 };
     let p = paths();
     let surveyed = City::load_at(&p, 1.0).unwrap();
     let scaled = City::load_at(&p, s).unwrap();

@@ -1,9 +1,10 @@
 //! the CC0 scanned sets (eo-assets `cc0`) on the GPU-driven path.
 //!
 //! * Six texture arrays in group 0 of the city pipelines (bindings 17-19,
-//!   23-25): the material sets at 2048 px (albedo BC7 sRGB, normal BC5, RHM
-//!   BC7: roughness, occlusion, height, metalness) and the decal sets at
-//!   1024 px, mips down to one block, one anisotropic repeat sampler (20).
+//!   23-25): the material sets at 4096 px by default (2048 px with `--no-cc0-4k`
+//!   / `--cc0-res 2048`; albedo BC7 sRGB, normal BC5, RHM BC7: roughness,
+//!   occlusion, height, metalness) and the decal sets at 1024 px, mips down to
+//!   one block, one anisotropic repeat sampler (20).
 //! * A per-material table (21, 4 vec4 a material, indexed like the material
 //!   table): which set(s) a material draws, the multiplier that keeps the
 //!   material's own mean colour (the kit bake's mean, or the vertex colour),
@@ -21,8 +22,13 @@
 //! and the adapter has BC compression); until every layer is resident the
 //! `RUN_ON` bit is clear and every material draws as before.
 
-use crate::authored::{F_GLASS, F_TEXTURED, F_VERTEX_COLOUR, MaterialTable};
+use crate::authored::{F_BLEND, F_GLASS, F_TEXTURED, F_VERTEX_COLOUR, MaterialTable};
 use crate::cc0_decals::{CELLS, MAX_DECALS};
+use crate::landmarks::{
+    SURFACE_AUTHORED, SURFACE_CONCRETE, SURFACE_FIN_CURTAIN, SURFACE_FLOODLIT_FAR,
+    SURFACE_GILDED_CLADDING, SURFACE_HIGH_SHIFT, SURFACE_PAINTED_STEEL, SURFACE_PRECAST,
+    SURFACE_SEAWALL, SURFACE_SHIFT,
+};
 use eo_assets::cc0 as ac;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -156,6 +162,30 @@ pub const SET_A_SETS: [(u32, ac::SetDef); 5] = [
 ];
 
 static SET_A_ON: AtomicU32 = AtomicU32::new(0);
+static GARAGE_FLOOR: AtomicBool = AtomicBool::new(true);
+static GARAGE_PATINA: AtomicBool = AtomicBool::new(true);
+
+/// (`--no-garage-floor`) Off: restores the earlier `deck-concrete` finish (`concrete_floor_worn_001`,
+/// `MODE_NATURAL`, `#8f8b84`, flat-roof seams included). Set before `material_table` runs.
+pub fn set_garage_floor(on: bool) {
+    GARAGE_FLOOR.store(on, Ordering::Relaxed);
+}
+
+/// Garage deck floor scan & wear (with `--garage-deck-finish`; on unless `--no-garage-floor`).
+pub fn garage_floor() -> bool {
+    GARAGE_FLOOR.load(Ordering::Relaxed)
+}
+
+/// (`--no-garage-patina`) Off: disables garage interior concrete patina (removes exterior precast
+/// V-grooves on painted beams/columns, adds deck-base grime, bumper scuffs, soffit formwork patina,
+/// and traffic-worn stall paint).
+pub fn set_garage_patina(on: bool) {
+    GARAGE_PATINA.store(on, Ordering::Relaxed);
+}
+
+pub fn garage_patina() -> bool {
+    GARAGE_PATINA.load(Ordering::Relaxed)
+}
 
 /// The set A uses on (`SET_A_*` bits): set before the city's shaders and arrays are made.
 pub fn set_set_a(bits: u32) {
@@ -172,13 +202,40 @@ fn set_a_loaded() -> impl Iterator<Item = &'static ac::SetDef> {
     SET_A_SETS.iter().filter(move |(b, _)| on & b != 0).map(|(_, d)| d)
 }
 
+/// (`--subway-art`, eo-app station.rs) The stations' sets, after set A's loaded ones: the marble
+/// of Embarcadero's floors and wall cladding (ambientCG gives no size: a nominal metre; the
+/// station's own table sets each material's repeat), and the plaster its track walls take
+/// (loaded here only when set A has not loaded it). Off: none loaded, the arrays as before.
+pub const STATION_SETS: [ac::SetDef; 2] = [
+    ac::SetDef { id: "Marble012", kind: ac::SetKind::Material, scale: ac::Scale::Metres([1.0, 1.0]), rough_default: 0.3 },
+    set_a("plastered_wall_02"),
+];
+
+static STATION_ON: AtomicBool = AtomicBool::new(false);
+
+/// The stations' sets on: set before the city's shaders and arrays are made.
+pub fn set_station_sets(on: bool) {
+    STATION_ON.store(on, Ordering::Relaxed);
+}
+
+pub fn station_sets_on() -> bool {
+    STATION_ON.load(Ordering::Relaxed)
+}
+
+/// The stations' loaded sets, in layer order (none already in set A's).
+fn station_loaded() -> impl Iterator<Item = &'static ac::SetDef> {
+    let on = station_sets_on();
+    STATION_SETS.iter().filter(move |d| on && !set_a_loaded().any(|a| a.id == d.id))
+}
+
 fn terrain_layers() -> usize {
     if terrain_sets_on() { TERRAIN_SETS.len() } else { 0 }
 }
 
-/// Material array layers: the shared sets, then the terrain's when on, then set A's loaded ones.
+/// Material array layers: the shared sets, then the terrain's when on, then set A's loaded ones,
+/// then the stations'.
 pub fn material_layers() -> usize {
-    ac::MATERIAL_SETS.len() + terrain_layers() + set_a_loaded().count()
+    ac::MATERIAL_SETS.len() + terrain_layers() + set_a_loaded().count() + station_loaded().count()
 }
 
 /// Every set the runtime loads: eo-assets `all_sets`, then the terrain's, then set A's.
@@ -189,6 +246,8 @@ pub fn all_sets() -> Vec<(ac::SetKind, u32, ac::SetDef)> {
     }
     let base = ac::MATERIAL_SETS.len() + terrain_layers();
     v.extend(set_a_loaded().enumerate().map(|(k, d)| (ac::SetKind::Material, (base + k) as u32, *d)));
+    let base = base + set_a_loaded().count();
+    v.extend(station_loaded().enumerate().map(|(k, d)| (ac::SetKind::Material, (base + k) as u32, *d)));
     v
 }
 
@@ -199,7 +258,11 @@ pub fn layer_of(id: &str) -> Option<u32> {
         return Some(i as u32);
     }
     let base = ac::MATERIAL_SETS.len() + terrain_layers();
-    set_a_loaded().position(|d| d.id == id).map(|k| (base + k) as u32)
+    if let Some(k) = set_a_loaded().position(|d| d.id == id) {
+        return Some((base + k) as u32);
+    }
+    let base = base + set_a_loaded().count();
+    station_loaded().position(|d| d.id == id).map(|k| (base + k) as u32)
 }
 
 pub fn decal_layer_of(id: &str) -> Option<u32> {
@@ -227,9 +290,10 @@ const fn cu(a: &'static str, b: Option<&'static str>, mode: u32, drive: u32, nor
 
 /// The kit finishes the sets replace (kit-material-specs.json names, as the
 /// JS uses each: painted timber is drawn as clapboard; brick, stone and
-/// concrete keep their scan colour around the kit's mean). Finishes not
-/// listed (glass, canvas, signage, steel, lamp lens, membrane, terracotta,
-/// composition shingle, the scanned plaster atlas) keep their kit maps.
+/// concrete keep their scan colour around the kit's mean; painted/anodized
+/// metals and trim use `MODE_PAINTED` for 4K PBR micro-detail around their
+/// kit mean). Finishes not listed (glass, canvas, signage, lamp lens) keep
+/// their kit maps.
 pub fn kit_class(name: &str) -> Option<ClassUse> {
     let set_a = set_a_uses();
     Some(match name {
@@ -246,6 +310,7 @@ pub fn kit_class(name: &str) -> Option<ClassUse> {
         "composition-shingle" => cu("WoodSiding011", None, MODE_PAINTED, DRIVE_NONE, 1.08, 0.009, 0.35, 0.88),
         // (The worn plaster scan's peeled patches read as camouflage under the paint: one stucco set.)
         "painted-stucco" | "float-finish-stucco" | "scanned-painted-plaster" => cu("white_stucco", None, MODE_PAINTED, DRIVE_NONE, 1.15, 0.005, 0.36, 1.00),
+        "painted-white" => cu("white_stucco", None, MODE_PAINTED, DRIVE_NONE, 0.50, 0.002, 0.16, 0.62),
         "painted-block" => cu("concrete_block_wall", None, MODE_PAINTED, DRIVE_NONE, 1.05, 0.007, 0.45, 0.80),
         "brick-running-bond" => cu("red_bricks_04", None, MODE_NATURAL, DRIVE_NONE, 1.15, 0.014, 0.55, 1.0),
         "brick-common-bond" => cu("brick_wall_006", None, MODE_NATURAL, DRIVE_NONE, 1.15, 0.014, 0.55, 1.0),
@@ -257,20 +322,73 @@ pub fn kit_class(name: &str) -> Option<ClassUse> {
         "concrete-precast" => cu("concrete_wall_008", Some("wood_textured_concrete"), MODE_NATURAL, DRIVE_WEAR, 1.05, 0.006, 0.42, 0.95),
         "corrugated-metal" => cu("corrugated_iron_02", None, MODE_NATURAL, DRIVE_NONE, 1.15, 0.014, 0.25, 0.90),
         "standing-seam-metal" => cu("box_profile_metal_sheet", None, MODE_NATURAL, DRIVE_NONE, 1.15, 0.012, 0.25, 0.82),
+        "painted-steel" | "painted-steel-light" | "painted-steel-mid" => {
+            cu("blue_metal_plate", None, MODE_PAINTED, DRIVE_NONE, 0.72, 0.0, 0.24, 0.78)
+        }
+        "anodized-aluminium" => cu("blue_metal_plate", None, MODE_PAINTED, DRIVE_NONE, 0.42, 0.0, 0.14, 0.55),
+        "perforated-metal" => cu("box_profile_metal_sheet", None, MODE_PAINTED, DRIVE_NONE, 0.90, 0.006, 0.30, 0.85),
         "glazed-tile" => cu("rectangular_facade_tiles", None, MODE_NATURAL, DRIVE_NONE, 1.10, 0.006, 0.32, 0.88),
         "terracotta" => cu("rectangular_facade_tiles", None, MODE_NATURAL, DRIVE_NONE, 1.05, 0.008, 0.35, 0.88),
         "sectional-garage-door" => cu("painted_metal_shutter", None, MODE_PAINTED, DRIVE_NONE, 1.10, 0.008, 0.35, 0.88),
         "asphalt-roof" => cu("tarred_gravel", None, MODE_NATURAL, DRIVE_NONE, 1.05, 0.0, 0.25, 1.0),
         "membrane-roof" => cu("concrete_floor_worn_001", None, MODE_NATURAL, DRIVE_NONE, 0.65, 0.0, 0.25, 0.70),
+        // (`--garage-deck-finish`, `--no-garage-floor` off) a garage's cast-in-place deck: the dirty
+        // concrete scan's luminance under the deck's grey (its blotches read as stains; no kit finish
+        // but this one draws it, so cc0.wgsl knows a garage floor by it and gives it a garage floor's
+        // wear, not a flat roof's seams), its grime a little heavier than a roof's (tyres, oil, dust)
+        "deck-concrete" if garage_floor() => cu("dirty_concrete", None, MODE_PAINTED, DRIVE_NONE, 0.9, 0.0, 0.40, 0.44),
+        "deck-concrete" => cu("concrete_floor_worn_001", None, MODE_NATURAL, DRIVE_NONE, 0.9, 0.0, 0.38, 0.9),
+        // (`--garage-ceiling`) a garage's painted soffit and beams: cast-in-place concrete off its
+        // plywood forms, painted, the cast concrete scan's luminance under the paint
+        "painted-concrete" => cu("concrete_wall_008", None, MODE_PAINTED, DRIVE_NONE, 1.0, 0.004, 0.5, 0.9),
         "clay-barrel-tile" => cu("clay_roof_tiles_02", None, MODE_NATURAL, DRIVE_NONE, 1.10, 0.022, 0.35, 0.95),
         _ => return None,
     })
 }
 
-/// Landmark and open-space materials (landmarks.rs keys).
-/// (The paved plazas and the waterfront apron are laid in the street's footway
-/// layer and drawn by the street material: cc0.wgsl `cc0_street_concrete`.)
-pub fn structure_class(key: &str) -> Option<ClassUse> {
+fn surface_kind_of(flags: u32) -> u32 {
+    ((flags >> SURFACE_SHIFT) & 7) | ((flags >> SURFACE_HIGH_SHIFT) & 8)
+}
+
+/// Tag-driven 4K CC0 mapping for bridges, landmarks, open-space structures,
+/// parks, plazas, seawalls, and road-bridge steel (`landmarks.rs` &
+/// `structures.rs` keys + `GpuMaterial::flags`).
+///
+/// Reuses existing shared 4K CC0 layers by `surface` kind (`painted-steel`,
+/// `concrete`, `seawall`, `precast`, `gilded-cladding`) or standard material
+/// tag (`:orange`, `:steel`, `:metal`, `:concrete`, `:precast`, `:stone`,
+/// `:granite`, `:brick`, `:stucco`, `:wood`, `:park`, `:grass`, `:planting`,
+/// `:plaza`, `:sand`, `:asphalt`, `seawall`, `pier`, `abutment`, `anchorage`).
+/// Excludes glass, blended meshes, far silhouettes, foundation skirts, wire
+/// cables, curtain walls, authored procedural window towers, and foliage.
+pub fn structure_class_for(key: &str, flags: u32) -> Option<ClassUse> {
+    if flags & (F_GLASS | F_BLEND) != 0 {
+        return None;
+    }
+    let surf = surface_kind_of(flags);
+    if matches!(surf, SURFACE_FLOODLIT_FAR | SURFACE_FIN_CURTAIN | SURFACE_AUTHORED) {
+        return None;
+    }
+    // Exclude far stand-ins, skirts, wire cables, glazing/openings, night-only fixtures, and foliage.
+    if key.ends_with(":far")
+        || key.contains(":far-")
+        || key.ends_with("-far")
+        || key.ends_with(":skirt")
+        || key.ends_with(":cables")
+        || key.ends_with(":glass")
+        || key.contains(":glass")
+        || key.contains("-glass")
+        || key.ends_with(":windows")
+        || key.ends_with(":openings")
+        || key.ends_with("-night")
+        || key.contains(":beacon-")
+        || key.ends_with(":crowns")
+        || key.ends_with(":trunks")
+        || key.ends_with(":leaves")
+    {
+        return None;
+    }
+    // Open-space coastal sand, planting, shore armour/boulders, and ferry pier decks.
     if key.ends_with(":sand") {
         return Some(cu("coast_sand_04", Some("damp_beach_sand"), MODE_SAND, DRIVE_NONE, 1.0, 0.0, 0.0, 1.0));
     }
@@ -310,12 +428,21 @@ pub fn structure_class(key: &str) -> Option<ClassUse> {
             return Some(cu("concrete_wall_008", None, MODE_DETAIL, DRIVE_NONE, 0.45, 0.0, 0.18, 0.35));
         }
     }
+    if key == "structure:access:coit-gallery:coit-concrete:interior" {
+        return Some(cu("wood_textured_concrete", None, MODE_DETAIL, DRIVE_NONE, 0.72, 0.0, 0.16, 0.42));
+    }
+    if key.starts_with("structure:access:") {
+        if key.contains(":well-floor") {
+            // Fine mineral concrete grain for street-well landings & stair treads (rectilinear joints drawn in draw.wgsl tag -11).
+            return Some(cu("white_stucco", None, MODE_DETAIL, DRIVE_NONE, 0.78, 0.0, 0.22, 0.52));
+        }
+        if key.contains(":well-wall") {
+            // Board-formed architectural concrete texture for street-well walls & curved underground portal throats.
+            return Some(cu("wood_textured_concrete", None, MODE_DETAIL, DRIVE_NONE, 1.15, 0.0, 0.40, 0.85));
+        }
+    }
     if key.ends_with(":planting") {
         return Some(cu("park_dirt", None, MODE_DETAIL, DRIVE_NONE, 1.0, 0.0, 0.0, 0.9));
-    }
-    // The quay wall's face, the promenade seawalls, the waterfront's concrete (wall cap, fascias), quay fills and pier decks.
-    if key == "seawall" || key.contains("seawall") || key == "structure:waterfront:concrete" || key.contains("quay-fill") || key.contains("promenade") || key.contains("apron") {
-        return Some(cu("wood_textured_concrete", None, MODE_DETAIL, DRIVE_NONE, 0.8, 0.0, 0.3, 0.8));
     }
     // the shore's rock (eo-landmarks rocks.rs): the armour's quarried stone and the boulders, the scan's detail round the vertex tone
     if key == "structure:shore-rocks:armour" {
@@ -327,11 +454,74 @@ pub fn structure_class(key: &str) -> Option<ClassUse> {
     if key.contains("ferry-pier-deck") {
         return Some(cu("concrete_wall_008", None, MODE_DETAIL, DRIVE_NONE, 0.8, 0.0, 0.3, 0.8));
     }
-    if key.starts_with("landmark:") {
-        // Bridge concrete only (anchorages, piers, approach bents): the painted steel keeps landmark-surface.js.
-        return None;
+    // Golden Gate Bridge, Bay Bridge (West & East Span), Sutro Tower, and road-bridge painted steel.
+    if surf == SURFACE_PAINTED_STEEL
+        || key.ends_with(":orange")
+        || key.ends_with(":steel")
+        || key.ends_with("-steel")
+        || key.contains(":steel:")
+    {
+        return Some(cu("blue_metal_plate", None, MODE_PAINTED, DRIVE_NONE, 0.65, 0.0, 0.25, 0.75));
+    }
+    // Landmark metal & gilded dome cladding (e.g. Transamerica metal, City Hall dome).
+    if surf == SURFACE_GILDED_CLADDING || key.ends_with(":metal") || key.contains(":metal:") {
+        return Some(cu("blue_metal_plate", None, MODE_PAINTED, DRIVE_NONE, 0.50, 0.0, 0.18, 0.65));
+    }
+    // Tagged architectural stone, granite, masonry, stucco, and timber.
+    if key.ends_with(":granite") || key.contains(":granite:") {
+        return Some(cu("granite_wall", None, MODE_DETAIL, DRIVE_NONE, 0.90, 0.0, 0.35, 0.85));
+    }
+    if key.ends_with(":stone") || key.contains(":stone:") {
+        return Some(cu("white_sandstone_blocks_02", None, MODE_DETAIL, DRIVE_NONE, 0.85, 0.0, 0.32, 0.82));
+    }
+    if key.ends_with(":brick") || key.contains(":brick:") {
+        return Some(cu("red_bricks_04", None, MODE_DETAIL, DRIVE_NONE, 1.00, 0.0, 0.40, 0.88));
+    }
+    if key.ends_with(":stucco") || key.contains(":stucco:") {
+        return Some(cu("white_stucco", None, MODE_PAINTED, DRIVE_NONE, 0.85, 0.0, 0.28, 0.85));
+    }
+    if key.ends_with(":wood") || key.contains(":wood:") {
+        return Some(cu("WoodSiding009", None, MODE_DETAIL, DRIVE_NONE, 0.95, 0.0, 0.35, 0.88));
+    }
+    // Parks, turf, plazas, and asphalt surfaces.
+    if key.ends_with(":park") || key.contains(":park:") || key.ends_with(":grass") || key.contains(":grass:") {
+        return Some(cu("Grass004", None, MODE_DETAIL, DRIVE_NONE, 0.90, 0.0, 0.0, 0.88));
+    }
+    if key.ends_with(":plaza") || key.contains(":plaza:") {
+        return Some(cu("patterned_concrete_pavers", None, MODE_PLAZA, DRIVE_NONE, 0.90, 0.0, 0.30, 0.85));
+    }
+    if key.ends_with(":asphalt") || key.contains(":asphalt:") {
+        return Some(cu("clean_asphalt", None, MODE_DETAIL, DRIVE_NONE, 0.85, 0.0, 0.20, 0.85));
+    }
+    // Landmark precast concrete (e.g. Transamerica Pyramid precast).
+    if surf == SURFACE_PRECAST || key.ends_with(":precast") || key.contains(":precast:") {
+        return Some(cu("concrete_wall_008", None, MODE_DETAIL, DRIVE_NONE, 0.80, 0.0, 0.30, 0.80));
+    }
+    // Bridge concrete (piers, anchorages, pylons, abutments), quay walls, seawalls, and waterfront concrete.
+    if surf == SURFACE_CONCRETE
+        || surf == SURFACE_SEAWALL
+        || key == "seawall"
+        || key.contains("seawall")
+        || key == "structure:waterfront:concrete"
+        || key.contains("quay-fill")
+        || key.contains("promenade")
+        || key.contains("apron")
+        || key.ends_with(":concrete")
+        || key.contains(":concrete:")
+        || key.contains("pier")
+        || key.contains("abutment")
+        || key.contains("anchorage")
+    {
+        return Some(cu("wood_textured_concrete", None, MODE_DETAIL, DRIVE_NONE, 0.8, 0.0, 0.3, 0.8));
     }
     None
+}
+
+/// Landmark and open-space materials (landmarks.rs keys).
+/// (The paved plazas and the waterfront apron are laid in the street's footway
+/// layer and drawn by the street material: cc0.wgsl `cc0_street_concrete`.)
+pub fn structure_class(key: &str) -> Option<ClassUse> {
+    structure_class_for(key, 0)
 }
 
 /// The scans' measures, per layer.
@@ -368,6 +558,14 @@ pub fn layer_table(mats: &[LayerInfo], decals: &[LayerInfo]) -> Vec<[f32; 4]> {
 /// reads `e0.y` when `>= 0.0`) so `draw.wgsl` can apply dedicated PBR finishes to Dolores Park
 /// & landmark vertex-colored materials under `--dolores-optics`.
 pub fn structure_optic_tag(name: &str) -> f32 {
+    if name.starts_with("structure:access:") {
+        if name.contains(":stainless") {
+            return -10.0;
+        }
+        if name.contains(":well-floor") {
+            return -11.0;
+        }
+    }
     if !crate::look::dolores_optics_enabled() {
         return -1.0;
     }
@@ -420,11 +618,18 @@ pub fn material_table(mt: &MaterialTable, kit_means: &[[f32; 3]], layers: &[Laye
         let optic_tag = if g.flags & F_VERTEX_COLOUR != 0 { structure_optic_tag(name) } else { -1.0 };
         let (c, kit_mean) = if textured_kit {
             match (kit_class(base), kit_means.get(g.layer as usize)) {
-                (Some(c), Some(m)) => (c, *m),
+                (Some(c), Some(m)) => {
+                    let m = if base == "deck-concrete" && !garage_floor() {
+                        eo_assets::kit::hex_to_linear("#8f8b84").unwrap().map(|v| v as f32)
+                    } else {
+                        *m
+                    };
+                    (c, m)
+                }
                 _ => continue,
             }
         } else if g.flags & F_VERTEX_COLOUR != 0 {
-            match structure_class(name) {
+            match structure_class_for(name, g.flags) {
                 Some(c) => (c, [1.0, 1.0, 1.0]),
                 None => {
                     if optic_tag < -1.5 {
@@ -598,8 +803,19 @@ pub fn wgsl_constants(scoring_m: f32) -> String {
         ("WALK_EDGE", crate::cc0_decals::DK_WALK_EDGE),
         ("SURFACE", crate::cc0_decals::DK_SURFACE),
         ("LANE", crate::cc0_decals::DK_LANE),
+        ("GARAGE_AISLE", crate::cc0_decals::DK_GARAGE_AISLE),
+        ("GARAGE_STALL_ROW", crate::cc0_decals::DK_GARAGE_STALL_ROW),
     ] {
         s.push_str(&format!("const CC0_DK_{k}: u32 = {v}u;\n"));
+    }
+    // (`--garage-floor-decals`, `--garage-patina`) garage aisle tyre tracks, stall oil drips & interior patina
+    {
+        use crate::cc0_decals as d;
+        let deck_h = eo_kit::garages::registry().map(|r| r.floor_to_floor as f32).unwrap_or(3.0);
+        s.push_str(&format!(
+            "const CC0_GARAGE_FLOOR_DECALS: bool = {};\nconst CC0_GARAGE_PATINA: bool = {};\nconst CC0_GARAGE_DECK_H: f32 = {deck_h:.4};\nconst CC0_GARAGE_AISLE_ONE_WAY: u32 = {}u;\nconst CC0_GARAGE_ROW_PITCH_SHIFT: u32 = {}u;\nconst CC0_GARAGE_ROW_INWARD_NEG: u32 = {}u;\nconst CC0_HALF_TRACK_M: f32 = {:.4};\n",
+            d::garage_floor_decals(), garage_patina(), d::GARAGE_AISLE_ONE_WAY, d::GARAGE_ROW_PITCH_SHIFT, d::GARAGE_ROW_INWARD_NEG, d::HALF_TRACK_M
+        ));
     }
     // (`--road-wear`, `--pavement-age`) the parameters a lane or surface record carries above its kind.
     {
@@ -861,7 +1077,8 @@ impl Cc0Gpu {
         };
         let names = ["cc0-albedo", "cc0-normal", "cc0-rhm"];
         let dnames = ["cc0-decal-albedo", "cc0-decal-normal", "cc0-decal-rhm"];
-        let mat = [0, 1, 2].map(|k| tex(names[k], FORMATS[k], ac::MATERIAL_RES, material_layers() as u32));
+        let mat_res = ac::material_res();
+        let mat = [0, 1, 2].map(|k| tex(names[k], FORMATS[k], mat_res, material_layers() as u32));
         let decal = [0, 1, 2].map(|k| tex(dnames[k], FORMATS[k], ac::DECAL_RES, ac::DECAL_SETS.len() as u32));
         let mats = (material_count.max(1) * MAT_VEC4 * 16) as u64;
         let layers = ((material_layers() + ac::DECAL_SETS.len()) * LAYER_VEC4 * 16) as u64;
@@ -876,7 +1093,7 @@ impl Cc0Gpu {
             grid: storage(d, "cc0-grid", grid_vec4 * 16),
             decals: storage(d, "cc0-decals", DECAL_VEC4 * 16),
         };
-        let bytes = 3 * (array_bytes(ac::MATERIAL_RES, material_layers()) + array_bytes(ac::DECAL_RES, ac::DECAL_SETS.len())) + mats + layers + grid_vec4 * 16 + DECAL_VEC4 * 16;
+        let bytes = 3 * (array_bytes(mat_res, material_layers()) + array_bytes(ac::DECAL_RES, ac::DECAL_SETS.len())) + mats + layers + grid_vec4 * 16 + DECAL_VEC4 * 16;
         if self.res.set(r).is_err() {
             return 0;
         }
@@ -888,10 +1105,10 @@ impl Cc0Gpu {
 
     /// Bytes of the material arrays, the decal arrays, and the tables + decal grid and records.
     pub fn bytes_by_part(&self) -> (u64, u64, u64) {
-        if !self.attached() {
+        let Some(r) = self.res.get() else {
             return (0, 0, 0);
-        }
-        let mat = 3 * array_bytes(ac::MATERIAL_RES, material_layers());
+        };
+        let mat = 3 * array_bytes(r.mat[0].width(), material_layers());
         let dec = 3 * array_bytes(ac::DECAL_RES, ac::DECAL_SETS.len());
         let total = self.bytes.load(Ordering::Relaxed);
         (mat, dec, total.saturating_sub(mat + dec))
@@ -1007,12 +1224,21 @@ mod tests {
     /// is made on a GPU).
     #[test]
     fn city_shader_with_cc0_parses_and_validates() {
+        let _switches = crate::garage_lights::SWITCHES.lock().unwrap_or_else(|e| e.into_inner());
         use wgpu::naga;
-        let src = crate::look::city_shader_source();
-        let module = naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("city shader: {}", e.emit_to_string(&src)));
-        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
-            .validate(&module)
-            .unwrap_or_else(|e| panic!("city shader: {}", e.emit_to_string(&src)));
+        for (gfd, gp) in [(true, true), (false, true), (true, false)] {
+            crate::cc0_decals::set_garage_floor_decals(gfd);
+            set_garage_patina(gp);
+            let src = crate::look::city_shader_source();
+            assert!(src.contains(&format!("const CC0_GARAGE_FLOOR_DECALS: bool = {gfd};")));
+            assert!(src.contains(&format!("const CC0_GARAGE_PATINA: bool = {gp};")));
+            let module = naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("city shader (gfd={gfd}, gp={gp}): {}", e.emit_to_string(&src)));
+            naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                .validate(&module)
+                .unwrap_or_else(|e| panic!("city shader (gfd={gfd}, gp={gp}): {}", e.emit_to_string(&src)));
+        }
+        crate::cc0_decals::set_garage_floor_decals(true);
+        set_garage_patina(true);
     }
 
     /// The set A switches: off in plain runs unless its own `--<name>` comes last; the play look
@@ -1041,15 +1267,95 @@ mod tests {
 
     #[test]
     fn every_class_names_a_set() {
-        for name in ["painted-clapboard", "wood-siding", "painted-stucco", "brick-running-bond", "concrete-precast", "asphalt-roof"] {
+        for name in [
+            "painted-clapboard",
+            "wood-siding",
+            "painted-stucco",
+            "painted-white",
+            "brick-running-bond",
+            "concrete-precast",
+            "asphalt-roof",
+            "painted-steel",
+            "painted-steel-light",
+            "painted-steel-mid",
+            "anodized-aluminium",
+            "perforated-metal",
+        ] {
             let c = kit_class(name).unwrap();
             assert!(layer_of(c.a).is_some(), "{name}: {}", c.a);
             assert!(c.b.is_none_or(|b| layer_of(b).is_some()));
         }
+        assert_eq!(kit_class("painted-steel").unwrap().a, "blue_metal_plate");
+        assert_eq!(kit_class("painted-steel-light").unwrap().mode, MODE_PAINTED);
+        assert_eq!(kit_class("painted-steel-mid").unwrap().a, "blue_metal_plate");
+        assert_eq!(kit_class("anodized-aluminium").unwrap().a, "blue_metal_plate");
+        assert_eq!(kit_class("painted-white").unwrap().a, "white_stucco");
+        assert_eq!(kit_class("perforated-metal").unwrap().a, "box_profile_metal_sheet");
         assert!(wgsl_constants(0.914).contains("CC0_L_WOODSIDING009"));
+        assert!(wgsl_constants(0.914).contains("CC0_L_BLUE_METAL_PLATE"));
         assert!(wgsl_constants(0.914).contains("const GG2_SAND: bool"));
         assert_eq!(slot_of((-1, -1)), 63);
         assert_eq!(slot_of((8, 0)), 0);
+    }
+
+    #[test]
+    fn structure_class_routes_bridges_landmarks_parks_and_excludes_glass_and_far() {
+        use crate::landmarks::{F_LANDMARK, surface_flags};
+
+        let check = |key: &str, flags: u32, want_set: &str, want_mode: u32| {
+            let c = structure_class_for(key, flags).unwrap_or_else(|| panic!("{key} (flags={flags:#x}) should map"));
+            assert_eq!(c.a, want_set, "{key}");
+            assert_eq!(c.mode, want_mode, "{key}");
+            assert!(layer_of(c.a).is_some(), "{key}: layer_of({}) missing", c.a);
+        };
+
+        // Golden Gate Bridge & Bay Bridge West Span
+        check("landmark:golden-gate-bridge:orange", F_LANDMARK | surface_flags(SURFACE_PAINTED_STEEL), "blue_metal_plate", MODE_PAINTED);
+        check("landmark:golden-gate-bridge:concrete", F_LANDMARK | surface_flags(SURFACE_CONCRETE), "wood_textured_concrete", MODE_DETAIL);
+        check("landmark:bay-bridge-west:steel", F_LANDMARK | surface_flags(SURFACE_PAINTED_STEEL), "blue_metal_plate", MODE_PAINTED);
+        check("landmark:bay-bridge-west:concrete", F_LANDMARK | surface_flags(SURFACE_CONCRETE), "wood_textured_concrete", MODE_DETAIL);
+
+        // Bay Bridge East Span & road-bridge steel (`structures.rs`)
+        check(crate::structures::BRIDGE_STEEL_MATERIAL_NAME, 0, "blue_metal_plate", MODE_PAINTED);
+        check(crate::structures::BRIDGE_STEEL_MATERIAL_NAME, crate::structures::bridge_steel_material().flags, "blue_metal_plate", MODE_PAINTED);
+
+        // Landmarks, towers & civic structures
+        check("landmark:sutro-tower:steel", F_LANDMARK | surface_flags(SURFACE_PAINTED_STEEL), "blue_metal_plate", MODE_PAINTED);
+        check("landmark:coit-tower:concrete", F_LANDMARK | surface_flags(SURFACE_CONCRETE), "wood_textured_concrete", MODE_DETAIL);
+        check("landmark:transamerica-pyramid:precast", F_LANDMARK | surface_flags(SURFACE_PRECAST), "concrete_wall_008", MODE_DETAIL);
+        check("landmark:transamerica-pyramid:metal", F_LANDMARK, "blue_metal_plate", MODE_PAINTED);
+        check("landmark:city-hall:stone", F_LANDMARK, "white_sandstone_blocks_02", MODE_DETAIL);
+        check("landmark:city-hall:dome", F_LANDMARK | surface_flags(SURFACE_GILDED_CLADDING), "blue_metal_plate", MODE_PAINTED);
+
+        // Parks, plazas, seawalls & shared tag conventions
+        check("structure:ggp:park", 0, "Grass004", MODE_DETAIL);
+        check("structure:ggp:grass", 0, "Grass004", MODE_DETAIL);
+        check("structure:ocean-beach-seawall:planting", 0, "park_dirt", MODE_DETAIL);
+        check("structure:ocean-beach-seawall:concrete", 0, "wood_textured_concrete", MODE_DETAIL);
+        check("structure:civic:plaza", 0, "patterned_concrete_pavers", MODE_PLAZA);
+        check("structure:wall:brick", 0, "red_bricks_04", MODE_DETAIL);
+        check("structure:wall:stucco", 0, "white_stucco", MODE_PAINTED);
+        check("structure:wall:granite", 0, "granite_wall", MODE_DETAIL);
+        check("structure:wall:wood", 0, "WoodSiding009", MODE_DETAIL);
+        check("structure:road:asphalt", 0, "clean_asphalt", MODE_DETAIL);
+
+        // Exclusions: glass, blend, far stand-ins, skirts, cables, authored procedural window towers, foliage
+        for (key, flags) in [
+            ("landmark:golden-gate-bridge:far", F_LANDMARK | surface_flags(SURFACE_FLOODLIT_FAR)),
+            ("landmark:golden-gate-bridge:skirt", F_LANDMARK),
+            ("landmark:golden-gate-bridge:cables", F_LANDMARK | surface_flags(SURFACE_PAINTED_STEEL)),
+            ("landmark:transamerica-pyramid:glass", F_LANDMARK),
+            ("landmark:salesforce-tower:glass", F_LANDMARK | surface_flags(SURFACE_FIN_CURTAIN)),
+            ("landmark:salesforce-tower:hull", F_LANDMARK | surface_flags(SURFACE_AUTHORED)),
+            ("landmark:city-hall:windows", F_LANDMARK),
+            ("landmark:golden-gate-bridge:orange", F_GLASS),
+            ("landmark:golden-gate-bridge:orange", F_BLEND),
+            ("landmark:grove-pioneer-park:crowns", F_LANDMARK),
+            ("landmark:quay-guard:rails-far", F_LANDMARK),
+            ("structure:ferry-gate-shed-glass-123", 0),
+        ] {
+            assert!(structure_class_for(key, flags).is_none(), "{key} (flags={flags:#x}) must be excluded");
+        }
     }
 
     #[test]
@@ -1100,5 +1406,44 @@ mod tests {
             assert_eq!(structure_optic_tag("structure:dolores-landmarks:glass"), -1.0);
             assert_eq!(structure_optic_tag("structure:dolores-park:walkways"), -1.0);
         });
+    }
+
+    #[test]
+    fn garage_floor_switch_restores_old_deck_concrete() {
+        let _switches = crate::garage_lights::SWITCHES.lock().unwrap_or_else(|e| e.into_inner());
+        let lib = eo_assets::kit::KitLibrary::load().expect("kit specs");
+        let mut mt = MaterialTable::new();
+        mt.register_kit_palette(&lib);
+        let idx = mt.by_name("deck-concrete").expect("deck-concrete") as usize;
+        let new_lin = eo_assets::kit::hex_to_linear("#9a968f").unwrap().map(|v| v as f32);
+        let old_lin = eo_assets::kit::hex_to_linear("#8f8b84").unwrap().map(|v| v as f32);
+        let kit_means = vec![new_lin; mt.layers.len()];
+        let infos: Vec<LayerInfo> = (0..material_layers())
+            .map(|i| LayerInfo { mean_rgb: [0.22 + 0.005 * i as f32, 0.21 + 0.005 * i as f32, 0.20 + 0.005 * i as f32], mean_rough: 0.8, mean_ao: 0.9, mean_height: 0.5, size_m: [2.0, 2.0] })
+            .collect();
+
+        set_garage_floor(true);
+        let on_c = kit_class("deck-concrete").unwrap();
+        assert_eq!((on_c.a, on_c.mode, on_c.grime, on_c.contrast), ("dirty_concrete", MODE_PAINTED, 0.40, 0.44));
+        let (on_t, _) = material_table(&mt, &kit_means, &infos);
+        let on_l = on_t[idx * MAT_VEC4][0] as u32;
+        assert_eq!(on_l, layer_of("dirty_concrete").unwrap());
+        let on_luma = infos[on_l as usize].luma();
+        for k in 0..3 {
+            assert!((on_t[idx * MAT_VEC4 + 1][k] * on_luma - new_lin[k]).abs() < 1e-4, "on channel {k}");
+        }
+
+        set_garage_floor(false);
+        let off_c = kit_class("deck-concrete").unwrap();
+        assert_eq!((off_c.a, off_c.mode, off_c.grime, off_c.contrast), ("concrete_floor_worn_001", MODE_NATURAL, 0.38, 0.9));
+        let (off_t, _) = material_table(&mt, &kit_means, &infos);
+        set_garage_floor(true);
+        let off_l = off_t[idx * MAT_VEC4][0] as u32;
+        assert_eq!(off_l, layer_of("concrete_floor_worn_001").unwrap());
+        assert_eq!((off_t[idx * MAT_VEC4 + 1][3] as u32) & 15, MODE_NATURAL);
+        for k in 0..3 {
+            let delivered = off_t[idx * MAT_VEC4 + 1][k] * infos[off_l as usize].mean_rgb[k];
+            assert!((delivered - old_lin[k]).abs() < 1e-4, "off channel {k}: {delivered} vs {}", old_lin[k]);
+        }
     }
 }

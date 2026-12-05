@@ -453,10 +453,11 @@ fn city_class(o: Object) -> u32 {
     }
     let base_kind = o.kind & 255u;
     let f = materials[o.material].flags;
-    if ((f & CC_F_STREET) != 0u || base_kind == KIND_STREET_PAINT || base_kind == KIND_STRUCTURE_DECK) {
+    let lm_s = ((f >> CC_LM_SURFACE_SHIFT) & 7u) | ((f >> CC_LM_SURFACE_HIGH_SHIFT) & 8u);
+    if ((f & CC_F_STREET) != 0u || base_kind == KIND_STREET_PAINT || (base_kind == KIND_STRUCTURE_DECK && lm_s == 0u)) {
         return 1u;
     }
-    if ((((f >> CC_LM_SURFACE_SHIFT) & 7u) | ((f >> CC_LM_SURFACE_HIGH_SHIFT) & 8u)) != 0u) {
+    if (lm_s != 0u && (params.occ.w < 2u || (o.kind & 0xfffffe00u) == 0u)) {
         return 2u;
     }
     if (params.occ.w >= 2u) {

@@ -70,5 +70,10 @@ impl Fade {
 
 /// The prompt's words at a lift stop.
 pub fn prompt_text(p: &eo_player::lift::LiftPrompt) -> String {
-    if p.up { format!("Ride up to the {}", p.name) } else { format!("Ride down from the {}", p.name) }
+    if p.up { format!("Take the lift up to the {}", p.to) } else { format!("Take the lift down to the {}", p.to) }
+}
+
+/// The prompt's words in the car while its doors are open and another floor is served.
+pub fn choice_text(other: &eo_player::lift::LiftPrompt, now: &eo_player::lift::LiftPrompt) -> String {
+    format!("Going to the {}; change to the {}", now.to, other.to)
 }

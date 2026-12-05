@@ -332,8 +332,10 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
     // the market loaded (its interior only with the option on); off, compiled out (the frame as before).
     // (`--park-aaa-assets`) Golden Gate Park UV0-mapped textured hero/CC0 GLB assets + alpha-cutout
     // foliage + true-4K photogrammetry park PBR arrays (`@binding(38..40)`).
+    // (`--subway-art`) the station's baked light, with the station's art in the scene.
     let features = eo_render::look::ShaderFeatures {
         supermarket: world.supermarket.is_some(),
+        station: world.station_objects.is_some(),
         park_aaa: world.park_aaa_layer_count > 0 || (world.park.is_some() && args.park_aaa_assets),
         interior_pbr: world.supermarket.is_some() && args.look.interior_pbr,
         ..features
@@ -345,7 +347,7 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
     // photo mode's term in a shared pass (the cinematic look's bloom), unless `--no-photo-mode`.
     let features = eo_render::look::ShaderFeatures { photo_mode: crate::photo::enabled(), ..features };
     // the landmark decks' rooms and the player on them: with the decks built (`--no-landmark-access` builds none).
-    let features = eo_render::look::ShaderFeatures { landmark_access: world.landmarks.as_ref().is_some_and(|l| l.access), ..features };
+    let features = eo_render::look::ShaderFeatures { landmark_access: world.landmarks.as_ref().is_some_and(|l| l.access), escalators: eo_render::escalators::any(), lift_car: world.lift_cars.is_some() && eo_landmarks::features::lift_interior(), ..features };
     // the sea bed's habitats (`--underwater-habitats`, `--cove-detail`, `--black-point-intertidal`): with a seabed object in the world.
     let mut features = eo_render::look::ShaderFeatures { seabed: objects.iter().any(|o| o.kind & 255 == eo_render::scene::ObjectKind::Seabed as u32), ..features };
     // the facades track's switches (`--facade-glass`, `--far-facades`, `--facade-weather`, `--canyon-glass`; off: compiled out, the frame as before).
@@ -356,6 +358,7 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
     features.far_relief |= eo_render::facade::far_relief_from_args(); // (`--far-relief`: no runtime gate, so only with its switch)
     features.facade_patina |= eo_render::facade::patina_from_args(); // (`--facade-patina`: no runtime gate, so only with its switch)
     features.window_depth |= eo_render::facade::window_depth_from_args(); // (`--window-depth`: no runtime gate, so only with its switch)
+    features.far_city |= eo_render::facade::far_city_from_args(); // (`--far-city`: no runtime gate, so only with its switch)
     // (`--rt-gi`) only on a device with ray queries; otherwise off, the frame as before, and one line saying so.
     features.rt_gi = args.look.lighting.rt_gi && ctx.ray_query;
     features.rt_reflect = args.look.lighting.rt_reflect && ctx.ray_query;
@@ -393,6 +396,23 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
     // not in the play look, the last of `--<name>` / `--no-<name>` winning; set before the shaders,
     // the CC0 arrays and the material table are made, which read them
     eo_render::cc0::set_set_a(eo_render::cc0::set_a_from_args(&std::env::args().collect::<Vec<_>>()));
+    // (`--subway-art`) the station's textured materials: its own CC0 sets loaded after set A's, each
+    // recipe on its set's layer (a set not loaded leaves its material flat); set before the shaders
+    // and the CC0 arrays are made, which read them
+    eo_render::cc0::set_station_sets(world.station_textures.is_some());
+    if let Some(t) = &world.station_textures {
+        let (axis, table) = t.resolve(|set| eo_render::cc0::layer_of(set));
+        eprintln!("subway: {} of {} station materials textured from the CC0 sets", table.len(), t.sets().count());
+        eo_render::station::set_textures(axis, table);
+    }
+    // (`--garage-lights`) the garages' luminaires' glow and light
+    features.garage_lights = eo_kit::garages::lights();
+    // (`--npc-hero`, `--player-dna`) the hero renderer's parts (its own pipelines, the hero probe) and
+    // its blocks in the shared shaders (the crowd's cull, the portrait focus): all out without them.
+    let hero = if args.agents { args.npc.hero_features() } else { eo_render::people_hero::HeroPeopleFeatures::NONE };
+    eo_render::people_hero::set_hero_features(hero);
+    features.npc_hero = hero.any_enabled();
+    features.portrait_dof = hero.portrait_dof;
     eo_render::look::set_shader_features(features);
     let mut r = Renderer::from_init_with_park_surfaces(
         ctx,
@@ -459,6 +479,9 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
     }
     if let Some(camera) = world.house.as_ref().and_then(|h| h.site_camera()) {
         r.look.sky.set_exterior_camera(camera);
+    }
+    if let Some(zone) = world.station_zone {
+        r.look.sky.set_station(zone); // (`--subway-art`) the station's camera under the street
     }
     if let Some(meter) = world.house.as_ref().and_then(|h| h.interior_meter()) {
         r.look.enclosure_frame = meter.world_to_local();
@@ -876,6 +899,12 @@ pub struct ModelRuntime {
     /// to the sky on arrival; None without the option or once handed over),
     /// and (stage N2) the shops' fronts table for the rooms (empty: none).
     shop_rx: Option<std::sync::mpsc::Receiver<(Vec<eo_render::shop_lights::GpuShopLight>, Vec<[u32; 4]>)>>,
+    /// (`--garage-lights`) the garages' luminaires, planned on a thread of their own once the kit
+    /// city is there (None without the switch or once handed over), and the lists the sky holds:
+    /// the shops' (the market's practicals first) and the garages', handed over together.
+    garage_rx: Option<std::sync::mpsc::Receiver<Vec<eo_render::shop_lights::GpuShopLight>>>,
+    shop_list: Option<Vec<eo_render::shop_lights::GpuShopLight>>,
+    garage_list: Vec<eo_render::shop_lights::GpuShopLight>,
     kit_ready: bool,
     kit_queued: bool,
     pub uploads: UploadQueue,
@@ -962,26 +991,44 @@ impl ModelRuntime {
         let shop_key = (args.look.sky.shop_light, args.look.sky.neon_lights);
         let early_shops = world.shop_lights.take().filter(|(k, _)| *k == shop_key).map(|(_, rx)| rx);
         let want_shops = early_shops.is_none() && (shop_key.0 > 0 || shop_key.1) && world.kit.is_some();
-        let (kit_city_rx, hlod_city_rx, shop_city_rx) = match world.kit_city_rx.take() {
-            Some(rx) if want_hlod || want_shops => {
+        // (`--garage-lights`) the garages' luminaires, planned from the kit city
+        let want_garages = eo_kit::garages::lights() && world.kit.is_some();
+        let (kit_city_rx, hlod_city_rx, shop_city_rx, garage_city_rx) = match world.kit_city_rx.take() {
+            Some(rx) if want_hlod || want_shops || want_garages => {
                 let (a, ar) = std::sync::mpsc::channel();
                 let (b, br) = std::sync::mpsc::channel();
                 let (c, cr) = std::sync::mpsc::channel();
+                let (g, gr) = std::sync::mpsc::channel();
                 std::thread::spawn(move || {
                     if let Ok(v) = rx.recv() {
                         let _ = a.send(v.clone());
                         if want_shops {
                             let _ = c.send(v.clone());
                         }
+                        if want_garages {
+                            let _ = g.send(v.clone());
+                        }
                         if want_hlod {
                             let _ = b.send(v);
                         }
                     }
                 });
-                (Some(ar), want_hlod.then_some(br), want_shops.then_some(cr))
+                (Some(ar), want_hlod.then_some(br), want_shops.then_some(cr), want_garages.then_some(gr))
             }
-            rx => (rx, None, None),
+            rx => (rx, None, None, None),
         };
+        let garage_rx = garage_city_rx.zip(world.kit.clone()).map(|(rx, set)| {
+            let (tx, out) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                eo_render::hitch::worker_started();
+                let Ok(Ok((kc, _))) = rx.recv() else { return };
+                let t = std::time::Instant::now();
+                let lights = eo_render::garage_lights::shop_entries(&kc, &set);
+                eprintln!("garage lights: {} luminaires in {:.1} s", lights.len(), t.elapsed().as_secs_f64());
+                let _ = tx.send(lights);
+            });
+            out
+        });
         let shop_rx = early_shops.or_else(|| shop_city_rx.zip(world.kit.clone()).map(|(rx, set)| spawn_shop_lights(rx, set, shop_key.0, shop_key.1).1));
         let hlod = match (&world.hlod, &world.kit, hlod_city_rx) {
             (Some(set), Some(kit), Some(rx)) => {
@@ -1053,6 +1100,9 @@ impl ModelRuntime {
             hlod_drawn: true, // until a pump sees the renderer
             kit_rx: world.kit_rx.take(),
             shop_rx,
+            garage_rx,
+            shop_list: None,
+            garage_list: vec![],
             kit_ready: false,
             kit_queued: false,
             // The kit's group and eviction writes (bounded per frame) come out of the same budget.
@@ -1080,15 +1130,33 @@ impl ModelRuntime {
     pub fn pump(&mut self, ctx: &GpuContext, renderer: &Renderer, world: &World, cam: Vec3) -> Result<PumpFrame> {
         let t = Instant::now();
         // (`--shop-light`) the shop windows' lights, once placed: to the sky's light gather.
+        let mut lights_changed = false;
         if let Some(rx) = &self.shop_rx {
             if let Ok((mut lights, fronts)) = rx.try_recv() {
                 if let Some(sm) = &world.supermarket {
                     lights.splice(0..0, supermarket_shop_lights(sm)); // (`--supermarket`) its practicals first
                 }
-                renderer.look.sky.set_shop_lights(&ctx.queue, &lights);
+                self.shop_list = Some(lights);
+                lights_changed = true;
                 renderer.look.set_shop_fronts(eo_render::shop_lights::fronts_buffer(&ctx.device, &ctx.queue, &fronts).as_ref()); // (stage N2) the shops' rooms
                 self.shop_rx = None;
             }
+        }
+        // (`--garage-lights`) the garages' luminaires, once planned: after the shops' in the same list
+        if let Some(rx) = &self.garage_rx {
+            if let Ok(lights) = rx.try_recv() {
+                self.garage_list = lights;
+                lights_changed = true;
+                self.garage_rx = None;
+            }
+        }
+        if lights_changed {
+            let mut all = match &self.shop_list {
+                Some(l) => l.clone(),
+                None => world.supermarket.as_ref().map(|sm| supermarket_shop_lights(sm)).unwrap_or_default(),
+            };
+            all.extend_from_slice(&self.garage_list);
+            renderer.look.sky.set_shop_lights(&ctx.queue, &all);
         }
         if let Some(k) = &mut self.kit {
             k.begin_frame();
@@ -1530,6 +1598,7 @@ impl ModelRuntime {
             && self.hlod_trees == 0 // and the distant trees
             && self.cc0.as_ref().map(|c| c.settled()).unwrap_or(true) // cc0
             && self.shop_rx.is_none() // (`--shop-light`) the shop windows' lights placed
+            && self.garage_rx.is_none() // (`--garage-lights`) the garages' luminaires planned
     }
 }
 

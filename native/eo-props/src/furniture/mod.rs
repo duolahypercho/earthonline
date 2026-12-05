@@ -900,14 +900,27 @@ impl Furniture {
                 let dbh_in = j.table.trees.get(k as usize)?.dbh_in.filter(|d| *d > 3.0)?;
                 h.filter(|h| *h > 1.0).map(|h| dbh_in * 0.0254 / h)
             };
+            let arbor2 = crate::arbor::flags().arbor2;
             let pts: Vec<crate::arbor::TreePoint> = (0..n)
                 .map(|i| {
                     let r = f.tree(w, i);
                     let taxon = if r.form == "palm" { None } else { crate::arbor::taxon_for_genus(&r.genus) };
-                    ([r.x, r.z], taxon, taxon.and_then(|_| slender(i, r.height_m)))
+                    // (the grown trees match by their size class, not the old pool's trunk)
+                    ([r.x, r.z], taxon, if arbor2 { None } else { taxon.and_then(|_| slender(i, r.height_m)) })
                 })
                 .collect();
-            f.arbor_variants = crate::arbor::assign_variants(&pts, crate::arbor::NEIGHBOUR_M);
+            f.arbor_variants = if arbor2 {
+                // (`--arbor2`) a tree's recorded diameter picks its variants' size class
+                let dbh = |i: u32| -> Option<f64> {
+                    let j = f.tree_join.as_ref()?;
+                    let k = (*j.record.get(i as usize)?)?;
+                    j.table.trees.get(k as usize)?.dbh_in.filter(|d| *d > 3.0)
+                };
+                let d: Vec<Option<f64>> = (0..n).map(dbh).collect();
+                crate::arbor::assign_variants_sized(&pts, &d, crate::arbor::NEIGHBOUR_M)
+            } else {
+                crate::arbor::assign_variants(&pts, crate::arbor::NEIGHBOUR_M)
+            };
         }
         // The lamps' `through` is the CA throughway minimum (`STREET_LIGHT_THROUGH_M`).
         for k in f.kinds.iter_mut() {

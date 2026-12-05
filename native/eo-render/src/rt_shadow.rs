@@ -137,6 +137,8 @@ struct Targets {
     out_view: wgpu::TextureView,
     z_view: wgpu::TextureView,
     trace: [wgpu::BindGroup; 2],
+    /// (`--rt-contact`) the contact refinement's group (the trace's sample -> the refined one).
+    refine: Option<wgpu::BindGroup>,
     temporal: [wgpu::BindGroup; 2],
     atrous: [Vec<wgpu::BindGroup>; 2],
     bytes: u64,
@@ -164,6 +166,8 @@ pub struct RtShadow {
     trace: wgpu::ComputePipeline,
     temporal: wgpu::ComputePipeline,
     atrous: wgpu::ComputePipeline,
+    /// (`--rt-contact`, `ShaderFeatures::rt_contact`) the contact refinement (rt_shadow.wgsl `rs_refine`) and its layout.
+    refine: Option<(wgpu::BindGroupLayout, wgpu::ComputePipeline)>,
     state: Mutex<State>,
 }
 
@@ -260,6 +264,15 @@ impl RtShadow {
         let trace = pipe("rs_trace", &bgl_trace);
         let temporal = pipe("rs_temporal", &bgl_temporal);
         let atrous = pipe("rs_atrous", &bgl_atrous);
+        // (`--rt-contact`) only with its code compiled in: the pass as before without it.
+        let refine = crate::look::shader_features().rt_contact.then(|| {
+            let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("rt-shadow-bgl-refine"),
+                entries: &[e(0, tex), e(4, store(RESULT_FORMAT))],
+            });
+            let p = pipe("rs_refine", &bgl);
+            (bgl, p)
+        });
         Self {
             config,
             device: device.clone(),
@@ -273,6 +286,7 @@ impl RtShadow {
             trace,
             temporal,
             atrous,
+            refine,
             state: Mutex::new(State { frame: 0, made: None, targets: None, frame_bg: None, stats: RtShadowStats::default() }),
         }
     }
@@ -301,11 +315,15 @@ impl RtShadow {
         };
         let be = |binding: u32, resource| wgpu::BindGroupEntry { binding, resource };
         let trace = [0, 1].map(|p| bg(&self.bgl_trace, &[be(4, T(&cur)), be(5, T(&g[p]))]));
+        // (`--rt-contact`) the refined sample, which the temporal stage reads in place of the trace's.
+        let refined = self.refine.as_ref().map(|_| target(d, "rt-shadow-refined", size, RESULT_FORMAT));
+        let refine = self.refine.as_ref().zip(refined.as_ref()).map(|((bgl, _), r)| bg(bgl, &[be(0, T(&cur)), be(4, T(r))]));
+        let sample = refined.as_ref().unwrap_or(&cur);
         let temporal = [0, 1].map(|p| {
             bg(
                 &self.bgl_temporal,
                 &[
-                    be(0, T(&cur)),
+                    be(0, T(sample)),
                     be(1, T(&g[p])),
                     be(2, T(&g[1 - p])),
                     be(3, T(&hist[1 - p])),
@@ -331,8 +349,8 @@ impl RtShadow {
         });
         let px = size.0 as u64 * size.1 as u64;
         // cur(8) + g[2](32) + hist[2](16) + mom[2](16) + ping[2](16) + out(8) + z(4) = 100 B/half-px
-        let bytes = px * (8 + 2 * 16 + 2 * 8 + 2 * 8 + 2 * 8 + 8 + 4);
-        Targets { size, out_view: out, z_view: z, trace, temporal, atrous, bytes }
+        let bytes = px * (8 + 2 * 16 + 2 * 8 + 2 * 8 + 2 * 8 + 8 + 4 + if refined.is_some() { 8 } else { 0 });
+        Targets { size, out_view: out, z_view: z, trace, refine, temporal, atrous, bytes }
     }
 
     /// Encode trace, temporal accumulation, and 2x a-trous filtering at half
@@ -412,6 +430,11 @@ impl RtShadow {
             pass.set_pipeline(&self.trace);
             pass.set_bind_group(2, &t.trace[p], &[]);
             pass.dispatch_workgroups(groups.0, groups.1, 1);
+            if let (Some((_, refine)), Some(b)) = (&self.refine, &t.refine) {
+                pass.set_pipeline(refine); // (`--rt-contact`) the contact refinement
+                pass.set_bind_group(2, b, &[]);
+                pass.dispatch_workgroups(groups.0, groups.1, 1);
+            }
             pass.set_pipeline(&self.temporal);
             pass.set_bind_group(2, &t.temporal[p], &[]);
             pass.dispatch_workgroups(groups.0, groups.1, 1);
@@ -471,11 +494,12 @@ mod tests {
 
     #[test]
     fn shadow_shader_validates_across_feature_variants() {
-        for rt_refine in [false, true] {
+        for (rt_contact, rt_refine) in [(false, false), (false, true), (true, false), (true, true)] {
             for interior_pbr in [false, true] {
                 for glass_rt in [false, true] {
                     let f = crate::look::ShaderFeatures {
                         rt_shadows: true,
+                        rt_contact,
                         rt_reflect: glass_rt,
                         glass_rt,
                         rt_refine,
@@ -488,13 +512,16 @@ mod tests {
                     assert!(src.contains("fn rs_trace(") && src.contains("fn rs_temporal(") && src.contains("fn rs_atrous("));
                     assert!(src.contains("rt_sun_visibility_primary("));
                     let m = wgpu::naga::front::wgsl::parse_str(&src)
-                        .unwrap_or_else(|e| panic!("rt_refine={rt_refine} interior_pbr={interior_pbr} glass_rt={glass_rt}: {}", e.emit_to_string(&src)));
+                        .unwrap_or_else(|e| panic!("rt_contact={rt_contact} rt_refine={rt_refine} interior_pbr={interior_pbr} glass_rt={glass_rt}: {}", e.emit_to_string(&src)));
                     wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all())
                         .validate(&m)
-                        .unwrap_or_else(|e| panic!("rt_refine={rt_refine} interior_pbr={interior_pbr} glass_rt={glass_rt}: {e:?}"));
+                        .unwrap_or_else(|e| panic!("rt_contact={rt_contact} rt_refine={rt_refine} interior_pbr={interior_pbr} glass_rt={glass_rt}: {e:?}"));
                     for ep in ["rs_trace", "rs_temporal", "rs_atrous"] {
                         assert!(m.entry_points.iter().any(|e| e.name == ep), "missing entry point {ep}");
                     }
+                    // (`--rt-contact`) the contact refinement only with its code compiled in
+                    assert_eq!(m.entry_points.iter().any(|e| e.name == "rs_refine"), rt_contact);
+                    assert_eq!(src.contains("// (`--rt-contact`)"), rt_contact);
                 }
             }
         }

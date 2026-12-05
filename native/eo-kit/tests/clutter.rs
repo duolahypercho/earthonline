@@ -237,7 +237,9 @@ fn meters_stay_off_sidewalks_and_at_most_one_per_building() {
             for &(_, edge_idx, _, _) in &meter_boxes {
                 let edge = &p.frame.edges[*edge_idx];
                 let alley = p.front.source == "service";
-                let public_street = (*edge_idx == p.front.index && !alley)
+                // the archetype front as the clutter finds it (`--row-front-floor`: the frame's own;
+                // a stucco row's rebuilt frame numbers its edges anew, so `p.front.index` can name a side wall)
+                let public_street = (*edge_idx == eo_kit::pipeline::front_edge_index(&p.frame, &p.front) && !alley)
                     || edge.street_return
                     || edge.role == "front-secondary"
                     || (edge.role == "front" && !alley);

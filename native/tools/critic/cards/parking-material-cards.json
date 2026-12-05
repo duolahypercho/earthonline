@@ -1,0 +1,17 @@
+[
+  {"name": "mat-lot-surface", "what": "weathered lot asphalt, stripes, oil drips, wheel stops (any place)",
+   "_search": ["parking lot asphalt stripes", "parking lot California", "empty parking lot asphalt", "parking space lines faded", "parking lot oil stains", "wheel stop parking space"],
+   "_topic_words": ["parking", "parking lot", "car park", "parking space", "asphalt", "wheel stop"], "_vehicles_ok": true, "_allow_words": ["sign", "aerial"], "_material_anywhere": true},
+  {"name": "mat-lot-accessible", "what": "accessible stalls: ISA symbol, blue hatched aisles (any place)",
+   "_search": ["accessible parking space symbol", "disabled parking space painted", "handicapped parking space California", "wheelchair symbol parking space"],
+   "_topic_words": ["parking", "parking space", "disabled", "accessible", "handicapped", "wheelchair"], "_vehicles_ok": true, "_allow_words": ["sign"], "_material_anywhere": true},
+  {"name": "mat-lot-fixtures", "what": "lot lights, pay stations, islands, fences (any place)",
+   "_search": ["parking lot light pole", "parking lot pay station", "parking lot landscaping island", "parking lot at night lights"],
+   "_topic_words": ["parking", "parking lot", "car park"], "_vehicles_ok": true, "_allow_words": ["sign", "night"], "_material_anywhere": true},
+  {"name": "mat-garage-facade", "what": "open-deck concrete parking garage facades and entrances (any place)",
+   "_search": ["parking garage facade concrete", "open parking structure", "multi-storey car park concrete", "parking garage entrance gate"],
+   "_topic_words": ["parking", "garage", "parking garage", "parking structure", "car park"], "_vehicles_ok": true, "_allow_words": ["sign"], "_material_anywhere": true},
+  {"name": "mat-garage-interior", "what": "parking garage decks, ramps, columns, lighting (any place)",
+   "_search": ["parking garage interior", "parking structure ramp", "underground parking garage", "multi-storey car park interior"],
+   "_topic_words": ["parking", "garage", "parking garage", "parking structure", "car park"], "_vehicles_ok": true, "_allow_words": ["sign", "interior", "night"], "_material_anywhere": true}
+]

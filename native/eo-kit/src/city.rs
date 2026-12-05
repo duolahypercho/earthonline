@@ -56,7 +56,9 @@ impl KitCity {
                     area_raw: b.tags.area,
                     height: b.height as f64,
                 };
-                loaded_record(&src, tenancy.units.get(&b.id).cloned().unwrap_or_default())
+                let mut r = loaded_record(&src, tenancy.units.get(&b.id).cloned().unwrap_or_default());
+                r.recorded_storeys = tenancy.storeys.get(&b.id).copied();
+                r
             })
             .collect();
         let streets = StreetIndex::build(city.roads.iter().map(|r| (r.highway.as_str(), r.points64.as_slice())));

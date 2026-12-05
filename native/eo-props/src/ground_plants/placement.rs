@@ -93,7 +93,26 @@ fn at(e: &Entry, s: f64, u: f64) -> (f64, f64, eo_street::plan::Frame) {
 
 fn grad_at(w: &PropsWorld, x: f64, z: f64) -> [f32; 2] {
     let d = 0.3;
-    [((w.ground(x + d, z) - w.ground(x - d, z)) / (2.0 * d)) as f32, ((w.ground(x, z + d) - w.ground(x, z - d)) / (2.0 * d)) as f32]
+    let gx = ((w.ground(x + d, z) - w.ground(x - d, z)) / (2.0 * d)) as f32;
+    let gz = ((w.ground(x, z + d) - w.ground(x, z - d)) / (2.0 * d)) as f32;
+    // Clamp vertical curb/retaining-wall discontinuities so slope shear cannot
+    // stretch a small ground plant into a tall polygon spike.
+    let mag = gx.hypot(gz);
+    if mag > 0.50 {
+        let s = 0.50 / mag;
+        [gx * s, gz * s]
+    } else {
+        [gx, gz]
+    }
+}
+
+/// Longitudinal street-tangent grade for curb/gutter/walk-joint crack plants:
+/// samples strictly along `(tx, tz)` so the 15 cm vertical curb step never
+/// enters the slope shear and stretches moss/weeds into spikes.
+fn crack_grad_at(w: &PropsWorld, x: f64, z: f64, tx: f64, tz: f64) -> [f32; 2] {
+    let d = 0.35;
+    let slope = ((w.ground(x + tx * d, z + tz * d) - w.ground(x - tx * d, z - tz * d)) / (2.0 * d)).clamp(-0.45, 0.45);
+    [(slope * tx) as f32, (slope * tz) as f32]
 }
 
 struct Out<'a> {
@@ -487,7 +506,7 @@ fn cracks(w: &PropsWorld, e: &Entry, basins: &[&Prop], o: &mut Out) {
                     let stretch = if moss { 1.6 + 1.4 * unit(rq.rotate_left(8)) } else { 1.0 };
                     // (smaller in the gutter, where traffic and sweeping keep them.)
                     let scale = if line == 0 { 0.8 } else { 1.0 };
-                    o.put(id, Site::Crack, x, w.ground(x, z), z, grad_at(w, x, z), yaw, scale, stretch);
+                    o.put(id, Site::Crack, x, w.ground(x, z), z, crack_grad_at(w, x, z, f.tx, f.tz), yaw, scale, stretch);
                 }
             }
         }

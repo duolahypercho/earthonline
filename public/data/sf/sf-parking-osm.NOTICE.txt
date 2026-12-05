@@ -1,0 +1,19 @@
+sf-parking-osm.json.gz - San Francisco street parking, mapped stalls, garage entrances and point car parks
+
+Contains information from OpenStreetMap, which is made available here under the
+Open Database License (ODbL) 1.0: https://opendatacommons.org/licenses/odbl/1-0/
+© OpenStreetMap contributors - https://www.openstreetmap.org/copyright
+
+Source extract: https://download.bbbike.org/osm/bbbike/SanFrancisco/SanFrancisco.osm.gz
+Source sha256:  adf13b0a70df1c2d0134bf305a52d7589f0e8cd2d9ef3a06646102e60346c7ef
+Produced by:    scripts/world-data/build-sf-parking-osm.py (sf-parking-osm-v1)
+Output sha256:  6ddc11b90e42dcdfe2dbf5d18a53e4d8e8083c1bf8a3075ba923d6033926fbe2 (sf-parking-osm.json.gz)
+
+This file is a Derivative Database of OpenStreetMap: the parking:* tags of the streets
+(both the parking:left/right/both and the older parking:lane schemas), amenity=parking_space,
+amenity=parking_entrance, amenity=parking mapped as a node, and building=parking not mapped as a
+car park, inside the city box of sf-lots-parks.json.gz (lotsBbox), re-projected to world metres.
+No names are carried. Any public use must keep this attribution and share derivative databases
+under the ODbL.
+
+Kept: 2840 streets with parking mapped on 5421 sides (3959 where cars park: 3645 parallel, 107 diagonal, 182 perpendicular, 25 orientation not mapped; 1459 mapped as no parking); 2519 mapped stalls; 336 garage entrances; 77 car parks mapped as a point; 2 parking buildings without a car park.

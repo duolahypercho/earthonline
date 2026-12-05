@@ -141,6 +141,10 @@ struct LookUniform {
     deck_room_min: [f32; 4],
     deck_room_max: [f32; 4],
     deck_player: [f32; 4],
+    // the lift cars this frame (lift_car.rs `uniform`; lift_car.wgsl): each shown car's floor middle and heading.
+    lift_cars: [[f32; 4]; crate::lift_car::SLOTS],
+    // each car's light scale (lift_car.rs `light_scales`: 1, or in a station's zone the station's)
+    lift_light: [[f32; 4]; crate::lift_car::SLOTS / 4],
     // the lighting additions (`LightingOptions`), all zero while every one is off.
     // Rows (`LX_*`; mirrored in look_common.wgsl):
     //   0      flags: x the feature bits (`LightingOptions::flags_word`, read with
@@ -193,6 +197,7 @@ fn populate_occluder_lx(u: &mut LookUniform, phys_sky: bool) {
         u.lx[22][c] = g_lobe;
         u.lx[23][c] = u.hemi_ground[c] + p_gnd * (0.60 * w);
     }
+    crate::light_balance::fill_lx(&mut u.lx, &u.sh, u.key, u.key_dir, u.hemi_sky, w); // (`--light-balance`) lx[16..19].w
 }
 
 #[repr(C)]
@@ -223,6 +228,11 @@ struct ShadowCullParams {
 /// steady state is ONE shadow pass a frame. A camera jump (or a new clock)
 /// refits all three at once (the module's pose convergence).
 pub const REFRESH_SCHEDULE: [usize; 4] = [0, 1, 0, 2];
+/// Cascade refresh masks with `--stable-car-shadows` (default on): cascade 0
+/// refreshes every frame (60 Hz) so moving vehicles never desynchronise from
+/// their near shadow on alternating frames, while cascades 1 and 2 keep their
+/// 4-frame cadence. `--no-stable-car-shadows` restores `REFRESH_SCHEDULE`.
+pub const REFRESH_MASKS_STABLE: [u32; 4] = [0b001, 0b011, 0b001, 0b101];
 /// A camera move larger than this between two updates refreshes every cascade.
 pub const CONVERGE_JUMP_M: f32 = 4.0;
 
@@ -308,6 +318,13 @@ pub struct LookOptions {
     /// (`--shadow-slope-bias`; `SLOPE_BIAS_SCALE`): surfaces the sun grazes
     /// stop shadowing themselves in stripes. Off: the maps as before.
     pub shadow_slope_bias: bool,
+    /// Stable vehicle shadows (`--stable-car-shadows`, default on;
+    /// `--no-stable-car-shadows` restores the prior staggered schedule and
+    /// unbiased agent caster pass): refreshes cascade 0 every frame, applies
+    /// slope-scaled depth bias to vehicle shadow casters, uses geometric
+    /// normals for vehicle shadow bias, casts player car at LOD 0 in C0, and
+    /// suppresses stale previous-frame half-res contact shadows on vehicles.
+    pub stable_car_shadows: bool,
     /// Surface weathering that reads (`--grime 1|2`, stage W1; weathering.rs):
     /// 0 off (the frame as before), 1 high, 2 hyper. Carried to the shaders in
     /// the frame switches (`facade::grime_bits`).
@@ -497,6 +514,15 @@ pub struct LookOptions {
     /// 0.5334 deg solar-disc shadow pass with temporal + edge-aware filtering, and applies the
     /// exact shadow delta in `rt_composite`.
     pub rt_shadows: bool,
+    /// (`--turf-sward` / `--no-turf-sward`; off by default, in every tier and the play look)
+    /// the mapped lawns as a mown sward: clumped narrow blades lit as a canopy (eo-render
+    /// lawn_blades_sward.rs) and the lawn material past them (turf_sward.wgsl, `sf:TURF_SWARD`).
+    pub turf_sward: bool,
+    /// (`--natural-ground` / `--no-natural-ground`; off by default in every tier and in the play
+    /// look) Unbuilt, unirrigated ground (hills, coastal scrub, wild grassland, trails) as a
+    /// statistical canopy over its floor from class shares, slope, aspect and the season
+    /// (terrain_cover.rs, terrain_cover.wgsl; `ShaderFeatures::natural_ground`).
+    pub natural_ground: bool,
     /// (`--rt-local-lights` / `--no-rt-local-lights`; default on when RT is active) Evaluate
     /// `SkyGpu`'s real per-frame `lt_frame` local lights (streetlamps, storefronts, neon signs,
     /// vehicle headlights/taillights) on night `RtScene` hits instead of the legacy 28 m
@@ -506,6 +532,24 @@ pub struct LookOptions {
     /// Physically based street surface pass (`street_pbr.wgsl`, `SF_STREET_PBR`) and its
     /// carriageway relief, wear, glare, aggregate, plaza setts, and walk/kerb relief features.
     pub street_pbr: bool,
+    /// (`--air-lens` / `--no-air-lens`; off in every tier and in the play look; under `--look
+    /// cinematic`) the air and the lens (`ShaderFeatures::air_lens`, `SF_AIR_LENS`): the
+    /// aerial-perspective table under the cinematic haze, its colour through the resolve, a
+    /// horizon the far haze meets, the twilight sky, the overcast sun and the camera's
+    /// highlights and sharpen (sky_volume.wgsl, sky_resolve.wgsl, look_cine_camera.wgsl,
+    /// cine_post.rs). Off: its code compiled out, the frame as before.
+    pub air_lens: bool,
+    /// (`--cinematic-shaders` / `--no-cinematic-shaders`; off by default in every tier and the
+    /// play look; acts only under `--look cinematic`) Phase 5/6 cinematic daylight, contact
+    /// shadow, crepuscular sun-shaft, filmic halation/finish, 4K grain/micro-clarity and
+    /// cinema-lens bloom weighting (`ShaderFeatures::cinematic_shaders`, `SF_CINEMATIC_SHADERS`).
+    /// Off: restores the prior output and zero extra shader work on `medium`.
+    pub cinematic_shaders: bool,
+    /// (`--rt-contact` / `--no-rt-contact`; off by default in every tier and the play look)
+    /// Ray-traced contact grounding (rt_contact.rs): near-field traced occlusion folded into the
+    /// occlusion target, and contact-true primary RT sun shadows (`ShaderFeatures::rt_contact`).
+    /// Needs a traced scene (`--rt-shadows`, `--glass-rt`, `--rt-gi` or `--rt-reflect`).
+    pub rt_contact: bool,
 }
 
 /// (`--interior-pbr`) An oriented ground-floor enclosure (the walkable market's):
@@ -756,6 +800,7 @@ impl Default for LookOptions {
             cc0: crate::cc0::RUN_DEFAULT,
             lighting: LightingOptions::OFF,
             shadow_slope_bias: false,
+            stable_car_shadows: true,
             grime: 0,
             street_life: 0,
             photo_finish: 0,
@@ -788,8 +833,13 @@ impl Default for LookOptions {
             glass_rt: false,
             hybrid_rooms: false,
             rt_shadows: false,
+            turf_sward: false,
+            natural_ground: false,
             rt_local_lights: true,
             street_pbr: false,
+            air_lens: false,
+            cinematic_shaders: false,
+            rt_contact: false,
         } // + rooms, agent pyramid test, probe deferral // water // sky
     }
 }
@@ -1323,6 +1373,10 @@ pub struct LookGpu {
     photo: Option<crate::photo::PhotoGpu>,
     /// (`--look cinematic`) the cinematic post pass (cine_post.rs), made the first time the look is on.
     cine: Option<crate::cine_post::CineGpu>,
+    /// (`--npc-hero`) the portrait focus `(focus_m, f_number)`: a caller's lock, and the
+    /// nearest hero's eyes found each frame (read only under the camera model).
+    portrait_dof_override: Mutex<Option<(f32, f32)>>,
+    portrait_dof_auto: Mutex<Option<(f32, f32)>>,
     /// the camera look's table and switches (`--no-camera-look`, `--no-gg2-camera`).
     cam_lut: camera_look::CameraLut,
     pub cam_switches: CameraSwitches,
@@ -1343,6 +1397,8 @@ pub struct LookGpu {
     compiled: ShaderFeatures,
     /// Optional tunnel bore depth (metres) for `--auto-exposure-v2` tunnel mouth stabilization.
     bore_depth_m: Mutex<Option<f64>>,
+    /// Covered parking-garage indoor share (`0.0..=1.0`) for `--garage-enclosure` daytime exposure.
+    garage_indoor: Mutex<f32>,
     /// Lazy depth-only upsample pipeline created only when TAAU (`render_scale < 1.0`) runs.
     taau_depth: Mutex<Option<TaauDepthUpsample>>,
     /// Cached live post bind groups when reading non-history HDR targets (`post_hdr` / DoF / Motion Blur).
@@ -1777,6 +1833,14 @@ pub struct ShaderFeatures {
     /// Live traffic & emergency vehicle lighting (`--car-signals`; `SF_CAR_SIGNALS`,
     /// `// sf:CAR_SIGNALS`). Opt-in (`ALL` and `NONE` leave it false).
     pub car_signals: bool,
+    /// The near-field hero's claim on the crowd's cull (eo-app `--npc-hero`, `--player-dna`;
+    /// `// sf:NPC_HERO` blocks in agents_cull.wgsl). Its own shaders (people_hero.rs) are
+    /// made only with it. The app's: `of` leaves it off; `ALL` and `NONE` too.
+    pub npc_hero: bool,
+    /// The hero's portrait focus in the camera model's depth of field (`--npc-hero` under
+    /// `--cine-camera`; `// sf:PORTRAIT_DOF` blocks in look_cine_camera.wgsl). The app's:
+    /// `of` leaves it off; `ALL` and `NONE` too.
+    pub portrait_dof: bool,
     /// The shop rooms' people by the hour (`--shop-patrons`, with `--shop-light`;
     /// `// sf:SHOP_PATRONS`, rooms.wgsl and shop_rooms.wgsl, the city's near pipelines
     /// only). New code with no runtime test: opt-in (`ALL` and `NONE` leave it false).
@@ -1798,6 +1862,10 @@ pub struct ShaderFeatures {
     /// The market's interior shading (`--interior-pbr` with `--supermarket`;
     /// `// sf:INTERIOR_PBR`, `LK_INTERIOR_PBR`). The world's, as `supermarket`.
     pub interior_pbr: bool,
+    /// The parking garages' luminaires (`--garage-lights` with `--garage-structures`;
+    /// `// sf:GARAGE_LIGHTS`, garage_lights.rs): their lenses' glow and their light. Opt-in
+    /// (`ALL`, `NONE` and `of` leave it false: new code, the shaders as before).
+    pub garage_lights: bool,
     /// The ray-traced light's refinements (`--rt-refine` with `--rt-gi` or `--rt-reflect`;
     /// `// sf:RT_REFINE`, rt_*.wgsl). Opt-in (`ALL` and `NONE` leave it false).
     pub rt_refine: bool,
@@ -1820,6 +1888,13 @@ pub struct ShaderFeatures {
     /// raster visibility into `GSlot::K` (`rtg_k`) and composites the traced shadow delta.
     /// Opt-in (`ALL` and `NONE` leave it false).
     pub rt_shadows: bool,
+    /// (`--turf-sward`) the lawn sward's material (turf_sward.wgsl, `// sf:TURF_SWARD+`, with
+    /// `NATURE_TURF`). Opt-in (`ALL` and `NONE` leave it false: the shader text as before).
+    pub turf_sward: bool,
+    /// (`--natural-ground`) the natural ground's canopy model: terrain_cover.wgsl appended to the
+    /// city and far-layer shaders, draw.wgsl's `// sf:NATURAL_GROUND+` hook. Opt-in (`ALL` and
+    /// `NONE` leave it false).
+    pub natural_ground: bool,
     /// Pillar 5 TAA polish + wire/curb/window anti-shimmer (`--taa-polish`; `SF_TAA_POLISH`,
     /// `// sf:TAA_POLISH+`). Opt-in (`ALL` and `NONE` leave it false so `medium` stays bit-identical).
     pub taa_polish: bool,
@@ -1841,6 +1916,49 @@ pub struct ShaderFeatures {
     /// Pillar 5 Karis-averaged firefly-free bloom prefilter (`--bloom-karis`; `SF_BLOOM_KARIS`,
     /// `// sf:BLOOM_KARIS+`). Opt-in (`ALL` and `NONE` leave it false).
     pub bloom_karis: bool,
+    /// The subway station's baked light (eo-app `--subway-art`; `// sf:STATION`, draw.wgsl
+    /// `st_baked_light`): a model vertex with normal w byte 24 carries its Cycles light pass
+    /// in its colour and is lit by it alone. The world's, as `supermarket` (`of`, `ALL` and
+    /// `NONE` leave it off: the shaders as before).
+    pub station: bool,
+    /// (`--subway`) The running escalators' steps along their belts (escalators.rs; `// sf:ESCALATORS`,
+    /// draw.wgsl `esc_move`): on with a belt in the world (`--no-running-escalators`: none). The world's, as
+    /// `station` (`of`, `ALL` and `NONE` leave it off: the shaders as before).
+    pub escalators: bool,
+    /// A lift car's finishes (lift_car.rs; `// sf:LIFT_CAR`, lift_car.wgsl `lift_surface`): on with a finished car
+    /// in the world (`--no-lift-interior`: the plain car, none). The world's, as `escalators` (`of`, `ALL` and
+    /// `NONE` leave it off: the shaders as before).
+    pub lift_car: bool,
+    /// The far city's canyons and lit storeys (`--far-city`; hlod_draw.wgsl `SF_FAR_CITY`,
+    /// `// sf:FAR_CITY+`, hlod.rs `FC_*`; eo-render `facade::far_city_from_args`): compiled
+    /// in only with the switch (`ALL` and `NONE` leave it false: no runtime gate).
+    pub far_city: bool,
+    /// (`--light-balance`, light_balance.rs) indirect light of the right amount and kind:
+    /// `// sf:LIGHT_BALANCE` blocks. Opt-in (`ALL` and `NONE` leave it false).
+    pub light_balance: bool,
+    /// The air and the lens (`--air-lens`, under `--look cinematic`; `SF_AIR_LENS`,
+    /// `// sf:AIR_LENS+`). Opt-in (`ALL` and `NONE` leave it false).
+    pub air_lens: bool,
+    /// Phase 5/6 cinematic photoreal shaders (`--cinematic-shaders`; `SF_CINEMATIC_SHADERS`):
+    /// warm golden-sun directional scaling & rim, Mie sky aureole, quadratic IGN contact shadow,
+    /// forward-scattered crepuscular shafts, filmic halation/finish, 4K clarity/grain, and
+    /// cinema-lens bloom weights. Opt-in (`ALL` and `NONE` leave it false; inert on `medium`).
+    pub cinematic_shaders: bool,
+    /// Night practicals: the lamps' pools, glare and low beams (`--night-light`; `SF_NIGHT_LIGHT`,
+    /// `// sf:NIGHT_LIGHT+`; eo-sky `night::night_light`). Opt-in (`ALL` and `NONE` leave it false).
+    pub night_light: bool,
+    /// The windows' glass, rooms and night light (`--window-glass`; `// sf:WINDOW_GLASS`,
+    /// `// sf:WINDOW_GLASS_ALL`: rooms.wgsl, rt_reflect.wgsl; `hybrid_rooms::window_glass_from_args`).
+    /// Compiled in only with the switch (no runtime gate): `ALL` and `NONE` leave it false.
+    pub window_glass: bool,
+    /// (`--car-rt`) Traced reflections on the near cars' lacquer, glass and bare metal
+    /// (agents_rt.wgsl; agents.rs `car_rt_source`, `AgentsGpu::enable_car_rt`): the cars' own
+    /// traced pipelines are made only with it (and the traced scene), the agents' other
+    /// pipelines and every other shader as before. Opt-in (`ALL` and `NONE` leave it false).
+    pub car_rt: bool,
+    /// Ray-traced contact grounding (`--rt-contact`; `// sf:RT_CONTACT+` in rt_shadow.wgsl, the
+    /// near-field occlusion pass rt_contact.rs made only with it). Opt-in (`ALL` and `NONE` leave it false).
+    pub rt_contact: bool,
 }
 
 impl ShaderFeatures {
@@ -1863,17 +1981,22 @@ impl ShaderFeatures {
         aaa_buildings: 0,
         structure_weather: false,
         car_signals: false,
+        npc_hero: false,
+        portrait_dof: false,
         shop_patrons: false,
         grade_retune: false,
         supermarket: false,
         park_aaa: false,
         interior_pbr: false,
+        garage_lights: false,
         rt_refine: false,
         unified_reflect: false,
         window_sunlight: false,
         glass_rt: false,
         hybrid_rooms: false,
         rt_shadows: false,
+        turf_sward: false,
+        natural_ground: false,
         taa_polish: false,
         taau: false,
         rcas: false,
@@ -1881,6 +2004,17 @@ impl ShaderFeatures {
         dof: false,
         motion_blur: false,
         bloom_karis: false,
+        station: false,
+        escalators: false,
+        lift_car: false,
+        far_city: false,
+        light_balance: false,
+        air_lens: false,
+        cinematic_shaders: false,
+        night_light: false,
+        window_glass: false,
+        car_rt: false,
+        rt_contact: false,
     };
     /// No opt-in feature compiled in (the default frame's pipelines: the
     /// features on by default, `phys_sky`, `ap_lut`, `far_facade`, `volumetric_clouds` and `weather_fx`, stay in).
@@ -1899,17 +2033,22 @@ impl ShaderFeatures {
         aaa_buildings: 0,
         structure_weather: false,
         car_signals: false,
+        npc_hero: false,
+        portrait_dof: false,
         shop_patrons: false,
         grade_retune: false,
         supermarket: false,
         park_aaa: false,
         interior_pbr: false,
+        garage_lights: false,
         rt_refine: false,
         unified_reflect: false,
         window_sunlight: false,
         glass_rt: false,
         hybrid_rooms: false,
         rt_shadows: false,
+        turf_sward: false,
+        natural_ground: false,
         taa_polish: false,
         taau: false,
         rcas: false,
@@ -1917,6 +2056,17 @@ impl ShaderFeatures {
         dof: false,
         motion_blur: false,
         bloom_karis: false,
+        station: false,
+        escalators: false,
+        lift_car: false,
+        far_city: false,
+        light_balance: false,
+        air_lens: false,
+        cinematic_shaders: false,
+        night_light: false,
+        window_glass: false,
+        car_rt: false,
+        rt_contact: false,
     };
 
     /// The features the look's options ask for, with the world's (`structures`,
@@ -1990,17 +2140,22 @@ impl ShaderFeatures {
             aaa_buildings: o.aaa_buildings & AAA_ALL,
             structure_weather: structures && o.structure_weather,
             car_signals: o.car_signals,
+            npc_hero: false,
+            portrait_dof: false,
             shop_patrons: o.sky.shop_light > 0 && o.shop_patrons,
             grade_retune: o.look.is_cinematic() && o.grade_retune,
             supermarket: false,
             park_aaa: false,
             interior_pbr: false,
+            garage_lights: false,
             rt_refine: o.rt_refine && (o.lighting.rt_gi || o.lighting.rt_reflect || o.glass_rt || o.rt_shadows),
             unified_reflect: o.unified_reflect || o.glass_rt,
             window_sunlight: o.window_sunlight || o.glass_rt || o.hybrid_rooms,
             glass_rt: o.glass_rt,
             hybrid_rooms: o.hybrid_rooms,
             rt_shadows: o.rt_shadows,
+            turf_sward: o.turf_sward,
+            natural_ground: o.natural_ground,
             taa_polish: o.sky.taa_polish,
             taau: o.sky.render_scale < 0.999 || o.sky.taa_polish,
             rcas: o.sky.rcas,
@@ -2008,6 +2163,17 @@ impl ShaderFeatures {
             dof: o.sky.dof,
             motion_blur: o.sky.motion_blur,
             bloom_karis: o.sky.bloom_karis,
+            station: false,
+            escalators: false,
+            lift_car: false,
+            far_city: false,
+            light_balance: crate::light_balance::enabled(),
+            air_lens: o.look.is_cinematic() && o.air_lens,
+            cinematic_shaders: o.look.is_cinematic() && o.cinematic_shaders,
+            night_light: eo_sky::night::night_light(),
+            window_glass: crate::hybrid_rooms::window_glass_from_args(),
+            car_rt: crate::agents::car_rt() && o.car_materials > 0,
+            rt_contact: o.rt_contact,
         }
     }
 
@@ -2122,6 +2288,7 @@ impl ShaderFeatures {
         l.glass_rt &= self.glass_rt;
         l.hybrid_rooms &= self.hybrid_rooms;
         l.rt_shadows &= self.rt_shadows;
+        l.natural_ground &= self.natural_ground;
         l.street_pbr &= self.street_pbr;
         l.sky.taa_polish &= self.taa_polish;
         if !self.taau {
@@ -2132,6 +2299,9 @@ impl ShaderFeatures {
         l.sky.dof &= self.dof;
         l.sky.motion_blur &= self.motion_blur;
         l.sky.bloom_karis &= self.bloom_karis;
+        l.air_lens &= self.air_lens;
+        l.cinematic_shaders &= self.cinematic_shaders;
+        l.rt_contact &= self.rt_contact;
         l
     }
 
@@ -2246,6 +2416,10 @@ impl ShaderFeatures {
                 ("SF_DOF", self.dof),
                 ("SF_MOTION_BLUR", self.motion_blur),
                 ("SF_BLOOM_KARIS", self.bloom_karis),
+                ("SF_FAR_CITY", self.far_city),
+                ("SF_AIR_LENS", self.air_lens),
+                ("SF_CINEMATIC_SHADERS", self.cinematic_shaders),
+                ("SF_NIGHT_LIGHT", self.night_light),
             ]
             .iter()
             .map(|(name, on)| format!("const {name}: bool = {on};\n"))
@@ -2366,6 +2540,9 @@ fn sf_select_with_mask(src: &str, weather_fx_floor: bool, aaa_buildings: bool, p
         "ASPHALT_CRACKS" => crate::cc0::set_a_uses() & crate::cc0::SET_A_ASPHALT_CRACKS != 0,
         "LEAF_LITTER" => crate::cc0::set_a_uses() & crate::cc0::SET_A_LEAF_LITTER != 0,
         "TRAIL_GROUND" => crate::cc0::set_a_uses() & crate::cc0::SET_A_TRAIL_GROUND != 0,
+        // (`--npc-hero`) the hero's claim on the crowd's cull and its portrait focus
+        "NPC_HERO" => f.npc_hero,
+        "PORTRAIT_DOF" => f.portrait_dof && f.camera,
         // (`--shop-patrons`) the shop rooms' people by the hour: the city's near pipelines only
         // (the far layer, props and agents never draw a shop room: their shaders as before)
         "SHOP_PATRONS" => f.shop_patrons && weather_fx_floor,
@@ -2375,6 +2552,7 @@ fn sf_select_with_mask(src: &str, weather_fx_floor: bool, aaa_buildings: bool, p
         "UV0_MAPS" => (f.supermarket || f.park_aaa) && weather_fx_floor,
         "PARK_AAA" => f.park_aaa && weather_fx_floor && park_aaa_mask,
         "INTERIOR_PBR" => f.interior_pbr && f.supermarket && weather_fx_floor,
+        "GARAGE_LIGHTS" => f.garage_lights,
         // (`--rt-refine`) the traced light's refinements (rt_*.wgsl)
         "RT_REFINE" => f.rt_refine,
         // (`--unified-reflect`) unified reflector tag + shared reflection resolver
@@ -2391,6 +2569,13 @@ fn sf_select_with_mask(src: &str, weather_fx_floor: bool, aaa_buildings: bool, p
         // (`--rt-shadows`) Primary hardware RT sun shadows (GSlot::K export in city near pipelines; full pass in rt_shadow/rt_composite)
         "RT_SHADOWS" => f.rt_shadows && weather_fx_floor,
         "RT_SHADOWS_ALL" => f.rt_shadows,
+        // (`--shade-fix`) the traced sun shadow only darkens (rt_composite.wgsl; shade_fix.rs)
+        "SHADE_FIX" => crate::shade_fix::enabled(),
+        // (`--turf-sward`) the lawn sward's material, with the turf (`--no-turf` drops it as it drops the blades)
+        "TURF_SWARD" => f.turf_sward && f.nature & NATURE_TURF != 0,
+        // (`--natural-ground`) the terrain's hook: the city's pipelines and the far layer only (the
+        // props', agents' and hlod pipelines never draw the terrain: their shaders as before)
+        "NATURAL_GROUND" => f.natural_ground && weather_fx_floor,
         // Pillar 5 camera & post-processing polish (opt-in; compiled out when off so `medium` stays bit-identical).
         // `TAA_POLISH` and `TAAU` stay out of `props_city_base_source()` (`prop-opaque`/`prop-cutout`),
         // `agents`, and `hlod-draw` (`weather_fx_floor == false`), keeping those shaders well under
@@ -2403,6 +2588,25 @@ fn sf_select_with_mask(src: &str, weather_fx_floor: bool, aaa_buildings: bool, p
         "DOF" => f.dof,
         "MOTION_BLUR" => f.motion_blur,
         "BLOOM_KARIS" => f.bloom_karis,
+        // (`--subway-art`) the station's baked light: the city's near pipelines only (the far
+        // layer, props and agents never draw the station: their shaders as before)
+        "STATION" => f.station && weather_fx_floor,
+        // (`--subway`) the running escalators' steps: the city's near pipelines only, as the station's
+        "ESCALATORS" => f.escalators && weather_fx_floor,
+        // a lift car's finishes: the city's near pipelines only, as the escalators'
+        "LIFT_CAR" => f.lift_car && weather_fx_floor,
+        // (`--far-city`) the far layer's canyons and lit storeys (hlod_draw.wgsl; the one key-light hook in look_light.wgsl)
+        "FAR_CITY" => f.far_city,
+        "LIGHT_BALANCE" => f.light_balance,
+        "AIR_LENS" => f.air_lens,
+        // (`--night-light`) the lamps' pools, glare and low beams: their code out of every pipeline without it
+        "NIGHT_LIGHT" => f.night_light,
+        // (`--window-glass`) the windows' glass, rooms and night light: `WINDOW_GLASS` the city's
+        // near pipelines (not the props', agents' or far layer's), `WINDOW_GLASS_ALL` the traced passes
+        "WINDOW_GLASS" => f.window_glass && weather_fx_floor,
+        "WINDOW_GLASS_ALL" => f.window_glass,
+        // (`--rt-contact`) the contact-true primary RT sun shadow's refinements (rt_shadow.wgsl)
+        "RT_CONTACT" => f.rt_contact,
         _ => false,
     };
     // `A|B`: either bit in (code two features share); `A&B`: both (code that joins them);
@@ -3385,8 +3589,11 @@ pub fn props_city_base_source() -> String {
         crate::probe_grid::wgsl(false),
         crate::light_shadow::use_wgsl(shader_features().light_shadows()),
         crate::cc0::wgsl_constants(crate::cc0::scoring_pitch_m()),
-    );
-    props_city_source(sf_select_with(&raw, false, false))
+    ) + &crate::garage_lights::consts_wgsl(); // (`--garage-lights`) the constants sky_light.wgsl's garage blocks read (the city's come with the rooms')
+    // Street props (trees, signs, lamps) sit outdoors and `prop-cutout` stands at Apple's Metal
+    // compiler limit: fold `GL_ENCLOSURE` out so `gl_enclosure_info` is dead-code-eliminated.
+    let props = props_city_source(sf_select_with(&raw, false, false));
+    props.replacen("const GL_ENCLOSURE: bool = true;", "const GL_ENCLOSURE: bool = false;", 1)
 }
 
 pub fn city_shader_source_variant_probes(ambient: crate::ambient::ShaderLevels, shadow: ShadowLevels, single_probe: bool) -> String {
@@ -3513,6 +3720,8 @@ fn city_shader_source_variant_ex(ambient: crate::ambient::ShaderLevels, shadow: 
             "SF_DOF",
             "SF_MOTION_BLUR",
             "SF_BLOOM_KARIS",
+            "GL_ENCLOSURE",
+            "GL_DECK_ON",
         ] {
             s = s.replacen(&format!("const {name}: bool = true;"), &format!("const {name}: bool = false;"), 1);
         }
@@ -3539,13 +3748,19 @@ fn city_shader_parts_ex(ambient: crate::ambient::ShaderLevels, shadow: ShadowLev
         + "\n" + crate::far_shadow::WGSL + &shadow_wgsl(shadow) // the far sun shadow map's lookup and the variant's shadow parts (lighting)
         + "\n" + &crate::ambient::wgsl(ambient) // the ambient volume's sampling (lighting)
         + "\n// sf:AAA_BUILDINGS|UNIFIED_REFLECT+\n" + crate::skyline_field::WGSL + "\n// sf:end\n" // citywide 2.5D skyline field (compiled out in medium / props / agents unless --unified-reflect)
+        + &crate::garage_lights::draw_wgsl() // (`--garage-lights`) the lenses' constants (compiled out without them)
         + "\n" + &crate::probe_grid::wgsl(shadow != ShadowLevels::Far) // the probe grid's lookups; the far layer lies past its reach (lighting)
         + "\n" + &crate::light_shadow::use_wgsl(shadow != ShadowLevels::Far && shader_features().light_shadows()) // lamp and headlight shadows; the far layer lies past the lights' clusters, and without the option the test is compiled out (lighting, stage P1)
         + &crate::landmarks::city_wgsl() // landmarks
         + "\n" + include_str!("cc0.wgsl") + &crate::cc0::wgsl_constants(crate::cc0::scoring_pitch_m()) // cc0
+        + &crate::station::wgsl() // (`--subway-art`) the station's textured materials (`// sf:STATION`: out without it)
+        + &crate::escalators::wgsl() // (`--subway`) the running escalators' belts (`// sf:ESCALATORS`: out without one)
+        + &crate::lift_car::wgsl() // a lift car's finishes (`// sf:LIFT_CAR`: out without a finished car)
         + &crate::park_pbr4k::wgsl(park_pbr4k_on) // true-4K park PBR arrays (bindings 38-40, strictly under sf.park_aaa)
         + &crate::aerial_ground::wgsl() // the open ground's colour from the aerial survey (`--no-aerial-ground`)
+        + &if shader_features().natural_ground { crate::farshore::terrain_cover::city_wgsl() } else { String::new() } // (`--natural-ground`) the natural ground's canopy model
         + "\n" + include_str!("far_box.wgsl") // the far box's facade
+        + &crate::lawn_blades::sward::wgsl() // (`--turf-sward`) the lawn sward's material and presets: nothing without it
         + if shader_features().park_margins { include_str!("park_margins.wgsl") } else { "\nfn park_margin_sample(p:vec2<f32>) -> vec4<f32> {return vec4<f32>(3.0,9.0,-128.0,0.0); }\n" }
         + if shader_features().park_aerial_ground { include_str!("park_aerial.wgsl") } else { "\nfn park_observation(p:vec2<f32>, dx:vec2<f32>, dy:vec2<f32>) -> vec4<f32> {return vec4<f32>(0.0); }\n" }
         + "\n" + include_str!("park_materials.wgsl") + "\n" + include_str!("fitted_finish.wgsl") + "\n" + include_str!("window_optics.wgsl") + "\n" + include_str!("porch_light.wgsl") // the playable house (`--house-*`; every term behind SF_HOUSE)
@@ -4182,6 +4397,7 @@ impl LookGpu {
             post_source: std::sync::atomic::AtomicU32::new(0),       // sky
             compiled: shader_features(),
             bore_depth_m: Mutex::new(None),
+            garage_indoor: Mutex::new(0.0),
             taau_depth: Mutex::new(None),
             post_binds_live: Mutex::new(None),
             post_hdr_override: Mutex::new(None),
@@ -4238,6 +4454,8 @@ impl LookGpu {
             post: Mutex::new(None),
             photo: None, // (`--photo-finish`) made by `set_options`
             cine: None,  // (`--look cinematic`) made by `set_options`
+            portrait_dof_override: Mutex::new(None),
+            portrait_dof_auto: Mutex::new(None),
             cam_lut,
             cam_switches,
             meter,
@@ -4478,7 +4696,9 @@ impl LookGpu {
         if ao.as_ref().map(|t| t.size) != Some(size) {
             // (`--screen-gi`) the view depth is copied into the history: its target can be a copy's source.
             let z_extra = if self.ao_gi.is_some() { wgpu::TextureUsages::COPY_SRC } else { wgpu::TextureUsages::empty() };
-            let ao_view = ao_texture(&self.device, AO_FORMAT, size);
+            // (`--rt-contact`) rt_contact.rs copies the occlusion before it folds the traced term in.
+            let ao_extra = if self.options.rt_contact { wgpu::TextureUsages::COPY_SRC } else { wgpu::TextureUsages::empty() };
+            let ao_view = ao_texture_with(&self.device, AO_FORMAT, size, ao_extra);
             let z_view = ao_texture_with(&self.device, AO_Z_FORMAT, size, z_extra);
             let gi = self.ao_gi.as_ref().map(|p| {
                 let tmp = ao_texture_with(&self.device, AO_FORMAT, size, wgpu::TextureUsages::COPY_SRC);
@@ -4585,6 +4805,16 @@ impl LookGpu {
         self.ao.lock().unwrap().as_ref().map(|t| t.z_view.clone())
     }
 
+    /// (`--rt-contact`) the occlusion target (rgba16f: bounce rgb, sky visibility a) and its
+    /// half-resolution view depth, once made and written this frame (rt_contact.rs folds the
+    /// traced near-field occlusion into it after `encode_ao`).
+    pub fn ao_target_views(&self) -> Option<(wgpu::TextureView, wgpu::TextureView)> {
+        if self.state.lock().unwrap().ao_made.is_none() {
+            return None;
+        }
+        self.ao.lock().unwrap().as_ref().map(|t| (t.ao_view.clone(), t.z_view.clone()))
+    }
+
     /// Bytes of the occlusion targets, once they exist.
     pub fn ao_bytes(&self) -> u64 {
         // (`--screen-gi`) + the scratch target and the history (8 + 8 + 4 bytes a texel).
@@ -4611,8 +4841,8 @@ impl LookGpu {
         if !options.ao {
             self.state.lock().unwrap().ao_made = None;
         }
-        if options.shadow_slope_bias != self.options.shadow_slope_bias {
-            self.state.lock().unwrap().force_all = true; // the maps were drawn with the other bias
+        if options.shadow_slope_bias != self.options.shadow_slope_bias || options.stable_car_shadows != self.options.stable_car_shadows {
+            self.state.lock().unwrap().force_all = true; // the maps were drawn with the other bias or schedule
         }
         // the stages and the weather; a new weather rebuilds the frame.
         self.set_sky_options(options.sky);
@@ -4703,6 +4933,11 @@ impl LookGpu {
     /// Record tunnel bore depth (metres inside bore, `None` outside) for `--auto-exposure-v2`.
     pub fn set_bore_depth(&self, depth_m: Option<f64>) {
         *self.bore_depth_m.lock().unwrap() = depth_m;
+    }
+
+    /// Record covered parking-garage indoor share (`0.0..=1.0`, `0.0` outdoors) for `--garage-enclosure`.
+    pub fn set_garage_indoor(&self, share: f32) {
+        *self.garage_indoor.lock().unwrap() = share;
     }
 
     /// Set or clear the per-frame non-history HDR view override for `post_source_view` (Photo Mode).
@@ -5275,6 +5510,8 @@ impl LookGpu {
         let turned = smooth && st.cascade_dirs.iter().any(|d| d.is_none_or(|d| crate::smooth_time::angle_deg(d, f.key_dir) > crate::smooth_time::REFIT_DEG));
         let mask = if st.force_all || jumped || turned {
             (1u32 << CASCADES) - 1
+        } else if self.options.stable_car_shadows {
+            REFRESH_MASKS_STABLE[st.rotation % REFRESH_MASKS_STABLE.len()]
         } else {
             1u32 << REFRESH_SCHEDULE[st.rotation % REFRESH_SCHEDULE.len()]
         };
@@ -5546,10 +5783,16 @@ impl LookGpu {
             deck_room_min: deck.0,
             deck_room_max: deck.1,
             deck_player: deck.2,
+            lift_cars: crate::lift_car::uniform(),
+            lift_light: crate::lift_car::light_scales(),
             lx: self.lighting_params(), // zeros while every lighting addition is off
         };
         let mut u = u;
+        let garage_indoor = *self.garage_indoor.lock().unwrap();
         populate_occluder_lx(&mut u, self.sky.options().phys_sky);
+        // (`--garage-enclosure`) covered-storey eye indoor share (`0..1`, `0` outdoors or off) for
+        // `sky_resolve.wgsl` so outdoor atmospheric haze never fills an enclosed garage deck.
+        u.lx[17][3] = garage_indoor;
         queue.write_buffer(&self.look_buf, 0, bytemuck::bytes_of(&u));
         // `--photo-finish`: the photo pass's frame (the camera's ISO from the scene's light, the noise's seed, the lens).
         if let (Some(p), true) = (&self.photo, self.options.photo_finish > 0) {
@@ -5567,6 +5810,11 @@ impl LookGpu {
             static CLI_NO_DOF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
             let cli_no_dof = *CLI_NO_DOF.get_or_init(|| std::env::args().any(|a| a == "--no-dof"));
             let allow_legacy_dof = !cli_no_dof && !sky_o.dof && !self.compiled.dof;
+            let lift_car_w = crate::lift_car::eye_weight(cam.eye).0;
+            // (`--npc-hero`) the portrait focus: a caller's lock, else the nearest hero's eyes.
+            if shader_features().portrait_dof {
+                c.set_portrait_dof(self.portrait_dof_override.lock().unwrap().or(*self.portrait_dof_auto.lock().unwrap()));
+            }
             c.write_with_options(
                 queue,
                 photo.as_ref(),
@@ -5577,6 +5825,8 @@ impl LookGpu {
                 bore_depth_m,
                 sky_o.auto_exposure_v2,
                 allow_legacy_dof,
+                lift_car_w,
+                garage_indoor,
             );
         }
         let mut planes = [[0f32; 4]; 18];
@@ -5898,6 +6148,11 @@ impl LookGpu {
         (t.view.clone(), t.scaled_depth.clone())
     }
 
+    /// (`--scale-card`) The scene's own depth target while it renders at a scaled size (TAAU), else None.
+    pub fn scaled_depth_view(&self) -> Option<wgpu::TextureView> {
+        self.post.lock().unwrap().as_ref().and_then(|t| t.scaled_depth.clone())
+    }
+
     /// (`--photo-finish`) the photo pass's bind groups over the post's sources, once its pipeline exists.
     fn ensure_photo_bind(&self, t: &mut PostTarget) {
         if let (Some(photo), None) = (&self.photo, &t.photo_bind) {
@@ -5909,6 +6164,17 @@ impl LookGpu {
             let [a, b, c] = &t.srcs;
             t.cine_bind = Some(cine.bind_groups(&self.device, &self.look_buf, [a, b, c], &self.sky.uniform, &t.bloom, self.sky.linear_sampler()));
         }
+    }
+
+    /// (`--npc-hero`) Lock the portrait focus to `(focus_m, f_number)`, or `None` to follow
+    /// the nearest hero's eyes.
+    pub fn set_portrait_dof(&self, target: Option<(f32, f32)>) {
+        *self.portrait_dof_override.lock().unwrap() = target;
+    }
+
+    /// (`--npc-hero`) The nearest hero's eye plane as `(focus_m, f_number)`, set each frame.
+    pub(crate) fn set_portrait_dof_auto(&self, target: Option<(f32, f32)>) {
+        *self.portrait_dof_auto.lock().unwrap() = target;
     }
 
     /// The frame the post reads this frame when the sky resolve ran (its
@@ -6206,6 +6472,174 @@ mod rt_refine_tests {
 }
 
 #[cfg(test)]
+mod station_shader_tests {
+    //! (`--subway-art`) The station's baked light: out of every source without the station,
+    //! and in the city's near pipelines only (validating there) with it.
+    use super::*;
+    use wgpu::naga;
+
+    fn validate(label: &str, src: &str) {
+        let m = naga::front::wgsl::parse_str(src).unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(src)));
+        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+            .validate(&m)
+            .unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(src)));
+    }
+
+    fn sources() -> Vec<(&'static str, String)> {
+        vec![
+            ("city", city_shader_source()),
+            ("city general", city_shader_source_class(CITY_GENERAL)),
+            ("city street", city_shader_source_class(CITY_STREET)),
+            ("city landmark", city_shader_source_class(CITY_LANDMARK)),
+            ("city blend", city_shader_source_blend()),
+            ("far", city_shader_source_far()),
+            ("props", props_city_source(city_shader_source_variant_probes(crate::ambient::ShaderLevels::Plane, ShadowLevels::Near, false))),
+        ]
+    }
+
+    #[test]
+    fn off_the_sources_hold_none_of_it() {
+        for aaa in [0, AAA_ALL] {
+            with_shader_features(ShaderFeatures { aaa_buildings: aaa, ..ShaderFeatures::ALL }, || {
+                for (label, src) in sources() {
+                    assert!(!src.contains("st_baked") && !src.contains("ST_BAKED_W") && !src.contains("fn st_tex"), "{label} holds the station without it (aaa {aaa})");
+                    assert!(!src.contains("// sf:STATION"), "{label}: a marker left");
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn on_the_city_validates_and_the_far_layer_and_props_stay_without_it() {
+        // a textured material in the table (station.rs), as eo-app sets it with the art loaded
+        let marble = crate::station::StationTexture {
+            material: 3,
+            layer: 0,
+            repeat_m: 0.8,
+            albedo: [0.42, 0.42, 0.46],
+            flatten: 0.35,
+            saturation: 1.0,
+            tile_tone: [0.6, 0.6, 0.95],
+            tile_shift: [0.6, 0.6],
+            joints: [0.6, 0.6, 0.0096],
+            joint_colour: [0.32, 0.32, 0.31],
+            rough_base: 0.12,
+            rough_gain: 1.6,
+            normal: 1.0,
+        };
+        crate::station::set_textures([0.7071, -0.7071], vec![marble]);
+        for aaa in [0, AAA_ALL] {
+            for tunnels in [false, true] {
+                let f = ShaderFeatures { station: true, aaa_buildings: aaa, tunnels, structures: tunnels, ..ShaderFeatures::ALL };
+                with_shader_features(f, || {
+                    for (label, src) in sources() {
+                        let what = format!("{label} (aaa {aaa}, tunnels {tunnels})");
+                        validate(&what, &src);
+                        let here = label.starts_with("city");
+                        assert_eq!(src.contains("fn st_baked_light"), here, "{what}: the station's light");
+                        assert_eq!(src.contains("fn st_textured") && src.contains("case 3u:"), here, "{what}: the station's textures");
+                    }
+                });
+            }
+        }
+    }
+
+    #[test]
+    fn the_station_is_the_worlds() {
+        let o = LookOptions::default();
+        assert!(!ShaderFeatures::of(&o, true, true, true).station, "`of` leaves it off: eo-app sets it with the station loaded");
+        assert!(!ShaderFeatures::ALL.station && !ShaderFeatures::NONE.station);
+    }
+}
+
+#[cfg(test)]
+mod escalator_shader_tests {
+    //! (`--subway`) The running escalators' steps: out of every source without a belt, and in the city's
+    //! near pipelines only (validating there) with one.
+    use super::*;
+    use wgpu::naga;
+
+    fn validate(label: &str, src: &str) {
+        let m = naga::front::wgsl::parse_str(src).unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(src)));
+        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+            .validate(&m)
+            .unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(src)));
+    }
+
+    fn sources() -> Vec<(&'static str, String)> {
+        vec![
+            ("city", city_shader_source()),
+            ("city general", city_shader_source_class(CITY_GENERAL)),
+            ("city landmark", city_shader_source_class(CITY_LANDMARK)),
+            ("city blend", city_shader_source_blend()),
+            ("far", city_shader_source_far()),
+            ("props", props_city_source(city_shader_source_variant_probes(crate::ambient::ShaderLevels::Plane, ShadowLevels::Near, false))),
+        ]
+    }
+
+    #[test]
+    fn off_the_sources_hold_none_of_it_and_on_the_city_validates() {
+        let _held = crate::escalators::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        with_shader_features(ShaderFeatures::ALL, || {
+            for (label, src) in sources() {
+                assert!(!src.contains("esc_move") && !src.contains("// sf:ESCALATORS"), "{label} holds the escalators without them");
+            }
+        });
+        let belt = eo_landmarks::access::Conveyor { p: [1.0, 2.0], u: [0.0, 1.0], x: -0.8, half: 0.6, s0: 1.6, s1: 16.0, s_top: 2.8, s_foot: 15.0, top_y: 3.0, floor_y: -4.0, tan: 0.57735, pitch: 0.4, speed: -0.5 };
+        crate::escalators::set_belts(vec![belt]);
+        with_shader_features(ShaderFeatures { escalators: true, ..ShaderFeatures::ALL }, || {
+            for (label, src) in sources() {
+                validate(label, &src);
+                let here = label.starts_with("city");
+                assert_eq!(src.contains("fn esc_move") && src.contains("case 0u: { return EscBelt("), here, "{label}: the belts");
+            }
+        });
+        crate::escalators::set_belts(vec![]);
+    }
+}
+
+#[cfg(test)]
+mod lift_car_shader_tests {
+    //! A lift car's finishes (`--no-lift-interior` off): out of every source without a finished car, and in the
+    //! city's near pipelines only (validating there) with one.
+    use super::*;
+    use wgpu::naga;
+
+    fn validate(label: &str, src: &str) {
+        let m = naga::front::wgsl::parse_str(src).unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(src)));
+        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+            .validate(&m)
+            .unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(src)));
+    }
+
+    #[test]
+    fn off_the_sources_hold_none_of_it_and_on_the_city_validates() {
+        let sources = || {
+            vec![
+                ("city", city_shader_source()),
+                ("city general", city_shader_source_class(CITY_GENERAL)),
+                ("city landmark", city_shader_source_class(CITY_LANDMARK)),
+                ("city blend", city_shader_source_blend()),
+                ("far", city_shader_source_far()),
+                ("props", props_city_source(city_shader_source_variant_probes(crate::ambient::ShaderLevels::Plane, ShadowLevels::Near, false))),
+            ]
+        };
+        with_shader_features(ShaderFeatures::ALL, || {
+            for (label, src) in sources() {
+                assert!(!src.contains("fn lift_surface") && !src.contains("// sf:LIFT_CAR"), "{label} holds the lift finishes without them");
+            }
+        });
+        with_shader_features(ShaderFeatures { lift_car: true, ..ShaderFeatures::ALL }, || {
+            for (label, src) in sources() {
+                validate(label, &src);
+                let here = label.starts_with("city");
+                assert_eq!(src.contains("fn lift_surface") && src.contains("const LIFT_LAMP_CD"), here, "{label}: the lift finishes");
+            }
+        });
+    }
+}
+
+#[cfg(test)]
 mod market_shader_tests {
     //! (`--supermarket`, `--interior-pbr`, `--rt-refine`) The market's and the traced light's
     //! shader code: out of every source without the switches, and every source it reaches
@@ -6265,6 +6699,31 @@ mod market_shader_tests {
                 }
             });
         }
+    }
+
+    /// (`--garage-lights`) Every source the switches touch validates with the garages' lights
+    /// compiled in (their lenses, their light, the deck fill, the enclosure), on and off.
+    #[test]
+    fn the_garage_lights_validate_in_every_source() {
+        let _switches = crate::garage_lights::SWITCHES.lock().unwrap_or_else(|e| e.into_inner());
+        for (fill, enc) in [(true, true), (false, true), (true, false)] {
+            crate::garage_lights::set_deck_fill(fill);
+            crate::garage_lights::set_enclosure(enc);
+            let f = ShaderFeatures { garage_lights: true, rt_gi: true, rt_reflect: true, ..ShaderFeatures::ALL };
+            with_shader_features(f, || {
+                // with the props thread's own modules (`props_city_base_source`: the draw and the leaves')
+                let props = [("props draw", crate::props::prop_draw_source()), ("props leaves", crate::props::leaf_pbr_source())];
+                for (label, src) in sources().into_iter().chain(props) {
+                    validate(&format!("{label} (garage lights, deck fill {fill}, enclosure {enc})"), &src);
+                }
+                // `hlod-draw` (far layer) and `prop-cutout` sit at Apple Metal's compiler limit
+                // and draw no covered garage interiors: `GL_ENCLOSURE` must fold false in both.
+                assert!(city_shader_source_far().contains("const GL_ENCLOSURE: bool = false;"), "far layer folds GL_ENCLOSURE off");
+                assert!(props_city_base_source().contains("const GL_ENCLOSURE: bool = false;"), "props fold GL_ENCLOSURE off");
+            });
+        }
+        crate::garage_lights::set_deck_fill(true);
+        crate::garage_lights::set_enclosure(true);
     }
 
     #[test]
@@ -6848,5 +7307,18 @@ mod rt_shadows_tests {
                 }
             });
         }
+    }
+
+    #[test]
+    fn stable_car_shadows_refreshes_c0_every_frame_and_preserves_staggered_schedule() {
+        assert!(LookOptions::default().stable_car_shadows);
+        assert_eq!(REFRESH_SCHEDULE, [0, 1, 0, 2]);
+        assert_eq!(REFRESH_MASKS_STABLE, [0b001, 0b011, 0b001, 0b101]);
+        for m in REFRESH_MASKS_STABLE {
+            assert_ne!(m & 0b001, 0, "cascade 0 must refresh every frame");
+            assert_ne!(m, 0b111, "rotation must advance every steady-state frame");
+        }
+        assert_eq!(REFRESH_MASKS_STABLE.iter().filter(|&&m| m & 0b010 != 0).count(), 1, "cascade 1 refreshes once per 4 frames");
+        assert_eq!(REFRESH_MASKS_STABLE.iter().filter(|&&m| m & 0b100 != 0).count(), 1, "cascade 2 refreshes once per 4 frames");
     }
 }

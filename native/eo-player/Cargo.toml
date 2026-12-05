@@ -10,7 +10,9 @@ publish = false
 anyhow = "1.0.104"
 earcut = "0.4.12"
 eo-data = { path = "../eo-data" }
-eo-landmarks = { path = "../eo-landmarks" } # structures: the landmark bridges' decks
+eo-farshore = { path = "../eo-farshore" } # farshore mountain collision beyond the SF elevation grid
+eo-hills = { path = "../eo-hills" } # citywide 2 m hill relief for mountain collision
+eo-landmarks = { path = "../eo-landmarks" } # structures: the landmark bridges' decks; scanned rock outcrops
 eo-street = { path = "../eo-street" }
 eo-structures = { path = "../eo-structures" } # structures: grade-separated roads (`--structures`)
 eo-water = { path = "../eo-water" } # harbour: the drawn sea the boats float on

@@ -985,7 +985,8 @@ mod cue_tests {
         let paths = eo_data::DataPaths::discover().unwrap();
         let elevation = eo_data::ElevationGrid::load(&paths).unwrap();
         let source = eo_sim::native::load(&paths).unwrap();
-        let focus = [2577.0, -2139.0];
+        // the Embarcadero at Market, surveyed, on the process's plan
+        let focus = eo_data::groundscale::plan([2061.6, -1711.2]);
         let mut net = eo_sim::Network::new(source.timing.clone());
         net.add(source.build(&eo_sim::native::tiles_around(focus[0], focus[1], crate::agents::SIM_RADIUS_M)));
         let mut w = eo_sim::World::new(net);

@@ -39,6 +39,23 @@ pub(crate) use apron::Apron;
 /// not a street standard.
 const FRONTAGE_SAMPLE_M: f64 = 1.0;
 const FRONTAGE_SAMPLES_MAX: f64 = 64.0;
+/// (`--front-walk-floor`) How far the frontage runs on into a building's
+/// outline (m): the deepest recess a front cuts (a stucco row's stair porch,
+/// about 5 m), with room to spare; it stops sooner where it leaves the outline.
+const FRONTAGE_INTO_OUTLINE_M: f64 = 6.0;
+/// (`--front-yards`) How far past the walk's back edge the frontage runs on to
+/// a facade set back behind the property line (m): a front yard. INFERRED from
+/// the citywide sample of residential fronts (eo-render `examples/front_yard_scan`:
+/// the facade stands within 10 m of the walk for 94.5 % of them at 1:1); a facade
+/// farther back keeps the ground before it (a deep lawn, a forecourt).
+pub const FRONT_YARD_REACH_M: f64 = 10.0;
+/// (`--front-yards`) The yard is paved at the walk's level only over ground
+/// between this far under it (m; deeper, its side edges would stand as cliffs
+/// over the lowered ground) and `FRONT_YARD_RISE_M` over it (higher, the ground
+/// would show through it: an uphill yard keeps its bank). INFERRED: the lowered
+/// ground in front of houses lies about 0.5 m under the walk (front_yard_scan).
+const FRONT_YARD_DROP_M: f64 = 1.2;
+const FRONT_YARD_RISE_M: f64 = 0.03;
 
 use crate::plan::{self, Approach, CurbStation, Entry, Frame, Node, RampWin};
 use crate::{Layer, StreetWorld};
@@ -366,7 +383,7 @@ impl TileMesh {
 
     /// `tri`, recording each vertex's across-the-marking coordinate (a
     /// marking's wear mask reads it; -1, `tri`'s, reads as worn away).
-    fn tri_kerb(&mut self, layer: Layer, p: [[f64; 3]; 3], c: [[u8; 3]; 3], kerb: [f32; 3]) {
+    pub(crate) fn tri_kerb(&mut self, layer: Layer, p: [[f64; 3]; 3], c: [[u8; 3]; 3], kerb: [f32; 3]) {
         let first = self.positions.len();
         self.tri(layer, p, c);
         if self.positions.len() == first + 3 {
@@ -374,7 +391,7 @@ impl TileMesh {
         }
     }
 
-    fn tri(&mut self, layer: Layer, p: [[f64; 3]; 3], c: [[u8; 3]; 3]) {
+    pub(crate) fn tri(&mut self, layer: Layer, p: [[f64; 3]; 3], c: [[u8; 3]; 3]) {
         if tri_area(&p[0], &p[1], &p[2]) <= 1e-9 {
             return;
         }
@@ -580,7 +597,9 @@ impl StreetWorld {
         let e = &self.plan.entries[ei];
         let seg = &self.city.segments[e.road];
         let m = crate::material::StreetMaterial::get();
-        (m.carriageway_tint(&seg.id, seg.street_id.as_deref(), &e.highway), m.footway_tint(&seg.id, seg.street_id.as_deref()))
+        // (`--market-brick`) a surveyed brick footway's tint (special_paving).
+        let walk = if self.brick_walk(ei) { m.brick_tint(&seg.id, seg.street_id.as_deref()) } else { m.footway_tint(&seg.id, seg.street_id.as_deref()) };
+        (m.carriageway_tint(&seg.id, seg.street_id.as_deref(), &e.highway), walk)
     }
 
     /// Kerb top at a station with depression `dep`: the full kerb at 0, the
@@ -774,14 +793,53 @@ impl StreetWorld {
             Some(l) => (l + o.frontage_past_line).max(o.frontage_reach),
             None => o.frontage_reach,
         };
+        // (`--front-yards`) on past the property line to a facade within FRONT_YARD_REACH_M:
+        // the front yard between them is paved at the walk's level too, not left as the
+        // lowered ground. Past where the frontage stopped without it (the property line and
+        // `frontagePastLine`, or without a surveyed line the frontage reach), not over another
+        // street's paving or frontage, nor over ground that rises over the walk or falls far
+        // under it.
+        let yards = crate::grounding::front_yards();
+        let past = to_line.map_or(o.frontage_reach, |l| l + o.frontage_past_line);
+        let far = if yards { far.max(FRONT_YARD_REACH_M) } else { far };
+        let walk_y = if yards {
+            let u = side * (base - 0.1);
+            self.walk_level_beside(f.x + f.nx * u * f.miter, f.z + f.nz * u * f.miter, None)
+        } else {
+            None
+        };
         let step = o.frontage_step.max(0.05);
         let mut t = step;
         while t <= far + 1e-6 {
             let u = side * (base + t);
             let x = f.x + f.nx * u * f.miter;
             let z = f.z + f.nz * u * f.miter;
+            if yards && t > past + 1e-6 && !self.buildings.contains(x, z) {
+                let ground = self.carpet_y(x, z).max(self.edge_ground(x, z));
+                let off = walk_y.is_none_or(|y| ground > y + FRONT_YARD_RISE_M || ground < y - FRONT_YARD_DROP_M);
+                if off || self.paving_level_beside(x, z, Some(ei)).is_some() {
+                    return to_line.unwrap_or(0.0);
+                }
+            }
             if self.buildings.contains(x, z) {
-                return if t <= limit + o.frontage_past_line + 1e-6 || to_line.is_none() { t } else { to_line.unwrap_or(0.0) };
+                let met = if t <= limit + o.frontage_past_line + 1e-6 || to_line.is_none() || yards { t } else { return to_line.unwrap_or(0.0) };
+                // (`--front-walk-floor`) on into the outline, up to FRONTAGE_INTO_OUTLINE_M or
+                // until it leaves it: the recesses and the strips the kit's straightened walls
+                // leave inside it are paved in the walk's own concrete, level with the yard.
+                // (`--ground-level`) not into it: the paving ends a step inside the outline,
+                // under the kit's foundation slab, which floors the recesses and strips.
+                if !crate::grounding::front_walk_floor() || crate::grounding::ground_level() {
+                    return met;
+                }
+                let mut d = met;
+                while d < met + FRONTAGE_INTO_OUTLINE_M {
+                    let u = side * (base + d + step);
+                    if !self.buildings.contains(f.x + f.nx * u * f.miter, f.z + f.nz * u * f.miter) {
+                        break;
+                    }
+                    d += step;
+                }
+                return d;
             }
             if self.on_other_carriageway(x, z, ei) {
                 return if t <= limit { 0.0 } else { to_line.unwrap_or(0.0) };
@@ -1042,11 +1100,14 @@ impl StreetWorld {
             );
             let (wya, wyb) = (o.sidewalk_surface_y(da, ha + ra, ha), o.sidewalk_surface_y(db, hb + rb, hb));
             let (ramp_c, top_c) = (RAMP(), CURB_TOP());
-            let top_col = |d: f64| if d > 0.0 { ramp_c } else { top_c };
+            // (`--street-dress`) a driveway apron with no crossing ramp in it is poured like the
+            // walk it crosses, in the walk's tint, not the crossing ramp's near white (off: as before).
+            let apron = |j: usize| crate::street_dress::street_dress() && mesh_dep(g, k, j) <= 0.0;
+            let top_col = |d: f64, j: usize| if d > 0.0 { if apron(j) { walk_tint } else { ramp_c } } else { top_c };
             m.quad(
                 if pa > 0.0 || pb > 0.0 { Layer::Ramp } else { Layer::CurbTop },
                 [p3(a.at(side * ha), ka), p3(b.at(side * hb), kb), p3(b.at(side * (hb + rb)), wyb), p3(a.at(side * (ha + ra)), wya)],
-                [top_col(pa), top_col(pb), top_col(pb), top_col(pa)],
+                [top_col(pa, i), top_col(pb, i + 1), top_col(pb, i + 1), top_col(pa, i)],
                 None,
             );
             // (`seams`) a walk narrowed to a busier one alongside meets it at its edge;
@@ -1059,13 +1120,14 @@ impl StreetWorld {
             if wa > ra + 0.02 || wb > rb + 0.02 {
                 let wc = walk_tint;
                 let (wa2, wb2) = (wa.max(ra), wb.max(rb));
-                // each vertex's distance across the walk from the kerb line.
-                m.quad_kerb(
-                    Layer::Sidewalk,
-                    [p3(a.at(side * (ha + ra)), wya), p3(b.at(side * (hb + rb)), wyb), p3(b.at(side * (hb + wb2)), eyb), p3(a.at(side * (ha + wa2)), eya)],
-                    [wc; 4],
-                    [ra as f32, rb as f32, wb2 as f32, wa2 as f32],
-                );
+                let walk_quad = [p3(a.at(side * (ha + ra)), wya), p3(b.at(side * (hb + rb)), wyb), p3(b.at(side * (hb + wb2)), eyb), p3(a.at(side * (ha + wa2)), eya)];
+                if self.brick_walk(ei) {
+                    // (`--market-brick`) laid pavers, not a scored pour: no kerb distance (special_paving).
+                    m.quad(Layer::Sidewalk, walk_quad, [wc; 4], None);
+                } else {
+                    // each vertex's distance across the walk from the kerb line.
+                    m.quad_kerb(Layer::Sidewalk, walk_quad, [wc; 4], [ra as f32, rb as f32, wb2 as f32, wa2 as f32]);
+                }
             }
             // a walk meeting a busier one at its level: no frontage, no bank (the other walk goes on).
             let level = met && [i, i + 1].iter().all(|&j| g.walk_y[k].get(j).is_some_and(|y| y.is_finite()) || !g.walk_met(k, j, walk));
@@ -1092,6 +1154,8 @@ impl StreetWorld {
                 let (mut ox_a, mut ox_b, mut oy_a, mut oy_b) = (lerp(out_x_a, out_x_b, ta), lerp(out_x_a, out_x_b, tb), eya, eyb);
                 if fa > step || fb > step {
                     let (ya, yb) = (eya + o.frontage_lift, eyb + o.frontage_lift);
+                    // (`--ground-level`) the house's own yard past the property line, from its planned front
+                    if !(crate::grounding::ground_level() && self.frontage_ground_level(m, ei, &a, &b, side, walk, fa, fb, ya, yb, walk_tint)) {
                     m.quad(
                         Layer::Sidewalk,
                         [
@@ -1103,6 +1167,7 @@ impl StreetWorld {
                         [walk_tint; 4],
                         None,
                     );
+                    }
                     ox_a += fa;
                     ox_b += fb;
                     oy_a = ya;
@@ -1132,6 +1197,10 @@ impl StreetWorld {
             // (`--bikeways`) the kerbside bike lane as the city's network builds it.
             if self.bikeway(ei).is_some() {
                 self.emit_bikeway(m, ei, i);
+            }
+            // (`--kerb-stalls`) the metered kerbs' stall marks along this span.
+            if self.kerb_stalls.get(ei).is_some_and(|k| !k[0].is_empty() || !k[1].is_empty()) {
+                self.emit_kerb_stalls(m, ei, i);
             }
             // (`--midblock-crossings`) a crossing between junctions whose centre lies in this span.
             if self.midblock.get(ei).is_some_and(|v| !v.is_empty()) {
@@ -1269,9 +1338,11 @@ impl StreetWorld {
     }
 
     /// The bike lane's green: the palette's, or with `--bikeways` the green
-    /// colored pavement of the standards (crate::bikeway).
+    /// colored pavement of the standards (crate::bikeway), encoded as the
+    /// street shader decodes it with `--bike-lane-green` (as before without).
     fn bike_green(&self) -> [u8; 3] {
         match &self.bike_dims {
+            Some(d) if self.o.bikeways && self.o.bike_lane_green => crate::bikeway::srgb_bytes(d.green),
             Some(d) if self.o.bikeways => crate::bikeway::albedo_bytes(d.green),
             _ => GREEN(),
         }
@@ -1283,6 +1354,59 @@ impl StreetWorld {
     /// symbol with its arrow downstream after each intersection, per
     /// direction the lane carries. Each piece is drawn by the span its start
     /// lies in.
+    /// (`--kerb-stalls`, `kerb_stalls`) Run `ei`'s stall marks in span `i`: on each kerb side's
+    /// parking lane line (`parking_lane_width` in from the kerb), a T where two stalls meet (its
+    /// bar along the line an arm each way, its stem an arm toward the kerb), an L at a run's end
+    /// (its bar into the stall alone), white, the stall line's width, a `marking_lift` up.
+    fn emit_kerb_stalls(&self, m: &mut TileMesh, ei: usize, i: usize) {
+        let (Some(d), Some(sides)) = (self.stall_dims, self.kerb_stalls.get(ei)) else { return };
+        let o = &self.o;
+        let e = &self.plan.entries[ei];
+        let g = &self.geoms[ei];
+        let (a, b) = (g.stations[i], g.stations[i + 1]);
+        let (da, db) = (g.datums[i], g.datums[i + 1]);
+        let span = (b.s - a.s).max(1e-9);
+        // a point on the drawn surface (its markings scaled with a taper as the paint is)
+        let pt = |s: f64, u: f64| -> [f64; 3] {
+            let h = self.half_at(ei, s);
+            let u = if h == e.half { u } else { u * h / e.half.max(1e-6) };
+            let t = (s - a.s) / span;
+            let (pa, pb) = (a.at(u), b.at(u));
+            let dat = da + (db - da) * t;
+            [pa[0] + (pb[0] - pa[0]) * t, o.cross_section_y(dat, u, h) + o.marking_lift, pa[1] + (pb[1] - pa[1]) * t]
+        };
+        let white = WHITE();
+        let hw = d.line / 2.0;
+        // a quad from s0 to s1 between u0 and u1, cut to the span
+        let mut paint = |s0: f64, s1: f64, u0: f64, u1: f64| {
+            let (s0, s1) = (s0.max(a.s), s1.min(b.s));
+            if s1 - s0 > 1e-4 {
+                m.quad_kerb(Layer::Marking, [pt(s0, u0), pt(s1, u0), pt(s1, u1), pt(s0, u1)], [white; 4], [0.0, 0.0, 1.0, 1.0]);
+            }
+        };
+        for (k, side) in [(0usize, 1.0f64), (1, -1.0)] {
+            if sides[k].is_empty() {
+                continue;
+            }
+            let line_u = side * (e.half - self.parking_lane_width(ei, k));
+            let (bar_lo, bar_hi) = (line_u - hw, line_u + hw);
+            // the stem from the line's kerb edge an arm toward the kerb
+            let (stem_a, stem_b) = (line_u + side * hw, line_u + side * (hw + d.arm));
+            let (stem_lo, stem_hi) = (stem_a.min(stem_b), stem_a.max(stem_b));
+            for mk in crate::kerb_stalls::marks(&sides[k]) {
+                let (at, from, to) = match mk {
+                    crate::kerb_stalls::Mark::T(s) => (s, s - d.arm, s + d.arm),
+                    crate::kerb_stalls::Mark::L(s, dir) => (s, s.min(s + dir * d.arm), s.max(s + dir * d.arm)),
+                };
+                if to < a.s || from > b.s {
+                    continue;
+                }
+                paint(from, to, bar_lo, bar_hi);
+                paint(at - hw, at + hw, stem_lo, stem_hi);
+            }
+        }
+    }
+
     fn emit_bikeway(&self, m: &mut TileMesh, ei: usize, i: usize) {
         let (Some(st), Some(d)) = (self.bikeway(ei).copied(), self.bike_dims) else { return };
         let o = &self.o;
@@ -1944,12 +2068,18 @@ impl StreetWorld {
                     _ => 0.0,
                 })
                 .collect();
+            // (`--market-brick`) a corner beside a surveyed brick run is laid in its brick (special_paving).
+            let walk_c = [path.a, path.b]
+                .iter()
+                .filter_map(|&k| node.approaches.get(k).map(|ap| ap.entry))
+                .find(|&ei| self.brick_walk(ei))
+                .map_or_else(WALK, |ei| self.run_tints(ei).1);
             for k in 0..st.len().saturating_sub(1) {
                 let (sa, sb) = (&st[k], &st[k + 1]);
                 if (sa.x - sb.x).abs() < 1e-7 && (sa.z - sb.z).abs() < 1e-7 {
                     continue;
                 }
-                self.ring_span(m, ni, sa, sb, datums[k], datums[k + 1], deps[k], deps[k + 1], retained, with_edges);
+                self.ring_span(m, ni, sa, sb, datums[k], datums[k + 1], deps[k], deps[k + 1], retained, with_edges, walk_c);
             }
         }
         self.trim_arterial_corner(m, node, first_corner_face, first_corner_vertex);
@@ -2222,7 +2352,7 @@ impl StreetWorld {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn ring_span(&self, m: &mut TileMesh, ni: usize, sa: &CurbStation, sb: &CurbStation, da: f64, db: f64, pa: f64, pb: f64, leg: bool, with_edges: bool) {
+    fn ring_span(&self, m: &mut TileMesh, ni: usize, sa: &CurbStation, sb: &CurbStation, da: f64, db: f64, pa: f64, pb: f64, leg: bool, with_edges: bool, walk_c: [u8; 3]) {
         let o = &self.o;
         let off = |s: &CurbStation, d: f64| [s.x + s.out[0] * d * s.scale, s.z + s.out[1] * d * s.scale];
         // a corner return lying on a neighbouring junction's pad (a cluster of
@@ -2263,7 +2393,7 @@ impl StreetWorld {
             m.quad(
                 Layer::Sidewalk,
                 [p3(off(sa, ra), walk_y(da, ra)), p3(off(sb, rb), walk_y(db, rb)), p3(off(sb, wb2), walk_y(db, wb2)), p3(off(sa, wa2), walk_y(da, wa2))],
-                [WALK(); 4],
+                [walk_c; 4],
                 None,
             );
         }

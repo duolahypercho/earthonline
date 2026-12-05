@@ -53,7 +53,20 @@ import bpy
 import numpy as np
 
 SEED = 1729
-VERSION = "arbor-cards-v1"
+# `--v2` (eo-app `--arbor2`): the cards v2, beside v1 (which this script still bakes, unchanged,
+# without the flag). Each leaf turned on its own in the spray, not pressed into the card's plane
+# facing the eye (rolled about its midrib up to 55 degrees, tipped out of the plane, so the normal
+# map carries each leaf's own orientation and a crown's leaves catch the light one by one); each
+# leaf's tone over +-20 % (v1 +-9 %), one in seven older or sun-yellowed; side shoots at freer
+# angles and lengths; one leaf in twelve lost. A crown of v1 sprays read as one pattern stamped
+# over a ball (the owner's review of 2026-12-01).
+V2 = "--v2" in (sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else [])
+VERSION = "arbor-cards-v2" if V2 else "arbor-cards-v1"
+SUFFIX = "v2" if V2 else "v1"
+# (v2) a card is a clump, not a spray: 0.7 of v1's size (so a crown draws twice as many,
+# flat: eo-props `card_geo`), all of v1's leaves on it (a dense clump), turned every way round their twigs
+V2_CARD_SCALE = 0.7
+V2_LEAF_SHARE = 1.0
 TILE = 512  # albedo tile (two cards, each TILE/2 x TILE)
 AUX = 256  # normal / orm tile
 COLS, ROWS = 3, 2
@@ -267,11 +280,11 @@ def spray(sp, rng):
         at = 0.06 + 0.7 * (k + 0.5) / n_side + (rng.random() - 0.5) * 0.05
         base = main[min(int(at * 10), 10)]
         side = 1.0 if k % 2 == 0 else -1.0
-        ang = math.radians(38 + 24 * rng.random()) * side
+        ang = math.radians((28 + 44 * rng.random()) if V2 else (38 + 24 * rng.random())) * side
         # out to the card's edge (less a leaf's reach), and short of its top
         room_x = (w / 2 - reach - abs(base[0])) / max(abs(math.sin(ang)), 0.2)
         room_y = (h - reach - base[1]) / max(math.cos(ang), 0.2)
-        length = max(0.05, min(room_x, room_y) * (0.85 + 0.15 * rng.random()))
+        length = max(0.05, min(room_x, room_y) * ((0.6 + 0.4 * rng.random()) if V2 else (0.85 + 0.15 * rng.random())))
         pts = shoot(base, ang, length, 8)
         twigs.append((pts, 0.0035, 0.05))
         if hi < 0.11:
@@ -319,9 +332,20 @@ def spray(sp, rng):
             # the shoot holds its leaves in its plane, facing the light (the card's +z)
             if abs(d[2]) > 0.7:
                 d = rot(axis, math.pi / 2.0, d)
-            d = norm((d[0], d[1], d[2] * 0.15))
+            if V2:
+                # (v2) every way round the twig in the card's plane (an upward lean kept), and never
+                # down past the card's foot (a leaf cut by the card's edge)
+                d = rot((0.0, 0.0, 1.0), (rng.random() - 0.5) * 2.0 * math.pi * 0.85, d)
+                if d[1] < 0.0 and p[1] + d[1] * reach < 0.02 * h:
+                    d = (d[0], -d[1], d[2])
+            d = norm((d[0], d[1], d[2] * (0.55 if V2 else 0.15)))
             flipped = rng.random() < sp["flip"]
             up = (0.0, 0.0, -1.0 if flipped else 1.0)
+            if V2:
+                # (v2) each leaf rolled about its midrib on its own, and one in twelve lost
+                up = rot(d, (rng.random() - 0.5) * math.radians(110), up)
+                if rng.random() < 1.0 / 12.0:
+                    continue
             x_ax = norm(cross(d, up))
             z_ax = cross(x_ax, d)
             size = lo + (hi - lo) * rng.random()
@@ -471,7 +495,7 @@ def leaf_material(sp, mode):
         nt.links.new(up.outputs[0], face.inputs[6])
         nt.links.new(lo.outputs[0], face.inputs[7])
         # each leaf its own tone (+-9 %), the veins paler and yellower, a fine mottle
-        tone = math_node("ADD", 0.91, math_node("MULTIPLY", rnd.outputs["Fac"], 0.18))
+        tone = math_node("ADD", 0.8, math_node("MULTIPLY", rnd.outputs["Fac"], 0.4)) if V2 else math_node("ADD", 0.91, math_node("MULTIPLY", rnd.outputs["Fac"], 0.18))
         mottle = math_node("ADD", 0.95, math_node("MULTIPLY", noise.outputs["Fac"], 0.10))
         k = math_node("MULTIPLY", tone, mottle)
         scaled = nt.nodes.new("ShaderNodeMix")
@@ -483,10 +507,22 @@ def leaf_material(sp, mode):
         for c in "XYZ":
             nt.links.new(k, comb.inputs[c])
         nt.links.new(comb.outputs[0], scaled.inputs[7])
+        leafc = scaled.outputs[2]
+        if V2:
+            # (v2) one leaf in seven older or sun-yellowed (a second draw from the leaf's own seed)
+            r2 = math_node("FRACT", math_node("MULTIPLY", rnd.outputs["Fac"], 7.31))
+            yf = math_node("MULTIPLY", math_node("GREATER_THAN", r2, 0.86), 0.6)
+            yel = nt.nodes.new("ShaderNodeMix")
+            yel.data_type = "RGBA"
+            yel.blend_type = "MULTIPLY"
+            nt.links.new(yf, yel.inputs["Factor"])
+            nt.links.new(leafc, yel.inputs[6])
+            yel.inputs[7].default_value = (1.14, 1.06, 0.74, 1.0)
+            leafc = yel.outputs[2]
         veined = nt.nodes.new("ShaderNodeMix")
         veined.data_type = "RGBA"
         nt.links.new(math_node("MULTIPLY", vein, 0.35), veined.inputs["Factor"])
-        nt.links.new(scaled.outputs[2], veined.inputs[6])
+        nt.links.new(leafc, veined.inputs[6])
         vc = node(nt, "ShaderNodeRGB")
         vc.outputs[0].default_value = (sp["upper"][0] * 1.9, sp["upper"][1] * 1.55, sp["upper"][2] * 1.2, 1.0)
         nt.links.new(vc.outputs[0], veined.inputs[7])
@@ -676,6 +712,10 @@ def to8(x):
 
 def main():
     argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
+    if V2:
+        for sp in SPECIES:
+            sp["card"] = (round(sp["card"][0] * V2_CARD_SCALE, 4), round(sp["card"][1] * V2_CARD_SCALE, 4))
+            sp["leaves"] = max(4, round(sp["leaves"] * V2_LEAF_SHARE))
     out_dir = "public/assets/vegetation/arbor"
     if "--out" in argv:
         out_dir = argv[argv.index("--out") + 1]
@@ -764,7 +804,7 @@ def main():
     files = {}
     a8 = np.concatenate([to8(srgb_encode(albedo_atlas[..., :3])), to8(albedo_atlas[..., 3:4])], axis=-1)
     for name, img in (("albedo", a8), ("normal", to8(normal_atlas)), ("orm", to8(orm_atlas))):
-        fname = f"arbor-cards-{name}-v1.png"
+        fname = f"arbor-cards-{name}-{SUFFIX}.png"
         files[name] = {"file": fname, "sha256": write_png(os.path.join(out_dir, fname), img), "width": int(img.shape[1]), "height": int(img.shape[0])}
     script = os.path.abspath(__file__) if "__file__" in globals() else sys.argv[sys.argv.index("--python") + 1]
     with open(script, "rb") as f:
@@ -794,7 +834,7 @@ def main():
         "files": files,
         "species": records,
     }
-    with open(os.path.join(out_dir, "arbor-cards-v1.provenance.json"), "w") as f:
+    with open(os.path.join(out_dir, f"arbor-cards-{SUFFIX}.provenance.json"), "w") as f:
         json.dump(prov, f, indent=2)
         f.write("\n")
     print(json.dumps({k: (v["opaqueFraction"], v["sprayFit"]) for k, v in records.items()}))

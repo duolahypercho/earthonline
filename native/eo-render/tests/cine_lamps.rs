@@ -189,3 +189,44 @@ fn the_cinematic_rooms_light_more_homes_and_only_under_the_look() {
     println!("lit homes at 21 h: {b} -> {c}");
     assert!(c > b * 1.14 && c < b * 1.16);
 }
+
+/// (`--night-light`) The shader's night-light constants (sky_light.wgsl `SKY_NL_*`, compiled in
+/// only with the switch) are eo-sky's (`cine_lamps::NL_*`), and every line of them sits in
+/// the switch's own blocks (`// sf:NIGHT_LIGHT+`), so the pipelines without it are as before.
+#[test]
+fn the_night_light_constants_are_eo_skys() {
+    let src = include_str!("../src/sky_light.wgsl");
+    for (k, v) in [
+        ("SKY_NL_BEAM_EDGE", cine_lamps::NL_BEAM_EDGE_DEG),
+        ("SKY_NL_BEAM_EDGE_ABOVE", cine_lamps::NL_BEAM_EDGE_ABOVE),
+        ("SKY_NL_ROAD_Q_MAX", cine_lamps::NL_ROAD_Q_MAX),
+        ("SKY_NL_SPOT_PENUMBRA", cine_lamps::NL_SPOT_PENUMBRA),
+        ("SKY_NL_COBRA_GAIN", cine_lamps::NL_COBRA_ALONG_GAIN),
+        ("SKY_NL_BEAM_SIDE_WIDEN", cine_lamps::NL_BEAM_SIDE_WIDEN),
+    ] {
+        assert!(src.contains(&format!("const {k}: f32 = {v:?};")), "{k} is not {v}");
+    }
+    // the pool's roll-offs, in sky_light.wgsl and in the far pools' decals (sky_fx.wgsl)
+    let fx = include_str!("../src/sky_fx.wgsl");
+    let c = |d: f64| d.to_radians().cos();
+    let along = format!("vec2<f32>({:.7}, {:.7});", c(cine_lamps::NL_COBRA_ALONG_ROLL_DEG[0]), c(cine_lamps::NL_COBRA_ALONG_ROLL_DEG[1]));
+    let across = format!("vec2<f32>({:.7}, {:.7});", c(cine_lamps::NL_COBRA_ACROSS_ROLL_DEG[0]), c(cine_lamps::NL_COBRA_ACROSS_ROLL_DEG[1]));
+    for (file, pre) in [(src, "SKY"), (fx, "FX")] {
+        assert!(file.contains(&format!("const {pre}_NL_COBRA_ALONG_COS: vec2<f32> = {along}")), "{pre} along");
+        assert!(file.contains(&format!("const {pre}_NL_COBRA_ACROSS_COS: vec2<f32> = {across}")), "{pre} across");
+    }
+    assert!(fx.contains(&format!("const FX_NL_COBRA_GAIN: f32 = {:?};", cine_lamps::NL_COBRA_ALONG_GAIN)));
+    for file in [src, include_str!("../src/look_light.wgsl")] {
+        let mut inside = false;
+        for line in file.lines() {
+            match line.trim() {
+                "// sf:NIGHT_LIGHT+" => inside = true,
+                "// sf:end" => inside = false,
+                l if l.contains("SKY_NL_") || l.contains("LK_NL_") || l.contains("lk_nl_") || l.contains("sky_nl_") || l.contains("SF_NIGHT_LIGHT") => {
+                    assert!(inside, "outside the switch's blocks: {l}")
+                }
+                _ => {}
+            }
+        }
+    }
+}

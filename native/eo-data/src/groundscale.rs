@@ -6,14 +6,19 @@
 //! Heights, the kerb height, paint widths, crosswalks, corner radii and every
 //! model (people, cars, props, doors, windows, storeys) stay real size.
 //!
-//! **The default is the approved deviation, not a literal:** with no override
-//! the scale is read through `standards::ground_plan_scale()` (the
-//! `ground-plan-*` entries of `CALIFORNIA_STREET_DEVIATIONS`, approved by the
-//! user in chat on 2026-11-15: 1.25). `deviation()` refuses an entry that is
-//! not approved, and then nothing starts.
+//! **The default is read through the registry, not a literal:** with no
+//! override the scale is `standards::ground_plan_scale()` (the `ground-plan-*`
+//! entries of `CALIFORNIA_STREET_DEVIATIONS`). They were approved by the user
+//! in chat on 2026-11-15 (1.25) and withdrawn on 2026-12-03 for a true 1:1
+//! San Francisco, so the default is 1.0: the surveyed plan, surveyed heights.
+//! An entry that is pending (or approved without its record) refuses the
+//! factor, and then nothing starts.
 //!
 //! * `EO_GROUND_SCALE=s` (eo-app / eo-server `--ground-scale s`): an explicit
-//!   scale for A/B; `1.0` is today's (surveyed, standard) world.
+//!   scale for A/B; `--ground-scale 1.25 --height-scale 1.25` draws the
+//!   withdrawn 1.25 trial as it was until 2026-12-03.
+//! * `EO_HEIGHT_SCALE=h` (`--height-scale h`): an explicit height scale, so a
+//!   test or tool can run that trial too (`EO_GROUND_SCALE=1.25 EO_HEIGHT_SCALE=1.25`).
 //! * `EO_LOW_CAMERA=0` (eo-app `--default-camera`): the player's camera as
 //!   before; the lower third-person camera is the default.
 //! * `EO_PEOPLE_SCALE=p`, `EO_VEHICLE_SCALE=v` (`--people-scale`,
@@ -64,7 +69,7 @@ pub fn resolve() -> Result<f64> {
     Ok(SCALE.get_or_init(|| (s, from)).0)
 }
 
-/// The ground-plan scale `s` (1.25 by default, read through the approved deviation).
+/// The ground-plan scale `s` (1.0 by default, read through the deviation registry).
 pub fn scale() -> f64 {
     resolve().unwrap_or_else(|e| panic!("groundscale: {e:#}"))
 }
@@ -146,12 +151,19 @@ static HEIGHT: OnceLock<(f64, &'static str)> = OnceLock::new();
 
 /// Resolve the height scale once for the process: a pinned/set value
 /// (`--height-scale h`), else the plan scale when the approved
-/// `ground-plan-terrain-heights` deviation says heights follow the plan (so
-/// `--ground-scale 1.0` is the surveyed world, heights 1.0, and the default
-/// 1.25 plan has heights 1.25: every grade the surveyed one).
+/// `ground-plan-terrain-heights` deviation says heights follow the plan,
+/// else 1.0 (the surveyed heights: the default since the plan and the heights
+/// were withdrawn on 2026-12-03; `--height-scale 1.25` with `--ground-scale
+/// 1.25` draws the trial's hills, every grade the surveyed one).
 pub fn resolve_height() -> Result<f64> {
     if let Some((h, _)) = HEIGHT.get() {
         return Ok(*h);
+    }
+    if let Ok(v) = std::env::var("EO_HEIGHT_SCALE") {
+        if !v.trim().is_empty() {
+            let h = parse_scale(&v).context("EO_HEIGHT_SCALE")?;
+            return Ok(HEIGHT.get_or_init(|| (h, "EO_HEIGHT_SCALE / --height-scale")).0);
+        }
     }
     let (h, from) = if crate::standards::terrain_heights_follow_plan().context("the terrain-heights deviation (CALIFORNIA_STREET_DEVIATIONS ground-plan-terrain-heights)")? {
         (resolve()?, "the ground plan (approved terrain-heights deviation)")
@@ -166,7 +178,7 @@ pub fn set_height_scale(h: f64) {
     let _ = HEIGHT.set((h, "--height-scale"));
 }
 
-/// The ground-height scale `h` about mean sea level (the plan scale by default).
+/// The ground-height scale `h` about mean sea level (1.0 by default).
 pub fn height_scale() -> f64 {
     resolve_height().unwrap_or_else(|e| panic!("groundscale: {e:#}"))
 }

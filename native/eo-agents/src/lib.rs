@@ -25,13 +25,16 @@ pub mod catalog;
 pub mod creatures; // (`--npc-life` dogs, `--pigeons`) animals skinned from clip sets of their own (`CLASS_CREATURE`)
 pub mod feed;
 pub mod gait;
+pub mod human_dna; // (`--npc-hero`, `--player-dna`) the unified digital-human pack: identities, skins, wardrobe, strand grooms
 pub mod library;
+pub mod morphs; // (`--npc-hero`) the 67 facial blendshapes (ARKit + visemes) and the facial controller
 pub mod locomotion;
 pub mod motion;
 pub mod occupants;
 pub mod packed_glb; // people
 pub mod people;
 pub mod pose_edit; // the players' emotes, edited at the bake
+pub mod pose_pool; // (`--npc-hero`) the near-field live pose pool: IK, upper-body layers, car entry and exit, seated drivers
 pub mod props; // (`--npc-life`) socketed handheld props (bag, basket, cart, coffee, briefcase, phone, umbrella) and the companion dog
 pub mod remote; // other players' bodies (online)
 pub mod rig; // where a drawn body's head and hands are (name tags, the selfie's phone)
@@ -62,6 +65,33 @@ const _: () = assert!(std::mem::size_of::<AgentVertex>() == 32);
 
 pub const WHEEL_NONE: u32 = 0;
 pub const PART_DRIVER_DOOR: u32 = 9;
+pub const PART_PASSENGER_DOOR: u32 = 10;
+
+/// Explicit character material role packed in `AgentVertex::tag` bits 24..27
+/// and `AgentMaterial::flags` bits 27..30 (0 = unspecified/legacy roughness-band).
+pub const VERTEX_ROLE_SHIFT: u32 = 24;
+pub const VERTEX_ROLE_MASK: u32 = 0xf << VERTEX_ROLE_SHIFT;
+pub const M_ROLE_NONE: u32 = 0;
+pub const M_ROLE_FACE_SKIN: u32 = 1;
+pub const M_ROLE_BODY_SKIN: u32 = 2;
+pub const M_ROLE_LIPS: u32 = 3;
+pub const M_ROLE_SCLERA: u32 = 4;
+pub const M_ROLE_CORNEA_IRIS: u32 = 5;
+pub const M_ROLE_HAIR: u32 = 6;
+pub const M_ROLE_BROW_LASH: u32 = 7;
+pub const M_ROLE_TEETH: u32 = 8;
+pub const M_ROLE_CLOTH: u32 = 9;
+pub const M_ROLE_GEAR: u32 = 10;
+
+pub fn tag_with_role(material: u32, part: u32, role: u32) -> u32 {
+    (material & 0xffff) | ((part & 0xff) << 16) | ((role & 0xf) << VERTEX_ROLE_SHIFT)
+}
+
+#[inline]
+pub fn vertex_role(tag: u32) -> u32 {
+    (tag >> VERTEX_ROLE_SHIFT) & 0xf
+}
+
 
 pub fn tag(material: u32, wheel: u32) -> u32 {
     (material & 0xffff) | ((wheel & 0xff) << 16)
@@ -161,6 +191,17 @@ pub const AGENT_INCIDENT_SMOKE: u32 = 1 << 11;
 /// Incident debris cue (gated by `--traffic-incidents` and `--no-injury-fx`).
 pub const AGENT_INCIDENT_DEBRIS: u32 = 1 << 12;
 
+/// (`--npc-hero`) A person the hero renderer draws this frame: the crowd's cull
+/// leaves it out of the camera view and the first cascade (eo-render
+/// agents_cull.wgsl `AG_HERO_CLAIMED`, compiled in only with the hero), set by
+/// `AgentsGpu::upload_with_heroes` on the uploaded copy alone. Every bit of
+/// `GpuAgent::flags` has a use already; this one is the simulation's
+/// `FLAG_HORN`, which only a car carries and no shader reads, and the cull
+/// reads the claim on a person only.
+pub const AGENT_HERO_CLAIMED: u32 = 1 << 15;
+const _: () = assert!(AGENT_HERO_CLAIMED == eo_sim::output::FLAG_HORN as u32);
+const _: () = assert!(AGENT_HERO_CLAIMED & (eo_sim::output::FLAG_PARTY | eo_sim::output::FLAG_PARTY_SLOT_MASK | eo_sim::output::FLAG_CROSSING | eo_sim::output::FLAG_KERB_WAIT) as u32 == 0);
+
 /// The player (or the player's car): drawn whatever its distance (no cap demotion).
 pub const AGENT_PLAYER: u32 = 1 << 16;
 /// Turn signal lamps lit this frame (the blink is decided on the CPU clock).
@@ -246,6 +287,228 @@ pub const M_RIM: u32 = 1 << 16;
 /// ground under it by the share of its light one box of a body takes away
 /// (eo-render `agents_draw.wgsl` `ag_contact`). Above `vehicles::M_ROLE_MASK` (bits 20..23).
 pub const M_CONTACT: u32 = 1 << 24;
+/// Person material has a dedicated 1K/2K HD head & hair layer in `Library::hd_heads`.
+pub const M_HERO_HEAD: u32 = 1 << 25;
+/// Person material belongs to a dedicated Hero Close-Up Cast mesh (`--people-hero-cast`).
+pub const M_HERO_CAST: u32 = 1 << 26;
+/// Explicit character material role (`M_ROLE_*`) stored in `AgentMaterial::flags` bits 27..30.
+pub const M_PERSON_ROLE_SHIFT: u32 = 27;
+pub const M_PERSON_ROLE_MASK: u32 = 0xf << M_PERSON_ROLE_SHIFT;
+
+// ------------------------------------------------------------------ Hero GPU contract
+
+/// Maximum simultaneous near-field live-posed hero NPCs.
+pub const HERO_MAX_SLOTS: usize = 64;
+/// Core facial blendshapes: 15 speech visemes (`AA_VI_*`) + 52 ARKit shapes (`AK_*`).
+pub const HERO_MORPH_COUNT: usize = 67;
+/// Padded morph weight stride per hero slot (17 x vec4<f32> = 68 floats, 16-byte aligned).
+pub const HERO_MORPH_WEIGHTS: usize = 68;
+/// Joint stride per live-pose slot in `HeroFrameOutput::live_bones` (384 vec4<f32> = 6144 B/slot).
+pub const HERO_MAX_JOINTS: usize = 128;
+
+/// `HeroVertexExtra::attrs[3]` bit flags above the low 4-bit `M_ROLE_*`.
+pub const HERO_ATTR_HAS_HD_UV: u8 = 0x10;
+pub const HERO_ATTR_IS_CORNEA: u8 = 0x20;
+/// Set on `Class::Body` vertices whose `hd_uv` samples native 1K/2K `body_albedo`/`body_normal`.
+pub const HERO_ATTR_IS_HD_BODY: u8 = 0x40;
+/// Set on synthesized 3D micro-groom hair/brow/lash strands (ribbon UV in `hd_uv`, subtype in `attrs[0]`).
+pub const HERO_ATTR_MICRO_GROOM: u8 = 0x80;
+
+/// Synthesized 3D micro-groom strand subtype packed into `HeroVertexExtra::attrs[0]`
+/// whenever `HERO_ATTR_MICRO_GROOM` is set.
+pub const HERO_GROOM_NONE: u8 = 0;
+pub const HERO_GROOM_FLYAWAY: u8 = 1;
+pub const HERO_GROOM_EYEBROW: u8 = 2;
+pub const HERO_GROOM_EYELASH: u8 = 3;
+/// Individual slanted 3D male facial stubble whisker blades (`M_ROLE_BROW_LASH`, `attrs[2]` = salt-and-pepper seed).
+pub const HERO_GROOM_STUBBLE: u8 = 4;
+/// Layered curved 3D cranial hair strand cards (`M_ROLE_HAIR`, `hd_uv` sampling 8-column 2K `hair-strands-atlas.png`).
+pub const HERO_GROOM_SCALP_CARD: u8 = 5;
+/// Wet lower-eyelid tear meniscus & inner lacrimal caruncle ribbon (`M_ROLE_CORNEA_IRIS | HERO_ATTR_IS_CORNEA`).
+pub const HERO_GROOM_TEAR_MENISCUS: u8 = 6;
+/// Baked hair-card fallback on Unified DNA LOD0 (`M_ROLE_HAIR`); hidden `< 15.5 m` when GPU 3D strands are active.
+pub const HERO_GROOM_DNA_CARD_LOD: u8 = 7;
+
+/// `HeroInstanceData::rig_info[3]` bit flags.
+pub const HERO_FLAG_MORPHS: u32 = 1 << 0;
+pub const HERO_FLAG_HD_HEAD: u32 = 1 << 1;
+pub const HERO_FLAG_HERO_CAST: u32 = 1 << 2;
+pub const HERO_FLAG_SEATED: u32 = 1 << 3;
+pub const HERO_EYE_COLOR_SHIFT: u32 = 4;
+pub const HERO_EYE_COLOR_MASK: u32 = 0xf << HERO_EYE_COLOR_SHIFT;
+pub const HERO_FLAG_IN_BORE: u32 = 1 << 8;
+/// Male avatar flag for subtle lower-jaw/upper-lip cool chromophore & stubble micro-relief.
+pub const HERO_FLAG_IS_MALE: u32 = 1 << 9;
+/// Dominant upper-body cloth fabric weave hint (`0=cotton, 1=knit, 2=denim, 3=wool`).
+pub const HERO_CLOTH_KIND_SHIFT: u32 = 10;
+pub const HERO_CLOTH_KIND_MASK: u32 = 0x3 << HERO_CLOTH_KIND_SHIFT;
+pub const HERO_CLOTH_COTTON: u32 = 0;
+pub const HERO_CLOTH_KNIT: u32 = 1;
+pub const HERO_CLOTH_DENIM: u32 = 2;
+pub const HERO_CLOTH_WOOL: u32 = 3;
+/// Set when `hd_heads[hd_layer]` includes native 1K/2K `body_albedo_bc3` & `body_normal_bc5`.
+pub const HERO_FLAG_HAS_HD_BODY: u32 = 1 << 12;
+/// Age / wrinkle maturity tier in bits `13..14` (`0=young, 1=adult, 2=mature, 3=elder`).
+pub const HERO_AGE_SHIFT: u32 = 13;
+pub const HERO_AGE_MASK: u32 = 0x3 << HERO_AGE_SHIFT;
+/// Enables 3D volumetric jaw/chin/upper-lip facial stubble shells on male heroes.
+pub const HERO_FLAG_STUBBLE: u32 = 1 << 15;
+/// Enables subtle organic nose-bridge & upper-cheek sun-freckles in `people_hero_skin.wgsl`.
+pub const HERO_FLAG_FRECKLES: u32 = 1 << 16;
+/// Set on Unified Digital-Human DNA citizens (Player == every NPC; 4K skin/wrinkle maps, cloth sway, GPU 3D strands).
+pub const HERO_FLAG_HUMAN_DNA: u32 = 1 << 17;
+/// Sampled cheek skin melanin index in bits `24..31` (`0` = fairest pale .. `255` = deepest melanin).
+pub const HERO_MELANIN_SHIFT: u32 = 24;
+pub const HERO_MELANIN_MASK: u32 = 0xff << HERO_MELANIN_SHIFT;
+
+/// `.eohair` strand groom kind values (`#207` locked binary spec).
+pub const EOHAIR_KIND_SCALP: u32 = 0;
+pub const EOHAIR_KIND_EYEBROW: u32 = 1;
+pub const EOHAIR_KIND_EYELASH: u32 = 2;
+pub const EOHAIR_KIND_STUBBLE: u32 = 3;
+pub const EOHAIR_KIND_BEARD: u32 = 4;
+
+/// One `.eohair` strand descriptor (32 bytes, GPU-ready, sorted ascending by `lod_priority`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, Pod, Zeroable, PartialEq)]
+pub struct EoHairStrand {
+    /// 0-based triangle index in canonical LOD0 `prim 0` (`dna_face_skin`).
+    pub tri_idx: u32,
+    /// Barycentric weight for triangle vertex 0 (`w2 = 1.0 - bary_u - bary_v`).
+    pub bary_u: f32,
+    /// Barycentric weight for triangle vertex 1.
+    pub bary_v: f32,
+    /// Strand root radius in metres (shader clamps minimum screen coverage >= 1 px).
+    pub root_radius: f32,
+    /// Strand tip radius in metres.
+    pub tip_radius: f32,
+    /// Stiffness `[0..1]` (`1.0` = rigid stubble/lash, `0.15` = flowing long hair).
+    pub stiffness: f32,
+    /// Packed `[0..15]=clump_id, [16..23]=seed, [24..31]=melanin_var (128=neutral)`.
+    pub clump_seed_mel: u32,
+    /// Spatially stratified `[0..1)` LOD thinning key (pre-sorted ascending).
+    pub lod_priority: f32,
+}
+const _: () = assert!(std::mem::size_of::<EoHairStrand>() == 32);
+
+/// Cooked `.eohair` GPU 3D strand groom stored in `Library::strand_grooms`.
+#[derive(Clone, Debug, Default)]
+pub struct HeroStrandGroom {
+    pub id: String,
+    /// `EOHAIR_KIND_*` (`0=scalp_hair, 1=eyebrow, 2=eyelash, 3=facial_stubble, 4=facial_beard`).
+    pub kind: u32,
+    pub flags: u32,
+    pub strand_count: u32,
+    pub verts_per_strand: u32,
+    pub attach_prim_idx: u32,
+    pub attach_tri_count: u32,
+    pub aabb_min: [f32; 3],
+    pub aabb_max: [f32; 3],
+    pub default_color_lin: [f32; 3],
+    pub strands: Vec<EoHairStrand>,
+    /// Flattened `(ox, oy, oz, t)` control vertices in root triangle `(T, B, N)` frame (`strand_count * verts_per_strand`).
+    pub control_verts: Vec<[f32; 4]>,
+}
+
+/// Per-frame GPU 3D strand draw instance emitted in `HeroFrameOutput::strand_instances` (32 bytes, Pod).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, Pod, Zeroable, PartialEq)]
+pub struct HeroStrandInstance {
+    /// Index into `HeroFrameOutput::instances` (`0..HERO_MAX_SLOTS`).
+    pub hero_slot: u32,
+    /// Index into `Library::strand_grooms`.
+    pub groom_id: u32,
+    /// First index in `Library::indices` of `prim 0` (`dna_face_skin`), vertex indices relative to `base_vertex`.
+    pub face_first_index: u32,
+    /// Low 4 bits = `EOHAIR_KIND_*` (`0..=4`), remaining bits reserved.
+    pub flags: u32,
+    /// Linear RGB hair/brow/lash/beard tint (`xyz`) + root-to-tip melanin gradient (`w`, `0..1`).
+    pub color_tint: [f32; 4],
+}
+const _: () = assert!(std::mem::size_of::<HeroStrandInstance>() == 32);
+
+/// Per-vertex hero extension record (16 bytes), 1:1 with `Library::vertices` when hero cooking is enabled.
+/// Keeps `AgentVertex` at 32 bytes so the default crowd pipeline pays zero cost.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, Pod, Zeroable, PartialEq)]
+pub struct HeroVertexExtra {
+    /// Smooth orthonormal MikkTSpace-style vertex tangent: snorm8 xyz + handedness sign w (+127 or -127).
+    pub tangent: [i8; 4],
+    /// `[0]`: baked local skin thickness 0..255 (thin ears/nostrils/lips near 0, cranium near 255).
+    /// `[1]`: hair root-to-tip (0=root, 255=tip) or facial zone oiliness (0..255).
+    /// `[2]`: hair strand ID (0..255) or vertex cavity/AO (0..255).
+    /// `[3]`: low 4 bits = `M_ROLE_*` (0..15) | `0x10` has_hd_uv | `0x20` is_cornea_shell.
+    pub attrs: [u8; 4],
+    /// Native un-packed 1K/2K head/hair UV (unorm16x2, 0..65535 -> 0..1).
+    pub hd_uv: [u16; 2],
+    /// Index into `Library::morph_headers` (`u32::MAX` if this vertex has no morph targets).
+    pub morph_vertex: u32,
+}
+const _: () = assert!(std::mem::size_of::<HeroVertexExtra>() == 16);
+
+/// Per-morphed-vertex sparse delta range (8 bytes) into `Library::morph_deltas`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, Pod, Zeroable, PartialEq)]
+pub struct HeroMorphHeader {
+    pub delta_offset: u32,
+    pub delta_count: u32,
+}
+const _: () = assert!(std::mem::size_of::<HeroMorphHeader>() == 8);
+
+/// One sparse fp16 morph target delta (16 bytes), directly unpacked via WGSL `unpack2x16float`.
+/// - `shape_and_dx`: low 16 bits = shape index (`0..66`), high 16 bits = fp16 `dx`
+/// - `dy_dz`: low 16 bits = fp16 `dy`, high 16 bits = fp16 `dz`
+/// - `dnx_dny`: low 16 bits = fp16 `dnx`, high 16 bits = fp16 `dny`
+/// - `dnz_pad`: low 16 bits = fp16 `dnz`, high 16 bits = 0
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, Pod, Zeroable, PartialEq)]
+pub struct HeroMorphDelta {
+    pub shape_and_dx: u32,
+    pub dy_dz: u32,
+    pub dnx_dny: u32,
+    pub dnz_pad: u32,
+}
+const _: () = assert!(std::mem::size_of::<HeroMorphDelta>() == 16);
+
+/// Per-frame GPU descriptor for one active near-field Hero NPC (128 bytes, 16-byte aligned).
+/// Consumed by `eo-render`'s `people_skin_morph.wgsl` and `people_hero_{skin,eye,hair}.wgsl`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, Pod, Zeroable, PartialEq)]
+pub struct HeroInstanceData {
+    /// World position (xyz) and uniform scale (w).
+    pub pos_scale: [f32; 4],
+    /// World orientation quaternion (x, y, z, w).
+    pub rot: [f32; 4],
+    /// `[base_vertex, vert_count, dyn_vb_offset, ag_agent_index]`.
+    pub mesh_slice: [u32; 4],
+    /// `[live_slot, joint_count, hd_layer, flags]`.
+    pub rig_info: [u32; 4],
+    /// `[flush (-0.5..1), pupil (0..1), brow_wrinkle (0..1), smile_wrinkle (0..1)]`.
+    pub physiology: [f32; 4],
+    /// `[world_target_x, world_target_y, world_target_z, blink (0..1)]`.
+    pub eye_target: [f32; 4],
+    /// `[inertia_x, inertia_y, inertia_z, wetness (0..1)]`.
+    pub hair_dynamics: [f32; 4],
+    /// `[hair_tint_r, hair_tint_g, hair_tint_b, blend (0..1)]`.
+    pub hair_tint: [f32; 4],
+}
+const _: () = assert!(std::mem::size_of::<HeroInstanceData>() == 128);
+
+/// Per-frame near-field hero payload emitted alongside `Vec<GpuAgent>` when live pose / hero rendering is enabled.
+#[derive(Clone, Debug, Default)]
+pub struct HeroFrameOutput {
+    /// Active near-field hero descriptors (at most `HERO_MAX_SLOTS`).
+    pub instances: Vec<HeroInstanceData>,
+    /// Live joint skinning matrices: `instances.len() * HERO_MAX_JOINTS * 3` `vec4<f32>` rows.
+    pub live_bones: Vec<[f32; 4]>,
+    /// Active morph weights: `instances.len() * HERO_MORPH_WEIGHTS` floats.
+    pub morph_weights: Vec<f32>,
+    /// Indices into `FeedOutput::agents` that are rendered by `people_hero` this frame.
+    pub crowd_dedup_indices: Vec<u32>,
+    /// Active GPU 3D strand hair/brow/lash/beard instances for Unified DNA heroes (empty on Rocketbox/`medium`).
+    pub strand_instances: Vec<HeroStrandInstance>,
+}
+
 
 /// sRGB byte to linear.
 pub fn srgb_to_linear(c: f32) -> f32 {

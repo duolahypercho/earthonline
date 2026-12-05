@@ -1,0 +1,32 @@
+{
+  "url": "/assets/ocean/fish-life.glb",
+  "bytes": 1377300,
+  "sha256": "4da324faf4395763ebfdf7eff8bae34f3b388e393f3c250695b5bcd6da3ba3bd",
+  "source": "scripts/blender-ocean/build_fish_life.py",
+  "sourceSha256": "5368170d11013ac450da682745d5f3469f5281a73ed08b5242355082338731b9",
+  "author": "Earth Online contributors",
+  "license": "Project license (LICENSE)",
+  "builder": "scripts/blender-ocean/build_fish_life.py",
+  "blender": "5.3.0",
+  "species": [
+    "black-and-yellow-rockfish",
+    "black-rockfish",
+    "blue-rockfish",
+    "cabezon",
+    "gopher-rockfish",
+    "harbor-seal",
+    "kelp-greenling-f",
+    "kelp-greenling-m",
+    "kelp-rockfish",
+    "lingcod",
+    "painted-greenling",
+    "pile-perch",
+    "striped-seaperch"
+  ],
+  "references": [
+    "Miller, D.J. and Lea, R.N. 1972. Guide to the Coastal Marine Fishes of California. CDFG Fish Bulletin 157",
+    "Love, M.S., Yoklavich, M. and Thorsteinson, L. 2002. The Rockfishes of the Northeast Pacific. UC Press",
+    "NOAA Fisheries, Harbor Seal species profile (Phoca vitulina richardii: adults 1.5-1.8 m)"
+  ],
+  "description": "Original procedural reef and kelp-bed fish (rockfishes, surfperches, greenlings, lingcod, cabezon) and a harbor seal at three levels of detail, with vertex pigments. No third-party texture or geometry."
+}

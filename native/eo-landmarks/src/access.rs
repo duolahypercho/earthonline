@@ -80,10 +80,144 @@ pub struct Stop {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Lift {
     pub id: String,
-    /// What the prompt names ("Coit Tower gallery").
+    /// What the prompt names the top floor ("Coit Tower gallery"), and the bottom one ("street").
     pub name: String,
+    pub bottom_name: String,
     pub bottom: Stop,
     pub top: Stop,
+    /// The car's rated speed, m/s, and its acceleration, m/s² (`Lift::rated`).
+    pub speed: f64,
+    pub accel: f64,
+    /// Landing doors at its stops (a station's lift in its shaft); none: the car alone (a tower's).
+    pub landing_doors: bool,
+}
+
+/// A lift's car (eo-player lift.rs rides it): it stands behind its stop, its doors' line `CAR_SILL_M` behind the
+/// stop's feet (INFERRED: a person waits about a metre from a lift's doors, clear of them as they open); inside
+/// `CAR_WIDTH_M` across, `CAR_DEPTH_M` deep and `CAR_HEIGHT_M` high, its two centre-opening doors `CAR_DOOR_M`
+/// wide in all and `CAR_DOOR_H_M` high (INFERRED: a transit lift's stretcher-sized car with a 42 in door, as the
+/// station's reference shows its doors: brushed stainless, a narrow vision panel each).
+pub const CAR_SILL_M: f64 = 0.9;
+pub const CAR_WIDTH_M: f64 = 2.0;
+pub const CAR_DEPTH_M: f64 = 1.6;
+pub const CAR_HEIGHT_M: f64 = 2.35;
+pub const CAR_DOOR_M: f64 = 1.1;
+pub const CAR_DOOR_H_M: f64 = 2.13;
+
+impl Stop {
+    /// Its car's floor middle (`CAR_SILL_M`), the way out of the car (unit, plan) and to its right.
+    pub fn car(&self) -> (V3, [f64; 2], [f64; 2]) {
+        let f = dir_of(self.heading_deg);
+        let back = CAR_SILL_M + CAR_DEPTH_M * 0.5;
+        ([self.feet[0] - f[0] * back, self.feet[1], self.feet[2] - f[1] * back], f, [-f[1], f[0]])
+    }
+}
+
+impl Lift {
+    /// A lift from the street to a deck, its car rated for its rise.
+    pub fn new(id: &str, name: &str, bottom: Stop, top: Stop) -> Self {
+        let (speed, accel) = Self::rated(top.feet[1] - bottom.feet[1]);
+        Self { id: id.into(), name: name.into(), bottom_name: "street".into(), bottom, top, speed, accel, landing_doors: false }
+    }
+
+    /// The car and its two door panels as structures (`access:<id>:lift-car`, `:lift-door-l`, `:lift-door-r`),
+    /// modelled at the bottom stop with the doors shut; the host moves and opens them on a ride (eo-app lifts.rs)
+    /// and keeps them out of sight between rides. Each carries a speck at the top stop's car, so its bounds hold
+    /// the whole travel. With `landing_doors`, the doors at each stop not already doored (`doored`, plan and
+    /// height): `access:<id>:lift-landing-l:<k>` and `-r`.
+    pub fn car_structures(&self, doored: &mut Vec<V3>) -> Vec<Structure> {
+        let (c, f, r) = self.bottom.car();
+        let (top_c, _, _) = self.top.car();
+        let at = |o: V3, x: f64, z: f64, y: f64| -> V3 { [o[0] + r[0] * x + f[0] * z, o[1] + y, o[2] + r[1] * x + f[1] * z] };
+        let (hw, hd, h, dw, dh) = (CAR_WIDTH_M * 0.5, CAR_DEPTH_M * 0.5, CAR_HEIGHT_M, CAR_DOOR_M * 0.5, CAR_DOOR_H_M);
+        let steel: Rgb = [0.74, 0.74, 0.76];
+        let speck = |m: &mut MeshArrays| {
+            for p in [top_c, c] {
+                let q = [p[0], p[1] + h, p[2]];
+                m.tri(q, q, q, steel);
+            }
+        };
+        let wall = 0.05;
+        let mut car = MeshArrays::new(&format!("access:{}:lift-car", self.id));
+        // the back and the sides, floor to ceiling (boxes: seen from in the car and out in the shaft)
+        car.beam(at(c, -hw, -hd - wall * 0.5, h * 0.5), at(c, hw, -hd - wall * 0.5, h * 0.5), wall, h, steel);
+        for x in [-hw - wall * 0.5, hw + wall * 0.5] {
+            car.beam(at(c, x, -hd, h * 0.5), at(c, x, hd, h * 0.5), wall, h, steel);
+        }
+        // the front either side of the doors, and the header over them
+        for (x0, x1) in [(-hw, -dw), (dw, hw)] {
+            car.beam(at(c, x0, hd + wall * 0.5, h * 0.5), at(c, x1, hd + wall * 0.5, h * 0.5), wall, h, steel);
+        }
+        car.beam(at(c, -dw, hd + wall * 0.5, (dh + h) * 0.5), at(c, dw, hd + wall * 0.5, (dh + h) * 0.5), wall, h - dh, steel);
+        // the floor (a dark rubber tile), the ceiling and its light panel, a handrail on three walls
+        car.beam(at(c, 0.0, -hd, -0.03), at(c, 0.0, hd, -0.03), CAR_WIDTH_M, 0.06, [0.12, 0.12, 0.12]);
+        car.beam(at(c, 0.0, -hd, h + 0.03), at(c, 0.0, hd, h + 0.03), CAR_WIDTH_M, 0.06, steel);
+        car.beam(at(c, 0.0, -hd + 0.25, h - 0.02), at(c, 0.0, hd - 0.25, h - 0.02), CAR_WIDTH_M - 0.5, 0.02, [0.97, 0.97, 0.95]);
+        car.beam(at(c, -hw + 0.05, -hd + 0.06, 0.9), at(c, hw - 0.05, -hd + 0.06, 0.9), 0.04, 0.04, steel);
+        for x in [-hw + 0.06, hw - 0.06] {
+            car.beam(at(c, x, -hd + 0.06, 0.9), at(c, x, hd - 0.2, 0.9), 0.04, 0.04, steel);
+        }
+        // (a vertical member's section turned to the car: its width across the car, its depth out of it)
+        let out3 = Some([f[0], 0.0, f[1]]);
+        // the car operating panel on the front return beside the doors: dark, with a column of lit buttons; a
+        // brushed kick plate round the foot of the walls; over the doors, the floor indicator (dark, a lit band)
+        car.beam_up(at(c, dw + 0.22, hd - 0.012, 0.95), at(c, dw + 0.22, hd - 0.012, 1.5), 0.22, 0.012, [0.05, 0.05, 0.06], out3);
+        for k in 0..5 {
+            let y = 1.02 + k as f64 * 0.09;
+            car.beam_up(at(c, dw + 0.22, hd - 0.02, y), at(c, dw + 0.22, hd - 0.02, y + 0.04), 0.045, 0.01, [0.98, 0.92, 0.72], out3);
+        }
+        car.beam(at(c, -hw + 0.01, -hd + 0.01, 0.12), at(c, hw - 0.01, -hd + 0.01, 0.12), 0.012, 0.24, [0.42, 0.42, 0.44]);
+        for x in [-hw + 0.01, hw - 0.01] {
+            car.beam(at(c, x, -hd + 0.01, 0.12), at(c, x, hd - 0.01, 0.12), 0.012, 0.24, [0.42, 0.42, 0.44]);
+        }
+        car.beam(at(c, -0.3, hd - 0.012, dh + 0.11), at(c, 0.3, hd - 0.012, dh + 0.11), 0.012, 0.12, [0.04, 0.04, 0.05]);
+        car.beam(at(c, -0.12, hd - 0.02, dh + 0.11), at(c, 0.12, hd - 0.02, dh + 0.11), 0.01, 0.05, [0.95, 0.55, 0.15]);
+        speck(&mut car);
+        let door = |name: String, x: f64, o: V3, y_front: f64| {
+            let mut d = MeshArrays::new(&name);
+            // a panel, its narrow vision panel (dark glass) on its face both ways, standing up (its section turned to
+            // the doors: across them and out of them)
+            d.beam(at(o, x - dw * 0.5, y_front, dh * 0.5), at(o, x + dw * 0.5, y_front, dh * 0.5), 0.035, dh, steel);
+            for side in [1.0, -1.0] {
+                let z = y_front + side * 0.019;
+                d.beam_up(at(o, x, z, dh * 0.39), at(o, x, z, dh * 0.81), 0.11, 0.006, [0.04, 0.05, 0.06], Some([f[0], 0.0, f[1]]));
+            }
+            d
+        };
+        let mut out = vec![Structure { name: car.name.clone(), cast: false, footway: false, kit: None, material: plain_material(0.4, 0.3, "facade-metal"), mesh: car.freeze() }];
+        for (side, x) in [("l", -dw * 0.5), ("r", dw * 0.5)] {
+            let mut d = door(format!("access:{}:lift-door-{side}", self.id), x, c, hd - 0.03);
+            speck(&mut d);
+            out.push(Structure { name: d.name.clone(), cast: false, footway: false, kit: None, material: plain_material(0.4, 0.3, "facade-metal"), mesh: d.freeze() });
+        }
+        if self.landing_doors {
+            for stop in [&self.bottom, &self.top] {
+                let (sc, _, _) = stop.car();
+                if doored.iter().any(|q| (q[0] - sc[0]).hypot(q[2] - sc[2]) < 0.3 && (q[1] - sc[1]).abs() < 0.3) {
+                    continue;
+                }
+                let k = doored.len();
+                doored.push(sc);
+                for (side, x) in [("l", -dw * 0.5), ("r", dw * 0.5)] {
+                    let d = door(format!("access:{}:lift-landing-{side}:{k}", self.id), x, sc, hd + wall + 0.04);
+                    out.push(Structure { name: d.name.clone(), cast: true, footway: false, kit: None, material: plain_material(0.4, 0.3, "facade-metal"), mesh: d.freeze() });
+                }
+            }
+        }
+        out
+    }
+
+    /// A passenger car's rated speed for its rise and its acceleration (INFERRED: the trade's usual speeds, a
+    /// low-rise car 1 m/s, a mid-rise 2.5, a high-rise 5, a supertall's shuttle 8; 1 m/s², the comfort limit).
+    pub fn rated(rise: f64) -> (f64, f64) {
+        let speed = match rise.abs() {
+            r if r < 25.0 => 1.0,
+            r if r < 75.0 => 2.5,
+            r if r < 200.0 => 5.0,
+            _ => 8.0,
+        };
+        (speed, 1.0)
+    }
 }
 
 /// Building prisms of the collision world whose footprint centroid lies within
@@ -126,6 +260,78 @@ pub struct Deck {
     /// An enclosed deck's room for the camera meter (eo-render
     /// deck_rooms.rs); None for an open-air deck.
     pub interior: Option<Interior>,
+    /// Where the ground and the street surface are opened over the deck (a
+    /// station's stairwells down from the sidewalk).
+    pub openings: Vec<GroundOpening>,
+    /// Where the deck runs under the ground (`Underground`).
+    pub underground: Vec<Underground>,
+    /// The running escalators (`Conveyor`): what carries a body standing on them, and moves their steps.
+    pub conveyors: Vec<Conveyor>,
+}
+
+/// A running escalator: its belt along a run of the walk (plan metres), the path its step noses follow
+/// (level from `s0` to `s_top`, down at `tan` to `s_foot`, level to `s1`) and its speed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Conveyor {
+    /// The run's origin (the walk line's street or upper end) and its unit direction down the run.
+    pub p: [f64; 2],
+    pub u: [f64; 2],
+    /// Across the run (to its right, looking down it): the belt's middle and its half width.
+    pub x: f64,
+    pub half: f64,
+    /// Along the run: the steps' first and last (under the floor plates), the incline's top and foot.
+    pub s0: f64,
+    pub s1: f64,
+    pub s_top: f64,
+    pub s_foot: f64,
+    /// The landings' heights; the incline (rise over run); the steps' pitch along the run.
+    pub top_y: f64,
+    pub floor_y: f64,
+    pub tan: f64,
+    pub pitch: f64,
+    /// Along the incline, m/s: positive down the run, negative up it.
+    pub speed: f64,
+}
+
+impl Conveyor {
+    /// The step noses' path height at `s` along the run.
+    pub fn y_at(&self, s: f64) -> f64 {
+        (self.top_y - (s - self.s_top).max(0.0) * self.tan).max(self.floor_y)
+    }
+
+    /// The belt's velocity (m/s, world x y z) under a body at `feet`, if it stands on the belt.
+    pub fn velocity_at(&self, feet: V3) -> Option<V3> {
+        let d = [feet[0] - self.p[0], feet[2] - self.p[1]];
+        let s = d[0] * self.u[0] + d[1] * self.u[1];
+        let x = -d[0] * self.u[1] + d[1] * self.u[0];
+        if !(self.s0..=self.s1).contains(&s) || (x - self.x).abs() > self.half || (feet[1] - self.y_at(s)).abs() > 0.45 {
+            return None;
+        }
+        // along the path at the incline's pace (speed x cos): the steps advance one pitch along the run in the
+        // same time on the landings and the incline (eo-render escalators.rs), so the body keeps to its step
+        let h = 1.0 / (1.0 + self.tan * self.tan).sqrt();
+        let v = if (self.s_top..self.s_foot).contains(&s) { -self.tan * h } else { 0.0 };
+        Some([self.u[0] * h * self.speed, v * self.speed, self.u[1] * h * self.speed])
+    }
+}
+
+/// An opening in the ground and the street surface over a deck: its plan
+/// ring (game metres) and the floor under it (what the ground's height
+/// queries answer inside it).
+#[derive(Clone, Debug, PartialEq)]
+pub struct GroundOpening {
+    pub ring: Vec<[f64; 2]>,
+    pub floor_y: f64,
+}
+
+/// A region where a deck runs under the ground: a body in it under the
+/// terrain stands on the deck's floors (eo-player's floor clamp lets it be
+/// under the ground there, and only there).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Underground {
+    pub ring: Vec<[f64; 2]>,
+    pub y0: f64,
+    pub y1: f64,
 }
 
 /// An enclosed deck's room as the camera meter sees it: the plan ring and
@@ -154,7 +360,15 @@ impl AccessSet {
     /// the same decks bit for bit (a server and its clients build it apart).
     pub fn build(height_at: &dyn Fn(f64, f64) -> Option<f64>) -> Self {
         let js = LandmarksJs::get();
-        let decks = vec![coit(js, height_at), salesforce(js, height_at), transamerica(js, height_at), golden_gate_sidewalk(js, height_at), golden_gate_tower(js, height_at), bay_bridge_tower(js, height_at), sutro(js, height_at), city_hall(js, height_at)];
+        let mut decks = vec![coit(js, height_at), salesforce(js, height_at), transamerica(js, height_at), golden_gate_sidewalk(js, height_at), golden_gate_tower(js, height_at), bay_bridge_tower(js, height_at), sutro(js, height_at), city_hall(js, height_at)];
+        // the underground stations (`--subway`, opt-in: subway_deck.rs), on the same ground
+        if crate::features::subway() {
+            let built = crate::subway::station("Embarcadero").and_then(|s| crate::subway_deck::build(s, crate::subway::dimensions()?, &|x, z| height_at(x, z).unwrap_or(0.0)));
+            match built {
+                Ok(b) => decks.push(b.deck),
+                Err(e) => eprintln!("subway: Embarcadero station not built ({e:#})"),
+            }
+        }
         Self { decks }
     }
 
@@ -200,7 +414,7 @@ struct Part {
     bake: bool,
 }
 
-struct B {
+pub(crate) struct B {
     id: &'static str,
     parts: Vec<Part>,
     walk: Vec<Tri>,
@@ -275,10 +489,30 @@ fn finish(key: &str) -> (Material, bool) {
         // reflection (a honed floor's roughness about 0.25 to 0.3), its pour
         // mottle in the vertex colour (`mottled`), not the formed concrete's scan.
         "slab" => plain_material(0.28, 0.0, "facade-masonry"),
-        // Brushed aluminium mullions and frames (anodised, INFERRED).
-        "mullion" => plain_material(0.38, 0.85, "facade-metal"),
+        // Dark architectural anodised bronze mullions and frames (matte satin, no mirror sky patches).
+        "mullion" => plain_material(0.62, 0.25, "facade-metal"),
         // Lit diffuser panels and signs (INFERRED).
         "fixtures" => plain_material(0.6, 0.0, "facade-masonry"),
+        // A station's street wells (subway_well.rs), as the street-entrance references show them:
+        // smooth cast concrete walls (each pour's tone and the grime along the steps the vertex colour's: the
+        // landmark surfaces lay their joints and blocks in plan, diagonal or as masonry on a well at 45 degrees);
+        "well-wall" => plain_material(0.9, 0.0, "facade-masonry"),
+        // the coping's pale granite (precast's trim grain: no panels);
+        "granite" => Material { surface: Some("precast".into()), surface_options: Some(serde_json::json!({ "bayM": 0.0, "storeyM": 0.0 })), ..plain_material(0.62, 0.0, "facade-masonry") },
+        // broom-finished concrete steps and landings (their pour mottle in the vertex colour, as the slab's);
+        "well-floor" => plain_material(0.82, 0.0, "facade-masonry"),
+        // brushed stainless balustrades, plates, posts and gates; the escalators' cast aluminium steps (INFERRED:
+        // a brushed panel's grain scatters as much as it mirrors, and the city's reflections down a well are the
+        // sky's, not the lit walls' the references show in them: partly metal, so they read silver, not black);
+        "stainless" => plain_material(0.4, 0.3, "facade-metal"),
+        // the escalator's steps as one part (the city's vertex shader runs them along the belt): cast aluminium
+        // treads and cleated risers, the yellow demarcation in the vertex colour
+        "esc-steps" => plain_material(0.5, 0.15, "facade-metal"),
+        "aluminium" => plain_material(0.5, 0.15, "facade-metal"),
+        // the street railing's dark bronze; the handrails' rubber; safety-yellow paint.
+        "bronze" => plain_material(0.45, 0.8, "facade-metal"),
+        "rubber" => plain_material(0.6, 0.0, "facade-masonry"),
+        "paint" => plain_material(0.55, 0.0, "facade-masonry"),
         // A glazed pane (eo-render landmarks.rs DRAW_GLASS_PANE): smooth float glass.
         "glass" => Material { draw: Some("glass-pane".into()), surface_options: Some(serde_json::json!({ "opacity": GLASS_OPACITY })), ..plain_material(0.06, 0.0, "facade-glass") },
         _ => plain_material(0.85, 0.0, "facade-masonry"),
@@ -287,11 +521,11 @@ fn finish(key: &str) -> (Material, bool) {
 }
 
 impl B {
-    fn new(id: &'static str) -> Self {
+    pub(crate) fn new(id: &'static str) -> Self {
         Self { id, parts: vec![], walk: vec![], barrier: vec![], lights: vec![], room: None, vantage: None, bounds: None }
     }
 
-    fn part(&mut self, key: &'static str, bake: bool) -> &mut MeshArrays {
+    pub(crate) fn part(&mut self, key: &'static str, bake: bool) -> &mut MeshArrays {
         if let Some(i) = self.parts.iter().position(|p| p.key == key && p.bake == bake) {
             return &mut self.parts[i].mesh;
         }
@@ -302,16 +536,26 @@ impl B {
     }
 
     /// An outside (open-sky) surface in finish `key`.
-    fn m(&mut self, key: &'static str) -> &mut MeshArrays {
+    /// Draw `other`'s parts in place of this builder's (its walk, barriers and lights kept).
+    pub(crate) fn draw_only(&mut self, other: B) {
+        self.parts = other.parts;
+    }
+
+    pub(crate) fn m(&mut self, key: &'static str) -> &mut MeshArrays {
         self.part(key, false)
     }
 
     /// An interior surface in finish `key`: it takes the room's baked sky visibility.
-    fn mi(&mut self, key: &'static str) -> &mut MeshArrays {
+    pub(crate) fn mi(&mut self, key: &'static str) -> &mut MeshArrays {
         self.part(key, true)
     }
 
-    fn walk_quad(&mut self, a: V3, b: V3, c: V3, d: V3) {
+    /// The room whose openings light the interior surfaces (`mi`) (access_sky.rs).
+    pub(crate) fn set_room(&mut self, room: Room) {
+        self.room = Some(room);
+    }
+
+    pub(crate) fn walk_quad(&mut self, a: V3, b: V3, c: V3, d: V3) {
         self.walk.push([a, b, c]);
         self.walk.push([a, c, d]);
     }
@@ -333,13 +577,13 @@ impl B {
     }
 
     /// A vertical collision wall from a to b between y0 and y1.
-    fn wall(&mut self, a: [f64; 2], b: [f64; 2], y0: f64, y1: f64) {
+    pub(crate) fn wall(&mut self, a: [f64; 2], b: [f64; 2], y0: f64, y1: f64) {
         self.barrier.push([[a[0], y0, a[1]], [b[0], y0, b[1]], [b[0], y1, b[1]]]);
         self.barrier.push([[a[0], y0, a[1]], [b[0], y1, b[1]], [a[0], y1, a[1]]]);
     }
 
     /// A collision wall over a sloping run: `lo` below and `hi` above each end's walking height.
-    fn wall_over(&mut self, a: V3, b: V3, lo: f64, hi: f64) {
+    pub(crate) fn wall_over(&mut self, a: V3, b: V3, lo: f64, hi: f64) {
         let (a0, a1, b0, b1) = ([a[0], a[1] - lo, a[2]], [a[0], a[1] + hi, a[2]], [b[0], b[1] - lo, b[2]], [b[0], b[1] + hi, b[2]]);
         self.barrier.push([a0, b0, b1]);
         self.barrier.push([a0, b1, a1]);
@@ -377,21 +621,45 @@ impl B {
     /// A warm-white lamp (3,000 K) at `pos`: `candela`, radiating as a point
     /// (the gather's point kind: a pendant or a wall lamp, INFERRED; a street
     /// lamp's cone is the street lamps' own photometry, which these are not).
-    fn lamp(&mut self, pos: V3, candela: f64, range: f64) {
+    pub(crate) fn lamp(&mut self, pos: V3, candela: f64, range: f64) {
         let base = [pos[0], pos[1] - 3.0, pos[2]];
         self.lights.push(crate::lights::light(pos, base, crate::lights::unit_luminance(crate::lights::WARM_WHITE_SRGB), candela, range, PI / 2.0, 0.0));
     }
 
     /// The deck, moved by `shift` (a landmark building's plan shift).
     #[allow(clippy::too_many_arguments)]
-    fn finish(self, name: &str, landmark: &str, lifts: Vec<Lift>, cuts: Vec<Cut>, view: Stop, view_pitch_deg: f64, deck_camera: (V3, V3), floor_y: f64, shift: [f64; 2]) -> Deck {
+    pub(crate) fn finish(self, name: &str, landmark: &str, lifts: Vec<Lift>, cuts: Vec<Cut>, view: Stop, view_pitch_deg: f64, deck_camera: (V3, V3), floor_y: f64, shift: [f64; 2]) -> Deck {
         let mv = |p: V3| [p[0] + shift[0], p[1], p[2] + shift[1]];
         let mut structures = Vec::new();
+        // the lifts where they stand (shifted), and their cars and doors (`Lift::car_structures`)
+        let lifts: Vec<Lift> = lifts.into_iter().map(|l| Lift { bottom: Stop { feet: mv(l.bottom.feet), ..l.bottom }, top: Stop { feet: mv(l.top.feet), ..l.top }, ..l }).collect();
+        let mut doored = vec![];
+        for l in &lifts {
+            if crate::features::lift_interior() {
+                // the levels the car's shaft serves (its operating panel's floor buttons): every stop of the lifts
+                // whose car stands where this one's does
+                let (c, _, _) = l.bottom.car();
+                let mut ys: Vec<f64> = vec![];
+                for o in lifts.iter().filter(|o| {
+                    let (oc, _, _) = o.bottom.car();
+                    (oc[0] - c[0]).hypot(oc[2] - c[2]) < 0.3
+                }) {
+                    for y in [o.bottom.feet[1], o.top.feet[1]] {
+                        if !ys.iter().any(|q| (q - y).abs() < 0.5) {
+                            ys.push(y);
+                        }
+                    }
+                }
+                structures.extend(l.finished_car_structures(&mut doored, ys.len()));
+            } else {
+                structures.extend(l.car_structures(&mut doored));
+            }
+        }
         let room = self.room.as_ref();
         let (mut sky_sum, mut sky_n) = (0.0f64, 0usize);
         for p in self.parts {
             let mut mesh = if p.bake { subdivided(&p.mesh, BAKE_EDGE_M).freeze() } else { p.mesh.freeze() };
-            if p.key == "slab" {
+            if p.key == "slab" || p.key == "well-floor" {
                 mottled(&mut mesh);
             }
             if let (true, Some(room)) = (p.bake, room) {
@@ -416,7 +684,7 @@ impl B {
             landmark: landmark.to_string(),
             walk: self.walk.iter().map(|t| t.map(mv)).collect(),
             barrier: self.barrier.iter().map(|t| t.map(mv)).collect(),
-            lifts: lifts.into_iter().map(|l| Lift { bottom: stop(l.bottom), top: stop(l.top), ..l }).collect(),
+            lifts,
             cuts: cuts.into_iter().map(|c| Cut { centre: [c.centre[0] + shift[0], c.centre[1] + shift[1]], ..c }).collect(),
             structures,
             lights: self
@@ -443,6 +711,9 @@ impl B {
                 }),
                 _ => None,
             },
+            openings: vec![],
+            underground: vec![],
+            conveyors: vec![],
         }
     }
 }
@@ -684,7 +955,7 @@ const SLAB_M: f64 = 0.3;
 /// 1933 cast-in-place shell), each a slightly different tone.
 const COIT_LIFT_M: f64 = 0.61;
 /// Segments of each round arch head.
-const ARCH_SEGS: usize = 10;
+const ARCH_SEGS: usize = 20;
 
 /// A small deterministic tone step per formwork lift: 0.94 to 1.04.
 fn lift_tone(k: i64, salt: u64) -> f64 {
@@ -772,18 +1043,19 @@ fn coit(js: &LandmarksJs, height_at: &dyn Fn(f64, f64) -> Option<f64>) -> Deck {
     for k in 0..arches {
         let a0 = (k as f64 + o0) / n * TAU;
         let a1 = (k as f64 + o1) / n * TAU;
-        let am = (a0 + a1) / 2.0;
         let a2 = (k as f64 + 1.0 + o0) / n * TAU;
-        let ap = (a1 + a2) / 2.0;
-        // the outer face (open sky) and the inner face (the gallery's).
+        // the outer face (open sky) and the inner face (the gallery's): 6 smooth angular facets per pier & sill
         for (r, lo, c, inside) in [(r1, bel0, outer_c, false), (r_in, floor - SLAB_M, inner_c, true)] {
             let m = if inside { b.mi("coit-concrete") } else { b.m("coit-concrete") };
-            // the pier to the next arch, in two facets.
-            for (u, w) in [(a1, ap), (ap, a2)] {
+            let pier_segs = 6usize;
+            for j in 0..pier_segs {
+                let u = a1 + (a2 - a1) * j as f64 / pier_segs as f64;
+                let w = a1 + (a2 - a1) * (j + 1) as f64 / pier_segs as f64;
                 face(m, r, u, w, lo, bel1, c, inside);
             }
-            // under the sill.
-            for (u, w) in [(a0, am), (am, a1)] {
+            for j in 0..pier_segs {
+                let u = a0 + (a1 - a0) * j as f64 / pier_segs as f64;
+                let w = a0 + (a1 - a0) * (j + 1) as f64 / pier_segs as f64;
                 face(m, r, u, w, lo, sill, c, inside);
             }
             // over the round head: the spandrel from the intrados up to the band's top.
@@ -792,32 +1064,36 @@ fn coit(js: &LandmarksJs, height_at: &dyn Fn(f64, f64) -> Option<f64>) -> Deck {
                 m.quad(p(ua, r, ya), p(ub, r, yb), p(ub, r, bel1), p(ua, r, bel1), c);
             }
         }
-        // the reveals: the jambs, the round soffit, the sill with its fall
-        // and drip (INFERRED: a 25 mm fall outward, a 50 mm drip lip).
+        // the reveals: the jambs (each wound facing INTO the window opening so neither is backface-culled!),
+        // the round soffit, and the sill with its fall and drip (INFERRED: a 25 mm fall outward, a 50 mm drip lip).
         let m = b.mi("coit-concrete");
-        for a in [a0, a1] {
-            m.quad(p(a, r1, sill), p(a, r_in, sill), p(a, r_in, spring), p(a, r1, spring), reveal_c);
-        }
+        m.quad(p(a0, r_in, sill), p(a0, r1, sill), p(a0, r1, spring), p(a0, r_in, spring), reveal_c);
+        m.quad(p(a1, r1, sill), p(a1, r_in, sill), p(a1, r_in, spring), p(a1, r1, spring), reveal_c);
         for j in 0..ARCH_SEGS {
             let ((ua, ya), (ub, yb)) = (head(k, j), head(k, j + 1));
             m.quad(p(ua, r1, ya), p(ub, r1, yb), p(ub, r_in, yb), p(ua, r_in, ya), reveal_c);
         }
-        for (u, w) in [(a0, am), (am, a1)] {
+        let sill_segs = 6usize;
+        for j in 0..sill_segs {
+            let u = a0 + (a1 - a0) * j as f64 / sill_segs as f64;
+            let w = a0 + (a1 - a0) * (j + 1) as f64 / sill_segs as f64;
             m.quad(p(u, r1, sill - 0.025), p(w, r1, sill - 0.025), p(w, r_in, sill), p(u, r_in, sill), shade(concrete, 0.86));
         }
         let mo = b.m("coit-concrete");
-        for (u, w) in [(a0, am), (am, a1)] {
+        for j in 0..sill_segs {
+            let u = a0 + (a1 - a0) * j as f64 / sill_segs as f64;
+            let w = a0 + (a1 - a0) * (j + 1) as f64 / sill_segs as f64;
             mo.quad(p(u, r1 + 0.05, sill - 0.085), p(w, r1 + 0.05, sill - 0.085), p(w, r1 + 0.05, sill - 0.025), p(u, r1 + 0.05, sill - 0.025), outer_c);
             mo.quad(p(u, r1, sill - 0.025), p(w, r1, sill - 0.025), p(w, r1 + 0.05, sill - 0.025), p(u, r1 + 0.05, sill - 0.025), outer_c);
             mo.quad(p(w, r1, sill - 0.085), p(u, r1, sill - 0.085), p(u, r1 + 0.05, sill - 0.085), p(w, r1 + 0.05, sill - 0.085), shade(outer_c, 0.7));
         }
     }
     {
-        // The gallery's floor, its ceiling under the skylit cornice, and the stair shaft.
+        // The gallery's floor, its ceiling under the skylit cornice, and the stair shaft (96 segments: smooth curves).
         let m = b.mi("coit-concrete");
-        m.lathe(cx, cz, &[[r_in, floor], [r_core, floor]], 48, shade(concrete, 0.62), None, None);
-        m.lathe(cx, cz, &[[r_core, floor - SLAB_M], [r_in, floor - SLAB_M]], 48, inner_c, None, None);
-        m.lathe(cx, cz, &[[r_in, bel1], [r_core, bel1]], 48, shade(concrete, 0.95), None, None);
+        m.lathe(cx, cz, &[[r_in, floor], [r_core, floor]], 96, shade(concrete, 0.62), None, None);
+        m.lathe(cx, cz, &[[r_core, floor - SLAB_M], [r_in, floor - SLAB_M]], 96, inner_c, None, None);
+        m.lathe(cx, cz, &[[r_in, bel1], [r_core, bel1]], 96, shade(concrete, 0.95), None, None);
         let mut prof = vec![];
         let mut y = floor;
         while y < bel1 - 1e-6 {
@@ -826,7 +1102,7 @@ fn coit(js: &LandmarksJs, height_at: &dyn Fn(f64, f64) -> Option<f64>) -> Deck {
         }
         prof.push([r_core, bel1]);
         let core_c = shade(concrete, 0.86);
-        m.lathe(cx, cz, &prof, 40, core_c, None, Some(&|k: usize, _y: f64| shade(core_c, if k == 0 { 0.82 } else { lift_tone(k as i64, 7) })));
+        m.lathe(cx, cz, &prof, 96, core_c, None, Some(&|k: usize, _y: f64| shade(core_c, if k == 0 { 0.82 } else { lift_tone(k as i64, 7) })));
     }
     // The lift door in the stair shaft, facing west (the entrance side).
     {
@@ -842,9 +1118,9 @@ fn coit(js: &LandmarksJs, height_at: &dyn Fn(f64, f64) -> Option<f64>) -> Deck {
     // spring, the head in strips), the stair shaft in the way.
     let mut portals: Vec<Portal> = vec![];
     let mut transmit: Vec<f64> = vec![];
-    // the acrylic panes 0.1 m in from the outer face (INFERRED), every arch
-    // but the view's; weathered acrylic's faint grey haze (INFERRED).
-    let r_pane = r1 - 0.1;
+    // the acrylic panes seated flush near the outer arch face (`r1 - 0.028` mullion, `r1 - 0.004` pane),
+    // every arch but the view's; weathered acrylic's faint grey haze (INFERRED).
+    let r_pane = r1 - 0.028;
     let pane_c = srgb_hex(0x3a3f3d);
     for k in 0..arches {
         let (a0, a1) = ((k as f64 + o0) / n * TAU, (k as f64 + o1) / n * TAU);
@@ -856,28 +1132,41 @@ fn coit(js: &LandmarksJs, height_at: &dyn Fn(f64, f64) -> Option<f64>) -> Deck {
             quads.push([p(ua, r1, ya), p(ud, r1, yd), p(uc, r1, yc), p(ub, r1, yb)]);
         }
         if k != k_view {
-            // the pane: the same outline at the pane's radius, in a thin frame.
-            let at_pane = |q: V3| {
+            // Acrylic glazing pane placed cleanly outside the satin bronze mullion depth (r_pane + 0.022) so the
+            // glass never slices through the mullion side face, and mullions inset strictly inside the concrete jambs.
+            let da_mull = 0.024 / r_pane;
+            let (ma0, ma1) = (a0 + da_mull, a1 - da_mull);
+            let r_glass = r_pane + 0.022;
+            let at_glass = |q: V3| {
                 let (dx, dz) = (q[0] - cx, q[2] - cz);
                 let l = dx.hypot(dz).max(1e-9);
-                [cx + dx / l * r_pane, q[1], cz + dz / l * r_pane]
+                [cx + dx / l * r_glass, q[1], cz + dz / l * r_glass]
             };
-            for q in &quads {
-                let g = b.m("glass");
-                g.quad(at_pane(q[0]), at_pane(q[1]), at_pane(q[2]), at_pane(q[3]), pane_c);
+            let g = b.m("glass");
+            g.quad(p(ma0, r_glass, sill + 0.024), p(ma1, r_glass, sill + 0.024), p(ma1, r_glass, spring), p(ma0, r_glass, spring), pane_c);
+            for q in quads.iter().skip(1) {
+                g.quad(at_glass(q[0]), at_glass(q[1]), at_glass(q[2]), at_glass(q[3]), pane_c);
             }
-            // the frame: a 40 mm bronze-anodised bar round the pane and across at the spring (INFERRED).
-            let fr = b.m("mullion");
-            let frame_c = srgb_hex(0x4a4036);
+            // Interior satin dark-bronze window frame (36 mm wide x 28 mm deep, interior sky-baked so direct exterior
+            // shadow-cascade stripes never patch the vertical jamb face)
+            let fr = b.mi("mullion");
+            let frame_c = srgb_hex(0x2e2a25);
             let up = |a: f64| Some([a.cos(), 0.0, -a.sin()]);
-            fr.beam_up(p(a0, r_pane, sill + 0.02), p(a1, r_pane, sill + 0.02), 0.04, 0.05, frame_c, up((a0 + a1) / 2.0));
-            fr.beam_up(p(a0, r_pane, spring), p(a1, r_pane, spring), 0.04, 0.05, frame_c, up((a0 + a1) / 2.0));
-            for a in [a0, a1] {
-                fr.beam_up(p(a, r_pane, sill), p(a, r_pane, spring), 0.04, 0.05, frame_c, up(a));
+            let am_k = (a0 + a1) * 0.5;
+            fr.beam_up(p(ma0, r_pane, sill + 0.024), p(ma1, r_pane, sill + 0.024), 0.036, 0.028, frame_c, up(am_k));
+            fr.beam_up(p(ma0, r_pane, spring), p(ma1, r_pane, spring), 0.036, 0.028, frame_c, up(am_k));
+            for a in [ma0, ma1] {
+                fr.beam_up(p(a, r_pane, sill + 0.024), p(a, r_pane, spring), 0.036, 0.028, frame_c, up(a));
             }
+            let head_in = |j: usize| -> (f64, f64) {
+                let th = PI * j as f64 / ARCH_SEGS as f64;
+                let rw = (half_w - 0.024).max(0.05);
+                let x = -rw * th.cos();
+                (am_k + (x / r_pane).clamp(-1.0, 1.0).asin(), spring + rw * th.sin())
+            };
             for j in 0..ARCH_SEGS {
-                let ((ua, ya), (ub, yb)) = (head(k, j), head(k, j + 1));
-                fr.beam_up(p(ua, r_pane, ya), p(ub, r_pane, yb), 0.04, 0.05, frame_c, up((ua + ub) / 2.0));
+                let ((ua, ya), (ub, yb)) = (head_in(j), head_in(j + 1));
+                fr.beam_up(p(ua, r_pane, ya), p(ub, r_pane, yb), 0.036, 0.028, frame_c, up((ua + ub) / 2.0));
             }
         }
         for q in quads {
@@ -902,7 +1191,7 @@ fn coit(js: &LandmarksJs, height_at: &dyn Fn(f64, f64) -> Option<f64>) -> Deck {
         (*q, c)
     }).collect();
     let fill = crate::access_sky::irc(window, total, r_mean, r_fw, r_cw) * t_mean / IRC_GLAZING_T + t_mean * crate::access_sky::irc_sun(&outward, total, r_mean, rf);
-    b.room = Some(Room { portals, transmit, occluders: vec![Prism::cylinder(cx, cz, r_core, floor - 0.5, bel1 + 0.5, 32)], fill });
+    b.room = Some(Room { portals, transmit, occluders: vec![Prism::cylinder(cx, cz, r_core, floor - 0.5, bel1 + 0.5, 32)], fill, open: vec![] });
     // the gallery for the camera meter: inside the arcade's outer face, floor to ceiling.
     b.bounds = Some(((0..48).map(|k| k as f64 / 48.0 * TAU).map(|a| [cx + a.cos() * (r1 + 0.1), cz - a.sin() * (r1 + 0.1)]).collect(), floor - 0.2, bel1));
     b.walk_annulus(cx, cz, r_core, r_in, floor, 48);
@@ -919,12 +1208,7 @@ fn coit(js: &LandmarksJs, height_at: &dyn Fn(f64, f64) -> Option<f64>) -> Deck {
     let cam_at = [view.feet[0] + vd[0] * 1.5, floor + 1.25, view.feet[2] + vd[1] * 1.5];
     // The entrance: the base's west side (the parking loop and the Columbus statue face it).
     let door = door_outside(&ring, 270.0, 1.4);
-    let lifts = vec![Lift {
-        id: "coit-tower".into(),
-        name: "Coit Tower gallery".into(),
-        bottom: Stop { feet: [door[0], g.at(door[0], door[1]), door[1]], heading_deg: 270.0 },
-        top: Stop { feet: [cx - (r_core + COIT_GALLERY_M / 2.0), floor, cz], heading_deg: view_h },
-    }];
+    let lifts = vec![Lift::new("coit-tower", "Coit Tower gallery", Stop { feet: [door[0], g.at(door[0], door[1]), door[1]], heading_deg: 270.0 }, Stop { feet: [cx - (r_core + COIT_GALLERY_M / 2.0), floor, cz], heading_deg: view_h })];
     let cuts = vec![Cut { centre: [cx, cz], radius_m: 12.0, y0: floor - 0.8, y1: bel1 + 0.5 }];
     b.finish("Coit Tower gallery", id, lifts, cuts, view, -5.0, (cam_eye, cam_at), floor, shift)
 }
@@ -1073,7 +1357,7 @@ fn salesforce(js: &LandmarksJs, height_at: &dyn Fn(f64, f64) -> Option<f64>) -> 
         // the glass passes GLAZING_T of the sky and the beam.
         let fill = crate::access_sky::irc(window_m2, total, r_mean, r_fw, r_cw) * GLAZING_T / IRC_GLAZING_T + GLAZING_T * crate::access_sky::irc_sun(&outward, total, r_mean, rf) + crate::access_sky::ELECTRIC_SHARE;
         let transmit = vec![GLAZING_T; portals.len()];
-        b.room = Some(Room { portals, transmit, occluders: vec![Prism { ring: core.clone(), y0: floor - 0.5, y1: ceil + 0.5 }], fill });
+        b.room = Some(Room { portals, transmit, occluders: vec![Prism { ring: core.clone(), y0: floor - 0.5, y1: ceil + 0.5 }], fill, open: vec![] });
         // the floor for the camera meter: inside the curtain wall, floor to ceiling.
         b.bounds = Some((glass_lo.clone(), floor - 0.2, ceil + 0.3));
     }
@@ -1100,12 +1384,7 @@ fn salesforce(js: &LandmarksJs, height_at: &dyn Fn(f64, f64) -> Option<f64>) -> 
     // The lobby on Mission Street (the tower's north-west face).
     let door = door_outside(&ring, 315.0, 1.6);
     let top_at = [cx + vd[0] * (h * 1.42 + 1.0), cz + vd[1] * (h * 1.42 + 1.0)];
-    let lifts = vec![Lift {
-        id: "salesforce-tower".into(),
-        name: "Salesforce Tower observation level".into(),
-        bottom: Stop { feet: [door[0], g.at(door[0], door[1]), door[1]], heading_deg: 315.0 },
-        top: Stop { feet: [top_at[0], floor + 0.02, top_at[1]], heading_deg: view_h },
-    }];
+    let lifts = vec![Lift::new("salesforce-tower", "Salesforce Tower observation level", Stop { feet: [door[0], g.at(door[0], door[1]), door[1]], heading_deg: 315.0 }, Stop { feet: [top_at[0], floor + 0.02, top_at[1]], heading_deg: view_h })];
     let cuts = vec![Cut { centre: [cx, cz], radius_m: 45.0, y0: floor - 0.8, y1: ceil + 0.5 }];
     b.finish("Salesforce Tower observation level", id, lifts, cuts, view, -10.0, (cam_eye, cam_at), floor + 0.02, shift)
 }
@@ -1314,7 +1593,7 @@ fn transamerica(js: &LandmarksJs, height_at: &dyn Fn(f64, f64) -> Option<f64>) -
             Prism { ring, y0: floor - 0.5, y1: base + yb + 0.5 }
         };
         let transmit = vec![GLAZING_T; portals.len()];
-        b.room = Some(Room { portals, transmit, occluders: vec![core(-1.0), core(1.0)], fill });
+        b.room = Some(Room { portals, transmit, occluders: vec![core(-1.0), core(1.0)], fill, open: vec![] });
         // the room for the camera meter: inside the precast's outer face, floor to ceiling.
         let ring: Vec<[f64; 2]> = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]].iter().map(|q| {
             let p = at(q[0] * half(ya), q[1] * half(ya), 0.0);
@@ -1359,12 +1638,7 @@ fn transamerica(js: &LandmarksJs, height_at: &dyn Fn(f64, f64) -> Option<f64>) -
     // The lobby on Montgomery Street: the west (+v) face.
     let door = at(0.0, half(0.0) + 1.5, 0.0);
     let top = at(0.0, -(wing_in - 0.8), ya + 0.05);
-    let lifts = vec![Lift {
-        id: "transamerica-pyramid".into(),
-        name: "Transamerica Pyramid observation room".into(),
-        bottom: Stop { feet: [door[0], g.at(door[0], door[2]), door[2]], heading_deg: heading_of(v[0], v[1]) },
-        top: Stop { feet: top, heading_deg: view_h },
-    }];
+    let lifts = vec![Lift::new("transamerica-pyramid", "Transamerica Pyramid observation room", Stop { feet: [door[0], g.at(door[0], door[2]), door[2]], heading_deg: heading_of(v[0], v[1]) }, Stop { feet: top, heading_deg: view_h })];
     let cuts = vec![Cut { centre: [cx, cz], radius_m: 40.0, y0: floor - 0.8, y1: base + yb + 0.3 }];
     b.finish("Transamerica Pyramid observation room", id, lifts, cuts, view, -6.0, (cam, cam_at), floor, shift)
 }
@@ -1783,12 +2057,7 @@ fn golden_gate_tower(js: &LandmarksJs, height_at: &dyn Fn(f64, f64) -> Option<f6
     let leg_outer = site.half_plane + stage[2] / 2.0;
     let walk_outer = leg_outer + num(d, "sidewalkM");
     let bottom = frame.P(0.0, (leg_outer + walk_outer - 0.15) / 2.0, plan.deck_top(0.0) + num(d, "curbM"));
-    let lifts = vec![Lift {
-        id: "golden-gate-south-tower".into(),
-        name: "Golden Gate south tower top".into(),
-        bottom: Stop { feet: bottom, heading_deg: heading_of(across[0], across[1]) },
-        top: Stop { feet: at(e, -2.2, 0.0, y), heading_deg: view_h },
-    }];
+    let lifts = vec![Lift::new("golden-gate-south-tower", "Golden Gate south tower top", Stop { feet: bottom, heading_deg: heading_of(across[0], across[1]) }, Stop { feet: at(e, -2.2, 0.0, y), heading_deg: view_h })];
     b.finish("Golden Gate Bridge south tower top", "golden-gate-bridge", lifts, vec![], view, -10.0, (cam_eye, cam_at), y, [0.0, 0.0])
 }
 
@@ -1886,12 +2155,7 @@ fn bay_bridge_tower(js: &LandmarksJs, height_at: &dyn Fn(f64, f64) -> Option<f64
     }
     let bp = f.point(c_land - 6.0, 0.0);
     let topf = f.point(tc, h - lx - 1.2);
-    let lifts = vec![Lift {
-        id: "bay-bridge-w2".into(),
-        name: "Bay Bridge W2 tower top".into(),
-        bottom: Stop { feet: [bp[0], ground.at(bp[0], bp[1]), bp[1]], heading_deg: heading_of(f.axis[0], f.axis[1]) },
-        top: Stop { feet: [topf[0], y, topf[1]], heading_deg: view_h },
-    }];
+    let lifts = vec![Lift::new("bay-bridge-w2", "Bay Bridge W2 tower top", Stop { feet: [bp[0], ground.at(bp[0], bp[1]), bp[1]], heading_deg: heading_of(f.axis[0], f.axis[1]) }, Stop { feet: [topf[0], y, topf[1]], heading_deg: view_h })];
     b.finish("Bay Bridge W2 tower top", "bay-bridge-west", lifts, vec![], view, -8.0, (cam_eye, cam_at), y, [0.0, 0.0])
 }
 
@@ -2024,12 +2288,7 @@ fn sutro(js: &LandmarksJs, height_at: &dyn Fn(f64, f64) -> Option<f64>) -> Deck 
     // On the catwalk inside the corner's cut (the cut line stands cut x cos 30 deg from the corner).
     let at_cut = SUTRO_CORNER_CUT_M * (PI / 6.0).cos() + 0.9;
     let topf = [corner[0][0] - u0[0] * at_cut, y, corner[0][1] - u0[1] * at_cut];
-    let lifts = vec![Lift {
-        id: "sutro-tower".into(),
-        name: "Sutro Tower upper platform".into(),
-        bottom: Stop { feet: [foot[0], g.at(foot[0], foot[1]), foot[1]], heading_deg: heading_of(u0[0], u0[1]) },
-        top: Stop { feet: topf, heading_deg: 60.0 },
-    }];
+    let lifts = vec![Lift::new("sutro-tower", "Sutro Tower upper platform", Stop { feet: [foot[0], g.at(foot[0], foot[1]), foot[1]], heading_deg: heading_of(u0[0], u0[1]) }, Stop { feet: topf, heading_deg: 60.0 })];
     b.finish("Sutro Tower upper platform", id, lifts, vec![], view, -12.0, (cam_eye, cam_at), y, shift)
 }
 
@@ -2137,12 +2396,7 @@ fn city_hall(js: &LandmarksJs, height_at: &dyn Fn(f64, f64) -> Option<f64>) -> D
     let e_sign = if v[0] < 0.0 { -1.0 } else { 1.0 };
     let off = hv + num(d, "porticoDepthM") + 3.0;
     let door = [cx + v[0] * off * e_sign, cz + v[1] * off * e_sign];
-    let lifts = vec![Lift {
-        id: "city-hall".into(),
-        name: "City Hall lantern gallery".into(),
-        bottom: Stop { feet: [door[0], g.at(door[0], door[1]), door[1]], heading_deg: 90.0 },
-        top: Stop { feet: [cx + (r_in + 1.7), floor, cz], heading_deg: 90.0 },
-    }];
+    let lifts = vec![Lift::new("city-hall", "City Hall lantern gallery", Stop { feet: [door[0], g.at(door[0], door[1]), door[1]], heading_deg: 90.0 }, Stop { feet: [cx + (r_in + 1.7), floor, cz], heading_deg: 90.0 })];
     let cuts = vec![Cut { centre: [cx, cz], radius_m: 30.0, y0: floor - 0.8, y1: floor + 3.5 }];
     b.finish("City Hall lantern gallery", id, lifts, cuts, view, -8.0, (cam_eye, cam_at), floor, shift)
 }

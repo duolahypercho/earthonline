@@ -168,7 +168,15 @@ fn rs_fallback_fog(dist: f32, ray: vec3<f32>) -> vec4<f32> {
         let dh = ray.y * dist;
         let dens = sky_path_density(dh);
         let ray_e = AT_RAY * 0.001 * exp(-max(eye.y + 0.5 * dh, 0.0) / 8000.0);
-        let tau = (ray_e + vec3<f32>(skyu.atmo3.y * dens)) * dist;
+        var tau = (ray_e + vec3<f32>(skyu.atmo3.y * dens)) * dist;
+// sf:AIR_LENS+
+        // (`--air-lens`) the city's aerosol layer the volume carries (`RS_AIR_URBAN_*`), so a
+        // pole or a cable whose texels all missed it takes the haze its neighbours took
+        if (SF_CINEMATIC && sky_on(skyu.flags.x, SKY_CINEMATIC) && skyu.atmo_m.w > 0.5) {
+            let du = rs_air_mean_exp(max(eye.y, 0.0) * 0.001, max(eye.y + dh, 0.0) * 0.001, RS_AIR_URBAN_H_KM);
+            tau = tau + RS_AIR_URBAN_EXT_KM * du * skyu.atmo_s.rgb * (dist * 0.001);
+        }
+// sf:end
         let tl = dot(exp(-tau), vec3<f32>(0.2126, 0.7152, 0.0722));
         let dh_dir = normalize(vec3<f32>(ray.x, max(abs(ray.y), 0.03), ray.z));
         let dome = lk_sky_dome(dh_dir);
@@ -455,6 +463,11 @@ fn rs_aaa_vol(vol_in: vec4<f32>, uv: vec2<f32>, dist: f32, ray: vec3<f32>, d: f3
     if (d <= 0.0 || dist <= 0.0 || sea_t <= dist || skyu.atmo3.x > 0.5 || skyu.atmo2.x < 0.5) {
         return vol_in;
     }
+    // (`--air-lens`) the volume's aerial perspective is the medium's own (sky_volume.wgsl
+    // `vol_air_aerial`): no pull-back of the haze over the skyline.
+    if (SF_AIR_LENS && SF_CINEMATIC && sky_on(skyu.flags.x, SKY_CINEMATIC)) {
+        return vol_in;
+    }
     // Preserve crisp atmospheric depth layering across 0.4-5 km skyline (Embarcadero -> FiDi -> hills)
     // by pulling back excessive near-range milky warm/grey veil while converging smoothly to full
     // volume haze on far hills (8.2+ km) and horizon sky.
@@ -479,6 +492,39 @@ fn rs_scene(p: vec2<i32>, dims: vec2<i32>, vol: vec4<f32>) -> vec3<f32> {
     let c = textureLoad(rs_hdr, clamp(p, vec2<i32>(0), dims - 1), 0).rgb;
     return max(c, vec3<f32>(0.0)) * vol.a + vol.rgb;
 }
+
+// sf:AIR_LENS+
+/// (`--air-lens`) the city's aerosol layer (sky_volume.wgsl `VOL_AIR_URBAN_EXT_KM`, `_H_KM`).
+const RS_AIR_URBAN_EXT_KM: f32 = 0.08;
+const RS_AIR_URBAN_H_KM: f32 = 0.5;
+
+/// (`--air-lens`) the mean of exp(-h / H) between two heights (km).
+fn rs_air_mean_exp(h0: f32, h1: f32, hs: f32) -> f32 {
+    let a = h0 / hs;
+    let b = h1 / hs;
+    if (abs(b - a) < 1e-3) {
+        return exp(-0.5 * (a + b));
+    }
+    return (exp(-a) - exp(-b)) / (b - a);
+}
+
+/// (`--air-lens`) the clear air's transmittance colour over a view distance `dist` (m) along
+/// `ray`, against its luminance: the tables' Rayleigh and aerosol (`atmo_r`, `atmo_m`, `atmo_s`,
+/// each thinning with its own scale height along the path). The volume carries one
+/// transmittance (its luminance); this is its colour, so a far sunlit face loses its blue to the
+/// air (warmer) while the air's in-scatter lifts it toward the sky's blue.
+fn rs_air_chroma(dist: f32, ray: vec3<f32>) -> vec3<f32> {
+    let h0 = max(skyu.eye.y, 0.0) * 0.001;
+    let h1 = max(skyu.eye.y + ray.y * dist, 0.0) * 0.001;
+    let dr = rs_air_mean_exp(h0, h1, max(skyu.atmo_r.w, 0.5));
+    let dm = rs_air_mean_exp(h0, h1, max(skyu.atmo_m.z, 0.05));
+    let du = rs_air_mean_exp(h0, h1, RS_AIR_URBAN_H_KM);
+    let tau = (skyu.atmo_r.rgb * dr + ((skyu.atmo_m.x + skyu.atmo_m.y) * dm + RS_AIR_URBAN_EXT_KM * du) * skyu.atmo_s.rgb) * (dist * 0.001);
+    let t = exp(-min(tau, vec3<f32>(40.0)));
+    let tl = dot(t, vec3<f32>(0.2126, 0.7152, 0.0722));
+    return clamp(t / max(tl, 1e-6), vec3<f32>(0.6), vec3<f32>(1.4));
+}
+// sf:end
 
 /// 5-tap Catmull-Rom history sample (Jimenez 2016).
 fn rs_history(uv: vec2<f32>) -> vec3<f32> {
@@ -560,11 +606,26 @@ fn resolve_fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         dist = sea_t;
         rel = ray * sea_t;
     }
+    let gl_in = clamp(look.lx[17].w, 0.0, 1.0);
     var vol = vec4<f32>(0.0, 0.0, 0.0, 1.0);
     if (skyu.flags.w == 1u) {
         vol = rs_aaa_vol(rs_volume(uv, dist, ray), uv, dist, ray, d, sea_t);
+        if (d > 0.0 && gl_in > 0.0) {
+            // (`--garage-enclosure`) outdoor atmospheric aerial/marine haze does not fill a covered
+            // parking deck (0..180 m); restore smoothly past the garage footprint (180..420 m) so
+            // distant skyline buildings seen through open perimeter bays keep full aerial perspective.
+            let gl_keep = mix(1.0, smoothstep(180.0, 420.0, dist), gl_in);
+            vol = vec4<f32>(vol.rgb * gl_keep, mix(1.0, vol.a, gl_keep));
+        }
     }
     var c = rs_scene(p, dims, vol);
+// sf:AIR_LENS+
+    // (`--air-lens`) the transmittance's colour (`rs_air_chroma`) on what the air lets through
+    if (skyu.flags.w == 1u && dist > 0.0 && SF_CINEMATIC && sky_on(skyu.flags.x, SKY_CINEMATIC) && skyu.atmo2.x > 0.5) {
+        let sc = max(textureLoad(rs_hdr, p, 0).rgb, vec3<f32>(0.0)) * vol.a;
+        c = c + sc * (rs_air_chroma(dist, ray) - vec3<f32>(1.0));
+    }
+// sf:end
 // sf:TAAU+
     if (taau_on) {
         // Jitter-aware 3x3 Gaussian upsample centered on this native output pixel's unjittered
@@ -592,6 +653,10 @@ fn resolve_fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
                 let d_n = select(-1.0, dist, dn > 0.0);
                 let uv_n = (vec2<f32>(q) + 0.5) / vec2<f32>(dims);
                 vn = rs_aaa_vol(rs_volume(uv_n, d_n, ray), uv_n, d_n, ray, dn, sea_t);
+                if (dn > 0.0 && gl_in > 0.0) {
+                    let gl_keep_n = mix(1.0, smoothstep(180.0, 420.0, d_n), gl_in);
+                    vn = vec4<f32>(vn.rgb * gl_keep_n, mix(1.0, vn.a, gl_keep_n));
+                }
             }
             let sc = rs_scene(q, dims, vn);
             let w = kw * dw;
@@ -732,7 +797,7 @@ fn resolve_fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     }
     // (lighting, `--lit-fog`) the lit fog in front of the pixel (and of the sun's disc); the
     // neighbourhood below takes it too, so the history is clipped to a box that holds it.
-    let lit = rs_lit_fog(uv, dist, ray);
+    let lit = rs_lit_fog(uv, dist, ray) * select(1.0, mix(1.0, smoothstep(180.0, 420.0, dist), gl_in), d > 0.0 && gl_in > 0.0);
     c = c + lit;
     if (any(c != c)) {
         c = vec3<f32>(0.0);

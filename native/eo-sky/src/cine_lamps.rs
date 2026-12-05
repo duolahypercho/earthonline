@@ -535,3 +535,158 @@ mod tests {
         assert!(peak > SPEC_CAP);
     }
 }
+
+// ---- (`--night-light`, the night-light track) the low beam on the road, a props
+// street light's pool and a dry road's sheen (sky_light.wgsl `sky_nl_*`, compiled in
+// only with the switch; eo-render tests/cine_lamps.rs holds the shader's constants to these) ----
+
+/// (`--night-light`) The low beam's cut-off as the road shows it (deg): the regulation
+/// edge is a tenth of a degree sharp on the aiming screen (`LOW_BEAM_EDGE_DEG`), but a
+/// moving car pitches on its springs and the road's grade bends under it (SAE J1383
+/// aim tolerance +-0.4 deg; INFERRED: 1.2 deg in all), so on the asphalt the beam's
+/// edge fades over tens of metres instead of a line.
+pub const NL_BEAM_EDGE_DEG: f64 = 1.2;
+/// (`--night-light`) The share of that edge above the regulation cut-off.
+pub const NL_BEAM_EDGE_ABOVE: f64 = 0.25;
+/// (`--night-light`) A dry road's luminance coefficient toward the eye at the most
+/// grazing light (cd m^-2 lx^-1): the CIE's R3 class rises to ~1-2.5 toward a standard
+/// observer with the light far ahead (CIE 144:2001 r-table, beta 0, tan gamma 6-12;
+/// INFERRED 1.5): the local lights' specular on a dry, rough, upward surface stays
+/// under it (the GGX lobe widened by the lamp allowed `SPEC_CAP`, 16: a white patch
+/// before an oncoming car).
+pub const NL_ROAD_Q_MAX: f64 = 1.5;
+/// (`--night-light`) A props street light's spot (the JS practical's cone): its
+/// penumbra over this share of the cone (from its edge toward the nadir), so its pool
+/// falls off under the lamp instead of ending in a ring.
+pub const NL_SPOT_PENUMBRA: f64 = 0.6;
+
+/// (`--night-light`) `low_beam_shape` with the cut-off's edge on the road
+/// (`NL_BEAM_EDGE_DEG`) and the foreground's (2.5 deg / depression)^2 joined to the hot
+/// spot without a knee (a soft minimum of 1 and it: (1 + (dep / 2.5)^8)^(-1/4)).
+pub fn nl_low_beam_shape(dep_deg: f64, h_deg: f64) -> f64 {
+    let cut = LOW_BEAM_CUT_LEFT_DEG + (LOW_BEAM_CUT_RIGHT_DEG - LOW_BEAM_CUT_LEFT_DEG) * smoothstep(0.0, LOW_BEAM_STEP_DEG, h_deg);
+    let under = smoothstep(cut - NL_BEAM_EDGE_ABOVE * NL_BEAM_EDGE_DEG, cut + (1.0 - NL_BEAM_EDGE_ABOVE) * NL_BEAM_EDGE_DEG, dep_deg);
+    let hot = LOW_BEAM_SPREAD + (1.0 - LOW_BEAM_SPREAD) * (-((h_deg - LOW_BEAM_HOT_DEG[0]) / LOW_BEAM_HOT_DEG[1]).powi(2)).exp();
+    let q = dep_deg.max(0.0) / 2.5;
+    let fall = (1.0 + q.powi(8)).powf(-0.25);
+    LOW_BEAM_GLARE + (hot * fall - LOW_BEAM_GLARE) * under
+}
+
+/// (`--night-light`) A low beam's horizontal cone on the road: its outer edge at this
+/// many times the record's cone angle (0.42 rad, 24 deg: sky_lights.wgsl), the inner as
+/// before. A low beam spreads its foreground well past 24 deg (FMVSS 108 Table XIX asks
+/// at least 300 cd at 4D-20L and 4D-20R, where the record's cone has all but ended;
+/// INFERRED 1.5), so the pool fades sideways over ~11-36 deg instead of ending in two
+/// lines from the car.
+pub const NL_BEAM_SIDE_WIDEN: f64 = 1.5;
+
+/// (`--night-light`) The cobra head's pool as RP-8 draws it. `COBRA_ALONG_GAIN`'s batwing
+/// (2.2) gave a flat 30 lux plateau 10 m long and 10 lux at mid-span on a 35 m spacing:
+/// 3:1 peak to minimum and an average of 21 lux, twice RP-8's major-road average; the
+/// critics saw flat slabs. Here the gain is 1.0 and the roll-offs open (along 50-80 deg,
+/// across 40-72 deg), the nadir kept at the RP-8 peak (`photometry::LAMP_POOL_PEAK_LUX`):
+/// under each lamp the inverse square shows, the pools overlap, and a major road's average
+/// and uniformity come to RP-8's (ANSI/IES RP-8-18 major road: average 9-12 lux, average to
+/// minimum 3:1 to 4:1; `the_pool_meets_rp8`).
+pub const NL_COBRA_ALONG_GAIN: f64 = 1.0;
+/// (`--night-light`) The roll-off along the street: full to 50 deg, none past 80 deg.
+pub const NL_COBRA_ALONG_ROLL_DEG: [f64; 2] = [50.0, 80.0];
+/// (`--night-light`) The roll-off across: full to 40 deg, none past 72 deg (the house side
+/// and the far kerb take a little more of the head's light: the walls by a lamp show it).
+pub const NL_COBRA_ACROSS_ROLL_DEG: [f64; 2] = [40.0, 72.0];
+
+/// (`--night-light`) `cobra_shape` with the NL gain and roll-offs (sky_light.wgsl `sky_nl_cobra`).
+pub fn nl_cobra_shape(cos_t: f64, along2: f64) -> f64 {
+    let s2 = (1.0 - cos_t * cos_t).max(0.0);
+    let gain = 1.0 + NL_COBRA_ALONG_GAIN * s2 * along2;
+    let c = |d: f64| d.to_radians().cos();
+    let lo = c(NL_COBRA_ACROSS_ROLL_DEG[0]) + (c(NL_COBRA_ALONG_ROLL_DEG[0]) - c(NL_COBRA_ACROSS_ROLL_DEG[0])) * along2;
+    let hi = c(NL_COBRA_ACROSS_ROLL_DEG[1]) + (c(NL_COBRA_ALONG_ROLL_DEG[1]) - c(NL_COBRA_ACROSS_ROLL_DEG[1])) * along2;
+    gain * smoothstep(hi, lo, cos_t)
+}
+
+/// (`--night-light`) `cobra_lux` with `nl_cobra_shape`.
+pub fn nl_cobra_lux(candela: f64, h: f64, along: f64, across: f64) -> f64 {
+    let r2 = along * along + across * across;
+    let d2 = h * h + r2;
+    let d = d2.sqrt();
+    let cos_t = h / d;
+    let along2 = if r2 > 1e-9 { along * along / r2 } else { 1.0 };
+    candela * nl_cobra_shape(cos_t, along2) * pool_window(d, h * RANGE_MOUNTING_HEIGHTS) / d2 * cos_t
+}
+
+#[cfg(test)]
+mod night_light_tests {
+    use super::*;
+    use crate::photometry::{LAMP_POOL_PEAK_LUX, nadir_candela_for_pool};
+
+    /// The lux along a row of lamps `spacing` m apart, `h` m up, sampled every metre over one span.
+    fn row(lux: &dyn Fn(f64, f64, f64, f64) -> f64, h: f64, spacing: f64) -> Vec<f64> {
+        let cd = nadir_candela_for_pool(h);
+        (0..=spacing as usize).map(|i| (-3..=3).map(|k| lux(cd, h, i as f64 - k as f64 * spacing, 0.0)).sum()).collect()
+    }
+
+    #[test]
+    fn the_pool_meets_rp8() {
+        // an arterial head (8.84 m) on a primary's 35 m spacing (lights.rs 32-34 m and its alternating sides)
+        let (h, s) = (8.84, 35.0);
+        let nl = row(&nl_cobra_lux, h, s);
+        let old = row(&cobra_lux, h, s);
+        let stats = |v: &[f64]| {
+            let avg = v.iter().sum::<f64>() / v.len() as f64;
+            let min = v.iter().cloned().fold(f64::INFINITY, f64::min);
+            let max = v.iter().cloned().fold(0.0, f64::max);
+            (avg, min, max)
+        };
+        let (avg, min, max) = stats(&nl);
+        let (oavg, omin, _) = stats(&old);
+        println!("night-light row: avg {avg:.1} min {min:.1} max {max:.1}; before: avg {oavg:.1} min {omin:.1}");
+        // the nadir is the RP-8 peak, as before
+        assert!((max - LAMP_POOL_PEAK_LUX).abs() < 0.05 * LAMP_POOL_PEAK_LUX, "peak {max}");
+        // the average within RP-8's major-road band (9-12 lux) to its collector's 4:1 uniformity's reach
+        assert!(avg > 9.0 && avg < 18.0, "average {avg}");
+        assert!(avg / min >= 3.0 && avg / min <= 4.5, "average to minimum {}", avg / min);
+        // a pool, not a slab: falling off within 5 m of the foot, where the batwing stayed flat
+        assert!(nl[5] < 0.85 * nl[0] && old[5] > 0.97 * old[0], "{} {} / {} {}", nl[5], nl[0], old[5], old[0]);
+        // the pools overlap: no dark gap at mid-span
+        assert!(min > 0.1 * LAMP_POOL_PEAK_LUX, "mid-span {min}");
+        // smooth: no step over a metre
+        for w in nl.windows(2) {
+            assert!((w[1] - w[0]).abs() < 0.12 * LAMP_POOL_PEAK_LUX, "{w:?}");
+        }
+        // long along the street still
+        let cd = nadir_candela_for_pool(h);
+        assert!(nl_cobra_lux(cd, h, 1.2 * h, 0.0) > 1.5 * nl_cobra_lux(cd, h, 0.0, 1.2 * h));
+        assert!(NL_BEAM_SIDE_WIDEN > 1.0 && NL_BEAM_SIDE_WIDEN < 2.0);
+    }
+
+    #[test]
+    fn the_beam_on_the_road_fades_where_the_regulation_one_steps() {
+        // the hot spot and the far foreground as before
+        let h = LOW_BEAM_HOT_DEG[0];
+        assert!((nl_low_beam_shape(1.8, h) - low_beam_shape(1.8, h)).abs() < 0.1);
+        assert!((nl_low_beam_shape(10.0, h) - low_beam_shape(10.0, h)).abs() / low_beam_shape(10.0, h) < 0.02);
+        // no step: its largest change over 0.05 deg is a fraction of the regulation edge's
+        let step = |f: &dyn Fn(f64) -> f64| (0..200).map(|i| (f(i as f64 * 0.05 + 0.05) - f(i as f64 * 0.05)).abs()).fold(0.0, f64::max);
+        let nl = step(&|d| nl_low_beam_shape(d, 0.0));
+        let reg = step(&|d| low_beam_shape(d, 0.0));
+        assert!(nl < 0.4 * reg, "edge {nl} against {reg}");
+        // the glare zone high over it and full light under it, as before
+        assert!((nl_low_beam_shape(-8.0, h) - LOW_BEAM_GLARE).abs() < 1e-9);
+        assert!(nl_low_beam_shape(2.0, h) > 0.9);
+        // monotone falling through the foreground
+        let mut last = f64::INFINITY;
+        for i in 0..60 {
+            let v = nl_low_beam_shape(2.0 + i as f64 * 0.5, h);
+            assert!(v <= last + 1e-12);
+            last = v;
+        }
+    }
+
+    #[test]
+    fn the_road_sheen_and_the_spot_stay_in_their_bands() {
+        // the R3 class's q0 (0.07) well under the cap, the GGX cap well over it
+        assert!(NL_ROAD_Q_MAX > 10.0 * 0.07 && NL_ROAD_Q_MAX < SPEC_CAP / 4.0);
+        assert!(NL_SPOT_PENUMBRA > 0.0 && NL_SPOT_PENUMBRA < 1.0);
+    }
+}

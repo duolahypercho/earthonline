@@ -191,10 +191,11 @@ fn a_landmark_lift_rides_over_the_network_with_no_correction() {
     let h = Harness::start();
     let mut p = Player::connect(h.addr, "rider", Conditions::NONE, [l.bottom.x, l.bottom.z, l.bottom_yaw]);
     wait_connected(&mut [&mut p]);
+    let ride_s = eo_player::lift::ride_steps(&l) as f64 / 60.0;
     let tap = |t: f64, at: f64| t >= at && t < at + 0.02;
-    run_frames(&mut [&mut p], 3.6, |_, t| (StepInput { interact: tap(t, 1.0), ..Default::default() }, l.bottom_yaw));
+    run_frames(&mut [&mut p], 1.0 + ride_s + 1.0, |_, t| (StepInput { interact: tap(t, 1.0), ..Default::default() }, l.bottom_yaw));
     let up = p.pred.as_ref().unwrap().player.position(&p.pred.as_ref().unwrap().cw);
-    run_frames(&mut [&mut p], 3.6, |_, t| (StepInput { interact: tap(t, 0.5), ..Default::default() }, l.top_yaw));
+    run_frames(&mut [&mut p], 0.5 + ride_s + 1.0, |_, t| (StepInput { interact: tap(t, 0.5), ..Default::default() }, l.top_yaw));
     run_frames(&mut [&mut p], 1.5, |_, _| (StepInput::default(), 0.0));
     let pred = p.pred.as_ref().unwrap();
     let down = pred.player.position(&pred.cw);

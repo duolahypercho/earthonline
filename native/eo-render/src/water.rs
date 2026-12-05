@@ -29,7 +29,7 @@
 use crate::camera::{Camera, frustum_planes};
 use bytemuck::{Pod, Zeroable};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU16, Ordering};
 
 /// Cascade 0 (the 733 m tile: the open-ocean swell) in the bay. The JS draws
 /// its Ocean Beach spectrum (Hs 2 m) over all water; the bay along the city
@@ -233,6 +233,12 @@ pub fn set_sea_ease(on: bool) {
     SEA_EASE.store(on as u8, Ordering::Relaxed);
 }
 
+/// (water-look, `--dive-meter`) how far under mean sea level the eye must be for
+/// the dive's meter to set the exposure. INFERRED: below the troughs of the
+/// bay's chop and a calm day's swell at the eye, so a swimmer at the surface
+/// keeps the in-air meter; the adaptation eases the change either way.
+pub const DIVE_METER_DEPTH_M: f32 = 0.3;
+
 /// The underwater light-and-effects switches this crate reads from the command
 /// line (eo-app accepts them), one bit of `uw_fx_on` each, in this order:
 /// `--no-caustic-detile` (the bed's caustics from the ripple cascade alone,
@@ -243,28 +249,45 @@ pub fn set_sea_ease(on: bool) {
 /// (the waterline across the lens a hard edge). The silt patches are opt-in
 /// (`UNDERWATER_FX_OPT_IN`): matched clips showed them as a haze level that
 /// changes with the place, not as patches, so they are not a default yet.
-pub const UNDERWATER_FX_SWITCHES: &[&str] = &["--no-caustic-detile", "--no-dive-shade", "--no-dive-cloud-shadow", "--no-silt-patches", "--no-waterline-meniscus"];
-/// The underwater effects that are off unless asked for: `--silt-patches`.
-pub const UNDERWATER_FX_OPT_IN: &[&str] = &["--silt-patches"];
-pub const UW_FX_CAUSTIC_DETILE: u8 = 1;
-pub const UW_FX_SHADE: u8 = 2;
-pub const UW_FX_CLOUD_SHADOW: u8 = 4;
-pub const UW_FX_SILT_PATCHES: u8 = 8;
-pub const UW_FX_MENISCUS: u8 = 16;
-/// The bits on; 0x80 until read from the command line.
-static UW_FX: AtomicU8 = AtomicU8::new(0x80);
+/// The water-look track's five (each off unless its `--<name>` is given, off
+/// again with `--no-<name>`; underwater.wgsl `UW_RADIANCE`, `UW_METER`,
+/// `UW_MOTES`, `UW_SHAFTS`; eo-water `dive`): `--dive-radiance` (the bay's
+/// measured murk and the in-water light by view direction), `--dive-meter`
+/// (under water the exposure set from the modelled light, not the scene
+/// meter's reading of the frame before the water), `--dive-motes` (suspended
+/// flocs and marine snow near the eye), `--dive-shafts` (the sun's shafts
+/// through the wave focus and the canopy's gaps), `--sea-clarity` (the open
+/// Pacific's water by the season and the sea state).
+pub const UNDERWATER_FX_SWITCHES: &[&str] = &["--no-caustic-detile", "--no-dive-shade", "--no-dive-cloud-shadow", "--no-silt-patches", "--no-waterline-meniscus", "--no-dive-radiance", "--no-dive-meter", "--no-dive-motes", "--no-dive-shafts", "--no-sea-clarity"];
+/// The underwater effects that are off unless asked for, and the bit each turns on.
+pub const UNDERWATER_FX_OPT_IN: &[&str] = &["--silt-patches", "--dive-radiance", "--dive-meter", "--dive-motes", "--dive-shafts", "--sea-clarity"];
+const UNDERWATER_FX_OPT_IN_BITS: [u16; 6] = [UW_FX_SILT_PATCHES, UW_FX_RADIANCE, UW_FX_METER, UW_FX_MOTES, UW_FX_SHAFTS, UW_FX_SEA_CLARITY];
+pub const UW_FX_CAUSTIC_DETILE: u16 = 1;
+pub const UW_FX_SHADE: u16 = 2;
+pub const UW_FX_CLOUD_SHADOW: u16 = 4;
+pub const UW_FX_SILT_PATCHES: u16 = 8;
+pub const UW_FX_MENISCUS: u16 = 16;
+pub const UW_FX_RADIANCE: u16 = 32;
+pub const UW_FX_METER: u16 = 64;
+pub const UW_FX_MOTES: u16 = 128;
+pub const UW_FX_SHAFTS: u16 = 256;
+pub const UW_FX_SEA_CLARITY: u16 = 512;
+/// The bits on; 0x8000 until read from the command line.
+static UW_FX: AtomicU16 = AtomicU16::new(0x8000);
 
 /// Whether an underwater effect (`UW_FX_*`) is on: each is unless its switch
-/// was given, but the silt patches only with `--silt-patches`.
-pub fn uw_fx_on(bit: u8) -> bool {
+/// was given, but an opt-in one (`UNDERWATER_FX_OPT_IN`) only with its own.
+pub fn uw_fx_on(bit: u16) -> bool {
     let mut v = UW_FX.load(Ordering::Relaxed);
-    if v & 0x80 != 0 {
+    if v & 0x8000 != 0 {
         let args: Vec<String> = std::env::args().collect();
         v = UNDERWATER_FX_SWITCHES.iter().enumerate()
             .filter(|(_, s)| !args.iter().any(|a| a == *s))
             .fold(0, |m, (i, _)| m | (1 << i));
-        if !args.iter().any(|a| a == UNDERWATER_FX_OPT_IN[0]) {
-            v &= !UW_FX_SILT_PATCHES;
+        for (name, b) in UNDERWATER_FX_OPT_IN.iter().zip(UNDERWATER_FX_OPT_IN_BITS) {
+            if !args.iter().any(|a| a == name) {
+                v &= !b;
+            }
         }
         UW_FX.store(v, Ordering::Relaxed);
     }
@@ -279,7 +302,7 @@ fn uw_debug() -> u32 {
 }
 
 /// Set an underwater effect on or off (tests and tools).
-pub fn set_uw_fx(bit: u8, on: bool) {
+pub fn set_uw_fx(bit: u16, on: bool) {
     let v = if uw_fx_on(bit) == on { return } else { UW_FX.load(Ordering::Relaxed) };
     UW_FX.store(v ^ bit, Ordering::Relaxed);
 }
@@ -333,8 +356,12 @@ struct WaterUniform {
     // the identity (0, 0, 1, 1) without a field
     wv_extra: [f32; 4],
     // x the sea's reach's extra run south (m; `CINEMATIC_SOUTH_REACH_M` under the
-    // cinematic look, stage L5, else 0: water_common.wgsl `wg_reach`); y the occupied canopy depth bands
+    // cinematic look, stage L5, else 0: water_common.wgsl `wg_reach`); y the occupied canopy depth bands;
+    // zw the canopy map's lower corner (x, z; ocean_life canopy.wgsl)
     reach: [f32; 4],
+    // (water-look) the open Pacific's water as the diver sees it (eo-water `dive::Channels::pack`):
+    // c (1/m) with w the visibility (m), b, Kd, and the radiance looking down, level and up per unit Ed
+    dive: [[f32; 4]; 6],
 }
 
 #[repr(C)]
@@ -439,6 +466,10 @@ struct State {
     sea_key: Option<[i64; 4]>,
     /// (iteration 2) the day of the year the plan was made for (the station's wind by month).
     sea_day: f64,
+    /// (water-look) the open Pacific's water for the submerged camera, and the
+    /// (day, storm share in twentieths, `--sea-clarity`) it was made for.
+    dive_rows: [[f32; 4]; 6],
+    dive_key: Option<(i64, i64, bool)>,
     plan: Option<eo_water::waves::Plan>,
     /// The spectrum must be rebuilt on the GPU this frame.
     init: bool,
@@ -635,7 +666,10 @@ pub(crate) fn draw_source(common: &str, o: &crate::look::LookOptions) -> String 
     if o.water_optics {
         // + the dive exposure's switch, the display transforms (look.rs `DISPLAY_SHADER`, the camera look at group 0 bindings 16, 17)
         draw_src + &format!("\nconst UW_DEPTH_EXPOSURE: bool = {};\nconst UW_DIVE_DETAIL: bool = {};\nconst UW_COASTAL_HABITAT: bool = {};\nconst UW_DIVE_DAYLIGHT: bool = {};\n", o.dive_exposure, o.dive_detail, o.coastal_habitat, o.dive_daylight)
-            + &format!("const UW_SHADE: bool = {};\nconst UW_CLOUD_SHADOW: bool = {};\nconst UW_SILT_PATCHES: bool = {};\nconst UW_MENISCUS: bool = {};\nconst UW_DEBUG: u32 = {}u;\n", uw_fx_on(UW_FX_SHADE), uw_fx_on(UW_FX_CLOUD_SHADOW), uw_fx_on(UW_FX_SILT_PATCHES), uw_fx_on(UW_FX_MENISCUS), uw_debug()) + crate::look::DISPLAY_SHADER + &crate::look::camera_wgsl_at(0, 16, 17) + if o.reef_canopy_light { include_str!("ocean_life/canopy.wgsl") } else { "\nfn reef_transmission(p:vec3f, sun:vec3f) -> vec2f { return vec2f(1.); }\n" } + include_str!("underwater.wgsl")
+            + &format!("const UW_SHADE: bool = {};\nconst UW_CLOUD_SHADOW: bool = {};\nconst UW_SILT_PATCHES: bool = {};\nconst UW_MENISCUS: bool = {};\nconst UW_DEBUG: u32 = {}u;\n", uw_fx_on(UW_FX_SHADE), uw_fx_on(UW_FX_CLOUD_SHADOW), uw_fx_on(UW_FX_SILT_PATCHES), uw_fx_on(UW_FX_MENISCUS), uw_debug())
+            // (water-look) the in-water light field, the dive's meter, the motes and the shafts, and the bay's water (eo-water `dive`)
+            + &format!("const UW_RADIANCE: bool = {};\nconst UW_METER: bool = {};\nconst UW_MOTES: bool = {};\nconst UW_SHAFTS: bool = {};\nconst UW_KELP_FOREST: bool = {};\n", uw_fx_on(UW_FX_RADIANCE), uw_fx_on(UW_FX_METER), uw_fx_on(UW_FX_MOTES), uw_fx_on(UW_FX_SHAFTS), o.habitat_env & crate::ocean_life::ENV_KELP_FOREST != 0) + &eo_water::dive::wgsl_constants()
+            + crate::look::DISPLAY_SHADER + &crate::look::camera_wgsl_at(0, 16, 17) + if o.reef_canopy_light { include_str!("ocean_life/canopy.wgsl") } else { "\nfn reef_transmission(p:vec3f, sun:vec3f) -> vec2f { return vec2f(1.); }\n" } + include_str!("underwater.wgsl")
     } else {
         draw_src
     }
@@ -1252,6 +1286,8 @@ impl WaterGpu {
                 sea_in: SeaInput::Weather { hour: 16.0, wind: [0.0, 0.0], severity: 0.0 },
                 sea_key: None,
                 sea_day: f64::NAN,
+                dive_rows: [[0.0; 4]; 6],
+                dive_key: None,
                 plan: None,
                 init: false,
                 reset_foam: false,
@@ -1511,6 +1547,16 @@ impl WaterGpu {
         eye.lerp(anchor, w * w * (3.0 - 2.0 * w))
     }
 
+    /// (water-look, `--dive-meter`) whether the eye is under the water with the
+    /// submerged camera: wet there (the habitat's map where it has one, else the
+    /// shore field) and deeper than `DIVE_METER_DEPTH_M` under mean sea level.
+    pub(crate) fn eye_submerged(&self, cam: &Camera, mapped_wet: Option<bool>) -> bool {
+        let sea = eo_water::SEA_LEVEL_Y as f32;
+        self.submerged.as_ref().is_some_and(|(_, field)| {
+            cam.eye.y < sea - DIVE_METER_DEPTH_M && mapped_wet.unwrap_or_else(|| field.signed_at(cam.eye.x as f64, cam.eye.z as f64) > 0.0)
+        })
+    }
+
     pub(crate) fn fallback_dive(&self) -> bool {
         self.fallback_dive.load(Ordering::Relaxed)
     }
@@ -1659,6 +1705,15 @@ impl WaterGpu {
             SeaInput::Weather { hour, .. } if self.gg2 & eo_water::switches::CURRENT != 0 => eo_water::climate::tidal_current(eo_look::sun::day_of_year(), hour),
             _ => 0.0,
         };
+        // (water-look, `--sea-clarity`) the open Pacific's water on this day and sea, else the constant one
+        let clarity = uw_fx_on(UW_FX_SEA_CLARITY);
+        let storm = st.plan.as_ref().map_or(0.0, |p| p.state.storm);
+        let dive_key = (eo_look::sun::day_of_year().round() as i64, (storm * 20.0).round() as i64, clarity);
+        if self.submerged.is_some() && st.dive_key != Some(dive_key) {
+            let water = if clarity { eo_water::dive::pacific(dive_key.0 as f64, dive_key.1 as f64 / 20.0) } else { eo_water::dive::PACIFIC_CONSTANT };
+            st.dive_rows = eo_water::dive::Channels::of(&water, eo_water::dive::PACIFIC_REF_M).pack();
+            st.dive_key = Some(dive_key);
+        }
         let u = WaterUniform {
             view_proj: vp.to_cols_array_2d(),
             inv_view_proj: vp.inverse().to_cols_array_2d(),
@@ -1686,7 +1741,8 @@ impl WaterGpu {
             wv_gn: { let n = eo_water::waves::EXPO_WIND_NODES.map(|v| v as f32); [[n[0], n[1], n[2], n[3]], [n[4], n[5], n[6], n[7]]] },
             wv_xa: pg.xa,
             wv_extra: self.extra_frame,
-            reach: [st.south_m, mapped_ocean.map_or(0., |v| f32::from(v.canopy_bands)), 0.0, 0.0],
+            reach: [st.south_m, mapped_ocean.map_or(0., |v| f32::from(v.canopy_bands)), mapped_ocean.map_or(0., |v| v.canopy_origin.x), mapped_ocean.map_or(0., |v| v.canopy_origin.y)],
+            dive: st.dive_rows,
         };
         queue.write_buffer(&self.uniform_buf, 0, bytemuck::bytes_of(&u));
         queue.write_buffer(&self.count_buf, 0, bytemuck::cast_slice(&[0u32, 0, 0, 0, u32::MAX, 0, 0, 0, self.index_count, 0, 0, 0, 0, 0, 0, 0]));
@@ -2451,15 +2507,15 @@ mod tests {
     #[test]
     fn the_submerged_shader_validates_with_each_underwater_switch() {
         use wgpu::naga;
-        let bits = [UW_FX_CAUSTIC_DETILE, UW_FX_SHADE, UW_FX_CLOUD_SHADOW, UW_FX_SILT_PATCHES, UW_FX_MENISCUS];
+        let bits = [UW_FX_CAUSTIC_DETILE, UW_FX_SHADE, UW_FX_CLOUD_SHADOW, UW_FX_SILT_PATCHES, UW_FX_MENISCUS, UW_FX_RADIANCE, UW_FX_METER, UW_FX_MOTES, UW_FX_SHAFTS, UW_FX_SEA_CLARITY];
         assert_eq!(bits.len(), UNDERWATER_FX_SWITCHES.len());
         let before: Vec<bool> = bits.iter().map(|&b| uw_fx_on(b)).collect();
-        for mask in [0u8, 0x1f, 0x01, 0x02, 0x04, 0x06, 0x08, 0x10] {
+        for mask in [0u16, 0x1f, 0x01, 0x02, 0x04, 0x06, 0x08, 0x10, 0x3ff, 0x20, 0x40, 0x80, 0x100, 0x200, 0x1e0, 0x3e6] {
             for daylight in [false, true] {
                 for &b in &bits {
                     set_uw_fx(b, mask & b != 0);
                 }
-                let o = look::LookOptions { water_optics: true, dive_exposure: true, dive_detail: true, coastal_habitat: daylight, dive_daylight: daylight, reef_canopy_light: daylight, ..Default::default() };
+                let o = look::LookOptions { water_optics: true, dive_exposure: true, dive_detail: true, coastal_habitat: daylight, dive_daylight: daylight, reef_canopy_light: daylight, habitat_env: if daylight { crate::ocean_life::ENV_KELP_FOREST } else { 0 }, ..Default::default() };
                 let common = common_source(false, ShaderBits { features: u32::MAX, parts: eo_water::switches::ALL, debug: 0.0, optics: true });
                 let src = draw_source(&common, &o);
                 assert_eq!(src.contains("const W_CAUSTIC_DETILE: bool = true"), mask & UW_FX_CAUSTIC_DETILE != 0);

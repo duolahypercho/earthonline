@@ -61,6 +61,14 @@ pub struct SfHardSetSite {
     pub failure_summary: &'static str,
 }
 
+impl SfHardSetSite {
+    /// The site on this process's ground plan (`groundscale::plan` of the
+    /// surveyed point): where the sim source's roads round it are drawn.
+    pub fn game_xz(&self) -> [f64; 2] {
+        eo_data::groundscale::plan(self.source_xz_1x)
+    }
+}
+
 /// One synthetic/extract worldwide topology for M0-M4 automated verification.
 #[derive(Clone, Debug, Serialize)]
 pub struct WorldTopologyCase {

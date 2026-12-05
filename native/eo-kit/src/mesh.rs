@@ -3,6 +3,12 @@
 //! and prisms likewise, every vertex clamped to the footprint's plan bounds
 //! plus the part's projection allowance (`makeClamp`). Flat normals per face.
 //! UVs are not emitted: the renderer projects the kit maps in world space.
+//!
+//! The relief's parts (`relief.rs`, `--kit-relief`) carry three meta keys no
+//! other part sets, so without them every emitter is as before: `faces` (a
+//! box's faces as a bit mask, `relief::F_*`), `bevel` (a profile's segments
+//! whose ends take the normals of the faces beside them: a rounded arris) and
+//! `shade: "smooth"` (a profile's or prism's sides shaded as a cylinder).
 
 use crate::elevation::{Part, Plan, Shape};
 use crate::frame::{DEFAULT_PROJECTION_ALLOWANCE, FITTING_PROJECTION_ALLOWANCE, Frame, point_in_polygon};
@@ -18,6 +24,16 @@ pub struct Sink {
 impl Sink {
     pub fn triangles(&self) -> usize {
         self.indices.len() / 3
+    }
+
+    /// A quad with a normal per vertex (the relief's bevelled and smooth sides).
+    fn quad_n(&mut self, p: [[f64; 3]; 4], n: [[f64; 3]; 4]) {
+        let base = self.positions.len() as u32;
+        for (q, m) in p.into_iter().zip(n) {
+            self.positions.push(q);
+            self.normals.push([m[0] as f32, m[1] as f32, m[2] as f32]);
+        }
+        self.indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
     }
 
     fn quad(&mut self, a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3], n: [f64; 3]) {
@@ -78,6 +94,10 @@ impl<'a> Clamp<'a> {
     }
 
     fn allowance(&self, part: &Part) -> f64 {
+        // (a part that names how far it stands out of the footprint: a garage apron's driveway)
+        if let Some(a) = part.meta.get("projection").and_then(|v| v.as_f64()).filter(|a| a.is_finite() && *a > 0.0) {
+            return a;
+        }
         if part.fitting {
             return FITTING_PROJECTION_ALLOWANCE;
         }
@@ -148,9 +168,33 @@ fn emit_box(sink: &mut Sink, part: &Part, clamp: &mut Clamp) {
         ([p(s0, y1, w1), p(s1, y1, w1), p(s1, y1, w0), p(s0, y1, w0)], [0.0, 1.0, 0.0]),
         ([p(s0, y0, w0), p(s1, y0, w0), p(s1, y0, w1), p(s0, y0, w1)], [0.0, -1.0, 0.0]),
     ];
-    for ([a, b, c, d], n) in q {
-        sink.quad(a, b, c, d, n);
+    let mask = box_faces(part);
+    for (k, ([a, b, c, d], n)) in q.into_iter().enumerate() {
+        if mask & (1 << k) != 0 {
+            sink.quad(a, b, c, d, n);
+        }
     }
+}
+
+/// A relief box's faces (`relief::F_*`: +n, -n, +u, -u, top, bottom); all six for any other part.
+fn box_faces(part: &Part) -> u32 {
+    match &part.meta {
+        crate::js::J::Object(m) => m.get("faces").and_then(|v| v.as_u64()).map(|v| v as u32).unwrap_or(63),
+        _ => 63,
+    }
+}
+
+/// A relief part's side shading: `smooth` (all), or the profile segments named by `bevel`.
+fn shading(part: &Part) -> (bool, Vec<usize>) {
+    let crate::js::J::Object(m) = &part.meta else { return (false, vec![]) };
+    let smooth = m.get("shade").and_then(|v| v.as_str()) == Some("smooth");
+    let bevel = m.get("bevel").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|v| v.as_u64()).map(|v| v as usize).collect()).unwrap_or_default();
+    (smooth, bevel)
+}
+
+fn norm3(v: [f64; 3]) -> [f64; 3] {
+    let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    if l < 1e-12 { v } else { [v[0] / l, v[1] / l, v[2] / l] }
 }
 
 fn emit_profile(sink: &mut Sink, part: &Part, profile: &[[f64; 2]], clamp: &mut Clamp) {
@@ -164,24 +208,46 @@ fn emit_profile(sink: &mut Sink, part: &Part, profile: &[[f64; 2]], clamp: &mut 
         area += w0 * y1 - w1 * y0;
     }
     let ccw = area > 0.0;
-    for i in 0..n {
+    let (smooth, bevel) = shading(part);
+    // each segment's outward normal (None: degenerate), for the relief's blended normals
+    let seg_normal = |i: usize| -> Option<[f64; 3]> {
         let [wa, ya] = profile[i];
         let [wb, yb] = profile[(i + 1) % n];
         let (dw, dy) = (wb - wa, yb - ya);
         let len = dw.hypot(dy);
         if len < 1e-6 {
-            continue;
+            return None;
         }
         let (mut pw, mut py) = (dy / len, -dw / len);
         if !ccw {
             pw = -pw;
             py = -py;
         }
-        let normal = [nx * pw, py, nz * pw];
+        Some([nx * pw, py, nz * pw])
+    };
+    for i in 0..n {
+        let [wa, ya] = profile[i];
+        let [wb, yb] = profile[(i + 1) % n];
+        let Some(normal) = seg_normal(i) else { continue };
         let a0 = clamp.apply(part, basis_point(part, part.s0, ya, wa));
         let b0 = clamp.apply(part, basis_point(part, part.s1, ya, wa));
         let b1 = clamp.apply(part, basis_point(part, part.s1, yb, wb));
         let a1 = clamp.apply(part, basis_point(part, part.s0, yb, wb));
+        if smooth || bevel.contains(&i) {
+            let prev = seg_normal((i + n - 1) % n).unwrap_or(normal);
+            let next = seg_normal((i + 1) % n).unwrap_or(normal);
+            let (ns, ne) = if smooth {
+                (norm3([prev[0] + normal[0], prev[1] + normal[1], prev[2] + normal[2]]), norm3([next[0] + normal[0], next[1] + normal[1], next[2] + normal[2]]))
+            } else {
+                (prev, next)
+            };
+            if ccw {
+                sink.quad_n([a0, b0, b1, a1], [ns, ns, ne, ne]);
+            } else {
+                sink.quad_n([b0, a0, a1, b1], [ns, ns, ne, ne]);
+            }
+            continue;
+        }
         if ccw {
             sink.quad(a0, b0, b1, a1, normal);
         } else {
@@ -231,7 +297,9 @@ fn emit_plate(sink: &mut Sink, part: &Part, pts: &[[f64; 2]], clamp: &mut Clamp)
 fn emit_prism(sink: &mut Sink, part: &Part, clamp: &mut Clamp) {
     let Shape::Prism(pts) = &part.shape else { return };
     let count = pts.len();
-    if part.side_faces {
+    if part.side_faces && shading(part).0 && count >= 3 {
+        emit_prism_smooth(sink, part, pts, clamp);
+    } else if part.side_faces {
         for i in 0..count {
             let (a, b) = (pts[i], pts[(i + 1) % count]);
             let (dx, dz) = (b.x - a.x, b.z - a.z);
@@ -268,5 +336,48 @@ fn emit_prism(sink: &mut Sink, part: &Part, clamp: &mut Clamp) {
     if part.bottom_cap {
         let bottom: Vec<[f64; 3]> = pts.iter().map(|p| clamp.apply(part, [p.x, part.y0, p.z])).collect();
         sink.polygon(&bottom, [0.0, -1.0, 0.0], false, &plan);
+    }
+}
+
+/// A relief prism's sides shaded as a cylinder (`shade: "smooth"`): each corner
+/// takes the mean of its two faces' outward normals.
+fn emit_prism_smooth(sink: &mut Sink, part: &Part, pts: &[crate::frame::P2], clamp: &mut Clamp) {
+    let count = pts.len();
+    let normals: Vec<Option<[f64; 3]>> = (0..count)
+        .map(|i| {
+            let (a, b) = (pts[i], pts[(i + 1) % count]);
+            let (dx, dz) = (b.x - a.x, b.z - a.z);
+            let len = dx.hypot(dz);
+            if len < 1e-6 {
+                return None;
+            }
+            let (mut nx, mut nz) = (-dz / len, dx / len);
+            let (mx, mz) = ((a.x + b.x) / 2.0 + nx * 0.005, (a.z + b.z) / 2.0 + nz * 0.005);
+            if point_in_polygon(mx, mz, pts) {
+                nx = -nx;
+                nz = -nz;
+            }
+            Some([nx, 0.0, nz])
+        })
+        .collect();
+    for i in 0..count {
+        let Some(n) = normals[i] else { continue };
+        let prev = normals[(i + count - 1) % count].unwrap_or(n);
+        let next = normals[(i + 1) % count].unwrap_or(n);
+        let na = norm3([prev[0] + n[0], 0.0, prev[2] + n[2]]);
+        let nb = norm3([next[0] + n[0], 0.0, next[2] + n[2]]);
+        let (a, b) = (pts[i], pts[(i + 1) % count]);
+        let p00 = clamp.apply(part, [a.x, part.y0, a.z]);
+        let p10 = clamp.apply(part, [b.x, part.y0, b.z]);
+        let p11 = clamp.apply(part, [b.x, part.y1, b.z]);
+        let p01 = clamp.apply(part, [a.x, part.y1, a.z]);
+        // the winding emit_prism gives the same face
+        let e1 = [p10[0] - p00[0], p10[2] - p00[2]];
+        let h = part.y1 - part.y0;
+        if -e1[1] * h * n[0] + e1[0] * h * n[2] >= 0.0 {
+            sink.quad_n([p00, p10, p11, p01], [na, nb, nb, na]);
+        } else {
+            sink.quad_n([p10, p00, p01, p11], [nb, na, na, nb]);
+        }
     }
 }

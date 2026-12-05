@@ -36,6 +36,16 @@ the two differ, AGENTS.md wins.
   [Docs/VISUAL_QUALITY_GATE.md](Docs/VISUAL_QUALITY_GATE.md) can change it.
 - **Frame budget.** The whole frame stays under 10 ms. State the cost of a
   change per bench path.
+- **Materials and 4K textures.** Building walls, bridges, landmarks,
+  parks/open-space structures and streets use at least **4K (4096x4096)**
+  scanned PBR textures through the shared CC0 pipeline (`--no-cc0-4k` /
+  `--cc0-res 2048` restores 2048 px). Always reuse and tag into existing shared
+  materials first (kit names in `native/eo-assets/data/kit-material-specs.json`,
+  `materials.street()`, or standard `surface` kinds / `:steel`, `:concrete`,
+  `:stone`, `:granite`, `:brick`, `:stucco`, `:wood`, `:plaza`, `:sand`,
+  `:planting`, `:park`, `:asphalt` tags for `eo_render::cc0::structure_class_for()`);
+  add a new 4K `CC0-1.0` set only when no existing material fits. See
+  [AGENTS.md](AGENTS.md#materials-and-4k-textures).
 - **Kill switches.** Every visual feature has a `--no-<feature>` switch that
   restores the previous output; a new feature adds one.
 - **Paths.** Optional assets live in the git-ignored `external/` folder,

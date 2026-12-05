@@ -44,11 +44,16 @@ pub const ROCK_SHADE: f32 = 0.8;
 /// no slope piece is placed, the blocks plant as before.
 pub fn plant(x0: f64, z0: f64, x1: f64, z1: f64, site: &dyn Fn(f64, f64) -> Option<Site>, out: &mut Vec<Plant>) {
     let placed = crate::rocks::scan::placed();
-    plant_with(placed.as_ref().map(|p| &p.claims), x0, z0, x1, z1, site, out);
+    let has_scans = placed.as_ref().is_some_and(|p| !p.pieces.is_empty());
+    plant_inner(placed.as_ref().map(|p| &p.claims), has_scans, x0, z0, x1, z1, site, out);
 }
 
 /// `plant` with the scans' footprints given (None: nothing claimed).
 pub fn plant_with(claims: Option<&crate::rocks::scan::Claims>, x0: f64, z0: f64, x1: f64, z1: f64, site: &dyn Fn(f64, f64) -> Option<Site>, out: &mut Vec<Plant>) {
+    plant_inner(claims, false, x0, z0, x1, z1, site, out);
+}
+
+fn plant_inner(claims: Option<&crate::rocks::scan::Claims>, has_scans: bool, x0: f64, z0: f64, x1: f64, z1: f64, site: &dyn Fn(f64, f64) -> Option<Site>, out: &mut Vec<Plant>) {
     lattice(x0, z0, x1, z1, ROCK_PITCH_M, 3, &mut |x, z, ix, iz| {
         if claims.is_some_and(|c| c.covers(x, z)) {
             return;
@@ -58,6 +63,12 @@ pub fn plant_with(claims: Option<&crate::rocks::scan::Claims>, x0: f64, z0: f64,
         let slope = s.slope_deg();
         let steep = smoothstep(30.0, 50.0, slope);
         let outcrop = matches!(cover, Cover::Rock | Cover::Cliff);
+        // When CC0 scanned rocks (`--scan-rocks` / `--hill-outcrops`) are loaded,
+        // suppress low-poly procedural V_ROCK potato blocks on SF hills and coastal
+        // bluffs so genuine CC0 scanned rocks dress them cleanly without Play-Doh blobs.
+        if has_scans && z > crate::vegetation::marin_z() {
+            return;
+        }
         // outcrops (mapped bare rock, the cliffs over the beaches): whole patches of the
         // 22 m field filled with large overlapping blocks, a few loose blocks between;
         // elsewhere single blocks on steep slopes (grouped by the same field) and a few
@@ -71,9 +82,9 @@ pub fn plant_with(claims: Option<&crate::rocks::scan::Claims>, x0: f64, z0: f64,
             if face > 0.5 {
                 if hash(ix, iz, 3) < crate::flora2::BLUFF_BLOCK_CHANCE * face {
                     let (a, b) = crate::flora2::BLUFF_BLOCK_M;
-                    let size = ((a + (b - a) * hash(ix, iz, 4).powf(1.3)) * 1.25) as f32;
+                    let size = ((a + (b - a) * hash(ix, iz, 4).powf(1.3)) * 1.15) as f32;
                     let (ta, tb) = crate::flora2::BLUFF_BLOCK_TALL;
-                    let tall = ta + (tb - ta) * hash(ix, iz, 9) as f32;
+                    let tall = (ta + (tb - ta) * hash(ix, iz, 9) as f32) * 0.72;
                     let (grad, sink) = rock_seat(s.grad(), size, tall);
                     let al = crate::flora2::bluff_albedo(x, z, s.y + 0.55);
                     out.push(Plant {
@@ -102,15 +113,15 @@ pub fn plant_with(claims: Option<&crate::rocks::scan::Claims>, x0: f64, z0: f64,
             return;
         }
         // outcrop blocks of 4.5-9.5 m on the 5 m lattice, so they overlap into rock faces;
-        // elsewhere 0.8-3.4 m (sizes INFERRED).
+        // elsewhere 0.65-2.4 m (sizes INFERRED).
         // The flora pass (`--no-serpentinite`): the serpentinite stands as hard knobs
         // 0.5-3 m (a few to 4.5) out of its sheared matrix (game m: x1.25).
         let serp = crate::flora::flora().serpentinite && s.lithology == Lithology::Serpentinite;
         let size = if serp {
             let (a, b) = crate::flora::BOULDER_M;
             let big = hash(ix, iz, 11) < crate::flora::BOULDER_BIG_SHARE;
-            (if big { crate::flora::BOULDER_BIG_M } else { a + (b - a) * hash(ix, iz, 4).powf(1.4) } * 1.25) as f32
-        } else if outcrop { (4.5 + 5.0 * hash(ix, iz, 4).powf(1.2)) as f32 } else { (0.8 + 2.6 * hash(ix, iz, 4).powf(1.6) * (0.6 + 0.8 * steep)) as f32 };
+            (if big { crate::flora::BOULDER_BIG_M * 0.85 } else { a + (b - a) * hash(ix, iz, 4).powf(1.4) } * 1.15) as f32
+        } else if outcrop { (4.5 + 5.0 * hash(ix, iz, 4).powf(1.2)) as f32 } else { (0.65 + 1.45 * hash(ix, iz, 4).powf(1.6) * (0.6 + 0.6 * steep)) as f32 };
         let shape = (hash(ix, iz, 5) * 4.0) as u8 % 4;
         let shape = match s.lithology {
             Lithology::Chert => shape % 2,
@@ -181,20 +192,20 @@ pub const ROCK_SHEAR: f32 = 0.35;
 
 /// The block's half width over its scale (the rock mesh: unit sphere cut by
 /// joint planes at 0.62-0.92, times its stretch 0.95-1.35, times a half).
-const ROCK_HALF_WIDTH: f32 = 0.42;
+const ROCK_HALF_WIDTH: f32 = 0.50;
 
 /// The seat of a rock block on its slope (gradient `g`, block `size` m across,
 /// `tall` its height scale): the shear it takes (`ROCK_SHEAR` of the slope)
 /// and how far its origin sinks below the ground so its downhill edge meets
 /// the ground (the rest of the slope across its half width, less the fifth of
-/// its height the mesh already sets below its origin), plus a twentieth of its
+/// its height the mesh already sets below its origin), plus a tenth of its
 /// size so no edge floats.
 pub fn rock_seat(g: [f32; 2], size: f32, tall: f32) -> ([f32; 2], f64) {
     let steep = (g[0] * g[0] + g[1] * g[1]).sqrt();
     let rest = steep * (1.0 - ROCK_SHEAR);
     let height = size * tall * 0.6;
     let drop = ROCK_HALF_WIDTH * size * rest - 0.2 * height;
-    ([g[0] * ROCK_SHEAR, g[1] * ROCK_SHEAR], (drop.max(0.0) + 0.05 * size) as f64)
+    ([g[0] * ROCK_SHEAR, g[1] * ROCK_SHEAR], (drop.max(0.0) + 0.10 * size) as f64)
 }
 
 /// The outcrop field's share at (x, z) on mapped rock and cliff ground: 1 in

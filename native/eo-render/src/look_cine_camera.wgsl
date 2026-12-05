@@ -161,7 +161,7 @@ fn cam_local(pos: vec2<f32>, dims: vec2<f32>, lx: f32) -> f32 {
     let gz = clamp((lx - CAM_GRID_LO) / span, 0.0, 1.0);
     let uv = pos / (f32(CAM_CELL_PX) * gd.xy);
     var g = textureSampleLevel(cam_grid, ph_lin, vec3<f32>(uv, gz), 0.0);
-    if (dims.y > 1440.0) {
+    if (SF_CINEMATIC_SHADERS && dims.y > 1440.0) {
         // Keep bilateral local-exposure angular support consistent at 4K (`CAM_CELL_PX = 32`
         // doubles the grid cells along each axis, otherwise halving the spatial blur width).
         let step_uv = vec2<f32>(dims.y / 1080.0 - 1.0) / max(gd.xy, vec2<f32>(1.0));
@@ -205,7 +205,8 @@ fn cam_local(pos: vec2<f32>, dims: vec2<f32>, lx: f32) -> f32 {
 /// local base: a lamp a few pixels across is detail to the bilateral grid.
 fn cam_push(x: vec3<f32>) -> vec3<f32> {
     let k = clamp(cam_state.k_high, 1.0, 2.0);
-    let u = log2(max(dot(x, CAM_LW), 1e-12) / 0.18) - cine.cam3.w;
+    // (`--air-lens`) over the push's own knee (`cam9.z`: by day under the local exposure's)
+    let u = log2(max(dot(x, CAM_LW), 1e-12) / 0.18) - select(cine.cam3.w, cine.cam9.z, SF_AIR_LENS);
     if (k <= 1.0 || u <= 0.0) {
         return x;
     }
@@ -266,7 +267,7 @@ fn cam_sharpen(p: vec2<i32>, c: vec3<f32>, e: f32, strength: f32) -> vec3<f32> {
             dsum = dsum + l;
         }
         var blur = (4.0 * ec + 2.0 * sum + dsum) / 16.0;
-        if (dims.y > 1440) {
+        if (SF_CINEMATIC_SHADERS && dims.y > 1440) {
             // At 4K, mix a mild 2-px cross micro-clarity term into the unsharp blur while
             // clamping strictly inside the native 3x3 envelope (zero ringing or edge halos).
             var sum2 = 0.0;
@@ -278,8 +279,15 @@ fn cam_sharpen(p: vec2<i32>, c: vec3<f32>, e: f32, strength: f32) -> vec3<f32> {
             }
             blur = mix(blur, 0.5 * ec + 0.125 * sum2, 0.35);
         }
-        let ov = CAM_SHARPEN_OVERSHOOT * (mx9 - mn9);
-        ls = clamp(ls + cine.cam5.y * nz * gate * (ec - blur), max(mn9 - ov, 0.0), min(mx9 + ov, 0.999));
+        var ov = CAM_SHARPEN_OVERSHOOT * (mx9 - mn9);
+        var amt = cine.cam5.y * nz * gate;
+        if (SF_AIR_LENS) {
+            // (`--air-lens`) no band and no overshoot across a silhouette (`CAM_AIR_SHARPEN_EDGE`):
+            // texture keeps the band's gain, a dark shape on the sky takes no ring.
+            amt = amt * (1.0 - smoothstep(CAM_AIR_SHARPEN_EDGE.x, CAM_AIR_SHARPEN_EDGE.y, (mx9 - mn9) / max(mx9, 1e-5)));
+            ov = 0.0;
+        }
+        ls = clamp(ls + amt * (ec - blur), max(mn9 - ov, 0.0), min(mx9 + ov, 0.999));
     }
     let ratio = (ls / (1.0 - ls)) / max(lc0, 1e-9);
     return c * select(1.0, clamp(ratio, 0.5, 2.0), lc0 > 1e-9);
@@ -315,6 +323,23 @@ fn cam_lens(pos: vec2<f32>, dims: vec2<f32>) -> vec3<f32> {
 /// frame's vertical field gives, at f-number `cam4.w`, focused at the meter's
 /// `focus` (dioptres): (f^2 / N) |1/S - 1/D| on the sensor.
 fn cam_coc(a: f32, dims: vec2<f32>) -> f32 {
+    // sf:PORTRAIT_DOF+
+    // (`--npc-hero`) the portrait focus: on the nearest hero's eyes (`cine.bloom.z`, dioptres)
+    // at its f-number (`cine.bloom.w`), the head and its plane held sharp (no blur within a
+    // band of 14 % of the distance, 0.2 m or more) while the walls behind soften, at most 11 px.
+    if (cine.bloom.z > 0.0 && cine.bloom.w > 0.0) {
+        if (!(a >= 2.0)) {
+            return 0.0;
+        }
+        let pdd = select(1.0 / max(a - 2.0, 0.05), 0.0, a > 60000.0);
+        let pf_mm = 0.5 * CAM_SENSOR_MM / max(skyu.cluster.z, 1e-3);
+        let p_px = pf_mm * pf_mm / cine.bloom.w * 0.001 / CAM_SENSOR_MM * dims.y;
+        let focus_m = 1.0 / max(cine.bloom.z, 1e-4);
+        let deadzone_d = max(0.20, focus_m * 0.14) / max(focus_m * focus_m, 0.25);
+        let excess_d = max(abs(pdd - cine.bloom.z) - deadzone_d, 0.0);
+        return min(p_px * excess_d, min(CAM_DOF_MAX_PX, 11.0) * dims.y / 1080.0);
+    }
+    // sf:end
     if (!(a >= 2.0) || !(cine.cam4.w > 0.0) || cam_state.focus_ok < 0.5) {
         return 0.0;
     }
@@ -559,7 +584,10 @@ fn cine_camera(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
         let e_bloom = e0 * g_bloom;
         let part = cam_bloom_part(c, e_bloom);
         let base_c = max(c - part, vec3<f32>(0.0)) + b;
-        c = base_c + cam_filmic_halation(c, b, part, uv, dims, e_bloom);
+        c = base_c;
+        if (SF_CINEMATIC_SHADERS) {
+            c = c + cam_filmic_halation(c, b, part, uv, dims, e_bloom);
+        }
     }
     // (`--white-balance`) the camera's balance on the scene's light (cine_camera.wgsl `cam_adapt`).
     // (and the hour's preset, `cam7`: a warm golden hour, a cool blue hour, in the scene before the curve)
@@ -612,7 +640,9 @@ fn cine_camera(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
     if (SF_CAM_FLARE) {
         x = x + cam_spikes(pos, dims) * wbg;
     }
-    x = cam_filmic_finish(x);
+    if (SF_CINEMATIC_SHADERS) {
+        x = cam_filmic_finish(x);
+    }
     // (`--camera-hue`) the curve on the luminance, the colour the scene's; else per channel.
     var d: vec3<f32>;
     if (SF_CAM_HUE) {
@@ -637,9 +667,11 @@ fn cine_camera(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
         // (`--camera-tone`) the sensor's noise follows its gain (the meter's lift over the
         // hour's exposure, whose own grain is the night's or the day's: `cam2.x`); luminance only.
         let amp = cine.cam2.x * sqrt(clamp(cam_state.gain, 0.5, 3.0)) * gw;
-        d = clamp(d + vec3<f32>(cam_grain_4k(pos, dims, seed) * amp), vec3<f32>(0.0), vec3<f32>(1.0));
+        let gval = select(ph_grain(vec2<i32>(pos), seed, 5u), cam_grain_4k(pos, dims, seed), SF_CINEMATIC_SHADERS);
+        d = clamp(d + vec3<f32>(gval * amp), vec3<f32>(0.0), vec3<f32>(1.0));
     } else {
-        let gn = cam_grain_4k(pos, dims, seed) * cine.cam2.x * gw;
+        let gval = select(ph_grain(vec2<i32>(pos), seed, 5u), cam_grain_4k(pos, dims, seed), SF_CINEMATIC_SHADERS);
+        let gn = gval * cine.cam2.x * gw;
         d = clamp(d + vec3<f32>(gn), vec3<f32>(0.0), vec3<f32>(1.0));
     }
     // Display dither: triangular, +-1 step of 8-bit (as `finish_color`).

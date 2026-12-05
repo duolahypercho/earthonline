@@ -460,9 +460,25 @@ fn summarise(rec: &LoadedRecord, c: &Classified, spec: &J) -> FarFacade {
             glass = GlassKind::Domestic;
         }
         classify::STUCCO_ROW | classify::MIDCENTURY_STUCCO | classify::COTTAGE_GARAGE => glass = GlassKind::Domestic,
+        // (`--garage-structures`) the open decks as a dark band per deck over the guard, under the
+        // next slab's edge, columns at the bay; no mullions (a first pass: the far shader has no
+        // open-deck class yet, so the band is drawn as tinted glass)
+        classify::PARKING_STRUCTURE => {
+            let o = el.at("openSpec");
+            let (pier, guard, edge) = (o.f("pier").unwrap_or(0.6), o.f("spandrelHeight").unwrap_or(1.0), o.f("headClear").unwrap_or(0.6));
+            class = FacadeClass::Ribbon;
+            glass = GlassKind::Tinted;
+            if let Some(sp) = meta.f("columnSpacing").filter(|s| *s > pier) {
+                bay = sp;
+                ww = ((sp - pier) / sp).clamp(0.4, 0.95);
+            }
+            wh = ((storey - guard - edge) / storey).clamp(0.2, 0.9);
+            sill_share = (guard / storey).clamp(0.0, 0.6);
+            lights = 1;
+        }
         _ => {}
     }
-    if class == FacadeClass::Ribbon && !tower {
+    if class == FacadeClass::Ribbon && !tower && c.archetype != classify::PARKING_STRUCTURE {
         if let Some(sp) = el.at("ribbonSpec").f("spandrelHeight") {
             wh = ((storey - sp) / storey).clamp(0.25, 0.85);
             sill_share = (0.5 * sp / storey).clamp(0.0, 0.45);
@@ -712,7 +728,7 @@ pub fn far_roof_plant(ring: &[[f32; 2]], f: &FarFacade) -> Vec<PlantBox> {
     }
     let (axis, centre, e) = principal_frame(ring);
     let mut r = crate::rng::Rng::new(&format!("{}|far-roof-plant", f.seed));
-    let commercial = f.glass != GlassKind::Domestic || matches!(f.archetype, classify::RETAIL_STRIP | classify::SOMA_WAREHOUSE | classify::INDUSTRIAL_SHED | classify::CIVIC_CONCRETE);
+    let commercial = f.glass != GlassKind::Domestic || matches!(f.archetype, classify::RETAIL_STRIP | classify::SOMA_WAREHOUSE | classify::INDUSTRIAL_SHED | classify::CIVIC_CONCRETE | classify::PARKING_STRUCTURE);
     let mut want: Vec<(PlantKind, [f64; 3])> = vec![];
     if f.storeys >= BULKHEAD_MIN_STOREYS && area >= 120.0 {
         want.push((PlantKind::Bulkhead, BULKHEAD_SIZE));

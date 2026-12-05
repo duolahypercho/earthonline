@@ -359,7 +359,7 @@ fn ag_contact_fs(in: AgCtOut) -> @location(0) vec4<f32> {
     let upper_lo = vec3<f32>(-s.upper.y, s.upper.x, s.upper.z);
     let upper_hi = vec3<f32>(s.upper.y, s.top, s.upper.w);
     // the car's own surfaces are not under it.
-    let grow = vec3<f32>(0.02);
+    let grow = vec3<f32>(0.028);
     if (ag_ct_inside(p, lower_lo - grow, lower_hi + grow) || ag_ct_inside(p, upper_lo - grow, upper_hi + grow)) {
         return none;
     }
@@ -389,12 +389,20 @@ fn ag_contact_fs(in: AgCtOut) -> @location(0) vec4<f32> {
         if (abs(p.z - w.z) > 1.5 || abs(p.x - w.x) > 1.5) {
             continue;
         }
+        var pw = p;
+        if (i < 2u && abs(a.steer) > 1e-4) {
+            // Front wheels steer about y by +a.steer (agents_common.wgsl); undo it before the wheel AABB test.
+            let d = p - w;
+            let cs = cos(a.steer);
+            let sn = sin(a.steer);
+            pw = w + vec3<f32>(d.x * cs - d.z * sn, d.y, d.x * sn + d.z * cs);
+        }
         let tlo = vec3<f32>(w.x - s.tyre, 0.0, w.z - AG_CT_TYRE_LEN * wr);
         let thi = vec3<f32>(w.x + s.tyre, w.y + wr, w.z + AG_CT_TYRE_LEN * wr);
-        if (ag_ct_inside(p, tlo - grow, thi + grow)) {
+        if (ag_ct_inside(pw, tlo - grow, thi + grow)) {
             return none; // the tyre itself
         }
-        tyres = tyres + ag_ct_box(p, tlo, thi);
+        tyres = tyres + ag_ct_box(pw, tlo, thi);
         let dw = distance(p.xz, w.xz);
         if (dw < near_d) {
             near_d = dw;
@@ -419,11 +427,18 @@ fn ag_contact_fs(in: AgCtOut) -> @location(0) vec4<f32> {
     let ao = ao_multi_bounce(ao4.a);
     let rim = look.rim.xyz * max(dot(n, look.rim_dir.xyz), 0.0);
     let bounce = ao4.rgb * LK_PI;
-    let stand = key;
+    // (`--garage-enclosure`) Inside covered garage decks, suppress leaked outdoor direct-sun
+    // cascade bleed and deepen undercarriage/tyre ambient grounding so parked cars sit firmly
+    // in dark contact shadows instead of floating under diffuse lateral daylight.
+    let gl_car = clamp(look.lx[17].w, 0.0, 1.0) * (1.0 - smoothstep(28.0, 48.0, length(P)));
+    let stand = key * mix(1.0, 0.08, gl_car);
+    // Deepen undercarriage/tyre AO strictly where `vis < 1.0` so the shadow reaches `1.0`
+    // continuously at `occ -> 0` with zero hard edge step at the contact quad boundary.
+    let vis_g = mix(vis, pow(max(vis, 0.0), 2.4), gl_car);
     // the lamps' shadows of the car fade out with the reach as the occlusion does (the maps carry them on)
     let lamps_left = mix(lamps.lit, lamps.left, up * fade);
     let taken = irr * ao + rim + bounce + lamps.lit;
-    let left = irr * min(ao, vis) + (rim + bounce) * vis + lamps_left;
+    let left = irr * min(ao, vis_g) + (rim + bounce) * vis_g + lamps_left;
     if (occ < 0.004 && all(lamps_left >= lamps.lit * 0.996)) {
         return wet_out;
     }

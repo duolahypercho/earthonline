@@ -119,6 +119,8 @@ fn main() -> Result<()> {
         let h = eo_data::groundscale::parse_scale(&v)?;
         eo_data::groundscale::set_height_scale(h);
     }
+    // `--subway` (opt-in; a world switch the clients must share): the stations' decks and the stairwells opened in the street.
+    eo_net::game::set_subway(f.switch("--subway", "--no-subway", false));
     let s = eo_data::groundscale::resolve()?;
     let h = eo_data::groundscale::resolve_height()?;
     eprintln!("eo-server: ground plan x{s} ({}), heights x{h} ({})", eo_data::groundscale::source(), eo_data::groundscale::height_source());

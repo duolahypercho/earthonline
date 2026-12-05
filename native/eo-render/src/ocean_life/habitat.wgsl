@@ -21,6 +21,9 @@ struct Out {
     @location(4) @interpolate(flat) kind:u32,
     // A pile's deck (`--pier-piles`): out-edge direction, distance to it, underside, pigment.
     @location(5) @interpolate(flat) pile:vec4f,
+    // (`--kelp-forest`, kelp_forest.wgsl) a plant's dither band (x, y), or a far
+    // rock copy's (x: 1 alone, 2 beside the window's own rock).
+    @location(6) @interpolate(flat) fade:vec4f,
 };
 fn rotate_xz(p:vec3f,a:f32)->vec3f {
     let c=cos(a);let s=sin(a);
@@ -46,6 +49,7 @@ fn pile_zones(y:f32,jitter:f32)->vec4f {
 @vertex fn vs(@location(0) pos:vec3f,@location(1) normal:vec3f,@location(2) color:vec4f,
               @location(3) at:vec4f,@location(4) size:vec4f,@location(5) traits:vec4f,@location(6) blade:vec4f)->Out{
     let kind=u32(traits.x+.5);
+    if KELP_FOREST && kind>=KF_NEAR && kind<=KF_FAR { return kf_vs(pos,normal,color,at,size,traits,blade); }
     var loc=pos;let t=view.eye_time.w;
     var root=at.xyz;
     var yaw=at.w;
@@ -212,6 +216,7 @@ fn pile_zones(y:f32,jitter:f32)->vec4f {
     var out:Out;out.clip=view.vp*vec4f(world,1.);out.world=world;
     if dropped { out.clip=vec4f(2.,2.,2.,1.); } // a blade this plant lacks: off screen, no area
     out.pile=pile;
+    if KELP_FOREST && (kind==14u || kind==15u) { out.fade=vec4f(traits.y,0.,0.,0.); } // a far rock copy (kelp_forest.rs)
     if REEF_ROCKS || CANOPY_LIGHT || REEF_MATERIALS { out.world=world-view.eye_time.xyz; }
     out.normal=rotate_xz(norm/max(size.xyz,vec3f(.001)),yaw);out.color=color.rgb*traits.w;out.kind=kind;out.local=surface_coord;
     return out;
@@ -263,6 +268,7 @@ fn ripple_train(p:vec2f,d50:f32,footprint:f32)->vec3f {
 }
 struct ReefSurface { colour:vec3f, n:vec3f, ao:f32, rough:f32 };
 @fragment fn fs(i:Out,@builtin(front_facing) front:bool)->@location(0) vec4f {
+    if KELP_FOREST && i.kind>=KF_NEAR && i.kind<=KF_FAR { return kf_fs(i); }
     let eye=view.eye_time.xyz;
     // Interpolating positions relative to the swimmer preserves derivatives
     // on small rock faces several kilometres from the city origin.
@@ -311,7 +317,11 @@ struct ReefSurface { colour:vec3f, n:vec3f, ao:f32, rough:f32 };
         alb=sand*(.76+.22*mud+.10*crest*relief*4.+.36*grain_band*(grain(floor(world*290.))-.5));
         if i.color.r>.5 && d>7. && grain(floor(world*21.))<smoothstep(7.,15.,d){discard;}
     } else {
-        if d>10. && grain(floor(world*74.))<smoothstep(10.,15.,d){discard;}
+        let dither=grain(floor(world*74.));
+        if KELP_FOREST && i.fade.x>.5 {
+            // (`--kelp-forest`) a far rock copy: where the window's own rock dissolves, then out at the far layer's end.
+            if (i.fade.x>1.5 && dither>=smoothstep(10.,15.,d)) || dither<smoothstep(KF_FAR_FADE.x,KF_FAR_FADE.y,d) {discard;}
+        } else if d>10. && dither<smoothstep(10.,15.,d){discard;}
         if (i.kind>=7u && i.kind<=10u) || i.kind==14u || i.kind==15u {
             let p=i.local;
             alb*=.86+.10*sin(20.*p.x+6.*p.y+sin(12.*p.z))+.10*grain(floor(p*60.))*exp(-25.*footprint);

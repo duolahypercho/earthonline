@@ -166,7 +166,7 @@ struct PrFrame {
 
 // Street props use the lean props base shader (ambient plane, near cascades, no unused city/house/room/landmark modules).
 #[cfg(test)]
-fn prop_draw_source() -> String {
+pub(crate) fn prop_draw_source() -> String {
     prop_draw_source_with(&pr_types_src())
 }
 
@@ -217,6 +217,28 @@ fn leaf_pbr_shaders_validate() {
     validate("cull", &plain(None, false));
     validate("cull (tree impostors)", &plain(None, true));
     validate("cull routed (tree impostors)", &plain(Some(700), true));
+}
+
+/// (`--leaf-fall`) the falling leaves' module parses and validates with the colour module's
+/// feature sets, its entry points there, and the leaf pipeline's own module is untouched by it.
+#[test]
+fn leaf_fall_shaders_validate() {
+    use crate::look::{ShaderFeatures, AAA_DETAIL, NATURE_CROWN, NATURE_FOLIAGE, NATURE_LEAF_SHADE, NATURE_PROP_FAR};
+    for nature in [0, NATURE_FOLIAGE | NATURE_PROP_FAR, NATURE_CROWN | NATURE_LEAF_SHADE | NATURE_FOLIAGE] {
+        for aaa_buildings in [0, AAA_DETAIL] {
+            let features = ShaderFeatures { nature, aaa_buildings, ..ShaderFeatures::NONE };
+            let source = crate::look::with_shader_features(features, leaf_fall_source);
+            let module = wgpu::naga::front::wgsl::parse_str(&source).unwrap_or_else(|e| panic!("leaf fall nature={nature}: {}", e.emit_to_string(&source)));
+            wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all())
+                .validate(&module)
+                .unwrap_or_else(|e| panic!("leaf fall nature={nature} detail={aaa_buildings}: {}", e.emit_to_string(&source)));
+            for e in ["lf_vs", "lf_fs", "lf_fs_ids"] {
+                assert!(source.contains(&format!("fn {e}(")), "{e}");
+            }
+            let leaf = crate::look::with_shader_features(features, leaf_pbr_source);
+            assert!(!leaf.contains("lf_vs") && !leaf.contains("LfTrees"), "the leaf pipeline's module as before");
+        }
+    }
 }
 
 /// (the vegetation programme's shader seams) `--leaf-diag`: off, the leaf module is the file's
@@ -356,6 +378,64 @@ pub fn leaf_diag() -> u32 {
     LEAF_DIAG.load(Ordering::Relaxed)
 }
 
+static LEAF_FALL: AtomicBool = AtomicBool::new(false);
+
+/// (`--leaf-fall`, off by default) Leaves falling now and then from the street trees near the
+/// camera (props_leaf_fall.wgsl). Set before the props modules are built (eo-app); off, no
+/// pipeline, buffer or draw is made and the frame is as before.
+pub fn set_leaf_fall(on: bool) {
+    LEAF_FALL.store(on, Ordering::Relaxed);
+}
+
+pub fn leaf_fall() -> bool {
+    LEAF_FALL.load(Ordering::Relaxed)
+}
+
+/// (`--leaf-fall`) The trees the falling leaves come from (props_leaf_fall.wgsl `LfTrees`): at
+/// most this many, the nearest the camera.
+pub const FALL_TREES: usize = 64;
+/// (`--leaf-fall`) The leaves' slots: each carries at most one leaf a cycle (14-26 s), drawing
+/// its tree the nearer the likelier (props_leaf_fall.wgsl), so the nearest tree can shed up to
+/// about 12 leaves a second and the 64th about 0.8 (at 1,024 drawn evenly, every tree was held
+/// to 0.8: a plane's autumn fall, and the tree in view, shed at that).
+pub const FALL_SLOTS: u32 = 2048;
+
+/// (`--leaf-fall`) One tree the leaves fall from (props_leaf_fall.wgsl `LfTree`, 48 bytes).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, Pod, Zeroable, PartialEq)]
+pub struct FallTree {
+    /// The trunk's foot (m).
+    pub pos: [f32; 3],
+    /// The tree's height (m).
+    pub height: f32,
+    /// The crown's radius (m).
+    pub crown_r: f32,
+    /// The ground's gradient along x and z (m/m), where its leaves land.
+    pub grad: [f32; 2],
+    /// The leaves it sheds a second.
+    pub rate: f32,
+    /// Its kind (props_leaf_fall.wgsl `LF_KIND_*`: its leaves' shape, size and colours).
+    pub kind: f32,
+    /// Its tint jitter (-1..1).
+    pub tint: f32,
+    pub pad: [f32; 2],
+}
+const _: () = assert!(std::mem::size_of::<FallTree>() == 48);
+
+/// (`--leaf-fall`) The falling leaves' pipeline, its trees' buffer and how many are listed.
+struct LeafFall {
+    pipe: wgpu::RenderPipeline,
+    buf: wgpu::Buffer,
+    bg: wgpu::BindGroup,
+    trees: AtomicU32,
+}
+
+/// (`--leaf-fall`) The falling leaves' module: the leaf pipeline's (`leaf_pbr_source_for(0)`, its
+/// lighting) with props_leaf_fall.wgsl appended.
+pub(crate) fn leaf_fall_source() -> String {
+    format!("{}\n{}", leaf_pbr_source_for(0), include_str!("props_leaf_fall.wgsl"))
+}
+
 /// props_leaf_legacy.wgsl with its `llh:` block for `--legacy-leaf-hue` (`on`).
 pub(crate) fn leaf_legacy_wgsl(on: bool) -> String {
     marker_select(include_str!("props_leaf_legacy.wgsl"), "llh", on)
@@ -398,10 +478,16 @@ pub(crate) fn pr_types_src() -> String {
 }
 
 pub(crate) fn pr_types_src_with(birds: bool, bank_flowers: bool, verge_life: bool) -> String {
+    // the chain-link fabric (props_lib2.rs `CHAIN_LINK_BASE`, `--underpass-dressing`): sheared along its length by its grade.
+    let chain = format!(
+        "const PR_CHAIN_FABRIC: u32 = {}u;\nconst PR_CHAIN_SCREEN: u32 = {}u;\n",
+        crate::props_lib2::CHAIN_LINK_BASE + crate::props_lib2::chain_link_models::FABRIC,
+        crate::props_lib2::CHAIN_LINK_BASE + crate::props_lib2::chain_link_models::WINDSCREEN
+    );
     let boats = crate::props_lib2::BOAT_BASE..crate::props_lib2::SIGN_MODEL_BASE;
     let verge_base = crate::props_lib2::VERGE_LIFE_BASE;
     let blackbird_base = verge_base + eo_landmarks::park_verge_life::Form::Cock as u32;
-    format!(
+    chain + &format!(
         "const PR_VERGE_LIFE: bool = {verge_life};\nconst PR_VERGE_BASE: u32 = {verge_base}u;\nconst PR_BLACKBIRD: u32 = {blackbird_base}u;\nconst PR_BIRDS: bool = {birds};\nconst PR_BANK_FLOWERS: bool = {bank_flowers};\nconst PR_HUMMINGBIRD: u32 = {}u;\nconst PR_MONKEYFLOWER_BASE: u32 = {}u;\nconst PR_WORN_TURF_BASE: u32 = {}u;\n{}\n{}\nconst PR_BOAT_START: u32 = {}u;\nconst PR_BOAT_END: u32 = {}u;\n// the rear-yard fence (props_lib2.rs `YARD_FENCE`, `--yard-detail`): sheared along its length (local +Z) by its grade.\nconst PR_YARD_FENCE: u32 = {}u;\n// the yards' objects and the houses' backs (props_lib2.rs `YARD_ITEM_BASE` .. the end of `YARD_BACK_BASE`'s).\nconst PR_YARD_ITEM_BASE: u32 = {}u;\nconst PR_YARD_ITEM_END: u32 = {}u;\n{}",
         crate::props_lib2::HUMMINGBIRD,
         crate::props_lib2::MONKEYFLOWER_BASE,
@@ -1055,6 +1141,8 @@ pub struct PropsGpu {
     shadow_cut: wgpu::RenderPipeline,
     /// (`--leaf-pbr`) the arbor leaves' pipelines and the first routed mesh; None without.
     leaf_pbr: Option<LeafPbr>,
+    /// (`--leaf-fall`) the falling leaves; None without.
+    leaf_fall: Option<LeafFall>,
     // wires.
     wires: wgpu::Buffer,
     wire_args: wgpu::Buffer,
@@ -1561,6 +1649,45 @@ impl PropsGpu {
             crate::perf_log::log_shader("prop-leaf-pbr", &lp_src, lp_t0.elapsed().as_secs_f64() * 1e3);
             lp
         });
+        // (`--leaf-fall`) the falling leaves: no vertex buffer (each slot's quad from its index),
+        // the props' groups and the trees' uniform as the fourth
+        let leaf_fall = leaf_fall().then(|| {
+            let module = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("props_leaf_fall.wgsl"), source: wgpu::ShaderSource::Wgsl(leaf_fall_source().into()) });
+            let bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("prop-leaf-fall-bgl"),
+                entries: &[entry(0, wgpu::ShaderStages::VERTEX, wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None })],
+            });
+            let buf = d.create_buffer(&wgpu::BufferDescriptor { label: Some("prop-leaf-fall-trees"), size: 16 + (FALL_TREES * std::mem::size_of::<FallTree>()) as u64, usage: U::UNIFORM | U::COPY_DST, mapped_at_creation: false });
+            let bg = d.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("prop-leaf-fall-bg"), layout: &bgl, entries: &[wgpu::BindGroupEntry { binding: 0, resource: buf.as_entire_binding() }] });
+            let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("prop-leaf-fall-layout"), bind_group_layouts: &[Some(&draw_bgl), Some(&pi.main_bgl), Some(&data_bgl), Some(&bgl)], immediate_size: 0 });
+            let color = wgpu::ColorTargetState { format: crate::look::HDR_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL };
+            let ids = wgpu::ColorTargetState { format: IDS_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL };
+            let targets_ids = [Some(color.clone()), Some(ids)];
+            let targets = [Some(color)];
+            let pipe = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("prop-leaf-fall"),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState { module: &module, entry_point: Some("lf_vs"), compilation_options: Default::default(), buffers: &[] },
+                primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH_FORMAT,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::Greater),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: wgpu::MultisampleState { count: sample_count, ..Default::default() },
+                fragment: Some(wgpu::FragmentState {
+                    module: &module,
+                    entry_point: Some(if debug_ids { "lf_fs_ids" } else { "lf_fs" }),
+                    compilation_options: Default::default(),
+                    targets: if debug_ids { &targets_ids } else { &targets },
+                }),
+                multiview_mask: None,
+                cache: None,
+            });
+            LeafFall { pipe, buf, bg, trees: AtomicU32::new(0) }
+        });
 
         // Sun casters.
         let view_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -1711,7 +1838,9 @@ impl PropsGpu {
         for (id, m) in lib.models.iter().enumerate() {
             let id = id as u32;
             let is_boat = id >= crate::props_lib2::BOAT_BASE && id < crate::props_lib2::SIGN_MODEL_BASE;
-            let is_yard = id >= crate::props_lib2::YARD_FENCE && id < yard_end;
+            // (the chain-link fence, `--underpass-dressing`, is drawn in the yards' off-street block too)
+            let chain = crate::props_lib2::CHAIN_LINK_BASE..crate::props_lib2::CHAIN_LINK_BASE + crate::props_lib2::chain_link_models::COUNT;
+            let is_yard = (id >= crate::props_lib2::YARD_FENCE && id < yard_end) || chain.contains(&id);
             let is_veg = id >= veg_start && id < veg_end;
             // Conservative per-unit-scale half-extent covering model radius, center offset,
             // slope shear/lean, wind sway and boat roll (`pr_sphere` in props_cull.wgsl).
@@ -1786,6 +1915,7 @@ impl PropsGpu {
             shadow,
             shadow_cut,
             leaf_pbr,
+            leaf_fall,
             wires,
             wire_args,
             wire_cull_s,
@@ -2267,6 +2397,31 @@ impl PropsGpu {
             self.draw_routed(pass, lp, 9);
             self.draw_routed(pass, lp, 11);
         }
+        // (`--leaf-fall`) the falling leaves, while trees are listed
+        if let Some(lf) = &self.leaf_fall
+            && lf.trees.load(Ordering::Relaxed) > 0
+        {
+            pass.set_pipeline(&lf.pipe);
+            pass.set_bind_group(3, &lf.bg, &[]);
+            pass.draw(0..6, 0..FALL_SLOTS);
+        }
+    }
+
+    /// (`--leaf-fall`) The trees the leaves fall from this frame, nearest the camera first (at most
+    /// `FALL_TREES` taken); none, nothing is drawn. A no-op without the switch.
+    pub fn set_fall_trees(&self, queue: &wgpu::Queue, trees: &[FallTree]) {
+        let Some(lf) = &self.leaf_fall else { return };
+        let n = trees.len().min(FALL_TREES);
+        let mut bytes = Vec::with_capacity(16 + n * 48);
+        bytes.extend_from_slice(bytemuck::cast_slice(&[n as u32, FALL_SLOTS, 0, 0]));
+        bytes.extend_from_slice(bytemuck::cast_slice(&trees[..n]));
+        queue.write_buffer(&lf.buf, 0, &bytes);
+        lf.trees.store(n as u32, Ordering::Relaxed);
+    }
+
+    /// (`--leaf-fall`) Whether the falling leaves are built (the switch was on when the props were).
+    pub fn leaf_fall_on(&self) -> bool {
+        self.leaf_fall.is_some()
     }
 
     /// Transparent cabin panes after the opaque cabin, occupants and water.

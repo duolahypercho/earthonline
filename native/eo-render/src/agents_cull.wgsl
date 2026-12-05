@@ -33,6 +33,16 @@ const AG_NONE: u32 = 0xffffffffu;
 // Counter words of `ag_stats`: per view instances drawn and triangles; then
 // per class instances submitted (vehicles, people, creatures).
 const AG_STATS: u32 = 12u;
+// sf:NPC_HERO+
+// (`--npc-hero`) eo_agents::AGENT_HERO_CLAIMED (1 << 15): a person the hero
+// renderer draws this frame (people_hero.rs), while `ag.misc.z` bit 6 says it
+// draws any. The crowd leaves it out of the camera view and cascade 0 (the
+// hero draws both) and keeps it in cascades 1 and 2.
+const AG_HERO_CLAIMED: u32 = 32768u;
+fn ag_hero_claimed(a: AgAgent, cls: u32) -> bool {
+    return (ag.misc.z & 64u) != 0u && cls == 1u && (a.flags & AG_HERO_CLAIMED) != 0u;
+}
+// sf:end
 
 @group(0) @binding(0) var<uniform> ag: AgParams;
 @group(0) @binding(1) var<storage, read> ag_agents: array<AgAgent>;
@@ -125,6 +135,11 @@ fn classify(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
     let cls = ag_class(m);
+    // sf:NPC_HERO+
+    if (ag_hero_claimed(a, cls)) {
+        return;
+    }
+    // sf:end
     atomicAdd(&ag_hist[cls * AG_BINS + ag_bin(ag_tier_distance(cls, s))], 1u);
 }
 
@@ -257,7 +272,13 @@ fn assign(@builtin(global_invocation_id) gid: vec3<u32>) {
     // false before the pyramid exists; after it, `hzb_occluded` on the box
     // around the agent's bounding sphere).
     let r3 = vec3<f32>(s.r);
+    // sf:NPC_HERO-
     if ((views & 1u) != 0u && ag_in_camera(s) && !ag_occluded(s.c - r3, s.c + r3)) {
+    // sf:end
+    // sf:NPC_HERO+
+    let hero_claimed = ag_hero_claimed(a, cls);
+    if (!hero_claimed && (views & 1u) != 0u && ag_in_camera(s) && !ag_occluded(s.c - r3, s.c + r3)) {
+    // sf:end
         var lod = by_distance;
         if ((a.flags & AG_PLAYER) == 0u) {
             // The tiers the cutoffs leave this distance bin.
@@ -284,7 +305,12 @@ fn assign(@builtin(global_invocation_id) gid: vec3<u32>) {
     // the mid tier, cascade 1 cars at LOD2 and people at the far tier,
     // cascade 2 boxes and far tiers).
     for (var c = 0u; c < 3u; c = c + 1u) {
+        // sf:NPC_HERO-
         if ((views & (2u << c)) == 0u || by_distance >= 4u || !ag_in_cascade(c, s)) {
+        // sf:end
+        // sf:NPC_HERO+
+        if ((hero_claimed && c == 0u) || (views & (2u << c)) == 0u || by_distance >= 4u || !ag_in_cascade(c, s)) {
+        // sf:end
             continue;
         }
         // creatures cast in the nearest cascade alone, at LOD 1 or coarser.
@@ -294,6 +320,8 @@ fn assign(@builtin(global_invocation_id) gid: vec3<u32>) {
         var floor_lod = 1u + c;
         if (cls == 1u) {
             floor_lod = min(2u + c, 3u);
+        } else if (c == 0u && (a.flags & AG_PLAYER) != 0u && (ag.misc.z & 64u) != 0u) {
+            floor_lod = 0u;
         }
         let lod = min(max(by_distance, floor_lod), 3u);
         ag_records[i * AG_VIEWS + 1u + c] = ag_take(1u + c, m.meshes[lod], lod);

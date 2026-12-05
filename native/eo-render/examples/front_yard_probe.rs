@@ -79,8 +79,13 @@ fn main() {
         setback.push(d);
         gap.push(w - floor.y);
         worst.push((w - floor.y, rec.id.clone(), mid, d));
-        if eo_render::kit::front_apron(&rec.polygon.iter().map(|p| [p.x, p.z]).collect::<Vec<_>>(), &e).is_some() {
+        if eo_render::kit::footprint_slab(&rec.polygon.iter().map(|p| [p.x, p.z]).collect::<Vec<_>>()).is_some() {
             aprons += 1;
+        }
+        if let Some((nx, nz)) = std::env::var("EO_PROBE_NEAR").ok().and_then(|v| v.split_once(',').and_then(|(a, b)| Some((a.parse::<f64>().ok()?, b.parse::<f64>().ok()?)))) {
+            if ((mid[0] - nx).powi(2) + (mid[1] - nz).powi(2)).sqrt() < 12.0 {
+                println!("  near: {} front mid ({:.1}, {:.1}) floor {:.3} walk {:.3} apron {}", rec.id, mid[0], mid[1], floor.y, w, eo_render::kit::footprint_slab(&rec.polygon.iter().map(|p| [p.x, p.z]).collect::<Vec<_>>()).map(|a| format!("{:?}", a.iter().map(|q| [(q[0] * 100.0).round() / 100.0, (q[1] * 100.0).round() / 100.0]).collect::<Vec<_>>())).unwrap_or("none".into()));
+            }
         }
         if std::env::var("EO_PROBE_TRACE").ok().as_deref() == Some(rec.id.as_str()) {
             // the drawn surface along the wall's normal, from the wall out past the walk
@@ -105,6 +110,42 @@ fn main() {
         let mean = probes.iter().map(|p| p.1).sum::<f64>() / probes.len() as f64;
         probe_below.push(w - mean);
     }
+    // EO_PROBE_AT=x,z: the kit building standing there, its front, floor and apron
+    if let Some((ax, az)) = std::env::var("EO_PROBE_AT").ok().and_then(|v| v.split_once(',').and_then(|(a, b)| Some((a.parse::<f64>().ok()?, b.parse::<f64>().ok()?)))) {
+        for b in 0..kc.records.len() {
+            let rec = &kc.records[b];
+            let ring: Vec<eo_kit::frame::P2> = rec.polygon.clone();
+            if rec.polygon.len() < 3 || !eo_kit::frame::point_in_polygon(ax, az, &ring) {
+                continue;
+            }
+            let (floor, f, front) = kit_floor(&kc, &sw, b as u32);
+            let r: Vec<[f64; 2]> = rec.polygon.iter().map(|p| [p.x, p.z]).collect();
+            println!("  at: {} excluded {} floor {:.3} (from front {}) skirt bottom {:.3}", rec.id, kc.excluded.contains(&b), floor.y, floor.from_front, f.bottom_y);
+            match front {
+                Some(e) => {
+                    println!("    front start ({:.2}, {:.2}) n ({:.3}, {:.3}) length {:.2}; apron {:?}", e.start[0], e.start[1], e.n[0], e.n[1], e.length, eo_render::kit::footprint_slab(&r).map(|a| a.len()));
+                    for q in &r {
+                        let (dx, dz) = (q[0] - e.start[0], q[1] - e.start[1]);
+                        println!("    ring point: along {:6.2}  out {:6.2}", dx * e.u[0] + dz * e.u[1], dx * e.n[0] + dz * e.n[1]);
+                    }
+                }
+                None => println!("    no street front"),
+            }
+        }
+    }
+    // EO_PROBE_LINE=x0,z0,x1,z1: the drawn surface along a line (every 0.1 m)
+    if let Some(v) = std::env::var("EO_PROBE_LINE").ok() {
+        let q: Vec<f64> = v.split(',').filter_map(|t| t.parse().ok()).collect();
+        if q.len() == 4 {
+            let l = ((q[2] - q[0]).powi(2) + (q[3] - q[1]).powi(2)).sqrt();
+            let steps = (l / 0.1) as usize;
+            for k in 0..=steps {
+                let t = k as f64 / steps as f64;
+                let (x, z) = (q[0] + (q[2] - q[0]) * t, q[1] + (q[3] - q[1]) * t);
+                println!("    line {:5.2} m ({x:.2}, {z:.2}): paved {:?}  layer {:?}  carpet {:.3}  in building {}", t * l, sw.paved_at(x, z).map(|y| (y * 1000.0).round() / 1000.0), sw.paved_layer_at(x, z), sw.ground(x, z), sw.buildings.contains(x, z));
+            }
+        }
+    }
     println!("{n} kit houses with a street front within {half} m of ({lat}, {lon}); {contains} found in the street pass's building index; {no_walk} with no walk within 25 m");
     let show = |name: &str, v: &[f64]| {
         if !v.is_empty() {
@@ -115,7 +156,7 @@ fn main() {
     show("wall to the walk's outer edge (m)", &setback);
     show("walk level minus the floor (m)", &gap);
     show("walk level minus the probes' surface (m)", &probe_below);
-    println!("  frontage reach (street options): {} m; stepped fronts paved by --front-walk-floor: {aprons}", sw.o.frontage_reach);
+    println!("  frontage reach (street options): {} m; foundation slabs drawn by --front-walk-floor: {aprons}", sw.o.frontage_reach);
     worst.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap());
     for (g, id, m, d) in worst.iter().take(8) {
         println!("  sunk {g:5.2} m  {id}  front mid ({:.1}, {:.1})  wall to walk {d:.1} m", m[0], m[1]);

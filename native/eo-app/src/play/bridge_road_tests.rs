@@ -480,9 +480,19 @@ fn presidio_portal_is_clear_at_both_terrain_detail_levels() {
     let world = load_world(&args).unwrap();
     let roads = world.structures.as_ref().unwrap();
     let scene = &world.scene;
-    // Two points along the lane as seen looking out of the Presidio bore,
-    // plus solid ground just north of the portal, in the city's coordinates.
-    for (x, z, expected) in [(-3850.78, -3449.99, Some(true)), (-3838.26, -3449.81, Some(false)), (-3838.26, -3420.0, None)] {
+    // Two points along the lane as seen looking out of the Presidio bore (under the portal's
+    // canopy, and in the open cut past it), plus solid ground just north of the portal,
+    // surveyed (on the process's plan). The canopy is found along the lane: how far it stands
+    // into the hill follows the hill's cover over the bore (the heights' scale).
+    let lane = |x: f64| eo_data::groundscale::plan([x, -2759.992]);
+    let covered: Vec<f64> = (0..=140).map(|k| -3125.0 + 0.5 * k as f64).filter(|&x| {
+        let [px, pz] = lane(x);
+        roads.terrain_cuts_in([px, pz], [px, pz]).iter().any(|c| c.contains(px, pz) && c.canopy)
+    }).collect();
+    assert!(!covered.is_empty(), "the Presidio portal's canopy along the lane");
+    let canopy_x = covered[covered.len() / 2];
+    for (x, z, expected) in [(canopy_x, -2759.992, Some(true)), (-3070.608, -2759.848, Some(false)), (-3070.608, -2736.0, None)] {
+        let [x, z] = eo_data::groundscale::plan([x, z]);
         let cuts = roads.terrain_cuts_in([x, z], [x, z]);
         let cut = cuts.iter().find(|c| c.contains(x, z));
         assert_eq!(cut.map(|c| c.canopy), expected);

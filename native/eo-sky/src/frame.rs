@@ -370,6 +370,8 @@ pub fn apply_with(f: &mut LookFrame, c: &Conditions, opts: FrameOptions) -> SkyT
     if opts.cinematic {
         apply_cinematic_fill(f, nightness);
     }
+    // (`--night-light`) the unlit fill at the city's skyglow and spill (night.rs; nothing without it)
+    night::apply_night_light_fill(f, nightness, night::night_light());
     // The moon (sky-atmosphere.js `lunarKey`): 0.35 x the night sky's
     // irradiance x the phase's flux x the beam, under a clear sky, at most
     // 0.02, keying the scene above 3 deg; colour [0.94, 0.95, 1.0].

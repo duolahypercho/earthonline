@@ -43,10 +43,9 @@ const SX_BOARD_W: f32 = 0.15;
 const SX_SEAM_PITCH: f32 = 1.5;
 const SX_LIFT_M: f32 = 3.66;
 const SX_BAND_M: f32 = 0.9;
-// the scan's detail fades out over this distance (a 1.8 m repeat is a few
-// pixels past it and the mips average it to its mean).
-const SX_SCAN_NEAR: f32 = 70.0;
-const SX_SCAN_FAR: f32 = 120.0;
+// the 4K board-formed scan's detail fades out over this distance.
+const SX_SCAN_NEAR: f32 = 110.0;
+const SX_SCAN_FAR: f32 = 180.0;
 // efflorescence's colour (a white salt bloom over grey concrete).
 const SX_BLOOM: vec3<f32> = vec3<f32>(0.62, 0.61, 0.58);
 

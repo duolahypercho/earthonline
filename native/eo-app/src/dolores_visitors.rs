@@ -221,7 +221,7 @@ fn make_visitor(
     scale_jitter: f32,
 ) -> GpuAgent {
     let mo = &lib.meta.motion;
-    let base_scale = eo_data::groundscale::people() as f32;
+    let base_scale = lib.meta.person_scale(pool_idx) as f32;
     let scale = base_scale * scale_jitter;
     let (clip, clip_phase) = standing_pose(lib, family, key, time_s, phase_off);
     let anim = if speed_mps > 0.1 {
@@ -646,7 +646,8 @@ mod tests {
         eo_landmarks::dolores_life::set_enabled(true);
         let c = plan(PARK_CENTER_RAW);
         assert!(active_near([c[0], c[1], 0.0]), "active inside Dolores Park");
-        assert!(active_near([-858.0, 2724.0, 0.5]), "active at hero-ne camera");
+        let ne = plan([-686.4, 2179.2]); // the hero-ne camera, surveyed
+        assert!(active_near([ne[0], ne[1], 0.5]), "active at hero-ne camera");
         assert!(!active_near([0.0, 0.0, 0.0]), "inactive downtown far from Dolores Park");
 
         eo_landmarks::dolores_life::set_enabled(false);
@@ -823,11 +824,11 @@ mod tests {
             }
             if site.shade != 0 {
                 let (ox, oz, rad) = if site.shade == 1 { (1.65, -0.75, 1.05) } else { (1.30, -0.55, 0.85) };
-                props.push(("tent", plan([site.raw[0] + ox, site.raw[1] + oz]), rad));
+                props.push(("tent", plan(eo_landmarks::dolores_life::gear_raw(site.raw, [ox, oz])), rad));
             }
             if site.bikes == 1 {
-                props.push(("bike1", plan([site.raw[0] - 2.45, site.raw[1] + 0.85]), 0.85));
-                props.push(("bike2", plan([site.raw[0] - 2.15, site.raw[1] + 2.35]), 0.85));
+                props.push(("bike1", plan(eo_landmarks::dolores_life::gear_raw(site.raw, [-2.45, 0.85])), 0.85));
+                props.push(("bike2", plan(eo_landmarks::dolores_life::gear_raw(site.raw, [-2.15, 2.35])), 0.85));
             }
 
             // 1. Check every body part against every prop

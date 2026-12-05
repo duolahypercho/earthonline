@@ -1,0 +1,51 @@
+{
+  "version": "sf-garage-survey-v1",
+  "about": "How San Francisco's parking garages are built and painted inside, as sources and photographs show them: their covered storeys, the stall lines' and floor arrows' colour, and the colours their levels are coded in (on the columns). Read by eo-kit `garages::survey` for `--garage-pillars` and the deck finish. Photos were viewed, not copied: each entry cites where they were seen. A garage not listed keeps the approved white lines (`lot-stall-line-width`) and plain concrete columns.",
+  "method": {
+    "levelColours": "Each colour's Oklab hue and chroma were sampled on a painted column face in the photo, white-balanced against the white paint or soffit in the same photo (linear RGB ratio). The faces' lighting differs, so the paint's lightness is not measured: `paintLightness` sets it (INFERRED: a mid-tone enamel).",
+    "order": "Which level wears which colour is not known: the colours are given to the decks in the listed order, from the ground up, repeating (INFERRED).",
+    "band": "Photo 1 shows a column painted in its level's colour over a white base: `whiteBaseM` is that base's height (INFERRED from the photo, about a fifth of a 2.2 m clear height)."
+  },
+  "garages": {
+    "156123224": {
+      "name": "Fifth & Mission / Yerba Buena Garage, 833 Mission St",
+      "storeys": 6,
+      "liftCores": 3,
+      "liftCoresSource": "Six high-speed elevators (the general contractor's project page, https://cahill-sf.com/?p=996, viewed 2026-12-02) in lobbies of two (the blue elevator lobby photographed shows two doors side by side): three lift cores (INFERRED split). The aerial photograph (Flickr, Sergio Ruiz, 2012, https://www.flickr.com/photos/sirgious/8184268706) shows the cores as towers set in the long street side, rising just past the parapet, at intervals along it, a curved canopy at the one nearest the middle.",
+      "clearanceM": 2.032,
+      "clearanceSource": "The operator's posted height clearance, 6'-8\" (80 in): SFMTA's page for the garage (https://www.sfmta.com/garages-lots/fifth-mission-yerba-buena-garage, its services list, viewed 2026-12-02). The beams' undersides are set at it (the lowest a car meets on a deck; any margin the posting keeps is unknown).",
+      "ceiling": {
+        "finish": "painted",
+        "beamReachM": 1.2,
+        "source": "Photo 5 shows deep downstand beams at every column line, painted white, running across the stall rows and ending about two column widths (beamReachM, INFERRED from the photo's proportions) past the column into the aisle, the aisle's own soffit flat between their ends with round lights down it; photo 1 shows the soffit and beams painted white and bundles of pipes run along the aisle. The beams' depth is what the clearance leaves under the deck's soffit. Photo 6 shows the paint flaking and the pipes along the aisle again; its columns are square, as the model's."
+      },
+      "storeysSource": "Six covered storeys with parking on the roof deck, seven parking levels: the general contractor's project page for its seismic work describes an existing five-story parking structure and two new floors (https://cahill-sf.com/?p=996, viewed 2026-12-02), and a corner photograph (Bing Images, a Yelp photo of FIFTH & MISSION PARKING GARAGE, viewed 2026-12-02) shows the stair tower's landing windows at the ground and six levels over it, the tower rising past the roof's parapet. The city assessor's roll (building metadata) records 5 storeys, the structure before its two added floors.",
+      "lines": "yellow",
+      "arrows": "yellow",
+      "levelColours": [
+        {"name": "blue", "oklabHueDeg": -113, "oklabChroma": 0.065, "photo": 3},
+        {"name": "teal", "oklabHueDeg": -137, "oklabChroma": 0.076, "photo": 2},
+        {"name": "magenta", "oklabHueDeg": -30, "oklabChroma": 0.158, "photo": 1}
+      ],
+      "paintLightness": 0.55,
+      "whiteBaseM": 0.45,
+      "bays": {
+        "carShare": {"count": 4, "decks": [0], "near": "entrance", "fill": "green", "word": "CAR SHARE", "wordColour": "white"},
+        "reserved": {"count": 12, "decks": [1, 2], "near": "entrance", "word": "RESERVED", "wordColour": "lines"},
+        "source": "SFMTA lists the garage's monthly Reserved, Reserved Area and Carpool / Car share parking (operator page below) but not how many bays or where. The counts and places are INFERRED: one car-share row by the main (first mapped) entrance on the ground deck; the reserved bays nearest an entrance on the lower decks (the photographed garages put monthly bays where their holders walk least). The car-share bay is filled green with a white word, as the street car-share bays photographed (a white CAR SHARE ONLY stencil on solid green, Getty Images 973016988, viewed via Bing Images); the green is the street palette's bike-lane green (`markingBikeGreen`), the same coloured-pavement paint. The owner chose these in chat (2026-12-02)."
+      },
+      "photos": [
+        {"n": 1, "seen": "2026-12-02", "where": "Yelp business photos of Fifth & Mission Parking Garage (via Bing Images), about 15 years old", "shows": "columns at the stall fronts along both aisle edges every 2-3 cars, magenta over a white base; white stall lines (an older scheme); the soffit and beams painted white, bundles of pipes along the aisle, round ceiling lights"},
+        {"n": 2, "seen": "2026-12-02", "where": "Bing Images result titled Yerba Buena Parking Garage (a small blog), about 1 year old", "shows": "yellow stall lines; teal column faces"},
+        {"n": 3, "seen": "2026-12-02", "where": "Bing Images result titled 5th And Mission Parking Garage (a personal blog), about 5 years old", "shows": "90 degree stalls both sides of a two-way aisle, yellow lines, blue column faces at the aisle edge"},
+        {"n": 4, "seen": "2026-12-02", "where": "the same blog, the elevator lobby", "shows": "lobby walls and column blue, yellow stall lines, a yellow floor arrow"},
+        {"n": 5, "seen": "2026-12-02", "where": "Wikimapia photo of Fifth and Mission Parking Garage (via Bing Images), about 1 year old", "shows": "looking down a two-way aisle: white downstand beams at each column line across the stall rows, ending past the columns at the aisle's edges; the aisle's soffit flat, round lights down its middle; blue columns"},
+        {"n": 6, "seen": "2026-12-02", "where": "Yelp business photos of Fifth & Mission Parking Garage (via Bing Images), a magenta level", "shows": "looking down an aisle from a lift lobby (magenta walls, a blue bollard, a steel bin): the soffit painted white and flaking, in panels; a bundle of white and grey pipes and conduit hung under it along the aisle; linear light fittings; square columns magenta over a white base; white stall lines and a white floor arrow (an older scheme)"},
+        {"n": 7, "seen": "2026-12-02", "where": "Yelp business photos (via Bing Images), the ground lobby and a lift lobby", "shows": "a round column clad in white panels in the ground lobby (the decks' columns are square); a lift lobby's wall between two brushed-steel doors in red, a FIFTH & MISSION GARAGE directory and a pay-station notice on it"}
+      ],
+      "search": "https://www.bing.com/images/search?q=Fifth+and+Mission+Yerba+Buena+garage+San+Francisco+interior+parking",
+      "operator": "https://www.sfmta.com/garages-lots/fifth-mission-yerba-buena-garage",
+      "confidence": "photo-survey (third-party photos, 1-15 years old; the current scheme is the yellow one, 3 of 4 photos)"
+    }
+  }
+}

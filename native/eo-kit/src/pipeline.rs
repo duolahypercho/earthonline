@@ -47,6 +47,10 @@ pub struct LoadedRecord {
     pub tenancy: Vec<TenancyUnit>,
     /// On the Presidio without an assessor parcel's join (presidio.rs; set by `KitCity::build`).
     pub presidio: bool,
+    /// The height is the area's guess (`resolve_source_height`: no height, no levels recorded).
+    pub height_guessed: bool,
+    /// The storeys the building metadata records (the assessor's roll; set by `KitCity::build`).
+    pub recorded_storeys: Option<f64>,
 }
 
 /// The source record's fields (eo-data `Building` + tags), in JS terms.
@@ -149,6 +153,8 @@ pub fn loaded_record(src: &SourceRecord, tenancy: Vec<TenancyUnit>) -> LoadedRec
         year_built: 1900.0,
         tenancy,
         presidio: false,
+        height_guessed: !(src.height_raw.is_some_and(|h| h > 0.0) || src.levels.is_some_and(|l| l.is_finite() && l > 1.0)),
+        recorded_storeys: None,
     }
 }
 
@@ -178,6 +184,8 @@ pub fn classify_loaded(rec: &LoadedRecord) -> Option<Classified> {
     // the Presidio rule: on the post and on no assessor parcel (the federal land has none)
     c.presidio = rec.presidio && c.civic.is_none();
     crate::typology::reclassify(&mut c);
+    // (`--garage-structures`) a registry garage becomes an open-deck parking structure
+    crate::garages::reclassify(&mut c, &rec.key, rec.height_guessed, rec.recorded_storeys);
     Some(c)
 }
 
@@ -196,6 +204,37 @@ pub struct Planned {
     /// The spec the archetype module wrote (before the factory's passes).
     pub spec: J,
     pub plan: Plan,
+}
+
+static ROW_FRONT_FLOOR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// `--row-front-floor` (on by default; `--no-row-front-floor` restores the
+/// lookup as before): the consumers of a planned frame (the kit floor, the
+/// facade clutter, the shop lights, the back yards) find its archetype front by
+/// the frame's own `front_edge_index`. Off, they look the chooser's index
+/// (`FrontChoice::index`, an index into the source outline) up among the frame's
+/// edges; a stucco row's frame is rebuilt by `row_house_front` from its
+/// flattened outline with an edge numbering of its own, so that index named a
+/// side or rear wall, or no edge, in about half the rows. Every other frame is
+/// numbered as the source outline, where both give the same edge.
+pub fn set_row_front_floor(on: bool) {
+    ROW_FRONT_FLOOR.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether `--row-front-floor` is on.
+pub fn row_front_floor() -> bool {
+    ROW_FRONT_FLOOR.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// `--row-front-floor`'s tag for the kit tile cache key (`rules_cache_tag`; empty off).
+pub fn row_front_cache_tag() -> &'static str {
+    if row_front_floor() { "row-front-floor-v1" } else { "" }
+}
+
+/// The `Edge::index` of a planned frame's archetype front (`--row-front-floor`:
+/// the frame's own; off, the chooser's index into the source outline, as before).
+pub fn front_edge_index(frame: &Frame, front: &FrontChoice) -> usize {
+    if row_front_floor() { frame.front_edge_index } else { front.index }
 }
 
 /// `resolveArchetypeFrame` + `markLotLineWalls`.
@@ -431,9 +470,18 @@ pub fn kit_spec_is_glass(name: &str) -> Option<bool> {
     crate::kit_material_kinds().get(name).map(|k| k == "glass")
 }
 
-/// `baseAuthoredMaterialName`.
+/// `baseAuthoredMaterialName`, and the paint after an `@` dropped (`painted-white@c9a03a`, eo-render
+/// `garage_stalls`'s marks and columns): the palette's material it is painted on.
 pub fn base_material_name(name: &str) -> &str {
+    let name = name.split('@').next().unwrap_or(name);
     name.strip_suffix(FENESTRATED_SUFFIX).unwrap_or(name)
+}
+
+/// The sRGB paint a material name carries after its `@` (`painted-white@c9a03a`: 0xc9a03a), the
+/// multiplier its material's colour is drawn with (as an archetype tint); None without one.
+pub fn material_tint(name: &str) -> Option<u32> {
+    let hex = name.split('@').nth(1)?;
+    hex.get(..6).and_then(|h| u32::from_str_radix(h, 16).ok())
 }
 
 /// `fenestratedMaterialName`.
@@ -538,15 +586,25 @@ pub fn plan_building(rec: &LoadedRecord, world: &KitWorld, self_id: u32, base_y:
     let returns = open_street_return_walls(&mut spec, &frame, c.archetype, &world.occlusion, self_id, c.height);
     let roof = spread(Some(&json!({ "sideFaces": false })), spec.get_nn("roof"));
     set(&mut spec, "roof", roof);
-    crate::shop_ground::prepare_spec(&mut spec, &frame, &c, Some(&world.occlusion), self_id);
+    // a parking structure's decks are open: no shop ground, no rooftop plant, no painted windows
+    let garage = c.archetype == crate::classify::PARKING_STRUCTURE;
+    if !garage {
+        crate::shop_ground::prepare_spec(&mut spec, &frame, &c, Some(&world.occlusion), self_id);
+    }
     let mut plan = plan_elevation(&spec, &frame, base_y);
     archetypes::detail_for(c.archetype, &mut plan, &frame, &spec);
-    crate::shop_ground::add(&mut plan, &frame, &spec);
+    if !garage {
+        crate::shop_ground::add(&mut plan, &frame, &spec);
+    }
     plan.extra.insert("lotLineEdges".into(), json!(opened));
     plan.extra.insert("streetReturnEdges".into(), json!(returns));
     plan.id = rec.id.clone();
-    crate::roof_plant::add(&mut plan, &frame, &c);
-    let fen = fenestrate_blind_walls(&mut plan, &frame, &world.occlusion, self_id, c.height);
+    let fen = if garage {
+        vec![]
+    } else {
+        crate::roof_plant::add(&mut plan, &frame, &c);
+        fenestrate_blind_walls(&mut plan, &frame, &world.occlusion, self_id, c.height)
+    };
     plan.extra.insert("fenestratedEdges".into(), json!(fen));
     if let Some(name) = plan.material("wall").and_then(fenestrated_material_name) {
         plan.materials.insert(FENESTRATED_WALL_SLOT.into(), name);
@@ -654,7 +712,7 @@ pub fn roof_finish_id_for(archetype: &str, seed: u32) -> Option<&'static str> {
     if archetype.is_empty() || archetype == "cottage-garage" {
         return None;
     }
-    let commercial = ["soma-warehouse", "retail-strip", "civic-concrete", "downtown-tower", "industrial-shed"].contains(&archetype);
+    let commercial = ["soma-warehouse", "retail-strip", "civic-concrete", "downtown-tower", "industrial-shed", "parking-structure"].contains(&archetype);
     let table = if commercial { &ROOF_WEIGHTS_COMMERCIAL } else { &ROOF_WEIGHTS_RESIDENTIAL };
     let total: f64 = table.iter().map(|t| t.1).sum();
     let x = (hash_seed(&format!("{seed}|roof-finish")) % 100000) as f64 / 100000.0 * total;
@@ -808,4 +866,21 @@ pub fn build_rung_with(planned: &Planned, rung: u32, clutter_level: u8) -> RungM
 /// Resolve the street-return elevation helper for tests.
 pub fn elevation_for_edge(spec: &J, frame: &Frame, edge: usize) -> J {
     resolve_elevation(spec, &frame.edges[edge])
+}
+
+#[cfg(test)]
+mod material_paint_tests {
+    /// A material painted after its `@` is drawn as its base material (the palette's) in the
+    /// paint's colour; a fenestrated name and a plain one as before.
+    #[test]
+    fn a_painted_material_keeps_its_base_and_its_paint() {
+        use super::{base_material_name, material_tint, FENESTRATED_SUFFIX};
+        assert_eq!(base_material_name("painted-white@c9a03a"), "painted-white");
+        assert_eq!(material_tint("painted-white@c9a03a"), Some(0xc9a03a));
+        assert_eq!(base_material_name("deck-concrete"), "deck-concrete");
+        assert_eq!(material_tint("deck-concrete"), None);
+        let f = format!("brick-common-bond{FENESTRATED_SUFFIX}");
+        assert_eq!(base_material_name(&f), "brick-common-bond");
+        assert_eq!(material_tint("painted-white@zz"), None, "no paint from a bad colour");
+    }
 }

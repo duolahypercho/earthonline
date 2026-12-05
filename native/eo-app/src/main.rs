@@ -19,13 +19,17 @@ mod boarding;
 mod house;
 mod supermarket; // the walkable Bay Market (`--supermarket`)
 mod park;
+mod station; // Embarcadero station's baked art (`--subway-art`, with `--subway`)
 mod park_aaa_assets;
 mod play;
 mod props; // props
 mod bench;
 mod boat_interiors;
 mod boats; // the moored boats' poses each frame (on the drawn sea, the physics near the player)
+mod garage_decks; // (`--garage-structures`) the garages' decks, ramps and walls as collision
+mod garage_cars; // (`--garage-structures` with `--lot-cars`) the cars on the garages' decks
 mod yards; // the measured rear-yard fences' block of the props arena (`--yard-detail`)
+mod underpass; // the 7th & Harrison underpass's fences, in the same block (`--underpass-dressing`)
 mod dive_sites;
 mod environment;
 mod ocean_habitat;
@@ -35,6 +39,7 @@ mod cc0_runtime; // the CC0 scanned sets at run time
 mod farshore; // the far terrain's load and attach
 mod ground_tone; // the terrain's vertex tone and the far land (the scene build's closures)
 mod fade; // the landmark lift's fade and prompt
+mod lifts; // the lifts' cars on a ride (eo-player lift.rs), moved in the scene's vertices
 mod models;
 mod net; // net
 mod photo; // photo mode (--play, --connect; `--no-photo-mode`, `--no-dof`)
@@ -56,7 +61,7 @@ use eo_data::{CaStandards, City, DataPaths, ElevationGrid, LandCover};
 use eo_render::KitUpload;
 use eo_render::authored::AuthoredSet;
 use eo_render::kit::{KitRadii, KitSet};
-use eo_render::scene::{Scene, SceneInputs, build_scene_with_park_patches};
+use eo_render::scene::{CutSources, Scene, SceneInputs, build_scene_with_park_patches};
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
@@ -267,6 +272,10 @@ pub struct Args {
     /// sounds; wings, coos. Only with the animals drawn (`--npc-life` dogs,
     /// `--pigeons`); without them the bank and the mix are as before.
     pub animal_sounds: bool,
+    /// (`--player-dna [preset|seed]`; with it the people come from the unified
+    /// digital-human pack) the playable character's identity: a preset's name or
+    /// index, or a seed (decimal or 0x hex); None the pack's first preset.
+    pub player_dna: Option<String>,
     /// (`--supermarket`; off by default: no tier, `--play` or `--play-look` turns it on) the
     /// walkable Bay Market at 182 2nd Street (supermarket.rs): its shell, fixtures and goods
     /// with UV0-mapped maps, its practicals, sliding doors and collision, the street props
@@ -610,9 +619,10 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
         landmark_access: true,
         car_detail: 0, // `--car-detail` (quality::Switches)
         play_globals: None, // `--play-look`, below
-        npc: quality::NpcLifeOptions::OFF, // `--npc-life`
+        npc: quality::NpcLifeOptions::OFF, // `--npc-life`, `--npc-hero`, `--player-dna`
         pigeons: false, // `--pigeons`
         animal_sounds: true, // `--no-animal-sounds`
+        player_dna: None, // `--player-dna`
         supermarket: false, // `--supermarket`
         audio_cues: false, // `--audio-cues`
     };
@@ -663,6 +673,11 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
                 scene_cards = true;
             }
             "--shots-only" | "--card8-fps" | "--card8-seconds" | "--card8-speed" | "--settle-timeout" => {
+                val()?;
+            }
+            // the scale check card (bench/scale_card.rs reads the values; it wins over `--scene-cards`).
+            "--scale-card" => a.bench = true,
+            "--scale-card-at" | "--scale-card-tolerance" | "--scale-card-pin" | "--scale-card-match" => {
                 val()?;
             }
             "--msaa" => a.msaa = val()?.parse()?,
@@ -883,16 +898,19 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             "--blender-camera" => a.look.blender_camera = true,
             "--no-blender-camera" => a.look.blender_camera = false,
             "--no-shadows" => a.look.shadows = false,
+            "--stable-car-shadows" | "--no-stable-car-shadows" => a.look.stable_car_shadows = s == "--stable-car-shadows",
             "--no-ao" => a.look.ao = false, // no occlusion + bounce pass
             "--no-atlas2" => a.look.facade &= !eo_render::facade::RUN_ATLAS2, // facade
             "--no-probe" => a.look.facade &= !eo_render::facade::RUN_PROBE, // facade
             "--no-lamp-spread" => {} // read by eo_render::sky::lamp_spread_enabled
             "--no-far-street-light" => {} // read by eo_render::sky::far_street_light_enabled
+            "--night-light" | "--no-night-light" => {} // (the night-light track; off by default) read by eo_sky::night::night_light
             // test-locked & experimental facade switches (`--aaa-buildings` expands the rest via `eo_render::facade::set_play_defaults`)
             "--facade-glass" | "--no-facade-glass" | "--far-facades" | "--no-far-facades"
             | "--facade-weather" | "--no-facade-weather" | "--canyon-glass" | "--no-canyon-glass"
             | "--facade-patina" | "--no-facade-patina" | "--window-depth" | "--no-window-depth" => {}
             "--drip-grime" | "--no-drip-grime" => {} // read by eo_render::facade::drip_grime_from_args
+            "--far-city" | "--no-far-city" => {} // read by eo_render::facade::far_city_from_args
             "--no-agent-occlusion" => a.look.facade &= !eo_render::facade::RUN_AGENT_HZB, // agents not tested against the pyramid
             "--no-probe-defer" => a.look.facade &= !eo_render::facade::RUN_PROBE_DEFER, // a probe face on any frame
             // canonical group 1: soft & distant shadows (`--soft-shadows` / `--no-soft-shadows`)
@@ -950,6 +968,10 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             "--shop-patrons" | "--no-shop-patrons" => a.look.shop_patrons = s == "--shop-patrons",
             // the cinematic grade's retuned day and golden hours (opt-in, under `--look cinematic`; eo-render `LookOptions::grade_retune`)
             "--grade-retune" | "--no-grade-retune" => a.look.grade_retune = s == "--grade-retune",
+            // the air and the lens (opt-in, under `--look cinematic`; eo-render `LookOptions::air_lens`)
+            "--air-lens" | "--no-air-lens" => a.look.air_lens = s == "--air-lens",
+            // Phase 5/6 cinematic photoreal shaders (opt-in, under `--look cinematic`; eo-render `LookOptions::cinematic_shaders`)
+            "--cinematic-shaders" | "--no-cinematic-shaders" => a.look.cinematic_shaders = s == "--cinematic-shaders",
             "--injury-fx" | "--no-injury-fx" => {
                 let on = s == "--injury-fx";
                 a.look.injury_fx = on;
@@ -1009,6 +1031,10 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             "--no-lawn-tone" => a.look.nature &= !eo_render::look::NATURE_LAWN_TONE,
             "--lawn-keep" => a.look.nature |= eo_render::look::NATURE_LAWN_KEEP,
             "--no-lawn-keep" => a.look.nature &= !eo_render::look::NATURE_LAWN_KEEP,
+            // (`--turf-sward`; off by default, in every tier and the play look) the mapped lawns as a mown sward
+            "--turf-sward" | "--no-turf-sward" => a.look.turf_sward = s == "--turf-sward",
+            // (`--natural-ground`; off by default, not part of the play look) the hills' natural ground as a canopy (eo-render terrain_cover.rs)
+            "--natural-ground" | "--no-natural-ground" => a.look.natural_ground = s == "--natural-ground",
             // `--fog`/`--no-fog`, `--shafts`/`--no-shafts`, `--god-rays`/`--no-god-rays`, `--marine-fog`/`--no-marine-fog`,
             // `--taa`/`--no-taa`, `--taa-polish`/`--no-taa-polish`, `--render-scale`/`--taau`/`--no-taau`, `--rcas`/`--no-rcas`,
             // `--auto-exposure-v2`/`--no-auto-exposure-v2`, `--dof`/`--no-dof`, `--motion-blur`/`--no-motion-blur`,
@@ -1042,6 +1068,8 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
                 a.look.sky.sky_vis = on;
             }
             "--no-farshore" => {} // farshore.rs reads it (no far terrain)
+            "--no-mountain-collision" => eo_render::farshore::set_close_detail_on(false), // eo-player world_ground.rs also reads it (A/B diagnostic switch)
+            "--no-hillside-grounding" => {} // eo-street grounding.rs reads it (A/B diagnostic switch)
             "--start-underwater" => a.start_underwater = true,
             "--dive-site" => {
                 let s_site = val()?;
@@ -1088,7 +1116,22 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             "--boat-interiors" | "--no-boat-interiors" => {}
             "--no-landmarks" => a.landmarks = false, // landmarks
             "--no-cc0" => a.look.cc0 = 0, // disable CC0 scanned texture sets
+            "--cc0-4k" => eo_assets::cc0::set_material_res(eo_assets::cc0::MATERIAL_RES_4K)?,
+            "--no-cc0-4k" => eo_assets::cc0::set_material_res(eo_assets::cc0::MATERIAL_RES_2K)?,
+            "--cc0-res" => {
+                let v = val()?;
+                let res: u32 = v.parse().map_err(|_| anyhow::anyhow!("--cc0-res expects 2048 or 4096, got {v}"))?;
+                eo_assets::cc0::set_material_res(res)?;
+            }
             "--no-landmarks2" => a.landmarks2 = false,
+            "--no-rail-tunnel-filter" => eo_landmarks::features::set_rail_tunnel_filter(false), // underground rail ways drawn in the street, as before
+            "--subway" | "--no-subway" => eo_landmarks::features::set_subway(s == "--subway"), // the underground stations (opt-in; a world switch)
+            // (with `--subway`; opt-in) the station drawn as its baked Blender art (station.rs), the deck drawing only its street entrances
+            "--subway-art" | "--no-subway-art" => eo_landmarks::features::set_subway_art(s == "--subway-art"),
+            "--no-station-textures" => {} // (with --subway-art) its materials flat, as before its textures (station.rs `textures_on`)
+            "--no-running-escalators" => eo_landmarks::features::set_running_escalators(false), // (with --subway) the escalators stand still, as before: nothing carried, the steps not run
+            "--no-lift-interior" => eo_landmarks::features::set_lift_interior(false), // a lift car as the plain box before its finished interior (panels, handrails, operating panel, lit ceiling, studded floor)
+            "--no-well-daylight" => eo_landmarks::features::set_well_daylight(false), // (with --subway) the street wells lit as open ground, without the sky they see through their openings
             // canonical group 10: bridge architectural detail (`--bridge-detail`; `--no-bridge-detail` in suspension::SWITCHES)
             "--bridge-detail" => {}
             s if eo_landmarks::suspension::SWITCHES.contains(&s) => {} // read by eo_landmarks::suspension::features (the bridges)
@@ -1102,7 +1145,12 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             | "--streetscape-look" | "--no-streetscape-look"
             | "--road-wear" | "--no-road-wear" | "--pavement-age" | "--no-pavement-age"
             | "--street-tapers" | "--no-street-tapers" | "--bikeways" | "--no-bikeways"
-            | "--survey-parking" | "--no-survey-parking" | "--midblock-crossings" | "--no-midblock-crossings" => {}
+            | "--bike-lane-green" | "--no-bike-lane-green"
+            | "--survey-parking" | "--no-survey-parking" | "--midblock-crossings" | "--no-midblock-crossings"
+            // (`--market-brick`; on in the play look) Market Street's surveyed brick footways, read at startup
+            | "--market-brick" | "--no-market-brick" => {}
+            // the open-air car parks' paving and stalls (opt-in in every mode, not in the play look until it wins a blind A/B)
+            "--lot-surface" | "--no-lot-surface" | "--lot-oil" | "--no-lot-oil" | "--lot-cars" | "--no-lot-cars" | "--garage-structures" | "--no-garage-structures" | "--garage-excavation" | "--no-garage-excavation" | "--garage-lights" | "--no-garage-lights" | "--garage-deck-fill" | "--no-garage-deck-fill" | "--garage-enclosure" | "--no-garage-enclosure" | "--garage-deck-finish" | "--no-garage-deck-finish" | "--garage-floor" | "--no-garage-floor" | "--garage-floor-decals" | "--no-garage-floor-decals" | "--garage-patina" | "--no-garage-patina" | "--garage-arrows" | "--no-garage-arrows" | "--garage-pillars" | "--no-garage-pillars" | "--garage-bays" | "--no-garage-bays" | "--garage-recorded-levels" | "--no-garage-recorded-levels" | "--garage-cores" | "--no-garage-cores" | "--garage-ceiling" | "--no-garage-ceiling" | "--kerb-stalls" | "--no-kerb-stalls" => {}
             // the CC0 set A uses (opt-in in every mode, in no tier and not in the play look): read where the
             // shaders are chosen (models.rs, eo-render cc0.rs `set_a_from_args`) and the rock library loads
             // (`--rock-variety`, eo-landmarks rocks::scan `Switches`)
@@ -1128,6 +1176,10 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             "--animal-sounds" | "--no-animal-sounds" => a.animal_sounds = s == "--animal-sounds",
             // (`--npc-fade` / `--no-npc-fade`; on automatically with `--npc-life`, off otherwise)
             "--npc-fade" | "--no-npc-fade" => npc_fade = Some(s == "--npc-fade"),
+            // (`--car-rt`; off by default, in every tier and the play look) traced reflections on the
+            // near cars' lacquer, glass and bare metal (eo-render agents_rt.wgsl; needs the traced scene,
+            // `--glass-rt` or another RT switch, and the cars' own pipelines, `--car-finish`)
+            "--car-rt" | "--no-car-rt" => eo_render::agents::set_car_rt(s == "--car-rt"),
             // (`--supermarket`; off by default) the walkable Bay Market (supermarket.rs).
             "--supermarket" | "--no-supermarket" => a.supermarket = s == "--supermarket",
             // (`--audio-cues`; off by default) the procedural sound cues (audio.rs).
@@ -1167,6 +1219,8 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             "--low-camera" | "--default-camera" => {}
             // canonical groups 18 & 26: rear yards (`--yard-detail`), distant tree crowns (`--tree-crowns`) & per-species distant forms (`--species-lod`), applied in `roofs_flags`
             "--yard-detail" | "--no-yard-detail" | "--tree-crowns" | "--no-tree-crowns" | "--species-lod" | "--no-species-lod" => {}
+            // the 7th & Harrison underpass dressing (eo-props `underpass`, eo-app underpass.rs), applied in `roofs_flags`
+            "--underpass-dressing" | "--no-underpass-dressing" => {}
             "--no-external" => {} // read by `external_flag` (main): the optional sets only from their variables
             // the Golden Gate photo-realism pass's switches, each read by its crate from the command line
             // (the bridges' own are in eo_landmarks::suspension::SWITCHES, above).
@@ -1184,6 +1238,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             "--no-hill-outcrops" => {} // read by eo-landmarks (rocks/hills.rs: the hills' scanned rock faces, stones and cliffs)
             "--no-dolores-park" | "--no-dolores-landmarks" | "--no-dolores-foliage" | "--no-lawn-blades" | "--no-dolores-life" | "--dolores-optics" | "--no-dolores-optics" => {} // read by their crates (Mission Dolores Park 1:1)
             "--no-deck-ground" => {} // read by eo-data (decks.rs: the roof decks the survey keeps as ground, Moscone South's, down to the streets' grade)
+            "--no-real-stature" => {} // read by eo-data (stature.rs: the drawn adults at their authored size)
             "--no-city-relief" => {} // read by eo-render (terrain_detail.rs `cooked`: the hill builder's 2 m relief over the city's hills)
             "--no-city-planting" => {} // read by props/vegetation.rs (the hill builder's planting map)
             s if s == crate::props::vegetation::CITY_LITHOLOGY_SWITCH => {} // read by props/vegetation.rs (the rock by the city's bedrock map)
@@ -1208,8 +1263,11 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             s if s == eo_render::water::SEA_EASE_SWITCH => {} // read by its crate (a new sea plan eased in)
             s if eo_render::water::UNDERWATER_FX_SWITCHES.contains(&s) || eo_render::water::UNDERWATER_FX_OPT_IN.contains(&s) => {} // read by its crate (the underwater light and effects)
             s if eo_landmarks::suspension::GG3_SWITCHES.contains(&s) => {} // read by its crate (the bridge finish)
+            s if eo_render::shade_fix::SWITCHES.contains(&s) => {} // read by its crate (`--shade-fix`: the traced sun shadow only darkens)
             s if crate::ROAD_REVIEW_SWITCHES.contains(&s) => {}
             s if eo_landmarks::suspension::AGING_SWITCHES.contains(&s) => {} // read by its crate (the Golden Gate's aging)
+            // (`--rt-contact`; off by default, in no tier nor the play look) traced contact grounding.
+            "--rt-contact" | "--no-rt-contact" => a.look.rt_contact = s == "--rt-contact",
             "--segments" => a.segments = Some(val()?.split(',').map(|s| s.trim().to_string()).collect()),
             // occlusion / hitch
             "--no-occlusion" => a.perf.occlusion = false,
@@ -1245,6 +1303,7 @@ Modes:\n\
   eo-app --bench [switches]              Offscreen 1920x1080 timing run (--check-budget, --check-max, --budget-ms MS)\n\
   eo-app --shots FILE.json --out DIR     Settled offscreen PNG captures + JSON manifests (--shots-only, --settle-timeout)\n\
   eo-app --scene-cards --out DIR         Eight visual-gate scene cards at 2560x1440 (--card8-fps, --card8-seconds, --card8-speed)\n\
+  eo-app --scale-card --out DIR          The scale check card: six stills with rulers against real and surveyed sizes (--scale-card-at, --scale-card-tolerance, --scale-card-pin, --scale-card-match)\n\
   eo-app --clip FILE.json --out DIR      Moving 60 Hz camera-path frame sequences\n\
   eo-app --capture-ui SCREEN --out DIR   Offscreen UI captures (title|loading|pause|settings|hud|map|all)\n\
   eo-app --ui-bench                      UI frame-time benchmark (HUD <= 0.3 ms, menus <= 1.0 ms)\n\
@@ -1279,11 +1338,37 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --bridge-detail      Golden Gate & Bay Bridge architectural detail preview\n\
     --aaa-buildings      AAA building & skyline shaders, facade detail & glazing (--kit-detail, --facade-clutter)\n\
     --stucco-variety     Stucco row houses vary their fronts within their style, house to house (off in all presets)\n\
+    --kit-relief         Kit roofs and copings in relief: plant as equipment on curbs, flashing, drips and bevels (off in all presets)\n\
     --wall-palette-v2    The stucco wall palette measured from the street: fewer near-white rows (off in all presets)\n\
-    --stucco-storey-heights Stucco rows as tall as SF Planning's measured garage + living storey + roof zone (off in all presets)\n\
-    --front-walk-floor   Kit floors raised to the walk beside their front; stepped fronts paved (off in all presets)\n\
+    --stucco-storey-heights Stucco rows as tall as SF Planning's measured garage + living storey + roof zone (on; --no-stucco-storey-heights: the old stack)\n\
+    --real-doors         Door leaves at least the standard 2.03 m; base plinths stop at doors, garages & shop fronts (on; --no-real-doors: as before)\n\
+    --front-walk-floor   Kit floors raised to the walk beside their front; front yards paved to the facade; foundation slabs (on by default)\n\
+    --row-front-floor    Kit floors, clutter, shop lights and back yards find a stucco row's front by its own frame (on by default)\n\
+    --front-yards        Front yards paved to the facade at the walk's level, dressed with driveways, entry paths, beds and lawns (on by default; needs --front-walk-floor)\n\
+    --ground-level       Houses that meet their street: the frontage stops at the outline, front yards drawn from the house's planned front (the walk's concrete before doors, a lawn or bed elsewhere, nothing before shops), stucco storeys in a real band (off by default; yards need --front-walk-floor and --front-yards)\n\
+    --street-dress       A kerb cut and driveway apron at every kit garage or loading door facing a street; parked cars keep off them (off in all presets)\n\
     --street-pbr         Physically based street surfaces, aggregate, setts, walk relief & wear (--road-wear, --pavement-age, --grime, --street-life)\n\
     --street-survey      Surveyed street geometry: tapers, bikeways, parking & midblock crossings (--street-tapers, --bikeways, --survey-parking, --midblock-crossings)\n\
+    --market-brick       Market Street's surveyed red brick herringbone footways, The Embarcadero to Octavia (on in the play look)\n\
+    --lot-surface        The open-air car parks drawn as paving with surveyed stall rows and the CBC's accessible spaces (opt-in; --no-lot-surface)\n\
+    --no-lot-oil         With --lot-surface: no oil drips under the stalls\n\
+    --lot-cars           With --lot-surface: parked cars in the lots' stalls (opt-in; --no-lot-cars)\n\
+    --garage-structures  The city's multi-storey garages as open-deck parking structures: decks, columns, open bays, entrances (opt-in)\n\
+    --no-garage-excavation  With --garage-structures: leave the terrain inside the garages' footprints (the excavation off)\n\
+    --garage-lights  With --garage-structures: the decks' luminaires, lit at all hours to the CBC egress minimum (opt-in)\n\
+    --no-garage-deck-fill  With --garage-lights: no deck fill (the decks past the near luminaires' reach, and those seen from the street, unlit)\n\
+    --no-garage-enclosure  With --garage-lights: unattenuated outdoor ambient inside garage storeys (no open-side enclosure scale)\n\
+    --no-garage-deck-finish  With --garage-structures: the decks in the roof membrane they first took, unpainted (no bare concrete, no stall lines)\n\
+    --no-garage-floor        With the deck finish: restore the earlier worn-concrete floor scan (#8f8b84, flat-roof seams included) instead of dirty concrete with mottle and oil pools\n\
+    --no-garage-floor-decals With the garage floor: omit per-garage directional aisle tyre tracks and stall-centered oil drips from the decal grid (falls back to cell-grid oil pools)\n\
+    --no-garage-patina       With --garage-structures: disable interior painted-concrete patina (column base grime, scuffs, soffit formwork mottling, worn stall paint, and suppression of exterior precast V-grooves)\n\
+    --no-garage-arrows       With the deck finish: no direction arrows in the decks' drive aisles (the approved garage-aisle-arrows: CA MUTCD's 18 ft Type I arrow on the aisle's centre line, one each way near its upstream end)\n\
+    --no-garage-pillars      With --garage-structures: the plan's own column grid (some in the aisles) and white paint instead of columns along the aisles' edges at the stall lines, and where a garage is photographed its line colour and its levels' column colours\n\
+    --no-garage-bays         With the surveyed paint: no car-share or reserved bays marked (833 Mission St: four green car-share bays by the main entrance, twelve reserved on decks 1 and 2 by the entrances; their words stencilled 12 in)\n\
+    --no-garage-recorded-levels  With --garage-structures: a garage's decks from its height again where only the area guesses it (9 decks for any garage over 2,600 m2), not from its surveyed or recorded storeys (833 Mission St: 6 and the roof)\n\
+    --no-garage-cores        With --garage-structures: no stair or elevator cores (the towers set in each garage's longest wall, their doors on every deck, a headhouse over the roof)\n\
+    --no-garage-ceiling      With --garage-structures: the slab's underside in the deck's concrete and no beams, pipes or conduit under it (the built ceiling: each column's downstand beam across its stall rows, a run of pipes on hangers along each aisle, the luminaires' conduit)\n\
+    --kerb-stalls  The metered kerbs' parallel stalls marked, T and L marks from the city's meter inventory (opt-in; parking plan P10)\n\
     --signals            Modelled traffic signals, mast arms, cabinets, signs & street furniture (--signal-light, --surveyed-furniture, --stand-ins, --poster-hoardings)\n\
     --beaver-house [basic|furnished|photo|fitted]  Walkable 21 Beaver Street terrace house\n\
   Nature & Yards:\n\
@@ -1292,6 +1377,7 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --arbor              Generated hero street-tree species, their own branching and leaf cards (--leaf-pbr two-faced leaves)\n\
     --tree-impostors     Distant trees as octahedral impostors of the near forms (--no-tree-impostor-shadow)\n\
     --yard-detail        Measured rear yards, fences, plantings & back stairs (requires EO_PARCELS_DIR)\n\
+    --underpass-dressing The 7th & Harrison lots under I-80 dressed: OSM fences as Caltrans A85 chain link\n\
     --water-detail       Ocean wind texture, anisotropic lean & waterfront quay detail (--water-wind-texture, --water-lean)\n\
     --underwater-habitats Coastal & Bay seabed habitats, kelp reefs, Aquatic Park cove, intertidal rock & dive optics (--dive-site, --start-underwater)\n\
     --golden-gate-park-all Golden Gate Park at 1:1 scale with all 26 --park-* layers (later --no-park-* flags override individual layers)\n\
@@ -1303,6 +1389,9 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --pigeons            Rock-pigeon flocks at piers, stations, plazas, food streets and park lawns; they flush when you walk up (off in all presets)\n\
     --no-animal-sounds   Silent dogs and pigeons: no paws, barks, breath, wings or coos (on whenever they are drawn)\n\
     --npc-interact       In --play: bump and shove walkers, take a stopped simulated car with F (off in all presets)\n\
+    --npc-hero           Near-field hero people: live poses (IK, car entry and exit, seated drivers with --npc-life), HD heads, facial morphs, subsurface skin, eyes, hair (off in all presets)\n\
+    --portrait-dof       With --npc-hero or --player-dna, under the camera model: depth of field focused on the nearest hero's eyes (off in all presets)\n\
+    --player-dna [ID]    People from the digital-human pack (external/human-dna), the player one of them; ID a preset or seed (off in all presets)\n\
     --supermarket        Walkable Bay Market at 2nd & Howard: UV0 PBR fixtures & goods, practicals, sliding doors (off in all presets; --interior-pbr: its interior shading)\n\
     --audio-cues         Synthesised sound cues: residents' voices & car doors (--npc-life), the market's doors, checkout & room tone (--supermarket) (off in all presets)\n\
     --car-finish         Vehicle materials, contact occlusion, reflections, panels & class-based density (--car-detail)\n\
@@ -1314,8 +1403,11 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --rt-refine          With --rt-gi/--rt-reflect: near-field offsets, emissive hits, normal-aware upsample, shade sky floor\n\
     --glass-rt           True 3D hardware RT reflections on building glass (opaque + blended; activates --rt-reflect + glass optics)\n\
     --rt-shadows         Primary hardware RT sun shadows (full-scene contact shadows & soft penumbrae; off in all presets)\n\
+    --car-rt             Ray-traced reflections on near cars' paint lacquer, glass & chrome (with an RT switch and --car-finish; off in all presets)\n\
+    --rt-contact         With a traced scene (--rt-shadows): traced near-field occlusion + contact-true RT sun shadows (off in all presets)\n\
     --rt-local-lights    Evaluate real per-frame lt_frame local lights inside RtScene at night (on when RT is active; --no-rt-local-lights restores legacy grid)\n\
     --hybrid-rooms       Hybrid 3D interiors: Tier A instanced 3D rooms (<56 m) + Tier B dual-BC7 parallax interiors (off in all presets)\n\
+    --window-glass       Windows: coherent pane reflections, aged glass, tenant-run office floors, varied night window light (off in all presets)\n\
     --far-facades        HLOD far building facades (Metal shader compiler caution with High/Hyper)\n\
     --tree-crowns        Distant tree crown hulls past 70 m\n\
     --car-lamps          Dynamic vehicle lamp lights (Metal shader compiler caution with --tunnels)\n\
@@ -1331,19 +1423,24 @@ Display, world, capture, streaming & hardware:\n\
   --width W --height H --msaa 1|4 --no-vsync --far M --time-of-day H --weather KIND --weather-seed N --world-time S --moon-day D\n\
   --frames N --warmup N --drive-frames N --segments LIST --out DIR --label NAME --capture --pace realtime|60hz|all-60hz|none --worst-frames N\n\
   --cache DIR --no-cache --no-external --stream-threads N --stream-radius M --kit-threads N --upload-budget-mb MB --agent-density N\n\
+  --cc0-4k --no-cc0-4k --cc0-res 2048|4096 --no-cc0\n\
   --ground-scale F --height-scale F --people-scale F --vehicle-scale F --low-camera|--default-camera\n\
-  --no-models --no-kit --no-streets --no-props --no-agents --no-landmarks --no-water --no-farshore --no-sky --no-shadows --no-audio --audio-null\n\
+  --no-models --no-kit --no-streets --no-props --no-agents --no-landmarks --no-water --no-farshore --no-sky --no-shadows --stable-car-shadows|--no-stable-car-shadows --no-audio --audio-null\n\
   --no-occlusion --occlusion-check --no-view-detail --no-upload-ring --no-submit-pacing --no-thread-priority --no-indirect-count --no-count-emulation --bounded-draws|--no-bounded-draws\n\
   --play --test-character ID [--test-clip NAME] [--car-door-animation] [--no-test-character]"
                 );
                 std::process::exit(0);
             }
             "--play-look" => {}
+            // (`--window-glass`; off by default, in no tier, not in the play look) read by eo_render::hybrid_rooms::window_glass_from_args
+            "--window-glass" | "--no-window-glass" => {}
             // the kit look switches (`--stucco-variety`, `--wall-palette-v2`), set before any kit tile is cooked
             flag if kit_look_switch(flag) => {}
             // a play-look switch main.rs has no arm for (`--no-crowd`, `--no-yard-detail`, ...):
             // play_look_defaults reads it from `raw` below.
             flag if play_look && play::play_look_switches().iter().any(|n| n == flag) => {}
+            // (`--light-balance`, eo-render light_balance.rs) read from `raw` below
+            flag if eo_render::light_balance::is_switch(flag) => {}
             flag if test_character.parse(flag, &mut val)? => {}
             other => anyhow::bail!("unknown argument {other} (try --help)"),
         }
@@ -1370,8 +1467,12 @@ Display, world, capture, streaming & hardware:\n\
     }
     // (`--rt-gi`, `--rt-reflect`, `--glass-rt`, `--rt-shadows`) the device asks for ray queries.
     eo_render::rt_scene::set_wanted(a.look.lighting.rt_gi || a.look.lighting.rt_reflect || a.look.glass_rt || a.look.rt_shadows);
+    // (`--shade-fix`, off by default) before any pipeline or the traced prop library is made.
+    eo_render::shade_fix::set_from_args(raw);
     // (`--hybrid-rooms`) Tier A instanced 3D rooms & near-rung kit glass partition.
     eo_render::hybrid_rooms::set_enabled(a.look.hybrid_rooms);
+    // (`--light-balance`) indirect light of the right amount and kind; off by default
+    eo_render::light_balance::set_enabled(eo_render::light_balance::in_args(raw));
     if scene_cards && !sized {
         (a.width, a.height) = (2560, 1440);
     }
@@ -1394,20 +1495,30 @@ pub fn street_pbr() -> bool {
     std::env::args().rev().find(|a| a == "--street-pbr" || a == "--no-street-pbr").is_some_and(|a| a == "--street-pbr")
 }
 
-/// The kit look switches, off by default in every run and tier: `--stucco-variety` (each
-/// stucco row varies its facade within its style), `--wall-palette-v2` (the stucco palette
-/// measured from the street), `--stucco-storey-heights` (stucco rows at least as tall as
-/// the type's measured section) and `--front-walk-floor` (kit floors raised to the walk
-/// beside their front, stepped fronts paved), with their `--no-` forms. Sets the switch when `flag` is one of
-/// them and says so. Every argument parser (this one, `--play`, `--ui`, `--connect`) passes its
-/// flags here before any kit tile is cooked; their tags join the tile cache key, so off, the
-/// tiles are as before.
+/// The kit look switches. Off by default in every run and tier: `--stucco-variety` (each
+/// stucco row varies its facade within its style) and `--wall-palette-v2` (the stucco palette
+/// measured from the street). On by default since the owner's 1:1 decision of 2026-12-03:
+/// `--stucco-storey-heights` (stucco rows at least as tall as the type's measured section),
+/// `--real-doors` (door leaves at least the standard 2.03 m, base plinths stopped at the
+/// doors), `--front-walk-floor` (kit floors raised to the walk beside their front, foundation
+/// slabs), `--row-front-floor` (each planned frame's own front: a stucco row's floor, clutter,
+/// shop lights and back yards) and `--front-yards` (the front yard paved to the facade and
+/// dressed). Each has its `--no-` form. Sets the switch when `flag` is one of them and says so.
+/// Every argument parser (this one, `--play`, `--ui`, `--connect`) passes its flags here before
+/// any kit tile is cooked; their tags join the tile cache key, so with a switch off its tiles
+/// are as before.
 pub(crate) fn kit_look_switch(flag: &str) -> bool {
     match flag {
         "--stucco-variety" | "--no-stucco-variety" => eo_kit::archetypes::stucco_row::set_variety(flag == "--stucco-variety"),
         "--wall-palette-v2" | "--no-wall-palette-v2" => eo_kit::wall_paint::set_palette_v2(flag == "--wall-palette-v2"),
         "--stucco-storey-heights" | "--no-stucco-storey-heights" => eo_kit::archetypes::stucco_row::set_storey_heights(flag == "--stucco-storey-heights"),
+        "--real-doors" | "--no-real-doors" => eo_kit::elevation::set_real_doors(flag == "--real-doors"),
         "--front-walk-floor" | "--no-front-walk-floor" => eo_street::grounding::set_front_walk_floor(flag == "--front-walk-floor"),
+        "--row-front-floor" | "--no-row-front-floor" => eo_kit::pipeline::set_row_front_floor(flag == "--row-front-floor"),
+        "--front-yards" | "--no-front-yards" => eo_street::grounding::set_front_yards(flag == "--front-yards"),
+        "--ground-level" | "--no-ground-level" => eo_render::ground_level::set(flag == "--ground-level"),
+        "--kit-relief" | "--no-kit-relief" => eo_kit::relief::set_enabled(flag == "--kit-relief"),
+        "--street-dress" | "--no-street-dress" => eo_street::street_dress::set_street_dress(flag == "--street-dress"),
         _ => return false,
     }
     true
@@ -1465,6 +1576,20 @@ pub fn bikeways() -> bool {
     group_switch("bikeways", "street-survey").unwrap_or(false)
 }
 
+/// `--bike-lane-green` (with `--bikeways`; on in `--play` and `--play-look`,
+/// play.rs): the bike lane's green drawn at the standards' colour (eo-street
+/// `bikeway::srgb_bytes`); `--no-bike-lane-green` draws it as before.
+pub fn bike_lane_green() -> bool {
+    last_switch("bike-lane-green").unwrap_or(false)
+}
+
+/// `--market-brick`: Market Street's footways between The Embarcadero and Octavia
+/// Boulevard in the surveyed red brick herringbone (eo-street `special_paving`).
+/// Off by default, on in the play look; the last of it and `--no-market-brick` wins.
+pub fn market_brick() -> bool {
+    last_switch("market-brick").unwrap_or(false)
+}
+
 pub fn street_glare() -> bool {
     street_pbr()
 }
@@ -1515,6 +1640,16 @@ pub struct World {
     /// (`--supermarket`) the walkable Bay Market and where its doors and objects are in the scene.
     pub supermarket: Option<Arc<supermarket::Supermarket>>,
     pub supermarket_handles: Option<supermarket::SupermarketSceneHandles>,
+    /// (`--subway-art`) the station art's objects in the scene's table (station.rs).
+    pub station_objects: Option<(usize, usize)>,
+    /// (`--subway-art`) the station's camera zone (sky.rs `set_station`).
+    pub station_zone: Option<eo_render::sky::StationZone>,
+    /// (`--subway-art`) its textured materials, resolved to the CC0 layers in models.rs.
+    pub station_textures: Option<station::Textures>,
+    /// The lifts in the collision world's order (eo-net `decks_of`), and their cars as drawn (lifts.rs), cut from
+    /// the scene's vertices while it holds them: the clip bench's rides (`"ride"`).
+    pub lift_defs: Vec<eo_player::LiftDef>,
+    pub lift_cars: Option<std::sync::Mutex<lifts::LiftVisuals>>,
     pub house_vertex_base: usize,
     pub house: Option<Arc<house::House>>,
     pub park: Option<Arc<park::Preview>>,
@@ -1574,6 +1709,9 @@ pub struct World {
     pub footway_decks: Arc<Vec<[[f32; 3]; 3]>>,
     /// The visible float sides and guide piles used by local hull contacts.
     pub dock_walls: Vec<[[f64; 3]; 3]>,
+    /// (`--garage-structures`) The garages' excavations the scene's terrain was cut with, for
+    /// play's collision ground (None without the rule).
+    pub garage_cuts: Option<Arc<eo_structures::cut_ground::CutIndex>>,
     /// The drawn east sidewalk, kept at its own elevation for crowd contacts.
     pub bridge_walk: Option<Arc<eo_agents::feed::Decks>>,
     pub promenades: Vec<eo_landmarks::promenade::Surfaces>,
@@ -1588,6 +1726,9 @@ pub struct World {
     /// parks, landmarks) the residents' routines read, loaded beside the world
     /// only with the switch (None without it).
     pub places: Option<Arc<eo_data::places::PlaceIndex>>,
+    /// Cooked regional farshore terrain (`eo-farshore`), shared by the far
+    /// layer renderer and `WorldGround` collision outside the SF grid.
+    pub farshore: Option<Arc<eo_farshore::FarTerrain>>,
 }
 
 fn floating_dock_walls(structures: &[eo_landmarks::set::Structure], sea: f64) -> Vec<[[f64; 3]; 3]> {
@@ -1682,6 +1823,10 @@ fn load_world_with_footways(args: &Args, keep_footways: bool) -> Result<World> {
     // the vegetation programme's switches (`--crown-v2` .. `--legacy-leaf-hue`, `--leaf-diag`,
     // `--veg-baseline`): before the arbor cook, the furniture walk and the props modules.
     args.props2.veg.apply();
+    // (`--arbor2`, with `--arbor`) the grown arbor trees: the cook's flag and the walk's placement
+    eo_props::arbor::set_arbor2(args.props2.arbor && args.props2.arbor2);
+    // (`--leaf-fall`) before the props modules are built
+    eo_render::props::set_leaf_fall(args.props2.leaf_fall);
     let street_plan = args.streets.then(|| streets::spawn_plan(args.golden_gate_park && args.park_widths));
     let paths = DataPaths::discover()?;
     let street_maps_job = args.streets.then(|| spawn_street_maps(paths.repo_root.clone(), cache_dir(args)));
@@ -1859,6 +2004,13 @@ fn load_world_with_footways(args: &Args, keep_footways: bool) -> Result<World> {
         let ground = |x, z| street_world.as_ref().map_or_else(|| elevation.ground(x, z), |w| w.surface_at(x, z, None));
         Some(supermarket::Supermarket::load(record, &ground, &paths.repo_root, kit_lib.as_ref().unwrap(), &mut authored.materials)?)
     } else { None };
+    // (`--subway-art`, with `--subway`) Embarcadero station's baked art, on the layout the deck builds
+    // on eo-net's ground (the elevation grid: game.rs `decks_of`), so the art stands on the collision.
+    let mut station = if eo_landmarks::features::subway() && eo_landmarks::features::subway_art() {
+        let st = station::Station::load(&paths.repo_root, &|x, z| elevation.sample(x, z).unwrap_or(0.0), &mut authored.materials)?;
+        eprintln!("subway: {} station art, {} triangles", station::STATION, st.triangles());
+        Some(st)
+    } else { None };
     // (`--park-aaa-assets`) Golden Gate Park Cycles-baked hero & CC0 scanned GLBs (strictly opt-in;
     // suppresses only procedural stand-ins whose GLBs actually loaded from disk).
     eo_landmarks::park_aaa::clear_anchors();
@@ -1903,6 +2055,7 @@ fn load_world_with_footways(args: &Args, keep_footways: bool) -> Result<World> {
         let street_tag = street_world.as_ref().map(|w| {
             let mut tag = w.o.structures_tag();
             if !w.o.pavement_repairs { tag.push_str(":no-pavement-repairs"); }
+            tag.push_str(&eo_street::street_dress::cache_tag()); // (`--street-dress`; off: empty, the key as before)
             tag
         }).unwrap_or_default();
         // the facade clutter the kit tiles are cooked with (`--facade-clutter`; 0: none, the tiles and their key as before).
@@ -2365,6 +2518,19 @@ fn load_world_with_footways(args: &Args, keep_footways: bool) -> Result<World> {
     } else { carpet_fn };
     // the tunnels' open cuts and portal canopies (`--structures --tunnels`; none otherwise) cut the terrain.
     let terrain_cuts = structures_job.as_ref().and_then(|j| j.world()).map(|w| w.as_ref());
+    // (`--garage-structures`) the garages the kit draws stand on their own ground deck: the terrain
+    // inside their footprints is cut out (eo-render `kit::garage_terrain_cuts`), here and in play's
+    // collision ground. None without the rule, the kit or the streets.
+    let garage_cuts: Option<Arc<eo_structures::cut_ground::CutIndex>> = match street_world.as_ref() {
+        Some(sw) if args.kit && eo_kit::garages::enabled() => {
+            let excluded: HashSet<String> = eo_kit::city::load_exclusions().iter().map(|id| id.trim_start_matches("sf-building-").to_string()).collect();
+            let skip = |k: &str| authored.group_of_record.contains_key(k) || landmark_claims.contains(k) || excluded.contains(k);
+            let cuts = eo_render::kit::garage_terrain_cuts(&city, sw, &skip);
+            eprintln!("garage excavations: {} cuts", cuts.len());
+            Some(Arc::new(eo_structures::cut_ground::CutIndex::new(cuts)))
+        }
+        _ => None,
+    };
     let mut scene = build_scene_with_park_patches(&SceneInputs { // mut (the landmarks are appended)
         city: &city,
         elevation: &elevation,
@@ -2380,7 +2546,7 @@ fn load_world_with_footways(args: &Args, keep_footways: bool) -> Result<World> {
         skip_building: if landmark_claims.is_empty() { None } else { Some(&skip_claimed) },
         ground_tone: if cover.is_some() { Some(&ground_tone_fn) } else { None },
         smooth_terrain: args.landmarks && args.landmarks2,
-    }, terrain_cuts, park.as_ref().map(|p| &p.terrain_patches))?;
+    }, CutSources { structures: terrain_cuts, extra: garage_cuts.as_deref() }, park.as_ref().map(|p| &p.terrain_patches))?;
     if args.park_materials && let (Some(site), Some(cover)) = (&park, &cover) {
         site.tag_terrain(&mut scene, cover, land.as_deref());
     }
@@ -2388,9 +2554,35 @@ fn load_world_with_footways(args: &Args, keep_footways: bool) -> Result<World> {
     // relief now installed: eo_data::detail_ground), beside the rest of the load; the renderer builds
     // the scans once this is done (rocks/hills.rs `late_pass`).
     if eo_landmarks::rocks::scan::hills_pending() {
-        let (g, root) = (elevation.clone(), paths.repo_root.clone());
+        let (g, root, sw) = (elevation.clone(), paths.repo_root.clone(), street_world.clone());
         std::thread::spawn(move || {
-            let ground = |x: f64, z: f64| eo_data::detail_ground::height(x, z).or_else(|| g.sample(x, z));
+            let ground = |x: f64, z: f64| {
+                let grid_y = g.sample(x, z);
+                let raw = eo_data::detail_ground::height(x, z).or(grid_y)?;
+                if let Some(sw) = sw.as_deref() {
+                    if sw.buildings.contains(x, z) || sw.paved_at(x, z).is_some() {
+                        return None;
+                    }
+                    // Exclude street-carved hillside cuts (e.g. Twin Peaks Blvd) where
+                    // eo-street lowered the drawn terrain carpet beside a paved road below
+                    // the 2 m hill relief, preventing open rock shells from floating above
+                    // roadways while leaving natural hilltop summits (Corona Heights, etc.) intact.
+                    let near_road = [
+                        (4.0, 0.0), (-4.0, 0.0), (0.0, 4.0), (0.0, -4.0),
+                        (8.5, 0.0), (-8.5, 0.0), (0.0, 8.5), (0.0, -8.5),
+                        (6.0, 6.0), (-6.0, 6.0), (6.0, -6.0), (-6.0, -6.0),
+                    ]
+                    .into_iter()
+                    .any(|(dx, dz)| sw.paved_at(x + dx, z + dz).is_some());
+                    if near_road {
+                        let carpet = sw.carpet_y(x, z);
+                        if (raw - carpet) > 0.45 || grid_y.is_some_and(|gy| (gy - carpet) > 0.45) {
+                            return None;
+                        }
+                    }
+                }
+                Some(raw)
+            };
             let mapped = |x: f64, z: f64| eo_landmarks::ground_cover::installed().is_some_and(|c| c.tone_name_at(x, z) == Some("bareRock"));
             eo_landmarks::rocks::hills::late_pass(&root, &ground, &mapped);
         });
@@ -2402,6 +2594,9 @@ fn load_world_with_footways(args: &Args, keep_footways: bool) -> Result<World> {
     let house_vertex_base = scene.vertices.len();
     if let Some(house) = &house { house.append(&mut scene, &authored.materials, args.house_photo_lod); }
     let supermarket_handles = supermarket.as_ref().map(|sm| sm.append(&mut scene, &authored.materials)); // (`--supermarket`)
+    let station_objects = station.as_ref().map(|st| st.append(&mut scene, &authored.materials)); // (`--subway-art`)
+    let station_zone = station.as_ref().map(station::Station::zone);
+    let station_textures = station.as_mut().and_then(station::Station::take_textures);
     if let Some(park_aaa) = &park_aaa_loaded {
         let (cons_anchors, wm_anchors) = eo_landmarks::park_aaa::snapshot_anchors();
         let outdoor = park.as_ref().map(|p| &p.outdoor_aaa);
@@ -2441,6 +2636,7 @@ fn load_world_with_footways(args: &Args, keep_footways: bool) -> Result<World> {
     let mut dock_walls = Vec::new();
     let mut bridge_walk = None;
     let mut promenades = Vec::new();
+    let (mut lift_defs, mut lift_cars) = (vec![], None);
     let landmarks = if let Some(mut set) = landmark_set {
         let _ = landmark_wait_ms;
         set.structures.extend(park_structures);
@@ -2476,6 +2672,9 @@ fn load_world_with_footways(args: &Args, keep_footways: bool) -> Result<World> {
         if args.agents && set.landmarks.iter().any(|l| l.id == "golden-gate-bridge") {
             bridge_walk = Some(agents::bridge_walk(set.access.as_deref(), &elevation));
         }
+        // (`--subway`) the running escalators' belts for the city's vertex shader (eo-render escalators.rs), the
+        // ones the player rides: set before the shaders are made
+        eo_render::escalators::set_belts(set.access.as_ref().map(|a| a.decks.iter().flat_map(|d| d.conveyors.iter().cloned()).collect()).unwrap_or_default());
         if keep_footways {
             footway_decks = agents::footway_decks(&set.structures);
             let sea = eo_landmarks::LandmarksJs::get().sea_level_y;
@@ -2485,6 +2684,14 @@ fn load_world_with_footways(args: &Args, keep_footways: bool) -> Result<World> {
             }
         }
         let lm = eo_render::landmarks::append(&mut scene, &set, &mut authored.materials, base);
+        lift_defs = set.access.as_deref().map(|a| eo_net::game::decks_of(a).lifts).unwrap_or_default();
+        lift_cars = (!lm.lift_parts.is_empty()).then(|| std::sync::Mutex::new(lifts::LiftVisuals::new(&scene.vertices, &lm.lift_parts, &lift_defs)));
+        // the cars as they stand between rides, in the scene before it is drawn in any mode (a tower's out of sight)
+        if let Some(Ok(mut cars)) = lift_cars.as_ref().map(|c| c.lock()) {
+            for (at, v) in cars.update(None, 0.0) {
+                scene.vertices[at as usize..at as usize + v.len()].copy_from_slice(&v);
+            }
+        }
         Some(Arc::new(lm))
     } else {
         None
@@ -2546,6 +2753,12 @@ fn load_world_with_footways(args: &Args, keep_footways: bool) -> Result<World> {
         }
         None => (None, None),
     };
+    if structures_drawn.is_some() {
+        authored.materials.named(
+            eo_render::structures::BRIDGE_STEEL_MATERIAL_NAME,
+            eo_render::structures::bridge_steel_material(),
+        );
+    }
     // the moored boats: which lies in each berth (eo-props `boats`), as the physics floats them (eo-player `harbour`).
     let boats_enabled = args.props && args.props2.boats && !berths.is_empty();
     let boat_interiors = Arc::new(if boats_enabled && args.boat_interiors
@@ -2600,7 +2813,8 @@ fn load_world_with_footways(args: &Args, keep_footways: bool) -> Result<World> {
         Some(Err(_)) => anyhow::bail!("the place index loader panicked"),
         None => None,
     };
-    let mut world = World { park, places, terrain_grid: None, scene_released: false, marine_floor: None, house_layer_count, supermarket_layer_count, park_aaa_layer_count, supermarket, supermarket_handles, house_vertex_base, house, paths, city, elevation, scene, authored: Arc::new(authored), kit_rx, kit: kit_set, kit_city_rx, shop_lights, street, load_ms, street_maps, facade_detail, water, dive_sites, landmarks, hlod, hlod_trees, structures, structures_drawn, berths: Arc::new(berths), pier_piles, fleet, fleet_bodies, boat_interiors, dock_walls, footway_decks: Arc::new(footway_decks), bridge_walk, promenades }; // hlod
+    let farshore = farshore::take();
+    let mut world = World { farshore, park, places, terrain_grid: None, scene_released: false, marine_floor: None, house_layer_count, supermarket_layer_count, park_aaa_layer_count, supermarket, supermarket_handles, station_objects, station_zone, station_textures, lift_defs, lift_cars, house_vertex_base, house, paths, city, elevation, scene, authored: Arc::new(authored), kit_rx, kit: kit_set, kit_city_rx, shop_lights, street, load_ms, street_maps, facade_detail, water, dive_sites, landmarks, hlod, hlod_trees, structures, structures_drawn, berths: Arc::new(berths), pier_piles, fleet, fleet_bodies, boat_interiors, dock_walls, footway_decks: Arc::new(footway_decks), garage_cuts, bridge_walk, promenades }; // hlod
     let marine = args.look.ocean_life && args.look.water;
     // the vegetation's (props.rs) and the ocean floor's ground, copied before the scene's vertices are freed.
     if marine || eo_landmarks::vegetation::switches().any() {
@@ -2698,6 +2912,8 @@ fn roofs_flags() {
     eo_props::eztree::crown::set_tree_crowns_enabled(has("--tree-crowns") && !has("--no-tree-crowns"));
     // `--species-lod` (off by default): each street species' own window and far forms; the last wins.
     eo_props::eztree::set_species_lod_enabled(last_switch("species-lod").unwrap_or(false));
+    // `--underpass-dressing` (off by default): the 7th & Harrison underpass's chain-link fences; the last wins.
+    eo_props::underpass::set_enabled(last_switch("underpass-dressing").unwrap_or(false));
 }
 
 /// `--no-external`: the optional sets are read only from the folders their
@@ -2706,6 +2922,29 @@ fn external_flag() {
     if std::env::args().any(|x| x == "--no-external") {
         eo_data::external::set_default_enabled(false);
     }
+}
+
+/// `--cc0-4k`, `--no-cc0-4k`, `--cc0-res 2048|4096`: set the CC0 material
+/// texture resolution before any mode runs or worker starts (default 4096;
+/// `--no-cc0-4k` / `--cc0-res 2048` restores 2048 px). Last switch wins.
+fn cc0_res_flags() -> Result<()> {
+    let a: Vec<String> = std::env::args().collect();
+    let mut i = 1;
+    while i < a.len() {
+        match a[i].as_str() {
+            "--cc0-4k" => eo_assets::cc0::set_material_res(eo_assets::cc0::MATERIAL_RES_4K)?,
+            "--no-cc0-4k" => eo_assets::cc0::set_material_res(eo_assets::cc0::MATERIAL_RES_2K)?,
+            "--cc0-res" => {
+                i += 1;
+                let v = a.get(i).ok_or_else(|| anyhow::anyhow!("--cc0-res needs a value (2048 or 4096)"))?;
+                let res: u32 = v.parse().map_err(|_| anyhow::anyhow!("--cc0-res expects 2048 or 4096, got {v}"))?;
+                eo_assets::cc0::set_material_res(res)?;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    Ok(())
 }
 
 fn main() -> Result<()> {
@@ -2719,6 +2958,7 @@ fn main() -> Result<()> {
     groundscale_flags()?;
     roofs_flags();
     external_flag();
+    cc0_res_flags()?;
     if std::env::args_os().any(|a| a == "--no-pavement-repairs") {
         if std::env::args_os().any(|a| a == "--connect") {
             anyhow::bail!("multiplayer uses the standard pavement geometry on both peers");
@@ -2741,9 +2981,30 @@ fn main() -> Result<()> {
     // `--street-survey` expands to the 4 surveyed street switches (individual switches override).
     eo_street::options::set_tapers(street_tapers());
     eo_street::options::set_bikeways(bikeways());
+    eo_street::options::set_bike_lane_green(bike_lane_green());
     eo_street::options::set_survey_parking(group_switch("survey-parking", "street-survey").unwrap_or(false));
     eo_street::options::set_midblock(group_switch("midblock-crossings", "street-survey").unwrap_or(false));
+    eo_street::options::set_lot_surface(last_switch("lot-surface").unwrap_or(false));
+    eo_street::options::set_lot_oil(last_switch("lot-oil").unwrap_or(true));
+    eo_props::lots::set_lot_cars(last_switch("lot-cars").unwrap_or(false));
+    eo_kit::garages::set_enabled(last_switch("garage-structures").unwrap_or(false));
+    eo_render::kit::set_garage_excavation(last_switch("garage-excavation").unwrap_or(true));
+    eo_kit::garages::set_lights(last_switch("garage-lights").unwrap_or(false));
+    eo_render::garage_lights::set_deck_fill(last_switch("garage-deck-fill").unwrap_or(true));
+    eo_render::garage_lights::set_enclosure(last_switch("garage-enclosure").unwrap_or(true));
+    eo_kit::garages::set_deck_finish(last_switch("garage-deck-finish").unwrap_or(true));
+    eo_render::cc0::set_garage_floor(last_switch("garage-floor").unwrap_or(true));
+    eo_render::cc0_decals::set_garage_floor_decals(last_switch("garage-floor-decals").unwrap_or(true));
+    eo_render::cc0::set_garage_patina(last_switch("garage-patina").unwrap_or(true));
+    eo_kit::garages::set_aisle_arrows(last_switch("garage-arrows").unwrap_or(true));
+    eo_kit::garages::set_pillars(last_switch("garage-pillars").unwrap_or(true));
+    eo_kit::garages::set_bays(last_switch("garage-bays").unwrap_or(true));
+    eo_kit::garages::set_recorded_levels(last_switch("garage-recorded-levels").unwrap_or(true));
+    eo_kit::garages::set_cores(last_switch("garage-cores").unwrap_or(true));
+    eo_kit::garages::set_ceiling(last_switch("garage-ceiling").unwrap_or(true));
+    eo_street::options::set_kerb_stalls(last_switch("kerb-stalls").unwrap_or(false));
     eo_street::options::set_streetscape(streetscape());
+    eo_street::options::set_market_brick(market_brick());
     let process_start = Instant::now();
     // `--connect ADDR|local` (online: window, --net-bench, --net-capture), see net.rs.
     if let Some(r) = net::intercept(process_start) {
@@ -2764,6 +3025,10 @@ fn main() -> Result<()> {
     }
     // ---- end eo-ui ----
     let args = parse_args()?;
+    // `--subway`: the street surface and the terrain opened over the stations' stairwells, before any street world draws.
+    if eo_landmarks::features::subway() {
+        eo_net::game::set_subway(true);
+    }
     // the ground plants' parts (`--basin-plants` .. `--wall-ivy`; on in the play look).
     props::ground_plants::apply(&args);
     // `--play-look`: the play look's statics, before the world loads or any worker starts.
@@ -2826,6 +3091,7 @@ mod tests {
                 let a = super::parse_args_from(&[form.clone(), "--underwater-habitats".into()]).unwrap_or_else(|e| panic!("{form}: {e}"));
                 assert_eq!(a.look.habitat_env, if form.starts_with("--no-") { 0 } else { 1 << bit }, "{form}");
                 assert!(super::parse_args_from(&[form.clone(), "--play-look".into()]).is_ok(), "{form} with --play-look");
+                assert!(crate::net::parse_connect_for_test(&["--connect".into(), "local".into(), form.clone()]).is_ok(), "{form} with --connect");
             }
         }
         let a = super::parse_args_from(&raw(&["--play-look", "--pier-piles", "--fish-flight", "--kelp-variety", "--no-fish-flight"])).unwrap();
@@ -2890,6 +3156,15 @@ mod tests {
         assert!(args(&["--bounded-draws"]).bounded_draws);
         assert!(!args(&["--no-bounded-draws", "--bounded-draws"]).bounded_draws);
         assert!(!args(&["--bounded-draws", "--no-bounded-draws"]).bounded_draws);
+    }
+
+    #[test]
+    fn stable_car_shadows_defaults_on_and_kill_switch_restores_off() {
+        let args = |line: &[&str]| super::parse_args_from(&line.iter().map(|s| s.to_string()).collect::<Vec<_>>()).unwrap();
+        assert!(args(&[]).look.stable_car_shadows);
+        assert!(!args(&["--no-stable-car-shadows"]).look.stable_car_shadows);
+        assert!(args(&["--no-stable-car-shadows", "--stable-car-shadows"]).look.stable_car_shadows);
+        assert!(!args(&["--stable-car-shadows", "--no-stable-car-shadows"]).look.stable_car_shadows);
     }
 
     /// All 26 canonical feature groups parse in both `--<group>` and `--no-<group>` forms and expand cleanly.
@@ -3000,5 +3275,22 @@ mod tests {
         assert!(both.look.unified_reflect && both.look.window_sunlight);
         let off = parse(&["--unified-reflect", "--window-sunlight", "--no-unified-reflect", "--no-window-sunlight"]);
         assert!(!off.look.unified_reflect && !off.look.window_sunlight);
+    }
+
+    /// `--cc0-4k`, `--no-cc0-4k`, and `--cc0-res 2048|4096` switch the runtime CC0
+    /// material resolution cleanly and reject unsupported resolutions.
+    #[test]
+    fn cc0_resolution_switches_parse_and_restore_2k() {
+        let raw = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        super::parse_args_from(&raw(&["--no-cc0-4k"])).unwrap();
+        assert_eq!(eo_assets::cc0::material_res(), eo_assets::cc0::MATERIAL_RES_2K);
+        super::parse_args_from(&raw(&["--cc0-4k"])).unwrap();
+        assert_eq!(eo_assets::cc0::material_res(), eo_assets::cc0::MATERIAL_RES_4K);
+        super::parse_args_from(&raw(&["--cc0-res", "2048"])).unwrap();
+        assert_eq!(eo_assets::cc0::material_res(), eo_assets::cc0::MATERIAL_RES_2K);
+        super::parse_args_from(&raw(&["--cc0-res", "4096"])).unwrap();
+        assert_eq!(eo_assets::cc0::material_res(), eo_assets::cc0::MATERIAL_RES_4K);
+        assert!(super::parse_args_from(&raw(&["--cc0-res", "1024"])).is_err());
+        assert_eq!(eo_assets::cc0::material_res(), eo_assets::cc0::MATERIAL_RES_4K);
     }
 }

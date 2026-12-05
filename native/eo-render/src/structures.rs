@@ -83,21 +83,25 @@ pub const CONCRETE_ROUGHNESS: f32 = 0.88;
 /// Deck surface vertices this far apart or nearer at one station belong to
 /// one cross-section (the widest deck is under 40 m). INFERRED.
 const SECTION_REACH_M: f32 = 60.0;
-/// Objects one near pack may need beyond the bound's (the deck, its paint
-/// and a few tints): the object margin of the near part.
-const MAX_PARTS: usize = 8;
+/// Objects one near pack may need beyond the bound's (the deck, its paint,
+/// bridge steel and a few tints): the object margin of the near part.
+const MAX_PARTS: usize = 10;
 
 /// What one object of a tile draws.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Part {
     /// The driven deck: the street material.
     Deck,
-    /// Paint, expansion joints and downspouts: vertex colour.
+    /// Paint and expansion joints: vertex colour.
     Plain,
+    /// Bridge and road-structure steel (e.g. Bay Bridge East Span SAS tower,
+    /// cables, steel girders): shared `"structure:bridge-steel"` material with
+    /// `SURFACE_PAINTED_STEEL` and 4K `blue_metal_plate` CC0 PBR detail.
+    Steel,
     /// Concrete of one tint (an index into `Tints`; stage A9: its
     /// structure's `eo_structures::Era` packed over it, `concrete_key`).
     Concrete(u8),
-    /// Stage A8 (`--tunnels`): the same three inside a tunnel's bore
+    /// Stage A8 (`--tunnels`): the same parts inside a tunnel's bore
     /// (eo-structures `StructureWorld::bore_at`), lit by the bore's lamps and
     /// the daylight its portal lets in, never by the sun or the open sky
     /// (structures.wgsl `sx_bore_light`). `portal`: the tile's portal
@@ -106,6 +110,7 @@ pub enum Part {
     /// without a bore has none.
     BoreDeck(u8),
     BorePlain(u8),
+    BoreSteel(u8),
     BoreConcrete(u8, u8),
     /// The bore's linear luminaire under the crown: its housing glows (`--tunnels`).
     Luminaire,
@@ -286,7 +291,7 @@ impl Part {
     pub fn object_kind(self) -> u32 {
         self.kind() as u32
             | match self {
-                Part::BoreDeck(_) | Part::BorePlain(_) => BORE_BIT,
+                Part::BoreDeck(_) | Part::BorePlain(_) | Part::BoreSteel(_) => BORE_BIT,
                 Part::BoreConcrete(k, _) => BORE_BIT | ((era_of_key(k) as u32) << ERA_SHIFT),
                 Part::Luminaire => BORE_BIT | LUMINAIRE_BIT,
                 Part::Concrete(k) => (era_of_key(k) as u32) << ERA_SHIFT,
@@ -297,7 +302,7 @@ impl Part {
     /// The tile portal (from 1, `GpuTile::portals`) whose daylight it takes; 0 none.
     pub fn portal(self) -> u8 {
         match self {
-            Part::BoreDeck(p) | Part::BorePlain(p) | Part::BoreConcrete(_, p) => p,
+            Part::BoreDeck(p) | Part::BorePlain(p) | Part::BoreSteel(p) | Part::BoreConcrete(_, p) => p,
             _ => 0,
         }
     }
@@ -313,6 +318,21 @@ impl Part {
     }
 }
 
+/// Shared material table key for road-bridge and Bay Bridge East Span painted steel.
+pub const BRIDGE_STEEL_MATERIAL_NAME: &str = "structure:bridge-steel";
+
+/// Shared material for `Part::Steel` / `Part::BoreSteel` (Bay Bridge East Span
+/// SAS tower, cables, steel girders, road-bridge metalwork): painted steel coat
+/// (`SURFACE_PAINTED_STEEL`, `rough_flatten = 1.0`) so it receives both
+/// `lm_surface` steel plating/rivets and the 4K `blue_metal_plate` CC0 PBR scan.
+pub fn bridge_steel_material() -> GpuMaterial {
+    let mut m = GpuMaterial::vertex_colour();
+    m.params = [0.55, 0.2, 0.0, 0.0];
+    m.flags = crate::authored::F_VERTEX_COLOUR | crate::landmarks::surface_flags(crate::landmarks::SURFACE_PAINTED_STEEL);
+    m.rough_flatten = 1.0;
+    m
+}
+
 /// Where the structures' groups and materials are in the renderer's tables.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Placement {
@@ -320,6 +340,8 @@ pub struct Placement {
     pub group_base: u32,
     /// The street surface material (`street::street_material`).
     pub street_material: u32,
+    /// The shared painted bridge-steel material (`BRIDGE_STEEL_MATERIAL_NAME`).
+    pub steel_material: u32,
     /// The first concrete material (one per tint, in `Tints` order).
     pub concrete_material: u32,
 }
@@ -329,6 +351,7 @@ impl Placement {
         match p {
             Part::Deck | Part::BoreDeck(_) => self.street_material,
             Part::Plain | Part::BorePlain(_) | Part::Luminaire => MATERIAL_VERTEX_COLOUR,
+            Part::Steel | Part::BoreSteel(_) => self.steel_material,
             Part::Concrete(k) | Part::BoreConcrete(k, _) => self.concrete_material + tint_of_key(k) as u32,
         }
     }
@@ -636,6 +659,8 @@ pub fn to_gpu_reach(m: &StructureMesh, tints: &Tints, lod: u8, bore: &dyn Fn([f6
             (Some(StructureClass::DeckSurface), Some(b)) => Part::BoreDeck(b),
             (Some(StructureClass::Concrete), None) => Part::Concrete(concrete_key(tints.index(rgb_of(m.colors[i0])), m.era(i0) as u8)),
             (Some(StructureClass::Concrete), Some(b)) => Part::BoreConcrete(concrete_key(tints.index(rgb_of(m.colors[i0])), m.era(i0) as u8), b),
+            (Some(StructureClass::Metal), None) => Part::Steel,
+            (Some(StructureClass::Metal), Some(b)) => Part::BoreSteel(b),
             (_, None) => Part::Plain,
             (_, Some(b)) => Part::BorePlain(b),
         };
@@ -795,7 +820,7 @@ pub fn bore_interior_units(f: &eo_look::LookFrame, terms: &eo_sky::SkyTerms) -> 
 /// `BORE_EXPOSURE_UNDER` short. A camera that adapts to the bore shows it
 /// alike by day and by night (its lamps are dimmed at night, the camera opens
 /// up less).
-fn bore_key() -> f64 {
+pub(crate) fn bore_key() -> f64 {
     static K: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
     *K.get_or_init(|| {
         let mut f = eo_look::LookFrame::new(12.0);
@@ -1971,7 +1996,7 @@ mod tests {
         let bore = |p: [f64; 3]| (p[0] >= -0.2).then_some((p[0].max(0.0), Some(portal)));
         let g = to_gpu_with(&m, &tints, 0, &bore);
         let parts: Vec<Part> = g.parts.iter().map(|p| p.0).collect();
-        assert_eq!(parts, vec![Part::Deck, Part::Concrete(grey), Part::BoreDeck(0), Part::BoreDeck(1), Part::BorePlain(0), Part::BoreConcrete(tiled, 1), Part::Luminaire], "{:?}", g.parts);
+        assert_eq!(parts, vec![Part::Deck, Part::Concrete(grey), Part::BoreDeck(0), Part::BoreDeck(1), Part::BorePlain(0), Part::BoreSteel(0), Part::BoreConcrete(tiled, 1), Part::Luminaire], "{:?}", g.parts);
         assert_eq!(g.portals, vec![[0.0f32, 0.0, 1.0, 0.0]]);
         // the object words: the bore's bit (and the luminaire's), the portal in the terrain-only words.
         let min = [-30.0f32, -1.0, -1.0];
@@ -1983,6 +2008,8 @@ mod tests {
         let deep = Part::BoreDeck(0).object(min, [50.0, 1.0, 1.0], 0, 3, 0, &g.portals);
         assert_eq!((deep.far_first_index, deep.far_index_count), (0, 0));
         assert_eq!(Part::BoreConcrete(tiled, 0).object_kind() & 255, ObjectKind::Structure as u32);
+        assert_eq!(Part::BoreSteel(0).object_kind(), ObjectKind::StructureDeck as u32 | BORE_BIT);
+        assert_eq!(Part::Steel.object_kind(), ObjectKind::StructureDeck as u32);
         assert_eq!(Part::Luminaire.object_kind(), ObjectKind::StructureDeck as u32 | BORE_BIT | LUMINAIRE_BIT);
         assert_eq!(Part::Deck.object_kind(), ObjectKind::StructureDeck as u32);
         assert_eq!(Part::Concrete(1).object_kind(), ObjectKind::Structure as u32);
@@ -1991,15 +2018,26 @@ mod tests {
         assert_eq!(encode_portal([0.0; 3], [900.0, 0.0, 1.0, 0.0]), (0, 0));
         let d = decode_portal([5.0, 0.0, -3.0], encode_portal([5.0, 0.0, -3.0], [12.5, -40.25, 0.6, -0.8])).unwrap();
         assert!((d[0] - 12.5).abs() < 0.01 && (d[1] + 40.25).abs() < 0.01 && (d[2] - 0.6).abs() < 1e-3 && (d[3] + 0.8).abs() < 1e-3, "{d:?}");
-        let pl = Placement { group_base: 0, street_material: 7, concrete_material: 20 };
-        assert_eq!((pl.material(Part::BoreDeck(2)), pl.material(Part::BorePlain(1)), pl.material(Part::Luminaire), pl.material(Part::BoreConcrete(1, 3))), (7, MATERIAL_VERTEX_COLOUR, MATERIAL_VERTEX_COLOUR, 21));
+        let pl = Placement { group_base: 0, street_material: 7, steel_material: 15, concrete_material: 20 };
+        assert_eq!(
+            (pl.material(Part::BoreDeck(2)), pl.material(Part::BorePlain(1)), pl.material(Part::Steel), pl.material(Part::BoreSteel(1)), pl.material(Part::Luminaire), pl.material(Part::BoreConcrete(1, 3))),
+            (7, MATERIAL_VERTEX_COLOUR, 15, 15, MATERIAL_VERTEX_COLOUR, 21)
+        );
         // no bore: to_gpu's tile, part for part and byte for byte.
         let a = to_gpu(&m, &tints, 0);
         let b = to_gpu_with(&m, &tints, 0, &|_| None);
         assert_eq!(a.parts, b.parts);
         assert!(a.portals.is_empty());
         assert_eq!(bytemuck::cast_slice::<Vertex, u8>(&a.vertices), bytemuck::cast_slice::<Vertex, u8>(&b.vertices));
-        assert!(a.parts.iter().all(|p| matches!(p.0, Part::Deck | Part::Plain | Part::Concrete(_))));
+        assert!(a.parts.iter().all(|p| matches!(p.0, Part::Deck | Part::Plain | Part::Steel | Part::Concrete(_))));
+        assert!(a.parts.iter().any(|p| p.0 == Part::Steel), "StructureClass::Metal outside bore routes to Part::Steel");
+        let steel_mat = bridge_steel_material();
+        assert_ne!(steel_mat.flags & crate::authored::F_VERTEX_COLOUR, 0);
+        assert_eq!(steel_mat.rough_flatten, 1.0);
+        assert_eq!(
+            crate::cc0::structure_class_for(BRIDGE_STEEL_MATERIAL_NAME, steel_mat.flags).map(|c| c.a),
+            Some("blue_metal_plate")
+        );
     }
 
     /// Stage A8: the bore's lining is glazed tile (its own finish, glossy),
@@ -2059,7 +2097,7 @@ mod tests {
         for (tint, era) in [(0u8, 0u8), (1, 0), (0, 1), (1, 2)] {
             let k = concrete_key(tint, era);
             assert_eq!((tint_of_key(k), era_of_key(k)), (tint, era));
-            let pl = Placement { group_base: 0, street_material: 3, concrete_material: 10 };
+            let pl = Placement { group_base: 0, street_material: 3, steel_material: 4, concrete_material: 10 };
             assert_eq!(pl.material(Part::Concrete(k)), 10 + tint as u32);
             assert_eq!(pl.material(Part::BoreConcrete(k, 1)), 10 + tint as u32);
             assert_eq!(Part::Concrete(k).object_kind() & 255, ObjectKind::Structure as u32);

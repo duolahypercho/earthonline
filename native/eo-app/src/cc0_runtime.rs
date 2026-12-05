@@ -196,8 +196,9 @@ impl Cc0Runtime {
                     self.at_ms(),
                 );
                 eprintln!(
-                    "cc0: {} sets on the GPU ({} from the cache, {} cooked; {:.1} MB of BC blocks), {mapped} materials draw a scan; ready {:.0} ms after process start",
+                    "cc0: {} sets at {} px on the GPU ({} from the cache, {} cooked; {:.1} MB of BC blocks), {mapped} materials draw a scan; ready {:.0} ms after process start",
                     self.total,
+                    ac::material_res(),
                     self.stats.from_cache,
                     self.stats.cooked,
                     self.stats.gpu_block_bytes as f64 / 1e6,
@@ -224,7 +225,7 @@ impl Cc0Runtime {
     pub fn report(&self) -> serde_json::Value {
         let s = &self.stats;
         serde_json::json!({
-            "sets": s.sets, "from_cache": s.from_cache, "cooked": s.cooked, "longest_set_ms": s.longest_set_ms,
+            "sets": s.sets, "material_res": ac::material_res(), "from_cache": s.from_cache, "cooked": s.cooked, "longest_set_ms": s.longest_set_ms,
             "process_start_to_first_set_ms": s.first_set_at_ms, "process_start_to_all_sets_ms": s.all_received_at_ms,
             "process_start_to_on_ms": s.ready_at_ms, "failed": s.failed, "gpu_block_bytes": s.gpu_block_bytes,
             "materials_mapped": s.materials_mapped, "on": self.finished,

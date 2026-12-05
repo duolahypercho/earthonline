@@ -78,6 +78,118 @@ pub enum FarPath {
 /// tests the same boxes with the same planes in f32; the margin covers rounding).
 pub const FALLBACK_MARGIN_M: f32 = 1.0;
 
+// ---- (`--far-city`) the far height field ----
+// Each `FC_TEXEL_M` square of the city holds the highest roof the far layer
+// draws over it (world y, less `FC_BASE_Y`, in an R16Float texel; 0 where no
+// roof is: the texture's own zero). Each district's mesh is rastered on the
+// worker that loads it (its roof faces, at their texel centres, and their
+// corners), merged by max on the render thread and written to the texture
+// (`HlodGpu::fc_field`, group 2 binding 5) once; the districts cover the city,
+// so the field is whole once they are in. hlod_draw.wgsl `fcy_*` reads it for
+// the sky a far wall's or roof's canyon leaves it and the shade of the roofs
+// toward the sun. The box is the far layer's cell grid (keys -41..26 by
+// -30..39 at 256 m, with a cell's margin round it).
+
+/// The field's texel, metres (an SF street is 20-30 m wall to wall in the scaled plan: five or more texels).
+pub const FC_TEXEL_M: f32 = 4.0;
+/// The field's north-west corner (world x, z) and its size in texels.
+pub const FC_ORIGIN_M: [f32; 2] = [-10752.0, -7936.0];
+pub const FC_SIZE: [u32; 2] = [4480, 4608];
+/// A texel's stored value is the roof's world y less this (so the texture's zero, no roof, lies under the sea).
+pub const FC_BASE_Y: f32 = -32.0;
+
+/// One district's raster: `w` x `h` texels from texel (`x0`, `z0`), f16 bits of (top - `FC_BASE_Y`), 0 none.
+pub struct FcPatch {
+    pub x0: u32,
+    pub z0: u32,
+    pub w: u32,
+    pub h: u32,
+    pub data: Vec<u16>,
+}
+
+/// A far mesh's roofs into the field's texels (`FcPatch`): every face rising
+/// less than 60 degrees from level fills the texels whose centres it covers with
+/// its own height there, and its corners their texel, the highest kept.
+pub fn fc_raster(vertices: &[HlodVertex], indices: &[u32]) -> Option<FcPatch> {
+    let t = |x: f32, k: usize| (x - FC_ORIGIN_M[k]) / FC_TEXEL_M;
+    let (mut mn, mut mx) = ([f32::MAX; 2], [f32::MIN; 2]);
+    for v in vertices {
+        mn = [mn[0].min(v.pos[0]), mn[1].min(v.pos[2])];
+        mx = [mx[0].max(v.pos[0]), mx[1].max(v.pos[2])];
+    }
+    if mn[0] > mx[0] {
+        return None;
+    }
+    let x0 = t(mn[0], 0).floor().clamp(0.0, FC_SIZE[0] as f32 - 1.0) as u32;
+    let z0 = t(mn[1], 1).floor().clamp(0.0, FC_SIZE[1] as f32 - 1.0) as u32;
+    let x1 = t(mx[0], 0).floor().clamp(0.0, FC_SIZE[0] as f32 - 1.0) as u32;
+    let z1 = t(mx[1], 1).floor().clamp(0.0, FC_SIZE[1] as f32 - 1.0) as u32;
+    let (w, h) = (x1 - x0 + 1, z1 - z0 + 1);
+    let mut top = vec![f32::MIN; (w * h) as usize];
+    let mut put = |tx: i64, tz: i64, y: f32| {
+        if tx >= x0 as i64 && tz >= z0 as i64 && tx <= x1 as i64 && tz <= z1 as i64 {
+            let k = ((tz - z0 as i64) * w as i64 + (tx - x0 as i64)) as usize;
+            top[k] = top[k].max(y);
+        }
+    };
+    for tri in indices.chunks_exact(3) {
+        let [a, b, c] = [tri[0], tri[1], tri[2]].map(|i| vertices.get(i as usize).map_or([0.0; 3], |v| v.pos));
+        let e1 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+        let e2 = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+        let ny = e1[2] * e2[0] - e1[0] * e2[2];
+        let nx = e1[1] * e2[2] - e1[2] * e2[1];
+        let nz = e1[0] * e2[1] - e1[1] * e2[0];
+        let len = (nx * nx + ny * ny + nz * nz).sqrt();
+        if len < 1e-6 || ny.abs() < 0.5 * len {
+            continue; // a wall (or a sliver)
+        }
+        for p in [a, b, c] {
+            put(t(p[0], 0).floor() as i64, t(p[2], 1).floor() as i64, p[1]);
+        }
+        // the texel centres inside the face's plan, at the face's height there
+        let det = e1[0] * e2[2] - e1[2] * e2[0];
+        if det.abs() < 1e-6 {
+            continue;
+        }
+        let (fx0, fx1) = (a[0].min(b[0]).min(c[0]), a[0].max(b[0]).max(c[0]));
+        let (fz0, fz1) = (a[2].min(b[2]).min(c[2]), a[2].max(b[2]).max(c[2]));
+        let (ix0, ix1) = ((t(fx0, 0) - 0.5).ceil() as i64, (t(fx1, 0) - 0.5).floor() as i64);
+        let (iz0, iz1) = ((t(fz0, 1) - 0.5).ceil() as i64, (t(fz1, 1) - 0.5).floor() as i64);
+        for iz in iz0..=iz1 {
+            for ix in ix0..=ix1 {
+                let px = FC_ORIGIN_M[0] + (ix as f32 + 0.5) * FC_TEXEL_M - a[0];
+                let pz = FC_ORIGIN_M[1] + (iz as f32 + 0.5) * FC_TEXEL_M - a[2];
+                let u = (px * e2[2] - pz * e2[0]) / det;
+                let v = (e1[0] * pz - e1[2] * px) / det;
+                if u >= -1e-4 && v >= -1e-4 && u + v <= 1.0 + 1e-4 {
+                    put(ix, iz, a[1] + u * e1[1] + v * e2[1]);
+                }
+            }
+        }
+    }
+    let data = top.iter().map(|&y| if y > FC_BASE_Y { crate::ambient_bake::f16_bits(y - FC_BASE_Y) } else { 0 }).collect();
+    Some(FcPatch { x0, z0, w, h, data })
+}
+
+/// `fc_raster`'s patch into the field's CPU copy (the highest kept: positive f16
+/// bits order as their values), and the patch's rows as merged, for the texture.
+pub fn fc_merge(field: &mut [u16], p: &FcPatch) -> Vec<u8> {
+    let mut rows = Vec::with_capacity((p.w * p.h * 2) as usize);
+    for z in 0..p.h {
+        for x in 0..p.w {
+            let k = ((p.z0 + z) * FC_SIZE[0] + p.x0 + x) as usize;
+            let v = p.data[(z * p.w + x) as usize];
+            if let Some(f) = field.get_mut(k) {
+                *f = (*f).max(v);
+                rows.extend_from_slice(&f.to_le_bytes());
+            } else {
+                rows.extend_from_slice(&v.to_le_bytes());
+            }
+        }
+    }
+    rows
+}
+
 /// The cull's frustum test (hlod_cull.wgsl), the box grown by `margin`.
 pub fn in_frustum(planes: &[[f32; 4]; 6], mn: [f32; 3], mx: [f32; 3], margin: f32) -> bool {
     planes.iter().all(|pl| {
@@ -274,7 +386,18 @@ const FL_NIGHT: bool = {};
 const FL_PANELS: bool = {};
 const FL_TOWER_NIGHT: bool = {};
 const FL_TOWER_CROWNS: bool = {};
-", glass && o.windows, glass && o.tower_glass, o.night, glass && o.tower_glass && o.panels, o.night && o.tower_night, o.night && o.tower_crowns)
+", glass && o.windows, glass && o.tower_glass, o.night, glass && o.tower_glass && o.panels, o.night && o.tower_night, o.night && o.tower_crowns) + &fc_constants_wgsl()
+}
+
+/// (`--far-city`) the height field's frame for hlod_draw.wgsl `fcy_*` (nothing without the switch: the source as before).
+fn fc_constants_wgsl() -> String {
+    if !crate::look::shader_features().far_city {
+        return String::new();
+    }
+    format!(
+        "const FCY_TEXEL_M: f32 = {:?};\nconst FCY_ORIGIN: vec2<f32> = vec2<f32>({:?}, {:?});\nconst FCY_SIZE: vec2<i32> = vec2<i32>({}, {});\nconst FCY_BASE_Y: f32 = {:?};\n",
+        FC_TEXEL_M, FC_ORIGIN_M[0], FC_ORIGIN_M[1], FC_SIZE[0], FC_SIZE[1], FC_BASE_Y
+    )
 }
 
 /// One entry of the GPU cell table (48 bytes): a cell or a district.
@@ -343,6 +466,8 @@ pub struct HlodGpu {
     cull_bg: wgpu::BindGroup,
     draw_pipeline: wgpu::RenderPipeline,
     draw_bg: wgpu::BindGroup,
+    /// (`--far-city`) the far height field (`FC_*`; none without the switch).
+    pub fc_field: Option<wgpu::Texture>,
     pub vertex_capacity: u32,
     pub index_capacity: u32,
     pub page_capacity: u32,
@@ -493,33 +618,53 @@ impl HlodGpu {
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let draw_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("hlod-draw-bgl"),
-            entries: &[
-                entry(0, vs | fs, st(true)),
-                entry(1, vs, st(true)),
-                entry(4, fs, st(true)),
-                wgpu::BindGroupLayoutEntry {
-                    binding: 2,
-                    visibility: fs,
-                    ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2Array, multisampled: false },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry { binding: 3, visibility: fs, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None },
-            ],
+        // (`--far-city`) the far height field, binding 5 (only with the switch: the layout as before without it)
+        let fc_field = crate::look::shader_features().far_city.then(|| {
+            d.create_texture(&wgpu::TextureDescriptor {
+                label: Some("hlod-far-city-field"),
+                size: wgpu::Extent3d { width: FC_SIZE[0], height: FC_SIZE[1], depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::R16Float,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            })
         });
+        let mut draw_entries = vec![
+            entry(0, vs | fs, st(true)),
+            entry(1, vs, st(true)),
+            entry(4, fs, st(true)),
+            wgpu::BindGroupLayoutEntry {
+                binding: 2,
+                visibility: fs,
+                ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2Array, multisampled: false },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry { binding: 3, visibility: fs, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None },
+        ];
+        if fc_field.is_some() {
+            draw_entries.push(wgpu::BindGroupLayoutEntry {
+                binding: 5,
+                visibility: fs,
+                ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: false }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false },
+                count: None,
+            });
+        }
+        let draw_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("hlod-draw-bgl"), entries: &draw_entries });
         let page_view = pages.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
-        let draw_bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("hlod-draw-bg"),
-            layout: &draw_bgl,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: cell_buf.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: i.state_buf.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&page_view) },
-                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&sampler) },
-                wgpu::BindGroupEntry { binding: 4, resource: top_buf.as_entire_binding() },
-            ],
-        });
+        let fc_view = fc_field.as_ref().map(|t| t.create_view(&Default::default()));
+        let mut bg_entries = vec![
+            wgpu::BindGroupEntry { binding: 0, resource: cell_buf.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 1, resource: i.state_buf.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&page_view) },
+            wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&sampler) },
+            wgpu::BindGroupEntry { binding: 4, resource: top_buf.as_entire_binding() },
+        ];
+        if let Some(v) = fc_view.as_ref() {
+            bg_entries.push(wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(v) });
+        }
+        let draw_bg = d.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("hlod-draw-bg"), layout: &draw_bgl, entries: &bg_entries });
         let dm = module("hlod_draw.wgsl", format!("{}\n{}{}", crate::look::city_shader_source_far(), far_constants_wgsl(&i.opts), draw_wgsl())); // + the switches // the far layer's city shader (lighting: the ambient plane only)
         let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("hlod-draw-layout"), bind_group_layouts: &[Some(i.draw_bgl), Some(i.main_bgl), Some(&draw_bgl)], immediate_size: 0 });
         let attrs = [
@@ -560,7 +705,8 @@ impl HlodGpu {
             multiview_mask: None,
             cache: None,
         });
-        let bytes = [vertex_buf.size(), index_buf.size(), page_bytes() * layers as u64, cell_buf.size() + cmd_buf.size() + count_buf.size() + params_buf.size()];
+        let fc_bytes = fc_field.as_ref().map_or(0, |_| FC_SIZE[0] as u64 * FC_SIZE[1] as u64 * 2);
+        let bytes = [vertex_buf.size(), index_buf.size(), page_bytes() * layers as u64, cell_buf.size() + cmd_buf.size() + count_buf.size() + params_buf.size() + fc_bytes];
         Self {
             vertex_buf,
             index_buf,
@@ -576,6 +722,7 @@ impl HlodGpu {
             cull_bg,
             draw_pipeline,
             draw_bg,
+            fc_field,
             vertex_capacity: o.vertices,
             index_capacity: o.indices,
             page_capacity: layers,
@@ -755,7 +902,7 @@ enum Msg {
     /// The cell without its geometry and pages (moved into upload bytes on the worker).
     Cell { entry: u32, cell: Box<BakedCell>, source: CellSource, ms: f64, counts: (u32, u32), vbytes: Vec<u8>, ibytes: Vec<u8>, mips: Vec<Vec<Vec<u8>>>, tops: Vec<(u32, [f32; 2])> },
     /// A district without its geometry (moved into upload bytes on the worker).
-    District { index: usize, mesh: Box<DistrictMesh>, ms: f64, counts: (u32, u32), vbytes: Vec<u8>, ibytes: Vec<u8>, chunks: Vec<hlod_district::DistrictChunk>, tops: Vec<(u32, [f32; 2])> },
+    District { index: usize, mesh: Box<DistrictMesh>, ms: f64, counts: (u32, u32), vbytes: Vec<u8>, ibytes: Vec<u8>, chunks: Vec<hlod_district::DistrictChunk>, tops: Vec<(u32, [f32; 2])>, field: Option<FcPatch> },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -928,6 +1075,8 @@ pub struct HlodRuntime {
     group_tops: HashMap<u32, [f32; 2]>,
     /// Reused per-frame wanted cell bitmap (avoids HashSet churn over all cells).
     wanted: Vec<u8>,
+    /// (`--far-city`) the height field's CPU copy (f16 bits; made with the first district's raster).
+    fc_field: Option<Vec<u16>>,
 }
 
 /// Compute each building's lowest and highest drawn point in a far mesh's vertices
@@ -1031,6 +1180,7 @@ impl HlodRuntime {
         let stop = Arc::new(AtomicBool::new(false));
         let in_flight = Arc::new(AtomicUsize::new(0));
         let mut threads = vec![];
+        let far_city = crate::look::shader_features().far_city; // (`--far-city`) the districts' roofs into the height field
         for _ in 0..opts.threads.max(1) {
             let (tx, pending, pd, cam, stop, in_flight, slot, set, districts) =
                 (tx.clone(), pending.clone(), pending_districts.clone(), cam.clone(), stop.clone(), in_flight.clone(), ctx_slot.clone(), set.clone(), districts.clone());
@@ -1095,11 +1245,12 @@ impl HlodRuntime {
                     let chunks = hlod_district::chunk_by_cell(&mut mesh, &set.group_cell, &districts[index].cells);
                     let counts = (mesh.vertices.len() as u32, mesh.indices.len() as u32);
                     let tops = group_tops_of(&mesh.vertices);
+                    let field = if far_city { fc_raster(&mesh.vertices, &mesh.indices) } else { None }; // (`--far-city`) its roofs into the height field
                     let vbytes = bytemuck::cast_slice(&mesh.vertices).to_vec();
                     let ibytes = bytemuck::cast_slice(&mesh.indices).to_vec();
                     mesh.vertices = vec![];
                     mesh.indices = vec![];
-                    let m = Msg::District { index, mesh: Box::new(mesh), ms: t.elapsed().as_secs_f64() * 1e3, counts, vbytes, ibytes, chunks, tops };
+                    let m = Msg::District { index, mesh: Box::new(mesh), ms: t.elapsed().as_secs_f64() * 1e3, counts, vbytes, ibytes, chunks, tops, field };
                     in_flight.fetch_sub(1, Ordering::SeqCst);
                     if tx.send(m).is_err() {
                         break;
@@ -1138,6 +1289,7 @@ impl HlodRuntime {
             no_space: HashSet::new(),
             group_tops: HashMap::new(),
             wanted: vec![0; n_cells],
+            fc_field: None,
         }
     }
 
@@ -1273,7 +1425,19 @@ impl HlodRuntime {
                     }
                     crate::upload::bury(Box::new((cell, tops)));
                 }
-                Msg::District { index, mesh, ms, counts, vbytes, ibytes, chunks, tops } => {
+                Msg::District { index, mesh, ms, counts, vbytes, ibytes, chunks, tops, field } => {
+                    if let (Some(p), Some(tex)) = (field.as_ref(), gpu.fc_field.as_ref()) {
+                        // (`--far-city`) the district's roofs into the height field, merged with its neighbours'
+                        let cpu = self.fc_field.get_or_insert_with(|| vec![0u16; FC_SIZE[0] as usize * FC_SIZE[1] as usize]);
+                        let rows = fc_merge(cpu, p);
+                        queue.write_texture(
+                            wgpu::TexelCopyTextureInfo { texture: tex, mip_level: 0, origin: wgpu::Origin3d { x: p.x0, y: p.z0, z: 0 }, aspect: wgpu::TextureAspect::All },
+                            &rows,
+                            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(p.w * 2), rows_per_image: Some(p.h) },
+                            wgpu::Extent3d { width: p.w, height: p.h, depth_or_array_layers: 1 },
+                        );
+                        self.stats.bytes_uploaded += rows.len() as u64;
+                    }
                     self.stats.district_ms_sum += ms;
                     self.stats.district_buildings += mesh.buildings as u64;
                     write_group_tops(queue, &gpu.top_buf, &mut self.group_tops, &tops); // (`--tower-crowns`) each building's drawn top
@@ -1680,5 +1844,96 @@ mod towers2_tests {
         for b in bins {
             assert!((b as f32 / n as f32 - 0.1).abs() < 0.01, "{bins:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod far_city_tests {
+    use super::*;
+    use crate::look::{self, ShaderFeatures};
+    use wgpu::naga;
+
+    fn vtx(x: f32, y: f32, z: f32) -> HlodVertex {
+        HlodVertex { pos: [x, y, z], normal: 0, uv: 0, color: 0, group: 0 }
+    }
+
+    /// A 20 x 12 m box from y 10 to 22 at (100, 200): its walls, and its roof as two triangles.
+    fn block() -> (Vec<HlodVertex>, Vec<u32>) {
+        let (x0, x1, z0, z1, y0, y1) = (100.0, 120.0, 200.0, 212.0, 10.0, 22.0);
+        let v = vec![vtx(x0, y1, z0), vtx(x1, y1, z0), vtx(x1, y1, z1), vtx(x0, y1, z1), vtx(x0, y0, z0), vtx(x1, y0, z0)];
+        // roof (two faces), and one wall (two faces) that must not raster
+        (v, vec![0, 1, 2, 0, 2, 3, 0, 4, 5, 0, 5, 1])
+    }
+
+    fn at(p: &FcPatch, x: f32, z: f32) -> f32 {
+        let tx = ((x - FC_ORIGIN_M[0]) / FC_TEXEL_M).floor() as u32 - p.x0;
+        let tz = ((z - FC_ORIGIN_M[1]) / FC_TEXEL_M).floor() as u32 - p.z0;
+        let b = p.data[(tz * p.w + tx) as usize];
+        if b == 0 { f32::NEG_INFINITY } else { crate::ambient_bake::f16_value(b) + FC_BASE_Y }
+    }
+
+    #[test]
+    fn a_roof_rasters_at_its_height_and_a_wall_does_not() {
+        let (v, i) = block();
+        let p = fc_raster(&v, &i).expect("a patch");
+        assert!((at(&p, 110.0, 206.0) - 22.0).abs() < 0.1, "the roof's middle {}", at(&p, 110.0, 206.0));
+        assert!((at(&p, 102.0, 210.0) - 22.0).abs() < 0.1, "near its corner {}", at(&p, 102.0, 210.0));
+        // the patch spans the box's plan only; every texel in it whose centre is in the roof is the roof
+        let inside = p.data.iter().filter(|&&b| b != 0).count();
+        assert!(inside >= 15 && inside as u32 <= p.w * p.h, "{inside} of {}", p.w * p.h);
+        // a wall alone rasters nothing but its own corners (none: a wall is never a roof)
+        let wall = fc_raster(&v, &i[6..]).expect("a patch");
+        assert!(wall.data.iter().all(|&b| b == 0), "a wall is not a roof");
+    }
+
+    #[test]
+    fn the_merge_keeps_the_highest_roof() {
+        let (v, i) = block();
+        let p = fc_raster(&v, &i).unwrap();
+        let mut field = vec![0u16; FC_SIZE[0] as usize * FC_SIZE[1] as usize];
+        let k = (p.z0 * FC_SIZE[0] + p.x0) as usize;
+        field[k] = crate::ambient_bake::f16_bits(60.0 - FC_BASE_Y);
+        let rows = fc_merge(&mut field, &p);
+        assert_eq!(rows.len() as u32, p.w * p.h * 2);
+        assert!((crate::ambient_bake::f16_value(field[k]) + FC_BASE_Y - 60.0).abs() < 0.1, "a taller neighbour's texel kept");
+        let mid = (((206.0 - FC_ORIGIN_M[1]) / FC_TEXEL_M) as u32 * FC_SIZE[0] + ((110.0 - FC_ORIGIN_M[0]) / FC_TEXEL_M) as u32) as usize;
+        assert!((crate::ambient_bake::f16_value(field[mid]) + FC_BASE_Y - 22.0).abs() < 0.1);
+    }
+
+    #[test]
+    fn the_field_covers_the_far_cell_grid() {
+        // the cell keys the far layer has (-41..26 by -30..39 at 256 m) lie inside the field
+        let (x0, z0) = (FC_ORIGIN_M[0], FC_ORIGIN_M[1]);
+        let (x1, z1) = (x0 + FC_SIZE[0] as f32 * FC_TEXEL_M, z0 + FC_SIZE[1] as f32 * FC_TEXEL_M);
+        assert!(x0 <= -41.0 * 256.0 && x1 >= 27.0 * 256.0 && z0 <= -30.0 * 256.0 && z1 >= 40.0 * 256.0);
+        assert!(FC_SIZE[0] <= 8192 && FC_SIZE[1] <= 8192, "within the default texture limit");
+    }
+
+    fn validate(label: &str, src: &str) {
+        let module = naga::front::wgsl::parse_str(src).unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(src)));
+        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+            .validate(&module)
+            .unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(src)));
+    }
+
+    fn far_draw() -> String {
+        format!("{}\n{}{}", look::city_shader_source_far(), far_constants_wgsl(&HlodOptions::from_env()), draw_wgsl())
+    }
+
+    #[test]
+    fn the_far_draw_composes_with_the_switch_and_is_as_before_without_it() {
+        let play = ShaderFeatures { aaa_buildings: look::AAA_ALL, window_depth: true, ..ShaderFeatures::ALL };
+        let off = look::with_shader_features(play, far_draw);
+        assert!(!off.contains("fn fcy_") && !off.contains("fcy_field") && !off.contains("const FCY_"), "off: no far-city code");
+        let on = look::with_shader_features(ShaderFeatures { far_city: true, ..play }, far_draw);
+        assert!(on.contains("fn fcy_sun(") && on.contains("@binding(5) var fcy_field") && on.contains("const FCY_TEXEL_M"));
+        validate("far draw, far city", &on);
+        validate("far draw, far city, plain", &look::with_shader_features(ShaderFeatures { far_city: true, ..ShaderFeatures::NONE }, far_draw));
+        // the near city's shader takes the hook only with the switch
+        let near_off = look::with_shader_features(play, look::city_shader_source);
+        assert!(!near_off.contains("SF_FAR_CITY)"), "off: the key's hook as before");
+        let near_on = look::with_shader_features(ShaderFeatures { far_city: true, ..play }, look::city_shader_source);
+        assert!(near_on.contains("|| SF_FAR_CITY)"));
+        validate("city, far city", &near_on);
     }
 }

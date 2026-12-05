@@ -233,6 +233,23 @@ fn amb_bounce(a: AmbGround, n: vec3<f32>, cloud: f32) -> vec3<f32> {
     let share = min(amb_vis(a.g, n), a.w * lower);
     let sun = look.lx[0].yzw * cloud;
     let lobe_sun = max(look.hemi_ground.xyz - AMB_LOBE_SKY_ALBEDO * (look.hemi_sky.xyz + look.ambient.xyz), vec3<f32>(0.0));
+// sf:LIGHT_BALANCE+
+    // (`--light-balance`, light_balance.rs; eo-look `bounce::added_irradiance_balanced`) under the
+    // physical daylight (weight lx[19].w) the environment SH holds the sunlit ground: its lobe's
+    // sun part (lx[16..18].w) leaves the known lower hemisphere as far as `amb_irradiance` kept
+    // the SH there (`amb_lb_keep`) and comes back over the open share; the rig's lobe (1 - w)
+    // as before with its own exitance at its share. Counted once, at the SH's own albedo.
+    let lb_w = look.lx[19].w;
+    if ((LB_PARTS & LB_PART_GROUND) != 0u && lb_w > 0.0) {
+        let lb_sh = vec3<f32>(look.lx[16].w, look.lx[17].w, look.lx[18].w) * cloud;
+        let lb_back = (1.0 - lb_w) * sun + lb_sh;
+        let lb_out = (a.w * lower) * amb_lb_keep * lb_sh;
+        if (amb_ol_on()) {
+            return share * (lb_back + amb_lobe_sky() * (1.0 - amb_vg)) - (a.w * lower) * lobe_sun - lb_out;
+        }
+        return share * lb_back - (a.w * lower) * min(lobe_sun, (1.0 - lb_w) * sun) - lb_out;
+    }
+// sf:end
     if (amb_ol_on()) {
         return share * (sun + amb_lobe_sky() * (1.0 - amb_vg)) - (a.w * lower) * lobe_sun;
     }
@@ -248,6 +265,11 @@ fn amb_bounce(a: AmbGround, n: vec3<f32>, cloud: f32) -> vec3<f32> {
 // term's ground share by the street's sky. Run bit: look.ao_params.w bit 2.
 var<private> amb_vg: f32 = 1.0;
 var<private> amb_occ_m: vec3<f32> = vec3<f32>(0.0);
+// sf:LIGHT_BALANCE+
+// (`--light-balance`) the share of the environment SH `amb_irradiance` kept on the surface
+// (1: whole, as without the volume), for `amb_bounce` to take the SH's ground out of.
+var<private> amb_lb_keep: f32 = 1.0;
+// sf:end
 
 // Every pipeline that reads the volume's levels (the city, the structures, the
 // probe faces, and since r2i3 the agents: the cars under a deck kept the sunlit
@@ -430,9 +452,15 @@ fn amb_irradiance(c: vec4<f32>, n: vec3<f32>, env: vec3<f32>) -> vec3<f32> {
         // (so the screen-space occlusion takes its share of it too; look_light's
         // direct sum stays as it was, which keeps the compiled-out frame bit for bit).
         let rim = look.rim.xyz * (max(dot(n, look.rim_dir.xyz), 0.0) * amb_rim_hidden(c, look.rim_dir.xyz));
+// sf:LIGHT_BALANCE+
+        amb_lb_keep = vs + lower * amb_vg;
+// sf:end
         return lit + (look.ambient.xyz + env) * (vs + lower * amb_vg) - rim;
     }
     let fill = look.hemi_sky.xyz * vs + look.hemi_ground.xyz * (1.0 - t) + look.lx[23].xyz * (AMB_OCCLUDER * (t - vs));
+// sf:LIGHT_BALANCE+
+    amb_lb_keep = 1.0 - t + vs;
+// sf:end
     return fill + look.ambient.xyz + env * (1.0 - t + vs);
 }
 

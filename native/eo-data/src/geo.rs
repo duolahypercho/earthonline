@@ -5,7 +5,7 @@
 //! **Plan.** The city data is projected by `sf-city.json` `meta` (`PlanFrame`):
 //! x east, z south, metres about `center`, `metersPerDegree*` per degree.
 //! The drawn ground plan is that times `groundscale::scale()` about the map
-//! origin (the approved ground-plan deviation, 1.25 by default), so
+//! origin (1.0 by default since 2026-12-03: the surveyed plan), so
 //! `plan_xz(lat, lon) = PlanFrame::to_plan(lon, lat) * scale` and its inverse
 //! is the existing `PlanFrame::drawn_to_lonlat`.
 //!

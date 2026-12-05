@@ -253,9 +253,36 @@ impl Glb {
         let (mime, bytes) = self.texture_bytes(texture)?;
         match mime {
             "image/webp" => decode_webp(&bytes),
+            "image/png" => decode_png_rgba(&bytes),
+            "" if bytes.starts_with(b"\x89PNG\r\n\x1a\n") => decode_png_rgba(&bytes),
             m => bail!("texture {texture}: {m} is not decoded here"),
         }
     }
+}
+
+/// Decode a PNG byte slice (RGB, RGBA, Grayscale, Indexed, 8-bit or 16-bit) into RGBA8.
+pub fn decode_png_rgba(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>)> {
+    let mut dec = png::Decoder::new(std::io::Cursor::new(bytes));
+    dec.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let mut reader = dec.read_info().map_err(|e| anyhow!("png header: {e}"))?;
+    let info = reader.info();
+    let (w, h) = (info.width, info.height);
+    if w == 0 || h == 0 || w > MAX_IMAGE || h > MAX_IMAGE {
+        bail!("png {w}x{h} refused");
+    }
+    let buf_size = reader.output_buffer_size().ok_or_else(|| anyhow!("png output size overflow"))?;
+    let mut buf = vec![0u8; buf_size];
+    let out = reader.next_frame(&mut buf).map_err(|e| anyhow!("png frame: {e}"))?;
+    let src = &buf[..out.buffer_size()];
+    let px = (w as usize) * (h as usize);
+    let rgba = match out.color_type {
+        png::ColorType::Rgba => src[..px * 4].to_vec(),
+        png::ColorType::Rgb => src[..px * 3].chunks_exact(3).flat_map(|c| [c[0], c[1], c[2], 255]).collect(),
+        png::ColorType::GrayscaleAlpha => src[..px * 2].chunks_exact(2).flat_map(|c| [c[0], c[0], c[0], c[1]]).collect(),
+        png::ColorType::Grayscale => src[..px].iter().flat_map(|&g| [g, g, g, 255]).collect(),
+        other => bail!("png color type {other:?} unsupported"),
+    };
+    Ok((w, h, rgba))
 }
 
 fn decode_webp(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>)> {

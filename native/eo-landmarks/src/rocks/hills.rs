@@ -123,7 +123,7 @@ pub const SITE_LATTICE_M: f64 = 4.0;
 /// the drawn slope (at most 60), on their plane, sunk [`FACE_SINK`] of their height;
 /// sinking them by the whole departure buried them in the relief's knobs.
 pub const FACE_SEAT: place::FaceSeat = place::FaceSeat { steepen_deg: 3.0, max_tilt_deg: 60.0, residual_lift: 0.0 };
-pub const FACE_SINK: f64 = 0.05;
+pub const FACE_SINK: f64 = 0.18;
 /// A face only where the DEM is at least this steep (degrees): there the slope
 /// itself hides its back from a walker above it; gentler rock (the mapped bare
 /// rock's lower parts) takes the scanned rock patches, whose own ground is cut
@@ -314,7 +314,40 @@ pub fn outcrops(lib: &Library, w: &World, dem: &Dem, bedrock: &eo_data::litholog
                             let s = [s0 * w.plan; 3];
                             let k = &lib.kinds[kind as usize];
                             let face_dir = if scan::role(kind) == Role::Face { Some([down[0], -down[1]]) } else { None }; // north is -z
-                            let sink = if scan::is_face_scan(kind) { FACE_SINK * s[1] } else { 0.0 };
+                            // Measure how far the curved 2 m hill relief drops around the piece's
+                            // footprint so ridge-crest rock clusters/faces embed cleanly instead
+                            // of cantilevering as hovering pancakes or floating cliff shells.
+                            let half = 0.5 * ((k.max[0] - k.min[0]) as f64 * s[0]).max((k.max[2] - k.min[2]) as f64 * s[2]);
+                            let piece_h = ((k.max[1] - k.min[1]) as f64 * s[1]).max(0.35);
+                            let Some(center_y) = (w.ground)(x, z) else { continue };
+                            let ring_r = half.max(0.8);
+                            let mut min_ring_y = center_y;
+                            let mut ring_missing = false;
+                            for dir_i in 0..8 {
+                                let ang = dir_i as f64 * std::f64::consts::FRAC_PI_4;
+                                match (w.ground)(x + ang.cos() * ring_r, z + ang.sin() * ring_r) {
+                                    Some(ry) => min_ring_y = min_ring_y.min(ry),
+                                    None => {
+                                        ring_missing = true;
+                                        break;
+                                    }
+                                }
+                            }
+                            if ring_missing {
+                                continue;
+                            }
+                            let convex_drop = (center_y - min_ring_y).max(0.0);
+                            if face_dir.is_some() && convex_drop > 1.8 * piece_h {
+                                continue;
+                            }
+                            let base_sink = if scan::is_face_scan(kind) {
+                                FACE_SINK * s[1]
+                            } else if kind != BOULDER {
+                                0.08 * piece_h
+                            } else {
+                                0.0
+                            };
+                            let sink = base_sink + (convex_drop * 0.52).min(0.32 * piece_h);
                             // (half the bluffs' jitter: a face turned off its slope shows its edge)
                             let twist = if face_dir.is_some() { [(2.0 * u(11) - 1.0) * 0.5 * place::FACE_YAW_JITTER_DEG.to_radians(), (2.0 * u(12) - 1.0) * 0.5 * place::FACE_ROLL_JITTER_DEG.to_radians()] } else { [0.0, 0.0] };
                             let tone = rock_srgb(class).map(|c| eo_data::roof_colours::srgb_to_linear(c as f32 / 255.0) as f64);
@@ -401,6 +434,16 @@ pub fn late_pass(repo_root: &std::path::Path, ground: &(dyn Fn(f64, f64) -> Opti
     if !scan::hills_pending() {
         return;
     }
+    // Always clear `hills_pending` on exit or panic so waiters never stall.
+    struct PendingGuard;
+    impl Drop for PendingGuard {
+        fn drop(&mut self) {
+            if scan::hills_pending() {
+                scan::set_hills_pending(false);
+            }
+        }
+    }
+    let _guard = PendingGuard;
     let Some(lib) = scan::library() else {
         scan::set_hills_pending(false);
         return;

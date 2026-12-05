@@ -53,6 +53,104 @@ fn hlod_dither(p: vec2<f32>) -> f32 {
     return fract(52.9829189 * fract(dot(p, vec2<f32>(0.06711056, 0.00583715))));
 }
 
+// sf:FAR_CITY+
+// ---- (`--far-city`, hlod.rs `FC_*`) the far city's canyons ----
+// The far layer's roofs rastered over the city (hlod.rs `fc_raster`): per
+// FCY_TEXEL_M square the highest roof's world y less FCY_BASE_Y (0: no roof).
+// A far wall sees the sky over the roofs across its street, less of it toward
+// its foot; a roof under a taller neighbour sees less of it; both lose the key
+// light where the roofs between them and the sun rise over the ray. Each march
+// is jittered a pixel and a frame (the temporal resolve averages the steps).
+@group(2) @binding(5) var fcy_field: texture_2d<f32>;
+
+// a wall's march starts this far out of it: clear of its own roof's texels
+// (a texel's half diagonal past the footprint, a corner's whole texel).
+const FCY_CLEAR_M: f32 = 7.0;
+// a roof's own forms (gables, parapets, plant) under this over the roof point are not its neighbours'.
+const FCY_ROOF_OWN_M: f32 = 3.0;
+// the share of the sky the canyon term takes off (1: the full view factor).
+const FCY_SKY_K: f32 = 0.9;
+// what a canyon's walls and street give back of the sky they hide (their light, about a
+// quarter of the sky's: albedo 0.3 - 0.4, partly sunlit): the floor of the term. INFERRED.
+const FCY_BOUNCE: f32 = 0.25;
+// the camera distance over which the terms come in: from under the mid band (470 - 508 m, where a kit
+// building hands over to its cell) to their whole a little past it, so the hand-off shows no step.
+const FCY_NEAR_M: vec2<f32> = vec2<f32>(380.0, 700.0);
+
+fn fcy_h(xz: vec2<f32>) -> f32 {
+    let t = vec2<i32>(floor((xz - FCY_ORIGIN) / FCY_TEXEL_M));
+    if (any(t < vec2<i32>(0)) || any(t >= FCY_SIZE)) {
+        return FCY_BASE_Y;
+    }
+    return textureLoad(fcy_field, t, 0).r + FCY_BASE_Y;
+}
+
+// the steepest rise (tan of the elevation, over `lift`) of the roofs seen from a point at y along
+// the level unit d, marched from o (`s0` metres out along d) in `n` steps growing to about 60 m.
+fn fcy_rise(o: vec2<f32>, y: f32, d: vec2<f32>, s0: f32, j: f32, lift: f32, n: i32) -> f32 {
+    var t = 0.0;
+    for (var i = 0; i < n; i = i + 1) {
+        let k = f32(i) + j;
+        let s = 3.2 * k + 0.55 * k * k;
+        t = max(t, (fcy_h(o + d * s) - y - lift) / (s0 + s));
+    }
+    return t;
+}
+
+// the sky a far wall keeps: a vertical face under a level horizon at elevation e sees 1 - sin e of the
+// sky it would see unhidden (the view factor of a long canyon); its horizon taken 29 degrees either
+// side of its normal, which also reaches past a corner.
+fn fcy_wall_sky(p: vec3<f32>, n2: vec2<f32>, j: f32) -> f32 {
+    let r = vec2<f32>(-n2.y, n2.x);
+    let da = n2 * 0.875 + r * 0.485;
+    let db = n2 * 0.875 - r * 0.485;
+    let ta = fcy_rise(p.xz + da * FCY_CLEAR_M, p.y, da, FCY_CLEAR_M, j, 0.0, 8);
+    let tb = fcy_rise(p.xz + db * FCY_CLEAR_M, p.y, db, FCY_CLEAR_M, fract(j + 0.5), 0.0, 8);
+    return 1.0 - 0.5 * (ta * inverseSqrt(1.0 + ta * ta) + tb * inverseSqrt(1.0 + tb * tb));
+}
+
+// the sky a far roof keeps: a level face under a horizon at elevation e sees cos^2 e of it, four ways round.
+fn fcy_roof_sky(p: vec3<f32>, j: f32) -> f32 {
+    var v = 0.0;
+    for (var i = 0; i < 4; i = i + 1) {
+        let a = (f32(i) + j) * 1.5707963;
+        let d = vec2<f32>(cos(a), sin(a));
+        let t = fcy_rise(p.xz + d * 2.0, p.y, d, 2.0, fract(j + 0.25 * f32(i)), FCY_ROOF_OWN_M, 5);
+        v = v + 1.0 / (1.0 + t * t);
+    }
+    return 0.25 * v;
+}
+
+// the key light's share past the far roofs toward it (a soft penumbra growing with the distance);
+// 1 on a face turned from it (the light rig's own term).
+fn fcy_sun(p: vec3<f32>, n: vec3<f32>, l: vec3<f32>, j: f32) -> f32 {
+    let lh = length(l.xz);
+    if (l.y <= 0.02 || lh < 1e-3 || dot(n, l) <= 0.0) {
+        return 1.0;
+    }
+    let d = l.xz / lh;
+    let slope = l.y / lh;
+    var o = p.xz;
+    var y = p.y;
+    var own = FCY_ROOF_OWN_M;
+    if (abs(n.y) < 0.5) {
+        // a wall: the ray from a point clear of its own roof, as high as the ray from the wall is there
+        let n2 = normalize(n.xz + vec2<f32>(1e-5, 0.0));
+        o = p.xz + n2 * FCY_CLEAR_M;
+        y = p.y + FCY_CLEAR_M * max(dot(n2, d), 0.0) * slope;
+        own = 0.0;
+    }
+    var vis = 1.0;
+    for (var i = 0; i < 8; i = i + 1) {
+        let k = f32(i) + j;
+        let s = 1.0 + 2.6 * k + k * k;
+        let pen = 0.5 + 0.035 * s;
+        vis = min(vis, clamp((y + s * slope - (fcy_h(o + d * s) - own)) / pen + 0.5, 0.0, 1.0));
+    }
+    return vis;
+}
+// sf:end
+
 struct HlOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) world: vec3<f32>,
@@ -237,6 +335,11 @@ fn hl_night_windows(in: HlOut, world: vec3<f32>, n: vec3<f32>, glass: f32, dpx: 
     if (tower && FL_TOWER_NIGHT) {
         return hl_tower_night(in, world, n, glass, fx, fy, bay, storey, grid.z, along, fl, cell, g, gf, hb, base);
     }
+// sf:FAR_CITY+
+    if (!tower) {
+        return fcy_night_low(glass, fx, fy, bay, storey, along, fl, cell, g, gf, hb, base);
+    }
+// sf:end
     if (tower) {
         let p_floor = clamp(look.rooms_work.x / 0.7 * 2.6 * hb * hb, 0.0, 0.92);
         let floor_lit = step(hl_h3(g, fl, 1u), p_floor);
@@ -491,6 +594,41 @@ fn hl_aaa_tower_night(in: HlOut, world: vec3<f32>, n: vec3<f32>, glass: f32, fx:
     let level = mix(s_lvl, 0.52, a_wing) * mix(0.62, 0.92, lobby);
     let k_tot = max(k * profile, lobby * 0.40 * (0.65 + 0.35 * hl_h3(gf, cell, 69u)));
     return col * (glass * k_tot * level * base);
+}
+// sf:end
+
+// sf:FAR_CITY+
+// (`--far-city`) a low building's lit windows by night, as homes are lit: each storey
+// its own share of households lit (0.35 - 1.65 of the building's, so floors differ),
+// a household a run of two to four windows lit or dark together (one room in seven
+// dark), each its own lamp (2,400 - 4,500 K, about one in fourteen a screen's cool
+// light) and level (two stops, 0.5 - 2 x). Each level of it gives way to its mean as
+// it shrinks under a pixel (the window, the household, the storey), and the mean is
+// the occupancy's as before. INFERRED from night photographs of the city's flats.
+const FCY_ROOM_LIT: f32 = 0.86;
+// E[2^(2u - 1)] x E[mix(0.75, 1, u)]: the lamps' mean level.
+const FCY_LEVEL_MEAN: f32 = 0.947;
+const FCY_LAMP_MEAN: vec3<f32> = vec3<f32>(1.0, 0.72, 0.46);
+fn fcy_night_low(glass: f32, fx: f32, fy: f32, bay: f32, storey: f32, along: f32, fl: i32, cell: i32, g: u32, gf: u32, hb: f32, base: f32) -> vec3<f32> {
+    let occ = clamp(look.rooms_env.y * (0.35 + 1.3 * hb), 0.0, 0.95);
+    let fo = clamp(occ * (0.35 + 1.3 * hl_h3(gf, fl, 31u)), 0.0, 0.97);
+    let run_n = 2.0 + floor(3.0 * hl_h3(g, fl, 32u));
+    let ri = i32(floor(along / (bay * run_n) + hl_h3(gf, fl, 33u)));
+    let rk = fl * 613 + ri;
+    let run_lit = step(hl_h3(gf, rk, 34u), fo);
+    let win = run_lit * step(hl_h3(gf, fl * 977 + cell, 35u), FCY_ROOM_LIT);
+    let tk = hl_h3(gf, rk, 36u);
+    var col = mix(vec3<f32>(1.0, 0.55, 0.24), vec3<f32>(1.0, 0.72, 0.45), smoothstep(0.0, 0.55, tk));
+    col = mix(col, vec3<f32>(1.0, 0.86, 0.70), smoothstep(0.55, 1.0, tk));
+    col = select(col, vec3<f32>(0.62, 0.78, 1.0), hl_h3(gf, rk, 37u) < 0.07);
+    let lvl = exp2(2.0 * hl_h3(gf, rk, 38u) - 1.0) * mix(0.75, 1.0, hl_h3(gf, fl * 977 + cell, 39u));
+    let a1 = smoothstep(0.25, 0.6, fx / bay);
+    let a2 = smoothstep(0.25, 0.6, fx / (bay * run_n));
+    let a3 = smoothstep(0.45, 1.0, fy / storey);
+    let k = mix(mix(mix(win, run_lit * FCY_ROOM_LIT, a1), fo * FCY_ROOM_LIT, a2), occ * FCY_ROOM_LIT, a3);
+    let level = mix(lvl, FCY_LEVEL_MEAN, max(a2, a3));
+    col = mix(col, FCY_LAMP_MEAN, max(a2, a3));
+    return col * (glass * k * level * base / (FCY_ROOM_LIT * FCY_LEVEL_MEAN));
 }
 // sf:end
 
@@ -1740,6 +1878,21 @@ fn hl_shade(in: HlOut) -> vec4<f32> {
                 rm_emit = rm_emit + hl_glass_sky(in, n_pane, v, glass_cov);
             }
         }
+    }
+// sf:end
+// sf:FAR_CITY+
+    // (`--far-city`) the canyon's sky over the wall or roof, and the shade of the roofs toward the key light
+    let fcy_w = smoothstep(FCY_NEAR_M.x, FCY_NEAR_M.y, length(in.world - frame.cam_pos.xyz));
+    if (fcy_w > 0.0) {
+        let fcy_j = hlod_dither(in.clip.xy + vec2<f32>(5.588238 * look.post2.w));
+        var fcy_sky = 1.0;
+        if (abs(n.y) < 0.5) {
+            fcy_sky = fcy_wall_sky(in.world, normalize(n.xz + vec2<f32>(1e-5, 0.0)), fcy_j);
+        } else if (n.y > 0.5) {
+            fcy_sky = fcy_roof_sky(in.world, fcy_j);
+        }
+        s.ao = s.ao * mix(1.0, mix(FCY_BOUNCE, 1.0, fcy_sky), FCY_SKY_K * fcy_w);
+        fr_sun_vis = fr_sun_vis * mix(1.0, fcy_sun(in.world, n, look.key_dir.xyz, fcy_j), fcy_w);
     }
 // sf:end
     // Object 0 is a building: the painted-facade environment class.

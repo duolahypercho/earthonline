@@ -47,6 +47,14 @@ fn header() -> Option<&'static (eo_hills::macro_map::Header, u64)> {
     .as_ref()
 }
 
+/// (`--natural-ground`, terrain_cover.rs) The cook's class palette as the map's header
+/// records it (linear): lawn, dry, soil, scrub, canopy; None without the map or a class.
+pub(crate) fn class_palette() -> Option<[[f32; 3]; 5]> {
+    let ct = header()?.0.colour_transfer.as_ref()?;
+    let get = |n: &str| ct.classes.iter().find(|c| c.name == n).map(|c| c.palette);
+    Some([get("lawn")?, get("dry")?, get("soil")?, get("scrub")?, get("canopy")?])
+}
+
 /// The map's GPU texture (or the 1 x 1 stand-in) and whether the shader uses it.
 pub struct AerialGround {
     pub view: wgpu::TextureView,

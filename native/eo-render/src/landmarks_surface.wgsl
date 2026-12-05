@@ -169,6 +169,11 @@ fn lm_surface_kind(s: ptr<function, Surface>, m: Material, world: vec3<f32>, n: 
         }
         return;
     }
+// sf:LIFT_CAR+
+    if (lift_finish(m) >= 0) {
+        return; // a lift car's finishes (lift_car.wgsl `lift_surface`), carried on the far item's kind
+    }
+// sf:end
     if (kind == 8u) {
         // the Golden Gate's far item: only the towers' floodlighting (and, with
         // `finish`, the sea's light on its faces turned down).
@@ -6299,7 +6304,7 @@ fn nt_lawn_tone(c: vec3<f32>, lawn: f32) -> vec3<f32> {
     return c * mix(vec3<f32>(1.0), nt_lawn_tint, lawn);
 }
 // sf:end
-// sf:TURF&LAWN_KEEP+
+// sf:TURF&LAWN_KEEP&!TURF_SWARD+
 // (`--lawn-keep`) The aerial survey's colour (`--no-aerial-ground`) is a 2 m summer
 // image carrying baked-in tree shadows, footpaths, picnic blankets and blurred low-res
 // texels over park lawns. Mapped irrigated lawns keep their own clean lawn tone so the
@@ -6307,6 +6312,23 @@ fn nt_lawn_tone(c: vec3<f32>, lawn: f32) -> vec3<f32> {
 fn nt_lawn_keep(tone: vec3<f32>, aerial: vec3<f32>) -> f32 {
     _ = aerial;
     let lawn = nt_turf_weight(tone).x;
+    return 1.0 - lawn;
+}
+// sf:end
+// sf:TURF&LAWN_KEEP&TURF_SWARD+
+// (`--lawn-keep`) The aerial survey's colour (`--no-aerial-ground`) is a 2 m summer
+// image carrying baked-in tree shadows, footpaths, picnic blankets and blurred low-res
+// texels over park lawns. Mapped irrigated lawns keep their own clean lawn tone so the
+// cascaded grass scans and live shadows define the turf; unmown hills keep the survey.
+// (`--turf-sward`) The image's dry and worn share is kept as the lawn's wear mask (never
+// its colour), and the pre-aerial tone's lawn weight gates the sward's terrain terms
+// (turf_sward.wgsl `ts_lawn_w`, `ts_aerial_wear`): the hills reach `nt_turf` green too.
+// Only the surveyed lawn tone (eo-landmarks ground_cover.rs LAWN_PAIR, luminance 0.15-0.20)
+// counts, not the yards' measured green (ground2.rs YARD, 0.094): no lawn the map lacks.
+fn nt_lawn_keep(tone: vec3<f32>, aerial: vec3<f32>) -> f32 {
+    let lawn = nt_turf_weight(tone).x;
+    ts_lawn_w = lawn * smoothstep(0.115, 0.14, dot(tone, vec3<f32>(0.2126, 0.7152, 0.0722)));
+    ts_aerial_wear = ts_cover_wear(aerial);
     return 1.0 - lawn;
 }
 // sf:end
@@ -6379,7 +6401,19 @@ fn nt_turf(s: ptr<function, Surface>, w: vec2<f32>, world: vec3<f32>, n: vec3<f3
 // sf:TURF&LAWN_PATTERN+
     alb = nt_lawn_pattern(alb, w, p, v, fw); // (`--lawn-pattern`) in place of the tones and stripes above
 // sf:end
-// sf:TURF+
+// sf:TURF&TURF_SWARD+
+    // (`--turf-sward`) the mapped lawn's colour, wear and straw from the sward's field (turf_sward.wgsl)
+    let ts_w = clamp(ts_lawn_w, 0.0, 1.0) * w.x;
+    let ts_patch = TsPatch(TS_PRESET_IRRIGATED_PARK, ts_aerial_wear, 1.0e4);
+    if (ts_w > 0.0) {
+        var ts_s = *s;
+        ts_s.albedo = alb;
+        ts_surface(&ts_s, world, n, dpx, dpy, ts_patch);
+        alb = mix(alb, ts_s.albedo, ts_w);
+        (*s).rough = mix((*s).rough, ts_s.rough, ts_w);
+    }
+// sf:end
+// sf:TURF&!TURF_SWARD+
     // Spectral chlorophyll canopy optics: dual-lobe sunlit golden-green transmission + grazing
     // waxy satin blade sheen on sunlit hillsides, keeping shaded slopes & wall shadows luminous
     // cool forest-emerald (never crushed coal black) via sky/grass indirect bounce lift.
@@ -6405,6 +6439,37 @@ fn nt_turf(s: ptr<function, Surface>, w: vec2<f32>, world: vec3<f32>, n: vec3<f3
     let spectral = mix(vec3<f32>(1.0), sun_tint * shade_tint * canopy_tint * wall_lift, w.x);
     (*s).albedo = mix((*s).albedo, alb * canopy * spectral, w.y);
     (*s).ao = mix((*s).ao, max((*s).ao, 0.66), (1.0 - share) * w.x);
+// sf:end
+// sf:TURF&TURF_SWARD+
+    // (`--turf-sward`) on a mapped lawn (the pre-aerial tone's weight, `nt_lawn_keep`) the
+    // canopy's optics from the sward's material (turf_sward.wgsl `ts_canopy_tint`): toward the
+    // sun the blades' transmitted green and a sheen, not a gold glow; no blue cast in the shade
+    // and no lift of the shade; the forward lobe of the RPV capped. Elsewhere as before.
+    let graz = 1.0 - mv;
+    let fwd = smoothstep(-0.2, 0.85, dot(-v, l));
+    let half_v = normalize(l + v);
+    let ndh = max(dot((*s).n, half_v), 0.0);
+    let satin = share * pow(graz, 2.2) * pow(ndh, 6.0) * 0.16 * w.x;
+    let sun_glow = share * (0.48 + 0.55 * graz + 0.38 * fwd);
+    let sun_tint = mix(vec3<f32>(1.0), vec3<f32>(1.13, 1.06, 0.76), clamp(sun_glow * 0.76, 0.0, 1.0)) + vec3<f32>(1.05, 1.10, 0.78) * satin;
+    var moist_k = 0.0;
+    var wall_lift = 1.0;
+    if (amb_on()) {
+        let sky_v = amb_vis(amb_sample(world, n), n);
+        moist_k = (1.0 - smoothstep(0.56, 0.90, sky_v)) * w.x * smoothstep(0.15, 0.65, share);
+        let wall_crush = 1.0 - smoothstep(0.15, 0.72, sky_v);
+        wall_lift = 1.0 + 0.95 * wall_crush * (1.0 - share) * w.x * (1.0 - ts_w);
+    }
+    let canopy_tint = mix(vec3<f32>(1.0), vec3<f32>(0.76, 0.90, 0.80), moist_k * 0.55);
+    let shade_tint = mix(vec3<f32>(1.0), vec3<f32>(0.84, 1.05, 1.14), (1.0 - share) * w.x);
+    let spectral_old = mix(vec3<f32>(1.0), sun_tint * shade_tint * canopy_tint * wall_lift, w.x);
+    let ts_tint = ts_canopy_tint(alb, n, v, l, share, ts_patch);
+    let spectral = mix(spectral_old, ts_tint * canopy_tint * wall_lift, ts_w);
+    let canopy_ts = mix(canopy, min(canopy, mix(1.46, 1.12, fwd)), ts_w);
+    (*s).albedo = mix((*s).albedo, alb * canopy_ts * spectral, w.y);
+    (*s).ao = mix((*s).ao, max((*s).ao, 0.66), (1.0 - share) * w.x * (1.0 - ts_w));
+// sf:end
+// sf:TURF+
 }
 // sf:end
 // sf:COVER+

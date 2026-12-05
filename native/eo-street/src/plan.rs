@@ -2625,6 +2625,7 @@ pub fn build_plan(city: &StreetCity, o: &StreetOptions) -> Plan {
     lap("paint");
     plan_carriageway_yield(&mut entries, &nodes, o, city);
     if o.pavement_repairs { crate::driveway::plan_curb_cuts(&mut entries, city, o); }
+    crate::street_dress::plan_garage_cuts(&mut entries, city, o); // (`--street-dress`; off: nothing)
     lap("yield");
     let drawn: Vec<[Vec<RampWin>; 2]> = entries.iter().map(|e| segment_kerb_ramps(e, o)).collect();
     for (ni, n) in nodes.iter_mut().enumerate() {

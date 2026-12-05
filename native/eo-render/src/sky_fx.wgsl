@@ -181,11 +181,19 @@ fn sprite_fs(in: FxOut) -> @location(0) vec4<f32> {
         let h = in.color.w;
         let d2 = h * h + r * r;
         let ct = h / sqrt(d2);
-        let shape = select(1.0 + 1.5 * (1.0 - ct * ct), 1.0, in.extra.w > 0.5) * smoothstep(in.extra.y, in.extra.z, ct);
+        var shape = select(1.0 + 1.5 * (1.0 - ct * ct), 1.0, in.extra.w > 0.5) * smoothstep(in.extra.y, in.extra.z, ct);
+        if (SF_NIGHT_LIGHT && in.extra.w < 0.5) {
+            shape = fx_nl_pool_shape(ct); // (`--night-light`) the far pool as the near lamps' (sky_light.wgsl: the night-light cobra head)
+        }
         return vec4<f32>(in.color.rgb * shape * ct / d2 * (0.2 / 3.14159), 0.0);
     }
     let core = in.color.w;
-    let c = 1.0 - smoothstep(core * 0.6, core, r);
+    var c = 1.0 - smoothstep(core * 0.6, core, r);
+    if (SF_NIGHT_LIGHT) {
+        // (`--night-light`) the lens a soft core (a Gaussian of sigma core / 2) with the
+        // disc's energy (its integral 0.648 pi core^2 over the Gaussian's 0.5 pi core^2)
+        c = FX_NL_CORE_NORM * exp(-2.0 * r * r / (core * core));
+    }
     // Air light round the lamp: forward scattering in the haze, stronger in
     // fog and rain (lamp-haze.js weather gains), falling off as 1/r^2.
     let halo = in.extra.x;
@@ -216,6 +224,49 @@ const FX_GLARE_HALO_SHARE: f32 = 0.5;
 const FX_GLARE_HALO_SIGMA: f32 = 0.12;
 /// The rays' half-width across (px).
 const FX_GLARE_RAY_PX: f32 = 1.2;
+
+// ---- (`--night-light`, the night-light track; compiled out without it: SF_NIGHT_LIGHT is a
+// const of the look's common source, eo-render look.rs `ShaderFeatures::night_light`) ----
+// The glare as an eye or a clean lens spreads a point light, with no blades: a small soft
+// core and a faint, wide halo (the stray light's point spread falls smoothly with angle,
+// CIE 135/1:1999 disability glare; INFERRED here as two Gaussians), sized by the light's
+// worth in threshold-bright pixels as the rays were (`len`: the frame's height over 1080 x
+// `CINE_GLARE_LENGTH_PX` at full strength, so the same on every output size) and carrying
+// the rays' and halo's light (their integral 1: the same energy as before). The far pools'
+// decals take the near lamps' pool shape (sky_light.wgsl: the night-light cobra head, a round one).
+/// The core's sigma as a share of the glare's length, and its least (a share of the
+/// full-strength length: 0.84 px at 1080 lines).
+const FX_NL_GLARE_CORE: f32 = 0.03;
+const FX_NL_GLARE_CORE_MIN: f32 = 0.012;
+/// The halo's sigma as a share of the glare's length.
+const FX_NL_GLARE_HALO: f32 = 0.2;
+/// The core's share of the glare's light (the halo has the rest).
+const FX_NL_GLARE_CORE_SHARE: f32 = 0.4;
+/// The disc lens's integral (0.648 pi core^2: flat to 0.6 core, a smoothstep to core) over
+/// the soft core's (a Gaussian of sigma core / 2: 0.5 pi core^2).
+const FX_NL_CORE_NORM: f32 = 1.296;
+/// The pool's gain and roll-offs (eo-sky `cine_lamps::NL_COBRA_*`, sky_light.wgsl: its cobra constants).
+const FX_NL_COBRA_GAIN: f32 = 1.0;
+const FX_NL_COBRA_ALONG_COS: vec2<f32> = vec2<f32>(0.6427876, 0.1736482);
+const FX_NL_COBRA_ACROSS_COS: vec2<f32> = vec2<f32>(0.7660444, 0.3090170);
+
+/// (`--night-light`) The glare's radiance at `r` px from the light per unit of its light
+/// (a 2-D density over pixels, integral 1), `len` px its length.
+fn fx_nl_glare(r: f32, len: f32) -> f32 {
+    let sc = max(FX_NL_GLARE_CORE * len, FX_NL_GLARE_CORE_MIN * skyu.bloom_w.y);
+    let sh = max(FX_NL_GLARE_HALO * len, 2.0 * sc);
+    let r2 = r * r;
+    let core = FX_NL_GLARE_CORE_SHARE / (6.2831853 * sc * sc) * exp(-0.5 * r2 / (sc * sc));
+    let halo = (1.0 - FX_NL_GLARE_CORE_SHARE) / (6.2831853 * sh * sh) * exp(-0.5 * r2 / (sh * sh));
+    return core + halo;
+}
+
+/// (`--night-light`) A round head's pool shape at `ct` (cosine from the nadir; eo-sky `nl_cobra_shape(ct, 0.5)`).
+fn fx_nl_pool_shape(ct: f32) -> f32 {
+    let lo = mix(FX_NL_COBRA_ACROSS_COS.x, FX_NL_COBRA_ALONG_COS.x, 0.5);
+    let hi = mix(FX_NL_COBRA_ACROSS_COS.y, FX_NL_COBRA_ALONG_COS.y, 0.5);
+    return (1.0 + FX_NL_COBRA_GAIN * max(1.0 - ct * ct, 0.0) * 0.5) * smoothstep(hi, lo, ct);
+}
 
 @vertex
 fn glare_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> FxOut {
@@ -275,6 +326,9 @@ fn glare_fs(in: FxOut) -> @location(0) vec4<f32> {
     let r = length(p);
     if (r >= len) {
         return vec4<f32>(0.0);
+    }
+    if (SF_NIGHT_LIGHT) {
+        return vec4<f32>(in.color.rgb * fx_nl_glare(r, len), 0.0); // (`--night-light`) a soft core and a faint halo, no rays
     }
     var rays = 0.0;
     for (var k = 0; k < 3; k = k + 1) {

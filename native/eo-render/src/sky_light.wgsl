@@ -29,7 +29,7 @@ fn sky_contact_shadow(world: vec3<f32>, ng: vec3<f32>) -> f32 {
         return 1.0;
     }
     let dims = vec2<i32>(textureDimensions(lk_ao_z));
-    let cine = SKY_CINE_FULL && sky_on(skyu.flags.x, SKY_CINEMATIC);
+    let cine = SF_CINEMATIC_SHADERS && SKY_CINE_FULL && sky_on(skyu.flags.x, SKY_CINEMATIC);
     let graz = 1.0 - clamp(nl, 0.0, 1.0);
     let bias = select(max(0.022, dist * 0.0015), max(0.013, dist * 0.0012) * (1.0 + 1.35 * graz), cine);
     let start = world + ng * bias;
@@ -114,6 +114,11 @@ const SKY_CINE_SPEC_CAP: f32 = 16.0;
 
 /// The cobra head's intensity over its nadir's toward `-l` (eo-sky `cobra_shape`).
 fn sky_cine_cobra(l: vec3<f32>, dir: vec3<f32>) -> f32 {
+// sf:NIGHT_LIGHT+
+    if (SF_NIGHT_LIGHT) {
+        return sky_nl_cobra(l, dir); // (`--night-light`) the pool as RP-8 draws it
+    }
+// sf:end
     let c = l.y;
     let ax = dir.xz;
     var along2 = SKY_CINE_COBRA_ROUND;
@@ -152,6 +157,11 @@ fn sky_head_glare(glare: f32, dep: f32) -> f32 {
 /// The low beam's vertical and horizontal shape (eo-sky `low_beam_shape`):
 /// `dep` deg below the horizontal, `h` deg right of the axis.
 fn sky_cine_low_beam(dep: f32, h: f32) -> f32 {
+// sf:NIGHT_LIGHT+
+    if (SF_NIGHT_LIGHT) {
+        return sky_nl_low_beam(dep, h); // (`--night-light`) its edge on the road
+    }
+// sf:end
     let cut = mix(SKY_CINE_BEAM_CUT.x, SKY_CINE_BEAM_CUT.y, smoothstep(0.0, SKY_CINE_BEAM_STEP, h));
     let under = smoothstep(cut, cut + SKY_CINE_BEAM_EDGE, dep);
     let x = (h - SKY_CINE_BEAM_HOT.x) / SKY_CINE_BEAM_HOT.y;
@@ -159,6 +169,60 @@ fn sky_cine_low_beam(dep: f32, h: f32) -> f32 {
     let fall = select(1.0, (2.5 / max(dep, 1e-3)) * (2.5 / max(dep, 1e-3)), dep > 2.5);
     return mix(sky_head_glare(SKY_CINE_BEAM_GLARE, dep), hot * fall, under);
 }
+// sf:NIGHT_LIGHT+
+// ---- (`--night-light`, the night-light track; eo-sky `cine_lamps::nl_*`, its values kept
+// equal by eo-render tests/cine_lamps.rs) ----
+// The low beam as the road shows it: the regulation cut-off is a tenth of a degree sharp
+// on the aiming screen, but a moving car pitches +-0.5 deg on its springs and the road's
+// grade bends under it (SAE J1383 aim tolerance +-0.4 deg; INFERRED: 1.2 deg in all), so
+// on the asphalt the beam's edge fades over tens of metres instead of a line; the
+// foreground's (2.5 deg / depression)^2 joins the hot spot without a knee. A dry road's
+// sheen toward the eye stays within the CIE's reflection tables: the R3 class's
+// luminance coefficient toward a standard observer rises to ~1-2.5 cd m^-2 lx^-1 at the
+// most grazing light (CIE 144:2001 r-table, beta 0, tan gamma 6-12; INFERRED 1.5), where
+// the GGX lobe widened by the lamp gave up to SKY_CINE_SPEC_CAP (16): a white patch.
+const SKY_NL_BEAM_EDGE: f32 = 1.2;
+const SKY_NL_BEAM_EDGE_ABOVE: f32 = 0.25;
+const SKY_NL_ROAD_Q_MAX: f32 = 1.5;
+/// A props street light's spot (the JS practical's cone): its penumbra over this share of the cone.
+const SKY_NL_SPOT_PENUMBRA: f32 = 0.6;
+
+/// (`--night-light`) `sky_cine_low_beam` with the cut-off's edge on the road and a smooth foreground.
+fn sky_nl_low_beam(dep: f32, h: f32) -> f32 {
+    let cut = mix(SKY_CINE_BEAM_CUT.x, SKY_CINE_BEAM_CUT.y, smoothstep(0.0, SKY_CINE_BEAM_STEP, h));
+    let under = smoothstep(cut - SKY_NL_BEAM_EDGE_ABOVE * SKY_NL_BEAM_EDGE, cut + (1.0 - SKY_NL_BEAM_EDGE_ABOVE) * SKY_NL_BEAM_EDGE, dep);
+    let x = (h - SKY_CINE_BEAM_HOT.x) / SKY_CINE_BEAM_HOT.y;
+    let hot = SKY_CINE_BEAM_SPREAD + (1.0 - SKY_CINE_BEAM_SPREAD) * exp(-x * x);
+    let q = max(dep, 0.0) / 2.5;
+    let q2 = q * q;
+    let fall = inverseSqrt(sqrt(1.0 + q2 * q2 * q2 * q2)); // a soft minimum of 1 and (2.5 / dep)^2
+    return mix(sky_head_glare(SKY_CINE_BEAM_GLARE, dep), hot * fall, under);
+}
+
+// The cobra head's pool as RP-8 draws it (eo-sky `cine_lamps::nl_cobra_shape`): the
+// batwing's gain 2.2 -> 1.0 and its roll-offs opened, the nadir kept at the RP-8 peak, so
+// each pool shows its inverse square and the pools overlap (avg 9-17 lux, 3-4.5:1 to min).
+const SKY_NL_COBRA_GAIN: f32 = 1.0;
+const SKY_NL_COBRA_ALONG_COS: vec2<f32> = vec2<f32>(0.6427876, 0.1736482);
+const SKY_NL_COBRA_ACROSS_COS: vec2<f32> = vec2<f32>(0.7660444, 0.3090170);
+/// A low beam's horizontal cone on the road: its outer edge at this many times the record's.
+const SKY_NL_BEAM_SIDE_WIDEN: f32 = 1.5;
+
+/// (`--night-light`) `sky_cine_cobra` with the NL gain and roll-offs.
+fn sky_nl_cobra(l: vec3<f32>, dir: vec3<f32>) -> f32 {
+    let c = l.y;
+    let ax = dir.xz;
+    var along2 = SKY_CINE_COBRA_ROUND;
+    if (dot(ax, ax) > 1e-6) {
+        let hd = -l.xz;
+        let k = dot(hd, ax);
+        along2 = k * k / max(dot(hd, hd) * dot(ax, ax), 1e-12);
+    }
+    let lo = mix(SKY_NL_COBRA_ACROSS_COS.x, SKY_NL_COBRA_ALONG_COS.x, along2);
+    let hi = mix(SKY_NL_COBRA_ACROSS_COS.y, SKY_NL_COBRA_ALONG_COS.y, along2);
+    return (1.0 + SKY_NL_COBRA_GAIN * max(1.0 - c * c, 0.0) * along2) * smoothstep(hi, lo, c);
+}
+// sf:end
 
 // ---- (`--weather damp` and `--look cinematic`, stage L3; eo-sky `cine_wet`,
 // its values kept equal by eo-render tests/cine_wet.rs) ----
@@ -401,6 +465,13 @@ fn sky_cine_streaks(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>) -> vec3<f32> {
                 shape = nt_lobe(-l, li.dir, select(NT_REAR_V, NT_SIGNAL_V, li.kind == NT_SIGNAL_KIND), select(NT_REAR_H, NT_SIGNAL_H, li.kind == NT_SIGNAL_KIND));
             }
             src = 0.5 * sqrt(max(li.size, 0.0));
+// sf:GARAGE_LIGHTS+
+            if (li.kind == GL_KIND) {
+                // (`--garage-lights`) a garage luminaire: a Lambertian downlight, on its storey alone
+                shape = max(ca, 0.0) * select(0.0, 1.0, world.y >= li.pos.y - li.size);
+                src = 0.1;
+            }
+// sf:end
         }
         // the source's size widens the lobe both ways (as the clusters' specular)
         let wide = src / (2.0 * dist);
@@ -510,8 +581,17 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: ve
     let r_refl = reflect(-v, n);
 // sf:end
     let cine = SF_CINEMATIC && sky_on(skyu.flags.x, SKY_CINEMATIC);
+// sf:GARAGE_LIGHTS+
+    var gl_deck = 0.0; // (`--garage-lights`) the deck fill's light here (the most of its pieces')
+// sf:end
     for (var k = 0u; k < count; k = k + 1u) {
         let li = sky_lights[sky_clusters[base + k]];
+// sf:GARAGE_LIGHTS+
+        if (li.kind == GL_DECK_KIND) {
+            gl_deck = max(gl_deck, gl_deck_e(li, world, n));
+            continue;
+        }
+// sf:end
         let d = li.pos - world;
         let d2 = max(dot(d, d), 0.04);
         let dist = sqrt(d2);
@@ -552,12 +632,31 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: ve
                 let hr = vec2<f32>(-ha.y, ha.x);
                 vert = sky_cine_low_beam(dep, atan2(dot(hl, hr), dot(hl, ha)) * 57.29578);
             }
+// sf:NIGHT_LIGHT+
+            if (SF_NIGHT_LIGHT && cine) {
+                // (`--night-light`) the cone's outer edge opened (its foreground's spread), so the
+                // pool fades sideways into the road instead of ending in two lines from the car
+                let wide = cos(min(acos(clamp(li.cos_outer, -1.0, 1.0)) * SKY_NL_BEAM_SIDE_WIDEN, 1.5));
+                let side_nl = smoothstep(wide, li.cos_inner, dot(hl, ha));
+                shape = vert * side_nl * near * near;
+            } else {
+// sf:end
             shape = vert * side * near * near;
+// sf:NIGHT_LIGHT+
+            }
+// sf:end
         } else if (li.kind >= 3u) {
             // A props street light: the JS lamp practical's spot (three.js
             // SpotLight: smoothstep(cos angle, cos (angle (1 - penumbra))));
             // a shop window's light (kind 4, `--shop-light`) its window's lobe the same way.
             shape = smoothstep(li.cos_outer, li.cos_inner, ca);
+// sf:NIGHT_LIGHT+
+            if (SF_NIGHT_LIGHT && li.kind == 3u && li.size > 0.0 && li.dir.y < -0.99) {
+                // (`--night-light`) a props street light hanging straight down: its cone's edge
+                // softened over most of the cone, so its pool falls off instead of ending in a ring
+                shape = smoothstep(li.cos_outer, mix(li.cos_outer, 1.0, SKY_NL_SPOT_PENUMBRA), ca);
+            }
+// sf:end
             if (SF_CAR_LAMPS && li.kind == SF_REAR_LAMP_KIND) {
                 shape = sf_rear_lamp_shape(-l, li.dir); // (`--car-lamps`) a car's rear lamp's field (agents.rs)
             }
@@ -568,6 +667,14 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: ve
                 let sig = li.kind == NT_SIGNAL_KIND;
                 shape = nt_lobe(-l, li.dir, select(NT_REAR_V, NT_SIGNAL_V, sig), select(NT_REAR_H, NT_SIGNAL_H, sig)) * select(1.0, smoothstep(0.75 * NT_SIGNAL_CLEAR_M, NT_SIGNAL_CLEAR_M, dist), sig);
             }
+// sf:GARAGE_LIGHTS+
+            if (li.kind == GL_KIND) {
+                // (`--garage-lights`) a garage luminaire: a Lambertian downlight (I0 cos), lighting
+                // only its own storey (down to `size` under it: no light through the deck below),
+                // handed over to its deck's fill away from the eye
+                shape = max(ca, 0.0) * select(0.0, 1.0, world.y >= li.pos.y - li.size) * gl_near(world);
+            }
+// sf:end
         }
         let is_neon = li.kind == SKY_NEON_KIND;
         let is_shop = li.kind == 4u && li.cos_outer >= 0.0;
@@ -609,6 +716,12 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: ve
             // deep masonry crevices and never bleeds through walls/alcoves.
             e = e * ao;
         }
+// sf:GARAGE_LIGHTS+
+        else if (li.kind == GL_KIND && e > 0.0) {
+            // (`--garage-lights`) SSAO grounds parked cars, tyres, columns and bollards under the ceiling luminaires.
+            e = e * mix(1.0, ao, 0.82);
+        }
+// sf:end
 // sf:INTERIOR_PBR+
         else if (LK_INTERIOR_PBR && interior_diffuser && int_pbr && e > 0.0) {
             e = e * mix(1.0, ao, 0.68); // (`--interior-pbr`) the shelves' and crates' cavities
@@ -683,7 +796,13 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: ve
             var re = rough;
             if (cine || is_neon || is_shop) {
                 // (`--look cinematic`, neon area sign, or shop bay) the source's size widens the lobe.
-                let src = select(select(SKY_CINE_SRC_STREET, SKY_CINE_SRC_HEADLAMP, li.kind == 1u), 0.5 * sqrt(max(li.size, 0.0)), li.kind >= 4u);
+                var src = select(select(SKY_CINE_SRC_STREET, SKY_CINE_SRC_HEADLAMP, li.kind == 1u), 0.5 * sqrt(max(li.size, 0.0)), li.kind >= 4u);
+// sf:GARAGE_LIGHTS+
+                // (`--garage-lights`) `li.size` holds mount height, not lens area; a linear LED batten is ~0.22 m across.
+                if (li.kind == GL_KIND) {
+                    src = 0.22;
+                }
+// sf:end
                 re = sqrt(min(rough * rough + src / (2.0 * dist), 1.0));
             }
 // sf:SUPERMARKET+
@@ -697,6 +816,11 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: ve
             } else if (is_neon || is_shop) {
                 spec = min(spec, vec3<f32>(4.0));
             }
+// sf:NIGHT_LIGHT+
+            if (SF_NIGHT_LIGHT && (li.kind <= 1u || li.kind == 3u) && n.y > 0.7 && rough > 0.3) {
+                spec = min(spec, vec3<f32>(SKY_NL_ROAD_Q_MAX)); // (`--night-light`) a dry road's sheen within the CIE's tables
+            }
+// sf:end
 // sf:SUPERMARKET+
             if (!cine && interior_diffuser) {
                 spec = min(spec, vec3<f32>(1.6));
@@ -730,11 +854,121 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: ve
         }
     }
 // sf:end
+// sf:GARAGE_LIGHTS+
+    out = out + GL_RGB * (gl_deck * ao) * (diffuse / LK_PI); // (`--garage-lights`) the deck fill: diffuse alone (an even ceiling's broad lobe)
+// sf:end
     if (LK_STREAKS && SKY_CINE_FULL && cine && sky_streak_w > 0.0) {
         out = out + sky_cine_streaks(world, n, v); // (stage L3) the lights' streaks on the wet street
     }
     return out;
 }
+
+// sf:GARAGE_LIGHTS+
+/// (`--garage-lights`) How much of a garage luminaire's light a point takes one by one: all
+/// near the eye, none past where the luminaires gathered (lt_garage: `GL_REACH_M` across) stop
+/// lighting it whole; the deck fill takes the rest (`gl_deck_e`). All of it without the fill.
+fn gl_near(world: vec3<f32>) -> f32 {
+    return select(1.0, 1.0 - smoothstep(GL_HAND_NEAR_M, GL_HAND_FAR_M, distance(world.xz, skyu.eye.xz)), GL_DECK_ON);
+}
+
+/// (`--garage-lights`) A deck fill's piece's light at a point of normal `n` (sky_lights.wgsl
+/// `lt_deck`): none off the piece (across its trapezoid, between its deck and soffit); over it
+/// its luminaires' grid as an even ceiling of exitance E (their mean light on the deck), which
+/// lights a face E (1 + n.y) / 2, and the deck under it lit E sending rho E (1 - n.y) / 2 back
+/// up; where its storey's luminaires are lit one by one (near the eye's height, `lt_garage`'s
+/// band) only past their reach (`gl_near`).
+fn gl_deck_e(li: SkyLight, world: vec3<f32>, n: vec3<f32>) -> f32 {
+    let q = world - li.pos;
+    let u = vec2<f32>(li.dir.x, li.dir.z);
+    let s = dot(q.xz, u);
+    let w = dot(q.xz, vec2<f32>(-u.y, u.x));
+    if (abs(q.y) > li.dir.y + 0.06 || abs(w) > li.color.z || s < li.color.x + li.cos_outer * w || s > li.color.y + li.cos_inner * w) {
+        return 0.0;
+    }
+    let e = skyu.eye.xyz;
+    let floor_y = li.pos.y - li.dir.y;
+    let lens_y = li.pos.y + li.dir.y - GL_DROP_M;
+    let live = lens_y + 0.5 >= e.y - GL_BAND_REACH_M && floor_y - GL_BAND_MARGIN_M <= e.y + GL_BAND_REACH_M;
+    let far = select(1.0, 1.0 - gl_near(world), live);
+    // the floor's light hands over to the luminaires near the eye; the deck's bounce up (the
+    // ceiling's, a wall's lower half) does not: a luminaire lights the floor, not its ceiling
+    return li.size * (far * 0.5 * (1.0 + n.y) + GL_DECK_ALBEDO * 0.5 * (1.0 - n.y));
+}
+
+/// Whether `p` lies in deck piece `li` (its storey's box, a hand over its floor and soffit).
+fn gl_in_piece(li: SkyLight, p: vec3<f32>) -> bool {
+    let q = p - li.pos;
+    let u = vec2<f32>(li.dir.x, li.dir.z);
+    let s = dot(q.xz, u);
+    let w = dot(q.xz, vec2<f32>(-u.y, u.x));
+    return abs(q.y) <= li.dir.y + 0.1 && abs(w) <= li.color.z && s >= li.color.x + li.cos_outer * w && s <= li.color.y + li.cos_inner * w;
+}
+
+/// Cached result of `gl_enclosure` from `look_light` so downstream car-window shading in
+/// `agents_draw.wgsl` reuses it without a second cluster walk (`1.0` outdoors or off).
+var<private> gl_e_last: f32 = 1.0;
+
+/// Set `true` on `agent-opaque` under Apple Metal IR pressure (`agents.rs`) alongside
+/// `GL_ENCLOSURE = false` so agents attenuate outdoor sky IBL inside covered garages via
+/// `look.lx[17].w` (`eye_indoor_share`) without compiling a second cluster walk in `look_light`.
+const GL_ENCLOSURE_EYE: bool = false;
+
+/// (`--garage-lights`, `--no-garage-enclosure` off) Lateral daylight share entering a covered
+/// garage storey through its open perimeter band: INFERRED from ~1.3 m parapet opening view
+/// factor + multi-bounce (`0.55` at bay edge, `0.073` at 5 m, `0.017` at 15 m, clamped to
+/// `0.012` deep inside; `1.0` outside every storey or when `--no-garage-enclosure`).
+fn gl_enclosure(world: vec3<f32>) -> f32 {
+    if (!GL_ENCLOSURE || !GL_DECK_ON || !sky_on(skyu.flags.x, SKY_LIGHTS) || skyu.lights.x == 0u || frame.copy_step.z > 0.5) {
+        return 1.0;
+    }
+    let rel = world - skyu.eye.xyz;
+    let vz = dot(rel, skyu.cam_fwd.xyz);
+    if (vz < skyu.cluster.x || vz > skyu.cluster.y) {
+        return 1.0;
+    }
+    let vx = dot(rel, skyu.cam_right.xyz);
+    let vy = dot(rel, skyu.cam_up.xyz);
+    let ndc = vec2<f32>(vx / (vz * skyu.cluster.z * skyu.cluster.w), vy / (vz * skyu.cluster.z));
+    let g = skyu.lights.yzw;
+    let tx = u32(clamp((ndc.x * 0.5 + 0.5) * f32(g.x), 0.0, f32(g.x) - 1.0));
+    let ty = u32(clamp((0.5 - ndc.y * 0.5) * f32(g.y), 0.0, f32(g.y) - 1.0));
+    let tz = u32(clamp(log(vz / skyu.cluster.x) / log(skyu.cluster.y / skyu.cluster.x) * f32(g.z), 0.0, f32(g.z) - 1.0));
+    let c = (tz * g.y + ty) * g.x + tx;
+    let count = min(sky_clusters[c], SKY_CLUSTER_CAP);
+    let base = g.x * g.y * g.z + c * SKY_CLUSTER_CAP;
+    var share = 1.0;
+    for (var k = 0u; k < count; k = k + 1u) {
+        let li = sky_lights[sky_clusters[base + k]];
+        if (li.kind != GL_DECK_KIND || !gl_in_piece(li, world)) {
+            continue;
+        }
+        let q = world - li.pos;
+        let u = vec2<f32>(li.dir.x, li.dir.z);
+        let nw = vec2<f32>(-u.y, u.x);
+        let s = dot(q.xz, u);
+        let w = dot(q.xz, nw);
+        // to its slanted ends (the walls), along s
+        var d = min(s - (li.color.x + li.cos_outer * w), (li.color.y + li.cos_inner * w) - s);
+        // to a long side, where no other piece of the storey continues past it
+        let side = sign(w + 1e-4);
+        let beyond = world + vec3<f32>(nw.x, 0.0, nw.y) * side * (li.color.z - abs(w) + 0.4);
+        var open_side = true;
+        for (var j = 0u; j < count; j = j + 1u) {
+            let lj = sky_lights[sky_clusters[base + j]];
+            if (j != k && lj.kind == GL_DECK_KIND && gl_in_piece(lj, beyond)) {
+                open_side = false;
+                break;
+            }
+        }
+        if (open_side) {
+            d = min(d, li.color.z - abs(w));
+        }
+        let dd = max(d, 0.0);
+        share = min(share, clamp(0.42 / (1.0 + dd / 2.6 + 0.018 * dd * dd), 0.082, 0.42));
+    }
+    return share;
+}
+// sf:end
 
 /// Lit windows on the far boxes at night (the far ring and every building
 /// drawn as its footprint box): a grid of windows (3.0 m bays, 3.4 m storeys,

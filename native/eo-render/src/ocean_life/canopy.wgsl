@@ -1,12 +1,14 @@
 @group(0) @binding(20) var reef_blades: texture_2d<f32>;
 
 // Intersect the refracted sunlight with the four depths in the local canopy.
-// Coordinates follow the same world-aligned 6 m tile as the habitat instances.
+// Coordinates follow the same world-aligned 6 m tiles as the habitat instances.
 fn reef_transmission(p: vec3f, sun: vec3f) -> vec2f {
     let occupied = u32(wu.reach.y);
     if occupied == 0u { return vec2f(1.); }
     let water_depth = wu.grid.z - p.y;
-    let origin = floor(wu.cam.xz/6.)*6. - 12.;
+    // The map's own corner (ocean_life Window::canopy_origin): a forest's new map
+    // follows a tile crossing by two frames, the old one staying where it lies.
+    let origin = wu.reach.zw;
     let depth = vec4f(0.85,2.55,5.1,8.2);
     var direct = 1.;
     var diffuse = 1.;

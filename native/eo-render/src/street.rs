@@ -507,6 +507,10 @@ pub fn to_gpu_with_semantics(
             if ground_v[i] {
                 let p = m.positions[i];
                 let n = eo_assets::glb::pack_normal(Vec3::from(normals[i]));
+                // (`--ground-level`) a front yard's planted ground: its own tone (eo-street `frontage_ground_level`)
+                if c >> 24 == eo_street::grounding::YARD_GROUND_MARK && crate::ground_level::on() {
+                    return Vertex { pos: p, normal: n & 0x00ff_ffff, color: (c & 0x00ff_ffff) | (255 << 24) };
+                }
                 return match scene_ground(p[0], p[2]) {
                     Some((color, w)) => Vertex { pos: p, normal: n | ((w as u8 as u32) << 24), color },
                     None => Vertex { pos: p, normal: n, color: ground_colour(p[0], p[2]) },

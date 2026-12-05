@@ -761,6 +761,8 @@ fn shed_test(name: &str, p: &crate::elevation::Part, role: Option<&str>) -> bool
 fn enforce_budget(plan: &mut Plan, frame: &Frame) -> (f64, Vec<&'static str>) {
     let mut shed = vec![];
     let role = |p: &crate::elevation::Part| -> Option<&'static str> { p.edge.and_then(|e| frame.edges.get(e)).map(|e| e.role) };
+    // (`--real-doors`) the base plinth cut at the doors costs what the whole one did
+    let plan_triangles = |parts: &[crate::elevation::Part]| plan_triangles(parts) - crate::elevation::base_cut_extra_triangles(parts);
     let mut triangles = plan_triangles(&plan.parts);
     let budget = if crate::typology::detail_enabled() { 5200.0 } else { EDWARDIAN_FLATS_LOD0_BUDGET };
     let target = budget - ROOF_PLANT_RESERVE_TRI;

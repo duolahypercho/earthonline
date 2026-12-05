@@ -624,6 +624,25 @@ pub fn window_depth_from_args() -> bool {
     })
 }
 
+/// `--far-city` (`--no-far-city`; off by default, also in the play look): the far
+/// city's canyons and lit storeys. The far layer's roofs are rastered at load into a
+/// height field over the city (hlod.rs `FC_*`, from each district's own meshes);
+/// the far walls and roofs (cells and districts) read it for the sky their street
+/// canyon leaves them, darker toward the foot of a wall, and for the shade the
+/// roofs between them and the sun cast; a low building's lit windows by night
+/// come in households along its storeys, each its own lamp and level; the play
+/// camera's far plane reaches `camera::FAR_CITY_FAR_M` (hlod_draw.wgsl,
+/// look_light.wgsl behind `SF_FAR_CITY`). Compiled in only with the switch (no
+/// runtime gate); off, the code is compiled out, no field is made and the frame
+/// is as before.
+pub fn far_city_from_args() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let args: Vec<String> = std::env::args().collect();
+        last_switch(&args, "--far-city", "--no-far-city")
+    })
+}
+
 /// The facades track's runtime bits in the frame switches (`fa_run()`), high
 /// enough to stay clear of the others: with a feature's code compiled in
 /// (`ShaderFeatures`) it draws only with its bit set, so a renderer with every

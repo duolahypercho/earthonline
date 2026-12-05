@@ -28,7 +28,8 @@
 //!   (the retaining edge's wall stands where it rises behind the walk, the
 //!   bank falls to it where it drops);
 //! * not in a tunnel's terrain cut (`set_ground_cut`): left open there, as
-//!   the terrain and the collision heightfield leave it;
+//!   the terrain and the collision heightfield leave it; nor in a station's
+//!   stairwell (`set_ground_openings`, `--subway`), cut out as the paving is;
 //! * at a junction, its approaches' levels blended by distance
 //!   (`PAD_SAFETY_M` under them), not the lowest of them;
 //! * on the lattice (`overlay_grid`), not drawn under the paving, and the
@@ -1402,7 +1403,9 @@ impl StreetWorld {
 
     /// The street ground of one street tile as a mesh (`overlay_grid`'s drawn
     /// triangles). Empty with the street ground off. Layer `Ground`; colours
-    /// 0 (the renderer gives the terrain's own).
+    /// 0 (the renderer gives the terrain's own). The stations' stairwells
+    /// (`set_ground_openings`) are cut out of it as they are out of the paving:
+    /// the paving's hole is not paving, so the lattice would fill it.
     pub fn ground_overlay(&self, key: (i32, i32)) -> TileMesh {
         let mut m = TileMesh::default();
         let Some(g) = self.overlay_grid(key) else { return m };
@@ -1497,6 +1500,7 @@ impl StreetWorld {
         for (q, out) in &g.island_faces {
             m.quad(Layer::CurbFace, *q, [crate::mesh::CURB_FACE(); 4], Some(*out));
         }
+        m.open_roadways(self.ground_openings.get_or_init(|| self.build_ground_openings()));
         m
     }
 

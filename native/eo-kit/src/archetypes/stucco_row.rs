@@ -9,7 +9,7 @@
 //! fields; its `stoop` is recorded).
 
 use crate::classify::Classified;
-use crate::elevation::{BayRecord, OpeningRecord, Part, PartArgs, Plan, Shape, arc_points, trim_profile, trim_profile_d};
+use crate::elevation::{BayRecord, DOOR_LEAF_FOOT_M, DOOR_LEAF_GAPS_M, DOOR_LEAF_M, DOOR_LEAF_TOLERANCE_M, OpeningRecord, Part, PartArgs, Plan, Shape, arc_points, real_doors, trim_profile, trim_profile_d};
 use crate::frame::{Basis, Edge, Frame, P2, point_in_polygon};
 use crate::js::*;
 use crate::rng::Rng;
@@ -48,6 +48,8 @@ const GARAGE_DOOR_WIDTH: f64 = 2.55;
 const GARAGE_DOOR_HEIGHT: f64 = 2.15;
 const RISER_M: f64 = 0.18;
 const DOOR_CLEAR_M: f64 = 2.0;
+/// The entry's door frame (`entranceSpec.frameWidth`) and the stair porch's.
+const ENTRY_FRAME_M: f64 = 0.07;
 const PORCH_RECESS_M: f64 = 0.9;
 const WALL_THICKNESS_M: f64 = 0.28;
 const PICTURE_MAX_M: f64 = 3.0;
@@ -71,6 +73,19 @@ const STAIR_MAX_WIDTH: f64 = 1.3;
 const STAIR_DOOR: f64 = 2.05;
 pub const STUCCO_ROW_TRIANGLE_BUDGET: f64 = 2200.0;
 const ROOF_PLANT_RESERVE_TRI: f64 = 100.0;
+
+/// The stair porch's door opening over its top tread: `STAIR_DOOR`, or with `--real-doors`
+/// tall enough for a standard leaf (`DOOR_LEAF_M`) under the frame's head (2.13 m).
+fn stair_door() -> f64 {
+    if real_doors() { STAIR_DOOR.max(DOOR_LEAF_M + DOOR_LEAF_GAPS_M + ENTRY_FRAME_M) } else { STAIR_DOOR }
+}
+
+/// The stoop entry's opening over its top step: `DOOR_CLEAR_M` and 0.08 m of frame, or with
+/// `--real-doors` tall enough for a standard leaf under the frame's head (2.13 m).
+fn stoop_door_clear() -> f64 {
+    let before = DOOR_CLEAR_M + 0.08;
+    if real_doors() { before.max(DOOR_LEAF_M + DOOR_LEAF_GAPS_M + ENTRY_FRAME_M) } else { before }
+}
 
 /// Look development only (the `kit_export_obj` example): a list of (style, pitched
 /// roof) that every stucco row takes in turn by its seed, so one street shows the
@@ -100,13 +115,14 @@ pub fn variety() -> bool {
     VARIETY.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-static STOREY_HEIGHTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static STOREY_HEIGHTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
-/// `--stucco-storey-heights`: a stucco row's front is at least as tall as SF Planning's
-/// measured section of the type ("one story over integrated garage"): a garage storey,
-/// one living storey and the parapet and roof zone above it (`MEASURED_*`). The record's
-/// height (a roof median, which runs lower than the front parapet the street sees) is
-/// kept where it is taller. Off: the storeys as before.
+/// `--stucco-storey-heights` (on by default since the 1:1 world, 2026-12-03): a stucco row's
+/// front is at least as tall as SF Planning's measured section of the type ("one story over
+/// integrated garage"): a garage storey, one living storey and the parapet and roof zone
+/// above it (`MEASURED_*`). The record's height (a roof median, which runs lower than the
+/// front parapet the street sees) is kept where it is taller. `--no-stucco-storey-heights`:
+/// the storeys as before.
 pub fn set_storey_heights(on: bool) {
     STOREY_HEIGHTS.store(on, std::sync::atomic::Ordering::Relaxed);
 }
@@ -118,8 +134,26 @@ pub fn storey_heights() -> bool {
 
 /// A tag for the kit tile cache key (empty with both switches off).
 pub fn cache_tag() -> String {
-    let tags: Vec<&str> = [(variety(), "stucco-variety-v1"), (storey_heights(), "stucco-storeys-v1")].into_iter().filter(|t| t.0).map(|t| t.1).collect();
+    let tags: Vec<&str> = [(variety(), "stucco-variety-v1"), (storey_heights(), "stucco-storeys-v1"), (ground_level_storeys(), "ground-level-storeys-v1")].into_iter().filter(|t| t.0).map(|t| t.1).collect();
     tags.join("+")
+}
+
+static GROUND_LEVEL_STOREYS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// (`--ground-level`, off by default) with `--stucco-storey-heights`: a stucco row's
+/// height is laid out as rows are built (`storey_stack_banded`): the garage storey in its
+/// measured range, as many upper storeys as keep each in a real band (`UPPER_BAND_M`),
+/// what is left into the parapet and roof zone and a raised entry floor up to their caps,
+/// and the rest left off (the record's height is a roof median, not a measured front);
+/// an upper window's head under its storey's top by a header (`HEADER_M`), so a taller
+/// storey has taller windows, not a blank band. Off: the storeys as before.
+pub fn set_ground_level_storeys(on: bool) {
+    GROUND_LEVEL_STOREYS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether the `--ground-level` storeys are on (with `--stucco-storey-heights`).
+pub fn ground_level_storeys() -> bool {
+    storey_heights() && GROUND_LEVEL_STOREYS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// The measured section of an Outer Sunset tract house (`--stucco-storey-heights`), from
@@ -134,6 +168,19 @@ const MEASURED_UPPER_STOREY_M: f64 = 2.67;
 const MEASURED_ROOF_ZONE_M: (f64, f64) = (1.07, 1.17);
 /// The roof deck under a flat roof's parapet (the planner's own `reserve` rule).
 const ROOF_DECK_M: f64 = 0.06;
+/// (`--ground-level`) An upper storey floor to floor (m): 8'0" to 10'0", INFERRED round
+/// the measured 2.67 m (two storeys over the garage on taller fronts, as both houses in
+/// the Sunset reference photo R2, not one tall one).
+const UPPER_BAND_M: (f64, f64) = (2.44, 3.05);
+/// (`--ground-level`) The parapet and roof zone at most (m; INFERRED about 1.6 m over the
+/// measured 1.07-1.17 m), and the garage storey at most when its entry floor is raised a
+/// few more stoop risers (m; INFERRED: two 0.18 m risers over the measured 2.74 m).
+const ROOF_ZONE_CAP_M: f64 = 1.6;
+const RAISED_GARAGE_CAP_M: f64 = 3.1;
+/// (`--ground-level`) An upper window's head under its storey's top (m; INFERRED: a
+/// header of 0.3-0.45 m under the next floor; at the measured 2.67 m storey the head
+/// stays where the old 2.3 m cap put it).
+const HEADER_M: f64 = 0.37;
 
 /// The style's own features a house may have or not, with each one's share of houses
 /// (`--stucco-variety`). INFERRED shares from the city's tract fronts (reference
@@ -481,6 +528,33 @@ fn storey_stack(height: f64, reserve: f64, garage: f64) -> Vec<f64> {
     out
 }
 
+/// (`--ground-level`) The storeys (garage first), the reserve over them and the drawn
+/// height for a record `height` over `reserve`, the garage storey `garage`: as many
+/// upper storeys as keep each one within `UPPER_BAND_M`; a remainder too small for
+/// another storey into the parapet and roof zone (a flat roof) up to `ROOF_ZONE_CAP_M`,
+/// then into a raised entry floor up to `RAISED_GARAGE_CAP_M`; the rest left off, so the
+/// drawn front misses the record by less than half a storey instead of stretching one.
+fn storey_stack_banded(height: f64, reserve: f64, garage: f64, flat: bool) -> (Vec<f64>, f64, f64) {
+    let rest = height - reserve - garage;
+    if rest < UPPER_BAND_M.0 {
+        return (storey_stack(height, reserve, garage), reserve, height);
+    }
+    let n = (rest / UPPER_BAND_M.0).floor().max(1.0);
+    let upper = (rest / n).min(UPPER_BAND_M.1);
+    let mut left = rest - upper * n;
+    let (mut reserve, mut garage) = (reserve, garage);
+    if flat {
+        let add = (ROOF_ZONE_CAP_M - reserve).max(0.0).min(left);
+        reserve += add;
+        left -= add;
+    }
+    let add = (RAISED_GARAGE_CAP_M - garage).max(0.0).min(left);
+    garage += add;
+    let mut out = vec![garage];
+    out.extend(std::iter::repeat_n(upper, n as usize));
+    (out, reserve, garage + upper * n + reserve)
+}
+
 fn front_bays(available: f64, garage: bool, centre_entry: bool, no_entry: bool) -> (Vec<&'static str>, Vec<f64>) {
     let mut kinds: Vec<&'static str> = vec![];
     let mut widths: Vec<f64> = vec![];
@@ -657,8 +731,15 @@ pub fn spec(c: &Classified, frame: &Frame) -> J {
         }
         height = height.max(garage_storey + MEASURED_UPPER_STOREY_M + reserve);
     }
+    // (`--ground-level`) the height laid out in storeys of a real band
+    let banded = ground_level_storeys() && !retail;
+    let (storeys, reserve, parapet_h, height) = if banded {
+        let (s, r, h) = storey_stack_banded(height, reserve, garage_storey, !pitched);
+        (s, r, if pitched { parapet_h } else { r - ROOF_DECK_M }, h)
+    } else {
+        (storey_stack(height, reserve, garage_storey), reserve, parapet_h, height)
+    };
     let excess = evidence.peak.map(|p| p - height);
-    let storeys = storey_stack(height, reserve, garage_storey);
     let living = storeys.len() as i64 - 1;
 
     let wall = if style == "tract-storybook" && r_wall_alt < 0.3 { "painted-stucco".to_string() } else { st.s("wall").unwrap_or("").to_string() };
@@ -744,7 +825,8 @@ pub fn spec(c: &Classified, frame: &Frame) -> J {
         };
         per.insert("0".into(), g);
         for s in 1..storeys.len() {
-            let head = (storeys[s] - 0.32).min(2.3);
+            // (`--ground-level`) the head under the storey's top by a header, uncapped
+            let head = if banded { storeys[s] - HEADER_M } else { (storeys[s] - 0.32).min(2.3) };
             let ornate = s <= ORNAMENT_STOREYS;
             let v = if covered {
                 json!("blind")
@@ -791,7 +873,7 @@ pub fn spec(c: &Classified, frame: &Frame) -> J {
         let start = FRONT_END_PIER_M + widths[..eb].iter().fold(0.0, |a, b| a + b);
         stair = fit_stair_porch(frame, front, [start, start + widths[eb]], storeys[0]);
     }
-    let porch_head = if stair.is_some() { storeys[0] - 0.12 } else { (storeys[0] - 0.12).min(risers as f64 * RISER_M + DOOR_CLEAR_M + 0.08) };
+    let porch_head = if stair.is_some() { storeys[0] - 0.12 } else { (storeys[0] - 0.12).min(risers as f64 * RISER_M + stoop_door_clear()) };
     let front_elevation = json!({
         "bays": bays,
         "endPier": FRONT_END_PIER_M,
@@ -806,7 +888,7 @@ pub fn spec(c: &Classified, frame: &Frame) -> J {
             "recess": stair.as_ref().map(|s| s.num("depth")).unwrap_or(PORCH_RECESS_M),
             "transom": 0,
             "leaf": if style == "tract-postwar" || retail { "single-glass" } else { "single-solid" },
-            "frameWidth": 0.07,
+            "frameWidth": ENTRY_FRAME_M,
         },
         "rollerSpec": { "width": GARAGE_DOOR_WIDTH, "height": GARAGE_DOOR_HEIGHT, "inset": 0.1, "hood": 0, "slat": 0.52 },
         "storefrontSpec": {
@@ -1204,7 +1286,8 @@ fn add_stair_porch(plan: &mut Plan, entry_edge: &Edge, entry: &OpeningRecord, en
     }
     let base = entry.y0;
     let top = base + rise;
-    let head = top + STAIR_DOOR + 0.15;
+    let door = stair_door();
+    let head = top + door + 0.15;
     let mut k = 1.0;
     while k <= risers {
         plan.add_box(
@@ -1225,20 +1308,20 @@ fn add_stair_porch(plan: &mut Plan, entry_edge: &Edge, entry: &OpeningRecord, en
     plan.add_profile(&basis, PartArgs::profile("recess", "recess", entry.s1, entry.s1 + cheek, wall).edge(ei).meta(tag("stair-wall")));
     plan.add_box(
         &basis,
-        PartArgs::new("recess", "recess", entry.s0, entry.s1, top + STAIR_DOOR, head + 0.12, -depth - 0.1, -depth + 0.02).edge(ei).storey(0).bay(entry_bay).meta(tag("stair-head")),
+        PartArgs::new("recess", "recess", entry.s0, entry.s1, top + door, head + 0.12, -depth - 0.1, -depth + 0.02).edge(ei).storey(0).bay(entry_bay).meta(tag("stair-head")),
     );
-    let fw = 0.07;
+    let fw = ENTRY_FRAME_M;
     let w_leaf = -depth;
     for (s0, s1, y0, y1) in [
-        (entry.s0, entry.s0 + fw, top, top + STAIR_DOOR),
-        (entry.s1 - fw, entry.s1, top, top + STAIR_DOOR),
-        (entry.s0, entry.s1, top + STAIR_DOOR - fw, top + STAIR_DOOR),
+        (entry.s0, entry.s0 + fw, top, top + door),
+        (entry.s1 - fw, entry.s1, top, top + door),
+        (entry.s0, entry.s1, top + door - fw, top + door),
     ] {
         plan.add_box(&basis, PartArgs::new("door-frame", "door", s0, s1, y0, y1, w_leaf - 0.05, w_leaf + 0.05).edge(ei).storey(0).bay(entry_bay));
     }
     plan.add_box(
         &basis,
-        PartArgs::new("door-leaf", "door", entry.s0 + fw + 0.01, entry.s1 - fw - 0.01, top + 0.02, top + STAIR_DOOR - fw - 0.01, w_leaf - 0.02, w_leaf + 0.02)
+        PartArgs::new("door-leaf", "door", entry.s0 + fw + 0.01, entry.s1 - fw - 0.01, top + 0.02, top + door - fw - 0.01, w_leaf - 0.02, w_leaf + 0.02)
             .edge(ei)
             .storey(0)
             .bay(entry_bay)
@@ -1416,6 +1499,16 @@ pub fn detail(plan: &mut Plan, frame: &Frame, spec: &J) {
         None
     };
     let risers = meta.f("risers").unwrap_or(2.0);
+    // (`--real-doors`) a stoop takes no more risers than leave a standard leaf under the entry's
+    // head (a low storey or a shop's signband caps the head; the stoop lifts the leaf's foot)
+    let risers = match &entry {
+        Some(e) if real_doors() && meta.get_nn("stair").filter(|s| truthy(Some(s))).is_none() => {
+            let top = plan.parts.iter().filter(|p| p.kind == "door-leaf" && p.meta.s("aperture") == Some(e.id.as_str())).fold(f64::NAN, |m, p| m.max(p.y1));
+            let room = top - (e.y0 + DOOR_LEAF_FOOT_M) - DOOR_LEAF_M;
+            if room.is_finite() { risers.min(((room + DOOR_LEAF_TOLERANCE_M) / RISER_M).floor().max(0.0)) } else { risers }
+        }
+        _ => risers,
+    };
     let stoop_rise = RISER_M * risers;
     let recess = meta.f("porchRecess").unwrap_or(PORCH_RECESS_M);
     let outside = meta.f("stoopOutside").unwrap_or(0.0);

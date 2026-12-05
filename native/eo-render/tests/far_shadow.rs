@@ -190,9 +190,12 @@ fn a_far_box_shadows_the_ground_with_the_far_map_and_not_without() {
         panic!("validation error: {e}");
     }
     let (off, one, two) = (&rows[0], &rows[1], &rows[2]);
+    // each probe against itself with no box at all: the open ground's own colour (the aerial
+    // survey's, which differs from probe to probe) is the same in both frames.
+    let bare = bare_row(&ctx, &frames, &cam, &probes);
     for (k, d) in dists.iter().enumerate() {
-        // without: both sides sunlit alike (past the cascades nothing shadows).
-        assert!((off[k].0 / off[k].1 - 1.0).abs() < 0.05, "{d} m: without far shadows the box's shadow side is lit ({:?})", off[k]);
+        // without: the box casts nothing there (past the cascades nothing shadows).
+        assert!((off[k].0 / bare[k].0 - 1.0).abs() < 0.05, "{d} m: without far shadows the box's shadow side is lit ({:?} vs no box {:?})", off[k], bare[k]);
         // the sunlit side never darkens (no self-shadowing of the ground or a ring's edge).
         for (lvl, r) in [(1, one), (2, two)] {
             assert!((r[k].1 / off[k].1 - 1.0).abs() < 0.03, "{d} m, level {lvl}: the sunlit ground keeps its light ({:?} vs {:?})", r[k], off[k]);
@@ -200,9 +203,19 @@ fn a_far_box_shadows_the_ground_with_the_far_map_and_not_without() {
     }
     // from 420 m up ring 1 reaches past both; ring 2 adds nothing there.
     for (k, d) in dists.iter().enumerate() {
-        assert!(one[k].0 < 0.5 * one[k].1, "{d} m, level 1: shadowed ({:?})", one[k]);
-        assert!(two[k].0 < 0.5 * two[k].1, "{d} m, level 2: shadowed ({:?})", two[k]);
+        assert!(one[k].0 < 0.5 * bare[k].0, "{d} m, level 1: shadowed ({:?} vs no box {:?})", one[k], bare[k]);
+        assert!(two[k].0 < 0.5 * bare[k].0, "{d} m, level 2: shadowed ({:?} vs no box {:?})", two[k], bare[k]);
     }
+}
+
+/// The probes' (shadow side, sunlit side) luminance with no box (level 0).
+fn bare_row(ctx: &GpuContext, frames: &Frames, cam: &Camera, probes: &[(Vec3, Vec3)]) -> Vec<(f32, f32)> {
+    let r = renderer(ctx, &[], 4000.0, LightingOptions::OFF);
+    frames.draw(ctx, &r, cam, 2 + 2 * eo_render::far_shadow::SLICES);
+    let (_, lum) = hdr(ctx, &r);
+    let row: Vec<(f32, f32)> = probes.iter().map(|(shade, sunlit)| (at(&lum, cam, *shade), at(&lum, cam, *sunlit))).collect();
+    eprintln!("no box: (shadow side, sunlit side): {row:?}");
+    row
 }
 
 #[test]
@@ -232,9 +245,11 @@ fn from_the_street_ring_1_ends_softly_and_ring_2_reaches_on() {
         rows.push(row);
     }
     let (one, two) = (&rows[0], &rows[1]);
-    assert!(one[0].0 < 0.5 * one[0].1, "500 m, level 1: inside ring 1 ({:?})", one[0]);
-    assert!((one[1].0 / one[1].1 - 1.0).abs() < 0.05, "1500 m, level 1: past ring 1's fade, lit ({:?})", one[1]);
-    assert!(two[1].0 < 0.5 * two[1].1, "1500 m, level 2: ring 2 shadows it ({:?})", two[1]);
+    // each probe against itself with no box (the open ground's colour differs from probe to probe)
+    let bare = bare_row(&ctx, &frames, &cam, &probes);
+    assert!(one[0].0 < 0.5 * bare[0].0, "500 m, level 1: inside ring 1 ({:?} vs no box {:?})", one[0], bare[0]);
+    assert!((one[1].0 / bare[1].0 - 1.0).abs() < 0.05, "1500 m, level 1: past ring 1's fade, lit ({:?} vs no box {:?})", one[1], bare[1]);
+    assert!(two[1].0 < 0.5 * bare[1].0, "1500 m, level 2: ring 2 shadows it ({:?} vs no box {:?})", two[1], bare[1]);
 }
 
 #[test]

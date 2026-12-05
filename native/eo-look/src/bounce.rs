@@ -16,6 +16,17 @@
 //! sunlit street's light, over covered ground (under a deck, in a closed
 //! yard) only the lobe's sky part; facing up, with the sun down or in a
 //! cloud's shadow nothing changes.
+//!
+//! That holds for the rig's lobe only. Under the physical daylight (`phys::apply`)
+//! the rig's lobe is gone (`hemi_ground` 0) and the environment SH carries the
+//! sunlit ground instead (`atmosphere::sky_light`: the ground Lambertian at the
+//! daylight's albedo, lit by sun and sky), which the renderer keeps on the lower
+//! hemisphere; `added_irradiance` and `added_irradiance_whole` then take nothing
+//! out and add the open ground's sun exitance a second time (at `GROUND_ALBEDO`
+//! where the SH's ground is the daylight's). `added_irradiance_balanced`
+//! (`--light-balance`) counts it once: the SH's own lobe's sun part
+//! (`sh_ground_sun`) leaves what of the lower hemisphere the renderer kept it on,
+//! and comes back over the open ground's share.
 
 use crate::LookFrame;
 use crate::math::*;
@@ -80,6 +91,68 @@ pub fn added_irradiance_whole(f: &LookFrame, share: f64, lower: f64, cloud: f64,
     let s = share.clamp(0.0, lower);
     let vg = vg.clamp(0.0, 1.0);
     [0, 1, 2].map(|i| s * (e[i] * cloud + (LOBE_SKY_ALBEDO * (f.hemi_sky[i] + f.ambient[i])).min(f.hemi_ground[i]) * (1.0 - vg)) - lower * l[i])
+}
+
+/// (`--light-balance`) The sun's part of the physical daylight's ground lobe in
+/// the environment SH (irradiance units, as `hemi_ground`): the SH's irradiance
+/// facing straight down (`ground_down`, the sunlit ground below the horizon, at
+/// the daylight's albedo and weight) x the sun's share of what lights that
+/// ground, the key's beam on it (`key` x `sun_up`, the key direction's height)
+/// over the beam and the sky facing up (`sky_up`). The ground's albedo cancels:
+/// the part taken out and the exitance put back are the SH's own (eo-render
+/// light_balance.rs `fill_lx`, the uniform's `lx[16..18].w`). Zero with the
+/// daylight out (`weight` 0) or the sun down.
+pub fn sh_ground_sun(ground_down: Rgb, sky_up: Rgb, key: Rgb, sun_up: f64, weight: f64) -> Rgb {
+    let up = sun_up.max(0.0);
+    [0, 1, 2].map(|c| {
+        let beam = key[c].max(0.0) * up;
+        let all = beam + sky_up[c].max(0.0);
+        if weight <= 0.0 || all <= 1e-12 { 0.0 } else { ground_down[c].max(0.0) * beam / all }
+    })
+}
+
+/// (`--light-balance`, the CPU reference of eo-render ambient.wgsl `amb_bounce`'s
+/// switch block) The irradiance the bounce changes under a daylight of weight
+/// `w` (0..1, the frame's `hemi_sky.w`) whose SH ground lobe's sun part is
+/// `sh_sun` (`sh_ground_sun`), on a surface whose lower hemisphere holds `share`
+/// of open ground and `lower` in all (as `added_irradiance`; `lower` already x
+/// the levels' cover), where the renderer's environment term kept `keep` (0..1,
+/// ambient.wgsl `amb_irradiance`'s factor on the SH: `vs + lower x vg` with the
+/// occluder light, `1 - t + vs` without) of the SH on it, under a cloud
+/// transmittance `cloud` and a street sky `vg` (the occluder light's).
+///
+/// The rig's lobe (weight `1 - w`, in `hemi_ground`) is handled as before with
+/// its own exitance at its share (`added_irradiance` / `_whole`, the open
+/// ground's return x `1 - w`); the SH's lobe's sun part leaves the lower
+/// hemisphere as far as it was kept and comes back over the open share. Over
+/// an open field (`share = lower`, `keep` 1) the change is zero: the surface
+/// takes the daylight's own ground (`phys::Daylight::face_split`). Over covered
+/// ground (`share` 0) it keeps only the ground's sky-lit part. Zero facing up,
+/// with the sun down and in a cloud's full shadow at full weight.
+#[allow(clippy::too_many_arguments)]
+pub fn added_irradiance_balanced(f: &LookFrame, sh_sun: Rgb, w: f64, share: f64, lower: f64, keep: f64, cloud: f64, vg: f64, occluder_light: bool) -> Rgb {
+    let w = w.clamp(0.0, 1.0);
+    if w <= 0.0 {
+        // the daylight out: the rig's bounce as it was (the shader's block is skipped).
+        return if occluder_light { added_irradiance_whole(f, share, lower, cloud, vg) } else { added_irradiance(f, share, lower, cloud) };
+    }
+    let e = sun_exitance(f);
+    let l = lobe_sun(f);
+    let lower = lower.clamp(0.0, 1.0);
+    let s = share.clamp(0.0, lower);
+    let vg = vg.clamp(0.0, 1.0);
+    let keep = keep.clamp(0.0, 1.0);
+    [0, 1, 2].map(|i| {
+        let sun = e[i] * cloud;
+        let sh = sh_sun[i] * cloud;
+        let back = (1.0 - w) * sun + sh;
+        let out = lower * keep * sh;
+        if occluder_light {
+            s * (back + (LOBE_SKY_ALBEDO * (f.hemi_sky[i] + f.ambient[i])).min(f.hemi_ground[i]) * (1.0 - vg)) - lower * l[i] - out
+        } else {
+            s * back - lower * l[i].min((1.0 - w) * sun) - out
+        }
+    })
 }
 
 #[cfg(test)]
@@ -171,6 +244,95 @@ mod tests {
             let l = lobe_sun(&f);
             for i in 0..3 {
                 assert!(l[i] >= 0.0 && l[i] <= f.hemi_ground[i] + 1e-12, "{h}: {l:?} of {:?}", f.hemi_ground);
+            }
+        }
+    }
+
+    /// A frame under the physical daylight at full weight, its daylight, and the SH
+    /// lobe's sun part as the renderer's uniform takes it.
+    fn daylit(hour: f64) -> (LookFrame, crate::phys::Daylight, Rgb) {
+        let d = crate::phys::Daylight::new(crate::sun::sun_direction(hour).dir(), 1.0, 1.0);
+        let mut f = LookFrame::new(hour);
+        crate::phys::apply(&mut f, &d);
+        let down = crate::sh_eval(&f.env_sh, [0.0, -1.0, 0.0]);
+        let up = crate::sh_eval(&f.env_sh, [0.0, 1.0, 0.0]);
+        let s = sh_ground_sun(down, up, f.key, f.key_dir[1], 1.0);
+        (f, d, s)
+    }
+
+    #[test]
+    fn the_balanced_bounce_counts_the_sunlit_ground_once() {
+        let (f, d, s) = daylit(13.05);
+        assert_eq!(f.hemi_ground, [0.0; 3], "the rig's lobe is gone under the daylight");
+        let lum = luminance;
+        for n in [[1.0, 0.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, -1.0], [0.6, -0.8, 0.0]] {
+            let fs = d.face_split(n);
+            let env = crate::sh_eval(&f.env_sh, n);
+            let lower = 0.5 - 0.5 * n[1];
+            // an open field: the open share is the whole lower hemisphere, the SH kept whole.
+            let add = added_irradiance_balanced(&f, s, 1.0, lower, lower, 1.0, 1.0, 1.0, true);
+            let today = added_irradiance_whole(&f, lower, lower, 1.0, 1.0);
+            let ground = [0, 1, 2].map(|i| fs.ground[i] + add[i]);
+            let total = [0, 1, 2].map(|i| env[i] + add[i]);
+            println!(
+                "13 h n {n:?}: open-field ground light / face_split ground {:.4} (today {:.3}); total / (sky + ground) {:.4}",
+                lum(ground) / lum(fs.ground),
+                (lum(fs.ground) + lum(today)) / lum(fs.ground),
+                lum(total) / (lum(fs.sky) + lum(fs.ground))
+            );
+            for i in 0..3 {
+                assert!((ground[i] / fs.ground[i] - 1.0).abs() < 0.01, "{n:?} {i}: {ground:?} against {:?}", fs.ground);
+                assert!((total[i] / (fs.sky[i] + fs.ground[i]) - 1.0).abs() < 0.01, "{n:?} {i}: {total:?}");
+            }
+            // today the open ground's exitance comes on top of the SH's ground: the double count.
+            assert!(lum(today) > 0.5 * lum(fs.ground), "{n:?}: today adds {today:?} over {:?}", fs.ground);
+            // the ground fully covered (a closed yard, under a deck): no sunlit ground left, its
+            // sky-lit part kept (the share of the horizontal light the sky gives).
+            let covered = added_irradiance_balanced(&f, s, 1.0, 0.0, lower, 1.0, 1.0, 1.0, true);
+            let left = [0, 1, 2].map(|i| fs.ground[i] + covered[i]);
+            let sun_h = lum(d.key) * crate::sun::sun_direction(13.05).dir()[1];
+            let sky_share = (d.e_h - sun_h) / d.e_h;
+            println!("  covered: ground light left {:.4} of the open ground's, the sky's share of the ground's light {sky_share:.4}", lum(left) / lum(fs.ground));
+            assert!(left.iter().all(|v| *v >= 0.0), "{left:?}");
+            assert!((lum(left) / lum(fs.ground) - sky_share).abs() < 0.25 * sky_share, "{n:?}: {left:?} of {:?}", fs.ground);
+            // kept less of the SH (a canyon: `keep` < 1), less of its sun part leaves: never below its sky part.
+            let canyon = added_irradiance_balanced(&f, s, 1.0, 0.0, lower, 0.5, 1.0, 0.5, true);
+            for i in 0..3 {
+                assert!(0.5 * fs.ground[i] + canyon[i] >= -1e-12, "{n:?} {i}: {canyon:?}");
+            }
+        }
+        // linear in the open share, and the same without the occluder light under the daylight.
+        let (a, b, c) = (
+            added_irradiance_balanced(&f, s, 1.0, 0.1, 0.5, 0.8, 1.0, 0.7, true),
+            added_irradiance_balanced(&f, s, 1.0, 0.2, 0.5, 0.8, 1.0, 0.7, true),
+            added_irradiance_balanced(&f, s, 1.0, 0.3, 0.5, 0.8, 1.0, 0.7, false),
+        );
+        for i in 0..3 {
+            assert!((a[i] + c[i] - 2.0 * b[i]).abs() < 1e-12);
+        }
+    }
+
+    #[test]
+    fn the_balanced_bounce_is_zero_where_nothing_changes() {
+        let (f, _, s) = daylit(13.05);
+        // facing up (no lower hemisphere) and in a cloud's full shadow: nothing.
+        assert_eq!(added_irradiance_balanced(&f, s, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0, true), [0.0; 3]);
+        assert_eq!(added_irradiance_balanced(&f, s, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0, false), [0.0; 3]);
+        for (sh, lo) in [(0.5, 0.5), (0.0, 0.5), (0.3, 1.0)] {
+            assert_eq!(added_irradiance_balanced(&f, s, 1.0, sh, lo, 1.0, 0.0, 1.0, true), [0.0; 3]);
+        }
+        // the sun down: no SH sun part and no exitance.
+        let night = LookFrame::new(23.0);
+        let down = crate::sh_eval(&night.env_sh, [0.0, -1.0, 0.0]);
+        let up = crate::sh_eval(&night.env_sh, [0.0, 1.0, 0.0]);
+        assert_eq!(sh_ground_sun(down, up, night.key, night.key_dir[1].min(-0.01), 1.0), [0.0; 3]);
+        assert_eq!(sh_ground_sun(down, up, night.key, 0.5, 0.0), [0.0; 3]);
+        // the daylight out (weight 0): today's functions, bit for bit.
+        for h in [7.0, 12.0, 18.5, 23.0] {
+            let r = LookFrame::new(h);
+            for (sh, lo, cl, vg) in [(1.0, 1.0, 1.0, 1.0), (0.2, 0.5, 0.7, 0.4), (0.0, 1.0, 1.0, 0.25)] {
+                assert_eq!(added_irradiance_balanced(&r, [0.3; 3], 0.0, sh, lo, 0.6, cl, vg, true), added_irradiance_whole(&r, sh, lo, cl, vg));
+                assert_eq!(added_irradiance_balanced(&r, [0.3; 3], 0.0, sh, lo, 0.6, cl, vg, false), added_irradiance(&r, sh, lo, cl));
             }
         }
     }

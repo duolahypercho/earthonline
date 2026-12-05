@@ -61,6 +61,8 @@ pub fn describe(r: &Renderer) -> serde_json::Value {
         "options": format!("{:?}", r.look.sky.options()),
         "weather": { "kind": w.kind.name(), "severity": w.severity, "rain_mm_h": w.rain_mm_h, "wetness": w.wetness, "puddle_fill": w.puddle_fill },
         "exposure_target": t.map(|t| t.exposure_target),
+        // the exposure the last frame was drawn with (the target, metered and adapted)
+        "drawn_exposure": r.look.sky.drawn_exposure(),
         "lamps": r.look.sky.lamp_count(),
         "waterside_cells": r.look.sky.waterside_count(),
         "sky_bytes": r.look.sky.bytes + r.look.sky.target_bytes(),

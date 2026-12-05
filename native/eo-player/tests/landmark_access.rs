@@ -7,7 +7,7 @@
 //!   stands on every deck, walks along it, and the railing or glazing stops a
 //!   run straight at the view;
 //! * every lift: interact at the bottom stop rides up, at the top rides down,
-//!   with the fade, and two worlds with different tile threads arrive at the
+//!   in the car, and two worlds with different tile threads arrive at the
 //!   same body bit for bit;
 //! * the Twin Peaks summit is walkable ground already.
 
@@ -75,7 +75,8 @@ fn a_deck_inside_a_building_opens_its_prism_and_its_railing_stops_the_walker() {
     let decks = Decks {
         parts: vec![part],
         cuts: vec![PrismCut { centre: [0.0, 0.0], radius_m: 5.0, y0: y - 0.8, y1: y + 4.0 }],
-        lifts: vec![LiftDef { name: "test lift".into(), bottom: DVec3::new(0.0, 0.0, 12.0), bottom_yaw: 0.0, top: DVec3::new(0.0, y, 0.0), top_yaw: 0.0 }],
+        lifts: vec![LiftDef { id: "test-lift".into(), name: "test deck".into(), bottom_name: "street".into(), bottom: DVec3::new(0.0, 0.0, 12.0), bottom_yaw: 0.0, top: DVec3::new(0.0, y, 0.0), top_yaw: 0.0, speed: 2.5, accel: 1.0 }],
+        ..Default::default()
     };
     assert_eq!(decks.spans(0.0, 0.0, -0.25, 60.0), vec![(-0.25, y - 0.8), (y + 4.0, 60.0)]);
     assert_eq!(decks.spans(30.0, 0.0, -0.25, 60.0), vec![(-0.25, 60.0)], "a prism the cut does not reach is whole");
@@ -86,16 +87,24 @@ fn a_deck_inside_a_building_opens_its_prism_and_its_railing_stops_the_walker() {
     for _ in 0..10 {
         p.fixed_step(&mut cw, &StepInput::default());
     }
-    assert!(p.lift_prompt(&cw).is_some_and(|q| q.up), "no prompt at the bottom stop");
+    assert!(p.lift_prompt(&cw).is_some_and(|q| q.up && q.to == "test deck"), "no prompt at the bottom stop");
     p.fixed_step(&mut cw, &StepInput { interact: true, ..Default::default() });
     assert!(p.lift.is_some());
-    let mut darkest: f64 = 0.0;
-    for _ in 0..lift::RIDE_STEPS + 30 {
-        darkest = darkest.max(p.lift_fade());
+    // the car's ride: the doors open, the body steps in, the doors close, the car rises with it, the doors
+    // open and it steps out; the stick held forward all the way changes nothing
+    let l = cw.buildings.decks.lifts[0].clone();
+    let ph = lift::phases(&l);
+    let mut heights = vec![];
+    for _ in 0..lift::ride_steps(&l) + 30 {
         p.fixed_step(&mut cw, &StepInput { move_y: 1.0, ..Default::default() });
+        heights.push(p.character.feet().y);
+        assert_eq!(p.lift_fade(), 0.0, "the ride is seen, not faded");
     }
-    assert!(darkest > 0.99, "the ride never went dark ({darkest})");
-    assert_eq!(p.lift_fade(), 0.0);
+    let (travel_start, travel_end) = (ph.close as usize, ph.travel as usize);
+    assert!(heights[..travel_start - 1].iter().all(|h| h.abs() < 0.1), "the body left the ground before the doors closed");
+    assert!(heights[travel_start..travel_end].windows(2).all(|w| w[1] >= w[0] - 1e-9), "the car went down on its way up");
+    let mid = heights[(travel_start + travel_end) / 2];
+    assert!(mid > y * 0.3 && mid < y * 0.7, "halfway through the travel the body is at {mid:.1} m");
     let feet = p.character.feet();
     assert!((feet.y - y).abs() < 0.05 && feet.x.abs() < 1.0 && feet.z.abs() < 3.0, "not on the deck after the ride: {feet:?}");
     assert!((cw.surface_below(feet.x, feet.z, feet.y + 0.5) - y).abs() < 0.01);
@@ -129,7 +138,8 @@ fn real() -> &'static RealCity {
         let decks = Decks {
             parts: access.decks.iter().map(|d| DeckPart { name: d.id.clone(), walk: d.walk.clone(), barrier: d.barrier.clone(), ..Default::default() }).collect(),
             cuts: access.decks.iter().flat_map(|d| d.cuts.iter()).map(|c| PrismCut { centre: c.centre, radius_m: c.radius_m, y0: c.y0, y1: c.y1 }).collect(),
-            lifts: access.lifts().map(|l| LiftDef { name: l.name.clone(), bottom: DVec3::from_array(l.bottom.feet), bottom_yaw: yaw(l.bottom.heading_deg), top: DVec3::from_array(l.top.feet), top_yaw: yaw(l.top.heading_deg) }).collect(),
+            lifts: access.lifts().map(|l| LiftDef { id: l.id.clone(), name: l.name.clone(), bottom_name: l.bottom_name.clone(), bottom: DVec3::from_array(l.bottom.feet), bottom_yaw: yaw(l.bottom.heading_deg), top: DVec3::from_array(l.top.feet), top_yaw: yaw(l.top.heading_deg), speed: l.speed, accel: l.accel }).collect(),
+            ..Default::default()
         };
         let buildings = Arc::new(BuildingSet::from_city(&city, placement["constructionLiftM"].as_f64().unwrap()).with_decks(decks));
         RealCity { elevation, buildings, access }
@@ -187,8 +197,9 @@ fn round_trip(cw: &mut CollisionWorld, l: &LiftDef) -> Vec<eo_player::PlayerStat
     let mut out = vec![];
     let tap = StepInput { interact: true, ..Default::default() };
     let idle = StepInput::default();
-    for k in 0..(40 + lift::RIDE_STEPS as usize + 40 + lift::RIDE_STEPS as usize + 40) {
-        let i = if k == 40 || k == 40 + lift::RIDE_STEPS as usize + 40 { &tap } else { &idle };
+    let ride = lift::ride_steps(l) as usize;
+    for k in 0..(40 + ride + 40 + ride + 40) {
+        let i = if k == 40 || k == 40 + ride + 40 { &tap } else { &idle };
         p.fixed_step(cw, i);
         let pos = p.character.feet();
         cw.pump(pos);
@@ -209,7 +220,7 @@ fn every_lift_rides_up_and_down_and_two_worlds_agree_bit_for_bit() {
         let rb = round_trip(&mut b, l);
         assert_eq!(ra, rb, "{}: two worlds disagree", l.name);
         // Up: on the deck after the first ride; down: back at the entrance after the second.
-        let top = &ra[40 + lift::RIDE_STEPS as usize + 20];
+        let top = &ra[40 + lift::ride_steps(l) as usize + 20];
         let feet_top = DVec3::from_array(top.character.position) - DVec3::Y * (eo_player::tuning::capsule::HALF_HEIGHT_M + eo_player::tuning::capsule::RADIUS_M);
         assert!(top.lift.is_none());
         assert!((feet_top - l.top).length() < 0.5, "{}: after the ride up the feet are at {feet_top:?}, the top stop {:?}", l.name, l.top);
@@ -217,7 +228,7 @@ fn every_lift_rides_up_and_down_and_two_worlds_agree_bit_for_bit() {
         let feet_end = DVec3::from_array(end.character.position);
         assert!((feet_end.x - l.bottom.x).hypot(feet_end.z - l.bottom.z) < 0.5 && (feet_end.y - l.bottom.y).abs() < 4.0, "{}: after the ride down the body is at {feet_end:?}, the bottom stop {:?}", l.name, l.bottom);
         // The ride was in the state the whole time it lasted.
-        assert!(ra.iter().filter(|s| s.lift.is_some_and(|r: LiftRide| r.up)).count() >= lift::RIDE_STEPS as usize - 1, "{}: no ride up in the state", l.name);
+        assert!(ra.iter().filter(|s| s.lift.is_some_and(|r: LiftRide| r.up)).count() >= lift::ride_steps(l) as usize - 1, "{}: no ride up in the state", l.name);
         println!("{}: up to {:.1} m, down to {:.1} m", l.name, feet_top.y, feet_end.y);
     }
 }

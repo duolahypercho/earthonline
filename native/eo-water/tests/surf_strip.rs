@@ -57,10 +57,11 @@ fn the_strip_lies_on_the_waterline_with_offshore_normals() {
             if s.beach_w[i] > 0.9 {
                 worst = worst.max(d.abs());
             }
-            let ahead = f.field.signed_at(p[0] + n[0] * 40.0, p[1] + n[1] * 40.0);
-            let behind = f.field.signed_at(p[0] - n[0] * 40.0, p[1] - n[1] * 40.0);
+            let r = 40.0;
+            let ahead = f.field.signed_at(p[0] + n[0] * r, p[1] + n[1] * r);
+            let behind = f.field.signed_at(p[0] - n[0] * r, p[1] - n[1] * r);
             if s.beach_w[i] > 0.9 {
-                assert!(ahead > behind, "normal {i} points inland");
+                assert!(ahead > behind, "normal {i} points inland (a {:.0} m strip at ({:.0}, {:.0}): signed {d:.1}, {r:.0} m ahead {ahead:.1}, behind {behind:.1}; at 10 m ahead {:.1}, behind {:.1})", s.length(), p[0], p[1], f.field.signed_at(p[0] + n[0] * 10.0, p[1] + n[1] * 10.0), f.field.signed_at(p[0] - n[0] * 10.0, p[1] - n[1] * 10.0));
             }
             let l = (n[0] * n[0] + n[1] * n[1]).sqrt();
             assert!((l - 1.0).abs() < 1e-6);

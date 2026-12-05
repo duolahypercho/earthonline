@@ -134,10 +134,12 @@ def main():
     previous = previous_manifest.get('assets', [])
     assets, total = [], 0
 
-    def kept(source, id_, use):
+    def kept(source, id_, res, use):
         nonlocal total
         a = next((p for p in previous if p['source'] == source and p['id'] == id_), None)
         if not a or not a.get('files'):
+            return None
+        if not all(f.get('resolution') == res for f in a['files']):
             return None
         for f in a['files']:
             p = root / f['path']
@@ -180,7 +182,7 @@ def main():
         }
 
     for id_, use in polyhaven:
-        k = kept('polyhaven', id_, use)
+        k = kept('polyhaven', id_, '4k', use)
         if k:
             assets.append(k)
             continue
@@ -193,9 +195,9 @@ def main():
         files = json.loads(get(f'https://api.polyhaven.com/files/{id_}'))
         entries = []
         for role, key in (('albedo', 'Diffuse'), ('normal', 'nor_gl'), ('arm', 'arm'), ('height', 'Displacement')):
-            f = files.get(key, {}).get('2k', {}).get('jpg')
+            f = files.get(key, {}).get('4k', {}).get('jpg')
             if not f:
-                raise SystemExit(f'{id_}: no 2k jpg {role}')
+                raise SystemExit(f'{id_}: no 4k jpg {role}')
             path = root / 'polyhaven' / id_ / f['url'].rsplit('/', 1)[1]
             if total + f['size'] > BUDGET_BYTES:
                 raise SystemExit(f'stopping: {id_} would pass the {BUDGET_BYTES:.0f} B download budget')
@@ -210,7 +212,7 @@ def main():
             total += f['size']
             if flag('--dry-run'):
                 continue
-            entries.append({'role': role, 'path': rel(path), 'bytes': path.stat().st_size, 'sha256': sha256(path), 'url': f['url'], 'resolution': '2k', 'md5': f['md5']})
+            entries.append({'role': role, 'path': rel(path), 'bytes': path.stat().st_size, 'sha256': sha256(path), 'url': f['url'], 'resolution': '4k', 'md5': f['md5']})
             if got:
                 print(f"  {rel(path)} {f['size'] / 1e6:.1f} MB")
         assets.append({
@@ -227,7 +229,7 @@ def main():
         print(f"polyhaven {id_}: {', '.join((info.get('authors') or {}).keys())}")
         time.sleep(0.3)
     for id_, res, use in ambientcg:
-        k = kept('ambientcg', id_, use)
+        k = kept('ambientcg', id_, res, use)
         if k:
             assets.append(k)
             continue

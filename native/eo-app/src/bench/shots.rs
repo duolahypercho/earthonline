@@ -120,6 +120,8 @@ pub enum Mode {
     SceneCards,
     /// `--clip FILE.json`: moving clips along camera paths (clip.rs).
     Clip(PathBuf),
+    /// `--scale-card`: the scale check card (scale_card.rs).
+    ScaleCard,
 }
 
 impl Mode {
@@ -129,6 +131,7 @@ impl Mode {
             Mode::File(_) => "shots",
             Mode::SceneCards => "scene-cards",
             Mode::Clip(_) => "clip",
+            Mode::ScaleCard => "scale-card",
         }
     }
 }
@@ -151,6 +154,10 @@ pub fn requested() -> Option<Mode> {
     }
     if let Some(f) = arg("--clip") {
         return Some(Mode::Clip(f.into()));
+    }
+    // (before `--scene-cards`, so a scene-card capture script runs the card by adding the switch)
+    if std::env::args().any(|a| a == "--scale-card") {
+        return Some(Mode::ScaleCard);
     }
     std::env::args().any(|a| a == "--scene-cards").then_some(Mode::SceneCards)
 }
@@ -355,11 +362,52 @@ fn parse_subject(name: &str, v: &Value) -> Result<SubjectSpec> {
     })
 }
 
+/// Drawn surface height at game `(x, z)` for `geo_eye` cameras and `"subject"`
+/// feet: prefers scanned CC0 rock outcrops and live 2 m detail relief
+/// (`eo_data::detail_ground`) on open hills, then the solved street/carpet
+/// surface inside SF, falling back seamlessly to farshore mountain terrain
+/// outside the SF elevation grid.
+fn shot_ground_y(world: &World, x: f64, z: f64) -> f64 {
+    let paved = world.street.as_ref().is_some_and(|st| st.world.paved_at(x, z).is_some());
+    let base = world
+        .street
+        .as_ref()
+        .map(|st| st.world.surface_at(x, z, None))
+        .unwrap_or_else(|| world.elevation.ground(x, z));
+    if !eo_player::world_ground::mountain_collision_enabled() {
+        return base;
+    }
+    if world.elevation.has_data(x, z) {
+        let mut y = if !paved {
+            eo_data::detail_ground::height(x, z).unwrap_or(base)
+        } else {
+            base
+        };
+        if !paved
+            && let Some(rock_y) = eo_player::world_ground::outcrop_top_y(x, z)
+            && rock_y > y
+            && rock_y - y < 8.0
+        {
+            y = rock_y;
+        }
+        return y;
+    }
+    if base <= eo_data::SEA_FLOOR_Y + 0.5
+        && let Some(fs) = &world.farshore
+    {
+        let y = fs.sample_game(x, z, eo_data::groundscale::scale(), eo_data::groundscale::height_scale());
+        if y.is_finite() {
+            return y;
+        }
+    }
+    base
+}
+
 /// The subject's feet on the drawn street (or the ground) and its body yaw
 /// (eo-agents: facing (sin yaw, cos yaw) in x, z).
 fn subject_place(world: &World, s: &SubjectSpec, eye: DVec3) -> ([f64; 3], f64) {
     let [x, z] = s.at;
-    let y = world.street.as_ref().map(|st| st.world.surface_at(x, z, None)).unwrap_or_else(|| world.elevation.ground(x, z));
+    let y = shot_ground_y(world, x, z);
     let face = match s.facing_deg {
         Some(c) => {
             let r = c.to_radians();
@@ -674,7 +722,7 @@ pub fn resolve(spec: &Spec, world: &World, gf: &GeoFrame, args: &Args, aspect: f
         Pose::GeoEye { lat, lon, height_m, heading, pitch } => {
             let g = gf.to_game(lat, lon, 0.0, grid);
             let (x, z) = (g.p[0], g.p[2]);
-            let surface = world.street.as_ref().map(|st| st.world.surface_at(x, z, None)).unwrap_or_else(|| world.elevation.ground(x, z));
+            let surface = shot_ground_y(world, x, z);
             let eye = DVec3::new(x, surface + height_m * eo_data::groundscale::people(), z);
             let lim = MAX_PITCH_DEG;
             info.insert(
@@ -809,6 +857,7 @@ pub fn first_camera(world: &World, args: &Args, aspect: f32) -> Result<Option<Ca
         }
         Some(Mode::SceneCards) => Ok(super::scene_cards::first_camera(world, args, aspect)),
         Some(Mode::Clip(p)) => super::clip::first_camera(&p, args.far.max(SHOTS_FAR_M), aspect),
+        Some(Mode::ScaleCard) => super::scale_card::first_camera(world, args, aspect).map(Some),
         None => Ok(None),
     }
 }
@@ -887,7 +936,7 @@ impl Io<'_> {
     }
 
     /// Pump with dt 0 until the instance list stops changing (the feed caught up).
-    fn hold_agents(&mut self, focus: [f64; 3]) {
+    pub(crate) fn hold_agents(&mut self, focus: [f64; 3]) {
         let mut last: Vec<GpuAgent> = vec![];
         let mut same = 0;
         for _ in 0..400 {
@@ -1392,6 +1441,12 @@ pub fn shoot(io: &mut Io, common: &Map<String, Value>, shot: &Shot, dir: &Path, 
     m.insert("taa".into(), taa);
     m.insert("blocked_view".into(), json!(blocked));
     m.insert("eye_inside_building".into(), json!(inside));
+    if let Some(c) = io.renderer.ocean_life.get().and_then(|o| o.fish_census()) {
+        // (`--fish-life`) the fish window and the fish drawn for this shot, by species, and the nearest.
+        let total: usize = c.drawn.iter().map(|(_, n)| n).sum();
+        let nearest: Vec<Value> = c.nearest.iter().map(|(s, p)| json!({ "species": s, "at": p })).collect();
+        m.insert("fish".into(), json!({ "window": c.window, "drawn": total, "species": c.drawn.into_iter().collect::<std::collections::BTreeMap<_, _>>(), "nearest": nearest }));
+    }
     m.insert("notes".into(), json!(notes));
     m.insert("shot_s".into(), json!(t0.elapsed().as_secs_f64()));
     // the process's memory as this shot is written (bench `process_memory`: zeros where unread).
@@ -1429,6 +1484,7 @@ pub fn run(io: &mut Io, mode: Mode, dir: &Path) -> Result<()> {
                         let mut a = eo_agents::feed::player_body(l, feet, yaw, speed, phase, 0.0)?;
                         if let Some(m) = model.and_then(|k| l.meta.people_models.get(k)) {
                             a.model = *m;
+                            a.scale = l.meta.model_scale(a.model) as f32;
                         }
                         Some(a)
                     });
@@ -1447,7 +1503,7 @@ pub fn run(io: &mut Io, mode: Mode, dir: &Path) -> Result<()> {
                         shot.notes.push("no person: the agent library has no people (the optional people assets are absent)".into());
                     }
                     // the body on a landmark deck: its contact occlusion and the room's light (eo-render deck_rooms.rs).
-                    let height = io.agents.lib.as_deref().and_then(|l| l.meta.family_heights.first().copied()).unwrap_or(1.75) as f64;
+                    let height = io.agents.lib.as_deref().map_or(1.75, |l| l.meta.drawn_height(0));
                     eo_render::deck_rooms::set_player(body.is_some().then_some((feet.to_array(), height)));
                     shot.extras.extend(body);
                     io.agents.hide_near.push((feet.as_vec3().to_array(), 0.8));
@@ -1462,6 +1518,7 @@ pub fn run(io: &mut Io, mode: Mode, dir: &Path) -> Result<()> {
         }
         Mode::SceneCards => super::scene_cards::run(io, dir, timeout),
         Mode::Clip(path) => super::clip::run(io, &path, dir, timeout),
+        Mode::ScaleCard => super::scale_card::run(io, dir, timeout),
     };
     let base = io.args.look.sky;
     // back to the live calendar (the game's date at the start, `--no-live-calendar` always)

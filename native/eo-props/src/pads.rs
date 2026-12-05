@@ -75,6 +75,11 @@ fn pad(w: &PropsWorld, kerb_a: [f64; 2], kerb_b: [f64; 2], out: [f64; 2], out_pr
             if !reseated {
                 return;
             }
+            // One panel per solved ramp: two displaced panels can reseat onto the same nearest
+            // ramp, where the second would lie exactly on the first.
+            if out_props.iter().any(|p| p.model == Model::TactilePad && (p.pos[0] - c[0]).hypot(p.pos[2] - c[1]) < 0.01) {
+                return;
+            }
         }
     }
     // Running slope of the drawn ramp across the panel's depth.
@@ -181,8 +186,11 @@ mod tests {
         for p in [at(-5924.4392, 5347.7216), at(-5925.8072, 5345.5152), at(-5922.3536, 5348.008)] {
             assert!(w.street.only_carriageway_at(p[0], p[1]) && !has_panel(p), "panel over asphalt at {p:?}");
         }
+        // each ramp carries a panel on the ramp, within 1 m of where it was measured (on the 1.25
+        // plan: a ramp's corner radius and width are standards, so its place moves a little with the plan)
+        let on_ramp = |p: [f64; 2]| panels.iter().any(|q| (q.pos[0] - p[0]).hypot(q.pos[2] - p[1]) < 1.0 && w.street.paved_layer_at(q.pos[0], q.pos[2]) == Some(eo_street::Layer::Ramp));
         for p in [at(-5921.9224, 5333.760), at(-5931.096, 5359.296)] {
-            assert!(has_panel(p) && w.street.paved_layer_at(p[0], p[1]) == Some(eo_street::Layer::Ramp), "missing ramp panel at {p:?}");
+            assert!(on_ramp(p) && w.street.paved_layer_at(p[0], p[1]) == Some(eo_street::Layer::Ramp), "missing ramp panel at {p:?}");
         }
     }
 }

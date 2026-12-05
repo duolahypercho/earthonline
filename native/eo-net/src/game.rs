@@ -60,6 +60,17 @@ impl GameWorld {
         } else {
             (Arc::new(ElevationGround(elevation.clone())), None)
         };
+        let ground: Arc<dyn GroundProvider> = if eo_player::world_ground::mountain_collision_enabled() {
+            let farshore = (!std::env::args().any(|a| a == "--no-farshore"))
+                .then(|| eo_farshore::load_or_bake(&paths.repo_root, Some(&eo_assets::default_cache_dir())).ok().flatten().map(Arc::new))
+                .flatten();
+            Arc::new(
+                eo_player::WorldGround::with_farshore(ground, elevation.clone(), farshore)
+                    .with_installed_detail_ground(),
+            )
+        } else {
+            ground
+        };
         let floors = city_decks(paths, &elevation, ground.as_ref(), access)?;
         let mut buildings = BuildingSet::from_city(&city, lift);
         buildings.open_tunnel_approaches(decks.as_deref());
@@ -148,6 +159,23 @@ pub fn city_decks(paths: &eo_data::DataPaths, elevation: &eo_data::ElevationGrid
     Ok(decks)
 }
 
+/// The underground stations' world switch (`--subway`, opt-in): their decks
+/// (eo-landmarks `AccessSet::build`) and the stairwells opened in the street
+/// surface and the terrain (`eo_street::set_ground_openings`). Process-wide,
+/// before any street world draws or the access set is built; a server and
+/// its clients must set it alike.
+pub fn set_subway(on: bool) {
+    eo_landmarks::features::set_subway(on);
+    if !on {
+        eo_street::set_ground_openings(vec![]);
+        return;
+    }
+    match eo_landmarks::subway_deck::all_opening_rings() {
+        Ok(rings) => eo_street::set_ground_openings(rings),
+        Err(e) => eprintln!("subway: the stairwells are not opened ({e:#})"),
+    }
+}
+
 /// An access set's collision, prism cuts and lifts.
 pub fn decks_of(set: &eo_landmarks::access::AccessSet) -> eo_player::Decks {
     // compass heading to the player's yaw (forward = (sin yaw, 0, cos yaw)).
@@ -160,8 +188,11 @@ pub fn decks_of(set: &eo_landmarks::access::AccessSet) -> eo_player::Decks {
         cuts: set.decks.iter().flat_map(|d| d.cuts.iter()).map(|c| eo_player::PrismCut { centre: c.centre, radius_m: c.radius_m, y0: c.y0, y1: c.y1 }).collect(),
         lifts: set
             .lifts()
-            .map(|l| eo_player::LiftDef { name: l.name.clone(), bottom: DVec3::from_array(l.bottom.feet), bottom_yaw: yaw(l.bottom.heading_deg), top: DVec3::from_array(l.top.feet), top_yaw: yaw(l.top.heading_deg) })
+            .map(|l| eo_player::LiftDef { id: l.id.clone(), name: l.name.clone(), bottom_name: l.bottom_name.clone(), bottom: DVec3::from_array(l.bottom.feet), bottom_yaw: yaw(l.bottom.heading_deg), top: DVec3::from_array(l.top.feet), top_yaw: yaw(l.top.heading_deg), speed: l.speed, accel: l.accel })
             .collect(),
+        openings: set.decks.iter().flat_map(|d| d.openings.iter()).map(|o| eo_player::DeckOpening { ring: o.ring.clone(), floor_y: o.floor_y }).collect(),
+        underground: set.decks.iter().flat_map(|d| d.underground.iter()).map(|u| eo_player::UndergroundRegion { ring: u.ring.clone(), y0: u.y0, y1: u.y1 }).collect(),
+        conveyors: set.decks.iter().flat_map(|d| d.conveyors.iter().cloned()).collect(),
     }
 }
 

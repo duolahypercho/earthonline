@@ -424,7 +424,7 @@ mod tests {
             "sf-multi-region-test",
             &sim,
             None,
-            Some((site.game_xz_1_25x, site.radius_m)),
+            Some((site.game_xz(), site.radius_m)),
         );
         for rb_id in ["us-ca-sf", "jp-tokyo", "nl-amsterdam"] {
             src.rulebook_id = rb_id.to_string();
@@ -450,7 +450,7 @@ mod tests {
                 site.id,
                 &sim,
                 None,
-                Some((site.game_xz_1_25x, site.radius_m)),
+                Some((site.game_xz(), site.radius_m)),
             );
             assert!(!src.ways.is_empty(), "SF site {} had 0 roads", site.id);
             let w = StreetscapeWorld::build(&src, &sampler).unwrap();

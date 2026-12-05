@@ -121,6 +121,18 @@ pub const BLANKET_SITES: &[BlanketSite] = &[
 // Math, slope-frame & deterministic hash helpers
 // ---------------------------------------------------------------------------
 
+/// The plan the blankets' gear was laid out (and its clearance from the lounging
+/// visitors verified, eo-app `dolores_visitors`) on: a tent's or bicycle's offset
+/// from its blanket is a physical distance, so it keeps those metres at any plan.
+pub const GEAR_LAYOUT_PLAN: f64 = 1.25;
+
+/// A blanket's piece of gear `offset` (raw units as authored on `GEAR_LAYOUT_PLAN`)
+/// from its site: the raw point whose `plan` stands that many physical metres away.
+pub fn gear_raw(site: [f64; 2], offset: [f64; 2]) -> [f64; 2] {
+    let k = GEAR_LAYOUT_PLAN / eo_data::groundscale::scale();
+    [site[0] + offset[0] * k, site[1] + offset[1] * k]
+}
+
 #[inline]
 fn plan(raw: [f64; 2]) -> [f64; 2] {
     eo_data::groundscale::plan(raw)
@@ -1138,7 +1150,7 @@ pub fn build(ground: &dyn Fn(f64, f64) -> f64) -> DoloresLife {
             } else {
                 (1.30, -0.55, 0.55) // B9-sw-tent-small: compact downslope terracotta shade
             };
-            emit_sun_shade_tent(&mut tents, &mut metal, [site.raw[0] + ox, site.raw[1] + oz], tent_yaw, site.shade, ground);
+            emit_sun_shade_tent(&mut tents, &mut metal, gear_raw(site.raw, [ox, oz]), tent_yaw, site.shade, ground);
         }
 
         if site.bikes == 1 {
@@ -1146,7 +1158,7 @@ pub fn build(ground: &dyn Fn(f64, f64) -> f64) -> DoloresLife {
             emit_bicycle(
                 &mut metal,
                 &mut rubber,
-                [site.raw[0] - 2.45, site.raw[1] + 0.85],
+                gear_raw(site.raw, [-2.45, 0.85]),
                 0.55,
                 srgb_hex(0x2f5a5c), // muted SF sea-teal steel road bike
                 true,
@@ -1155,7 +1167,7 @@ pub fn build(ground: &dyn Fn(f64, f64) -> f64) -> DoloresLife {
             emit_bicycle(
                 &mut metal,
                 &mut rubber,
-                [site.raw[0] - 2.15, site.raw[1] + 2.35],
+                gear_raw(site.raw, [-2.15, 2.35]),
                 1.08,
                 srgb_hex(0x9fa6ab), // brushed silver alloy commuter
                 true,

@@ -1,0 +1,20 @@
+sf-lot-survey.json.gz - How San Francisco's surface car parks are laid out, measured from the stalls
+OpenStreetMap maps one by one
+
+Contains information from OpenStreetMap, which is made available here under the
+Open Database License (ODbL) 1.0: https://opendatacommons.org/licenses/odbl/1-0/
+© OpenStreetMap contributors - https://www.openstreetmap.org/copyright
+
+Inputs (both Derivative Databases of OpenStreetMap in this folder):
+  sf-parking-osm.json.gz  sha256 6ddc11b90e42dcdfe2dbf5d18a53e4d8e8083c1bf8a3075ba923d6033926fbe2
+  sf-lots-parks.json.gz   sha256 c790343c892594a51f0e426dcd45d6fc27826251abb923e9b41ddb31fd4b5d69
+Produced by:   scripts/world-data/build-sf-lot-survey.py (sf-lot-survey-v1)
+Output sha256: ba27710f40698c71c7bf6ef3407e1ab28562c0d06489517eb696aaa1bcfe830f (sf-lot-survey.json.gz)
+
+Measured: 2420 single four-corner stalls; 45 car parks hold mapped stalls.
+  90 degrees: 2034 stalls (1579 facing a row across an aisle); aisle [6.08, 6.941, 8.822], depth [5.007, 5.102, 5.429], spacing [2.512, 2.566, 2.599] (m, quartiles)
+  60 degrees: 247 stalls (148 facing a row across an aisle); aisle [5.235, 5.393, 6.326], depth [5.106, 5.308, 5.418], spacing [2.882, 2.912, 3.002] (m, quartiles)
+  45 degrees: 139 stalls (108 facing a row across an aisle); aisle [5.896, 6.028, 6.147], depth [4.247, 4.413, 4.586], spacing [3.36, 3.487, 3.607] (m, quartiles)
+Method: see the builder's docstring. Mapped stalls are traced from imagery by volunteers, so a single
+stall can be off by tens of centimetres; the quartiles, not single stalls, are what the game reads.
+No names are carried. Any public use must keep this attribution and share derivative databases under the ODbL.

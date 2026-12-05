@@ -51,8 +51,23 @@ const FG_SCREEN_COL: vec3<f32> = vec3<f32>(0.09, 0.09, 0.10);
 const FG_SCREEN_OPEN: f32 = 0.14;
 // a pane's tilt out of the wall's plane about each axis, and an insulating
 // unit's bow at its edges, radians (~0.8 and ~0.6 degrees at most).
+// sf:WINDOW_GLASS-
 const FG_TILT: f32 = 0.014;
 const FG_BOW: f32 = 0.011;
+// sf:end
+// sf:WINDOW_GLASS+
+// (`--window-glass`) as glazing is set: a pane within about 1/8 in over 5 ft of its neighbours'
+// plane (~0.13 degree; glazing tolerances, INFERRED), so a curtain wall reflects its street as
+// one picture broken at the joints, not a jumble of pane-sized pieces (at 0.8 degree each pane's
+// picture jumped 1-3 m on a facade 50 m away: the canyon's checker); a sealed unit's pillow bow,
+// 1-3 mm at the centre of a 1.5 m unit (~0.2 degree at its edges, INFERRED from IGU deflection
+// under temperature and barometric change); and a tempered sheet's roller wave, ~0.05 mm over a
+// 300 mm period (~0.06 degree; ASTM C1048 allows more, INFERRED).
+const FG_TILT: f32 = 0.0022;
+const FG_BOW: f32 = 0.0040;
+const WG_WAVE_SLOPE: f32 = 0.0011;
+const WG_WAVE_M: f32 = 0.30;
+// sf:end
 // float glass's own roughness, before per-pane variation and the dirt film (weathering.wgsl `wx_glass`).
 const FG_ROUGH: f32 = 0.04;
 // per-pane roughness and tint variation set by `rm_pane_normal` (`--facade-glass`):
@@ -60,6 +75,54 @@ const FG_ROUGH: f32 = 0.04;
 var<private> fg_pane_var: vec2<f32> = vec2<f32>(0.04, 0.0);
 // how much of the kit glass's colour (hue only) the room and its light take through the pane.
 const FG_GLASS_TINT: f32 = 0.25;
+// sf:WINDOW_GLASS+
+// (`--window-glass`) the film on old glass: city grime, rain-carried dust held along the bottom rail
+// and the corners, faint run-off streaks from the head, some panes cleaned lately. Its share (0..1)
+// at the fragment, set by `rm_pane_normal` and `rm_blender_pane_normal`; look_light.wgsl takes up
+// to WG_FILM_REFL of the pane's reflection off by it (a dirty pane is a hazier, weaker mirror) and
+// the room's pane adds the light the film scatters (WG_FILM_ALBEDO, a few per cent diffuse for a
+// dust film, INFERRED from soiled-glazing haze measurements of 2-10 %).
+var<private> wg_dirt: f32 = 0.0;
+// 1 on a home's window: the city's flats and houses keep their single-glazed sashes (two faces,
+// ~8 % at normal incidence, not a sealed unit's four); look_light.wgsl weighs its reflection so.
+var<private> wg_single: f32 = 0.0;
+const WG_FILM_REFL: f32 = 0.42;
+const WG_FILM_ALBEDO: f32 = 0.055;
+
+fn wg_vnoise(p: vec2<f32>) -> f32 {
+    let i = floor(p);
+    let f = p - i;
+    let u = f * f * (3.0 - 2.0 * f);
+    let a = fract(sin(dot(i, vec2<f32>(127.1, 311.7))) * 43758.5453);
+    let b = fract(sin(dot(i + vec2<f32>(1.0, 0.0), vec2<f32>(127.1, 311.7))) * 43758.5453);
+    let c = fract(sin(dot(i + vec2<f32>(0.0, 1.0), vec2<f32>(127.1, 311.7))) * 43758.5453);
+    let d = fract(sin(dot(i + vec2<f32>(1.0, 1.0), vec2<f32>(127.1, 311.7))) * 43758.5453);
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+// the film's share at `a` (m along the facade) and `y` (m up) on a pane cell's `q` (0..1 across,
+// 0..1 up) of `cs` metres, the pane's roll `h`, the building's wear `wear`, a pixel's footprint `fp` (m)
+fn wg_film(a: f32, y: f32, q: vec2<f32>, cs: vec2<f32>, h: f32, wear: f32, fp: f32) -> f32 {
+    let uv = vec2<f32>(a, y);
+    let blot = wg_vnoise(uv * 1.6 + h * 37.0) * 0.6 + wg_vnoise(uv * 4.1 + h * 11.0) * 0.4;
+    let foot = 1.0 - rm_ss(0.0, min(0.28, 0.45 / max(cs.y, 0.3)), q.y);
+    let rim_m = min(min(q.x, 1.0 - q.x) * cs.x, min(q.y, 1.0 - q.y) * cs.y);
+    let rim = 1.0 - rm_ss(0.0, 0.07, rim_m);
+    let streak = rm_filtered(wg_vnoise(vec2<f32>(a * 7.0, y * 0.55) + h * 5.0), 0.5, fp, 0.14) * rm_ss(0.25, 1.0, q.y);
+    let cleaned = select(1.0, 0.35, fract(h * 7.31) < 0.18);
+    let dirt = ((0.22 + 0.78 * wear) * (0.30 + 0.70 * blot) + 0.38 * foot + 0.22 * rim + 0.16 * streak) * cleaned;
+    return clamp(dirt, 0.0, 1.0);
+}
+// sf:end
+// sf:WINDOW_GLASS&WINDOW_SUNLIGHT+
+// (`--window-glass`) the radiance the film (`wg_dirt`) scatters: the sky and the sun on the pane
+// (`rm_ws_begin_pane`'s), diffusely, and the sun's forward scatter when it grazes the glass
+fn wg_film_light(n: vec3<f32>) -> vec3<f32> {
+    let cos_sun = max(rm_ws_sun_in.z, 0.0);
+    let e = rm_ws_sky_irr + look.key.xyz * (rm_ws_sun_vis * cos_sun);
+    return e * (wg_dirt * WG_FILM_ALBEDO / LK_PI);
+}
+// sf:end
 // (`--facade-glass`) a lit room's lamp by its colour temperature, seen by an
 // eye adapted to the street's 3000 K lamps and the lit rooms round it (white
 // at FG_NIGHT_WHITE_K): homes mostly warm (2300-3400 K, incandescent and warm
@@ -165,6 +228,25 @@ fn rm_double_fresnel(cos_t: f32) -> f32 {
 fn rm_atlas_lamp_tint(seed: f32, office: f32, shop: f32, lobby: bool) -> vec3<f32> {
     let roll = rm_h(seed, 54.0);
     let sub = rm_h(seed, 55.0);
+// sf:WINDOW_GLASS+
+    // (`--window-glass`) lamps by use as the street sees them (FG_NIGHT_WHITE_K white): homes
+    // 2700-3000 K incandescent and warm LED mostly, some 3500 K, a few 4000 K kitchens; offices
+    // 3500-4000 K fluorescent and LED panels with warm 3000 K suites; shops and lobbies 3000-3500 K
+    // (IES Lighting Handbook 10th ed. practice by use, INFERRED shares), never the saturated
+    // emerald, coral or sapphire panels a lamp does not make.
+    var wg_k = mix(2700.0, 3000.0, sub);
+    if (lobby) {
+        wg_k = select(mix(3500.0, 4000.0, sub), mix(2800.0, 3100.0, sub), roll < 0.6);
+    } else if (shop > 0.5) {
+        wg_k = select(select(mix(3800.0, 4100.0, sub), mix(3300.0, 3600.0, sub), roll < 0.85), mix(2900.0, 3100.0, sub), roll < 0.55);
+    } else if (office > 0.5) {
+        wg_k = select(select(mix(4000.0, 4300.0, sub), mix(2900.0, 3200.0, sub), roll < 0.90), mix(3500.0, 4000.0, sub), roll < 0.70);
+    } else {
+        wg_k = select(select(mix(3900.0, 4200.0, sub), mix(3300.0, 3600.0, sub), roll < 0.88), mix(2650.0, 3000.0, sub), roll < 0.62);
+    }
+    return mix(vec3<f32>(1.0), fg_lamp(wg_k), 0.88);
+// sf:end
+// sf:WINDOW_GLASS-
     if (SF_AAA_DETAIL) {
         if (lobby) {
             if (roll < 0.56) {
@@ -218,6 +300,7 @@ fn rm_atlas_lamp_tint(seed: f32, office: f32, shop: f32, lobby: bool) -> vec3<f3
     // Residential: mostly cozy 2700-3250 K incandescent/warm LED, occasional 4100 K neutral study/kitchen
     let k = select(mix(2700.0, 3300.0, sub), mix(3800.0, 4400.0, sub), roll > 0.84);
     return mix(vec3<f32>(1.0), fg_lamp(k), 0.68);
+// sf:end
 }
 
 // (`SF_AAA_DETAIL`) Ray-marched 3D recessed architectural window reveal (jambs, head soffit, sloped sill)
@@ -999,7 +1082,12 @@ fn rm_hybrid_room(
     local: vec2<f32>,
     size: vec2<f32>,
     dir: vec3<f32>,
+// sf:HYBRID_ROOMS&!WINDOW_GLASS+
     seed: f32,
+// sf:HYBRID_ROOMS+
+// sf:HYBRID_ROOMS&WINDOW_GLASS+
+    seed_in: f32,
+// sf:HYBRID_ROOMS+
     shop: f32,
     office: f32,
     is_ground: bool,
@@ -1012,6 +1100,11 @@ fn rm_hybrid_room(
     shop_rad: vec3<f32>,
     forced_room: i32,
 ) -> RmOut {
+// sf:HYBRID_ROOMS&WINDOW_GLASS+
+    // (`--window-glass`) an office floor's tenant zone (`rm_office_floor` sets `wg_zone_seed`): one
+    // room, depth, blind and lamp along the zone, each 3 m cell only mirrored on its own
+    let seed = select(seed_in, wg_zone_seed, wg_zone_seed >= 0.0);
+// sf:HYBRID_ROOMS+
     var o: RmOut;
     let W = max(size.x, 0.12);
     let H = max(size.y, 0.12);
@@ -1038,7 +1131,12 @@ fn rm_hybrid_room(
     }
     let layer0 = room_i * 2i;
     let layer1 = layer0 + 1i;
+// sf:HYBRID_ROOMS&!WINDOW_GLASS+
     let flip_x = rm_h(seed, 56.0) > 0.5;
+// sf:HYBRID_ROOMS+
+// sf:HYBRID_ROOMS&WINDOW_GLASS+
+    let flip_x = rm_h(seed_in, 56.0) > 0.5;
+// sf:HYBRID_ROOMS+
     let is_res_home = shop < 0.5 && office < 0.5 && !lobby;
 
     // 3D room box bounds in window-local coordinates (metres)
@@ -1103,6 +1201,21 @@ fn rm_hybrid_room(
     var acc_day_self = 0.0;
     var acc_alb = vec3<f32>(0.0);
     var acc_a = 0.0;
+// sf:HYBRID_ROOMS&WINDOW_GLASS+
+    // (`--window-glass`) a lamp in a home or a shop (offices keep their troffers, the atlas's):
+    // a table or floor lamp's shade at 1.0-1.5 m, or a pendant 0.55 m under the ceiling, somewhere
+    // across the room and 35-85 % of the way to the back; its pool on the walls and furniture
+    // round it, its shade seen where the eye's ray passes it (and the cards in front do not hide it)
+    let wg_lk = rm_h(seed, 82.0);
+    let wg_has_lamp = office < 0.5 && !lobby && wg_lk < select(0.72, 0.45, shop > 0.5);
+    let wg_lamp = vec3<f32>(
+        mix(-0.6 * pad_x, W + 0.6 * pad_x, rm_h(seed, 83.0)),
+        select(floor_y + mix(1.0, 1.5, rm_h(seed, 84.0)), ceil_y - 0.55, wg_lk < 0.22),
+        depth * mix(0.35, 0.85, rm_h(seed, 85.0)),
+    );
+    var wg_hide = 0.0;
+    var wg_cov = 0.0;
+// sf:HYBRID_ROOMS+
 
     for (var ci = 0; ci < 3; ci = ci + 1) {
         if (acc_a > 0.96) {
@@ -1153,6 +1266,11 @@ fn rm_hybrid_room(
         acc_day_self = acc_day_self + cn.a * day_self_scale * w;
         acc_alb = acc_alb + cc.rgb * mix(0.94, 0.50, sqrt(zf)) * w;
         acc_a = acc_a + w;
+// sf:HYBRID_ROOMS&WINDOW_GLASS+
+        if (zc < wg_lamp.z) {
+            wg_hide = wg_hide + w;
+        }
+// sf:HYBRID_ROOMS+
     }
 
     // 5-Wall Shell sampling (skipped cleanly when foreground cards already occluded > 96%)
@@ -1215,7 +1333,17 @@ fn rm_hybrid_room(
             vec3<f32>(px, py, pz), n_shell, v_room, shell_c.rgb, shell_n.b,
             W, H, depth, blind_drop, blind_venetian, curt_lr, has_sash, tv_in,
         );
+// sf:HYBRID_ROOMS&!WINDOW_GLASS+
         let s_night = shell_c.rgb * (0.08 + shell_n.a * 1.65) + vec3<f32>(shell_c.a * fix_gain);
+// sf:HYBRID_ROOMS&WINDOW_GLASS+
+        var s_night = shell_c.rgb * (0.08 + shell_n.a * 1.65) + vec3<f32>(shell_c.a * fix_gain);
+        if (wg_has_lamp) {
+            let to_l = wg_lamp - vec3<f32>(px, py, pz);
+            let d2 = dot(to_l, to_l);
+            let facing = 0.35 + 0.65 * max(dot(n_shell, to_l * inverseSqrt(max(d2, 1e-4))), 0.0);
+            s_night = s_night + shell_c.rgb * (2.4 * facing / (1.0 + d2 / 0.7));
+        }
+// sf:HYBRID_ROOMS+
         let rem = 1.0 - acc_a;
         ws_rad = ws_rad + s_day * rem;
         night_col = night_col + s_night * rem;
@@ -1294,6 +1422,9 @@ fn rm_hybrid_room(
                 let fold = rm_filtered(sin(cov_xy.x * 16.0 + seed * 37.0) * 0.16 + sin(cov_xy.x * 6.5 + seed * 11.0) * 0.09, 0.0, glass_fp, 0.22) + 0.82;
                 let ccol = mix(mix(vec3<f32>(0.80, 0.75, 0.65), vec3<f32>(0.48, 0.24, 0.20), step(0.64, rm_h(seed, 33.0))), vec3<f32>(0.28, 0.36, 0.46), step(0.84, rm_h(seed, 33.0)));
                 radiance = mix(radiance, ccol * fold * light_rad * 0.48 + radiance * 0.12, c_edge);
+// sf:HYBRID_ROOMS&WINDOW_GLASS+
+                wg_cov = c_edge;
+// sf:HYBRID_ROOMS+
                 day_room = mix(day_room, ccol * fold * 0.24, c_edge);
                 ws_rad = mix(ws_rad, (ccol * fold / LK_PI) * ws_cov_e * 0.82, c_edge);
             }
@@ -1304,12 +1435,18 @@ fn rm_hybrid_room(
                 let gap = rm_filtered(rm_ss(0.72, 0.84, slat), 0.20, glass_fp, 0.044) * detail;
                 let bcol = mix(vec3<f32>(0.78, 0.75, 0.68), vec3<f32>(0.48, 0.35, 0.22), step(0.68, rm_h(seed, 36.0)));
                 radiance = mix(radiance, mix(bcol * light_rad * 0.42, radiance * 0.72, gap), covered);
+// sf:HYBRID_ROOMS&WINDOW_GLASS+
+                wg_cov = covered * (1.0 - gap);
+// sf:HYBRID_ROOMS+
                 day_room = mix(day_room, mix(bcol * 0.25, day_room * 0.58, gap), covered);
                 ws_rad = mix(ws_rad, mix((bcol / LK_PI) * ws_cov_e * 0.80, ws_rad * 0.72, gap), covered);
             }
         } else if (style < 0.62) {
             let fold = rm_filtered(sin(cov_xy.x * 19.0 + seed * 23.0) * 0.09, 0.0, glass_fp, 0.18) + 0.92;
             radiance = radiance * 0.55 + light_rad * vec3<f32>(0.26, 0.25, 0.23) * fold;
+// sf:HYBRID_ROOMS&WINDOW_GLASS+
+            wg_cov = 0.8;
+// sf:HYBRID_ROOMS+
             day_room = day_room * 0.55 + vec3<f32>(0.085, 0.082, 0.076) * fold;
             ws_rad = ws_rad * 0.52 + (vec3<f32>(0.78, 0.76, 0.72) * fold / LK_PI) * ws_cov_e * 0.34;
         }
@@ -1350,6 +1487,33 @@ fn rm_hybrid_room(
         let over = h_peak / shop_cap;
         radiance = radiance * pow(1.0 + over * over * over, -1.0 / 3.0);
     }
+// sf:HYBRID_ROOMS&WINDOW_GLASS+
+    // (`--window-glass`) lit rooms are not one brightness: a home's from one dim lamp to every
+    // ceiling light on (-1.6..+0.9 EV, its own roll), an office zone's from a dimmed run to a bright
+    // one (-0.7..+0.6 EV, the zone's roll), so a street's windows spread over 2-3 stops (INFERRED
+    // from night photographs of lit facades); the roll-off above keeps only a bright room's highlights.
+    let wg_ev = select(mix(-1.6, 0.9, rm_h(seed, 81.0)), mix(-0.7, 0.6, rm_h(seed, 81.0)), office > 0.5 || lobby);
+    if (!use_shop_light) {
+        radiance = radiance * exp2(wg_ev) * 1.35;
+    }
+    if (wg_has_lamp) {
+        // the shade the eye's ray passes nearest: a lit fabric shade, ~0.17 m round, ~8x the room's
+        // walls (a 60 W-equivalent lamp's shade reads 1-3 kcd/m2 against 50-150 cd/m2 walls, INFERRED)
+        let ro = vec3<f32>(local.x, local.y, 0.0);
+        let rd = vec3<f32>(along, up, into);
+        let tl = dot(wg_lamp - ro, rd) / max(dot(rd, rd), 1e-5);
+        if (tl > 0.0 && tl < t_box) {
+            let dp = length(ro + rd * tl - wg_lamp);
+            let shade = 1.0 - rm_ss(0.12, 0.19, dp);
+            let halo = exp(-dp * dp / 0.09) * 0.22;
+            let warm = mix(vec3<f32>(1.0), lamp_tint, 0.6) * vec3<f32>(1.0, 0.86, 0.66);
+            // a curtain, blind or sheer between: the lamp is a glow on the fabric, not a shade (curtains glow)
+            let fabric = exp(-dp * dp / 0.35) * 1.4;
+            let seen = (shade * 8.0 + halo) * (1.0 - wg_cov) + fabric * wg_cov;
+            radiance = radiance + warm * light_rad * (seen * (1.0 - 0.85 * min(wg_hide, 1.0)) * exp2(0.5 * wg_ev));
+        }
+    }
+// sf:HYBRID_ROOMS+
 
     // Divided-light wood sash bars & meeting rail on residential windows
     var sash = 0.0;
@@ -1394,7 +1558,12 @@ fn rm_hybrid_room(
     if (day_w > 0.01 && (lobby || office > 0.5 || shop > 0.5)) {
         let day_lit_prob = select(select(0.76, 0.88, shop > 0.5), 0.98, lobby);
         let day_on = select(0.0, 1.0, rm_h(seed, 57.0) < day_lit_prob) * select(1.0, 0.0, rm_w5.x > 0.5 && rm_w5.z > 0.5);
+// sf:HYBRID_ROOMS&!WINDOW_GLASS+
         let interior_glow = (day_alb * 0.14 + lamp_tint * day_self * 0.62) * select(select(0.72, 0.90, shop > 0.5), 1.12, lobby);
+// sf:HYBRID_ROOMS&WINDOW_GLASS+
+        // (`--window-glass`) by day a lit room's lamps are a sliver of the daylight: its fixtures read, its walls do not glow
+        let interior_glow = (day_alb * 0.035 + lamp_tint * day_self * 0.48) * select(select(0.72, 0.90, shop > 0.5), 1.12, lobby);
+// sf:HYBRID_ROOMS+
         night_out = night_out + interior_glow * transmit * day_w * day_on * frame_ao;
     }
     o.night = night_out;
@@ -1462,6 +1631,11 @@ var<private> rm_shop_override: vec4<f32>;
 // it) the office floor's lighting zone the room lies in: x the zone's switch
 // roll, y its lamp's roll (colour temperature), z its dimmer roll, w 1 set.
 var<private> rm_office_zone: vec4<f32>;
+// sf:WINDOW_GLASS+
+// (`--window-glass`; `rm_office_floor` sets it for `rm_hybrid_room`, then clears it) the office
+// floor's tenant zone: one room, depth, blind and lamp along it (below 0: none, the room's own).
+var<private> wg_zone_seed: f32 = -1.0;
+// sf:end
 
 /// (`--night-photometry`) An office zone's lamp: lit offices seen from the
 /// street at night are not one neutral white but a tenant's mix: 4000 K
@@ -1584,7 +1758,13 @@ fn rm_office_floor(pos: vec3<f32>, tangent: vec3<f32>, dir: vec3<f32>, local: ve
         let on_a = max(rm_of_zone(face, storey, zi_a, floor_lit_a), OF_EGRESS * 1.4);
         let level_a = mix(0.65, 1.05, rm_h(fract(face * 3.71 + storey * 0.6180339 + zi_a * 0.4142136), 65.0));
         let is_lobby_a = rm_pane_h < 4.5 && size.y >= 2.4;
+// sf:HYBRID_ROOMS&WINDOW_GLASS+
+        wg_zone_seed = fract(face * 7.13 + storey * 0.6180339 + zi_a * 0.4142136);
+// sf:HYBRID_ROOMS+
         var ho = rm_hybrid_room(vec2<f32>(cell_x, max(y0 - OF_SILL, 0.0)), vec2<f32>(cell_w, max(ceil_h - OF_SILL, 1.5)), dir, cseed, 0.0, 1.0, is_lobby_a, distance, on_a, level_a, env, work, -1.0, vec3<f32>(0.0), -1i);
+// sf:HYBRID_ROOMS&WINDOW_GLASS+
+        wg_zone_seed = -1.0;
+// sf:HYBRID_ROOMS+
         let frame_col_a = mix(vec3<f32>(0.08, 0.085, 0.09), vec3<f32>(0.05, 0.06, 0.07), spandrel / max(frame_cov, 1e-3));
         ho.day = mix(ho.day, vec4<f32>(frame_col_a, 1.0), frame_cov);
         ho.night = ho.night * (1.0 - frame_cov);
@@ -2506,6 +2686,11 @@ fn rm_blender_pane_normal(pos: vec3<f32>, ng: vec3<f32>, group: u32) -> vec3<f32
     let seed = fract(sin(fract(f32(group) * 0.0731 + cell.x * 0.1031 + cell.y * 0.13787) * 311.7) * 43758.5453);
     let tx = (rm_h(seed, 53.0) - 0.5) * 2.0 * FG_TILT + q.x * FG_BOW;
     let ty = (rm_h(seed, 54.0) - 0.5) * 2.0 * FG_TILT + q.y * FG_BOW;
+// sf:WINDOW_GLASS+
+    // (`--window-glass`) the film on the authored building's old glass (`wg_film`)
+    let fp_b = length(pos - frame.cam_pos.xyz) * look.rooms_work.y;
+    wg_dirt = wg_film(a, pos.y, q * 0.5 + 0.5, vec2<f32>(pw, ph), seed, 0.6 + 0.3 * rm_h(seed, 55.0), fp_b);
+// sf:end
     return normalize(n + t * tx + u * ty);
 }
 
@@ -2542,6 +2727,9 @@ fn rm_blender_pane(
     let is_office = !is_shop && (bldg_h >= 22.0 || (bldg_h >= 14.5 && rm_h(b_seed, 21.0) < 0.45));
     let shop = select(0.0, 1.0, is_shop);
     let office = select(0.0, 1.0, is_office);
+// sf:WINDOW_GLASS+
+    wg_single = select(0.0, 1.0, !is_shop && !is_office); // (`--window-glass`) a home's old sash: single glazing
+// sf:end
 
     let storey_h = select(select(3.15, 3.65, is_office), select(4.2, select(5.6, 6.6, SF_AAA_DETAIL && bldg_h >= 18.0), room_kind == 2u || (SF_AAA_DETAIL && bldg_h >= 18.0)), is_shop && is_ground);
     let cell_w = select(select(2.35, 2.95, is_office), 3.35, is_shop);
@@ -2618,6 +2806,13 @@ fn rm_blender_pane(
     if (SF_AAA_DETAIL) {
         out.day = vec4<f32>(out.day.xyz * mix(0.48, 1.0, rm_reveal_sun), out.day.w);
     }
+// sf:WINDOW_GLASS&WINDOW_SUNLIGHT+
+    if (rm_ws_active) {
+        // (`--window-glass`) the light the old glass's film scatters toward the eye (`wg_film`)
+        _ = rm_blender_pane_normal(pos, ng, group);
+        out.night = out.night + wg_film_light(n);
+    }
+// sf:end
     return out;
 }
 
@@ -2688,6 +2883,9 @@ fn rm_kit_pane(pane: vec4<f32>, pos: vec3<f32>, ng: vec3<f32>, cam: vec3<f32>, k
     let forced_shop = select(0.0, 1.0, kind == 2u);
     let shop = max(forced_shop, shop_code);
     let office = office_code * (1.0 - forced_shop);
+// sf:WINDOW_GLASS+
+    wg_single = select(0.0, 1.0, shop < 0.5 && office < 0.5); // (`--window-glass`) a home's old sash: single glazing
+// sf:end
     let distance = length(pos - cam);
     let nw = normalize(vec3<f32>(n.x, 0.0, n.z) + vec3<f32>(1e-5, 0.0, 0.0));
     let plane_off = floor(dot(pos.xz, nw.xz) * 0.5 + 0.5);
@@ -2807,6 +3005,13 @@ fn rm_kit_pane(pane: vec4<f32>, pos: vec3<f32>, ng: vec3<f32>, cam: vec3<f32>, k
         // stage W5 (`--street-life`, weathering.wgsl): plants on a flat's sill, a vacant shop's taped paper
         wx_room_life(&r, local, max(size, vec2<f32>(0.05)), dir, seed, shop, office * (1.0 - shop), work.y, distance);
     }
+// sf:WINDOW_GLASS&WINDOW_SUNLIGHT+
+    if (rm_ws_active) {
+        // (`--window-glass`) the light the old glass's film scatters toward the eye (`wg_film`)
+        _ = rm_pane_normal(pane, pos, ng);
+        r.night = r.night + wg_film_light(n);
+    }
+// sf:end
     return r;
 }
 
@@ -2850,10 +3055,29 @@ fn rm_pane_normal(pane: vec4<f32>, pos: vec3<f32>, ng: vec3<f32>) -> vec3<f32> {
     // fade pane-to-pane tilt/bow smoothly as a pane shrinks under a pixel so grazing/far glass stays clean
     let fp = length(pos - frame.cam_pos.xyz) * look.rooms_work.y;
     let keep = 1.0 - rm_ss(0.25 * min(cs.x, cs.y), 0.9 * min(cs.x, cs.y), fp);
+// sf:WINDOW_GLASS-
     let tilt = (vec2<f32>(h1, h2) - 0.5) * (2.0 * FG_TILT);
     let bow = (h3 - 0.5) * (2.0 * FG_BOW);
     let d = (tilt + q * bow) * keep;
     fg_pane_var = vec2<f32>(mix(FG_ROUGH, mix(0.032, 0.072, h4 * h4), keep), (h5 * 2.0 - 1.0) * keep);
+// sf:end
+// sf:WINDOW_GLASS+
+    // (`--window-glass`) the pane's small tilt, its pillow (a sealed unit bulges outward more
+    // often than in: the slope grows from its centre to its edges, less along an edge's middle
+    // than at its corners' diagonals), and its roller wave across the sheet (crests along the
+    // rollers, horizontal as most sheets are hung), fading as the wave shrinks under a pixel.
+    let tilt = (vec2<f32>(h1, h2) - 0.5) * (2.0 * FG_TILT);
+    let bow = (h3 * 1.3 - 0.3) * FG_BOW;
+    let pillow = vec2<f32>(q.x * (1.0 - 0.45 * q.y * q.y), q.y * (1.0 - 0.45 * q.x * q.x)) * bow;
+    let ly = local.y - ci.y * cs.y;
+    let wave_keep = 1.0 - rm_ss(0.25 * WG_WAVE_M, 0.8 * WG_WAVE_M, fp);
+    let wave = WG_WAVE_SLOPE * sin(6.2831853 * (ly / WG_WAVE_M + h4)) * wave_keep;
+    let d = (tilt + pillow + vec2<f32>(0.0, wave)) * keep;
+    fg_pane_var = vec2<f32>(mix(FG_ROUGH, mix(0.024, 0.058, h4 * h4), keep), (h5 * 2.0 - 1.0) * keep);
+    // the film: the building's wear from the nearest kit wear we hold (none here: the pane's own roll
+    // stands in, most glass in the city is not new)
+    wg_dirt = wg_film(dot(pos, tangent), pos.y, q * 0.5 + 0.5, cs, h1, 0.35 + 0.5 * h5, fp);
+// sf:end
     return normalize(n + tangent * d.x + vec3<f32>(0.0, d.y, 0.0));
 }
 

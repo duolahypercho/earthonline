@@ -52,6 +52,8 @@ fn main() {
     eo_kit::archetypes::stucco_row::set_variety(on("EO_EXPORT_STUCCO_VARIETY"));
     eo_kit::wall_paint::set_palette_v2(on("EO_EXPORT_PALETTE_V2"));
     eprintln!("stucco variety {}, palette v2 {}", eo_kit::archetypes::stucco_row::variety(), eo_kit::wall_paint::palette_v2());
+    // EO_EXPORT_KIT_RELIEF=1 (`--kit-relief`)
+    eo_kit::relief::set_enabled(on("EO_EXPORT_KIT_RELIEF"));
     // look development: EO_EXPORT_STYLES="tract-storybook:1,interwar:0,..." makes every stucco
     // row take these (style, pitched roof) pairs in turn by seed (stucco_row::set_style_override)
     if let Ok(v) = std::env::var("EO_EXPORT_STYLES") {

@@ -95,8 +95,9 @@ fn a_car_on_a_deck_lane_stands_on_the_deck_and_a_car_under_it_on_the_street() {
     let c = city();
     let sw = &*c.structures;
     let ground = Ground::Street(c.streets.clone());
-    // James Lick Freeway over Cortland Avenue (sf-seg-2069; stage A4's walker point).
-    let (x, z) = (1239.0, 5301.7);
+    // James Lick Freeway over Cortland Avenue (sf-seg-2069): the deck's middle along Cortland,
+    // surveyed (the deck spans 998-1021 m east at 1:1, 1247-1276 m on the 1.25 plan).
+    let [x, z] = eo_data::groundscale::plan([1009.7, 4241.36]);
     let decks = sw.decks_at(x, z);
     let (level, deck) = *decks.iter().find(|(l, _)| *l >= 1).expect("a deck over the street");
     let street = ground.y(x, z);

@@ -950,6 +950,8 @@ struct State {
     /// from which a reading counts as the new view's (its first snaps the adaptation).
     meter_snap_after: Option<u32>,
     interior_meter: Option<crate::interior_meter::InteriorMeter>,
+    /// (`--subway-art`, `set_station`) an underground station's camera zone.
+    station: Option<StationZone>,
     exterior_camera: Option<crate::interior_meter::ExteriorCamera>,
     frame_bloom: bool,
     /// the uniform's bloom terms this frame (`bloom_terms`).
@@ -1003,6 +1005,10 @@ struct State {
     /// lamps are lit by day too). None and false without tunnels.
     bore_depth: Option<f64>,
     tunnel_lamps: bool,
+    /// (water-look, `--dive-meter`, `set_dive`) the eye is under the water: the
+    /// exposure is the in-air card's, the dive's own meter (underwater.wgsl
+    /// `uw_meter`) the rest; false without the switch.
+    dive: bool,
     /// Whether any local light is lit this frame (street lamps, vehicle lamps or
     /// a bore's lamps, with the lights on): the lit fog has nothing to scatter otherwise.
     lights_live: bool,
@@ -1035,6 +1041,9 @@ struct State {
     /// (`--supermarket`) `shops` holds the market's practicals (a light open all day aimed
     /// down: shop_lights.rs `is_interior`), lit and gathered without `--shop-light`.
     has_interior_shops: bool,
+    /// (`--garage-lights`) `shops` holds the garages' luminaires (garage_lights.rs `ENTRY_KIND`):
+    /// gathered with or without the shop windows', lit at all hours.
+    has_garage_lights: bool,
 }
 
 impl State {
@@ -1844,6 +1853,7 @@ impl SkyGpu {
                 meter_snap_after: None,
                 interior_meter: None,
                 exterior_camera: None,
+                station: None,
                 frame_bloom: false,
                 bloom_terms: [0.0; 4],
                 meter_floor: 0,
@@ -1871,6 +1881,7 @@ impl SkyGpu {
                 smooth: false,
                 bore_depth: None,
                 tunnel_lamps: false,
+                dive: false,
                 lights_live: false,
                 sprites_live: false,
                 shops_live: false,
@@ -1884,6 +1895,7 @@ impl SkyGpu {
                 photo: 0,
                 shops: None,
                 has_interior_shops: false,
+                has_garage_lights: false,
             }),
             bytes,
             reflect: crate::look::shader_features().screen_reflect.then(|| crate::sky_reflect::ReflectPyramid::new(d)),
@@ -1950,6 +1962,16 @@ impl SkyGpu {
         let mut s = self.state.lock().unwrap();
         s.bore_depth = depth;
         s.tunnel_lamps = tunnel_lamps;
+    }
+
+    /// (water-look, `--dive-meter`; Renderer::update, before the look's update)
+    /// whether the eye is under the water. While it is, the exposure's target
+    /// is the in-air incident card's (no meter: the scene meter would read the
+    /// opaque frame before the water, lit as in air, which the submerged pass
+    /// replaces; the dome meter the sky the eye cannot see), and the
+    /// submerged pass meters its own modelled light (underwater.wgsl `uw_meter`).
+    pub fn set_dive(&self, submerged: bool) {
+        self.state.lock().unwrap().dive = submerged;
     }
 
     /// the atmosphere tables for other passes: (sky view, transmittance),
@@ -2031,6 +2053,13 @@ impl SkyGpu {
     }
 
     /// Register the glazed enclosure used by the camera meter in the playable interior.
+    /// (`--subway-art`) An underground station's camera zone: below the street there the
+    /// camera exposes for the station's own light (`StationZone`).
+    pub fn set_station(&self, zone: StationZone) {
+        crate::lift_car::set_station_zone(Some(zone)); // a car standing in it takes its scale (lift_car.rs)
+        self.state.lock().unwrap().station = Some(zone);
+    }
+
     pub fn set_interior_meter(&self, meter: crate::interior_meter::InteriorMeter) {
         self.state.lock().unwrap().interior_meter = Some(meter);
     }
@@ -2296,6 +2325,7 @@ impl SkyGpu {
     pub fn set_shop_lights(&self, queue: &wgpu::Queue, lights: &[crate::shop_lights::GpuShopLight]) {
         let mut s = self.state.lock().unwrap();
         s.has_interior_shops = lights.iter().any(crate::shop_lights::is_interior);
+        s.has_garage_lights = lights.iter().any(|l| l.kind == crate::garage_lights::ENTRY_KIND || l.kind == crate::garage_lights::DECK_ENTRY_KIND);
         s.shops = (!lights.is_empty()).then(|| {
             let b = self.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("sky-shop-lights"),
@@ -2431,7 +2461,9 @@ impl SkyGpu {
             (d, zone, t, full)
         });
         let mut meter_had_reading = false;
-        let meter = if o.meter && let Some((reading, shoulder)) = &scene {
+        let meter = if s.dive {
+            1.0
+        } else if o.meter && let Some((reading, shoulder)) = &scene {
             // the scene meter: a reading of this view (taken after the last cut or
             // turn) sets the exposure; its first snaps the adaptation (a new shot).
             // (`--smooth-time`: only a camera cut, as below; `step_smooth` converges.)
@@ -2532,6 +2564,12 @@ impl SkyGpu {
                 ordinary = terms.exposure_target * crate::structures::bore_exposure_in_zone(f, terms, meter, d, zone);
             }
         }
+        // (`--subway-art`) under the street in a station: its own exposure, the meter giving way down the stairs.
+        if let Some(z) = &s.station {
+            ordinary = z.target(cam.eye, ordinary);
+        }
+        // inside a lift car: the camera adapts to the car's own light (lift_car.rs; none without a finished car)
+        ordinary = crate::lift_car::exposure_target(cam.eye, ordinary, terms.lamp_units_per_lux);
         // the playable house's site camera (`--house-site-camera`): its registered exposure near the house.
         let target = s.exterior_camera.as_ref().filter(|_| o.meter).map_or(ordinary, |camera| {
             let daylight = (1.-terms.nightness)*(1.-terms.weather.profile.overcast);
@@ -2769,7 +2807,7 @@ impl SkyGpu {
         // (`--shop-light`, `--neon-lights`) the shop windows' and glowing neon signs' lights, once
         // placed: lit with the rooms behind kit glass (rooms.rs `drive`'s dusk), at the lamps' units per candela.
         // (`--supermarket`) the market's practicals are gathered with or without `--shop-light`.
-        let shop_n = s.shops.as_ref().filter(|_| (o.shop_light > 0 || o.neon_lights || s.has_interior_shops) && o.lights).map(|(_, n)| *n).unwrap_or(0);
+        let shop_n = s.shops.as_ref().filter(|_| (o.shop_light > 0 || o.neon_lights || s.has_interior_shops || s.has_garage_lights) && o.lights).map(|(_, n)| *n).unwrap_or(0);
         let shop_k = if shop_n > 0 && (o.shop_light > 0 || o.neon_lights) { lamp_k * crate::rooms::drive_ramp(f.model.sun.altitude_deg, f.hour, crate::rooms::dusk_ramp()).0[0] as f64 } else { 0.0 };
         let shop_bits = if shop_n > 0 && o.shop_light > 0 { crate::shop_lights::SKY_SHOPS | if o.shop_light >= 2 { crate::shop_lights::SKY_SHOPS_FAR } else { 0 } } else { 0 };
         // (`--supermarket`) the market's practicals, lit day and night: by day at an indoor
@@ -2791,7 +2829,7 @@ impl SkyGpu {
         // (lighting, `--lit-fog`) any local light lit this frame.
         s.lights_live = lamps_on > 0.0 || veh > 0.0 || bore_units > 0.0 || (o.neon_lights && shop_k > 0.0);
         s.sprites_live = lamps_on > 0.0 || bore_units > 0.0;
-        s.shops_live = shop_k > 0.0 || interior_k > 0.0;
+        s.shops_live = shop_k > 0.0 || interior_k > 0.0 || (shop_n > 0 && s.has_garage_lights);
         s.rain_live = rate > 0.0;
         s.sun_shafts_live = f.model.sun.altitude_deg > -4.0;
         // Trigger a full `cl_shadow` refresh when sun/key direction shifts past ~0.35 deg
@@ -3095,7 +3133,7 @@ impl SkyGpu {
         }
         // (`--shop-light`, `--neon-lights`) the shop windows' & neon signs' lights, after every other (the frame list's cap drops them first).
         // (`--supermarket`) and the market's practicals, with or without the windows'.
-        if let Some((_, n)) = s.shops.as_ref().filter(|(_, n)| *n > 0 && (s.opts.shop_light > 0 || s.opts.neon_lights || s.has_interior_shops)) {
+        if let Some((_, n)) = s.shops.as_ref().filter(|(_, n)| *n > 0 && (s.opts.shop_light > 0 || s.opts.neon_lights || s.has_interior_shops || s.has_garage_lights)) {
             pass.set_pipeline(&self.lights_pipes[4]);
             pass.dispatch_workgroups(n.div_ceil(64), 1, 1);
         }
@@ -4187,5 +4225,63 @@ mod tests {
         let dark_hist = hist_of(&[(-6.5, 1000)]);
         let k_dark = eo_sky::night::scene_meter_bore_v2(f.model.sun.altitude_deg, &dark_hist, bore_t, bore_full_ev);
         assert!(k_dark > 2f64.powf(3.5) && k_dark <= bore_full + 1e-6, "deep dark bore v2 gain {k_dark} vs open-loop {bore_full}");
+    }
+}
+
+/// (`--subway-art`, eo-app station.rs) An underground station's camera zone. Its baked light
+/// is Cycles' (the art's units; draw.wgsl `st_baked_light`), lit by its lamps alone, so the
+/// camera below the street exposes for it as the look-dev renders did (`exposure`: the
+/// absolute exposure, the scene's units to the display's), from the meter's at the street
+/// to the station's `STATION_ADAPT_M` down, inside the station's plan bounds.
+#[derive(Clone, Copy, Debug)]
+pub struct StationZone {
+    /// The station's plan bounds (x, z), world metres.
+    pub min: [f32; 2],
+    pub max: [f32; 2],
+    /// The street datum over the station (the deck's `datum_y`).
+    pub datum_y: f32,
+    pub exposure: f64,
+}
+
+/// How far below the street datum the eye adapts to the station (m): past the stair
+/// top's eye height to about a third of the way down to the concourse. INFERRED.
+pub const STATION_ADAPT_M: f32 = 3.5;
+
+impl StationZone {
+    /// The share of the station's exposure for an eye at `eye` (0 at the street or outside the plan).
+    pub fn weight(&self, eye: glam::Vec3) -> f64 {
+        if eye.x < self.min[0] || eye.x > self.max[0] || eye.z < self.min[1] || eye.z > self.max[1] {
+            return 0.0;
+        }
+        let depth = self.datum_y - eye.y;
+        let t = ((depth - 0.5) / (STATION_ADAPT_M - 0.5)).clamp(0.0, 1.0);
+        f64::from(t * t * (3.0 - 2.0 * t))
+    }
+
+    /// The exposure target for `eye`, `ordinary` (the meter's) blended to the station's in log.
+    pub fn target(&self, eye: glam::Vec3, ordinary: f64) -> f64 {
+        let w = self.weight(eye);
+        if w <= 0.0 || ordinary <= 0.0 {
+            return ordinary;
+        }
+        ordinary * (self.exposure / ordinary).powf(w)
+    }
+}
+
+#[cfg(test)]
+mod station_zone_tests {
+    use super::*;
+
+    #[test]
+    fn the_station_exposes_below_the_street_and_not_above_it() {
+        let z = StationZone { min: [0.0, 0.0], max: [200.0, 30.0], datum_y: 2.4, exposure: 0.8 };
+        let street = glam::Vec3::new(100.0, 2.4 + 1.7, 10.0);
+        assert_eq!(z.target(street, 1e-4), 1e-4, "the street's meter at the street");
+        let concourse = glam::Vec3::new(100.0, 2.4 - 5.9 + 1.7, 10.0);
+        assert!((z.target(concourse, 1e-4) - 0.8).abs() < 1e-9, "the station's on the concourse");
+        let outside = glam::Vec3::new(-10.0, -3.0, 10.0);
+        assert_eq!(z.target(outside, 1e-4), 1e-4, "outside the plan: as before");
+        let mid = z.target(glam::Vec3::new(100.0, 2.4 - 2.0, 10.0), 1e-4);
+        assert!(mid > 1e-4 && mid < 0.8, "down the stair: between ({mid})");
     }
 }

@@ -28,6 +28,84 @@ pub fn set_tram_tracks(on: bool) {
     TRAM_TRACKS.store(on, Ordering::Relaxed);
 }
 
+static RAIL_TUNNEL_FILTER: AtomicBool = AtomicBool::new(true);
+static SUBWAY: AtomicBool = AtomicBool::new(false);
+
+/// The underground stations (subway_deck.rs: Embarcadero's walkable
+/// blockout, its stairwells opened in the sidewalk; `--subway`, opt-in until
+/// matched captures and the visual gate pass; off: no station, as before).
+/// A world switch: the client and the server must agree.
+pub fn subway() -> bool {
+    SUBWAY.load(Ordering::Relaxed)
+}
+
+pub fn set_subway(on: bool) {
+    SUBWAY.store(on, Ordering::Relaxed);
+}
+
+/// (`--subway`) The street wells lit by the sky they see through their openings (the deck's sky bake, subway_well.rs);
+/// off (`--no-well-daylight`): no bake, the wells' surfaces lit as open ground.
+static WELL_DAYLIGHT: AtomicBool = AtomicBool::new(true);
+
+pub fn well_daylight() -> bool {
+    WELL_DAYLIGHT.load(Ordering::Relaxed)
+}
+
+pub fn set_well_daylight(on: bool) {
+    WELL_DAYLIGHT.store(on, Ordering::Relaxed);
+}
+
+/// (`--subway`) The escalators run (subway_well.rs `Well::conveyor`): their belts carry a body standing on them and
+/// the city's vertex shader runs their steps; off (`--no-running-escalators`): still, as before.
+static RUNNING_ESCALATORS: AtomicBool = AtomicBool::new(true);
+
+pub fn running_escalators() -> bool {
+    RUNNING_ESCALATORS.load(Ordering::Relaxed)
+}
+
+pub fn set_running_escalators(on: bool) {
+    RUNNING_ESCALATORS.store(on, Ordering::Relaxed);
+}
+
+/// A lift car finished inside as a transit lift's is (lift_car.rs: panels, handrails, operating panel, lit
+/// ceiling, studded floor, drawn by eo-render's lift finishes); off (`--no-lift-interior`): the plain car, as before.
+static LIFT_INTERIOR: AtomicBool = AtomicBool::new(true);
+
+pub fn lift_interior() -> bool {
+    LIFT_INTERIOR.load(Ordering::Relaxed)
+}
+
+pub fn set_lift_interior(on: bool) {
+    LIFT_INTERIOR.store(on, Ordering::Relaxed);
+}
+
+static SUBWAY_ART: AtomicBool = AtomicBool::new(false);
+
+/// The stations drawn as their baked art (eo-app `--subway-art`, with
+/// `--subway`: station.rs loads the Blender model public/assets/stations/),
+/// so the deck draws only what the art leaves out, its street entrances
+/// (`subway_deck::build`). Drawing only: the walk, the barriers and the
+/// layout are the same either way.
+pub fn subway_art() -> bool {
+    SUBWAY_ART.load(Ordering::Relaxed)
+}
+
+pub fn set_subway_art(on: bool) {
+    SUBWAY_ART.store(on, Ordering::Relaxed);
+}
+
+/// The corridor's street rails leave out the rail ways that run underground
+/// (tram.rs, data/sf-rail-tunnels.json: the Central Subway under
+/// Stockton Street and the Muni Metro under Market Street and The Embarcadero)
+/// (`--no-rail-tunnel-filter`: drawn in the street with the rest, as before).
+pub fn rail_tunnel_filter() -> bool {
+    RAIL_TUNNEL_FILTER.load(Ordering::Relaxed)
+}
+
+pub fn set_rail_tunnel_filter(on: bool) {
+    RAIL_TUNNEL_FILTER.store(on, Ordering::Relaxed);
+}
+
 /// The guard rail on the Embarcadero's quay wall (waterfront.rs `quay_railing`; `--no-quay-railing`: none, as before).
 pub fn quay_railing() -> bool {
     QUAY_RAILING.load(Ordering::Relaxed)

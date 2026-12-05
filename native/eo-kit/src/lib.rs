@@ -32,6 +32,7 @@ pub mod lod;
 pub mod mesh;
 pub mod pipeline;
 pub mod presidio; // the Presidio and GGNRA rule (off-white walls, red tile roofs)
+pub mod relief; // kit building relief (`--kit-relief`): roof plant as equipment, flashing, copings with drips and bevels
 pub mod rng;
 pub mod roof_measured; // roof finishes tinted to the measured aerial colour
 pub mod roof_plant;
@@ -40,13 +41,26 @@ pub mod shop_ground;
 pub mod street;
 pub mod tenancy;
 pub mod typology; // the window module and a tower's facade system per building
+pub mod garages; // (`--garage-structures`) the city's multi-storey garages as open-deck parking structures
 pub mod wall_paint; // the wall paint per building on a neutral primer
 
 /// The kit's rule switches for the tile cache key (typology, the measured
-/// roofs' neutral rule, `--stucco-variety`; the wall paint has its own `wall_paint::cache_tag`):
-/// empty with all of them off.
+/// roofs' neutral rule, `--stucco-variety`, `--real-doors`, `--row-front-floor`, `--kit-relief`; the wall
+/// paint has its own `wall_paint::cache_tag`): empty with all of them off.
 pub fn rules_cache_tag() -> String {
-    [typology::cache_tag(), roof_measured::cache_tag(), archetypes::stucco_row::cache_tag()].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("+")
+    [
+        typology::cache_tag(),
+        roof_measured::cache_tag(),
+        archetypes::stucco_row::cache_tag(),
+        elevation::real_doors_cache_tag(),
+        pipeline::row_front_cache_tag().to_string(),
+        relief::cache_tag(),
+        garages::cache_tag(),
+    ]
+    .into_iter()
+    .filter(|t| !t.is_empty())
+    .collect::<Vec<_>>()
+    .join("+")
 }
 
 use std::collections::HashMap;

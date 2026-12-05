@@ -246,11 +246,15 @@ fn a_lift_ride_keeps_the_harbour_on_the_same_fixed_step() {
     let spawn = || {
         let maps = BuildingSet::empty().with_decks(Decks {
             lifts: vec![LiftDef {
-                name: "test lift".into(),
+                id: "test-lift".into(),
+                name: "test deck".into(),
+                bottom_name: "street".into(),
                 bottom: stop,
                 bottom_yaw: 0.0,
                 top: stop + DVec3::Y * 5.0,
                 top_yaw: 0.0,
+                speed: 1.0,
+                accel: 1.0,
             }],
             ..Default::default()
         });
@@ -262,7 +266,8 @@ fn a_lift_ride_keeps_the_harbour_on_the_same_fixed_step() {
     };
     let (mut rider, mut a) = spawn();
     let (mut watcher, mut b) = spawn();
-    for tick in 0..eo_player::lift::RIDE_STEPS {
+    let ride = eo_player::lift::ride_steps(&a.buildings.decks.lifts[0].clone());
+    for tick in 0..ride {
         rider.fixed_step(
             &mut a,
             &StepInput {
@@ -271,7 +276,7 @@ fn a_lift_ride_keeps_the_harbour_on_the_same_fixed_step() {
             },
         );
         watcher.fixed_step(&mut b, &StepInput::default());
-        assert_eq!(rider.lift.is_some(), tick + 1 < eo_player::lift::RIDE_STEPS);
+        assert_eq!(rider.lift.is_some(), tick + 1 < ride);
         let riding = a.harbour.as_ref().unwrap();
         let watching = b.harbour.as_ref().unwrap();
         assert_eq!(

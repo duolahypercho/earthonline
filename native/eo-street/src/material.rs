@@ -183,6 +183,15 @@ impl StreetMaterial {
         let jitter = 1.0 + ((crate::hash32(&format!("walk:{key}")) % 71) as f64 - 35.0) / 1000.0;
         scale_srgb(self.tint("sidewalk"), jitter)
     }
+
+    /// (`--market-brick`, crate::special_paving) A surveyed brick footway's tint:
+    /// the plaza brick tone (`plazaBrick`, the tone the renderer lays a footway
+    /// as brick pavers by) under the footway's own per-street jitter.
+    pub fn brick_tint(&self, segment_id: &str, street_id: Option<&str>) -> [u8; 3] {
+        let key = street_id.filter(|s| !s.is_empty()).unwrap_or(segment_id);
+        let jitter = 1.0 + ((crate::hash32(&format!("walk:{key}")) % 71) as f64 - 35.0) / 1000.0;
+        scale_srgb(self.tint("plazaBrick"), jitter)
+    }
 }
 
 #[cfg(test)]

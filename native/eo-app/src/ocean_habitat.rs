@@ -101,6 +101,9 @@ impl GroundProvider for SeaGround {
         let floor = match &self.sea {
             SeaFloor::Habitat(sea) => {
                 let sample = sea(Vec2::new(x as f32, z as f32))?;
+                if sample.offshore && self.land.ground_y(x, z) >= f64::from(SEA) {
+                    return None;
+                }
                 (sample.shore > 0.0).then_some(f64::from(sample.floor))?
             }
             SeaFloor::Shore { water, terrain } => {
@@ -134,6 +137,9 @@ impl GroundProvider for SeaGround {
     }
     fn surface_tile(&self, key: TileKey) -> Option<SurfaceMesh> {
         self.land.surface_tile(key)
+    }
+    fn tile_spacing_m(&self, key: TileKey) -> Option<f64> {
+        self.land.tile_spacing_m(key)
     }
     fn terrain_cuts_in(&self, min: [f64; 2], max: [f64; 2]) -> Vec<&eo_structures::TerrainCut> {
         self.land.terrain_cuts_in(min, max)

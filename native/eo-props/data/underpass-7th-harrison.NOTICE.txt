@@ -1,0 +1,16 @@
+7th & Harrison underpass dressing site (underpass-7th-harrison.json)
+
+© OpenStreetMap contributors. ODbL 1.0, https://www.openstreetmap.org/copyright
+BBBike San Francisco extract, https://download.bbbike.org/osm/bbbike/SanFrancisco/
+OSM source SanFrancisco.osm.gz, served 2026-11-29, SHA-256 adf13b0a70df1c2d0134bf305a52d7589f0e8cd2d9ef3a06646102e60346c7ef.
+3 parking lots under the I-80 viaduct and its ramps, 5 fence ways
+along them and 4 gates keep their OSM ids. Fence sizes are not in OSM:
+they come from the street-standards table (chain-link-fence-cl6: Caltrans 2026
+Standard Plan A85; chain-link-fabric: Daly City Section 02445). A fence without an
+OSM fence_type is INFERRED chain link (see each fence's evidence). A fence's outward
+side (its fabric's face) is the side away from the lot it runs along (OSM geometry).
+The windscreen segments run along 7th Street on its southwest side, where Mapillary
+imagery (marker_geo1, 2025-08-19, CC BY-SA 4.0, viewed, not copied) shows black
+windscreen on the chain link; only that observation, no image, is used.
+Derived with scripts/world-data/build-underpass-site.py.
+Output SHA-256 f833f269008344b405c4d01c4c5c4b145d920bfa12ed937f92fe30a2505ac3bd

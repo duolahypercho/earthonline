@@ -748,7 +748,7 @@ impl PropLibrary {
         if let Some(a) = x.arbor {
             h.update(b"arbor");
             h.update(include_bytes!("props_lib2/arbor_models.rs"));
-            h.update(eo_props::arbor::CARDS_PROVENANCE.as_bytes());
+            h.update(eo_props::arbor::cards_provenance().as_bytes());
             for f in a.forms.iter().flatten() {
                 h.update(bytemuck::cast_slice(&f.mesh.positions));
                 h.update(bytemuck::cast_slice(&f.mesh.colors));
@@ -1339,6 +1339,13 @@ impl PropLibrary {
             if eo_props::yards::backs_enabled() {
                 crate::props_lib2::yard_backs::cook(&mut out); // the houses' backs (`--no-yard-stairs`: the library as before)
             }
+            if eo_props::underpass::enabled() {
+                // the chain-link fence (`--underpass-dressing`; off: the library as before)
+                match eo_props::underpass::ChainLink::bundled() {
+                    Ok(spec) => crate::props_lib2::chain_link_models::cook(&mut out, &spec),
+                    Err(e) => out.missing.push(format!("chain-link fence: {e:#}")),
+                }
+            }
             // the ground plants (`--basin-plants` .. `--wall-ivy`; none on: the library as before)
             crate::props_lib2::ground_plant_models::cook(&mut out);
             // (`--arbor`) the arbor trees, the library's last meshes (off: the library as before)
@@ -1647,7 +1654,8 @@ impl PropLibrary {
                 }
                 out
             };
-            let is_palm = mid == eo_props::Model::Palm as u32;
+            // (`--shade-fix`) the park specimen palms keep their fronds as foliage too (shade_fix.rs)
+            let is_palm = mid == eo_props::Model::Palm as u32 || crate::shade_fix::traced_palm(mid);
             let op_idx = push_range(gm.first, gm.count, false);
             let cut_idx_opt = if gm.cut_count >= 3 && (is_palm || !is_tree) {
                 Some(push_range(gm.cut_first, gm.cut_count, true))
@@ -2093,6 +2101,8 @@ pub fn is_rt_tree_model(model: u32) -> bool {
         || (V_GARDEN..V_GARDEN + V_GARDEN_SHRUBS).contains(&model)
         || (V_GARDEN_TREE..V_GARDEN_TREE + V_GARDEN_TREES).contains(&model)
         || model >= ARBOR_BASE
+        // (`--shade-fix`) the park specimens (shade_fix.rs; the forked park trees and tea trees stay out)
+        || crate::shade_fix::extra_traced_tree(model)
 }
 
 /// Whether a prop render model should join the RT TLAS (trees, palms, shrubs, streetlamps,

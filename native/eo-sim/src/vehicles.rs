@@ -5029,6 +5029,8 @@ mod right_turn_tests {
             (54, through, straight, 51.37119448527577, 0.0),
             (72, turning, original, 58.26730223179189, 4.098780306383839),
         ].into_iter().enumerate() {
+            // the arcs were recorded on the 1.25 ground plan; a lane's length follows the plan
+            let arc = arc * eo_data::groundscale::scale() / 1.25;
             assert!(fleet.spawn(&net, &[lane], &mut rng, 1));
             let c = &mut fleet.cars[i];
             c.id = id;

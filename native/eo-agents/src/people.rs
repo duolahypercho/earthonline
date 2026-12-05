@@ -46,6 +46,160 @@ pub struct Atlas {
     pub bc_levels: u32,
 }
 
+/// High-resolution (1024x1024 or 2048x2048) head + hair + body texture layer cooked
+/// directly from Rocketbox's native 2048px WebP maps without atlas downsampling
+/// (`--people-hd-head`).
+///
+/// Each map is a concatenated BC mip chain from `res` down to 4 px:
+/// - `head_albedo_bc3`: BC3 sRGB head color (RGB) + facial zone oiliness/mask (A)
+/// - `head_normal_bc5`: BC5 tangent-space head normal XY
+/// - `hair_albedo_bc3`: BC3 sRGB hair/lash color (RGB) + coverage-preserved soft alpha (A)
+/// - `hair_aux_bc3`:    BC3 linear hair aux (R=soft opacity, G=flow_u, B=flow_v, A=root_to_tip)
+/// - `body_albedo_bc3`: BC3 sRGB native body/cloth color (RGB) + exposed body-skin mask (A: 1=skin, 0=cloth)
+/// - `body_normal_bc5`: BC5 tangent-space native body/cloth normal XY
+/// - `skin_aux_bc3`:    BC3 linear Unified DNA skin aux (R=roughness, G=cavity AO, B=SSS thickness, A=melanin/hemoglobin bias; empty on Rocketbox)
+/// - `wrinkle_normal_bc5`: BC5 tangent-space Unified DNA expression wrinkle tension normal XY (empty on Rocketbox)
+#[derive(Clone, Debug, Default)]
+pub struct HdHeadLayer {
+    pub res: u32,
+    pub bc_levels: u32,
+    pub head_albedo_bc3: Vec<u8>,
+    pub head_normal_bc5: Vec<u8>,
+    pub hair_albedo_bc3: Vec<u8>,
+    pub hair_aux_bc3: Vec<u8>,
+    pub body_albedo_bc3: Vec<u8>,
+    pub body_normal_bc5: Vec<u8>,
+    /// Optional 4K/2K skin auxiliary map (`roughness_cavity_sss.png`, Unified DNA; empty on Rocketbox).
+    pub skin_aux_bc3: Vec<u8>,
+    /// Optional 4K/2K dynamic expression wrinkle tension normal map (`wrinkle_normal.png`, Unified DNA; empty on Rocketbox).
+    pub wrinkle_normal_bc5: Vec<u8>,
+    /// Optional body/wardrobe map side length when different from `res` (`0` = same as `res`).
+    pub body_res: u32,
+}
+
+impl HdHeadLayer {
+    /// Decode level-0 `head_albedo_bc3` to RGBA8 sRGB (`res * res * 4` bytes).
+    pub fn head_albedo_rgba0(&self) -> Vec<u8> {
+        let n = crate::rocketbox::bc_level_bytes(0, self.res);
+        if self.head_albedo_bc3.len() < n || self.res == 0 {
+            return vec![];
+        }
+        crate::rocketbox::bc_level_rgba(0, &self.head_albedo_bc3[..n], self.res)
+    }
+
+    /// Decode level-0 `head_normal_bc5` to RGBA8 tangent normal (`res * res * 4` bytes).
+    pub fn head_normal_rgba0(&self) -> Vec<u8> {
+        let n = crate::rocketbox::bc_level_bytes(1, self.res);
+        if self.head_normal_bc5.len() < n || self.res == 0 {
+            return vec![];
+        }
+        crate::rocketbox::bc_level_rgba(1, &self.head_normal_bc5[..n], self.res)
+    }
+
+    /// Decode level-0 `hair_albedo_bc3` to RGBA8 sRGB (`res * res * 4` bytes).
+    pub fn hair_albedo_rgba0(&self) -> Vec<u8> {
+        let n = crate::rocketbox::bc_level_bytes(0, self.res);
+        if self.hair_albedo_bc3.len() < n || self.res == 0 {
+            return vec![];
+        }
+        crate::rocketbox::bc_level_rgba(0, &self.hair_albedo_bc3[..n], self.res)
+    }
+
+    /// Decode level-0 `hair_aux_bc3` to RGBA8 linear (`R=opacity, G=flow_u, B=flow_v, A=root_to_tip`).
+    pub fn hair_aux_rgba0(&self) -> Vec<u8> {
+        let n = crate::rocketbox::bc_level_bytes(0, self.res);
+        if self.hair_aux_bc3.len() < n || self.res == 0 {
+            return vec![];
+        }
+        crate::rocketbox::bc_level_rgba(0, &self.hair_aux_bc3[..n], self.res)
+    }
+
+    /// Decode level-0 `body_albedo_bc3` to RGBA8 sRGB (`RGB` = color, `A` = exposed body-skin mask).
+    pub fn body_albedo_rgba0(&self) -> Vec<u8> {
+        let n = crate::rocketbox::bc_level_bytes(0, self.res);
+        if self.body_albedo_bc3.len() < n || self.res == 0 {
+            return vec![];
+        }
+        crate::rocketbox::bc_level_rgba(0, &self.body_albedo_bc3[..n], self.res)
+    }
+
+    /// Decode level-0 `body_normal_bc5` to RGBA8 tangent normal (`res * res * 4` bytes).
+    pub fn body_normal_rgba0(&self) -> Vec<u8> {
+        let n = crate::rocketbox::bc_level_bytes(1, self.res);
+        if self.body_normal_bc5.len() < n || self.res == 0 {
+            return vec![];
+        }
+        crate::rocketbox::bc_level_rgba(1, &self.body_normal_bc5[..n], self.res)
+    }
+}
+
+/// Per-person hero metadata stored in `Library::meta.hero_models` (indexed by model or lookup).
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize, PartialEq)]
+#[serde(default)]
+pub struct HeroModelMeta {
+    pub model: u32,
+    pub lod0_mesh: u32,
+    pub base_vertex: u32,
+    pub vertex_count: u32,
+    /// Layer index into `Library::hd_heads` (`u32::MAX` if no HD head layer).
+    pub hd_head_layer: u32,
+    /// True if at least one vertex of this LOD0 mesh has sparse morph deltas.
+    pub has_morphs: bool,
+    /// True if this model uses a dedicated Hero Close-Up Cast head/hair mesh.
+    pub is_hero_cast: bool,
+    /// True for male Rocketbox avatars (enables subtle jaw/upper-lip chromophore & stubble relief).
+    pub is_male: bool,
+    /// Dominant upper-body cloth weave hint (`0=cotton, 1=knit, 2=denim, 3=wool`).
+    pub cloth_kind: u8,
+    /// Age / wrinkle maturity tier (`0=young, 1=adult, 2=mature, 3=elder`).
+    pub age_wrinkle: u8,
+    /// True if this avatar carries 3D jaw/chin/upper-lip stubble shells.
+    pub has_stubble: bool,
+    /// True if this avatar carries subtle organic sun-freckles across nose & upper cheeks.
+    pub has_freckles: bool,
+    /// Sampled linear scalp/hair RGB (`[0.018..0.72]`) driving 3D micro-groom & fur/stubble color.
+    pub hair_rgb: [f32; 3],
+    /// Sampled cheek melanin index (`0` = fairest pale .. `255` = deepest melanin) for adaptive SSS/specular.
+    pub skin_melanin: u8,
+    /// Sampled natural iris atlas index (`0..=7`: brown, hazel, blue, green, dark-brown, amber,
+    /// steel-blue, warm-chestnut; `255` = unset fallback to procedural facial eye color).
+    #[serde(default = "default_iris_unset")]
+    pub iris_color_idx: u8,
+    /// Bind-space left eye center (xyz) and approximate eyeball radius (w), metres.
+    pub eye_left: [f32; 4],
+    /// Bind-space right eye center (xyz) and approximate eyeball radius (w), metres.
+    pub eye_right: [f32; 4],
+    /// Bind-space head center (xyz) and face height (w), metres.
+    pub head_center: [f32; 4],
+    /// True if this model was cooked from the Unified Digital-Human DNA pipeline.
+    #[serde(default)]
+    pub is_human_dna: bool,
+    /// First index in `Library::indices` of `prim 0` (`dna_face_skin`) for `.eohair` strand root skinning.
+    #[serde(default)]
+    pub face_first_index: u32,
+    /// Triangle count of `prim 0` (`dna_face_skin`) for `.eohair` sanity checks.
+    #[serde(default)]
+    pub face_tri_count: u32,
+    /// Index into `HumanDnaCatalog::identities` (`u16::MAX` on Rocketbox).
+    #[serde(default = "default_u16_unset")]
+    pub dna_identity_idx: u16,
+    /// Default `.eohair` groom indices (`[scalp, eyebrow, eyelash, facial_hair]`, `u32::MAX` = none).
+    #[serde(default = "default_grooms_unset")]
+    pub default_grooms: [u32; 4],
+}
+
+fn default_iris_unset() -> u8 {
+    255
+}
+
+fn default_u16_unset() -> u16 {
+    u16::MAX
+}
+
+fn default_grooms_unset() -> [u32; 4] {
+    [u32::MAX; 4]
+}
+
 /// One animation channel of a clip.
 #[derive(Clone, Debug)]
 pub struct Channel {

@@ -327,6 +327,10 @@ fn full_city_highways_and_bridge_wheel_tracks_are_continuous() {
     check_golden_gate_abutment_pavement(decks, streets);
     check_veterans_boulevard_retaining_wall(decks);
     let census = decks.census();
+    println!("census {census:?}");
+    for c in decks.chains().iter().filter(|c| !c.is_built() && c.kind != ChainKind::Landmark) {
+        println!("  not built: {} {} ways {:?} length {:.1}", c.id, c.name(), c.ways(), c.length());
+    }
     assert_eq!(census.chains, census.built + census.landmark);
     assert_eq!((census.unjoined, census.degenerate, census.clearance_short, census.grade_over), (0, 0, 0, 0));
 
@@ -414,10 +418,12 @@ fn full_city_highways_and_bridge_wheel_tracks_are_continuous() {
 fn check_veterans_boulevard_retaining_wall(world: &StructureWorld) {
     // Look across the wall at mid-height where the lower and upper paving
     // converge. A vertical wheel probe cannot see these retaining faces.
-    let y = 52.5;
+    // surveyed (x, z and the height the survey has), drawn on the process's plan and heights
+    let s = eo_data::groundscale::scale();
+    let y = eo_data::groundscale::lift(41.892);
     for (z, wall_x) in [
-        (-3216.3, -5517.0..=-5515.8),
-        (-3222.4, -5517.5..=-5516.2),
+        (-2573.04 * s, -4413.6 * s..=-4412.64 * s),
+        (-2577.92 * s, -4414.0 * s..=-4412.96 * s),
     ] {
         let (kx, kz) = eo_street::tile_key(*wall_x.end(), z);
         let has_wall = world.surface_tile_shared((kx, kz)).is_some_and(|tile| {
@@ -452,11 +458,14 @@ fn check_golden_gate_abutment_pavement(world: &StructureWorld, streets: &StreetW
     let pavement = streets.carriageway_near(x, z, deck).expect("northbound approach paving");
     assert!((deck - pavement).abs() < 0.15, "northbound Golden Gate joint steps from {pavement} to {deck}");
 
+    // surveyed (the plan and the heights as the survey has them), drawn on the process's plan and heights
     for [x, y, z] in [
-        [-6293.37424, 69.05151, -4157.37212],
-        [-6274.60958, 69.17423, -4166.29145],
-        [-6731.40817, 90.05128, -7497.11582],
+        [-5034.69939, 55.13121, -3325.89770],
+        [-5019.68766, 55.22938, -3333.03316],
+        [-5385.12654, 71.93102, -5997.69266],
     ] {
+        let [x, z] = eo_data::groundscale::plan([x, z]);
+        let y = eo_data::groundscale::lift(y);
         let (kx, kz) = eo_street::tile_key(x, z);
         let keys = || (-1..=1).flat_map(move |dx| (-1..=1).map(move |dz| (kx + dx, kz + dz)));
         let surface = keys()

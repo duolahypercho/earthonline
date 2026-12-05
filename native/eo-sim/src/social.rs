@@ -375,17 +375,28 @@ impl RelationshipGraph {
     /// Deterministically seed sparse relationships among ambient street walkers so a realistic
     /// fraction recognize each other without turning every sidewalk into a full clique of chats.
     pub fn seed_ambient_sparse(&mut self, keys: &[u32], seed: u32) {
-        let n = keys.len();
-        if n < 2 {
+        self.seed_ambient_sparse_against(keys, keys, seed);
+    }
+
+    /// Seed sparse relationships from `new_keys` into the currently active walker `pool`
+    /// so walkers streamed or respawned individually still recognize neighbors already on the street.
+    /// The per-walker link chance scales inversely with the surveyed street area enclosed by the
+    /// fixed-radius crowd bubble (`(1.25 / groundscale)^2`) so 1:1 true scale keeps the same
+    /// sidewalk encounter rate as the 1.25x plan without changing 1.25x behaviour.
+    pub fn seed_ambient_sparse_against(&mut self, new_keys: &[u32], pool: &[u32], seed: u32) {
+        let n = pool.len();
+        if new_keys.is_empty() || n < 2 {
             return;
         }
-        for (idx, &cid) in keys.iter().enumerate() {
+        let area_scale = (1.25 / eo_data::groundscale::scale().max(0.5)).powi(2);
+        let chance_cap = (0.28 * area_scale).min(0.60);
+        for (idx, &cid) in new_keys.iter().enumerate() {
             let chance = Key::new().int(seed as u64).str("-amb-ch-").int(cid as u64).draw();
-            if chance >= 0.28 {
+            if chance >= chance_cap {
                 continue;
             }
             let h = Key::new().int(seed as u64).str("-amb-to-").int(cid as u64).draw();
-            let other = keys[((h * n as f64) as usize).min(n - 1)];
+            let other = pool[((h * n as f64) as usize).min(n - 1)];
             if other == cid || self.get(cid, other).is_some() {
                 continue;
             }

@@ -19,19 +19,30 @@
 //! its front yard has its floor raised to the walk) and the door notches the
 //! skirt turns round. The front walk rule (an entry where the walk is higher
 //! than the mean has its floor raised to the walk) is `--front-walk-floor`
-//! (`front_walk_level`), off by default.
+//! (`front_walk_level`), on by default since 2026-12-03 (`--no-front-walk-floor`:
+//! the floor as before).
 
 use crate::StreetWorld;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-static FRONT_WALK_FLOOR: AtomicBool = AtomicBool::new(false);
+/// Kill switch (`--no-hillside-grounding`) restoring the legacy JS deep-lot
+/// floor clamp (`clamp_deep`) and `js_base.max(mean)` authored-building rule
+/// for matched A/B captures.
+pub fn hillside_grounding_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| !std::env::args().any(|a| a == "--no-hillside-grounding"))
+}
+
+static FRONT_WALK_FLOOR: AtomicBool = AtomicBool::new(true);
 
 /// `--front-walk-floor`: the front walk rule for a street-front floor. A floor
 /// below the paving drawn beside its front (`front_walk_level`) is raised to it,
 /// by at most `front_clamp_m`; it is never lowered. Without it a front whose
 /// outline stands proud of the drawn wall (a stepped front: a bay or garage
 /// projecting past the archetype front edge) read the unpaved ground inside the
-/// outline, and the house stood sunk below the walk. Off: the floor as before.
+/// outline, and the house stood sunk below the walk. On by default (the owner's
+/// 1:1 decision, 2026-12-03); off: the floor as before.
 pub fn set_front_walk_floor(on: bool) {
     FRONT_WALK_FLOOR.store(on, Ordering::Relaxed);
 }
@@ -41,9 +52,200 @@ pub fn front_walk_floor() -> bool {
     FRONT_WALK_FLOOR.load(Ordering::Relaxed)
 }
 
+static FRONT_YARDS: AtomicBool = AtomicBool::new(true);
+
+/// `--front-yards` (on by default; `--no-front-yards`: the frontage as
+/// `--front-walk-floor` alone draws it). With `--front-walk-floor` only.
+pub fn set_front_yards(on: bool) {
+    FRONT_YARDS.store(on, Ordering::Relaxed);
+}
+
+/// Whether `--front-yards` is on (with `--front-walk-floor`).
+pub fn front_yards() -> bool {
+    front_walk_floor() && FRONT_YARDS.load(Ordering::Relaxed)
+}
+
 /// A tag for the kit tile cache key (empty when off: the key is unchanged).
-pub fn cache_tag() -> &'static str {
-    if front_walk_floor() { "front-walk-floor-v1" } else { "" }
+pub fn cache_tag() -> String {
+    let tag: String = match (front_walk_floor(), front_yards()) {
+        (false, _) => String::new(),
+        (true, false) => "front-walk-floor-v5".into(),
+        // (bump `front-yards-v<n>` whenever the yards or their dressing, eo-render
+        // `front_yard`, draw differently: the kit tiles carry the dressing)
+        (true, true) => "front-walk-floor-v5+front-yards-v5".into(),
+    };
+    // (`--ground-level`; bump `ground-level-v<n>` whenever its output changes)
+    if ground_level() { format!("{tag}+ground-level-v1") } else { tag }
+}
+
+static GROUND_LEVEL: AtomicBool = AtomicBool::new(false);
+
+/// `--ground-level` (off by default; `--no-ground-level`: the 1:1 base as it
+/// was): houses that meet their street. The street's frontage stops at the
+/// building outline (no paving run on into it), and a house's own front yard,
+/// between its property line and its wall, is drawn from its planned front
+/// (`YardFront`, installed by eo-render `ground_level`): the walk's own
+/// concrete before its garage doors, entrances and the parts standing out of
+/// its front, and planted ground (a lawn, a bed) elsewhere, all at the walk's
+/// level. With `--front-walk-floor` and `--front-yards` only: either off, it
+/// does nothing.
+pub fn set_ground_level(on: bool) {
+    GROUND_LEVEL.store(on, Ordering::Relaxed);
+}
+
+/// Whether `--ground-level` is on (with `--front-walk-floor` and `--front-yards`).
+pub fn ground_level() -> bool {
+    front_yards() && GROUND_LEVEL.load(Ordering::Relaxed)
+}
+
+/// (`--ground-level`) A house's planned front, as its yard is drawn: the front
+/// edge (world metres, `n` its outward normal), the spans along it (s0, s1 from
+/// `start`) kept paved in the walk's concrete (a driveway before each garage
+/// door and its wings, a path before each entrance, the parts standing out of
+/// the front at the ground), and the planting elsewhere: a lawn's tone (None:
+/// no lawn, a strip planter alone) and a bed's tone along the wall (sRGB), and
+/// the bed's depth (m).
+#[derive(Clone, Debug)]
+pub struct YardFront {
+    pub start: [f64; 2],
+    pub u: [f64; 2],
+    pub n: [f64; 2],
+    pub length: f64,
+    pub hard: Vec<[f64; 2]>,
+    pub lawn: Option<[u8; 3]>,
+    pub bed: [u8; 3],
+    pub bed_depth: f64,
+}
+
+/// A building's (kit record index) planned front, or None (not a house, no
+/// street front, a shop on its ground storey, or not planned).
+pub type YardFrontFn = std::sync::Arc<dyn Fn(u32) -> Option<std::sync::Arc<YardFront>> + Send + Sync>;
+
+static YARD_FRONT: std::sync::OnceLock<YardFrontFn> = std::sync::OnceLock::new();
+
+/// eo-render (`--ground-level`): install the planned fronts (once; later calls
+/// are ignored). Without it (eo-street alone: the geometry gate) the yards are
+/// paved as the frontage, stopped at the outline.
+pub fn set_yard_front(f: YardFrontFn) {
+    let _ = YARD_FRONT.set(f);
+}
+
+/// The vertex alpha a front yard's planted ground carries in a street tile
+/// (`Layer::Ground`, whose other vertices carry 0): the renderer draws it in its
+/// own tone (eo-render street.rs `to_gpu`), not the terrain's.
+pub const YARD_GROUND_MARK: u32 = 0xa7;
+
+/// (`--ground-level`) A yard is drawn only where the wall stands at least this
+/// far behind the property line (m; INFERRED: a wall at the back of the walk
+/// keeps the walk's concrete to its foot), a lawn only where it stands at least
+/// `YARD_LAWN_MIN_M` behind it (INFERRED from Sunset fronts: shallower yards are
+/// a strip planter beside the apron).
+const YARD_MIN_M: f64 = 0.3;
+const YARD_LAWN_MIN_M: f64 = 2.4;
+
+impl StreetWorld {
+    /// (`--ground-level`) One frontage piece of run `ei` between frames `a` and
+    /// `b` on `side`, paved `fa` / `fb` out from the walk's outer edge at `ya` /
+    /// `yb`: the public part (to the surveyed property line) as the walk's
+    /// concrete, the house's own yard past it split along the house's planned
+    /// front into paving (`YardFront::hard`) and planted ground (`Layer::Ground`
+    /// marked `YARD_GROUND_MARK`), all at the same level. False when it drew
+    /// nothing (no planned front for the house met here): the caller paves the
+    /// piece as before.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn frontage_ground_level(&self, m: &mut crate::TileMesh, ei: usize, a: &crate::plan::Frame, b: &crate::plan::Frame, side: f64, walk: f64, fa: f64, fb: f64, ya: f64, yb: f64, tint: [u8; 3]) -> bool {
+        let Some(hook) = YARD_FRONT.get() else { return false };
+        if (b.s - a.s).abs() < 1e-6 {
+            return false;
+        }
+        let e = &self.plan.entries[ei];
+        let base = e.half + walk;
+        let line = self.city.segments[e.road].right_of_way.filter(|r| *r > 0.0).map_or(0.0, |r| (r / 2.0 - base).max(0.0));
+        if fa.max(fb) < line + YARD_MIN_M {
+            return false;
+        }
+        let lerp = |p: f64, q: f64, t: f64| p + (q - p) * t;
+        let frame = |t: f64| if t <= 0.0 { *a } else if t >= 1.0 { *b } else { a.split(*b, a.s + (b.s - a.s) * t) };
+        // the house the frontage meets: a step past its depth at the piece's middle (or an end)
+        let step = self.o.frontage_step.max(0.05);
+        let house = [0.5, 0.0, 1.0].into_iter().find_map(|t| {
+            let f = frame(t);
+            let [x, z] = f.at(side * (base + lerp(fa, fb, t) + step * 0.5));
+            self.buildings.at(x, z)
+        });
+        let Some(front) = house.and_then(|h| hook(h)) else { return false };
+        // its front faces this street (a side wall along it, at a corner, keeps the paving)
+        let mid = frame(0.5);
+        let out = [side * mid.nx, side * mid.nz];
+        if front.n[0] * out[0] + front.n[1] * out[1] > -0.7 {
+            return false;
+        }
+        // the yard's middle line across the piece, and where the front's spans cross it
+        let pa = a.at(side * (base + (line + fa) * 0.5));
+        let pb = b.at(side * (base + (line + fb) * 0.5));
+        let ab = [pb[0] - pa[0], pb[1] - pa[1]];
+        let ab2 = ab[0] * ab[0] + ab[1] * ab[1];
+        if ab2 < 1e-12 {
+            return false;
+        }
+        let t_of = |s: f64| {
+            let p = [front.start[0] + front.u[0] * s, front.start[1] + front.u[1] * s];
+            ((p[0] - pa[0]) * ab[0] + (p[1] - pa[1]) * ab[1]) / ab2
+        };
+        let mut ts = vec![0.0, 1.0];
+        for s in front.hard.iter().flat_map(|h| [h[0], h[1]]).chain([0.0, front.length]) {
+            let t = t_of(s);
+            if t > 1e-3 && t < 1.0 - 1e-3 {
+                ts.push(t);
+            }
+        }
+        ts.sort_by(f64::total_cmp);
+        ts.dedup_by(|p, q| (*p - *q).abs() < 1e-3);
+        let paved = |m: &mut crate::TileMesh, f0: &crate::plan::Frame, f1: &crate::plan::Frame, w: [f64; 4], y0: f64, y1: f64, layer: crate::Layer, c: [u8; 3]| {
+            if (w[2] - w[0]).max(w[3] - w[1]) < 1e-3 {
+                return;
+            }
+            let first = m.positions.len();
+            let p = |f: &crate::plan::Frame, d: f64, y: f64| {
+                let q = f.at(side * (base + d));
+                [q[0], y, q[1]]
+            };
+            m.quad(layer, [p(f0, w[0], y0), p(f1, w[1], y1), p(f1, w[3], y1), p(f0, w[2], y0)], [c; 4], None);
+            if layer == crate::Layer::Ground {
+                for col in &mut m.colors[first..] {
+                    *col = (*col & 0x00ff_ffff) | (YARD_GROUND_MARK << 24);
+                }
+            }
+        };
+        for w in ts.windows(2) {
+            let (t0, t1) = (w[0], w[1]);
+            let (f0, f1) = (frame(t0), frame(t1));
+            let (d0, d1) = (lerp(fa, fb, t0), lerp(fa, fb, t1));
+            let (y0, y1) = (lerp(ya, yb, t0), lerp(ya, yb, t1));
+            let tm = (t0 + t1) * 0.5;
+            let s = {
+                let p = [pa[0] + ab[0] * tm, pa[1] + ab[1] * tm];
+                (p[0] - front.start[0]) * front.u[0] + (p[1] - front.start[1]) * front.u[1]
+            };
+            let yard = d0.min(d1) - line;
+            let soft = s > 0.0 && s < front.length && !front.hard.iter().any(|h| s > h[0] && s < h[1]) && yard >= YARD_MIN_M;
+            if !soft {
+                paved(m, &f0, &f1, [0.0, 0.0, d0, d1], y0, y1, crate::Layer::Sidewalk, tint);
+                continue;
+            }
+            // the public walk to the property line, then the house's own planted ground
+            paved(m, &f0, &f1, [0.0, 0.0, line, line], y0, y1, crate::Layer::Sidewalk, tint);
+            match front.lawn.filter(|_| yard >= YARD_LAWN_MIN_M) {
+                Some(lawn) => {
+                    let bed = front.bed_depth.min(yard * 0.4);
+                    paved(m, &f0, &f1, [line, line, d0 - bed, d1 - bed], y0, y1, crate::Layer::Ground, lawn);
+                    paved(m, &f0, &f1, [d0 - bed, d1 - bed, d0, d1], y0, y1, crate::Layer::Ground, front.bed);
+                }
+                None => paved(m, &f0, &f1, [line, line, d0, d1], y0, y1, crate::Layer::Ground, front.bed),
+            }
+        }
+        true
+    }
 }
 
 /// A footprint edge in world metres, `n` its outward normal.
@@ -165,6 +367,13 @@ impl StreetWorld {
     }
 
     /// The street-front floor of a building (`createStreetFrontFloor`).
+    ///
+    /// With hillside grounding enabled (default; `--no-hillside-grounding`
+    /// restores the legacy clamp), a building with a street face seats flush at
+    /// the mean drawn sidewalk in front of its entrance instead of letting
+    /// `clamp_deep` yank steep-lot buildings up to 16 m below or 12 m above the
+    /// street; `foundation()` carries its retaining skirt down to the lowest
+    /// perimeter support.
     pub fn street_front_floor(&self, ring: &[[f64; 2]], front: Option<&FrontEdge>) -> Floor {
         let lowest = || {
             let g = self.surface_grade(ring);
@@ -173,7 +382,11 @@ impl StreetWorld {
         let Some(e) = front else { return lowest() };
         let probes = self.front_probes(e);
         let mean = probes.iter().map(|p| p.1).sum::<f64>() / probes.len() as f64;
-        let (mut y, clamped) = self.clamp_deep(ring, mean);
+        let (mut y, clamped) = if hillside_grounding_enabled() {
+            (mean, false)
+        } else {
+            self.clamp_deep(ring, mean)
+        };
         if front_walk_floor() {
             if let Some(w) = self.front_walk_level(e) {
                 y = y.max(w.min(y + self.o.front_clamp_m));
@@ -300,16 +513,16 @@ pub fn record_edge(record: &[[f64; 2]], i: usize) -> Option<FrontEdge> {
 }
 
 impl StreetWorld {
-    /// A Blender-built building's floor: the JS placement's (street-front
-    /// grade over its authored front edge + construction lift), raised to the
-    /// walk drawn in front of that edge where the walk is higher - the
-    /// direction the JS's front walk rule moves a floor (`yardFloorGrades`:
-    /// "raised to the walk along its front"; it never lowers one).
+    /// A Blender-built building's floor: aligned flush to the drawn sidewalk in
+    /// front of its authored street face (with `--no-hillside-grounding`, kept
+    /// at `js_base.max(mean)` as before so bare-terrain placements that stood
+    /// above the drawn walk stayed raised).
     pub fn authored_floor(&self, record: &[[f64; 2]], edge_index: usize, js_base: f64) -> (f64, Option<FrontEdge>) {
         let Some(e) = record_edge(record, edge_index) else { return (js_base, None) };
         let pr = self.front_probes(&e);
         let mean = pr.iter().map(|p| p.1).sum::<f64>() / pr.len() as f64;
-        (js_base.max(mean), Some(e))
+        let y = if hillside_grounding_enabled() { mean } else { js_base.max(mean) };
+        (y, Some(e))
     }
 }
 

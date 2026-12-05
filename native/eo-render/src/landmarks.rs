@@ -75,6 +75,13 @@ pub const SURFACE_AUTHORED: u32 = 7;
 /// floodlighting at night (`BridgeFeatures::night`). The first kind past
 /// bits 25-27: its fourth bit is flag bit 31 (`surface_flags`).
 pub const SURFACE_FLOODLIT_FAR: u32 = 8;
+/// A lift car's finishes (eo-landmarks lift_car.rs; lift_car.rs here, `// sf:LIFT_CAR`): every surface kind is
+/// taken, so they ride on the far item's (`LIFT_CARRIER`: the landmark class's pipeline, whose dispatch they
+/// leave before the far item's branch) with the finish in the material's `thin_absorption`, which a vertex-colour
+/// landmark material does not read otherwise (the house's -1 and the bridge net's -5 aside): `LIFT_FINISH_BASE`
+/// less 0 brushed stainless, 1 the studded rubber floor, 2 a lit lens, 3 a plain matte finish.
+pub const LIFT_CARRIER: u32 = SURFACE_FLOODLIT_FAR;
+pub const LIFT_FINISH_BASE: f32 = -10.0;
 /// Material flag: a floodlit landmark material (`base.rgb`: the floodlights'
 /// illuminance in lux at the lit band's foot, its foot and head in world y;
 /// a vertex-colour material does not read `base.rgb` otherwise).
@@ -95,6 +102,12 @@ pub const SURFACE_LAKE_STONE: u32 = 12;
 pub const SURFACE_PARK_TRAIL: u32 = 13;
 pub const SURFACE_LITTORAL: u32 = 14;
 pub const SURFACE_GARDEN_SOIL: u32 = 15;
+
+/// A lift car's finish (0 steel, 1 floor, 2 lamp, 3 plain), if `kind` names one (`LIFT_CARRIER`).
+pub fn lift_finish(kind: Option<&str>) -> Option<u32> {
+    use eo_landmarks::lift_car as lc;
+    [lc::STEEL, lc::FLOOR, lc::LAMP, lc::PLAIN].iter().position(|f| kind == Some(*f)).map(|i| i as u32)
+}
 
 /// Map named high-detail landmark PBR surface tags (`"lm-*"`) to their negative
 /// `SURFACE_PRECAST` (`kind == 4u`) sentinel IDs in `landmarks_surface.wgsl`.
@@ -146,6 +159,7 @@ pub fn surface_code(kind: Option<&str>) -> u32 {
         Some("lake-stone") => SURFACE_LAKE_STONE,
         Some("park-masonry") => SURFACE_PARK_STONE,
         Some("authored") => SURFACE_AUTHORED,
+        k if lift_finish(k).is_some() => LIFT_CARRIER,
         _ => SURFACE_NONE,
     }
 }
@@ -193,6 +207,10 @@ pub struct LandmarkStatic {
     /// `--no-landmark-access`): eo-app compiles their shader terms in with it
     /// (look.rs `ShaderFeatures::landmark_access`).
     pub access: bool,
+    /// The lifts' cars, doors and landing doors (eo-landmarks `Lift::car_structures`: names with `:lift-`):
+    /// each one's name and its vertices' first index and count in the scene, which the host rewrites on a
+    /// ride (`Renderer::write_vertices`).
+    pub lift_parts: Vec<(String, u32, u32)>,
 }
 
 fn srgb_byte(c: f32) -> u32 {
@@ -210,6 +228,9 @@ pub fn material(m: &eo_landmarks::data::Material, anchor: [f64; 2], landmark: bo
     let mut g = GpuMaterial::vertex_colour();
     g.params = [m.roughness as f32, m.metalness as f32, anchor[0] as f32, anchor[1] as f32];
     g.flags = F_VERTEX_COLOUR | if landmark { F_LANDMARK } else { 0 } | surface_flags(surface_code(m.surface.as_deref()));
+    if let Some(f) = lift_finish(m.surface.as_deref()) {
+        g.thin_absorption = LIFT_FINISH_BASE - f as f32; // (`LIFT_CARRIER`) the lift finish's word
+    }
     if surface_code(m.surface.as_deref()) == SURFACE_PRECAST {
         // the precast surface's panel bay and storey (its
         // `surfaceOptions`, else the JS defaults) ride in two words a
@@ -484,7 +505,19 @@ pub fn append(scene: &mut Scene, set: &LandmarkSet, materials: &mut MaterialTabl
             None => materials.named(&format!("structure:{}", s.name), material(&s.material, [0.0, 0.0], false)),
         };
         let kind = if s.cast { ObjectKind::Landmark } else { ObjectKind::LandmarkNoShadow };
+        let first = scene.objects.len();
         out.objects += push_chunks(scene, next_chunks(), kind, crate::scene::LOD_ALWAYS, crate::scene::NO_GROUP, mat);
+        if s.name.contains(":lift-") && first < scene.objects.len() {
+            let vfirst = scene.objects[first].base_vertex as u32;
+            out.lift_parts.push((s.name.clone(), vfirst, scene.vertices.len() as u32 - vfirst));
+        }
+        if s.name.contains(":esc-steps") && first < scene.objects.len() {
+            // (`--subway`) a running escalator's steps: tagged for the vertex shader's belt (escalators.rs)
+            let vfirst = scene.objects[first].base_vertex as usize;
+            for v in &mut scene.vertices[vfirst..] {
+                v.normal = (v.normal & 0x00ff_ffff) | ((crate::escalators::ESC_TAG_BYTE as u8 as u32) << 24);
+            }
+        }
         out.always_triangles += s.mesh.triangles();
     }
     out.append_ms[2] = t.elapsed().as_secs_f64() * 1e3;
@@ -655,7 +688,10 @@ fn chunk_mesh_with_finishes(m: &eo_landmarks::Frozen, wheel_wear: bool, markings
                 }
                 let pos = [m.positions[3 * v], m.positions[3 * v + 1], m.positions[3 * v + 2]];
                 let mut normal = eo_assets::glb::pack_normal(Vec3::new(m.normals[3 * v], m.normals[3 * v + 1], m.normals[3 * v + 2]));
-                if let Some(tags) = &finishes && tags[v] != 0 {
+                if let Some(t) = &m.tags && t[v] != 0 {
+                    // a part's own coordinate (a lift door leaf's across it, eo-landmarks lift_car.rs `door_tags`)
+                    normal |= u32::from(t[v] as u8) << 24;
+                } else if let Some(tags) = &finishes && tags[v] != 0 {
                     normal |= u32::from(tags[v]) << 24;
                 } else if let Some((site, half, asphalt)) = &gate
                     && color & 0x00ff_ffff == *asphalt && m.normals[3 * v + 1] > 0.8 {

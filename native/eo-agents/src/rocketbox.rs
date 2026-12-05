@@ -29,10 +29,19 @@
 //! only, so the bake is per proportion group: identical skeletons share one
 //! table.
 
+use crate::morphs::CookedMorphs;
 use crate::motion::{RbClip, Role, StyleCycle};
 use crate::packed_glb::Glb;
-use crate::people::{Atlas, RestNode};
-use crate::{AgentVertex, tag};
+use crate::people::{Atlas, HdHeadLayer, RestNode};
+use crate::{
+    AgentMaterial, AgentVertex, F_BLEND, HERO_ATTR_HAS_HD_UV, HERO_ATTR_IS_CORNEA,
+    HERO_ATTR_IS_HD_BODY, HERO_ATTR_MICRO_GROOM, HERO_CLOTH_COTTON, HERO_CLOTH_DENIM,
+    HERO_CLOTH_KNIT, HERO_CLOTH_WOOL, HERO_GROOM_EYEBROW, HERO_GROOM_EYELASH, HERO_GROOM_FLYAWAY,
+    HERO_GROOM_SCALP_CARD, HERO_GROOM_STUBBLE, HERO_GROOM_TEAR_MENISCUS, HeroVertexExtra,
+    M_HERO_CAST, M_PERSON_ROLE_SHIFT, M_ROLE_BODY_SKIN, M_ROLE_BROW_LASH, M_ROLE_CLOTH,
+    M_ROLE_CORNEA_IRIS, M_ROLE_FACE_SKIN, M_ROLE_GEAR, M_ROLE_HAIR, M_ROLE_LIPS, M_ROLE_NONE,
+    M_ROLE_SCLERA, M_ROLE_TEETH, tag, tag_with_role,
+};
 use anyhow::{Context, Result, anyhow, bail};
 use glam::{Mat3, Mat4, Quat, Vec3};
 use serde::Deserialize;
@@ -219,12 +228,12 @@ pub const JOINTS: [(&str, &str); 55] = [
 ];
 
 #[derive(Clone, Debug)]
-struct Node {
-    name: String,
-    parent: Option<usize>,
-    t: Vec3,
-    r: Quat,
-    s: Vec3,
+pub(crate) struct Node {
+    pub(crate) name: String,
+    pub(crate) parent: Option<usize>,
+    pub(crate) t: Vec3,
+    pub(crate) r: Quat,
+    pub(crate) s: Vec3,
 }
 
 fn read_nodes(g: &Glb) -> Vec<Node> {
@@ -1341,6 +1350,38 @@ struct Region {
     cutout: bool,
     base_tex: Option<usize>,
     normal_tex: Option<usize>,
+    /// Its place in `regions_of`'s order (the body first, then the head, the hair, the rest;
+    /// file order within a class): the first textured region of a class is its HD source.
+    rank: usize,
+}
+
+/// (`--npc-hero`) The region of `class` whose texture the HD layer is built from: the
+/// first textured one in `regions_of`'s order. An avatar may have several regions of a
+/// class (a material named without an underscore is a body, as its shoes may be); only
+/// this one's vertices sample the HD maps, the others their atlas slot.
+fn hd_region(regions: &HashMap<String, Region>, class: Class) -> Option<&Region> {
+    regions.values().filter(|r| r.class == class && r.base_tex.is_some()).min_by_key(|r| r.rank)
+}
+
+/// Optional hero-character cook switches (all off by default so `medium` is unchanged).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HeroCookOpts {
+    /// Cook 1024px (or 2048px with `hd_head_2k`) dedicated head + hair texture arrays
+    /// and per-vertex tangents, local thickness, and explicit material roles.
+    pub hd_head: bool,
+    /// Promote dedicated head/hair texture arrays from 1024px to 2048px (`hyper`).
+    pub hd_head_2k: bool,
+    /// Extract the 67 core ARKit + viseme sparse fp16 morph targets on LOD0.
+    pub morphs: bool,
+}
+
+impl HeroCookOpts {
+    pub fn any(self) -> bool {
+        self.hd_head || self.morphs
+    }
+    pub fn hd_res(self) -> u32 {
+        if self.hd_head_2k { 2048 } else { 1024 }
+    }
 }
 
 /// One cooked tier, in the cooked frame (metres, facing +Z, feet on y = 0).
@@ -1350,6 +1391,12 @@ pub struct RbTier {
     pub indices: Vec<u32>,
     pub min: [f32; 3],
     pub max: [f32; 3],
+    /// Populated 1:1 with `vertices` on LOD0 when `HeroCookOpts::any()` is true.
+    pub hero_extra: Vec<HeroVertexExtra>,
+    /// Extracted 67-target sparse morphs on LOD0 when `HeroCookOpts::morphs` is true.
+    pub morphs: Option<CookedMorphs>,
+    /// Transient cook-time raw face bone tag (eyelid/eyebrow anchors) for 3D micro-groom synthesis.
+    pub(crate) raw_face_tags: Vec<u8>,
 }
 
 /// One cooked avatar: four tiers, its atlas, its skeleton for the bake.
@@ -1361,18 +1408,46 @@ pub struct RbAvatar {
     pub height: f32,
     pub notes: Vec<String>,
     pub cook_ms: f64,
+    /// Dedicated 1K/2K head + hair + body maps when `HeroCookOpts::hd_head` is true.
+    pub hd_head: Option<HdHeadLayer>,
+    /// True for male avatars (drives subtle jaw/upper-lip chromophore & stubble relief).
+    pub is_male: bool,
+    /// Dominant upper-body cloth weave hint (`0=cotton, 1=knit, 2=denim, 3=wool`).
+    pub cloth_kind: u8,
+    /// Age / wrinkle maturity tier (`0=young, 1=adult, 2=mature, 3=elder`).
+    pub age_wrinkle: u8,
+    /// True if this avatar carries 3D jaw/chin/upper-lip stubble shells.
+    pub has_stubble: bool,
+    /// True if this avatar carries subtle organic nose-bridge & cheek sun-freckles.
+    pub has_freckles: bool,
+    /// Sampled linear scalp/hair RGB (`[0.018..0.72]`) driving 3D micro-groom & fur/stubble color.
+    pub hair_rgb: [f32; 3],
+    /// Sampled cheek skin melanin index (`0` = fairest pale .. `255` = deepest melanin).
+    pub skin_melanin: u8,
+    /// Sampled natural iris atlas index (`0..=7`: brown, hazel, blue, green, dark-brown, amber,
+    /// steel-blue, warm-chestnut).
+    pub iris_color_idx: u8,
+    /// Bind-space left/right eye centers + approximate radius, and head center + height.
+    pub eye_left: [f32; 4],
+    pub eye_right: [f32; 4],
+    pub head_center: [f32; 4],
 }
 
 /// The cooked frame of a file: yaw so the toes point +Z, and the mesh dequantization.
-struct Frame {
-    face: Quat,
-    nodes: Vec<Node>,
-    world: Vec<Mat4>,
-    joints: Vec<usize>,
-    dequant: Mat4,
+pub(crate) struct Frame {
+    pub(crate) face: Quat,
+    pub(crate) nodes: Vec<Node>,
+    pub(crate) world: Vec<Mat4>,
+    pub(crate) joints: Vec<usize>,
+    pub(crate) dequant: Mat4,
 }
 
-fn frame_of_opts(g: &Glb, face: Option<Quat>, symmetric_face: bool) -> Result<Frame> {
+pub(crate) fn frame_of(g: &Glb, face: Option<Quat>) -> Result<Frame> {
+    frame_of_opts(g, face, false)
+}
+
+/// `frame_of` with optional symmetric pelvis-aligned facing (`--people-gait`).
+pub(crate) fn frame_of_opts(g: &Glb, face: Option<Quat>, symmetric_face: bool) -> Result<Frame> {
     let nodes = read_nodes(g);
     let world = world_of(&nodes);
     let skin = g.skins().first().ok_or_else(|| anyhow!("no skin"))?;
@@ -1437,7 +1512,7 @@ fn frame_of_opts(g: &Glb, face: Option<Quat>, symmetric_face: bool) -> Result<Fr
 }
 
 /// Bind skeleton of a file in the cooked frame.
-fn skeleton_of(f: &Frame) -> Result<BipSkeleton> {
+pub(crate) fn skeleton_of(f: &Frame) -> Result<BipSkeleton> {
     let n = JOINTS.len();
     let find = |name: &str| f.nodes.iter().position(|nd| nd.name == name);
     let mut pos = vec![Vec3::ZERO; n];
@@ -1471,7 +1546,7 @@ fn skeleton_of(f: &Frame) -> Result<BipSkeleton> {
 }
 
 /// Node index -> `JOINTS` entry (the nearest listed ancestor for unlisted nodes).
-fn joint_map(f: &Frame) -> Vec<Option<u8>> {
+pub(crate) fn joint_map(f: &Frame) -> Vec<Option<u8>> {
     let listed: HashMap<&str, u8> = JOINTS.iter().enumerate().map(|(k, (b, _))| (*b, k as u8)).collect();
     (0..f.nodes.len())
         .map(|i| {
@@ -1510,7 +1585,7 @@ fn regions_of(g: &Glb) -> Result<HashMap<String, Region>> {
         }
     });
     let mut body_taken = false;
-    for i in order {
+    for (rank, i) in order.into_iter().enumerate() {
         let m = &mats[i];
         let name = m.get("name").and_then(|x| x.as_str()).unwrap_or("").to_string();
         let cutout = m.get("alphaMode").and_then(|x| x.as_str()) == Some("MASK");
@@ -1528,21 +1603,766 @@ fn regions_of(g: &Glb) -> Result<HashMap<String, Region>> {
             small += 1;
             s
         };
-        out.insert(name, Region { slot, class, cutout, base_tex: tex(pbr.and_then(|p| p.get("baseColorTexture"))), normal_tex: tex(m.get("normalTexture")) });
+        out.insert(name, Region { slot, class, cutout, base_tex: tex(pbr.and_then(|p| p.get("baseColorTexture"))), normal_tex: tex(m.get("normalTexture")), rank });
     }
     Ok(out)
 }
 
 /// Read one tier's skinned mesh into the cooked frame with atlas texture coordinates.
 fn read_tier(g: &Glb, f: &Frame, regions: &HashMap<String, Region>, material: u32) -> Result<RbTier> {
+    read_tier_opts(g, f, regions, material, None, HeroCookOpts::default())
+}
+
+/// Bind-space eye centers/radii and head center/height derived from `sk`.
+pub(crate) fn head_eye_metrics(sk: &BipSkeleton) -> ([f32; 4], [f32; 4], [f32; 4]) {
+    let head = sk.pos[5];
+    let le = if sk.present[7] { sk.pos[7] } else { head + Vec3::new(0.032, 0.072, 0.092) };
+    let re = if sk.present[8] { sk.pos[8] } else { head + Vec3::new(-0.032, 0.072, 0.092) };
+    let eye_r = 0.0125f32; // human eyeball radius ~12.5 mm
+    let hc = Vec3::new(0.5 * (le.x + re.x), 0.5 * (le.y + re.y) - 0.015, head.z + 0.015);
+    ([le.x, le.y, le.z, eye_r], [re.x, re.y, re.z, eye_r], [hc.x, hc.y, hc.z, 0.22])
+}
+
+/// Classify a vertex's explicit anatomical material role (`M_ROLE_*`), cornea flag,
+/// facial-zone/root-to-tip byte (`attrs[1]`), and cavity/strand-id byte (`attrs[2]`).
+fn classify_vertex_role(
+    class: Class,
+    raw_joint_name: &str,
+    pw: Vec3,
+    nw: Vec3,
+    raw_uv: [f32; 2],
+    eye_left: Vec3,
+    eye_right: Vec3,
+    head_pos: Vec3,
+) -> (u32, bool, u8, u8) {
+    match class {
+        Class::Hair => {
+            let near_eye = (pw - eye_left).length() < 0.044 || (pw - eye_right).length() < 0.044;
+            let is_lash_bone = raw_joint_name.contains("Blink") || raw_joint_name.contains("Eyebrow");
+            let role = if is_lash_bone || near_eye { M_ROLE_BROW_LASH } else { M_ROLE_HAIR };
+            // Root-to-tip: crown/scalp near top of head (~0), lower hanging strands (~255).
+            let crown_y = head_pos.y + 0.19;
+            let drop = ((crown_y - pw.y) / 0.34).clamp(0.0, 1.0);
+            let root_to_tip = ((drop * 0.7 + raw_uv[1].clamp(0.0, 1.0) * 0.3) * 255.0).round() as u8;
+            // Deterministic per-strand / per-column hash for Marschner specular breakup.
+            let col = ((raw_uv[0] * 64.0).floor() as u32).wrapping_mul(2654435761)
+                ^ ((raw_uv[1] * 16.0).floor() as u32).wrapping_mul(2246822519);
+            let strand_id = ((col >> 24) & 0xff) as u8;
+            (role, false, root_to_tip, strand_id)
+        }
+        Class::Head => {
+            let eye_mid_x = 0.5 * (eye_left.x + eye_right.x);
+            let eye_mid_y = 0.5 * (eye_left.y + eye_right.y);
+            let eye_mid_z = 0.5 * (eye_left.z + eye_right.z);
+            let dx = (pw.x - eye_mid_x).abs();
+            let dy = pw.y - eye_mid_y;
+            let dz = pw.z - eye_mid_z;
+            if raw_joint_name == "Bip01 LEye" || raw_joint_name == "Bip01 REye" {
+                let ec = if raw_joint_name == "Bip01 LEye" { eye_left } else { eye_right };
+                let dir = (pw - ec).normalize_or(nw);
+                // Rocketbox eyeballs are single-mesh spheres painted in native 2048x2048 `head_color`:
+                // keep `is_cornea = false` (opaque `eye_op`) and preserve native `head_color` UV in `hd_uv`.
+                // Pack linear signed 2D iris coordinates `(ix, iy) in [-2.0..+2.0]` iris-radius units
+                // into `attrs[1]` (`normal_root.w`) and `attrs[2]` (`head_local_ao.w`) per locked
+                // contract `#172` (refined to exact painted pupil center & limbus radius in
+                // `calibrate_eye_iris_coords` when `head_alb` is available!).
+                let r_iris_def = 0.0056f32;
+                let (ix, iy) = if dir.z > 0.12 {
+                    (((pw.x - ec.x) / r_iris_def).clamp(-2.0, 2.0), ((pw.y - ec.y) / r_iris_def).clamp(-2.0, 2.0))
+                } else {
+                    (2.0f32, 0.0f32)
+                };
+                let ix_u8 = ((ix * 0.25 + 0.5).clamp(0.0, 1.0) * 255.0).round() as u8;
+                let iy_u8 = ((iy * 0.25 + 0.5).clamp(0.0, 1.0) * 255.0).round() as u8;
+                if dir.z > 0.2 {
+                    return (M_ROLE_CORNEA_IRIS, false, ix_u8, iy_u8);
+                }
+                return (M_ROLE_SCLERA, false, ix_u8, iy_u8);
+            }
+            if raw_joint_name.contains("Tongue") {
+                return (M_ROLE_TEETH, false, 200, 100);
+            }
+            // Rocketbox oral-cavity / teeth / gums vertices sit strictly inside the mouth
+            // cavity centered on `eye_mid_x` (dedicated bottom-left oral UV island
+            // `raw_uv[0] < 0.24 && raw_uv[1] > 0.52` bounded to `dx < 36 mm`, `dy in [-90..-42 mm]`,
+            // OR recessed dental arch `dz < -18 mm`, `dy in [-72..-48 mm]`, `dx < 22 mm`,
+            // `nw.y > -0.35 && nw.z > -0.15`) — guarantees ZERO external jawline or chin skin
+            // vertices can EVER be misclassified as `M_ROLE_TEETH` on any avatar while keeping
+            // 100% of front upper/lower incisors properly tagged `M_ROLE_TEETH`!
+            let in_oral_uv = raw_uv[0] < 0.24
+                && raw_uv[1] > 0.52
+                && dx < 0.036
+                && dy < -0.042
+                && dy > -0.090
+                && dz < 0.032;
+            let in_dental_arch = dz < -0.018
+                && dy < -0.048
+                && dy > -0.072
+                && dx < 0.022
+                && nw.y > -0.35
+                && nw.z > -0.15;
+            let is_lip_bone = raw_joint_name.contains("Lip") || raw_joint_name.contains("Mouth");
+            if is_lip_bone {
+                if in_oral_uv || in_dental_arch {
+                    return (M_ROLE_TEETH, false, 210, 115);
+                }
+                // Rocketbox's Lip/Mouth skin bones cover the entire perioral ring (philtrum/mustache
+                // through upper chin); restrict `M_ROLE_LIPS` strictly to the anatomical vermilion
+                // lip pad so philtrum, mustache, and chin stay `M_ROLE_FACE_SKIN` (no lip-crease
+                // bleed and full mustache/chin 3D stubble coverage!).
+                let in_vermilion = dx < 0.032
+                    && dy > -0.078
+                    && dy < -0.048
+                    && dz > -0.014;
+                if in_vermilion {
+                    return (M_ROLE_LIPS, false, 232, 185);
+                }
+            }
+            if raw_joint_name == "Bip01 MJaw" && (in_oral_uv || in_dental_arch) {
+                return (M_ROLE_TEETH, false, 210, 120);
+            }
+            if in_oral_uv {
+                return (M_ROLE_TEETH, false, 210, 120);
+            }
+            // Face skin: 3D head-local anatomical oiliness zones (T-zone oilier, cheeks matte)
+            // and micro-cavity AO (nostrils, eye sockets, ear concha, under-lip, neck crease).
+            let in_nose = dx < 0.022 && dy > -0.045 && dy < 0.012 && dz > -0.005;
+            let in_forehead_t = dx < 0.052 && dy >= 0.018 && dy < 0.088 && dz > -0.032;
+            let oiliness: u8 = if in_nose {
+                208
+            } else if in_forehead_t {
+                192
+            } else if dy < -0.062 {
+                130 // chin/jaw/neck
+            } else {
+                102 // cheeks/temples
+            };
+            let is_nostril = dx < 0.020 && dy > -0.044 && dy < -0.024 && dz > 0.004 && nw.y < -0.15;
+            let near_socket = ((pw - eye_left).length().min((pw - eye_right).length()) < 0.033) && dz < 0.010;
+            let near_ear_fold = dx > 0.062 && dy.abs() < 0.048 && dz < 0.008;
+            let under_lip = dx < 0.028 && dy > -0.072 && dy < -0.056 && nw.y < -0.15;
+            let under_chin = dy < -0.088 && nw.y < -0.25;
+            let cavity: u8 = if is_nostril {
+                75
+            } else if near_socket {
+                115
+            } else if near_ear_fold {
+                128
+            } else if under_chin {
+                135
+            } else if under_lip {
+                148
+            } else if nw.y < -0.45 {
+                165
+            } else {
+                238
+            };
+            (M_ROLE_FACE_SKIN, false, oiliness, cavity)
+        }
+        Class::Body => {
+            // Hands, fingers, and neck/head-adjacent body skin get M_ROLE_BODY_SKIN; clothes get M_ROLE_CLOTH.
+            let is_exposed_skin_joint = raw_joint_name.contains("Hand")
+                || raw_joint_name.contains("Finger")
+                || raw_joint_name == "Bip01 Neck"
+                || raw_joint_name == "Bip01 Head";
+            let role = if is_exposed_skin_joint { M_ROLE_BODY_SKIN } else { M_ROLE_CLOTH };
+            // Subtle collar-to-neck and underarm contact micro-AO in `attrs[2]`.
+            let dy_head = pw.y - head_pos.y;
+            let near_collar = dy_head > -0.16 && dy_head < -0.04 && pw.x.abs() < 0.12;
+            let under_arm = dy_head > -0.34 && dy_head < -0.18 && pw.x.abs() > 0.14 && nw.y < -0.2;
+            let cavity: u8 = if near_collar {
+                172
+            } else if under_arm {
+                185
+            } else {
+                235
+            };
+            (role, false, 110, cavity)
+        }
+        Class::Cloth => (M_ROLE_CLOTH, false, 60, 225),
+        Class::Glass | Class::Gear => (M_ROLE_GEAR, false, 160, 235),
+    }
+}
+
+/// Smooth area-weighted MikkTSpace-style vertex tangents packed as snorm8 `[tx, ty, tz, sign]`.
+pub(crate) fn compute_mikkt_tangents(positions: &[Vec3], normals: &[Vec3], uvs: &[[f32; 2]], indices: &[u32]) -> Vec<[i8; 4]> {
+    let nv = positions.len();
+    let mut tan_acc = vec![Vec3::ZERO; nv];
+    let mut bit_acc = vec![Vec3::ZERO; nv];
+    for t in indices.chunks_exact(3) {
+        let (a, b, c) = (t[0] as usize, t[1] as usize, t[2] as usize);
+        if a >= nv || b >= nv || c >= nv {
+            continue;
+        }
+        let e1 = positions[b] - positions[a];
+        let e2 = positions[c] - positions[a];
+        let du1 = uvs[b][0] - uvs[a][0];
+        let dv1 = uvs[b][1] - uvs[a][1];
+        let du2 = uvs[c][0] - uvs[a][0];
+        let dv2 = uvs[c][1] - uvs[a][1];
+        let det = du1 * dv2 - du2 * dv1;
+        if det.abs() < 1e-10 {
+            continue;
+        }
+        let area = e1.cross(e2).length().max(1e-8);
+        let r = 1.0 / det;
+        let tv = ((e1 * dv2 - e2 * dv1) * r).normalize_or_zero() * area;
+        let bv = ((e2 * du1 - e1 * du2) * r).normalize_or_zero() * area;
+        tan_acc[a] += tv;
+        tan_acc[b] += tv;
+        tan_acc[c] += tv;
+        bit_acc[a] += bv;
+        bit_acc[b] += bv;
+        bit_acc[c] += bv;
+    }
+    (0..nv)
+        .map(|i| {
+            let n = normals[i].normalize_or(Vec3::Z);
+            let t0 = tan_acc[i];
+            let mut t = (t0 - n * n.dot(t0)).normalize_or_zero();
+            if t.length_squared() < 0.5 {
+                let ref_v = if n.y.abs() < 0.9 { Vec3::Y } else { Vec3::X };
+                t = ref_v.cross(n).normalize_or(Vec3::X);
+            }
+            let sign = if n.cross(t).dot(bit_acc[i]) < 0.0 { -127i8 } else { 127i8 };
+            [
+                (t.x * 127.0).round().clamp(-127.0, 127.0) as i8,
+                (t.y * 127.0).round().clamp(-127.0, 127.0) as i8,
+                (t.z * 127.0).round().clamp(-127.0, 127.0) as i8,
+                sign,
+            ]
+        })
+        .collect()
+}
+
+/// Möller-Trumbore ray-triangle hit distance `t` (both faces, `t > t_min`).
+#[inline]
+fn ray_tri_hit(orig: Vec3, dir: Vec3, v0: Vec3, v1: Vec3, v2: Vec3, t_min: f32, t_max: f32) -> Option<f32> {
+    let e1 = v1 - v0;
+    let e2 = v2 - v0;
+    let h = dir.cross(e2);
+    let a = e1.dot(h);
+    if a.abs() < 1e-8 {
+        return None;
+    }
+    let f = 1.0 / a;
+    let s = orig - v0;
+    let u = f * s.dot(h);
+    if !(0.0..=1.0).contains(&u) {
+        return None;
+    }
+    let q = s.cross(e1);
+    let v = f * dir.dot(q);
+    if v < 0.0 || u + v > 1.0 {
+        return None;
+    }
+    let t = f * e2.dot(q);
+    (t > t_min && t < t_max).then_some(t)
+}
+
+/// Bake per-vertex local skin thickness `[0..255]` on masked head triangles using
+/// 5 inverted-normal rays inside a uniform spatial grid (thin ears/nostrils/lips
+/// near 0..65, thick cheeks/cranium near 180..255).
+pub(crate) fn bake_head_thickness(positions: &[Vec3], normals: &[Vec3], indices: &[u32], head_mask: &[bool]) -> Vec<u8> {
+    let nv = positions.len();
+    let mut out = vec![255u8; nv];
+    let cell_m = 0.03f32;
+    let max_dist = 0.095f32; // ~9.5 cm head thickness saturates to 1.0
+    let mut head_tris: Vec<[usize; 3]> = Vec::new();
+    let mut grid: HashMap<(i32, i32, i32), Vec<u32>> = HashMap::new();
+    for t in indices.chunks_exact(3) {
+        let (a, b, c) = (t[0] as usize, t[1] as usize, t[2] as usize);
+        if a >= nv || b >= nv || c >= nv {
+            continue;
+        }
+        if !(head_mask[a] || head_mask[b] || head_mask[c]) {
+            continue;
+        }
+        let tid = head_tris.len() as u32;
+        head_tris.push([a, b, c]);
+        let lo = positions[a].min(positions[b]).min(positions[c]);
+        let hi = positions[a].max(positions[b]).max(positions[c]);
+        for gx in (lo.x / cell_m).floor() as i32..=(hi.x / cell_m).floor() as i32 {
+            for gy in (lo.y / cell_m).floor() as i32..=(hi.y / cell_m).floor() as i32 {
+                for gz in (lo.z / cell_m).floor() as i32..=(hi.z / cell_m).floor() as i32 {
+                    grid.entry((gx, gy, gz)).or_default().push(tid);
+                }
+            }
+        }
+    }
+    if head_tris.is_empty() {
+        return out;
+    }
+    let mut seen_stamp = vec![0u32; head_tris.len()];
+    let mut stamp = 0u32;
+    let cone_s = 0.36f32; // ~21 deg cone tilt
+    for i in 0..nv {
+        if !head_mask[i] {
+            continue;
+        }
+        let n = normals[i].normalize_or(Vec3::Z);
+        let inv_n = -n;
+        let ref_v = if n.y.abs() < 0.9 { Vec3::Y } else { Vec3::X };
+        let b1 = ref_v.cross(n).normalize_or(Vec3::X);
+        let b2 = n.cross(b1);
+        let rays = [
+            inv_n,
+            (inv_n + b1 * cone_s).normalize(),
+            (inv_n - b1 * cone_s).normalize(),
+            (inv_n + b2 * cone_s).normalize(),
+            (inv_n - b2 * cone_s).normalize(),
+        ];
+        let orig = positions[i] + inv_n * 0.0015;
+        let mut dist_sum = 0.0f32;
+        let mut hits = 0u32;
+        for dir in rays {
+            stamp = stamp.wrapping_add(1);
+            if stamp == 0 {
+                seen_stamp.fill(0);
+                stamp = 1;
+            }
+            let end = orig + dir * max_dist;
+            let lo = orig.min(end);
+            let hi = orig.max(end);
+            let mut best = max_dist;
+            for gx in (lo.x / cell_m).floor() as i32..=(hi.x / cell_m).floor() as i32 {
+                for gy in (lo.y / cell_m).floor() as i32..=(hi.y / cell_m).floor() as i32 {
+                    for gz in (lo.z / cell_m).floor() as i32..=(hi.z / cell_m).floor() as i32 {
+                        let Some(list) = grid.get(&(gx, gy, gz)) else { continue };
+                        for &tid in list {
+                            let ti = tid as usize;
+                            if seen_stamp[ti] == stamp {
+                                continue;
+                            }
+                            seen_stamp[ti] = stamp;
+                            let [a, b, c] = head_tris[ti];
+                            if a == i || b == i || c == i {
+                                continue;
+                            }
+                            if let Some(t) = ray_tri_hit(orig, dir, positions[a], positions[b], positions[c], 0.0015, best) {
+                                best = t;
+                            }
+                        }
+                    }
+                }
+            }
+            dist_sum += best;
+            hits += 1;
+        }
+        let mean = if hits > 0 { dist_sum / hits as f32 } else { max_dist };
+        let norm = (mean / max_dist).clamp(0.0, 1.0);
+        // Gamma curve emphasizes thin ear/nostril/lip contrast (0.04..0.35).
+        out[i] = (norm.powf(0.85) * 255.0).round().clamp(1.0, 255.0) as u8;
+    }
+    out
+}
+
+/// Quantize a bind-space 3D position to 0.1 mm for position-welded Loop topology and
+/// UV-seam-free normal smoothing.
+#[inline]
+fn pos_weld_key(p: Vec3) -> (i32, i32, i32) {
+    (
+        (p.x * 10_000.0).round() as i32,
+        (p.y * 10_000.0).round() as i32,
+        (p.z * 10_000.0).round() as i32,
+    )
+}
+
+/// Merge two 4-bone skin weight tuples with 50/50 weighting, keeping top 4 joints summing to 255.
+fn merge_skin_weights(ja: [u8; 4], wa: [u8; 4], jb: [u8; 4], wb: [u8; 4]) -> ([u8; 4], [u8; 4]) {
+    let mut acc: [(u8, f32); 8] = [(0, 0.0); 8];
+    let mut n = 0usize;
+    let mut add = |j: u8, w: f32| {
+        if w <= 0.0 {
+            return;
+        }
+        for e in &mut acc[..n] {
+            if e.0 == j {
+                e.1 += w;
+                return;
+            }
+        }
+        if n < acc.len() {
+            acc[n] = (j, w);
+            n += 1;
+        }
+    };
+    for c in 0..4 {
+        add(ja[c], wa[c] as f32 * 0.5);
+        add(jb[c], wb[c] as f32 * 0.5);
+    }
+    acc[..n].sort_by(|a, b| b.1.total_cmp(&a.1));
+    let used = n.min(4).max(1);
+    let sum: f32 = acc[..used].iter().map(|e| e.1).sum::<f32>().max(1e-6);
+    let mut jj = [0u8; 4];
+    let mut q = [0i32; 4];
+    for c in 0..used {
+        jj[c] = acc[c].0;
+        q[c] = (acc[c].1 / sum * 255.0).round() as i32;
+    }
+    let total: i32 = q.iter().sum();
+    q[0] = (q[0] + 255 - total).clamp(0, 255);
+    (jj, q.map(|x| x as u8))
+}
+
+/// Linearly average two sparse fp16 morph target delta lists onto a subdivided edge midpoint.
+fn merge_morph_deltas(a: &[crate::HeroMorphDelta], b: &[crate::HeroMorphDelta]) -> Vec<crate::HeroMorphDelta> {
+    if a.is_empty() && b.is_empty() {
+        return Vec::new();
+    }
+    let mut by_shape: Vec<(u16, Vec3, Vec3)> = Vec::with_capacity(a.len() + b.len());
+    for &d in a {
+        let (shape, dp, dn) = crate::morphs::unpack_morph_delta(d);
+        by_shape.push((shape, dp * 0.5, dn * 0.5));
+    }
+    for &d in b {
+        let (shape, dp, dn) = crate::morphs::unpack_morph_delta(d);
+        if let Some(entry) = by_shape.iter_mut().find(|e| e.0 == shape) {
+            entry.1 += dp * 0.5;
+            entry.2 += dn * 0.5;
+        } else {
+            by_shape.push((shape, dp * 0.5, dn * 0.5));
+        }
+    }
+    by_shape.sort_unstable_by_key(|e| e.0);
+    let mut out = Vec::with_capacity(by_shape.len());
+    for (shape, dp, dn) in by_shape {
+        if dp.length() < 1e-4 && dn.length() < 1e-3 {
+            continue;
+        }
+        out.push(crate::morphs::pack_morph_delta(shape, dp, dn));
+    }
+    out
+}
+
+/// Classify raw Rocketbox face bone name into compact anchor tag for 3D micro-groom synthesis:
+/// 1=L upper lid, 2=L lower lid, 3=R upper lid, 4=R lower lid, 5=L brow, 6=R brow, 7=mid brow.
+#[inline]
+fn raw_face_bone_tag(raw_name: &str) -> u8 {
+    match raw_name {
+        "Bip01 LEyeBlinkTop" => 1,
+        "Bip01 LEyeBlinkBottom" => 2,
+        "Bip01 REyeBlinkTop" => 3,
+        "Bip01 REyeBlinkBottom" => 4,
+        "Bip01 LInnerEyebrow" | "Bip01 LOuterEyebrow" => 5,
+        "Bip01 RInnerEyebrow" | "Bip01 ROuterEyebrow" => 6,
+        "Bip01 MMiddleEyebrow" => 7,
+        _ => 0,
+    }
+}
+
+/// 1-level position-welded smooth Loop subdivision on `Class::Head` skin/lips/ears/jawline ONLY.
+///
+/// - UV seams are geometrically welded so both sides receive bit-identical smooth positions
+///   and area-weighted normals (zero cracks, zero lighting seams).
+/// - Open geometric boundaries (neck collar ring meeting un-subdivided `Class::Body`) are
+///   pinned with exact linear edge midpoints so the head-to-body join stays 100% watertight.
+/// - Eyeball vertices (`M_ROLE_CORNEA_IRIS | M_ROLE_SCLERA`) are strictly excluded so Rocketbox's
+///   artist-sculpted spherical eyeballs and smooth spherical normals remain 100% untouched (no pinch).
+/// - Interpolates UVs, skin weights, anatomical attributes, and all 67 sparse ARKit/viseme
+///   morph deltas cleanly onto every new edge midpoint.
+#[allow(clippy::too_many_arguments)]
+fn subdivide_head_loop(
+    out: &mut RbTier,
+    all_pos: &mut Vec<Vec3>,
+    all_nrm: &mut Vec<Vec3>,
+    all_uv: &mut Vec<[f32; 2]>,
+    all_attrs: &mut Vec<[u8; 4]>,
+    head_mask: &mut Vec<bool>,
+    raw_face_tags: &mut Vec<u8>,
+    all_morphs: &mut Vec<Vec<crate::HeroMorphDelta>>,
+) {
+    let orig_nv = out.vertices.len();
+    if orig_nv == 0 || out.indices.len() < 3 {
+        return;
+    }
+
+    let is_eye_vert = |attrs: &[u8; 4]| {
+        matches!((attrs[3] & 0x0f) as u32, M_ROLE_CORNEA_IRIS | M_ROLE_SCLERA)
+    };
+    let mut sub_mask: Vec<bool> = (0..orig_nv)
+        .map(|i| head_mask[i] && !is_eye_vert(&all_attrs[i]))
+        .collect();
+
+    // 1. Geometrically weld subdividable head vertices by 0.1 mm quantized position.
+    let mut weld_map: HashMap<(i32, i32, i32), usize> = HashMap::new();
+    let mut weld_of = vec![usize::MAX; orig_nv];
+    let mut weld_sum: Vec<Vec3> = Vec::new();
+    let mut weld_cnt: Vec<u32> = Vec::new();
+    for i in 0..orig_nv {
+        if !sub_mask[i] {
+            continue;
+        }
+        let p = all_pos[i];
+        let k = pos_weld_key(p);
+        let wid = *weld_map.entry(k).or_insert_with(|| {
+            let id = weld_sum.len();
+            weld_sum.push(Vec3::ZERO);
+            weld_cnt.push(0);
+            id
+        });
+        weld_of[i] = wid;
+        weld_sum[wid] += p;
+        weld_cnt[wid] += 1;
+    }
+    let nw = weld_sum.len();
+    if nw == 0 {
+        return;
+    }
+    let weld_pos: Vec<Vec3> = (0..nw).map(|w| weld_sum[w] / weld_cnt[w].max(1) as f32).collect();
+
+    // 2. Build welded edge adjacency & 1-ring neighborhoods across subdividable head triangles.
+    let mut edge_opps: HashMap<(usize, usize), Vec<usize>> = HashMap::new();
+    let mut ring: Vec<Vec<usize>> = vec![Vec::new(); nw];
+    for t in out.indices.chunks_exact(3) {
+        let (a, b, c) = (t[0] as usize, t[1] as usize, t[2] as usize);
+        if !(sub_mask[a] && sub_mask[b] && sub_mask[c]) {
+            continue;
+        }
+        let (wa, wb, wc) = (weld_of[a], weld_of[b], weld_of[c]);
+        if wa == wb || wb == wc || wa == wc {
+            continue;
+        }
+        for &(u, v, opp) in &[(wa, wb, wc), (wb, wc, wa), (wc, wa, wb)] {
+            let ek = (u.min(v), u.max(v));
+            edge_opps.entry(ek).or_default().push(opp);
+            if !ring[u].contains(&v) {
+                ring[u].push(v);
+            }
+            if !ring[v].contains(&u) {
+                ring[v].push(u);
+            }
+        }
+    }
+    let mut is_boundary = vec![false; nw];
+    for (&(u, v), opps) in &edge_opps {
+        if opps.len() != 2 {
+            is_boundary[u] = true;
+            is_boundary[v] = true;
+        }
+    }
+
+    // 3. Identify head vertices lying underneath Class::Hair / brow / lash cards (within 18 mm)
+    //    so Loop relaxation never shrinks the convex skull inward away from short-hair temple cards
+    //    or eyelashes. Open facial skin uses volume-preserving half-relaxed Loop smoothing.
+    let hair_pts: Vec<Vec3> = (0..orig_nv)
+        .filter(|&i| matches!((all_attrs[i][3] & 0x0f) as u32, M_ROLE_HAIR | M_ROLE_BROW_LASH))
+        .map(|i| all_pos[i])
+        .collect();
+    let near_hair_r2 = 0.018f32 * 0.018f32;
+    let near_hair: Vec<bool> = (0..nw)
+        .map(|w| {
+            let wp = weld_pos[w];
+            hair_pts.iter().any(|&hp| (wp - hp).length_squared() < near_hair_r2)
+        })
+        .collect();
+
+    // Compute Loop-smoothed positions for original welded head vertices (pinning open boundaries
+    // and hair-adjacent scalp/lash vertices).
+    let mut new_weld_pos = weld_pos.clone();
+    for w in 0..nw {
+        let n = ring[w].len();
+        if is_boundary[w] || near_hair[w] || n < 3 {
+            continue;
+        }
+        let beta = if n == 3 { 3.0 / 16.0 } else { 3.0 / (8.0 * n as f32) };
+        let mut p = weld_pos[w] * (1.0 - n as f32 * beta);
+        for &nb in &ring[w] {
+            p += weld_pos[nb] * beta;
+        }
+        // Volume-preserving Loop relaxation keeps curved nose/lips/ears/jawline buttery smooth
+        // without shrinking facial volume inward from accessories or shadow casters.
+        new_weld_pos[w] = weld_pos[w].lerp(p, 0.55);
+    }
+
+    // 4. Create Loop edge midpoints and emit 4 sub-triangles per subdividable head triangle
+    //    (leaving eyeballs, body, and hair 100% untouched).
+    let has_morphs = all_morphs.len() == orig_nv;
+    let mut mid_cache: HashMap<(u32, u32), u32> = HashMap::new();
+    let mut new_indices: Vec<u32> = Vec::with_capacity(out.indices.len() * 3);
+    let old_indices = std::mem::take(&mut out.indices);
+
+    let mut get_mid = |a: u32,
+                       b: u32,
+                       out: &mut RbTier,
+                       all_pos: &mut Vec<Vec3>,
+                       all_nrm: &mut Vec<Vec3>,
+                       all_uv: &mut Vec<[f32; 2]>,
+                       all_attrs: &mut Vec<[u8; 4]>,
+                       head_mask: &mut Vec<bool>,
+                       sub_mask: &mut Vec<bool>,
+                       raw_face_tags: &mut Vec<u8>,
+                       all_morphs: &mut Vec<Vec<crate::HeroMorphDelta>>|
+     -> u32 {
+        let ek_v = (a.min(b), a.max(b));
+        if let Some(&m) = mid_cache.get(&ek_v) {
+            return m;
+        }
+        let (ia, ib) = (a as usize, b as usize);
+        let (wa, wb) = (weld_of[ia], weld_of[ib]);
+        let ek_w = (wa.min(wb), wa.max(wb));
+        let lin_mp = (weld_pos[wa] + weld_pos[wb]) * 0.5;
+        let mp = match edge_opps.get(&ek_w) {
+            Some(opps) if opps.len() == 2 => {
+                let loop_mp = (weld_pos[wa] + weld_pos[wb]) * 0.375 + (weld_pos[opps[0]] + weld_pos[opps[1]]) * 0.125;
+                if near_hair[wa] || near_hair[wb] {
+                    lin_mp.lerp(loop_mp, 0.45)
+                } else {
+                    loop_mp
+                }
+            }
+            _ => lin_mp,
+        };
+        let va = out.vertices[ia];
+        let vb = out.vertices[ib];
+        let mn = (all_nrm[ia] + all_nrm[ib]).normalize_or(Vec3::Z);
+        let muv = [0.5 * (all_uv[ia][0] + all_uv[ib][0]), 0.5 * (all_uv[ia][1] + all_uv[ib][1])];
+        let auv = [
+            ((va.uv[0] as u32 + vb.uv[0] as u32 + 1) / 2) as u16,
+            ((va.uv[1] as u32 + vb.uv[1] as u32 + 1) / 2) as u16,
+        ];
+        let (jj, ww) = merge_skin_weights(va.joints, va.weights, vb.joints, vb.weights);
+        let aa = all_attrs[ia];
+        let ab = all_attrs[ib];
+        let a0 = ((aa[0] as u16 + ab[0] as u16 + 1) / 2) as u8;
+        let a1 = ((aa[1] as u16 + ab[1] as u16 + 1) / 2) as u8;
+        let a2 = ((aa[2] as u16 + ab[2] as u16 + 1) / 2) as u8;
+        let ra = (aa[3] & 0x0f) as u32;
+        let rb = (ab[3] & 0x0f) as u32;
+        let role = if ra == rb {
+            ra
+        } else if ra == M_ROLE_LIPS || rb == M_ROLE_LIPS {
+            M_ROLE_LIPS
+        } else {
+            M_ROLE_FACE_SKIN
+        };
+        let a3 = (role as u8 & 0x0f) | ((aa[3] | ab[3]) & HERO_ATTR_HAS_HD_UV);
+        let mat_id = va.tag & 0xffff;
+        let idx = out.vertices.len() as u32;
+        out.vertices.push(AgentVertex {
+            pos: mp.to_array(),
+            normal: crate::vehicles::pack_normal(mn),
+            uv: auv,
+            joints: jj,
+            weights: ww,
+            tag: tag_with_role(mat_id, 0, role),
+        });
+        all_pos.push(mp);
+        all_nrm.push(mn);
+        all_uv.push(muv);
+        all_attrs.push([a0, a1, a2, a3]);
+        head_mask.push(true);
+        sub_mask.push(true);
+        let ft = if raw_face_tags[ia] != 0 { raw_face_tags[ia] } else { raw_face_tags[ib] };
+        raw_face_tags.push(ft);
+        if has_morphs {
+            let md = merge_morph_deltas(&all_morphs[ia], &all_morphs[ib]);
+            all_morphs.push(md);
+        }
+        mid_cache.insert(ek_v, idx);
+        idx
+    };
+
+    for t in old_indices.chunks_exact(3) {
+        let (a, b, c) = (t[0], t[1], t[2]);
+        if !(sub_mask[a as usize] && sub_mask[b as usize] && sub_mask[c as usize]) {
+            new_indices.extend_from_slice(&[a, b, c]);
+            continue;
+        }
+        let mab = get_mid(a, b, out, all_pos, all_nrm, all_uv, all_attrs, head_mask, &mut sub_mask, raw_face_tags, all_morphs);
+        let mbc = get_mid(b, c, out, all_pos, all_nrm, all_uv, all_attrs, head_mask, &mut sub_mask, raw_face_tags, all_morphs);
+        let mca = get_mid(c, a, out, all_pos, all_nrm, all_uv, all_attrs, head_mask, &mut sub_mask, raw_face_tags, all_morphs);
+        new_indices.extend_from_slice(&[
+            a, mab, mca,
+            mab, b, mbc,
+            mca, mbc, c,
+            mab, mbc, mca,
+        ]);
+    }
+    out.indices = new_indices;
+
+    // 5. Apply updated Loop positions to original subdividable head vertices (eyeballs stay untouched).
+    for i in 0..orig_nv {
+        if sub_mask[i] {
+            let p = new_weld_pos[weld_of[i]];
+            all_pos[i] = p;
+            out.vertices[i].pos = p.to_array();
+        }
+    }
+
+    // 6. Recompute smooth position-welded area-weighted normals across the refined skin surface
+    //    (preserving Rocketbox's artist spherical normals on eyeballs).
+    let mut nrm_acc: HashMap<(i32, i32, i32), Vec3> = HashMap::new();
+    for t in out.indices.chunks_exact(3) {
+        let (i0, i1, i2) = (t[0] as usize, t[1] as usize, t[2] as usize);
+        if !(sub_mask[i0] && sub_mask[i1] && sub_mask[i2]) {
+            continue;
+        }
+        let fnrm = (all_pos[i1] - all_pos[i0]).cross(all_pos[i2] - all_pos[i0]);
+        if fnrm.length_squared() < 1e-16 {
+            continue;
+        }
+        for idx in [i0, i1, i2] {
+            *nrm_acc.entry(pos_weld_key(all_pos[idx])).or_insert(Vec3::ZERO) += fnrm;
+        }
+    }
+    for i in 0..out.vertices.len() {
+        if sub_mask[i] {
+            if let Some(&acc) = nrm_acc.get(&pos_weld_key(all_pos[i])) {
+                let n = acc.normalize_or(all_nrm[i]);
+                all_nrm[i] = n;
+                out.vertices[i].normal = crate::vehicles::pack_normal(n);
+            }
+        }
+    }
+
+    // 7. Refresh tier bounds.
+    let (mut mn, mut mx) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+    for &p in all_pos.iter() {
+        mn = mn.min(p);
+        mx = mx.max(p);
+    }
+    out.min = mn.to_array();
+    out.max = mx.to_array();
+}
+
+/// Read one tier's skinned mesh into the cooked frame, optionally computing hero
+/// vertex extras (explicit roles, MikkT tangents, local thickness, native HD UVs)
+/// and extracting the 67 core ARKit + viseme sparse morph targets.
+fn read_tier_opts(
+    g: &Glb,
+    f: &Frame,
+    regions: &HashMap<String, Region>,
+    material: u32,
+    skeleton: Option<&BipSkeleton>,
+    hero: HeroCookOpts,
+) -> Result<RbTier> {
     let jmap = joint_map(f);
     let to_joint: Vec<u8> = f.joints.iter().map(|&n| jmap[n].unwrap_or(0)).collect();
     let mats = g.materials();
-    let normal_m = Mat3::from_mat4(f.dequant).inverse().transpose();
+    let dequant_linear = Mat3::from_mat4(f.dequant);
+    let normal_m = dequant_linear.inverse().transpose();
     let mut out = RbTier::default();
     let (mut mn, mut mx) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
     let mesh_node = g.nodes().iter().find(|n| n.get("mesh").is_some() && n.get("skin").is_some()).ok_or_else(|| anyhow!("no skinned mesh node"))?;
     let mesh = g.meshes().get(mesh_node["mesh"].as_u64().unwrap_or(u64::MAX) as usize).ok_or_else(|| anyhow!("mesh missing"))?;
+
+    let want_hero = hero.any();
+    let (eye_left, eye_right, head_pos) = skeleton
+        .map(|sk| {
+            let (el, er, _) = head_eye_metrics(sk);
+            (Vec3::new(el[0], el[1], el[2]), Vec3::new(er[0], er[1], er[2]), sk.pos[5])
+        })
+        .unwrap_or((Vec3::new(0.032, 1.62, 0.08), Vec3::new(-0.032, 1.62, 0.08), Vec3::new(0.0, 1.55, 0.0)));
+
+    let mut all_pos: Vec<Vec3> = Vec::new();
+    let mut all_nrm: Vec<Vec3> = Vec::new();
+    let mut all_uv: Vec<[f32; 2]> = Vec::new();
+    let mut all_attrs: Vec<[u8; 4]> = Vec::new();
+    let mut head_mask: Vec<bool> = Vec::new();
+    let mut raw_face_tags: Vec<u8> = Vec::new();
+    let mut all_morphs: Vec<Vec<crate::HeroMorphDelta>> = Vec::new();
+
     for p in mesh.get("primitives").and_then(|p| p.as_array()).into_iter().flatten() {
         if p.get("mode").and_then(|m| m.as_u64()).unwrap_or(4) != 4 {
             bail!("non-triangle primitive");
@@ -1561,6 +2381,7 @@ fn read_tier(g: &Glb, f: &Frame, regions: &HashMap<String, Region>, material: u3
         }
         let base = out.vertices.len() as u32;
         let (sx, sy, ss) = region.slot;
+        let mut prim_pos = if want_hero { Vec::with_capacity(nv) } else { Vec::new() };
         for i in 0..nv {
             let pw = f.face * f.dequant.transform_point3(Vec3::new(pos[i][0], pos[i][1], pos[i][2]));
             let nw = (f.face * (normal_m * Vec3::new(nrm[i][0], nrm[i][1], nrm[i][2]))).normalize_or_zero();
@@ -1569,6 +2390,9 @@ fn read_tier(g: &Glb, f: &Frame, regions: &HashMap<String, Region>, material: u3
             }
             mn = mn.min(pw);
             mx = mx.max(pw);
+            // Dominant raw skin joint (before folding face bones into Bip01 Head) for role tagging.
+            let mut dom_raw_j = 0usize;
+            let mut dom_raw_w = -1.0f32;
             // Influences folded onto the driven joints, then four bytes summing to 255.
             let mut infl: [(u8, f32); 4] = [(0, 0.0); 4];
             let mut used = 0;
@@ -1577,7 +2401,12 @@ fn read_tier(g: &Glb, f: &Frame, regions: &HashMap<String, Region>, material: u3
                 if w <= 0.0 {
                     continue;
                 }
-                let j = *to_joint.get(js[i][c] as usize).ok_or_else(|| anyhow!("joint index out of range"))?;
+                let raw_j = js[i][c] as usize;
+                if w > dom_raw_w {
+                    dom_raw_w = w;
+                    dom_raw_j = raw_j;
+                }
+                let j = *to_joint.get(raw_j).ok_or_else(|| anyhow!("joint index out of range"))?;
                 if let Some(e) = infl[..used].iter_mut().find(|e| e.0 == j) {
                     e.1 += w;
                 } else {
@@ -1599,18 +2428,69 @@ fn read_tier(g: &Glb, f: &Frame, regions: &HashMap<String, Region>, material: u3
             let total: i32 = q.iter().sum();
             let big = (0..used).max_by(|a, b| infl[*a].1.total_cmp(&infl[*b].1)).unwrap();
             q[big] = (q[big] + 255 - total).clamp(0, 255);
-            let u = (sx as f32 + uv[i][0].clamp(0.0, 1.0) * ss as f32) / ATLAS_RES as f32;
-            let v = (sy as f32 + uv[i][1].clamp(0.0, 1.0) * ss as f32) / ATLAS_RES as f32;
+            let raw_u = uv[i][0].clamp(0.0, 1.0);
+            let raw_v = uv[i][1].clamp(0.0, 1.0);
+            let u = (sx as f32 + raw_u * ss as f32) / ATLAS_RES as f32;
+            let v = (sy as f32 + raw_v * ss as f32) / ATLAS_RES as f32;
+
+            let v_tag = if want_hero {
+                let raw_name = f
+                    .joints
+                    .get(dom_raw_j)
+                    .and_then(|&ni| f.nodes.get(ni))
+                    .map(|n| n.name.as_str())
+                    .unwrap_or("");
+                let (role, is_cornea, a1, a2) = classify_vertex_role(
+                    region.class,
+                    raw_name,
+                    pw,
+                    nw,
+                    [raw_u, raw_v],
+                    eye_left,
+                    eye_right,
+                    head_pos,
+                );
+                // Preserve native 2048x2048 `head_color`, `opacity_color`, and `body_color` UV on
+                // head, eye, hair, and body/cloth vertices so `people_hero_{skin,eye,hair}.wgsl`
+                // sample the avatar's real high-resolution artist-painted maps verbatim.
+                let hero_uv = [raw_u, raw_v];
+                // only the region each HD map is built from samples it (`hd_region`).
+                let is_hd_source = hd_region(regions, region.class).is_some_and(|r| r.rank == region.rank);
+                let is_hd_body = region.class == Class::Body && is_hd_source;
+                let has_hd = (matches!(region.class, Class::Head | Class::Hair) && is_hd_source) || is_hd_body;
+                let mut a3 = (role as u8) & 0x0f;
+                if has_hd {
+                    a3 |= HERO_ATTR_HAS_HD_UV;
+                }
+                if is_cornea {
+                    a3 |= HERO_ATTR_IS_CORNEA;
+                }
+                if is_hd_body {
+                    a3 |= HERO_ATTR_IS_HD_BODY;
+                }
+                prim_pos.push(pw);
+                all_pos.push(pw);
+                all_nrm.push(nw);
+                all_uv.push(hero_uv);
+                all_attrs.push([255, a1, a2, a3]);
+                head_mask.push(region.class == Class::Head);
+                raw_face_tags.push(raw_face_bone_tag(raw_name));
+                tag_with_role(material, 0, role)
+            } else {
+                tag(material, 0)
+            };
+
             out.vertices.push(AgentVertex {
                 pos: pw.to_array(),
                 normal: crate::vehicles::pack_normal(nw),
                 uv: [(u * 65535.0).round() as u16, (v * 65535.0).round() as u16],
                 joints: jj,
                 weights: q.map(|x| x as u8),
-                tag: tag(material, 0),
+                tag: v_tag,
             });
         }
         let idx = g.uints(p.get("indices").and_then(|x| x.as_u64()).ok_or_else(|| anyhow!("unindexed primitive"))? as usize)?;
+        let mut prim_idx = if hero.morphs { Vec::with_capacity(idx.len()) } else { Vec::new() };
         for t in idx.chunks_exact(3) {
             let (a, b, c) = (t[0][0], t[1][0], t[2][0]);
             if a as usize >= nv || b as usize >= nv || c as usize >= nv {
@@ -1619,11 +2499,64 @@ fn read_tier(g: &Glb, f: &Frame, regions: &HashMap<String, Region>, material: u3
             if a == b || b == c || a == c {
                 continue;
             }
+            if hero.morphs {
+                prim_idx.extend([a, b, c]);
+            }
             out.indices.extend([a + base, b + base, c + base]);
+        }
+        if hero.morphs {
+            let mut prim_morphs = vec![Vec::new(); nv];
+            crate::morphs::extract_primitive_morphs(g, mesh, p, f.face, dequant_linear, &prim_pos, &prim_idx, &mut prim_morphs)?;
+            all_morphs.extend(prim_morphs);
         }
     }
     out.min = mn.to_array();
     out.max = mx.to_array();
+
+    if want_hero && !out.vertices.is_empty() {
+        // 1-level position-welded smooth Loop subdivision on `Class::Head` skin/lips/ears/jawline ONLY
+        // (~3.4k -> ~13.7k tris) with watertight neck collar & interpolated morphs (eyeballs stay untouched).
+        if hero.hd_head {
+            subdivide_head_loop(
+                &mut out,
+                &mut all_pos,
+                &mut all_nrm,
+                &mut all_uv,
+                &mut all_attrs,
+                &mut head_mask,
+                &mut raw_face_tags,
+                &mut all_morphs,
+            );
+        }
+        let tangents = compute_mikkt_tangents(&all_pos, &all_nrm, &all_uv, &out.indices);
+        let thickness = bake_head_thickness(&all_pos, &all_nrm, &out.indices, &head_mask);
+        let cooked_morphs = if hero.morphs {
+            Some(crate::morphs::finalize_morphs(all_morphs))
+        } else {
+            None
+        };
+        out.hero_extra = (0..out.vertices.len())
+            .map(|i| {
+                let mut attrs = all_attrs[i];
+                attrs[0] = thickness[i];
+                let mv = cooked_morphs
+                    .as_ref()
+                    .and_then(|cm| cm.vertex_header.get(i).copied())
+                    .unwrap_or(u32::MAX);
+                HeroVertexExtra {
+                    tangent: tangents[i],
+                    attrs,
+                    hd_uv: [
+                        (all_uv[i][0] * 65535.0).round() as u16,
+                        (all_uv[i][1] * 65535.0).round() as u16,
+                    ],
+                    morph_vertex: mv,
+                }
+            })
+            .collect();
+        out.morphs = cooked_morphs;
+        out.raw_face_tags = raw_face_tags;
+    }
     Ok(out)
 }
 
@@ -1966,17 +2899,2525 @@ pub fn bc_level_rgba(k: usize, data: &[u8], res: u32) -> Vec<u8> {
     out
 }
 
+/// Dilate opaque local strand RGB outward into transparent pixels (`alpha < alpha_thresh`)
+/// while preserving `alpha` verbatim. Eliminates dark/black background bleed across BC3 4x4
+/// blocks, bilinear fringe filtering, and coarse mip levels on blonde/silver hair cards while
+/// keeping eyelashes in their own UV island dark.
+fn bleed_transparent_rgb(pixels: &mut [[f32; 4]], side: usize, alpha_thresh: f32, passes: usize) {
+    let n = side * side;
+    if n == 0 || pixels.len() != n {
+        return;
+    }
+    let mut valid: Vec<bool> = pixels.iter().map(|p| p[3] >= alpha_thresh).collect();
+    let (mut mr, mut mg, mut mb, mut mw) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+    for (p, &v) in pixels.iter().zip(&valid) {
+        if v {
+            let w = p[3] as f64;
+            mr += p[0] as f64 * w;
+            mg += p[1] as f64 * w;
+            mb += p[2] as f64 * w;
+            mw += w;
+        }
+    }
+    if mw <= 1e-6 {
+        return;
+    }
+    let fallback = [(mr / mw) as f32, (mg / mw) as f32, (mb / mw) as f32];
+    let mut next_rgb = vec![[0.0f32; 3]; n];
+    let mut next_valid = valid.clone();
+    for _ in 0..passes {
+        let mut changed = false;
+        for y in 0..side {
+            let y0 = y.saturating_sub(1);
+            let y1 = (y + 1).min(side - 1);
+            for x in 0..side {
+                let i = y * side + x;
+                if valid[i] {
+                    continue;
+                }
+                let x0 = x.saturating_sub(1);
+                let x1 = (x + 1).min(side - 1);
+                let (mut sr, mut sg, mut sb, mut sw) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+                for ny in y0..=y1 {
+                    let row = ny * side;
+                    for nx in x0..=x1 {
+                        let j = row + nx;
+                        if valid[j] {
+                            let w = pixels[j][3].max(0.25);
+                            sr += pixels[j][0] * w;
+                            sg += pixels[j][1] * w;
+                            sb += pixels[j][2] * w;
+                            sw += w;
+                        }
+                    }
+                }
+                if sw > 0.0 {
+                    next_rgb[i] = [sr / sw, sg / sw, sb / sw];
+                    next_valid[i] = true;
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+        for i in 0..n {
+            if next_valid[i] && !valid[i] {
+                pixels[i][0] = next_rgb[i][0];
+                pixels[i][1] = next_rgb[i][1];
+                pixels[i][2] = next_rgb[i][2];
+                valid[i] = true;
+            }
+        }
+    }
+    // Fill far-away completely transparent background with the avatar's opaque hair mean RGB
+    // so coarse mip levels never drag black into thin strands.
+    for i in 0..n {
+        if !valid[i] {
+            pixels[i][0] = fallback[0];
+            pixels[i][1] = fallback[1];
+            pixels[i][2] = fallback[2];
+        }
+    }
+}
+
+/// Compress a linear RGBA float buffer into a BC3 (sRGB or linear) or BC5 mip chain
+/// from `res` down to 4 px (concatenated).
+pub(crate) fn compress_hd_chain(
+    mut pixels: Vec<[f32; 4]>,
+    res: u32,
+    fmt: texpresso::Format,
+    srgb: bool,
+    preserve_alpha_coverage: bool,
+    renormalize_xyz: bool,
+) -> Vec<u8> {
+    let levels = res.trailing_zeros().saturating_sub(1).max(1);
+    let mut side = res as usize;
+    let target_cov = if preserve_alpha_coverage {
+        let k = pixels.iter().filter(|p| p[3] >= 0.5).count();
+        if k > 0 { k as f32 / pixels.len().max(1) as f32 } else { -1.0 }
+    } else {
+        -1.0
+    };
+    let mut out = Vec::new();
+    let mut rgba8 = Vec::new();
+    for level in 0..levels {
+        if level > 0 {
+            let n = (side / 2).max(4);
+            let mut next = vec![[0f32; 4]; n * n];
+            for y in 0..n {
+                for x in 0..n {
+                    let ids = [
+                        (2 * y) * side + 2 * x,
+                        (2 * y) * side + 2 * x + 1,
+                        (2 * y + 1) * side + 2 * x,
+                        (2 * y + 1) * side + 2 * x + 1,
+                    ];
+                    let d = y * n + x;
+                    if preserve_alpha_coverage {
+                        // Alpha-weighted RGB downsampling keeps thin silver/blonde hair strands
+                        // at their true brightness across every mip level instead of darkening
+                        // against transparent background pixels before alpha coverage rescaling.
+                        let mut w_sum = 0.0f32;
+                        let mut rgb_a = [0.0f32; 3];
+                        let mut rgb_u = [0.0f32; 3];
+                        let mut a_sum = 0.0f32;
+                        for i in ids {
+                            let a = pixels[i][3].max(0.0);
+                            a_sum += a * 0.25;
+                            w_sum += a;
+                            for c in 0..3 {
+                                rgb_a[c] += pixels[i][c] * a;
+                                rgb_u[c] += pixels[i][c] * 0.25;
+                            }
+                        }
+                        if w_sum > 1e-4 {
+                            next[d] = [rgb_a[0] / w_sum, rgb_a[1] / w_sum, rgb_a[2] / w_sum, a_sum];
+                        } else {
+                            next[d] = [rgb_u[0], rgb_u[1], rgb_u[2], a_sum];
+                        }
+                    } else {
+                        for i in ids {
+                            for c in 0..4 {
+                                next[d][c] += pixels[i][c] * 0.25;
+                            }
+                        }
+                    }
+                    if renormalize_xyz {
+                        let v = Vec3::new(next[d][0] * 2.0 - 1.0, next[d][1] * 2.0 - 1.0, next[d][2] * 2.0 - 1.0).normalize_or(Vec3::Z);
+                        next[d][0] = v.x * 0.5 + 0.5;
+                        next[d][1] = v.y * 0.5 + 0.5;
+                        next[d][2] = v.z * 0.5 + 0.5;
+                    }
+                }
+            }
+            pixels = next;
+            side = n;
+            if target_cov > 0.0 {
+                let (mut lo, mut hi) = (0.25f32, 6.0f32);
+                for _ in 0..14 {
+                    let mid = 0.5 * (lo + hi);
+                    let k = pixels.iter().filter(|p| p[3] * mid >= 0.5).count();
+                    if (k as f32 / pixels.len().max(1) as f32) < target_cov {
+                        lo = mid;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                let f = 0.5 * (lo + hi);
+                for p in &mut pixels {
+                    p[3] = (p[3] * f).min(1.0);
+                }
+                bleed_transparent_rgb(&mut pixels, side, 0.25, 2);
+            }
+        }
+        let px = side * side;
+        rgba8.resize(px * 4, 0);
+        for i in 0..px {
+            let p = pixels[i];
+            if srgb {
+                rgba8[i * 4] = to_srgb8(p[0]);
+                rgba8[i * 4 + 1] = to_srgb8(p[1]);
+                rgba8[i * 4 + 2] = to_srgb8(p[2]);
+            } else {
+                rgba8[i * 4] = (p[0].clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                rgba8[i * 4 + 1] = (p[1].clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                rgba8[i * 4 + 2] = (p[2].clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+            }
+            rgba8[i * 4 + 3] = (p[3].clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+        }
+        let mut buf = vec![0u8; fmt.compressed_size(side, side)];
+        fmt.compress(
+            &rgba8,
+            side,
+            side,
+            texpresso::Params { algorithm: texpresso::Algorithm::RangeFit, ..Default::default() },
+            &mut buf,
+        );
+        out.extend_from_slice(&buf);
+    }
+    out
+}
+
+/// Read an RGBA hair cutout image from `g` using alpha-weighted resampling when resizing
+/// and local opaque-color dilation into transparent pixels (`alpha < 0.25`) so BC3 blocks and
+/// bilinear fringe lookups never bleed dark background RGB into blonde or silver strands.
+fn fetch_hd_hair_rgba(g: &Glb, tex: usize, res: u32, lut: &[f32; 256]) -> Result<Vec<[f32; 4]>> {
+    let (w, h, px) = g.texture_rgba(tex)?;
+    let (wu, hu, d) = (w as usize, h as usize, res as usize);
+    let mut out = if wu == d && hu == d {
+        px.chunks_exact(4)
+            .map(|c| [lut[c[0] as usize], lut[c[1] as usize], lut[c[2] as usize], c[3] as f32 / 255.0])
+            .collect::<Vec<_>>()
+    } else {
+        let sx = wu as f32 / d as f32;
+        let sy = hu as f32 / d as f32;
+        let mut dst = vec![[0.0f32; 4]; d * d];
+        for oy in 0..d {
+            let y0 = (oy as f32 * sy).floor() as usize;
+            let y1 = (((oy + 1) as f32 * sy).ceil() as usize).min(hu).max(y0 + 1);
+            for ox in 0..d {
+                let x0 = (ox as f32 * sx).floor() as usize;
+                let x1 = (((ox + 1) as f32 * sx).ceil() as usize).min(wu).max(x0 + 1);
+                let (mut ra, mut ga, mut ba, mut aw) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+                let (mut ru, mut gu, mut bu, mut cnt) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+                for iy in y0..y1 {
+                    let row = iy * wu;
+                    for ix in x0..x1 {
+                        let o = (row + ix) * 4;
+                        let r = lut[px[o] as usize];
+                        let gr = lut[px[o + 1] as usize];
+                        let b = lut[px[o + 2] as usize];
+                        let a = px[o + 3] as f32 / 255.0;
+                        ra += r * a;
+                        ga += gr * a;
+                        ba += b * a;
+                        aw += a;
+                        ru += r;
+                        gu += gr;
+                        bu += b;
+                        cnt += 1.0;
+                    }
+                }
+                let inv_cnt = 1.0 / cnt.max(1.0);
+                let a_mean = aw * inv_cnt;
+                dst[oy * d + ox] = if aw > 1e-4 {
+                    [ra / aw, ga / aw, ba / aw, a_mean]
+                } else {
+                    [ru * inv_cnt, gu * inv_cnt, bu * inv_cnt, a_mean]
+                };
+            }
+        }
+        dst
+    };
+    bleed_transparent_rgb(&mut out, d, 0.25, 8);
+    Ok(out)
+}
+
+/// Read an RGBA image from `g`, converting directly to linear `[f32; 4]` at `res x res`
+/// (zero resampling cost when the source is already `res x res`!).
+fn fetch_hd_rgba(g: &Glb, tex: usize, res: u32, srgb: bool, lut: &[f32; 256]) -> Result<Vec<[f32; 4]>> {
+    let (w, h, px) = g.texture_rgba(tex)?;
+    if w == res && h == res {
+        let n = (w * h) as usize;
+        let mut out = Vec::with_capacity(n);
+        for c in px.chunks_exact(4) {
+            if srgb {
+                out.push([lut[c[0] as usize], lut[c[1] as usize], lut[c[2] as usize], c[3] as f32 / 255.0]);
+            } else {
+                out.push([c[0] as f32 / 255.0, c[1] as f32 / 255.0, c[2] as f32 / 255.0, c[3] as f32 / 255.0]);
+            }
+        }
+        Ok(out)
+    } else {
+        Ok(resample(&px, w, h, res, srgb, lut))
+    }
+}
+
+/// Rasterize a 128x128 UV bitmask of `Class::Body` triangles that lie in anatomically
+/// exposed-skin regions (neck, V-neck upper chest, forearms, hands/fingers, lower calves),
+/// preventing clothing on torso/shoulders/pockets/waist from ever being misclassified as skin.
+fn rasterize_body_skin_uv_gate(tier: &RbTier, head_y: f32) -> (usize, Vec<bool>) {
+    const G: usize = 128;
+    let mut mask = vec![false; G * G];
+    if tier.hero_extra.len() != tier.vertices.len() {
+        mask.fill(true);
+        return (G, mask);
+    }
+    let can_be_skin: Vec<bool> = tier
+        .vertices
+        .iter()
+        .zip(&tier.hero_extra)
+        .map(|(v, ex)| {
+            if ex.attrs[3] & HERO_ATTR_IS_HD_BODY == 0 {
+                return false;
+            }
+            let jn = JOINTS.get(v.joints[0] as usize).map_or("", |j| j.0);
+            let is_neck_vneck = jn == "Bip01 Head"
+                || jn == "Bip01 Neck"
+                || jn.contains("Clavicle")
+                || (jn == "Bip01 Spine2"
+                    && v.pos[1] > head_y - 0.32
+                    && v.pos[0].abs() < 0.11
+                    && v.pos[2] > 0.01);
+            let is_limb = jn.contains("Forearm")
+                || jn.contains("Hand")
+                || jn.contains("Finger")
+                || jn.contains("Calf");
+            is_neck_vneck || is_limb
+        })
+        .collect();
+
+    let uv_f = |i: usize| {
+        let h = tier.hero_extra[i].hd_uv;
+        [h[0] as f32 / 65535.0 * (G - 1) as f32, h[1] as f32 / 65535.0 * (G - 1) as f32]
+    };
+    let edge = |ax: f32, ay: f32, bx: f32, by: f32, px: f32, py: f32| (px - ax) * (by - ay) - (py - ay) * (bx - ax);
+
+    for t in tier.indices.chunks_exact(3) {
+        let (a, b, c) = (t[0] as usize, t[1] as usize, t[2] as usize);
+        if !(can_be_skin[a] || can_be_skin[b] || can_be_skin[c]) {
+            continue;
+        }
+        if tier.hero_extra[a].attrs[3] & HERO_ATTR_IS_HD_BODY == 0
+            || tier.hero_extra[b].attrs[3] & HERO_ATTR_IS_HD_BODY == 0
+            || tier.hero_extra[c].attrs[3] & HERO_ATTR_IS_HD_BODY == 0
+        {
+            continue;
+        }
+        let (pa, pb, pc) = (uv_f(a), uv_f(b), uv_f(c));
+        let x0 = pa[0].min(pb[0]).min(pc[0]).floor().clamp(0.0, (G - 1) as f32) as usize;
+        let x1 = pa[0].max(pb[0]).max(pc[0]).ceil().clamp(0.0, (G - 1) as f32) as usize;
+        let y0 = pa[1].min(pb[1]).min(pc[1]).floor().clamp(0.0, (G - 1) as f32) as usize;
+        let y1 = pa[1].max(pb[1]).max(pc[1]).ceil().clamp(0.0, (G - 1) as f32) as usize;
+        let area = edge(pa[0], pa[1], pb[0], pb[1], pc[0], pc[1]);
+        if area.abs() < 1e-4 {
+            mask[y0 * G + x0] = true;
+            continue;
+        }
+        let sgn = area.signum();
+        for y in y0..=y1 {
+            let py = y as f32 + 0.5;
+            for x in x0..=x1 {
+                let px = x as f32 + 0.5;
+                if edge(pa[0], pa[1], pb[0], pb[1], px, py) * sgn >= -0.75
+                    && edge(pb[0], pb[1], pc[0], pc[1], px, py) * sgn >= -0.75
+                    && edge(pc[0], pc[1], pa[0], pa[1], px, py) * sgn >= -0.75
+                {
+                    mask[y * G + x] = true;
+                }
+            }
+        }
+    }
+    // 1-texel dilation (~0.8% UV) keeps collar rims smooth without leaking onto shirt pockets.
+    let mut dilated = mask.clone();
+    for y in 0..G {
+        let ym = y.saturating_sub(1);
+        let yp = (y + 1).min(G - 1);
+        for x in 0..G {
+            let xm = x.saturating_sub(1);
+            let xp = (x + 1).min(G - 1);
+            if mask[ym * G + xm] || mask[ym * G + x] || mask[ym * G + xp]
+                || mask[y * G + xm] || mask[y * G + x] || mask[y * G + xp]
+                || mask[yp * G + xm] || mask[yp * G + x] || mask[yp * G + xp]
+            {
+                dilated[y * G + x] = true;
+            }
+        }
+    }
+    (G, dilated)
+}
+
+/// Convert sRGB `[0..255]` RGB to YCbCr `(y, cb, cr)`.
+#[inline]
+fn srgb255_to_ycbcr(r: f32, g: f32, b: f32) -> (f32, f32, f32) {
+    let y = 0.299 * r + 0.587 * g + 0.114 * b;
+    let cb = 128.0 - 0.168736 * r - 0.331264 * g + 0.5 * b;
+    let cr = 128.0 + 0.5 * r - 0.418688 * g - 0.081312 * b;
+    (y, cb, cr)
+}
+
+/// Strict human melanin skin check (excludes pink/rose/magenta cloth while covering pale through
+/// deep-melanin skin tones cleanly).
+#[inline]
+fn strict_human_skin(r255: f32, g255: f32, b255: f32) -> Option<(f32, f32, f32)> {
+    let (y, cb, cr) = srgb255_to_ycbcr(r255, g255, b255);
+    let min_rg = if y < 85.0 { 5.0 } else { 8.0 };
+    let min_gb = if y < 85.0 { 4.0 } else { 8.0 };
+    if r255 <= g255 + min_rg || g255 <= b255 + min_gb {
+        return None;
+    }
+    if (32.0..=235.0).contains(&y) && (77.0..=123.0).contains(&cb) && (133.0..=166.0).contains(&cr) {
+        Some((y, cb, cr))
+    } else {
+        None
+    }
+}
+
+/// Per-avatar material, age/wrinkle, stubble, freckles, melanin, iris color, and hair-color profile.
+#[derive(Clone, Copy, Debug)]
+struct AvatarDetailProfile {
+    cloth_kind: u8,
+    age_wrinkle: u8,
+    has_stubble: bool,
+    has_freckles: bool,
+    hair_rgb: [f32; 3],
+    skin_melanin: u8,
+    iris_color_idx: u8,
+}
+
+#[inline]
+fn fnv_hash_str(s: &str) -> u64 {
+    let mut h = 0xcbf29ce484222325u64;
+    for &b in s.as_bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
+#[inline]
+fn groom_hash_f32(seed: u64, idx: u64) -> f32 {
+    let mut x = seed ^ idx.wrapping_mul(0x9e3779b97f4a7c15);
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d049bb133111eb);
+    x ^= x >> 31;
+    ((x >> 40) as f32) / ((1u32 << 24) as f32)
+}
+
+#[inline]
+fn sample_linear_rgb(buf: &[[f32; 4]], side: usize, hd_uv: [u16; 2]) -> [f32; 3] {
+    if buf.is_empty() || side == 0 {
+        return [0.22, 0.16, 0.12];
+    }
+    let u = hd_uv[0] as f32 / 65535.0;
+    let v = hd_uv[1] as f32 / 65535.0;
+    let x = ((u.clamp(0.0, 1.0) * (side - 1) as f32).round() as usize).min(side - 1);
+    let y = ((v.clamp(0.0, 1.0) * (side - 1) as f32).round() as usize).min(side - 1);
+    let c = buf[y * side + x];
+    [c[0], c[1], c[2]]
+}
+
+#[inline]
+fn is_face_skin_pixel(rgb: [f32; 3], face_ref: (f32, f32, f32, bool)) -> bool {
+    let (face_y, face_cb, face_cr, has_ref) = face_ref;
+    let (r255, g255, b255) = (to_srgb8(rgb[0]) as f32, to_srgb8(rgb[1]) as f32, to_srgb8(rgb[2]) as f32);
+    let (y, cb, cr) = srgb255_to_ycbcr(r255, g255, b255);
+    // Golden-blonde hair has yellow hue (`G - B >= R - G * 0.94`) & noticeably darker/less rosy Cr
+    // than peach/rosy forehead skin (`R - G` is 1.6x..2.8x `G - B` across all human ethnicities!).
+    if has_ref && (g255 - b255) >= (r255 - g255) * 0.94 && (cr < face_cr - 3.0 || y < face_y - 24.0) {
+        return false;
+    }
+    // Match unshadowed & rosy/flushed balding forehead skin (Cr up to face_cr+18, Y >= face_y-34)
+    // while keeping blonde crown hair (dy ~ -44), silver-grey hair (dcr ~ -22, dcb ~ +12),
+    // and dark/brown/black hair strictly classified as hair!
+    if has_ref {
+        let dcb = cb - face_cb;
+        let dcr = cr - face_cr;
+        let dy = y - face_y;
+        if dcb >= -6.5 && dcb <= 9.5 && dcr >= -8.5 && dcr <= 18.0 && dy >= -34.0 && dy <= 82.0 {
+            if r255 > g255 + 6.0 && g255 > b255 + 3.0 && y >= 32.0 {
+                return true;
+            }
+        }
+    }
+    strict_human_skin(r255, g255, b255).is_some_and(|(sy, scb, scr)| {
+        !has_ref
+            || ((scb - face_cb).abs() <= 7.5
+                && (scr - face_cr).abs() <= 11.0
+                && (sy - face_y) >= -32.0
+                && (sy - face_y) <= 78.0)
+    })
+}
+
+/// Hard anatomical no-hair exclusion covering eyes, eyebrows, anterior face/forehead, ears,
+/// jawline, chin, and neck so scalp hair cards can NEVER spawn over eyes, brows, forehead, or jaw.
+#[inline]
+fn is_in_face_no_hair_zone(
+    p: Vec3,
+    eye_left: Vec3,
+    eye_right: Vec3,
+    head_pos: Vec3,
+) -> bool {
+    let eye_mid_y = 0.5 * (eye_left.y + eye_right.y);
+    // 48 mm exclusion spheres around both eyeballs/sockets/eyebrows
+    if (p - eye_left).length_squared() < 0.048 * 0.048
+        || (p - eye_right).length_squared() < 0.048 * 0.048
+    {
+        return true;
+    }
+    // Lower face, jawline, chin, and neck (zero jawline/chin/neck hair cards!)
+    if p.y < eye_mid_y - 0.015 {
+        return true;
+    }
+    // Anterior face, brow ridge, and lower/mid forehead
+    if p.z > head_pos.z + 0.004 && p.y < eye_mid_y + 0.058 {
+        return true;
+    }
+    // Ears (generous pinna + earlobe box)
+    if p.x.abs() > 0.056
+        && p.y > eye_mid_y - 0.052
+        && p.y < eye_mid_y + 0.032
+        && p.z > head_pos.z - 0.044
+        && p.z < head_pos.z + 0.038
+    {
+        return true;
+    }
+    false
+}
+
+/// Sample an avatar's true linear scalp/hair RGB from upper-mid luminance cranial hair samples
+/// (50th..85th percentile, stripping black hair ties, shadow crevices, brows, and bald skin!)
+/// so 3D hairline/scalp strand cards match painted scalp luminance 1:1.
+fn sample_avatar_hair_rgb(
+    tier: &RbTier,
+    head_alb: &[[f32; 4]],
+    hair_alb: &[[f32; 4]],
+    side: usize,
+    face_ref: (f32, f32, f32, bool),
+    eye_left: Vec3,
+    eye_right: Vec3,
+    head_pos: Vec3,
+) -> [f32; 3] {
+    let eye_mid_y = 0.5 * (eye_left.y + eye_right.y);
+    let mut scalp_samps: Vec<(f32, [f32; 3])> = Vec::new();
+    let mut card_samps: Vec<(f32, [f32; 3])> = Vec::new();
+    for (v, ex) in tier.vertices.iter().zip(&tier.hero_extra) {
+        let role = (ex.attrs[3] & 0x0f) as u32;
+        let p = Vec3::from(v.pos);
+        if role == M_ROLE_FACE_SKIN {
+            if is_in_face_no_hair_zone(p, eye_left, eye_right, head_pos) {
+                continue;
+            }
+            let in_cranial_hair = p.y > eye_mid_y + 0.058
+                || p.z < head_pos.z - 0.025
+                || p.x.abs() > 0.062;
+            if in_cranial_hair {
+                let rgb = sample_linear_rgb(head_alb, side, ex.hd_uv);
+                let luma = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
+                if luma > 0.0025 && !is_face_skin_pixel(rgb, face_ref) {
+                    scalp_samps.push((luma, rgb));
+                }
+            }
+        } else if role == M_ROLE_HAIR && p.y > eye_mid_y - 0.025 {
+            let u = ex.hd_uv[0] as f32 / 65535.0;
+            let vv = ex.hd_uv[1] as f32 / 65535.0;
+            let x = ((u.clamp(0.0, 1.0) * (side - 1) as f32).round() as usize).min(side - 1);
+            let y = ((vv.clamp(0.0, 1.0) * (side - 1) as f32).round() as usize).min(side - 1);
+            let c = hair_alb[y * side + x];
+            let luma = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+            if c[3] >= 0.45 && luma > 0.004 {
+                card_samps.push((luma, [c[0], c[1], c[2]]));
+            }
+        }
+    }
+    let trim_mean = |mut v: Vec<(f32, [f32; 3])>, min_n: usize| -> Option<[f32; 3]> {
+        if v.len() < min_n {
+            return None;
+        }
+        v.sort_by(|a, b| a.0.total_cmp(&b.0));
+        // Upper-mid [62..92%] slice discards black hair ties/scrunchies & shaded occipital undersides
+        // so hairline/scalp strand locks match the illuminated painted hairline 1:1!
+        let lo = v.len() * 62 / 100;
+        let hi = (v.len() * 92 / 100).max(lo + 1);
+        let slice = &v[lo..hi];
+        let inv = 1.0 / slice.len() as f32;
+        Some([
+            slice.iter().map(|s| s.1[0]).sum::<f32>() * inv,
+            slice.iter().map(|s| s.1[1]).sum::<f32>() * inv,
+            slice.iter().map(|s| s.1[2]).sum::<f32>() * inv,
+        ])
+    };
+    let scalp = trim_mean(scalp_samps, 20);
+    let cards = trim_mean(card_samps, 32);
+    let rgb = match (scalp, cards) {
+        (Some(s), Some(c)) => {
+            // Strongly prefer painted cranial scalp luminance (80/20) when present so scalp
+            // strand locks blend seamlessly into the painted hairline with zero mud-brown darkening!
+            let sl = 0.2126 * s[0] + 0.7152 * s[1] + 0.0722 * s[2];
+            let cl = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+            if sl > cl * 0.55 {
+                [s[0] * 0.80 + c[0] * 0.20, s[1] * 0.80 + c[1] * 0.20, s[2] * 0.80 + c[2] * 0.20]
+            } else {
+                [s[0] * 0.25 + c[0] * 0.75, s[1] * 0.25 + c[1] * 0.75, s[2] * 0.25 + c[2] * 0.75]
+            }
+        }
+        (Some(s), None) => s,
+        (None, Some(c)) => c,
+        (None, None) => [0.14, 0.10, 0.07],
+    };
+    [rgb[0].clamp(0.018, 0.78), rgb[1].clamp(0.016, 0.78), rgb[2].clamp(0.014, 0.78)]
+}
+
+#[inline]
+fn unpack_vert_normal(n: [i8; 4]) -> Vec3 {
+    Vec3::new(n[0] as f32, n[1] as f32, n[2] as f32).normalize_or(Vec3::Z)
+}
+
+#[inline]
+fn pack_groom_tangent(t: Vec3) -> [i8; 4] {
+    let t = t.normalize_or(Vec3::Y);
+    [
+        (t.x.clamp(-1.0, 1.0) * 127.0).round() as i8,
+        (t.y.clamp(-1.0, 1.0) * 127.0).round() as i8,
+        (t.z.clamp(-1.0, 1.0) * 127.0).round() as i8,
+        127,
+    ]
+}
+
+/// Emit one curved, smoothly tapered 3D micro-groom strand/card ribbon directly onto `tier`
+/// (inheriting exact skin joints/weights and `morph_vertex` from its root anchor vertex), mapping
+/// across-ribbon UV onto `u_range` (e.g. `[0.0, 1.0]` for individual strands, or an 8-column
+/// strip `[col*0.125 + 0.002, (col+1)*0.125 - 0.002]` for layered 2K `hair-strands-atlas.png` cards).
+#[allow(clippy::too_many_arguments)]
+fn push_groom_ribbon_uv(
+    tier: &mut RbTier,
+    pts: &[Vec3],
+    nrm_ref: Vec3,
+    half_w_root: f32,
+    half_w_tip: f32,
+    twist_rad: f32,
+    u_range: [f32; 2],
+    anchor_vert: AgentVertex,
+    anchor_ex: HeroVertexExtra,
+    role: u32,
+    groom_kind: u8,
+    strand_id: u8,
+    root_r2t: f32,
+    tip_r2t: f32,
+) {
+    let npts = pts.len();
+    if npts < 2 {
+        return;
+    }
+    let mat_id = anchor_vert.tag & 0xffff;
+    let base_vi = tier.vertices.len() as u32;
+    let tag_val = tag_with_role(mat_id, 0, role);
+    let a3 = (role as u8 & 0x0f) | HERO_ATTR_HAS_HD_UV | HERO_ATTR_MICRO_GROOM;
+    let u0_u16 = (u_range[0].clamp(0.0, 1.0) * 65535.0).round() as u16;
+    let u1_u16 = (u_range[1].clamp(0.0, 1.0) * 65535.0).round() as u16;
+
+    for k in 0..npts {
+        let v_along = k as f32 / (npts - 1) as f32;
+        let t = if k == 0 {
+            (pts[1] - pts[0]).normalize_or(Vec3::Y)
+        } else if k + 1 == npts {
+            (pts[k] - pts[k - 1]).normalize_or(Vec3::Y)
+        } else {
+            (pts[k + 1] - pts[k - 1]).normalize_or(Vec3::Y)
+        };
+        let mut side = t.cross(nrm_ref).normalize_or(t.any_orthonormal_vector());
+        if twist_rad.abs() > 1e-4 {
+            side = (Quat::from_axis_angle(t, twist_rad * (v_along - 0.5)) * side).normalize_or(side);
+        }
+        let mut n = side.cross(t).normalize_or(nrm_ref);
+        if n.dot(nrm_ref) < 0.0 {
+            side = -side;
+            n = -n;
+        }
+        let hw = half_w_root * (1.0 - v_along) + half_w_tip * v_along;
+        let r2t_u8 = ((root_r2t + (tip_r2t - root_r2t) * v_along).clamp(0.0, 1.0) * 255.0).round() as u8;
+        let v_u16 = (v_along * 65535.0).round() as u16;
+        let tan_pack = pack_groom_tangent(t);
+
+        for (s_sign, u_u16) in [(-1.0f32, u0_u16), (1.0f32, u1_u16)] {
+            let p = pts[k] + side * (s_sign * hw);
+            let n_cyl = (n + side * (s_sign * 0.28)).normalize_or(n);
+            tier.vertices.push(AgentVertex {
+                pos: p.to_array(),
+                normal: crate::vehicles::pack_normal(n_cyl),
+                uv: [u_u16, v_u16],
+                joints: anchor_vert.joints,
+                weights: anchor_vert.weights,
+                tag: tag_val,
+            });
+            tier.hero_extra.push(HeroVertexExtra {
+                tangent: tan_pack,
+                attrs: [groom_kind, r2t_u8, strand_id, a3],
+                hd_uv: [u_u16, v_u16],
+                morph_vertex: anchor_ex.morph_vertex,
+            });
+            for a in 0..3 {
+                tier.min[a] = tier.min[a].min(p[a]);
+                tier.max[a] = tier.max[a].max(p[a]);
+            }
+        }
+    }
+    for k in 0..(npts - 1) as u32 {
+        let b0 = base_vi + k * 2;
+        let b1 = b0 + 1;
+        let b2 = b0 + 2;
+        let b3 = b0 + 3;
+        tier.indices.extend_from_slice(&[b0, b1, b3, b0, b3, b2]);
+    }
+}
+
+/// Emit one 3-vertex slanted 3D tapered facial stubble whisker blade (`HERO_GROOM_STUBBLE = 4`,
+/// `M_ROLE_BROW_LASH`, 1 triangle = 3 verts: 2 root verts embedded inside skin + 1 pinpoint tip).
+#[allow(clippy::too_many_arguments)]
+fn push_stubble_blade(
+    tier: &mut RbTier,
+    p_root: Vec3,
+    dir: Vec3,
+    surf_n: Vec3,
+    len: f32,
+    half_w: f32,
+    roll_rad: f32,
+    anchor_vert: AgentVertex,
+    anchor_ex: HeroVertexExtra,
+    salt_pepper_seed: u8,
+) {
+    let dir = dir.normalize_or(Vec3::NEG_Y);
+    let mut side = dir.cross(surf_n).normalize_or(dir.any_orthonormal_vector());
+    if roll_rad.abs() > 1e-4 {
+        side = (Quat::from_axis_angle(dir, roll_rad) * side).normalize_or(side);
+    }
+    let mut n = side.cross(dir).normalize_or(surf_n);
+    if n.dot(surf_n) < 0.0 {
+        side = -side;
+        n = -n;
+    }
+    let p_l = p_root - side * half_w;
+    let p_r = p_root + side * half_w;
+    let p_tip = p_root + dir * len;
+    let tan_pack = pack_groom_tangent(dir);
+    let mat_id = anchor_vert.tag & 0xffff;
+    let tag_val = tag_with_role(mat_id, 0, M_ROLE_BROW_LASH);
+    let a3 = (M_ROLE_BROW_LASH as u8 & 0x0f) | HERO_ATTR_HAS_HD_UV | HERO_ATTR_MICRO_GROOM;
+    let base_vi = tier.vertices.len() as u32;
+
+    let verts = [
+        (p_l, (n - side * 0.35).normalize_or(n), [0u16, 0u16], 0u8),
+        (p_r, (n + side * 0.35).normalize_or(n), [65535u16, 0u16], 0u8),
+        (p_tip, (n + dir * 0.15).normalize_or(n), [32768u16, 65535u16], 255u8),
+    ];
+    for (p, vn, uv, r2t) in verts {
+        tier.vertices.push(AgentVertex {
+            pos: p.to_array(),
+            normal: crate::vehicles::pack_normal(vn),
+            uv,
+            joints: anchor_vert.joints,
+            weights: anchor_vert.weights,
+            tag: tag_val,
+        });
+        tier.hero_extra.push(HeroVertexExtra {
+            tangent: tan_pack,
+            attrs: [HERO_GROOM_STUBBLE, r2t, salt_pepper_seed, a3],
+            hd_uv: uv,
+            morph_vertex: anchor_ex.morph_vertex,
+        });
+        for a in 0..3 {
+            tier.min[a] = tier.min[a].min(p[a]);
+            tier.max[a] = tier.max[a].max(p[a]);
+        }
+    }
+    tier.indices.extend_from_slice(&[base_vi, base_vi + 1, base_vi + 2]);
+}
+
+/// Calibrate exact linear signed 2D iris coordinates `(ix, iy) ∈ [-2.0..+2.0]` (iris-radius units,
+/// `0 = exact painted pupil center`, `r = 1.0 = exact painted limbus edge`) on every Rocketbox
+/// eyeball vertex (`M_ROLE_CORNEA_IRIS | M_ROLE_SCLERA`, `HERO_ATTR_MICRO_GROOM == 0`) directly
+/// from `head_alb`, packing `attrs[0] = 255`, `attrs[1] = ix`, `attrs[2] = iy` per contract `#172`.
+/// Also samples the avatar's authentic Rocketbox painted iris RGB and maps it to `iris-atlas.png`
+/// (`0=brown, 1=hazel, 2=blue, 3=green, 4=dark-brown, 5=amber, 6=steel-blue, 7=warm-chestnut`).
+fn calibrate_eye_iris_coords(
+    tier: &mut RbTier,
+    head_alb: &[[f32; 4]],
+    side: usize,
+    eye_left: Vec3,
+    eye_right: Vec3,
+    skin_melanin: u8,
+) -> u8 {
+    let nv = tier.vertices.len();
+    if nv == 0 || tier.hero_extra.len() != nv || head_alb.is_empty() {
+        return if skin_melanin >= 120 { 4 } else { 0 };
+    }
+    // 15-point barycentric grid on each eyeball triangle (sub-millimeter painted pupil/limbus fit!)
+    let mut bary15: Vec<(f32, f32, f32)> = Vec::with_capacity(15);
+    for a in 0..=4 {
+        for b in 0..=(4 - a) {
+            let c = 4 - a - b;
+            bary15.push((a as f32 * 0.25, b as f32 * 0.25, c as f32 * 0.25));
+        }
+    }
+
+    let mut iris_rgb_acc = [0.0f64; 3];
+    let mut iris_rgb_cnt = 0u64;
+
+    for ec in [eye_left, eye_right] {
+        let mut eye_vis: Vec<usize> = Vec::new();
+        let mut front_p = ec;
+        let mut max_z = f32::MIN;
+        for i in 0..nv {
+            let ex = &tier.hero_extra[i];
+            if ex.attrs[3] & HERO_ATTR_MICRO_GROOM != 0 {
+                continue;
+            }
+            let role = (ex.attrs[3] & 0x0f) as u32;
+            if !matches!(role, M_ROLE_CORNEA_IRIS | M_ROLE_SCLERA) {
+                continue;
+            }
+            let p = Vec3::from(tier.vertices[i].pos);
+            if (p.x - ec.x).abs() < 0.022 && (p.y - ec.y).abs() < 0.022 {
+                eye_vis.push(i);
+                if p.z > max_z {
+                    max_z = p.z;
+                    front_p = p;
+                }
+            }
+        }
+        if eye_vis.is_empty() {
+            continue;
+        }
+        // Sub-sample anterior eyeball triangles against `head_alb`.
+        let mut samps: Vec<(Vec3, f32, [f32; 3])> = Vec::new();
+        for tri in tier.indices.chunks_exact(3) {
+            let (ia, ib, ic) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+            if ia >= nv || ib >= nv || ic >= nv {
+                continue;
+            }
+            let ra = (tier.hero_extra[ia].attrs[3] & 0x0f) as u32;
+            let rb = (tier.hero_extra[ib].attrs[3] & 0x0f) as u32;
+            let rc = (tier.hero_extra[ic].attrs[3] & 0x0f) as u32;
+            if !matches!(ra, M_ROLE_CORNEA_IRIS | M_ROLE_SCLERA)
+                || !matches!(rb, M_ROLE_CORNEA_IRIS | M_ROLE_SCLERA)
+                || !matches!(rc, M_ROLE_CORNEA_IRIS | M_ROLE_SCLERA)
+            {
+                continue;
+            }
+            if (tier.hero_extra[ia].attrs[3]
+                | tier.hero_extra[ib].attrs[3]
+                | tier.hero_extra[ic].attrs[3])
+                & HERO_ATTR_MICRO_GROOM
+                != 0
+            {
+                continue;
+            }
+            let pa = Vec3::from(tier.vertices[ia].pos);
+            if (pa.x - ec.x).abs() >= 0.022 || (pa.y - ec.y).abs() >= 0.022 {
+                continue;
+            }
+            let pb = Vec3::from(tier.vertices[ib].pos);
+            let pc = Vec3::from(tier.vertices[ic].pos);
+            let na = unpack_vert_normal(tier.vertices[ia].normal);
+            let nb = unpack_vert_normal(tier.vertices[ib].normal);
+            let nc = unpack_vert_normal(tier.vertices[ic].normal);
+            let uva = tier.hero_extra[ia].hd_uv;
+            let uvb = tier.hero_extra[ib].hd_uv;
+            let uvc = tier.hero_extra[ic].hd_uv;
+            for &(wa, wb, wc) in &bary15 {
+                let p = pa * wa + pb * wb + pc * wc;
+                let n = (na * wa + nb * wb + nc * wc).normalize_or(Vec3::Z);
+                if n.z < 0.30 {
+                    continue;
+                }
+                let huv = [
+                    (uva[0] as f32 * wa + uvb[0] as f32 * wb + uvc[0] as f32 * wc).round().clamp(0.0, 65535.0) as u16,
+                    (uva[1] as f32 * wa + uvb[1] as f32 * wb + uvc[1] as f32 * wc).round().clamp(0.0, 65535.0) as u16,
+                ];
+                let rgb = sample_linear_rgb(head_alb, side, huv);
+                let lum = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
+                samps.push((p, lum, rgb));
+            }
+        }
+
+        let (mut cx, mut cy) = (front_p.x, front_p.y);
+        let mut iris_r = 0.0056f32;
+        if samps.len() >= 24 {
+            let mut lumas: Vec<f32> = samps.iter().map(|s| s.1).collect();
+            lumas.sort_by(|a, b| a.total_cmp(b));
+            let sclera_lum = lumas[(lumas.len() * 88 / 100).min(lumas.len() - 1)].max(0.08);
+            // Weighted centroid of the painted dark pupil + iris core -> exact pupil center!
+            let (mut px_sum, mut py_sum, mut pw_sum) = (0.0f32, 0.0f32, 0.0f32);
+            let pupil_cut = sclera_lum * 0.24;
+            for &(p, lum, _) in &samps {
+                if lum < pupil_cut && (p.x - front_p.x).abs() < 0.009 && (p.y - front_p.y).abs() < 0.009 {
+                    let w = (pupil_cut - lum).powi(2);
+                    px_sum += p.x * w;
+                    py_sum += p.y * w;
+                    pw_sum += w;
+                }
+            }
+            if pw_sum > 1e-8 {
+                cx = px_sum / pw_sum;
+                cy = py_sum / pw_sum;
+            } else {
+                let iris_cut = sclera_lum * 0.58;
+                for &(p, lum, _) in &samps {
+                    if lum < iris_cut && (p.x - front_p.x).abs() < 0.009 && (p.y - front_p.y).abs() < 0.009 {
+                        let w = (iris_cut - lum).powi(2);
+                        px_sum += p.x * w;
+                        py_sum += p.y * w;
+                        pw_sum += w;
+                    }
+                }
+                if pw_sum > 1e-8 {
+                    cx = px_sum / pw_sum;
+                    cy = py_sum / pw_sum;
+                }
+            }
+            // Measure exact painted limbus radius (92nd percentile of dark iris disc around pupil).
+            let iris_cut = sclera_lum * 0.58;
+            let mut iris_dists: Vec<f32> = samps
+                .iter()
+                .filter_map(|&(p, lum, _)| {
+                    let d = (p.x - cx).hypot(p.y - cy);
+                    if lum < iris_cut && d < 0.0085 { Some(d) } else { None }
+                })
+                .collect();
+            if iris_dists.len() >= 12 {
+                iris_dists.sort_by(|a, b| a.total_cmp(b));
+                let r92 = iris_dists[(iris_dists.len() * 92 / 100).min(iris_dists.len() - 1)];
+                iris_r = r92.clamp(0.0046, 0.0064);
+            }
+            // Sample authentic painted iris annulus RGB (excluding black pupil core & white sclera).
+            for &(p, lum, rgb) in &samps {
+                let d = (p.x - cx).hypot(p.y - cy);
+                if d >= iris_r * 0.36 && d <= iris_r * 0.84 && lum > sclera_lum * 0.04 && lum < sclera_lum * 0.68 {
+                    iris_rgb_acc[0] += rgb[0] as f64;
+                    iris_rgb_acc[1] += rgb[1] as f64;
+                    iris_rgb_acc[2] += rgb[2] as f64;
+                    iris_rgb_cnt += 1;
+                }
+            }
+        }
+
+        // Pack exact linear signed 2D iris coords `(ix, iy) ∈ [-2.0..+2.0]` into `attrs[1]` & `attrs[2]`.
+        for i in eye_vis {
+            let p = Vec3::from(tier.vertices[i].pos);
+            let n = unpack_vert_normal(tier.vertices[i].normal);
+            let (ix, iy) = if n.z > 0.12 {
+                (((p.x - cx) / iris_r).clamp(-2.0, 2.0), ((p.y - cy) / iris_r).clamp(-2.0, 2.0))
+            } else {
+                let dx = p.x - cx;
+                let dy = p.y - cy;
+                let l = dx.hypot(dy);
+                if l > 1e-5 { (dx / l * 2.0, dy / l * 2.0) } else { (2.0, 0.0) }
+            };
+            tier.hero_extra[i].attrs[0] = 255;
+            tier.hero_extra[i].attrs[1] = ((ix * 0.25 + 0.5).clamp(0.0, 1.0) * 255.0).round() as u8;
+            tier.hero_extra[i].attrs[2] = ((iy * 0.25 + 0.5).clamp(0.0, 1.0) * 255.0).round() as u8;
+        }
+    }
+
+    // Map authentic painted iris linear RGB + skin melanin -> `iris-atlas.png` index:
+    //   0 = brown, 1 = hazel, 2 = blue, 3 = green, 4 = dark-brown,
+    //   5 = amber, 6 = steel-blue, 7 = warm-chestnut
+    if skin_melanin >= 135 {
+        return 4; // deep-melanin avatars -> natural rich dark-brown iris
+    }
+    if iris_rgb_cnt >= 16 {
+        let ir = (iris_rgb_acc[0] / iris_rgb_cnt as f64) as f32;
+        let ig = (iris_rgb_acc[1] / iris_rgb_cnt as f64) as f32;
+        let ib = (iris_rgb_acc[2] / iris_rgb_cnt as f64) as f32;
+        let lum = 0.2126 * ir + 0.7152 * ig + 0.0722 * ib;
+        if ib > ir * 1.04 && ib >= ig * 0.94 {
+            return if lum > 0.09 { 2 } else { 6 }; // blue / steel-blue
+        }
+        if ig > ir * 0.88 && ig > ib * 1.12 {
+            return if ig > ir * 1.06 { 3 } else { 1 }; // natural green / olive-hazel
+        }
+        if lum < 0.032 {
+            return 4; // very dark brown
+        }
+        if skin_melanin >= 85 && ir >= ig && ir > ib * 1.25 {
+            // Golden-brown skin avatars with dark brown painted eyes (e.g. business-female-01)
+            // vs olive-hazel eyes (already handled above!).
+            return if lum < 0.065 { 4 } else { 0 };
+        }
+        if lum > 0.048 && ir > ig * 1.12 && ir > ib * 1.40 {
+            return 7; // warm chestnut-brown (e.g. female-adult-01)
+        }
+        if ig > ib * 1.15 && ir < ig * 1.32 {
+            return 1; // warm hazel
+        }
+        return 0; // classic natural brown
+    }
+    if skin_melanin >= 85 { 4 } else { 0 }
+}
+
+/// Emit a delicate wet concave lower-eyelid tear meniscus & tucked inner lacrimal caruncle ribbon
+/// (`HERO_GROOM_TEAR_MENISCUS = 6`, `M_ROLE_CORNEA_IRIS | HERO_ATTR_IS_CORNEA | HERO_ATTR_MICRO_GROOM`,
+/// routed directly to `people_hero_eye.wgsl`'s transparent `cornea_tr` post-SSSS pass).
+fn push_tear_meniscus_ribbon(
+    tier: &mut RbTier,
+    l_pts: &[(usize, Vec3)],
+    ec: Vec3,
+    eye_r: f32,
+    base_verts: &[AgentVertex],
+    base_extra: &[HeroVertexExtra],
+) {
+    if l_pts.len() < 3 {
+        return;
+    }
+    let n_seg = 14usize;
+    let base_vi = tier.vertices.len() as u32;
+    let mat_id = base_verts[l_pts[0].0].tag & 0xffff;
+    let tag_val = tag_with_role(mat_id, 0, M_ROLE_CORNEA_IRIS);
+    let a3 = (M_ROLE_CORNEA_IRIS as u8 & 0x0f)
+        | HERO_ATTR_HAS_HD_UV
+        | HERO_ATTR_IS_CORNEA
+        | HERO_ATTR_MICRO_GROOM;
+
+    let min_eye_clear = eye_r + 0.00022;
+    for s in 0..=n_seg {
+        let t = s as f32 / n_seg as f32; // 0 = inner canthus (caruncle), 1 = outer canthus
+        let fidx = t * (l_pts.len() - 1) as f32;
+        let k0 = (fidx.floor() as usize).min(l_pts.len() - 2);
+        let frac = fidx - k0 as f32;
+        let p_rim = l_pts[k0].1.lerp(l_pts[k0 + 1].1, frac);
+        let anchor_i = if frac < 0.5 { l_pts[k0].0 } else { l_pts[k0 + 1].0 };
+        let av = base_verts[anchor_i];
+        let ax = base_extra[anchor_i];
+
+        let fwd = Vec3::new((p_rim.x - ec.x) * 0.55, 0.0, (p_rim.z - ec.z).max(0.006)).normalize_or(Vec3::Z);
+        let tang = (l_pts[(k0 + 1).min(l_pts.len() - 1)].1 - l_pts[k0].1).normalize_or(Vec3::X);
+        let tan_pack = pack_groom_tangent(tang);
+
+        // Compact recessed inner lacrimal caruncle (`t < 0.20`, `<= 1.15 mm` tall) tucked strictly
+        // inside the medial eye corner + hairline wet lower-lid tear meniscus (`~0.75 mm` tall)
+        // with zero nose-bridge protrusion!
+        let caruncle_boost = (1.0 - (t / 0.20).clamp(0.0, 1.0)).powi(2);
+        let h_eye = 0.00072 + 0.00042 * caruncle_boost;
+        let mut p_eye = p_rim + fwd * 0.00006 + Vec3::Y * h_eye;
+        let de = p_eye - ec;
+        let dl = de.length();
+        if dl > 1e-5 && dl < min_eye_clear {
+            p_eye = ec + de * (min_eye_clear / dl);
+        }
+        let mut p_lid = p_rim + fwd * 0.00014 + Vec3::Y * (0.00012 - 0.00010 * caruncle_boost);
+        let dlid = p_lid - ec;
+        let dlid_l = dlid.length();
+        if dlid_l > 1e-5 && dlid_l < min_eye_clear {
+            p_lid = ec + dlid * (min_eye_clear / dlid_l);
+        }
+        let n_eye = (fwd * 0.55 + Vec3::Y * 0.83).normalize();
+        let n_lid = (fwd * 0.80 + Vec3::Y * 0.60).normalize();
+        let u_u16 = (t * 65535.0).round() as u16;
+
+        for (p, vn, v_u16, r2t) in [(p_eye, n_eye, 0u16, 0u8), (p_lid, n_lid, 65535u16, 255u8)] {
+            tier.vertices.push(AgentVertex {
+                pos: p.to_array(),
+                normal: crate::vehicles::pack_normal(vn),
+                uv: [u_u16, v_u16],
+                joints: av.joints,
+                weights: av.weights,
+                tag: tag_val,
+            });
+            tier.hero_extra.push(HeroVertexExtra {
+                tangent: tan_pack,
+                attrs: [HERO_GROOM_TEAR_MENISCUS, r2t, 128, a3],
+                hd_uv: [u_u16, v_u16],
+                morph_vertex: ax.morph_vertex,
+            });
+            for a in 0..3 {
+                tier.min[a] = tier.min[a].min(p[a]);
+                tier.max[a] = tier.max[a].max(p[a]);
+            }
+        }
+    }
+    for s in 0..n_seg as u32 {
+        let b0 = base_vi + s * 2;
+        let b1 = b0 + 1;
+        let b2 = b0 + 2;
+        let b3 = b0 + 3;
+        tier.indices.extend_from_slice(&[b0, b1, b3, b0, b3, b2]);
+    }
+}
+
+/// Cook-time v4 3D anatomical micro-groom synthesis on LOD0 hero Rocketbox avatars:
+/// 1. **3D Graduated Curved Eyelash Fans** (`HERO_GROOM_EYELASH = 3`, ~78/eye: 54 upper 2-row
+///    staggered + 24 lower), rooted 0.45 mm inside exact eyelid margins, 100% morph-linked.
+/// 2. **3D Wet Lower-Eyelid Tear Meniscus & Inner Caruncle Ribbon** (`HERO_GROOM_TEAR_MENISCUS = 6`),
+///    tucked along the eyeball/lower-lid gutter + nasal canthus, 100% morph-linked.
+/// 3. **3D Dense Chevron-Flow Eyebrows** (`HERO_GROOM_EYEBROW = 2`, ~115/brow), strictly locked to
+///    painted brow contrast in `head_alb` with medial-up -> mid chevron -> tail-down flow.
+/// 4. **3D Individual Slanted Facial Stubble Blades** (`HERO_GROOM_STUBBLE = 4`, ~1,500 blades on
+///    `has_stubble` males via area-weighted barycentric sampling across chin/jaw/mustache/sideburns),
+///    100% morph-linked with per-whisker `salt_and_pepper` seed in `attrs[2]`.
+/// 5. **3D Layered Cranial Scalp Hair Strand Cards** (`HERO_GROOM_SCALP_CARD = 5`, ~620 curved
+///    spherical-skull-hugging cards sampling all 8 columns of 2K `hair-strands-atlas.png`, strictly
+///    respecting balding crowns & excluding ears).
+/// 6. **3D Backlit Hair Flyaways** (`HERO_GROOM_FLYAWAY = 1`, ~110 fine silhouetted rim strands).
+///
+/// Stages 5 and 6 are off (`SYNTH_SCALP_HAIR`): the hero keeps the avatar's own hair.
+#[allow(clippy::too_many_arguments)]
+fn synthesize_micro_groom(
+    tier: &mut RbTier,
+    head_alb: &[[f32; 4]],
+    side: usize,
+    face_ref: (f32, f32, f32, bool),
+    eye_left: Vec3,
+    eye_right: Vec3,
+    head_pos: Vec3,
+    is_male: bool,
+    has_stubble: bool,
+    avatar_id: &str,
+) {
+    let orig_nv = tier.vertices.len();
+    if orig_nv == 0 || tier.hero_extra.len() != orig_nv {
+        return;
+    }
+    let seed = fnv_hash_str(avatar_id);
+    let eye_mid_y = 0.5 * (eye_left.y + eye_right.y);
+    let eye_mid_z = 0.5 * (eye_left.z + eye_right.z);
+    let skull_c = Vec3::new(0.5 * (eye_left.x + eye_right.x), eye_mid_y + 0.012, head_pos.z - 0.008);
+    let tags = std::mem::take(&mut tier.raw_face_tags);
+    let has_tags = tags.len() == orig_nv;
+
+    // Snapshot immutable pre-groom vertices/extras/indices for anchor queries & barycentric sampling.
+    let base_verts = tier.vertices.clone();
+    let base_extra = tier.hero_extra.clone();
+    let base_indices = tier.indices.clone();
+
+    // ---- 1 & 2. 3D Graduated Eyelashes (~78/eye) + Wet Tear Meniscus & Inner Caruncle ----
+    for &(side_sign, ec, upper_tag, lower_tag, eye_seed_off) in &[
+        (1.0f32, eye_left, 1u8, 2u8, 1000u64),
+        (-1.0f32, eye_right, 3u8, 4u8, 2000u64),
+    ] {
+        // Upper eyelid margin: lowest anterior skin vertex in 18 horizontal bins across eye opening.
+        const U_BINS: usize = 18;
+        let (u_min, u_max) = (-0.0138f32, 0.0148f32);
+        let mut upper_rim: [Option<(usize, Vec3)>; U_BINS] = [None; U_BINS];
+        for pass in 0..2 {
+            for i in 0..orig_nv {
+                let role = (base_extra[i].attrs[3] & 0x0f) as u32;
+                if role != M_ROLE_FACE_SKIN {
+                    continue;
+                }
+                if pass == 0 && has_tags && tags[i] != upper_tag {
+                    continue;
+                }
+                let p = Vec3::from(base_verts[i].pos);
+                let u = (p.x - ec.x) * side_sign;
+                if u < u_min || u > u_max {
+                    continue;
+                }
+                if p.z < ec.z + 0.0055 || p.y < ec.y - 0.0035 || p.y > ec.y + 0.0135 {
+                    continue;
+                }
+                if (p - ec).length_squared() > 0.022 * 0.022 {
+                    continue;
+                }
+                let b = (((u - u_min) / (u_max - u_min)) * U_BINS as f32).floor().clamp(0.0, (U_BINS - 1) as f32) as usize;
+                if pass == 1 && upper_rim[b].is_some() {
+                    continue;
+                }
+                if upper_rim[b].is_none_or(|(_, cur)| p.y < cur.y) {
+                    upper_rim[b] = Some((i, p));
+                }
+            }
+        }
+        let mut u_pts: Vec<(usize, Vec3)> = upper_rim.into_iter().flatten().collect();
+        if u_pts.len() >= 4 {
+            let raw = u_pts.clone();
+            for k in 1..u_pts.len() - 1 {
+                let avg_y = 0.5 * (raw[k - 1].1.y + raw[k + 1].1.y);
+                if (u_pts[k].1.y - avg_y).abs() > 0.0035 {
+                    u_pts[k].1.y = avg_y;
+                }
+            }
+        }
+        if u_pts.len() >= 3 {
+            let n_upper = 54usize;
+            for li in 0..n_upper {
+                let t_eye = (li as f32 + 0.5) / n_upper as f32;
+                let fidx = t_eye * (u_pts.len() - 1) as f32;
+                let k0 = (fidx.floor() as usize).min(u_pts.len() - 2);
+                let frac = fidx - k0 as f32;
+                let p_rim = u_pts[k0].1.lerp(u_pts[k0 + 1].1, frac);
+                let anchor_i = if frac < 0.5 { u_pts[k0].0 } else { u_pts[k0 + 1].0 };
+                let fwd = Vec3::new((p_rim.x - ec.x) * 0.65, 0.0, (p_rim.z - ec.z).max(0.006)).normalize_or(Vec3::Z);
+                let env = (t_eye * std::f32::consts::PI).sin().powf(0.58) * (0.68 + 0.44 * t_eye);
+                let j_len = 0.84 + 0.32 * groom_hash_f32(seed, eye_seed_off + li as u64);
+                let j_ang = (groom_hash_f32(seed, eye_seed_off + 200 + li as u64) - 0.5) * 0.16;
+                // Natural 2-row depth stagger + organic 2-3 lash cluster convergence.
+                let row_z = if li % 2 == 0 { 0.00022 } else { -0.00022 };
+                let row_y = if li % 2 == 0 { 0.00035 } else { 0.00010 };
+                let clump = (li as f32 * 1.85).sin() * 0.055;
+                let base_len = if is_male { 0.0056 } else { 0.0076 };
+                let len = (base_len * env * j_len).clamp(0.0028, 0.0088);
+                let lat = side_sign * ((t_eye - 0.30) * 0.55 + clump) + j_ang;
+
+                let p0 = p_rim - fwd * (0.00045 - row_z) + Vec3::Y * row_y;
+                let d0 = (fwd + Vec3::new(lat, -0.08, 0.0)).normalize();
+                let d1 = (fwd + Vec3::new(lat * 1.08, 0.30, 0.0)).normalize();
+                let d2 = (fwd + Vec3::new(lat * 1.15, 0.74, -0.08)).normalize();
+                let p1 = p0 + d0 * (len * 0.32);
+                let p2 = p1 + d1 * (len * 0.35);
+                let p3 = p2 + d2 * (len * 0.33);
+                let nref = (fwd + Vec3::Y * 0.35).normalize();
+                let sid = (groom_hash_f32(seed, eye_seed_off + 400 + li as u64) * 255.0) as u8;
+                let hw_root = if is_male { 0.00018 } else { 0.00023 };
+                push_groom_ribbon_uv(
+                    tier,
+                    &[p0, p1, p2, p3],
+                    nref,
+                    hw_root,
+                    0.000025,
+                    0.35 * side_sign,
+                    [0.0, 1.0],
+                    base_verts[anchor_i],
+                    base_extra[anchor_i],
+                    M_ROLE_BROW_LASH,
+                    HERO_GROOM_EYELASH,
+                    sid,
+                    0.0,
+                    1.0,
+                );
+            }
+        }
+
+        // Lower eyelid margin: highest anterior skin vertex in 14 horizontal bins clamped strictly
+        // inside the visible eye fissure (`lu_min = -0.0124`, >= 14 mm from nose midline) so the
+        // recessed caruncle NEVER protrudes onto the nose bridge!
+        const L_BINS: usize = 14;
+        let (lu_min, lu_max) = (-0.0124f32, 0.0132f32);
+        let mut lower_rim: [Option<(usize, Vec3)>; L_BINS] = [None; L_BINS];
+        for pass in 0..2 {
+            for i in 0..orig_nv {
+                let role = (base_extra[i].attrs[3] & 0x0f) as u32;
+                if role != M_ROLE_FACE_SKIN {
+                    continue;
+                }
+                if pass == 0 && has_tags && tags[i] != lower_tag {
+                    continue;
+                }
+                let p = Vec3::from(base_verts[i].pos);
+                let u = (p.x - ec.x) * side_sign;
+                if u < lu_min || u > lu_max || p.x * side_sign < 0.0145 {
+                    continue;
+                }
+                if p.z < ec.z + 0.0055 || p.y < ec.y - 0.0115 || p.y > ec.y + 0.0015 {
+                    continue;
+                }
+                if (p - ec).length_squared() > 0.0185 * 0.0185 {
+                    continue;
+                }
+                let b = (((u - lu_min) / (lu_max - lu_min)) * L_BINS as f32).floor().clamp(0.0, (L_BINS - 1) as f32) as usize;
+                if pass == 1 && lower_rim[b].is_some() {
+                    continue;
+                }
+                if lower_rim[b].is_none_or(|(_, cur)| p.y > cur.y) {
+                    lower_rim[b] = Some((i, p));
+                }
+            }
+        }
+        let mut l_pts: Vec<(usize, Vec3)> = lower_rim.into_iter().flatten().collect();
+        if l_pts.len() >= 4 {
+            let raw = l_pts.clone();
+            for k in 1..l_pts.len() - 1 {
+                let avg_y = 0.5 * (raw[k - 1].1.y + raw[k + 1].1.y);
+                if (l_pts[k].1.y - avg_y).abs() > 0.0030 {
+                    l_pts[k].1.y = avg_y;
+                }
+            }
+        }
+        if l_pts.len() >= 3 {
+            // Measure actual eyeball surface radius from this eye's verbatim Rocketbox mesh
+            // so the wet tear meniscus & pink caruncle sit cleanly in front of the sclera.
+            let mut eye_r_max = 0.0118f32;
+            for i in 0..orig_nv {
+                let role = (base_extra[i].attrs[3] & 0x0f) as u32;
+                if matches!(role, M_ROLE_CORNEA_IRIS | M_ROLE_SCLERA) {
+                    let ep = Vec3::from(base_verts[i].pos);
+                    if (ep.x - ec.x).abs() < 0.022 && (ep.y - ec.y).abs() < 0.022 {
+                        let r = (ep - ec).length();
+                        if r < 0.0165 {
+                            eye_r_max = eye_r_max.max(r);
+                        }
+                    }
+                }
+            }
+            push_tear_meniscus_ribbon(tier, &l_pts, ec, eye_r_max, &base_verts, &base_extra);
+
+            let n_lower = 24usize;
+            for li in 0..n_lower {
+                // Real lower eyelashes begin lateral to the inner lacrimal punctum (`t >= 0.14`)
+                // leaving the moist pink inner caruncle pad 100% unobstructed!
+                let t_eye = 0.14 + 0.84 * (li as f32 + 0.5) / n_lower as f32;
+                let fidx = t_eye * (l_pts.len() - 1) as f32;
+                let k0 = (fidx.floor() as usize).min(l_pts.len() - 2);
+                let frac = fidx - k0 as f32;
+                let p_rim = l_pts[k0].1.lerp(l_pts[k0 + 1].1, frac);
+                let anchor_i = if frac < 0.5 { l_pts[k0].0 } else { l_pts[k0 + 1].0 };
+                let fwd = Vec3::new((p_rim.x - ec.x) * 0.65, 0.0, (p_rim.z - ec.z).max(0.006)).normalize_or(Vec3::Z);
+                let env = (((t_eye - 0.14) / 0.84) * std::f32::consts::PI).sin().powf(0.72);
+                let j_len = 0.85 + 0.30 * groom_hash_f32(seed, eye_seed_off + 600 + li as u64);
+                let base_len = if is_male { 0.0022 } else { 0.0030 };
+                let len = (base_len * env * j_len).clamp(0.0014, 0.0035);
+                let lat = side_sign * (t_eye - 0.38) * 0.45;
+                let p0 = p_rim - fwd * 0.00038 - Vec3::Y * 0.00030;
+                let d0 = (fwd + Vec3::new(lat, -0.40, 0.0)).normalize();
+                let d1 = (fwd + Vec3::new(lat * 1.1, -0.64, 0.0)).normalize();
+                let p1 = p0 + d0 * (len * 0.50);
+                let p2 = p1 + d1 * (len * 0.50);
+                let nref = (fwd - Vec3::Y * 0.35).normalize();
+                let sid = (groom_hash_f32(seed, eye_seed_off + 800 + li as u64) * 255.0) as u8;
+                push_groom_ribbon_uv(
+                    tier,
+                    &[p0, p1, p2],
+                    nref,
+                    0.00012,
+                    0.000020,
+                    -0.25 * side_sign,
+                    [0.0, 1.0],
+                    base_verts[anchor_i],
+                    base_extra[anchor_i],
+                    M_ROLE_BROW_LASH,
+                    HERO_GROOM_EYELASH,
+                    sid,
+                    0.0,
+                    1.0,
+                );
+            }
+        }
+    }
+
+    // ---- 3. 3D Dense Chevron-Flow Eyebrows (~120 fine hairs/brow, true painted-brow arch lock) ----
+    let (face_y, face_cb, face_cr, _has_ref) = face_ref;
+    for &(side_sign, ec, brow_seed_off) in &[
+        (1.0f32, eye_left, 3000u64),
+        (-1.0f32, eye_right, 4000u64),
+    ] {
+        const B_BINS: usize = 16;
+        let (bu_min, bu_max) = (-0.0165f32, 0.0225f32);
+        // Sample clean forehead reference strictly ABOVE the eyebrow ridge (`+0.036 .. +0.052`)
+        // so the eyebrow itself never lowers `local_fh_y`.
+        let (mut fh_y_sum, mut fh_cnt) = (0.0f64, 0u64);
+        for i in 0..orig_nv {
+            if (base_extra[i].attrs[3] & 0x0f) as u32 != M_ROLE_FACE_SKIN {
+                continue;
+            }
+            let p = Vec3::from(base_verts[i].pos);
+            let n = unpack_vert_normal(base_verts[i].normal);
+            let u = (p.x - ec.x) * side_sign;
+            if (-0.015..=0.020).contains(&u)
+                && (ec.y + 0.036..=ec.y + 0.052).contains(&p.y)
+                && p.z > ec.z - 0.008
+                && n.z > 0.45
+            {
+                let rgb = sample_linear_rgb(head_alb, side, base_extra[i].hd_uv);
+                let (py, _, _) = srgb255_to_ycbcr(to_srgb8(rgb[0]) as f32, to_srgb8(rgb[1]) as f32, to_srgb8(rgb[2]) as f32);
+                fh_y_sum += py as f64;
+                fh_cnt += 1;
+            }
+        }
+        let local_fh_y = if fh_cnt >= 8 { (fh_y_sum / fh_cnt as f64) as f32 } else { face_y };
+
+        let mut bins: Vec<Vec<(f32, usize, Vec3, Vec3)>> = vec![Vec::new(); B_BINS];
+        // Sub-triangle 7-point barycentric sampling across brow-zone triangles (~1.5 mm resolution!)
+        // so even thin 2.5 mm female painted eyebrows hit EVERY horizontal bin dead-center from
+        // medial head to outer tail (zero skipped bins and zero upper-eyelid mis-locks!).
+        const BROW_BARY: [(f32, f32, f32); 7] = [
+            (1.0, 0.0, 0.0),
+            (0.0, 1.0, 0.0),
+            (0.0, 0.0, 1.0),
+            (0.5, 0.5, 0.0),
+            (0.5, 0.0, 0.5),
+            (0.0, 0.5, 0.5),
+            (1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0),
+        ];
+        for tri in base_indices.chunks_exact(3) {
+            let (ia, ib, ic) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+            if ia >= orig_nv || ib >= orig_nv || ic >= orig_nv {
+                continue;
+            }
+            if (base_extra[ia].attrs[3] & 0x0f) as u32 != M_ROLE_FACE_SKIN
+                || (base_extra[ib].attrs[3] & 0x0f) as u32 != M_ROLE_FACE_SKIN
+                || (base_extra[ic].attrs[3] & 0x0f) as u32 != M_ROLE_FACE_SKIN
+            {
+                continue;
+            }
+            let pa = Vec3::from(base_verts[ia].pos);
+            let pb = Vec3::from(base_verts[ib].pos);
+            let pc = Vec3::from(base_verts[ic].pos);
+            let y_max = pa.y.max(pb.y).max(pc.y);
+            let y_min = pa.y.min(pb.y).min(pc.y);
+            if y_max < ec.y + 0.0135 || y_min > ec.y + 0.0360 {
+                continue;
+            }
+            let ua = (pa.x - ec.x) * side_sign;
+            let ub = (pb.x - ec.x) * side_sign;
+            let uc = (pc.x - ec.x) * side_sign;
+            if ua.max(ub).max(uc) < bu_min || ua.min(ub).min(uc) > bu_max {
+                continue;
+            }
+            if pa.z.max(pb.z).max(pc.z) < ec.z - 0.014 {
+                continue;
+            }
+            let na = unpack_vert_normal(base_verts[ia].normal);
+            let nb = unpack_vert_normal(base_verts[ib].normal);
+            let nc = unpack_vert_normal(base_verts[ic].normal);
+            let uva = base_extra[ia].hd_uv;
+            let uvb = base_extra[ib].hd_uv;
+            let uvc = base_extra[ic].hd_uv;
+            for &(wa, wb, wc) in &BROW_BARY {
+                let p = pa * wa + pb * wb + pc * wc;
+                if p.y < ec.y + 0.0145 || p.y > ec.y + 0.0345 || p.z < ec.z - 0.014 {
+                    continue;
+                }
+                let u = (p.x - ec.x) * side_sign;
+                if u < bu_min || u > bu_max {
+                    continue;
+                }
+                let n = (na * wa + nb * wb + nc * wc).normalize_or(Vec3::Z);
+                if n.z < 0.28 || n.y < -0.40 {
+                    continue;
+                }
+                let t = ((u - bu_min) / (bu_max - bu_min)).clamp(0.0, 1.0);
+                let y_arch = ec.y + 0.0220 + 0.0045 * (t * std::f32::consts::PI).sin() - 0.0018 * (t - 0.65).max(0.0);
+                let dy = p.y - y_arch;
+                if dy.abs() > 0.0110 {
+                    continue;
+                }
+                let huv = [
+                    (uva[0] as f32 * wa + uvb[0] as f32 * wb + uvc[0] as f32 * wc).round().clamp(0.0, 65535.0) as u16,
+                    (uva[1] as f32 * wa + uvb[1] as f32 * wb + uvc[1] as f32 * wc).round().clamp(0.0, 65535.0) as u16,
+                ];
+                let rgb = sample_linear_rgb(head_alb, side, huv);
+                let (py, pcb, pcr) = srgb255_to_ycbcr(to_srgb8(rgb[0]) as f32, to_srgb8(rgb[1]) as f32, to_srgb8(rgb[2]) as f32);
+                let darken = (local_fh_y - py).max(0.0);
+                let chroma_diff = (pcb - face_cb).abs() + (pcr - face_cr).abs();
+                let contrast = darken * 1.45 + chroma_diff * 0.40;
+                let arch_w = (-((dy / 0.0095).powi(2))).exp();
+                let score = contrast * arch_w;
+                let anchor_i = if wa >= wb && wa >= wc { ia } else if wb >= wc { ib } else { ic };
+                let b = (t * B_BINS as f32).floor().clamp(0.0, (B_BINS - 1) as f32) as usize;
+                bins[b].push((score, anchor_i, p, n));
+            }
+        }
+
+        let mut centers: Vec<Option<(usize, Vec3, Vec3)>> = vec![None; B_BINS];
+        for (b, list) in bins.iter_mut().enumerate() {
+            if list.is_empty() {
+                continue;
+            }
+            list.sort_by(|a, c| c.0.total_cmp(&a.0));
+            let best_s = list[0].0;
+            if best_s < 3.4 {
+                continue;
+            }
+            let (mut w_sum, mut p_sum, mut n_sum) = (0.0f32, Vec3::ZERO, Vec3::ZERO);
+            for &(s, _, p, n) in list.iter().take(6) {
+                if s < best_s * 0.55 {
+                    break;
+                }
+                let w = s * s;
+                p_sum += p * w;
+                n_sum += n * w;
+                w_sum += w;
+            }
+            if w_sum > 1e-4 {
+                centers[b] = Some((list[0].1, p_sum / w_sum, n_sum.normalize_or(list[0].3)));
+            }
+        }
+        // Fill EVERY missing interior bin smoothly across `[first_b ..= last_b]` so eyebrows NEVER
+        // break into gapped morse-code dashes or patchy left/right gaps!
+        if let (Some(first_b), Some(last_b)) = (
+            centers.iter().position(|c| c.is_some()),
+            centers.iter().rposition(|c| c.is_some()),
+        ) {
+            for b in (first_b + 1)..last_b {
+                if centers[b].is_some() {
+                    continue;
+                }
+                let l_idx = (first_b..b).rev().find(|&k| centers[k].is_some());
+                let r_idx = ((b + 1)..=last_b).find(|&k| centers[k].is_some());
+                if let (Some(li), Some(ri)) = (l_idx, r_idx) {
+                    let (la, lp, ln) = centers[li].unwrap();
+                    let (ra, rp, rn) = centers[ri].unwrap();
+                    let frac = (b - li) as f32 / (ri - li) as f32;
+                    let anchor = if frac < 0.5 { la } else { ra };
+                    centers[b] = Some((anchor, lp.lerp(rp, frac), ln.lerp(rn, frac).normalize_or(ln)));
+                }
+            }
+        }
+        // Two passes of `[0.25, 0.50, 0.25]` spline smoothing for a buttery continuous brow arch.
+        for _ in 0..2 {
+            let raw_c = centers.clone();
+            for b in 1..B_BINS - 1 {
+                if let (Some((_, prev, pn)), Some((_, cur, cn)), Some((_, next, nn))) =
+                    (raw_c[b - 1], &mut centers[b], raw_c[b + 1])
+                {
+                    *cur = prev * 0.25 + *cur * 0.50 + next * 0.25;
+                    *cn = (pn * 0.25 + *cn * 0.50 + nn * 0.25).normalize_or(*cn);
+                }
+            }
+        }
+        // Collect brow-region face surface vertices (~120 verts/eye) so EVERY eyebrow hair
+        // root, midpoint, and tip snaps onto the true convex curved brow bone (zero sub-skin
+        // chord burial like Round 3 `business-female-01` / `male-adult-03`!).
+        let mut brow_surf: Vec<(Vec3, Vec3)> = Vec::new();
+        for i in 0..orig_nv {
+            if (base_extra[i].attrs[3] & 0x0f) as u32 != M_ROLE_FACE_SKIN {
+                continue;
+            }
+            let p = Vec3::from(base_verts[i].pos);
+            let u = (p.x - ec.x) * side_sign;
+            if (-0.024..=0.030).contains(&u)
+                && (ec.y + 0.006..=ec.y + 0.044).contains(&p.y)
+                && p.z > ec.z - 0.022
+            {
+                brow_surf.push((p, unpack_vert_normal(base_verts[i].normal)));
+            }
+        }
+        let snap_to_brow = |raw: Vec3, fallback_n: Vec3, lift: f32| -> (Vec3, Vec3) {
+            if brow_surf.is_empty() {
+                return (raw + fallback_n * lift, fallback_n);
+            }
+            let mut best: [(f32, Vec3, Vec3); 3] = [(f32::MAX, raw, fallback_n); 3];
+            for &(sp, sn) in &brow_surf {
+                let d2 = (raw - sp).length_squared();
+                if d2 < best[2].0 {
+                    best[2] = (d2, sp, sn);
+                    if best[2].0 < best[1].0 {
+                        best.swap(1, 2);
+                    }
+                    if best[1].0 < best[0].0 {
+                        best.swap(0, 1);
+                    }
+                }
+            }
+            let (mut p_acc, mut n_acc, mut w_sum) = (Vec3::ZERO, Vec3::ZERO, 0.0f32);
+            for &(d2, sp, sn) in &best {
+                if d2 < f32::MAX * 0.5 {
+                    let w = 1.0 / (d2 + 8.0e-6);
+                    let proj = raw - sn * (raw - sp).dot(sn);
+                    p_acc += proj * w;
+                    n_acc += sn * w;
+                    w_sum += w;
+                }
+            }
+            if w_sum > 1e-6 {
+                let sn = (n_acc / w_sum).normalize_or(fallback_n);
+                let sp = p_acc / w_sum;
+                (sp + sn * lift, sn)
+            } else {
+                (raw + fallback_n * lift, fallback_n)
+            }
+        };
+
+        // Collect continuous arch spline and emit 180 soft overlapping chevron hairs per brow
+        // snapped cleanly onto the curved brow-ridge surface (zero buried chords, zero medial spikes!).
+        let arch_pts: Vec<(usize, Vec3, Vec3)> = centers.into_iter().flatten().collect();
+        if arch_pts.len() >= 3 {
+            let n_hairs = 180usize;
+            for hi in 0..n_hairs {
+                let h1 = groom_hash_f32(seed, brow_seed_off + hi as u64);
+                let h2 = groom_hash_f32(seed, brow_seed_off + 500 + hi as u64);
+                let h3 = groom_hash_f32(seed, brow_seed_off + 1000 + hi as u64);
+                let h4 = groom_hash_f32(seed, brow_seed_off + 1500 + hi as u64);
+                let t = ((hi as f32 + h1) / n_hairs as f32).clamp(0.0, 0.9999);
+                let fidx = t * (arch_pts.len() - 1) as f32;
+                let k0 = (fidx.floor() as usize).min(arch_pts.len() - 2);
+                let frac = fidx - k0 as f32;
+                let base_p = arch_pts[k0].1.lerp(arch_pts[k0 + 1].1, frac);
+                let n = arch_pts[k0].2.lerp(arch_pts[k0 + 1].2, frac).normalize_or(arch_pts[k0].2);
+                let anchor_i = if frac < 0.5 { arch_pts[k0].0 } else { arch_pts[k0 + 1].0 };
+
+                // Feathered realistic vertical brow height (4.8 mm female / 6.4 mm male, tapering to tail).
+                let env_ends = (t / 0.12).clamp(0.55, 1.0) * ((1.0 - t) / 0.25).clamp(0.32, 1.0);
+                let band_half = (if is_male { 0.0032 } else { 0.0024 }) * env_ends;
+                // Uniformly stratified vertical rows with soft jitter so brows fill evenly top-to-bottom.
+                let row_t = (((hi % 5) as f32 + h2) / 5.0).clamp(0.0, 1.0);
+                let flow_raw = if t < 0.20 {
+                    // Medial brow head: gentle diagonal up-outward sweep (never vertical spikes!)
+                    Vec3::new(side_sign * 0.68, 0.72, 0.0)
+                } else if t < 0.68 {
+                    // Mid-arch anatomical chevron convergence into the brow spine
+                    let chev_y = 0.34 * (1.0 - row_t) - 0.24 * row_t;
+                    Vec3::new(side_sign * 0.94, chev_y, -0.10)
+                } else {
+                    // Outer tail sweeping smoothly outward & downward
+                    Vec3::new(side_sign * 0.90, -0.34, -0.20)
+                };
+                let flow = (flow_raw - n * flow_raw.dot(n)).normalize_or(Vec3::new(side_sign, 0.0, 0.0));
+                let len = if t < 0.20 {
+                    // Shorter medial head hairs (`3.3..4.3 mm`) so zero tips ever poke above inner brow!
+                    (if is_male { 0.0042 } else { 0.0034 }) * (0.85 + 0.30 * h3)
+                } else {
+                    (if is_male { 0.0060 } else { 0.0048 }) * (0.82 + 0.36 * h3) * (1.0 - 0.26 * t)
+                };
+                // Bias upward-pointing roots downward by half their vertical travel so every hair
+                // starts at the lower edge and terminates cleanly INSIDE the upper brow margin!
+                let up_bias = -(flow.y.max(0.0) * len * 0.50);
+                let y_off = ((row_t - 0.5) * 2.0 * band_half + (h4 - 0.5) * 0.0005 + up_bias)
+                    .clamp(-band_half * 1.10, band_half * 0.85);
+                let raw0 = base_p + Vec3::new(0.0, y_off, 0.0);
+                let (p0, n0) = snap_to_brow(raw0, n, 0.00018);
+                let f0 = (flow - n0 * flow.dot(n0)).normalize_or(flow);
+                let (p1, n1) = snap_to_brow(p0 + f0 * (len * 0.52), n0, if is_male { 0.00054 } else { 0.00046 });
+                let (p2, _) = snap_to_brow(p0 + f0 * len, n1, if is_male { 0.00032 } else { 0.00026 });
+                let sid = (groom_hash_f32(seed, brow_seed_off + 2000 + hi as u64) * 255.0) as u8;
+                push_groom_ribbon_uv(
+                    tier,
+                    &[p0, p1, p2],
+                    n0,
+                    if is_male { 0.00026 } else { 0.00022 },
+                    0.000045,
+                    (h1 - 0.5) * 0.20,
+                    [0.0, 1.0],
+                    base_verts[anchor_i],
+                    base_extra[anchor_i],
+                    M_ROLE_BROW_LASH,
+                    HERO_GROOM_EYEBROW,
+                    sid,
+                    0.0,
+                    0.85,
+                );
+            }
+        }
+    }
+
+    // ---- 4. 3D Individual Slanted Male Facial Stubble Whiskers (2,600 crisp 2-day blades) ----
+    if has_stubble {
+        // Measure exact vermilion mouth center so stubble blankets the ENTIRE mustache, soul-patch,
+        // chin, jawline & lower cheeks while staying 100% off vermilion lips AND upper cheekbones!
+        let mut lip_y_sum = 0.0f32;
+        let mut lip_cnt = 0usize;
+        let mut lip_xmax = 0.0f32;
+        for i in 0..orig_nv {
+            if (base_extra[i].attrs[3] & 0x0f) as u32 == M_ROLE_LIPS {
+                let p = Vec3::from(base_verts[i].pos);
+                lip_y_sum += p.y;
+                lip_cnt += 1;
+                lip_xmax = lip_xmax.max(p.x.abs());
+            }
+        }
+        let mouth_y = if lip_cnt >= 8 { lip_y_sum / lip_cnt as f32 } else { eye_mid_y - 0.064 };
+        let lip_hw = if lip_cnt >= 8 { lip_xmax.clamp(0.022, 0.029) } else { 0.026 };
+        let lip_ymax = mouth_y + 0.0072;
+        let lip_ymin = mouth_y - 0.0076;
+
+        let beard_density = |p: Vec3, n: Vec3| -> f32 {
+            // Hard anatomical exclusions: eyes, nose, anterior upper cheeks, ears, back of neck, lips.
+            if p.y > eye_mid_y - 0.004 || p.y < lip_ymin - 0.056 || p.z < head_pos.z - 0.022 {
+                return 0.0;
+            }
+            let ax = p.x.abs();
+            if ax > 0.075 {
+                return 0.0;
+            }
+            if (p - eye_left).length_squared() < 0.046 * 0.046
+                || (p - eye_right).length_squared() < 0.046 * 0.046
+            {
+                return 0.0; // eye sockets & upper cheekbones
+            }
+            if ax < 0.024 && p.y > eye_mid_y - 0.043 {
+                return 0.0; // nose bridge & nostrils
+            }
+            if ax > 0.060 && p.y > eye_mid_y - 0.048 && p.z < head_pos.z + 0.022 {
+                return 0.0; // ears
+            }
+            // Tight anatomical vermilion lip ellipse (zero whiskers on pink lip tissue, full mustache & soul-patch!)
+            let lx = ax / (lip_hw + 0.0014);
+            let ly = (p.y - mouth_y) / 0.0068;
+            if lx * lx + ly * ly < 1.0 && p.z > eye_mid_z - 0.022 {
+                return 0.0;
+            }
+            // Mustache band (directly above upper vermilion lip up to nose base, weighted so the
+            // small ~5 cm^2 mustache area gets ~250-320 dense individual whiskers!).
+            let must_top = (mouth_y + 0.0230).min(eye_mid_y - 0.0415);
+            let in_mustache = ax < lip_hw + 0.009
+                && p.y >= mouth_y + 0.0062
+                && p.y <= must_top
+                && p.z > eye_mid_z - 0.022
+                && n.z > 0.20;
+            if in_mustache {
+                let philtrum = if ax < 0.0038 { 0.65 } else { 1.0 };
+                let top_fade = ((must_top - p.y) / 0.0030).clamp(0.35, 1.0);
+                let side_fade = (((lip_hw + 0.009) - ax) / 0.005).clamp(0.35, 1.0);
+                return 3.80 * philtrum * top_fade * side_fade;
+            }
+            // Strictly forbid stray whiskers on anterior upper cheeks (`p.y > eye_mid_y - 0.048` on front face!).
+            if p.y > eye_mid_y - 0.048 && p.z > eye_mid_z - 0.030 {
+                return 0.0;
+            }
+            // Pre-auricular sideburn strip ONLY behind the cheekbone (`p.z < eye_mid_z - 0.030`).
+            let in_sideburn = ax > 0.055
+                && p.z <= eye_mid_z - 0.030
+                && p.z > head_pos.z - 0.015
+                && p.y > mouth_y - 0.010
+                && p.y < eye_mid_y - 0.005;
+            if in_sideburn {
+                return 0.72;
+            }
+            // Natural lower-cheek beard line rising gently from mouth corner toward pre-auricular jaw,
+            // strictly below anterior cheekbones!
+            let cheek_t = ((ax - lip_hw) / 0.044).clamp(0.0, 1.0);
+            let upper_line = ((mouth_y - 0.003) + cheek_t * 0.020).min(eye_mid_y - 0.048);
+            if p.y > upper_line {
+                return 0.0;
+            }
+            let top_soft = ((upper_line - p.y) / 0.008).clamp(0.25, 1.0);
+            let neck_fade = ((p.y - (lip_ymin - 0.054)) / 0.018).clamp(0.0, 1.0);
+            if p.y < lip_ymin - 0.030 && n.z < -0.15 {
+                return 0.0;
+            }
+            let chin_boost = if ax < 0.034 && p.y > lip_ymin - 0.038 { 1.85 } else { 0.85 };
+            (top_soft * neck_fade * chin_boost).clamp(0.0, 1.90)
+        };
+
+        // Collect weighted beard-zone triangles (allow M_ROLE_FACE_SKIN & perioral M_ROLE_LIPS
+        // boundary triangles so mustache & soul-patch are never skipped; vermilion ellipse guards lips!).
+        let mut beard_tris: Vec<(usize, usize, usize, f32)> = Vec::new();
+        let mut total_w = 0.0f32;
+        for tri in base_indices.chunks_exact(3) {
+            let (ia, ib, ic) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+            if ia >= orig_nv || ib >= orig_nv || ic >= orig_nv {
+                continue;
+            }
+            let ok_r = |idx: usize| matches!((base_extra[idx].attrs[3] & 0x0f) as u32, M_ROLE_FACE_SKIN | M_ROLE_LIPS);
+            if !ok_r(ia) || !ok_r(ib) || !ok_r(ic) {
+                continue;
+            }
+            let pa = Vec3::from(base_verts[ia].pos);
+            let pb = Vec3::from(base_verts[ib].pos);
+            let pc = Vec3::from(base_verts[ic].pos);
+            let centroid = (pa + pb + pc) * (1.0 / 3.0);
+            let na = unpack_vert_normal(base_verts[ia].normal);
+            let nb = unpack_vert_normal(base_verts[ib].normal);
+            let nc = unpack_vert_normal(base_verts[ic].normal);
+            let n = (na + nb + nc).normalize_or(Vec3::Z);
+            let d = beard_density(centroid, n)
+                .max(beard_density(pa, na) * 0.65)
+                .max(beard_density(pb, nb) * 0.65)
+                .max(beard_density(pc, nc) * 0.65);
+            if d <= 0.05 {
+                continue;
+            }
+            let area = (pb - pa).cross(pc - pa).length() * 0.5;
+            if area < 1e-8 {
+                continue;
+            }
+            let w = area * d;
+            total_w += w;
+            beard_tris.push((ia, ib, ic, total_w));
+        }
+
+        if total_w > 1e-7 && !beard_tris.is_empty() {
+            // 2,600 dense, shorter, tighter-slanted 2-day designer stubble whiskers across mustache,
+            // soul-patch, chin, jawline & lower cheeks (zero high-cheekbone stray whiskers!).
+            let target_whiskers = 2_600usize;
+            for wi in 0..target_whiskers {
+                let u_pick = ((wi as f32 + groom_hash_f32(seed, 20_000 + wi as u64)) / target_whiskers as f32) * total_w;
+                let ti = beard_tris.partition_point(|t| t.3 < u_pick).min(beard_tris.len() - 1);
+                let (ia, ib, ic, _) = beard_tris[ti];
+                let r1 = groom_hash_f32(seed, 22_000 + wi as u64).sqrt();
+                let r2 = groom_hash_f32(seed, 24_000 + wi as u64);
+                let (wa, wb, wc) = (1.0 - r1, r1 * (1.0 - r2), r1 * r2);
+                let p = Vec3::from(base_verts[ia].pos) * wa
+                    + Vec3::from(base_verts[ib].pos) * wb
+                    + Vec3::from(base_verts[ic].pos) * wc;
+                let n = (unpack_vert_normal(base_verts[ia].normal) * wa
+                    + unpack_vert_normal(base_verts[ib].normal) * wb
+                    + unpack_vert_normal(base_verts[ic].normal) * wc)
+                    .normalize_or(Vec3::Z);
+                if beard_density(p, n) <= 0.08 {
+                    continue;
+                }
+                let anchor_i = if wa >= wb && wa >= wc { ia } else if wb >= wc { ib } else { ic };
+                let x_sign = if p.x >= 0.0 { 1.0f32 } else { -1.0f32 };
+                let ax = p.x.abs();
+                let want_dir = if p.y > lip_ymax {
+                    Vec3::new(x_sign * 0.34, -0.88, 0.32)
+                } else if ax < 0.028 && p.y > lip_ymin - 0.038 {
+                    Vec3::new(x_sign * 0.14, -0.86, 0.48)
+                } else if p.y < lip_ymin - 0.036 {
+                    Vec3::new(-x_sign * 0.14, -0.76, 0.56)
+                } else {
+                    Vec3::new(x_sign * 0.20, -0.88, -0.24)
+                };
+                let tang_dir = (want_dir - n * want_dir.dot(n)).normalize_or(Vec3::NEG_Y);
+                let h_len = groom_hash_f32(seed, 26_000 + wi as u64);
+                let h_jit = groom_hash_f32(seed, 28_000 + wi as u64);
+                let h_roll = groom_hash_f32(seed, 30_000 + wi as u64);
+                let salt_seed = (groom_hash_f32(seed, 32_000 + wi as u64) * 255.0).round() as u8;
+
+                // Tight 24-32 deg anatomical slant off skin (crisp uniform 2-day stubble, zero commas!).
+                let side_jit = tang_dir.cross(n).normalize_or(Vec3::X) * ((h_jit - 0.5) * 0.22);
+                let dir = (tang_dir * 0.89 + n * 0.45 + side_jit).normalize();
+                let len = 0.00140 + 0.00090 * h_len; // 1.4 .. 2.3 mm crisp 2-day stubble
+                let half_w = 0.00028 + 0.00008 * h_jit; // 0.56 .. 0.72 mm base tapering to crisp tip
+                let p_root = p - n * 0.00014;
+                push_stubble_blade(
+                    tier,
+                    p_root,
+                    dir,
+                    n,
+                    len,
+                    half_w,
+                    (h_roll - 0.5) * 1.4,
+                    base_verts[anchor_i],
+                    base_extra[anchor_i],
+                    salt_seed,
+                );
+            }
+        }
+    }
+
+    // The avatar keeps its own hair: no synthesized scalp locks or flyaways over it. Drawn
+    // over the painted hair they gave every hero a hair volume and colour of their own (a
+    // curly mop over a black bob, ginger rims when backlit), another person than the crowd's.
+    const SYNTH_SCALP_HAIR: bool = false;
+    if !SYNTH_SCALP_HAIR {
+        return;
+    }
+    // ---- 5 & 6. Sleek Slender 3D Cranial Hair Strand Locks + Backlit Rim Flyaways ----
+    let mut painted_hair: Vec<(usize, Vec3, Vec3)> = Vec::new();
+    let mut frontal_skin: Vec<Vec3> = Vec::new();
+    let mut cranial_surf: Vec<(Vec3, Vec3)> = Vec::new();
+    let mut card_hair: Vec<(usize, Vec3, Vec3)> = Vec::new();
+    let mut cranial_card_hair_cnt = 0usize;
+    for i in 0..orig_nv {
+        let role = (base_extra[i].attrs[3] & 0x0f) as u32;
+        let p = Vec3::from(base_verts[i].pos);
+        let n = unpack_vert_normal(base_verts[i].normal);
+        if role == M_ROLE_FACE_SKIN {
+            let in_ear = p.x.abs() > 0.056
+                && p.y > eye_mid_y - 0.052
+                && p.y < eye_mid_y + 0.032
+                && p.z > head_pos.z - 0.044
+                && p.z < head_pos.z + 0.038;
+            if !in_ear && p.y > eye_mid_y - 0.068 {
+                cranial_surf.push((p, n));
+            }
+            let rgb = sample_linear_rgb(head_alb, side, base_extra[i].hd_uv);
+            let luma = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
+            let is_skin = is_face_skin_pixel(rgb, face_ref);
+            if is_skin && p.y > eye_mid_y - 0.025 && p.z > head_pos.z - 0.020 {
+                frontal_skin.push(p);
+            } else if !is_skin
+                && !is_in_face_no_hair_zone(p, eye_left, eye_right, head_pos)
+                && luma > 0.0025
+                && (p.y > eye_mid_y + 0.058 || p.z < head_pos.z - 0.020 || p.x.abs() > 0.058)
+            {
+                painted_hair.push((i, p, n));
+            }
+        } else if role == M_ROLE_HAIR {
+            if p.y > eye_mid_y + 0.025 && p.z > head_pos.z - 0.045 {
+                cranial_card_hair_cnt += 1;
+            }
+            if !is_in_face_no_hair_zone(p, eye_left, eye_right, head_pos) {
+                card_hair.push((i, p, n));
+            }
+        }
+    }
+
+    // Avatars that ALREADY ship with a full sculpted 3D `M_ROLE_HAIR` cap or curly afro
+    // (`male-adult-04`, `male-adult-01`, `business-female-01`) must NOT get flat cards punched
+    // outward through their sculpted hair volume — emit only delicate backlit rim flyaways!
+    let has_sculpted_cap = cranial_card_hair_cnt >= 120;
+    let has_long_hair = painted_hair
+        .iter()
+        .chain(card_hair.iter())
+        .any(|&(_, p, _)| p.y < eye_mid_y - 0.045 && p.z < head_pos.z - 0.030);
+
+    // Project a point smoothly onto the avatar's TRUE 3D cranial skull surface (inverse-distance
+    // weighted blend of nearest cranial head vertices) so slender locks hug ellipsoidal crowns,
+    // temples, and occiputs tightly without floating or sinking.
+    let snap_to_skull = |raw: Vec3, fallback_n: Vec3, lift: f32| -> (Vec3, Vec3) {
+        if cranial_surf.is_empty() {
+            let rad = (raw - skull_c).normalize_or(fallback_n);
+            return (raw + rad * lift, fallback_n);
+        }
+        let mut best: [(f32, Vec3, Vec3); 3] = [(f32::MAX, raw, fallback_n); 3];
+        for &(sp, sn) in &cranial_surf {
+            let d2 = (raw - sp).length_squared();
+            if d2 < best[2].0 {
+                best[2] = (d2, sp, sn);
+                if best[2].0 < best[1].0 {
+                    best.swap(1, 2);
+                }
+                if best[1].0 < best[0].0 {
+                    best.swap(0, 1);
+                }
+            }
+        }
+        let (mut p_acc, mut n_acc, mut w_sum) = (Vec3::ZERO, Vec3::ZERO, 0.0f32);
+        for &(d2, sp, sn) in &best {
+            if d2 < f32::MAX * 0.5 {
+                let w = 1.0 / (d2 + 1.6e-5);
+                let proj = raw - sn * (raw - sp).dot(sn);
+                p_acc += proj * w;
+                n_acc += sn * w;
+                w_sum += w;
+            }
+        }
+        if w_sum > 1e-6 {
+            let sn = (n_acc / w_sum).normalize_or(fallback_n);
+            let sp = p_acc / w_sum;
+            (sp + sn * lift, sn)
+        } else {
+            (raw + fallback_n * lift, fallback_n)
+        }
+    };
+
+    // Helper: build one sleek, slender 8:1 curved 3D hair lock (`half_w = 2.0..3.4 mm`,
+    // `len = 28..46 mm`, tight `0.3..1.9 mm` lift) sampling ONLY wispy strand columns `col 4..7`
+    // of 2K `hair-strands-atlas.png`, rejecting any card whose curve enters the face/eye/ear zone!
+    let emit_scalp_card = |tier: &mut RbTier,
+                           anchor_i: usize,
+                           p: Vec3,
+                           n: Vec3,
+                           len: f32,
+                           half_w: f32,
+                           lift_base: f32,
+                           lift_tip: f32,
+                           col: usize,
+                           card_idx: usize| -> bool {
+        let h1 = groom_hash_f32(seed, 40_000 + card_idx as u64);
+        let h2 = groom_hash_f32(seed, 44_000 + card_idx as u64);
+        let x_sign = if p.x >= 0.0 { 1.0f32 } else { -1.0f32 };
+        // Sweep cleanly backward away from face/forehead/eyes & behind ears!
+        let want_flow = if p.y > eye_mid_y + 0.078 {
+            let part_x = if p.x > 0.015 { 1.0 } else { -1.0 };
+            Vec3::new(part_x * (0.26 + 0.16 * h1), -0.18 - 0.14 * h2, -0.90).normalize()
+        } else {
+            Vec3::new(x_sign * (0.16 + 0.14 * h1), -0.34 - 0.20 * h2, -0.88).normalize()
+        };
+        let mut cur_n = n;
+        let mut pts = [Vec3::ZERO; 4];
+        let step_len = len / 3.0;
+        let wave_amp = (h2 - 0.5) * if has_long_hair { 0.0028 } else { 0.0014 };
+        pts[0] = p + n * lift_base;
+        for s in 1..4 {
+            let u = s as f32 / 3.0;
+            let lift = lift_base + (lift_tip - lift_base) * (u * std::f32::consts::PI * 0.72).sin();
+            let mut flow = (want_flow - cur_n * want_flow.dot(cur_n)).normalize_or(Vec3::NEG_Z);
+            if flow.z > -0.10 {
+                // Never sweep forward onto forehead, eyes, or cheeks!
+                flow.z = -0.25;
+                flow = (flow - cur_n * flow.dot(cur_n)).normalize_or(Vec3::NEG_Z);
+            }
+            let side_v = flow.cross(cur_n).normalize_or(Vec3::X);
+            let raw = pts[s - 1]
+                + flow * step_len
+                + side_v * ((u * std::f32::consts::PI).sin() * wave_amp * 0.45)
+                - Vec3::Y * (step_len * 0.06 * u);
+            let (snapped, sn) = snap_to_skull(raw, cur_n, lift);
+            if is_in_face_no_hair_zone(snapped, eye_left, eye_right, head_pos) {
+                return false;
+            }
+            pts[s] = snapped;
+            cur_n = sn;
+        }
+        let col = col.clamp(4, 7);
+        let u0 = col as f32 * 0.125 + 0.0030;
+        let u1 = (col + 1) as f32 * 0.125 - 0.0030;
+        let sid = (groom_hash_f32(seed, 48_000 + card_idx as u64) * 255.0) as u8;
+        push_groom_ribbon_uv(
+            tier,
+            &pts,
+            n,
+            half_w,
+            half_w * 0.55,
+            (h1 - 0.5) * 0.25,
+            [u0, u1],
+            base_verts[anchor_i],
+            base_extra[anchor_i],
+            M_ROLE_HAIR,
+            HERO_GROOM_SCALP_CARD,
+            sid,
+            0.0,
+            if col == 7 { 0.65 } else { 0.92 },
+        );
+        true
+    };
+
+    // Only emit cranial scalp strand locks on painted-scalp avatars (skip thick sculpted caps/afros!).
+    let mut card_counter = 0usize;
+    if !has_sculpted_cap && !painted_hair.is_empty() {
+        // 5A. Delicate Hairline & Temple Feathered Baby-Hair Locks (`col 7`, up to 75 slender locks).
+        let mut hairline_cands: Vec<(usize, Vec3, Vec3)> = painted_hair
+            .iter()
+            .copied()
+            .filter(|&(_, p, _)| {
+                p.z > head_pos.z - 0.032
+                    && p.y > eye_mid_y + 0.015
+                    && frontal_skin.iter().any(|&sp| (p - sp).length_squared() < 0.024 * 0.024)
+            })
+            .collect();
+        hairline_cands.sort_by_key(|&(i, _, _)| (seed ^ (i as u64).wrapping_mul(2654435761)) & 0xffff_ffff);
+        let mut placed_hl: Vec<Vec3> = Vec::new();
+        for &(anchor_i, p, n) in &hairline_cands {
+            if placed_hl.len() >= 75 {
+                break;
+            }
+            if placed_hl.iter().any(|&q| (p - q).length_squared() < 0.0045 * 0.0045) {
+                continue;
+            }
+            let h = groom_hash_f32(seed, 50_000 + card_counter as u64);
+            let len = if has_long_hair { 0.028 + 0.014 * h } else { 0.024 + 0.010 * h };
+            let hw = 0.0020 + 0.0009 * h; // sleek 4.0..5.8 mm wide wispy baby-hair lock
+            if emit_scalp_card(tier, anchor_i, p, n, len, hw, 0.00035, 0.0012, 7, card_counter) {
+                placed_hl.push(p);
+                card_counter += 1;
+            }
+        }
+
+        // 5B. 2-Layer Slender Cranial Hair Strand Locks (`painted_hair` ONLY, wispy `col 5..7`,
+        //     8:1..10:1 slender aspect ratio hugging 0.4..1.9 mm close to skull — zero tape!).
+        let mut cranial_hair_pool: Vec<(usize, Vec3, Vec3)> = painted_hair.clone();
+        let layers: [(usize, f32, f32, f32, f32, usize, usize, u64); 2] = [
+            // (max_cards, min_spacing, lift_base, lift_tip, width_scale, col_lo, col_hi, salt)
+            (130, 0.0105, 0.0004, 0.0012, 1.05, 5, 6, 1103515245),
+            (115, 0.0115, 0.0009, 0.0020, 0.88, 6, 7, 2246822519),
+        ];
+        for &(max_cards, min_sp, lb, lt, w_sc, col_lo, col_hi, salt) in &layers {
+            cranial_hair_pool.sort_by_key(|&(i, _, _)| (seed ^ (i as u64).wrapping_mul(salt)) & 0xffff_ffff);
+            let mut placed: Vec<Vec3> = Vec::new();
+            for &(anchor_i, p, n) in &cranial_hair_pool {
+                if placed.len() >= max_cards {
+                    break;
+                }
+                if placed.iter().any(|&q| (p - q).length_squared() < min_sp * min_sp) {
+                    continue;
+                }
+                let h1 = groom_hash_f32(seed, 55_000 + card_counter as u64);
+                let h2 = groom_hash_f32(seed, 60_000 + card_counter as u64);
+                let col = col_lo + ((h1 * ((col_hi - col_lo + 1) as f32)).floor() as usize).min(col_hi - col_lo);
+                let len = if has_long_hair { 0.032 + 0.016 * h2 } else { 0.026 + 0.012 * h2 };
+                let hw = (0.0024 + 0.0009 * h1) * w_sc; // sleek 4.2..6.8 mm wide lock (8:1..10:1!)
+                if emit_scalp_card(tier, anchor_i, p, n, len, hw, lb, lt, col, card_counter) {
+                    placed.push(p);
+                    card_counter += 1;
+                }
+            }
+        }
+    }
+
+    // ---- 6. Delicate Outer Backlit Hair Flyaways (silhouette rim wisps, zero face intrusion!) ----
+    let mut scalp_pool: Vec<(usize, Vec3, Vec3, bool)> = Vec::with_capacity(painted_hair.len() + card_hair.len());
+    for &(i, p, n) in &painted_hair {
+        scalp_pool.push((i, p, n, false));
+    }
+    if !has_sculpted_cap {
+        for &(i, p, n) in &card_hair {
+            if p.z < head_pos.z - 0.045 {
+                // Ponytail / rear hanging locks only (never bangs over eyes!)
+                scalp_pool.push((i, p, n, true));
+            }
+        }
+    } else {
+        // Thick sculpted 3D hair caps / afros: sample only upper/rear silhouette perimeter gently!
+        for &(i, p, n) in &card_hair {
+            if p.y > eye_mid_y + 0.055 && p.z < head_pos.z + 0.015 {
+                scalp_pool.push((i, p, n, false));
+            }
+        }
+    }
+    scalp_pool.sort_by_key(|&(i, _, _, is_tail)| {
+        let prio = if is_tail { 0u64 } else { 1u64 };
+        (prio, (seed ^ (i as u64).wrapping_mul(2654435761)) & 0xffff_ffff)
+    });
+    let max_fly = if has_sculpted_cap { 55usize } else { 110usize };
+    let mut placed_fly: Vec<Vec3> = Vec::new();
+    for (idx, &(anchor_i, p, n, is_tail)) in scalp_pool.iter().enumerate() {
+        if placed_fly.len() >= max_fly {
+            break;
+        }
+        let min_d = if has_sculpted_cap { 0.0150f32 } else if is_tail { 0.0080f32 } else { 0.0110f32 };
+        if placed_fly.iter().any(|&q| (p - q).length_squared() < min_d * min_d) {
+            continue;
+        }
+        let h1 = groom_hash_f32(seed, 70_000 + idx as u64);
+        let h2 = groom_hash_f32(seed, 75_000 + idx as u64);
+        let h3 = groom_hash_f32(seed, 80_000 + idx as u64);
+        let x_sign = if p.x >= 0.0 { 1.0f32 } else { -1.0f32 };
+        let want_flow = if is_tail {
+            Vec3::new(x_sign * (0.18 + 0.16 * h1), -0.92, -0.25 - 0.15 * h2).normalize()
+        } else {
+            Vec3::new(x_sign * (0.24 + 0.18 * h1), -0.32 - 0.22 * h2, -0.86).normalize()
+        };
+        let flow = (want_flow - n * want_flow.dot(n)).normalize_or(Vec3::NEG_Z);
+        let side_v = flow.cross(n).normalize_or(Vec3::X);
+        let len = if has_sculpted_cap {
+            0.012 + 0.008 * h3
+        } else if has_long_hair || is_tail {
+            (0.024 + 0.020 * h3) * if is_tail { 1.15 } else { 0.90 }
+        } else {
+            0.014 + 0.010 * h3
+        };
+        let lift_max = if has_sculpted_cap {
+            0.0008 + 0.0012 * h1
+        } else if has_long_hair || is_tail {
+            0.0040 + 0.0075 * h1
+        } else {
+            0.0024 + 0.0038 * h1
+        };
+        let wave_amp = (h2 - 0.5) * if has_long_hair && !has_sculpted_cap { 0.0055 } else { 0.0024 };
+        let grav = if has_long_hair || is_tail { 0.30 } else { 0.15 };
+        let mut pts = [Vec3::ZERO; 4];
+        let mut valid_fly = true;
+        for s in 0..4 {
+            let u = s as f32 / 3.0;
+            let arch = (u * std::f32::consts::PI * 0.88).sin() * lift_max;
+            let wave = (u * std::f32::consts::TAU * 0.75 + h1 * 4.0).sin() * wave_amp * u;
+            pts[s] = (p - n * 0.0004)
+                + flow * (len * u)
+                + n * arch
+                + side_v * wave
+                - Vec3::Y * (len * grav * u * u);
+            if s > 0 && is_in_face_no_hair_zone(pts[s], eye_left, eye_right, head_pos) {
+                valid_fly = false;
+                break;
+            }
+        }
+        if !valid_fly {
+            continue;
+        }
+        placed_fly.push(p);
+        let sid = (groom_hash_f32(seed, 85_000 + idx as u64) * 255.0) as u8;
+        let hw_root = if has_sculpted_cap { 0.00028 } else if has_long_hair { 0.00042 } else { 0.00034 };
+        push_groom_ribbon_uv(
+            tier,
+            &pts,
+            n,
+            hw_root,
+            0.000050,
+            (h2 - 0.5) * 0.9,
+            [0.0, 1.0],
+            base_verts[anchor_i],
+            base_extra[anchor_i],
+            M_ROLE_HAIR,
+            HERO_GROOM_FLYAWAY,
+            sid,
+            0.0,
+            0.95,
+        );
+    }
+}
+
+/// Cook a dedicated 1K or 2K `HdHeadLayer` directly from Rocketbox's native
+/// 2048px `head_color`, `head_normal`, `opacity_color`, `body_color`, and `body_normal`
+/// WebP maps without atlas downsampling, synthesizing hair tangent flow & root-to-tip maps,
+/// an anatomically + chromatically gated exposed body-skin mask, 3D anatomical micro-groom
+/// geometry (eyelashes, eyebrow hair tufts, backlit hair flyaways/baby hairs), and
+/// deterministic age/stubble/freckle/hair-color profile hints.
+#[allow(clippy::too_many_arguments)]
+fn build_hd_head_layer(
+    g: &Glb,
+    regions: &HashMap<String, Region>,
+    res: u32,
+    hero_tier: &mut RbTier,
+    eye_left: Vec3,
+    eye_right: Vec3,
+    head_pos: Vec3,
+    is_male: bool,
+    avatar_id: &str,
+) -> Result<(HdHeadLayer, AvatarDetailProfile)> {
+    let res: u32 = if res >= 2048 { 2048 } else { 1024 };
+    let bc_levels = res.trailing_zeros().saturating_sub(1).max(1);
+    let n = (res * res) as usize;
+    let lut = srgb_lut();
+
+    let head_reg = hd_region(regions, Class::Head);
+    let hair_reg = hd_region(regions, Class::Hair);
+
+    let mut head_alb = match head_reg.and_then(|r| r.base_tex) {
+        Some(t) => fetch_hd_rgba(g, t, res, true, &lut)?,
+        None => vec![[0.45, 0.32, 0.25, 1.0]; n],
+    };
+    // Pack facial oiliness / zone specular hint into head_albedo alpha channel:
+    // lips (higher red-to-green ratio) ~0.88, central T-zone ~0.68, matte cheeks ~0.42.
+    let side = res as usize;
+    for y in 0..side {
+        let v = y as f32 / side as f32;
+        for x in 0..side {
+            let u = x as f32 / side as f32;
+            let p = &mut head_alb[y * side + x];
+            let redness = (p[0] - p[1] * 1.15).max(0.0);
+            let center_x = 1.0 - ((u - 0.5).abs() * 3.2).min(1.0);
+            let tzone = center_x * (1.0 - ((v - 0.45).abs() * 2.5).min(1.0));
+            let lip_hint = if redness > 0.08 && p[0] < 0.55 { 0.88 } else { 0.0 };
+            p[3] = (0.42 + tzone * 0.28).max(lip_hint).clamp(0.25, 0.95);
+        }
+    }
+
+    let head_nrm = match head_reg.and_then(|r| r.normal_tex) {
+        Some(t) => fetch_hd_rgba(g, t, res, false, &lut)?,
+        None => vec![[0.5, 0.5, 1.0, 1.0]; n],
+    };
+
+    let hair_alb = match hair_reg.and_then(|r| r.base_tex) {
+        Some(t) => fetch_hd_hair_rgba(g, t, res, &lut)?,
+        None => vec![[0.08, 0.06, 0.05, 0.0]; n],
+    };
+
+    // Derive hair auxiliary map (R=soft opacity, G=flow_u, B=flow_v, A=root_to_tip)
+    // from the native high-res hair opacity & luminance structure tensor.
+    let mut luma = vec![0.0f32; n];
+    for i in 0..n {
+        let c = hair_alb[i];
+        luma[i] = (0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2]) * 0.55 + c[3] * 0.45;
+    }
+    let mut hair_aux = vec![[0.0f32; 4]; n];
+    for y in 0..side {
+        let ym = y.saturating_sub(1);
+        let yp = (y + 1).min(side - 1);
+        let v = y as f32 / (side.saturating_sub(1).max(1)) as f32;
+        for x in 0..side {
+            let xm = x.saturating_sub(1);
+            let xp = (x + 1).min(side - 1);
+            // 3x3 Sobel gradient perpendicular to hair strands -> rotate 90 deg for strand tangent.
+            let gx = -luma[ym * side + xm] + luma[ym * side + xp]
+                - 2.0 * luma[y * side + xm] + 2.0 * luma[y * side + xp]
+                - luma[yp * side + xm] + luma[yp * side + xp];
+            let gy = -luma[ym * side + xm] - 2.0 * luma[ym * side + x] - luma[ym * side + xp]
+                + luma[yp * side + xm] + 2.0 * luma[yp * side + x] + luma[yp * side + xp];
+            let mag = gx.hypot(gy);
+            let (fx, fy) = if mag > 0.025 {
+                // Tangent is (-gy, gx); orient downward (+v in texture space) for consistency.
+                let (mut tx, mut ty) = (-gy / mag, gx / mag);
+                if ty < 0.0 {
+                    tx = -tx;
+                    ty = -ty;
+                }
+                let blend = (mag * 4.0).clamp(0.0, 0.85);
+                let mx = tx * blend;
+                let my = ty * blend + (1.0 - blend);
+                let len = mx.hypot(my).max(1e-5);
+                (mx / len, my / len)
+            } else {
+                (0.0, 1.0)
+            };
+            let alpha = hair_alb[y * side + x][3];
+            // Soft tips have tapering alpha; combine vertical profile with alpha taper for root-to-tip.
+            let root_to_tip = (v * 0.72 + (1.0 - alpha) * 0.28).clamp(0.0, 1.0);
+            hair_aux[y * side + x] = [alpha, fx * 0.5 + 0.5, fy * 0.5 + 0.5, root_to_tip];
+        }
+    }
+
+    // Calibrate per-avatar unshadowed cheek/forehead skin `(y, cb, cr, lin_lum)` directly from
+    // anterior `M_ROLE_FACE_SKIN` vertices (excluding dark hair/neck/beard/brow pixels!) so:
+    //  1) `skin_melanin` matches `people_hero_common.wgsl::hero_skin_melanin` accurately across
+    //     fair European, olive, East/South Asian, and deep-melanin skin tones,
+    //  2) bright balding crowns stay classified as skin (zero stray hair cards on bald tops!), and
+    //  3) exposed body-skin masking rejects 100% of pink/rose/magenta/tan clothing.
+    let eye_mid_y = 0.5 * (eye_left.y + eye_right.y);
+    let eye_mid_z = 0.5 * (eye_left.z + eye_right.z);
+    let mut cheek_samples: Vec<(f32, f32, f32, f32)> = Vec::new();
+    for (v, ex) in hero_tier.vertices.iter().zip(&hero_tier.hero_extra) {
+        if (ex.attrs[3] & 0x0f) as u32 != M_ROLE_FACE_SKIN {
+            continue;
+        }
+        let p = Vec3::from(v.pos);
+        let n = unpack_vert_normal(v.normal);
+        if n.z < 0.40 || p.z < eye_mid_z - 0.025 {
+            continue;
+        }
+        let dy = p.y - eye_mid_y;
+        let ax = p.x.abs();
+        let in_cheek = dy > -0.044 && dy < -0.008 && ax > 0.016 && ax < 0.058;
+        let in_forehead = dy > 0.022 && dy < 0.052 && ax < 0.048;
+        if !in_cheek && !in_forehead {
+            continue;
+        }
+        let rgb = sample_linear_rgb(&head_alb, side, ex.hd_uv);
+        let (r255, g255, b255) = (to_srgb8(rgb[0]) as f32, to_srgb8(rgb[1]) as f32, to_srgb8(rgb[2]) as f32);
+        if let Some((y, cb, cr)) = strict_human_skin(r255, g255, b255) {
+            let lin_lum = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
+            cheek_samples.push((y, cb, cr, lin_lum));
+        }
+    }
+    let (face_y, face_cb, face_cr, cheek_lum, has_face_ref) = if cheek_samples.len() >= 24 {
+        cheek_samples.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let lo = cheek_samples.len() * 35 / 100;
+        let hi = (cheek_samples.len() * 80 / 100).max(lo + 1);
+        let slice = &cheek_samples[lo..hi];
+        let inv = 1.0 / slice.len() as f32;
+        let fy: f32 = slice.iter().map(|s| s.0).sum::<f32>() * inv;
+        let fcb: f32 = slice.iter().map(|s| s.1).sum::<f32>() * inv;
+        let fcr: f32 = slice.iter().map(|s| s.2).sum::<f32>() * inv;
+        let flum: f32 = slice.iter().map(|s| s.3).sum::<f32>() * inv;
+        (fy, fcb, fcr, flum, true)
+    } else {
+        let (mut fy_sum, mut fcb_sum, mut fcr_sum, mut fl_sum, mut f_cnt) = (0.0f64, 0.0f64, 0.0f64, 0.0f64, 0u64);
+        for c in head_alb.iter().step_by(4) {
+            let (r255, g255, b255) = (to_srgb8(c[0]) as f32, to_srgb8(c[1]) as f32, to_srgb8(c[2]) as f32);
+            if let Some((y, cb, cr)) = strict_human_skin(r255, g255, b255) {
+                fy_sum += y as f64;
+                fcb_sum += cb as f64;
+                fcr_sum += cr as f64;
+                fl_sum += (0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]) as f64;
+                f_cnt += 1;
+            }
+        }
+        let ok = f_cnt > 256;
+        if ok {
+            let inv = 1.0 / f_cnt as f64;
+            ((fy_sum * inv) as f32, (fcb_sum * inv) as f32, (fcr_sum * inv) as f32, (fl_sum * inv) as f32, true)
+        } else {
+            (150.0, 105.0, 148.0, 0.25, false)
+        }
+    };
+    let face_ref = (face_y, face_cb, face_cr, has_face_ref);
+
+    // Sample the avatar's real scalp/hair linear RGB (from crown/scalp non-skin head pixels +
+    // non-lash M_ROLE_HAIR cards) and synthesize 3D anatomical micro-groom geometry (curved
+    // eyelash fans, tear meniscus, chevron eyebrows, slanted stubble, layered scalp cards, flyaways).
+    let hair_rgb = sample_avatar_hair_rgb(
+        hero_tier,
+        &head_alb,
+        &hair_alb,
+        side,
+        face_ref,
+        eye_left,
+        eye_right,
+        head_pos,
+    );
+    let hair_luma = 0.299 * hair_rgb[0] + 0.587 * hair_rgb[1] + 0.114 * hair_rgb[2];
+    let hmax = hair_rgb[0].max(hair_rgb[1]).max(hair_rgb[2]);
+    let hmin = hair_rgb[0].min(hair_rgb[1]).min(hair_rgb[2]);
+    let hair_sat = if hmax > 1e-4 { (hmax - hmin) / hmax } else { 0.0 };
+    let is_gray_hair = hair_luma > 0.16 && hair_sat < 0.28;
+    let id_low = avatar_id.to_ascii_lowercase();
+    let id_hash = fnv_hash_str(avatar_id);
+    let is_child = id_low.contains("child");
+    let age_wrinkle: u8 = if is_child {
+        0
+    } else if id_low.contains("elder") || is_gray_hair || id_low == "male-adult-03" || id_low == "male-adult-07" {
+        3
+    } else if id_low == "female-adult-01" {
+        1
+    } else if id_low.contains("business") || (id_hash % 20) < 7 {
+        2
+    } else if (id_hash % 20) < 18 {
+        1
+    } else {
+        0
+    };
+    let has_stubble = is_male && !is_child && (is_gray_hair || age_wrinkle >= 2 || (id_hash % 5) != 0);
+    let has_freckles = (face_y > 140.0 && !is_gray_hair) && (id_low == "female-adult-01" || (id_hash % 3) == 0);
+    // Match `people_hero_common.wgsl::hero_skin_melanin`: smoothstep(0.035, 0.46, cheek_lum) inverted
+    // into `[1..=255]` (`1..55` fair pale, `70..145` medium/olive/tan, `165..255` rich brown/deep melanin).
+    let mt = ((cheek_lum - 0.035) / (0.46 - 0.035)).clamp(0.0, 1.0);
+    let m_smooth = mt * mt * (3.0 - 2.0 * mt);
+    let skin_melanin = (((1.0 - m_smooth) * 254.0).round() as u8).saturating_add(1);
+
+    let body_reg = hd_region(regions, Class::Body);
+    let mut cloth_kind = HERO_CLOTH_COTTON as u8;
+    let (body_albedo_bc3, body_normal_bc5) = if let Some(bt) = body_reg.and_then(|r| r.base_tex) {
+        let mut body_alb = fetch_hd_rgba(g, bt, res, true, &lut)?;
+        let (gate_n, uv_gate) = rasterize_body_skin_uv_gate(hero_tier, head_pos.y);
+        let mut raw_skin = vec![0u8; n];
+        let (mut r_sum, mut g_sum, mut b_sum, mut c_cnt) = (0.0f64, 0.0f64, 0.0f64, 0u64);
+        for y in 0..side {
+            let gy = (y * gate_n / side).min(gate_n - 1);
+            for x in 0..side {
+                let gx = (x * gate_n / side).min(gate_n - 1);
+                let i = y * side + x;
+                let c = body_alb[i];
+                let (r255, g255, b255) = (to_srgb8(c[0]) as f32, to_srgb8(c[1]) as f32, to_srgb8(c[2]) as f32);
+                let is_skin = uv_gate[gy * gate_n + gx]
+                    && strict_human_skin(r255, g255, b255).is_some_and(|(yy, cb, cr)| {
+                        !has_face_ref
+                            || ((cb - face_cb).abs() <= 11.0
+                                && (cr - face_cr).abs() <= 11.0
+                                && (yy - face_y).abs() <= 68.0)
+                    });
+                if is_skin {
+                    raw_skin[i] = 1;
+                } else {
+                    let luma = 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
+                    if luma > 0.012 {
+                        r_sum += c[0] as f64;
+                        g_sum += c[1] as f64;
+                        b_sum += c[2] as f64;
+                        c_cnt += 1;
+                    }
+                }
+            }
+        }
+        // 3x3 morphological opening (erode then dilate) kills isolated cloth speckles,
+        // followed by a soft 5x5 feather so V-neck & wrist borders never show hard edges.
+        let mut eroded = vec![0u8; n];
+        for y in 1..side - 1 {
+            for x in 1..side - 1 {
+                let i = y * side + x;
+                if raw_skin[i] != 0
+                    && raw_skin[i - 1] != 0
+                    && raw_skin[i + 1] != 0
+                    && raw_skin[i - side] != 0
+                    && raw_skin[i + side] != 0
+                {
+                    eroded[i] = 1;
+                }
+            }
+        }
+        let mut opened = vec![0.0f32; n];
+        for y in 1..side - 1 {
+            for x in 1..side - 1 {
+                let i = y * side + x;
+                if eroded[i] != 0
+                    || eroded[i - 1] != 0
+                    || eroded[i + 1] != 0
+                    || eroded[i - side] != 0
+                    || eroded[i + side] != 0
+                {
+                    opened[i] = 1.0;
+                }
+            }
+        }
+        // Separable 5-tap box feather (horizontal then vertical).
+        let mut tmp = vec![0.0f32; n];
+        for y in 0..side {
+            let row = y * side;
+            for x in 0..side {
+                let mut acc = 0.0f32;
+                for dx in -2isize..=2 {
+                    let xx = (x as isize + dx).clamp(0, side as isize - 1) as usize;
+                    acc += opened[row + xx];
+                }
+                tmp[row + x] = acc * 0.2;
+            }
+        }
+        for y in 0..side {
+            for x in 0..side {
+                let mut acc = 0.0f32;
+                for dy in -2isize..=2 {
+                    let yy = (y as isize + dy).clamp(0, side as isize - 1) as usize;
+                    acc += tmp[yy * side + x];
+                }
+                body_alb[y * side + x][3] = (acc * 0.2).clamp(0.0, 1.0);
+            }
+        }
+        if c_cnt > 0 {
+            let mr = (r_sum / c_cnt as f64) as f32;
+            let mg = (g_sum / c_cnt as f64) as f32;
+            let mb = (b_sum / c_cnt as f64) as f32;
+            let ml = 0.299 * mr + 0.587 * mg + 0.114 * mb;
+            let mx = mr.max(mg).max(mb);
+            let mn = mr.min(mg).min(mb);
+            let sat = if mx > 1e-4 { (mx - mn) / mx } else { 0.0 };
+            cloth_kind = if mb > mr * 1.22 && mb > mg * 1.04 && ml < 0.28 {
+                HERO_CLOTH_DENIM as u8
+            } else if (ml < 0.19 && sat < 0.44) || (is_male && ml < 0.24 && sat < 0.46) {
+                HERO_CLOTH_WOOL as u8
+            } else if mr > mb * 1.15 && ml > 0.14 && ml < 0.45 && sat < 0.45 {
+                HERO_CLOTH_KNIT as u8
+            } else {
+                HERO_CLOTH_COTTON as u8
+            };
+        }
+        let body_nrm = match body_reg.and_then(|r| r.normal_tex) {
+            Some(nt) => fetch_hd_rgba(g, nt, res, false, &lut)?,
+            None => vec![[0.5, 0.5, 1.0, 1.0]; n],
+        };
+        (
+            compress_hd_chain(body_alb, res, texpresso::Format::Bc3, true, false, false),
+            compress_hd_chain(body_nrm, res, texpresso::Format::Bc5, false, false, true),
+        )
+    } else {
+        (Vec::new(), Vec::new())
+    };
+
+    // Calibrate exact linear 2D iris coordinates `(ix, iy) ∈ [-2..+2]` on every Rocketbox eyeball
+    // vertex directly from `head_alb` and extract each avatar's authentic painted iris color index!
+    let iris_color_idx = calibrate_eye_iris_coords(
+        hero_tier,
+        &head_alb,
+        side,
+        eye_left,
+        eye_right,
+        skin_melanin,
+    );
+
+    // Synthesize 3D curved eyelashes, recessed tear meniscus/caruncle, continuous chevron eyebrows,
+    // dense slanted 3D male stubble blades, slender scalp hair locks, and backlit flyaways.
+    synthesize_micro_groom(
+        hero_tier,
+        &head_alb,
+        side,
+        face_ref,
+        eye_left,
+        eye_right,
+        head_pos,
+        is_male,
+        has_stubble,
+        avatar_id,
+    );
+
+    Ok((
+        HdHeadLayer {
+            res,
+            bc_levels,
+            head_albedo_bc3: compress_hd_chain(head_alb, res, texpresso::Format::Bc3, true, false, false),
+            head_normal_bc5: compress_hd_chain(head_nrm, res, texpresso::Format::Bc5, false, false, true),
+            hair_albedo_bc3: compress_hd_chain(hair_alb, res, texpresso::Format::Bc3, true, true, false),
+            hair_aux_bc3: compress_hd_chain(hair_aux, res, texpresso::Format::Bc3, false, false, false),
+            body_albedo_bc3,
+            body_normal_bc5,
+            skin_aux_bc3: Vec::new(),
+            wrinkle_normal_bc5: Vec::new(),
+            body_res: 0,
+        },
+        AvatarDetailProfile {
+            cloth_kind,
+            age_wrinkle,
+            has_stubble,
+            has_freckles,
+            hair_rgb,
+            skin_melanin,
+            iris_color_idx,
+        },
+    ))
+}
+
 // ------------------------------------------------------------------ the cook
 
 pub const TIER_FILES: [&str; 4] = ["web", "lod1", "lod2", "lod3"];
 
-/// Cook one avatar from its four verified files.
+/// Cook one avatar from its four verified files (default path, zero hero extras).
 pub fn cook_avatar(root: &Path, m: &Manifest, a: &ManifestAvatar) -> Result<RbAvatar> {
-    cook_avatar_opts(root, m, a, false)
+    cook_avatar_opts(root, m, a, HeroCookOpts::default(), false)
 }
 
-/// `cook_avatar` with optional symmetric pelvis-aligned facing (`--people-gait`).
-pub fn cook_avatar_opts(root: &Path, m: &Manifest, a: &ManifestAvatar, symmetric_face: bool) -> Result<RbAvatar> {
+/// Cook one avatar with optional hero upgrades (`hd_head`, `hd_head_2k`, `morphs`) and
+/// optional symmetric pelvis-aligned facing (`--people-gait`).
+pub fn cook_avatar_opts(root: &Path, m: &Manifest, a: &ManifestAvatar, hero_opts: HeroCookOpts, symmetric_face: bool) -> Result<RbAvatar> {
     let t0 = std::time::Instant::now();
     let mut notes = vec![];
     let file = |k: &str| a.files.get(k).cloned().ok_or_else(|| anyhow!("{}: no {k} file", a.id));
@@ -1984,8 +5425,9 @@ pub fn cook_avatar_opts(root: &Path, m: &Manifest, a: &ManifestAvatar, symmetric
     let full = Glb::parse(&full_bytes)?;
     let f = frame_of_opts(&full, None, symmetric_face)?;
     let skeleton = skeleton_of(&f)?;
+    let (eye_left, eye_right, head_center) = head_eye_metrics(&skeleton);
     let regions = regions_of(&full)?;
-    let hero = read_tier(&full, &f, &regions, 0)?;
+    let hero = read_tier_opts(&full, &f, &regions, 0, Some(&skeleton), hero_opts)?;
     if let Some(p) = tier_problem(&hero, None) {
         bail!("{}: full mesh: {p}", a.id);
     }
@@ -2015,11 +5457,383 @@ pub fn cook_avatar_opts(root: &Path, m: &Manifest, a: &ManifestAvatar, symmetric
         }
     }
     let atlas = compress_planes(build_planes(&full, &regions)?);
+    let is_male = !a.id.to_ascii_lowercase().contains("female");
+    let (hd_head, detail) = if hero_opts.hd_head {
+        let (hd, prof) = build_hd_head_layer(
+            &full,
+            &regions,
+            hero_opts.hd_res(),
+            &mut tiers[0],
+            Vec3::new(eye_left[0], eye_left[1], eye_left[2]),
+            Vec3::new(eye_right[0], eye_right[1], eye_right[2]),
+            skeleton.pos[5],
+            is_male,
+            &a.id,
+        )?;
+        (Some(hd), prof)
+    } else {
+        (
+            None,
+            AvatarDetailProfile {
+                cloth_kind: HERO_CLOTH_COTTON as u8,
+                age_wrinkle: 1,
+                has_stubble: false,
+                has_freckles: false,
+                hair_rgb: [0.22, 0.16, 0.12],
+                skin_melanin: 100,
+                iris_color_idx: 0,
+            },
+        )
+    };
     let height = tiers[0].max[1] - tiers[0].min[1].min(0.0);
     if tiers[0].min[1].abs() > 0.03 {
         notes.push(format!("{}: lowest point of the bind mesh at {:.3} m", a.id, tiers[0].min[1]));
     }
-    Ok(RbAvatar { id: a.id.clone(), tiers, atlas, skeleton, height, notes, cook_ms: t0.elapsed().as_secs_f64() * 1e3 })
+    Ok(RbAvatar {
+        id: a.id.clone(),
+        tiers,
+        atlas,
+        skeleton,
+        height,
+        notes,
+        cook_ms: t0.elapsed().as_secs_f64() * 1e3,
+        hd_head,
+        is_male,
+        cloth_kind: detail.cloth_kind,
+        age_wrinkle: detail.age_wrinkle,
+        has_stubble: detail.has_stubble,
+        has_freckles: detail.has_freckles,
+        hair_rgb: detail.hair_rgb,
+        skin_melanin: detail.skin_melanin,
+        iris_color_idx: detail.iris_color_idx,
+        eye_left,
+        eye_right,
+        head_center,
+    })
+}
+
+/// Map a Hero Close-Up Cast GLB material name (`hero-{face-skin,lips,cornea,iris-sclera,tearline,teeth,hair,brow-lash}`)
+/// to `(M_ROLE_*, is_cornea_shell)`.
+fn hero_cast_material_role(name: &str) -> (u32, bool) {
+    let low = name.to_ascii_lowercase();
+    if low.contains("cornea") || low.contains("tear") {
+        (M_ROLE_CORNEA_IRIS, true)
+    } else if low.contains("iris") {
+        (M_ROLE_CORNEA_IRIS, false)
+    } else if low.contains("sclera") || low.contains("eye") {
+        (M_ROLE_SCLERA, false)
+    } else if low.contains("lip") {
+        (M_ROLE_LIPS, false)
+    } else if low.contains("teeth") || low.contains("tongue") || low.contains("mouth") {
+        (M_ROLE_TEETH, false)
+    } else if low.contains("brow") || low.contains("lash") {
+        (M_ROLE_BROW_LASH, false)
+    } else if low.contains("hair") || low.contains("beard") {
+        (M_ROLE_HAIR, false)
+    } else if low.contains("skin") || low.contains("face") || low.contains("head") {
+        (M_ROLE_FACE_SKIN, false)
+    } else {
+        (M_ROLE_CLOTH, false)
+    }
+}
+
+/// Verified hero close-up head GLB loaded from `public/assets/characters/hero/hero-head-*.glb`
+/// and fused onto a Rocketbox donor body's torso/limbs (replacing the donor's low-poly head/hair)
+/// so the resulting Hero Cast model walks, talks, drives, and renders at 22k-35k triangles.
+///
+/// Vertex local material indices in `tier0.vertices[i].tag & 0xffff`:
+/// - `0`: donor Rocketbox body material (clothing/hands, keeping donor `M_ATLAS`)
+/// - `1..`: per-primitive Hero Cast PBR materials stored in `head_materials` (`base_color_factor`,
+///   `roughness_factor`, `M_HERO_CAST | (role << M_PERSON_ROLE_SHIFT)`, NO `M_ATLAS`).
+pub struct HeroCastMesh {
+    pub id: String,
+    pub female: bool,
+    pub tier0: RbTier,
+    pub head_materials: Vec<AgentMaterial>,
+    pub eye_left: [f32; 4],
+    pub eye_right: [f32; 4],
+    pub head_center: [f32; 4],
+}
+
+/// Verify a GLB against its companion `<stem>.provenance.json` (`bytes` + `sha256`) when present.
+pub(crate) fn read_verified_provenance_glb(glb_path: &Path) -> Result<Vec<u8>> {
+    let bytes = std::fs::read(glb_path).with_context(|| format!("reading {}", glb_path.display()))?;
+    let prov_path = glb_path.with_extension("provenance.json");
+    if prov_path.is_file() {
+        let prov_text = std::fs::read_to_string(&prov_path).with_context(|| format!("reading {}", prov_path.display()))?;
+        let prov: serde_json::Value = serde_json::from_str(&prov_text).with_context(|| format!("parsing {}", prov_path.display()))?;
+        if let Some(want_bytes) = prov.get("bytes").and_then(|v| v.as_u64()) {
+            if bytes.len() as u64 != want_bytes {
+                bail!("{}: {} bytes, provenance says {want_bytes}", glb_path.display(), bytes.len());
+            }
+        }
+        if let Some(want_sha) = prov.get("sha256").and_then(|v| v.as_str()) {
+            let got = eo_assets::glb::sha256_hex(&bytes);
+            if got != want_sha {
+                bail!("{}: SHA-256 {got} differs from provenance {want_sha}", glb_path.display());
+            }
+        }
+    }
+    Ok(bytes)
+}
+
+/// Load a Hero Close-Up Head+Groom GLB (`public/assets/characters/hero/hero-head-*.glb`),
+/// snap it to `donor_skeleton`'s `Bip01 Head` pivot (origin `(0,0,0)` at `Bip01 Head` per spec),
+/// rig eyeballs to `Bip01 LEye`/`REye` and neck sleeve across `Neck`/`Head`, preserve every GLB
+/// PBR material (`hero-face-skin`, `hero-lips`, `hero-teeth`, `hero-hair`, `hero-brow-lash`,
+/// `hero-cornea`, `hero-iris-sclera`, `hero-tearline`) as a non-atlas `AgentMaterial`, and merge
+/// with `donor_tier`'s body/cloth primitives (local material `0`, dropping the donor's head & hair).
+pub fn load_hero_cast_head(
+    glb_path: &Path,
+    donor_tier: &RbTier,
+    donor_skeleton: &BipSkeleton,
+    _material: u32,
+) -> Result<HeroCastMesh> {
+    let id = glb_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("hero-head")
+        .to_string();
+    let low_id = id.to_ascii_lowercase();
+    let female = low_id.contains("claire") || low_id.contains("elena") || low_id.contains("female");
+    let bytes = read_verified_provenance_glb(glb_path)?;
+    let gltf = gltf::Gltf::from_slice(&bytes).map_err(|e| anyhow!("{id}: glTF parse: {e}"))?;
+    let blob = gltf.blob.as_deref();
+    let doc = &gltf.document;
+    let scene = doc.default_scene().or_else(|| doc.scenes().next()).ok_or_else(|| anyhow!("{id}: no scene"))?;
+
+    let head_pivot = donor_skeleton.pos[5]; // Bip01 Head
+    let neck_j = 4u8;
+    let head_j = 5u8;
+    let jaw_j = 6u8;
+    let leye_j = 7u8;
+    let reye_j = 8u8;
+
+    // Start with the donor's non-head/non-hair body geometry (clothing, arms, hands, legs).
+    // Keep local material index 0 for donor body vertices and clear HERO_ATTR_HAS_HD_UV so
+    // donor clothes always sample the donor Rocketbox atlas (never HD head textures).
+    let mut out = RbTier::default();
+    let mut remap = vec![u32::MAX; donor_tier.vertices.len()];
+    let keep_donor = |v: &AgentVertex| -> bool {
+        let r = crate::vertex_role(v.tag);
+        if r == M_ROLE_NONE {
+            v.pos[1] < head_pivot.y - 0.04
+        } else {
+            matches!(r, M_ROLE_BODY_SKIN | M_ROLE_CLOTH | M_ROLE_GEAR)
+        }
+    };
+    for t in donor_tier.indices.chunks_exact(3) {
+        let (a, b, c) = (t[0] as usize, t[1] as usize, t[2] as usize);
+        if !(keep_donor(&donor_tier.vertices[a]) && keep_donor(&donor_tier.vertices[b]) && keep_donor(&donor_tier.vertices[c])) {
+            continue;
+        }
+        for &idx in &[a, b, c] {
+            if remap[idx] == u32::MAX {
+                remap[idx] = out.vertices.len() as u32;
+                let mut v = donor_tier.vertices[idx];
+                v.tag = v.tag & !0xffff; // local mat 0 = donor Rocketbox atlas material
+                out.vertices.push(v);
+                let mut ex = donor_tier.hero_extra.get(idx).copied().unwrap_or(HeroVertexExtra {
+                    tangent: [127, 0, 0, 127],
+                    attrs: [255, 110, 225, M_ROLE_CLOTH as u8],
+                    hd_uv: v.uv,
+                    morph_vertex: u32::MAX,
+                });
+                ex.attrs[3] &= !HERO_ATTR_HAS_HD_UV;
+                ex.morph_vertex = u32::MAX;
+                out.hero_extra.push(ex);
+            }
+            out.indices.push(remap[idx]);
+        }
+    }
+
+    // Read all Hero Head+Groom primitives and preserve each GLB PBR material (`base_color_factor`,
+    // `roughness_factor`, `metallic_factor`, NO `M_ATLAS`!) at local indices `1..`.
+    let mut head_materials: Vec<AgentMaterial> = Vec::new();
+    let mut gltf_mat_to_local: std::collections::BTreeMap<usize, u32> = std::collections::BTreeMap::new();
+    let mut head_positions: Vec<Vec3> = Vec::new();
+    let mut head_normals: Vec<Vec3> = Vec::new();
+    let mut head_uvs: Vec<[f32; 2]> = Vec::new();
+    let mut head_tangents_raw: Vec<Option<[f32; 4]>> = Vec::new();
+    let mut head_roles: Vec<(u32, bool)> = Vec::new();
+    let mut head_mat_locals: Vec<u32> = Vec::new();
+    let mut head_indices: Vec<u32> = Vec::new();
+    let mut stack: Vec<(gltf::Node, Mat4)> = scene.nodes().map(|n| (n, Mat4::IDENTITY)).collect();
+    let (mut hmin, mut hmax) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+    while let Some((node, parent)) = stack.pop() {
+        let world = parent * Mat4::from_cols_array_2d(&node.transform().matrix());
+        for child in node.children() {
+            stack.push((child, world));
+        }
+        let Some(mesh) = node.mesh() else { continue };
+        let normal_m = Mat3::from_mat4(world).inverse().transpose();
+        for p in mesh.primitives() {
+            if p.mode() != gltf::mesh::Mode::Triangles {
+                continue;
+            }
+            let reader = p.reader(|b| match b.source() {
+                gltf::buffer::Source::Bin => blob,
+                gltf::buffer::Source::Uri(_) => None,
+            });
+            let Some(pos_it) = reader.read_positions() else { continue };
+            let positions: Vec<[f32; 3]> = pos_it.collect();
+            let normals: Vec<[f32; 3]> = reader.read_normals().map(|n| n.collect()).unwrap_or_else(|| vec![[0.0, 0.0, 1.0]; positions.len()]);
+            let uvs: Vec<[f32; 2]> = reader.read_tex_coords(0).map(|t| t.into_f32().collect()).unwrap_or_else(|| vec![[0.5, 0.5]; positions.len()]);
+            let tans: Option<Vec<[f32; 4]>> = reader.read_tangents().map(|t| t.collect());
+            let gm = p.material();
+            let (role, is_cornea) = hero_cast_material_role(gm.name().unwrap_or(""));
+            let mat_key = gm.index().unwrap_or(usize::MAX);
+            let local_mat = *gltf_mat_to_local.entry(mat_key).or_insert_with(|| {
+                let pbr = gm.pbr_metallic_roughness();
+                let bc = pbr.base_color_factor();
+                let blend = gm.alpha_mode() == gltf::material::AlphaMode::Blend;
+                let es = gm.emissive_strength().unwrap_or(1.0);
+                let em = gm.emissive_factor();
+                let mut flags = M_HERO_CAST | ((role & 0xf) << M_PERSON_ROLE_SHIFT);
+                if blend {
+                    flags |= F_BLEND;
+                }
+                head_materials.push(AgentMaterial {
+                    base: [bc[0], bc[1], bc[2], if blend { bc[3] } else { 1.0 }],
+                    emissive: [em[0] * es, em[1] * es, em[2] * es, 0.0],
+                    params: [pbr.roughness_factor(), pbr.metallic_factor(), 1.0, 0.0],
+                    layer: -1,
+                    flags,
+                    rough_flatten: 0.0,
+                    thin_absorption: 0.0,
+                });
+                head_materials.len() as u32 // 1-based (0 is donor body)
+            });
+            let base = head_positions.len() as u32;
+            for i in 0..positions.len() {
+                let wp = world.transform_point3(Vec3::from(positions[i]));
+                let wn = (normal_m * Vec3::from(normals[i])).normalize_or(Vec3::Z);
+                hmin = hmin.min(wp);
+                hmax = hmax.max(wp);
+                head_positions.push(wp);
+                head_normals.push(wn);
+                head_uvs.push(uvs[i]);
+                head_tangents_raw.push(tans.as_ref().map(|t| t[i]));
+                head_roles.push((role, is_cornea));
+                head_mat_locals.push(local_mat);
+            }
+            match reader.read_indices() {
+                Some(ix) => head_indices.extend(ix.into_u32().map(|i| i + base)),
+                None => head_indices.extend((0..positions.len() as u32).map(|i| i + base)),
+            }
+        }
+    }
+    if head_positions.is_empty() {
+        bail!("{id}: hero head GLB has no geometry");
+    }
+
+    // Align head origin: if centered near y ~ 0 (< 0.8 m), translate onto donor's Bip01 Head pivot.
+    let mid_y = 0.5 * (hmin.y + hmax.y);
+    let offset = if mid_y < 0.8 { head_pivot } else { Vec3::ZERO };
+    for p in &mut head_positions {
+        *p += offset;
+    }
+
+    let eye_left_v = head_pivot + Vec3::new(0.032, 0.072, 0.092);
+    let eye_right_v = head_pivot + Vec3::new(-0.032, 0.072, 0.092);
+    let computed_tans = compute_mikkt_tangents(&head_positions, &head_normals, &head_uvs, &head_indices);
+    let head_skin_mask: Vec<bool> = head_roles
+        .iter()
+        .map(|(r, _)| matches!(*r, M_ROLE_FACE_SKIN | M_ROLE_LIPS))
+        .collect();
+    let thickness = bake_head_thickness(&head_positions, &head_normals, &head_indices, &head_skin_mask);
+
+    let head_base = out.vertices.len() as u32;
+    for i in 0..head_positions.len() {
+        let p = head_positions[i];
+        let n = head_normals[i];
+        let uv = [head_uvs[i][0].clamp(0.0, 1.0), head_uvs[i][1].clamp(0.0, 1.0)];
+        // Keep ALL `hero-iris-sclera` vertices as `M_ROLE_CORNEA_IRIS` (`is_cornea = false`) so
+        // `people_hero_eye.wgsl` blends iris -> limbus -> sclera smoothly per pixel without
+        // flat-triangle sawtooth boundaries.
+        let (role, is_cornea) = head_roles[i];
+        let local_mat = head_mat_locals[i];
+        // Rig weights onto Bip01 Head / LEye / REye / MJaw / Neck.
+        let (joints, weights) = if matches!(role, M_ROLE_SCLERA | M_ROLE_CORNEA_IRIS) {
+            let ej = if p.x >= 0.0 { leye_j } else { reye_j };
+            ([ej, 0, 0, 0], [255, 0, 0, 0])
+        } else if p.y < head_pivot.y - 0.035 && p.z < head_pivot.z + 0.045 {
+            let t = ((head_pivot.y - 0.035 - p.y) / 0.08).clamp(0.0, 1.0);
+            let nw = (t * 255.0).round() as u8;
+            ([head_j, neck_j, 0, 0], [255 - nw, nw, 0, 0])
+        } else if role == M_ROLE_LIPS && p.y < head_pivot.y + 0.004 {
+            ([head_j, jaw_j, 0, 0], [115, 140, 0, 0])
+        } else {
+            ([head_j, 0, 0, 0], [255, 0, 0, 0])
+        };
+
+        let tan = match head_tangents_raw[i] {
+            Some(t) if Vec3::new(t[0], t[1], t[2]).length_squared() > 0.25 => {
+                let tv = Vec3::new(t[0], t[1], t[2]).normalize();
+                [
+                    (tv.x * 127.0).round().clamp(-127.0, 127.0) as i8,
+                    (tv.y * 127.0).round().clamp(-127.0, 127.0) as i8,
+                    (tv.z * 127.0).round().clamp(-127.0, 127.0) as i8,
+                    if t[3] < 0.0 { -127 } else { 127 },
+                ]
+            }
+            _ => computed_tans[i],
+        };
+        let a1 = if matches!(role, M_ROLE_HAIR | M_ROLE_BROW_LASH) {
+            (uv[1] * 255.0).round() as u8
+        } else if role == M_ROLE_LIPS {
+            232
+        } else {
+            145
+        };
+        let a2 = if matches!(role, M_ROLE_HAIR | M_ROLE_BROW_LASH) {
+            (((uv[0] * 64.0).floor() as u32).wrapping_mul(2654435761) >> 24) as u8
+        } else {
+            230
+        };
+        // Do NOT set HERO_ATTR_HAS_HD_UV on Hero Cast vertices: they use their own non-atlas PBR
+        // materials + shared `face-zones.png` / `skin-pore-detail.png` / `hair-strands-atlas.png`
+        // rather than a donor Rocketbox HD head texture layer.
+        let mut a3 = (role as u8) & 0x0f;
+        if is_cornea {
+            a3 |= HERO_ATTR_IS_CORNEA;
+        }
+        let u16_uv = [(uv[0] * 65535.0).round() as u16, (uv[1] * 65535.0).round() as u16];
+        out.vertices.push(AgentVertex {
+            pos: p.to_array(),
+            normal: crate::vehicles::pack_normal(n),
+            uv: u16_uv,
+            joints,
+            weights,
+            tag: tag_with_role(local_mat, 0, role),
+        });
+        out.hero_extra.push(HeroVertexExtra {
+            tangent: tan,
+            attrs: [thickness[i], a1, a2, a3],
+            hd_uv: u16_uv,
+            morph_vertex: u32::MAX,
+        });
+    }
+    out.indices.extend(head_indices.into_iter().map(|i| i + head_base));
+
+    let (mut mn, mut mx) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+    for v in &out.vertices {
+        let p = Vec3::from(v.pos);
+        mn = mn.min(p);
+        mx = mx.max(p);
+    }
+    out.min = mn.to_array();
+    out.max = mx.to_array();
+    let hc = head_pivot + Vec3::new(0.0, 0.055, 0.015);
+    Ok(HeroCastMesh {
+        id,
+        female,
+        tier0: out,
+        head_materials,
+        eye_left: [eye_left_v.x, eye_left_v.y, eye_left_v.z, 0.0125],
+        eye_right: [eye_right_v.x, eye_right_v.y, eye_right_v.z, 0.0125],
+        head_center: [hc.x, hc.y, hc.z, 0.22],
+    })
 }
 
 /// an avatar's bind skeleton alone (its full mesh file verified

@@ -174,6 +174,52 @@ pub fn npc_fade() -> bool {
     NPC_FADE.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// `--car-rt`: traced reflections on the near cars' lacquer, glass and bare
+/// metal (agents_rt.wgsl), read by `ShaderFeatures::of` (look.rs `car_rt`;
+/// eo-app sets it before the features are chosen). Off (the default): nothing
+/// of it is compiled, made or drawn, and the frame is as before.
+static CAR_RT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_car_rt(on: bool) {
+    CAR_RT.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn car_rt() -> bool {
+    CAR_RT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// (`--car-rt`) Where `car_rt_source` splices the traced reflections into the
+/// cars' module: before the one `look_light` (agents_draw.wgsl `ag_shade`), the
+/// base layer's indirect specular, the lacquer's environment and the base layer's
+/// environment before its scale and occlusion (look_light.wgsl).
+const CAR_RT_TRACE_AT: &str = "    // AG_CAR_RT_TRACE (`--car-rt`: agents.rs `car_rt_source` splices the cars' traced reflections in here, in their own pipelines only)\n";
+const CAR_RT_BASE_AT: &str = "    var indirect_s = sky_sr_spec(rad_e, ssr, fss, spec_occ); // (`--screen-reflect`) the occlusion on what the trace did not find\n";
+const CAR_RT_COAT_AT: &str = "        rad_c = mix(rad_ce, ssr.rgb, ssr.a); // the street it stands on, where the reflection finds it\n";
+const CAR_RT_ENV_AT: &str = "    var rad_e = rad;\n";
+const CAR_RT_SSR_AT: &str = "    if (!kitchen && !lk_rt_opaque_cov && !(SF_GLASS_RT && (glass || n.y < 0.6))) {\n";
+
+/// (`--car-rt`) The cars' colour module `cars` (the agents' module, `AG_PIPE` 1)
+/// with the traced reflections in: the ray-query extension, the three calls
+/// spliced in (`CAR_RT_*_AT`), the traced scene at group 3 (rt_scene.rs
+/// `blend_trace_wgsl`) and agents_rt.wgsl. None when a splice point is not
+/// found (a shader changed under it): the cars then keep their pipelines.
+pub fn car_rt_source(cars: &str) -> Option<String> {
+    if [CAR_RT_TRACE_AT, CAR_RT_BASE_AT, CAR_RT_COAT_AT, CAR_RT_ENV_AT, CAR_RT_SSR_AT].iter().any(|at| cars.matches(at).count() != 1) {
+        return None;
+    }
+    let s = cars
+        .replacen(CAR_RT_TRACE_AT, "    if (car_on && ag_is_car) {\n        ag_rt_prepare(in, g, car, (g.m.flags & AG_M_PAINT) != 0u || car.role == AG_ROLE_LIVERY); // (`--car-rt`)\n    }\n", 1)
+        .replacen(CAR_RT_SSR_AT, "    if (!(ag_rt_mode != 0u && ag_rt_w >= 0.99) && !kitchen && !lk_rt_opaque_cov && !(SF_GLASS_RT && (glass || n.y < 0.6))) { // (`--car-rt`) skip wasted SSR on hoods/roofs fully covered by RT\n", 1)
+        .replacen(CAR_RT_ENV_AT, &format!("    rad = ag_rt_base_env(rad, r, rough); // (`--car-rt`)\n{CAR_RT_ENV_AT}"), 1)
+        .replacen(CAR_RT_BASE_AT, &format!("{CAR_RT_BASE_AT}    indirect_s = ag_rt_base(indirect_s, rad * env_s, rad_e, fss, spec_occ); // (`--car-rt`)\n"), 1)
+        .replacen(CAR_RT_COAT_AT, "        rad_c = ag_rt_coat(mix(rad_ce, ssr.rgb, ssr.a), rad_c * env_s); // (`--car-rt`) the street it stands on as the trace finds it\n", 1);
+    Some(format!(
+        "enable wgpu_ray_query;\n{s}\nconst RT_PASS_GI: bool = false;\n{}\n{}",
+        crate::rt_scene::blend_trace_wgsl(3),
+        crate::look::sf_select(include_str!("agents_rt.wgsl"))
+    ))
+}
+
 /// The generated constants agents_draw.wgsl reads (`SF_PEOPLE_SHADING`,
 /// `SF_PEOPLE_BOUNCE`, `SF_PEOPLE_LAMPS`).
 pub fn people_shading_wgsl() -> String {
@@ -427,13 +473,56 @@ fn agents_city_source() -> String {
     ag_f.house = false;
     ag_f.seabed = false;
     ag_f.cove_sediment = false;
-    let metal_ir_guard = (f.car_finish || f.car_signals) && f.tunnels;
-    let ambient = if f.car_finish && f.car_signals && f.tunnels {
+    ag_f.station = false;
+    ag_f.park_materials = false;
+    ag_f.park_margins = false;
+    ag_f.park_aerial_ground = false;
+    ag_f.park_upper_track = false;
+    ag_f.park_upper_wear = false;
+    ag_f.park_turf_fibres = false;
+    ag_f.park_aaa = false;
+    ag_f.supermarket = false;
+    ag_f.interior_pbr = false;
+    ag_f.escalators = false;
+    ag_f.lift_car = false;
+    ag_f.far_city = false;
+    ag_f.far_relief = false;
+    ag_f.facade_patina = false;
+    ag_f.window_depth = false;
+    ag_f.window_glass = false;
+    ag_f.hybrid_rooms = false;
+    ag_f.glass_rt = false;
+    // Agents render directly to HDR color without RT G-buffer MRT attachments (`agent_fs` returns
+    // `@location(0) vec4<f32>`), so stripping city-only RT G-buffer/shadow paths keeps `agent-opaque`
+    // well below Apple Metal AGX's IR limit when combined with `--garage-lights` + Wave 3 switches
+    // (`agents_rt.wgsl` splices into `agent-opaque-car-rt` via outer `shader_features()`).
+    ag_f.rt_gi = false;
+    ag_f.rt_reflect = false;
+    ag_f.rt_refine = false;
+    ag_f.rt_shadows = false;
+    ag_f.rt_contact = false;
+    ag_f.turf_sward = false;
+    ag_f.natural_ground = false;
+    ag_f.nature = 0;
+    ag_f.grime = false;
+    ag_f.shop_patrons = false;
+    ag_f.air_lens = false;
+    ag_f.cinematic_shaders = false;
+    ag_f.dof = false;
+    ag_f.motion_blur = false;
+    ag_f.bloom_karis = false;
+    ag_f.taa_polish = false;
+    ag_f.rcas = false;
+    ag_f.auto_exposure_v2 = false;
+    ag_f.photo_mode = false;
+    ag_f.wire_light = false;
+    let metal_ir_guard = (f.car_finish || f.car_signals || f.garage_lights) && f.tunnels;
+    let ambient = if f.car_finish && (f.car_signals || f.garage_lights) && f.tunnels {
         crate::ambient::ShaderLevels::Plane
     } else {
         crate::ambient::ShaderLevels::Full
     };
-    let shadows = if f.car_signals && f.tunnels {
+    let shadows = if (f.car_signals || f.garage_lights) && f.tunnels {
         crate::look::ShadowLevels::Near
     } else {
         crate::look::ShadowLevels::Full
@@ -450,7 +539,11 @@ fn agents_city_source() -> String {
         // keep full 3-cascade near shadows (`ShadowLevels::Near`), the tent and the
         // occluder light's stand-in (the city keeps all of them), and leave `SF_AAA_BRDF` /
         // `SF_AAA_CLOUD_REFL` off in `agents_draw.wgsl`.
-        return src.replacen("const LK_SHADOW_SOFT: bool = true;", "const LK_SHADOW_SOFT: bool = false;", 1).replacen("const SF_OCCLUDER_LIGHT: bool = true;", "const SF_OCCLUDER_LIGHT: bool = false;", 1);
+        return src
+            .replacen("const LK_SHADOW_SOFT: bool = true;", "const LK_SHADOW_SOFT: bool = false;", 1)
+            .replacen("const SF_OCCLUDER_LIGHT: bool = true;", "const SF_OCCLUDER_LIGHT: bool = false;", 1)
+            .replacen("const GL_ENCLOSURE: bool = true;", "const GL_ENCLOSURE: bool = false;", 1)
+            .replacen("const GL_ENCLOSURE_EYE: bool = false;", "const GL_ENCLOSURE_EYE: bool = true;", 1);
     }
     if f.aaa_buildings & crate::look::AAA_BRDF != 0 {
         src = src.replacen("const SF_AAA_BRDF: bool = false;", "const SF_AAA_BRDF: bool = true;", 1);
@@ -744,6 +837,11 @@ pub struct AgentsGpu {
     /// without bores: nothing more is drawn.
     bore: std::sync::OnceLock<[wgpu::RenderPipeline; 2]>,
     bore_live: AtomicBool,
+    /// (`--car-rt`) the cars' module source and the agents' three group layouts the traced
+    /// pipelines are made from (None without the switch, or without the cars' own pipelines),
+    /// and those pipelines (opaque, glass; `enable_car_rt`, None if they could not be made).
+    car_rt_init: Option<(String, [wgpu::BindGroupLayout; 3])>,
+    car_rt: std::sync::OnceLock<Option<[wgpu::RenderPipeline; 2]>>,
     pipes: AgentPipes,
     /// the velocity pipeline (single-sample renderers) and the model table the light gather reads.
     velocity: Option<wgpu::RenderPipeline>,
@@ -756,8 +854,13 @@ pub struct AgentsGpu {
     contact: Option<crate::agents_contact::Contact>,
     models_buf: wgpu::Buffer,
     shadow: wgpu::RenderPipeline,
+    shadow_sloped: wgpu::RenderPipeline,
     /// (`--people-contact`) the people's ground occlusion (None without it).
     people_contact: Option<wgpu::RenderPipeline>,
+    /// (`--npc-hero`, `--player-dna`) the near-field hero renderer (people_hero.rs): skin,
+    /// subsurface, eyes, hair, morphs and live poses on the people nearest the camera.
+    /// None without them: no shader module, buffer or pass of its own.
+    hero: Option<crate::people_hero::PeopleHeroGpu>,
     timing: Mutex<Option<(wgpu::QuerySet, u32)>>,
     /// (lighting) the buffers and group 2 the lamp and headlight shadow maps' agent casters read.
     pub(crate) casters: crate::light_shadow::Casters,
@@ -802,6 +905,11 @@ impl AgentPipes {
 
     /// `make` using a specialized WGSL `ShaderModule` (e.g. compile-time `const AG_PIPE`/`AG_PASS`).
     fn make_with_module(&self, module: &wgpu::ShaderModule, label: &str, fs: &str, blend: bool) -> wgpu::RenderPipeline {
+        self.make_with_layout(&self.layout, module, label, fs, blend)
+    }
+
+    /// `make_with_module` over another layout (`--car-rt`: the traced scene at group 3).
+    fn make_with_layout(&self, layout: &wgpu::PipelineLayout, module: &wgpu::ShaderModule, label: &str, fs: &str, blend: bool) -> wgpu::RenderPipeline {
         let d = &self.device;
         let stride = std::mem::size_of::<AgentVertex>() as u64;
         let color = wgpu::ColorTargetState { format: crate::look::HDR_FORMAT, blend: blend.then_some(wgpu::BlendState::ALPHA_BLENDING), write_mask: wgpu::ColorWrites::ALL };
@@ -810,7 +918,7 @@ impl AgentPipes {
         let targets = [Some(color)];
         d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(label),
-            layout: Some(&self.layout),
+            layout: Some(layout),
             vertex: wgpu::VertexState {
                 module,
                 entry_point: Some("agent_vs"),
@@ -1446,12 +1554,14 @@ impl AgentsGpu {
         }
 
         // Cull.
-        let cull_src = format!("{}\n{}\nfn ag_occluded(mn: vec3<f32>, mx: vec3<f32>) -> bool {{ return false; }}\n", include_str!("agents_types.wgsl"), include_str!("agents_cull.wgsl"));
+        // (`--npc-hero`) the heroes' claim on the camera view (`// sf:NPC_HERO+` blocks), compiled in only with it.
+        let cull_wgsl = crate::look::sf_select(include_str!("agents_cull.wgsl"));
+        let cull_src = format!("{}\n{}\nfn ag_occluded(mn: vec3<f32>, mx: vec3<f32>) -> bool {{ return false; }}\n", include_str!("agents_types.wgsl"), cull_wgsl);
         // the camera view after the pyramid (occlusion.wgsl's `hzb_occluded`).
         let hzb_src = format!(
             "{}\n{}\nstruct HzbInfo {{ screen: vec4<f32> }};\n@group(1) @binding(0) var hzb: texture_2d<f32>;\n@group(1) @binding(1) var<uniform> hzb_info: HzbInfo;\n{}\nfn ag_occluded(mn: vec3<f32>, mx: vec3<f32>) -> bool {{ return hzb_occluded(mn, mx, ag.view_proj, hzb_info.screen.xy); }}\n",
             include_str!("agents_types.wgsl"),
-            include_str!("agents_cull.wgsl"),
+            cull_wgsl,
             crate::occlusion::OCCLUSION_WGSL
         );
         let cull_module = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("agents_cull.wgsl"), source: wgpu::ShaderSource::Wgsl(cull_src.into()) });
@@ -1616,6 +1726,8 @@ impl AgentsGpu {
             let m = make_pipe_module(2);
             (k, pipes.make_with_module(&m, "agent-opaque-people", fs, false), pipes.make_with_module(&m, "agent-glass-people", fs, true))
         });
+        // (`--car-rt`) the cars' own module (`AG_PIPE` 1) kept for their traced pipelines (`enable_car_rt`).
+        let car_rt_init = (sf.car_rt && cars == 1).then(|| (draw_src.replacen("const AG_PIPE: u32 = 0u;", "const AG_PIPE: u32 = 1u;", 1), [draw_bgl.clone(), look.main_bind_group_layout().clone(), data_bgl.clone()]));
         // the agents' screen motion for the temporal resolve (single-sample, no ids).
         let prev_vel_on = sf.taa_polish || sf.motion_blur;
         let (velocity, velocity_glass, vel_prev_buf, vel_prev_bg) = if sample_count == 1 && !debug_ids {
@@ -1768,34 +1880,51 @@ impl AgentsGpu {
             bind_group_layouts: &[Some(&view_bgl), None, Some(&data_bgl)],
             immediate_size: 0,
         });
-        let shadow = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("agent-shadow"),
-            layout: Some(&shadow_layout),
-            vertex: wgpu::VertexState {
-                module: &shadow_module,
-                entry_point: Some("agent_shadow_vs"),
-                compilation_options: Default::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout { array_stride: stride, step_mode: wgpu::VertexStepMode::Vertex, attributes: &attrs })],
-            },
-            primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: crate::look::SHADOW_FORMAT,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Less),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: Default::default(),
-            fragment: None,
-            multiview_mask: None,
-            cache: None,
-        });
+        let shadow_with = |label: &str, bias: wgpu::DepthBiasState| {
+            d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&shadow_layout),
+                vertex: wgpu::VertexState {
+                    module: &shadow_module,
+                    entry_point: Some("agent_shadow_vs"),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(wgpu::VertexBufferLayout { array_stride: stride, step_mode: wgpu::VertexStepMode::Vertex, attributes: &attrs })],
+                },
+                primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: crate::look::SHADOW_FORMAT,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::Less),
+                    stencil: Default::default(),
+                    bias,
+                }),
+                multisample: Default::default(),
+                fragment: None,
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let shadow = shadow_with("agent-shadow", Default::default());
+        let shadow_sloped = shadow_with(
+            "agent-shadow (slope bias)",
+            wgpu::DepthBiasState { constant: 1, slope_scale: crate::look::SLOPE_BIAS_SCALE, clamp: crate::look::SLOPE_BIAS_CLAMP },
+        );
+
+        // (`--npc-hero`, `--player-dna`) the hero renderer, made only with them.
+        let hero = if crate::people_hero::hero_features().any_enabled() {
+            let atlas_views = [view(&textures[0]), view(&textures[1]), view(&textures[2])];
+            Some(crate::people_hero::PeopleHeroGpu::new(ctx, look, lib, &vbuf, &ibuf, &bones, &materials, atlas_views, &view_bgl, sample_count, debug_ids)?)
+        } else {
+            None
+        };
+        let hero_bytes = hero.as_ref().map_or(0, |h| h.bytes);
 
         let lamp = |k: &str| js.hero_lamp.get(k).map(|l| (l.day as f32, l.night as f32)).unwrap_or((0.0, 0.0));
         let (tail, brake, head, ind) = (lamp("tail"), lamp("brake"), lamp("head"), lamp("indicator"));
         let bytes = [&vbuf, &ibuf, &meshes, &models, &bones, &materials, &objects, &agents, &params, &params_c, &frame, &records, &visible, &counts, &hist, &cmds, &stats].iter().map(|b| b.size()).sum::<u64>()
             + vel_prev_buf.as_ref().map_or(0, |b| b.size())
-            + tex_bytes;
+            + tex_bytes
+            + hero_bytes;
         // (lighting) what the lamp and headlight shadow maps draw the agents with.
         let casters = crate::light_shadow::Casters { vertices: vbuf.clone(), indices: ibuf.clone(), instances: agents.clone(), models: models.clone(), meshes: meshes.clone(), data_bgl: data_bgl.clone(), data_bg: data_bg.clone() };
         Ok(Self {
@@ -1833,6 +1962,8 @@ impl AgentsGpu {
             people_pipes,
             bore: std::sync::OnceLock::new(),
             bore_live: AtomicBool::new(false),
+            car_rt_init,
+            car_rt: std::sync::OnceLock::new(),
             pipes,
             velocity,                // sky
             velocity_glass,
@@ -1842,7 +1973,9 @@ impl AgentsGpu {
             contact,
             models_buf: models.clone(), // sky
             shadow,
+            shadow_sloped,
             people_contact: people_contact_pipe,
+            hero,
             timing: Mutex::new(None),
             casters,
             rt_lib,
@@ -2014,6 +2147,110 @@ impl AgentsGpu {
         n
     }
 
+    /// (`--npc-hero`, `--player-dna`) The hero renderer (None without them).
+    pub fn hero(&self) -> Option<&crate::people_hero::PeopleHeroGpu> {
+        self.hero.as_ref()
+    }
+
+    /// (`--npc-hero`) The hero instances, their 67 morph weights and live joint matrices alone.
+    pub fn upload_heroes(&self, queue: &wgpu::Queue, frame: crate::people_hero::HeroFrameUpload<'_>) -> usize {
+        self.hero.as_ref().map_or(0, |h| h.upload_frame(queue, frame))
+    }
+
+    /// (`--npc-hero`) This frame's agents with its heroes: each person the hero renderer
+    /// draws is marked `AGENT_HERO_CLAIMED`, so the crowd's cull leaves it out of the
+    /// camera view and the first cascade (the hero draws both) and keeps the far cascades.
+    /// Returns the agents uploaded and the heroes. Without the hero renderer: `upload`.
+    pub fn upload_with_heroes(&self, queue: &wgpu::Queue, agents: &[GpuAgent], hero_frame: crate::people_hero::HeroFrameUpload<'_>) -> (usize, usize) {
+        let Some(h) = &self.hero else {
+            return (self.upload(queue, agents), 0);
+        };
+        let nh = h.upload_frame(queue, hero_frame);
+        (self.upload_claimed(queue, agents, &h.claimed_agent_indices()), nh)
+    }
+
+    /// (`--npc-hero`) `upload_with_heroes` with no new hero frame: the agents marked with the
+    /// heroes' claims as the last frame wrote them, the heroes' own buffers left as they are
+    /// (nothing of theirs changed). Without the hero renderer: `upload`.
+    pub fn upload_keeping_heroes(&self, queue: &wgpu::Queue, agents: &[GpuAgent]) -> usize {
+        match &self.hero {
+            Some(h) => self.upload_claimed(queue, agents, &h.claimed_agent_indices()),
+            None => self.upload(queue, agents),
+        }
+    }
+
+    /// (`--npc-hero`) Whether the drawn camera now shows another set of `hero`'s people than the
+    /// hero renderer holds (then the frame is written again, else `upload_keeping_heroes`).
+    pub fn hero_selection_changed(&self, hero: &eo_agents::HeroFrameOutput) -> bool {
+        self.hero.as_ref().is_some_and(|h| h.selection_changed(&hero.instances))
+    }
+
+    /// `upload`, each of the `claimed` people marked `AGENT_HERO_CLAIMED`.
+    fn upload_claimed(&self, queue: &wgpu::Queue, agents: &[GpuAgent], claimed: &[u32]) -> usize {
+        if claimed.is_empty() || agents.is_empty() {
+            return self.upload(queue, agents);
+        }
+        let n = agents.len().min(AGENT_CAPACITY as usize);
+        let mut marked: Vec<GpuAgent> = agents[..n].to_vec();
+        for &idx in claimed {
+            if let Some(a) = marked.get_mut(idx as usize) {
+                a.flags |= eo_agents::AGENT_HERO_CLAIMED;
+            }
+        }
+        self.upload(queue, &marked)
+    }
+
+    /// (`--npc-hero`) `upload_with_heroes` from the feed's own output.
+    pub fn upload_hero_output(&self, queue: &wgpu::Queue, agents: &[GpuAgent], hero: &eo_agents::HeroFrameOutput) -> (usize, usize) {
+        self.upload_with_heroes(queue, agents, crate::people_hero::HeroFrameUpload::from_output(hero))
+    }
+
+    /// (`--npc-hero`) Bind the hero probe's street reflection cube and its SH9 bounce.
+    pub fn bind_hero_probe(&self, cube_view: wgpu::TextureView, sh_buf: wgpu::Buffer) {
+        if let Some(h) = &self.hero {
+            h.bind_hero_probe(cube_view, sh_buf);
+        }
+    }
+
+    /// (`--npc-hero`) Attach or replace the hero's static buffers (`HeroVertexExtra`, the morph tables, the HD head layers).
+    pub fn attach_hero_static(&self, queue: &wgpu::Queue, lib: &Library, data: crate::people_hero::HeroStaticData<'_>) {
+        if let Some(h) = &self.hero {
+            h.attach_static_data(queue, lib, data);
+        }
+    }
+
+    /// (`--player-dna`) Upload `.eohair` strand grooms as `StrandGroomInput` records.
+    pub fn upload_strand_grooms(&self, grooms: &[crate::people_strands::StrandGroomInput]) {
+        if let Some(h) = &self.hero {
+            h.upload_strand_grooms(grooms);
+        }
+    }
+
+    /// (`--player-dna`) Upload the cooked `.eohair` strand grooms.
+    pub fn upload_hero_strand_grooms(&self, grooms: &[eo_agents::HeroStrandGroom]) {
+        if let Some(h) = &self.hero {
+            h.upload_hero_strand_grooms(grooms);
+        }
+    }
+
+    /// (`--npc-hero`) The hero renderer's frame: its camera, the look's light and the
+    /// world's clock (`seconds`: its hair and cloth sway, its blinks), after `update`.
+    pub fn update_hero(&self, queue: &wgpu::Queue, cam: &Camera, look: &LookGpu, seconds: f64) {
+        if let Some(h) = &self.hero {
+            h.update_with_look(queue, cam, look, seconds);
+        }
+    }
+
+    /// (`--npc-hero`) How far the nearest hero's eyes are from `cam_eye` (the portrait focus).
+    pub fn nearest_hero_eye_dist(&self, cam_eye: glam::Vec3) -> Option<f32> {
+        self.hero.as_ref().and_then(|h| h.nearest_hero_eye_dist(cam_eye))
+    }
+
+    /// (`--npc-hero`) The nearest hero's eye-height point within 24 m (the hero probe's place).
+    pub fn hero_probe_anchor(&self, cam_eye: glam::Vec3) -> Option<glam::Vec3> {
+        self.hero.as_ref().and_then(|h| h.hero_probe_anchor(cam_eye))
+    }
+
     /// (`--tunnels`) The pipelines that draw the agents in a tunnel's bore
     /// (once; the app calls it when its world has bores). Until then, and
     /// without bores, nothing of them is made or drawn.
@@ -2022,6 +2259,51 @@ impl AgentsGpu {
             let fs = if self.pipes.debug_ids { "agent_bore_fs_ids" } else { "agent_bore_fs" };
             [self.pipes.make("agent-bore-opaque", fs, false), self.pipes.make("agent-bore-glass", fs, true)]
         });
+    }
+
+    /// (`--car-rt`) Make the cars' traced pipelines (their module with agents_rt.wgsl and
+    /// the traced scene at group 3, `rt_bgl` its layout: rt_scene.rs `bind_group_layout`).
+    /// Once; nothing without the switch. If the module or a pipeline cannot be made (a
+    /// splice point gone, the device refusing it), one line says so and the cars keep their
+    /// pipelines: the frame as without the switch.
+    pub fn enable_car_rt(&self, rt_bgl: &wgpu::BindGroupLayout) {
+        let Some((cars, [draw_bgl, look_bgl, data_bgl])) = &self.car_rt_init else { return };
+        self.car_rt.get_or_init(|| {
+            let t0 = std::time::Instant::now();
+            let Some(src) = car_rt_source(cars) else {
+                eprintln!("car-rt: off: a splice point for the traced reflections is missing from the agents' shader");
+                return None;
+            };
+            let d = &self.pipes.device;
+            let validation = d.push_error_scope(wgpu::ErrorFilter::Validation);
+            let internal = d.push_error_scope(wgpu::ErrorFilter::Internal);
+            let module = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(draw_module_label()), source: wgpu::ShaderSource::Wgsl(src.as_str().into()) });
+            let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("agent-car-rt-layout"),
+                bind_group_layouts: &[Some(draw_bgl), Some(look_bgl), Some(data_bgl), Some(rt_bgl)],
+                immediate_size: 0,
+            });
+            let fs = if self.pipes.debug_ids { "agent_fs_ids" } else { "agent_fs" };
+            let pipes = [self.pipes.make_with_layout(&layout, &module, "agent-opaque-car-rt", fs, false), self.pipes.make_with_layout(&layout, &module, "agent-glass-car-rt", fs, true)];
+            let errors = [pollster::block_on(internal.pop()), pollster::block_on(validation.pop())];
+            if let Some(e) = errors.iter().flatten().next() {
+                eprintln!("car-rt: off: the cars' traced pipelines could not be made: {e}");
+                return None;
+            }
+            crate::perf_log::log_shader("agent-car-rt", &src, t0.elapsed().as_secs_f64() * 1e3);
+            eprintln!("car-rt: on (the near cars' lacquer, glass and bare metal traced; pipelines made in {:.0} ms)", t0.elapsed().as_secs_f64() * 1e3);
+            Some(pipes)
+        });
+    }
+
+    /// (`--car-rt`) Whether the cars' traced pipelines were made (tests, the log).
+    pub fn car_rt_ready(&self) -> bool {
+        self.car_rt.get().is_some_and(Option::is_some)
+    }
+
+    /// (`--car-rt`) The cars' traced pipelines when they exist and the traced scene is bound this frame.
+    fn car_rt_pipes<'a>(&'a self, rt_bg: Option<&'a wgpu::BindGroup>) -> Option<(&'a [wgpu::RenderPipeline; 2], &'a wgpu::BindGroup)> {
+        Some((self.car_rt.get()?.as_ref()?, rt_bg?))
     }
 
     /// Whether the bores' pipelines exist and this frame's agents hold one in a bore.
@@ -2066,7 +2348,7 @@ impl AgentsGpu {
             // before the shadows only the cascades refreshed this frame, and the camera only
             // without an occlusion pass this frame.
             // y: (`--car-materials`) the cars' materials' level (agents_draw.wgsl `ag_car_on`; 0 as before).
-            // z: bit 0 `--car-lamps`, bit 1 `--car-wet`, bit 2 `--car-finish`, bit 3 `--car-signals`, bit 4 `injury_fx` (`!no_injury_fx`).
+            // z: bit 0 `--car-lamps`, bit 1 `--car-wet`, bit 2 `--car-finish`, bit 3 `--car-signals`, bit 4 `injury_fx` (`!no_injury_fx`), bit 5 `--stable-car-shadows`.
             // w: corridor boxes to the far plane (agents_cull.wgsl).
             misc: [
                 ((look.encoded_shadow_mask() & 0b111) << 1) | if self.camera_late.load(Ordering::Relaxed) { 0 } else { 1 },
@@ -2075,7 +2357,9 @@ impl AgentsGpu {
                     | ((look.options.car_wet > 0) as u32) << 1
                     | ((look.options.car_finish > 0) as u32) << 2
                     | (look.options.car_signals as u32) << 3
-                    | (look.options.injury_fx as u32) << 4,
+                    | (look.options.injury_fx as u32) << 4
+                    | (look.options.stable_car_shadows as u32) << 5
+                    | (self.hero.as_ref().is_some_and(|h| h.active_count() > 0) as u32) << 6,
                 1,
             ],
             view_proj: vp.to_cols_array_2d(),
@@ -2104,6 +2388,10 @@ impl AgentsGpu {
         let n = self.count();
         let on = self.enabled() && n > 0;
         self.active.store(on, Ordering::Relaxed);
+        // (`--npc-hero`) the heroes' morphed and skinned vertices for this frame.
+        if let Some(h) = self.hero.as_ref().filter(|_| self.enabled()) {
+            h.encode_morph(enc);
+        }
         if !on {
             return;
         }
@@ -2147,6 +2435,7 @@ impl AgentsGpu {
             }
             return;
         }
+        let shadow_pipe = if look.options.shadow_slope_bias || look.options.stable_car_shadows { &self.shadow_sloped } else { &self.shadow };
         for (k, &c) in list.iter().enumerate() {
             let tw = ts.as_ref().and_then(|(q, b)| {
                 let begin = (k == 0).then_some(*b + 2);
@@ -2165,12 +2454,16 @@ impl AgentsGpu {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_pipeline(&self.shadow);
+            pass.set_pipeline(shadow_pipe);
             pass.set_bind_group(0, &self.view_bg, &[(c as u64 * 256) as u32]);
             pass.set_bind_group(2, &self.data_bg, &[]);
             pass.set_vertex_buffer(0, self.vbuf.slice(..));
             pass.set_index_buffer(self.ibuf.slice(..), wgpu::IndexFormat::Uint32);
             pass.multi_draw_indexed_indirect(&self.cmds, (2 + c as u64) * m * DRAW_ARGS_BYTES, self.mesh_count);
+            // (`--npc-hero`) the heroes cast into the first cascade themselves (the crowd left them out of it).
+            if let Some(h) = self.hero.as_ref().filter(|_| c == 0) {
+                h.draw_shadow(&mut pass, &self.view_bg);
+            }
         }
     }
 
@@ -2202,38 +2495,63 @@ impl AgentsGpu {
     /// Inside the city pass, after the opaque city list. Leaves the agent
     /// vertex and index buffers bound: the caller binds its own again.
     pub fn draw_opaque(&self, pass: &mut wgpu::RenderPass<'_>, look: &LookGpu) {
-        if !self.active.load(Ordering::Relaxed) {
-            return;
+        self.draw_opaque_rt(pass, look, None);
+    }
+
+    /// `draw_opaque`, and (`--car-rt`) with the traced scene's group `rt_bg` (rt_scene.rs
+    /// `bind_group`; None when it was not built for this view) the cars in their traced pipeline.
+    pub fn draw_opaque_rt(&self, pass: &mut wgpu::RenderPass<'_>, look: &LookGpu, rt_bg: Option<&wgpu::BindGroup>) {
+        if self.active.load(Ordering::Relaxed) {
+            let rt = self.car_rt_pipes(rt_bg);
+            pass.set_pipeline(rt.map_or(&self.opaque, |(p, _)| &p[0]));
+            pass.set_bind_group(0, &self.draw_bg, &[]);
+            look.bind_main(pass);
+            pass.set_bind_group(2, &self.data_bg, &[]);
+            if let Some((_, bg)) = rt {
+                pass.set_bind_group(3, bg, &[]);
+            }
+            pass.set_vertex_buffer(0, self.vbuf.slice(..));
+            pass.set_index_buffer(self.ibuf.slice(..), wgpu::IndexFormat::Uint32);
+            if let Some((k, people, _)) = &self.people_pipes {
+                // (`--car-finish`) the cars' meshes, then the people's in their own pipeline
+                pass.multi_draw_indexed_indirect(&self.cmds, 0, *k);
+                pass.set_pipeline(people);
+                pass.multi_draw_indexed_indirect(&self.cmds, *k as u64 * DRAW_ARGS_BYTES, self.mesh_count - k);
+            } else {
+                pass.multi_draw_indexed_indirect(&self.cmds, 0, self.mesh_count);
+            }
+            // (`--tunnels`) the same list again for the agents in a bore (the first draw discarded them).
+            if let Some(b) = self.bore.get().filter(|_| self.bore_live.load(Ordering::Relaxed)) {
+                pass.set_pipeline(&b[0]);
+                pass.multi_draw_indexed_indirect(&self.cmds, 0, self.mesh_count);
+            }
+            // (`--people-contact`) the ground round each person, occluded by them (same groups bound).
+            if let Some(p) = &self.people_contact {
+                pass.set_pipeline(p);
+                pass.draw(0..6, 0..self.count());
+            }
         }
-        pass.set_pipeline(&self.opaque);
-        pass.set_bind_group(0, &self.draw_bg, &[]);
-        look.bind_main(pass);
-        pass.set_bind_group(2, &self.data_bg, &[]);
-        pass.set_vertex_buffer(0, self.vbuf.slice(..));
-        pass.set_index_buffer(self.ibuf.slice(..), wgpu::IndexFormat::Uint32);
-        if let Some((k, people, _)) = &self.people_pipes {
-            // (`--car-finish`) the cars' meshes, then the people's in their own pipeline
-            pass.multi_draw_indexed_indirect(&self.cmds, 0, *k);
-            pass.set_pipeline(people);
-            pass.multi_draw_indexed_indirect(&self.cmds, *k as u64 * DRAW_ARGS_BYTES, self.mesh_count - k);
-        } else {
-            pass.multi_draw_indexed_indirect(&self.cmds, 0, self.mesh_count);
-        }
-        // (`--tunnels`) the same list again for the agents in a bore (the first draw discarded them).
-        if let Some(b) = self.bore.get().filter(|_| self.bore_live.load(Ordering::Relaxed)) {
-            pass.set_pipeline(&b[0]);
-            pass.multi_draw_indexed_indirect(&self.cmds, 0, self.mesh_count);
-        }
-        // (`--people-contact`) the ground round each person, occluded by them (same groups bound).
-        if let Some(p) = &self.people_contact {
-            pass.set_pipeline(p);
-            pass.draw(0..6, 0..self.count());
+        // (`--npc-hero`) the heroes: skin, the opaque eyes, the wet cornea, then the hair.
+        if let Some(h) = self.hero.as_ref().filter(|_| self.enabled()) {
+            h.draw_opaque(pass, look);
         }
     }
 
     /// (`--car-contact`) Whether the cars' occlusion of the street will read this depth after the city pass.
     pub fn contact_reads(&self, depth: &wgpu::TextureView) -> bool {
         self.contact.is_some() && crate::agents_contact::Contact::reads(depth)
+    }
+
+    /// (`--npc-hero`) Whether the heroes' subsurface pass will read this depth after the city pass.
+    pub fn hero_reads_depth(&self, depth: &wgpu::TextureView) -> bool {
+        self.enabled() && self.hero.as_ref().is_some_and(|h| h.reads_depth(depth))
+    }
+
+    /// (`--npc-hero`) After the city pass: the separable subsurface blur on the heroes' skin.
+    pub fn encode_hero_ssss(&self, enc: &mut wgpu::CommandEncoder, look: &LookGpu, hdr: &wgpu::TextureView, depth: &wgpu::TextureView) {
+        if let Some(h) = self.hero.as_ref().filter(|_| self.enabled()) {
+            h.encode_ssss(enc, look, hdr, depth);
+        }
     }
 
     /// (`--car-contact`) After the city pass: the street round each car near
@@ -2277,13 +2595,22 @@ impl AgentsGpu {
 
     /// Inside the city pass, after the city's transparent list: glass and lenses.
     pub fn draw_glass(&self, pass: &mut wgpu::RenderPass<'_>, look: &LookGpu) {
+        self.draw_glass_rt(pass, look, None);
+    }
+
+    /// `draw_glass`, and (`--car-rt`) the cars' glass in their traced pipeline (as `draw_opaque_rt`).
+    pub fn draw_glass_rt(&self, pass: &mut wgpu::RenderPass<'_>, look: &LookGpu, rt_bg: Option<&wgpu::BindGroup>) {
         if !self.active.load(Ordering::Relaxed) {
             return;
         }
-        pass.set_pipeline(&self.glass);
+        let rt = self.car_rt_pipes(rt_bg);
+        pass.set_pipeline(rt.map_or(&self.glass, |(p, _)| &p[1]));
         pass.set_bind_group(0, &self.draw_bg, &[]);
         look.bind_main(pass);
         pass.set_bind_group(2, &self.data_bg, &[]);
+        if let Some((_, bg)) = rt {
+            pass.set_bind_group(3, bg, &[]);
+        }
         pass.set_vertex_buffer(0, self.vbuf.slice(..));
         pass.set_index_buffer(self.ibuf.slice(..), wgpu::IndexFormat::Uint32);
         if let Some((k, _, people)) = &self.people_pipes {
@@ -2361,15 +2688,20 @@ mod tests {
                 .unwrap_or_else(|e| panic!("{label}: {e:?}"));
         };
         let types = include_str!("agents_types.wgsl");
-        let cull = include_str!("agents_cull.wgsl");
-        validate("cull", &format!("{types}\n{cull}\nfn ag_occluded(mn: vec3<f32>, mx: vec3<f32>) -> bool {{ return false; }}\n"));
-        validate(
-            "cull (hzb)",
-            &format!(
-                "{types}\n{cull}\nstruct HzbInfo {{ screen: vec4<f32> }};\n@group(1) @binding(0) var hzb: texture_2d<f32>;\n@group(1) @binding(1) var<uniform> hzb_info: HzbInfo;\n{}\nfn ag_occluded(mn: vec3<f32>, mx: vec3<f32>) -> bool {{ return hzb_occluded(mn, mx, ag.view_proj, hzb_info.screen.xy); }}\n",
-                crate::occlusion::OCCLUSION_WGSL
-            ),
-        );
+        for npc_hero in [false, true] {
+            let f = crate::look::ShaderFeatures { npc_hero, ..crate::look::ShaderFeatures::NONE };
+            crate::look::with_shader_features(f, || {
+                let cull = crate::look::sf_select(include_str!("agents_cull.wgsl"));
+                validate(&format!("cull (npc_hero={npc_hero})"), &format!("{types}\n{cull}\nfn ag_occluded(mn: vec3<f32>, mx: vec3<f32>) -> bool {{ return false; }}\n"));
+                validate(
+                    &format!("cull (hzb, npc_hero={npc_hero})"),
+                    &format!(
+                        "{types}\n{cull}\nstruct HzbInfo {{ screen: vec4<f32> }};\n@group(1) @binding(0) var hzb: texture_2d<f32>;\n@group(1) @binding(1) var<uniform> hzb_info: HzbInfo;\n{}\nfn ag_occluded(mn: vec3<f32>, mx: vec3<f32>) -> bool {{ return hzb_occluded(mn, mx, ag.view_proj, hzb_info.screen.xy); }}\n",
+                        crate::occlusion::OCCLUSION_WGSL
+                    ),
+                );
+            });
+        }
         validate("shadow", &format!("{types}\n{}\n{}", include_str!("agents_common.wgsl"), include_str!("agents_shadow.wgsl")));
         for (name, class) in [("AG_VEHICLE", eo_agents::CLASS_VEHICLE), ("AG_PERSON", eo_agents::CLASS_PERSON), ("AG_CREATURE", eo_agents::CLASS_CREATURE)] {
             assert!(types.contains(&format!("const {name}: u32 = {class}u;")), "{name}");
@@ -2547,6 +2879,54 @@ mod tests {
         let drl = super::DRL_CD / super::DRL_LENS_M2;
         let card = 90_000.0 / std::f64::consts::PI;
         assert!(drl > 3.0 * card && drl < 1e6, "{drl:.0} cd/m^2");
+    }
+
+    /// (`--car-rt`) the cars' traced module: every splice point found once, the module
+    /// validating in the play look's set (the cars' finish with the bores, the traced glass,
+    /// the cinematic look), and none of it in the agents' own module.
+    #[test]
+    fn the_car_rt_module_splices_in_and_validates() {
+        for refine in [false, true] {
+            let f = crate::look::ShaderFeatures {
+                car_materials: true,
+                car_reflections: true,
+                car_finish: true,
+                structures: true,
+                tunnels: true,
+                glass_rt: true,
+                rt_reflect: true,
+                unified_reflect: true,
+                window_sunlight: true,
+                rt_shadows: true,
+                rt_refine: refine,
+                aaa_buildings: crate::look::AAA_ALL,
+                car_rt: true,
+                ..crate::look::ShaderFeatures::ALL
+            };
+            crate::look::with_shader_features(f, || {
+                let cars = format!(
+                    "{}\n{}\n{}\n{}\n{}\n{}\n{}",
+                    super::agents_city_source(),
+                    super::people_shading_wgsl(),
+                    super::car_wgsl(),
+                    include_str!("agents_types.wgsl"),
+                    include_str!("agents_common.wgsl"),
+                    crate::look::sf_select(include_str!("agents_draw.wgsl")),
+                    crate::look::sf_select(include_str!("sky_velocity.wgsl")),
+                )
+                .replacen("const AG_PIPE: u32 = 0u;", "const AG_PIPE: u32 = 1u;", 1);
+                assert!(!cars.contains("ag_rt_") && !cars.contains("wgpu_ray_query"), "the agents' own module carries none of it");
+                let src = super::car_rt_source(&cars).expect("every splice point found");
+                for call in ["ag_rt_prepare(in, g, car,", "indirect_s = ag_rt_base(", "rad_c = ag_rt_coat(", "rad = ag_rt_base_env("] {
+                    assert_eq!(src.matches(call).count(), 1, "{call}");
+                }
+                let module = wgpu::naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("car-rt (refine {refine}): {}", e.emit_to_string(&src)));
+                wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all())
+                    .validate(&module)
+                    .unwrap_or_else(|e| panic!("car-rt (refine {refine}): {e:?}"));
+                assert!(super::car_rt_source(&cars.replacen(super::CAR_RT_COAT_AT, "", 1)).is_none(), "a missing splice point leaves the cars as they were");
+            });
+        }
     }
 
     /// (`--soft-shadows`, `--occluder-light`) the agents' module keeps the penumbra,
@@ -2967,6 +3347,49 @@ mod tests {
                 let naga::TypeInner::Struct { span, .. } = ty.inner else { panic!() };
                 assert_eq!(span as usize, std::mem::size_of::<super::AgPrevAgent>(), "{label} struct span");
             }
+        }
+    }
+
+    #[test]
+    fn stable_car_shadows_shaders_validate() {
+        use crate::look::{ShaderFeatures, with_shader_features};
+        let validate = |label: &str, src: &str| {
+            let module = wgpu::naga::front::wgsl::parse_str(src).unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(src)));
+            wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all())
+                .validate(&module)
+                .unwrap_or_else(|e| panic!("{label}: {e:?}"));
+        };
+        for npc_hero in [false, true] {
+            with_shader_features(ShaderFeatures { npc_hero, ..ShaderFeatures::NONE }, || {
+                let cull = crate::look::sf_select(include_str!("agents_cull.wgsl"));
+                let cull_src = format!("{}\n{cull}\nfn ag_occluded(mn: vec3<f32>, mx: vec3<f32>) -> bool {{ return false; }}\n", include_str!("agents_types.wgsl"));
+                validate(&format!("agents-cull (npc_hero={npc_hero})"), &cull_src);
+                let hzb_src = format!(
+                    "{}\n{cull}\nstruct HzbInfo {{ screen: vec4<f32> }};\n@group(1) @binding(0) var hzb: texture_2d<f32>;\n@group(1) @binding(1) var<uniform> hzb_info: HzbInfo;\n{}\nfn ag_occluded(mn: vec3<f32>, mx: vec3<f32>) -> bool {{ return hzb_occluded(mn, mx, ag.view_proj, hzb_info.screen.xy); }}\n",
+                    include_str!("agents_types.wgsl"),
+                    crate::occlusion::OCCLUSION_WGSL
+                );
+                validate(&format!("agents-cull-hzb (npc_hero={npc_hero})"), &hzb_src);
+            });
+        }
+        let shadow_src = format!("{}\n{}\n{}", include_str!("agents_types.wgsl"), include_str!("agents_common.wgsl"), include_str!("agents_shadow.wgsl"));
+        validate("agents-shadow", &shadow_src);
+        for soft in [false, true] {
+            let f = ShaderFeatures { soft_shadows: soft, car_materials: true, car_wet: true, car_finish: true, cinematic: true, ..ShaderFeatures::NONE };
+            with_shader_features(f, || {
+                let draw_contact_src = format!(
+                    "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+                    super::agents_city_source(),
+                    super::people_shading_wgsl(),
+                    super::car_wgsl(),
+                    include_str!("agents_types.wgsl"),
+                    include_str!("agents_common.wgsl"),
+                    crate::look::sf_select(include_str!("agents_draw.wgsl")),
+                    crate::look::sf_select(include_str!("sky_velocity.wgsl")),
+                    include_str!("agents_contact.wgsl"),
+                );
+                validate(&format!("agents-draw-contact-soft-{soft}"), &draw_contact_src);
+            });
         }
     }
 }

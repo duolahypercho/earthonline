@@ -304,6 +304,14 @@ fn lt_cine_lamp(l: ptr<function, SkyLight>, head: vec3<f32>, h: f32, tint: u32, 
     } else {
         (*l).color = LT_CINE_TINTS[t] * lum;
     }
+// sf:NIGHT_LIGHT+
+    // (`--night-light`, an append-only hunk of the night-light track) the street's own
+    // palette (eo-sky `cine_lamps::street_tint`: SFPUC's 3000 K LED on most streets, the
+    // 4000 K and the sodium heads its streets keep, a historic globe's 2700 K), as an eye
+    // adapted to 3000 K sees it, in place of the per-pole mix (56 % at ~5100 K: SFPUC's
+    // standard is 3000 K, eo-sky `lights::SF_LED_CCT_K`): warm pools against the night's fill.
+    (*l).color = LT_CINE_TINTS[t] * lum;
+// sf:end
     let ax = select(vec2<f32>(0.0), st.zw * LT_CINE_AXIS_TILT, st.y > 0.5 && !round);
     (*l).dir = normalize(vec3<f32>(ax.x, -1.0, ax.y));
     (*l).range = h * LT_CINE_RANGE_MH;
@@ -708,9 +716,120 @@ fn lt_interior_shop(p: ShopLamp) {
 }
 
 // sf:end
+// sf:GARAGE_LIGHTS+
+/// (`--garage-lights`) Radiance units per candela at a metre this frame: the daylight's by day,
+/// the lamps' at night (draw.wgsl `gl_units`, props_draw.wgsl `pr_sl_units`).
+fn gl_lt_units() -> f32 {
+    let w = clamp(max(skyu.night.x, skyu.night.z), 0.0, 1.0);
+    return GL_DAY_UNITS * pow(max(skyu.bloom_w2.z / GL_DAY_UNITS, 1.0), w);
+}
+
+/// (`--garage-lights`) A garage luminaire (garage_lights.rs `shop_entries`): lit at all hours,
+/// near the eye across and with the band it lights near the eye's height; a Lambertian
+/// downlight on its storey alone (sky_light.wgsl, kind `GL_KIND`: `size` how far down it lights).
+fn lt_garage(p: ShopLamp) {
+    let e = skyu.eye.xyz;
+    if (distance(p.pos.xz, e.xz) > GL_REACH_M || p.pos.y + 0.5 < e.y - GL_BAND_REACH_M || p.pos.y - p.area > e.y + GL_BAND_REACH_M) {
+        return;
+    }
+    var l: SkyLight;
+    l.pos = p.pos;
+    l.intensity = p.candela * gl_lt_units();
+    l.color = p.colour;
+    l.range = p.range;
+    l.dir = p.dir;
+    l.cos_outer = 0.0;
+    l.cos_inner = 1.0;
+    l.kind = GL_KIND;
+    l.size = p.area;
+    l.pad = 0.0;
+    if (lt_visible(l.pos - vec3<f32>(0.0, p.area * 0.5, 0.0), l.range)) {
+        lt_push(l);
+    }
+}
+
+/// (`--garage-lights`, the deck fill) A piece of a storey's deck (garage_lights.rs
+/// `shop_entries`) within the clusters' reach: its light (lux, at this frame's units) in `size`,
+/// its middle in `pos`, its axis and half height in `dir`, its walls in `color` (s at w 0 either
+/// end, its half width) and the cone's cosines (their slopes); `intensity` 0 (sky_light.wgsl
+/// `gl_deck_e` reads it alone); `range` the sphere round it.
+fn lt_deck(p: ShopLamp) {
+    let hy = 0.5 * (p.dir.y - p.pos.y);
+    let hs = max(abs(p.colour.x) + abs(p.area) * p.colour.z, abs(p.colour.y) + abs(p.open) * p.colour.z);
+    var l: SkyLight;
+    l.pos = vec3<f32>(p.pos.x, p.pos.y + hy, p.pos.z);
+    l.range = sqrt(hs * hs + p.colour.z * p.colour.z + hy * hy);
+    if (!GL_DECK_ON || distance(l.pos, skyu.eye.xyz) - l.range > GL_DECK_REACH_M) {
+        return;
+    }
+    l.intensity = 0.0;
+    l.color = p.colour;
+    l.dir = vec3<f32>(p.dir.x, hy, p.dir.z);
+    l.cos_outer = p.area;
+    l.cos_inner = p.open;
+    l.kind = GL_DECK_KIND;
+    l.size = p.candela * gl_lt_units();
+    l.pad = 0.0;
+    if (lt_visible(l.pos, l.range)) {
+        lt_push(l);
+    }
+}
+
+/// (`--garage-lights`, the deck fill) Whether the cluster (view-space box `lo`..`hi`) can hold
+/// a point of the deck piece `l` (`lt_deck`): the sphere round the cluster against the box round
+/// the piece in its own frame.
+fn lt_deck_meets(l: SkyLight, lo: vec3<f32>, hi: vec3<f32>) -> bool {
+    let cv = 0.5 * (lo + hi);
+    let cr = 0.5 * length(hi - lo);
+    let c = skyu.eye.xyz + skyu.cam_right.xyz * cv.x + skyu.cam_up.xyz * cv.y + skyu.cam_fwd.xyz * cv.z;
+    let q = c - l.pos;
+    let u = vec2<f32>(l.dir.x, l.dir.z);
+    let s = dot(q.xz, u);
+    let w = dot(q.xz, vec2<f32>(-u.y, u.x));
+    let hw = l.color.z;
+    let s0 = l.color.x - abs(l.cos_outer) * hw;
+    let s1 = l.color.y + abs(l.cos_inner) * hw;
+    let d = vec3<f32>(s - clamp(s, s0, s1), w - clamp(w, -hw, hw), q.y - clamp(q.y, -(l.dir.y + 0.06), l.dir.y + 0.06));
+    return dot(d, d) <= cr * cr;
+}
+
+/// (`--garage-lights`) Whether the cluster (view-space box `lo`..`hi`) can hold a point the
+/// luminaire `l` (`lt_garage`) lights (sky_light.wgsl, kind `GL_KIND`): one on its storey, from
+/// its lens down `size` (the box's span of world heights against that slab), and with the deck
+/// fill one no farther across from the eye than the handover's end (`gl_near`: past it the
+/// deck's fill lights it): the box's nearest point to the eye, less the most the storey lies
+/// above or below the eye, nearer than that.
+fn lt_garage_meets(l: SkyLight, lo: vec3<f32>, hi: vec3<f32>) -> bool {
+    let ay = vec3<f32>(skyu.cam_right.y, skyu.cam_up.y, skyu.cam_fwd.y);
+    let yc = skyu.eye.y + dot(ay, 0.5 * (lo + hi));
+    let yh = dot(abs(ay), 0.5 * (hi - lo));
+    let s0 = l.pos.y - l.size;
+    let s1 = l.pos.y;
+    if (yc + yh < s0 || yc - yh > s1) {
+        return false;
+    }
+    if (!GL_DECK_ON) {
+        return true;
+    }
+    let q = clamp(vec3<f32>(0.0), lo, hi);
+    let dy = max(abs(s0 - skyu.eye.y), abs(s1 - skyu.eye.y));
+    return dot(q, q) - dy * dy <= GL_HAND_FAR_M * GL_HAND_FAR_M;
+}
+
+// sf:end
 @compute @workgroup_size(64)
 fn lights_shops(@builtin(global_invocation_id) gid: vec3<u32>) {
     let i = gid.x;
+// sf:GARAGE_LIGHTS+
+    if (i < min(u32(lt.shops.x), arrayLength(&lt_shops)) && lt_shops[i].kind == GL_ENTRY) {
+        lt_garage(lt_shops[i]); // (`--garage-lights`) before the market's: lit all day, aimed down too
+        return;
+    }
+    if (i < min(u32(lt.shops.x), arrayLength(&lt_shops)) && lt_shops[i].kind == GL_DECK_ENTRY) {
+        lt_deck(lt_shops[i]); // (`--garage-lights`) the decks' fill
+        return;
+    }
+// sf:end
 // sf:SUPERMARKET+
     if (i < min(u32(lt.shops.x), arrayLength(&lt_shops)) && lt_shops[i].span >= 24.0 && lt_shops[i].dir.y < -0.5) {
         lt_interior_shop(lt_shops[i]); // (`--supermarket`) the market's practicals: their own scale and reach
@@ -897,7 +1016,14 @@ fn lights_cluster(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocati
             let l = lt_frame[idx];
             // (`--signal-spill`) a signal's beam has no shadow: it stays out of the clusters
             // and shows as its lens's reflection in the wet street (`sky_streaks.wgsl`).
-            if (!(SG_ON && l.kind == NT_SIGNAL_KIND) && lt_cluster_hit(l, lo, hi)) {
+            var meets = !(SG_ON && l.kind == NT_SIGNAL_KIND) && lt_cluster_hit(l, lo, hi);
+// sf:GARAGE_LIGHTS+
+            // (`--garage-lights`) ranked with the street lamps (nearest first, not the shops' tier); a deck
+            // piece by its box, not its sphere; a luminaire only on its own storey near the eye
+            meets = meets && (l.kind != GL_DECK_KIND || lt_deck_meets(l, lo, hi));
+            meets = meets && (l.kind != GL_KIND || lt_garage_meets(l, lo, hi));
+// sf:end
+            if (meets) {
                 hit = 1u;
             }
         }

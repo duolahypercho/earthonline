@@ -146,7 +146,21 @@ pub fn green_in_box(poly: &[[f64; 2]], y_lum: f64) -> [f64; 3] {
     best.map(|b| b.1).unwrap_or([0.0, y_lum, 0.0])
 }
 
-/// Linear albedo as the street mesh's colour bytes (the renderer reads them as albedo).
+/// Linear albedo as the street mesh's colour bytes: sRGB-encoded, as the
+/// street shader decodes a street vertex's colour (eo-render draw.wgsl,
+/// `srgb_decode` on kind 7), so the green draws at `GREEN_LUMINANCE`
+/// (`--bike-lane-green`).
+pub fn srgb_bytes(c: [f64; 3]) -> [u8; 3] {
+    c.map(|v| {
+        let v = v.clamp(0.0, 1.0);
+        let e = if v <= 0.0031308 { 12.92 * v } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
+        (e * 255.0).round() as u8
+    })
+}
+
+/// The bytes before `--bike-lane-green` (`--no-bike-lane-green`): the linear
+/// values written as they are, which the street shader decodes as sRGB a
+/// second time, so the green drew at about a fifth of `GREEN_LUMINANCE`.
 pub fn albedo_bytes(c: [f64; 3]) -> [u8; 3] {
     c.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8)
 }
@@ -222,6 +236,29 @@ mod tests {
         let lum = 0.2126 * g[0] + 0.7152 * g[1] + 0.0722 * g[2];
         assert!((lum - GREEN_LUMINANCE).abs() < 0.002, "{lum}");
         assert!(g[1] > 2.0 * g[0] && g[1] > 2.0 * g[2], "green dominates: {g:?}");
+    }
+
+    /// The street shader decodes a street vertex's colour bytes as sRGB
+    /// (draw.wgsl `srgb_decode`): the green's bytes decode to its luminance
+    /// and chroma; the bytes before `--bike-lane-green` decoded to a fifth of it.
+    #[test]
+    fn the_drawn_green_decodes_to_the_standards_green() {
+        let decode = |b: [u8; 3]| {
+            b.map(|v| {
+                let c = v as f64 / 255.0;
+                if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+            })
+        };
+        let lum = |c: [f64; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+        let poly = [[0.026, 0.399], [0.166, 0.364], [0.286, 0.446], [0.207, 0.771]];
+        let g = green_in_box(&poly, GREEN_LUMINANCE);
+        let drawn = decode(srgb_bytes(g));
+        assert!((lum(drawn) - GREEN_LUMINANCE).abs() < 0.004, "{drawn:?}");
+        for k in 0..3 {
+            assert!((drawn[k] - g[k]).abs() < 0.006, "{drawn:?} vs {g:?}");
+        }
+        let before = decode(albedo_bytes(g));
+        assert!(lum(before) < 0.25 * GREEN_LUMINANCE, "{before:?}");
     }
 
     #[test]

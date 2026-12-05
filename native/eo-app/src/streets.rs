@@ -17,6 +17,8 @@ pub fn spawn_plan(park_widths: bool) -> JoinHandle<Result<(StreetOptions, Street
         let t = std::time::Instant::now();
         let o = StreetOptions::load()?;
         let sc = StreetCity::load_with_park_widths(park_widths)?;
+        // (`--street-dress`) the kit's garage doors, installed before the plan cuts kerbs at them
+        if eo_street::street_dress::street_dress() { eo_render::kerb_cuts::install_cached(); }
         let plan = eo_street::plan::build_plan(&sc, &o);
         eprintln!("startup: street plan {:.0} ms", t.elapsed().as_secs_f64() * 1e3);
         Ok((o, sc, plan))
@@ -74,6 +76,11 @@ pub fn cc0_survey(city: &City) {
         .unwrap_or_default();
     eprintln!("cc0: decal survey: {} shopfront points, {} storm-drain inlets", shops.len(), drains.len());
     eo_render::cc0_decals::set_points(shops, drains);
+    let gdecals = eo_render::garage_stalls::floor_decals(city);
+    if !gdecals.is_empty() {
+        eprintln!("cc0: garage floor decals: {} records", gdecals.len());
+        eo_render::cc0_decals::set_garage_decals(gdecals);
+    }
 }
 
 /// Wire `eo_street::TileMesh::semantics` (populated when `--streetscape` is active)

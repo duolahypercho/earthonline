@@ -1,0 +1,16 @@
+{
+  "url": "/assets/ocean/kelp-forest.glb",
+  "bytes": 237160,
+  "sha256": "2d301d7ec7b1707a4351a134d06dfcc8103697ee2043c6deb3d74eae4a0578ec",
+  "author": "Earth Online contributors",
+  "license": "Project license (LICENSE)",
+  "builder": "scripts/blender-ocean/build_kelp_forest.py",
+  "blender": "5.3.0",
+  "source": "Procedural geometry written by the builder; no input file, no third-party geometry or texture.",
+  "description": "Bull kelp (Nereocystis luetkeana) plant templates in three levels of detail: holdfast, stipe, pneumatocyst and strap blades, bent per plant by the habitat shader.",
+  "references": [
+    "UNH PhycoKey, Nereocystis (after Abbott and Hollenberg 1976, Marine Algae of California): 30-60 blades, each up to 4 m; holdfast up to 40 cm",
+    "Frye 1906, The size of kelps on the Pacific coast of North America, Botanical Gazette: float circumference to about 45 cm",
+    "Koehl and Alberte 1988, Marine Biology 99:435-444: flat strap blades on wave-exposed coasts"
+  ]
+}

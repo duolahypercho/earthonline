@@ -69,7 +69,7 @@ fn main() -> Result<()> {
                         site.id,
                         &sim,
                         None,
-                        Some((site.game_xz_1_25x, site.radius_m)),
+                        Some((site.game_xz(), site.radius_m)),
                     );
                     if src.ways.is_empty() {
                         continue;

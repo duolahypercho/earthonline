@@ -22,12 +22,14 @@ pub mod decks; // roof decks the bare-earth survey keeps as ground, brought down
 pub mod detail_ground; // a finer drawn ground than the 8 m grid, when a provider is set (none yet)
 pub mod external; // where the optional open assets are read from (<repo>/external/<set>, or the set's variable)
 pub mod geo; // latitude, longitude and height above mean sea level to game coordinates
-pub mod groundscale; // the street size (the approved ground-plan deviation, 1.25)
+pub mod stature; // the drawn adults at the mean US adult height of their sex (`--no-real-stature`)
+pub mod groundscale; // the street size (1:1 since 2026-12-03; the withdrawn 1.25 plan for A/B)
 pub mod lidar_buildings; // per-building 3D roof, setback and penthouse massing from external/lidar
 pub mod bikeways; // each street segment's bike facility: class, two-way, barrier, green paint (DataSF / SFMTA)
 pub mod lithology; // the city's bedrock map (USGS geologic map units as rock classes)
 pub mod pavement; // each street segment's pavement condition and last resurfacing (DataSF PCI)
 pub mod places; // semantic SF place index (homes, workplaces, supermarkets, cafes, landmarks) for `--npc-life`
+pub mod parking_census; // (parking plan P10) kerbside parking supply: census, meters, blue zones (DataSF / SFMTA)
 pub mod street_survey; // kerbside parking (regulations, meters) and mid-block signalised crossings (DataSF / SFMTA)
 pub mod roof_colours; // measured roof colours (aerial imagery)
 pub mod sim_source;
@@ -821,6 +823,30 @@ impl ElevationGrid {
     /// Ground y, or the sea floor outside the grid.
     pub fn ground(&self, x: f64, z: f64) -> f64 {
         self.sample(x, z).unwrap_or(SEA_FLOOR_Y)
+    }
+
+    /// True when `(x, z)` lies inside the grid and at least one corner of its
+    /// bilinear cell holds surveyed LiDAR or topobathy data (not a nodata hole
+    /// that falls through to `SEA_FLOOR_Y`).
+    pub fn has_data(&self, x: f64, z: f64) -> bool {
+        let m = &self.meta;
+        if !(x >= m.origin_x && x <= self.max_x() && z >= m.origin_z && z <= self.max_z()) {
+            return false;
+        }
+        let (w, h) = (m.width as i64, m.height as i64);
+        let inv = 1.0 / m.cell_size;
+        let fx = (x - m.origin_x) * inv - 0.5;
+        let fz = (z - m.origin_z) * inv - 0.5;
+        let x0 = (fx.floor() as i64).clamp(0, w - 1);
+        let z0 = (fz.floor() as i64).clamp(0, h - 1);
+        let x1 = (x0 + 1).min(w - 1);
+        let z1 = (z0 + 1).min(h - 1);
+        let nd = m.nodata as i16;
+        let idx = |xx: i64, zz: i64| (zz * w + xx) as usize;
+        [(x0, z0), (x1, z0), (x0, z1), (x1, z1)].into_iter().any(|(xx, zz)| {
+            let i = idx(xx, zz);
+            !self.lidar[i].is_nan() || self.topobathy[i] != nd
+        })
     }
 
     /// True where the cell holds lidar ground (not water, not topobathy only).

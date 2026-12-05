@@ -326,7 +326,7 @@ fn lf_sun_scatter(p: vec3<f32>, vd: f32, dir: vec3<f32>, sigma: f32, marine_sig:
     // Cinematic strictly forward-scattered crepuscular sun shafts + soft coastal Mie solar/horizon
     // aureole (zero isotropic side/back-scatter, zero neighbor-probe smoke blobs on outdoor trees,
     // hillsides, or building eaves; C1-smooth angular/depth envelopes so 4K stays banding-free).
-    if (SF_CINEMATIC && sky_on(skyu.flags.x, SKY_CINEMATIC) && cos_sun > 0.0) {
+    if (SF_CINEMATIC_SHADERS && SF_CINEMATIC && sky_on(skyu.flags.x, SKY_CINEMATIC) && cos_sun > 0.0) {
         let clear_air = 1.0 - clamp(skyu.atmo3.x, 0.0, 1.0) * 0.85;
         if (clear_air > 0.05) {
             let cs = max(cos_sun, 0.0);

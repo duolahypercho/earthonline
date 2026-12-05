@@ -64,6 +64,7 @@ mod cook;
 mod crown_bake;
 mod foliage;
 mod form;
+pub mod grow2;
 mod hero;
 mod mesh;
 mod routing;
@@ -72,8 +73,8 @@ pub mod species;
 mod trunk_params;
 pub mod variety;
 
-pub use cards::{CARDS_PROVENANCE, CardClass, CardFile, CardOptics, CardRole, Cards};
-pub use cook::{ArborLibrary, CookFlags, cook_all, cook_all_with, cook_flags, flags, set_cook_flags};
+pub use cards::{CARDS_PROVENANCE, CARDS2_PROVENANCE, CardClass, CardFile, CardOptics, CardRole, Cards, provenance as cards_provenance};
+pub use cook::{ArborLibrary, CookFlags, cook_all, cook_all_with, cook_flags, flags, set_arbor2, set_cook_flags};
 pub use form::{ArborForm, LEVELS, Level, NO_CARD, SideChannels};
 pub use hero::{ArborSpecies, Habit, TAXA, Taxon, species};
 pub use mesh::{build_forms, build_forms_with};
@@ -151,6 +152,21 @@ pub type TreePoint = ([f64; 2], Option<Taxon>, Option<f64>);
 /// same among those none within `ADJACENT_M` has, else the one whose nearest use is farthest, so
 /// a tree's nearest neighbours of its species never share its variant.
 pub fn assign_variants(points: &[TreePoint], radius: f64) -> Vec<u8> {
+    assign_among(points, radius, &|_, _| true)
+}
+
+/// (`--arbor2`) `assign_variants` among the variants of each tree's own size class
+/// (`grow2::size_class_of_dbh` of its recorded diameter, `dbh_in` in list order; a tree with none
+/// may take any): a young street tree draws as a young tree, a mature one as a mature one, and
+/// its neighbours of its species and size still unlike it.
+pub fn assign_variants_sized(points: &[TreePoint], dbh_in: &[Option<f64>], radius: f64) -> Vec<u8> {
+    let class: Vec<Option<budget::SizeClass>> = (0..points.len()).map(|i| dbh_in.get(i).copied().flatten().filter(|d| d.is_finite() && *d > 0.0).map(grow2::size_class_of_dbh)).collect();
+    assign_among(points, radius, &|i, v| class[i].is_none_or(|c| grow2::size_class(v) == c))
+}
+
+/// `assign_variants`, each tree choosing only among the variants `allowed(tree, variant)` passes
+/// (where none passes, among all).
+fn assign_among(points: &[TreePoint], radius: f64, allowed: &dyn Fn(usize, usize) -> bool) -> Vec<u8> {
     use std::collections::HashMap;
     let cell = |p: [f64; 2]| ((p[0] / radius).floor() as i64, (p[1] / radius).floor() as i64);
     let mut grid: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
@@ -178,7 +194,10 @@ pub fn assign_variants(points: &[TreePoint], radius: f64) -> Vec<u8> {
         let stride = 1 + 2 * ((h >> 24) % (VARIANTS as u64 / 2)) as usize;
         // the first free one in the hash's order; in a cluster denser than the pool, the one
         // whose nearest use is farthest (so the nearest neighbours still differ)
-        let order: Vec<usize> = (0..VARIANTS).map(|k| (start + k * stride) % VARIANTS).collect();
+        let mut order: Vec<usize> = (0..VARIANTS).map(|k| (start + k * stride) % VARIANTS).collect();
+        if order.iter().any(|&v| allowed(i, v)) {
+            order.retain(|&v| allowed(i, v));
+        }
         // among the allowed, the trunk nearest the tree's own (or the hash's first)
         let best = |ok: &dyn Fn(usize) -> bool| -> Option<usize> {
             let mut c = order.iter().copied().filter(|&v| ok(v));
@@ -189,7 +208,7 @@ pub fn assign_variants(points: &[TreePoint], radius: f64) -> Vec<u8> {
         };
         let pick = best(&|v| nearest[v].is_infinite())
             .or_else(|| best(&|v| nearest[v] >= ADJACENT_M))
-            .unwrap_or_else(|| order.iter().copied().fold(start, |b, v| if nearest[v] > nearest[b] { v } else { b }));
+            .unwrap_or_else(|| order.iter().copied().fold(order[0], |b, v| if nearest[v] > nearest[b] { v } else { b }));
         out[i] = pick as u8;
         grid.entry((cx, cz)).or_default().push(i);
     }
@@ -206,3 +225,5 @@ mod tests_crown;
 mod tests_trunk;
 #[cfg(test)]
 mod tests_variety;
+#[cfg(test)]
+mod tests_arbor2;

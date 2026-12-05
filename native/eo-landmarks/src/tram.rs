@@ -8,6 +8,11 @@
 //! segments with an end within `CORRIDOR_M` of the Ferry Building's tower, on the scaled
 //! ground plan (`groundscale`: the street plan they run in is scaled; the
 //! gauge and the rail sections stay real). An OSM tram way is one track.
+//! The ways that run underground (data/sf-rail-tunnels.json, built
+//! by scripts/world-data/build-sf-rail-tunnels.py from the OSM tunnel tags,
+//! ODbL; see its NOTICE) are left out: the Central Subway under Stockton
+//! Street and the Muni Metro under Market Street and The Embarcadero run in
+//! the corridor but not in its street (`features::rail_tunnel_filter`).
 //!
 //! What (cited):
 //! * Track gauge 1435 mm, standard gauge, which the Muni streetcar and light
@@ -86,11 +91,38 @@ pub const POLISH_METALNESS: f64 = 1.0;
 pub const SEALANT_M: f64 = 0.006;
 pub const SEALANT_LINEAR: Rgb = [0.032, 0.031, 0.03];
 
-/// The OSM tram and light-rail ways' runs within the corridor, on the scaled plan.
+/// The underground rail ways table (built by scripts/world-data/build-sf-rail-tunnels.py).
+pub const TUNNELS_JSON: &str = include_str!("../data/sf-rail-tunnels.json");
+pub const TUNNELS_VERSION: &str = "sf-rail-tunnels-v1";
+
+/// The OSM ids of the city file's rail ways that run underground (`TUNNELS_JSON`).
+pub fn tunnel_ids() -> Result<std::collections::HashSet<u64>> {
+    use anyhow::Context;
+    #[derive(serde::Deserialize)]
+    struct Tunnels {
+        version: String,
+        ways: Vec<(u64, String, String, String, i64)>,
+    }
+    let t: Tunnels = serde_json::from_str(TUNNELS_JSON).context("parsing data/sf-rail-tunnels.json")?;
+    anyhow::ensure!(t.version == TUNNELS_VERSION, "data/sf-rail-tunnels.json: version {} is not {TUNNELS_VERSION}", t.version);
+    Ok(t.ways.into_iter().map(|w| w.0).collect())
+}
+
+/// The OSM tram and light-rail ways' runs within the corridor, on the scaled
+/// plan, less the underground ways when `features::rail_tunnel_filter`.
 pub fn load_corridor_ways(repo_root: &std::path::Path, centre_surveyed: [f64; 2]) -> Result<Vec<Vec<[f64; 2]>>> {
+    let runs = load_corridor_runs(repo_root, centre_surveyed, crate::features::rail_tunnel_filter())?;
+    Ok(runs.into_iter().map(|(_, line)| line).collect())
+}
+
+/// `load_corridor_ways` with each run's OSM way id, the underground ways left
+/// out when `skip_tunnels`.
+pub fn load_corridor_runs(repo_root: &std::path::Path, centre_surveyed: [f64; 2], skip_tunnels: bool) -> Result<Vec<(u64, Vec<[f64; 2]>)>> {
     use std::io::Read;
     #[derive(serde::Deserialize)]
     struct Way {
+        #[serde(default)]
+        id: u64,
         #[serde(default)]
         railway: String,
         #[serde(default)]
@@ -105,14 +137,15 @@ pub fn load_corridor_ways(repo_root: &std::path::Path, centre_surveyed: [f64; 2]
     let mut s = String::new();
     flate2::read::GzDecoder::new(&bytes[..]).read_to_string(&mut s)?;
     let r: Rails = serde_json::from_str(&s)?;
+    let tunnels = if skip_tunnels { tunnel_ids()? } else { Default::default() };
     let k = eo_data::groundscale::scale();
-    let mut out = Vec::new();
+    let mut out: Vec<(u64, Vec<[f64; 2]>)> = Vec::new();
     for w in r.rail_ways {
-        // In SF open data, `railway == "tram"` holds the surface historic F-Market & E-Embarcadero
-        // streetcar tracks, whereas `railway == "light_rail"` along the Market/Embarcadero corridor
-        // consists of underground Muni Metro subway tunnels & turnback loops (tunnel tag omitted on
-        // export) that must never be projected onto Market Street's surface sidewalks.
-        if w.railway != "tram" || w.points.len() < 4 {
+        // `railway == "tram"` holds the surface F-Market & E-Embarcadero streetcar tracks; the
+        // Muni Metro and Central Subway `light_rail` ways under Market Street, The Embarcadero and
+        // Stockton Street carry no tunnel tag in the city file, so the OSM tunnel table
+        // (`tunnels`) leaves them out and only the surface light rail is laid in the paving.
+        if !(w.railway == "tram" || w.railway == "light_rail") || w.points.len() < 4 || tunnels.contains(&w.id) {
             continue;
         }
         let pts: Vec<[f64; 2]> = w.points.chunks_exact(2).map(|c| [c[0], c[1]]).collect();
@@ -127,16 +160,16 @@ pub fn load_corridor_ways(repo_root: &std::path::Path, centre_surveyed: [f64; 2]
                 }
                 run.push(seg[1]);
             } else if run.len() >= 2 {
-                out.push(std::mem::take(&mut run));
+                out.push((w.id, std::mem::take(&mut run)));
             } else {
                 run.clear();
             }
         }
         if run.len() >= 2 {
-            out.push(run);
+            out.push((w.id, run));
         }
     }
-    for line in &mut out {
+    for (_, line) in &mut out {
         for p in line.iter_mut() {
             *p = [p[0] * k, p[1] * k];
         }

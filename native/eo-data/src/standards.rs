@@ -229,17 +229,19 @@ pub struct Deviation {
 }
 
 /// The reason every ground-plan entry carries.
-const GROUND_PLAN_REASON: &str = "Street size, the street-size trial's variant (d) as chosen by the user: the city's ground plan is \
-drawn 1.25 times wider about the map origin, together with the lower player camera. Every horizontal width of the street plan \
-(carriageway and lanes, parking, cycle lanes and buffers, shoulders, medians, footways, right of way) and the survey's horizontal \
-distances (blocks, building footprints, terrain spacing, surveyed furniture, the bridges' spans) are 1.25 times the surveyed or \
-standard value; the kerb height, paint widths, crosswalk and limit-line dimensions, corner radii, every height and every model \
-stay real size. Asked in chat: Whichever width you pick departs from California street standards, so only you can approve it.";
+const GROUND_PLAN_REASON: &str = "Street size, the street-size trial's variant (d): the city's ground plan was drawn 1.25 times \
+wider about the map origin (every horizontal width of the street plan and the survey's horizontal distances; heights and models \
+real size). Approved by the user in chat on 2026-11-15 and drawn until 2026-12-03, when the user withdrew it for a true 1:1 San \
+Francisco (\"we need true SF in earth 1:1\"; \"Yes, go 1:1\"): every width is the surveyed or standard one again. \
+`--ground-scale 1.25 --height-scale 1.25` still draws the trial for A/B.";
 
 /// The game's recorded deviations. `ground-plan-*` record the one ground-plan
-/// factor once per family of widths it changes, each against the standard
+/// factor once per family of widths it changed, each against the standard
 /// that governs that family's width where no survey exists (the JS registry
 /// names one standard an entry; `also` lists the family's other table ids).
+/// They and the terrain-heights entry are `Rejected` since 2026-12-03 (the
+/// user withdrew the 1.25 plan for a true 1:1 city), so the drawn world is
+/// the surveyed one; they stay recorded with what they were.
 pub const CALIFORNIA_STREET_DEVIATIONS: &[Deviation] = &[
     Deviation {
         id: "ground-plan-travel-lanes",
@@ -248,9 +250,9 @@ pub const CALIFORNIA_STREET_DEVIATIONS: &[Deviation] = &[
         game_value: 1.25,
         unit: "times the surveyed or standard travel-lane width",
         reason: GROUND_PLAN_REASON,
-        status: DeviationStatus::Approved,
-        approved_by: Some("user (chat)"),
-        approved_on: Some("2026-11-15"),
+        status: DeviationStatus::Rejected,
+        approved_by: None,
+        approved_on: None,
     },
     Deviation {
         id: "ground-plan-parking-lanes",
@@ -259,9 +261,9 @@ pub const CALIFORNIA_STREET_DEVIATIONS: &[Deviation] = &[
         game_value: 1.25,
         unit: "times the surveyed or standard parking-lane width",
         reason: GROUND_PLAN_REASON,
-        status: DeviationStatus::Approved,
-        approved_by: Some("user (chat)"),
-        approved_on: Some("2026-11-15"),
+        status: DeviationStatus::Rejected,
+        approved_by: None,
+        approved_on: None,
     },
     Deviation {
         id: "ground-plan-bike-lanes",
@@ -270,9 +272,9 @@ pub const CALIFORNIA_STREET_DEVIATIONS: &[Deviation] = &[
         game_value: 1.25,
         unit: "times the surveyed or standard bike-lane width",
         reason: GROUND_PLAN_REASON,
-        status: DeviationStatus::Approved,
-        approved_by: Some("user (chat)"),
-        approved_on: Some("2026-11-15"),
+        status: DeviationStatus::Rejected,
+        approved_by: None,
+        approved_on: None,
     },
     Deviation {
         id: "ground-plan-buffers",
@@ -281,9 +283,9 @@ pub const CALIFORNIA_STREET_DEVIATIONS: &[Deviation] = &[
         game_value: 1.25,
         unit: "times the surveyed or standard buffer and shoulder width",
         reason: GROUND_PLAN_REASON,
-        status: DeviationStatus::Approved,
-        approved_by: Some("user (chat)"),
-        approved_on: Some("2026-11-15"),
+        status: DeviationStatus::Rejected,
+        approved_by: None,
+        approved_on: None,
     },
     Deviation {
         id: "ground-plan-medians",
@@ -294,9 +296,9 @@ pub const CALIFORNIA_STREET_DEVIATIONS: &[Deviation] = &[
         game_value: 1.25,
         unit: "times the surveyed or standard median width",
         reason: GROUND_PLAN_REASON,
-        status: DeviationStatus::Approved,
-        approved_by: Some("user (chat)"),
-        approved_on: Some("2026-11-15"),
+        status: DeviationStatus::Rejected,
+        approved_by: None,
+        approved_on: None,
     },
     Deviation {
         id: "ground-plan-sidewalks",
@@ -320,9 +322,9 @@ pub const CALIFORNIA_STREET_DEVIATIONS: &[Deviation] = &[
         game_value: 1.25,
         unit: "times the surveyed or standard sidewalk width",
         reason: GROUND_PLAN_REASON,
-        status: DeviationStatus::Approved,
-        approved_by: Some("user (chat)"),
-        approved_on: Some("2026-11-15"),
+        status: DeviationStatus::Rejected,
+        approved_by: None,
+        approved_on: None,
     },
     // "keep the hills steep" (2026-11-16).
     Deviation {
@@ -337,9 +339,9 @@ pub const CALIFORNIA_STREET_DEVIATIONS: &[Deviation] = &[
         game_value: 1.25,
         unit: "times the surveyed terrain height above mean sea level (the ground-plan factor), so every drawn grade is the surveyed grade",
         reason: TERRAIN_HEIGHTS_REASON,
-        status: DeviationStatus::Approved,
-        approved_by: Some("user (chat)"),
-        approved_on: Some("2026-11-16"),
+        status: DeviationStatus::Rejected,
+        approved_by: None,
+        approved_on: None,
     },
     Deviation {
         id: "signal-arm-ramp-junction-level",
@@ -352,17 +354,60 @@ pub const CALIFORNIA_STREET_DEVIATIONS: &[Deviation] = &[
         approved_by: Some("user (chat)"),
         approved_on: Some("2026-11-27"),
     },
+    Deviation {
+        id: "lot-stall-line-width",
+        standard: "parking-lot-stall-marking",
+        also: &["parking-space-markings"],
+        game_value: 0.1016,
+        unit: "m: the width of an off-street lot's white stall lines (and its access aisles' hatching), the narrower of CA MUTCD Section 3B.27's 4 to 6 in on-street stall lines",
+        reason: "No source read sets the stripe of an ordinary off-street stall (CA MUTCD 3B.27 is on-street only; CBC 11B-502.2 says only that accessible spaces are marked to define their width), and the aerial survey cannot resolve a 4 in line. The car parks (`--lot-surface`) draw their stall lines and access-aisle hatching white at the on-street stall line's 4 in until a lot standard or a survey is found. Asked in chat (4 in white, 6 in white, or not yet); the user approved 4 in white.",
+        status: DeviationStatus::Approved,
+        approved_by: Some("user (chat)"),
+        approved_on: Some("2026-12-01"),
+    },
+    Deviation {
+        id: "garage-ramp-grade",
+        standard: "driveway-state-highway",
+        also: &["parking-garage-clear-height"],
+        game_value: 0.15,
+        unit: "rise over run of a parking garage's ramp between decks (`--garage-structures`): Caltrans' driveway grade-change limit (15 % from the gutter to the 5 ft point) applied to the whole ramp",
+        reason: "No source read sets a garage ramp's grade (the CBC's parking-garage section is unread; OSM tags only the ramps' direction, up or down, on 8 aisles in SF). Asked in chat (15 %, 12 %, or sloped 6.67 % floors); the user chose 15 %: a 20 m ramp per 3.0 m deck, which fits small garages.",
+        status: DeviationStatus::Approved,
+        approved_by: Some("user (chat)"),
+        approved_on: Some("2026-12-01"),
+    },
+    Deviation {
+        id: "garage-aisle-arrows",
+        standard: "arrow-marking-sizes",
+        also: &["lane-use-arrow-warrant"],
+        game_value: 5.4864,
+        unit: "m: the length of a garage drive aisle's direction arrow (`--garage-arrows`), CA MUTCD Figure 3B-21(CA)'s 18 ft Type I lane-use arrow (18 x 3.5 ft, 1 ft stem), painted on a garage's decks on the aisle's centre line, off the road",
+        reason: "The CA MUTCD's lane-use arrows are road markings; no source read sizes the direction arrows in a parking garage's drive aisles. The decks (`--garage-structures` with the deck finish) paint one straight arrow for each way of an aisle near that way's upstream end, on the aisle's centre line. Asked in chat (May garage aisles use the CA MUTCD road arrow sizes?); the user approved, then found the 10 ft arrow too small and off the aisle's middle: the 18 ft Type I arrow, about a car's length, centred between the rows.",
+        status: DeviationStatus::Approved,
+        approved_by: Some("user (chat)"),
+        approved_on: Some("2026-12-02"),
+    },
+    Deviation {
+        id: "garage-bay-stencil-height",
+        standard: "word-marking-height",
+        also: &["word-marking-spacing"],
+        game_value: 0.3048,
+        unit: "m: the letter height of the words stencilled at a garage bay's head (`--garage-bays`: CAR SHARE, RESERVED), 12 in, read from the aisle, a line a word where one line does not fit between the stall's lines",
+        reason: "The CA MUTCD's word markings are road markings (6 ft letters, 4.5 ft below 25 mph): one word at that height cannot fit across a 2.57 m stall, and no source read sizes the words painted in a garage's stalls. 12 in is the common size of stall stencils; RESERVED fits across a stall at it, CAR SHARE on two lines. Asked in chat (12 in, 18 in or 24 in; the user asked for the most realistic choice that leaves the world's layout alone, then approved 12 in).",
+        status: DeviationStatus::Approved,
+        approved_by: Some("user (chat)"),
+        approved_on: Some("2026-12-02"),
+    },
 ];
 
 /// the entry that makes the terrain heights follow the ground plan.
 pub const TERRAIN_HEIGHTS_DEVIATION: &str = "ground-plan-terrain-heights";
 
 /// The reason the terrain-heights entry carries.
-const TERRAIN_HEIGHTS_REASON: &str = "Keep the hills steep, as chosen by the user: with the ground plan 1.25 times wider and the \
-heights real, every slope was 1 / 1.25 of the surveyed one (the steepest street drawn at 28.4 % instead of 35.5 %). The terrain \
-height above mean sea level is multiplied by the ground-plan factor, so every grade equals the surveyed grade; sea level, the \
-shoreline and the bay floor stay; buildings, people, vehicles, props, the kerb height and every model stay real size and stand \
-on the raised ground. Asked in chat: keep the hills as steep as the real ones by raising the ground heights 1.25 times too?";
+const TERRAIN_HEIGHTS_REASON: &str = "Keep the hills steep: with the ground plan 1.25 times wider and the heights real, every \
+slope was 1 / 1.25 of the surveyed one, so the terrain height above mean sea level was multiplied by the ground-plan factor and \
+every grade was the surveyed grade again. Approved by the user in chat on 2026-11-16; withdrawn with the ground plan on \
+2026-12-03 (a true 1:1 city): with the plan surveyed, the surveyed heights give the surveyed grades.";
 
 /// true when the approved terrain-heights entry makes the heights
 /// follow the ground plan (its factor must equal the ground-plan factor).
@@ -371,10 +416,10 @@ pub fn terrain_heights_follow_plan() -> Result<bool> {
 }
 
 /// `terrain_heights_follow_plan` over `registry`: false when the entry is
-/// absent; an error when it is present but not approved, or its factor is
-/// not the ground-plan factor.
+/// absent or rejected; an error when it is pending, approved without its
+/// record, or its factor is not the ground-plan factor.
 pub fn terrain_heights_follow_plan_in(registry: &[Deviation]) -> Result<bool> {
-    if !registry.iter().any(|d| d.id == TERRAIN_HEIGHTS_DEVIATION) {
+    if registry.iter().find(|d| d.id == TERRAIN_HEIGHTS_DEVIATION).is_none_or(|d| d.status == DeviationStatus::Rejected) {
         return Ok(false);
     }
     let v = deviation_in(registry, TERRAIN_HEIGHTS_DEVIATION)?;
@@ -408,8 +453,12 @@ pub fn deviation(id: &str) -> Result<f64> {
 }
 
 /// The ground-plan factor read through every `GROUND_PLAN_DEVIATIONS` entry of
-/// `registry`: each must be approved, and all must carry the same value.
+/// `registry`: 1.0 (the surveyed plan) when every one is absent or rejected;
+/// otherwise each must be approved, and all must carry the same value.
 pub fn ground_plan_scale_in(registry: &[Deviation]) -> Result<f64> {
+    if GROUND_PLAN_DEVIATIONS.iter().all(|id| registry.iter().find(|d| d.id == *id).is_none_or(|d| d.status == DeviationStatus::Rejected)) {
+        return Ok(1.0);
+    }
     let mut value: Option<f64> = None;
     for id in GROUND_PLAN_DEVIATIONS {
         let v = deviation_in(registry, id)?;
@@ -425,7 +474,8 @@ pub fn ground_plan_scale_in(registry: &[Deviation]) -> Result<f64> {
     value.ok_or_else(|| anyhow!("no ground-plan deviation recorded"))
 }
 
-/// The approved ground-plan factor: the default of `groundscale::scale()`.
+/// The ground-plan factor: the default of `groundscale::scale()` (1.0, the
+/// surveyed plan, since the 1.25 entries were withdrawn on 2026-12-03).
 pub fn ground_plan_scale() -> Result<f64> {
     ground_plan_scale_in(CALIFORNIA_STREET_DEVIATIONS)
 }
@@ -480,50 +530,92 @@ mod deviation_tests {
         }
     }
 
+    /// The registry as it stood from 2026-11-16 to 2026-12-03: the 1.25 plan
+    /// and the terrain heights approved.
+    fn trial_registry() -> Vec<Deviation> {
+        CALIFORNIA_STREET_DEVIATIONS
+            .iter()
+            .map(|d| {
+                let on = match d.id {
+                    TERRAIN_HEIGHTS_DEVIATION => "2026-11-16",
+                    id if GROUND_PLAN_DEVIATIONS.contains(&id) => "2026-11-15",
+                    _ => return *d,
+                };
+                Deviation { status: DeviationStatus::Approved, approved_by: Some("user (chat)"), approved_on: Some(on), ..*d }
+            })
+            .collect()
+    }
+
     #[test]
     fn ground_plan_factor_needs_every_family_approved_and_equal() {
-        assert_eq!(ground_plan_scale().unwrap(), 1.25);
-        let mut reg: Vec<Deviation> = CALIFORNIA_STREET_DEVIATIONS.to_vec();
+        // withdrawn on 2026-12-03: the surveyed plan
+        assert_eq!(ground_plan_scale().unwrap(), 1.0, "the 1.25 plan is withdrawn: the city is drawn 1:1");
+        let reg: Vec<Deviation> = CALIFORNIA_STREET_DEVIATIONS.iter().copied().filter(|d| !GROUND_PLAN_DEVIATIONS.contains(&d.id)).collect();
+        assert_eq!(ground_plan_scale_in(&reg).unwrap(), 1.0, "no ground-plan entry: the surveyed plan");
+        let trial = trial_registry();
+        assert_eq!(ground_plan_scale_in(&trial).unwrap(), 1.25, "every family approved: the trial's factor");
+        let mut reg = trial.clone();
         reg[2].status = DeviationStatus::Pending;
         assert!(ground_plan_scale_in(&reg).is_err(), "one pending family refuses the factor");
-        let mut reg: Vec<Deviation> = CALIFORNIA_STREET_DEVIATIONS.to_vec();
+        let mut reg = trial.clone();
+        reg[3].status = DeviationStatus::Rejected;
+        assert!(ground_plan_scale_in(&reg).is_err(), "one rejected family among approved ones refuses the factor");
+        let mut reg = trial.clone();
         reg[0].game_value = 1.2;
         assert!(ground_plan_scale_in(&reg).is_err(), "families that disagree refuse the factor");
-        let reg: Vec<Deviation> = CALIFORNIA_STREET_DEVIATIONS.iter().copied().filter(|d| d.id != "ground-plan-medians").collect();
+        let reg: Vec<Deviation> = trial.iter().copied().filter(|d| d.id != "ground-plan-medians").collect();
         assert!(ground_plan_scale_in(&reg).is_err(), "a missing family refuses the factor");
     }
 
     #[test]
     fn every_entry_is_well_formed_and_names_no_person() {
         for d in CALIFORNIA_STREET_DEVIATIONS {
+            assert!(!d.reason.contains('@'), "{}: no address in the record", d.id);
+            // the six width families (2026-11-15) and the terrain heights (2026-11-16) were
+            // withdrawn on 2026-12-03; the level arms at freeway-ramp junctions (2026-11-27) stand.
+            if GROUND_PLAN_DEVIATIONS.contains(&d.id) || d.id == TERRAIN_HEIGHTS_DEVIATION {
+                assert_eq!(d.status, DeviationStatus::Rejected, "{}", d.id);
+                assert!(d.reason.contains("2026-12-03"), "{}: the record says when it was withdrawn", d.id);
+                continue;
+            }
             assert_eq!(d.status, DeviationStatus::Approved, "{}", d.id);
             assert_eq!(d.approved_by, Some("user (chat)"), "{}", d.id);
-            // the six width families on 2026-11-15, the terrain heights on 2026-11-16, the level
-            // arms at freeway-ramp junctions on 2026-11-27.
+            // the level arms at freeway-ramp junctions on 2026-11-27, the car parks' stall lines
+            // and garage ramps on 2026-12-01, the garages' aisle arrows and bay words on 2026-12-02.
             let on = match d.id {
-                TERRAIN_HEIGHTS_DEVIATION => "2026-11-16",
                 "signal-arm-ramp-junction-level" => "2026-11-27",
-                _ => "2026-11-15",
+                "lot-stall-line-width" | "garage-ramp-grade" => "2026-12-01",
+                "garage-aisle-arrows" | "garage-bay-stencil-height" => "2026-12-02",
+                _ => panic!("{}: an entry this test does not know", d.id),
             };
             assert_eq!(d.approved_on, Some(on), "{}", d.id);
-            assert!(!d.reason.contains('@'), "{}: no address in the record", d.id);
         }
-        assert_eq!(CALIFORNIA_STREET_DEVIATIONS.len(), GROUND_PLAN_DEVIATIONS.len() + 2);
+        assert_eq!(CALIFORNIA_STREET_DEVIATIONS.len(), GROUND_PLAN_DEVIATIONS.len() + 6);
+        assert_eq!(deviation("garage-bay-stencil-height").unwrap(), 0.3048, "the garages' bay words: 12 in");
+        assert_eq!(deviation("garage-aisle-arrows").unwrap(), 5.4864, "the garages' aisle arrows: 18 ft");
+        assert_eq!(deviation("garage-ramp-grade").unwrap(), 0.15, "the garages' ramps: 15 %");
+        assert_eq!(deviation("lot-stall-line-width").unwrap(), 0.1016, "the car parks' stall lines: 4 in");
         assert_eq!(deviation("signal-arm-ramp-junction-level").unwrap(), 0.0, "the ramp junctions' level arm: no rise");
+        assert!(deviation("ground-plan-sidewalks").is_err(), "a withdrawn entry cannot be read");
     }
 
     #[test]
     fn terrain_heights_follow_the_plan_only_when_approved_and_equal() {
-        // hills
-        assert!(terrain_heights_follow_plan().unwrap());
-        let mut reg: Vec<Deviation> = CALIFORNIA_STREET_DEVIATIONS.to_vec();
-        let i = reg.iter().position(|d| d.id == TERRAIN_HEIGHTS_DEVIATION).unwrap();
+        // hills: withdrawn with the plan on 2026-12-03
+        assert!(!terrain_heights_follow_plan().unwrap(), "the surveyed heights");
+        let trial = trial_registry();
+        assert!(terrain_heights_follow_plan_in(&trial).unwrap(), "the trial's heights followed its plan");
+        let i = trial.iter().position(|d| d.id == TERRAIN_HEIGHTS_DEVIATION).unwrap();
+        let mut reg = trial.clone();
         reg[i].status = DeviationStatus::Pending;
         assert!(terrain_heights_follow_plan_in(&reg).is_err(), "a pending entry refuses");
-        let mut reg: Vec<Deviation> = CALIFORNIA_STREET_DEVIATIONS.to_vec();
+        let mut reg = trial.clone();
         reg[i].game_value = 1.2;
         assert!(terrain_heights_follow_plan_in(&reg).is_err(), "a factor other than the plan's refuses");
-        let reg: Vec<Deviation> = CALIFORNIA_STREET_DEVIATIONS.iter().copied().filter(|d| d.id != TERRAIN_HEIGHTS_DEVIATION).collect();
+        let mut reg = trial.clone();
+        reg[i].status = DeviationStatus::Rejected;
+        assert!(!terrain_heights_follow_plan_in(&reg).unwrap(), "a rejected entry: heights stay surveyed");
+        let reg: Vec<Deviation> = trial.iter().copied().filter(|d| d.id != TERRAIN_HEIGHTS_DEVIATION).collect();
         assert!(!terrain_heights_follow_plan_in(&reg).unwrap(), "no entry: heights stay surveyed");
     }
 }
@@ -672,6 +764,33 @@ pub struct Rulebook {
     pub meta: RulebookMeta,
     /// Ordered most-specific first (e.g. `[city, state, country, un-vienna-baseline]`).
     layers: Vec<RulebookLayer>,
+}
+
+/// An accessible parking space's minimum size (`parking-accessible-space`), metres.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AccessibleSpace {
+    pub car_width: f64,
+    pub van_width: f64,
+    pub length: f64,
+    /// A van space may be this narrow where its aisle is `wide_aisle_width`.
+    pub van_width_with_wide_aisle: f64,
+    pub wide_aisle_width: f64,
+}
+
+/// An accessible space's access aisle and its marking (`parking-accessible-access-aisle`), metres.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AccessibleAisle {
+    pub width: f64,
+    pub hatch_spacing_max: f64,
+    pub no_parking_letter_height_min: f64,
+}
+
+/// The accessible spaces a parking facility needs (`parking-accessible-count`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AccessibleCount {
+    pub accessible: u32,
+    /// Of `accessible`, how many are van spaces.
+    pub van: u32,
 }
 
 impl Rulebook {
@@ -956,11 +1075,105 @@ impl Rulebook {
     pub fn parking_parallel_min_length(&self) -> Result<f64> {
         self.metric_key("parking-stall-desirable-size", "minLength")
     }
+    /// (P10) An on-street parallel stall's marked length: an interior stall's [least, most]
+    /// and an end stall's (CA MUTCD Figure 3B-23), metres.
+    pub fn parking_parallel_marked_lengths(&self) -> Result<([f64; 2], f64)> {
+        Ok((self.metric_range("parking-space-marking-layout", "interiorStall")?, self.metric_key("parking-space-marking-layout", "endStall")?))
+    }
+    /// (P10) An on-street stall marking's line width [least, most] and its T's (or plus's) arm
+    /// (CA MUTCD Section 3B.27, Figure 3B-23), metres.
+    pub fn parking_space_marking(&self) -> Result<([f64; 2], f64)> {
+        Ok((self.metric_range("parking-space-markings", "lineWidth")?, self.metric_key("parking-space-markings", "teeOrPlusArm")?))
+    }
+    /// One of CA MUTCD Figure 3B-21(CA)'s lane-use arrows (`typeI_10ft`, `typeI_18ft`, ...):
+    /// [length, width] and the stem's width, metres.
+    pub fn lane_arrow(&self, key: &str) -> Result<([f64; 2], f64)> {
+        Ok((self.metric_range("arrow-marking-sizes", key)?, self.metric_key("arrow-marking-sizes", "stemWidth")?))
+    }
     pub fn parking_offstreet_stall(&self) -> Result<(f64, f64)> {
         Ok((
             self.metric_key("parking-stall-off-street-sf", "width")?,
             self.metric_key("parking-stall-off-street-sf", "length")?,
         ))
+    }
+    /// The marked compact off-street stall (SF Planning Code Sec. 154), (width, length) in metres.
+    pub fn parking_offstreet_compact_stall(&self) -> Result<(f64, f64)> {
+        Ok((
+            self.metric_key("parking-stall-off-street-sf", "compactWidth")?,
+            self.metric_key("parking-stall-off-street-sf", "compactLength")?,
+        ))
+    }
+    /// The accessible car and van space (CBC 11B-502.2), metres.
+    pub fn parking_accessible_space(&self) -> Result<AccessibleSpace> {
+        let id = "parking-accessible-space";
+        Ok(AccessibleSpace {
+            car_width: self.metric_key(id, "carWidth")?,
+            van_width: self.metric_key(id, "vanWidth")?,
+            length: self.metric_key(id, "length")?,
+            van_width_with_wide_aisle: self.metric_key(id, "vanWidthWithWideAisle")?,
+            wide_aisle_width: self.metric_key(id, "wideAisleWidth")?,
+        })
+    }
+    /// The accessible space's access aisle and its marking (CBC 11B-502.3), metres.
+    pub fn parking_accessible_aisle(&self) -> Result<AccessibleAisle> {
+        let id = "parking-accessible-access-aisle";
+        Ok(AccessibleAisle {
+            width: self.metric_key(id, "width")?,
+            hatch_spacing_max: self.metric_key(id, "hatchSpacingMax")?,
+            no_parking_letter_height_min: self.metric_key(id, "noParkingLetterHeightMin")?,
+        })
+    }
+    /// The surface International Symbol of Accessibility (CBC 11B-502.6.4):
+    /// (minimum side, largest offset of its centreline from the space's), metres.
+    pub fn parking_accessible_isa(&self) -> Result<(f64, f64)> {
+        let id = "parking-accessible-surface-isa";
+        Ok((self.metric_key(id, "symbolSizeMin")?, self.metric_key(id, "centerlineOffsetMax")?))
+    }
+    /// The steepest slope of an accessible space and its aisle (CBC 11B-502.4), a ratio.
+    pub fn parking_accessible_max_slope(&self) -> Result<f64> {
+        self.metric("parking-accessible-slope")
+    }
+    /// The least light on a means of egress's walking surface while it is occupied (CBC 2025
+    /// Sec. 1008.2.1: 1 footcandle), lux: a parking structure's decks, drive aisles and ramps
+    /// are its occupants' path out, lit at all hours it is open.
+    pub fn egress_illumination_min(&self) -> Result<f64> {
+        self.metric_key("garage-egress-illumination", "min")
+    }
+    /// Vertical clearance over accessible spaces, aisles and the routes to them (CBC 11B-502.5), metres.
+    pub fn parking_vertical_clearance_accessible(&self) -> Result<f64> {
+        self.metric_key("parking-vertical-clearance-accessible", "min")
+    }
+    /// How many accessible spaces, and of those how many van spaces, a parking
+    /// facility of `total` spaces needs (CBC Table 11B-208.2, 11B-208.2.4; a
+    /// percentage rounds up, 11B-104). Each lot or structure counts on its own.
+    pub fn parking_accessible_required(&self, total: u32) -> Result<AccessibleCount> {
+        let id = "parking-accessible-count";
+        if total == 0 {
+            return Ok(AccessibleCount { accessible: 0, van: 0 });
+        }
+        let table = self
+            .metric_value(id)?
+            .get("table")
+            .and_then(|t| t.as_array())
+            .ok_or_else(|| anyhow!("rulebook \"{}\" entry \"{id}\"[table] is not a table", self.meta.id))?;
+        let mut rows = Vec::with_capacity(table.len());
+        for row in table {
+            match row.as_array().map(|r| (r.first().and_then(|x| x.as_f64()), r.get(1).and_then(|x| x.as_f64()))) {
+                Some((Some(upto), Some(need))) => rows.push((upto, need)),
+                _ => return Err(anyhow!("rulebook \"{}\" entry \"{id}\"[table] has a malformed row", self.meta.id)),
+            }
+        }
+        let n = total as f64;
+        let accessible = match rows.iter().find(|(upto, _)| n <= *upto) {
+            Some((_, need)) => *need,
+            None if n <= self.metric_key(id, "shareUpTo")? => (n * self.metric_key(id, "share")?).ceil(),
+            None => {
+                let over = n - self.metric_key(id, "shareUpTo")?;
+                self.metric_key(id, "overBase")? + (over / self.metric_key(id, "overStepSpaces")?).ceil() * self.metric_key(id, "overPerStep")?
+            }
+        };
+        let van = (accessible / self.metric_key(id, "vanEvery")?).ceil();
+        Ok(AccessibleCount { accessible: accessible as u32, van: van as u32 })
     }
     pub fn parking_curb_distance(&self) -> Result<f64> {
         self.metric("parking-curb-distance")

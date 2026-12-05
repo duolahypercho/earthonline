@@ -58,6 +58,22 @@
       "scope": "Govern SF city streets for geometry (sidewalks, curbs, ramps, driveways, radii, lighting) where the State is silent; cannot override CA MUTCD or CVC. On State routes in SF the HDM governs geometry and Caltrans approval is needed for ordinances (CVC 21960 via CA MUTCD 3B.27).",
       "url": "https://sfpublicworks.org/services/standards-specifications-and-plans",
       "confidence": "primary-source-checked"
+    },
+    {
+      "rank": 6,
+      "name": "California Building Code, Title 24 Part 2, Chapter 11B (accessibility)",
+      "edition": "CBC 2019 text as reproduced by the California Commission on Disability Access (DGS), 2020-05-14; the Commission's 2024 parking guide cites the same CBC 2022 sections",
+      "scope": "Accessible parking in parking facilities (lots and structures): space and access-aisle size, number, surface marking, signs, vertical clearance and wheel stops. Off-street; on public streets CA MUTCD and the CVC govern.",
+      "url": "https://www.dgs.ca.gov/-/media/Divisions/CCDA/CCDA-Miscellaneous-Organized/Miscellaneous-Meeting-Items-not-marked/Item-7a-Parking-Code-Regulations-accessible.docx",
+      "confidence": "secondary"
+    },
+    {
+      "rank": 7,
+      "name": "California Building Code, Title 24 Part 2, Chapter 10 (means of egress)",
+      "edition": "CBC 2025 (effective 2026-01-01) as reproduced by GoCodebook, updated 2026-10-24; a third-party reproduction, not the official CBSC publication",
+      "scope": "Means of egress illumination in buildings, parking structures included: the light level at the walking surface while a room or space is occupied.",
+      "url": "https://gocodebook.com/library/us/ca/ca-building-code/chapter-10-means-of-egress/section-1008-means-of-egress-illumination",
+      "confidence": "secondary"
     }
   ],
   "stateHighwaysInSF": {
@@ -1101,6 +1117,34 @@
       "section": "Sidewalk Paving > Design Guidelines > Design > Paving type > Standard Paving",
       "url": "https://sfbetterstreets.org/find-project-types/streetscape-elements/sidewalk_paving/",
       "quote": "Standard sidewalks should use concrete scored in 3’ x 3’ squares.",
+      "applicability": "local agency standard",
+      "confidence": "primary-source-checked"
+    },
+    {
+      "id": "sidewalk-paving-sf-market-street",
+      "topic": "sidewalk paving",
+      "value": {
+        "street": "Market Street",
+        "from": "The Embarcadero",
+        "to": "Octavia Boulevard",
+        "material": "red clay brick pavers",
+        "pattern": "herringbone",
+        "curb": "granite"
+      },
+      "unit": null,
+      "metricValue": {
+        "street": "Market Street",
+        "from": "The Embarcadero",
+        "to": "Octavia Boulevard",
+        "material": "red clay brick pavers",
+        "pattern": "herringbone",
+        "curb": "granite"
+      },
+      "condition": "Surveyed special paving: the sidewalks of the 1970s Market Street Redevelopment Plan streetscape (completed 1979), named by the street and the two cross streets that bound it; the source's 'Embarcadero Plaza' end is where Market Street meets The Embarcadero. Between Octavia Boulevard and Castro Street the sidewalks are concrete with areas of brick edging along the curb (same page); no brick size or colour is specified.",
+      "source": "Market Street (The Market Street Cultural Landscape District), Embarcadero Plaza to Octavia Street, Historic American Landscapes Survey HALS No. CA-164, report by ICF, March 2024 (published by San Francisco Public Works). Corroborated by the Better Market Street Project Draft EIR, San Francisco Planning, Case No. 2014.0012E, February 27, 2019, Vol. I p. 2-18 (sidewalks constructed of red bricks with a granite curb) and Vol. II p. 4.A-55, Table 4.A-3 (red brick paving in herringbone pattern)",
+      "section": "Circulation, booklet p. 50 (PDF p. 26)",
+      "url": "https://sfpublicworks.org/sites/default/files/Market%20Street%20Cultural%20Landscape%20District%20-2024%20Historical%20Landscape%20Survey%20Booklet.pdf",
+      "quote": "sidewalks between Embarcadero Plaza and Octavia Boulevard",
       "applicability": "local agency standard",
       "confidence": "primary-source-checked"
     },
@@ -2492,7 +2536,7 @@
         "stemWidth": "1 ft"
       },
       "unit": "ft",
-      "metricValue": null,
+      "metricValue": {"typeI_10ft": [3.048, 1.0668], "typeI_18ft": [5.4864, 1.0668], "typeI_24ft": [7.3152, 1.0668], "typeII_throughLeft": [7.3152, 2.1336], "typeIII_left": [7.3152, 1.8288], "typeIV_turn": [2.4384, 1.8288], "stemWidth": 0.3048},
       "condition": "California standard lane-use arrows; at least one >= 8 ft arrow in each turn lane near its entrance",
       "source": "California MUTCD 2026 Edition (FHWA MUTCD 2023 as amended for use in California), effective 2026-01-18",
       "section": "Figure 3B-21(CA) sheet 1, p. 933; Section 3B.23 para 08o, p. 886",
@@ -2513,7 +2557,13 @@
         ]
       },
       "unit": "in",
-      "metricValue": null,
+      "metricValue": {
+        "teeOrPlusArm": 0.3048,
+        "lineWidth": [
+          0.1016,
+          0.1524
+        ]
+      },
       "condition": "On-street parking stall markings (blue may supplement white at disabled stalls)",
       "source": "California MUTCD 2026 Edition (FHWA MUTCD 2023 as amended for use in California), effective 2026-01-18",
       "section": "Section 3B.27 paras 01-03, p. 888; Figure 3B-23, p. 943",
@@ -3930,6 +3980,328 @@
     {"id": "tubular-marker", "topic": "pavement markings", "value": {"minHeight": 28, "minWidth": 2}, "unit": "in", "metricValue": {"minHeight": 0.711, "minWidth": 0.051}, "condition": "Tubular markers for permanent installations: at least 28 in high and 2 in wide facing road users, affixed to the pavement; normally spaced no greater than N (Section 3B.14: N is one broken line segment plus its gap; where supplementing channelizing or edge lines, raised markers no greater than N/2, Section 3B.16 B.1). Channelizing devices for bicycle facilities should be tubular markers (Section 9E.17 para 04).", "source": "FHWA MUTCD 11th Edition (2023), the base text of the California MUTCD 2026 Edition; read from the FHWA PDF text extracted 2026-11-25; California amendments to these sections not re-checked", "section": "Section 3I.02 paras 01-02, p. 632; Section 3B.16 para 01 B.1, p. 570; Section 9E.17 para 04, p. 1110", "url": "https://mutcd.fhwa.dot.gov/pdfs/11th_Edition/part3.pdf", "quote": "Tubular markers for permanent installations shall be a minimum of 28 inches in height and shall be a minimum of 2 inches wide facing road users.", "applicability": "binding statewide", "confidence": "secondary"},
     {"id": "shared-use-path-center-line", "topic": "pavement markings", "value": {"segment": 3, "gap": 9}, "unit": "ft", "metricValue": {"segment": 0.914, "gap": 2.743}, "condition": "Two directions of bicycle travel on one facility: a broken yellow center line where passing is permitted, a solid yellow one where it is not; broken lines on shared-use paths a nominal 3 ft segment with a 9 ft gap", "source": "FHWA MUTCD 11th Edition (2023), the base text of the California MUTCD 2026 Edition; read from the FHWA PDF text extracted 2026-11-25; California amendments to these sections not re-checked", "section": "Section 9E.13 paras 01-02, p. 1105; Figure 9E-13", "url": "https://mutcd.fhwa.dot.gov/pdfs/11th_Edition/part9.pdf", "quote": "Broken lines used on shared-use paths should have a nominal 3-foot segment with a 9-foot gap.", "applicability": "guidance", "confidence": "secondary"},
     {"id": "separated-bike-lane-buffer", "topic": "bike lane width", "value": {"chevronsRequiredFromFt": 2, "chevronSpacingMinFt": 10}, "unit": "ft", "metricValue": {"chevronsRequiredFrom": 0.61, "chevronSpacingMin": 3.048}, "condition": "Separated (Class IV) bicycle lane: the marked buffer bounded by solid longitudinal lines; a buffer 2 ft or wider shall carry chevron or diagonal markings unless a raised island or other physical divider, or an on-street parking lane, occupies most of it; their spacing should be 10 ft or more. Directional arrows shall be used with the bicycle lane symbol, downstream of it (para 11).", "source": "FHWA MUTCD 11th Edition (2023), the base text of the California MUTCD 2026 Edition; read from the FHWA PDF text extracted 2026-11-25; California amendments to these sections not re-checked", "section": "Section 9E.07 paras 11, 14-16, p. 1098; Figure 9E-7", "url": "https://mutcd.fhwa.dot.gov/pdfs/11th_Edition/part9.pdf", "quote": "A marked buffer space that is 2 feet or wider for a separated bicycle lane, including those buffer spaces where tubular markers are provided, shall use chevron or diagonal markings within the buffer, unless physical separation is provided that occupies the majority of the buffer space", "applicability": "binding statewide", "confidence": "secondary"},
-    {"id": "colored-pavement-green-chromaticity", "topic": "pavement markings", "value": {"daytimeCorners": [[0.026, 0.399], [0.166, 0.364], [0.286, 0.446], [0.207, 0.771]]}, "unit": "CIE 1931 xy (D65, 2 degree observer, 45/0 geometry)", "metricValue": {"daytimeCorners": [[0.026, 0.399], [0.166, 0.364], [0.286, 0.446], [0.207, 0.771]]}, "condition": "Green colored pavement (bike lanes, extensions, boxes) must fall inside the green daytime chromaticity box of 23 CFR 655 Subpart F Appendix Table 1, which MUTCD Section 3H.01 para 06 names as the acceptable colors for traffic control devices (chromaticity only; the table's luminance factors are for retroreflective sheeting)", "source": "23 CFR Part 655 Subpart F, Appendix, Table 1 (Daytime Color Specification Limits), Code of Federal Regulations 2024 edition (govinfo XML retrieved 2026-11-25); FHWA MUTCD 11th Edition Section 3H.01 para 06, p. 622", "section": "23 CFR 655 Subpart F Appendix Table 1 (Green); MUTCD 11th Ed. Section 3H.01 para 06", "url": "https://www.govinfo.gov/content/pkg/CFR-2024-title23-vol1/xml/CFR-2024-title23-vol1-part655.xml", "quote": "Green 0.026 0.399 0.166 0.364 0.286 0.446 0.207 0.771", "applicability": "binding statewide", "confidence": "primary-source-checked"}
+    {"id": "colored-pavement-green-chromaticity", "topic": "pavement markings", "value": {"daytimeCorners": [[0.026, 0.399], [0.166, 0.364], [0.286, 0.446], [0.207, 0.771]]}, "unit": "CIE 1931 xy (D65, 2 degree observer, 45/0 geometry)", "metricValue": {"daytimeCorners": [[0.026, 0.399], [0.166, 0.364], [0.286, 0.446], [0.207, 0.771]]}, "condition": "Green colored pavement (bike lanes, extensions, boxes) must fall inside the green daytime chromaticity box of 23 CFR 655 Subpart F Appendix Table 1, which MUTCD Section 3H.01 para 06 names as the acceptable colors for traffic control devices (chromaticity only; the table's luminance factors are for retroreflective sheeting)", "source": "23 CFR Part 655 Subpart F, Appendix, Table 1 (Daytime Color Specification Limits), Code of Federal Regulations 2024 edition (govinfo XML retrieved 2026-11-25); FHWA MUTCD 11th Edition Section 3H.01 para 06, p. 622", "section": "23 CFR 655 Subpart F Appendix Table 1 (Green); MUTCD 11th Ed. Section 3H.01 para 06", "url": "https://www.govinfo.gov/content/pkg/CFR-2024-title23-vol1/xml/CFR-2024-title23-vol1-part655.xml", "quote": "Green 0.026 0.399 0.166 0.364 0.286 0.446 0.207 0.771", "applicability": "binding statewide", "confidence": "primary-source-checked"},
+    {
+      "id": "chain-link-fence-cl6",
+      "topic": "fences",
+      "value": {
+        "fabricHeight": 6,
+        "postSpacingMax": 10,
+        "linePostOd": 2.38,
+        "gatePostOd": 3.5,
+        "braceOd": 2.38,
+        "braceBelowTop": 1,
+        "fabricClearanceMax": 2,
+        "gateWidthMax": 12
+      },
+      "unit": "ft (fabricHeight, postSpacingMax, braceBelowTop, gateWidthMax); in (linePostOd, gatePostOd, braceOd, fabricClearanceMax)",
+      "metricValue": {
+        "fabricHeight": 1.829,
+        "postSpacingMax": 3.048,
+        "linePostOd": 0.0605,
+        "gatePostOd": 0.0889,
+        "braceOd": 0.0605,
+        "braceBelowTop": 0.305,
+        "fabricClearanceMax": 0.051,
+        "gateWidthMax": 3.658
+      },
+      "condition": "Type CL-6 chain link fence, 6 ft fabric, not slatted (Typical Member Dimensions and Gate Post rows 6'-0\" NO): round-pipe line posts at 10 ft Max, top and bottom tension wires, the brace 1 ft under the top at braced line posts; fences on State right-of-way such as the lots under the I-80 viaduct in SoMa",
+      "source": "Caltrans 2026 Standard Plans (plans approval date 2026-09-18; sheet dated 7-1-26)",
+      "section": "Standard Plan A85 Chain Link Fence, book p. 157: Typical Member Dimensions and Gate Post tables; Corner Post (2\" Max fabric clearance); Chain Link Gate Installation; Braced Line Post Installation (Type CL-6 = 6'-0\")",
+      "url": "https://dot.ca.gov/-/media/dot-media/programs/design/documents/2026-standard-plans_locked-final-a11y.pdf",
+      "quote": "Maximum Gate Width is 12'-0\"",
+      "applicability": "state highway only",
+      "confidence": "primary-source-checked"
+    },
+    {
+      "id": "chain-link-fabric",
+      "topic": "fences",
+      "value": {
+        "mesh": 2,
+        "wireDiameter": 0.148,
+        "tensionWire": 0.177
+      },
+      "unit": "in",
+      "metricValue": {
+        "mesh": 0.0508,
+        "wireDiameter": 0.00376,
+        "tensionWire": 0.0045
+      },
+      "condition": "Chain link fabric over 60 in wide: 2 in mesh, Gauge 9 (0.148 in steel wire gauge), hot-dipped galvanized, stretched on the outward side of the posts; the bottom tension wire 7 Gage (0.177 in), A85's top tension wire taken alike. Caltrans A85 leaves the fabric to Standard Specifications Section 80 (not read); this is a Bay Area city's adopted specification",
+      "source": "City of Daly City Standard Specifications, Section 02445 Fences and Gates (06/23/03)",
+      "section": "2.01 Fabric, A; 2.02 Posts and Rails, C; 3.02 Fence Fabric, A",
+      "url": "https://www.dalycity.org/DocumentCenter/View/1633/02445-Fences-and-Gates-PDF",
+      "quote": "Gauge 9 for over sixty inches (60\") wide",
+      "applicability": "local agency standard",
+      "confidence": "secondary"
+    },
+    {
+      "id": "parking-accessible-space",
+      "topic": "parking",
+      "value": {
+        "carWidth": 108,
+        "vanWidth": 144,
+        "length": 216,
+        "vanWidthWithWideAisle": 108,
+        "wideAisleWidth": 96
+      },
+      "unit": "in",
+      "metricValue": {
+        "carWidth": 2.743,
+        "vanWidth": 3.658,
+        "length": 5.486,
+        "vanWidthWithWideAisle": 2.743,
+        "wideAisleWidth": 2.438
+      },
+      "condition": "Accessible car and van parking spaces in a parking facility (lot or structure): minimum length and width; each space is marked to define its width and has an adjacent access aisle. A van space may be 108 in wide where its access aisle is 96 in wide",
+      "source": "California Building Code (Title 24 Part 2) Chapter 11B, CBC 2019 text as reproduced by the California Commission on Disability Access (Department of General Services) in 'Parking Code Regulations', meeting item 7a, 2020-05-14 (SHA-256 820737fa...e689ea); the Commission's 'A Guide to Accessible Parking for the Construction Industry' (2024-05-15, CBC 2022) cites the same sections. The ICC text of the code was not readable (HTTP 403)",
+      "section": "Sec. 11B-502.2 and Exception",
+      "url": "https://www.dgs.ca.gov/-/media/Divisions/CCDA/CCDA-Miscellaneous-Organized/Miscellaneous-Meeting-Items-not-marked/Item-7a-Parking-Code-Regulations-accessible.docx",
+      "quote": "Car and van parking spaces shall be 216 inches (5486 mm) long minimum",
+      "applicability": "binding statewide",
+      "confidence": "secondary"
+    },
+    {
+      "id": "parking-accessible-access-aisle",
+      "topic": "parking",
+      "value": {
+        "width": 60,
+        "hatchSpacingMax": 36,
+        "noParkingLetterHeightMin": 12,
+        "borderColor": "blue",
+        "hatchColor": "contrasting with the aisle surface, preferably blue or white",
+        "letterColor": "white",
+        "vanAisleSide": "passenger"
+      },
+      "unit": "in",
+      "metricValue": {
+        "width": 1.524,
+        "hatchSpacingMax": 0.914,
+        "noParkingLetterHeightMin": 0.305,
+        "borderColor": "blue",
+        "hatchColor": "contrasting with the aisle surface, preferably blue or white",
+        "letterColor": "white",
+        "vanAisleSide": "passenger"
+      },
+      "condition": "Access aisle beside each accessible space: 60 in wide minimum, the full length of the space, at the same level; a blue painted borderline, hatching at most 36 in on centre in a contrasting colour (light on asphalt, dark on light concrete), and 'NO PARKING' in white letters at least 12 in high, visible from the vehicular way. A van space's aisle is on its passenger side; two spaces may share one aisle; an aisle may not overlap the vehicular way",
+      "source": "California Building Code (Title 24 Part 2) Chapter 11B, CBC 2019 text as reproduced by the California Commission on Disability Access (Department of General Services) in 'Parking Code Regulations', meeting item 7a, 2020-05-14 (SHA-256 820737fa...e689ea); the Commission's 'A Guide to Accessible Parking for the Construction Industry' (2024-05-15, CBC 2022) cites the same sections. The ICC text of the code was not readable (HTTP 403)",
+      "section": "Secs. 11B-502.3, 11B-502.3.1 to 11B-502.3.4 and Advisory 11B-502.3.3",
+      "url": "https://www.dgs.ca.gov/-/media/Divisions/CCDA/CCDA-Miscellaneous-Organized/Miscellaneous-Meeting-Items-not-marked/Item-7a-Parking-Code-Regulations-accessible.docx",
+      "quote": "shall be 60 inches (1524 mm) wide minimum",
+      "applicability": "binding statewide",
+      "confidence": "secondary"
+    },
+    {
+      "id": "parking-accessible-count",
+      "topic": "parking",
+      "value": {
+        "table": [
+          [25, 1],
+          [50, 2],
+          [75, 3],
+          [100, 4],
+          [150, 5],
+          [200, 6],
+          [300, 7],
+          [400, 8],
+          [500, 9]
+        ],
+        "shareUpTo": 1000,
+        "share": 0.02,
+        "overBase": 20,
+        "overStepSpaces": 100,
+        "overPerStep": 1,
+        "vanEvery": 6
+      },
+      "unit": "spaces",
+      "metricValue": {
+        "table": [
+          [25, 1],
+          [50, 2],
+          [75, 3],
+          [100, 4],
+          [150, 5],
+          [200, 6],
+          [300, 7],
+          [400, 8],
+          [500, 9]
+        ],
+        "shareUpTo": 1000,
+        "share": 0.02,
+        "overBase": 20,
+        "overStepSpaces": 100,
+        "overPerStep": 1,
+        "vanEvery": 6
+      },
+      "condition": "Minimum accessible spaces per parking facility, each lot or structure counted on its own: table rows are [largest facility size, required]; from 501 to 1000 spaces 2 percent; over 1000, 20 plus 1 for each 100 or fraction over 1000. Percentages round up (Sec. 11B-104, as the Commission's 2024 guide states). One in every six or fraction of six accessible spaces is a van space. Hospital outpatient (10 percent), rehabilitation (20 percent) and residential rules (11B-208.2.1 to 11B-208.2.3) differ",
+      "source": "California Building Code (Title 24 Part 2) Chapter 11B, CBC 2019 text as reproduced by the California Commission on Disability Access (Department of General Services) in 'Parking Code Regulations', meeting item 7a, 2020-05-14 (SHA-256 820737fa...e689ea); the Commission's 'A Guide to Accessible Parking for the Construction Industry' (2024-05-15, CBC 2022) cites the same sections. The ICC text of the code was not readable (HTTP 403)",
+      "section": "Table 11B-208.2; Secs. 11B-208.2, 11B-208.2.4; Sec. 11B-104 (rounding)",
+      "url": "https://www.dgs.ca.gov/-/media/Divisions/CCDA/CCDA-Miscellaneous-Organized/Miscellaneous-Meeting-Items-not-marked/Item-7a-Parking-Code-Regulations-accessible.docx",
+      "quote": "For every six or fraction of six parking spaces",
+      "applicability": "binding statewide",
+      "confidence": "secondary"
+    },
+    {
+      "id": "parking-accessible-surface-isa",
+      "topic": "parking",
+      "value": {
+        "symbolSizeMin": 36,
+        "centerlineOffsetMax": 6,
+        "symbolColor": "white",
+        "groundColor": "blue"
+      },
+      "unit": "in",
+      "metricValue": {
+        "symbolSizeMin": 0.914,
+        "centerlineOffsetMax": 0.152,
+        "symbolColor": "white",
+        "groundColor": "blue"
+      },
+      "condition": "Each accessible space carries an International Symbol of Accessibility at least 36 x 36 in on its surface: white on a blue square (11B-502.6.4.1), or white or contrasting on a space outlined or painted blue (11B-502.6.4.2); its centreline within 6 in of the space's, its sides parallel to the space's length, its lower edge at the end of the space",
+      "source": "California Building Code (Title 24 Part 2) Chapter 11B, CBC 2019 text as reproduced by the California Commission on Disability Access (Department of General Services) in 'Parking Code Regulations', meeting item 7a, 2020-05-14 (SHA-256 820737fa...e689ea); the Commission's 'A Guide to Accessible Parking for the Construction Industry' (2024-05-15, CBC 2022) cites the same sections. The ICC text of the code was not readable (HTTP 403)",
+      "section": "Secs. 11B-502.6.4, 11B-502.6.4.1, 11B-502.6.4.2",
+      "url": "https://www.dgs.ca.gov/-/media/Divisions/CCDA/CCDA-Miscellaneous-Organized/Miscellaneous-Meeting-Items-not-marked/Item-7a-Parking-Code-Regulations-accessible.docx",
+      "quote": "a minimum 36 inches wide by 36 inches high (914 mm x 914 mm)",
+      "applicability": "binding statewide",
+      "confidence": "secondary"
+    },
+    {
+      "id": "parking-accessible-slope",
+      "topic": "parking",
+      "value": "1:48",
+      "unit": "ratio",
+      "metricValue": 0.0208,
+      "condition": "Accessible parking spaces and their access aisles are level with each other; slopes not steeper than 1:48 are permitted (drainage); built-up curb ramps may not project into them",
+      "source": "California Building Code (Title 24 Part 2) Chapter 11B, CBC 2019 text as reproduced by the California Commission on Disability Access (Department of General Services) in 'Parking Code Regulations', meeting item 7a, 2020-05-14 (SHA-256 820737fa...e689ea); the Commission's 'A Guide to Accessible Parking for the Construction Industry' (2024-05-15, CBC 2022) cites the same sections. The ICC text of the code was not readable (HTTP 403)",
+      "section": "Sec. 11B-502.4 and Exception",
+      "url": "https://www.dgs.ca.gov/-/media/Divisions/CCDA/CCDA-Miscellaneous-Organized/Miscellaneous-Meeting-Items-not-marked/Item-7a-Parking-Code-Regulations-accessible.docx",
+      "quote": "Slopes not steeper than 1:48 shall be permitted.",
+      "applicability": "binding statewide",
+      "confidence": "secondary"
+    },
+    {
+      "id": "parking-vertical-clearance-accessible",
+      "topic": "vertical clearance",
+      "value": {
+        "min": 98,
+        "existingMultiStoryCarMin": 80
+      },
+      "unit": "in",
+      "metricValue": {
+        "min": 2.489,
+        "existingMultiStoryCarMin": 2.032
+      },
+      "condition": "Accessible parking spaces, their access aisles and the vehicular routes serving them (a garage's entry, ramps and the levels with accessible spaces): 98 in minimum; in existing multi-story facilities car spaces (not van spaces) and their routes may keep at least 80 in",
+      "source": "California Building Code (Title 24 Part 2) Chapter 11B, CBC 2019 text as reproduced by the California Commission on Disability Access (Department of General Services) in 'Parking Code Regulations', meeting item 7a, 2020-05-14 (SHA-256 820737fa...e689ea); the Commission's 'A Guide to Accessible Parking for the Construction Industry' (2024-05-15, CBC 2022) cites the same sections. The ICC text of the code was not readable (HTTP 403)",
+      "section": "Sec. 11B-502.5 and Exception",
+      "url": "https://www.dgs.ca.gov/-/media/Divisions/CCDA/CCDA-Miscellaneous-Organized/Miscellaneous-Meeting-Items-not-marked/Item-7a-Parking-Code-Regulations-accessible.docx",
+      "quote": "shall provide a vertical clearance of 98 inches (2489 mm) minimum",
+      "applicability": "binding statewide",
+      "confidence": "secondary"
+    },
+    {
+      "id": "parking-accessible-signs",
+      "topic": "signs",
+      "value": {
+        "bottomHeightMin": 60,
+        "bottomHeightInCirculationPathMin": 80,
+        "signAreaMin": 70,
+        "towAwaySignWidthMin": 17,
+        "towAwaySignHeightMin": 22,
+        "towAwayLetterHeightMin": 1
+      },
+      "unit": "in (signAreaMin: sq in)",
+      "metricValue": {
+        "bottomHeightMin": 1.524,
+        "bottomHeightInCirculationPathMin": 2.032,
+        "signAreaMin": 0.0452,
+        "towAwaySignWidthMin": 0.432,
+        "towAwaySignHeightMin": 0.559,
+        "towAwayLetterHeightMin": 0.025
+      },
+      "condition": "Each accessible space has a reflectorized sign (ISA white on blue, at least 70 sq in; 'van accessible' at van spaces; 'Minimum Fine $250' below) visible from the space, at its head or on the wall at its interior end, its bottom at least 60 in above the ground (80 in within a circulation path); a tow-away sign at least 17 x 22 in with letters at least 1 in high at each entrance of an off-street facility or next to its accessible spaces",
+      "source": "California Building Code (Title 24 Part 2) Chapter 11B, CBC 2019 text as reproduced by the California Commission on Disability Access (Department of General Services) in 'Parking Code Regulations', meeting item 7a, 2020-05-14 (SHA-256 820737fa...e689ea); the Commission's 'A Guide to Accessible Parking for the Construction Industry' (2024-05-15, CBC 2022) cites the same sections. The ICC text of the code was not readable (HTTP 403)",
+      "section": "Secs. 11B-502.6, 11B-502.6.1 to 11B-502.6.3, 11B-502.8, 11B-502.8.1, 11B-502.8.2",
+      "url": "https://www.dgs.ca.gov/-/media/Divisions/CCDA/CCDA-Miscellaneous-Organized/Miscellaneous-Meeting-Items-not-marked/Item-7a-Parking-Code-Regulations-accessible.docx",
+      "quote": "Signs shall be 60 inches (1524 mm) minimum above the finish floor",
+      "applicability": "binding statewide",
+      "confidence": "secondary"
+    },
+    {
+      "id": "parking-wheel-stop-accessible",
+      "topic": "parking",
+      "value": {
+        "rule": "a curb or wheel stop where a parked car would overhang the clear width of an adjacent accessible route"
+      },
+      "unit": "rule",
+      "metricValue": null,
+      "condition": "Accessible spaces and aisles are laid out so parked cars cannot block an adjacent accessible route, and users need not pass behind other spaces; a curb or wheel stop is required where a car would otherwise encroach. No wheel-stop size or setback is given",
+      "source": "California Building Code (Title 24 Part 2) Chapter 11B, CBC 2019 text as reproduced by the California Commission on Disability Access (Department of General Services) in 'Parking Code Regulations', meeting item 7a, 2020-05-14 (SHA-256 820737fa...e689ea); the Commission's 'A Guide to Accessible Parking for the Construction Industry' (2024-05-15, CBC 2022) cites the same sections. The ICC text of the code was not readable (HTTP 403)",
+      "section": "Secs. 11B-502.7, 11B-502.7.1, 11B-502.7.2 and Advisory 11B-502.7",
+      "url": "https://www.dgs.ca.gov/-/media/Divisions/CCDA/CCDA-Miscellaneous-Organized/Miscellaneous-Meeting-Items-not-marked/Item-7a-Parking-Code-Regulations-accessible.docx",
+      "quote": "A curb or wheel stop shall be provided if required",
+      "applicability": "binding statewide",
+      "confidence": "secondary"
+    },
+    {
+      "id": "parking-lot-aisle-width-sf",
+      "topic": "parking",
+      "value": null,
+      "unit": "ft",
+      "metricValue": null,
+      "condition": "Drive aisle width in San Francisco off-street parking lots and garages, per stall angle: the Planning Code sets none (Sec. 155(h) leaves aisles to acceptable standards), and no California code read so far sets one. The game takes aisle widths from surveyed lots (the OSM-mapped stalls and the aerial evidence of the parking plan) and needs a cited source before any fallback value is used",
+      "source": "San Francisco Planning Code",
+      "section": "Sec. 155(h)",
+      "url": "https://codelibrary.amlegal.com/codes/san_francisco/latest/sf_planning/0-0-0-18916",
+      "quote": null,
+      "applicability": "local agency standard",
+      "confidence": "unverified"
+    },
+    {
+      "id": "parking-lot-stall-marking",
+      "topic": "parking",
+      "value": null,
+      "unit": "in",
+      "metricValue": null,
+      "condition": "Stripe width and colour of ordinary off-street stall lines: CA MUTCD Section 3B.27 covers on-street stalls only, and CBC 11B-502.2 requires accessible spaces to be marked to define their width without a line width or colour. Nothing read so far sets the stripe of an ordinary lot stall; take it from survey (reference photos, aerial imagery) or record a deviation",
+      "source": "California MUTCD 2026 Edition Section 3B.27 (on-street scope); CBC Sec. 11B-502.2",
+      "section": "3B.27; 11B-502.2",
+      "url": "https://dot.ca.gov/-/media/dot-media/programs/safety-programs/documents/ca-mutcd/2026/2026-camutcd-2026-3b-a11y.pdf",
+      "quote": null,
+      "applicability": "guidance",
+      "confidence": "unverified"
+    },
+    {
+      "id": "parking-garage-clear-height",
+      "topic": "vertical clearance",
+      "value": null,
+      "unit": "in",
+      "metricValue": null,
+      "condition": "Minimum clear height of a parking garage's floors and ramps for ordinary cars (CBC Section 406, not read: the ICC text returned HTTP 403). Only the accessible-parking minimum (parking-vertical-clearance-accessible) is cited so far",
+      "source": "California Building Code (Title 24 Part 2) Section 406",
+      "section": "Sec. 406 (not read)",
+      "url": "https://codes.iccsafe.org/content/CABC2022P1",
+      "quote": null,
+      "applicability": "binding statewide",
+      "confidence": "unverified"
+    },
+    {
+      "id": "garage-egress-illumination",
+      "topic": "illumination",
+      "value": {
+        "min": 1
+      },
+      "unit": "fc",
+      "metricValue": {
+        "min": 10.764
+      },
+      "condition": "The means of egress serving a room or space, at all times it is occupied: a parking structure's decks, drive aisles and ramps are its occupants' path out (none of Sec. 1008.2's exceptions names Group S-2 or an open parking garage). At least 1 footcandle at the walking surface; the code's parenthetical rounds it to 11 lux, the metric value is the exact conversion. Stairways 10 footcandles while in use (not stored).",
+      "source": "California Building Code (Title 24 Part 2) 2025 edition, effective 2026-01-01, Chapter 10, as reproduced by GoCodebook (page updated 2026-10-24); third-party reproduction, the official CBSC text not read",
+      "section": "Sec. 1008.2 and 1008.2.1",
+      "url": "https://gocodebook.com/library/us/ca/ca-building-code/chapter-10-means-of-egress/section-1008-means-of-egress-illumination",
+      "quote": "not less than 1 footcandle (11 lux) at the walking surface",
+      "applicability": "binding statewide",
+      "confidence": "secondary"
+    }
   ]
 }

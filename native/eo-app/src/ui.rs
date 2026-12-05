@@ -743,6 +743,7 @@ impl Flags {
                 "--no-models" => args.models = false,
                 "--no-kit" => args.kit = false,
                 "--no-shadows" => args.look.shadows = false,
+                "--stable-car-shadows" | "--no-stable-car-shadows" => args.look.stable_car_shadows = s == "--stable-car-shadows",
                 "--no-settings-apply" => {} // read by `settings_apply`
                 "--time-of-day" | "--time" => args.time_of_day = val()?.parse()?,
                 "--weather" => args.look.sky.weather = parse_weather_mode(&val()?)?,
@@ -843,14 +844,20 @@ impl Flags {
                     val()?;
                 }
                 "--low-camera" | "--default-camera" => {}
+                "--no-real-stature" => {} // read by eo-data (stature.rs)
                 "--no-roof-colours" | "--no-roof-contrast" | "--no-roof-parapet" | "--no-roof-patches" | "--no-roof-plant" => {} // main's `roofs_flags`
                 "--no-wall-paint" | "--no-ground-green" | "--no-ground-hills" | "--no-ground-contact" | "--yard-lidar-trees" | "--no-yard-lidar-trees" | "--yard-detail" | "--no-yard-detail" | "--no-yard-plants" | "--no-yard-objects" | "--no-yard-stairs" | "--no-yard-wood" | "--tree-crowns" | "--no-tree-crowns" | "--species-lod" | "--no-species-lod" => {} // main's `roofs_flags`
+                "--lot-surface" | "--no-lot-surface" | "--lot-oil" | "--no-lot-oil" | "--lot-cars" | "--no-lot-cars" | "--garage-structures" | "--no-garage-structures" | "--garage-excavation" | "--no-garage-excavation" | "--garage-lights" | "--no-garage-lights" | "--garage-deck-fill" | "--no-garage-deck-fill" | "--garage-enclosure" | "--no-garage-enclosure" | "--garage-deck-finish" | "--no-garage-deck-finish" | "--garage-floor" | "--no-garage-floor" | "--garage-floor-decals" | "--no-garage-floor-decals" | "--garage-patina" | "--no-garage-patina" | "--garage-arrows" | "--no-garage-arrows" | "--garage-pillars" | "--no-garage-pillars" | "--garage-bays" | "--no-garage-bays" | "--garage-recorded-levels" | "--no-garage-recorded-levels" | "--garage-cores" | "--no-garage-cores" | "--garage-ceiling" | "--no-garage-ceiling" | "--kerb-stalls" | "--no-kerb-stalls" => {} // main: the car parks and garages
                 s if eo_landmarks::suspension::SWITCHES.contains(&s) => {} // eo_landmarks::suspension::features
                 s if eo_render::cc0::SET_A_FLAGS.contains(&s) => {} // the CC0 set A uses (models.rs, eo-landmarks rocks::scan)
                 "--no-external" => {} // main's `external_flag`
                 "--no-dolores-park" | "--no-dolores-landmarks" | "--no-dolores-foliage" | "--no-lawn-blades" | "--no-dolores-life" | "--dolores-optics" | "--no-dolores-optics" => {} // Mission Dolores Park 1:1
                 "--lounge" | "--no-lounge" => args.lounge_motions = s == "--lounge",
                 flag if crate::kit_look_switch(flag) => {} // `--stucco-variety`, `--wall-palette-v2`
+                "--cc0-4k" | "--no-cc0-4k" => {} // main's `cc0_res_flags`
+                "--cc0-res" => {
+                    val()?;
+                }
                 other => anyhow::bail!("unknown argument {other} with --ui (see native/eo-app/src/ui.rs)"),
             }
         }
@@ -1062,6 +1069,7 @@ fn default_args() -> Args {
         npc: crate::quality::NpcLifeOptions::OFF,
         pigeons: false,
         animal_sounds: true,
+        player_dna: None,
         supermarket: false,
         audio_cues: false, // `--audio-cues`
     }
@@ -2485,10 +2493,11 @@ mod tests {
 
     #[test]
     fn the_kit_look_switches_parse_with_ui() {
-        // `--stucco-variety` / `--wall-palette-v2` (main.rs kit_look_switch); the `--no-` forms
-        // leave the process-wide switches at their default for the other tests
+        // `--stucco-variety` / `--wall-palette-v2` / `--stucco-storey-heights` / `--real-doors` /
+        // `--front-walk-floor` / `--row-front-floor` / `--front-yards` (main.rs kit_look_switch);
+        // these forms leave the process-wide switches at their default for the other tests
         let base = args(&["--ui"], None);
-        assert!(same(&args(&["--ui", "--no-stucco-variety", "--no-wall-palette-v2"], None), &base));
+        assert!(same(&args(&["--ui", "--no-stucco-variety", "--no-wall-palette-v2", "--stucco-storey-heights", "--real-doors", "--front-walk-floor", "--row-front-floor", "--front-yards"], None), &base));
     }
 
     /// (`--shop-patrons`) the `--ui` line takes it and its `--no-` form; off by default.
@@ -2565,5 +2574,13 @@ mod tests {
         let live_med = live_look(&med, &scaled.look);
         assert!((live_med.sky.render_scale - 1.0).abs() < 1e-6);
         assert!(!live_med.sky.dof && !live_med.sky.motion_blur);
+    }
+
+    /// (`--stable-car-shadows`) on by default in `--ui`; `--no-stable-car-shadows` restores off.
+    #[test]
+    fn the_ui_line_takes_stable_car_shadows() {
+        assert!(args(&["--ui"], None).look.stable_car_shadows);
+        assert!(!args(&["--ui", "--no-stable-car-shadows"], None).look.stable_car_shadows);
+        assert!(args(&["--ui", "--no-stable-car-shadows", "--stable-car-shadows"], None).look.stable_car_shadows);
     }
 }

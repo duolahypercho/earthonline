@@ -52,6 +52,9 @@ struct WaterU {
     wv_extra: vec4<f32>,
     // x the sea's reach's extra run south (m, stage L5: `wg_reach`); y, z, w 0
     reach: vec4<f32>,
+    // (water-look) the open Pacific's water as the diver sees it (eo-water `dive::Channels::pack`):
+    // c (1/m, w the visibility in m), b, Kd, the radiance looking down, level and up per unit Ed
+    dive: array<vec4<f32>, 6>,
 };
 
 // (iteration 3) the extra field (eo-water extra.rs, RGBA16F; a 1 x 1 zero texel

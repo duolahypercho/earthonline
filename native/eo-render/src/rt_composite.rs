@@ -88,8 +88,9 @@ const HOOK: &str = r#"    // (`--rt-gi`, `--rt-reflect`, `--rt-shadows`; rt_comp
     // (rt_gi_use.wgsl): the indirect diffuse, environment reflection, and direct sun
     // contribution as they reach the colour, what multiplies them on their way there,
     // the environment's class, the screen-space visibility, the roughness, the normal.
-    // Never in the probe pass.
-    if (frame.copy_step.z < 0.5) {
+    // Never in the probe pass, nor under the radiance probe (`EO_LOOK_DEBUG` >= 10:
+    // the composite then discards the zeroed texels and leaves the probe's term alone).
+    if (frame.copy_step.z < 0.5 && look.ao_params.z < 9.5) {
         let rg_fv = 0.04 + 0.96 * pow(1.0 - max(dot(ng, v), 1e-4), 5.0);
         var rg_keep = 1.0 - fog;
         if (glass && m.emissive.w > 0.0) {
@@ -107,11 +108,23 @@ const HOOK: &str = r#"    // (`--rt-gi`, `--rt-reflect`, `--rt-shadows`; rt_comp
         let rg_cc_ind = select(lk_cc_ind * (1.0 - fog), vec3<f32>(0.0), rg_thin);
         let rg_cc_w = select(lk_cc_w * (1.0 - fog), vec3<f32>(0.0), rg_thin);
         let rg_rough = select(min(lk_rt_rough, lk_cc_r), lk_rt_rough, rg_thin || !(glass && m.emissive.w > 0.0));
+// sf:GARAGE_LIGHTS-
         rtg_a = vec4<f32>((indirect_d + bounce) * rg_keep, env_i);
         rtg_b = vec4<f32>(diffuse / LK_PI * (vec3<f32>(1.0) - fss) * s.ao * rg_keep, ao4.a);
         rtg_n = vec4<f32>(normalize(lk_rt_n) * 0.5 + 0.5, select(0.67, 1.0, lk_rt_is_glass));
         rtg_c = vec4<f32>(indirect_s * rg_keep_s + rg_cc_ind, rg_rough);
         rtg_d = vec4<f32>(lk_rt_fss * rg_keep_s + rg_cc_w, clamp(env_i * 0.25, 0.0, 1.0));
+// sf:GARAGE_LIGHTS+
+        // (`--garage-enclosure`) covered garage interiors are not sealed in the simplified far RT
+        // BVH (`kit_near: false`): skip RT reflection/GI replacement inside covered decks (`gl_e < 0.99`)
+        // so pipes, conduits, bollards and lift doors never receive unoccluded `hit_sky` noon sky.
+        let rg_gl_skip = GL_ENCLOSURE && gl_e < 0.99;
+        rtg_a = vec4<f32>(select((indirect_d + bounce) * rg_keep, vec3<f32>(0.0), rg_gl_skip), env_i);
+        rtg_b = vec4<f32>(select(diffuse / LK_PI * (vec3<f32>(1.0) - fss) * s.ao * rg_keep, vec3<f32>(0.0), rg_gl_skip), ao4.a);
+        rtg_n = vec4<f32>(normalize(lk_rt_n) * 0.5 + 0.5, select(0.67, 1.0, lk_rt_is_glass));
+        rtg_c = vec4<f32>(select(indirect_s * rg_keep_s + rg_cc_ind, vec3<f32>(0.0), rg_gl_skip), select(rg_rough, 1.0, rg_gl_skip));
+        rtg_d = vec4<f32>(select(lk_rt_fss * rg_keep_s + rg_cc_w, vec3<f32>(0.0), rg_gl_skip), clamp(env_i * 0.25, 0.0, 1.0));
+// sf:end
 // sf:RT_SHADOWS+
         rtg_k = lk_rt_k;
 // sf:end

@@ -1592,6 +1592,17 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
         pr_yard_item(&s, inst, m.params.w, in.local, in.uv, dlx, dly); // the yards' objects and back stairs (props_yards.wgsl)
     }
 // yd:end
+// cl:on+
+    if (inst.model == PR_CHAIN_FABRIC) {
+        pr_chain_fabric(&s, inst, in.local, in.world, in.clip.xy, dlx, dly); // chain-link fabric (props_lib2 chain_link_models.rs, `--underpass-dressing`)
+    }
+    if (inst.model == PR_CHAIN_SCREEN) {
+        pr_windscreen(&s, inst, in.local, dlx, dly); // its black windscreen
+    }
+    if (inst.model >= PR_CHAIN_FABRIC && inst.model <= PR_CHAIN_SCREEN) {
+        s.ao = s.ao * pr_chain_sky(inst); // the sky past the decks overhead
+    }
+// cl:end
     m.emissive = vec4<f32>(0.0);
 // sl:on+
     // (`--signal-light`) a lens's, a face's or a lit visor's pixel, marked for the bounce (`PR_SL_AO_MARK`).
@@ -2183,33 +2194,39 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
             }
         }
         if ((inst.lamp >> 24u) == PR_TIP_SCALY) {
-            // the flora pass's serpentinite (eo_landmarks::flora TIP_SCALY): a scaly,
-            // sheared fabric, slick polished lens-shaped scales (field guide 4.2), as
-            // cells of noise stretched along a foliation turned by the block's yaw;
-            // each lens its own value and polish, darker seams between, and the
-            // weathered skin buff to rusty brown on the upward faces.
+            // Franciscan serpentinite / coastal bluff rock: matte multi-octave
+            // fractured foliation and mineral grain (avoiding glossy iso-contour
+            // loops that read as cel-shaded Voronoi cobwebs).
             let fw = length(dpx) + length(dpy);
-            let ks = 1.0 - smoothstep(0.03, 0.15, fw);
-            let fol = vec3<f32>(cos(inst.yaw), 0.35, sin(inst.yaw));
-            let p = in.world * 3.0;
-            let along = dot(p, normalize(fol));
-            let q = p - normalize(fol) * along * 0.75;
-            let lens = pr_noise3(q * 1.6 + vec3<f32>(along * 0.4));
-            let seam = smoothstep(0.42, 0.5, lens) * (1.0 - smoothstep(0.5, 0.58, lens));
-            let scale = pr_noise3(q * 0.8 + vec3<f32>(13.0));
-            s.albedo = s.albedo * mix(1.0, (0.85 + 0.3 * scale) * (1.0 - 0.45 * seam), ks);
-            let rust = smoothstep(0.55, 0.8, pr_noise3(in.world * 0.9 + vec3<f32>(3.0))) * clamp(s.n.y, 0.0, 1.0) * 0.55;
-            s.albedo = mix(s.albedo, vec3<f32>(dot(s.albedo, vec3<f32>(0.33))) * vec3<f32>(1.35, 1.05, 0.7), rust);
-            // polished scales: smoother where the lens is whole, rough at the seams.
-            s.rough = mix(s.rough, mix(0.38, 0.8, seam), ks * (1.0 - rust));
+            let ks = 1.0 - smoothstep(0.03, 0.22, fw);
+            let fol = normalize(vec3<f32>(cos(inst.yaw), 0.35, sin(inst.yaw)));
+            let p = in.world * 2.2;
+            let along = dot(p, fol);
+            let q = p - fol * along * 0.62;
+            let warp = vec3<f32>(
+                pr_noise3(in.world * 1.4 + vec3<f32>(2.1, 5.7, 1.3)),
+                pr_noise3(in.world * 1.4 + vec3<f32>(8.3, 1.9, 6.4)),
+                pr_noise3(in.world * 1.4 + vec3<f32>(4.7, 9.1, 3.2)),
+            ) - vec3<f32>(0.5);
+            let f0 = pr_noise3(q * 1.5 + warp * 0.85 + vec3<f32>(along * 0.35));
+            let f1 = pr_noise3(in.world * 5.2 + warp * 1.4 + vec3<f32>(13.0, 4.0, 7.0));
+            let f2 = pr_noise3(in.world * 15.0 + vec3<f32>(3.7, 11.2, 8.9));
+            let grain = 0.52 * f0 + 0.32 * f1 + 0.16 * f2;
+            let fissure = smoothstep(0.72, 0.92, abs(f0 - f1) * 2.1);
+            s.albedo = s.albedo * mix(1.0, (0.82 + 0.34 * grain) * (1.0 - 0.16 * fissure), ks);
+            let rust = smoothstep(0.58, 0.86, pr_noise3(in.world * 0.85 + vec3<f32>(3.0, 7.0, 2.0))) * clamp(s.n.y, 0.0, 1.0) * 0.28;
+            s.albedo = mix(s.albedo, vec3<f32>(dot(s.albedo, vec3<f32>(0.33))) * vec3<f32>(1.18, 1.04, 0.86), rust);
+            // Weathered coastal Franciscan rock stays matte (0.80..0.94 roughness).
+            s.rough = clamp(mix(0.84, 0.94, fissure) + (0.5 - f1) * 0.08, 0.78, 0.96);
         }
         s.albedo = mix(s.albedo, vec3<f32>(dot(s.albedo, vec3<f32>(0.33))) * vec3<f32>(1.05, 1.08, 0.9), stain);
-        let e = 0.04;
-        let gx = pr_noise3((in.world + vec3<f32>(e, 0.0, 0.0)) * 9.0) - pr_noise3(in.world * 9.0);
-        let gy = pr_noise3((in.world + vec3<f32>(0.0, e, 0.0)) * 9.0) - pr_noise3(in.world * 9.0);
-        let gz = pr_noise3((in.world + vec3<f32>(0.0, 0.0, e)) * 9.0) - pr_noise3(in.world * 9.0);
+        let e = 0.035;
+        let n0 = pr_noise3(in.world * 6.5) * 0.65 + pr_noise3(in.world * 19.0) * 0.35;
+        let gx = (pr_noise3((in.world + vec3<f32>(e, 0.0, 0.0)) * 6.5) * 0.65 + pr_noise3((in.world + vec3<f32>(e, 0.0, 0.0)) * 19.0) * 0.35) - n0;
+        let gy = (pr_noise3((in.world + vec3<f32>(0.0, e, 0.0)) * 6.5) * 0.65 + pr_noise3((in.world + vec3<f32>(0.0, e, 0.0)) * 19.0) * 0.35) - n0;
+        let gz = (pr_noise3((in.world + vec3<f32>(0.0, 0.0, e)) * 6.5) * 0.65 + pr_noise3((in.world + vec3<f32>(0.0, 0.0, e)) * 19.0) * 0.35) - n0;
         let grad = vec3<f32>(gx, gy, gz) / e;
-        let bump = normalize(s.n - (grad - s.n * dot(grad, s.n)) * 0.012 * k);
+        let bump = normalize(s.n - (grad - s.n * dot(grad, s.n)) * 0.032 * k);
         if (all(bump == bump)) {
             s.n = bump;
         }

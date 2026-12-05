@@ -203,6 +203,13 @@ fn vs(
         pos.x += color.a * (0.045 * sin(clock + phase) + 0.020 * sin(clock * 2.0 - phase));
         pos.z += color.a * 0.032 * cos(clock + phase * 0.7);
     }
+// sf:ESCALATORS+
+    // (`--subway`) a running escalator's step (a deck part tagged in its spare normal byte, escalators.rs) runs
+    // along its belt on the sky clock
+    if (((o.kind & 255u) == 9u || (o.kind & 255u) == 10u) && abs(normal.w - ESC_TAG) < 0.004) {
+        pos = esc_move(pos, skyu.wet.w);
+    }
+// sf:end
     out.clip = frame.view_proj * vec4<f32>(pos, 1.0);
     out.world = pos;
     // Vertex colours are authored as sRGB bytes; light in linear.
@@ -278,6 +285,14 @@ fn vs(
         out.ft = unpack2x16float(pack4x8unorm(color));
         out.color = vec3<f32>(1.0);
         out.aux.x = 255.0;
+    }
+// sf:end
+// sf:STATION+
+    // (`--subway-art`, eo-app station.rs) the station's Cycles light pass, encoded E = sqrt(L / (1 + L))
+    // per channel: decoded per vertex, so the light (not its code) interpolates across the triangle.
+    if (kind == 4u && abs(normal.w * 127.0 - ST_BAKED_W) < 0.5) {
+        let e = min(color.rgb, vec3<f32>(0.998));
+        out.color = e * e / (vec3<f32>(1.0) - e * e);
     }
 // sf:end
     if (kind == 5u) {
@@ -1821,6 +1836,186 @@ fn measured_wall_light(chart: vec3<f32>) -> vec3<f32> {
     return mix(clear,overcast,look.wall_sample.z)+wall_light_row(chart,7.);
 }
 
+// sf:STATION+
+// (`--subway-art`, eo-app station.rs) The station model's baked light: a model vertex whose normal w
+// byte is `ST_BAKED_W` carries the Cycles diffuse light pass (direct + indirect, its 743 tube lamps;
+// scripts/blender-subway/build_embarcadero.py `export_station`) in its colour, decoded in `vs`.
+const ST_BAKED_W: f32 = 24.0;
+// The surroundings a glossy station surface mirrors where the screen trace finds nothing, as a share
+// of the light it receives: about the mean albedo round it in the bake (marble 0.42, track wall 0.42,
+// ceilings 0.12-0.46, track bed 0.09). INFERRED.
+const ST_ENV_SHARE: f32 = 0.35;
+
+fn st_baked(in: VOut) -> bool {
+    return (objects[in.object].kind & 255u) == 4u && abs(in.aux.y * 127.0 - ST_BAKED_W) < 0.5;
+}
+
+// A station surface lit by its bake alone, as a bore by its lamps (structures.wgsl `sx_bore_light_at`):
+// no sun, sky, probes or screen GI reach it underground. `light` is the pass in the rig's units (the
+// house's bakes' too): Cycles' diffuse pass is the light a white diffuser sends, so albedo x light.
+fn st_baked_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, light: vec3<f32>, dpx: vec3<f32>, dpy: vec3<f32>) -> vec4<f32> {
+    var s = s_in;
+    var n = s.n;
+    var rough = clamp(s.rough, 0.03, 1.0);
+    let ua = vec3<f32>(ST_AXIS.x, 0.0, ST_AXIS.y);
+    let wa = vec3<f32>(-ST_AXIS.y, 0.0, ST_AXIS.x);
+    let fw = length(dpx) + length(dpy);
+    // ADA 705.1 yellow platform-edge tactile warning strip: 60 mm truncated dome bumps, dark inter-dome grime,
+    // and subtle foot-traffic wear along the platform edge.
+    if (s.metal < 0.1 && s.alpha > 0.95 && n.y > 0.7 && s.albedo.r > 0.60 && s.albedo.g > 0.30 && s.albedo.b < 0.12) {
+        let p = vec2<f32>(dot(world, ua), dot(world, wa));
+        let cell = (fract(p / 0.06) - 0.5) * 0.06;
+        let d = length(cell);
+        let keep = 1.0 - smoothstep(0.008, 0.024, fw);
+        let e = max(fw * 0.6, 0.0012);
+        let dome = 1.0 - smoothstep(0.012 - e, 0.015 + e, d);
+        let shoulder = smoothstep(0.009, 0.013, d) * (1.0 - smoothstep(0.013, 0.0165 + e, d));
+        let grime = st_noise(p * 1.4 + vec2<f32>(4.1, 7.3));
+        let edge_wear = 0.88 + 0.14 * st_noise(p * 0.55 + vec2<f32>(1.7, 9.2));
+        let dome_k = mix(0.60 + 0.12 * grime, 1.05, dome);
+        s.albedo = s.albedo * mix(0.84 + 0.08 * grime, dome_k, keep) * edge_wear;
+        rough = clamp(mix(0.78, mix(0.86, 0.58, dome), keep), 0.45, 0.94);
+        let dir = cell / max(d, 1e-5);
+        n = normalize(n + (ua * dir.x + wa * dir.y) * (0.45 * shoulder * keep));
+    }
+    // Brushed 304 stainless station hardware (fare gates, ticket kiosks, agent booth, elevator framing,
+    // balustrade stanchions, fluted trash bins, island benches): multi-scale #4 directional brushed grain +
+    // analytical anisotropic GGX specular from the station's periodic overhead fluorescent troughs (3.0 m bay pitch
+    // along ST_AXIS) + directional horizon-to-ceiling reflection contrast + floor contact AO. Zero SSR blotches!
+    let along_st = dot(world, ua);
+    let across_st = dot(world, wa);
+    let dy_lvl = min(abs(world.y - (-4.809)), min(abs(world.y - (-11.413)), abs(world.y - (-17.986))));
+    let floor_contact = select(1.0, 0.44 + 0.56 * smoothstep(0.0, 0.16, dy_lvl), abs(n.y) < 0.75);
+    s.ao = s.ao * floor_contact;
+    var st_spec = vec3<f32>(0.0);
+    if (s.metal > 0.5 && s.alpha > 0.95) {
+        rough = max(rough, 0.28);
+        let u_m = along_st + across_st;
+        let fine_g = (st_noise(vec2<f32>(u_m / 0.0025, world.y / 0.16)) - 0.5) * (1.0 - smoothstep(0.0012, 0.006, fw));
+        let mid_g  = (st_noise(vec2<f32>(u_m / 0.014,  world.y / 0.45)) - 0.5) * (1.0 - smoothstep(0.006, 0.028, fw));
+        let panel_mottle = st_noise(vec2<f32>(u_m * 0.55, world.y * 0.55) + vec2<f32>(3.7, 8.1)) - 0.5;
+        let grain_sum = 0.50 * fine_g + 0.35 * mid_g + 0.15 * panel_mottle;
+        s.albedo = s.albedo * (1.0 + 0.12 * grain_sum);
+        rough = clamp(rough + 0.07 * grain_sum, 0.24, 0.54);
+        // Analytical anisotropic overhead fluorescent trough specular (nearest 3.0 m ceiling luminaire bay):
+        // rolls genuine bright metallic sheen across curved trash bins, fare gates, kiosks, booth & balusters.
+        let bay_u = (floor(along_st / 3.0) + 0.5) * 3.0;
+        let ceil_dy = select(2.65, 2.25, world.y > -7.5);
+        let l_dir = normalize(ua * (bay_u - along_st) + vec3<f32>(0.0, ceil_dy, 0.0) + v * 0.55);
+        let h_dir = normalize(l_dir + v);
+        let ndotl = max(dot(n, l_dir), 0.0);
+        let ndoth = max(dot(n, h_dir), 0.0);
+        let t_up = normalize(select(vec3<f32>(0.0, 1.0, 0.0), ua, abs(n.y) > 0.85));
+        let b_ax = normalize(cross(n, t_up));
+        let t_ax = normalize(cross(b_ax, n));
+        let ax = 0.11;
+        let ay = clamp(rough * 0.90, 0.22, 0.46);
+        let hx = dot(h_dir, t_ax) / ax;
+        let hy = dot(h_dir, b_ax) / ay;
+        let denom = hx * hx + hy * hy + ndoth * ndoth;
+        let d_aniso = 1.0 / (3.14159265 * ax * ay * denom * denom + 1e-4);
+        let l_f0 = mix(vec3<f32>(0.04), s.albedo, s.metal);
+        let lh = max(dot(l_dir, h_dir), 0.0);
+        let fr_s = l_f0 + (vec3<f32>(1.0) - l_f0) * pow(1.0 - lh, 5.0);
+        let trough_light = max(light, vec3<f32>(0.42, 0.41, 0.39)) * vec3<f32>(1.04, 1.01, 0.96);
+        st_spec = trough_light * fr_s * (d_aniso * 0.24 * (0.25 + 0.75 * ndotl)) * s.ao;
+    }
+    // Subtle vertical precast weathering on lower track walls so precast panels read architectural, never drywall.
+    if (s.metal < 0.1 && s.alpha > 0.95 && abs(n.y) < 0.35 && world.y < -8.0 && s.albedo.r > 0.42) {
+        let streak = st_noise(vec2<f32>(along_st * 1.4 + 2.3, world.y * 0.28 + 5.1));
+        let low_w = 1.0 - smoothstep(0.0, 2.2, dy_lvl);
+        s.albedo = s.albedo * (0.94 + 0.10 * streak) * (1.0 - 0.14 * low_w * streak);
+    }
+    let diffuse = s.albedo * (1.0 - s.metal);
+    let f0 = mix(vec3<f32>(0.04), s.albedo, s.metal);
+    let nv = max(dot(n, v), 1e-4);
+    let dfg = lk_dfg(nv, rough);
+    let fss = f0 * dfg.x + vec3<f32>(dfg.y);
+    var lit = diffuse * light * (vec3<f32>(1.0) - fss) * s.ao + st_spec;
+    // True metallic station room reflection: darker floor reflection below horizon, bright periodic overhead
+    // fluorescent tube reflections above horizon, and warm/cool lateral wall contrast so vertical brushed
+    // stainless panels exhibit genuine metallic sheen instead of flat matte grey.
+    let refl = reflect(-v, n);
+    let dielectric_env = light * mix(ST_ENV_SHARE * 0.62, ST_ENV_SHARE * 1.48, smoothstep(-0.55, 0.65, refl.y));
+    let metal_base = max(light, vec3<f32>(0.34, 0.33, 0.32));
+    let tube_band = 0.5 + 0.5 * cos(dot(refl, ua) * 9.0 + along_st * 2.094);
+    let lateral_var = 0.62 + 0.64 * smoothstep(-0.62, 0.62, dot(refl, wa));
+    let floor_to_ceil = mix(0.24, 1.62, smoothstep(-0.46, 0.40, refl.y));
+    let overhead_tubes = (0.58 + 0.85 * tube_band) * pow(max(refl.y, 0.0), 1.7) * vec3<f32>(1.05, 1.02, 0.96);
+    let metal_env = metal_base * (floor_to_ceil * lateral_var + overhead_tubes);
+    let env_grad = mix(dielectric_env, metal_env, smoothstep(0.30, 0.70, s.metal));
+    // Gate screen-space reflections cleanly by roughness and metalness to eliminate jagged mirror-white SSR blotches
+    // on brushed stainless fare gates, ticket machines, stair rails, and the agent booth.
+    let ssr_w = (1.0 - smoothstep(0.10, 0.34, rough)) * select(1.0, 0.18, s.metal > 0.5) * select(1.0, 0.35, s.alpha < 0.95);
+    var ssr = vec4<f32>(0.0);
+    if (ssr_w > 0.01) {
+        ssr = sky_ssr(world, n, v, rough);
+        ssr = vec4<f32>(min(ssr.rgb, light * 2.0 + vec3<f32>(0.45)), ssr.a * ssr_w);
+    }
+    lit = lit + sky_sr_spec(env_grad, ssr, fss, s.ao);
+    // the tubes, signs, screens, and backlit textured photo lightboxes (modulate emission by CC0 photo albedo when textured).
+    let tex_emit = select(m.emissive.rgb, m.emissive.rgb * clamp(s.albedo / max(m.base.rgb, vec3<f32>(0.04)), vec3<f32>(0.0), vec3<f32>(4.0)), any(m.emissive.rgb > vec3<f32>(0.001)) && any(abs(s.albedo - m.base.rgb) > vec3<f32>(0.005)));
+    lit = lit + tex_emit;
+    // Tempered architectural balustrade & elevator shaft glass: physical Fresnel grazing visibility from both sides.
+    let out_a = select(s.alpha, clamp(s.alpha + 0.36 * pow(1.0 - nv, 3.0), 0.22, 0.88), s.alpha < 0.95);
+    return vec4<f32>(lit, out_a);
+}
+
+// A station surface from the CC0 sets (station.rs `st_tex`), as the look-dev's material draws it: the scan in the
+// station's frame (along the box, across it, up: tiles square to the walls), scaled to the material's mean albedo,
+// pulled toward it (`flatten`) and desaturated as there; each tile its own tone and its own patch of the scan; the
+// joints between tiles, filtered over the pixel's footprint; the scan's roughness and normal. An untextured
+// material, or the sets not resident (or not downloaded): the material's own factors, as before.
+fn st_textured(s: ptr<function, Surface>, mi: u32, world: vec3<f32>, n: vec3<f32>, dpx: vec3<f32>, dpy: vec3<f32>) {
+    let t = st_tex(mi);
+    if (t.layer < 0 || !cc0_on(CC0_RUN_ON)) {
+        return;
+    }
+    let ua = vec3<f32>(ST_AXIS.x, 0.0, ST_AXIS.y);
+    let wa = vec3<f32>(-ST_AXIS.y, 0.0, ST_AXIS.x);
+    let an = vec3<f32>(abs(dot(n, ua)), abs(n.y), abs(dot(n, wa)));
+    var ta = ua;
+    var tb = wa;
+    if (an.y < max(an.x, an.z)) {
+        // a wall: along it and up
+        tb = vec3<f32>(0.0, 1.0, 0.0);
+        if (an.x > an.z) {
+            ta = wa;
+        }
+    }
+    let p = vec2<f32>(dot(world, ta), dot(world, tb));
+    let gp = vec2<f32>(dot(dpx, ta), dot(dpx, tb));
+    let gq = vec2<f32>(dot(dpy, ta), dot(dpy, tb));
+    var uv = p * t.inv_m;
+    if (t.shift.x > 0.0) {
+        let cell = floor(p / t.shift);
+        uv = uv + vec2<f32>(st_hash(cell), st_hash(cell + vec2<f32>(17.3, 5.1))) * vec2<f32>(13.7, 7.3);
+    }
+    let tap = cc0_tap(uv, gp * t.inv_m, gq * t.inv_m, t.layer);
+    var c = tap.alb.rgb * (t.albedo / max(cc0_lmean(t.layer).rgb, vec3<f32>(1e-3)));
+    c = mix(c, t.albedo, t.flatten);
+    c = mix(vec3<f32>(dot(c, vec3<f32>(0.2126, 0.7152, 0.0722))), c, t.saturation);
+    if (t.tone.x > 0.0) {
+        c = c * mix(t.tone.z, 1.0, st_hash(floor(p / t.tone.xy) + vec2<f32>(3.1, 9.7)));
+    }
+    if (t.joints.z > 0.0) {
+        // the distance to the nearest joint's centre line (m) against its half width, over the pixel's footprint
+        let e = abs(fract(p / t.joints.xy + 0.5) - 0.5) * t.joints.xy;
+        let fw = max(abs(gp) + abs(gq), vec2<f32>(1e-4));
+        let k = vec2<f32>(1.0) - smoothstep(-fw, fw, e - vec2<f32>(t.joints.z * 0.5));
+        c = mix(c, t.joint_colour, max(k.x, k.y));
+    }
+    (*s).albedo = c;
+    if (t.rough.y > 0.0) {
+        (*s).rough = clamp(t.rough.x + t.rough.y * tap.rough, 0.02, 1.0);
+    }
+    if (t.normal > 0.0) {
+        (*s).n = normalize(n + (ta * tap.n.x + tb * tap.n.y) * t.normal);
+    }
+    (*s).ao = (*s).ao * mix(1.0, tap.ao, 0.5);
+}
+// sf:end
+
 fn shade(in: VOut) -> vec4<f32> {
     var m = materials[in.material];
     let ft_du = vec2<f32>(dpdx(in.ft.x), dpdy(in.ft.x));
@@ -1955,6 +2150,11 @@ fn shade(in: VOut) -> vec4<f32> {
     let house_finish = SF_HOUSE && (objects[in.object].kind & 255u) == 4u && in.aux.y > 0.49;
     let interior_transfer = house_finish && in.aux.y > 64.5 / 127.0;
     var vcol = select(in.color, vec3<f32>(1.0), house_finish);
+// sf:STATION+
+    if (st_baked(in)) {
+        vcol = vec3<f32>(1.0); // (`--subway-art`) the colour is the station's light, not a tint
+    }
+// sf:end
     if (LM_GG_NET && (m.flags & F_BLEND) != 0u && m.thin_absorption == -5.) {
         let tangent = normalize(in.color.rg * 2. - 1.);
         let across = vec2<f32>(-tangent.y, tangent.x);
@@ -2005,7 +2205,7 @@ fn shade(in: VOut) -> vec4<f32> {
                 * (1.0 + (fleck - 0.5) * 0.9 * fleck_weight);
             s.rough = 0.91;
         }
-        if (CITY_CLASS == CITY_ALL && (paint_kind == 7u || paint_kind == 11u)) {
+        if (CITY_CLASS == CITY_ALL && (paint_kind == 7u || paint_kind == 11u) && lm_kind(m.flags) == 0u) {
             s = street_paint_surface(in, m, n, dpx, dpy, paint_kind);
         }
     }
@@ -2094,14 +2294,21 @@ fn shade(in: VOut) -> vec4<f32> {
         nt_bare(&s, nb_w, in.world, n, dpx, dpy); // (`--bare-ground`) gravel, fines and weeds; a revetment's rock (landmarks_surface.wgsl)
     }
 // sf:end
+// sf:NATURAL_GROUND+
+    if (cc0_plain || gg3_ground) {
+        ng_ground(&s, in.world, n, dpx, dpy, vcol, in.aux, gg3_ground); // (`--natural-ground`) wild grass, scrub, wood and trails as a canopy (terrain_cover.wgsl)
+    }
+// sf:end
     if (LM_GG_SURFACES && cc0_terrain && textureNumLayers(street_albedo) == 3u && in.world.y > LM_SEA_LEVEL_Y) {
         let p = in.world.xz;
         let wide = marin_image(s.albedo, LM_MARIN_WIDE, 0., p, dpx.xz, dpy.xz);
         s.albedo = marin_image(wide, LM_MARIN_FINE, 0.5, p, dpx.xz, dpy.xz);
     }
+    var lm_road_or_marking = false;
     if ((CITY_CLASS == CITY_ALL || CITY_CLASS == CITY_LANDMARK) && lm_kind(m.flags) != 0u) { // (the landmark class's own pipeline, or the one pipeline)
         let gate_deck = LM_GG_APPROACH && lm_kind(m.flags) == 2u && lm_is_gg(in.world);
         if (gate_deck && n.y > 0.8 && distance(in.color, LM_GG_PAVEMENT) < 0.0001) {
+            lm_road_or_marking = true;
             // The steel roadway has an epoxy-asphalt wearing course. Use the
             // city's asphalt scans, without projecting street furniture decals onto the deck.
             let scan = lm_gate_pavement(in.world.xz, dpx.xz, dpy.xz);
@@ -2147,6 +2354,7 @@ fn shade(in: VOut) -> vec4<f32> {
                 sky_wet_street(&s, in.world, n, -1., true);
             }
         } else if (LM_BAY_PAVEMENT && abs(in.aux.y * 127. + 64.) < 0.1 && !lm_is_gg(in.world)) {
+            lm_road_or_marking = true;
             // Caltrans identifies the wearing course on both western decks as
             // polyester concrete. Only the exposed road receives rainfall.
             bridge_polyester_concrete(&s, in.world.xz, dpx.xz, dpy.xz, n);
@@ -2161,6 +2369,7 @@ fn shade(in: VOut) -> vec4<f32> {
         } else if (LM_BRIDGE_MARKINGS && (lm_kind(m.flags) == 1u || lm_kind(m.flags) == 2u)
                 && (!lm_is_gg(in.world) || distance(in.color, LM_GG_PAVEMENT) > 0.0001)
                 && in.aux.y >= 31.5/127. && in.aux.y <= 52.5/127.) {
+            lm_road_or_marking = true;
             // Authored white and yellow marking quads share the streets' scan
             // of worn marking paint. The offset keeps unmarked vertices at zero.
             let across = clamp((in.aux.y * 127. - 32.) / 20., 0., 1.);
@@ -2179,6 +2388,9 @@ fn shade(in: VOut) -> vec4<f32> {
             rm_emit += lm_bridge_bounce(in.world, n, s.albedo, s.ao);
         } else {
             lm_surface(&s, m, in.world, n, dpx, dpy, in.color.r);
+// sf:LIFT_CAR+
+            lift_surface(&s, m, in.world, in.color, in.aux, n, dpx, dpy); // a lift car's finishes, in its frame (lift_car.wgsl)
+// sf:end
             if (gate_deck && distance(in.color, LM_GG_MEDIAN) < 0.0001) {
                 // Pinned units remain physically continuous. Fade the recessed
                 // joint before its repeating pitch is narrower than two pixels.
@@ -2206,6 +2418,11 @@ fn shade(in: VOut) -> vec4<f32> {
             lm_wet_ground(&s, in.world); // the wet margin at the waterline (beach-surface.js)
         }
     }
+// sf:ESCALATORS+
+    if (((objects[in.object].kind & 255u) == 9u || (objects[in.object].kind & 255u) == 10u) && abs(in.aux.y - ESC_TAG) < 0.004) {
+        esc_step_finish(&s, in.world, n, dpx, dpy);
+    }
+// sf:end
     if (SF_PARK_AERIAL_GROUND && (park_ground || surveyed_park_ground)) {
         let cover = select(in.aux.y, clamp((-127.0*in.aux.y-1.0)/126.0,0.0,1.0), surveyed_park_ground);
         park_aerial_soil(&s,in.world,n,dpx,dpy,cover);
@@ -2222,8 +2439,8 @@ fn shade(in: VOut) -> vec4<f32> {
     if (cc0_sand) {
         cc0_beach(&s, in.world, n, dpx, dpy, in.aux.x / 1.5 - 64.0); // the dry and damp sand scans under lm_beach's bands
     }
-    // an open space's paving, sand or concrete: the scan's detail around its vertex colour.
-    if ((m.flags & F_VERTEX_COLOUR) != 0u && (objects[in.object].kind & 255u) != 1u) {
+    // Bridges, landmarks, open spaces, and tagged structures: 4K CC0 PBR detail around their vertex/surface colour.
+    if ((m.flags & F_VERTEX_COLOUR) != 0u && (objects[in.object].kind & 255u) != 1u && !lm_road_or_marking) {
         let vc_hit = cc0_surface(&s, m, in.material, in.world, n, dpx, dpy, s.albedo, in.object, true);
     }
     // a finish drawn from the scanned facade atlas (`atlasId`): the JS
@@ -2805,7 +3022,7 @@ fn shade(in: VOut) -> vec4<f32> {
     // surface, so nothing runs without it. One shop lookup a fragment (`fc_lit`).
     var fc = FcGlow();
     var fc_on = false;
-    if (SF_FACADE_CLUTTER && kit_object && (m.flags & F_GLASS) == 0u && in.aux.y > 0.49 && (fa_run() & 256u) == 0u) {
+    if (SF_FACADE_CLUTTER && kit_object && (m.flags & F_GLASS) == 0u && in.aux.y > 0.5 && (fa_run() & 256u) == 0u) {
         fc = fc_glow(s.albedo, in.aux.y, in.world, in.normal);
         fc_on = true;
     }
@@ -2816,6 +3033,13 @@ fn shade(in: VOut) -> vec4<f32> {
     if (fc_on) {
         rm_emit = rm_emit + fc.emit * fc_lit(fc.q, fc.n, fc.roll) * select(1.0, FC_CINE_SIGN_GAIN, SF_CINEMATIC && sky_on(skyu.flags.x, SKY_CINEMATIC)) * lk_practical_gain(); // (`--night-photometry`: the signs' gain)
     }
+// sf:GARAGE_LIGHTS+
+    // (`--garage-lights`) a garage luminaire's lens (code `GL_CODE` in the normal's w byte,
+    // garage_lights.rs): lit at all hours, at its lens's luminance in this frame's units
+    if (kit_object && abs(in.aux.y * 127.0 - GL_CODE) < 0.5) {
+        rm_emit = rm_emit + GL_RGB * (GL_LENS_NIT * gl_units());
+    }
+// sf:end
     if (house_bit(objects[in.object].kind, GRAVEL_BIT)) {
         // Granitic fines and larger chips share one world-space surface across
         // the authored bed and the site mesh. Fade subpixel grain at distance.
@@ -3271,6 +3495,84 @@ fn shade(in: VOut) -> vec4<f32> {
                 s.ao = s.ao * (in.aux.x / 254.0);
             }
             s.ao = s.ao * deck_player_occlusion(in.world, n);
+            if ((m.flags & F_VERTEX_COLOUR) != 0u && cc0_on(CC0_RUN_GROUND) && (in.material * 4u) < arrayLength(&cc0_mats)) {
+                let acc_tag = i32(round(cc0_mats[in.material * 4u].y));
+                let acc_fw = max(length(dpx), length(dpy));
+                if (acc_tag == -10) {
+                    // Street-well cool-silver brushed 304 stainless balustrades, divider bollards, and flush etched comb plates
+                    let is_dark_trim = dot(s.albedo, vec3<f32>(0.2126, 0.7152, 0.0722)) < 0.25;
+                    let silver_base = select(vec3<f32>(0.78, 0.80, 0.83), vec3<f32>(0.34, 0.36, 0.39), is_dark_trim);
+                    var on_comb_plate = false;
+// sf:ESCALATORS+
+                    if (n.y > 0.72) {
+                        for (var ei = 0u; ei < ESC_N; ei = ei + 1u) {
+                            let eb = esc_belt(ei);
+                            let ed = in.world.xz - eb.p;
+                            let es = dot(ed, eb.u);
+                            let ex = -ed.x * eb.u.y + ed.y * eb.u.x;
+                            if (es >= -0.2 && es <= eb.s1 + 1.5 && abs(ex - eb.x) <= eb.half + 0.15 && (abs(in.world.y - eb.top_y) < 0.08 || abs(in.world.y - eb.floor_y) < 0.08)) {
+                                on_comb_plate = true;
+                                break;
+                            }
+                        }
+                    }
+// sf:end
+                    if (on_comb_plate) {
+                        let keep_p = 1.0 - smoothstep(0.004, 0.022, acc_fw);
+                        let u_p = in.world.x * 0.7071068 + in.world.z * 0.7071068;
+                        let v_p = -in.world.x * 0.7071068 + in.world.z * 0.7071068;
+                        let d1 = abs(fract(u_p / 0.028) - 0.5);
+                        let d2 = abs(fract(v_p / 0.028) - 0.5);
+                        let lug = (1.0 - smoothstep(0.09, 0.24, min(d1, d2))) * keep_p;
+                        let scuff = st_noise(in.world.xz * 1.9 + vec2<f32>(3.1, 7.4));
+                        s.albedo = mix(s.albedo, silver_base, 0.78) * (0.82 + 0.14 * scuff + 0.22 * lug);
+                        s.rough = clamp(0.36 - 0.14 * lug + 0.10 * (scuff - 0.5), 0.18, 0.52);
+                        s.metal = clamp(0.76 + 0.16 * lug, 0.68, 0.92);
+                    } else {
+                        let keep_b = 1.0 - smoothstep(0.003, 0.018, acc_fw);
+                        let along_b = in.world.x * 0.7071068 + in.world.z * 0.7071068;
+                        let brush = (st_noise(vec2<f32>(along_b / 0.008, in.world.y / 0.22)) - 0.5) * keep_b;
+                        let mottle = st_noise(vec2<f32>(along_b * 1.2, in.world.y * 1.2) + vec2<f32>(5.2, 1.9)) - 0.5;
+                        s.albedo = mix(s.albedo, silver_base, 0.78) * (0.96 + 0.15 * brush + 0.08 * mottle);
+                        s.rough = clamp(0.25 + 0.09 * brush + 0.06 * mottle, 0.16, 0.42);
+                        s.metal = 0.86;
+                    }
+                } else if (acc_tag == -11 && n.y > 0.72) {
+                    // Street-well broom-finished concrete landing & steps with clean rectilinear expansion joints aligned
+                    // strictly to the well/escalator axis (zero 45-degree diagonal X-seams).
+                    var w_u = vec2<f32>(0.7071068, -0.7071068);
+                    var w_p = vec2<f32>(0.0, 0.0);
+// sf:ESCALATORS+
+                    var best_ed = 1.0e9;
+                    for (var ei = 0u; ei < ESC_N; ei = ei + 1u) {
+                        let eb = esc_belt(ei);
+                        let ed = in.world.xz - eb.p;
+                        let es = dot(ed, eb.u);
+                        let ex = -ed.x * eb.u.y + ed.y * eb.u.x;
+                        let dist2 = ed.x * ed.x + ed.y * ed.y;
+                        if (es >= -2.0 && es <= eb.s1 + 4.0 && abs(ex) <= 4.0 && dist2 < best_ed) {
+                            best_ed = dist2;
+                            w_u = eb.u;
+                            w_p = eb.p;
+                        }
+                    }
+// sf:end
+                    let w_r = vec2<f32>(-w_u.y, w_u.x);
+                    let rel_w = in.world.xz - w_p;
+                    let s_w = dot(rel_w, w_u);
+                    let x_w = dot(rel_w, w_r);
+                    let keep_j = 1.0 - smoothstep(0.004, 0.024, acc_fw);
+                    let js = abs(fract((s_w + 0.55) / 1.15) - 0.5) * 1.15;
+                    let jx = abs(fract((x_w + 0.55) / 1.15) - 0.5) * 1.15;
+                    let joint_d = min(js, jx);
+                    let joint = (1.0 - smoothstep(0.0025, 0.0065 + acc_fw * 0.5, joint_d)) * keep_j;
+                    let slab_id = floor((s_w + 0.55) / 1.15) * 13.7 + floor((x_w + 0.55) / 1.15) * 29.3;
+                    let slab_var = 0.96 + 0.07 * st_noise(vec2<f32>(slab_id, 4.1));
+                    let broom = (st_noise(vec2<f32>(s_w * 42.0, x_w * 6.0)) - 0.5) * (1.0 - smoothstep(0.003, 0.016, acc_fw));
+                    s.albedo = s.albedo * slab_var * (1.0 + 0.07 * broom) * (1.0 - 0.34 * joint);
+                    s.rough = clamp(s.rough + 0.08 * joint - 0.04 * broom, 0.65, 0.95);
+                }
+            }
         }
         if (SF_DOLORES_OPTICS && (lm_kind == 9u || lm_kind == 10u)) {
             // (`--dolores-optics`) Curated PBR material micro-detail for Mission Dolores Park &
@@ -3367,6 +3669,13 @@ fn shade(in: VOut) -> vec4<f32> {
         }
 
         // Lighting, shadows and fog: the JS game's light rig (look_light.wgsl).
+// sf:STATION+
+        if (st_baked(in)) {
+            var st_s = s;
+            st_textured(&st_s, in.material, in.world, n, dpx, dpy); // (`--subway-art`) the station's CC0 textures
+            return st_baked_light(st_s, m, v, in.world, in.color, dpx, dpy); // its bake
+        }
+// sf:end
         if (sx_in_bore(in.object)) {
             n_light = n;
             use_bore = true; // a tunnel bore's paint and luminaire (structures.wgsl)

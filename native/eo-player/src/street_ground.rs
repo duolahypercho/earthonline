@@ -34,6 +34,10 @@
 //! `eo_structures::build_joined`: junction mouths for the structure legs,
 //! capped and raised stubs); a host and its server must build the same way.
 //!
+//! * with `extra_cuts` (`with_extra_cuts`: the parking garages' excavations,
+//!   `--garage-structures`), `terrain_cut` and `terrain_cuts_in` answer them
+//!   too, as the tunnels' (the heightfield leaves their cells out).
+//!
 //! Without it (or with an empty world) every tile and query is as before.
 
 use std::sync::Arc;
@@ -48,13 +52,21 @@ pub struct StreetGround {
     pub world: Arc<StreetWorld>,
     /// The grade-separated roads over and under it, when built (`--structures`).
     pub structures: Option<Arc<StructureWorld>>,
+    /// Terrain cuts from elsewhere (the garages' excavations; none by default).
+    pub extra_cuts: Option<Arc<eo_structures::cut_ground::CutIndex>>,
 }
 
 impl StreetGround {
     /// The ground over a street world a host already has, with its
     /// grade-separated roads when it has them.
     pub fn new(world: Arc<StreetWorld>, structures: Option<Arc<StructureWorld>>) -> Self {
-        Self { world, structures }
+        Self { world, structures, extra_cuts: None }
+    }
+
+    /// The same ground with `cuts` cut out of it as well (empty: none).
+    pub fn with_extra_cuts(mut self, cuts: Arc<eo_structures::cut_ground::CutIndex>) -> Self {
+        self.extra_cuts = Some(cuts).filter(|c| !c.is_empty());
+        self
     }
 
     /// Build the street world as eo-app/src/streets.rs does (for tests and tools), without structures.
@@ -147,10 +159,19 @@ impl GroundProvider for StreetGround {
     }
 
     fn terrain_cuts_in(&self, min: [f64; 2], max: [f64; 2]) -> Vec<&eo_structures::TerrainCut> {
-        self.decks().map_or_else(Vec::new, |world| world.terrain_cuts_in(min, max))
+        let mut v = self.decks().map_or_else(Vec::new, |world| world.terrain_cuts_in(min, max));
+        if let Some(c) = &self.extra_cuts {
+            v.extend(c.terrain_cuts_in(min, max));
+        }
+        v
     }
     fn terrain_cut(&self, x: f64, z: f64) -> Option<f64> {
-        self.decks()?.terrain_cut_at(x, z).map(|c| c.floor)
+        let a = self.decks().and_then(|w| w.terrain_cut_at(x, z)).map(|c| c.floor);
+        let b = self.extra_cuts.as_ref().and_then(|c| c.terrain_cut_at(x, z)).map(|c| c.floor);
+        match (a, b) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
     }
 
     fn surface_tile(&self, key: TileKey) -> Option<SurfaceMesh> {

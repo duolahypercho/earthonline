@@ -251,6 +251,18 @@ pub fn kerb_mouths(w: &PropsWorld) -> &HashMap<(u32, i8), Vec<[f64; 2]>> {
                 }
             }
         }
+        // (`--street-dress`) the kit garages' kerb cuts (eo-street `street_dress`), flares
+        // included, are mouths too: no car parks across them, no tree stands in them.
+        // eo-street's side 0 (the `+half` side) is side +1 here. Off: none.
+        if eo_street::street_dress::street_dress() {
+            for (ei, e) in plan.entries.iter().enumerate() {
+                for (k, side) in [(0usize, 1i8), (1, -1)] {
+                    for [flare_lo, _, _, flare_hi] in eo_street::street_dress::garage_cuts(e, k) {
+                        windows.entry((ei as u32, side)).or_default().push([flare_lo - clear, flare_hi + clear]);
+                    }
+                }
+            }
+        }
         windows
     })
 }
@@ -568,6 +580,8 @@ fn plan_kerbs_inner(w: &PropsWorld, ei: usize, key: &str, ctx: &mut PlanCtx, mut
         let points = r.point_windows(ei, side);
         let obs = Observed::of(w, r, ei, side);
         let mut cast_taken: HashSet<u64> = HashSet::new();
+        // (`--kerb-stalls`) this side's marked stalls (eo-street `kerb_stalls`; none without the switch)
+        let marked_side = w.street.kerb_stalls.get(ei).map(|v| &v[if side > 0 { 0 } else { 1 }]).filter(|v| !v.is_empty());
         let mut cursor = start;
         let mut guard = 0u32;
         let mut last_spec: Option<String> = None;
@@ -619,16 +633,30 @@ fn plan_kerbs_inner(w: &PropsWorld, ei: usize, key: &str, ctx: &mut PlanCtx, mut
             let pitch_gap = k("minPitchGap") + rand.next() * (k("maxPitchGap") - k("minPitchGap"));
             let stalls = stall_pitch.map(|p| ((spec.length + k("minPitchGap") + 0.2) / p).ceil()).unwrap_or(0.0);
             let slot = if stalls > 0.0 { stalls * stall_pitch.unwrap() } else { spec.length + pitch_gap };
-            if cursor + slot > end {
+            // (`--kerb-stalls`, parking plan P10) a marked stall the slot would reach: the car parks
+            // in it, centred (its pitch gap a nudge), the cursor on to the stall's end; a car longer
+            // than the stall less the least gap leaves it empty
+            let marked = marked_side.and_then(|v| v.iter().find(|st| st.s1 > cursor + 1e-6 && st.s0 < cursor + slot));
+            if let Some(st) = marked {
+                cursor = st.s1;
+                if spec.length + k("minPitchGap") > st.s1 - st.s0 {
+                    ctx.reject("stall-marked-too-short");
+                    continue;
+                }
+            } else if cursor + slot > end {
                 ctx.reject("stall-does-not-fit");
                 break;
             }
-            let mut station = if stalls > 0.0 {
+            let mut station = if let Some(st) = marked {
+                (st.s0 + st.s1) / 2.0 + (pitch_gap - (k("minPitchGap") + k("maxPitchGap")) / 2.0) * 0.19
+            } else if stalls > 0.0 {
                 cursor + slot / 2.0 + (pitch_gap - (k("minPitchGap") + k("maxPitchGap")) / 2.0) * 0.19
             } else {
                 cursor + spec.length / 2.0 + pitch_gap * 0.35
             };
-            cursor += slot;
+            if marked.is_none() {
+                cursor += slot;
+            }
             // Observed cast cars (`kerbCast`, `kerbCastAt`).
             let observed = obs.stall(station, (3.8f64).max(slot / 2.0 + 1.0), Some(&cast_taken));
             if let Some(cast) = observed.as_ref().and_then(|o| o.cast.as_ref()) {

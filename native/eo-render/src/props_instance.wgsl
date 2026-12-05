@@ -22,6 +22,22 @@ fn pr_local_dir(i: PrInstance, n: vec3<f32>) -> vec3<f32> {
     return n;
 }
 
+// (`--underpass-dressing`) a chain-link windscreen's sag off its fabric (m, along its local +x):
+// tied at the posts and along both hems, it bellies between the posts (in or out, the panel's
+// own way) and scallops between the hems' grommets (props_lib2 chain_link_models.rs).
+fn pr_ws_sag(u: f32, v: f32, i: PrInstance) -> f32 {
+    let l = max(i.scale.z, 0.1);
+    let h = max(i.scale.y, 0.1);
+    let w = fract(sin(f32(i.variant) * 12.9898 + i.pos.x * 0.731 + i.pos.z * 0.317) * 43758.547) * 2.0 - 1.0;
+    let belly = 0.045 * w * sin(3.14159265 * clamp(v / h, 0.0, 1.0)) * sin(3.14159265 * clamp(u / l + 0.5, 0.0, 1.0));
+    let hem = exp(-v / 0.22) + exp(-(h - v) / 0.22);
+    // a whole number of grommet spans (24 in, INFERRED) per panel, so both ends lie on the
+    // fabric at the posts and the next panel meets it there.
+    let tie = l / max(round(l / 0.61), 1.0);
+    let scallop = 0.012 * sin(3.14159265 * fract((u + 0.5 * l) / tie)) * hem;
+    return belly + scallop;
+}
+
 fn pr_local(i: PrInstance, p: vec3<f32>) -> vec3<f32> {
     var local = p;
     if (pr_shaped_crown(i)) {
@@ -45,10 +61,13 @@ fn pr_local(i: PrInstance, p: vec3<f32>) -> vec3<f32> {
     if (pr_afloat_on(i)) {
         return pr_afloat_turn(pr_afloat(i), l);
     }
-    if (i.model == PR_TACTILE_PAD || i.model == PR_TREE_BASIN || i.model == PR_YARD_FENCE) {
-        // (a rear-yard fence piece: the ground's grade along its length, its boards plumb.)
+    if (i.model == PR_TACTILE_PAD || i.model == PR_TREE_BASIN || i.model == PR_YARD_FENCE || i.model == PR_CHAIN_FABRIC || i.model == PR_CHAIN_SCREEN) {
+        // (a rear-yard fence piece, a chain-link panel or its windscreen: the ground's grade along its length, its boards or wires plumb.)
         // The pad takes the ramp's running slope along its depth; a tree basin the street's grade along the kerb.
         l.y = l.y + l.z * i.slope;
+    }
+    if (i.model == PR_CHAIN_SCREEN) {
+        l.x = l.x + pr_ws_sag(l.z, local.y * i.scale.y, i);
     }
     return l;
 }

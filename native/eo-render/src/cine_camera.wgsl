@@ -562,6 +562,15 @@ fn cam_adapt(@builtin(local_invocation_index) li: u32) {
             } else if (top > knee + 0.5 && top < cine.cam4.y) {
                 kh = clamp((cine.cam4.y - knee) / (top - knee), 1.0, max(cine.cam4.x, 1.0));
             }
+            if (SF_AIR_LENS && !(hi > cine.cam3.y)) {
+                // (`--air-lens`) the expansion over the push's own knee (`cam9.z`; by day under the
+                // local exposure's, cine_post.rs `CAM_AIR_DAY_PUSH_KNEE_EV`), as `cam_push` takes it.
+                let kp = cine.cam9.z;
+                kh = 1.0;
+                if (top > kp + 0.5 && top < cine.cam4.y) {
+                    kh = clamp((cine.cam4.y - kp) / (top - kp), 1.0, max(cine.cam4.x, 1.0));
+                }
+            }
         }
         if (cut || !(st.k_shadow > 0.0) || !(st.k_high > 0.0)) {
             st.k_shadow = ks;

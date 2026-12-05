@@ -194,7 +194,7 @@ pub fn back_instances(world: &PropsWorld, out: &mut Vec<GpuPropInstance>) -> Vec
         let stair_paint = paint(pick(&STAIR_PAINTS, hash(seed, 2)));
         let spout_paint = paint(pick(&SPOUT_PAINTS, hash(seed, 3)));
         for e in &planned.frame.edges {
-            if e.role != "back" || e.party || e.length < 4.0 || e.index == planned.front.index {
+            if e.role != "back" || e.party || e.length < 4.0 || e.index == eo_kit::pipeline::front_edge_index(&planned.frame, &planned.front) {
                 continue;
             }
             let wall = Wall { o: e.basis.origin, u: e.basis.u, n: e.basis.n, len: e.length };

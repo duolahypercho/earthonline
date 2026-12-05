@@ -177,12 +177,16 @@ pub fn fit_cascades(cam: &CascadeCamera, to_sun: [f64; 3], map_size: u32) -> [Ca
         }
         let cx = ((mn[0] + mx[0]) / 2.0 / texel).floor() * texel;
         let cy = ((mn[1] + mx[1]) / 2.0 / texel).floor() * texel;
-        let cz = mx[2] + LIGHT_MARGIN_M;
         let near = CASCADE_NEAR_M;
         let far_l = LIGHT_MARGIN_M + half * 2.0 + 2.0;
         // clip = M * world. x' = (p.lx - cx) / half, y' = (p.ly - cy) / half,
         // z' = (cz - p.lz - near) / (far - near).
         let dr = far_l - near;
+        // Snap cz upward to an exact integer multiple of Depth16Unorm's LSB
+        // (64 LSBs ~ 0.3-0.5 m) so every stationary/moving point keeps a
+        // constant fractional depth mod 1 LSB as the camera moves or bounces.
+        let z_step = (dr / 65535.0) * 64.0;
+        let cz = ((mx[2] + LIGHT_MARGIN_M) / z_step).ceil() * z_step;
         let rows: [[f64; 4]; 4] = [
             [lx[0] / half, lx[1] / half, lx[2] / half, -cx / half],
             [ly[0] / half, ly[1] / half, ly[2] / half, -cy / half],
@@ -459,5 +463,84 @@ impl FarRing {
     /// Metres on the ground between this fit's eye and `eye`.
     pub fn moved_m(&self, eye: [f64; 3]) -> f64 {
         ((self.eye[0] - eye[0]).powi(2) + (self.eye[2] - eye[2]).powi(2)).sqrt()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn camera_at(eye: [f64; 3], yaw_deg: f64, pitch_deg: f64) -> CascadeCamera {
+        let (sy, cy) = (yaw_deg * DEG).sin_cos();
+        let (sp, cp) = (pitch_deg * DEG).sin_cos();
+        let forward = [sy * cp, sp, -cy * cp];
+        let right = norm(cross(forward, [0.0, 1.0, 0.0]));
+        let up = cross(right, forward);
+        CascadeCamera { eye, forward, right, up, fov_y_deg: 58.0, aspect: 16.0 / 9.0, near: 0.25, far: 4000.0 }
+    }
+
+    fn clip_z(vp: &[[f32; 4]; 4], p: [f64; 3]) -> f64 {
+        vp[0][2] as f64 * p[0] + vp[1][2] as f64 * p[1] + vp[2][2] as f64 * p[2] + vp[3][2] as f64
+    }
+
+    #[test]
+    fn cascade_depth_quantization_is_stable_across_camera_motion() {
+        let to_sun = norm([0.48, 0.62, -0.62]);
+        let base_eye = [120.0, 18.0, -340.0];
+        let base = fit_cascades(&camera_at(base_eye, 25.0, -6.0), to_sun, MAP_SIZE);
+        let probe = [122.3, 16.4, -352.8];
+        let [_, _, lz] = light_basis(to_sun);
+
+        let poses = [
+            ([120.0, 18.004, -340.0], 25.0, -6.0),
+            ([120.0, 18.085, -340.0], 25.4, -5.7),
+            ([120.35, 17.92, -340.42], 27.1, -6.8),
+            ([124.8, 18.12, -346.2], 62.0, -3.5),
+            ([-420.0, 22.0, 510.0], 195.0, -11.0),
+        ];
+
+        let far = 4000.0f64.min(MAX_FAR_M);
+        let breaks = practical_breaks(CASCADES, 0.25, far);
+
+        for (eye, yaw, pitch) in poses {
+            let cam = camera_at(eye, yaw, pitch);
+            let cur = fit_cascades(&cam, to_sun, MAP_SIZE);
+            let th = (cam.fov_y_deg * DEG * 0.5).tan();
+            let slice_corners = |d: f64| -> [[f64; 3]; 4] {
+                let (h, w) = (d * th, d * th * cam.aspect);
+                [[w, h, d], [w, -h, d], [-w, -h, d], [-w, h, d]].map(|p| [
+                    cam.eye[0] + cam.right[0] * p[0] + cam.up[0] * p[1] + cam.forward[0] * p[2],
+                    cam.eye[1] + cam.right[1] * p[0] + cam.up[1] * p[1] + cam.forward[1] * p[2],
+                    cam.eye[2] + cam.right[2] * p[0] + cam.up[2] * p[1] + cam.forward[2] * p[2],
+                ])
+            };
+            for c in 0..CASCADES {
+                // Depth range depends only on frustum slice dimensions, not camera pose.
+                assert!((cur[c].depth_range - base[c].depth_range).abs() < 1e-9, "cascade {c} depth_range drifted");
+                // Depth difference of a fixed world point in Depth16Unorm LSBs must be an
+                // integer multiple of 64 (hence invariant mod 1 LSB).
+                let dz_lsb = (clip_z(&cur[c].view_proj, probe) - clip_z(&base[c].view_proj, probe)) * 65535.0;
+                let nearest_64 = (dz_lsb / 64.0).round() * 64.0;
+                assert!(
+                    (dz_lsb - nearest_64).abs() < 1e-2,
+                    "cascade {c} pose ({eye:?}, yaw {yaw}, pitch {pitch}): dz_lsb={dz_lsb:.6}, nearest_64={nearest_64:.1}"
+                );
+                let d0 = cam.near + if c == 0 { 0.0 } else { breaks[c - 1] } * (far - cam.near);
+                let d1 = cam.near + breaks[c] * (far - cam.near);
+                let mut mx_z = f64::MIN;
+                for corner in slice_corners(d0).into_iter().chain(slice_corners(d1)) {
+                    mx_z = mx_z.max(dot(corner, lz));
+                    let zc = clip_z(&cur[c].view_proj, corner);
+                    assert!(zc > 0.0 && zc < 1.0, "cascade {c} frustum corner depth out of range: {zc}");
+                }
+                // Sunward clip plane keeps at least LIGHT_MARGIN_M above the cascade slice along lz.
+                let cz = cur[c].view_proj[3][2] as f64 * cur[c].depth_range + CASCADE_NEAR_M;
+                assert!(
+                    cz >= mx_z + LIGHT_MARGIN_M - 1e-3,
+                    "cascade {c} cz={cz:.3} fell below mx_z + LIGHT_MARGIN_M ({:.3})",
+                    mx_z + LIGHT_MARGIN_M
+                );
+            }
+        }
     }
 }

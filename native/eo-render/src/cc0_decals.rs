@@ -73,6 +73,29 @@ pub const DK_SURFACE: u32 = 16;
 /// (cc0.wgsl `rw_lane`), its parameters the pavement's age and condition, its
 /// stop ends and a transit stop beside it (`RW_*` bits).
 pub const DK_LANE: u32 = 17;
+/// (`--garage-floor-decals`) A garage drive aisle's directional tyre tracks
+/// (two-way by default; bit 8 set when one-way). Ignored by outdoor streets;
+/// sampled only on garage concrete decks (`cc0.wgsl` `cc0_garage_floor_decals`).
+pub const DK_GARAGE_AISLE: u32 = 18;
+/// Bit 8 of a `DK_GARAGE_AISLE` record's kind: one-way drive aisle (single centred lane).
+pub const GARAGE_AISLE_ONE_WAY: u32 = 1 << 8;
+/// (`--garage-floor-decals`) A contiguous row of garage stalls for centered oil drips and
+/// pull-in tyre tracks: stall pitch in 2 mm units packed in bits 8..19, bit 20 set when
+/// stalls extend toward `-px` (`GARAGE_ROW_INWARD_NEG`). Sampled only on garage decks.
+pub const DK_GARAGE_STALL_ROW: u32 = 19;
+pub const GARAGE_ROW_PITCH_SHIFT: u32 = 8;
+pub const GARAGE_ROW_INWARD_NEG: u32 = 1 << 20;
+
+/// Pack a `DK_GARAGE_AISLE` kind word (fits cleanly under 2^23 for exact f32 round-trip).
+pub fn garage_aisle_kind(one_way: bool) -> u32 {
+    DK_GARAGE_AISLE | if one_way { GARAGE_AISLE_ONE_WAY } else { 0 }
+}
+
+/// Pack a `DK_GARAGE_STALL_ROW` kind word (stall pitch in 2 mm units, fits cleanly under 2^23).
+pub fn garage_stall_row_kind(pitch_m: f64, inward_neg: bool) -> u32 {
+    let p = ((pitch_m * 500.0).round() as u32).clamp(1, 0xfff);
+    DK_GARAGE_STALL_ROW | (p << GARAGE_ROW_PITCH_SHIFT) | if inward_neg { GARAGE_ROW_INWARD_NEG } else { 0 }
+}
 
 /// The parameters a `DK_SURFACE` or `DK_LANE` record carries above its kind's
 /// low byte. The record's kind is a float the shader rounds back with
@@ -111,6 +134,49 @@ pub fn rw_pack(kind: u32, age_years: Option<f32>, pci: Option<u8>) -> u32 {
 static ROAD_WEAR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Whether street tiles place the pavement's age (`DK_SURFACE`, `--pavement-age`): off by default.
 static PAVEMENT_AGE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether garage decks receive aisle tyre-track and stall oil-drip decals
+/// (`--garage-floor-decals`; on by default with `--garage-structures`, off with `--no-garage-floor-decals`).
+static GARAGE_FLOOR_DECALS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub fn set_garage_floor_decals(on: bool) {
+    GARAGE_FLOOR_DECALS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn garage_floor_decals() -> bool {
+    GARAGE_FLOOR_DECALS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+static GARAGE_DECALS: OnceLock<std::sync::RwLock<std::collections::HashMap<(i32, i32), Vec<Decal>>>> = OnceLock::new();
+
+/// Register per-garage aisle and stall-row decals (`garage_stalls::floor_decals`), indexed by
+/// overlapping 128 m street tiles so `place` appends them before any tile cooks.
+pub fn set_garage_decals(decals: Vec<Decal>) {
+    let tile = eo_street::STREET_TILE_M as f32;
+    let mut map: std::collections::HashMap<(i32, i32), Vec<Decal>> = std::collections::HashMap::new();
+    for d in decals {
+        let (mn, mx) = d.bounds();
+        let tx0 = (mn[0] / tile).floor() as i32;
+        let tx1 = (mx[0] / tile).floor() as i32;
+        let tz0 = (mn[1] / tile).floor() as i32;
+        let tz1 = (mx[1] / tile).floor() as i32;
+        for tz in tz0..=tz1 {
+            for tx in tx0..=tx1 {
+                map.entry((tx, tz)).or_default().push(d);
+            }
+        }
+    }
+    let store = GARAGE_DECALS.get_or_init(|| std::sync::RwLock::new(std::collections::HashMap::new()));
+    *store.write().unwrap_or_else(|e| e.into_inner()) = map;
+}
+
+fn extend_garage_decals(key: (i32, i32), out: &mut Vec<Decal>) {
+    if let Some(store) = GARAGE_DECALS.get() {
+        if let Some(list) = store.read().unwrap_or_else(|e| e.into_inner()).get(&key) {
+            out.extend_from_slice(list);
+        }
+    }
+}
 
 /// Turn the lanes' traffic wear on or off (eo-app, with `--road-wear`, before the street streams).
 pub fn set_road_wear(on: bool) {
@@ -221,6 +287,9 @@ impl Decal {
             DK_SURFACE => return 0,
             // (`--road-wear`) the lanes' wear: as the wheel strips it replaces
             DK_LANE => return 3,
+            // (`--garage-floor-decals`) garage aisle tyre tracks and stall-row oil drips
+            DK_GARAGE_AISLE => return 3,
+            DK_GARAGE_STALL_ROW => return 4,
             _ => {}
         }
         match self.kind {
@@ -570,6 +639,9 @@ fn at_s(g: &eo_street::mesh::EntryGeom, s: f64, u: f64) -> Option<[f64; 2]> {
 /// life's when `street_life::set_level` did).
 pub fn place(world: &StreetWorld, key: (i32, i32)) -> Vec<Decal> {
     let mut out = place_with(world, key, weathering());
+    if garage_floor_decals() {
+        extend_garage_decals(key, &mut out);
+    }
     let level = crate::street_life::level();
     if level > 0 {
         // street life (`--street-life`): appended after every other decal (none at level 0).
@@ -1023,5 +1095,44 @@ mod life_pack_tests {
         assert_eq!(t.life_cells[c][0] & 0xffff, 1, "{:x?}", t.life_cells[c]);
         assert_eq!(t.cells[c][0], 0xffff_ffff);
         assert_eq!(t.records[3][2] as u32, col);
+    }
+
+    #[test]
+    fn garage_floor_decals_pack_roundtrip_and_respect_kill_switch() {
+        let _switches = crate::garage_lights::SWITCHES.lock().unwrap_or_else(|e| e.into_inner());
+        for one_way in [false, true] {
+            let k = garage_aisle_kind(one_way);
+            assert!(k < 1 << 23);
+            assert_eq!((k as f32 + 0.5) as u32, k);
+            assert_eq!(k & 255, DK_GARAGE_AISLE);
+            assert_eq!((k & GARAGE_AISLE_ONE_WAY) != 0, one_way);
+        }
+        for (pitch, neg) in [(2.57f64, false), (2.74, true), (3.12, false)] {
+            let k = garage_stall_row_kind(pitch, neg);
+            assert!(k < 1 << 23);
+            let back = (k as f32 + 0.5) as u32;
+            assert_eq!(back, k);
+            assert_eq!(back & 255, DK_GARAGE_STALL_ROW);
+            let got_pitch = ((back >> GARAGE_ROW_PITCH_SHIFT) & 0xfff) as f64 * 0.002;
+            assert!((got_pitch - pitch).abs() <= 0.002, "{pitch} -> {got_pitch}");
+            assert_eq!((back & GARAGE_ROW_INWARD_NEG) != 0, neg);
+        }
+        let aisle = Decal { c: [1580.0, -720.0], a: [0.707, -0.707], half: [40.0, 3.8], kind: garage_aisle_kind(false), seed: 0.3 };
+        let row = Decal { c: [1585.0, -715.0], a: [0.707, -0.707], half: [30.0, 2.55], kind: garage_stall_row_kind(2.57, false), seed: 0.7 };
+        set_garage_decals(vec![aisle, row]);
+        let key = ((1580.0f32 / eo_street::STREET_TILE_M as f32).floor() as i32, (-720.0f32 / eo_street::STREET_TILE_M as f32).floor() as i32);
+        let mut on = vec![];
+        set_garage_floor_decals(true);
+        if garage_floor_decals() {
+            extend_garage_decals(key, &mut on);
+        }
+        assert_eq!(on.len(), 2);
+        let packed = pack(key, eo_street::STREET_TILE_M as f32, on);
+        assert_eq!(packed.count, 2);
+        assert!(packed.life_cells.is_empty(), "garage floor decals live in the wear grid, not street life");
+        set_garage_floor_decals(false);
+        assert!(!garage_floor_decals());
+        set_garage_floor_decals(true);
+        set_garage_decals(vec![]);
     }
 }

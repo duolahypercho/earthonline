@@ -1,0 +1,35 @@
+sf-parking.json.gz - San Francisco parking supply: on-street spaces, city garages and lots,
+meters, kerb regulations and accessible (blue zone) spaces
+
+Source: DataSF, SFMTA:
+  On-Street Parking Census (9ivs-nf5y), rows updated 2024-06-17
+  SFMTA Managed Off-street Parking (vqzx-t7c4), rows updated 2026-09-26
+  Parking Meters (8vzz-qzz9), rows updated 2026-11-07
+  Parking regulations (except non-metered color curb) (hi6h-neyh), rows updated 2026-06-13
+  Blue Curb Spaces (g69s-9jxr), rows updated 2026-11-30
+License: Open Data Commons Public Domain Dedication and License (PDDL) 1.0
+         http://opendatacommons.org/licenses/pddl/1.0/
+Attribution (courtesy): City and County of San Francisco, SFMTA, via DataSF.
+Retrieved from:
+  https://data.sf.gov/resource/9ivs-nf5y.json?%24select=objectid%2Ccnn%2Cprkg_sply%2Cyear%2Ccollectn%2Cshape&%24order=objectid&%24limit=50000
+  https://data.sf.gov/resource/vqzx-t7c4.json?%24order=objectid&%24limit=1000
+  https://data.sf.gov/resource/8vzz-qzz9.json?%24select=objectid%2Con_offstreet_type%2Cosp_id%2Cactive_meter_flag%2Ccap_color%2Cmeter_type%2Corientation%2Cstreet_seg_ctrln_id%2Clongitude%2Clatitude&%24order=objectid&%24limit=50000
+  https://data.sf.gov/resource/hi6h-neyh.json?%24select=objectid%2Cregulation%2Cdays%2Chrs_begin%2Chrs_end%2Chrlimit%2Crpparea1%2Crpparea2%2Crpparea3%2Cexceptions%2Cshape&%24order=objectid&%24limit=50000
+  https://data.sf.gov/resource/g69s-9jxr.json?%24select=objectid%2Ccnn%2Cstside%2Cspacelength%2Cstatus_code%2Csign_category%2Cshape&%24order=objectid&%24limit=50000
+Source SHA-256:
+  9ivs-nf5y baa32404c462244453a3487ac392c82ed0c2ae34409704d7581582fc684fd662
+  vqzx-t7c4 44b3dcb16a6db1fbb06876f624da6b31ac3b5ee73f79866b1546dcef0b811e8c
+  8vzz-qzz9 835c15535a0df78d438879a7a9399d9d074e21e309acf0d97751f44c94dc9c6d
+  hi6h-neyh b9b7cccd4730ec6c31f8da7e81e1779d6b3d7dbeeaa2afabd07aca4b45a62ae0
+  g69s-9jxr 097afa56d1754e634adb8c1f19538d2af506509f3368c08449c495c31b6e46de
+Produced by:   scripts/world-data/build-sf-parking.py (sf-parking-v1)
+Output SHA-256: 7504fa571c172a51bb6e3dad605a3ff55b7106e4a8ede01bb4e2299b9b7dde9f (sf-parking.json.gz)
+
+Kept: 14346 street segments with 275339 on-street spaces (0 skipped); 58 city garages and lots with 17485 spaces (46 positioned); 38847 meters (971 in city lots; 0 skipped); 7760 regulated kerb stretches (28 skipped); 5157 blue zone signs (87 retired, removed or unplaced skipped).
+Carried: each segment's space count and line; each garage or lot's name, kind, owner, capacity, lanes and
+position; each meter's point, use (cap colour), state and whether it is in a lot; each regulated stretch's
+rule, limit, days, hours, permit areas and exemption and its line; each blue zone sign's point, street segment,
+status and space length; in the city file's local metre frame (sf-city.json.gz meta: x east, z south).
+Caveats from the sources: the census was counted 2008-2014 at 17 ft a space where the kerb is unmarked; the
+regulations are not comprehensively vetted (SFMTA); the meters' osp_id and orientation and 12 of the garages'
+and lots' positions came back empty; the blue zone status code PI is not defined by the source.

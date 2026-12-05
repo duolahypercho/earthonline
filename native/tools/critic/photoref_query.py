@@ -67,7 +67,8 @@ def _num(v):
         return None
 
 
-def commons_rows(titles, card, how):
+def commons_rows(titles, card, how, topic=None):
+    """`topic`: a card's `_topic_words`; each row then records the ones its title, description and categories hold."""
     rows = []
     for i in range(0, len(titles), 40):
         chunk = titles[i:i + 40]
@@ -101,6 +102,7 @@ def commons_rows(titles, card, how):
                 "camera": " ".join(x for x in (ex.get("Make"), ex.get("Model")) if x) or None,
                 "people_words": words_in(text, PEOPLE_WORDS), "veg_words": words_in(text.replace("leaves", "leaf"), VEG_WORDS),
                 "off_topic": words_in(text, OFF_TOPIC), "vehicle_words": words_in(text, VEHICLE_WORDS),
+                **({"topic_words": words_in(text, topic)} if topic else {}),
             })
     return rows
 
@@ -122,8 +124,10 @@ def commons_for_card(card, radius, limit, log):
             if s["title"] not in how:
                 titles.append(s["title"])
                 how[s["title"]] = f"search {q}"
+    # only photographs can pass (JPEG or PNG); a PDF or TIFF in the batch makes the API refuse the thumbnail size
+    titles = [t for t in titles if t.lower().endswith((".jpg", ".jpeg", ".png"))]
     rows = []
-    for r in commons_rows(titles, card["name"], None):
+    for r in commons_rows(titles, card["name"], None, card.get("_topic_words")):
         r["found_by"] = how.get(r["title"])
         if r["gps"] and lat is not None:
             r["distance_m"] = round(pl.haversine_m(lat, lon, r["gps"]["lat"], r["gps"]["lon"]), 1)
@@ -166,12 +170,18 @@ def gbif_for_card(card, limit, log):
     return rows
 
 
-def rank(r):
-    """Prefer vegetation words, a recorded focal length and heading, close GPS, no people words."""
+def subject_words(r):
+    """The words that put a photo on its card's subject: the card's `_topic_words` found, else vegetation words."""
+    return r["topic_words"] if "topic_words" in r else (r.get("veg_words") or [])
+
+
+def rank(r, vehicles_ok=False):
+    """Prefer subject words, a recorded focal length and heading, close GPS, no people words
+    (and no vehicle words, unless the card's subject has cars in it: `_vehicles_ok`)."""
     s = 0.0
-    s += 2.0 * min(3, len(r.get("veg_words") or []))
+    s += 2.0 * min(3, len(subject_words(r)))
     s -= 4.0 * len(r.get("people_words") or [])
-    s -= 3.0 * len(r.get("vehicle_words") or [])
+    s -= 0.0 if vehicles_ok else 3.0 * len(r.get("vehicle_words") or [])
     s += 1.5 if r.get("focal_35mm") or r.get("focal_mm") else 0
     s += 1.0 if (r.get("exif") or {}).get("GPSImgDirection") else 0
     s += 1.0 if r.get("hour_game") is not None and 9 <= r["hour_game"] <= 16 else 0
@@ -207,20 +217,26 @@ def cmd_query(a):
                 why.append("not a JPEG or PNG")
             if r["people_words"]:
                 why.append("people")
-            if r["off_topic"]:
+            if set(r["off_topic"]) - set(c.get("_allow_words") or []):
                 why.append("off topic")
-            if not r["veg_words"]:
-                why.append("no vegetation word")
+            if not subject_words(r):
+                why.append("no subject word" if c.get("_topic_words") else "no vegetation word")
             if not r.get("camera"):
                 why.append("no camera EXIF (a painting, scan or edit)")
-            if not (r.get("gps") and pl.in_sf(r["gps"]["lat"], r["gps"]["lon"])):
+            in_sf = bool(r.get("gps") and pl.in_sf(r["gps"]["lat"], r["gps"]["lon"]))
+            if not in_sf and not c.get("_material_anywhere"):
                 why.append("no GPS inside San Francisco")
             return why
         for r in cand:
             for w in usable(r):
                 if w != "licence":
                     dropped[w] = dropped.get(w, 0) + 1
-        ok_c = sorted([r for r in cand if not usable(r)], key=rank, reverse=True)
+        ok_c = sorted([r for r in cand if not usable(r)], key=lambda r: rank(r, bool(c.get("_vehicles_ok"))), reverse=True)
+        for r in ok_c:
+            # `_material_anywhere`: a photo outside the city (or without GPS) is a surface and wear
+            # reference only, never matched to a game pose
+            if not (r.get("gps") and pl.in_sf(r["gps"]["lat"], r["gps"]["lon"])):
+                r["kind"] = "material"
         ok_g = [r for r in g if r["licence_ok"]]
         # one photo per GBIF occurrence, spread over observers
         seen, gsel = set(), []

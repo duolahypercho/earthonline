@@ -124,7 +124,10 @@ pub struct Site {
 /// triangle, 45.72 m a side, circumradius 26.4 m, and 14 m more) stays open (INFERRED).
 pub const SITES: &[Site] = &[
     Site { id: "grove-pioneer-park", name: "Pioneer Park", landmark: "coit-tower", reach_m: 260.0, keep_out_m: 22.0, pitch_m: 6.5, mix: &[(MONTEREY_CYPRESS, 0.45), (MONTEREY_PINE, 0.4), (TEA_TREE, 0.15)] },
-    Site { id: "grove-mount-sutro", name: "Mount Sutro", landmark: "sutro-tower", reach_m: 520.0, keep_out_m: 40.0, pitch_m: 8.5, mix: &[(BLUE_GUM, 1.0)] },
+    // Keep Mount Sutro's distant skyline grove strictly on Mount Sutro proper (<= 400 m
+    // from Sutro Tower) so its low-poly icosphere-lump crowns do not spill across onto
+    // Twin Peaks Overlook (~488 m SE), where full 3D ez-tree conifers and scrub grow.
+    Site { id: "grove-mount-sutro", name: "Mount Sutro", landmark: "sutro-tower", reach_m: 400.0, keep_out_m: 40.0, pitch_m: 8.5, mix: &[(BLUE_GUM, 1.0)] },
 ];
 
 /// A road or path near a grove: its points (scaled) and half width (m).

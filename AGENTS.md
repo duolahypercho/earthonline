@@ -156,6 +156,39 @@ It is not evidence about how a frame looks.
 - Vehicles are hand-built in Blender. Never use a text- or image-to-3D
   generator for a vehicle body, not even as a shape guide.
 
+## Materials and 4K textures
+
+Building walls, bridges (Golden Gate Bridge, Bay Bridge, and any future
+bridges), landmarks, parks/open-space structures, and streets must use at least
+**4K (4096x4096)** scanned PBR textures (albedo, tangent normal, and
+roughness/AO/height) via the shared CC0 material pipeline (`eo_assets::cc0`,
+`eo_render::cc0`). `--no-cc0-4k` / `--cc0-res 2048` restores 2048 px for A/B
+timing and visual comparisons.
+
+Whenever adding or editing any building, bridge, park/plaza feature, landmark,
+or street, **reuse and tag into existing shared materials first**:
+
+- **Buildings and architectural parts** (Blender GLBs, `eo-kit`,
+  `eo-landmarks::Structure`): tag with an existing kit material name from
+  `native/eo-assets/data/kit-material-specs.json` (`<kit-name>`,
+  `<kit-name>@rrggbb`, or `Structure::kit = Some("<kit-name>*<scale>~<contrast>")`),
+  so `eo_render::cc0::kit_class()` routes the surface through the shared 4K
+  BC7/BC5 CC0 pipeline automatically.
+- **Streets, sidewalks, plazas, park paths, and bridge decks**: reuse
+  `materials.street()` (`Structure::footway = true`,
+  `StructureClass::DeckSurface`, or `eo-street` surface classes).
+- **Bridges, landmarks, and custom structures** (`eo-landmarks`,
+  `eo-structures`): assign a standard `surface` kind (`painted-steel`,
+  `concrete`, `seawall`, `precast`) or a standard material tag suffix
+  (`:steel`, `:concrete`, `:stone`, `:granite`, `:brick`, `:stucco`, `:wood`,
+  `:plaza`, `:sand`, `:planting`, `:park`, `:asphalt`) so
+  `eo_render::cc0::structure_class_for()` automatically binds the matching
+  shared 4K CC0 PBR set.
+- **New CC0 sets**: only introduce a new material set when no existing shared
+  material fits. Any new set must be fetched at 4K (or higher) under `CC0-1.0`
+  through `native/tools/fetch-cc0.mjs` / `native/tools/fetch_cc0.py` with its
+  provenance and digests recorded in `native/assets/cc0-manifest.json`.
+
 ## California street standards
 
 Every street, sidewalk, kerb, curb ramp, marking, crossing, signal, sign,

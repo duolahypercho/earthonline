@@ -36,6 +36,9 @@
 //! and restores the previous output; default `medium` tier has `NATURE_TURF == 0`
 //! so it stays untouched.
 
+#[path = "lawn_blades_sward.rs"]
+pub mod sward; // (`--turf-sward`) the mown sward over the mapped lawns, and the lawn material's reuse API
+
 use crate::camera::{Camera, frustum_planes};
 use crate::look::LookGpu;
 use crate::scene::{BLEND_BIT, GpuObject, LOD_LANDMARK_FAR, ObjectKind, Vertex};
@@ -474,9 +477,29 @@ impl LawnBladesData {
     /// terrain cell spacing, e.g. 8 m/2 m at 1.0x or 10 m/2.5 m at 1.25x) and
     /// rasterize all overlapping static hardscape objects into per-chunk masks.
     pub fn from_scene(objects: &[GpuObject], vertices: &[Vertex], indices: &[u32]) -> Option<Self> {
+        Self::build(objects, vertices, indices, false)
+    }
+
+    /// `from_scene`, or with `tended` (`--turf-sward`, lawn_blades_sward.rs) the lawn as
+    /// eo-landmarks `tended_lawn_at` maps it (mapped `landuse=grass`, gardens, tended
+    /// urban parks such as Dolores), looked up per 2.5 m vertex (each coarse cell's four
+    /// corners first: a cell whose corners agree takes their answer), the grid spanning
+    /// the whole terrain (lawn patches may arrive anywhere) and a `lawn sward:` log line.
+    pub(crate) fn build(objects: &[GpuObject], vertices: &[Vertex], indices: &[u32], tended: bool) -> Option<Self> {
+        Self::build_with(objects, vertices, indices, tended, eo_landmarks::ground_cover::installed().map(|c| &**c))
+    }
+
+    /// `build` against the ground cover `cover` (None: every green vertex is lawn).
+    pub(crate) fn build_with(
+        objects: &[GpuObject],
+        vertices: &[Vertex],
+        indices: &[u32],
+        tended: bool,
+        cover: Option<&eo_landmarks::ground_cover::GroundCover>,
+    ) -> Option<Self> {
         let t0 = Instant::now();
         let terrain_kind = ObjectKind::Terrain as u32;
-        let park_cover = eo_landmarks::ground_cover::installed();
+        let park_cover = cover;
 
         // First scan: measure the actual terrain cell spacing in this scene.
         let mut terrain_grids: Vec<(usize, f32)> = Vec::new();
@@ -536,10 +559,42 @@ impl LawnBladesData {
 
         let is_mapped_park_lawn = |wx: f32, wz: f32| -> bool {
             match &park_cover {
+                Some(c) if tended => c.tended_lawn_at(wx as f64, wz as f64),
                 Some(c) => c.tone_name_at(wx as f64, wz as f64) == Some("grass"),
                 None => true,
             }
         };
+        // (`tended`) the mask at a chunk's 33 x 33 vertices from (x0, z0) by `step`: corners first
+        let mask_table = |x0: f32, z0: f32, step: f32| -> Vec<bool> {
+            let mut corner = [[false; 9]; 9];
+            for (j, row) in corner.iter_mut().enumerate() {
+                for (i, c) in row.iter_mut().enumerate() {
+                    *c = is_mapped_park_lawn(x0 + (i * 4) as f32 * step, z0 + (j * 4) as f32 * step);
+                }
+            }
+            let mut out = vec![false; CHUNK_VERTS];
+            for cz in 0..8 {
+                for cx in 0..8 {
+                    let k = corner[cz][cx];
+                    let same = corner[cz][cx + 1] == k && corner[cz + 1][cx] == k && corner[cz + 1][cx + 1] == k;
+                    for lz in cz * 4..=cz * 4 + 4 {
+                        for lx in cx * 4..=cx * 4 + 4 {
+                            let idx = lz * CHUNK_SIDE + lx;
+                            out[idx] = if lx % 4 == 0 && lz % 4 == 0 {
+                                corner[lz / 4][lx / 4]
+                            } else if same {
+                                k
+                            } else {
+                                is_mapped_park_lawn(x0 + lx as f32 * step, z0 + lz as f32 * step)
+                            };
+                        }
+                    }
+                }
+            }
+            out
+        };
+        let mut terrain_min = (i32::MAX, i32::MAX);
+        let mut terrain_max = (i32::MIN, i32::MIN);
 
         let mut chunks_map: HashMap<(i32, i32), Vec<LbVert>> = HashMap::new();
 
@@ -549,6 +604,10 @@ impl LawnBladesData {
             let tv = &vertices[bv..bv + CHUNK_VERTS];
             let tx0 = ((tv[0].pos[0] - anchor_x) / chunk_m).round() as i32;
             let tz0 = ((tv[0].pos[2] - anchor_z) / chunk_m).round() as i32;
+            if tended {
+                terrain_min = (terrain_min.0.min(tx0), terrain_min.1.min(tz0));
+                terrain_max = (terrain_max.0.max(tx0 + 3), terrain_max.1.max(tz0 + 3));
+            }
 
             for sz in 0..4usize {
                 for sx in 0..4usize {
@@ -611,6 +670,7 @@ impl LawnBladesData {
 
                     let sub_x0 = tv[gz0 * CHUNK_SIDE + gx0].pos[0];
                     let sub_z0 = tv[gz0 * CHUNK_SIDE + gx0].pos[2];
+                    let table = if tended { mask_table(sub_x0, sub_z0, patch_step) } else { Vec::new() };
                     let mut out = Vec::with_capacity(CHUNK_VERTS);
                     for lz in 0..CHUNK_SIDE {
                         let cz = (lz / 4).min(7);
@@ -622,7 +682,8 @@ impl LawnBladesData {
                             let wx = sub_x0 + lx as f32 * patch_step;
                             let y = cell_tri(c_y[cz][cx], c_y[cz][cx + 1], c_y[cz + 1][cx], c_y[cz + 1][cx + 1], fu, fv);
                             let mut lw = cell_tri(c_lw[cz][cx], c_lw[cz][cx + 1], c_lw[cz + 1][cx], c_lw[cz + 1][cx + 1], fu, fv);
-                            if !is_mapped_park_lawn(wx, wz) {
+                            let mapped = if tended { table[lz * CHUNK_SIDE + lx] } else { is_mapped_park_lawn(wx, wz) };
+                            if !mapped {
                                 lw = 0.0;
                             } else if park_cover.is_some() && y > eo_data::SEA_LEVEL_Y as f32 + 0.5 {
                                 // Keep mapped park lawn vertices active even right beside a darkened perimeter edge.
@@ -639,21 +700,32 @@ impl LawnBladesData {
             }
         }
 
+        let t_a = t0.elapsed().as_secs_f64() * 1e3;
         // Pass B: relief patches -> overwrite matching chunks with exact quarter-cell relief vertices.
         for &oi in &patches_fine {
             let bv = objects[oi].base_vertex as usize;
             let pv = &vertices[bv..bv + CHUNK_VERTS];
             let cx = ((pv[0].pos[0] - anchor_x) / chunk_m).round() as i32;
             let cz = ((pv[0].pos[2] - anchor_z) / chunk_m).round() as i32;
-            let has_lawn = chunks_map.contains_key(&(cx, cz))
-                || pv.iter().any(|v| vertex_lawn_weight(v.color, v.pos[1]) > 0.12 && is_mapped_park_lawn(v.pos[0], v.pos[2]));
+            let table = if tended && (chunks_map.contains_key(&(cx, cz)) || pv.iter().any(|v| vertex_lawn_weight(v.color, v.pos[1]) > 0.12)) {
+                mask_table(pv[0].pos[0], pv[0].pos[2], patch_step)
+            } else {
+                Vec::new()
+            };
+            let has_lawn = if tended {
+                chunks_map.contains_key(&(cx, cz)) || pv.iter().zip(&table).any(|(v, &m)| m && vertex_lawn_weight(v.color, v.pos[1]) > 0.12)
+            } else {
+                chunks_map.contains_key(&(cx, cz))
+                    || pv.iter().any(|v| vertex_lawn_weight(v.color, v.pos[1]) > 0.12 && is_mapped_park_lawn(v.pos[0], v.pos[2]))
+            };
             if !has_lawn {
                 continue;
             }
             let mut raw = [RawVert { y: 0.0, n: [0.0, 1.0, 0.0], has_n: false, lw: 0.0 }; CHUNK_VERTS];
             for (k, v) in pv.iter().enumerate() {
                 let mut lw = vertex_lawn_weight(v.color, v.pos[1]);
-                if !is_mapped_park_lawn(v.pos[0], v.pos[2]) {
+                let mapped = if tended { table[k] } else { is_mapped_park_lawn(v.pos[0], v.pos[2]) };
+                if !mapped {
                     lw = 0.0;
                 } else if park_cover.is_some() && v.pos[1] > eo_data::SEA_LEVEL_Y as f32 + 0.5 {
                     lw = lw.max(0.85);
@@ -670,6 +742,7 @@ impl LawnBladesData {
             return None;
         }
 
+        let t_b = t0.elapsed().as_secs_f64() * 1e3;
         // Build tight 2D chunk index grid.
         let mut min_cx = i32::MAX;
         let mut max_cx = i32::MIN;
@@ -680,6 +753,13 @@ impl LawnBladesData {
             max_cx = max_cx.max(cx);
             min_cz = min_cz.min(cz);
             max_cz = max_cz.max(cz);
+        }
+        if tended && terrain_min.0 <= terrain_max.0 {
+            // (the sward) the whole terrain: flat lawn patches may arrive over any of it
+            min_cx = min_cx.min(terrain_min.0);
+            min_cz = min_cz.min(terrain_min.1);
+            max_cx = max_cx.max(terrain_max.0);
+            max_cz = max_cz.max(terrain_max.1);
         }
         let origin_x = anchor_x + min_cx as f32 * chunk_m;
         let origin_z = anchor_z + min_cz as f32 * chunk_m;
@@ -841,6 +921,7 @@ impl LawnBladesData {
             }
         }
 
+        let t_c = t0.elapsed().as_secs_f64() * 1e3;
         // Pass D: extract curated park palms/trees/shrubs for darker lush trunk-base & canopy moisture rings.
         let mut trees: Vec<[f32; 4]> = Vec::new();
         if eo_landmarks::vegetation::switches().coastal_trees && eo_landmarks::vegetation::dolores_foliage() {
@@ -928,8 +1009,12 @@ impl LawnBladesData {
         }
 
         let ms = t0.elapsed().as_secs_f64() * 1e3;
+        if tended {
+            eprintln!("lawn sward: build phases (ms): tiles {t_a:.1}, relief {:.1}, hardscape {:.1}, trees {:.1}", t_b - t_a, t_c - t_b, ms - t_c);
+        }
         eprintln!(
-            "lawn blades: {} park lawn chunks ({}x{} grid, {:.1} m chunks / {:.2} m step, {} tree rings, {:.1} MB), built in {:.1} ms",
+            "{}: {} park lawn chunks ({}x{} grid, {:.1} m chunks / {:.2} m step, {} tree rings, {:.1} MB), built in {:.1} ms",
+            if tended { "lawn sward" } else { "lawn blades" },
             chunk_count,
             grid_w,
             grid_h,

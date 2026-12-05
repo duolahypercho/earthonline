@@ -15,12 +15,18 @@ use glam::{Vec3, Vec4};
 use std::sync::Mutex;
 
 pub mod outer; // the outer ring (stage L5, the cinematic look)
+#[path = "terrain_cover.rs"]
+pub(crate) mod terrain_cover; // (`--natural-ground`) the natural ground's canopy model (terrain_cover.wgsl)
 
 /// Quads a side of one node's patch (farshore.wgsl divides by the same 32).
 pub const PATCH: u32 = 32;
-/// Mip levels of both textures; the quadtree's levels are 0..=TOP (TOP + 1 is the last morph target).
+/// Mip levels of both textures; the quadtree's levels are `MIN_SUB_LEVEL..=TOP`
+/// (`MIN_SUB_LEVEL..0` subdivide level-0 patches near the camera at mip 0 so
+/// close-up mountain geometry matches `FarTerrain::sample_game` to < 1 cm;
+/// TOP + 1 is the last morph target).
 pub const MIPS: u32 = 8;
 pub const TOP: u32 = MIPS - 2;
+pub const MIN_SUB_LEVEL: i32 = -3;
 /// Instances a frame at most.
 pub const MAX_NODES: usize = 4096;
 
@@ -70,6 +76,19 @@ pub fn set_world_edge_on(on: bool) {
 /// Stage L5's world edge under the cinematic look (default on).
 pub fn world_edge_on() -> bool {
     WORLD_EDGE_ON.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+static CLOSE_DETAIL_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Close-up farshore mountain refinement (sub-level CDLOD to 5 m vertex spacing,
+/// cascade shadow reception, and close-up procedural surface micro-detail).
+/// Turned off by `--no-mountain-collision` to restore the legacy farshore pass.
+pub fn set_close_detail_on(on: bool) {
+    CLOSE_DETAIL_ON.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn close_detail_on() -> bool {
+    CLOSE_DETAIL_ON.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Who draws the water at a plan point (stage L5's rule, farshore.wgsl `fs_vs`):
@@ -163,12 +182,14 @@ struct OuterLayer {
     tex: [f32; 4],
 }
 
-/// A cooked heightfield's three textures (heights R16Float, classes RGBA8,
-/// shape RG8, `MIPS` box-filtered mips each) and the bytes they take.
+/// A cooked heightfield's three textures (heights Rg16Float hi+lo pair for
+/// sub-millimetre precision at mountain elevations, classes RGBA8, shape RG8,
+/// `MIPS` box-filtered mips each) and the bytes they take.
 fn upload_terrain(device: &wgpu::Device, queue: &wgpu::Queue, t: &eo_farshore::FarTerrain) -> (wgpu::TextureView, wgpu::TextureView, wgpu::TextureView, u64) {
     let hd = &t.header;
     let (w, h) = (hd.width, hd.height);
-    // Height mips (box average), uploaded as R16Float.
+    // Height mips (box average), uploaded as Rg16Float (hi, lo) so linear
+    // filtering preserves full 21-bit elevation precision with no 0.25 m steps.
     let mut levels: Vec<(usize, usize, Vec<f32>)> = vec![(w, h, t.heights.clone())];
     for _ in 1..MIPS {
         let (pw, ph, prev) = levels.last().unwrap();
@@ -188,20 +209,20 @@ fn upload_terrain(device: &wgpu::Device, queue: &wgpu::Queue, t: &eo_farshore::F
         mip_level_count: MIPS,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::R16Float,
+        format: wgpu::TextureFormat::Rg16Float,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
     });
     let mut bytes = 0u64;
     for (m, (lw, lh, data)) in levels.iter().enumerate() {
-        let px: Vec<u16> = data.iter().map(|&v| half(v)).collect();
+        let px: Vec<[u16; 2]> = data.iter().map(|&v| half2(v)).collect();
         queue.write_texture(
             wgpu::TexelCopyTextureInfo { texture: &height_tex, mip_level: m as u32, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
             bytemuck::cast_slice(&px),
-            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(*lw as u32 * 2), rows_per_image: Some(*lh as u32) },
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(*lw as u32 * 4), rows_per_image: Some(*lh as u32) },
             wgpu::Extent3d { width: *lw as u32, height: *lh as u32, depth_or_array_layers: 1 },
         );
-        bytes += (lw * lh * 2) as u64;
+        bytes += (lw * lh * 4) as u64;
     }
     // Class mips (box average), RGBA8.
     let (cw, ch) = (t.class_width, t.class_height);
@@ -291,7 +312,13 @@ fn shader_parts() -> String {
         include_str!("sky_light_core.wgsl"),
         crate::look::LOOK_EXT_WGSL, // group 1 bindings 12-18
         include_str!("farshore.wgsl")
-    )
+    ) + &if crate::look::shader_features().natural_ground { terrain_cover::core_wgsl() } else { String::new() } // (`--natural-ground`) the canopy model's core
+}
+
+/// The far layer's shader as its pipeline composes it (terrain_cover.rs tests).
+#[cfg(test)]
+pub(crate) fn shader_source_for_tests() -> String {
+    shader_source()
 }
 
 /// Whether the far layer draws the water at a plan point (a mirror of
@@ -340,9 +367,12 @@ pub struct FarShoreGpu {
     outer: Option<OuterLayer>,
 }
 
-/// f32 -> IEEE half (round to nearest), for the R16Float heights.
-fn half(v: f32) -> u16 {
-    eo_farshore::half::f16::from_f32(v).to_bits()
+/// f32 -> lossless IEEE half pair (hi, lo) for the Rg16Float heights so
+/// `hi + lo == v` to sub-millimetre accuracy at every mountain elevation.
+fn half2(v: f32) -> [u16; 2] {
+    let hi = eo_farshore::half::f16::from_f32(v);
+    let lo = eo_farshore::half::f16::from_f32(v - hi.to_f32());
+    [hi.to_bits(), lo.to_bits()]
 }
 
 impl FarShoreGpu {
@@ -498,6 +528,7 @@ impl FarShoreGpu {
             let ratio = o.header.texel_m / hd.texel_m;
             let mut otree = FarTree::new(o, init.grid, s, hs, options.range0 as f64 * ratio);
             otree.hole = Some(tree.extent());
+            otree.min_level = 0;
             OuterLayer { bg: make_bg("farshore-outer-bg", &ou, &ohv, &ocv, &osv, &ohv), uniform: ou, inst: oi, count: Mutex::new(0), tree: otree, texel_game: o.header.texel_m * s, tex: tex_of(o) }
         });
         Self {
@@ -572,7 +603,7 @@ impl FarShoreGpu {
             otex: outer.map_or([0.0; 4], |l| l.tex),
             ext: if cinematic { ext } else { [0.0; 4] },
             rim: if cinematic { [eo_farshore::OUTER_TAPER_M as f32, eo_data::SEA_FLOOR_Y as f32, outer.map_or(0.0, |l| (l.texel_game / self.texel_game).log2() as f32), sheet as u32 as f32] } else { [0.0; 4] },
-            season: [o.season_per_frame as u32 as f32, 0.0, 0.0, 0.0],
+            season: [o.season_per_frame as u32 as f32, close_detail_on() as u32 as f32, 0.0, 0.0],
         };
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&u));
         let mut total = n;
@@ -643,6 +674,8 @@ pub struct FarTree {
     /// A rectangle (game m) left to another layer: nodes wholly inside it are
     /// skipped, nodes across its edge split (the outer ring round the inner cook).
     pub hole: Option<[f64; 4]>,
+    /// Minimum CDLOD level (`MIN_SUB_LEVEL` for close-up inner farshore, `0` for outer/legacy).
+    pub min_level: i32,
 }
 
 impl FarTree {
@@ -698,7 +731,8 @@ impl FarTree {
         let texel_game = hd.texel_m * plan_scale;
         let origin = [hd.origin_x * plan_scale, hd.origin_z * plan_scale];
         let ext = [origin[0], origin[1], origin[0] + w as f64 * texel_game, origin[1] + h as f64 * texel_game];
-        Self { minmax, dims, origin, node0: texel_game * PATCH as f64, texel_game, grid, range0, ext, hole: None }
+        let min_level = if close_detail_on() { MIN_SUB_LEVEL } else { 0 };
+        Self { minmax, dims, origin, node0: texel_game * PATCH as f64, texel_game, grid, range0, ext, hole: None, min_level }
     }
 
     /// The cooked extent on the plan (game m): min x, min z, max x, max z.
@@ -708,6 +742,10 @@ impl FarTree {
 
     fn range(&self, level: u32) -> f64 {
         self.range0 * (1u64 << level) as f64
+    }
+
+    fn range_signed(&self, level: i32) -> f64 {
+        self.range0 * 2.0f64.powi(level)
     }
 
     /// This frame's nodes, (x, z, size, level) in game metres (CDLOD): a node
@@ -801,12 +839,59 @@ impl FarTree {
         if deep && dmax < far * 0.995 {
             return; // the city's own ground covers it
         }
-        if level == 0 || (dmin > self.range(level - 1) && !split) {
+        if level == 0 {
+            if self.min_level < 0 && self.hole.is_none() && dmin <= self.range_signed(-1) {
+                let half = size * 0.5;
+                for (a, b) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                    self.visit_sub(-1, x0 + a as f64 * half, z0 + b as f64 * half, half, y0, y1, planes, eye, far, out);
+                }
+            } else {
+                out.push([x0 as f32, z0 as f32, size as f32, 0.0]);
+            }
+            return;
+        }
+        if dmin > self.range(level - 1) && !split {
             out.push([x0 as f32, z0 as f32, size as f32, level as f32]);
             return;
         }
         for (a, b) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
             self.visit(level - 1, 2 * i + a, 2 * j + b, planes, eye, far, skirt, out);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn visit_sub(&self, level: i32, x0: f64, z0: f64, size: f64, y0: f32, y1: f32, planes: &[Vec4; 5], eye: glam::DVec3, far: f64, out: &mut Vec<[f32; 4]>) {
+        if out.len() >= MAX_NODES {
+            return;
+        }
+        let (x1, z1) = (x0 + size, z0 + size);
+        let (mn, mx) = (Vec3::new(x0 as f32, y0, z0 as f32), Vec3::new(x1 as f32, y1, z1 as f32));
+        if !planes.iter().all(|pl| {
+            let n = pl.truncate();
+            let p = Vec3::new(if n.x >= 0.0 { mx.x } else { mn.x }, if n.y >= 0.0 { mx.y } else { mn.y }, if n.z >= 0.0 { mx.z } else { mn.z });
+            n.dot(p) + pl.w >= 0.0
+        }) {
+            return;
+        }
+        let near = glam::DVec3::new(eye.x.clamp(x0, x1), eye.y.clamp(y0 as f64, y1 as f64), eye.z.clamp(z0, z1));
+        let dmin = (near - eye).length();
+        let fx = if (eye.x - x0).abs() > (eye.x - x1).abs() { x0 } else { x1 };
+        let fz = if (eye.z - z0).abs() > (eye.z - z1).abs() { z0 } else { z1 };
+        let fy = if (eye.y - y0 as f64).abs() > (eye.y - y1 as f64).abs() { y0 as f64 } else { y1 as f64 };
+        let dmax = (glam::DVec3::new(fx, fy, fz) - eye).length();
+        let g = self.grid;
+        let m = 2.0 * self.texel_game;
+        let deep = x0 > g[0] as f64 + m && z0 > g[1] as f64 + m && x1 < g[2] as f64 - m && z1 < g[3] as f64 - m;
+        if deep && dmax < far * 0.995 {
+            return;
+        }
+        if level <= self.min_level || dmin > self.range_signed(level - 1) {
+            out.push([x0 as f32, z0 as f32, size as f32, level as f32]);
+            return;
+        }
+        let half = size * 0.5;
+        for (a, b) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+            self.visit_sub(level - 1, x0 + a as f64 * half, z0 + b as f64 * half, half, y0, y1, planes, eye, far, out);
         }
     }
 }
@@ -968,6 +1053,34 @@ mod tests {
         assert!(dryness_for_day(265.0) > 0.99); // the sun model's date (September 22)
         assert!(dryness_for_day(45.0) < 0.01); // mid-February
         assert!(dryness_for_day(130.0) > 0.2 && dryness_for_day(130.0) < 0.8); // May: browning
+    }
+
+    #[test]
+    fn half2_preserves_sub_millimetre_mountain_heights() {
+        for v in [-80.123f32, -0.55, 12.345, 147.891, 300.123, 375.548, 783.456, 1542.789] {
+            let [hi, lo] = half2(v);
+            let rec = eo_farshore::half::f16::from_bits(hi).to_f32() + eo_farshore::half::f16::from_bits(lo).to_f32();
+            assert!((rec - v).abs() < 5e-4, "half2({v}) reconstructed {rec} (err {})", (rec - v).abs());
+        }
+    }
+
+    #[test]
+    fn close_up_mountain_camera_refines_to_5m_sub_level() {
+        let paths = eo_data::DataPaths::discover().unwrap();
+        let cache = std::env::var("EO_FARSHORE_TEST_CACHE").ok().map(std::path::PathBuf::from);
+        let Some(t) = eo_farshore::load_or_bake(&paths.repo_root, cache.as_deref()).unwrap() else {
+            eprintln!("skipped: no DEM and no cooked file");
+            return;
+        };
+        let g = eo_data::ElevationGrid::load(&paths).unwrap();
+        let grid = [g.meta.origin_x as f32, g.meta.origin_z as f32, g.max_x() as f32, g.max_z() as f32];
+        let (s, hs) = (eo_data::groundscale::scale(), eo_data::groundscale::height_scale());
+        let tree = FarTree::new(&t, grid, s, hs, FarOptions::default().range0 as f64);
+        let cam = Camera { far: 20_000.0, ..Camera::new(Vec3::new(-11614.0, 376.4, -10642.7), 2.618, -0.174, 16.0 / 9.0) };
+        let nodes = tree.select(&cam);
+        let finest = nodes.iter().map(|n| n[3] as i32).min().unwrap_or(0);
+        assert_eq!(finest, MIN_SUB_LEVEL, "expected Wolf Ridge camera to refine to level {MIN_SUB_LEVEL}, got {finest}");
+        assert!(nodes.len() < MAX_NODES / 4, "too many nodes: {}", nodes.len());
     }
 }
 

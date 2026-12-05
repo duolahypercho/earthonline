@@ -14,6 +14,8 @@ preference.
 | 3 | Caltrans Highway Design Manual, 7th Edition | Geometry on the State Highway routes in SF (US-101 on Van Ness/Lombard/Richardson, SR-1 on 19th Ave/Park Presidio, SR-35 on Sloat/Skyline, SR-82, I-80, I-280). Bikeway criteria reach city streets through Streets and Highways Code 891. |
 | 4 | Caltrans Standard Plans, 2025 Edition | Construction details on State routes (line patterns, word and crosswalk markings, curbs, curb ramps). |
 | 5 | San Francisco local standards | City streets where the State is silent: Better Streets Plan sidewalk widths and zones, SF Public Works curb/gutter (87,170), curb ramp standard RX series, driveways, street lights, street acceptance minimums. Cannot override rank 1-2. |
+| 6 | California Building Code, Title 24 Part 2, Chapter 11B | Accessible parking in off-street parking facilities (lots and garages): space and access-aisle size, how many, surface marking, signs, vertical clearance, wheel stops. On public streets ranks 1-2 govern. |
+| 7 | California Building Code, Title 24 Part 2, Chapter 10 | Means of egress illumination inside buildings, parking structures included: the least light at the walking surface while occupied (CBC 2025 Sec. 1008.2.1, from a third-party reproduction: secondary). |
 
 A **surveyed measurement of the real street** (DataSF sidewalk widths,
 right-of-way polygons, curb ramp census, hydrants, meters) beats a design

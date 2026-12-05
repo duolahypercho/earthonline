@@ -1527,7 +1527,7 @@ fn classify_residential(arch: &str, tag: &str, amenity: &str, has_retail_ground:
     }
     match arch {
         "victorian-row" | "cottage-garage" | "stucco-row" | "edwardian-flats" | "bay-window-apartment" | "midcentury-stucco" => true,
-        "downtown-tower" | "civic-concrete" | "soma-warehouse" | "industrial-shed" | "retail-strip" => false,
+        "downtown-tower" | "civic-concrete" | "soma-warehouse" | "industrial-shed" | "retail-strip" | "parking-structure" => false,
         _ => !tower && !has_retail_ground && height <= 26.0 && base_y > 14.0,
     }
 }
@@ -2043,7 +2043,8 @@ fn kit_far(ctx: &BakeContext, b: u32, group: u32) -> Option<Far> {
         }
         None => (set.base_y[i] as f64, None),
     };
-    let planned = kp::plan_building(rec, &kc.world, b, base_y)?;
+    let planned = crate::kit::plan_kit_building(kc, set.streets.as_deref(), b, base_y)?;
+    let base_y = if planned.plan.base_y.is_nan() { base_y } else { planned.plan.base_y };
     let drawn = kp::drawn_materials(&planned, 2);
     let parts = kp::rung_parts(&planned, 2);
     let mut clamp = eo_kit::mesh::Clamp::new(&planned.plan, &planned.frame);
@@ -2054,8 +2055,8 @@ fn kit_far(ctx: &BakeContext, b: u32, group: u32) -> Option<Far> {
         let pal = set.palette_index.get(kp::base_material_name(name)).copied().unwrap_or(fallback);
         let (mut c, glass) = ctx.colours.of(set.palette_base + pal as u32);
         if !glass {
-            if let Some(t) = drawn.tints.get(name) {
-                c = mul3(c, hex_linear(*t));
+            if let Some(t) = drawn.tints.get(name).copied().or_else(|| kp::material_tint(name)) {
+                c = mul3(c, hex_linear(t));
             }
         }
         (c, glass)
@@ -2146,7 +2147,7 @@ fn kit_far(ctx: &BakeContext, b: u32, group: u32) -> Option<Far> {
         let c = mul3(c, hex_linear(0xd8d8d8));
         let mut sv = vec![];
         let mut si = vec![];
-        crate::scene::skirt_quads(&ring, base_y as f32, sb as f32, 0, &mut sv, &mut si);
+        crate::scene::skirt_quads_cut(&ring, base_y as f32, sb as f32, &crate::kit::apron_skirt_cuts(&planned), 0, &mut sv, &mut si);
         for t in si.chunks_exact(3) {
             let p = [sv[t[0] as usize].pos, sv[t[1] as usize].pos, sv[t[2] as usize].pos];
             src.push(SrcTri { p, n: face_normal(&p), rgb: c, glass: false, two_sided: true });

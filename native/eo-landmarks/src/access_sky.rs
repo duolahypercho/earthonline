@@ -62,6 +62,19 @@ impl Prism {
     }
 }
 
+/// Whether a plan point is inside a ring (even-odd).
+fn in_ring(p: [f64; 2], ring: &[[f64; 2]]) -> bool {
+    let mut c = false;
+    let n = ring.len();
+    for i in 0..n {
+        let (a, b) = (ring[i], ring[(i + n - 1) % n]);
+        if (a[1] > p[1]) != (b[1] > p[1]) && p[0] < (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]) + a[0] {
+            c = !c;
+        }
+    }
+    c
+}
+
 /// Liang-Barsky step: keep the t in [t0, t1] where a + b t >= 0.
 fn clip(t0: &mut f64, t1: &mut f64, a: f64, b: f64) -> bool {
     if b.abs() < 1e-15 {
@@ -138,6 +151,9 @@ pub struct Room {
     pub transmit: Vec<f64>,
     pub occluders: Vec<Prism>,
     pub fill: f64,
+    /// Open-topped openings (a station's street wells): each one's plan ring and the height of its rim; a vertex
+    /// in one at or over its rim stands out under the open sky (visibility 1), not in the room.
+    pub open: Vec<(Vec<[f64; 2]>, f64)>,
 }
 
 /// The BRE split-flux internally-reflected component (a fraction, not per
@@ -183,6 +199,9 @@ const PATCH_M: f64 = 1.6;
 impl Room {
     /// The sky visibility at x (normal n): the visible portals' form factor, plus the fill.
     pub fn visibility(&self, x: V3, n: V3, patches: &[(V3, [V3; 4], f64)]) -> f64 {
+        if self.open.iter().any(|(ring, rim)| x[1] >= rim - 0.02 && in_ring([x[0], x[2]], ring)) {
+            return 1.0;
+        }
         let lift = [x[0] + n[0] * 0.02, x[1] + n[1] * 0.02, x[2] + n[2] * 0.02];
         let mut f = 0.0;
         for (c, q, t) in patches {
@@ -272,7 +291,7 @@ mod tests {
         assert!(core.hits([-3.0, 1.0, 0.0], [3.0, 1.0, 0.0]));
         assert!(!core.hits([-3.0, 1.0, 2.0], [3.0, 1.0, 2.0]));
         assert!(!core.hits([-3.0, 4.0, 0.0], [3.0, 4.0, 0.0]));
-        let mut room = Room { portals: vec![[[2.0, 0.0, -1.0], [2.0, 0.0, 1.0], [2.0, 2.0, 1.0], [2.0, 2.0, -1.0]]], transmit: vec![], occluders: vec![core], fill: 0.0 };
+        let mut room = Room { portals: vec![[[2.0, 0.0, -1.0], [2.0, 0.0, 1.0], [2.0, 2.0, 1.0], [2.0, 2.0, -1.0]]], transmit: vec![], occluders: vec![core], fill: 0.0, open: vec![] };
         let p = room.patches();
         let open = room.visibility([1.5, 1.0, 0.0], [1.0, 0.0, 0.0], &p);
         let hidden = room.visibility([-1.5, 1.0, 0.0], [1.0, 0.0, 0.0], &p);

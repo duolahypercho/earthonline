@@ -76,10 +76,14 @@ fn drive_the_restored_city_bridges_from_their_streets() {
         let mut player=Player::new(DVec3::new(x,h,z),heading);
         player.spawn_vehicle_below(&mut world,DVec3::new(x,h+0.5,z),heading);
         let d=player.vehicles[0].datum(&world);
-        player.character.teleport_feet(d+DVec3::new(heading.cos()*2.,0.,-heading.sin()*2.));
+        // at a door station with standing room (eo-app car_access: 1.55 m off the car's middle), the
+        // driver's side first; a fixed 2 m to one side met the lead-in's kerb or rail on a narrow road
+        let q=glam::DQuat::from_rotation_y(heading);
+        let door=[1.55,-1.55].into_iter().find_map(|side|player.vehicle_footing(&world,0,d+q*DVec3::new(side,0.,0.14)));
+        player.character.teleport_feet(door.unwrap_or(d+DVec3::new(heading.cos()*2.,0.,-heading.sin()*2.)));
         for _ in 0..60 {player.fixed_step(&mut world,&StepInput::default());}
         player.fixed_step(&mut world,&StepInput{vehicle_toggle:true,..Default::default()});
-        assert!(matches!(player.mode,Mode::Driving(0)));
+        assert!(matches!(player.mode,Mode::Driving(0)),"{way}: not driving after the toggle: {} cars, the car at {:?} (spawned at {d:?}), the feet at {:?}, mode {:?}",player.vehicles.len(),player.vehicles.first().map(|v|v.datum(&world)),player.character.feet(),player.mode);
         let dest=*path.last().unwrap();let mut pilot=DrivePilot::new(path,8.);
         let mut worst=0f64;let mut achieved=0f64;let mut last=d;let mut logged=false;
         for _ in 0..16000 {

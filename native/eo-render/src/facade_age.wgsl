@@ -715,13 +715,28 @@ fn fa_apply(s: ptr<function, Surface>, m: Material, world: vec3<f32>, ng: vec3<f
         let chalk = vec3<f32>(dot(color, vec3<f32>(0.2126, 0.7152, 0.0722))) * 1.08 + 0.025;
         color = mix(color, chalk, fade);
     }
+    var fa_gl_indoor = false;
+// sf:GARAGE_LIGHTS+
+    // (`--garage-enclosure`) Inside a covered parking garage deck, skip exterior coastal salt-rust
+    // blotches on stainless elevator/stair doors & bollards and outdoor street rain splash-back on
+    // ground-floor column bases (short-circuits to false outdoors at zero cost).
+    if (GL_ENCLOSURE && look.lx[17].w > 0.0 && gl_enclosure(world) < 0.99) {
+        fa_gl_indoor = true;
+    }
+// sf:end
     if (SF_FACADE_PATINA && cls == FA_AGE_METAL) {
+        let fwm = max(length(dpx), length(dpy));
+        let keep = 1.0 - fa_ss(0.02, 0.08, fwm);
+        if (fa_gl_indoor) {
+            // Indoor brushed satin stainless/painted steel: subtle vertical grain, zero exterior salt rust.
+            let brush = (fa_noise(vec2<f32>(along * 5.0, local_y * 0.7), 33.0) - 0.5) * 0.06 * keep;
+            color = color * (1.0 + brush * 0.35);
+            rough = clamp(rough + brush - 0.06, 0.24, 0.62);
+        } else {
         // (`--facade-patina`) metal rusts where water stands and the paint is thinnest: in its grooves
         // (the scan's own occlusion), along its foot and bottom rail, and in streaks that run down from
         // its fixings; the coat between stays (no blotches over the slats)
         let ra = clamp(fa_row(AW_RUST, d), 0.0, 1.0);
-        let fwm = max(length(dpx), length(dpy));
-        let keep = 1.0 - fa_ss(0.02, 0.08, fwm);
         let wp = fp_warp(along, local_y);
         let field = fa_noise(fp_turn(vec2<f32>(along + wp.x, local_y + wp.y) / 0.45, 29.0), 29.0) * 0.6 + fa_noise(fp_turn(vec2<f32>(along, local_y) / 0.09, 31.0), 31.0) * 0.4 * keep + 0.2 * (1.0 - keep);
         let groove = clamp((1.0 - (*s).ao) * 3.0, 0.0, 1.0);
@@ -751,7 +766,8 @@ fn fa_apply(s: ptr<function, Surface>, m: Material, world: vec3<f32>, ng: vec3<f
             rough = clamp(rough - (1.0 - rust) * 0.10, 0.20, 0.90);
             (*s).metal = max((*s).metal, mix(0.78, 0.14, rust));
         }
-    } else if (cls == FA_AGE_METAL) {
+        }
+    } else if (cls == FA_AGE_METAL && !fa_gl_indoor) {
         let ra = clamp(fa_row(AW_RUST, d), 0.0, 1.0);
         let p = vec2<f32>(local.x + local.y * 0.61, local_y + local.y * 0.27) / 0.3;
         let field = fa_noise(p, 29.0) * 0.65 + fa_noise(p * 3.7 + 5.3, 31.0) * 0.35;
@@ -785,7 +801,7 @@ fn fa_apply(s: ptr<function, Surface>, m: Material, world: vec3<f32>, ng: vec3<f
             occlusion = occlusion * (1.0 - max(-cavity, 0.0) * (spec2.x * 2.0));
         }
     }
-    if (cls != FA_AGE_ROOF && cls != FA_AGE_METAL) {
+    if (cls != FA_AGE_ROOF && cls != FA_AGE_METAL && !fa_gl_indoor) {
         let top = AS_SPLASH_TOP + wear * AS_SPLASH_TOP_WEAR;
         let blot = fa_noise(vec2<f32>(along / 0.21, local_y / 0.13), 61.0) * 0.6 + fa_noise(vec2<f32>(along / 0.9, 3.1), 67.0) * 0.4;
         let reach = top * (blot * 0.7 + 0.65);
@@ -796,11 +812,11 @@ fn fa_apply(s: ptr<function, Surface>, m: Material, world: vec3<f32>, ng: vec3<f
     // run-off stains under the sills (the Leaking scans at the building's own sill rhythm).
     // (`--facade-patina`, with `--facade-weather`) not in columns on a lattice of the wall: each window's own run-off (`fw_apply`)
     let stain_columns = !(SF_FACADE_PATINA && SF_FACADE_WEATHER && fw_on());
-    if ((cls == FA_AGE_RENDER || cls == FA_AGE_PAINTED || cls == FA_AGE_MASONRY) && cc0_wall_hit && upright > 0.5 && stain_columns) {
+    if ((cls == FA_AGE_RENDER || cls == FA_AGE_PAINTED || cls == FA_AGE_MASONRY) && cc0_wall_hit && upright > 0.5 && stain_columns && !fa_gl_indoor) {
         color = color * cc0_wall_stain(world, along, local_y, d, dpx, dpy, fa_frame(ng).t);
     }
     // grime rising from the wall's foot (the rising-grime scan over the splash zone above).
-    if (cls != FA_AGE_ROOF && cc0_wall_hit && upright > 0.5) {
+    if (cls != FA_AGE_ROOF && cc0_wall_hit && upright > 0.5 && !fa_gl_indoor) {
         color = color * cc0_wall_base(along, local_y, wear, dpx, dpy, fa_frame(ng).t);
     }
     if ((cls == FA_AGE_RENDER || cls == FA_AGE_MASONRY) && d.coastal > 0.5) {

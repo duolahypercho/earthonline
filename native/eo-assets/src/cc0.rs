@@ -19,7 +19,8 @@
 //!   digests; payload SHA-256 at the end, a damaged file is re-cooked); a
 //!   cache hit reads no source file but still requires every source file to
 //!   be present with the manifest's size.
-//! * **Layers**: `MATERIAL_SETS` (2048 px) and `DECAL_SETS` (1024 px) fix the
+//! * **Layers**: `MATERIAL_SETS` (4096 px by default; 2048 px with
+//!   `--no-cc0-4k` / `--cc0-res 2048`) and `DECAL_SETS` (1024 px) fix the
 //!   texture array layer of every set; eo-render maps the game's material
 //!   classes onto them.
 
@@ -27,15 +28,36 @@ use anyhow::{Context, Result, anyhow, bail};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 /// The repository's provenance manifest (small JSON, tracked).
 pub const MANIFEST_JSON: &str = include_str!("../../assets/cc0-manifest.json");
 /// Bump when the cooked layout or the encoder settings change.
 pub const COOK_VERSION: &str = "eo-cc0-cook-v1";
-pub const MATERIAL_RES: u32 = 2048;
+pub const MATERIAL_RES_2K: u32 = 2048;
+pub const MATERIAL_RES_4K: u32 = 4096;
+pub const MATERIAL_RES: u32 = MATERIAL_RES_4K;
 pub const DECAL_RES: u32 = 1024;
 /// Smallest mip kept (one BC block).
 pub const MIN_MIP: u32 = 4;
+
+static RUNTIME_MATERIAL_RES: AtomicU32 = AtomicU32::new(MATERIAL_RES);
+
+/// Active CC0 material texture resolution (4096 by default; 2048 with `--no-cc0-4k` / `--cc0-res 2048`).
+pub fn material_res() -> u32 {
+    RUNTIME_MATERIAL_RES.load(Ordering::Relaxed)
+}
+
+/// Set the active CC0 material texture resolution (`MATERIAL_RES_2K` or `MATERIAL_RES_4K`).
+pub fn set_material_res(res: u32) -> Result<()> {
+    match res {
+        MATERIAL_RES_2K | MATERIAL_RES_4K => {
+            RUNTIME_MATERIAL_RES.store(res, Ordering::Relaxed);
+            Ok(())
+        }
+        _ => bail!("CC0 material resolution must be {MATERIAL_RES_2K} or {MATERIAL_RES_4K}, got {res}"),
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct Cc0File {
@@ -168,7 +190,7 @@ const fn d(id: &'static str, size: [f32; 2]) -> SetDef {
 /// Texture array layer order of the material sets (eo-render names them CC0_L_*).
 /// The kit's clapboard board is 0.15 m and its shingle course 0.14 m
 /// (kit-material-specs.json `painted-clapboard` / `cedar-shingle`).
-pub const MATERIAL_SETS: [SetDef; 34] = [
+pub const MATERIAL_SETS: [SetDef; 35] = [
     m("white_stucco"),
     mp("WoodSiding009", 0.15, 0.62),
     mp("Planks010", 0.15, 0.75),
@@ -205,6 +227,8 @@ pub const MATERIAL_SETS: [SetDef; 34] = [
     SetDef { id: "Grass004", kind: SetKind::Material, scale: Scale::Metres([1.6, 1.6]), rough_default: 0.9 },
     // Poly Haven granite block wall (fetched & verified in cc0-manifest.json; granite towers, plinths, shore armour).
     m("granite_wall"),
+    // Poly Haven painted metal plate (Golden Gate Bridge, Bay Bridge, landmark & architectural steel in MODE_PAINTED).
+    m("blue_metal_plate"),
 ];
 
 /// Decal layers: the size one decal (or one repeat of a tiling mask) covers on
@@ -453,7 +477,7 @@ fn bc5(level: &[[f32; 4]], r: u32) -> Vec<u8> {
 }
 
 fn set_res(def: &SetDef) -> u32 {
-    if def.kind == SetKind::Decal { DECAL_RES } else { MATERIAL_RES }
+    if def.kind == SetKind::Decal { DECAL_RES } else { material_res() }
 }
 
 /// Cache key of one set: cook version, resolution, the set's definition and its files' digests.
@@ -717,8 +741,26 @@ mod tests {
 
     #[test]
     fn mip_chain_stops_at_one_block() {
+        assert_eq!(mip_count(4096), 11);
         assert_eq!(mip_count(2048), 10);
         assert_eq!(mip_count(1024), 9);
+    }
+
+    #[test]
+    fn material_res_defaults_to_4k_and_switches_cleanly() {
+        assert_eq!(MATERIAL_RES_2K, 2048);
+        assert_eq!(MATERIAL_RES_4K, 4096);
+        assert_eq!(MATERIAL_RES, 4096);
+        assert_eq!(material_res(), MATERIAL_RES_4K);
+        assert!(set_material_res(1024).is_err());
+        assert!(set_material_res(8192).is_err());
+        set_material_res(MATERIAL_RES_2K).unwrap();
+        assert_eq!(material_res(), MATERIAL_RES_2K);
+        assert_eq!(set_res(&MATERIAL_SETS[0]), MATERIAL_RES_2K);
+        assert_eq!(set_res(&DECAL_SETS[0]), DECAL_RES);
+        set_material_res(MATERIAL_RES_4K).unwrap();
+        assert_eq!(material_res(), MATERIAL_RES_4K);
+        assert_eq!(set_res(&MATERIAL_SETS[0]), MATERIAL_RES_4K);
     }
 
     #[test]

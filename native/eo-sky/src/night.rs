@@ -1036,3 +1036,121 @@ mod photocell_tests {
         assert!(lamps_on_photocell(&f, &rain) >= lamps_on_photocell(&f, &clear));
     }
 }
+
+// ---------------------------------------------------------------------------
+// (`--night-light`, the night-light track; off by default in every tier and in
+// the play look) Night practicals: the unlit fill at the city's own skyglow and
+// spill, the lamps' pools, glare and low beams shaped in the shaders
+// (eo-render `ShaderFeatures::night_light`, `SF_NIGHT_LIGHT`, `// sf:NIGHT_LIGHT+`).
+//
+// The fill. Under `--night-photometry` the rig's unlit fill stands for
+// `night_photometry::NIGHT_UNLIT_PHYSICAL_LUX` (0.8 lux) at full night, chosen
+// to carry, besides the sky's glow, the street canyon's inter-reflection of the
+// lamps (RP-8's minimum between poles). That light now has its own records: each
+// lamp's pool is a bounce light (`--lamp-bounce`, `lamp_bounce.rs`: walls, kerbs
+// and car sides near a pool take it, the gaps between poles do not) and the
+// cobra pools themselves overlap to RP-8's minimum on the road. Kept in a
+// fill that reaches every face alike, it lit a white wall far from any lamp and
+// every roof of the city as one blue-grey (card 6, view 6). With the switch the
+// fill stands for what no light record carries: the sky's glow and the spill of
+// windows, porches and signs the gather leaves out (`NIGHT_LIGHT_UNLIT_LUX`).
+// The lamps keep their lux (`lamp_units_per_lux` reads the rig unscaled) and the
+// exposure keeps its meter on the lit street (`night_photometry::meter_exposure`),
+// so only the unlit city moves: down by `night_light_fill_scale`.
+
+/// `--night-light` (`--no-night-light`): the last of the two on the command
+/// line wins; off without either. Read once.
+pub fn night_light() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| night_light_from(&std::env::args().collect::<Vec<_>>()))
+}
+
+/// `night_light` over an argument list.
+pub fn night_light_from(args: &[String]) -> bool {
+    let mut on = false;
+    for a in args {
+        match a.as_str() {
+            "--night-light" => on = true,
+            "--no-night-light" => on = false,
+            _ => {}
+        }
+    }
+    on
+}
+
+/// (`--night-light`) The horizontal illuminance (lux, at the lamps' scale) the
+/// rig's unlit fill stands for at full night: the glow of a Bortle 8-9 city sky,
+/// 0.03-0.05 lux on the horizontal (Kyba et al. 2015, Sci. Rep. 5:8409), and the
+/// spill of the windows, porch lights and signs the light gather does not carry
+/// and the far lamps' light past the clusters on surfaces other than the
+/// street (INFERRED: ~0.35 lux, half of RP-8's local-road minimum between poles,
+/// 0.67 lux, as a lit block's stray light). The moon, when it is up, keys the
+/// scene on top of it (`moon.rs`, 0.267 lux full at the zenith).
+pub const NIGHT_LIGHT_UNLIT_LUX: f64 = 0.4;
+
+/// (`--night-light`) The night fill's scale at a frame's `nightness` (the JS
+/// night blend): `NIGHT_LIGHT_UNLIT_LUX` over the 0.8 lux the fill stands for
+/// under `--night-photometry`, reached geometrically through dusk (1 by day).
+pub fn night_light_fill_scale(nightness: f64) -> f64 {
+    let n = nightness.clamp(0.0, 1.0);
+    if n <= 0.0 {
+        return 1.0;
+    }
+    (NIGHT_LIGHT_UNLIT_LUX / crate::night_photometry::NIGHT_UNLIT_PHYSICAL_LUX).powf(n)
+}
+
+/// (`--night-light`) Scales a frame's night fill (the hemisphere's sky and
+/// ground lobes, the ambient and the environment's diffuse) by
+/// `night_light_fill_scale`; the key (sun or moon) and the rim untouched.
+/// Nothing by day or without the switch (`on`).
+pub fn apply_night_light_fill(f: &mut LookFrame, nightness: f64, on: bool) {
+    if !on {
+        return;
+    }
+    let s = night_light_fill_scale(nightness);
+    if s >= 1.0 {
+        return;
+    }
+    f.hemi_sky = f.hemi_sky.map(|v| v * s);
+    f.hemi_ground = f.hemi_ground.map(|v| v * s);
+    f.ambient = f.ambient.map(|v| v * s);
+    f.rig.environment_intensity *= s;
+}
+
+#[cfg(test)]
+mod night_light_tests {
+    use super::*;
+
+    #[test]
+    fn the_switch_is_off_unless_asked_and_the_last_word_wins() {
+        let a = |v: &[&str]| night_light_from(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert!(!a(&[]) && !a(&["--play-look"]));
+        assert!(a(&["--night-light"]) && !a(&["--night-light", "--no-night-light"]) && a(&["--no-night-light", "--night-light"]));
+        assert!(!night_light(), "the test binary's own arguments carry no switch");
+    }
+
+    #[test]
+    fn the_fill_falls_to_the_unlit_lux_at_night_and_stays_by_day() {
+        assert_eq!(night_light_fill_scale(0.0), 1.0);
+        let full = night_light_fill_scale(1.0);
+        assert!((full - NIGHT_LIGHT_UNLIT_LUX / crate::night_photometry::NIGHT_UNLIT_PHYSICAL_LUX).abs() < 1e-12);
+        assert!(full < 1.0 && full > 0.25, "about a stop under the photometric night's fill: {full}");
+        let mut last = 1.0;
+        for i in 0..=20 {
+            let s = night_light_fill_scale(i as f64 / 20.0);
+            assert!(s <= last + 1e-12);
+            last = s;
+        }
+        // a day frame is untouched, and the switch off leaves every frame as it was
+        let day = LookFrame::new(12.0);
+        let mut f = day;
+        apply_night_light_fill(&mut f, 0.0, true);
+        assert_eq!(f.hemi_sky, day.hemi_sky);
+        let night = LookFrame::new(22.0);
+        let mut g = night;
+        apply_night_light_fill(&mut g, 1.0, false);
+        assert_eq!(g.hemi_sky, night.hemi_sky);
+        apply_night_light_fill(&mut g, 1.0, true);
+        assert!(luminance(g.hemi_sky) < luminance(night.hemi_sky) && g.key == night.key);
+    }
+}

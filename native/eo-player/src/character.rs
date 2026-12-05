@@ -534,6 +534,25 @@ impl Character {
         (moved, limited)
     }
 
+    /// Carry the body by `delta` (a running escalator's belt, eo-landmarks `Conveyor`), swept against the
+    /// world as a moving floor carries it (no snap, no step-up); returns the motion made.
+    pub fn ride(&mut self, world: &CollisionWorld, delta: DVec3) -> DVec3 {
+        if delta == DVec3::ZERO {
+            return DVec3::ZERO;
+        }
+        let (x, z, _) = self.limit_building_sweep(world, delta);
+        let filter = QueryFilter::default().groups(InteractionGroups::new(layer::CHARACTER, Self::filter(), InteractionTestMode::And));
+        let queries = world.physics.query_pipeline_with_filter(filter);
+        let mut ctl = self.controller;
+        ctl.snap_to_ground = None;
+        ctl.autostep = None;
+        let pose = Pose::from_translation(Vector::from_array(self.position.as_vec3().to_array()));
+        let carried = ctl.move_shape(0.0, &queries, &self.shape(), &pose, Vector::new(x as f32, delta.y as f32, z as f32), |_| {});
+        let moved = DVec3::from_array(carried.translation.to_array().map(f64::from));
+        self.position += moved;
+        moved
+    }
+
     /// Advance a standalone controller using the current floor motion.
     pub fn step(
         &mut self,
@@ -615,13 +634,50 @@ impl Character {
                 d.y += self.vertical_velocity * step;
             }
         }
+        // On steep walkable mountain slopes (22-45 deg), align a grounded
+        // horizontal stride along the slope plane instead of driving the
+        // capsule horizontally into the bank with downward gravity. Without
+        // this, Rapier's slide projection reduces horizontal progress by
+        // cos^2(theta) minus gravity*sin(theta), causing `Momentum::settle` to
+        // mistake the slope for a wall and stall walking speed to ~0.1 m/s.
+        if was_grounded && apply_gravity && self.vertical_velocity <= 0.0 && d.x.hypot(d.z) > 1e-6 && floor.is_none() {
+            let feet = self.feet();
+            let walkable_cos = capsule::MAX_SLOPE_DEGREES.to_radians().cos();
+            let steep_cos = 22.0_f64.to_radians().cos();
+            if let Some(hit) = world.raycast(
+                feet + DVec3::Y * 0.05,
+                DVec3::NEG_Y,
+                0.25,
+                layer::WORLD | layer::STREET,
+                None,
+            ) && hit.normal.y >= walkable_cos
+                && hit.normal.y < steep_cos
+            {
+                let slope_dy = -(d.x * hit.normal.x + d.z * hit.normal.z) / hit.normal.y;
+                d.y = if slope_dy >= 0.0 {
+                    slope_dy
+                } else {
+                    slope_dy - 0.002
+                };
+            }
+        }
         let (bx, bz, building_limited) = self.limit_building_sweep(world, d);
         d.x = bx;
         d.z = bz;
         // (the floor under the body: one level, the ground; with decks the
         // ground only where it is under the body, `CollisionWorld::floor_under`.)
+        // Guard against vertical cliff teleports: when standing above our own
+        // floor and stepping toward a sheer wall/cliff whose floor rises above
+        // our capsule centre, clamp to our current floor so Rapier collides and
+        // slides against the cliff instead of vaulting vertically up it.
+        let cur_floor = world.floor_under(self.position.x, self.position.z, self.position.y);
         let target_ground = world.floor_under(self.position.x + d.x, self.position.z + d.z, self.position.y);
-        d.y = d.y.max(target_ground + self.half_extent_y() - self.position.y);
+        let clamp_floor = if cur_floor <= self.position.y && target_ground > self.position.y {
+            cur_floor
+        } else {
+            target_ground
+        };
+        d.y = d.y.max(clamp_floor + self.half_extent_y() - self.position.y);
         // KERB LIP: a perched capsule still driven forward gets one lift, then a cooldown.
         if self.perch_lift_cooldown > 0 {
             self.perch_lift_cooldown -= 1;
@@ -779,10 +835,13 @@ fn kerb_contact_toward(world: &CollisionWorld, contacts: &[CharacterCollision], 
     if !(length > 1e-6) {
         return None;
     }
+    let walkable_cos = capsule::MAX_SLOPE_DEGREES.to_radians().cos();
     let mut best: Option<(f64, f64, f64)> = None;
     for c in contacts {
-        let vehicle = world.physics.colliders.get(c.handle).map(|co| co.collision_groups().memberships.intersects(layer::VEHICLE | layer::BOAT)).unwrap_or(true);
-        if vehicle {
+        let Some(co) = world.physics.colliders.get(c.handle) else {
+            continue;
+        };
+        if co.collision_groups().memberships.intersects(layer::VEHICLE | layer::BOAT) {
             continue;
         }
         let n = c.hit.normal1;
@@ -791,8 +850,18 @@ fn kerb_contact_toward(world: &CollisionWorld, contacts: &[CharacterCollision], 
         if !(-0.02..=kerb::STEP_MAX_RISE_M + 0.04).contains(&rise) {
             continue;
         }
+        let len = (nx * nx + ny * ny + nz * nz).sqrt();
+        if !(len > 1e-9) {
+            continue;
+        }
+        // Walkable hillsides (<= MAX_SLOPE_DEGREES) and heightfield terrain banks
+        // are slopes, not vertical street kerbs; treating them as kerbs triggers
+        // false kerb-lift hops and disables `snap_to_ground` on 20-45 deg grades.
+        if ny >= walkable_cos * len || (co.shape().as_heightfield().is_some() && ny >= 0.5 * len) {
+            continue;
+        }
         let h = nx.hypot(nz);
-        if !(h > 0.3 * (nx * nx + ny * ny + nz * nz).sqrt()) {
+        if !(h > 0.3 * len) {
             continue;
         }
         let (mut tx, mut tz) = (nx / h, nz / h);

@@ -18,6 +18,67 @@ pub const FITTING_KINDS: [&str; 9] =
     ["canopy", "canopy-rod", "awning", "blade-sign", "blade-bracket", "sign-lamp", "fire-escape", "fire-escape-rail", "fire-escape-ladder"];
 pub const NON_COLLIDING_KINDS: [&str; 5] = ["door-leaf", "glass", "transom-glass", "awning", "sign-text"];
 
+/// The standard door leaf's height, 6'8" (80 in, 2.032 m): the kit-wide floor for every
+/// entrance leaf (`--real-doors`). It is the stock height of a residential and storefront
+/// leaf (6'8" x 3'0", 2.03 x 0.91 m) and clears the International Residential Code's egress
+/// door (R311.2: a clear height of at least 78 in, 1.98 m, from the threshold to the stop).
+/// A leaf drawn shorter than this reads as a doll's-house door beside a person of real height.
+pub const DOOR_LEAF_M: f64 = 80.0 * 0.0254;
+/// How far under `DOOR_LEAF_M` a leaf may stand where the alternative is a missing stoop
+/// riser (a shop's signband caps the head): half a centimetre is not seen, a lost step is.
+pub const DOOR_LEAF_TOLERANCE_M: f64 = 0.005;
+/// The leaf's gap over its sill (the entrance's leaf in `emit_opening`, the stair porch's in
+/// stucco_row.rs).
+pub const DOOR_LEAF_FOOT_M: f64 = 0.02;
+/// The leaf's gaps in its opening: `DOOR_LEAF_FOOT_M` over the sill and 0.01 m under its head.
+pub const DOOR_LEAF_GAPS_M: f64 = DOOR_LEAF_FOOT_M + 0.01;
+/// The shortest piece of a base plinth left between two openings it stops at (`--real-doors`).
+const BASE_MIN_PIECE_M: f64 = 0.05;
+/// The least wall an entrance's head leaves under its storey line when a standard leaf raises
+/// it into the storey's head clearance (`--real-doors`): the 0.12 m the stucco row keeps over
+/// its porch head (stucco_row.rs `porch_head`).
+pub const ENTRANCE_LINTEL_M: f64 = 0.12;
+
+static REAL_DOORS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// `--real-doors` (on by default; `--no-real-doors` restores the previous doors): every
+/// entrance's leaf is at least `DOOR_LEAF_M` tall, its opening raised to fit it where it was
+/// shorter (`entrance_height`), and an elevation's base plinth stops at the jambs of its ground
+/// doors, garage doors and shop fronts instead of running across them.
+pub fn set_real_doors(on: bool) {
+    REAL_DOORS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether `--real-doors` is on.
+pub fn real_doors() -> bool {
+    REAL_DOORS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// A tag for the kit tile cache key (empty with `--no-real-doors`).
+pub fn real_doors_cache_tag() -> String {
+    if real_doors() { "real-doors-v1".into() } else { String::new() }
+}
+
+/// The triangles a base plinth cut at its doors (`--real-doors`) costs over the one box it
+/// was (each piece after an edge's first, a 12-triangle box): an archetype's triangle budget
+/// leaves them out, so the cut sheds no other detail.
+pub fn base_cut_extra_triangles(parts: &[Part]) -> f64 {
+    12.0 * parts.iter().filter(|p| p.kind == "base" && p.meta.get("baseCut").and_then(|v| v.as_u64()).is_some_and(|k| k > 0)).count() as f64
+}
+
+/// The opening height an entrance asks for (`spec.height`), raised with `--real-doors` until
+/// its leaf is `DOOR_LEAF_M` tall: the leaf runs from its gap over the sill to the head frame
+/// of `frame_width`, or to the transom bar when the transom (with any sink) is at least as
+/// deep as the frame. (The storey can still cap the opening: `storefront_head`.)
+pub fn entrance_height(height: f64, frame_width: f64, transom_and_sink: f64) -> f64 {
+    if !real_doors() || !height.is_finite() {
+        return height;
+    }
+    // NaN.max(0.0) is 0.0: a missing frame or transom asks for no head
+    let head = (frame_width - transom_and_sink).max(0.0);
+    height.max(DOOR_LEAF_M + DOOR_LEAF_GAPS_M + head)
+}
+
 /// Slot -> default library material name.
 pub const DEFAULT_MATERIAL_SLOTS: [(&str, &str); 22] = [
     ("wall", "brick-running-bond"),
@@ -871,11 +932,42 @@ fn opening_for(type_: &str, bay: &Bay, storey: &Storey, elev: &J, defaults: &J, 
             let width = en.num("width").min(bay.width - 0.4);
             let sink = num_or(en.get_nn("sink").at("sink"), 0.0).max(0.0);
             let y0 = storey.y0 + num_or(en.at("raise"), 0.0).max(0.0) - sink;
-            let door_top = y0 + en.num("height");
-            let y1 = (door_top + sink + en.num("transom")).min(ctx.storefront_head(storey, elev, defaults));
+            // (`--real-doors`) tall enough for a standard leaf
+            let door_top = y0 + entrance_height(en.num("height"), en.num("frameWidth"), sink + en.num("transom"));
+            let head = ctx.storefront_head(storey, elev, defaults);
+            // (`--real-doors`) a low storey's head clearance gives way to the leaf and its head
+            // frame, down to a lintel under the storey line; a signband never does.
+            let head = if real_doors() && !truthy(elev.at("signband")) {
+                head.max((y0 + DOOR_LEAF_M + DOOR_LEAF_GAPS_M + en.num("frameWidth").max(0.0)).min(storey.y1 - ENTRANCE_LINTEL_M))
+            } else {
+                head
+            };
+            let y1 = (door_top + sink + en.num("transom")).min(head);
             let mut op = mk(mid - width / 2.0, mid + width / 2.0, y0, y1, en, None);
             op.door_top = door_top;
             Some(op)
+        }
+        // (`--garage-structures`, `parking_structure`) an opening left empty: the bay less half
+        // a column each side, over the deck's guard (a `portal`, a ground entrance: from the
+        // floor, and up to the next deck's slab) and under the next deck's slab edge. Nothing
+        // is drawn in it.
+        "open" | "portal" => {
+            let o = elev.get_nn("openSpec")?;
+            let (pier, guard, edge) = (o.f("pier")?, o.f("spandrelHeight")?, o.f("headClear")?);
+            // (a portal's head: under the next deck's slab, not its edge band; a portal's throat
+            // under an upper deck's portal: up to the deck, its storey's `portalHeadClear`)
+            let edge = if type_ == "portal" { so.f("portalHeadClear").or(o.f("portalHeadClear")).unwrap_or(edge) } else { edge };
+            let (s0, s1) = (bay.s0 + pier / 2.0, bay.s1 - pier / 2.0);
+            // (an open bay walled up to the ground outside it on a hillside: its storey's
+            // `groundSill`, measured, so not a window's design draw like `sillHeight`)
+            let sill = so.f("groundSill").map(|h| h.max(guard)).unwrap_or(guard);
+            let y0 = storey.y0 + if type_ == "portal" { so.f("groundSill").unwrap_or(0.0) } else { sill };
+            let y1 = storey.y1 - edge;
+            // (a portal of any height: a throat under an upper deck's portal may be a hand's height)
+            if s1 - s0 < 0.5 || y1 - y0 < if type_ == "portal" { 0.02 } else { 0.6 } {
+                return None;
+            }
+            Some(mk(s0, s1, y0, y1, o.clone(), Some("spandrel")))
         }
         _ => None,
     }
@@ -1038,6 +1130,8 @@ fn emit_opening(plan: &mut Plan, ctx: &Ctx, edge: &Edge, op: &Opening, storey: &
     let reveal_pref = bay.spec.f("reveal").or(elev.f("reveal")).unwrap_or(defaults.num("reveal"));
     let reveal = (if detail && op.type_ == "punched" { reveal_pref.max(0.24) } else { reveal_pref }).min(ctx.wall_thickness - 0.02);
     match op.type_.as_str() {
+        // a parking structure's open bays: nothing in them
+        "open" | "portal" => {}
         "punched" | "ribbon" => {
             let w = &op.spec;
             let so = &op.storey_overrides;
@@ -1562,7 +1656,31 @@ fn layout_edge(plan: &mut Plan, ctx: &Ctx, edge: &Edge, spec: &J, defaults: &J) 
         if h > 0.08 {
             let p = base.num("projection").min(allowance);
             let slot = base.s("slot").filter(|s| !s.is_empty()).unwrap_or("base").to_string();
-            plan.add_box(&basis, PartArgs::new("base", &slot, -p * ext_start, edge.length + p * ext_end, 0.0, h, -0.01, p).edge(edge.index));
+            let (start, end) = (-p * ext_start, edge.length + p * ext_end);
+            // (`--real-doors`) the base stops at the jambs of every ground door, garage door and
+            // shop front whose foot it would cover, as a water table returns into the reveal;
+            // off, it runs across them.
+            let mut cuts: Vec<(f64, f64)> = if real_doors() {
+                ground_ops.iter().filter(|o| matches!(o.type_.as_str(), "entrance" | "roller" | "storefront") && o.y0 < h - 1e-3).map(|o| (o.s0, o.s1)).collect()
+            } else {
+                vec![]
+            };
+            if cuts.is_empty() {
+                plan.add_box(&basis, PartArgs::new("base", &slot, start, end, 0.0, h, -0.01, p).edge(edge.index));
+            } else {
+                cuts.sort_by(|a, b| a.0.total_cmp(&b.0));
+                cuts.push((end, end));
+                let mut cur = start;
+                let mut piece = 0;
+                for (a, b) in cuts {
+                    let to = a.min(end);
+                    if to - cur > BASE_MIN_PIECE_M {
+                        plan.add_box(&basis, PartArgs::new("base", &slot, cur, to, 0.0, h, -0.01, p).edge(edge.index).meta(json!({ "baseCut": piece })));
+                        piece += 1;
+                    }
+                    cur = cur.max(b);
+                }
+            }
         }
     }
     let courses = elev.arr("stringCourses").or(spec.arr("stringCourses")).cloned().unwrap_or_default();

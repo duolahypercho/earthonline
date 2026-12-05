@@ -43,6 +43,30 @@ pub fn enabled() -> bool {
     HYBRID_ROOMS.load(Ordering::Relaxed)
 }
 
+/// `--window-glass` (`--no-window-glass`; off by default, in no tier and not in the
+/// play look): the windows' glass, rooms and night light reworked together
+/// (look.rs `ShaderFeatures::window_glass`, the `// sf:WINDOW_GLASS` blocks of
+/// rooms.wgsl and rt_reflect.wgsl). Each pane sits within a fraction of a degree of
+/// its neighbours, so a curtain wall reflects its street as one picture broken only
+/// at the joints and along its roller waves; old glass is dirtier; an office
+/// floor's blinds and depth run by tenant; night rooms spread over 2-3 stops and
+/// 2700-4000 K with lamp hot spots and lit bands of office floors. Compiled in only
+/// with the switch (no runtime gate): off, the shaders' text, the passes and the
+/// frame are as before. Read once from the command line (the last of the two
+/// wins), as `facade::window_depth_from_args` is.
+pub fn window_glass_from_args() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let args: Vec<String> = std::env::args().collect();
+        window_glass_in(&args)
+    })
+}
+
+/// Whether `--window-glass` is the last of it and `--no-window-glass` in `args` (neither: off).
+pub fn window_glass_in(args: &[String]) -> bool {
+    args.iter().rev().find(|a| *a == "--window-glass" || *a == "--no-window-glass").is_some_and(|a| a == "--window-glass")
+}
+
 /// Maximum resident Tier A room/furniture instance records across nearby 128 m tiles.
 pub const MAX_INSTANCES: u32 = 16_384;
 /// Maximum draw distance (metres): 56 m Tier A -> Tier B crossfade end + 2 m safety margin.
@@ -1423,6 +1447,17 @@ mod tests {
     }
 
     #[test]
+    fn window_glass_is_off_unless_its_switch_is_last() {
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(!window_glass_in(&a(&[])), "off by default");
+        assert!(!window_glass_in(&a(&["--play-look", "--glass-rt"])), "not in the play look");
+        assert!(window_glass_in(&a(&["--scene-cards", "--play-look", "--window-glass"])));
+        assert!(!window_glass_in(&a(&["--window-glass", "--no-window-glass"])));
+        assert!(window_glass_in(&a(&["--no-window-glass", "--window-glass", "--bench"])));
+        assert!(!window_glass_in(&a(&["--window-glassy"])), "exact names only");
+    }
+
+    #[test]
     fn cull_shaders_validate_plain_and_hzb() {
         validate_wgsl("hybrid_rooms_cull_plain", &cull_source(false));
         validate_wgsl("hybrid_rooms_cull_hzb", &cull_source(true));
@@ -1434,6 +1469,46 @@ mod tests {
         validate_wgsl("hybrid_rooms_draw_none", &src);
         let src_all = crate::look::with_shader_features(crate::look::ShaderFeatures::ALL, draw_source);
         validate_wgsl("hybrid_rooms_draw_all", &src_all);
+    }
+
+    /// (`--window-glass`) the play look's glass and rooms with the switch's code in compile; without
+    /// it none of its code or markers is left in any city pipeline, the props' or the traced passes'.
+    #[test]
+    fn window_glass_composes_valid_shaders_and_is_absent_when_off() {
+        use crate::look::{self, ShaderFeatures};
+        let play = ShaderFeatures {
+            hybrid_rooms: true,
+            glass_rt: true,
+            rt_reflect: true,
+            window_sunlight: true,
+            unified_reflect: true,
+            aaa_buildings: look::AAA_ALL,
+            ..ShaderFeatures::ALL
+        };
+        for (name, f) in [
+            ("play look + window glass", ShaderFeatures { window_glass: true, ..play }),
+            ("window glass alone", ShaderFeatures { window_glass: true, ..ShaderFeatures::NONE }),
+            ("window glass without the hybrid rooms", ShaderFeatures { window_glass: true, hybrid_rooms: false, ..play }),
+            ("window glass without the window sunlight", ShaderFeatures { window_glass: true, window_sunlight: false, glass_rt: false, hybrid_rooms: false, ..play }),
+        ] {
+            look::with_shader_features(f, || {
+                let city = look::city_shader_source();
+                assert!(city.contains("fn wg_film("), "{name}: the film is compiled in");
+                assert!(!city.contains("// sf:"), "{name}: no marker is left");
+                validate_wgsl(&format!("{name}: city"), &city);
+                let props = look::props_city_base_source();
+                assert!(!props.contains("wg_dirt"), "{name}: never in the props' shader");
+                validate_wgsl(&format!("{name}: hybrid rooms' draw"), &draw_source());
+            });
+        }
+        for (name, f) in [("play look", play), ("none", ShaderFeatures::NONE), ("all", ShaderFeatures::ALL)] {
+            look::with_shader_features(f, || {
+                let city = look::city_shader_source();
+                for s in [city.as_str(), &look::props_city_base_source(), &draw_source()] {
+                    assert!(!s.contains("wg_dirt") && !s.contains("wg_zone_seed") && !s.contains("WINDOW_GLASS"), "{name}: off, none of the switch's code");
+                }
+            });
+        }
     }
 
     #[test]

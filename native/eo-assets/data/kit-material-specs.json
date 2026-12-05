@@ -460,6 +460,30 @@
     "scourShare": 0
    }
   },
+  "deck-concrete": {
+   "kind": "flat",
+   "metresPerTile": 4,
+   "height": 0.002,
+   "rough": 0.86,
+   "metal": 0,
+   "envClass": "asphalt",
+   "p": {
+    "color": "#9a968f"
+   }
+  },
+  "painted-concrete": {
+   "kind": "precast",
+   "metresPerTile": 2.44,
+   "height": 0.004,
+   "rough": 0.88,
+   "metal": 0,
+   "envClass": "facade-painted",
+   "p": {
+    "color": "#d3d0c7",
+    "panel": 1.22,
+    "joint": 0.004
+   }
+  },
   "glass-clear": {
    "kind": "glass",
    "metresPerTile": 2,

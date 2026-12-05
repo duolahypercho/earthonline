@@ -149,6 +149,12 @@ pub trait GroundProvider: Send + Sync {
     fn surface_tile(&self, _key: TileKey) -> Option<SurfaceMesh> {
         None
     }
+    /// Optional per-tile heightfield sample spacing in game metres (for tiles
+    /// carrying 2 m detail relief so Rapier matches rendered hill vertices
+    /// without densifying flat city tiles). `None` uses `heightfield_spacing_m()`.
+    fn tile_spacing_m(&self, _key: TileKey) -> Option<f64> {
+        None
+    }
     /// True when walkable surfaces stand over other walkable surfaces (the
     /// decks of the grade-separated roads, `--structures`): the collision
     /// world's level queries (`CollisionWorld::surface_below`,
@@ -239,15 +245,22 @@ pub struct PrismCut {
     pub y1: f64,
 }
 
-/// A lift between a ground entrance and a deck: feet and the camera yaw
-/// (the player's convention, forward = (sin yaw, 0, cos yaw)) at each stop.
+/// A lift between two stops (a ground entrance and a deck, two floors of a
+/// station): feet and the camera yaw (the player's convention, forward =
+/// (sin yaw, 0, cos yaw), out of the car) at each stop; the floors' names
+/// (`name` the top's); the car's rated speed (m/s) and acceleration (m/s²).
 #[derive(Clone, Debug, PartialEq)]
 pub struct LiftDef {
+    /// Its id (eo-landmarks `Lift::id`: the host's drawn car is named for it).
+    pub id: String,
     pub name: String,
+    pub bottom_name: String,
     pub bottom: DVec3,
     pub bottom_yaw: f64,
     pub top: DVec3,
     pub top_yaw: f64,
+    pub speed: f64,
+    pub accel: f64,
 }
 
 /// Everything landmark access adds to the collision world (empty: none).
@@ -256,6 +269,43 @@ pub struct Decks {
     pub parts: Vec<DeckPart>,
     pub cuts: Vec<PrismCut>,
     pub lifts: Vec<LiftDef>,
+    /// Where the terrain and the street surface are opened (a station's
+    /// stairwells): their cells and triangles are left out of the tiles.
+    pub openings: Vec<DeckOpening>,
+    /// Where a body under the terrain stands on the deck floors: the floor
+    /// clamp (`floor_under`) lets it be under the ground there, and only there.
+    pub underground: Vec<UndergroundRegion>,
+    /// The running escalators (eo-landmarks `Conveyor`): a body standing on one is carried along it.
+    pub conveyors: Vec<eo_landmarks::access::Conveyor>,
+}
+
+impl Decks {
+    /// The velocity of the belt a body at `feet` stands on (zero off every belt).
+    pub fn belt_velocity(&self, feet: DVec3) -> DVec3 {
+        self.conveyors.iter().find_map(|c| c.velocity_at(feet.to_array())).map_or(DVec3::ZERO, DVec3::from_array)
+    }
+}
+
+/// An opening in the terrain and the street surface: its ring and the floor under it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DeckOpening {
+    pub ring: Vec<[f64; 2]>,
+    pub floor_y: f64,
+}
+
+/// A region (plan ring, height span) where a deck runs under the ground.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UndergroundRegion {
+    pub ring: Vec<[f64; 2]>,
+    pub y0: f64,
+    pub y1: f64,
+}
+
+impl Decks {
+    /// (x, z, y) is in a region where a deck runs under the ground.
+    pub fn is_underground(&self, x: f64, z: f64, y: f64) -> bool {
+        self.underground.iter().any(|u| (u.y0..=u.y1).contains(&y) && point_in_ring(x, z, &u.ring))
+    }
 }
 
 /// Immutable map geometry. Each simulation world needs its own collider
@@ -491,19 +541,44 @@ fn shape_open_cut_ground(heights: &mut [f32], n: usize, origin: [f64; 2], spacin
     }
 }
 
+/// Heightfield spacing matching the rendered 2 m relief lattice (4 steps per
+/// 8 m surveyed cell: 2.0 m at 1:1, 2.5 m at 1.25x).
+pub fn relief_spacing_m() -> f64 {
+    2.0 * eo_data::groundscale::scale()
+}
+
 /// Cook one tile: heightfield, building prisms, provider surface. Pure; runs on any thread.
 pub fn cook_tile(key: TileKey, ground: &dyn GroundProvider, buildings: &BuildingSet) -> BuiltTile {
     let t = Instant::now();
-    let spacing = heightfield_spacing_m();
     let (tx0, tz0) = key.origin();
-    // an offset lattice (`heightfield_offset_m`) starts one spacing
-    // before the tile and has one cell more, so it still covers the tile
-    // (neighbours overlap by a strip of the same surface).
-    let off = heightfield_offset_m();
-    let shifted = off != [0.0, 0.0];
-    let cells = (TILE_SIZE_M / spacing).round() as usize + usize::from(shifted);
+    let (spacing, cells, x0, z0) = if let Some(sp) = ground.tile_spacing_m(key).filter(|sp| sp.is_finite() && *sp > 0.25) {
+        // Align the tile's heightfield directly to the elevation/relief lattice
+        // (`ELEVATION_ORIGIN_SURVEYED_M * s + 4 * s + k * sp`) so every relief
+        // vertex and 8 m/10 m grid node lands on an exact heightfield sample.
+        let s = eo_data::groundscale::scale();
+        let first = ELEVATION_ORIGIN_SURVEYED_M.map(|o| o * s + 4.0 * s);
+        let snap = |t0: f64, f0: f64| -> f64 {
+            let k = ((t0 - f0) / sp).floor();
+            let v = f0 + k * sp;
+            if (v + sp - t0).abs() < 1e-9 { t0 } else { v }
+        };
+        let x0 = snap(tx0, first[0]);
+        let z0 = snap(tz0, first[1]);
+        let cx = (((tx0 + TILE_SIZE_M - x0) / sp) - 1e-9).ceil().max(1.0) as usize;
+        let cz = (((tz0 + TILE_SIZE_M - z0) / sp) - 1e-9).ceil().max(1.0) as usize;
+        (sp, cx.max(cz), x0, z0)
+    } else {
+        let spacing = heightfield_spacing_m();
+        // an offset lattice (`heightfield_offset_m`) starts one spacing
+        // before the tile and has one cell more, so it still covers the tile
+        // (neighbours overlap by a strip of the same surface).
+        let off = heightfield_offset_m();
+        let shifted = off != [0.0, 0.0];
+        let cells = (TILE_SIZE_M / spacing).round() as usize + usize::from(shifted);
+        let (x0, z0) = if shifted { (tx0 + off[0] - spacing, tz0 + off[1] - spacing) } else { (tx0, tz0) };
+        (spacing, cells, x0, z0)
+    };
     let n = cells + 1;
-    let (x0, z0) = if shifted { (tx0 + off[0] - spacing, tz0 + off[1] - spacing) } else { (tx0, tz0) };
     let span = cells as f64 * spacing;
     let mut h = vec![0f32; n * n];
     for iz in 0..n {
@@ -573,6 +648,28 @@ pub fn cook_tile(key: TileKey, ground: &dyn GroundProvider, buildings: &Building
             }
         }
     }
+    // the deck openings (a station's stairwells): their cells removed, the floor under them answering height queries
+    let lattice = ([x0, z0], [x0 + span, z0 + span]);
+    let openings: Vec<&DeckOpening> = buildings.decks.openings.iter().filter(|o| ring_meets(&o.ring, lattice.0, lattice.1)).collect();
+    if !openings.is_empty() {
+        if cut.is_empty() {
+            cut = vec![f32::NAN; cells * cells];
+            removed = vec![false; cells * cells];
+        }
+        for iz in 0..cells {
+            for ix in 0..cells {
+                let (x, z) = (x0 + ix as f64 * spacing, z0 + iz as f64 * spacing);
+                let probes = [[x, z], [x + spacing, z], [x, z + spacing], [x + spacing, z + spacing], [x + spacing * 0.5, z + spacing * 0.5]];
+                for o in &openings {
+                    if probes.iter().any(|p| point_in_ring(p[0], p[1], &o.ring)) {
+                        let cell = iz * cells + ix;
+                        removed[cell] = true;
+                        cut[cell] = if cut[cell].is_finite() { cut[cell].min(o.floor_y as f32) } else { o.floor_y as f32 };
+                    }
+                }
+            }
+        }
+    }
     // Parry: rows advance along z, columns along x, column-major data.
     let mut data = vec![0f32; n * n];
     for j in 0..n {
@@ -606,7 +703,7 @@ pub fn cook_tile(key: TileKey, ground: &dyn GroundProvider, buildings: &Building
     if let Some(collider) = surface_collider(&edges, [x0 + span * 0.5, z0 + span * 0.5], layer::WORLD | layer::STREET) {
         colliders.push(collider);
     }
-    let canopy_rings = cuts.iter().filter(|c| c.canopy).map(|c| c.ring.clone()).collect();
+    let canopy_rings = cuts.iter().filter(|c| c.canopy).map(|c| c.ring.clone()).chain(openings.iter().map(|o| o.ring.clone())).collect();
     // The floor is part of the same single-precision shape as the heightfield.
     let open_rings = cuts.iter().filter(|c| !c.canopy).map(|c| (c.ring.clone(), f64::from(c.floor as f32))).collect();
     let heights = Arc::new(TileHeights { origin: [x0, z0], spacing, n, h, cut, removed, canopy_rings, open_rings });
@@ -686,7 +783,16 @@ pub fn cook_tile(key: TileKey, ground: &dyn GroundProvider, buildings: &Building
             );
         }
     }
-    if let Some(surface) = ground.surface_tile(key) {
+    if let Some(mut surface) = ground.surface_tile(key) {
+        if !buildings.decks.openings.is_empty() {
+            // the street surface over a deck opening (a stairwell in the sidewalk) is left out
+            let open = |t: &[[f64; 3]; 3]| {
+                let c = [(t[0][0] + t[1][0] + t[2][0]) / 3.0, (t[0][2] + t[1][2] + t[2][2]) / 3.0];
+                buildings.decks.openings.iter().any(|o| point_in_ring(c[0], c[1], &o.ring))
+            };
+            surface.street.retain(|t| !open(t));
+            surface.barrier.retain(|t| !open(t));
+        }
         for (list, group) in [(&surface.street, layer::STREET), (&surface.barrier, layer::WORLD)] {
             triangles += list.len();
             add_surface_colliders(&mut colliders, list, [cx, cz], group);
@@ -1000,6 +1106,11 @@ impl CollisionWorld {
     pub fn fed(ground: Arc<dyn GroundProvider>, buildings: Arc<BuildingSet>, feed: Arc<dyn TileFeed>) -> Self {
         let multi_level = ground.multi_level();
         Self { walking_bodies: Default::default(), contact_traffic: Default::default(), physics: new_physics(&buildings.decks), ground, buildings, cooker: None, feed: Some(feed), resident: HashMap::new(), requested: HashSet::new(), pending: vec![], stats: StreamStats::default(), insert_per_pump: 1, lockstep: false, step_wait_ms_max: 0.0, step_waits: 0, graveyard: None, multi_level, harbour: None }
+    }
+
+    /// (x, z, y) is where a deck runs under the ground (a subway station: `Decks::underground`).
+    pub fn is_underground(&self, x: f64, z: f64, y: f64) -> bool {
+        self.buildings.decks.is_underground(x, z, y)
     }
 
     /// The ground has walkable surfaces over others (decks, `--structures`):
@@ -1338,6 +1449,12 @@ impl CollisionWorld {
             }
         }
         self.stats.tiles_resident = self.resident.len();
+        if inserted > 0 {
+            // Synchronize Rapier's query pipeline immediately so vertical fall
+            // sweeps and floor probes after fast travel or steep mountain descent
+            // always see newly inserted tile colliders on the very first step.
+            self.physics.detect_collisions(&(), &());
+        }
         inserted
     }
 
@@ -1610,17 +1727,46 @@ impl CollisionWorld {
     /// The height a body moving to (x, z) is never let below (the on-foot
     /// controller's floor clamp, `containmentFloorY`): the floor where it is
     /// under `from_y` (the capsule's centre); where the ground stands over
-    /// `from_y` (a body under the terrain, in a future tunnel: the old clamp
-    /// would push it up through the ground) the street layer's surface under
-    /// it, or no clamp (`NEG_INFINITY`). On a deck the floor is the ground
-    /// far below and the deck's own collider holds the body; under a deck
-    /// the floor is the street's ground as before. One level: `floor_y`.
+    /// `from_y` (a body under the terrain, in a tunnel: the old clamp would
+    /// push it up through the ground) resolve safely through:
+    /// 1. direct `street_below` hit on `layer::STREET`;
+    /// 2. seam-bridging micro-offsets (`±0.15 m`) on `layer::STREET`;
+    /// 3. verified `terrain_cut(x, z)` floor at or below `from_y + LEVEL_REACH_M`;
+    /// 4. downward ray on `layer::WORLD | layer::STREET` hitting an upward face;
+    /// 5. terrain recovery (`floor`) when no lower structural level exists,
+    ///    so a body can never receive `f64::NEG_INFINITY` and fall into the void.
     pub fn floor_under(&self, x: f64, z: f64, from_y: f64) -> f64 {
         let floor = self.floor_y(x, z);
-        if !self.multi_level || floor <= from_y {
+        if floor <= from_y || !(self.multi_level || self.buildings.decks.is_underground(x, z, from_y)) {
             return floor;
         }
-        self.street_below(x, z, from_y, floor).unwrap_or(f64::NEG_INFINITY)
+        if let Some(y) = self.street_below(x, z, from_y, floor) {
+            return y;
+        }
+        // Bridge hairline triangle seams between adjacent bore/deck segments.
+        let seam_eps = 0.15;
+        let mut best_seam: Option<f64> = None;
+        for (dx, dz) in [(seam_eps, 0.0), (-seam_eps, 0.0), (0.0, seam_eps), (0.0, -seam_eps)] {
+            if let Some(y) = self.street_below(x + dx, z + dz, from_y, floor) {
+                best_seam = Some(best_seam.map_or(y, |b| b.max(y)));
+            }
+        }
+        if let Some(y) = best_seam {
+            return y;
+        }
+        if let Some(cut_y) = self.ground.terrain_cut(x, z)
+            && cut_y <= from_y + LEVEL_REACH_M
+        {
+            return cut_y;
+        }
+        // Catch solid structural concrete floors or rock ledges under `from_y`.
+        if let Some(hit) = self.raycast(DVec3::new(x, from_y, z), DVec3::NEG_Y, 32.0, layer::WORLD | layer::STREET, None)
+            && hit.normal.y > 0.1
+        {
+            return hit.point.y;
+        }
+        // No lower structural surface or tunnel cut exists here: recover to terrain.
+        floor
     }
 
     /// The first street-layer hit (street, kerb tops, deck tops) of a ray
@@ -1700,6 +1846,16 @@ impl CollisionWorld {
 }
 
 /// `pointInFootprint` (world-physics.js): even-odd test.
+/// A ring's bounds meet the box [min, max].
+fn ring_meets(ring: &[[f64; 2]], min: [f64; 2], max: [f64; 2]) -> bool {
+    let (mut lo, mut hi) = ([f64::MAX; 2], [f64::MIN; 2]);
+    for p in ring {
+        lo = [lo[0].min(p[0]), lo[1].min(p[1])];
+        hi = [hi[0].max(p[0]), hi[1].max(p[1])];
+    }
+    lo[0] <= max[0] && hi[0] >= min[0] && lo[1] <= max[1] && hi[1] >= min[1]
+}
+
 pub fn point_in_ring(x: f64, z: f64, ring: &[[f64; 2]]) -> bool {
     let mut inside = false;
     let n = ring.len();

@@ -18,6 +18,7 @@ pub mod downtown_tower;
 pub mod edwardian_flats;
 pub mod industrial_shed;
 pub mod midcentury_stucco;
+pub mod parking_structure;
 pub mod period_paint;
 pub mod retail_strip;
 pub mod soma_warehouse;
@@ -46,6 +47,7 @@ pub fn port_spec_for(archetype: &str, c: &Classified, frame: &Frame) -> J {
         crate::classify::STUCCO_ROW => stucco_row::spec(c, frame),
         crate::classify::EDWARDIAN_FLATS => edwardian_flats::spec(c, frame),
         crate::classify::COTTAGE_GARAGE => cottage_garage::spec(c, frame),
+        crate::classify::PARKING_STRUCTURE => parking_structure::spec(c, frame),
         _ => J::Null,
     }
 }
@@ -64,6 +66,7 @@ pub fn detail_for(archetype: &str, plan: &mut Plan, frame: &Frame, spec: &J) {
         crate::classify::STUCCO_ROW => stucco_row::detail(plan, frame, spec),
         crate::classify::EDWARDIAN_FLATS => edwardian_flats::detail(plan, frame, spec),
         crate::classify::COTTAGE_GARAGE => cottage_garage::detail(plan, frame, spec),
+        crate::classify::PARKING_STRUCTURE => parking_structure::detail(plan, frame, spec),
         _ => {}
     }
 }

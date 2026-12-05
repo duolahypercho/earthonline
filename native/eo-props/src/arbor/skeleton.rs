@@ -208,6 +208,13 @@ pub(crate) struct Skeleton {
     /// The variant's own leaf and bark tints (multipliers about 1: no two crowns one green).
     pub leaf_tint: [f64; 3],
     pub bark_tint: f64,
+    /// (`--arbor2`) The crown's light from its own leaves (`crown_bake::from_leaves`), not the
+    /// ellipsoid's heuristic.
+    pub leaf_light: bool,
+    /// (`--arbor2`) Each card's shoot: the branch and the point on it the card hangs by (in the
+    /// cards' order), so a level can hang it on the wood it draws (`mesh::rehome`); empty for
+    /// the base's trees.
+    pub card_on: Vec<(u32, u32)>,
 }
 
 /// Steps of a growing branch (m) per level.
@@ -484,5 +491,5 @@ pub(crate) fn grow(sp: &ArborSpecies, variant: usize, card_m: [f64; 2]) -> Skele
         }
     }
     let cards = place_cards(&mut g, card_m);
-    Skeleton { branches: g.branches, cards, env: g.env, leaf_tint, bark_tint }
+    Skeleton { branches: g.branches, cards, env: g.env, leaf_tint, bark_tint, leaf_light: false, card_on: vec![] }
 }

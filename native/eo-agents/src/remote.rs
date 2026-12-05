@@ -103,7 +103,8 @@ impl RemoteBody {
         let look = inp.look % meta.people_models.len();
         let mo = &meta.motion;
         let dt = inp.dt.max(0.0);
-        let scale = eo_data::groundscale::people();
+        // its pool person at the mean stature of its sex, times the trial's people scale
+        let scale = meta.person_scale(look);
         // Speed, eased.
         let target = if inp.airborne { self.shown_speed } else { inp.speed.max(0.0) };
         let tau = if target > self.shown_speed { RISE_S } else { FALL_S };
@@ -144,7 +145,7 @@ impl RemoteBody {
             self.phase = (self.phase + dphase).rem_euclid(1.0);
             (mo.walk_anim(style, self.phase), v)
         } else {
-            self.phase = crate::gait::advance_phase(self.phase, v, dt, meta.family_heights.first().copied().unwrap_or(1.75) as f64);
+            self.phase = crate::gait::advance_phase(self.phase, v, dt, meta.drawn_height(look));
             (self.phase as f32, v)
         };
         // Standing: the emote's loop from when it was first seen, else an idle loop of its own.

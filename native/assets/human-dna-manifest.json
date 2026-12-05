@@ -1,0 +1,134 @@
+{
+  "version": 1,
+  "description": "Open CC0/CC-BY canonical digital-human anatomy, photographic skin packs, facial deformation targets, and photogrammetry head scan inputs for the Unified Digital-Human DNA pipeline (external/human-dna/).",
+  "files": [
+    {
+      "path": "scans/lpshead/head.OBJ",
+      "url": "https://raw.githubusercontent.com/burito/models/e55a5f84fe6d140a87b7df741077e3fa69e98f9a/lpshead/head.OBJ",
+      "bytes": 1436246,
+      "sha256": "762544f36d38048ac1ea6ff3f2438171d516d32c44d126756664d0fccbbe1553",
+      "license": "CC-BY-3.0",
+      "attribution": "Lee Perry-Smith / Infinite-Realities (Triplegangers), via Morgan McGuire Computer Graphics Archive"
+    },
+    {
+      "path": "scans/lpshead/head.mtl",
+      "url": "https://raw.githubusercontent.com/burito/models/e55a5f84fe6d140a87b7df741077e3fa69e98f9a/lpshead/head.mtl",
+      "bytes": 194,
+      "sha256": "daf4567ba08cb844fba7b0902649b91f88dc31c9f86f1a49be9f4263b60c5109",
+      "license": "CC-BY-3.0",
+      "attribution": "Lee Perry-Smith / Infinite-Realities (Triplegangers), via Morgan McGuire Computer Graphics Archive"
+    },
+    {
+      "path": "scans/lpshead/lambertian.jpg",
+      "url": "https://raw.githubusercontent.com/burito/models/e55a5f84fe6d140a87b7df741077e3fa69e98f9a/lpshead/lambertian.jpg",
+      "bytes": 8975275,
+      "sha256": "4fc7297835e2081cb914d1a8507fc837687102eed7bd3c6bed25b72960a09e08",
+      "license": "CC-BY-3.0",
+      "attribution": "Lee Perry-Smith / Infinite-Realities (Triplegangers), via Morgan McGuire Computer Graphics Archive"
+    },
+    {
+      "path": "scans/lpshead/bump.png",
+      "url": "https://raw.githubusercontent.com/burito/models/e55a5f84fe6d140a87b7df741077e3fa69e98f9a/lpshead/bump.png",
+      "bytes": 33859474,
+      "sha256": "18a3eeff4c3c704e3134282ac3c868ce50cadb6c8f3e27af0e05314b752e2e4b",
+      "license": "CC-BY-3.0",
+      "attribution": "Lee Perry-Smith / Infinite-Realities (Triplegangers), via Morgan McGuire Computer Graphics Archive"
+    },
+    {
+      "path": "scans/lpshead/Infinite-Scan_License.txt",
+      "url": "https://raw.githubusercontent.com/burito/models/e55a5f84fe6d140a87b7df741077e3fa69e98f9a/lpshead/Infinite-Scan_License.txt",
+      "bytes": 1180,
+      "sha256": "4c3d9099a13bdfd5979ab6762cb97ba1af9a9a122ecad9abcf6581b11fa269f0",
+      "license": "CC-BY-3.0",
+      "attribution": "Lee Perry-Smith / Infinite-Realities (Triplegangers), via Morgan McGuire Computer Graphics Archive"
+    },
+    {
+      "path": "scans/lpshead/Map-SPEC.jpg",
+      "url": "https://raw.githubusercontent.com/mrdoob/three.js/5e8a8ea3ff0ab71b2435b2bbce08085c4e56c20c/examples/models/gltf/LeePerrySmith/Map-SPEC.jpg",
+      "bytes": 682006,
+      "sha256": "cbb96b60e355b804d9b6c7338372d13ec8cc7adf664f50a00a3d32c66afd293a",
+      "license": "CC-BY-3.0",
+      "attribution": "Lee Perry-Smith / Infinite-Realities (Triplegangers), via three.js examples"
+    },
+    {
+      "path": "scans/lpshead/Infinite-Level_02_Tangent_SmoothUV.jpg",
+      "url": "https://raw.githubusercontent.com/mrdoob/three.js/5e8a8ea3ff0ab71b2435b2bbce08085c4e56c20c/examples/models/gltf/LeePerrySmith/Infinite-Level_02_Tangent_SmoothUV.jpg",
+      "bytes": 146793,
+      "sha256": "36925e51ad9b324b94e8faf4692da1b4132809f2762bb8d5bd549ffd215d4ca6",
+      "license": "CC-BY-3.0",
+      "attribution": "Lee Perry-Smith / Infinite-Realities (Triplegangers), via three.js examples"
+    },
+    {
+      "path": "mpfb-packs/makehuman_system_assets_cc0.zip",
+      "url": "https://files2.makehumancommunity.org/asset_packs/makehuman_system_assets/makehuman_system_assets_cc0.zip",
+      "bytes": 280737770,
+      "sha256": "b542127a8e25547c7c29c19f2d1d2adb9a664c80396ecd694095dbc8028a0107",
+      "license": "CC0-1.0",
+      "attribution": "MakeHuman Community (makehuman_system_assets)"
+    },
+    {
+      "path": "mpfb-packs/skins01_cc0.zip",
+      "url": "https://files2.makehumancommunity.org/asset_packs/skins01/skins01_cc0.zip",
+      "bytes": 104227958,
+      "sha256": "7495ab99287053bd19ff1636114e64b608994d9f7437fea6cc75ea387f96dba9",
+      "license": "CC0-1.0",
+      "attribution": "MakeHuman Community (skins01 natural female skins)"
+    },
+    {
+      "path": "mpfb-packs/skins02_cc0.zip",
+      "url": "https://files2.makehumancommunity.org/asset_packs/skins02/skins02_cc0.zip",
+      "bytes": 76112708,
+      "sha256": "1613f1ef3afca53094511d26620ed7cf1d2dedc29ed3d384d60bdebe250698ae",
+      "license": "CC0-1.0",
+      "attribution": "MakeHuman Community (skins02 natural male skins)"
+    },
+    {
+      "path": "mpfb-packs/cheek01_cc0.zip",
+      "url": "https://files2.makehumancommunity.org/asset_packs/cheek01/cheek01_cc0.zip",
+      "bytes": 354207,
+      "sha256": "ee96e19850878bbacaa8ac2b6a8ea871b667d36b21ca079e74062385b8fae1e9",
+      "license": "CC0-1.0",
+      "attribution": "MakeHuman Community (cheek01 realistic cheek targets)"
+    },
+    {
+      "path": "mpfb-packs/ears01_cc0.zip",
+      "url": "https://files2.makehumancommunity.org/asset_packs/ears01/ears01_cc0.zip",
+      "bytes": 568297,
+      "sha256": "d32691d10015c7cd0f382f0101dca375153ecfaabd2a875d2b26cc38e17a30dd",
+      "license": "CC0-1.0",
+      "attribution": "MakeHuman Community (ears01 realistic ear targets)"
+    },
+    {
+      "path": "mpfb-packs/hands01_cc0.zip",
+      "url": "https://files2.makehumancommunity.org/asset_packs/hands01/hands01_cc0.zip",
+      "bytes": 176073,
+      "sha256": "b874210dc3a9a179b73a3dd04976bc27521f47f985d106ce46fb45a480ee1701",
+      "license": "CC0-1.0",
+      "attribution": "MakeHuman Community (hands01 realistic hand targets)"
+    },
+    {
+      "path": "mpfb-packs/nose01_cc0.zip",
+      "url": "https://files2.makehumancommunity.org/asset_packs/nose01/nose01_cc0.zip",
+      "bytes": 1322139,
+      "sha256": "21ab5bbd05ec3f1ccad44ff2d7a679cf8f2d8e8b368f5b7367ba00c7701db906",
+      "license": "CC0-1.0",
+      "attribution": "MakeHuman Community (nose01 realistic nose targets)"
+    },
+    {
+      "path": "mpfb-packs/faceunits01.zip",
+      "url": "https://files2.makehumancommunity.org/functional/faceunits01.zip",
+      "bytes": 257821,
+      "sha256": "d113107bd7eb59f3af4df6fc0ec29bfcc593f496d0b336aec14f086a80ce7146",
+      "license": "CC0-1.0",
+      "attribution": "MakeHuman Community (faceunits01 facial expression units)"
+    },
+    {
+      "path": "mpfb-packs/visemes01.zip",
+      "url": "https://files2.makehumancommunity.org/functional/visemes01.zip",
+      "bytes": 179683,
+      "sha256": "f61f4f36bb4fe43486efa2a644eea9d6760e510bde10eecc97a4ddf28424e4d3",
+      "license": "CC0-1.0",
+      "attribution": "MakeHuman Community (visemes01 speech visemes)"
+    }
+  ]
+}

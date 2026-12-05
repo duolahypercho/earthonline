@@ -198,7 +198,8 @@ pub fn arena(world: &crate::World, vertex_base: u32, index_base: u32, object_bas
 /// colour if the street has none).
 pub fn placement(world: &crate::World, group_base: u32, concrete_material: u32) -> Placement {
     let street_material = world.street.as_ref().and_then(|s| s.palette).map(|p| p.base).unwrap_or(eo_render::scene::MATERIAL_VERTEX_COLOUR);
-    Placement { group_base, street_material, concrete_material }
+    let steel_material = world.authored.materials.by_name(eo_render::structures::BRIDGE_STEEL_MATERIAL_NAME).unwrap_or(eo_render::scene::MATERIAL_VERTEX_COLOUR);
+    Placement { group_base, street_material, steel_material, concrete_material }
 }
 
 /// Hand the static levels to the renderer (written into the arena's

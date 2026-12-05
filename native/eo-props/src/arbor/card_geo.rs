@@ -111,7 +111,12 @@ pub(super) struct Leaves {
 /// A level's leaves into `out`, inside `room` triangles (what the level's budget leaves them:
 /// `budget::LevelBudget::leaf_room`).
 pub(super) fn leaves(out: &mut FormOut, level: Level, room: usize, crown: &Crown, sk: &Skeleton, optics: &CardOptics) -> Leaves {
-    let (per_card, cap, fold) = level_cards(level);
+    let (mut per_card, cap, mut fold) = level_cards(level);
+    if sk.leaf_light {
+        // (`--arbor2`) the cards v2 are clumps whose leaves carry their own turn in the normal
+        // map: drawn flat (two triangles), twice as many in the near level's room
+        (per_card, fold) = (2, false);
+    }
     let room = room / per_card;
     let pool = spread(&crown.ranked, room.min(crown.ranked.len()));
     let (n, scale, _) = crown_search(&pool, optics, crown.target, room, cap, level == Level::Near);
@@ -221,7 +226,12 @@ fn emit_cards(out: &mut FormOut, cards: &[&Card], optics: &CardOptics, scale: f6
     let geos: Vec<CardGeo> = cards.iter().map(|c| card_geo(c, optics, scale, fold)).collect();
     // the crown's light at each card (crown_bake.rs), at its middle
     let mids: Vec<V3> = geos.iter().map(|g| add(g.b, mul(sub(g.t, g.b), 0.5))).collect();
-    let light = crown_bake::light(env, cards, &mids);
+    let light = if sk.leaf_light {
+        let areas: Vec<f64> = cards.iter().map(|c| optics.card_m[0] * optics.card_m[1] * optics.opaque_fraction * (scale * c.size).powi(2)).collect();
+        crown_bake::from_leaves(&mids, &areas)
+    } else {
+        crown_bake::light(env, cards, &mids)
+    };
     for (k, c) in cards.iter().enumerate() {
         let (g, mid, l) = (&geos[k], mids[k], &light[k]);
         // the card drawn for its group (`CardOptics::pick`, seeded by the card's own id) and its
@@ -232,7 +242,8 @@ fn emit_cards(out: &mut FormOut, cards: &[&Card], optics: &CardOptics, scale: f6
         let (u0, u1, v0, v1) = (uv[0], uv[2], uv[1], uv[3]);
         let col = sk.leaf_tint.map(|t| (l.tone * t).min(1.0));
         let side = LeafSide { card_id: card_id(hash), vis_sky: l.vis_sky, vis_ground: l.vis_ground, crown_n: l.crown_n, layer: optics.card_layer(pick) };
-        let out_n = env.outward(mid);
+        // (bent toward its own clump's outside where the light is baked from the leaves)
+        let out_n = if l.crown_n != [0.0; 3] { l.crown_n.map(|v| v as f64) } else { env.outward(mid) };
         let bend = |face: V3| -> V3 {
             let s = if dot(face, out_n) < 0.0 { -1.0 } else { 1.0 };
             norm(add(add(mul(out_n, crown_normal[0]), mul(face, s * crown_normal[1])), [0.0, crown_normal[2], 0.0]))

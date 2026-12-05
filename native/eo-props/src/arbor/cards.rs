@@ -27,6 +27,21 @@ pub(super) const CARDS_V2_LIVE: bool = false;
 /// The provenance, compiled in (it is in the cook's key: new cards re-key the arbor cook).
 pub const CARDS_PROVENANCE: &str = include_str!("../../../../public/assets/vegetation/arbor/arbor-cards-v1.provenance.json");
 
+/// (`--arbor2`) The cards v2's provenance (`scripts/vegetation/bake-twig-cards.py --v2`: each leaf
+/// turned on its own in the spray, its tone varied, the sprays freer), compiled in; the grown
+/// trees draw them, the others the cards above.
+pub const CARDS2_PROVENANCE: &str = include_str!("../../../../public/assets/vegetation/arbor/arbor-cards-v2.provenance.json");
+
+/// The provenance of the cards a cook under `flags` draws (v2 with `--arbor2`).
+pub fn provenance_for(flags: &super::cook::CookFlags) -> &'static str {
+    if flags.arbor2 { CARDS2_PROVENANCE } else { CARDS_PROVENANCE }
+}
+
+/// The provenance of the cards drawn under the cook's flags as set (`cook::flags`).
+pub fn provenance() -> &'static str {
+    provenance_for(&super::cook::flags())
+}
+
 #[derive(Clone, Debug, Deserialize)]
 pub struct CardFile {
     pub file: String,
@@ -170,9 +185,17 @@ pub struct Cards {
 }
 
 impl Cards {
+    /// The cards drawn under the cook's flags as set (`cook::flags`: v2 with `--arbor2`).
     pub fn get() -> Result<&'static Cards> {
-        static C: OnceLock<std::result::Result<Cards, String>> = OnceLock::new();
-        C.get_or_init(|| Cards::parse(CARDS_PROVENANCE).map_err(|e| format!("{e:#}"))).as_ref().map_err(|e| anyhow!("{e}"))
+        Self::for_flags(&super::cook::flags())
+    }
+
+    /// The cards a cook under `flags` draws (v2 with `--arbor2`, v1 otherwise).
+    pub fn for_flags(flags: &super::cook::CookFlags) -> Result<&'static Cards> {
+        static C1: OnceLock<std::result::Result<Cards, String>> = OnceLock::new();
+        static C2: OnceLock<std::result::Result<Cards, String>> = OnceLock::new();
+        let (cell, text) = if flags.arbor2 { (&C2, CARDS2_PROVENANCE) } else { (&C1, CARDS_PROVENANCE) };
+        cell.get_or_init(|| Cards::parse(text).map_err(|e| format!("{e:#}"))).as_ref().map_err(|e| anyhow!("{e}"))
     }
 
     pub fn parse(text: &str) -> Result<Cards> {

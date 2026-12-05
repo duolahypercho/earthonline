@@ -63,9 +63,11 @@ fn cook_round_trips_every_field_and_the_side_channels() {
 /// neither the forms nor the cook's key (so off and on read one cache).
 #[test]
 fn a_switch_not_yet_built_changes_neither_the_cook_nor_its_key() {
-    let every = CookFlags { crown_v2: true, crown_bake: true, trunk_base: true, cards_v2: true };
+    // (the wave-1 packages' switches; `--arbor2` is built and live: tests_arbor2.rs)
+    let every = CookFlags { crown_v2: true, crown_bake: true, trunk_base: true, cards_v2: true, arbor2: false };
     let live = CookFlags::LIVE;
-    let inert = CookFlags { crown_v2: !live.crown_v2, crown_bake: !live.crown_bake, trunk_base: !live.trunk_base, cards_v2: !live.cards_v2 };
+    let inert = CookFlags { crown_v2: !live.crown_v2, crown_bake: !live.crown_bake, trunk_base: !live.trunk_base, cards_v2: !live.cards_v2, arbor2: false };
+    let live = CookFlags { arbor2: false, ..live };
     assert_eq!(inert.effective(), CookFlags::OFF, "only the built switches reach the cook");
     assert_eq!(cook::cache_key(inert.effective()), cook::cache_key(CookFlags::OFF));
     assert_eq!(every.effective(), live);
@@ -88,8 +90,8 @@ fn dump_obj() {
     for f in forms().forms.iter().flatten() {
         let m = &f.mesh;
         let mut s = String::new();
-        for (p, (n, uv)) in m.positions.iter().zip(m.normals.iter().zip(&m.uvs)) {
-            s += &format!("v {} {} {}\nvn {} {} {}\nvt {} {}\n", p[0], p[1], p[2], n[0], n[1], n[2], uv[0], uv[1]);
+        for ((p, c), (n, uv)) in m.positions.iter().zip(&m.colors).zip(m.normals.iter().zip(&m.uvs)) {
+            s += &format!("v {} {} {} {} {} {}\nvn {} {} {}\nvt {} {}\n", p[0], p[1], p[2], c[0], c[1], c[2], n[0], n[1], n[2], uv[0], uv[1]);
         }
         for part in [0u8, 1] {
             s += if part == 0 { "g wood\n" } else { "g leaves\n" };

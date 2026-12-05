@@ -7,6 +7,10 @@ use glam::{Mat4, Vec3, Vec4};
 pub const GAME_FOV_Y_DEG: f32 = 52.0;
 pub const GAME_NEAR_M: f32 = 0.5;
 pub const GAME_FAR_M: f32 = 4200.0;
+/// (`--far-city`) the play camera's far plane: across the Bay to the East Bay
+/// shore and its hills (about 12-15 km from the city's hills; reverse-Z
+/// Depth32Float keeps the near depth exact).
+pub const FAR_CITY_FAR_M: f32 = 13000.0;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Camera {

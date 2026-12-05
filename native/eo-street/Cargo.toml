@@ -8,6 +8,7 @@ publish = false
 
 [dependencies]
 anyhow = "1.0.104"
+earcut = "0.4.12" # (`--lot-surface`) the car parks' outlines with their holes
 eo-data = { path = "../eo-data" }
 eo-streetscape = { path = "../eo-streetscape" }
 flate2 = "1.1.11"

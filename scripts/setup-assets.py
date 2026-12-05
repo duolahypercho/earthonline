@@ -17,6 +17,7 @@ script downloads exactly those files into one git-ignored folder per set:
     external/radio             native/assets/radio-manifest.json (opt-in)
     external/sign-art        native/eo-props/data/sign-art-manifest.json
     external/dem             native/assets/dem-manifest.json
+    external/human-dna       native/assets/human-dna-manifest.json
 
 The game reads each set from its folder there unless the set's environment
 variable (EO_PEOPLE_ROOT and the others, see native/README.md) names another
@@ -103,6 +104,7 @@ SETS = [
     ('radio', 'EO_RADIO_ROOT', 'native/assets/radio-manifest.json'),
     ('sign-art', 'EO_SIGN_ART_ROOT', 'native/eo-props/data/sign-art-manifest.json'),
     ('dem', 'EO_DEM_ROOT', 'native/assets/dem-manifest.json'),
+    ('human-dna', 'EO_HUMAN_DNA_ROOT', 'native/assets/human-dna-manifest.json'),
 ]
 
 VEHICLE_PLAYTEST = ('people', 'people-motions', 'people-styles', 'radio')
@@ -228,6 +230,7 @@ PLANS = {
     'radio': plan_files,
     'sign-art': plan_sign_art,
     'dem': plan_dem,
+    'human-dna': plan_files,
 }
 
 

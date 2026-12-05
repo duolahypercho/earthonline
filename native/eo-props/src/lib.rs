@@ -31,6 +31,7 @@ pub mod data;
 pub mod eztree;
 pub mod furniture;
 pub mod ground_plants; // the street's ground plants: basins, kerb strips, joints, ivy (eo-app `--basin-plants` .. `--wall-ivy`)
+pub mod lots; // (`--lot-cars`) parked cars in the open-air car parks' stalls (eo-street `--lot-surface`)
 pub mod lidar_trees; // residential trees measured from the USGS lidar (eo-app `--yard-lidar-trees`)
 pub mod overhead;
 pub mod pads;
@@ -46,6 +47,7 @@ pub mod signal_lamps; // street lights on the signal mast poles (eo-app `--no-si
 pub mod signals;
 pub mod sign_models; // the SFMTA sign plates as Blender models (eo-app `--no-sign-models`)
 pub mod signs;
+pub mod stencil; // (`--garage-bays`) floor words cut as a stencil from the sign art's face
 pub mod tree_survey; // the list trees joined to the current DataSF records (`--tree-sizes`, `--tree-species`)
 pub mod trees;
 pub mod veg_instance; // the vegetation programme's instance words and region-grid record (layouts only)
@@ -54,6 +56,7 @@ pub mod veg_traits; // the one trait database for every plant (T1; empty in the 
 pub mod veg_wind; // one wind for every plant: pivots and sway (W2; empty in the base)
 pub mod wall_meter; // Blender PG&E wall-mounted electric meter models & realistic SF placement (`--no-wall-meter-model`)
 pub mod yards; // rear-yard fences and ground measured from parcels, lidar and aerial (eo-app `--yard-detail`)
+pub mod underpass; // the 7th & Harrison underpass dressing (`--underpass-dressing`)
 
 use anyhow::Result;
 use eo_data::CaStandards;
@@ -204,6 +207,7 @@ pub struct ParkedCar {
     pub yaw: f64,
     /// Paint 0xrrggbb.
     pub paint: u32,
+    /// The street ribbon whose kerb it parks at (`lots::LOT_ENTRY` for a car in a lot).
     pub entry: u32,
     pub side: i8,
     pub station: f64,
@@ -618,6 +622,8 @@ impl PropsWorld {
             }
         }
         out.trees.sort_unstable_by_key(|t| t.0);
+        // (`--lot-cars`) the cars in the car parks' stalls whose middle is in the tile
+        out.parked.extend(lots::plan_tile(self, key));
         // Junction props: corner pads and signals owned by the node's tile.
         if let Some(t) = self.street.tiles.get(&key) {
             for &ni in &t.nodes {

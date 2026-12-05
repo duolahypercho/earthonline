@@ -118,6 +118,176 @@ pub fn lod_edges(errors: &[f32]) -> [f32; 3] {
 /// How far from a scan's cut rim the renderer frays and sinks its edge
 /// (scan metres; the distances past it are kept as this).
 pub const RIM_RANGE_M: f32 = 2.0;
+/// An open scan's cut-rim fray band as a share of its middle extent, clamped
+/// between [`RIM_FRAY_MIN_M`] and [`RIM_RANGE_M`], and the sink depth as a
+/// share of that band (shared with `eo-render/src/groundcover/rock.rs` and
+/// `rock_types.wgsl` so rock collision matches the rendered vertices).
+pub const RIM_FRAY_SHARE: f32 = 0.2;
+pub const RIM_FRAY_MIN_M: f32 = 0.25;
+pub const RIM_SINK_SHARE: f32 = 0.5;
+pub const RIM_NOISE_PER_M: f32 = 1.6;
+
+/// A scan's cut-rim parameters (`rock_types.wgsl` `GcKind::fray`):
+/// `[band, sink, noise_per_m, range]`.
+pub fn fray_of(kind: &Kind) -> [f32; 4] {
+    if kind.rim.is_none() {
+        return [0.0, 0.0, 0.0, RIM_RANGE_M];
+    }
+    let mut ext = [0, 1, 2].map(|i| kind.max[i] - kind.min[i]);
+    ext.sort_by(f32::total_cmp);
+    let band = (RIM_FRAY_SHARE * ext[1]).clamp(RIM_FRAY_MIN_M, RIM_RANGE_M);
+    [band, RIM_SINK_SHARE * band, RIM_NOISE_PER_M, RIM_RANGE_M]
+}
+
+fn smoothstep_f32(edge0: f32, edge1: f32, x: f32) -> f32 {
+    if edge1 <= edge0 {
+        return if x >= edge1 { 1.0 } else { 0.0 };
+    }
+    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Local vertex positions of `kind` after the shader's `gc_rim_sink`
+/// displacement, matching `rock_draw.wgsl:rock_vs` so physics hulls agree with
+/// the rendered rock shells.
+pub fn rim_sunk_positions(kind: &Kind) -> Vec<[f32; 3]> {
+    let fray = fray_of(kind);
+    let Some(r) = kind.rim.filter(|_| fray[1] > 0.0) else {
+        return kind.mesh.positions.clone();
+    };
+    let (nx, ny, nz) = (-r.a as f32, 1.0f32, -r.b as f32);
+    let inv_len = 1.0 / (nx * nx + ny * ny + nz * nz).sqrt();
+    let n = [nx * inv_len, ny * inv_len, nz * inv_len];
+    let band = fray[0];
+    let sink = fray[1];
+    kind.mesh
+        .positions
+        .iter()
+        .enumerate()
+        .map(|(i, &p)| {
+            let rd = kind.rim_dist.get(i).copied().unwrap_or(RIM_RANGE_M);
+            let t = 1.0 - smoothstep_f32(0.0, band, rd);
+            let d = sink * t * t;
+            [p[0] - n[0] * d, p[1] - n[1] * d, p[2] - n[2] * d]
+        })
+        .collect()
+}
+
+/// World-space axis-aligned bounding box `(min, max)` of a placed rock piece.
+pub fn piece_world_bounds(piece: &Piece, kind: &Kind) -> ([f64; 3], [f64; 3]) {
+    let mut lo = [f64::INFINITY; 3];
+    let mut hi = [f64::NEG_INFINITY; 3];
+    for corner in 0..8 {
+        let local = [0, 1, 2].map(|i| {
+            let v = if corner & (1 << i) == 0 { kind.min[i] } else { kind.max[i] };
+            f64::from(v) * piece.scale[i]
+        });
+        let r = quat_rotate(piece.rot, local);
+        for i in 0..3 {
+            let w = piece.pos[i] + r[i];
+            lo[i] = lo[i].min(w);
+            hi[i] = hi[i].max(w);
+        }
+    }
+    (lo, hi)
+}
+
+/// Choose the coarsest simplified LOD index for collision whose world-space
+/// geometric error stays within `max_error_m`, trading triangle count against
+/// foot-contact precision across boulders, outcrops and tall coastal cliffs.
+pub fn collision_lod_index(piece: &Piece, kind: &Kind, max_error_m: f64) -> usize {
+    let max_ext = [0, 1, 2]
+        .map(|i| f64::from(kind.max[i] - kind.min[i]) * piece.scale[i].abs())
+        .into_iter()
+        .fold(0.0f64, f64::max);
+    let last = kind.mesh.lods.len().saturating_sub(1);
+    if last == 0 {
+        return 0;
+    }
+    // Prefer coarser levels (3 -> 2 -> 1); never use LOD 0 (20k tris) for physics.
+    let min_lod = 1.min(last);
+    for l in (min_lod..=last).rev() {
+        let err = f64::from(kind.lod_errors.get(l).copied().unwrap_or(1.0)) * max_ext;
+        if err <= max_error_m {
+            return l;
+        }
+    }
+    // Keep medium pieces on LOD 2 (~1.2k tris) unless they are giant cliffs (> 15 m).
+    if max_ext > 15.0 { min_lod } else { 2.min(last) }
+}
+
+/// Emit collision triangles for a placed rock piece into `walkable` (slope <=
+/// `walkable_cos_min`, STREET layer) and `barrier` (steeper faces and boulder
+/// undersides, WORLD layer).
+///
+/// Matches `rock_draw.wgsl`: applies `sunk_positions` (`rim_sunk_positions`),
+/// skips `Role::Patch` ground triangles cut away under `clip_m(kind)`, and
+/// partitions triangles across tiles by half-open `[tx0, tx1) x [tz0, tz1)`
+/// centroid containment when `tile_bounds` is given.
+pub fn piece_collision_triangles(
+    piece: &Piece,
+    kind: &Kind,
+    sunk_positions: &[[f32; 3]],
+    tile_bounds: Option<[f64; 4]>,
+    walkable_cos_min: f64,
+    walkable: &mut Vec<[[f64; 3]; 3]>,
+    barrier: &mut Vec<[[f64; 3]; 3]>,
+) {
+    let lod_idx = collision_lod_index(piece, kind, 0.14);
+    let Some(indices) = kind.mesh.lods.get(lod_idx) else {
+        return;
+    };
+    let patch_clip = if kind.role == Role::Patch {
+        kind.rim.map(|r| (r.a as f32, r.b as f32, r.c as f32, clip_m(piece.kind)))
+    } else {
+        None
+    };
+    let world_of = |vi: usize| -> [f64; 3] {
+        let p = sunk_positions[vi];
+        let scaled = [f64::from(p[0]) * piece.scale[0], f64::from(p[1]) * piece.scale[1], f64::from(p[2]) * piece.scale[2]];
+        let rot = quat_rotate(piece.rot, scaled);
+        [piece.pos[0] + rot[0], piece.pos[1] + rot[1], piece.pos[2] + rot[2]]
+    };
+    for tri in indices.chunks_exact(3) {
+        let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+        if let Some((ra, rb, rc, clip)) = patch_clip {
+            let h = |vi: usize| {
+                let p = kind.mesh.positions[vi];
+                p[1] - (ra * p[0] + rb * p[2] + rc)
+            };
+            let (h0, h1, h2) = (h(i0), h(i1), h(i2));
+            let mean_h = (h0 + h1 + h2) / 3.0;
+            if mean_h < clip && h0.max(h1).max(h2) < clip + 0.05 {
+                continue;
+            }
+        }
+        let (a, b, c) = (world_of(i0), world_of(i1), world_of(i2));
+        if let Some([tx0, tz0, tx1, tz1]) = tile_bounds {
+            let cx = (a[0] + b[0] + c[0]) / 3.0;
+            let cz = (a[2] + b[2] + c[2]) / 3.0;
+            if !(cx >= tx0 && cx < tx1 && cz >= tz0 && cz < tz1) {
+                continue;
+            }
+        }
+        let ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+        let ac = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+        let n = [
+            ab[1] * ac[2] - ab[2] * ac[1],
+            ab[2] * ac[0] - ab[0] * ac[2],
+            ab[0] * ac[1] - ab[1] * ac[0],
+        ];
+        let len2 = n[0] * n[0] + n[1] * n[1] + n[2] * n[2];
+        if !(len2 > 1e-10) {
+            continue;
+        }
+        let ny = n[1] / len2.sqrt();
+        if ny >= walkable_cos_min {
+            walkable.push([a, b, c]);
+        } else {
+            barrier.push([a, b, c]);
+        }
+    }
+}
 
 /// How a scan stands on the ground.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -524,13 +694,37 @@ static REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::ne
 /// and eo-app places them again on the drawn ground once the scene has built it (rocks/hills.rs
 /// `late_pass`); the renderer builds the scans only after that.
 static HILLS_PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static HILLS_WAIT: OnceLock<(Mutex<bool>, std::sync::Condvar)> = OnceLock::new();
+
+fn hills_wait() -> &'static (Mutex<bool>, std::sync::Condvar) {
+    HILLS_WAIT.get_or_init(|| (Mutex::new(false), std::sync::Condvar::new()))
+}
 
 pub fn hills_pending() -> bool {
     HILLS_PENDING.load(std::sync::atomic::Ordering::Acquire)
 }
 
 pub fn set_hills_pending(on: bool) {
+    let (lock, cv) = hills_wait();
+    let mut pending = lock.lock().unwrap_or_else(|e| e.into_inner());
+    *pending = on;
     HILLS_PENDING.store(on, std::sync::atomic::Ordering::Release);
+    if !on {
+        cv.notify_all();
+    }
+}
+
+/// Block until any pending `hills::late_pass` re-seat on the 2 m detail ground
+/// completes. Returns immediately when nothing is pending.
+pub fn wait_hills_ready() {
+    if !hills_pending() {
+        return;
+    }
+    let (lock, cv) = hills_wait();
+    let mut pending = lock.lock().unwrap_or_else(|e| e.into_inner());
+    while *pending && hills_pending() {
+        pending = cv.wait(pending).unwrap_or_else(|e| e.into_inner());
+    }
 }
 
 /// The published pieces with the hills' replaced by `hills` (the claims kept), published; the
