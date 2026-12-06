@@ -1844,10 +1844,17 @@ mod tests {
     }
 
     #[test]
-    fn npc_life_is_off_on_every_tier_and_the_play_look() {
-        for line in [&[][..], &["--quality", "low"], &["--quality", "medium"], &["--quality", "high"], &["--quality", "hyper"], &["--play-look"], &["--play-look", "--quality", "hyper"]] {
+    fn npc_life_is_off_on_every_tier_and_on_in_the_play_look() {
+        for line in [&[][..], &["--quality", "low"], &["--quality", "medium"], &["--quality", "high"], &["--quality", "hyper"], &["--play-look", "--no-npc-life"]] {
             assert_eq!(parse(line).npc, NpcLifeOptions::OFF, "{line:?}");
         }
+        // (the blind review of 2026-12-05) the residents are on in the play look
+        for line in [&["--play-look"][..], &["--play-look", "--quality", "hyper"]] {
+            assert_eq!(parse(line).npc, NpcLifeOptions::life(true), "{line:?}");
+        }
+        let a = parse(&["--play-look", "--npc-hero", "--no-npc-dogs"]);
+        assert_eq!(a.npc.mask(), NPC_HERO_MASK | NPC_LIFE_SIM_MASK, "the play look keeps the hero renderer");
+        assert!(!a.npc.dogs(), "and --no-npc-dogs");
         assert_eq!(parse(&["--quality", "hyper", "--npc-life"]).npc, NpcLifeOptions::life(true));
         assert_eq!(parse(&["--npc-life", "--quality", "high"]).npc.mask(), NPC_LIFE_SIM_MASK, "a tier does not undo it");
         assert_eq!(parse(&["--npc-life", "--no-npc-life"]).npc, NpcLifeOptions::OFF);
@@ -1858,10 +1865,11 @@ mod tests {
         assert!(!parse(&["--no-npc-dogs", "--npc-life"]).npc.dogs());
         assert!(parse(&["--no-npc-dogs", "--npc-life", "--npc-dogs"]).npc.dogs());
         assert!(!parse(&["--npc-dogs"]).npc.dogs(), "no dogs without the residents");
-        // (`--pigeons`) off on every tier and in the play look; the last form wins.
-        for line in [&[][..], &["--quality", "low"], &["--quality", "high"], &["--quality", "hyper"], &["--play-look"]] {
+        // (`--pigeons`) off on every tier, on in the play look; the last form wins.
+        for line in [&[][..], &["--quality", "low"], &["--quality", "high"], &["--quality", "hyper"], &["--play-look", "--no-pigeons"]] {
             assert!(!parse(line).pigeons, "{line:?}");
         }
+        assert!(parse(&["--play-look"]).pigeons);
         assert!(parse(&["--pigeons", "--quality", "hyper"]).pigeons, "a tier does not undo it");
         assert!(!parse(&["--pigeons", "--no-pigeons"]).pigeons);
         // (`--no-animal-sounds`) the animals' sounds follow them (on) unless switched off; the last form wins.
