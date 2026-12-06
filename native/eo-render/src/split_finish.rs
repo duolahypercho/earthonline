@@ -1,0 +1,96 @@
+//! (`--no-split-finish`) A frame's command buffers finished in parallel.
+//!
+//! wgpu 30 records a pass cheaply and does the real work of a command buffer
+//! (validation, state tracking and the backend's encoding) in
+//! `CommandEncoder::finish`: on the hyper play look about 2 ms of the frame's
+//! CPU, all on the render thread. With a pool attached and a frame armed
+//! (`Renderer::arm_split_finish`), the renderer cuts its frame encoder at a few
+//! pass boundaries (`Renderer::cut_frame`): each part goes to a worker that
+//! finishes it while the render thread records the next, and
+//! `Renderer::finish_frame` hands back every part in its order with the last
+//! one finished in place. The same commands are submitted in the same order
+//! (wgpu checks resource states, memory initialisation and acceleration
+//! structure builds at submit, command buffer by command buffer), so the
+//! pictures are the same; only the CPU time of the frame changes.
+//!
+//! Without a pool, or with the frame not armed, nothing is cut and the frame is
+//! one command buffer as before (every encode call site that does not arm).
+
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{mpsc, Mutex};
+
+type Job = (wgpu::CommandEncoder, mpsc::SyncSender<wgpu::CommandBuffer>);
+
+/// Workers that finish the parts of a frame's command buffer.
+pub struct FinishPool {
+    device: wgpu::Device,
+    workers: Vec<mpsc::Sender<Job>>,
+    next: AtomicUsize,
+    armed: AtomicBool,
+    /// The cut parts of the armed frame, in their order.
+    pending: Mutex<Vec<mpsc::Receiver<wgpu::CommandBuffer>>>,
+}
+
+/// Worker threads a pool starts: one per cut (`Renderer::cut_frame` cuts a
+/// frame three times), so every part of a frame finishes at once.
+pub const WORKERS: usize = 3;
+
+impl FinishPool {
+    /// A pool of `workers` threads (at least one) that finish encoders made on `device`.
+    pub fn new(device: &wgpu::Device, workers: usize) -> Self {
+        let workers = (0..workers.max(1))
+            .map(|i| {
+                let (tx, rx) = mpsc::channel::<Job>();
+                std::thread::Builder::new()
+                    .name(format!("eo-finish-{i}"))
+                    .spawn(move || {
+                        // the frame waits for these parts as it would for its own finish.
+                        crate::hitch::raise_render_thread();
+                        while let Ok((enc, back)) = rx.recv() {
+                            let _ = back.send(enc.finish());
+                        }
+                    })
+                    .expect("spawn a command buffer finish worker");
+                tx
+            })
+            .collect();
+        Self { device: device.clone(), workers, next: AtomicUsize::new(0), armed: AtomicBool::new(false), pending: Mutex::new(Vec::new()) }
+    }
+
+    /// Cut the next frame's encoder (until `take`). Parts a frame left behind
+    /// (armed, then never taken) are dropped, never submitted with a later frame.
+    pub fn arm(&self) {
+        drop(std::mem::take(&mut *self.pending.lock().unwrap()));
+        self.armed.store(true, Ordering::Relaxed);
+    }
+
+    pub fn armed(&self) -> bool {
+        self.armed.load(Ordering::Relaxed)
+    }
+
+    /// Send what `enc` recorded so far to a worker and leave a fresh encoder in its place.
+    pub fn cut(&self, enc: &mut wgpu::CommandEncoder) {
+        let part = std::mem::replace(enc, self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("frame-part") }));
+        let (back, rx) = mpsc::sync_channel(1);
+        let k = self.next.fetch_add(1, Ordering::Relaxed) % self.workers.len();
+        match self.workers[k].send((part, back)) {
+            Ok(()) => self.pending.lock().unwrap().push(rx),
+            // (a worker that is gone: finish the part here, in its place)
+            Err(mpsc::SendError((part, back))) => {
+                let _ = back.send(part.finish());
+                self.pending.lock().unwrap().push(rx);
+            }
+        }
+    }
+
+    /// Disarm, finish `last` here while the workers finish theirs, and return
+    /// every part in its order, `last` at the end.
+    pub fn take(&self, last: wgpu::CommandEncoder) -> Vec<wgpu::CommandBuffer> {
+        self.armed.store(false, Ordering::Relaxed);
+        let last = last.finish();
+        let parts = std::mem::take(&mut *self.pending.lock().unwrap());
+        let mut out: Vec<wgpu::CommandBuffer> = parts.into_iter().map(|rx| rx.recv().expect("a finish worker stopped")).collect();
+        out.push(last);
+        out
+    }
+}
