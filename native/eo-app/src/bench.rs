@@ -1136,6 +1136,7 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
             if !lighting_qsets.is_empty() {
                 renderer.set_lighting_timestamps(slot.map(|k| (lighting_qsets[k].clone(), lq * (i % TS_FRAMES) as u32)));
             }
+            renderer.arm_split_finish(); // (`--no-split-finish`: nothing) its parts finish on workers
             renderer.encode(&mut enc, attach, resolve, &targets.depth, ts);
             enc.copy_buffer_to_buffer(renderer.counter_buffer(), 0, &stats_buf, i as u64 * cw, cw);
             enc.copy_buffer_to_buffer(renderer.look.shadow_counter_buffer(), 0, &shadow_stats_buf, i as u64 * scw, scw);
@@ -1155,9 +1156,9 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
             if let Some((issued, slots)) = renderer.draw_range_stats() {
                 range_slots.push((issued as f64, slots as f64));
             }
-            let cmd = hitch::timed(hitch::Phase::Finish, || enc.finish());
+            let cmds = hitch::timed(hitch::Phase::Finish, || renderer.finish_frame(enc)); // (and the parts' workers)
             let t1 = Instant::now();
-            subs.push(hitch::timed(hitch::Phase::Submit, || eo_render::pace::submit(&ctx.queue, [cmd]))); // counted
+            subs.push(hitch::timed(hitch::Phase::Submit, || eo_render::pace::submit(&ctx.queue, cmds))); // counted
             let t2 = Instant::now();
             let c1 = hitch::thread_cycles();
             traces.push(FrameRecord { trace: hitch::take(), on_cpu_ms: hitch::on_cpu_ms(c0, c1), wait_ms, alloc, prepay: (prepay, prepay_ms, charged_ms) }); // + prepay
@@ -2027,6 +2028,7 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
             "texture_arrays_used": true,
             "timestamp_query": ctx.timestamps,
             "wgpu_indirect_call_validation": args.indirect_validation,
+            "split_finish": args.split_finish,
             "timestamp_period_ns": period_ns,
         },
         "settings": {
@@ -2627,8 +2629,9 @@ pub(crate) fn write_capture(ctx: &GpuContext, color: &wgpu::Texture, path: &std:
 fn draw(ctx: &GpuContext, renderer: &Renderer, attach: &wgpu::TextureView, resolve: Option<&wgpu::TextureView>, depth: &wgpu::TextureView, cam: &Camera) {
     renderer.update(&ctx.queue, cam);
     let mut enc = ctx.device.create_command_encoder(&Default::default());
+    renderer.arm_split_finish(); // (`--no-split-finish`: nothing) the captures take the frame loops' path
     renderer.encode(&mut enc, attach, resolve, depth, None);
-    eo_render::pace::submit(&ctx.queue, [enc.finish()]); // counted
+    eo_render::pace::submit(&ctx.queue, renderer.finish_frame(enc)); // counted
 }
 
 /// The offscreen colour target read back, tightly packed RGBA8 rows.

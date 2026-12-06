@@ -142,6 +142,11 @@ pub struct Args {
     pub height: u32,
     pub msaa: u32,
     pub indirect_validation: bool,
+    /// (`--no-split-finish`: one command buffer a frame, finished on the render
+    /// thread) the bench's, play's and the window's frames cut into parts that
+    /// worker threads finish (eo-render split_finish.rs). The same commands in
+    /// the same order: only the frame's CPU time changes.
+    pub split_finish: bool,
     pub no_indirect_count: bool,
     /// Without MULTI_DRAW_INDIRECT_COUNT (Metal): the per-slot fallback instead of the count emulation.
     pub no_count_emulation: bool,
@@ -556,6 +561,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
         height: 1080,
         msaa: 1,
         indirect_validation: true,
+        split_finish: true,
         no_indirect_count: false,
         no_count_emulation: false,
         bounded_draws: false,
@@ -669,6 +675,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             // (the vegetation programme) the leaf pipeline's debug path: 1-5 (props.rs `VegSwitches`)
             "--leaf-diag" => a.props2.veg.leaf_diag = props::VegSwitches::parse_leaf_diag(&val()?)?,
             "--no-indirect-validation" => a.indirect_validation = false,
+            "--no-split-finish" => a.split_finish = false,
             "--no-indirect-count" => a.no_indirect_count = true,
             "--no-count-emulation" => a.no_count_emulation = true,
             // the agents' draw shader with Metal's fast math, as before (eo-render agents.rs DRAW_MODULE_LABEL)

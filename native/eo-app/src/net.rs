@@ -217,6 +217,7 @@ fn base_args() -> Args {
         height: 1080,
         msaa: 1,
         indirect_validation: true,
+        split_finish: true,
         no_indirect_count: false,
         no_count_emulation: false,
         bounded_draws: false,

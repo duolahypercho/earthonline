@@ -1097,6 +1097,7 @@ pub fn look_digest(args: &Args) -> String {
     a.segments = None;
     a.stream_threads = 0;
     a.kit_threads = 0;
+    a.split_finish = true; // (`--no-split-finish`) the frame's CPU finish, not its look
     eo_assets::glb::sha256_hex(format!("{a:?}").as_bytes())
 }
 

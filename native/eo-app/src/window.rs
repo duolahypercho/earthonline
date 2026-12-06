@@ -249,13 +249,14 @@ impl App {
         {
             let ts = g.perf.gpu_ts_begin(&g.renderer, &fg);
             eo_render::hitch::timed(eo_render::hitch::Phase::Encode, || {
+                g.renderer.arm_split_finish(); // (`--no-split-finish`: nothing) its parts finish on workers
                 g.renderer.encode(&mut enc, attach, resolve, &g.targets.depth, ts);
             });
         }
         g.perf.gpu_ts_resolve(&mut enc, &g.renderer);
-        let cb = eo_render::hitch::timed(eo_render::hitch::Phase::Finish, || enc.finish());
+        let cbs = eo_render::hitch::timed(eo_render::hitch::Phase::Finish, || g.renderer.finish_frame(enc));
         eo_render::hitch::timed(eo_render::hitch::Phase::Submit, || {
-            eo_render::pace::submit(&g.ctx.queue, [cb]); // counted
+            eo_render::pace::submit(&g.ctx.queue, cbs); // counted
         });
         g.window.pre_present_notify();
         g.ctx.queue.present(frame);
