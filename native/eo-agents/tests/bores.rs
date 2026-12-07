@@ -12,8 +12,6 @@ use eo_agents::library::Library;
 use eo_agents::{AGENT_IN_BORE, BORE_DEPTH_QUANT, GpuModel, bore_depth_of_flags, bore_flags};
 use eo_sim::output::{AgentBuffer, AgentInstance, level_flags};
 use eo_sim::world::Frame;
-use eo_street::{BuildingIndex, StreetCity, StreetOptions, StreetWorld, Terrain};
-use eo_structures::{StructureOptions, StructureWorld};
 
 fn library() -> Arc<Library> {
     let mut lib = Library::default();
@@ -47,19 +45,10 @@ fn the_bore_flags_round_trip_and_saturate() {
 
 #[test]
 fn a_car_in_a_bore_is_marked_with_its_depth_and_nothing_else_is() {
-    let paths = eo_data::DataPaths::discover().unwrap();
-    let city = eo_data::City::load(&paths).unwrap();
-    let grid = Arc::new(eo_data::ElevationGrid::load(&paths).unwrap());
-    let o = StreetOptions::load().unwrap();
-    let sc = StreetCity::load().unwrap();
-    let plan = eo_street::plan::build_plan(&sc, &o);
-    let rings = city.buildings.iter().map(|b| b.ring.iter().map(|p| [p[0] as f64, p[1] as f64]).collect()).collect();
-    let lift = o.open_ground_lift;
-    let streets = Arc::new(StreetWorld::from_plan(o, sc, plan, Terrain { grid, carpet_lift: lift }, BuildingIndex::new(rings)));
-    let ca = eo_data::CaStandards::load(&paths).unwrap();
-    let lm = eo_landmarks::LandmarksJs::get();
-    let tunnels = Arc::new(StructureWorld::build(&streets, &city, &ca, lm, StructureOptions { tunnels: true }).unwrap());
-    let plain = Arc::new(StructureWorld::build(&streets, &city, &ca, lm, StructureOptions::default()).unwrap());
+    let sc = crate::shared_city();
+    let streets = sc.streets.clone();
+    let tunnels = sc.tunnels.clone();
+    let plain = sc.structures.clone();
     assert!(plain.bores().is_empty(), "no bores without the tunnels");
     // the longest bore with a portal, and a station 40 m in from it.
     let bore = tunnels.bores().iter().filter(|b| b.portal[0] && b.s1 - b.s0 > 120.0).max_by(|a, b| (a.s1 - a.s0).total_cmp(&(b.s1 - b.s0))).expect("a tunnel bore with a portal");

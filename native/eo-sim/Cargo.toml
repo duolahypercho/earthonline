@@ -1,4 +1,5 @@
 [package]
+autotests = false
 name = "eo-sim"
 version = "0.1.0"
 edition = "2024"
@@ -19,3 +20,7 @@ eo-streetscape = { path = "../eo-streetscape" }
 # The oracle's numbers are compared bit for bit; serde_json's default float
 # parser may land one ulp off. Dev-only, so the game's loaders keep the fast parser.
 serde_json = { version = "1.0.154", features = ["float_roundtrip"] }
+
+[[test]]
+name = "integration"
+path = "tests/integration.rs"

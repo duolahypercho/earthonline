@@ -1,0 +1,11 @@
+mod clutter;
+mod determinism;
+mod garages;
+mod ground_level_storeys;
+mod kit_relief;
+mod lettering;
+mod presidio_records;
+mod real_doors;
+mod row_front_floor;
+mod stucco_storey_heights;
+mod stucco_variety;

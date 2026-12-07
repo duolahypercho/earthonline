@@ -5,7 +5,7 @@
 //! over the freeway decks, and the feed sets every car on a deck within a
 //! few centimetres of the deck as drawn.
 
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use eo_agents::feed::{Feeder, Ground, car_ground, car_ground_on_route};
 use eo_agents::library::Library;
@@ -15,30 +15,10 @@ use eo_sim::output::{AgentBuffer, AgentInstance, level_flags, level_of_flags};
 use eo_sim::region::{Focus, Region, RegionConfig};
 use eo_sim::world::Frame;
 use eo_sim::{Network, World};
-use eo_street::{BuildingIndex, StreetCity, StreetOptions, StreetWorld, Terrain};
-use eo_structures::{ChainKind, RoadClass, StructureClass, StructureOptions, StructureWorld};
+use eo_structures::{ChainKind, RoadClass, StructureClass, StructureWorld};
 
-struct City {
-    streets: Arc<StreetWorld>,
-    structures: Arc<StructureWorld>,
-}
-
-fn city() -> &'static City {
-    static C: OnceLock<City> = OnceLock::new();
-    C.get_or_init(|| {
-        let paths = eo_data::DataPaths::discover().unwrap();
-        let city = eo_data::City::load(&paths).unwrap();
-        let grid = Arc::new(eo_data::ElevationGrid::load(&paths).unwrap());
-        let o = StreetOptions::load().unwrap();
-        let sc = StreetCity::load().unwrap();
-        let plan = eo_street::plan::build_plan(&sc, &o);
-        let rings = city.buildings.iter().map(|b| b.ring.iter().map(|p| [p[0] as f64, p[1] as f64]).collect()).collect();
-        let lift = o.open_ground_lift;
-        let streets = Arc::new(StreetWorld::from_plan(o, sc, plan, Terrain { grid, carpet_lift: lift }, BuildingIndex::new(rings)));
-        let ca = eo_data::CaStandards::load(&paths).unwrap();
-        let structures = Arc::new(StructureWorld::build(&streets, &city, &ca, eo_landmarks::LandmarksJs::get(), StructureOptions::default()).unwrap());
-        City { streets, structures }
-    })
+fn city() -> &'static crate::SharedCity {
+    crate::shared_city()
 }
 
 /// A library with one body, a sedan of wheelbase 2.8 m (the feed's pick

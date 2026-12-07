@@ -1,4 +1,5 @@
 [package]
+autotests = false
 name = "eo-water"
 version = "0.1.0"
 edition = "2024"
@@ -18,3 +19,7 @@ libm = "0.2.16" # sea: the same trigonometry on every machine (the physics is de
 
 [dev-dependencies]
 serde_json = { version = "1.0.154", features = ["float_roundtrip"] }
+
+[[test]]
+name = "integration"
+path = "tests/integration.rs"

@@ -1,4 +1,5 @@
 [package]
+autotests = false
 name = "eo-props"
 version = "0.1.0"
 edition = "2024"
@@ -23,3 +24,7 @@ png = "0.18.1" # props2: cooked sign atlas cache
 
 [dev-dependencies]
 serde_json = { version = "1.0.154", features = ["float_roundtrip"] }
+
+[[test]]
+name = "integration"
+path = "tests/integration.rs"

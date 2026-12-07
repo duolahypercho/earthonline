@@ -1,4 +1,5 @@
 [package]
+autotests = false
 name = "eo-player"
 version = "0.1.0"
 edition = "2024"
@@ -23,3 +24,7 @@ serde_json = "1.0.154"
 
 [dev-dependencies]
 eo-landmarks = { path = "../eo-landmarks" } # tests: the real landmark decks (access.rs)
+
+[[test]]
+name = "integration"
+path = "tests/integration.rs"

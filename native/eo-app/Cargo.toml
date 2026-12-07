@@ -1,4 +1,5 @@
 [package]
+autotests = false
 name = "eo-app"
 version = "0.1.0"
 edition = "2024"
@@ -36,3 +37,7 @@ pollster = "1.0.1"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 winit = "0.30.13"
+
+[[test]]
+name = "integration"
+path = "tests/integration.rs"
