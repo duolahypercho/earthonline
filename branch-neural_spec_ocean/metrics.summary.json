@@ -1,0 +1,142 @@
+{
+  "title": "Matched --bench (720 frames/path, --no-liquid-physics vs --liquid-physics)",
+  "machine": "Apple M5 Ultra (Metal), macOS, release build, shared warm cache",
+  "metrics": [
+    {
+      "name": "street_walk total (budget 10 ms)",
+      "unit": "ms",
+      "better": "lower",
+      "command": "eo-app --bench [--no-liquid-physics] (720-frame median CPU+GPU)",
+      "before": [
+        8.05
+      ],
+      "after": [
+        7.462
+      ],
+      "beforeMedian": 8.05,
+      "afterMedian": 7.462,
+      "changePercent": -7.3,
+      "verdict": "better",
+      "chart": "charts/street-walk-total-budget-10-ms.svg"
+    },
+    {
+      "name": "elevated_sweep total (budget 10 ms)",
+      "unit": "ms",
+      "better": "lower",
+      "command": "eo-app --bench [--no-liquid-physics] (720-frame median CPU+GPU)",
+      "before": [
+        9.462
+      ],
+      "after": [
+        8.912
+      ],
+      "beforeMedian": 9.462,
+      "afterMedian": 8.912,
+      "changePercent": -5.8,
+      "verdict": "better",
+      "chart": "charts/elevated-sweep-total-budget-10-ms.svg"
+    },
+    {
+      "name": "sidewalk_walk total (budget 10 ms)",
+      "unit": "ms",
+      "better": "lower",
+      "command": "eo-app --bench [--no-liquid-physics] (720-frame median CPU+GPU)",
+      "before": [
+        9.01
+      ],
+      "after": [
+        8.423
+      ],
+      "beforeMedian": 9.01,
+      "afterMedian": 8.423,
+      "changePercent": -6.5,
+      "verdict": "better",
+      "chart": "charts/sidewalk-walk-total-budget-10-ms.svg"
+    },
+    {
+      "name": "waterfront water_and_glass GPU pass",
+      "unit": "ms",
+      "better": "lower",
+      "command": "eo-app --bench [--no-liquid-physics] (gpu_serial_ms.water_and_glass)",
+      "before": [
+        1.051
+      ],
+      "after": [
+        1.269
+      ],
+      "beforeMedian": 1.051,
+      "afterMedian": 1.269,
+      "changePercent": 20.7,
+      "verdict": "worse",
+      "chart": "charts/waterfront-water-and-glass-gpu-pass.svg"
+    },
+    {
+      "name": "bay water_and_glass GPU pass",
+      "unit": "ms",
+      "better": "lower",
+      "command": "eo-app --bench [--no-liquid-physics] (gpu_serial_ms.water_and_glass)",
+      "before": [
+        2.647
+      ],
+      "after": [
+        3.092
+      ],
+      "beforeMedian": 2.647,
+      "afterMedian": 3.092,
+      "changePercent": 16.8,
+      "verdict": "worse",
+      "chart": "charts/bay-water-and-glass-gpu-pass.svg"
+    },
+    {
+      "name": "golden_gate water_and_glass GPU pass",
+      "unit": "ms",
+      "better": "lower",
+      "command": "eo-app --bench [--no-liquid-physics] (gpu_serial_ms.water_and_glass)",
+      "before": [
+        1.399
+      ],
+      "after": [
+        1.626
+      ],
+      "beforeMedian": 1.399,
+      "afterMedian": 1.626,
+      "changePercent": 16.2,
+      "verdict": "worse",
+      "chart": "charts/golden-gate-water-and-glass-gpu-pass.svg"
+    },
+    {
+      "name": "rain_street_walk total (non-budget)",
+      "unit": "ms",
+      "better": "lower",
+      "command": "eo-app --bench [--no-liquid-physics] (720-frame median CPU+GPU)",
+      "before": [
+        9.343
+      ],
+      "after": [
+        10.12
+      ],
+      "beforeMedian": 9.343,
+      "afterMedian": 10.12,
+      "changePercent": 8.3,
+      "verdict": "worse",
+      "chart": "charts/rain-street-walk-total-non-budget.svg"
+    },
+    {
+      "name": "Renderer VRAM allocated",
+      "unit": "MB",
+      "better": "lower",
+      "command": "eo-app --bench [--no-liquid-physics] (vram_bytes.total_allocated_by_renderer)",
+      "before": [
+        4679.92
+      ],
+      "after": [
+        4682.55
+      ],
+      "beforeMedian": 4679.92,
+      "afterMedian": 4682.55,
+      "changePercent": 0.1,
+      "verdict": "worse",
+      "chart": "charts/renderer-vram-allocated.svg"
+    }
+  ]
+}

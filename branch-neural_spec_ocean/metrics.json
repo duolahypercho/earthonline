@@ -1,0 +1,70 @@
+{
+  "title": "Matched --bench (720 frames/path, --no-liquid-physics vs --liquid-physics)",
+  "machine": "Apple M5 Ultra (Metal), macOS, release build, shared warm cache",
+  "metrics": [
+    {
+      "name": "street_walk total (budget 10 ms)",
+      "unit": "ms",
+      "better": "lower",
+      "command": "eo-app --bench [--no-liquid-physics] (720-frame median CPU+GPU)",
+      "before": 8.050,
+      "after": 7.462
+    },
+    {
+      "name": "elevated_sweep total (budget 10 ms)",
+      "unit": "ms",
+      "better": "lower",
+      "command": "eo-app --bench [--no-liquid-physics] (720-frame median CPU+GPU)",
+      "before": 9.462,
+      "after": 8.912
+    },
+    {
+      "name": "sidewalk_walk total (budget 10 ms)",
+      "unit": "ms",
+      "better": "lower",
+      "command": "eo-app --bench [--no-liquid-physics] (720-frame median CPU+GPU)",
+      "before": 9.010,
+      "after": 8.423
+    },
+    {
+      "name": "waterfront water_and_glass GPU pass",
+      "unit": "ms",
+      "better": "lower",
+      "command": "eo-app --bench [--no-liquid-physics] (gpu_serial_ms.water_and_glass)",
+      "before": 1.051,
+      "after": 1.269
+    },
+    {
+      "name": "bay water_and_glass GPU pass",
+      "unit": "ms",
+      "better": "lower",
+      "command": "eo-app --bench [--no-liquid-physics] (gpu_serial_ms.water_and_glass)",
+      "before": 2.647,
+      "after": 3.092
+    },
+    {
+      "name": "golden_gate water_and_glass GPU pass",
+      "unit": "ms",
+      "better": "lower",
+      "command": "eo-app --bench [--no-liquid-physics] (gpu_serial_ms.water_and_glass)",
+      "before": 1.399,
+      "after": 1.626
+    },
+    {
+      "name": "rain_street_walk total (non-budget)",
+      "unit": "ms",
+      "better": "lower",
+      "command": "eo-app --bench [--no-liquid-physics] (720-frame median CPU+GPU)",
+      "before": 9.343,
+      "after": 10.120
+    },
+    {
+      "name": "Renderer VRAM allocated",
+      "unit": "MB",
+      "better": "lower",
+      "command": "eo-app --bench [--no-liquid-physics] (vram_bytes.total_allocated_by_renderer)",
+      "before": 4679.92,
+      "after": 4682.55
+    }
+  ]
+}

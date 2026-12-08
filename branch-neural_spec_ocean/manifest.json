@@ -1,0 +1,58 @@
+{
+  "title": "Unified 2D GPU Liquid Physics, Liquid Phases & Reflection Fixes",
+  "base": "same-build --no-liquid-physics (restores pre-PR output)",
+  "after": "neural_spec_ocean (--liquid-physics, default on)",
+  "createdAt": "2026-12-08T00:40:27.777918+00:00",
+  "diffThreshold": 24,
+  "embedded": true,
+  "pairs": [
+    {
+      "id": "crissy-field-shore",
+      "name": "Crissy Field Shore",
+      "note": "Removes shoreline chalk tape and corduroy grooves; restores continuous Golden Gate Bridge and Marin Headlands reflections into the shallow meniscus",
+      "before": "before/crissy-field-shore.png",
+      "after": "after/crissy-field-shore.png",
+      "beforeSHA256": "cb937dd7a9a360d4fcec1650bef93651e953baf53f4e58ad8f45607deec46cb7",
+      "afterSHA256": "8ce4663b23d9c79a78cab70bc5f24ed1a2d907678717c3db74097a18ad6cbba9",
+      "identical": false,
+      "changedPercent": 24.02,
+      "diff": "diff/crissy-field-shore.png"
+    },
+    {
+      "id": "ocean-beach-swash",
+      "name": "Ocean Beach Swash",
+      "note": "Replaces speckled static swash and detached foam blobs with 2D SWE swash tongue, glossy sky reflection, and porous wet-sand transition",
+      "before": "before/ocean-beach-swash.png",
+      "after": "after/ocean-beach-swash.png",
+      "beforeSHA256": "78027881a96d90c4dfe6f6933d17cbdbea0bde59804ec15a0eeffa9deca6c791",
+      "afterSHA256": "ba1e04028aab2f86ce0bf30b61e35ea86c3ee7de19059d57129c6b95d32db12d",
+      "identical": false,
+      "changedPercent": 22.34,
+      "diff": "diff/ocean-beach-swash.png"
+    },
+    {
+      "id": "baker-beach-shore",
+      "name": "Baker Beach Shore",
+      "note": "Removes kinked polygonal chalk tape; restores shallow headland/bridge reflections and glossy receding film",
+      "before": "before/baker-beach-shore.png",
+      "after": "after/baker-beach-shore.png",
+      "beforeSHA256": "01a37296607f924ad797cc64530d828cf7c72f2d2cfbd7ade53d75720d9d6ef1",
+      "afterSHA256": "0825692ba0e586e62afe788d077c23e54228f15edcc76338ddafe761ac09cb37",
+      "identical": false,
+      "changedPercent": 15.54,
+      "diff": "diff/baker-beach-shore.png"
+    },
+    {
+      "id": "ocean-beach-overview",
+      "name": "Ocean Beach Overview",
+      "note": "Seamless 192 m x 192 m camera-local 2D SWE swash arcs across Ocean Beach",
+      "before": "before/ocean-beach-overview.png",
+      "after": "after/ocean-beach-overview.png",
+      "beforeSHA256": "0b55f34eb93f6c70b69a02105cfc9aa44823da799438632832fe390874bbabba",
+      "afterSHA256": "6133e041e434d38574ad52b14eabb70072170c8a59926d4fe908a287cb6f9faf",
+      "identical": false,
+      "changedPercent": 15.11,
+      "diff": "diff/ocean-beach-overview.png"
+    }
+  ]
+}
