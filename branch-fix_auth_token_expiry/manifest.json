@@ -1,0 +1,54 @@
+{
+  "base": "1cd539c4 (OFF: --no-global-gi --no-hybrid-reflect --no-radiance-cache --no-global-patina)",
+  "after": "1cd539c4 (ALL ON: --global-gi --hybrid-reflect --radiance-cache --global-patina)",
+  "pairs": [
+    {
+      "name": "01 FiDi Canyon Day (Montgomery St, 14:00 Clear)",
+      "before": "before/01_fidi_canyon_day.jpg",
+      "after": "after/01_fidi_canyon_day.jpg",
+      "diff": "diff/01_fidi_canyon_day.jpg",
+      "changedPercent": 78.47,
+      "note": "Warm sandstone multi-bounce lifts shaded canyon walls & arcades; zero sky silhouette halo (RMS=14.69)"
+    },
+    {
+      "name": "02 Downtown Wet Night (Broadway, 22:00 Damp)",
+      "before": "before/02_downtown_night_wet.jpg",
+      "after": "after/02_downtown_night_wet.jpg",
+      "diff": "diff/02_downtown_night_wet.jpg",
+      "changedPercent": 63.86,
+      "note": "Live magenta neon, emerald traffic-signal & golden storefront bounce + wet SSR/RT (RMS=5.31)"
+    },
+    {
+      "name": "03 Embarcadero Corridor 1:1 (13:00 Sealed)",
+      "before": "before/03_embarcadero_corridor.jpg",
+      "after": "after/03_embarcadero_corridor.jpg",
+      "diff": "diff/03_embarcadero_corridor.jpg",
+      "changedPercent": 57.99,
+      "note": "Dry honed Carnelian granite, vivid 4-poster multi-bounce & floor slides; zero louver banding or decal boxes (RMS=8.97)"
+    },
+    {
+      "name": "04 Muni (-2) Transit Interior (13:00 Sealed)",
+      "before": "before/04_muni_or_lobby_interior.jpg",
+      "after": "after/04_muni_or_lobby_interior.jpg",
+      "diff": "diff/04_muni_or_lobby_interior.jpg",
+      "changedPercent": 91.42,
+      "note": "Clean satin terrazzo reflections & upward wall/ceiling multi-bounce; escalator wet-mirror rings removed (RMS=18.73)"
+    },
+    {
+      "name": "05 21 Beaver St House (17:00 Golden Hour)",
+      "before": "before/05_beaver_house_golden.jpg",
+      "after": "after/05_beaver_house_golden.jpg",
+      "diff": "diff/05_beaver_house_golden.jpg",
+      "changedPercent": 95.29,
+      "note": "Warm honey-oak floor reflections & golden window-to-ceiling multi-bounce; zero wall light leak (RMS=26.00)"
+    },
+    {
+      "name": "06 Market/Embarcadero Stairs & Plaza (15:00 Clear)",
+      "before": "before/06_public_stairs_plaza.jpg",
+      "after": "after/06_public_stairs_plaza.jpg",
+      "diff": "diff/06_public_stairs_plaza.jpg",
+      "changedPercent": 79.3,
+      "note": "Global material-class patina on outdoor concrete steps, brushed steel rails & brick plaza (RMS=11.84)"
+    }
+  ]
+}

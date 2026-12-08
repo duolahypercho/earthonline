@@ -1,0 +1,125 @@
+{
+  "title": "Matched --play-look OFF vs ALL ON (--global-gi --hybrid-reflect --radiance-cache --global-patina)",
+  "machine": "Apple M5 Ultra (Metal), macOS, release build (1920x1080, 360-frame median, shared warm cache)",
+  "metrics": [
+    {
+      "name": "street_walk total (--play-look)",
+      "unit": "ms",
+      "better": "lower",
+      "command": "eo-app --bench --play-look --no-structures --no-tunnels --segments street_walk --frames 360 --warmup 60",
+      "before": [
+        17.25
+      ],
+      "after": [
+        19.17
+      ],
+      "beforeMedian": 17.25,
+      "afterMedian": 19.17,
+      "changePercent": 11.1,
+      "verdict": "worse",
+      "chart": "charts/street-walk-total-play-look.svg"
+    },
+    {
+      "name": "elevated_sweep total (--play-look)",
+      "unit": "ms",
+      "better": "lower",
+      "command": "eo-app --bench --play-look --no-structures --no-tunnels --segments elevated_sweep --frames 360 --warmup 60",
+      "before": [
+        14.45
+      ],
+      "after": [
+        15.26
+      ],
+      "beforeMedian": 14.45,
+      "afterMedian": 15.26,
+      "changePercent": 5.6,
+      "verdict": "worse",
+      "chart": "charts/elevated-sweep-total-play-look.svg"
+    },
+    {
+      "name": "kit_street total (--play-look)",
+      "unit": "ms",
+      "better": "lower",
+      "command": "eo-app --bench --play-look --no-structures --no-tunnels --segments kit_street --frames 360 --warmup 60",
+      "before": [
+        17.83
+      ],
+      "after": [
+        18.77
+      ],
+      "beforeMedian": 17.83,
+      "afterMedian": 18.77,
+      "changePercent": 5.3,
+      "verdict": "worse",
+      "chart": "charts/kit-street-total-play-look.svg"
+    },
+    {
+      "name": "sidewalk_walk total (--play-look)",
+      "unit": "ms",
+      "better": "lower",
+      "command": "eo-app --bench --play-look --no-structures --no-tunnels --segments sidewalk_walk --frames 360 --warmup 60",
+      "before": [
+        18.64
+      ],
+      "after": [
+        19.98
+      ],
+      "beforeMedian": 18.64,
+      "afterMedian": 19.98,
+      "changePercent": 7.2,
+      "verdict": "worse",
+      "chart": "charts/sidewalk-walk-total-play-look.svg"
+    },
+    {
+      "name": "night_kit_street total (--play-look)",
+      "unit": "ms",
+      "better": "lower",
+      "command": "eo-app --bench --play-look --no-structures --no-tunnels --segments night_kit_street --frames 360 --warmup 60",
+      "before": [
+        19.79
+      ],
+      "after": [
+        20.31
+      ],
+      "beforeMedian": 19.79,
+      "afterMedian": 20.31,
+      "changePercent": 2.6,
+      "verdict": "worse",
+      "chart": "charts/night-kit-street-total-play-look.svg"
+    },
+    {
+      "name": "Multi-bounce SSGI GPU pass (ao_pass_ms, street_walk)",
+      "unit": "ms",
+      "better": "lower",
+      "command": "eo-app --bench --play-look ... (gpu.ao_pass_ms median)",
+      "before": [
+        0.46
+      ],
+      "after": [
+        0.48
+      ],
+      "beforeMedian": 0.46,
+      "afterMedian": 0.48,
+      "changePercent": 4.3,
+      "verdict": "worse",
+      "chart": "charts/multi-bounce-ssgi-gpu-pass-ao-pass-ms-street-walk.svg"
+    },
+    {
+      "name": "6-card 1920x1080 capture total (72 TAA frames/shot)",
+      "unit": "s",
+      "better": "lower",
+      "command": "eo-app --shots global_lighting_shots.json --play-look --subway --subway-art --no-structures --no-tunnels --station-patina --cinematic-shaders --no-agents",
+      "before": [
+        32.2
+      ],
+      "after": [
+        30.6
+      ],
+      "beforeMedian": 32.2,
+      "afterMedian": 30.6,
+      "changePercent": -5.0,
+      "verdict": "better",
+      "chart": "charts/6-card-1920x1080-capture-total-72-taa-frames-shot.svg"
+    }
+  ]
+}
