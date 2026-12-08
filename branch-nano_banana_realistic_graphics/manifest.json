@@ -1,0 +1,82 @@
+{
+  "title": "Photoreal SF Lookdev, Tier 2 Geometry, and 1:1 4K PBR Embarcadero & Ferry Building",
+  "base": "64da6ba2 (--play-look)",
+  "after": "4e060ad9 (--play-look --photoreal)",
+  "createdAt": "2026-12-08T10:13:49.036097+00:00",
+  "diffThreshold": 24,
+  "embedded": false,
+  "pairs": [
+    {
+      "id": "embarcadero-ferry-building-afternoon",
+      "name": "Embarcadero & Ferry Building (Afternoon)",
+      "note": "Smooth white clock tower, cool steel-slate Ferry Building, flush Ribbon of Light promenade (green-slate glass-block inlay, zero dirt ditch), 4K BC7 teal double-globe lamps, arcade cafe patios, circular bronze tree grates & London plane trees, natural olive palms.",
+      "before": "before/embarcadero-ferry-building-afternoon.jpg",
+      "after": "after/embarcadero-ferry-building-afternoon.jpg",
+      "beforeSHA256": "3811f1fb3a83a819063e3c7fe4b9aca00a59e30aec73c7fa4fcd3cba9ebe485a",
+      "afterSHA256": "441ccae10afc440b4b5d14fbe84fa4cde3013c2e48bbc0cf4b7b6e3fcc1b3007",
+      "identical": false,
+      "changedPercent": 34.68,
+      "diff": "diff/embarcadero-ferry-building-afternoon.png"
+    },
+    {
+      "id": "embarcadero-ferry-building-wet-drizzle",
+      "name": "Embarcadero & Ferry Building (Wet Drizzle)",
+      "note": "Damp broom-finished promenade concrete with organic patchy puddles (no mirror sheet), sleek wet glass-block Ribbon of Light, slate stone masonry, and 4K BC7 hero props.",
+      "before": "before/embarcadero-ferry-building-wet-drizzle.jpg",
+      "after": "after/embarcadero-ferry-building-wet-drizzle.jpg",
+      "beforeSHA256": "ec52f017305e0a159830a20b2c6a55d817b51f3d513ba58d43dce3fa339cd6c6",
+      "afterSHA256": "65bd6b8caace399436818b577a76ddb7e4c3a4774db493faef46379751d19f34",
+      "identical": false,
+      "changedPercent": 67.7,
+      "diff": "diff/embarcadero-ferry-building-wet-drizzle.png"
+    },
+    {
+      "id": "card-5-embarcadero-wet-drizzle-1080p",
+      "name": "Card 5 \u2014 Embarcadero Wet Drizzle (1080p)",
+      "note": "Daytime wet taillight streaks on coarse asphalt, 3D beveled yellow tactile pad, unobstructed 4K BC7 SF marine-teal double-globe lamp, cool slate Ferry Building & wet Ribbon of Light.",
+      "before": "before/card-5-embarcadero-wet-drizzle-1080p.jpg",
+      "after": "after/card-5-embarcadero-wet-drizzle-1080p.jpg",
+      "beforeSHA256": "992dc6219cc9b28a02f8c59285863f32a29df9120f8936c7262c3c57a34ffb50",
+      "afterSHA256": "b731459922675cb1d8f05d6fc3c95679b232e48b11f526d8bbba148012fabbb0",
+      "identical": false,
+      "changedPercent": 58.08,
+      "diff": "diff/card-5-embarcadero-wet-drizzle-1080p.png"
+    },
+    {
+      "id": "card-3-california-st-golden-hour-1080p",
+      "name": "Card 3 \u2014 California St Golden Hour (1080p)",
+      "note": "Curb apron pit sealed, chamfered arcade piers, 3D bronze lobby mullions, granite sills, warm golden architectural bounce and sharp RT lobby glass reflections.",
+      "before": "before/card-3-california-st-golden-hour-1080p.jpg",
+      "after": "after/card-3-california-st-golden-hour-1080p.jpg",
+      "beforeSHA256": "be55d779d3737defdc317d80a9256386d75a808d8b48dd03646c6515951f5272",
+      "afterSHA256": "735cd30fea9d43eecdde36330b0cdfe1033bb4743bfc6467981e6fe6cdb037cd",
+      "identical": false,
+      "changedPercent": 28.53,
+      "diff": "diff/card-3-california-st-golden-hour-1080p.png"
+    },
+    {
+      "id": "card-1-market-st-midday-1080p",
+      "name": "Card 1 \u2014 Market St Midday (1080p)",
+      "note": "Unclipped STUDIO storefront sign, ground plinths, upgraded multi-frond date palms, 3D coastal verge sedge tufts, and richer sunlit herringbone brick.",
+      "before": "before/card-1-market-st-midday-1080p.jpg",
+      "after": "after/card-1-market-st-midday-1080p.jpg",
+      "beforeSHA256": "aa3664c20acbe7ba31e46a530ce9f7ca00dd876eb610af8b3d78aa8d0402d147",
+      "afterSHA256": "3becd72d11d536f1cf05a8290919c49a57b69d1cacbb8f9230652f45be1c992e",
+      "identical": false,
+      "changedPercent": 32.23,
+      "diff": "diff/card-1-market-st-midday-1080p.png"
+    },
+    {
+      "id": "card-6-market-st-night-1080p",
+      "name": "Card 6 \u2014 Market St Night (1080p)",
+      "note": "Floating Market St road slab removed, subtle F-Market rail gleam, warm storefront interior lighting, and balanced night palm bounce.",
+      "before": "before/card-6-market-st-night-1080p.jpg",
+      "after": "after/card-6-market-st-night-1080p.jpg",
+      "beforeSHA256": "863e277844f2ee232ee90f40738e48910c35bdca227d9060edeb87f94d09599e",
+      "afterSHA256": "fb92b2f63bde9e308dc0e9af020ea63497be28b7f6c5309cc9e952e5c7e47bf9",
+      "identical": false,
+      "changedPercent": 18.44,
+      "diff": "diff/card-6-market-st-night-1080p.png"
+    }
+  ]
+}

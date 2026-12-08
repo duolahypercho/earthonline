@@ -1,0 +1,126 @@
+{
+  "title": "1080p Frame Time & Props VRAM (19 Paths, 720 frames/path)",
+  "machine": "Apple M5 Ultra (Metal), macOS, release build (1920x1080, --bench --check-max)",
+  "metrics": [
+    {
+      "name": "Budget paths (default)",
+      "unit": "ms",
+      "better": "lower",
+      "command": "./target/release/eo-app --bench --check-max --no-photoreal (5 enforced paths vs 64da6ba2 base)",
+      "before": [
+        6.507,
+        7.393,
+        6.211,
+        6.652,
+        7.392
+      ],
+      "after": [
+        6.12,
+        7.049,
+        6.084,
+        6.502,
+        7.31
+      ],
+      "beforeMedian": 6.652,
+      "afterMedian": 6.502,
+      "changePercent": -2.3,
+      "verdict": "within noise",
+      "chart": "charts/budget-paths-default.svg"
+    },
+    {
+      "name": "Budget paths (--photoreal)",
+      "unit": "ms",
+      "better": "lower",
+      "command": "./target/release/eo-app --bench --check-max --photoreal (5 enforced paths vs 64da6ba2 base; all < 10 ms PASS)",
+      "before": [
+        6.507,
+        7.393,
+        6.211,
+        6.652,
+        7.392
+      ],
+      "after": [
+        8.918,
+        8.628,
+        6.206,
+        6.709,
+        9.454
+      ],
+      "beforeMedian": 6.652,
+      "afterMedian": 8.628,
+      "changePercent": 29.7,
+      "verdict": "worse",
+      "chart": "charts/budget-paths-photoreal.svg"
+    },
+    {
+      "name": "19-path wall (--photoreal)",
+      "unit": "ms",
+      "better": "lower",
+      "command": "./target/release/eo-app --bench --check-max --photoreal (19 bench paths wall median vs 64da6ba2 base)",
+      "before": [
+        4.415,
+        4.439,
+        3.708,
+        4.39,
+        4.827,
+        4.524,
+        5.475,
+        5.03,
+        6.756,
+        4.289,
+        5.321,
+        5.394,
+        5.973,
+        4.668,
+        3.523,
+        5.393,
+        6.307,
+        5.133,
+        5.842
+      ],
+      "after": [
+        7.018,
+        5.793,
+        5.311,
+        4.405,
+        4.904,
+        5.409,
+        7.607,
+        7.968,
+        7.058,
+        6.325,
+        8.06,
+        5.354,
+        4.012,
+        4.642,
+        3.483,
+        5.378,
+        6.502,
+        5.033,
+        5.85
+      ],
+      "beforeMedian": 5.03,
+      "afterMedian": 5.409,
+      "changePercent": 7.5,
+      "verdict": "within noise",
+      "chart": "charts/19-path-wall-photoreal.svg"
+    },
+    {
+      "name": "Props VRAM (--photoreal)",
+      "unit": "MiB",
+      "better": "lower",
+      "command": "eo-app --bench vram_bytes.props (--photoreal loads 3x 4K BC7 hero mip chains; --no-photoreal is 426.6 MiB)",
+      "before": [
+        418.7
+      ],
+      "after": [
+        618.6
+      ],
+      "beforeMedian": 418.7,
+      "afterMedian": 618.6,
+      "changePercent": 47.7,
+      "verdict": "worse",
+      "chart": "charts/props-vram-photoreal.svg"
+    }
+  ]
+}
