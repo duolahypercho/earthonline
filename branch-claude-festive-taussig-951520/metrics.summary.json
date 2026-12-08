@@ -1,0 +1,121 @@
+{
+  "title": "A one-line table edit rebuilds 3 units instead of 10 crates",
+  "machine": "Apple M-series Mac (macOS, 256 GB), release profile, CARGO_BUILD_JOBS=6; shared with other sessions' builds and captures (load average 20 to 110 during the runs; per-run load in timings.md)",
+  "metrics": [
+    {
+      "name": "Edit \u2192 cargo build -p eo-app, wall",
+      "unit": "s",
+      "better": "lower",
+      "command": "ab.sh build: toggle one line of eo-landmarks/data/ferry-building.json, then cargo build --release -p eo-app",
+      "before": [
+        111.94,
+        99.81,
+        84.87,
+        91.6,
+        86.59
+      ],
+      "after": [
+        46.36,
+        30.36,
+        26.46,
+        31.56,
+        28.54
+      ],
+      "beforeMedian": 91.6,
+      "afterMedian": 30.36,
+      "changePercent": -66.9,
+      "verdict": "better",
+      "chart": "charts/edit-cargo-build-p-eo-app-wall.svg"
+    },
+    {
+      "name": "Edit \u2192 cargo build -p eo-app, CPU",
+      "unit": "s",
+      "better": "lower",
+      "command": "user time of the same runs (/usr/bin/time -p)",
+      "before": [
+        389.96,
+        379.11,
+        370.1,
+        377.0,
+        363.94
+      ],
+      "after": [
+        119.78,
+        103.64,
+        93.0,
+        104.92,
+        98.06
+      ],
+      "beforeMedian": 377.0,
+      "afterMedian": 103.64,
+      "changePercent": -72.5,
+      "verdict": "better",
+      "chart": "charts/edit-cargo-build-p-eo-app-cpu.svg"
+    },
+    {
+      "name": "Edit \u2192 test binaries (no run), wall",
+      "unit": "s",
+      "better": "lower",
+      "command": "ab.sh tests: the same edit, then cargo test --release -p eo-landmarks -p eo-structures -p eo-props -p eo-player -p eo-render -p eo-app --no-run",
+      "before": [
+        135.38,
+        131.56,
+        145.14,
+        130.68,
+        132.72
+      ],
+      "after": [
+        34.93,
+        34.71,
+        33.74,
+        38.75
+      ],
+      "beforeMedian": 132.72,
+      "afterMedian": 34.82,
+      "changePercent": -73.8,
+      "verdict": "better",
+      "chart": "charts/edit-test-binaries-no-run-wall.svg"
+    },
+    {
+      "name": "Edit \u2192 test binaries (no run), CPU",
+      "unit": "s",
+      "better": "lower",
+      "command": "user time of the same runs",
+      "before": [
+        739.5,
+        717.54,
+        750.84,
+        708.4,
+        729.86
+      ],
+      "after": [
+        150.72,
+        149.67,
+        149.77,
+        162.81
+      ],
+      "beforeMedian": 729.86,
+      "afterMedian": 150.245,
+      "changePercent": -79.4,
+      "verdict": "better",
+      "chart": "charts/edit-test-binaries-no-run-cpu.svg"
+    },
+    {
+      "name": "Edit \u2192 packages recompiled (cargo build -p eo-app)",
+      "unit": "packages",
+      "better": "lower",
+      "command": "count of 'Compiling' lines in the same build runs",
+      "before": [
+        10.0
+      ],
+      "after": [
+        3.0
+      ],
+      "beforeMedian": 10.0,
+      "afterMedian": 3.0,
+      "changePercent": -70.0,
+      "verdict": "better",
+      "chart": "charts/edit-packages-recompiled-cargo-build-p-eo-app.svg"
+    }
+  ]
+}

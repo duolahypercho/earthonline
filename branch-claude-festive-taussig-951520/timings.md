@@ -1,0 +1,21 @@
+| Kind | Run | Wall s | CPU s | Packages compiled | Load before |
+| --- | --- | ---: | ---: | ---: | ---: |
+| build | before-1 | 111.9 | 390.0 | 10 | 30.04 |
+| build | after-1 | 46.4 | 119.8 | 3 | 72.67 |
+| tests | tests-before-1 | 135.4 | 739.5 | 10 | 19.81 |
+| build | before-2 | 99.8 | 379.1 | 10 | 66.05 |
+| build | after-2 | 30.4 | 103.6 | 3 | 59.91 |
+| build | before-3 | 84.9 | 370.1 | 10 | 51.46 |
+| build | after-3 | 26.5 | 93.0 | 3 | 33.66 |
+| build | before-4 | 91.6 | 377.0 | 10 | 31.0 |
+| build | after-4 | 31.6 | 104.9 | 3 | 53.37 |
+| build | before-5 | 86.6 | 363.9 | 10 | 44.54 |
+| build | after-5 | 28.5 | 98.1 | 3 | 32.67 |
+| tests | before-2 | 131.6 | 717.5 | 10 | 27.18 |
+| tests | after-2 | 34.9 | 150.7 | 3 | 28.04 |
+| tests | after-3 | 34.7 | 149.7 | 3 | 27.15 |
+| tests | before-3 | 145.1 | 750.8 | 10 | 27.95 |
+| tests | after-4 | 33.7 | 149.8 | 3 | 30.04 |
+| tests | before-4 | 130.7 | 708.4 | 10 | 21.93 |
+| tests | after-5 | 38.8 | 162.8 | 3 | 15.48 |
+| tests | before-5 | 132.7 | 729.9 | 10 | 21.67 |
