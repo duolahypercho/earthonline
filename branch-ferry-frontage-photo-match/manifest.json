@@ -1,0 +1,46 @@
+{
+ "base": "main 887c7f54",
+ "after": "ferry/frontage-photo-match b84413d7",
+ "pairs": [
+  {
+   "name": "photo-stand",
+   "before": "before/photo-stand.jpg",
+   "after": "after/photo-stand.jpg",
+   "diff": "diff/photo-stand.jpg",
+   "changedPercent": 82.94585905349794,
+   "note": "the photo's stand and hour (foot of Market, 24 Feb 15:45), play look. The rest of the frame draws ~5 % darker: the cine camera meters the brighter wall"
+  },
+  {
+   "name": "north-wing",
+   "before": "before/north-wing.jpg",
+   "after": "after/north-wing.jpg",
+   "diff": "diff/north-wing.jpg",
+   "changedPercent": 15.797083333333333,
+   "note": "Embarcadero east walk at the north wing, 1.6 m eye: sunlit wall hue 83 deg, shaded jambs 94 deg (main: blue, 249 deg)"
+  },
+  {
+   "name": "low-grazing",
+   "before": "before/low-grazing.jpg",
+   "after": "after/low-grazing.jpg",
+   "diff": "diff/low-grazing.jpg",
+   "changedPercent": 15.868541666666665,
+   "note": "0.5 m eye along the apron/walk joint: the 10 mm to 1 mm joint change is not visible at this distance; the change is the facade"
+  },
+  {
+   "name": "south-step",
+   "before": "before/south-step.jpg",
+   "after": "after/south-step.jpg",
+   "diff": "diff/south-step.jpg",
+   "changedPercent": 12.416458333333333,
+   "note": "south end, the 1.22 m step in the walk edge that the tuck strip seals"
+  },
+  {
+   "name": "switch-off",
+   "before": "before/switch-off.jpg",
+   "after": "after/switch-off.jpg",
+   "diff": "diff/switch-off.jpg",
+   "changedPercent": 0.1044238683127572,
+   "note": "--no-ferry-photo-frontage against main: restores it (0.10 % of pixels past 2 levels, mean 0.05)"
+  }
+ ]
+}
