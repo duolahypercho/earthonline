@@ -1,0 +1,38 @@
+{
+ "base": "main 887c7f54",
+ "after": "ferry/frontage-paving 19f2e60a",
+ "pairs": [
+  {
+   "name": "photo-stand",
+   "before": "before/photo-stand.jpg",
+   "after": "after/photo-stand.jpg",
+   "diff": "diff/photo-stand.jpg",
+   "changedPercent": 93.07259516460906,
+   "note": "the 2024 photo's stand and hour (foot of Market, 24 Feb 15:45), play look: setts on main; granite-course slabs with light and dark bands on this branch"
+  },
+  {
+   "name": "plaza-down",
+   "before": "before/plaza-down.jpg",
+   "after": "after/plaza-down.jpg",
+   "diff": "diff/plaza-down.jpg",
+   "changedPercent": 97.79668209876543,
+   "note": "the same stand looking 20 deg down toward the Ferry Building: courses square to the front, half-bonded 1.03 m slabs, a band of dark and light pieces"
+  },
+  {
+   "name": "switch-off",
+   "before": "before/switch-off.jpg",
+   "after": "after/switch-off.jpg",
+   "diff": "diff/switch-off.jpg",
+   "changedPercent": 8.692901234567902,
+   "note": "--no-plaza-surveys against main: the setts come back. Below the people 0.04 % of pixels differ (max 9/255); the rest of the changed pixels are the people, whose animation differs run to run"
+  },
+  {
+   "name": "switch-off-stand",
+   "before": "before/switch-off-stand.jpg",
+   "after": "after/switch-off-stand.jpg",
+   "diff": "diff/switch-off-stand.jpg",
+   "changedPercent": 7.242026748971194,
+   "note": "--no-plaza-surveys against main at the photo stand: the ground below the feet differs in 0.06 % of pixels (max 13/255), sky and facade 0.3 %; the rest is the people moving differently run to run"
+  }
+ ]
+}
