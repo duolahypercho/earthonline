@@ -1,22 +1,22 @@
 {
-  "title": "Universal Switchback Streetscapes & Opt-In --game-cinematic Lookdev",
+  "title": "Universal Drivable Switchback Streetscapes & Opt-In --game-cinematic Lookdev",
   "base": "feature OFF (--no-switchback-streets for pair 1; --switchback-streets --no-game-cinematic for pairs 2-6)",
-  "after": "feature ON (--switchback-streets for pair 1; --switchback-streets --game-cinematic R3 for pairs 2-6)",
-  "createdAt": "2026-12-08T07:10:31.846232+00:00",
+  "after": "feature ON (--switchback-streets drivable turns for pair 1; --switchback-streets --game-cinematic R3 for pairs 2-6)",
+  "createdAt": "2026-12-08T09:23:13.211733+00:00",
   "diffThreshold": 24,
   "embedded": false,
   "pairs": [
     {
-      "id": "01-switchback-streetscape-lombard-st",
-      "name": "01 Switchback Streetscape (Lombard St)",
-      "note": "--no-switchback-streets vs --switchback-streets: Z-style brick roadway, curved concrete retaining walls, teardrop terraces, dual stepped stairways with steel handrails, boxwood border hedges & flowering hydrangea beds",
-      "before": "before/01-switchback-streetscape-lombard-st.jpg",
-      "after": "after/01-switchback-streetscape-lombard-st.jpg",
+      "id": "01-switchback-streetscape-lombard-st-drivable",
+      "name": "01 Switchback Streetscape (Lombard St \u2014 Drivable)",
+      "note": "--no-switchback-streets vs --switchback-streets: 4.27 m wide drivable Z-roadway (min R=7.50 m, zero trees/hydrants/poles in road), curved retaining walls, teardrop terraces, dual stepped stairways with handrails, hedges & hydrangeas",
+      "before": "before/01-switchback-streetscape-lombard-st-drivable.jpg",
+      "after": "after/01-switchback-streetscape-lombard-st-drivable.jpg",
       "beforeSHA256": "4b40ea9e399f6134a60d4f79737822bc2cfb37fc5bd70f50072c94a503200e05",
-      "afterSHA256": "5b9a2c83b58af50bd79dd41535ace691f3a37a7da47a4199ebffae3fa8857e02",
+      "afterSHA256": "23759ff69bc8eb1e993600412a35389391436dcd6b7fb215638083026f6b974f",
       "identical": false,
-      "changedPercent": 27.94,
-      "diff": "diff/01-switchback-streetscape-lombard-st.jpg"
+      "changedPercent": 54.08,
+      "diff": "diff/01-switchback-streetscape-lombard-st-drivable.jpg"
     },
     {
       "id": "02-game-cinematic-lombard-golden-wide",
