@@ -1,0 +1,38 @@
+{
+  "base": "ddf568f9 (--play-look baseline before Waves 1-4)",
+  "after": "5ef67b80 (Wave 4 PR head)",
+  "pairs": [
+    {
+      "name": "overcast_seam",
+      "note": "Dolores St & 19th St (overcast): continuous curb bed, catch-basin drain throat, neutral concrete, bright marine sky, cohesive SF green lawn",
+      "before": "before/overcast_seam.png",
+      "after": "after/overcast_seam.png",
+      "diff": "diff/overcast_seam.png",
+      "changedPercent": 97.34
+    },
+    {
+      "name": "day_edge",
+      "note": "20th St & Mission Dolores Park (clear midday): dense street-tree crowns, continuous sidewalk planters, weathered retaining wall & wall-foot tufts",
+      "before": "before/day_edge.png",
+      "after": "after/day_edge.png",
+      "diff": "diff/day_edge.png",
+      "changedPercent": 85.8
+    },
+    {
+      "name": "shadow_curb",
+      "note": "Dolores St palm median (midday close-up): blade-filled sunlit curb slopes, sculpted flared palm root collars, straw wisps & sunlit headroom",
+      "before": "before/shadow_curb.png",
+      "after": "after/shadow_curb.png",
+      "diff": "diff/shadow_curb.png",
+      "changedPercent": 68.32
+    },
+    {
+      "name": "golden_park",
+      "note": "Mission Dolores Park SW hillside (late afternoon): clean walkway lip, flared palm bases, real-SF green slope, delicate wildflowers & neutral clouds",
+      "before": "before/golden_park.png",
+      "after": "after/golden_park.png",
+      "diff": "diff/golden_park.png",
+      "changedPercent": 95.13
+    }
+  ]
+}
