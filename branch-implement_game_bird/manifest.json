@@ -1,0 +1,58 @@
+{
+  "title": "American crow (--crows) SF park habitat, treetop roosting, and bulldog rigid-body physics",
+  "base": "6118a75a (--no-crows)",
+  "after": "6118a75a (--crows)",
+  "createdAt": "2026-12-08T03:20:03.034846+00:00",
+  "diffThreshold": 24,
+  "embedded": false,
+  "pairs": [
+    {
+      "id": "dolores-park-crow",
+      "name": "dolores-park-crow",
+      "note": "American crow foraging on Dolores Park open lawn with grounded shadow (10:30 clear)",
+      "before": "before/dolores-park-crow.png",
+      "after": "after/dolores-park-crow.png",
+      "beforeSHA256": "8d80c40bf482411d8f41753e9ad2c74a36c1562b3142a1fefef0fa2e0d175f9b",
+      "afterSHA256": "dab2e3e5075aa466292bd81119053a7de20691276248091f5e48016e60871341",
+      "identical": false,
+      "changedPercent": 5.57,
+      "diff": "diff/dolores-park-crow.png"
+    },
+    {
+      "id": "ggp-lindley-meadow-crows",
+      "name": "ggp-lindley-meadow-crows",
+      "note": "Two family-group American crows foraging on Golden Gate Park Lindley Meadow (14:30 clear)",
+      "before": "before/ggp-lindley-meadow-crows.png",
+      "after": "after/ggp-lindley-meadow-crows.png",
+      "beforeSHA256": "328402d1cf8f2de64816ab7233c655c94b1927affe3c946f28f00f60f2315548",
+      "afterSHA256": "135f3fa10846d0737a8eca2faa872944d43cb075543fe3859992841156eea130",
+      "identical": false,
+      "changedPercent": 0.85,
+      "diff": "diff/ggp-lindley-meadow-crows.png"
+    },
+    {
+      "id": "presidio-main-post-crows",
+      "name": "presidio-main-post-crows",
+      "note": "Two American crows striding across The Presidio Main Post daisy lawn (11:00 clear)",
+      "before": "before/presidio-main-post-crows.png",
+      "after": "after/presidio-main-post-crows.png",
+      "beforeSHA256": "f800223bcba5801f1430bca71b8e109221e82a3ebd00894f22a632b6eeb5df50",
+      "afterSHA256": "29348107632c326d25743fc2e06d216edc18c181b787a61260815e3b690c04e3",
+      "identical": false,
+      "changedPercent": 3.48,
+      "diff": "diff/presidio-main-post-crows.png"
+    },
+    {
+      "id": "ggp-treetop-sentinel-crow",
+      "name": "ggp-treetop-sentinel-crow",
+      "note": "Sentinel American crow perched inside a drawn Golden Gate Park tree crown apex (16:30 clear)",
+      "before": "before/ggp-treetop-sentinel-crow.png",
+      "after": "after/ggp-treetop-sentinel-crow.png",
+      "beforeSHA256": "7436ced1842d45aea0550740db16f9a046e37fce280fc7b1a28f13bce0f47ccf",
+      "afterSHA256": "d9f984e0eb539f40c7a00ed89d69966bc0df857ada480a8f91c581ff61281ed3",
+      "identical": false,
+      "changedPercent": 0.19,
+      "diff": "diff/ggp-treetop-sentinel-crow.png"
+    }
+  ]
+}
