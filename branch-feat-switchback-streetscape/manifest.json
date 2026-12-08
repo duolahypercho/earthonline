@@ -1,0 +1,82 @@
+{
+  "title": "Universal Switchback Streetscapes & Opt-In --game-cinematic Lookdev",
+  "base": "feature OFF (--no-switchback-streets for pair 1; --switchback-streets --no-game-cinematic for pairs 2-6)",
+  "after": "feature ON (--switchback-streets for pair 1; --switchback-streets --game-cinematic R3 for pairs 2-6)",
+  "createdAt": "2026-12-08T07:10:31.846232+00:00",
+  "diffThreshold": 24,
+  "embedded": false,
+  "pairs": [
+    {
+      "id": "01-switchback-streetscape-lombard-st",
+      "name": "01 Switchback Streetscape (Lombard St)",
+      "note": "--no-switchback-streets vs --switchback-streets: Z-style brick roadway, curved concrete retaining walls, teardrop terraces, dual stepped stairways with steel handrails, boxwood border hedges & flowering hydrangea beds",
+      "before": "before/01-switchback-streetscape-lombard-st.jpg",
+      "after": "after/01-switchback-streetscape-lombard-st.jpg",
+      "beforeSHA256": "4b40ea9e399f6134a60d4f79737822bc2cfb37fc5bd70f50072c94a503200e05",
+      "afterSHA256": "5b9a2c83b58af50bd79dd41535ace691f3a37a7da47a4199ebffae3fa8857e02",
+      "identical": false,
+      "changedPercent": 27.94,
+      "diff": "diff/01-switchback-streetscape-lombard-st.jpg"
+    },
+    {
+      "id": "02-game-cinematic-lombard-golden-wide",
+      "name": "02 Game Cinematic \u2014 Lombard Golden Wide",
+      "note": "--no-game-cinematic vs --game-cinematic (R3): negative fill, warm/cool shadow split, beveled stair risers & backlit hydrangea beds (p95/p05 12.62 -> 15.54)",
+      "before": "before/02-game-cinematic-lombard-golden-wide.jpg",
+      "after": "after/02-game-cinematic-lombard-golden-wide.jpg",
+      "beforeSHA256": "046241aaa4455225f86d7bfbab15758fd6a9df64e574d101fdce2ab8d4437d24",
+      "afterSHA256": "07c62a31c43c1d066dda2ba64d88b95e7b2ab477895df60e53561394e096431c",
+      "identical": false,
+      "changedPercent": 0.35,
+      "diff": "diff/02-game-cinematic-lombard-golden-wide.jpg"
+    },
+    {
+      "id": "03-game-cinematic-lombard-stairs-close-up",
+      "name": "03 Game Cinematic \u2014 Lombard Stairs Close-Up",
+      "note": "--no-game-cinematic vs --game-cinematic (R3): satin central walking corridor, 26 mm micro-beveled chipped nosings, dusty/mossy cheek-wall margins, burnished gunmetal handrail & velvety hydrangea blooms",
+      "before": "before/03-game-cinematic-lombard-stairs-close-up.jpg",
+      "after": "after/03-game-cinematic-lombard-stairs-close-up.jpg",
+      "beforeSHA256": "47c587e407f3c2640b5589cabd72cead79a8f05dca5c8a1b31605e14fa566ea2",
+      "afterSHA256": "f298dfd1593ff5c3fac9e672f46a96666e834b33cc7d2c2a3562486c6a2d118b",
+      "identical": false,
+      "changedPercent": 6.03,
+      "diff": "diff/03-game-cinematic-lombard-stairs-close-up.jpg"
+    },
+    {
+      "id": "04-game-cinematic-vermont-rain-wet",
+      "name": "04 Game Cinematic \u2014 Vermont Rain Wet",
+      "note": "--no-game-cinematic vs --game-cinematic (R3): eliminated chalky white mirror glare on 16% wet concrete ramp, restored vertical rain-drip runs & mossy footing on curved retaining walls, wet hillside shrubs (p95/p05 5.03 -> 6.45)",
+      "before": "before/04-game-cinematic-vermont-rain-wet.jpg",
+      "after": "after/04-game-cinematic-vermont-rain-wet.jpg",
+      "beforeSHA256": "2fa9a321df19a3fdf65825c96d16133be540aae3881207192efd6b82ddb71db5",
+      "afterSHA256": "7e5009344955bccfe30a9f0b0f857ccb7ea05d34fe9b6b321bd20cbd8d21f96d",
+      "identical": false,
+      "changedPercent": 9.62,
+      "diff": "diff/04-game-cinematic-vermont-rain-wet.jpg"
+    },
+    {
+      "id": "05-game-cinematic-market-night-wet",
+      "name": "05 Game Cinematic \u2014 Market Night Wet",
+      "note": "--no-game-cinematic vs --game-cinematic (R3): removed night-indigo & veiling-glare black-floor lifts, deepened canyon shadows while preserving wet streetlamp reflections & 2-octave dye-cloud grain (p95/p05 10.45 -> 12.89)",
+      "before": "before/05-game-cinematic-market-night-wet.jpg",
+      "after": "after/05-game-cinematic-market-night-wet.jpg",
+      "beforeSHA256": "d3a7a46d7578616d507f3b5ab34745fceac1a05980cda2aae53a902b0437f75b",
+      "afterSHA256": "fdc91515942b325e428424a189a9662bd7aaee6f82204c368da3758f93806ebb",
+      "identical": false,
+      "changedPercent": 0.09,
+      "diff": "diff/05-game-cinematic-market-night-wet.jpg"
+    },
+    {
+      "id": "06-game-cinematic-lombard-foliage-close-up",
+      "name": "06 Game Cinematic \u2014 Lombard Foliage Close-Up",
+      "note": "--no-game-cinematic vs --game-cinematic (R3): 3D micro-floret hydrangea breakup, warm backlit/oblique petal translucency, deep inner-crown AO, weathered brick stairs & mossy retaining-wall patina (p95/p05 6.16 -> 7.92)",
+      "before": "before/06-game-cinematic-lombard-foliage-close-up.jpg",
+      "after": "after/06-game-cinematic-lombard-foliage-close-up.jpg",
+      "beforeSHA256": "f1e773f514d907b7355d5fa9af1d8d949b62683e86a97865f888a03f3e8a2db9",
+      "afterSHA256": "6eae064b0db8948a6658e44bac3d286426578b4f30340256109cf366d9336eb6",
+      "identical": false,
+      "changedPercent": 2.1,
+      "diff": "diff/06-game-cinematic-lombard-foliage-close-up.jpg"
+    }
+  ]
+}
