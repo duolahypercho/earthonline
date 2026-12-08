@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Evidence · Aerial &amp; Multi-Weather Ocean Cinematography (--aerial-ocean, Rounds 1-3)</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&display=swap">
+<style>
+:root{--bg:#F6F5F2;--panel:#FFF;--ink:#16161A;--muted:#5E5E66;--line:rgba(22,22,26,.12);--accent:#D9361E;--ok:#0A7A45;
+--sans:"Geist",ui-sans-serif,-apple-system,system-ui,sans-serif;--mono:"Geist Mono",ui-monospace,Menlo,monospace;--ease:cubic-bezier(.16,1,.3,1)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0E0E10;--panel:#17171A;--ink:#F2F2F0;--muted:#A0A0A8;--line:rgba(242,242,240,.12);--accent:#FF5A3C;--ok:#2BC77A}}
+:root[data-theme="dark"]{--bg:#0E0E10;--panel:#17171A;--ink:#F2F2F0;--muted:#A0A0A8;--line:rgba(242,242,240,.12);--accent:#FF5A3C;--ok:#2BC77A}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 var(--sans)}
+main{max-width:1440px;margin:0 auto;padding:clamp(24px,4vw,56px) 16px 80px}
+.mast{display:grid;gap:6px;border-bottom:2px solid var(--ink);padding-bottom:20px;margin-bottom:36px}
+.kicker{font:500 12px var(--mono);letter-spacing:.14em;text-transform:uppercase;color:var(--accent)}
+h1{font:600 clamp(28px,1rem + 3vw,52px)/1.05 var(--sans);letter-spacing:-.02em;margin:0}
+.meta{font:13px var(--mono);color:var(--muted)}
+.pair{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:20px;margin-bottom:28px;box-shadow:0 1px 0 rgba(0,0,0,.03),0 12px 32px -20px rgba(0,0,0,.25)}
+.pair header{display:flex;justify-content:space-between;align-items:baseline;gap:12px;flex-wrap:wrap}
+h2{margin:0;font:600 19px var(--sans)}.note{margin:6px 0 14px;color:var(--muted)}
+.chg{font:500 12px var(--mono);padding:3px 9px;border-radius:99px;background:color-mix(in oklab,var(--accent) 14%,transparent);color:var(--accent)}
+.chg[data-zero="true"]{background:color-mix(in oklab,var(--ok) 14%,transparent);color:var(--ok)}
+.tabs{display:flex;gap:4px;margin:10px 0 14px}
+.tabs button{font:500 13px var(--sans);color:var(--muted);background:none;border:1px solid transparent;border-radius:8px;padding:5px 11px;cursor:pointer;transition:background .15s var(--ease)}
+.tabs button:hover{background:var(--line)}.tabs button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.tabs button[aria-selected="true"]{color:var(--ink);border-color:var(--line);background:var(--bg)}
+.view>*{display:none}.view[data-view="side"] .v-side,.view[data-view="slide"] .v-slide,.view[data-view="diff"] .v-diff{display:grid}
+.v-side{grid-template-columns:1fr 1fr;gap:14px;margin:0}.v-side div{min-width:0}
+figcaption{font:500 12px var(--mono);color:var(--muted);margin-bottom:6px}
+img{max-width:100%;height:auto;display:block;border-radius:8px;border:1px solid var(--line)}
+.v-slide{position:relative;max-width:1100px}.v-slide>img{width:100%}
+.v-slide .top{position:absolute;inset:0;clip-path:inset(0 0 0 50%)}.v-slide .top img{width:100%}
+.v-slide input{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:ew-resize;margin:0}
+.v-slide .lb,.v-slide .la{position:absolute;top:10px;font:500 11px var(--mono);background:var(--ink);color:var(--bg);padding:2px 7px;border-radius:5px;pointer-events:none}
+.v-slide .lb{left:10px}.v-slide .la{right:10px}
+@media (max-width:760px){.v-side{grid-template-columns:1fr}}
+</style></head><body><main>
+<header class="mast"><span class="kicker">z-stack:evidence</span><h1>Aerial &amp; Multi-Weather Ocean Cinematography (--aerial-ocean, Rounds 1-3)</h1>
+<span class="meta">before origin/main (798bba54) → after feat/aerial-ocean-cinematic (Round 3) · 7 pair(s) · 2026-12-07 22:09</span></header>
+
+<section class="pair" aria-labelledby="h-ocean-beach-topdown-day">
+  <header>
+    <h2 id="h-ocean-beach-topdown-day">ocean_beach_topdown_day</h2>
+    <span class="chg" data-zero="false">21.13% changed</span>
+  </header>
+  <p class="note">650 m top-down midday: eliminated accordion surf zig-zags, 5 triangular sand shark-fins, 450 m olive silt smear, periodic whitecap grid &amp; glitter confetti</p>
+  <div class="tabs" role="tablist"><button role="tab" data-view="side" aria-selected="true">Side by side</button><button role="tab" data-view="slide">Slider</button><button role="tab" data-view="diff">Diff</button></div>
+  <div class="view" data-view="side">
+    <figure class="v-side"><div><figcaption>Before · origin/main (798bba54)</figcaption><img src="before/ocean-beach-topdown-day.png" alt="Before"></div>
+    <div><figcaption>After · feat/aerial-ocean-cinematic (Round 3)</figcaption><img src="after/ocean-beach-topdown-day.png" alt="After"></div></figure>
+    <div class="v-slide"><img src="before/ocean-beach-topdown-day.png" alt="Before"><div class="top"><img src="after/ocean-beach-topdown-day.png" alt="After"></div>
+      <input type="range" min="0" max="100" value="50" aria-label="Reveal after image"><span class="lb">Before</span><span class="la">After</span></div>
+    <img class="v-diff" src="diff/ocean-beach-topdown-day.png" alt="Changed pixels for ocean_beach_topdown_day">
+  </div>
+</section>
+<section class="pair" aria-labelledby="h-open-pacific-topdown-day">
+  <header>
+    <h2 id="h-open-pacific-topdown-day">open_pacific_topdown_day</h2>
+    <span class="chg" data-zero="false">24.46% changed</span>
+  </header>
+  <p class="note">350 m top-down open Pacific: de-tiled whitecaps, silky NDF-AA swell sheen (contrast 2.18 -&gt; 3.44, HF hi aliasing 28.55 -&gt; 5.55), organic wind squalls</p>
+  <div class="tabs" role="tablist"><button role="tab" data-view="side" aria-selected="true">Side by side</button><button role="tab" data-view="slide">Slider</button><button role="tab" data-view="diff">Diff</button></div>
+  <div class="view" data-view="side">
+    <figure class="v-side"><div><figcaption>Before · origin/main (798bba54)</figcaption><img src="before/open-pacific-topdown-day.png" alt="Before"></div>
+    <div><figcaption>After · feat/aerial-ocean-cinematic (Round 3)</figcaption><img src="after/open-pacific-topdown-day.png" alt="After"></div></figure>
+    <div class="v-slide"><img src="before/open-pacific-topdown-day.png" alt="Before"><div class="top"><img src="after/open-pacific-topdown-day.png" alt="After"></div>
+      <input type="range" min="0" max="100" value="50" aria-label="Reveal after image"><span class="lb">Before</span><span class="la">After</span></div>
+    <img class="v-diff" src="diff/open-pacific-topdown-day.png" alt="Changed pixels for open_pacific_topdown_day">
+  </div>
+</section>
+<section class="pair" aria-labelledby="h-golden-gate-topdown-day">
+  <header>
+    <h2 id="h-golden-gate-topdown-day">golden_gate_topdown_day</h2>
+    <span class="chg" data-zero="false">3.10% changed</span>
+  </header>
+  <p class="note">1100 m top-down Golden Gate: zero 397 m diagonal whitecap lattice, organic Pacific-vs-Bay tidal eddy plume and wind-gust texture</p>
+  <div class="tabs" role="tablist"><button role="tab" data-view="side" aria-selected="true">Side by side</button><button role="tab" data-view="slide">Slider</button><button role="tab" data-view="diff">Diff</button></div>
+  <div class="view" data-view="side">
+    <figure class="v-side"><div><figcaption>Before · origin/main (798bba54)</figcaption><img src="before/golden-gate-topdown-day.png" alt="Before"></div>
+    <div><figcaption>After · feat/aerial-ocean-cinematic (Round 3)</figcaption><img src="after/golden-gate-topdown-day.png" alt="After"></div></figure>
+    <div class="v-slide"><img src="before/golden-gate-topdown-day.png" alt="Before"><div class="top"><img src="after/golden-gate-topdown-day.png" alt="After"></div>
+      <input type="range" min="0" max="100" value="50" aria-label="Reveal after image"><span class="lb">Before</span><span class="la">After</span></div>
+    <img class="v-diff" src="diff/golden-gate-topdown-day.png" alt="Changed pixels for golden_gate_topdown_day">
+  </div>
+</section>
+<section class="pair" aria-labelledby="h-ocean-beach-golden-hour">
+  <header>
+    <h2 id="h-ocean-beach-golden-hour">ocean_beach_golden_hour</h2>
+    <span class="chg" data-zero="false">11.36% changed</span>
+  </header>
+  <p class="note">180 m golden hour: sweeping long-crested surf ribbons, smooth wet sand, warm sunset water contrast (3.55 -&gt; 3.95)</p>
+  <div class="tabs" role="tablist"><button role="tab" data-view="side" aria-selected="true">Side by side</button><button role="tab" data-view="slide">Slider</button><button role="tab" data-view="diff">Diff</button></div>
+  <div class="view" data-view="side">
+    <figure class="v-side"><div><figcaption>Before · origin/main (798bba54)</figcaption><img src="before/ocean-beach-golden-hour.png" alt="Before"></div>
+    <div><figcaption>After · feat/aerial-ocean-cinematic (Round 3)</figcaption><img src="after/ocean-beach-golden-hour.png" alt="After"></div></figure>
+    <div class="v-slide"><img src="before/ocean-beach-golden-hour.png" alt="Before"><div class="top"><img src="after/ocean-beach-golden-hour.png" alt="After"></div>
+      <input type="range" min="0" max="100" value="50" aria-label="Reveal after image"><span class="lb">Before</span><span class="la">After</span></div>
+    <img class="v-diff" src="diff/ocean-beach-golden-hour.png" alt="Changed pixels for ocean_beach_golden_hour">
+  </div>
+</section>
+<section class="pair" aria-labelledby="h-golden-gate-rain-overcast">
+  <header>
+    <h2 id="h-golden-gate-rain-overcast">golden_gate_rain_overcast</h2>
+    <span class="chg" data-zero="true">0.00% changed</span>
+  </header>
+  <p class="note">260 m rain/overcast: dark wind-whipped squalls vs silver-slate rain slick channels across the stormy Bay</p>
+  <div class="tabs" role="tablist"><button role="tab" data-view="side" aria-selected="true">Side by side</button><button role="tab" data-view="slide">Slider</button><button role="tab" data-view="diff">Diff</button></div>
+  <div class="view" data-view="side">
+    <figure class="v-side"><div><figcaption>Before · origin/main (798bba54)</figcaption><img src="before/golden-gate-rain-overcast.png" alt="Before"></div>
+    <div><figcaption>After · feat/aerial-ocean-cinematic (Round 3)</figcaption><img src="after/golden-gate-rain-overcast.png" alt="After"></div></figure>
+    <div class="v-slide"><img src="before/golden-gate-rain-overcast.png" alt="Before"><div class="top"><img src="after/golden-gate-rain-overcast.png" alt="After"></div>
+      <input type="range" min="0" max="100" value="50" aria-label="Reveal after image"><span class="lb">Before</span><span class="la">After</span></div>
+    <img class="v-diff" src="diff/golden-gate-rain-overcast.png" alt="Changed pixels for golden_gate_rain_overcast">
+  </div>
+</section>
+<section class="pair" aria-labelledby="h-bay-bridge-night-aerial">
+  <header>
+    <h2 id="h-bay-bridge-night-aerial">bay_bridge_night_aerial</h2>
+    <span class="chg" data-zero="false">1.93% changed</span>
+  </header>
+  <p class="note">260 m night aerial: altitude-aware 3D bay-chop night reflections of downtown SF &amp; waterfront piers with natural distance decay (zero flat vertical curtains)</p>
+  <div class="tabs" role="tablist"><button role="tab" data-view="side" aria-selected="true">Side by side</button><button role="tab" data-view="slide">Slider</button><button role="tab" data-view="diff">Diff</button></div>
+  <div class="view" data-view="side">
+    <figure class="v-side"><div><figcaption>Before · origin/main (798bba54)</figcaption><img src="before/bay-bridge-night-aerial.png" alt="Before"></div>
+    <div><figcaption>After · feat/aerial-ocean-cinematic (Round 3)</figcaption><img src="after/bay-bridge-night-aerial.png" alt="After"></div></figure>
+    <div class="v-slide"><img src="before/bay-bridge-night-aerial.png" alt="Before"><div class="top"><img src="after/bay-bridge-night-aerial.png" alt="After"></div>
+      <input type="range" min="0" max="100" value="50" aria-label="Reveal after image"><span class="lb">Before</span><span class="la">After</span></div>
+    <img class="v-diff" src="diff/bay-bridge-night-aerial.png" alt="Changed pixels for bay_bridge_night_aerial">
+  </div>
+</section>
+<section class="pair" aria-labelledby="h-ocean-beach-eye-level">
+  <header>
+    <h2 id="h-ocean-beach-eye-level">ocean_beach_eye_level</h2>
+    <span class="chg" data-zero="false">4.95% changed</span>
+  </header>
+  <p class="note">2 m eye-level regression anchor: unregressed glossy wet sand, lacy swash, and deep coastal surf</p>
+  <div class="tabs" role="tablist"><button role="tab" data-view="side" aria-selected="true">Side by side</button><button role="tab" data-view="slide">Slider</button><button role="tab" data-view="diff">Diff</button></div>
+  <div class="view" data-view="side">
+    <figure class="v-side"><div><figcaption>Before · origin/main (798bba54)</figcaption><img src="before/ocean-beach-eye-level.png" alt="Before"></div>
+    <div><figcaption>After · feat/aerial-ocean-cinematic (Round 3)</figcaption><img src="after/ocean-beach-eye-level.png" alt="After"></div></figure>
+    <div class="v-slide"><img src="before/ocean-beach-eye-level.png" alt="Before"><div class="top"><img src="after/ocean-beach-eye-level.png" alt="After"></div>
+      <input type="range" min="0" max="100" value="50" aria-label="Reveal after image"><span class="lb">Before</span><span class="la">After</span></div>
+    <img class="v-diff" src="diff/ocean-beach-eye-level.png" alt="Changed pixels for ocean_beach_eye_level">
+  </div>
+</section>
+</main><script>
+document.querySelectorAll('.pair').forEach(function(pair){
+  var view=pair.querySelector('.view');
+  pair.querySelectorAll('.tabs button').forEach(function(b){b.addEventListener('click',function(){
+    pair.querySelectorAll('.tabs button').forEach(function(x){x.setAttribute('aria-selected',x===b)});
+    view.dataset.view=b.dataset.view;});});
+  var range=pair.querySelector('input[type=range]'),top=pair.querySelector('.top');
+  range.addEventListener('input',function(){top.style.clipPath='inset(0 0 0 '+range.value+'%)';});
+});
+</script></body></html>

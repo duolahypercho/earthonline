@@ -1,0 +1,94 @@
+{
+  "title": "Aerial & Multi-Weather Ocean Cinematography (--aerial-ocean, Rounds 1-3)",
+  "base": "origin/main (798bba54)",
+  "after": "feat/aerial-ocean-cinematic (Round 3)",
+  "createdAt": "2026-12-08T04:09:09.037687+00:00",
+  "diffThreshold": 24,
+  "embedded": false,
+  "pairs": [
+    {
+      "id": "ocean-beach-topdown-day",
+      "name": "ocean_beach_topdown_day",
+      "note": "650 m top-down midday: eliminated accordion surf zig-zags, 5 triangular sand shark-fins, 450 m olive silt smear, periodic whitecap grid & glitter confetti",
+      "before": "before/ocean-beach-topdown-day.png",
+      "after": "after/ocean-beach-topdown-day.png",
+      "beforeSHA256": "3e91e76abe4c277a72008404408526a6149c9879ac6199f4cdf5d742d38b5ffd",
+      "afterSHA256": "dca36100f350e6d8cd46ef4daad57dd9f7c2faa641ae599e7daf11c773cb818b",
+      "identical": false,
+      "changedPercent": 21.13,
+      "diff": "diff/ocean-beach-topdown-day.png"
+    },
+    {
+      "id": "open-pacific-topdown-day",
+      "name": "open_pacific_topdown_day",
+      "note": "350 m top-down open Pacific: de-tiled whitecaps, silky NDF-AA swell sheen (contrast 2.18 -> 3.44, HF hi aliasing 28.55 -> 5.55), organic wind squalls",
+      "before": "before/open-pacific-topdown-day.png",
+      "after": "after/open-pacific-topdown-day.png",
+      "beforeSHA256": "dcb9e16cdeb2dcd3d7dc9a0611270b9082391925757ab5000ddc61a4f5d55b9c",
+      "afterSHA256": "3cd0355b1eb2dafefd8d7db84b67157241df03b1f562eaf09ad6bc453b3793f5",
+      "identical": false,
+      "changedPercent": 24.46,
+      "diff": "diff/open-pacific-topdown-day.png"
+    },
+    {
+      "id": "golden-gate-topdown-day",
+      "name": "golden_gate_topdown_day",
+      "note": "1100 m top-down Golden Gate: zero 397 m diagonal whitecap lattice, organic Pacific-vs-Bay tidal eddy plume and wind-gust texture",
+      "before": "before/golden-gate-topdown-day.png",
+      "after": "after/golden-gate-topdown-day.png",
+      "beforeSHA256": "e173cf72adae75b4fb8b36c43f6d96f4a943d4b1e333ea39d7a05827ed665625",
+      "afterSHA256": "4049a623ee4496467d02ec51b643c483d0c8d09b661b44f16c3d34a71f80647e",
+      "identical": false,
+      "changedPercent": 3.1,
+      "diff": "diff/golden-gate-topdown-day.png"
+    },
+    {
+      "id": "ocean-beach-golden-hour",
+      "name": "ocean_beach_golden_hour",
+      "note": "180 m golden hour: sweeping long-crested surf ribbons, smooth wet sand, warm sunset water contrast (3.55 -> 3.95)",
+      "before": "before/ocean-beach-golden-hour.png",
+      "after": "after/ocean-beach-golden-hour.png",
+      "beforeSHA256": "4d35393057b4e115e2a8a34359c62794c78890d4706bd6854fb1084d311dbe67",
+      "afterSHA256": "98b14718ecc8814a18378f1cb389214b878dcfa099c3c4224c8cbd9dcc5a0efc",
+      "identical": false,
+      "changedPercent": 11.36,
+      "diff": "diff/ocean-beach-golden-hour.png"
+    },
+    {
+      "id": "golden-gate-rain-overcast",
+      "name": "golden_gate_rain_overcast",
+      "note": "260 m rain/overcast: dark wind-whipped squalls vs silver-slate rain slick channels across the stormy Bay",
+      "before": "before/golden-gate-rain-overcast.png",
+      "after": "after/golden-gate-rain-overcast.png",
+      "beforeSHA256": "5fe16c160411e3802b1caa68b3e3e1368c2b3a4b07f1c4343ec4343aa7292111",
+      "afterSHA256": "69dfbe61c1761a51f4b861c1d475cb28e0309a6dc6023fb41b33c1be95ee091d",
+      "identical": false,
+      "changedPercent": 0.0,
+      "diff": "diff/golden-gate-rain-overcast.png"
+    },
+    {
+      "id": "bay-bridge-night-aerial",
+      "name": "bay_bridge_night_aerial",
+      "note": "260 m night aerial: altitude-aware 3D bay-chop night reflections of downtown SF & waterfront piers with natural distance decay (zero flat vertical curtains)",
+      "before": "before/bay-bridge-night-aerial.png",
+      "after": "after/bay-bridge-night-aerial.png",
+      "beforeSHA256": "4116ba507a890b2fd118d8365c388bbc485b12e67b5fe5cf6fa0e72406ad60c1",
+      "afterSHA256": "fcd83a91c3524d80ab726939b5fd6abb092ea592cc9f5377280b8043abf2e47c",
+      "identical": false,
+      "changedPercent": 1.93,
+      "diff": "diff/bay-bridge-night-aerial.png"
+    },
+    {
+      "id": "ocean-beach-eye-level",
+      "name": "ocean_beach_eye_level",
+      "note": "2 m eye-level regression anchor: unregressed glossy wet sand, lacy swash, and deep coastal surf",
+      "before": "before/ocean-beach-eye-level.png",
+      "after": "after/ocean-beach-eye-level.png",
+      "beforeSHA256": "3ee5f37b749789218aabad09a1f4db82e6d8e9a6b56208d143016221080fb858",
+      "afterSHA256": "33867bdf60443a99ab9500260e651e02ad2652d314726dcb116d2a82a7bc2e03",
+      "identical": false,
+      "changedPercent": 4.95,
+      "diff": "diff/ocean-beach-eye-level.png"
+    }
+  ]
+}
