@@ -1,0 +1,22 @@
+{
+ "base": "--no-pipeline-threads (pipelines one at a time, as main)",
+ "after": "the PR's default (worker threads)",
+ "pairs": [
+  {
+   "name": "ferry-front, old path vs new path",
+   "before": "before/ferry-front.jpg",
+   "after": "after/ferry-front.jpg",
+   "diff": "diff/ferry-front.jpg",
+   "changedPercent": 4.812,
+   "note": "max channel diff 33/255, sparse speckle; the same MSL and descriptors (468 digests equal)"
+  },
+  {
+   "name": "noise reference: two runs of the new path",
+   "before": "before/ferry-front-noise.jpg",
+   "after": "after/ferry-front-noise.jpg",
+   "diff": "diff/ferry-front-noise.jpg",
+   "changedPercent": 5.24,
+   "note": "same binary, same path: the capture's own run-to-run variance"
+  }
+ ]
+}

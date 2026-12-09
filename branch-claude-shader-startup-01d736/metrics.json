@@ -1,0 +1,100 @@
+{
+ "title": "Start-up: Metal pipelines built on worker threads",
+ "machine": "36-core Apple M-series Mac, macOS, release build of this PR's code on base f8391f14, plus a temporary (uncommitted) shader salt for forced misses; other sessions were using the machine. Runs classed by what Metal did: miss = pipeline build times sum over 100 s, hit = under 5 s",
+ "metrics": [
+  {
+   "name": "Renderer init, cache miss",
+   "unit": "s",
+   "better": "lower",
+   "command": "eo-app --play-look --shots ferry1.json (one still, through run-eo.sh, EO_PERF_TAGS=shader), read from the process's startup: lines; before is the same binary with --no-pipeline-threads",
+   "before": [
+    121.2,
+    132.6,
+    134.2,
+    137.9,
+    138.8,
+    157.2,
+    119.7,
+    141.4,
+    112.3,
+    128.2
+   ],
+   "after": [
+    33.0,
+    29.3,
+    34.5,
+    42.5,
+    30.2,
+    40.4,
+    34.0,
+    32.7
+   ]
+  },
+  {
+   "name": "First frame, cache miss",
+   "unit": "s",
+   "better": "lower",
+   "command": "eo-app --play-look --shots ferry1.json (one still, through run-eo.sh, EO_PERF_TAGS=shader), read from the process's startup: lines; before is the same binary with --no-pipeline-threads",
+   "before": [
+    132.0,
+    143.9,
+    145.4,
+    151.6,
+    149.9,
+    170.3,
+    131.1,
+    153.8,
+    122.8,
+    140.9
+   ],
+   "after": [
+    44.0,
+    39.5,
+    45.2,
+    53.0,
+    40.5,
+    52.0,
+    45.1,
+    44.3
+   ]
+  },
+  {
+   "name": "Renderer init, cache hit",
+   "unit": "s",
+   "better": "lower",
+   "command": "eo-app --play-look --shots ferry1.json (one still, through run-eo.sh, EO_PERF_TAGS=shader), read from the process's startup: lines; before is the same binary with --no-pipeline-threads",
+   "before": [
+    4.6,
+    4.9,
+    5.0
+   ],
+   "after": [
+    3.6,
+    3.8,
+    4.7,
+    3.8,
+    3.5,
+    3.6
+   ]
+  },
+  {
+   "name": "First frame, cache hit",
+   "unit": "s",
+   "better": "lower",
+   "command": "eo-app --play-look --shots ferry1.json (one still, through run-eo.sh, EO_PERF_TAGS=shader), read from the process's startup: lines; before is the same binary with --no-pipeline-threads",
+   "before": [
+    14.7,
+    16.5,
+    15.1
+   ],
+   "after": [
+    13.0,
+    14.1,
+    17.6,
+    13.4,
+    12.4,
+    12.4
+   ]
+  }
+ ]
+}
