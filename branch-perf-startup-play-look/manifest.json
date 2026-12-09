@@ -1,0 +1,38 @@
+{
+ "base": "same build, old start-up (--no-driveway-groups --no-first-solve-warm --no-load-tile-hold --no-lawn-mask-threads)",
+ "after": "same build, new start-up (default)",
+ "pairs": [
+  {
+   "name": "Ferry Building front",
+   "before": "before/ferry-front.jpg",
+   "after": "after/ferry-front.jpg",
+   "diff": "diff/ferry-front.jpg",
+   "changedPercent": 4.456,
+   "note": "old vs new start-up differ in 4.46% of pixels (max channel 34); two new-start-up runs with the same flags differ in 2.47% (max 26). Diff panel: |before-after| x8 next to |after-after again| x8"
+  },
+  {
+   "name": "park lawn",
+   "before": "before/park-lawn.jpg",
+   "after": "after/park-lawn.jpg",
+   "diff": "diff/park-lawn.jpg",
+   "changedPercent": 2.743,
+   "note": "old vs new start-up differ in 2.74% of pixels (max channel 130); two new-start-up runs with the same flags differ in 2.21% (max 130). Diff panel: |before-after| x8 next to |after-after again| x8"
+  },
+  {
+   "name": "freeway at 7th",
+   "before": "before/freeway-7th.jpg",
+   "after": "after/freeway-7th.jpg",
+   "diff": "diff/freeway-7th.jpg",
+   "changedPercent": 3.304,
+   "note": "old vs new start-up differ in 3.30% of pixels (max channel 19); two new-start-up runs with the same flags differ in 3.77% (max 21). Diff panel: |before-after| x8 next to |after-after again| x8"
+  },
+  {
+   "name": "Sunset street median",
+   "before": "before/sunset-street.jpg",
+   "after": "after/sunset-street.jpg",
+   "diff": "diff/sunset-street.jpg",
+   "changedPercent": 87.812,
+   "note": "old vs new start-up differ in 87.81% of pixels (max channel 205); two new-start-up runs with the same flags differ in 85.93% (max 168). Diff panel: |before-after| x8 next to |after-after again| x8"
+  }
+ ]
+}
