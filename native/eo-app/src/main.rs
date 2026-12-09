@@ -1,5 +1,5 @@
 //! Earth Online native slice.
-//! (A one-line change to time an ordinary pull request's Tests check.)
+//! (A one-line change to time an ordinary pull request's Tests check, warm cache.)
 //!
 //!   eo-app                 windowed fly-through (WASD + mouse)
 //!   eo-app --bench         offscreen 1920x1080 timing run, prints and writes JSON
