@@ -1,0 +1,46 @@
+{
+  "title": "Map marks: rail, stations, layers, palettes",
+  "base": "main 887c7f54",
+  "after": "ui/map-marks f8563c63 (head 8d5e6950 only edits a comment)",
+  "createdAt": "2026-12-09T07:59:52.837983+00:00",
+  "diffThreshold": 24,
+  "embedded": true,
+  "pairs": [
+    {
+      "id": "pause-map-opening-view",
+      "name": "Pause map, opening view",
+      "note": "layer panel with counts, round badges, decluttered labels; freeway grey instead of orange; transit lines hidden until turned on",
+      "before": "before/pause-map-opening-view.png",
+      "after": "after/pause-map-opening-view.png",
+      "beforeSHA256": "6c8fbb49150555fb9ad585adb05cf806b4c15e977497df43f91013b63700dd8d",
+      "afterSHA256": "d337ff23a3df4367109f36da51f0a82b7e071c7d3839e1a7fbb291238059077e",
+      "identical": false,
+      "changedPercent": 1.57,
+      "diff": "diff/pause-map-opening-view.png"
+    },
+    {
+      "id": "a-marked-place",
+      "name": "A marked place",
+      "note": "the card adds the distance and the walking time at the CA MUTCD walking speed",
+      "before": "before/a-marked-place.png",
+      "after": "after/a-marked-place.png",
+      "beforeSHA256": "e8019b7e619a7b5f42f7a889d9b46ab0f996cd4821b240318103b3cbd3e0260a",
+      "afterSHA256": "add7765083fc5e8ec3766f85d3b2f9b6293bd764b2915eb150eb124a16cbdad8",
+      "identical": false,
+      "changedPercent": 1.59,
+      "diff": "diff/a-marked-place.png"
+    },
+    {
+      "id": "kill-switch-no-map-pois",
+      "name": "Kill switch: --no-map-pois",
+      "note": "the branch with --no-map-pois draws main exactly",
+      "before": "before/kill-switch-no-map-pois.png",
+      "after": "after/kill-switch-no-map-pois.png",
+      "beforeSHA256": "6c8fbb49150555fb9ad585adb05cf806b4c15e977497df43f91013b63700dd8d",
+      "afterSHA256": "6c8fbb49150555fb9ad585adb05cf806b4c15e977497df43f91013b63700dd8d",
+      "identical": true,
+      "changedPercent": 0.0,
+      "diff": "diff/kill-switch-no-map-pois.png"
+    }
+  ]
+}
