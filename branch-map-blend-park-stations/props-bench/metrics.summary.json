@@ -1,0 +1,60 @@
+{
+  "title": "Handheld props no longer merge the cars' and people's shaders",
+  "machine": "Apple M5 Ultra, Metal, release builds of this branch before and after the fix",
+  "metrics": [
+    {
+      "name": "GPU frame, street_walk",
+      "unit": "ms",
+      "better": "lower",
+      "command": "eo-app --bench --check-max --play-look --quality hyper --segments street_walk,kit_street,night_kit_street (the stations are on in this branch's play look); median GPU frame of 720 frames a run; before and after builds benched side by side, taking GPU turns",
+      "before": [
+        15.82,
+        15.79
+      ],
+      "after": [
+        12.31
+      ],
+      "beforeMedian": 15.805,
+      "afterMedian": 12.31,
+      "changePercent": -22.1,
+      "verdict": "better",
+      "chart": "charts/gpu-frame-street-walk.svg"
+    },
+    {
+      "name": "GPU frame, kit_street",
+      "unit": "ms",
+      "better": "lower",
+      "command": "eo-app --bench --check-max --play-look --quality hyper --segments street_walk,kit_street,night_kit_street (the stations are on in this branch's play look); median GPU frame of 720 frames a run; before and after builds benched side by side, taking GPU turns",
+      "before": [
+        14.57,
+        14.03
+      ],
+      "after": [
+        11.26
+      ],
+      "beforeMedian": 14.3,
+      "afterMedian": 11.26,
+      "changePercent": -21.3,
+      "verdict": "better",
+      "chart": "charts/gpu-frame-kit-street.svg"
+    },
+    {
+      "name": "GPU frame, night_kit_street",
+      "unit": "ms",
+      "better": "lower",
+      "command": "eo-app --bench --check-max --play-look --quality hyper --segments street_walk,kit_street,night_kit_street (the stations are on in this branch's play look); median GPU frame of 720 frames a run; before and after builds benched side by side, taking GPU turns",
+      "before": [
+        20.25,
+        20.07
+      ],
+      "after": [
+        14.49
+      ],
+      "beforeMedian": 20.16,
+      "afterMedian": 14.49,
+      "changePercent": -28.1,
+      "verdict": "better",
+      "chart": "charts/gpu-frame-night-kit-street.svg"
+    }
+  ]
+}
