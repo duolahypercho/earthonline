@@ -1,0 +1,94 @@
+{
+  "title": "833 Mission St 7-level rebuild & --ref-lookdev",
+  "base": "origin/main 887c7f54",
+  "after": "feat/833-mission-photoreal-garage bc828c90 (--ref-lookdev)",
+  "createdAt": "2026-12-09T01:17:21.202874+00:00",
+  "diffThreshold": 24,
+  "embedded": false,
+  "pairs": [
+    {
+      "id": "card1-exterior-mission",
+      "name": "card1-exterior-mission",
+      "note": "833 Mission St north facade: 7 ribbed precast levels, weathered 833 MISSION ST / FIFTH & MISSION GARAGE / CLEARANCE 7-2 signs, ground-floor retail bays",
+      "before": "before/card1-exterior-mission.png",
+      "after": "after/card1-exterior-mission.png",
+      "beforeSHA256": "77b7c38997ef4bd3fa69ad7650cd9b198dae1fe44df56800bc10ed94e7ab1dee",
+      "afterSHA256": "96a9b9cf6b94420a4041cd75f682356437800b753180fda42abce728c1c731a1",
+      "identical": false,
+      "changedPercent": 44.95,
+      "diff": "diff/card1-exterior-mission.png"
+    },
+    {
+      "id": "card1b-exterior-minna",
+      "name": "card1b-exterior-minna",
+      "note": "Minna St south exit facade: 7 ribbed precast levels and aged forest-green EXIT ONLY / CLEARANCE 6-8 canopy",
+      "before": "before/card1b-exterior-minna.png",
+      "after": "after/card1b-exterior-minna.png",
+      "beforeSHA256": "edab6f1f60cbc12f62376f27bfdaee36b0cf19b604cd29c4e699b25e262f5ca8",
+      "afterSHA256": "d9254e243f0d15c984199eadff1136303ea226b97802d392caf6ace8b4d2b4b2",
+      "identical": false,
+      "changedPercent": 54.45,
+      "diff": "diff/card1b-exterior-minna.png"
+    },
+    {
+      "id": "card3-lobby-closeup",
+      "name": "card3-lobby-closeup",
+      "note": "Level 2 (Magenta) Minna elevator lobby: Magenta CMU, brushed #4 stainless lift doors & bin with real lobby SSR, fire cabinet, cone/litter, corner guards, open stair door",
+      "before": "before/card3-lobby-closeup.png",
+      "after": "after/card3-lobby-closeup.png",
+      "beforeSHA256": "ee2f974f5f62b6a88600be4b8937cd1b78bc611a8202324e23a55d90b222ca0b",
+      "afterSHA256": "7707f42ce04d18518d047465aad5bfa36ca11bb0fb7646f20639ec3dbb749593",
+      "identical": false,
+      "changedPercent": 38.33,
+      "diff": "diff/card3-lobby-closeup.png"
+    },
+    {
+      "id": "card4-aisle-night",
+      "name": "card4-aisle-night",
+      "note": "Level 2 night aisle (22:00): Magenta columns with yellow/black corner guards, ceiling falloff, receding linear-LED concrete floor sheen, grounded parked cars",
+      "before": "before/card4-aisle-night.png",
+      "after": "after/card4-aisle-night.png",
+      "beforeSHA256": "a950e852ccf1476a74b0c8cd309d7ce972d7b0d1105601a5f40b76ad131b3754",
+      "afterSHA256": "b29f68f4b03b96f05811b499cb68bc0e6f1abbe1716b8a93c94c4d7883c99ce4",
+      "identical": false,
+      "changedPercent": 21.33,
+      "diff": "diff/card4-aisle-night.png"
+    },
+    {
+      "id": "card5-stairwell-interior",
+      "name": "card5-stairwell-interior",
+      "note": "Walkable CBC 1011 18-riser switchback stairwell: safety-yellow tread nosings, steel handrails, mid-landing bulkhead light, Magenta-to-Blue level transition",
+      "before": "before/card5-stairwell-interior.png",
+      "after": "after/card5-stairwell-interior.png",
+      "beforeSHA256": "27eb4b918535ef68264bff6707b549891db9a538037f5d2a129cce569b41e860",
+      "afterSHA256": "2553f626d904d327c2fc4728de8c476cca0891fb1daab5dc9c216caa602e7455",
+      "identical": false,
+      "changedPercent": 64.66,
+      "diff": "diff/card5-stairwell-interior.png"
+    },
+    {
+      "id": "card6-rooftop-upstairs",
+      "name": "card6-rooftop-upstairs",
+      "note": "Open-air Level 7 rooftop parking deck: ROOF LEVEL 7 DOWN TO EXIT gantry, dual-head floodlight poles, perimeter fencing, yellow stalls, wheel stops, parked cars",
+      "before": "before/card6-rooftop-upstairs.png",
+      "after": "after/card6-rooftop-upstairs.png",
+      "beforeSHA256": "b3b8b11495995ee00c2a4733e57ac8aff589c094c4368f3fa550bbb104049af1",
+      "afterSHA256": "1ba3d57f1ed18a40687f4bba05ea71ddbe4cafcbcd653c6d8c23538af3b6f98e",
+      "identical": false,
+      "changedPercent": 81.51,
+      "diff": "diff/card6-rooftop-upstairs.png"
+    },
+    {
+      "id": "killswitch-night-aisle",
+      "name": "killswitch-night-aisle",
+      "note": "Same-build kill-switch A/B (bc828c90): --no-ref-lookdev (left, default) vs --ref-lookdev (right)",
+      "before": "before/killswitch-night-aisle.png",
+      "after": "after/killswitch-night-aisle.png",
+      "beforeSHA256": "e79651493cf033eec1cee9203962ed2fdafb9f1bc5dbb18ec61583b06ae5447f",
+      "afterSHA256": "b29f68f4b03b96f05811b499cb68bc0e6f1abbe1716b8a93c94c4d7883c99ce4",
+      "identical": false,
+      "changedPercent": 71.45,
+      "diff": "diff/killswitch-night-aisle.png"
+    }
+  ]
+}

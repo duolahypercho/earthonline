@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Evidence · 833 Mission St 7-level rebuild &amp; --ref-lookdev</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&display=swap">
+<style>
+:root{--bg:#F6F5F2;--panel:#FFF;--ink:#16161A;--muted:#5E5E66;--line:rgba(22,22,26,.12);--accent:#D9361E;--ok:#0A7A45;
+--sans:"Geist",ui-sans-serif,-apple-system,system-ui,sans-serif;--mono:"Geist Mono",ui-monospace,Menlo,monospace;--ease:cubic-bezier(.16,1,.3,1)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0E0E10;--panel:#17171A;--ink:#F2F2F0;--muted:#A0A0A8;--line:rgba(242,242,240,.12);--accent:#FF5A3C;--ok:#2BC77A}}
+:root[data-theme="dark"]{--bg:#0E0E10;--panel:#17171A;--ink:#F2F2F0;--muted:#A0A0A8;--line:rgba(242,242,240,.12);--accent:#FF5A3C;--ok:#2BC77A}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 var(--sans)}
+main{max-width:1440px;margin:0 auto;padding:clamp(24px,4vw,56px) 16px 80px}
+.mast{display:grid;gap:6px;border-bottom:2px solid var(--ink);padding-bottom:20px;margin-bottom:36px}
+.kicker{font:500 12px var(--mono);letter-spacing:.14em;text-transform:uppercase;color:var(--accent)}
+h1{font:600 clamp(28px,1rem + 3vw,52px)/1.05 var(--sans);letter-spacing:-.02em;margin:0}
+.meta{font:13px var(--mono);color:var(--muted)}
+.pair{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:20px;margin-bottom:28px;box-shadow:0 1px 0 rgba(0,0,0,.03),0 12px 32px -20px rgba(0,0,0,.25)}
+.pair header{display:flex;justify-content:space-between;align-items:baseline;gap:12px;flex-wrap:wrap}
+h2{margin:0;font:600 19px var(--sans)}.note{margin:6px 0 14px;color:var(--muted)}
+.chg{font:500 12px var(--mono);padding:3px 9px;border-radius:99px;background:color-mix(in oklab,var(--accent) 14%,transparent);color:var(--accent)}
+.chg[data-zero="true"]{background:color-mix(in oklab,var(--ok) 14%,transparent);color:var(--ok)}
+.tabs{display:flex;gap:4px;margin:10px 0 14px}
+.tabs button{font:500 13px var(--sans);color:var(--muted);background:none;border:1px solid transparent;border-radius:8px;padding:5px 11px;cursor:pointer;transition:background .15s var(--ease)}
+.tabs button:hover{background:var(--line)}.tabs button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.tabs button[aria-selected="true"]{color:var(--ink);border-color:var(--line);background:var(--bg)}
+.view>*{display:none}.view[data-view="side"] .v-side,.view[data-view="slide"] .v-slide,.view[data-view="diff"] .v-diff{display:grid}
+.v-side{grid-template-columns:1fr 1fr;gap:14px;margin:0}.v-side div{min-width:0}
+figcaption{font:500 12px var(--mono);color:var(--muted);margin-bottom:6px}
+img{max-width:100%;height:auto;display:block;border-radius:8px;border:1px solid var(--line)}
+.v-slide{position:relative;max-width:1100px}.v-slide>img{width:100%}
+.v-slide .top{position:absolute;inset:0;clip-path:inset(0 0 0 50%)}.v-slide .top img{width:100%}
+.v-slide input{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:ew-resize;margin:0}
+.v-slide .lb,.v-slide .la{position:absolute;top:10px;font:500 11px var(--mono);background:var(--ink);color:var(--bg);padding:2px 7px;border-radius:5px;pointer-events:none}
+.v-slide .lb{left:10px}.v-slide .la{right:10px}
+@media (max-width:760px){.v-side{grid-template-columns:1fr}}
+</style></head><body><main>
+<header class="mast"><span class="kicker">z-stack:evidence</span><h1>833 Mission St 7-level rebuild &amp; --ref-lookdev</h1>
+<span class="meta">before origin/main 887c7f54 → after feat/833-mission-photoreal-garage bc828c90 (--ref-lookdev) · 7 pair(s) · 2026-12-08 19:17</span></header>
+
+<section class="pair" aria-labelledby="h-card1-exterior-mission">
+  <header>
+    <h2 id="h-card1-exterior-mission">card1-exterior-mission</h2>
+    <span class="chg" data-zero="false">44.95% changed</span>
+  </header>
+  <p class="note">833 Mission St north facade: 7 ribbed precast levels, weathered 833 MISSION ST / FIFTH &amp; MISSION GARAGE / CLEARANCE 7-2 signs, ground-floor retail bays</p>
+  <div class="tabs" role="tablist"><button role="tab" data-view="side" aria-selected="true">Side by side</button><button role="tab" data-view="slide">Slider</button><button role="tab" data-view="diff">Diff</button></div>
+  <div class="view" data-view="side">
+    <figure class="v-side"><div><figcaption>Before · origin/main 887c7f54</figcaption><img src="before/card1-exterior-mission.png" alt="Before"></div>
+    <div><figcaption>After · feat/833-mission-photoreal-garage bc828c90 (--ref-lookdev)</figcaption><img src="after/card1-exterior-mission.png" alt="After"></div></figure>
+    <div class="v-slide"><img src="before/card1-exterior-mission.png" alt="Before"><div class="top"><img src="after/card1-exterior-mission.png" alt="After"></div>
+      <input type="range" min="0" max="100" value="50" aria-label="Reveal after image"><span class="lb">Before</span><span class="la">After</span></div>
+    <img class="v-diff" src="diff/card1-exterior-mission.png" alt="Changed pixels for card1-exterior-mission">
+  </div>
+</section>
+<section class="pair" aria-labelledby="h-card1b-exterior-minna">
+  <header>
+    <h2 id="h-card1b-exterior-minna">card1b-exterior-minna</h2>
+    <span class="chg" data-zero="false">54.45% changed</span>
+  </header>
+  <p class="note">Minna St south exit facade: 7 ribbed precast levels and aged forest-green EXIT ONLY / CLEARANCE 6-8 canopy</p>
+  <div class="tabs" role="tablist"><button role="tab" data-view="side" aria-selected="true">Side by side</button><button role="tab" data-view="slide">Slider</button><button role="tab" data-view="diff">Diff</button></div>
+  <div class="view" data-view="side">
+    <figure class="v-side"><div><figcaption>Before · origin/main 887c7f54</figcaption><img src="before/card1b-exterior-minna.png" alt="Before"></div>
+    <div><figcaption>After · feat/833-mission-photoreal-garage bc828c90 (--ref-lookdev)</figcaption><img src="after/card1b-exterior-minna.png" alt="After"></div></figure>
+    <div class="v-slide"><img src="before/card1b-exterior-minna.png" alt="Before"><div class="top"><img src="after/card1b-exterior-minna.png" alt="After"></div>
+      <input type="range" min="0" max="100" value="50" aria-label="Reveal after image"><span class="lb">Before</span><span class="la">After</span></div>
+    <img class="v-diff" src="diff/card1b-exterior-minna.png" alt="Changed pixels for card1b-exterior-minna">
+  </div>
+</section>
+<section class="pair" aria-labelledby="h-card3-lobby-closeup">
+  <header>
+    <h2 id="h-card3-lobby-closeup">card3-lobby-closeup</h2>
+    <span class="chg" data-zero="false">38.33% changed</span>
+  </header>
+  <p class="note">Level 2 (Magenta) Minna elevator lobby: Magenta CMU, brushed #4 stainless lift doors &amp; bin with real lobby SSR, fire cabinet, cone/litter, corner guards, open stair door</p>
+  <div class="tabs" role="tablist"><button role="tab" data-view="side" aria-selected="true">Side by side</button><button role="tab" data-view="slide">Slider</button><button role="tab" data-view="diff">Diff</button></div>
+  <div class="view" data-view="side">
+    <figure class="v-side"><div><figcaption>Before · origin/main 887c7f54</figcaption><img src="before/card3-lobby-closeup.png" alt="Before"></div>
+    <div><figcaption>After · feat/833-mission-photoreal-garage bc828c90 (--ref-lookdev)</figcaption><img src="after/card3-lobby-closeup.png" alt="After"></div></figure>
+    <div class="v-slide"><img src="before/card3-lobby-closeup.png" alt="Before"><div class="top"><img src="after/card3-lobby-closeup.png" alt="After"></div>
+      <input type="range" min="0" max="100" value="50" aria-label="Reveal after image"><span class="lb">Before</span><span class="la">After</span></div>
+    <img class="v-diff" src="diff/card3-lobby-closeup.png" alt="Changed pixels for card3-lobby-closeup">
+  </div>
+</section>
+<section class="pair" aria-labelledby="h-card4-aisle-night">
+  <header>
+    <h2 id="h-card4-aisle-night">card4-aisle-night</h2>
+    <span class="chg" data-zero="false">21.33% changed</span>
+  </header>
+  <p class="note">Level 2 night aisle (22:00): Magenta columns with yellow/black corner guards, ceiling falloff, receding linear-LED concrete floor sheen, grounded parked cars</p>
+  <div class="tabs" role="tablist"><button role="tab" data-view="side" aria-selected="true">Side by side</button><button role="tab" data-view="slide">Slider</button><button role="tab" data-view="diff">Diff</button></div>
+  <div class="view" data-view="side">
+    <figure class="v-side"><div><figcaption>Before · origin/main 887c7f54</figcaption><img src="before/card4-aisle-night.png" alt="Before"></div>
+    <div><figcaption>After · feat/833-mission-photoreal-garage bc828c90 (--ref-lookdev)</figcaption><img src="after/card4-aisle-night.png" alt="After"></div></figure>
+    <div class="v-slide"><img src="before/card4-aisle-night.png" alt="Before"><div class="top"><img src="after/card4-aisle-night.png" alt="After"></div>
+      <input type="range" min="0" max="100" value="50" aria-label="Reveal after image"><span class="lb">Before</span><span class="la">After</span></div>
+    <img class="v-diff" src="diff/card4-aisle-night.png" alt="Changed pixels for card4-aisle-night">
+  </div>
+</section>
+<section class="pair" aria-labelledby="h-card5-stairwell-interior">
+  <header>
+    <h2 id="h-card5-stairwell-interior">card5-stairwell-interior</h2>
+    <span class="chg" data-zero="false">64.66% changed</span>
+  </header>
+  <p class="note">Walkable CBC 1011 18-riser switchback stairwell: safety-yellow tread nosings, steel handrails, mid-landing bulkhead light, Magenta-to-Blue level transition</p>
+  <div class="tabs" role="tablist"><button role="tab" data-view="side" aria-selected="true">Side by side</button><button role="tab" data-view="slide">Slider</button><button role="tab" data-view="diff">Diff</button></div>
+  <div class="view" data-view="side">
+    <figure class="v-side"><div><figcaption>Before · origin/main 887c7f54</figcaption><img src="before/card5-stairwell-interior.png" alt="Before"></div>
+    <div><figcaption>After · feat/833-mission-photoreal-garage bc828c90 (--ref-lookdev)</figcaption><img src="after/card5-stairwell-interior.png" alt="After"></div></figure>
+    <div class="v-slide"><img src="before/card5-stairwell-interior.png" alt="Before"><div class="top"><img src="after/card5-stairwell-interior.png" alt="After"></div>
+      <input type="range" min="0" max="100" value="50" aria-label="Reveal after image"><span class="lb">Before</span><span class="la">After</span></div>
+    <img class="v-diff" src="diff/card5-stairwell-interior.png" alt="Changed pixels for card5-stairwell-interior">
+  </div>
+</section>
+<section class="pair" aria-labelledby="h-card6-rooftop-upstairs">
+  <header>
+    <h2 id="h-card6-rooftop-upstairs">card6-rooftop-upstairs</h2>
+    <span class="chg" data-zero="false">81.51% changed</span>
+  </header>
+  <p class="note">Open-air Level 7 rooftop parking deck: ROOF LEVEL 7 DOWN TO EXIT gantry, dual-head floodlight poles, perimeter fencing, yellow stalls, wheel stops, parked cars</p>
+  <div class="tabs" role="tablist"><button role="tab" data-view="side" aria-selected="true">Side by side</button><button role="tab" data-view="slide">Slider</button><button role="tab" data-view="diff">Diff</button></div>
+  <div class="view" data-view="side">
+    <figure class="v-side"><div><figcaption>Before · origin/main 887c7f54</figcaption><img src="before/card6-rooftop-upstairs.png" alt="Before"></div>
+    <div><figcaption>After · feat/833-mission-photoreal-garage bc828c90 (--ref-lookdev)</figcaption><img src="after/card6-rooftop-upstairs.png" alt="After"></div></figure>
+    <div class="v-slide"><img src="before/card6-rooftop-upstairs.png" alt="Before"><div class="top"><img src="after/card6-rooftop-upstairs.png" alt="After"></div>
+      <input type="range" min="0" max="100" value="50" aria-label="Reveal after image"><span class="lb">Before</span><span class="la">After</span></div>
+    <img class="v-diff" src="diff/card6-rooftop-upstairs.png" alt="Changed pixels for card6-rooftop-upstairs">
+  </div>
+</section>
+<section class="pair" aria-labelledby="h-killswitch-night-aisle">
+  <header>
+    <h2 id="h-killswitch-night-aisle">killswitch-night-aisle</h2>
+    <span class="chg" data-zero="false">71.45% changed</span>
+  </header>
+  <p class="note">Same-build kill-switch A/B (bc828c90): --no-ref-lookdev (left, default) vs --ref-lookdev (right)</p>
+  <div class="tabs" role="tablist"><button role="tab" data-view="side" aria-selected="true">Side by side</button><button role="tab" data-view="slide">Slider</button><button role="tab" data-view="diff">Diff</button></div>
+  <div class="view" data-view="side">
+    <figure class="v-side"><div><figcaption>Before · origin/main 887c7f54</figcaption><img src="before/killswitch-night-aisle.png" alt="Before"></div>
+    <div><figcaption>After · feat/833-mission-photoreal-garage bc828c90 (--ref-lookdev)</figcaption><img src="after/killswitch-night-aisle.png" alt="After"></div></figure>
+    <div class="v-slide"><img src="before/killswitch-night-aisle.png" alt="Before"><div class="top"><img src="after/killswitch-night-aisle.png" alt="After"></div>
+      <input type="range" min="0" max="100" value="50" aria-label="Reveal after image"><span class="lb">Before</span><span class="la">After</span></div>
+    <img class="v-diff" src="diff/killswitch-night-aisle.png" alt="Changed pixels for killswitch-night-aisle">
+  </div>
+</section>
+</main><script>
+document.querySelectorAll('.pair').forEach(function(pair){
+  var view=pair.querySelector('.view');
+  pair.querySelectorAll('.tabs button').forEach(function(b){b.addEventListener('click',function(){
+    pair.querySelectorAll('.tabs button').forEach(function(x){x.setAttribute('aria-selected',x===b)});
+    view.dataset.view=b.dataset.view;});});
+  var range=pair.querySelector('input[type=range]'),top=pair.querySelector('.top');
+  range.addEventListener('input',function(){top.style.clipPath='inset(0 0 0 '+range.value+'%)';});
+});
+</script></body></html>
