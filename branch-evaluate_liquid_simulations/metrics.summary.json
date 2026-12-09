@@ -1,0 +1,57 @@
+{
+  "title": "Whole-map liquid simulation frame time (--liquid-physics ON)",
+  "machine": "Apple M5 Ultra (Metal), macOS, release build, 1920x1080 msaa=1",
+  "metrics": [
+    {
+      "name": "waterfront frame total median",
+      "unit": "ms",
+      "better": "lower",
+      "command": "./native/target/release/eo-app --bench --no-structures --msaa 1 --segments waterfront,bay,rain_street_walk --frames 120",
+      "before": [
+        11.065
+      ],
+      "after": [
+        7.536
+      ],
+      "beforeMedian": 11.065,
+      "afterMedian": 7.536,
+      "changePercent": -31.9,
+      "verdict": "better",
+      "chart": "charts/waterfront-frame-total-median.svg"
+    },
+    {
+      "name": "bay frame total median",
+      "unit": "ms",
+      "better": "lower",
+      "command": "./native/target/release/eo-app --bench --no-structures --msaa 1 --segments waterfront,bay,rain_street_walk --frames 120",
+      "before": [
+        16.828
+      ],
+      "after": [
+        9.619
+      ],
+      "beforeMedian": 16.828,
+      "afterMedian": 9.619,
+      "changePercent": -42.8,
+      "verdict": "better",
+      "chart": "charts/bay-frame-total-median.svg"
+    },
+    {
+      "name": "rain_street_walk frame total p95",
+      "unit": "ms",
+      "better": "lower",
+      "command": "./native/target/release/eo-app --bench --no-structures --msaa 1 --segments waterfront,bay,rain_street_walk --frames 120",
+      "before": [
+        20.738
+      ],
+      "after": [
+        9.208
+      ],
+      "beforeMedian": 20.738,
+      "afterMedian": 9.208,
+      "changePercent": -55.6,
+      "verdict": "better",
+      "chart": "charts/rain-street-walk-frame-total-p95.svg"
+    }
+  ]
+}

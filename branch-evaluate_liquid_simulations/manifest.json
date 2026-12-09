@@ -1,0 +1,54 @@
+{
+  "base": "887c7f54",
+  "after": "8b55787c",
+  "pairs": [
+    {
+      "name": "01-north-lake-mallards",
+      "note": "GGP North Lake \u2014 live mallard V-wakes, lakebed caustics, and 2 m carved shoreline",
+      "before": "before/01-north-lake-mallards.png",
+      "after": "after/01-north-lake-mallards.png",
+      "diff": "diff/01-north-lake-mallards.png",
+      "changedPercent": 91.78
+    },
+    {
+      "name": "02-palace-lagoon-citywide",
+      "note": "Palace of Fine Arts Lagoon \u2014 citywide water mesh (all 72 SF inland water bodies) with shallow littoral clarity",
+      "before": "before/02-palace-lagoon-citywide.png",
+      "after": "after/02-palace-lagoon-citywide.png",
+      "diff": "diff/02-palace-lagoon-citywide.png",
+      "changedPercent": 83.74
+    },
+    {
+      "name": "03-crissy-field-bay",
+      "note": "Crissy Field Bay \u2014 diagonal Ocean Beach bore wall removed, calm sheltered bay reflections",
+      "before": "before/03-crissy-field-bay.png",
+      "after": "after/03-crissy-field-bay.png",
+      "diff": "diff/03-crissy-field-bay.png",
+      "changedPercent": 50.08
+    },
+    {
+      "name": "04-rain-night-reflections",
+      "note": "Night Heavy Rain \u2014 gravity-leveled puddles eliminate diagonal headlight seam; concentric raindrop rings",
+      "before": "before/04-rain-night-reflections.png",
+      "after": "after/04-rain-night-reflections.png",
+      "diff": "diff/04-rain-night-reflections.png",
+      "changedPercent": 16.96
+    },
+    {
+      "name": "05-underwater-medium-tier",
+      "note": "Default --quality medium Underwater \u2014 open blue-sky void replaced by baseline submerged water column",
+      "before": "before/05-underwater-medium-tier.png",
+      "after": "after/05-underwater-medium-tier.png",
+      "diff": "diff/05-underwater-medium-tier.png",
+      "changedPercent": 100.0
+    },
+    {
+      "name": "06-pacific-reef-clarity",
+      "note": "Pacific Reef Underwater (--sea-clarity) \u2014 clear coastal cyan-teal water, seabed caustics, and fish school",
+      "before": "before/06-pacific-reef-clarity.png",
+      "after": "after/06-pacific-reef-clarity.png",
+      "diff": "diff/06-pacific-reef-clarity.png",
+      "changedPercent": 99.4
+    }
+  ]
+}
