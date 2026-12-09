@@ -1,0 +1,110 @@
+{
+  "title": "Warm play-look launch reads the structures and the lawn blades from the cache",
+  "machine": "Mac Studio (Apple silicon), macOS, release build of this branch (3e9b3e00 without its last cache test and two doc comments: the same code paths); before = forced cold (--no-structures-cache --no-lawn-blades-cache, the old build path plus ~0.4 s of writing), after = warm; shared machine with other agent sessions (load 20-38); play look, 1 pose (ferry-front), through run-eo.sh",
+  "metrics": [
+    {
+      "name": "Structures and their street joins (stage A6)",
+      "unit": "ms",
+      "better": "lower",
+      "command": "run-eo.sh eo-app --shots poses1.json --play-look (cold: + --no-structures-cache --no-lawn-blades-cache); startup: and cache: lines in views.log",
+      "before": [
+        57322.0,
+        51225.0,
+        48269.0,
+        51197.0,
+        60436.0
+      ],
+      "after": [
+        221.0,
+        210.0,
+        231.0,
+        208.0,
+        207.0,
+        212.0
+      ],
+      "beforeMedian": 51225.0,
+      "afterMedian": 211.0,
+      "changePercent": -99.6,
+      "verdict": "better",
+      "chart": "charts/structures-and-their-street-joins-stage-a6.svg"
+    },
+    {
+      "name": "Lawn blades",
+      "unit": "ms",
+      "better": "lower",
+      "command": "run-eo.sh eo-app --shots poses1.json --play-look (cold: + --no-structures-cache --no-lawn-blades-cache); startup: and cache: lines in views.log",
+      "before": [
+        3994.0,
+        3866.0,
+        3504.0,
+        3374.0,
+        3817.0
+      ],
+      "after": [
+        239.0,
+        241.0,
+        238.0,
+        242.0,
+        233.0,
+        237.0
+      ],
+      "beforeMedian": 3817.0,
+      "afterMedian": 238.5,
+      "changePercent": -93.8,
+      "verdict": "better",
+      "chart": "charts/lawn-blades.svg"
+    },
+    {
+      "name": "World loaded (ms after process start)",
+      "unit": "ms",
+      "better": "lower",
+      "command": "run-eo.sh eo-app --shots poses1.json --play-look (cold: + --no-structures-cache --no-lawn-blades-cache); startup: and cache: lines in views.log",
+      "before": [
+        64817.0,
+        59150.0,
+        55613.0,
+        58668.0,
+        69657.0
+      ],
+      "after": [
+        7785.0,
+        8296.0,
+        7974.0,
+        7550.0,
+        7551.0,
+        7555.0
+      ],
+      "beforeMedian": 59150.0,
+      "afterMedian": 7670.0,
+      "changePercent": -87.0,
+      "verdict": "better",
+      "chart": "charts/world-loaded-ms-after-process-start.svg"
+    },
+    {
+      "name": "First frame (ms after process start)",
+      "unit": "ms",
+      "better": "lower",
+      "command": "run-eo.sh eo-app --shots poses1.json --play-look (cold: + --no-structures-cache --no-lawn-blades-cache); startup: and cache: lines in views.log",
+      "before": [
+        74241.0,
+        69054.0,
+        64512.0,
+        67811.0,
+        165369.0
+      ],
+      "after": [
+        13398.0,
+        13947.0,
+        13745.0,
+        13268.0,
+        13585.0,
+        15864.0
+      ],
+      "beforeMedian": 69054.0,
+      "afterMedian": 13665.0,
+      "changePercent": -80.2,
+      "verdict": "better",
+      "chart": "charts/first-frame-ms-after-process-start.svg"
+    }
+  ]
+}
