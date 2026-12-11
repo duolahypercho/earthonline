@@ -6,6 +6,10 @@ the two differ, AGENTS.md wins.
 
 ## Essentials
 
+- **What to work on.** [NOW.md](NOW.md): at most five visible problems,
+ each with its branch and the owner's test for done. Never load
+ `Docs/EARTH-ENGINE-PLAN.md` whole (read one section by id), and never run
+ plan, audit or status-log writing unless the owner asks for the document.
 - **Layout.** The game is the Rust workspace in `native/`
   ([native/README.md](native/README.md)). City data is in `public/data/sf/`,
   shipped models and textures in `public/assets/`, asset provenance and the

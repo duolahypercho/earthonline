@@ -52,6 +52,18 @@ reviewable on its own.
 | `eo-app` | The binary: composition, modes, command-line switches, benches | Crate internals |
 | `eo-builtin` | The binaries' built-in copies of the data tables the crates read at run time (`eo_data::tables`) | Reading or parsing the tables |
 
+## What to work on
+
+[NOW.md](NOW.md) lists the problems being worked on, at most five, each with
+its branch or pull request and the owner's test for done. Read it first, and
+work on its items. Do not load `Docs/EARTH-ENGINE-PLAN.md` whole: read only
+the section an item names by its id.
+
+Plans and audits are not the work. Do not start a run that writes, verifies
+or revises a plan, an audit or a status log, and do not add a new plan file,
+unless the owner asks for that document. Record progress on the pull request
+(its description and the bench bot's comment), not in the plan.
+
 ## Build and test
 
 All Cargo commands run from `native/`. See
