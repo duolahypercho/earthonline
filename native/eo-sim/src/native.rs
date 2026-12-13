@@ -754,7 +754,7 @@ pub fn plaza_walks(id: &str, ring: &[P2]) -> Vec<PathWay> {
         used.push(j);
         chosen.push((i, j));
     }
-    let mut out: Vec<PathWay> = chosen.iter().enumerate().map(|(k, &(i, j))| PathWay { id: format!("{id}w{k}"), highway: "pedestrian".into(), points: vec![st[i], st[j]] }).collect();
+    let mut out: Vec<PathWay> = chosen.iter().enumerate().map(|(k, &(i, j))| PathWay::standard(format!("{id}w{k}"), "pedestrian".into(), vec![st[i], st[j]])).collect();
     // The outline, cut at the walks' ends.
     used.sort_unstable();
     used.dedup();
@@ -769,7 +769,7 @@ pub fn plaza_walks(id: &str, ring: &[P2]) -> Vec<PathWay> {
                 break;
             }
         }
-        out.push(PathWay { id: format!("{id}e{k}"), highway: "pedestrian".into(), points: pts });
+        out.push(PathWay::standard(format!("{id}e{k}"), "pedestrian".into(), pts));
     }
     out
 }
@@ -777,11 +777,26 @@ pub fn plaza_walks(id: &str, ring: &[P2]) -> Vec<PathWay> {
 /// A walk of its own (`NativeSource::with_paths`, eo-app `--crowd`): an OSM
 /// `pedestrian`, `footway` or `path` way that is not a street's sidewalk or
 /// crossing, at grade, on the plan the roads are on.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct PathWay {
     pub id: String,
     pub highway: String,
     pub points: Vec<P2>,
+    /// Semantic pedestrian-activity role (`Standard` by default: bit-for-bit baseline).
+    pub role: crate::consts::WalkwayRole,
+    /// Preferred viewing/boarding side relative to path right-hand normal (`0`, `+1`, or `-1`).
+    pub view_side: i8,
+    /// Minimum walk-in shop/marketplace frontage share (`0.0` = measure from building edges only).
+    pub shop_share: f32,
+    /// Optional override for `FootActivity::place` (`0.0` = default from `highway`).
+    pub place_weight: f32,
+}
+
+impl PathWay {
+    /// Construct a standard walkway preserving bit-for-bit baseline behavior.
+    pub fn standard(id: String, highway: String, points: Vec<P2>) -> Self {
+        Self { id, highway, points, ..Default::default() }
+    }
 }
 
 /// One building edge on the street (`NativeSource::with_frontage`, eo-app
@@ -886,7 +901,15 @@ impl FrontageIndex {
         let slots = crate::consts::SHOP_FRONT_SLOTS;
         let shop_fronts = (0..slots).filter(|&j| shop_at[(((j as f64 + 0.5) / slots as f64) * n as f64) as usize % n]).fold(0u64, |m, j| m | 1u64 << j);
         let n = n as f64;
-        crate::consts::FootActivity { shops: (shops as f64 / n) as f32, night: (night as f64 / n) as f32, storeys: (storeys / n) as f32, place: 0.0, shop_fronts }
+        crate::consts::FootActivity {
+            shops: (shops as f64 / n) as f32,
+            night: (night as f64 / n) as f32,
+            storeys: (storeys / n) as f32,
+            place: 0.0,
+            shop_fronts,
+            role: crate::consts::WalkwayRole::Standard,
+            view_side: 0,
+        }
     }
 
     /// Building wall segments overlapping any of `tiles` (for 2D spawn line-of-sight occlusion).
@@ -2366,17 +2389,30 @@ impl NativeSource {
         }
         // (`--crowd`) the walks of their own in these tiles, in tile then path order.
         let first_path = build.footways.len();
-        let mut path_place: Vec<f32> = vec![];
+        let mut path_meta: Vec<(f32, crate::consts::WalkwayRole, i8, f32)> = vec![];
         let mut path_ids: Vec<u32> = tiles.iter().filter_map(|t| self.path_tiles.get(t)).flatten().copied().collect();
         path_ids.sort_unstable();
         path_ids.dedup();
         for i in path_ids {
             let p = &self.paths[i as usize];
             // (with the drawn sections) a walk is cut where it runs over a drawn
-            // carriageway: its walkers keep to the paving either side.
-            let runs: Vec<Vec<P2>> = match &self.sections {
-                Some(ix) => ix.off_carriageway(&p.points),
-                None => vec![p.points.clone()],
+            // carriageway: its walkers keep to the paving either side. Raised rail
+            // boarding islands (`TransitPlatform`) stand on their own surveyed kerbed
+            // platforms inside the street corridor and keep their full deck polyline.
+            let runs: Vec<Vec<P2>> = if p.role == crate::consts::WalkwayRole::TransitPlatform {
+                vec![p.points.clone()]
+            } else {
+                match &self.sections {
+                    Some(ix) => ix.off_carriageway(&p.points),
+                    None => vec![p.points.clone()],
+                }
+            };
+            let place = if p.place_weight > 0.0 {
+                p.place_weight
+            } else if p.highway == "pedestrian" {
+                crate::consts::PLACE_PEDESTRIAN
+            } else {
+                crate::consts::PLACE_FOOTPATH
             };
             for (ri, run) in runs.into_iter().enumerate() {
                 let (a, b) = (run[0], run[run.len() - 1]);
@@ -2399,7 +2435,7 @@ impl NativeSource {
                     ends: [FootEndBuild { kerb_trim: 0.0, crossing_arc: 0.0, no_crossing: false, zebra_only: false }, FootEndBuild { kerb_trim: 0.0, crossing_arc: 0.0, no_crossing: false, zebra_only: false }],
                     tile: Some(TileKey::of(mid[0], mid[1])),
                 });
-                path_place.push(if p.highway == "pedestrian" { crate::consts::PLACE_PEDESTRIAN } else { crate::consts::PLACE_FOOTPATH });
+                path_meta.push((place, p.role, p.view_side, p.shop_share));
                 for q in [a, b] {
                     let key = node_text(q);
                     foot_nodes.entry(key.clone()).or_insert(FootNodeBuild { key, pos: q, signal: None });
@@ -2409,7 +2445,7 @@ impl NativeSource {
         let mut nodes: Vec<FootNodeBuild> = foot_nodes.into_values().collect();
         nodes.sort_by(|a, b| a.key.cmp(&b.key));
         build.foot_nodes = nodes;
-        if !path_place.is_empty() && build.footway_activity.is_empty() {
+        if !path_meta.is_empty() && build.footway_activity.is_empty() {
             build.footway_activity = vec![Default::default(); build.footways.len()];
         }
         if let Some(fr) = &self.frontage {
@@ -2422,8 +2458,17 @@ impl NativeSource {
             build.footway_activity = build.footways.iter().map(|f| fr.activity(&f.points, [f.normal[0] * f.road_side as f64, f.normal[1] * f.road_side as f64], reach)).collect();
             build.occluders = fr.edges_in_tiles(&want);
         }
-        for (k, place) in path_place.into_iter().enumerate() {
-            build.footway_activity[first_path + k].place = place;
+        for (k, (place, role, view_side, shop_share)) in path_meta.into_iter().enumerate() {
+            let act = &mut build.footway_activity[first_path + k];
+            act.place = place;
+            act.role = role;
+            act.view_side = view_side;
+            if shop_share > 0.0 {
+                act.shops = act.shops.max(shop_share.clamp(0.0, 1.0));
+                if act.shop_fronts == 0 {
+                    act.shop_fronts = u64::MAX;
+                }
+            }
         }
         if let Some(routes) = self.active_surveyed_routes() {
             routes.apply(&mut build, &want);

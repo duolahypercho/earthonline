@@ -124,7 +124,7 @@ fn soma_with(frontage: bool, path: bool, night: bool) -> (Network, NativeSource)
     }
     if path {
         let p = vec![[SOMA[0] - 40.0, SOMA[1] + 7.0], [SOMA[0], SOMA[1] + 9.0], [SOMA[0] + 40.0, SOMA[1] + 7.0]];
-        src = src.with_paths(vec![PathWay { id: "test".into(), highway: "pedestrian".into(), points: p }]);
+        src = src.with_paths(vec![PathWay::standard("test".into(), "pedestrian".into(), p)]);
     }
     let mut net = Network::new(src.timing.clone());
     net.add(src.build(&tiles));
@@ -301,7 +301,7 @@ fn the_footways_stand_on_the_drawn_walks() {
         .collect();
     let dims = base.dims.clone();
     let path = vec![[SOMA[0] - 60.0, SOMA[1] - 60.0], [SOMA[0] + 60.0, SOMA[1] + 60.0]];
-    let drawn = native::load(&eo_data::DataPaths::discover().unwrap()).unwrap().with_sections(pieces.clone()).with_paths(vec![PathWay { id: "diag".into(), highway: "footway".into(), points: path }]).build(&tiles);
+    let drawn = native::load(&eo_data::DataPaths::discover().unwrap()).unwrap().with_sections(pieces.clone()).with_paths(vec![PathWay::standard("diag".into(), "footway".into(), path)]).build(&tiles);
     // each street's pair of footways (each the other's far kerb): half their
     // separation at their middles is the drawn kerb (the class half + 3 m)
     // plus the walking line's place on the 4 m walk.
@@ -1127,4 +1127,125 @@ fn a_walker_passes_a_player_standing_on_the_footway() {
         assert!(distance >= 0.60,"frame {frame}: distance {distance}");
     }
     assert!(r.crowd.walkers[0].s > 46.0);
+}
+
+#[test]
+fn transit_platform_riders_wait_facing_track_and_stay_inside_curb() {
+    use eo_sim::consts::{PLATFORM_LATERAL_LIMIT_M, WalkwayRole};
+    let tiles = native::tiles_around(SOMA[0], SOMA[1], 180.0);
+    // A 24 m north-south transit boarding island with a drawn carriageway running right across it.
+    let island = vec![[SOMA[0], SOMA[1] - 12.0], [SOMA[0], SOMA[1] + 12.0]];
+    let section = native::DrawnSection { a: [SOMA[0] - 2.0, SOMA[1] - 40.0], b: [SOMA[0] - 2.0, SOMA[1] + 40.0], half: 6.0, walks: [3.0, 3.0] };
+    // Normal for a->b along +Z is (dz, -dx) = (+1, 0) = +X; view_side = +1 faces +X (yaw = +pi/2).
+    let src = native::load(&eo_data::DataPaths::discover().unwrap())
+        .unwrap()
+        .with_sections(vec![section])
+        .with_paths(vec![PathWay {
+            id: "test-island".into(),
+            highway: "pedestrian".into(),
+            points: island,
+            role: WalkwayRole::TransitPlatform,
+            view_side: 1,
+            shop_share: 0.0,
+            place_weight: 1.0,
+        }]);
+    let mut net = Network::new(src.timing.clone());
+    net.add(src.build(&tiles));
+    let pf_id = net
+        .alive_footways()
+        .find(|&id| net.footways[id as usize].activity.role == WalkwayRole::TransitPlatform)
+        .expect("TransitPlatform must survive off_carriageway clipping");
+    assert!((net.footways[pf_id as usize].length - 24.0).abs() < 0.2);
+
+    // Run 600 steps (10 s) at noon with groups & stagger ON.
+    let mut cfg = RegionConfig::js_pool(11, 0);
+    cfg.vehicle_pool = 0;
+    cfg.hour = 13.0;
+    cfg.crowd = Some(CrowdDensity { evening: true, ..CrowdDensity::standard(1.0) });
+    cfg.groups = true;
+    cfg.windows = true;
+    cfg.stagger = true;
+    let mut r = Region::new(&net, 0, cfg, Focus { x: SOMA[0], z: SOMA[1], yaw: 0.0 });
+    for s in 1..=600 {
+        r.step(&net, s as f64 / 60.0, 1.0 / 60.0);
+    }
+    let riders: Vec<(usize, &eo_sim::pedestrians::Walker)> = r
+        .crowd
+        .walkers
+        .iter()
+        .enumerate()
+        .filter(|(_, w)| w.footway == pf_id)
+        .collect();
+    assert!(riders.len() >= 5, "expected lively boarding island crowd (>=5 riders on 24 m island), got {}", riders.len());
+    let mut waiting = 0usize;
+    let mut facing_track = 0usize;
+    for &(i, w) in &riders {
+        let lat_err = (r.crowd.x[i] - SOMA[0]).abs();
+        assert!(
+            lat_err <= PLATFORM_LATERAL_LIMIT_M + 0.55,
+            "rider {} lateral offset {lat_err:.3} m risked stepping off 2.7 m boarding island curb",
+            w.key
+        );
+        if w.ground_speed <= 0.01 {
+            waiting += 1;
+            // Facing +X means sin(yaw) > 0.7 (within ~45 deg of track normal).
+            if w.yaw.sin() > 0.70 {
+                facing_track += 1;
+            }
+        }
+    }
+    assert!(waiting >= 2, "expected waiting riders on boarding island, got {waiting}/{}", riders.len());
+    assert!(facing_track >= 1, "expected waiting riders facing the boarding track (+X), got {facing_track}/{waiting}");
+}
+
+#[test]
+fn scenic_waterfront_strollers_pause_facing_view_and_civic_marketplace_boosts_footfall() {
+    use eo_sim::consts::{FootActivity, WalkwayRole, footway_density_with};
+    let std_act = FootActivity { shops: 0.0, night: 0.0, storeys: 0.0, place: 1.0, shop_fronts: 0, role: WalkwayRole::Standard, view_side: 0 };
+    let wf_act = FootActivity { role: WalkwayRole::ScenicWaterfront, view_side: 1, ..std_act };
+    let mk_act = FootActivity { shops: 0.9, shop_fronts: u64::MAX, role: WalkwayRole::CivicMarketplace, view_side: 1, ..std_act };
+    let pf_act = FootActivity { role: WalkwayRole::TransitPlatform, view_side: 1, ..std_act };
+    // Daytime & dusk/evening footfall hierarchy and diurnal drop at 03:00.
+    assert!(footway_density_with(1.15, pf_act, 14.0, true) > footway_density_with(1.15, std_act, 14.0, true) * 2.5);
+    assert!(footway_density_with(1.15, mk_act, 14.0, true) > footway_density_with(1.15, std_act, 14.0, true) * 2.0);
+    assert!(footway_density_with(1.15, mk_act, 21.0, true) > footway_density_with(1.15, std_act, 21.0, true) * 2.0);
+    assert!(footway_density_with(1.15, wf_act, 14.0, true) > footway_density_with(1.15, std_act, 14.0, true));
+    assert!(footway_density_with(1.15, mk_act, 3.0, true) < footway_density_with(1.15, mk_act, 14.0, true) * 0.15);
+
+    // ScenicWaterfront walkers pause facing the Bay (+X when path runs +Z and view_side = +1).
+    let tiles = native::tiles_around(SOMA[0], SOMA[1], 180.0);
+    let pier = vec![[SOMA[0], SOMA[1] - 70.0], [SOMA[0], SOMA[1] + 70.0]];
+    let src = native::load(&eo_data::DataPaths::discover().unwrap())
+        .unwrap()
+        .with_paths(vec![PathWay {
+            id: "test-pier".into(),
+            highway: "pedestrian".into(),
+            points: pier,
+            role: WalkwayRole::ScenicWaterfront,
+            view_side: 1,
+            shop_share: 0.0,
+            place_weight: 1.0,
+        }]);
+    let mut net = Network::new(src.timing.clone());
+    net.add(src.build(&tiles));
+    let pier_id = net
+        .alive_footways()
+        .find(|&id| net.footways[id as usize].activity.role == WalkwayRole::ScenicWaterfront)
+        .expect("ScenicWaterfront footway");
+    let mut cfg = RegionConfig::js_pool(17, 0);
+    cfg.vehicle_pool = 0;
+    cfg.hour = 13.0;
+    cfg.crowd = Some(CrowdDensity { evening: true, ..CrowdDensity::standard(1.0) });
+    cfg.groups = true;
+    cfg.windows = true;
+    let mut r = Region::new(&net, 0, cfg, Focus { x: SOMA[0], z: SOMA[1], yaw: 0.0 });
+    for s in 1..=600 {
+        r.step(&net, s as f64 / 60.0, 1.0 / 60.0);
+    }
+    let on_pier: Vec<&eo_sim::pedestrians::Walker> = r.crowd.walkers.iter().filter(|w| w.footway == pier_id).collect();
+    let gazers = on_pier.iter().filter(|w| w.ground_speed <= 0.01 && w.yaw.sin() > 0.70).count();
+    let strollers = on_pier.iter().filter(|w| w.ground_speed > 0.3).count();
+    assert!(on_pier.len() >= 10, "expected >=10 walkers on 140 m waterfront pier, got {}", on_pier.len());
+    assert!(gazers >= 2, "expected tourists paused facing the Bay (+X), got {gazers}/{}", on_pier.len());
+    assert!(strollers >= 3, "expected strollers walking along the pier, got {strollers}/{}", on_pier.len());
 }
