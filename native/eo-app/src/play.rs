@@ -1655,9 +1655,7 @@ fn play_look_defaults_with(
     g.lawn_kinds = Some(query("--lawn-kinds", "--no-lawn-kinds", None));
     g.lawn_photoreal = Some(query("--lawn-photoreal", "--no-lawn-photoreal", None));
     g.foliage_photoreal = Some(query("--foliage-photoreal", "--no-foliage-photoreal", None));
-    // (`--optics-pbr`, `--aged-signs`) roughness-first PBR/reflection/4K micro-detail polish & per-instance aged signs
-    g.optics_pbr = Some(query("--optics-pbr", "--no-optics-pbr", None));
-    g.aged_signs = Some(query("--aged-signs", "--no-aged-signs", None));
+    // (`--optics-pbr`, `--aged-signs`) remain opt-in until reviewed under the visual gate (AGENTS.md).
     // V8. The street's ground plants (eo-props `ground_plants`; the owner's word of 2026-11-29:
     // default in the game): every part on, each `--no-<part>` turning its part off and
     // `--no-ground-plants` all of them.
@@ -1692,15 +1690,15 @@ fn play_look_defaults_with(
             ("--sunlit-meter", "--no-sunlit-meter", eo_render::cine_post::CAM_BIT_SUNLIT),
             // (2026-12-01, matched against SF photographs) the shade's sky-blue cast half taken off
             ("--shade-balance", "--no-shade-balance", eo_render::cine_post::CAM_BIT_SHADE_BAL),
-            // physically grounded cylindrical anamorphic lens optics (post-TAA, pre-AgX tonemap)
-            ("--anamorphic-lens", "--no-anamorphic-lens", eo_render::cine_post::CAM_BIT_ANAMORPHIC),
         ] {
             if query(on, off, None) {
                 cb |= bit;
             }
         }
-        // (`--camera-chroma`: opt-in until a blind panel judges it) kept as the line set it
-        a.look.sky.cam_bits = cb | (a.look.sky.cam_bits & eo_render::cine_post::CAM_BIT_CHROMA);
+        // (`--camera-chroma`, `--anamorphic-lens`: opt-in until a blind panel judges them) kept as the line set them
+        a.look.sky.cam_bits = cb
+            | (a.look.sky.cam_bits
+                & (eo_render::cine_post::CAM_BIT_CHROMA | eo_render::cine_post::CAM_BIT_ANAMORPHIC));
     } else {
         a.look.sky.cam_bits = 0;
     }
@@ -6812,9 +6810,9 @@ mod play_defaults_tests {
         assert_eq!((a.look.car_lamps, a.look.car_wet), (0, 0), "car-lamps/car-wet remain opt-in for Apple Metal compiler safety");
         assert!(!a.look.structure_weather && !a.look.car_signals && a.look.injury_fx, "Phase 4A switches remain opt-in with injury_fx enabled by default");
         assert_eq!(g.streetscape, None, "--streetscape remains opt-in");
-        assert_eq!(g.aged_signs, Some(true), "--aged-signs is enabled by default in --play");
-        assert_eq!(g.optics_pbr, Some(true), "--optics-pbr is enabled by default in --play");
-        assert_ne!(a.look.sky.cam_bits & eo_render::cine_post::CAM_BIT_ANAMORPHIC, 0, "--anamorphic-lens is enabled by default in --play");
+        assert_eq!(g.aged_signs, None, "--aged-signs remains opt-in until visual-gate review");
+        assert_eq!(g.optics_pbr, None, "--optics-pbr remains opt-in until visual-gate review");
+        assert_eq!(a.look.sky.cam_bits & eo_render::cine_post::CAM_BIT_ANAMORPHIC, 0, "--anamorphic-lens remains opt-in until visual-gate review");
         assert_eq!(g.auto_merge_gaps, None);
         assert_eq!(g.procedural_signs, None);
         assert_eq!(g.streetscape_traffic_laws, None);
@@ -6845,10 +6843,12 @@ mod play_defaults_tests {
         assert!(!a_off.look.structure_weather && !a_off.look.car_signals && a_off.look.injury_fx);
         assert!(!o_off.smooth_curb_step);
         assert_eq!(g_off.streetscape, Some(false));
-        assert_eq!(g_off.aged_signs, Some(true));
+        assert_eq!(g_off.aged_signs, None);
         assert_eq!(parse_full(&raw(&["--play", "--no-aged-signs"])).unwrap().2.aged_signs, Some(false));
-        assert_eq!(parse_full(&raw(&["--play", "--no-optics-pbr"])).unwrap().2.optics_pbr, Some(false));
-        assert_eq!(parse_full(&raw(&["--play", "--no-anamorphic-lens"])).unwrap().0.look.sky.cam_bits & eo_render::cine_post::CAM_BIT_ANAMORPHIC, 0);
+        assert_eq!(parse_full(&raw(&["--play", "--optics-pbr"])).unwrap().2.optics_pbr, Some(true));
+        assert_eq!(parse_full(&raw(&["--play", "--optics-pbr", "--no-optics-pbr"])).unwrap().2.optics_pbr, Some(false));
+        assert_ne!(parse_full(&raw(&["--play", "--anamorphic-lens"])).unwrap().0.look.sky.cam_bits & eo_render::cine_post::CAM_BIT_ANAMORPHIC, 0);
+        assert_eq!(parse_full(&raw(&["--play", "--anamorphic-lens", "--no-anamorphic-lens"])).unwrap().0.look.sky.cam_bits & eo_render::cine_post::CAM_BIT_ANAMORPHIC, 0);
         assert_eq!(parse_full(&raw(&["--play", "--streetscape", "--no-aged-signs"])).unwrap().2.aged_signs, Some(false));
         assert_eq!(parse_full(&raw(&["--play", "--aged-signs"])).unwrap().2.aged_signs, Some(true));
         assert_eq!(g_off.auto_merge_gaps, Some(false));

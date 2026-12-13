@@ -505,6 +505,9 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             "--no-external" => {} // main's `external_flag`
             "--no-dolores-park" | "--no-dolores-landmarks" | "--no-dolores-foliage" | "--no-lawn-blades" | "--no-dolores-life" | "--dolores-optics" | "--no-dolores-optics" => {} // Mission Dolores Park 1:1
             "--no-embarcadero-detail" => {} // The Embarcadero corridor 1:1 detail
+            "--transit-stops" | "--no-transit-stops" | "--transit-stop-furniture" | "--no-transit-stop-furniture"
+            | "--ferry-architecture" | "--no-ferry-architecture" | "--ferry-interior" | "--no-ferry-interior"
+            | "--corridor-plaza-arch" | "--no-corridor-plaza-arch" | "--shop-depth" | "--no-shop-depth" => {}
             "--market-street-detail" | "--no-market-street-detail" | "--no-market-street-detail-cache" => {} // Market Street 1:1 corridor
             "--no-russian-hill-detail" | "--no-russian-hill-detail-cache" => {} // Russian Hill steep streetscape detail
             "--no-filbert-steps" | "--no-filbert-steps-cache" => {} // Filbert Street Steps 1:1

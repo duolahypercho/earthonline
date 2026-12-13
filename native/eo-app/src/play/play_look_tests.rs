@@ -661,30 +661,35 @@ fn the_live_data_kill_switch_parses_with_play() {
     assert!(parse_full(&raw(&["--play", eo_data::tables::NO_LIVE_DATA_SWITCH])).is_ok());
 }
 
-/// `--anamorphic-lens`, `--optics-pbr`, and `--aged-signs` are enabled by default in `--play`
-/// and `--play-look`, each cleanly toggled off by its `--no-*` kill switch, and remain off on
-/// plain `medium` so default `medium` stays bit-identical.
+/// `--anamorphic-lens`, `--optics-pbr`, and `--aged-signs` remain opt-in in `--play`,
+/// `--play-look`, and plain `medium` until visual-gate review (AGENTS.md), while every parser
+/// cleanly toggles them on and off with their `--<flag>` / `--no-<flag>` pairs.
 #[test]
-fn play_look_enables_anamorphic_optics_pbr_and_aged_signs_with_kill_switches() {
+fn anamorphic_optics_pbr_and_aged_signs_stay_opt_in_in_play_look_with_switches() {
     let anam = eo_render::cine_post::CAM_BIT_ANAMORPHIC;
-    let (p_on, pg_on) = play(&[]);
-    let m_on = main_parse(&["--play-look"]);
-    assert_ne!(p_on.look.sky.cam_bits & anam, 0, "--anamorphic-lens on in --play");
-    assert_ne!(m_on.look.sky.cam_bits & anam, 0, "--anamorphic-lens on in --play-look");
-    assert_eq!(pg_on.optics_pbr, Some(true), "--optics-pbr on in --play");
-    assert_eq!(m_on.play_globals.as_ref().unwrap().optics_pbr, Some(true), "--optics-pbr on in --play-look");
-    assert_eq!(pg_on.aged_signs, Some(true), "--aged-signs on in --play");
-    assert_eq!(m_on.play_globals.as_ref().unwrap().aged_signs, Some(true), "--aged-signs on in --play-look");
+    let (p_def, pg_def) = play(&[]);
+    let m_def = main_parse(&["--play-look"]);
+    assert_eq!(p_def.look.sky.cam_bits & anam, 0, "--anamorphic-lens stays opt-in in --play");
+    assert_eq!(m_def.look.sky.cam_bits & anam, 0, "--anamorphic-lens stays opt-in in --play-look");
+    assert_eq!(pg_def.optics_pbr, None, "--optics-pbr stays opt-in in --play");
+    assert_eq!(m_def.play_globals.as_ref().unwrap().optics_pbr, None, "--optics-pbr stays opt-in in --play-look");
+    assert_eq!(pg_def.aged_signs, None, "--aged-signs stays opt-in in --play");
+    assert_eq!(m_def.play_globals.as_ref().unwrap().aged_signs, None, "--aged-signs stays opt-in in --play-look");
 
-    let (p_off, pg_off) = play(&["--no-anamorphic-lens", "--no-optics-pbr", "--no-aged-signs"]);
-    let m_off = main_parse(&["--play-look", "--no-anamorphic-lens", "--no-optics-pbr", "--no-aged-signs"]);
+    let (p_on, pg_on) = play(&["--anamorphic-lens", "--optics-pbr", "--aged-signs"]);
+    let m_on = main_parse(&["--play-look", "--anamorphic-lens", "--optics-pbr", "--aged-signs"]);
+    assert_ne!(p_on.look.sky.cam_bits & anam, 0, "--play --anamorphic-lens enables CAM_BIT_ANAMORPHIC");
+    assert_ne!(m_on.look.sky.cam_bits & anam, 0, "--play-look --anamorphic-lens enables CAM_BIT_ANAMORPHIC");
+    assert_eq!(pg_on.optics_pbr, Some(true), "--play --optics-pbr sets PlayGlobals.optics_pbr");
+    assert_eq!(pg_on.aged_signs, Some(true), "--play --aged-signs sets PlayGlobals.aged_signs");
+    assert_eq!(m_def.look.sky.cam_bits | anam, m_on.look.sky.cam_bits, "only CAM_BIT_ANAMORPHIC moves");
+
+    let (p_off, pg_off) = play(&["--anamorphic-lens", "--no-anamorphic-lens", "--optics-pbr", "--no-optics-pbr", "--aged-signs", "--no-aged-signs"]);
+    let m_off = main_parse(&["--play-look", "--anamorphic-lens", "--no-anamorphic-lens", "--optics-pbr", "--no-optics-pbr", "--aged-signs", "--no-aged-signs"]);
     assert_eq!(p_off.look.sky.cam_bits & anam, 0);
     assert_eq!(m_off.look.sky.cam_bits & anam, 0);
     assert_eq!(pg_off.optics_pbr, Some(false));
-    assert_eq!(m_off.play_globals.as_ref().unwrap().optics_pbr, Some(false));
     assert_eq!(pg_off.aged_signs, Some(false));
-    assert_eq!(m_off.play_globals.as_ref().unwrap().aged_signs, Some(false));
-    assert_eq!(m_off.look.sky.cam_bits | anam, m_on.look.sky.cam_bits, "only CAM_BIT_ANAMORPHIC moves");
 
     // Plain `medium` keeps all three off (`0.000 ms` overhead).
     let plain = main_parse(&[]);

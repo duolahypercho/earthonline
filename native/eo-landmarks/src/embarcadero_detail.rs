@@ -1754,10 +1754,15 @@ fn build_promenade_furniture(
     building_at: &dyn Fn(f64, f64) -> bool,
 ) {
     let yaw = f.yaw_u();
+    // When `--corridor-plaza-arch` is active, `plaza_architecture` + `embarcadero_props`
+    // own Ferry Building forecourt & Harry Bridges Plaza (`u in [0, 205]`), while this pass
+    // keeps north waterfront (Pier 1-7, `u < 0`) and south Herb Caen Way (`u > 205`).
+    let skip_ferry_plaza = crate::features::corridor_plaza_arch();
+    let in_ferry_plaza = |u: f64| skip_ferry_plaza && (0.0..=205.0).contains(&u);
 
     // 5a. Surveyed waterfront benches along Herb Caen Way & Ferry Plaza
     for &(bu, bv, facing_bay) in PROMENADE_BENCHES {
-        if inside_cafe_or_ferry(bu, bv) {
+        if inside_cafe_or_ferry(bu, bv) || in_ferry_plaza(bu) {
             continue;
         }
         let p = f.uv_world(bu, bv);
@@ -1771,7 +1776,7 @@ fn build_promenade_furniture(
 
     // 5b. SF slatted cylindrical metal trash & recycling bin pairs
     for (idx, &(tu, tv)) in TRASH_BIN_PAIRS.iter().enumerate() {
-        if inside_cafe_or_ferry(tu, tv) {
+        if inside_cafe_or_ferry(tu, tv) || in_ferry_plaza(tu) {
             continue;
         }
         let p = f.uv_world(tu, tv);
@@ -1784,7 +1789,7 @@ fn build_promenade_furniture(
 
     // 5c. Brushed-steel ribbed cylindrical "CITY'S EDGE" waterfront wayfinding pylons
     for &(pu, pv) in CITYS_EDGE_PYLONS {
-        if inside_cafe_or_ferry(pu, pv) {
+        if inside_cafe_or_ferry(pu, pv) || in_ferry_plaza(pu) {
             continue;
         }
         let p = f.uv_world(pu, pv);
@@ -1803,7 +1808,7 @@ fn build_promenade_furniture(
 
     // 5d. Cantilevered architectural concrete map/brochure kiosks (`:precast` + `:glass`)
     for &(ku, kv, yaw_off) in MAP_KIOSKS {
-        if inside_cafe_or_ferry(ku, kv) {
+        if inside_cafe_or_ferry(ku, kv) || in_ferry_plaza(ku) {
             continue;
         }
         let p = f.uv_world(ku, kv);
@@ -1833,7 +1838,7 @@ fn build_promenade_furniture(
 
     // 5e. Weathered bronze historic interpretive plaques on tilted granite pedestals
     for &(hu, hv, face_west) in HISTORIC_PLAQUES {
-        if inside_cafe_or_ferry(hu, hv) {
+        if inside_cafe_or_ferry(hu, hv) || in_ferry_plaza(hu) {
             continue;
         }
         let p = f.uv_world(hu, hv);
@@ -2022,11 +2027,19 @@ pub fn build(
     let mut m = Meshes::new();
 
     build_palm_planters(&f, &std, &pal, &mut m, ground_at, building_at);
-    build_fmarket_platforms(&f, &std, &pal, &mut m, ground_at, building_at);
+    // Avoid duplicating the 4 F-Market boarding platforms when citywide `--transit-stops` draws them.
+    if !crate::features::transit_stops() {
+        build_fmarket_platforms(&f, &std, &pal, &mut m, ground_at, building_at);
+    }
     build_pier7(&f, &std, &pal, &mut m, ground_at, pier7);
-    build_ferry_forecourt_details(&f, &std, &pal, &mut m, ground_at, building_at);
+    // Yield Ferry Building forecourt & Harry Bridges Plaza to `--ferry-architecture` / `--corridor-plaza-arch`.
+    if !crate::features::corridor_plaza_arch() && !crate::features::ferry_architecture() {
+        build_ferry_forecourt_details(&f, &std, &pal, &mut m, ground_at, building_at);
+    }
     build_promenade_furniture(&f, &pal, &mut m, ground_at, building_at);
-    build_harry_bridges_plaza(&f, &pal, &mut m, ground_at, building_at);
+    if !crate::features::corridor_plaza_arch() {
+        build_harry_bridges_plaza(&f, &pal, &mut m, ground_at, building_at);
+    }
     build_median_banner_lamps(&f, &pal, &mut m, ground_at, building_at);
 
     m.finish()
