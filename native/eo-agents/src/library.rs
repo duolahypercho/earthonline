@@ -715,6 +715,15 @@ fn hum1_cache_key(base_key: &str, manifest_digest: &str, opts: CookOptions) -> S
     h.update(base_key.as_bytes());
     h.update(manifest_digest.as_bytes());
     h.update([opts.hd_head_2k as u8, opts.rich_motions as u8, opts.steady_heads as u8, opts.more_idles as u8]);
+    // (`--npc-hero-gait`) 8 multi-performer HOLD Vicon walk/run cycles baked onto DNA Bip01 skeletons; nothing added when off.
+    if opts.npc_hero_gait {
+        h.update(b"npc-hero-gait");
+        h.update(crate::npc_gait::NPC_HERO_GAIT_COOK_VERSION.to_le_bytes());
+        h.update(crate::cmu_retarget::HERO_DB_VERSION.to_le_bytes());
+        h.update(eo_assets::glb::sha256_hex(crate::cmu_retarget::HERO_MOTIONS_MANIFEST_JSON.as_bytes()).as_bytes());
+        let hero_present = eo_data::external::HERO_MOTIONS.root().is_some_and(|d| d.join("hold").is_dir());
+        h.update([hero_present as u8]);
+    }
     eo_assets::glb::sha256_hex(&h.finalize())
 }
 
@@ -769,7 +778,19 @@ impl Library {
         let Some(base_model_idx) = self.models.get(self.meta.player_model as usize).copied() else {
             return Ok(false);
         };
-        let group_idx = self.meta.motion.person_group.first().copied().unwrap_or(0) as usize;
+        let player_pool = self
+            .meta
+            .people_models
+            .iter()
+            .position(|&m| m == self.meta.player_model)
+            .unwrap_or(0);
+        let group_idx = self
+            .meta
+            .motion
+            .person_group
+            .get(player_pool)
+            .copied()
+            .unwrap_or(0) as usize;
         let Some(bind) = self
             .meta
             .motion
@@ -3008,5 +3029,16 @@ mod tests {
         let expected_x = 0.92 * 0.98;
         assert!((hi.x - expected_x).abs() < 1e-4 && (lo.x + expected_x).abs() < 1e-4, "lo={lo:?} hi={hi:?}");
         assert!((lo.z + 2.4).abs() < 1e-4 && (hi.z - 2.4).abs() < 1e-4);
+    }
+
+    #[test]
+    fn hum1_cache_key_invalidates_on_npc_hero_gait_and_preserves_off_key() {
+        let base_opts = CookOptions { human_dna: true, ..Default::default() };
+        let k_off_a = hum1_cache_key("base", "manifest", base_opts);
+        let k_off_b = hum1_cache_key("base", "manifest", CookOptions { human_dna: true, npc_hero_gait: false, ..Default::default() });
+        assert_eq!(k_off_a, k_off_b, "off key must stay bit-identical");
+
+        let k_on = hum1_cache_key("base", "manifest", CookOptions { human_dna: true, npc_hero_gait: true, ..Default::default() });
+        assert_ne!(k_off_a, k_on, "enabling --npc-hero-gait must bust stale .hum1 cache");
     }
 }

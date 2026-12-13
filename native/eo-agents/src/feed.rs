@@ -3202,7 +3202,7 @@ pub fn player_body_with_dna(lib: &Library, dna: Option<&CitizenDna>, feet: [f64;
     let mo = &lib.meta.motion;
     let (anim, clip_phase) = if mo.any() {
         let idle_s = if mo.looped(CLIP_IDLE as usize) { mo.player_seconds[CLIP_IDLE as usize].max(0.1) as f64 } else { secs };
-        (mo.walk_anim(0, walk_phase), mo.clip_phase(CLIP_IDLE as usize, 0, time / idle_s))
+        (mo.walk_anim(mo.player_walk_style(), walk_phase), mo.clip_phase(CLIP_IDLE as usize, 0, time / idle_s))
     } else {
         (fract(walk_phase) as f32, fract(time / secs) as f32)
     };
@@ -3247,9 +3247,13 @@ pub fn player_body_loco(
     }
     let model = lib.meta.player_model;
     let pool = if lib.generator.is_some() { lib.meta.people_models.iter().position(|&m| m == model).unwrap_or(0) } else { 0 };
-    let scale = eo_data::groundscale::people() as f32;
+    let scale = if lib.generator.is_some() {
+        lib.meta.model_scale(model) as f32
+    } else {
+        lib.meta.person_scale(0) as f32
+    };
     let mo = &lib.meta.motion;
-    if !mo.realistic_gait || !mo.styled() {
+    if !(mo.realistic_gait || mo.npc_hero_gait) || !mo.styled() {
         let h = lib.meta.family_heights.get(pool).copied().unwrap_or(crate::gait::REFERENCE_HEIGHT_M as f32) as f64;
         loco.phase = crate::gait::advance_phase(loco.phase, speed, dt, h);
         return player_body(lib, feet, yaw, speed, loco.phase, time);
@@ -3275,10 +3279,10 @@ pub fn player_body_loco(
             dt,
             scale,
             pool,
-            walk_style: 0,
-            jog_style: mo.jog_style,
-            run_style: mo.run_style,
-            sprint_style: mo.sprint_style,
+            walk_style: mo.player_walk_style(),
+            jog_style: mo.player_jog_style(),
+            run_style: mo.player_run_style(),
+            sprint_style: mo.player_sprint_style(),
             stand_clip,
             stand_phase,
             crouch_idle,
@@ -4278,5 +4282,63 @@ mod lamp_flag_tests {
         feeder_off.build(&mk_frame(uphill_yaw), &mut out_off);
         assert_eq!(feeder_off.walker_slots[0].style, 0, "off mode must keep Neutral walk");
         assert!((out_off[0].speed - 1.30).abs() < 1e-4, "off mode must preserve speed");
+    }
+
+    #[test]
+    fn player_body_loco_and_fallback_use_hold_vicon_gaits_when_npc_hero_gait_enabled() {
+        let mut lib = Library::default();
+        lib.models.push(crate::GpuModel { class: crate::CLASS_PERSON, ..Default::default() });
+        lib.meta.people_models.push(0);
+        lib.meta.player_model = 0;
+        lib.meta.family_heights.push(1.75);
+        lib.meta.clip_seconds = [1.0; crate::CLIPS];
+        lib.meta.motion.walk = "100style".into();
+        lib.meta.motion.walk_frames = crate::motion::WALK_FRAMES;
+        lib.meta.motion.styles = vec![
+            crate::motion::StyleMeta { name: "Neutral".into(), kind: crate::motion::GaitKind::Walk, seconds: 1.0, stride: 1.30, speed: 1.30, ..Default::default() },
+            crate::motion::StyleMeta { name: "HoldWalkStroll".into(), kind: crate::motion::GaitKind::Walk, seconds: 1.15, stride: 1.18, speed: 1.03, ..Default::default() },
+            crate::motion::StyleMeta { name: "HoldWalkEveryday".into(), kind: crate::motion::GaitKind::Walk, seconds: 1.02, stride: 1.34, speed: 1.31, ..Default::default() },
+            crate::motion::StyleMeta { name: "HoldRunEasyJog".into(), kind: crate::motion::GaitKind::Jog, seconds: 0.72, stride: 1.85, speed: 2.57, ..Default::default() },
+            crate::motion::StyleMeta { name: "HoldRunUrgent".into(), kind: crate::motion::GaitKind::Run, seconds: 0.58, stride: 2.45, speed: 4.22, ..Default::default() },
+            crate::motion::StyleMeta { name: "HoldRunSprint".into(), kind: crate::motion::GaitKind::Sprint, seconds: 0.50, stride: 3.10, speed: 6.20, ..Default::default() },
+        ];
+        lib.meta.motion.person_group = vec![0];
+        lib.meta.motion.group_walk = vec![vec![[1.30, 1.30], [1.18, 1.03], [1.34, 1.31], [1.85, 2.57], [2.45, 4.22], [3.10, 6.20]]];
+        lib.meta.motion.npc_walk_styles = vec![1, 2];
+        lib.meta.motion.jog_styles = vec![3];
+        lib.meta.motion.run_styles = vec![4];
+        lib.meta.motion.sprint_styles = vec![5];
+
+        // Off: keeps style 0 on player_body_with_dna.
+        lib.meta.motion.npc_hero_gait = false;
+        assert_eq!(lib.meta.motion.player_walk_style(), 0);
+        let b_off = player_body_with_dna(&lib, None, [0.0; 3], 0.0, 1.3, 0.25, 1.0).unwrap();
+        assert!((b_off.anim - lib.meta.motion.walk_anim(0, 0.25)).abs() < 1e-6);
+
+        // On: selects HoldWalkEveryday (style 2) on both player_body_with_dna and player_body_loco,
+        // even when realistic_gait is off!
+        lib.meta.motion.npc_hero_gait = true;
+        lib.meta.motion.realistic_gait = false;
+        assert_eq!(lib.meta.motion.player_walk_style(), 2);
+        assert_eq!(lib.meta.motion.player_jog_style(), Some(3));
+        assert_eq!(lib.meta.motion.player_run_style(), Some(4));
+        assert_eq!(lib.meta.motion.player_sprint_style(), Some(5));
+        let b_on = player_body_with_dna(&lib, None, [0.0; 3], 0.0, 1.3, 0.25, 1.0).unwrap();
+        assert!((b_on.anim - lib.meta.motion.walk_anim(2, 0.25)).abs() < 1e-6);
+
+        let mut loco = crate::locomotion::LocomotionState::default();
+        let mut last = None;
+        for i in 0..30 {
+            last = player_body_loco(&lib, &mut loco, [0.0, 0.0, i as f64 * 0.02], 0.0, 1.35, false, false, i as f64 / 60.0, 1.0 / 60.0);
+        }
+        let b_loco = last.expect("player_body_loco runs with npc_hero_gait alone");
+        let style_span = 1.0 / lib.meta.motion.styles.len() as f32;
+        let lo = 2.0 * style_span;
+        let hi = 3.0 * style_span;
+        assert!(
+            b_loco.anim >= lo && b_loco.anim <= hi,
+            "expected HoldWalkEveryday band [{lo:.3}, {hi:.3}], got anim={:.4}",
+            b_loco.anim
+        );
     }
 }
