@@ -458,6 +458,9 @@ pub(crate) fn apply_feature_overrides(
             if !cli_has_any(raw, &["--people-gait", "--no-people-gait"]) {
                 eo_agents::motion::set_realistic_gait(v);
             }
+            if !cli_has_any(raw, &["--npc-hero-gait", "--no-npc-hero-gait"]) {
+                eo_agents::npc_gait::set_enabled(v);
+            }
         }
     }
     if let Some(v) = f.car_finish {
@@ -908,6 +911,8 @@ impl Flags {
                 | "--street-trees" | "--no-street-trees"
                 | "--crowd" | "--no-crowd"
                 | "--people-gait" | "--no-people-gait"
+                | "--hero-locomotion" | "--no-hero-locomotion"
+                | "--npc-hero-gait" | "--no-npc-hero-gait"
                 | "--far-facades" | "--no-far-facades" => {}
                 "--no-vsync" => args.vsync = false,
                 "--no-props" => args.props = false, // props in the UI's street

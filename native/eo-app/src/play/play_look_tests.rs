@@ -853,3 +853,56 @@ fn anamorphic_optics_pbr_and_aged_signs_stay_opt_in_in_play_look_with_switches()
     let ui_off = crate::ui::parse_args(&raw(&["--ui", "--anamorphic-lens", "--no-anamorphic-lens", "--no-optics-pbr", "--no-aged-signs"])).unwrap();
     assert_eq!(ui_off.look.sky.cam_bits & anam, 0, "--ui --no-anamorphic-lens clears CAM_BIT_ANAMORPHIC");
 }
+
+/// (`--hero-locomotion`, `--npc-hero-gait`) Main character 6-layer continuous Vicon
+/// locomotion and 8-archetype Vicon NPC walk/run gaits are wired on by default in
+/// `--play` and `--play-look` (with `--npc-hero-gait` grouped under `--crowd`), keep
+/// working `--no-*` kill switches, stay off in plain default `medium` and `--play --bench`
+/// without `--play-look`, and parse cleanly in `--connect` and `--ui`.
+#[test]
+fn hero_locomotion_and_npc_hero_gait_wire_into_play_and_kill_switches() {
+    let (p, g_play) = play(&[]);
+    assert_eq!(g_play.hero_locomotion, Some(true), "hero_locomotion on in --play");
+    assert_eq!(g_play.npc_hero_gait, Some(true), "npc_hero_gait on in --play");
+    let m_look = main_parse(&["--play-look"]);
+    assert_same_frame(&p, &g_play, &m_look, "--play-look hero/npc locomotion");
+    assert_eq!(m_look.play_globals.as_ref().unwrap().hero_locomotion, Some(true), "hero_locomotion on in --play-look");
+    assert_eq!(m_look.play_globals.as_ref().unwrap().npc_hero_gait, Some(true), "npc_hero_gait on in --play-look");
+
+    let (_, g_no_hero) = play(&["--no-hero-locomotion"]);
+    assert_eq!(g_no_hero.hero_locomotion, Some(false), "--no-hero-locomotion clears only hero_locomotion");
+    assert_eq!(g_no_hero.npc_hero_gait, Some(true), "npc_hero_gait stays on");
+    assert_eq!(g_no_hero.people_gait, Some(true), "people_gait stays on");
+
+    let (_, g_no_npc) = play(&["--no-npc-hero-gait"]);
+    assert_eq!(g_no_npc.npc_hero_gait, Some(false), "--no-npc-hero-gait clears only npc_hero_gait");
+    assert_eq!(g_no_npc.hero_locomotion, Some(true), "hero_locomotion stays on");
+
+    let (_, g_nocrowd) = play(&["--no-crowd"]);
+    assert_eq!(g_nocrowd.npc_hero_gait, Some(false), "--no-crowd turns npc_hero_gait off");
+    assert_eq!(g_nocrowd.hero_locomotion, Some(true), "--no-crowd leaves player hero_locomotion on");
+
+    let (_, g_override) = play(&["--no-crowd", "--npc-hero-gait"]);
+    assert_eq!(g_override.npc_hero_gait, Some(true), "explicit --npc-hero-gait wins after --no-crowd");
+
+    let plain = main_parse(&[]);
+    assert!(plain.play_globals.is_none(), "plain default medium stays unchanged");
+    let (_, _, bg) = parse_full(&raw(&["--play", "--bench"])).unwrap();
+    assert_eq!(bg.hero_locomotion, None, "--play --bench alone keeps old defaults");
+    assert_eq!(bg.npc_hero_gait, None, "--play --bench alone keeps old defaults");
+
+    assert!(
+        crate::net::parse_connect_for_test(&raw(&[
+            "--connect", "local", "--hero-locomotion", "--no-hero-locomotion", "--npc-hero-gait", "--no-npc-hero-gait"
+        ]))
+        .is_ok(),
+        "--connect accepts both forms"
+    );
+    assert!(
+        crate::ui::parse_args(&raw(&[
+            "--ui", "--hero-locomotion", "--no-hero-locomotion", "--npc-hero-gait", "--no-npc-hero-gait"
+        ]))
+        .is_ok(),
+        "--ui accepts both forms"
+    );
+}

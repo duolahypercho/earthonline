@@ -1188,6 +1188,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
                 g.people_motion = Some(on);
                 g.people_idles = Some(on);
                 g.people_gait = Some(on);
+                g.npc_hero_gait = Some(on);
             }
             "--street-survey" | "--no-street-survey" => {
                 let on = s == "--street-survey";
@@ -1711,6 +1712,8 @@ fn play_look_defaults_with(
     g.people_motion = Some(query("--people-motion", "--no-people-motion", Some(("--crowd", "--no-crowd"))));
     g.people_idles = Some(query("--people-idles", "--no-people-idles", Some(("--crowd", "--no-crowd"))));
     g.people_gait = Some(query("--people-gait", "--no-people-gait", Some(("--crowd", "--no-crowd"))));
+    g.hero_locomotion = Some(query("--hero-locomotion", "--no-hero-locomotion", None));
+    g.npc_hero_gait = Some(query("--npc-hero-gait", "--no-npc-hero-gait", Some(("--crowd", "--no-crowd"))));
     // 8. Night photometry, lit interiors, luminaires & signal spill (`--night-photometry`, `--signals`)
     a.look.sky.night_photometry = query("--night-photometry", "--no-night-photometry", None);
     a.look.sky.lamp_bounce = query("--lamp-bounce", "--no-lamp-bounce", Some(("--night-photometry", "--no-night-photometry")));
@@ -7243,7 +7246,14 @@ mod play_defaults_tests {
         assert_eq!(a.npc.mask(), NPC_HERO_MASK, "the hero does not bring the portrait focus");
         let a = parse_full(&raw(&["--play", "--npc-hero", "--portrait-dof"])).unwrap().0;
         assert_eq!(a.npc.mask(), NPC_HERO_MASK | NPC_PORTRAIT_DOF);
-        assert!(!play_look_switches().iter().any(|s| s.contains("npc-hero") || s.contains("player-dna") || s.contains("portrait-dof")), "not part of the play look");
+        assert!(
+            !play_look_switches().iter().any(|s| {
+                matches!(s.as_str(), "--npc-hero" | "--no-npc-hero")
+                    || s.contains("player-dna")
+                    || s.contains("portrait-dof")
+            }),
+            "not part of the play look"
+        );
         assert!(crate::parse_args_from(&raw(&["--npc-hero", "--player-dna"])).is_ok());
         let online = crate::net::parse_connect_for_test(&raw(&["--connect", "local", "--npc-hero", "--player-dna", "7"]));
         assert!(online.is_ok(), "--connect accepts them");

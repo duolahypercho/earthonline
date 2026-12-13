@@ -1501,6 +1501,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
                 eo_agents::motion::set_steady_heads(on);
                 eo_agents::motion::set_more_idles(on);
                 eo_agents::motion::set_realistic_gait(on);
+                eo_agents::npc_gait::set_enabled(on);
             }
             "--people-gait" | "--no-people-gait" => {
                 eo_agents::motion::set_realistic_gait(s == "--people-gait");
