@@ -651,12 +651,17 @@ fn apply_street_pack_into(
     let ov_step = chunk_m / LB_OV_SIDE as f32;
     let ov_pad = 0.08f32;
     let ov_pad_sq = ov_pad * ov_pad;
+    let corridor_grass = eo_landmarks::ground_cover::corridor_grass();
+    let park_cover = if corridor_grass { eo_landmarks::ground_cover::installed() } else { None };
 
     // 1. Lift chunk vertices (and under photoreal, fine 0.25 m `ground_overlay` height/grass slots)
     // from streamed `ground_overlay` terrain triangles so narrow sloped curb shoulders never bury blades.
     // Under photoreal, split flat/sloped lawn triangles (Pass 1a) from near-vertical `Ground` curb-skirt
     // triangles (`face_n[1] < 0.45`, Pass 1b) so curb skirts smoothly ramp grass right up to the paving
     // lip without smearing flat-lawn height or falsely triggering `wall_mask`.
+    // Under `--corridor-grass`, tall/steep unpaved hillside `ground_overlay` banks inside Russian Hill
+    // & Telegraph Hill (`dy > 0.75` or `face_n[1] >= 0.24`) also enter Pass 1a with `cell_grass = true`
+    // so 2–4 m sloped hillside banks lift `ov_y` and never bury 3D grass blades beneath tan/green slopes.
     let v_pad = 0.15f32;
     let mut steep_skirts: Vec<([f32; 3], [f32; 3], [f32; 3], [f32; 3], f32)> = Vec::new();
     for tri in ground_indices.chunks_exact(3) {
@@ -686,12 +691,32 @@ fn apply_street_pack_into(
             (0.0, 0.0, 0.0)
         };
         let tri_max_lw = la.max(lb_w).max(lc);
+        let tri_cx = (a[0] + b[0] + c[0]) * (1.0 / 3.0);
+        let tri_cy = (a[1] + b[1] + c[1]) * (1.0 / 3.0);
+        let tri_cz = (a[2] + b[2] + c[2]) * (1.0 / 3.0);
+        let corridor_hill_tri = corridor_grass
+            && tri_cy > eo_data::SEA_LEVEL_Y as f32 + 0.5
+            && eo_landmarks::ground_cover::in_corridor_turf_zone(tri_cx as f64, tri_cz as f64)
+            && (tri_max_lw > 0.04 || face_n[1] < 0.97)
+            && !park_cover
+                .as_ref()
+                .is_some_and(|cov| cov.tone_name_at(tri_cx as f64, tri_cz as f64).is_some_and(|t| t != "grass"));
+        let dy = a[1].max(b[1]).max(c[1]) - a[1].min(b[1]).min(c[1]);
+        let is_steep_corridor_bank =
+            corridor_hill_tri && face_n[1] < 0.45 && ((dy > 0.75 && face_n[1] >= 0.18) || face_n[1] >= 0.24);
         if ov_enabled && face_n[1] < 0.45 {
-            let dy = a[1].max(b[1]).max(c[1]) - a[1].min(b[1]).min(c[1]);
             if (0.05..=0.75).contains(&dy) {
-                steep_skirts.push((a, b, c, face_n, tri_max_lw));
+                steep_skirts.push((
+                    a,
+                    b,
+                    c,
+                    face_n,
+                    if corridor_hill_tri { tri_max_lw.max(0.85) } else { tri_max_lw },
+                ));
             }
-            continue;
+            if !is_steep_corridor_bank {
+                continue;
+            }
         }
         let area2 = (b[0] - a[0]) * (c[2] - a[2]) - (b[2] - a[2]) * (c[0] - a[0]);
         if area2.abs() < 1e-5 {
@@ -740,17 +765,30 @@ fn apply_street_pack_into(
                             let idx = v_base + lz * CHUNK_SIDE + lx;
                             let cur = chunk_verts[idx];
                             let old_lw = ((cur.packed >> 24) & 0xff) as f32 / 255.0;
-                            let target_lw = if photoreal && tri_max_lw > 0.04 {
-                                old_lw.max((bw0 * la + bw1 * lb_w + bw2 * lc).max(tri_max_lw * 0.85).min(0.90))
+                            let target_lw = if photoreal && (tri_max_lw > 0.04 || corridor_hill_tri) {
+                                let base_tri_lw = if corridor_hill_tri {
+                                    (bw0 * la + bw1 * lb_w + bw2 * lc).max(0.88)
+                                } else {
+                                    (bw0 * la + bw1 * lb_w + bw2 * lc).max(tri_max_lw * 0.85).min(0.90)
+                                };
+                                old_lw.max(base_tri_lw)
                             } else {
                                 old_lw
                             };
-                            if tri_y > cur.y + 0.002 || (photoreal && tri_y >= cur.y - 0.06 && target_lw > old_lw + 0.05) {
+                            let lw_lift_tol = if corridor_hill_tri { 0.20 } else { 0.06 };
+                            if tri_y > cur.y + 0.002 || (photoreal && tri_y >= cur.y - lw_lift_tol && target_lw > old_lw + 0.05) {
                                 let old_moist = ((cur.packed >> 8) & 0xff) as f32 / 255.0;
                                 let ny_y = cur.y.max(tri_y);
+                                let min_tn_y = if corridor_hill_tri {
+                                    0.34
+                                } else if photoreal && tri_max_lw > 0.04 {
+                                    0.45
+                                } else {
+                                    0.05
+                                };
                                 let tn = [
                                     bw0 * na[0] + bw1 * nb[0] + bw2 * nc[0],
-                                    (bw0 * na[1] + bw1 * nb[1] + bw2 * nc[1]).max(if photoreal && tri_max_lw > 0.04 { 0.45 } else { 0.05 }),
+                                    (bw0 * na[1] + bw1 * nb[1] + bw2 * nc[1]).max(min_tn_y),
                                     bw0 * na[2] + bw1 * nb[2] + bw2 * nc[2],
                                 ];
                                 chunk_verts[idx] = pack_vert(ny_y, tn, target_lw, old_moist);
@@ -762,10 +800,12 @@ fn apply_street_pack_into(
 
                 // Fine 0.25 m `ground_overlay` height & grass rasterization under `--lawn-photoreal`.
                 if ov_enabled && (ci as usize) < ov_slots.len() {
-                    let ox_min_w = a[0].min(b[0]).min(c[0]) - ov_pad;
-                    let ox_max_w = a[0].max(b[0]).max(c[0]) + ov_pad;
-                    let oz_min_w = a[2].min(b[2]).min(c[2]) - ov_pad;
-                    let oz_max_w = a[2].max(b[2]).max(c[2]) + ov_pad;
+                    let tri_ov_pad = if is_steep_corridor_bank { 0.01f32 } else { ov_pad };
+                    let tri_ov_pad_sq = if is_steep_corridor_bank { tri_ov_pad * tri_ov_pad } else { ov_pad_sq };
+                    let ox_min_w = a[0].min(b[0]).min(c[0]) - tri_ov_pad;
+                    let ox_max_w = a[0].max(b[0]).max(c[0]) + tri_ov_pad;
+                    let oz_min_w = a[2].min(b[2]).min(c[2]) - tri_ov_pad;
+                    let oz_max_w = a[2].max(b[2]).max(c[2]) + tri_ov_pad;
                     let ox0 = (((ox_min_w - cx_world) / ov_step).floor() as i32).clamp(0, LB_OV_SIDE as i32 - 1) as usize;
                     let ox1 = (((ox_max_w - cx_world) / ov_step).floor() as i32).clamp(0, LB_OV_SIDE as i32 - 1) as usize;
                     let oz0 = (((oz_min_w - cz_world) / ov_step).floor() as i32).clamp(0, LB_OV_SIDE as i32 - 1) as usize;
@@ -776,11 +816,21 @@ fn apply_street_pack_into(
                             let used = ov_data.len() / LB_OV_SLOT_WORDS;
                             if used < LB_OV_MAX_SLOTS {
                                 slot = used as u32;
-                                let mut sum_y = 0.0f64;
-                                for v in &chunk_verts[v_base..v_base + CHUNK_VERTS] {
-                                    sum_y += v.y as f64;
-                                }
-                                let base_y = (sum_y / CHUNK_VERTS as f64) as f32;
+                                let base_y = if corridor_grass {
+                                    let mut min_y = f32::INFINITY;
+                                    let mut max_y = f32::NEG_INFINITY;
+                                    for v in &chunk_verts[v_base..v_base + CHUNK_VERTS] {
+                                        min_y = min_y.min(v.y);
+                                        max_y = max_y.max(v.y);
+                                    }
+                                    0.5 * (min_y + max_y)
+                                } else {
+                                    let mut sum_y = 0.0f64;
+                                    for v in &chunk_verts[v_base..v_base + CHUNK_VERTS] {
+                                        sum_y += v.y as f64;
+                                    }
+                                    (sum_y / CHUNK_VERTS as f64) as f32
+                                };
                                 let start = ov_data.len();
                                 ov_data.resize(start + LB_OV_SLOT_WORDS, 0);
                                 ov_data[start] = base_y.to_bits();
@@ -798,14 +848,14 @@ fn apply_street_pack_into(
                                     let w0 = ((b[0] - px) * (c[2] - pz) - (b[2] - pz) * (c[0] - px)) * inv_area2;
                                     let w1 = ((c[0] - px) * (a[2] - pz) - (c[2] - pz) * (a[0] - px)) * inv_area2;
                                     let w2 = 1.0 - w0 - w1;
-                                    if (w0 < 0.0 || w1 < 0.0 || w2 < 0.0) && !point_in_or_near_tri_2d(px, pz, a, b, c, ov_pad_sq) {
+                                    if (w0 < 0.0 || w1 < 0.0 || w2 < 0.0) && !point_in_or_near_tri_2d(px, pz, a, b, c, tri_ov_pad_sq) {
                                         continue;
                                     }
                                     let (cw0, cw1, cw2) = (w0.max(0.0), w1.max(0.0), w2.max(0.0));
                                     let sum = (cw0 + cw1 + cw2).max(1e-5);
                                     let (bw0, bw1, bw2) = (cw0 / sum, cw1 / sum, cw2 / sum);
                                     let tri_y = bw0 * a[1] + bw1 * b[1] + bw2 * c[1];
-                                    let cell_grass = (bw0 * la + bw1 * lb_w + bw2 * lc) > 0.02 || tri_max_lw > 0.08;
+                                    let cell_grass = (bw0 * la + bw1 * lb_w + bw2 * lc) > 0.02 || tri_max_lw > 0.08 || corridor_hill_tri;
                                     let old_raw = read_ov_u16(ov_data, slot, ox, oz);
                                     let update = match unpack_ov_cell(old_raw, base_y) {
                                         None => Some((tri_y, cell_grass)),
@@ -970,11 +1020,21 @@ fn apply_street_pack_into(
                         let used = ov_data.len() / LB_OV_SLOT_WORDS;
                         if used < LB_OV_MAX_SLOTS {
                             slot = used as u32;
-                            let mut sum_y = 0.0f64;
-                            for v in &chunk_verts[v_base..v_base + CHUNK_VERTS] {
-                                sum_y += v.y as f64;
-                            }
-                            let base_y = (sum_y / CHUNK_VERTS as f64) as f32;
+                            let base_y = if corridor_grass {
+                                let mut min_y = f32::INFINITY;
+                                let mut max_y = f32::NEG_INFINITY;
+                                for v in &chunk_verts[v_base..v_base + CHUNK_VERTS] {
+                                    min_y = min_y.min(v.y);
+                                    max_y = max_y.max(v.y);
+                                }
+                                0.5 * (min_y + max_y)
+                            } else {
+                                let mut sum_y = 0.0f64;
+                                for v in &chunk_verts[v_base..v_base + CHUNK_VERTS] {
+                                    sum_y += v.y as f64;
+                                }
+                                (sum_y / CHUNK_VERTS as f64) as f32
+                            };
                             let start = ov_data.len();
                             ov_data.resize(start + LB_OV_SLOT_WORDS, 0);
                             ov_data[start] = base_y.to_bits();
@@ -3555,6 +3615,77 @@ fn sample_park(@builtin(global_invocation_id) id: vec3<u32>) {
         let k_off = eo_landmarks::ground_cover::with_corridor_grass(false, || cache::key(&[tile], &verts, &[], false, Some(&cover)));
         let k_on = eo_landmarks::ground_cover::with_corridor_grass(true, || cache::key(&[tile], &verts, &[], false, Some(&cover)));
         assert_ne!(k_off, k_on, "cache key must isolate corridor_grass ON vs OFF");
+    }
+
+    #[test]
+    fn corridor_grass_lifts_steep_tan_ground_overlay_banks_and_masks_adjacent_sidewalk() {
+        let sc = eo_data::groundscale::scale() as f32;
+        let x0 = (40.0 * sc / 80.0).floor() * 80.0;
+        let z0 = (-2720.0 * sc / 80.0).floor() * 80.0;
+        let grass_col = pack_rgba(88, 124, 62, 255);
+        let tan_col = pack_rgba(162, 152, 134, 255);
+        let verts = make_grid(x0, z0, 10.0, |_, _| 40.0, grass_col);
+        let tile = GpuObject::new(ObjectKind::Terrain, [x0, 40.0, z0], [x0 + 320.0, 40.0, z0 + 320.0], 0, 0, 0);
+
+        // Steep 2.5 m tall tan-grey `ground_overlay` bank inside Russian Hill (`dy = 2.5 m`,
+        // `face_n.y ~ 0.37 < 0.45`, `tri_max_lw == 0.0`) rising from x0+20 (y=40.0) to x0+21 (y=42.5),
+        // with an adjacent flat concrete sidewalk at x0+17..x0+20 (y=40.0).
+        let n_bank = eo_assets::glb::pack_normal(glam::Vec3::new(-2.5, 1.0, 0.0).normalize());
+        let n_up = eo_assets::glb::pack_normal(glam::Vec3::Y);
+        let pverts = vec![
+            // Steep tan ground_overlay bank (0..4)
+            Vertex { pos: [x0 + 20.0, 40.0, z0 + 10.0], normal: n_bank, color: tan_col },
+            Vertex { pos: [x0 + 21.0, 42.5, z0 + 10.0], normal: n_bank, color: tan_col },
+            Vertex { pos: [x0 + 21.0, 42.5, z0 + 30.0], normal: n_bank, color: tan_col },
+            Vertex { pos: [x0 + 20.0, 40.0, z0 + 30.0], normal: n_bank, color: tan_col },
+            // Adjacent sidewalk strip (4..8)
+            Vertex { pos: [x0 + 17.0, 40.0, z0 + 10.0], normal: n_up, color: pack_rgba(195, 193, 188, 255) },
+            Vertex { pos: [x0 + 20.0, 40.0, z0 + 10.0], normal: n_up, color: pack_rgba(195, 193, 188, 255) },
+            Vertex { pos: [x0 + 20.0, 40.0, z0 + 30.0], normal: n_up, color: pack_rgba(195, 193, 188, 255) },
+            Vertex { pos: [x0 + 17.0, 40.0, z0 + 30.0], normal: n_up, color: pack_rgba(195, 193, 188, 255) },
+        ];
+        let ground_idx = [0u32, 1, 2, 0, 2, 3];
+        let street_idx = [4u32, 5, 6, 4, 6, 7];
+
+        let run_case = |corridor: bool| {
+            eo_landmarks::ground_cover::with_corridor_grass(corridor, || {
+                sward::with_lawn_photoreal(true, || {
+                    let mut data = LawnBladesData::from_scene(&[tile], &verts, &[]).expect("lawn data");
+                    data.apply_street_pack_cpu([x0 + 17.0, 40.0, z0 + 10.0], [x0 + 21.0, 42.5, z0 + 30.0], &pverts, &ground_idx, &street_idx);
+                    let c0 = data.grid[0] as usize;
+                    let ov_step = data.chunk_m / LB_OV_SIDE as f32;
+                    let ox = (20.5 / ov_step).floor() as usize;
+                    let oz = (20.0 / ov_step).floor() as usize;
+                    let ov_cell = if data.ov_slots[c0] != u32::MAX {
+                        let slot = data.ov_slots[c0];
+                        let base_y = f32::from_bits(data.ov_data[slot as usize * LB_OV_SLOT_WORDS]);
+                        unpack_ov_cell(read_ov_u16(&data.ov_data, slot, ox, oz), base_y)
+                    } else {
+                        None
+                    };
+                    let mask_scale = data.mask_side as f32 / data.chunk_m;
+                    let is_masked = |lx: f32, lz: f32| {
+                        let mx = (lx * mask_scale).floor() as usize;
+                        let mz = (lz * mask_scale).floor() as usize;
+                        let bit = mz * data.mask_side + mx;
+                        let words = (data.mask_side * data.mask_side) / 32;
+                        (data.mask[c0 * words + (bit >> 5)] & (1u32 << (bit & 31))) != 0
+                    };
+                    (ov_cell, is_masked(18.5, 20.0), is_masked(20.6, 20.0))
+                })
+            })
+        };
+
+        let (off_cell, off_sw_masked, _) = run_case(false);
+        assert!(off_cell.is_none(), "corridor_grass OFF must keep steep dy>0.75 m ground_overlay behavior unchanged");
+        assert!(off_sw_masked, "OFF sidewalk must be masked");
+
+        let (on_cell, on_sw_masked, on_bank_masked) = run_case(true);
+        let (ov_y, ov_grass) = on_cell.expect("corridor_grass ON must rasterize steep 2.5 m Russian Hill ground_overlay bank");
+        assert!(ov_y > 40.8 && ov_y < 42.6, "bank midpoint ov_y must lift onto the 2.5 m bank, got {ov_y}");
+        assert!(ov_grass, "steep tan hillside bank in corridor must set ov_grass=true");
+        assert!(on_sw_masked, "adjacent sidewalk beside steep bank must remain strictly masked");
+        assert!(!on_bank_masked, "steep raised grass bank must remain unmasked");
     }
 
     #[test]

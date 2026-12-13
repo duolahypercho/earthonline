@@ -176,7 +176,8 @@ fn lawn_vs(
         // TAA-safe sub-pixel stability: deterministic per-cell hash rank, density thinning with
         // distance, 1/sqrt(kept_share) width widening, and smooth coverage fade before drop.
         let b_rank = (bf + s0) * 0.25;
-        let pr_thin_start = select(9.5, 14.5, flush_edge_w > 0.25 || wall_k > 0.25);
+        let cg_thin_k = select(0.0, smoothstep(0.95, 0.72, n_terr.y), LB_CORRIDOR_GRASS);
+        let pr_thin_start = max(select(9.5, 14.5, flush_edge_w > 0.25 || wall_k > 0.25), mix(9.5, 24.0, cg_thin_k));
         let thin_start = select(5.5, pr_thin_start, LB_LAWN_PHOTOREAL);
         let thin_exp = select(0.72, 0.85, LB_LAWN_PHOTOREAL);
         kept_share = clamp(pow(thin_start / max(dist, thin_start), thin_exp), 0.25, 1.0);
@@ -995,9 +996,9 @@ fn lb_shade(in: LbOut, front: bool) -> vec4<f32> {
             let cg_hill = smoothstep(0.96, 0.74, n_terr.y);
             let cg_lum = dot(alb, vec3<f32>(0.2126, 0.7152, 0.0722));
             let clay_fix = (1.0 - smoothstep(1.01, 1.14, alb.g / max(alb.r, 1e-4))) * cg_hill;
-            alb = mix(alb, vec3<f32>(cg_lum) * vec3<f32>(0.84, 1.05, 0.56), clay_fix * 0.76);
-            let cg_base = mix(vec3<f32>(0.70, 0.72, 0.56), vec3<f32>(1.0), smoothstep(0.0, 0.36, t_v));
-            let cg_tip = mix(vec3<f32>(1.0), vec3<f32>(1.05, 0.95, 0.75), smoothstep(0.56, 0.98, t_v) * (0.42 + 0.58 * cg_hill) * s_vis * sun_contrast_pr);
+            alb = mix(alb, vec3<f32>(min(cg_lum, 0.14)) * vec3<f32>(0.76, 1.02, 0.52), clay_fix * 0.86);
+            let cg_base = mix(vec3<f32>(0.64, 0.70, 0.52), vec3<f32>(1.0), smoothstep(0.0, 0.38, t_v));
+            let cg_tip = mix(vec3<f32>(1.0), vec3<f32>(0.94, 0.92, 0.74), smoothstep(0.56, 0.98, t_v) * (0.42 + 0.58 * cg_hill) * s_vis * sun_contrast_pr);
             alb = alb * mix(vec3<f32>(1.0), cg_base, 0.50 + 0.34 * cg_hill) * cg_tip;
         }
 
