@@ -1409,6 +1409,15 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             "--people-gait" | "--no-people-gait" => {
                 eo_agents::motion::set_realistic_gait(s == "--people-gait");
             }
+            "--hero-locomotion" | "--no-hero-locomotion" => {
+                eo_agents::hero_locomotion::set_enabled(s == "--hero-locomotion");
+            }
+            "--npc-hero-gait" | "--no-npc-hero-gait" => {
+                eo_agents::npc_gait::set_enabled(s == "--npc-hero-gait");
+            }
+            "--no-hero-motions-cache" => {
+                eo_agents::cmu_retarget::set_cache_enabled(false);
+            }
             // read by eo_render::hlod::HlodOptions::from_env (`--no-hlod`, etc.)
             s if eo_render::hlod::HlodOptions::FLAGS.iter().any(|(f, _)| *f == s) => {
                 if eo_render::hlod::HlodOptions::FLAGS.iter().any(|(f, v)| *f == s && *v) {

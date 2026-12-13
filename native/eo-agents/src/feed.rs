@@ -70,7 +70,7 @@ impl Default for FeedHeroConfig {
 
 /// (`--player-dna`) The playable character, posed by the same digital-human
 /// pipeline as every person near the camera.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct PlayerHeroInput {
     pub feet: [f64; 3],
     pub yaw: f64,
@@ -86,16 +86,18 @@ pub struct PlayerHeroInput {
     /// Speaking energy `[0..1]`.
     pub speaking: f32,
     pub visible: bool,
+    /// (`--hero-locomotion`) Optional pre-evaluated 6-layer locomotion pose.
+    pub pose_override: Option<Arc<crate::pose_pool::BipPose>>,
 }
 
 impl Default for PlayerHeroInput {
     fn default() -> Self {
-        Self { feet: [0.0; 3], yaw: 0.0, speed: 0.0, walk_phase: 0.0, time: 0.0, dna_seed: 0, dna_preset: Some(0), look_target_world: None, speaking: 0.0, visible: false }
+        Self { feet: [0.0; 3], yaw: 0.0, speed: 0.0, walk_phase: 0.0, time: 0.0, dna_seed: 0, dna_preset: Some(0), look_target_world: None, speaking: 0.0, visible: false, pose_override: None }
     }
 }
 
 /// (`--npc-hero`) The camera and the air the live poses and the facial controller read.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct FeedContext {
     pub cam_pos: [f32; 3],
     pub ev100: f32,
@@ -1324,6 +1326,8 @@ struct PendingPerson {
     seated_steer_rad: f32,
     /// (`--player-dna`) its identity, when it is set.
     dna: Option<CitizenDna>,
+    /// (`--hero-locomotion`) optional pre-evaluated 6-layer locomotion pose.
+    pose_override: Option<Arc<crate::pose_pool::BipPose>>,
 }
 
 impl Feeder {
@@ -1385,6 +1389,7 @@ impl Feeder {
             seated_wheel_local: Some((wheel - seat) * (veh_scale / p_scale.max(0.2))),
             seated_steer_rad: steer,
             dna: None,
+            pose_override: None,
         });
     }
 
@@ -1408,7 +1413,7 @@ impl Feeder {
             nr
         });
         let citizen_key = dna.map(|d| d.seed).unwrap_or(p.dna_seed);
-        pending.push(PendingPerson { citizen_key, agent_index, rich, region_origin: [0.0, 0.0], seated_wheel_local: None, seated_steer_rad: 0.0, dna });
+        pending.push(PendingPerson { citizen_key, agent_index, rich, region_origin: [0.0, 0.0], seated_wheel_local: None, seated_steer_rad: 0.0, dna, pose_override: p.pose_override });
     }
 
     /// (`--npc-hero`) Pose the people within the live radius (seated drivers a little
@@ -1437,6 +1442,7 @@ impl Feeder {
                     wind_world: wind,
                     dna: p.dna,
                     emit_strands,
+                    pose_override: p.pose_override.as_deref(),
                 })
             })
             .collect();
@@ -1820,7 +1826,7 @@ impl Feeder {
                 if mo.any() && mo.styled() {
                     if let Some(ws) = self.walkers.get_mut(&key) {
                         ws.seen = frame.corridor_time;
-                        if mo.realistic_gait {
+                        if mo.realistic_gait || mo.npc_hero_gait {
                             let wk = crate::motion::walker_key(a.id);
                             let base_style = *ws.motion.style.get_or_insert_with(|| {
                                 mo.pick_style(w.pool, (a.speed as f64).clamp(0.85, 2.0), w.scale, false, &wk)
@@ -1840,6 +1846,8 @@ impl Feeder {
                                     pool: w.pool,
                                     walk_style: base_style,
                                     jog_style: Some(mo.pick_jog_style(&wk)),
+                                    run_style: Some(mo.pick_run_style(&wk)),
+                                    sprint_style: Some(mo.pick_sprint_style(&wk)),
                                     stand_clip,
                                     stand_phase,
                                     crouch_idle: None,
@@ -2298,7 +2306,7 @@ impl Feeder {
                                 rich_override = if nr.social_state == SocialState::StormOff || nr.activity_hint == NpcActivityHint::WalkAngry || nr.anger > 0.65 {
                                     mo.style_index("Angry").or_else(|| mo.style_index("Rushed"))
                                 } else if nr.activity_hint == NpcActivityHint::WalkRushed {
-                                    mo.style_index("Rushed")
+                                    mo.brisk_style.or_else(|| mo.style_index("Rushed"))
                                 } else {
                                     None
                                 };
@@ -2313,7 +2321,7 @@ impl Feeder {
                                     ws.motion.phone_style = false;
                                 }
                             }
-                            if mo.realistic_gait {
+                            if mo.realistic_gait || mo.npc_hero_gait {
                                 if a.speed > 0.05 {
                                     ws.motion.pace = a.speed as f64;
                                 }
@@ -2332,10 +2340,14 @@ impl Feeder {
                                     ws.motion.style = Some(st);
                                 }
                                 let walk_style = ws.motion.style.unwrap_or(0);
-                                let jog_style = if on_phone || carrying_non_phone_prop {
-                                    Some(walk_style)
+                                let (jog_style, run_style, sprint_style) = if on_phone || carrying_non_phone_prop {
+                                    (Some(walk_style), Some(walk_style), Some(walk_style))
                                 } else {
-                                    Some(mo.pick_jog_style(&wk))
+                                    (
+                                        Some(mo.pick_jog_style(&wk)),
+                                        Some(mo.pick_run_style(&wk)),
+                                        Some(mo.pick_sprint_style(&wk)),
+                                    )
                                 };
                                 let lout = ws.loco.step(
                                     mo,
@@ -2348,6 +2360,8 @@ impl Feeder {
                                         pool: w.pool,
                                         walk_style,
                                         jog_style,
+                                        run_style,
+                                        sprint_style,
                                         stand_clip: clip,
                                         stand_phase: clip_phase,
                                         crouch_idle: None,
@@ -2401,7 +2415,7 @@ impl Feeder {
                     // (`--npc-hero`) keyed on its citizen (stable across walking, driving and venues).
                     let citizen_key = rich.filter(|nr| nr.citizen_id != ID_NONE).map(|nr| u64::from(nr.citizen_id)).unwrap_or(((ri as u64) << 32) | u64::from(a.id));
                     let dna = rich.filter(|nr| nr.avatar_override != AVATAR_DEFAULT).and_then(|nr| lib.human_dna.as_ref()?.resolve_archetype(nr.avatar_override as usize));
-                    pending.push(PendingPerson { citizen_key, agent_index, rich: rich.copied(), region_origin: r.origin, seated_wheel_local: None, seated_steer_rad: 0.0, dna });
+                    pending.push(PendingPerson { citizen_key, agent_index, rich: rich.copied(), region_origin: r.origin, seated_wheel_local: None, seated_steer_rad: 0.0, dna, pose_override: None });
                 }
                 out.push(GpuAgent {
                     pos: [x as f32, y as f32, z as f32],
@@ -2454,7 +2468,7 @@ impl Feeder {
         // (`--npc-hero`) the live poses: the player among the people, then the pool.
         let mut posed: HashMap<usize, EvaluatedHero> = HashMap::new();
         if live {
-            if let Some(p) = self.context.player.filter(|p| p.visible) {
+            if let Some(p) = self.context.player.clone().filter(|p| p.visible) {
                 self.add_player(&lib, p, out, &mut pending);
             }
             if !pending.is_empty() {
@@ -2491,7 +2505,7 @@ impl Feeder {
         if self.cars.len() > 8 * out.len().max(64) {
             let t = frame.time;
             self.cars.retain(|_, c| t - c.time < 5.0);
-            if self.separate || lib.meta.motion.realistic_gait {
+            if self.separate || lib.meta.motion.realistic_gait || lib.meta.motion.npc_hero_gait {
                 // (`--crowd`, `--people-gait`) keep active walkers so models and eased locomotion state persist.
                 self.walkers.retain(|_, w| t - w.seen < 5.0);
             } else {
@@ -2946,6 +2960,8 @@ pub fn player_body_loco(
             pool: 0,
             walk_style: 0,
             jog_style: mo.jog_style,
+            run_style: mo.run_style,
+            sprint_style: mo.sprint_style,
             stand_clip,
             stand_phase,
             crouch_idle,

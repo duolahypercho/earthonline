@@ -47,6 +47,9 @@ pub const DEM: Set = Set { env: "EO_DEM_ROOT", dir: "dem" };
 /// (`--player-dna`) The unified digital-human pack's inputs and its generated
 /// identities, skins, wardrobe and strand grooms (`native/assets/human-dna-manifest.json`).
 pub const HUMAN_DNA: Set = Set { env: "EO_HUMAN_DNA_ROOT", dir: "human-dna" };
+/// (`--hero-locomotion`) Curated 60 fps continuous athletic locomotion captures
+/// for player motion matching (`native/assets/hero-motions-manifest.json`).
+pub const HERO_MOTIONS: Set = Set { env: "EO_HERO_MOTIONS_ROOT", dir: "hero-motions" };
 
 /// (`--npc-life` dogs) The owner's own dog sounds (`native/assets/animal-sounds-owner.json`):
 /// made with a sound generator whose terms forbid handing the clips out as
@@ -58,7 +61,7 @@ pub const HUMAN_DNA: Set = Set { env: "EO_HUMAN_DNA_ROOT", dir: "human-dna" };
 pub const ANIMAL_SFX: Set = Set { env: "EO_ANIMAL_SFX_ROOT", dir: "animal-sfx" };
 
 /// Every set, in the order `scripts/setup-assets.py` fills them.
-pub const ALL: [Set; 8] = [PEOPLE, PEOPLE_MOTIONS, PEOPLE_STYLES, CC0, AUDIO, SIGN_ART, DEM, HUMAN_DNA];
+pub const ALL: [Set; 9] = [PEOPLE, PEOPLE_MOTIONS, PEOPLE_STYLES, CC0, AUDIO, SIGN_ART, DEM, HUMAN_DNA, HERO_MOTIONS];
 
 static DEFAULT_ON: AtomicBool = AtomicBool::new(true);
 

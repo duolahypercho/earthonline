@@ -370,6 +370,8 @@ pub enum BakeSrc<'a> {
     /// A 100STYLE gait cycle, retargeted (`WALK_FRAMES + 1` stored, closed).
     Vehicle { standing: &'a RbClip, seated: &'a RbClip },
     Style { cycle: &'a StyleCycle },
+    /// (`--npc-hero-gait`) A HOLD 120 Hz Vicon NPC gait cycle (`WALK_FRAMES + 1` stored, closed).
+    HoldCycle { cycle: &'a crate::npc_gait::HoldNpcCycle },
 }
 
 /// a baked table and, per stretch, its lift and (walks) the
@@ -1267,6 +1269,9 @@ pub fn bake_list_all(
                 }
                 out
             }
+            BakeSrc::HoldCycle { cycle } => {
+                crate::npc_gait::bake_hold_cycle_for_skeleton(sk, cycle)?
+            }
             BakeSrc::Vehicle { standing, seated } => {
                 let mut stand = clip_pose_at(sk, standing, 1.0)?;
                 let lift = lift_of(sk, std::slice::from_ref(&stand));
@@ -1275,11 +1280,11 @@ pub fn bake_list_all(
             }
         };
         let retain_root = matches!(src, BakeSrc::Vehicle { .. }) || matches!(src, BakeSrc::Clip { role, .. } if role.edit.is_lounge());
-        let keep_steady = (steady || (realistic_gait && matches!(src, BakeSrc::Style { .. }))) && !retain_root;
+        let keep_steady = (steady || (realistic_gait && matches!(src, BakeSrc::Style { .. })) || matches!(src, BakeSrc::HoldCycle { .. })) && !retain_root;
         out.nods.push(if keep_steady { steady_head(sk, &mut frames) } else { None });
         let lift = if retain_root { 0.0 } else { lift_of(sk, &frames) };
         out.lifts.push(lift);
-        out.strides.push(if matches!(src, BakeSrc::Style { .. }) { stride_of(sk, &frames, lift) } else { None });
+        out.strides.push(if matches!(src, BakeSrc::Style { .. } | BakeSrc::HoldCycle { .. }) { stride_of(sk, &frames, lift) } else { None });
         for (p, r) in &frames {
             for k in 0..n {
                 let m = Mat4::from_translation(p[k] + Vec3::Y * lift) * Mat4::from_quat(r[k] * sk.rot[k].inverse()) * Mat4::from_translation(-sk.pos[k]);

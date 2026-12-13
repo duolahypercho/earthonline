@@ -172,6 +172,9 @@ pub struct PlayGlobals {
     people_motion: Option<bool>,
     people_idles: Option<bool>,
     people_gait: Option<bool>,
+    hero_locomotion: Option<bool>,
+    npc_hero_gait: Option<bool>,
+    hero_motions_cache: Option<bool>,
     // (the blind review of 2026-12-05) switches read by their own crates
     kit_relief: Option<bool>,
     night_light: Option<bool>,
@@ -281,6 +284,9 @@ impl PlayGlobals {
         if let Some(v) = self.people_motion { eo_agents::motion::set_steady_heads(v); }
         if let Some(v) = self.people_idles { eo_agents::motion::set_more_idles(v); }
         if let Some(v) = self.people_gait { eo_agents::motion::set_realistic_gait(v); }
+        if let Some(v) = self.hero_locomotion { eo_agents::hero_locomotion::set_enabled(v); }
+        if let Some(v) = self.npc_hero_gait { eo_agents::npc_gait::set_enabled(v); }
+        if let Some(v) = self.hero_motions_cache { eo_agents::cmu_retarget::set_cache_enabled(v); }
         if let Some(v) = self.kit_relief { eo_kit::relief::set_enabled(v); }
         if let Some(v) = self.night_light { eo_sky::night::set_night_light(v); }
         if let Some(v) = self.window_glass { eo_render::hybrid_rooms::set_window_glass(v); }
@@ -1189,6 +1195,11 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--no-people-idles" => g.people_idles = Some(false),
             "--people-gait" => g.people_gait = Some(true),
             "--no-people-gait" => g.people_gait = Some(false),
+            "--hero-locomotion" => g.hero_locomotion = Some(true),
+            "--no-hero-locomotion" => g.hero_locomotion = Some(false),
+            "--npc-hero-gait" => g.npc_hero_gait = Some(true),
+            "--no-npc-hero-gait" => g.npc_hero_gait = Some(false),
+            "--no-hero-motions-cache" => g.hero_motions_cache = Some(false),
             "--facade-glass" | "--no-facade-glass" | "--far-facades" | "--no-far-facades" | "--facade-weather" | "--no-facade-weather"
             | "--canyon-glass" | "--no-canyon-glass" | "--far-relief" | "--no-far-relief" | "--facade-patina" | "--no-facade-patina" | "--drip-grime" | "--no-drip-grime"
             | "--window-depth" | "--no-window-depth" | "--room-atlas" | "--no-room-atlas"
@@ -2328,7 +2339,7 @@ fn bench(args: &Args, opts: &PlayOpts, process_start: Instant) -> Result<()> {
     if let (Some(r), Some(segments)) = (&replay, &opts.segments) {
         anyhow::ensure!(segments.len() == 1 && segments[0] == r.route, "--segments must match the recorded route {}", r.route);
     }
-    for name in ["walk_player", "drive_player", "keyboard_drive", "car_access", "pedestrian_crossing", "boat_access", "boat_board", "fishing_board", "fishing_helm", "sail_helm", "npc_driver", "cabins_empty", "cabins_one", "cabins_eight", "bicycle_mount", "bicycle_ride", "van_kerb", "fishing_dock", "npc_turn", "house_walk_in"] {
+    for name in ["walk_player", "drive_player", "keyboard_drive", "car_access", "pedestrian_crossing", "boat_access", "boat_board", "fishing_board", "fishing_helm", "sail_helm", "npc_driver", "cabins_empty", "cabins_one", "cabins_eight", "bicycle_mount", "bicycle_ride", "van_kerb", "fishing_dock", "npc_turn", "house_walk_in", "hero_showcase", "npc_gait_showcase"] {
         if replay.as_ref().is_some_and(|r| r.route != name) { continue; }
         let keyboard_drive = name == "keyboard_drive";
         let mut handling = handling_bench::HandlingRun::default();
@@ -2339,6 +2350,10 @@ fn bench(args: &Args, opts: &PlayOpts, process_start: Instant) -> Result<()> {
         let crossing = name == "pedestrian_crossing";
         // (`--enterable-houses`) walk up a stucco row's stair porch on 37th Avenue and in through its front door
         let walk_in = name == "house_walk_in";
+        // Opt-in multi-angle locomotion lookdev showcase (walk -> run -> sprint curve -> 180° pivot -> stop -> idle)
+        let hero_showcase = name == "hero_showcase";
+        // Opt-in 8-archetype NPC locomotion parade (frames 0..180: 4 distinct walk types; frames 180..360: 4 distinct run types)
+        let npc_gait_showcase = name == "npc_gait_showcase";
         let boat_gate = matches!(name, "boat_board" | "fishing_board");
         let boat_access = matches!(name, "boat_access" | "fishing_helm" | "sail_helm") || boat_gate || dock_to_helm;
         let boat_motor = match name {
@@ -2356,7 +2371,7 @@ fn bench(args: &Args, opts: &PlayOpts, process_start: Instant) -> Result<()> {
             if !only.iter().any(|s| s == name) {
                 continue;
             }
-        } else if replay.is_none() && (fixed_view || keyboard_drive || walk_in) {
+        } else if replay.is_none() && (fixed_view || keyboard_drive || walk_in || hero_showcase || npc_gait_showcase) {
             continue;
         }
         let walk_entry = if walk_in {
@@ -2380,7 +2395,7 @@ fn bench(args: &Args, opts: &PlayOpts, process_start: Instant) -> Result<()> {
         // Start far enough before the steepest stretch that the path crosses
         // several blocks on the level and then climbs it.
         let lead = if driving { 500.0 } else { 450.0 };
-        let frames = replay.as_ref().map(|r| r.frames.len()).or(opts.frames).unwrap_or(if keyboard_drive { 390 } else if crossing { 180 } else if access_path { ACCESS_FRAMES } else if walk_in { 1500 } else if dock_to_helm { 420 } else if boat_access || npc_turn { 150 } else if npc_driver { 90 } else if bicycle_ride { bicycle_bench::FRAMES } else if bicycle_mount { 220 } else if driving { 3600 } else { 7200 });
+        let frames = replay.as_ref().map(|r| r.frames.len()).or(opts.frames).unwrap_or(if keyboard_drive { 390 } else if hero_showcase || npc_gait_showcase { 360 } else if crossing { 180 } else if access_path { ACCESS_FRAMES } else if walk_in { 1500 } else if dock_to_helm { 420 } else if boat_access || npc_turn { 150 } else if npc_driver { 90 } else if bicycle_ride { bicycle_bench::FRAMES } else if bicycle_mount { 220 } else if driving { 3600 } else { 7200 });
         let cabin_timer = cabin_count.and_then(|_| boarding_bench::CabinTimer::new(&gpu_state.as_ref()?.0, frames));
         let path = from_arc(&path, (steep_s - lead).max(0.0));
         let (mut cw, _door) = collision_world(&world, opts.collision_threads, args.landmark_access)?;
@@ -2673,6 +2688,32 @@ fn bench(args: &Args, opts: &PlayOpts, process_start: Instant) -> Result<()> {
                     let wait = i < 30 || kit_doors.as_ref().is_some_and(|d| d.swinging()) || inside_at.is_some();
                     StepInput { move_y: if wait { 0.0 } else { 1.0 }, ..Default::default() }
                 }
+            } else if npc_gait_showcase {
+                StepInput::default()
+            } else if hero_showcase {
+                // Multi-regime locomotion showcase:
+                //   0..95  : steady city walk (1.6 m/s)
+                //  95..170 : walk -> jog -> full run (5.6 m/s)
+                // 170..240 : full sprint (7.4 m/s) + gentle left arc
+                // 240..295 : sharp 180° plant-and-cut pivot reversal
+                // 295..360 : hard braking stop -> settled idle
+                if i < 95 {
+                    player.yaw = yaw0;
+                    StepInput { move_y: 1.0, sprint: false, ..Default::default() }
+                } else if i < 170 {
+                    player.yaw = yaw0;
+                    StepInput { move_y: 1.0, sprint: true, ..Default::default() }
+                } else if i < 240 {
+                    let t_arc = (i - 170) as f64 * dt;
+                    player.yaw = yaw0 - (t_arc * 0.24).min(0.26);
+                    StepInput { move_y: 1.0, sprint: true, ..Default::default() }
+                } else if i < 295 {
+                    player.yaw = yaw0;
+                    StepInput { move_y: -1.0, sprint: true, ..Default::default() }
+                } else {
+                    player.yaw = yaw0 + std::f64::consts::PI;
+                    StepInput::default()
+                }
             } else if driving {
                 drive_pilot.input(&player, &cw)
             } else {
@@ -2822,6 +2863,73 @@ fn bench(args: &Args, opts: &PlayOpts, process_start: Instant) -> Result<()> {
                 } else if walk_in {
                     // (`house_walk_in`) the fixed camera at the porch until the body is in, then the player's own
                     if inside_at.is_some() { to_camera(&view, aspect, args.far) } else { first.clone() }
+                } else if npc_gait_showcase {
+                    // 4-lane side-by-side NPC gait parade down the sunlit street:
+                    //   0..180  (3.0 s): 4 distinct NPC Walking Types (Stroll, Everyday, Confident, Brisk)
+                    // 180..360  (3.0 s): 4 distinct NPC Running Types (Easy Jog, Tempo Jog, Urgent Run, Full Sprint)
+                    let is_run_half = i >= 180;
+                    let t_half = (if is_run_half { i - 180 } else { i }) as f64 * dt;
+                    let t_rel = t_half - 1.5;
+                    let cam_speed = if is_run_half { 3.90 } else { 1.36 };
+                    let fwd_dir = DVec3::new(yaw0.sin(), 0.0, yaw0.cos());
+                    let right_dir = DVec3::new(-yaw0.cos(), 0.0, yaw0.sin());
+                    let center_xz = start + fwd_dir * (18.0 + t_rel * cam_speed);
+                    let center_y = cw.surface_y(center_xz.x, center_xz.z);
+                    let center = DVec3::new(center_xz.x, center_y, center_xz.z);
+                    // Street-side 3/4 front-side tracking camera kept cleanly inside the open roadway
+                    // (zero sidewalk trees/hydrants ever entering the frame across all 360 frames).
+                    let (dist_fwd, dist_side, elev) = if is_run_half {
+                        (6.1, -3.6, 1.92)
+                    } else {
+                        (4.9, -3.2, 1.66)
+                    };
+                    let eye = center + fwd_dir * dist_fwd + right_dir * dist_side + DVec3::Y * elev;
+                    let target = center + DVec3::Y * 0.95;
+                    let cfwd = (target - eye).normalize_or(DVec3::Z);
+                    let cyaw = cfwd.x.atan2(-cfwd.z) as f32;
+                    let cpitch = cfwd.y.clamp(-1.0, 1.0).asin() as f32;
+                    Camera {
+                        fov_y_deg: 46.0,
+                        far: args.far,
+                        ..Camera::new(Vec3::new(eye.x as f32, eye.y as f32, eye.z as f32), cyaw, cpitch, aspect)
+                    }
+                } else if hero_showcase {
+                    // Multi-angle lookdev camera tracking the character cleanly from 3/4 side profile,
+                    // 3/4 front-side, rear chase, pivot flank, and settled front close-up.
+                    let feet_d = player.drawn_feet();
+                    let (cam_yaw_off, dist, elev, look_y) = if i < 95 {
+                        // Steady walk: low 3/4 side-rear profile (clear stride, arm swing, toe-off)
+                        (62.0f64.to_radians(), 2.85, 1.08, 0.96)
+                    } else if i < 170 {
+                        // Acceleration walk -> jog -> run: smooth sweep into 3/4 front-side profile
+                        let u = (i - 95) as f64 / 75.0;
+                        let u = u * u * (3.0 - 2.0 * u);
+                        ((62.0 + 54.0 * u).to_radians(), 2.85 + 0.25 * u, 1.08 + 0.08 * u, 0.98)
+                    } else if i < 240 {
+                        // Sprint + curve bank: crisp 3/4 rear-side chase
+                        (34.0f64.to_radians(), 3.25, 1.32, 1.02)
+                    } else if i < 295 {
+                        // 180° plant-and-cut pivot: side flank view
+                        (80.0f64.to_radians(), 3.10, 1.22, 0.98)
+                    } else {
+                        // Braking stop -> settled idle: 3/4 front-side close-up
+                        let u = ((i - 295) as f64 / 45.0).clamp(0.0, 1.0);
+                        let u = u * u * (3.0 - 2.0 * u);
+                        ((80.0 - 110.0 * u).to_radians(), 3.10 - 0.55 * u, 1.22 - 0.06 * u, 1.02)
+                    };
+                    let base_yaw = if i >= 170 && i < 240 { player.facing_yaw } else { yaw0 };
+                    let ang = base_yaw + cam_yaw_off;
+                    // Eye stands at (-sin(ang), +elev, -cos(ang)) * dist from character feet.
+                    let eye = DVec3::new(feet_d.x - ang.sin() * dist, feet_d.y + elev, feet_d.z - ang.cos() * dist);
+                    let target = DVec3::new(feet_d.x, feet_d.y + look_y, feet_d.z);
+                    let fwd = (target - eye).normalize_or(DVec3::Z);
+                    let cyaw = fwd.x.atan2(-fwd.z) as f32;
+                    let cpitch = fwd.y.clamp(-1.0, 1.0).asin() as f32;
+                    Camera {
+                        fov_y_deg: 46.0,
+                        far: args.far,
+                        ..Camera::new(Vec3::new(eye.x as f32, eye.y as f32, eye.z as f32), cyaw, cpitch, aspect)
+                    }
                 } else if fixed_view { first.clone() } else { to_camera(&view, aspect, args.far) };
                 if walk_in && inside_at.is_some() && kit_doors.as_ref().is_some_and(|d| d.room_at(pos)) {
                     in_room_frames += 1;
@@ -2863,8 +2971,112 @@ fn bench(args: &Args, opts: &PlayOpts, process_start: Instant) -> Result<()> {
                         let stage = usize::from(i >= ACCESS_EXIT);
                         max_door[stage] = max_door[stage].max(fraction);
                     }
-                    let body_visible = !npc_driver && (access_path || bicycle_mount || crossing || (walk_in && inside_at.is_none()) || view.body_visible || boat_access && (args.vehicle_occupants || player.mode == Mode::OnFoot));
+                    let body_visible = !npc_driver && !npc_gait_showcase && (access_path || bicycle_mount || crossing || (walk_in && inside_at.is_none()) || view.body_visible || boat_access && (args.vehicle_occupants || player.mode == Mode::OnFoot));
                     rt.set_player_entry(&mut visual, &player, &cw, body_visible, dt, transfer.as_ref(), boarding.as_ref());
+                    if npc_gait_showcase && let Some(lib) = rt.lib.as_deref() {
+                        // Spawn 4 distinct full-body NPCs (2 men + 2 women with visible legs & shoes)
+                        // moving in parallel lanes along the sunlit street at their exact natural
+                        // speeds, passing abreast at the midpoint of each 3-second act.
+                        let mo = &lib.meta.motion;
+                        let is_run_half = i >= 180;
+                        let t_half = (if is_run_half { i - 180 } else { i }) as f64 * dt;
+                        let t_rel = t_half - 1.5;
+                        let cam_speed = if is_run_half { 3.90 } else { 1.36 };
+                        let names: [&str; 4] = if is_run_half {
+                            eo_agents::npc_gait::NPC_RUN_NAMES
+                        } else {
+                            eo_agents::npc_gait::NPC_WALK_NAMES
+                        };
+                        let lanes: [f64; 4] = if is_run_half {
+                            [-2.4, -0.8, 0.8, 2.4]
+                        } else {
+                            [-2.1, -0.7, 0.7, 2.1]
+                        };
+                        let fwd_dir = DVec3::new(yaw0.sin(), 0.0, yaw0.cos());
+                        let right_dir = DVec3::new(-yaw0.cos(), 0.0, yaw0.sin());
+                        let center_xz = start + fwd_dir * (18.0 + t_rel * cam_speed);
+                        let center_y = cw.surface_y(center_xz.x, center_xz.z);
+                        // Keep traffic & parked cars clear of our 4-lane street showcase corridor.
+                        rt.hide_near = vec![([center_xz.x as f32, center_y as f32, center_xz.z as f32], 18.0)];
+                        rt.parked.retain(|a| (a.pos[0] - center_xz.x as f32).hypot(a.pos[2] - center_xz.z as f32) >= 20.5);
+                        let scale = eo_data::groundscale::people() as f32;
+                        let n_people = lib.meta.people_models.len().max(1);
+                        // Pick 2 men + 2 women in pants/casual attire (skip floor-length robes/skirts
+                        // so every knee, ankle, and shoe contact is 100% clearly visible!).
+                        let model_name_of = |p: usize| -> &str {
+                            lib.meta
+                                .people_models
+                                .get(p)
+                                .and_then(|&m| lib.meta.model_names.get(m as usize))
+                                .map(String::as_str)
+                                .unwrap_or("")
+                        };
+                        let visible_legs = |p: usize| -> bool {
+                            let s = model_name_of(p).to_ascii_lowercase();
+                            !s.contains("middle_eastern") && !s.contains("abaya") && !s.contains("dress") && !s.contains("business_01")
+                        };
+                        let men: Vec<usize> = (0..n_people)
+                            .filter(|&p| {
+                                let s = model_name_of(p).to_ascii_lowercase();
+                                s.contains("male") && !s.contains("female") && visible_legs(p)
+                            })
+                            .collect();
+                        let women: Vec<usize> = (0..n_people)
+                            .filter(|&p| {
+                                let s = model_name_of(p).to_ascii_lowercase();
+                                s.contains("female") && visible_legs(p)
+                            })
+                            .collect();
+                        let pick_from = |v: &[usize], k: usize, fb: usize| -> usize {
+                            if v.is_empty() { fb % n_people } else { v[k % v.len()] }
+                        };
+                        let avatar_picks: [usize; 4] = [
+                            pick_from(&men, 0, 0),
+                            pick_from(&women, 3, 1),
+                            pick_from(&men, 2, 2),
+                            pick_from(&women, 0, 3),
+                        ];
+                        let q_yaw = glam::Quat::from_rotation_y(yaw0 as f32).to_array();
+                        for lane_idx in 0..4usize {
+                            let pool = avatar_picks[lane_idx];
+                            let model = lib.meta.people_models[pool];
+                            let style_idx = mo
+                                .style_index(names[lane_idx])
+                                .unwrap_or(lane_idx.min(mo.styles.len().saturating_sub(1)));
+                            let [stride_m, nat_speed] = mo.walk_of(pool, style_idx);
+                            let spd = (nat_speed as f64 * scale as f64).max(0.7);
+                            let stride = (stride_m as f64 * scale as f64).max(0.5);
+                            let along = 18.0 + t_rel * spd;
+                            let p_xz = start + fwd_dir * along + right_dir * lanes[lane_idx];
+                            let py = cw.surface_y(p_xz.x, p_xz.z);
+                            let phase = ((t_half * spd / stride) + lane_idx as f64 * 0.23).rem_euclid(1.0);
+                            let anim = mo.walk_anim(style_idx, phase);
+                            rt.extras.push(eo_agents::GpuAgent {
+                                pos: [p_xz.x as f32, py as f32, p_xz.z as f32],
+                                model,
+                                rot: q_yaw,
+                                color: 0xffffffff,
+                                flags: 0,
+                                anim,
+                                steer: eo_agents::locomotion::encode_blend(1.0),
+                                speed: spd as f32,
+                                scale,
+                                clip_phase: 0.0,
+                                clip: eo_agents::CLIP_IDLE,
+                            });
+                        }
+                        if i == 0 || i == 180 {
+                            let label = if is_run_half { "RUN" } else { "WALK" };
+                            let desc: Vec<String> = (0..4)
+                                .map(|k| {
+                                    let si = mo.style_index(names[k]).unwrap_or(0);
+                                    let [st, sp] = mo.walk_of(avatar_picks[k], si);
+                                    format!("L{}={}({}:{:.2}m/s,stride={:.2}m)", k + 1, names[k], model_name_of(avatar_picks[k]), sp, st)
+                                })
+                                .collect();
+                            println!("npc_gait_showcase [{label}]: {}", desc.join(" | "));
+                        }
+                    }
                     if bicycle_ride && player.bicycle_rider().is_some_and(|r| r.mount_fraction >= 1.0) {
                         ride.contacts(rt.lib.as_deref().context("bicycle_ride needs the rider library")?, &rt.extras, &rt.test_rows)?;
                     }
