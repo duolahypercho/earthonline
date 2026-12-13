@@ -148,12 +148,25 @@ mod tests {
 
                 let props = crate::props::prop_draw_source();
                 assert!(props.contains("const SF_AGED_SIGNS: bool = true;"));
+                assert!(props.contains("const SF_OPTICS_PBR: bool = false;"), "SF_OPTICS_PBR must fold false in props");
                 assert!(!props.contains("let op_ndev ="), "OPTICS_PBR must strip from props for Metal IR safety");
                 validate_msl("props-aged-signs-on", &props);
 
                 let props_base = crate::look::props_city_base_source();
+                assert!(props_base.contains("const SF_OPTICS_PBR: bool = false;"), "SF_OPTICS_PBR must fold false in props base");
                 assert!(!props_base.contains("let op_ndev ="), "OPTICS_PBR must strip from props/agents base for Metal IR safety");
+
+                let agents_city = crate::look::city_shader_source_variant_probes(
+                    crate::ambient::ShaderLevels::Full,
+                    crate::look::ShadowLevels::Full,
+                    false,
+                );
+                assert!(agents_city.contains("const SF_OPTICS_PBR: bool = false;"), "SF_OPTICS_PBR must fold false in agents city base");
+                assert!(!agents_city.contains("let op_ndev ="), "OPTICS_PBR must strip from agents for Metal IR safety & rim-light parity");
+                validate_msl("agents-city-optics-pbr-stripped", &agents_city);
+
                 let far = crate::look::city_shader_source_far();
+                assert!(far.contains("const SF_OPTICS_PBR: bool = false;"), "SF_OPTICS_PBR must fold false in far hlod");
                 assert!(!far.contains("let op_ndev ="), "OPTICS_PBR must strip from far hlod for Metal IR safety");
                 validate_msl("far-optics-pbr-stripped", &far);
             });

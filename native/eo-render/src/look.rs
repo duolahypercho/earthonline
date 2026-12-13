@@ -1752,6 +1752,7 @@ pub fn city_shader_source_far() -> String {
             "SF_LAMP_STREAKS",
             "SF_SCREEN_REFLECT",
             "SF_INTERIOR_VOLUMES",
+            "SF_OPTICS_PBR",
             "LK_INTERIOR_PBR",
             "LK_GLASS_COAT",
             "LK_STREAKS",
@@ -1821,6 +1822,7 @@ pub fn city_shader_source_wire() -> String {
             "SF_WET_RELIEF",
             "SF_LAMP_STREAKS",
             "SF_INTERIOR_VOLUMES",
+            "SF_OPTICS_PBR",
             "LK_INTERIOR_PBR",
             "LK_GLASS_COAT",
             "LK_STREAKS",
@@ -4208,6 +4210,7 @@ pub fn props_city_source(src: String) -> String {
             "SF_MOTION_BLUR",
             "SF_BLOOM_KARIS",
             "SF_INTERIOR_VOLUMES",
+            "SF_OPTICS_PBR",
         ],
     )
 }
@@ -4516,6 +4519,7 @@ fn city_shader_source_variant_ex(ambient: crate::ambient::ShaderLevels, shadow: 
                 "SF_MOTION_BLUR",
                 "SF_BLOOM_KARIS",
                 "SF_GLOBAL_PATINA",
+                "SF_OPTICS_PBR",
                 "CC0_WORLD_DECALS",
             ],
         );
@@ -4578,6 +4582,7 @@ fn city_shader_source_variant_ex(ambient: crate::ambient::ShaderLevels, shadow: 
             "SF_BLOOM_KARIS",
             "SF_INTERIOR_VOLUMES",
             "SF_GLOBAL_PATINA",
+            "SF_OPTICS_PBR",
             "GL_ENCLOSURE",
             "GL_DECK_ON",
             "CC0_WORLD_DECALS",

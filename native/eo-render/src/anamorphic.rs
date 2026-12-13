@@ -9,9 +9,9 @@
 //!    specular glints with wavelength-dependent dispersion and subtle coated cyan-silver
 //!    tail tinting that preserves the source's true linear chromaticity at the core.
 //! 2. **High-luminance specular & practical horizontal streak** (`cam_anamorphic_bloom`):
-//!    4 symmetric horizontal bilinear pairs on the post-TAA HDR `bloom_tex` strictly gated
-//!    above exposed white (`ANAM_BLOOM_KNEE`), catching bright neon tubes, chrome glints,
-//!    and wet-pavement speculars without smearing flat sunlit masonry or skies.
+//!    8 dense overlapping symmetric horizontal bilinear pairs on the post-TAA HDR `bloom_tex`
+//!    (steps `<= 9.5 px` at 1080p, strictly inside half-res bloom tent support to prevent ghost
+//!    beading on compact glints/taillights) gated above `ANAM_BLOOM_KNEE`.
 //! 3. **Solar cylindrical streak & 2:1 elliptical ghosts** (`cam_anamorphic_sun`): gated
 //!    strictly by the visible solar disc energy (`cam_state.sun_e`, zero when occluded).
 //! 4. **Cylindrical lateral dispersion** in `cam_lens`: subtle horizontal-dominant edge
@@ -49,10 +49,15 @@ pub const ANAM_COAT_MIX: f64 = 0.34;
 pub const ANAM_BLOOM_KNEE: [f64; 2] = [0.055, 0.22];
 /// Continuous HDR bloom horizontal streak gain (exposed linear units, compensating `CAM_BLOOM_MIST`).
 pub const ANAM_BLOOM_GAIN: f64 = 1.15;
-/// Symmetric horizontal tap offsets (px at 1080p) into the already-resident HDR bloom texture.
-pub const ANAM_BLOOM_TAPS_PX: [f64; 4] = [14.0, 34.0, 68.0, 118.0];
-/// Weights for the 4 symmetric horizontal bloom tap pairs (sum to 1.0 across both sides).
-pub const ANAM_BLOOM_WEIGHTS: [f64; 4] = [0.21, 0.145, 0.095, 0.05];
+/// Dense overlapping symmetric horizontal tap offsets (px at 1080p) into the half-res HDR bloom
+/// texture (`steps <= 9.5 px`, strictly inside bloom level-0 tent FWHM so compact headlights,
+/// taillights, and chrome glints form a smooth continuous streak with zero ghost beading).
+pub const ANAM_BLOOM_TAPS_A: [f64; 4] = [3.5, 8.0, 13.0, 19.0];
+pub const ANAM_BLOOM_TAPS_B: [f64; 4] = [26.0, 34.0, 43.0, 52.5];
+/// Normalized Gaussian-exponential weights for the 8 symmetric horizontal pairs (sum to 0.500 per
+/// side = 1.000 total across left + right).
+pub const ANAM_BLOOM_WEIGHTS_A: [f64; 4] = [0.137, 0.109, 0.085, 0.063];
+pub const ANAM_BLOOM_WEIGHTS_B: [f64; 4] = [0.045, 0.030, 0.019, 0.012];
 
 /// Solar horizontal cylindrical streak gain (scaled by `cam_state.sun_e` and `cine.cam2.y`).
 pub const ANAM_SUN_GAIN: f64 = 0.22;
@@ -128,8 +133,10 @@ const ANAM_COAT_TINT: vec3<f32> = vec3<f32>({}, {}, {});\n\
 const ANAM_COAT_MIX: f32 = {};\n\
 const ANAM_BLOOM_KNEE: vec2<f32> = vec2<f32>({}, {});\n\
 const ANAM_BLOOM_GAIN: f32 = {};\n\
-const ANAM_BLOOM_TAPS_PX: vec4<f32> = vec4<f32>({}, {}, {}, {});\n\
-const ANAM_BLOOM_WEIGHTS: vec4<f32> = vec4<f32>({}, {}, {}, {});\n\
+const ANAM_BLOOM_TAPS_A: vec4<f32> = vec4<f32>({}, {}, {}, {});\n\
+const ANAM_BLOOM_TAPS_B: vec4<f32> = vec4<f32>({}, {}, {}, {});\n\
+const ANAM_BLOOM_WEIGHTS_A: vec4<f32> = vec4<f32>({}, {}, {}, {});\n\
+const ANAM_BLOOM_WEIGHTS_B: vec4<f32> = vec4<f32>({}, {}, {}, {});\n\
 const ANAM_SUN_GAIN: f32 = {};\n\
 const ANAM_SUN_LEN_PX: f32 = {};\n\
 const ANAM_SUN_WIDTH_PX: f32 = {};\n\
@@ -153,14 +160,22 @@ const ANAM_MAX_ADD: f32 = {};\n",
         f(ANAM_BLOOM_KNEE[0]),
         f(ANAM_BLOOM_KNEE[1]),
         f(ANAM_BLOOM_GAIN),
-        f(ANAM_BLOOM_TAPS_PX[0]),
-        f(ANAM_BLOOM_TAPS_PX[1]),
-        f(ANAM_BLOOM_TAPS_PX[2]),
-        f(ANAM_BLOOM_TAPS_PX[3]),
-        f(ANAM_BLOOM_WEIGHTS[0]),
-        f(ANAM_BLOOM_WEIGHTS[1]),
-        f(ANAM_BLOOM_WEIGHTS[2]),
-        f(ANAM_BLOOM_WEIGHTS[3]),
+        f(ANAM_BLOOM_TAPS_A[0]),
+        f(ANAM_BLOOM_TAPS_A[1]),
+        f(ANAM_BLOOM_TAPS_A[2]),
+        f(ANAM_BLOOM_TAPS_A[3]),
+        f(ANAM_BLOOM_TAPS_B[0]),
+        f(ANAM_BLOOM_TAPS_B[1]),
+        f(ANAM_BLOOM_TAPS_B[2]),
+        f(ANAM_BLOOM_TAPS_B[3]),
+        f(ANAM_BLOOM_WEIGHTS_A[0]),
+        f(ANAM_BLOOM_WEIGHTS_A[1]),
+        f(ANAM_BLOOM_WEIGHTS_A[2]),
+        f(ANAM_BLOOM_WEIGHTS_A[3]),
+        f(ANAM_BLOOM_WEIGHTS_B[0]),
+        f(ANAM_BLOOM_WEIGHTS_B[1]),
+        f(ANAM_BLOOM_WEIGHTS_B[2]),
+        f(ANAM_BLOOM_WEIGHTS_B[3]),
         f(ANAM_SUN_GAIN),
         f(ANAM_SUN_LEN_PX),
         f(ANAM_SUN_WIDTH_PX),
@@ -202,6 +217,22 @@ mod tests {
         for v in c0.iter().chain(&c20).chain(&c60).chain(&red) {
             assert!(v.is_finite() && *v >= 0.0 && *v <= ANAM_MAX_ADD);
         }
+    }
+
+    #[test]
+    fn bloom_taps_overlap_continuously_and_sum_to_unit_weight() {
+        let taps: Vec<f64> = ANAM_BLOOM_TAPS_A.into_iter().chain(ANAM_BLOOM_TAPS_B).collect();
+        let wts: Vec<f64> = ANAM_BLOOM_WEIGHTS_A.into_iter().chain(ANAM_BLOOM_WEIGHTS_B).collect();
+        assert!(taps[0] <= 4.0, "innermost tap blends seamlessly from core");
+        for w in taps.windows(2) {
+            let gap = w[1] - w[0];
+            assert!(gap > 0.0 && gap <= 10.0, "adjacent bloom taps must overlap inside tent FWHM (gap={gap})");
+        }
+        for w in wts.windows(2) {
+            assert!(w[0] > w[1] && w[1] > 0.0, "bloom tap weights must strictly decay");
+        }
+        let sum_both = 2.0 * wts.iter().sum::<f64>();
+        assert!((sum_both - 1.0).abs() < 1e-9, "symmetric weights must sum to 1.0, got {sum_both}");
     }
 
     #[test]

@@ -1093,7 +1093,8 @@ fn cine_camera(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
             xo = xo + cam_spikes(pos, dims) * wbg;
         }
         if (SF_CAM_ANAMORPHIC) {
-            xo = xo + cam_anamorphic(pos, pos / dims, dims, e0 * cam_state.gain) * (wbg * vig);
+            let g_anam = select(1.0, clamp(cam_state.gain, 0.0625, 16.0), cam_state.init > 0.5 && cam_state.gain > 0.0 && cam_state.gain == cam_state.gain);
+            xo = xo + cam_anamorphic(pos, pos / dims, dims, e0 * g_anam) * (wbg * vig);
         }
         if (SF_SENSOR_NOISE) {
             // (`--sensor-noise`) the sensor records the light the lens forms, with its noise.
@@ -1144,7 +1145,8 @@ fn cine_camera(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
 // sf:end
         // (`--anamorphic-lens`, post-TAA scene-linear HDR pre-tonemap) cylindrical horizontal streaks & ghosts.
         if (SF_CAM_ANAMORPHIC) {
-            x = x + cam_anamorphic(pos, pos / dims, dims, e0 * cam_state.gain) * (wbg * vig);
+            let g_anam = select(1.0, clamp(cam_state.gain, 0.0625, 16.0), cam_state.init > 0.5 && cam_state.gain > 0.0 && cam_state.gain == cam_state.gain);
+            x = x + cam_anamorphic(pos, pos / dims, dims, e0 * g_anam) * (wbg * vig);
         }
         if (SF_CINEMATIC_SHADERS || SF_GAME_CINEMATIC) {
             x = cam_filmic_finish(x);

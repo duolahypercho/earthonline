@@ -922,7 +922,11 @@ fn sp_slabs(s: ptr<function, Surface>, world: vec3<f32>, rel: vec3<f32>, kd: f32
         let j_soak = (1.0 - smoothstep(0.004, 0.020 + fw * 0.65, dj)) * (1.0 - smoothstep(0.05, 0.24, fw)) * j_var;
         (*s).albedo = (*s).albedo * (1.0 - 0.22 * j_soak * ww_ramp);
         (*s).ao = (*s).ao * (1.0 - 0.24 * j_soak * ww_ramp);
-        sp_pond_water = max(sp_pond_water, -0.05);
+        // Only suppress default `sky_w2_puddle` when `--photoreal` is active (its `draw.wgsl`
+        // coastal-rain block replaces sidewalk puddles; standalone `--optics-pbr` keeps them).
+        if (SF_PHOTOREAL) {
+            sp_pond_water = max(sp_pond_water, -0.05);
+        }
     }
 // sf:end
     if (SF_WALK_RELIEF) {

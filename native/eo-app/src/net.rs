@@ -131,6 +131,7 @@ pub fn intercept(process_start: Instant) -> Option<Result<()>> {
             eo_agents::motion::set_realistic_gait(v);
         }
         crate::props::ground_plants::apply(&args);
+        eo_render::optics_pbr::set_from_args(&raw);
         Ok((args, o))
     }).and_then(|(args, o)| match o.mode {
         Mode2::Window => window::run(&args, &o, process_start),
@@ -298,6 +299,12 @@ pub(crate) fn parse_connect_for_test(raw: &[String]) -> Result<()> {
     parse(raw).map(|_| ())
 }
 
+/// (tests) The parsed `Args` for `--connect`, without side-effecting runtime globals.
+#[cfg(test)]
+pub(crate) fn parse_args_for_test(raw: &[String]) -> Result<Args> {
+    parse(raw).map(|(a, _)| a)
+}
+
 /// Whether `--connect`'s parser takes `name` (`--switch-census`).
 pub(crate) fn census_parse(name: &str) -> Result<()> {
     parse(&["--connect".to_string(), "local".to_string(), name.to_string()]).map(|_| ())
@@ -402,8 +409,9 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             "--lawn-kinds" | "--no-lawn-kinds" => {}
             "--lawn-photoreal" | "--no-lawn-photoreal" => {}
             "--foliage-photoreal" | "--no-foliage-photoreal" => {}
-            "--optics-pbr" | "--no-optics-pbr" => {}
-            "--anamorphic-lens" | "--no-anamorphic-lens" => {}
+            "--optics-pbr" | "--no-optics-pbr" => {} // applied at startup in net::intercept
+            "--anamorphic-lens" => a.look.sky.cam_bits |= eo_render::cine_post::CAM_BIT_ANAMORPHIC,
+            "--no-anamorphic-lens" => a.look.sky.cam_bits &= !eo_render::cine_post::CAM_BIT_ANAMORPHIC,
             "--volumetric-clouds" => a.look.sky.volumetric_clouds = true,
             "--no-volumetric-clouds" => a.look.sky.volumetric_clouds = false,
             "--weather-fx" => a.look.sky.weather_fx = true,

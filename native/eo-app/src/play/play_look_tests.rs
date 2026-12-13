@@ -693,18 +693,23 @@ fn play_look_enables_anamorphic_optics_pbr_and_aged_signs_with_kill_switches() {
     assert!(!crate::aged_signs_in(&[]), "plain medium leaves aged signs off");
     assert_eq!(eo_render::optics_pbr::last_given::<&str>(&[]), None, "plain medium leaves optics-pbr off");
 
-    // Online (`--connect`) and UI (`--ui`) parsers accept all six forms cleanly.
-    assert!(
-        crate::net::parse_connect_for_test(&raw(&[
-            "--connect",
-            "local",
-            "--anamorphic-lens",
-            "--no-anamorphic-lens",
-            "--optics-pbr",
-            "--no-optics-pbr",
-            "--aged-signs",
-            "--no-aged-signs",
-        ]))
-        .is_ok()
-    );
+    // Online (`--connect`) and UI (`--ui`) parsers toggle CAM_BIT_ANAMORPHIC cleanly and accept all six forms.
+    let net_on = crate::net::parse_args_for_test(&raw(&["--connect", "local", "--anamorphic-lens", "--optics-pbr", "--aged-signs"])).unwrap();
+    assert_ne!(net_on.look.sky.cam_bits & anam, 0, "--connect --anamorphic-lens sets CAM_BIT_ANAMORPHIC");
+    let net_off = crate::net::parse_args_for_test(&raw(&[
+        "--connect",
+        "local",
+        "--anamorphic-lens",
+        "--no-anamorphic-lens",
+        "--optics-pbr",
+        "--no-optics-pbr",
+        "--aged-signs",
+        "--no-aged-signs",
+    ]))
+    .unwrap();
+    assert_eq!(net_off.look.sky.cam_bits & anam, 0, "--connect --no-anamorphic-lens clears CAM_BIT_ANAMORPHIC");
+    let ui_on = crate::ui::parse_args(&raw(&["--ui", "--anamorphic-lens", "--optics-pbr", "--aged-signs"])).unwrap();
+    assert_ne!(ui_on.look.sky.cam_bits & anam, 0, "--ui --anamorphic-lens sets CAM_BIT_ANAMORPHIC");
+    let ui_off = crate::ui::parse_args(&raw(&["--ui", "--anamorphic-lens", "--no-anamorphic-lens", "--no-optics-pbr", "--no-aged-signs"])).unwrap();
+    assert_eq!(ui_off.look.sky.cam_bits & anam, 0, "--ui --no-anamorphic-lens clears CAM_BIT_ANAMORPHIC");
 }

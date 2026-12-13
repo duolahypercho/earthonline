@@ -48,17 +48,25 @@ fn cam_anamorphic_stars(pos: vec2<f32>, dims: vec2<f32>) -> vec3<f32> {
 }
 
 /// Continuous horizontal cylindrical glare streak across intense over-white speculars,
-/// storefront neon tubes, wet-pavement reflections, and headlamps using 4 symmetric
-/// horizontal bilinear tap pairs on the already-resident post-TAA HDR `bloom_tex`.
+/// storefront neon tubes, wet-pavement reflections, and headlamps using 8 dense overlapping
+/// symmetric horizontal bilinear tap pairs on the already-resident post-TAA HDR `bloom_tex`
+/// (steps <= 9.5 px at 1080p, strictly inside bloom level-0 tent support to avoid ghost beading).
+/// Skips `bloom_tex` whenever photo mode already composited bloom upstream (`SF_PHOTO_MODE && cine.bloom.y > 0.5`).
 fn cam_anamorphic_bloom(uv: vec2<f32>, dims: vec2<f32>, e_exp: f32) -> vec3<f32> {
-    if (!(e_exp > 1e-6) || !(skyu.bloom.w > 0.5)) {
+    if (!(e_exp > 1e-6) || !(skyu.bloom.w > 0.5) || (SF_PHOTO_MODE && cine.bloom.y > 0.5)) {
         return vec3<f32>(0.0);
     }
     let dx_per_1080 = (dims.y / 1080.0) / max(dims.x, 1.0);
-    let taps = array<f32, 4>(ANAM_BLOOM_TAPS_PX.x, ANAM_BLOOM_TAPS_PX.y, ANAM_BLOOM_TAPS_PX.z, ANAM_BLOOM_TAPS_PX.w);
-    let wts = array<f32, 4>(ANAM_BLOOM_WEIGHTS.x, ANAM_BLOOM_WEIGHTS.y, ANAM_BLOOM_WEIGHTS.z, ANAM_BLOOM_WEIGHTS.w);
+    let taps = array<f32, 8>(
+        ANAM_BLOOM_TAPS_A.x, ANAM_BLOOM_TAPS_A.y, ANAM_BLOOM_TAPS_A.z, ANAM_BLOOM_TAPS_A.w,
+        ANAM_BLOOM_TAPS_B.x, ANAM_BLOOM_TAPS_B.y, ANAM_BLOOM_TAPS_B.z, ANAM_BLOOM_TAPS_B.w,
+    );
+    let wts = array<f32, 8>(
+        ANAM_BLOOM_WEIGHTS_A.x, ANAM_BLOOM_WEIGHTS_A.y, ANAM_BLOOM_WEIGHTS_A.z, ANAM_BLOOM_WEIGHTS_A.w,
+        ANAM_BLOOM_WEIGHTS_B.x, ANAM_BLOOM_WEIGHTS_B.y, ANAM_BLOOM_WEIGHTS_B.z, ANAM_BLOOM_WEIGHTS_B.w,
+    );
     var acc = vec3<f32>(0.0);
-    for (var k = 0; k < 4; k = k + 1) {
+    for (var k = 0; k < 8; k = k + 1) {
         let du = taps[k] * dx_per_1080;
         let b_l = max(textureSampleLevel(bloom_tex, ph_lin, vec2<f32>(clamp(uv.x - du, 0.0, 1.0), uv.y), 0.0).rgb, vec3<f32>(0.0)) * e_exp;
         let b_r = max(textureSampleLevel(bloom_tex, ph_lin, vec2<f32>(clamp(uv.x + du, 0.0, 1.0), uv.y), 0.0).rgb, vec3<f32>(0.0)) * e_exp;
@@ -67,7 +75,7 @@ fn cam_anamorphic_bloom(uv: vec2<f32>, dims: vec2<f32>, e_exp: f32) -> vec3<f32>
         let gl = smoothstep(ANAM_BLOOM_KNEE.x, ANAM_BLOOM_KNEE.y, yl) * max(yl - ANAM_BLOOM_KNEE.x, 0.0) / max(yl, 1e-4);
         let gr = smoothstep(ANAM_BLOOM_KNEE.x, ANAM_BLOOM_KNEE.y, yr) * max(yr - ANAM_BLOOM_KNEE.x, 0.0) / max(yr, 1e-4);
         // Subtle wavelength-dependent cyan coating shift on far taps while keeping red/amber neon warm.
-        let tail_mix = f32(k) * 0.075;
+        let tail_mix = (f32(k) / 7.0) * 0.24;
         let cl = b_l * gl;
         let cr = b_r * gr;
         let sum_pair = cl + cr;
