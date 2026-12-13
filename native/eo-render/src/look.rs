@@ -836,6 +836,11 @@ pub struct LookOptions {
     /// 3-cascade toroidal probe volume feeding `rt_gi`, `rt_reflect`, and `rt_composite`. Requires
     /// hardware ray queries (falls back gracefully when unavailable). Opt-in only.
     pub radiance_cache: bool,
+    /// Beer-Lambert RGB underwater medium attenuation for deferred GI (`--underwater-gi-atten` /
+    /// `--no-underwater-gi-atten`; `// sf:UNDERWATER_GI_ATTEN+`): attenuates dry-air indirect
+    /// irradiance and DDGI probe rays below `sea_level_y` (excluding sealed interior volumes) and
+    /// blends smoothly across the waterline with underwater scattering. Opt-in only.
+    pub underwater_gi_atten: bool,
     pub dynamic_lighting: bool,
     /// Global material-class surface patina (`--global-patina` / `--no-global-patina`;
     /// `SF_GLOBAL_PATINA`, `// sf:GLOBAL_PATINA+`): honed stone micro-scratches and wear, worn
@@ -1182,6 +1187,7 @@ impl Default for LookOptions {
             global_gi: false,
             hybrid_reflect: false,
             radiance_cache: false,
+            underwater_gi_atten: false,
             dynamic_lighting: false,
             global_patina: false,
             ms_ggx: false,
@@ -2540,6 +2546,9 @@ pub struct ShaderFeatures {
     /// Real-time world-space cascaded DDGI multi-bounce radiance cache (`--radiance-cache`;
     /// `SF_RADIANCE_CACHE`, `// sf:RADIANCE_CACHE+`). Opt-in (`ALL` and `NONE` leave it false).
     pub radiance_cache: bool,
+    /// Beer-Lambert RGB underwater medium attenuation for deferred GI (`--underwater-gi-atten`;
+    /// `// sf:UNDERWATER_GI_ATTEN+`). Opt-in (`ALL` and `NONE` leave it false; inert when off).
+    pub underwater_gi_atten: bool,
     pub dynamic_lighting: bool,
     /// Global material-class surface patina & stair wear (`--global-patina`; `SF_GLOBAL_PATINA`,
     /// `// sf:GLOBAL_PATINA+`, `// sf:GLOBAL_PATINA_ALL+`). Opt-in (`ALL` and `NONE` leave it false).
@@ -2655,6 +2664,7 @@ impl ShaderFeatures {
         global_gi: false,
         hybrid_reflect: false,
         radiance_cache: false,
+        underwater_gi_atten: false,
         dynamic_lighting: false,
         global_patina: false,
         ms_ggx: false,
@@ -2763,6 +2773,7 @@ impl ShaderFeatures {
         global_gi: false,
         hybrid_reflect: false,
         radiance_cache: false,
+        underwater_gi_atten: false,
         dynamic_lighting: false,
         global_patina: false,
         ms_ggx: false,
@@ -2927,6 +2938,7 @@ impl ShaderFeatures {
             global_gi: o.global_gi,
             hybrid_reflect: o.hybrid_reflect,
             radiance_cache: o.radiance_cache,
+            underwater_gi_atten: o.underwater_gi_atten,
             dynamic_lighting: o.dynamic_lighting,
             global_patina: o.global_patina,
             ms_ggx: o.ms_ggx,
@@ -3126,6 +3138,7 @@ impl ShaderFeatures {
         l.global_gi &= self.global_gi;
         l.hybrid_reflect &= self.hybrid_reflect;
         l.radiance_cache &= self.radiance_cache;
+        l.underwater_gi_atten &= self.underwater_gi_atten;
         l.global_patina &= self.global_patina;
         l.ms_ggx &= self.ms_ggx;
         l
@@ -3563,6 +3576,7 @@ fn sf_select_full(
         "GLOBAL_GI" => f.global_gi,
         "HYBRID_REFLECT" => f.hybrid_reflect,
         "RADIANCE_CACHE" => f.radiance_cache,
+        "UNDERWATER_GI_ATTEN" => f.underwater_gi_atten,
         "DYNAMIC_LIGHTING" => f.dynamic_lighting && f.radiance_cache,
         "GLOBAL_PATINA" => f.global_patina && weather_fx_floor,
         "GLOBAL_PATINA_ALL" => f.global_patina,

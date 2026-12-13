@@ -393,6 +393,56 @@ pub const fn gutter_src_cpu(lx: u32, ly: u32, oct_res: u32) -> (u32, u32) {
     (sx, sy)
 }
 
+/// Beer-Lambert RGB depth extinction coefficients (1/m) for underwater GI medium attenuation:
+/// red absorbs fastest, green second, blue penetrates deepest (mirrored in `radiance_cache.wgsl`
+/// and `rt_composite.wgsl`).
+pub const UW_SIGMA_RGB: [f32; 3] = [0.45, 0.15, 0.09];
+pub const UW_SCATTER_TINT: [f32; 3] = [0.04, 0.16, 0.24];
+pub const UW_SCATTER_SIGMA: [f32; 3] = [0.32, 0.13, 0.08];
+
+fn smoothstep_cpu(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// CPU mirror of `rt_composite.wgsl::rc_underwater_gi_atten`: attenuates dry-air indirect
+/// irradiance below `sea_level_y` via Beer-Lambert RGB extinction and blends smoothly across the
+/// waterline with depth-attenuated underwater scattering. Sealed interiors (`in_box`) are excluded.
+pub fn underwater_gi_atten_cpu(
+    world_y: f32,
+    sea_level_y: f32,
+    normal_y: f32,
+    dry_irr: [f32; 3],
+    in_box: f32,
+    wl_half: f32,
+    scatter_gain: f32,
+) -> [f32; 3] {
+    let uw_mask = 1.0 - smoothstep_cpu(0.05, 0.35, in_box);
+    if uw_mask <= 0.001 {
+        return dry_irr;
+    }
+    let wl = wl_half.max(0.05);
+    let raw_depth = sea_level_y - world_y;
+    if raw_depth <= -wl {
+        return dry_irr;
+    }
+    let submerge_w = smoothstep_cpu(-wl, wl, raw_depth) * uw_mask;
+    let depth = raw_depth.max(0.0);
+    let dry_luma = 0.2126 * dry_irr[0].max(0.0) + 0.7152 * dry_irr[1].max(0.0) + 0.0722 * dry_irr[2].max(0.0);
+    let up_w = 0.28 + (1.0 - 0.28) * (normal_y * 0.5 + 0.5).clamp(0.0, 1.0);
+    let scatter_ramp = smoothstep_cpu(0.0, 1.5, depth);
+    let mut out = [0.0f32; 3];
+    for c in 0..3 {
+        let trans = (-UW_SIGMA_RGB[c] * depth).exp();
+        let scatter = UW_SCATTER_TINT[c] * (dry_luma * scatter_gain * up_w)
+            * (-UW_SCATTER_SIGMA[c] * depth).exp()
+            * scatter_ramp;
+        let uw = dry_irr[c] * trans + scatter;
+        out[c] = dry_irr[c] + (uw - dry_irr[c]) * submerge_w;
+    }
+    out
+}
+
 /// Select the tightest cascade covering `world` and its smooth 1-cell border fade `[0..1]`,
 /// mirroring `rc_eval_cascade` / `rc_sample_irradiance`'s cascade coverage logic.
 pub fn select_cascade_cpu(origin_spacing: [[f32; 4]; CASCADES], world: Vec3) -> Option<(usize, f32)> {
@@ -1748,5 +1798,60 @@ fn test_sample() {
         let bytes = compute_target_bytes();
         // ~13.8 MB irr + ~27.1 MB vis + ~4.2 MB scratch/state ≈ 45.1 MB
         assert!(bytes > 40_000_000 && bytes < 50_000_000, "unexpected target_bytes = {bytes}");
+    }
+
+    #[test]
+    fn underwater_gi_atten_physics_waterline_and_interior_exclusion() {
+        let sea = eo_data::SEA_LEVEL_Y as f32;
+        let dry = [1.0, 1.0, 1.0];
+
+        // Strictly above waterline: untouched.
+        assert_eq!(underwater_gi_atten_cpu(sea + 0.5, sea, 1.0, dry, 0.0, 0.25, 0.45), dry);
+
+        // Sealed underground station well below sea level (e.g. Embarcadero at y=-12.4): untouched.
+        assert_eq!(underwater_gi_atten_cpu(-12.4, sea, 1.0, dry, 1.0, 0.25, 0.45), dry);
+
+        // Night / zero dry irradiance underwater: stays zero (no artificial glow).
+        assert_eq!(underwater_gi_atten_cpu(sea - 4.0, sea, 1.0, [0.0; 3], 0.0, 0.25, 0.45), [0.0; 3]);
+
+        // Beer-Lambert RGB ordering: at depth 3 m, red absorbs fastest, then green, then blue.
+        let d3 = underwater_gi_atten_cpu(sea - 3.0, sea, 1.0, dry, 0.0, 0.25, 0.45);
+        assert!(d3[0] > 0.0 && d3[0] < d3[1] && d3[1] < d3[2] && d3[2] < 1.0, "expected 0 < R < G < B < 1 at 3 m, got {d3:?}");
+
+        // Monotonic decay with depth (3 m -> 10 m).
+        let d10 = underwater_gi_atten_cpu(sea - 10.0, sea, 1.0, dry, 0.0, 0.25, 0.45);
+        for c in 0..3 {
+            assert!(d10[c] < d3[c], "channel {c} must decay from 3 m ({}) to 10 m ({})", d3[c], d10[c]);
+        }
+
+        // Smooth transition across waterline (no sudden jump at sea_level_y).
+        let just_above = underwater_gi_atten_cpu(sea + 0.01, sea, 1.0, dry, 0.0, 0.25, 0.45);
+        let just_below = underwater_gi_atten_cpu(sea - 0.01, sea, 1.0, dry, 0.0, 0.25, 0.45);
+        for c in 0..3 {
+            assert!((just_above[c] - just_below[c]).abs() < 0.02, "waterline seam on ch {c}: {just_above:?} vs {just_below:?}");
+        }
+    }
+
+    #[test]
+    fn radiance_cache_shader_validates_with_and_without_underwater_gi_atten() {
+        for uw in [false, true] {
+            let f = crate::look::ShaderFeatures {
+                radiance_cache: true,
+                underwater_gi_atten: uw,
+                ..crate::look::ShaderFeatures::NONE
+            };
+            crate::look::with_shader_features(f, || {
+                let src = shader_source();
+                assert_eq!(src.contains("RC_UW_SIGMA"), uw, "uw={uw}: RC_UW_SIGMA presence mismatch");
+                let m = wgpu::naga::front::wgsl::parse_str(&src)
+                    .unwrap_or_else(|e| panic!("uw={uw} parse:\n{}", e.emit_to_string(&src)));
+                wgpu::naga::valid::Validator::new(
+                    wgpu::naga::valid::ValidationFlags::all(),
+                    wgpu::naga::valid::Capabilities::all(),
+                )
+                .validate(&m)
+                .unwrap_or_else(|e| panic!("uw={uw} validate: {e:?}"));
+            });
+        }
     }
 }

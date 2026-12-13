@@ -561,6 +561,10 @@ pub struct Switches {
     hybrid_reflect: Option<bool>,
     // real-time world-space cascaded DDGI multi-bounce radiance cache (`--radiance-cache` / `--no-radiance-cache`; opt-in, requires ray queries, off in all tiers).
     radiance_cache: Option<bool>,
+    // Beer-Lambert RGB underwater medium attenuation for deferred GI (`--underwater-gi-atten` / `--no-underwater-gi-atten`; auto-enabled with `--radiance-cache` or `--unified-gi`, off in all tiers).
+    underwater_gi_atten: Option<bool>,
+    // unified deferred GI bundle (`--unified-gi` / `--no-unified-gi`; opt-in, enables `--radiance-cache` + `--underwater-gi-atten` + `--rt-local-lights` with full kill-switch override).
+    unified_gi: Option<bool>,
     // global material-class surface patina & stair wear (`--global-patina` / `--no-global-patina`; opt-in, off in all tiers).
     global_patina: Option<bool>,
     // (`--ms-ggx` / `--no-ms-ggx`, SU1) the GGX lobe's multiple-scattering term (eo-render brdf.rs; opt-in, off in all tiers).
@@ -975,6 +979,14 @@ impl Switches {
             }
             "--radiance-cache" | "--no-radiance-cache" => {
                 self.radiance_cache = Some(flag == "--radiance-cache");
+                0
+            }
+            "--underwater-gi-atten" | "--no-underwater-gi-atten" => {
+                self.underwater_gi_atten = Some(flag == "--underwater-gi-atten");
+                0
+            }
+            "--unified-gi" | "--no-unified-gi" => {
+                self.unified_gi = Some(flag == "--unified-gi");
                 0
             }
             "--global-patina" | "--no-global-patina" => {
@@ -1603,7 +1615,12 @@ impl Switches {
         // engine-wide lighting & patina switches; strictly false by default on all tiers & `--play-look`.
         a.look.global_gi = self.global_gi.unwrap_or(false);
         a.look.hybrid_reflect = self.hybrid_reflect.unwrap_or(false);
-        a.look.radiance_cache = self.radiance_cache.unwrap_or(false);
+        let unified_gi = self.unified_gi.unwrap_or(false);
+        a.look.radiance_cache = self.radiance_cache.unwrap_or(unified_gi);
+        a.look.underwater_gi_atten = self.underwater_gi_atten.unwrap_or(a.look.radiance_cache);
+        if unified_gi && self.rt_local_lights.is_none() {
+            a.look.rt_local_lights = true;
+        }
         a.look.global_patina = self.global_patina.unwrap_or(false);
         a.look.ms_ggx = self.ms_ggx.unwrap_or(false); // (`--ms-ggx`) opt-in on every tier and the play look
         a.look.kit_scan_gaps = self.kit_scan_gaps.unwrap_or(false); // (`--kit-scan-gaps`) opt-in on every tier and the play look
@@ -1699,6 +1716,7 @@ pub fn lighting_json(args: &Args) -> serde_json::Value {
         m.insert("global_gi".into(), args.look.global_gi.into());
         m.insert("hybrid_reflect".into(), args.look.hybrid_reflect.into());
         m.insert("radiance_cache".into(), args.look.radiance_cache.into());
+        m.insert("underwater_gi_atten".into(), args.look.underwater_gi_atten.into());
         m.insert("global_patina".into(), args.look.global_patina.into());
         m.insert("ms_ggx".into(), args.look.ms_ggx.into());
         m.insert("kit_scan_gaps".into(), args.look.kit_scan_gaps.into());
@@ -1735,6 +1753,7 @@ pub fn apply_dynamic_lighting(raw: &[String], a: &mut Args) {
     a.look.hybrid_reflect = allowed("hybrid-reflect") && a.look.sky.ssr;
     a.look.lighting.rt_reflect = allowed("rt-reflect");
     a.look.radiance_cache = allowed("radiance-cache");
+    a.look.underwater_gi_atten = a.look.radiance_cache && allowed("underwater-gi-atten");
     a.look.rt_refine = allowed("rt-refine");
     a.look.rt_local_lights = allowed("rt-local-lights");
 }
@@ -2229,8 +2248,31 @@ mod tests {
             "--global-gi", "--no-global-gi",
             "--hybrid-reflect", "--no-hybrid-reflect",
             "--radiance-cache", "--no-radiance-cache",
+            "--underwater-gi-atten", "--no-underwater-gi-atten",
+            "--unified-gi", "--no-unified-gi",
             "--global-patina", "--no-global-patina",
         ].map(String::from)).is_ok());
+
+        // `--unified-gi` and `--underwater-gi-atten` / `--no-underwater-gi-atten` parity & kill switches:
+        for line in [&[][..], &["--quality", "low"], &["--quality", "medium"], &["--quality", "high"], &["--quality", "hyper"], &["--play-look"]] {
+            let a = parse(line);
+            assert!(!a.look.underwater_gi_atten, "default/tier must keep underwater_gi_atten off: {line:?}");
+            assert_eq!(lighting_json(&a)["underwater_gi_atten"], false, "{line:?}");
+        }
+        // `--radiance-cache` auto-enables underwater GI attenuation unless `--no-underwater-gi-atten`.
+        assert!(parse(&["--radiance-cache"]).look.underwater_gi_atten);
+        assert!(!parse(&["--radiance-cache", "--no-underwater-gi-atten"]).look.underwater_gi_atten);
+        assert!(!parse(&["--no-underwater-gi-atten", "--radiance-cache"]).look.underwater_gi_atten);
+        // `--unified-gi` bundles `--radiance-cache`, `--underwater-gi-atten`, and `--rt-local-lights`.
+        let ugi = parse(&["--unified-gi"]);
+        assert!(ugi.look.radiance_cache && ugi.look.underwater_gi_atten && ugi.look.rt_local_lights);
+        assert_eq!(lighting_json(&ugi)["radiance_cache"], true);
+        assert_eq!(lighting_json(&ugi)["underwater_gi_atten"], true);
+        // Individual kill switches override `--unified-gi`, and `--no-unified-gi` restores baseline.
+        let ugi_no_uw = parse(&["--unified-gi", "--no-underwater-gi-atten"]);
+        assert!(ugi_no_uw.look.radiance_cache && !ugi_no_uw.look.underwater_gi_atten);
+        let ugi_off = parse(&["--unified-gi", "--no-unified-gi"]);
+        assert!(!ugi_off.look.radiance_cache && !ugi_off.look.underwater_gi_atten);
     }
 
     /// (`--ms-ggx`, SU1) off on every tier and the play look; the switch and its `--no-` form parse, the last wins.
