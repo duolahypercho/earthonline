@@ -74,8 +74,22 @@ pub const CACHE_SWITCH: &str = "--no-russian-hill-detail-cache";
 /// Subdirectory under the native cache folder (`<cache>/russian-hill-detail/`).
 pub const CACHE_DIR: &str = "russian-hill-detail";
 const CACHE_MAGIC: &[u8; 8] = b"EORHDT01";
-const CACHE_FORMAT: u32 = 3;
+const CACHE_FORMAT: u32 = 4;
 const SOURCE_BYTES: &[u8] = include_bytes!("russian_hill_detail.rs");
+
+/// Burial depth (m) matching `eo_props::switchback_plants::ROOT_BURIAL_M` so GPU-sheared
+/// instanced foliage roots seamlessly into steep Russian Hill slopes.
+const PLANT_ROOT_BURIAL_M: f64 = 0.10;
+
+/// Botanical archetype slot offsets matching `eo_render::props_lib2::switchback_plants` (`0..8`).
+pub const PLANT_HEDGE_BOXWOOD_SEG: u8 = 0;
+pub const PLANT_HEDGE_BOXWOOD_CORNER: u8 = 1;
+pub const PLANT_HYDRANGEA_ROSE: u8 = 2;
+pub const PLANT_HYDRANGEA_LAVENDER: u8 = 3;
+pub const PLANT_HYDRANGEA_CREAM: u8 = 4;
+pub const PLANT_HYDRANGEA_MAUVE: u8 = 5;
+pub const PLANT_HILLSIDE_EVERGREEN: u8 = 6;
+pub const PLANT_HILLSIDE_PERENNIAL: u8 = 7;
 
 /// Core Russian Hill corridor bounding box in 1:1 surveyed metres (`x` east, `z` south).
 const RH_MIN_X: f64 = -75.0;
@@ -276,18 +290,44 @@ pub struct Report {
     pub hydrants: usize,
     pub utility_poles: usize,
     pub trees: usize,
+    pub plants: usize,
     pub cafes: usize,
     pub cable_car_stops: usize,
     pub cable_car_metres: f64,
 }
 
-/// Built Russian Hill corridor meshes, practical lights, and walkable surfaces.
+/// One GPU-instanced botanical placement rendered through Earth Online's existing
+/// `eo_render::props_lib2::switchback_plants` pipeline (sculpted 3D boxwood leaf rosettes,
+/// 4-color V-folded hydrangea umbels, hillside evergreens/perennials, `P_BLADE_PBR` petal
+/// translucency, GPU slope shear `pr_veg_grad`, and cascade shadows — zero hand-coded blobs).
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct CorridorPlant {
+    /// Slot offset in `SWITCHBACK_PLANT_BASE + kind` (`0..8`).
+    pub kind: u8,
+    /// Root world position `[x, y_rooted, z]`.
+    pub pos: [f64; 3],
+    /// Rotation around `+Y`: local `+Z` faces `(sin yaw, cos yaw)`.
+    pub yaw: f32,
+    /// Instance scale `[width_x, height_y, length_z]`.
+    pub scale: [f32; 3],
+    /// Subtle naturalistic foliage tint multiplier around `[1.0, 1.0, 1.0]`.
+    pub tint: [f32; 3],
+    /// Exact local surface gradient `[dy/dx, dy/dz]` for GPU slope shear (`pr_veg_grad`).
+    pub grad: [f32; 2],
+    /// Deterministic per-instance seed (`0..=255`).
+    pub seed: u32,
+    /// True for trimmed boxwood border hedge segments, false for flowering hydrangeas / shrubs.
+    pub is_hedge: bool,
+}
+
+/// Built Russian Hill corridor meshes, practical lights, walkable surfaces, and GPU-instanced plants.
 #[derive(Clone, Debug, Default)]
 pub struct BuiltRussianHill {
     pub landmarks: Vec<Landmark>,
     pub structures: Vec<Structure>,
     pub lights: Vec<LandmarkLight>,
     pub walk_faces: Vec<[[f32; 3]; 3]>,
+    pub plants: Vec<CorridorPlant>,
     pub report: Report,
 }
 
@@ -571,10 +611,8 @@ struct Buckets {
     steel: MeshArrays,
     /// Burnished bare steel cable-car rails & bronze lantern fixtures (`:metal` -> 4K `blue_metal_plate` MODE_PAINTED).
     metal: MeshArrays,
-    /// Dark mulched soil inside tree cutouts & retaining planters (`:planting` -> 4K `park_dirt` MODE_DETAIL).
+    /// Dark mulched soil inside retaining planters (`:planting` -> 4K `park_dirt` MODE_DETAIL).
     planting: MeshArrays,
-    /// Volumetric dark-green foliage, boxwood hedges, ivy & bougainvillea (`:park` -> 4K `Grass004` MODE_DETAIL).
-    park: MeshArrays,
     /// Cable-car trackbed asphalt collar & dark grip slot (`:asphalt` -> 4K `clean_asphalt` MODE_DETAIL).
     asphalt: MeshArrays,
     /// Coverage-faded wire elements (pipe rails, wrought-iron pickets, fire escapes, overhead wires).
@@ -583,6 +621,8 @@ struct Buckets {
     walk_faces: Vec<[[f32; 3]; 3]>,
     /// Warm dusk/night practical lights (Vallejo balustrade carriage lanterns & Hyde cafe glow).
     lights: Vec<LandmarkLight>,
+    /// GPU-instanced botanicals routed through `eo_render::props_lib2::switchback_plants`.
+    plants: Vec<CorridorPlant>,
 }
 
 impl Buckets {
@@ -598,11 +638,11 @@ impl Buckets {
             steel: MeshArrays::new("russian-hill:steel"),
             metal: MeshArrays::new("russian-hill:metal"),
             planting: MeshArrays::new("russian-hill:planting"),
-            park: MeshArrays::new("russian-hill:park"),
             asphalt: MeshArrays::new("russian-hill:asphalt"),
             wires: MeshArrays::wire("russian-hill:wires", 0.018),
             walk_faces: Vec::new(),
             lights: Vec::new(),
+            plants: Vec::new(),
         }
     }
 
@@ -637,7 +677,6 @@ impl Buckets {
         push_draw("steel", Material { surface: Some("painted-steel".into()), ..plain_material(0.46, 0.25, "painted-metal") }, self.steel);
         push_draw("metal", plain_material(0.28, 0.85, "facade-metal"), self.metal);
         push_draw("planting", plain_material(0.96, 0.0, "sidewalk"), self.planting);
-        push_draw("park", plain_material(0.74, 0.0, "facade-painted"), self.park);
         push_draw("asphalt", plain_material(0.90, 0.0, "asphalt"), self.asphalt);
 
         let wire_frozen = self.wires.freeze();
@@ -681,12 +720,14 @@ impl Buckets {
         report.wire_triangles = wire_tris;
         report.lights = self.lights.len();
         report.walk_faces = self.walk_faces.len();
+        report.plants = self.plants.len();
 
         BuiltRussianHill {
             landmarks,
             structures,
             lights: self.lights,
             walk_faces: self.walk_faces,
+            plants: self.plants,
             report,
         }
     }
@@ -1156,38 +1197,25 @@ fn add_recology_bins(
     }
 }
 
-/// Smooth, deeply grounded rounded shrub mound or nestled flower floret dome (10+ radial segments,
-/// vertical rooted base down to `y_bot` and 5-ring cosine rounded crown — zero floating air gaps
-/// and zero pointed faceted diamond undersides!).
-fn push_smooth_shrub(
-    m: &mut MeshArrays,
-    x: f64,
-    z: f64,
-    y_bot: f64,
-    y_top: f64,
-    r: f64,
-    segs: usize,
-    col: Rgb,
-) {
-    let h = (y_top - y_bot).max(0.06);
-    let crown_h = (r * 0.72).min(h * 0.65);
-    let y_shoulder = y_top - crown_h;
-    m.lathe(
-        x,
-        z,
-        &[
-            [r * 0.92, y_bot],
-            [r, y_shoulder],
-            [r * 0.92, y_shoulder + crown_h * 0.35],
-            [r * 0.74, y_shoulder + crown_h * 0.68],
-            [r * 0.44, y_shoulder + crown_h * 0.90],
-            [0.0, y_top],
-        ],
-        segs,
-        col,
-        None,
-        None,
-    );
+/// Exact finite-difference surface gradient `[dy/dx, dy/dz]` for GPU slope shear (`pr_veg_grad`).
+#[inline]
+fn surface_grad(surface_at: &dyn Fn(f64, f64) -> f64, x: f64, z: f64) -> [f32; 2] {
+    let eps = 0.35;
+    let gx = ((surface_at(x + eps, z) - surface_at(x - eps, z)) / (2.0 * eps)).clamp(-0.65, 0.65);
+    let gz = ((surface_at(x, z + eps) - surface_at(x, z - eps)) / (2.0 * eps)).clamp(-0.65, 0.65);
+    [gx as f32, gz as f32]
+}
+
+/// Subtle naturalistic foliage tint multiplier around `[1.0, 1.0, 1.0]` (`pack_tint`).
+#[inline]
+fn foliage_tint(h: u64, cool_bias: f32) -> [f32; 3] {
+    let val = 0.90 + 0.20 * unit_hash(h, 0) as f32;
+    let warm = (unit_hash(h, 16) as f32 - 0.5) * 0.12 - cool_bias;
+    [
+        (val * (1.0 + warm)).clamp(0.76, 1.18),
+        val.clamp(0.80, 1.16),
+        (val * (1.0 - warm * 0.85)).clamp(0.76, 1.18),
+    ]
 }
 
 // ---------------------------------------------------------------------------
@@ -1480,15 +1508,10 @@ fn build_lombard_crooked_edges(
 
     let brick_col = srgb_hex(0x8e4c3b);
     let curb_col = srgb_hex(0x9a958b);
-    let hedge_col = srgb_hex(0x214122);
-    let bush_col_a = srgb_hex(0x1d3b1f);
-    let bush_col_b = srgb_hex(0x254726);
     let iron_black = srgb_hex(0x1f2225);
-    // Natural muted SF Lombard hydrangea hues (dusty rose, soft lavender, hydrangea blue, warm ivory)
-    let hydra_palette = [srgb_hex(0xb8748b), srgb_hex(0x8c82b0), srgb_hex(0x7c92b4), srgb_hex(0xd0cabd)];
     let wh = std.planter_box_min_m * 0.72; // ~0.55 m garden retaining curb
 
-    // Strict interior chord window so ZERO curbs, rails, hedges, flowers, or brick stairs spill
+    // Strict interior chord window so ZERO curbs, rails, hedges, hydrangeas, or brick stairs spill
     // onto the Hyde St top crosswalk (`s < 11.5`) or Leavenworth St exit chute / sidewalks (`s > len - 15.5`).
     let chord_s = |p: [f64; 2]| -> f64 { (p[0] - a[0]) * tx + (p[1] - a[1]) * tz };
     let road_clear = |pts: &[[f64; 2]], min_d: f64| -> bool {
@@ -1502,8 +1525,9 @@ fn build_lombard_crooked_edges(
     };
 
     // Part A: Curved-carriageway-hugging retaining curbs, low ornate black wrought-iron loop
-    // railings, trimmed evergreen boxwood hedges & grounded hydrangea shrub beds along every
-    // interior switchback leg of OSM way 402111597.
+    // railings, AND real GPU-instanced `switchback_plants` boxwood border hedges + 4-color
+    // Lombard hydrangeas (sculpted 3D foliage rosettes, V-folded leaves, multi-floret umbels,
+    // `P_BLADE_PBR` petal translucency, and GPU slope shear — zero hand-coded shrub blobs!).
     for w in lombard_pts.windows(2) {
         let sdx = w[1][0] - w[0][0];
         let sdz = w[1][1] - w[0][1];
@@ -1515,19 +1539,20 @@ fn build_lombard_crooked_edges(
         let stz = sdz / seg_len;
         let snx = -stz;
         let snz = stx;
+        let leg_yaw = stx.atan2(stz) as f32;
         let n_sub = (seg_len / 2.4).ceil().max(1.0) as usize;
         let ds = seg_len / n_sub as f64;
 
         for side in [-1.0f64, 1.0f64] {
             let curb_off = side * (lombard_half + 0.36);
-            let hedge_off = side * (lombard_half + 0.86);
+            let hedge_off = side * (lombard_half + 0.78);
 
+            // 1) Retaining curb + black wrought-iron loop border strictly outside curved road
             for si in 0..n_sub {
                 let f0 = si as f64 * ds;
                 let f1 = f0 + ds;
                 let fm = 0.5 * (f0 + f1);
 
-                // 1) Retaining curb + black wrought-iron loop border strictly outside curved road
                 let p0 = [w[0][0] + stx * f0 + snx * curb_off, w[0][1] + stz * f0 + snz * curb_off];
                 let p1 = [w[0][0] + stx * f1 + snx * curb_off, w[0][1] + stz * f1 + snz * curb_off];
                 let pm = [w[0][0] + stx * fm + snx * curb_off, w[0][1] + stz * fm + snz * curb_off];
@@ -1566,72 +1591,114 @@ fn build_lombard_crooked_edges(
                         b.wires.wire_segment([px, py + wh, pz], [px, py + wh + 0.26, pz], 0.014, iron_black);
                     }
                 }
+            }
 
-                // 2) Trimmed boxwood border hedge inside garden shoulder
-                let h0 = [w[0][0] + stx * f0 + snx * hedge_off, w[0][1] + stz * f0 + snz * hedge_off];
-                let h1 = [w[0][0] + stx * f1 + snx * hedge_off, w[0][1] + stz * f1 + snz * hedge_off];
+            // 2) Continuous GPU-instanced trimmed evergreen boxwood border hedge ribbon
+            //    (`HEDGE_BOXWOOD_SEG` + `HEDGE_BOXWOOD_CORNER`) nested cleanly behind the curb.
+            let n_hedge = (seg_len / 0.78).ceil().max(1.0) as usize;
+            let dh = seg_len / n_hedge as f64;
+            let mut prev_placed = false;
+            for hi in 0..n_hedge {
+                let f0 = hi as f64 * dh;
+                let f1 = f0 + dh;
+                let fm = 0.5 * (f0 + f1);
                 let hm = [w[0][0] + stx * fm + snx * hedge_off, w[0][1] + stz * fm + snz * hedge_off];
-                let h0_in = [h0[0] - snx * 0.24, h0[1] - snz * 0.24];
-                let h0_out = [h0[0] + snx * 0.24, h0[1] + snz * 0.24];
-                let h1_in = [h1[0] - snx * 0.24, h1[1] - snz * 0.24];
-                let h1_out = [h1[0] + snx * 0.24, h1[1] + snz * 0.24];
-                if garden_clear(&[h0_in, h0_out, h1_in, h1_out, hm], lombard_half + 0.36) {
-                    let hy0 = surface_at(h0[0], h0[1]);
-                    let hy1 = surface_at(h1[0], h1[1]);
-                    push_sloped_block(
-                        &mut b.park,
-                        h0_in,
-                        h0_out,
-                        h1_in,
-                        h1_out,
-                        hy0.min(ground_at(h0[0], h0[1])) - 0.30,
-                        hy1.min(ground_at(h1[0], h1[1])) - 0.30,
-                        hy0 + 0.56,
-                        hy0 + 0.56,
-                        hy1 + 0.56,
-                        hy1 + 0.56,
-                        shade_rgb(hedge_col, 1.08),
-                        hedge_col,
-                        None,
-                    );
+                let ha = [w[0][0] + stx * f0 + snx * hedge_off, w[0][1] + stz * f0 + snz * hedge_off];
+                let hb = [w[0][0] + stx * f1 + snx * hedge_off, w[0][1] + stz * f1 + snz * hedge_off];
+                if garden_clear(&[hm, ha, hb], lombard_half + 0.52) {
+                    let h = hash_xz(hm[0], hm[1], 0x4845_4447);
+                    let y_surf = surface_at(hm[0], hm[1]);
+                    let grad = surface_grad(surface_at, hm[0], hm[1]);
+                    let sx = 0.96 + 0.08 * unit_hash(h, 8) as f32;
+                    let sy = 1.12 + 0.14 * unit_hash(h, 24) as f32;
+                    let sz = ((dh + 0.18) / 0.92).clamp(0.75, 1.18) as f32;
+                    b.plants.push(CorridorPlant {
+                        kind: PLANT_HEDGE_BOXWOOD_SEG,
+                        pos: [hm[0], y_surf - PLANT_ROOT_BURIAL_M, hm[1]],
+                        yaw: leg_yaw,
+                        scale: [sx, sy, sz],
+                        tint: foliage_tint(h, 0.02),
+                        grad,
+                        seed: (h & 0xff) as u32,
+                        is_hedge: true,
+                    });
+                    if !prev_placed && garden_clear(&[ha], lombard_half + 0.52) {
+                        let hc = hash_xz(ha[0], ha[1], 0x434F_524E);
+                        b.plants.push(CorridorPlant {
+                            kind: PLANT_HEDGE_BOXWOOD_CORNER,
+                            pos: [ha[0], surface_at(ha[0], ha[1]) - PLANT_ROOT_BURIAL_M, ha[1]],
+                            yaw: unit_hash(hc, 12) as f32 * TAU as f32,
+                            scale: [sx, sy, sx],
+                            tint: foliage_tint(hc, 0.02),
+                            grad: surface_grad(surface_at, ha[0], ha[1]),
+                            seed: (hc & 0xff) as u32,
+                            is_hedge: true,
+                        });
+                    }
+                    prev_placed = true;
+                } else {
+                    prev_placed = false;
                 }
+            }
 
-                // 3) Grounded dark-green hydrangea bush mounds + small smooth nestled pastel floret
-                //    clusters seated directly INTO the foliage tops (zero floating crystal cones!).
-                for &bed_extra in &[1.48, 2.24] {
-                    let bx = w[0][0] + stx * fm + snx * (side * (lombard_half + bed_extra));
-                    let bz = w[0][1] + stz * fm + snz * (side * (lombard_half + bed_extra));
-                    let bh = hash_xz(bx, bz, 0x47D2);
-                    let r_bush = 0.44 + 0.14 * unit_hash(bh, 8);
+            // 3) Lush GPU-instanced 4-color Lombard hydrangea bushes & hillside evergreens filling
+            //    the switchback garden pockets (zero floating domes or geometric cupcakes!).
+            let n_bush = (seg_len / 1.32).ceil().max(1.0) as usize;
+            let db = seg_len / n_bush as f64;
+            for bi in 0..n_bush {
+                let fm = (bi as f64 + 0.5) * db;
+                for (row_idx, &bed_extra) in [1.46f64, 2.24, 3.02].iter().enumerate() {
+                    let stagger = if row_idx % 2 == 1 { 0.35 * db } else { 0.0 };
+                    let f_use = (fm + stagger).min(seg_len - 0.35).max(0.35);
+                    let raw_x = w[0][0] + stx * f_use + snx * (side * (lombard_half + bed_extra));
+                    let raw_z = w[0][1] + stz * f_use + snz * (side * (lombard_half + bed_extra));
+                    let bh = hash_xz(raw_x, raw_z, 0x47D2 ^ (row_idx as u64 * 911));
+                    let jx = (unit_hash(bh, 0) - 0.5) * 0.24;
+                    let jz = (unit_hash(bh, 12) - 0.5) * 0.24;
+                    let bx = raw_x + jx;
+                    let bz = raw_z + jz;
+                    let crown_r = 0.52;
                     let ring = [
                         [bx, bz],
-                        [bx + r_bush, bz],
-                        [bx - r_bush, bz],
-                        [bx, bz + r_bush],
-                        [bx, bz - r_bush],
+                        [bx + crown_r, bz],
+                        [bx - crown_r, bz],
+                        [bx, bz + crown_r],
+                        [bx, bz - crown_r],
                     ];
-                    if garden_clear(&ring, lombard_half + 0.26) {
-                        let ys = surface_at(bx, bz);
-                        let yg = ground_at(bx, bz);
-                        let bush_bot = ys.min(yg) - 0.30;
-                        let bush_top = ys + 0.52 + 0.18 * unit_hash(bh, 16);
-                        let bush_c = if (bh & 1) == 0 { bush_col_a } else { bush_col_b };
-                        push_smooth_shrub(&mut b.park, bx, bz, bush_bot, bush_top, r_bush, 10, bush_c);
-
-                        // Nest 3 small rounded hydrangea blossom clusters directly into the bush crown
-                        let col = hydra_palette[(bh as usize) % hydra_palette.len()];
-                        for fk in 0..3 {
-                            let fh = hash_u64(bh ^ ((fk as u64 + 1) * 4099));
-                            let ang = (fk as f64 / 3.0) * TAU + unit_hash(fh, 0) * 1.4;
-                            let off_r = r_bush * (0.28 + 0.24 * unit_hash(fh, 12));
-                            let fx = bx + ang.cos() * off_r;
-                            let fz = bz + ang.sin() * off_r;
-                            let fr = 0.11 + 0.04 * unit_hash(fh, 24);
-                            let fy_top = bush_top + 0.03 + 0.05 * unit_hash(fh, 36);
-                            let fy_bot = (bush_top - 0.14).max(bush_bot);
-                            push_smooth_shrub(&mut b.park, fx, fz, fy_bot, fy_top, fr, 10, col);
-                        }
+                    if !garden_clear(&ring, lombard_half + 0.48) {
+                        continue;
                     }
+                    // Authentic Lombard formal floral mix: ~76% 4-color hydrangeas + ~24% evergreens/perennials
+                    let mix_u = unit_hash(bh, 24);
+                    let kind = if mix_u < 0.23 {
+                        PLANT_HYDRANGEA_ROSE
+                    } else if mix_u < 0.44 {
+                        PLANT_HYDRANGEA_LAVENDER
+                    } else if mix_u < 0.61 {
+                        PLANT_HYDRANGEA_CREAM
+                    } else if mix_u < 0.77 {
+                        PLANT_HYDRANGEA_MAUVE
+                    } else if mix_u < 0.90 {
+                        PLANT_HILLSIDE_EVERGREEN
+                    } else {
+                        PLANT_HILLSIDE_PERENNIAL
+                    };
+                    let depth_boost = (row_idx as f32) * 0.08;
+                    let sx = (0.78 + depth_boost + 0.20 * unit_hash(bh, 36) as f32).clamp(0.70, 1.12);
+                    let sz = (sx * (0.92 + 0.16 * unit_hash(bh, 44) as f32)).clamp(0.70, 1.14);
+                    let sy = (0.86 + depth_boost + 0.24 * unit_hash(bh, 52) as f32).clamp(0.78, 1.22);
+                    let ys = surface_at(bx, bz);
+                    let grad = surface_grad(surface_at, bx, bz);
+                    b.plants.push(CorridorPlant {
+                        kind,
+                        pos: [bx, ys - PLANT_ROOT_BURIAL_M, bz],
+                        yaw: unit_hash(bh, 16) as f32 * TAU as f32,
+                        scale: [sx, sy, sz],
+                        tint: foliage_tint(bh, 0.0),
+                        grad,
+                        seed: ((bh >> 8) & 0xff) as u32,
+                        is_hedge: false,
+                    });
                 }
             }
         }
@@ -1776,7 +1843,6 @@ fn add_hyde_cafe_bay(
     let brick_plinth = srgb_hex(0x7c4335);
     let cedar_wood = srgb_hex(0x7c5538);
     let soil_dark = srgb_hex(0x3a2e25);
-    let planter_green = srgb_hex(0x2b502a);
     let warm_board = srgb_hex(0x2a2d30);
 
     let ys_a = surface_at(fx - t[0] * cafe_hw, fz - t[1] * cafe_hw);
@@ -1919,13 +1985,23 @@ fn add_hyde_cafe_bay(
             // Leveled deck + steel leveling skirt (zero floating downhill corner on steep Hyde St!)
             push_oriented_box(&mut b.steel, pk_x, pk_z, t[0], t[1], out_nx, out_nz, pk_hl, pk_hw, py_bot, py_top - 0.05, iron_dark, iron_dark, None);
             push_oriented_box(&mut b.wood, pk_x, pk_z, t[0], t[1], out_nx, out_nz, pk_hl + 0.03, pk_hw + 0.03, py_top - 0.05, py_top, cedar_wood, shade_rgb(cedar_wood, 0.84), Some(&mut b.walk_faces));
-            // End planter boxes + smooth grounded dark evergreen shrubs (strictly inside parklet footprint)
+            // End planter boxes + real GPU-instanced evergreen shrubs rooted in the planter soil
             for end in [-1.0, 1.0] {
                 let ex = pk_x + t[0] * end * (pk_hl - 0.34);
                 let ez = pk_z + t[1] * end * (pk_hl - 0.34);
                 push_oriented_box(&mut b.wood, ex, ez, t[0], t[1], out_nx, out_nz, 0.30, pk_hw, py_top, py_top + 0.68, cedar_wood, shade_rgb(cedar_wood, 0.86), None);
                 push_oriented_box(&mut b.planting, ex, ez, t[0], t[1], out_nx, out_nz, 0.24, pk_hw - 0.06, py_top + 0.56, py_top + 0.64, soil_dark, soil_dark, None);
-                push_smooth_shrub(&mut b.park, ex, ez, py_top + 0.58, py_top + 1.02, 0.25, 10, planter_green);
+                let ph = hash_xz(ex, ez, 0x504B_4C54);
+                b.plants.push(CorridorPlant {
+                    kind: PLANT_HILLSIDE_EVERGREEN,
+                    pos: [ex, py_top + 0.56, ez],
+                    yaw: unit_hash(ph, 8) as f32 * TAU as f32,
+                    scale: [0.46, 0.48, 0.46],
+                    tint: foliage_tint(ph, 0.02),
+                    grad: [0.0, 0.0],
+                    seed: (ph & 0xff) as u32,
+                    is_hedge: false,
+                });
             }
             // Low cedar bench + streetward privacy rail
             let bx = pk_x + out_nx * (pk_hw * 0.35);
@@ -2456,7 +2532,17 @@ fn build_steep_street_span(
                                 None,
                                 None,
                             );
-                            push_smooth_shrub(&mut b.park, pl_x, pl_z, pl_y + 0.40, pl_y + 0.86, 0.23, 10, srgb_hex(0x285228));
+                            let ph = hash_xz(pl_x, pl_z, 0x504F_5431);
+                            b.plants.push(CorridorPlant {
+                                kind: if (ph & 1) == 0 { PLANT_HILLSIDE_PERENNIAL } else { PLANT_HYDRANGEA_ROSE },
+                                pos: [pl_x, pl_y + 0.38, pl_z],
+                                yaw: unit_hash(ph, 12) as f32 * TAU as f32,
+                                scale: [0.38, 0.44, 0.38],
+                                tint: foliage_tint(ph, 0.0),
+                                grad: [0.0, 0.0],
+                                seed: (ph & 0xff) as u32,
+                                is_hedge: false,
+                            });
                         }
 
                         let gate_y0 = ys_c + stoop_rise;
@@ -2504,22 +2590,27 @@ fn build_steep_street_span(
                             None,
                         );
                         if (h & 16) == 0 {
-                            push_oriented_box(
-                                &mut b.park,
-                                fx - out_nx * 0.24,
-                                fz - out_nz * 0.24,
-                                t[0],
-                                t[1],
-                                out_nx,
-                                out_nz,
-                                rw_hl - 0.12,
-                                0.28,
-                                ys_c + rw_h - 0.10,
-                                ys_c + rw_h + 0.72,
-                                srgb_hex(0x284b26),
-                                srgb_hex(0x1f3d1e),
-                                None,
-                            );
+                            // Real GPU-instanced trimmed evergreen boxwood hedge atop retaining wall
+                            let n_seg = 5usize;
+                            let span_l = (rw_hl - 0.16) * 2.0;
+                            let seg_step = span_l / n_seg as f64;
+                            let yaw_w = t[0].atan2(t[1]) as f32;
+                            for hi in 0..n_seg {
+                                let u = -(rw_hl - 0.16) + (hi as f64 + 0.5) * seg_step;
+                                let hx = fx - out_nx * 0.24 + t[0] * u;
+                                let hz = fz - out_nz * 0.24 + t[1] * u;
+                                let hh = hash_xz(hx, hz, 0x5257_4847);
+                                b.plants.push(CorridorPlant {
+                                    kind: PLANT_HEDGE_BOXWOOD_SEG,
+                                    pos: [hx, ys_c + rw_h - PLANT_ROOT_BURIAL_M, hz],
+                                    yaw: yaw_w,
+                                    scale: [1.02, 1.25, ((seg_step + 0.14) / 0.92) as f32],
+                                    tint: foliage_tint(hh, 0.02),
+                                    grad: surface_grad(surface_at, hx, hz),
+                                    seed: (hh & 0xff) as u32,
+                                    is_hedge: true,
+                                });
+                            }
                         } else {
                             push_oriented_box(
                                 &mut b.wood,
@@ -2925,6 +3016,8 @@ struct CacheBlob {
     structures: Vec<CachedStructure>,
     lights: Vec<CachedLight>,
     walk_faces: Vec<[[f32; 3]; 3]>,
+    #[serde(default)]
+    plants: Vec<CorridorPlant>,
     report: Report,
 }
 
@@ -3046,7 +3139,7 @@ fn try_read_cache(path: &Path) -> Option<BuiltRussianHill> {
         .collect();
     let mut report = blob.report;
     report.from_cache = true;
-    Some(BuiltRussianHill { landmarks, structures, lights, walk_faces: blob.walk_faces, report })
+    Some(BuiltRussianHill { landmarks, structures, lights, walk_faces: blob.walk_faces, plants: blob.plants, report })
 }
 
 fn write_cache(path: &Path, built: &BuiltRussianHill) -> Result<()> {
@@ -3098,6 +3191,7 @@ fn write_cache(path: &Path, built: &BuiltRussianHill) -> Result<()> {
             })
             .collect(),
         walk_faces: built.walk_faces.clone(),
+        plants: built.plants.clone(),
         report: built.report.clone(),
     };
     let json_bytes = serde_json::to_vec(&blob).context("serializing russian-hill-detail cache")?;
@@ -3182,12 +3276,13 @@ pub fn build(
     {
         cached.report.build_ms = t0.elapsed().as_secs_f64() * 1e3;
         eprintln!(
-            "startup: russian-hill-detail warm {:.1} ms ({} tris, {} wire tris, {} lights, {} walk faces)",
+            "startup: russian-hill-detail warm {:.1} ms ({} tris, {} wire tris, {} lights, {} walk faces, {} plants)",
             cached.report.build_ms,
             cached.report.triangles,
             cached.report.wire_triangles,
             cached.report.lights,
-            cached.report.walk_faces
+            cached.report.walk_faces,
+            cached.report.plants
         );
         return Ok(cached);
     }
@@ -3234,7 +3329,7 @@ pub fn build(
     }
 
     eprintln!(
-        "startup: russian-hill-detail cold {:.1} ms ({} tris, {} wire tris, {} stairs, {} stoops, {} drives, {} cafes, {} cc_stops, {} hydrants, {} poles, {} trees, {:.0} m cable car rails)",
+        "startup: russian-hill-detail cold {:.1} ms ({} tris, {} wire tris, {} stairs, {} stoops, {} drives, {} cafes, {} cc_stops, {} hydrants, {} poles, {} plants, {:.0} m cable car rails)",
         built.report.build_ms,
         built.report.triangles,
         built.report.wire_triangles,
@@ -3245,7 +3340,7 @@ pub fn build(
         built.report.cable_car_stops,
         built.report.hydrants,
         built.report.utility_poles,
-        built.report.trees,
+        built.report.plants,
         built.report.cable_car_metres,
     );
     Ok(built)
@@ -3394,6 +3489,7 @@ mod tests {
         assert!(built.structures.is_empty());
         assert!(built.lights.is_empty());
         assert!(built.walk_faces.is_empty());
+        assert!(built.plants.is_empty());
         assert_eq!(built.report.triangles, 0);
         clear_override();
     }
@@ -3440,12 +3536,18 @@ mod tests {
         assert!(cold.report.hydrants >= 4);
         assert!(cold.report.utility_poles >= 4);
         assert_eq!(cold.report.trees, 0);
+        assert!(cold.plants.len() > 150, "expected real GPU-instanced switchback_plants botanicals, got {}", cold.plants.len());
+        assert_eq!(cold.report.plants, cold.plants.len());
         assert!(cold.report.cable_car_metres > 500.0, "Powell-Hyde cable car trackway must be built");
         assert!(!cold.walk_faces.is_empty(), "stepped stairs and stoops must emit walkable faces");
         assert!(!cold.lights.is_empty(), "Vallejo lanterns and Hyde cafes must emit practical lights");
 
         let lm = &cold.landmarks[0];
-        let valid_suffixes = [":precast", ":concrete", ":granite", ":stone", ":brick", ":stucco", ":wood", ":steel", ":metal", ":planting", ":park", ":asphalt"];
+        assert!(
+            lm.draws.iter().all(|d| d.key != "park"),
+            "zero hand-coded foliage mesh draws may remain (all foliage must route through switchback_plants)"
+        );
+        let valid_suffixes = [":precast", ":concrete", ":granite", ":stone", ":brick", ":stucco", ":wood", ":steel", ":metal", ":planting", ":asphalt"];
         for d in &lm.draws {
             let full_key = format!("landmark:{}:{}", lm.id, d.key);
             assert!(
@@ -3486,8 +3588,9 @@ mod tests {
         assert_eq!(warm.report.wire_triangles, cold.report.wire_triangles);
         assert_eq!(warm.lights.len(), cold.lights.len());
         assert_eq!(warm.walk_faces.len(), cold.walk_faces.len());
+        assert_eq!(warm.plants.len(), cold.plants.len());
 
-        // Switching `--switchback-streets` on must miss the `false` cache key and skip Lombard crooked edges
+        // Switching `--switchback-streets` on must miss the `false` cache key and skip Lombard crooked edges + plants
         let sw_on = build(
             &paths.repo_root,
             Some(&tmp_cache),
@@ -3501,6 +3604,7 @@ mod tests {
         .expect("switchback_active build");
         assert!(!sw_on.report.from_cache, "switchback_active must hash into cache key");
         assert!(sw_on.report.triangles < cold.report.triangles, "switchback_active=true must skip Lombard 1000-block edges");
+        assert!(sw_on.plants.len() < cold.plants.len(), "switchback_active=true must skip Lombard switchback_plants (zero duplication)");
 
         // Disabling cache forces a fresh cold build
         set_cache_enabled(false);
@@ -3547,17 +3651,20 @@ mod tests {
             &|_, _| false,
         );
         let built_lombard = lb.finish(Report::default());
-        assert!(built_lombard.report.triangles > 200, "Lombard crooked garden edges must emit geometry");
+        assert!(built_lombard.report.triangles > 200, "Lombard crooked garden edges must emit hardscape geometry");
+        assert!(
+            built_lombard.landmarks[0].draws.iter().all(|d| d.key != "park"),
+            "Lombard must use GPU-instanced switchback_plants (zero hand-coded foliage mesh draws)"
+        );
+        assert!(built_lombard.plants.len() > 150, "expected rich Lombard boxwood + 4-color hydrangea instances, got {}", built_lombard.plants.len());
         let la = lombard_pts[0];
         let lc = *lombard_pts.last().unwrap();
         let l_len = (lc[0] - la[0]).hypot(lc[1] - la[1]);
         let ltx = (lc[0] - la[0]) / l_len;
         let ltz = (lc[1] - la[1]) / l_len;
-        let mut lombard_park_embedded = 0usize;
         for d in &built_lombard.landmarks[0].draws {
             for p in d.mesh.positions.chunks_exact(3) {
                 let x = p[0] as f64;
-                let y = p[1] as f64;
                 let z = p[2] as f64;
                 let dist = dist_to_polyline([x, z], &lombard_pts);
                 assert!(
@@ -3565,19 +3672,42 @@ mod tests {
                     "Lombard draw `{}` vertex ({x:.2}, {z:.2}) intrudes into curved carriageway 402111597 (dist={dist:.3} < half={lombard_half:.3})",
                     d.key,
                 );
-                if d.key == "park" {
-                    let s_chord = (x - la[0]) * ltx + (z - la[1]) * ltz;
-                    assert!(
-                        s_chord >= 10.5 && s_chord <= l_len - 14.5,
-                        "Lombard garden foliage spilled outside 1000-block interior into Hyde/Leavenworth cross-street (s={s_chord:.2}, len={l_len:.2})"
-                    );
-                    if y < steep_hill_surface(x, z) - 0.15 {
-                        lombard_park_embedded += 1;
-                    }
-                }
             }
         }
-        assert!(lombard_park_embedded > 50, "Lombard shrub beds must embed cleanly into terrain (zero floating hydrangeas)");
+        let mut hedge_count = 0usize;
+        let mut hydrangea_count = 0usize;
+        for pl in &built_lombard.plants {
+            assert!(pl.kind < 8, "invalid switchback_plants slot {}", pl.kind);
+            assert!(pl.pos.iter().all(|v| v.is_finite()));
+            assert!(pl.grad.iter().all(|v| v.is_finite()));
+            assert!(pl.scale.iter().all(|v| v.is_finite() && *v > 0.0));
+            let s_chord = (pl.pos[0] - la[0]) * ltx + (pl.pos[2] - la[1]) * ltz;
+            assert!(
+                s_chord >= 11.0 && s_chord <= l_len - 15.0,
+                "Lombard plant spilled outside 1000-block interior into Hyde/Leavenworth cross-street (s={s_chord:.2}, len={l_len:.2})"
+            );
+            let dist = dist_to_polyline([pl.pos[0], pl.pos[2]], &lombard_pts);
+            assert!(
+                dist >= lombard_half + 0.45,
+                "Lombard plant kind={} ({:.2},{:.2}) intrudes into carriageway (dist={dist:.3} < {:.3})",
+                pl.kind,
+                pl.pos[0],
+                pl.pos[2],
+                lombard_half + 0.45
+            );
+            let y_surf = steep_hill_surface(pl.pos[0], pl.pos[2]);
+            assert!(
+                (pl.pos[1] - (y_surf - PLANT_ROOT_BURIAL_M)).abs() < 0.02,
+                "Lombard plant must root strictly at surface - PLANT_ROOT_BURIAL_M"
+            );
+            if pl.is_hedge {
+                hedge_count += 1;
+            } else if (PLANT_HYDRANGEA_ROSE..=PLANT_HYDRANGEA_MAUVE).contains(&pl.kind) {
+                hydrangea_count += 1;
+            }
+        }
+        assert!(hedge_count >= 60, "expected continuous Lombard boxwood border hedges, got {hedge_count}");
+        assert!(hydrangea_count >= 40, "expected lush 4-color Lombard hydrangea bushes, got {hydrangea_count}");
 
         // 2) Hyde Street commercial corridor: ZERO ground/street-level vertex intrusion into carriageway!
         let spans = sample_steep_spans();

@@ -2502,6 +2502,8 @@ pub struct World {
     /// The drawn east sidewalk, kept at its own elevation for crowd contacts.
     pub bridge_walk: Option<Arc<eo_agents::feed::Decks>>,
     pub promenades: Vec<eo_landmarks::promenade::Surfaces>,
+    /// GPU-instanced Russian Hill botanicals routed through `switchback_plants` (empty when `--no-russian-hill-detail`).
+    pub russian_hill_plants: Arc<Vec<eo_landmarks::russian_hill_detail::CorridorPlant>>,
     /// The terrain's drawn heights and colours on the elevation grid, copied out of
     /// `scene` once at the load for the vegetation and the ocean floor (None when
     /// neither reads them): `scene`'s vertices are freed once uploaded.
@@ -3923,6 +3925,7 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
     let mut dock_walls = Vec::new();
     let mut bridge_walk = None;
     let mut promenades = Vec::new();
+    let mut russian_hill_plants = Vec::new();
     let mut landmark_solids = None;
     let (mut lift_defs, mut lift_cars) = (vec![], None);
     let landmarks = if let Some(mut set) = landmark_set {
@@ -4009,6 +4012,8 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
                     switchback_active,
                 ) {
                     eprintln!("warning: russian-hill-detail not built ({e:#})");
+                } else {
+                    russian_hill_plants = std::mem::take(&mut set.russian_hill_plants);
                 }
             }
             let _ = set.add_filbert_steps(&drawn_ground);
@@ -4201,7 +4206,7 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
         rx => rx,
     };
     let landmark_claims = Arc::new(landmark_claims.clone());
-    let mut world = World { landmark_solids, landmark_claims, kit_city_shared, farshore, park, places, terrain_grid: None, scene_released: false, marine_floor: None, house_layer_count, supermarket_layer_count, park_aaa_layer_count, hero_uv0_layer_count, supermarket, supermarket_handles, station_objects, station_vertex_base, station, station_zone, station_textures, hero_faregate_leaves, hero_faregate_beacons, lift_defs, lift_cars, house_vertex_base, house, paths, city, elevation, scene, authored: Arc::new(authored), kit_rx, kit: kit_set, kit_city_rx, shop_lights, street, load_ms, street_maps, facade_detail, water, dive_sites, landmarks, inland_water, hlod, hlod_trees, structures, structures_drawn, berths: Arc::new(berths), pier_piles, fleet, fleet_bodies, boat_interiors, dock_walls, footway_decks: Arc::new(footway_decks), garage_cuts, bridge_walk, promenades, gas_station_layer_count, gas_station }; // hlod
+    let mut world = World { landmark_solids, landmark_claims, kit_city_shared, farshore, park, places, terrain_grid: None, scene_released: false, marine_floor: None, house_layer_count, supermarket_layer_count, park_aaa_layer_count, hero_uv0_layer_count, supermarket, supermarket_handles, station_objects, station_vertex_base, station, station_zone, station_textures, hero_faregate_leaves, hero_faregate_beacons, lift_defs, lift_cars, house_vertex_base, house, paths, city, elevation, scene, authored: Arc::new(authored), kit_rx, kit: kit_set, kit_city_rx, shop_lights, street, load_ms, street_maps, facade_detail, water, dive_sites, landmarks, inland_water, hlod, hlod_trees, structures, structures_drawn, berths: Arc::new(berths), pier_piles, fleet, fleet_bodies, boat_interiors, dock_walls, footway_decks: Arc::new(footway_decks), garage_cuts, bridge_walk, promenades, russian_hill_plants: Arc::new(russian_hill_plants), gas_station_layer_count, gas_station }; // hlod
     let marine = args.look.ocean_life && args.look.water;
     // the vegetation's (props.rs) and the ocean floor's ground, copied before the scene's vertices are freed.
     if marine || eo_landmarks::vegetation::switches().any() {

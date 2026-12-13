@@ -97,6 +97,8 @@ pub struct LandmarkSet {
     pub wall_material: Option<Material>,
     pub structures: Vec<Structure>,
     pub promenade_surfaces: Vec<crate::promenade::Surfaces>,
+    /// GPU-instanced Russian Hill botanicals (`eo_render::props_lib2::switchback_plants`; empty when `--no-russian-hill-detail`).
+    pub russian_hill_plants: Vec<crate::russian_hill_detail::CorridorPlant>,
     pub build_ms: f64,
     pub walls_ms: f64,
     /// the terrain press of the built waterfront (None with the waterfront off).
@@ -1084,6 +1086,7 @@ impl LandmarkSet {
             berths,
             access,
             inland_water,
+            russian_hill_plants: Vec::new(),
         })
     }
 
@@ -1948,6 +1951,7 @@ impl LandmarkSet {
         self.landmarks.extend(rh.landmarks);
         self.structures.extend(rh.structures);
         self.lights.extend(rh.lights);
+        self.russian_hill_plants.extend(rh.plants);
         if !rh.walk_faces.is_empty() {
             self.promenade_surfaces.push(crate::promenade::Surfaces {
                 name: "Russian Hill Steep Streetscape",
