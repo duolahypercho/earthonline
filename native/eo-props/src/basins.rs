@@ -208,6 +208,9 @@ mod tests {
             variant: 0,
             live: Live::None,
         };
+        let _guard = crate::market_street_props::OVERRIDE_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         crate::market_street_props::set_enabled(Some(true));
         let mut out = vec![];
         entry_basins(&w, e, &[tree], &mut out);
