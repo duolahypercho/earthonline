@@ -1457,6 +1457,8 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             | "--streetscape-verge-banks" | "--no-streetscape-verge-banks"
             | "--streetscape-paint-over" | "--no-streetscape-paint-over"
             | "--smooth-curb-step" | "--no-smooth-curb-step"
+            // (`--camera-feel`, `--no-camera-shake`; opt-in) play.rs reads them into eo-player `Player::camera_feel`
+            | "--camera-feel" | "--no-camera-feel" | "--camera-shake" | "--no-camera-shake"
             | "--real-time-clock" | "--no-real-time-clock"
             | "--no-live-editor"
             | "--no-hot-reload"
@@ -1874,6 +1876,8 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --street-relief      With --one-ground: the measured ground behind a walk cut into a hill (the survey and the cooked 2 m relief of the 1 m DEM), not the inferred 1V:1.5H cut slope (opt-in; --no-street-relief: as before)\n\
     --smooth-curb-step   Smooth angled pedestrian curb traversal without jumping (opt-in; --no-smooth-curb-step)\n\
     --jump-assist        In --play: coyote time and a jump buffer on foot, a Jump still starting just after walking off a kerb or ledge and a Jump pressed just before landing starting on landing (opt-in; --no-jump-assist: as before; no effect with --connect)\n\
+    --camera-feel        In --play: the car, bicycle and boat camera trails turns, rides a spring over bumps and stops, and aims ahead by speed and steering; trauma screen shake from hard landings and vehicle impacts (opt-in; --no-camera-feel: the camera as before)\n\
+    --no-camera-shake    With --camera-feel: no screen shake (a comfort choice); the lag and look-ahead stay (--camera-shake restores)\n\
     --no-real-time-clock In --play: the world clock (water, clouds, escalator steps) advances 1/60 s a frame as before, not by the real frame time\n\
     --sidewalk-blend     Automatic walkable sidewalk-to-ground blending & urban plaza stitching (opt-in; --no-sidewalk-blend)\n\
     --surveyed-frontages  Per-side widths and sidewalk connections to nearby walls with --streetscape (opt-in, --no-surveyed-frontages)\n\
@@ -5402,6 +5406,18 @@ mod tests {
         let a = super::parse_args_from(&raw(&["--play-look", "--pier-piles", "--fish-flight", "--kelp-variety", "--no-fish-flight"])).unwrap();
         assert_eq!(a.look.habitat_env, ENV_PIER_PILES | ENV_KELP_VARIETY);
         let _ = ENV_FISH_FLIGHT;
+    }
+
+    /// `--camera-feel` and `--camera-shake`, both forms, parse in every mode: the shots and
+    /// benches, the play look, play (which reads them) and `--connect`.
+    #[test]
+    fn the_camera_feel_switches_parse_in_every_mode() {
+        for form in ["--camera-feel", "--no-camera-feel", "--camera-shake", "--no-camera-shake"] {
+            assert!(super::parse_args_from(&[form.to_string()]).is_ok(), "{form}");
+            assert!(super::parse_args_from(&[form.to_string(), "--play-look".into()]).is_ok(), "{form} with --play-look");
+            assert!(crate::play::parse_full_for_test(&["--play".into(), form.to_string()]).is_ok(), "{form} with --play");
+            assert!(crate::net::parse_connect_for_test(&["--connect".into(), "local".into(), form.to_string()]).is_ok(), "{form} with --connect");
+        }
     }
 
     /// `--no-live-data` (eo-data `tables`, read by that crate: every data table from the
