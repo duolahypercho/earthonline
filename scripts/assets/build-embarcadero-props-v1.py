@@ -110,10 +110,11 @@ PAINTS = {
     'lamp_glass':     P(c='#f5f6f1', r=0.20, m=0.00, mottle=0.02, dust=0.08, bump=0.001),
 
     # --- ferryCafePatio ---
-    # Warm sunlit muted golden-buttercream canvas matching 2761.jpg Pin 4 (less canary/saturated)
-    'umbrella_gold':  P(c='#e5cc78', r=0.86, m=0.00, mottle=0.07, fade=0.00, streak=0.06,
+    # Authentic Ferry Building south-arcade maritime navy-blue & off-white striped Sunbrella canvas
+    # (matching real-world Embarcadero south arcade cafe patio umbrellas)
+    'umbrella_gold':  P(c='#eae7de', r=0.86, m=0.00, mottle=0.06, fade=0.00, streak=0.06,
                         canvas=1.0, bump=0.012),
-    'umbrella_trim':  P(c='#d4b862', r=0.88, m=0.00, mottle=0.08, fade=0.00, streak=0.08,
+    'umbrella_trim':  P(c='#182d4c', r=0.88, m=0.00, mottle=0.07, fade=0.00, streak=0.08,
                         canvas=1.0, bump=0.014),
     'wood_pole':      P(c='#6b452a', r=0.50, m=0.04, mottle=0.18, fade=0.08, streak=0.16,
                         wood=1.0, bump=0.014),
@@ -1570,21 +1571,39 @@ def weather(kind, paints, cover, pid, P, N, ao, edge):
                 r += spun * np.float32(0.05)
                 ht += spun * np.float32(0.006)
 
-            # True 4K woven duck-canvas warp/weft threads + radial stitched rib seams!
+            # True 4K woven duck-canvas warp/weft threads + radial stitched rib seams +
+            # octagonal tailored navy-blue & off-white horizontal stripes!
             if p.get('canvas'):
                 dx = Pf[s, 0] + np.float32(0.02)
                 dz = Pf[s, 2] - np.float32(0.04)
                 rad = np.hypot(dx, dz)
-                ang = np.arctan2(dz, dx) - np.float32(math.pi / 8.0)
-                seam = np.abs(np.sin(np.float32(4.0) * ang))
+                ang = np.arctan2(dz, dx)
+                seam = np.abs(np.sin(np.float32(4.0) * (ang - np.float32(math.pi / 8.0))))
                 seam_sh = np.float32(0.89) + np.float32(0.14) * ss(0.0, 0.22, seam)
+                # Octagonal gore perpendicular distance so stripes run parallel to each straight
+                # eaves edge and miter crisply at every radial rib seam (8 stripes peak -> eaves).
+                sector = np.mod(ang + np.float32(math.pi / 8.0), np.float32(math.pi / 4.0)) - np.float32(math.pi / 8.0)
+                r_oct = rad * np.cos(sector)
+                band_w = np.float32(1.298 / 8.0)
+                stripe_wave = np.sin(np.float32(math.pi) * r_oct / band_w)
+                is_white = ss(np.float32(-0.08), np.float32(0.08), -stripe_wave)
+                navy_col = lin_hex('#182d4c')
+                white_col = lin_hex('#eae7de')
+                cord_col = lin_hex('#d6cfc0')
+                striped = navy_col[None, :] * (np.float32(1.0) - is_white[:, None]) + white_col[None, :] * is_white[:, None]
+                on_canopy = y[s] >= np.float32(1.90)
+                is_hem_lip = on_canopy & (r_oct > np.float32(1.23)) & (np.abs(Nf[s, 1]) < np.float32(0.55))
+                c = np.where(on_canopy[:, None], striped, cord_col[None, :])
+                c = np.where(is_hem_lip[:, None], navy_col[None, :] * np.float32(0.92), c)
+                c *= (np.float32(1.0) + mot * (n1[s] - np.float32(0.5)) * np.float32(1.6))[:, None]
+                c *= (np.float32(1.0) + mot * np.float32(0.45) * (n2[s] - np.float32(0.5)) * np.float32(1.6))[:, None]
                 # Fine 4K over-under duck canvas weave (~5 mm thread pitch!)
                 u_w = Pf[s, 0] * np.float32(1150.0)
                 v_w = Pf[s, 2] * np.float32(1150.0)
                 warp = np.sin(u_w) * np.cos(v_w * np.float32(0.5))
                 weft = np.sin(v_w) * np.cos(u_w * np.float32(0.5))
                 weave = (warp + weft) * np.float32(0.5)
-                sun_warm = np.float32(0.95) + np.float32(0.08) * ss(0.15, 1.25, rad) * (np.float32(0.5) + np.float32(0.5) * up[s])
+                sun_warm = np.float32(0.95) + np.float32(0.07) * ss(0.15, 1.25, rad) * (np.float32(0.5) + np.float32(0.5) * up[s])
                 c *= (seam_sh * sun_warm * (np.float32(1.0) + weave * np.float32(0.045)))[:, None]
                 under = ss(-0.15, 0.25, Nf[s, 1])
                 c *= (np.float32(0.75) + np.float32(0.25) * under)[:, None]
@@ -2206,7 +2225,7 @@ def main():
                 'lamp_zinc_cap:metal': 'weathered spun zinc/pewter ogee lantern dome caps & finials',
                 'lamp_fasteners:iron': 'rusted hex anchor bolts & washers on octagonal base flange',
                 'lamp_glass:emissive-glass': 'frosted milky-white acorn lantern globes; emissiveFactor is 3000 K night colour scaled by lamp state',
-                'patio_umbrella_canvas:fabric': 'warm muted golden-buttercream woven canvas octagonal market umbrella & wind cap',
+                'patio_umbrella_canvas:fabric': 'maritime navy-blue and warm off-white horizontal-striped woven canvas octagonal market umbrella & wind cap',
                 'patio_umbrella_wood:wood': 'oiled teak/walnut central umbrella pole, radial ribs, struts & finial',
                 'patio_railing_iron:painted-metal': 'dark olive-charcoal cast-iron X-brace railing panels, paneled piers, planter box & umbrella base',
                 'patio_bistro_metal:painted-metal': 'dark olive-charcoal satin powder-coated square bistro tables & slatted bent-metal chairs',

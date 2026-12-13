@@ -134,10 +134,12 @@ pub fn with_anamorphic_lens<R>(on: bool, body: impl FnOnce() -> R) -> R {
 }
 
 /// Strict exposed scene-linear threshold `[lo, hi]` for screen-space horizontal anamorphic
-/// streaks by day (excludes sunlit stone, clouds, and open sky; passes intense specular glints
-/// on glass, Bay water, and chrome) and at dusk/night (passes streetlamps, oncoming headlights,
-/// crimson rooftop neon, glowing beacon towers, and backlit clock dials).
+/// streaks by midday (excludes sunlit stone, clouds, and open sky; passes intense specular glints
+/// on glass, Bay water, and chrome), golden hour (catches restrained warm low-sun window/water/chrome
+/// glints while keeping sunlit walls and sky strictly 0), and dusk/night (passes streetlamps,
+/// oncoming headlights, crimson rooftop neon, glowing beacon towers, and backlit clock dials).
 pub const ANA_STREAK_THR_DAY: [f64; 2] = [3.2, 6.5];
+pub const ANA_STREAK_THR_GOLDEN: [f64; 2] = [2.55, 5.2];
 pub const ANA_STREAK_THR_NIGHT: [f64; 2] = [1.85, 4.0];
 /// Peak-channel scale (`max(r, g, b) * e * k`) in effective emitter luminance so saturated red
 /// neon and brake lamps clear the streak threshold cleanly despite low Rec. 709 red luma weight.
@@ -145,23 +147,25 @@ pub const ANA_STREAK_PEAK_K: f64 = 0.72;
 /// Soft log-compression knee (exposed units) on emitter energy written to `bloom_tex.a` so
 /// isolated sub-pixel specular glints stay temporally smooth without flickering.
 pub const ANA_STREAK_SOFT_CAP: f64 = 8.0;
-/// Screen-space horizontal streak gain `[night, day]` and chromaticity-preserving ceiling (exposed linear).
+/// Screen-space horizontal streak gain `[night, midday]`, golden-hour sun-glint gain, and
+/// chromaticity-preserving ceiling (exposed linear).
 pub const ANA_SCREEN_STREAK_GAIN: [f64; 2] = [0.052, 0.030];
+pub const ANA_SCREEN_STREAK_GOLDEN_GAIN: f64 = 0.042;
 pub const ANA_SCREEN_STREAK_CAP: f64 = 0.68;
 /// Analytic point-emitter horizontal streak gain (scaling `cam_stars` flux amplitude `a.z`),
 /// chromaticity-preserving per-source ceiling, and maximum half-length (px of a 1080-line frame).
-pub const ANA_POINT_STREAK_GAIN: f64 = 0.22;
+pub const ANA_POINT_STREAK_GAIN: f64 = 0.19;
 pub const ANA_POINT_STREAK_CAP: f64 = 0.80;
-pub const ANA_POINT_STREAK_MAX_PX: f64 = 280.0;
+pub const ANA_POINT_STREAK_MAX_PX: f64 = 220.0;
 /// Vertical-to-horizontal oval aspect ratio of coated-prime anamorphic ghosts (cylindrical
 /// horizontal squeeze unsqueezed back to widescreen yields ~1.68:1 vertical ovals).
 pub const ANA_GHOST_OVAL: f64 = 1.68;
 /// Minimum `cam_stars` flux amplitude `a.z` required to emit inverse-radial coated-prime oval
-/// ghosts (restricts ghosts strictly to extreme point emitters).
-pub const ANA_GHOST_MIN_AMP: f64 = 0.30;
-/// Restrained coated-prime oval ghost intensity scales for extreme point emitters and sun disc.
-pub const ANA_POINT_GHOST_GAIN: f64 = 0.024;
-pub const ANA_SUN_GHOST_GAIN: f64 = 0.042;
+/// bokeh discs (restricts ghosts strictly to extreme point emitters).
+pub const ANA_GHOST_MIN_AMP: f64 = 0.55;
+/// Restrained coated-prime translucent oval bokeh ghost intensity scales (point emitters, sun).
+pub const ANA_POINT_GHOST_GAIN: f64 = 0.014;
+pub const ANA_SUN_GHOST_GAIN: f64 = 0.036;
 /// Bounded warm red-orange film-base halation color and exposed linear caps `[day, night]`.
 pub const ANA_HALATION_RGB: [f64; 3] = [1.0, 0.24, 0.06];
 pub const ANA_HALATION_CAP: [f64; 2] = [0.12, 0.26];
@@ -178,16 +182,21 @@ pub const ANA_TINT_WARM: [f64; 3] = [1.58, 0.78, 0.12];
 pub const ANA_TINT_CRIMSON: [f64; 3] = [1.74, 0.20, 0.08];
 
 /// (`--anamorphic-lens`) CPU reference of the strict high-luminance emitter threshold
-/// (`sky_bloom.wgsl::bl_ana_energy`): returns `0.0` for daylight walls, clouds, and sky while
-/// passing high-luminance specular glints, lamps, crimson neon, beacons, and headlights.
-pub fn anamorphic_emitter_weight(exposed_rgb: [f64; 3], night_w: f64) -> f64 {
+/// (`sky_bloom.wgsl::bl_ana_energy`): returns `0.0` for daylight/golden walls, clouds, and sky
+/// while passing high-luminance specular glints, lamps, crimson neon, beacons, and headlights.
+pub fn anamorphic_emitter_weight_at(exposed_rgb: [f64; 3], night_w: f64, sun_sin_alt: f64) -> f64 {
     let nw = night_w.clamp(0.0, 1.0);
+    let golden_w = (1.0 - nw)
+        * (1.0 - eo_look::math::smoothstep(0.14, 0.44, sun_sin_alt))
+        * eo_look::math::smoothstep(-0.04, 0.06, sun_sin_alt);
     let c = exposed_rgb.map(|v| if v.is_finite() { v.max(0.0) } else { 0.0 });
     let l_exp = luma(c);
     let m_exp = c[0].max(c[1]).max(c[2]);
     let l_eff = l_exp.max(ANA_STREAK_PEAK_K * m_exp);
-    let thr_lo = ANA_STREAK_THR_DAY[0] + (ANA_STREAK_THR_NIGHT[0] - ANA_STREAK_THR_DAY[0]) * nw;
-    let thr_hi = ANA_STREAK_THR_DAY[1] + (ANA_STREAK_THR_NIGHT[1] - ANA_STREAK_THR_DAY[1]) * nw;
+    let day_lo = ANA_STREAK_THR_DAY[0] + (ANA_STREAK_THR_GOLDEN[0] - ANA_STREAK_THR_DAY[0]) * golden_w;
+    let day_hi = ANA_STREAK_THR_DAY[1] + (ANA_STREAK_THR_GOLDEN[1] - ANA_STREAK_THR_DAY[1]) * golden_w;
+    let thr_lo = day_lo + (ANA_STREAK_THR_NIGHT[0] - day_lo) * nw;
+    let thr_hi = day_hi + (ANA_STREAK_THR_NIGHT[1] - day_hi) * nw;
     let gate = eo_look::math::smoothstep(thr_lo, thr_hi, l_eff);
     let over = (l_eff - thr_lo).max(0.0) * gate;
     if over > ANA_STREAK_SOFT_CAP {
@@ -195,6 +204,11 @@ pub fn anamorphic_emitter_weight(exposed_rgb: [f64; 3], night_w: f64) -> f64 {
     } else {
         over
     }
+}
+
+/// (`--anamorphic-lens`) Midday/night convenience wrapper for `anamorphic_emitter_weight_at`.
+pub fn anamorphic_emitter_weight(exposed_rgb: [f64; 3], night_w: f64) -> f64 {
+    anamorphic_emitter_weight_at(exposed_rgb, night_w, if night_w > 0.5 { -0.35 } else { 0.78 })
 }
 
 /// (`--anamorphic-lens`) CPU reference of `look_cine.wgsl::ana_streak_tint`: maps an emitter's
@@ -239,6 +253,21 @@ pub fn anamorphic_vertical_profile(across_px: f64, along_px: f64) -> f64 {
     0.52 * (-ay2).exp() + 0.34 * (-ay2 * 0.154).exp() + 0.14 * (-ay2 * 0.037).exp()
 }
 
+/// (`--anamorphic-lens`) CPU reference of `look_cine.wgsl::ana_oval_ghost` radial profile at
+/// normalized elliptical radius `u >= 0`: soft filled translucent bokeh disc (monotonically
+/// brightest at `u = 0`, whisper-subtle chromatic dispersion feather, strictly `0` past `u = 1.58`,
+/// zero hollow dark-centered O-rings).
+pub fn anamorphic_oval_ghost_profile(u: f64) -> [f64; 3] {
+    let uu = u.abs();
+    let u2 = uu * uu;
+    let mask = 1.0 - eo_look::math::smoothstep(0.82, 1.58, uu);
+    let core = (-u2 * 1.75).exp() * mask;
+    let fr = (-u2 * 0.92).exp() * mask;
+    let fg = (-u2 * 1.12).exp() * mask;
+    let fb = (-u2 * 1.38).exp() * mask;
+    [0.68 * core + 0.32 * fr, 0.68 * core + 0.32 * fg, 0.68 * core + 0.32 * fb]
+}
+
 /// (`--anamorphic-lens`) CPU reference of `look_cine.wgsl::ana_vignette`: strictly scalar
 /// elliptical `cos^4` optical fall-off preserving exact R=G=B achromatic neutrality.
 pub fn anamorphic_vignette_gain(uv: [f64; 2], tan_half_fov_xy: [f64; 2], strength: f64) -> f64 {
@@ -268,15 +297,18 @@ pub fn anamorphic_halation_rgb(excess_y: f64, cur_y: f64, night_w: f64) -> [f64;
 pub fn anamorphic_wgsl(on: bool) -> String {
     let f = |v: f64| format!("{:?}", v as f32);
     format!(
-        "\n// generated by cine_post.rs anamorphic_wgsl (`--anamorphic-lens`)\nconst SF_ANAMORPHIC_LENS: bool = {on};\nconst ANA_STREAK_THR_DAY: vec2<f32> = vec2<f32>({}, {});\nconst ANA_STREAK_THR_NIGHT: vec2<f32> = vec2<f32>({}, {});\nconst ANA_STREAK_PEAK_K: f32 = {};\nconst ANA_STREAK_SOFT_CAP: f32 = {};\nconst ANA_SCREEN_STREAK_GAIN: vec2<f32> = vec2<f32>({}, {});\nconst ANA_SCREEN_STREAK_CAP: f32 = {};\nconst ANA_POINT_STREAK_GAIN: f32 = {};\nconst ANA_POINT_STREAK_CAP: f32 = {};\nconst ANA_POINT_STREAK_MAX_PX: f32 = {};\nconst ANA_GHOST_OVAL: f32 = {};\nconst ANA_GHOST_MIN_AMP: f32 = {};\nconst ANA_POINT_GHOST_GAIN: f32 = {};\nconst ANA_SUN_GHOST_GAIN: f32 = {};\nconst ANA_HALATION_RGB: vec3<f32> = vec3<f32>({}, {}, {});\nconst ANA_HALATION_CAP: vec2<f32> = vec2<f32>({}, {});\nconst ANA_VIG_ELLIPSE: vec2<f32> = vec2<f32>({}, {});\nconst ANA_VIG_BOOST: f32 = {};\nconst ANA_EDGE_BREATHE: f32 = {};\nconst ANA_TINT_COOL: vec3<f32> = vec3<f32>({}, {}, {});\nconst ANA_TINT_WARM: vec3<f32> = vec3<f32>({}, {}, {});\nconst ANA_TINT_CRIMSON: vec3<f32> = vec3<f32>({}, {}, {});\n",
+        "\n// generated by cine_post.rs anamorphic_wgsl (`--anamorphic-lens`)\nconst SF_ANAMORPHIC_LENS: bool = {on};\nconst ANA_STREAK_THR_DAY: vec2<f32> = vec2<f32>({}, {});\nconst ANA_STREAK_THR_GOLDEN: vec2<f32> = vec2<f32>({}, {});\nconst ANA_STREAK_THR_NIGHT: vec2<f32> = vec2<f32>({}, {});\nconst ANA_STREAK_PEAK_K: f32 = {};\nconst ANA_STREAK_SOFT_CAP: f32 = {};\nconst ANA_SCREEN_STREAK_GAIN: vec2<f32> = vec2<f32>({}, {});\nconst ANA_SCREEN_STREAK_GOLDEN_GAIN: f32 = {};\nconst ANA_SCREEN_STREAK_CAP: f32 = {};\nconst ANA_POINT_STREAK_GAIN: f32 = {};\nconst ANA_POINT_STREAK_CAP: f32 = {};\nconst ANA_POINT_STREAK_MAX_PX: f32 = {};\nconst ANA_GHOST_OVAL: f32 = {};\nconst ANA_GHOST_MIN_AMP: f32 = {};\nconst ANA_POINT_GHOST_GAIN: f32 = {};\nconst ANA_SUN_GHOST_GAIN: f32 = {};\nconst ANA_HALATION_RGB: vec3<f32> = vec3<f32>({}, {}, {});\nconst ANA_HALATION_CAP: vec2<f32> = vec2<f32>({}, {});\nconst ANA_VIG_ELLIPSE: vec2<f32> = vec2<f32>({}, {});\nconst ANA_VIG_BOOST: f32 = {};\nconst ANA_EDGE_BREATHE: f32 = {};\nconst ANA_TINT_COOL: vec3<f32> = vec3<f32>({}, {}, {});\nconst ANA_TINT_WARM: vec3<f32> = vec3<f32>({}, {}, {});\nconst ANA_TINT_CRIMSON: vec3<f32> = vec3<f32>({}, {}, {});\n",
         f(ANA_STREAK_THR_DAY[0]),
         f(ANA_STREAK_THR_DAY[1]),
+        f(ANA_STREAK_THR_GOLDEN[0]),
+        f(ANA_STREAK_THR_GOLDEN[1]),
         f(ANA_STREAK_THR_NIGHT[0]),
         f(ANA_STREAK_THR_NIGHT[1]),
         f(ANA_STREAK_PEAK_K),
         f(ANA_STREAK_SOFT_CAP),
         f(ANA_SCREEN_STREAK_GAIN[0]),
         f(ANA_SCREEN_STREAK_GAIN[1]),
+        f(ANA_SCREEN_STREAK_GOLDEN_GAIN),
         f(ANA_SCREEN_STREAK_CAP),
         f(ANA_POINT_STREAK_GAIN),
         f(ANA_POINT_STREAK_CAP),
@@ -4473,6 +4505,12 @@ mod tests {
         let glint = anamorphic_emitter_weight([10.0, 10.0, 10.0], 0.0);
         let extreme = anamorphic_emitter_weight([500.0, 500.0, 500.0], 0.0);
         assert!(glint > 1.0 && extreme > glint && extreme < 60.0 && extreme.is_finite(), "glint={glint} extreme={extreme}");
+        // Golden hour (sun_alt ~ 10 deg, sin ~ 0.174): sunlit warm stone and golden sky stay strictly 0.0,
+        // while intense low-sun window/water/chrome glints pass cleanly.
+        for golden_bg in [[1.4, 1.1, 0.7], [2.1, 1.85, 1.35]] {
+            assert_eq!(anamorphic_emitter_weight_at(golden_bg, 0.0, 0.174), 0.0, "golden wall/sky stays clean: {golden_bg:?}");
+        }
+        assert!(anamorphic_emitter_weight_at([5.6, 3.8, 1.4], 0.0, 0.174) > 0.5, "golden-hour glass/water sun glint passes");
 
         // Night emitters: warm streetlamp, crimson rooftop neon (high R, low Rec.709 Y), and glowing clock dial pass;
         // dim lit facade stays strictly 0.0.
@@ -4512,6 +4550,20 @@ mod tests {
         let p12 = anamorphic_vertical_profile(12.0, 20.0);
         let p46 = anamorphic_vertical_profile(46.0, 200.0);
         assert!(p2 > 0.55 && p6 > 0.18 && p12 < p6 && p12 > 0.02 && p46 < 0.002, "3-lobe profile: p2={p2} p6={p6} p12={p12} p46={p46}");
+
+        // 2d. Translucent coated-lens oval bokeh ghost: strictly monotonically brightest at center
+        //     (u = 0) with gentle chromatic dispersion feather and clean zero past u = 1.58 (no hollow rings).
+        let g0 = anamorphic_oval_ghost_profile(0.0);
+        let g4 = anamorphic_oval_ghost_profile(0.4);
+        let g8 = anamorphic_oval_ghost_profile(0.8);
+        let g11 = anamorphic_oval_ghost_profile(1.1);
+        let g_out = anamorphic_oval_ghost_profile(1.6);
+        for ch in 0..3 {
+            assert!((g0[ch] - 1.0).abs() < 1e-12, "center normalized: {g0:?}");
+            assert!(g0[ch] > g4[ch] && g4[ch] > g8[ch] && g8[ch] > g11[ch] && g11[ch] > 0.0, "monotone filled bokeh ch={ch}: {g0:?} {g4:?} {g8:?} {g11:?}");
+            assert_eq!(g_out[ch], 0.0, "clean zero outside AABB: {g_out:?}");
+        }
+        assert!(g8[0] > g8[1] && g8[1] > g8[2], "subtle chromatic outer dispersion feather: {g8:?}");
 
         // 3. Elliptical cos^4 optical fall-off: unity at center, elliptical horizontal framing, neutral scalar.
         let tf = [0.487 * (16.0 / 9.0), 0.487];

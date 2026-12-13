@@ -255,6 +255,126 @@ fn srgb_byte(c: f32) -> u32 {
     (s * 255.0).round() as u32
 }
 
+fn srgb_to_linear_byte(b: u32) -> f32 {
+    let s = (b & 255) as f32 / 255.0;
+    if s <= 0.04045 { s / 12.92 } else { ((s + 0.055) / 1.055).powf(2.4) }
+}
+
+/// (`--ferry-architecture`) Architectural night floodlight projector rig for the San Francisco
+/// Ferry Building west entrance pavilion, paired Corinthian columns, north/south wing arcades,
+/// 4-sided 245-ft Giralda clock tower shaft & belfry, plus a separate 4-face warm `~2600K` backlit
+/// clock dial rig (each projector stored as 3 `vec4<f32>` rows in `LM_PROJ`, `at.y` relative to
+/// the Ferry Building's `base_y` so `m.base.y` grounds the rig to exact terrain height).
+fn ferry_building_projector_rows() -> (Vec<[f32; 12]>, u32, u32) {
+    let sp = eo_landmarks::ferry_building::spec();
+    let inf = &sp.inferred;
+    let s = eo_data::groundscale::scale();
+    let sc = |p: [f64; 2]| [p[0] * s, p[1] * s];
+    let r = &sp.record;
+    let (nw, nb, sw) = (sc(r.north_west), sc(r.north_bay), sc(r.south_west));
+    let len = (sw[0] - nw[0]).hypot(sw[1] - nw[1]);
+    let u = [(sw[0] - nw[0]) / len, (sw[1] - nw[1]) / len];
+    let mut n = [-u[1], u[0]];
+    if (nw[0] - nb[0]) * n[0] + (nw[1] - nb[1]) * n[1] < 0.0 {
+        n = [-n[0], -n[1]];
+    }
+    let at_frame = |lu: f64, lv: f64, y_rel: f64| -> [f64; 3] {
+        [nw[0] + u[0] * lu + n[0] * lv, y_rel, nw[1] + u[1] * lu + n[1] * lv]
+    };
+    let local = |p: [f64; 2]| -> [f64; 2] {
+        let d = [p[0] - nw[0], p[1] - nw[1]];
+        [d[0] * u[0] + d[1] * u[1], d[0] * n[0] + d[1] * n[1]]
+    };
+    let pav: Vec<[f64; 2]> = r.pavilion.iter().map(|p| local(sc(*p))).collect();
+    let (pu0, pu1, pd) = (pav[0][0].min(pav[1][0]), pav[2][0].max(pav[3][0]), pav[1][1].max(pav[2][1]));
+    let mid_pav = 0.5 * (pu0 + pu1);
+    let pp = inf.pavilion_arch_pitch_m;
+    let tc = local(sc(sp.tower.centre_surveyed));
+    let h0 = sp.tower.stages[0].side_m * 0.5;
+    let shaft_top = sp.tower.stages[0].top_m;
+    let dial_y_rel = shaft_top - inf.dial_centre_below_shaft_top_m;
+
+    let mut rows: Vec<[f32; 12]> = Vec::with_capacity(20);
+    let make_proj = |at: [f64; 3], target: [f64; 3], surf_n: [f64; 3], lux: f64, inner_deg: f64, outer_deg: f64, spill: f64| -> [f32; 12] {
+        let dv = [target[0] - at[0], target[1] - at[1], target[2] - at[2]];
+        let d2 = (dv[0] * dv[0] + dv[1] * dv[1] + dv[2] * dv[2]).max(0.25);
+        let d = d2.sqrt();
+        let aim = [dv[0] / d, dv[1] / d, dv[2] / d];
+        let nl = (-(aim[0] * surf_n[0] + aim[1] * surf_n[1] + aim[2] * surf_n[2])).max(0.18);
+        let cd = lux * d2 / nl;
+        [
+            at[0] as f32,
+            at[1] as f32,
+            at[2] as f32,
+            cd as f32,
+            aim[0] as f32,
+            aim[1] as f32,
+            aim[2] as f32,
+            outer_deg.to_radians().cos() as f32,
+            inner_deg.to_radians().cos() as f32,
+            spill as f32,
+            0.0,
+            0.0,
+        ]
+    };
+
+    let west_n = [n[0], 0.0, n[1]];
+    let east_n = [-n[0], 0.0, -n[1]];
+    // 1. Four west pavilion Corinthian column & giant arch grazing uplights (matching 35_night_pavilion_uplights_flare.jpg).
+    for col_u in [mid_pav - 1.5 * pp, mid_pav - 0.5 * pp, mid_pav + 0.5 * pp, mid_pav + 1.5 * pp] {
+        rows.push(make_proj(at_frame(col_u, pd + 3.4, 5.2), at_frame(col_u, pd + 0.1, 15.2), west_n, 15.0, 26.0, 54.0, 0.08));
+    }
+    // 2. Two lower west pavilion entrance pier & MARKETPLACE frieze grazing uplights.
+    for off in [-7.5 * s, 7.5 * s] {
+        rows.push(make_proj(at_frame(mid_pav + off, pd + 5.8, 1.5), at_frame(mid_pav + off, pd + 0.1, 6.8), west_n, 12.0, 34.0, 62.0, 0.08));
+    }
+    // 3. Four north & south wing arcade grazing uplights across the full 200 m west frontage.
+    for wu in [22.0, 56.0, 144.0, 178.0] {
+        rows.push(make_proj(at_frame(wu * s, 7.5, 2.2), at_frame(wu * s, 0.0, 11.8), west_n, 13.0, 40.0, 68.0, 0.08));
+    }
+    // 4. Four 245-ft Giralda clock tower shaft floodlights (all 4 faces: west, south, east, north).
+    let face_ns: [([f64; 2], [f64; 3]); 4] = [
+        ([0.0, 1.0], west_n),
+        ([1.0, 0.0], [u[0], 0.0, u[1]]),
+        ([0.0, -1.0], east_n),
+        ([-1.0, 0.0], [-u[0], 0.0, -u[1]]),
+    ];
+    for (nd, wn) in face_ns {
+        let src = at_frame(tc[0] + nd[0] * (h0 + 7.5), tc[1] + nd[1] * (h0 + 7.5), 21.0);
+        let tgt = at_frame(tc[0] + nd[0] * h0, tc[1] + nd[1] * h0, 37.0);
+        rows.push(make_proj(src, tgt, wn, 16.0, 28.0, 56.0, 0.06));
+    }
+    // 5. Two upper tower belfry & lantern dome accent projectors (west & east).
+    for (sgn, wn) in [(1.0, west_n), (-1.0, east_n)] {
+        let src = at_frame(tc[0], tc[1] + sgn * (h0 + 9.0), 41.5);
+        let tgt = at_frame(tc[0], tc[1] + sgn * (h0 * 0.7), 53.5);
+        rows.push(make_proj(src, tgt, wn, 11.0, 30.0, 58.0, 0.06));
+    }
+    let body_count = rows.len() as u32;
+
+    // 6. Four dedicated warm ~2600K backlit clock-dial projectors (one per clock face, replacing
+    //    the clipped pure-white `vec3(1.55, 1.36, 0.98)` glow while keeping numerals razor-crisp;
+    //    offset `5.0 m` out with `40 deg` inner beam so the entire `3.35 m` radius dial lights evenly).
+    for (nd, wn) in face_ns {
+        let src = at_frame(tc[0] + nd[0] * (h0 + 5.0), tc[1] + nd[1] * (h0 + 5.0), dial_y_rel);
+        let tgt = at_frame(tc[0] + nd[0] * (h0 + 0.12), tc[1] + nd[1] * (h0 + 0.12), dial_y_rel);
+        rows.push(make_proj(src, tgt, wn, 22.0, 40.0, 58.0, 0.04));
+    }
+    let dial_count = rows.len() as u32 - body_count;
+    (rows, body_count, dial_count)
+}
+
+/// Starting indices and counts `(body_first, body_count, dial_first, dial_count)` of the Ferry
+/// Building floodlight rigs appended to `LM_PROJ` when `--ferry-architecture` is active.
+fn ferry_projector_layout() -> Option<(u32, u32, u32, u32)> {
+    if !eo_landmarks::features::ferry_architecture() || eo_landmarks::towers_level() < 3 {
+        return None;
+    }
+    let base_count = eo_landmarks::towers3::projector_rows().0.len() as u32;
+    let (_, body_count, dial_count) = ferry_building_projector_rows();
+    Some((base_count, body_count, base_count + body_count, dial_count))
+}
+
 pub fn pack_colour(c: &[f32]) -> u32 {
     srgb_byte(c[0]) | (srgb_byte(c[1]) << 8) | (srgb_byte(c[2]) << 16) | (255 << 24)
 }
@@ -376,7 +496,11 @@ pub fn authored_constants_wgsl() -> String {
     s.push_str("\n);\n");
     let c = eo_landmarks::skyline::flood_colour_linear();
     s.push_str(&format!("const LM_TOWER_FLOOD_RGB: vec3<f32> = vec3<f32>({:.6}, {:.6}, {:.6});\n", c[0], c[1], c[2]));
-    let (proj, _) = eo_landmarks::towers3::projector_rows();
+    let (mut proj, _) = eo_landmarks::towers3::projector_rows();
+    if v3 && eo_landmarks::features::ferry_architecture() {
+        let (fb_rows, _, _) = ferry_building_projector_rows();
+        proj.extend(fb_rows);
+    }
     s.push_str(&format!("const LM_V3: bool = {v3};\nconst LM_PROJ_COUNT: u32 = {}u;\nconst LM_PROJ: array<vec4<f32>, {}> = array<vec4<f32>, {}>(\n", proj.len(), proj.len().max(1) * 3, proj.len().max(1) * 3));
     let mut body: Vec<String> = Vec::new();
     for r in &proj {
@@ -541,6 +665,12 @@ pub fn append(scene: &mut Scene, set: &LandmarkSet, materials: &mut MaterialTabl
         .chain(set.structures.iter().filter(|s| !s.mesh.is_empty()).filter(is_blended))
         .chain(toll_glass.as_ref().filter(|s| !s.mesh.is_empty()))
         .collect();
+    let ferry_flood_rig = ferry_projector_layout();
+    let ferry_base_y = ordered
+        .iter()
+        .find(|s| s.name == "ferry-building:dial")
+        .map(|s| s.mesh.max_y - eo_landmarks::ferry_building::spec().tower.flagstaff_top_m)
+        .unwrap_or(2.4);
     for s in ordered {
         if is_blended(&s) {
             let mat = materials.named(&format!("structure:{}", s.name), material(&s.material, [0.0, 0.0], false));
@@ -594,6 +724,12 @@ pub fn append(scene: &mut Scene, set: &LandmarkSet, materials: &mut MaterialTabl
         }
         // a structure drawn in a kit finish takes the kit palette's material (textured, aged).
         // (`<finish>*<k>`: the finish at k times its texture repeat, authored::kit_repeat.)
+        // Under `--ferry-architecture`, the Ferry Building's masonry & painted-tower structures
+        // (`stone`, `trim`, `tower`, `tower-trim`, `sash`) and clock dial bind `F_LM_FLOOD` so
+        // `lm_flood3` sculpts the Corinthian columns, pavilion arches, wings, 4-sided clock tower
+        // shaft, and warm ~2600K backlit dials with real 3D grazing projectors at night (0% daytime
+        // change, full 4K CC0 PBR maps via `cc0.rs`, and exact daytime kit-bake vertex colour parity).
+        let mut ferry_bake_rgb: Option<[f32; 3]> = None;
         let mat = if s.name == "ferry-building:dial" {
             // Backlit 22-ft Ferry Building clock dials (subtle dusk/night HDR glow on vertical
             // dial faces below the shaft top, keeping the high flagstaff unlit matte white).
@@ -605,8 +741,35 @@ pub fn append(scene: &mut Scene, set: &LandmarkSet, materials: &mut MaterialTabl
             gm.params[0] = 0.68;
             gm.params[1] = 0.0;
             gm.rough_flatten = FERRY_CLOCK_DIAL_TAG;
-            gm.thin_absorption = dial_ceil_y as f32;
+            if let Some((_, _, dial_first, dial_count)) = ferry_flood_rig {
+                gm.flags |= F_LM_FLOOD;
+                gm.thin_absorption = -1000.0;
+                gm.params[2] = 0.0;
+                gm.params[3] = 0.0;
+                gm.base = [dial_first as f32, base_y as f32, dial_count as f32, 1.0];
+            } else {
+                gm.thin_absorption = dial_ceil_y as f32;
+            }
             materials.named("structure:ferry-building:dial", gm)
+        } else if let (Some((body_first, body_count, _, _)), Some((flood_key, bake_rgb, rough))) = (
+            ferry_flood_rig,
+            match s.name.as_str() {
+                "ferry-building:stone" => Some(("structure:ferry-building:stone:flood", [0.6724_f32, 0.5972, 0.4678], 0.84_f32)),
+                "ferry-building:trim" => Some(("structure:ferry-building:trim:flood", [0.5841_f32, 0.5210, 0.4233], 0.82_f32)),
+                "ferry-building:tower" => Some(("structure:ferry-building:tower:flood", [0.7913_f32, 0.7682, 0.7157], 0.78_f32)),
+                "ferry-building:tower-trim" => Some(("structure:ferry-building:tower-trim:flood", [0.5841_f32, 0.5210, 0.4233], 0.80_f32)),
+                "ferry-building:sash" => Some(("structure:ferry-building:sash:flood", [0.7913_f32, 0.7682, 0.7157], 0.58_f32)),
+                _ => None,
+            },
+        ) {
+            ferry_bake_rgb = Some(bake_rgb);
+            let mut gm = material(&s.material, [0.0, 0.0], false);
+            gm.flags = F_VERTEX_COLOUR | surface_flags(SURFACE_PRECAST) | F_LM_FLOOD;
+            gm.params = [rough, 0.0, 0.0, 0.0];
+            gm.rough_flatten = FERRY_CLOCK_DIAL_TAG;
+            gm.thin_absorption = -1000.0;
+            gm.base = [body_first as f32, ferry_base_y as f32, body_count as f32, 1.0];
+            materials.named(flood_key, gm)
         } else if s.name == "ferry-building:skylight" || s.name == "ferry-building:skylight:glass" {
             // Ferry Building nave roof monitor clerestory & skylight (glossy glass by day,
             // subtle warm dusk/night interior lantern HDR glow).
@@ -624,6 +787,19 @@ pub fn append(scene: &mut Scene, set: &LandmarkSet, materials: &mut MaterialTabl
         let kind = if s.cast { ObjectKind::Landmark } else { ObjectKind::LandmarkNoShadow };
         let first = scene.objects.len();
         out.objects += push_chunks(scene, next_chunks(), kind, crate::scene::LOD_ALWAYS, crate::scene::NO_GROUP, mat);
+        if let Some(bake) = ferry_bake_rgb {
+            if first < scene.objects.len() {
+                let vfirst = scene.objects[first].base_vertex as usize;
+                for v in &mut scene.vertices[vfirst..] {
+                    let lin = [
+                        srgb_to_linear_byte(v.color) * bake[0],
+                        srgb_to_linear_byte(v.color >> 8) * bake[1],
+                        srgb_to_linear_byte(v.color >> 16) * bake[2],
+                    ];
+                    v.color = pack_colour(&lin);
+                }
+            }
+        }
         if s.name.contains(":lift-") && first < scene.objects.len() {
             let vfirst = scene.objects[first].base_vertex as u32;
             out.lift_parts.push((s.name.clone(), vfirst, scene.vertices.len() as u32 - vfirst));
@@ -1825,5 +2001,56 @@ mod bridge_pavement_tests {
         assert_eq!((saw_36, saw_54, saw_untagged), (2, 2, 4), "expected tagged footway kd bytes preserved and untagged footway at -127");
         let sky_idx = materials.by_name("structure:ferry-building:skylight").expect("ferry-building:skylight:glass must register clerestory material") as usize;
         assert!((materials.gpu[sky_idx].rough_flatten - FERRY_CLERESTORY_TAG).abs() < 1e-5, "expected FERRY_CLERESTORY_TAG on skylight:glass");
+    }
+
+    #[test]
+    fn ferry_architecture_registers_flood_rig_and_kills_cleanly() {
+        let _prev = eo_landmarks::features::ferry_architecture();
+        eo_landmarks::features::set_ferry_architecture(false);
+        let base_proj = eo_landmarks::towers3::projector_rows().0.len();
+        let wgsl_off = authored_constants_wgsl();
+        assert!(wgsl_off.contains(&format!("const LM_PROJ_COUNT: u32 = {base_proj}u;")));
+        assert!(ferry_projector_layout().is_none());
+
+        eo_landmarks::features::set_ferry_architecture(true);
+        let (fb_rows, body_n, dial_n) = ferry_building_projector_rows();
+        assert_eq!(body_n, 16);
+        assert_eq!(dial_n, 4);
+        assert_eq!(fb_rows.len(), 20);
+        let wgsl_on = authored_constants_wgsl();
+        assert!(wgsl_on.contains(&format!("const LM_PROJ_COUNT: u32 = {}u;", base_proj + 20)));
+
+        let mut stone_mesh = eo_landmarks::MeshArrays::new("ferry-building:stone");
+        stone_mesh.quad([0.0, 5.0, 0.0], [1.0, 5.0, 0.0], [1.0, 6.0, 0.0], [0.0, 6.0, 0.0], [0.95, 0.94, 0.92]);
+        let mut dial_mesh = eo_landmarks::MeshArrays::new("ferry-building:dial");
+        dial_mesh.quad([0.0, 75.0, 0.0], [1.0, 75.0, 0.0], [1.0, 76.0, 0.0], [0.0, 76.0, 0.0], [0.92, 0.90, 0.86]);
+        let mat = eo_landmarks::data::Material {
+            roughness: 0.84,
+            metalness: 0.0,
+            env_class: "facade-masonry".into(),
+            surface: None,
+            draw: None,
+            wire: false,
+            surface_options: None,
+        };
+        let mut set = LandmarkSet::default();
+        set.structures = vec![
+            eo_landmarks::set::Structure { name: "ferry-building:stone".into(), cast: true, footway: false, kit: Some("limestone-ashlar*3.3~0.16".into()), material: mat.clone(), mesh: stone_mesh.freeze() },
+            eo_landmarks::set::Structure { name: "ferry-building:dial".into(), cast: true, footway: false, kit: None, material: mat, mesh: dial_mesh.freeze() },
+        ];
+        let mut scene = Scene { vertices: vec![], indices: vec![], objects: vec![], stats: Default::default(), world_min: [0.0; 3], world_max: [0.0; 3] };
+        let mut materials = MaterialTable::new();
+        append(&mut scene, &set, &mut materials, 0);
+        eo_landmarks::features::set_ferry_architecture(_prev);
+
+        let st_idx = materials.by_name("structure:ferry-building:stone:flood").expect("stone:flood material") as usize;
+        let dl_idx = materials.by_name("structure:ferry-building:dial").expect("dial material") as usize;
+        assert_ne!(materials.gpu[st_idx].flags & F_LM_FLOOD, 0, "stone:flood must set F_LM_FLOOD");
+        assert_eq!(materials.gpu[st_idx].base[0] as u32, base_proj as u32);
+        assert_eq!(materials.gpu[st_idx].base[2] as u32, body_n);
+        assert_ne!(materials.gpu[dl_idx].flags & F_LM_FLOOD, 0, "dial must set F_LM_FLOOD under --ferry-architecture");
+        assert!(materials.gpu[dl_idx].thin_absorption < -500.0, "dial must suppress legacy white glow ceiling");
+        assert_eq!(materials.gpu[dl_idx].base[0] as u32, base_proj as u32 + body_n);
+        assert_eq!(materials.gpu[dl_idx].base[2] as u32, dial_n);
     }
 }

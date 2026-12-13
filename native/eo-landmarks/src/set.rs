@@ -122,6 +122,10 @@ pub struct LandmarkSet {
     /// terrain depression (`ground_under_water`), and bank-SDF query (`inland_water_at`).
     /// `None` when `Options::citywide_lakes` is off.
     pub inland_water: Option<std::sync::Arc<crate::inland_water::InlandWater>>,
+    /// Drawn deck elevation of the Ferry Plaza bayfront pier behind the Ferry Building
+    /// (recorded when `opts.waterfront` plans the piers so bayfront promenade slabs and
+    /// furniture ground dead-flush with the pier deck).
+    pub ferry_pier_deck_y: Option<f64>,
 }
 
 /// what the set builds beyond the first landmarks slice. All on
@@ -879,6 +883,7 @@ impl LandmarkSet {
         let (mut press, mut census, mut piers_built) = (None, None, (0usize, 0usize));
         let (mut docks, mut docks_built, mut berths) = (Vec::new(), (0usize, 0usize, 0.0f64), Vec::new());
         let mut pier_piles = crate::waterfront::PierPiles::default();
+        let mut ferry_pier_deck_y: Option<f64> = None;
         let walls = if !opts.waterfront {
             let walls = crate::shore::city_walls(&sh.seawall, js.sea_level_y, &oracle, height_at, &top_at, js.sea_level_y - sh.bottom_below_sea_m, &rule, wall_colour);
             if let Some(deck) = crate::shore::ferry_pier_deck(&fp.outline, lift, thick, js.sea_level_y, &elev, &|x, z| oracle.is_water(x, z)) {
@@ -926,11 +931,32 @@ impl LandmarkSet {
             // surface=asphalt): the promenades' asphalt albedo (landmarks-js.json
             // `promenades.structureAlbedo.asphalt`); every other pier the ferry pier's deck tone
             let pier_deck = crate::geometry::srgb_hex(fp.deck_srgb);
+            // (`--corridor-plaza-arch` / `--ferry-architecture`, `corridor5` `12_day_bay_mezzanine_cafes.jpg`):
+            // The Ferry Plaza bayfront pier behind the Ferry Building is smooth light-grey scored concrete,
+            // not dark medieval cobblestones (`fp.deck_srgb` linear luma 0.116 < 0.576 trips `cc0_p_plaza`
+            // stone cobbles on `waterfront:paving`). Lift ONLY Ferry Plaza corridor pier decks to neutral-cool
+            // architectural concrete (`luma 0.749 > 0.576`, matching `ferry-building:floor:concrete`).
+            let ferry_bay_concrete = [0.74, 0.75, 0.76];
+            let ferry_pier_light = crate::features::corridor_plaza_arch() || crate::features::ferry_architecture();
+            let ferry_pier_reach = 210.0 * eo_data::groundscale::scale();
             let asphalt = {
                 let a = &js.promenades["structureAlbedo"]["asphalt"];
                 [0, 1, 2].map(|k| a[k].as_f64().unwrap_or(pier_deck[k]))
             };
-            let deck_of = |i: usize| if line_rings.iter().any(|r| r == &piers[i].ring) { asphalt } else { pier_deck };
+            let deck_of = |i: usize| {
+                if line_rings.iter().any(|r| r == &piers[i].ring) {
+                    asphalt
+                } else if ferry_pier_light {
+                    let c = crate::geometry::ring_centroid(&piers[i].ring);
+                    if (c[0] - corridor_c[0]).hypot(c[1] - corridor_c[1]) <= ferry_pier_reach {
+                        ferry_bay_concrete
+                    } else {
+                        pier_deck
+                    }
+                } else {
+                    pier_deck
+                }
+            };
             let m = wf::build_meshes_with(&edges, &piers, &oracle, &crest_at, js.sea_level_y, wf::COPING_LAND_M, concrete, wf::UNDER_DECK_LINEAR, apron, &deck_of);
             let mut inner_feet = wf::PileFeet::default();
             if opts.cove_detail && let Some(mesh) = wf::municipal_parapet_with_feet(&piers, &mut inner_feet) {
@@ -980,6 +1006,7 @@ impl LandmarkSet {
             // deck, walls and roofs in the kit's corrugated metal and membrane.
             let c0 = crate::geometry::ring_centroid(&fp.outline);
             let deck_y = piers.iter().find(|p| p.contains(c0[0], c0[1])).map(|p| p.deck_y).unwrap_or_else(|| elev(c0[0], c0[1]) + lift);
+            ferry_pier_deck_y = Some(deck_y);
             let gates = if crate::features::pier_sheds() { wf::ferry_gate_sheds(&fp.outline, &fp.sheds, deck_y) } else { None };
             if let Some(g) = gates {
                 // the gate sheds as built pieces (waterfront.rs `ferry_gate_sheds`)
@@ -1089,6 +1116,7 @@ impl LandmarkSet {
             berths,
             access,
             inland_water,
+            ferry_pier_deck_y,
         })
     }
 
@@ -1631,10 +1659,15 @@ impl LandmarkSet {
             self.structures.push(Structure { cast: p.cast, footway: p.footway, kit: p.kit.map(str::to_string), name: format!("ferry-building:{}", p.key), material, mesh: p.mesh });
         }
         self.lights.extend(crate::ferry_building::portal_lights(b.base_y));
-        // (`--corridor-plaza-arch`) Reusable civic plaza & promenade architectural furniture on Harry Bridges Plaza.
+        // (`--corridor-plaza-arch`) Reusable civic plaza & promenade architectural furniture on Harry Bridges Plaza
+        // and the bayfront Ferry Plaza pier (`corridor5`: orthogonal scored concrete slabs, sage-teal X-braced quay
+        // guardrail, waterfront benches, and bay overhang outdoor café seating).
         if crate::features::corridor_plaza_arch() {
             let ground_fn = |x: f64, z: f64| paved_at(x, z).unwrap_or_else(|| level_at(x, z));
-            let pa = crate::plaza_architecture::build_ferry_corridor(&ground_fn);
+            let pa = crate::plaza_architecture::build_ferry_corridor_with_bay(&ground_fn, self.ferry_pier_deck_y);
+            if !pa.bay_floor.is_empty() {
+                self.structures.push(Structure { cast: false, footway: true, kit: None, name: crate::plaza_architecture::BAY_FLOOR.into(), material: plain_material(0.90, 0.0, "sidewalk"), mesh: pa.bay_floor });
+            }
             if !pa.granite.is_empty() {
                 self.structures.push(Structure { cast: true, footway: false, kit: None, name: crate::plaza_architecture::GRANITE.into(), material: plain_material(0.72, 0.0, "facade-masonry"), mesh: pa.granite });
             }

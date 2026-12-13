@@ -752,12 +752,12 @@ fn cam_flare(pos: vec2<f32>, dims: vec2<f32>) -> vec3<f32> {
             let sun_sc = select(1.0, 1.05 / (1.05 + max_sun), max_sun > 1e-6);
             out = out + raw_sun * sun_sc;
         }
-        // 3 restrained coated-prime vertical-oval ghosts along the optical axis through screen centre.
+        // 3 restrained coated-prime translucent vertical-oval bokeh discs along the optical axis.
         let axis = vec2<f32>(0.5) - suv;
         let g_scale = ANA_SUN_GHOST_GAIN * select(1.0, CAM_FLARE_GHOST_GAIN, SF_CAM_FLARE);
-        out = out + ana_oval_ghost(pos, (suv + axis * 0.72) * dims, 32.0 * px, mix(col, vec3<f32>(1.0, 0.72, 0.42), 0.55)) * (g_scale * 1.05);
-        out = out + ana_oval_ghost(pos, (suv + axis * 1.38) * dims, 68.0 * px, mix(col, vec3<f32>(0.48, 0.86, 1.18), 0.65)) * (g_scale * 0.72);
-        out = out + ana_oval_ghost(pos, (suv + axis * 1.92) * dims, 22.0 * px, mix(col, vec3<f32>(0.92, 0.58, 1.05), 0.55)) * (g_scale * 0.90);
+        out = out + ana_oval_ghost(pos, (suv + axis * 0.72) * dims, 34.0 * px, mix(col, vec3<f32>(1.35, 0.78, 0.28), 0.62)) * (g_scale * 1.00);
+        out = out + ana_oval_ghost(pos, (suv + axis * 1.38) * dims, 64.0 * px, mix(col, vec3<f32>(0.24, 0.80, 1.42), 0.68)) * (g_scale * 0.68);
+        out = out + ana_oval_ghost(pos, (suv + axis * 1.92) * dims, 24.0 * px, mix(col, vec3<f32>(1.18, 0.56, 0.92), 0.60)) * (g_scale * 0.82);
         return out * s;
     }
     var out = (mix(col, vec3<f32>(1.0), 0.3 * core) * (1.2 * core) + col * (0.55 * skirt)) * cine.cam4.z;

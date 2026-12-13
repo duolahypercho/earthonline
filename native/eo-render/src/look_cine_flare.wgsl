@@ -27,7 +27,7 @@ fn cam_spikes(pos: vec2<f32>, dims: vec2<f32>) -> vec3<f32> {
             let a = cam_stars.s[2u * i];
             let src_col = cam_stars.s[2u * i + 1u].rgb;
             let d = pos - a.xy;
-            let len_x = clamp(a.w * 2.5, 42.0 * px, ANA_POINT_STREAK_MAX_PX * px);
+            let len_x = clamp(a.w * 2.05, 36.0 * px, ANA_POINT_STREAK_MAX_PX * px);
             if (abs(d.x) <= len_x + 2.0 * px && abs(d.y) <= 46.0 * px) {
                 let along = abs(d.x) / px;
                 let across = abs(d.y) / px;
@@ -57,11 +57,13 @@ fn cam_spikes(pos: vec2<f32>, dims: vec2<f32>) -> vec3<f32> {
             if (a.z > ANA_GHOST_MIN_AMP) {
                 let suv = a.xy / dims;
                 let axis = vec2<f32>(0.5) - suv;
-                let g_amp = min(a.z - ANA_GHOST_MIN_AMP, 1.6) * ANA_POINT_GHOST_GAIN;
-                let g_tint0 = mix(ana_streak_tint(src_col, 0.75), vec3<f32>(0.42, 0.84, 1.24), 0.35);
-                let g_tint1 = mix(ana_streak_tint(src_col, 0.85), vec3<f32>(1.14, 0.66, 0.38), 0.40);
-                acc_ghost = acc_ghost + ana_oval_ghost(pos, (suv + axis * 1.32) * dims, 26.0 * px, g_tint0) * g_amp;
-                acc_ghost = acc_ghost + ana_oval_ghost(pos, (suv + axis * 1.88) * dims, 15.0 * px, g_tint1) * (g_amp * 0.78);
+                let g_amp = min(a.z - ANA_GHOST_MIN_AMP, 1.4) * ANA_POINT_GHOST_GAIN;
+                let sum_g = max(src_col.r + src_col.g + src_col.b, 1e-4);
+                let warm_g = smoothstep(0.20, 0.26, clamp((src_col.r - src_col.b) / sum_g, -1.0, 1.0));
+                let g_tint0 = mix(vec3<f32>(0.22, 0.78, 1.48), vec3<f32>(1.45, 0.84, 0.24), warm_g);
+                let g_tint1 = mix(vec3<f32>(0.36, 0.62, 1.42), vec3<f32>(1.52, 0.62, 0.22), warm_g);
+                acc_ghost = acc_ghost + ana_oval_ghost(pos, (suv + axis * 1.28) * dims, 30.0 * px, g_tint0) * g_amp;
+                acc_ghost = acc_ghost + ana_oval_ghost(pos, (suv + axis * 1.82) * dims, 18.0 * px, g_tint1) * (g_amp * 0.72);
             }
         }
         // Chromaticity-preserving aggregate knee keeps stacked streetlamp streaks colored through AgX.
