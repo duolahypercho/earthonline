@@ -828,8 +828,8 @@ impl Builder {
             painted_steel: MeshArrays::new("filbert-steps:painted-steel:steel"),
             terracotta: MeshArrays::new("filbert-steps:terracotta:stone"),
             garden_soil: MeshArrays::new("filbert-steps:garden-soil:planting"),
-            trunks: MeshArrays::new("filbert-steps:trunks:wood"),
-            foliage: MeshArrays::new("filbert-steps:foliage:leaves"),
+            trunks: MeshArrays::new("filbert-steps:trunks:planting"),
+            foliage: MeshArrays::new("filbert-steps:foliage:park"),
             blossoms: MeshArrays::new("filbert-steps:blossoms:leaves"),
             glass: MeshArrays::new("filbert-steps:glass"),
             wires: MeshArrays::wire("filbert-steps:wires", 0.018),
@@ -1729,6 +1729,7 @@ fn build_concrete_stair_run(
     b: &mut Builder,
     raw_pts: &[[f64; 2]],
     width_m: f64,
+    clear_m: f64,
     rail_left: RailStyle,
     rail_right: Option<RailStyle>,
     center_pipe_rail: bool,
@@ -1758,10 +1759,10 @@ fn build_concrete_stair_run(
             [(pts[i][0] - pts[i - 1][0]) / l, (pts[i][1] - pts[i - 1][1]) / l]
         };
         let right = [-dir[1], dir[0]];
-        let (_, hi) = ground_band(ground, pts[i], right, hw + cheek_w + 0.20);
-        node_y.push(hi + 0.36);
+        let (_, hi) = ground_band(ground, pts[i], right, hw + cheek_w + 0.25);
+        node_y.push(hi + clear_m);
     }
-    lift_nodes_for_convex_terrain(&pts, &mut node_y, hw + cheek_w + 0.20, 0.34, ground);
+    lift_nodes_for_convex_terrain(&pts, &mut node_y, hw + cheek_w + 0.25, clear_m, ground);
 
     let mut rail_line: Vec<V3> = Vec::new();
     for seg_i in 0..pts.len() - 1 {
@@ -1782,9 +1783,9 @@ fn build_concrete_stair_run(
         for k in 0..=n_sub {
             let t = k as f64 / n_sub as f64;
             let p = lerp2(a, c, t);
-            let (_, hi) = ground_band(ground, p, right, hw + cheek_w + 0.20);
+            let (_, hi) = ground_band(ground, p, right, hw + cheek_w + 0.25);
             let y_lin = y0 + (y1 - y0) * t;
-            prof.push((t * seg_len, y_lin.max(hi + 0.34)));
+            prof.push((t * seg_len, y_lin.max(hi + clear_m)));
         }
         prof[0].1 = y0;
         if let Some(last) = prof.last_mut() {
@@ -1877,8 +1878,8 @@ fn build_concrete_stair_run(
             // Deeply grounded concrete cheek walls & substructure (ZERO floating on steep cliffs!)
             let (lo0, _) = ground_band(ground, p_s0, right, hw + cheek_w + 0.25);
             let (lo1, _) = ground_band(ground, p_s1, right, hw + cheek_w + 0.25);
-            let bot0 = lo0.min(fy0) - 2.3;
-            let bot1 = lo1.min(fy1) - 2.3;
+            let bot0 = lo0.min(fy0) - 2.8;
+            let bot1 = lo1.min(fy1) - 2.8;
             let cheek_lift = std.curb_height * 0.9;
 
             // Solid structural concrete carriage slab beneath treads so undersides never float hollow
@@ -1951,9 +1952,9 @@ fn build_concrete_stair_run(
                     pl0,
                     pl1,
                     width_m + cheek_w * 2.0,
-                    l_lo - 2.3,
+                    l_lo - 2.8,
                     fy1,
-                    l_lo - 2.3,
+                    l_lo - 2.8,
                     fy1,
                     landing_col,
                 );
@@ -2030,6 +2031,7 @@ fn build_sansome_switchback(b: &mut Builder, std: &StairStandards, ground: &dyn 
         b,
         LOWER_SWITCHBACK_A,
         std.alley_width_min * 0.92,
+        0.38,
         RailStyle::LowerPipe,
         Some(RailStyle::LowerPipe),
         false,
@@ -2059,6 +2061,7 @@ fn build_sansome_switchback(b: &mut Builder, std: &StairStandards, ground: &dyn 
         b,
         LOWER_SWITCHBACK_B,
         std.alley_width_min * 0.92,
+        0.38,
         RailStyle::LowerPipe,
         Some(RailStyle::LowerPipe),
         false,
@@ -2675,34 +2678,103 @@ fn emit_ivy_sprig(m: &mut MeshArrays, p: V3, yaw: f64, size: f64) {
     up_quad(m, a, b, cc, d, col);
 }
 
-/// Cascading curtain of glossy English ivy draping down over a retaining wall or crib wall.
+/// Sculpted volumetric organic foliage bough lobe (8-sided, 4-ring softly irregular dome)
+/// anchored directly to branches/shrubs so zero disconnected triangles float in open sky.
+#[allow(clippy::too_many_arguments)]
+fn emit_foliage_lobe(
+    m: &mut MeshArrays,
+    center: V3,
+    rx: f64,
+    ry: f64,
+    rz: f64,
+    yaw: f64,
+    col: Rgb,
+    seed: usize,
+) {
+    let sides = 8usize;
+    let rings: &[(f64, f64, f64)] = &[
+        (-0.82, 0.44, 0.62), // shaded underside base
+        (-0.22, 0.98, 0.78), // wide lower-mid bough rim
+        (0.36, 0.90, 0.96),  // sunlit upper shoulder
+        (0.84, 0.42, 1.12),  // warm sunlit crown cap
+    ];
+    let (cy, sy) = (yaw.cos(), yaw.sin());
+    let ring_pt = |ri: usize, si: usize| -> V3 {
+        let a = TAU * (si as f64 / sides as f64);
+        let wobble = 1.0
+            + 0.13 * (3.0 * a + seed as f64 * 1.7).sin()
+            + 0.08 * (5.0 * a - seed as f64 * 0.9 + ri as f64).cos();
+        let (yf, rf, _) = rings[ri];
+        let lx = a.cos() * rx * rf * wobble;
+        let lz = a.sin() * rz * rf * wobble;
+        [
+            center[0] + lx * cy - lz * sy,
+            center[1] + yf * ry * (0.94 + 0.12 * (2.0 * a + seed as f64).cos()),
+            center[2] + lx * sy + lz * cy,
+        ]
+    };
+
+    let bot_pole = [center[0], center[1] - ry, center[2]];
+    let top_pole = [center[0], center[1] + ry, center[2]];
+    let bot_c = shade(col, 0.56);
+    let top_c = shade(col, 1.14);
+
+    for si in 0..sides {
+        let sj = (si + 1) % sides;
+        // Bottom cap fan
+        let b0 = ring_pt(0, si);
+        let b1 = ring_pt(0, sj);
+        m.tri(bot_pole, b1, b0, bot_c);
+        // Side bands
+        for ri in 0..rings.len() - 1 {
+            let q0 = ring_pt(ri, si);
+            let q1 = ring_pt(ri, sj);
+            let q2 = ring_pt(ri + 1, sj);
+            let q3 = ring_pt(ri + 1, si);
+            let band_c = shade(col, 0.5 * (rings[ri].2 + rings[ri + 1].2));
+            let mid_x = 0.25 * (q0[0] + q1[0] + q2[0] + q3[0]) - center[0];
+            let mid_y = 0.25 * (q0[1] + q1[1] + q2[1] + q3[1]) - center[1];
+            let mid_z = 0.25 * (q0[2] + q1[2] + q2[2] + q3[2]) - center[2];
+            facing_quad(m, q0, q1, q2, q3, [mid_x, mid_y, mid_z], band_c);
+        }
+        // Top cap fan
+        let t0 = ring_pt(rings.len() - 1, si);
+        let t1 = ring_pt(rings.len() - 1, sj);
+        m.tri(top_pole, t0, t1, top_c);
+    }
+}
+
+/// Compact 6-sided rounded flower floret nestled directly into foliage crowns (zero floating squares).
+fn emit_bloom_cluster(m: &mut MeshArrays, p: V3, r: f64, col: Rgb) {
+    let prof = [
+        [0.0, p[1] - r * 0.45],
+        [r * 0.90, p[1] - r * 0.15],
+        [r, p[1] + r * 0.22],
+        [r * 0.55, p[1] + r * 0.55],
+        [0.0, p[1] + r * 0.65],
+    ];
+    m.lathe(p[0], p[2], &prof, 6, col, None, None);
+}
+
+/// Cascading curtain of glossy English ivy draping tightly down over a retaining wall or crib wall.
 fn emit_ivy_curtain(m: &mut MeshArrays, center: [f64; 2], dir: [f64; 2], span_m: f64, top_y: f64, drop_m: f64, seed: usize) {
     let right = [-dir[1], dir[0]];
-    let n_clusters = (span_m * 4.2).round().max(4.0) as usize;
+    let n_clusters = (span_m * 2.6).round().max(3.0) as usize;
     for k in 0..n_clusters {
         let t = (k as f64 + 0.5) / n_clusters as f64 - 0.5;
         let along = t * span_m;
-        let rows = 3 + ((hash_u(seed as i64, k as i64, 17) * 2.5) as usize);
-        for r in 0..rows {
-            let rf = r as f64 / rows as f64;
-            let side_off = (0.18 + 0.16 * hash_u(seed as i64 + r as i64, k as i64, 19)) * if (k + r) % 2 == 0 { 1.0 } else { -1.0 };
+        for r in 0..2 {
+            let rf = r as f64 * 0.55;
+            let side_off = (0.14 + 0.08 * hash_u(seed as i64 + r as i64, k as i64, 19)) * if (k + r) % 2 == 0 { 1.0 } else { -1.0 };
             let px = center[0] + dir[0] * along + right[0] * side_off;
             let pz = center[1] + dir[1] * along + right[1] * side_off;
-            let py = top_y + 0.14 - rf * drop_m * (0.65 + 0.55 * hash_u(seed as i64, k as i64 * 7 + r as i64, 23));
-            let sz = 0.11 + 0.07 * hash_u(k as i64, r as i64, 29);
-            let yaw = hash_u(seed as i64, k as i64 * 11 + r as i64, 31) * TAU;
+            let py = top_y + 0.04 - rf * drop_m * (0.7 + 0.4 * hash_u(seed as i64, k as i64 * 7 + r as i64, 23));
             let leaf_c = match (k + r) % 3 {
-                0 => srgb_hex(0x285224), // sunlit glossy ivy green
-                1 => srgb_hex(0x1c3d1a), // deep shaded English ivy
-                _ => srgb_hex(0x34622a), // fresh young ivy tip
+                0 => srgb_hex(0x285224),
+                1 => srgb_hex(0x1d401b),
+                _ => srgb_hex(0x336029),
             };
-            let (ca, sa) = (yaw.cos(), yaw.sin());
-            let tilt = 0.38 + 0.32 * rf;
-            let a = [px - ca * sz * 0.45, py + sz * 0.22, pz - sa * sz * 0.45];
-            let b = [px - sa * sz * 0.38, py - sz * 0.08, pz + ca * sz * 0.38];
-            let cc = [px + ca * sz * 0.55, py - sz * tilt, pz + sa * sz * 0.55];
-            let d = [px + sa * sz * 0.38, py - sz * 0.06, pz - ca * sz * 0.38];
-            double_quad(m, a, b, cc, d, leaf_c);
+            emit_foliage_lobe(m, [px, py, pz], 0.24, 0.14, 0.18, dir[1].atan2(dir[0]), leaf_c, seed + k * 7 + r);
         }
     }
 }
@@ -2774,95 +2846,58 @@ fn emit_agave_rosette(m: &mut MeshArrays, base: V3, radius: f64, seed: usize) {
 }
 
 /// Lush flowering cottage shrub (climbing/bush roses, blue Ceanothus, hydrangea, calla lilies)
-/// using dense fine-scale botanical leaf clusters so close-up foliage stays organic.
+/// using grounded overlapping volumetric foliage mounds + nestled floret beads (zero floating cards).
 fn emit_flowering_shrub(b: &mut Builder, base: V3, radius: f64, height: f64, flower_hex: u32, seed: usize) {
-    let leaf_dark = srgb_hex(0x21421e);
-    let leaf_mid = srgb_hex(0x335f28);
+    let leaf_dark = srgb_hex(0x234720);
+    let leaf_mid = srgb_hex(0x325e28);
     let bloom = srgb_hex(flower_hex);
-    // Woody inner stems
+    // Grounded multi-lobe organic shrub mass seated firmly into soil (base[1] - 0.18)
+    let core_c = [base[0], base[1] + height * 0.42, base[2]];
+    emit_foliage_lobe(&mut b.foliage, core_c, radius * 0.85, height * 0.56, radius * 0.80, hash_u(seed as i64, 1, 83) * TAU, leaf_dark, seed);
     for k in 0..3 {
-        let a = TAU * (k as f64 / 3.0) + hash_u(seed as i64, k as i64, 83);
-        let top = [base[0] + a.cos() * radius * 0.40, base[1] + height * 0.68, base[2] + a.sin() * radius * 0.40];
-        cylinder_seg(&mut b.trunks, [base[0], base[1] - 0.35, base[2]], top, 0.036, 0.016, 5, srgb_hex(0x4b3b2c));
-    }
-    // Fine-scale dense botanical leaf clusters (compact elliptical tufts instead of large flat quads)
-    let n_pads = 28;
-    for k in 0..n_pads {
-        let a = hash_u(seed as i64, k as i64, 89) * TAU;
-        let r = radius * (0.18 + 0.72 * hash_u(seed as i64, k as i64, 97).sqrt());
-        let h_f = 0.20 + 0.74 * hash_u(seed as i64, k as i64, 101);
-        let p = [base[0] + a.cos() * r, base[1] + height * h_f, base[2] + a.sin() * r];
-        let sz = (radius * (0.14 + 0.08 * hash_u(seed as i64, k as i64, 103))).clamp(0.09, 0.19);
-        let yaw = a + hash_u(seed as i64, k as i64, 107) * 1.4;
-        let (ca, sa) = (yaw.cos(), yaw.sin());
-        let col = if h_f > 0.56 { shade(leaf_mid, 0.88 + 0.22 * h_f) } else { shade(leaf_dark, 0.82 + 0.20 * h_f) };
-        double_quad(
-            &mut b.foliage,
-            [p[0] - ca * sz, p[1] + sz * 0.22, p[2] - sa * sz],
-            [p[0] - sa * sz * 0.46, p[1] - sz * 0.08, p[2] + ca * sz * 0.46],
-            [p[0] + ca * sz, p[1] - sz * 0.20, p[2] + sa * sz],
-            [p[0] + sa * sz * 0.46, p[1] + sz * 0.06, p[2] - ca * sz * 0.46],
-            col,
-        );
-    }
-    // Delicate clustered blossoms nestled into the upper foliage crown
-    let n_blooms = 12;
-    for k in 0..n_blooms {
-        let a = hash_u(seed as i64 + 7, k as i64, 109) * TAU;
-        let r = radius * (0.38 + 0.52 * hash_u(seed as i64 + 7, k as i64, 113));
-        let h_f = 0.46 + 0.48 * hash_u(seed as i64 + 7, k as i64, 127);
-        let p = [base[0] + a.cos() * r, base[1] + height * h_f, base[2] + a.sin() * r];
-        let bs = 0.042 + 0.026 * hash_u(seed as i64, k as i64, 131);
-        let bc = shade(bloom, 0.88 + 0.22 * hash_u(seed as i64, k as i64, 137));
-        double_quad(
-            &mut b.blossoms,
-            [p[0] - bs, p[1] + bs * 0.30, p[2] - bs * 0.5],
-            [p[0] + bs, p[1] + bs * 0.14, p[2] - bs * 0.5],
-            [p[0] + bs, p[1] - bs * 0.14, p[2] + bs * 0.5],
-            [p[0] - bs, p[1] + bs * 0.22, p[2] + bs * 0.5],
-            bc,
-        );
+        let a = TAU * (k as f64 / 3.0) + hash_u(seed as i64, k as i64, 89);
+        let ox = a.cos() * radius * 0.42;
+        let oz = a.sin() * radius * 0.42;
+        let lc = [base[0] + ox, base[1] + height * (0.34 + 0.18 * hash_u(seed as i64, k as i64, 97)), base[2] + oz];
+        let lr = radius * (0.50 + 0.16 * hash_u(seed as i64, k as i64, 101));
+        let lh = height * (0.40 + 0.16 * hash_u(seed as i64, k as i64, 103));
+        emit_foliage_lobe(&mut b.foliage, lc, lr, lh, lr * 0.92, a, leaf_mid, seed + k * 13 + 5);
+        // Nestled rounded blossom clusters seated right on the sunlit upper lobe surface
+        for bi in 0..2 {
+            let ba = a + (bi as f64 - 0.5) * 1.1;
+            let bp = [lc[0] + ba.cos() * lr * 0.58, lc[1] + lh * 0.68, lc[2] + ba.sin() * lr * 0.58];
+            let br = 0.055 + 0.025 * hash_u(seed as i64 + k as i64, bi as i64, 131);
+            emit_bloom_cluster(&mut b.blossoms, bp, br, shade(bloom, 0.90 + 0.18 * hash_u(seed as i64, k as i64 + bi as i64, 137)));
+        }
     }
 }
 
-/// Iconic Filbert Steps Angel's Trumpet (`Brugmansia`) small tree with slender drooping
-/// leaves and delicately sculpted 10-sided hanging trumpet bells.
+/// Iconic Filbert Steps Angel's Trumpet (`Brugmansia`) small tree with anchored leafy
+/// crown lobes on every branch tip and delicately sculpted 10-sided hanging trumpet bells.
 fn emit_angels_trumpet(b: &mut Builder, base: V3, height: f64, lean_dir: [f64; 2], trumpet_hex: u32, seed: usize) {
-    let bark = srgb_hex(0x635545);
-    let leaf_c = srgb_hex(0x366027);
+    let bark = srgb_hex(0x5b4d3e);
+    let leaf_c = srgb_hex(0x345e27);
     let bell_c = srgb_hex(trumpet_hex);
-    let fork = [base[0] + lean_dir[0] * 0.45, base[1] + height * 0.56, base[2] + lean_dir[1] * 0.45];
-    cylinder_seg(&mut b.trunks, [base[0], base[1] - 0.6, base[2]], fork, 0.080, 0.050, 7, bark);
+    let fork = [base[0] + lean_dir[0] * 0.45, base[1] + height * 0.54, base[2] + lean_dir[1] * 0.45];
+    cylinder_seg(&mut b.trunks, [base[0], base[1] - 0.6, base[2]], fork, 0.080, 0.052, 7, bark);
     for bi in 0..5 {
         let a = TAU * (bi as f64 / 5.0) + hash_u(seed as i64, bi as i64, 149);
         let tip = [
-            fork[0] + lean_dir[0] * 0.65 + a.cos() * 0.95,
-            base[1] + height * (0.86 + 0.16 * hash_u(seed as i64, bi as i64, 151)),
-            fork[2] + lean_dir[1] * 0.65 + a.sin() * 0.95,
+            fork[0] + lean_dir[0] * 0.62 + a.cos() * 0.88,
+            base[1] + height * (0.84 + 0.15 * hash_u(seed as i64, bi as i64, 151)),
+            fork[2] + lean_dir[1] * 0.62 + a.sin() * 0.88,
         ];
-        cylinder_seg(&mut b.trunks, fork, tip, 0.044, 0.018, 6, shade(bark, 1.04));
-        // Slender clustered elliptical drooping leaves (fine scale, never oversized diamonds)
-        for li in 0..8 {
-            let lp = lerp3(fork, tip, 0.38 + 0.085 * li as f64);
-            let la = a + li as f64 * 1.45;
-            let (ca, sa) = (la.cos(), la.sin());
-            let sz = 0.16 + 0.05 * hash_u(seed as i64 + bi as i64, li as i64, 155);
-            let w_leaf = sz * 0.34;
-            double_quad(
-                &mut b.foliage,
-                [lp[0], lp[1] + 0.03, lp[2]],
-                [lp[0] + ca * sz * 0.5 - sa * w_leaf, lp[1] + 0.01, lp[2] + sa * sz * 0.5 + ca * w_leaf],
-                [lp[0] + ca * sz, lp[1] - 0.09, lp[2] + sa * sz],
-                [lp[0] + ca * sz * 0.5 + sa * w_leaf, lp[1] + 0.01, lp[2] + sa * sz * 0.5 - ca * w_leaf],
-                shade(leaf_c, 0.85 + 0.24 * hash_u(seed as i64 + bi as i64, li as i64, 157)),
-            );
-        }
-        // Smooth 10-sided pendant flared trumpet blossoms
-        for ti in 0..3 {
-            let tp = lerp3(fork, tip, 0.55 + 0.20 * ti as f64);
-            let tx = tp[0] + (hash_u(seed as i64 + bi as i64, ti as i64, 163) - 0.5) * 0.28;
-            let tz = tp[2] + (hash_u(seed as i64 + bi as i64, ti as i64, 167) - 0.5) * 0.28;
-            let ty = tp[1] - 0.04;
+        cylinder_seg(&mut b.trunks, fork, tip, 0.044, 0.020, 6, shade(bark, 1.04));
+        // Anchored volumetric leafy clusters directly on mid-branch and branch tip (zero disconnected triangles)
+        let mid_b = lerp3(fork, tip, 0.62);
+        emit_foliage_lobe(&mut b.foliage, [mid_b[0], mid_b[1] + 0.12, mid_b[2]], 0.36, 0.22, 0.32, a, shade(leaf_c, 0.92), seed + bi * 11);
+        emit_foliage_lobe(&mut b.foliage, [tip[0], tip[1] + 0.10, tip[2]], 0.42, 0.25, 0.38, a + 0.5, leaf_c, seed + bi * 11 + 3);
+        // Smooth 10-sided pendant flared trumpet blossoms hanging directly below the leafy canopy
+        for ti in 0..2 {
+            let tp = lerp3(mid_b, tip, 0.35 + 0.50 * ti as f64);
+            let tx = tp[0] + (hash_u(seed as i64 + bi as i64, ti as i64, 163) - 0.5) * 0.20;
+            let tz = tp[2] + (hash_u(seed as i64 + bi as i64, ti as i64, 167) - 0.5) * 0.20;
+            let ty = tp[1] - 0.02;
             let bell_prof = [
                 [0.064, ty - 0.18],
                 [0.042, ty - 0.14],
@@ -2876,8 +2911,8 @@ fn emit_angels_trumpet(b: &mut Builder, base: V3, height: f64, lean_dir: [f64; 2
 }
 
 /// Multi-branching overhanging Telegraph Hill garden tree (gnarled coastal oak,
-/// flowering pink camellia, purple Tibouchina, or slender cypress) with dense
-/// fine-scale botanical twig clusters casting dappled shade without blocky origami shapes.
+/// flowering pink camellia, purple Tibouchina, or slender cypress) with sculpted
+/// volumetric multi-lobe crowns anchored directly onto every branch (zero floating triangles).
 fn emit_garden_tree(
     b: &mut Builder,
     base: V3,
@@ -2889,101 +2924,78 @@ fn emit_garden_tree(
     cypress: bool,
     seed: usize,
 ) {
-    let bark = srgb_hex(0x4e4236);
+    let bark = srgb_hex(0x4b3f33);
     let leaf_c = srgb_hex(leaf_hex);
 
     if cypress {
-        // Tall slender Italian/Monterey cypress spire with dense layered plume tufts
+        // Tall slender Italian/Monterey cypress spire built from seamlessly stacked sculpted lobes
         cylinder_seg(&mut b.trunks, [base[0], base[1] - 0.9, base[2]], [base[0], base[1] + height * 0.85, base[2]], 0.17, 0.045, 7, bark);
-        let tiers = 18;
+        let tiers = 9usize;
         for ti in 0..tiers {
-            let f = ti as f64 / tiers as f64;
-            let ty = base[1] + height * (0.16 + 0.84 * f);
-            let tr = crown_r * (1.0 - f * 0.78) * (0.62 + 0.38 * (f * PI).sin());
-            for k in 0..8 {
-                let a = TAU * (k as f64 / 8.0) + ti as f64 * 0.45;
-                let (ca, sa) = (a.cos(), a.sin());
-                let p = [base[0] + ca * tr * 0.52, ty, base[2] + sa * tr * 0.52];
-                let sz = (tr * 0.44).clamp(0.14, 0.42);
-                double_quad(
-                    &mut b.foliage,
-                    [p[0] - sa * sz * 0.35, p[1] - sz * 0.12, p[2] + ca * sz * 0.35],
-                    [p[0] + ca * sz * 0.65, p[1] + sz * 0.28, p[2] + sa * sz * 0.65],
-                    [p[0] + sa * sz * 0.35, p[1] - sz * 0.12, p[2] - ca * sz * 0.35],
-                    [p[0] - ca * sz * 0.18, p[1] + sz * 0.48, p[2] - sa * sz * 0.18],
-                    shade(leaf_c, 0.74 + 0.34 * f),
-                );
-            }
+            let f = ti as f64 / (tiers - 1) as f64;
+            let ty = base[1] + height * (0.22 + 0.72 * f);
+            let tr = crown_r * (1.0 - f * 0.72) * (0.68 + 0.32 * (f * PI).sin());
+            let ry = height * 0.14 * (1.0 - 0.35 * f);
+            emit_foliage_lobe(&mut b.foliage, [base[0], ty, base[2]], tr, ry, tr * 0.94, ti as f64 * 0.85, shade(leaf_c, 0.82 + 0.24 * f), seed + ti * 7);
         }
         return;
     }
 
     // Gnarled curved main trunk leaning gently over the Filbert Steps
     let trunk_mid = [base[0] + lean_dir[0] * 0.45, base[1] + height * 0.32, base[2] + lean_dir[1] * 0.45];
-    let trunk_fork = [base[0] + lean_dir[0] * 1.15, base[1] + height * 0.56, base[2] + lean_dir[1] * 1.15];
+    let trunk_fork = [base[0] + lean_dir[0] * 1.10, base[1] + height * 0.56, base[2] + lean_dir[1] * 1.10];
     let r_base = (height * 0.030).clamp(0.13, 0.25);
     cylinder_seg(&mut b.trunks, [base[0], base[1] - 1.1, base[2]], trunk_mid, r_base, r_base * 0.80, 8, bark);
     cylinder_seg(&mut b.trunks, trunk_mid, trunk_fork, r_base * 0.80, r_base * 0.58, 8, shade(bark, 1.04));
 
-    // 5 spreading primary boughs with fine clustered leafy canopy tufts
+    // Central upper crown mass anchoring the canopy core over the main fork
+    emit_foliage_lobe(
+        &mut b.foliage,
+        [trunk_fork[0] + lean_dir[0] * 0.35, base[1] + height * 0.80, trunk_fork[2] + lean_dir[1] * 0.35],
+        crown_r * 0.56,
+        height * 0.20,
+        crown_r * 0.52,
+        hash_u(seed as i64, 3, 173) * TAU,
+        shade(leaf_c, 0.95),
+        seed + 99,
+    );
+
+    // 5 spreading primary boughs, each capped by overlapping rounded foliage lobes directly on the branch
     let n_boughs = 5;
     for bi in 0..n_boughs {
-        let ang = TAU * (bi as f64 / n_boughs as f64) + hash_u(seed as i64, bi as i64, 173) * 0.65;
-        let reach = crown_r * (0.70 + 0.32 * hash_u(seed as i64, bi as i64, 179));
-        let top_y = base[1] + height * (0.76 + 0.24 * hash_u(seed as i64, bi as i64, 181));
+        let ang = TAU * (bi as f64 / n_boughs as f64) + hash_u(seed as i64, bi as i64, 173) * 0.55;
+        let reach = crown_r * (0.62 + 0.28 * hash_u(seed as i64, bi as i64, 179));
+        let top_y = base[1] + height * (0.74 + 0.22 * hash_u(seed as i64, bi as i64, 181));
         let b_mid = [
-            trunk_fork[0] + ang.cos() * reach * 0.52 + lean_dir[0] * 0.45,
-            0.5 * (trunk_fork[1] + top_y) + 0.22,
-            trunk_fork[2] + ang.sin() * reach * 0.52 + lean_dir[1] * 0.45,
+            trunk_fork[0] + ang.cos() * reach * 0.54 + lean_dir[0] * 0.42,
+            0.5 * (trunk_fork[1] + top_y) + 0.18,
+            trunk_fork[2] + ang.sin() * reach * 0.54 + lean_dir[1] * 0.42,
         ];
         let b_end = [
-            trunk_fork[0] + ang.cos() * reach + lean_dir[0] * 0.80,
+            trunk_fork[0] + ang.cos() * reach + lean_dir[0] * 0.72,
             top_y,
-            trunk_fork[2] + ang.sin() * reach + lean_dir[1] * 0.80,
+            trunk_fork[2] + ang.sin() * reach + lean_dir[1] * 0.72,
         ];
         cylinder_seg(&mut b.trunks, trunk_fork, b_mid, r_base * 0.46, r_base * 0.28, 6, bark);
-        cylinder_seg(&mut b.trunks, b_mid, b_end, r_base * 0.28, r_base * 0.13, 5, shade(bark, 1.06));
+        cylinder_seg(&mut b.trunks, b_mid, b_end, r_base * 0.28, r_base * 0.14, 5, shade(bark, 1.06));
 
-        // 18 compact fine-scale overlapping botanical leaf tufts per bough (organic dappled crown)
-        for si in 0..18 {
-            let sa = hash_u(seed as i64 + bi as i64 * 17, si as i64, 191) * TAU;
-            let sr = crown_r * (0.08 + 0.34 * hash_u(seed as i64 + bi as i64 * 17, si as i64, 193).sqrt());
-            let anchor = if si < 7 { b_mid } else { b_end };
-            let sy = anchor[1] + (hash_u(seed as i64 + bi as i64 * 17, si as i64, 197) - 0.38) * crown_r * 0.46;
-            let lp = [anchor[0] + sa.cos() * sr, sy, anchor[2] + sa.sin() * sr];
-            let lsz = 0.20 + 0.12 * hash_u(seed as i64 + bi as i64, si as i64, 199);
-            let (ca, sa2) = ((sa + si as f64 * 0.7).cos(), (sa + si as f64 * 0.7).sin());
-            let shade_k = 0.68 + 0.44 * ((sy - trunk_fork[1]) / (height * 0.55).max(0.5)).clamp(0.0, 1.0);
-            let lc = shade(leaf_c, shade_k * (0.88 + 0.22 * hash_u(si as i64, bi as i64, 211)));
-            double_quad(
-                &mut b.foliage,
-                [lp[0] - ca * lsz, lp[1] + lsz * 0.18, lp[2] - sa2 * lsz],
-                [lp[0] - sa2 * lsz * 0.52, lp[1] - lsz * 0.10, lp[2] + ca * lsz * 0.52],
-                [lp[0] + ca * lsz, lp[1] - lsz * 0.22, lp[2] + sa2 * lsz],
-                [lp[0] + sa2 * lsz * 0.52, lp[1] + lsz * 0.08, lp[2] - ca * lsz * 0.52],
-                lc,
-            );
-            double_quad(
-                &mut b.foliage,
-                [lp[0] - sa2 * lsz * 0.65, lp[1] - lsz * 0.18, lp[2] + ca * lsz * 0.65],
-                [lp[0] + sa2 * lsz * 0.65, lp[1] - lsz * 0.12, lp[2] - ca * lsz * 0.65],
-                [lp[0] + sa2 * lsz * 0.48, lp[1] + lsz * 0.26, lp[2] - ca * lsz * 0.48],
-                [lp[0] - sa2 * lsz * 0.48, lp[1] + lsz * 0.22, lp[2] + ca * lsz * 0.48],
-                shade(lc, 0.92),
-            );
-            if let Some(b_hex) = blossom_hex {
-                if si % 3 == 0 {
-                    let bc = srgb_hex(b_hex);
-                    let bs = 0.068;
-                    double_quad(
-                        &mut b.blossoms,
-                        [lp[0] - bs, lp[1] + 0.10, lp[2] - bs],
-                        [lp[0] + bs, lp[1] + 0.12, lp[2] - bs],
-                        [lp[0] + bs, lp[1] + 0.08, lp[2] + bs],
-                        [lp[0] - bs, lp[1] + 0.06, lp[2] + bs],
-                        bc,
-                    );
-                }
+        let mid_r = crown_r * (0.36 + 0.08 * hash_u(seed as i64, bi as i64, 191));
+        let end_r = crown_r * (0.44 + 0.12 * hash_u(seed as i64, bi as i64, 193));
+        let tone = 0.88 + 0.22 * hash_u(seed as i64, bi as i64, 197);
+        emit_foliage_lobe(&mut b.foliage, [b_mid[0], b_mid[1] + mid_r * 0.28, b_mid[2]], mid_r, mid_r * 0.62, mid_r * 0.90, ang, shade(leaf_c, tone * 0.90), seed + bi * 17 + 1);
+        emit_foliage_lobe(&mut b.foliage, [b_end[0], b_end[1] + end_r * 0.22, b_end[2]], end_r, end_r * 0.64, end_r * 0.92, ang + 0.7, shade(leaf_c, tone), seed + bi * 17 + 5);
+
+        // Nestled camellia / purple Tibouchina blossom clusters embedded directly onto the outer lobe surface
+        if let Some(b_hex) = blossom_hex {
+            let bc = srgb_hex(b_hex);
+            for si in 0..3 {
+                let ba = ang + (si as f64 - 1.0) * 1.1;
+                let bp = [
+                    b_end[0] + ba.cos() * end_r * 0.76,
+                    b_end[1] + end_r * (0.22 + 0.26 * (si % 2) as f64),
+                    b_end[2] + ba.sin() * end_r * 0.76,
+                ];
+                emit_bloom_cluster(&mut b.blossoms, bp, 0.085, shade(bc, 0.92 + 0.16 * (si as f64 / 2.0)));
             }
         }
     }
@@ -3172,6 +3184,7 @@ pub fn build(ground: &dyn Fn(f64, f64) -> f64) -> FilbertSteps {
         &mut b,
         LOWER_CONCRETE_PTS,
         std.alley_width_min,
+        0.38,
         RailStyle::LowerPicket,
         Some(RailStyle::LowerPicket),
         false,
@@ -3200,6 +3213,7 @@ pub fn build(ground: &dyn Fn(f64, f64) -> f64) -> FilbertSteps {
         &mut b,
         MONTGOMERY_EAST_STEPS,
         std.alley_width_min,
+        0.38,
         RailStyle::LowerPipe,
         Some(RailStyle::LowerPipe),
         false,
@@ -3213,6 +3227,7 @@ pub fn build(ground: &dyn Fn(f64, f64) -> f64) -> FilbertSteps {
         &mut b,
         MONTGOMERY_WEST_NORTH,
         std.alley_width_min * 0.92,
+        0.92,
         RailStyle::LowerPipe,
         Some(RailStyle::LowerPipe),
         false,
@@ -3226,6 +3241,7 @@ pub fn build(ground: &dyn Fn(f64, f64) -> f64) -> FilbertSteps {
         &mut b,
         MONTGOMERY_WEST_SOUTH,
         std.alley_width_min * 0.92,
+        0.92,
         RailStyle::LowerPipe,
         Some(RailStyle::LowerPipe),
         false,
@@ -3237,10 +3253,13 @@ pub fn build(ground: &dyn Fn(f64, f64) -> f64) -> FilbertSteps {
     );
 
     // 5. Upper 72-step concrete Filbert Steps & Telegraph Hill Blvd walk toward Coit Tower
+    // Elevated +0.95 m above raw DEM with -2.8 m embedded concrete cheek walls/carriage so
+    // 2 m rendered terrain relief and tall lawn_blades grass never poke through upper steps!
     build_concrete_stair_run(
         &mut b,
         UPPER_CONCRETE_72_PTS,
         std.throughway_default * 1.16,
+        0.95,
         RailStyle::UpperConcreteGreenPipe,
         Some(RailStyle::UpperConcreteGreenPipe),
         false,
@@ -3254,6 +3273,7 @@ pub fn build(ground: &dyn Fn(f64, f64) -> f64) -> FilbertSteps {
         &mut b,
         UPPER_GARDEN_WALK_PTS,
         std.throughway_default,
+        0.95,
         RailStyle::UpperConcreteGreenPipe,
         None,
         false,
@@ -3346,15 +3366,15 @@ pub fn build(ground: &dyn Fn(f64, f64) -> f64) -> FilbertSteps {
         b.garden_soil,
     );
     push(
-        "filbert-steps:trunks:wood",
+        "filbert-steps:trunks:planting",
         true,
         plain_material(0.92, 0.0, "facade-masonry"),
         b.trunks,
     );
     push(
-        "filbert-steps:foliage:leaves",
+        "filbert-steps:foliage:park",
         true,
-        plain_material(0.56, 0.0, "facade-painted"),
+        plain_material(0.68, 0.0, "facade-painted"),
         b.foliage,
     );
     push(
@@ -3860,6 +3880,7 @@ mod tests {
                     || s.name.ends_with(":steel")
                     || s.name.ends_with(":stone")
                     || s.name.ends_with(":planting")
+                    || s.name.ends_with(":park")
                     || s.name.ends_with(":leaves")
                     || s.name.ends_with(":glass"),
                 "structure {} missing shared 4K CC0 / material suffix",
@@ -3922,6 +3943,7 @@ mod tests {
             &mut bc,
             UPPER_CONCRETE_72_PTS,
             std.throughway_default * 1.16,
+            0.95,
             RailStyle::UpperConcreteGreenPipe,
             Some(RailStyle::UpperConcreteGreenPipe),
             false,
@@ -4082,15 +4104,16 @@ mod tests {
         clear_override();
 
         // 1. Every walkable stair/landing triangle centroid must clear the real 1 m SF DEM
-        //    (zero grassy humps slicing across upper 72-step concrete or wooden flights!).
+        //    (and upper 72-step concrete flights must clear by >= 0.85 m for 2 m terrain detail + grass!).
         for (ti, tri) in built.walk_faces.iter().enumerate() {
             let cx = (tri[0][0] as f64 + tri[1][0] as f64 + tri[2][0] as f64) / 3.0;
             let cy = (tri[0][1] as f64 + tri[1][1] as f64 + tri[2][1] as f64) / 3.0;
             let cz = (tri[0][2] as f64 + tri[1][2] as f64 + tri[2][2] as f64) / 3.0;
             let dem_y = ground(cx, cz);
+            let min_clear = if poly_dist([cx, cz], UPPER_CONCRETE_72_PTS) < 1.3 { 0.85 } else { 0.05 };
             assert!(
-                cy >= dem_y + 0.05,
-                "walk_face #{ti} at ({cx:.2}, {cz:.2}) dips below real SF DEM: y={cy:.2} vs dem={dem_y:.2}"
+                cy >= dem_y + min_clear,
+                "walk_face #{ti} at ({cx:.2}, {cz:.2}) dips below real SF DEM clearance ({min_clear:.2} m): y={cy:.2} vs dem={dem_y:.2}"
             );
         }
 
