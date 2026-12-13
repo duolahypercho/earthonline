@@ -9,7 +9,7 @@
   "kill_only": 306,
   "opt_in_only": 140,
   "both_forms": 708,
-  "play_look_on": 226,
+  "play_look_on": 228,
   "refused": 39,
   "other_program": 14,
   "accepted_unread": 30,
@@ -14417,7 +14417,7 @@
    ],
    "read": true,
    "read_by": "direct",
-   "play_look_default": null,
+   "play_look_default": "on",
    "added": "2026-12-13",
    "added_commit": "26851835",
    "parser": {
@@ -14425,15 +14425,15 @@
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",
-     "net": "unknown",
-     "ui": "unknown"
+     "net": "accepted",
+     "ui": "accepted"
     },
     "--no-hero-locomotion": {
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",
-     "net": "unknown",
-     "ui": "unknown"
+     "net": "accepted",
+     "ui": "accepted"
     }
    },
    "status": []
@@ -21932,7 +21932,7 @@
    ],
    "read": true,
    "read_by": "direct",
-   "play_look_default": null,
+   "play_look_default": "on",
    "added": "2026-12-13",
    "added_commit": "26851835",
    "parser": {
@@ -21940,15 +21940,15 @@
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",
-     "net": "unknown",
-     "ui": "unknown"
+     "net": "accepted",
+     "ui": "accepted"
     },
     "--no-npc-hero-gait": {
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",
-     "net": "unknown",
-     "ui": "unknown"
+     "net": "accepted",
+     "ui": "accepted"
     }
    },
    "status": []
