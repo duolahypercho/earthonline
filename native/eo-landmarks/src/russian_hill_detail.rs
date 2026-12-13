@@ -1244,7 +1244,8 @@ fn build_vallejo_balustrade(
     let nx = tz;
     let nz = -tx;
 
-    let wall_plaster = srgb_hex(0xd6d2c7);
+    let wall_panel_top = srgb_hex(0xb2aea4);
+    let wall_panel_grime = srgb_hex(0x848078);
     let wall_frame = srgb_hex(0x98948a);
     let stone_baluster = srgb_hex(0xa8a397);
     let bronze_dark = srgb_hex(0x3a3731);
@@ -1298,27 +1299,68 @@ fn build_vallejo_balustrade(
             None,
         );
 
-        // Recessed pale plaster bay panel on the street-facing wall face (matches 1085 Vallejo St!)
+        // Recessed weathered 4K concrete bay panel on the street-facing wall face (matches 1085 Vallejo St!)
+        // Split into a lower damp splash-grime plinth band + upper weathered stone-grey concrete panel
+        // with subtle per-bay tonal variation and a dark under-cornice shadow reveal seam.
         let ps0 = s0 + 0.42;
         let ps1 = s1 - 0.42;
         let q0 = [a[0] + tx * ps0 + nx * (lateral - half_t - 0.025), a[1] + tz * ps0 + nz * (lateral - half_t - 0.025)];
         let q1 = [a[0] + tx * ps1 + nx * (lateral - half_t - 0.025), a[1] + tz * ps1 + nz * (lateral - half_t - 0.025)];
         let qy0 = surface_at(q0[0], q0[1]);
         let qy1 = surface_at(q1[0], q1[1]);
+        let bay_var = 0.95 + 0.04 * (i % 3) as f64;
+        let top_col = shade_rgb(wall_panel_top, bay_var);
+        let grime_col = shade_rgb(wall_panel_grime, bay_var);
+        let grime_h = 0.52;
+        // Lower damp splash-grime concrete band
         push_sloped_block(
-            &mut b.stucco,
+            &mut b.concrete,
             q0,
             [q0[0] + nx * 0.04, q0[1] + nz * 0.04],
             q1,
             [q1[0] + nx * 0.04, q1[1] + nz * 0.04],
             qy0.min(y0_g) - 0.25,
             qy1.min(y1_g) - 0.25,
-            qy0 + wall_h_base - 0.22,
-            qy0 + wall_h_base - 0.22,
-            qy1 + wall_h_base - 0.22,
-            qy1 + wall_h_base - 0.22,
-            wall_plaster,
-            wall_plaster,
+            qy0 + grime_h,
+            qy0 + grime_h,
+            qy1 + grime_h,
+            qy1 + grime_h,
+            shade_rgb(grime_col, 1.04),
+            grime_col,
+            None,
+        );
+        // Upper weathered stone-grey concrete recessed panel
+        push_sloped_block(
+            &mut b.concrete,
+            q0,
+            [q0[0] + nx * 0.04, q0[1] + nz * 0.04],
+            q1,
+            [q1[0] + nx * 0.04, q1[1] + nz * 0.04],
+            qy0 + grime_h,
+            qy1 + grime_h,
+            qy0 + wall_h_base - 0.24,
+            qy0 + wall_h_base - 0.24,
+            qy1 + wall_h_base - 0.24,
+            qy1 + wall_h_base - 0.24,
+            top_col,
+            shade_rgb(top_col, 0.94),
+            None,
+        );
+        // Shadow reveal seam directly beneath the carved stone cornice
+        push_sloped_block(
+            &mut b.concrete,
+            [q0[0] + nx * 0.01, q0[1] + nz * 0.01],
+            [q0[0] + nx * 0.04, q0[1] + nz * 0.04],
+            [q1[0] + nx * 0.01, q1[1] + nz * 0.01],
+            [q1[0] + nx * 0.04, q1[1] + nz * 0.04],
+            qy0 + wall_h_base - 0.24,
+            qy1 + wall_h_base - 0.24,
+            qy0 + wall_h_base - 0.16,
+            qy0 + wall_h_base - 0.16,
+            qy1 + wall_h_base - 0.16,
+            qy1 + wall_h_base - 0.16,
+            shade_rgb(grime_col, 0.92),
+            shade_rgb(grime_col, 0.88),
             None,
         );
 
@@ -2194,7 +2236,7 @@ fn build_steep_street_span(
 
     let granite_col = srgb_hex(0xa29d93);
     let groove_dark = srgb_hex(0x6d6a64);
-    let red_curb = srgb_hex(0x7c342e); // sun-weathered SF iron-oxide red zone paint (non-neon)
+    let red_curb = srgb_hex(0x642b26); // deeply sun-weathered SF iron-oxide red zone paint (blends with street_pbr)
     let stair_conc = srgb_hex(0xb2aea4);
     let stair_nosing = srgb_hex(0x6f6c66);
     let pipe_galv = srgb_hex(0x90969a);
@@ -3163,57 +3205,67 @@ fn build_steep_street_span(
         //    Note: Real high-detail Arbor street trees in brick basins already line Russian Hill,
         //    so we emit zero faceted procedural tree crowns here.
         // -----------------------------------------------------------------
-        if is_hyde || avg_grade >= std.steep_rough_grade * 0.75 {
-            let step = 1.5;
-            let n_curb = (usable / step).ceil().max(1.0) as usize;
-            let ds = usable / n_curb as f64;
-            let curb_face_inset = 0.016;
-            for ci in 0..n_curb {
-                let cs0 = s0 + ci as f64 * ds;
-                let cs1 = cs0 + ds;
-                if intervals_overlap(&intervals.driveways, cs0, cs1) || intervals_overlap(&intervals.ramps, cs0, cs1) {
-                    continue;
-                }
-                let cs_mid = 0.5 * (cs0 + cs1);
-                let (pa, _, na) = sample_poly(&span.points, &cum, cs0);
-                let (pb, _, nb) = sample_poly(&span.points, &cum, cs1);
-                let lat_in = curb_lat + side_sign * curb_face_inset;
-                let lat_out = curb_lat + side_sign * (curb_w + curb_face_inset);
-                let inner_a = [pa[0] + na[0] * lat_in, pa[1] + na[1] * lat_in];
-                let outer_a = [pa[0] + na[0] * lat_out, pa[1] + na[1] * lat_out];
-                let inner_b = [pb[0] + nb[0] * lat_in, pb[1] + nb[1] * lat_in];
-                let outer_b = [pb[0] + nb[0] * lat_out, pb[1] + nb[1] * lat_out];
-                if in_building(outer_a[0], outer_a[1]) || in_building(outer_b[0], outer_b[1]) {
-                    continue;
-                }
-                let ya = surface_at(outer_a[0], outer_a[1]);
-                let yb = surface_at(outer_b[0], outer_b[1]);
-                let y_bot_a = ya.min(ground_at(inner_a[0], inner_a[1])) - PROP_EMBED_M;
-                let y_bot_b = yb.min(ground_at(inner_b[0], inner_b[1])) - PROP_EMBED_M;
+        if !is_lombard && (is_hyde || avg_grade >= std.steep_rough_grade * 0.75) {
+            // Pull straight granite curb caps cleanly back from curved intersection corner returns
+            // (and pad kerb-ramp clearances) so zero red/granite cap ever protrudes onto cross-street asphalt.
+            let corner_setback = 4.2;
+            let cap_s0 = s0 + corner_setback;
+            let cap_s1 = s1 - corner_setback;
+            let cap_usable = cap_s1 - cap_s0;
+            if cap_usable >= 1.5 {
+                let step = 1.5;
+                let n_curb = (cap_usable / step).ceil().max(1.0) as usize;
+                let ds = cap_usable / n_curb as f64;
+                let curb_face_inset = 0.016;
+                for ci in 0..n_curb {
+                    let cs0 = cap_s0 + ci as f64 * ds;
+                    let cs1 = cs0 + ds;
+                    if intervals_overlap(&intervals.driveways, cs0 - 0.15, cs1 + 0.15)
+                        || intervals_overlap(&intervals.ramps, cs0 - 0.45, cs1 + 0.45)
+                    {
+                        continue;
+                    }
+                    let cs_mid = 0.5 * (cs0 + cs1);
+                    let (pa, _, na) = sample_poly(&span.points, &cum, cs0);
+                    let (pb, _, nb) = sample_poly(&span.points, &cum, cs1);
+                    let lat_in = curb_lat + side_sign * curb_face_inset;
+                    let lat_out = curb_lat + side_sign * (curb_w + curb_face_inset);
+                    let inner_a = [pa[0] + na[0] * lat_in, pa[1] + na[1] * lat_in];
+                    let outer_a = [pa[0] + na[0] * lat_out, pa[1] + na[1] * lat_out];
+                    let inner_b = [pb[0] + nb[0] * lat_in, pb[1] + nb[1] * lat_in];
+                    let outer_b = [pb[0] + nb[0] * lat_out, pb[1] + nb[1] * lat_out];
+                    if in_building(outer_a[0], outer_a[1]) || in_building(outer_b[0], outer_b[1]) {
+                        continue;
+                    }
+                    let ya = surface_at(outer_a[0], outer_a[1]);
+                    let yb = surface_at(outer_b[0], outer_b[1]);
+                    let y_bot_a = ya.min(ground_at(inner_a[0], inner_a[1])) - PROP_EMBED_M;
+                    let y_bot_b = yb.min(ground_at(inner_b[0], inner_b[1])) - PROP_EMBED_M;
 
-                let dist_end = (cs0 - s0).min(s1 - cs1);
-                let near_hyd = intervals.hydrants_s.iter().any(|&hs| (cs_mid - hs).abs() <= std.no_parking_hydrant_m * 0.5);
-                let is_red_zone = dist_end < std.no_parking_hydrant_m || near_hyd;
-                let top_c = if is_red_zone { red_curb } else { granite_col };
-                let side_c = if is_red_zone { shade_rgb(red_curb, 0.88) } else { shade_rgb(granite_col, 0.86) };
+                    let dist_end = (cs0 - cap_s0).min(cap_s1 - cs1);
+                    let near_hyd = intervals.hydrants_s.iter().any(|&hs| (cs_mid - hs).abs() <= std.no_parking_hydrant_m * 0.5);
+                    let is_red_zone = dist_end < (std.no_parking_hydrant_m * 0.55) || near_hyd;
+                    let top_c = if is_red_zone { red_curb } else { granite_col };
+                    let side_c = if is_red_zone { shade_rgb(red_curb, 0.85) } else { shade_rgb(granite_col, 0.86) };
 
-                push_sloped_block(
-                    &mut b.granite,
-                    inner_a,
-                    outer_a,
-                    inner_b,
-                    outer_b,
-                    y_bot_a,
-                    y_bot_b,
-                    ya + 0.020,
-                    ya + 0.020,
-                    yb + 0.020,
-                    yb + 0.020,
-                    top_c,
-                    side_c,
-                    None,
-                );
-                intervals.curb_caps.push([cs0, cs1]);
+                    push_sloped_block(
+                        &mut b.granite,
+                        inner_a,
+                        outer_a,
+                        inner_b,
+                        outer_b,
+                        y_bot_a,
+                        y_bot_b,
+                        ya + 0.012,
+                        ya + 0.012,
+                        yb + 0.012,
+                        yb + 0.012,
+                        top_c,
+                        side_c,
+                        None,
+                    );
+                    intervals.curb_caps.push([cs0, cs1]);
+                }
             }
         }
 
@@ -4152,8 +4204,15 @@ mod tests {
                 let Some(iv) = side_opt else { continue };
                 checked_sides += 1;
 
-                // a) ZERO granite curb cap overlapping any driveway or kerb ramp
+                // a) ZERO granite curb cap overlapping any driveway, kerb ramp, or curved corner return
                 for &[c0, c1] in &iv.curb_caps {
+                    assert!(
+                        c0 >= sp.s0 + 4.0 && c1 <= sp.s1 - 4.0,
+                        "{} side {side_idx}: granite curb [{c0:.2},{c1:.2}] enters curved corner return [{:.2},{:.2}]",
+                        sp.street_name,
+                        sp.s0 + 4.0,
+                        sp.s1 - 4.0
+                    );
                     assert!(
                         !intervals_overlap(&iv.driveways, c0, c1),
                         "{} side {side_idx}: granite curb [{c0:.2},{c1:.2}] overlaps driveway",

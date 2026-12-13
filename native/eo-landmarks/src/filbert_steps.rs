@@ -2546,12 +2546,13 @@ fn emit_cottage_window(
     };
     let n3 = [out_n[0], 0.0, out_n[1]];
     let yaw = u_dir[1].atan2(u_dir[0]);
-    let cavity_c = srgb_hex(0x0c0f13);
-    let blind_c = srgb_hex(0xc9c2b2);
+    let cavity_c = srgb_hex(0x070a0e);
+    let blind_c = srgb_hex(0x32302c);
+    let muntin_c = shade(trim_c, 0.94);
 
-    // 1. Dark recessed interior shadow backing plate proud of wall so glazing always reads deeply shaded
+    // 1. Matte dark recessed interior shadow backing plate (zero metallic sheen) so glazing reads deeply dark
     facing_quad(
-        &mut b.painted_steel,
+        &mut b.cottage_woodwork,
         pt(-half_w, -half_h, 0.014),
         pt(half_w, -half_h, 0.014),
         pt(half_w, half_h, 0.014),
@@ -2560,70 +2561,71 @@ fn emit_cottage_window(
         cavity_c,
     );
 
-    // 2. Subtle partially drawn interior horizontal shade / blind behind glass (breaks uniform black holes)
+    // 2. Deeply shaded interior roller blind behind glass (attenuated for indoor light, never exterior white)
     if blind_frac > 0.08 {
-        let bf = blind_frac.clamp(0.10, 0.62);
+        let bf = blind_frac.clamp(0.10, 0.45);
         let by0 = half_h - (2.0 * half_h) * bf;
         facing_quad(
             &mut b.cottage_woodwork,
-            pt(-half_w + 0.04, by0, 0.020),
-            pt(half_w - 0.04, by0, 0.020),
-            pt(half_w - 0.04, half_h - 0.03, 0.020),
-            pt(-half_w + 0.04, half_h - 0.03, 0.020),
+            pt(-half_w + 0.04, by0, 0.019),
+            pt(half_w - 0.04, by0, 0.019),
+            pt(half_w - 0.04, half_h - 0.03, 0.019),
+            pt(-half_w + 0.04, half_h - 0.03, 0.019),
             n3,
             blind_c,
         );
-        // Subtle blind bottom weighted bar
+        // Subtle shaded blind bottom weighted bar
         b.cottage_woodwork.beam(
-            pt(-half_w + 0.04, by0, 0.023),
-            pt(half_w - 0.04, by0, 0.023),
+            pt(-half_w + 0.04, by0, 0.022),
+            pt(half_w - 0.04, by0, 0.022),
+            0.014,
             0.016,
-            0.018,
-            shade(blind_c, 0.85),
+            shade(blind_c, 0.78),
         );
     }
 
-    // 3. Reflective `glass-pane` glazing cleanly in front of dark cavity & blind
+    // 3. Dark-tinted reflective `glass-pane` glazing cleanly in front of dark cavity & shaded blind
     facing_quad(
         &mut b.glass,
-        pt(-half_w + 0.02, -half_h + 0.02, 0.030),
-        pt(half_w - 0.02, -half_h + 0.02, 0.030),
-        pt(half_w - 0.02, half_h - 0.02, 0.030),
-        pt(-half_w + 0.02, half_h - 0.02, 0.030),
+        pt(-half_w + 0.02, -half_h + 0.02, 0.028),
+        pt(half_w - 0.02, -half_h + 0.02, 0.028),
+        pt(half_w - 0.02, half_h - 0.02, 0.028),
+        pt(-half_w + 0.02, half_h - 0.02, 0.028),
         n3,
         glass_c,
     );
 
-    // 4. Dark charcoal inner sash perimeter + crisp double-hung meeting rail & fine muntin grid
-    //    (all oriented with `box_(..., yaw)` so vertical sash stiles sit flush with angled cottage walls)
+    // 4. Crisp painted wooden Victorian inner sash perimeter + double-hung meeting rail & fine muntin grid
+    //    popping cleanly over deep dark recessed glass (matching Wikimedia SF cottage refs)
     let sf = 0.044;
     let sw_mid = 0.036;
     let sw_hd = 0.022;
     let s_l = pt(-half_w + sf * 0.5, 0.0, sw_mid);
     let s_r = pt(half_w - sf * 0.5, 0.0, sw_mid);
     let s_c = pt(0.0, 0.0, sw_mid);
-    b.painted_steel.box_(s_l[0], s_l[2], center[1] - half_h, center[1] + half_h, sf * 0.5, sw_hd, yaw, sash_c, ALL);
-    b.painted_steel.box_(s_r[0], s_r[2], center[1] - half_h, center[1] + half_h, sf * 0.5, sw_hd, yaw, sash_c, ALL);
-    b.painted_steel.box_(s_c[0], s_c[2], center[1] + half_h - sf, center[1] + half_h, half_w, sw_hd, yaw, sash_c, ALL);
-    b.painted_steel.box_(s_c[0], s_c[2], center[1] - half_h, center[1] - half_h + sf, half_w, sw_hd, yaw, sash_c, ALL);
+    // Slim dark shadow jamb liner right behind the painted sash for crisp depth reveal
+    b.painted_steel.box_(s_l[0], s_l[2], center[1] - half_h, center[1] + half_h, sf * 0.42, 0.014, yaw, sash_c, ALL);
+    b.painted_steel.box_(s_r[0], s_r[2], center[1] - half_h, center[1] + half_h, sf * 0.42, 0.014, yaw, sash_c, ALL);
+    b.cottage_woodwork.box_(s_l[0], s_l[2], center[1] - half_h, center[1] + half_h, sf * 0.5, sw_hd, yaw, muntin_c, ALL);
+    b.cottage_woodwork.box_(s_r[0], s_r[2], center[1] - half_h, center[1] + half_h, sf * 0.5, sw_hd, yaw, muntin_c, ALL);
+    b.cottage_woodwork.box_(s_c[0], s_c[2], center[1] + half_h - sf, center[1] + half_h, half_w, sw_hd, yaw, muntin_c, ALL);
+    b.cottage_woodwork.box_(s_c[0], s_c[2], center[1] - half_h, center[1] - half_h + sf, half_w, sw_hd, yaw, muntin_c, ALL);
     // Double-hung meeting rail slightly above center
     let meet_y = half_h * 0.08;
     let sm = pt(0.0, 0.0, sw_mid + 0.008);
-    b.painted_steel.box_(sm[0], sm[2], center[1] + meet_y - 0.020, center[1] + meet_y + 0.020, half_w - sf * 0.5, 0.018, yaw, sash_c, ALL);
+    b.cottage_woodwork.box_(sm[0], sm[2], center[1] + meet_y - 0.020, center[1] + meet_y + 0.020, half_w - sf * 0.5, 0.018, yaw, muntin_c, ALL);
     // Vertical muntins / center mullion
     for ci in 1..mull_cols {
         let u = -half_w + (2.0 * half_w) * (ci as f64 / mull_cols as f64);
         let mp = pt(u, 0.0, sw_mid + 0.006);
-        let hw_m = if mull_cols == 2 && half_w >= 0.56 { 0.028 } else { 0.013 };
-        let col = if mull_cols == 2 && half_w >= 0.56 { trim_c } else { sash_c };
-        let mesh = if mull_cols == 2 && half_w >= 0.56 { &mut b.cottage_woodwork } else { &mut b.painted_steel };
-        mesh.box_(mp[0], mp[2], center[1] - half_h + sf * 0.5, center[1] + half_h - sf * 0.5, hw_m, 0.018, yaw, col, ALL);
+        let hw_m = if mull_cols == 2 && half_w >= 0.56 { 0.024 } else { 0.014 };
+        b.cottage_woodwork.box_(mp[0], mp[2], center[1] - half_h + sf * 0.5, center[1] + half_h - sf * 0.5, hw_m, 0.018, yaw, muntin_c, ALL);
     }
     // Optional upper/lower horizontal muntins for 6-over-6 sash rhythm
     if mull_rows >= 2 {
         let hm = pt(0.0, 0.0, sw_mid + 0.004);
         for &dy_m in &[(half_h + meet_y) * 0.5, (-half_h + meet_y) * 0.5] {
-            b.painted_steel.box_(hm[0], hm[2], center[1] + dy_m - 0.011, center[1] + dy_m + 0.011, half_w - sf * 0.5, 0.012, yaw, sash_c, ALL);
+            b.cottage_woodwork.box_(hm[0], hm[2], center[1] + dy_m - 0.011, center[1] + dy_m + 0.011, half_w - sf * 0.5, 0.013, yaw, muntin_c, ALL);
         }
     }
 
@@ -2750,8 +2752,8 @@ fn emit_scalloped_balustrade(
 fn build_cottage_frontages(b: &mut Builder, std: &StairStandards, ground: &dyn Fn(f64, f64) -> f64) {
     let roof_shingle = srgb_hex(0x635547);
     let door_col = srgb_hex(0x213128);
-    let sash_dark = srgb_hex(0x1b2025);
-    let glass_col = srgb_hex(0x1d2b36);
+    let sash_dark = srgb_hex(0x161a1f);
+    let glass_col = srgb_hex(0x0b1219);
     let stone_plinth = srgb_hex(0x7c776e);
     let brick_plinth = srgb_hex(0x7d4537);
     let chimney_brick = srgb_hex(0x83493a);
@@ -2966,8 +2968,8 @@ fn build_cottage_frontages(b: &mut Builder, std: &StairStandards, ground: &dyn F
             // u_dir runs along local z so cross(u_dir, +Y) aligns with outward normal
             let u_dir = if gx_s > 0.0 { [sy, -cy] } else { [-sy, cy] };
             let gx = gx_s * ct.half_w;
-            let blind_lo = if (c_idx + g_i) % 2 == 0 { 0.34 } else { 0.18 };
-            let blind_hi = if (c_idx + g_i) % 2 == 0 { 0.22 } else { 0.44 };
+            let blind_lo = if (c_idx + g_i) % 2 == 0 { 0.0 } else { 0.30 };
+            let blind_hi = if (c_idx + g_i) % 2 == 0 { 0.34 } else { 0.0 };
 
             // Lower-storey trimmed multi-pane window
             let wy_lo = plinth_top + (mid_y - plinth_top) * 0.54;
@@ -3059,7 +3061,7 @@ fn build_cottage_frontages(b: &mut Builder, std: &StairStandards, ground: &dyn F
                     0.56,
                     2,
                     2,
-                    if (c_idx + wi) % 2 == 0 { 0.38 } else { 0.20 },
+                    if (c_idx + wi) % 2 == 0 { 0.34 } else { 0.0 },
                     trim_c,
                     sash_dark,
                     glass_col,
@@ -3079,7 +3081,7 @@ fn build_cottage_frontages(b: &mut Builder, std: &StairStandards, ground: &dyn F
                 0.56,
                 2,
                 2,
-                0.45,
+                if c_idx % 2 == 0 { 0.0 } else { 0.36 },
                 trim_c,
                 sash_dark,
                 glass_col,
@@ -3106,13 +3108,13 @@ fn build_cottage_frontages(b: &mut Builder, std: &StairStandards, ground: &dyn F
         let dl_y1 = d_top - 0.14;
         if dl_y1 - dl_y0 > 0.35 {
             facing_quad(
-                &mut b.painted_steel,
+                &mut b.cottage_woodwork,
                 world_p(dx_door - 0.30, dl_y0, fz + 0.008),
                 world_p(dx_door + 0.30, dl_y0, fz + 0.008),
                 world_p(dx_door + 0.30, dl_y1, fz + 0.008),
                 world_p(dx_door - 0.30, dl_y1, fz + 0.008),
                 [-sy, 0.0, cy],
-                srgb_hex(0x0c0f13),
+                srgb_hex(0x070a0e),
             );
             facing_quad(
                 &mut b.glass,
@@ -4144,7 +4146,11 @@ pub fn build(ground: &dyn Fn(f64, f64) -> f64) -> FilbertSteps {
     push(
         "filbert-steps:glass",
         false,
-        Material { draw: Some("glass-pane".into()), ..plain_material(0.08, 0.0, "facade-glass") },
+        Material {
+            draw: Some("glass-pane".into()),
+            surface_options: Some(serde_json::json!({ "opacity": 0.24 })),
+            ..plain_material(0.08, 0.0, "facade-glass")
+        },
         b.glass,
     );
 
@@ -4998,17 +5004,25 @@ mod tests {
             let fx = -uz;
             let fz = ux;
             let (mut pos_x_gable_glass, mut neg_x_gable_glass, mut overhang_roof) = (0usize, 0usize, 0usize);
-            for p in glass.mesh.positions.chunks_exact(3) {
+            let (mut gable_luma_sum, mut gable_luma_n) = (0.0_f64, 0usize);
+            for (vi, p) in glass.mesh.positions.chunks_exact(3).enumerate() {
                 let dx = p[0] as f64 - cx;
                 let dz = p[2] as f64 - cz;
                 let lx = dx * ux + dz * uz;
                 let lz = dx * fx + dz * fz;
                 if lz.abs() <= ct.half_d + 0.3 {
-                    if (lx - ct.half_w).abs() < 0.35 {
+                    let is_pos = (lx - ct.half_w).abs() < 0.35;
+                    let is_neg = (lx + ct.half_w).abs() < 0.35;
+                    if is_pos {
                         pos_x_gable_glass += 1;
                     }
-                    if (lx + ct.half_w).abs() < 0.35 {
+                    if is_neg {
                         neg_x_gable_glass += 1;
+                    }
+                    if (is_pos || is_neg) && vi * 3 + 2 < glass.mesh.colors.len() {
+                        let c = &glass.mesh.colors[vi * 3..vi * 3 + 3];
+                        gable_luma_sum += 0.2126 * c[0] as f64 + 0.7152 * c[1] as f64 + 0.0722 * c[2] as f64;
+                        gable_luma_n += 1;
                     }
                 }
             }
@@ -5024,6 +5038,10 @@ mod tests {
             assert!(pos_x_gable_glass >= 4, "cottage #{ci} missing +x stair-facing gable window glass");
             assert!(neg_x_gable_glass >= 4, "cottage #{ci} missing -x stair-facing gable window glass");
             assert!(overhang_roof >= 4, "cottage #{ci} missing overhanging roof eaves past gable walls");
+            let avg_gable_luma = gable_luma_sum / gable_luma_n.max(1) as f64;
+            assert!(avg_gable_luma < 0.03, "cottage #{ci} glass tint must stay deeply dark, got linear luma {avg_gable_luma:.4}");
         }
+        let op = glass.material.surface_options.as_ref().and_then(|o| o["opacity"].as_f64()).unwrap_or(0.0);
+        assert!(op >= 0.20 && op <= 0.35, "expected calibrated dark cottage glass opacity, got {op}");
     }
 }
