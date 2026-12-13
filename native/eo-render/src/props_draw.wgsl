@@ -1771,15 +1771,15 @@ fn pr_aged_bolt_rust(pm: vec2<f32>, bolt: vec2<f32>, h_m: f32, seed: vec4<f32>, 
     let r = length(d);
     let head = (1.0 - smoothstep(0.0055, 0.0110, r)) * keep;
     let dy = bolt.y - pm.y;
-    let wig = (st_noise(vec2<f32>(pm.y * 26.0 + seed.z * 19.0, bolt.x * 13.7 + seed.y * 7.0)) - 0.5) * 0.011;
-    let len_m = mix(0.055, min(0.25, h_m * 0.46), seed.y * (0.55 + 0.45 * pr_aged_hash(vec2<f32>(bolt.x * 17.0, seed.z * 41.0))));
-    let t_y = clamp(dy / max(len_m, 0.02), 0.0, 1.0);
-    let hw = mix(0.009, 0.024, t_y);
+    let wig = (st_noise(vec2<f32>(pm.y * 26.0 + seed.z * 19.0, bolt.x * 13.7 + seed.y * 7.0)) - 0.5) * 0.006;
+    let len_m = mix(0.032, min(0.125, h_m * 0.24), seed.y * (0.55 + 0.45 * pr_aged_hash(vec2<f32>(bolt.x * 17.0, seed.z * 41.0))));
+    let t_y = clamp(dy / max(len_m, 0.018), 0.0, 1.0);
+    let hw = mix(0.0045, 0.0115, t_y);
     let sn = st_noise(vec2<f32>((pm.x + wig) * 62.0 + seed.z * 11.0, pm.y * 13.0)) * 0.62
         + st_noise(vec2<f32>((pm.x + wig) * 138.0 + seed.x * 5.0, pm.y * 32.0)) * 0.38;
-    let v_taper = smoothstep(-0.004, 0.007, dy) * exp(-max(dy, 0.0) / max(len_m * 0.46, 0.02));
-    let h_taper = 1.0 - smoothstep(hw * 0.30, hw * 1.45, abs(d.x + wig));
-    let rust = clamp(v_taper * h_taper * smoothstep(0.20, 0.72, sn + 0.28 * (1.0 - t_y)), 0.0, 1.0);
+    let v_taper = smoothstep(-0.003, 0.006, dy) * exp(-max(dy, 0.0) / max(len_m * 0.42, 0.018));
+    let h_taper = 1.0 - smoothstep(hw * 0.28, hw * 1.25, abs(d.x + wig));
+    let rust = clamp(v_taper * h_taper * smoothstep(0.24, 0.74, sn + 0.24 * (1.0 - t_y)), 0.0, 1.0);
     return vec2<f32>(head, rust);
 }
 
@@ -1837,12 +1837,12 @@ fn pr_aged_sign_front(
     //    impact flecks & coastal SF salt-haze pitting (chalky white/grey oxide, NEVER orange rust).
     let en = st_noise(pm * 24.0 + vec2<f32>(seed.z * 19.0, seed.x * 7.0)) * 0.60
         + st_noise(pm * 66.0 + vec2<f32>(seed.y * 13.0, seed.w * 29.0)) * 0.40;
-    let chip_w = (0.006 + 0.019 * seed.x) * (0.45 + 0.95 * smoothstep(0.30, 0.80, en));
-    let edge_ox = (1.0 - smoothstep(0.002, chip_w + fw * 0.5, edge_m)) * (0.50 + 0.50 * keep);
-    let border_peel = smoothstep(chip_w * 0.72, chip_w + 0.003, edge_m)
-        * (1.0 - smoothstep(chip_w + 0.003, chip_w + 0.011 + fw * 0.5, edge_m))
-        * smoothstep(0.42, 0.78, en) * keep;
-    let fresh_al = smoothstep(0.73, 0.89, en) * (1.0 - smoothstep(0.0, 0.0055 + fw * 0.4, edge_m)) * keep;
+    let chip_w = (0.0035 + 0.0105 * seed.x) * (0.45 + 0.90 * smoothstep(0.32, 0.80, en));
+    let edge_ox = (1.0 - smoothstep(0.0018, chip_w + fw * 0.5, edge_m)) * (0.50 + 0.50 * keep);
+    let border_peel = smoothstep(chip_w * 0.72, chip_w + 0.0025, edge_m)
+        * (1.0 - smoothstep(chip_w + 0.0025, chip_w + 0.009 + fw * 0.5, edge_m))
+        * smoothstep(0.44, 0.78, en) * keep;
+    let fresh_al = smoothstep(0.73, 0.89, en) * (1.0 - smoothstep(0.0, 0.0045 + fw * 0.4, edge_m)) * keep;
     // Sparse fine diagonal surface scratches & small 3-6 mm impact chips away from central text.
     let keep_micro = 1.0 - smoothstep(0.002, 0.022, fw);
     let scr_a = st_noise(vec2<f32>((pm.x * 0.82 + pm.y * 0.57) * 9.0 + seed.z * 13.0, (pm.y * 0.82 - pm.x * 0.57) * 145.0 + seed.y * 21.0));
@@ -1851,12 +1851,12 @@ fn pr_aged_sign_front(
     let fleck_n = st_noise(pm * 92.0 + vec2<f32>(seed.y * 23.0, seed.z * 31.0));
     let chip_fleck = smoothstep(0.87, 0.95, fleck_n) * (1.0 - inner_text * 0.55) * keep_micro * smoothstep(0.35, 0.85, seed.x);
     let salt_n = st_noise(pm * 42.0 + vec2<f32>(seed.z * 23.0, 4.1));
-    let salt_rim = (1.0 - smoothstep(0.008, 0.085, edge_m)) * smoothstep(0.46, 0.84, salt_n) * (0.30 + 0.45 * seed.x);
-    let al_oxide_col = vec3<f32>(0.56, 0.57, 0.56) * (0.90 + 0.18 * en);
-    alb = mix(alb, al_oxide_col, clamp(edge_ox * 0.82 + chip_fleck * 0.65, 0.0, 0.88));
-    alb = alb * (1.0 - 0.24 * border_peel);
-    alb = mix(alb, vec3<f32>(0.70, 0.72, 0.74), clamp(fresh_al * 0.78 + scratch * 0.55, 0.0, 0.85));
-    alb = mix(alb, vec3<f32>(0.58, 0.59, 0.57), salt_rim * 0.14 * ink_guard);
+    let salt_rim = (1.0 - smoothstep(0.008, 0.070, edge_m)) * smoothstep(0.46, 0.84, salt_n) * (0.28 + 0.40 * seed.x);
+    let al_oxide_col = vec3<f32>(0.62, 0.63, 0.62) * (0.92 + 0.14 * en);
+    alb = mix(alb, al_oxide_col, clamp(edge_ox * 0.78 + chip_fleck * 0.62, 0.0, 0.84));
+    alb = alb * (1.0 - 0.18 * border_peel);
+    alb = mix(alb, vec3<f32>(0.74, 0.76, 0.78), clamp(fresh_al * 0.76 + scratch * 0.52, 0.0, 0.82));
+    alb = mix(alb, vec3<f32>(0.60, 0.61, 0.59), salt_rim * 0.12 * ink_guard);
 
     // 3. Fastener-anchored steel mounting bolt/clamp downward iron-oxide rust streaks (STRICTLY from bolt/clamp UVs).
     let is_wide_plaque = !is_overhead && w_m > h_m * 1.15 && h_m < 0.45;
@@ -1873,17 +1873,18 @@ fn pr_aged_sign_front(
     let br1 = pr_aged_bolt_rust(pm, b1_pos, h_m, seed, keep);
     let br2 = pr_aged_bolt_rust(pm, b2_pos, h_m, vec4<f32>(seed.x, seed.y * 0.82, fract(seed.z + 0.37), seed.w), keep);
     let bolt_head = max(br1.x, br2.x);
-    // Tight rusty washer halo directly hugging steel fasteners before the downward gravity plume tapers.
+    // Tight rusty washer halo directly hugging steel fasteners before the delicate downward gravity plume tapers.
     let washer_r = min(length(pm - b1_pos), length(pm - b2_pos));
-    let washer_halo = (1.0 - smoothstep(0.010, 0.024, washer_r)) * (0.45 + 0.55 * seed.y) * (0.55 + 0.45 * keep);
-    let rust = clamp(max(max(br1.y, br2.y), washer_halo * 0.85), 0.0, 1.0);
+    let washer_halo = (1.0 - smoothstep(0.006, 0.0135, washer_r)) * (0.45 + 0.55 * seed.y) * (0.55 + 0.45 * keep);
+    let rust = clamp(max(max(br1.y, br2.y), washer_halo * 0.78), 0.0, 1.0);
     let rust_core = smoothstep(0.45, 0.90, rust);
     let rust_col = mix(
-        vec3<f32>(0.29, 0.095, 0.028),
-        vec3<f32>(0.15, 0.044, 0.016),
+        vec3<f32>(0.32, 0.115, 0.036),
+        vec3<f32>(0.18, 0.056, 0.020),
         clamp(st_noise(pm * 52.0 + seed.z * 7.0) * 0.55 + rust_core * 0.45, 0.0, 1.0),
     );
-    let rust_str = select(0.58, 0.85, is_plate);
+    // Keep steel-bolt iron-oxide trails translucent over central legend ink so CA MUTCD text stays crisp.
+    let rust_str = select(0.42, 0.58, is_plate) * mix(0.52, 1.0, ink_guard);
     alb = mix(alb, rust_col, rust * rust_str);
     // Flat `PR_PLATE` signs paint procedural steel bolt/washer heads; 3D Blender sign GLBs already carry 3D bolt meshes.
     if (is_plate) {
@@ -2047,11 +2048,11 @@ fn pr_aged_sign_back(
     let edge_m = min(min(pm.x, w_m - pm.x), min(pm.y, h_m - pm.y));
     let edge_ox = (1.0 - smoothstep(0.002, 0.018 + fw * 0.5, edge_m)) * (0.5 + 0.5 * keep);
 
-    let mill_al = vec3<f32>(0.34, 0.35, 0.36) * (0.93 + 0.13 * brush) * (0.96 + 0.08 * seed.x);
-    var alb = mix(mill_al, vec3<f32>(0.27, 0.28, 0.285), ox * 0.42);
-    alb = mix(alb, vec3<f32>(0.41, 0.42, 0.415), edge_ox * 0.38);
-    var metal = mix(0.74, 0.44, ox);
-    var rough = mix(0.35 + 0.10 * (1.0 - brush), 0.68, ox);
+    let mill_al = vec3<f32>(0.54, 0.56, 0.58) * (0.94 + 0.11 * brush) * (0.96 + 0.08 * seed.x);
+    var alb = mix(mill_al, vec3<f32>(0.44, 0.45, 0.46), ox * 0.34);
+    alb = mix(alb, vec3<f32>(0.60, 0.61, 0.60), edge_ox * 0.36);
+    var metal = mix(0.76, 0.48, ox);
+    var rough = mix(0.32 + 0.10 * (1.0 - brush), 0.64, ox);
     rough = mix(rough, 0.82, edge_ox * 0.68);
     metal = mix(metal, 0.18, edge_ox * 0.68);
 
@@ -2124,9 +2125,9 @@ fn pr_aged_sign_post(
     let spangle = st_noise(vec2<f32>(ang * 9.0 + seed.z * 11.0, h_p * 12.0 + seed.x * 7.0)) * 0.60
         + st_noise(vec2<f32>(ang * 24.0, h_p * 34.0 + 3.1)) * 0.40;
     let ox = smoothstep(0.32, 0.78, st_noise(vec2<f32>(ang * 3.5 + seed.y * 5.0, h_p * 2.2)));
-    var alb = mix(vec3<f32>(0.34, 0.35, 0.36) * (0.86 + 0.26 * spangle), vec3<f32>(0.24, 0.25, 0.255), ox * 0.65);
-    var metal = mix(0.76, 0.36, ox);
-    var rough = mix(0.34 + 0.12 * (1.0 - spangle), 0.72, ox);
+    var alb = mix(vec3<f32>(0.45, 0.46, 0.48) * (0.88 + 0.22 * spangle), vec3<f32>(0.35, 0.36, 0.37), ox * 0.55);
+    var metal = mix(0.76, 0.42, ox);
+    var rough = mix(0.32 + 0.12 * (1.0 - spangle), 0.68, ox);
 
     // Pedestrian reach-height (`0.95..1.68 m`) torn flyer-tape & sun-bleached vinyl band remnants on ~32% of posts.
     var tape_m = 0.0;
@@ -3269,7 +3270,7 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
                     let fa = pr_faces[min(inst.variant, max(u32(pr.lens.w), 1u) - 1u)].a;
                     var sr = select(0.34 + 0.08 * weather, fa + 0.08 * (weather - 0.5), fa < 1.0);
                     var wear_retro = 0.0;
-                    if (SF_REF_LOOKDEV) {
+                    if (SF_REF_LOOKDEV && !SF_AGED_SIGNS) {
                         // (`--ref-lookdev`, `$aged-sign`) Per-instance substrate-accurate weathering
                         // for street & traffic signs: chalky aluminum border oxidation, steel post
                         // bolt gravity rust drips, top-rim rain soot, UV sun chalking, and
