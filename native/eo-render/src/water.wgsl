@@ -323,6 +323,40 @@ fn w_surf_inland() -> f32 {
     return select(-2.0, -40.0, wb.on > 0.0 && wg_gg3(512u));
 }
 
+fn at_spectral_sky_on(atmo_g_w: f32) -> bool {
+    return (u32(max(atmo_g_w, 0.0) + 0.5) & 32u) != 0u;
+}
+
+fn at_horizon_dip_eye(eye_y_m: f32, atmo_g_w: f32) -> f32 {
+    let r = AT_R + max(eye_y_m, 1.0) * 0.001;
+    return select(0.0, -acos(clamp(AT_R / max(r, AT_R), 0.0, 1.0)), at_spectral_sky_on(atmo_g_w));
+}
+
+fn at_view_uv_r(d: vec3<f32>, sun: vec3<f32>, el_h: f32) -> vec2<f32> {
+    let de = asin(clamp(d.y, -1.0, 1.0)) - el_h;
+    let span = select(0.5 * AT_PI + el_h, 0.5 * AT_PI - el_h, de >= 0.0);
+    let v = 0.5 + 0.5 * sign(de) * sqrt(min(abs(de) / max(span, 1e-4), 1.0));
+    let u = fract((atan2(d.z, d.x) - atan2(sun.z, sun.x)) / (2.0 * AT_PI) + 0.5);
+    return vec2<f32>(u, v);
+}
+
+fn at_view_color_r(table: texture_2d<f32>, samp: sampler, incident: vec3f, d: vec3f, sun: vec3f,
+                   gain: vec3f, veil: f32, cover: f32, photoreal: bool, el_h: f32, spec_sky: bool) -> vec3f {
+    var c = incident;
+    let el_rel = asin(clamp(d.y, -1.0, 1.0)) - el_h;
+    if (el_rel > -0.02 && el_rel < 0.0698) {
+        let el4 = el_h + 0.0698;
+        let hd4 = max(length(d.xz), 1e-6);
+        let d4 = vec3<f32>(d.x / hd4 * cos(el4), sin(el4), d.z / hd4 * cos(el4));
+        let l4 = dot(textureSampleLevel(table, samp, at_view_uv_r(d4, sun, el_h), 0.0).rgb * gain, vec3<f32>(0.2126, 0.7152, 0.0722));
+        c = at_horizon_limit(c, el_rel, l4);
+    }
+    if (spec_sky) {
+        return c;
+    }
+    return at_day_color(c, d.y, sun.y, veil, cover, photoreal);
+}
+
 // the sky as the sky slice now draws it where nothing covers it: the
 // look's graded dome blended toward the atmosphere tables (`at_sky`, its
 // zenith held to the geometric mean of the graded and the model zenith, as
@@ -332,17 +366,19 @@ fn w_atmo_dome(d: vec3<f32>) -> vec3<f32> {
     if (skyu.atmo2.x < 0.5 || skyu.atmo2.y <= 0.0) {
         return lk_sky_dome(d);
     }
+    let spec_sky = at_spectral_sky_on(skyu.atmo_g.w);
+    let el_h = at_horizon_dip_eye(skyu.eye.y, skyu.atmo_g.w);
 // sf:CINEMATIC_REFLECTIONS+
     // The same physical daylight, spectrum and fallback as the sky above the horizon.
     let ph = select(0.0, clamp(skyu.atmo4.w, 0.0, 1.0), SF_PHYS_SKY);
     let gain = mix(vec3f(w_atmo_g), skyu.atmo4.rgb, ph);
-    let raw = textureSampleLevel(w_atmo_view, w_clamp, at_view_uv(normalize(vec3f(d.x, max(d.y, 0.0), d.z)), skyu.atmo.xyz), 0.0).rgb;
-    var at = at_spectral(raw * gain, ph);
+    let raw = textureSampleLevel(w_atmo_view, w_clamp, at_view_uv_r(normalize(vec3f(d.x, max(d.y, 0.0), d.z)), skyu.atmo.xyz, el_h), 0.0).rgb;
+    var at = at_spectral(raw * gain, select(ph, 0.0, spec_sky));
 // sf:CINEMATIC_REFLECTIONS&WAVE_OPTICS+
-    at = at_view_color(w_atmo_view, w_clamp, at, d, skyu.atmo.xyz, gain,
-                       skyu.atmo3.x, max(skyu.cloud0.z, skyu.prev_eye.w), SF_PHOTOREAL);
+    at = at_view_color_r(w_atmo_view, w_clamp, at, d, skyu.atmo.xyz, gain,
+                         skyu.atmo3.x, max(skyu.cloud0.z, skyu.prev_eye.w), SF_PHOTOREAL, el_h, spec_sky);
 // sf:CINEMATIC_REFLECTIONS-
-    let at = textureSampleLevel(w_atmo_view, w_clamp, at_view_uv(normalize(vec3<f32>(d.x, max(d.y, 0.0), d.z)), skyu.atmo.xyz), 0.0).rgb * w_atmo_g; // (the gain cached)
+    let at = textureSampleLevel(w_atmo_view, w_clamp, at_view_uv_r(normalize(vec3<f32>(d.x, max(d.y, 0.0), d.z)), skyu.atmo.xyz, el_h), 0.0).rgb * w_atmo_g; // (the gain cached)
 // sf:end
     // (the graded dome only where the slice still blends it in: under a deck, at dusk)
     if (skyu.atmo2.y >= 0.999) {
@@ -395,7 +431,8 @@ fn w_atmo_gain() -> f32 {
         return 0.0;
     }
     let zl = sqrt(lk_luma(lk_sky_dome(vec3<f32>(0.0, 1.0, 0.0))) * lk_luma(look.dome_zenith.xyz));
-    let z = textureSampleLevel(w_atmo_view, w_clamp, at_view_uv(vec3<f32>(0.0, 1.0, 0.0), skyu.atmo.xyz), 0.0).rgb;
+    let el_h = at_horizon_dip_eye(skyu.eye.y, skyu.atmo_g.w);
+    let z = textureSampleLevel(w_atmo_view, w_clamp, at_view_uv_r(vec3<f32>(0.0, 1.0, 0.0), skyu.atmo.xyz, el_h), 0.0).rgb;
     return zl / max(lk_luma(z), 1e-9);
 }
 

@@ -875,6 +875,8 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--no-cloud-fringe" => a.look.sky.cloud_fringe = false,
             "--cloud-sculpt" => a.look.sky.cloud_sculpt = true,
             "--no-cloud-sculpt" => a.look.sky.cloud_sculpt = false,
+            "--spectral-sky" => a.look.sky.spectral_sky = true,
+            "--no-spectral-sky" => a.look.sky.spectral_sky = false,
             "--photo-tonemap" => a.look.photo_tonemap = true,
             "--no-photo-tonemap" => a.look.photo_tonemap = false,
             "--weather" => {
@@ -7338,6 +7340,19 @@ mod play_defaults_tests {
         assert!(!play_look_switches().iter().any(|s| s.contains("cloud-sculpt")), "--cloud-sculpt is not part of the play look");
         assert!(crate::net::parse_connect_for_test(&raw(&["--connect", "local", "--cloud-sculpt"])).is_ok(), "--connect accepts it");
         assert!(crate::parse_args_from(&raw(&["--cloud-sculpt"])).is_ok_and(|a| a.look.sky.cloud_sculpt));
+    }
+
+    #[test]
+    fn spectral_sky_is_off_in_play_and_every_tier_until_asked_for() {
+        for line in [&["--play"][..], &["--play", "--bench"], &["--play", "--bench", "--play-look"], &["--play", "--quality", "hyper"], &["--play", "--quality", "low"], &["--play", "--phys-sky"]] {
+            assert!(!parse_full(&raw(line)).unwrap().0.look.sky.spectral_sky, "{line:?}");
+        }
+        assert!(parse_full(&raw(&["--play", "--spectral-sky", "--quality", "hyper"])).unwrap().0.look.sky.spectral_sky, "a tier does not undo it");
+        assert!(!parse_full(&raw(&["--play", "--spectral-sky", "--no-spectral-sky"])).unwrap().0.look.sky.spectral_sky, "the last word wins");
+        assert!(parse_full(&raw(&["--play", "--no-spectral-sky", "--spectral-sky"])).unwrap().0.look.sky.spectral_sky, "the last word wins");
+        assert!(!play_look_switches().iter().any(|s| s.contains("spectral-sky")), "--spectral-sky is not part of the play look");
+        assert!(crate::net::parse_connect_for_test(&raw(&["--connect", "local", "--spectral-sky"])).is_ok(), "--connect accepts it");
+        assert!(crate::parse_args_from(&raw(&["--spectral-sky"])).is_ok_and(|a| a.look.sky.spectral_sky));
     }
 
     #[test]

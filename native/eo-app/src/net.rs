@@ -422,6 +422,8 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             "--no-cloud-fringe" => a.look.sky.cloud_fringe = false,
             "--cloud-sculpt" => a.look.sky.cloud_sculpt = true,
             "--no-cloud-sculpt" => a.look.sky.cloud_sculpt = false,
+            "--spectral-sky" => a.look.sky.spectral_sky = true,
+            "--no-spectral-sky" => a.look.sky.spectral_sky = false,
             "--photo-tonemap" => a.look.photo_tonemap = true,
             "--no-photo-tonemap" => a.look.photo_tonemap = false,
             "--shade-exposure" => a.look.sky.cam_bits |= eo_render::cine_post::CAM_BIT_SHADE_EXPOSURE,

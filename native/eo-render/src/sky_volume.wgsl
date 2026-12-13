@@ -39,8 +39,43 @@
 /// darker than noon) under the look's day-for-night exposure went black. The
 /// tables keep the shape and colour: the reddened sun, the afterglow toward it,
 /// the Earth's shadow and the pink band opposite.
+fn at_spectral_sky_on(atmo_g_w: f32) -> bool {
+    return (u32(max(atmo_g_w, 0.0) + 0.5) & 32u) != 0u;
+}
+
+fn at_horizon_dip_eye(eye_y_m: f32, atmo_g_w: f32) -> f32 {
+    let r = AT_R + max(eye_y_m, 1.0) * 0.001;
+    return select(0.0, -acos(clamp(AT_R / max(r, AT_R), 0.0, 1.0)), at_spectral_sky_on(atmo_g_w));
+}
+
+fn at_view_uv_r(d: vec3<f32>, sun: vec3<f32>, el_h: f32) -> vec2<f32> {
+    let de = asin(clamp(d.y, -1.0, 1.0)) - el_h;
+    let span = select(0.5 * AT_PI + el_h, 0.5 * AT_PI - el_h, de >= 0.0);
+    let v = 0.5 + 0.5 * sign(de) * sqrt(min(abs(de) / max(span, 1e-4), 1.0));
+    let u = fract((atan2(d.z, d.x) - atan2(sun.z, sun.x)) / (2.0 * AT_PI) + 0.5);
+    return vec2<f32>(u, v);
+}
+
+fn at_view_color_r(table: texture_2d<f32>, samp: sampler, incident: vec3f, d: vec3f, sun: vec3f,
+                   gain: vec3f, veil: f32, cover: f32, photoreal: bool, el_h: f32, spec_sky: bool) -> vec3f {
+    var c = incident;
+    let el_rel = asin(clamp(d.y, -1.0, 1.0)) - el_h;
+    if (el_rel > -0.02 && el_rel < 0.0698) {
+        let el4 = el_h + 0.0698;
+        let hd4 = max(length(d.xz), 1e-6);
+        let d4 = vec3<f32>(d.x / hd4 * cos(el4), sin(el4), d.z / hd4 * cos(el4));
+        let l4 = dot(textureSampleLevel(table, samp, at_view_uv_r(d4, sun, el_h), 0.0).rgb * gain, vec3<f32>(0.2126, 0.7152, 0.0722));
+        c = at_horizon_limit(c, el_rel, l4);
+    }
+    if (spec_sky) {
+        return c;
+    }
+    return at_day_color(c, d.y, sun.y, veil, cover, photoreal);
+}
+
 fn vol_atmo_gain() -> f32 {
-    let z = textureSampleLevel(vol_at_view, vol_lin, at_view_uv(vec3<f32>(0.0, 1.0, 0.0), skyu.atmo.xyz), 0.0).rgb;
+    let el_h = at_horizon_dip_eye(skyu.eye.y, skyu.atmo_g.w);
+    let z = textureSampleLevel(vol_at_view, vol_lin, at_view_uv_r(vec3<f32>(0.0, 1.0, 0.0), skyu.atmo.xyz, el_h), 0.0).rgb;
     let lz = dot(z, vec3<f32>(0.2126, 0.7152, 0.0722));
     // the target is the drawn dome's zenith (`lk_sky_dome`, the look's grade
     // and its low-sun veil included), not the bare model zenith: at a low sun the
@@ -73,10 +108,12 @@ fn vol_atmo_scale() -> vec3<f32> {
 }
 
 fn vol_atmo_sky(d: vec3<f32>) -> vec3<f32> {
-    let uv = at_view_uv(d, skyu.atmo.xyz);
+    let spec_sky = at_spectral_sky_on(skyu.atmo_g.w);
+    let el_h = at_horizon_dip_eye(skyu.eye.y, skyu.atmo_g.w);
+    let uv = at_view_uv_r(d, skyu.atmo.xyz, el_h);
     let gs = vol_atmo_scale();
     let ph = clamp(vol_phys(), 0.0, 1.0);
-    var c = at_spectral(textureSampleLevel(vol_at_view, vol_lin, uv, 0.0).rgb * gs, ph);
+    var c = at_spectral(textureSampleLevel(vol_at_view, vol_lin, uv, 0.0).rgb * gs, select(ph, 0.0, spec_sky));
     // the gain that holds the tables' zenith to the look's (`vol_atmo_gain`) scaled the
     // whole low-sun sky, its aureole too: with the look's zenith brighter than the tables' at a
     // low sun, the aureole clipped over 10-20 deg and veiled what stood before the sun. From
@@ -92,7 +129,7 @@ fn vol_atmo_sky(d: vec3<f32>) -> vec3<f32> {
         let near_sun = smoothstep(0.5, 1.5, ang) * (1.0 - smoothstep(18.0, 30.0, ang)) * (1.0 - smoothstep(10.0, 15.0, asin(clamp(skyu.atmo.y, -1.0, 1.0)) * 57.29578));
         if (near_sun > 0.0) {
             let g_look = vol_atmo_gain();
-            let z = textureSampleLevel(vol_at_view, vol_lin, at_view_uv(vec3<f32>(0.0, 1.0, 0.0), skyu.atmo.xyz), 0.0).rgb;
+            let z = textureSampleLevel(vol_at_view, vol_lin, at_view_uv_r(vec3<f32>(0.0, 1.0, 0.0), skyu.atmo.xyz, el_h), 0.0).rgb;
             let g_model = clamp(dot(look.dome_zenith.xyz, vec3<f32>(0.2126, 0.7152, 0.0722)) / max(dot(z, vec3<f32>(0.2126, 0.7152, 0.0722)), 1e-9), 0.2 * skyu.atmo.w, 400.0 * skyu.atmo.w);
             let sh = normalize(skyu.atmo.xz + vec2<f32>(1e-5, 0.0));
             let ca = 0.766;
@@ -100,7 +137,7 @@ fn vol_atmo_sky(d: vec3<f32>) -> vec3<f32> {
             let r2 = vec2<f32>(ca * sh.x - sa * sh.y, sa * sh.x + ca * sh.y);
             let hd = sqrt(max(1.0 - d.y * d.y, 0.0));
             let dref = vec3<f32>(r2.x * hd, d.y, r2.y * hd);
-            let lref = dot(textureSampleLevel(vol_at_view, vol_lin, at_view_uv(dref, skyu.atmo.xyz), 0.0).rgb * g_look, vec3<f32>(0.2126, 0.7152, 0.0722));
+            let lref = dot(textureSampleLevel(vol_at_view, vol_lin, at_view_uv_r(dref, skyu.atmo.xyz, el_h), 0.0).rgb * g_look, vec3<f32>(0.2126, 0.7152, 0.0722));
             let l = dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
             if (l > lref) {
                 // (stage L4, the cinematic look) VOL_CINE_AUREOLE_KEEP of the cut: the low sun's glow
@@ -110,34 +147,28 @@ fn vol_atmo_sky(d: vec3<f32>) -> vec3<f32> {
             }
         }
     }
-    c = at_view_color(vol_at_view, vol_lin, c, d, skyu.atmo.xyz, gs,
-                      skyu.atmo3.x, max(skyu.cloud0.z, skyu.prev_eye.w), SF_PHOTOREAL);
-    // no shift of green's excess into red and blue (it drew a magenta stripe over a
-    // khaki one); the aerosol's colour in the tables fixes the cause.
-    // the Earth's shadow and the pink belt over it, opposite a sun from 3 deg up
-    // to 7 deg down: the shadow a blue-grey band from the horizon to about the sun's
-    // depression + 1.5 deg, the belt the 8 deg above it, rose; strongest straight
-    // away from the sun, gone 90 deg round (the tables carried neither: the
-    // anti-solar sky was one indigo from top to horizon).
-    let sun = skyu.atmo.xyz;
-    let alt = asin(clamp(sun.y, -1.0, 1.0)) * 57.29578;
-    let tw = smoothstep(3.0, 0.5, alt) * smoothstep(-7.0, -3.5, alt);
-    let sh = length(sun.xz);
-    let dh = length(d.xz);
-    if (tw > 0.0 && sh > 1e-4 && dh > 1e-4) {
-        let anti = max(-dot(d.xz / dh, sun.xz / sh), 0.0);
-        let wa = tw * anti * anti;
-        let el = asin(clamp(d.y, -1.0, 1.0)) * 57.29578;
-        let top = max(-alt, 0.0) + 1.5;
-        let shadow = 1.0 - smoothstep(top - 0.8, top + 1.2, el);
-        let belt = smoothstep(top, top + 2.0, el) * (1.0 - smoothstep(top + 5.0, top + 12.0, el));
-        let l = dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
-        // peach-rose (1.3, 0.98, 0.82) + (0.10, 0.03, 0) l (1.35 / 0.95 / 1.0 + 0.12 / 0 / 0.03:
-        // mixed into the blue sky it read lilac)
-        // through the blue hour (x smoothstep(-7, -2) of the altitude; -6 .. 0 before: at -4
-        // deg the arch was a quarter strength and the east read flat violet)
-        c = mix(c, c * vec3<f32>(1.45, 1.0, 0.8) + vec3<f32>(0.14, 0.04, 0.0) * l, belt * wa * smoothstep(-7.0, -2.0, alt));
-        c = mix(c, l * vec3<f32>(0.62, 0.72, 0.95), shadow * wa * smoothstep(1.5, -1.0, alt) * 0.75);
+    c = at_view_color_r(vol_at_view, vol_lin, c, d, skyu.atmo.xyz, gs,
+                        skyu.atmo3.x, max(skyu.cloud0.z, skyu.prev_eye.w), SF_PHOTOREAL, el_h, spec_sky);
+    // (`--spectral-sky`) Skip the hand-painted Earth shadow / Belt of Venus below: the 12-band
+    // spectral sky-view LUT resolves Chappuis ozone cobalt, Earth's shadow, and the rose Belt of
+    // Venus directly from spherical atmospheric physics.
+    if (!spec_sky) {
+        let sun = skyu.atmo.xyz;
+        let alt = asin(clamp(sun.y, -1.0, 1.0)) * 57.29578;
+        let tw = smoothstep(3.0, 0.5, alt) * smoothstep(-7.0, -3.5, alt);
+        let sh = length(sun.xz);
+        let dh = length(d.xz);
+        if (tw > 0.0 && sh > 1e-4 && dh > 1e-4) {
+            let anti = max(-dot(d.xz / dh, sun.xz / sh), 0.0);
+            let wa = tw * anti * anti;
+            let el = asin(clamp(d.y, -1.0, 1.0)) * 57.29578;
+            let top = max(-alt, 0.0) + 1.5;
+            let shadow = 1.0 - smoothstep(top - 0.8, top + 1.2, el);
+            let belt = smoothstep(top, top + 2.0, el) * (1.0 - smoothstep(top + 5.0, top + 12.0, el));
+            let l = dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
+            c = mix(c, c * vec3<f32>(1.45, 1.0, 0.8) + vec3<f32>(0.14, 0.04, 0.0) * l, belt * wa * smoothstep(-7.0, -2.0, alt));
+            c = mix(c, l * vec3<f32>(0.62, 0.72, 0.95), shadow * wa * smoothstep(1.5, -1.0, alt) * 0.75);
+        }
     }
     return c;
 }
@@ -368,7 +399,8 @@ struct VolAp {
 };
 
 fn vol_ap(dir: vec3<f32>, dist: f32) -> VolAp {
-    let uv = at_view_uv(dir, skyu.atmo.xyz);
+    let el_h = at_horizon_dip_eye(skyu.eye.y, skyu.atmo_g.w);
+    let uv = at_view_uv_r(dir, skyu.atmo.xyz, el_h);
     let n = f32(textureDimensions(vol_ap_in).z);
     let s = sqrt(clamp(dist * 0.001 / skyu.atmo_s.w, 0.0, 1.0)) * n;
     let w = clamp((s - 0.5) / n, 0.5 / n, 1.0 - 0.5 / n);
@@ -579,7 +611,8 @@ fn vol_air_aerial(dir: vec3<f32>, dist: f32, eye_y: f32, has_veil: bool, wv: f32
     let reach = skyu.atmo_s.w * 1000.0;
     let dl = min(dist, reach);
     let ap = vol_ap(dir, dl);
-    var ins = at_spectral(ap.ins * vol_atmo_scale(), clamp(vol_phys(), 0.0, 1.0));
+    let spec_sky = at_spectral_sky_on(skyu.atmo_g.w);
+    var ins = at_spectral(ap.ins * vol_atmo_scale(), select(clamp(vol_phys(), 0.0, 1.0), 0.0, spec_sky));
     var tr = ap.tr;
     // the aerial-perspective table underflows with the sky's (`vol_air_twi_w`): inside the
     // twilight's window the path fades toward the twilight sky over the horizon in this azimuth.
@@ -778,7 +811,8 @@ fn vol_aerial(dir: vec3<f32>, dist: f32, eye_y: f32) -> vec4<f32> {
         // place of the fade toward the horizon's colour; the weather's veil as below.
         let ap = vol_ap(dir, dist);
         let ta = dot(ap.tr, vec3<f32>(0.2126, 0.7152, 0.0722));
-        let base_ins = at_spectral(ap.ins * vol_atmo_scale(), clamp(vol_phys(), 0.0, 1.0));
+        let spec_sky = at_spectral_sky_on(skyu.atmo_g.w);
+        let base_ins = at_spectral(ap.ins * vol_atmo_scale(), select(clamp(vol_phys(), 0.0, 1.0), 0.0, spec_sky));
         if (!has_veil) {
             return vec4<f32>(base_ins, ta);
         }
