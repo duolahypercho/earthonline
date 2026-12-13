@@ -814,7 +814,8 @@ struct Builder {
     terracotta: MeshArrays,       // :stone + lm-terracotta (limestone garden sculpture, urns)
     garden_soil: MeshArrays,      // :planting + garden-soil (rich dark garden soil & mulch terraces)
     utility_poles: MeshArrays,    // :planting (creosote-treated wooden SF utility poles — fibrous wood grain, zero clapboard seams)
-    glass: MeshArrays,            // glass-pane (cottage windows, streetlamp acorn globes, call-box beacon dome)
+    cottage_glass: MeshArrays,    // :glass opaque dark architectural glazing (bypasses BLEND_GLASS_RT_HOOK full-sky washout)
+    glass: MeshArrays,            // glass-pane (translucent streetlamp acorn globes, porch lanterns, call-box dome)
     wires: MeshArrays,            // wire pass (overhead utility lines & fine trellis wires)
     lights: Vec<LandmarkLight>,
     walk_faces: Vec<[[f32; 3]; 3]>,
@@ -836,6 +837,7 @@ impl Builder {
             terracotta: MeshArrays::new("filbert-steps:terracotta:stone"),
             garden_soil: MeshArrays::new("filbert-steps:garden-soil:planting"),
             utility_poles: MeshArrays::new("filbert-steps:utility-poles:planting"),
+            cottage_glass: MeshArrays::new("filbert-steps:cottage-glass:glass"),
             glass: MeshArrays::new("filbert-steps:glass"),
             wires: MeshArrays::wire("filbert-steps:wires", 0.018),
             lights: Vec::new(),
@@ -2546,54 +2548,59 @@ fn emit_cottage_window(
     };
     let n3 = [out_n[0], 0.0, out_n[1]];
     let yaw = u_dir[1].atan2(u_dir[0]);
-    let cavity_c = srgb_hex(0x070a0e);
-    let blind_c = srgb_hex(0x32302c);
+    let blind_c = srgb_hex(0x22252a);
     let muntin_c = shade(trim_c, 0.94);
 
-    // 1. Matte dark recessed interior shadow backing plate (zero metallic sheen) so glazing reads deeply dark
-    facing_quad(
-        &mut b.cottage_woodwork,
-        pt(-half_w, -half_h, 0.014),
-        pt(half_w, -half_h, 0.014),
-        pt(half_w, half_h, 0.014),
-        pt(-half_w, half_h, 0.014),
-        n3,
-        cavity_c,
-    );
-
-    // 2. Deeply shaded interior roller blind behind glass (attenuated for indoor light, never exterior white)
+    // 1–3. Opaque dark glossy Victorian architectural glazing (`cottage_glass`, `rough=0.16`, dielectric F0=0.04)
+    //      bypasses `BLEND_GLASS_RT_HOOK` full-sky washout so white 6-over-6 muntins pop sharply over deep dark glass.
+    //      When `blind_frac > 0.08`, splits cleanly into a deeply shaded indoor upper blind zone + dark lower glass
+    //      with zero coplanar overlap or Z-fighting.
+    let gx0 = -half_w + 0.015;
+    let gx1 = half_w - 0.015;
+    let gy0 = -half_h + 0.015;
+    let gy1 = half_h - 0.015;
     if blind_frac > 0.08 {
         let bf = blind_frac.clamp(0.10, 0.45);
-        let by0 = half_h - (2.0 * half_h) * bf;
+        let by0 = (gy1 - (gy1 - gy0) * bf).max(gy0 + 0.08);
+        // Deeply shaded upper indoor blind seen through dark glass
         facing_quad(
-            &mut b.cottage_woodwork,
-            pt(-half_w + 0.04, by0, 0.019),
-            pt(half_w - 0.04, by0, 0.019),
-            pt(half_w - 0.04, half_h - 0.03, 0.019),
-            pt(-half_w + 0.04, half_h - 0.03, 0.019),
+            &mut b.cottage_glass,
+            pt(gx0, by0, 0.024),
+            pt(gx1, by0, 0.024),
+            pt(gx1, gy1, 0.024),
+            pt(gx0, gy1, 0.024),
             n3,
             blind_c,
         );
-        // Subtle shaded blind bottom weighted bar
+        // Deep dark open lower pane
+        facing_quad(
+            &mut b.cottage_glass,
+            pt(gx0, gy0, 0.024),
+            pt(gx1, gy0, 0.024),
+            pt(gx1, by0, 0.024),
+            pt(gx0, by0, 0.024),
+            n3,
+            glass_c,
+        );
+        // Subtle dark shaded blind bottom bar
         b.cottage_woodwork.beam(
-            pt(-half_w + 0.04, by0, 0.022),
-            pt(half_w - 0.04, by0, 0.022),
+            pt(gx0 + 0.02, by0, 0.028),
+            pt(gx1 - 0.02, by0, 0.028),
+            0.012,
             0.014,
-            0.016,
-            shade(blind_c, 0.78),
+            shade(blind_c, 0.72),
+        );
+    } else {
+        facing_quad(
+            &mut b.cottage_glass,
+            pt(gx0, gy0, 0.024),
+            pt(gx1, gy0, 0.024),
+            pt(gx1, gy1, 0.024),
+            pt(gx0, gy1, 0.024),
+            n3,
+            glass_c,
         );
     }
-
-    // 3. Dark-tinted reflective `glass-pane` glazing cleanly in front of dark cavity & shaded blind
-    facing_quad(
-        &mut b.glass,
-        pt(-half_w + 0.02, -half_h + 0.02, 0.028),
-        pt(half_w - 0.02, -half_h + 0.02, 0.028),
-        pt(half_w - 0.02, half_h - 0.02, 0.028),
-        pt(-half_w + 0.02, half_h - 0.02, 0.028),
-        n3,
-        glass_c,
-    );
 
     // 4. Crisp painted wooden Victorian inner sash perimeter + double-hung meeting rail & fine muntin grid
     //    popping cleanly over deep dark recessed glass (matching Wikimedia SF cottage refs)
@@ -3103,25 +3110,16 @@ fn build_cottage_frontages(b: &mut Builder, std: &StairStandards, ground: &dyn F
             [-sy, 0.0, cy],
             door_col,
         );
-        // Upper 6-pane door glazing over dark interior shadow cavity
+        // Upper 6-pane door glazing on dark opaque architectural glass
         let dl_y0 = d_bot + (d_top - d_bot) * 0.46;
         let dl_y1 = d_top - 0.14;
         if dl_y1 - dl_y0 > 0.35 {
             facing_quad(
-                &mut b.cottage_woodwork,
-                world_p(dx_door - 0.30, dl_y0, fz + 0.008),
-                world_p(dx_door + 0.30, dl_y0, fz + 0.008),
-                world_p(dx_door + 0.30, dl_y1, fz + 0.008),
-                world_p(dx_door - 0.30, dl_y1, fz + 0.008),
-                [-sy, 0.0, cy],
-                srgb_hex(0x070a0e),
-            );
-            facing_quad(
-                &mut b.glass,
-                world_p(dx_door - 0.28, dl_y0 + 0.02, fz + 0.018),
-                world_p(dx_door + 0.28, dl_y0 + 0.02, fz + 0.018),
-                world_p(dx_door + 0.28, dl_y1 - 0.02, fz + 0.018),
-                world_p(dx_door - 0.28, dl_y1 - 0.02, fz + 0.018),
+                &mut b.cottage_glass,
+                world_p(dx_door - 0.30, dl_y0, fz + 0.014),
+                world_p(dx_door + 0.30, dl_y0, fz + 0.014),
+                world_p(dx_door + 0.30, dl_y1, fz + 0.014),
+                world_p(dx_door - 0.30, dl_y1, fz + 0.014),
                 [-sy, 0.0, cy],
                 glass_col,
             );
@@ -4144,13 +4142,15 @@ pub fn build(ground: &dyn Fn(f64, f64) -> f64) -> FilbertSteps {
         b.utility_poles,
     );
     push(
+        "filbert-steps:cottage-glass:glass",
+        false,
+        plain_material(0.16, 0.0, "facade-glass"),
+        b.cottage_glass,
+    );
+    push(
         "filbert-steps:glass",
         false,
-        Material {
-            draw: Some("glass-pane".into()),
-            surface_options: Some(serde_json::json!({ "opacity": 0.24 })),
-            ..plain_material(0.08, 0.0, "facade-glass")
-        },
+        Material { draw: Some("glass-pane".into()), ..plain_material(0.08, 0.0, "facade-glass") },
         b.glass,
     );
 
@@ -4993,7 +4993,12 @@ mod tests {
         let built = build(&|x, z| 22.0 + (1420.0 * s - x) * 0.24 + (z + 2665.0 * s) * 0.04);
         clear_override();
 
-        let glass = built.structures.iter().find(|st| st.name == "filbert-steps:glass").expect("filbert-steps:glass");
+        let glass = built
+            .structures
+            .iter()
+            .find(|st| st.name == "filbert-steps:cottage-glass:glass")
+            .expect("filbert-steps:cottage-glass:glass");
+        assert!(glass.material.draw.is_none(), "cottage glazing must stay opaque (draw=None) to avoid BLEND_GLASS_RT_HOOK sky washout");
         let shingle = built.structures.iter().find(|st| st.name == "filbert-steps:cottage-shingle:wood").expect("cottage-shingle");
         for (ci, ct) in COTTAGE_SPECS.iter().take(2).enumerate() {
             let c_pt = plan(ct.pos);
@@ -5041,7 +5046,5 @@ mod tests {
             let avg_gable_luma = gable_luma_sum / gable_luma_n.max(1) as f64;
             assert!(avg_gable_luma < 0.03, "cottage #{ci} glass tint must stay deeply dark, got linear luma {avg_gable_luma:.4}");
         }
-        let op = glass.material.surface_options.as_ref().and_then(|o| o["opacity"].as_f64()).unwrap_or(0.0);
-        assert!(op >= 0.20 && op <= 0.35, "expected calibrated dark cottage glass opacity, got {op}");
     }
 }
