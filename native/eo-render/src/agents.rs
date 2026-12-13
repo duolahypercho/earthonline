@@ -1679,6 +1679,10 @@ pub struct AgentsGpu {
     rt_walk_styles: u32,
     rt_sit_ranges: Vec<(u32, f32, f32)>,
     rt_people: Mutex<Vec<crate::rt_scene::RtPersonInstance>>,
+    /// (`--rt-scene-match`) what the traced scene's skin pass can pose, and this frame's agents it
+    /// could pose (None and empty without the switch's skin part).
+    rt_skin_src: Option<crate::rt_match::SkinSources>,
+    rt_skin_cands: Mutex<Vec<crate::rt_match::SkinCand>>,
     /// GPU bytes allocated here.
     pub bytes: u64,
     /// (`--car-wear`, car_wear.rs) the fleet bodies' baked masks, made ready as their cars come near.
@@ -2037,6 +2041,95 @@ fn sample_rgba_srgb(res: u32, rgba: &[u8], uv: [u16; 2]) -> [u8; 3] {
     [rgba[px], rgba[px + 1], rgba[px + 2]]
 }
 
+/// One agent vertex's baked sRGB colour for the traced scene: its atlas material's albedo at the
+/// vertex's uv (a compact mip, decoded once a layer into `atlas_cache`), else the material's base
+/// colour, else neutral grey.
+fn person_vertex_srgb(lib: &Library, av: &AgentVertex, atlas_cache: &mut std::collections::HashMap<usize, Option<(u32, Vec<u8>)>>) -> [u8; 3] {
+    let Some(mat) = lib.materials.get((av.tag & 0xffff) as usize) else { return [168, 168, 168] };
+    let base = || [lin_to_srgb_u8(mat.base[0]), lin_to_srgb_u8(mat.base[1]), lin_to_srgb_u8(mat.base[2])];
+    if (mat.flags & eo_agents::M_ATLAS) != 0 && mat.layer >= 0 {
+        let layer = mat.layer as usize;
+        let decoded = atlas_cache.entry(layer).or_insert_with(|| decode_person_albedo_mip(lib, layer));
+        if let Some((res, rgba)) = decoded.as_ref() {
+            return sample_rgba_srgb(*res, rgba, av.uv);
+        }
+    }
+    base()
+}
+
+/// (`--rt-scene-match`) What the traced scene's skin pass can pose (`rt_match::SkinSources`):
+/// every person and animal the raster draws (not the phone, the contact patch or a handheld
+/// prop) at LOD0 and LOD1, each level its mesh's contiguous vertex range and that range's baked
+/// colours (`person_vertex_srgb`, the traced people's bake). A level whose indices reach far past
+/// its own vertices (not contiguous) is left to the quantized poses. None without any.
+fn build_skin_sources(lib: &Library) -> Option<crate::rt_match::SkinSources> {
+    use crate::rt_match::{SkinKey, SkinSources};
+    use std::collections::{HashMap, HashSet};
+    let mut src = SkinSources {
+        radius: lib.models.iter().map(|m| m.radius).collect(),
+        creature: lib.models.iter().map(|m| m.class == eo_agents::CLASS_CREATURE).collect(),
+        ..Default::default()
+    };
+    let mut atlas_cache: HashMap<usize, Option<(u32, Vec<u8>)>> = HashMap::new();
+    let mut by_mesh: HashMap<u32, SkinKey> = HashMap::new();
+    for (model_id, m) in lib.models.iter().enumerate() {
+        let mid = model_id as u32;
+        let posed = m.class == eo_agents::CLASS_PERSON || m.class == eo_agents::CLASS_CREATURE;
+        if !posed || Some(mid) == lib.meta.phone_model || Some(mid) == lib.meta.contact_model || lib.meta.handheld_prop_models.contains(&mid) {
+            continue;
+        }
+        for lod in 0..2u32 {
+            let mesh_i = m.meshes[lod as usize];
+            if mesh_i == eo_agents::NO_MESH {
+                continue;
+            }
+            if let Some(k) = by_mesh.get(&mesh_i) {
+                src.keys.insert((mid, lod), *k);
+                continue;
+            }
+            let Some(gm) = lib.meshes.get(mesh_i as usize) else { continue };
+            let count = (gm.index_count / 3 * 3) as usize;
+            let Some(slice) = lib.indices.get(gm.first_index as usize..gm.first_index as usize + count) else { continue };
+            if count < 3 {
+                continue;
+            }
+            let abs = |raw: u32| gm.base_vertex as i64 + raw as i64;
+            if slice.iter().any(|&r| abs(r) < 0 || abs(r) as usize >= lib.vertices.len()) {
+                continue;
+            }
+            let lo = slice.iter().map(|&r| abs(r)).min().unwrap_or(0) as u32;
+            let hi = slice.iter().map(|&r| abs(r)).max().unwrap_or(0) as u32;
+            let vcount = hi - lo + 1;
+            let unique = slice.iter().collect::<HashSet<_>>().len();
+            if vcount as usize > unique * 2 + 64 {
+                continue;
+            }
+            let col_off = src.colors.len() as u32;
+            for v in lo..=hi {
+                let rgb = person_vertex_srgb(lib, &lib.vertices[v as usize], &mut atlas_cache);
+                src.colors.push(u32::from_le_bytes([rgb[0], rgb[1], rgb[2], crate::rt_scene::RT_DYN_VTAG_PERSON]));
+            }
+            let key = SkinKey { src_first: lo, vcount, first_index: gm.first_index, index_count: count as u32, index_shift: gm.base_vertex - lo as i32, col_off };
+            by_mesh.insert(mesh_i, key);
+            src.keys.insert((mid, lod), key);
+        }
+    }
+    (!src.keys.is_empty()).then_some(src)
+}
+
+/// A person's traced tint from its packed sRGB colour (`GpuAgent::color`; 0 or all ones: neutral).
+fn rt_person_tint(color: u32) -> [f32; 3] {
+    if color == 0 || color == 0xffff_ffff {
+        [1.0, 1.0, 1.0]
+    } else {
+        [
+            eo_agents::srgb_to_linear((color & 255) as f32 / 255.0),
+            eo_agents::srgb_to_linear(((color >> 8) & 255) as f32 / 255.0),
+            eo_agents::srgb_to_linear(((color >> 16) & 255) as f32 / 255.0),
+        ]
+    }
+}
+
 /// Evaluate one pose's joint skinning palette (`[row0, row1, row2]` per joint) on the CPU,
 /// mirroring `agents_common.wgsl::ag_joint_rows` and `eo_agents::rig::joint_rows`.
 fn eval_person_palette(
@@ -2188,21 +2281,7 @@ fn build_person_rt_library(lib: &Library) -> (Option<crate::rt_scene::RtDynLibra
             }
             let local = *remap.entry(abs_v as u32).or_insert_with(|| {
                 let av = lib.vertices[abs_v as usize];
-                let mat_i = (av.tag & 0xffff) as usize;
-                let mut rgb = [168u8, 168, 168];
-                if let Some(mat) = lib.materials.get(mat_i) {
-                    if (mat.flags & eo_agents::M_ATLAS) != 0 && mat.layer >= 0 {
-                        let layer = mat.layer as usize;
-                        let decoded = atlas_cache.entry(layer).or_insert_with(|| decode_person_albedo_mip(lib, layer));
-                        if let Some((res, rgba)) = decoded.as_ref() {
-                            rgb = sample_rgba_srgb(*res, rgba, av.uv);
-                        } else {
-                            rgb = [lin_to_srgb_u8(mat.base[0]), lin_to_srgb_u8(mat.base[1]), lin_to_srgb_u8(mat.base[2])];
-                        }
-                    } else {
-                        rgb = [lin_to_srgb_u8(mat.base[0]), lin_to_srgb_u8(mat.base[1]), lin_to_srgb_u8(mat.base[2])];
-                    }
-                }
+                let rgb = person_vertex_srgb(lib, &av, &mut atlas_cache);
                 let idx = src_verts.len() as u32;
                 src_verts.push(av);
                 vert_colors.push(u32::from_le_bytes([rgb[0], rgb[1], rgb[2], RT_DYN_VTAG_PERSON]));
@@ -2338,6 +2417,7 @@ impl AgentsGpu {
         let (rt_person_lib, rt_person_models) = if rt_on { build_person_rt_library(lib) } else { (None, Vec::new()) };
         let rt_walk_styles = if lib.meta.motion.styled() { lib.meta.motion.styles.len() as u32 } else { 0 };
         let rt_sit_ranges = if rt_on { extract_sit_clip_ranges(lib) } else { Vec::new() };
+        let rt_skin_src = if rt_on && crate::rt_match::skin() { build_skin_sources(lib) } else { None };
         let meshes = init("agent-meshes", bytemuck::cast_slice(&lib.meshes), U::STORAGE);
         // (`--car-lamps`) each body's rear lamps in its spare words, for the light gather (agents_lamps.wgsl)
         let models = if crate::look::shader_features().car_lamps {
@@ -3330,6 +3410,8 @@ impl AgentsGpu {
             rt_walk_styles,
             rt_sit_ranges,
             rt_people: Mutex::new(Vec::new()),
+            rt_skin_src,
+            rt_skin_cands: Mutex::new(Vec::new()),
             bytes,
             wear,
             decals,
@@ -3392,6 +3474,27 @@ impl AgentsGpu {
 
     pub(super) fn set_cc0_run(&self, bits: u32) {
         self.cc0_run.store(if self.draw_bg_cc0.get().is_some() { bits } else { 0 }, Ordering::Relaxed);
+    }
+
+    /// (`--rt-scene-match`) What the traced scene's skin pass reads (None without the switch's skin part).
+    pub fn rt_skin_inputs(&self) -> Option<crate::rt_match::SkinInputs<'_>> {
+        let sources = self.rt_skin_src.as_ref()?;
+        Some(crate::rt_match::SkinInputs {
+            params: &self.params,
+            agents: &self.agents,
+            models: &self.models_buf,
+            meshes: &self.casters.meshes,
+            bones: &self.bones,
+            vertices: &self.vbuf,
+            indices: &self.ibuf,
+            sources,
+        })
+    }
+
+    /// (`--rt-scene-match`) This frame's agents the skin pass could pose (`upload`).
+    pub fn rt_skin_candidates(&self, out: &mut Vec<crate::rt_match::SkinCand>) {
+        out.clear();
+        out.extend_from_slice(&self.rt_skin_cands.lock().unwrap());
     }
 
     /// Cooked dynamic RT vehicle models for `RtScene::set_agent_library` (`None` when RT is off).
@@ -3585,7 +3688,7 @@ impl AgentsGpu {
             rt_p.clear();
             let has_v = self.rt_lib.is_some();
             let has_p = self.rt_person_lib.is_some();
-            for a in &agents[..n] {
+            for (agent_i, a) in agents[..n].iter().enumerate() {
                 if a.scale <= 0.0 {
                     continue;
                 }
@@ -3606,24 +3709,26 @@ impl AgentsGpu {
                     });
                 } else if has_p && self.rt_person_models.get(a.model as usize).copied().unwrap_or(false) {
                     let pose = select_person_rt_pose_with(a.speed, a.anim, a.clip, a.clip_phase, self.rt_walk_styles, &self.rt_sit_ranges);
-                    let tint = if a.color == 0 || a.color == 0xffff_ffff {
-                        [1.0, 1.0, 1.0]
-                    } else {
-                        [
-                            eo_agents::srgb_to_linear((a.color & 255) as f32 / 255.0),
-                            eo_agents::srgb_to_linear(((a.color >> 8) & 255) as f32 / 255.0),
-                            eo_agents::srgb_to_linear(((a.color >> 16) & 255) as f32 / 255.0),
-                        ]
-                    };
                     rt_p.push(crate::rt_scene::RtPersonInstance {
                         pos: a.pos,
                         rot: a.rot,
                         scale: a.scale,
                         model: a.model,
                         pose,
-                        tint,
+                        tint: rt_person_tint(a.color),
                         flags: a.flags,
+                        agent: agent_i as u32,
                     });
+                }
+            }
+        }
+        // (`--rt-scene-match`) the people and animals the skin pass could pose this frame.
+        if let Some(src) = &self.rt_skin_src {
+            let mut cands = self.rt_skin_cands.lock().unwrap();
+            cands.clear();
+            for (agent_i, a) in agents[..n].iter().enumerate() {
+                if a.scale > 0.0 && (src.keys.contains_key(&(a.model, 0)) || src.keys.contains_key(&(a.model, 1))) {
+                    cands.push(crate::rt_match::SkinCand { agent: agent_i as u32, model: a.model, pos: a.pos, scale: a.scale, tint: rt_person_tint(a.color) });
                 }
             }
         }

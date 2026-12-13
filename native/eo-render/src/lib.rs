@@ -166,6 +166,7 @@ pub mod rt_scene; // the traced scene every ray-traced pass shares (`--rt-gi`, `
 pub mod rt_shadow; // primary hardware ray-traced sun shadows (`--rt-shadows`)
 pub mod rt_sharc; // NVIDIA SHaRC world-space Spatial Hash Radiance Cache (`--sharc` / `--realtime-pt`)
 pub mod shade_fix; // (`--shade-fix`) the traced sun shadow only darkens; every drawn park crown traced
+pub mod rt_match; // (`--rt-scene-match`) the traced scene holds what the raster draws: the drawn kit rung, posed people
 pub mod rt_contact; // ray-traced contact grounding: near-field occlusion (`--rt-contact`)
 pub mod light_field; // (`--light-field`) the radiance cache fed into the occlusion target for the forward passes
 pub mod garage_lights;
@@ -3359,6 +3360,7 @@ impl Renderer {
                 if let Some(pl) = a.rt_person_library() {
                     s.set_person_library(pl);
                 }
+                s.attach_skin(&a); // (`--rt-scene-match`) the skin pass; nothing without it
                 a.enable_car_rt(s.bind_group_layout()); // (`--car-rt`) the cars' traced pipelines; nothing without it
             }
             if let Some(hp) = &self.hero_probe {
@@ -4553,7 +4555,8 @@ impl Renderer {
                 if let Some((_, eye, _, _)) = self.look.current_camera() {
                     if let Some(a) = self.agents.get() {
                         scene.sync_agents_from(a, eye);
-                        scene.sync_people_from(a, eye);
+                        // (`--rt-scene-match`) the nearest people and animals posed as drawn; else as before.
+                        scene.skin_people(enc, a, eye);
                     }
                     scene.sync_dynamic_lights(enc, self.agents.get(), eye, &self.look);
                     scene.update(enc, eye);
