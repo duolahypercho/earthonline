@@ -658,7 +658,12 @@ pub const CAM_SHADE_SLOTS: u64 = 8;
 /// (cine_camera.wgsl `cam_build`): the surfaces' weight, the sunlit weight, and the
 /// sunlit blocks' EV over `CAM_SUNLIT_EV[0]` summed by weight (x 64).
 pub const CAM_SUNLIT_SLOTS: u64 = 3;
-pub const CAM_BITS_ALL: u32 = CAM_BIT_TONE | CAM_BIT_WB | CAM_BIT_HALATION | CAM_BIT_SHARPEN | CAM_BIT_FLARE | CAM_BIT_RESOLVE | CAM_BIT_PRINT | CAM_BIT_HUE | CAM_BIT_METER | CAM_BIT_CHROMA | CAM_BIT_WB_LUMA | CAM_BIT_SUNLIT | CAM_BIT_SHADE_BAL;
+/// (`--anamorphic-lens` / `--no-anamorphic-lens`) physically grounded cylindrical anamorphic
+/// lens optics (horizontal diffraction streaks on bright point sources & over-white speculars,
+/// solar cylindrical flare + 2:1 elliptical ghosts, subtle horizontal-dominant cylindrical lateral
+/// dispersion), executed strictly post-TAA and pre-AgX tonemap in exposed scene-linear HDR.
+pub const CAM_BIT_ANAMORPHIC: u32 = 8192;
+pub const CAM_BITS_ALL: u32 = CAM_BIT_TONE | CAM_BIT_WB | CAM_BIT_HALATION | CAM_BIT_SHARPEN | CAM_BIT_FLARE | CAM_BIT_RESOLVE | CAM_BIT_PRINT | CAM_BIT_HUE | CAM_BIT_METER | CAM_BIT_CHROMA | CAM_BIT_WB_LUMA | CAM_BIT_SUNLIT | CAM_BIT_SHADE_BAL | CAM_BIT_ANAMORPHIC;
 /// (`--camera-chroma`) the profile's chroma gain about luminance (INFERRED: 0.061 / 0.051,
 /// rounded down so the shaded leaves, 0.025 against 0.027, are not pushed past the photos).
 pub const CAM_HUE_CHROMA: f64 = 1.15;
@@ -2198,6 +2203,8 @@ fn later_wgsl() -> String {
     );
     // (`--air-lens`) the sharpen's edge (read only behind `SF_AIR_LENS`)
     o += &format!("const CAM_AIR_SHARPEN_EDGE: vec2<f32> = vec2<f32>({}, {});\n", f(CAM_AIR_SHARPEN_EDGE[0]), f(CAM_AIR_SHARPEN_EDGE[1]));
+    // (`--anamorphic-lens`) cylindrical anamorphic lens optics constants & guard
+    o += &crate::anamorphic::wgsl(bits & CAM_BIT_ANAMORPHIC != 0);
     o
 }
 
@@ -2230,11 +2237,27 @@ pub fn shader_source() -> String {
             "{}{}\n@group(0) @binding(9) var<storage, read> cam_state: CamState;\n@group(0) @binding(10) var cam_grid: texture_3d<f32>;\n{}{}",
             camera_wgsl(),
             bloom_part_wgsl(true),
-            // (`--lens-flare`) the meter's point sources and their spikes; a stub without it.
-            if crate::look::shader_features().camera_bits & CAM_BIT_FLARE != 0 {
-                format!("@group(0) @binding(11) var<storage, read> cam_stars: CamStarsR;\n{}", crate::wgsl!("look_cine_flare.wgsl"))
-            } else {
-                "\nfn cam_spikes(pos: vec2<f32>, dims: vec2<f32>) -> vec3<f32> {\n    return vec3<f32>(0.0);\n}\n".to_string()
+            // (`--lens-flare` / `--anamorphic-lens`) the meter's point sources and their optical streaks; stubs without them.
+            {
+                let bits = crate::look::shader_features().camera_bits;
+                let has_flare = bits & CAM_BIT_FLARE != 0;
+                let has_anam = bits & CAM_BIT_ANAMORPHIC != 0;
+                let mut s = String::new();
+                if has_flare || has_anam {
+                    s.push_str("@group(0) @binding(11) var<storage, read> cam_stars: CamStarsR;\n");
+                }
+                if has_flare {
+                    s.push_str(crate::wgsl!("look_cine_flare.wgsl"));
+                } else {
+                    s.push_str("\nfn cam_spikes(pos: vec2<f32>, dims: vec2<f32>) -> vec3<f32> {\n    return vec3<f32>(0.0);\n}\n");
+                }
+                if has_anam {
+                    s.push_str("\n");
+                    s.push_str(crate::wgsl!("look_cine_anamorphic.wgsl"));
+                } else {
+                    s.push_str("\nfn cam_anamorphic(pos: vec2<f32>, uv: vec2<f32>, dims: vec2<f32>, e_exp: f32) -> vec3<f32> {\n    return vec3<f32>(0.0);\n}\n");
+                }
+                s
             },
             // (`--npc-hero`) the portrait focus (`// sf:PORTRAIT_DOF+`), compiled in only with it.
             crate::look::sf_select(crate::wgsl!("look_cine_camera.wgsl"))
@@ -2254,7 +2277,7 @@ pub fn shader_source() -> String {
 
 /// (`--cine-camera`) the meter's, the grid's and the sun's compute passes.
 pub fn camera_compute_source() -> String {
-    let stars = if crate::look::shader_features().camera_bits & CAM_BIT_FLARE != 0 { CAM_STARS_COMPUTE_WGSL } else { CAM_STARS_STUB_WGSL };
+    let stars = if crate::look::shader_features().camera_bits & (CAM_BIT_FLARE | CAM_BIT_ANAMORPHIC) != 0 { CAM_STARS_COMPUTE_WGSL } else { CAM_STARS_STUB_WGSL };
     format!(
         "{}\n{}{}\n{}\n{}",
         crate::look::look_common_source(),
@@ -2365,7 +2388,7 @@ impl CameraGpu {
         let e = |binding, ty| wgpu::BindGroupLayoutEntry { binding, visibility: cs, ty, count: None };
         let ubuf = wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None };
         let sbuf = wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: false }, has_dynamic_offset: false, min_binding_size: None };
-        let flare = crate::look::shader_features().camera_bits & CAM_BIT_FLARE != 0;
+        let flare = crate::look::shader_features().camera_bits & (CAM_BIT_FLARE | CAM_BIT_ANAMORPHIC) != 0;
         // the look, the sky, the frame, a linear sampler, the histogram, the state, the cells,
         // the columns, the grid texture, the pass's uniform; (`--lens-flare`) the source list.
         let mut entries = vec![
@@ -2559,8 +2582,8 @@ impl CineGpu {
             // (`--cine-camera`) the meter's state and the local exposure's grid.
             entries.push(e(9, wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: true }, has_dynamic_offset: false, min_binding_size: None }));
             entries.push(e(10, tex(wgpu::TextureViewDimension::D3)));
-            if crate::look::shader_features().camera_bits & CAM_BIT_FLARE != 0 {
-                // (`--lens-flare`) the meter's point sources.
+            if crate::look::shader_features().camera_bits & (CAM_BIT_FLARE | CAM_BIT_ANAMORPHIC) != 0 {
+                // (`--lens-flare` / `--anamorphic-lens`) the meter's point sources.
                 entries.push(e(11, wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: true }, has_dynamic_offset: false, min_binding_size: None }));
             }
         }
@@ -3202,7 +3225,7 @@ mod tests {
             naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all()).validate(&module).unwrap_or_else(|e| panic!("{name}: {e:?}"));
             module
         };
-        for bits in [0, CAM_BIT_TONE, CAM_BIT_WB, CAM_BIT_HALATION, CAM_BIT_SHARPEN, CAM_BIT_FLARE, CAM_BIT_RESOLVE, CAM_BIT_PRINT, CAM_BIT_HUE, CAM_BITS_ALL] {
+        for bits in [0, CAM_BIT_TONE, CAM_BIT_WB, CAM_BIT_HALATION, CAM_BIT_SHARPEN, CAM_BIT_FLARE, CAM_BIT_ANAMORPHIC, CAM_BIT_RESOLVE, CAM_BIT_PRINT, CAM_BIT_HUE, CAM_BITS_ALL] {
         let on = crate::look::ShaderFeatures { cinematic: true, camera: true, camera_bits: bits, ..crate::look::ShaderFeatures::NONE };
         crate::look::with_shader_features(on, || {
             let m = validate("look_cine.wgsl + camera", &shader_source());
@@ -3232,10 +3255,11 @@ mod tests {
             assert!(camera_compute_source().contains(&format!("const SF_CAM_WB: bool = {};", bits & CAM_BIT_WB != 0)));
             assert!(post.contains(&format!("const SF_CAM_SHARPEN: bool = {};", bits & CAM_BIT_SHARPEN != 0)));
             assert!(post.contains(&format!("const SF_CAM_FLARE: bool = {};", bits & CAM_BIT_FLARE != 0)));
+            assert!(post.contains(&format!("const SF_CAM_ANAMORPHIC: bool = {};", bits & CAM_BIT_ANAMORPHIC != 0)));
             assert!(post.contains(&format!("const SF_CAM_PRINT: bool = {};", bits & CAM_BIT_PRINT != 0)));
             assert!(post.contains(&format!("const SF_CAM_HUE: bool = {};", bits & CAM_BIT_HUE != 0)));
-            // (`--lens-flare`) the source list is bound in the meter and the pass only with its bit.
-            let flare = bits & CAM_BIT_FLARE != 0;
+            // (`--lens-flare` / `--anamorphic-lens`) the source list is bound in the meter and the pass only with either bit.
+            let flare = bits & (CAM_BIT_FLARE | CAM_BIT_ANAMORPHIC) != 0;
             assert_eq!(post.contains("var<storage, read> cam_stars"), flare);
             assert_eq!(camera_compute_source().contains("var<storage, read_write> cam_stars"), flare);
             // (`--one-camera`, CA1) the pass and the meter validate with it on as well.

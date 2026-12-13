@@ -619,14 +619,15 @@ fn cam_lens(pos: vec2<f32>, dims: vec2<f32>) -> vec3<f32> {
     }
     let half = 0.5 * dims;
     let pc = pos - half;
+    let pc_ca = select(pc, pc * ANAM_CA_ANISO, SF_CAM_ANAMORPHIC);
     let k = 0.5 * ca * length(pc) / dot(half, half);
     var r = 0.0;
     var b = 0.0;
     for (var i = 0; i < 3; i = i + 1) {
         let f = 0.5 + 0.5 * f32(i);
         let wt = select(0.25, 0.5, i == 1);
-        r = r + wt * textureSampleLevel(hdr, ph_lin, (pos + pc * k * f) / dims, 0.0).r;
-        b = b + wt * textureSampleLevel(hdr, ph_lin, (pos - pc * k * f) / dims, 0.0).b;
+        r = r + wt * textureSampleLevel(hdr, ph_lin, (pos + pc_ca * k * f) / dims, 0.0).r;
+        b = b + wt * textureSampleLevel(hdr, ph_lin, (pos - pc_ca * k * f) / dims, 0.0).b;
     }
     return vec3<f32>(r, c.g, b);
 }
@@ -784,8 +785,8 @@ fn cam_filmic_halation(
     if (!(e_bloom > 1e-6)) {
         return vec3<f32>(0.0);
     }
-// sf:PHOTOREAL+
-    // (`--photoreal`) zero milky wide-bloom silk; restrict Kodak-style warm red-amber emulsion
+// sf:PHOTOREAL|OPTICS_PBR_ALL+
+    // (`--photoreal` / `--optics-pbr`) zero milky wide-bloom silk; restrict warm red-amber film
     // halation strictly to genuinely intense over-white bright sources adjacent to dark areas
     // (night storefronts, red traffic signals, headlights, sharp sun glints) — never sunlit stone
     // columns or overcast skies.
@@ -806,7 +807,7 @@ fn cam_filmic_halation(
     let hal_gate = smoothstep(0.10, 0.42, ex_hal_y);
     let hal_e = min(ex_hal_y * (0.14 * hal_gate * dark_edge), 0.12);
     return vec3<f32>(1.0, 0.28, 0.06) * (hal_e / e_bloom);
-// sf:PHOTOREAL-
+// sf:PHOTOREAL|OPTICS_PBR_ALL-
     let excess = max(b - part, vec3<f32>(0.0));
     let ex_y = dot(excess, CAM_LW) * e_bloom;
     let r_uv = vec2<f32>(dims.y / max(dims.x, 1.0), 1.0) * (2.8 / 1080.0);
@@ -1079,7 +1080,8 @@ fn cine_camera(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
 // sf:PHOTOREAL-
     let vig_k = select(CAM_VIGNETTE, CAM_VIGNETTE * 1.18, SF_CINEMATIC_SHADERS);
     let vig_s = select(vig_k, vig_k * mix(1.0, 0.60, clamp(cine.grade.w, 0.0, 1.0)), SF_PHOTO_TONEMAP);
-    c = c * (1.0 - vig_s * (1.0 - c2 * c2));
+    let vig = 1.0 - vig_s * (1.0 - c2 * c2);
+    c = c * vig;
 // sf:end
     var d: vec3<f32>;
     if (SF_ONE_CAMERA) {
@@ -1089,6 +1091,9 @@ fn cine_camera(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
         xo = xo + cam_flare(pos, dims) * wbg;
         if (SF_CAM_FLARE) {
             xo = xo + cam_spikes(pos, dims) * wbg;
+        }
+        if (SF_CAM_ANAMORPHIC) {
+            xo = xo + cam_anamorphic(pos, pos / dims, dims, e0 * cam_state.gain) * (wbg * vig);
         }
         if (SF_SENSOR_NOISE) {
             // (`--sensor-noise`) the sensor records the light the lens forms, with its noise.
@@ -1117,8 +1122,8 @@ fn cine_camera(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
             let ks = mix(cine.cam5.z, 1.0, smoothstep(CAM_TONE_SHADE_EV.x, CAM_TONE_SHADE_EV.y, log2(max(yx, 1e-12) / 0.18)));
             x = max(vec3<f32>(yx) + (x - vec3<f32>(yx)) * ks, vec3<f32>(0.0));
             // the lens's veiling glare as a floor: `cam5.x` of the metered mean (exposed).
-            // (`--game-cinematic`) Keep black floor strictly at 0.0 before the H&D shadow toe.
-            if (!SF_GAME_CINEMATIC) {
+            // (`--game-cinematic` / `--optics-pbr`) Keep black floor strictly at 0.0 before the H&D shadow toe.
+            if (!SF_GAME_CINEMATIC && !SF_OPTICS_PBR) {
                 x = x + vec3<f32>(cine.cam5.x * exp2(clamp(cam_state.mean, -20.0, 8.0)) * cam_state.gain);
             }
         }
@@ -1132,9 +1137,15 @@ fn cine_camera(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
         x = x + cam_flare(pos, dims) * wbg;
         // (`--lens-flare`) the point sources' diffraction spikes (look_cine_flare.wgsl).
         if (SF_CAM_FLARE) {
-            x = x + cam_spikes(pos, dims) * wbg;
+            // Moderate 6-ray star spikes subtly when cylindrical anamorphic streaks run alongside them.
+            let sp_k = select(1.0, 0.55, SF_CAM_ANAMORPHIC);
+            x = x + cam_spikes(pos, dims) * (wbg * sp_k);
         }
 // sf:end
+        // (`--anamorphic-lens`, post-TAA scene-linear HDR pre-tonemap) cylindrical horizontal streaks & ghosts.
+        if (SF_CAM_ANAMORPHIC) {
+            x = x + cam_anamorphic(pos, pos / dims, dims, e0 * cam_state.gain) * (wbg * vig);
+        }
         if (SF_CINEMATIC_SHADERS || SF_GAME_CINEMATIC) {
             x = cam_filmic_finish(x);
         }

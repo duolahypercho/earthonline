@@ -72,6 +72,8 @@ pub mod people_strands; // (`--player-dna`) the digital humans' strand hair and 
 pub mod photo; // the photographic finish's post pass (`--photo-finish`, stage W4)
 pub mod photo_mode; // photo mode: depth of field and its finish
 pub mod cine_post; // the cinematic look's post pass (`--look cinematic`, stage L1)
+pub mod anamorphic; // (`--anamorphic-lens`) cylindrical-element anamorphic lens optics (post-TAA, pre-tonemap)
+pub mod optics_pbr; // (`--optics-pbr`) roughness-first PBR, reflection purity, contact grounding & 4K micro-detail
 pub mod dof; // subtle real-time gameplay depth of field (`--dof`, Pillar 5)
 pub mod motion_blur; // per-pixel camera & object motion blur (`--motion-blur`, Pillar 5)
 pub mod props; // props

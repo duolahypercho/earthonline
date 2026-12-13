@@ -2881,6 +2881,7 @@ impl ShaderFeatures {
                 ("SF_LIQUID_MICRO", self.liquid_physics && self.liquid_micro),
                 ("SF_AERIAL_OCEAN", self.aerial_ocean),
                 ("SF_PHOTOREAL", self.photoreal),
+                ("SF_OPTICS_PBR", crate::optics_pbr::enabled()),
                 ("SF_PHOTO_TONEMAP", self.photo_tonemap),
                 ("SF_STATION_PATINA", self.station_patina),
                 ("SF_GLOBAL_GI", self.global_gi),
@@ -3132,6 +3133,11 @@ fn sf_select_full(
         // `PHOTOREAL_CITY`: city near/blend/post/AO only, stripped from props/agents base/far hlod for Metal IR headroom)
         "PHOTOREAL" => f.photoreal,
         "PHOTOREAL_CITY" => f.photoreal && weather_fx_floor,
+        // (`--optics-pbr`) roughness-first PBR, reflection purity, contact grounding & 4K micro-detail:
+        // `OPTICS_PBR` active in near city/street/blend/post/AO (stripped from props/agents/hlod for
+        // Apple Metal IR headroom); `OPTICS_PBR_ALL` for dedicated AO and post passes.
+        "OPTICS_PBR" => crate::optics_pbr::enabled() && weather_fx_floor,
+        "OPTICS_PBR_ALL" => crate::optics_pbr::enabled(),
         "PHOTO_TONEMAP" => f.photo_tonemap,
         "STATION_PATINA" => f.station_patina && weather_fx_floor,
         "STATION_PATINA_ALL" => f.station_patina,
