@@ -537,9 +537,10 @@ mod tests {
     use super::*;
 
     /// The radius of a circle of the convex hull's area of the build's leaves
-    /// over 30 % of its height, and the build's height.
+    /// over 30 % of its height, and the build's height (measured on the base
+    /// ez-tree build, independent of `--natural-leaves`).
     fn crown_of(id: &str) -> (f64, f64) {
-        let m = eo_props::eztree::build_ez_tree(id, "near", 0).unwrap();
+        let m = eo_props::eztree::build_ez_tree_with_leaves(id, "near", 0, false).unwrap();
         let h = m.positions.iter().map(|p| p[1]).fold(0.0f32, f32::max) as f64;
         let mut pts: Vec<(f64, f64)> = m.positions.iter().zip(&m.part).filter(|(p, part)| **part == 1 && p[1] as f64 >= 0.3 * h).map(|(p, _)| (p[0] as f64, p[2] as f64)).collect();
         pts.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
