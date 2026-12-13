@@ -1630,6 +1630,7 @@ impl LandmarkSet {
             });
             self.structures.push(Structure { cast: p.cast, footway: p.footway, kit: p.kit.map(str::to_string), name: format!("ferry-building:{}", p.key), material, mesh: p.mesh });
         }
+        self.lights.extend(crate::ferry_building::portal_lights(b.base_y));
         // (`--corridor-plaza-arch`) Reusable civic plaza & promenade architectural furniture on Harry Bridges Plaza.
         if crate::features::corridor_plaza_arch() {
             let ground_fn = |x: f64, z: f64| paved_at(x, z).unwrap_or_else(|| level_at(x, z));
