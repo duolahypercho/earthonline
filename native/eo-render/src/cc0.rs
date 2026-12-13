@@ -655,28 +655,32 @@ pub fn structure_class_for(key: &str, flags: u32) -> Option<ClassUse> {
     if key.starts_with("structure:ferry-interior:") {
         if key.ends_with(":floor-concrete") {
             let set = if layer_of("Concrete042A").is_some() { "Concrete042A" } else { "white_stucco" };
-            return Some(cu(set, None, MODE_PAINTED, DRIVE_NONE, 0.12, 0.0, 0.04, 0.24));
+            return Some(cu(set, None, MODE_PAINTED, DRIVE_NONE, 0.10, 0.0, 0.03, 0.22));
         }
         if key.ends_with(":floor-marble") {
             let set = if layer_of("Marble012").is_some() { "Marble012" } else { "white_stucco" };
-            return Some(cu(set, None, MODE_PAINTED, DRIVE_NONE, 0.14, 0.0, 0.04, 0.28));
+            return Some(cu(set, None, MODE_PAINTED, DRIVE_NONE, 0.14, 0.0, 0.03, 0.34));
         }
         if key.ends_with(":brick") {
-            return Some(cu("brick_wall_006", None, MODE_PAINTED, DRIVE_NONE, 0.32, 0.001, 0.08, 0.42));
+            return Some(cu("brick_wall_006", None, MODE_PAINTED, DRIVE_NONE, 0.28, 0.001, 0.06, 0.38));
         }
         if key.ends_with(":vault-plaster") {
             let set = if layer_of("plastered_wall_02").is_some() { "plastered_wall_02" } else { "concrete_wall_008" };
-            return Some(cu(set, None, MODE_PAINTED, DRIVE_NONE, 0.38, 0.0, 0.10, 0.36));
+            return Some(cu(set, None, MODE_PAINTED, DRIVE_NONE, 0.36, 0.0, 0.08, 0.34));
         }
         if key.ends_with(":steel") {
             let set = if layer_of("Metal009").is_some() { "Metal009" } else { "blue_metal_plate" };
-            return Some(cu(set, None, MODE_PAINTED, DRIVE_NONE, 0.48, 0.0, 0.18, 0.62));
+            return Some(cu(set, None, MODE_PAINTED, DRIVE_NONE, 0.46, 0.0, 0.16, 0.58));
+        }
+        if key.ends_with(":brass") {
+            let set = if layer_of("Metal009").is_some() { "Metal009" } else { "blue_metal_plate" };
+            return Some(cu(set, None, MODE_PAINTED, DRIVE_NONE, 0.22, 0.0, 0.06, 0.30));
         }
         if key.ends_with(":wood") {
             return Some(cu("WoodSiding009", None, MODE_PAINTED, DRIVE_NONE, 0.38, 0.0, 0.06, 0.44));
         }
         if key.ends_with(":tile-accent") {
-            return Some(cu("rectangular_facade_tiles", None, MODE_PAINTED, DRIVE_NONE, 0.44, 0.002, 0.08, 0.44));
+            return Some(cu("rectangular_facade_tiles", None, MODE_PAINTED, DRIVE_NONE, 0.40, 0.002, 0.06, 0.42));
         }
         if key.ends_with(":pendant-opal") {
             return Some(cu("white_stucco", None, MODE_PAINTED, DRIVE_NONE, 0.08, 0.0, 0.0, 0.10));
@@ -2121,6 +2125,7 @@ mod tests {
             ("structure:ferry-interior:brick", "brick_wall_006", MODE_PAINTED),
             ("structure:ferry-interior:vault-plaster", "concrete_wall_008", MODE_PAINTED),
             ("structure:ferry-interior:steel", "blue_metal_plate", MODE_PAINTED),
+            ("structure:ferry-interior:brass", "blue_metal_plate", MODE_PAINTED),
             ("structure:ferry-interior:wood", "WoodSiding009", MODE_PAINTED),
             ("structure:ferry-interior:tile-accent", "rectangular_facade_tiles", MODE_PAINTED),
             ("structure:ferry-interior:pendant-opal", "white_stucco", MODE_PAINTED),
@@ -2138,6 +2143,7 @@ mod tests {
             ("structure:ferry-interior:floor-marble", "Marble012"),
             ("structure:ferry-interior:vault-plaster", "plastered_wall_02"),
             ("structure:ferry-interior:steel", "Metal009"),
+            ("structure:ferry-interior:brass", "Metal009"),
         ] {
             let c = structure_class(key).unwrap_or_else(|| panic!("missing station-upgraded class for {key}"));
             assert_eq!(c.a, want_set, "{key}");
