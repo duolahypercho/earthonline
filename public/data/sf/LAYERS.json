@@ -574,7 +574,9 @@
     "readers": [
      "eo-app",
      "eo-data",
+     "eo-kit",
      "eo-landmarks",
+     "eo-props",
      "eo-render",
      "eo-sim",
      "eo-water"
@@ -1034,9 +1036,9 @@
   ]
  },
  "crate_table_counts": {
-  "tables": 92,
+  "tables": 99,
   "no_notice": 37,
-  "no_licence": 5,
+  "no_licence": 3,
   "no_reader": 6,
   "digest_differs_from_notice": 0
  },
@@ -1083,8 +1085,6 @@
   "no_licence": [
    "native/assets/100style-manifest.json",
    "native/assets/animal-sounds-owner.json",
-   "native/assets/people-manifest.json",
-   "native/assets/rocketbox-motions-manifest.json",
    "native/eo-landmarks/data/plaza-surveys.json"
   ],
   "no_reader": [
@@ -1485,7 +1485,9 @@
    "bytes": 583170,
    "sha256": "b61efd153bcdb0c67059426c9ab128138ce153b1baa80d4115d1263dff28d31c",
    "notice": "self",
-   "licences": null,
+   "licences": [
+    "MIT"
+   ],
    "recorded_output_sha256": null,
    "digest_matches_notice": null,
    "retrieved": null,
@@ -1543,7 +1545,9 @@
    "bytes": 296608,
    "sha256": "5ac3e5a418cf20b71edd461a1ba7b125bb9a536297c7c42a6e481321efe588d9",
    "notice": "self",
-   "licences": null,
+   "licences": [
+    "MIT"
+   ],
    "recorded_output_sha256": null,
    "digest_matches_notice": null,
    "retrieved": null,
@@ -1693,6 +1697,27 @@
    "retrieved": null,
    "builder": null,
    "builder_in_repo": null,
+   "readers": [
+    "eo-agents"
+   ],
+   "tier": null,
+   "coverage": null,
+   "known_errors": null
+  },
+  {
+   "layer": "native/eo-agents/data/studio-cars.json",
+   "files": 1,
+   "bytes": 2679,
+   "sha256": "63747396994c8a2f84c9880dc9c83b6f289ed1ed7fb55217070ea9e447d8a907",
+   "notice": "native/eo-agents/data/studio-cars.NOTICE.txt",
+   "licences": [
+    "Apache-2.0"
+   ],
+   "recorded_output_sha256": "63747396994c8a2f84c9880dc9c83b6f289ed1ed7fb55217070ea9e447d8a907",
+   "digest_matches_notice": true,
+   "retrieved": null,
+   "builder": "scripts/assets/studio-cars/build.py",
+   "builder_in_repo": true,
    "readers": [
     "eo-agents"
    ],
@@ -2097,6 +2122,7 @@
    "builder": null,
    "builder_in_repo": null,
    "readers": [
+    "eo-agents",
     "eo-builtin",
     "eo-landmarks"
    ],
@@ -2122,6 +2148,54 @@
     "eo-builtin",
     "eo-landmarks",
     "eo-props"
+   ],
+   "tier": null,
+   "coverage": null,
+   "known_errors": null
+  },
+  {
+   "layer": "native/eo-landmarks/data/sf-terminal.json",
+   "files": 1,
+   "bytes": 5508,
+   "sha256": "0182dc28a5f01883a9c40f6d0b775f6b981dcd3fe798434bfbbe9ae971172f67",
+   "notice": "native/eo-landmarks/data/sf-terminal.NOTICE.txt",
+   "licences": [
+    "ODbL-1.0"
+   ],
+   "recorded_output_sha256": "0182dc28a5f01883a9c40f6d0b775f6b981dcd3fe798434bfbbe9ae971172f67",
+   "digest_matches_notice": true,
+   "retrieved": [
+    "2026-12-01"
+   ],
+   "builder": "scripts/world-data/build-sf-terminal.py",
+   "builder_in_repo": true,
+   "readers": [
+    "eo-builtin",
+    "eo-landmarks"
+   ],
+   "tier": null,
+   "coverage": null,
+   "known_errors": null
+  },
+  {
+   "layer": "native/eo-landmarks/data/sf-trains.json",
+   "files": 1,
+   "bytes": 125208,
+   "sha256": "0c48e32fb028adb4dd24c7012583daac7c642808e10256522ea2a619a9824eb5",
+   "notice": "native/eo-landmarks/data/sf-trains.NOTICE.txt",
+   "licences": [
+    "ODbL-1.0"
+   ],
+   "recorded_output_sha256": "0c48e32fb028adb4dd24c7012583daac7c642808e10256522ea2a619a9824eb5",
+   "digest_matches_notice": true,
+   "retrieved": [
+    "2026-12-01"
+   ],
+   "builder": "scripts/world-data/build-sf-trains.py",
+   "builder_in_repo": true,
+   "readers": [
+    "eo-builtin",
+    "eo-landmarks"
    ],
    "tier": null,
    "coverage": null,
@@ -2480,7 +2554,8 @@
    "builder_in_repo": true,
    "readers": [
     "eo-landmarks",
-    "eo-props"
+    "eo-props",
+    "eo-render"
    ],
    "tier": null,
    "coverage": null,
@@ -2521,6 +2596,48 @@
    "builder": null,
    "builder_in_repo": null,
    "readers": null,
+   "tier": null,
+   "coverage": null,
+   "known_errors": null
+  },
+  {
+   "layer": "native/eo-props/data/survey-foliage-v1.json.gz",
+   "files": 1,
+   "bytes": 3681960,
+   "sha256": "3e15038aa2afaf53b63804c45b41eeeb3d14ab1ff690c202529660312e94a930",
+   "notice": "native/eo-props/data/survey-foliage-v1.json.NOTICE.txt",
+   "licences": [
+    "PDDL-1.0"
+   ],
+   "recorded_output_sha256": null,
+   "digest_matches_notice": null,
+   "retrieved": null,
+   "builder": null,
+   "builder_in_repo": null,
+   "readers": [
+    "eo-props"
+   ],
+   "tier": null,
+   "coverage": null,
+   "known_errors": null
+  },
+  {
+   "layer": "native/eo-props/data/survey-models-v1.json.gz",
+   "files": 1,
+   "bytes": 1660901,
+   "sha256": "d4bd21cdbc1ebf91c7a0bbca89949941ae643e5c116486f641f8ab5eb2e82515",
+   "notice": "native/eo-props/data/survey-models-v1.json.NOTICE.txt",
+   "licences": [
+    "PDDL-1.0"
+   ],
+   "recorded_output_sha256": null,
+   "digest_matches_notice": null,
+   "retrieved": null,
+   "builder": null,
+   "builder_in_repo": null,
+   "readers": [
+    "eo-props"
+   ],
    "tier": null,
    "coverage": null,
    "known_errors": null
@@ -2658,6 +2775,7 @@
    "readers": [
     "eo-app",
     "eo-data",
+    "eo-props",
     "eo-street"
    ],
    "tier": null,
@@ -2793,6 +2911,27 @@
    "known_errors": null
   },
   {
+   "layer": "public/assets/characters/rowan/skin.provenance.json",
+   "files": 1,
+   "bytes": 512,
+   "sha256": "e6a555be70b758f7dcbb41e48c504cebdfe071a9c7ebfd569e6aa6f869b4311b",
+   "notice": "self",
+   "licences": [
+    "MIT"
+   ],
+   "recorded_output_sha256": null,
+   "digest_matches_notice": null,
+   "retrieved": null,
+   "builder": null,
+   "builder_in_repo": null,
+   "readers": [
+    "eo-agents"
+   ],
+   "tier": null,
+   "coverage": null,
+   "known_errors": null
+  },
+  {
    "layer": "public/assets/vegetation/arbor/arbor-cards-v1.provenance.json",
    "files": 1,
    "bytes": 8578,
@@ -2862,7 +3001,8 @@
    "sha256": "dbcf1bf8c1228fcc253b20a52be25b82cd554eec484887b7e66105475df103ea",
    "notice": "self",
    "licences": [
-    "CC0-1.0"
+    "CC0-1.0",
+    "MIT"
    ],
    "recorded_output_sha256": null,
    "digest_matches_notice": null,
@@ -2870,6 +3010,28 @@
    "builder": null,
    "builder_in_repo": null,
    "readers": [
+    "eo-render"
+   ],
+   "tier": null,
+   "coverage": null,
+   "known_errors": null
+  },
+  {
+   "layer": "public/assets/vegetation/survey-sprays-v1.provenance.json",
+   "files": 1,
+   "bytes": 2015,
+   "sha256": "6306cba9ddbcb99c01d8e5ae3b68f6a6f10b3ee3d2e532719296e2c38a1ad687",
+   "notice": "public/assets/vegetation/survey-sprays-v1.NOTICE.txt",
+   "licences": [
+    "PDDL-1.0"
+   ],
+   "recorded_output_sha256": "6306cba9ddbcb99c01d8e5ae3b68f6a6f10b3ee3d2e532719296e2c38a1ad687",
+   "digest_matches_notice": true,
+   "retrieved": null,
+   "builder": "scripts/vegetation/bake-survey-sprays.py",
+   "builder_in_repo": true,
+   "readers": [
+    "eo-props",
     "eo-render"
    ],
    "tier": null,

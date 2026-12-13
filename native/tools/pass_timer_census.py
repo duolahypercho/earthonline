@@ -43,9 +43,66 @@ STATES = ("timed", "conditional", "untimed", "unknown")
 RULE = 2  # 2: an Option expression is `conditional`, not `timed`; `let x = None` is untimed
 
 
+def test_module_files(src_files: list[Path]) -> set[Path]:
+    """Files declared as `#[cfg(test)] mod x;` (including `#[path = "..."]`) and files they `include!`."""
+    out: set[Path] = set()
+    decl = re.compile(r'#\[cfg\(test\)\]\s*(?:#\[path\s*=\s*"([^"]+)"\]\s*|#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+([a-z0-9_]+)\s*;')
+    for f in src_files:
+        try:
+            text = f.read_text(errors="replace")
+        except OSError:
+            continue
+        for m in decl.finditer(text):
+            path_attr, name = m.group(1), m.group(2)
+            base = f.parent if f.name in ("mod.rs", "lib.rs", "main.rs") or path_attr else f.parent / f.stem
+            if path_attr:
+                out.add((f.parent / path_attr).resolve())
+            else:
+                for cand in (base / f"{name}.rs", base / name / "mod.rs"):
+                    out.add(cand.resolve())
+    # Files included only from test modules (`include!("gi_visibility_tests.rs")`).
+    inc = re.compile(r'include!\(\s*"([^"]+)"\s*\)')
+    queue = list(out)
+    while queue:
+        f = queue.pop()
+        if not f.is_file():
+            continue
+        for m in inc.finditer(f.read_text(errors="replace")):
+            target = (f.parent / m.group(1)).resolve()
+            if target not in out:
+                out.add(target)
+                queue.append(target)
+    return out
+
+
 def strip_tests(text: str) -> str:
-    m = re.search(r"^#\[cfg\(test\)\]\s*\n\s*mod tests", text, re.M)
-    return text[: m.start()] if m else text
+    """Drop `#[cfg(test)]` items (inline test modules and test-only fns) by brace depth."""
+    lines = text.splitlines()
+    keep: list[str] = []
+    i, n = 0, len(lines)
+    while i < n:
+        if re.match(r"\s*#\[cfg\(test\)\]", lines[i]):
+            j = i + 1
+            while j < n and re.match(r"\s*#\[", lines[j]):
+                j += 1
+            if j < n and re.search(r"\bmod\s+\w+\s*;", lines[j]):
+                i = j + 1
+                continue
+            depth, opened = 0, False
+            while j < n:
+                depth += lines[j].count("{") - lines[j].count("}")
+                if "{" in lines[j]:
+                    opened = True
+                if opened and depth <= 0:
+                    break
+                if not opened and lines[j].rstrip().endswith(";"):
+                    break
+                j += 1
+            i = j + 1
+            continue
+        keep.append(lines[i])
+        i += 1
+    return "\n".join(keep)
 
 
 def timer_state(val: str, text: str, at: int) -> str:
@@ -67,33 +124,37 @@ def timer_state(val: str, text: str, at: int) -> str:
 
 def census() -> dict:
     sites = []
+    all_files = []
     for crate in sorted(NATIVE.glob("eo-*")):
         src = crate / "src"
-        if not src.is_dir():
+        if src.is_dir():
+            all_files.extend(sorted(src.rglob("*.rs")))
+    test_files = test_module_files(all_files)
+    for f in all_files:
+        if f.resolve() in test_files or f.name.endswith("_tests.rs") or "/tests/" in f.as_posix():
             continue
-        for f in sorted(src.rglob("*.rs")):
-            text = strip_tests(f.read_text(errors="replace"))
-            for m in SITE.finditer(text):
-                # the call's argument: up to the matching close paren
-                i, depth = m.end(), 1
-                while i < len(text) and depth:
-                    depth += {"(": 1, ")": -1}.get(text[i], 0)
-                    i += 1
-                arg = text[m.end(): i - 1]
-                label = re.search(r'label:\s*Some\(\s*"([^"]+)"', arg)
-                tw = re.search(r"timestamp_writes\s*(?::\s*([^,}]+))?", arg)
-                if tw is None:
-                    state = "unknown"
-                else:
-                    val = (tw.group(1) or "timestamp_writes").strip()
-                    state = timer_state(val, text, m.start())
-                sites.append({
-                    "file": f.relative_to(ROOT).as_posix(),
-                    "n": sum(1 for s in sites if s["file"] == f.relative_to(ROOT).as_posix()) + 1,
-                    "kind": m.group(1),
-                    "label": label.group(1) if label else None,
-                    "timer": state,
-                })
+        text = strip_tests(f.read_text(errors="replace"))
+        for m in SITE.finditer(text):
+            # the call's argument: up to the matching close paren
+            i, depth = m.end(), 1
+            while i < len(text) and depth:
+                depth += {"(": 1, ")": -1}.get(text[i], 0)
+                i += 1
+            arg = text[m.end(): i - 1]
+            label = re.search(r'label:\s*Some\(\s*"([^"]+)"', arg)
+            tw = re.search(r"timestamp_writes\s*(?::\s*([^,}]+))?", arg)
+            if tw is None:
+                state = "unknown"
+            else:
+                val = (tw.group(1) or "timestamp_writes").strip()
+                state = timer_state(val, text, m.start())
+            sites.append({
+                "file": f.relative_to(ROOT).as_posix(),
+                "n": sum(1 for s in sites if s["file"] == f.relative_to(ROOT).as_posix()) + 1,
+                "kind": m.group(1),
+                "label": label.group(1) if label else None,
+                "timer": state,
+            })
     counts = {k: sum(s["timer"] == k for s in sites) for k in STATES}
     by_file: dict[str, dict] = {}
     for s in sites:

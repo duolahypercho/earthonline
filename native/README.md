@@ -835,7 +835,7 @@ Core world, view, and quality switches:
 | `--sky-ground-light`, `--no-sky-ground-light` | (Sky track; on in the play look) The air's multiple scattering takes the sunlight the ground reflects (eo-look `atmosphere::Tables::with_ground`, `phys::regional_albedo`; sky_atmo_luts.wgsl `at_ms_main`'s ground term; eo-render `SkyOptions::sky_ground_light`), as Hillaire 2020's multiple-scattering table does (section 5.5; Bruneton and Neyret 2008 integrate it as the ground's irradiance): a direction of the table that meets the ground gathers albedo x the sun's transmittance x its cosine / pi. The albedo is the land cover's mean within 20 km of the world's origin (the city, the bay and the ocean; ESA WorldCover classes, `class_albedo`), the same on the CPU's tables (the city's sky light) and the GPU's (the sky and the aerial perspective). At a 72 deg sun and an albedo of 0.12 the low sky brightens 28 % at 3 deg up, 18 % at 20 deg and 13 % at 45 deg, and pales (Oklab chroma 0.045 to 0.032 at the horizon); the diffuse light on the ground rises ~10 %. `--no-sky-ground-light` leaves the ground's light out as before |
 | `--agent-density N` | Multiply the traffic and pedestrian population (1 to 64) |
 | `--fleet-v4`, `--no-fleet-v4` | The ten car bodies in `public/assets/vehicles/fleet-v4` (the saloon, sport and luxury saloons, the three compact hatchbacks, the compact SUV, the coupe, the patrol SUV and the delivery van) draw from those files instead of fleet-v3's, moving, parked and driven: the same hand-built bodies with photoreal detail added in Blender (grilles and intakes, multi-part lamps, alloy wheels with discs and calipers, arch liners, mirrors, handles, wipers, seats and dash), each in the same catalogue slot, footprint numbers and rig (the wheels, the driver's door and the rear lamps where fleet-v3's are). Built by `scripts/assets/enhance-vehicles/build_fleet_v4.py`: every body rebuilt headless and deterministically with the pinned Blender 4.5.3 from the scripts beside it, their digests per body in `fleet-v4/fleet-v4.provenance.json`; the eleven other bodies, the exotic coupe among them, stay fleet-v3's. On in `--play` and `--play-look` (every tier) since the gated merge of 2026-11-30 (blind A/B against fleet-v3: preferred 6, fleet-v3 1, the same 2; no frame cost on any bench path); off in plain runs and plain `--quality` tiers; off (`--no-fleet-v4`), no fleet-v4 file is read and the agent library and its cache key are as before (eo-agents `CookOptions::fleet_v4`, `catalog::AgentsJs::apply_fleet_v4`). On, it changes no shader and adds no pass: its frame cost is the bodies' own geometry (LOD 0 3 to 40 % fewer triangles than fleet-v3's, LOD 1 and LOD 2 up to 9 % more, within the tiers' 147,000 / 22,000 / 6,000 caps) |
-| `--studio-cars`, `--no-studio-cars` | The Garnet sport sedan, Blue Coupe, Metro Sport and Emerald Luxe replace `sedanSport`, `coupe`, `compactHatchSport` and `sedanLuxe` in the shared vehicle library. Enabled in `--play` and `--play-look` on every tier. Use `--no-studio-cars` for the previous fleet or `--no-fleet-v4` for the original bodies. Plain runs can opt in with `--studio-cars`. The game supplies instance paint, spins the wheels, switches the lamp zones and animates the driver door. Blender light rigs and other closure drivers stay in the masters. Rebuild with `uv run scripts/assets/studio-cars/build.py MASTERS --blender BLENDER` from the repository root. Use Blender 5.3.0 and the source folders listed in `public/assets/vehicles/studio-cars/studio-cars.provenance.json`. Add `--verify` to compare all output bytes without installing. Run `uv run scripts/assets/studio-cars/check_profiles.py` to check the descent and changes of slope over adjacent 100 mm spans on all three detail levels. |
+| `--studio-cars`, `--no-studio-cars` | The Garnet sport sedan, Blue Coupe, Metro Sport and Emerald Luxe replace `sedanSport`, `coupe`, `compactHatchSport` and `sedanLuxe` in the shared vehicle library. Enabled in `--play` and `--play-look` on every tier. Use `--no-studio-cars` for the previous fleet or `--no-fleet-v4` for the original bodies. Plain runs can opt in with `--studio-cars`. The game supplies instance paint, spins the wheels, switches the lamp zones and animates the driver door. Blender light rigs and other closure drivers stay in the masters. Rebuild with `uv run scripts/assets/studio-cars/build.py MASTERS --blender BLENDER` from the repository root. Use Blender 5.3.0 and the source folders listed in `public/assets/vehicles/studio-cars/studio-cars.provenance.json`. Add the `build.py --verify` flag to compare all output bytes without installing. Run `uv run scripts/assets/studio-cars/check_profiles.py` to check the descent and changes of slope over adjacent 100 mm spans on all three detail levels. |
 | `--width W --height H` | Frame size (default 1920 x 1080) |
 | `--msaa 1\|4` | Multisampling |
 | `--no-vsync` | Present without vertical sync |
@@ -1035,8 +1035,8 @@ frames. The `details` cameras use the play street layout with additional
 surface weathering and indirect light. The moving cameras use fixed positions on the standard play streets
 and write 1920 × 804 PNG sequences at 30 fps. All three request the shared 4K
 materials. The outputs go to `target/sf-cinematic/{stills,details,motion}`.
-Use `--dry-run` to see the full command. Pass game switches after `--`.
-To compare sidewalk grades, `--match` takes one or more shot manifests.
+Use `render_sf.py ... --dry-run` to see the full command. Pass game switches after `--`.
+To compare sidewalk grades, `render_sf.py ... --match` takes one or more shot manifests.
 It fixes the eye in game coordinates so a change in pavement height cannot
 move the camera. Use a separate `--out` folder. To check the optics,
 pass `--no-anamorphic` in any mode.
@@ -2153,7 +2153,7 @@ blender -b bench-out/humans/training/Rowan.blend --python-exit-code 1 -P ../scri
 ```
 
 The Rust flag selects the mesh and the Blender flag selects the matching
-fabric palette. `--body-only` skips the facial portraits and keeps the
+fabric palette. Passing `original.py ... --body-only` skips the facial portraits and keeps the
 full rig, GLB and body previews.
 
 For a continuous close-up face with a separate head UV set and four
@@ -2161,7 +2161,7 @@ For a continuous close-up face with a separate head UV set and four
 options. This offline step uses Blender's Python and a C11 compiler named
 `cc`. The shared `atlas/` folder is next to the outfit folder. Its cache
 key covers the bind geometry and UVs, the original pigment plate and both
-baker sources. `--no-skin-atlas-cache` rebuilds the maps.
+baker sources. Passing `original.py ... --no-skin-atlas-cache` rebuilds the maps.
 
 ```sh
 D=bench-out/humans/training
@@ -2197,17 +2197,17 @@ The game reads `training/Rowan.eoskin` from `EO_ROWAN_ROOT` for the nearest
 player mesh and, when present, `training/05/Rowan.eoskin` for model 5.
 Each supplied portrait uses 64 tiles with 248 useful pixels per edge and
 four pixels of padding on each side. To build the other outfit, use a sibling
-`street` directory, omit both `--training` arguments and run the game with
+`street` directory, omit both `original_human`/`original.py` training flags (`... --training`) and run the game with
 `--human-body` in place of `--human-training`. The two files bind to
 different triangle orders. Without a supplied tile set the renderer uses
-the character’s own skin tint and shared relief. `--no-skin-atlas` disables the Blender bake and
+the character’s own skin tint and shared relief. Passing `original.py ... --no-skin-atlas` disables the Blender bake and
 `--no-human-closeup` restores the prior sculpt in the game.
 
 To check the skinning at physical scale, add
-`--motion bench-out/humans/training/motion.json` to the Rust example
+`original_human ... --motion bench-out/humans/training/motion.json` to the Rust example
 above. The first command below renders a relaxed turn and close views
 with one diffuse material, a white area light and no compositing or
-denoising. Use `--bind` after the output folder for the unposed body.
+denoising. Pass `original_sculpt.py ... --bind` after the output folder for the unposed body.
 The action scene uses the exported joint pivots and the game's stride.
 It adds a planted hip hinge, a transition onto a seat and a hand closing
 around a 44 mm handle. The check measures shoe drift, joint continuity
@@ -2249,7 +2249,7 @@ blender -b bench-out/humans/rowan/Rowan.blend --python-exit-code 1 -P ../scripts
 ```
 
 `Rowan.glb` exports the skinned mesh at rest with morph targets and
-vertex colors. Append `--glb-only` after the output folder in the
+vertex colors. Append `original.py ... --glb-only` after the output folder in the
 `original.py` command to skip the scene and renders. The studio lights,
 hair curves, shader nodes and IK handles remain in Blender. The game
 builds its own levels of detail from the same mesh source. The authoring
