@@ -1138,4 +1138,22 @@ mod tests {
         assert_eq!(profile(Kind::Clear), CLEAR);
         assert_eq!(profile(Kind::Fog), FOG);
     }
+
+    #[test]
+    fn snow_preset_is_explicit_only_and_never_scheduled() {
+        let s = preset(Kind::Snow);
+        assert_eq!(Kind::parse("snow"), Some(Kind::Snow));
+        assert_eq!(Kind::parse("snowfall"), Some(Kind::Snow));
+        assert_eq!(Kind::Snow.name(), "snow");
+        assert_eq!(s.kind, Kind::Snow);
+        assert!(s.rain_mm_h > 0.0, "snow carries snowfall rate: {}", s.rain_mm_h);
+        assert_eq!(s.puddle_fill, 0.0, "snow does not pond liquid puddles");
+        assert_eq!(s.flash, 0.0, "no thunderstorm flash in snow preset");
+        assert!(s.profile.overcast > 0.5 && s.profile.beam < 0.3);
+        let mut cs = ContinuousSchedule::new(42);
+        for step in 0..400 {
+            let state = cs.state((step as f64) * 3600.0);
+            assert_ne!(state.kind, Kind::Snow, "natural SF schedule must never emit Kind::Snow");
+        }
+    }
 }
