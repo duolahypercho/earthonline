@@ -135,10 +135,16 @@ fn gi_cavity_return(gather: vec4f, diffuse: vec3f, analytic: vec3f) -> vec4f {
 /// not the JS's 0.7: a corner keeps less of its sky light (a visibility of
 /// 0.3 keeps 0.37 at 0.25, 0.57 at 0.7) and a coloured one takes its colour.
 fn ao_multi_bounce_albedo(v: f32, al: vec3<f32>) -> vec3<f32> {
+// sf:LIGHT_FIELD-
     let a = 2.0404 * al - 0.3324;
     let b = -4.7951 * al + 0.6417;
     let c = 2.7552 * al + 0.6903;
     return max(vec3<f32>(v), ((v * a + b) * v + c) * v);
+// sf:LIGHT_FIELD+
+    // (`--light-field`) the visibility holds the cache's share of the open light, whose
+    // interreflection is in the cache's own bounce (light_field.wgsl): no fit on top.
+    return vec3<f32>(v);
+// sf:end
 }
 
 // Which of the occlusion pass's additions run (look.ao_params.w: bit 0 the
@@ -150,9 +156,14 @@ fn ao_run(bit: u32) -> bool {
 
 /// Jimenez et al.'s multi-bounce fit (the JS's `multiBounceAlbedo` 0.7).
 fn ao_multi_bounce(v: f32) -> f32 {
+// sf:LIGHT_FIELD-
     let al = 0.7;
     let a = 2.0404 * al - 0.3324;
     let b = -4.7951 * al + 0.6417;
     let c = 2.7552 * al + 0.6903;
     return max(v, ((v * a + b) * v + c) * v);
+// sf:LIGHT_FIELD+
+    // (`--light-field`) as `ao_multi_bounce_albedo`: the cache carries the interreflection
+    return v;
+// sf:end
 }

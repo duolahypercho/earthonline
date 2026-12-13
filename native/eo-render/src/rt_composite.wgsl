@@ -591,10 +591,13 @@ fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
             let gb = textureLoad(rc_gb_b, p, 0);
             let n = n_up;
             let sky_vis = clamp(s.v.a, 0.0, 1.0);
-// sf:SURFACE_LIGHTING+
+// sf:SURFACE_LIGHTING&!LIGHT_FIELD+
             // The unresolved sky remains hemispherical. The second depth channel
             // carries a direction estimate for traced incident radiance only.
             broad = vec4f((s.v.rgb * s.directional + rc_sh(n) * ga.a * sky_vis) / LK_PI, s.w);
+// sf:SURFACE_LIGHTING&LIGHT_FIELD+
+            // (`--light-field`) the sky is in the traced radiance too
+            broad = vec4f(s.v.rgb * s.directional / LK_PI, s.w);
 // sf:end
 // sf:!INTERIOR_PBR&!INTERIOR_VOLUMES_ALL+
             let inside = 0.0;
@@ -608,13 +611,17 @@ fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
             // (down to 0.06) so room shading is sculpted by real traced GI bounce + contact AO.
             amb_scale = mix(1.0, mix(0.06, 0.55, sky_vis), inside);
 // sf:end
-// sf:DYNAMIC_LIGHTING|ENCLOSED_LIGHT|SOURCE_LIGHTING+
+// sf:DYNAMIC_LIGHTING&!LIGHT_FIELD|ENCLOSED_LIGHT&!LIGHT_FIELD|SOURCE_LIGHTING&!LIGHT_FIELD+
             // An opaque miss through the portal can see sky. A confirmed hit
             // in the room already carries any return from the rig or a lamp.
             let e = s.v.rgb + rc_sh(n) * ga.a * sky_vis;
-// sf:!RT_REFINE&!DYNAMIC_LIGHTING&!ENCLOSED_LIGHT&!SOURCE_LIGHTING+
+// sf:LIGHT_FIELD+
+            // (`--light-field`) the gathered irradiance alone: each escaping ray already took the
+            // sky's radiance along it, so the sky arrives only through the openings the rays found.
+            let e = s.v.rgb;
+// sf:!RT_REFINE&!DYNAMIC_LIGHTING&!ENCLOSED_LIGHT&!SOURCE_LIGHTING&!LIGHT_FIELD+
             let e = s.v.rgb + look.ambient.xyz * amb_scale + rc_sh(n) * ga.a * mix(0.08 * (1.0 - inside), 1.0, sky_vis);
-// sf:RT_REFINE&!DYNAMIC_LIGHTING&!ENCLOSED_LIGHT&!SOURCE_LIGHTING+
+// sf:RT_REFINE&!DYNAMIC_LIGHTING&!ENCLOSED_LIGHT&!SOURCE_LIGHTING&!LIGHT_FIELD+
             // (`--rt-refine`) the sky floor in the traced shade outdoors, none inside sealed interiors.
             // When the 3-cascade DDGI radiance cache is live, `s.v.rgb` already carries true
             // multi-bounce indirect light at 1st-bounce hits: drop the 1-bounce synthetic sky
@@ -627,11 +634,15 @@ fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
             let sh_floor = select(select(0.26, 0.08, SF_PHOTOREAL), 0.06, rc_live);
             let e = s.v.rgb + hemi_floor + look.ambient.xyz * amb_scale + rc_sh(n) * cool_sh * ga.a * mix(sh_floor * (1.0 - inside), 1.0, sky_vis);
 // sf:end
-// sf:!INTERIOR_PBR&!INTERIOR_VOLUMES_ALL+
+// sf:!INTERIOR_PBR&!INTERIOR_VOLUMES_ALL&!LIGHT_FIELD+
             let ao = rc_multi_bounce(mix(gb.a, 1.0, 1.0 - rc_view.gi.x));
-// sf:INTERIOR_PBR|INTERIOR_VOLUMES_ALL+
+// sf:INTERIOR_PBR&!LIGHT_FIELD|INTERIOR_VOLUMES_ALL&!LIGHT_FIELD+
             // Near the eye (< 12 m) inside an interior volume preserve close-range contact occlusion.
             let ao = rc_multi_bounce(mix(gb.a, 1.0, 1.0 - max(rc_view.gi.x, mix(rc_view.gi.x, 0.78, inside * (1.0 - lk_smooth(2.5, 12.0, vd))))));
+// sf:LIGHT_FIELD+
+            // (`--light-field`) the rays already met the occluders: no screen occlusion or
+            // multi-bounce guess on top (B keeps the material's own occlusion).
+            let ao = 1.0;
 // sf:end
             var e_eff = e;
 // sf:UNDERWATER_GI_ATTEN+

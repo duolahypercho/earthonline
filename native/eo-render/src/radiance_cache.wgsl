@@ -316,7 +316,12 @@ fn rc_trace(
 // sf:end
     if (!h.hit) {
         // Miss: physical sky / night dome matching `rt_rig_irradiance` units.
+// sf:LIGHT_FIELD-
         var sky_rad = rt_open_radiance(d);
+// sf:LIGHT_FIELD+
+        // (`--light-field`) the sky's radiance along the ray, not its irradiance (rt_scene.wgsl)
+        var sky_rad = rt_sky_radiance(d);
+// sf:end
 // sf:ENCLOSED_LIGHT+
         let escape = rt_escape(o);
         sky_rad = escape.rgb + sky_rad * escape.a;
