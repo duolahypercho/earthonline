@@ -47,8 +47,9 @@ fn at_cs_grade(c_in: vec3<f32>, dir: vec3<f32>, sun: vec3<f32>) -> vec3<f32> {
     let lw = vec3<f32>(0.2126, 0.7152, 0.0722);
     let el = max(dir.y, 0.0);
     let cth = clamp(dot(dir, sun), -1.0, 1.0);
-    // Positive low-sun golden-hour envelope (sun_alt ~ 6..20 deg; strictly 0 on midday & sunset).
-    let gold_w = smoothstep(0.03, 0.11, sun.y) * smoothstep(0.42, 0.24, sun.y) * cw;
+    // Positive low-sun golden-hour envelope (`sun_alt ~ 5..15 deg`, strictly `lo < hi` smoothsteps
+    // for Apple Metal compliance; full on `02`, strictly `0` on midday `01`/`04`/`05`, `03`, and sunset `08`).
+    let gold_w = smoothstep(0.04, 0.11, sun.y) * (1.0 - smoothstep(0.20, 0.27, sun.y)) * cw;
 
     // (1) Daytime luminous coastal cerulean-azure & pale cyan-ivory horizon.
     let day_w = smoothstep(0.08, 0.42, sun.y) * cw;
@@ -65,30 +66,32 @@ fn at_cs_grade(c_in: vec3<f32>, dir: vec3<f32>, sun: vec3<f32>) -> vec3<f32> {
         c = mix(c, c_day, day_w);
     }
 
-    // (2) Positive low-sun golden hour: confine warm golden glow tightly within ~12-18 deg of
-    // the sun and along the low horizon, restrain the broad khaki-beige Mie glare skirt below
+    // (2) Positive low-sun golden hour (`02`): confine warm golden glow tightly within ~12-18 deg
+    // of the sun and along the low horizon, restrain the broad khaki-beige Mie glare skirt below
     // filmic shoulder whitening, and recover crisp cool coastal sky blue by 20-30 deg off-sun.
     if (gold_w > 0.001) {
         let l0 = dot(c, lw);
         let g_ex = max(c.g - max(c.r, c.b) * 0.94, 0.0);
         let c_clean = max(c + vec3<f32>(0.24, -0.34, 0.12) * (g_ex * gold_w), vec3<f32>(0.0));
-        let off_sun_g = smoothstep(0.985, 0.905, cth);
-        let el_g = smoothstep(0.032, 0.185, el);
-        let de_beige = smoothstep(2.35, 1.18, c_clean.b / max(c_clean.r, 1e-6));
+        let off_sun_g = 1.0 - smoothstep(0.895, 0.978, cth);
+        let el_g = smoothstep(0.05, 0.20, el);
+        let de_beige = 1.0 - smoothstep(1.20, 2.55, c_clean.b / max(c_clean.r, 1e-6));
         let blue_rec = gold_w * off_sun_g * el_g * de_beige;
-        let c_blue = c_clean * mix(vec3<f32>(1.0), vec3<f32>(0.58, 0.91, 1.44), blue_rec);
-        let core_warm = gold_w * smoothstep(0.92, 0.985, cth) * smoothstep(0.26, 0.02, el);
+        let c_blue = c_clean * mix(vec3<f32>(1.0), vec3<f32>(0.54, 0.90, 1.48), blue_rec);
+        let core_warm = gold_w * smoothstep(0.92, 0.985, cth) * (1.0 - smoothstep(0.02, 0.24, el));
         let c_gold = c_blue * mix(vec3<f32>(1.0), vec3<f32>(1.04, 0.97, 0.90), core_warm);
         let l1 = max(dot(c_gold, lw), 1e-9);
-        let glare_mask = smoothstep(0.66, 0.94, cth);
-        let glare_cut = mix(1.0, mix(0.76, 0.56, smoothstep(0.02, 0.14, el)), glare_mask * gold_w);
+        let glare_mask = smoothstep(0.68, 0.95, cth);
+        let glare_cut = mix(1.0, mix(0.78, 0.58, smoothstep(0.02, 0.14, el)), glare_mask * gold_w);
         c = c_gold * ((l0 * glare_cut) / l1);
     }
 
     // (3) Sunset & twilight purification: velvety cobalt/indigo upper dome + clean warm
     // golden-apricot / coral horizon band with narrowed horizontal spread over distant hills.
     let low_sun_w = smoothstep(0.24, 0.04, sun.y) * smoothstep(-0.14, -0.01, sun.y) * cw;
-    if (low_sun_w > 0.001) {
+    let twi_gate = 1.0 - smoothstep(0.05, 0.12, sun.y);
+    if (low_sun_w * twi_gate > 0.001) {
+        let c_pre_twi = c;
         let l0 = dot(c, lw);
         let twi_up = smoothstep(0.06, 0.30, el);
         let away_sun = smoothstep(0.96, 0.72, cth);
@@ -102,7 +105,7 @@ fn at_cs_grade(c_in: vec3<f32>, dir: vec3<f32>, sun: vec3<f32>) -> vec3<f32> {
             * smoothstep(0.14, 0.0, abs(dir.y))
             * smoothstep(0.985, 0.90, cth) * smoothstep(0.55, 0.88, cth);
         let wing_cut = mix(1.0, 0.84, twi_wing * cw);
-        c = c_pur * ((l0 * twi_lift * wing_cut) / l1);
+        c = mix(c_pre_twi, c_pur * ((l0 * twi_lift * wing_cut) / l1), twi_gate);
     }
 
     return max(c, vec3<f32>(0.0));

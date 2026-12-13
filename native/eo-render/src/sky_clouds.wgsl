@@ -2291,26 +2291,26 @@ fn cs_macro_sdf(p: vec3<f32>, fp: f32, lod: f32) -> vec4<f32> {
     d_cu = cs_smin(d_cu, floor_sdf, 0.22);
     d_cu = min(d_cu, ceil_sdf);
 
-    // Sweeping directional 3D convective storm bank (`06_storm_deck.jpg`) with continuous upper-deck
-    // seal (`roof_seal`) so ZERO sharp white punch-through pinholes can ever pierce the storm ceiling!
+    // One continuous, smoothly undulating 3D storm ceiling (`06_storm_deck.jpg`, `06_storm_sf.jpg`):
+    // sweeping wind-curved convective storm rolls dip low over rain shafts while soft pewter troughs
+    // arch gently higher — ZERO disconnected lower skirt and ZERO punch-through holes!
     let rainy = smoothstep(2.0, 8.0, skyu.wet.z);
     let storm_3d = smoothstep(10.0, 20.0, skyu.wet.z);
-    let st_billow = 0.44 * sub_lobe + 0.36 * pw + 0.20 * w_fbm;
-    let st_mass = 0.52 * sub_lobe + 0.30 * pw + 0.18 * tur_plume;
-    let st_rift = 1.0 - smoothstep(0.24, 0.78, st_mass);
+    let st_billow = 0.50 * sub_lobe + 0.32 * pw + 0.18 * w_fbm;
+    let st_mass = 0.56 * sub_lobe + 0.26 * pw + 0.18 * tur_plume;
+    let st_rift = 1.0 - smoothstep(0.18, 0.82, st_mass);
     let pouch_w = max(rainy * 0.55, storm_3d);
-    let pendant = (sub_lobe - 0.48) * mix(0.16, 0.34, pouch_w) * smoothstep(0.48, 0.04, hc01);
-    let base_dip = mix(0.0, 0.10 * (1.0 - 2.0 * st_rift), storm_3d);
-    let hc_st = clamp(hc + base_dip * 0.32 + pendant * 0.24, 0.0, 1.0);
-    let st_prof = smoothstep(0.0, 0.14, hc_st) * (1.0 - smoothstep(0.66, 1.0, hc01));
-    let dp_st = clamp(cov_w * mix(1.32, 1.46, storm_3d) * st_prof * mix(1.0, 0.82, st_rift * storm_3d), 0.0, 1.0);
-    let st_open = mix(0.26, 0.62, st_billow) + max(pendant, -0.06);
-    var d_st = (dp_st * (0.78 + 0.90 * st_open) - 0.22) * 1.65;
-    let st_floor = (hc + 0.055 + base_dip + pendant * 0.45) * mix(2.3, 1.80, storm_3d);
-    d_st = cs_smin(d_st, st_floor, 0.16);
-    let roof_seal = smoothstep(0.28, 0.46, hc01) * (1.0 - smoothstep(0.74, 0.94, hc01));
-    d_st = max(d_st, mix(0.22, 0.58, st_mass) * roof_seal);
-    d_st = min(d_st, (1.0 - hc) * 3.2);
+    let roll_undul = (0.58 * st_rift + 0.42 * (1.0 - st_billow)) * mix(0.08, 0.17, pouch_w);
+    let hc_base_st = 0.015 + roll_undul;
+    let st_rise = (hc - hc_base_st) * mix(3.4, 2.9, storm_3d);
+    let st_ceil = (0.98 - hc) * 3.0;
+    let st_body = mix(0.14, 0.56, clamp(0.55 * st_mass + 0.45 * st_billow, 0.0, 1.0));
+    var d_st = min(cs_smin(st_rise, st_body, 0.18), st_ceil);
+    let dp_st = clamp(
+        cov_w * mix(0.45, 1.0, st_mass) * smoothstep(0.0, 0.22, max(hc - hc_base_st + 0.06, 0.0)) * (1.0 - smoothstep(0.70, 1.0, hc01)),
+        0.0,
+        1.0,
+    );
 
     let d = clamp(mix(d_cu, d_st, st), -1.0, 1.0);
     let dp = mix(clamp(c_cu * 0.68, 0.0, 1.0), dp_st, st);
@@ -2422,8 +2422,8 @@ fn cs_boundary_detail(p: vec3<f32>, d_in: f32, hc: f32, dp: f32, st: f32, t: f32
         iso_puff,
     );
     let skin_attach = smoothstep(-0.08, 0.04, d_in);
-    let st_skirt = 1.0 - smoothstep(0.14, 0.32, hc);
-    let storm_amp = mix(0.20, 0.30, smoothstep(6.0, 18.0, skyu.wet.z)) * st_skirt;
+    let st_skirt = 1.0 - smoothstep(0.18, 0.36, hc);
+    let storm_amp = mix(0.12, 0.19, smoothstep(6.0, 18.0, skyu.wet.z)) * st_skirt;
     let amp_in = mix(mix(0.72, 0.84, billow_h) + 0.24 * iso_puff + 0.14 * under_w, storm_amp, st) * det_fade * core_protect;
     let amp_out = mix(mix(0.46, 0.60, billow_h) + 0.16 * iso_puff, storm_amp * 0.78, st) * det_fade * core_protect * skin_attach;
     let disp_eff = select(disp * amp_in, disp * amp_out, disp > 0.0);
@@ -2717,8 +2717,9 @@ fn cs_scatter(
 
     // Horizon-grazing twilight mask (`08-sf-twilight-fire` only; 0.0 on `01..05, 07`): separates
     // dark dusky slate-violet shaded cores from fiery molten amber-coral lower rims (`08_altocumulus.jpg`).
-    let twi_low = smoothstep(0.055, -0.015, skyu.atmo.y) * (1.0 - night_w) * cu_w;
+    let twi_low = (1.0 - smoothstep(-0.015, 0.055, skyu.atmo.y)) * (1.0 - night_w) * cu_w;
     let twi_body = smoothstep(0.24, 0.72, hc) * (1.0 - exp(-0.65 * tau));
+    let storm_w = smoothstep(6.0, 18.0, skyu.wet.z) * strat;
 
     // 3. Energy-conserving water-droplet multiple scattering & intense backlit silver-gold rims.
     let mu_eff = mix(min(mu, VOL_AIR_VEIL_COS), mu, veil_bs);
@@ -2760,18 +2761,21 @@ fn cs_scatter(
         let lobe_tint = mix(vec3<f32>(1.00, 1.00, 1.02), vec3<f32>(1.20, 0.96, 0.64), low_sun);
         let lobe_col = lobe_tint * (indirect_lobe * mix(0.52, 0.78, low_sun) * lobe_exp * twi_ms_keep / 12.566371);
 
-        direct_sun = e_sun * (vec3<f32>(beam) + rim_glow + ms_col + lobe_col) * (CS_SUN_GAIN * mix(1.0, 1.10, low_sun));
+        // Damp direct solar punch under thick raining storm decks (`06-storm-dramatic`): diffuse skylight only.
+        direct_sun = e_sun * (vec3<f32>(beam) + rim_glow + ms_col + lobe_col) * (CS_SUN_GAIN * mix(1.0, 1.10, low_sun) * mix(1.0, 0.18, storm_w));
     }
 
     // 4. Luminous physical sky-dome ambient with sculpted underside pockets, cool backlit `02` cores,
-    //    dusky slate-violet `08` twilight bodies, and sweeping brooding `06` storm shelves.
+    //    dusky slate-violet `08` twilight bodies, and smooth brooding `06` storm shelves.
     let up = smoothstep(0.0, 1.0, hc);
+    let up_amb_h = up * (1.0 - 0.80 * storm_w);
     let deep_cool = mix(vec3<f32>(0.88, 0.94, 1.11), vec3<f32>(0.90, 0.90, 1.09), low_sun);
     let cool_sh = mix(deep_cool, vec3<f32>(1.0), clamp(open_sky, 0.0, 1.0));
     let base_core = mix(1.0, mix(0.86, 0.84, low_sun), (1.0 - smoothstep(0.0, 0.34, hc)) * clamp(dp, 0.0, 1.0) * cu_w * (1.0 - night_w));
-    let sky_open = mix(mix(0.62, 0.60, low_sun), 1.16, open_sky) * base_core;
-    let upper_amb = mix(side_col, top_col, 0.28 + 0.72 * up) * sky_open * cool_sh;
-    let bot_w = (1.0 - smoothstep(0.0, 0.44, hc)) * mix(0.34, 0.70, lower_vis);
+    let sky_open = mix(mix(0.62, 0.60, low_sun), mix(1.16, 0.90, storm_w), open_sky) * base_core;
+    let upper_amb = mix(side_col, top_col, 0.28 + 0.72 * up_amb_h) * sky_open * cool_sh;
+    let bot_w_cu = (1.0 - smoothstep(0.0, 0.44, hc)) * mix(0.34, 0.70, lower_vis);
+    let bot_w = mix(bot_w_cu, 0.52 * (1.0 - 0.35 * smoothstep(0.15, 0.55, hc)), storm_w);
     let lower_amb = bot_col * mix(0.84, 1.16, lower_vis) * base_core * mix(vec3<f32>(0.95, 0.98, 1.05), cool_sh, 0.30 + 0.16 * low_sun);
     let ridge_lit = smoothstep(0.34, 0.88, cavity) * smoothstep(0.18, 0.78, lower_vis) * exp(-0.28 * tau);
     let under_lit = sun_under * (1.0 - smoothstep(0.0, 0.46, hc)) * ridge_lit * mix(1.05, 1.32, twi_low);
@@ -2786,19 +2790,18 @@ fn cs_scatter(
     let twi_shade_w = twi_low * smoothstep(0.16, 0.74, hc + 0.26 * (1.0 - exp(-0.52 * tau)));
     let twi_cool = mix(vec3<f32>(1.0), vec3<f32>(0.46, 0.48, 0.74), twi_shade_w * 0.86);
 
-    // Sweeping brooding coastal storm relief (`06-storm-dramatic`): deep charcoal-indigo storm rolls
-    // alternating smoothly with soft luminous pewter-silver troughs (zero blotches, zero holes).
-    let storm_w = smoothstep(6.0, 18.0, skyu.wet.z) * strat;
-    let st_open_f = clamp(0.42 * open_sky + 0.34 * lower_vis + 0.24 * cavity, 0.0, 1.0);
-    let st_core = smoothstep(0.58, 0.16, st_open_f) * smoothstep(0.24, 0.80, dp);
+    // Sweeping brooding coastal storm relief (`06-storm-dramatic`): smooth ~2.4x charcoal-slate to
+    // soft cool pewter-silver range (`06_storm_deck.jpg`, `06_storm_sf.jpg`; zero cliff, zero blowouts).
+    let st_open_f = clamp(0.40 * smoothstep(0.02, 0.28, open_sky) + 0.36 * lower_vis + 0.24 * cavity, 0.0, 1.0);
+    let st_core = (1.0 - smoothstep(0.14, 0.78, st_open_f)) * (0.45 + 0.55 * clamp(dp, 0.0, 1.0));
     let deck_relief = mix(
         1.0,
-        mix(mix(0.62, 0.42, storm_w), mix(1.18, 1.38, storm_w), smoothstep(0.12, 0.88, st_open_f)),
+        mix(mix(0.62, 0.58, storm_w), mix(1.18, 1.02, storm_w), smoothstep(0.10, 0.90, st_open_f)),
         strat,
     );
     let storm_grade = mix(
         vec3<f32>(1.0),
-        mix(vec3<f32>(0.96, 1.00, 1.08) * 1.04, vec3<f32>(0.70, 0.78, 0.98) * 0.56, st_core),
+        mix(vec3<f32>(0.90, 0.95, 1.03) * 0.96, vec3<f32>(0.72, 0.79, 0.94) * 0.66, st_core),
         storm_w,
     );
     var amb = (mix(upper_amb, lower_amb, bot_w) * cav_amb * deck_relief * back_grade * twi_cool * storm_grade + under_lit);
@@ -2893,20 +2896,21 @@ fn cs_air_shafts(eye: vec3<f32>, dir: vec3<f32>, l: vec3<f32>, mu: f32, travel: 
     }
     let occ_frac = occ_sum / max(w_tot, 1.0);
     let broken_w = smoothstep(0.05, 0.26, skyu.cloud0.z) * (1.0 - strat);
-    let el_w = smoothstep(0.015, 0.065, l.y) * mix(0.14, 1.0, smoothstep(0.52, 0.08, l.y));
+    let el_w = smoothstep(0.015, 0.065, l.y) * mix(0.14, 1.0, 1.0 - smoothstep(0.08, 0.52, l.y));
     let mu0 = max(mu, 0.0);
     let fwd2 = mu0 * mu0;
     let fwd4 = fwd2 * fwd2;
     // Unmistakable cool shadowed-air wedge carve-out behind backlit clouds (`02_backlit_rays_a.jpg`).
-    let sh_att = exp(-min(0.96, occ_frac * broken_w * el_w * (0.28 + 0.96 * fwd4) * mix(0.32, 1.55, low_sun)));
+    let sh_att = exp(-min(0.96, occ_frac * broken_w * el_w * (0.28 + 0.96 * fwd4) * mix(0.32, 1.85, low_sun)));
     var shaft_rgb = vec3<f32>(0.0);
-    if (mu > 0.28) {
-        let ph_raw = 0.82 * cl_hg(mu, 0.88) + 0.18 * cl_hg(mu, 0.50);
-        let ph = (ph_raw / (1.0 + 0.40 * ph_raw)) * smoothstep(0.28, 0.68, mu);
-        let aer = max(skyu.atmo3.y, 0.000065) * mix(0.68, 1.35, low_sun);
+    if (mu > 0.45) {
+        // Tight forward Mie crepuscular beam phase (drops broad `g = 0.50` cream fog veil so open sky stays crisp blue).
+        let ph_raw = cl_hg(mu, 0.90);
+        let ph = (ph_raw / (1.0 + 0.45 * ph_raw)) * smoothstep(0.45, 0.80, mu);
+        let aer = max(skyu.atmo3.y, 0.000065) * mix(0.68, 1.20, low_sun);
         let e_sh = cl_sun(max(eye.y + 350.0, 20.0)) * heavy * mix(vec3<f32>(1.0), vec3<f32>(1.18, 0.98, 0.66), low_sun);
-        let beam_cap = mix(0.050, 0.68, low_sun);
-        shaft_rgb = min(e_sh * (ph * el_w * broken_w * aer * lit_sum * mix(0.40, 2.25, low_sun)), e_sh * beam_cap);
+        let beam_cap = mix(0.040, 0.15, low_sun);
+        shaft_rgb = min(e_sh * (ph * el_w * broken_w * aer * lit_sum * mix(0.32, 0.65, low_sun)), e_sh * beam_cap);
     }
     return vec4<f32>(shaft_rgb, sh_att);
 }

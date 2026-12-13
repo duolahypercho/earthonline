@@ -1022,6 +1022,14 @@ fn resolve_fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
                 var dc2 = dc * (max(dl, 80.0 * lk_luma(c)) / max(dl, 1e-6));
                 let pk = max(max(dc2.r, dc2.g), dc2.b);
                 dc2 = mix(dc2, vec3<f32>(pk), 0.55 * (1.0 - smoothstep(0.3, 0.9, x)));
+                if (skyu.cirrus.z > 2.5 && su.y > 0.04) {
+                    // (`--cloud-sculpt`) Soft-cap unoccluded golden-hour sun disc peak HDR radiance
+                    // (~14 HDR units) so the disc renders crisp pure white with a tight optical rim
+                    // instead of blasting a 500px 6-mip bloom + halation ball (`08` twilight untouched).
+                    let disc_w = smoothstep(0.04, 0.16, su.y);
+                    let soft_pk = 14.0 * pk / max(14.0 + pk, 1e-6);
+                    dc2 = dc2 * mix(1.0, soft_pk / max(pk, 1e-6), disc_w);
+                }
                 c = c + select(dc2, vec3<f32>(0.0), dl <= 0.0) * limb * smoothstep(r + px, r - px, ang) * td;
             }
             if (vol_clouds && dl > 0.0) {
@@ -1040,14 +1048,16 @@ fn resolve_fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
                     }
                 }
                 let cs_on = skyu.cirrus.z > 2.5;
-                let corona_td = mix(raw_td * 0.40, max(sun_td, raw_td * 0.30), smoothstep(0.06, 0.006, ang)) * beam_vis;
+                let c_ang_w = select(smoothstep(0.06, 0.006, ang), 1.0 - smoothstep(0.006, 0.06, ang), cs_on);
+                let corona_td = mix(raw_td * 0.40, max(sun_td, raw_td * 0.30), c_ang_w) * beam_vis;
                 let rim_ang = max(ang - r * 0.85, 0.0);
                 // (`--cloud-sculpt`) Compact optical diffraction aureole so golden-hour and sunset
                 // sun discs radiate cleanly without flooding the surrounding sky or bloom pyramid.
-                let cs_hi_tame = select(1.0, mix(1.0, 0.38, smoothstep(0.05, 0.20, su.y)), cs_on);
+                let cs_hi_tame = select(1.0, mix(1.0, 0.24, smoothstep(0.05, 0.18, su.y)), cs_on);
                 let inner = exp(-rim_ang / select(0.0055, 0.0032, cs_on)) * select(0.075, 0.036 * cs_hi_tame, cs_on);
                 let mid = exp(-rim_ang / select(0.026, 0.0095, cs_on)) * select(0.0075, 0.0018 * cs_hi_tame, cs_on);
-                let outer = exp(-rim_ang / select(0.085, 0.024, cs_on)) * select(0.0011, 0.00010 * cs_hi_tame, cs_on) * smoothstep(select(0.22, 0.072, cs_on), select(0.08, 0.022, cs_on), ang);
+                let outer_fade = select(smoothstep(0.22, 0.08, ang), 1.0 - smoothstep(0.018, 0.062, ang), cs_on);
+                let outer = exp(-rim_ang / select(0.085, 0.022, cs_on)) * select(0.0011, 0.00008 * cs_hi_tame, cs_on) * outer_fade;
                 let sun_col = mix(tr / max(lk_luma(tr), 1e-4), vec3<f32>(1.0), select(0.35, 0.20, cs_on) * smoothstep(0.0, 0.18, su.y));
                 c = c + sun_col * dl * (inner + mid + outer) * corona_td * smoothstep(-0.012, 0.004, el_s);
             }

@@ -2048,16 +2048,19 @@ fn vol_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                 // ---- `--cloud-sculpt`: tightened surface-shell raymarch + 3D radiance cache ----
                 let cs_sig_max = skyu.cloud1.x * skyu.cloud0.w * CS_DENSITY * mix(1.0, 0.64, night_w * (1.0 - strat * 0.7));
                 let cs_max_steps = select(select(min(base_budget + 24, 112), (base_budget * 3) / 4 + 12, t0 > 16000.0), base_budget / 2 + 8, t0 > 34000.0);
-                // Continuous storm/fog stratus decks saturate cleanly in <= 28 steps (`fog_elevated_sweep`/`rain_street_walk`).
-                let cs_steps = select(select(cs_max_steps, min(cs_max_steps, 46), night_w > 0.5), min(cs_max_steps, 28), strat > 0.45);
-                let cs_strat_step = mix(1.0, 1.38, smoothstep(0.45, 0.85, strat));
+                // Give continuous storm/fog stratus decks clean march margin (`36` steps, `1.18x` hit step)
+                // so shallow-angle storm rays never step-out prematurely.
+                let cs_steps = select(select(cs_max_steps, min(cs_max_steps, 46), night_w > 0.5), min(cs_max_steps, 36), strat > 0.45);
+                let cs_strat_step = mix(1.0, 1.18, smoothstep(0.45, 0.85, strat));
                 // Luminous cool periwinkle-slate sky-bounce floor for backlit golden-hour cloud bellies
-                // (`02`, `07`): prevents crushed charcoal-black undersides while leaving storm (`strat=1`)
-                // and post-sunset twilight (`08`) dramatic and deep.
+                // (`02`, `07`): prevents crushed charcoal-black undersides while keeping storm (`strat=1`)
+                // grounded near muted pewter-slate ambient when seen from below.
                 let cs_back_gold = low_sun * smoothstep(-0.015, 0.06, skyu.atmo.y) * (1.0 - strat * 0.90) * (1.0 - night_w) * (0.35 + 0.65 * back_w);
                 let cs_bot_fill = mix(sk_amb, vc_side, 0.45) * vec3<f32>(0.88, 0.94, 1.14) * (0.28 * cs_back_gold);
-                let cs_vc_top = vc_top * mix(1.0, 1.06, day_hi * (1.0 - strat));
-                let cs_vc_side = vc_side * mix(1.0, 1.04, day_hi * (1.0 - strat));
+                let st_under = select(0.0, cs_storm, !above);
+                let st_amb_cap = vc_bot * vec3<f32>(0.88, 0.94, 1.06);
+                let cs_vc_top = mix(vc_top * mix(1.0, 1.06, day_hi * (1.0 - strat)), st_amb_cap, st_under * 0.65);
+                let cs_vc_side = mix(vc_side * mix(1.0, 1.04, day_hi * (1.0 - strat)), st_amb_cap, st_under * 0.45);
                 let cs_vc_bot = vc_bot + cs_bot_fill;
                 var col_held = vec3<f32>(-1.0);
                 for (var i = 0; i < cs_steps; i = i + 1) {
@@ -2490,7 +2493,7 @@ fn vol_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                         let st_hz = vec3<f32>(st_lum) * vec3<f32>(0.42, 0.48, 0.59) * mix(0.92, 0.64, smoothstep(0.02, 0.28, dir.y));
                         behind = mix(behind, st_hz, cs_storm);
                     }
-                    if (cl_cloud_sculpt_on() && atmo_on && skyu.atmo3.x < 0.5 && law_w < 0.01) {
+                    if (cl_cloud_sculpt_on() && atmo_on && skyu.atmo3.x < 0.5 && cs_storm < 0.001 && law_w < 0.01) {
                         // Elevated-path `[0, t_m]` aerial perspective: seamlessly matches `cl_defer` at
                         // `dir.y = 0` & far horizon while keeping mid-range backlit clouds (`02`, `07`)
                         // free of ghostly foreground beige washout.
@@ -2685,11 +2688,13 @@ fn vol_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         // single call site covering both open sky gaps AND below-base Bay/skyline sightlines.
         if (vc_on && cl_cloud_sculpt_on() && sky_on(bits, SKY_SHAFTS) && atmo_on && !above) {
             let travel_air = min(mix(26000.0, cs_march_tm, smoothstep(0.04, 0.35, cs_march_a)), dist);
-            let low_sun_sh = smoothstep(0.42, 0.04, skyu.atmo.y) * smoothstep(-0.08, 0.02, skyu.atmo.y);
+            let low_sun_sh = (1.0 - smoothstep(0.04, 0.42, skyu.atmo.y)) * smoothstep(-0.08, 0.02, skyu.atmo.y);
             let sh3 = cs_air_shafts(eye, dir, cl_l, cl_cs, travel_air, jit, heavy, low_sun_sh, strat);
             cl_sh_att = sh3.a;
             if (!cl_defer) {
-                L = L * sh3.a + cs_t_pre * sh3.rgb;
+                // Restrain foreground shaft veil in front of opaque backlit clouds (`02`) so dark
+                // slate-blue cores & silver-gold rims pop cleanly while open sky gaps carry full sunbeams.
+                L = L * sh3.a + cs_t_pre * sh3.rgb * (1.0 - 0.65 * cs_march_a);
             } else {
                 L = L * sh3.a + cs_t_pre * sh3.rgb * (1.0 - cl_a);
                 cl_rad = cl_rad * sh3.a + sh3.rgb * cl_a;
@@ -3129,9 +3134,9 @@ fn vol_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
         if (cl_cloud_sculpt_on() && cl_sh_att < 0.999) {
             // (`--cloud-sculpt`) Carve crisp cool cloud-shadow corridors through coastal aerial haze
-            // (`cl_sh_att` in `[0.38, 1.0]` from `cs_air_shafts()`) beside golden crepuscular sunbeams.
+            // (`cl_sh_att` in `[0.38, 1.0]` from `cs_air_shafts()`; strictly ascending smoothstep for MSL).
             let sh_w = clamp((1.0 - cl_sh_att) * 1.65, 0.0, 0.84);
-            let low_hz = smoothstep(0.32, 0.04, skyu.atmo.y);
+            let low_hz = 1.0 - smoothstep(0.04, 0.32, skyu.atmo.y);
             let hz_tint = mix(vec3<f32>(0.48, 0.58, 0.78), vec3<f32>(0.44, 0.52, 0.72), low_hz);
             ap = vec4<f32>(ap.rgb * mix(vec3<f32>(1.0), hz_tint, sh_w), ap.a);
         }
@@ -3195,10 +3200,11 @@ fn vol_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                 a = a * mix(vec3<f32>(1.0), sk_tint, vc_sky_shade);
             }
             if (cl_cloud_sculpt_on() && cl_sh_att < 0.999) {
-                // (`--cloud-sculpt`) Distinct cool slate-blue shadow corridors in sky dome carving
-                // radiating crepuscular sunbeam fans (`02`, `07`) out to 35 deg elevation (`cl_sh_att` in `[0.38, 1.0]`).
-                let sk_sh = clamp((1.0 - cl_sh_att) * 1.45, 0.0, 0.80) * smoothstep(0.58, 0.01, dir.y);
-                let sk_tint = mix(vec3<f32>(0.52, 0.62, 0.80), vec3<f32>(0.46, 0.54, 0.74), low_sk);
+                // (`--cloud-sculpt`) Crisp cool slate-blue shadow corridors in sky dome carving
+                // radiating crepuscular sunbeam fans (`02`, `07`; strictly ascending smoothstep for MSL).
+                let low_sk_cs = (1.0 - smoothstep(0.03, 0.28, skyu.atmo.y)) * smoothstep(-0.08, 0.01, skyu.atmo.y);
+                let sk_sh = clamp((1.0 - cl_sh_att) * 1.55, 0.0, 0.82) * (1.0 - smoothstep(0.01, 0.58, dir.y));
+                let sk_tint = mix(vec3<f32>(0.50, 0.60, 0.82), vec3<f32>(0.44, 0.54, 0.78), low_sk_cs);
                 a = a * mix(vec3<f32>(1.0), sk_tint, sk_sh);
             }
             if (cl_cloud_sculpt_on() && cs_storm > 0.001) {
