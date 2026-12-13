@@ -1859,7 +1859,7 @@ fn pr_aged_edge_sdf(pm: vec2<f32>, w_m: f32, h_m: f32, shape: u32) -> vec4<f32> 
 // gradient (zero extra neighbor loops!) + subtle 4.5 mm micro-prismatic sheeting cell grain.
 // Returns `vec4(crack_mask, crack_grad.x, crack_grad.y, micro_prism)`.
 fn pr_aged_crazing(pm: vec2<f32>, seed: vec4<f32>, fw: f32) -> vec4<f32> {
-    let ck = 1.0 - smoothstep(0.0024, 0.022, fw);
+    let ck = 1.0 - smoothstep(0.0032, 0.026, fw);
     if (ck <= 0.004) {
         return vec4<f32>(0.0);
     }
@@ -1986,8 +1986,13 @@ fn pr_aged_sign_front(
     let uv_grad = mix(0.24, 1.0, smoothstep(0.10, 0.98, sv)) * (0.42 + 0.58 * sun_face) * (0.38 + 0.62 * seed.x);
     let uv_var = 0.70 + 0.30 * st_noise(vec2<f32>(pm.x * 3.8 + seed.z * 9.0, pm.y * 5.2));
     let luma = dot((*s).albedo, vec3<f32>(0.2126, 0.7152, 0.0722));
-    let chroma_luma = max(luma, max((*s).albedo.r, max((*s).albedo.g, (*s).albedo.b)) * 0.55);
+    let c_hi = max((*s).albedo.r, max((*s).albedo.g, (*s).albedo.b));
+    let c_lo = min((*s).albedo.r, min((*s).albedo.g, (*s).albedo.b));
+    let chroma_luma = max(luma, c_hi * 0.55);
     let ink_guard = smoothstep(0.038, 0.135, chroma_luma);
+    // Identify bright white regulatory sheeting so rust drips & crazing stay translucent and
+    // never degrade dense black CA MUTCD lettering (while colored yellow/green/red/blue plates keep full strength).
+    let is_white_field = smoothstep(0.24, 0.44, luma) * (1.0 - smoothstep(0.08, 0.22, c_hi - c_lo));
     let chalk = clamp(uv_grad * uv_var * 0.74, 0.0, 0.86);
     let red_dom = smoothstep(0.05, 0.22, (*s).albedo.r - max((*s).albedo.g, (*s).albedo.b));
     let yel_dom = smoothstep(0.06, 0.20, min((*s).albedo.r, (*s).albedo.g) - (*s).albedo.b);
@@ -2026,15 +2031,20 @@ fn pr_aged_sign_front(
     let bolt_craze = clamp(max(br1.z, br2.z), 0.0, 1.0);
     let rust_n = st_noise(pm * 56.0 + seed.z * 7.0);
     let rust_col = mix(vec3<f32>(0.30, 0.098, 0.028), vec3<f32>(0.16, 0.048, 0.017), rust_n);
-    let rust_str = select(0.58, 0.84, paint_bolts);
-    alb = mix(alb, rust_col, rust * rust_str);
+    // Soften bolt-rust streak opacity (~30%) on bright white regulatory plates and keep black
+    // MUTCD typography razor-sharp underneath translucent downward iron-oxide drips.
+    let rust_white_k = mix(1.0, 0.70, is_white_field);
+    let rust_ink_k = mix(0.22, 1.0, ink_guard);
+    let rust_vis = rust * rust_white_k;
+    let rust_str = select(0.58, 0.84, paint_bolts) * rust_ink_k;
+    alb = mix(alb, rust_col, rust_vis * rust_str);
     if (paint_bolts) {
         alb = mix(alb, vec3<f32>(0.54, 0.53, 0.49), bolt_wash * 0.72);
         alb = mix(alb, mix(vec3<f32>(0.18, 0.17, 0.16), rust_col, seed.y * 0.65), bolt_head * 0.90);
     }
 
     // 4. Cellular retroreflective micro-crazing cracks + bolt-torque fractures (localized to sun-baked
-    //    upper zones, edge stress zones, and older instances — NEVER uniform across fresh signs).
+    //    upper zones, edge stress zones, and older instances — crisp at 4..12 m without muddying typography).
     let cz = pr_aged_crazing(pm, seed, fw);
     let craze_zone = clamp(
         (smoothstep(0.28, 0.95, sv) * 0.62 + (1.0 - smoothstep(0.01, 0.14, edge_m)) * 0.55)
@@ -2043,10 +2053,11 @@ fn pr_aged_sign_front(
         0.0,
         1.0,
     );
-    let craze = clamp(cz.x * craze_zone + bolt_craze * (0.45 + 0.55 * seed.x), 0.0, 1.0);
+    let craze_field_k = mix(1.0, 0.80, is_white_field);
+    let craze = clamp(cz.x * craze_zone * craze_field_k + bolt_craze * (0.48 + 0.52 * seed.x), 0.0, 1.0);
     // Dark hairline crevice on bright backgrounds; pale stressed-vinyl craze on dark saturated fields.
     let craze_col = mix(alb * 0.48 + vec3<f32>(0.08), alb * 0.62, smoothstep(0.08, 0.30, luma));
-    alb = mix(alb, craze_col, craze * 0.52 * (0.35 + 0.65 * ink_guard));
+    alb = mix(alb, craze_col, craze * 0.50 * (0.10 + 0.90 * ink_guard));
 
     // 5. Gravity-driven top-rim rain-drip soot (starts along true top border including diamond/octagon peaks)
     //    + occasional top-edge chalky bird-dropping smear on older signs.
@@ -2061,13 +2072,14 @@ fn pr_aged_sign_front(
     if (seed.w > 0.82) {
         let bx = mix(0.20, 0.80, fract(seed.z * 5.7 + 0.21)) * w_m;
         let dx_b = abs(pm.x - bx);
-        let bw = mix(0.014, 0.005, clamp(d_top / 0.075, 0.0, 1.0));
-        bird = (1.0 - smoothstep(bw * 0.4, bw * 1.25, dx_b)) * (1.0 - smoothstep(0.015, 0.078, d_top)) * (0.65 + 0.35 * keep);
-        alb = mix(alb, vec3<f32>(0.68, 0.67, 0.62), bird * 0.86);
+        let bw = mix(0.011, 0.004, clamp(d_top / 0.058, 0.0, 1.0));
+        bird = (1.0 - smoothstep(bw * 0.4, bw * 1.25, dx_b)) * (1.0 - smoothstep(0.012, 0.060, d_top)) * (0.65 + 0.35 * keep);
+        alb = mix(alb, vec3<f32>(0.68, 0.67, 0.62), bird * 0.76 * (0.25 + 0.75 * ink_guard));
     }
 
     // 6. Pedestrian reach-height urban history (< 3.0 m above sidewalk ONLY; never on overhead blades):
-    //    faded corner sticker / translucent torn-tape adhesive outline + lower scuffing.
+    //    lower-corner border sticker / translucent torn-tape adhesive outline + lower scuffing
+    //    (strictly tucked to corner margin and ink-guarded so regulatory lettering stays 100% legible).
     var sticker = 0.0;
     var tape_res = 0.0;
     var sticker_lip = 0.0;
@@ -2075,35 +2087,35 @@ fn pr_aged_sign_front(
     if (in_reach) {
         if (seed.w < 0.30) {
             let side_r = fract(seed.z * 7.3) > 0.5;
-            let sc_c = vec2<f32>(select(0.16, 0.84, side_r) * w_m, (0.14 + 0.14 * fract(seed.y * 5.1)) * h_m);
-            let ang = (fract(seed.x * 11.3) - 0.5) * 0.32;
+            let sc_c = vec2<f32>(select(0.11, 0.89, side_r) * w_m, (0.075 + 0.045 * fract(seed.y * 5.1)) * h_m);
+            let ang = (fract(seed.x * 11.3) - 0.5) * 0.30;
             let ca = cos(ang);
             let sa = sin(ang);
             let q = pm - sc_c;
             let qr = vec2<f32>(q.x * ca - q.y * sa, q.x * sa + q.y * ca);
-            let half_s = vec2<f32>(min(0.032, w_m * 0.10), min(0.020, h_m * 0.08));
+            let half_s = vec2<f32>(min(0.024, w_m * 0.075), min(0.014, h_m * 0.052));
             let sd = max(abs(qr.x) - half_s.x, abs(qr.y) - half_s.y);
             let st_n = st_noise(qr * 85.0 + seed.z * 11.0);
-            let is_tape_only = seed.w > 0.17;
+            let is_tape_only = seed.w > 0.17 || is_white_field > 0.45;
             if (is_tape_only) {
                 // Faded translucent tape/adhesive outline remnant (dust-trapped gummy perimeter).
-                let rim_t = smoothstep(-0.008, -0.001, sd) * (1.0 - smoothstep(0.0, 0.004 + fw * 0.5, sd));
+                let rim_t = smoothstep(-0.007, -0.001, sd) * (1.0 - smoothstep(0.0, 0.004 + fw * 0.5, sd));
                 let body_t = (1.0 - smoothstep(-0.002, 0.002 + fw * 0.5, sd)) * smoothstep(0.32, 0.78, st_n);
-                tape_res = clamp(rim_t * 0.85 + body_t * 0.42, 0.0, 1.0) * (0.55 + 0.45 * keep);
-                alb = mix(alb, alb * 0.78 + vec3<f32>(0.11, 0.105, 0.092), tape_res * 0.65);
+                tape_res = clamp(rim_t * 0.85 + body_t * 0.38, 0.0, 1.0) * (0.55 + 0.45 * keep);
+                alb = mix(alb, alb * 0.80 + vec3<f32>(0.10, 0.095, 0.085), tape_res * 0.56 * (0.15 + 0.85 * ink_guard));
             } else {
-                // Sun-bleached peeling corner sticker (restricted strictly outside center legend).
-                sticker = (1.0 - smoothstep(-0.002, 0.003 + fw * 0.5, sd)) * (0.55 + 0.45 * keep);
-                sticker_lip = smoothstep(-0.008, 0.002, sd) * (1.0 - smoothstep(0.002, 0.007, sd)) * keep;
+                // Sun-bleached peeling corner sticker (restricted strictly to lower corner margin).
+                sticker = (1.0 - smoothstep(-0.002, 0.003 + fw * 0.5, sd)) * (0.55 + 0.45 * keep) * (0.15 + 0.85 * ink_guard);
+                sticker_lip = smoothstep(-0.007, 0.002, sd) * (1.0 - smoothstep(0.002, 0.006, sd)) * keep * (0.15 + 0.85 * ink_guard);
                 let st_tint = select(vec3<f32>(0.62, 0.59, 0.52), vec3<f32>(0.54, 0.60, 0.62), fract(seed.z * 13.1) > 0.5);
-                alb = mix(alb, st_tint * (0.88 + 0.18 * st_n), sticker * 0.84);
+                alb = mix(alb, st_tint * (0.88 + 0.18 * st_n), sticker * 0.82);
                 alb = alb * (1.0 - 0.24 * sticker_lip);
             }
         }
         if (seed.x > 0.44 && sv < 0.36) {
             let sc_n = st_noise(vec2<f32>((pm.x + pm.y * 0.65) * 18.0 + seed.z * 17.0, (pm.y - pm.x * 0.35) * 44.0));
             scuff = smoothstep(0.60, 0.85, sc_n) * (1.0 - smoothstep(0.06, 0.34, sv)) * keep;
-            alb = mix(alb, alb * 0.78 + vec3<f32>(0.05), scuff * 0.38);
+            alb = mix(alb, alb * 0.78 + vec3<f32>(0.05), scuff * 0.36 * (0.15 + 0.85 * ink_guard));
         }
     }
 
@@ -2122,13 +2134,13 @@ fn pr_aged_sign_front(
     rough = mix(rough, mix(0.82, 0.90, en), edge_ox * 0.90);
     rough = mix(rough, 0.32, fresh_al * 0.82);
     rough = min(0.96, rough + 0.18 * salt_rim);
-    rough = mix(rough, mix(0.87, 0.95, rust_n), rust * 0.94);
+    rough = mix(rough, mix(0.87, 0.95, rust_n), rust_vis * 0.94);
     rough = mix(rough, 0.88, max(sticker, bird) * 0.90);
     if (paint_bolts) {
         rough = mix(rough, mix(0.46, 0.84, seed.y * 0.7), bolt_head * 0.88);
         rough = mix(rough, 0.72, bolt_wash * 0.80);
     }
-    rough = mix(rough, min(rough, 0.23), wet * 0.56 * (1.0 - clamp(max(rust, edge_ox) + craze * 0.6, 0.0, 1.0)));
+    rough = mix(rough, min(rough, 0.23), wet * 0.56 * (1.0 - clamp(max(rust_vis, edge_ox) + craze * 0.6, 0.0, 1.0)));
     rough = sqrt(min(rough * rough + min(0.42 * pr_dn, 0.16), 0.94));
 
     var metal = 0.04;
@@ -2137,7 +2149,7 @@ fn pr_aged_sign_front(
     if (paint_bolts) {
         metal = mix(metal, mix(0.56, 0.12, seed.y * 0.75), bolt_head);
     }
-    metal = metal * (1.0 - clamp(rust * 1.25 + grime * 0.8 + sticker + bird + craze * 0.7, 0.0, 1.0));
+    metal = metal * (1.0 - clamp(rust_vis * 1.25 + grime * 0.8 + sticker + bird + craze * 0.7, 0.0, 1.0));
 
     // 8. Tangent-space micro-bump normal relief:
     //    embossed aluminum border bead, peeling edge-chip lip, analytic Voronoi crazing crack
@@ -2149,8 +2161,8 @@ fn pr_aged_sign_front(
     let bead_d = (edge_m - 0.018) / 0.0055;
     let bead_slope = clamp(-bead_d, -1.0, 1.0) * exp(-bead_d * bead_d * 1.6) * 0.14 * has_emboss * keep;
     let peel_slope = (peel_lip * 0.24) + (sticker_lip * 0.16);
-    let pit_n = (st_noise(pm * 88.0 + seed.zz * 9.0) - 0.5) * (rust * 0.18 + edge_ox * 0.12) * keep;
-    let craze_bump = cz.yz * (craze_zone * 0.30);
+    let pit_n = (st_noise(pm * 88.0 + seed.zz * 9.0) - 0.5) * (rust_vis * 0.18 + edge_ox * 0.12) * keep;
+    let craze_bump = cz.yz * (craze_zone * craze_field_k * 0.28 * (0.20 + 0.80 * ink_guard));
     let grad_2d = edge_dir * (bead_slope + peel_slope)
         + craze_bump
         + vec2<f32>(oil_can + pit_n, oil_can * 0.6 - pit_n * 0.8);
@@ -2162,14 +2174,14 @@ fn pr_aged_sign_front(
     (*s).albedo = alb;
     (*s).rough = rough;
     (*s).metal = metal;
-    (*s).ao = (*s).ao * (1.0 - 0.24 * top_rim - 0.20 * select(0.0, bolt_head, paint_bolts) - 0.14 * rust * 0.5 - 0.18 * craze * 0.6);
+    (*s).ao = (*s).ao * (1.0 - 0.24 * top_rim - 0.20 * select(0.0, bolt_head, paint_bolts) - 0.14 * rust_vis * 0.5 - 0.18 * craze * 0.6);
 
     // 9. Night retroreflection attenuated inversely by wear, crazing, rust, chalk & grime
     //    (headlights & streetlamps reveal aged patches cleanly against glowing intact sheeting).
     let retro_viewer = paint_bolts && fa < 1.0 && (pr.mode.z & PR_F_RETRO_VIEWER) != 0u;
     if (skyu.night.x > 0.05 && !retro_viewer) {
         let wear_tot = clamp(
-            edge_ox * 0.95 + rust * 1.15 + grime * 0.82 + chalk * 0.54 + craze * 0.86
+            edge_ox * 0.95 + rust_vis * 1.15 + grime * 0.82 + chalk * 0.54 + craze * 0.86
                 + max(sticker, bird) * 0.95 + tape_res * 0.55 + scuff * 0.45,
             0.0,
             1.0,

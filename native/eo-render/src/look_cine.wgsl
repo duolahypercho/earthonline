@@ -102,8 +102,9 @@ fn cn_rcas(p: vec2<i32>, c: vec3<f32>, e: f32) -> vec3<f32> {
 // ---------------------------------------------------------------------------
 
 /// Color-temperature-aware cylindrical anti-reflective coating tint along a horizontal
-/// anamorphic streak (`wing` in 0..1 from core to tip): cool cobalt-cyan on neutral/cool
-/// highlights, warm amber-gold on sodium/incandescent practicals, ruby-crimson on red neon.
+/// anamorphic streak (`wing` in 0..1 from inner ribbon to outer tip): rich optical cobalt-cyan
+/// on cool/neutral/3000K LED highlights, warm amber-gold on 2700K historic & sodium practicals,
+/// and ruby-crimson on red neon / taillights, avoiding complementary cool/warm grey cancellation.
 fn ana_streak_tint(col: vec3<f32>, wing: f32) -> vec3<f32> {
     let lw = vec3<f32>(0.2126, 0.7152, 0.0722);
     let c = max(col, vec3<f32>(0.0));
@@ -111,12 +112,11 @@ fn ana_streak_tint(col: vec3<f32>, wing: f32) -> vec3<f32> {
     let ch = min(c / y, vec3<f32>(4.0));
     let sum = max(ch.r + ch.g + ch.b, 1e-4);
     let warmth = clamp((ch.r - ch.b) / sum, -1.0, 1.0);
-    let warm_w = smoothstep(0.08, 0.34, warmth);
+    let warm_w = smoothstep(0.20, 0.26, warmth);
     let crimson_w = smoothstep(0.32, 0.72, (ch.r - max(ch.g, ch.b)) / max(ch.r, 1e-4));
     let wing_base = mix(ANA_TINT_COOL, ANA_TINT_WARM, warm_w);
-    let wing_col = mix(wing_base, ANA_TINT_CRIMSON, crimson_w * 0.88);
-    let core = mix(ch, vec3<f32>(1.0), 0.22);
-    return mix(core, wing_col, 0.36 + 0.54 * clamp(wing, 0.0, 1.0));
+    let wing_col = mix(wing_base, ANA_TINT_CRIMSON, crimson_w * 0.90);
+    return mix(ch, wing_col, 0.78 + 0.20 * clamp(wing, 0.0, 1.0));
 }
 
 /// Restrained coated-prime vertical-oval anamorphic ghost (`ANA_GHOST_OVAL` aspect) with
@@ -179,7 +179,9 @@ fn ana_screen_streak(uv: vec2<f32>, dims: vec2<f32>, b_center: vec4<f32>) -> vec
     let night_w = clamp(max(skyu.night.x, skyu.night.z), 0.0, 1.0);
     let gain = mix(ANA_SCREEN_STREAK_GAIN.y, ANA_SCREEN_STREAK_GAIN.x, night_w);
     let s = acc * (0.256358 * gain);
-    let out = s / (vec3<f32>(1.0) + s / ANA_SCREEN_STREAK_CAP);
+    let max_c = max(s.r, max(s.g, s.b));
+    let sc = select(1.0, ANA_SCREEN_STREAK_CAP / (ANA_SCREEN_STREAK_CAP + max_c), max_c > 1e-6);
+    let out = s * sc;
     return select(out, vec3<f32>(0.0), any(out != out));
 }
 

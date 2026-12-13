@@ -808,8 +808,19 @@ pub fn material_table(mt: &MaterialTable, kit_means: &[[f32; 3]], layers: &[Laye
         v[i * MAT_VEC4 + 1] = [ma[0], ma[1], ma[2], (c.mode | c.drive << 4) as f32];
         // (A scaled finish is dressed stone at a larger course, not a larger rough
         // block: its relief keeps the scan's height, so its slopes ease by the scale.)
-        v[i * MAT_VEC4 + 2] = [mb[0], mb[1], mb[2], c.normal / rep.sqrt()];
-        v[i * MAT_VEC4 + 3] = [c.pom_m, c.grime, c.contrast * contrast, lb.map(|l| 1.0 / (layers[l as usize].size_m[0] * rep)).unwrap_or(0.0)];
+        // Under `--ferry-architecture`, the Ferry Building's scaled Colusa sandstone
+        // (`limestone-ashlar*3.300~...`, `rep > 2.5`) is smooth dressed architectural
+        // ashlar with fine hairline joints rather than rough rock-faced quarry blocks.
+        let dressed_ferry_stone = base == "limestone-ashlar"
+            && rep > 2.5
+            && eo_landmarks::features::ferry_architecture();
+        let (eff_normal, eff_pom, eff_grime) = if dressed_ferry_stone {
+            ((c.normal / rep.sqrt()) * 0.42, 0.002_f32, 0.16_f32)
+        } else {
+            (c.normal / rep.sqrt(), c.pom_m, c.grime)
+        };
+        v[i * MAT_VEC4 + 2] = [mb[0], mb[1], mb[2], eff_normal];
+        v[i * MAT_VEC4 + 3] = [eff_pom, eff_grime, c.contrast * contrast, lb.map(|l| 1.0 / (layers[l as usize].size_m[0] * rep)).unwrap_or(0.0)];
         mapped += 1;
     }
     (v, mapped)
@@ -1867,6 +1878,8 @@ mod tests {
             ("structure:transit:shelter-roof:metal", "blue_metal_plate", MODE_PAINTED),
             ("structure:transit:bench-wood:wood", "Planks010", MODE_DETAIL),
             ("structure:transit:stop-sign:metal", "blue_metal_plate", MODE_PAINTED),
+            ("landmark:waterfront-agriculture-bldg:facade:brick", "red_bricks_04", MODE_DETAIL),
+            ("landmark:waterfront-agriculture-bldg:roof:precast", "concrete_wall_008", MODE_DETAIL),
         ] {
             let c = structure_class(key).unwrap_or_else(|| panic!("missing 4K CC0 class for {key}"));
             assert_eq!(c.a, want_set, "{key}");
@@ -1882,5 +1895,28 @@ mod tests {
             let c = kit_class(kit).unwrap_or_else(|| panic!("missing kit_class for {kit}"));
             assert!(layer_of(c.a).is_some(), "{kit}: layer_of({}) missing", c.a);
         }
+        // Dressed Colusa sandstone calibration applies ONLY to Ferry Building's scaled ashlar
+        // (`rep > 2.5`) when `--ferry-architecture` is enabled; standard `limestone-ashlar`
+        // and `--no-ferry-architecture` keep exact baseline normal/POM/grime.
+        let mut mt = MaterialTable::new();
+        let mut kit_m = crate::authored::GpuMaterial::vertex_colour();
+        kit_m.flags = F_TEXTURED;
+        kit_m.layer = 0;
+        let idx_ferry = mt.named("limestone-ashlar*3.300~0.240", kit_m) as usize;
+        let idx_std = mt.named("limestone-ashlar", kit_m) as usize;
+        let kit_means = vec![[0.55f32, 0.50, 0.42]];
+        let infos = vec![LayerInfo { mean_rgb: [0.5; 3], mean_rough: 0.8, mean_ao: 0.9, mean_height: 0.5, size_m: [2.0, 2.0] }; material_layers()];
+
+        eo_landmarks::features::set_ferry_architecture(false);
+        let (off_t, _) = material_table(&mt, &kit_means, &infos);
+        eo_landmarks::features::set_ferry_architecture(true);
+        let (on_t, _) = material_table(&mt, &kit_means, &infos);
+        eo_landmarks::features::set_ferry_architecture(false);
+
+        assert!(on_t[idx_ferry * MAT_VEC4 + 2][3] < off_t[idx_ferry * MAT_VEC4 + 2][3] * 0.5, "dressed sandstone normal should ease under --ferry-architecture");
+        assert!((on_t[idx_ferry * MAT_VEC4 + 3][0] - 0.002).abs() < 1e-6, "dressed sandstone POM should ease to 2 mm");
+        assert!((on_t[idx_ferry * MAT_VEC4 + 3][1] - 0.16).abs() < 1e-6, "dressed sandstone grime should ease to 0.16");
+        assert_eq!(on_t[idx_std * MAT_VEC4 + 2], off_t[idx_std * MAT_VEC4 + 2], "unrelated limestone-ashlar buildings must remain unchanged");
+        assert_eq!(on_t[idx_std * MAT_VEC4 + 3], off_t[idx_std * MAT_VEC4 + 3], "unrelated limestone-ashlar POM/grime must remain unchanged");
     }
 }

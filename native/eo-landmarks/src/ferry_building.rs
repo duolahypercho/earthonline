@@ -275,12 +275,12 @@ pub fn detail_stone_kit() -> &'static str {
     K.get_or_init(|| format!("{}*{:.3}~{:.3}", spec().stone.kit, spec().detail.ashlar_scale(), spec().detail.ashlar_contrast))
 }
 
-/// (`--ferry-architecture`) Dressed Colusa sandstone ashlar with stronger 4K stone grain &
-/// mortar-course variation (0.42 contrast at the exact 0.6 m course repeat, keeping dressed
-/// Beaux-Arts ashlar crisp without noisy quarry roughness).
+/// (`--ferry-architecture`) Smooth dressed Colusa sandstone ashlar at the exact 0.6 m course
+/// repeat (`~0.240` contrast; paired with dressed normal/POM calibration in `eo-render/src/cc0.rs`
+/// so ashlar coursing reads crisp and architectural rather than rough rock-faced quarry blocks).
 pub fn arch_v2_stone_kit() -> &'static str {
     static K: OnceLock<String> = OnceLock::new();
-    K.get_or_init(|| format!("{}*{:.3}~0.420", spec().stone.kit, spec().detail.ashlar_scale()))
+    K.get_or_init(|| format!("{}*{:.3}~0.240", spec().stone.kit, spec().detail.ashlar_scale()))
 }
 
 /// The smooth painted off-white clock tower shaft finish with the detail pass.
@@ -868,14 +868,15 @@ impl B {
         let kick = (o.sill + if self.arch_v2 { 0.52 } else { 0.45 }).min(o.spring - 0.4);
         let transom = (o.sill + 2.6).min(o.spring);
         // (`--ferry-architecture`) Per-bay marketplace merchant color temperature & interior depth:
-        // bakery gold, café espresso amber, bright market ivory, wine/specialty warm bronze.
+        // bakery gold, café espresso amber, bright market ivory, wine/specialty warm bronze — lifted
+        // gently so deep shadowed arcade stalls read warmly inhabited rather than dark caves.
         let bay_base = if self.arch_v2 {
             let pick = (h01(c[0], c[2], 911) * 4.0).floor() as usize % 4;
             let palette: [Rgb; 4] = [
-                [0.245, 0.165, 0.072],
-                [0.195, 0.125, 0.058],
-                [0.265, 0.215, 0.132],
-                [0.185, 0.108, 0.062],
+                [0.360, 0.248, 0.118],
+                [0.295, 0.195, 0.098],
+                [0.395, 0.322, 0.205],
+                [0.285, 0.172, 0.102],
             ];
             mul(palette[pick], k)
         } else {
@@ -973,6 +974,76 @@ impl B {
             let sign_tone = 0.72 + 0.24 * h01(c[0], c[2], 641);
             self.wbox(F::Frame, w, [o.l() + 0.06, o.rt() - 0.06], [transom, fascia_top], [d - 0.02, d + 0.06], false, true, sign_tone);
             self.wbox(F::Frame, w, [o.l(), o.rt()], [transom - 0.04, transom + 0.04], [d + 0.02, d + 0.11], false, true, 0.95);
+        }
+    }
+
+    /// (`--ferry-architecture`, `sheet_01` frame `03`) Warm travertine & sunlit Great Nave
+    /// marketplace concourse seen through the three grand central pavilion entrance portals,
+    /// framed by brushed-aluminum/satin-pewter triple glass entrance doors, push-bars & transoms.
+    fn central_portal_entry(&mut self, w: &Wall, o: &Op, d: f64) {
+        let want = self.wn(w, 1.0);
+        let wt = self.wt(w, 1.0);
+        let c = self.p(w, o.s, o.spring, 0.0);
+        let door_top = (o.sill + 2.68).min(o.spring - 0.45);
+        let head_top = (o.sill + 3.86).min(o.spring);
+        // Four-bay triple-door + sidelight rhythm matching `sheet_01` frame `03`.
+        let cols = [o.l(), o.l() + o.w * 0.22, o.s, o.rt() - o.w * 0.22, o.rt()];
+        let pane_nrm = |i: i64| -> V3 {
+            let tx = (h01(c[0], c[2], 941 + 7 * i) - 0.5) * 0.028;
+            let ty = (h01(c[0], c[2], 977 + 11 * i) - 0.5) * 0.028 + 0.012;
+            let nx = want[0] + wt[0] * tx;
+            let ny = want[1] + ty;
+            let nz = want[2] + wt[2] * tx;
+            let l = (nx * nx + ny * ny + nz * nz).sqrt().max(1e-9);
+            [nx / l, ny / l, nz / l]
+        };
+        let mut quads: Vec<([V3; 4], Rgb, V3)> = Vec::new();
+        let mut idx = 0i64;
+        // Multi-zone warm lit travertine concourse: tiled floor bounce -> sunlit/lit Great Nave hall -> warm upper clerestory glow.
+        let zones: [(f64, f64, Rgb); 3] = [
+            (o.sill + 0.24, o.sill + 1.15, [0.36, 0.29, 0.21]),
+            (o.sill + 1.15, door_top, [0.56, 0.46, 0.32]),
+            (door_top, head_top, [0.49, 0.41, 0.30]),
+        ];
+        for (zi, (y0, y1, zcol)) in zones.into_iter().enumerate() {
+            if y1 <= y0 + 0.08 {
+                continue;
+            }
+            for (ci, cc) in cols.windows(2).enumerate() {
+                // Brighter warm central concourse passage in the 2 inner door bays, deeper travertine pier shadow on outer sidelights.
+                let bay_k = if ci == 1 || ci == 2 { 1.14 } else { 0.84 };
+                let var = 0.93 + 0.14 * h01(c[0], c[2], 503 + 13 * idx + zi as i64);
+                let col = mul(zcol, bay_k * var);
+                let q = [self.p(w, cc[0], y0, d), self.p(w, cc[1], y0, d), self.p(w, cc[1], y1, d), self.p(w, cc[0], y1, d)];
+                quads.push((q, col, pane_nrm(idx)));
+                idx += 1;
+            }
+        }
+        let m = self.mesh(F::Shop);
+        for (q, col, nrm) in quads {
+            let gn = cross(sub(q[1], q[0]), sub(q[3], q[0]));
+            let col = sky(col, want);
+            if dot(gn, want) >= 0.0 {
+                m.quad_n(q[0], q[1], q[2], q[3], col, nrm);
+            } else {
+                m.quad_n(q[3], q[2], q[1], q[0], col, nrm);
+            }
+        }
+        // Brushed aluminum / satin-bronze perimeter jambs, vertical door stiles, transom bar & push rails (`sheet_01` frame `03`).
+        let alum_tone = 0.72; // over F::Sash `[0.85, 0.83, 0.77]` -> crisp satin brushed aluminum-pewter
+        self.wbox(F::Sash, w, [o.l(), o.rt()], [o.sill, o.sill + 0.24], [d, d + 0.08], false, false, alum_tone * 0.86);
+        self.wbox(F::Sash, w, [o.l(), o.rt()], [door_top - 0.06, door_top + 0.06], [d, d + 0.10], false, true, alum_tone);
+        self.wbox(F::Sash, w, [o.l(), o.rt()], [head_top - 0.06, head_top + 0.04], [d, d + 0.10], false, true, alum_tone);
+        for &sx in &cols {
+            let sw = if (sx - o.l()).abs() < 1e-3 || (sx - o.rt()).abs() < 1e-3 { 0.065 } else { 0.048 };
+            self.wbox(F::Sash, w, [sx - sw, sx + sw], [o.sill, head_top], [d, d + 0.09], false, false, alum_tone);
+        }
+        // Horizontal brushed-metal crash/push bars across the central double glass doors.
+        self.wbox(F::Sash, w, [cols[1] + 0.08, cols[2] - 0.08], [1.02, 1.07], [d + 0.06, d + 0.12], false, true, 0.92);
+        self.wbox(F::Sash, w, [cols[2] + 0.08, cols[3] - 0.08], [1.02, 1.07], [d + 0.06, d + 0.12], false, true, 0.92);
+        // Smooth dressed vestibule reveal trim above the upper transom when `head_top < o.spring`.
+        if o.spring > head_top + 0.05 {
+            self.wbox(F::Trim, w, [o.l(), o.rt()], [head_top, o.spring], [d - 0.02, d + 0.06], false, true, 0.86);
         }
     }
 
@@ -1911,37 +1982,63 @@ pub fn build_stitched(
             ops.extend_from_slice(&upper_side);
             b.panel_bands(F::Stone, &w, [0.0, w.len], [foot, pc1], &[scy], 0.0, &ops, 1.0);
             for (idx, o) in ground_main.iter().enumerate() {
-                b.opening(&w, o, wall_t + 2.8, Back::Shop, 0.0, false, false);
+                // Deep recessed central pavilion vestibule with warm lit Marketplace Great Nave concourse
+                // behind brushed-aluminum triple glass doors (never a black cave in `card7a`).
+                let portal_depth = wall_t + 2.8;
+                let at_rev = b.mark(F::Stone);
+                b.reveal(F::Stone, &w, o, 0.0, -portal_depth, false, 0.84);
+                if let Some(deep) = b.rl.as_ref().map(|r| r.reveal_deep_tone) {
+                    let rref = b.wref(&w);
+                    b.shade_from(F::Stone, at_rev, &move |p| 1.0 - (1.0 - deep) * 0.45 * smooth(-rref.d(p) / portal_depth));
+                }
+                b.central_portal_entry(&w, o, -portal_depth);
+                // Paved vestibule floor continuing scored promenade slabs flush to the entrance doors.
+                {
+                    let q = [b.p(&w, o.l(), 0.02, 0.0), b.p(&w, o.rt(), 0.02, 0.0), b.p(&w, o.rt(), 0.02, -portal_depth), b.p(&w, o.l(), 0.02, -portal_depth)];
+                    let vmax = q.iter().map(|pt| b.f.local([pt[0], pt[2]])[1]).fold(f64::NEG_INFINITY, f64::max);
+                    let anchor_v = (vmax / floor_strip_w).ceil() * floor_strip_w;
+                    let col = b.tone(F::Floor);
+                    let before = b.mesh(F::Floor).positions.len() / 3;
+                    quad(b.mesh(F::Floor), q[0], q[1], q[2], q[3], col, [0.0, 1.0, 0.0]);
+                    let after = b.mesh(F::Floor).positions.len() / 3;
+                    for vi in before..after {
+                        let vx = b.mesh(F::Floor).positions[3 * vi];
+                        let vz = b.mesh(F::Floor).positions[3 * vi + 2];
+                        let v_loc = b.f.local([vx, vz])[1];
+                        floor_tags.push(tag_for_kd(sf_scoring_pitch_m + (anchor_v - v_loc)));
+                    }
+                }
                 // Recessed stone portal architrave lintel & cornice beam over each central entrance.
                 b.wbox(F::Trim, &w, [o.l() - 0.25, o.rt() + 0.25], [o.spring, o.spring + 0.38], [0.0, 0.22], false, true, 1.0);
-                // (`sheet_01` frame `03` & `Ferry_Building_1_2024-02-29.jpeg`): authentic 3D dark-bronze
-                // individual raised sans-serif lettering `MARKETPLACE AND FERRIES` mounted on a thin
-                // horizontal dark-bronze rail bar across the smooth cream sandstone frieze beam inside
-                // the central entrance portal (`idx == 1`), directly above the glazed doors.
+                // (`sheet_01` frame `03` & `Ferry_Building_1_2024-02-29.jpeg`): slender, razor-crisp 3D
+                // dark-bronze individual raised sans-serif lettering `MARKETPLACE AND FERRIES` mounted on
+                // a thin horizontal dark-bronze rail bar across the smooth dressed cream sandstone lintel
+                // inside the central entrance portal (`idx == 1`), clear from both head-on & oblique angles.
                 if idx == 1 {
-                    let fascia_d = -1.38;
-                    b.wbox(F::Stone, &w, [o.l() + 0.02, o.rt() - 0.02], [3.86, o.spring], [fascia_d - 0.26, fascia_d], false, true, 0.92);
-                    let rail_l = o.l() + 0.34;
-                    let rail_r = o.rt() - 0.34;
-                    b.wbox(F::Frame, &w, [rail_l, rail_r], [4.26, 4.30], [fascia_d, fascia_d + 0.06], false, true, 0.72);
+                    let fascia_d = -1.18;
+                    b.wbox(F::Trim, &w, [o.l() + 0.02, o.rt() - 0.02], [3.86, o.spring], [fascia_d - 0.24, fascia_d], false, true, 0.96);
+                    let rail_l = o.l() + 0.32;
+                    let rail_r = o.rt() - 0.32;
+                    b.wbox(F::Frame, &w, [rail_l, rail_r], [4.28, 4.302], [fascia_d, fascia_d + 0.024], false, true, 0.72);
                     let up_n = b.wn(&w, 1.0);
-                    let bronze_c: Rgb = [0.055, 0.050, 0.045];
-                    let text_d = fascia_d + 0.085;
+                    let bronze_c: Rgb = [0.048, 0.044, 0.040];
+                    let text_d = fascia_d + 0.032;
                     let run_w = rail_r - rail_l - 0.16;
-                    // Proportions: `MARKETPLACE` (11 chars) + small `AND` (3 chars) + `FERRIES` (7 chars).
-                    let tokens: [(&str, f64); 3] = [("MARKETPLACE", 1.0), ("AND", 0.64), ("FERRIES", 1.0)];
-                    let total_units: f64 = 11.0 + 0.9 + 3.0 * 0.72 + 0.9 + 7.0;
+                    // Proportions: `MARKETPLACE` (11 chars) + generous gap + small `AND` (3 chars) + gap + `FERRIES` (7 chars).
+                    let tokens: [(&str, f64); 3] = [("MARKETPLACE", 1.0), ("AND", 0.60), ("FERRIES", 1.0)];
+                    let gap_u = 1.45;
+                    let total_units: f64 = 11.0 + gap_u + 3.0 * 0.72 + gap_u + 7.0;
                     let unit_w = run_w / total_units;
                     let mut cur_s = rail_l + 0.08;
                     for (t_idx, (word, h_scale)) in tokens.iter().enumerate() {
                         if t_idx > 0 {
-                            cur_s += unit_w * 0.9;
+                            cur_s += unit_w * gap_u;
                         }
                         let ch_step = unit_w * if *h_scale < 0.8 { 0.72 } else { 1.0 };
-                        let lw = ch_step * 0.74;
-                        let lh = 0.33 * h_scale;
-                        let st = (lw * 0.19).clamp(0.022, 0.036);
-                        let y0 = 4.29;
+                        let lw = ch_step * 0.68;
+                        let lh = 0.31 * h_scale;
+                        let st = (lw * 0.13).clamp(0.015, 0.022);
+                        let y0 = 4.302;
                         for ch in word.chars() {
                             let x0 = cur_s + (ch_step - lw) * 0.5;
                             let strokes: &[[f64; 4]] = match ch {
@@ -1964,7 +2061,7 @@ pub fn build_stitched(
                             for &[ax, ay, bx, by] in strokes {
                                 let pa = b.p(&w, x0 + ax * lw, y0 + ay * lh, text_d);
                                 let pb = b.p(&w, x0 + bx * lw, y0 + by * lh, text_d);
-                                b.mesh(F::Frame).beam_up(pa, pb, st, 0.045, bronze_c, Some(up_n));
+                                b.mesh(F::Frame).beam_up(pa, pb, st, 0.018, bronze_c, Some(up_n));
                             }
                             cur_s += ch_step;
                         }
@@ -3520,8 +3617,40 @@ pub fn arcade_lights(base_y: f64) -> Vec<crate::LandmarkLight> {
     out
 }
 
+/// (`--ferry-architecture`) Warm interior vestibule ceiling downlights centered inside the
+/// three grand central pavilion entrance portals so the travertine concourse & glazed entrance
+/// doors glow warmly at night without needing an opaque black daytime backing quad.
+pub fn portal_lights(base_y: f64) -> Vec<crate::LandmarkLight> {
+    if !crate::features::ferry_architecture() {
+        return Vec::new();
+    }
+    let sp = spec();
+    let inf = &sp.inferred;
+    let ap = arcade_plan(base_y);
+    let s = eo_data::groundscale::scale();
+    let pav: Vec<[f64; 2]> = sp.record.pavilion.iter().map(|p| ap.frame.local([p[0] * s, p[1] * s])).collect();
+    let pd = pav[1][1].max(pav[2][1]);
+    let mid_pav = 0.5 * (ap.pu0 + ap.pu1);
+    let pp = inf.pavilion_arch_pitch_m;
+    let colour = crate::lights::unit_luminance(0xffcf8c);
+    [mid_pav - pp, mid_pav, mid_pav + pp]
+        .into_iter()
+        .map(|cx| {
+            crate::lights::light(
+                ap.frame.at(cx, pd - 1.9, 4.75),
+                ap.frame.at(cx, pd - 1.9, 0.02),
+                colour,
+                680.0,
+                13.5,
+                74.0_f64.to_radians(),
+                0.45,
+            )
+        })
+        .collect()
+}
+
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -3559,7 +3688,7 @@ mod tests {
     }
 
     /// The passes' switches are process-wide: the tests that flip them take turns.
-    static PASSES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    pub(crate) static PASSES: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[test]
     fn the_relief_pass_splits_the_glazing_into_lights_within_the_budget() {
@@ -3862,8 +3991,11 @@ mod tests {
 
         crate::features::set_ferry_architecture(true);
         let arch = build(&|_, _| 3.0);
+        let arch_portal_lights = portal_lights(3.0);
         crate::features::set_ferry_architecture(false);
         let base_b = build(&|_, _| 3.0);
+        assert!(portal_lights(3.0).is_empty(), "baseline must emit zero central portal lights");
+        assert_eq!(arch_portal_lights.len(), 3, "expected 3 central pavilion vestibule downlights");
 
         assert_eq!(base_a.triangles, base_b.triangles, "kill switch must restore exact baseline triangles");
         assert_eq!(base_a.parts.iter().find(|p| p.key == "stone").unwrap().kit, Some(detail_stone_kit()));
