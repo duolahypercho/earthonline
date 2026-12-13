@@ -862,6 +862,13 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
     let compact_cache = features.radiance_cache && !features.rt_gi && !features.path_trace && !features.pt_restir_di;
     features.cache_precision = (compact_cache && crate::last_switch("cache-precision").unwrap_or(false)) || features.path_trace;
     features.cache_visibility = compact_cache && crate::last_switch("cache-visibility").unwrap_or(false);
+    // (`--light-field`) the one indirect-light path stands on the traced gather and the world cache
+    // (quality.rs `apply_light_field` asks for both); the path tracer, a reference, takes the
+    // gather's place and keeps its own composite, so the light field is off beside it.
+    features.light_field = args.look.light_field && features.rt_gi && features.radiance_cache && !features.path_trace;
+    if args.look.light_field && !features.light_field {
+        eprintln!("light-field: off: needs inline ray queries, --rt-gi and --radiance-cache, and no --path-trace; the play look's indirect light as before");
+    }
     // (`--contact-visibility`) live only where its traced pass can be made (eo-render
     // rt_contact.rs): over a traced scene on a device with ray queries (the play look's traced
     // reflections make one). Elsewhere off, the frame as before, so the sidecar reports what ran.

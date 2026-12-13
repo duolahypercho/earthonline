@@ -726,6 +726,7 @@ fn optics_json(look: &eo_render::look::LookOptions, rt_live: bool, photo_dof: Op
             "scene_tonemap": f.scene_tonemap,
             "radiance_cache": f.radiance_cache,
             "dynamic_lighting": f.dynamic_lighting && f.radiance_cache,
+            "light_field": f.light_field, // (`--light-field`: live only with ray queries, the gather and the cache, models.rs)
             "global_patina": f.global_patina,
         },
     })
@@ -2689,6 +2690,7 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
     out["smooth_curb_step"] = serde_json::json!(crate::smooth_curb_step()); // smooth angled pedestrian curb traversal (`--smooth-curb-step`)
     out["sidewalk_blend"] = serde_json::json!(eo_street::options::sidewalk_blend()); // walkable sidewalk-to-ground blending (`--sidewalk-blend`)
     out["dynamic_lighting"] = serde_json::json!(args.look.dynamic_lighting);
+    out["light_field"] = serde_json::json!(eo_render::look::shader_features().light_field);
     out["enclosed_light"] = serde_json::json!(crate::last_switch("enclosed-light").unwrap_or(false));
     // (the critic-gated lighting switches, eo-ui light_switches: a tier, the play look or a preset can turn
     // them on, so each as the shaders were compiled with it, not as the line alone named it)

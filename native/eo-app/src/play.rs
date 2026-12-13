@@ -1629,6 +1629,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             // the underwater light and effects (eo-render water.rs reads them)
             "--dynamic-lighting" | "--no-dynamic-lighting" | "--cluster-geometry" | "--no-cluster-geometry" => {}
             "--virtual-geometry" | "--no-virtual-geometry" | "--shared-geometry" | "--no-shared-geometry" => {}
+            "--light-field" | "--no-light-field" => {} // quality.rs `apply_light_field`
             "--cluster-cache" | "--no-cluster-cache" | "--cluster-view" | "--no-cluster-view" => {}
             "--light-samples" | "--no-light-samples" => {}
             "--enclosed-light" | "--no-enclosed-light" => {}
@@ -1738,6 +1739,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
         }
     }
     crate::quality::apply_dynamic_lighting(raw, &mut a);
+    crate::quality::apply_light_field(raw, &mut a);
     if let Some(name) = &o.dive {
         anyhow::ensure!(crate::ocean_habitat::STARTS.iter().any(|s| s.0 == name), "unknown swim site {name}; choose bay, black-point, pacific, channel, east-bay, south-bay, shelf, reef or kelp");
         anyhow::ensure!(a.look.ocean_life && a.look.water, "playable dive sites require --underwater-habitats and water");

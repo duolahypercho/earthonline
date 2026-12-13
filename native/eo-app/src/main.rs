@@ -1723,6 +1723,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             s if s == eo_render::water::SEA_EASE_SWITCH => {} // read by its crate (a new sea plan eased in)
             "--dynamic-lighting" | "--no-dynamic-lighting" | "--cluster-geometry" | "--no-cluster-geometry" => {}
             "--virtual-geometry" | "--no-virtual-geometry" | "--shared-geometry" | "--no-shared-geometry" => {}
+            "--light-field" | "--no-light-field" => {} // quality.rs `apply_light_field`
             "--cluster-cache" | "--no-cluster-cache" | "--cluster-view" | "--no-cluster-view" => {}
             "--light-samples" | "--no-light-samples" => {}
             "--sync-capture" | "--no-sync-capture" => {}
@@ -2053,6 +2054,7 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --no-virtual-geometry Restore ordinary geometry unless --cluster-geometry is selected\n\
   Experimental (Metal caution — off in all presets):\n\
     --dynamic-lighting   Feed cached indirect light to traced reflections, with a screen fallback (--no-dynamic-lighting by default)\n\
+    --light-field        One runtime indirect-light path from rays, nothing baked per place; turns the ambient volume off (--no-light-field by default)\n\
     --cluster-geometry   Stream fine index pages over pinned coarse geometry (--no-cluster-geometry by default)\n\
     --light-samples      Record linear lighting, camera and display samples at EO_LIGHT_SAMPLES points\n\
     --shade-exposure        Retain detail in outdoor daytime shadows (--no-shade-exposure restores default)\n\
@@ -2218,6 +2220,7 @@ Display, world, capture, streaming & hardware:\n\
         }
     }
     crate::quality::apply_dynamic_lighting(raw, &mut a);
+    crate::quality::apply_light_field(raw, &mut a);
     // (`--rt-gi`, `--rt-reflect`, `--path-trace`, `--realtime-pt`, `--glass-rt`, `--rt-shadows`, `--radiance-cache`, `--restir-di`) the device asks for ray queries.
     let rt_pt_any = a.look.lighting.path_trace || a.look.lighting.pt_restir_di || a.look.lighting.sharc || a.look.lighting.restir_gi || a.look.lighting.pt_specular || a.look.lighting.pt_reference;
     eo_render::rt_scene::set_wanted(a.look.lighting.rt_gi || a.look.lighting.rt_reflect || rt_pt_any || a.look.glass_rt || a.look.rt_shadows || a.look.radiance_cache || a.look.restir_di);
@@ -5475,6 +5478,24 @@ mod tests {
         assert!(!on.lighting.path_trace);
         let screen = parse(&["--play-look", "--dynamic-lighting", "--no-rt-reflect", "--no-radiance-cache"]);
         assert!(screen.screen_gi && screen.sky.ssr && !screen.lighting.rt_reflect && !screen.radiance_cache);
+    }
+
+    /// `--light-field` is off in the play look; on, it brings its traced parts and turns the
+    /// ambient volume off unless that is asked for, and each part's own `--no-` still wins.
+    #[test]
+    fn light_field_brings_its_parts_and_drops_the_volume() {
+        let parse = |args: &[&str]| super::parse_args_from(&args.iter().map(|&x| x.into()).collect::<Vec<_>>()).unwrap().look;
+        let look = parse(&["--play-look"]);
+        assert!(!look.light_field);
+        let off = parse(&["--play-look", "--light-field", "--no-light-field"]);
+        assert!(!off.light_field && off.lighting.ambient_volume == look.lighting.ambient_volume && off.occluder_light == look.occluder_light);
+        let on = parse(&["--play-look", "--light-field"]);
+        assert!(on.light_field && on.lighting.rt_gi && on.radiance_cache && on.dynamic_lighting && on.rt_local_lights && on.rt_refine);
+        assert!(on.lighting.ambient_volume == 0 && !on.lighting.ground_bounce && !on.occluder_light && !on.lighting.path_trace);
+        let kept = parse(&["--play-look", "--light-field", "--ambient-volume"]);
+        assert!(kept.light_field && kept.lighting.ambient_volume > 0);
+        let part = parse(&["--play-look", "--light-field", "--no-rt-refine"]);
+        assert!(part.light_field && !part.rt_refine && part.lighting.rt_gi);
     }
 
     /// `--contact-visibility` is a switch of its own: it leaves `--rt-contact` (and with it the

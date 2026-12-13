@@ -397,7 +397,6 @@ fn rt_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
 // sf:end
         }
     }
-<<<<<<< HEAD
 // sf:HOUSE_CYCLES_PBR_ALL&INTERIOR_VOLUMES_ALL+
     // (`--house-cycles-pbr`) Boost indoor diffuse 1st-bounce & local-light/emissive indirect
     // return (1.45x on surface hits inside active InteriorVolumes; firefly-clamped by `gi_cap`
