@@ -105,6 +105,38 @@ fn rs_glass_history(h: vec3<f32>, cur: vec3<f32>, prev_uv: vec2<f32>, g_uv: vec2
     return (h * ws + hv * wv) / (ws + wv);
 }
 // sf:end
+// sf:MOTION_VECTORS+
+
+/// (`--motion-vectors`, `EO_VEL_DEBUG=1`) Exposure-invariant false-color overlay of `rs_vel`
+/// when `P5_BIT_VEL_DEBUG` (bit 8 = 256u) is set in `look.fog_color.w`:
+/// dimmed monochrome scene base + vivid directional RGB for coherent velocity (`v.x <= 1000.0`)
+/// + bright cyan for reactive water/rain masks (`1000.0 < v.x < 60000.0`).
+fn rs_vel_debug(outc: vec3<f32>, p: vec2<i32>, dims: vec2<i32>) -> vec3<f32> {
+    let mv_bits = u32(look.fog_color.w + 0.5);
+    if ((mv_bits & 256u) == 0u) {
+        return outc;
+    }
+    let dbg_s = 1.0 / max(look.key.w, 1e-4);
+    let bg = vec3<f32>(lk_luma(outc) * 0.22);
+    let vc = textureLoad(rs_vel, p, 0).xy;
+    if (vc.x <= 1000.0) {
+        let vpx = vc * vec2<f32>(dims);
+        let mag = clamp(length(vpx) / 3.0, 0.0, 1.0);
+        let dir_col = vec3<f32>(
+            max(vpx.x, 0.0),
+            max(vpx.y, 0.0),
+            max(-vpx.x, 0.0) + max(-vpx.y, 0.0),
+        );
+        let dir_norm = dir_col / max(length(dir_col), 1e-4);
+        return bg + (dir_norm * (0.20 + 0.95 * mag) + vec3<f32>(0.0, 0.22, 0.08)) * dbg_s;
+    }
+    if (vc.x > 1000.0 && vc.x < 60000.0) {
+        let reactive = clamp((vc.x - 2000.0) * 0.001, 0.0, 1.0);
+        return bg + vec3<f32>(0.0, 0.72, 0.95) * reactive * dbg_s;
+    }
+    return bg;
+}
+// sf:end
 
 @vertex
 fn resolve_vs(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4<f32> {
@@ -1078,9 +1110,15 @@ fn resolve_fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     if (any(c != c)) {
         c = vec3<f32>(0.0);
     }
+// sf:MOTION_VECTORS+
+    if (skyu.taa.x < 0.5 || skyu.taa.y < 0.5) {
+        return rs_out(rs_vel_debug(c, p, dims), dist);
+    }
+// sf:MOTION_VECTORS-
     if (skyu.taa.x < 0.5 || skyu.taa.y < 0.5) {
         return rs_out(c, dist);
     }
+// sf:end
 // sf:TAA_POLISH+
     let taa_polish_on = (u32(look.fog_color.w + 0.5) & 1u) != 0u;
     if (taa_polish_on) {
@@ -1122,6 +1160,16 @@ fn resolve_fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
             }
         }
         let v = textureLoad(rs_vel, best_p, 0).xy;
+// sf:TAA_POLISH&MOTION_VECTORS+
+        var reactive = 0.0;
+        if ((u32(look.fog_color.w + 0.5) & 128u) != 0u && v.x > 1000.0) {
+            let vc = textureLoad(rs_vel, p, 0).xy;
+            let vr = select(v.x, vc.x, vc.x > 1000.0 && vc.x < 60000.0);
+            if (vr > 1000.0 && vr < 60000.0) {
+                reactive = clamp((vr - 2000.0) * 0.001, 0.0, 1.0);
+            }
+        }
+// sf:TAA_POLISH+
         var prev_uv: vec2<f32>;
         var moving = 0.0;
         var re_rel = rel;
@@ -1150,11 +1198,21 @@ fn resolve_fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
             prev_uv = uv + (puv - cur_uv);
         } else {
             prev_uv = uv - v;
+// sf:TAA_POLISH&MOTION_VECTORS+
+            moving = smoothstep(0.05, 0.45, length(v * vec2<f32>(out_dims)));
+// sf:TAA_POLISH&!MOTION_VECTORS+
             moving = 1.0;
+// sf:TAA_POLISH+
         }
+// sf:TAA_POLISH&MOTION_VECTORS+
+        if (any(prev_uv < vec2<f32>(0.0)) || any(prev_uv > vec2<f32>(1.0))) {
+            return rs_out(rs_vel_debug(c, p, dims), dist);
+        }
+// sf:TAA_POLISH&!MOTION_VECTORS+
         if (any(prev_uv < vec2<f32>(0.0)) || any(prev_uv > vec2<f32>(1.0))) {
             return rs_out(c, dist);
         }
+// sf:TAA_POLISH+
         // Rounded YCoCg variance clipping: blend 9-tap box and 5-tap cross moments.
         m1 = m1 / 9.0;
         let sig9 = sqrt(max(m2 / 9.0 - m1 * m1, vec3<f32>(0.0)));
@@ -1189,6 +1247,11 @@ fn resolve_fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         let still_gamma = select(1.85, CAM_RESOLVE_GAMMA, SF_CAM_RESOLVE);
         var gamma = mix(still_gamma, 0.95, smoothstep(0.08, 1.2, speed));
         gamma = mix(gamma, 0.72, max(moving, disocc));
+// sf:TAA_POLISH&MOTION_VECTORS+
+        if (reactive > 0.0) {
+            gamma = mix(gamma, 0.80, reactive);
+        }
+// sf:TAA_POLISH+
         let lo = mu - gamma * sigma;
         let hi = mu + gamma * sigma;
 
@@ -1211,21 +1274,40 @@ fn resolve_fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         let cur = rs_ycocg(rs_tm(c));
         // Anti-flicker luminance stability on near-static sub-pixel highlights without blurring motion.
         let luma_diff = abs(cur.x - h.x) / max(max(cur.x, h.x), 0.05);
+// sf:TAA_POLISH&!MOTION_VECTORS+
         let still_w = (1.0 - smoothstep(0.15, 1.0, speed)) * (1.0 - max(moving, disocc));
+// sf:TAA_POLISH&MOTION_VECTORS+
+        let still_w = (1.0 - smoothstep(0.15, 1.0, speed)) * (1.0 - max(moving, disocc)) * (1.0 - reactive);
+// sf:TAA_POLISH+
         let anti_flicker = mix(1.0, 1.0 / (1.0 + 0.65 * luma_diff), still_w);
         var a = mix(0.06, 0.35, clamp(speed / 35.0, 0.0, 1.0) * 0.55 + moving * 0.20);
         a = a * anti_flicker;
+// sf:TAA_POLISH&MOTION_VECTORS+
+        if (reactive > 0.0) {
+            a = max(a, mix(0.06, 0.45, reactive));
+        }
+// sf:TAA_POLISH+
         a = mix(a, 0.85, disocc);
         a = max(a, 1.0 / (skyu.taa.y + 1.0));
         if (taau_on) {
             a = mix(a * mix(0.55, 1.0, taau_conf), a, disocc);
         }
         let outc = rs_itm(rs_rgb(mix(h, cur, a)));
+// sf:TAA_POLISH&MOTION_VECTORS+
+        return rs_out(rs_vel_debug(max(outc, vec3<f32>(0.0)), p, dims), dist);
+// sf:TAA_POLISH&!MOTION_VECTORS+
         return rs_out(max(outc, vec3<f32>(0.0)), dist);
+// sf:TAA_POLISH+
     }
 // sf:end
     // Where this pixel was last frame.
     let v = textureLoad(rs_vel, p, 0).xy;
+// sf:MOTION_VECTORS+
+    var reactive = 0.0;
+    if ((u32(look.fog_color.w + 0.5) & 128u) != 0u && v.x > 1000.0 && v.x < 60000.0) {
+        reactive = clamp((v.x - 2000.0) * 0.001, 0.0, 1.0);
+    }
+// sf:end
     var prev_uv: vec2<f32>;
     var moving = 0.0;
     if (v.x > 1000.0) {
@@ -1248,11 +1330,21 @@ fn resolve_fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         }
     } else {
         prev_uv = uv - v;
+// sf:MOTION_VECTORS+
+        moving = smoothstep(0.05, 0.45, length(v * vec2<f32>(dims)));
+// sf:MOTION_VECTORS-
         moving = 1.0;
+// sf:end
     }
+// sf:MOTION_VECTORS+
+    if (any(prev_uv < vec2<f32>(0.0)) || any(prev_uv > vec2<f32>(1.0))) {
+        return rs_out(rs_vel_debug(c, p, dims), dist);
+    }
+// sf:MOTION_VECTORS-
     if (any(prev_uv < vec2<f32>(0.0)) || any(prev_uv > vec2<f32>(1.0))) {
         return rs_out(c, dist);
     }
+// sf:end
     // Neighbourhood moments (YCoCg, range-compressed).
     var m1 = vec3<f32>(0.0);
     var m2 = vec3<f32>(0.0);
@@ -1294,6 +1386,11 @@ fn resolve_fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         // on (a stair-stepped edge); past half a pixel of motion the box is the model's again.
         gamma = mix(mix(CAM_RESOLVE_GAMMA, 1.25, smoothstep(0.05, 0.5, speed)), 0.75, moving);
     }
+// sf:MOTION_VECTORS+
+    if (reactive > 0.0) {
+        gamma = mix(gamma, 0.80, reactive);
+    }
+// sf:end
     let lo = m1 - gamma * sigma;
     let hi = m1 + gamma * sigma;
     var h = rs_ycocg(rs_tm(rs_history(prev_uv)));
@@ -1314,6 +1411,11 @@ fn resolve_fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let cur = rs_ycocg(rs_tm(c));
     // More of the new frame while the pixel moves fast across the screen.
     var a = mix(skyu.taa.z, 0.35, clamp(speed / 40.0, 0.0, 1.0) * 0.5 + moving * 0.15);
+// sf:MOTION_VECTORS+
+    if (reactive > 0.0) {
+        a = max(a, mix(skyu.taa.z, 0.42, reactive));
+    }
+// sf:end
     if (SF_CAM_RESOLVE) {
         // (`--camera-resolve`) the first frames after a cut averaged evenly (frame n weighs
         // 1 / (n + 1)) until the steady weight takes over: the first, unresolved frame no
@@ -1321,5 +1423,9 @@ fn resolve_fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         a = max(a, 1.0 / (skyu.taa.y + 1.0));
     }
     let outc = rs_itm(rs_rgb(mix(h, cur, a)));
+// sf:MOTION_VECTORS+
+    return rs_out(rs_vel_debug(max(outc, vec3<f32>(0.0)), p, dims), dist);
+// sf:MOTION_VECTORS-
     return rs_out(max(outc, vec3<f32>(0.0)), dist);
+// sf:end
 }

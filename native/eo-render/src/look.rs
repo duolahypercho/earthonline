@@ -1405,6 +1405,14 @@ pub const P5_BIT_AUTO_EXP_V2: u32 = 1 << 3;
 pub const P5_BIT_DOF: u32 = 1 << 4;
 pub const P5_BIT_MOTION_BLUR: u32 = 1 << 5;
 pub const P5_BIT_BLOOM_KARIS: u32 = 1 << 6;
+pub const P5_BIT_MOTION_VECTORS: u32 = 1 << 7;
+pub const P5_BIT_VEL_DEBUG: u32 = 1 << 8;
+
+/// Whether `EO_VEL_DEBUG` is enabled (cached once per process; non-empty and not `"0"`).
+pub(crate) fn vel_debug_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("EO_VEL_DEBUG").ok().is_some_and(|v| !v.is_empty() && v != "0"))
+}
 
 /// (`--render-scale < 1.0`) Depth-only fullscreen triangle pass upsampling scaled scene depth
 /// (`render_size`) into the caller's native output depth (`out_size`) right after `sky-resolve`
@@ -2344,6 +2352,10 @@ pub struct ShaderFeatures {
     /// Pillar 5 Karis-averaged firefly-free bloom prefilter (`--bloom-karis`; `SF_BLOOM_KARIS`,
     /// `// sf:BLOOM_KARIS+`). Opt-in (`ALL` and `NONE` leave it false).
     pub bloom_karis: bool,
+    /// Dynamic motion vectors & reactive TAA masks for wind-swaying foliage, grass, falling
+    /// leaves, water, and rain (`--motion-vectors` / `--no-motion-vectors`; `SF_MOTION_VECTORS`,
+    /// `// sf:MOTION_VECTORS+`). Opt-in (`ALL` and `NONE` leave it false; inert on `medium`).
+    pub motion_vectors: bool,
     /// The subway station's baked light (eo-app `--subway-art`; `// sf:STATION`, draw.wgsl
     /// `st_baked_light`): a model vertex with normal w byte 24 carries its Cycles light pass
     /// in its colour and is lit by it alone. The world's, as `supermarket` (`of`, `ALL` and
@@ -2593,6 +2605,7 @@ impl ShaderFeatures {
         dof: false,
         motion_blur: false,
         bloom_karis: false,
+        motion_vectors: false,
         station: false,
         escalators: false,
         lift_car: false,
@@ -2701,6 +2714,7 @@ impl ShaderFeatures {
         dof: false,
         motion_blur: false,
         bloom_karis: false,
+        motion_vectors: false,
         station: false,
         escalators: false,
         lift_car: false,
@@ -2864,6 +2878,7 @@ impl ShaderFeatures {
             dof: o.sky.dof,
             motion_blur: o.sky.motion_blur,
             bloom_karis: o.sky.bloom_karis,
+            motion_vectors: o.sky.motion_vectors,
             station: false,
             escalators: false,
             lift_car: false,
@@ -3099,6 +3114,7 @@ impl ShaderFeatures {
         l.sky.dof &= self.dof;
         l.sky.motion_blur &= self.motion_blur;
         l.sky.bloom_karis &= self.bloom_karis;
+        l.sky.motion_vectors &= self.motion_vectors;
         l.air_lens &= self.air_lens;
         l.cinematic_shaders &= self.cinematic_shaders;
         l.game_cinematic &= self.game_cinematic;
@@ -3244,6 +3260,7 @@ impl ShaderFeatures {
                 ("SF_DOF", self.dof),
                 ("SF_MOTION_BLUR", self.motion_blur),
                 ("SF_BLOOM_KARIS", self.bloom_karis),
+                ("SF_MOTION_VECTORS", self.motion_vectors),
                 ("SF_FAR_CITY", self.far_city),
                 ("SF_AIR_LENS", self.air_lens),
                 ("SF_CINEMATIC_SHADERS", self.cinematic_shaders),
@@ -3459,6 +3476,7 @@ fn sf_select_full(
         "DOF" => f.dof,
         "MOTION_BLUR" => f.motion_blur,
         "BLOOM_KARIS" => f.bloom_karis,
+        "MOTION_VECTORS" => f.motion_vectors && weather_fx_floor,
         // (`--subway-art`) the station's baked light: the city's near pipelines only (the far
         // layer, props and agents never draw the station: their shaders as before)
         "STATION" => f.station && weather_fx_floor,
@@ -4629,6 +4647,7 @@ pub fn props_city_source(src: String) -> String {
             "SF_DOF",
             "SF_MOTION_BLUR",
             "SF_BLOOM_KARIS",
+            "SF_MOTION_VECTORS",
             "SF_INTERIOR_VOLUMES",
             "SF_OPTICS_PBR",
         ],
@@ -4971,6 +4990,7 @@ fn city_shader_source_variant_ex(ambient: crate::ambient::ShaderLevels, shadow: 
                 "SF_DOF",
                 "SF_MOTION_BLUR",
                 "SF_BLOOM_KARIS",
+                "SF_MOTION_VECTORS",
                 "SF_GLOBAL_PATINA",
                 "SF_OPTICS_PBR",
                 "CC0_WORLD_DECALS",
@@ -5033,6 +5053,7 @@ fn city_shader_source_variant_ex(ambient: crate::ambient::ShaderLevels, shadow: 
             "SF_DOF",
             "SF_MOTION_BLUR",
             "SF_BLOOM_KARIS",
+            "SF_MOTION_VECTORS",
             "SF_INTERIOR_VOLUMES",
             "SF_GLOBAL_PATINA",
             "SF_OPTICS_PBR",
@@ -6436,6 +6457,12 @@ impl LookGpu {
         if self.compiled.bloom_karis && o.bloom_karis {
             m |= P5_BIT_BLOOM_KARIS;
         }
+        if self.compiled.motion_vectors && o.motion_vectors {
+            m |= P5_BIT_MOTION_VECTORS;
+            if vel_debug_enabled() {
+                m |= P5_BIT_VEL_DEBUG;
+            }
+        }
         m
     }
 
@@ -6523,11 +6550,12 @@ impl LookGpu {
         agents: Option<&crate::agents::AgentsGpu>,
         ts: Option<(&wgpu::QuerySet, u32)>,
         mid: &mut dyn FnMut(&mut wgpu::CommandEncoder, bool),
+        vel_extra: &mut dyn FnMut(&mut wgpu::RenderPass<'_>),
     ) -> Option<usize> {
         let dt = depth.texture();
         let depth_now = dt.sample_count() == 1 && dt.usage().contains(wgpu::TextureUsages::TEXTURE_BINDING) && dt.format() == crate::DEPTH_FORMAT;
         self.set_sky_depth_ok(depth_now);
-        let r = self.sky.encode_after_no_bloom(enc, &self.look_buf, &self.shadow_array, &self.cmp_sampler, depth, hdr, agents, self, ts, depth_now, mid);
+        let r = self.sky.encode_after_no_bloom(enc, &self.look_buf, &self.shadow_array, &self.cmp_sampler, depth, hdr, agents, self, ts, depth_now, mid, vel_extra);
         self.post_source.store(r.map(|p| p as u32 + 1).unwrap_or(0), std::sync::atomic::Ordering::Relaxed);
         r
     }
@@ -9364,6 +9392,83 @@ mod rt_shadows_tests {
                 }
             });
         }
+    }
+
+    #[test]
+    fn motion_vectors_guard_contract_and_shader_validation() {
+        assert!(!crate::sky::SkyOptions::default().motion_vectors, "motion_vectors must default off");
+        assert!(!crate::sky::SkyOptions::off().motion_vectors, "motion_vectors must be off in SkyOptions::off");
+        assert!(!ShaderFeatures::NONE.motion_vectors && !ShaderFeatures::ALL.motion_vectors, "motion_vectors opt-in in NONE and ALL");
+        assert!(!ShaderFeatures::of(&LookOptions::default(), false, false, false).motion_vectors);
+        assert_eq!(P5_BIT_MOTION_VECTORS, 1 << 7);
+        assert_eq!(P5_BIT_VEL_DEBUG, 1 << 8);
+        assert_eq!(
+            (P5_BIT_TAA_POLISH | P5_BIT_TAAU | P5_BIT_RCAS | P5_BIT_AUTO_EXP_V2 | P5_BIT_DOF | P5_BIT_MOTION_BLUR | P5_BIT_BLOOM_KARIS)
+                & (P5_BIT_MOTION_VECTORS | P5_BIT_VEL_DEBUG),
+            0,
+            "P5 motion-vector bits must not collide with existing Pillar 5 bits"
+        );
+
+        let mut on_o = LookOptions::default();
+        on_o.sky.motion_vectors = true;
+        let f_on = ShaderFeatures::of(&on_o, false, false, false);
+        assert!(f_on.motion_vectors && f_on.limit(&on_o).sky.motion_vectors);
+        assert!(!ShaderFeatures::NONE.limit(&on_o).sky.motion_vectors);
+
+        let sample = "// sf:MOTION_VECTORS+\nMV_ON\n// sf:MOTION_VECTORS-\nMV_OFF\n// sf:end\n";
+        with_shader_features(ShaderFeatures::NONE, || {
+            let s = sf_select(sample);
+            assert!(!s.contains("MV_ON") && s.contains("MV_OFF"), "off: {s}");
+        });
+        let f_mv = ShaderFeatures { motion_vectors: true, ..ShaderFeatures::NONE };
+        with_shader_features(f_mv, || {
+            let full = sf_select_full(sample, true, true, true, true, false, WD_ALL);
+            assert!(full.contains("MV_ON") && !full.contains("MV_OFF"), "on: {full}");
+            let lean = sf_select_full(sample, false, false, true, false, false, 0);
+            assert!(!lean.contains("MV_ON") && lean.contains("MV_OFF"), "props/agents/far strip MOTION_VECTORS: {lean}");
+            for (label, src) in [
+                ("props base", props_city_base_source()),
+                ("agents", city_shader_source_variant_probes(crate::ambient::ShaderLevels::Plane, ShadowLevels::Near, false)),
+                ("far", city_shader_source_far()),
+            ] {
+                assert!(src.contains("const SF_MOTION_VECTORS: bool = false;"), "{label} must fold SF_MOTION_VECTORS false");
+            }
+        });
+
+        let validate_msl = |label: &str, src: &str| {
+            let m = naga::front::wgsl::parse_str(src).unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(src)));
+            let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                .validate(&m)
+                .unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(src)));
+            let mut opts = naga::back::msl::Options::default();
+            opts.lang_version = (2, 3);
+            let _ = naga::back::msl::write_string(&m, &info, &opts, &naga::back::msl::PipelineOptions::default())
+                .unwrap_or_else(|e| panic!("{label} MSL translation failed: {e:?}"));
+        };
+
+        for taa_polish in [false, true] {
+            for motion_vectors in [false, true] {
+                let f = ShaderFeatures { taa_polish, motion_vectors, camera: true, glass_reproject: taa_polish, escalators: taa_polish, taau: taa_polish, ..ShaderFeatures::NONE };
+                with_shader_features(f, || {
+                    let common = look_common_source();
+                    let resolve = crate::sky::resolve_source(&common);
+                    assert_eq!(resolve.contains("fn rs_vel_debug("), motion_vectors, "resolve taa_polish={taa_polish} mv={motion_vectors}");
+                    validate_msl(&format!("sky_resolve(taa_polish={taa_polish}, mv={motion_vectors})"), &resolve);
+
+                    let fx = format!("{common}\n{}", sf_select(crate::wgsl!("sky_fx.wgsl")));
+                    assert_eq!(fx.contains("fn rain_vel_fs("), motion_vectors, "sky_fx mv={motion_vectors}");
+                    validate_msl(&format!("sky_fx(mv={motion_vectors})"), &fx);
+                });
+            }
+        }
+
+        with_shader_features(ShaderFeatures { motion_vectors: true, ..ShaderFeatures::NONE }, || {
+            let bits = crate::water::ShaderBits { features: crate::water::FEAT_ALL, parts: eo_water::switches::ALL, debug: 0.0, optics: false };
+            let wcommon = crate::water::common_source(false, bits);
+            let wvel = crate::water::velocity_source(&wcommon);
+            assert!(wvel.contains("fn vs_vel(") && wvel.contains("fn fs_vel("));
+            validate_msl("water_velocity", &wvel);
+        });
     }
 }
 

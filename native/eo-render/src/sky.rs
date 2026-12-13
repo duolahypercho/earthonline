@@ -636,6 +636,10 @@ pub struct SkyOptions {
     /// (`--bloom-karis` / `--no-bloom-karis`) Karis average firefly suppression on bloom prefilter.
     /// Off by default (`medium` unchanged).
     pub bloom_karis: bool,
+    /// (`--motion-vectors` / `--no-motion-vectors`) Analytical screen-space motion vectors for
+    /// wind-swaying foliage, falling leaves, lawn blades and sward, plus reactive TAA masks for
+    /// water waves and rain streaks. Off by default (`medium` unchanged).
+    pub motion_vectors: bool,
     /// (`--deck-sun` / `--no-deck-sun`) Beer-Lambert direct solar beam attenuation under
     /// continuous overcast cloud decks (Stephens 1978, Kasten & Czeplak 1980, CIE S 011:2003),
     /// eliminating hard direct sun shadows on overcast lawns/streets while leaving fair, clear,
@@ -725,6 +729,7 @@ impl Default for SkyOptions {
             dof: false,
             motion_blur: false,
             bloom_karis: false,
+            motion_vectors: false,
             deck_sun: false,
             ground_light: false,
             cloud_fringe: false,
@@ -1483,6 +1488,8 @@ pub struct SkyGpu {
     /// (`--look cinematic`, stage L1) the lamp glare (sky_fx.wgsl `glare_vs`), with SF_CINEMATIC compiled in.
     glare_pipe: Option<wgpu::RenderPipeline>,
     rain_pipe: wgpu::RenderPipeline,
+    /// (`--motion-vectors`) rain reactive-mask pipeline into `sky-velocity` (`sky_fx.wgsl::rain_vel_fs`).
+    rain_vel_pipe: Option<wgpu::RenderPipeline>,
     /// A 1 x 1 stand-in for the previous frame before there is one.
     pub(crate) dummy_hist: wgpu::TextureView,
     /// (lighting, `--lit-fog`) the resolve's lit fog bindings 10 and 11 while
@@ -2092,6 +2099,30 @@ impl SkyGpu {
         let glitter_pipe = fx_pipe("sky-glitter", "glitter_vs", "glitter_fs", wgpu::BlendState { color: add, alpha: add });
         let pre = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha, operation: wgpu::BlendOperation::Add };
         let rain_pipe = fx_pipe("sky-rain", "rain_vs", "rain_fs", wgpu::BlendState { color: pre, alpha: pre });
+        let rain_vel_pipe = crate::look::shader_features().motion_vectors.then(|| {
+            d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("sky-rain-vel"),
+                layout: Some(&fl),
+                vertex: wgpu::VertexState { module: &fm, entry_point: Some("rain_vs"), compilation_options: Default::default(), buffers: &[] },
+                primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: init.depth_format,
+                    depth_write_enabled: Some(false),
+                    depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &fm,
+                    entry_point: Some("rain_vel_fs"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState { format: VEL_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        });
         // (`--look cinematic`, stage L1) the lamp glare, only with the look compiled in.
         let glare_pipe = crate::look::shader_features().cinematic.then(|| fx_pipe("sky-glare", "glare_vs", "glare_fs", wgpu::BlendState { color: add, alpha: add }));
         let dummy_hist = tex(d, "sky-hist-stand-in", (1, 1), init.hdr_format, wgpu::TextureUsages::TEXTURE_BINDING);
@@ -2186,6 +2217,7 @@ impl SkyGpu {
             glitter_pipe,
             glare_pipe,
             rain_pipe,
+            rain_vel_pipe,
             dummy_hist,
             lit_fog_stand_in,
             lit_fog_bind: Mutex::new((0, None)),
@@ -4067,7 +4099,7 @@ impl SkyGpu {
         depth_now: bool,
         mid: &mut dyn FnMut(&mut wgpu::CommandEncoder, bool),
     ) -> Option<usize> {
-        let parity = self.encode_after_no_bloom(enc, look_buf, shadow_array, cmp, depth, hdr, agents, look, ts, depth_now, mid);
+        let parity = self.encode_after_no_bloom(enc, look_buf, shadow_array, cmp, depth, hdr, agents, look, ts, depth_now, mid, &mut |_| {});
         self.encode_bloom(enc, parity, None, None, ts);
         parity
     }
@@ -4091,6 +4123,7 @@ impl SkyGpu {
         ts: Option<(&wgpu::QuerySet, u32)>,
         depth_now: bool,
         mid: &mut dyn FnMut(&mut wgpu::CommandEncoder, bool),
+        vel_extra: &mut dyn FnMut(&mut wgpu::RenderPass<'_>),
     ) -> Option<usize> {
         let tw = |slot: u32| ts.map(|(q, b)| (q, b + slot));
         let empty = |enc: &mut wgpu::CommandEncoder, slot: u32| {
@@ -4178,6 +4211,16 @@ impl SkyGpu {
             if o.taa || o.motion_blur {
                 if let Some(a) = agents {
                     a.draw_velocity(&mut pass, look);
+                }
+                if o.motion_vectors && crate::look::shader_features().motion_vectors {
+                    vel_extra(&mut pass);
+                    if draw_rain {
+                        if let Some(p) = &self.rain_vel_pipe {
+                            pass.set_pipeline(p);
+                            pass.set_bind_group(0, &self.fx_bg, &[]);
+                            pass.draw(0..6, 0..11_000);
+                        }
+                    }
                 }
             }
         }

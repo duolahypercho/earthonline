@@ -4760,7 +4760,25 @@ impl Renderer {
         if crate::look::shader_features().glass_reproject {
             self.look.sky.set_glass_reproject(glass_reproject.as_ref().map(|(n, g)| (n, g)), glass_hit.as_ref().map(|g| &g.view));
         }
-        let parity = self.look.encode_sky_resolve_with(enc, active_depth, &hdr, self.agents.get(), ts, &mut |enc, chain| self.lit_fog.encode(enc, &self.look, active_depth, chain, lts));
+        let parity = self.look.encode_sky_resolve_with(
+            enc,
+            active_depth,
+            &hdr,
+            self.agents.get(),
+            ts,
+            &mut |enc, chain| self.lit_fog.encode(enc, &self.look, active_depth, chain, lts),
+            &mut |pass| {
+                if let Some(p) = self.props.get() {
+                    p.draw_velocity(pass, &self.look);
+                }
+                if !ug.no_sky_portal {
+                    self.groundcover.draw_velocity(pass, &self.look);
+                }
+                if let Some(w) = water {
+                    w.draw_velocity(pass, &self.look, self.probe.front().0);
+                }
+            },
+        );
         if let Some(sd) = &scaled_depth {
             self.look.encode_taau_depth_upsample(enc, sd, depth);
         }

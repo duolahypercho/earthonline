@@ -385,6 +385,7 @@ pub struct Tier {
     pub dof: Option<bool>,
     pub motion_blur: Option<bool>,
     pub bloom_karis: Option<bool>,
+    pub motion_vectors: Option<bool>,
     pub lighting: LightingOptions,
 }
 
@@ -441,7 +442,7 @@ impl Quality {
             signal_spill: None, vehicle_signal_lights: None, night_photometry: None, lit_rooms: None,
             room_depth: None, office_floors: None, lamp_bounce: None, lamp_units: None, luminaires: None,
             god_rays: None, marine_fog: None,
-            taa_polish: None, rcas: None, auto_exposure_v2: None, dof: None, motion_blur: None, bloom_karis: None,
+            taa_polish: None, rcas: None, auto_exposure_v2: None, dof: None, motion_blur: None, bloom_karis: None, motion_vectors: None,
             lighting: LightingOptions::OFF,
         };
         let high = LightingOptions { cascade_blend: true, far_shadows: 1, ambient_volume: 1, probe_grid: 0, light_shadows: 1, light_shadow_moving: false, headlight_shadows: 2, lit_fog: 1, smooth_time: true, ground_bounce: true, rt_gi: false, rt_reflect: false, path_trace: false };
@@ -463,6 +464,7 @@ impl Quality {
                 luminaires: Some(true), god_rays: Some(true), marine_fog: Some(true),
                 taa_polish: Some(true), rcas: Some(true), auto_exposure_v2: Some(true),
                 dof: Some(true), motion_blur: Some(true), bloom_karis: Some(true),
+                motion_vectors: Some(true),
                 lighting: high, ..none
             },
             Quality::Hyper => Tier {
@@ -506,6 +508,7 @@ impl Quality {
                 dof: Some(true),
                 motion_blur: Some(true),
                 bloom_karis: Some(true),
+                motion_vectors: Some(true),
                 lighting: LightingOptions { far_shadows: 2, ambient_volume: 2, probe_grid: 2, light_shadows: 3, light_shadow_moving: true, headlight_shadows: 8, lit_fog: 2, ..high },
                 ..none
             },
@@ -611,6 +614,7 @@ pub struct Switches {
     motion_blur: Option<bool>,
     bloom: Option<bool>,
     bloom_karis: Option<bool>,
+    motion_vectors: Option<bool>,
     // a shadow switch a tier sets (each wins over the tier).
     shadow_slope_bias: Option<bool>,
     // surface weathering (`--grime [1|2]`, `--no-grime`; wins over the tier).
@@ -1168,6 +1172,10 @@ impl Switches {
                 self.bloom_karis = Some(flag == "--bloom-karis");
                 0
             }
+            "--motion-vectors" | "--no-motion-vectors" => {
+                self.motion_vectors = Some(flag == "--motion-vectors");
+                0
+            }
             // the sea's wind texture and lean: a `--no-` form wins wherever it stands
             // (`--no-water-lean` is also read by eo-water itself, `switches`)
             "--water-detail" => {
@@ -1356,8 +1364,8 @@ impl Switches {
             "--no-sky" => {
                 (self.ssr_given, self.contact_given, self.sky_quality_given, self.no_sky_given) = (true, true, true, true);
                 (self.fog, self.shafts, self.god_rays, self.marine_fog) = (None, None, None, None);
-                (self.taa, self.taa_polish, self.render_scale, self.rcas, self.auto_exposure_v2, self.dof, self.motion_blur, self.bloom, self.bloom_karis) =
-                    (None, None, None, None, None, None, None, None, None);
+                (self.taa, self.taa_polish, self.render_scale, self.rcas, self.auto_exposure_v2, self.dof, self.motion_blur, self.bloom, self.bloom_karis, self.motion_vectors) =
+                    (None, None, None, None, None, None, None, None, None, None);
                 return Ok(None);
             }
             _ => return Ok(None),
@@ -1575,6 +1583,9 @@ impl Switches {
         if let Some(v) = self.bloom_karis.or(sky_t(t.bloom_karis)) {
             a.look.sky.bloom_karis = v;
         }
+        if let Some(v) = self.motion_vectors.or(sky_t(t.motion_vectors)) {
+            a.look.sky.motion_vectors = v;
+        }
         if let Some(on) = self.night_photometry_group {
             eo_render::sky::set_headlamp_stray(on);
         }
@@ -1711,6 +1722,7 @@ pub fn lighting_json(args: &Args) -> serde_json::Value {
         m.insert("motion_blur".into(), args.look.sky.motion_blur.into());
         m.insert("bloom".into(), args.look.sky.bloom.into());
         m.insert("bloom_karis".into(), args.look.sky.bloom_karis.into());
+        m.insert("motion_vectors".into(), args.look.sky.motion_vectors.into());
         m.insert("photoreal".into(), args.look.photoreal.into());
     }
     v
@@ -2412,7 +2424,7 @@ mod tests {
             signal_spill: None, vehicle_signal_lights: None, night_photometry: None, lit_rooms: None,
             room_depth: None, office_floors: None, lamp_bounce: None, lamp_units: None, luminaires: None,
             god_rays: None, marine_fog: None,
-            taa_polish: None, rcas: None, auto_exposure_v2: None, dof: None, motion_blur: None, bloom_karis: None,
+            taa_polish: None, rcas: None, auto_exposure_v2: None, dof: None, motion_blur: None, bloom_karis: None, motion_vectors: None,
             lighting: LightingOptions::OFF,
         });
         assert_eq!((none.look.grime, none.props2.stand_ins, none.props2.surveyed_furniture), (1, true, true), "no flag is the street look");
@@ -3149,18 +3161,21 @@ mod tests {
         let low = parse(&["--quality", "low"]);
         assert!(low.look.sky.taa && !low.look.sky.bloom);
         assert!(!low.look.sky.taa_polish && !low.look.sky.rcas && !low.look.sky.auto_exposure_v2);
-        assert!(!low.look.sky.dof && !low.look.sky.motion_blur && !low.look.sky.bloom_karis);
+        assert!(!low.look.sky.dof && !low.look.sky.motion_blur && !low.look.sky.bloom_karis && !low.look.sky.motion_vectors);
         assert!((low.look.sky.render_scale - 1.0).abs() < 1e-6);
+        let med = parse(&["--quality", "medium"]);
+        assert!(!med.look.sky.motion_vectors);
+        assert_eq!(lighting_json(&med)["motion_vectors"], false);
         // `--bloom` overrides `low`'s default off wherever it stands.
         assert!(parse(&["--quality", "low", "--bloom"]).look.sky.bloom);
         assert!(parse(&["--bloom", "--quality", "low"]).look.sky.bloom);
 
-        // `high`, `hyper`, and `--play-look` enable all 6 Pillar 5 polish features while leaving render_scale == 1.0 native.
+        // `high`, `hyper`, and `--play-look` enable all Pillar 5 polish features while leaving render_scale == 1.0 native.
         for line in [&["--quality", "high"][..], &["--quality", "hyper"], &["--play-look"]] {
             let a = parse(line);
             assert!(a.look.sky.taa && a.look.sky.bloom, "{line:?}");
             assert!(a.look.sky.taa_polish && a.look.sky.rcas && a.look.sky.auto_exposure_v2, "{line:?}");
-            assert!(a.look.sky.dof && a.look.sky.motion_blur && a.look.sky.bloom_karis, "{line:?}");
+            assert!(a.look.sky.dof && a.look.sky.motion_blur && a.look.sky.bloom_karis && a.look.sky.motion_vectors, "{line:?}");
             assert!((a.look.sky.render_scale - 1.0).abs() < 1e-6, "{line:?}");
             let j = lighting_json(&a);
             assert_eq!(j["taa_polish"], true);
@@ -3169,17 +3184,19 @@ mod tests {
             assert_eq!(j["dof"], true);
             assert_eq!(j["motion_blur"], true);
             assert_eq!(j["bloom_karis"], true);
+            assert_eq!(j["motion_vectors"], true);
         }
 
         // Kill switches win over `high` / `hyper` wherever they stand on the command line.
         let killed = parse(&[
             "--no-taa", "--no-taa-polish", "--no-rcas", "--no-auto-exposure-v2",
             "--no-dof", "--no-motion-blur", "--no-bloom", "--no-bloom-karis",
-            "--quality", "hyper",
+            "--no-motion-vectors", "--quality", "hyper",
         ]);
         assert!(!killed.look.sky.taa && !killed.look.sky.taa_polish && !killed.look.sky.rcas);
         assert!(!killed.look.sky.auto_exposure_v2 && !killed.look.sky.dof && !killed.look.sky.motion_blur);
-        assert!(!killed.look.sky.bloom && !killed.look.sky.bloom_karis);
+        assert!(!killed.look.sky.bloom && !killed.look.sky.bloom_karis && !killed.look.sky.motion_vectors);
+        assert!(!parse(&["--play-look", "--no-motion-vectors"]).look.sky.motion_vectors);
 
         // `--render-scale <0.5..=1.0>`, `--taau [0.5..=1.0]`, and `--no-taau`.
         assert!((parse(&["--render-scale", "0.75"]).look.sky.render_scale - 0.75).abs() < 1e-6);
@@ -3202,7 +3219,7 @@ mod tests {
 
         // `--no-sky` suppresses tier Pillar 5 sky options.
         let ns = parse(&["--quality", "high", "--no-sky"]);
-        assert!(!ns.look.sky.taa && !ns.look.sky.taa_polish && !ns.look.sky.dof && !ns.look.sky.motion_blur && !ns.look.sky.bloom);
+        assert!(!ns.look.sky.taa && !ns.look.sky.taa_polish && !ns.look.sky.dof && !ns.look.sky.motion_blur && !ns.look.sky.bloom && !ns.look.sky.motion_vectors);
 
         // `--connect` accepts all Pillar 5 switches symmetrically.
         assert!(crate::net::parse_connect_for_test(&[
@@ -3210,7 +3227,7 @@ mod tests {
             "--render-scale", "0.75", "--taau", "--no-taau", "--rcas", "--no-rcas",
             "--auto-exposure-v2", "--no-auto-exposure-v2", "--dof", "--no-dof",
             "--motion-blur", "--no-motion-blur", "--bloom", "--no-bloom",
-            "--bloom-karis", "--no-bloom-karis",
+            "--bloom-karis", "--no-bloom-karis", "--motion-vectors", "--no-motion-vectors",
         ].map(String::from)).is_ok());
     }
 

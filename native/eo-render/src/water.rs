@@ -641,6 +641,8 @@ pub struct WaterGpu {
     fallback_dive: std::sync::atomic::AtomicBool,
     /// the spray pass (water_spray.wgsl).
     spray: wgpu::RenderPipeline,
+    /// (`--motion-vectors`) reactive-mask pass into `sky-velocity` (`water_velocity.wgsl`).
+    vel_pipe: Option<wgpu::RenderPipeline>,
     draw_bgl: wgpu::BindGroupLayout,
     /// (dry hulls) the hulls the fragments test (`HullsUniform`; none until `set_hulls`).
     hulls_buf: wgpu::Buffer,
@@ -727,6 +729,19 @@ pub(crate) fn draw_source(common: &str, o: &crate::look::LookOptions) -> String 
         + &format!("\nconst UW_INLAND: bool = {};\n", o.wave_optics && uw_fx_on(UW_FX_INLAND_DIVE))
         + &crate::look::sf_select(crate::wgsl!("lake_waves.wgsl"))
         + crate::wgsl!("underwater_meter.wgsl") + crate::wgsl!("underwater.wgsl") + crate::wgsl!("underwater_inland.wgsl")
+}
+
+/// Standalone lightweight reactive-mask shader for the sea surface in `sky-velocity`
+/// (`--motion-vectors`, `SF_MOTION_VECTORS`). Reuses `water_common.wgsl` + `look_common_source()`
+/// + `sky_light_core.wgsl` + `LOOK_EXT_WGSL` without SSR, lighting, or refraction.
+pub(crate) fn velocity_source(common: &str) -> String {
+    format!(
+        "{common}\n{}\n{}\n{}\n{}",
+        crate::look::look_common_source(),
+        crate::wgsl!("sky_light_core.wgsl"),
+        crate::look::LOOK_EXT_WGSL,
+        crate::look::sf_select(crate::wgsl!("water_velocity.wgsl")),
+    )
 }
 
 /// The water shaders' shared WGSL (constants generated from eo-water, the
@@ -1338,6 +1353,35 @@ impl WaterGpu {
             multiview_mask: None,
             cache: None,
         });
+        let vel_pipe = crate::look::shader_features().motion_vectors.then(|| {
+            let vel_src = velocity_source(&common);
+            let vel_module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("water_velocity.wgsl"),
+                source: wgpu::ShaderSource::Wgsl(vel_src.into()),
+            });
+            d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("water-velocity"),
+                layout: Some(&draw_layout),
+                vertex: wgpu::VertexState { module: &vel_module, entry_point: Some("vs_vel"), compilation_options: Default::default(), buffers: &[] },
+                primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: crate::DEPTH_FORMAT,
+                    depth_write_enabled: Some(false),
+                    depth_compare: Some(wgpu::CompareFunction::Greater),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: wgpu::MultisampleState { count: 1, ..Default::default() },
+                fragment: Some(wgpu::FragmentState {
+                    module: &vel_module,
+                    entry_point: Some("fs_vel"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState { format: crate::sky::VEL_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        });
         let sampler = |label: &str, mode: wgpu::AddressMode| {
             d.create_sampler(&wgpu::SamplerDescriptor {
                 label: Some(label),
@@ -1393,6 +1437,7 @@ impl WaterGpu {
             inland_source: std::sync::OnceLock::new(),
             fallback_dive: std::sync::atomic::AtomicBool::new(false),
             spray,
+            vel_pipe,
             draw_bgl,
             hulls_buf,
             repeat: sampler("water-repeat", wgpu::AddressMode::Repeat),
@@ -1740,6 +1785,21 @@ impl WaterGpu {
     /// the sea draws nothing this frame (all of it past the fog), nor does the strip.
     pub fn surf_fogged(&self) -> bool {
         self.state.lock().unwrap().fogged
+    }
+
+    /// (`--motion-vectors`) Write water reactive masks into `sky-velocity` using the same culled
+    /// patch list and group-0 bind group built by `encode_draw`.
+    pub fn draw_velocity(&self, pass: &mut wgpu::RenderPass<'_>, look: &crate::look::LookGpu, probe_front: usize) {
+        let Some(pipe) = &self.vel_pipe else { return };
+        if !self.on.load(Ordering::Relaxed) || self.surf_fogged() {
+            return;
+        }
+        let Some(bg) = self.surf_bind_group(probe_front) else { return };
+        pass.set_pipeline(pipe);
+        pass.set_bind_group(0, &bg, &[]);
+        look.bind_main(pass);
+        pass.set_index_buffer(self.index_buf.slice(..), wgpu::IndexFormat::Uint32);
+        pass.draw_indexed_indirect(&self.count_buf, DRAW_ARGS_OFFSET);
     }
 
     /// Bytes of the frame copy, once it exists.
