@@ -2849,9 +2849,11 @@ fn cook_fine(world: &PropsWorld, veg: Option<&vegetation::VegGround>, key: Key) 
                 let d = 0.4;
                 let gx = ((world.ground(x + d, z) - world.ground(x - d, z)) / (2.0 * d)).clamp(-0.5, 0.5) as f32;
                 let gz = ((world.ground(x, z + d) - world.ground(x, z - d)) / (2.0 * d)).clamp(-0.5, 0.5) as f32;
-                let near_edge = [(1.15, 0.0), (-1.15, 0.0), (0.0, 1.15), (0.0, -1.15), (0.85, 0.85), (-0.85, 0.85), (0.85, -0.85), (-0.85, -0.85)]
-                    .into_iter()
-                    .any(|(dx, dz)| sw.paved_at(x + dx, z + dz).is_some() || sw.buildings.contains(x + dx, z + dz));
+                let near_edge = [0.65, 1.45, 2.20].into_iter().any(|r| {
+                    [(r, 0.0), (-r, 0.0), (0.0, r), (0.0, -r), (r * 0.71, r * 0.71), (-r * 0.71, r * 0.71), (r * 0.71, -r * 0.71), (-r * 0.71, -r * 0.71)]
+                        .into_iter()
+                        .any(|(dx, dz)| sw.paved_at(x + dx, z + dz).is_some() || sw.buildings.contains(x + dx, z + dz))
+                });
                 Some((y, [gx, gz], near_edge))
             };
             eo_landmarks::vegetation::plant_corridor_vacant_ground(x0, z0, x0 + c, z0 + c, &vacant_site, day, &mut plants);

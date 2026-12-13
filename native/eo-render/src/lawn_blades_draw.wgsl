@@ -990,11 +990,15 @@ fn lb_shade(in: LbOut, front: bool) -> vec4<f32> {
         alb = alb * mix(root_tint, tip_tint, smoothstep(0.0, 0.86, t_v));
         if (LB_CORRIDOR_GRASS) {
             // Multi-tone California coastal lawn variation: deep shaded humus-olive root base,
-            // olive-sage mid-blades, and sun-warmed straw tips on coastal hillside turf.
-            let cg_hill = smoothstep(0.985, 0.78, n_terr.y);
-            let cg_base = mix(vec3<f32>(0.74, 0.76, 0.58), vec3<f32>(1.0), smoothstep(0.0, 0.34, t_v));
-            let cg_tip = mix(vec3<f32>(1.0), vec3<f32>(1.16, 1.10, 0.76), smoothstep(0.58, 0.98, t_v) * (0.35 + 0.65 * cg_hill) * s_vis * sun_contrast_pr);
-            alb = alb * mix(vec3<f32>(1.0), cg_base, 0.48 + 0.34 * cg_hill) * cg_tip;
+            // coastal olive-sage mid-blades (restoring natural hillside green where steep yard_tone
+            // vertices rolled neutral clay), and warm olive-straw tips without noon lime glare.
+            let cg_hill = smoothstep(0.96, 0.74, n_terr.y);
+            let cg_lum = dot(alb, vec3<f32>(0.2126, 0.7152, 0.0722));
+            let clay_fix = (1.0 - smoothstep(1.01, 1.14, alb.g / max(alb.r, 1e-4))) * cg_hill;
+            alb = mix(alb, vec3<f32>(cg_lum) * vec3<f32>(0.84, 1.05, 0.56), clay_fix * 0.76);
+            let cg_base = mix(vec3<f32>(0.70, 0.72, 0.56), vec3<f32>(1.0), smoothstep(0.0, 0.36, t_v));
+            let cg_tip = mix(vec3<f32>(1.0), vec3<f32>(1.05, 0.95, 0.75), smoothstep(0.56, 0.98, t_v) * (0.42 + 0.58 * cg_hill) * s_vis * sun_contrast_pr);
+            alb = alb * mix(vec3<f32>(1.0), cg_base, 0.50 + 0.34 * cg_hill) * cg_tip;
         }
 
         // Individual blade diversity & Stage 5 botanical kinds (scaled by local base luminance so

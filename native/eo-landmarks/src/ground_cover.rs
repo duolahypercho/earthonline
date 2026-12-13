@@ -45,6 +45,7 @@ fn pair(name: &str) -> Option<(&'static str, &'static str)> {
         "sand" => ("#978b72", "#8c8169"),
         "dryGrass" => ("#7a7868", "#878473"),
         "wornDirt" => ("#8f8672", "#9b927d"),
+        "urbanLot" => ("#6b6250", "#7c735e"),
         "duneScrub" => ("#5d6649", "#958a70"),
         "bareEarth" => ("#7a7262", "#887f6d"),
         "bareRock" => ("#7b7a73", "#8b8981"),
@@ -440,12 +441,19 @@ pub fn in_market_embarcadero_turf_zone(x: f64, z: f64) -> bool {
     (1650.0..=2350.0).contains(&rx) && (-2200.0..=-1250.0).contains(&rz)
 }
 
-/// Union of the four focus corridor turf zones (Russian Hill, Filbert Steps, Lower Market
-/// Street, and The Embarcadero). Scopes unmapped green-hillside `lawn_blades` extraction so
-/// citywide memory and non-corridor bench paths stay untouched.
+/// Surveyed hillside corridor turf zones (Russian Hill & Telegraph Hill / Filbert Steps):
+/// scopes unmapped hillside `lawn_blades` extraction strictly to residential/bluff slopes
+/// (excluding flat Downtown Market Street & Embarcadero where real parks are mapped in OSM
+/// and unmapped ground includes BART stairwell cutouts and office plaza colonnades).
 #[inline]
 pub fn in_corridor_turf_zone(x: f64, z: f64) -> bool {
-    in_russian_hill_turf_zone(x, z) || in_filbert_turf_zone(x, z) || in_market_embarcadero_turf_zone(x, z)
+    in_russian_hill_turf_zone(x, z) || in_filbert_turf_zone(x, z)
+}
+
+/// Union of all four surveyed focus corridors for street tree-well basin enrichment.
+#[inline]
+pub fn in_corridor_basin_zone(x: f64, z: f64) -> bool {
+    in_corridor_turf_zone(x, z) || in_market_embarcadero_turf_zone(x, z)
 }
 
 /// Surveyed open/vacant parcels along Lower Market Street where unmapped terrain otherwise
@@ -718,14 +726,14 @@ impl GroundCover {
             if dolores_park_on && g.dolores_playground {
                 Some("grass")
             } else if corridor_grass_on && g.market_vacant_parcel {
-                Some("wornDirt")
+                Some("urbanLot")
             } else if g.beds && play_bed_field(x, z) < 0.5 {
                 Some("grass")
             } else {
                 g.tone
             }
         } else if corridor_grass_on && in_market_vacant_parcel(x, z) {
-            Some("wornDirt")
+            Some("urbanLot")
         } else {
             None
         }
@@ -1106,17 +1114,25 @@ mod mown_grass_tests {
         let s = eo_data::groundscale::scale();
         // Surveyed corridor points land inside their zones
         assert!(in_russian_hill_turf_zone(92.0 * s, -2684.0 * s), "Russian Hill Lombard slope");
+        assert!(in_corridor_turf_zone(92.0 * s, -2684.0 * s));
         assert!(in_filbert_turf_zone(1355.0 * s, -2662.0 * s), "Filbert Steps mid-climb");
+        assert!(in_corridor_turf_zone(1355.0 * s, -2662.0 * s));
+        // Downtown Market / Embarcadero stay in basin zone only, NOT unmapped hillside turf
+        // (protecting BART stairwell pits and slate colonnade arcades from unmapped turf bleed).
         assert!(in_market_embarcadero_turf_zone(1775.0 * s, -1476.0 * s), "Market & 1st/Battery");
+        assert!(in_corridor_basin_zone(1775.0 * s, -1476.0 * s));
+        assert!(!in_corridor_turf_zone(2058.6 * s, -1737.8 * s), "Embarcadero BART stays clear of unmapped turf");
+        assert!(!in_corridor_turf_zone(2134.5 * s, -1852.1 * s), "Market arcade stays clear of unmapped turf");
         assert!(in_market_embarcadero_turf_zone(2060.0 * s, -1980.0 * s), "Embarcadero Sue Bierman Park");
         assert!(in_market_vacant_parcel(1775.0 * s, -1476.0 * s), "Market NW open parcel");
         assert!(in_market_vacant_parcel(1970.0 * s, -1505.0 * s), "Market & Fremont w436484314");
 
-        // Standard bench paths (Folsom & 4th, Castro & 19th) stay outside corridor turf zones
+        // Standard bench paths (Folsom & 4th, Castro & 19th) stay outside corridor zones
         assert!(!in_corridor_turf_zone(1539.0 * s, -366.0 * s), "Folsom spawn stays clear");
+        assert!(!in_corridor_basin_zone(1539.0 * s, -366.0 * s), "Folsom spawn stays clear of basin zone");
         assert!(!in_corridor_turf_zone(-1348.0 * s, 2246.0 * s), "Castro kit_street stays clear");
 
-        // Market Street open parcels take cohesive wornDirt when ON, and None when OFF,
+        // Market Street open parcels take cohesive darker urbanLot loam when ON, and None when OFF,
         // while mapped grass polygons inside the box keep their mapped "grass" tone.
         let grass_inside = Area {
             id: "osm-green-r8592891-1".into(),
@@ -1136,9 +1152,9 @@ mod mown_grass_tests {
         };
         let c = GroundCover::new(&[grass_inside, paved_parcel], &[], &[]);
         assert_eq!(c.tone_name_for_with(1775.0 * s, -1476.0 * s, false, false), None);
-        assert_eq!(c.tone_name_for_with(1775.0 * s, -1476.0 * s, false, true), Some("wornDirt"));
+        assert_eq!(c.tone_name_for_with(1775.0 * s, -1476.0 * s, false, true), Some("urbanLot"));
         assert_eq!(c.tone_name_for_with(1754.0 * s, -1447.0 * s, false, true), Some("grass"), "mapped grass preserved");
         assert_eq!(c.tone_name_for_with(1970.0 * s, -1505.0 * s, false, false), None);
-        assert_eq!(c.tone_name_for_with(1970.0 * s, -1505.0 * s, false, true), Some("wornDirt"));
+        assert_eq!(c.tone_name_for_with(1970.0 * s, -1505.0 * s, false, true), Some("urbanLot"));
     }
 }

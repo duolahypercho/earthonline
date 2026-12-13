@@ -468,9 +468,9 @@ fn cull(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
     var ny2 = 1.0 - nv.x * nv.x - nv.z * nv.z;
-    // Relax sloped-shoulder culling under LB_LAWN_PHOTOREAL (ny >= 0.42), and keep steep grassy
-    // `ground_overlay` curb-transition lips (`ov_grass > 0.5`) populated right up to the curb top.
-    let min_ny2 = select(0.4624, 0.1764, LB_LAWN_PHOTOREAL);
+    // Relax sloped-shoulder culling under LB_LAWN_PHOTOREAL (ny >= 0.42), and under
+    // LB_CORRIDOR_GRASS relax further to ny >= 0.29 so steep Russian Hill / Telegraph Hill bluffs stay carpeted.
+    let min_ny2 = select(select(0.4624, 0.1764, LB_LAWN_PHOTOREAL), 0.0841, LB_CORRIDOR_GRASS);
     if (LB_LAWN_PHOTOREAL && ov_grass > 0.5 && ny2 < min_ny2) {
         let h_len = max(length(vec2<f32>(nv.x, nv.z)), 1e-4);
         nv.x = nv.x * (0.85 / h_len);
@@ -486,6 +486,7 @@ fn cull(@builtin(global_invocation_id) id: vec3<u32>) {
     let dist = distance(root, lb.cam.xyz);
 
     // Dual-ring radial crossfade & far stochastic thinning.
+    let cg_hill = select(0.0, smoothstep(0.96, 0.72, n.y), LB_CORRIDOR_GRASS);
     var ring_fade: f32;
     var thin_w_mul = 1.0;
     if (is_ring0) {
@@ -493,7 +494,7 @@ fn cull(@builtin(global_invocation_id) id: vec3<u32>) {
             return;
         }
         if (LB_LAWN_PHOTOREAL && dist > 11.0) {
-            let r0_keep = mix(1.0, 0.68, smoothstep(11.0, lb.radii.y, dist));
+            let r0_keep = mix(mix(1.0, 0.68, smoothstep(11.0, lb.radii.y, dist)), 1.0, cg_hill);
             if (h2 > r0_keep) {
                 return;
             }
@@ -504,11 +505,14 @@ fn cull(@builtin(global_invocation_id) id: vec3<u32>) {
         if (dist < lb.radii.x || dist > lb.radii.w) {
             return;
         }
-        let keep_prob = select(
+        let base_keep = select(
             mix(1.0, 0.32, smoothstep(26.0, lb.radii.w, dist)),
             mix(0.84, 0.20, smoothstep(18.0, lb.radii.w, dist)),
             LB_LAWN_PHOTOREAL,
         );
+        // Steep face-on SF hillsides (Russian Hill, Telegraph Hill bluff) need denser mid-range
+        // coverage so 18-34 m slopes never look like sparse confetti dots.
+        let keep_prob = mix(base_keep, mix(1.0, 0.62, smoothstep(18.0, lb.radii.w, dist)), cg_hill);
         if (h2 > keep_prob) {
             return;
         }
@@ -761,11 +765,12 @@ fn cull(@builtin(global_invocation_id) id: vec3<u32>) {
     if (LB_CORRIDOR_GRASS) {
         // Multi-height California coastal hillside turf (Russian Hill, Telegraph Hill):
         // gently expands organic clump height contrast on sloped banks while leaving flat lawns even.
-        let hill_slope = smoothstep(0.985, 0.78, n.y);
+        let hill_slope = smoothstep(0.985, 0.74, n.y);
         if (hill_slope > 0.01) {
             let hill_clump = lb_noise2(vec2<f32>(wx, wz) / 1.45 + vec2<f32>(4.7, 9.2)) * 0.58
                 + lb_noise2(vec2<f32>(wx, wz) / 0.44 + vec2<f32>(12.3, 2.8)) * 0.42;
-            h_boost = h_boost * mix(1.0, mix(0.88, 1.42, hill_clump), hill_slope);
+            let ring_lift = select(1.0, 1.28, !is_ring0);
+            h_boost = h_boost * mix(1.0, mix(0.92, 1.56, hill_clump) * ring_lift, hill_slope);
         }
     }
     // Living manicured park grass height (6..16 cm across open/trampled/lush/border zones),
@@ -784,7 +789,7 @@ fn cull(@builtin(global_invocation_id) id: vec3<u32>) {
     // Anti-aliased width compensation with distance to prevent sub-pixel TAA shimmer.
     let w_scale = select(
         1.0 + 0.044 * max(dist - 5.0, 0.0),
-        1.28 + 0.048 * max(dist - 14.0, 0.0),
+        (1.28 + 0.048 * max(dist - 14.0, 0.0)) * mix(1.0, 1.24, cg_hill),
         !is_ring0,
     ) * thin_w_mul;
 
@@ -796,7 +801,7 @@ fn cull(@builtin(global_invocation_id) id: vec3<u32>) {
     let out_lush = select(lush_ring, 2.0 + clamp(wall_k, 0.05, 1.0), LB_LAWN_PHOTOREAL && wall_foot && wall_k > 0.04);
 
     let edge_rich = flush_edge || wall_foot;
-    let sub_max_d = select(11.8, select(16.2, 17.5, flush_edge), edge_rich);
+    let sub_max_d = max(select(11.8, select(16.2, 17.5, flush_edge), edge_rich), mix(11.8, 17.6, cg_hill));
     if (LB_LAWN_PHOTOREAL && is_ring0 && dist < sub_max_d && trunk_clear > 0.08) {
         // Near-field lush canopy fill (0..11.8 m): up to 6 world-locked R2-stratified tufts per
         // 0.105 m cell (~2,177 blades/m^2 in lush clumps at 0..4 m), modulated by a smooth organic
@@ -842,6 +847,9 @@ fn cull(@builtin(global_invocation_id) id: vec3<u32>) {
             } else if (wall_foot && k <= 3u) {
                 f0 = f0 + 3.2;
                 f1 = f1 + 3.6;
+            } else if (cg_hill > 0.15 && k <= 3u) {
+                f0 = f0 + 4.8 * cg_hill;
+                f1 = f1 + 5.2 * cg_hill;
             }
             let sub_fade = 1.0 - smoothstep(f0 + j_dist, f1 + j_dist, dist);
             if (sub_fade < 0.08) {
@@ -912,6 +920,66 @@ fn cull(@builtin(global_invocation_id) id: vec3<u32>) {
             lb_tufts[s] = lb_make_tuft(vec4<f32>(sub_pos[e], sub_h[e]), packed_n, out_lush, w_scale, sub_seed[e]);
         }
         return;
+    }
+
+    // (`--corridor-grass`) Mid-range face-on steep hillside canopy fill (16..34 m in ring1):
+    // adds 2 R2-stratified sub-tufts per 0.26 m cell on steep Russian Hill / Telegraph Hill
+    // slopes so face-on hills stay continuously carpeted instead of showing sparse dots.
+    if (LB_CORRIDOR_GRASS && LB_LAWN_PHOTOREAL && !is_ring0 && cg_hill > 0.22 && dist < 34.0 && trunk_clear > 0.08) {
+        let hill_fade = (1.0 - smoothstep(26.0, 34.0, dist)) * cg_hill;
+        if (hill_fade > 0.10) {
+            var r1_pos: array<vec3<f32>, 2>;
+            var r1_h: array<f32, 2>;
+            var r1_seed: array<f32, 2>;
+            var r1_n = 0u;
+            let inv_ny1 = 1.0 / max(n.y, 0.29);
+            for (var k = 1u; k <= 2u; k = k + 1u) {
+                let sh0 = lb_hash_cell(wx_i, wz_i, ring_salt ^ (0x9e3779b9u * (k + 6u)));
+                let sh1 = lb_hash_cell(wx_i, wz_i, ring_salt ^ (0x85ebca6bu * (k + 7u)));
+                let sh2 = lb_hash_cell(wx_i, wz_i, ring_salt ^ (0xc2b2ae35u * (k + 9u)));
+                let sh3 = lb_hash_cell(wx_i, wz_i, ring_salt ^ (0x27d4eb2fu * (k + 11u)));
+                let cu = fract(h0 + f32(k) * 0.75487766 + (sh0 - 0.5) * 0.20);
+                let cv = fract(h1 + f32(k) * 0.56984029 + (sh1 - 0.5) * 0.20);
+                let sx = (f32(wx_i) + 0.06 + 0.88 * cu) * pitch;
+                let sz = (f32(wz_i) + 0.06 + 0.88 * cv) * pitch;
+                let s_loc = vec2<f32>(sx, sz) - lb.grid_origin.xy - vec2<f32>(f32(cx_i), f32(cz_i)) * chunk_m;
+                let smx = i32(floor(s_loc.x * mask_scale));
+                let smz = i32(floor(s_loc.y * mask_scale));
+                if (smx < 0 || smz < 0 || smx >= LB_MASK_SIDE_I || smz >= LB_MASK_SIDE_I || lb_mask_bit(chunk, smx, smz)) {
+                    continue;
+                }
+                let sy = y - (n.x * (sx - wx) + n.z * (sz - wz)) * inv_ny1;
+                let sh = mix(0.072, 0.140, sh3) * h_boost * mulch_h_mul * wear_h_mul * edge_k * ring_fade * sqrt(hill_fade);
+                if (sh < 0.018) {
+                    continue;
+                }
+                r1_pos[r1_n] = vec3<f32>(sx, sy, sz);
+                r1_h[r1_n] = sh;
+                r1_seed[r1_n] = sh2;
+                r1_n = r1_n + 1u;
+            }
+            if (r1_n > 0u) {
+                let emit_n = 1u + r1_n;
+                if (atomicLoad(&lb_args[1]) >= lb.grid_dims.z) {
+                    return;
+                }
+                let base_slot = atomicAdd(&lb_args[1], emit_n);
+                if (base_slot >= lb.grid_dims.z) {
+                    atomicMin(&lb_args[1], lb.grid_dims.z);
+                    return;
+                }
+                lb_tufts[base_slot] = lb_make_tuft(vec4<f32>(root, h), packed_n, out_lush, w_scale, h2);
+                for (var e = 0u; e < r1_n; e = e + 1u) {
+                    let s = base_slot + 1u + e;
+                    if (s >= lb.grid_dims.z) {
+                        atomicMin(&lb_args[1], lb.grid_dims.z);
+                        break;
+                    }
+                    lb_tufts[s] = lb_make_tuft(vec4<f32>(r1_pos[e], r1_h[e]), packed_n, out_lush, w_scale, r1_seed[e]);
+                }
+                return;
+            }
+        }
     }
 
     if (atomicLoad(&lb_args[1]) >= lb.grid_dims.z) {

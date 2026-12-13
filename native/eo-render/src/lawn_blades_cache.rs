@@ -173,9 +173,9 @@ pub fn key(objects: &[GpuObject], vertices: &[Vertex], indices: &[u32], tended: 
         h.update(b"tufts-beside-sward-v1");
         h.update(eo_landmarks::park_verge_life::sward_map().map_or(0, |m| m.digest()).to_le_bytes());
     }
-    // (`--corridor-grass`: unmapped green hillside turf in the four focus corridors)
-    if !tended && eo_landmarks::ground_cover::corridor_grass() {
-        h.update(b"corridor-grass-v1");
+    // (`--corridor-grass`: unmapped hillside turf in Russian Hill/Filbert + subway pit masks)
+    if eo_landmarks::ground_cover::corridor_grass() {
+        h.update(b"corridor-grass-v2");
     }
     h.update(eo_data::groundscale::scale().to_le_bytes());
     h.finalize().iter().map(|b| format!("{b:02x}")).collect()

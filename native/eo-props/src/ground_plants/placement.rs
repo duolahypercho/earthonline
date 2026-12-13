@@ -324,7 +324,7 @@ fn basin(b: &Prop, o: &mut Out) {
             });
         }
     }
-    let corridor_basin = eo_landmarks::ground_cover::corridor_grass() && eo_landmarks::ground_cover::in_corridor_turf_zone(c[0], c[1]);
+    let corridor_basin = eo_landmarks::ground_cover::corridor_grass() && eo_landmarks::ground_cover::in_corridor_basin_zone(c[0], c[1]);
     let h = unit(hash_pos(c[0], c[1], 0xba51));
     let mix: Vec<(usize, f64)> = if corridor_basin {
         if h < 0.25 {
@@ -1033,93 +1033,94 @@ fn verge_tufts(w: &PropsWorld, e: &Entry, props: &[Prop], basins: &[&Prop], o: &
                         [1.04 + 0.08 * v, 0.98 + 0.06 * v, 0.86 + 0.10 * v]
                     }
                 };
-                // 1a. Continuous curb/sidewalk-edge coastal weed & dry grass seam (0.18..1.25 m).
-                for band in 0..2u32 {
+                // 1a. Dense curb/sidewalk-edge coastal weed, dry grass & earth/litter seam (0.16..1.85 m).
+                for band in 0..3u32 {
                     let rb = hash_pos(s * 1.7 + band as f64 * 13.3, outer + k as f64 * 23.0, 0x7c10 + band);
-                    let b_du = if band == 0 {
-                        0.20 + 0.34 * unit(rb.rotate_left(5)) as f64
-                    } else {
-                        0.58 + 0.64 * unit(rb.rotate_left(5)) as f64
+                    let b_du = match band {
+                        0 => 0.18 + 0.34 * unit(rb.rotate_left(5)) as f64,
+                        1 => 0.56 + 0.58 * unit(rb.rotate_left(5)) as f64,
+                        _ => 1.15 + 0.72 * unit(rb.rotate_left(5)) as f64,
                     };
-                    let b_ss = (s + (unit(rb.rotate_left(11)) as f64 - 0.5) * 0.46).clamp(0.2, e.length - 0.2);
+                    let b_ss = (s + (unit(rb.rotate_left(11)) as f64 - 0.5) * 0.40).clamp(0.2, e.length - 0.2);
                     let (bx, bz, bf) = at(e, b_ss, side * (u_edge + b_du));
                     let edge_p = 0.58 * verge_clump(bx, bz, 2.2) + 0.42 * verge_clump(bx - 4.7, bz + 7.9, 0.85);
-                    if (unit(rb) as f64) < (0.48 + 0.46 * edge_p) && clear_point(walk_y, bx, bz, &bf, 0.20, 0.72) {
+                    let thresh = if band == 0 { 0.68 + 0.30 * edge_p } else { 0.56 + 0.38 * edge_p };
+                    if (unit(rb) as f64) < thresh && clear_point(walk_y, bx, bz, &bf, 0.18, 0.72) {
                         let id = pick(&vacant_edge_mix, unit(rb.rotate_left(17)) as f64);
                         let sp = &table()[id];
                         let sc = match sp.id.as_str() {
-                            "moss" => 1.55 + 0.85 * unit(rb.rotate_left(23)),
-                            "litter" => 1.25 + 0.65 * unit(rb.rotate_left(23)),
-                            "poa" => 0.88 + 0.56 * unit(rb.rotate_left(23)),
-                            "valerian" | "sowthistle" => 0.72 + 0.38 * unit(rb.rotate_left(23)),
-                            _ => 0.90 + 0.46 * unit(rb.rotate_left(23)),
+                            "moss" => 1.65 + 0.90 * unit(rb.rotate_left(23)),
+                            "litter" => 1.35 + 0.70 * unit(rb.rotate_left(23)),
+                            "poa" => 1.05 + 0.62 * unit(rb.rotate_left(23)),
+                            "valerian" | "sowthistle" => 0.85 + 0.46 * unit(rb.rotate_left(23)),
+                            _ => 0.98 + 0.50 * unit(rb.rotate_left(23)),
                         };
                         let flat = matches!(sp.id.as_str(), "moss" | "litter");
                         let yaw = flat.then(|| bf.tx.atan2(bf.tz) as f32);
-                        let stretch = if flat { 1.45 + 0.85 * unit(rb.rotate_left(27)) } else { 1.0 };
+                        let stretch = if flat { 1.50 + 0.85 * unit(rb.rotate_left(27)) } else { 1.0 };
                         o.put_tinted(id, Site::Crack, bx, w.ground(bx, bz), bz, grad_at(w, bx, bz), yaw, sc, sc, stretch, dry_tint(rb, &sp.id));
                         if let Some(lid) = litter_id {
-                            if band == 0 && unit(rb.rotate_left(29)) < 0.62 {
-                                let lx = bx + bf.tx * (unit(rb.rotate_left(7)) as f64 - 0.5) * 0.36 + bf.nx * side * 0.14;
-                                let lz = bz + bf.tz * (unit(rb.rotate_left(7)) as f64 - 0.5) * 0.36 + bf.nz * side * 0.14;
+                            if band <= 1 && unit(rb.rotate_left(29)) < 0.70 {
+                                let lx = bx + bf.tx * (unit(rb.rotate_left(7)) as f64 - 0.5) * 0.36 + bf.nx * side * 0.16;
+                                let lz = bz + bf.tz * (unit(rb.rotate_left(7)) as f64 - 0.5) * 0.36 + bf.nz * side * 0.16;
                                 if clear_point(walk_y, lx, lz, &bf, 0.18, 0.68) {
-                                    let lsc = 1.20 + 0.55 * unit(rb.rotate_left(13));
-                                    o.put_tinted(lid, Site::Crack, lx, w.ground(lx, lz), lz, grad_at(w, lx, lz), Some(bf.tx.atan2(bf.tz) as f32), lsc, lsc, 1.55, [1.06, 0.98, 0.86]);
+                                    let lsc = 1.30 + 0.60 * unit(rb.rotate_left(13));
+                                    o.put_tinted(lid, Site::Crack, lx, w.ground(lx, lz), lz, grad_at(w, lx, lz), Some(bf.tx.atan2(bf.tz) as f32), lsc, lsc, 1.55, [1.02, 0.94, 0.82]);
                                 }
                             }
                         }
                     }
                 }
                 // 1b. Cohesive multi-species California coastal weed & dry-grass drift islands across
-                //     the open parcel interior (1.20..14.0 m) grounded in litter aprons (no isolated dots).
+                //     the open parcel interior (1.20..18.0 m) grounded in litter aprons (no isolated dots).
                 let mut du = 1.20;
-                while du <= 14.0 {
+                while du <= 18.0 {
                     let r = hash_pos(s * 1.3 + du * 7.1, outer + k as f64 * 53.0 + e.points[0][1], 0x7c20);
-                    let ss = (s + (unit(r.rotate_left(3)) as f64 - 0.5) * 0.52).clamp(0.2, e.length - 0.2);
-                    let uu = u_edge + du + (unit(r.rotate_left(9)) as f64 - 0.5) * 0.44;
+                    let ss = (s + (unit(r.rotate_left(3)) as f64 - 0.5) * 0.46).clamp(0.2, e.length - 0.2);
+                    let uu = u_edge + du + (unit(r.rotate_left(9)) as f64 - 0.5) * 0.40;
                     let (x, z, f) = at(e, ss, side * uu);
                     if w.street.buildings.contains(x, z) || w.roadway.hit(x, z, 0.35).is_some() {
                         break;
                     }
-                    let colony = 0.64 * verge_clump(x, z, 2.45) + 0.36 * verge_clump(x + 9.7, z - 6.3, 0.95);
-                    if colony > 0.46 && (unit(r) as f64) < ((colony - 0.42) * 1.15).min(0.72) && clear_point(walk_y, x, z, &f, 0.30, 0.72) {
+                    let colony = 0.64 * verge_clump(x, z, 2.80) + 0.36 * verge_clump(x + 9.7, z - 6.3, 1.05);
+                    if colony > 0.34 && (unit(r) as f64) < ((colony - 0.28) * 1.30).min(0.86) && clear_point(walk_y, x, z, &f, 0.28, 0.72) {
                         let cid = pick(&vacant_core_mix, unit(r.rotate_left(15)) as f64);
                         let csp = &table()[cid];
                         let csc = match csp.id.as_str() {
-                            "poa" => 1.00 + 0.58 * unit(r.rotate_left(21)),
-                            "valerian" | "sowthistle" => 0.78 + 0.42 * unit(r.rotate_left(21)),
-                            _ => 0.92 + 0.48 * unit(r.rotate_left(21)),
+                            "poa" => 1.15 + 0.65 * unit(r.rotate_left(21)),
+                            "valerian" | "sowthistle" => 0.90 + 0.48 * unit(r.rotate_left(21)),
+                            _ => 1.00 + 0.52 * unit(r.rotate_left(21)),
                         };
                         o.put_tinted(cid, Site::Crack, x, w.ground(x, z), z, grad_at(w, x, z), None, csc, csc, 1.0, dry_tint(r, &csp.id));
-                        // Ring the colony core with 2-3 tight companion weeds/grasses + a grounding litter apron.
-                        for m in 0..3u32 {
-                            let rm = r.rotate_left(7 + m * 9);
-                            let ang = unit(rm) as f64 * std::f64::consts::TAU;
-                            let rad = 0.24 + 0.30 * unit(rm.rotate_left(5)) as f64;
+                        // Ring the colony core with 4 tight companion weeds/grasses + grounding litter aprons.
+                        for m in 0..4u32 {
+                            let rm = r.rotate_left(7 + m * 7);
+                            let ang = (m as f64 * 0.25 + unit(rm) as f64 * 0.22) * std::f64::consts::TAU;
+                            let rad = 0.22 + 0.34 * unit(rm.rotate_left(5)) as f64;
                             let (sx, sz) = (x + ang.cos() * rad, z + ang.sin() * rad);
-                            if !clear_point(walk_y, sx, sz, &f, 0.26, 0.72) {
+                            if !clear_point(walk_y, sx, sz, &f, 0.24, 0.72) {
                                 continue;
                             }
-                            let sid = if m == 2 {
+                            let sid = if m == 3 {
                                 litter_id.unwrap_or_else(|| pick(&vacant_low_mix, unit(rm.rotate_left(11)) as f64))
                             } else {
                                 pick(&vacant_low_mix, unit(rm.rotate_left(11)) as f64)
                             };
                             let ssp = &table()[sid];
                             let ssc = if ssp.id == "litter" {
-                                1.35 + 0.65 * unit(rm.rotate_left(17))
+                                1.45 + 0.70 * unit(rm.rotate_left(17))
                             } else if ssp.id == "moss" {
-                                1.65 + 0.85 * unit(rm.rotate_left(17))
+                                1.75 + 0.85 * unit(rm.rotate_left(17))
                             } else {
-                                0.82 + 0.46 * unit(rm.rotate_left(17))
+                                0.92 + 0.54 * unit(rm.rotate_left(17))
                             };
-                            let stretch = if matches!(ssp.id.as_str(), "litter" | "moss") { 1.45 } else { 1.0 };
+                            let stretch = if matches!(ssp.id.as_str(), "litter" | "moss") { 1.48 } else { 1.0 };
                             o.put_tinted(sid, Site::Crack, sx, w.ground(sx, sz), sz, grad_at(w, sx, sz), None, ssc, ssc, stretch, dry_tint(rm, &ssp.id));
                         }
                     }
-                    du += 0.82;
+                    du += 0.64;
                 }
-                s += 0.46;
+                s += 0.38;
                 continue;
             }
             let edge_patch = 0.6 * verge_clump(ex, ez, 2.0) + 0.4 * verge_clump(ex - 5.1, ez + 8.3, 0.9);
