@@ -645,6 +645,9 @@ fn cam_sharpen(p: vec2<i32>, c: vec3<f32>, e: f32, strength: f32) -> vec3<f32> {
 /// 1080-line frame, red against blue at the corner, red outward and blue
 /// inward as the square of the radius; three taps a side across each colour's
 /// band, so the fringe is a soft spectrum, not a doubled edge).
+/// (`--anamorphic-lens`) horizontal-dominant cylindrical dispersion plus ultra-subtle
+/// lateral chromatic micro-fringing strictly in the outer 15% corners on high-contrast
+/// silhouettes (zero center softness, zero flat-sky bleed).
 fn cam_lens(pos: vec2<f32>, dims: vec2<f32>, c: vec3<f32>) -> vec3<f32> {
     let ca = cine.cam2.w * dims.y / 1080.0;
     if (!(ca > 0.0)) {
@@ -652,15 +655,53 @@ fn cam_lens(pos: vec2<f32>, dims: vec2<f32>, c: vec3<f32>) -> vec3<f32> {
     }
     let half = 0.5 * dims;
     let pc = pos - half;
-    let pc_ca = select(pc, pc * ANAM_CA_ANISO, SF_CAM_ANAMORPHIC);
+    if (SF_CAM_ANAMORPHIC) {
+        let px = dims.y / 1080.0;
+        let pc_ca = pc * ANAM_CA_ANISO;
+        let k = 0.5 * ca * length(pc) / dot(half, half);
+        let r_norm = length(pc / max(half, vec2<f32>(1.0)));
+        // Outer 15% corner envelope (sqrt(2) ~= 1.414; 0 across the inner 85% of the frame).
+        let corner_env = smoothstep(1.06, 1.40, r_norm);
+        var r = 0.0;
+        var b = 0.0;
+        var s_out = vec3<f32>(0.0);
+        var s_in = vec3<f32>(0.0);
+        for (var i = 0; i < 3; i = i + 1) {
+            let f = 0.5 + 0.5 * f32(i);
+            let wt = select(0.25, 0.5, i == 1);
+            let tap_out = textureSampleLevel(hdr, ph_lin, clamp((pos + pc_ca * k * f) / dims, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb;
+            let tap_in = textureSampleLevel(hdr, ph_lin, clamp((pos - pc_ca * k * f) / dims, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb;
+            r = r + wt * tap_out.r;
+            b = b + wt * tap_in.b;
+            if (i == 2) {
+                s_out = max(tap_out, vec3<f32>(0.0));
+                s_in = max(tap_in, vec3<f32>(0.0));
+            }
+        }
+        var out = vec3<f32>(r, c.g, b);
+        if (corner_env > 0.001) {
+            let lo = dot(s_out, CAM_LW);
+            let li = dot(s_in, CAM_LW);
+            let contrast = abs(lo - li) / max(max(lo, li), 1e-4);
+            let sil_gate = smoothstep(0.36, 0.78, contrast) * corner_env;
+            if (sil_gate > 0.001) {
+                let dir_c = pc / max(length(pc), 1.0);
+                let shift = dir_c * vec2<f32>(0.95, 0.42) * px * sil_gate;
+                let r_c = textureSampleLevel(hdr, ph_lin, clamp((pos + shift) / dims, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).r;
+                let b_c = textureSampleLevel(hdr, ph_lin, clamp((pos - shift) / dims, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).b;
+                out = mix(out, vec3<f32>(r_c, c.g, b_c), 0.55 * sil_gate);
+            }
+        }
+        return out;
+    }
     let k = 0.5 * ca * length(pc) / dot(half, half);
     var r = 0.0;
     var b = 0.0;
     for (var i = 0; i < 3; i = i + 1) {
         let f = 0.5 + 0.5 * f32(i);
         let wt = select(0.25, 0.5, i == 1);
-        r = r + wt * textureSampleLevel(hdr, ph_lin, (pos + pc_ca * k * f) / dims, 0.0).r;
-        b = b + wt * textureSampleLevel(hdr, ph_lin, (pos - pc_ca * k * f) / dims, 0.0).b;
+        r = r + wt * textureSampleLevel(hdr, ph_lin, (pos + pc * k * f) / dims, 0.0).r;
+        b = b + wt * textureSampleLevel(hdr, ph_lin, (pos - pc * k * f) / dims, 0.0).b;
     }
     return vec3<f32>(r, c.g, b);
 }
@@ -771,7 +812,9 @@ fn cam_flare(pos: vec2<f32>, dims: vec2<f32>) -> vec3<f32> {
     let ss = smoothstep(CAM_FLARE_EV.x + 1.5, CAM_FLARE_EV.y + 1.0, le);
 // sf:ANAMORPHIC_FLARE+
     // sun_e measures the unobstructed fraction of the solar disc in HDR.
-    out += anamorphic_streak(d / px, mix(270.0, 930.0, ss), col, 1.1 * ss);
+    if (!SF_CAM_ANAMORPHIC) {
+        out += anamorphic_streak(d / px, mix(270.0, 930.0, ss), col, 1.1 * ss);
+    }
 // sf:ANAMORPHIC_FLARE-
     var star = 0.0;
     for (var k = 0; k < 3; k = k + 1) {
@@ -780,9 +823,9 @@ fn cam_flare(pos: vec2<f32>, dims: vec2<f32>) -> vec3<f32> {
         let w = 1.1 + 0.008 * r;
         star = star + exp(-(across * across) / (w * w));
     }
-    let len = 140.0 * (0.5 + 0.5 * ss);
+    let len = select(140.0, 42.0, SF_CAM_ANAMORPHIC) * (0.5 + 0.5 * ss);
     let fall = pow(1.0 + r / 6.0, -1.8) * (1.0 - smoothstep(0.3 * len, len, r));
-    out = out + col * (star * fall * 0.65 * ss);
+    out = out + col * (star * fall * select(0.65, 0.16, SF_CAM_ANAMORPHIC) * ss);
 // sf:end
     // coated-prime ghosts kept very faint so artificial colored hexagon rings do not clutter the view.
     let axis = vec2<f32>(0.5) - suv;
@@ -800,6 +843,16 @@ fn cam_flare(pos: vec2<f32>, dims: vec2<f32>) -> vec3<f32> {
         }
         let gc = (suv + axis * g.x) * dims;
         let rad = g.y * px;
+        if (SF_CAM_ANAMORPHIC) {
+            // Filled translucent 1.90x vertical oval coated-lens ghosts (zero hollow O-rings).
+            let q_ov = (pos - gc) * vec2<f32>(1.90, 1.0);
+            let rn = length(q_ov) / max(rad, 1e-4);
+            if (rn >= 1.20) { continue; }
+            let ov_fill = cam_anam_oval_fill(rn);
+            let disp_ov = mix(vec3<f32>(1.04, 0.98, 0.92), vec3<f32>(0.72, 0.90, 1.18), smoothstep(0.35, 1.05, rn));
+            out = out + tint * (0.14 * g.z * select(1.0, CAM_FLARE_GHOST_GAIN, SF_CAM_FLARE) * ov_fill * disp_ov);
+            continue;
+        }
 // sf:ANAMORPHIC_FLARE+
         let h = cam_hex((pos - gc) * vec2f(1.6, 1.0), rad, rot);
 // sf:ANAMORPHIC_FLARE-
@@ -1165,6 +1218,10 @@ fn cine_camera(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
         if (SF_CINEMATIC_SHADERS) {
             c = c + cam_filmic_halation(c, b, part, uv, dims, e_bloom);
         }
+        if (SF_CAM_ANAMORPHIC) {
+            let hal_scale = select(1.0, select(0.62, 0.85, SF_PHOTOREAL || SF_OPTICS_PBR), SF_CINEMATIC_SHADERS);
+            c = c + cam_anam_halation(base_c, b, part, uv, dims, e_bloom) * hal_scale;
+        }
     }
     // (`--white-balance`) the camera's balance on the scene's light (cine_camera.wgsl `cam_adapt`).
     // (and the hour's preset, `cam7`: a warm golden hour, a cool blue hour, in the scene before the curve)
@@ -1186,19 +1243,22 @@ fn cine_camera(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
     }
     // the optical fall-off: a share of cos^4 of the field angle (subtly deeper prime-lens framing under
     // SF_CINEMATIC_SHADERS; moderated by day under `--photo-tonemap` so upper-edge sunlit curbs and sky
-    // corners keep natural luminance).
+    // corners keep natural luminance; elliptical cylindrical entrance pupil under `--anamorphic-lens`).
     let tf = vec2<f32>(skyu.cluster.z * skyu.cluster.w, skyu.cluster.z);
-    let a = (pos / dims * 2.0 - 1.0) * tf;
-    let c2 = 1.0 / (1.0 + dot(a, a));
+    let ndc = pos / dims * 2.0 - 1.0;
+    let a = ndc * tf;
+    let a_opt = select(a, a * vec2<f32>(1.14, 0.90), SF_CAM_ANAMORPHIC);
+    let c2 = 1.0 / (1.0 + dot(a_opt, a_opt));
+    let anam_edge = select(1.0, 1.0 - 0.065 * smoothstep(0.68, 1.38, length(ndc * vec2<f32>(1.08, 0.92))), SF_CAM_ANAMORPHIC);
 // sf:PHOTOREAL+
     // (`--photoreal`) realistic coated full-frame prime cos^4 fall-off (0.14 -> ~-10% corners),
     // applied consistently across scene and optical flare/diffraction.
-    let vig = 1.0 - 0.14 * (1.0 - c2 * c2);
+    let vig = (1.0 - 0.14 * (1.0 - c2 * c2)) * anam_edge;
     c = c * vig;
 // sf:PHOTOREAL-
     let vig_k = select(CAM_VIGNETTE, CAM_VIGNETTE * 1.18, SF_CINEMATIC_SHADERS);
     let vig_s = select(vig_k, vig_k * mix(1.0, 0.60, clamp(cine.grade.w, 0.0, 1.0)), SF_PHOTO_TONEMAP);
-    let vig = 1.0 - vig_s * (1.0 - c2 * c2);
+    let vig = max((1.0 - vig_s * (1.0 - c2 * c2)) * anam_edge, select(0.0, 0.66, SF_CAM_ANAMORPHIC));
     c = c * vig;
 // sf:end
 // sf:SHADE_TONE+
@@ -1209,13 +1269,20 @@ fn cine_camera(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
         // (`--one-camera`, CA1; one_camera.rs) the metered exposure alone (no local exposure, push,
         // shade balance or finish), the lens's glare, the plain response, no grade table.
         var xo = c * (e0 * cam_state.gain);
-        xo = xo + cam_flare(pos, dims) * wbg;
+        xo = xo + cam_flare(pos, dims) * select(wbg, wbg * vig, SF_CAM_ANAMORPHIC);
         if (SF_CAM_FLARE) {
-            xo = xo + cam_spikes(pos, dims) * wbg;
+            xo = xo + cam_spikes(pos, dims) * select(wbg, wbg * vig, SF_CAM_ANAMORPHIC);
         }
         if (SF_CAM_ANAMORPHIC) {
             let g_anam = select(1.0, clamp(cam_state.gain, 0.0625, 16.0), cam_state.init > 0.5 && cam_state.gain > 0.0 && cam_state.gain == cam_state.gain);
-            xo = xo + cam_anamorphic(pos, pos / dims, dims, e0 * g_anam) * (wbg * vig);
+            let e_anam = e0 * g_anam;
+            var anam_add = cam_anam_prime_bloom_veil(pos / dims, dims, c, e_anam)
+                + cam_anam_prime_micro_glints(pos, dims, c, e_anam)
+                + cam_anam_prime_sun(pos, dims);
+            if (!SF_CAM_FLARE) {
+                anam_add = anam_add + cam_anam_prime_point(pos, dims);
+            }
+            xo = xo + min(anam_add, vec3<f32>(ANAM_MAX_ADD)) * (wbg * vig);
         }
         if (SF_SENSOR_NOISE) {
             // (`--sensor-noise`) the sensor records the light the lens forms, with its noise.
@@ -1253,21 +1320,28 @@ fn cine_camera(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
         // Apply cos^4 optical fall-off consistently to lens flare and softly restrained lamp spikes.
         x = x + cam_flare(pos, dims) * (wbg * vig);
         if (SF_CAM_FLARE) {
-            x = x + cam_spikes(pos, dims) * (wbg * (0.45 * vig));
+            let sp_k_pr = select(0.45, 0.85, SF_CAM_ANAMORPHIC);
+            x = x + cam_spikes(pos, dims) * (wbg * (sp_k_pr * vig));
         }
 // sf:PHOTOREAL-
-        x = x + cam_flare(pos, dims) * wbg;
+        x = x + cam_flare(pos, dims) * select(wbg, wbg * vig, SF_CAM_ANAMORPHIC);
         // (`--lens-flare`) the point sources' diffraction spikes (look_cine_flare.wgsl).
         if (SF_CAM_FLARE) {
-            // Moderate 6-ray star spikes subtly when cylindrical anamorphic streaks run alongside them.
-            let sp_k = select(1.0, 0.55, SF_CAM_ANAMORPHIC);
-            x = x + cam_spikes(pos, dims) * (wbg * sp_k);
+            x = x + cam_spikes(pos, dims) * select(wbg, wbg * vig, SF_CAM_ANAMORPHIC);
         }
 // sf:end
-        // (`--anamorphic-lens`, post-TAA scene-linear HDR pre-tonemap) cylindrical horizontal streaks & ghosts.
+        // (`--anamorphic-lens`, post-TAA scene-linear HDR pre-tonemap) vintage 2x cylindrical
+        // prime bloom streaks, golden-hour & skylight veiling glare, micro-specular glints, and solar optics.
         if (SF_CAM_ANAMORPHIC) {
             let g_anam = select(1.0, clamp(cam_state.gain, 0.0625, 16.0), cam_state.init > 0.5 && cam_state.gain > 0.0 && cam_state.gain == cam_state.gain);
-            x = x + cam_anamorphic(pos, pos / dims, dims, e0 * g_anam) * (wbg * vig);
+            let e_anam = e0 * g_anam;
+            var anam_add = cam_anam_prime_bloom_veil(pos / dims, dims, c, e_anam)
+                + cam_anam_prime_micro_glints(pos, dims, c, e_anam)
+                + cam_anam_prime_sun(pos, dims);
+            if (!SF_CAM_FLARE) {
+                anam_add = anam_add + cam_anam_prime_point(pos, dims);
+            }
+            x = x + min(anam_add, vec3<f32>(ANAM_MAX_ADD)) * (wbg * vig);
         }
         if (SF_CINEMATIC_SHADERS || SF_GAME_CINEMATIC) {
 // sf:PALACE_LAGOON+
@@ -1431,8 +1505,9 @@ fn cine_camera(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
             }
         }
     }
-// sf:end
+// sf:CLEAR_WATER-
     }
+// sf:end
 // sf:SHADE_TONE+
     // (`--shade-tone`) the shade's gain on the finished display: after the grain, so its noise
     // keeps its stops, and before the dither.
