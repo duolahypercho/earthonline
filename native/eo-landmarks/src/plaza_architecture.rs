@@ -686,6 +686,58 @@ pub fn build_ferry_corridor_with_bay(ground_at: &dyn Fn(f64, f64) -> f64, bay_de
     m.freeze()
 }
 
+/// (`--corridor-plaza-arch`) Warm ~2600K Harry Bridges Plaza twin-beacon and civic plaza lamp
+/// pools routed through `covered_road: true` (`lt_interior_shop`) so they bypass `sky_lights.wgsl`'s
+/// resident-props-tile fallback lamp suppression (`if (lt_props_tile(l.pos)) return;`) and softly
+/// illuminate the foreground granite checkerboard at night (`Y ~ 48..65`, `< 0.1%` in daylight,
+/// zero extra lights when `--no-corridor-plaza-arch`).
+pub fn harry_bridges_plaza_night_pools(base_y: f64) -> Vec<LandmarkLight> {
+    if !crate::features::corridor_plaza_arch() {
+        return Vec::new();
+    }
+    let sp = crate::ferry_building::spec();
+    let s = eo_data::groundscale::scale();
+    let sc = |p: [f64; 2]| [p[0] * s, p[1] * s];
+    let r = &sp.record;
+    let (nw, nb, sw) = (sc(r.north_west), sc(r.north_bay), sc(r.south_west));
+    let len = (sw[0] - nw[0]).hypot(sw[1] - nw[1]);
+    let u = [(sw[0] - nw[0]) / len, (sw[1] - nw[1]) / len];
+    let mut n = [-u[1], u[0]];
+    if (nw[0] - nb[0]) * n[0] + (nw[1] - nb[1]) * n[1] < 0.0 {
+        n = [-n[0], -n[1]];
+    }
+    let at_uv = |lu_s: f64, lv_s: f64| -> [f64; 2] {
+        let (lu, lv) = (lu_s * s, lv_s * s);
+        [nw[0] + u[0] * lu + n[0] * lv, nw[1] + u[1] * lu + n[1] * lv]
+    };
+    let colour = crate::lights::unit_luminance(0xffb45e);
+    let specs: [(f64, f64, f64, f64, f64); 6] = [
+        (68.0, 58.5, 7.0, 2_200.0, 20.0),  // North Harry Bridges Plaza twin beacon tower
+        (86.0, 58.5, 5.6, 2_200.0, 20.0),  // North civic plaza lamp standard
+        (101.2, 54.0, 5.6, 1_900.0, 19.5), // Central Market St crosswalk granite approach
+        (105.0, 64.5, 5.6, 2_000.0, 20.0), // Foreground Harry Bridges Plaza granite center
+        (119.5, 58.5, 5.6, 2_300.0, 20.0), // South civic plaza lamp standard (`corridor7` Pin #4)
+        (131.2, 58.5, 7.0, 2_200.0, 20.0), // South Harry Bridges Plaza twin beacon tower
+    ];
+    specs
+        .into_iter()
+        .map(|(pu, pv, h, cd, range)| {
+            let p = at_uv(pu, pv);
+            let mut l = crate::lights::light(
+                [p[0], base_y + h, p[1]],
+                [p[0], base_y, p[1]],
+                colour,
+                cd,
+                range,
+                82.0_f64.to_radians(),
+                0.60,
+            );
+            l.covered_road = true;
+            l
+        })
+        .collect()
+}
+
 /// Pedestrian walkway polylines across the Ferry Building western forecourt promenade, open north
 /// and south arcade galleries, central pavilion entrance connectors, and bayfront Ferry Plaza pier
 /// walk — strictly clear of the pavilion footprint (`v = 0..8.93 m`), south-wing café patios
@@ -755,10 +807,15 @@ mod tests {
         let off = build_ferry_corridor(&|_, _| 2.5);
         assert_eq!(off.triangles, 0);
         assert!(off.lights.is_empty());
+        assert!(harry_bridges_plaza_night_pools(2.5).is_empty());
 
         crate::features::set_corridor_plaza_arch(true);
         let on = build_ferry_corridor(&|_, _| 2.5);
+        let pools = harry_bridges_plaza_night_pools(2.5);
         crate::features::set_corridor_plaza_arch(false);
+
+        assert_eq!(pools.len(), 6, "expected 6 covered_road Harry Bridges Plaza night pools");
+        assert!(pools.iter().all(|l| l.covered_road && l.intensity > 0.0 && l.range_m <= 20.0));
 
         assert!(on.triangles > 3_000 && on.triangles < 35_000, "unexpected plaza arch tris: {}", on.triangles);
         assert_eq!(on.lights.len(), 6, "expected 4 Harry Bridges Plaza twin beacon lights + 2 civic plaza lamp standards");
