@@ -1450,6 +1450,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             "--no-hill-outcrops" => {} // read by eo-landmarks (rocks/hills.rs: the hills' scanned rock faces, stones and cliffs)
             "--no-outcrop-cache" => {} // read by eo-landmarks (rocks/outcrop_cache.rs: the hills' rock placed on the ground read again, its cache written again)
             "--no-dolores-park" | "--no-dolores-landmarks" | "--no-dolores-foliage" | "--no-lawn-blades" | "--no-dolores-life" | "--dolores-optics" | "--no-dolores-optics" => {} // read by their crates (Mission Dolores Park 1:1)
+            "--no-embarcadero-detail" => {} // read by eo-landmarks (embarcadero_detail.rs) & eo-props (embarcadero_props.rs)
             s if s == eo_landmarks::vegetation::DOLORES_PALM_RECORDS_SWITCH => {} // read by its crates (the Dolores palm rows as their records give them, eo-landmarks and eo-render)
             "--no-deck-ground" => {} // read by eo-data (decks.rs: the roof decks the survey keeps as ground, Moscone South's, down to the streets' grade)
             "--no-real-stature" => {} // read by eo-data (stature.rs: the drawn adults at their authored size)
@@ -3935,6 +3936,13 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
             };
             let _ = set.add_dolores_park(&drawn_ground);
             let _ = set.add_dolores_life(&drawn_ground);
+            let emb_ground = |x: f64, z: f64| {
+                street_world.as_ref().map_or_else(|| elevation.ground(x, z), |sw| sw.surface_at(x, z, None))
+            };
+            let emb_building = |x: f64, z: f64| {
+                street_world.as_ref().is_some_and(|sw| sw.buildings.contains(x, z))
+            };
+            let _ = set.add_embarcadero_detail(&emb_ground, &emb_building);
         }
         let base = authored.groups.len() as u32 + kit_set.as_ref().map(|k| k.groups.len() as u32).unwrap_or(0) + street_parts.as_ref().map(|p| p.0.groups.len() as u32).unwrap_or(0);
         if keep_footways || args.agents {
