@@ -900,9 +900,9 @@ fn emit_aged_wooden_step(
     for bi in 0..5 {
         let (u0, u1) = (U_BANDS[bi], U_BANDS[bi + 1]);
         let (col_mul, col_tint, dip) = match bi {
-            0 | 4 => (0.72, [0.91, 1.05, 0.84], 0.0),    // damp mossy dark shaded edges
-            1 | 3 => (0.94, [0.99, 0.99, 0.98], -0.001), // transition wear zone
-            _ => (1.13, [1.04, 1.02, 0.98], -0.003),     // central foot-worn bleached path
+            0 | 4 => (0.80, [0.94, 1.03, 0.89], 0.0),    // softly damp mossy shaded edges
+            1 | 3 => (0.95, [0.99, 1.00, 0.98], -0.001), // smooth transition wear zone
+            _ => (1.09, [1.03, 1.01, 0.98], -0.003),     // central foot-worn bleached path
         };
         let tread_c = tint(shade(w_step, col_mul), col_tint);
         let is_chipped = has_chip && bi == chip_band;
@@ -1115,13 +1115,16 @@ enum RailStyle {
 }
 
 /// Emit handrails along a polyline of 3D points `pts` offset by `side_sign * offset_m`
-/// along each segment's right normal.
+/// along each segment's right normal, cleanly clipping around any `(center, radius_m)`
+/// T-junction openings (e.g., Napier Lane & Darrell Place doorways off Filbert Steps).
+#[allow(clippy::too_many_arguments)]
 fn emit_railing_run(
     b: &mut Builder,
     pts: &[V3],
     offset_m: f64,
     side_sign: f64,
     style: RailStyle,
+    openings: &[([f64; 2], f64)],
     std: &StairStandards,
     ground: &dyn Fn(f64, f64) -> f64,
 ) {
@@ -1138,152 +1141,227 @@ fn emit_railing_run(
     let r_pipe = std.handrail_diam * 0.5;
 
     for seg in pts.windows(2) {
-        let (a, c) = (seg[0], seg[1]);
-        let dx = c[0] - a[0];
-        let dz = c[2] - a[2];
-        let len = dx.hypot(dz);
-        if len < 0.25 {
+        let (raw_a, raw_c) = (seg[0], seg[1]);
+        let full_dx = raw_c[0] - raw_a[0];
+        let full_dz = raw_c[2] - raw_a[2];
+        let full_len = full_dx.hypot(full_dz);
+        if full_len < 0.25 {
             continue;
         }
-        let dir = [dx / len, dz / len];
-        let right = [-dir[1], dir[0]];
-        let off = [right[0] * offset_m * side_sign, right[1] * offset_m * side_sign];
-        let p0 = [a[0] + off[0], a[1], a[2] + off[1]];
-        let p1 = [c[0] + off[0], c[1], c[2] + off[1]];
+        // Clip segment [0, 1] outside all T-junction opening discs
+        let mut spans: Vec<(f64, f64)> = vec![(0.0, 1.0)];
+        for &(oc, orad) in openings {
+            let mut next = Vec::new();
+            for (t0, t1) in spans {
+                let p0x = raw_a[0] + full_dx * t0 - oc[0];
+                let p0z = raw_a[2] + full_dz * t0 - oc[1];
+                let dtx = full_dx * (t1 - t0);
+                let dtz = full_dz * (t1 - t0);
+                let qa = dtx * dtx + dtz * dtz;
+                if qa < 1e-10 {
+                    continue;
+                }
+                let qb = 2.0 * (p0x * dtx + p0z * dtz);
+                let qc = p0x * p0x + p0z * p0z - orad * orad;
+                let disc = qb * qb - 4.0 * qa * qc;
+                if disc <= 0.0 {
+                    next.push((t0, t1));
+                } else {
+                    let sq = disc.sqrt();
+                    let r0 = ((-qb - sq) / (2.0 * qa)).clamp(0.0, 1.0);
+                    let r1 = ((-qb + sq) / (2.0 * qa)).clamp(0.0, 1.0);
+                    if r0 > 0.02 {
+                        next.push((t0, t0 + (t1 - t0) * r0));
+                    }
+                    if r1 < 0.98 {
+                        next.push((t0 + (t1 - t0) * r1, t1));
+                    }
+                }
+            }
+            spans = next;
+        }
 
-        // Barrier collision plane along railing
-        push_barrier_quad(
-            &mut b.barrier_faces,
-            [p0[0], p0[1], p0[2]],
-            [p1[0], p1[1], p1[2]],
-            [p1[0], p1[1] + h_guard, p1[2]],
-            [p0[0], p0[1] + h_guard, p0[2]],
-        );
+        for (t0, t1) in spans {
+            let a = lerp3(raw_a, raw_c, t0);
+            let c = lerp3(raw_a, raw_c, t1);
+            let dx = c[0] - a[0];
+            let dz = c[2] - a[2];
+            let len = dx.hypot(dz);
+            if len < 0.25 {
+                continue;
+            }
+            let dir = [dx / len, dz / len];
+            let right = [-dir[1], dir[0]];
+            let off = [right[0] * offset_m * side_sign, right[1] * offset_m * side_sign];
+            let p0 = [a[0] + off[0], a[1], a[2] + off[1]];
+            let p1 = [c[0] + off[0], c[1], c[2] + off[1]];
 
-        match style {
-            RailStyle::LowerPipe => {
-                // Double-bar galvanized tubular steel pipe handrail + stanchions + horizontal return
-                let top0 = [p0[0], p0[1] + h_grip, p0[2]];
-                let top1 = [p1[0], p1[1] + h_grip, p1[2]];
-                let mid0 = [p0[0], p0[1] + h_grip * 0.52, p0[2]];
-                let mid1 = [p1[0], p1[1] + h_grip * 0.52, p1[2]];
-                cylinder_seg(&mut b.metal_rails, top0, top1, r_pipe, r_pipe, 6, galv);
-                cylinder_seg(&mut b.metal_rails, mid0, mid1, r_pipe * 0.85, r_pipe * 0.85, 6, shade(galv, 0.92));
-                let n_posts = (len / 1.8).ceil().max(1.0) as usize;
-                for k in 0..=n_posts {
-                    let t = k as f64 / n_posts as f64;
-                    let bp = lerp3(p0, p1, t);
-                    cylinder_seg(&mut b.metal_rails, [bp[0], bp[1] - 0.12, bp[2]], [bp[0], bp[1] + h_grip, bp[2]], r_pipe * 0.9, r_pipe * 0.9, 6, shade(galv, 0.90));
+            // Barrier collision plane along railing
+            push_barrier_quad(
+                &mut b.barrier_faces,
+                [p0[0], p0[1], p0[2]],
+                [p1[0], p1[1], p1[2]],
+                [p1[0], p1[1] + h_guard, p1[2]],
+                [p0[0], p0[1] + h_guard, p0[2]],
+            );
+
+            match style {
+                RailStyle::LowerPipe => {
+                    let top0 = [p0[0], p0[1] + h_grip, p0[2]];
+                    let top1 = [p1[0], p1[1] + h_grip, p1[2]];
+                    let mid0 = [p0[0], p0[1] + h_grip * 0.52, p0[2]];
+                    let mid1 = [p1[0], p1[1] + h_grip * 0.52, p1[2]];
+                    cylinder_seg(&mut b.metal_rails, top0, top1, r_pipe, r_pipe, 6, galv);
+                    cylinder_seg(&mut b.metal_rails, mid0, mid1, r_pipe * 0.85, r_pipe * 0.85, 6, shade(galv, 0.92));
+                    let n_posts = (len / 1.8).ceil().max(1.0) as usize;
+                    for k in 0..=n_posts {
+                        let t = k as f64 / n_posts as f64;
+                        let bp = lerp3(p0, p1, t);
+                        cylinder_seg(&mut b.metal_rails, [bp[0], bp[1] - 0.12, bp[2]], [bp[0], bp[1] + h_grip, bp[2]], r_pipe * 0.9, r_pipe * 0.9, 6, shade(galv, 0.90));
+                    }
                 }
-            }
-            RailStyle::LowerPicket => {
-                // Galvanized steel safety railing with vertical pickets on elevated bluff steps (photo ref 02)
-                let top0 = [p0[0], p0[1] + h_guard, p0[2]];
-                let top1 = [p1[0], p1[1] + h_guard, p1[2]];
-                let grip0 = [p0[0] - right[0] * 0.06 * side_sign, p0[1] + h_grip, p0[2] - right[1] * 0.06 * side_sign];
-                let grip1 = [p1[0] - right[0] * 0.06 * side_sign, p1[1] + h_grip, p1[2] - right[1] * 0.06 * side_sign];
-                let bot0 = [p0[0], p0[1] + 0.14, p0[2]];
-                let bot1 = [p1[0], p1[1] + 0.14, p1[2]];
-                b.metal_rails.beam(top0, top1, 0.048, 0.048, galv);
-                b.metal_rails.beam(bot0, bot1, 0.042, 0.038, shade(galv, 0.90));
-                cylinder_seg(&mut b.metal_rails, grip0, grip1, r_pipe * 0.88, r_pipe * 0.88, 6, shade(galv, 1.04));
-                let n_posts = (len / 1.9).ceil().max(1.0) as usize;
-                for k in 0..=n_posts {
-                    let bp = lerp3(p0, p1, k as f64 / n_posts as f64);
-                    b.metal_rails.beam([bp[0], bp[1] - 0.18, bp[2]], [bp[0], bp[1] + h_guard + 0.02, bp[2]], 0.056, 0.056, shade(galv, 0.88));
+                RailStyle::LowerPicket => {
+                    let top0 = [p0[0], p0[1] + h_guard, p0[2]];
+                    let top1 = [p1[0], p1[1] + h_guard, p1[2]];
+                    let grip0 = [p0[0] - right[0] * 0.06 * side_sign, p0[1] + h_grip, p0[2] - right[1] * 0.06 * side_sign];
+                    let grip1 = [p1[0] - right[0] * 0.06 * side_sign, p1[1] + h_grip, p1[2] - right[1] * 0.06 * side_sign];
+                    let bot0 = [p0[0], p0[1] + 0.14, p0[2]];
+                    let bot1 = [p1[0], p1[1] + 0.14, p1[2]];
+                    b.metal_rails.beam(top0, top1, 0.048, 0.048, galv);
+                    b.metal_rails.beam(bot0, bot1, 0.042, 0.038, shade(galv, 0.90));
+                    cylinder_seg(&mut b.metal_rails, grip0, grip1, r_pipe * 0.88, r_pipe * 0.88, 6, shade(galv, 1.04));
+                    let n_posts = (len / 1.9).ceil().max(1.0) as usize;
+                    for k in 0..=n_posts {
+                        let bp = lerp3(p0, p1, k as f64 / n_posts as f64);
+                        b.metal_rails.beam([bp[0], bp[1] - 0.18, bp[2]], [bp[0], bp[1] + h_guard + 0.02, bp[2]], 0.056, 0.056, shade(galv, 0.88));
+                    }
+                    let n_pickets = (len / 0.16).floor().max(1.0) as usize;
+                    for k in 1..n_pickets {
+                        let t = k as f64 / n_pickets as f64;
+                        let pb = lerp3(bot0, bot1, t);
+                        let pt = lerp3(top0, top1, t);
+                        b.metal_rails.beam(pb, pt, 0.018, 0.018, shade(galv, 0.92));
+                    }
                 }
-                let n_pickets = (len / 0.16).floor().max(1.0) as usize;
-                for k in 1..n_pickets {
-                    let t = k as f64 / n_pickets as f64;
-                    let pb = lerp3(bot0, bot1, t);
-                    let pt = lerp3(top0, top1, t);
-                    b.metal_rails.beam(pb, pt, 0.018, 0.018, shade(galv, 0.92));
+                RailStyle::WoodenFilbert { sage_green } => {
+                    let wood_c = if sage_green { timber_sage } else { timber_natural };
+                    let cap_c = shade(wood_c, 1.12);
+                    let n_posts = (len / 1.75).ceil().max(1.0) as usize;
+                    for k in 0..=n_posts {
+                        let bp = lerp3(p0, p1, k as f64 / n_posts as f64);
+                        let g_p = ground(bp[0], bp[2]);
+                        let post_bot = (bp[1] - 0.55).min(g_p - 0.50);
+                        b.redwood_rails.box_(
+                            bp[0],
+                            bp[2],
+                            post_bot,
+                            bp[1] + h_guard - 0.02,
+                            0.052,
+                            0.052,
+                            dir[1].atan2(dir[0]),
+                            shade(wood_c, 0.88),
+                            ALL,
+                        );
+                    }
+                    let cap0 = [p0[0], p0[1] + h_guard, p0[2]];
+                    let cap1 = [p1[0], p1[1] + h_guard, p1[2]];
+                    b.redwood_rails.beam(cap0, cap1, 0.115, 0.042, cap_c);
+                    let in_off = [-right[0] * 0.048 * side_sign, -right[1] * 0.048 * side_sign];
+                    for &frac in &[0.24_f64, 0.52, 0.78] {
+                        let r0 = [p0[0] + in_off[0], p0[1] + h_guard * frac, p0[2] + in_off[1]];
+                        let r1 = [p1[0] + in_off[0], p1[1] + h_guard * frac, p1[2] + in_off[1]];
+                        let plank_tone = 0.88 + 0.08 * frac;
+                        b.redwood_rails.beam(r0, r1, 0.032, 0.125, shade(wood_c, plank_tone));
+                    }
+                    let grip_in = [-right[0] * 0.095 * side_sign, -right[1] * 0.095 * side_sign];
+                    let g0 = [p0[0] + grip_in[0], p0[1] + h_grip, p0[2] + grip_in[1]];
+                    let g1 = [p1[0] + grip_in[0], p1[1] + h_grip, p1[2] + grip_in[1]];
+                    cylinder_seg(&mut b.metal_rails, g0, g1, r_pipe * 0.85, r_pipe * 0.85, 6, galv);
+                    for k in 0..=n_posts {
+                        let t = k as f64 / n_posts as f64;
+                        let bp = lerp3(p0, p1, t);
+                        let gp = lerp3(g0, g1, t);
+                        b.redwood_rails.beam([bp[0], gp[1] - 0.02, bp[2]], [gp[0], gp[1] - 0.02, gp[2]], 0.045, 0.045, shade(wood_c, 0.82));
+                    }
                 }
-            }
-            RailStyle::WoodenFilbert { sage_green } => {
-                // Iconic Filbert Steps wooden handrail (photo ref 01 & 07):
-                // Square posts + 3 horizontal timber guard planks + chamfered flat cap +
-                // continuous round galvanized steel inner grip rail on standoff blocks.
-                let wood_c = if sage_green { timber_sage } else { timber_natural };
-                let cap_c = shade(wood_c, 1.12); // sun-bleached burnished top cap
-                let n_posts = (len / 1.75).ceil().max(1.0) as usize;
-                for k in 0..=n_posts {
-                    let bp = lerp3(p0, p1, k as f64 / n_posts as f64);
-                    let g_p = ground(bp[0], bp[2]);
-                    let post_bot = (bp[1] - 0.55).min(g_p - 0.50);
-                    b.redwood_rails.box_(
-                        bp[0],
-                        bp[2],
-                        post_bot,
-                        bp[1] + h_guard - 0.02,
-                        0.052,
-                        0.052,
-                        dir[1].atan2(dir[0]),
-                        shade(wood_c, 0.88),
-                        ALL,
-                    );
+                RailStyle::UpperConcreteGreenPipe => {
+                    let n_posts = (len / 2.35).ceil().max(1.0) as usize;
+                    let yaw = dir[1].atan2(dir[0]);
+                    for k in 0..=n_posts {
+                        let bp = lerp3(p0, p1, k as f64 / n_posts as f64);
+                        let post_h = h_grip + 0.08;
+                        b.concrete_stairs.box_(bp[0], bp[2], bp[1] - 0.25, bp[1] + post_h, 0.105, 0.105, yaw, conc_post, ALL);
+                        b.concrete_stairs.box_(bp[0], bp[2], bp[1] + post_h, bp[1] + post_h + 0.028, 0.088, 0.088, yaw, shade(conc_post, 1.07), ALL);
+                    }
+                    let in_off = [-right[0] * 0.06 * side_sign, -right[1] * 0.06 * side_sign];
+                    let top0 = [p0[0] + in_off[0], p0[1] + h_grip, p0[2] + in_off[1]];
+                    let top1 = [p1[0] + in_off[0], p1[1] + h_grip, p1[2] + in_off[1]];
+                    let mid0 = [p0[0] + in_off[0], p0[1] + h_grip * 0.50, p0[2] + in_off[1]];
+                    let mid1 = [p1[0] + in_off[0], p1[1] + h_grip * 0.50, p1[2] + in_off[1]];
+                    cylinder_seg(&mut b.metal_rails, top0, top1, r_pipe, r_pipe, 6, green_pipe);
+                    cylinder_seg(&mut b.metal_rails, mid0, mid1, r_pipe * 0.85, r_pipe * 0.85, 6, shade(green_pipe, 0.90));
                 }
-                // Chamfered wide flat wooden top cap rail
-                let cap0 = [p0[0], p0[1] + h_guard, p0[2]];
-                let cap1 = [p1[0], p1[1] + h_guard, p1[2]];
-                b.redwood_rails.beam(cap0, cap1, 0.115, 0.042, cap_c);
-                // 3 horizontal timber guard planks bolted along the inner face
-                let in_off = [-right[0] * 0.048 * side_sign, -right[1] * 0.048 * side_sign];
-                for &frac in &[0.24_f64, 0.52, 0.78] {
-                    let r0 = [p0[0] + in_off[0], p0[1] + h_guard * frac, p0[2] + in_off[1]];
-                    let r1 = [p1[0] + in_off[0], p1[1] + h_guard * frac, p1[2] + in_off[1]];
-                    let plank_tone = 0.88 + 0.08 * frac;
-                    b.redwood_rails.beam(r0, r1, 0.032, 0.125, shade(wood_c, plank_tone));
-                }
-                // Inner continuous round galvanized tubular steel grip rail on wooden standoff blocks
-                let grip_in = [-right[0] * 0.095 * side_sign, -right[1] * 0.095 * side_sign];
-                let g0 = [p0[0] + grip_in[0], p0[1] + h_grip, p0[2] + grip_in[1]];
-                let g1 = [p1[0] + grip_in[0], p1[1] + h_grip, p1[2] + grip_in[1]];
-                cylinder_seg(&mut b.metal_rails, g0, g1, r_pipe * 0.85, r_pipe * 0.85, 6, galv);
-                for k in 0..=n_posts {
-                    let t = k as f64 / n_posts as f64;
-                    let bp = lerp3(p0, p1, t);
-                    let gp = lerp3(g0, g1, t);
-                    b.redwood_rails.beam([bp[0], gp[1] - 0.02, bp[2]], [gp[0], gp[1] - 0.02, gp[2]], 0.045, 0.045, shade(wood_c, 0.82));
-                }
-            }
-            RailStyle::UpperConcreteGreenPipe => {
-                // Iconic Upper Filbert Steps (photo ref 08):
-                // Stubby square beveled concrete balustrade posts + 2 continuous forest-green steel pipes.
-                let n_posts = (len / 2.35).ceil().max(1.0) as usize;
-                let yaw = dir[1].atan2(dir[0]);
-                for k in 0..=n_posts {
-                    let bp = lerp3(p0, p1, k as f64 / n_posts as f64);
-                    let post_h = h_grip + 0.08;
-                    b.concrete_stairs.box_(bp[0], bp[2], bp[1] - 0.25, bp[1] + post_h, 0.105, 0.105, yaw, conc_post, ALL);
-                    // Chamfered cap on concrete post
-                    b.concrete_stairs.box_(bp[0], bp[2], bp[1] + post_h, bp[1] + post_h + 0.028, 0.088, 0.088, yaw, shade(conc_post, 1.07), ALL);
-                }
-                let in_off = [-right[0] * 0.06 * side_sign, -right[1] * 0.06 * side_sign];
-                let top0 = [p0[0] + in_off[0], p0[1] + h_grip, p0[2] + in_off[1]];
-                let top1 = [p1[0] + in_off[0], p1[1] + h_grip, p1[2] + in_off[1]];
-                let mid0 = [p0[0] + in_off[0], p0[1] + h_grip * 0.50, p0[2] + in_off[1]];
-                let mid1 = [p1[0] + in_off[0], p1[1] + h_grip * 0.50, p1[2] + in_off[1]];
-                cylinder_seg(&mut b.metal_rails, top0, top1, r_pipe, r_pipe, 6, green_pipe);
-                cylinder_seg(&mut b.metal_rails, mid0, mid1, r_pipe * 0.85, r_pipe * 0.85, 6, shade(green_pipe, 0.90));
             }
         }
     }
 
-    // Horizontal handrail end extensions (CBC 11B-505.10: >= 0.305 m)
+    // Horizontal handrail end extensions (CBC 11B-505.10: >= 0.305 m) unless start is inside an opening
     if let (Some(&first), Some(&second)) = (pts.first(), pts.get(1)) {
-        let len = (second[0] - first[0]).hypot(second[2] - first[2]).max(1e-6);
-        let dir = [(second[0] - first[0]) / len, (second[2] - first[2]) / len];
-        let right = [-dir[1], dir[0]];
-        let ext = std.handrail_ext_min;
-        let p_base = [
-            first[0] + right[0] * (offset_m - 0.08) * side_sign,
-            first[1] + h_grip,
-            first[2] + right[1] * (offset_m - 0.08) * side_sign,
-        ];
-        let p_ext = [p_base[0] - dir[0] * ext, p_base[1], p_base[2] - dir[1] * ext];
-        let c = if style == RailStyle::UpperConcreteGreenPipe { green_pipe } else { galv };
-        cylinder_seg(&mut b.metal_rails, p_base, p_ext, r_pipe * 0.85, r_pipe * 0.85, 6, c);
+        let blocked = openings.iter().any(|&(oc, orad)| dist2([first[0], first[2]], oc) < orad + 0.25);
+        if !blocked {
+            let len = (second[0] - first[0]).hypot(second[2] - first[2]).max(1e-6);
+            let dir = [(second[0] - first[0]) / len, (second[2] - first[2]) / len];
+            let right = [-dir[1], dir[0]];
+            let ext = std.handrail_ext_min;
+            let p_base = [
+                first[0] + right[0] * (offset_m - 0.08) * side_sign,
+                first[1] + h_grip,
+                first[2] + right[1] * (offset_m - 0.08) * side_sign,
+            ];
+            let p_ext = [p_base[0] - dir[0] * ext, p_base[1], p_base[2] - dir[1] * ext];
+            let c = if style == RailStyle::UpperConcreteGreenPipe { green_pipe } else { galv };
+            cylinder_seg(&mut b.metal_rails, p_base, p_ext, r_pipe * 0.85, r_pipe * 0.85, 6, c);
+        }
+    }
+}
+
+/// Iteratively lifts polyline vertex heights so straight chords between consecutive
+/// nodes clear any convex terrain humps by at least `clear_m` across `hw + pad_w`.
+fn lift_nodes_for_convex_terrain(
+    pts: &[[f64; 2]],
+    node_y: &mut [f64],
+    half_span_w: f64,
+    clear_m: f64,
+    ground: &dyn Fn(f64, f64) -> f64,
+) {
+    for _ in 0..4 {
+        let mut lifted = false;
+        for seg_i in 0..pts.len().saturating_sub(1) {
+            let (a, c) = (pts[seg_i], pts[seg_i + 1]);
+            let seg_len = dist2(a, c);
+            if seg_len < 0.25 {
+                continue;
+            }
+            let dir = [(c[0] - a[0]) / seg_len, (c[1] - a[1]) / seg_len];
+            let right = [-dir[1], dir[0]];
+            let n_chk = (seg_len / 0.55).ceil().max(2.0) as usize;
+            let mut max_ex = 0.0_f64;
+            for k in 0..=n_chk {
+                let t = k as f64 / n_chk as f64;
+                let p = lerp2(a, c, t);
+                let (_, hi) = ground_band(ground, p, right, half_span_w);
+                let y_chord = node_y[seg_i] + (node_y[seg_i + 1] - node_y[seg_i]) * t;
+                max_ex = max_ex.max(hi + clear_m - y_chord);
+            }
+            if max_ex > 1e-4 {
+                node_y[seg_i] += max_ex;
+                node_y[seg_i + 1] += max_ex;
+                lifted = true;
+            }
+        }
+        if !lifted {
+            break;
+        }
     }
 }
 
@@ -1302,6 +1380,8 @@ fn build_wooden_stair_run(
     raw_pts: &[[f64; 2]],
     width_m: f64,
     sage_green_rails: bool,
+    right_openings: &[([f64; 2], f64)],
+    left_openings: &[([f64; 2], f64)],
     std: &StairStandards,
     ground: &dyn Fn(f64, f64) -> f64,
     step_counter: &mut usize,
@@ -1312,7 +1392,7 @@ fn build_wooden_stair_run(
     let rail_style = RailStyle::WoodenFilbert { sage_green: sage_green_rails };
     let mut rail_line: Vec<V3> = Vec::new();
 
-    // Precompute ground-conforming vertex heights along the run so adjacent segments join seamlessly.
+    // Precompute ground-conforming vertex heights along the run, then lift chords over convex humps.
     let pts: Vec<[f64; 2]> = raw_pts.iter().map(|&p| plan(p)).collect();
     let mut node_y: Vec<f64> = Vec::with_capacity(pts.len());
     for i in 0..pts.len() {
@@ -1324,9 +1404,10 @@ fn build_wooden_stair_run(
             [(pts[i][0] - pts[i - 1][0]) / l, (pts[i][1] - pts[i - 1][1]) / l]
         };
         let right = [-dir[1], dir[0]];
-        let (_, hi) = ground_band(ground, pts[i], right, hw + 0.15);
-        node_y.push(hi + 0.38);
+        let (_, hi) = ground_band(ground, pts[i], right, hw + 0.25);
+        node_y.push(hi + 0.42);
     }
+    lift_nodes_for_convex_terrain(&pts, &mut node_y, hw + 0.25, 0.38, ground);
 
     for seg_i in 0..pts.len() - 1 {
         let a = pts[seg_i];
@@ -1510,9 +1591,11 @@ fn build_wooden_stair_run(
         }
     }
 
-    // Emit authentic Filbert wooden + steel grip handrails along both edges
-    emit_railing_run(b, &rail_line, hw + 0.05, 1.0, rail_style, std, ground);
-    emit_railing_run(b, &rail_line, hw + 0.05, -1.0, rail_style, std, ground);
+    // Emit authentic Filbert wooden + steel grip handrails along both edges (open at T-junctions)
+    let right_op_w: Vec<([f64; 2], f64)> = right_openings.iter().map(|&(p, r)| (plan(p), r)).collect();
+    let left_op_w: Vec<([f64; 2], f64)> = left_openings.iter().map(|&(p, r)| (plan(p), r)).collect();
+    emit_railing_run(b, &rail_line, hw + 0.05, 1.0, rail_style, &right_op_w, std, ground);
+    emit_railing_run(b, &rail_line, hw + 0.05, -1.0, rail_style, &left_op_w, std, ground);
 }
 
 /// Emit a weathered longitudinal multi-plank wooden boardwalk span (Napier Lane,
@@ -1675,9 +1758,10 @@ fn build_concrete_stair_run(
             [(pts[i][0] - pts[i - 1][0]) / l, (pts[i][1] - pts[i - 1][1]) / l]
         };
         let right = [-dir[1], dir[0]];
-        let (_, hi) = ground_band(ground, pts[i], right, hw + cheek_w);
-        node_y.push(hi + 0.26);
+        let (_, hi) = ground_band(ground, pts[i], right, hw + cheek_w + 0.20);
+        node_y.push(hi + 0.36);
     }
+    lift_nodes_for_convex_terrain(&pts, &mut node_y, hw + cheek_w + 0.20, 0.34, ground);
 
     let mut rail_line: Vec<V3> = Vec::new();
     for seg_i in 0..pts.len() - 1 {
@@ -1692,15 +1776,15 @@ fn build_concrete_stair_run(
         let y0 = node_y[seg_i];
         let y1 = node_y[seg_i + 1];
 
-        // Ensure intermediate terrain ridges don't pierce the flight
-        let n_sub = (seg_len / 2.0).ceil().max(1.0) as usize;
+        // Ensure intermediate terrain ridges don't pierce the flight (dense 0.6 m profile)
+        let n_sub = (seg_len / 0.6).ceil().max(2.0) as usize;
         let mut prof: Vec<(f64, f64)> = Vec::with_capacity(n_sub + 1);
         for k in 0..=n_sub {
             let t = k as f64 / n_sub as f64;
             let p = lerp2(a, c, t);
-            let (_, hi) = ground_band(ground, p, right, hw + 0.15);
+            let (_, hi) = ground_band(ground, p, right, hw + cheek_w + 0.20);
             let y_lin = y0 + (y1 - y0) * t;
-            prof.push((t * seg_len, y_lin.max(hi + 0.22)));
+            prof.push((t * seg_len, y_lin.max(hi + 0.34)));
         }
         prof[0].1 = y0;
         if let Some(last) = prof.last_mut() {
@@ -1903,12 +1987,12 @@ fn build_concrete_stair_run(
         }
     }
 
-    emit_railing_run(b, &rail_line, hw + cheek_w * 0.5, -1.0, rail_left, std, ground);
+    emit_railing_run(b, &rail_line, hw + cheek_w * 0.5, -1.0, rail_left, &[], std, ground);
     if let Some(rr) = rail_right {
-        emit_railing_run(b, &rail_line, hw + cheek_w * 0.5, 1.0, rr, std, ground);
+        emit_railing_run(b, &rail_line, hw + cheek_w * 0.5, 1.0, rr, &[], std, ground);
     }
     if center_pipe_rail {
-        emit_railing_run(b, &rail_line, 0.0, 1.0, RailStyle::LowerPipe, std, ground);
+        emit_railing_run(b, &rail_line, 0.0, 1.0, RailStyle::LowerPipe, &[], std, ground);
     }
 }
 
@@ -1920,15 +2004,25 @@ fn build_sansome_switchback(b: &mut Builder, std: &StairStandards, ground: &dyn 
     // Terracotta paver entry forecourt meeting Sansome/Filbert sidewalk (clear of 201 Filbert St)
     let (raw_fc, fc_hx, fc_hz, fc_yaw) = SANSOME_FORECOURT_RAW;
     let p_base = plan(raw_fc);
-    let g_base = ground(p_base[0], p_base[1]);
+    let (cc, ss) = (fc_yaw.cos(), fc_yaw.sin());
+    let mut g_hi = ground(p_base[0], p_base[1]);
+    let mut g_lo = g_hi;
+    for &lx in &[-fc_hx, 0.0, fc_hx] {
+        for &lz in &[-fc_hz, 0.0, fc_hz] {
+            let g = ground(p_base[0] + lx * cc - lz * ss, p_base[1] + lx * ss + lz * cc);
+            g_hi = g_hi.max(g);
+            g_lo = g_lo.min(g);
+        }
+    }
+    let y_fc = g_hi + 0.10;
     let brick_c = srgb_hex(0x9a6d59);
-    b.brick_landings.box_(p_base[0], p_base[1], g_base - 0.6, g_base + 0.08, fc_hx, fc_hz, fc_yaw, brick_c, ALL);
+    b.brick_landings.box_(p_base[0], p_base[1], g_lo - 0.8, y_fc, fc_hx, fc_hz, fc_yaw, brick_c, ALL);
     push_walk_quad(
         &mut b.walk_faces,
-        [p_base[0] - (fc_hx - 0.1), g_base + 0.08, p_base[1] - (fc_hz - 0.1)],
-        [p_base[0] + (fc_hx - 0.1), g_base + 0.08, p_base[1] - (fc_hz - 0.1)],
-        [p_base[0] + (fc_hx - 0.1), g_base + 0.08, p_base[1] + (fc_hz - 0.1)],
-        [p_base[0] - (fc_hx - 0.1), g_base + 0.08, p_base[1] + (fc_hz - 0.1)],
+        [p_base[0] - (fc_hx - 0.1), y_fc, p_base[1] - (fc_hz - 0.1)],
+        [p_base[0] + (fc_hx - 0.1), y_fc, p_base[1] - (fc_hz - 0.1)],
+        [p_base[0] + (fc_hx - 0.1), y_fc, p_base[1] + (fc_hz - 0.1)],
+        [p_base[0] - (fc_hx - 0.1), y_fc, p_base[1] + (fc_hz - 0.1)],
     );
 
     // Painted cool-grey concrete stairwell switchback walls + double-bar steel pipe rails
@@ -1976,30 +2070,13 @@ fn build_sansome_switchback(b: &mut Builder, std: &StairStandards, ground: &dyn 
     );
 
     // Tall painted cool-grey concrete front switchback retaining wall (photo ref 02)
-    // with damp mossy lower stain band & creeping ivy cascade!
+    // with damp mossy lower stain band; leave hillside rockery to the engine's real scanned rocks.
     let w0 = plan([1414.2, -2660.2]);
     let w1 = plan([1410.6, -2666.0]);
     let g_w = ground(w0[0], w0[1]).min(ground(w1[0], w1[1]));
     wall_seg(&mut b.concrete_stairs, w0, w1, 0.34, g_w - 1.2, g_w + 3.4, g_w - 1.2, g_w + 1.35, srgb_hex(0xb6bdc5));
     // Damp moss/algae base strip along bottom 0.38 m of the concrete wall
     wall_seg(&mut b.concrete_stairs, w0, w1, 0.37, g_w - 0.15, g_w + 0.38, g_w - 0.15, g_w + 0.34, srgb_hex(0x556250));
-
-    // Exposed Telegraph Hill Franciscan sandstone bluff rockery behind the lower stairs (photo ref 02)
-    let bluff_pts: &[([f64; 2], f64, f64)] = &[
-        ([1406.0, -2655.5], 2.2, 2.8),
-        ([1401.5, -2661.0], 2.5, 3.4),
-        ([1398.0, -2673.0], 2.8, 4.2),
-        ([1392.0, -2672.5], 2.6, 3.8),
-        ([1386.5, -2671.5], 2.4, 3.2),
-        ([1399.5, -2657.0], 2.3, 3.1),
-        ([1392.5, -2663.0], 2.1, 2.7),
-    ];
-    for (i, &(raw_p, rad, h_rock)) in bluff_pts.iter().enumerate() {
-        let p = plan(raw_p);
-        let gy = ground(p[0], p[1]);
-        let col = shade(srgb_hex(0x8c7b65), 0.88 + 0.22 * hash_u(i as i64, 5, 19));
-        b.stone_walls.box_(p[0], p[1], gy - 1.8, gy + h_rock * 0.55, rad, rad * 0.72, hash_u(i as i64, 9, 23) * PI, col, ALL);
-    }
 
     // Iconic weathered wooden SF utility / streetlamp pole beside lower concrete cliff stairs (photo ref 02)
     let pole = plan(POLE_LOW_RAW);
@@ -2011,15 +2088,30 @@ fn build_sansome_switchback(b: &mut Builder, std: &StairStandards, ground: &dyn 
 }
 
 fn build_napier_and_darrell(b: &mut Builder, std: &StairStandards, ground: &dyn Fn(f64, f64) -> f64) {
+    // Helper: advance the first polyline point along segment 0 by `trim_m` so branch boardwalks
+    // and railings meet the north edge of Filbert Steps flush without cutting across the stairs!
+    let trim_start = |pts: &[[f64; 2]], trim_m: f64| -> Vec<[f64; 2]> {
+        let mut out: Vec<[f64; 2]> = pts.iter().map(|&p| plan(p)).collect();
+        if out.len() >= 2 {
+            let l = dist2(out[0], out[1]);
+            if l > trim_m + 0.5 {
+                let t = trim_m / l;
+                out[0] = lerp2(out[0], out[1], t);
+            }
+        }
+        out
+    };
+
     // 1. Napier Lane elevated wooden boardwalk (photo ref 01: longitudinal planks, wooden rose trellis, terracotta pots!)
-    let nap: Vec<[f64; 2]> = NAPIER_LANE_PTS.iter().map(|&p| plan(p)).collect();
+    let nap = trim_start(NAPIER_LANE_PTS, 1.15);
     let nap_w = std.alley_width_min * 0.92;
     let mut nap_rail_e: Vec<V3> = Vec::new();
     let mut nap_y: Vec<f64> = Vec::with_capacity(nap.len());
     for &p in &nap {
         let (_, hi) = ground_band(ground, p, [1.0, 0.0], nap_w * 0.55);
-        nap_y.push(hi + 0.38);
+        nap_y.push(hi + 0.42);
     }
+    lift_nodes_for_convex_terrain(&nap, &mut nap_y, nap_w * 0.55, 0.36, ground);
     for i in 0..nap.len() - 1 {
         let a = nap[i];
         let c = nap[i + 1];
@@ -2039,8 +2131,9 @@ fn build_napier_and_darrell(b: &mut Builder, std: &StairStandards, ground: &dyn 
             nap_rail_e.push([q1[0], y1, q1[1]]);
         }
     }
-    // Downhill east wooden rail + rustic wooden lattice rose trellis along Napier Lane (photo ref 01)
-    emit_railing_run(b, &nap_rail_e, nap_w * 0.5 + 0.04, 1.0, RailStyle::WoodenFilbert { sage_green: false }, std, ground);
+    // Downhill east wooden rail + rustic wooden lattice rose trellis along Napier Lane (clear of Filbert Steps!)
+    let filbert_nap_clear = [(plan([1373.91, -2664.65]), 1.15)];
+    emit_railing_run(b, &nap_rail_e, nap_w * 0.5 + 0.04, 1.0, RailStyle::WoodenFilbert { sage_green: false }, &filbert_nap_clear, std, ground);
     let trellis_c = srgb_hex(0x7c7468);
     for seg in nap_rail_e.windows(2) {
         let (a, c) = (seg[0], seg[1]);
@@ -2077,13 +2170,14 @@ fn build_napier_and_darrell(b: &mut Builder, std: &StairStandards, ground: &dyn 
     }
 
     // 2. Darrell Place terraced hillside walk + mossy horizontal timber crib retaining wall (photo ref 11)
-    let dar: Vec<[f64; 2]> = DARRELL_PLACE_PTS.iter().map(|&p| plan(p)).collect();
+    let dar = trim_start(DARRELL_PLACE_PTS, 1.15);
     let dar_w = std.alley_width_min * 0.94;
     let mut dar_y: Vec<f64> = Vec::with_capacity(dar.len());
     for &p in &dar {
         let (_, hi) = ground_band(ground, p, [1.0, 0.0], dar_w * 0.55);
-        dar_y.push(hi + 0.34);
+        dar_y.push(hi + 0.38);
     }
+    lift_nodes_for_convex_terrain(&dar, &mut dar_y, dar_w * 0.55, 0.32, ground);
     let mut dar_rail: Vec<V3> = Vec::new();
     let crib_col = srgb_hex(0x636b54); // mossy-green weathered horizontal timber crib wall (photo ref 11)
     for i in 0..dar.len() - 1 {
@@ -2133,7 +2227,8 @@ fn build_napier_and_darrell(b: &mut Builder, std: &StairStandards, ground: &dyn 
             dar_rail.push([q1[0], y1, q1[1]]);
         }
     }
-    emit_railing_run(b, &dar_rail, dar_w * 0.5 + 0.04, 1.0, RailStyle::WoodenFilbert { sage_green: false }, std, ground);
+    let filbert_dar_clear = [(plan([1333.00, -2659.14]), 1.15)];
+    emit_railing_run(b, &dar_rail, dar_w * 0.5 + 0.04, 1.0, RailStyle::WoodenFilbert { sage_green: false }, &filbert_dar_clear, std, ground);
 }
 
 // ---------------------------------------------------------------------------
@@ -2246,10 +2341,20 @@ fn build_hero_vignettes(b: &mut Builder, std: &StairStandards, ground: &dyn Fn(f
 
     // 5. Weathered Redwood Park Bench & Running-Bond Red Brick Garden Path in Grace Marchant Garden (photo ref 09)
     let bench_p = plan(BENCH_RAW);
-    let y_bench = ground(bench_p[0], bench_p[1]) + 0.35;
-    let bench_yaw = 1.42; // facing east toward the Bay & Grace Marchant Garden
+    let bench_yaw = 1.42_f64; // facing east toward the Bay & Grace Marchant Garden
+    let (bc, bs) = (bench_yaw.cos(), bench_yaw.sin());
+    let mut g_b_hi = ground(bench_p[0], bench_p[1]);
+    let mut g_b_lo = g_b_hi;
+    for &lx in &[-1.15_f64, 0.0, 1.15] {
+        for &lz in &[-1.55_f64, 0.0, 1.55] {
+            let g = ground(bench_p[0] + lx * bc - lz * bs, bench_p[1] + lx * bs + lz * bc);
+            g_b_hi = g_b_hi.max(g);
+            g_b_lo = g_b_lo.min(g);
+        }
+    }
+    let y_bench = g_b_hi + 0.20;
     // Brick alcove pad beneath the bench
-    b.brick_landings.box_(bench_p[0], bench_p[1], y_bench - 1.4, y_bench, 1.15, 1.55, bench_yaw, srgb_hex(0x9a5643), ALL);
+    b.brick_landings.box_(bench_p[0], bench_p[1], g_b_lo - 1.4, y_bench, 1.15, 1.55, bench_yaw, srgb_hex(0x9a5643), ALL);
     push_walk_quad(
         &mut b.walk_faces,
         [bench_p[0] - 1.1, y_bench, bench_p[1] - 1.5],
@@ -2584,45 +2689,44 @@ fn emit_ivy_curtain(m: &mut MeshArrays, center: [f64; 2], dir: [f64; 2], span_m:
             let px = center[0] + dir[0] * along + right[0] * side_off;
             let pz = center[1] + dir[1] * along + right[1] * side_off;
             let py = top_y + 0.14 - rf * drop_m * (0.65 + 0.55 * hash_u(seed as i64, k as i64 * 7 + r as i64, 23));
-            let sz = 0.20 + 0.14 * hash_u(k as i64, r as i64, 29);
+            let sz = 0.11 + 0.07 * hash_u(k as i64, r as i64, 29);
             let yaw = hash_u(seed as i64, k as i64 * 11 + r as i64, 31) * TAU;
             let leaf_c = match (k + r) % 3 {
-                0 => srgb_hex(0x2c5c26), // sunlit glossy ivy green
-                1 => srgb_hex(0x1f451d), // deep shaded English ivy
-                _ => srgb_hex(0x3a6e2d), // fresh young ivy tip
+                0 => srgb_hex(0x285224), // sunlit glossy ivy green
+                1 => srgb_hex(0x1c3d1a), // deep shaded English ivy
+                _ => srgb_hex(0x34622a), // fresh young ivy tip
             };
             let (ca, sa) = (yaw.cos(), yaw.sin());
-            let tilt = 0.35 + 0.35 * rf;
-            let a = [px - ca * sz * 0.5, py + sz * 0.25, pz - sa * sz * 0.5];
-            let b = [px - sa * sz * 0.48, py - sz * 0.10, pz + ca * sz * 0.48];
-            let cc = [px + ca * sz * 0.58, py - sz * tilt, pz + sa * sz * 0.58];
-            let d = [px + sa * sz * 0.48, py - sz * 0.08, pz - ca * sz * 0.48];
+            let tilt = 0.38 + 0.32 * rf;
+            let a = [px - ca * sz * 0.45, py + sz * 0.22, pz - sa * sz * 0.45];
+            let b = [px - sa * sz * 0.38, py - sz * 0.08, pz + ca * sz * 0.38];
+            let cc = [px + ca * sz * 0.55, py - sz * tilt, pz + sa * sz * 0.55];
+            let d = [px + sa * sz * 0.38, py - sz * 0.06, pz - ca * sz * 0.38];
             double_quad(m, a, b, cc, d, leaf_c);
         }
     }
 }
 
-/// Graceful arched sword-fern rosette (multiple 4-segment tapering pinnate fronds).
+/// Graceful arched sword-fern rosette (multiple 4-segment slender tapering fronds).
 fn emit_fern_rosette(m: &mut MeshArrays, base: V3, radius: f64, n_fronds: usize, seed: usize) {
-    let base_g = srgb_hex(0x356b28);
-    let tip_g = srgb_hex(0x528d34);
+    let base_g = srgb_hex(0x2f5e24);
+    let tip_g = srgb_hex(0x4b8030);
     for i in 0..n_fronds {
         let ang = TAU * (i as f64 / n_fronds as f64) + 0.35 * hash_u(seed as i64, i as i64, 41);
-        let len = radius * (0.78 + 0.38 * hash_u(seed as i64, i as i64, 43));
-        let lift = len * (0.48 + 0.26 * hash_u(seed as i64, i as i64, 47));
+        let len = radius * (0.78 + 0.34 * hash_u(seed as i64, i as i64, 43));
+        let lift = len * (0.44 + 0.24 * hash_u(seed as i64, i as i64, 47));
         let (dx, dz) = (ang.cos(), ang.sin());
         let (rx, rz) = (-dz, dx);
         let segs = 4;
         for s in 0..segs {
             let t0 = s as f64 / segs as f64;
             let t1 = (s + 1) as f64 / segs as f64;
-            // Parabolic arching fern stem
             let y0 = base[1] + lift * (2.1 * t0 - 1.35 * t0 * t0);
             let y1 = base[1] + lift * (2.1 * t1 - 1.35 * t1 * t1);
             let r0 = len * t0;
             let r1 = len * t1;
-            let w0 = len * 0.20 * (0.35 + (t0 * PI).sin());
-            let w1 = len * 0.20 * (0.35 + (t1 * PI).sin()) * (1.0 - 0.55 * t1);
+            let w0 = len * 0.115 * (0.30 + (t0 * PI).sin());
+            let w1 = len * 0.115 * (0.30 + (t1 * PI).sin()) * (1.0 - 0.65 * t1);
             let col = [
                 base_g[0] + (tip_g[0] - base_g[0]) * t1,
                 base_g[1] + (tip_g[1] - base_g[1]) * t1,
@@ -2669,119 +2773,111 @@ fn emit_agave_rosette(m: &mut MeshArrays, base: V3, radius: f64, seed: usize) {
     }
 }
 
-/// Lush flowering cottage shrub (climbing/bush roses, blue Ceanothus, hydrangea, calla lilies).
+/// Lush flowering cottage shrub (climbing/bush roses, blue Ceanothus, hydrangea, calla lilies)
+/// using dense fine-scale botanical leaf clusters so close-up foliage stays organic.
 fn emit_flowering_shrub(b: &mut Builder, base: V3, radius: f64, height: f64, flower_hex: u32, seed: usize) {
-    let leaf_dark = srgb_hex(0x274e23);
-    let leaf_mid = srgb_hex(0x3a6b2d);
+    let leaf_dark = srgb_hex(0x21421e);
+    let leaf_mid = srgb_hex(0x335f28);
     let bloom = srgb_hex(flower_hex);
     // Woody inner stems
     for k in 0..3 {
         let a = TAU * (k as f64 / 3.0) + hash_u(seed as i64, k as i64, 83);
-        let top = [base[0] + a.cos() * radius * 0.45, base[1] + height * 0.72, base[2] + a.sin() * radius * 0.45];
-        cylinder_seg(&mut b.trunks, [base[0], base[1] - 0.35, base[2]], top, 0.04, 0.018, 5, srgb_hex(0x4b3b2c));
+        let top = [base[0] + a.cos() * radius * 0.40, base[1] + height * 0.68, base[2] + a.sin() * radius * 0.40];
+        cylinder_seg(&mut b.trunks, [base[0], base[1] - 0.35, base[2]], top, 0.036, 0.016, 5, srgb_hex(0x4b3b2c));
     }
-    // Layered angled leaf-spray pads (organic airy silhouette — never a solid sphere!)
-    let n_pads = 16;
+    // Fine-scale dense botanical leaf clusters (compact elliptical tufts instead of large flat quads)
+    let n_pads = 28;
     for k in 0..n_pads {
         let a = hash_u(seed as i64, k as i64, 89) * TAU;
-        let r = radius * (0.25 + 0.75 * hash_u(seed as i64, k as i64, 97).sqrt());
-        let h_f = 0.25 + 0.75 * hash_u(seed as i64, k as i64, 101);
+        let r = radius * (0.18 + 0.72 * hash_u(seed as i64, k as i64, 97).sqrt());
+        let h_f = 0.20 + 0.74 * hash_u(seed as i64, k as i64, 101);
         let p = [base[0] + a.cos() * r, base[1] + height * h_f, base[2] + a.sin() * r];
-        let sz = radius * (0.34 + 0.18 * hash_u(seed as i64, k as i64, 103));
+        let sz = (radius * (0.14 + 0.08 * hash_u(seed as i64, k as i64, 103))).clamp(0.09, 0.19);
         let yaw = a + hash_u(seed as i64, k as i64, 107) * 1.4;
         let (ca, sa) = (yaw.cos(), yaw.sin());
-        let col = if h_f > 0.6 { shade(leaf_mid, 0.90 + 0.22 * h_f) } else { shade(leaf_dark, 0.85 + 0.20 * h_f) };
+        let col = if h_f > 0.56 { shade(leaf_mid, 0.88 + 0.22 * h_f) } else { shade(leaf_dark, 0.82 + 0.20 * h_f) };
         double_quad(
             &mut b.foliage,
-            [p[0] - ca * sz, p[1] + sz * 0.18, p[2] - sa * sz],
-            [p[0] - sa * sz * 0.72, p[1] - sz * 0.12, p[2] + ca * sz * 0.72],
-            [p[0] + ca * sz, p[1] - sz * 0.22, p[2] + sa * sz],
-            [p[0] + sa * sz * 0.72, p[1] + sz * 0.08, p[2] - ca * sz * 0.72],
+            [p[0] - ca * sz, p[1] + sz * 0.22, p[2] - sa * sz],
+            [p[0] - sa * sz * 0.46, p[1] - sz * 0.08, p[2] + ca * sz * 0.46],
+            [p[0] + ca * sz, p[1] - sz * 0.20, p[2] + sa * sz],
+            [p[0] + sa * sz * 0.46, p[1] + sz * 0.06, p[2] - ca * sz * 0.46],
             col,
         );
     }
-    // Clustered blossoms perched on the sunlit upper/outer layer of the shrub
-    let n_blooms = 11;
+    // Delicate clustered blossoms nestled into the upper foliage crown
+    let n_blooms = 12;
     for k in 0..n_blooms {
         let a = hash_u(seed as i64 + 7, k as i64, 109) * TAU;
-        let r = radius * (0.45 + 0.58 * hash_u(seed as i64 + 7, k as i64, 113));
-        let h_f = 0.48 + 0.56 * hash_u(seed as i64 + 7, k as i64, 127);
+        let r = radius * (0.38 + 0.52 * hash_u(seed as i64 + 7, k as i64, 113));
+        let h_f = 0.46 + 0.48 * hash_u(seed as i64 + 7, k as i64, 127);
         let p = [base[0] + a.cos() * r, base[1] + height * h_f, base[2] + a.sin() * r];
-        let bs = 0.075 + 0.055 * hash_u(seed as i64, k as i64, 131);
-        let bc = shade(bloom, 0.88 + 0.24 * hash_u(seed as i64, k as i64, 137));
-        // Crossed petal cup catching light from all angles
-        up_quad(
+        let bs = 0.042 + 0.026 * hash_u(seed as i64, k as i64, 131);
+        let bc = shade(bloom, 0.88 + 0.22 * hash_u(seed as i64, k as i64, 137));
+        double_quad(
             &mut b.blossoms,
-            [p[0] - bs, p[1] + bs * 0.35, p[2] - bs * 0.5],
-            [p[0] + bs, p[1] + bs * 0.15, p[2] - bs * 0.5],
-            [p[0] + bs, p[1] - bs * 0.15, p[2] + bs * 0.5],
-            [p[0] - bs, p[1] + bs * 0.25, p[2] + bs * 0.5],
+            [p[0] - bs, p[1] + bs * 0.30, p[2] - bs * 0.5],
+            [p[0] + bs, p[1] + bs * 0.14, p[2] - bs * 0.5],
+            [p[0] + bs, p[1] - bs * 0.14, p[2] + bs * 0.5],
+            [p[0] - bs, p[1] + bs * 0.22, p[2] + bs * 0.5],
             bc,
-        );
-        facing_quad(
-            &mut b.blossoms,
-            [p[0] - bs * 0.6, p[1] - bs * 0.4, p[2]],
-            [p[0] + bs * 0.6, p[1] - bs * 0.4, p[2]],
-            [p[0] + bs * 0.8, p[1] + bs * 0.5, p[2]],
-            [p[0] - bs * 0.8, p[1] + bs * 0.5, p[2]],
-            [a.cos(), 0.3, a.sin()],
-            shade(bc, 0.94),
         );
     }
 }
 
-/// Iconic Filbert Steps Angel's Trumpet (`Brugmansia`) small tree with drooping
-/// bell-shaped golden-yellow or white/coral pendant trumpets hanging above the stairs (photo ref 01 & 03).
+/// Iconic Filbert Steps Angel's Trumpet (`Brugmansia`) small tree with slender drooping
+/// leaves and delicately sculpted 10-sided hanging trumpet bells.
 fn emit_angels_trumpet(b: &mut Builder, base: V3, height: f64, lean_dir: [f64; 2], trumpet_hex: u32, seed: usize) {
-    let bark = srgb_hex(0x6b5d4c);
-    let leaf_c = srgb_hex(0x3f6e2d);
+    let bark = srgb_hex(0x635545);
+    let leaf_c = srgb_hex(0x366027);
     let bell_c = srgb_hex(trumpet_hex);
-    let fork = [base[0] + lean_dir[0] * 0.55, base[1] + height * 0.58, base[2] + lean_dir[1] * 0.55];
-    cylinder_seg(&mut b.trunks, [base[0], base[1] - 0.6, base[2]], fork, 0.085, 0.055, 6, bark);
-    for bi in 0..4 {
-        let a = TAU * (bi as f64 / 4.0) + hash_u(seed as i64, bi as i64, 149);
+    let fork = [base[0] + lean_dir[0] * 0.45, base[1] + height * 0.56, base[2] + lean_dir[1] * 0.45];
+    cylinder_seg(&mut b.trunks, [base[0], base[1] - 0.6, base[2]], fork, 0.080, 0.050, 7, bark);
+    for bi in 0..5 {
+        let a = TAU * (bi as f64 / 5.0) + hash_u(seed as i64, bi as i64, 149);
         let tip = [
-            fork[0] + lean_dir[0] * 0.85 + a.cos() * 1.15,
-            base[1] + height * (0.88 + 0.18 * hash_u(seed as i64, bi as i64, 151)),
-            fork[2] + lean_dir[1] * 0.85 + a.sin() * 1.15,
+            fork[0] + lean_dir[0] * 0.65 + a.cos() * 0.95,
+            base[1] + height * (0.86 + 0.16 * hash_u(seed as i64, bi as i64, 151)),
+            fork[2] + lean_dir[1] * 0.65 + a.sin() * 0.95,
         ];
-        cylinder_seg(&mut b.trunks, fork, tip, 0.048, 0.022, 5, shade(bark, 1.04));
-        // Broad translucent-looking drooping leaf sprays
-        for li in 0..5 {
-            let lp = lerp3(fork, tip, 0.45 + 0.13 * li as f64);
-            let la = a + li as f64 * 1.25;
+        cylinder_seg(&mut b.trunks, fork, tip, 0.044, 0.018, 6, shade(bark, 1.04));
+        // Slender clustered elliptical drooping leaves (fine scale, never oversized diamonds)
+        for li in 0..8 {
+            let lp = lerp3(fork, tip, 0.38 + 0.085 * li as f64);
+            let la = a + li as f64 * 1.45;
             let (ca, sa) = (la.cos(), la.sin());
-            let sz = 0.34;
+            let sz = 0.16 + 0.05 * hash_u(seed as i64 + bi as i64, li as i64, 155);
+            let w_leaf = sz * 0.34;
             double_quad(
                 &mut b.foliage,
-                [lp[0], lp[1] + 0.05, lp[2]],
-                [lp[0] + ca * sz * 0.5 - sa * 0.16, lp[1] + 0.02, lp[2] + sa * sz * 0.5 + ca * 0.16],
-                [lp[0] + ca * sz, lp[1] - 0.14, lp[2] + sa * sz],
-                [lp[0] + ca * sz * 0.5 + sa * 0.16, lp[1] + 0.02, lp[2] + sa * sz * 0.5 - ca * 0.16],
-                shade(leaf_c, 0.88 + 0.22 * hash_u(seed as i64 + bi as i64, li as i64, 157)),
+                [lp[0], lp[1] + 0.03, lp[2]],
+                [lp[0] + ca * sz * 0.5 - sa * w_leaf, lp[1] + 0.01, lp[2] + sa * sz * 0.5 + ca * w_leaf],
+                [lp[0] + ca * sz, lp[1] - 0.09, lp[2] + sa * sz],
+                [lp[0] + ca * sz * 0.5 + sa * w_leaf, lp[1] + 0.01, lp[2] + sa * sz * 0.5 - ca * w_leaf],
+                shade(leaf_c, 0.85 + 0.24 * hash_u(seed as i64 + bi as i64, li as i64, 157)),
             );
         }
-        // Hanging pendant bell-shaped Angel's Trumpet blossoms!
+        // Smooth 10-sided pendant flared trumpet blossoms
         for ti in 0..3 {
-            let tp = lerp3(fork, tip, 0.55 + 0.22 * ti as f64);
-            let tx = tp[0] + (hash_u(seed as i64 + bi as i64, ti as i64, 163) - 0.5) * 0.35;
-            let tz = tp[2] + (hash_u(seed as i64 + bi as i64, ti as i64, 167) - 0.5) * 0.35;
-            let ty = tp[1] - 0.06;
-            // Tapered hanging trumpet bell (narrow top stem -> flared open bell mouth)
+            let tp = lerp3(fork, tip, 0.55 + 0.20 * ti as f64);
+            let tx = tp[0] + (hash_u(seed as i64 + bi as i64, ti as i64, 163) - 0.5) * 0.28;
+            let tz = tp[2] + (hash_u(seed as i64 + bi as i64, ti as i64, 167) - 0.5) * 0.28;
+            let ty = tp[1] - 0.04;
             let bell_prof = [
-                [0.105, ty - 0.26],
-                [0.052, ty - 0.14],
-                [0.024, ty - 0.03],
-                [0.008, ty],
+                [0.064, ty - 0.18],
+                [0.042, ty - 0.14],
+                [0.024, ty - 0.08],
+                [0.014, ty - 0.02],
+                [0.006, ty],
             ];
-            b.blossoms.lathe(tx, tz, &bell_prof, 6, shade(bell_c, 0.92 + 0.14 * ti as f64), None, None);
+            b.blossoms.lathe(tx, tz, &bell_prof, 10, shade(bell_c, 0.92 + 0.12 * ti as f64), None, None);
         }
     }
 }
 
 /// Multi-branching overhanging Telegraph Hill garden tree (gnarled coastal oak,
-/// flowering pink camellia, purple Tibouchina, or slender cypress) with airy
-/// layered foliage bough sprays that cast real dappled shade over the steps!
+/// flowering pink camellia, purple Tibouchina, or slender cypress) with dense
+/// fine-scale botanical twig clusters casting dappled shade without blocky origami shapes.
 fn emit_garden_tree(
     b: &mut Builder,
     base: V3,
@@ -2793,101 +2889,98 @@ fn emit_garden_tree(
     cypress: bool,
     seed: usize,
 ) {
-    let bark = srgb_hex(0x524538);
+    let bark = srgb_hex(0x4e4236);
     let leaf_c = srgb_hex(leaf_hex);
 
     if cypress {
-        // Tall slender Italian/Monterey cypress spire (photo ref 06 right!)
-        cylinder_seg(&mut b.trunks, [base[0], base[1] - 0.9, base[2]], [base[0], base[1] + height * 0.85, base[2]], 0.18, 0.05, 6, bark);
-        let tiers = 14;
+        // Tall slender Italian/Monterey cypress spire with dense layered plume tufts
+        cylinder_seg(&mut b.trunks, [base[0], base[1] - 0.9, base[2]], [base[0], base[1] + height * 0.85, base[2]], 0.17, 0.045, 7, bark);
+        let tiers = 18;
         for ti in 0..tiers {
             let f = ti as f64 / tiers as f64;
-            let ty = base[1] + height * (0.18 + 0.82 * f);
-            let tr = crown_r * (1.0 - f * 0.78) * (0.65 + 0.35 * (f * PI).sin());
-            for k in 0..6 {
-                let a = TAU * (k as f64 / 6.0) + ti as f64 * 0.52;
+            let ty = base[1] + height * (0.16 + 0.84 * f);
+            let tr = crown_r * (1.0 - f * 0.78) * (0.62 + 0.38 * (f * PI).sin());
+            for k in 0..8 {
+                let a = TAU * (k as f64 / 8.0) + ti as f64 * 0.45;
                 let (ca, sa) = (a.cos(), a.sin());
-                let p = [base[0] + ca * tr * 0.55, ty, base[2] + sa * tr * 0.55];
-                let sz = tr * 0.75;
+                let p = [base[0] + ca * tr * 0.52, ty, base[2] + sa * tr * 0.52];
+                let sz = (tr * 0.44).clamp(0.14, 0.42);
                 double_quad(
                     &mut b.foliage,
-                    [p[0] - sa * sz * 0.4, p[1] - sz * 0.15, p[2] + ca * sz * 0.4],
-                    [p[0] + ca * sz * 0.7, p[1] + sz * 0.35, p[2] + sa * sz * 0.7],
-                    [p[0] + sa * sz * 0.4, p[1] - sz * 0.15, p[2] - ca * sz * 0.4],
-                    [p[0] - ca * sz * 0.2, p[1] + sz * 0.55, p[2] - sa * sz * 0.2],
-                    shade(leaf_c, 0.78 + 0.32 * f),
+                    [p[0] - sa * sz * 0.35, p[1] - sz * 0.12, p[2] + ca * sz * 0.35],
+                    [p[0] + ca * sz * 0.65, p[1] + sz * 0.28, p[2] + sa * sz * 0.65],
+                    [p[0] + sa * sz * 0.35, p[1] - sz * 0.12, p[2] - ca * sz * 0.35],
+                    [p[0] - ca * sz * 0.18, p[1] + sz * 0.48, p[2] - sa * sz * 0.18],
+                    shade(leaf_c, 0.74 + 0.34 * f),
                 );
             }
         }
         return;
     }
 
-    // Gnarled curved main trunk leaning gently over the Filbert Steps (photo ref 07!)
+    // Gnarled curved main trunk leaning gently over the Filbert Steps
     let trunk_mid = [base[0] + lean_dir[0] * 0.45, base[1] + height * 0.32, base[2] + lean_dir[1] * 0.45];
     let trunk_fork = [base[0] + lean_dir[0] * 1.15, base[1] + height * 0.56, base[2] + lean_dir[1] * 1.15];
-    let r_base = (height * 0.032).clamp(0.14, 0.28);
-    cylinder_seg(&mut b.trunks, [base[0], base[1] - 1.1, base[2]], trunk_mid, r_base, r_base * 0.80, 7, bark);
-    cylinder_seg(&mut b.trunks, trunk_mid, trunk_fork, r_base * 0.80, r_base * 0.58, 7, shade(bark, 1.04));
+    let r_base = (height * 0.030).clamp(0.13, 0.25);
+    cylinder_seg(&mut b.trunks, [base[0], base[1] - 1.1, base[2]], trunk_mid, r_base, r_base * 0.80, 8, bark);
+    cylinder_seg(&mut b.trunks, trunk_mid, trunk_fork, r_base * 0.80, r_base * 0.58, 8, shade(bark, 1.04));
 
-    // 5 spreading primary boughs with secondary twigs & airy layered leaf sprays
+    // 5 spreading primary boughs with fine clustered leafy canopy tufts
     let n_boughs = 5;
     for bi in 0..n_boughs {
         let ang = TAU * (bi as f64 / n_boughs as f64) + hash_u(seed as i64, bi as i64, 173) * 0.65;
-        let reach = crown_r * (0.72 + 0.35 * hash_u(seed as i64, bi as i64, 179));
-        let top_y = base[1] + height * (0.76 + 0.26 * hash_u(seed as i64, bi as i64, 181));
+        let reach = crown_r * (0.70 + 0.32 * hash_u(seed as i64, bi as i64, 179));
+        let top_y = base[1] + height * (0.76 + 0.24 * hash_u(seed as i64, bi as i64, 181));
         let b_mid = [
             trunk_fork[0] + ang.cos() * reach * 0.52 + lean_dir[0] * 0.45,
-            0.5 * (trunk_fork[1] + top_y) + 0.25,
+            0.5 * (trunk_fork[1] + top_y) + 0.22,
             trunk_fork[2] + ang.sin() * reach * 0.52 + lean_dir[1] * 0.45,
         ];
         let b_end = [
-            trunk_fork[0] + ang.cos() * reach + lean_dir[0] * 0.85,
+            trunk_fork[0] + ang.cos() * reach + lean_dir[0] * 0.80,
             top_y,
-            trunk_fork[2] + ang.sin() * reach + lean_dir[1] * 0.85,
+            trunk_fork[2] + ang.sin() * reach + lean_dir[1] * 0.80,
         ];
-        cylinder_seg(&mut b.trunks, trunk_fork, b_mid, r_base * 0.48, r_base * 0.30, 6, bark);
-        cylinder_seg(&mut b.trunks, b_mid, b_end, r_base * 0.30, r_base * 0.14, 5, shade(bark, 1.06));
+        cylinder_seg(&mut b.trunks, trunk_fork, b_mid, r_base * 0.46, r_base * 0.28, 6, bark);
+        cylinder_seg(&mut b.trunks, b_mid, b_end, r_base * 0.28, r_base * 0.13, 5, shade(bark, 1.06));
 
-        // Airy overlapping feathery leaf sprays around each bough tip (leaving sky gaps for dappled light!)
-        for si in 0..9 {
+        // 18 compact fine-scale overlapping botanical leaf tufts per bough (organic dappled crown)
+        for si in 0..18 {
             let sa = hash_u(seed as i64 + bi as i64 * 17, si as i64, 191) * TAU;
-            let sr = crown_r * (0.14 + 0.36 * hash_u(seed as i64 + bi as i64 * 17, si as i64, 193));
-            let anchor = if si < 4 { b_mid } else { b_end };
-            let sy = anchor[1] + (hash_u(seed as i64 + bi as i64 * 17, si as i64, 197) - 0.35) * crown_r * 0.52;
+            let sr = crown_r * (0.08 + 0.34 * hash_u(seed as i64 + bi as i64 * 17, si as i64, 193).sqrt());
+            let anchor = if si < 7 { b_mid } else { b_end };
+            let sy = anchor[1] + (hash_u(seed as i64 + bi as i64 * 17, si as i64, 197) - 0.38) * crown_r * 0.46;
             let lp = [anchor[0] + sa.cos() * sr, sy, anchor[2] + sa.sin() * sr];
-            let lsz = 0.46 + 0.28 * hash_u(seed as i64 + bi as i64, si as i64, 199);
-            let (ca, sa2) = ((sa + si as f64).cos(), (sa + si as f64).sin());
-            let shade_k = 0.72 + 0.42 * ((sy - trunk_fork[1]) / (height * 0.55).max(0.5)).clamp(0.0, 1.0);
-            let lc = shade(leaf_c, shade_k * (0.90 + 0.20 * hash_u(si as i64, bi as i64, 211)));
-            // Double-sided crossed organic leaf sprays so canopy reads feathery & backlit from below and side
+            let lsz = 0.20 + 0.12 * hash_u(seed as i64 + bi as i64, si as i64, 199);
+            let (ca, sa2) = ((sa + si as f64 * 0.7).cos(), (sa + si as f64 * 0.7).sin());
+            let shade_k = 0.68 + 0.44 * ((sy - trunk_fork[1]) / (height * 0.55).max(0.5)).clamp(0.0, 1.0);
+            let lc = shade(leaf_c, shade_k * (0.88 + 0.22 * hash_u(si as i64, bi as i64, 211)));
             double_quad(
                 &mut b.foliage,
-                [lp[0] - ca * lsz, lp[1] + lsz * 0.16, lp[2] - sa2 * lsz],
-                [lp[0] - sa2 * lsz * 0.68, lp[1] - lsz * 0.10, lp[2] + ca * lsz * 0.68],
-                [lp[0] + ca * lsz, lp[1] - lsz * 0.20, lp[2] + sa2 * lsz],
-                [lp[0] + sa2 * lsz * 0.68, lp[1] + lsz * 0.08, lp[2] - ca * lsz * 0.68],
+                [lp[0] - ca * lsz, lp[1] + lsz * 0.18, lp[2] - sa2 * lsz],
+                [lp[0] - sa2 * lsz * 0.52, lp[1] - lsz * 0.10, lp[2] + ca * lsz * 0.52],
+                [lp[0] + ca * lsz, lp[1] - lsz * 0.22, lp[2] + sa2 * lsz],
+                [lp[0] + sa2 * lsz * 0.52, lp[1] + lsz * 0.08, lp[2] - ca * lsz * 0.52],
                 lc,
             );
-            facing_quad(
+            double_quad(
                 &mut b.foliage,
-                [lp[0] - sa2 * lsz * 0.75, lp[1] - lsz * 0.24, lp[2] + ca * lsz * 0.75],
-                [lp[0] + sa2 * lsz * 0.75, lp[1] - lsz * 0.18, lp[2] - ca * lsz * 0.75],
-                [lp[0] + sa2 * lsz * 0.60, lp[1] + lsz * 0.32, lp[2] - ca * lsz * 0.60],
-                [lp[0] - sa2 * lsz * 0.60, lp[1] + lsz * 0.28, lp[2] + ca * lsz * 0.60],
-                [ca, 0.25, sa2],
-                shade(lc, 0.90),
+                [lp[0] - sa2 * lsz * 0.65, lp[1] - lsz * 0.18, lp[2] + ca * lsz * 0.65],
+                [lp[0] + sa2 * lsz * 0.65, lp[1] - lsz * 0.12, lp[2] - ca * lsz * 0.65],
+                [lp[0] + sa2 * lsz * 0.48, lp[1] + lsz * 0.26, lp[2] - ca * lsz * 0.48],
+                [lp[0] - sa2 * lsz * 0.48, lp[1] + lsz * 0.22, lp[2] + ca * lsz * 0.48],
+                shade(lc, 0.92),
             );
-            // Flowering camellia / purple Tibouchina blooms dotted through the canopy (photo ref 01 & 06!)
             if let Some(b_hex) = blossom_hex {
-                if si % 2 == 0 {
+                if si % 3 == 0 {
                     let bc = srgb_hex(b_hex);
-                    let bs = 0.11;
+                    let bs = 0.068;
                     double_quad(
                         &mut b.blossoms,
-                        [lp[0] - bs, lp[1] + 0.14, lp[2] - bs],
-                        [lp[0] + bs, lp[1] + 0.16, lp[2] - bs],
-                        [lp[0] + bs, lp[1] + 0.12, lp[2] + bs],
-                        [lp[0] - bs, lp[1] + 0.10, lp[2] + bs],
+                        [lp[0] - bs, lp[1] + 0.10, lp[2] - bs],
+                        [lp[0] + bs, lp[1] + 0.12, lp[2] - bs],
+                        [lp[0] + bs, lp[1] + 0.08, lp[2] + bs],
+                        [lp[0] - bs, lp[1] + 0.06, lp[2] + bs],
                         bc,
                     );
                 }
@@ -2967,11 +3060,11 @@ fn build_garden_flora(b: &mut Builder, ground: &dyn Fn(f64, f64) -> f64) {
 
     // 3. Signature Angel's Trumpet (`Brugmansia`) trees hanging golden-yellow, white & coral bells over the steps!
     let trumpets: &[([f64; 2], [f64; 2], u32)] = &[
-        ([1374.5, -2667.2], [0.0, 0.85], 0xf0ead6),  // white hanging Brugmansia right at Napier Lane sign (photo 01!)
-        ([1363.2, -2660.6], [0.0, -0.85], 0xebd05a), // golden-yellow Angel's Trumpet (field notes #11)
-        ([1346.4, -2661.8], [0.0, 0.85], 0xe68d80),  // coral-pink Angel's Trumpet (photo ref 03!)
-        ([1331.4, -2653.4], [0.85, 0.0], 0xecd262),  // yellow Angel's Trumpet at Grace Marchant dogleg
-        ([1272.2, -2648.4], [0.0, 0.85], 0xf0ead6),  // white Brugmansia flanking upper concrete stairs
+        ([1370.8, -2667.8], [0.0, 0.65], 0xf0ead6),  // white hanging Brugmansia framing Napier Lane corner (clear of climb view)
+        ([1363.2, -2660.6], [0.0, -0.65], 0xebd05a), // golden-yellow Angel's Trumpet
+        ([1346.4, -2661.8], [0.0, 0.65], 0xe68d80),  // coral-pink Angel's Trumpet
+        ([1331.4, -2653.4], [0.65, 0.0], 0xecd262),  // yellow Angel's Trumpet at Grace Marchant dogleg
+        ([1272.2, -2648.4], [0.0, 0.65], 0xf0ead6),  // white Brugmansia flanking upper concrete stairs
     ];
     for (i, &(raw_p, lean, hex)) in trumpets.iter().enumerate() {
         if inside_existing_building_raw(raw_p[0], raw_p[1], 0.2)
@@ -3089,10 +3182,15 @@ pub fn build(ground: &dyn Fn(f64, f64) -> f64) -> FilbertSteps {
         &mut step_counter,
     );
 
-    // 2. Iconic wooden plank Filbert Steps (Napier Lane -> Grace Marchant Garden -> Darrell Place -> Montgomery)
-    build_wooden_stair_run(&mut b, WOODEN_MAIN_LOWER, std.alley_width_min * 1.04, false, &std, ground, &mut step_counter);
-    build_wooden_stair_run(&mut b, WOODEN_GARDEN_DOGLEG, std.alley_width_min * 1.18, false, &std, ground, &mut step_counter);
-    build_wooden_stair_run(&mut b, WOODEN_MAIN_UPPER, std.alley_width_min * 1.04, true, &std, ground, &mut step_counter);
+    // 2. Iconic wooden plank Filbert Steps (open north rail at Napier Lane & Darrell Place T-junctions!)
+    let lower_north_openings: &[([f64; 2], f64)] = &[
+        ([1373.91, -2664.65], 1.15), // Napier Lane T-junction opening
+        ([1333.00, -2659.14], 1.15), // Darrell Place T-junction opening
+    ];
+    let dogleg_west_openings: &[([f64; 2], f64)] = &[([1334.33, -2650.56], 1.25)];
+    build_wooden_stair_run(&mut b, WOODEN_MAIN_LOWER, std.alley_width_min * 1.04, false, lower_north_openings, &[], &std, ground, &mut step_counter);
+    build_wooden_stair_run(&mut b, WOODEN_GARDEN_DOGLEG, std.alley_width_min * 1.18, false, dogleg_west_openings, &[], &std, ground, &mut step_counter);
+    build_wooden_stair_run(&mut b, WOODEN_MAIN_UPPER, std.alley_width_min * 1.04, true, &[], &[], &std, ground, &mut step_counter);
 
     // 3. Napier Lane wooden boardwalk & Darrell Place hillside lane
     build_napier_and_darrell(&mut b, &std, ground);
@@ -3250,7 +3348,7 @@ pub fn build(ground: &dyn Fn(f64, f64) -> f64) -> FilbertSteps {
     push(
         "filbert-steps:trunks:wood",
         true,
-        Material { surface: Some("lm-timber-plank".into()), ..plain_material(0.92, 0.0, "facade-masonry") },
+        plain_material(0.92, 0.0, "facade-masonry"),
         b.trunks,
     );
     push(
@@ -3804,7 +3902,7 @@ mod tests {
         let std = StairStandards::load().expect("CaStandards load");
         let mut b = Builder::new();
         let mut sc = 1usize;
-        build_wooden_stair_run(&mut b, WOODEN_MAIN_LOWER, std.alley_width_min, false, &std, &synthetic_telegraph_hill, &mut sc);
+        build_wooden_stair_run(&mut b, WOODEN_MAIN_LOWER, std.alley_width_min, false, &[], &[], &std, &synthetic_telegraph_hill, &mut sc);
         // Each flight/landing emits one quad (2 triangles); check consecutive quads meet flush in Y.
         let quads: Vec<_> = b.walk_faces.chunks_exact(2).collect();
         assert!(quads.len() >= 4, "expected multiple flights and landings, got {} quads", quads.len());
@@ -3967,6 +4065,58 @@ mod tests {
                         d >= hw + 0.15,
                         "fence #{fi} clips {run_name} at {p:?} (dist={d:.2} < {:.2})",
                         hw + 0.15
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn real_sf_dem_stairs_clear_terrain_and_napier_junction_is_unobstructed() {
+        let paths = eo_data::DataPaths::discover().expect("discover repo DataPaths");
+        let grid = eo_data::ElevationGrid::load(&paths).expect("load real sf-elevation.bin.gz DEM");
+        let ground = |x: f64, z: f64| grid.sample(x, z).unwrap_or(0.0);
+
+        set_enabled(true);
+        let built = build(&ground);
+        clear_override();
+
+        // 1. Every walkable stair/landing triangle centroid must clear the real 1 m SF DEM
+        //    (zero grassy humps slicing across upper 72-step concrete or wooden flights!).
+        for (ti, tri) in built.walk_faces.iter().enumerate() {
+            let cx = (tri[0][0] as f64 + tri[1][0] as f64 + tri[2][0] as f64) / 3.0;
+            let cy = (tri[0][1] as f64 + tri[1][1] as f64 + tri[2][1] as f64) / 3.0;
+            let cz = (tri[0][2] as f64 + tri[1][2] as f64 + tri[2][2] as f64) / 3.0;
+            let dem_y = ground(cx, cz);
+            assert!(
+                cy >= dem_y + 0.05,
+                "walk_face #{ti} at ({cx:.2}, {cz:.2}) dips below real SF DEM: y={cy:.2} vs dem={dem_y:.2}"
+            );
+        }
+
+        // 2. Zero handrail vertices (above the stair tread plane) may cut across the central
+        //    clear travel lane (±0.65 m) of WOODEN_MAIN_LOWER at the Napier Lane T-junction.
+        let stair_y_at = |wx: f64, wz: f64| -> f64 {
+            let mut best = f64::NEG_INFINITY;
+            for tri in &built.walk_faces {
+                let cx = (tri[0][0] as f64 + tri[1][0] as f64 + tri[2][0] as f64) / 3.0;
+                let cz = (tri[0][2] as f64 + tri[1][2] as f64 + tri[2][2] as f64) / 3.0;
+                if (cx - wx).hypot(cz - wz) < 3.5 {
+                    let y = (tri[0][1] as f64 + tri[1][1] as f64 + tri[2][1] as f64) / 3.0;
+                    best = best.max(y);
+                }
+            }
+            best
+        };
+        for mesh_name in ["filbert-steps:redwood-rails:wood", "filbert-steps:metal-rails:steel"] {
+            let s = built.structures.iter().find(|s| s.name == mesh_name).expect(mesh_name);
+            for p in s.mesh.positions.chunks_exact(3) {
+                let (wx, wy, wz) = (p[0] as f64, p[1] as f64, p[2] as f64);
+                if (1371.5..=1376.5).contains(&wx) && wy > stair_y_at(wx, wz) + 0.20 {
+                    let d_cl = poly_dist([wx, wz], WOODEN_MAIN_LOWER);
+                    assert!(
+                        d_cl >= 0.65,
+                        "{mesh_name} vertex ({wx:.2}, {wy:.2}, {wz:.2}) intrudes above WOODEN_MAIN_LOWER at Napier T-junction (d={d_cl:.2} m)"
                     );
                 }
             }
