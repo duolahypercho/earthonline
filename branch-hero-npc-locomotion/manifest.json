@@ -1,0 +1,46 @@
+{
+  "base": "switches off (--no-hero-locomotion / --no-npc-hero-gait)",
+  "after": "PR head (--hero-locomotion / --npc-hero-gait)",
+  "pairs": [
+    {
+      "name": "hero-walk",
+      "before": "before/hero-walk.png",
+      "after": "after/hero-walk.png",
+      "diff": "diff/hero-walk.png",
+      "changedPercent": 10.69,
+      "note": "Steady city walk (1.6 m/s, frame 048): --no-hero-locomotion vs --hero-locomotion (HOLD 120 Hz Vicon motion matching, medial palms, soft-knee & heel/toe foot-locking IK)"
+    },
+    {
+      "name": "hero-run",
+      "before": "before/hero-run.png",
+      "after": "after/hero-run.png",
+      "diff": "diff/hero-run.png",
+      "changedPercent": 12.18,
+      "note": "Walk-to-run acceleration (~4.8 m/s, frame 132): --no-hero-locomotion vs --hero-locomotion (athletic arm pump, curled runner fists, spine forward lean)"
+    },
+    {
+      "name": "hero-sprint-pivot",
+      "before": "before/hero-sprint-pivot.png",
+      "after": "after/hero-sprint-pivot.png",
+      "diff": "diff/hero-sprint-pivot.png",
+      "changedPercent": 13.62,
+      "note": "Full sprint curve & pivot entry (frame 246): --no-hero-locomotion vs --hero-locomotion (full-room Vicon sprint, spine-distributed banking)"
+    },
+    {
+      "name": "npc-walks-4-types",
+      "before": "before/npc-walks-4-types.png",
+      "after": "after/npc-walks-4-types.png",
+      "diff": "diff/npc-walks-4-types.png",
+      "changedPercent": 22.95,
+      "note": "4 distinct NPC walking types side-by-side (frame 090): --no-npc-hero-gait vs --npc-hero-gait (Relaxed Stroll 0.94, Everyday Commuter 1.28, Confident Stride 1.50, Brisk Hurry 1.89 m/s)"
+    },
+    {
+      "name": "npc-runs-4-types",
+      "before": "before/npc-runs-4-types.png",
+      "after": "after/npc-runs-4-types.png",
+      "diff": "diff/npc-runs-4-types.png",
+      "changedPercent": 22.87,
+      "note": "4 distinct NPC running types side-by-side (frame 270): --no-npc-hero-gait vs --npc-hero-gait (Easy Morning Jog 2.21, Athletic Tempo Jog 3.06, Urgent Street Run 4.24, Full Sprint 6.12 m/s)"
+    }
+  ]
+}
