@@ -258,7 +258,15 @@ pub fn in_ferry_plaza_exclusion(x: f64, z: f64) -> bool {
     let s = eo_data::groundscale::scale();
     let (_, _, _, len) = ferry_frame();
     let (u, v) = ferry_uv(x, z);
-    u >= -40.0 * s && u <= len + 35.0 * s && v >= -55.0 * s && v <= 23.5 * s
+    let core = u >= -40.0 * s && u <= len + 35.0 * s && v >= -55.0 * s && v <= 23.5 * s;
+    // When Embarcadero corridor detail is enabled, also keep wild scrub weeds off the paved
+    // Herb Caen Way bayside promenade north (Pier 1/3/5/7) and south (Agriculture Bldg -> Pier 14).
+    let herb_caen_promenade = detail_enabled()
+        && u >= -380.0 * s
+        && u <= 470.0 * s
+        && v >= -18.0 * s
+        && v <= 17.5 * s;
+    core || herb_caen_promenade
 }
 
 /// Whether street entry `e` is a bayside segment of `The Embarcadero` near the Ferry Building.
