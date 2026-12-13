@@ -323,7 +323,7 @@ fn ferry_hero_glbs_respect_kill_switches_placement_and_clearances() {
     // Verify overhead Departures Sign exact position & elevation
     let (dep_p, dep_u, dep_v) = signs[0];
     assert!((*dep_u - 100.4).abs() < 0.05 && (*dep_v - (-27.0)).abs() < 0.05);
-    assert!((dep_p.pos[1] - (base_y + 3.65)).abs() < 1e-4);
+    assert!((dep_p.pos[1] - (base_y + 3.67)).abs() < 1e-4);
 
     // 3. Only `corridor_plaza_arch` ON -> 5 Bay Patios + 2 Bronze Plaques; 0 interior heroes.
     eo_landmarks::features::set_ferry_interior(false);
@@ -347,7 +347,7 @@ fn ferry_hero_glbs_respect_kill_switches_placement_and_clearances() {
     }
     for (p, us, vs) in &plaques {
         assert!(*vs > 8.93, "bronze plaque at u={us:.2} v={vs:.2} must sit OUTSIDE the 8.93 m central pavilion wall");
-        assert!((p.pos[1] - base_y).abs() < 1e-4);
+        assert!((p.pos[1] - (base_y + 1.48)).abs() < 1e-4);
         assert!(!w.street.buildings.contains(p.pos[0], p.pos[2]), "bronze plaque at u={us:.2} inside building footprint");
     }
 

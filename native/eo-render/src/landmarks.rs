@@ -421,7 +421,7 @@ fn ferry_building_projector_rows() -> (Vec<[f32; 12]>, u32, u32, u32, u32) {
     for (nd, wn) in face_ns {
         let src = at_frame(tc[0] + nd[0] * (hs_lan + 4.5), tc[1] + nd[1] * (hs_lan + 4.5), 56.5);
         let tgt = at_frame(tc[0] + nd[0] * (hs_lan - 0.40), tc[1] + nd[1] * (hs_lan - 0.40), 56.5);
-        rows.push(make_proj(src, tgt, wn, 1_050.0, 48.0, 68.0, 0.04));
+        rows.push(make_proj(src, tgt, wn, 1_350.0, 48.0, 68.0, 0.04));
     }
     let belfry_count = rows.len() as u32 - body_count - dial_count;
 
@@ -950,10 +950,13 @@ pub fn append_with_water_profiles(
             materials.named("structure:ferry-building:dial", gm)
         } else if let (Some(rig), true) = (ferry_flood_rig, s.name == "ferry-building:belfry-void:dark") {
             // Night-only warm golden-alabaster (`#F0E2DB`) interior illumination for all 4 clock-tower
-            // belfry arches & upper lantern openings (`SURFACE_NONE` keeps matte dark charcoal in daytime).
+            // belfry arches & upper lantern openings (`SURFACE_PRECAST` enables `lk_sheet` -> `lm_flood3`
+            // at night while `thin_absorption = -1000.0` keeps matte dark charcoal in daytime).
             let mut gm = material(&s.material, [0.0, 0.0], false);
-            gm.flags = F_VERTEX_COLOUR | F_LM_FLOOD;
+            gm.flags = F_VERTEX_COLOUR | surface_flags(SURFACE_PRECAST) | F_LM_FLOOD;
             gm.params = [0.95, 0.0, 0.0, 0.0];
+            gm.rough_flatten = FERRY_CLOCK_DIAL_TAG;
+            gm.thin_absorption = -1000.0;
             gm.base = [rig.belfry_first as f32, ferry_base_y as f32, rig.belfry_count as f32, 1.0];
             materials.named("structure:ferry-building:belfry-void:dark", gm)
         } else if let (Some(rig), true) = (ferry_flood_rig, s.name == "ferry-building:neon:emissive-glass") {
@@ -961,8 +964,10 @@ pub fn append_with_water_profiles(
             // structural crimson enamel/glass by day (`dusk == 0`), AgX-safe vivid ruby-crimson
             // `[1.0, 0.04, 0.03]` (`#F0414B`) on both East & West faces at night via `LM_PROJ`.
             let mut gm = material(&s.material, [0.0, 0.0], false);
-            gm.flags = F_VERTEX_COLOUR | F_LM_FLOOD;
+            gm.flags = F_VERTEX_COLOUR | surface_flags(SURFACE_PRECAST) | F_LM_FLOOD;
             gm.params = [0.22, 0.0, 0.0, 0.0];
+            gm.rough_flatten = FERRY_CLOCK_DIAL_TAG;
+            gm.thin_absorption = -1000.0;
             gm.base = [rig.neon_first as f32, ferry_base_y as f32, rig.neon_count as f32, 1.0];
             materials.named("structure:ferry-building:neon:emissive-glass", gm)
         } else if let (Some(rig), Some((flood_key, bake_rgb, rough))) = (

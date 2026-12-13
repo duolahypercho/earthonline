@@ -324,8 +324,8 @@ pub fn emit_slatted_bench(m: &mut PlazaMeshes, cx: f64, cz: f64, y0: f64, yaw: f
     let wood: Rgb = [0.36, 0.22, 0.12];
     let (sy, cy) = yaw.sin_cos();
     // Local (lx along bench, lz forward) -> world [x, z] matching `MeshArrays::box_`:
-    // x = cx + lx*cos(yaw) + lz*sin(yaw), z = cz - lx*sin(yaw) + lz*cos(yaw).
-    let at = |lx: f64, lz: f64| -> [f64; 2] { [cx + lx * cy + lz * sy, cz - lx * sy + lz * cy] };
+    // x = cx + lx*cos(yaw) - lz*sin(yaw), z = cz + lx*sin(yaw) + lz*cos(yaw).
+    let at = |lx: f64, lz: f64| -> [f64; 2] { [cx + lx * cy - lz * sy, cz + lx * sy + lz * cy] };
 
     // Three dark cast-iron leg frames (left, center armrest, right).
     for lx in [-0.92, 0.0, 0.92] {
@@ -448,7 +448,7 @@ pub fn emit_bay_glass_windbreak(m: &mut PlazaMeshes, a: [f64; 2], b: [f64; 2], y
     }
     let h = 1.20;
     let spans = (len / 1.85).round().max(1.0) as usize;
-    let yaw = (-dz).atan2(dx);
+    let yaw = dz.atan2(dx);
     let mut pts = Vec::with_capacity(spans + 1);
     for i in 0..=spans {
         let t = i as f64 / spans as f64;
@@ -744,7 +744,7 @@ pub fn emit_bay_cafe_group(m: &mut PlazaMeshes, cx: f64, cz: f64, y0: f64, yaw: 
     // Alternating muted terracotta-rust & coastal slate-teal outdoor café chairs (`12_day_bay_mezzanine_cafes.jpg`).
     let chair_col: Rgb = if variant % 2 == 0 { [0.44, 0.17, 0.10] } else { [0.16, 0.26, 0.30] };
     let (sy, cy) = yaw.sin_cos();
-    let at = |lx: f64, lz: f64| -> [f64; 2] { [cx + lx * cy + lz * sy, cz - lx * sy + lz * cy] };
+    let at = |lx: f64, lz: f64| -> [f64; 2] { [cx + lx * cy - lz * sy, cz + lx * sy + lz * cy] };
 
     // Two square outdoor dining tables per bay (`lx = -1.15, +1.15 m`, `0.82 x 0.82 m` top at `0.74 m`).
     for tx in [-1.15_f64, 1.15_f64] {

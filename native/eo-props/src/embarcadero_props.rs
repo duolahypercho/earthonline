@@ -90,7 +90,7 @@ pub const GREAT_SEAL_Y_REL_M: f64 = 5.204;
 /// 1F Great Nave open-alcove artisan marketplace stall (`ferryMarketStall-v1.glb`, depth `±0.675 m`),
 /// strictly recessed outside the `v in [-25.6, -17.4]` central concourse walkway.
 pub const MARKET_STALL_WEST_BAYS: [usize; 8] = [2, 4, 6, 8, 15, 17, 19, 21];
-pub const MARKET_STALL_EAST_BAYS: [usize; 8] = [3, 5, 7, 9, 14, 16, 18, 20];
+pub const MARKET_STALL_EAST_BAYS: [usize; 8] = [3, 5, 7, 9, 15, 17, 19, 21];
 pub const MARKET_STALL_WEST_V_SURVEYED: f64 = -16.45;
 pub const MARKET_STALL_EAST_V_SURVEYED: f64 = -26.55;
 pub const MARKET_STALL_Y_REL_M: f64 = 0.02;
@@ -104,7 +104,7 @@ pub fn market_stall_bay_u(bay: usize) -> f64 {
 /// Central Crossing overhead double-sided dark-bronze amber-LED departures board
 /// (`ferryDeparturesSign-v1.glb`), suspended at `(u = 100.4, v = -27.0, y = base_y + 3.65 m)`.
 pub const DEPARTURES_SIGN_UV_SURVEYED: (f64, f64) = (100.4, -27.0);
-pub const DEPARTURES_SIGN_Y_REL_M: f64 = 3.65;
+pub const DEPARTURES_SIGN_Y_REL_M: f64 = 3.67;
 
 /// Bayfront East Pier weathered cedar waterfront dining pergola stations (`ferryBayPatio-v1.glb`),
 /// facing East toward SF Bay at `v = -48.2 m`, clear of East portals (`u = 90..112`) and `corridor5`.
@@ -939,7 +939,8 @@ pub(crate) fn plan_tile_cafes(w: &PropsWorld, key: (i32, i32), out: &mut TilePla
         }
 
         // 5. 2 Historic 1898 cast-bronze Ferry Building landmark plaques flanking the central west
-        //    pavilion piers (Pier 0 `u = 87.02` & Pier 3 `u = 112.22`), facing West (+n -> yaw).
+        //    pavilion piers (Pier 0 `u = 87.02` & Pier 3 `u = 112.22`), mounted cleanly at eye level
+        //    (`y = base_y + 1.48 m`) on the dressed sandstone pier above the granite plinth, facing West.
         let v_plaque = ferry_pavilion_v_surveyed() + BRONZE_PLAQUE_PAVILION_OFFSET_M;
         for &u_plaque in &BRONZE_PLAQUE_U_SURVEYED {
             let [qx, qz] = ferry_xz(u_plaque * s, v_plaque * s);
@@ -948,7 +949,7 @@ pub(crate) fn plan_tile_cafes(w: &PropsWorld, key: (i32, i32), out: &mut TilePla
             }
             out.props.push(Prop {
                 model: Model::FerryCafePatio,
-                pos: [qx, get_base_y(), qz],
+                pos: [qx, get_base_y() + 1.48, qz],
                 yaw,
                 scale: [1.0, 1.0, 1.0],
                 variant: crate::FERRY_BRONZE_PLAQUE_VARIANT,

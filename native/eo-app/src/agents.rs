@@ -301,7 +301,7 @@ pub fn plaza_rings(root: &std::path::Path, sw: &eo_street::StreetWorld) -> Vec<(
 /// present) within which random simulated pedestrians (never placed `extras`
 /// subjects or vehicles) are kept clear of the lens so a foreground back never
 /// fills the frame or hijacks autofocus DoF (matching `PEOPLE_NEAR_CLEAR_M = 4.0`).
-pub const SHOT_LENS_PERSON_CLEAR_M: f32 = 3.8;
+pub const SHOT_LENS_PERSON_CLEAR_M: f32 = 5.2;
 
 fn should_clear_lens_agent(
     a: &GpuAgent,
@@ -6940,7 +6940,7 @@ mod tests {
         lib.models.push(eo_agents::GpuModel { class: eo_agents::CLASS_VEHICLE, ..Default::default() });
         let focus = [100.0, 200.0, 0.0];
         let close_person = GpuAgent { pos: [101.0, 0.0, 201.0], model: 0, ..Default::default() };
-        let mid_person = GpuAgent { pos: [105.0, 0.0, 200.0], model: 0, ..Default::default() };
+        let mid_person = GpuAgent { pos: [106.0, 0.0, 200.0], model: 0, ..Default::default() };
         let close_car = GpuAgent { pos: [101.0, 0.0, 201.0], model: 1, ..Default::default() };
         assert!(should_clear_lens_agent(&close_person, focus, Some(&lib), SHOT_LENS_PERSON_CLEAR_M));
         assert!(!should_clear_lens_agent(&mid_person, focus, Some(&lib), SHOT_LENS_PERSON_CLEAR_M));

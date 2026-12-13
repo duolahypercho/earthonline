@@ -78,7 +78,7 @@ pub const EAST_OPEN_PORTAL_US: [f64; 3] = [86.99, 95.91, 104.84];
 /// Open-nave bays reserved for 4K `ferryMarketStall-v1.glb` hero artisan stalls:
 /// West bays centered at `v = -16.45`, East bays centered at `v = -26.55` (`3.9 m W x 1.45 m D` clear alcove).
 pub const WEST_GLB_STALL_BAYS: [usize; 8] = [2, 4, 6, 8, 15, 17, 19, 21];
-pub const EAST_GLB_STALL_BAYS: [usize; 8] = [3, 5, 7, 9, 14, 16, 18, 20];
+pub const EAST_GLB_STALL_BAYS: [usize; 8] = [3, 5, 7, 9, 15, 17, 19, 21];
 
 /// Floor & level elevations relative to Ferry Building `base_y` (metres).
 const Y_WALK_DECK: f64 = 0.012;
@@ -1294,16 +1294,8 @@ fn build_central_crossing_and_stairs(b: &mut Buckets, f: &Frame, p: &Palette) {
     emit_portal_wall(b, 81.5, 118.2, v_west_portal_in - 0.04 / f.s, -1.0, 0.0, &WEST_OPEN_PORTAL_US, 2.80, p.stainless);
     emit_portal_wall(b, east_cu0, cu1, v_east_portal_wall, 1.0, 0.16 / f.s, &EAST_OPEN_PORTAL_US, 2.50, p.truss_steel);
 
-    // Crisp slender dark-steel ceiling suspension rods (`y = 4.27..4.92 m`) at `(100.4, -27.0)`
-    // connecting the 1F East cross-passage soffit cleanly down to the 4K `ferryDeparturesSign-v1.glb`
-    // illuminated amber-LED departure board (`u = 100.4, v = -27.0, y = 3.65 m`, ZERO procedural box overlap!).
-    let dep_v = -27.0;
-    for &ru in &[100.4 - 1.45, 100.4 + 1.45] {
-        smooth_tube(&mut b.steel, f.at(ru, dep_v, 4.27), f.at(ru, dep_v, Y_CEIL_1F), 0.020, 6, p.gate_gunmetal, false);
-        let c_top = f.at(ru, dep_v, Y_CEIL_1F - 0.04);
-        let esc = [[0.024, c_top[1]], [0.055, c_top[1] + 0.025], [0.060, c_top[1] + 0.04]];
-        smooth_lathe(&mut b.steel, c_top[0], c_top[2], &esc, 6, p.gate_gunmetal);
-    }
+    // (`ferryDeparturesSign-v1.glb` at `u = 100.4, v = -27.0, y = 3.67 m` carries its own twin
+    // dark-steel ceiling hanger T-brackets reaching `y = 4.92 m` flush to the soffit.)
 
     // Colorful glazed-tile Ferry Plaza bayfront exit rainbow arch framing (`sheet_05` `09`, `sheet_07` `11`)
     let rainbow_cols = [
@@ -2068,13 +2060,12 @@ fn build_artisan_stalls(b: &mut Buckets, f: &Frame, p: &Palette) {
                 [a.min(c), a.max(c)]
             };
 
+            if is_cross_bay(i) {
+                continue;
+            }
             let is_glb_bay = if is_west { WEST_GLB_STALL_BAYS.contains(&i) } else { EAST_GLB_STALL_BAYS.contains(&i) };
             if is_glb_bay {
                 emit_glb_stall_alcove_framing(b, f, p, is_west, i, u0, u1, uc, v_nave, deep, n_in);
-                continue;
-            }
-
-            if is_cross_bay(i) {
                 continue;
             }
             // Keep the narrow bay right beside the North west staircase open as stair vestibule access.
