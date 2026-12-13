@@ -1248,4 +1248,57 @@ fn scenic_waterfront_strollers_pause_facing_view_and_civic_marketplace_boosts_fo
     assert!(on_pier.len() >= 10, "expected >=10 walkers on 140 m waterfront pier, got {}", on_pier.len());
     assert!(gazers >= 2, "expected tourists paused facing the Bay (+X), got {gazers}/{}", on_pier.len());
     assert!(strollers >= 3, "expected strollers walking along the pier, got {strollers}/{}", on_pier.len());
+    // ScenicWaterfront spreads walkers laterally beyond a narrow 0.2 m single-rail centerline.
+    let min_lat = on_pier.iter().map(|w| w.lateral).fold(f64::INFINITY, f64::min);
+    let max_lat = on_pier.iter().map(|w| w.lateral).fold(f64::NEG_INFINITY, f64::max);
+    assert!(max_lat - min_lat >= 0.85, "expected wide lateral scatter on waterfront pier, got span {:.2} m ({min_lat:.2}..{max_lat:.2})", max_lat - min_lat);
+}
+
+#[test]
+fn market_counter_shoppers_browse_facing_stalls_and_parties_do_not_clone_phone_calls() {
+    use eo_sim::consts::{Activity, FootActivity, MARKET_COUNTER_LATERAL_LIMIT_M, WalkwayRole, footway_density_with};
+    let std_act = FootActivity { shops: 0.0, night: 0.0, storeys: 0.0, place: 1.0, shop_fronts: 0, role: WalkwayRole::Standard, view_side: 0 };
+    let ctr_act = FootActivity { shops: 1.0, shop_fronts: u64::MAX, role: WalkwayRole::MarketCounter, view_side: -1, ..std_act };
+    assert!(footway_density_with(1.15, ctr_act, 13.0, true) > footway_density_with(1.15, std_act, 13.0, true) * 2.0);
+
+    let tiles = native::tiles_around(SOMA[0], SOMA[1], 180.0);
+    let counter_aisle = vec![[SOMA[0], SOMA[1] - 60.0], [SOMA[0], SOMA[1] + 60.0]];
+    let src = native::load(&eo_data::DataPaths::discover().unwrap())
+        .unwrap()
+        .with_paths(vec![PathWay {
+            id: "test-market-counter".into(),
+            highway: "pedestrian".into(),
+            points: counter_aisle,
+            role: WalkwayRole::MarketCounter,
+            view_side: -1, // faces -X into the artisan stall counter
+            shop_share: 1.0,
+            place_weight: 1.0,
+        }]);
+    let mut net = Network::new(src.timing.clone());
+    net.add(src.build(&tiles));
+    let ctr_id = net
+        .alive_footways()
+        .find(|&id| net.footways[id as usize].activity.role == WalkwayRole::MarketCounter)
+        .expect("MarketCounter footway");
+    let mut cfg = RegionConfig::js_pool(29, 0);
+    cfg.vehicle_pool = 0;
+    cfg.hour = 13.0;
+    cfg.crowd = Some(CrowdDensity { evening: true, ..CrowdDensity::standard(1.0) });
+    cfg.groups = true;
+    cfg.windows = true;
+    cfg.stagger = true;
+    let mut r = Region::new(&net, 0, cfg, Focus { x: SOMA[0], z: SOMA[1], yaw: 0.0 });
+    for s in 1..=600 {
+        r.step(&net, s as f64 / 60.0, 1.0 / 60.0);
+    }
+    let shoppers: Vec<&eo_sim::pedestrians::Walker> = r.crowd.walkers.iter().filter(|w| w.footway == ctr_id).collect();
+    let browsing = shoppers.iter().filter(|w| w.ground_speed <= 0.01 && w.yaw.sin() < -0.70).count();
+    assert!(shoppers.len() >= 10, "expected >=10 shoppers on 120 m MarketCounter aisle, got {}", shoppers.len());
+    assert!(browsing >= 3, "expected shoppers paused/queuing facing the stall counter (-X), got {browsing}/{}", shoppers.len());
+    for w in &shoppers {
+        assert!(w.lateral.abs() <= MARKET_COUNTER_LATERAL_LIMIT_M + 1e-6, "counter shopper lateral {:.2} exceeded limit", w.lateral);
+        if w.party.is_some_and(|p| p.slot > 0) {
+            assert_ne!(w.activity, Activity::Phone, "companion in party must not clone leader's phone call");
+        }
+    }
 }

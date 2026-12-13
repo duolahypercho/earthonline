@@ -183,6 +183,7 @@ pub struct PlayGlobals {
     // Ferry Building & Embarcadero corridor architectural fidelity, citywide transit island
     // dressing, civic plaza furniture, and clear-glass arcade storefront depth
     ferry_architecture: Option<bool>,
+    ferry_interior: Option<bool>,
     transit_stops: Option<bool>,
     transit_stop_furniture: Option<bool>,
     corridor_plaza_arch: Option<bool>,
@@ -303,6 +304,7 @@ impl PlayGlobals {
             }
         }
         if let Some(v) = self.ferry_architecture { eo_landmarks::features::set_ferry_architecture(v); }
+        if let Some(v) = self.ferry_interior { eo_landmarks::features::set_ferry_interior(v); }
         if let Some(v) = self.transit_stops { eo_landmarks::features::set_transit_stops(v); }
         if let Some(v) = self.transit_stop_furniture { eo_landmarks::features::set_transit_stop_furniture(v); }
         if let Some(v) = self.corridor_plaza_arch { eo_landmarks::features::set_corridor_plaza_arch(v); }
@@ -1763,6 +1765,7 @@ fn play_look_defaults_with(
     // 14. Waterfront corridor architectural fidelity, citywide transit island architecture,
     //     civic plaza furniture, and clear-glass arcade storefront depth (`--no-<feature>` kill switches).
     g.ferry_architecture = Some(query("--ferry-architecture", "--no-ferry-architecture", None));
+    g.ferry_interior = Some(query("--ferry-interior", "--no-ferry-interior", None));
     let ts = query("--transit-stops", "--no-transit-stops", None);
     g.transit_stops = Some(ts);
     g.transit_stop_furniture = Some(ts && query("--transit-stop-furniture", "--no-transit-stop-furniture", None));
