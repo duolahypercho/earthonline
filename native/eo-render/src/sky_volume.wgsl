@@ -197,7 +197,7 @@ fn vol_veil_scale() -> f32 {
 /// (`--cloud-sculpt`) Continuous heavy-rain / storm factor (0 in clear, fog, marine, drizzle,
 /// overcast; ramps cleanly over 6..16 mm/h under continuous decks so `weather=fog` stays untouched).
 fn vol_cs_storm() -> f32 {
-    if (!cl_cloud_sculpt_on()) {
+    if (!cl_cloud_sculpt_on() || sky_snow_on(skyu.rain)) {
         return 0.0;
     }
     return smoothstep(6.0, 16.0, skyu.wet.z) * smoothstep(0.78, 0.94, skyu.cloud0.z);
@@ -2583,9 +2583,9 @@ fn vol_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                     behind = mix(behind, vec3<f32>(law_lz * vol_deck_gradation(0.0)), law_w);
                     if (cl_cloud_sculpt_on() && cs_storm > 0.001) {
                         // Replace unveiled clear-sky solar glare behind distant storm clouds with
-                        // brooding charcoal-pewter horizon radiance matching the 3D storm ceiling.
+                        // brooding coastal pewter-slate horizon radiance matching the 3D storm ceiling.
                         let st_lum = max(lk_luma(mix(skyu.amb_base.xyz, skyu.amb_top.xyz, 0.45)), 0.035);
-                        let st_hz = vec3<f32>(st_lum) * mix(vec3<f32>(0.20, 0.24, 0.32), vec3<f32>(0.14, 0.17, 0.24), smoothstep(0.02, 0.28, dir.y));
+                        let st_hz = vec3<f32>(st_lum) * mix(vec3<f32>(0.26, 0.30, 0.38), vec3<f32>(0.18, 0.21, 0.29), smoothstep(0.02, 0.28, dir.y));
                         behind = mix(behind, st_hz, cs_storm);
                     }
                     if (cl_cloud_sculpt_on() && atmo_on && (skyu.atmo3.x < 0.5 || cs_storm > 0.001) && law_w < 0.01) {
@@ -3312,16 +3312,17 @@ fn vol_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                 a = a * mix(vec3<f32>(1.0), sk_tint, sk_sh);
             }
             if (cl_cloud_sculpt_on() && cs_storm > 0.001) {
-                // Keep any thin storm break strictly muted brooding charcoal-pewter (100% glare-free,
-                // never bright paper-white), transitioning softly to cool slate at the horizon.
+                // Keep any thin storm break / far storm horizon strictly muted coastal pewter-slate
+                // (100% glare-free, never bright paper-white `rs_hdr` dome), matching `06_storm_sf.jpg`.
                 let st_lum = max(lk_luma(mix(skyu.amb_base.xyz, skyu.amb_top.xyz, 0.45)), 0.035);
-                let st_sky = vec3<f32>(st_lum) * mix(vec3<f32>(0.20, 0.24, 0.32), vec3<f32>(0.14, 0.17, 0.24), smoothstep(0.03, 0.24, dir.y));
+                let st_sky = vec3<f32>(st_lum) * mix(vec3<f32>(0.26, 0.30, 0.38), vec3<f32>(0.18, 0.21, 0.29), smoothstep(0.03, 0.24, dir.y));
                 a = mix(a, st_sky, cs_storm);
             }
         }
-        tdisc = T * w;
-        L = L + T * w * a;
-        T = T * (1.0 - w);
+        let w_eff = select(w, mix(w, 1.0, cs_storm), cl_cloud_sculpt_on() && cs_storm > 0.001);
+        tdisc = T * w_eff;
+        L = L + T * w_eff * a;
+        T = T * (1.0 - w_eff);
         if (cl_cloud_sculpt_on() && skyu.cloud3.x > 0.0005 && cs_storm < 0.01) {
             // Seamless infinite-path closed-form exponential height fog over horizon sky (`09-bay-exp-fog`),
             // matching `dist < 1e8` sea/hills at `dir.y = 0` with zero horizon seam.

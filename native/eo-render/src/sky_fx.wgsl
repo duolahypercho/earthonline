@@ -548,9 +548,9 @@ fn rain_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
     let h3 = sky_hash1(ii * 7u + 11u);
     let t = skyu.wet.w;
     let f = normalize(vec3<f32>(skyu.cam_fwd.x, 0.0, skyu.cam_fwd.z) + vec3<f32>(1e-4, 0.0, 0.0));
-    let is_snow = sky_on(skyu.flags.x, SKY_SNOW);
+    let is_snow = sky_snow_on(skyu.rain);
     if (is_snow) {
-        // (`--weather snow`, `SKY_SNOW`) Slow wind-swirling soft circular winter snowflakes with
+        // (`--weather snow`, `sky_snow_on`) Slow wind-swirling soft circular winter snowflakes with
         // near-camera out-of-focus bokeh and cool dusk overcast + warm streetlamp spill lighting
         // (`13-snow-particles`, `13_snow_falling_dusk.jpg`; zero hard-edged squares or whiteout).
         let box_s = select(vec3<f32>(42.0, 24.0, 42.0), vec3<f32>(12.0, 12.0, 12.0), near);
@@ -655,7 +655,7 @@ fn rain_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
     let close_k = select(0.006, 0.0022, vc_on);
     let diam = ((0.0006 + 0.0024 * s * s) * (1.0 - 0.55 * drizzle) + close_k * (1.0 - smoothstep(1.2, 4.2, d)) * (s + 0.45)) * gauge;
     let px = fx_pixel_m(z);
-    let wpx = max(diam / px, select(0.85, 0.70, cs_rain));
+    let wpx = max(diam / px, select(0.85, 0.78, cs_rain));
     let cover = min(diam / px, 1.0);
     let ca = fx_clip(a);
     let cb = fx_clip(b);
@@ -671,23 +671,27 @@ fn rain_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
     out.clip = vec4<f32>(along.xy + nrm * c.x * along.w, along.z, along.w);
     out.uv = vec2<f32>(c.x, c.y);
     let vc_str = select(1.0, select(mix(1.00, 1.45, heavy_r), mix(0.95, 1.25, heavy_r), near), vc_on);
-    let strength = skyu.rain.w * clamp(0.50 + 0.50 * sqrt(rate / 25.0), 0.0, 1.0) * (1.0 - 0.35 * drizzle) * shower_var * select(1.0, 1.0 + 0.20 * heavy_r, weather_fx) * vc_str;
+    let night_rain_lift = select(1.0, mix(1.0, 1.55, skyu.night.x), cs_rain);
+    let strength = skyu.rain.w * clamp(0.50 + 0.50 * sqrt(rate / 25.0), 0.0, 1.0) * (1.0 - 0.35 * drizzle) * shower_var * select(1.0, 1.0 + 0.20 * heavy_r, weather_fx) * vc_str * night_rain_lift;
     // Radiance: the scene's fog colour (the drop refracts the sky and street
     // round it), lifted by the drop gain and the lightning.
     // At night the drops are lit by the street lamps they fall past (a lit
     // road's radiance, ~10 lux over pi at the lamps' scale, x lamps on).
-    let lamp_lit = vec3<f32>(1.0, 0.72, 0.42) * skyu.night.x * skyu.bloom_w2.z * (select(10.0, 12.0, vc_on) / 3.14159);
+    let lamp_gain = select(select(10.0, 12.0, vc_on), 17.5, cs_rain);
+    let lamp_pool = select(1.0, 0.65 + 0.65 * smoothstep(0.15, 0.85, sin(dot(world.xz, vec2<f32>(0.09, 0.07)) + h1 * 2.0) * 0.5 + 0.5), cs_rain);
+    let lamp_col = select(vec3<f32>(1.0, 0.72, 0.42), vec3<f32>(1.0, 0.74, 0.45), cs_rain);
+    let lamp_lit = lamp_col * skyu.night.x * skyu.bloom_w2.z * (lamp_gain / 3.14159) * lamp_pool;
     // (`--weather-fx` / `--volumetric-clouds`) Sunshower sparkle kept subtle so drops inside
     // building shadows do not glow like solid white/peach sticks.
     let sun_shower = select(0.0, smoothstep(0.35, 0.72, skyu.beam.x) * smoothstep(0.03, 0.14, skyu.atmo.y), weather_fx);
     let sun_lit = look.key.xyz * sun_shower * (0.09 + select(0.0, 0.26, h2 < 0.14));
     let glint_drop = select(0.0, select(0.0, 0.24, h2 < 0.06 && near), weather_fx)
-        + select(0.0, select(0.0, 0.32, h2 < 0.08 && near && skyu.night.x > 0.25), cs_rain);
+        + select(0.0, select(0.0, 0.38, h2 < 0.10 && near && skyu.night.x > 0.25), cs_rain);
     let flash_tint = vec3<f32>(1.0) + vec3<f32>(2.4, 3.0, 4.4) * skyu.wind.w;
     let base_tint = (look.fog_color.xyz * select(1.1, mix(0.98, 1.14, heavy_r), vc_on) + lamp_lit + sun_lit);
     let tint = base_tint * select(vec3<f32>(1.0 + 3.0 * skyu.wind.w), flash_tint, vc_on) * (1.0 + 0.35 * (h1 - 0.5) + select(0.0, 0.28, h2 < 0.12) + glint_drop);
-    let cov_floor = select(0.18, select(mix(0.11, 0.20, heavy_r), mix(0.09, 0.16, heavy_r), near), vc_on);
-    let alpha_cap = select(1.0, select(select(0.28, 0.24, cs_rain), select(0.20, 0.17, cs_rain), near), vc_on);
+    let cov_floor = select(0.18, select(select(mix(0.11, 0.20, heavy_r), mix(0.20, 0.30, heavy_r), cs_rain), select(mix(0.09, 0.16, heavy_r), mix(0.16, 0.26, heavy_r), cs_rain), near), vc_on);
+    let alpha_cap = select(1.0, select(select(0.28, 0.32, cs_rain), select(0.20, 0.25, cs_rain), near), vc_on);
     out.color = vec4<f32>(tint, min(strength * fade * max(cover, cov_floor), alpha_cap));
     out.extra = vec4<f32>(0.0, 0.0, 0.0, 0.0);
     return out;
@@ -708,7 +712,7 @@ fn rain_fs(in: FxOut) -> @location(0) vec4<f32> {
     }
     let e = max(1.0 - abs(in.uv.x), 0.0);
     let vc_on = sky_vol_clouds_on(skyu.cirrus);
-    let edge = select(e, e * e, vc_on);
+    let edge = select(e, select(e * e, mix(e * e, e, 0.45), skyu.cirrus.z > 2.5), vc_on);
     // Smoothly taper to zero at both tips so motion-blurred drops have silky soft ends,
     // slightly weighted toward the falling lower droplet head.
     let tip = max(1.0 - in.uv.y * in.uv.y, 0.0);

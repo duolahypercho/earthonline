@@ -876,9 +876,9 @@ fn rs_lunar_optics_cs(ray: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
     let rim_deg = max(ang_deg - 0.26, 0.0);
     let near_m = 1.0 - smoothstep(0.4, 5.5, ang_deg);
     let corona_vis = mix(cloud_t * 0.55, max(moon_t, cloud_t * 0.45), near_m);
-    let c_inner = exp(-rim_deg / 0.58) * 0.13;
-    let c_mid = exp(-rim_deg / 2.35) * 0.028;
-    let c_broad = exp(-rim_deg / 7.8) * 0.0075 * (1.0 - smoothstep(9.0, 21.0, ang_deg));
+    let c_inner = exp(-rim_deg / 0.65) * 0.22;
+    let c_mid = exp(-rim_deg / 2.60) * 0.048;
+    let c_broad = exp(-rim_deg / 8.5) * 0.012 * (1.0 - smoothstep(9.0, 21.0, ang_deg));
     let c_tint = mix(vec3<f32>(0.95, 0.97, 1.03), vec3<f32>(0.64, 0.80, 1.08), smoothstep(0.35, 4.5, ang_deg));
     var res = c_tint * ((c_inner + c_mid + c_broad) * corona_vis);
 
@@ -899,9 +899,9 @@ fn rs_lunar_optics_cs(ray: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
         let veil_mod = 0.68 + 0.20 * sin(az * 2.0 + 0.7) + 0.12 * cos(az * 3.0 - 1.2) + 0.08 * sin(az * 5.0 + 2.1);
         let horiz = abs(sin(az));
         let da_dog = (ang_deg - 22.2) / 1.15;
-        let moon_dog = (1.0 - smoothstep(0.06, 0.28, horiz)) * exp(-da_dog * da_dog) * 0.32;
+        let moon_dog = (1.0 - smoothstep(0.06, 0.28, horiz)) * exp(-da_dog * da_dog) * 0.34;
         let halo_vis = smoothstep(0.08, 0.68, cloud_t) * smoothstep(0.10, 0.65, moon_t);
-        res = res + halo_col * ((veil_mod + moon_dog) * ice_veil * halo_vis * 0.0085);
+        res = res + halo_col * ((veil_mod + moon_dog) * ice_veil * halo_vis * 0.024);
     }
     return res * base_w;
 }

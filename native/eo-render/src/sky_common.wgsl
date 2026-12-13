@@ -113,8 +113,11 @@ const SKY_SPRITES: u32 = 4096u;
 const SKY_CONTACT: u32 = 8192u;
 // the fair-weather cumulus field (off by default: `EO_CUMULUS=1`, sky.rs `SkyOptions::cumulus`)
 const SKY_CUMULUS: u32 = 16384u;
-/// (`--weather snow`) Explicit winter snowfall particle mode (never emitted by the natural SF schedule).
-const SKY_SNOW: u32 = 32768u;
+/// (`--weather snow`) Explicit winter snowfall particle mode (encoded via `skyu.rain.w < 0.0`
+/// so all 32 `skyu.flags.x` bits remain collision-free; never emitted by the natural SF schedule).
+fn sky_snow_on(rain: vec4<f32>) -> bool {
+    return rain.w < 0.0;
+}
 // a low-deck cloud over the ground hazed by its own depth (`--cloud-depth-haze`, off by
 // default; off, the ground's whole aerial perspective is in front of it, as before; sky.rs
 // `SkyOptions::cloud_depth_haze`)

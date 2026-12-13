@@ -204,7 +204,7 @@ fn sky_milky_way_cs(d: vec3<f32>, q: vec3<f32>, city_g: vec3<f32>) -> vec3<f32> 
     let dust_absorb = 1.0 - 0.66 * rift_lane * (0.45 + 0.55 * band_core);
     let mw_col = mix(vec3<f32>(0.64, 0.75, 0.94), vec3<f32>(0.96, 0.86, 0.72), bulge * band_core * 0.55);
     let inv_exp = 1.0 / max(look.key.w, 0.25);
-    return mw_col * (density * dust_absorb * elev_w * bortle * moon_glare * 0.0044 * inv_exp);
+    return mw_col * (density * dust_absorb * elev_w * bortle * moon_glare * 0.0145 * inv_exp);
 }
 
 // (`--cloud-sculpt`) Pinpoint multi-layer night starfield with subtle Planckian blackbody star
@@ -229,22 +229,22 @@ fn sky_stars_cs(d: vec3<f32>, q: vec3<f32>, city_g: vec3<f32>, urban_mode: bool)
     let tw_amp = 0.22 * (1.0 - smoothstep(0.05, 0.38, d.y));
     var out = vec3<f32>(0.0);
 
-    // Layer 1: Primary naked-eye catalog (160x160 cube-face cells, sharp ~0.85 px pinpoint cores).
+    // Layer 1: Primary naked-eye catalog (160x160 cube-face cells, sharp ~1 px pinpoint cores).
     let n1 = 160.0;
     let g1 = (uv * 0.5 + 0.5) * n1;
     let cell1 = floor(g1);
     let id1 = face * 25600u + u32(cell1.y) * 160u + u32(cell1.x);
     let h1 = sky_hash1(id1 * 4u + 1u);
-    if (h1 <= 0.036) {
+    if (h1 <= 0.044) {
         let pos1 = vec2<f32>(sky_hash1(id1 * 4u + 2u), sky_hash1(id1 * 4u + 3u)) * 0.7 + 0.15;
         let r1 = length(g1 - cell1 - pos1);
-        let core1 = exp(-r1 * r1 / 0.0085);
+        let core1 = exp(-r1 * r1 / 0.0115);
         let h_col = sky_hash1(id1 * 4u + 4u);
         let tint1 = sky_star_planck(h_col);
         let tw1 = 1.0 + tw_amp * sin(skyu.eye.w * (3.2 + 4.8 * h_col) + f32(id1 & 1023u) * 0.618);
         var flux1 = 0.0;
         if (urban_mode) {
-            let t = h1 / 0.036;
+            let t = h1 / 0.044;
             let m = max(US_FAINTEST_MAG + log2(max(t, 1e-9)) * 0.30103 / US_COUNT_SLOPE, US_BRIGHTEST_MAG);
             let g_rel = skyu.amb_top.w / max(look.fog.z, 1.0);
             let zen = lk_luma(sky_city_glow(vec3<f32>(0.0, 1.0, 0.0), look.cam_pos.xyz, 1.0));
@@ -259,8 +259,8 @@ fn sky_stars_cs(d: vec3<f32>, q: vec3<f32>, city_g: vec3<f32>, urban_mode: bool)
             let limit = 1.0 - urban * (1.0 - 0.7 * smoothstep(0.84, 0.95, b));
             flux1 = b * limit;
         }
-        // Calibrated to exposure so brightest stars shine as crisp ~0.44 linear pinpoints without bloom bloat.
-        out = out + tint1 * (flux1 * core1 * tw1 * moon_glare * 0.44 * inv_exp);
+        // Calibrated to exposure so brightest stars shine as crisp ~0.78 linear pinpoints without bloom bloat.
+        out = out + tint1 * (flux1 * core1 * tw1 * moon_glare * 0.78 * inv_exp);
     }
 
     // Layer 2: Secondary fainter pinpoint star dust (280x280 cells) visible away from downtown glow,
@@ -275,15 +275,15 @@ fn sky_stars_cs(d: vec3<f32>, q: vec3<f32>, city_g: vec3<f32>, urban_mode: bool)
         let cell2 = floor(g2);
         let id2 = face * 78400u + u32(cell2.y) * 280u + u32(cell2.x) + 17389u;
         let h2 = sky_hash1(id2 * 4u + 1u);
-        let thresh2 = mix(0.038, 0.078, gal_rich);
+        let thresh2 = mix(0.048, 0.110, gal_rich);
         if (h2 <= thresh2) {
             let pos2 = vec2<f32>(sky_hash1(id2 * 4u + 2u), sky_hash1(id2 * 4u + 3u)) * 0.7 + 0.15;
             let r2 = length(g2 - cell2 - pos2);
-            let core2 = exp(-r2 * r2 / 0.011);
+            let core2 = exp(-r2 * r2 / 0.014);
             let h_mag = sky_hash1(id2 * 4u + 4u);
             let b2 = 0.09 + 0.32 * pow(h_mag, 2.4);
             let tint2 = sky_star_planck(fract(h_mag * 7.31));
-            out = out + tint2 * (b2 * core2 * dark_sky * moon_glare * 0.24 * inv_exp);
+            out = out + tint2 * (b2 * core2 * dark_sky * moon_glare * 0.40 * inv_exp);
         }
     }
     return out;
@@ -424,12 +424,10 @@ fn sky_color(ndc: vec2<f32>) -> vec4<f32> {
     // the stars where the sky is dark enough, and the moon.
     let cs_night_on = skyu.cirrus.z > 2.5;
     let atmo_share = skyu.atmo2.x * skyu.atmo2.y;
-    // (`--cloud-sculpt`) During nautical/astronomical twilight (`sun_alt ~ -16..-9 deg`),
-    // `sky_volume.wgsl` scales `look_sky` by `vol.a = T_cloud * (1 - atmo2.x * atmo2.y)`. Compensating
-    // stars, Milky Way, and lunar disc by `1 / max(1 - atmo_share, 0.14)` keeps resolved night radiance
-    // consistent across twilight-to-midnight while preserving exact cloud occlusion (`* T_cloud`) and
-    // full 3x3 TAA neighborhood consistency (zero daytime/sunset activation).
-    let vol_comp = select(1.0, 1.0 / max(1.0 - atmo_share, 0.14), cs_night_on && skyu.flags.w == 1u);
+    // (`--cloud-sculpt`) Cap twilight volume compensation tightly (`<= 1.35x`) so the Moon never
+    // punches unnaturally through opaque night clouds when `atmo2.y > 0`, while preserving full
+    // radiance at true dark night (`atmo2.y == 0`) and full 3x3 TAA neighborhood consistency.
+    let vol_comp = select(1.0, min(1.0 / max(1.0 - atmo_share, 0.14), 1.35), cs_night_on && skyu.flags.w == 1u);
     if (skyu.stars.x > 0.0 && d.y > 0.0) {
         if (cs_night_on) {
             let g_rel = skyu.amb_top.w / max(look.fog.z, 1.0);

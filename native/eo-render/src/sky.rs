@@ -165,8 +165,6 @@ pub const STREAK_CAP: u32 = 48;
 pub const NEON_LIGHT_KIND: u32 = crate::shop_lights::NEON_LIGHT_KIND;
 /// (`--weather damp`, stage L3) sky_common.wgsl `SKY_DAMP`.
 pub const SKY_DAMP_BIT: u32 = 1 << 18;
-/// (`--weather snow`) Explicit winter snowfall bit in `skyu.flags.x` (`SKY_SNOW` in `sky_common.wgsl`).
-pub const SKY_SNOW_BIT: u32 = 1 << 15;
 /// (`--wet-surfaces`) the wet surfaces' runtime bit (sky_light.wgsl `SKY_WET_SURFACES`).
 pub const SKY_WET_SURFACES_BIT: u32 = 1 << 23;
 /// (`--screen-reflect`) the reflection's runtime bit (sky_light.wgsl `SKY_SCREEN_REFLECT`).
@@ -3576,7 +3574,7 @@ impl SkyGpu {
             amb_top: v4(amb_top, glow),
             amb_base: v4(amb_base, o.cloud_steps() as f64),
             wet: [if o.wet { eff_wetness as f32 } else { 0.0 }, eff_puddle as f32, if o.rain || o.wet { rate as f32 } else { 0.0 }, (world_s % 3600.0) as f32],
-            rain: [live_near as f32, live_far as f32, fall as f32, 0.3], // streak strength 0.62 -> 0.3 (opaque white rods)
+            rain: [live_near as f32, live_far as f32, fall as f32, if is_snow { -0.3 } else { 0.3 }], // negative w signals explicit `--weather snow` without colliding with `flags.x` bits
             wind: {
                 // what runs on the clock takes the sustained wind (`clock_wind`)
                 let (wind, gust) = clock_wind(&o, w);
@@ -3599,7 +3597,7 @@ impl SkyGpu {
             // starts at and, negative (the look's mark), its EV range: sky_fx.wgsl `fx_glare`.)
             bloom_w: if cine { glare_params(out_size.1) } else { [mw[0], mw[1], mw[2], mw[3]] },
             bloom_w2: [mw[4], if cine { eo_look::cinematic::grade::CINE_BLOOM_CEILING as f32 } else if photo { eo_look::tone::PHOTO_BLOOM_CEILING as f32 } else { 4.0 }, lamp_k as f32, w.profile.lamp_haze as f32],
-            flags: [o.bits() | shop_bits | if damp_on { SKY_DAMP_BIT } else { 0 } | if is_snow { SKY_SNOW_BIT } else { 0 }, s.frame, (o.ssr && s.history_valid && !cut) as u32, volume_ok as u32],
+            flags: [o.bits() | shop_bits | if damp_on { SKY_DAMP_BIT } else { 0 }, s.frame, (o.ssr && s.history_valid && !cut) as u32, volume_ok as u32],
             // yzw: `--smooth-time`'s light direction for the volume (0 without it).
             beam: if smooth { [eff_beam as f32, vol_dir[0] as f32, vol_dir[1] as f32, vol_dir[2] as f32] } else { [eff_beam as f32, 0.0, 0.0, 0.0] },
             twi: v4(twi, bore_units),

@@ -2301,11 +2301,12 @@ fn cs_macro_sdf(p: vec3<f32>, fp: f32, lod: f32) -> vec4<f32> {
     let st_rift = 1.0 - smoothstep(0.18, 0.82, st_mass);
     let pouch_w = max(rainy * 0.55, storm_3d);
     let roll_undul = (0.58 * st_rift + 0.42 * (1.0 - st_billow)) * mix(0.035, 0.075, pouch_w);
-    let hc_base_st = 0.010 + roll_undul;
-    let st_rise = (hc - hc_base_st) * mix(3.6, 3.1, storm_3d);
+    let hc_base_st = 0.004 + roll_undul * 0.55;
+    let st_rise = (hc - hc_base_st) * mix(3.8, 3.3, storm_3d);
     let st_ceil = (0.98 - hc) * 3.0;
-    let st_body = mix(0.14, 0.56, clamp(0.55 * st_mass + 0.45 * st_billow, 0.0, 1.0));
+    let st_body = mix(0.42, 0.88, clamp(0.55 * st_mass + 0.45 * st_billow, 0.0, 1.0));
     var d_st = min(cs_smin(st_rise, st_body, 0.18), st_ceil);
+    d_st = max(d_st, 0.38 * smoothstep(0.12, 0.26, hc) * (1.0 - smoothstep(0.74, 0.96, hc)));
     let dp_st = clamp(cov_w * mix(0.28, 1.0, st_mass) * (1.0 - smoothstep(0.70, 1.0, hc01)), 0.0, 1.0);
 
     let d = clamp(mix(d_cu, d_st, st), -1.0, 1.0);
@@ -2715,7 +2716,7 @@ fn cs_scatter(
     // dark dusky slate-violet shaded cores from fiery molten amber-coral lower rims (`08_altocumulus.jpg`).
     let twi_low = (1.0 - smoothstep(-0.015, 0.055, skyu.atmo.y)) * (1.0 - night_w) * cu_w;
     let twi_body = smoothstep(0.24, 0.72, hc) * (1.0 - exp(-0.65 * tau));
-    let storm_w = smoothstep(6.0, 18.0, skyu.wet.z) * strat * select(1.0, 0.0, sky_on(skyu.flags.x, SKY_SNOW));
+    let storm_w = smoothstep(6.0, 18.0, skyu.wet.z) * strat * select(1.0, 0.0, sky_snow_on(skyu.rain));
 
     // 3. Energy-conserving water-droplet multiple scattering & intense backlit silver-gold rims.
     let mu_eff = mix(min(mu, VOL_AIR_VEIL_COS), mu, veil_bs);
@@ -2796,11 +2797,9 @@ fn cs_scatter(
     let twi_cool = mix(vec3<f32>(1.0), vec3<f32>(0.46, 0.48, 0.74), twi_shade_w * 0.86);
 
     // Sweeping brooding coastal storm relief (`06-storm-dramatic`): drive `st_core` from real 3D
-    // pouch mass (`dp`), hanging base depth (`hc`), upper thickness (`open_sky`), and concave folds
-    // (`cavity`) — NOT `lower_vis` (which is trivially ~1.0 in clear air beneath `base`)!
-    let st_arch = smoothstep(0.02, 0.11, hc);
-    let st_thin = smoothstep(0.02, 0.26, open_sky);
-    let st_open_f = clamp(0.32 * st_arch + 0.28 * st_thin + 0.22 * (1.0 - smoothstep(0.28, 0.84, dp)) + 0.18 * cavity, 0.0, 1.0);
+    // pouch mass (`dp`), hanging base arch height (`hc`), and concave folds (`cavity`).
+    let st_arch = smoothstep(0.01, 0.06, hc);
+    let st_open_f = clamp(0.36 * st_arch + 0.42 * (1.0 - smoothstep(0.28, 0.84, dp)) + 0.22 * cavity, 0.0, 1.0);
     let st_core = 1.0 - smoothstep(0.14, 0.84, st_open_f);
     let deck_relief = mix(
         1.0,
