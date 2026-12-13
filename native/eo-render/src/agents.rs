@@ -4033,7 +4033,7 @@ mod tests {
         for (on, f) in [(false, none), (true, crate::look::ShaderFeatures { car_materials: true, car_lamps: true, cinematic: true, ..none }), (false, crate::look::ShaderFeatures { cinematic: true, ..none }), (true, all_rear), (false, crate::look::ShaderFeatures { car_lamps: false, ..all_rear })] {
             crate::look::with_shader_features(f, || {
                 // as sky.rs composes the gather's module (the night track's units, lenses and rear lamps with it)
-                let src = format!("{}\n{}\nconst LT_TILE_M: f32 = 1.0;\n{}{}", crate::wgsl!("sky_common.wgsl"), crate::sky::sea_wgsl(), crate::shop_lights::wgsl() + &crate::sky::cine_lamps_wgsl(f.cinematic) + &crate::sky::night_photometry_wgsl() + &crate::sky::lamp_bounce_wgsl() + &crate::sky::lamp_units_wgsl(), crate::wgsl!("sky_lights.wgsl"));
+                let src = format!("{}\n{}\nconst LT_TILE_M: f32 = 1.0;\n{}{}", crate::wgsl!("sky_common.wgsl"), crate::sky::sea_wgsl(), crate::shop_lights::wgsl() + &crate::sky::cine_lamps_wgsl(f.cinematic) + &crate::sky::night_photometry_wgsl() + &crate::sky::lamp_bounce_wgsl() + &crate::sky::lamp_units_wgsl(), crate::look::sf_select(crate::wgsl!("sky_lights.wgsl")));
                 assert!(src.contains(&format!("const LT_CAR_LAMPS: bool = {on};")), "the constant follows the feature");
                 use wgpu::naga;
                 let m = naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("the gather ({on}): {}", e.emit_to_string(&src)));
@@ -4120,7 +4120,7 @@ mod tests {
                         + &crate::sky::night_photometry_wgsl()
                         + &crate::sky::lamp_bounce_wgsl()
                         + &crate::sky::lamp_units_wgsl(),
-                    crate::wgsl!("sky_lights.wgsl")
+                    crate::look::sf_select(crate::wgsl!("sky_lights.wgsl"))
                 );
                 assert!(gather_src.contains(&format!("const LT_CAR_SIGNALS: bool = {};", f.car_signals)), "gather const for {label}");
                 validate(&format!("sky-lights-{label}"), &gather_src);
