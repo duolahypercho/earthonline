@@ -4,11 +4,11 @@
  "rule": 2,
  "note": "Generated from committed code; no line numbers are stored. added = author date of the oldest non-test line naming the switch when the row was first written, kept after (git blame moves it later whenever a line is edited). stream_by name/crate is a keyword rule, not an owner's assignment. play_look_default comes from eo-app's play_look_defaults; tiers set fields, not names, and are not listed yet. documented: names a README gives that no code names.",
  "counts": {
-  "features": 1153,
-  "names": 1860,
+  "features": 1154,
+  "names": 1862,
   "kill_only": 306,
   "opt_in_only": 140,
-  "both_forms": 707,
+  "both_forms": 708,
   "play_look_on": 225,
   "refused": 39,
   "other_program": 14,
@@ -29,7 +29,7 @@
   "PF": 50,
   "PH": 2,
   "PR": 5,
-  "SK": 52,
+  "SK": 53,
   "ST": 59,
   "SU": 13,
   "TE": 45,
@@ -6228,6 +6228,45 @@
      "ui": "accepted"
     },
     "--no-cloud-fringe": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "cloud-sculpt",
+   "on": "--cloud-sculpt",
+   "off": "--no-cloud-sculpt",
+   "form": "both",
+   "stream": "SK",
+   "stream_by": "name",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/main.rs",
+    "native/eo-app/src/net.rs",
+    "native/eo-app/src/play.rs",
+    "native/eo-app/src/ui.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-13",
+   "added_commit": "cd980957",
+   "parser": {
+    "--cloud-sculpt": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-cloud-sculpt": {
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",
