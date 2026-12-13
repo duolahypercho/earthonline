@@ -797,7 +797,7 @@ pub fn append_with_water_profiles(
             // while preserving its low pierhead maritime beacons (`y < 8 m`) and exact `--no-ferry-architecture` parity.
             let mut draw_chunks = next_chunks();
             let tris = if eo_landmarks::features::ferry_architecture()
-                && l.id == "ferry-building-night"
+                && (l.id == "waterfront-ferry-night" || l.id == "ferry-building-night")
                 && (d.key == "beacon-red" || d.key == "far-beacon-red")
             {
                 draw_chunks = filter_chunks_max_y(draw_chunks, 15.0);

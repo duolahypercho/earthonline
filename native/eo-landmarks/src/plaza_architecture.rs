@@ -751,17 +751,21 @@ pub fn emit_ferry_gate_cantilever_shelter(
     let fascia_dark: Rgb = [0.048, 0.042, 0.038];
     let trim_light: Rgb = [0.56, 0.58, 0.60];
     let letter_light: Rgb = [0.78, 0.80, 0.82];
-    let sign_c = pt(0.0, -half_d - 0.02);
-    m.steel.box_(sign_c[0], sign_c[1], y0 + col_h - 0.16, y0 + col_h + 0.12, half_l, 0.045, yaw, fascia_dark, Faces { top: true, bottom: true });
-    m.metal.box_(sign_c[0], sign_c[1], y0 + col_h + 0.12, y0 + col_h + 0.148, half_l + 0.03, 0.055, yaw, trim_light, Faces { top: true, bottom: true });
-    m.metal.box_(sign_c[0], sign_c[1], y0 + col_h - 0.188, y0 + col_h - 0.16, half_l + 0.03, 0.055, yaw, trim_light, Faces { top: true, bottom: true });
+    let f0 = pt(-half_l, -half_d - 0.02);
+    let f1 = pt(half_l, -half_d - 0.02);
+    let t0 = pt(-half_l - 0.03, -half_d - 0.02);
+    let t1 = pt(half_l + 0.03, -half_d - 0.02);
+    m.steel.beam_up([f0[0], y0 + col_h - 0.02, f0[1]], [f1[0], y0 + col_h - 0.02, f1[1]], 0.09, 0.28, fascia_dark, None);
+    m.metal.beam_up([t0[0], y0 + col_h + 0.134, t0[1]], [t1[0], y0 + col_h + 0.134, t1[1]], 0.11, 0.028, trim_light, None);
+    m.metal.beam_up([t0[0], y0 + col_h - 0.174, t0[1]], [t1[0], y0 + col_h - 0.174, t1[1]], 0.11, 0.028, trim_light, None);
     let west_out = [-bay_axis[0], -bay_axis[1]];
     let txt_o = pt(0.0, -half_d - 0.085);
     emit_gate_fascia_text(m, label, txt_o, u_axis, west_out, y0 + col_h - 0.12, 1.80, 0.22, letter_light);
     let _ = letter_dark;
-    // Tactile yellow boarding guidance band along bayward edge.
+    // Tactile yellow boarding guidance band along bayward edge (aligned cleanly along `u_axis`).
+    let yaw_u = u_axis[1].atan2(u_axis[0]);
     let t_p = pt(0.0, half_d * 0.82);
-    m.concrete.box_(t_p[0], t_p[1], y0 + 0.004, y0 + 0.018, half_l * 0.90, 0.24, yaw, tactile_yel, Faces { top: true, bottom: false });
+    m.concrete.box_(t_p[0], t_p[1], y0 + 0.004, y0 + 0.018, half_l * 0.90, 0.24, yaw_u, tactile_yel, Faces { top: true, bottom: false });
     if with_benches {
         // Warm slatted timber waiting benches nested cleanly under the cantilevered shelter (`sheet_08` #09).
         let bench_n = ((length_m / 3.6).floor().max(1.0)) as usize;
