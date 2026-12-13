@@ -74,7 +74,7 @@ pub const CACHE_SWITCH: &str = "--no-russian-hill-detail-cache";
 /// Subdirectory under the native cache folder (`<cache>/russian-hill-detail/`).
 pub const CACHE_DIR: &str = "russian-hill-detail";
 const CACHE_MAGIC: &[u8; 8] = b"EORHDT01";
-const CACHE_FORMAT: u32 = 2;
+const CACHE_FORMAT: u32 = 3;
 const SOURCE_BYTES: &[u8] = include_bytes!("russian_hill_detail.rs");
 
 /// Core Russian Hill corridor bounding box in 1:1 surveyed metres (`x` east, `z` south).
@@ -217,13 +217,6 @@ pub struct RussianHillStandards {
     pub driveway_lip_m: f64,
     pub driveway_apron_depth_m: f64,
     pub driveway_flare_m: f64,
-    pub tree_basin_across_m: f64,
-    pub tree_basin_along_m: f64,
-    pub tree_curb_to_basin_m: f64,
-    pub tree_min_sidewalk_m: f64,
-    pub tree_spacing_small_m: [f64; 2],
-    pub tree_hydrant_clear_m: f64,
-    pub tree_pole_clear_m: f64,
     pub no_parking_hydrant_m: f64,
     pub retaining_encroach_max_m: f64,
     pub fence_max_m: f64,
@@ -258,13 +251,6 @@ impl RussianHillStandards {
             driveway_lip_m: ca.metric_key("driveway-apron-sf", "lip")?,
             driveway_apron_depth_m: ca.metric_key("driveway-apron-sf", "apronDepthApprox")?,
             driveway_flare_m: ca.metric_key("driveway-apron-sf", "flareEachSide")?,
-            tree_basin_across_m: ca.metric_key("street-tree-basin-sf", "basinAcrossWalk11")?,
-            tree_basin_along_m: ca.metric_key("street-tree-basin-sf", "basinAlongWalk11")?,
-            tree_curb_to_basin_m: ca.metric_key("street-tree-basin-sf", "curbFaceToBasinWalk11")?,
-            tree_min_sidewalk_m: ca.metric_key("street-tree-basin-sf", "minSidewalkForTrees")?,
-            tree_spacing_small_m: ca.metric_range("street-tree-spacing-sf", "smallOnCenter")?,
-            tree_hydrant_clear_m: ca.metric_key("street-tree-spacing-sf", "hydrant")?,
-            tree_pole_clear_m: ca.metric_key("street-tree-spacing-sf", "streetLightSmall")?,
             no_parking_hydrant_m: ca.metric("no-parking-fire-hydrant")?,
             retaining_encroach_max_m: ca.metric_key("minor-sidewalk-encroachment-heights-sf", "retainingWallOrFenceUnder")?,
             fence_max_m: ca.metric_key("minor-sidewalk-encroachment-heights-sf", "fenceTypicalMax")?,
@@ -530,7 +516,6 @@ struct SideIntervals {
     hydrants_s: Vec<f64>,
     poles_s: Vec<f64>,
     signs_s: Vec<f64>,
-    trees: Vec<(f64, [f64; 2])>,
 }
 
 impl SideIntervals {
@@ -773,10 +758,10 @@ fn build_cable_car_tracks(
     lift_m: f64,
 ) -> f64 {
     let half_g = CABLE_CAR_GAUGE_M * 0.5;
-    let rail_steel = srgb_hex(0x9ca2a8);
-    let rail_oxide = srgb_hex(0x524840);
+    let rail_steel = srgb_hex(0xa6acb2);
+    let rail_oxide = srgb_hex(0x5c5148);
     let slot_dark = srgb_hex(0x161514);
-    let bed_asphalt = srgb_hex(0x43423f);
+    let bed_asphalt = srgb_hex(0x595753);
 
     let mut total_m = 0.0;
     for way in ways {
@@ -1171,192 +1156,38 @@ fn add_recology_bins(
     }
 }
 
-/// Leveled rectangular SF street-tree concrete cutout (`street-tree-basin-sf`) with dark mulched
-/// soil and a multi-branched Southern Magnolia (dark glossy canopy) or mottled-bark Sycamore.
-#[allow(clippy::too_many_arguments)]
-fn add_hillside_street_tree(
-    b: &mut Buckets,
-    std: &RussianHillStandards,
+/// Smooth, deeply grounded rounded shrub mound or nestled flower floret dome (10+ radial segments,
+/// vertical rooted base down to `y_bot` and 5-ring cosine rounded crown — zero floating air gaps
+/// and zero pointed faceted diamond undersides!).
+fn push_smooth_shrub(
+    m: &mut MeshArrays,
     x: f64,
     z: f64,
-    tx: f64,
-    tz: f64,
-    nx: f64,
-    nz: f64,
-    surface_at: &dyn Fn(f64, f64) -> f64,
-    ground_at: &dyn Fn(f64, f64) -> f64,
-    seed: u64,
+    y_bot: f64,
+    y_top: f64,
+    r: f64,
+    segs: usize,
+    col: Rgb,
 ) {
-    let hl = std.tree_basin_along_m * 0.5;
-    let hw = std.tree_basin_across_m * 0.5;
-    let mut y_max = f64::NEG_INFINITY;
-    let mut y_min = f64::INFINITY;
-    for sl in [-1.0, 1.0] {
-        for sw in [-1.0, 1.0] {
-            let cx = x + tx * sl * hl + nx * sw * hw;
-            let cz = z + tz * sl * hl + nz * sw * hw;
-            let ys = surface_at(cx, cz);
-            let yg = ground_at(cx, cz);
-            y_max = y_max.max(ys);
-            y_min = y_min.min(ys.min(yg));
-        }
-    }
-    let y_bot = y_min - PROP_EMBED_M;
-    let y_curb = y_max + 0.075;
-    let y_soil = y_max + 0.02;
-    let curb_col = srgb_hex(0x9b978e);
-    let soil_col = srgb_hex(0x3a2e25);
-    let rim_t = 0.11;
-
-    // Four solid perimeter concrete edging strips rooted into the steep hillside (zero downhill gap!)
-    for sw in [-1.0, 1.0] {
-        let rx = x + nx * sw * (hw - rim_t * 0.5);
-        let rz = z + nz * sw * (hw - rim_t * 0.5);
-        push_oriented_box(&mut b.precast, rx, rz, tx, tz, nx, nz, hl, rim_t * 0.5, y_bot, y_curb, curb_col, shade_rgb(curb_col, 0.88), None);
-    }
-    for sl in [-1.0, 1.0] {
-        let rx = x + tx * sl * (hl - rim_t * 0.5);
-        let rz = z + tz * sl * (hl - rim_t * 0.5);
-        push_oriented_box(&mut b.precast, rx, rz, tx, tz, nx, nz, rim_t * 0.5, hw - rim_t, y_bot, y_curb, curb_col, shade_rgb(curb_col, 0.88), None);
-    }
-    // Mulched planter soil fill
-    push_oriented_box(&mut b.planting, x, z, tx, tz, nx, nz, hl - rim_t, hw - rim_t, y_bot, y_soil, soil_col, soil_col, None);
-
-    // Tree species: alternating Southern Magnolia (dark glossy) and mottled London Plane / Sycamore.
-    // Trunk fork starts >= 2.55 m so sidewalks have full 8 ft (2.44 m) pedestrian head clearance.
-    let is_magnolia = (seed & 1) == 0;
-    let trunk_h = if is_magnolia { 2.55 + unit_hash(seed, 8) * 0.55 } else { 2.95 + unit_hash(seed, 8) * 0.70 };
-    let bark = if is_magnolia { srgb_hex(0x4c463f) } else { srgb_hex(0x7c7466) };
-    let crown_col_base = if is_magnolia { srgb_hex(0x1f3f26) } else { srgb_hex(0x3a5c2c) };
-
-    // Root flare + slightly leaning natural trunk
-    let lean_x = (unit_hash(seed, 16) - 0.5) * 0.14;
-    let lean_z = (unit_hash(seed, 24) - 0.5) * 0.14;
-    b.wood.lathe(
+    let h = (y_top - y_bot).max(0.06);
+    let crown_h = (r * 0.72).min(h * 0.65);
+    let y_shoulder = y_top - crown_h;
+    m.lathe(
         x,
         z,
         &[
-            [0.24, y_bot],
-            [0.21, y_soil + 0.15],
-            [0.15, y_soil + 0.8],
-            [0.125, y_soil + trunk_h],
-            [0.09, y_soil + trunk_h + 0.4],
+            [r * 0.92, y_bot],
+            [r, y_shoulder],
+            [r * 0.92, y_shoulder + crown_h * 0.35],
+            [r * 0.74, y_shoulder + crown_h * 0.68],
+            [r * 0.44, y_shoulder + crown_h * 0.90],
+            [0.0, y_top],
         ],
-        8,
-        bark,
+        segs,
+        col,
         None,
         None,
     );
-
-    // Primary scaffold limbs + layered volumetric foliage clusters (pruned on the streetward side
-    // to honor SF DPW 14 ft roadway / cable-car envelope clearance!).
-    let n_limbs = if is_magnolia { 5 } else { 6 };
-    let fork_y = y_soil + trunk_h;
-    for k in 0..n_limbs {
-        let ang = (k as f64 / n_limbs as f64) * TAU + unit_hash(seed, 32) * 0.8;
-        let dir_x = ang.cos();
-        let dir_z = ang.sin();
-        let mut reach = (if is_magnolia { 1.25 } else { 1.65 }) * (0.82 + 0.36 * unit_hash(hash_u64(seed + k as u64), 0));
-        let mut rise = (if is_magnolia { 1.45 } else { 1.95 }) * (0.85 + 0.30 * unit_hash(hash_u64(seed + k as u64 + 17), 4));
-        // `(nx, nz)` points from curb into sidewalk; streetward limbs have negative dot product.
-        let streetward = -(dir_x * nx + dir_z * nz);
-        if streetward > 0.0 {
-            let max_street_reach = 0.82 / streetward.max(0.25);
-            reach = reach.min(max_street_reach);
-            rise = rise.max(1.85);
-        }
-        let tip = [x + lean_x + dir_x * reach, fork_y + rise, z + lean_z + dir_z * reach];
-        b.wood.beam([x, fork_y - 0.15, z], tip, 0.11, 0.11, bark);
-
-        // Two overlapping leaf domes per limb for layered volumetric canopy
-        for sub in 0..2 {
-            let sub_h = hash_u64(seed ^ ((k as u64 + 1) * 7919) ^ ((sub as u64 + 1) * 104_729));
-            let frac = if sub == 0 { 0.72 } else { 1.04 };
-            let cx = x + lean_x + dir_x * reach * frac + (unit_hash(sub_h, 0) - 0.5) * 0.45;
-            let cz = z + lean_z + dir_z * reach * frac + (unit_hash(sub_h, 12) - 0.5) * 0.45;
-            let cy = fork_y + rise * (0.78 + sub as f64 * 0.25) + (unit_hash(sub_h, 24) - 0.5) * 0.35;
-            let rad = (if is_magnolia { 1.05 } else { 1.28 }) * (0.80 + 0.35 * unit_hash(sub_h, 36));
-            let dome_h = rad * 1.15;
-            let shade_k = 0.82 + 0.30 * unit_hash(sub_h, 48);
-            let col = shade_rgb(crown_col_base, shade_k);
-            b.park.lathe(
-                cx,
-                cz,
-                &[
-                    [0.0, cy - dome_h * 0.42],
-                    [rad * 0.82, cy - dome_h * 0.22],
-                    [rad, cy + dome_h * 0.05],
-                    [rad * 0.76, cy + dome_h * 0.38],
-                    [0.0, cy + dome_h * 0.58],
-                ],
-                7,
-                col,
-                None,
-                None,
-            );
-        }
-    }
-    // Crown apex dome
-    let apex_r = if is_magnolia { 1.32 } else { 1.58 };
-    let apex_y = fork_y + (if is_magnolia { 2.05 } else { 2.55 });
-    b.park.lathe(
-        x + lean_x,
-        z + lean_z,
-        &[
-            [0.0, apex_y - apex_r * 0.5],
-            [apex_r * 0.92, apex_y - apex_r * 0.12],
-            [apex_r * 0.86, apex_y + apex_r * 0.32],
-            [0.0, apex_y + apex_r * 0.65],
-        ],
-        8,
-        shade_rgb(crown_col_base, 1.08),
-        None,
-        None,
-    );
-}
-
-/// Cascading magenta bougainvillea or dark ivy cluster spilling over a retaining wall / planter.
-fn add_bougainvillea_cascade(b: &mut Buckets, x: f64, y_top: f64, z: f64, nx: f64, nz: f64, seed: u64, with_magenta: bool) {
-    let leaf_dark = srgb_hex(0x214424);
-    let leaf_mid = srgb_hex(0x2c562c);
-    let magenta_a = srgb_hex(0xb81e6a);
-    let magenta_b = srgb_hex(0xd43586);
-    for k in 0..4 {
-        let h = hash_u64(seed ^ ((k as u64 + 1) * 3571));
-        let along = (k as f64 - 1.5) * 0.55 + (unit_hash(h, 0) - 0.5) * 0.25;
-        let tx = -nz;
-        let tz = nx;
-        let out = 0.22 + 0.16 * unit_hash(h, 12);
-        let drop = 0.20 + 0.45 * unit_hash(h, 24);
-        let cx = x + tx * along + nx * out;
-        let cz = z + tz * along + nz * out;
-        let cy = y_top - drop * 0.4;
-        let r = 0.36 + 0.16 * unit_hash(h, 36);
-        b.park.lathe(
-            cx,
-            cz,
-            &[[0.0, cy - r * 0.85], [r * 0.95, cy - r * 0.15], [r * 0.82, cy + r * 0.45], [0.0, cy + r * 0.72]],
-            6,
-            if k % 2 == 0 { leaf_dark } else { leaf_mid },
-            None,
-            None,
-        );
-        if with_magenta {
-            let fx = cx + nx * (r * 0.45);
-            let fz = cz + nz * (r * 0.45);
-            let fy = cy + 0.10;
-            let fr = r * 0.56;
-            b.park.lathe(
-                fx,
-                fz,
-                &[[0.0, fy - fr * 0.7], [fr, fy], [fr * 0.7, fy + fr * 0.5], [0.0, fy + fr * 0.7]],
-                5,
-                if k % 2 == 0 { magenta_a } else { magenta_b },
-                None,
-                None,
-            );
-        }
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1591,11 +1422,26 @@ fn build_vallejo_balustrade(
                 penumbra: 0.4,
                 source_lift_m: 0.08,
             });
-        }
-
-        // Cascading bougainvillea & ivy over alternating crest bays
-        if i % 2 == 1 {
-            add_bougainvillea_cascade(b, pm[0], y0_top.min(y1_top) + 0.25, pm[1], -nx, -nz, hash_xz(pm[0], pm[1], 0xB006), i % 4 == 1);
+        } else {
+            // Classical turned cast-stone ball finial crowning non-lantern balustrade piers
+            let fy = y0_top + guard_h + 0.12;
+            b.stone.lathe(
+                p0[0],
+                p0[1],
+                &[
+                    [0.16, fy],
+                    [0.14, fy + 0.06],
+                    [0.08, fy + 0.11],
+                    [0.13, fy + 0.21],
+                    [0.14, fy + 0.29],
+                    [0.10, fy + 0.37],
+                    [0.0, fy + 0.41],
+                ],
+                10,
+                stone_baluster,
+                None,
+                None,
+            );
         }
     }
 }
@@ -1635,17 +1481,29 @@ fn build_lombard_crooked_edges(
     let brick_col = srgb_hex(0x8e4c3b);
     let curb_col = srgb_hex(0x9a958b);
     let hedge_col = srgb_hex(0x214122);
+    let bush_col_a = srgb_hex(0x1d3b1f);
+    let bush_col_b = srgb_hex(0x254726);
     let iron_black = srgb_hex(0x1f2225);
-    let hydra_palette = [srgb_hex(0xd992ac), srgb_hex(0xb89ad6), srgb_hex(0xe8e2d4), srgb_hex(0xc96b96)];
+    // Natural muted SF Lombard hydrangea hues (dusty rose, soft lavender, hydrangea blue, warm ivory)
+    let hydra_palette = [srgb_hex(0xb8748b), srgb_hex(0x8c82b0), srgb_hex(0x7c92b4), srgb_hex(0xd0cabd)];
     let wh = std.planter_box_min_m * 0.72; // ~0.55 m garden retaining curb
 
-    let all_clear = |pts: &[[f64; 2]], min_d: f64| -> bool {
+    // Strict interior chord window so ZERO curbs, rails, hedges, flowers, or brick stairs spill
+    // onto the Hyde St top crosswalk (`s < 11.5`) or Leavenworth St exit chute / sidewalks (`s > len - 15.5`).
+    let chord_s = |p: [f64; 2]| -> f64 { (p[0] - a[0]) * tx + (p[1] - a[1]) * tz };
+    let road_clear = |pts: &[[f64; 2]], min_d: f64| -> bool {
         pts.iter().all(|&q| dist_to_polyline(q, lombard_pts) >= min_d && !in_building(q[0], q[1]))
+    };
+    let garden_clear = |pts: &[[f64; 2]], min_d: f64| -> bool {
+        pts.iter().all(|&q| {
+            let s = chord_s(q);
+            s >= 11.5 && s <= len - 15.5 && dist_to_polyline(q, lombard_pts) >= min_d && !in_building(q[0], q[1])
+        })
     };
 
     // Part A: Curved-carriageway-hugging retaining curbs, low ornate black wrought-iron loop
-    // railings, trimmed evergreen boxwood hedges & blooming hydrangea pockets along every
-    // switchback leg of OSM way 402111597.
+    // railings, trimmed evergreen boxwood hedges & grounded hydrangea shrub beds along every
+    // interior switchback leg of OSM way 402111597.
     for w in lombard_pts.windows(2) {
         let sdx = w[1][0] - w[0][0];
         let sdz = w[1][1] - w[0][1];
@@ -1677,7 +1535,7 @@ fn build_lombard_crooked_edges(
                 let c0_out = [p0[0] + snx * 0.13, p0[1] + snz * 0.13];
                 let c1_in = [p1[0] - snx * 0.13, p1[1] - snz * 0.13];
                 let c1_out = [p1[0] + snx * 0.13, p1[1] + snz * 0.13];
-                if all_clear(&[c0_in, c0_out, c1_in, c1_out, pm], lombard_half + 0.14) {
+                if garden_clear(&[c0_in, c0_out, c1_in, c1_out, pm], lombard_half + 0.14) {
                     let y0 = surface_at(p0[0], p0[1]);
                     let y1 = surface_at(p1[0], p1[1]);
                     let yb0 = y0.min(ground_at(p0[0], p0[1])) - WALL_EMBED_M;
@@ -1717,7 +1575,7 @@ fn build_lombard_crooked_edges(
                 let h0_out = [h0[0] + snx * 0.24, h0[1] + snz * 0.24];
                 let h1_in = [h1[0] - snx * 0.24, h1[1] - snz * 0.24];
                 let h1_out = [h1[0] + snx * 0.24, h1[1] + snz * 0.24];
-                if all_clear(&[h0_in, h0_out, h1_in, h1_out, hm], lombard_half + 0.36) {
+                if garden_clear(&[h0_in, h0_out, h1_in, h1_out, hm], lombard_half + 0.36) {
                     let hy0 = surface_at(h0[0], h0[1]);
                     let hy1 = surface_at(h1[0], h1[1]);
                     push_sloped_block(
@@ -1728,33 +1586,51 @@ fn build_lombard_crooked_edges(
                         h1_out,
                         hy0.min(ground_at(h0[0], h0[1])) - 0.30,
                         hy1.min(ground_at(h1[0], h1[1])) - 0.30,
-                        hy0 + 0.58,
-                        hy0 + 0.58,
-                        hy1 + 0.58,
-                        hy1 + 0.58,
+                        hy0 + 0.56,
+                        hy0 + 0.56,
+                        hy1 + 0.56,
+                        hy1 + 0.56,
                         shade_rgb(hedge_col, 1.08),
                         hedge_col,
                         None,
                     );
                 }
 
-                // 3) Blooming pastel pink/lavender/cream hydrangea clusters inside hairpin garden beds
-                for &bed_extra in &[1.55, 2.35] {
+                // 3) Grounded dark-green hydrangea bush mounds + small smooth nestled pastel floret
+                //    clusters seated directly INTO the foliage tops (zero floating crystal cones!).
+                for &bed_extra in &[1.48, 2.24] {
                     let bx = w[0][0] + stx * fm + snx * (side * (lombard_half + bed_extra));
                     let bz = w[0][1] + stz * fm + snz * (side * (lombard_half + bed_extra));
                     let bh = hash_xz(bx, bz, 0x47D2);
-                    let r = 0.34 + 0.12 * unit_hash(bh, 8);
+                    let r_bush = 0.44 + 0.14 * unit_hash(bh, 8);
                     let ring = [
                         [bx, bz],
-                        [bx + r, bz],
-                        [bx - r, bz],
-                        [bx, bz + r],
-                        [bx, bz - r],
+                        [bx + r_bush, bz],
+                        [bx - r_bush, bz],
+                        [bx, bz + r_bush],
+                        [bx, bz - r_bush],
                     ];
-                    if all_clear(&ring, lombard_half + 0.22) {
-                        let by = surface_at(bx, bz) + wh + 0.10;
+                    if garden_clear(&ring, lombard_half + 0.26) {
+                        let ys = surface_at(bx, bz);
+                        let yg = ground_at(bx, bz);
+                        let bush_bot = ys.min(yg) - 0.30;
+                        let bush_top = ys + 0.52 + 0.18 * unit_hash(bh, 16);
+                        let bush_c = if (bh & 1) == 0 { bush_col_a } else { bush_col_b };
+                        push_smooth_shrub(&mut b.park, bx, bz, bush_bot, bush_top, r_bush, 10, bush_c);
+
+                        // Nest 3 small rounded hydrangea blossom clusters directly into the bush crown
                         let col = hydra_palette[(bh as usize) % hydra_palette.len()];
-                        b.park.lathe(bx, bz, &[[0.0, by - 0.12], [r, by + 0.08], [r * 0.78, by + 0.34], [0.0, by + 0.46]], 6, col, None, None);
+                        for fk in 0..3 {
+                            let fh = hash_u64(bh ^ ((fk as u64 + 1) * 4099));
+                            let ang = (fk as f64 / 3.0) * TAU + unit_hash(fh, 0) * 1.4;
+                            let off_r = r_bush * (0.28 + 0.24 * unit_hash(fh, 12));
+                            let fx = bx + ang.cos() * off_r;
+                            let fz = bz + ang.sin() * off_r;
+                            let fr = 0.11 + 0.04 * unit_hash(fh, 24);
+                            let fy_top = bush_top + 0.03 + 0.05 * unit_hash(fh, 36);
+                            let fy_bot = (bush_top - 0.14).max(bush_bot);
+                            push_smooth_shrub(&mut b.park, fx, fz, fy_bot, fy_top, fr, 10, col);
+                        }
                     }
                 }
             }
@@ -1762,15 +1638,15 @@ fn build_lombard_crooked_edges(
     }
 
     // Part B: Outer flanking stepped brick pedestrian stairs & black tubular handrails along
-    // the north & south residential edges (strictly where clear of both curved road and buildings).
+    // the north & south residential edges (strictly inside the 1000-block garden interior).
     let step_s = 3.2;
     let step_w = (std.stair_width_min_m * 0.54).max(0.50);
     let rail_h = 0.5 * (std.handrail_h_min_m + std.handrail_h_max_m);
     for side in [-1.0f64, 1.0f64] {
         let stair_lat = side * 8.45 * k;
-        let n_seg = ((len - 18.0) / step_s).floor().max(1.0) as usize;
+        let n_seg = ((len - 27.0) / step_s).floor().max(1.0) as usize;
         for i in 0..n_seg {
-            let s0 = 9.0 + i as f64 * step_s;
+            let s0 = 11.5 + i as f64 * step_s;
             let s1 = s0 + step_s;
             let sm = 0.5 * (s0 + s1);
             let st0 = [a[0] + tx * s0 + nx * stair_lat, a[1] + tz * s0 + nz * stair_lat];
@@ -1783,7 +1659,7 @@ fn build_lombard_crooked_edges(
                 [st1[0] + nx * step_w, st1[1] + nz * step_w],
                 st_m,
             ];
-            if !all_clear(&corners, lombard_half + 0.22) {
+            if !garden_clear(&corners, lombard_half + 0.22) {
                 continue;
             }
             let sy0 = surface_at(st0[0], st0[1]);
@@ -1817,7 +1693,7 @@ fn build_lombard_crooked_edges(
             let rl_lat = stair_lat - side * (step_w - 0.05);
             let rp0_xz = [a[0] + tx * s0 + nx * rl_lat, a[1] + tz * s0 + nz * rl_lat];
             let rp1_xz = [a[0] + tx * s1 + nx * rl_lat, a[1] + tz * s1 + nz * rl_lat];
-            if all_clear(&[rp0_xz, rp1_xz], lombard_half + 0.18) {
+            if garden_clear(&[rp0_xz, rp1_xz], lombard_half + 0.18) {
                 let rp0 = [rp0_xz[0], sy0 + rail_h, rp0_xz[1]];
                 let rp1 = [rp1_xz[0], sy1 + rail_h, rp1_xz[1]];
                 b.wires.wire_segment(rp0, rp1, 0.038, iron_black);
@@ -1831,7 +1707,7 @@ fn build_lombard_crooked_edges(
     for attempt in 0..5 {
         let lat = (lombard_half + std.edge_vertical_offset_m + 0.55) + attempt as f64 * 0.55;
         let top_p = [a[0] + tx * 6.5 + nx * lat, a[1] + tz * 6.5 + nz * lat];
-        if all_clear(&[top_p], lombard_half + 0.42) {
+        if road_clear(&[top_p], lombard_half + 0.42) {
             add_street_sign(b, std, top_p[0], top_p[1], tx, tz, nx, nz, surface_at, ground_at, SignKind::Lombard5Mph);
             break;
         }
@@ -1840,7 +1716,7 @@ fn build_lombard_crooked_edges(
         for attempt in 0..5 {
             let lat = side * ((lombard_half + std.edge_vertical_offset_m + 0.55) + attempt as f64 * 0.55);
             let bot_p = [c[0] - tx * 6.5 + nx * lat, c[1] - tz * 6.5 + nz * lat];
-            if all_clear(&[bot_p], lombard_half + 0.42) {
+            if road_clear(&[bot_p], lombard_half + 0.42) {
                 add_street_sign(b, std, bot_p[0], bot_p[1], -tx, -tz, -nx, -nz, surface_at, ground_at, SignKind::DoNotEnter);
                 break;
             }
@@ -2043,13 +1919,13 @@ fn add_hyde_cafe_bay(
             // Leveled deck + steel leveling skirt (zero floating downhill corner on steep Hyde St!)
             push_oriented_box(&mut b.steel, pk_x, pk_z, t[0], t[1], out_nx, out_nz, pk_hl, pk_hw, py_bot, py_top - 0.05, iron_dark, iron_dark, None);
             push_oriented_box(&mut b.wood, pk_x, pk_z, t[0], t[1], out_nx, out_nz, pk_hl + 0.03, pk_hw + 0.03, py_top - 0.05, py_top, cedar_wood, shade_rgb(cedar_wood, 0.84), Some(&mut b.walk_faces));
-            // End planter boxes + dark evergreen shrubs (radius <= 0.32 m so strictly inside parklet footprint)
+            // End planter boxes + smooth grounded dark evergreen shrubs (strictly inside parklet footprint)
             for end in [-1.0, 1.0] {
                 let ex = pk_x + t[0] * end * (pk_hl - 0.34);
                 let ez = pk_z + t[1] * end * (pk_hl - 0.34);
                 push_oriented_box(&mut b.wood, ex, ez, t[0], t[1], out_nx, out_nz, 0.30, pk_hw, py_top, py_top + 0.68, cedar_wood, shade_rgb(cedar_wood, 0.86), None);
                 push_oriented_box(&mut b.planting, ex, ez, t[0], t[1], out_nx, out_nz, 0.24, pk_hw - 0.06, py_top + 0.56, py_top + 0.64, soil_dark, soil_dark, None);
-                b.park.lathe(ex, ez, &[[0.0, py_top + 0.60], [0.30, py_top + 0.78], [0.25, py_top + 1.04], [0.0, py_top + 1.15]], 6, planter_green, None, None);
+                push_smooth_shrub(&mut b.park, ex, ez, py_top + 0.58, py_top + 1.02, 0.25, 10, planter_green);
             }
             // Low cedar bench + streetward privacy rail
             let bx = pk_x + out_nx * (pk_hw * 0.35);
@@ -2575,20 +2451,12 @@ fn build_steep_street_span(
                                 pl_x,
                                 pl_z,
                                 &[[0.16, pl_y - 0.14], [0.22, pl_y + 0.42], [0.24, pl_y + 0.48], [0.0, pl_y + 0.46]],
-                                8,
+                                10,
                                 pot_c,
                                 None,
                                 None,
                             );
-                            b.park.lathe(
-                                pl_x,
-                                pl_z,
-                                &[[0.0, pl_y + 0.42], [0.28, pl_y + 0.62], [0.24, pl_y + 0.88], [0.0, pl_y + 0.98]],
-                                6,
-                                srgb_hex(0x285228),
-                                None,
-                                None,
-                            );
+                            push_smooth_shrub(&mut b.park, pl_x, pl_z, pl_y + 0.40, pl_y + 0.86, 0.23, 10, srgb_hex(0x285228));
                         }
 
                         let gate_y0 = ys_c + stoop_rise;
@@ -2817,59 +2685,18 @@ fn build_steep_street_span(
         }
 
         // -----------------------------------------------------------------
-        // 8. Hillside Street Trees in Leveled Rectangular Concrete Cutouts (`street-tree-basin-sf`)
-        //    Strictly respects hydrants (`hydrant`), utility poles (`streetLightSmall`),
-        //    driveways, kerb ramps, parklets, signs, and other trees via `SideIntervals`!
-        // -----------------------------------------------------------------
-        if walk_w >= std.tree_min_sidewalk_m
-            && std.tree_curb_to_basin_m + std.tree_basin_across_m + std.throughway_ada_min_m <= walk_w + 0.25
-            && !is_lombard
-            && usable >= 24.0
-        {
-            let tree_pitch = std.tree_spacing_small_m[1] * 2.85; // ~17.4 m stately Russian Hill spacing
-            let basin_hl = std.tree_basin_along_m * 0.5;
-            let tree_lat = side_sign * (span.half_width + std.tree_curb_to_basin_m + std.tree_basin_across_m * 0.5);
-            let mut ts = s0 + 9.5;
-            while ts < s1 - 9.5 {
-                let hyd_ok = intervals.hydrants_s.iter().all(|&hs| (ts - hs).abs() >= std.tree_hydrant_clear_m + basin_hl);
-                let pole_ok = intervals.poles_s.iter().all(|&ps| (ts - ps).abs() >= std.tree_pole_clear_m + basin_hl);
-                let curb_ok = intervals.curb_free(ts - basin_hl - 0.45, ts + basin_hl + 0.45);
-                if hyd_ok && pole_ok && curb_ok {
-                    let (tp, tt, tn) = sample_poly(&span.points, &cum, ts);
-                    let tx_p = tp[0] + tn[0] * tree_lat;
-                    let tz_p = tp[1] + tn[1] * tree_lat;
-                    if !in_building(tx_p, tz_p) {
-                        add_hillside_street_tree(
-                            b,
-                            std,
-                            tx_p,
-                            tz_p,
-                            tt[0],
-                            tt[1],
-                            tn[0] * side_sign,
-                            tn[1] * side_sign,
-                            surface_at,
-                            ground_at,
-                            hash_xz(tx_p, tz_p, 0x72EE),
-                        );
-                        intervals.reserve_curb(ts - basin_hl - 0.45, ts + basin_hl + 0.45);
-                        intervals.trees.push((ts, [ts - basin_hl, ts + basin_hl]));
-                        report.trees += 1;
-                    }
-                }
-                ts += tree_pitch;
-            }
-        }
-
-        // -----------------------------------------------------------------
-        // 9. Dressed Granite Curb Caps & Red No-Parking Curb Paint
+        // 8. Dressed Granite Curb Caps & Red No-Parking Curb Paint
         //    (emitted AFTER driveways/ramps are finalized so zero curb cap ever cuts across a
-        //     driveway apron or kerb ramp!)
+        //     driveway apron or kerb ramp; inset +16 mm behind street curb plane so zero coplanar
+        //     Z-fighting occurs against `eo-street`'s vertical curb face!)
+        //    Note: Real high-detail Arbor street trees in brick basins already line Russian Hill,
+        //    so we emit zero faceted procedural tree crowns here.
         // -----------------------------------------------------------------
         if is_hyde || avg_grade >= std.steep_rough_grade * 0.75 {
             let step = 1.5;
             let n_curb = (usable / step).ceil().max(1.0) as usize;
             let ds = usable / n_curb as f64;
+            let curb_face_inset = 0.016;
             for ci in 0..n_curb {
                 let cs0 = s0 + ci as f64 * ds;
                 let cs1 = cs0 + ds;
@@ -2879,10 +2706,12 @@ fn build_steep_street_span(
                 let cs_mid = 0.5 * (cs0 + cs1);
                 let (pa, _, na) = sample_poly(&span.points, &cum, cs0);
                 let (pb, _, nb) = sample_poly(&span.points, &cum, cs1);
-                let inner_a = [pa[0] + na[0] * curb_lat, pa[1] + na[1] * curb_lat];
-                let outer_a = [pa[0] + na[0] * (curb_lat + side_sign * curb_w), pa[1] + na[1] * (curb_lat + side_sign * curb_w)];
-                let inner_b = [pb[0] + nb[0] * curb_lat, pb[1] + nb[1] * curb_lat];
-                let outer_b = [pb[0] + nb[0] * (curb_lat + side_sign * curb_w), pb[1] + nb[1] * (curb_lat + side_sign * curb_w)];
+                let lat_in = curb_lat + side_sign * curb_face_inset;
+                let lat_out = curb_lat + side_sign * (curb_w + curb_face_inset);
+                let inner_a = [pa[0] + na[0] * lat_in, pa[1] + na[1] * lat_in];
+                let outer_a = [pa[0] + na[0] * lat_out, pa[1] + na[1] * lat_out];
+                let inner_b = [pb[0] + nb[0] * lat_in, pb[1] + nb[1] * lat_in];
+                let outer_b = [pb[0] + nb[0] * lat_out, pb[1] + nb[1] * lat_out];
                 if in_building(outer_a[0], outer_a[1]) || in_building(outer_b[0], outer_b[1]) {
                     continue;
                 }
@@ -2905,10 +2734,10 @@ fn build_steep_street_span(
                     outer_b,
                     y_bot_a,
                     y_bot_b,
-                    ya + 0.018,
-                    ya + 0.018,
-                    yb + 0.018,
-                    yb + 0.018,
+                    ya + 0.020,
+                    ya + 0.020,
+                    yb + 0.020,
+                    yb + 0.020,
                     top_c,
                     side_c,
                     None,
@@ -3486,8 +3315,6 @@ mod tests {
         assert!(st.guard_h_min_m >= 1.06);
         assert!(st.no_parking_hydrant_m >= 4.5);
         assert!(st.driveway_lip_m > 0.01 && st.driveway_lip_m <= 0.03);
-        assert!((st.tree_hydrant_clear_m - 1.524).abs() < 0.01);
-        assert!((st.tree_pole_clear_m - 2.743).abs() < 0.01);
         assert!((st.sign_mount_min_m - 2.134).abs() < 0.01);
         assert!((st.sign_secondary_min_m - 1.829).abs() < 0.01);
     }
@@ -3513,13 +3340,13 @@ mod tests {
 
         let built = build(&paths.repo_root, None, &real_spans, &real_ground, &real_ground, &|_, _| false, 0.016, false)
             .expect("real SF DEM Russian Hill build");
-        assert!(built.report.triangles > 40_000, "got {}", built.report.triangles);
+        assert!(built.report.triangles > 35_000, "got {}", built.report.triangles);
         assert!(built.report.stair_flights >= 6, "expected >=6 real ultra-steep stair flights, got {}", built.report.stair_flights);
         assert!(built.report.cable_car_metres > 500.0);
         assert!(built.report.cable_car_stops >= 4, "expected SFMTA Cable Car Stop signs, got {}", built.report.cable_car_stops);
         assert!(built.report.hydrants >= 10);
         assert!(built.report.utility_poles >= 20);
-        assert!(built.report.trees >= 35, "got {}", built.report.trees);
+        assert_eq!(built.report.trees, 0, "Arbor owns Russian Hill street-tree canopies (zero faceted mushroom trees)");
         assert!(!built.walk_faces.is_empty());
         assert!(built.structures.is_empty(), "all opaque draws must route via shared 4K CC0 landmark suffixes (zero kit_no_scan)");
 
@@ -3612,7 +3439,7 @@ mod tests {
         assert!(cold.report.cable_car_stops >= 4, "expected Hyde cable car stops, got {}", cold.report.cable_car_stops);
         assert!(cold.report.hydrants >= 4);
         assert!(cold.report.utility_poles >= 4);
-        assert!(cold.report.trees >= 6);
+        assert_eq!(cold.report.trees, 0);
         assert!(cold.report.cable_car_metres > 500.0, "Powell-Hyde cable car trackway must be built");
         assert!(!cold.walk_faces.is_empty(), "stepped stairs and stoops must emit walkable faces");
         assert!(!cold.lights.is_empty(), "Vallejo lanterns and Hyde cafes must emit practical lights");
@@ -3721,18 +3548,36 @@ mod tests {
         );
         let built_lombard = lb.finish(Report::default());
         assert!(built_lombard.report.triangles > 200, "Lombard crooked garden edges must emit geometry");
+        let la = lombard_pts[0];
+        let lc = *lombard_pts.last().unwrap();
+        let l_len = (lc[0] - la[0]).hypot(lc[1] - la[1]);
+        let ltx = (lc[0] - la[0]) / l_len;
+        let ltz = (lc[1] - la[1]) / l_len;
+        let mut lombard_park_embedded = 0usize;
         for d in &built_lombard.landmarks[0].draws {
             for p in d.mesh.positions.chunks_exact(3) {
-                let dist = dist_to_polyline([p[0] as f64, p[2] as f64], &lombard_pts);
+                let x = p[0] as f64;
+                let y = p[1] as f64;
+                let z = p[2] as f64;
+                let dist = dist_to_polyline([x, z], &lombard_pts);
                 assert!(
                     dist >= lombard_half - 0.02,
-                    "Lombard draw `{}` vertex ({:.2}, {:.2}) intrudes into curved carriageway 402111597 (dist={dist:.3} < half={lombard_half:.3})",
+                    "Lombard draw `{}` vertex ({x:.2}, {z:.2}) intrudes into curved carriageway 402111597 (dist={dist:.3} < half={lombard_half:.3})",
                     d.key,
-                    p[0],
-                    p[2]
                 );
+                if d.key == "park" {
+                    let s_chord = (x - la[0]) * ltx + (z - la[1]) * ltz;
+                    assert!(
+                        s_chord >= 10.5 && s_chord <= l_len - 14.5,
+                        "Lombard garden foliage spilled outside 1000-block interior into Hyde/Leavenworth cross-street (s={s_chord:.2}, len={l_len:.2})"
+                    );
+                    if y < steep_hill_surface(x, z) - 0.15 {
+                        lombard_park_embedded += 1;
+                    }
+                }
             }
         }
+        assert!(lombard_park_embedded > 50, "Lombard shrub beds must embed cleanly into terrain (zero floating hydrangeas)");
 
         // 2) Hyde Street commercial corridor: ZERO ground/street-level vertex intrusion into carriageway!
         let spans = sample_steep_spans();
@@ -3760,14 +3605,14 @@ mod tests {
         assert!(parklet_count >= 2, "expected sidewalk-strict Hyde parklets, got {parklet_count}");
         let built_hyde = hb.finish(hrep);
         for d in &built_hyde.landmarks[0].draws {
-            // Tree crowns (`park`) and overhead utility crossarms/wires sit above +3.6 m; check all
-            // pedestrian/vehicle/cable-car clearance height geometry (`dy < 3.6 m`) strictly clears `half_width`!
+            // Overhead utility crossarms/wires sit above +3.6 m; ALL pedestrian/vehicle/cable-car
+            // clearance height geometry (`dy < 3.6 m`, including every `park` shrub!) must clear `half_width`!
             for p in d.mesh.positions.chunks_exact(3) {
                 let x = p[0] as f64;
                 let y = p[1] as f64;
                 let z = p[2] as f64;
                 let dy = y - steep_hill_surface(x, z);
-                if dy < 3.6 && d.key != "park" {
+                if dy < 3.6 {
                     let dist = dist_to_polyline([x, z], &hyde_span.points);
                     assert!(
                         dist >= hyde_span.half_width - 0.02,
@@ -3825,54 +3670,24 @@ mod tests {
                     );
                 }
 
-                // c) ZERO street tree overlapping driveways, kerb ramps, parklets, or violating hydrant/pole CaStandards clearances!
-                for &(ts, [t0, t1]) in &iv.trees {
-                    assert!(
-                        !intervals_overlap(&iv.driveways, t0, t1),
-                        "{} side {side_idx}: tree [{t0:.2},{t1:.2}] overlaps driveway",
-                        sp.street_name
-                    );
-                    assert!(
-                        !intervals_overlap(&iv.ramps, t0, t1),
-                        "{} side {side_idx}: tree [{t0:.2},{t1:.2}] overlaps kerb ramp",
-                        sp.street_name
-                    );
-                    assert!(
-                        !intervals_overlap(&iv.parklets, t0, t1),
-                        "{} side {side_idx}: tree [{t0:.2},{t1:.2}] overlaps parklet",
-                        sp.street_name
-                    );
-                    for &hs in &iv.hydrants_s {
-                        assert!(
-                            (ts - hs).abs() >= std.tree_hydrant_clear_m,
-                            "{} side {side_idx}: tree at {ts:.2} violates hydrant clearance ({:.2} < {:.2})",
-                            sp.street_name,
-                            (ts - hs).abs(),
-                            std.tree_hydrant_clear_m
-                        );
-                    }
-                    for &ps in &iv.poles_s {
-                        assert!(
-                            (ts - ps).abs() >= std.tree_pole_clear_m,
-                            "{} side {side_idx}: tree at {ts:.2} violates utility-pole clearance ({:.2} < {:.2})",
-                            sp.street_name,
-                            (ts - ps).abs(),
-                            std.tree_pole_clear_m
-                        );
-                    }
-                    for &ss in &iv.signs_s {
-                        assert!(
-                            (ts - ss).abs() >= 0.85,
-                            "{} side {side_idx}: tree at {ts:.2} overlaps sign at {ss:.2}",
-                            sp.street_name
-                        );
-                    }
+                // c) ZERO utility pole, hydrant, sign, or parklet overlapping any driveway or kerb ramp
+                for &ps in &iv.poles_s {
+                    assert!(!intervals_overlap(&iv.driveways, ps - 0.8, ps + 0.8));
+                    assert!(!intervals_overlap(&iv.ramps, ps - 0.3, ps + 0.3));
+                }
+                for &hs in &iv.hydrants_s {
+                    assert!(!intervals_overlap(&iv.driveways, hs - 0.8, hs + 0.8));
+                    assert!(!intervals_overlap(&iv.ramps, hs - 0.3, hs + 0.3));
+                }
+                for &[p0, p1] in &iv.parklets {
+                    assert!(!intervals_overlap(&iv.driveways, p0, p1));
+                    assert!(!intervals_overlap(&iv.ramps, p0, p1));
                 }
             }
         }
         assert_eq!(checked_sides, 6);
         assert!(srep.stair_flights >= 4);
         assert!(srep.driveways >= 2);
-        assert!(srep.trees >= 6);
+        assert_eq!(srep.trees, 0);
     }
 }
