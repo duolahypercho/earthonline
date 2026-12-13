@@ -1074,6 +1074,14 @@ fn build_corridor_arch_obstacle_zones(interior_open: bool) -> Vec<SubwayOpeningZ
     for pu in [42.0_f64, 62.0, 128.0, 148.0, 168.0] {
         push_ring(fg.uv_box(pu - 3.40, pu + 3.40, -50.85, -47.18));
     }
+    // Bayfront transparent glass patio windbreaks (`v = -50.85 m`, `plaza_architecture.rs:1021`)
+    // so promenade shoppers pause cleanly at the timber ledge without clipping glass panes.
+    for (wu0, wu1) in [
+        (16.5_f64, 27.5_f64), (37.5, 46.5), (57.5, 66.5), (71.5, 80.5),
+        (109.5, 118.5), (123.5, 132.5), (143.5, 152.5), (163.5, 172.5), (179.5, 188.5),
+    ] {
+        push_ring(fg.uv_box(wu0 - 0.18, wu1 + 0.18, -51.25, -50.45));
+    }
     for (u0, u1) in [(4.0_f64, 42.2), (52.8, 117.4)] {
         push_ring(fg.uv_box(u0, u1, -56.94, -56.66));
     }
@@ -4187,7 +4195,18 @@ impl AgentRuntime {
                     }
                     if corridor_on {
                         if let Some(lib) = self.lib.as_deref() {
+                            let before = self.scratch.len();
                             crate::corridor_life::append_people(lib, &self.ground, self.decks.as_deref(), focus, pose_time, &mut self.scratch);
+                            if lens_clear_on {
+                                let mut i = before;
+                                while i < self.scratch.len() {
+                                    if should_clear_lens_agent(&self.scratch[i], focus, Some(lib), SHOT_LENS_PERSON_CLEAR_M) {
+                                        self.scratch.swap_remove(i);
+                                    } else {
+                                        i += 1;
+                                    }
+                                }
+                            }
                         }
                     }
                     if water_visitors && let (Some(life), Some(lib)) = (&mut self.water_life, self.lib.as_deref()) {
