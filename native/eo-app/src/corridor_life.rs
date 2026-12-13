@@ -233,6 +233,21 @@ fn polyline_len(pts: &[[f64; 2]]) -> f64 {
     pts.windows(2).map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1])).sum()
 }
 
+/// Sample an elevated walkable deck surface (`Decks::support`) at `(wx, wz)`,
+/// returning `None` if no deck covers `(wx, wz)` (so elevated-stairway standing
+/// actors never fall back to raw terrain underneath stairs or boardwalks).
+#[inline]
+fn deck_surface_y(ground: &Ground, decks: Option<&Decks>, wx: f64, wz: f64) -> Option<f64> {
+    let d = decks?;
+    let paved_street = matches!(ground, Ground::Street(sw) if sw.paved_at(wx, wz).is_some());
+    let base = if paved_street {
+        ground.y(wx, wz)
+    } else {
+        eo_data::detail_ground::height(wx, wz).unwrap_or_else(|| ground.y(wx, wz))
+    };
+    d.support(wx, wz, base + 14.0).filter(|&top| top >= base - 1.5)
+}
+
 /// Exact drawn ground/deck height at `(wx, wz)`, matching `eo_agents::feed::walker_y_parts`:
 /// - On paved streets (`StreetWorld::paved_at`), reads `ground.y(wx, wz)` directly so
 ///   terrain relief patches never undercut drawn sidewalks; on unpaved ground, falls back
@@ -244,21 +259,22 @@ fn polyline_len(pts: &[[f64; 2]]) -> f64 {
 ///   to overhead viaducts or roofs.
 #[inline]
 fn surface_y(ground: &Ground, decks: Option<&Decks>, wx: f64, wz: f64, prefer_deck: bool) -> f64 {
+    if prefer_deck {
+        if let Some(top) = deck_surface_y(ground, decks, wx, wz) {
+            return top;
+        }
+    }
     let paved_street = matches!(ground, Ground::Street(sw) if sw.paved_at(wx, wz).is_some());
     let base = if paved_street {
         ground.y(wx, wz)
     } else {
         eo_data::detail_ground::height(wx, wz).unwrap_or_else(|| ground.y(wx, wz))
     };
-    if let Some(d) = decks {
-        if prefer_deck {
-            if let Some(top) = d.support(wx, wz, base + 14.0) {
-                if top >= base - 1.5 {
-                    return top;
-                }
+    if !prefer_deck {
+        if let Some(d) = decks {
+            if let Some(top) = d.support(wx, wz, base + 1.5) {
+                return base.max(top);
             }
-        } else if let Some(top) = d.support(wx, wz, base + 1.5) {
-            return base.max(top);
         }
     }
     base
@@ -874,6 +890,24 @@ fn append_russian_hill(
 
 // ------------------------------------------------------------------ Corridor 4: Filbert Steps
 
+/// Standing garden-view admirers, photographers, and breath-catchers on Filbert Steps.
+/// Every coordinate sits strictly inside its surveyed `filbert_steps.rs` deck polygon
+/// (`>= 0.75 m` inside deck half-width and `>= 1.5 m` past Napier/Darrell start trims),
+/// keeping stair stringers and railing drop-offs completely clear.
+const FILBERT_LANDINGS: [([f64; 2], [f64; 2], Family, Option<HeldPropKind>); 6] = [
+    // Open Napier Lane elevated wooden boardwalk (2.56 m past trimmed start, 3.57 m north of Filbert stringer)
+    ([1372.60, -2668.12], [1365.0, -2673.0], Family::Photo, Some(HeldPropKind::Phone)),
+    // Open Darrell Place terraced walkway (1.58 m past trimmed start, 3.20 m north of Filbert stringer)
+    ([1332.43, -2662.29], [1345.0, -2655.0], Family::Point, None),
+    // Couple paused cleanly inside the wide Grace Marchant Garden wooden dogleg landing
+    ([1333.96, -2655.07], [1334.14, -2653.87], Family::Talk, Some(HeldPropKind::CoffeeCup)),
+    ([1334.14, -2653.87], [1333.96, -2655.07], Family::Listen, None),
+    // Upper flat concrete landing catching breath & enjoying the hill view
+    ([1229.95, -2634.47], [1285.9, -2648.0], Family::Wait, Some(HeldPropKind::CoffeeCup)),
+    // Upper overlook taking a photo east toward the Bay
+    ([1214.63, -2630.56], [1380.0, -2665.0], Family::Photo, Some(HeldPropKind::Phone)),
+];
+
 /// Minimum sampled grade along a Filbert Steps segment to play baked `±38%` stair
 /// cycles; shallower landings (e.g. Grace Marchant Garden dogleg, Napier/Darrell
 /// landings) smoothly use flat `Neutral` walking so neither foot hovers or sinks.
@@ -939,22 +973,16 @@ fn append_filbert_steps(
     emit_stair_walker(11, "fs-upper-1", FILBERT_UPPER_CONCRETE, 0.70, 0.48, Some(HeldPropKind::CoffeeCup));
     emit_stair_walker(13, "fs-upper-2", FILBERT_UPPER_CONCRETE, 0.66, 0.83, None);
 
-    // 4. Garden-view admirers, photographers, and breath-catchers paused on the wider landings
-    //    (Napier Lane junction, Darrell Place junction, Grace Marchant Garden dogleg, and upper overlook).
-    let landings: [([f64; 2], [f64; 2], Family, Option<HeldPropKind>); 6] = [
-        // Napier Lane landing looking out into lush garden & Napier Lane cottages
-        ([1373.4, -2665.6], [1371.3, -2671.7], Family::Photo, Some(HeldPropKind::Phone)),
-        // Darrell Place landing admiring the Grace Marchant Garden terraces
-        ([1332.6, -2660.1], [1334.3, -2650.6], Family::Point, None),
-        // Couple paused on the wide Grace Marchant Garden dogleg landing admiring flowers & Bay view
-        ([1334.9, -2651.2], [1346.0, -2653.0], Family::Talk, Some(HeldPropKind::CoffeeCup)),
-        ([1333.8, -2650.0], [1334.9, -2651.2], Family::Listen, None),
-        // Upper concrete landing catching breath & checking phone
-        ([1227.5, -2635.2], [1285.9, -2648.0], Family::Wait, Some(HeldPropKind::CoffeeCup)),
-        // Upper overlook taking a photo east toward the Bay
-        ([1214.0, -2630.0], [1380.0, -2665.0], Family::Photo, Some(HeldPropKind::Phone)),
-    ];
-    for (li, &(raw, look_raw, fam, prop)) in landings.iter().enumerate() {
+    // 4. Garden-view admirers, photographers, and breath-catchers paused on open
+    //    boardwalks and wide landings (Napier Lane, Darrell Place, Grace Marchant
+    //    Garden dogleg, and upper concrete overlook).
+    //    When walkable decks are loaded, strictly require `Decks::support` so
+    //    no standing actor ever falls back to raw terrain under elevated stairs.
+    for (li, &(raw, look_raw, fam, prop)) in FILBERT_LANDINGS.iter().enumerate() {
+        let [wx, wz] = plan(raw);
+        if decks.is_some() && deck_surface_y(ground, decks, wx, wz).is_none() {
+            continue;
+        }
         let yaw = yaw_toward(look_raw[0] - raw[0], look_raw[1] - raw[1]);
         let key = format!("fs-landing-{li}");
         emit_standing(
@@ -1258,6 +1286,102 @@ mod tests {
         assert!(
             surface_y(&flat, Some(&high_decks), 0.0, 0.0, false).abs() < 1e-4,
             "street corridors must never snap to overhead viaducts"
+        );
+    }
+
+    #[test]
+    fn filbert_steps_landings_clear_stair_edges_and_skip_without_deck_support() {
+        // Surveyed `filbert_steps.rs` trimmed deck ribbons & half-widths:
+        // - Napier Lane boardwalk (`NAPIER_LANE_PTS` trimmed 1.15 m, hw = 0.841 m)
+        // - Darrell Place walkway (`DARRELL_PLACE_PTS` trimmed 1.15 m, hw = 0.860 m)
+        // - Grace Marchant Garden wooden dogleg (hw = 1.079 m)
+        // - Upper concrete garden walk (hw = 0.914 m)
+        let trim_start = |a: [f64; 2], b: [f64; 2], trim_m: f64| -> [f64; 2] {
+            let l = (b[0] - a[0]).hypot(b[1] - a[1]);
+            let t = trim_m / l;
+            [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]
+        };
+        let nap0 = trim_start([1373.91, -2664.65], [1371.27, -2671.66], 1.15);
+        let dar0 = trim_start([1333.00, -2659.14], [1332.15, -2663.85], 1.15);
+        let ribbons: &[(&str, [f64; 2], [f64; 2], f64)] = &[
+            ("napier", nap0, [1371.27, -2671.66], 0.841),
+            ("darrell", dar0, [1332.15, -2663.85], 0.860),
+            ("dogleg", [1333.00, -2659.14], [1334.33, -2650.56], 1.079),
+            ("upper-flat", [1232.42, -2634.47], [1227.47, -2634.47], 0.914),
+            ("upper-top", [1224.28, -2636.00], [1210.88, -2628.45], 0.914),
+        ];
+        let wooden_main_lower: &[[f64; 2]] = &[
+            [1378.92, -2665.63],
+            [1373.91, -2664.65],
+            [1360.04, -2663.43],
+            [1333.00, -2659.14],
+        ];
+        let seg_dist = |p: [f64; 2], a: [f64; 2], b: [f64; 2]| -> (f64, f64, f64) {
+            let (dx, dz) = (b[0] - a[0], b[1] - a[1]);
+            let l = dx.hypot(dz);
+            let t_raw = ((p[0] - a[0]) * dx + (p[1] - a[1]) * dz) / (l * l);
+            let t = t_raw.clamp(0.0, 1.0);
+            let d = (p[0] - (a[0] + t * dx)).hypot(p[1] - (a[1] + t * dz));
+            (d, t_raw, (t_raw * l).min((1.0 - t_raw) * l))
+        };
+
+        // Build elevated `y = 2.0 m` synthetic walkable deck triangles for all 5 ribbons.
+        let mut tris: Vec<[[f32; 3]; 3]> = Vec::new();
+        for &(_, a_raw, b_raw, hw) in ribbons {
+            let a = plan(a_raw);
+            let b = plan(b_raw);
+            let (dx, dz) = (b[0] - a[0], b[1] - a[1]);
+            let l = dx.hypot(dz);
+            let (rx, rz) = (-dz / l * hw, dx / l * hw);
+            let p0 = [(a[0] - rx) as f32, 2.0, (a[1] - rz) as f32];
+            let p1 = [(a[0] + rx) as f32, 2.0, (a[1] + rz) as f32];
+            let p2 = [(b[0] + rx) as f32, 2.0, (b[1] + rz) as f32];
+            let p3 = [(b[0] - rx) as f32, 2.0, (b[1] - rz) as f32];
+            tris.push([p0, p1, p2]);
+            tris.push([p0, p2, p3]);
+        }
+        let decks = Decks::new(tris);
+        let flat = Ground::Flat;
+
+        for (i, &(raw, _, _, _)) in FILBERT_LANDINGS.iter().enumerate() {
+            // Every landing actor must sit strictly inside a surveyed deck with >= 0.70 m edge margin
+            // and >= 1.50 m inside its trimmed endpoints.
+            let best_margin = ribbons
+                .iter()
+                .filter_map(|&(_, a, b, hw)| {
+                    let (d, tr, end_m) = seg_dist(raw, a, b);
+                    (tr >= 0.0 && tr <= 1.0 && end_m >= 1.50).then_some(hw - d)
+                })
+                .fold(f64::NEG_INFINITY, f64::max);
+            assert!(
+                best_margin >= 0.70,
+                "FILBERT_LANDINGS[{i}] at {raw:?} lacks >= 0.70 m inward deck margin (got {best_margin:.3} m)"
+            );
+            // Branch-walkway landings [0] & [1] must also clear the main wooden stair stringer by >= 2.2 m.
+            if i <= 1 {
+                let stair_d = wooden_main_lower
+                    .windows(2)
+                    .map(|w| seg_dist(raw, w[0], w[1]).0)
+                    .fold(f64::INFINITY, f64::min);
+                assert!(
+                    stair_d - 0.951 >= 2.20,
+                    "FILBERT_LANDINGS[{i}] too close to wooden stair stringer ({:.2} m)",
+                    stair_d - 0.951
+                );
+            }
+            // Must resolve to elevated deck `y = 2.0 m` via `deck_surface_y`.
+            let [wx, wz] = plan(raw);
+            let y = deck_surface_y(&flat, Some(&decks), wx, wz)
+                .unwrap_or_else(|| panic!("FILBERT_LANDINGS[{i}] missing deck support"));
+            assert!((y - 2.0).abs() < 1e-4, "FILBERT_LANDINGS[{i}] grounded to {y}, expected 2.0");
+        }
+
+        // Regression: the former Napier stair-edge seam `[1373.4, -2665.6]` has NO deck support
+        // and is therefore skipped instead of falling back to raw terrain under the stairs.
+        let [bx, bz] = plan([1373.4, -2665.6]);
+        assert!(
+            deck_surface_y(&flat, Some(&decks), bx, bz).is_none(),
+            "off-deck seam point must return None from deck_surface_y so it is skipped"
         );
     }
 }
