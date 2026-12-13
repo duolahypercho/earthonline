@@ -943,6 +943,8 @@ pub struct AgentsGpu {
     agents: wgpu::Buffer,
     bones: wgpu::Buffer,
     test_palette_offset: Option<u64>,
+    hero_palette_offset: Option<u64>,
+    hero_palette_bytes: u64,
     params: wgpu::Buffer,
     frame: wgpu::Buffer,
     counts: wgpu::Buffer,
@@ -2166,6 +2168,8 @@ impl AgentsGpu {
             agents,
             bones,
             test_palette_offset: lib.test_player.as_ref().map(|player| u64::from(player.palette) * 48),
+            hero_palette_offset: lib.hero_locomotion.as_ref().map(|hl| u64::from(hl.palette) * 48),
+            hero_palette_bytes: lib.hero_locomotion.as_ref().map_or(0, |hl| u64::from(hl.joints) * 48),
             params,
             frame,
             counts,
@@ -2290,10 +2294,22 @@ impl AgentsGpu {
         let Some(offset) = self.test_palette_offset else { return 0 };
         let bytes = bytemuck::cast_slice(rows);
         if !bytes.is_empty() {
-            debug_assert_eq!(offset + bytes.len() as u64, self.bones.size());
+            debug_assert!(offset + bytes.len() as u64 <= self.bones.size());
             queue.write_buffer(&self.bones, offset, bytes);
         }
         bytes.len()
+    }
+
+    /// (`--hero-locomotion`) Upload this frame's 55-joint live player skinning rows (2.6 KB).
+    pub fn upload_hero_player(&self, queue: &wgpu::Queue, rows: &[[f32; 4]]) -> usize {
+        let Some(offset) = self.hero_palette_offset else { return 0 };
+        let bytes = bytemuck::cast_slice(rows);
+        if !bytes.is_empty() && bytes.len() as u64 == self.hero_palette_bytes {
+            debug_assert!(offset + bytes.len() as u64 <= self.bones.size());
+            queue.write_buffer(&self.bones, offset, bytes);
+            return bytes.len();
+        }
+        0
     }
 
     /// This frame's agents (at most `AGENT_CAPACITY`; the rest are dropped).
