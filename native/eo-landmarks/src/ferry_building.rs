@@ -4197,6 +4197,6 @@ pub(crate) mod tests {
         assert_eq!(vols_on.len(), 6);
         assert_eq!(probes_off.len(), 3);
         assert_eq!(probes_on.len(), 6);
-        assert_eq!(lights_on.len(), lights_off.len() + 12);
+        assert_eq!(lights_on.len(), lights_off.len() + 30);
     }
 }

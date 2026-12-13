@@ -118,7 +118,7 @@ pub const SOUTH_STAIR_BOUNDS_UV: ([f64; 2], [f64; 2]) = ([111.8, 118.0], [-16.6,
 /// Performance budgets verified by unit tests.
 pub const MAX_TRIANGLES: usize = 50_000;
 pub const MAX_BUCKETS: usize = 10;
-pub const MAX_LIGHTS: usize = 24;
+pub const MAX_LIGHTS: usize = 32;
 
 #[derive(Clone, Copy)]
 struct Frame {
@@ -574,45 +574,45 @@ struct Palette {
 impl Palette {
     fn measured() -> Self {
         Self {
-            conc_field: srgb_hex(0x6b7479),
-            conc_sheen_lane: srgb_hex(0x7c878d),
-            conc_joint: srgb_hex(0x4a5156),
+            conc_field: srgb_hex(0x5e676d),
+            conc_sheen_lane: srgb_hex(0x6c767d),
+            conc_joint: srgb_hex(0x3e4449),
             walk_off_mat: srgb_hex(0x282a2d),
-            stair_stone: srgb_hex(0xa89f92),
-            mosaic_field: srgb_hex(0x9e9695),
-            mosaic_border: srgb_hex(0x877d7a),
+            stair_stone: srgb_hex(0xb0a698),
+            mosaic_field: srgb_hex(0xd4cac2),
+            mosaic_border: srgb_hex(0x9e8c82),
             seal_terracotta: srgb_hex(0xb87a52),
             seal_sage: srgb_hex(0x8e9d85),
             seal_gold: srgb_hex(0xc9a356),
             seal_bay: srgb_hex(0x628095),
-            seal_cream: srgb_hex(0xcac2b4),
-            carrara_marble: srgb_hex(0xd6dadc),
-            pier_plinth: srgb_hex(0xb5aea2),
-            brick_1f: srgb_hex(0xa69a8b),
-            brick_2f: srgb_hex(0x9d784d),
-            vault_tan: srgb_hex(0x8b674d),
-            plaster_putty: srgb_hex(0x8f827c),
-            fanlight_cream: srgb_hex(0xb8ab93),
-            bridge_soffit: srgb_hex(0xc6b9a6),
-            truss_steel: srgb_hex(0x483932),
-            gate_bronze: srgb_hex(0x2f2a26),
-            frame_gunmetal: srgb_hex(0x392f23),
-            stainless: srgb_hex(0xbec2c6),
-            brass: srgb_hex(0xc7a354),
-            chalkboard: srgb_hex(0x1f2124),
-            sign_bronze: srgb_hex(0x342a22),
-            sign_amber: srgb_hex(0xe5a445),
-            handrail_oak: srgb_hex(0xcaa072),
-            honey_oak: srgb_hex(0x88521d),
-            light_oak_slat: srgb_hex(0xb46d36),
-            walnut: srgb_hex(0x5f3414),
-            barrel_oak: srgb_hex(0x7c4a22),
-            gotts_crimson: srgb_hex(0x7e0007),
-            teal_bar: srgb_hex(0x192c3b),
-            olive_tile: srgb_hex(0x433511),
-            fish_blue_tile: srgb_hex(0x69768b),
-            subway_white: srgb_hex(0xc5baaa),
-            milk_glass: srgb_hex(0xfaf3e0),
+            seal_cream: srgb_hex(0xd8d0c2),
+            carrara_marble: srgb_hex(0xdcdedd),
+            pier_plinth: srgb_hex(0xbdb6aa),
+            brick_1f: srgb_hex(0xb0a597),
+            brick_2f: srgb_hex(0xa8865c),
+            vault_tan: srgb_hex(0x947056),
+            plaster_putty: srgb_hex(0x9c8f86),
+            fanlight_cream: srgb_hex(0xc4b8a1),
+            bridge_soffit: srgb_hex(0xd0c4b2),
+            truss_steel: srgb_hex(0x4c3d35),
+            gate_bronze: srgb_hex(0x3c352f),
+            frame_gunmetal: srgb_hex(0x3d3328),
+            stainless: srgb_hex(0xc4c8cc),
+            brass: srgb_hex(0xcca858),
+            chalkboard: srgb_hex(0x222427),
+            sign_bronze: srgb_hex(0x3a2f26),
+            sign_amber: srgb_hex(0xeaa848),
+            handrail_oak: srgb_hex(0xcfa576),
+            honey_oak: srgb_hex(0x925a24),
+            light_oak_slat: srgb_hex(0xbc753c),
+            walnut: srgb_hex(0x663a18),
+            barrel_oak: srgb_hex(0x825026),
+            gotts_crimson: srgb_hex(0x88040b),
+            teal_bar: srgb_hex(0x1e3445),
+            olive_tile: srgb_hex(0x4c3d15),
+            fish_blue_tile: srgb_hex(0x707e94),
+            subway_white: srgb_hex(0xcfc4b4),
+            milk_glass: srgb_hex(0xfff6e2),
             clear_glass: srgb_hex(0xbad0d8),
             skylight_glass: srgb_hex(0xd2dde4),
         }
@@ -865,8 +865,18 @@ fn build_1f_nave_arcades(b: &mut Buckets, f: &Frame, p: &Palette) {
                 // Sign panel body (alternating dark bronze and warm cream merchant signage)
                 let v_s0 = (v_root + inward_sign * 0.10).min(v_tip - inward_sign * 0.04);
                 let v_s1 = (v_root + inward_sign * 0.10).max(v_tip - inward_sign * 0.04);
-                let sign_col = if (i + side) % 2 == 0 { p.sign_bronze } else { p.fanlight_cream };
+                let is_dark = (i + side) % 2 == 0;
+                let sign_col = if is_dark { p.sign_bronze } else { p.fanlight_cream };
+                let title_col = if is_dark { p.fanlight_cream } else { p.sign_bronze };
                 fbox(&mut b.steel, f, [upier - 0.018, upier + 0.018], [v_s0, v_s1], [3.38, 3.78], sign_col, true, true);
+                // Contrasting merchant title & rule bands on BOTH faces (`sheet_07` `30`) so blade signs never read blank
+                let (vt0, vt1) = (v_s0 + 0.07, v_s1 - 0.07);
+                for &du_sgn in &[-1.0_f64, 1.0_f64] {
+                    let uf = upier + du_sgn * 0.021;
+                    let nf = f.dir(du_sgn, 0.0, 0.0);
+                    quad_f(&mut b.plaster, f.at(uf, vt0, 3.59), f.at(uf, vt1, 3.59), f.at(uf, vt1, 3.67), f.at(uf, vt0, 3.67), title_col, nf);
+                    quad_f(&mut b.plaster, f.at(uf, vt0 + 0.05, 3.49), f.at(uf, vt1 - 0.05, 3.49), f.at(uf, vt1 - 0.05, 3.54), f.at(uf, vt0 + 0.05, 3.54), p.sign_amber, nf);
+                }
             }
         }
 
@@ -972,12 +982,16 @@ fn build_1f_nave_arcades(b: &mut Buckets, f: &Frame, p: &Palette) {
                 fbox(&mut b.steel, f, [gu1 - 0.05, gu1], [vg_lo, vg_hi], [Y_FLOOR_1F, transom_y0], p.gate_bronze, false, false);
                 fbox(&mut b.steel, f, [gu0, gu1], [vg_lo, vg_hi], [Y_FLOOR_1F, 0.14], p.gate_bronze, true, false);
                 fbox(&mut b.steel, f, [gu0, gu1], [vg_lo, vg_hi], [transom_y0 - 0.08, transom_y0], p.gate_bronze, true, true);
-                // Open perforated lattice center bar + 2 horizontal crossbars
+                // Open perforated lattice center bar + 3 crisp horizontal bronze framing bars + brushed latch accent
                 let gx = 0.5 * (gu0 + gu1);
-                fbox(&mut b.steel, f, [gx - 0.018, gx + 0.018], [vg_lo + 0.04, vg_hi - 0.04], [0.14, transom_y0 - 0.08], p.gate_bronze, false, false);
-                for gy in [1.12, 2.12] {
-                    fbox(&mut b.steel, f, [gu0 + 0.05, gu1 - 0.05], [vg_lo + 0.04, vg_hi - 0.04], [gy - 0.018, gy + 0.018], p.gate_bronze, true, true);
+                let lattice_col = mix_rgb(p.gate_bronze, p.truss_steel, 0.45);
+                fbox(&mut b.steel, f, [gx - 0.018, gx + 0.018], [vg_lo + 0.04, vg_hi - 0.04], [0.14, transom_y0 - 0.08], lattice_col, false, false);
+                for gy in [0.88, 1.64, 2.40] {
+                    fbox(&mut b.steel, f, [gu0 + 0.05, gu1 - 0.05], [vg_lo + 0.04, vg_hi - 0.04], [gy - 0.018, gy + 0.018], lattice_col, true, true);
                 }
+                // Subtle metallic lockplate & perforated grille contrast accent facing the concourse
+                let v_gface = v_nave + inward_sign * 0.244;
+                quad_f(&mut b.steel, f.at(gx - 0.035, v_gface, 1.02), f.at(gx + 0.035, v_gface, 1.02), f.at(gx + 0.035, v_gface, 1.24), f.at(gx - 0.035, v_gface, 1.24), p.stainless, n_in);
             }
             // Clipped black menu chalkboard hung directly on one folded lattice gate per merchant bay (`sheet_06` `16`, `sheet_07` `32`)
             if i % 2 == side {
@@ -1064,25 +1078,13 @@ fn build_central_crossing_and_stairs(b: &mut Buckets, f: &Frame, p: &Palette) {
         p.bridge_soffit,
         down,
     );
-    // West entrance hall north & south bounding brick walls (`u = 81.5` & `118.2`, flanking the grand staircases)
-    quad_f(
-        &mut b.brick,
-        f.at(81.5, V_WEST_NAVE, Y_FLOOR_1F),
-        f.at(81.5, v_west_portal_in + 0.1, Y_FLOOR_1F),
-        f.at(81.5, v_west_portal_in + 0.1, Y_WAINSCOT_TOP),
-        f.at(81.5, V_WEST_NAVE, Y_WAINSCOT_TOP),
-        p.brick_1f,
-        f.dir(1.0, 0.0, 0.0),
-    );
-    quad_f(
-        &mut b.brick,
-        f.at(118.2, v_west_portal_in + 0.1, Y_FLOOR_1F),
-        f.at(118.2, V_WEST_NAVE, Y_FLOOR_1F),
-        f.at(118.2, V_WEST_NAVE, Y_WAINSCOT_TOP),
-        f.at(118.2, v_west_portal_in + 0.1, Y_WAINSCOT_TOP),
-        p.brick_1f,
-        f.dir(-1.0, 0.0, 0.0),
-    );
+    // West entrance hall north & south bounding brick walls (`u = 81.5` & `118.2`, flanking the grand staircases).
+    // Split at `Y_CEIL_1F` so 1F closes flush to `V_WEST_NAVE` while 2F (`Y_CEIL_1F..Y_WAINSCOT_TOP`) steps back
+    // to `V_WEST_UPPER`, keeping the walkable 2F west balcony (`-16.8..-14.6`) 100% clear (`interior1`/`interior4`)!
+    quad_f(&mut b.brick, f.at(81.5, V_WEST_NAVE, Y_FLOOR_1F), f.at(81.5, v_west_portal_in + 0.1, Y_FLOOR_1F), f.at(81.5, v_west_portal_in + 0.1, Y_CEIL_1F), f.at(81.5, V_WEST_NAVE, Y_CEIL_1F), p.brick_1f, f.dir(1.0, 0.0, 0.0));
+    quad_f(&mut b.brick, f.at(81.5, V_WEST_UPPER, Y_CEIL_1F), f.at(81.5, v_west_portal_in + 0.1, Y_CEIL_1F), f.at(81.5, v_west_portal_in + 0.1, Y_WAINSCOT_TOP), f.at(81.5, V_WEST_UPPER, Y_WAINSCOT_TOP), p.brick_1f, f.dir(1.0, 0.0, 0.0));
+    quad_f(&mut b.brick, f.at(118.2, v_west_portal_in + 0.1, Y_FLOOR_1F), f.at(118.2, V_WEST_NAVE, Y_FLOOR_1F), f.at(118.2, V_WEST_NAVE, Y_CEIL_1F), f.at(118.2, v_west_portal_in + 0.1, Y_CEIL_1F), p.brick_1f, f.dir(-1.0, 0.0, 0.0));
+    quad_f(&mut b.brick, f.at(118.2, v_west_portal_in + 0.1, Y_CEIL_1F), f.at(118.2, V_WEST_UPPER, Y_CEIL_1F), f.at(118.2, V_WEST_UPPER, Y_WAINSCOT_TOP), f.at(118.2, v_west_portal_in + 0.1, Y_WAINSCOT_TOP), p.brick_1f, f.dir(-1.0, 0.0, 0.0));
     // Riveted steel ceiling I-beams crossing the west entrance lobby
     for &vu in &[91.22, 99.62, 108.02] {
         steel_i_beam_v(&mut b.steel, f, vu, [V_WEST_NAVE, v_west_portal_in], [Y_CEIL_1F - 0.34, Y_CEIL_1F], 0.28, p.truss_steel);
@@ -1123,7 +1125,7 @@ fn build_central_crossing_and_stairs(b: &mut Buckets, f: &Frame, p: &Palette) {
     // Inward-facing interior brick surround wall behind the 3 West Central Portals (`v = v_west_portal_in`,
     // facing -v east into the lobby) with open 4.30 m double-door thresholds, sidelights, glazed transoms &
     // glass double door leaves swung 90 deg inward (`sheet_05` `08`, `10`).
-    let emit_portal_wall = |b: &mut Buckets, u_min: f64, u_max: f64, v_wall: f64, inward_sign: f64, portals: &[f64], op_half_w: f64, frame_col: Rgb| {
+    let emit_portal_wall = |b: &mut Buckets, u_min: f64, u_max: f64, v_wall: f64, inward_sign: f64, ext_lip: f64, portals: &[f64], op_half_w: f64, frame_col: Rgb| {
         let n_in = f.dir(0.0, inward_sign, 0.0);
         let door_h = 2.75;
         let head_h = 3.86;
@@ -1142,7 +1144,7 @@ fn build_central_crossing_and_stairs(b: &mut Buckets, f: &Frame, p: &Palette) {
             let clear_hw = 2.15_f64.min(op_half_w - 0.12);
             let dl = pc - clear_hw;
             let dr = pc + clear_hw;
-            let va = v_wall;
+            let va = v_wall - inward_sign * ext_lip;
             let vb = v_wall + inward_sign * 0.14;
             let (vlo, vhi) = (va.min(vb), va.max(vb));
             fbox(&mut b.steel, f, [l, r], [vlo, vhi], [door_h - 0.06, door_h + 0.06], frame_col, true, true);
@@ -1175,8 +1177,12 @@ fn build_central_crossing_and_stairs(b: &mut Buckets, f: &Frame, p: &Palette) {
             quad_f(&mut b.brick, f.at(cur_u, v_wall, Y_FLOOR_1F), f.at(u_max, v_wall, Y_FLOOR_1F), f.at(u_max, v_wall, Y_CEIL_1F), f.at(cur_u, v_wall, Y_CEIL_1F), p.brick_1f, n_in);
         }
     };
-    emit_portal_wall(b, 81.5, 118.2, v_west_portal_in - 0.04 / f.s, -1.0, &WEST_OPEN_PORTAL_US, 2.80, p.stainless);
-    emit_portal_wall(b, east_cu0, cu1, v_east_gallery_back + 0.25 / f.s, 1.0, &EAST_OPEN_PORTAL_US, 2.50, p.truss_steel);
+    // Offset East interior portal wall `0.40 m` inward from exterior `back_wall` (`+0.15 m` clear of
+    // closed exterior bayfront shop glazing/diamond mullions at `-0.25 m`, eliminating the 2 stray
+    // upper-right-back poke-through triangles in `interior2`), bridging the 3 open portals cleanly via `ext_lip`.
+    let v_east_portal_wall = v_east_gallery_back + 0.40 / f.s;
+    emit_portal_wall(b, 81.5, 118.2, v_west_portal_in - 0.04 / f.s, -1.0, 0.0, &WEST_OPEN_PORTAL_US, 2.80, p.stainless);
+    emit_portal_wall(b, east_cu0, cu1, v_east_portal_wall, 1.0, 0.16 / f.s, &EAST_OPEN_PORTAL_US, 2.50, p.truss_steel);
 
     // Overhead suspended dark-bronze `FERRY DEPARTURES` digital signboard (`sheet_07` `11`, `y = 3.45..4.32 m`)
     let sb_v = -31.5;
@@ -1207,7 +1213,7 @@ fn build_central_crossing_and_stairs(b: &mut Buckets, f: &Frame, p: &Palette) {
         srgb_hex(0x3f8c58),
         srgb_hex(0x2e6499),
     ];
-    let v_rb = v_east_gallery_back + 0.18;
+    let v_rb = v_east_portal_wall + 0.08;
     for (ci, &col) in rainbow_cols.iter().enumerate() {
         let band_y0 = 3.05 + ci as f64 * 0.24;
         fbox(&mut b.tile, f, [93.2, 107.6], [v_rb - 0.08, v_rb + 0.08], [band_y0, band_y0 + 0.22], col, true, true);
@@ -2068,6 +2074,19 @@ fn build_milk_glass_pendants(b: &mut Buckets, f: &Frame, p: &Palette) {
         spots.push((u, -8.0, 4.06));
         spots.push((u, -34.0, 4.06));
     }
+    // Open-nave artisan stall arch-soffit milk-glass globes staggered down both North & South light wells
+    // (`sheet_07` `25`/`26`, illuminating shop counters & buff brick arches warmly at dusk/evening!)
+    for i in 2..(NAVE_BAYS - 2) {
+        if is_covered_2f_bay(i) {
+            continue;
+        }
+        let uc = bay_u0(i) + bay_pitch() * 0.5;
+        if i % 2 == 0 {
+            spots.push((uc, V_WEST_NAVE + 1.05, 3.74));
+        } else {
+            spots.push((uc, V_EAST_NAVE - 1.05, 3.74));
+        }
+    }
     for (u, v, y_globe) in spots {
         // Slim dark bronze suspension rod + ceiling canopy + brass fitter collar
         smooth_tube(&mut b.steel, f.at(u, v, y_globe + 0.22), f.at(u, v, Y_CEIL_1F), 0.016, 6, p.gate_bronze, false);
@@ -2104,14 +2123,14 @@ pub fn build_structures(base_y: f64) -> Vec<Structure> {
 
     let defs: [(MeshArrays, bool, bool, Material); 10] = [
         (b.walk_deck, false, true, plain_material(0.90, 0.0, "sidewalk")),
-        (b.floor_conc, false, false, plain_material(0.24, 0.0, "sidewalk")),
-        (b.floor_marble, true, false, plain_material(0.22, 0.0, "facade-masonry")),
-        (b.brick, true, false, plain_material(0.62, 0.0, "facade-masonry")),
-        (b.plaster, true, false, plain_material(0.78, 0.0, "facade-masonry")),
-        (b.steel, true, false, plain_material(0.46, 0.76, "painted-metal")),
-        (b.wood, true, false, plain_material(0.44, 0.0, "facade-masonry")),
-        (b.tile, true, false, plain_material(0.18, 0.0, "facade-masonry")),
-        (b.pendant, false, false, plain_material(0.16, 0.0, "facade-glass")),
+        (b.floor_conc, false, false, plain_material(0.15, 0.0, "sidewalk")),
+        (b.floor_marble, true, false, plain_material(0.19, 0.0, "facade-masonry")),
+        (b.brick, true, false, plain_material(0.54, 0.0, "facade-masonry")),
+        (b.plaster, true, false, plain_material(0.76, 0.0, "facade-masonry")),
+        (b.steel, true, false, plain_material(0.44, 0.76, "painted-metal")),
+        (b.wood, true, false, plain_material(0.40, 0.0, "facade-masonry")),
+        (b.tile, true, false, plain_material(0.16, 0.0, "facade-masonry")),
+        (b.pendant, false, false, plain_material(0.14, 0.0, "facade-glass")),
         (b.glass, false, false, glass_mat),
     ];
 
@@ -2242,35 +2261,61 @@ pub fn interior_probes(base_y: f64) -> Vec<InteriorProbeSpec> {
         .collect()
 }
 
-/// 12 24/7 warm `~2700K` covered-mezzanine & merchant-stall practical `LandmarkLight`s
-/// (`covered_road: true`, routed via `all_landmark_interior_lights` -> `GpuShopLight`) so covered
-/// bridges, crossing pendants & shop arches glow warmly even in broad daylight (`sheet_07` `25`–`29`).
+/// 30 warm `~2700K` Great Nave practical `LandmarkLight`s (`covered_road: true`, routed via
+/// `record_ferry_lighting` -> `all_landmark_interior_lights` -> `models.rs:476` -> `lt_interior_shop`).
+///
+/// NOTE: `sky_lights.wgsl:456` (`if (lt_props_tile(l.pos)) { return; }`) discards `covered_road: false`
+/// `set.lights` inside resident props tiles (including the Ferry Building), so ALL 30 nave practicals
+/// MUST use `covered_road = true` to bypass `lt_props_tile`. In daytime sun (~80k lux) `lt_interior_shop`
+/// adds only subtle authentic warmth inside shaded arches/bridges; at evening (`interior3`, 20:00) all
+/// 30 wide-lobe `1150–1550 cd` (`range 17.5–20.0 m`) practicals illuminate the entire 200 m Great Nave,
+/// artisan stall counters, buff brick piers, and 2F mosaic (`sheet_07` `25`–`29`, `30 <= 32`).
 pub fn interior_day_lights(base_y: f64) -> Vec<LandmarkLight> {
     if !crate::features::ferry_interior() {
         return Vec::new();
     }
     let f = Frame::compute(base_y);
-    let warm_2700k = unit_luminance(0xffc985);
-    let angle = 78.0_f64.to_radians();
+    let warm_2700k = unit_luminance(0xffc77e);
+    let angle = 92.0_f64.to_radians();
 
-    // 6 covered-bridge / central crossing milk-glass pendant practicals + 6 key artisan stall practicals
-    let placements: [(f64, f64, f64, f64, f64); 12] = [
-        // Central crossing covered mezzanine pendants (`u = 89..112`)
-        (90.0, -20.0, 3.92, 620.0, 14.5),
-        (100.4, -23.0, 3.92, 660.0, 15.0),
-        (110.8, -20.0, 3.92, 620.0, 14.5),
-        // East bayfront cross-passage pendant
-        (100.4, -34.0, 3.96, 540.0, 14.0),
-        // North & South 2F mezzanine bridge soffit pendants
-        (45.1, -21.5, 3.92, 580.0, 14.0),
-        (155.7, -21.5, 3.92, 580.0, 14.0),
-        // Warm ~2700K backlit artisan stall washes (3 west bays + 3 east bays along both sunlit light wells)
-        (30.4, -14.8, 3.45, 500.0, 13.5),
-        (67.2, -14.8, 3.45, 520.0, 13.5),
-        (137.2, -14.8, 3.45, 500.0, 13.5),
-        (37.8, -28.2, 3.45, 500.0, 13.5),
-        (129.8, -28.2, 3.45, 520.0, 13.5),
-        (170.4, -28.2, 3.45, 500.0, 13.5),
+    let placements: [(f64, f64, f64, f64, f64); 30] = [
+        // 4 Central crossing & east cross-passage covered mezzanine pendants (`u = 90..111`)
+        (90.0, -20.0, 3.90, 1250.0, 18.0),
+        (100.4, -23.0, 3.90, 1350.0, 18.5),
+        (110.8, -20.0, 3.90, 1250.0, 18.0),
+        (100.4, -34.0, 3.94, 1180.0, 18.0),
+        // 2 North & South 2F mezzanine bridge soffit pendants
+        (45.1, -21.5, 3.90, 1220.0, 18.0),
+        (155.7, -21.5, 3.90, 1220.0, 18.0),
+        // 6 Staggered West artisan stall arch-soffit washes (`v = -16.1`, North & South light wells)
+        (18.0, -16.1, 3.55, 1180.0, 17.5),
+        (36.0, -16.1, 3.55, 1280.0, 18.0),
+        (58.0, -16.1, 3.55, 1350.0, 18.5),
+        (76.0, -16.1, 3.55, 1320.0, 18.5),
+        (128.0, -16.1, 3.55, 1350.0, 18.5),
+        (164.0, -16.1, 3.55, 1260.0, 18.0),
+        // 6 Staggered East artisan stall arch-soffit washes (`v = -26.9`, North & South light wells)
+        (26.0, -26.9, 3.55, 1240.0, 18.0),
+        (50.0, -26.9, 3.55, 1320.0, 18.5),
+        (70.0, -26.9, 3.55, 1350.0, 18.5),
+        (136.0, -26.9, 3.55, 1350.0, 18.5),
+        (152.0, -26.9, 3.55, 1280.0, 18.0),
+        (178.0, -26.9, 3.55, 1200.0, 17.5),
+        // 10 Continuous ~16 m Great Nave central concourse warm practicals (eliminates evening dark gaps!)
+        (12.0, -21.5, 4.10, 1260.0, 18.5),
+        (26.0, -21.5, 4.35, 1450.0, 19.5),
+        (42.0, -21.5, 4.15, 1400.0, 19.0),
+        (58.0, -21.5, 4.35, 1520.0, 20.0),
+        (74.0, -21.5, 4.35, 1480.0, 19.5),
+        (126.0, -21.5, 4.35, 1480.0, 19.5),
+        (142.0, -21.5, 4.35, 1520.0, 20.0),
+        (158.0, -21.5, 4.15, 1400.0, 19.0),
+        (174.0, -21.5, 4.35, 1450.0, 19.5),
+        (188.0, -21.5, 4.10, 1260.0, 18.5),
+        // 2F Historic Grand Nave & California Great Seal medallion practical
+        (100.4, -21.5, 10.2, 1420.0, 20.0),
+        // West entrance lobby pendant practical
+        (100.4, -7.5, 3.96, 1240.0, 18.0),
     ];
 
     placements
@@ -2283,38 +2328,11 @@ pub fn interior_day_lights(base_y: f64) -> Vec<LandmarkLight> {
         .collect()
 }
 
-/// 10 dusk/night warm `~2700K` Great Nave light-well & 2F gallery `LandmarkLight`s (`covered_road: false`,
-/// wired via `set.rs` -> `sky_lamps`) so the full 200 m Great Nave & 2F Grand Nave glow warmly after dusk
-/// without double-lighting the 12 24/7 covered practicals (`12 + 10 = 22 <= 24` total!).
-pub fn interior_night_lights(base_y: f64) -> Vec<LandmarkLight> {
-    if !crate::features::ferry_interior() {
-        return Vec::new();
-    }
-    let f = Frame::compute(base_y);
-    let warm_2700k = unit_luminance(0xffc985);
-    let angle = 78.0_f64.to_radians();
-
-    let placements: [(f64, f64, f64, f64, f64); 10] = [
-        // North & South end mezzanine bridges
-        (12.0, -21.5, 3.92, 520.0, 14.0),
-        (188.8, -21.5, 3.92, 520.0, 14.0),
-        // North & South triple-height light wells (concourse evening wash)
-        (26.7, -21.5, 4.80, 560.0, 15.0),
-        (59.8, -21.5, 4.80, 560.0, 15.0),
-        (74.6, -21.5, 4.80, 540.0, 14.5),
-        (126.1, -21.5, 4.80, 540.0, 14.5),
-        (140.9, -21.5, 4.80, 560.0, 15.0),
-        (174.1, -21.5, 4.80, 560.0, 15.0),
-        // 2F Historic Grand Nave & California Great Seal medallion evening wash
-        (100.4, -21.5, 11.2, 640.0, 15.0),
-        // West entrance lobby pendant pair evening fill
-        (100.4, -7.5, 3.96, 520.0, 14.0),
-    ];
-
-    placements
-        .into_iter()
-        .map(|(u, v, y, cd, range)| light(f.at(u, v, y), f.at(u, v, Y_FLOOR_1F), warm_2700k, cd, range, angle, 0.45))
-        .collect()
+/// Dusk/night `set.lights` hook (empty because `sky_lights.wgsl:456` `lt_props_tile` discards
+/// non-`covered_road` `lt_lamps` inside resident props tiles; all 30 nave practicals run via
+/// `interior_day_lights` -> `lt_interior_shop` above).
+pub fn interior_night_lights(_base_y: f64) -> Vec<LandmarkLight> {
+    Vec::new()
 }
 
 /// Combined list of all interior practical `LandmarkLight`s (used by verification tests).
@@ -2428,14 +2446,15 @@ mod tests {
             assert!(pr.volume_id.is_some());
         }
 
-        // Verify <= 24 practical warm lights, all inside the Great Nave interior volumes!
+        // Verify <= 32 practical warm lights, all `covered_road: true` (bypassing `lt_props_tile`)
+        // and all strictly inside the Great Nave interior volumes!
         let total_lights = day_l.len() + night_l.len();
-        assert!(total_lights <= MAX_LIGHTS && total_lights >= 16, "light count {total_lights} out of range");
+        assert!(total_lights <= MAX_LIGHTS && total_lights >= 24, "light count {total_lights} out of range");
         assert!(day_l.iter().all(|l| l.covered_road));
-        assert!(night_l.iter().all(|l| !l.covered_road));
+        assert!(night_l.is_empty(), "all nave practicals route via covered_road lt_interior_shop");
         for l in day_l.iter().chain(night_l.iter()) {
             assert!(vols.iter().any(|v| v.contains_world(l.pos)), "light outside nave volumes: {:?}", l.pos);
-            assert!(l.range_m >= 13.0 && l.range_m <= 15.5, "unexpected range {}", l.range_m);
+            assert!(l.range_m >= 16.0 && l.range_m <= 20.5, "unexpected range {}", l.range_m);
             assert!(l.colour_linear[0] > l.colour_linear[2], "expected warm ~2700K tint, got {:?}", l.colour_linear);
         }
 
