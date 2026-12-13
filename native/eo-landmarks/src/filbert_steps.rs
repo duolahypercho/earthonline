@@ -396,7 +396,10 @@ fn inside_existing_building_raw(sx: f64, sz: f64, pad: f64) -> bool {
 
 fn on_stair_walkway_raw(sx: f64, sz: f64, pad: f64) -> bool {
     let p = [sx, sz];
-    poly_dist(p, LOWER_CONCRETE_PTS) < pad
+    poly_dist(p, LOWER_SWITCHBACK_A) < pad * 0.9
+        || poly_dist(p, LOWER_SWITCHBACK_TURN) < pad * 0.9
+        || poly_dist(p, LOWER_SWITCHBACK_B) < pad * 0.9
+        || poly_dist(p, LOWER_CONCRETE_PTS) < pad
         || poly_dist(p, WOODEN_MAIN_LOWER) < pad
         || poly_dist(p, WOODEN_GARDEN_DOGLEG) < pad
         || poly_dist(p, WOODEN_MAIN_UPPER) < pad
@@ -407,7 +410,190 @@ fn on_stair_walkway_raw(sx: f64, sz: f64, pad: f64) -> bool {
         || poly_dist(p, MONTGOMERY_WEST_SOUTH) < pad * 0.9
         || poly_dist(p, UPPER_CONCRETE_72_PTS) < pad
         || poly_dist(p, UPPER_GARDEN_WALK_PTS) < pad * 0.9
+        || poly_dist(p, BRICK_PATH_RAW) < pad * 0.65
         || (sx >= 1293.0 && sx <= 1311.5 && sz >= -2670.0 && sz <= -2635.0) // Montgomery St carriageway
+}
+
+#[derive(Clone, Copy)]
+struct CottageSpec {
+    pos: [f64; 2],
+    yaw: f64,
+    half_w: f64,
+    half_d: f64,
+    wall_h: f64,
+    siding: u32,
+    trim: u32,
+    shingle_body: bool,
+    has_porch: bool,
+    has_gatehood: bool,
+}
+
+impl CottageSpec {
+    const fn porch_depth(&self) -> f64 {
+        if self.has_porch { 1.05 } else { 0.0 }
+    }
+    const fn gatehood_z(&self) -> f64 {
+        self.half_d + if self.has_porch { 1.15 } else { 0.58 }
+    }
+    const fn local_bounds(&self) -> (f64, f64, f64) {
+        let x_ext = self.half_w + 0.34;
+        let z_min = -(self.half_d + 0.38);
+        let z_porch = self.half_d + self.porch_depth();
+        let z_gate = if self.has_gatehood { self.gatehood_z() + 0.52 } else { 0.0 };
+        let z_roof = self.half_d + 0.38;
+        let z_max = if z_gate > z_porch {
+            if z_gate > z_roof { z_gate } else { z_roof }
+        } else if z_porch > z_roof {
+            z_porch
+        } else {
+            z_roof
+        };
+        (x_ext, z_min, z_max)
+    }
+}
+
+/// Surveyed cottage placements framing the wooden Filbert Steps, every oriented
+/// footprint (body + eaves + porch + gatehood) verified clear of `EXISTING_BUILDING_BOXES`,
+/// all stair/boardwalk walkways, the Grace Marchant brick path, and each other.
+const COTTAGE_SPECS: &[CottageSpec] = &[
+    // Cottage #224-inspired oxblood/barn-red horizontal clapboard cottage w/ white trim & porch (photo 02 & 05)
+    CottageSpec {
+        pos: [1363.2, -2667.9],
+        yaw: 0.14,
+        half_w: 2.4,
+        half_d: 1.00,
+        wall_h: 5.2,
+        siding: 0x7c2c26,
+        trim: 0xedeae2,
+        shingle_body: false,
+        has_porch: true,
+        has_gatehood: false,
+    },
+    // Natural weathered cedar-shingle Telegraph Hill garden cottage flanking south garden edge
+    CottageSpec {
+        pos: [1365.8, -2656.3],
+        yaw: -3.00,
+        half_w: 2.8,
+        half_d: 1.55,
+        wall_h: 4.8,
+        siding: 0x7a6552,
+        trim: 0xe6e1d5,
+        shingle_body: true,
+        has_porch: true,
+        has_gatehood: true,
+    },
+    // Cottage #230-inspired pale sage-white clapboard cottage w/ pitched shingle entry gatehood (photo 04 & 07)
+    CottageSpec {
+        pos: [1353.8, -2666.7],
+        yaw: 0.14,
+        half_w: 2.4,
+        half_d: 0.90,
+        wall_h: 4.6,
+        siding: 0xcfd4cc,
+        trim: 0xf0eee8,
+        shingle_body: false,
+        has_porch: false,
+        has_gatehood: true,
+    },
+    // Warm ochre-yellow clapboard cottage w/ crisp white window trim overlooking Grace Marchant Garden
+    CottageSpec {
+        pos: [1326.8, -2654.2],
+        yaw: -2.98,
+        half_w: 2.6,
+        half_d: 1.45,
+        wall_h: 4.9,
+        siding: 0xc9a857,
+        trim: 0xf1eee6,
+        shingle_body: false,
+        has_porch: true,
+        has_gatehood: false,
+    },
+    // Weathered grey-green shingle cottage flanking lower wooden entry / Napier terrace south
+    CottageSpec {
+        pos: [1377.8, -2658.2],
+        yaw: -2.98,
+        half_w: 2.5,
+        half_d: 1.45,
+        wall_h: 4.5,
+        siding: 0x6f7a6c,
+        trim: 0xe8e4da,
+        shingle_body: true,
+        has_porch: true,
+        has_gatehood: true,
+    },
+];
+
+/// Terraced stone & timber retaining walls + wooden picket garden fences bordering
+/// the north & south flanks of Filbert Steps, split around cottages and the brick path.
+const FENCE_SPECS: &[([f64; 2], [f64; 2], bool)] = &[
+    ([1377.2, -2662.2], [1361.0, -2660.2], true),  // South border below Grace Marchant Garden
+    ([1354.5, -2659.8], [1338.2, -2657.2], false), // South Grace Marchant Garden terrace edge (clear of brick path entry)
+    ([1370.4, -2667.2], [1366.5, -2666.7], true),  // North border east of #224 cottage
+    ([1360.0, -2666.0], [1357.0, -2665.6], true),  // North border between #224 and #230 cottages
+    ([1350.6, -2664.9], [1346.5, -2664.2], true),  // North border west of #230 cottage
+    ([1342.5, -2663.6], [1335.2, -2661.8], false), // North border approaching Darrell Place
+    ([1280.5, -2643.8], [1252.0, -2640.5], true),  // Upper Filbert Steps Garden north terrace wall
+    ([1280.5, -2650.8], [1250.0, -2647.8], false), // Upper Filbert Steps Garden south ivy retaining wall
+];
+
+const BRICK_PATH_RAW: &[[f64; 2]] = &[
+    [1358.2, -2661.4],
+    [1355.5, -2657.6],
+    [1349.0, -2655.8],
+    [1342.0, -2654.4],
+    [1336.1, -2655.4],
+];
+
+const SANSOME_FORECOURT_RAW: ([f64; 2], f64, f64, f64) = ([1414.6, -2664.6], 2.0, 2.0, 0.14);
+const NAP_SIGN_RAW: [f64; 2] = [1375.1, -2666.8];
+const DAR_SIGN_RAW: [f64; 2] = [1331.4, -2660.5];
+const CALL_BOX_RAW: [f64; 2] = [1371.4, -2662.5];
+const BENCH_RAW: [f64; 2] = [1336.1, -2655.4];
+const SCULPTURE_RAW: [f64; 2] = [1346.8, -2656.8];
+const POLE_LOW_RAW: [f64; 2] = [1405.5, -2661.5];
+const UTILITY_POLES_RAW: &[[f64; 2]] = &[[1359.0, -2666.8], [1329.5, -2662.2]];
+const LAMP_SITES_RAW: &[[f64; 2]] = &[
+    [1376.0, -2662.6], // Napier Lane lower terrace
+    [1336.4, -2653.8], // Grace Marchant Garden dogleg overlook
+    [1316.2, -2649.6], // Montgomery & Filbert overlook terrace (clear of 1360 Montgomery)
+    [1262.0, -2641.8], // Upper 72-step Filbert Steps Garden mid-landing
+];
+const MAILBOX_SITES_RAW: &[([f64; 2], f64)] = &[
+    ([1366.8, -2665.55], 0.16),
+    ([1353.0, -2660.75], 0.16),
+    ([1341.2, -2661.95], 0.16),
+];
+
+fn point_inside_cottage_raw(sx: f64, sz: f64, ct: &CottageSpec, pad: f64) -> bool {
+    let (cy, sy) = (ct.yaw.cos(), ct.yaw.sin());
+    let (dx, dz) = (sx - ct.pos[0], sz - ct.pos[1]);
+    let lx = dx * cy + dz * sy;
+    let lz = -dx * sy + dz * cy;
+    let (x_ext, z_min, z_max) = ct.local_bounds();
+    lx.abs() <= x_ext + pad && lz >= z_min - pad && lz <= z_max + pad
+}
+
+fn inside_filbert_cottage_raw(sx: f64, sz: f64, pad: f64) -> bool {
+    COTTAGE_SPECS.iter().any(|ct| point_inside_cottage_raw(sx, sz, ct, pad))
+}
+
+/// Checks the full oriented cottage footprint (body + eaves + porch + gatehood)
+/// against existing kit buildings and stair/boardwalk walkways.
+fn cottage_footprint_clear_raw(ct: &CottageSpec, bld_pad: f64, walk_pad: f64) -> bool {
+    let (cy, sy) = (ct.yaw.cos(), ct.yaw.sin());
+    let (x_ext, z_min, z_max) = ct.local_bounds();
+    for ix in 0..=4 {
+        let lx = -x_ext + 2.0 * x_ext * (ix as f64 / 4.0);
+        for iz in 0..=4 {
+            let lz = z_min + (z_max - z_min) * (iz as f64 / 4.0);
+            let wx = ct.pos[0] + lx * cy - lz * sy;
+            let wz = ct.pos[1] + lx * sy + lz * cy;
+            if inside_existing_building_raw(wx, wz, bld_pad) || on_stair_walkway_raw(wx, wz, walk_pad) {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 /// True when `(x, z)` (scaled world metres) lies inside the Filbert Street
@@ -1731,17 +1917,18 @@ fn build_concrete_stair_run(
 // ---------------------------------------------------------------------------
 
 fn build_sansome_switchback(b: &mut Builder, std: &StairStandards, ground: &dyn Fn(f64, f64) -> f64, step_counter: &mut usize) {
-    // Terracotta paver entry forecourt meeting Sansome/Filbert sidewalk (photo ref 02)
-    let p_base = plan([1414.5, -2663.6]);
+    // Terracotta paver entry forecourt meeting Sansome/Filbert sidewalk (clear of 201 Filbert St)
+    let (raw_fc, fc_hx, fc_hz, fc_yaw) = SANSOME_FORECOURT_RAW;
+    let p_base = plan(raw_fc);
     let g_base = ground(p_base[0], p_base[1]);
     let brick_c = srgb_hex(0x9a6d59);
-    b.brick_landings.box_(p_base[0], p_base[1], g_base - 0.6, g_base + 0.08, 2.3, 3.1, 0.14, brick_c, ALL);
+    b.brick_landings.box_(p_base[0], p_base[1], g_base - 0.6, g_base + 0.08, fc_hx, fc_hz, fc_yaw, brick_c, ALL);
     push_walk_quad(
         &mut b.walk_faces,
-        [p_base[0] - 2.2, g_base + 0.08, p_base[1] - 3.0],
-        [p_base[0] + 2.2, g_base + 0.08, p_base[1] - 3.0],
-        [p_base[0] + 2.2, g_base + 0.08, p_base[1] + 3.0],
-        [p_base[0] - 2.2, g_base + 0.08, p_base[1] + 3.0],
+        [p_base[0] - (fc_hx - 0.1), g_base + 0.08, p_base[1] - (fc_hz - 0.1)],
+        [p_base[0] + (fc_hx - 0.1), g_base + 0.08, p_base[1] - (fc_hz - 0.1)],
+        [p_base[0] + (fc_hx - 0.1), g_base + 0.08, p_base[1] + (fc_hz - 0.1)],
+        [p_base[0] - (fc_hx - 0.1), g_base + 0.08, p_base[1] + (fc_hz - 0.1)],
     );
 
     // Painted cool-grey concrete stairwell switchback walls + double-bar steel pipe rails
@@ -1815,7 +2002,7 @@ fn build_sansome_switchback(b: &mut Builder, std: &StairStandards, ground: &dyn 
     }
 
     // Iconic weathered wooden SF utility / streetlamp pole beside lower concrete cliff stairs (photo ref 02)
-    let pole = plan([1405.5, -2661.5]);
+    let pole = plan(POLE_LOW_RAW);
     let gp = ground(pole[0], pole[1]);
     cylinder_seg(&mut b.trunks, [pole[0], gp - 1.2, pole[1]], [pole[0], gp + 10.5, pole[1]], 0.16, 0.11, 8, srgb_hex(0x5b4634));
     // Cobra-head bracket arm
@@ -1970,8 +2157,8 @@ fn emit_terracotta_pot(b: &mut Builder, x: f64, y: f64, z: f64, radius: f64, hei
 }
 
 fn build_hero_vignettes(b: &mut Builder, std: &StairStandards, ground: &dyn Fn(f64, f64) -> f64) {
-    // 1. Iconic "NAPIER LANE / 000 ->" enamel street sign on dark peeling post (photo ref 01)
-    let nap_sign = plan([1373.1, -2665.9]);
+    // 1. Iconic "NAPIER LANE / 000 ->" enamel street sign on dark peeling post (outside Napier boardwalk rail)
+    let nap_sign = plan(NAP_SIGN_RAW);
     let y_nap = ground(nap_sign[0], nap_sign[1]) + 0.35;
     cylinder_seg(&mut b.painted_steel, [nap_sign[0], y_nap - 1.2, nap_sign[1]], [nap_sign[0], y_nap + 2.55, nap_sign[1]], 0.045, 0.040, 8, srgb_hex(0x272d32));
     // White enamel rectangular street blade with navy blue border
@@ -1982,7 +2169,7 @@ fn build_hero_vignettes(b: &mut Builder, std: &StairStandards, ground: &dyn Fn(f
     b.cottage_woodwork.box_(nap_sign[0], nap_sign[1], y_nap + 2.49, y_nap + 2.59, 0.18, 0.018, 0.16, srgb_hex(0xeae7df), ALL);
 
     // 2. Hand-carved weathered wooden "DARRELL PLACE / NO EXIT" plaque on mossy crib wall (photo ref 11)
-    let dar_sign = plan([1331.4, -2660.5]);
+    let dar_sign = plan(DAR_SIGN_RAW);
     let y_dar = ground(dar_sign[0], dar_sign[1]) + 0.38;
     b.redwood_rails.box_(dar_sign[0], dar_sign[1], y_dar + 0.42, y_dar + 0.94, 0.36, 0.032, 1.48, srgb_hex(0x8e8677), ALL);
     // Dark carved letter-band relief bars across the wooden plaque
@@ -1991,7 +2178,7 @@ fn build_hero_vignettes(b: &mut Builder, std: &StairStandards, ground: &dyn Fn(f
     }
 
     // 3. Iconic Red San Francisco Fire-Alarm Call Box at Napier / Grace Marchant corner
-    let box_p = plan([1371.4, -2662.5]);
+    let box_p = plan(CALL_BOX_RAW);
     let y_box = ground(box_p[0], box_p[1]) + 0.30;
     let sf_red = srgb_hex(0xb32620);
     let iron_dark = srgb_hex(0x282c2f);
@@ -2014,16 +2201,10 @@ fn build_hero_vignettes(b: &mut Builder, std: &StairStandards, ground: &dyn Fn(f
 
     // 4. Historic Fluted Cast-Concrete SF Acorn Post-Top Streetlamps (photo ref 10)
     // Placed at Napier Landing, Grace Marchant / Montgomery Overlook, and Upper Filbert Garden.
-    let lamp_sites: &[[f64; 2]] = &[
-        [1376.0, -2662.6], // Napier Lane lower terrace
-        [1336.4, -2653.8], // Grace Marchant Garden dogleg overlook
-        [1315.4, -2645.2], // Montgomery & Filbert overlook (photo ref 10!)
-        [1262.0, -2641.8], // Upper 72-step Filbert Steps Garden mid-landing
-    ];
     let conc_lamp = srgb_hex(0xa8aaa6);
     let bronze_trim = srgb_hex(0x3a3d38);
     let warm_globe = srgb_hex(0xf4ecd8);
-    for &raw_lp in lamp_sites {
+    for &raw_lp in LAMP_SITES_RAW {
         let lp = plan(raw_lp);
         let gy = ground(lp[0], lp[1]) + 0.20;
         // Square cast-concrete plinth + fluted tapered octagonal shaft + bronze fitter + frosted acorn globe
@@ -2064,7 +2245,7 @@ fn build_hero_vignettes(b: &mut Builder, std: &StairStandards, ground: &dyn Fn(f
     }
 
     // 5. Weathered Redwood Park Bench & Running-Bond Red Brick Garden Path in Grace Marchant Garden (photo ref 09)
-    let bench_p = plan([1336.1, -2655.4]);
+    let bench_p = plan(BENCH_RAW);
     let y_bench = ground(bench_p[0], bench_p[1]) + 0.35;
     let bench_yaw = 1.42; // facing east toward the Bay & Grace Marchant Garden
     // Brick alcove pad beneath the bench
@@ -2079,14 +2260,7 @@ fn build_hero_vignettes(b: &mut Builder, std: &StairStandards, ground: &dyn Fn(f
     emit_redwood_bench(b, bench_p[0], y_bench, bench_p[1], bench_yaw);
 
     // Running-bond red brick garden path curving into Grace Marchant Garden (photo ref 09)
-    let brick_path: &[[f64; 2]] = &[
-        [1358.2, -2661.4],
-        [1355.5, -2657.6],
-        [1349.0, -2655.8],
-        [1342.0, -2654.4],
-        [1336.1, -2655.4],
-    ];
-    for seg in brick_path.windows(2) {
+    for seg in BRICK_PATH_RAW.windows(2) {
         let a = plan(seg[0]);
         let c = plan(seg[1]);
         let ya = ground(a[0], a[1]) + 0.16;
@@ -2096,7 +2270,7 @@ fn build_hero_vignettes(b: &mut Builder, std: &StairStandards, ground: &dyn Fn(f
     }
 
     // 6. Weathered Limestone Grace Marchant Garden Sculpture on Stone Plinth (photo ref 05)
-    let sc_p = plan([1346.8, -2656.8]);
+    let sc_p = plan(SCULPTURE_RAW);
     let y_sc = ground(sc_p[0], sc_p[1]);
     let stone_pale = srgb_hex(0xc9c0b2);
     b.stone_walls.box_(sc_p[0], sc_p[1], y_sc - 1.0, y_sc + 0.55, 0.42, 0.42, 0.3, srgb_hex(0x837e76), ALL);
@@ -2111,8 +2285,8 @@ fn build_hero_vignettes(b: &mut Builder, std: &StairStandards, ground: &dyn Fn(f
     ];
     b.terracotta.lathe(sc_p[0], sc_p[1], &fig_prof, 9, stone_pale, None, None);
 
-    // 7. Galvanized Rural Mailboxes on grounded timber posts beside wooden handrails (photo ref 02 & 05: #224!)
-    for &(raw_mp, yaw) in &[([1366.8, -2665.1], 0.16), ([1353.0, -2661.1], 0.16), ([1341.2, -2661.5], 0.16)] {
+    // 7. Galvanized Rural Mailboxes on grounded timber posts outside wooden handrails (photo ref 02 & 05: #224!)
+    for &(raw_mp, yaw) in MAILBOX_SITES_RAW {
         let mp = plan(raw_mp);
         let g_mp = ground(mp[0], mp[1]);
         let gy = g_mp + 0.35 + std.guard_height;
@@ -2131,8 +2305,8 @@ fn build_hero_vignettes(b: &mut Builder, std: &StairStandards, ground: &dyn Fn(f
     build_cottage_frontages(b, std, ground);
 
     // 9. Wooden Utility Pole & Overhead Lines mid-climb (photo ref 07)
-    let up1 = plan([1359.0, -2666.8]);
-    let up2 = plan([1329.5, -2662.2]);
+    let up1 = plan(UTILITY_POLES_RAW[0]);
+    let up2 = plan(UTILITY_POLES_RAW[1]);
     let gy1 = ground(up1[0], up1[1]);
     let gy2 = ground(up2[0], up2[1]);
     for &(p, gy) in &[(up1, gy1), (up2, gy2)] {
@@ -2175,96 +2349,13 @@ fn emit_redwood_bench(b: &mut Builder, cx: f64, y: f64, cz: f64, yaw: f64) {
 /// painted clapboard & cedar-shingle facades, white porch balusters, and garden
 /// fences bordering the wooden Filbert Steps (matching photos 02, 04, 05, 07).
 fn build_cottage_frontages(b: &mut Builder, std: &StairStandards, ground: &dyn Fn(f64, f64) -> f64) {
-    struct CottageSpec {
-        pos: [f64; 2],
-        yaw: f64,
-        half_w: f64,
-        half_d: f64,
-        wall_h: f64,
-        siding: u32,
-        trim: u32,
-        shingle_body: bool,
-        has_porch: bool,
-        has_gatehood: bool,
-    }
-
-    // Carefully positioned along the garden borders of Filbert Steps, verified clear of
-    // both the stair corridor and existing kit building footprints.
-    let cottages: &[CottageSpec] = &[
-        // Cottage #224-inspired oxblood/barn-red horizontal clapboard cottage w/ white trim & porch (photo 02 & 05)
-        CottageSpec {
-            pos: [1365.2, -2668.4],
-            yaw: 0.14,
-            half_w: 3.1,
-            half_d: 1.65,
-            wall_h: 5.2,
-            siding: 0x7c2c26, // authentic deep oxblood barn-red clapboard
-            trim: 0xedeae2,
-            shingle_body: false,
-            has_porch: true,
-            has_gatehood: false,
-        },
-        // Natural weathered cedar-shingle Telegraph Hill garden cottage flanking south garden edge
-        CottageSpec {
-            pos: [1365.6, -2656.5],
-            yaw: -3.00,
-            half_w: 2.9,
-            half_d: 1.8,
-            wall_h: 4.8,
-            siding: 0x7a6552,
-            trim: 0xe6e1d5,
-            shingle_body: true,
-            has_porch: true,
-            has_gatehood: true,
-        },
-        // Cottage #230-inspired pale sage-white clapboard cottage w/ pitched shingle entry gatehood (photo 04 & 07)
-        CottageSpec {
-            pos: [1345.2, -2665.2],
-            yaw: 0.14,
-            half_w: 3.0,
-            half_d: 1.45,
-            wall_h: 4.6,
-            siding: 0xcfd4cc, // soft coastal sage-white clapboard
-            trim: 0xf0eee8,
-            shingle_body: false,
-            has_porch: true,
-            has_gatehood: true,
-        },
-        // Warm ochre-yellow clapboard cottage w/ crisp white window trim overlooking Grace Marchant Garden (field notes #11)
-        CottageSpec {
-            pos: [1327.0, -2654.0],
-            yaw: -2.98,
-            half_w: 2.7,
-            half_d: 1.5,
-            wall_h: 4.9,
-            siding: 0xc9a857, // warm California butter-ochre clapboard
-            trim: 0xf1eee6,
-            shingle_body: false,
-            has_porch: true,
-            has_gatehood: false,
-        },
-        // Weathered grey-green shingle cottage flanking upper Napier Lane boardwalk
-        CottageSpec {
-            pos: [1366.2, -2679.2],
-            yaw: -1.42,
-            half_w: 2.8,
-            half_d: 1.4,
-            wall_h: 4.5,
-            siding: 0x6f7a6c, // weathered grey-green shingle
-            trim: 0xe8e4da,
-            shingle_body: true,
-            has_porch: false,
-            has_gatehood: true,
-        },
-    ];
-
     let roof_shingle = srgb_hex(0x6b5c4d);
     let door_col = srgb_hex(0x28392e);
     let glass_col = srgb_hex(0x22303c);
     let plinth_col = srgb_hex(0x88847c);
 
-    for ct in cottages {
-        if inside_existing_building_raw(ct.pos[0], ct.pos[1], 0.1) || on_stair_walkway_raw(ct.pos[0], ct.pos[1], 1.1) {
+    for ct in COTTAGE_SPECS {
+        if !cottage_footprint_clear_raw(ct, 0.15, 1.15) {
             continue;
         }
         let c_pt = plan(ct.pos);
@@ -2358,7 +2449,7 @@ fn build_cottage_frontages(b: &mut Builder, std: &StairStandards, ground: &dyn F
         // Wooden porch deck & white vertical balusters (photo ref 04 & 05)
         if ct.has_porch {
             let pz0 = ct.half_d;
-            let pz1 = ct.half_d + 1.15;
+            let pz1 = ct.half_d + ct.porch_depth();
             let py = floor_y + 0.32;
             up_quad(
                 &mut b.timber_stairs,
@@ -2391,7 +2482,7 @@ fn build_cottage_frontages(b: &mut Builder, std: &StairStandards, ground: &dyn F
 
         // Iconic pitched shingled entry gatehood with diagonal knee braces (photo ref 07: #230!)
         if ct.has_gatehood {
-            let gz = ct.half_d + 1.35;
+            let gz = ct.gatehood_z();
             let gp_c = world_p(0.0, 0.0, gz);
             let g_gate = ground(gp_c[0], gp_c[2]);
             let gy_base = g_gate.max(floor_y - 0.65);
@@ -2410,8 +2501,8 @@ fn build_cottage_frontages(b: &mut Builder, std: &StairStandards, ground: &dyn F
                     &mut b.cottage_shingle,
                     world_p(-gw - 0.25, gy_base + gh + 0.48, gz),
                     world_p(gw + 0.25, gy_base + gh + 0.48, gz),
-                    world_p(gw + 0.25, gy_base + gh - 0.05, gz + side * 0.68),
-                    world_p(-gw - 0.25, gy_base + gh - 0.05, gz + side * 0.68),
+                    world_p(gw + 0.25, gy_base + gh - 0.05, gz + side * 0.52),
+                    world_p(-gw - 0.25, gy_base + gh - 0.05, gz + side * 0.52),
                     roof_shingle,
                 );
             }
@@ -2423,15 +2514,7 @@ fn build_cottage_frontages(b: &mut Builder, std: &StairStandards, ground: &dyn F
 
     // Terraced stone & timber retaining walls + wooden picket garden fences bordering
     // the north & south flanks of the wooden steps and upper garden!
-    let fences: &[([f64; 2], [f64; 2], bool)] = &[
-        ([1377.2, -2662.2], [1361.0, -2660.2], true),  // South border below Grace Marchant Garden
-        ([1357.5, -2660.2], [1338.0, -2656.8], false), // South Grace Marchant Garden timber terrace edge
-        ([1371.0, -2667.4], [1348.5, -2664.8], true),  // North border along cottages
-        ([1342.5, -2663.6], [1335.2, -2661.8], false), // North border approaching Darrell Place
-        ([1280.5, -2643.8], [1252.0, -2640.5], true),  // Upper Filbert Steps Garden north terrace wall
-        ([1280.5, -2650.8], [1250.0, -2647.8], false), // Upper Filbert Steps Garden south ivy retaining wall
-    ];
-    for &(r0, r1, with_fence) in fences {
+    for &(r0, r1, with_fence) in FENCE_SPECS {
         let a = plan(r0);
         let c = plan(r1);
         let len = dist2(a, c);
@@ -2872,7 +2955,10 @@ fn build_garden_flora(b: &mut Builder, ground: &dyn Fn(f64, f64) -> f64) {
         ([1220.0, -2632.0], 8.8, 3.3, [0.1, -0.70], 0x2a5224, None, false),
     ];
     for (i, &(raw_p, h, r, lean, lhex, bhex, cyp)) in trees.iter().enumerate() {
-        if inside_existing_building_raw(raw_p[0], raw_p[1], 0.4) || on_stair_walkway_raw(raw_p[0], raw_p[1], 1.35) {
+        if inside_existing_building_raw(raw_p[0], raw_p[1], 0.4)
+            || inside_filbert_cottage_raw(raw_p[0], raw_p[1], 0.4)
+            || on_stair_walkway_raw(raw_p[0], raw_p[1], 1.35)
+        {
             continue;
         }
         let p = plan(raw_p);
@@ -2888,7 +2974,10 @@ fn build_garden_flora(b: &mut Builder, ground: &dyn Fn(f64, f64) -> f64) {
         ([1272.2, -2648.4], [0.0, 0.85], 0xf0ead6),  // white Brugmansia flanking upper concrete stairs
     ];
     for (i, &(raw_p, lean, hex)) in trumpets.iter().enumerate() {
-        if inside_existing_building_raw(raw_p[0], raw_p[1], 0.2) || on_stair_walkway_raw(raw_p[0], raw_p[1], 1.15) {
+        if inside_existing_building_raw(raw_p[0], raw_p[1], 0.2)
+            || inside_filbert_cottage_raw(raw_p[0], raw_p[1], 0.25)
+            || on_stair_walkway_raw(raw_p[0], raw_p[1], 1.15)
+        {
             continue;
         }
         let p = plan(raw_p);
@@ -2935,6 +3024,7 @@ fn build_garden_flora(b: &mut Builder, ground: &dyn Fn(f64, f64) -> f64) {
                     let off = base_off + 1.8 * hash_u(plant_id as i64, 1, 223);
                     let raw_p = [base_c[0] + right[0] * off * side, base_c[1] + right[1] * off * side];
                     if inside_existing_building_raw(raw_p[0], raw_p[1], 0.35)
+                        || inside_filbert_cottage_raw(raw_p[0], raw_p[1], 0.35)
                         || on_stair_walkway_raw(raw_p[0], raw_p[1], 1.25)
                     {
                         continue;
@@ -3750,6 +3840,134 @@ mod tests {
                 (prev_end_y - next_start_y).abs() < 0.05,
                 "vertical discontinuity between consecutive concrete flight/landing quads: {prev_end_y:.3} -> {next_start_y:.3}"
             );
+        }
+    }
+
+    #[test]
+    fn cottages_hero_props_forecourt_and_fences_have_zero_spatial_collisions() {
+        let stair_runs: &[(&str, &[[f64; 2]], f64)] = &[
+            ("LOWER_SWITCHBACK_A", LOWER_SWITCHBACK_A, 0.90),
+            ("LOWER_SWITCHBACK_TURN", LOWER_SWITCHBACK_TURN, 0.90),
+            ("LOWER_SWITCHBACK_B", LOWER_SWITCHBACK_B, 0.90),
+            ("LOWER_CONCRETE_PTS", LOWER_CONCRETE_PTS, 1.15),
+            ("WOODEN_MAIN_LOWER", WOODEN_MAIN_LOWER, 1.05),
+            ("WOODEN_GARDEN_DOGLEG", WOODEN_GARDEN_DOGLEG, 1.15),
+            ("WOODEN_MAIN_UPPER", WOODEN_MAIN_UPPER, 1.05),
+            ("MONTGOMERY_EAST_STEPS", MONTGOMERY_EAST_STEPS, 1.15),
+            ("NAPIER_LANE_PTS", NAPIER_LANE_PTS, 0.92),
+            ("DARRELL_PLACE_PTS", DARRELL_PLACE_PTS, 0.94),
+            ("MONTGOMERY_WEST_NORTH", MONTGOMERY_WEST_NORTH, 1.05),
+            ("MONTGOMERY_WEST_SOUTH", MONTGOMERY_WEST_SOUTH, 1.05),
+            ("UPPER_CONCRETE_72_PTS", UPPER_CONCRETE_72_PTS, 1.30),
+            ("UPPER_GARDEN_WALK_PTS", UPPER_GARDEN_WALK_PTS, 1.15),
+            ("BRICK_PATH_RAW", BRICK_PATH_RAW, 0.65),
+        ];
+
+        // 1. Every cottage spec must be emitted (non-dead) and its entire oriented envelope
+        //    (body + eaves + porch + gatehood + overhang) must clear all existing buildings,
+        //    all stair/boardwalk walkways, the brick garden path, and every other cottage.
+        for (idx, ct) in COTTAGE_SPECS.iter().enumerate() {
+            assert!(
+                cottage_footprint_clear_raw(ct, 0.15, 1.15),
+                "cottage #{idx} at {:?} failed runtime clearance guard (would be skipped)",
+                ct.pos
+            );
+            let (cy, sy) = (ct.yaw.cos(), ct.yaw.sin());
+            let (x_ext, z_min, z_max) = ct.local_bounds();
+            for ix in 0..=8 {
+                let lx = -x_ext + 2.0 * x_ext * (ix as f64 / 8.0);
+                for iz in 0..=8 {
+                    let lz = z_min + (z_max - z_min) * (iz as f64 / 8.0);
+                    let wx = ct.pos[0] + lx * cy - lz * sy;
+                    let wz = ct.pos[1] + lx * sy + lz * cy;
+                    assert!(
+                        !inside_existing_building_raw(wx, wz, 0.25),
+                        "cottage #{idx} footprint point ({wx:.2}, {wz:.2}) overlaps an existing building"
+                    );
+                    for &(run_name, pts, hw) in stair_runs {
+                        let d = poly_dist([wx, wz], pts);
+                        assert!(
+                            d >= hw + 0.25,
+                            "cottage #{idx} footprint point ({wx:.2}, {wz:.2}) clips {run_name} (dist={d:.2} < {:.2})",
+                            hw + 0.25
+                        );
+                    }
+                    for (j, other) in COTTAGE_SPECS.iter().enumerate() {
+                        if j != idx {
+                            assert!(
+                                !point_inside_cottage_raw(wx, wz, other, 0.20),
+                                "cottage #{idx} overlaps cottage #{j} at ({wx:.2}, {wz:.2})"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Every hero prop must clear all existing buildings and all stair/boardwalk centerlines.
+        let mut props: Vec<(&str, [f64; 2], f64)> = vec![
+            ("nap_sign", NAP_SIGN_RAW, 0.45),
+            ("dar_sign", DAR_SIGN_RAW, 0.36),
+            ("call_box", CALL_BOX_RAW, 0.20),
+            ("bench", BENCH_RAW, 0.55),
+            ("sculpture", SCULPTURE_RAW, 0.45),
+            ("pole_low", POLE_LOW_RAW, 0.20),
+            ("utility_pole_1", UTILITY_POLES_RAW[0], 0.20),
+            ("utility_pole_2", UTILITY_POLES_RAW[1], 0.20),
+        ];
+        for (i, &lp) in LAMP_SITES_RAW.iter().enumerate() {
+            props.push((if i == 2 { "lamp2_mont" } else { "lamp" }, lp, 0.25));
+        }
+        for &(mp, _) in MAILBOX_SITES_RAW {
+            props.push(("mailbox", mp, 0.25));
+        }
+        for (label, p, rad) in props {
+            assert!(
+                !inside_existing_building_raw(p[0], p[1], rad),
+                "hero prop {label} at {p:?} overlaps an existing building (pad={rad})"
+            );
+            for &(run_name, pts, hw) in stair_runs {
+                if run_name == "BRICK_PATH_RAW" && label == "bench" {
+                    continue; // bench alcove terminates the Grace Marchant brick path by design
+                }
+                let d = poly_dist(p, pts);
+                assert!(
+                    d >= hw + rad,
+                    "hero prop {label} at {p:?} clips {run_name} (dist={d:.2} < {:.2})",
+                    hw + rad
+                );
+            }
+        }
+
+        // 3. Sansome forecourt box corners must stay clear of 201 Filbert St & all existing buildings.
+        let (fc_c, fc_hx, fc_hz, fc_yaw) = SANSOME_FORECOURT_RAW;
+        let (cc, ss) = (fc_yaw.cos(), fc_yaw.sin());
+        for &lx in &[-fc_hx, fc_hx] {
+            for &lz in &[-fc_hz, fc_hz] {
+                let wx = fc_c[0] + lx * cc - lz * ss;
+                let wz = fc_c[1] + lx * ss + lz * cc;
+                assert!(
+                    !inside_existing_building_raw(wx, wz, 0.20),
+                    "Sansome forecourt corner ({wx:.2}, {wz:.2}) overlaps an existing building"
+                );
+            }
+        }
+
+        // 4. Every fence/retaining-wall segment must clear buildings, stairways, brick path, and cottages.
+        for (fi, &(a, b, _)) in FENCE_SPECS.iter().enumerate() {
+            for k in 0..=10 {
+                let p = lerp2(a, b, k as f64 / 10.0);
+                assert!(!inside_existing_building_raw(p[0], p[1], 0.25), "fence #{fi} overlaps existing building at {p:?}");
+                assert!(!inside_filbert_cottage_raw(p[0], p[1], 0.15), "fence #{fi} overlaps cottage at {p:?}");
+                for &(run_name, pts, hw) in stair_runs {
+                    let d = poly_dist(p, pts);
+                    assert!(
+                        d >= hw + 0.15,
+                        "fence #{fi} clips {run_name} at {p:?} (dist={d:.2} < {:.2})",
+                        hw + 0.15
+                    );
+                }
+            }
         }
     }
 }
