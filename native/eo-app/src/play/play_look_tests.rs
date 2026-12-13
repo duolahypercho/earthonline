@@ -462,6 +462,11 @@ fn play_look_draws_the_sky_tracks_features() {
     assert_eq!(g_no_cg.corridor_grass, Some(false));
     let (_, g_re_cg) = play(&["--no-corridor-grass", "--corridor-grass"]);
     assert_eq!(g_re_cg.corridor_grass, Some(true));
+    assert_eq!(g_on.vlog_street_assets, Some(true));
+    let (_, g_no_vlog) = play(&["--no-vlog-street-assets"]);
+    assert_eq!(g_no_vlog.vlog_street_assets, Some(false));
+    let (_, g_re_vlog) = play(&["--no-vlog-street-assets", "--vlog-street-assets"]);
+    assert_eq!(g_re_vlog.vlog_street_assets, Some(true));
     assert!(plain.play_globals.is_none());
 }
 

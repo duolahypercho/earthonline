@@ -1636,6 +1636,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             s if eo_render::lawn_blades::sward::LAWN_PHOTOREAL_SWITCHES.contains(&s) => {} // read by its crate (`--lawn-photoreal`; play look sets it via PlayGlobals)
             s if eo_render::props_lib2::FOLIAGE_PHOTOREAL_SWITCHES.contains(&s) => {} // read by its crate (`--foliage-photoreal`; play look sets it via PlayGlobals)
             s if eo_landmarks::ground_cover::CORRIDOR_GRASS_SWITCHES.contains(&s) => {} // read by its crate (`--corridor-grass`; play look sets it via PlayGlobals)
+            s if eo_props::vlog_street_props::SWITCHES.contains(&s) => {} // read by its crate (`--vlog-street-assets`; play look sets it via PlayGlobals)
             s if eo_render::optics_pbr::SWITCHES.contains(&s) => {} // read by its crate (`--optics-pbr`; play look sets it via PlayGlobals)
             s if crate::ROAD_REVIEW_SWITCHES.contains(&s) => {}
             s if eo_landmarks::suspension::AGING_SWITCHES.contains(&s) => {} // read by its crate (the Golden Gate's aging)
@@ -2036,6 +2037,7 @@ Display, world, capture, streaming & hardware:\n\
     eo_render::lawn_blades::sward::set_lawn_photoreal_from_args(raw);
     eo_render::props_lib2::set_foliage_photoreal(eo_render::props_lib2::foliage_photoreal_in_args(raw));
     eo_landmarks::ground_cover::set_corridor_grass_from_args(raw);
+    eo_props::vlog_street_props::set_from_args(raw);
     eo_render::optics_pbr::set_from_args(raw);
     // (`--hybrid-rooms`) Tier A instanced 3D rooms & near-rung kit glass partition.
     eo_render::hybrid_rooms::set_enabled(a.look.hybrid_rooms);

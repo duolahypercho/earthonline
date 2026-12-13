@@ -156,6 +156,7 @@ pub struct PlayGlobals {
     lawn_photoreal: Option<bool>,
     foliage_photoreal: Option<bool>,
     corridor_grass: Option<bool>,
+    vlog_street_assets: Option<bool>,
     car_density: Option<bool>,
     car_panels: Option<bool>,
     traffic_street_plan: Option<bool>,
@@ -228,6 +229,9 @@ impl PlayGlobals {
     pub(crate) fn corridor_grass(&self) -> Option<bool> {
         self.corridor_grass
     }
+    pub(crate) fn vlog_street_assets(&self) -> Option<bool> {
+        self.vlog_street_assets
+    }
 }
 
 impl PlayGlobals {
@@ -285,6 +289,7 @@ impl PlayGlobals {
         if let Some(v) = self.lawn_photoreal { eo_render::lawn_blades::sward::set_lawn_photoreal(v); }
         if let Some(v) = self.foliage_photoreal { eo_render::props_lib2::set_foliage_photoreal(v); }
         if let Some(v) = self.corridor_grass { eo_landmarks::ground_cover::set_corridor_grass(v); }
+        if let Some(v) = self.vlog_street_assets { eo_props::vlog_street_props::set_enabled(v); }
         if let Some(v) = self.car_density { crate::agents::set_car_density(v); }
         if let Some(v) = self.car_panels { eo_render::agents::set_car_panels(v); }
         if let Some(v) = self.traffic_street_plan { crate::agents::set_traffic_street_plan(v); }
@@ -344,6 +349,7 @@ pub fn intercept(process_start: Instant) -> Option<Result<()>> {
         eo_render::lawn_blades::sward::set_lawn_photoreal_from_args(&raw);
         eo_render::props_lib2::set_foliage_photoreal(eo_render::props_lib2::foliage_photoreal_in_args(&raw));
         eo_landmarks::ground_cover::set_corridor_grass_from_args(&raw);
+        eo_props::vlog_street_props::set_from_args(&raw);
         globals.apply();
         if settings_apply {
             if let Some(p) = eo_ui::settings::default_path() {
@@ -1143,6 +1149,8 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--no-foliage-photoreal" => g.foliage_photoreal = Some(false),
             "--corridor-grass" => g.corridor_grass = Some(true),
             "--no-corridor-grass" => g.corridor_grass = Some(false),
+            "--vlog-street-assets" => g.vlog_street_assets = Some(true),
+            "--no-vlog-street-assets" => g.vlog_street_assets = Some(false),
             "--optics-pbr" => g.optics_pbr = Some(true),
             "--no-optics-pbr" => g.optics_pbr = Some(false),
             "--lawn-pattern" => a.look.nature |= eo_render::look::NATURE_LAWN_PATTERN,
@@ -1778,6 +1786,8 @@ fn play_look_defaults_with(
     g.foliage_photoreal = Some(query("--foliage-photoreal", "--no-foliage-photoreal", None));
     // (`--corridor-grass`) photorealistic corridor hillside grass blades, Market St open-parcel ground cover & Filbert/Embarcadero understory
     g.corridor_grass = Some(query("--corridor-grass", "--no-corridor-grass", None));
+    // (`--vlog-street-assets`) citywide SF street-vlog 4K hero props & maximized shipped street-prop reuse
+    g.vlog_street_assets = Some(query("--vlog-street-assets", "--no-vlog-street-assets", None));
     // (`--optics-pbr`, `--aged-signs`) remain opt-in until reviewed under the visual gate (AGENTS.md).
     // V8. The street's ground plants (eo-props `ground_plants`; the owner's word of 2026-11-29:
     // default in the game): every part on, each `--no-<part>` turning its part off and

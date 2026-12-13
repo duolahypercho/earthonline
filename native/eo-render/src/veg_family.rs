@@ -24,8 +24,8 @@ use crate::props_lib2::ground_plant_models::GROUND_PLANT_BASE;
 use crate::props_lib2::vegetation_models as vm;
 use crate::props_lib2::{
     BEDDING_BASE, BOAT_BASE, CHAIN_LINK_BASE, CUT_TURF, EMBARCADERO_TREE_GRATE, FERRY_CAFE_PATIO, GRANT_LAMP, HUMMINGBIRD, LAMP_EMBARCADERO, MALLARD_BASE, MONKEYFLOWER_BASE, OH_BASE,
-    SIGN_MODEL_BASE, SIGNAL_LAMP_BASE, SIGNAL_POLE_BASE, SWITCHBACK_PLANT_BASE, TEA_TREE_BASE, TREE_BASE, VERGE_LIFE_BASE, WALL_METER_RECESSED,
-    WORN_TURF_BASE, YARD_BACK_BASE, YARD_FENCE, YARD_ITEM_BASE,
+    RECOLOGY_CART_CLUSTER, SF_AWSS_HYDRANT, SF_BIGBELLY_BIN, SF_CAFE_PARKLET, SF_GAMEWELL_BOX, SF_KIOSK_JCDECAUX, SIGN_MODEL_BASE, SIGNAL_LAMP_BASE, SIGNAL_POLE_BASE,
+    SWITCHBACK_PLANT_BASE, TEA_TREE_BASE, TREE_BASE, VERGE_LIFE_BASE, WALL_METER_RECESSED, WORN_TURF_BASE, YARD_BACK_BASE, YARD_FENCE, YARD_ITEM_BASE,
 };
 use eo_landmarks::flora;
 use eo_landmarks::park_verge_life::Form;
@@ -221,6 +221,12 @@ pub const ROWS: &[Row] = &[
     one(LAMP_EMBARCADERO, None, "the Embarcadero streetlamp"),
     one(FERRY_CAFE_PATIO, None, "the Ferry Building cafe patio"),
     one(EMBARCADERO_TREE_GRATE, None, "the Embarcadero tree grate"),
+    one(RECOLOGY_CART_CLUSTER, None, "the SF residential Recology 3-bin wheeled cart cluster"),
+    one(SF_GAMEWELL_BOX, None, "the SF red cast-iron Gamewell fire-alarm call box"),
+    one(SF_KIOSK_JCDECAUX, None, "the SF hunter-green domed JCDecaux street kiosk"),
+    one(SF_CAFE_PARKLET, None, "the SF Shared Spaces redwood cafe parklet"),
+    one(SF_AWSS_HYDRANT, None, "the SF high-pressure white AWSS fire hydrant"),
+    one(SF_BIGBELLY_BIN, None, "the SF Bigbelly solar compactor trash/recycling duo"),
     one(YARD_FENCE, None, "the rear-yard fence"),
     row(YARD_ITEM_BASE, YARD_BACK_BASE, None, "the rear yards' objects: carts, patio sets, grills, pots, raised beds, sheds"),
     row(YARD_BACK_BASE, GROUND_PLANT_BASE, None, "the backs of the yards' houses"),
