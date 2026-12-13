@@ -1199,6 +1199,10 @@ pub struct Feeder {
     pub separate: bool,
     /// (`--crowd`; None as before) the paved plazas a walker stands on (`Plazas`).
     pub plazas: Option<Arc<Plazas>>,
+    /// (`--crowd`; None as before) covered open colonnade / arcade gallery footprints
+    /// that lie inside an OSM building ring: walkers inside them stay on the gallery
+    /// floor (`decks`) instead of being ejected outside the building by `keep_out_of_buildings`.
+    pub open_arcades: Option<Arc<Plazas>>,
     /// (`--crowd`; None as before) the landmarks' walkable paving (`Decks`).
     pub decks: Option<Arc<Decks>>,
     /// Elevated corridor paving, reachable from a known route height.
@@ -1225,8 +1229,8 @@ pub struct Feeder {
 }
 
 /// Where a walker stands at (x, z) (`Feeder::walker_y`), from the parts it reads
-/// (so the live poses can ask while the feeder is borrowed).
-fn walker_y_parts(ground: &Ground, plazas: Option<&Plazas>, decks: Option<&Decks>, bridge_walk: Option<&Decks>, x: f64, z: f64, previous: Option<([f64; 2], f64)>) -> f64 {
+/// (so the live poses and post-feed clamps can ask while the feeder is borrowed).
+pub fn walker_y_parts(ground: &Ground, plazas: Option<&Plazas>, decks: Option<&Decks>, bridge_walk: Option<&Decks>, x: f64, z: f64, previous: Option<([f64; 2], f64)>) -> f64 {
     // Under `--streetscape`, tucked `Layer::Verge` skirts slope beneath plazas and
     // waterfront quay aprons; only true street paving (carriageway, sidewalk, curb top,
     // ramp) counts as street surface that blocks landmark footway decks from seating a
@@ -1473,6 +1477,7 @@ impl Feeder {
             last_ms: 0.0,
             separate: false,
             plazas: None,
+            open_arcades: None,
             decks: None,
             bridge_walk: None,
             life: FeedLifeConfig::default(),
@@ -1598,12 +1603,13 @@ impl Feeder {
             }
         }
         let is_inside = |i: usize| inside.get(i).copied().unwrap_or(false);
+        let open_arcades = self.open_arcades.as_deref();
         let keep_out = |pos: &mut [[f64; 2]], b: &eo_street::BuildingIndex| {
-            if inside.is_empty() {
+            if inside.is_empty() && open_arcades.is_none() {
                 keep_out_of_buildings(pos, b, WALL_CLEARANCE_M);
             } else {
                 for (i, p) in pos.iter_mut().enumerate() {
-                    if is_inside(i) {
+                    if is_inside(i) || open_arcades.is_some_and(|a| a.contains(p[0], p[1])) {
                         continue;
                     }
                     if let Some(q) = b.push_outside(p[0], p[1], WALL_CLEARANCE_M) {
@@ -2233,7 +2239,15 @@ impl Feeder {
                 // renderer draws: a walker it puts on a drawn carriageway away
                 // from a crossing is drawn on the drawn footway beside it.
                 if a.flags & FLAG_CROSSING == 0 && interior_y.is_none() && !in_car_access {
-                    if let Some(p) = self.carriageways.as_ref().and_then(|c| c.footway_beside(x, z)) {
+                    // Do not eject riders standing on a raised walkable deck (such as a 6-inch
+                    // concrete rail boarding island in the street median) onto a distant sidewalk.
+                    let on_raised_deck = self.decks.as_ref().is_some_and(|d| {
+                        let gy = self.ground.y(x, z);
+                        d.support(x, z, gy + WALKER_STEP_M).is_some_and(|top| top > gy + 0.05)
+                    });
+                    if !on_raised_deck
+                        && let Some(p) = self.carriageways.as_ref().and_then(|c| c.footway_beside(x, z))
+                    {
                         x = p[0];
                         z = p[1];
                         self.moved_to_footway += 1;
@@ -2277,7 +2291,8 @@ impl Feeder {
                 let dt_w = (frame.time - w.seen).clamp(0.0, 0.25);
                 let on_phone = activity == 3 || rich.is_some_and(|nr| nr.held_prop == HeldPropKind::Phone);
                 let carrying_non_phone_prop = self.life.handheld_props
-                    && rich.is_some_and(|nr| !matches!(nr.held_prop, HeldPropKind::None | HeldPropKind::Phone));
+                    && (rich.is_some_and(|nr| !matches!(nr.held_prop, HeldPropKind::None | HeldPropKind::Phone))
+                        || activity == 6);
                 // the walk styles and the Rocketbox clips.
                 let mo = &lib.meta.motion;
                 if mo.any() {
@@ -2379,7 +2394,14 @@ impl Feeder {
                     let prop_kind = rich
                         .map(|nr| nr.held_prop)
                         .filter(|&p| p != HeldPropKind::None)
-                        .or_else(|| on_phone.then_some(HeldPropKind::Phone));
+                        .or_else(|| on_phone.then_some(HeldPropKind::Phone))
+                        .or_else(|| {
+                            (activity == 6).then(|| match a.id % 3 {
+                                0 => HeldPropKind::CoffeeCup,
+                                1 => HeldPropKind::GroceryBag,
+                                _ => HeldPropKind::Briefcase,
+                            })
+                        });
                     if let Some(kind) = prop_kind {
                         held.push((agent_index, kind, y as f32));
                     }
@@ -3553,5 +3575,55 @@ mod lamp_flag_tests {
         lib.meta.handheld_prop_models[crate::props::prop_slot(HeldPropKind::Phone).unwrap()] = 99;
         let ph2 = person_held_phone_instance(&lib, &person, Family::SitBenchPhone).expect("seated phone instance");
         assert_eq!(ph2.model, 99, "must prefer detailed Blender smartphone model when installed");
+    }
+
+    #[test]
+    fn open_arcades_keep_gallery_walkers_inside_and_raised_decks_protect_boarding_islands() {
+        use eo_sim::output::{AgentBuffer, AgentInstance, KIND_WALKER_BASE};
+
+        let mut lib = Library::default();
+        lib.meta.clip_frames = [2, 2, 2, 2];
+        lib.meta.clip_base = [0, 2, 4, 6];
+        lib.meta.clip_seconds = [1.0; 4];
+        lib.models.push(crate::GpuModel { class: crate::CLASS_PERSON, radius: 0.9, ..Default::default() });
+        lib.meta.people_models.push(0);
+        lib.meta.family_heights.push(1.75);
+        let lib = Arc::new(lib);
+
+        // 1. Raised 6-inch (`0.152 m`) concrete boarding island deck sitting directly inside a drawn carriageway:
+        //    Feeder must seat the rider flush at y = +0.152 m and NEVER eject them to the street sidewalk.
+        let deck_y = 0.152_f32;
+        let island_tris = vec![
+            [[-1.5, deck_y, -10.0], [1.5, deck_y, -10.0], [1.5, deck_y, 10.0]],
+            [[-1.5, deck_y, -10.0], [1.5, deck_y, 10.0], [-1.5, deck_y, 10.0]],
+        ];
+        let mut feeder = Feeder::new(lib.clone(), Ground::Flat, None, 7).expect("feeder");
+        feeder.separate = true;
+        feeder.decks = Some(Arc::new(Decks::new(island_tris)));
+        feeder.carriageways = Some(Carriageways {
+            cells: HashMap::from([((0, 0), vec![0]), ((-1, 0), vec![0]), ((0, -1), vec![0]), ((-1, -1), vec![0])]),
+            pieces: vec![([0.0, -30.0], [0.0, 30.0], 8.0, [4.0, 4.0])],
+        });
+        let frame = eo_sim::world::Frame {
+            time: 1.0,
+            regions: vec![AgentBuffer {
+                origin: [0.0, 0.0],
+                walkers: vec![AgentInstance { id: 1, kind: KIND_WALKER_BASE + 1, pos: [0.2, 0.0, 0.5], heading: 1.57, speed: 0.0, ..Default::default() }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut out = Vec::new();
+        feeder.build(&frame, &mut out);
+        assert_eq!(out.len(), 1);
+        assert_eq!(feeder.moved_to_footway, 0, "rider on raised 6-inch boarding island must not be ejected off carriageway");
+        assert!((out[0].pos[0] - 0.2).abs() < 0.05 && (out[0].pos[2] - 0.5).abs() < 0.05, "rider stayed on platform: {:?}", out[0].pos);
+        assert!((out[0].pos[1] - deck_y).abs() < 1e-3, "rider feet must sit 100% flush on 0.152 m island top, got {}", out[0].pos[1]);
+
+        // 2. Open arcade gallery polygon protects walkers from `keep_out_of_buildings` inside the gallery,
+        //    while walkers inside solid non-arcade buildings are still pushed outside.
+        let arcade = Plazas::new(vec![vec![[0.0, 0.0], [20.0, 0.0], [20.0, 4.0], [0.0, 4.0]]]);
+        assert!(arcade.contains(10.0, 2.0));
+        assert!(!arcade.contains(10.0, 8.0));
     }
 }

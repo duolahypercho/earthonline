@@ -159,7 +159,7 @@ pub fn walk_paths(paths: &eo_data::DataPaths, city: &eo_data::City) -> Vec<eo_si
     city.roads
         .iter()
         .filter(|r| matches!(r.highway.as_str(), "pedestrian" | "footway" | "path") && !r.bridge && !r.tunnel && r.layer == 0 && r.points64.len() >= 2 && !street_walks.contains(&r.id))
-        .map(|r| eo_sim::native::PathWay { id: r.id.clone(), highway: r.highway.clone(), points: r.points64.clone() })
+        .map(|r| eo_sim::native::PathWay::standard(r.id.clone(), r.highway.clone(), r.points64.clone()))
         .collect()
 }
 
@@ -761,6 +761,564 @@ impl SubwayOpeningZone {
     }
 }
 
+/// Minimum horizontal clearance outside civic plaza & arcade architectural obstacles
+/// (beacon plinths, bollards, guide rails, pylons, benches, arcade piers, café patios).
+const CORRIDOR_OBSTACLE_CLEARANCE_M: f64 = 0.38;
+/// Wider pre-feed deflection buffer so `Feeder::separate()` keeps walkers cleanly outside
+/// `CORRIDOR_OBSTACLE_CLEARANCE_M`.
+const CORRIDOR_OBSTACLE_PRE_MARGIN_M: f64 = 0.50;
+/// Path pruning clearance for auto-generated `plaza_paths` chords around plaza furniture.
+const PLAZA_PATH_OBSTACLE_CLEARANCE_M: f64 = 0.90;
+
+struct FerryFrameGeom {
+    nw: [f64; 2],
+    u: [f64; 2],
+    n: [f64; 2],
+    s: f64,
+    length_s: f64,
+    depth_s: f64,
+    pu0_s: f64,
+    pu1_s: f64,
+    pd_s: f64,
+    wall_t_s: f64,
+    gallery_s: f64,
+    arch_w_s: f64,
+    north_bays_s: Vec<f64>,
+    south_bays_s: Vec<f64>,
+}
+
+impl FerryFrameGeom {
+    fn compute() -> Self {
+        let sp = eo_landmarks::ferry_building::spec();
+        let s = eo_data::groundscale::scale();
+        let r = &sp.record;
+        let inf = &sp.inferred;
+        let nw = [r.north_west[0] * s, r.north_west[1] * s];
+        let nb = [r.north_bay[0] * s, r.north_bay[1] * s];
+        let sw = [r.south_west[0] * s, r.south_west[1] * s];
+        let sb = [r.south_bay[0] * s, r.south_bay[1] * s];
+        let len = (sw[0] - nw[0]).hypot(sw[1] - nw[1]);
+        let u = [(sw[0] - nw[0]) / len, (sw[1] - nw[1]) / len];
+        let mut n = [-u[1], u[0]];
+        if (nw[0] - nb[0]) * n[0] + (nw[1] - nb[1]) * n[1] < 0.0 {
+            n = [-n[0], -n[1]];
+        }
+        let to_uv_s = |p: [f64; 2]| -> [f64; 2] {
+            let d = [p[0] * s - nw[0], p[1] * s - nw[1]];
+            [(d[0] * u[0] + d[1] * u[1]) / s, (d[0] * n[0] + d[1] * n[1]) / s]
+        };
+        let pav: Vec<[f64; 2]> = r.pavilion.iter().map(|&p| to_uv_s(p)).collect();
+        let pu0_s = pav[0][0].min(pav[1][0]);
+        let pu1_s = pav[2][0].max(pav[3][0]);
+        let pd_s = pav[1][1].max(pav[2][1]);
+        let length_s = len / s;
+        let nb_uv = [((nb[0] - nw[0]) * n[0] + (nb[1] - nw[1]) * n[1]) / s];
+        let sb_uv = [((sb[0] - nw[0]) * n[0] + (sb[1] - nw[1]) * n[1]) / s];
+        let depth_s = -nb_uv[0].min(sb_uv[0]);
+        let pitch_s = length_s / sp.body.arches_per_frontage;
+        let wall_t_s = inf.wall_m;
+        let gallery_s = inf.gallery_depth_m;
+        let arch_w_s = inf.arcade_arch_width_m;
+        let bays = |a: f64, b: f64, pitch: f64, pier: f64| -> Vec<f64> {
+            let span = b - a - 2.0 * pier;
+            if span < pitch * 0.5 {
+                return vec![];
+            }
+            let cnt = (span / pitch).round().max(1.0) as usize;
+            let p = span / cnt as f64;
+            (0..cnt).map(|k| a + pier + p * (k as f64 + 0.5)).collect()
+        };
+        let north_bays_s = bays(0.0, pu0_s, pitch_s, 2.2);
+        let south_bays_s = bays(0.0, length_s - pu1_s, pitch_s, 2.2)
+            .into_iter()
+            .map(|c| pu1_s + c)
+            .collect();
+        Self {
+            nw,
+            u,
+            n,
+            s,
+            length_s,
+            depth_s,
+            pu0_s,
+            pu1_s,
+            pd_s,
+            wall_t_s,
+            gallery_s,
+            arch_w_s,
+            north_bays_s,
+            south_bays_s,
+        }
+    }
+
+    fn at_uv(&self, lu_s: f64, lv_s: f64) -> [f64; 2] {
+        let (lu, lv) = (lu_s * self.s, lv_s * self.s);
+        [
+            self.nw[0] + self.u[0] * lu + self.n[0] * lv,
+            self.nw[1] + self.u[1] * lu + self.n[1] * lv,
+        ]
+    }
+
+    fn uv_box(&self, u0: f64, u1: f64, v0: f64, v1: f64) -> Vec<[f64; 2]> {
+        vec![
+            self.at_uv(u0, v0),
+            self.at_uv(u1, v0),
+            self.at_uv(u1, v1),
+            self.at_uv(u0, v1),
+        ]
+    }
+
+    fn uv_circle(&self, cu: f64, cv: f64, r_s: f64, sides: usize) -> Vec<[f64; 2]> {
+        let c = self.at_uv(cu, cv);
+        let r = r_s * self.s;
+        (0..sides)
+            .map(|i| {
+                let a = std::f64::consts::TAU * (i as f64) / (sides as f64);
+                [c[0] + r * a.cos(), c[1] + r * a.sin()]
+            })
+            .collect()
+    }
+}
+
+fn ferry_sb_center_v(qu: f64) -> f64 {
+    const CTRL: [(f64, f64); 5] = [
+        (25.8, 64.6),
+        (60.0, 72.3),
+        (98.3, 75.5),
+        (138.4, 72.2),
+        (180.8, 61.4),
+    ];
+    if qu <= CTRL[0].0 {
+        return CTRL[0].1;
+    }
+    for w in CTRL.windows(2) {
+        if qu <= w[1].0 {
+            let t = (qu - w[0].0) / (w[1].0 - w[0].0);
+            return w[0].1 + (w[1].1 - w[0].1) * t;
+        }
+    }
+    CTRL[CTRL.len() - 1].1
+}
+
+/// Covered open sandstone arcade gallery footprints of the Ferry Building (`--corridor-plaza-arch`),
+/// registered with `Feeder::open_arcades` so gallery shoppers stay on `ferry-building:floor` instead
+/// of being ejected outside the OSM building footprint by `keep_out_of_buildings`.
+pub fn ferry_open_arcade_rings() -> Vec<Vec<[f64; 2]>> {
+    if !eo_landmarks::features::corridor_plaza_arch() {
+        return Vec::new();
+    }
+    let fg = FerryFrameGeom::compute();
+    let half_a = fg.arch_w_s * 0.5;
+    let mut rings = Vec::new();
+    for bays in [&fg.north_bays_s, &fg.south_bays_s] {
+        if let (Some(&first), Some(&last)) = (bays.first(), bays.last()) {
+            let g0 = first - half_a - 0.65;
+            let g1 = last + half_a + 0.65;
+            let v_back = -(fg.wall_t_s + fg.gallery_s) + 0.15;
+            // Extend 0.65 m outside v=0 so walkers stepping cleanly through open archways
+            // are not bounced back by `WALL_CLEARANCE_M` while solid piers remain blocked.
+            rings.push(fg.uv_box(g0, g1, v_back, 0.65));
+        }
+    }
+    rings
+}
+
+/// Architectural plaza, promenade, arcade-pier, and furniture exclusion zones around the
+/// Ferry Building & Harry Bridges Plaza (`--corridor-plaza-arch`). Empty when OFF.
+fn corridor_arch_obstacle_zones() -> &'static [SubwayOpeningZone] {
+    static ZONES: std::sync::OnceLock<Vec<SubwayOpeningZone>> = std::sync::OnceLock::new();
+    if !eo_landmarks::features::corridor_plaza_arch() {
+        return &[];
+    }
+    ZONES
+        .get_or_init(|| {
+            let fg = FerryFrameGeom::compute();
+            let mut zones = Vec::new();
+            let mut push_ring = |ring: Vec<[f64; 2]>| {
+                if let Some(z) = SubwayOpeningZone::from_ring(ring) {
+                    zones.push(z);
+                }
+            };
+            // 1. Twin Harry Bridges Plaza beacon tower octagonal plinths (`r = 3.45 m`).
+            for bu in [68.0_f64, 131.2_f64] {
+                push_ring(fg.uv_circle(bu, 58.5, 3.45, 8));
+            }
+            // 2. Curved spherical pale granite bollards (`r = 0.36 m`).
+            for bu in [48.0, 54.0, 60.0, 66.0, 72.0, 78.0, 84.0, 90.0, 117.0, 123.0, 129.0, 135.0, 141.0, 147.0, 153.0] {
+                push_ring(fg.uv_circle(bu, ferry_sb_center_v(bu) - 7.2, 0.36, 6));
+            }
+            // 3. Tubular steel pedestrian crosswalk guide rails.
+            for (u0, v0, u1, v1) in [
+                (85.0, 50.2, 93.0, 50.2),
+                (108.0, 50.2, 115.5, 50.2),
+                (87.0, 16.4, 93.2, 16.4),
+                (107.2, 16.4, 113.4, 16.4),
+            ] {
+                push_ring(fg.uv_box(u0, u1, v0 - 0.14, v1 + 0.14));
+            }
+            // 4. Port of SF brushed-steel wayfinding pylons.
+            for (pu, pv) in [(74.8, 10.2), (124.4, 10.2), (83.5, 53.5), (116.5, 53.5)] {
+                push_ring(fg.uv_box(pu - 0.38, pu + 0.38, pv - 0.22, pv + 0.22));
+            }
+            // 5. Classic Embarcadero slatted promenade benches (`2.10 x 0.65 m`).
+            for (bu, bv) in [
+                (44.0, 56.2), (50.5, 56.2), (57.0, 56.2),
+                (142.0, 55.2), (148.5, 55.2), (155.0, 55.2),
+                (18.0, 3.2), (32.0, 3.2), (46.0, 3.2), (60.0, 3.2),
+            ] {
+                push_ring(fg.uv_box(bu - 1.08, bu + 1.08, bv - 0.34, bv + 0.34));
+            }
+            // 6. Ferry Building west sandstone arcade piers (exact solid spans between open arches),
+            //    gallery end walls, back marketplace wall core, and central entrance pavilion.
+            let half_a = fg.arch_w_s * 0.5;
+            let back_v = -(fg.wall_t_s + fg.gallery_s);
+            for (wing_u0, wing_u1, bays) in [
+                (0.0, fg.pu0_s, &fg.north_bays_s),
+                (fg.pu1_s, fg.length_s, &fg.south_bays_s),
+            ] {
+                let mut cur = wing_u0;
+                for &c in bays {
+                    let lo = (c - half_a).max(cur);
+                    if lo > cur + 0.15 {
+                        push_ring(fg.uv_box(cur, lo, -fg.wall_t_s, 0.0));
+                    }
+                    cur = (c + half_a).min(wing_u1);
+                }
+                if wing_u1 > cur + 0.15 {
+                    push_ring(fg.uv_box(cur, wing_u1, -fg.wall_t_s, 0.0));
+                }
+                if let (Some(&first), Some(&last)) = (bays.first(), bays.last()) {
+                    let g0 = first - half_a - 0.8;
+                    let g1 = last + half_a + 0.8;
+                    if g0 > wing_u0 + 0.1 {
+                        push_ring(fg.uv_box(wing_u0, g0, back_v, 0.0));
+                    }
+                    if wing_u1 > g1 + 0.1 {
+                        push_ring(fg.uv_box(g1, wing_u1, back_v, 0.0));
+                    }
+                }
+            }
+            // Back marketplace wall core behind galleries (`v in [-depth, back_v]`) & central entrance pavilion.
+            push_ring(fg.uv_box(0.0, fg.length_s, -fg.depth_s, back_v));
+            push_ring(fg.uv_box(fg.pu0_s, fg.pu1_s, back_v, fg.pd_s));
+            zones
+        })
+        .as_slice()
+}
+
+/// South-wing outdoor café patio exclusion box (`u = 149.3..191.3, v = 1.25..3.78 m`) and
+/// grounded promenade everyday furniture footprints (`WasteBin`, `BikeRack`, `SandwichBoard`,
+/// `NewsBox`), active when `corridor_plaza_arch()` and `embarcadero_props::enabled()` are both on.
+fn corridor_cafe_obstacle_zones() -> &'static [SubwayOpeningZone] {
+    static ZONES: std::sync::OnceLock<Vec<SubwayOpeningZone>> = std::sync::OnceLock::new();
+    if !eo_landmarks::features::corridor_plaza_arch() || !eo_props::embarcadero_props::enabled() {
+        return &[];
+    }
+    ZONES
+        .get_or_init(|| {
+            let fg = FerryFrameGeom::compute();
+            let u0 = eo_props::embarcadero_props::CAFE_BAY_U_SURVEYED[0]
+                - eo_props::embarcadero_props::CAFE_BAY_PITCH_M * 0.5;
+            let u1 = *eo_props::embarcadero_props::CAFE_BAY_U_SURVEYED.last().unwrap()
+                + eo_props::embarcadero_props::CAFE_BAY_PITCH_M * 0.5;
+            let mut out: Vec<SubwayOpeningZone> = SubwayOpeningZone::from_ring(fg.uv_box(u0, u1, 1.25, 3.78))
+                .into_iter()
+                .collect();
+            for st in &eo_props::embarcadero_props::PROMENADE_FURNITURE_STATIONS {
+                if let Some(z) = SubwayOpeningZone::from_ring(fg.uv_box(
+                    st.u_surveyed - st.half_u_m,
+                    st.u_surveyed + st.half_u_m,
+                    st.v_surveyed - st.half_v_m,
+                    st.v_surveyed + st.half_v_m,
+                )) {
+                    out.push(z);
+                }
+            }
+            out
+        })
+        .as_slice()
+}
+
+/// Citywide reusable walkway pruning: split any polyline (such as auto-generated `plaza_paths`)
+/// wherever it passes within `clearance` of any architectural obstacle zone, keeping only clear
+/// walkable runs of at least 4.0 m.
+fn prune_paths_around_zones(
+    paths: Vec<eo_sim::native::PathWay>,
+    zones: &[SubwayOpeningZone],
+    clearance: f64,
+) -> Vec<eo_sim::native::PathWay> {
+    if zones.is_empty() {
+        return paths;
+    }
+    let mut out = Vec::with_capacity(paths.len());
+    for p in paths {
+        if p.points.len() < 2 {
+            continue;
+        }
+        let mut runs: Vec<Vec<[f64; 2]>> = Vec::new();
+        let mut cur: Vec<[f64; 2]> = Vec::new();
+        for seg in p.points.windows(2) {
+            let (a, b) = (seg[0], seg[1]);
+            let l = (b[0] - a[0]).hypot(b[1] - a[1]);
+            let steps = (l / 1.0).ceil().max(1.0) as usize;
+            for k in 0..=steps {
+                if k == 0 && !cur.is_empty() {
+                    continue;
+                }
+                let t = k as f64 / steps as f64;
+                let q = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+                let hit = zones.iter().any(|z| z.contains_with_margin(q[0], q[1], clearance));
+                if hit {
+                    if cur.len() >= 2 {
+                        runs.push(std::mem::take(&mut cur));
+                    } else {
+                        cur.clear();
+                    }
+                } else {
+                    cur.push(q);
+                }
+            }
+        }
+        if cur.len() >= 2 {
+            runs.push(cur);
+        }
+        for (ri, run) in runs.into_iter().enumerate() {
+            let len: f64 = run.windows(2).map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1])).sum();
+            if len >= 4.0 {
+                let id = if ri == 0 { p.id.clone() } else { format!("{}-c{ri}", p.id) };
+                out.push(eo_sim::native::PathWay { id, points: run, ..p.clone() });
+            }
+        }
+    }
+    out
+}
+
+/// Reusable citywide rail boarding island walkways (`--transit-stops`): computes each platform's
+/// `WalkwayRole::TransitPlatform` and exact `view_side` facing the nearest adjacent rail track so
+/// waiting commuters face incoming streetcars/trains anywhere in the city.
+pub fn transit_platform_walk_paths(
+    islands: &[eo_landmarks::transit_stops::Platform],
+    tracks: &[Vec<[f64; 2]>],
+) -> Vec<eo_sim::native::PathWay> {
+    let min_track_dist = |pt: [f64; 2]| -> f64 {
+        let mut best = f64::INFINITY;
+        for way in tracks {
+            for seg in way.windows(2) {
+                let (a, b) = (seg[0], seg[1]);
+                let (dx, dz) = (b[0] - a[0], b[1] - a[1]);
+                let l2 = dx * dx + dz * dz;
+                let t = if l2 > 1e-9 { (((pt[0] - a[0]) * dx + (pt[1] - a[1]) * dz) / l2).clamp(0.0, 1.0) } else { 0.0 };
+                best = best.min((pt[0] - (a[0] + dx * t)).hypot(pt[1] - (a[1] + dz * t)));
+            }
+        }
+        best
+    };
+    let mut out = Vec::new();
+    for (id, pts) in eo_landmarks::transit_stops::platform_walk_paths(islands, tracks) {
+        let view_side = if pts.len() >= 2 && !tracks.is_empty() {
+            let (a, b) = (pts[0], pts[pts.len() - 1]);
+            let (dx, dz) = (b[0] - a[0], b[1] - a[1]);
+            let dl = dx.hypot(dz).max(1e-9);
+            let normal = [dz / dl, -dx / dl];
+            let mid = pts[pts.len() / 2];
+            let d_pos = min_track_dist([mid[0] + normal[0] * 2.5, mid[1] + normal[1] * 2.5]);
+            let d_neg = min_track_dist([mid[0] - normal[0] * 2.5, mid[1] - normal[1] * 2.5]);
+            if d_pos <= d_neg { 1 } else { -1 }
+        } else {
+            1
+        };
+        out.push(eo_sim::native::PathWay {
+            id,
+            highway: "pedestrian".into(),
+            points: pts,
+            role: eo_sim::consts::WalkwayRole::TransitPlatform,
+            view_side,
+            shop_share: 0.0,
+            place_weight: 0.0,
+        });
+    }
+    out
+}
+
+/// Connected, arch-aligned, role-tagged pedestrian walkway network across the Ferry Building
+/// western promenade, open north & south sandstone arcade galleries, south-wing café frontage,
+/// bayfront Ferry Plaza pier, and Harry Bridges Plaza (`--corridor-plaza-arch`).
+///
+/// Every T-junction shares exact world endpoints so walkers turn seamlessly between the
+/// promenade, open archways, marketplace galleries, and plaza; every cross-link passes dead-center
+/// through an open 5.60 m sandstone arch clear of benches and south-wing café patios.
+pub fn ferry_corridor_walk_paths() -> Vec<eo_sim::native::PathWay> {
+    if !eo_landmarks::features::corridor_plaza_arch() {
+        return Vec::new();
+    }
+    let fg = FerryFrameGeom::compute();
+    let line = |u0: f64, v0: f64, u1: f64, v1: f64, step: f64| -> Vec<[f64; 2]> {
+        let dist = (u1 - u0).hypot(v1 - v0);
+        let n_seg = (dist / step).round().max(1.0) as usize;
+        (0..=n_seg)
+            .map(|i| {
+                let t = i as f64 / n_seg as f64;
+                fg.at_uv(u0 + (u1 - u0) * t, v0 + (v1 - v0) * t)
+            })
+            .collect()
+    };
+    let push_chain = |out: &mut Vec<eo_sim::native::PathWay>,
+                      prefix: &str,
+                      pts_uv: &[(f64, f64)],
+                      step: f64,
+                      role: eo_sim::consts::WalkwayRole,
+                      view_side: i8,
+                      shop_share: f32| {
+        for (k, w) in pts_uv.windows(2).enumerate() {
+            let pts = line(w[0].0, w[0].1, w[1].0, w[1].1, step);
+            out.push(eo_sim::native::PathWay {
+                id: format!("{prefix}-{k}"),
+                highway: "pedestrian".into(),
+                points: pts,
+                role,
+                view_side,
+                shop_share,
+                place_weight: 0.0,
+            });
+        }
+    };
+
+    // Exact open sandstone arch centers clear of north-wing benches (`18, 32, 46, 60`) and
+    // south-wing outdoor café patios (`149.3..191.3`): N1, N3, N6, N8 and S1, S2, S8.
+    let n1 = *fg.north_bays_s.first().unwrap_or(&6.80);
+    let n3 = *fg.north_bays_s.get(2).unwrap_or(&25.21);
+    let n6 = *fg.north_bays_s.get(5).unwrap_or(&52.81);
+    let n8 = *fg.north_bays_s.last().unwrap_or(&71.22);
+    let s1 = *fg.south_bays_s.first().unwrap_or(&128.12);
+    let s2 = *fg.south_bays_s.get(1).unwrap_or(&137.51);
+    let s8 = *fg.south_bays_s.last().unwrap_or(&193.85);
+    let mid_cross_u = 101.20;
+
+    let mut out = Vec::new();
+    use eo_sim::consts::WalkwayRole::{CivicMarketplace, ScenicWaterfront};
+
+    // 1. Main western Ferry Building forecourt promenade (Ribbon of Light, `v = 11.4`),
+    //    split at every archway connector & the central crosswalk mouth so walkers turn smoothly.
+    push_chain(
+        &mut out,
+        "ferry-promenade-west-outer",
+        &[
+            (n1, 11.4), (n3, 11.4), (n6, 11.4), (n8, 11.4),
+            (mid_cross_u, 11.4), (s1, 11.4), (s2, 11.4), (s8, 11.4),
+        ],
+        8.0,
+        CivicMarketplace,
+        1, // +normal faces east toward the Ferry Building
+        0.85,
+    );
+    // 2. Inner forecourt & south-wing café frontage promenade (`v = 6.2`, 2.42 m west of café railings).
+    push_chain(
+        &mut out,
+        "ferry-promenade-west-north",
+        &[(n1, 6.2), (n3, 6.2), (n6, 6.2), (n8, 6.2)],
+        7.5,
+        CivicMarketplace,
+        1,
+        0.90,
+    );
+    push_chain(
+        &mut out,
+        "ferry-promenade-west-south",
+        &[(s1, 6.2), (s2, 6.2), (s8, 6.2)],
+        7.5,
+        CivicMarketplace,
+        1, // faces east toward the south-wing outdoor café bays & sandstone arcade
+        0.95,
+    );
+    // 3. Open north & south sandstone arcade galleries (`v = -2.8`, centered between piers & shopfronts).
+    push_chain(
+        &mut out,
+        "ferry-arcade-north",
+        &[(n1, -2.8), (n3, -2.8), (n6, -2.8), (n8, -2.8)],
+        7.0,
+        CivicMarketplace,
+        1, // faces east directly into the Marketplace shopfront windows (`v = -4.9`)
+        1.0,
+    );
+    push_chain(
+        &mut out,
+        "ferry-arcade-south",
+        &[(s1, -2.8), (s2, -2.8), (s8, -2.8)],
+        7.0,
+        CivicMarketplace,
+        1,
+        1.0,
+    );
+    // 4. Open archway cross-connectors linking galleries -> inner forecourt -> outer promenade.
+    for (label, lu) in [
+        ("n1", n1), ("n3", n3), ("n6", n6), ("n8", n8),
+        ("s1", s1), ("s2", s2), ("s8", s8),
+    ] {
+        push_chain(
+            &mut out,
+            &format!("ferry-arcade-link-{label}"),
+            &[(lu, -2.8), (lu, 6.2), (lu, 11.4)],
+            4.5,
+            CivicMarketplace,
+            0,
+            0.85,
+        );
+    }
+    // Central entrance pavilion forecourt connector to the Embarcadero crosswalk mouth.
+    push_chain(
+        &mut out,
+        "ferry-pavilion-cross-approach",
+        &[(mid_cross_u, 11.4), (mid_cross_u, 16.4)],
+        4.5,
+        CivicMarketplace,
+        0,
+        0.80,
+    );
+    // 5. Bayfront Ferry Plaza pier promenade (`v = -54.0`, clear of mezzanine `-49.7` & quay rail `-57.1`,
+    //    keeping strolling tourists & bay-gazers close to the quay railing as in real Ferry Plaza walks).
+    out.push(eo_sim::native::PathWay {
+        id: "ferry-bayfront-pier".into(),
+        highway: "pedestrian".into(),
+        points: line(8.0, -54.0, 194.0, -54.0, 9.0),
+        role: ScenicWaterfront,
+        view_side: 1, // +normal faces east directly out over San Francisco Bay & the Bay Bridge
+        shop_share: 0.0,
+        place_weight: 1.0,
+    });
+    // 6. Harry Bridges Plaza pedestrian promenade spine (`v = 52.0`, centered cleanly between
+    //    crosswalk guide rails at `50.2` and wayfinding pylons / beacons / benches at `>= 53.5`),
+    //    west-plaza loop behind the twin beacons (`v = 63.8`, clearing plinths `<= 61.95` and
+    //    curved bollards `>= 65.8`), and central crosswalk spine (`u = 101.20`).
+    push_chain(
+        &mut out,
+        "harry-bridges-plaza-spine",
+        &[(46.0, 52.0), (mid_cross_u, 52.0), (154.0, 52.0)],
+        8.5,
+        CivicMarketplace,
+        1, // faces east toward the Ferry Building clock tower & pavilion
+        0.55,
+    );
+    push_chain(
+        &mut out,
+        "harry-bridges-plaza-west",
+        &[(73.0, 63.8), (mid_cross_u, 63.8), (127.0, 63.8)],
+        8.0,
+        CivicMarketplace,
+        1,
+        0.45,
+    );
+    push_chain(
+        &mut out,
+        "harry-bridges-plaza-cross",
+        &[(mid_cross_u, 47.0), (mid_cross_u, 52.0), (mid_cross_u, 63.8), (mid_cross_u, 68.0)],
+        5.0,
+        CivicMarketplace,
+        0,
+        0.50,
+    );
+    out
+}
+
 fn subway_opening_zones() -> &'static [SubwayOpeningZone] {
     static ZONES: std::sync::OnceLock<Vec<SubwayOpeningZone>> = std::sync::OnceLock::new();
     if !eo_landmarks::features::subway() {
@@ -796,18 +1354,24 @@ fn deflect_xz_around_zones(zones: &[SubwayOpeningZone], x: f64, z: f64, margin: 
     moved.then_some(cur)
 }
 
-fn building_blocker(ground: &Ground) -> impl Fn(f64, f64) -> bool + '_ {
+fn building_blocker<'a>(ground: &'a Ground, open_arcades: Option<&'a eo_agents::feed::Plazas>) -> impl Fn(f64, f64) -> bool + 'a {
     move |x: f64, z: f64| match ground {
-        Ground::Street(sw) => sw.buildings.contains(x, z),
+        Ground::Street(sw) => sw.buildings.contains(x, z) && !open_arcades.is_some_and(|a| a.contains(x, z)),
         _ => false,
     }
 }
 
-fn deflect_frame_with_zones(frame: &mut eo_sim::world::Frame, zones: &[SubwayOpeningZone], margin: f64, ground: &Ground) {
+fn deflect_frame_with_zones_and_arcades(
+    frame: &mut eo_sim::world::Frame,
+    zones: &[SubwayOpeningZone],
+    margin: f64,
+    ground: &Ground,
+    open_arcades: Option<&eo_agents::feed::Plazas>,
+) {
     if zones.is_empty() {
         return;
     }
-    let blocked = building_blocker(ground);
+    let blocked = building_blocker(ground, open_arcades);
     for r in &mut frame.regions {
         let [ox, oz] = r.origin;
         for w in &mut r.walkers {
@@ -838,23 +1402,38 @@ fn deflect_frame_with_zones(frame: &mut eo_sim::world::Frame, zones: &[SubwayOpe
     }
 }
 
-fn deflect_frame_around_subway_openings(frame: &mut eo_sim::world::Frame, ground: &Ground) {
-    deflect_frame_with_zones(frame, subway_opening_zones(), SUBWAY_WELL_PRE_MARGIN_M, ground);
+fn deflect_frame_with_zones(frame: &mut eo_sim::world::Frame, zones: &[SubwayOpeningZone], margin: f64, ground: &Ground) {
+    deflect_frame_with_zones_and_arcades(frame, zones, margin, ground, None);
 }
 
-fn clamp_fed_output_with_zones(
+fn deflect_frame_around_subway_openings(
+    frame: &mut eo_sim::world::Frame,
+    ground: &Ground,
+    open_arcades: Option<&eo_agents::feed::Plazas>,
+) {
+    deflect_frame_with_zones_and_arcades(frame, subway_opening_zones(), SUBWAY_WELL_PRE_MARGIN_M, ground, open_arcades);
+    deflect_frame_with_zones_and_arcades(frame, corridor_arch_obstacle_zones(), CORRIDOR_OBSTACLE_PRE_MARGIN_M, ground, open_arcades);
+    deflect_frame_with_zones_and_arcades(frame, corridor_cafe_obstacle_zones(), CORRIDOR_OBSTACLE_PRE_MARGIN_M, ground, open_arcades);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn clamp_fed_output_with_surfaces(
     agents: &mut Arc<Vec<GpuAgent>>,
     walkers: &mut [eo_agents::feed::WalkerSlot],
     hero: &mut Option<Arc<eo_agents::HeroFrameOutput>>,
     lib: Option<&Library>,
     ground: &Ground,
+    plazas: Option<&eo_agents::feed::Plazas>,
+    open_arcades: Option<&eo_agents::feed::Plazas>,
+    decks: Option<&eo_agents::feed::Decks>,
+    bridge_walk: Option<&eo_agents::feed::Decks>,
     zones: &[SubwayOpeningZone],
     margin: f64,
 ) {
     if zones.is_empty() || agents.is_empty() {
         return;
     }
-    let blocked = building_blocker(ground);
+    let blocked = building_blocker(ground, open_arcades);
     let is_exterior_walker_or_dog = |a: &GpuAgent| -> bool {
         if a.flags & eo_agents::AGENT_PLAYER != 0 {
             return false;
@@ -871,7 +1450,7 @@ fn clamp_fed_output_with_zones(
         }
         let (wx, wz) = (f64::from(a.pos[0]), f64::from(a.pos[2]));
         if let Some([nx, nz]) = deflect_xz_around_zones(zones, wx, wz, margin, &blocked) {
-            let ny = ground.y(nx, nz) as f32;
+            let ny = eo_agents::feed::walker_y_parts(ground, plazas, decks, bridge_walk, nx, nz, Some(([wx, wz], f64::from(a.pos[1])))) as f32;
             shifts.push((idx, a.pos, [nx as f32, ny, nz as f32]));
         }
     }
@@ -925,19 +1504,47 @@ fn clamp_fed_output_with_zones(
     }
 }
 
-fn clamp_posed_walkers_around_subway_openings(agents: &mut [GpuAgent], walkers: &[eo_agents::feed::WalkerSlot], ground: &Ground) {
-    let zones = subway_opening_zones();
-    if zones.is_empty() {
-        return;
-    }
-    let blocked = building_blocker(ground);
-    for slot in walkers {
-        let Some(a) = agents.get_mut(slot.index) else { continue };
-        if a.flags & eo_agents::AGENT_PLAYER != 0 {
+fn clamp_fed_output_with_zones(
+    agents: &mut Arc<Vec<GpuAgent>>,
+    walkers: &mut [eo_agents::feed::WalkerSlot],
+    hero: &mut Option<Arc<eo_agents::HeroFrameOutput>>,
+    lib: Option<&Library>,
+    ground: &Ground,
+    zones: &[SubwayOpeningZone],
+    margin: f64,
+) {
+    clamp_fed_output_with_surfaces(agents, walkers, hero, lib, ground, None, None, None, None, zones, margin);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn clamp_posed_walkers_around_subway_openings(
+    agents: &mut [GpuAgent],
+    walkers: &[eo_agents::feed::WalkerSlot],
+    ground: &Ground,
+    plazas: Option<&eo_agents::feed::Plazas>,
+    open_arcades: Option<&eo_agents::feed::Plazas>,
+    decks: Option<&eo_agents::feed::Decks>,
+    bridge_walk: Option<&eo_agents::feed::Decks>,
+) {
+    let blocked = building_blocker(ground, open_arcades);
+    for (zones, margin) in [
+        (subway_opening_zones(), SUBWAY_WELL_CLEARANCE_M),
+        (corridor_arch_obstacle_zones(), CORRIDOR_OBSTACLE_CLEARANCE_M),
+        (corridor_cafe_obstacle_zones(), CORRIDOR_OBSTACLE_CLEARANCE_M),
+    ] {
+        if zones.is_empty() {
             continue;
         }
-        if let Some([nx, nz]) = deflect_xz_around_zones(zones, f64::from(a.pos[0]), f64::from(a.pos[2]), SUBWAY_WELL_CLEARANCE_M, &blocked) {
-            a.pos = [nx as f32, ground.y(nx, nz) as f32, nz as f32];
+        for slot in walkers {
+            let Some(a) = agents.get_mut(slot.index) else { continue };
+            if a.flags & eo_agents::AGENT_PLAYER != 0 {
+                continue;
+            }
+            let (wx, wz) = (f64::from(a.pos[0]), f64::from(a.pos[2]));
+            if let Some([nx, nz]) = deflect_xz_around_zones(zones, wx, wz, margin, &blocked) {
+                let ny = eo_agents::feed::walker_y_parts(ground, plazas, decks, bridge_walk, nx, nz, Some(([wx, wz], f64::from(a.pos[1])))) as f32;
+                a.pos = [nx as f32, ny, nz as f32];
+            }
         }
     }
 }
@@ -1246,6 +1853,8 @@ pub struct AgentRuntime {
     pub cuts: u64,
     /// `--crowd`: the paved plazas (set by the simulation's builder, handed to the feed).
     plazas: Arc<std::sync::Mutex<Option<Arc<eo_agents::feed::Plazas>>>>,
+    /// `--crowd`: covered open arcade/gallery footprints inside building rings (handed to the feed).
+    open_arcades: Option<Arc<eo_agents::feed::Plazas>>,
     /// `--crowd`: the landmarks' walkable paving (handed to the feed).
     decks: Option<Arc<eo_agents::feed::Decks>>,
     bridge_walk: Option<Arc<eo_agents::feed::Decks>>,
@@ -1593,6 +2202,10 @@ impl AgentRuntime {
             cut_post: None,
             cuts: 0,
             plazas: Default::default(),
+            open_arcades: {
+                let rings = if opts.crowd { ferry_open_arcade_rings() } else { Vec::new() };
+                (!rings.is_empty()).then(|| Arc::new(eo_agents::feed::Plazas::new(rings)))
+            },
             decks: if opts.on { walker_decks(world, opts.crowd) } else { None },
             bridge_walk: world.bridge_walk.clone(),
             places: world.places.clone(),
@@ -1864,23 +2477,24 @@ impl AgentRuntime {
                         if let Some(sw) = &street {
                             let rings = plaza_rings(&paths.repo_root, sw);
                             let inset = source.dims.frontage_zone_m + 0.5 * source.dims.throughway_m;
-                            walks.extend(plaza_paths(&rings, inset));
+                            let mut ppaths = plaza_paths(&rings, inset);
+                            if eo_landmarks::features::corridor_plaza_arch() {
+                                ppaths = prune_paths_around_zones(ppaths, corridor_arch_obstacle_zones(), PLAZA_PATH_OBSTACLE_CLEARANCE_M);
+                                ppaths = prune_paths_around_zones(ppaths, corridor_cafe_obstacle_zones(), PLAZA_PATH_OBSTACLE_CLEARANCE_M);
+                            }
+                            walks.extend(ppaths);
                             // Reusable citywide rail boarding island walkways (`--transit-stops`) &
-                            // waterfront promenade / open arcade / pier walkways (`--corridor-plaza-arch`).
+                            // connected waterfront promenade / open arcade / pier walkways (`--corridor-plaza-arch`).
                             if eo_landmarks::features::transit_stops() {
                                 if let Ok((_, all_p)) = eo_landmarks::transit_stops::platforms() {
                                     let centre = eo_landmarks::ferry_building::spec().tower.centre_surveyed;
                                     let (islands, _) = eo_landmarks::transit_stops::corridor_platforms(&all_p, centre, eo_landmarks::tram::CORRIDOR_M);
                                     let tracks = eo_landmarks::tram::load_corridor_ways(&paths.repo_root, centre).unwrap_or_default();
-                                    for (id, pts) in eo_landmarks::transit_stops::platform_walk_paths(&islands, &tracks) {
-                                        walks.push(eo_sim::native::PathWay { id, highway: "pedestrian".into(), points: pts });
-                                    }
+                                    walks.extend(transit_platform_walk_paths(&islands, &tracks));
                                 }
                             }
                             if eo_landmarks::features::corridor_plaza_arch() {
-                                for (id, pts) in eo_landmarks::plaza_architecture::ferry_promenade_walk_paths() {
-                                    walks.push(eo_sim::native::PathWay { id, highway: "pedestrian".into(), points: pts });
-                                }
+                                walks.extend(ferry_corridor_walk_paths());
                             }
                             *plazas_out.lock().unwrap() = Some(Arc::new(eo_agents::feed::Plazas::new(rings.into_iter().map(|(_, r)| r).collect())));
                             sections = drawn_sections(sw);
@@ -2038,6 +2652,7 @@ impl AgentRuntime {
         feeder.separate = self.opts.crowd;
         feeder.driver_eye = self.driver_eye.filter(|_| self.opts.occupants);
         feeder.plazas = self.plazas.lock().unwrap().clone();
+        feeder.open_arcades = self.open_arcades.clone();
         feeder.decks = self.decks.clone();
         feeder.bridge_walk = self.bridge_walk.clone();
         feeder.life.handheld_props = self.opts.npc.props; // (`--npc-life`)
@@ -2073,9 +2688,9 @@ impl AgentRuntime {
         self.sim = None;
         self.feed = None;
         let mut instances = vec![];
-        if eo_landmarks::features::subway() {
+        if eo_landmarks::features::subway() || eo_landmarks::features::corridor_plaza_arch() {
             let mut filtered = frame.clone();
-            deflect_frame_around_subway_openings(&mut filtered, &self.ground);
+            deflect_frame_around_subway_openings(&mut filtered, &self.ground, self.open_arcades.as_deref());
             feeder.build(&filtered, &mut instances);
         } else {
             feeder.build(frame, &mut instances);
@@ -2085,7 +2700,14 @@ impl AgentRuntime {
         // (`--npc-hero`) the held frame's heroes too.
         let mut last_hero = (feeder.hero.live_pose && !feeder.hero_output.instances.is_empty()).then(|| Arc::new(std::mem::take(&mut feeder.hero_output)));
         let mut last = Arc::new(instances);
-        clamp_fed_output_with_zones(&mut last, &mut self.walker_slots, &mut last_hero, self.lib.as_deref(), &self.ground, subway_opening_zones(), SUBWAY_WELL_CLEARANCE_M);
+        let plazas = self.plazas.lock().unwrap().clone();
+        for (zones, margin) in [
+            (subway_opening_zones(), SUBWAY_WELL_CLEARANCE_M),
+            (corridor_arch_obstacle_zones(), CORRIDOR_OBSTACLE_CLEARANCE_M),
+            (corridor_cafe_obstacle_zones(), CORRIDOR_OBSTACLE_CLEARANCE_M),
+        ] {
+            clamp_fed_output_with_surfaces(&mut last, &mut self.walker_slots, &mut last_hero, self.lib.as_deref(), &self.ground, plazas.as_deref(), self.open_arcades.as_deref(), self.decks.as_deref(), self.bridge_walk.as_deref(), zones, margin);
+        }
         self.last_hero = last_hero;
         self.hero_on_gpu = false;
         self.last = Some(last);
@@ -2579,7 +3201,7 @@ impl AgentRuntime {
                 }
                 if let Some(feed) = &self.feed {
                     let mut post_fr = fr.clone();
-                    deflect_frame_around_subway_openings(&mut post_fr, &self.ground);
+                    deflect_frame_around_subway_openings(&mut post_fr, &self.ground, self.open_arcades.as_deref());
                     let seq = feed.post_visible_with_context(post_fr, self.physical_traffic.clone(), self.driver_eye.filter(|_| self.opts.occupants), feed_ctx());
                     if self.cut_post == Some(0) {
                         self.cut_post = Some(seq); // `--crowd`: the cut's first frame
@@ -2591,7 +3213,7 @@ impl AgentRuntime {
             self.sim_time = fr.time;
             clock_read = true;
             if let Some(feed) = &self.feed {
-                deflect_frame_around_subway_openings(&mut fr, &self.ground);
+                deflect_frame_around_subway_openings(&mut fr, &self.ground, self.open_arcades.as_deref());
                 feed.post_visible_with_context(fr, std::mem::take(&mut self.remote_traffic), self.driver_eye.filter(|_| self.opts.occupants), feed_ctx());
             }
         }
@@ -2601,7 +3223,14 @@ impl AgentRuntime {
         if let Some(feed) = &self.feed {
             let (out, ms) = feed.take_with_walkers();
             if let Some((mut o, seq)) = out {
-                clamp_fed_output_with_zones(&mut o.agents, &mut o.walkers, &mut o.hero, self.lib.as_deref(), &self.ground, subway_opening_zones(), SUBWAY_WELL_CLEARANCE_M);
+                let plazas = self.plazas.lock().unwrap().clone();
+                for (zones, margin) in [
+                    (subway_opening_zones(), SUBWAY_WELL_CLEARANCE_M),
+                    (corridor_arch_obstacle_zones(), CORRIDOR_OBSTACLE_CLEARANCE_M),
+                    (corridor_cafe_obstacle_zones(), CORRIDOR_OBSTACLE_CLEARANCE_M),
+                ] {
+                    clamp_fed_output_with_surfaces(&mut o.agents, &mut o.walkers, &mut o.hero, self.lib.as_deref(), &self.ground, plazas.as_deref(), self.open_arcades.as_deref(), self.decks.as_deref(), self.bridge_walk.as_deref(), zones, margin);
+                }
                 self.walker_slots = o.walkers;
                 self.dog_slots = o.dogs;
                 self.vehicle_slots = o.vehicles;
@@ -2646,7 +3275,8 @@ impl AgentRuntime {
                     self.posed_agents.extend_from_slice(base);
                     if !self.physical_walkers.is_empty() {
                         apply_walker_poses(&mut self.posed_agents, &self.walker_slots, &self.physical_walkers, self.lib.as_deref());
-                        clamp_posed_walkers_around_subway_openings(&mut self.posed_agents, &self.walker_slots, &self.ground);
+                        let plazas = self.plazas.lock().unwrap().clone();
+                        clamp_posed_walkers_around_subway_openings(&mut self.posed_agents, &self.walker_slots, &self.ground, plazas.as_deref(), self.open_arcades.as_deref(), self.decks.as_deref(), self.bridge_walk.as_deref());
                     }
                     if !self.physical_dogs.is_empty() {
                         apply_dog_poses(&mut self.posed_agents, &self.dog_slots, &self.physical_dogs, self.lib.as_deref());
@@ -4060,6 +4690,7 @@ mod tests {
             cut_post: None,
             cuts: 0,
             plazas: Default::default(),
+            open_arcades: None,
             decks: None,
             bridge_walk: None,
             places: None,
@@ -4766,5 +5397,171 @@ mod tests {
             )),
             "merged 256 m eo-sim StreetContract must preserve ApproachControl traffic laws"
         );
+    }
+
+    /// Full 200 m Ferry Building & Embarcadero corridor verification:
+    /// * Populates ALL 6 corridor activity zones (Harry Bridges Plaza & crosswalks, F-Market
+    ///   boarding islands, western promenade & Ribbon of Light, open north/south sandstone
+    ///   arcade galleries, south-wing café frontage, bayfront Ferry Plaza pier promenade) at
+    ///   both daytime (14:00) and night (21:00), well within `CROWD_MAX_BODIES` (400).
+    /// * Verifies zero pedestrians clip into Ferry Building sandstone piers/walls/pavilion,
+    ///   twin beacon plinths (`r = 3.45 m`), spherical bollards, crosswalk guide rails,
+    ///   wayfinding pylons, benches, south-wing café patios, or promenade everyday furniture.
+    /// * Verifies kill-switch parity: turning `--no-corridor-plaza-arch` restores empty zones/paths.
+    #[test]
+    fn ferry_corridor_populates_all_six_zones_with_zero_obstacle_clipping() {
+        eo_landmarks::features::set_corridor_plaza_arch(false);
+        assert!(ferry_corridor_walk_paths().is_empty());
+        assert!(ferry_open_arcade_rings().is_empty());
+        assert!(corridor_arch_obstacle_zones().is_empty());
+
+        eo_landmarks::features::set_corridor_plaza_arch(true);
+        eo_landmarks::features::set_transit_stops(true);
+        eo_props::embarcadero_props::set_enabled(Some(true));
+
+        let paths = eo_data::DataPaths::discover().unwrap();
+        let city = eo_data::City::load(&paths).unwrap();
+        let elev = eo_data::ElevationGrid::load(&paths).unwrap();
+        let o = eo_street::StreetOptions::load().unwrap();
+        let sc = eo_street::StreetCity::load().unwrap();
+        let plan = eo_street::plan::build_plan(&sc, &o);
+        let rings: Vec<Vec<[f64; 2]>> = city.buildings.iter().map(|b| b.ring.iter().map(|p| [p[0] as f64, p[1] as f64]).collect()).collect();
+        let lift = o.open_ground_lift;
+        let sw = Arc::new(eo_street::StreetWorld::from_plan(
+            o,
+            sc,
+            plan,
+            eo_street::Terrain { grid: Arc::new(elev), carpet_lift: lift },
+            eo_street::BuildingIndex::new(rings),
+        ));
+
+        let prings = plaza_rings(&paths.repo_root, &sw);
+        let base_src = eo_sim::native::load(&paths).unwrap();
+        let inset = base_src.dims.frontage_zone_m + 0.5 * base_src.dims.throughway_m;
+        let mut walks = walk_paths(&paths, &city);
+        let mut ppaths = plaza_paths(&prings, inset);
+        ppaths = prune_paths_around_zones(ppaths, corridor_arch_obstacle_zones(), PLAZA_PATH_OBSTACLE_CLEARANCE_M);
+        ppaths = prune_paths_around_zones(ppaths, corridor_cafe_obstacle_zones(), PLAZA_PATH_OBSTACLE_CLEARANCE_M);
+        walks.extend(ppaths);
+
+        let centre = eo_landmarks::ferry_building::spec().tower.centre_surveyed;
+        let (_, all_p) = eo_landmarks::transit_stops::platforms().unwrap();
+        let (islands, _) = eo_landmarks::transit_stops::corridor_platforms(&all_p, centre, eo_landmarks::tram::CORRIDOR_M);
+        let tracks = eo_landmarks::tram::load_corridor_ways(&paths.repo_root, centre).unwrap_or_default();
+        walks.extend(transit_platform_walk_paths(&islands, &tracks));
+        walks.extend(ferry_corridor_walk_paths());
+
+        let src = base_src
+            .with_frontage(frontage_edges(&city))
+            .with_paths(walks)
+            .with_sections(drawn_sections(&sw))
+            .with_crossings(crossing_points(&paths))
+            .with_zebras(drawn_zebras(&sw));
+
+        let fg = FerryFrameGeom::compute();
+        let to_uv_s = |x: f64, z: f64| -> (f64, f64) {
+            let (dx, dz) = (x - fg.nw[0], z - fg.nw[1]);
+            ((dx * fg.u[0] + dz * fg.u[1]) / fg.s, (dx * fg.n[0] + dz * fg.n[1]) / fg.s)
+        };
+        let open_arcades = Arc::new(eo_agents::feed::Plazas::new(ferry_open_arcade_rings()));
+        let arch_zones = corridor_arch_obstacle_zones();
+        let cafe_zones = corridor_cafe_obstacle_zones();
+        let ground = Ground::Street(sw.clone());
+        let focus_xy = fg.at_uv(100.0, 14.0);
+
+        for (label, hour) in [("day-14h", 14.0_f64), ("night-21h", 21.0_f64)] {
+            let mut cfg = RegionConfig::game_default(SEED_INT);
+            cfg.hour = hour;
+            cfg.crowd = Some(eo_sim::consts::CrowdDensity { evening: true, ..eo_sim::consts::CrowdDensity::standard(1.0) });
+            cfg.groups = true;
+            cfg.windows = true;
+            cfg.stagger = true;
+            let w = build_sim_with(&src, [focus_xy[0], focus_xy[1], 0.0], 1, Some(hour), cfg, None, WARMUP_STEPS, &LifeContext::default());
+            let r = &w.regions[0];
+            let census = r.crowd_census(&w.net, r.cfg.crowd.unwrap(), hour);
+            let mut frame = eo_sim::world::Frame {
+                time: w.time,
+                regions: vec![r.out.clone()],
+                ..Default::default()
+            };
+            deflect_frame_around_subway_openings(&mut frame, &ground, Some(&open_arcades));
+
+            let [ox, oz] = frame.regions[0].origin;
+            let mut z1_plaza = 0usize;
+            let mut z2_islands = 0usize;
+            let mut z2_waiting = 0usize;
+            let mut z3_promenade = 0usize;
+            let mut z4_arcades = 0usize;
+            let mut z5_cafes = 0usize;
+            let mut z6_bayfront = 0usize;
+            let mut z6_gazing = 0usize;
+            let mut clipped = 0usize;
+            for wk in &frame.regions[0].walkers {
+                let (wx, wz) = (ox + f64::from(wk.pos[0]), oz + f64::from(wk.pos[2]));
+                let (us, vs) = to_uv_s(wx, wz);
+                if (0.0..=201.0).contains(&us) && (-60.0..=75.0).contains(&vs) {
+                    if arch_zones.iter().any(|z| z.contains_with_margin(wx, wz, CORRIDOR_OBSTACLE_CLEARANCE_M))
+                        || cafe_zones.iter().any(|z| z.contains_with_margin(wx, wz, CORRIDOR_OBSTACLE_CLEARANCE_M))
+                    {
+                        clipped += 1;
+                    }
+                    if (40.0..=160.0).contains(&us) && (46.0..=72.0).contains(&vs) {
+                        z1_plaza += 1;
+                    }
+                    if ((58.0..=86.0).contains(&us) && (33.5..=39.0).contains(&vs))
+                        || ((116.0..=145.0).contains(&us) && (45.0..=50.5).contains(&vs))
+                    {
+                        z2_islands += 1;
+                        if wk.speed <= 0.05 {
+                            z2_waiting += 1;
+                        }
+                    }
+                    if (0.0..=200.0).contains(&us) && (4.2..=18.0).contains(&vs) {
+                        z3_promenade += 1;
+                    }
+                    if ((3.0..=75.0).contains(&us) || (124.0..=198.0).contains(&us)) && (-4.9..=0.0).contains(&vs) {
+                        z4_arcades += 1;
+                    }
+                    if (145.0..=195.0).contains(&us) && (4.0..=9.0).contains(&vs) {
+                        z5_cafes += 1;
+                    }
+                    if (4.0..=198.0).contains(&us) && (-57.5..=-50.0).contains(&vs) {
+                        z6_bayfront += 1;
+                        if wk.speed <= 0.05 {
+                            z6_gazing += 1;
+                        }
+                    }
+                }
+            }
+            eprintln!(
+                "Ferry corridor {label}: total={} (expected {:.0}, shops={:.2}) | Z1-plaza={z1_plaza}, Z2-islands={z2_islands} (wait={z2_waiting}), Z3-promenade={z3_promenade}, Z4-arcades={z4_arcades}, Z5-cafes={z5_cafes}, Z6-bayfront={z6_bayfront} (gaze={z6_gazing}) | clipped={clipped}",
+                r.crowd.walkers.len(),
+                census.people,
+                census.shops,
+            );
+            assert_eq!(clipped, 0, "{label}: {clipped} walkers clipped into corridor obstacles/piers/cafés/beacons");
+            assert!(r.crowd.walkers.len() <= eo_sim::consts::CROWD_MAX_BODIES);
+            assert!(census.shops >= 0.12, "{label}: expected marketplace shops share >= 0.12 (vs baseline 0.04..0.08), got {:.2}", census.shops);
+            assert!(z1_plaza >= 4, "{label}: Harry Bridges Plaza needs active pedestrians, got {z1_plaza}");
+            assert!(z2_islands >= 4, "{label}: F-Market boarding islands need waiting riders, got {z2_islands}");
+            assert!(z2_waiting >= 2, "{label}: expected riders waiting patiently on boarding islands, got {z2_waiting}/{z2_islands}");
+            assert!(z3_promenade >= 15, "{label}: western promenade needs lively crowds, got {z3_promenade}");
+            assert!(z4_arcades >= 8, "{label}: open north/south sandstone arcades need shoppers, got {z4_arcades}");
+            assert!(z5_cafes >= 3, "{label}: south-wing café frontage needs passersby, got {z5_cafes}");
+            assert!(z6_bayfront >= 4, "{label}: bayfront Ferry Plaza pier needs strollers & bay-gazers, got {z6_bayfront}");
+            if hour < 18.0 {
+                assert!(z6_gazing >= 2, "{label}: expected tourists pausing to gaze at the Bay on pier, got {z6_gazing}");
+            }
+        }
+
+        // Kill-switch parity: turning corridor_plaza_arch OFF removes all custom walkways,
+        // open-arcade overrides, and obstacle zones cleanly.
+        eo_props::embarcadero_props::set_enabled(None);
+        eo_landmarks::features::set_transit_stops(false);
+        eo_landmarks::features::set_corridor_plaza_arch(false);
+        assert!(ferry_open_arcade_rings().is_empty());
+        assert!(corridor_arch_obstacle_zones().is_empty());
+        assert!(corridor_cafe_obstacle_zones().is_empty());
+        assert!(ferry_corridor_walk_paths().is_empty());
     }
 }

@@ -810,9 +810,11 @@ impl Region {
             return 0;
         }
         let first = self.crowd.walkers.len();
+        let on_platform = f.activity.role == WalkwayRole::TransitPlatform;
         let as_group = rng.next_f64() < GROUP_SHARE;
         let members = if as_group {
-            GROUP_SIZE[1].min(GROUP_SIZE[0] + (rng.next_f64() * (GROUP_SIZE[1] - GROUP_SIZE[0] + 1) as f64) as u32)
+            let max_m = if on_platform { 2 } else { GROUP_SIZE[1] };
+            max_m.min(GROUP_SIZE[0] + (rng.next_f64() * (GROUP_SIZE[1] - GROUP_SIZE[0] + 1) as f64) as u32)
         } else {
             1
         };
@@ -829,10 +831,15 @@ impl Region {
         let speed = pedestrian_cruise_speed(rng.next_f64());
         let side = f.road_side as f64;
         for m in 0..members {
-            let lateral = if members > 1 {
+            let raw_lateral = if members > 1 {
                 ((m as f64 - (members - 1) as f64 / 2.0) * 0.38 + rng.next_f64() * 0.14) * side
             } else {
                 (rng.next_f64() * 0.90 - 0.38) * side
+            };
+            let lateral = if on_platform {
+                (raw_lateral * 0.25).clamp(-PLATFORM_LATERAL_LIMIT_M, PLATFORM_LATERAL_LIMIT_M)
+            } else {
+                raw_lateral
             };
             let solo = if as_group { None } else { Some(rng.next_f64()) };
             let _cadence = rng.next_f64();
