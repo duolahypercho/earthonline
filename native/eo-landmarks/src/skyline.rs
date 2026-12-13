@@ -1477,8 +1477,9 @@ fn emit_beaux_arts_relief(
         let y_pl = (base + plinth_m).min(base + h * 0.45);
         let pn = scale_about(ring, c, 1.012);
         let pf = scale_about(far_ring, fc, 1.014);
-        walls(&mut ms.roof_near, &pn, base - 0.5, y_pl, plinth_c);
-        walls(&mut ms.roof_far, &pf, base - 0.5, y_pl, plinth_c);
+        let plinth_bot = if rib_bay_spacing.is_some() { base - 1.25 } else { base - 0.5 };
+        walls(&mut ms.roof_near, &pn, plinth_bot, y_pl, plinth_c);
+        walls(&mut ms.roof_far, &pf, plinth_bot, y_pl, plinth_c);
         let ledge_n = scale_about(ring, c, 1.024);
         let ledge_f = scale_about(far_ring, fc, 1.024);
         walls(&mut ms.roof_near, &ledge_n, y_pl - 0.14, y_pl + 0.14, trim_c);
@@ -3456,17 +3457,22 @@ pub fn build_ferry_night_illumination(height_at: &(dyn Fn(f64, f64) -> Option<f6
                 }
             }
         }
-        // 2. Giralda clock tower belfry & lantern open-arch glowing interiors (`sf-ferry-arcade-glow` 12.5 cd/m2 warm amber!).
-        // Near sits at d=-0.44 (inside -0.55 Back::Void, dark shadowed recess by day in `08`);
-        // Far sits at d=-0.26 so every tower belfry & lantern arch shines unobstructed from 1.15 km across the Bay in `06a`!
+        // 2. Giralda clock tower belfry & lantern open-arch glowing interiors:
+        // Under `--ferry-architecture`, the main belfry colonnade (`stg_i == 0`, 43.5..50.5 m) glows
+        // iconic SF Ferry Building crimson-red (`beacon_red_near`, matching 35_night_pavilion_uplights_flare.jpg)
+        // instead of clipped pure-white `arcade_near`. Keep `arcade_far` for the 1.15 km Bay skyline (`06a`).
         let mut sy = shaft_top;
-        for stg in st.iter().skip(1) {
+        for (stg_i, stg) in st.iter().skip(1).enumerate() {
             let hs = stg.side_m * 0.5;
             let tall = stg.top_m - sy;
             let y0 = base + sy + tall * 0.16;
             let y1 = base + stg.top_m - 0.50;
             let hw = (stg.side_m * 0.42).max(0.85);
-            push_q(&mut arcade_near, face_pt(-hw, y0, hs - 0.44), face_pt(hw, y0, hs - 0.44), face_pt(hw, y1, hs - 0.44), face_pt(-hw, y1, hs - 0.44), wn, belfry_col);
+            if stg_i == 0 && crate::features::ferry_architecture() {
+                push_q(&mut beacon_red_near, face_pt(-hw, y0, hs - 0.44), face_pt(hw, y0, hs - 0.44), face_pt(hw, y1, hs - 0.44), face_pt(-hw, y1, hs - 0.44), wn, red_col);
+            } else {
+                push_q(&mut arcade_near, face_pt(-hw, y0, hs - 0.44), face_pt(hw, y0, hs - 0.44), face_pt(hw, y1, hs - 0.44), face_pt(-hw, y1, hs - 0.44), wn, belfry_col);
+            }
             push_q(&mut arcade_far, face_pt(-hw, y0, hs - 0.24), face_pt(hw, y0, hs - 0.24), face_pt(hw, y1, hs - 0.24), face_pt(-hw, y1, hs - 0.24), wn, belfry_col);
             // Warm Colusa-sandstone architectural uplight wash on Giralda tower upper cornices & belfry piers in Role::Far ONLY
             // (matches Colusa sandstone in daylight, glows warm golden-amber across SF Bay in 06a_night_skyline; 0% drawn in Near `08`!).
@@ -3499,15 +3505,13 @@ pub fn build_ferry_night_illumination(height_at: &(dyn Fn(f64, f64) -> Option<f6
         }
     }
     // (`--ferry-architecture`) Night-only crimson-neon tubing centered on the rooftop
-    // `PORT OF SAN FRANCISCO` white channel letters (01_Ferry_Building_at_night.jpg).
+    // `PORT OF SAN FRANCISCO` open-lattice letters (`v = -9.5 m`, `y = 20.8..24.35 m`, clearly
+    // visible rising above both wing parapets from Harry Bridges Plaza in `corridor7` & `corridor1`
+    // and unobstructed from SF Bay in `corridor5` & `01_Ferry_Building_at_night.jpg`).
     if crate::features::ferry_architecture() {
-        // 3b. Iconic crimson/red-neon night tubing centered on the rooftop `PORT OF SAN FRANCISCO` letters
-        //     (high on the bayward shoulder of the skylight monitor at `v = -depth + 16.5`, `y = 20.0..23.4 m`,
-        //     matching 07_Ferry_Building...jpg, 10_Ferry_Building...jpg & 01_Ferry_Building_at_night.jpg;
-        //     slender 26% tube width keeps white channel faces crisp in daylight while blazing vivid red at night!).
-        let sign_v = -depth + 16.5;
-        let sign_y0 = base + 20.0;
-        let sign_h = 3.40;
+        let sign_v = -9.5;
+        let sign_y0 = base + 20.8;
+        let sign_h = 3.55;
         let port_u0 = (pu1 + 5.5).min(length - 22.0);
         let port_u1 = (pu1 + 29.0).min(length - 6.0);
         let sf_u0 = (pu0 - 43.5).max(6.0);
@@ -3538,12 +3542,13 @@ pub fn build_ferry_night_illumination(height_at: &(dyn Fn(f64, f64) -> Option<f6
                 for &[ax, ay, bx, by] in strokes {
                     let pa_e = at_frame(u_left - ax * lw, sign_v - 0.16, sign_y0 + ay * sign_h);
                     let pb_e = at_frame(u_left - bx * lw, sign_v - 0.16, sign_y0 + by * sign_h);
-                    beacon_red_near.beam_up(pa_e, pb_e, st * 0.28, 0.035, red_col, Some(bay_n));
+                    beacon_red_near.beam_up(pa_e, pb_e, st * 0.34, 0.045, red_col, Some(bay_n));
                     beacon_red_far.beam_up(pa_e, pb_e, st * 0.85, 0.08, red_col, Some(bay_n));
-                    // Subtle backlit red neon tube visible through open steel truss from Harry Bridges Plaza.
-                    let pa_w = at_frame(u_left - ax * lw, sign_v + 0.09, sign_y0 + ay * sign_h);
-                    let pb_w = at_frame(u_left - bx * lw, sign_v + 0.09, sign_y0 + by * sign_h);
-                    beacon_red_near.beam_up(pa_w, pb_w, st * 0.24, 0.035, red_col, Some(plaza_n));
+                    // Vivid backlit crimson neon silhouette visible from Harry Bridges Plaza in `corridor7`
+                    // (matching `35_night_pavilion_uplights_flare.jpg`).
+                    let pa_w = at_frame(u_left - ax * lw, sign_v + 0.12, sign_y0 + ay * sign_h);
+                    let pb_w = at_frame(u_left - bx * lw, sign_v + 0.12, sign_y0 + by * sign_h);
+                    beacon_red_near.beam_up(pa_w, pb_w, st * 0.50, 0.055, red_col, Some(plaza_n));
                 }
             }
         };

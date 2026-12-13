@@ -572,6 +572,20 @@ pub fn structure_class_for(key: &str, flags: u32) -> Option<ClassUse> {
     if key.contains("ferry-pier-deck") {
         return Some(cu("concrete_wall_008", None, MODE_DETAIL, DRIVE_NONE, 0.8, 0.0, 0.3, 0.8));
     }
+    // Ferry Building night-floodlit masonry & painted-tower structures (`--ferry-architecture`):
+    // bind their exact 4K CC0 PBR sets so daytime sandstone/trim/tower matches the kit finishes
+    // 1:1 while `F_LM_FLOOD` (`lm_flood3`) sculpts the columns, arches, wings & clock shaft at night.
+    if key.starts_with("structure:ferry-building:") && key.ends_with(":flood") {
+        if key == "structure:ferry-building:stone:flood" {
+            return Some(cu("white_sandstone_blocks_02", None, MODE_DETAIL, DRIVE_NONE, 0.21, 0.002, 0.16, 0.24));
+        }
+        if key == "structure:ferry-building:trim:flood" || key == "structure:ferry-building:tower-trim:flood" {
+            return Some(cu("concrete_wall_008", None, MODE_DETAIL, DRIVE_NONE, 0.50, 0.0, 0.20, 0.45));
+        }
+        if key == "structure:ferry-building:tower:flood" || key == "structure:ferry-building:sash:flood" {
+            return Some(cu("white_stucco", None, MODE_PAINTED, DRIVE_NONE, 0.45, 0.0, 0.16, 0.35));
+        }
+    }
     // Harry Bridges Plaza civic furniture & Embarcadero transit boarding island architectural materials:
     // route each specialized surface to its authentic 4K CC0 PBR scan rather than coarse generic fallbacks.
     if key.contains("corridor-plaza:") {
@@ -763,7 +777,10 @@ pub fn material_table(mt: &MaterialTable, kit_means: &[[f32; 3]], layers: &[Laye
             continue;
         }
         // (`<finish>*<k>~<c>`: a kit finish drawn k times larger, its scan's variation times c.)
-        let (base, rep, contrast) = crate::authored::kit_repeat(name.split('@').next().unwrap_or(""));
+        let (base, mut rep, contrast) = crate::authored::kit_repeat(name.split('@').next().unwrap_or(""));
+        if name == "structure:ferry-building:stone:flood" {
+            rep = eo_landmarks::ferry_building::spec().detail.ashlar_scale();
+        }
         let (rep, contrast) = (rep as f32, contrast as f32);
         let textured_kit = g.flags & F_TEXTURED != 0 && g.flags & F_GLASS == 0 && g.layer >= 0;
         let optic_tag = if g.flags & F_VERTEX_COLOUR != 0 { structure_optic_tag(name) } else { -1.0 };
@@ -1880,6 +1897,11 @@ mod tests {
             ("structure:transit:stop-sign:metal", "blue_metal_plate", MODE_PAINTED),
             ("landmark:waterfront-agriculture-bldg:facade:brick", "red_bricks_04", MODE_DETAIL),
             ("landmark:waterfront-agriculture-bldg:roof:precast", "concrete_wall_008", MODE_DETAIL),
+            ("structure:ferry-building:stone:flood", "white_sandstone_blocks_02", MODE_DETAIL),
+            ("structure:ferry-building:trim:flood", "concrete_wall_008", MODE_DETAIL),
+            ("structure:ferry-building:tower:flood", "white_stucco", MODE_PAINTED),
+            ("structure:ferry-building:tower-trim:flood", "concrete_wall_008", MODE_DETAIL),
+            ("structure:ferry-building:sash:flood", "white_stucco", MODE_PAINTED),
         ] {
             let c = structure_class(key).unwrap_or_else(|| panic!("missing 4K CC0 class for {key}"));
             assert_eq!(c.a, want_set, "{key}");

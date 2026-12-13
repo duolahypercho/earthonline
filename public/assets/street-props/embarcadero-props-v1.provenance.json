@@ -95,8 +95,8 @@
     "ferryCafePatio": {
       "path": "public/assets/street-props/ferryCafePatio-v1.glb",
       "url": "/assets/street-props/ferryCafePatio-v1.glb",
-      "sha256": "4f5c493cea49211332d5e6ab409cabb82f4d11eb1d3d230217ab637695dc4440",
-      "bytes": 4373040,
+      "sha256": "bae92dd980825991871bd0f8306bdf60774fa051a4d1f6b5557f52f3d082cd4d",
+      "bytes": 4192732,
       "triangles": 5008,
       "triangleBudget": 5500,
       "dimensionsM": [
@@ -175,7 +175,7 @@
             4096,
             4096
           ],
-          "bytes": 1531425
+          "bytes": 1351117
         },
         {
           "mime": "image/jpeg",
@@ -190,7 +190,7 @@
       "source": {
         "generator": "procedural Blender model and 4K Cycles-baked PBR weathering atlas (this script); no imported, generated or traced geometry",
         "script": "scripts/assets/build-embarcadero-props-v1.py",
-        "scriptSha256": "7f9c72ba94bf54e50bcefc9cc1c991f957f8ed3c0b964006bac2be19dee50ef2",
+        "scriptSha256": "d2610f9b2738dc4d0b5f3391599b54af25ca9302b2642408f38c76d3b9ca285b",
         "blender": "5.3.0",
         "license": "authored for this repository"
       },
@@ -346,7 +346,7 @@
     "lamp_zinc_cap:metal": "weathered spun zinc/pewter ogee lantern dome caps & finials",
     "lamp_fasteners:iron": "rusted hex anchor bolts & washers on octagonal base flange",
     "lamp_glass:emissive-glass": "frosted milky-white acorn lantern globes; emissiveFactor is 3000 K night colour scaled by lamp state",
-    "patio_umbrella_canvas:fabric": "warm muted golden-buttercream woven canvas octagonal market umbrella & wind cap",
+    "patio_umbrella_canvas:fabric": "maritime navy-blue and warm off-white horizontal-striped woven canvas octagonal market umbrella & wind cap",
     "patio_umbrella_wood:wood": "oiled teak/walnut central umbrella pole, radial ribs, struts & finial",
     "patio_railing_iron:painted-metal": "dark olive-charcoal cast-iron X-brace railing panels, paneled piers, planter box & umbrella base",
     "patio_bistro_metal:painted-metal": "dark olive-charcoal satin powder-coated square bistro tables & slatted bent-metal chairs",

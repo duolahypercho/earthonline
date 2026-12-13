@@ -2013,31 +2013,32 @@ pub fn build_stitched(
                 // (`sheet_01` frame `03` & `Ferry_Building_1_2024-02-29.jpeg`): slender, razor-crisp 3D
                 // dark-bronze individual raised sans-serif lettering `MARKETPLACE AND FERRIES` mounted on
                 // a thin horizontal dark-bronze rail bar across the smooth dressed cream sandstone lintel
-                // inside the central entrance portal (`idx == 1`), clear from both head-on & oblique angles.
+                // near the front of the central entrance portal (`idx == 1`, `fascia_d = -0.36 m`, with
+                // generous `0.62 m` side margins so `M`..`S` stays 100% unclipped up to 60 deg oblique!).
                 if idx == 1 {
-                    let fascia_d = -1.18;
+                    let fascia_d = -0.36;
                     b.wbox(F::Trim, &w, [o.l() + 0.02, o.rt() - 0.02], [3.86, o.spring], [fascia_d - 0.24, fascia_d], false, true, 0.96);
-                    let rail_l = o.l() + 0.32;
-                    let rail_r = o.rt() - 0.32;
+                    let rail_l = o.l() + 0.62;
+                    let rail_r = o.rt() - 0.62;
                     b.wbox(F::Frame, &w, [rail_l, rail_r], [4.28, 4.302], [fascia_d, fascia_d + 0.024], false, true, 0.72);
                     let up_n = b.wn(&w, 1.0);
                     let bronze_c: Rgb = [0.048, 0.044, 0.040];
                     let text_d = fascia_d + 0.032;
-                    let run_w = rail_r - rail_l - 0.16;
+                    let run_w = rail_r - rail_l - 0.14;
                     // Proportions: `MARKETPLACE` (11 chars) + generous gap + small `AND` (3 chars) + gap + `FERRIES` (7 chars).
                     let tokens: [(&str, f64); 3] = [("MARKETPLACE", 1.0), ("AND", 0.60), ("FERRIES", 1.0)];
                     let gap_u = 1.45;
                     let total_units: f64 = 11.0 + gap_u + 3.0 * 0.72 + gap_u + 7.0;
                     let unit_w = run_w / total_units;
-                    let mut cur_s = rail_l + 0.08;
+                    let mut cur_s = rail_l + 0.07;
                     for (t_idx, (word, h_scale)) in tokens.iter().enumerate() {
                         if t_idx > 0 {
                             cur_s += unit_w * gap_u;
                         }
                         let ch_step = unit_w * if *h_scale < 0.8 { 0.72 } else { 1.0 };
                         let lw = ch_step * 0.68;
-                        let lh = 0.31 * h_scale;
-                        let st = (lw * 0.13).clamp(0.015, 0.022);
+                        let lh = 0.29 * h_scale;
+                        let st = (lw * 0.13).clamp(0.014, 0.020);
                         let y0 = 4.302;
                         for ch in word.chars() {
                             let x0 = cur_s + (ch_step - lw) * 0.5;
@@ -2423,17 +2424,17 @@ pub fn build_stitched(
 
     // ---- (`--ferry-architecture`) bayward cantilevered steel-and-glass mezzanine & rooftop PORT OF SAN FRANCISCO sign ----
     if b.arch_v2 {
-        // 1. Bayward cantilevered steel-and-glass mezzanine overhang (10_Ferry_Building_clock_tower...jpg):
-        //    continuous steel fascia beams, diagonal pier brackets, and ribbon glazing spanning the bay elevation,
-        //    topping out at `y = 8.55 m` cleanly below the bayward lunette arch sills (`9.0 m`).
+        // 1. Bayward cantilevered brushed-pewter steel-and-glass mezzanine overhang (`12_day_bay_mezzanine_cafes.jpg`
+        //    & `10_Ferry_Building_clock_tower...jpg`): weathered slate-pewter fascia (`F::BayMetal`), diagonal
+        //    pier brackets, and clear ribbon glazing topping out at `y = 8.55 m` cleanly below lunette sills (`9.0 m`).
         let proj = 2.55;
         let (y_bot, y_sill, y_head, y_top) = (5.05, 5.45, 8.15, 8.55);
         let (s0, s1) = (2.0, bay.len - 2.0);
-        b.wbox(F::Frame, &bay, [s0, s1], [y_bot, y_sill], [0.0, proj], false, true, 0.92);
-        b.wbox(F::Frame, &bay, [s0, s1], [y_head, y_top], [0.0, proj + 0.14], false, true, 0.96);
-        b.wbox(F::Frame, &bay, [s0, s0 + 0.35], [y_sill, y_head], [0.0, proj], false, false, 0.95);
-        b.wbox(F::Frame, &bay, [s1 - 0.35, s1], [y_sill, y_head], [0.0, proj], false, false, 0.95);
-        // Continuous ribbon glazing set back 0.14 m inside the steel fascia.
+        b.wbox(F::BayMetal, &bay, [s0, s1], [y_bot, y_sill], [0.0, proj], false, true, 0.90);
+        b.wbox(F::BayMetal, &bay, [s0, s1], [y_head, y_top], [0.0, proj + 0.14], false, true, 0.96);
+        b.wbox(F::BayMetal, &bay, [s0, s0 + 0.35], [y_sill, y_head], [0.0, proj], false, false, 0.94);
+        b.wbox(F::BayMetal, &bay, [s1 - 0.35, s1], [y_sill, y_head], [0.0, proj], false, false, 0.94);
+        // Continuous ribbon glazing set back 0.14 m inside the pewter fascia.
         let m_gl = Op { s: (s0 + s1) * 0.5, w: s1 - s0 - 0.70, sill: y_sill, spring: y_head, arch: false };
         let glass_d = proj - 0.14;
         let bays_m = ((m_gl.w / 2.25).round().max(12.0)) as usize;
@@ -2452,31 +2453,31 @@ pub fn build_stitched(
             ];
             quad(b.mesh(F::Glass), q[0], q[1], q[2], q[3], mul(base_g, t), want_bay);
             if k > 0 {
-                b.wbox(F::Frame, &bay, [x0 - 0.045, x0 + 0.045], [y_sill, y_head], [glass_d, proj], false, false, 1.0);
+                b.wbox(F::BayMetal, &bay, [x0 - 0.045, x0 + 0.045], [y_sill, y_head], [glass_d, proj], false, false, 0.88);
             }
         }
         let mid_my = y_sill + (y_head - y_sill) * 0.65;
-        b.wbox(F::Frame, &bay, [m_gl.l(), m_gl.rt()], [mid_my - 0.04, mid_my + 0.04], [glass_d, proj], false, true, 1.0);
+        b.wbox(F::BayMetal, &bay, [m_gl.l(), m_gl.rt()], [mid_my - 0.04, mid_my + 0.04], [glass_d, proj], false, true, 0.88);
         // Cantilevered diagonal steel brackets beneath the mezzanine at every nave pier.
-        let frame_c = b.tone(F::Frame);
+        let frame_c = b.tone(F::BayMetal);
         let bay_centres = bays(0.0, bay.len, pitch, corner_pier);
         for w_pair in bay_centres.windows(2) {
             let pier_s = (w_pair[0] + w_pair[1]) * 0.5;
             if pier_s > s0 + 1.0 && pier_s < s1 - 1.0 {
                 let p0 = b.p(&bay, pier_s, y_bot - 1.05, 0.05);
                 let p1 = b.p(&bay, pier_s, y_bot, proj - 0.25);
-                b.mesh(F::Frame).beam_up(p0, p1, 0.16, 0.18, frame_c, None);
+                b.mesh(F::BayMetal).beam_up(p0, p1, 0.16, 0.18, mul(frame_c, 0.82), None);
             }
         }
 
-        // 2. Iconic rooftop `PORT OF SAN FRANCISCO` open-lattice steel sign (07_Ferry_Building...jpg,
-        //    10_Ferry_Building...jpg & 01_Ferry_Building_at_night.jpg):
-        //    Mounted high on the bayward shoulder of the central nave skylight monitor (`v = -depth + 16.5 m`,
-        //    `y = 20.0..23.4 m`), rising cleanly above the `22.6 m` roof ridge so it reads both from the Bay
-        //    and in iconic reversed open-lattice silhouette & crimson neon from Harry Bridges Plaza.
-        let sign_w = Wall::new([length, -depth + 16.5], [0.0, -depth + 16.5], [0.0, -1.0]);
-        let sign_y0 = 20.0;
-        let sign_h = 3.40;
+        // 2. Iconic rooftop `PORT OF SAN FRANCISCO` open-lattice steel sign (`Ferry_Building_1_2024-02-29.jpeg`,
+        //    `35_night_pavilion_uplights_flare.jpg` & `10_Ferry_Building...jpg`):
+        //    Mounted at `v = -9.5 m`, `y = 20.8..24.35 m` along the western roof ridge behind the wing
+        //    parapet so its dark open-lattice letters & crimson neon rise cleanly above BOTH wing parapets
+        //    from Harry Bridges Plaza (`corridor1`/`corridor7`) AND read unobstructed from SF Bay (`corridor5`).
+        let sign_w = Wall::new([length, -9.5], [0.0, -9.5], [0.0, -1.0]);
+        let sign_y0 = 20.8;
+        let sign_h = 3.55;
         let sign_y1 = sign_y0 + sign_h;
         let port_s0 = (length - pu1 - 29.0).max(6.0);
         let port_s1 = (length - pu1 - 5.5).max(port_s0 + 16.0);
@@ -2660,10 +2661,10 @@ pub fn build_stitched(
             ring(&mut b, dial_r - 0.02, dial_r + 0.09, 0.14, 0.25, F::Frame);
             if b.arch_v2 {
                 // Day = pale mint-green glass center (`~#9ABEB5`, sheet_01 frame 07) + crisp white Roman chapter ring;
-                // Night = `LM_FERRY_CLOCK_DIAL` warms the dial to backlit amber-ivory behind pure-black numerals.
-                ring(&mut b, dial_r - 0.86, dial_r, 0.0, 0.12, F::Dial);
-                ring_tinted(&mut b, 0.0, dial_r - 0.86, 0.0, 0.12, F::Dial, [0.46, 0.62, 0.56]);
-                ring(&mut b, dial_r - 0.86, dial_r - 0.77, 0.18, 0.24, F::Frame);
+                // Night = dedicated ~2600K backlit dial projectors warm the dial cleanly without clipping pure white.
+                ring(&mut b, dial_r - 0.92, dial_r, 0.0, 0.12, F::Dial);
+                ring_tinted(&mut b, 0.0, dial_r - 0.92, 0.0, 0.12, F::Dial, [0.46, 0.62, 0.56]);
+                ring(&mut b, dial_r - 0.92, dial_r - 0.84, 0.18, 0.24, F::Frame);
                 ring(&mut b, 0.88, 0.96, 0.18, 0.23, F::Frame);
             } else {
                 ring(&mut b, 0.0, dial_r, 0.0, 0.12, F::Dial);
@@ -2672,24 +2673,25 @@ pub fn build_stitched(
             // seen from outside a face, `t` runs to the viewer's right (the frame keeps n = t turned a
             // quarter turn the same way on every wall), so clockwise from 12 is +t.
             if b.arch_v2 {
-                // Authentic pure-black Roman numerals (`XII..XI`) proudly at d = 0.245 (12.5 cm in front of dial)
-                // so they stay razor-sharp in silhouette against the backlit amber-ivory dial at night!
+                // Authentic pure-black Roman numerals (`XII..XI`) inset cleanly (`r_mid = dial_r - 0.52`,
+                // `char_h = 0.46`, `d = 0.265`) so lower numerals `V..VIII` never clip the outer bezel
+                // when viewed upward from Harry Bridges Plaza (`corridor1` & `corridor7`).
                 let numerals: [&str; 12] = ["XII", "I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X", "XI"];
                 let num_col: Rgb = [0.020, 0.022, 0.024];
                 let up = b.wn(&w, 1.0);
-                let r_mid = dial_r - 0.44;
-                let char_h = 0.54;
-                let char_w = 0.22;
-                let stroke_w = 0.082;
+                let r_mid = dial_r - 0.52;
+                let char_h = 0.46;
+                let char_w = 0.20;
+                let stroke_w = 0.076;
                 for (k, label) in numerals.iter().enumerate() {
                     let a = 2.0 * PI * k as f64 / 12.0;
                     // Radial outward unit `(rx, ry)` and clockwise tangent `(tx, ty)` in face (s, y) plane.
                     let (rx, ry) = (a.sin(), a.cos());
                     let (tx, ty) = (a.cos(), -a.sin());
                     let n_ch = label.len() as f64;
-                    let total_w = n_ch * char_w + (n_ch - 1.0).max(0.0) * 0.05;
+                    let total_w = n_ch * char_w + (n_ch - 1.0).max(0.0) * 0.045;
                     for (ci, ch) in label.chars().enumerate() {
-                        let cx_off = -total_w * 0.5 + (ci as f64 + 0.5) * char_w + ci as f64 * 0.05;
+                        let cx_off = -total_w * 0.5 + (ci as f64 + 0.5) * char_w + ci as f64 * 0.045;
                         let segs: &[[f64; 4]] = match ch {
                             'I' => &[[0.0, -0.5, 0.0, 0.5]],
                             'V' => &[[-0.45, 0.5, 0.0, -0.5], [0.45, 0.5, 0.0, -0.5]],
@@ -2701,8 +2703,8 @@ pub fn build_stitched(
                             let y0 = dial_y + ry * (r_mid + ay * char_h) + ty * (cx_off + ax * char_w);
                             let s1 = cs + rx * (r_mid + by * char_h) + tx * (cx_off + bx * char_w);
                             let y1 = dial_y + ry * (r_mid + by * char_h) + ty * (cx_off + bx * char_w);
-                            let p0 = b.p(&w, s0, y0, 0.245);
-                            let p1 = b.p(&w, s1, y1, 0.245);
+                            let p0 = b.p(&w, s0, y0, 0.265);
+                            let p1 = b.p(&w, s1, y1, 0.265);
                             b.mesh(F::Frame).beam_up(p0, p1, stroke_w, 0.055, num_col, Some(up));
                         }
                     }
@@ -3374,6 +3376,76 @@ pub fn build_stitched(
             }
         }
 
+        // (`--ferry-architecture`, `card8/0034..0060`) Flush scored concrete promenade apron bridging
+        // south past `FORECOURT_M` (`u = 244.5..316.5 m`) right up to the Agriculture Building (`104599975`)
+        // north & west plinths (`u = 264.43..315.19 m`, `v = -39.2..0.12 m`), sealing the DEM terrain trench
+        // and welding cleanly to The Embarcadero sidewalk edge (`v_edge`).
+        if arch_v2 {
+            let ag_north_u = 264.35 * s;
+            let mut ag_us: Vec<f64> = Vec::new();
+            let mut cur = (length + FORECOURT_M - 1.0 * s).max(u_max);
+            while cur < 316.5 * s {
+                ag_us.push(cur);
+                cur += 4.0 * s;
+            }
+            ag_us.push(ag_north_u);
+            ag_us.push(316.5 * s);
+            ag_us.sort_by(f64::total_cmp);
+            ag_us.dedup_by(|a, b_| (*a - *b_).abs() < 0.05);
+            let ag_st: Vec<Station> = ag_us.into_iter().map(probe_station).collect();
+            let clipped_drop = if crate::features::ferry_photo_frontage() { APRON_SEAM_DROP_M } else { APRON_SEAM_DROP_PRIOR_CLIPPED_M };
+            for pair in ag_st.windows(2) {
+                let (s0, s1) = (pair[0], pair[1]);
+                if !s0.dry || !s1.dry {
+                    continue;
+                }
+                let um = 0.5 * (s0.u + s1.u);
+                let v_in = if um < ag_north_u { -38.8 * s } else { -0.45 * s };
+                let ve0 = s0.v_edge;
+                let ve1 = s1.v_edge;
+                if ve0 <= v_in + 0.1 || ve1 <= v_in + 0.1 {
+                    continue;
+                }
+                let seam_y = |st: &Station| {
+                    let drop = if st.clipped { clipped_drop } else if st.has_street { APRON_SEAM_DROP_M } else { 0.0 };
+                    st.y_edge - drop
+                };
+                let (y0, y1) = (seam_y(&s0), seam_y(&s1));
+                let v_min_end = ve0.min(ve1);
+                let mut cuts = vec![v_in];
+                let mut sv = ((v_in / floor_strip_w).floor() + 1.0) * floor_strip_w;
+                while sv < v_min_end - 0.25 {
+                    if sv > v_in + 0.25 {
+                        cuts.push(sv);
+                    }
+                    sv += floor_strip_w;
+                }
+                cuts.push(v_min_end);
+                for (ci, cc) in cuts.windows(2).enumerate() {
+                    let is_last = ci + 2 == cuts.len();
+                    let va = cc[0];
+                    let vb0 = if is_last { ve0 } else { cc[1] };
+                    let vb1 = if is_last { ve1 } else { cc[1] };
+                    let pa0 = f.at(s0.u, va, 0.0);
+                    let pa1 = f.at(s1.u, va, 0.0);
+                    let pb1 = f.at(s1.u, vb1, 0.0);
+                    let pb0 = f.at(s0.u, vb0, 0.0);
+                    let col = bay_tone(um, 0.5 * (va + 0.5 * (vb0 + vb1)));
+                    floor_q.push((
+                        [
+                            [pa0[0], y0, pa0[2]],
+                            [pa1[0], y1, pa1[2]],
+                            [pb1[0], y1, pb1[2]],
+                            [pb0[0], y0, pb0[2]],
+                        ],
+                        col,
+                        up,
+                    ));
+                }
+            }
+        }
+
+        let mut ribbon_tags: Vec<i8> = Vec::new();
         {
             let tri_strip_w = 3.0 * sf_scoring_pitch_m;
             let m = b.mesh(F::Floor);
@@ -3409,9 +3481,24 @@ pub fn build_stitched(
             }
         }
         {
+            // (`--ferry-architecture`): tag Ribbon of Light concrete flanks with orthogonal SF scoring
+            // kerb-distance tags (`ribbon_tags`) so `cc0_promenade_scoring`'s 45-degree diagonal X/Z grid
+            // NEVER cuts diagonally across the Ribbon border (`corridor2`/`corridor8`).
             let m = b.mesh(F::RibbonConcrete);
             for (q, col, want) in flank_q {
+                let before = m.positions.len() / 3;
                 quad(m, q[0], q[1], q[2], q[3], col, want);
+                if arch_v2 {
+                    let after = m.positions.len() / 3;
+                    let vmax = (before..after)
+                        .map(|vi| f.local([m.positions[3 * vi], m.positions[3 * vi + 2]])[1])
+                        .fold(f64::NEG_INFINITY, f64::max);
+                    let anchor_v = ((vmax - 1e-5) / floor_strip_w).floor() * floor_strip_w + floor_strip_w;
+                    for vi in before..after {
+                        let v_loc = f.local([m.positions[3 * vi], m.positions[3 * vi + 2]])[1];
+                        ribbon_tags.push(tag_for_kd(sf_scoring_pitch_m + (anchor_v - v_loc)));
+                    }
+                }
             }
         }
         {
@@ -3420,37 +3507,38 @@ pub fn build_stitched(
                 quad(m, q[0], q[1], q[2], q[3], col, want);
             }
         }
-    }
-
-    let mut parts = Vec::new();
-    let mut triangles = 0;
-    for (i, (key, kit, cast, footway, rough, metal)) in PARTS.iter().enumerate() {
-        let mut mesh = b.m[i].freeze();
-        if mesh.is_empty() {
-            continue;
+        let mut parts = Vec::new();
+        let mut triangles = 0;
+        for (i, (key, kit, cast, footway, rough, metal)) in PARTS.iter().enumerate() {
+            let mut mesh = b.m[i].freeze();
+            if mesh.is_empty() {
+                continue;
+            }
+            if *key == "floor:concrete" && arch_v2 && floor_tags.len() == mesh.vertices() {
+                mesh.tags = Some(std::mem::take(&mut floor_tags));
+            } else if *key == "ribbon-concrete:concrete" && arch_v2 && ribbon_tags.len() == mesh.vertices() {
+                mesh.tags = Some(std::mem::take(&mut ribbon_tags));
+            }
+            triangles += mesh.triangles();
+            let kit = match *key {
+                "stone" => Some(if dt.is_some() { if arch_v2 { arch_v2_stone_kit() } else { detail_stone_kit() } } else { stone_kit }),
+                "tower" => Some(if dt.is_some() { detail_tower_kit() } else { tower_kit }),
+                "tower-trim" => Some(if dt.is_some() { tower_trim_kit() } else { tower_kit }),
+                _ => *kit,
+            };
+            let rough = match (&rl, *key) {
+                (Some(r), "glass") => r.glass_roughness,
+                _ => *rough,
+            };
+            parts.push(Part { key, kit, cast: *cast, footway: *footway, rough, metal: *metal, mesh });
         }
-        if *key == "floor:concrete" && arch_v2 && floor_tags.len() == mesh.vertices() {
-            mesh.tags = Some(std::mem::take(&mut floor_tags));
-        }
-        triangles += mesh.triangles();
-        let kit = match *key {
-            "stone" => Some(if dt.is_some() { if arch_v2 { arch_v2_stone_kit() } else { detail_stone_kit() } } else { stone_kit }),
-            "tower" => Some(if dt.is_some() { detail_tower_kit() } else { tower_kit }),
-            "tower-trim" => Some(if dt.is_some() { tower_trim_kit() } else { tower_kit }),
-            _ => *kit,
-        };
-        let rough = match (&rl, *key) {
-            (Some(r), "glass") => r.glass_roughness,
-            _ => *rough,
-        };
-        parts.push(Part { key, kit, cast: *cast, footway: *footway, rough, metal: *metal, mesh });
+        crate::lights::record_ferry_lighting(
+            interior_volumes(f.base),
+            interior_probes(f.base),
+            arcade_lights(f.base),
+        );
+        return Built { parts, base_y: f.base, length_m: length, depth_m: depth, bays: counts, triangles };
     }
-    crate::lights::record_ferry_lighting(
-        interior_volumes(f.base),
-        interior_probes(f.base),
-        arcade_lights(f.base),
-    );
-    Built { parts, base_y: f.base, length_m: length, depth_m: depth, bays: counts, triangles }
 }
 
 /// Top of the Ferry Building clock shaft in world Y (`base_y + shaft_top`),
@@ -3632,7 +3720,7 @@ pub fn portal_lights(base_y: f64) -> Vec<crate::LandmarkLight> {
     let pd = pav[1][1].max(pav[2][1]);
     let mid_pav = 0.5 * (ap.pu0 + ap.pu1);
     let pp = inf.pavilion_arch_pitch_m;
-    let colour = crate::lights::unit_luminance(0xffcf8c);
+    let colour = crate::lights::unit_luminance(0xffbd72);
     [mid_pav - pp, mid_pav, mid_pav + pp]
         .into_iter()
         .map(|cx| {
@@ -3640,8 +3728,8 @@ pub fn portal_lights(base_y: f64) -> Vec<crate::LandmarkLight> {
                 ap.frame.at(cx, pd - 1.9, 4.75),
                 ap.frame.at(cx, pd - 1.9, 0.02),
                 colour,
-                680.0,
-                13.5,
+                920.0,
+                14.0,
                 74.0_f64.to_radians(),
                 0.45,
             )
@@ -4024,6 +4112,11 @@ pub(crate) mod tests {
         let tags = floor_fc.mesh.tags.as_ref().expect("floor:concrete must carry SF scoring kd tags under --ferry-architecture");
         assert_eq!(tags.len(), floor_fc.mesh.vertices());
         assert!(tags.iter().all(|&t| (18..=124).contains(&t)), "unexpected floor kd tag range");
+        let rib_fc = arch_fc.parts.iter().find(|p| p.key == "ribbon-concrete:concrete").expect("ribbon-concrete:concrete part");
+        let rtags = rib_fc.mesh.tags.as_ref().expect("ribbon-concrete:concrete must carry orthogonal SF scoring tags under --ferry-architecture");
+        assert_eq!(rtags.len(), rib_fc.mesh.vertices());
+        assert!(rtags.iter().all(|&t| (18..=124).contains(&t)), "unexpected ribbon kd tag range");
+        assert!(base_a.parts.iter().find(|p| p.key == "ribbon-concrete:concrete").is_none_or(|p| p.mesh.tags.is_none()));
         eprintln!(
             "ferry-architecture-v2: baseline={} tris, v2={} tris, v2+forecourt={} tris (sash={} tris, bay-metal={} tris)",
             base_a.triangles,
