@@ -4950,6 +4950,7 @@ mod tests {
     /// chat with an unset heading) sent the footing search into unbounded recursion.
     #[test]
     fn the_feed_runs_the_play_looks_residents() {
+        let _world = crate::play::world_lock();
         let paths = eo_data::DataPaths::discover().unwrap();
         let people = eo_agents::library::PeopleSource::from_env();
         if matches!(people, eo_agents::library::PeopleSource::Off) {
@@ -5049,6 +5050,7 @@ mod tests {
     #[test]
     fn the_play_looks_population_runs_and_draws_as_on_main_with_the_switches_off() {
         use std::hash::{Hash, Hasher};
+        let _world = crate::play::world_lock();
         let paths = eo_data::DataPaths::discover().unwrap();
         let people = eo_agents::library::PeopleSource::from_env();
         if matches!(people, eo_agents::library::PeopleSource::Off) {
@@ -5410,6 +5412,22 @@ mod tests {
     /// * Verifies kill-switch parity: turning `--no-corridor-plaza-arch` restores empty zones/paths.
     #[test]
     fn ferry_corridor_populates_all_six_zones_with_zero_obstacle_clipping() {
+        let _world = crate::play::world_lock();
+        struct Guard {
+            corridor: bool,
+            transit: bool,
+        }
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                eo_props::embarcadero_props::set_enabled(None);
+                eo_landmarks::features::set_transit_stops(self.transit);
+                eo_landmarks::features::set_corridor_plaza_arch(self.corridor);
+            }
+        }
+        let _guard = Guard {
+            corridor: eo_landmarks::features::corridor_plaza_arch(),
+            transit: eo_landmarks::features::transit_stops(),
+        };
         eo_landmarks::features::set_corridor_plaza_arch(false);
         assert!(ferry_corridor_walk_paths().is_empty());
         assert!(ferry_open_arcade_rings().is_empty());

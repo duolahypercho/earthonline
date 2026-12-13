@@ -5044,6 +5044,12 @@ mod window {
 }
 
 #[cfg(test)]
+pub(crate) fn world_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+#[cfg(test)]
 mod house_tests {
     use super::*;
 
@@ -5054,8 +5060,7 @@ mod house_tests {
     /// this test binary, four reboots). A poisoned lock (a failed test) still
     /// lets the next test run.
     pub(super) fn world_lock() -> std::sync::MutexGuard<'static, ()> {
-        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        LOCK.lock().unwrap_or_else(|e| e.into_inner())
+        super::world_lock()
     }
 
     /// The camera track's opt-in switches parse in interactive play, each form.

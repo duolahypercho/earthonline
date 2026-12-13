@@ -1260,11 +1260,11 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             }
             "--no-landmarks2" => a.landmarks2 = false,
             "--no-rail-tunnel-filter" => eo_landmarks::features::set_rail_tunnel_filter(false), // underground rail ways drawn in the street, as before
-            "--transit-stops" | "--no-transit-stops" => eo_landmarks::features::set_transit_stops(s == "--transit-stops"), // the street rail stops' boarding islands
-            "--transit-stop-furniture" | "--no-transit-stop-furniture" => eo_landmarks::features::set_transit_stop_furniture(s == "--transit-stop-furniture"), // citywide platform tactile strips, curved glass shelters, benches, guardrails & stop pylons
-            "--ferry-architecture" | "--no-ferry-architecture" => eo_landmarks::features::set_ferry_architecture(s == "--ferry-architecture"), // authentic Ferry Building Beaux-Arts pavilion, diamond tracery, rooftop sign & bay mezzanine
-            "--corridor-plaza-arch" | "--no-corridor-plaza-arch" => eo_landmarks::features::set_corridor_plaza_arch(s == "--corridor-plaza-arch"), // Harry Bridges Plaza beacon towers, granite slabs, spherical bollards, guide rails, pylons, benches & hatches
-            "--anamorphic-lens" | "--no-anamorphic-lens" => eo_render::cine_post::set_anamorphic_lens(s == "--anamorphic-lens"), // cinema-grade horizontal anamorphic streak flare, coated oval ghosts & bounded film halation
+            "--transit-stops" | "--no-transit-stops" => if !play_look { eo_landmarks::features::set_transit_stops(s == "--transit-stops"); }, // the street rail stops' boarding islands
+            "--transit-stop-furniture" | "--no-transit-stop-furniture" => if !play_look { eo_landmarks::features::set_transit_stop_furniture(s == "--transit-stop-furniture"); }, // citywide platform tactile strips, curved glass shelters, benches, guardrails & stop pylons
+            "--ferry-architecture" | "--no-ferry-architecture" => if !play_look { eo_landmarks::features::set_ferry_architecture(s == "--ferry-architecture"); }, // authentic Ferry Building Beaux-Arts pavilion, diamond tracery, rooftop sign & bay mezzanine
+            "--corridor-plaza-arch" | "--no-corridor-plaza-arch" => if !play_look { eo_landmarks::features::set_corridor_plaza_arch(s == "--corridor-plaza-arch"); }, // Harry Bridges Plaza beacon towers, granite slabs, spherical bollards, guide rails, pylons, benches & hatches
+            "--anamorphic-lens" | "--no-anamorphic-lens" => if !play_look { eo_render::cine_post::set_anamorphic_lens(s == "--anamorphic-lens"); }, // cinema-grade horizontal anamorphic streak flare, coated oval ghosts & bounded film halation
             "--bus-sign" => *BUS_SIGN_ROUTE.lock().unwrap_or_else(|e| e.into_inner()) = Some(BUS_SIGN_DEFAULT_ROUTE.to_string()), // the bus's destination sign as an LED matrix with a feed route (opt-in; off: the model's lettering, as before)
             "--bus-sign-route" => *BUS_SIGN_ROUTE.lock().unwrap_or_else(|e| e.into_inner()) = Some(val()?), // (`--bus-sign` with this route_short_name)
             "--no-bus-sign" => *BUS_SIGN_ROUTE.lock().unwrap_or_else(|e| e.into_inner()) = None,
