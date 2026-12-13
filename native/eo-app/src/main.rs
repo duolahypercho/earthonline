@@ -1454,6 +1454,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             "--no-embarcadero-detail" => {} // read by eo-landmarks (embarcadero_detail.rs) & eo-props (embarcadero_props.rs)
             "--market-street-detail" | "--no-market-street-detail" | "--no-market-street-detail-cache" => {} // read by eo-landmarks & eo-props (Market Street 1:1 corridor)
             "--no-russian-hill-detail" | "--no-russian-hill-detail-cache" => {} // read by eo-landmarks (russian_hill_detail.rs)
+            "--no-filbert-steps" | "--no-filbert-steps-cache" => {} // read by eo-landmarks (filbert_steps.rs: Telegraph Hill Filbert Street Steps 1:1)
             s if s == eo_landmarks::vegetation::DOLORES_PALM_RECORDS_SWITCH => {} // read by its crates (the Dolores palm rows as their records give them, eo-landmarks and eo-render)
             "--no-deck-ground" => {} // read by eo-data (decks.rs: the roof decks the survey keeps as ground, Moscone South's, down to the streets' grade)
             "--no-real-stature" => {} // read by eo-data (stature.rs: the drawn adults at their authored size)
@@ -3998,6 +3999,7 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
                     eprintln!("warning: russian-hill-detail not built ({e:#})");
                 }
             }
+            let _ = set.add_filbert_steps(&drawn_ground);
         }
         let base = authored.groups.len() as u32 + kit_set.as_ref().map(|k| k.groups.len() as u32).unwrap_or(0) + street_parts.as_ref().map(|p| p.0.groups.len() as u32).unwrap_or(0);
         if keep_footways || args.agents {
