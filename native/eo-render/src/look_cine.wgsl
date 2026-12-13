@@ -95,6 +95,124 @@ fn cn_rcas(p: vec2<i32>, c: vec3<f32>, e: f32) -> vec3<f32> {
     return c * select(1.0, clamp(ratio, 0.5, 2.0), lc0 > 1e-9);
 }
 
+// ---------------------------------------------------------------------------
+// (`--anamorphic-lens`, `SF_ANAMORPHIC_LENS`) Shared cinema-grade anamorphic
+// lens optics helpers used by `look_cine.wgsl`, `look_cine_flare.wgsl`, and
+// `look_cine_camera.wgsl`. Dead-code-eliminated when `SF_ANAMORPHIC_LENS` is false.
+// ---------------------------------------------------------------------------
+
+/// Color-temperature-aware cylindrical anti-reflective coating tint along a horizontal
+/// anamorphic streak (`wing` in 0..1 from core to tip): cool cobalt-cyan on neutral/cool
+/// highlights, warm amber-gold on sodium/incandescent practicals, ruby-crimson on red neon.
+fn ana_streak_tint(col: vec3<f32>, wing: f32) -> vec3<f32> {
+    let lw = vec3<f32>(0.2126, 0.7152, 0.0722);
+    let c = max(col, vec3<f32>(0.0));
+    let y = max(dot(c, lw), 1e-5);
+    let ch = min(c / y, vec3<f32>(4.0));
+    let sum = max(ch.r + ch.g + ch.b, 1e-4);
+    let warmth = clamp((ch.r - ch.b) / sum, -1.0, 1.0);
+    let warm_w = smoothstep(0.08, 0.34, warmth);
+    let crimson_w = smoothstep(0.32, 0.72, (ch.r - max(ch.g, ch.b)) / max(ch.r, 1e-4));
+    let wing_base = mix(ANA_TINT_COOL, ANA_TINT_WARM, warm_w);
+    let wing_col = mix(wing_base, ANA_TINT_CRIMSON, crimson_w * 0.88);
+    let core = mix(ch, vec3<f32>(1.0), 0.22);
+    return mix(core, wing_col, 0.36 + 0.54 * clamp(wing, 0.0, 1.0));
+}
+
+/// Restrained coated-prime vertical-oval anamorphic ghost (`ANA_GHOST_OVAL` aspect) with
+/// subtle radial chromatic caustic rim and fast AABB early-out.
+fn ana_oval_ghost(pos: vec2<f32>, gc: vec2<f32>, ry: f32, base_tint: vec3<f32>) -> vec3<f32> {
+    let d = pos - gc;
+    let rx = max(ry / ANA_GHOST_OVAL, 1.0);
+    if (abs(d.x) > rx * 1.45 || abs(d.y) > ry * 1.45) {
+        return vec3<f32>(0.0);
+    }
+    let u = length(vec2<f32>(d.x / rx, d.y / max(ry, 1.0)));
+    let body = (1.0 - smoothstep(0.68, 1.12, u)) * (0.45 + 0.55 * smoothstep(0.0, 0.85, u));
+    let dr = u - 1.03;
+    let dg = u - 0.99;
+    let db = u - 0.94;
+    let rim = vec3<f32>(exp(-(dr * dr) / 0.016), exp(-(dg * dg) / 0.015), exp(-(db * db) / 0.016));
+    return base_tint * (0.36 * body + 0.64 * rim);
+}
+
+/// Elliptical `cos^4` anamorphic optical fall-off (strictly scalar R=G=B: zero neutral-grey drift).
+fn ana_vignette_factor(uv: vec2<f32>, tf: vec2<f32>, strength: f32) -> f32 {
+    let a = (uv * 2.0 - 1.0) * tf * ANA_VIG_ELLIPSE;
+    let c2 = 1.0 / (1.0 + dot(a, a));
+    let eff = clamp(strength * ANA_VIG_BOOST, 0.0, 0.65);
+    return clamp(1.0 - eff * (1.0 - c2 * c2), 0.55, 1.0);
+}
+
+/// Continuous scanline horizontal anamorphic streak gather from `bloom_tex` (Level 0 `.a` holds
+/// the pre-convolved strict high-luminance emitter energy; `.rgb` supplies emitter chromaticity).
+/// Catches both extended emitters (rooftop crimson neon, beacon towers, clock dial, water glints)
+/// and point emitters in 8 extra cache-coherent bilinear taps; returns exposed scene-linear RGB.
+fn ana_screen_streak(uv: vec2<f32>, dims: vec2<f32>, b_center: vec4<f32>) -> vec3<f32> {
+    let px_u = (dims.y / max(dims.x, 1.0)) / 1080.0;
+    var acc = vec3<f32>(0.0);
+    if (b_center.a > 1e-4) {
+        acc = ana_streak_tint(b_center.rgb, 0.0) * b_center.a;
+    }
+    let offs = array<f32, 4>(14.0, 32.0, 56.0, 88.0);
+    let wts = array<f32, 4>(0.6918, 0.4308, 0.2291, 0.0987);
+    let wings = array<f32, 4>(0.16, 0.36, 0.64, 0.96);
+    for (var k = 0; k < 4; k = k + 1) {
+        let du = offs[k] * px_u;
+        let wk = wts[k];
+        let wg = wings[k];
+        let ur = uv.x + du;
+        if (ur < 0.999) {
+            let sr = max(textureSampleLevel(bloom_tex, ph_lin, vec2<f32>(ur, uv.y), 0.0), vec4<f32>(0.0));
+            if (sr.a > 1e-4) {
+                acc = acc + ana_streak_tint(sr.rgb, wg) * (sr.a * wk);
+            }
+        }
+        let ul = uv.x - du;
+        if (ul > 0.001) {
+            let sl = max(textureSampleLevel(bloom_tex, ph_lin, vec2<f32>(ul, uv.y), 0.0), vec4<f32>(0.0));
+            if (sl.a > 1e-4) {
+                acc = acc + ana_streak_tint(sl.rgb, wg) * (sl.a * wk);
+            }
+        }
+    }
+    let night_w = clamp(max(skyu.night.x, skyu.night.z), 0.0, 1.0);
+    let gain = mix(ANA_SCREEN_STREAK_GAIN.y, ANA_SCREEN_STREAK_GAIN.x, night_w);
+    let s = acc * (0.256358 * gain);
+    let out = s / (vec3<f32>(1.0) + s / ANA_SCREEN_STREAK_CAP);
+    return select(out, vec3<f32>(0.0), any(out != out));
+}
+
+/// Bounded warm red-orange film-base halation around intense bright-to-dark optical boundaries
+/// (crimson rooftop neon, backlit clock dial rim, streetlamps, glowing beacons) with zero
+/// tinting on bright cores, sunlit stone walls, or clear skies.
+fn ana_emulsion_halation(c: vec3<f32>, b: vec3<f32>, part: vec3<f32>, uv: vec2<f32>, dims: vec2<f32>, e_bloom: f32) -> vec3<f32> {
+    if (!(e_bloom > 1e-6)) {
+        return vec3<f32>(0.0);
+    }
+    let lw = vec3<f32>(0.2126, 0.7152, 0.0722);
+    let night_w = clamp(max(skyu.night.x, skyu.night.z), 0.0, 1.0);
+    let r_uv = vec2<f32>(dims.y / max(dims.x, 1.0), 1.0) * (3.2 / 1080.0);
+    let b0 = max(textureSampleLevel(bloom_tex, ph_lin, uv + vec2<f32>(r_uv.x, r_uv.y), 0.0), vec4<f32>(0.0));
+    let b1 = max(textureSampleLevel(bloom_tex, ph_lin, uv + vec2<f32>(-r_uv.x, r_uv.y), 0.0), vec4<f32>(0.0));
+    let b2 = max(textureSampleLevel(bloom_tex, ph_lin, uv + vec2<f32>(r_uv.x, -r_uv.y), 0.0), vec4<f32>(0.0));
+    let b3 = max(textureSampleLevel(bloom_tex, ph_lin, uv + vec2<f32>(-r_uv.x, -r_uv.y), 0.0), vec4<f32>(0.0));
+    let b_wide = 0.25 * (b0.rgb + b1.rgb + b2.rgb + b3.rgb);
+    let emit_wide = 0.25 * (b0.a + b1.a + b2.a + b3.a);
+    let ex_hal = max(mix(b, b_wide, 0.62) - part, vec3<f32>(0.0));
+    let ex_y = max(dot(ex_hal, lw), 0.55 * max(ex_hal.r, max(ex_hal.g, ex_hal.b))) * e_bloom;
+    let ex_eff = ex_y + emit_wide * (0.045 * night_w);
+    let thr_lo = mix(0.08, 0.03, night_w);
+    let thr_hi = mix(0.36, 0.18, night_w);
+    let hal_gate = smoothstep(thr_lo, thr_hi, ex_eff);
+    let cur_y = dot(c, lw) * e_bloom;
+    let dark_edge = 1.0 - smoothstep(0.16, 0.85, cur_y);
+    let gain = mix(0.14, 0.28, night_w);
+    let cap = mix(ANA_HALATION_CAP.x, ANA_HALATION_CAP.y, night_w);
+    let hal_e = min(ex_eff * (gain * hal_gate * dark_edge), cap);
+    return ANA_HALATION_RGB * (hal_e / e_bloom);
+}
+
 @fragment
 fn cine_fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let dims = vec2<f32>(textureDimensions(hdr));
@@ -127,11 +245,19 @@ fn cine_fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     // the pyramid spreads (the levels' weights sum to that share, sky.rs).
     // (`bloom.w` its share: under 1 where the playable house's source lens takes the view;
     // photo mode's output carries the bloom already, added the same way: photo_mode.wgsl)
+    var ana_b4 = vec4<f32>(0.0);
+    var ana_bloom_on = false;
     if (skyu.bloom.w > 0.0 && !(SF_PHOTO_MODE && cine.bloom.y > 0.5)) {
         let uv = pos.xy / dims;
-        let b = max(textureSampleLevel(bloom_tex, ph_lin, uv, 0.0).rgb, vec3<f32>(0.0));
+        let b4 = max(textureSampleLevel(bloom_tex, ph_lin, uv, 0.0), vec4<f32>(0.0));
+        let b = b4.rgb;
+        ana_b4 = b4;
+        ana_bloom_on = true;
         let part = cine.bloom.x * cn_bright(c);
-        if (SF_CINEMATIC_SHADERS) {
+        if (SF_ANAMORPHIC_LENS) {
+            let hal = ana_emulsion_halation(c, b, part, uv, dims, max(look.key.w, 1e-6));
+            c = max(c - skyu.bloom.w * part, vec3<f32>(0.0)) + skyu.bloom.w * (b + hal);
+        } else if (SF_CINEMATIC_SHADERS) {
 // sf:PHOTOREAL+
             let r_uv = vec2<f32>(dims.y / max(dims.x, 1.0), 1.0) * (2.0 / 1080.0);
             let b_wide = 0.25 * (
@@ -172,13 +298,22 @@ fn cine_fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
             c = max(c - skyu.bloom.w * part, vec3<f32>(0.0)) + skyu.bloom.w * b;
         }
     }
+    var ana_vig = 1.0;
     if (lens) {
-        // the photo finish's residual fall-off (eo-look `tone::vignette_gain`).
-        let a = (pos.xy / dims * 2.0 - 1.0) * photo.view.xy;
-        let c2 = 1.0 / (1.0 + dot(a, a));
-        c = c * (1.0 - photo.lens.w * (1.0 - c2 * c2));
+        if (SF_ANAMORPHIC_LENS) {
+            ana_vig = ana_vignette_factor(pos.xy / dims, photo.view.xy, photo.lens.w);
+            c = c * ana_vig;
+        } else {
+            // the photo finish's residual fall-off (eo-look `tone::vignette_gain`).
+            let a = (pos.xy / dims * 2.0 - 1.0) * photo.view.xy;
+            let c2 = 1.0 / (1.0 + dot(a, a));
+            c = c * (1.0 - photo.lens.w * (1.0 - c2 * c2));
+        }
     }
     var x = c * look.key.w;
+    if (SF_ANAMORPHIC_LENS && ana_bloom_on) {
+        x = x + ana_screen_streak(pos.xy / dims, dims, ana_b4) * (skyu.bloom.w * ana_vig);
+    }
     if (lens) {
         x = ph_noise(x, vec2<i32>(pos.xy));
     }

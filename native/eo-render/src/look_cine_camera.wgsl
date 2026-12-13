@@ -613,12 +613,17 @@ fn cam_sharpen(p: vec2<i32>, c: vec3<f32>, e: f32, strength: f32) -> vec3<f32> {
 /// band, so the fringe is a soft spectrum, not a doubled edge).
 fn cam_lens(pos: vec2<f32>, dims: vec2<f32>) -> vec3<f32> {
     var c = textureLoad(hdr, vec2<i32>(pos), 0).rgb;
-    let ca = cine.cam2.w * dims.y / 1080.0;
+    var ca = cine.cam2.w * dims.y / 1080.0;
     if (!(ca > 0.0)) {
         return c;
     }
     let half = 0.5 * dims;
-    let pc = pos - half;
+    var pc = pos - half;
+    if (SF_ANAMORPHIC_LENS) {
+        let edge_x = smoothstep(0.35, 1.0, abs(pc.x / max(half.x, 1.0)));
+        ca = ca * (1.0 + 0.55 * edge_x);
+        pc = vec2<f32>(pc.x * 1.35, pc.y * 0.72);
+    }
     let k = 0.5 * ca * length(pc) / dot(half, half);
     var r = 0.0;
     var b = 0.0;
@@ -728,6 +733,28 @@ fn cam_flare(pos: vec2<f32>, dims: vec2<f32>) -> vec3<f32> {
     // the veiling glare: compact core and tighter skirt so nearby buildings stay crisp.
     let core = pow(1.0 + (r / 6.0) * (r / 6.0), -1.6);
     let skirt = 1.0 / (1.0 + (r / 18.0) * (r / 18.0));
+    if (SF_ANAMORPHIC_LENS) {
+        var out = (mix(col, vec3<f32>(1.0), 0.32 * core) * (1.10 * core) + col * (0.46 * skirt)) * cine.cam4.z;
+        let ss = smoothstep(CAM_FLARE_EV.x + 1.2, CAM_FLARE_EV.y + 0.8, le);
+        let len_x = 420.0 * (0.55 + 0.45 * ss);
+        let along = abs(d.x) / px;
+        let across = abs(d.y) / px;
+        if (along <= len_x + 4.0 && across <= 28.0) {
+            let wing = clamp(along / max(len_x, 1.0), 0.0, 1.0);
+            let wy = 1.55 + 0.005 * along;
+            let py = exp(-(across * across) / (wy * wy)) + 0.24 * exp(-(across * across) / (10.24 * wy * wy));
+            let fx = (0.55 * exp(-along / (0.16 * len_x)) + 0.45 * exp(-along / (0.48 * len_x))) * (1.0 - smoothstep(0.50, 1.0, wing));
+            let sun_tint = ana_streak_tint(col, wing);
+            out = out + sun_tint * (py * fx * (0.48 + 0.42 * ss));
+        }
+        // 3 restrained coated-prime vertical-oval ghosts along the optical axis through screen centre.
+        let axis = vec2<f32>(0.5) - suv;
+        let g_scale = ANA_SUN_GHOST_GAIN * select(1.0, CAM_FLARE_GHOST_GAIN, SF_CAM_FLARE);
+        out = out + ana_oval_ghost(pos, (suv + axis * 0.72) * dims, 32.0 * px, mix(col, vec3<f32>(1.0, 0.72, 0.42), 0.55)) * (g_scale * 1.05);
+        out = out + ana_oval_ghost(pos, (suv + axis * 1.38) * dims, 68.0 * px, mix(col, vec3<f32>(0.48, 0.86, 1.18), 0.65)) * (g_scale * 0.72);
+        out = out + ana_oval_ghost(pos, (suv + axis * 1.92) * dims, 22.0 * px, mix(col, vec3<f32>(0.92, 0.58, 1.05), 0.55)) * (g_scale * 0.90);
+        return out * s;
+    }
     var out = (mix(col, vec3<f32>(1.0), 0.3 * core) * (1.2 * core) + col * (0.55 * skirt)) * cine.cam4.z;
     // the starburst: subtle three-blade diffraction rays, kept compact.
     let ss = smoothstep(CAM_FLARE_EV.x + 1.5, CAM_FLARE_EV.y + 1.0, le);
@@ -783,6 +810,9 @@ fn cam_filmic_halation(
 ) -> vec3<f32> {
     if (!(e_bloom > 1e-6)) {
         return vec3<f32>(0.0);
+    }
+    if (SF_ANAMORPHIC_LENS) {
+        return ana_emulsion_halation(c, b, part, uv, dims, e_bloom);
     }
 // sf:PHOTOREAL+
     // (`--photoreal`) zero milky wide-bloom silk; restrict Kodak-style warm red-amber emulsion
@@ -1031,19 +1061,31 @@ fn cine_camera(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
     if (SF_PHOTO_TONEMAP && !SF_CAM_SHARPEN) {
         sharp_s = sharp_s * mix(1.0, 0.90, clamp(cine.grade.w, 0.0, 1.0));
     }
+    if (SF_ANAMORPHIC_LENS) {
+        // Gentle horizontal peripheral breathing near outer 20% frame edges while keeping central 70% tack-sharp.
+        let edge_x = smoothstep(0.55, 1.0, abs(pos.x / dims.x * 2.0 - 1.0));
+        sharp_s = sharp_s * (1.0 - ANA_EDGE_BREATHE * edge_x * edge_x);
+    }
     c = mix(cam_sharpen(vec2<i32>(pos), c, e0 * cam_state.gain, sharp_s), c, smoothstep(0.6, 1.5, coc0));
     // the bloom, energy kept: the pixel gives up the share the lens spreads
     // (`cam_bloom_part`, as the prefilter took it at adapted exposure) and the levels give it back.
     // Skipped when photo mode already composited bloom upstream (`SF_PHOTO_MODE && cine.bloom.y > 0.5`).
+    var ana_b4 = vec4<f32>(0.0);
+    var ana_bloom_on = false;
     if (skyu.bloom.w > 0.5 && !(SF_PHOTO_MODE && cine.bloom.y > 0.5)) {
         let uv = pos / dims;
-        let b = max(textureSampleLevel(bloom_tex, ph_lin, uv, 0.0).rgb, vec3<f32>(0.0));
+        let b4 = max(textureSampleLevel(bloom_tex, ph_lin, uv, 0.0), vec4<f32>(0.0));
+        let b = b4.rgb;
+        ana_b4 = b4;
+        ana_bloom_on = true;
         let g_bloom = select(1.0, clamp(cam_state.gain, 0.0625, 16.0), cam_state.init > 0.5 && cam_state.gain > 0.0 && cam_state.gain == cam_state.gain);
         let e_bloom = e0 * g_bloom;
         let part = cam_bloom_part(c, e_bloom);
         let base_c = max(c - part, vec3<f32>(0.0)) + b;
         c = base_c;
-        if (SF_CINEMATIC_SHADERS) {
+        if (SF_ANAMORPHIC_LENS) {
+            c = c + ana_emulsion_halation(c, b, part, uv, dims, e_bloom);
+        } else if (SF_CINEMATIC_SHADERS) {
             c = c + cam_filmic_halation(c, b, part, uv, dims, e_bloom);
         }
     }
@@ -1071,15 +1113,25 @@ fn cine_camera(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
     let tf = vec2<f32>(skyu.cluster.z * skyu.cluster.w, skyu.cluster.z);
     let a = (pos / dims * 2.0 - 1.0) * tf;
     let c2 = 1.0 / (1.0 + dot(a, a));
+    var ana_vig = 1.0;
 // sf:PHOTOREAL+
     // (`--photoreal`) realistic coated full-frame prime cos^4 fall-off (0.14 -> ~-10% corners),
     // applied consistently across scene and optical flare/diffraction.
-    let vig = 1.0 - 0.14 * (1.0 - c2 * c2);
+    var vig = 1.0 - 0.14 * (1.0 - c2 * c2);
+    if (SF_ANAMORPHIC_LENS) {
+        vig = ana_vignette_factor(pos / dims, tf, 0.14);
+    }
+    ana_vig = vig;
     c = c * vig;
 // sf:PHOTOREAL-
     let vig_k = select(CAM_VIGNETTE, CAM_VIGNETTE * 1.18, SF_CINEMATIC_SHADERS);
     let vig_s = select(vig_k, vig_k * mix(1.0, 0.60, clamp(cine.grade.w, 0.0, 1.0)), SF_PHOTO_TONEMAP);
-    c = c * (1.0 - vig_s * (1.0 - c2 * c2));
+    var vig_eff = 1.0 - vig_s * (1.0 - c2 * c2);
+    if (SF_ANAMORPHIC_LENS) {
+        vig_eff = ana_vignette_factor(pos / dims, tf, vig_s);
+    }
+    ana_vig = vig_eff;
+    c = c * vig_eff;
 // sf:end
     var d: vec3<f32>;
     if (SF_ONE_CAMERA) {
@@ -1089,6 +1141,9 @@ fn cine_camera(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
         xo = xo + cam_flare(pos, dims) * wbg;
         if (SF_CAM_FLARE) {
             xo = xo + cam_spikes(pos, dims) * wbg;
+        }
+        if (SF_ANAMORPHIC_LENS && ana_bloom_on) {
+            xo = xo + ana_screen_streak(pos / dims, dims, ana_b4) * (wbg * ana_vig);
         }
         if (SF_SENSOR_NOISE) {
             // (`--sensor-noise`) the sensor records the light the lens forms, with its noise.
@@ -1126,13 +1181,19 @@ fn cine_camera(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
         // Apply cos^4 optical fall-off consistently to lens flare and softly restrained lamp spikes.
         x = x + cam_flare(pos, dims) * (wbg * vig);
         if (SF_CAM_FLARE) {
-            x = x + cam_spikes(pos, dims) * (wbg * (0.45 * vig));
+            x = x + cam_spikes(pos, dims) * (wbg * (select(0.45, 0.85, SF_ANAMORPHIC_LENS) * vig));
+        }
+        if (SF_ANAMORPHIC_LENS && ana_bloom_on) {
+            x = x + ana_screen_streak(pos / dims, dims, ana_b4) * (wbg * vig);
         }
 // sf:PHOTOREAL-
         x = x + cam_flare(pos, dims) * wbg;
         // (`--lens-flare`) the point sources' diffraction spikes (look_cine_flare.wgsl).
         if (SF_CAM_FLARE) {
             x = x + cam_spikes(pos, dims) * wbg;
+        }
+        if (SF_ANAMORPHIC_LENS && ana_bloom_on) {
+            x = x + ana_screen_streak(pos / dims, dims, ana_b4) * (wbg * ana_vig);
         }
 // sf:end
         if (SF_CINEMATIC_SHADERS || SF_GAME_CINEMATIC) {
