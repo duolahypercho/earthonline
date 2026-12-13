@@ -3961,19 +3961,30 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
                         let name = &sw.city.segments[e.road].street_name;
                         (eo_landmarks::russian_hill_detail::is_russian_hill_street(name)
                             && e.points.iter().any(|p| eo_landmarks::russian_hill_detail::in_russian_hill(p[0], p[1])))
-                        .then(|| eo_landmarks::russian_hill_detail::StreetSpan {
-                            street_name: name.clone(),
-                            highway: e.highway.clone(),
-                            points: e.points.clone(),
-                            half_width: e.half,
-                            walks: e.walks,
-                            s0: e.s0(),
-                            s1: e.s1(),
+                        .then(|| {
+                            let blocked = |side: usize| -> Vec<[f64; 2]> {
+                                e.kerb_ramps[side]
+                                    .iter()
+                                    .map(|r| [r.flare_lo.min(r.lo), r.flare_hi.max(r.hi)])
+                                    .chain(e.walk_yield_spans[side].iter().copied())
+                                    .collect()
+                            };
+                            eo_landmarks::russian_hill_detail::StreetSpan {
+                                street_name: name.clone(),
+                                highway: e.highway.clone(),
+                                points: e.points.clone(),
+                                half_width: e.half,
+                                walks: e.walks,
+                                s0: e.s0(),
+                                s1: e.s1(),
+                                blocked_curb: [blocked(0), blocked(1)],
+                            }
                         })
                     })
                     .collect();
                 let rail_lift = sw.o.junction_paint_lift + (sw.o.junction_paint_lift - sw.o.marking_lift).abs();
                 let rh_cache = cache_dir(args);
+                let switchback_active = sw.o.switchback_streets && sw.o.streetscape;
                 if let Err(e) = set.add_russian_hill_detail(
                     &paths.repo_root,
                     rh_cache.as_deref(),
@@ -3982,6 +3993,7 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
                     &drawn_ground,
                     &|x, z| sw.buildings.at(x, z).is_some(),
                     rail_lift,
+                    switchback_active,
                 ) {
                     eprintln!("warning: russian-hill-detail not built ({e:#})");
                 }
@@ -4734,7 +4746,9 @@ mod tests {
         for form in [eo_landmarks::russian_hill_detail::SWITCH, eo_landmarks::russian_hill_detail::CACHE_SWITCH] {
             assert!(super::parse_args_from(&[form.to_string()]).is_ok(), "{form}");
             assert!(super::parse_args_from(&[form.to_string(), "--play-look".into()]).is_ok(), "{form} with --play-look");
+            assert!(crate::play::parse_full_for_test(&[form.to_string()]).is_ok(), "{form} with --play");
             assert!(crate::net::parse_connect_for_test(&["--connect".into(), "local".into(), form.to_string()]).is_ok(), "{form} with --connect");
+            assert!(crate::ui::parse_args(&[form.to_string()]).is_ok(), "{form} with --ui");
         }
     }
 

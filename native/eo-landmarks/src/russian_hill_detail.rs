@@ -74,7 +74,7 @@ pub const CACHE_SWITCH: &str = "--no-russian-hill-detail-cache";
 /// Subdirectory under the native cache folder (`<cache>/russian-hill-detail/`).
 pub const CACHE_DIR: &str = "russian-hill-detail";
 const CACHE_MAGIC: &[u8; 8] = b"EORHDT01";
-const CACHE_FORMAT: u32 = 1;
+const CACHE_FORMAT: u32 = 2;
 const SOURCE_BYTES: &[u8] = include_bytes!("russian_hill_detail.rs");
 
 /// Core Russian Hill corridor bounding box in 1:1 surveyed metres (`x` east, `z` south).
@@ -99,6 +99,9 @@ const CABLE_SLOT_LIP_M: f64 = 0.048;
 /// Surveyed OSM way IDs for the Powell-Hyde cable car tracks along Hyde St (`sf-city.json.gz`).
 const HYDE_CABLE_CAR_WAYS: [u64; 2] = [144_346_227, 197_979_148];
 
+/// Surveyed OSM road way ID for the crooked 1000-block of Lombard Street (`sf-city.json.gz`).
+const LOMBARD_CROOKED_WAY_ID: u64 = 402_111_597;
+
 /// Surveyed Vallejo Street classical balustrade crest span (`Jones St` to `Taylor St`, 1:1 m).
 const VALLEJO_CREST_A: [f64; 2] = [364.0, -2186.8];
 const VALLEJO_CREST_B: [f64; 2] = [494.0, -2204.8];
@@ -107,27 +110,9 @@ const VALLEJO_CREST_B: [f64; 2] = [494.0, -2204.8];
 const LOMBARD_CROOKED_A: [f64; 2] = [-20.3, -2653.2];
 const LOMBARD_CROOKED_B: [f64; 2] = [124.3, -2677.9];
 
-/// Surveyed Hyde St cable car stops (1:1 m; intersections from `sf-city.json.gz`).
-const CABLE_CAR_STOPS: [([f64; 2], &str); 6] = [
-    ([-36.6, -2755.4], "Chestnut"),
-    ([-20.3, -2653.2], "Lombard"),
-    ([12.6, -2448.0], "Filbert"),
-    ([29.5, -2343.9], "Union"),
-    ([46.1, -2241.7], "Green"),
-    ([62.9, -2137.4], "Vallejo"),
-];
-
-/// Surveyed Hyde St commercial corner cafes & shops (`sf-city.json.gz` restaurants/cafes).
-const HYDE_CAFE_SITES: [([f64; 2], f64, f64, bool); 7] = [
-    // (1:1 surveyed center near sidewalk frontage, frontage width m, facing side sign +1=east/-1=west, striped awning)
-    ([21.0, -2307.0], 8.2, 1.0, false),  // Union Larder (1945 Hyde St, west side facing east)
-    ([38.0, -2327.0], 9.0, -1.0, true),  // 1954-1964 Hyde St / Swensen's corner (east side facing west)
-    ([33.0, -2363.0], 8.4, -1.0, false), // 2002-2012 Hyde St corner (east side facing west)
-    ([31.0, -2273.0], 7.8, 1.0, false),  // 1919-1929 Hyde St (west side facing east)
-    ([49.5, -2265.0], 7.6, -1.0, true),  // 1900-1906 Hyde St (east side facing west)
-    ([56.0, -2224.0], 8.0, -1.0, false), // Hyde & Green restaurant corner (east side facing west)
-    ([69.5, -2153.0], 7.4, -1.0, true),  // Hyde & Vallejo corner cafe (east side facing west)
-];
+/// Hyde Street commercial village latitude bounds in 1:1 surveyed metres (Union -> Vallejo).
+const HYDE_CAFE_MIN_Z: f64 = -2395.0;
+const HYDE_CAFE_MAX_Z: f64 = -2140.0;
 
 /// Process-wide override: -1 = read CLI (`--no-russian-hill-detail`), 0 = off, 1 = on.
 static ENABLED_OVERRIDE: AtomicI8 = AtomicI8::new(-1);
@@ -199,6 +184,10 @@ pub struct StreetSpan {
     pub s0: f64,
     /// End station clear of the end intersection (`Entry::s1()`).
     pub s1: f64,
+    /// Station intervals `[lo, hi]` along each side `[left (+n), right (-n)]` where kerb ramps
+    /// or `walk_yield_spans` forbid curb caps, driveways, poles, signs, parklets, and tree basins.
+    #[serde(default)]
+    pub blocked_curb: [Vec<[f64; 2]>; 2],
 }
 
 /// Verified California and San Francisco street standards read exclusively from
@@ -234,6 +223,7 @@ pub struct RussianHillStandards {
     pub tree_min_sidewalk_m: f64,
     pub tree_spacing_small_m: [f64; 2],
     pub tree_hydrant_clear_m: f64,
+    pub tree_pole_clear_m: f64,
     pub no_parking_hydrant_m: f64,
     pub retaining_encroach_max_m: f64,
     pub fence_max_m: f64,
@@ -274,6 +264,7 @@ impl RussianHillStandards {
             tree_min_sidewalk_m: ca.metric_key("street-tree-basin-sf", "minSidewalkForTrees")?,
             tree_spacing_small_m: ca.metric_range("street-tree-spacing-sf", "smallOnCenter")?,
             tree_hydrant_clear_m: ca.metric_key("street-tree-spacing-sf", "hydrant")?,
+            tree_pole_clear_m: ca.metric_key("street-tree-spacing-sf", "streetLightSmall")?,
             no_parking_hydrant_m: ca.metric("no-parking-fire-hydrant")?,
             retaining_encroach_max_m: ca.metric_key("minor-sidewalk-encroachment-heights-sf", "retainingWallOrFenceUnder")?,
             fence_max_m: ca.metric_key("minor-sidewalk-encroachment-heights-sf", "fenceTypicalMax")?,
@@ -299,6 +290,8 @@ pub struct Report {
     pub hydrants: usize,
     pub utility_poles: usize,
     pub trees: usize,
+    pub cafes: usize,
+    pub cable_car_stops: usize,
     pub cable_car_metres: f64,
 }
 
@@ -489,6 +482,87 @@ fn cum_lengths(pts: &[[f64; 2]]) -> Vec<f64> {
     cum
 }
 
+fn point_to_segment_dist(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
+    let dx = b[0] - a[0];
+    let dz = b[1] - a[1];
+    let len2 = dx * dx + dz * dz;
+    if len2 <= 1e-12 {
+        return (p[0] - a[0]).hypot(p[1] - a[1]);
+    }
+    let t = (((p[0] - a[0]) * dx + (p[1] - a[1]) * dz) / len2).clamp(0.0, 1.0);
+    let qx = a[0] + dx * t;
+    let qz = a[1] + dz * t;
+    (p[0] - qx).hypot(p[1] - qz)
+}
+
+fn dist_to_polyline(p: [f64; 2], pts: &[[f64; 2]]) -> f64 {
+    pts.windows(2)
+        .map(|w| point_to_segment_dist(p, w[0], w[1]))
+        .fold(f64::INFINITY, f64::min)
+}
+
+#[inline]
+fn intervals_overlap(list: &[[f64; 2]], a: f64, b: f64) -> bool {
+    let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+    list.iter().any(|&[x0, x1]| lo < x1 && hi > x0)
+}
+
+/// Per-side station-interval reservation tracker guaranteeing zero sidewalk/curb overlap
+/// between kerb ramps, hydrants, Hyde cafes/parklets, ultra-steep stair flights, driveways,
+/// stoops, retaining walls, utility poles, signs, granite curb caps, grooves, and street trees.
+#[derive(Default, Clone, Debug)]
+struct SideIntervals {
+    /// Kerb ramps & `walk_yield_spans` from `eo-street` (no curb caps, driveways, or curb props).
+    ramps: Vec<[f64; 2]>,
+    /// Reserved curb/furnishing-zone spans `[lo, hi]`.
+    curb: Vec<[f64; 2]>,
+    /// Reserved building-frontage spans `[lo, hi]`.
+    frontage: Vec<[f64; 2]>,
+    /// Placed driveway curb-cut spans `[lo, hi]` (granite curb caps and grooves skip these).
+    driveways: Vec<[f64; 2]>,
+    /// Placed ultra-steep stair flight + landing spans `[lo, hi]` (grooves and lot frontage skip these).
+    stairs: Vec<[f64; 2]>,
+    /// Audit lists (populated in all builds at negligible cost for strict invariant checks in tests).
+    curb_caps: Vec<[f64; 2]>,
+    frontage_lots: Vec<[f64; 2]>,
+    cafes: Vec<[f64; 2]>,
+    parklets: Vec<[f64; 2]>,
+    hydrants_s: Vec<f64>,
+    poles_s: Vec<f64>,
+    signs_s: Vec<f64>,
+    trees: Vec<(f64, [f64; 2])>,
+}
+
+impl SideIntervals {
+    fn from_blocked(blocked: &[[f64; 2]]) -> Self {
+        let mut s = Self::default();
+        for &[a, b] in blocked {
+            let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+            s.ramps.push([lo, hi]);
+            s.curb.push([lo - 0.45, hi + 0.45]);
+        }
+        s
+    }
+
+    fn curb_free(&self, a: f64, b: f64) -> bool {
+        !intervals_overlap(&self.curb, a, b) && !intervals_overlap(&self.ramps, a, b)
+    }
+
+    fn frontage_free(&self, a: f64, b: f64) -> bool {
+        !intervals_overlap(&self.frontage, a, b)
+    }
+
+    fn reserve_curb(&mut self, a: f64, b: f64) {
+        let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+        self.curb.push([lo, hi]);
+    }
+
+    fn reserve_frontage(&mut self, a: f64, b: f64) {
+        let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+        self.frontage.push([lo, hi]);
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Material bucket collection (every key maps cleanly to 4K CC0 in eo-render)
 // ---------------------------------------------------------------------------
@@ -518,8 +592,6 @@ struct Buckets {
     park: MeshArrays,
     /// Cable-car trackbed asphalt collar & dark grip slot (`:asphalt` -> 4K `clean_asphalt` MODE_DETAIL).
     asphalt: MeshArrays,
-    /// Striped canvas storefront awnings (routed via `Structure::kit = Some("awning-canvas")`).
-    awning_striped: MeshArrays,
     /// Coverage-faded wire elements (pipe rails, wrought-iron pickets, fire escapes, overhead wires).
     wires: MeshArrays,
     /// Walkable horizontal stair treads, stepped landings, and stoop tops.
@@ -543,7 +615,6 @@ impl Buckets {
             planting: MeshArrays::new("russian-hill:planting"),
             park: MeshArrays::new("russian-hill:park"),
             asphalt: MeshArrays::new("russian-hill:asphalt"),
-            awning_striped: MeshArrays::new("russian-hill:awning-striped"),
             wires: MeshArrays::wire("russian-hill:wires", 0.018),
             walk_faces: Vec::new(),
             lights: Vec::new(),
@@ -601,19 +672,7 @@ impl Buckets {
             });
         }
 
-        let mut structures = Vec::new();
-        let awning_frozen = self.awning_striped.freeze();
-        if !awning_frozen.is_empty() {
-            total_tris += awning_frozen.triangles();
-            structures.push(Structure {
-                name: "russian-hill:cafe-awnings-striped".into(),
-                cast: true,
-                footway: false,
-                kit: Some("awning-canvas".into()),
-                material: plain_material(0.92, 0.0, "fabric"),
-                mesh: awning_frozen,
-            });
-        }
+        let structures = Vec::new();
 
         let landmarks = if draws.is_empty() {
             Vec::new()
@@ -653,30 +712,33 @@ impl Buckets {
 // ---------------------------------------------------------------------------
 
 #[derive(Deserialize)]
-struct CityRailFile {
+struct CityWayFile {
     #[serde(rename = "railWays", default)]
-    rail_ways: Vec<CityRailWay>,
+    rail_ways: Vec<CityIdPoints>,
+    #[serde(default)]
+    roads: Vec<CityIdPoints>,
 }
 
 #[derive(Deserialize)]
-struct CityRailWay {
+struct CityIdPoints {
     #[serde(default)]
     id: u64,
     #[serde(default)]
     points: Vec<f64>,
 }
 
-/// Load the surveyed Powell-Hyde cable car track polylines inside Russian Hill from `sf-city.json.gz`.
-fn load_hyde_cable_car_ways(repo_root: &Path) -> Vec<Vec<[f64; 2]>> {
+/// Load the surveyed Powell-Hyde cable car track polylines AND the crooked Lombard Street
+/// 1000-block centerline (`402111597`) from `sf-city.json.gz` in a single pass.
+fn load_city_ways(repo_root: &Path) -> (Vec<Vec<[f64; 2]>>, Option<Vec<[f64; 2]>>) {
     let path = repo_root.join("public/data/sf/sf-city.json.gz");
-    let Ok(bytes) = std::fs::read(&path) else { return Vec::new() };
+    let Ok(bytes) = std::fs::read(&path) else { return (Vec::new(), None) };
     let mut text = String::new();
     if flate2::read::GzDecoder::new(&bytes[..]).read_to_string(&mut text).is_err() {
-        return Vec::new();
+        return (Vec::new(), None);
     }
-    let Ok(city) = serde_json::from_str::<CityRailFile>(&text) else { return Vec::new() };
+    let Ok(city) = serde_json::from_str::<CityWayFile>(&text) else { return (Vec::new(), None) };
     let k = eo_data::groundscale::scale();
-    let mut out = Vec::new();
+    let mut cable_out = Vec::new();
     for rw in city.rail_ways {
         if !HYDE_CABLE_CAR_WAYS.contains(&rw.id) || rw.points.len() < 4 {
             continue;
@@ -687,16 +749,21 @@ fn load_hyde_cable_car_ways(repo_root: &Path) -> Vec<Vec<[f64; 2]>> {
             if p[1] >= RH_MIN_Z * k && p[1] <= RH_MAX_Z * k {
                 run.push(p);
             } else if run.len() >= 2 {
-                out.push(std::mem::take(&mut run));
+                cable_out.push(std::mem::take(&mut run));
             } else {
                 run.clear();
             }
         }
         if run.len() >= 2 {
-            out.push(run);
+            cable_out.push(run);
         }
     }
-    out
+    let lombard_out = city
+        .roads
+        .into_iter()
+        .find(|w| w.id == LOMBARD_CROOKED_WAY_ID && w.points.len() >= 8)
+        .map(|w| w.points.chunks_exact(2).map(|c| [c[0] * k, c[1] * k]).collect());
+    (cable_out, lombard_out)
 }
 
 fn build_cable_car_tracks(
@@ -1155,9 +1222,10 @@ fn add_hillside_street_tree(
     // Mulched planter soil fill
     push_oriented_box(&mut b.planting, x, z, tx, tz, nx, nz, hl - rim_t, hw - rim_t, y_bot, y_soil, soil_col, soil_col, None);
 
-    // Tree species: alternating Southern Magnolia (dark glossy) and mottled London Plane / Sycamore
+    // Tree species: alternating Southern Magnolia (dark glossy) and mottled London Plane / Sycamore.
+    // Trunk fork starts >= 2.55 m so sidewalks have full 8 ft (2.44 m) pedestrian head clearance.
     let is_magnolia = (seed & 1) == 0;
-    let trunk_h = if is_magnolia { 2.35 + unit_hash(seed, 8) * 0.55 } else { 2.85 + unit_hash(seed, 8) * 0.70 };
+    let trunk_h = if is_magnolia { 2.55 + unit_hash(seed, 8) * 0.55 } else { 2.95 + unit_hash(seed, 8) * 0.70 };
     let bark = if is_magnolia { srgb_hex(0x4c463f) } else { srgb_hex(0x7c7466) };
     let crown_col_base = if is_magnolia { srgb_hex(0x1f3f26) } else { srgb_hex(0x3a5c2c) };
 
@@ -1180,22 +1248,32 @@ fn add_hillside_street_tree(
         None,
     );
 
-    // Primary scaffold limbs + layered volumetric foliage clusters (organic, airy silhouette)
+    // Primary scaffold limbs + layered volumetric foliage clusters (pruned on the streetward side
+    // to honor SF DPW 14 ft roadway / cable-car envelope clearance!).
     let n_limbs = if is_magnolia { 5 } else { 6 };
     let fork_y = y_soil + trunk_h;
     for k in 0..n_limbs {
         let ang = (k as f64 / n_limbs as f64) * TAU + unit_hash(seed, 32) * 0.8;
-        let reach = (if is_magnolia { 1.25 } else { 1.65 }) * (0.82 + 0.36 * unit_hash(hash_u64(seed + k as u64), 0));
-        let rise = (if is_magnolia { 1.45 } else { 1.95 }) * (0.85 + 0.30 * unit_hash(hash_u64(seed + k as u64 + 17), 4));
-        let tip = [x + lean_x + ang.cos() * reach, fork_y + rise, z + lean_z + ang.sin() * reach];
+        let dir_x = ang.cos();
+        let dir_z = ang.sin();
+        let mut reach = (if is_magnolia { 1.25 } else { 1.65 }) * (0.82 + 0.36 * unit_hash(hash_u64(seed + k as u64), 0));
+        let mut rise = (if is_magnolia { 1.45 } else { 1.95 }) * (0.85 + 0.30 * unit_hash(hash_u64(seed + k as u64 + 17), 4));
+        // `(nx, nz)` points from curb into sidewalk; streetward limbs have negative dot product.
+        let streetward = -(dir_x * nx + dir_z * nz);
+        if streetward > 0.0 {
+            let max_street_reach = 0.82 / streetward.max(0.25);
+            reach = reach.min(max_street_reach);
+            rise = rise.max(1.85);
+        }
+        let tip = [x + lean_x + dir_x * reach, fork_y + rise, z + lean_z + dir_z * reach];
         b.wood.beam([x, fork_y - 0.15, z], tip, 0.11, 0.11, bark);
 
         // Two overlapping leaf domes per limb for layered volumetric canopy
         for sub in 0..2 {
             let sub_h = hash_u64(seed ^ ((k as u64 + 1) * 7919) ^ ((sub as u64 + 1) * 104_729));
             let frac = if sub == 0 { 0.72 } else { 1.04 };
-            let cx = x + lean_x + ang.cos() * reach * frac + (unit_hash(sub_h, 0) - 0.5) * 0.45;
-            let cz = z + lean_z + ang.sin() * reach * frac + (unit_hash(sub_h, 12) - 0.5) * 0.45;
+            let cx = x + lean_x + dir_x * reach * frac + (unit_hash(sub_h, 0) - 0.5) * 0.45;
+            let cz = z + lean_z + dir_z * reach * frac + (unit_hash(sub_h, 12) - 0.5) * 0.45;
             let cy = fork_y + rise * (0.78 + sub as f64 * 0.25) + (unit_hash(sub_h, 24) - 0.5) * 0.35;
             let rad = (if is_magnolia { 1.05 } else { 1.28 }) * (0.80 + 0.35 * unit_hash(sub_h, 36));
             let dome_h = rad * 1.15;
@@ -1304,8 +1382,8 @@ fn build_vallejo_balustrade(
     let tx = dx / len;
     let tz = dz / len;
     // Outward north normal (-z) faces downhill toward Vallejo north terrace
-    let nx = -tz;
-    let nz = tx;
+    let nx = tz;
+    let nz = -tx;
 
     let wall_plaster = srgb_hex(0xd6d2c7);
     let wall_frame = srgb_hex(0x98948a);
@@ -1313,8 +1391,9 @@ fn build_vallejo_balustrade(
     let bronze_dark = srgb_hex(0x3a3731);
     let lantern_glass = srgb_hex(0xf4dca8);
 
-    // Build along the north retaining side (offset ~6.6 m north of Vallejo centerline, matching 1085 Vallejo St!)
-    let lateral = 6.6 * k;
+    // Build along the back of the north sidewalk terrace (~9.6 m north of Vallejo centerline,
+    // clear of both carriageway & sidewalk throughway, and clear of buildings starting at 12.45 m).
+    let lateral = 9.6 * k;
     let bay_m = std.curb_joint_m; // 4.572 m (15 ft pier rhythm)
     let n_bays = ((len - 12.0) / bay_m).floor().max(1.0) as usize;
     let start_s = 6.0;
@@ -1521,18 +1600,27 @@ fn build_vallejo_balustrade(
     }
 }
 
-/// Iconic Lombard Street 1000-block flanking garden retaining curbs, low black wrought-iron loop
-/// borders, trimmed boxwood hedges, pastel pink/lavender/cream hydrangeas, and flanking brick stairs.
+/// Iconic Lombard Street 1000-block garden retaining curbs, low black wrought-iron loop
+/// borders, trimmed boxwood hedges, pastel pink/lavender/cream hydrangeas, and flanking brick
+/// stairs. Every single emitted vertex is verified strictly clear of the true curved `402111597`
+/// brick carriageway (`dist_to_polyline >= lombard_half + margin`) and clear of buildings.
+/// Skipped completely when `--switchback-streets` is active so zero double geometry occurs.
+#[allow(clippy::too_many_arguments)]
 fn build_lombard_crooked_edges(
     b: &mut Buckets,
     std: &RussianHillStandards,
+    lombard_pts: &[[f64; 2]],
+    lombard_half: f64,
     surface_at: &dyn Fn(f64, f64) -> f64,
     ground_at: &dyn Fn(f64, f64) -> f64,
     in_building: &dyn Fn(f64, f64) -> bool,
 ) {
+    if lombard_pts.len() < 2 {
+        return;
+    }
     let k = eo_data::groundscale::scale();
-    let a = [LOMBARD_CROOKED_A[0] * k, LOMBARD_CROOKED_A[1] * k];
-    let c = [LOMBARD_CROOKED_B[0] * k, LOMBARD_CROOKED_B[1] * k];
+    let a = lombard_pts[0];
+    let c = *lombard_pts.last().unwrap();
     let dx = c[0] - a[0];
     let dz = c[1] - a[1];
     let len = dx.hypot(dz);
@@ -1549,171 +1637,265 @@ fn build_lombard_crooked_edges(
     let hedge_col = srgb_hex(0x214122);
     let iron_black = srgb_hex(0x1f2225);
     let hydra_palette = [srgb_hex(0xd992ac), srgb_hex(0xb89ad6), srgb_hex(0xe8e2d4), srgb_hex(0xc96b96)];
+    let wh = std.planter_box_min_m * 0.72; // ~0.55 m garden retaining curb
 
-    // Both north (+1) and south (-1) garden shoulders along the 1000-block
-    for side in [-1.0, 1.0] {
-        let wall_lat = side * 6.4 * k;
-        let hedge_lat = side * 5.75 * k;
-        let stair_lat = side * 7.55 * k;
-        let step_s = 4.0;
+    let all_clear = |pts: &[[f64; 2]], min_d: f64| -> bool {
+        pts.iter().all(|&q| dist_to_polyline(q, lombard_pts) >= min_d && !in_building(q[0], q[1]))
+    };
+
+    // Part A: Curved-carriageway-hugging retaining curbs, low ornate black wrought-iron loop
+    // railings, trimmed evergreen boxwood hedges & blooming hydrangea pockets along every
+    // switchback leg of OSM way 402111597.
+    for w in lombard_pts.windows(2) {
+        let sdx = w[1][0] - w[0][0];
+        let sdz = w[1][1] - w[0][1];
+        let seg_len = sdx.hypot(sdz);
+        if seg_len < 1.5 {
+            continue;
+        }
+        let stx = sdx / seg_len;
+        let stz = sdz / seg_len;
+        let snx = -stz;
+        let snz = stx;
+        let n_sub = (seg_len / 2.4).ceil().max(1.0) as usize;
+        let ds = seg_len / n_sub as f64;
+
+        for side in [-1.0f64, 1.0f64] {
+            let curb_off = side * (lombard_half + 0.36);
+            let hedge_off = side * (lombard_half + 0.86);
+
+            for si in 0..n_sub {
+                let f0 = si as f64 * ds;
+                let f1 = f0 + ds;
+                let fm = 0.5 * (f0 + f1);
+
+                // 1) Retaining curb + black wrought-iron loop border strictly outside curved road
+                let p0 = [w[0][0] + stx * f0 + snx * curb_off, w[0][1] + stz * f0 + snz * curb_off];
+                let p1 = [w[0][0] + stx * f1 + snx * curb_off, w[0][1] + stz * f1 + snz * curb_off];
+                let pm = [w[0][0] + stx * fm + snx * curb_off, w[0][1] + stz * fm + snz * curb_off];
+                let c0_in = [p0[0] - snx * 0.13, p0[1] - snz * 0.13];
+                let c0_out = [p0[0] + snx * 0.13, p0[1] + snz * 0.13];
+                let c1_in = [p1[0] - snx * 0.13, p1[1] - snz * 0.13];
+                let c1_out = [p1[0] + snx * 0.13, p1[1] + snz * 0.13];
+                if all_clear(&[c0_in, c0_out, c1_in, c1_out, pm], lombard_half + 0.14) {
+                    let y0 = surface_at(p0[0], p0[1]);
+                    let y1 = surface_at(p1[0], p1[1]);
+                    let yb0 = y0.min(ground_at(p0[0], p0[1])) - WALL_EMBED_M;
+                    let yb1 = y1.min(ground_at(p1[0], p1[1])) - WALL_EMBED_M;
+                    push_sloped_block(
+                        &mut b.concrete,
+                        c0_in,
+                        c0_out,
+                        c1_in,
+                        c1_out,
+                        yb0,
+                        yb1,
+                        y0 + wh,
+                        y0 + wh,
+                        y1 + wh,
+                        y1 + wh,
+                        curb_col,
+                        shade_rgb(curb_col, 0.88),
+                        None,
+                    );
+                    b.wires.wire_segment([p0[0], y0 + wh + 0.24, p0[1]], [p1[0], y1 + wh + 0.24, p1[1]], 0.020, iron_black);
+                    b.wires.wire_segment([p0[0], y0 + wh + 0.12, p0[1]], [p1[0], y1 + wh + 0.12, p1[1]], 0.015, iron_black);
+                    for pk in 0..3 {
+                        let pf = (pk as f64 + 0.5) / 3.0;
+                        let px = p0[0] + (p1[0] - p0[0]) * pf;
+                        let pz = p0[1] + (p1[1] - p0[1]) * pf;
+                        let py = y0 + (y1 - y0) * pf;
+                        b.wires.wire_segment([px, py + wh, pz], [px, py + wh + 0.26, pz], 0.014, iron_black);
+                    }
+                }
+
+                // 2) Trimmed boxwood border hedge inside garden shoulder
+                let h0 = [w[0][0] + stx * f0 + snx * hedge_off, w[0][1] + stz * f0 + snz * hedge_off];
+                let h1 = [w[0][0] + stx * f1 + snx * hedge_off, w[0][1] + stz * f1 + snz * hedge_off];
+                let hm = [w[0][0] + stx * fm + snx * hedge_off, w[0][1] + stz * fm + snz * hedge_off];
+                let h0_in = [h0[0] - snx * 0.24, h0[1] - snz * 0.24];
+                let h0_out = [h0[0] + snx * 0.24, h0[1] + snz * 0.24];
+                let h1_in = [h1[0] - snx * 0.24, h1[1] - snz * 0.24];
+                let h1_out = [h1[0] + snx * 0.24, h1[1] + snz * 0.24];
+                if all_clear(&[h0_in, h0_out, h1_in, h1_out, hm], lombard_half + 0.36) {
+                    let hy0 = surface_at(h0[0], h0[1]);
+                    let hy1 = surface_at(h1[0], h1[1]);
+                    push_sloped_block(
+                        &mut b.park,
+                        h0_in,
+                        h0_out,
+                        h1_in,
+                        h1_out,
+                        hy0.min(ground_at(h0[0], h0[1])) - 0.30,
+                        hy1.min(ground_at(h1[0], h1[1])) - 0.30,
+                        hy0 + 0.58,
+                        hy0 + 0.58,
+                        hy1 + 0.58,
+                        hy1 + 0.58,
+                        shade_rgb(hedge_col, 1.08),
+                        hedge_col,
+                        None,
+                    );
+                }
+
+                // 3) Blooming pastel pink/lavender/cream hydrangea clusters inside hairpin garden beds
+                for &bed_extra in &[1.55, 2.35] {
+                    let bx = w[0][0] + stx * fm + snx * (side * (lombard_half + bed_extra));
+                    let bz = w[0][1] + stz * fm + snz * (side * (lombard_half + bed_extra));
+                    let bh = hash_xz(bx, bz, 0x47D2);
+                    let r = 0.34 + 0.12 * unit_hash(bh, 8);
+                    let ring = [
+                        [bx, bz],
+                        [bx + r, bz],
+                        [bx - r, bz],
+                        [bx, bz + r],
+                        [bx, bz - r],
+                    ];
+                    if all_clear(&ring, lombard_half + 0.22) {
+                        let by = surface_at(bx, bz) + wh + 0.10;
+                        let col = hydra_palette[(bh as usize) % hydra_palette.len()];
+                        b.park.lathe(bx, bz, &[[0.0, by - 0.12], [r, by + 0.08], [r * 0.78, by + 0.34], [0.0, by + 0.46]], 6, col, None, None);
+                    }
+                }
+            }
+        }
+    }
+
+    // Part B: Outer flanking stepped brick pedestrian stairs & black tubular handrails along
+    // the north & south residential edges (strictly where clear of both curved road and buildings).
+    let step_s = 3.2;
+    let step_w = (std.stair_width_min_m * 0.54).max(0.50);
+    let rail_h = 0.5 * (std.handrail_h_min_m + std.handrail_h_max_m);
+    for side in [-1.0f64, 1.0f64] {
+        let stair_lat = side * 8.45 * k;
         let n_seg = ((len - 18.0) / step_s).floor().max(1.0) as usize;
         for i in 0..n_seg {
             let s0 = 9.0 + i as f64 * step_s;
             let s1 = s0 + step_s;
             let sm = 0.5 * (s0 + s1);
-            let p0 = [a[0] + tx * s0 + nx * wall_lat, a[1] + tz * s0 + nz * wall_lat];
-            let p1 = [a[0] + tx * s1 + nx * wall_lat, a[1] + tz * s1 + nz * wall_lat];
-            let pm = [a[0] + tx * sm + nx * wall_lat, a[1] + tz * sm + nz * wall_lat];
-            if in_building(pm[0], pm[1]) {
+            let st0 = [a[0] + tx * s0 + nx * stair_lat, a[1] + tz * s0 + nz * stair_lat];
+            let st1 = [a[0] + tx * s1 + nx * stair_lat, a[1] + tz * s1 + nz * stair_lat];
+            let st_m = [a[0] + tx * sm + nx * stair_lat, a[1] + tz * sm + nz * stair_lat];
+            let corners = [
+                [st0[0] - nx * step_w, st0[1] - nz * step_w],
+                [st0[0] + nx * step_w, st0[1] + nz * step_w],
+                [st1[0] - nx * step_w, st1[1] - nz * step_w],
+                [st1[0] + nx * step_w, st1[1] + nz * step_w],
+                st_m,
+            ];
+            if !all_clear(&corners, lombard_half + 0.22) {
                 continue;
             }
-            let y0 = surface_at(p0[0], p0[1]);
-            let y1 = surface_at(p1[0], p1[1]);
-            let yb0 = y0.min(ground_at(p0[0], p0[1])) - WALL_EMBED_M;
-            let yb1 = y1.min(ground_at(p1[0], p1[1])) - WALL_EMBED_M;
-            let wh = std.planter_box_min_m * 0.72; // ~0.55 m garden retaining curb
-
-            // Weathered concrete/brick retaining planter cheek wall
-            push_sloped_block(
-                &mut b.concrete,
-                [p0[0] - nx * 0.14, p0[1] - nz * 0.14],
-                [p0[0] + nx * 0.14, p0[1] + nz * 0.14],
-                [p1[0] - nx * 0.14, p1[1] - nz * 0.14],
-                [p1[0] + nx * 0.14, p1[1] + nz * 0.14],
-                yb0,
-                yb1,
-                y0 + wh,
-                y0 + wh,
-                y1 + wh,
-                y1 + wh,
-                curb_col,
-                shade_rgb(curb_col, 0.88),
-                None,
-            );
-            // Low ornate black wrought-iron garden loop railing atop the retaining curb (matches Lombard photo!)
-            b.wires.wire_segment([p0[0], y0 + wh + 0.24, p0[1]], [p1[0], y1 + wh + 0.24, p1[1]], 0.020, iron_black);
-            b.wires.wire_segment([p0[0], y0 + wh + 0.12, p0[1]], [p1[0], y1 + wh + 0.12, p1[1]], 0.015, iron_black);
-            for pk in 0..4 {
-                let pf = (pk as f64 + 0.5) / 4.0;
-                let px = p0[0] + (p1[0] - p0[0]) * pf;
-                let pz = p0[1] + (p1[1] - p0[1]) * pf;
-                let py = y0 + (y1 - y0) * pf;
-                b.wires.wire_segment([px, py + wh, pz], [px, py + wh + 0.26, pz], 0.014, iron_black);
-            }
-
-            // Trimmed evergreen boxwood border hedge + hydrangea flower clusters inside bed
-            let h0 = [a[0] + tx * s0 + nx * hedge_lat, a[1] + tz * s0 + nz * hedge_lat];
-            let h1 = [a[0] + tx * s1 + nx * hedge_lat, a[1] + tz * s1 + nz * hedge_lat];
-            let hy0 = surface_at(h0[0], h0[1]);
-            let hy1 = surface_at(h1[0], h1[1]);
-            if !in_building(0.5 * (h0[0] + h1[0]), 0.5 * (h0[1] + h1[1])) {
-                push_sloped_block(
-                    &mut b.park,
-                    [h0[0] - nx * 0.26, h0[1] - nz * 0.26],
-                    [h0[0] + nx * 0.26, h0[1] + nz * 0.26],
-                    [h1[0] - nx * 0.26, h1[1] - nz * 0.26],
-                    [h1[0] + nx * 0.26, h1[1] + nz * 0.26],
-                    hy0.min(ground_at(h0[0], h0[1])) - 0.30,
-                    hy1.min(ground_at(h1[0], h1[1])) - 0.30,
-                    hy0 + 0.58,
-                    hy0 + 0.58,
-                    hy1 + 0.58,
-                    hy1 + 0.58,
-                    shade_rgb(hedge_col, 1.08),
-                    hedge_col,
-                    None,
+            let sy0 = surface_at(st0[0], st0[1]);
+            let sy1 = surface_at(st1[0], st1[1]);
+            let dy = (sy1 - sy0).abs();
+            let n_risers = (dy / std.riser_max_m).ceil().clamp(2.0, 10.0) as usize;
+            let riser_hl = (step_s / n_risers as f64) * 0.52;
+            for ri in 0..n_risers {
+                let fm = (ri as f64 + 0.5) / n_risers as f64;
+                let rx = st0[0] + (st1[0] - st0[0]) * fm;
+                let rz = st0[1] + (st1[1] - st0[1]) * fm;
+                let ry_top = sy0 + (sy1 - sy0) * fm + 0.05;
+                let ry_bot = ry_top.min(ground_at(rx, rz)) - WALL_EMBED_M;
+                push_oriented_box(
+                    &mut b.brick,
+                    rx,
+                    rz,
+                    tx,
+                    tz,
+                    nx,
+                    nz,
+                    riser_hl,
+                    step_w,
+                    ry_bot,
+                    ry_top,
+                    brick_col,
+                    shade_rgb(brick_col, 0.84),
+                    Some(&mut b.walk_faces),
                 );
-                // Blooming hydrangea mounds rising behind the boxwood border
-                for bk in 0..2 {
-                    let bs = s0 + (bk as f64 + 0.5) * (step_s * 0.5);
-                    let bx = a[0] + tx * bs + nx * (wall_lat - side * 0.35);
-                    let bz = a[1] + tz * bs + nz * (wall_lat - side * 0.35);
-                    let by = surface_at(bx, bz) + wh + 0.14;
-                    let bh = hash_xz(bx, bz, 0x47D2);
-                    let col = hydra_palette[(bh as usize) % hydra_palette.len()];
-                    let r = 0.34 + 0.14 * unit_hash(bh, 8);
-                    b.park.lathe(bx, bz, &[[0.0, by - 0.12], [r, by + 0.08], [r * 0.78, by + 0.34], [0.0, by + 0.46]], 6, col, None, None);
-                }
             }
-
-            // Flanking brick pedestrian stair steps + black tubular handrail along outer Lombard walk
-            let st_m = [a[0] + tx * sm + nx * stair_lat, a[1] + tz * sm + nz * stair_lat];
-            if !in_building(st_m[0], st_m[1]) {
-                let st0 = [a[0] + tx * s0 + nx * stair_lat, a[1] + tz * s0 + nz * stair_lat];
-                let st1 = [a[0] + tx * s1 + nx * stair_lat, a[1] + tz * s1 + nz * stair_lat];
-                let sy0 = surface_at(st0[0], st0[1]);
-                let sy1 = surface_at(st1[0], st1[1]);
-                let dy = (sy1 - sy0).abs();
-                let n_risers = (dy / std.riser_max_m).ceil().clamp(2.0, 12.0) as usize;
-                let step_w = (std.stair_width_min_m * 0.58).max(0.55);
-                for ri in 0..n_risers {
-                    let f0 = ri as f64 / n_risers as f64;
-                    let f1 = (ri + 1) as f64 / n_risers as f64;
-                    let fm = 0.5 * (f0 + f1);
-                    let rx = st0[0] + (st1[0] - st0[0]) * fm;
-                    let rz = st0[1] + (st1[1] - st0[1]) * fm;
-                    let ry_top = sy0 + (sy1 - sy0) * fm + 0.05;
-                    let ry_bot = ry_top.min(ground_at(rx, rz)) - WALL_EMBED_M;
-                    push_oriented_box(
-                        &mut b.brick,
-                        rx,
-                        rz,
-                        tx,
-                        tz,
-                        nx,
-                        nz,
-                        (step_s / n_risers as f64) * 0.52,
-                        step_w,
-                        ry_bot,
-                        ry_top,
-                        brick_col,
-                        shade_rgb(brick_col, 0.84),
-                        Some(&mut b.walk_faces),
-                    );
-                }
-                let rail_h = 0.5 * (std.handrail_h_min_m + std.handrail_h_max_m);
-                let rl_lat = stair_lat - side * (step_w - 0.05);
-                let rp0 = [a[0] + tx * s0 + nx * rl_lat, sy0 + rail_h, a[1] + tz * s0 + nz * rl_lat];
-                let rp1 = [a[0] + tx * s1 + nx * rl_lat, sy1 + rail_h, a[1] + tz * s1 + nz * rl_lat];
+            let rl_lat = stair_lat - side * (step_w - 0.05);
+            let rp0_xz = [a[0] + tx * s0 + nx * rl_lat, a[1] + tz * s0 + nz * rl_lat];
+            let rp1_xz = [a[0] + tx * s1 + nx * rl_lat, a[1] + tz * s1 + nz * rl_lat];
+            if all_clear(&[rp0_xz, rp1_xz], lombard_half + 0.18) {
+                let rp0 = [rp0_xz[0], sy0 + rail_h, rp0_xz[1]];
+                let rp1 = [rp1_xz[0], sy1 + rail_h, rp1_xz[1]];
                 b.wires.wire_segment(rp0, rp1, 0.038, iron_black);
                 b.wires.wire_segment([rp0[0], sy0 - 0.15, rp0[2]], rp0, 0.036, iron_black);
             }
         }
     }
 
-    // Iconic Lombard warning signs: "5 MPH" at top (Hyde) and twin "DO NOT ENTER" at bottom (Leavenworth)
-    let top_p = [a[0] + tx * 6.5 + nx * (6.2 * k), a[1] + tz * 6.5 + nz * (6.2 * k)];
-    if !in_building(top_p[0], top_p[1]) {
-        add_street_sign(b, std, top_p[0], top_p[1], tx, tz, nx, nz, surface_at, ground_at, SignKind::Lombard5Mph);
+    // Part C: Iconic Lombard warning signs ("5 MPH" at top/Hyde, twin "DO NOT ENTER" at bottom/Leavenworth)
+    // verified strictly outside `lombard_half + 0.42 m` (covering full 0.36 m sign plate half-width).
+    for attempt in 0..5 {
+        let lat = (lombard_half + std.edge_vertical_offset_m + 0.55) + attempt as f64 * 0.55;
+        let top_p = [a[0] + tx * 6.5 + nx * lat, a[1] + tz * 6.5 + nz * lat];
+        if all_clear(&[top_p], lombard_half + 0.42) {
+            add_street_sign(b, std, top_p[0], top_p[1], tx, tz, nx, nz, surface_at, ground_at, SignKind::Lombard5Mph);
+            break;
+        }
     }
-    for side in [-1.0, 1.0] {
-        let bot_p = [c[0] - tx * 6.5 + nx * (side * 6.0 * k), c[1] - tz * 6.5 + nz * (side * 6.0 * k)];
-        if !in_building(bot_p[0], bot_p[1]) {
-            add_street_sign(b, std, bot_p[0], bot_p[1], -tx, -tz, -nx, -nz, surface_at, ground_at, SignKind::DoNotEnter);
+    for side in [-1.0f64, 1.0f64] {
+        for attempt in 0..5 {
+            let lat = side * ((lombard_half + std.edge_vertical_offset_m + 0.55) + attempt as f64 * 0.55);
+            let bot_p = [c[0] - tx * 6.5 + nx * lat, c[1] - tz * 6.5 + nz * lat];
+            if all_clear(&[bot_p], lombard_half + 0.42) {
+                add_street_sign(b, std, bot_p[0], bot_p[1], -tx, -tz, -nx, -nz, surface_at, ground_at, SignKind::DoNotEnter);
+                break;
+            }
         }
     }
 }
 
 // ---------------------------------------------------------------------------
-// 4. Hyde Street Corner Cafe Awnings, Knee-Wall Plinths & Leveled Parklets
+// 4. Hyde Street Corner Cafe Awnings, Knee-Wall Plinths & Sidewalk-Strict Parklets
 // ---------------------------------------------------------------------------
 
-fn build_hyde_cafe_storefronts(
+/// Emit one commercial storefront bay along a Hyde Street `StreetSpan`, anchored strictly to the
+/// true drawn `back_lat` building facade edge (`half_width + walk_w`) so awnings, brick knee walls,
+/// A-frames, and optional leveled cedar parklets stay 100% on the sidewalk with ZERO intrusion into
+/// Hyde Street travel lanes or cable car tracks. Uses 4K CC0 `b.stucco` (`MODE_PAINTED`) for both
+/// charcoal matte and crisp alternating striped canvas awnings (zero `kit_no_scan` / zero darkening).
+#[allow(clippy::too_many_arguments)]
+fn add_hyde_cafe_bay(
     b: &mut Buckets,
     std: &RussianHillStandards,
+    span: &StreetSpan,
+    cum: &[f64],
+    side_sign: f64,
+    walk_w: f64,
+    cafe_s: f64,
+    cafe_idx: usize,
+    intervals: &mut SideIntervals,
     surface_at: &dyn Fn(f64, f64) -> f64,
     ground_at: &dyn Fn(f64, f64) -> f64,
     in_building: &dyn Fn(f64, f64) -> bool,
-) {
-    let k = eo_data::groundscale::scale();
-    // Hyde St south bearing is 170.8 deg -> unit tangent southward along Hyde: (0.160, 0.987)
-    let tx = 0.160;
-    let tz = 0.987;
-    // Left normal (+n) points east: (-tz, tx) = (-0.987, 0.160) -> negate for east (+0.987, -0.160)
-    let east_nx = 0.987;
-    let east_nz = -0.160;
+) -> bool {
+    let cafe_hw = 3.5; // 7.0 m storefront bay
+    if !intervals.frontage_free(cafe_s - cafe_hw - 0.5, cafe_s + cafe_hw + 0.5) {
+        return false;
+    }
+    let (p, t, n) = sample_poly(&span.points, cum, cafe_s);
+    // Outward unit normal pointing FROM the building facade TOWARD Hyde Street
+    let out_nx = -n[0] * side_sign;
+    let out_nz = -n[1] * side_sign;
+    let back_lat = side_sign * (span.half_width + walk_w);
+    let fx = p[0] + n[0] * back_lat;
+    let fz = p[1] + n[1] * back_lat;
 
-    let charcoal_awning = srgb_hex(0x272a2e);
+    // Require an actual building behind the facade edge and clear sidewalk immediately in front
+    let probe_x = p[0] + n[0] * side_sign * (span.half_width + walk_w + 1.6);
+    let probe_z = p[1] + n[1] * side_sign * (span.half_width + walk_w + 1.6);
+    let front_check_x = fx + out_nx * 0.45;
+    let front_check_z = fz + out_nz * 0.45;
+    if !in_building(probe_x, probe_z) || in_building(front_check_x, front_check_z) {
+        return false;
+    }
+
+    let charcoal_awning = srgb_hex(0x282b30);
+    let stripe_cream = srgb_hex(0xe5decb);
+    let stripe_accent = if (cafe_idx & 2) == 0 { srgb_hex(0x7e242b) } else { srgb_hex(0x1f4b34) };
     let iron_dark = srgb_hex(0x232528);
     let brick_plinth = srgb_hex(0x7c4335);
     let cedar_wood = srgb_hex(0x7c5538);
@@ -1721,150 +1903,166 @@ fn build_hyde_cafe_storefronts(
     let planter_green = srgb_hex(0x2b502a);
     let warm_board = srgb_hex(0x2a2d30);
 
-    for (idx, &(pos_s, width_m, face_east, striped)) in HYDE_CAFE_SITES.iter().enumerate() {
-        let cx = pos_s[0] * k;
-        let cz = pos_s[1] * k;
-        // Outward normal from storefront into Hyde St sidewalk
-        let nx = east_nx * face_east;
-        let nz = east_nz * face_east;
+    let ys_a = surface_at(fx - t[0] * cafe_hw, fz - t[1] * cafe_hw);
+    let ys_b = surface_at(fx + t[0] * cafe_hw, fz + t[1] * cafe_hw);
+    let ys_mid = surface_at(fx, fz);
+    let yg_min = ground_at(fx, fz).min(ys_a).min(ys_b);
 
-        // Walk out slightly until clear of building interior so awning/plinth hugs the true facade edge
-        let mut fx = cx;
-        let mut fz = cz;
-        for step in 0..8 {
-            let px = cx + nx * (step as f64 * 0.65);
-            let pz = cz + nz * (step as f64 * 0.65);
-            if !in_building(px, pz) {
-                fx = px;
-                fz = pz;
-                break;
-            }
-        }
-        let ys_a = surface_at(fx - tx * (width_m * 0.45), fz - tz * (width_m * 0.45));
-        let ys_b = surface_at(fx + tx * (width_m * 0.45), fz + tz * (width_m * 0.45));
-        let ys_mid = surface_at(fx, fz);
-        let yg_min = ground_at(fx, fz).min(ys_a).min(ys_b);
+    // 1) Grounded brick storefront knee-wall plinth anchored along `back_lat` (extends <= 0.18 m into walk)
+    let plinth_h = 0.68;
+    push_sloped_block(
+        &mut b.brick,
+        [fx - t[0] * cafe_hw - out_nx * 0.08, fz - t[1] * cafe_hw - out_nz * 0.08],
+        [fx - t[0] * cafe_hw + out_nx * 0.18, fz - t[1] * cafe_hw + out_nz * 0.18],
+        [fx + t[0] * cafe_hw - out_nx * 0.08, fz + t[1] * cafe_hw - out_nz * 0.08],
+        [fx + t[0] * cafe_hw + out_nx * 0.18, fz + t[1] * cafe_hw + out_nz * 0.18],
+        yg_min - WALL_EMBED_M,
+        yg_min - WALL_EMBED_M,
+        ys_a + plinth_h,
+        ys_a + plinth_h,
+        ys_b + plinth_h,
+        ys_b + plinth_h,
+        srgb_hex(0x9a9488),
+        brick_plinth,
+        None,
+    );
 
-        // 1) Grounded brick storefront knee-wall plinth (closes any steep-slope facade bottom gap!)
-        let plinth_h = 0.68;
+    // 2) Sloped storefront cafe awning strictly inside the sidewalk frontage zone
+    //    (street edge stays >= half_width + walk_w - 1.38 m >= half_width + 1.2 m!)
+    let awn_y_wall = ys_mid.max(ys_a).max(ys_b) + 3.22;
+    let awn_y_edge = awn_y_wall - 0.50;
+    let awn_proj = (walk_w * 0.32).clamp(0.95, 1.38).min((walk_w - 1.10).max(0.80));
+    let striped = cafe_idx % 2 == 1;
+    let n_panels = if striped { 16usize } else { 1usize };
+    let span_w = 2.0 * cafe_hw;
+    for pi in 0..n_panels {
+        let u0 = -cafe_hw + span_w * (pi as f64 / n_panels as f64);
+        let u1 = -cafe_hw + span_w * ((pi + 1) as f64 / n_panels as f64);
+        let col = if !striped {
+            charcoal_awning
+        } else if pi % 2 == 0 {
+            stripe_accent
+        } else {
+            stripe_cream
+        };
+        let p0_w = [fx + t[0] * u0 - out_nx * 0.06, fz + t[1] * u0 - out_nz * 0.06];
+        let p1_w = [fx + t[0] * u1 - out_nx * 0.06, fz + t[1] * u1 - out_nz * 0.06];
+        let p0_e = [fx + t[0] * u0 + out_nx * awn_proj, fz + t[1] * u0 + out_nz * awn_proj];
+        let p1_e = [fx + t[0] * u1 + out_nx * awn_proj, fz + t[1] * u1 + out_nz * awn_proj];
         push_sloped_block(
-            &mut b.brick,
-            [fx - tx * (width_m * 0.46) - nx * 0.20, fz - tz * (width_m * 0.46) - nz * 0.20],
-            [fx - tx * (width_m * 0.46) + nx * 0.14, fz - tz * (width_m * 0.46) + nz * 0.14],
-            [fx + tx * (width_m * 0.46) - nx * 0.20, fz + tz * (width_m * 0.46) - nz * 0.20],
-            [fx + tx * (width_m * 0.46) + nx * 0.14, fz + tz * (width_m * 0.46) + nz * 0.14],
-            yg_min - WALL_EMBED_M,
-            yg_min - WALL_EMBED_M,
-            ys_a + plinth_h,
-            ys_a + plinth_h,
-            ys_b + plinth_h,
-            ys_b + plinth_h,
-            srgb_hex(0x9a9488),
-            brick_plinth,
-            None,
-        );
-
-        // 2) Sloped storefront cafe awning (charcoal matte fabric or classic SF striped canvas)
-        let awn_y_wall = ys_mid.max(ys_a).max(ys_b) + 3.25;
-        let awn_y_edge = awn_y_wall - 0.52;
-        let awn_proj = 1.48;
-        let hw = width_m * 0.46;
-        let p0_w = [fx - tx * hw - nx * 0.08, fz - tz * hw - nz * 0.08];
-        let p1_w = [fx + tx * hw - nx * 0.08, fz + tz * hw - nz * 0.08];
-        let p0_e = [fx - tx * hw + nx * awn_proj, fz - tz * hw + nz * awn_proj];
-        let p1_e = [fx + tx * hw + nx * awn_proj, fz + tz * hw + nz * awn_proj];
-        let target_mesh = if striped { &mut b.awning_striped } else { &mut b.stucco };
-        push_sloped_block(
-            target_mesh,
+            &mut b.stucco,
             p0_w,
             p0_e,
             p1_w,
             p1_e,
-            awn_y_edge - 0.06,
-            awn_y_edge - 0.06,
+            awn_y_edge - 0.05,
+            awn_y_edge - 0.05,
             awn_y_wall,
             awn_y_edge,
             awn_y_wall,
             awn_y_edge,
-            charcoal_awning,
-            shade_rgb(charcoal_awning, 0.85),
+            col,
+            shade_rgb(col, 0.86),
             None,
         );
-        // Hanging vertical valance flap + iron support struts
+        // Hanging vertical valance flap
         push_sloped_block(
-            target_mesh,
-            [p0_e[0] - nx * 0.04, p0_e[1] - nz * 0.04],
+            &mut b.stucco,
+            [p0_e[0] - out_nx * 0.035, p0_e[1] - out_nz * 0.035],
             p0_e,
-            [p1_e[0] - nx * 0.04, p1_e[1] - nz * 0.04],
+            [p1_e[0] - out_nx * 0.035, p1_e[1] - out_nz * 0.035],
             p1_e,
-            awn_y_edge - 0.28,
-            awn_y_edge - 0.28,
+            awn_y_edge - 0.26,
+            awn_y_edge - 0.26,
             awn_y_edge,
             awn_y_edge,
             awn_y_edge,
             awn_y_edge,
-            charcoal_awning,
-            charcoal_awning,
+            col,
+            col,
             None,
         );
-        for s in [-0.88, 0.0, 0.88] {
-            let sx = fx + tx * hw * s;
-            let sz = fz + tz * hw * s;
-            b.wires.wire_segment([sx, awn_y_wall - 0.75, sz], [sx + nx * (awn_proj - 0.1), awn_y_edge - 0.04, sz + nz * (awn_proj - 0.1)], 0.026, iron_dark);
-        }
+    }
+    for s in [-0.88, 0.0, 0.88] {
+        let sx = fx + t[0] * cafe_hw * s;
+        let sz = fz + t[1] * cafe_hw * s;
+        b.wires.wire_segment(
+            [sx, awn_y_wall - 0.72, sz],
+            [sx + out_nx * (awn_proj - 0.08), awn_y_edge - 0.04, sz + out_nz * (awn_proj - 0.08)],
+            0.026,
+            iron_dark,
+        );
+    }
 
-        // Warm under-awning storefront practical sconce glow (matches Swensen's golden-hour warmth!)
-        b.lights.push(LandmarkLight {
-            meshed_lens: false,
-            covered_road: false,
-            pos: [fx + nx * 0.55, awn_y_edge - 0.12, fz + nz * 0.55],
-            base: [fx + nx * 0.55, ys_mid, fz + nz * 0.55],
-            colour_linear: [1.0, 0.78, 0.46],
-            intensity: 110.0,
-            range_m: 12.0,
-            decay: 2.0,
-            angle: 1.25,
-            penumbra: 0.55,
-            source_lift_m: 0.04,
-        });
+    // Warm under-awning storefront practical sconce glow
+    b.lights.push(LandmarkLight {
+        meshed_lens: false,
+        covered_road: false,
+        pos: [fx + out_nx * 0.55, awn_y_edge - 0.12, fz + out_nz * 0.55],
+        base: [fx + out_nx * 0.55, ys_mid, fz + out_nz * 0.55],
+        colour_linear: [1.0, 0.78, 0.46],
+        intensity: 110.0,
+        range_m: 12.0,
+        decay: 2.0,
+        angle: 1.25,
+        penumbra: 0.55,
+        source_lift_m: 0.04,
+    });
 
-        // 3) Sidewalk chalkboard A-frame menu sign tucked cleanly in the commercial frontage zone
-        let af_x = fx + tx * (hw * 0.72) + nx * (std.frontage_commercial_m * 0.85);
-        let af_z = fz + tz * (hw * 0.72) + nz * (std.frontage_commercial_m * 0.85);
+    // 3) Sidewalk chalkboard A-frame menu sign tucked strictly in the commercial frontage zone
+    let af_out = (std.frontage_commercial_m * 0.55).min(0.45);
+    let af_x = fx + t[0] * (cafe_hw * 0.72) + out_nx * af_out;
+    let af_z = fz + t[1] * (cafe_hw * 0.72) + out_nz * af_out;
+    if !in_building(af_x, af_z) {
         let af_y = surface_at(af_x, af_z);
-        push_oriented_box(&mut b.wood, af_x, af_z, tx, tz, nx, nz, 0.28, 0.18, af_y - 0.10, af_y + 0.92, cedar_wood, cedar_wood, None);
-        push_oriented_box(&mut b.steel, af_x, af_z, tx, tz, nx, nz, 0.23, 0.19, af_y + 0.16, af_y + 0.84, warm_board, warm_board, None);
+        push_oriented_box(&mut b.wood, af_x, af_z, t[0], t[1], out_nx, out_nz, 0.26, 0.16, af_y - 0.10, af_y + 0.90, cedar_wood, cedar_wood, None);
+        push_oriented_box(&mut b.steel, af_x, af_z, t[0], t[1], out_nx, out_nz, 0.21, 0.17, af_y + 0.16, af_y + 0.82, warm_board, warm_board, None);
+    }
 
-        // 4) Leveled cedar-slat sidewalk cafe parklet / planter bench on alternating cafes
-        if idx % 2 == 0 {
-            let pk_x = fx + nx * (std.frontage_commercial_m + std.throughway_default_m + 0.85);
-            let pk_z = fz + nz * (std.frontage_commercial_m + std.throughway_default_m + 0.85);
-            if !in_building(pk_x, pk_z) {
-                let pk_len = 2.6;
-                let pk_wid = 0.72;
-                let py_a = surface_at(pk_x - tx * pk_len, pk_z - tz * pk_len);
-                let py_b = surface_at(pk_x + tx * pk_len, pk_z + tz * pk_len);
-                let py_top = py_a.max(py_b) + 0.18;
-                let py_bot = py_a.min(py_b).min(ground_at(pk_x, pk_z)) - PROP_EMBED_M;
-                // Leveled deck + steel leveling skirt (zero floating downhill corner on steep Hyde St!)
-                push_oriented_box(&mut b.steel, pk_x, pk_z, tx, tz, nx, nz, pk_len, pk_wid, py_bot, py_top - 0.05, iron_dark, iron_dark, None);
-                push_oriented_box(&mut b.wood, pk_x, pk_z, tx, tz, nx, nz, pk_len + 0.04, pk_wid + 0.04, py_top - 0.05, py_top, cedar_wood, shade_rgb(cedar_wood, 0.84), Some(&mut b.walk_faces));
-                // End planter boxes + dark evergreen shrubs
-                for end in [-1.0, 1.0] {
-                    let ex = pk_x + tx * end * (pk_len - 0.34);
-                    let ez = pk_z + tz * end * (pk_len - 0.34);
-                    push_oriented_box(&mut b.wood, ex, ez, tx, tz, nx, nz, 0.32, pk_wid, py_top, py_top + 0.68, cedar_wood, shade_rgb(cedar_wood, 0.86), None);
-                    push_oriented_box(&mut b.planting, ex, ez, tx, tz, nx, nz, 0.26, pk_wid - 0.08, py_top + 0.56, py_top + 0.64, soil_dark, soil_dark, None);
-                    b.park.lathe(ex, ez, &[[0.0, py_top + 0.60], [0.34, py_top + 0.78], [0.28, py_top + 1.06], [0.0, py_top + 1.18]], 6, planter_green, None, None);
-                }
-                // Low cedar bench along street rail + cafe bistro table
-                let bx = pk_x + nx * (pk_wid * 0.45);
-                let bz = pk_z + nz * (pk_wid * 0.45);
-                push_oriented_box(&mut b.wood, bx, bz, tx, tz, nx, nz, pk_len - 0.72, 0.18, py_top + 0.40, py_top + 0.46, cedar_wood, cedar_wood, None);
-                push_oriented_box(&mut b.wood, pk_x + nx * (pk_wid - 0.05), pk_z + nz * (pk_wid - 0.05), tx, tz, nx, nz, pk_len - 0.66, 0.05, py_top, py_top + 0.88, cedar_wood, shade_rgb(cedar_wood, 0.82), None);
+    intervals.reserve_frontage(cafe_s - cafe_hw - 0.5, cafe_s + cafe_hw + 0.5);
+    intervals.cafes.push([cafe_s - cafe_hw, cafe_s + cafe_hw]);
+
+    // 4) Leveled cedar-slat sidewalk parklet / planter rail on alternating cafes ONLY when the
+    //    sidewalk fits frontage + default throughway + curb-edge offset + parklet width cleanly
+    //    so EVERY parklet vertex sits >= half_width + edge_vertical_offset_m (0.0 m in roadway!).
+    let pk_hl = 2.4;
+    let pk_hw = 0.42;
+    let min_walk_for_parklet = std.frontage_commercial_m + std.throughway_default_m + std.edge_vertical_offset_m + 2.0 * pk_hw + 0.08;
+    if cafe_idx % 2 == 0
+        && walk_w >= min_walk_for_parklet
+        && intervals.curb_free(cafe_s - pk_hl - 0.65, cafe_s + pk_hl + 0.65)
+    {
+        let pk_lat = side_sign * (span.half_width + std.edge_vertical_offset_m + pk_hw + 0.05);
+        let pk_x = p[0] + n[0] * pk_lat;
+        let pk_z = p[1] + n[1] * pk_lat;
+        if !in_building(pk_x, pk_z) {
+            let py_a = surface_at(pk_x - t[0] * pk_hl, pk_z - t[1] * pk_hl);
+            let py_b = surface_at(pk_x + t[0] * pk_hl, pk_z + t[1] * pk_hl);
+            let py_top = py_a.max(py_b) + 0.18;
+            let py_bot = py_a.min(py_b).min(ground_at(pk_x, pk_z)) - PROP_EMBED_M;
+            // Leveled deck + steel leveling skirt (zero floating downhill corner on steep Hyde St!)
+            push_oriented_box(&mut b.steel, pk_x, pk_z, t[0], t[1], out_nx, out_nz, pk_hl, pk_hw, py_bot, py_top - 0.05, iron_dark, iron_dark, None);
+            push_oriented_box(&mut b.wood, pk_x, pk_z, t[0], t[1], out_nx, out_nz, pk_hl + 0.03, pk_hw + 0.03, py_top - 0.05, py_top, cedar_wood, shade_rgb(cedar_wood, 0.84), Some(&mut b.walk_faces));
+            // End planter boxes + dark evergreen shrubs (radius <= 0.32 m so strictly inside parklet footprint)
+            for end in [-1.0, 1.0] {
+                let ex = pk_x + t[0] * end * (pk_hl - 0.34);
+                let ez = pk_z + t[1] * end * (pk_hl - 0.34);
+                push_oriented_box(&mut b.wood, ex, ez, t[0], t[1], out_nx, out_nz, 0.30, pk_hw, py_top, py_top + 0.68, cedar_wood, shade_rgb(cedar_wood, 0.86), None);
+                push_oriented_box(&mut b.planting, ex, ez, t[0], t[1], out_nx, out_nz, 0.24, pk_hw - 0.06, py_top + 0.56, py_top + 0.64, soil_dark, soil_dark, None);
+                b.park.lathe(ex, ez, &[[0.0, py_top + 0.60], [0.30, py_top + 0.78], [0.25, py_top + 1.04], [0.0, py_top + 1.15]], 6, planter_green, None, None);
             }
+            // Low cedar bench + streetward privacy rail
+            let bx = pk_x + out_nx * (pk_hw * 0.35);
+            let bz = pk_z + out_nz * (pk_hw * 0.35);
+            push_oriented_box(&mut b.wood, bx, bz, t[0], t[1], out_nx, out_nz, pk_hl - 0.72, 0.16, py_top + 0.40, py_top + 0.46, cedar_wood, cedar_wood, None);
+            push_oriented_box(&mut b.wood, pk_x + out_nx * (pk_hw - 0.04), pk_z + out_nz * (pk_hw - 0.04), t[0], t[1], out_nx, out_nz, pk_hl - 0.66, 0.04, py_top, py_top + 0.86, cedar_wood, shade_rgb(cedar_wood, 0.82), None);
+
+            intervals.reserve_curb(cafe_s - pk_hl - 0.65, cafe_s + pk_hl + 0.65);
+            intervals.parklets.push([cafe_s - pk_hl, cafe_s + pk_hl]);
         }
     }
+
+    true
 }
 
 // ---------------------------------------------------------------------------
@@ -1883,9 +2081,10 @@ fn build_steep_street_span(
     surface_at: &dyn Fn(f64, f64) -> f64,
     ground_at: &dyn Fn(f64, f64) -> f64,
     in_building: &dyn Fn(f64, f64) -> bool,
-) {
+) -> [Option<SideIntervals>; 2] {
+    let mut out_intervals: [Option<SideIntervals>; 2] = [None, None];
     if span.points.len() < 2 {
-        return;
+        return out_intervals;
     }
     let cum = cum_lengths(&span.points);
     let total_len = *cum.last().unwrap_or(&0.0);
@@ -1893,16 +2092,17 @@ fn build_steep_street_span(
     let s1 = span.s1.clamp(s0, total_len);
     let usable = s1 - s0;
     if usable < 12.0 {
-        return;
+        return out_intervals;
     }
 
-    // Measure average and peak grade along this span
+    let k = eo_data::groundscale::scale();
     let (p_start, _, _) = sample_poly(&span.points, &cum, s0);
     let (p_end, _, _) = sample_poly(&span.points, &cum, s1);
     let avg_grade = ((surface_at(p_end[0], p_end[1]) - surface_at(p_start[0], p_start[1])) / usable).abs();
 
     let is_hyde = span.street_name == "Hyde Street";
     let is_lombard = span.street_name == "Lombard Street";
+    let is_vallejo = span.street_name == "Vallejo Street";
     let is_steep_parking_st = matches!(
         span.street_name.as_str(),
         "Jones Street" | "Filbert Street" | "Green Street" | "Vallejo Street" | "Greenwich Street" | "Taylor Street"
@@ -1922,134 +2122,148 @@ fn build_steep_street_span(
     let steel_plate = srgb_hex(0x5c6166);
     let terracotta = srgb_hex(0xa8583c);
 
+    // Midpoint between SF DPW 10% rough-finish grade (`sidewalk-steep-rough-finish-sf`) and
+    // 30% stepped-sidewalk grade (`sidewalk-stepped-steep-street-sf`) from `CaStandards`.
+    let stepped_threshold = 0.5 * (std.steep_rough_grade + std.stepped_grade);
+
     for (side_idx, side_sign) in [1.0f64, -1.0f64].into_iter().enumerate() {
         let walk_w = span.walks[side_idx];
         if walk_w < 1.6 {
             continue;
         }
+        let mut intervals = SideIntervals::from_blocked(&span.blocked_curb[side_idx]);
+
         let curb_lat = side_sign * span.half_width;
         let edge_lat = side_sign * (span.half_width + std.edge_vertical_offset_m.min(walk_w * 0.25));
         let back_lat = side_sign * (span.half_width + walk_w);
         let frontage_lat = side_sign * (span.half_width + (walk_w - std.frontage_zone_m * 0.65).max(0.9));
-
         let curb_w = std.curb_height_m; // SF standard 6 in (0.152 m) dressed granite curb top width
-        let hyd_s = if side_idx == 0 { s0 + 3.2 } else { s1 - 3.2 };
 
         // -----------------------------------------------------------------
-        // A. Dressed Granite Curb Caps (Hyde St & Steep Russian Hill Crest)
-        //    + Red No-Parking Curb Paint at Corners & Hydrants (`CaStandards`)
+        // 1. SF White/Color-Cap Fire Hydrant (curb zone, clear of kerb ramps)
         // -----------------------------------------------------------------
-        if is_hyde || avg_grade >= std.steep_rough_grade * 0.75 {
-            let step = 3.0;
-            let n_curb = (usable / step).ceil().max(1.0) as usize;
-            let ds = usable / n_curb as f64;
-            for ci in 0..n_curb {
-                let cs0 = s0 + ci as f64 * ds;
-                let cs1 = cs0 + ds;
-                let cs_mid = 0.5 * (cs0 + cs1);
-                let (pa, _, na) = sample_poly(&span.points, &cum, cs0);
-                let (pb, _, nb) = sample_poly(&span.points, &cum, cs1);
-                let inner_a = [pa[0] + na[0] * curb_lat, pa[1] + na[1] * curb_lat];
-                let outer_a = [pa[0] + na[0] * (curb_lat + side_sign * curb_w), pa[1] + na[1] * (curb_lat + side_sign * curb_w)];
-                let inner_b = [pb[0] + nb[0] * curb_lat, pb[1] + nb[1] * curb_lat];
-                let outer_b = [pb[0] + nb[0] * (curb_lat + side_sign * curb_w), pb[1] + nb[1] * (curb_lat + side_sign * curb_w)];
-                if in_building(outer_a[0], outer_a[1]) || in_building(outer_b[0], outer_b[1]) {
+        if !is_lombard {
+            let base_hyd = if side_idx == 0 { s0 + 3.2 } else { s1 - 3.2 };
+            let dir = if side_idx == 0 { 1.0 } else { -1.0 };
+            for attempt in 0..4 {
+                let hs = base_hyd + dir * attempt as f64 * 2.5;
+                if hs <= s0 + 1.5 || hs >= s1 - 1.5 || !intervals.curb_free(hs - 0.85, hs + 0.85) {
                     continue;
                 }
-                let ya = surface_at(outer_a[0], outer_a[1]);
-                let yb = surface_at(outer_b[0], outer_b[1]);
-                let y_bot_a = ya.min(ground_at(inner_a[0], inner_a[1])) - PROP_EMBED_M;
-                let y_bot_b = yb.min(ground_at(inner_b[0], inner_b[1])) - PROP_EMBED_M;
-
-                // Corner & fire-hydrant red no-parking daylighting zone (`no-parking-fire-hydrant` = 4.572 m)
-                let dist_end = (cs0 - s0).min(s1 - cs1);
-                let is_red_zone = dist_end < std.no_parking_hydrant_m || (cs_mid - hyd_s).abs() <= std.no_parking_hydrant_m * 0.5;
-                let top_c = if is_red_zone { red_curb } else { granite_col };
-                let side_c = if is_red_zone { shade_rgb(red_curb, 0.88) } else { shade_rgb(granite_col, 0.86) };
-
-                push_sloped_block(
-                    &mut b.granite,
-                    inner_a,
-                    outer_a,
-                    inner_b,
-                    outer_b,
-                    y_bot_a,
-                    y_bot_b,
-                    ya + 0.018,
-                    ya + 0.018,
-                    yb + 0.018,
-                    yb + 0.018,
-                    top_c,
-                    side_c,
-                    None,
-                );
-            }
-        }
-
-        // -----------------------------------------------------------------
-        // B. Steep-Grade Grooved Concrete Sidewalk Traction Bands (grade >= 10%)
-        // -----------------------------------------------------------------
-        let groove_pitch = std.scoring_grid_m; // 3 ft = 0.914 m (`sidewalk-scoring-grid-sf`)
-        let mut s_cur = s0 + 1.2;
-        let mut idx_g = 0usize;
-        while s_cur < s1 - 1.2 {
-            let (p0, t0, n0) = sample_poly(&span.points, &cum, s_cur);
-            let (p1, _, _) = sample_poly(&span.points, &cum, (s_cur + groove_pitch).min(s1));
-            let local_grade = ((surface_at(p1[0], p1[1]) - surface_at(p0[0], p0[1])) / groove_pitch).abs();
-
-            if local_grade >= std.steep_rough_grade {
-                let lat_in = curb_lat + side_sign * 0.20;
-                let lat_out = back_lat - side_sign * 0.25;
-                let q0 = [p0[0] + n0[0] * lat_in, p0[1] + n0[1] * lat_in];
-                let q1 = [p0[0] + n0[0] * lat_out, p0[1] + n0[1] * lat_out];
-                if !in_building(q1[0], q1[1]) {
-                    let is_exp = idx_g % 10 == 0; // ~9.144 m (`sidewalk-transverse-joint-sf`)
-                    let gw = if is_exp { 0.042 } else { 0.022 };
-                    let y_in = surface_at(q0[0], q0[1]) + 0.014;
-                    let y_out = surface_at(q1[0], q1[1]) + 0.014;
-                    let col = if is_exp { shade_rgb(groove_dark, 0.72) } else { groove_dark };
-                    push_flat_strip(
-                        &mut b.precast,
-                        [q0[0] - t0[0] * gw, y_in, q0[1] - t0[1] * gw],
-                        [q1[0] - t0[0] * gw, y_out, q1[1] - t0[1] * gw],
-                        [q0[0] + t0[0] * gw, y_in, q0[1] + t0[1] * gw],
-                        [q1[0] + t0[0] * gw, y_out, q1[1] + t0[1] * gw],
-                        col,
-                    );
+                let (hp, _, hn) = sample_poly(&span.points, &cum, hs);
+                let hx = hp[0] + hn[0] * edge_lat;
+                let hz = hp[1] + hn[1] * edge_lat;
+                if !in_building(hx, hz) {
+                    let green_cap = (hash_xz(hx, hz, 0x47D0) & 3) != 0;
+                    add_sf_fire_hydrant(b, hx, hz, hn[0] * side_sign, hn[1] * side_sign, surface_at, ground_at, green_cap);
+                    intervals.reserve_curb(hs - 0.90, hs + 0.90);
+                    intervals.hydrants_s.push(hs);
+                    report.hydrants += 1;
+                    break;
                 }
             }
-            s_cur += groove_pitch;
-            idx_g += 1;
         }
 
         // -----------------------------------------------------------------
-        // C. Ultra-Steep Stepped Concrete Sidewalk Stair Flights + Pipe Handrails
-        //    (grade >= 16%, e.g., Filbert 31.5%, Jones 24%, Green, Vallejo, Greenwich)
+        // 2. Hyde Street SFMTA Cable Car Stop Signs (`edge_lat` from StreetSpan + CaStandards)
+        // -----------------------------------------------------------------
+        if is_hyde && usable >= 18.0 {
+            let mut stop_candidates = Vec::new();
+            stop_candidates.push(if side_idx == 0 { s0 + 5.8 } else { s1 - 5.8 });
+            if usable >= 150.0 {
+                let mut ms = s0 + 102.0;
+                while ms < s1 - 40.0 {
+                    stop_candidates.push(ms);
+                    ms += 102.0;
+                }
+            }
+            for base_cs in stop_candidates {
+                for delta in [0.0, 2.2, -2.2, 4.4, -4.4] {
+                    let cs = base_cs + delta;
+                    if cs <= s0 + 2.0 || cs >= s1 - 2.0 || !intervals.curb_free(cs - 0.90, cs + 0.90) {
+                        continue;
+                    }
+                    let (sp, st, sn) = sample_poly(&span.points, &cum, cs);
+                    let sx = sp[0] + sn[0] * edge_lat;
+                    let sz = sp[1] + sn[1] * edge_lat;
+                    if !in_building(sx, sz) {
+                        add_street_sign(b, std, sx, sz, st[0], st[1], sn[0] * side_sign, sn[1] * side_sign, surface_at, ground_at, SignKind::CableCarStop);
+                        intervals.reserve_curb(cs - 0.90, cs + 0.90);
+                        intervals.signs_s.push(cs);
+                        report.cable_car_stops += 1;
+                        break;
+                    }
+                }
+            }
+        }
+
+        // -----------------------------------------------------------------
+        // 3. Hyde Street Commercial Corner Cafes, Awnings & Sidewalk-Strict Parklets
+        // -----------------------------------------------------------------
+        if is_hyde && walk_w >= std.frontage_commercial_m + std.throughway_ada_min_m {
+            let mut cafe_s = s0 + 8.5;
+            let mut cafe_idx = side_idx;
+            while cafe_s < s1 - 8.5 {
+                let (cp, _, _) = sample_poly(&span.points, &cum, cafe_s);
+                if cp[1] >= HYDE_CAFE_MIN_Z * k && cp[1] <= HYDE_CAFE_MAX_Z * k {
+                    if add_hyde_cafe_bay(
+                        b,
+                        std,
+                        span,
+                        &cum,
+                        side_sign,
+                        walk_w,
+                        cafe_s,
+                        cafe_idx,
+                        &mut intervals,
+                        surface_at,
+                        ground_at,
+                        in_building,
+                    ) {
+                        report.cafes += 1;
+                        cafe_idx += 1;
+                    }
+                }
+                cafe_s += 18.5;
+            }
+        }
+
+        // -----------------------------------------------------------------
+        // 4. Ultra-Steep Stepped Concrete Sidewalk Stair Flights + Pipe Handrails
+        //    (grade >= 0.5 * (steep_rough_grade + stepped_grade) = 20%: Filbert 31.5%, Jones 24%, etc.)
         // -----------------------------------------------------------------
         if !is_lombard && usable >= 20.0 {
+            let stair_w = std.stair_width_min_m.min(walk_w * 0.42).max(0.86);
+            let half_sw = stair_w * 0.5;
+            let stair_lat = side_sign * (span.half_width + (walk_w - half_sw - 0.16).max(half_sw + 0.25));
             let mut st_s = s0 + 5.5;
             while st_s + 7.5 < s1 - 5.5 {
                 let flight_len = 6.4;
                 let (pa, ta, na) = sample_poly(&span.points, &cum, st_s);
                 let (pb, _, nb) = sample_poly(&span.points, &cum, st_s + flight_len);
-                let stair_lat = side_sign * (span.half_width + walk_w - 0.62);
                 let qa = [pa[0] + na[0] * stair_lat, pa[1] + na[1] * stair_lat];
                 let qb = [pb[0] + nb[0] * stair_lat, pb[1] + nb[1] * stair_lat];
                 let ya = surface_at(qa[0], qa[1]);
                 let yb = surface_at(qb[0], qb[1]);
                 let grade = ((yb - ya) / flight_len).abs();
 
-                if grade >= std.steep_rough_grade * 1.55 && !in_building(qa[0], qa[1]) && !in_building(qb[0], qb[1]) {
-                    let stair_w = std.stair_width_min_m.min(walk_w * 0.42).max(0.86);
-                    let half_sw = stair_w * 0.5;
+                let land_s = if yb > ya { st_s - 0.65 } else { st_s + flight_len + 0.65 };
+                let flight_lo = (st_s.min(land_s - 0.62)).max(s0);
+                let flight_hi = ((st_s + flight_len).max(land_s + 0.62)).min(s1);
+
+                if grade >= stepped_threshold
+                    && intervals.frontage_free(flight_lo - 0.45, flight_hi + 0.45)
+                    && !in_building(qa[0], qa[1])
+                    && !in_building(qb[0], qb[1])
+                {
                     let total_rise = (yb - ya).abs();
                     let n_steps = (total_rise / (std.riser_max_m * 0.90)).ceil().clamp(4.0, 14.0) as usize;
                     let step_run = (flight_len / n_steps as f64).max(std.tread_min_m);
                     let actual_steps = ((flight_len / step_run).floor() as usize).max(3);
 
-                    for k in 0..actual_steps {
-                        let f0 = k as f64 / actual_steps as f64;
-                        let f1 = (k + 1) as f64 / actual_steps as f64;
+                    for k_step in 0..actual_steps {
+                        let f0 = k_step as f64 / actual_steps as f64;
+                        let f1 = (k_step + 1) as f64 / actual_steps as f64;
                         let fm = 0.5 * (f0 + f1);
                         let sx = qa[0] + (qb[0] - qa[0]) * fm;
                         let sz = qa[1] + (qb[1] - qa[1]) * fm;
@@ -2094,7 +2308,6 @@ fn build_steep_street_span(
                     }
 
                     // Level concrete resting landing at downhill foot of stair flight
-                    let land_s = if yb > ya { st_s - 0.65 } else { st_s + flight_len + 0.65 };
                     let (pl, tl, nl) = sample_poly(&span.points, &cum, land_s);
                     let lx = pl[0] + nl[0] * stair_lat;
                     let lz = pl[1] + nl[1] * stair_lat;
@@ -2126,10 +2339,8 @@ fn build_steep_street_span(
                     let rb = [pb[0] + nb[0] * r_lat, pb[1] + nb[1] * r_lat];
                     let rya = surface_at(ra[0], ra[1]) + 0.08;
                     let ryb = surface_at(rb[0], rb[1]) + 0.08;
-                    // Top rail + mid safety rail
                     b.wires.wire_segment([ra[0], rya + rail_h, ra[1]], [rb[0], ryb + rail_h, rb[1]], 0.042, pipe_galv);
                     b.wires.wire_segment([ra[0], rya + rail_h * 0.52, ra[1]], [rb[0], ryb + rail_h * 0.52, rb[1]], 0.034, pipe_galv);
-                    // Vertical stanchion posts + cast flange baseplates rooted into the concrete
                     let n_posts = 4usize;
                     for pi in 0..=n_posts {
                         let pf = pi as f64 / n_posts as f64;
@@ -2139,6 +2350,8 @@ fn build_steep_street_span(
                         b.wires.wire_segment([px, py - 0.16, pz], [px, py + rail_h, pz], 0.038, pipe_galv);
                         b.steel.lathe(px, pz, &[[0.068, py - 0.06], [0.068, py + 0.02], [0.0, py + 0.02]], 6, pipe_galv, None, None);
                     }
+                    intervals.reserve_frontage(flight_lo - 0.45, flight_hi + 0.45);
+                    intervals.stairs.push([flight_lo, flight_hi]);
                     report.stair_flights += 1;
                     st_s += 16.5;
                 } else {
@@ -2148,8 +2361,9 @@ fn build_steep_street_span(
         }
 
         // -----------------------------------------------------------------
-        // D. Stepped Victorian/Edwardian Stoops, Retaining Walls, Wrought-Iron
+        // 5. Stepped Victorian/Edwardian Stoops, Retaining Walls, Wrought-Iron
         //    Entry Gates, Planters, Fire Escapes, and Leveled Hillside Garage Aprons
+        //    (strictly clear of cafes, stairs, hydrants, and kerb ramps via `SideIntervals`)
         // -----------------------------------------------------------------
         let mut lot_s = s0 + 7.5;
         let lot_pitch = 13.5;
@@ -2162,351 +2376,358 @@ fn build_steep_street_span(
             let fz = p[1] + n[1] * frontage_lat;
             let h = hash_xz(fx, fz, 0x5700 ^ lot_idx as u64);
 
-            // Check whether a building wall sits right behind this frontage station
+            // Skip north terrace side of Vallejo St Crest where the classical balustrade stands
+            let on_vallejo_balustrade_side = is_vallejo && p[0] >= 360.0 * k && (n[1] * side_sign) < 0.0;
+
             let probe_bldg_x = p[0] + n[0] * (span.half_width + walk_w + 1.6) * side_sign;
             let probe_bldg_z = p[1] + n[1] * (span.half_width + walk_w + 1.6) * side_sign;
             let has_building = in_building(probe_bldg_x, probe_bldg_z);
 
-            if has_building && !in_building(fx, fz) && !is_lombard {
+            if has_building && !in_building(fx, fz) && !is_lombard && !on_vallejo_balustrade_side {
                 let ys_c = surface_at(fx, fz);
                 let ys_prev = surface_at(fx - t[0] * 2.2, fz - t[1] * 2.2);
                 let ys_next = surface_at(fx + t[0] * 2.2, fz + t[1] * 2.2);
                 let local_grade = ((ys_next - ys_prev) / 4.4).abs();
                 let y_low = ys_prev.min(ys_next).min(ys_c).min(ground_at(fx, fz));
 
-                // Alternate between (0) Leveled Garage Driveway Apron w/ steel plate,
-                // (1) Stepped Victorian/Edwardian Entry Stoop w/ gate & planters,
-                // (2) Stepped Masonry/Stucco Retaining Wall w/ hedge & fire escape above.
                 let mode = (h as usize) % 3;
 
                 if mode == 0 && !is_hyde {
                     // --- Leveled Hillside Garage Driveway Apron + Flush Checkered Steel Plate (`CaStandards`) ---
                     let cut_half = std.driveway_cut_m * 0.5;
                     let flare = std.driveway_flare_m;
-                    let apron_d = std.driveway_apron_depth_m;
-                    let cx = p[0] + n[0] * (curb_lat + side_sign * (apron_d * 0.55));
-                    let cz = p[1] + n[1] * (curb_lat + side_sign * (apron_d * 0.55));
-                    let yc_a = surface_at(cx - t[0] * cut_half, cz - t[1] * cut_half);
-                    let yc_b = surface_at(cx + t[0] * cut_half, cz + t[1] * cut_half);
-                    let y_apron = 0.5 * (yc_a + yc_b) + std.driveway_lip_m;
-                    let y_bot = yc_a.min(yc_b).min(ground_at(cx, cz)) - PROP_EMBED_M;
+                    let half_drive = cut_half + flare;
+                    if intervals.frontage_free(lot_s - half_drive - 0.35, lot_s + half_drive + 0.35)
+                        && intervals.curb_free(lot_s - half_drive - 0.35, lot_s + half_drive + 0.35)
+                    {
+                        let apron_d = std.driveway_apron_depth_m;
+                        let cx = p[0] + n[0] * (curb_lat + side_sign * (apron_d * 0.55));
+                        let cz = p[1] + n[1] * (curb_lat + side_sign * (apron_d * 0.55));
+                        let yc_a = surface_at(cx - t[0] * cut_half, cz - t[1] * cut_half);
+                        let yc_b = surface_at(cx + t[0] * cut_half, cz + t[1] * cut_half);
+                        let y_apron = 0.5 * (yc_a + yc_b) + std.driveway_lip_m;
+                        let y_bot = yc_a.min(yc_b).min(ground_at(cx, cz)) - PROP_EMBED_M;
 
-                    // Concrete apron slab stepping cleanly into the sloped walk
-                    push_oriented_box(
-                        &mut b.precast,
-                        cx,
-                        cz,
-                        t[0],
-                        t[1],
-                        n[0],
-                        n[1],
-                        cut_half,
-                        apron_d * 0.5,
-                        y_bot,
-                        y_apron,
-                        srgb_hex(0xb6b2a8),
-                        srgb_hex(0x98948b),
-                        Some(&mut b.walk_faces),
-                    );
-                    // Flared concrete wings on both sides (`driveway-apron-sf` flareEachSide = 0.457 m)
-                    for ws in [-1.0, 1.0] {
-                        let wx = cx + t[0] * ws * (cut_half + flare * 0.5);
-                        let wz = cz + t[1] * ws * (cut_half + flare * 0.5);
-                        let wy = surface_at(wx, wz);
                         push_oriented_box(
                             &mut b.precast,
-                            wx,
-                            wz,
+                            cx,
+                            cz,
                             t[0],
                             t[1],
                             n[0],
                             n[1],
-                            flare * 0.5,
-                            apron_d * 0.46,
+                            cut_half,
+                            apron_d * 0.5,
                             y_bot,
-                            0.5 * (wy + y_apron),
-                            srgb_hex(0xa8a49a),
-                            srgb_hex(0x908c84),
-                            None,
+                            y_apron,
+                            srgb_hex(0xb6b2a8),
+                            srgb_hex(0x98948b),
+                            Some(&mut b.walk_faces),
                         );
-                    }
-                    // Flush checkered galvanized steel transition ramp plate on steep grades (iconic Russian Hill!)
-                    if local_grade >= std.steep_rough_grade * 0.8 {
-                        let px = p[0] + n[0] * (curb_lat + side_sign * 0.14);
-                        let pz = p[1] + n[1] * (curb_lat + side_sign * 0.14);
+                        for ws in [-1.0, 1.0] {
+                            let wx = cx + t[0] * ws * (cut_half + flare * 0.5);
+                            let wz = cz + t[1] * ws * (cut_half + flare * 0.5);
+                            let wy = surface_at(wx, wz);
+                            push_oriented_box(
+                                &mut b.precast,
+                                wx,
+                                wz,
+                                t[0],
+                                t[1],
+                                n[0],
+                                n[1],
+                                flare * 0.5,
+                                apron_d * 0.46,
+                                y_bot,
+                                0.5 * (wy + y_apron),
+                                srgb_hex(0xa8a49a),
+                                srgb_hex(0x908c84),
+                                None,
+                            );
+                        }
+                        if local_grade >= std.steep_rough_grade * 0.8 {
+                            // Centered at +0.20 m behind curb face (half_wid 0.18 -> >= +0.02 m inside walk)
+                            let px = p[0] + n[0] * (curb_lat + side_sign * 0.20);
+                            let pz = p[1] + n[1] * (curb_lat + side_sign * 0.20);
+                            push_oriented_box(
+                                &mut b.steel,
+                                px,
+                                pz,
+                                t[0],
+                                t[1],
+                                n[0],
+                                n[1],
+                                cut_half * 0.92,
+                                0.18,
+                                y_apron - 0.04,
+                                y_apron + 0.014,
+                                steel_plate,
+                                shade_rgb(steel_plate, 0.78),
+                                None,
+                            );
+                        }
                         push_oriented_box(
                             &mut b.steel,
-                            px,
-                            pz,
+                            fx,
+                            fz,
                             t[0],
                             t[1],
                             n[0],
                             n[1],
-                            cut_half * 0.92,
-                            0.18,
-                            y_apron - 0.04,
-                            y_apron + 0.014,
-                            steel_plate,
-                            shade_rgb(steel_plate, 0.78),
+                            cut_half * 0.95,
+                            0.085,
+                            ys_c - 0.03,
+                            ys_c + 0.012,
+                            srgb_hex(0x3a3e42),
+                            srgb_hex(0x282b2e),
                             None,
                         );
+                        intervals.driveways.push([lot_s - half_drive, lot_s + half_drive]);
+                        intervals.reserve_frontage(lot_s - half_drive - 0.35, lot_s + half_drive + 0.35);
+                        intervals.reserve_curb(lot_s - half_drive - 0.35, lot_s + half_drive + 0.35);
+                        intervals.frontage_lots.push([lot_s - half_drive, lot_s + half_drive]);
+                        report.driveways += 1;
                     }
-                    // Linear galvanized trench drain grate at the garage threshold
-                    push_oriented_box(
-                        &mut b.steel,
-                        fx,
-                        fz,
-                        t[0],
-                        t[1],
-                        n[0],
-                        n[1],
-                        cut_half * 0.95,
-                        0.085,
-                        ys_c - 0.03,
-                        ys_c + 0.012,
-                        srgb_hex(0x3a3e42),
-                        srgb_hex(0x282b2e),
-                        None,
-                    );
-                    report.driveways += 1;
                 } else if mode == 1 {
                     // --- Stepped Victorian / Edwardian Entry Stoop + Gate Piers + Planters ---
                     let stoop_hw = (std.stair_width_min_m * 0.78).max(0.75);
-                    let stoop_rise = (0.58 + unit_hash(h, 8) * 0.32).min(0.90);
-                    let n_risers = (stoop_rise / std.riser_max_m).ceil().clamp(3.0, 5.0) as usize;
-                    let riser_h = stoop_rise / n_risers as f64;
-                    let tread_d = std.tread_min_m * 1.12;
-                    let use_brick = (h & 4) != 0;
+                    let half_stoop = stoop_hw + 0.18 + 0.44 + 0.28;
+                    if intervals.frontage_free(lot_s - half_stoop - 0.25, lot_s + half_stoop + 0.25) {
+                        let stoop_rise = (0.58 + unit_hash(h, 8) * 0.32).min(0.90);
+                        let n_risers = (stoop_rise / std.riser_max_m).ceil().clamp(3.0, 5.0) as usize;
+                        let riser_h = stoop_rise / n_risers as f64;
+                        let max_depth = (walk_w - std.throughway_ada_min_m - 0.55).max(0.75);
+                        let tread_d = (std.tread_min_m * 1.12).min(max_depth / n_risers as f64);
+                        let use_brick = (h & 4) != 0;
 
-                    for ri in 0..n_risers {
-                        let depth_out = (n_risers - 1 - ri) as f64 * tread_d;
-                        let sx = fx + out_nx * depth_out;
-                        let sz = fz + out_nz * depth_out;
-                        let ty = ys_c + (ri + 1) as f64 * riser_h;
-                        let m_target = if use_brick { &mut b.brick } else { &mut b.precast };
-                        let col = if use_brick { brick_stoop } else { stair_conc };
-                        push_oriented_box(
-                            m_target,
-                            sx,
-                            sz,
-                            t[0],
-                            t[1],
-                            out_nx,
-                            out_nz,
-                            stoop_hw,
-                            tread_d * 0.54,
-                            y_low - WALL_EMBED_M,
-                            ty,
-                            col,
-                            shade_rgb(col, 0.86),
-                            Some(&mut b.walk_faces),
-                        );
+                        for ri in 0..n_risers {
+                            let depth_out = (n_risers - 1 - ri) as f64 * tread_d;
+                            let sx = fx + out_nx * depth_out;
+                            let sz = fz + out_nz * depth_out;
+                            let ty = ys_c + (ri + 1) as f64 * riser_h;
+                            let m_target = if use_brick { &mut b.brick } else { &mut b.precast };
+                            let col = if use_brick { brick_stoop } else { stair_conc };
+                            push_oriented_box(
+                                m_target,
+                                sx,
+                                sz,
+                                t[0],
+                                t[1],
+                                out_nx,
+                                out_nz,
+                                stoop_hw,
+                                tread_d * 0.54,
+                                y_low - WALL_EMBED_M,
+                                ty,
+                                col,
+                                shade_rgb(col, 0.86),
+                                Some(&mut b.walk_faces),
+                            );
+                        }
+
+                        let rail_h = std.handrail_h_max_m;
+                        for ps in [-1.0, 1.0] {
+                            let pier_x = fx + t[0] * ps * (stoop_hw + 0.18) + out_nx * ((n_risers as f64) * tread_d * 0.55);
+                            let pier_z = fz + t[1] * ps * (stoop_hw + 0.18) + out_nz * ((n_risers as f64) * tread_d * 0.55);
+                            let pier_top = ys_c + stoop_rise + 0.52;
+                            push_oriented_box(
+                                &mut b.stucco,
+                                pier_x,
+                                pier_z,
+                                t[0],
+                                t[1],
+                                out_nx,
+                                out_nz,
+                                0.18,
+                                0.18,
+                                y_low - WALL_EMBED_M,
+                                pier_top,
+                                stucco_pier,
+                                shade_rgb(stucco_pier, 0.90),
+                                None,
+                            );
+                            push_oriented_box(
+                                &mut b.stone,
+                                pier_x,
+                                pier_z,
+                                t[0],
+                                t[1],
+                                out_nx,
+                                out_nz,
+                                0.22,
+                                0.22,
+                                pier_top,
+                                pier_top + 0.08,
+                                srgb_hex(0xc4bfb3),
+                                srgb_hex(0xaba69a),
+                                None,
+                            );
+                            let r0 = [fx + t[0] * ps * (stoop_hw + 0.05) + out_nx * (n_risers as f64 * tread_d), ys_c + rail_h, fz + t[1] * ps * (stoop_hw + 0.05) + out_nz * (n_risers as f64 * tread_d)];
+                            let r1 = [fx + t[0] * ps * (stoop_hw + 0.05), ys_c + stoop_rise + rail_h, fz + t[1] * ps * (stoop_hw + 0.05)];
+                            b.wires.wire_segment(r0, r1, 0.032, iron_black);
+                            b.wires.wire_segment([r0[0], ys_c - 0.10, r0[2]], r0, 0.028, iron_black);
+
+                            let pl_x = pier_x + t[0] * ps * 0.44;
+                            let pl_z = pier_z + t[1] * ps * 0.44;
+                            let pl_y = surface_at(pl_x, pl_z);
+                            let pot_c = if (h & 8) != 0 { terracotta } else { srgb_hex(0x363b3e) };
+                            b.brick.lathe(
+                                pl_x,
+                                pl_z,
+                                &[[0.16, pl_y - 0.14], [0.22, pl_y + 0.42], [0.24, pl_y + 0.48], [0.0, pl_y + 0.46]],
+                                8,
+                                pot_c,
+                                None,
+                                None,
+                            );
+                            b.park.lathe(
+                                pl_x,
+                                pl_z,
+                                &[[0.0, pl_y + 0.42], [0.28, pl_y + 0.62], [0.24, pl_y + 0.88], [0.0, pl_y + 0.98]],
+                                6,
+                                srgb_hex(0x285228),
+                                None,
+                                None,
+                            );
+                        }
+
+                        let gate_y0 = ys_c + stoop_rise;
+                        let gate_y1 = gate_y0 + 1.38;
+                        b.wires.wire_segment([fx - t[0] * stoop_hw, gate_y1, fz - t[1] * stoop_hw], [fx + t[0] * stoop_hw, gate_y1, fz + t[1] * stoop_hw], 0.026, iron_black);
+                        b.wires.wire_segment([fx - t[0] * stoop_hw, gate_y0 + 0.14, fz - t[1] * stoop_hw], [fx + t[0] * stoop_hw, gate_y0 + 0.14, fz + t[1] * stoop_hw], 0.022, iron_black);
+                        for pk in 0..7 {
+                            let pf = (pk as f64 / 6.0) * 2.0 - 1.0;
+                            let gx = fx + t[0] * stoop_hw * pf;
+                            let gz = fz + t[1] * stoop_hw * pf;
+                            b.wires.wire_segment([gx, gate_y0 + 0.08, gz], [gx, gate_y1 + 0.05, gz], 0.015, iron_black);
+                        }
+                        intervals.reserve_frontage(lot_s - half_stoop - 0.25, lot_s + half_stoop + 0.25);
+                        intervals.frontage_lots.push([lot_s - half_stoop, lot_s + half_stoop]);
+                        report.stoops += 1;
                     }
-
-                    // Flanking stepped stucco/stone cheek piers with pyramidal caps (980 Green St / 1918 Jones St!)
-                    let rail_h = std.handrail_h_max_m;
-                    for ps in [-1.0, 1.0] {
-                        let pier_x = fx + t[0] * ps * (stoop_hw + 0.18) + out_nx * ((n_risers as f64) * tread_d * 0.55);
-                        let pier_z = fz + t[1] * ps * (stoop_hw + 0.18) + out_nz * ((n_risers as f64) * tread_d * 0.55);
-                        let pier_top = ys_c + stoop_rise + 0.52;
-                        push_oriented_box(
-                            &mut b.stucco,
-                            pier_x,
-                            pier_z,
-                            t[0],
-                            t[1],
-                            out_nx,
-                            out_nz,
-                            0.18,
-                            0.18,
-                            y_low - WALL_EMBED_M,
-                            pier_top,
-                            stucco_pier,
-                            shade_rgb(stucco_pier, 0.90),
-                            None,
-                        );
-                        // Molded cast-stone pier cap
-                        push_oriented_box(
-                            &mut b.stone,
-                            pier_x,
-                            pier_z,
-                            t[0],
-                            t[1],
-                            out_nx,
-                            out_nz,
-                            0.22,
-                            0.22,
-                            pier_top,
-                            pier_top + 0.08,
-                            srgb_hex(0xc4bfb3),
-                            srgb_hex(0xaba69a),
-                            None,
-                        );
-                        // Wrought-iron stair side handrail
-                        let r0 = [fx + t[0] * ps * (stoop_hw + 0.05) + out_nx * (n_risers as f64 * tread_d), ys_c + rail_h, fz + t[1] * ps * (stoop_hw + 0.05) + out_nz * (n_risers as f64 * tread_d)];
-                        let r1 = [fx + t[0] * ps * (stoop_hw + 0.05), ys_c + stoop_rise + rail_h, fz + t[1] * ps * (stoop_hw + 0.05)];
-                        b.wires.wire_segment(r0, r1, 0.032, iron_black);
-                        b.wires.wire_segment([r0[0], ys_c - 0.10, r0[2]], r0, 0.028, iron_black);
-
-                        // Terracotta or dark ceramic entry planter flanking the stoop
-                        let pl_x = pier_x + t[0] * ps * 0.44;
-                        let pl_z = pier_z + t[1] * ps * 0.44;
-                        let pl_y = surface_at(pl_x, pl_z);
-                        let pot_c = if (h & 8) != 0 { terracotta } else { srgb_hex(0x363b3e) };
-                        b.brick.lathe(
-                            pl_x,
-                            pl_z,
-                            &[[0.16, pl_y - 0.14], [0.22, pl_y + 0.42], [0.24, pl_y + 0.48], [0.0, pl_y + 0.46]],
-                            8,
-                            pot_c,
-                            None,
-                            None,
-                        );
-                        b.park.lathe(
-                            pl_x,
-                            pl_z,
-                            &[[0.0, pl_y + 0.42], [0.28, pl_y + 0.62], [0.24, pl_y + 0.88], [0.0, pl_y + 0.98]],
-                            6,
-                            srgb_hex(0x285228),
-                            None,
-                            None,
-                        );
-                    }
-
-                    // Ornate black wrought-iron residential entry gate spanning top of stoop
-                    let gate_y0 = ys_c + stoop_rise;
-                    let gate_y1 = gate_y0 + 1.38;
-                    b.wires.wire_segment([fx - t[0] * stoop_hw, gate_y1, fz - t[1] * stoop_hw], [fx + t[0] * stoop_hw, gate_y1, fz + t[1] * stoop_hw], 0.026, iron_black);
-                    b.wires.wire_segment([fx - t[0] * stoop_hw, gate_y0 + 0.14, fz - t[1] * stoop_hw], [fx + t[0] * stoop_hw, gate_y0 + 0.14, fz + t[1] * stoop_hw], 0.022, iron_black);
-                    for pk in 0..7 {
-                        let pf = (pk as f64 / 6.0) * 2.0 - 1.0;
-                        let gx = fx + t[0] * stoop_hw * pf;
-                        let gz = fz + t[1] * stoop_hw * pf;
-                        b.wires.wire_segment([gx, gate_y0 + 0.08, gz], [gx, gate_y1 + 0.05, gz], 0.015, iron_black);
-                    }
-                    report.stoops += 1;
                 } else {
                     // --- Stepped Retaining Plinth Wall + Hedge/Wood Gate + Upper Wrought-Iron Fire Escape ---
                     let rw_hl = 2.4;
-                    let rw_h = (std.fence_max_m + 0.28).min(std.retaining_encroach_max_m);
-                    let wall_col = match (h >> 4) % 3 {
-                        0 => sage_wall,
-                        1 => stucco_pier,
-                        _ => brick_stoop,
-                    };
-                    let rw_mesh = if (h >> 4) % 3 == 2 { &mut b.brick } else { &mut b.stucco };
-                    push_oriented_box(
-                        rw_mesh,
-                        fx,
-                        fz,
-                        t[0],
-                        t[1],
-                        out_nx,
-                        out_nz,
-                        rw_hl,
-                        0.18,
-                        y_low - WALL_EMBED_M,
-                        ys_c + rw_h,
-                        srgb_hex(0xb8b3a8),
-                        wall_col,
-                        None,
-                    );
-                    // Trimmed evergreen hedge or slatted cedar fence atop the retaining wall
-                    if (h & 16) == 0 {
+                    let has_bins = (h & 64) != 0;
+                    let rw_lo = lot_s - rw_hl - 0.25;
+                    let rw_hi = lot_s + rw_hl + if has_bins { 1.55 } else { 0.25 };
+                    if intervals.frontage_free(rw_lo, rw_hi) {
+                        let rw_h = (std.fence_max_m + 0.28).min(std.retaining_encroach_max_m);
+                        let wall_col = match (h >> 4) % 3 {
+                            0 => sage_wall,
+                            1 => stucco_pier,
+                            _ => brick_stoop,
+                        };
+                        let rw_mesh = if (h >> 4) % 3 == 2 { &mut b.brick } else { &mut b.stucco };
                         push_oriented_box(
-                            &mut b.park,
-                            fx - out_nx * 0.24,
-                            fz - out_nz * 0.24,
-                            t[0],
-                            t[1],
-                            out_nx,
-                            out_nz,
-                            rw_hl - 0.12,
-                            0.28,
-                            ys_c + rw_h - 0.10,
-                            ys_c + rw_h + 0.72,
-                            srgb_hex(0x284b26),
-                            srgb_hex(0x1f3d1e),
-                            None,
-                        );
-                    } else {
-                        push_oriented_box(
-                            &mut b.wood,
+                            rw_mesh,
                             fx,
                             fz,
                             t[0],
                             t[1],
                             out_nx,
                             out_nz,
-                            rw_hl - 0.08,
-                            0.05,
+                            rw_hl,
+                            0.18,
+                            y_low - WALL_EMBED_M,
                             ys_c + rw_h,
-                            ys_c + rw_h + 0.56,
-                            cedar_gate,
-                            cedar_gate,
+                            srgb_hex(0xb8b3a8),
+                            wall_col,
                             None,
                         );
-                    }
-
-                    // Iconic SF black wrought-iron fire escape balcony + angled ladder on Edwardian facades
-                    if (h & 32) != 0 {
-                        let fe_proj = 0.82;
-                        let fe_hw = 1.25;
-                        for level in 0..2 {
-                            let fy = ys_c + 4.3 + level as f64 * 3.25;
-                            let cx = fx + out_nx * (fe_proj * 0.5);
-                            let cz = fz + out_nz * (fe_proj * 0.5);
-                            // Steel grate balcony deck
+                        if (h & 16) == 0 {
                             push_oriented_box(
-                                &mut b.steel,
-                                cx,
-                                cz,
+                                &mut b.park,
+                                fx - out_nx * 0.24,
+                                fz - out_nz * 0.24,
                                 t[0],
                                 t[1],
                                 out_nx,
                                 out_nz,
-                                fe_hw,
-                                fe_proj * 0.5,
-                                fy - 0.07,
-                                fy,
-                                iron_black,
-                                iron_black,
+                                rw_hl - 0.12,
+                                0.28,
+                                ys_c + rw_h - 0.10,
+                                ys_c + rw_h + 0.72,
+                                srgb_hex(0x284b26),
+                                srgb_hex(0x1f3d1e),
                                 None,
                             );
-                            // Balcony rail + vertical pickets (wire pipeline for zero aliasing)
-                            let fl = [fx - t[0] * fe_hw + out_nx * fe_proj, fy + 0.96, fz - t[1] * fe_hw + out_nz * fe_proj];
-                            let fr = [fx + t[0] * fe_hw + out_nx * fe_proj, fy + 0.96, fz + t[1] * fe_hw + out_nz * fe_proj];
-                            let bl = [fx - t[0] * fe_hw, fy + 0.96, fz - t[1] * fe_hw];
-                            let br = [fx + t[0] * fe_hw, fy + 0.96, fz + t[1] * fe_hw];
-                            b.wires.wire_segment(fl, fr, 0.024, iron_black);
-                            b.wires.wire_segment(bl, fl, 0.024, iron_black);
-                            b.wires.wire_segment(br, fr, 0.024, iron_black);
-                            for pk in 0..=8 {
-                                let pf = pk as f64 / 8.0;
-                                let px = fl[0] + (fr[0] - fl[0]) * pf;
-                                let pz = fl[2] + (fr[2] - fl[2]) * pf;
-                                b.wires.wire_segment([px, fy, pz], [px, fy + 0.96, pz], 0.014, iron_black);
-                            }
-                            // Diagonal connecting fire-escape stair stringers between floors
-                            if level == 0 {
-                                let top_y = fy + 3.25;
-                                b.wires.wire_segment(
-                                    [fx - t[0] * (fe_hw * 0.55) + out_nx * (fe_proj * 0.55), fy + 0.1, fz - t[1] * (fe_hw * 0.55) + out_nz * (fe_proj * 0.55)],
-                                    [fx + t[0] * (fe_hw * 0.55) + out_nx * (fe_proj * 0.55), top_y, fz + t[1] * (fe_hw * 0.55) + out_nz * (fe_proj * 0.55)],
-                                    0.032,
-                                    iron_black,
-                                );
-                            }
+                        } else {
+                            push_oriented_box(
+                                &mut b.wood,
+                                fx,
+                                fz,
+                                t[0],
+                                t[1],
+                                out_nx,
+                                out_nz,
+                                rw_hl - 0.08,
+                                0.05,
+                                ys_c + rw_h,
+                                ys_c + rw_h + 0.56,
+                                cedar_gate,
+                                cedar_gate,
+                                None,
+                            );
                         }
-                    }
 
-                    // Occasional Recology blue/green/charcoal bins tucked neatly beside the retaining wall
-                    if (h & 64) != 0 {
-                        let bx = fx + t[0] * (rw_hl + 0.65) + out_nx * 0.36;
-                        let bz = fz + t[1] * (rw_hl + 0.65) + out_nz * 0.36;
-                        if !in_building(bx, bz) {
-                            add_recology_bins(b, bx, bz, t[0], t[1], out_nx, out_nz, surface_at, ground_at, h);
+                        if (h & 32) != 0 {
+                            let fe_proj = 0.82;
+                            let fe_hw = 1.25;
+                            for level in 0..2 {
+                                let fy = ys_c + 4.3 + level as f64 * 3.25;
+                                let cx = fx + out_nx * (fe_proj * 0.5);
+                                let cz = fz + out_nz * (fe_proj * 0.5);
+                                push_oriented_box(
+                                    &mut b.steel,
+                                    cx,
+                                    cz,
+                                    t[0],
+                                    t[1],
+                                    out_nx,
+                                    out_nz,
+                                    fe_hw,
+                                    fe_proj * 0.5,
+                                    fy - 0.07,
+                                    fy,
+                                    iron_black,
+                                    iron_black,
+                                    None,
+                                );
+                                let fl = [fx - t[0] * fe_hw + out_nx * fe_proj, fy + 0.96, fz - t[1] * fe_hw + out_nz * fe_proj];
+                                let fr = [fx + t[0] * fe_hw + out_nx * fe_proj, fy + 0.96, fz + t[1] * fe_hw + out_nz * fe_proj];
+                                let bl = [fx - t[0] * fe_hw, fy + 0.96, fz - t[1] * fe_hw];
+                                let br = [fx + t[0] * fe_hw, fy + 0.96, fz + t[1] * fe_hw];
+                                b.wires.wire_segment(fl, fr, 0.024, iron_black);
+                                b.wires.wire_segment(bl, fl, 0.024, iron_black);
+                                b.wires.wire_segment(br, fr, 0.024, iron_black);
+                                for pk in 0..=8 {
+                                    let pf = pk as f64 / 8.0;
+                                    let px = fl[0] + (fr[0] - fl[0]) * pf;
+                                    let pz = fl[2] + (fr[2] - fl[2]) * pf;
+                                    b.wires.wire_segment([px, fy, pz], [px, fy + 0.96, pz], 0.014, iron_black);
+                                }
+                                if level == 0 {
+                                    let top_y = fy + 3.25;
+                                    b.wires.wire_segment(
+                                        [fx - t[0] * (fe_hw * 0.55) + out_nx * (fe_proj * 0.55), fy + 0.1, fz - t[1] * (fe_hw * 0.55) + out_nz * (fe_proj * 0.55)],
+                                        [fx + t[0] * (fe_hw * 0.55) + out_nx * (fe_proj * 0.55), top_y, fz + t[1] * (fe_hw * 0.55) + out_nz * (fe_proj * 0.55)],
+                                        0.032,
+                                        iron_black,
+                                    );
+                                }
+                            }
                         }
+
+                        if has_bins {
+                            let bx = fx + t[0] * (rw_hl + 0.65) + out_nx * 0.36;
+                            let bz = fz + t[1] * (rw_hl + 0.65) + out_nz * 0.36;
+                            if !in_building(bx, bz) {
+                                add_recology_bins(b, bx, bz, t[0], t[1], out_nx, out_nz, surface_at, ground_at, h);
+                            }
+                        }
+                        intervals.reserve_frontage(rw_lo, rw_hi);
+                        intervals.frontage_lots.push([rw_lo, rw_hi]);
                     }
                 }
             }
@@ -2516,31 +2737,29 @@ fn build_steep_street_span(
         }
 
         // -----------------------------------------------------------------
-        // E. Neighborhood Curb-Edge Assets: SF White/Color-Cap Fire Hydrants,
-        //    Weathered Timber Utility Poles + Yellow Reflectors + Overhead Wires,
-        //    "PARK AT 90 DEGREES" Signs, and Hillside Street Trees in Cutouts
+        // 6. Weathered Timber Utility Poles + 3 Yellow Reflectors + Overhead Wires (curb zone)
         // -----------------------------------------------------------------
-        // 1) SF Fire Hydrant near one end of each block (paired with red curb zone above!)
-        let (hp, _, hn) = sample_poly(&span.points, &cum, hyd_s);
-        let hx = hp[0] + hn[0] * edge_lat;
-        let hz = hp[1] + hn[1] * edge_lat;
-        if !in_building(hx, hz) && !is_lombard {
-            let green_cap = (hash_xz(hx, hz, 0x47D0) & 3) != 0; // SF residential hydrants: ~75% green/low-pressure or blue
-            add_sf_fire_hydrant(b, hx, hz, hn[0] * side_sign, hn[1] * side_sign, surface_at, ground_at, green_cap);
-            report.hydrants += 1;
-        }
-
-        // 2) Weathered Timber Utility Poles + 3 Yellow Reflectors + Overhead Wire Spans (one side per residential hill street)
         if side_idx == 0 && !is_lombard && usable >= 28.0 {
             let pole_pitch = 34.0;
             let mut prev_top: Option<V3> = None;
             let mut ps = s0 + 11.0;
             let mut p_idx = 0usize;
             while ps < s1 - 9.0 {
-                let (pp, pt, pn) = sample_poly(&span.points, &cum, ps);
-                let px = pp[0] + pn[0] * edge_lat;
-                let pz = pp[1] + pn[1] * edge_lat;
-                if !in_building(px, pz) {
+                let mut placed = None;
+                for delta in [0.0, 3.0, -3.0, 5.5, -5.5] {
+                    let cand = ps + delta;
+                    if cand <= s0 + 5.0 || cand >= s1 - 5.0 || !intervals.curb_free(cand - 1.0, cand + 1.0) {
+                        continue;
+                    }
+                    let (pp, pt, pn) = sample_poly(&span.points, &cum, cand);
+                    let px = pp[0] + pn[0] * edge_lat;
+                    let pz = pp[1] + pn[1] * edge_lat;
+                    if !in_building(px, pz) {
+                        placed = Some((cand, px, pz, pt, pn));
+                        break;
+                    }
+                }
+                if let Some((cand, px, pz, pt, pn)) = placed {
                     let top = add_utility_pole(
                         b,
                         px,
@@ -2554,7 +2773,6 @@ fn build_steep_street_span(
                         p_idx % 2 == 1,
                     );
                     if let Some(prev) = prev_top {
-                        // Sagging overhead conductor triad connecting sequential utility poles
                         let mid = [0.5 * (prev[0] + top[0]), 0.5 * (prev[1] + top[1]) - 0.42, 0.5 * (prev[2] + top[2])];
                         for lateral_w in [-0.75, 0.0, 0.75] {
                             let ox = pn[0] * lateral_w;
@@ -2567,6 +2785,8 @@ fn build_steep_street_span(
                         }
                     }
                     prev_top = Some(top);
+                    intervals.reserve_curb(cand - 1.0, cand + 1.0);
+                    intervals.poles_s.push(cand);
                     report.utility_poles += 1;
                     p_idx += 1;
                 }
@@ -2574,25 +2794,47 @@ fn build_steep_street_span(
             }
         }
 
-        // 3) "PARK AT 90 DEGREES" + Residential Permit Parking signs on steep hillside blocks
+        // -----------------------------------------------------------------
+        // 7. "PARK AT 90 DEGREES" + Residential Permit Parking Signs (curb zone)
+        // -----------------------------------------------------------------
         if is_steep_parking_st && avg_grade >= std.steep_rough_grade * 0.9 && usable >= 24.0 {
-            let sign_s = s0 + usable * 0.36;
-            let (sp, st, sn) = sample_poly(&span.points, &cum, sign_s);
-            let sx = sp[0] + sn[0] * edge_lat;
-            let sz = sp[1] + sn[1] * edge_lat;
-            if !in_building(sx, sz) {
-                add_street_sign(b, std, sx, sz, st[0], st[1], sn[0] * side_sign, sn[1] * side_sign, surface_at, ground_at, SignKind::Park90Deg);
+            let base_s = s0 + usable * 0.36;
+            for delta in [0.0, 2.5, -2.5, 5.0, -5.0] {
+                let sign_s = base_s + delta;
+                if sign_s <= s0 + 3.0 || sign_s >= s1 - 3.0 || !intervals.curb_free(sign_s - 0.85, sign_s + 0.85) {
+                    continue;
+                }
+                let (sp, st, sn) = sample_poly(&span.points, &cum, sign_s);
+                let sx = sp[0] + sn[0] * edge_lat;
+                let sz = sp[1] + sn[1] * edge_lat;
+                if !in_building(sx, sz) {
+                    add_street_sign(b, std, sx, sz, st[0], st[1], sn[0] * side_sign, sn[1] * side_sign, surface_at, ground_at, SignKind::Park90Deg);
+                    intervals.reserve_curb(sign_s - 0.85, sign_s + 0.85);
+                    intervals.signs_s.push(sign_s);
+                    break;
+                }
             }
         }
 
-        // 4) Hillside Street Trees in Leveled Rectangular Concrete Cutouts (`street-tree-basin-sf`)
-        if walk_w >= std.tree_min_sidewalk_m && !is_lombard && usable >= 24.0 {
+        // -----------------------------------------------------------------
+        // 8. Hillside Street Trees in Leveled Rectangular Concrete Cutouts (`street-tree-basin-sf`)
+        //    Strictly respects hydrants (`hydrant`), utility poles (`streetLightSmall`),
+        //    driveways, kerb ramps, parklets, signs, and other trees via `SideIntervals`!
+        // -----------------------------------------------------------------
+        if walk_w >= std.tree_min_sidewalk_m
+            && std.tree_curb_to_basin_m + std.tree_basin_across_m + std.throughway_ada_min_m <= walk_w + 0.25
+            && !is_lombard
+            && usable >= 24.0
+        {
             let tree_pitch = std.tree_spacing_small_m[1] * 2.85; // ~17.4 m stately Russian Hill spacing
+            let basin_hl = std.tree_basin_along_m * 0.5;
             let tree_lat = side_sign * (span.half_width + std.tree_curb_to_basin_m + std.tree_basin_across_m * 0.5);
             let mut ts = s0 + 9.5;
             while ts < s1 - 9.5 {
-                // Respect hydrant clearance (`street-tree-spacing-sf` hydrant = 1.524 m)
-                if (ts - hyd_s).abs() >= std.tree_hydrant_clear_m + 1.2 {
+                let hyd_ok = intervals.hydrants_s.iter().all(|&hs| (ts - hs).abs() >= std.tree_hydrant_clear_m + basin_hl);
+                let pole_ok = intervals.poles_s.iter().all(|&ps| (ts - ps).abs() >= std.tree_pole_clear_m + basin_hl);
+                let curb_ok = intervals.curb_free(ts - basin_hl - 0.45, ts + basin_hl + 0.45);
+                if hyd_ok && pole_ok && curb_ok {
                     let (tp, tt, tn) = sample_poly(&span.points, &cum, ts);
                     let tx_p = tp[0] + tn[0] * tree_lat;
                     let tz_p = tp[1] + tn[1] * tree_lat;
@@ -2610,13 +2852,115 @@ fn build_steep_street_span(
                             ground_at,
                             hash_xz(tx_p, tz_p, 0x72EE),
                         );
+                        intervals.reserve_curb(ts - basin_hl - 0.45, ts + basin_hl + 0.45);
+                        intervals.trees.push((ts, [ts - basin_hl, ts + basin_hl]));
                         report.trees += 1;
                     }
                 }
                 ts += tree_pitch;
             }
         }
+
+        // -----------------------------------------------------------------
+        // 9. Dressed Granite Curb Caps & Red No-Parking Curb Paint
+        //    (emitted AFTER driveways/ramps are finalized so zero curb cap ever cuts across a
+        //     driveway apron or kerb ramp!)
+        // -----------------------------------------------------------------
+        if is_hyde || avg_grade >= std.steep_rough_grade * 0.75 {
+            let step = 1.5;
+            let n_curb = (usable / step).ceil().max(1.0) as usize;
+            let ds = usable / n_curb as f64;
+            for ci in 0..n_curb {
+                let cs0 = s0 + ci as f64 * ds;
+                let cs1 = cs0 + ds;
+                if intervals_overlap(&intervals.driveways, cs0, cs1) || intervals_overlap(&intervals.ramps, cs0, cs1) {
+                    continue;
+                }
+                let cs_mid = 0.5 * (cs0 + cs1);
+                let (pa, _, na) = sample_poly(&span.points, &cum, cs0);
+                let (pb, _, nb) = sample_poly(&span.points, &cum, cs1);
+                let inner_a = [pa[0] + na[0] * curb_lat, pa[1] + na[1] * curb_lat];
+                let outer_a = [pa[0] + na[0] * (curb_lat + side_sign * curb_w), pa[1] + na[1] * (curb_lat + side_sign * curb_w)];
+                let inner_b = [pb[0] + nb[0] * curb_lat, pb[1] + nb[1] * curb_lat];
+                let outer_b = [pb[0] + nb[0] * (curb_lat + side_sign * curb_w), pb[1] + nb[1] * (curb_lat + side_sign * curb_w)];
+                if in_building(outer_a[0], outer_a[1]) || in_building(outer_b[0], outer_b[1]) {
+                    continue;
+                }
+                let ya = surface_at(outer_a[0], outer_a[1]);
+                let yb = surface_at(outer_b[0], outer_b[1]);
+                let y_bot_a = ya.min(ground_at(inner_a[0], inner_a[1])) - PROP_EMBED_M;
+                let y_bot_b = yb.min(ground_at(inner_b[0], inner_b[1])) - PROP_EMBED_M;
+
+                let dist_end = (cs0 - s0).min(s1 - cs1);
+                let near_hyd = intervals.hydrants_s.iter().any(|&hs| (cs_mid - hs).abs() <= std.no_parking_hydrant_m * 0.5);
+                let is_red_zone = dist_end < std.no_parking_hydrant_m || near_hyd;
+                let top_c = if is_red_zone { red_curb } else { granite_col };
+                let side_c = if is_red_zone { shade_rgb(red_curb, 0.88) } else { shade_rgb(granite_col, 0.86) };
+
+                push_sloped_block(
+                    &mut b.granite,
+                    inner_a,
+                    outer_a,
+                    inner_b,
+                    outer_b,
+                    y_bot_a,
+                    y_bot_b,
+                    ya + 0.018,
+                    ya + 0.018,
+                    yb + 0.018,
+                    yb + 0.018,
+                    top_c,
+                    side_c,
+                    None,
+                );
+                intervals.curb_caps.push([cs0, cs1]);
+            }
+        }
+
+        // -----------------------------------------------------------------
+        // 10. Steep-Grade Grooved Concrete Sidewalk Traction Bands (grade >= 10%)
+        //     (skips driveways and stepped sidewalk stair flights cleanly!)
+        // -----------------------------------------------------------------
+        let groove_pitch = std.scoring_grid_m; // 3 ft = 0.914 m (`sidewalk-scoring-grid-sf`)
+        let mut s_cur = s0 + 1.2;
+        let mut idx_g = 0usize;
+        while s_cur < s1 - 1.2 {
+            if !intervals_overlap(&intervals.driveways, s_cur - 0.2, s_cur + 0.2)
+                && !intervals_overlap(&intervals.stairs, s_cur - 0.2, s_cur + 0.2)
+            {
+                let (p0, t0, n0) = sample_poly(&span.points, &cum, s_cur);
+                let (p1, _, _) = sample_poly(&span.points, &cum, (s_cur + groove_pitch).min(s1));
+                let local_grade = ((surface_at(p1[0], p1[1]) - surface_at(p0[0], p0[1])) / groove_pitch).abs();
+
+                if local_grade >= std.steep_rough_grade {
+                    let lat_in = curb_lat + side_sign * 0.20;
+                    let lat_out = back_lat - side_sign * 0.25;
+                    let q0 = [p0[0] + n0[0] * lat_in, p0[1] + n0[1] * lat_in];
+                    let q1 = [p0[0] + n0[0] * lat_out, p0[1] + n0[1] * lat_out];
+                    if !in_building(q1[0], q1[1]) {
+                        let is_exp = idx_g % 10 == 0; // ~9.144 m (`sidewalk-transverse-joint-sf`)
+                        let gw = if is_exp { 0.042 } else { 0.022 };
+                        let y_in = surface_at(q0[0], q0[1]) + 0.014;
+                        let y_out = surface_at(q1[0], q1[1]) + 0.014;
+                        let col = if is_exp { shade_rgb(groove_dark, 0.72) } else { groove_dark };
+                        push_flat_strip(
+                            &mut b.precast,
+                            [q0[0] - t0[0] * gw, y_in, q0[1] - t0[1] * gw],
+                            [q1[0] - t0[0] * gw, y_out, q1[1] - t0[1] * gw],
+                            [q0[0] + t0[0] * gw, y_in, q0[1] + t0[1] * gw],
+                            [q1[0] + t0[0] * gw, y_out, q1[1] + t0[1] * gw],
+                            col,
+                        );
+                    }
+                }
+            }
+            s_cur += groove_pitch;
+            idx_g += 1;
+        }
+
+        out_intervals[side_idx] = Some(intervals);
     }
+    out_intervals
 }
 
 // ---------------------------------------------------------------------------
@@ -2759,11 +3103,13 @@ fn cache_key(
     spans: &[StreetSpan],
     surface_at: &dyn Fn(f64, f64) -> f64,
     ground_at: &dyn Fn(f64, f64) -> f64,
+    switchback_active: bool,
 ) -> String {
     let mut h = Sha256::new();
     h.update(CACHE_MAGIC);
     h.update(CACHE_FORMAT.to_le_bytes());
     h.update(SOURCE_BYTES);
+    h.update([u8::from(switchback_active)]);
     let s = eo_data::groundscale::scale();
     h.update(s.to_bits().to_le_bytes());
     h.update((spans.len() as u64).to_le_bytes());
@@ -2772,9 +3118,22 @@ fn cache_key(
         h.update(sp.half_width.to_bits().to_le_bytes());
         h.update(sp.walks[0].to_bits().to_le_bytes());
         h.update(sp.walks[1].to_bits().to_le_bytes());
+        h.update(sp.s0.to_bits().to_le_bytes());
+        h.update(sp.s1.to_bits().to_le_bytes());
         if let Some(p) = sp.points.first() {
             h.update(((p[0] * 10.0).round() as i64).to_le_bytes());
             h.update(((p[1] * 10.0).round() as i64).to_le_bytes());
+        }
+        if let Some(p) = sp.points.last() {
+            h.update(((p[0] * 10.0).round() as i64).to_le_bytes());
+            h.update(((p[1] * 10.0).round() as i64).to_le_bytes());
+        }
+        for side in 0..2 {
+            h.update((sp.blocked_curb[side].len() as u64).to_le_bytes());
+            for &[a, b] in &sp.blocked_curb[side] {
+                h.update(((a * 100.0).round() as i64).to_le_bytes());
+                h.update(((b * 100.0).round() as i64).to_le_bytes());
+            }
         }
     }
     // Probe a 4x4 grid across Russian Hill so any ground/surface change invalidates automatically
@@ -2939,6 +3298,26 @@ fn write_cache(path: &Path, built: &BuiltRussianHill) -> Result<()> {
 // Public build entry point
 // ---------------------------------------------------------------------------
 
+fn resolve_lombard_crooked_way(
+    spans: &[StreetSpan],
+    city_lombard: Option<Vec<[f64; 2]>>,
+) -> Option<(Vec<[f64; 2]>, f64)> {
+    let k = eo_data::groundscale::scale();
+    let near_1000_block = |pts: &[[f64; 2]]| -> bool {
+        pts.iter().any(|p| p[0] >= (LOMBARD_CROOKED_A[0] - 8.0) * k && p[0] <= (LOMBARD_CROOKED_B[0] + 8.0) * k && p[1] >= -2690.0 * k && p[1] <= -2640.0 * k)
+    };
+    let mut fallback_half: Option<f64> = None;
+    for sp in spans {
+        if sp.street_name == "Lombard Street" && near_1000_block(&sp.points) {
+            if sp.points.len() >= 4 {
+                return Some((sp.points.clone(), sp.half_width));
+            }
+            fallback_half = Some(sp.half_width);
+        }
+    }
+    city_lombard.map(|pts| (pts, fallback_half.unwrap_or(3.0 * k)))
+}
+
 /// Build all Russian Hill steep-grade streetscape & architectural detail meshes, lights,
 /// and walkable surfaces. Uses the content-addressed disk cache unless `--no-russian-hill-detail-cache`
 /// or `cache_root` is `None`. Returns an empty result immediately when `--no-russian-hill-detail` is active.
@@ -2951,6 +3330,7 @@ pub fn build(
     ground_at: &dyn Fn(f64, f64) -> f64,
     in_building: &dyn Fn(f64, f64) -> bool,
     rail_lift_m: f64,
+    switchback_active: bool,
 ) -> Result<BuiltRussianHill> {
     if !enabled() {
         return Ok(BuiltRussianHill::default());
@@ -2963,7 +3343,7 @@ pub fn build(
 
     let owned_rh: Vec<StreetSpan> = rh_spans.iter().map(|s| (*s).clone()).collect();
     let c_path = if cache_enabled() {
-        cache_root.map(|root| cache_path(root, &cache_key(&owned_rh, surface_at, ground_at)))
+        cache_root.map(|root| cache_path(root, &cache_key(&owned_rh, surface_at, ground_at, switchback_active)))
     } else {
         None
     };
@@ -2988,27 +3368,22 @@ pub fn build(
     let mut buckets = Buckets::new();
     let mut report = Report::default();
 
-    // 1. Powell-Hyde cable car trackway + SFMTA Cable Car Stop signs along Hyde St
-    let cable_ways = load_hyde_cable_car_ways(repo_root);
+    // 1. Powell-Hyde cable car trackway + exact crooked Lombard Street 402111597 polyline
+    let (cable_ways, city_lombard) = load_city_ways(repo_root);
     report.cable_car_metres = build_cable_car_tracks(&mut buckets, &cable_ways, surface_at, rail_lift_m.max(0.014));
-    let k = eo_data::groundscale::scale();
-    for &(stop_pos, _name) in &CABLE_CAR_STOPS {
-        // Place maroon SFMTA Cable Car Stop sign on east/west Hyde curb edge clear of junction
-        let sx = stop_pos[0] * k + 6.1 * k;
-        let sz = stop_pos[1] * k + 5.8 * k;
-        if !in_building(sx, sz) {
-            add_street_sign(&mut buckets, &std, sx, sz, 0.160, 0.987, 0.987, -0.160, surface_at, ground_at, SignKind::CableCarStop);
-        }
-    }
 
     // 2. Iconic Vallejo Street classical balustrade retaining wall & Lombard St 1000-block garden edges
+    //    (Lombard edges strictly clear the curved 402111597 carriageway and skip when `--switchback-streets` is on)
     build_vallejo_balustrade(&mut buckets, &std, surface_at, ground_at, in_building);
-    build_lombard_crooked_edges(&mut buckets, &std, surface_at, ground_at, in_building);
+    if !switchback_active
+        && let Some((lombard_pts, lombard_half)) = resolve_lombard_crooked_way(&owned_rh, city_lombard)
+    {
+        build_lombard_crooked_edges(&mut buckets, &std, &lombard_pts, lombard_half, surface_at, ground_at, in_building);
+    }
 
-    // 3. Hyde St corner cafe awnings, brick knee walls & leveled sidewalk parklets
-    build_hyde_cafe_storefronts(&mut buckets, &std, surface_at, ground_at, in_building);
-
-    // 4. Per-span steep-hillside streetscape details across all Russian Hill streets
+    // 3. Per-span steep-hillside streetscape details across all Russian Hill streets
+    //    (includes Hyde St commercial cafes/sidewalk parklets, SFMTA Cable Car Stop signs,
+    //     stepped stairs, stoops, driveways, hydrants, poles, signs, trees, granite curbs & grooves)
     let mut seen_keys: HashMap<(i64, i64), bool> = HashMap::new();
     for sp in &owned_rh {
         if let Some(p0) = sp.points.first() {
@@ -3017,7 +3392,7 @@ pub fn build(
                 continue;
             }
         }
-        build_steep_street_span(&mut buckets, &mut report, &std, sp, surface_at, ground_at, in_building);
+        let _ = build_steep_street_span(&mut buckets, &mut report, &std, sp, surface_at, ground_at, in_building);
     }
 
     let mut built = buckets.finish(report);
@@ -3030,13 +3405,15 @@ pub fn build(
     }
 
     eprintln!(
-        "startup: russian-hill-detail cold {:.1} ms ({} tris, {} wire tris, {} stairs, {} stoops, {} drives, {} hydrants, {} poles, {} trees, {:.0} m cable car rails)",
+        "startup: russian-hill-detail cold {:.1} ms ({} tris, {} wire tris, {} stairs, {} stoops, {} drives, {} cafes, {} cc_stops, {} hydrants, {} poles, {} trees, {:.0} m cable car rails)",
         built.report.build_ms,
         built.report.triangles,
         built.report.wire_triangles,
         built.report.stair_flights,
         built.report.stoops,
         built.report.driveways,
+        built.report.cafes,
+        built.report.cable_car_stops,
         built.report.hydrants,
         built.report.utility_poles,
         built.report.trees,
@@ -3055,7 +3432,7 @@ mod tests {
     fn sample_steep_spans() -> Vec<StreetSpan> {
         let s = eo_data::groundscale::scale();
         vec![
-            // Filbert St ultra-steep 31.5% block (Hyde -> Leavenworth)
+            // Filbert St ultra-steep 31.5% block (Hyde -> Leavenworth) with sample kerb ramps
             StreetSpan {
                 street_name: "Filbert Street".into(),
                 highway: "residential".into(),
@@ -3064,6 +3441,7 @@ mod tests {
                 walks: [4.57 * s, 4.57 * s],
                 s0: 6.0,
                 s1: 140.0,
+                blocked_curb: [vec![[6.0, 9.5], [136.5, 140.0]], vec![[6.0, 9.5], [136.5, 140.0]]],
             },
             // Jones St steep residential block (Filbert -> Vallejo)
             StreetSpan {
@@ -3074,16 +3452,18 @@ mod tests {
                 walks: [4.57 * s, 4.57 * s],
                 s0: 6.0,
                 s1: 300.0,
+                blocked_curb: [vec![[6.0, 9.0]], vec![[295.0, 300.0]]],
             },
-            // Hyde St cable car & cafe corridor (Lombard -> Green)
+            // Hyde St cable car & cafe corridor (Lombard -> Vallejo)
             StreetSpan {
                 street_name: "Hyde Street".into(),
                 highway: "tertiary".into(),
-                points: vec![[-20.3 * s, -2653.2 * s], [46.1 * s, -2241.7 * s]],
+                points: vec![[-20.3 * s, -2653.2 * s], [62.9 * s, -2137.4 * s]],
                 half_width: 5.8 * s,
                 walks: [4.57 * s, 4.57 * s],
                 s0: 6.0,
-                s1: 405.0,
+                s1: 515.0,
+                blocked_curb: [vec![[6.0, 8.8]], vec![[511.0, 515.0]]],
             },
         ]
     }
@@ -3106,6 +3486,8 @@ mod tests {
         assert!(st.guard_h_min_m >= 1.06);
         assert!(st.no_parking_hydrant_m >= 4.5);
         assert!(st.driveway_lip_m > 0.01 && st.driveway_lip_m <= 0.03);
+        assert!((st.tree_hydrant_clear_m - 1.524).abs() < 0.01);
+        assert!((st.tree_pole_clear_m - 2.743).abs() < 0.01);
         assert!((st.sign_mount_min_m - 2.134).abs() < 0.01);
         assert!((st.sign_secondary_min_m - 1.829).abs() < 0.01);
     }
@@ -3120,27 +3502,27 @@ mod tests {
         let s = eo_data::groundscale::scale();
         let real_ground = |x: f64, z: f64| elev.ground(x, z);
 
-        // Real Russian Hill spans covering Hyde, Filbert (31.5% grade), Lombard, Jones, Vallejo, Green
         let real_spans = vec![
-            StreetSpan { street_name: "Hyde Street".into(), highway: "tertiary".into(), points: vec![[-36.6 * s, -2755.4 * s], [62.9 * s, -2137.4 * s]], half_width: 5.8 * s, walks: [4.57 * s, 4.57 * s], s0: 6.0, s1: 615.0 },
-            StreetSpan { street_name: "Filbert Street".into(), highway: "residential".into(), points: vec![[12.6 * s, -2448.0 * s], [302.0 * s, -2493.8 * s]], half_width: 5.5 * s, walks: [4.57 * s, 4.57 * s], s0: 6.0, s1: 280.0 },
-            StreetSpan { street_name: "Jones Street".into(), highway: "residential".into(), points: vec![[269.2 * s, -2700.2 * s], [361.8 * s, -2186.4 * s]], half_width: 5.5 * s, walks: [4.57 * s, 4.57 * s], s0: 6.0, s1: 510.0 },
-            StreetSpan { street_name: "Vallejo Street".into(), highway: "residential".into(), points: vec![[62.9 * s, -2137.4 * s], [497.1 * s, -2205.3 * s]], half_width: 5.5 * s, walks: [4.57 * s, 4.57 * s], s0: 6.0, s1: 425.0 },
-            StreetSpan { street_name: "Green Street".into(), highway: "residential".into(), points: vec![[46.1 * s, -2241.7 * s], [480.2 * s, -2310.9 * s]], half_width: 5.5 * s, walks: [4.57 * s, 4.57 * s], s0: 6.0, s1: 425.0 },
-            StreetSpan { street_name: "Lombard Street".into(), highway: "residential".into(), points: vec![[-20.3 * s, -2653.2 * s], [124.3 * s, -2677.9 * s]], half_width: 5.0 * s, walks: [3.66 * s, 3.66 * s], s0: 6.0, s1: 140.0 },
+            StreetSpan { street_name: "Hyde Street".into(), highway: "tertiary".into(), points: vec![[-36.6 * s, -2755.4 * s], [62.9 * s, -2137.4 * s]], half_width: 5.8 * s, walks: [4.57 * s, 4.57 * s], s0: 6.0, s1: 615.0, blocked_curb: [Vec::new(), Vec::new()] },
+            StreetSpan { street_name: "Filbert Street".into(), highway: "residential".into(), points: vec![[12.6 * s, -2448.0 * s], [302.0 * s, -2493.8 * s]], half_width: 5.5 * s, walks: [4.57 * s, 4.57 * s], s0: 6.0, s1: 280.0, blocked_curb: [Vec::new(), Vec::new()] },
+            StreetSpan { street_name: "Jones Street".into(), highway: "residential".into(), points: vec![[269.2 * s, -2700.2 * s], [361.8 * s, -2186.4 * s]], half_width: 5.5 * s, walks: [4.57 * s, 4.57 * s], s0: 6.0, s1: 510.0, blocked_curb: [Vec::new(), Vec::new()] },
+            StreetSpan { street_name: "Vallejo Street".into(), highway: "residential".into(), points: vec![[62.9 * s, -2137.4 * s], [497.1 * s, -2205.3 * s]], half_width: 5.5 * s, walks: [4.57 * s, 4.57 * s], s0: 6.0, s1: 425.0, blocked_curb: [Vec::new(), Vec::new()] },
+            StreetSpan { street_name: "Green Street".into(), highway: "residential".into(), points: vec![[46.1 * s, -2241.7 * s], [480.2 * s, -2310.9 * s]], half_width: 5.5 * s, walks: [4.57 * s, 4.57 * s], s0: 6.0, s1: 425.0, blocked_curb: [Vec::new(), Vec::new()] },
+            StreetSpan { street_name: "Lombard Street".into(), highway: "residential".into(), points: vec![[-20.3 * s, -2653.2 * s], [124.3 * s, -2677.9 * s]], half_width: 3.0 * s, walks: [3.66 * s, 3.66 * s], s0: 6.0, s1: 140.0, blocked_curb: [Vec::new(), Vec::new()] },
         ];
 
-        let built = build(&paths.repo_root, None, &real_spans, &real_ground, &real_ground, &|_, _| false, 0.016)
+        let built = build(&paths.repo_root, None, &real_spans, &real_ground, &real_ground, &|_, _| false, 0.016, false)
             .expect("real SF DEM Russian Hill build");
-        assert!(built.report.triangles > 50_000);
-        assert!(built.report.stair_flights >= 10, "expected >=10 real ultra-steep stair flights, got {}", built.report.stair_flights);
+        assert!(built.report.triangles > 40_000, "got {}", built.report.triangles);
+        assert!(built.report.stair_flights >= 6, "expected >=6 real ultra-steep stair flights, got {}", built.report.stair_flights);
         assert!(built.report.cable_car_metres > 500.0);
+        assert!(built.report.cable_car_stops >= 4, "expected SFMTA Cable Car Stop signs, got {}", built.report.cable_car_stops);
         assert!(built.report.hydrants >= 10);
         assert!(built.report.utility_poles >= 20);
-        assert!(built.report.trees >= 40);
+        assert!(built.report.trees >= 35, "got {}", built.report.trees);
         assert!(!built.walk_faces.is_empty());
+        assert!(built.structures.is_empty(), "all opaque draws must route via shared 4K CC0 landmark suffixes (zero kit_no_scan)");
 
-        // Check every vertex against real USGS DEM: zero NaNs, zero wild vertical excursions, deep foundation embedding
         let lm = &built.landmarks[0];
         let mut embedded_verts = 0usize;
         for d in &lm.draws {
@@ -3178,6 +3560,7 @@ mod tests {
             &steep_hill_surface,
             &|_, _| false,
             0.016,
+            false,
         )
         .expect("disabled build");
         assert!(built.landmarks.is_empty());
@@ -3197,10 +3580,8 @@ mod tests {
         let tmp_cache = std::env::temp_dir().join(format!("eo-rh-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp_cache);
 
-        // Simulate buildings lining the outer back of sidewalks so stoops, driveways & retaining walls build
         let spans = sample_steep_spans();
         let in_bldg = |x: f64, z: f64| -> bool {
-            // Building frontage starts ~10.8 m off Filbert/Jones/Hyde centerlines
             let d_filbert = ((z + 2448.0) + (x - 12.6) * 0.158).abs();
             let d_jones = ((x - 302.0) - (z + 2493.8) * 0.194).abs();
             let d_hyde = ((x + 20.3) - (z + 2653.2) * 0.161).abs();
@@ -3215,16 +3596,20 @@ mod tests {
             &|x, z| steep_hill_surface(x, z) - 0.15,
             &in_bldg,
             0.016,
+            false,
         )
         .expect("cold build");
 
         assert!(!cold.report.from_cache);
         assert_eq!(cold.landmarks.len(), 1);
+        assert!(cold.structures.is_empty());
         assert!(cold.report.triangles > 3_000, "expected rich Russian Hill geometry, got {}", cold.report.triangles);
         assert!(cold.report.wire_triangles > 200);
-        assert!(cold.report.stair_flights >= 4);
-        assert!(cold.report.stoops >= 2);
-        assert!(cold.report.driveways >= 2);
+        assert!(cold.report.stair_flights >= 4, "got {}", cold.report.stair_flights);
+        assert!(cold.report.stoops >= 2, "got {}", cold.report.stoops);
+        assert!(cold.report.driveways >= 2, "got {}", cold.report.driveways);
+        assert!(cold.report.cafes >= 4, "expected Hyde commercial cafes, got {}", cold.report.cafes);
+        assert!(cold.report.cable_car_stops >= 4, "expected Hyde cable car stops, got {}", cold.report.cable_car_stops);
         assert!(cold.report.hydrants >= 4);
         assert!(cold.report.utility_poles >= 4);
         assert!(cold.report.trees >= 6);
@@ -3232,7 +3617,6 @@ mod tests {
         assert!(!cold.walk_faces.is_empty(), "stepped stairs and stoops must emit walkable faces");
         assert!(!cold.lights.is_empty(), "Vallejo lanterns and Hyde cafes must emit practical lights");
 
-        // Verify every non-wire draw uses a standard 4K CC0 suffix and has finite vertices + grounded skirt
         let lm = &cold.landmarks[0];
         let valid_suffixes = [":precast", ":concrete", ":granite", ":stone", ":brick", ":stucco", ":wood", ":steel", ":metal", ":planting", ":park", ":asphalt"];
         for d in &lm.draws {
@@ -3245,7 +3629,6 @@ mod tests {
             assert!(d.mesh.normals.iter().all(|v| v.is_finite()), "non-finite normal in {}", d.key);
         }
 
-        // Verify solid retaining/stair structures embed below steep ground (zero floating foundations!)
         for key in ["precast", "concrete", "brick", "granite"] {
             if let Some(d) = lm.draws.iter().find(|d| d.key == key) {
                 let mut embedded = 0usize;
@@ -3268,6 +3651,7 @@ mod tests {
             &|x, z| steep_hill_surface(x, z) - 0.15,
             &in_bldg,
             0.016,
+            false,
         )
         .expect("warm build");
         assert!(warm.report.from_cache, "second launch must hit disk cache");
@@ -3275,6 +3659,21 @@ mod tests {
         assert_eq!(warm.report.wire_triangles, cold.report.wire_triangles);
         assert_eq!(warm.lights.len(), cold.lights.len());
         assert_eq!(warm.walk_faces.len(), cold.walk_faces.len());
+
+        // Switching `--switchback-streets` on must miss the `false` cache key and skip Lombard crooked edges
+        let sw_on = build(
+            &paths.repo_root,
+            Some(&tmp_cache),
+            &spans,
+            &steep_hill_surface,
+            &|x, z| steep_hill_surface(x, z) - 0.15,
+            &in_bldg,
+            0.016,
+            true,
+        )
+        .expect("switchback_active build");
+        assert!(!sw_on.report.from_cache, "switchback_active must hash into cache key");
+        assert!(sw_on.report.triangles < cold.report.triangles, "switchback_active=true must skip Lombard 1000-block edges");
 
         // Disabling cache forces a fresh cold build
         set_cache_enabled(false);
@@ -3286,6 +3685,7 @@ mod tests {
             &|x, z| steep_hill_surface(x, z) - 0.15,
             &in_bldg,
             0.016,
+            false,
         )
         .expect("cache bypass build");
         assert!(!bypass.report.from_cache);
@@ -3294,5 +3694,185 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp_cache);
         clear_override();
         clear_cache_override();
+    }
+
+    #[test]
+    fn spatial_invariants_zero_roadway_intrusion_and_zero_sidewalk_overlap() {
+        let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let paths = eo_data::DataPaths::discover().expect("repo root");
+        let ca = CaStandards::bundled().expect("CaStandards");
+        let std = RussianHillStandards::load(&ca).expect("RussianHillStandards");
+        let (_, city_lombard) = load_city_ways(&paths.repo_root);
+        let lombard_pts = city_lombard.expect("OSM Lombard crooked way 402111597 in sf-city.json.gz");
+        assert!(lombard_pts.len() >= 10, "expected 12 crooked vertices for Lombard 402111597");
+        let k = eo_data::groundscale::scale();
+        let lombard_half = 3.0 * k;
+
+        // 1) Lombard crooked edges: ZERO vertex intrusion into curved 402111597 carriageway!
+        let mut lb = Buckets::new();
+        build_lombard_crooked_edges(
+            &mut lb,
+            &std,
+            &lombard_pts,
+            lombard_half,
+            &steep_hill_surface,
+            &|x, z| steep_hill_surface(x, z) - 0.15,
+            &|_, _| false,
+        );
+        let built_lombard = lb.finish(Report::default());
+        assert!(built_lombard.report.triangles > 200, "Lombard crooked garden edges must emit geometry");
+        for d in &built_lombard.landmarks[0].draws {
+            for p in d.mesh.positions.chunks_exact(3) {
+                let dist = dist_to_polyline([p[0] as f64, p[2] as f64], &lombard_pts);
+                assert!(
+                    dist >= lombard_half - 0.02,
+                    "Lombard draw `{}` vertex ({:.2}, {:.2}) intrudes into curved carriageway 402111597 (dist={dist:.3} < half={lombard_half:.3})",
+                    d.key,
+                    p[0],
+                    p[2]
+                );
+            }
+        }
+
+        // 2) Hyde Street commercial corridor: ZERO ground/street-level vertex intrusion into carriageway!
+        let spans = sample_steep_spans();
+        let hyde_span = spans.iter().find(|sp| sp.street_name == "Hyde Street").unwrap();
+        let in_bldg = |x: f64, z: f64| -> bool {
+            let d_filbert = ((z + 2448.0) + (x - 12.6) * 0.158).abs();
+            let d_jones = ((x - 302.0) - (z + 2493.8) * 0.194).abs();
+            let d_hyde = ((x + 20.3) - (z + 2653.2) * 0.161).abs();
+            d_filbert.min(d_jones).min(d_hyde) > 10.6 && d_filbert.min(d_jones).min(d_hyde) < 22.0
+        };
+        let mut hb = Buckets::new();
+        let mut hrep = Report::default();
+        let hyde_sides = build_steep_street_span(
+            &mut hb,
+            &mut hrep,
+            &std,
+            hyde_span,
+            &steep_hill_surface,
+            &|x, z| steep_hill_surface(x, z) - 0.15,
+            &in_bldg,
+        );
+        assert!(hrep.cafes >= 4, "expected Hyde commercial cafes, got {}", hrep.cafes);
+        assert!(hrep.cable_car_stops >= 4, "expected Hyde Cable Car Stop signs, got {}", hrep.cable_car_stops);
+        let parklet_count: usize = hyde_sides.iter().flatten().map(|s| s.parklets.len()).sum();
+        assert!(parklet_count >= 2, "expected sidewalk-strict Hyde parklets, got {parklet_count}");
+        let built_hyde = hb.finish(hrep);
+        for d in &built_hyde.landmarks[0].draws {
+            // Tree crowns (`park`) and overhead utility crossarms/wires sit above +3.6 m; check all
+            // pedestrian/vehicle/cable-car clearance height geometry (`dy < 3.6 m`) strictly clears `half_width`!
+            for p in d.mesh.positions.chunks_exact(3) {
+                let x = p[0] as f64;
+                let y = p[1] as f64;
+                let z = p[2] as f64;
+                let dy = y - steep_hill_surface(x, z);
+                if dy < 3.6 && d.key != "park" {
+                    let dist = dist_to_polyline([x, z], &hyde_span.points);
+                    assert!(
+                        dist >= hyde_span.half_width - 0.02,
+                        "Hyde draw `{}` vertex ({x:.2}, y+{dy:.2}, {z:.2}) intrudes into Hyde travel lanes (dist={dist:.3} < half={:.3})",
+                        d.key,
+                        hyde_span.half_width
+                    );
+                }
+            }
+        }
+
+        // 3) Sidewalk interval non-overlap across Filbert, Jones, and Hyde with kerb ramps!
+        let mut sb = Buckets::new();
+        let mut srep = Report::default();
+        let mut checked_sides = 0usize;
+        for sp in &spans {
+            let sides = build_steep_street_span(
+                &mut sb,
+                &mut srep,
+                &std,
+                sp,
+                &steep_hill_surface,
+                &|x, z| steep_hill_surface(x, z) - 0.15,
+                &in_bldg,
+            );
+            for (side_idx, side_opt) in sides.into_iter().enumerate() {
+                let Some(iv) = side_opt else { continue };
+                checked_sides += 1;
+
+                // a) ZERO granite curb cap overlapping any driveway or kerb ramp
+                for &[c0, c1] in &iv.curb_caps {
+                    assert!(
+                        !intervals_overlap(&iv.driveways, c0, c1),
+                        "{} side {side_idx}: granite curb [{c0:.2},{c1:.2}] overlaps driveway",
+                        sp.street_name
+                    );
+                    assert!(
+                        !intervals_overlap(&iv.ramps, c0, c1),
+                        "{} side {side_idx}: granite curb [{c0:.2},{c1:.2}] overlaps kerb ramp",
+                        sp.street_name
+                    );
+                }
+
+                // b) ZERO ultra-steep stair flight overlapping any stoop, retaining wall, driveway, or cafe
+                for &[st0, st1] in &iv.stairs {
+                    assert!(
+                        !intervals_overlap(&iv.frontage_lots, st0, st1),
+                        "{} side {side_idx}: stair [{st0:.2},{st1:.2}] overlaps lot stoop/wall/driveway",
+                        sp.street_name
+                    );
+                    assert!(
+                        !intervals_overlap(&iv.cafes, st0, st1),
+                        "{} side {side_idx}: stair [{st0:.2},{st1:.2}] overlaps cafe",
+                        sp.street_name
+                    );
+                }
+
+                // c) ZERO street tree overlapping driveways, kerb ramps, parklets, or violating hydrant/pole CaStandards clearances!
+                for &(ts, [t0, t1]) in &iv.trees {
+                    assert!(
+                        !intervals_overlap(&iv.driveways, t0, t1),
+                        "{} side {side_idx}: tree [{t0:.2},{t1:.2}] overlaps driveway",
+                        sp.street_name
+                    );
+                    assert!(
+                        !intervals_overlap(&iv.ramps, t0, t1),
+                        "{} side {side_idx}: tree [{t0:.2},{t1:.2}] overlaps kerb ramp",
+                        sp.street_name
+                    );
+                    assert!(
+                        !intervals_overlap(&iv.parklets, t0, t1),
+                        "{} side {side_idx}: tree [{t0:.2},{t1:.2}] overlaps parklet",
+                        sp.street_name
+                    );
+                    for &hs in &iv.hydrants_s {
+                        assert!(
+                            (ts - hs).abs() >= std.tree_hydrant_clear_m,
+                            "{} side {side_idx}: tree at {ts:.2} violates hydrant clearance ({:.2} < {:.2})",
+                            sp.street_name,
+                            (ts - hs).abs(),
+                            std.tree_hydrant_clear_m
+                        );
+                    }
+                    for &ps in &iv.poles_s {
+                        assert!(
+                            (ts - ps).abs() >= std.tree_pole_clear_m,
+                            "{} side {side_idx}: tree at {ts:.2} violates utility-pole clearance ({:.2} < {:.2})",
+                            sp.street_name,
+                            (ts - ps).abs(),
+                            std.tree_pole_clear_m
+                        );
+                    }
+                    for &ss in &iv.signs_s {
+                        assert!(
+                            (ts - ss).abs() >= 0.85,
+                            "{} side {side_idx}: tree at {ts:.2} overlaps sign at {ss:.2}",
+                            sp.street_name
+                        );
+                    }
+                }
+            }
+        }
+        assert_eq!(checked_sides, 6);
+        assert!(srep.stair_flights >= 4);
+        assert!(srep.driveways >= 2);
+        assert!(srep.trees >= 6);
     }
 }

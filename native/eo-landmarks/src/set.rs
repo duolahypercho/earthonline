@@ -1915,11 +1915,12 @@ impl LandmarkSet {
         ground_at: &dyn Fn(f64, f64) -> f64,
         in_building: &dyn Fn(f64, f64) -> bool,
         rail_lift_m: f64,
+        switchback_active: bool,
     ) -> Result<Option<crate::russian_hill_detail::Report>> {
         if !crate::russian_hill_detail::enabled() {
             return Ok(None);
         }
-        let rh = crate::russian_hill_detail::build(repo_root, cache_root, spans, surface_at, ground_at, in_building, rail_lift_m)?;
+        let rh = crate::russian_hill_detail::build(repo_root, cache_root, spans, surface_at, ground_at, in_building, rail_lift_m, switchback_active)?;
         self.landmarks.extend(rh.landmarks);
         self.structures.extend(rh.structures);
         self.lights.extend(rh.lights);
