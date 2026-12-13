@@ -183,6 +183,104 @@ mod tests {
         assert_eq!([c::FACE_BOLD, c::FACE_CONDENSED, c::FACE_SERIF, c::FACE_SCRIPT], [eo_props::shop_lettering::FACE_BOLD, eo_props::shop_lettering::FACE_CONDENSED, eo_props::shop_lettering::FACE_SERIF, eo_props::shop_lettering::FACE_SCRIPT]);
     }
 
+    /// The aged-sign shader constants and silhouette indices in `props_draw.wgsl` stay locked to
+    /// `eo-props` / `props_lib2`, compile cleanly to WGSL & Metal MSL across feature combinations,
+    /// and strip out completely when `AGED_SIGNS` is off.
+    #[test]
+    fn aged_signs_props_contract_and_msl_validation() {
+        use crate::look::{
+            AAA_DETAIL, AGED_SIGNS, STREETSCAPE_LOOK, ShaderFeatures, with_shader_features,
+        };
+        use crate::props::{leaf_pbr_source, prop_draw_source};
+        use crate::props_lib2::{MAX_SIGN_VARIANTS, OH_BASE, OH_CORNER_SIGN, OH_SIGN_BASE, SIGN_WEARS};
+
+        // 1. Model ID constants in `props_draw.wgsl` match Rust definitions.
+        let raw = crate::wgsl!("props_draw.wgsl");
+        assert!(raw.contains(&format!("const PR_AGED_BUS_STOP_FLAG: u32 = {}u;", eo_props::Model::BusStopFlag as u32)));
+        assert_eq!(OH_CORNER_SIGN - OH_BASE, 5);
+        assert_eq!(OH_SIGN_BASE - OH_BASE, 7);
+        assert_eq!(OH_SIGN_BASE + MAX_SIGN_VARIANTS - OH_BASE, 39);
+        assert_eq!(SIGN_WEARS, 3, "props_draw.wgsl decodes face_idx/wear_tier with `/ 3u` & `% 3u`");
+        assert!(raw.contains("const PR_AGED_OH_CORNER_SIGN: u32 = PR_OH_BASE + 5u;"));
+        assert!(raw.contains("const PR_AGED_OH_SIGN_BASE: u32 = PR_OH_BASE + 7u;"));
+        assert!(raw.contains("const PR_AGED_OH_SIGN_END: u32 = PR_OH_BASE + 39u;"));
+
+        // 2. Shape-aware SDF face indices match SFMTA inventory face order (`SIGN_FACE_NAMES`).
+        let faces = eo_props::sign_atlas::SIGN_FACE_NAMES;
+        assert_eq!(faces[0], "stop");
+        assert_eq!(faces[12], "school");
+        assert_eq!(faces[13], "schoolAhead");
+        assert_eq!(faces[14], "pedestrian");
+        assert_eq!(faces[15], "warning");
+
+        let validate = |label: &str, src: &str| {
+            let module = wgpu::naga::front::wgsl::parse_str(src)
+                .unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(src)));
+            let info = wgpu::naga::valid::Validator::new(
+                wgpu::naga::valid::ValidationFlags::all(),
+                wgpu::naga::valid::Capabilities::all(),
+            )
+            .validate(&module)
+            .unwrap_or_else(|e| panic!("{label}: {e:?}"));
+            #[cfg(target_os = "macos")]
+            {
+                let opts = wgpu::naga::back::msl::Options { lang_version: (2, 4), ..Default::default() };
+                wgpu::naga::back::msl::write_string(
+                    &module,
+                    &info,
+                    &opts,
+                    &wgpu::naga::back::msl::PipelineOptions::default(),
+                )
+                .unwrap_or_else(|e| panic!("{label} (msl): {e:?}"));
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = info;
+        };
+
+        // 3. OFF: every aged-sign helper strips completely out (0.0 ms baseline parity).
+        with_shader_features(ShaderFeatures::NONE, || {
+            let p = prop_draw_source();
+            assert!(p.contains("const SF_AGED_SIGNS: bool = false;"));
+            for sym in ["fn pr_aged_crazing", "fn pr_aged_edge_sdf", "fn pr_aged_sign_front", "fn pr_aged_sign_back", "fn pr_aged_sign_hardware", "fn pr_aged_sign_post"] {
+                assert!(!p.contains(sym), "{sym} must be stripped when AGED_SIGNS is off");
+            }
+            validate("props-aged-off", &p);
+        });
+
+        // 4. ON across standalone, stacked photoreal/streetscape/cinematic, and full-feature configs.
+        let mut all_with_aged = ShaderFeatures::ALL;
+        all_with_aged.street |= AGED_SIGNS | STREETSCAPE_LOOK;
+        all_with_aged.photoreal = true;
+        all_with_aged.photo_tonemap = true;
+        all_with_aged.game_cinematic = true;
+        let combos = [
+            ("standalone", ShaderFeatures { street: AGED_SIGNS, ..ShaderFeatures::NONE }),
+            (
+                "photoreal-stacked",
+                ShaderFeatures {
+                    aaa_buildings: AAA_DETAIL,
+                    street: AGED_SIGNS | STREETSCAPE_LOOK,
+                    photoreal: true,
+                    photo_tonemap: true,
+                    game_cinematic: true,
+                    ..ShaderFeatures::NONE
+                },
+            ),
+            ("all-features", all_with_aged),
+        ];
+        for (lbl, feat) in combos {
+            with_shader_features(feat, || {
+                let p = prop_draw_source();
+                assert!(p.contains("const SF_AGED_SIGNS: bool = true;"));
+                for sym in ["fn pr_aged_crazing", "fn pr_aged_edge_sdf", "fn pr_aged_sign_front", "fn pr_aged_sign_back", "fn pr_aged_sign_hardware", "fn pr_aged_sign_post"] {
+                    assert!(p.contains(sym), "{sym} missing in {lbl}");
+                }
+                validate(&format!("props-aged-{lbl}"), &p);
+                validate(&format!("leaf-aged-{lbl}"), &leaf_pbr_source());
+            });
+        }
+    }
+
     /// The decode draw.wgsl runs (`sgn_decode`, mirrored here on the snorm
     /// values the vertex fetch hands it) reads back every code the planner writes.
     #[test]
