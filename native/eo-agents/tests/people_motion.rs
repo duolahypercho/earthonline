@@ -595,7 +595,7 @@ fn phone_grip_curls_fingers_and_keeps_ear_clearance() {
         let mut f0 = 0usize;
         for (src, &n) in srcs.iter().zip(&counts) {
             match src {
-                BakeSrc::Vehicle { .. } => unreachable!("this fixture only builds phone and walk clips"),
+                BakeSrc::Vehicle { .. } | BakeSrc::HoldCycle { .. } => unreachable!("this fixture only builds phone and walk clips"),
                 BakeSrc::Style { cycle } => {
                     let side = if cycle.name == "OnPhoneLeft" { "L" } else { "R" };
                     let b0 = median((f0..f0 + n - 1).map(|f| finger_bend(&plain.rows, sk, f, side, "2")).collect());

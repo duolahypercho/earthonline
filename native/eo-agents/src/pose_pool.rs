@@ -361,7 +361,11 @@ pub fn sample_agent_base_pose(lib: &Library, a: &GpuAgent, bind: &[[f32; 3]]) ->
     }
     let mesh = lib.meshes.get(m.meshes[0] as usize)?;
     let (base, joints) = (mesh.pad[0] as usize, mesh.pad[1] as usize);
-    let ww = smoothstep(0.15, 0.60, a.speed);
+    let ww = if a.clip < 4 && a.steer >= 1.0 {
+        (a.steer - 1.0).clamp(0.0, 1.0)
+    } else {
+        smoothstep(0.15, 0.60, a.speed)
+    };
     if ww <= 1e-4 {
         Some(sample_baked_slot(lib, base, joints, a.clip as usize, a.clip_phase, bind))
     } else if ww >= 1.0 - 1e-4 {
@@ -377,7 +381,7 @@ pub fn sample_agent_base_pose(lib: &Library, a: &GpuAgent, bind: &[[f32; 3]]) ->
 // ------------------------------------------------------------------ Analytical 2-Bone IK & Procedural Poses
 
 /// 2-bone analytical IK solver (used for both legs on SF hills and arms for props/steering wheel).
-fn solve_two_bone_ik(pose: &mut BipPose, root: usize, mid: usize, end: usize, target: Vec3, pole_hint: Vec3) {
+pub(crate) fn solve_two_bone_ik(pose: &mut BipPose, root: usize, mid: usize, end: usize, target: Vec3, pole_hint: Vec3) {
     let p_r = pose.pos[root];
     let p_m = pose.pos[mid];
     let p_e = pose.pos[end];
@@ -965,6 +969,9 @@ pub struct LiveHeroRequest<'a> {
     pub dna: Option<CitizenDna>,
     /// Emit `.eohair` GPU 3D strand instances when `Library::strand_grooms` is loaded (`--strand-hair`).
     pub emit_strands: bool,
+    /// (`--hero-locomotion`) Optional pre-evaluated 55-joint locomotion pose (already
+    /// motion-matched, inertialized, warped, spine-banked, and world-foot-locked).
+    pub pose_override: Option<&'a BipPose>,
 }
 
 /// Output of evaluating one live hero slot (including post-IK hand sockets for props).
@@ -1068,7 +1075,9 @@ impl LivePosePool {
             });
             let wheel_local = req.seated_wheel_local.unwrap_or(Vec3::new(0.0, 0.56, 0.31));
 
-            let mut pose = if is_seated {
+            let mut pose = if let Some(ov) = req.pose_override {
+                ov.clone()
+            } else if is_seated {
                 build_seated_driver_pose(bind, req.seated_steer_rad, wheel_local)
             } else {
                 let mut base = sample_agent_base_pose(lib, req.agent, bind).unwrap_or_else(|| BipPose::bind(bind));
@@ -1141,19 +1150,24 @@ impl LivePosePool {
                 last_time: time,
             });
             let dt = (time - slot_state.last_time).clamp(1e-4, 0.1) as f32;
-            if slot_state.last_state_key != state_key {
-                slot_state.blend_from = slot_state.last_pose.clone();
-                slot_state.blend_elapsed = 0.0;
-                slot_state.blend_duration = if is_seated || car_transfer.is_some() { 0.18 } else { 0.24 };
+            if req.pose_override.is_none() {
+                if slot_state.last_state_key != state_key {
+                    slot_state.blend_from = slot_state.last_pose.clone();
+                    slot_state.blend_elapsed = 0.0;
+                    slot_state.blend_duration = if is_seated || car_transfer.is_some() { 0.18 } else { 0.24 };
+                    slot_state.last_state_key = state_key;
+                }
+                if slot_state.blend_elapsed < slot_state.blend_duration {
+                    slot_state.blend_elapsed += dt;
+                    let u = (slot_state.blend_elapsed / slot_state.blend_duration).clamp(0.0, 1.0);
+                    let w = u * u * (3.0 - 2.0 * u);
+                    let mut blended = slot_state.blend_from.clone();
+                    blended.blend_uniform(&pose, bind, w);
+                    pose = blended;
+                }
+            } else {
+                slot_state.blend_elapsed = slot_state.blend_duration;
                 slot_state.last_state_key = state_key;
-            }
-            if slot_state.blend_elapsed < slot_state.blend_duration {
-                slot_state.blend_elapsed += dt;
-                let u = (slot_state.blend_elapsed / slot_state.blend_duration).clamp(0.0, 1.0);
-                let w = u * u * (3.0 - 2.0 * u);
-                let mut blended = slot_state.blend_from.clone();
-                blended.blend_uniform(&pose, bind, w);
-                pose = blended;
             }
             slot_state.last_pose = pose.clone();
 
