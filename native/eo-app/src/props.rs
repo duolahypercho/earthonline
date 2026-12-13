@@ -672,8 +672,9 @@ struct LibFacts {
     gas_station_exclusions: Vec<[[f64; 2]; 4]>,
     /// (`--wall-meter-model`) whether the flush recessed stucco meter door cooked (`WALL_METER_RECESSED`).
     wall_meter_recessed: bool,
-    /// Whether the 3 Embarcadero hero GLBs cooked: `[LAMP_EMBARCADERO, FERRY_CAFE_PATIO, EMBARCADERO_TREE_GRATE]`.
-    embarcadero_models: [bool; 3],
+    /// Whether the 8 Embarcadero & Ferry Building hero GLBs cooked:
+    /// `[LAMP_EMBARCADERO, FERRY_CAFE_PATIO, EMBARCADERO_TREE_GRATE, FERRY_GREAT_SEAL, FERRY_MARKET_STALL, FERRY_DEPARTURES_SIGN, FERRY_BAY_PATIO, FERRY_BRONZE_PLAQUE]`.
+    embarcadero_models: [bool; 8],
     /// GPU-instanced Russian Hill botanicals (`eo-landmarks::russian_hill_detail`) partitioned by 128 m tile key.
     russian_hill_plants: HashMap<Key, Vec<eo_landmarks::russian_hill_detail::CorridorPlant>>,
 }
@@ -1486,8 +1487,17 @@ impl PropsRuntime {
                         .and_then(|r| r.map_err(|e| eprintln!("tree impostors: forms not read ({e:#}); the far trees stay cards")).ok())
                         .map(|(layout, dims)| TiFacts { layout, dims });
                     let wall_meter_recessed = lib.models.get(lib2::WALL_METER_RECESSED as usize).is_some_and(|m| m.meshes[0] != eo_render::props_lib::NONE);
-                    let embarcadero_models = [lib2::LAMP_EMBARCADERO, lib2::FERRY_CAFE_PATIO, lib2::EMBARCADERO_TREE_GRATE]
-                        .map(|slot| lib.models.get(slot as usize).is_some_and(|m| m.meshes[0] != eo_render::props_lib::NONE));
+                    let embarcadero_models = [
+                        lib2::LAMP_EMBARCADERO,
+                        lib2::FERRY_CAFE_PATIO,
+                        lib2::EMBARCADERO_TREE_GRATE,
+                        lib2::FERRY_GREAT_SEAL,
+                        lib2::FERRY_MARKET_STALL,
+                        lib2::FERRY_DEPARTURES_SIGN,
+                        lib2::FERRY_BAY_PATIO,
+                        lib2::FERRY_BRONZE_PLAQUE,
+                    ]
+                    .map(|slot| lib.models.get(slot as usize).is_some_and(|m| m.meshes[0] != eo_render::props_lib::NONE));
                     let facts = LibFacts { park_trees, park, species: lib.tree_species.len(), tree_dims: lib.tree_dims.clone(), sign_variants: overhead_js.as_ref().map(|o| o.sign_variants.len()).unwrap_or(0), veg, sockets, sign_faces, signal_poles, signal_pole_variants: p2.signal_pole_variants, name_signs, push_buttons: p2.push_buttons, pole_cut: p2.pole_cut, level_arm_diameter: p2.arm_diameter, cabinet_model, pull_boxes: p2.pull_boxes, sign_channels: p2.sign_channels, arbor: arbor_drawn.zip(ez.as_deref()).map(|(a, e)| ArborFacts::new(e, a, lib.tree_species.len())), ti: ti_facts, supermarket, gas_station_exclusions, wall_meter_recessed, embarcadero_models, russian_hill_plants };
                     // (`--tree-impostors`) the set baked (or read from the cache) and every list tree's far
                     // record estimated, each on a thread of its own
@@ -1962,8 +1972,12 @@ impl PropsRuntime {
                 }
                 let k = (tx, tz);
                 let structure_lights = self.structure_light_heights.get(&k);
-                // A street, lights on a structure, or vegetation away from a street.
-                if !world.street.tiles.contains_key(&k) && structure_lights.is_none() && !self.veg.as_ref().is_some_and(|v| v.tiles.contains(&k)) {
+                // A street, lights on a structure, vegetation away from a street, or a Ferry Building hero tile (e.g. bayfront pier).
+                if !world.street.tiles.contains_key(&k)
+                    && structure_lights.is_none()
+                    && !self.veg.as_ref().is_some_and(|v| v.tiles.contains(&k))
+                    && !eo_props::embarcadero_props::has_ferry_hero_tile(k)
+                {
                     continue;
                 }
                 // the true 3D distance to the tile's ground (nothing in a tile farther
@@ -2854,12 +2868,30 @@ fn prop_blocked_by_gas_station(rings: &[[[f64; 2]; 4]], pos: [f64; 3]) -> bool {
     rings.iter().any(|r| eo_street::point_in_ring(pos[0], pos[2], r))
 }
 
+/// Map a `Model::FerryCafePatio` prop variant to its cooked GPU library slot:
+/// `0` -> south-arcade `FERRY_CAFE_PATIO`; `1..=5` -> the 5 true-4K Ferry Building hero GLBs.
+fn ferry_hero_model(embarcadero_models: &[bool; 8], variant: u16) -> Option<u32> {
+    let (idx, slot) = match variant {
+        0 => (1, lib2::FERRY_CAFE_PATIO),
+        eo_props::FERRY_GREAT_SEAL_VARIANT => (3, lib2::FERRY_GREAT_SEAL),
+        eo_props::FERRY_MARKET_STALL_VARIANT => (4, lib2::FERRY_MARKET_STALL),
+        eo_props::FERRY_DEPARTURES_SIGN_VARIANT => (5, lib2::FERRY_DEPARTURES_SIGN),
+        eo_props::FERRY_BAY_PATIO_VARIANT => (6, lib2::FERRY_BAY_PATIO),
+        eo_props::FERRY_BRONZE_PLAQUE_VARIANT => (7, lib2::FERRY_BRONZE_PLAQUE),
+        _ => return None,
+    };
+    embarcadero_models[idx].then_some(slot)
+}
+
 /// Plan one tile and build its instances (worker thread).
 fn cook(world: &PropsWorld, source: &eo_sim::native::NativeSource, junctions: &Mutex<HashMap<eo_sim::TileKey, Arc<Vec<Arc<SignalJunction>>>>>, key: Key, p2: &Props2Args, facts: &LibFacts) -> TilePack {
     let t0 = Instant::now();
     // a tile with no street tile is the vegetation's alone (land beyond the street world),
-    // unless a tunnel's bore runs under it (`--tunnels`): its lamps come through `plan_tile`.
-    let planned = world.street.tiles.contains_key(&key) || !world.tunnel_lights(key).is_empty();
+    // unless a tunnel's bore runs under it (`--tunnels`) or a switch-gated Ferry Building hero
+    // prop sits on a bayfront pier tile (`has_ferry_hero_tile`): those come through `plan_tile`.
+    let planned = world.street.tiles.contains_key(&key)
+        || !world.tunnel_lights(key).is_empty()
+        || eo_props::embarcadero_props::has_ferry_hero_tile(key);
     let TilePlacement { mut props, mut parked, lights, fittings, trees: settled } = if planned { world.plan_tile(key) } else { TilePlacement::default() }; // mut
     if planned {
         // (`--garage-structures` with `--lot-cars`) the cars on the garages' decks
@@ -3156,10 +3188,10 @@ fn cook(world: &PropsWorld, source: &eo_sim::native::NativeSource, junctions: &M
                 p.scale,
             ),
             Model::FerryCafePatio => {
-                if !facts.embarcadero_models[1] {
+                let Some(slot) = ferry_hero_model(&facts.embarcadero_models, p.variant) else {
                     continue;
-                }
-                (lib2::FERRY_CAFE_PATIO, p.scale)
+                };
+                (slot, p.scale)
             }
             Model::EmbarcaderoTreeGrate => {
                 if !facts.embarcadero_models[2] {
@@ -4299,5 +4331,25 @@ mod tests {
         };
         let (zf, zr, ht) = parked_wheel_footprint(Some(&spec), 1.0);
         assert!((zf - 1.44).abs() < 1e-9 && (zr + 1.44).abs() < 1e-9 && (ht - 0.798).abs() < 1e-9);
+    }
+
+    #[test]
+    fn embarcadero_ferry_hero_model_dispatches_all_variants_and_checks_loaded() {
+        let all_on = [true; 8];
+        let cases = [
+            (0u16, 1usize, lib2::FERRY_CAFE_PATIO),
+            (eo_props::FERRY_GREAT_SEAL_VARIANT, 3, lib2::FERRY_GREAT_SEAL),
+            (eo_props::FERRY_MARKET_STALL_VARIANT, 4, lib2::FERRY_MARKET_STALL),
+            (eo_props::FERRY_DEPARTURES_SIGN_VARIANT, 5, lib2::FERRY_DEPARTURES_SIGN),
+            (eo_props::FERRY_BAY_PATIO_VARIANT, 6, lib2::FERRY_BAY_PATIO),
+            (eo_props::FERRY_BRONZE_PLAQUE_VARIANT, 7, lib2::FERRY_BRONZE_PLAQUE),
+        ];
+        for (variant, idx, want_slot) in cases {
+            assert_eq!(ferry_hero_model(&all_on, variant), Some(want_slot));
+            let mut one_off = [true; 8];
+            one_off[idx] = false;
+            assert_eq!(ferry_hero_model(&one_off, variant), None);
+        }
+        assert_eq!(ferry_hero_model(&all_on, 99), None);
     }
 }

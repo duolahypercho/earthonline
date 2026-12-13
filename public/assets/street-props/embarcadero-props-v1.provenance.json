@@ -92,6 +92,192 @@
       "skirtBottomY": -0.02,
       "rimTopY": 0.025
     },
+    "ferryBayPatio": {
+      "path": "public/assets/street-props/ferryBayPatio-v1.glb",
+      "url": "/assets/street-props/ferryBayPatio-v1.glb",
+      "sha256": "2712a0bb364a9d2c1ed8376d7fe3e000bb8f85b3a1f1f398624981ec8c7a0186",
+      "bytes": 5293856,
+      "triangles": 3348,
+      "triangleBudget": 5500,
+      "dimensionsM": [
+        5.2,
+        2.7515,
+        3.2
+      ],
+      "boundsM": {
+        "min": [
+          -2.6,
+          -0.0015,
+          -2.25
+        ],
+        "max": [
+          2.6,
+          2.75,
+          0.95
+        ]
+      },
+      "scale": 1.0,
+      "materials": [
+        "bay_patio_cedar:wood",
+        "bay_patio_umbrella_canvas:fabric",
+        "bay_patio_bistro_metal:painted-metal",
+        "bay_patio_heater_stainless:metal",
+        "bay_patio_iron_hardware:iron"
+      ],
+      "materialTags": {
+        "bay_patio_cedar:wood": {
+          "shaderTag": "wood",
+          "surfaceClass": "wood",
+          "surfaceTagId": 6
+        },
+        "bay_patio_umbrella_canvas:fabric": {
+          "shaderTag": "fabric",
+          "surfaceClass": "fabric",
+          "surfaceTagId": 5
+        },
+        "bay_patio_bistro_metal:painted-metal": {
+          "shaderTag": "painted-metal",
+          "surfaceClass": "painted-metal",
+          "surfaceTagId": 1
+        },
+        "bay_patio_heater_stainless:metal": {
+          "shaderTag": "metal",
+          "surfaceClass": "bare-metal",
+          "surfaceTagId": 2
+        },
+        "bay_patio_iron_hardware:iron": {
+          "shaderTag": "iron",
+          "surfaceClass": "cast-iron",
+          "surfaceTagId": 3
+        }
+      },
+      "atlasPx": 4096,
+      "images": [
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            4096,
+            4096
+          ],
+          "bytes": 2478250
+        },
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            4096,
+            4096
+          ],
+          "bytes": 1561207
+        },
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            4096,
+            4096
+          ],
+          "bytes": 1070588
+        }
+      ],
+      "source": {
+        "generator": "procedural Blender 5.3.0 hero model and original 4K PBR texture atlas (CC0-1.0); zero third-party meshes or scraped photos",
+        "script": "scripts/assets/build-ferry-heroes-v1.py",
+        "scriptSha256": "b5bafd090e7c2574c5b904840e23ea82820eb039228e9fa67d5cf90bb5cfb8dd",
+        "blender": "5.3.0",
+        "license": "CC0-1.0"
+      },
+      "front": "-Z (faces East -n toward SF Bay at yaw = ferry_facade_yaw + pi)",
+      "widthM": 5.2,
+      "depthM": 3.2,
+      "heightM": 2.75,
+      "bayWallClearZ": 0.95,
+      "walkwayClearZ": -2.25
+    },
+    "ferryBronzePlaque": {
+      "path": "public/assets/street-props/ferryBronzePlaque-v1.glb",
+      "url": "/assets/street-props/ferryBronzePlaque-v1.glb",
+      "sha256": "49e1d2424088c2dbc447bb02b31d4f23e05c0765ec9d401eae84a6aacabbb1bf",
+      "bytes": 4829524,
+      "triangles": 266,
+      "triangleBudget": 900,
+      "dimensionsM": [
+        1.15,
+        0.85,
+        0.11
+      ],
+      "boundsM": {
+        "min": [
+          -0.575,
+          0,
+          -0.06
+        ],
+        "max": [
+          0.575,
+          0.85,
+          0.05
+        ]
+      },
+      "scale": 1.0,
+      "materials": [
+        "plaque_cast_bronze:bronze",
+        "plaque_sandstone_plinth:stone"
+      ],
+      "materialTags": {
+        "plaque_cast_bronze:bronze": {
+          "shaderTag": "bronze",
+          "surfaceClass": "bare-metal",
+          "surfaceTagId": 2
+        },
+        "plaque_sandstone_plinth:stone": {
+          "shaderTag": "stone",
+          "surfaceClass": "stone-concrete",
+          "surfaceTagId": 9
+        }
+      },
+      "atlasPx": 4096,
+      "images": [
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            4096,
+            4096
+          ],
+          "bytes": 2218862
+        },
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            4096,
+            4096
+          ],
+          "bytes": 1747470
+        },
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            4096,
+            4096
+          ],
+          "bytes": 844388
+        }
+      ],
+      "source": {
+        "generator": "procedural Blender 5.3.0 hero model and original 4K PBR texture atlas (CC0-1.0); zero third-party meshes or scraped photos",
+        "script": "scripts/assets/build-ferry-heroes-v1.py",
+        "scriptSha256": "b5bafd090e7c2574c5b904840e23ea82820eb039228e9fa67d5cf90bb5cfb8dd",
+        "blender": "5.3.0",
+        "license": "CC0-1.0"
+      },
+      "front": "-Z (faces West +n toward Harry Bridges Plaza at yaw = ferry_facade_yaw)",
+      "widthM": 1.15,
+      "depthM": 0.1,
+      "heightM": 0.85
+    },
     "ferryCafePatio": {
       "path": "public/assets/street-props/ferryCafePatio-v1.glb",
       "url": "/assets/street-props/ferryCafePatio-v1.glb",
@@ -199,6 +385,291 @@
       "railingZ": -1.18,
       "umbrellaHeightM": 2.58,
       "tilingNote": "Tiles seamlessly end-to-end along +X at 4.20 m pitch (right panel meets next bay left pier at x = +2.10)"
+    },
+    "ferryDeparturesSign": {
+      "path": "public/assets/street-props/ferryDeparturesSign-v1.glb",
+      "url": "/assets/street-props/ferryDeparturesSign-v1.glb",
+      "sha256": "85f2ae1582397979bb5bbbf54840108b216e65e9e6c9c54aef03ca0c177716c0",
+      "bytes": 3212108,
+      "triangles": 1236,
+      "triangleBudget": 1800,
+      "dimensionsM": [
+        4.8,
+        1.25,
+        0.248
+      ],
+      "boundsM": {
+        "min": [
+          -2.4,
+          0,
+          -0.124
+        ],
+        "max": [
+          2.4,
+          1.25,
+          0.124
+        ]
+      },
+      "scale": 1.0,
+      "materials": [
+        "departures_bronze_frame:bronze",
+        "departures_hanger_steel:iron",
+        "departures_led_glass:emissive-glass"
+      ],
+      "materialTags": {
+        "departures_bronze_frame:bronze": {
+          "shaderTag": "bronze",
+          "surfaceClass": "bare-metal",
+          "surfaceTagId": 2
+        },
+        "departures_hanger_steel:iron": {
+          "shaderTag": "iron",
+          "surfaceClass": "cast-iron",
+          "surfaceTagId": 3
+        },
+        "departures_led_glass:emissive-glass": {
+          "shaderTag": "emissive-glass",
+          "surfaceClass": "emissive-glass",
+          "surfaceTagId": 4
+        }
+      },
+      "atlasPx": 4096,
+      "images": [
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            4096,
+            4096
+          ],
+          "bytes": 1250228
+        },
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            4096,
+            4096
+          ],
+          "bytes": 1081637
+        },
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            4096,
+            4096
+          ],
+          "bytes": 808662
+        }
+      ],
+      "source": {
+        "generator": "procedural Blender 5.3.0 hero model and original 4K PBR texture atlas (CC0-1.0); zero third-party meshes or scraped photos",
+        "script": "scripts/assets/build-ferry-heroes-v1.py",
+        "scriptSha256": "b5bafd090e7c2574c5b904840e23ea82820eb039228e9fa67d5cf90bb5cfb8dd",
+        "blender": "5.3.0",
+        "license": "CC0-1.0"
+      },
+      "front": "-Z (faces West +n into Central Crossing at yaw = ferry_facade_yaw)",
+      "doubleSided": true,
+      "widthM": 4.8,
+      "depthM": 0.24,
+      "heightM": 1.25
+    },
+    "ferryGreatSeal": {
+      "path": "public/assets/street-props/ferryGreatSeal-v1.glb",
+      "url": "/assets/street-props/ferryGreatSeal-v1.glb",
+      "sha256": "27faa74104df8076d11b4ffb923a4a04d0812ec8bac859c0a541c81e36e44b55",
+      "bytes": 4924988,
+      "triangles": 936,
+      "triangleBudget": 2200,
+      "dimensionsM": [
+        5.55,
+        0.014,
+        5.55
+      ],
+      "boundsM": {
+        "min": [
+          -2.775,
+          0,
+          -2.775
+        ],
+        "max": [
+          2.775,
+          0.014,
+          2.775
+        ]
+      },
+      "scale": 1.0,
+      "materials": [
+        "seal_marble_mosaic:stone",
+        "seal_bronze_rim:bronze"
+      ],
+      "materialTags": {
+        "seal_marble_mosaic:stone": {
+          "shaderTag": "stone",
+          "surfaceClass": "stone-concrete",
+          "surfaceTagId": 9
+        },
+        "seal_bronze_rim:bronze": {
+          "shaderTag": "bronze",
+          "surfaceClass": "bare-metal",
+          "surfaceTagId": 2
+        }
+      },
+      "atlasPx": 4096,
+      "images": [
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            4096,
+            4096
+          ],
+          "bytes": 1781465
+        },
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            4096,
+            4096
+          ],
+          "bytes": 2404922
+        },
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            4096,
+            4096
+          ],
+          "bytes": 709040
+        }
+      ],
+      "source": {
+        "generator": "procedural Blender 5.3.0 hero model and original 4K PBR texture atlas (CC0-1.0); zero third-party meshes or scraped photos",
+        "script": "scripts/assets/build-ferry-heroes-v1.py",
+        "scriptSha256": "958bb5b730cdcdf5b5a00b9afd1a3037f43b75c9ea440c6ccd0f7e468ecfa2be",
+        "blender": "5.3.0",
+        "license": "CC0-1.0"
+      },
+      "front": "-Z (top of seal / +u South when yaw = ferry_facade_yaw + pi/2)",
+      "outerDiameterM": 5.55,
+      "thicknessM": 0.014
+    },
+    "ferryMarketStall": {
+      "path": "public/assets/street-props/ferryMarketStall-v1.glb",
+      "url": "/assets/street-props/ferryMarketStall-v1.glb",
+      "sha256": "903a089c83a1278552bdad53c89884f54338210497232bfd7232c1391347bd14",
+      "bytes": 5019200,
+      "triangles": 1904,
+      "triangleBudget": 5500,
+      "dimensionsM": [
+        3.8,
+        2.65,
+        1.35
+      ],
+      "boundsM": {
+        "min": [
+          -1.9,
+          0,
+          -0.675
+        ],
+        "max": [
+          1.9,
+          2.65,
+          0.675
+        ]
+      },
+      "scale": 1.0,
+      "materials": [
+        "stall_walnut_oak:wood",
+        "stall_marble_tile:stone",
+        "stall_brass_chrome:metal",
+        "stall_blade_enamel:painted-metal",
+        "stall_lattice_gate:iron",
+        "stall_vitrine_glass:clear-glass",
+        "stall_artisan_goods:fabric"
+      ],
+      "materialTags": {
+        "stall_walnut_oak:wood": {
+          "shaderTag": "wood",
+          "surfaceClass": "wood",
+          "surfaceTagId": 6
+        },
+        "stall_marble_tile:stone": {
+          "shaderTag": "stone",
+          "surfaceClass": "stone-concrete",
+          "surfaceTagId": 9
+        },
+        "stall_brass_chrome:metal": {
+          "shaderTag": "metal",
+          "surfaceClass": "bare-metal",
+          "surfaceTagId": 2
+        },
+        "stall_blade_enamel:painted-metal": {
+          "shaderTag": "painted-metal",
+          "surfaceClass": "painted-metal",
+          "surfaceTagId": 1
+        },
+        "stall_lattice_gate:iron": {
+          "shaderTag": "iron",
+          "surfaceClass": "cast-iron",
+          "surfaceTagId": 3
+        },
+        "stall_vitrine_glass:clear-glass": {
+          "shaderTag": "clear-glass",
+          "surfaceClass": "emissive-glass",
+          "surfaceTagId": 4
+        },
+        "stall_artisan_goods:fabric": {
+          "shaderTag": "fabric",
+          "surfaceClass": "fabric",
+          "surfaceTagId": 5
+        }
+      },
+      "atlasPx": 4096,
+      "images": [
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            4096,
+            4096
+          ],
+          "bytes": 1910434
+        },
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            4096,
+            4096
+          ],
+          "bytes": 1979020
+        },
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            4096,
+            4096
+          ],
+          "bytes": 1014537
+        }
+      ],
+      "source": {
+        "generator": "procedural Blender 5.3.0 hero model and original 4K PBR texture atlas (CC0-1.0); zero third-party meshes or scraped photos",
+        "script": "scripts/assets/build-ferry-heroes-v1.py",
+        "scriptSha256": "b5bafd090e7c2574c5b904840e23ea82820eb039228e9fa67d5cf90bb5cfb8dd",
+        "blender": "5.3.0",
+        "license": "CC0-1.0"
+      },
+      "front": "-Z (faces into Great Nave concourse; z in [-0.675, +0.675] strictly clear of walkway)",
+      "widthM": 3.8,
+      "depthM": 1.35,
+      "heightM": 2.65
     },
     "lampEmbarcadero": {
       "path": "public/assets/street-props/lampEmbarcadero-v1.glb",
@@ -326,6 +797,36 @@
       "value": "San Francisco Embarcadero promenade circular cast-iron pedestrian tree grate (6 ft / 1.80 m outer diameter, 22 in / 0.56 m inner trunk opening, ADA flush lip <= 1/4 in bevel transition, multi-segment radial drainage slots)",
       "url": "https://sfbetterstreets.org/find-project-types/greening-elements/street-trees/",
       "usedFor": "embarcaderoTreeGrate-v1.glb 1.80 m outer diameter, 0.56 m inner bark-mulch bed, 4-segment bolted cast-iron web and raised beveled retaining ring"
+    },
+    {
+      "id": "sf-ferry-building-great-seal-1898",
+      "value": "1898 San Francisco Ferry Building 2F Grand Nave circular State of California Great Seal Venetian marble terrazzo mosaic medallion (~18 ft / 5.55 m diameter, subtle beveled cast-bronze ring)",
+      "url": "https://www.ferrybuildingmarketplace.com/history/",
+      "usedFor": "ferryGreatSeal-v1.glb 5.55 m diameter, 1.4 cm bevelled bronze rim and 4K honed marble tesserae PBR medallion"
+    },
+    {
+      "id": "sf-ferry-building-marketplace-stalls",
+      "value": "San Francisco Ferry Building Marketplace 1F open-nave artisan stall alcoves (~3.8 m modular stall bay, <= 1.35 m alcove counter depth, 2.65 m transom height, walnut/Carrara counters, espresso machines, pastry vitrines, flower/cheese/wine displays, enamel blade signs, emerald/cream subway tile, perforated steel folding gates)",
+      "url": "https://www.ferrybuildingmarketplace.com/merchants/",
+      "usedFor": "ferryMarketStall-v1.glb 3.80 m x 1.35 m x 2.65 m artisan marketplace stall hero asset"
+    },
+    {
+      "id": "sf-ferry-building-departures-sign",
+      "value": "San Francisco Ferry Building Central Crossing overhead double-sided dark-bronze amber-LED ferry departure schedule board (4.80 m wide x 0.24 m deep x 1.25 m tall suspended to 4.90 m 1F ceiling)",
+      "url": "https://sanfranciscobayferry.com/downtown-san-francisco-ferry-terminal",
+      "usedFor": "ferryDeparturesSign-v1.glb 4.80 m x 0.24 m x 1.25 m double-sided hanging amber-LED departures sign"
+    },
+    {
+      "id": "sf-ferry-plaza-east-pier-patio",
+      "value": "San Francisco Ferry Plaza bayfront East Pier waterfront dining pergola bays (5.20 m x 3.20 m x 2.75 m weathered cedar pergola, navy/cream striped Sunbrella umbrellas, bistro tables & chairs, stainless patio heater, Port of SF coastal aluminum wayfinding sign)",
+      "url": "https://sfport.com/ferry-building",
+      "usedFor": "ferryBayPatio-v1.glb 5.20 m x 3.20 m x 2.75 m bayfront waterfront dining pergola patio"
+    },
+    {
+      "id": "sf-ferry-building-1898-plaque",
+      "value": "San Francisco Ferry Building 1898 historic cast-bronze architectural dedication plaque (Architect A. Page Brown, Est. 1898, Port of San Francisco) framed in carved Colusa sandstone plinth surround (1.15 m x 0.10 m x 0.85 m)",
+      "url": "https://www.ferrybuildingmarketplace.com/history/",
+      "usedFor": "ferryBronzePlaque-v1.glb 1.15 m x 0.10 m x 0.85 m cast-bronze plaque & sandstone plinth"
     }
   ],
   "surfaceTagRegistry": {
@@ -354,6 +855,25 @@
     "patio_planter_foliage:foliage": "layered coastal boxwood/rosemary ornamental planter shrub",
     "grate_cast_iron:cast-iron": "multi-segment weathered bronze-iron circular pedestrian tree grate with radial slots & bolts",
     "grate_steel_rim:steel": "beveled dark gunmetal-steel outer retaining ring & watertight seating skirt",
-    "grate_bark_mulch:organic-mulch": "shredded cedar wood-chip bark mulch bed inside 0.56 m central trunk opening"
+    "grate_bark_mulch:organic-mulch": "shredded cedar wood-chip bark mulch bed inside 0.56 m central trunk opening",
+    "seal_marble_mosaic:stone": "1898 Venetian marble terrazzo mosaic medallion depicting the State of California Great Seal with honed stone tesserae & mortar relief",
+    "seal_bronze_rim:bronze": "subtle beveled cast-bronze architectural rim ring framing the 5.55 m Great Seal mosaic medallion",
+    "stall_walnut_oak:wood": "oiled American walnut counter cabinetry, overhead fascia trim, honey-oak wine/cheese shelving, chalkboard frames & wicker baskets",
+    "stall_marble_tile:stone": "veined Carrara marble counter slab and crackle-glazed emerald & cream subway tile backsplash",
+    "stall_brass_chrome:metal": "brushed chrome 2-group commercial espresso machine, brushed brass tile trim bar, counter footrail & pastry vitrine mullions",
+    "stall_blade_enamel:painted-metal": "double-sided navy enamel & aged bronze merchant blade signs and matte slate menu chalkboards",
+    "stall_lattice_gate:iron": "weathered dark gunmetal-bronze riveted wrought-steel perforated folding marketplace lattice gate wings",
+    "stall_vitrine_glass:clear-glass": "tempered architectural pastry vitrine glazing panels and dark bottle glass accents",
+    "stall_artisan_goods:fabric": "linen-lined sourdough bread & croissant baskets and lush California dahlia, sunflower & hydrangea market bouquets",
+    "departures_bronze_frame:bronze": "beveled dark-bronze overhead signage cabinet with raised brushed-brass FERRY DEPARTURES header lettering & corner rivets",
+    "departures_hanger_steel:iron": "gunmetal-steel vertical ceiling suspension rods, clevis shackles and soffit escutcheon flanges",
+    "departures_led_glass:emissive-glass": "double-sided recessed dark-glass warm amber-LED departure schedule display matrix",
+    "bay_patio_cedar:wood": "weathered coastal cedar waterfront dining pergola posts, knee braces, sculpted beams, rafters & wood umbrella pole",
+    "bay_patio_umbrella_canvas:fabric": "navy-blue and cream striped woven Sunbrella canvas octagonal market umbrella & pergola header valance",
+    "bay_patio_bistro_metal:painted-metal": "dark coastal charcoal-green powder-coated Parisian bistro tables/chairs and coastal-weathered aluminum FERRY PLAZA wayfinding sign",
+    "bay_patio_heater_stainless:metal": "tall brushed-stainless commercial mushroom waterfront patio heater & spun parabolic reflector hood",
+    "bay_patio_iron_hardware:iron": "bolted dark gunmetal cast-iron pergola post shoes, tie brackets, umbrella weighted base & coastal sign post",
+    "plaque_cast_bronze:bronze": "aged 1898 cast-bronze historic landmark dedication plaque with raised brass lettering, beaded border & verdigris crevices",
+    "plaque_sandstone_plinth:stone": "carved Beaux-Arts Colusa sandstone rosette coffer, dentil frieze and stepped architectural plinth surround"
   }
 }

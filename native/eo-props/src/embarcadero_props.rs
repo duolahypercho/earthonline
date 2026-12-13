@@ -27,12 +27,12 @@ use crate::{Live, Model, Prop, PropsWorld, TilePlacement, project, station_at};
 use anyhow::{Context, Result, anyhow};
 use eo_street::plan::{Entry, segment_kerb_ramps};
 use serde_json::Value;
-use std::f64::consts::FRAC_PI_2;
+use std::f64::consts::{FRAC_PI_2, PI};
 use std::path::Path;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU8, Ordering};
 
-/// Provenance manifest beside the three Embarcadero hero GLBs (SHA-256 verified on load).
+/// Provenance manifest beside the Embarcadero & Ferry Building hero GLBs (SHA-256 verified on load).
 pub const PROVENANCE: &str = "public/assets/street-props/embarcadero-props-v1.provenance.json";
 
 /// Surveyed Ferry Building western corners (`native/eo-landmarks/data/ferry-building.json`,
@@ -82,11 +82,53 @@ pub const LAMP_BASE_RADIUS_M: f64 = 0.24;
 /// Luminaire globe height above ground on `lampEmbarcadero-v1.glb` (`lights: [±0.68, 4.97, 0.0]`).
 pub const LAMP_LIGHT_HEIGHT_M: f64 = 4.97;
 
+/// 1898 2F Grand Nave circular State of California Great Seal medallion (`ferryGreatSeal-v1.glb`),
+/// centered on the 2F crossing at `(u = 100.4, v = -21.5, y = base_y + 5.204 m)`.
+pub const GREAT_SEAL_UV_SURVEYED: (f64, f64) = (100.4, -21.5);
+pub const GREAT_SEAL_Y_REL_M: f64 = 5.204;
+
+/// 1F Great Nave open-alcove artisan marketplace stall (`ferryMarketStall-v1.glb`, depth `±0.675 m`),
+/// strictly recessed outside the `v in [-25.6, -17.4]` central concourse walkway.
+pub const MARKET_STALL_WEST_BAYS: [usize; 8] = [2, 4, 6, 8, 15, 17, 19, 21];
+pub const MARKET_STALL_EAST_BAYS: [usize; 8] = [3, 5, 7, 9, 14, 16, 18, 20];
+pub const MARKET_STALL_WEST_V_SURVEYED: f64 = -16.45;
+pub const MARKET_STALL_EAST_V_SURVEYED: f64 = -26.55;
+pub const MARKET_STALL_Y_REL_M: f64 = 0.02;
+
+/// Bay center `u` (surveyed metres) for 1F Great Nave artisan marketplace stall alcove `bay` (`0..24`).
+#[inline]
+pub fn market_stall_bay_u(bay: usize) -> f64 {
+    3.2 + (bay as f64 + 0.5) * (194.4 / 24.0)
+}
+
+/// Central Crossing overhead double-sided dark-bronze amber-LED departures board
+/// (`ferryDeparturesSign-v1.glb`), suspended at `(u = 100.4, v = -27.0, y = base_y + 3.65 m)`.
+pub const DEPARTURES_SIGN_UV_SURVEYED: (f64, f64) = (100.4, -27.0);
+pub const DEPARTURES_SIGN_Y_REL_M: f64 = 3.65;
+
+/// Bayfront East Pier weathered cedar waterfront dining pergola stations (`ferryBayPatio-v1.glb`),
+/// facing East toward SF Bay at `v = -48.2 m`, clear of East portals (`u = 90..112`) and `corridor5`.
+pub const BAY_PATIO_U_SURVEYED: [f64; 5] = [42.0, 62.0, 128.0, 148.0, 168.0];
+pub const BAY_PATIO_V_SURVEYED: f64 = -48.2;
+
+/// Historic 1898 cast-bronze Ferry Building landmark plaques (`ferryBronzePlaque-v1.glb`) mounted
+/// flush against the outer central west pavilion sandstone piers (Pier 0 `u = 87.02` & Pier 3
+/// `u = 112.22`, strictly clear of the 3 entrance portals `[88.42..94.02]`, `[96.82..102.42]`,
+/// `[105.22..110.82]`, projecting `+0.20 m` west of the `pd ≈ 8.93 m` pavilion face so the plaque
+/// back seats cleanly against the `0.14 m` stone plinth facing West toward Harry Bridges Plaza).
+pub const BRONZE_PLAQUE_U_SURVEYED: [f64; 2] = [87.02, 112.22];
+pub const BRONZE_PLAQUE_PAVILION_OFFSET_M: f64 = 0.20;
+
 #[derive(Clone, Debug)]
 pub struct EmbarcaderoAssets {
     pub lamp: StreetProp,
     pub cafe_patio: StreetProp,
     pub tree_grate: StreetProp,
+    pub great_seal: StreetProp,
+    pub market_stall: StreetProp,
+    pub departures_sign: StreetProp,
+    pub bay_patio: StreetProp,
+    pub bronze_plaque: StreetProp,
 }
 
 fn load_entry(repo: &Path, key: &str) -> Result<StreetProp> {
@@ -115,6 +157,11 @@ pub fn load(repo: &Path) -> Result<EmbarcaderoAssets> {
         lamp: load_entry(repo, "lampEmbarcadero")?,
         cafe_patio: load_entry(repo, "ferryCafePatio")?,
         tree_grate: load_entry(repo, "embarcaderoTreeGrate")?,
+        great_seal: load_entry(repo, "ferryGreatSeal")?,
+        market_stall: load_entry(repo, "ferryMarketStall")?,
+        departures_sign: load_entry(repo, "ferryDeparturesSign")?,
+        bay_patio: load_entry(repo, "ferryBayPatio")?,
+        bronze_plaque: load_entry(repo, "ferryBronzePlaque")?,
     })
 }
 
@@ -606,9 +653,149 @@ pub const PROMENADE_FURNITURE_STATIONS: [PromenadeFurnitureStation; 20] = [
     PromenadeFurnitureStation { u_surveyed: 121.0, v_surveyed: 55.2, yaw_offset_rad: 0.0, half_u_m: 0.32, half_v_m: 0.26, model: Model::NewsBox },
 ];
 
-/// Pin ④: place modular Ferry Building south-wing arcade outdoor café patios (`Model::FerryCafePatio`)
-/// and grounded non-vegetation everyday promenade furniture (`WasteBin`, `BikeRack`, `SandwichBoard`,
-/// `NewsBox`) for 128 m tile `key`, deterministic per tile with zero cross-ribbon duplication.
+/// Surveyed Ferry Building central west pavilion outer projection `pd` (unscaled metres, `~8.93 m`).
+pub fn ferry_pavilion_v_surveyed() -> f64 {
+    let sp = eo_landmarks::ferry_building::spec();
+    let s = eo_data::groundscale::scale();
+    sp.record
+        .pavilion
+        .iter()
+        .map(|p| ferry_uv(p[0] * s, p[1] * s).1 / s)
+        .fold(0.0_f64, f64::max)
+}
+
+/// Exact Ferry Building floor datum `base_y` (matching `eo_landmarks::ferry_building::build_stitched`
+/// median footway level `ground + footway_lift` sampled across 41 points 1.5 m west of the facade).
+pub fn ferry_base_y(w: &PropsWorld) -> f64 {
+    let sp = eo_landmarks::ferry_building::spec();
+    let s = eo_data::groundscale::scale();
+    let (_, _, _, len) = ferry_frame();
+    let pav: Vec<(f64, f64)> = sp.record.pavilion.iter().map(|p| ferry_uv(p[0] * s, p[1] * s)).collect();
+    let pu0 = pav[0].0.min(pav[1].0);
+    let pu1 = pav[2].0.max(pav[3].0);
+    let pd = pav[1].1.max(pav[2].1);
+    let mut lv: Vec<f64> = (0..=40)
+        .map(|k| {
+            let a = len * k as f64 / 40.0;
+            let v = if a > pu0 && a < pu1 { pd + 1.5 } else { 1.5 };
+            let [x, z] = ferry_xz(a, v);
+            w.street.ground(x, z) + w.street.o.footway_lift
+        })
+        .collect();
+    lv.sort_by(|a, b| a.total_cmp(b));
+    lv[lv.len() / 2]
+}
+
+/// Exact Ferry Plaza East Pier deck surface elevation `bay_y_slab` (matching
+/// `eo_landmarks::waterfront::plan_piers` + `plaza_architecture.rs:605` `+3 mm` slab offset).
+pub fn ferry_pier_deck_y(w: &PropsWorld) -> f64 {
+    static FERRY_PIER_RING: OnceLock<Option<Vec<[f64; 2]>>> = OnceLock::new();
+    let js = eo_landmarks::LandmarksJs::get();
+    let c0 = eo_landmarks::geometry::ring_centroid(&js.shore.ferry_pier.outline);
+    let ring = FERRY_PIER_RING.get_or_init(|| {
+        let paths = eo_data::DataPaths::discover().ok()?;
+        let rings = eo_landmarks::waterfront::load_pier_rings(&paths.repo_root).ok()?;
+        rings.into_iter().find(|r| eo_landmarks::waterfront::point_in_ring(r, c0[0], c0[1]))
+    });
+    let sea = js.sea_level_y;
+    let road_lift = eo_data::one_ground::on_street(js.shore.road_lift);
+    let deck_y = if let Some(r) = ring {
+        let (mut mn, mut mx) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+        for p in r {
+            for k in 0..2 {
+                mn[k] = mn[k].min(p[k]);
+                mx[k] = mx[k].max(p[k]);
+            }
+        }
+        let step = ((mx[0] - mn[0]) * (mx[1] - mn[1]) / 300.0).sqrt().max(1.5);
+        let mut hs: Vec<f64> = Vec::new();
+        let mut n = 0usize;
+        let mut z = mn[1] + step / 2.0;
+        while z < mx[1] {
+            let mut x = mn[0] + step / 2.0;
+            while x < mx[0] {
+                if eo_landmarks::waterfront::point_in_ring(r, x, z) {
+                    n += 1;
+                    let g = w.street.ground(x, z);
+                    if g.is_finite() && g > sea + 0.3 {
+                        hs.push(g);
+                    }
+                }
+                x += step;
+            }
+            z += step;
+        }
+        if n > 0 && (hs.len() as f64 / n as f64) >= 0.2 {
+            hs.sort_by(|a, b| a.total_cmp(b));
+            hs[hs.len() / 2] + road_lift - eo_landmarks::waterfront::PIER_UNDER_ROAD_M
+        } else {
+            sea + eo_landmarks::waterfront::PIER_FLOAT_FREEBOARD_M
+        }
+    } else {
+        w.street.ground(c0[0], c0[1]) + road_lift - eo_landmarks::waterfront::PIER_UNDER_ROAD_M
+    };
+    // Match `plaza_architecture.rs:605` (`bay_y_slab = bay_y + 0.003`).
+    deck_y + 0.003
+}
+
+/// Whether 128 m tile `key` hosts any active Ferry Building interior or bayfront hero prop
+/// (ensuring bayfront pier tiles like `(18, -16)` stream even when outside `street.tiles`).
+pub fn has_ferry_hero_tile(key: (i32, i32)) -> bool {
+    if !enabled() {
+        return false;
+    }
+    let interior_on = eo_landmarks::features::ferry_interior();
+    let corridor_on = eo_landmarks::features::corridor_plaza_arch();
+    if !interior_on && !corridor_on {
+        return false;
+    }
+    let s = eo_data::groundscale::scale();
+    let hits = |u_s: f64, v_s: f64| {
+        let [x, z] = ferry_xz(u_s * s, v_s * s);
+        eo_street::tile_key(x, z) == key
+    };
+    if interior_on {
+        if hits(GREAT_SEAL_UV_SURVEYED.0, GREAT_SEAL_UV_SURVEYED.1)
+            || hits(DEPARTURES_SIGN_UV_SURVEYED.0, DEPARTURES_SIGN_UV_SURVEYED.1)
+        {
+            return true;
+        }
+        for &b in &MARKET_STALL_WEST_BAYS {
+            if hits(market_stall_bay_u(b), MARKET_STALL_WEST_V_SURVEYED) {
+                return true;
+            }
+        }
+        for &b in &MARKET_STALL_EAST_BAYS {
+            if hits(market_stall_bay_u(b), MARKET_STALL_EAST_V_SURVEYED) {
+                return true;
+            }
+        }
+    }
+    if corridor_on {
+        for &u_s in &BAY_PATIO_U_SURVEYED {
+            if hits(u_s, BAY_PATIO_V_SURVEYED) {
+                return true;
+            }
+        }
+        let v_plaque = ferry_pavilion_v_surveyed() + BRONZE_PLAQUE_PAVILION_OFFSET_M;
+        for &u_s in &BRONZE_PLAQUE_U_SURVEYED {
+            if hits(u_s, v_plaque) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Pin ④: place modular Ferry Building south-wing arcade outdoor café patios (`Model::FerryCafePatio`),
+/// grounded non-vegetation everyday promenade furniture (`WasteBin`, `BikeRack`, `SandwichBoard`,
+/// `NewsBox`), and switch-gated true-4K Ferry Building interior & waterfront hero GLBs:
+/// - `ferry_interior()` ON: 2F Great Seal medallion (`ferryGreatSeal-v1.glb`), 16 1F open-alcove
+///   artisan marketplace stalls (`ferryMarketStall-v1.glb`), and Central Crossing double-sided
+///   amber-LED departures sign (`ferryDeparturesSign-v1.glb`).
+/// - `corridor_plaza_arch()` ON: 5 bayfront East Pier cedar waterfront dining pergolas
+///   (`ferryBayPatio-v1.glb`) and 2 central west pavilion 1898 cast-bronze plaques
+///   (`ferryBronzePlaque-v1.glb`).
 pub(crate) fn plan_tile_cafes(w: &PropsWorld, key: (i32, i32), out: &mut TilePlacement) {
     if !enabled() {
         return;
@@ -659,6 +846,115 @@ pub(crate) fn plan_tile_cafes(w: &PropsWorld, key: (i32, i32), out: &mut TilePla
             variant,
             live: Live::None,
         });
+    }
+
+    // ---- True-4K Ferry Building Hero GLBs (strictly gated by `--ferry-interior` / `--corridor-plaza-arch`) ----
+    let interior_on = eo_landmarks::features::ferry_interior();
+    let corridor_on = eo_landmarks::features::corridor_plaza_arch();
+    if !interior_on && !corridor_on {
+        return;
+    }
+
+    let mut base_y_cache: Option<f64> = None;
+    let mut get_base_y = || *base_y_cache.get_or_insert_with(|| ferry_base_y(w));
+
+    if interior_on {
+        // 1. 2F Grand Nave circular State of California Great Seal Venetian marble mosaic medallion
+        //    (`yaw = ferry_facade_yaw() + FRAC_PI_2` aligns local -Z [top of seal] along +u South
+        //    and local +X [right of seal] along +n West, reading right-side-up looking south!).
+        let [sx, sz] = ferry_xz(GREAT_SEAL_UV_SURVEYED.0 * s, GREAT_SEAL_UV_SURVEYED.1 * s);
+        if eo_street::tile_key(sx, sz) == key {
+            out.props.push(Prop {
+                model: Model::FerryCafePatio,
+                pos: [sx, get_base_y() + GREAT_SEAL_Y_REL_M, sz],
+                yaw: yaw + FRAC_PI_2,
+                scale: [1.0, 1.0, 1.0],
+                variant: crate::FERRY_GREAT_SEAL_VARIANT,
+                live: Live::None,
+            });
+        }
+
+        // 2. 16 1F open-nave artisan marketplace stalls strictly outside `v in [-25.6, -17.4]` walkway:
+        //    8 West alcoves (v = -16.45, facing East -n -> yaw + PI) & 8 East alcoves (v = -26.55, facing West +n -> yaw).
+        for &bay in &MARKET_STALL_WEST_BAYS {
+            let [mx, mz] = ferry_xz(market_stall_bay_u(bay) * s, MARKET_STALL_WEST_V_SURVEYED * s);
+            if eo_street::tile_key(mx, mz) == key {
+                out.props.push(Prop {
+                    model: Model::FerryCafePatio,
+                    pos: [mx, get_base_y() + MARKET_STALL_Y_REL_M, mz],
+                    yaw: yaw + PI,
+                    scale: [1.0, 1.0, 1.0],
+                    variant: crate::FERRY_MARKET_STALL_VARIANT,
+                    live: Live::None,
+                });
+            }
+        }
+        for &bay in &MARKET_STALL_EAST_BAYS {
+            let [mx, mz] = ferry_xz(market_stall_bay_u(bay) * s, MARKET_STALL_EAST_V_SURVEYED * s);
+            if eo_street::tile_key(mx, mz) == key {
+                out.props.push(Prop {
+                    model: Model::FerryCafePatio,
+                    pos: [mx, get_base_y() + MARKET_STALL_Y_REL_M, mz],
+                    yaw,
+                    scale: [1.0, 1.0, 1.0],
+                    variant: crate::FERRY_MARKET_STALL_VARIANT,
+                    live: Live::None,
+                });
+            }
+        }
+
+        // 3. Central Crossing overhead double-sided dark-bronze amber-LED departures board
+        //    (`u = 100.4, v = -27.0, y = base_y + 3.65 m`, facing West +n -> yaw).
+        let [dx, dz] = ferry_xz(DEPARTURES_SIGN_UV_SURVEYED.0 * s, DEPARTURES_SIGN_UV_SURVEYED.1 * s);
+        if eo_street::tile_key(dx, dz) == key {
+            out.props.push(Prop {
+                model: Model::FerryCafePatio,
+                pos: [dx, get_base_y() + DEPARTURES_SIGN_Y_REL_M, dz],
+                yaw,
+                scale: [1.0, 1.0, 1.0],
+                variant: crate::FERRY_DEPARTURES_SIGN_VARIANT,
+                live: Live::None,
+            });
+        }
+    }
+
+    if corridor_on {
+        // 4. 5 Bayfront East Pier weathered cedar waterfront dining pergolas (`corridor5`),
+        //    facing East (-n -> yaw + PI), seated flush on the scored pier deck slab (`bay_y`).
+        let mut bay_y_cache: Option<f64> = None;
+        for &u_patio in &BAY_PATIO_U_SURVEYED {
+            let [px, pz] = ferry_xz(u_patio * s, BAY_PATIO_V_SURVEYED * s);
+            if eo_street::tile_key(px, pz) != key {
+                continue;
+            }
+            let by = *bay_y_cache.get_or_insert_with(|| ferry_pier_deck_y(w));
+            out.props.push(Prop {
+                model: Model::FerryCafePatio,
+                pos: [px, by, pz],
+                yaw: yaw + PI,
+                scale: [1.0, 1.0, 1.0],
+                variant: crate::FERRY_BAY_PATIO_VARIANT,
+                live: Live::None,
+            });
+        }
+
+        // 5. 2 Historic 1898 cast-bronze Ferry Building landmark plaques flanking the central west
+        //    pavilion piers (Pier 0 `u = 87.02` & Pier 3 `u = 112.22`), facing West (+n -> yaw).
+        let v_plaque = ferry_pavilion_v_surveyed() + BRONZE_PLAQUE_PAVILION_OFFSET_M;
+        for &u_plaque in &BRONZE_PLAQUE_U_SURVEYED {
+            let [qx, qz] = ferry_xz(u_plaque * s, v_plaque * s);
+            if eo_street::tile_key(qx, qz) != key {
+                continue;
+            }
+            out.props.push(Prop {
+                model: Model::FerryCafePatio,
+                pos: [qx, get_base_y(), qz],
+                yaw,
+                scale: [1.0, 1.0, 1.0],
+                variant: crate::FERRY_BRONZE_PLAQUE_VARIANT,
+                live: Live::None,
+            });
+        }
     }
 }
 
