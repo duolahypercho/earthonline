@@ -16,7 +16,7 @@ use glam::{DQuat, DVec3};
 use rapier3d::prelude::*;
 
 use crate::camera::{self, CameraPose, CameraProbe, DriveCamera, DriveCameraVehicle, OnFootCamera, OnFootInput, ProbeHit};
-use crate::character::Character;
+use crate::character::{Character, JumpStart};
 use crate::input::{Action, InputFrame};
 use crate::momentum::{self, Momentum};
 use crate::tuning::{self, speed};
@@ -96,6 +96,10 @@ pub struct JumpCounts {
     pub taken_from_latch: u64,
     /// Jumps the body started (the character left the ground on a Jump).
     pub jumps_started: u64,
+    /// (`Character::jump_assist`) Of those, jumps started in the coyote window after walking
+    /// off the ground, and jumps started on landing from a press held in the jump buffer.
+    pub coyote_jumps: u64,
+    pub buffered_jumps: u64,
 }
 
 /// `Player::state` (plain data).
@@ -526,6 +530,8 @@ impl Player {
         self.pending_jump = false;
         self.pending_interact = false;
         self.pending_lift_floor = 0;
+        // (`Character::jump_assist`) a Jump held for a landing is a kept tap too
+        self.character.clear_jump_buffer();
     }
 
     /// Time drawn but not yet stepped, seconds (less than one fixed step between frames).
@@ -788,8 +794,11 @@ impl Player {
         let (wx_speed_scale, wx_push_x, wx_push_z) = self.weather.on_foot_modifiers(before.x, before.z, lx, lz);
         let eff_speed = target_speed * wx_speed_scale;
         let (mut dx, mut dz) = self.momentum.step(lx * eff_speed + wx_push_x, lz * eff_speed + wx_push_z, dt, input.aim || crouched, before.x, before.z);
-        if input.jump && !crouched && self.character.jump(speed::JUMP_MPS) {
+        // (`Character::jump_assist`; off, a Jump only from the ground as before)
+        if let Some(start) = self.character.jump_step(input.jump && !crouched, speed::JUMP_MPS) {
             self.jump_counts.jumps_started += 1;
+            self.jump_counts.coyote_jumps += u64::from(start == JumpStart::Coyote);
+            self.jump_counts.buffered_jumps += u64::from(start == JumpStart::Buffered);
         }
         // Interactive station elevator free-walk: either walking inside/across an active cab floor,
         // or approaching from outside with closed-door safety barriers and open-doorway entry.

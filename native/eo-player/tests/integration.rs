@@ -9,6 +9,7 @@ mod fleet_dynamics;
 mod freeway_grades;
 mod harbour;
 mod high_speed_impacts;
+mod jump_assist;
 mod landmark_access;
 mod mountain_floors;
 mod movable_bridges;
