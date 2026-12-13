@@ -21,12 +21,21 @@
 //!   or fence floats on the 45° bluff face.
 //! * Street and stair dimensions: read from `eo_data::CaStandards::bundled()`
 //!   (California Building Code Title 24 Chapters 10 & 11B, SF Better Streets Plan).
-//! * Materials: every opaque architectural and landscape surface routes through
-//!   the shared 4K CC0 PBR pipeline (`:wood`, `:concrete`, `:brick`, `:granite`,
-//!   `:steel`, `:stone`, `:planting`) paired with `eo-render`'s `lm-*` surface
-//!   finishes (`lm-timber-plank`, `lm-redwood-bench`, `lm-park-concrete`,
-//!   `lm-aged-brick`, `lm-basalt-rockery`, `lm-cedar-shingle`,
-//!   `lm-victorian-woodwork`, `lm-forged-iron`, `lm-terracotta`).
+//! * Materials & Asset-First Botany: every opaque architectural/civil surface
+//!   routes through the shared 4K CC0 PBR pipeline (`:wood`, `:concrete`,
+//!   `:brick`, `:granite`, `:steel`, `:stone`, `:planting`) paired with
+//!   `eo-render`'s `lm-*` surface finishes (`lm-timber-plank`,
+//!   `lm-redwood-bench`, `lm-park-concrete`, `lm-aged-brick`,
+//!   `lm-basalt-rockery`, `lm-cedar-shingle`, `lm-victorian-woodwork`,
+//!   `lm-forged-iron`, `lm-terracotta`). Zero trees, tree trunks, shrubs,
+//!   ferns, ivy, or blossoms are hand-coded as procedural meshes here; all
+//!   corridor vegetation is exported as surveyed placement descriptors and
+//!   instanced by `eo-app` through Earth Online's real foliage pipelines
+//!   (`eo-props::arbor` Arbor 2 hero trees, `eo-props::eztree` garden/coastal
+//!   species, `V_SPECIMEN` curated botanical alpha-card specimens,
+//!   `eo-props::ground_plants` vines/perennials/litter/moss, and committed
+//!   Cycles-baked `public/assets/park-heroes/*.glb` highland ferns and
+//!   terracotta orchids).
 //!
 //! Kill switches:
 //! * `--no-filbert-steps`: disables all geometry, lights, grove clearing, and
@@ -802,12 +811,10 @@ struct Builder {
     cottage_woodwork: MeshArrays, // :wood + lm-victorian-woodwork (painted clapboard cottages, white trim, gates, signs)
     metal_rails: MeshArrays,      // :steel + lm-forged-iron (galvanized & forest-green tubular steel handrails, pickets)
     painted_steel: MeshArrays,    // :steel + painted-steel (red SF fire-alarm call box, mailboxes, sign poles, lamps)
-    terracotta: MeshArrays,       // :stone + lm-terracotta (clay pots, garden sculpture, urns)
+    terracotta: MeshArrays,       // :stone + lm-terracotta (limestone garden sculpture, urns)
     garden_soil: MeshArrays,      // :planting + garden-soil (rich dark garden soil & mulch terraces)
-    trunks: MeshArrays,           // :wood + lm-timber-plank (branching garden tree trunks, boughs, utility poles)
-    foliage: MeshArrays,          // :leaves (ferns, English ivy drapes, rose leaves, shrubs, airy dappled tree canopies)
-    blossoms: MeshArrays,         // :leaves (roses, Angel's Trumpet bells, Ceanothus, calla lilies, fallen leaf litter)
-    glass: MeshArrays,            // glass-pane (cottage windows, streetlamp acorn globes, call-box lens)
+    utility_poles: MeshArrays,    // :planting (creosote-treated wooden SF utility poles — fibrous wood grain, zero clapboard seams)
+    glass: MeshArrays,            // glass-pane (cottage windows, streetlamp acorn globes, call-box beacon dome)
     wires: MeshArrays,            // wire pass (overhead utility lines & fine trellis wires)
     lights: Vec<LandmarkLight>,
     walk_faces: Vec<[[f32; 3]; 3]>,
@@ -828,9 +835,7 @@ impl Builder {
             painted_steel: MeshArrays::new("filbert-steps:painted-steel:steel"),
             terracotta: MeshArrays::new("filbert-steps:terracotta:stone"),
             garden_soil: MeshArrays::new("filbert-steps:garden-soil:planting"),
-            trunks: MeshArrays::new("filbert-steps:trunks:planting"),
-            foliage: MeshArrays::new("filbert-steps:foliage:park"),
-            blossoms: MeshArrays::new("filbert-steps:blossoms:leaves"),
+            utility_poles: MeshArrays::new("filbert-steps:utility-poles:planting"),
             glass: MeshArrays::new("filbert-steps:glass"),
             wires: MeshArrays::wire("filbert-steps:wires", 0.018),
             lights: Vec::new(),
@@ -963,46 +968,8 @@ fn emit_aged_wooden_step(
         facing_quad(&mut b.timber_stairs, rb0, rb1, rm1, rm0, [-dir[0], 0.0, -dir[1]], rc_body);
     }
 
-    // 5. Wind-trapped fallen dry leaves & petals strictly in outer margins and inner cove
-    let leaf_count = if hash_u(step_id as i64, 91, 5) < 0.78 { 3 } else { 1 };
-    for li in 0..leaf_count {
-        let side_sel = hash_u(step_id as i64, li as i64, 71);
-        let u_leaf = if side_sel < 0.45 {
-            0.03 + 0.13 * hash_u(step_id as i64, li as i64, 73)
-        } else if side_sel < 0.90 {
-            0.84 + 0.13 * hash_u(step_id as i64, li as i64, 79)
-        } else {
-            0.20 + 0.60 * hash_u(step_id as i64, li as i64, 83)
-        };
-        let d_leaf = if side_sel >= 0.90 {
-            total_d - 0.035 // trapped in back tread-riser cove
-        } else {
-            0.05 + (total_d - 0.09) * hash_u(step_id as i64, li as i64, 89)
-        };
-        let lp = pt_step(u_leaf, d_leaf, tread_y + 0.004);
-        let yaw = hash_u(step_id as i64, li as i64, 97) * TAU;
-        let r_l = 0.026 + 0.024 * hash_u(step_id as i64, li as i64, 101);
-        let lc = match (step_id + li) % 5 {
-            0 => srgb_hex(0x8e6b3e), // dry eucalyptus leaf ochre
-            1 => srgb_hex(0x6d5034), // dark brown fallen oak leaf
-            2 => srgb_hex(0xa8824c), // golden dry leaf
-            3 => srgb_hex(0xd68c94), // fallen pink rose petal
-            _ => srgb_hex(0x5c4731), // pine needle cluster
-        };
-        let (c, s) = (yaw.cos(), yaw.sin());
-        let p_a = [lp[0] + c * r_l, lp[1], lp[2] + s * r_l];
-        let p_b = [lp[0] - s * r_l * 0.55, lp[1] + 0.005, lp[2] + c * r_l * 0.55];
-        let p_c = [lp[0] - c * r_l, lp[1], lp[2] - s * r_l];
-        let p_d = [lp[0] + s * r_l * 0.55, lp[1] + 0.003, lp[2] - c * r_l * 0.55];
-        up_quad(&mut b.blossoms, p_a, p_b, p_c, p_d, lc);
-    }
-
-    // 6. Occasional creeping ivy leaf peeking into lower outer edge (photo ref 01)
-    if hash_u(step_id as i64, 131, 13) < 0.28 {
-        let u_ivy = if hash_u(step_id as i64, 137, 17) < 0.5 { 0.04 } else { 0.96 };
-        let ip = pt_step(u_ivy, total_d * 0.65, tread_y + 0.02);
-        emit_ivy_sprig(&mut b.foliage, ip, hash_u(step_id as i64, 139, 19) * TAU, 0.14);
-    }
+    // Real fallen leaf litter, moss cushions, and climbing ivy along stair margins are
+    // placed via `eo-props::ground_plants` (`ground_plant_placements`) rather than quad meshes.
 }
 
 /// Emit one aged cast-in-place concrete step (lower cliff & upper 72-step Filbert Steps)
@@ -1080,20 +1047,8 @@ fn emit_aged_concrete_step(
         facing_quad(&mut b.concrete_stairs, r0, r1, b1, b0, [-dir[0], 0.0, -dir[1]], shade(c_step, riser_mul));
     }
 
-    // Sparse fallen leaf at shaded concrete stair margin
-    if hash_u(step_id as i64, 107, 47) < 0.45 {
-        let u_l = if moss_right { 0.86 + 0.11 * hash_u(step_id as i64, 3, 53) } else { 0.04 + 0.10 * hash_u(step_id as i64, 3, 53) };
-        let lp = pt_step(u_l, depth * 0.75, tread_y + 0.004);
-        let r_l = 0.028;
-        up_quad(
-            &mut b.blossoms,
-            [lp[0] - r_l, lp[1], lp[2] - r_l * 0.6],
-            [lp[0] + r_l, lp[1], lp[2] - r_l * 0.6],
-            [lp[0] + r_l, lp[1] + 0.003, lp[2] + r_l * 0.6],
-            [lp[0] - r_l, lp[1], lp[2] + r_l * 0.6],
-            srgb_hex(0x9a7841),
-        );
-    }
+    // Fallen leaf litter and damp moss cushions along concrete stair margins route through
+    // `eo-props::ground_plants` (`ground_plant_placements`) rather than hand-coded quads.
 }
 
 // ---------------------------------------------------------------------------
@@ -2084,7 +2039,7 @@ fn build_sansome_switchback(b: &mut Builder, std: &StairStandards, ground: &dyn 
     // Iconic weathered wooden SF utility / streetlamp pole beside lower concrete cliff stairs (photo ref 02)
     let pole = plan(POLE_LOW_RAW);
     let gp = ground(pole[0], pole[1]);
-    cylinder_seg(&mut b.trunks, [pole[0], gp - 1.2, pole[1]], [pole[0], gp + 10.5, pole[1]], 0.16, 0.11, 8, srgb_hex(0x5b4634));
+    cylinder_seg(&mut b.utility_poles, [pole[0], gp - 1.2, pole[1]], [pole[0], gp + 10.5, pole[1]], 0.16, 0.11, 10, srgb_hex(0x5b4634));
     // Cobra-head bracket arm
     b.metal_rails.beam([pole[0], gp + 9.2, pole[1]], [pole[0] - 1.4, gp + 9.6, pole[1] - 0.5], 0.05, 0.05, srgb_hex(0x7c8287));
     b.painted_steel.box_(pole[0] - 1.5, pole[1] - 0.55, gp + 9.48, gp + 9.66, 0.26, 0.14, 0.35, srgb_hex(0x888f94), ALL);
@@ -2165,11 +2120,8 @@ fn build_napier_and_darrell(b: &mut Builder, std: &StairStandards, ground: &dyn 
                 shade(trellis_c, 0.94),
             );
         }
-        // Terracotta flower pots lined along the right-hand boardwalk edge (photo ref 01)
-        let pot_pos = lerp3(a, c, 0.45);
-        let px = pot_pos[0] + right[0] * (nap_w * 0.5 - 0.16);
-        let pz = pot_pos[2] + right[1] * (nap_w * 0.5 - 0.16);
-        emit_terracotta_pot(b, px, pot_pos[1], pz, 0.17, 0.30);
+        // Terracotta orchid pots along Napier Lane boardwalk are placed via committed
+        // Cycles-baked `public/assets/park-heroes/orchid_terracotta_hero-v1.glb` (`hero_botanical_placements`).
     }
 
     // 2. Darrell Place terraced hillside walk + mossy horizontal timber crib retaining wall (photo ref 11)
@@ -2220,9 +2172,8 @@ fn build_napier_and_darrell(b: &mut Builder, std: &StairStandards, ground: &dyn 
                 let tone = 0.86 + 0.14 * hash_u(k as i64, plank_row, 81);
                 wall_seg(&mut b.redwood_rails, c0, c1, 0.18, ry0, ry0 + rh - 0.012, ry1, ry1 + rh - 0.012, shade(crib_col, tone));
             }
-            // Spilling English ivy drape along the top of the timber crib wall
-            let mid_c = lerp2(c0, c1, 0.5);
-            emit_ivy_curtain(&mut b.foliage, mid_c, dir, len / n_sub as f64, 0.5 * (y0 + y1) + 1.05, 0.55, k + i * 13);
+            // Real climbing English ivy drapes along the timber crib wall route through
+            // `eo-props::ground_plants` ("ivy") via `ground_plant_placements`.
 
             if dar_rail.is_empty() {
                 dar_rail.push([q0[0], y0, q0[1]]);
@@ -2238,27 +2189,131 @@ fn build_napier_and_darrell(b: &mut Builder, std: &StairStandards, ground: &dyn 
 // Signature Filbert Steps Furniture, Signage, Cottages & Hero Vignettes
 // ---------------------------------------------------------------------------
 
-fn emit_terracotta_pot(b: &mut Builder, x: f64, y: f64, z: f64, radius: f64, height: f64) {
-    let terra = srgb_hex(0xa85f42);
-    let soil = srgb_hex(0x3a2e22);
-    let profile = [
-        [radius * 0.68, y],
-        [radius * 0.94, y + height * 0.82],
-        [radius * 1.05, y + height * 0.84],
-        [radius * 1.05, y + height],
-        [radius * 0.88, y + height],
+/// Sculpted historic San Francisco Gamewell cast-iron cottage-style fire-alarm call box
+/// (fluted 14-sided cast-iron pedestal column, molded base cornice, chamfered corner pilasters,
+/// recessed door frame with brass pull-handle & break-glass bezel, recessed white enameled band
+/// with cast trim moldings, sloped 4-sided hipped cottage roof with finial crown, and 12-sided
+/// smooth lathed amber-red glass signal beacon dome).
+fn emit_sf_fire_call_box(b: &mut Builder, cx: f64, y_box: f64, cz: f64, yaw: f64) {
+    let sf_red = srgb_hex(0x9a211b); // weathered cast-iron SF fire-alarm enamel crimson
+    let sf_red_dark = shade(sf_red, 0.76);
+    let sf_red_eave = shade(sf_red, 0.84);
+    let iron_dark = srgb_hex(0x23272a);
+    let iron_mid = srgb_hex(0x31363a);
+    let enamel_white = srgb_hex(0xe5e0d5);
+    let brass = srgb_hex(0xb8964c);
+    let (cy, sy) = (yaw.cos(), yaw.sin());
+    let loc = |lx: f64, ly: f64, lz: f64| -> V3 { [cx + lx * cy - lz * sy, y_box + ly, cz + lx * sy + lz * cy] };
+
+    // 1. Fluted cast-iron pedestal column with stepped plinth, astragal ring, tapered shaft & mounting capital
+    let ped_prof = [
+        [0.145, y_box - 0.85],
+        [0.145, y_box + 0.14],
+        [0.125, y_box + 0.22],
+        [0.132, y_box + 0.25],
+        [0.095, y_box + 0.34],
+        [0.072, y_box + 0.42],
+        [0.064, y_box + 1.08],
+        [0.078, y_box + 1.13],
+        [0.066, y_box + 1.16],
+        [0.096, y_box + 1.22],
+        [0.128, y_box + 1.26],
     ];
-    b.terracotta.lathe(x, z, &profile, 10, terra, None, None);
-    // Dark potting soil & leafy sprig inside pot
-    b.garden_soil.box_(x, z, y + height * 0.72, y + height * 0.93, radius * 0.72, radius * 0.72, 0.0, soil, ALL);
-    emit_fern_rosette(&mut b.foliage, [x, y + height * 0.92, z], 0.34, 6, (x * 10.0) as usize);
+    b.painted_steel.lathe(cx, cz, &ped_prof, 14, iron_dark, None, None);
+
+    // 2. Stepped overhanging cast-iron shelf cornice beneath housing
+    b.painted_steel.box_(cx, cz, y_box + 1.255, y_box + 1.285, 0.142, 0.122, yaw, sf_red_dark, ALL);
+    b.painted_steel.box_(cx, cz, y_box + 1.285, y_box + 1.305, 0.128, 0.108, yaw, sf_red, ALL);
+
+    // 3. Recessed main cast-iron body + 4 projecting beveled corner pilasters (eliminates harsh flat-box silhouette)
+    let bx = 0.118;
+    let bz = 0.098;
+    let y0 = 1.305;
+    let y1 = 1.675;
+    b.painted_steel.box_(cx, cz, y_box + y0, y_box + y1, bx, bz, yaw, sf_red, ALL);
+    for &sx in &[-1.0_f64, 1.0] {
+        for &sz in &[-1.0_f64, 1.0] {
+            let p = loc(sx * (bx - 0.008), 0.0, sz * (bz - 0.008));
+            b.painted_steel.box_(p[0], p[2], y_box + y0 - 0.006, y_box + y1 + 0.006, 0.018, 0.018, yaw + PI * 0.25, sf_red_dark, ALL);
+        }
+    }
+
+    // 4. Recessed front/back beveled cast-iron door frame, hinges, pull-handle bezel & break-glass plate
+    for &face in &[-1.0_f64, 1.0] {
+        let fz = face * (bz + 0.008);
+        let door_c = loc(0.0, 0.0, fz);
+        // Dark shadow reveal perimeter around hinged door
+        b.painted_steel.box_(door_c[0], door_c[2], y_box + 1.325, y_box + 1.655, 0.092, 0.006, yaw, iron_dark, ALL);
+        // Raised cast-iron door leaf
+        let leaf_c = loc(0.0, 0.0, face * (bz + 0.014));
+        b.painted_steel.box_(leaf_c[0], leaf_c[2], y_box + 1.335, y_box + 1.645, 0.084, 0.007, yaw, shade(sf_red, 1.04), ALL);
+        if face > 0.0 {
+            // Front door: recessed dark pull-box aperture, small break-glass window, brass T-handle & side hinges
+            let ap = loc(0.0, 0.0, face * (bz + 0.020));
+            b.painted_steel.box_(ap[0], ap[2], y_box + 1.365, y_box + 1.460, 0.044, 0.005, yaw, iron_mid, ALL);
+            b.glass.box_(ap[0], ap[2], y_box + 1.375, y_box + 1.430, 0.032, 0.006, yaw, srgb_hex(0xcbd5dc), ALL);
+            let hnd = loc(0.0, 0.0, face * (bz + 0.028));
+            b.painted_steel.box_(hnd[0], hnd[2], y_box + 1.435, y_box + 1.452, 0.024, 0.009, yaw, brass, ALL);
+            for &hy in &[1.365_f64, 1.600] {
+                let hp = loc(-0.086, 0.0, face * (bz + 0.015));
+                b.painted_steel.box_(hp[0], hp[2], y_box + hy, y_box + hy + 0.028, 0.009, 0.009, yaw, iron_dark, ALL);
+            }
+        }
+    }
+
+    // 5. Recessed enameled white "FIRE" band framed by crisp dark cast-iron trim moldings
+    b.painted_steel.box_(cx, cz, y_box + 1.498, y_box + 1.508, bx + 0.014, bz + 0.022, yaw, iron_dark, ALL);
+    b.cottage_woodwork.box_(cx, cz, y_box + 1.508, y_box + 1.576, bx + 0.011, bz + 0.020, yaw, enamel_white, ALL);
+    b.painted_steel.box_(cx, cz, y_box + 1.576, y_box + 1.586, bx + 0.014, bz + 0.022, yaw, iron_dark, ALL);
+
+    // 6. Projecting eaves molding + authentic 4-sided pitched hipped cottage roof + cast crown pedestal
+    b.painted_steel.box_(cx, cz, y_box + 1.675, y_box + 1.698, 0.148, 0.128, yaw, sf_red_dark, ALL);
+    let e0 = loc(-0.152, 1.698, -0.132);
+    let e1 = loc(0.152, 1.698, -0.132);
+    let e2 = loc(0.152, 1.698, 0.132);
+    let e3 = loc(-0.152, 1.698, 0.132);
+    let t0 = loc(-0.048, 1.792, -0.044);
+    let t1 = loc(0.048, 1.792, -0.044);
+    let t2 = loc(0.048, 1.792, 0.044);
+    let t3 = loc(-0.048, 1.792, 0.044);
+    let out_dir = |lx: f64, ly: f64, lz: f64| -> V3 { [lx * cy - lz * sy, ly, lx * sy + lz * cy] };
+    facing_quad(&mut b.painted_steel, e0, e1, t1, t0, out_dir(0.0, 0.65, -0.76), sf_red_eave);
+    facing_quad(&mut b.painted_steel, e1, e2, t2, t1, out_dir(0.76, 0.65, 0.0), shade(sf_red_eave, 0.94));
+    facing_quad(&mut b.painted_steel, e2, e3, t3, t2, out_dir(0.0, 0.65, 0.76), shade(sf_red_eave, 1.04));
+    facing_quad(&mut b.painted_steel, e3, e0, t0, t3, out_dir(-0.76, 0.65, 0.0), shade(sf_red_eave, 0.90));
+    up_quad(&mut b.painted_steel, t0, t1, t2, t3, sf_red_dark);
+
+    // 7. Cast-iron beacon fitter collar + smooth 12-sided lathed amber-red signal beacon globe + finial cap
+    let collar_prof = [
+        [0.052, y_box + 1.790],
+        [0.042, y_box + 1.816],
+        [0.056, y_box + 1.832],
+        [0.046, y_box + 1.842],
+    ];
+    b.painted_steel.lathe(cx, cz, &collar_prof, 12, iron_dark, None, None);
+    let globe_prof = [
+        [0.044, y_box + 1.840],
+        [0.064, y_box + 1.875],
+        [0.068, y_box + 1.918],
+        [0.056, y_box + 1.960],
+        [0.032, y_box + 1.988],
+        [0.0, y_box + 1.998],
+    ];
+    b.glass.lathe(cx, cz, &globe_prof, 12, srgb_hex(0xdc7e28), None, None);
+    let cap_prof = [
+        [0.032, y_box + 1.986],
+        [0.022, y_box + 2.008],
+        [0.008, y_box + 2.036],
+        [0.0, y_box + 2.044],
+    ];
+    b.painted_steel.lathe(cx, cz, &cap_prof, 10, iron_dark, None, None);
 }
 
 fn build_hero_vignettes(b: &mut Builder, std: &StairStandards, ground: &dyn Fn(f64, f64) -> f64) {
     // 1. Iconic "NAPIER LANE / 000 ->" enamel street sign on dark peeling post (outside Napier boardwalk rail)
     let nap_sign = plan(NAP_SIGN_RAW);
     let y_nap = ground(nap_sign[0], nap_sign[1]) + 0.35;
-    cylinder_seg(&mut b.painted_steel, [nap_sign[0], y_nap - 1.2, nap_sign[1]], [nap_sign[0], y_nap + 2.55, nap_sign[1]], 0.045, 0.040, 8, srgb_hex(0x272d32));
+    cylinder_seg(&mut b.painted_steel, [nap_sign[0], y_nap - 1.2, nap_sign[1]], [nap_sign[0], y_nap + 2.55, nap_sign[1]], 0.045, 0.040, 10, srgb_hex(0x272d32));
     // White enamel rectangular street blade with navy blue border
     b.cottage_woodwork.box_(nap_sign[0], nap_sign[1], y_nap + 2.28, y_nap + 2.48, 0.44, 0.018, 0.16, srgb_hex(0xeae7df), ALL);
     b.painted_steel.box_(nap_sign[0], nap_sign[1], y_nap + 2.31, y_nap + 2.45, 0.41, 0.022, 0.16, srgb_hex(0x1f3a60), ALL);
@@ -2275,27 +2330,10 @@ fn build_hero_vignettes(b: &mut Builder, std: &StairStandards, ground: &dyn Fn(f
         b.redwood_rails.box_(dar_sign[0] + 0.018, dar_sign[1], y_dar + dy, y_dar + dy + 0.045, 0.28, 0.014, 1.48, srgb_hex(0x464137), ALL);
     }
 
-    // 3. Iconic Red San Francisco Fire-Alarm Call Box at Napier / Grace Marchant corner
+    // 3. Iconic Red San Francisco Gamewell Cast-Iron Fire-Alarm Call Box at Napier / Grace Marchant corner
     let box_p = plan(CALL_BOX_RAW);
     let y_box = ground(box_p[0], box_p[1]) + 0.30;
-    let sf_red = srgb_hex(0xb32620);
-    let iron_dark = srgb_hex(0x282c2f);
-    // Fluted cast-iron pedestal column + stepped base
-    let ped_prof = [
-        [0.14, y_box - 0.8],
-        [0.14, y_box + 0.18],
-        [0.10, y_box + 0.28],
-        [0.068, y_box + 0.35],
-        [0.062, y_box + 1.18],
-        [0.095, y_box + 1.24],
-    ];
-    b.painted_steel.lathe(box_p[0], box_p[1], &ped_prof, 8, iron_dark, None, None);
-    // Cottage-roof red cast-iron signal box + white "FIRE" band + recessed glass door
-    b.painted_steel.box_(box_p[0], box_p[1], y_box + 1.24, y_box + 1.66, 0.135, 0.115, 0.16, sf_red, ALL);
-    b.cottage_woodwork.box_(box_p[0], box_p[1], y_box + 1.48, y_box + 1.56, 0.140, 0.120, 0.16, srgb_hex(0xeae6dc), ALL);
-    // Sloped cottage cap + amber indicator beacon globe on top
-    b.painted_steel.box_(box_p[0], box_p[1], y_box + 1.66, y_box + 1.74, 0.16, 0.135, 0.16, shade(sf_red, 0.85), ALL);
-    b.glass.box_(box_p[0], box_p[1], y_box + 1.74, y_box + 1.90, 0.055, 0.055, 0.16, srgb_hex(0xe89832), ALL);
+    emit_sf_fire_call_box(b, box_p[0], y_box, box_p[1], 0.16);
 
     // 4. Historic Fluted Cast-Concrete SF Acorn Post-Top Streetlamps (photo ref 10)
     // Placed at Napier Landing, Grace Marchant / Montgomery Overlook, and Upper Filbert Garden.
@@ -2399,13 +2437,38 @@ fn build_hero_vignettes(b: &mut Builder, std: &StairStandards, ground: &dyn Fn(f
         let g_mp = ground(mp[0], mp[1]);
         let gy = g_mp + 0.35 + std.guard_height;
         let mb_col = srgb_hex(0x8e959c);
-        // Deeply grounded timber mounting post & horizontal shelf plate beneath mailbox (zero floating)
+        let (cy, sy) = (yaw.cos(), yaw.sin());
+        let loc = |lx: f64, ly: f64, lz: f64| -> V3 { [mp[0] + lx * cy - lz * sy, gy + ly, mp[1] + lx * sy + lz * cy] };
+        // Deeply grounded timber mounting post, diagonal brace & horizontal shelf plate beneath mailbox
         b.redwood_rails.box_(mp[0], mp[1], g_mp - 0.85, gy, 0.048, 0.048, yaw, srgb_hex(0x635547), ALL);
-        b.redwood_rails.box_(mp[0], mp[1], gy - 0.025, gy + 0.005, 0.14, 0.09, yaw, srgb_hex(0x746656), ALL);
-        b.painted_steel.box_(mp[0], mp[1], gy, gy + 0.22, 0.24, 0.10, yaw, mb_col, ALL);
-        // Arched mailbox top cap & tiny red signal flag
-        b.painted_steel.box_(mp[0], mp[1], gy + 0.22, gy + 0.27, 0.23, 0.08, yaw, shade(mb_col, 1.08), ALL);
-        b.painted_steel.box_(mp[0] + 0.10, mp[1] + 0.10, gy + 0.10, gy + 0.24, 0.015, 0.02, yaw, srgb_hex(0xb82e24), ALL);
+        b.redwood_rails.box_(mp[0], mp[1], gy - 0.025, gy + 0.005, 0.14, 0.095, yaw, srgb_hex(0x746656), ALL);
+        // Lower galvanized body + smooth 6-facet arched barrel roof
+        b.painted_steel.box_(mp[0], mp[1], gy + 0.005, gy + 0.145, 0.23, 0.095, yaw, mb_col, ALL);
+        let arch_segs = 6usize;
+        for ai in 0..arch_segs {
+            let a0 = PI * (ai as f64 / arch_segs as f64);
+            let a1 = PI * ((ai + 1) as f64 / arch_segs as f64);
+            let (z0, y0) = (a0.cos() * 0.095, 0.145 + a0.sin() * 0.092);
+            let (z1, y1) = (a1.cos() * 0.095, 0.145 + a1.sin() * 0.092);
+            let mid_a = 0.5 * (a0 + a1);
+            let want = [-mid_a.cos() * sy, mid_a.sin(), mid_a.cos() * cy];
+            facing_quad(
+                &mut b.painted_steel,
+                loc(-0.23, y0, z0),
+                loc(0.23, y0, z0),
+                loc(0.23, y1, z1),
+                loc(-0.23, y1, z1),
+                want,
+                shade(mb_col, 0.96 + 0.14 * mid_a.sin()),
+            );
+        }
+        // Dark door lip on front end + curved red signal flag on side
+        let door = loc(0.232, 0.0, 0.0);
+        b.painted_steel.box_(door[0], door[2], gy + 0.015, gy + 0.215, 0.008, 0.088, yaw, shade(mb_col, 0.72), ALL);
+        let flag = loc(0.08, 0.0, 0.102);
+        b.painted_steel.box_(flag[0], flag[2], gy + 0.10, gy + 0.235, 0.012, 0.008, yaw, srgb_hex(0xa82a20), ALL);
+        let flag_tip = loc(0.055, 0.0, 0.102);
+        b.painted_steel.box_(flag_tip[0], flag_tip[2], gy + 0.195, gy + 0.235, 0.028, 0.008, yaw, srgb_hex(0xa82a20), ALL);
     }
 
     // 8. Historic Telegraph Hill Hillside Cottage Frontages, Porches, Entry Gatehoods & Fences
@@ -2418,7 +2481,7 @@ fn build_hero_vignettes(b: &mut Builder, std: &StairStandards, ground: &dyn Fn(f
     let gy1 = ground(up1[0], up1[1]);
     let gy2 = ground(up2[0], up2[1]);
     for &(p, gy) in &[(up1, gy1), (up2, gy2)] {
-        cylinder_seg(&mut b.trunks, [p[0], gy - 1.2, p[1]], [p[0], gy + 9.2, p[1]], 0.15, 0.10, 8, srgb_hex(0x695949));
+        cylinder_seg(&mut b.utility_poles, [p[0], gy - 1.2, p[1]], [p[0], gy + 9.2, p[1]], 0.15, 0.10, 10, srgb_hex(0x695949));
         b.redwood_rails.beam([p[0] - 0.1, gy + 8.5, p[1] - 0.9], [p[0] + 0.1, gy + 8.5, p[1] + 0.9], 0.09, 0.11, srgb_hex(0x5c4f41));
     }
     for &dz_w in &[-0.65_f64, 0.0, 0.65] {
@@ -2656,356 +2719,27 @@ fn build_cottage_frontages(b: &mut Builder, std: &StairStandards, ground: &dyn F
                     );
                 }
             } else {
-                // Thick spilling English ivy cascade draping over the retaining wall (photo ref 07 & 08)
-                emit_ivy_curtain(&mut b.foliage, lerp2(q0, q1, 0.5), dir, dist2(q0, q1), 0.5 * (g0 + g1) + 0.74, 0.65, k * 19 + 3);
+                // Real climbing English ivy drapes along non-fenced dry-stack stone walls route
+                // through `eo-props::ground_plants` ("ivy") via `ground_plant_placements`.
             }
         }
     }
 }
 
 // ---------------------------------------------------------------------------
-// Lush Multi-Layered Telegraph Hill Garden Flora (Organic, Dappled Shade)
+// Garden Mulch Terraces & Surveyed Asset-First Botanical Placement Planners
 // ---------------------------------------------------------------------------
+//
+// Zero procedural trees, trunks, shrubs, ferns, ivy, or blossoms are built as
+// landmark meshes here. Only terrain-conforming dark soil mulch terraces stay
+// in the civil mesh; all vegetation is exported below as surveyed placement
+// descriptors consumed by `eo-app` through Earth Online's real foliage
+// pipelines (`Arbor 2`, `ez-tree`, `V_SPECIMEN`, `ground_plants`, and
+// committed Cycles-baked `public/assets/park-heroes/*.glb` ferns & orchids).
 
-/// Single diamond ivy sprig (used for stair edge peeks and cascading wall drapes).
-fn emit_ivy_sprig(m: &mut MeshArrays, p: V3, yaw: f64, size: f64) {
-    let (c, s) = (yaw.cos(), yaw.sin());
-    let col = shade(srgb_hex(0x284e26), 0.85 + 0.30 * hash_u((p[0] * 20.0) as i64, (p[2] * 20.0) as i64, 3));
-    let a = [p[0] - c * size * 0.5, p[1] + size * 0.2, p[2] - s * size * 0.5];
-    let b = [p[0] - s * size * 0.45, p[1], p[2] + c * size * 0.45];
-    let cc = [p[0] + c * size * 0.65, p[1] - size * 0.25, p[2] + s * size * 0.65];
-    let d = [p[0] + s * size * 0.45, p[1] + size * 0.05, p[2] - c * size * 0.45];
-    up_quad(m, a, b, cc, d, col);
-}
-
-/// Sculpted volumetric organic foliage bough lobe (8-sided, 4-ring softly irregular dome)
-/// anchored directly to branches/shrubs so zero disconnected triangles float in open sky.
-#[allow(clippy::too_many_arguments)]
-fn emit_foliage_lobe(
-    m: &mut MeshArrays,
-    center: V3,
-    rx: f64,
-    ry: f64,
-    rz: f64,
-    yaw: f64,
-    col: Rgb,
-    seed: usize,
-) {
-    let sides = 8usize;
-    let rings: &[(f64, f64, f64)] = &[
-        (-0.82, 0.44, 0.62), // shaded underside base
-        (-0.22, 0.98, 0.78), // wide lower-mid bough rim
-        (0.36, 0.90, 0.96),  // sunlit upper shoulder
-        (0.84, 0.42, 1.12),  // warm sunlit crown cap
-    ];
-    let (cy, sy) = (yaw.cos(), yaw.sin());
-    let ring_pt = |ri: usize, si: usize| -> V3 {
-        let a = TAU * (si as f64 / sides as f64);
-        let wobble = 1.0
-            + 0.13 * (3.0 * a + seed as f64 * 1.7).sin()
-            + 0.08 * (5.0 * a - seed as f64 * 0.9 + ri as f64).cos();
-        let (yf, rf, _) = rings[ri];
-        let lx = a.cos() * rx * rf * wobble;
-        let lz = a.sin() * rz * rf * wobble;
-        [
-            center[0] + lx * cy - lz * sy,
-            center[1] + yf * ry * (0.94 + 0.12 * (2.0 * a + seed as f64).cos()),
-            center[2] + lx * sy + lz * cy,
-        ]
-    };
-
-    let bot_pole = [center[0], center[1] - ry, center[2]];
-    let top_pole = [center[0], center[1] + ry, center[2]];
-    let bot_c = shade(col, 0.56);
-    let top_c = shade(col, 1.14);
-
-    for si in 0..sides {
-        let sj = (si + 1) % sides;
-        // Bottom cap fan
-        let b0 = ring_pt(0, si);
-        let b1 = ring_pt(0, sj);
-        m.tri(bot_pole, b1, b0, bot_c);
-        // Side bands
-        for ri in 0..rings.len() - 1 {
-            let q0 = ring_pt(ri, si);
-            let q1 = ring_pt(ri, sj);
-            let q2 = ring_pt(ri + 1, sj);
-            let q3 = ring_pt(ri + 1, si);
-            let band_c = shade(col, 0.5 * (rings[ri].2 + rings[ri + 1].2));
-            let mid_x = 0.25 * (q0[0] + q1[0] + q2[0] + q3[0]) - center[0];
-            let mid_y = 0.25 * (q0[1] + q1[1] + q2[1] + q3[1]) - center[1];
-            let mid_z = 0.25 * (q0[2] + q1[2] + q2[2] + q3[2]) - center[2];
-            facing_quad(m, q0, q1, q2, q3, [mid_x, mid_y, mid_z], band_c);
-        }
-        // Top cap fan
-        let t0 = ring_pt(rings.len() - 1, si);
-        let t1 = ring_pt(rings.len() - 1, sj);
-        m.tri(top_pole, t0, t1, top_c);
-    }
-}
-
-/// Compact 6-sided rounded flower floret nestled directly into foliage crowns (zero floating squares).
-fn emit_bloom_cluster(m: &mut MeshArrays, p: V3, r: f64, col: Rgb) {
-    let prof = [
-        [0.0, p[1] - r * 0.45],
-        [r * 0.90, p[1] - r * 0.15],
-        [r, p[1] + r * 0.22],
-        [r * 0.55, p[1] + r * 0.55],
-        [0.0, p[1] + r * 0.65],
-    ];
-    m.lathe(p[0], p[2], &prof, 6, col, None, None);
-}
-
-/// Cascading curtain of glossy English ivy draping tightly down over a retaining wall or crib wall.
-fn emit_ivy_curtain(m: &mut MeshArrays, center: [f64; 2], dir: [f64; 2], span_m: f64, top_y: f64, drop_m: f64, seed: usize) {
-    let right = [-dir[1], dir[0]];
-    let n_clusters = (span_m * 2.6).round().max(3.0) as usize;
-    for k in 0..n_clusters {
-        let t = (k as f64 + 0.5) / n_clusters as f64 - 0.5;
-        let along = t * span_m;
-        for r in 0..2 {
-            let rf = r as f64 * 0.55;
-            let side_off = (0.14 + 0.08 * hash_u(seed as i64 + r as i64, k as i64, 19)) * if (k + r) % 2 == 0 { 1.0 } else { -1.0 };
-            let px = center[0] + dir[0] * along + right[0] * side_off;
-            let pz = center[1] + dir[1] * along + right[1] * side_off;
-            let py = top_y + 0.04 - rf * drop_m * (0.7 + 0.4 * hash_u(seed as i64, k as i64 * 7 + r as i64, 23));
-            let leaf_c = match (k + r) % 3 {
-                0 => srgb_hex(0x285224),
-                1 => srgb_hex(0x1d401b),
-                _ => srgb_hex(0x336029),
-            };
-            emit_foliage_lobe(m, [px, py, pz], 0.24, 0.14, 0.18, dir[1].atan2(dir[0]), leaf_c, seed + k * 7 + r);
-        }
-    }
-}
-
-/// Graceful arched sword-fern rosette (multiple 4-segment slender tapering fronds).
-fn emit_fern_rosette(m: &mut MeshArrays, base: V3, radius: f64, n_fronds: usize, seed: usize) {
-    let base_g = srgb_hex(0x2f5e24);
-    let tip_g = srgb_hex(0x4b8030);
-    for i in 0..n_fronds {
-        let ang = TAU * (i as f64 / n_fronds as f64) + 0.35 * hash_u(seed as i64, i as i64, 41);
-        let len = radius * (0.78 + 0.34 * hash_u(seed as i64, i as i64, 43));
-        let lift = len * (0.44 + 0.24 * hash_u(seed as i64, i as i64, 47));
-        let (dx, dz) = (ang.cos(), ang.sin());
-        let (rx, rz) = (-dz, dx);
-        let segs = 4;
-        for s in 0..segs {
-            let t0 = s as f64 / segs as f64;
-            let t1 = (s + 1) as f64 / segs as f64;
-            let y0 = base[1] + lift * (2.1 * t0 - 1.35 * t0 * t0);
-            let y1 = base[1] + lift * (2.1 * t1 - 1.35 * t1 * t1);
-            let r0 = len * t0;
-            let r1 = len * t1;
-            let w0 = len * 0.115 * (0.30 + (t0 * PI).sin());
-            let w1 = len * 0.115 * (0.30 + (t1 * PI).sin()) * (1.0 - 0.65 * t1);
-            let col = [
-                base_g[0] + (tip_g[0] - base_g[0]) * t1,
-                base_g[1] + (tip_g[1] - base_g[1]) * t1,
-                base_g[2] + (tip_g[2] - base_g[2]) * t1,
-            ];
-            let shade_f = 0.80 + 0.28 * t1;
-            // Slightly V-folded frond blades so each fern catches sunlight along both sides
-            let c0 = [base[0] + dx * r0, y0, base[2] + dz * r0];
-            let c1 = [base[0] + dx * r1, y1, base[2] + dz * r1];
-            let l0 = [c0[0] - rx * w0, y0 + w0 * 0.18, c0[2] - rz * w0];
-            let l1 = [c1[0] - rx * w1, y1 + w1 * 0.14, c1[2] - rz * w1];
-            let rr0 = [c0[0] + rx * w0, y0 + w0 * 0.18, c0[2] + rz * w0];
-            let rr1 = [c1[0] + rx * w1, y1 + w1 * 0.14, c1[2] + rz * w1];
-            double_quad(m, c0, l0, l1, c1, shade(col, shade_f));
-            double_quad(m, c0, c1, rr1, rr0, shade(col, shade_f * 0.93));
-        }
-    }
-}
-
-/// Towering Dicksonia tree fern (fibrous dark trunk + wide arching umbrella of 10 fronds).
-fn emit_tree_fern(b: &mut Builder, base: V3, trunk_h: f64, crown_r: f64, seed: usize) {
-    let lean_x = (hash_u(seed as i64, 1, 53) - 0.5) * 0.35;
-    let lean_z = (hash_u(seed as i64, 2, 59) - 0.5) * 0.35;
-    let top = [base[0] + lean_x, base[1] + trunk_h, base[2] + lean_z];
-    cylinder_seg(&mut b.trunks, [base[0], base[1] - 0.55, base[2]], top, 0.16, 0.12, 6, srgb_hex(0x473528));
-    emit_fern_rosette(&mut b.foliage, top, crown_r, 10, seed + 100);
-}
-
-/// Architectural blue-green Agave / Cordyline succulent rosette (photo ref 01 & 05).
-fn emit_agave_rosette(m: &mut MeshArrays, base: V3, radius: f64, seed: usize) {
-    let agave_c = srgb_hex(0x4e7463); // dusty coastal blue-green agave
-    for i in 0..12 {
-        let ang = TAU * (i as f64 / 12.0) + 0.25 * hash_u(seed as i64, i as i64, 67);
-        let elev = if i % 3 == 0 { 0.78 } else if i % 3 == 1 { 0.45 } else { 0.18 };
-        let len = radius * (0.72 + 0.32 * hash_u(seed as i64, i as i64, 71));
-        let (dx, dz) = (ang.cos(), ang.sin());
-        let (rx, rz) = (-dz, dx);
-        let tip = [base[0] + dx * len * (1.0 - elev * 0.35), base[1] + len * elev, base[2] + dz * len * (1.0 - elev * 0.35)];
-        let mid = [base[0] + dx * len * 0.45, base[1] + len * elev * 0.55, base[2] + dz * len * 0.45];
-        let bw = radius * 0.14;
-        let col = shade(agave_c, 0.84 + 0.28 * elev);
-        m.tri([base[0] - rx * bw, base[1], base[2] - rz * bw], [mid[0] - rx * bw * 0.7, mid[1], mid[2] - rz * bw * 0.7], tip, col);
-        m.tri([base[0] + rx * bw, base[1], base[2] + rz * bw], tip, [mid[0] + rx * bw * 0.7, mid[1], mid[2] + rz * bw * 0.7], shade(col, 0.92));
-    }
-}
-
-/// Lush flowering cottage shrub (climbing/bush roses, blue Ceanothus, hydrangea, calla lilies)
-/// using grounded overlapping volumetric foliage mounds + nestled floret beads (zero floating cards).
-fn emit_flowering_shrub(b: &mut Builder, base: V3, radius: f64, height: f64, flower_hex: u32, seed: usize) {
-    let leaf_dark = srgb_hex(0x234720);
-    let leaf_mid = srgb_hex(0x325e28);
-    let bloom = srgb_hex(flower_hex);
-    // Grounded multi-lobe organic shrub mass seated firmly into soil (base[1] - 0.18)
-    let core_c = [base[0], base[1] + height * 0.42, base[2]];
-    emit_foliage_lobe(&mut b.foliage, core_c, radius * 0.85, height * 0.56, radius * 0.80, hash_u(seed as i64, 1, 83) * TAU, leaf_dark, seed);
-    for k in 0..3 {
-        let a = TAU * (k as f64 / 3.0) + hash_u(seed as i64, k as i64, 89);
-        let ox = a.cos() * radius * 0.42;
-        let oz = a.sin() * radius * 0.42;
-        let lc = [base[0] + ox, base[1] + height * (0.34 + 0.18 * hash_u(seed as i64, k as i64, 97)), base[2] + oz];
-        let lr = radius * (0.50 + 0.16 * hash_u(seed as i64, k as i64, 101));
-        let lh = height * (0.40 + 0.16 * hash_u(seed as i64, k as i64, 103));
-        emit_foliage_lobe(&mut b.foliage, lc, lr, lh, lr * 0.92, a, leaf_mid, seed + k * 13 + 5);
-        // Nestled rounded blossom clusters seated right on the sunlit upper lobe surface
-        for bi in 0..2 {
-            let ba = a + (bi as f64 - 0.5) * 1.1;
-            let bp = [lc[0] + ba.cos() * lr * 0.58, lc[1] + lh * 0.68, lc[2] + ba.sin() * lr * 0.58];
-            let br = 0.055 + 0.025 * hash_u(seed as i64 + k as i64, bi as i64, 131);
-            emit_bloom_cluster(&mut b.blossoms, bp, br, shade(bloom, 0.90 + 0.18 * hash_u(seed as i64, k as i64 + bi as i64, 137)));
-        }
-    }
-}
-
-/// Iconic Filbert Steps Angel's Trumpet (`Brugmansia`) small tree with anchored leafy
-/// crown lobes on every branch tip and delicately sculpted 10-sided hanging trumpet bells.
-fn emit_angels_trumpet(b: &mut Builder, base: V3, height: f64, lean_dir: [f64; 2], trumpet_hex: u32, seed: usize) {
-    let bark = srgb_hex(0x5b4d3e);
-    let leaf_c = srgb_hex(0x345e27);
-    let bell_c = srgb_hex(trumpet_hex);
-    let fork = [base[0] + lean_dir[0] * 0.45, base[1] + height * 0.54, base[2] + lean_dir[1] * 0.45];
-    cylinder_seg(&mut b.trunks, [base[0], base[1] - 0.6, base[2]], fork, 0.080, 0.052, 7, bark);
-    for bi in 0..5 {
-        let a = TAU * (bi as f64 / 5.0) + hash_u(seed as i64, bi as i64, 149);
-        let tip = [
-            fork[0] + lean_dir[0] * 0.62 + a.cos() * 0.88,
-            base[1] + height * (0.84 + 0.15 * hash_u(seed as i64, bi as i64, 151)),
-            fork[2] + lean_dir[1] * 0.62 + a.sin() * 0.88,
-        ];
-        cylinder_seg(&mut b.trunks, fork, tip, 0.044, 0.020, 6, shade(bark, 1.04));
-        // Anchored volumetric leafy clusters directly on mid-branch and branch tip (zero disconnected triangles)
-        let mid_b = lerp3(fork, tip, 0.62);
-        emit_foliage_lobe(&mut b.foliage, [mid_b[0], mid_b[1] + 0.12, mid_b[2]], 0.36, 0.22, 0.32, a, shade(leaf_c, 0.92), seed + bi * 11);
-        emit_foliage_lobe(&mut b.foliage, [tip[0], tip[1] + 0.10, tip[2]], 0.42, 0.25, 0.38, a + 0.5, leaf_c, seed + bi * 11 + 3);
-        // Smooth 10-sided pendant flared trumpet blossoms hanging directly below the leafy canopy
-        for ti in 0..2 {
-            let tp = lerp3(mid_b, tip, 0.35 + 0.50 * ti as f64);
-            let tx = tp[0] + (hash_u(seed as i64 + bi as i64, ti as i64, 163) - 0.5) * 0.20;
-            let tz = tp[2] + (hash_u(seed as i64 + bi as i64, ti as i64, 167) - 0.5) * 0.20;
-            let ty = tp[1] - 0.02;
-            let bell_prof = [
-                [0.064, ty - 0.18],
-                [0.042, ty - 0.14],
-                [0.024, ty - 0.08],
-                [0.014, ty - 0.02],
-                [0.006, ty],
-            ];
-            b.blossoms.lathe(tx, tz, &bell_prof, 10, shade(bell_c, 0.92 + 0.12 * ti as f64), None, None);
-        }
-    }
-}
-
-/// Multi-branching overhanging Telegraph Hill garden tree (gnarled coastal oak,
-/// flowering pink camellia, purple Tibouchina, or slender cypress) with sculpted
-/// volumetric multi-lobe crowns anchored directly onto every branch (zero floating triangles).
-fn emit_garden_tree(
-    b: &mut Builder,
-    base: V3,
-    height: f64,
-    crown_r: f64,
-    lean_dir: [f64; 2],
-    leaf_hex: u32,
-    blossom_hex: Option<u32>,
-    cypress: bool,
-    seed: usize,
-) {
-    let bark = srgb_hex(0x4b3f33);
-    let leaf_c = srgb_hex(leaf_hex);
-
-    if cypress {
-        // Tall slender Italian/Monterey cypress spire built from seamlessly stacked sculpted lobes
-        cylinder_seg(&mut b.trunks, [base[0], base[1] - 0.9, base[2]], [base[0], base[1] + height * 0.85, base[2]], 0.17, 0.045, 7, bark);
-        let tiers = 9usize;
-        for ti in 0..tiers {
-            let f = ti as f64 / (tiers - 1) as f64;
-            let ty = base[1] + height * (0.22 + 0.72 * f);
-            let tr = crown_r * (1.0 - f * 0.72) * (0.68 + 0.32 * (f * PI).sin());
-            let ry = height * 0.14 * (1.0 - 0.35 * f);
-            emit_foliage_lobe(&mut b.foliage, [base[0], ty, base[2]], tr, ry, tr * 0.94, ti as f64 * 0.85, shade(leaf_c, 0.82 + 0.24 * f), seed + ti * 7);
-        }
-        return;
-    }
-
-    // Gnarled curved main trunk leaning gently over the Filbert Steps
-    let trunk_mid = [base[0] + lean_dir[0] * 0.45, base[1] + height * 0.32, base[2] + lean_dir[1] * 0.45];
-    let trunk_fork = [base[0] + lean_dir[0] * 1.10, base[1] + height * 0.56, base[2] + lean_dir[1] * 1.10];
-    let r_base = (height * 0.030).clamp(0.13, 0.25);
-    cylinder_seg(&mut b.trunks, [base[0], base[1] - 1.1, base[2]], trunk_mid, r_base, r_base * 0.80, 8, bark);
-    cylinder_seg(&mut b.trunks, trunk_mid, trunk_fork, r_base * 0.80, r_base * 0.58, 8, shade(bark, 1.04));
-
-    // Central upper crown mass anchoring the canopy core over the main fork
-    emit_foliage_lobe(
-        &mut b.foliage,
-        [trunk_fork[0] + lean_dir[0] * 0.35, base[1] + height * 0.80, trunk_fork[2] + lean_dir[1] * 0.35],
-        crown_r * 0.56,
-        height * 0.20,
-        crown_r * 0.52,
-        hash_u(seed as i64, 3, 173) * TAU,
-        shade(leaf_c, 0.95),
-        seed + 99,
-    );
-
-    // 5 spreading primary boughs, each capped by overlapping rounded foliage lobes directly on the branch
-    let n_boughs = 5;
-    for bi in 0..n_boughs {
-        let ang = TAU * (bi as f64 / n_boughs as f64) + hash_u(seed as i64, bi as i64, 173) * 0.55;
-        let reach = crown_r * (0.62 + 0.28 * hash_u(seed as i64, bi as i64, 179));
-        let top_y = base[1] + height * (0.74 + 0.22 * hash_u(seed as i64, bi as i64, 181));
-        let b_mid = [
-            trunk_fork[0] + ang.cos() * reach * 0.54 + lean_dir[0] * 0.42,
-            0.5 * (trunk_fork[1] + top_y) + 0.18,
-            trunk_fork[2] + ang.sin() * reach * 0.54 + lean_dir[1] * 0.42,
-        ];
-        let b_end = [
-            trunk_fork[0] + ang.cos() * reach + lean_dir[0] * 0.72,
-            top_y,
-            trunk_fork[2] + ang.sin() * reach + lean_dir[1] * 0.72,
-        ];
-        cylinder_seg(&mut b.trunks, trunk_fork, b_mid, r_base * 0.46, r_base * 0.28, 6, bark);
-        cylinder_seg(&mut b.trunks, b_mid, b_end, r_base * 0.28, r_base * 0.14, 5, shade(bark, 1.06));
-
-        let mid_r = crown_r * (0.36 + 0.08 * hash_u(seed as i64, bi as i64, 191));
-        let end_r = crown_r * (0.44 + 0.12 * hash_u(seed as i64, bi as i64, 193));
-        let tone = 0.88 + 0.22 * hash_u(seed as i64, bi as i64, 197);
-        emit_foliage_lobe(&mut b.foliage, [b_mid[0], b_mid[1] + mid_r * 0.28, b_mid[2]], mid_r, mid_r * 0.62, mid_r * 0.90, ang, shade(leaf_c, tone * 0.90), seed + bi * 17 + 1);
-        emit_foliage_lobe(&mut b.foliage, [b_end[0], b_end[1] + end_r * 0.22, b_end[2]], end_r, end_r * 0.64, end_r * 0.92, ang + 0.7, shade(leaf_c, tone), seed + bi * 17 + 5);
-
-        // Nestled camellia / purple Tibouchina blossom clusters embedded directly onto the outer lobe surface
-        if let Some(b_hex) = blossom_hex {
-            let bc = srgb_hex(b_hex);
-            for si in 0..3 {
-                let ba = ang + (si as f64 - 1.0) * 1.1;
-                let bp = [
-                    b_end[0] + ba.cos() * end_r * 0.76,
-                    b_end[1] + end_r * (0.22 + 0.26 * (si % 2) as f64),
-                    b_end[2] + ba.sin() * end_r * 0.76,
-                ];
-                emit_bloom_cluster(&mut b.blossoms, bp, 0.085, shade(bc, 0.92 + 0.16 * (si as f64 / 2.0)));
-            }
-        }
-    }
-}
-
-/// Populate dense, multi-layered Telegraph Hill cottage gardens across the entire
-/// Filbert Steps corridor (Lower bluff, Napier Lane, Grace Marchant Garden,
-/// Darrell Place, Montgomery overlook, and Filbert Steps Garden).
-fn build_garden_flora(b: &mut Builder, ground: &dyn Fn(f64, f64) -> f64) {
-    // 1. Rich dark garden soil mulch terraces inside Grace Marchant Garden & Filbert Steps Garden
+/// Rich dark garden soil & bark-mulch terraces inside Grace Marchant Garden &
+/// Filbert Steps Garden beneath the instanced ferns, shrubs, and trees.
+fn build_garden_soil_beds(b: &mut Builder, ground: &dyn Fn(f64, f64) -> f64) {
     for &(cx, cz, rx, rz, yaw) in &[
         (1355.0_f64, -2657.8_f64, 12.0_f64, 4.0_f64, 0.14_f64),
         (1341.0, -2655.6, 8.5, 4.5, 0.14),
@@ -3032,86 +2766,217 @@ fn build_garden_flora(b: &mut Builder, ground: &dyn Fn(f64, f64) -> f64) {
             }
         }
     }
+}
 
-    // 2. Hero overhanging garden trees (casting dappled sunlight across wooden & concrete steps!)
-    let trees: &[([f64; 2], f64, f64, [f64; 2], u32, Option<u32>, bool)] = &[
-        // Lower bluff palms/trees framing Sansome cliff steps
-        ([1401.0, -2662.2], 7.4, 2.8, [-0.3, -0.7], 0x2f5a27, None, false),
-        ([1388.5, -2663.0], 7.8, 2.9, [0.1, -0.8], 0x35642a, Some(0xd86b72), false), // flowering pink camellia
-        ([1383.5, -2670.2], 9.2, 1.2, [0.0, 0.0], 0x244622, None, true),             // slender cypress
-        // Napier Lane & lower wooden steps canopy (purple Tibouchina + pink camellia + green coastal oak!)
-        ([1375.6, -2668.2], 7.2, 2.9, [-0.1, 0.85], 0x315f29, Some(0x7c48b8), false), // purple Tibouchina (photo 01)
-        ([1371.8, -2660.8], 7.6, 3.0, [0.1, -0.85], 0x2e5826, Some(0xdc6e78), false), // flowering camellia (photo 06)
-        ([1361.8, -2666.8], 8.2, 3.2, [-0.1, 0.85], 0x2b5324, None, false),
-        ([1356.5, -2659.2], 7.4, 2.8, [0.0, -0.85], 0x38662c, Some(0xe68488), false),
-        ([1349.5, -2665.2], 8.4, 3.1, [0.1, 0.80], 0x2a5223, None, false),
-        // Grace Marchant Garden & Darrell Place towering canopy (photo ref 06, 07, 10)
-        ([1339.2, -2655.6], 8.8, 3.4, [-0.2, -0.65], 0x336028, None, false),
-        ([1330.6, -2655.8], 7.8, 3.0, [0.65, 0.15], 0x2d5925, Some(0xd46a74), false),
-        ([1337.2, -2647.5], 9.6, 1.3, [0.0, 0.0], 0x234420, None, true),             // tall cypress framing Bay view
-        ([1323.5, -2652.8], 8.2, 3.1, [0.0, 0.80], 0x36652c, None, false),
-        ([1319.8, -2644.2], 8.6, 3.2, [0.1, -0.75], 0x325e29, None, false),          // Montgomery overlook canopy
-        // Upper Filbert Steps Garden overhanging trees toward Telegraph Hill Blvd / Coit Tower
-        ([1276.8, -2642.2], 8.0, 3.0, [0.0, -0.85], 0x2c5625, None, false),
-        ([1269.5, -2650.2], 7.8, 2.9, [0.0, 0.85], 0x34622a, Some(0x8054b8), false),
-        ([1257.2, -2640.2], 8.4, 3.2, [0.0, -0.85], 0x295023, None, false),
-        ([1249.5, -2648.6], 8.2, 3.0, [0.0, 0.85], 0x315e28, None, false),
-        ([1236.5, -2639.0], 8.5, 3.2, [0.2, 0.75], 0x2d5826, None, false),
-        ([1220.0, -2632.0], 8.8, 3.3, [0.1, -0.70], 0x2a5224, None, false),
+/// Real Earth Online tree species pipeline routed for each Telegraph Hill garden tree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FilbertTreeKind {
+    /// Arbor 2 hero `SouthernMagnolia` (glossy dark evergreen broadleaf).
+    SouthernMagnolia,
+    /// Arbor 2 hero `NzChristmasTree` (classic SF spreading coastal crimson-flowering canopy).
+    NzChristmasTree,
+    /// Arbor 2 hero `BrisbaneBox` (lush rounded hillside shade canopy).
+    BrisbaneBox,
+    /// Arbor 2 hero `IndianLaurelFig` (dense overhanging shade tree).
+    IndianLaurelFig,
+    /// Arbor 2 hero `WaterGum` (graceful multi-stem coastal garden tree).
+    WaterGum,
+    /// Curated 512px alpha-cutout PBR `PARK_BLOSSOM_TREE` (airy spring pink/lavender cherry plum).
+    BlossomPlum,
+    /// ez-tree coastal `monterey-cypress` (`Kind::Tree(0)`).
+    MontereyCypress,
+    /// ez-tree `garden-tree-broadleaf` (`V_GARDEN_TREE + 0`, cottage fruit/ornamental tree).
+    GardenBroadleaf,
+    /// ez-tree `garden-tree-evergreen` (`V_GARDEN_TREE + 1`, dense cottage citrus/loquat).
+    GardenEvergreen,
+}
+
+/// Surveyed hillside tree placement (scaled world metres) for `eo-app` real-tree pipelines.
+#[derive(Clone, Copy, Debug)]
+pub struct TreePlacement {
+    pub pos: [f64; 3],
+    pub yaw: f64,
+    pub height_m: f64,
+    pub crown_r_m: f64,
+    pub kind: FilbertTreeKind,
+    pub seed: u32,
+}
+
+/// Real Earth Online shrub / architectural flax species pipeline routed for border plantings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FilbertShrubKind {
+    /// Curated 512px alpha-cutout PBR `PARK_SHRUB_HEDGE` (glossy emerald + scarlet-blooming *Metrosideros*).
+    ParkHedgeFlowering,
+    /// Curated 512px alpha-cutout PBR `PARK_FLAX_AGAVE` (arching NZ flax / agave sword-blade drifts).
+    ParkFlaxAgave,
+    /// ez-tree `garden-pittosporum` (`V_GARDEN + 0`, lush 3 m screening garden shrub).
+    GardenPittosporum,
+    /// ez-tree `garden-boxwood` (`V_GARDEN + 1`, dense glossy rounded garden shrub).
+    GardenBoxwood,
+    /// ez-tree `garden-rosemary` (`V_GARDEN + 2`, grey-green Mediterranean hillside shrub).
+    GardenRosemary,
+}
+
+/// Surveyed hillside shrub / flax placement (scaled world metres) with slope gradient.
+#[derive(Clone, Copy, Debug)]
+pub struct ShrubPlacement {
+    pub pos: [f64; 3],
+    pub yaw: f64,
+    pub scale: [f32; 3],
+    pub kind: FilbertShrubKind,
+    pub tint: [f32; 3],
+    pub grad: [f32; 2],
+    pub seed: u32,
+}
+
+/// Surveyed `eo-props::ground_plants` placement (climbing ivy, perennials, succulents, litter, moss).
+#[derive(Clone, Copy, Debug)]
+pub struct GroundPlantPlacement {
+    pub pos: [f64; 3],
+    pub yaw: f32,
+    pub scale: [f32; 3],
+    pub species_id: &'static str,
+    pub tint: [f32; 3],
+    pub grad: [f32; 2],
+    pub is_ivy: bool,
+    pub seed: u32,
+}
+
+/// Committed Blender Cycles-baked hero `.glb` models (`public/assets/park-heroes/`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FilbertHeroKind {
+    /// `public/assets/park-heroes/highland_fern_cluster-v1.glb` (12,952 tris, Cycles-baked PBR).
+    HighlandFern,
+    /// `public/assets/park-heroes/orchid_terracotta_hero-v1.glb` (12,780 tris, Cycles-baked PBR).
+    TerracottaOrchid,
+}
+
+/// Surveyed placement for committed `public/assets/park-heroes/*.glb` botanical heroes.
+#[derive(Clone, Copy, Debug)]
+pub struct HeroBotanicalPlacement {
+    pub pos: [f64; 3],
+    pub yaw: f64,
+    pub scale: [f64; 3],
+    pub kind: FilbertHeroKind,
+}
+
+/// Fast O(1) tile / fine-cell bounding-box check (scaled world metres).
+/// Always returns `false` when `--no-filbert-steps` is set.
+pub fn tile_intersects(x0: f64, z0: f64, x1: f64, z1: f64) -> bool {
+    if !enabled() {
+        return false;
+    }
+    let s = eo_data::groundscale::scale().max(1e-6);
+    let min_x = 1200.0 * s;
+    let max_x = 1424.0 * s;
+    let min_z = -2724.0 * s;
+    let max_z = -2618.0 * s;
+    x1 >= min_x && x0 <= max_x && z1 >= min_z && z0 <= max_z
+}
+
+fn terrain_grad(ground: &dyn Fn(f64, f64) -> f64, x: f64, z: f64) -> [f32; 2] {
+    let d = 0.5;
+    let gx = ((ground(x + d, z) - ground(x - d, z)) / (2.0 * d)).clamp(-1.2, 1.2) as f32;
+    let gz = ((ground(x, z + d) - ground(x, z - d)) / (2.0 * d)).clamp(-1.2, 1.2) as f32;
+    [gx, gz]
+}
+
+fn trim_polyline_start(pts: &[[f64; 2]], trim_m: f64) -> Vec<[f64; 2]> {
+    let mut out: Vec<[f64; 2]> = pts.iter().map(|&p| plan(p)).collect();
+    if out.len() >= 2 {
+        let l = dist2(out[0], out[1]);
+        if l > trim_m + 0.5 {
+            let t = trim_m / l;
+            out[0] = lerp2(out[0], out[1], t);
+        }
+    }
+    out
+}
+
+/// Surveyed real-asset trees framing the Filbert Street Steps & Telegraph Hill gardens.
+/// Every trunk strictly clears existing buildings, cottages, and all stair/boardwalk runs.
+pub fn tree_placements(ground: &dyn Fn(f64, f64) -> f64) -> Vec<TreePlacement> {
+    if !enabled() {
+        return Vec::new();
+    }
+    use FilbertTreeKind::*;
+    let specs: &[([f64; 2], f64, f64, FilbertTreeKind)] = &[
+        // Lower Sansome bluff framing concrete cliff piers (flb_04)
+        ([1401.0, -2661.8], 7.4, 2.8, WaterGum),
+        ([1394.5, -2671.5], 7.2, 2.7, SouthernMagnolia),
+        ([1394.0, -2661.5], 7.6, 2.9, BrisbaneBox),
+        ([1388.5, -2661.8], 8.2, 3.0, NzChristmasTree),
+        ([1383.5, -2670.8], 10.5, 2.2, MontereyCypress),
+        // Napier Lane & lower wooden Filbert Steps canopy (flb_01)
+        ([1376.8, -2669.2], 7.6, 3.0, SouthernMagnolia),
+        ([1370.8, -2659.2], 6.4, 2.8, BlossomPlum),
+        ([1369.5, -2668.8], 5.2, 2.2, GardenEvergreen),
+        ([1360.5, -2657.8], 5.6, 2.3, GardenBroadleaf),
+        ([1358.4, -2666.5], 8.2, 3.2, BrisbaneBox),
+        ([1354.5, -2654.2], 6.8, 3.0, BlossomPlum),
+        ([1347.8, -2665.5], 8.4, 3.1, NzChristmasTree),
+        ([1345.5, -2652.8], 5.4, 2.2, GardenEvergreen),
+        // Grace Marchant Garden, Darrell Place & Montgomery overlook canopy (flb_02)
+        ([1338.8, -2652.2], 9.0, 3.4, IndianLaurelFig),
+        ([1338.8, -2664.6], 7.4, 2.9, SouthernMagnolia),
+        ([1336.5, -2651.2], 11.2, 2.4, MontereyCypress),
+        ([1329.0, -2663.5], 6.0, 2.4, GardenBroadleaf),
+        ([1320.5, -2654.5], 8.2, 3.1, BrisbaneBox),
+        ([1318.0, -2657.8], 8.8, 3.3, NzChristmasTree),
+        // Upper 72-step concrete Filbert Steps Garden toward Telegraph Hill Blvd / Coit Tower (flb_05)
+        ([1276.8, -2641.8], 8.0, 3.0, SouthernMagnolia),
+        ([1272.2, -2651.5], 5.4, 2.2, GardenEvergreen),
+        ([1267.5, -2652.0], 7.8, 3.0, BlossomPlum),
+        ([1263.5, -2640.2], 8.2, 3.0, WaterGum),
+        ([1256.5, -2651.0], 8.6, 3.2, IndianLaurelFig),
+        ([1249.5, -2649.4], 8.4, 3.1, BrisbaneBox),
+        ([1236.5, -2639.5], 9.2, 3.3, NzChristmasTree),
+        ([1220.0, -2632.0], 10.6, 2.4, MontereyCypress),
     ];
-    for (i, &(raw_p, h, r, lean, lhex, bhex, cyp)) in trees.iter().enumerate() {
-        if inside_existing_building_raw(raw_p[0], raw_p[1], 0.4)
-            || inside_filbert_cottage_raw(raw_p[0], raw_p[1], 0.4)
-            || on_stair_walkway_raw(raw_p[0], raw_p[1], 1.35)
+
+    let mut out = Vec::with_capacity(specs.len());
+    for (i, &(raw_p, height_m, crown_r_m, kind)) in specs.iter().enumerate() {
+        if inside_existing_building_raw(raw_p[0], raw_p[1], 0.55)
+            || inside_filbert_cottage_raw(raw_p[0], raw_p[1], 0.55)
+            || on_stair_walkway_raw(raw_p[0], raw_p[1], 1.50)
         {
             continue;
         }
         let p = plan(raw_p);
-        emit_garden_tree(b, [p[0], ground(p[0], p[1]), p[1]], h, r, lean, lhex, bhex, cyp, i + 10);
+        let gy = ground(p[0], p[1]);
+        let yaw = hash_u(i as i64 + 17, 3, 211) * TAU;
+        let seed = ((i as u32 + 11).wrapping_mul(0x9e37_79b9)) ^ 0x51a7_3c1d;
+        out.push(TreePlacement {
+            pos: [p[0], gy - 0.14, p[1]],
+            yaw,
+            height_m,
+            crown_r_m,
+            kind,
+            seed,
+        });
     }
+    out
+}
 
-    // 3. Signature Angel's Trumpet (`Brugmansia`) trees hanging golden-yellow, white & coral bells over the steps!
-    let trumpets: &[([f64; 2], [f64; 2], u32)] = &[
-        ([1370.8, -2667.8], [0.0, 0.65], 0xf0ead6),  // white hanging Brugmansia framing Napier Lane corner (clear of climb view)
-        ([1363.2, -2660.6], [0.0, -0.65], 0xebd05a), // golden-yellow Angel's Trumpet
-        ([1346.4, -2661.8], [0.0, 0.65], 0xe68d80),  // coral-pink Angel's Trumpet
-        ([1331.4, -2653.4], [0.65, 0.0], 0xecd262),  // yellow Angel's Trumpet at Grace Marchant dogleg
-        ([1272.2, -2648.4], [0.0, 0.65], 0xf0ead6),  // white Brugmansia flanking upper concrete stairs
-    ];
-    for (i, &(raw_p, lean, hex)) in trumpets.iter().enumerate() {
-        if inside_existing_building_raw(raw_p[0], raw_p[1], 0.2)
-            || inside_filbert_cottage_raw(raw_p[0], raw_p[1], 0.25)
-            || on_stair_walkway_raw(raw_p[0], raw_p[1], 1.15)
-        {
-            continue;
-        }
-        let p = plan(raw_p);
-        emit_angels_trumpet(b, [p[0], ground(p[0], p[1]), p[1]], 3.2, lean, hex, i + 300);
+/// Surveyed real-asset shrubs & architectural NZ flax/agave drifts lining Filbert Steps.
+pub fn shrub_placements(ground: &dyn Fn(f64, f64) -> f64) -> Vec<ShrubPlacement> {
+    if !enabled() {
+        return Vec::new();
     }
-
-    // 4. Deterministic dense corridor-border garden planting along EVERY stair & lane segment:
-    //    sword ferns, tree ferns, flowering roses, blue Ceanothus, white calla lilies, and sculptural agaves!
+    use FilbertShrubKind::*;
     let all_runs: &[(&[[f64; 2]], f64)] = &[
-        (LOWER_CONCRETE_PTS, 2.4),
-        (WOODEN_MAIN_LOWER, 2.3),
-        (WOODEN_GARDEN_DOGLEG, 2.4),
-        (WOODEN_MAIN_UPPER, 2.3),
-        (NAPIER_LANE_PTS, 1.9),
-        (DARRELL_PLACE_PTS, 2.0),
-        (UPPER_CONCRETE_72_PTS, 2.4),
-        (UPPER_GARDEN_WALK_PTS, 2.2),
+        (LOWER_CONCRETE_PTS, 2.45),
+        (WOODEN_MAIN_LOWER, 2.35),
+        (WOODEN_GARDEN_DOGLEG, 2.45),
+        (WOODEN_MAIN_UPPER, 2.35),
+        (NAPIER_LANE_PTS, 1.95),
+        (DARRELL_PLACE_PTS, 2.05),
+        (UPPER_CONCRETE_72_PTS, 2.45),
+        (UPPER_GARDEN_WALK_PTS, 2.25),
     ];
 
-    let flower_palette: [u32; 6] = [
-        0xe05570, // vivid coral-pink climbing rose (photo 05)
-        0xf0d66d, // Banksia pale yellow rose (photo 02 & 05)
-        0x5a52b8, // California lilac / blue Ceanothus (photo 02)
-        0xf0ede6, // crisp white Calla lily (photo 01 & 02)
-        0xc43850, // crimson rose (photo 01)
-        0xd888a4, // blush-peach garden rose (photo 01)
-    ];
-
-    let mut plant_id = 500usize;
+    let mut out = Vec::new();
+    let mut plant_id = 600usize;
     for &(run, base_off) in all_runs {
         for seg in run.windows(2) {
             let len = dist2(seg[0], seg[1]);
@@ -3120,42 +2985,383 @@ fn build_garden_flora(b: &mut Builder, ground: &dyn Fn(f64, f64) -> f64) {
             }
             let dir = [(seg[1][0] - seg[0][0]) / len, (seg[1][1] - seg[0][1]) / len];
             let right = [-dir[1], dir[0]];
-            let n_steps = (len / 2.35).ceil().max(1.0) as usize;
+            let n_steps = (len / 2.85).ceil().max(1.0) as usize;
             for k in 0..n_steps {
                 let t = (k as f64 + 0.5) / n_steps as f64;
                 let base_c = lerp2(seg[0], seg[1], t);
                 for &side in &[-1.0_f64, 1.0] {
                     plant_id += 1;
-                    let off = base_off + 1.8 * hash_u(plant_id as i64, 1, 223);
+                    let off = base_off + 1.95 * hash_u(plant_id as i64, 1, 223);
                     let raw_p = [base_c[0] + right[0] * off * side, base_c[1] + right[1] * off * side];
-                    if inside_existing_building_raw(raw_p[0], raw_p[1], 0.35)
-                        || inside_filbert_cottage_raw(raw_p[0], raw_p[1], 0.35)
-                        || on_stair_walkway_raw(raw_p[0], raw_p[1], 1.25)
+                    if inside_existing_building_raw(raw_p[0], raw_p[1], 0.55)
+                        || inside_filbert_cottage_raw(raw_p[0], raw_p[1], 0.55)
+                        || on_stair_walkway_raw(raw_p[0], raw_p[1], 1.35)
                     {
                         continue;
                     }
                     let wp = plan(raw_p);
                     let gy = ground(wp[0], wp[1]);
-                    let kind = hash_u(plant_id as i64, 7, 227);
-                    if kind < 0.32 {
-                        let rad = 0.72 + 0.48 * hash_u(plant_id as i64, 9, 229);
-                        emit_fern_rosette(&mut b.foliage, [wp[0], gy + 0.04, wp[1]], rad, 8, plant_id);
-                    } else if kind < 0.44 {
-                        let th = 1.15 + 0.95 * hash_u(plant_id as i64, 11, 233);
-                        emit_tree_fern(b, [wp[0], gy, wp[1]], th, 1.35, plant_id);
-                    } else if kind < 0.84 {
-                        let r = 0.85 + 0.55 * hash_u(plant_id as i64, 13, 239);
-                        let h = 1.05 + 0.85 * hash_u(plant_id as i64, 15, 241);
-                        let fhex = flower_palette[plant_id % flower_palette.len()];
-                        emit_flowering_shrub(b, [wp[0], gy, wp[1]], r, h, fhex, plant_id);
+                    let grad = terrain_grad(ground, wp[0], wp[1]);
+                    let yaw = hash_u(plant_id as i64, 3, 227) * TAU;
+                    let u_kind = hash_u(plant_id as i64, 7, 229);
+                    let u_sz = hash_u(plant_id as i64, 9, 233) as f32;
+                    let u_v = (0.86 + 0.28 * hash_u(plant_id as i64, 11, 239)) as f32;
+                    let u_w = (hash_u(plant_id as i64, 13, 241) - 0.5) as f32 * 0.14;
+                    let tint = [
+                        (u_v * (1.0 + u_w)).clamp(0.76, 1.18),
+                        u_v.clamp(0.78, 1.16),
+                        (u_v * (1.0 - u_w)).clamp(0.76, 1.18),
+                    ];
+                    let (kind, scale, sink) = if u_kind < 0.28 {
+                        // Curated Metrosideros / Pittosporum emerald + crimson flowering shrub (1.5 m native)
+                        let s = 0.62 + 0.34 * u_sz;
+                        (ParkHedgeFlowering, [s, s * (0.90 + 0.18 * u_sz), s], 0.08)
+                    } else if u_kind < 0.44 {
+                        // Curated architectural NZ Flax / Agave sweeping sword-blade drift (1.75 m native)
+                        let s = 0.54 + 0.28 * u_sz;
+                        (ParkFlaxAgave, [s, s * 0.92, s], 0.06)
+                    } else if u_kind < 0.66 {
+                        // ez-tree Pittosporum lush screening shrub (3.0 m native)
+                        let s = 0.52 + 0.30 * u_sz;
+                        (GardenPittosporum, [s, s, s * 0.95], 0.14)
+                    } else if u_kind < 0.84 {
+                        // ez-tree glossy dark rounded Boxwood (1.3 m native)
+                        let s = 0.72 + 0.40 * u_sz;
+                        (GardenBoxwood, [s, s * 0.94, s], 0.12)
                     } else {
-                        let r = 0.65 + 0.42 * hash_u(plant_id as i64, 17, 251);
-                        emit_agave_rosette(&mut b.foliage, [wp[0], gy + 0.02, wp[1]], r, plant_id);
-                    }
+                        // ez-tree Mediterranean Rosemary / Lavender shrub (0.9 m native)
+                        let s = 0.88 + 0.42 * u_sz;
+                        (GardenRosemary, [s, s * 0.95, s], 0.10)
+                    };
+                    let seed = (plant_id as u32).wrapping_mul(0x9e37_79b9) ^ 0x464c_4253;
+                    out.push(ShrubPlacement {
+                        pos: [wp[0], gy - sink, wp[1]],
+                        yaw,
+                        scale,
+                        kind,
+                        tint,
+                        grad,
+                        seed,
+                    });
                 }
             }
         }
     }
+    out
+}
+
+/// Surveyed `eo-props::ground_plants` placements: climbing English ivy on Darrell crib walls,
+/// stone garden retaining walls, and upper concrete cheek walls; blooming SF perennials
+/// (agapanthus, red valerian, salvia, lavender, ceanothus, aeonium, sweet alyssum, rosemary);
+/// and natural fallen dry leaf litter & moss cushions along shaded borders.
+pub fn ground_plant_placements(ground: &dyn Fn(f64, f64) -> f64) -> Vec<GroundPlantPlacement> {
+    if !enabled() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut pid = 1200usize;
+
+    // 1. Real climbing English ivy ("ivy", Form::Vine) on Darrell Place timber crib wall
+    if let Ok(std) = StairStandards::load() {
+        let dar = trim_polyline_start(DARRELL_PLACE_PTS, 1.15);
+        let dar_w = std.alley_width_min * 0.94;
+        for seg in dar.windows(2) {
+            let len = dist2(seg[0], seg[1]);
+            if len < 0.6 {
+                continue;
+            }
+            let dir = [(seg[1][0] - seg[0][0]) / len, (seg[1][1] - seg[0][1]) / len];
+            let right = [-dir[1], dir[0]]; // faces east toward Darrell walk from west crib wall
+            let n_patches = (len / 2.6).ceil().max(1.0) as usize;
+            for k in 0..n_patches {
+                pid += 1;
+                let p = lerp2(seg[0], seg[1], (k as f64 + 0.5) / n_patches as f64);
+                let uw = -(dar_w * 0.5 + 0.04);
+                let wp = [p[0] + right[0] * uw, p[1] + right[1] * uw];
+                let gy = ground(wp[0], wp[1]);
+                let yaw = right[0].atan2(right[1]) as f32;
+                let sc = (0.85 + 0.35 * hash_u(pid as i64, 1, 307)) as f32;
+                out.push(GroundPlantPlacement {
+                    pos: [wp[0], gy + 0.10, wp[1]],
+                    yaw,
+                    scale: [sc, sc * 0.85, sc],
+                    species_id: "ivy",
+                    tint: [0.92, 1.0, 0.90],
+                    grad: [0.0, 0.0],
+                    is_ivy: true,
+                    seed: (pid as u32).wrapping_mul(0x9e37_79b9),
+                });
+            }
+        }
+    }
+
+    // 2. Real climbing English ivy along non-fenced dry-stack stone garden retaining walls
+    for (fi, &(raw_a, raw_b, with_fence)) in FENCE_SPECS.iter().enumerate() {
+        if with_fence {
+            continue;
+        }
+        let a = plan(raw_a);
+        let c = plan(raw_b);
+        let len = dist2(a, c);
+        if len < 0.8 {
+            continue;
+        }
+        let dir = [(c[0] - a[0]) / len, (c[1] - a[1]) / len];
+        let right = [-dir[1], dir[0]];
+        let n_patches = (len / 2.5).ceil().max(1.0) as usize;
+        for k in 0..n_patches {
+            pid += 1;
+            let p = lerp2(a, c, (k as f64 + 0.5) / n_patches as f64);
+            let wp = [p[0] + right[0] * 0.16, p[1] + right[1] * 0.16];
+            let gy = ground(wp[0], wp[1]);
+            let yaw = right[0].atan2(right[1]) as f32;
+            let sc = (0.80 + 0.35 * hash_u(pid as i64 + fi as i64, 3, 311)) as f32;
+            out.push(GroundPlantPlacement {
+                pos: [wp[0], gy - 0.04, wp[1]],
+                yaw,
+                scale: [sc, sc * 0.72, sc],
+                species_id: "ivy",
+                tint: [0.90, 0.98, 0.88],
+                grad: [0.0, 0.0],
+                is_ivy: true,
+                seed: (pid as u32).wrapping_mul(0x9e37_79b9),
+            });
+        }
+    }
+
+    // 3. Real climbing English ivy flanking the shaded north concrete cheek wall of upper Filbert Steps
+    for seg in UPPER_CONCRETE_72_PTS.windows(2).chain(UPPER_GARDEN_WALK_PTS.windows(2)) {
+        let a = plan(seg[0]);
+        let c = plan(seg[1]);
+        let len = dist2(a, c);
+        if len < 0.8 {
+            continue;
+        }
+        let dir = [(c[0] - a[0]) / len, (c[1] - a[1]) / len];
+        let right = [-dir[1], dir[0]];
+        let n_patches = (len / 3.2).ceil().max(1.0) as usize;
+        for k in 0..n_patches {
+            pid += 1;
+            let raw_m = lerp2(seg[0], seg[1], (k as f64 + 0.5) / n_patches as f64);
+            let raw_p = [raw_m[0] + right[0] * 1.48, raw_m[1] + right[1] * 1.48];
+            if inside_existing_building_raw(raw_p[0], raw_p[1], 0.25) {
+                continue;
+            }
+            let wp = plan(raw_p);
+            let gy = ground(wp[0], wp[1]);
+            // Face inward toward the concrete stairs (-right)
+            let yaw = (-right[0]).atan2(-right[1]) as f32;
+            let sc = (0.90 + 0.35 * hash_u(pid as i64, 5, 313)) as f32;
+            out.push(GroundPlantPlacement {
+                pos: [wp[0], gy + 0.08, wp[1]],
+                yaw,
+                scale: [sc, sc * 0.82, sc],
+                species_id: "ivy",
+                tint: [0.88, 0.96, 0.86],
+                grad: [0.0, 0.0],
+                is_ivy: true,
+                seed: (pid as u32).wrapping_mul(0x9e37_79b9),
+            });
+        }
+    }
+
+    // 4. Blooming Telegraph Hill cottage-garden perennials, succulents, moss & fallen leaf litter
+    //    bordering every stair run strictly outside handrails.
+    let species_cycle: [&str; 10] = [
+        "agapanthus",
+        "valerian",
+        "salvia",
+        "lavender",
+        "ceanothus",
+        "aeonium",
+        "alyssum",
+        "rosemary",
+        "litter",
+        "moss",
+    ];
+    let border_runs: &[(&[[f64; 2]], f64)] = &[
+        (LOWER_CONCRETE_PTS, 1.75),
+        (WOODEN_MAIN_LOWER, 1.60),
+        (WOODEN_GARDEN_DOGLEG, 1.70),
+        (WOODEN_MAIN_UPPER, 1.60),
+        (NAPIER_LANE_PTS, 1.45),
+        (DARRELL_PLACE_PTS, 1.50),
+        (UPPER_CONCRETE_72_PTS, 1.85),
+        (UPPER_GARDEN_WALK_PTS, 1.70),
+    ];
+
+    for &(run, base_off) in border_runs {
+        for seg in run.windows(2) {
+            let len = dist2(seg[0], seg[1]);
+            if len < 0.7 {
+                continue;
+            }
+            let dir = [(seg[1][0] - seg[0][0]) / len, (seg[1][1] - seg[0][1]) / len];
+            let right = [-dir[1], dir[0]];
+            let n_steps = (len / 1.55).ceil().max(1.0) as usize;
+            for k in 0..n_steps {
+                let t = (k as f64 + 0.5) / n_steps as f64;
+                let base_c = lerp2(seg[0], seg[1], t);
+                for &side in &[-1.0_f64, 1.0] {
+                    pid += 1;
+                    let off = base_off + 1.35 * hash_u(pid as i64, 2, 317);
+                    let raw_p = [base_c[0] + right[0] * off * side, base_c[1] + right[1] * off * side];
+                    if inside_existing_building_raw(raw_p[0], raw_p[1], 0.35)
+                        || inside_filbert_cottage_raw(raw_p[0], raw_p[1], 0.35)
+                        || on_stair_walkway_raw(raw_p[0], raw_p[1], 1.18)
+                    {
+                        continue;
+                    }
+                    let wp = plan(raw_p);
+                    let gy = ground(wp[0], wp[1]);
+                    let grad = terrain_grad(ground, wp[0], wp[1]);
+                    let species_id = species_cycle[pid % species_cycle.len()];
+                    let yaw = (hash_u(pid as i64, 5, 331) * TAU) as f32;
+                    let sc = (0.95 + 0.45 * hash_u(pid as i64, 7, 337)) as f32;
+                    let v = (0.88 + 0.24 * hash_u(pid as i64, 9, 347)) as f32;
+                    let sink = if species_id == "litter" || species_id == "moss" { 0.01 } else { 0.05 };
+                    out.push(GroundPlantPlacement {
+                        pos: [wp[0], gy - sink, wp[1]],
+                        yaw,
+                        scale: [sc, sc * (0.92 + 0.18 * hash_u(pid as i64, 11, 349) as f32), sc],
+                        species_id,
+                        tint: [v, v, v],
+                        grad,
+                        is_ivy: false,
+                        seed: (pid as u32).wrapping_mul(0x9e37_79b9),
+                    });
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Surveyed placements for committed Blender Cycles-baked botanical hero `.glb`s
+/// (`public/assets/park-heroes/highland_fern_cluster-v1.glb` and `orchid_terracotta_hero-v1.glb`).
+pub fn hero_botanical_placements(ground: &dyn Fn(f64, f64) -> f64) -> Vec<HeroBotanicalPlacement> {
+    if !enabled() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+
+    // 1. Lush Cycles-baked 3D highland/sword fern clusters flanking the steep bluff piers,
+    //    wooden Filbert Steps, Napier Lane, Grace Marchant Garden & upper concrete cheek walls.
+    let fern_raw: &[([f64; 2], f64)] = &[
+        // Lower concrete cliff bank (visible in flb_04 beneath tall concrete piers)
+        ([1402.0, -2664.2], 1.12),
+        ([1397.8, -2663.6], 1.04),
+        ([1394.0, -2669.4], 0.96),
+        ([1390.8, -2663.2], 1.15),
+        ([1386.6, -2669.2], 1.08),
+        // Lower wooden steps & Napier Lane corner (visible in flb_01)
+        ([1377.4, -2662.2], 0.94),
+        ([1375.8, -2667.4], 1.02),
+        ([1371.4, -2661.4], 0.98),
+        ([1369.6, -2667.2], 0.90),
+        ([1365.4, -2661.2], 1.06),
+        ([1364.2, -2666.6], 0.92),
+        ([1359.8, -2660.4], 1.10),
+        ([1358.2, -2666.0], 0.96),
+        // Grace Marchant Garden mid-climb & dogleg (visible in flb_02)
+        ([1353.4, -2659.6], 1.08),
+        ([1351.8, -2665.2], 0.94),
+        ([1346.8, -2658.6], 1.14),
+        ([1345.2, -2664.4], 1.00),
+        ([1339.6, -2657.8], 1.12),
+        ([1338.0, -2662.4], 0.98),
+        ([1331.8, -2654.8], 1.06),
+        ([1327.6, -2648.6], 1.02),
+        ([1323.0, -2653.8], 0.96),
+        // Upper 72-step concrete stairs & Filbert Steps Garden (visible in flb_05)
+        ([1278.4, -2643.2], 1.02),
+        ([1274.2, -2649.0], 0.95),
+        ([1266.8, -2642.0], 1.08),
+        ([1261.2, -2648.2], 0.98),
+        ([1252.4, -2640.8], 1.06),
+        ([1244.6, -2647.2], 0.96),
+    ];
+    for (i, &(raw_p, sc)) in fern_raw.iter().enumerate() {
+        if inside_existing_building_raw(raw_p[0], raw_p[1], 0.45)
+            || inside_filbert_cottage_raw(raw_p[0], raw_p[1], 0.45)
+            || on_stair_walkway_raw(raw_p[0], raw_p[1], 1.25)
+        {
+            continue;
+        }
+        let wp = plan(raw_p);
+        let gy = ground(wp[0], wp[1]);
+        let yaw = hash_u(i as i64 + 71, 3, 401) * TAU;
+        out.push(HeroBotanicalPlacement {
+            pos: [wp[0], gy - 0.08, wp[1]],
+            yaw,
+            scale: [sc, sc * (0.94 + 0.14 * hash_u(i as i64, 5, 409)), sc],
+            kind: FilbertHeroKind::HighlandFern,
+        });
+    }
+
+    // 2. Cycles-baked 3D terracotta potted orchids lined along the Napier Lane wooden boardwalk
+    //    outer edge (replacing primitive terracotta lathes) & flanking Grace Marchant brick bench.
+    if let Ok(std) = StairStandards::load() {
+        let nap = trim_polyline_start(NAPIER_LANE_PTS, 1.15);
+        let nap_w = std.alley_width_min * 0.92;
+        let mut nap_y: Vec<f64> = Vec::with_capacity(nap.len());
+        for &p in &nap {
+            let (_, hi) = ground_band(ground, p, [1.0, 0.0], nap_w * 0.55);
+            nap_y.push(hi + 0.42);
+        }
+        lift_nodes_for_convex_terrain(&nap, &mut nap_y, nap_w * 0.55, 0.36, ground);
+        let mut pot_idx = 0usize;
+        for i in 0..nap.len().saturating_sub(1) {
+            let a = nap[i];
+            let c = nap[i + 1];
+            let seg_l = dist2(a, c);
+            if seg_l < 0.8 {
+                continue;
+            }
+            let n_sub = (seg_l / 4.0).ceil().max(1.0) as usize;
+            let right = [-(c[1] - a[1]) / seg_l, (c[0] - a[0]) / seg_l];
+            for k in (0..n_sub).step_by(2) {
+                let t = (k as f64 + 0.45) / n_sub as f64;
+                let p = lerp2(a, c, t);
+                let py = nap_y[i] + (nap_y[i + 1] - nap_y[i]) * t;
+                let px = p[0] + right[0] * (nap_w * 0.5 - 0.18);
+                let pz = p[1] + right[1] * (nap_w * 0.5 - 0.18);
+                let yaw = hash_u(pot_idx as i64 + 13, 1, 419) * TAU;
+                let sc = 0.88 + 0.16 * hash_u(pot_idx as i64, 3, 421);
+                out.push(HeroBotanicalPlacement {
+                    pos: [px, py, pz],
+                    yaw,
+                    scale: [sc, sc, sc],
+                    kind: FilbertHeroKind::TerracottaOrchid,
+                });
+                pot_idx += 1;
+            }
+        }
+    }
+
+    // Two terracotta potted orchids seated flush on the Grace Marchant Garden brick bench pad
+    let bench_p = plan(BENCH_RAW);
+    let bench_yaw = 1.42_f64;
+    let (bc, bs) = (bench_yaw.cos(), bench_yaw.sin());
+    let mut g_b_hi = ground(bench_p[0], bench_p[1]);
+    for &lx in &[-1.15_f64, 0.0, 1.15] {
+        for &lz in &[-1.55_f64, 0.0, 1.55] {
+            g_b_hi = g_b_hi.max(ground(bench_p[0] + lx * bc - lz * bs, bench_p[1] + lx * bs + lz * bc));
+        }
+    }
+    let y_bench = g_b_hi + 0.20;
+    for &(lx, lz, yaw) in &[(-0.92_f64, -1.18_f64, 0.45_f64), (0.92, -1.18, 2.35)] {
+        let px = bench_p[0] + lx * bc - lz * bs;
+        let pz = bench_p[1] + lx * bs + lz * bc;
+        out.push(HeroBotanicalPlacement {
+            pos: [px, y_bench, pz],
+            yaw,
+            scale: [0.96, 0.96, 0.96],
+            kind: FilbertHeroKind::TerracottaOrchid,
+        });
+    }
+
+    out
 }
 
 // ---------------------------------------------------------------------------
@@ -3287,8 +3493,8 @@ pub fn build(ground: &dyn Fn(f64, f64) -> f64) -> FilbertSteps {
     // 6. Hero streetscape vignettes, historic Telegraph Hill cottages, signage, bench, call box & lamps
     build_hero_vignettes(&mut b, &std, ground);
 
-    // 7. Lush multi-layered Telegraph Hill garden flora & dappled canopy
-    build_garden_flora(&mut b, ground);
+    // 7. Grounded dark garden soil mulch beds beneath instanced botanical flora
+    build_garden_soil_beds(&mut b, ground);
 
     // Finalize all meshes tagged into shared 4K CC0 PBR materials
     let mut structures = Vec::new();
@@ -3366,22 +3572,10 @@ pub fn build(ground: &dyn Fn(f64, f64) -> f64) -> FilbertSteps {
         b.garden_soil,
     );
     push(
-        "filbert-steps:trunks:planting",
+        "filbert-steps:utility-poles:planting",
         true,
-        plain_material(0.92, 0.0, "facade-masonry"),
-        b.trunks,
-    );
-    push(
-        "filbert-steps:foliage:park",
-        true,
-        plain_material(0.68, 0.0, "facade-painted"),
-        b.foliage,
-    );
-    push(
-        "filbert-steps:blossoms:leaves",
-        false,
-        plain_material(0.62, 0.0, "facade-painted"),
-        b.blossoms,
+        plain_material(0.90, 0.0, "facade-masonry"),
+        b.utility_poles,
     );
     push(
         "filbert-steps:glass",
@@ -3870,8 +4064,18 @@ mod tests {
         assert!(built.walk_faces.len() >= 20, "must emit walkable stair/landing faces for player and walkers");
         assert!(built.lights.len() >= 3, "must emit Telegraph Hill historic acorn streetlamps");
 
-        // Every opaque structure must carry a shared 4K CC0 material suffix or leaves/glass exclusion
+        // Every opaque structure must carry a shared 4K CC0 material suffix or glass exclusion,
+        // and ZERO procedural foliage / tree-trunk / blossom meshes may exist in landmark geometry.
         for s in &built.structures {
+            assert!(
+                !s.name.contains("foliage")
+                    && !s.name.contains("blossom")
+                    && !s.name.contains("trunks")
+                    && !s.name.ends_with(":park")
+                    && !s.name.ends_with(":leaves"),
+                "procedural foliage/tree mesh forbidden by Asset-First rule: {}",
+                s.name
+            );
             assert!(
                 s.name.ends_with(":wood")
                     || s.name.ends_with(":concrete")
@@ -3880,8 +4084,6 @@ mod tests {
                     || s.name.ends_with(":steel")
                     || s.name.ends_with(":stone")
                     || s.name.ends_with(":planting")
-                    || s.name.ends_with(":park")
-                    || s.name.ends_with(":leaves")
                     || s.name.ends_with(":glass"),
                 "structure {} missing shared 4K CC0 / material suffix",
                 s.name
@@ -4142,6 +4344,66 @@ mod tests {
                         "{mesh_name} vertex ({wx:.2}, {wy:.2}, {wz:.2}) intrudes above WOODEN_MAIN_LOWER at Napier T-junction (d={d_cl:.2} m)"
                     );
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn real_asset_botanical_placements_clear_stairs_cottages_and_respect_kill_switch() {
+        let paths = eo_data::DataPaths::discover().expect("discover repo DataPaths");
+        let grid = eo_data::ElevationGrid::load(&paths).expect("load real sf-elevation.bin.gz DEM");
+        let ground = |x: f64, z: f64| grid.sample(x, z).unwrap_or(0.0);
+
+        // Kill switch off -> zero placements & O(1) tile_intersects false
+        set_enabled(false);
+        assert!(!tile_intersects(1200.0, -2700.0, 1420.0, -2620.0));
+        assert!(tree_placements(&ground).is_empty());
+        assert!(shrub_placements(&ground).is_empty());
+        assert!(ground_plant_placements(&ground).is_empty());
+        assert!(hero_botanical_placements(&ground).is_empty());
+
+        // Enabled -> rich real-asset trees, shrubs, ground plants, and Cycles-baked GLB heroes
+        set_enabled(true);
+        assert!(tile_intersects(1280.0, -2688.0, 1408.0, -2560.0));
+        assert!(!tile_intersects(0.0, 0.0, 128.0, 128.0));
+
+        let trees = tree_placements(&ground);
+        let shrubs = shrub_placements(&ground);
+        let gp = ground_plant_placements(&ground);
+        let heroes = hero_botanical_placements(&ground);
+        clear_override();
+
+        assert!(trees.len() >= 18, "expected >= 18 real hillside trees, got {}", trees.len());
+        assert!(shrubs.len() >= 40, "expected >= 40 real hillside shrubs/flax, got {}", shrubs.len());
+        assert!(gp.len() >= 80, "expected >= 80 real ground plants + climbing ivy, got {}", gp.len());
+        assert!(gp.iter().any(|p| p.is_ivy && p.species_id == "ivy"), "must place real climbing ivy");
+        let n_ferns = heroes.iter().filter(|h| h.kind == FilbertHeroKind::HighlandFern).count();
+        let n_orchids = heroes.iter().filter(|h| h.kind == FilbertHeroKind::TerracottaOrchid).count();
+        assert!(n_ferns >= 20, "expected >= 20 Cycles-baked highland fern clusters, got {n_ferns}");
+        assert!(n_orchids >= 4, "expected >= 4 Cycles-baked terracotta orchids, got {n_orchids}");
+
+        let s = eo_data::groundscale::scale().max(1e-6);
+        for t in &trees {
+            let (rx, rz) = (t.pos[0] / s, t.pos[2] / s);
+            assert!(t.pos[1].is_finite() && t.height_m >= 4.0 && t.crown_r_m >= 1.5);
+            assert!(!inside_existing_building_raw(rx, rz, 0.50), "tree at ({rx:.1}, {rz:.1}) inside building");
+            assert!(!inside_filbert_cottage_raw(rx, rz, 0.50), "tree at ({rx:.1}, {rz:.1}) inside cottage");
+            assert!(!on_stair_walkway_raw(rx, rz, 1.45), "tree at ({rx:.1}, {rz:.1}) intrudes on stairway");
+        }
+        for sh in &shrubs {
+            let (rx, rz) = (sh.pos[0] / s, sh.pos[2] / s);
+            assert!(sh.pos[1].is_finite());
+            assert!(!inside_existing_building_raw(rx, rz, 0.50), "shrub inside building");
+            assert!(!inside_filbert_cottage_raw(rx, rz, 0.50), "shrub inside cottage");
+            assert!(!on_stair_walkway_raw(rx, rz, 1.30), "shrub intrudes on stairway");
+        }
+        for h in &heroes {
+            assert!(h.pos.iter().all(|v| v.is_finite()));
+            if h.kind == FilbertHeroKind::HighlandFern {
+                let (rx, rz) = (h.pos[0] / s, h.pos[2] / s);
+                assert!(!inside_existing_building_raw(rx, rz, 0.40), "fern inside building");
+                assert!(!inside_filbert_cottage_raw(rx, rz, 0.40), "fern inside cottage");
+                assert!(!on_stair_walkway_raw(rx, rz, 1.20), "fern intrudes on stairway");
             }
         }
     }

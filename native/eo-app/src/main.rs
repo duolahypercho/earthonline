@@ -28,6 +28,7 @@ mod station_modular; // Embarcadero & reusable modular station F_UV0_MAPS hero G
 mod station_heroes; // Hyper-realistic individual Clipper TVM & animated Elevator F_UV0_MAPS hero GLBs (`--uv0-maps`)
 mod subway_life; // Embarcadero commuters, ticketed faregate physics, TVM/booth prompts (`--subway`)
 mod park_aaa_assets;
+mod filbert_foliage; // (`--no-filbert-steps`) asset-first Telegraph Hill garden foliage bridge
 mod ggb_heroes; // Golden Gate Bridge F_UV0_MAPS hero GLBs & world decals (`--uv0-maps`, `--world-decals`)
 mod city_heroes; // Bay Bridge, Ferry Building, Conservatory & Dolores Park F_UV0_MAPS hero GLBs & world decals
 mod play;
@@ -3775,6 +3776,15 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
             "park aaa assets: placed {} instances ({} tris, {} texture layers, {} hero / {} cc0 slots)",
             stats.instances, stats.triangles, park_aaa_layer_count, stats.hero_slots, stats.cc0_slots
         );
+        if args.landmarks2 && eo_landmarks::filbert_steps::enabled() {
+            let filbert_ground = |x: f64, z: f64| {
+                eo_data::detail_ground::height(x, z)
+                    .unwrap_or_else(|| street_world.as_ref().map_or_else(|| elevation.ground(x, z), |sw| sw.carpet_y(x, z)))
+            };
+            let filbert_anchors = eo_landmarks::filbert_steps::hero_botanical_placements(&filbert_ground);
+            let fstats = park_aaa.append_filbert_steps(&mut scene, &authored.materials, &filbert_anchors);
+            eprintln!("filbert-steps hero flora: placed {} Cycles-baked GLB instances ({} tris)", fstats.instances, fstats.triangles);
+        }
     }
     // (`--uv0-maps`, `--world-decals`) Phase 3 authored `F_UV0_MAPS` hero GLBs & Y-banded `cc0_decals`
     // world weathering decals for Embarcadero Station, Golden Gate Bridge, Bay Bridge, Ferry Building,

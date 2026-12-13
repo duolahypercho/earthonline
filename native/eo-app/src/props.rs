@@ -2722,7 +2722,9 @@ fn cook_fine(world: &PropsWorld, veg: Option<&vegetation::VegGround>, key: Key) 
     if eo_props::ground_plants::any() {
         let c = vegetation::FINE_CELL_M;
         let (x0, z0) = (key.0 as f64 * c, key.1 as f64 * c);
-        ground_plants::cell_instances(world, x0, z0, x0 + c, z0 + c, eo_look::sun::day_of_year(), &mut instances, &mut extra_counts);
+        let day = eo_look::sun::day_of_year();
+        ground_plants::cell_instances(world, x0, z0, x0 + c, z0 + c, day, &mut instances, &mut extra_counts);
+        crate::filbert_foliage::cook_fine_cell(world, x0, z0, x0 + c, z0 + c, day, &mut instances, &mut extra_counts);
     }
     TilePack { key, ring: RING_FINE, instances, lives: vec![], parked: vec![], counts: HashMap::new(), ms: t0.elapsed().as_secs_f64() * 1e3, wires: vec![], lights: vec![], overhead_ms: 0.0, extra_counts, far: vec![], fall: vec![] }
 }
@@ -2920,7 +2922,20 @@ fn cook(world: &PropsWorld, source: &eo_sim::native::NativeSource, junctions: &M
     let mut lives = vec![];
     let mut counts: HashMap<Model, usize> = HashMap::new();
     let mut extra_counts: HashMap<&'static str, usize> = HashMap::new();
+    let mut filbert_garden = Vec::new();
+    crate::filbert_foliage::cook_tile(
+        world,
+        key,
+        p2.eztree,
+        facts.arbor.is_some(),
+        &facts.tree_dims,
+        &mut props,
+        &mut plants,
+        &mut filbert_garden,
+        &mut extra_counts,
+    );
     vegetation::instances(&plants, &mut instances, &mut extra_counts);
+    instances.extend(filbert_garden);
     // (`--switchback-streets`) Universal trimmed evergreen border hedges & lush flowering terrace
     // bushes rooted on every solved `SwitchbackTerrace` (O(1) no-op on non-switchback tiles and
     // when `--switchback-streets` is off).

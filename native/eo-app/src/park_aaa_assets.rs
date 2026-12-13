@@ -742,6 +742,49 @@ impl ParkAaaAssets {
         stats
     }
 
+    /// Append committed Blender Cycles-baked botanical hero `.glb`s (`highland_fern_cluster-v1.glb`
+    /// and `orchid_terracotta_hero-v1.glb`) along the Filbert Street Steps corridor using the
+    /// already-loaded hero slots and texture layers (zero extra texture layers, culled past 95 m,
+    /// skipped completely when `--no-filbert-steps` is set).
+    pub fn append_filbert_steps(
+        &self,
+        scene: &mut Scene,
+        materials: &MaterialTable,
+        anchors: &[eo_landmarks::filbert_steps::HeroBotanicalPlacement],
+    ) -> AppendStats {
+        use eo_landmarks::filbert_steps::FilbertHeroKind;
+        let mut stats = AppendStats {
+            instances: 0,
+            triangles: 0,
+            hero_slots: self.hero_slots,
+            cc0_slots: self.cc0_slots,
+        };
+        if anchors.is_empty() {
+            return stats;
+        }
+        let start = scene.objects.len();
+        for a in anchors {
+            match a.kind {
+                FilbertHeroKind::HighlandFern => {
+                    if let Some(hf) = &self.highland_fern {
+                        append_instance(scene, materials, hf, a.pos, a.yaw, a.scale, &mut stats);
+                    }
+                }
+                FilbertHeroKind::TerracottaOrchid => {
+                    if let Some(orch) = &self.orchid_hero {
+                        append_instance(scene, materials, orch, a.pos, a.yaw, a.scale, &mut stats);
+                    }
+                }
+            }
+        }
+        for o in &mut scene.objects[start..] {
+            o.lod_role = eo_render::scene::LOD_PARK_AAA;
+            o.far_first_index = 95;
+            o.far_index_count = 0;
+        }
+        stats
+    }
+
     fn append_conservatory(
         &self,
         scene: &mut Scene,
