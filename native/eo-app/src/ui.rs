@@ -1045,6 +1045,7 @@ pub(crate) fn live_look(start: &eo_render::look::LookOptions, wanted: &eo_render
     out.sky.bloom_karis = bloom_karis;
     out.photo_tonemap = photo_tonemap;
     out.sky.render_scale = render_scale;
+    out.lake_gusts = start.lake_gusts;
     out
 }
 

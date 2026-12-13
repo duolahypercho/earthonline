@@ -3300,7 +3300,7 @@ mod tests {
         for (camera, enabled, flare) in [(false, true, true), (true, false, true), (true, true, false), (true, true, true)] {
             let mut o = LookOptions { look: LookProfile::Cinematic, anamorphic: enabled, ..Default::default() };
             o.sky.cine_camera = camera;
-            o.sky.cam_bits = if flare { CAM_BITS_ALL } else { CAM_BITS_ALL & !CAM_BIT_FLARE };
+            o.sky.cam_bits = if flare { CAM_BITS_ALL } else { CAM_BITS_ALL & !(CAM_BIT_FLARE | CAM_BIT_ANAMORPHIC) };
             let f = ShaderFeatures::of(&o, false, false, false);
             assert_eq!(f.anamorphic, enabled && camera);
             let src = look::with_shader_features(f, shader_source);
