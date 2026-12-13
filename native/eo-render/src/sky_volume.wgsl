@@ -2412,8 +2412,8 @@ fn vol_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                         let gl = dot(Lc, vec3<f32>(0.2126, 0.7152, 0.0722));
                         let storm_col = vec3<f32>(0.84, 0.90, 1.04);
                         let hor_break = (1.0 - smoothstep(0.02, 0.22, dir.y)) * (0.55 + 0.45 * (1.0 - meso));
-                        let ov_dark = mix(0.84, 0.66, smoothstep(0.08, 0.32, dir.y)) * mix(1.04, 0.86, meso);
-                        let st_gain = mix(ov_dark, 1.02, hor_break * 0.48);
+                        let ov_dark = mix(0.86, 0.76, smoothstep(0.08, 0.32, dir.y)) * mix(1.04, 0.88, meso);
+                        let st_gain = mix(ov_dark, 1.02, hor_break * 0.42);
                         Lc = mix(Lc, gl * storm_col, 0.36 * cs_storm) * mix(1.0, st_gain, cs_storm);
                         // Live thunderstorm sheet lightning ONLY when a real flash fires (`wind.w > 0.02`).
                         let live_f = skyu.wind.w;
@@ -2585,10 +2585,10 @@ fn vol_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                         // Replace unveiled clear-sky solar glare behind distant storm clouds with
                         // brooding charcoal-pewter horizon radiance matching the 3D storm ceiling.
                         let st_lum = max(lk_luma(mix(skyu.amb_base.xyz, skyu.amb_top.xyz, 0.45)), 0.035);
-                        let st_hz = vec3<f32>(st_lum) * mix(vec3<f32>(0.28, 0.33, 0.42), vec3<f32>(0.20, 0.24, 0.32), smoothstep(0.02, 0.28, dir.y));
+                        let st_hz = vec3<f32>(st_lum) * mix(vec3<f32>(0.20, 0.24, 0.32), vec3<f32>(0.14, 0.17, 0.24), smoothstep(0.02, 0.28, dir.y));
                         behind = mix(behind, st_hz, cs_storm);
                     }
-                    if (cl_cloud_sculpt_on() && atmo_on && skyu.atmo3.x < 0.5 && cs_storm < 0.001 && law_w < 0.01) {
+                    if (cl_cloud_sculpt_on() && atmo_on && (skyu.atmo3.x < 0.5 || cs_storm > 0.001) && law_w < 0.01) {
                         // Elevated-path `[0, t_m]` aerial perspective: seamlessly matches `cl_defer` at
                         // `dir.y = 0` & far horizon while keeping mid-range backlit clouds (`02`, `07`)
                         // free of ghostly foreground beige washout.
@@ -3315,7 +3315,7 @@ fn vol_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                 // Keep any thin storm break strictly muted brooding charcoal-pewter (100% glare-free,
                 // never bright paper-white), transitioning softly to cool slate at the horizon.
                 let st_lum = max(lk_luma(mix(skyu.amb_base.xyz, skyu.amb_top.xyz, 0.45)), 0.035);
-                let st_sky = vec3<f32>(st_lum) * mix(vec3<f32>(0.28, 0.33, 0.42), vec3<f32>(0.20, 0.24, 0.32), smoothstep(0.03, 0.24, dir.y));
+                let st_sky = vec3<f32>(st_lum) * mix(vec3<f32>(0.20, 0.24, 0.32), vec3<f32>(0.14, 0.17, 0.24), smoothstep(0.03, 0.24, dir.y));
                 a = mix(a, st_sky, cs_storm);
             }
         }

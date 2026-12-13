@@ -2715,7 +2715,7 @@ fn cs_scatter(
     // dark dusky slate-violet shaded cores from fiery molten amber-coral lower rims (`08_altocumulus.jpg`).
     let twi_low = (1.0 - smoothstep(-0.015, 0.055, skyu.atmo.y)) * (1.0 - night_w) * cu_w;
     let twi_body = smoothstep(0.24, 0.72, hc) * (1.0 - exp(-0.65 * tau));
-    let storm_w = smoothstep(6.0, 18.0, skyu.wet.z) * strat;
+    let storm_w = smoothstep(6.0, 18.0, skyu.wet.z) * strat * select(1.0, 0.0, sky_on(skyu.flags.x, SKY_SNOW));
 
     // 3. Energy-conserving water-droplet multiple scattering & intense backlit silver-gold rims.
     let mu_eff = mix(min(mu, VOL_AIR_VEIL_COS), mu, veil_bs);
@@ -2735,6 +2735,15 @@ fn cs_scatter(
             rim_col1 * (rim_fwd * margin_t * mix(0.75, 1.85, low_sun))
             + rim_col2 * (rim_hot * lip_t * mix(0.42, 1.12, low_sun))
         ) * (0.48 + 0.52 * cavity) / 12.566371;
+        // Subtle photographic silver-blue lunar diffraction silver-lining rim on thin nocturnal cloud
+        // margins near the moon (`11-night-stars-moon`, strictly `night_w > 0.15 && moon_key > 0.25`).
+        let moon_rim_w = smoothstep(0.15, 0.65, night_w) * smoothstep(0.25, 0.75, skyu.sun_rad.w) * cu_w * rim_dist;
+        let lunar_fwd = smoothstep(0.58, 0.985, mu_eff) * moon_rim_w;
+        let lunar_lip = smoothstep(0.82, 0.996, mu_eff) * moon_rim_w;
+        let lunar_rim = (
+            vec3<f32>(0.88, 0.98, 1.22) * (lunar_fwd * margin_t * 1.35)
+            + vec3<f32>(1.02, 1.12, 1.34) * (lunar_lip * lip_t * 1.15)
+        ) * (0.45 + 0.55 * cavity) / 12.566371;
 
         // 4-order luminous water-droplet multiple scattering: radiant snow-white daytime crowns,
         // warm golden-apricot mid-scatter, luminous periwinkle deep transmission; muted inside
@@ -2758,7 +2767,7 @@ fn cs_scatter(
         let lobe_col = lobe_tint * (indirect_lobe * mix(0.52, 0.78, low_sun) * lobe_exp * twi_ms_keep / 12.566371);
 
         // Damp direct warm solar punch under thick raining storm decks (`06-storm-dramatic`): cool diffuse skylight only.
-        direct_sun = e_sun * (vec3<f32>(beam) + rim_glow + ms_col + lobe_col) * (CS_SUN_GAIN * mix(1.0, 1.10, low_sun) * mix(1.0, 0.03, storm_w));
+        direct_sun = e_sun * (vec3<f32>(beam) + rim_glow + lunar_rim + ms_col + lobe_col) * (CS_SUN_GAIN * mix(1.0, 1.10, low_sun) * mix(1.0, 0.03, storm_w));
     }
 
     // 4. Luminous physical sky-dome ambient with sculpted underside pockets, cool backlit `02` cores,
@@ -2795,12 +2804,12 @@ fn cs_scatter(
     let st_core = 1.0 - smoothstep(0.14, 0.84, st_open_f);
     let deck_relief = mix(
         1.0,
-        mix(mix(0.62, 0.68, storm_w), mix(1.18, 1.06, storm_w), smoothstep(0.10, 0.90, st_open_f)),
+        mix(mix(0.62, 0.72, storm_w), mix(1.18, 1.06, storm_w), smoothstep(0.10, 0.90, st_open_f)),
         strat,
     );
     let storm_grade = mix(
         vec3<f32>(1.0),
-        mix(vec3<f32>(0.44, 0.49, 0.56), vec3<f32>(0.22, 0.26, 0.34), st_core),
+        mix(vec3<f32>(0.74, 0.79, 0.88), vec3<f32>(0.42, 0.47, 0.56), st_core),
         storm_w,
     );
     var amb = (mix(upper_amb, lower_amb, bot_w) * cav_amb * deck_relief * back_grade * twi_cool * storm_grade + under_lit);

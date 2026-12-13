@@ -822,6 +822,157 @@ fn rs_history(uv: vec2<f32>) -> vec3<f32> {
     return max(r / wsum, vec3<f32>(0.0));
 }
 
+/// (`--cloud-sculpt`) Physical night lunar diffraction corona + whisper-subtle 22 deg hexagonal
+/// ice-crystal lunar halo (`11-night-stars-moon`, `11_night_moon_halo.jpg`), modulated by exact
+/// sky-altitude-invariant bilinear cloud transmittance `T_cloud = clamp(vol.a + tdisc, 0, 1)`.
+fn rs_lunar_optics_cs(ray: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
+    let m = normalize(skyu.moon.xyz);
+    let cos_m = clamp(dot(ray, m), -1.0, 1.0);
+    let ang_deg = acos(cos_m) * 57.29578;
+    if (ang_deg > 28.5) {
+        return vec3<f32>(0.0);
+    }
+    let inv_exp = 1.0 / max(look.key.w, 0.25);
+    let night_w = smoothstep(0.35, 0.88, skyu.night.z) * (1.0 - smoothstep(-0.14, -0.05, look.sun.y));
+    let phase_w = clamp(skyu.moon.w / 4.2, 0.0, 1.15) * smoothstep(0.22, 0.85, skyu.stars.z);
+    let elev_w = smoothstep(0.01, 0.10, ray.y) * smoothstep(0.02, 0.14, skyu.moon.y);
+    let base_w = night_w * phase_w * elev_w * inv_exp;
+    if (base_w <= 1e-6) {
+        return vec3<f32>(0.0);
+    }
+    let vd = vec2<i32>(textureDimensions(rs_volz));
+    let hv = uv * vec2<f32>(vd) - 0.5;
+    let bi = vec2<i32>(floor(hv));
+    let bf = fract(hv);
+    var ct_acc = 0.0;
+    var ct_w = 0.0;
+    for (var k = 0; k < 4; k = k + 1) {
+        let o = vec2<i32>(k & 1, k >> 1);
+        let qp = clamp(bi + o, vec2<i32>(0), vd - 1);
+        let zv = textureLoad(rs_volz, qp, 0).r;
+        if (zv < 0.0) {
+            let va = textureLoad(rs_vol, qp, 0).a;
+            let tc = clamp(va + clamp(-zv - 1.0, 0.0, 1.0), 0.0, 1.0);
+            let bw = select(1.0 - bf.x, bf.x, o.x == 1) * select(1.0 - bf.y, bf.y, o.y == 1);
+            ct_acc = ct_acc + tc * bw;
+            ct_w = ct_w + bw;
+        }
+    }
+    let cloud_t = select(1.0, ct_acc / ct_w, ct_w > 1e-4);
+    var moon_t = cloud_t;
+    let mclip = skyu.vp * vec4<f32>(skyu.eye.xyz + m * 1e5, 1.0);
+    if (mclip.w > 1e-3) {
+        let muv = vec2<f32>(mclip.x / mclip.w * 0.5 + 0.5, 0.5 - mclip.y / mclip.w * 0.5);
+        if (all(muv >= vec2<f32>(0.0)) && all(muv <= vec2<f32>(1.0))) {
+            let mq = clamp(vec2<i32>(muv * vec2<f32>(vd)), vec2<i32>(0), vd - 1);
+            let mzv = textureLoad(rs_volz, mq, 0).r;
+            if (mzv < 0.0) {
+                let mva = textureLoad(rs_vol, mq, 0).a;
+                moon_t = clamp(mva + clamp(-mzv - 1.0, 0.0, 1.0), 0.0, 1.0);
+            }
+        }
+    }
+    // Close silky sapphire-silver diffraction corona around lunar limb (zero bloom blowout).
+    let rim_deg = max(ang_deg - 0.26, 0.0);
+    let near_m = 1.0 - smoothstep(0.4, 5.5, ang_deg);
+    let corona_vis = mix(cloud_t * 0.55, max(moon_t, cloud_t * 0.45), near_m);
+    let c_inner = exp(-rim_deg / 0.58) * 0.13;
+    let c_mid = exp(-rim_deg / 2.35) * 0.028;
+    let c_broad = exp(-rim_deg / 7.8) * 0.0075 * (1.0 - smoothstep(9.0, 21.0, ang_deg));
+    let c_tint = mix(vec3<f32>(0.95, 0.97, 1.03), vec3<f32>(0.64, 0.80, 1.08), smoothstep(0.35, 4.5, ang_deg));
+    var res = c_tint * ((c_inner + c_mid + c_broad) * corona_vis);
+
+    // Whisper-subtle 22 deg hexagonal ice-crystal lunar halo modulated by cirrus/cloud veil.
+    let ice_veil = smoothstep(0.015, 0.16, skyu.cirrus.y + skyu.cloud1.z);
+    if (ice_veil > 0.001 && ang_deg > 20.6 && ang_deg < 28.2) {
+        let outer_cut = 1.0 - smoothstep(24.8, 28.0, ang_deg);
+        let hr = smoothstep(21.10, 21.90, ang_deg) * exp(-max(ang_deg - 21.75, 0.0) / 1.45) * outer_cut;
+        let hg = smoothstep(21.40, 22.20, ang_deg) * exp(-max(ang_deg - 22.05, 0.0) / 1.55) * outer_cut;
+        let hb = smoothstep(21.75, 22.55, ang_deg) * exp(-max(ang_deg - 22.40, 0.0) / 1.65) * outer_cut;
+        let prism_raw = vec3<f32>(hr, hg, hb);
+        let prism_l = lk_luma(prism_raw);
+        let halo_col = mix(vec3<f32>(prism_l) * vec3<f32>(0.84, 0.90, 1.02), prism_raw, 0.30);
+        let m_r = normalize(cross(m, vec3<f32>(0.0, 1.0, 0.0)) + vec3<f32>(1e-5, 0.0, 0.0));
+        let m_u = cross(m_r, m);
+        let perp = ray - m * cos_m;
+        let az = atan2(dot(perp, m_u), dot(perp, m_r));
+        let veil_mod = 0.68 + 0.20 * sin(az * 2.0 + 0.7) + 0.12 * cos(az * 3.0 - 1.2) + 0.08 * sin(az * 5.0 + 2.1);
+        let horiz = abs(sin(az));
+        let da_dog = (ang_deg - 22.2) / 1.15;
+        let moon_dog = (1.0 - smoothstep(0.06, 0.28, horiz)) * exp(-da_dog * da_dog) * 0.32;
+        let halo_vis = smoothstep(0.08, 0.68, cloud_t) * smoothstep(0.10, 0.65, moon_t);
+        res = res + halo_col * ((veil_mod + moon_dog) * ice_veil * halo_vis * 0.0085);
+    }
+    return res * base_w;
+}
+
+/// (`--cloud-sculpt`) Ultra-subtle low-altitude convective daytime heat shimmer strictly over hot
+/// sunlit distant ground/asphalt (`dist 35..950 m`, `world_y < 42 m`, dry clear strong-sun midday,
+/// ground camera). Uses sub-pixel bilinear refraction with strict 4-corner same-side depth gating
+/// so buildings, rooflines, sky, foreground, and Bay water stay 100% razor-crisp with zero haloing.
+fn rs_heat_shimmer_cs(
+    p: vec2<i32>,
+    dims: vec2<i32>,
+    uv: vec2<f32>,
+    d: f32,
+    dist: f32,
+    ray: vec3<f32>,
+    rel: vec3<f32>,
+    sea_t: f32,
+    vol_a: f32,
+) -> vec3<f32> {
+    if (skyu.cirrus.z <= 2.5 || d <= 0.0 || sea_t <= dist || dist <= 35.0 || dist >= 950.0) {
+        return vec3<f32>(0.0);
+    }
+    if (look.sun.y <= 0.42 || skyu.wet.x >= 0.05 || skyu.wet.z > 0.0 || skyu.night.z >= 0.05
+        || skyu.cloud3.x >= 0.0002 || look.wx.x >= 0.35 || skyu.cloud1.w <= 0.55
+        || skyu.eye.y >= 25.0 || abs(ray.y) >= 0.16) {
+        return vec3<f32>(0.0);
+    }
+    let wpos = skyu.eye.xyz + rel;
+    let alt_m = max(wpos.y, 0.0);
+    if (alt_m >= 42.0) {
+        return vec3<f32>(0.0);
+    }
+    let dist_w = smoothstep(35.0, 110.0, dist) * (1.0 - smoothstep(680.0, 950.0, dist));
+    let alt_w = 1.0 - smoothstep(4.0, 38.0, alt_m);
+    let graze_w = 1.0 - smoothstep(0.03, 0.16, abs(ray.y));
+    let sun_w = smoothstep(0.42, 0.76, look.sun.y)
+        * (1.0 - smoothstep(0.08, 0.32, look.wx.x))
+        * smoothstep(0.55, 0.85, skyu.cloud1.w);
+    let edge_w = smoothstep(0.02, 0.06, uv.x) * (1.0 - smoothstep(0.94, 0.98, uv.x))
+        * smoothstep(0.02, 0.06, uv.y) * (1.0 - smoothstep(0.94, 0.98, uv.y));
+    let shimmer_w = dist_w * alt_w * graze_w * sun_w * edge_w;
+    if (shimmer_w <= 0.005) {
+        return vec3<f32>(0.0);
+    }
+    let amp_px = clamp(0.00024 / max(skyu.cluster.z * skyu.res.w, 1e-5), 0.35, 1.25) * shimmer_w;
+    let t_heat = skyu.eye.w;
+    let p1 = dot(wpos.xz, vec2<f32>(0.23, 0.17)) + wpos.y * 0.85 - t_heat * 2.2;
+    let p2 = dot(wpos.xz, vec2<f32>(-0.19, 0.31)) + wpos.y * 1.45 - t_heat * 3.1;
+    let p3 = uv.x * 72.0 + uv.y * 165.0 + t_heat * 2.6;
+    let p4 = -uv.x * 54.0 + uv.y * 215.0 + t_heat * 3.4;
+    let dx_w = 0.48 * sin(p1) * cos(p2 * 0.7) + 0.34 * sin(p3) + 0.18 * cos(p4);
+    let dy_w = 0.52 * cos(p1 * 1.1 + 0.7) * sin(p2 * 0.8) + 0.30 * cos(p3 * 1.2) + 0.18 * sin(p4 * 0.9);
+    let off_px = vec2<f32>(dx_w * 0.70, dy_w * 1.10) * amp_px;
+    let h_sh = vec2<f32>(p) + off_px;
+    let b0 = vec2<i32>(floor(h_sh));
+    let bf = fract(h_sh);
+    var sh_hdr = vec3<f32>(0.0);
+    for (var k = 0; k < 4; k = k + 1) {
+        let o = vec2<i32>(k & 1, k >> 1);
+        let q = clamp(b0 + o, vec2<i32>(0), dims - 1);
+        let dq = textureLoad(rs_depth, q, 0);
+        if (dq <= 0.0 || abs(dq - d) / max(max(dq, d), 1e-5) >= 0.055) {
+            return vec3<f32>(0.0);
+        }
+        let bw = select(1.0 - bf.x, bf.x, o.x == 1) * select(1.0 - bf.y, bf.y, o.y == 1);
+        sh_hdr = sh_hdr + max(textureLoad(rs_hdr, q, 0).rgb, vec3<f32>(0.0)) * bw;
+    }
+    let base_hdr = max(textureLoad(rs_hdr, p, 0).rgb, vec3<f32>(0.0));
+    return (sh_hdr - base_hdr) * vol_a;
+}
+
 /// The resolved pixel and (`SF_CAMERA`) its distance for the camera's depth of field.
 fn rs_out(c: vec3<f32>, dist: f32) -> vec4<f32> {
     if (SF_CAMERA) {
@@ -963,6 +1114,9 @@ fn resolve_fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         taau_conf = clamp(w_peak, 0.0, 1.0);
     }
 // sf:end
+    if (skyu.cirrus.z > 2.5 && d > 0.0 && sea_t > dist) {
+        c = max(c + rs_heat_shimmer_cs(p, dims, uv, d, dist, ray, rel, sea_t, vol.a), vec3<f32>(0.0));
+    }
     // the sun's disc (0.533 deg, limb-darkened, a one-pixel edge) at full
     // resolution, behind the share of it the volume lets through (its depth texel
     // stores -1 - that share over the sky): drawn in the volume at half resolution
@@ -1063,6 +1217,11 @@ fn resolve_fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
             }
         }
     }
+    var lunar_opt = vec3<f32>(0.0);
+    if (skyu.cirrus.z > 2.5 && d <= 0.0 && sea_t >= 1e8 && skyu.moon.w > 0.0 && skyu.night.z > 0.35 && skyu.moon.y > 0.02 && ray.y > 0.0) {
+        lunar_opt = rs_lunar_optics_cs(ray, uv);
+        c = c + lunar_opt;
+    }
     // Full-resolution forked sky lightning channel (`--volumetric-clouds` during active live
     // storm strikes `skyu.wind.w > 0.05`; zero cost outside active thunderstorm flashes).
     if (d <= 0.0 && sea_t >= 1e8 && sky_vol_clouds_on(skyu.cirrus) && skyu.wet.z >= 19.0 && skyu.wind.w > 0.05 && ray.y > 0.0) {
@@ -1144,7 +1303,7 @@ fn resolve_fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
             if (SF_PHOTO_TONEMAP && dn <= 0.0 && sea_t >= 1e8) {
                 sn_rgb = rs_photo_sky(sn_rgb, ray);
             }
-            let s = rs_ycocg(rs_tm(sn_rgb + lit));
+            let s = rs_ycocg(rs_tm(sn_rgb + lit + select(vec3<f32>(0.0), lunar_opt, dn <= 0.0)));
             m1 = m1 + s;
             m2 = m2 + s * s;
             if (abs(ox) + abs(oy) <= 1) {
@@ -1309,7 +1468,7 @@ fn resolve_fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         if (SF_PHOTO_TONEMAP && dn_sky && sea_t >= 1e8) {
             sn_rgb = rs_photo_sky(sn_rgb, ray);
         }
-        let s = rs_ycocg(rs_tm(sn_rgb + lit));
+        let s = rs_ycocg(rs_tm(sn_rgb + lit + select(vec3<f32>(0.0), lunar_opt, dn_sky)));
         m1 = m1 + s;
         m2 = m2 + s * s;
     }

@@ -546,19 +546,80 @@ fn rain_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
     let h1 = sky_hash1(ii * 3u + 2u);
     let h2 = sky_hash1(ii * 3u + 3u);
     let h3 = sky_hash1(ii * 7u + 11u);
+    let t = skyu.wet.w;
+    let f = normalize(vec3<f32>(skyu.cam_fwd.x, 0.0, skyu.cam_fwd.z) + vec3<f32>(1e-4, 0.0, 0.0));
+    let is_snow = sky_on(skyu.flags.x, SKY_SNOW);
+    if (is_snow) {
+        // (`--weather snow`, `SKY_SNOW`) Slow wind-swirling soft circular winter snowflakes with
+        // near-camera out-of-focus bokeh and cool dusk overcast + warm streetlamp spill lighting
+        // (`13-snow-particles`, `13_snow_falling_dusk.jpg`; zero hard-edged squares or whiteout).
+        let box_s = select(vec3<f32>(42.0, 24.0, 42.0), vec3<f32>(12.0, 12.0, 12.0), near);
+        let ahead_s = select(12.0, 4.5, near);
+        let center_s = skyu.eye.xyz + f * ahead_s + vec3<f32>(0.0, select(4.0, 2.2, near), 0.0);
+        let fall_spd = skyu.rain.z * (0.58 + 0.54 * h3);
+        let drift_s = vec2<f32>(skyu.wind.x, skyu.wind.y) * 0.55 * (0.8 + 0.4 * skyu.wind.z);
+        let ph1 = t * (0.85 + 0.75 * h3) + h1 * 6.2831853;
+        let ph2 = t * (1.55 + 0.95 * h2) + h0 * 6.2831853;
+        let sway = vec3<f32>(
+            sin(ph1) * 0.65 + cos(ph2) * 0.32,
+            sin(ph2 * 0.7 + h3 * 6.2831853) * 0.14,
+            cos(ph1 * 0.9 + 1.1) * 0.65 - sin(ph2) * 0.30,
+        ) * select(0.95, 0.58, near);
+        let p0_s = vec3<f32>(h1, h2, h0 / max(live, 1e-4)) * box_s
+            + vec3<f32>(drift_s.x * t, -fall_spd * t, drift_s.y * t) + sway;
+        let lo_s = center_s - box_s * 0.5;
+        let world_s = lo_s + fract((p0_s - lo_s) / box_s) * box_s;
+        let rel_s = world_s - skyu.eye.xyz;
+        let z_s = dot(rel_s, skyu.cam_fwd.xyz);
+        if (z_s < 0.8) {
+            return out;
+        }
+        let d_s = length(rel_s);
+        var fade_s = smoothstep(8.5, 12.0, d_s) * (1.0 - smoothstep(26.0, 38.0, d_s));
+        if (near) {
+            fade_s = smoothstep(1.3, 2.5, d_s) * (1.0 - smoothstep(7.5, 10.5, d_s));
+        }
+        if (fade_s <= 0.001) {
+            return out;
+        }
+        let px_s = fx_pixel_m(z_s);
+        let r_m = mix(0.0032, 0.0085, h3 * h3) * select(1.22, 1.0, near);
+        let r_sharp = clamp(r_m / px_s, 1.1, 4.4);
+        let bokeh_w = select(0.0, 1.0 - smoothstep(1.6, 4.2, d_s), near);
+        let r_px = r_sharp + bokeh_w * mix(2.4, 8.2, h2);
+        let energy_keep = min(1.0, (r_sharp * r_sharp) / max(r_px * r_px, 1e-3));
+        let size_s = r_px * px_s;
+        let c_s = fx_corner(vi);
+        let p_s = world_s + (skyu.cam_right.xyz * c_s.x + skyu.cam_up.xyz * c_s.y) * size_s;
+        out.clip = fx_clip(p_s);
+        out.uv = c_s;
+        // Cool overcast/dusk skylight + warm spatial streetlamp pools catching drifting flakes.
+        let sky_cool = mix(skyu.amb_base.xyz, skyu.amb_top.xyz, 0.65) * vec3<f32>(0.92, 0.96, 1.06) * 0.85
+            + look.fog_color.xyz * 0.45;
+        let pool_w = 0.42 + 0.58 * smoothstep(0.15, 0.85, sin(dot(world_s.xz, vec2<f32>(0.09, 0.07)) + h1 * 2.0) * 0.5 + 0.5);
+        let lamp_warm = vec3<f32>(1.0, 0.78, 0.50) * skyu.night.x * skyu.bloom_w2.z * (7.5 / 3.14159) * pool_w;
+        let flake_col = (sky_cool + lamp_warm) * (0.78 + 0.42 * h1);
+        let alpha_s = min(fade_s * mix(0.24, 0.42, h3) * energy_keep * select(0.82, 1.0, near), select(0.24, 0.34, near));
+        out.color = vec4<f32>(flake_col, alpha_s);
+        out.extra = vec4<f32>(1.0, bokeh_w, h3, select(0.0, 1.0, near));
+        return out;
+    }
     let box = select(vec3<f32>(48.0, 26.0, 48.0), vec3<f32>(10.0, 14.0, 10.0), near);
     let ahead = select(6.0, 3.0, near);
-    let f = normalize(vec3<f32>(skyu.cam_fwd.x, 0.0, skyu.cam_fwd.z) + vec3<f32>(1e-4, 0.0, 0.0));
     let center = skyu.eye.xyz + f * ahead + vec3<f32>(0.0, select(6.0, 3.0, near), 0.0);
     // Speed classes x0.8 / 1 / 1.22 and the drift with the wind.
     let cls = select(select(1.22, 1.0, h3 < 0.66), 0.8, h3 < 0.33);
     let speed = skyu.rain.z * cls;
-    let t = skyu.wet.w;
     var drift = vec2<f32>(skyu.wind.x, skyu.wind.y) * 0.7 * (0.8 + 0.4 * skyu.wind.z);
     let vc_on = sky_vol_clouds_on(skyu.cirrus);
+    let cs_rain = skyu.cirrus.z > 2.5;
     let weather_fx = sky_weather_fx_on(skyu.cirrus) || vc_on;
     if (weather_fx) {
-        let g = 1.0 + 0.24 * sin(t * 0.95 + h0 * 3.1) + 0.14 * sin(t * 2.25 + h1 * 5.7);
+        let g = select(
+            1.0 + 0.24 * sin(t * 0.95 + h0 * 3.1) + 0.14 * sin(t * 2.25 + h1 * 5.7),
+            1.0 + 0.26 * sin(t * 1.15 + h0 * 1.1) + 0.14 * sin(t * 2.40 + h1 * 2.1),
+            cs_rain,
+        );
         drift = drift * g;
     }
     let p0 = vec3<f32>(h1, h2, h0 / max(live, 1e-4)) * box + vec3<f32>(drift.x * t, -speed * t, drift.y * t);
@@ -594,7 +655,7 @@ fn rain_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
     let close_k = select(0.006, 0.0022, vc_on);
     let diam = ((0.0006 + 0.0024 * s * s) * (1.0 - 0.55 * drizzle) + close_k * (1.0 - smoothstep(1.2, 4.2, d)) * (s + 0.45)) * gauge;
     let px = fx_pixel_m(z);
-    let wpx = max(diam / px, 0.85);
+    let wpx = max(diam / px, select(0.85, 0.70, cs_rain));
     let cover = min(diam / px, 1.0);
     let ca = fx_clip(a);
     let cb = fx_clip(b);
@@ -620,18 +681,31 @@ fn rain_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
     // building shadows do not glow like solid white/peach sticks.
     let sun_shower = select(0.0, smoothstep(0.35, 0.72, skyu.beam.x) * smoothstep(0.03, 0.14, skyu.atmo.y), weather_fx);
     let sun_lit = look.key.xyz * sun_shower * (0.09 + select(0.0, 0.26, h2 < 0.14));
-    let glint_drop = select(0.0, select(0.0, 0.24, h2 < 0.06 && near), weather_fx);
+    let glint_drop = select(0.0, select(0.0, 0.24, h2 < 0.06 && near), weather_fx)
+        + select(0.0, select(0.0, 0.32, h2 < 0.08 && near && skyu.night.x > 0.25), cs_rain);
     let flash_tint = vec3<f32>(1.0) + vec3<f32>(2.4, 3.0, 4.4) * skyu.wind.w;
     let base_tint = (look.fog_color.xyz * select(1.1, mix(0.98, 1.14, heavy_r), vc_on) + lamp_lit + sun_lit);
     let tint = base_tint * select(vec3<f32>(1.0 + 3.0 * skyu.wind.w), flash_tint, vc_on) * (1.0 + 0.35 * (h1 - 0.5) + select(0.0, 0.28, h2 < 0.12) + glint_drop);
     let cov_floor = select(0.18, select(mix(0.11, 0.20, heavy_r), mix(0.09, 0.16, heavy_r), near), vc_on);
-    let alpha_cap = select(1.0, select(0.28, 0.20, near), vc_on);
+    let alpha_cap = select(1.0, select(select(0.28, 0.24, cs_rain), select(0.20, 0.17, cs_rain), near), vc_on);
     out.color = vec4<f32>(tint, min(strength * fade * max(cover, cov_floor), alpha_cap));
+    out.extra = vec4<f32>(0.0, 0.0, 0.0, 0.0);
     return out;
 }
 
 @fragment
 fn rain_fs(in: FxOut) -> @location(0) vec4<f32> {
+    if (in.extra.x > 0.5) {
+        let r2 = dot(in.uv, in.uv);
+        if (r2 >= 1.0) {
+            return vec4<f32>(0.0);
+        }
+        let bokeh_w = in.extra.y;
+        let sharp_flake = exp(-3.4 * r2) * (1.0 - smoothstep(0.68, 1.0, r2));
+        let bokeh_disc = (1.0 - smoothstep(0.52, 1.0, r2)) * (0.78 + 0.22 * smoothstep(0.22, 0.72, r2));
+        let a = in.color.w * mix(sharp_flake, bokeh_disc, bokeh_w);
+        return vec4<f32>(in.color.rgb * a, 0.25 * a);
+    }
     let e = max(1.0 - abs(in.uv.x), 0.0);
     let vc_on = sky_vol_clouds_on(skyu.cirrus);
     let edge = select(e, e * e, vc_on);
