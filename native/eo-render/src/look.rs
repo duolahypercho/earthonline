@@ -924,6 +924,10 @@ pub struct LookOptions {
     /// (Turquin 2019, `brdf.rs`): rough surfaces keep the energy single scattering drops. Opt-in.
     pub ms_ggx: bool,
     pub pbr: crate::brdf::PbrFeatures,
+    /// (`--ground-contact-blend` / `--no-ground-contact-blend`; `// sf:GROUND_CONTACT+`,
+    /// ground_contact.rs) where the scanned rock meets soil or lawn, its foot takes the ground's
+    /// tone, a noisy band of splashed soil and a damp band. Opt-in.
+    pub ground_contact_blend: bool,
     /// (`--kit-scan-gaps` / `--no-kit-scan-gaps`, SU2; cc0.rs `set_kit_scan_gaps`) kit finishes with
     /// no scan take the scan class of their kind. Opt-in.
     pub kit_scan_gaps: bool,
@@ -1303,6 +1307,7 @@ impl Default for LookOptions {
             global_patina: false,
             ms_ggx: false,
             pbr: crate::brdf::PbrFeatures(0),
+            ground_contact_blend: false,
             kit_scan_gaps: false,
             aniso_16x: false,
             procedural_aa: false,
@@ -2977,6 +2982,9 @@ pub struct ShaderFeatures {
     /// (`--z-stabilize`) Engine-level Z-fighting & shadow stabilization (`SF_Z_STABILIZE`).
     /// On by default across all modes and quality tiers (`ALL` and `NONE` keep it true; `--no-z-stabilize` compiles it out).
     pub z_stabilize: bool,
+    /// (`--ground-contact-blend`) the scanned rock's ground-contact band (`// sf:GROUND_CONTACT+`,
+    /// ground_contact.rs). Opt-in (`ALL` and `NONE` leave it false).
+    pub ground_contact_blend: bool,
 }
 
 impl ShaderFeatures {
@@ -3119,6 +3127,7 @@ impl ShaderFeatures {
         procedural_aa: false,
         metalfx: false,
         z_stabilize: true,
+        ground_contact_blend: false,
     };
     /// No opt-in feature compiled in (the default frame's pipelines: the
     /// features on by default, `phys_sky`, `ap_lut`, `far_facade`, `volumetric_clouds` and `weather_fx`, stay in).
@@ -3257,6 +3266,7 @@ impl ShaderFeatures {
         procedural_aa: false,
         metalfx: false,
         z_stabilize: true,
+        ground_contact_blend: false,
     };
 
     /// The features the look's options ask for, with the world's (`structures`,
@@ -3455,6 +3465,7 @@ impl ShaderFeatures {
             procedural_aa: o.procedural_aa,
             metalfx: o.sky.metalfx,
             z_stabilize: o.z_stabilize,
+            ground_contact_blend: o.ground_contact_blend,
         }
     }
 
@@ -3697,6 +3708,7 @@ impl ShaderFeatures {
         l.aniso_16x &= self.aniso_16x;
         l.procedural_aa &= self.procedural_aa;
         l.z_stabilize &= self.z_stabilize;
+        l.ground_contact_blend &= self.ground_contact_blend;
         l
     }
 
@@ -4245,6 +4257,8 @@ fn sf_select_full(
         "DYNAMIC_LIGHTING" => f.dynamic_lighting && f.radiance_cache,
         "GLOBAL_PATINA" => f.global_patina && weather_fx_floor,
         "GLOBAL_PATINA_ALL" => f.global_patina,
+        // (`--ground-contact-blend`) the scanned rock's ground-contact band (ground_contact.rs)
+        "GROUND_CONTACT" => f.ground_contact_blend,
         // (`--world-decals`, `--no-world-decals`) Class-specialized Y-banded world PBR weathering decals:
         // 100% stripped when `--no-world-decals` is active and out of `CITY_STREET`,
         // `draw-blend`, `draw-probe`, `draw-wire`, `hlod-draw`, `props`, and `agents`.

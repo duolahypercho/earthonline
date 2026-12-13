@@ -111,6 +111,10 @@ fn gc_shade(in: GcOut, front: bool) -> vec4<f32> {
     s.n = nm;
     s.alpha = 1.0;
     s.env = 0;
+// sf:GROUND_CONTACT+
+    // (`--ground-contact-blend`) the foot on its soil or lawn (eo-render ground_contact.rs `wgsl`)
+    s = gcb_foot(s, in.inst, in.world);
+// sf:end
     var m: Material;
     m.base = vec4<f32>(1.0);
     m.emissive = vec4<f32>(0.0);

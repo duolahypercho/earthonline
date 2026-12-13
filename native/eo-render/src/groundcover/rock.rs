@@ -219,9 +219,10 @@ pub fn drawn_rocks<'a>(
 }
 
 /// The pieces as the GPU reads them (the bounding sphere in the world).
-fn gpu_rocks(lib: &Library, placed: &Placed, openings: Option<&eo_street::road_openings::RoadOpenings>) -> Vec<GcRock> {
+fn gpu_rocks(lib: &Library, drawn: &[&scans::Piece]) -> Vec<GcRock> {
     let spheres: Vec<_> = lib.kinds.iter().map(scans::Kind::sphere).collect();
-    drawn_rocks(lib, placed, openings)
+    drawn
+        .iter()
         .map(|p| {
             let (c, r) = spheres[p.kind as usize];
             let cw = scans::quat_rotate(p.rot, [c[0] as f64 * p.scale[0], c[1] as f64 * p.scale[1], c[2] as f64 * p.scale[2]]);
@@ -237,6 +238,36 @@ fn gpu_rocks(lib: &Library, placed: &Placed, openings: Option<&eo_street::road_o
                 center: [0, 1, 2].map(|i| (p.pos[i] + cw[i]) as f32),
                 flags: 0,
             }
+        })
+        .collect()
+}
+
+/// (`--ground-contact-blend`) Each drawn piece's foot (ground_contact.rs), in `gpu_rocks`' order:
+/// the drawn detail ground (eo_data::detail_ground, the ground the hills' pieces are seated on)
+/// over its sphere's square, its scan's bed plane turned into the world where that ground has no
+/// height; its band from its highest corner over the ground at its centre; the mapped ground's
+/// tone there (eo_landmarks::ground_cover; None: the splashed soil's).
+fn gpu_feet(lib: &Library, drawn: &[&scans::Piece], rocks: &[GcRock]) -> Vec<crate::ground_contact::Foot> {
+    let ground = eo_data::detail_ground::provider();
+    let cover = eo_landmarks::ground_cover::installed();
+    drawn
+        .iter()
+        .zip(rocks)
+        .map(|(p, r)| {
+            let kind = &lib.kinds[p.kind as usize];
+            let world = |v: [f64; 3]| {
+                let w = scans::quat_rotate(p.rot, [v[0] * p.scale[0], v[1] * p.scale[1], v[2] * p.scale[2]]);
+                [p.pos[0] + w[0], p.pos[1] + w[1], p.pos[2] + w[2]]
+            };
+            let bn = scans::quat_rotate(p.rot, [0, 1, 2].map(|i| kind.bed_normal[i] / p.scale[i].max(1e-6)));
+            let len = (bn[0] * bn[0] + bn[1] * bn[1] + bn[2] * bn[2]).sqrt().max(1e-9);
+            let plane = crate::ground_contact::Plane::from_point_normal(world(kind.bed_point), bn.map(|v| v / len));
+            let top_y = (0..8)
+                .map(|c| world([0, 1, 2].map(|i| if c & (1 << i) == 0 { kind.min[i] as f64 } else { kind.max[i] as f64 }))[1])
+                .fold(f64::NEG_INFINITY, f64::max);
+            let c = r.center.map(f64::from);
+            let tone = cover.and_then(|g| g.tone_at(c[0], c[2]));
+            crate::ground_contact::foot(c, f64::from(r.radius), top_y, |x, z| ground.as_ref().and_then(|g| g(x, z)).filter(|h| h.is_finite()), &plane, tone)
         })
         .collect()
 }
@@ -263,10 +294,35 @@ pub fn fray_of(kind: &scans::Kind) -> [f32; 4] {
     [band, RIM_SINK_SHARE * band, RIM_NOISE_PER_M, scans::RIM_RANGE_M]
 }
 
+/// rock_draw.wgsl as the colour pipelines take it: its `// sf:` blocks for the features compiled
+/// in now (none on: the file as it was), and with `--ground-contact-blend` ground_contact.rs's
+/// half after it.
+pub(crate) fn rock_draw_text() -> String {
+    let src = crate::look::sf_select(crate::wgsl!("rock_draw.wgsl"));
+    if crate::look::shader_features().ground_contact_blend { src + &crate::ground_contact::wgsl() } else { src }
+}
+
+/// A colour pipeline's whole source: the look's lighting, the types and the draw. The clipped
+/// scans (an open scan's frayed rim, a discard) take the props' lighter city shader (the ambient
+/// volume's plane, the cascades without the far map): with play mode's look compiled in, Apple's
+/// compiler service dies on the full one (XPC_ERROR_CONNECTION_INTERRUPTED, as it does on the
+/// props' cut-outs: look.rs `ShadowLevels`).
+pub(crate) fn draw_source(types: &str, rock_draw: &str, clipped: bool) -> String {
+    use crate::ambient::ShaderLevels;
+    use crate::look::ShadowLevels;
+    let lighting = if clipped {
+        crate::look::city_shader_source_variant_probes(ShaderLevels::Plane, ShadowLevels::Near, false)
+    } else {
+        crate::look::city_shader_source_variant_probes(ShaderLevels::Full, ShadowLevels::Full, false)
+    };
+    format!("{lighting}\n{types}\n{}", rock_draw)
+}
+
 impl RockGpu {
     pub fn new(setup: &RockSetup, lib: &Library, placed: &Placed, openings: Option<&eo_street::road_openings::RoadOpenings>) -> Option<RockGpu> {
         let t0 = std::time::Instant::now();
-        let rocks = gpu_rocks(lib, placed, openings);
+        let drawn: Vec<&scans::Piece> = drawn_rocks(lib, placed, openings).collect();
+        let rocks = gpu_rocks(lib, &drawn);
         if rocks.len() != placed.pieces.len() {
             eprintln!("tunnel rock clearance: {} of {} placed scans intersect the swept traffic lanes",
                 placed.pieces.len() - rocks.len(), placed.pieces.len());
@@ -475,9 +531,20 @@ impl RockGpu {
         let cull_bg_s = cull_bg(&params_s, "gc-rock-cull-bg-pre");
         let cull_bg_c = cull_bg(&params_c, "gc-rock-cull-bg-camera");
 
-        // the pieces (group 2 of the colour and shadow pipelines)
-        let data_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("gc-rock-data-bgl"), entries: &[entry(0, vf, sbuf(true)), entry(1, vf, sbuf(true)), entry(2, vf, ubuf)] });
-        let data_bg = d.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("gc-rock-data-bg"), layout: &data_bgl, entries: &[bge(0, &rocks_buf), bge(1, &visible), bge(2, &kinds_buf)] });
+        // the pieces (group 2 of the colour and shadow pipelines); (`--ground-contact-blend`) and
+        // their feet, read by the colour pipelines' fragments only (off: no buffer, three bindings)
+        let feet_buf = crate::look::shader_features().ground_contact_blend.then(|| {
+            let feet = gpu_feet(lib, &drawn, &rocks);
+            init("gc-rock-feet", bytemuck::cast_slice(&feet), U::STORAGE)
+        });
+        let mut data_entries = vec![entry(0, vf, sbuf(true)), entry(1, vf, sbuf(true)), entry(2, vf, ubuf)];
+        let mut data_binds = vec![bge(0, &rocks_buf), bge(1, &visible), bge(2, &kinds_buf)];
+        if let Some(b) = &feet_buf {
+            data_entries.push(entry(3, fs, sbuf(true)));
+            data_binds.push(bge(3, b));
+        }
+        let data_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("gc-rock-data-bgl"), entries: &data_entries });
+        let data_bg = d.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("gc-rock-data-bg"), layout: &data_bgl, entries: &data_binds });
         // draw.wgsl's group 0, the scans' arrays in the kit's slots (as the props bind theirs)
         let draw_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("gc-rock-draw-bgl"),
@@ -547,7 +614,7 @@ impl RockGpu {
         };
         let types = widen(crate::wgsl!("rock_types.wgsl"));
         let rock_cull = widen(crate::wgsl!("rock_cull.wgsl"));
-        let rock_draw = widen(crate::wgsl!("rock_draw.wgsl"));
+        let rock_draw = widen(&rock_draw_text());
         let rock_shadow = widen(crate::wgsl!("rock_shadow.wgsl"));
         let plain_src = format!("{types}\n{}\nfn gc_occluded(mn: vec3<f32>, mx: vec3<f32>) -> bool {{ return false; }}\n", rock_cull);
         let hzb_src = format!(
@@ -566,14 +633,10 @@ impl RockGpu {
         // Use the object shader: the city's house, pavement and facade paths
         // cannot run here. Their inclusion exhausted Metal's compiler on the
         // clipped coastal pieces, losing the entire rock library at runtime.
-        let lighting = crate::look::city_shader_source_variant_probes(crate::ambient::ShaderLevels::Full, crate::look::ShadowLevels::Full, false);
-        let draw_src = format!("{lighting}\n{types}\n{}", rock_draw);
+        let draw_src = draw_source(&types, &rock_draw, false);
         let draw_mod = crate::pipeline_threads::module(&d, Some("rock_draw.wgsl"), &draw_src);
         // the clipped scans (an open scan's frayed rim, a discard) take the props' lighter city shader
-        // (the ambient volume's plane, the cascades without the far map): with play mode's look
-        // compiled in, Apple's compiler service dies on the full one (XPC_ERROR_CONNECTION_INTERRUPTED,
-        // as it does on the props' cut-outs: look.rs `ShadowLevels`)
-        let clip_src = format!("{}\n{types}\n{}", crate::look::city_shader_source_variant_probes(crate::ambient::ShaderLevels::Plane, crate::look::ShadowLevels::Near, false), rock_draw);
+        let clip_src = draw_source(&types, &rock_draw, true);
         let clip_mod = crate::pipeline_threads::module(&d, Some("rock_draw.wgsl (clipped)"), &clip_src);
         let draw_layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("gc-rock-draw"), bind_group_layouts: &[Some(&draw_bgl), Some(&main_bgl), Some(&data_bgl)], immediate_size: 0 });
         let attrs = [
@@ -629,7 +692,7 @@ impl RockGpu {
             })
         };
         let LabRocks { cull: [cull_s, cull_c], draw: [opaque, clipped], shadow: [shadow, shadow_clip, shadow_sloped, shadow_clip_sloped] } = pipes;
-        let bytes = [&vbuf, &ibuf, &rocks_buf, &visible, &args, &args_template, &stats, &tris_buf, &kinds_buf, &params_s, &params_c, &frame].iter().map(|b| b.size()).sum::<u64>() + tex_bytes;
+        let bytes = [&vbuf, &ibuf, &rocks_buf, &visible, &args, &args_template, &stats, &tris_buf, &kinds_buf, &params_s, &params_c, &frame].iter().map(|b| b.size()).sum::<u64>() + tex_bytes + feet_buf.as_ref().map_or(0, |b| b.size());
         let stats_on = false;
         let build_ms = t0.elapsed().as_secs_f64() * 1e3;
         eprintln!(
@@ -806,5 +869,70 @@ impl RockGpu {
             draw: [r(&mut self.opaque, c), r(&mut self.clipped, e)],
             shadow: [r(&mut self.shadow, f), r(&mut self.shadow_clip, g), r(&mut self.shadow_sloped, h), r(&mut self.shadow_clip_sloped, k)],
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::look::{ShaderFeatures, with_shader_features};
+    use wgpu::naga;
+
+    fn validate(label: &str, src: &str) -> naga::Module {
+        let m = naga::front::wgsl::parse_str(src).unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(src)));
+        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+            .validate(&m)
+            .unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(src)));
+        m
+    }
+
+    fn gcb(base: ShaderFeatures, on: bool) -> ShaderFeatures {
+        ShaderFeatures { ground_contact_blend: on, ..base }
+    }
+
+    /// (`--ground-contact-blend`) The rock's colour pipelines (the full and the clipped lighting)
+    /// parse and validate with the switch on and off, over no other feature and over every one;
+    /// on, the foot is called and reads the feet at group 2 binding 3; off, neither is there.
+    #[test]
+    fn rock_draw_validates_with_the_ground_contact_blend_on_and_off() {
+        let types = crate::wgsl!("rock_types.wgsl");
+        for (label, f) in [("off", gcb(ShaderFeatures::NONE, false)), ("on", gcb(ShaderFeatures::NONE, true)), ("all off", gcb(ShaderFeatures::ALL, false)), ("all on", gcb(ShaderFeatures::ALL, true))] {
+            with_shader_features(f, || {
+                let draw = rock_draw_text();
+                assert_eq!(draw.contains("s = gcb_foot(s, in.inst, in.world);"), f.ground_contact_blend, "{label}");
+                assert_eq!(draw.contains("fn gcb_foot("), f.ground_contact_blend, "{label}");
+                for clipped in [false, true] {
+                    let m = validate(&format!("rock draw {label} clipped {clipped}"), &draw_source(types, &draw, clipped));
+                    let feet = m.global_variables.iter().any(|(_, v)| v.binding.as_ref().is_some_and(|b| b.group == 2 && b.binding == 3));
+                    assert_eq!(feet, f.ground_contact_blend, "{label} clipped {clipped}: the feet's binding");
+                    for e in ["rock_fs", "rock_fs_clip", "rock_fs_ids", "rock_fs_clip_ids", "rock_vs"] {
+                        assert!(m.entry_points.iter().any(|p| p.name == e), "{label}: {e}");
+                    }
+                }
+            });
+        }
+    }
+
+    /// Off, rock_draw.wgsl's text is the file without its `// sf:GROUND_CONTACT+` block: the
+    /// shader as it was before the switch existed.
+    #[test]
+    fn rock_draw_text_is_unchanged_with_the_ground_contact_blend_off() {
+        let file = crate::wgsl!("rock_draw.wgsl");
+        let mut want = String::new();
+        let mut keep = true;
+        for line in file.split_inclusive('\n') {
+            match line.trim() {
+                "// sf:GROUND_CONTACT+" => keep = false,
+                "// sf:end" if !keep => keep = true,
+                _ if keep => want.push_str(line),
+                _ => {}
+            }
+        }
+        assert!(want.len() < file.len() && !want.contains("gcb_") && !want.contains("GROUND_CONTACT"));
+        for base in [ShaderFeatures::NONE, ShaderFeatures::ALL] {
+            assert_eq!(with_shader_features(gcb(base, false), rock_draw_text), want);
+        }
+        assert!(!ShaderFeatures::ALL.ground_contact_blend && !ShaderFeatures::NONE.ground_contact_blend);
+        assert!(!crate::look::LookOptions::default().ground_contact_blend);
     }
 }

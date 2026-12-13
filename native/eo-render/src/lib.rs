@@ -52,6 +52,7 @@ pub mod far_shadow; // the far sun shadow hook (lighting)
 pub mod far_city; // the far layer's fallback draw path and the built city's switches
 pub mod ground2; // the open ground from the measured ground-green table
 pub mod groundcover; // the ground vegetation and hill rock (hooks beside the props')
+pub mod ground_contact; // (`--ground-contact-blend`, opt-in) the scanned rock's foot blended into its soil or lawn
 pub mod lawn_blades; // GPU-driven near-field 3D manicured lawn grass blades
 pub mod hitch; // hitch
 pub mod hlod; // hlod
