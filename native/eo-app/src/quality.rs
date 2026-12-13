@@ -620,6 +620,8 @@ pub struct Switches {
     // (`--ground-contact-blend` / `--no-ground-contact-blend`) the scanned rock's foot blended into the
     // soil or lawn it stands on (eo-render ground_contact.rs; opt-in, off in all tiers).
     ground_contact_blend: Option<bool>,
+    // (`--micro-shadow` / `--no-micro-shadow`) the material's scanned occlusion narrows the key light in crevices (eo-render micro_shadow.rs; opt-in, off in all tiers).
+    micro_shadow: Option<bool>,
     // (`--kit-scan-gaps` / `--no-kit-scan-gaps`, SU2) kit finishes with no scan take their kind's scan class (eo-render cc0.rs; opt-in).
     kit_scan_gaps: Option<bool>,
     subway_seen: bool,
@@ -1207,6 +1209,10 @@ impl Switches {
             }
             "--ground-contact-blend" | "--no-ground-contact-blend" => {
                 self.ground_contact_blend = Some(flag == "--ground-contact-blend");
+                0
+            }
+            "--micro-shadow" | "--no-micro-shadow" => {
+                self.micro_shadow = Some(flag == "--micro-shadow");
                 0
             }
             "--kit-scan-gaps" | "--no-kit-scan-gaps" => {
@@ -2036,6 +2042,7 @@ impl Switches {
         }
         a.look.ms_ggx = self.ms_ggx.unwrap_or(false); // (`--ms-ggx`) opt-in on every tier and the play look
         a.look.ground_contact_blend = self.ground_contact_blend.unwrap_or(false); // (`--ground-contact-blend`) opt-in on every tier and the play look
+        a.look.micro_shadow = self.micro_shadow.unwrap_or(false); // (`--micro-shadow`) opt-in on every tier and the play look
         a.look.kit_scan_gaps = self.kit_scan_gaps.unwrap_or(false); // (`--kit-scan-gaps`) opt-in on every tier and the play look
         a.structures = self.structures.unwrap_or(false).then(|| eo_structures::StructureOptions { tunnels: self.tunnels.unwrap_or(false) });
         // (`--npc-hero`, `--player-dna`, `--portrait-dof`, granular `--people-*` / `--hero-probe`)
@@ -2148,6 +2155,7 @@ pub fn lighting_json(args: &Args) -> serde_json::Value {
         m.insert("ms_ggx".into(), args.look.ms_ggx.into());
         m.insert("pbr_features".into(), args.look.pbr.0.into());
         m.insert("ground_contact_blend".into(), args.look.ground_contact_blend.into());
+        m.insert("micro_shadow".into(), args.look.micro_shadow.into());
         m.insert("kit_scan_gaps".into(), args.look.kit_scan_gaps.into());
         m.insert("taa".into(), args.look.sky.taa.into());
         m.insert("tsr".into(), args.look.sky.tsr.into());
@@ -2993,6 +3001,18 @@ mod tests {
         assert_eq!(lighting_json(&parse(&["--play-look", "--ground-contact-blend"]))["ground_contact_blend"], true);
         assert_eq!(lighting_json(&parse(&["--play-look"]))["ground_contact_blend"], false);
         assert!(crate::net::parse_connect_for_test(&["--connect", "local", "--ground-contact-blend", "--no-ground-contact-blend"].map(String::from)).is_ok());
+    /// (`--micro-shadow`) off on every tier and the play look; the switch and its `--no-` form parse, the last wins.
+    #[test]
+    fn micro_shadow_is_opt_in() {
+        for line in [&[][..], &["--quality", "hyper"], &["--play-look"], &["--play-look", "--quality", "hyper"]] {
+            assert!(!parse(line).look.micro_shadow, "{line:?}");
+        }
+        assert!(parse(&["--play-look", "--micro-shadow"]).look.micro_shadow);
+        assert!(!parse(&["--micro-shadow", "--no-micro-shadow"]).look.micro_shadow);
+        assert!(parse(&["--no-micro-shadow", "--micro-shadow"]).look.micro_shadow);
+        assert_eq!(lighting_json(&parse(&["--play-look", "--micro-shadow"]))["micro_shadow"], true);
+        assert_eq!(lighting_json(&parse(&["--play-look"]))["micro_shadow"], false);
+        assert!(crate::net::parse_connect_for_test(&["--connect", "local", "--micro-shadow", "--no-micro-shadow"].map(String::from)).is_ok());
     }
 
     /// (`--kit-scan-gaps`, SU2) off on every tier and the play look; the last of the pair wins.
