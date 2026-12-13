@@ -589,36 +589,42 @@ pub fn structure_class_for(key: &str, flags: u32) -> Option<ClassUse> {
     // Walkable 200 m Ferry Building Great Nave Interior (`--ferry-interior`, `ferry_interior.rs`):
     // route each merged architectural bucket to its exact 4K CC0 PBR scan, preferring loaded
     // station sets (`Concrete042A`, `Marble012`, `Metal009`, `plastered_wall_02`) when active and
-    // falling back seamlessly to always-resident 4K `MATERIAL_SETS` (avoiding `cc0_promenade_scoring`
-    // on polished 1F/2F floors so roughness `0.20..0.28` preserves crisp cubemap probe reflections!).
+    // falling back seamlessly to always-resident 4K `MATERIAL_SETS` in `MODE_PAINTED` so:
+    // - polished 1F dark-slate concrete (`floor-concrete`) & warm 2F 1898 speckled marble mosaic
+    //   (`floor-marble`) bypass both `cc0_promenade_scoring` AND `cc0.wgsl` Dolores Park curb darkening
+    //   (`mode == CC0_MODE_DETAIL`), preserving sleek `0.15..0.19` cubemap probe reflections;
+    // - 1F/2F buff Roman brick (`brick`) uses clean uniform `brick_wall_006` at gentle `0.32` normal /
+    //   `1 mm` POM instead of chunky rough `yellow_bricks` stone blocks;
+    // - honey-oak handrails & slats (`wood`) use continuous-grain `WoodSiding009` with zero plank
+    //   butt-joint seam notches across round cylindrical handrails.
     if key.starts_with("structure:ferry-interior:") {
         if key.ends_with(":floor-concrete") {
             let set = if layer_of("Concrete042A").is_some() { "Concrete042A" } else { "white_stucco" };
-            return Some(cu(set, None, MODE_DETAIL, DRIVE_NONE, 0.34, 0.0, 0.14, 0.44));
+            return Some(cu(set, None, MODE_PAINTED, DRIVE_NONE, 0.12, 0.0, 0.04, 0.24));
         }
         if key.ends_with(":floor-marble") {
-            let set = if layer_of("Marble012").is_some() { "Marble012" } else { "granite_wall" };
-            return Some(cu(set, None, MODE_DETAIL, DRIVE_NONE, 0.28, 0.0, 0.08, 0.55));
+            let set = if layer_of("Marble012").is_some() { "Marble012" } else { "white_stucco" };
+            return Some(cu(set, None, MODE_PAINTED, DRIVE_NONE, 0.14, 0.0, 0.04, 0.28));
         }
         if key.ends_with(":brick") {
-            return Some(cu("yellow_bricks", None, MODE_DETAIL, DRIVE_NONE, 0.92, 0.008, 0.28, 0.78));
+            return Some(cu("brick_wall_006", None, MODE_PAINTED, DRIVE_NONE, 0.32, 0.001, 0.08, 0.42));
         }
         if key.ends_with(":vault-plaster") {
             let set = if layer_of("plastered_wall_02").is_some() { "plastered_wall_02" } else { "concrete_wall_008" };
-            return Some(cu(set, None, MODE_DETAIL, DRIVE_NONE, 0.55, 0.0, 0.16, 0.48));
+            return Some(cu(set, None, MODE_PAINTED, DRIVE_NONE, 0.38, 0.0, 0.10, 0.36));
         }
         if key.ends_with(":steel") {
             let set = if layer_of("Metal009").is_some() { "Metal009" } else { "blue_metal_plate" };
-            return Some(cu(set, None, MODE_PAINTED, DRIVE_NONE, 0.62, 0.0, 0.24, 0.72));
+            return Some(cu(set, None, MODE_PAINTED, DRIVE_NONE, 0.48, 0.0, 0.18, 0.62));
         }
         if key.ends_with(":wood") {
-            return Some(cu("Planks010", None, MODE_DETAIL, DRIVE_NONE, 0.78, 0.0, 0.18, 0.72));
+            return Some(cu("WoodSiding009", None, MODE_PAINTED, DRIVE_NONE, 0.38, 0.0, 0.06, 0.44));
         }
         if key.ends_with(":tile-accent") {
-            return Some(cu("rectangular_facade_tiles", None, MODE_DETAIL, DRIVE_NONE, 0.58, 0.004, 0.14, 0.52));
+            return Some(cu("rectangular_facade_tiles", None, MODE_PAINTED, DRIVE_NONE, 0.44, 0.002, 0.08, 0.44));
         }
         if key.ends_with(":pendant-opal") {
-            return Some(cu("white_stucco", None, MODE_PAINTED, DRIVE_NONE, 0.12, 0.0, 0.0, 0.15));
+            return Some(cu("white_stucco", None, MODE_PAINTED, DRIVE_NONE, 0.08, 0.0, 0.0, 0.10));
         }
         return None;
     }
@@ -1983,13 +1989,13 @@ mod tests {
         // Without optional station sets (`--subway-art` off), every opaque interior bucket resolves
         // cleanly to an always-loaded 4K `MATERIAL_SETS` layer (and never trips promenade scoring on floors).
         for (key, want_set, want_mode) in [
-            ("structure:ferry-interior:floor-concrete", "white_stucco", MODE_DETAIL),
-            ("structure:ferry-interior:floor-marble", "granite_wall", MODE_DETAIL),
-            ("structure:ferry-interior:brick", "yellow_bricks", MODE_DETAIL),
-            ("structure:ferry-interior:vault-plaster", "concrete_wall_008", MODE_DETAIL),
+            ("structure:ferry-interior:floor-concrete", "white_stucco", MODE_PAINTED),
+            ("structure:ferry-interior:floor-marble", "white_stucco", MODE_PAINTED),
+            ("structure:ferry-interior:brick", "brick_wall_006", MODE_PAINTED),
+            ("structure:ferry-interior:vault-plaster", "concrete_wall_008", MODE_PAINTED),
             ("structure:ferry-interior:steel", "blue_metal_plate", MODE_PAINTED),
-            ("structure:ferry-interior:wood", "Planks010", MODE_DETAIL),
-            ("structure:ferry-interior:tile-accent", "rectangular_facade_tiles", MODE_DETAIL),
+            ("structure:ferry-interior:wood", "WoodSiding009", MODE_PAINTED),
+            ("structure:ferry-interior:tile-accent", "rectangular_facade_tiles", MODE_PAINTED),
             ("structure:ferry-interior:pendant-opal", "white_stucco", MODE_PAINTED),
         ] {
             let c = structure_class(key).unwrap_or_else(|| panic!("missing 4K CC0 class for {key}"));
