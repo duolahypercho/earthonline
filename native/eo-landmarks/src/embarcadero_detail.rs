@@ -128,6 +128,8 @@ struct Frame {
     v: [f64; 2],
     /// Scaled Ferry Building depth (`west -> bay`, positive metres).
     depth: f64,
+    /// Ferry Building nave hipped roof eave height above floor datum (`ferry-building.json`, `15.6 m`).
+    roof_eave_m: f64,
     /// Parapet top above Ferry Building floor datum (`16.1 m`).
     parapet_m: f64,
     /// Current runtime groundscale factor.
@@ -159,6 +161,7 @@ impl Frame {
             u,
             v,
             depth,
+            roof_eave_m: sp.inferred.roof_eave_m,
             parapet_m: sp.body.parapet_top_m,
             gs,
         }
@@ -259,25 +262,27 @@ const FMARKET_PLATFORMS: &[(f64, f64, f64, f64, bool, bool)] = &[
     (-157.7, -134.7, 34.4, 38.0, true, false),
 ];
 
-/// Surveyed Pier 7 perimeter (`way/23605169`, `surface=wood`) simplified cleanly to its exact
-/// architectural segments in Ferry-local `(u_surv, v_surv)` coordinates:
-/// entry throat (`v = -3.65..-15.7`), straight 7.8 m timber stem (`v = -15.7..-110.0`),
-/// mid-pier diamond overlook (`v = -110.0..-134.0`), outer timber stem (`v = -134.0..-245.0`),
-/// and octagonal bay-tip pavilion overlook (`v = -245.0..-260.5`).
-const PIER7_SECTIONS: &[(f64, f64, f64, f64)] = &[
-    // (v_near, v_far, u_north, u_south)
-    (-3.65, -15.70, -363.0, -347.2),
-    (-15.70, -110.0, -358.8, -350.9),
-    (-110.0, -134.0, -362.8, -346.2),
-    (-134.0, -245.0, -358.1, -350.2),
-    (-245.0, -260.5, -366.8, -340.5),
+/// Surveyed 29-vertex Pier 7 perimeter from `public/data/sf/sf-map-citywide.json.gz`
+/// (OSM `way/23605169`, `surface=wood`, 1:1 surveyed metres). Used as fallback when
+/// `ShorePress::pier_at` is unavailable (e.g. headless unit tests); at runtime `ShorePress`
+/// supplies its exact built Pier 7 ring and `deck_y`.
+const PIER7_FALLBACK_RING_SURVEYED: &[[f64; 2]] = &[
+    [2003.50, -2287.50], [2011.00, -2293.50], [2011.50, -2296.00], [2010.50, -2298.50],
+    [2086.50, -2354.00], [2094.50, -2354.00], [2103.50, -2360.50], [2106.00, -2368.00],
+    [2196.00, -2433.50], [2197.00, -2431.50], [2202.00, -2432.00], [2205.00, -2428.00],
+    [2210.50, -2432.00], [2209.50, -2441.00], [2202.50, -2450.50], [2195.00, -2454.00],
+    [2189.00, -2450.00], [2192.00, -2446.00], [2190.00, -2441.00], [2191.50, -2439.50],
+    [2101.50, -2374.00], [2094.00, -2374.00], [2085.00, -2367.50], [2082.50, -2360.00],
+    [2006.00, -2304.50], [2003.00, -2306.50], [1998.00, -2303.50], [1995.00, -2307.00],
+    [1991.00, -2304.00],
 ];
 
 /// Surveyed waterfront benches `(u_surv, v_surv, facing_bay)`:
-/// placed along Herb Caen Way furnishing band & bayside overlooks, strictly clear of
-/// all building footprints (`Pier 1/3/5`, `Ferry Building`, `Agriculture Bldg`), south-arcade
-/// cafés (`u=148..193, v<=5`), Ribbon of Light (`v=12..14.6`), London plane tree grates,
-/// teal lamps, rails, and keeping `>= 1.829 m` pedestrian throughway.
+/// placed along Herb Caen Way furnishing band & bayside overlooks, strictly on dry land
+/// (`>= 2.0 m` inland of open SF Bay shoreline) and clear of all building footprints
+/// (`Pier 1/3/5`, `Ferry Building`, `Agriculture Bldg`), south-arcade cafés (`u=148..193, v<=5`),
+/// Ribbon of Light (`v=12..14.6`), tree grates, teal lamps, rails, and keeping `>= 1.829 m`
+/// unobstructed pedestrian throughway.
 const PROMENADE_BENCHES: &[(f64, f64, bool)] = &[
     // Ferry Building north forecourt furnishing band (facing west toward Embarcadero / plaza)
     (16.0, 9.6, false), (28.0, 9.6, false), (42.0, 9.6, false), (56.0, 9.6, false), (68.0, 9.6, false),
@@ -288,19 +293,20 @@ const PROMENADE_BENCHES: &[(f64, f64, bool)] = &[
     // Pier 1 / Pier 3 / Pier 5 bayside Herb Caen Way promenade (strictly west of v=10.5 bulkhead walls)
     (-52.0, 13.8, false), (-112.0, 14.2, false), (-186.0, 14.2, false),
     (-248.0, 14.0, false), (-314.0, 12.2, false), (-378.0, 2.5, false),
-    // South Herb Caen Way promenade toward Pier 14 & Rincon Park (clear of Agriculture Bldg v<=0.1)
+    // South Herb Caen Way promenade toward Pier 14 & Rincon Park (strictly on dry seawall land)
     (234.0, 4.2, true), (254.0, 3.6, true), (282.0, 3.8, true),
     (306.0, 3.6, true), (332.0, -4.8, true), (356.0, -7.8, true),
-    (406.0, -11.5, true), (442.0, -13.5, true),
+    (406.0, -4.5, true), (444.0, -9.2, true),
 ];
 
 /// Surveyed SF slatted cylindrical metal trash & recycling bin pairs `(u_surv, v_surv)`.
+/// Bins on F-Market platforms (`(61.5, 36.2)`, `(140.5, 47.6)`) are placed directly onto
+/// the raised charcoal-granite platform deck inside `build_fmarket_platforms` so they never sink.
 const TRASH_BIN_PAIRS: &[(f64, f64)] = &[
     (12.5, 10.0), (48.0, 10.0), (74.0, 15.8), (126.5, 15.8),
     (150.0, 10.0), (190.5, 10.0),
-    (61.5, 36.2), (140.5, 47.6),
     (-46.0, 14.0), (-124.0, 14.4), (-204.0, 14.4), (-296.0, 12.4), (-345.0, 3.8),
-    (228.0, 5.0), (266.0, 3.8), (318.0, 2.2), (360.0, -8.2), (422.0, -12.0),
+    (228.0, 5.0), (266.0, 3.8), (318.0, 2.2), (360.0, -8.2), (422.0, -6.5),
     // Harry Bridges Plaza perimeter (clear of Market St F-Market track curve)
     (34.0, 87.5), (84.0, 90.5), (140.0, 90.5), (168.0, 85.0),
 ];
@@ -314,7 +320,7 @@ const CITYS_EDGE_PYLONS: &[(f64, f64)] = &[
     (225.2, 5.5),    // Ferry Plaza south gate
     (302.0, 3.6),    // Agriculture Bldg / Herb Caen Way
     (368.0, -8.8),   // Pier 14 entry
-    (436.0, -13.2),  // Rincon Park north
+    (436.0, -8.2),   // Rincon Park north (dry seawall promenade)
 ];
 
 /// Surveyed cantilevered concrete waterfront map/brochure kiosks `(u_surv, v_surv, yaw_offset)`.
@@ -341,27 +347,27 @@ const HISTORIC_PLAQUES: &[(f64, f64, bool)] = &[
     (82.0, 91.5, false),    // Location of former Embarcadero Freeway (Harry Bridges Plaza)
 ];
 
-/// Surveyed heavy cast-iron maritime mooring bollards along the seawall & open pier gaps `(u_surv, v_surv)`.
+/// Surveyed heavy cast-iron maritime mooring bollards along the dry seawall & open pier gaps `(u_surv, v_surv)`.
 const MARITIME_BOLLARDS: &[(f64, f64)] = &[
     // North seawall / Pier 7 / Pier 5 / Pier 1 open waterfront gaps
     (-370.0, -2.5), (-342.0, -2.5),
     (-261.0, -1.5),
     (-68.0, -1.0), (-40.0, -1.0),
-    // South Herb Caen Way open seawall apron (north & south of Agriculture Bldg u=264..316)
+    // South Herb Caen Way dry seawall apron (`>= 2.0 m` inland of open SF Bay shoreline)
     (220.0, -1.5), (242.0, -2.5), (258.0, -3.5),
-    (322.0, -9.2), (336.0, -10.6), (352.0, -12.4), (372.0, -14.0),
-    (394.0, -15.2), (416.0, -16.2), (438.0, -17.0), (460.0, -17.6),
+    (322.0, -9.2), (336.0, -10.6), (352.0, -12.4), (370.0, -14.0),
+    (394.0, -5.2), (416.0, -8.2), (438.0, -10.8), (460.0, -13.6),
 ];
 
 /// Surveyed Embarcadero fluted slate-teal banner-arm lamp stations `(u_surv, v_surv, banner_palette_idx)`.
 /// Positioned strictly on verified open median curb islands (`>= 1.05 m` road margin, `>= 2.5 m`
-/// rail clearance, staggered midway between palm planters) and wide open south bayside promenade.
+/// rail clearance, staggered midway between palm planters) and wide dry south bayside promenade.
 const MEDIAN_BANNER_LAMPS: &[(f64, f64, usize)] = &[
     (-539.0, 26.5, 0), (-515.0, 27.0, 1), (-445.0, 40.0, 2),
     (-374.0, 40.5, 0), (-318.0, 33.0, 1), (-272.0, 34.0, 2),
     (-182.0, 45.0, 0),
-    // South Herb Caen Way open bayside promenade (13-28 m clear of Embarcadero carriageway & rails)
-    (248.0, -3.5, 1), (342.0, -8.5, 2), (408.0, -13.5, 0),
+    // South Herb Caen Way dry bayside promenade (`>= 3 m` inland of bay, clear of road & rails)
+    (248.0, -3.5, 1), (342.0, -8.5, 2), (410.0, -5.5, 0),
 ];
 
 /// Surveyed Ferry Building bayside teal lamp stations (`u_surv`) receiving weathered blue/white
@@ -895,10 +901,13 @@ fn build_fmarket_platforms(
             y_min = y_min.min(yk);
             y_max = y_max.max(yk);
         }
-        // Avoid coplanar Z-fighting if opt-in `--transit-stops` also builds `transit:island-tops` at `+curb_height_m`.
+        // Raise boarding island cleanly to standard SF curb height (`curb-height-sf-standard`, 152 mm).
+        // When opt-in `--transit-stops` is also active, clear its top by `+14 mm` and wrap its 1:4
+        // battered kerb foot (`curb_height_m * 0.25 = 38 mm`) with `+18 mm` radial clearance so zero
+        // coplanar faces or battered curb edges can poke through or Z-fight.
         let ts_on = crate::features::transit_stops();
-        let slab_lift = if ts_on { std.curb_height_m + 0.014 } else { 0.012 };
-        let skirt_pad = if ts_on { 0.014 } else { 0.0 };
+        let slab_lift = if ts_on { std.curb_height_m + 0.014 } else { std.curb_height_m };
+        let skirt_pad = if ts_on { std.curb_height_m * 0.25 + 0.018 } else { 0.0 };
         let y_plat = (y_sum / 5.0).max(y_max) + slab_lift;
         let y_bot = y_min - std.curb_height_m - 0.14;
 
@@ -1115,11 +1124,12 @@ fn build_fmarket_platforms(
         }
 
         // 2e. Tapered cast-concrete track-edge bollards + spherical concrete end bollards
-        //     (verified detail from Wikimedia `01_1007_Streetcar_26515696443.jpg`)
-        let v_bol = v_track_edge + v_in_sign * (0.34 / f.gs);
+        //     (verified detail from Wikimedia `01_1007_Streetcar_26515696443.jpg`; setback per
+        //     `CaStandards` `sidewalk-edge-zone-sf.verticalElementOffsetFromCurb` = 0.457 m).
+        let v_bol = v_track_edge + v_in_sign * (std.curb_vertical_offset_m / f.gs);
         for &end_u in &[u0 + 0.55, u1 - 0.55] {
             let bp = f.uv_world(end_u, v_bol);
-            let by = ground_at(bp[0], bp[1]).max(y_plat);
+            let by = y_plat;
             // Spherical granite/concrete crosswalk end bollard
             add_frustum(&mut m.precast, bp[0], bp[1], by - 0.10, by + 0.14, 0.24, 0.20, 8, pal.precast_warm, false);
             add_globe(&mut m.precast, bp[0], by + 0.34, bp[1], 0.25, 8, 5, pal.precast_cap);
@@ -1127,9 +1137,17 @@ fn build_fmarket_platforms(
         // Tapered rectangular/octagonal precast bollards flanking shelter ends
         for &off_u in &[u0 + 3.0, u0 + 5.6, u1 - 5.6, u1 - 3.0] {
             let bp = f.uv_world(off_u, v_bol);
-            let by = ground_at(bp[0], bp[1]).max(y_plat);
+            let by = y_plat;
             add_frustum(&mut m.precast, bp[0], bp[1], by - 0.10, by + 0.88, 0.14, 0.10, 8, pal.precast_warm, true);
             add_frustum(&mut m.precast, bp[0], bp[1], by + 0.88, by + 0.94, 0.10, 0.06, 8, pal.precast_cap, true);
+        }
+
+        // 2f-plat. Paired slatted trash & recycling bins grounded directly ON the raised platform slab
+        //          (never grounded to street height below `y_plat`).
+        if is_ferry {
+            let bin_u = if track_high_v { u0 + 1.8 } else { u1 - 1.8 };
+            let bin_p = f.uv_world(bin_u, v_mid);
+            add_trash_bin_pair(m, pal, f.u, bin_p, y_plat, y_plat - 0.08, idx + 40);
         }
     }
 
@@ -1172,8 +1190,76 @@ fn build_fmarket_platforms(
 }
 
 // ---------------------------------------------------------------------------
-// 3. Pier 7 Hero Waterfront Entry & Promenade (OSM way/23605169)
+// 3. Pier 7 Hero Waterfront Entry & Promenade (real 29-vert ring from ShorePress)
 // ---------------------------------------------------------------------------
+
+/// Compute a clean miter-clamped inward offset of a closed polygon `ring`, verifying every
+/// inset vertex remains strictly inside `ring`.
+fn inset_ring_strict(ring: &[[f64; 2]], inset_m: f64) -> Vec<[f64; 2]> {
+    let n = ring.len();
+    if n < 3 {
+        return Vec::new();
+    }
+    let edge_inward = |a: [f64; 2], b: [f64; 2]| -> [f64; 2] {
+        let l = (b[0] - a[0]).hypot(b[1] - a[1]).max(1e-9);
+        let n1 = [-(b[1] - a[1]) / l, (b[0] - a[0]) / l];
+        let mid = [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])];
+        if crate::waterfront::point_in_ring(ring, mid[0] + n1[0] * 0.25, mid[1] + n1[1] * 0.25) {
+            n1
+        } else {
+            [-n1[0], -n1[1]]
+        }
+    };
+    let mut out = Vec::with_capacity(n);
+    for i in 0..n {
+        let prev = ring[(i + n - 1) % n];
+        let cur = ring[i];
+        let next = ring[(i + 1) % n];
+        let n0 = edge_inward(prev, cur);
+        let n1 = edge_inward(cur, next);
+        let sum = [n0[0] + n1[0], n0[1] + n1[1]];
+        let sl = sum[0].hypot(sum[1]);
+        let cand = if sl > 0.25 {
+            let bis = [sum[0] / sl, sum[1] / sl];
+            let dot = (bis[0] * n0[0] + bis[1] * n0[1]).max(0.45);
+            let step = (inset_m / dot).min(inset_m * 1.85);
+            [cur[0] + bis[0] * step, cur[1] + bis[1] * step]
+        } else {
+            [cur[0] + n0[0] * inset_m, cur[1] + n0[1] * inset_m]
+        };
+        if crate::waterfront::point_in_ring(ring, cand[0], cand[1]) {
+            out.push(cand);
+        } else {
+            // Reflex corner: pull halfway toward edge bisector interior until inside
+            let alt = [cur[0] + n0[0] * inset_m * 0.5 + n1[0] * inset_m * 0.5, cur[1] + n0[1] * inset_m * 0.5 + n1[1] * inset_m * 0.5];
+            if crate::waterfront::point_in_ring(ring, alt[0], alt[1]) {
+                out.push(alt);
+            } else {
+                out.push(cur);
+            }
+        }
+    }
+    out
+}
+
+/// Find the `[u_min, u_max]` span strictly inside Pier 7 `ring` at surveyed Ferry-local `v_surv`.
+fn pier7_u_span_at_v(f: &Frame, ring: &[[f64; 2]], v_surv: f64) -> Option<(f64, f64)> {
+    let mut hits: Vec<f64> = Vec::new();
+    let n = ring.len();
+    for i in 0..n {
+        let (ua, va) = f.world_to_uv_surv(ring[i][0], ring[i][1]);
+        let (ub, vb) = f.world_to_uv_surv(ring[(i + 1) % n][0], ring[(i + 1) % n][1]);
+        if (va > v_surv) != (vb > v_surv) {
+            let t = (v_surv - va) / (vb - va);
+            hits.push(ua + t * (ub - ua));
+        }
+    }
+    if hits.len() < 2 {
+        return None;
+    }
+    hits.sort_by(|a, b| a.total_cmp(b));
+    Some((hits[0], *hits.last().unwrap()))
+}
 
 fn build_pier7(
     f: &Frame,
@@ -1181,112 +1267,135 @@ fn build_pier7(
     pal: &Palette,
     m: &mut Meshes,
     ground_at: &dyn Fn(f64, f64) -> f64,
-    pier7_deck_y: Option<f64>,
+    pier7: Option<(&[[f64; 2]], f64)>,
 ) {
     let yaw = f.yaw_u();
-    let entry_p = f.uv_world(-355.0, -3.5);
-    let deck_y = pier7_deck_y.unwrap_or_else(|| ground_at(entry_p[0], entry_p[1]));
+    let fallback_ring: Vec<[f64; 2]> = PIER7_FALLBACK_RING_SURVEYED.iter().map(|&p| f.plan(p)).collect();
+    let (ring, deck_y) = match pier7 {
+        Some((r, y)) if r.len() >= 3 => (r, y),
+        _ => {
+            let entry_p = f.uv_world(-355.0, -3.5);
+            (fallback_ring.as_slice(), ground_at(entry_p[0], entry_p[1]))
+        }
+    };
     let wood_top = deck_y + 0.026;
-    let rail_h = 1.08;
+    // Standard SF pier guard height (`waterfront::PIER_GUARD_M`, 42 in = 1.067 m).
+    let rail_h = crate::waterfront::PIER_GUARD_M;
 
-    // 3a. Weathered warm-brown transverse timber plank deck (inset cleanly inside concrete bull-rail)
-    for (sec_i, &(v_near, v_far, u_n, u_s)) in PIER7_SECTIONS.iter().enumerate() {
-        let inset = 0.44 / f.gs;
-        let ua = u_n + inset;
-        let ub = u_s - inset;
-        let va = v_near - if sec_i == 0 { 0.08 } else { 0.0 };
-        let vb = v_far + if sec_i + 1 == PIER7_SECTIONS.len() { 0.45 / f.gs } else { 0.0 };
-        // Subdivide lengthwise into weathered timber plank bays (~6 m bays for subtle plank variation)
-        let bays = (((va - vb) * f.gs) / 6.0).ceil().max(1.0) as usize;
-        for b in 0..bays {
-            let vb0 = va + (vb - va) * b as f64 / bays as f64;
-            let vb1 = va + (vb - va) * (b + 1) as f64 / bays as f64;
-            let p00 = f.uv_world(ua, vb0);
-            let p10 = f.uv_world(ub, vb0);
-            let p11 = f.uv_world(ub, vb1);
-            let p01 = f.uv_world(ua, vb1);
-            let col = weather_tint(if b % 2 == 0 { pal.pier_timber } else { pal.pier_timber_alt }, sec_i * 31 + b);
-            add_up_quad(
+    // 3a. Weathered warm-brown timber pier deck: exact inset of the real 29-vertex Pier 7 ring
+    //     triangulated via `earcut` so zero vertices can ever overhang open SF Bay water!
+    let deck_ring = inset_ring_strict(ring, 0.42);
+    if deck_ring.len() >= 3 {
+        let mut ear = earcut::Earcut::<f64>::new();
+        let mut indices = Vec::<u32>::new();
+        ear.earcut(deck_ring.iter().copied(), &[] as &[u32], &mut indices);
+        for (ti, tri) in indices.chunks_exact(3).enumerate() {
+            let p0 = deck_ring[tri[0] as usize];
+            let p1 = deck_ring[tri[1] as usize];
+            let p2 = deck_ring[tri[2] as usize];
+            let a = [p0[0], wood_top, p0[1]];
+            let b = [p1[0], wood_top, p1[1]];
+            let c = [p2[0], wood_top, p2[1]];
+            let col = weather_tint(if ti % 2 == 0 { pal.pier_timber } else { pal.pier_timber_alt }, ti);
+            let cr = (b[0] - a[0]) * (c[2] - a[2]) - (b[2] - a[2]) * (c[0] - a[0]);
+            let (ta, tb, tc) = if cr < 0.0 { (a, b, c) } else { (a, c, b) };
+            m.pier_wood.tri(ta, tb, tc, col);
+            m.walk_faces.push([
+                [ta[0] as f32, ta[1] as f32, ta[2] as f32],
+                [tb[0] as f32, tb[1] as f32, tb[2] as f32],
+                [tc[0] as f32, tc[1] as f32, tc[2] as f32],
+            ]);
+        }
+        // Solid perimeter timber fascia strip closing the 26 mm step cleanly down onto the concrete pier slab.
+        for i in 0..deck_ring.len() {
+            let a = deck_ring[i];
+            let b = deck_ring[(i + 1) % deck_ring.len()];
+            let dx = b[0] - a[0];
+            let dz = b[1] - a[1];
+            let l = dx.hypot(dz);
+            if l < 0.1 {
+                continue;
+            }
+            let out_n = [-dz / l, dx / l];
+            let mid = [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])];
+            let want = if crate::waterfront::point_in_ring(&deck_ring, mid[0] + out_n[0] * 0.15, mid[1] + out_n[1] * 0.15) {
+                [-out_n[0], 0.0, -out_n[1]]
+            } else {
+                [out_n[0], 0.0, out_n[1]]
+            };
+            add_facing_quad(
                 &mut m.pier_wood,
-                [p00[0], wood_top, p00[1]],
-                [p10[0], wood_top, p10[1]],
-                [p11[0], wood_top, p11[1]],
-                [p01[0], wood_top, p01[1]],
-                col,
-            );
-            m.push_walk_quad(
-                [p00[0], wood_top, p00[1]],
-                [p10[0], wood_top, p10[1]],
-                [p11[0], wood_top, p11[1]],
-                [p01[0], wood_top, p01[1]],
+                [a[0], deck_y - 0.01, a[1]],
+                [b[0], deck_y - 0.01, b[1]],
+                [b[0], wood_top, b[1]],
+                [a[0], wood_top, a[1]],
+                want,
+                pal.pier_timber_alt,
             );
         }
-        // Dark timber edge curb strip sealing deck edges flush onto concrete slab
-        let ctr_u = 0.5 * (ua + ub);
-        let ctr_v = 0.5 * (va + vb);
-        let cp = f.uv_world(ctr_u, ctr_v);
-        m.pier_wood.box_(
-            cp[0],
-            cp[1],
-            deck_y - 0.02,
-            wood_top - 0.004,
-            0.5 * (ub - ua) * f.gs,
-            0.5 * (va - vb) * f.gs,
+    }
+
+    // 3b. Flush brushed-stainless concrete-to-timber threshold plate at Pier 7 landward throat
+    if let Some((ua, ub)) = pier7_u_span_at_v(f, ring, -4.1) {
+        let thr_u = 0.5 * (ua + ub);
+        let thr_hw = ((ub - ua) * 0.5 * f.gs - 0.55).max(2.0);
+        let thr_p = f.uv_world(thr_u, -4.1);
+        m.stainless.box_(
+            thr_p[0],
+            thr_p[1],
+            deck_y - 0.04,
+            wood_top + std.level_change_max_m * 0.4,
+            thr_hw,
+            0.18,
             yaw,
-            pal.pier_timber_alt,
+            pal.stainless,
             NO_BOTTOM,
         );
     }
 
-    // 3b. Flush brushed-stainless concrete-to-timber threshold plate at Pier 7 entry (`v = -3.65 m`)
-    let thr_p = f.uv_world(-355.1, -3.65);
-    m.stainless.box_(
-        thr_p[0],
-        thr_p[1],
-        deck_y - 0.04,
-        wood_top + std.level_change_max_m * 0.4,
-        7.6 * f.gs,
-        0.18,
-        yaw,
-        pal.stainless,
-        NO_BOTTOM,
-    );
-
-    // 3c. Two massive rough-hewn pink-grey granite bench blocks flanking Pier 7 entry
-    //     (verified detail from Wikimedia `04_Pontoon_Pier_7_San_Francisco_July_2022.jpg`)
-    for (i, &bu) in [-361.4, -348.8].iter().enumerate() {
-        let gp = f.uv_world(bu, -5.6);
-        m.granite.box_(
-            gp[0],
-            gp[1],
-            deck_y - 0.14,
-            wood_top + 0.46,
-            1.22,
-            0.54,
-            yaw,
-            weather_tint(pal.granite_pink, i + 90),
-            NO_BOTTOM,
-        );
-        // Subtle beveled top cap
-        m.granite.box_(
-            gp[0],
-            gp[1],
-            wood_top + 0.45,
-            wood_top + 0.48,
-            1.16,
-            0.49,
-            yaw,
-            weather_tint(pal.granite_pink, i + 95),
-            NO_BOTTOM,
-        );
+    // 3c. Two massive rough-hewn pink-grey granite bench blocks strictly inside Pier 7 entry throat
+    //     (verified detail from Wikimedia `04_Pontoon_Pier_7_San_Francisco_July_2022.jpg`, `>= 0.85 m` inside ring).
+    if let Some((ua, ub)) = pier7_u_span_at_v(f, ring, -6.4) {
+        for (i, bu) in [ua + 2.6, ub - 2.6].into_iter().enumerate() {
+            let gp = f.uv_world(bu, -6.4);
+            if !crate::waterfront::point_in_ring(ring, gp[0], gp[1])
+                || crate::waterfront::ring_distance(ring, gp[0], gp[1]) < 1.35
+            {
+                continue;
+            }
+            m.granite.box_(
+                gp[0],
+                gp[1],
+                deck_y - 0.14,
+                wood_top + 0.46,
+                1.22,
+                0.54,
+                yaw,
+                weather_tint(pal.granite_pink, i + 90),
+                NO_BOTTOM,
+            );
+            m.granite.box_(
+                gp[0],
+                gp[1],
+                wood_top + 0.45,
+                wood_top + 0.48,
+                1.16,
+                0.49,
+                yaw,
+                weather_tint(pal.granite_pink, i + 95),
+                NO_BOTTOM,
+            );
+        }
     }
 
-    // 3d. Ornate heritage-green Victorian X-lattice wrought-iron railings along BOTH sides of Pier 7
+    // 3d. Ornate heritage-green Victorian X-lattice wrought-iron railings along EVERY over-water
+    //     edge of the real 29-vertex Pier 7 ring (skipping only landward entry throat `v > -4.0`).
+    let rail_ring = inset_ring_strict(ring, 0.24);
     let add_victorian_rail_run = |m: &mut Meshes, a: [f64; 2], b: [f64; 2]| {
         let dx = b[0] - a[0];
         let dz = b[1] - a[1];
         let len = dx.hypot(dz);
-        if len < 0.8 {
+        if len < 0.45 {
             return;
         }
         let dir = [dx / len, dz / len];
@@ -1298,13 +1407,12 @@ fn build_pier7(
         m.iron.box_(mid[0], mid[1], y1 - 0.055, y1 + 0.015, len * 0.5, 0.048, r_yaw, pal.pier7_green, ALL);
         m.iron.box_(mid[0], mid[1], y1 - 0.18, y1 - 0.14, len * 0.5, 0.026, r_yaw, pal.pier7_green, ALL);
         m.iron.box_(mid[0], mid[1], y0 + 0.10, y0 + 0.14, len * 0.5, 0.028, r_yaw, pal.pier7_green, ALL);
-        // Cast-iron newel posts + crossed X-lattice braces per 2.2 m bay
+        // Cast-iron newel posts + crossed X-lattice braces per ~2.2 m bay
         let bays = (len / 2.2).round().max(1.0) as usize;
         for k in 0..=bays {
             let s = len * k as f64 / bays as f64;
             let pp = [a[0] + dir[0] * s, a[1] + dir[1] * s];
             m.iron.box_(pp[0], pp[1], deck_y - 0.06, y1 + 0.04, 0.048, 0.048, r_yaw, pal.pier7_green, NO_BOTTOM);
-            // Small spherical finial cap on major posts
             if k % 2 == 0 {
                 add_globe(&mut m.iron, pp[0], y1 + 0.085, pp[1], 0.052, 6, 4, pal.pier7_green);
             }
@@ -1314,54 +1422,49 @@ fn build_pier7(
                 let q1 = [a[0] + dir[0] * s_next, a[1] + dir[1] * s_next];
                 let y_lo = y0 + 0.14;
                 let y_hi = y1 - 0.18;
-                // Classic Victorian crossed X-bars inside each bay
                 m.iron.beam([q0[0], y_lo, q0[1]], [q1[0], y_hi, q1[1]], 0.026, 0.026, pal.pier7_green);
                 m.iron.beam([q0[0], y_hi, q0[1]], [q1[0], y_lo, q1[1]], 0.026, 0.026, pal.pier7_green);
             }
         }
     };
-
-    // North & south perimeter runs along Pier 7 sections + bay-tip transverse railing
-    for &(v_near, v_far, u_n, u_s) in PIER7_SECTIONS {
-        let off = 0.24 / f.gs;
-        let an = f.uv_world(u_n + off, v_near);
-        let bn = f.uv_world(u_n + off, v_far);
-        let a_s = f.uv_world(u_s - off, v_near);
-        let b_s = f.uv_world(u_s - off, v_far);
-        add_victorian_rail_run(m, an, bn);
-        add_victorian_rail_run(m, a_s, b_s);
+    if rail_ring.len() == ring.len() {
+        for i in 0..ring.len() {
+            let j = (i + 1) % ring.len();
+            let (_, va) = f.world_to_uv_surv(ring[i][0], ring[i][1]);
+            let (_, vb) = f.world_to_uv_surv(ring[j][0], ring[j][1]);
+            // Keep landward entry throat open for pedestrians stepping onto Pier 7
+            if 0.5 * (va + vb) > -4.0 {
+                continue;
+            }
+            add_victorian_rail_run(m, rail_ring[i], rail_ring[j]);
+        }
     }
-    // Bay-tip end railing (`v = -260.2 m`)
-    add_victorian_rail_run(m, f.uv_world(-366.5, -260.2), f.uv_world(-340.8, -260.2));
 
-    // 3e. Twin parallel rows of heritage-green fluted Victorian single-lantern lampposts marching down Pier 7
+    // 3e. Twin parallel rows of heritage-green fluted Victorian single-lantern lampposts marching down Pier 7,
+    //     positioned strictly `0.80 m` inside the real 29-vertex pier edges (`ring_distance >= 0.55 m`).
     let lamp_vs: [f64; 15] = [
         -10.0, -24.0, -40.0, -56.0, -72.0, -88.0, -104.0, -122.0,
-        -142.0, -162.0, -182.0, -202.0, -222.0, -242.0, -256.5,
+        -142.0, -162.0, -182.0, -202.0, -222.0, -242.0, -255.0,
     ];
     for (li, &lv) in lamp_vs.iter().enumerate() {
-        let (u_l, u_r) = if (-15.7..=-3.6).contains(&lv) {
-            (-361.8, -348.4)
-        } else if (-134.0..=-110.0).contains(&lv) {
-            (-361.6, -347.4)
-        } else if lv < -245.0 {
-            (-365.4, -341.9)
-        } else {
-            (-357.8, -351.2)
-        };
-        for (side_i, &lu) in [u_l, u_r].iter().enumerate() {
+        let Some((u_min, u_max)) = pier7_u_span_at_v(f, ring, lv) else { continue };
+        let margin = 0.85 / f.gs;
+        if u_max - u_min < 2.0 * margin + 1.5 {
+            continue;
+        }
+        for &lu in &[u_min + margin, u_max - margin] {
             let lp = f.uv_world(lu, lv);
-            // Stepped octagonal cast-iron pedestal base (seated below wood deck into concrete)
+            if !crate::waterfront::point_in_ring(ring, lp[0], lp[1])
+                || crate::waterfront::ring_distance(ring, lp[0], lp[1]) < 0.55
+            {
+                continue;
+            }
             add_frustum(&mut m.iron, lp[0], lp[1], deck_y - 0.08, wood_top + 0.52, 0.22, 0.16, 8, pal.pier7_green, true);
             add_frustum(&mut m.iron, lp[0], lp[1], wood_top + 0.52, wood_top + 0.85, 0.15, 0.10, 8, pal.pier7_green, false);
-            // Tapered fluted column shaft
             add_frustum(&mut m.iron, lp[0], lp[1], wood_top + 0.85, wood_top + 3.45, 0.095, 0.062, 8, pal.pier7_green, false);
-            // Flared lantern capital collar
             add_frustum(&mut m.iron, lp[0], lp[1], wood_top + 3.45, wood_top + 3.64, 0.068, 0.16, 6, pal.pier7_green, true);
-            // Frosted Victorian hexagonal lantern globe + pointed iron spire cap
             add_frustum(&mut m.glass, lp[0], lp[1], wood_top + 3.64, wood_top + 4.02, 0.13, 0.18, 6, pal.globe_frost, true);
             add_frustum(&mut m.iron, lp[0], lp[1], wood_top + 4.02, wood_top + 4.30, 0.20, 0.02, 6, pal.pier7_green, true);
-            // Emit warm dusk/night waterfront lights along alternating pairs (16 lights total)
             if li % 2 == 0 || li + 1 == lamp_vs.len() {
                 m.lights.push(crate::lights::light(
                     [lp[0], wood_top + 3.85, lp[1]],
@@ -1373,19 +1476,22 @@ fn build_pier7(
                     0.40,
                 ));
             }
-            let _ = side_i;
         }
     }
 
-    // 3f. Pier 7 timber & cast-iron viewing benches at mid-pier and bay-tip overlooks
+    // 3f. Pier 7 timber & cast-iron viewing benches at mid-pier and bay-tip overlooks (`>= 0.90 m` inside ring)
     let p7_benches: &[(f64, f64, f64)] = &[
-        (-361.4, -118.0, yaw + FRAC_PI_2), (-361.4, -126.0, yaw + FRAC_PI_2),
-        (-347.6, -118.0, yaw - FRAC_PI_2), (-347.6, -126.0, yaw - FRAC_PI_2),
-        (-360.0, -258.4, yaw + PI), (-354.0, -258.4, yaw + PI), (-348.0, -258.4, yaw + PI),
+        (-361.0, -118.5, yaw + FRAC_PI_2), (-361.0, -125.5, yaw + FRAC_PI_2),
+        (-348.0, -118.5, yaw - FRAC_PI_2), (-348.0, -125.5, yaw - FRAC_PI_2),
+        (-359.0, -258.2, yaw + PI), (-354.0, -258.2, yaw + PI), (-349.0, -258.2, yaw + PI),
     ];
     for &(bu, bv, byaw) in p7_benches {
         let bp = f.uv_world(bu, bv);
-        add_waterfront_bench(m, pal, bp, wood_top, deck_y - 0.04, byaw);
+        if crate::waterfront::point_in_ring(ring, bp[0], bp[1])
+            && crate::waterfront::ring_distance(ring, bp[0], bp[1]) >= 0.90
+        {
+            add_waterfront_bench(m, pal, bp, wood_top, deck_y - 0.04, byaw);
+        }
     }
 }
 
@@ -1404,9 +1510,11 @@ fn build_ferry_forecourt_details(
     let yaw = f.yaw_u();
 
     // 4a. Continuous recessed brushed-steel linear trench drain parallel to Ferry Building arcade
-    //     (v = 7.4 m, between v<=3.8 café patios & v=12.0 Ribbon of Light; breaks at central pavilion)
+    //     (v = 7.4 m, clearing v<=3.8 café patios and v=12.0 Ribbon of Light by >= `throughway_clear_m`,
+    //     subdivided on SF's `scoring_grid_m` module; breaks cleanly around the central pavilion).
     for &(u_start, u_end) in &[(4.0, 73.0), (127.0, 196.0)] {
-        let segs = 12usize;
+        let module = (std.scoring_grid_m * 6.0).max(2.0);
+        let segs = (((u_end - u_start) * f.gs) / module).round().max(6.0) as usize;
         for s in 0..segs {
             let ua = u_start + (u_end - u_start) * s as f64 / segs as f64;
             let ub = u_start + (u_end - u_start) * (s + 1) as f64 / segs as f64;
@@ -1507,13 +1615,16 @@ fn build_ferry_forecourt_details(
     lv.sort_by(|a, b| a.total_cmp(b));
     let ferry_base = lv[lv.len() / 2];
     let roof_y = ferry_base + f.parapet_m;
+    // Anchor sign gantry legs solidly into the nave hipped roof below `roof_eave_m` (15.6 m)
+    // so zero vertical columns or rear diagonal tie-backs ever float above the sloping roof.
+    let eave_anchor_y = ferry_base + f.roof_eave_m - 0.25;
     let v_sign = -(f.depth / f.gs) + 1.15;
 
     // Two symmetrical structural truss sign wings flanking the clock tower (`u = 28..76` & `u = 124..180`)
     for &(su0, su1) in &[(28.0, 76.0), (124.0, 180.0)] {
         let span = (su1 - su0) * f.gs;
         let sm = f.uv_world(0.5 * (su0 + su1), v_sign);
-        let truss_bot = roof_y - 0.15;
+        let truss_bot = eave_anchor_y;
         let sign_bot = roof_y + 0.65;
         let sign_top = roof_y + 3.05;
         // Horizontal lower & upper steel lattice chords
@@ -1621,6 +1732,26 @@ fn add_waterfront_bench(m: &mut Meshes, pal: &Palette, p: [f64; 2], y_ground: f6
     }
 }
 
+/// Paired slatted charcoal landfill & coastal-teal recycling bins grounded cleanly to `y_ground`.
+fn add_trash_bin_pair(
+    m: &mut Meshes,
+    pal: &Palette,
+    axis_u: [f64; 2],
+    p: [f64; 2],
+    y_ground: f64,
+    y_bot: f64,
+    seed: usize,
+) {
+    for (bi, &off) in [-0.36, 0.36].iter().enumerate() {
+        let bp = [p[0] + axis_u[0] * off, p[1] + axis_u[1] * off];
+        let body_col = if bi == 0 { pal.iron_dark } else { pal.teal_lamp };
+        add_frustum(&mut m.iron, bp[0], bp[1], y_bot, y_ground + 0.08, 0.30, 0.28, 10, pal.iron_black, true);
+        add_frustum(&mut m.iron, bp[0], bp[1], y_ground + 0.08, y_ground + 0.78, 0.27, 0.27, 10, weather_tint(body_col, seed + bi), true);
+        add_frustum(&mut m.iron, bp[0], bp[1], y_ground + 0.78, y_ground + 0.92, 0.22, 0.24, 10, pal.iron_black, false);
+        add_frustum(&mut m.iron, bp[0], bp[1], y_ground + 0.92, y_ground + 1.04, 0.29, 0.12, 10, body_col, true);
+    }
+}
+
 fn build_promenade_furniture(
     f: &Frame,
     pal: &Palette,
@@ -1654,16 +1785,7 @@ fn build_promenade_furniture(
             continue;
         }
         let (y_mid, y_min, _) = footprint_ground_min_max(p, f.u, 0.72, 0.34, ground_at);
-        for (bi, &off) in [-0.36, 0.36].iter().enumerate() {
-            let bp = [p[0] + f.u[0] * off, p[1] + f.u[1] * off];
-            let body_col = if bi == 0 { pal.iron_dark } else { pal.teal_lamp }; // charcoal landfill + coastal blue-teal recycling
-            // Anchor base collar (skirted below grade) + slatted drum + raised domed rain hood
-            add_frustum(&mut m.iron, bp[0], bp[1], y_min - 0.10, y_mid + 0.08, 0.30, 0.28, 10, pal.iron_black, true);
-            add_frustum(&mut m.iron, bp[0], bp[1], y_mid + 0.08, y_mid + 0.78, 0.27, 0.27, 10, weather_tint(body_col, idx + bi), true);
-            // Open side disposal neck + domed top cap
-            add_frustum(&mut m.iron, bp[0], bp[1], y_mid + 0.78, y_mid + 0.92, 0.22, 0.24, 10, pal.iron_black, false);
-            add_frustum(&mut m.iron, bp[0], bp[1], y_mid + 0.92, y_mid + 1.04, 0.29, 0.12, 10, body_col, true);
-        }
+        add_trash_bin_pair(m, pal, f.u, p, y_mid, y_min - 0.10, idx);
     }
 
     // 5c. Brushed-steel ribbed cylindrical "CITY'S EDGE" waterfront wayfinding pylons
@@ -1889,13 +2011,13 @@ fn build_median_banner_lamps(
 // ---------------------------------------------------------------------------
 
 /// Build all Embarcadero corridor architectural details grounded to `ground_at`
-/// (exact drawn street/sidewalk/plaza surface) and `pier7_deck_y` (exact drawn Pier 7 deck
-/// elevation from `ShorePress`). Returns an empty `EmbarcaderoDetail` when `--no-embarcadero-detail`
-/// is active.
+/// (exact drawn street/sidewalk/plaza surface) and `pier7` (exact built Pier 7 perimeter ring
+/// and deck elevation from `ShorePress::pier_at`). Returns an empty `EmbarcaderoDetail` when
+/// `--no-embarcadero-detail` is active.
 pub fn build(
     ground_at: &dyn Fn(f64, f64) -> f64,
     building_at: &dyn Fn(f64, f64) -> bool,
-    pier7_deck_y: Option<f64>,
+    pier7: Option<(&[[f64; 2]], f64)>,
 ) -> EmbarcaderoDetail {
     if !enabled() {
         return EmbarcaderoDetail::default();
@@ -1907,7 +2029,7 @@ pub fn build(
 
     build_palm_planters(&f, &std, &pal, &mut m, ground_at, building_at);
     build_fmarket_platforms(&f, &std, &pal, &mut m, ground_at, building_at);
-    build_pier7(&f, &std, &pal, &mut m, ground_at, pier7_deck_y);
+    build_pier7(&f, &std, &pal, &mut m, ground_at, pier7);
     build_ferry_forecourt_details(&f, &std, &pal, &mut m, ground_at, building_at);
     build_promenade_furniture(&f, &pal, &mut m, ground_at, building_at);
     build_harry_bridges_plaza(&f, &pal, &mut m, ground_at, building_at);
@@ -1937,7 +2059,7 @@ mod tests {
     fn kill_switch_disables_all_embarcadero_detail() {
         let _g = TEST_LOCK.lock().unwrap();
         set_enabled(false);
-        let built = build(&|_, _| 2.5, &|_, _| false, Some(2.4));
+        let built = build(&|_, _| 2.5, &|_, _| false, None);
         clear_override();
         assert!(built.structures.is_empty(), "off switch must emit 0 structures");
         assert!(built.lights.is_empty(), "off switch must emit 0 lights");
@@ -1951,7 +2073,9 @@ mod tests {
         set_enabled(true);
         let t0 = std::time::Instant::now();
         let flat_y = 2.6;
-        let built = build(&|_, _| flat_y, &|_, _| false, Some(2.45));
+        let f = Frame::current();
+        let p7_ring: Vec<[f64; 2]> = PIER7_FALLBACK_RING_SURVEYED.iter().map(|&p| f.plan(p)).collect();
+        let built = build(&|_, _| flat_y, &|_, _| false, Some((p7_ring.as_slice(), 2.45)));
         let build_ms = t0.elapsed().as_secs_f64() * 1e3;
         clear_override();
 
@@ -1966,9 +2090,10 @@ mod tests {
         assert!(build_ms < 500.0, "startup build should be fast without cache, took {build_ms:.1} ms");
 
         // Every emitted structure must have valid finite vertices, unit normals, non-negative colors,
-        // and a recognized 4K CC0 PBR material suffix (or glass).
+        // `kit: None` (avoiding cc0.wgsl double-multiplication), and a recognized 4K CC0 PBR tag.
         let valid_suffixes = [":granite", ":precast", ":wood", ":steel", ":metal", ":planting", ":glass"];
         for s in &built.structures {
+            assert!(s.kit.is_none(), "structure {} must route through mean-1 4K CC0 (kit: None)", s.name);
             assert!(
                 valid_suffixes.iter().any(|suf| s.name.ends_with(suf)),
                 "structure {} missing verified 4K CC0 PBR tag",
@@ -1983,19 +2108,27 @@ mod tests {
             }
         }
 
-        // Anti-floating skirt check: masonry/precast/iron bases extend strictly below grade on flat terrain.
+        // Anti-floating skirt check: masonry/precast bases extend strictly below grade on flat terrain.
         let granite = built.structures.iter().find(|s| s.name == "embarcadero:granite:granite").unwrap();
         let precast = built.structures.iter().find(|s| s.name == "embarcadero:precast:precast").unwrap();
         assert!(granite.mesh.min_y < flat_y - 0.10, "granite planters/curbs must skirt below grade: min_y={}", granite.mesh.min_y);
         assert!(precast.mesh.min_y < flat_y - 0.10, "precast planters/bollards must skirt below grade: min_y={}", precast.mesh.min_y);
 
-        // Pier 7 timber deck sits cleanly on the queried Pier 7 deck datum (`2.45 + 0.026`).
+        // Pier 7 timber deck sits cleanly on the queried Pier 7 deck datum (`2.45 + 0.026`)
+        // AND every single Pier 7 timber vertex stays strictly inside the real 29-vertex Pier 7 ring!
         let pier_wood = built.structures.iter().find(|s| s.name == "embarcadero:pier7-deck:wood").unwrap();
         assert!(
             (pier_wood.mesh.max_y - (2.45 + 0.026)).abs() < 0.01,
             "Pier 7 timber deck height mismatch: {}",
             pier_wood.mesh.max_y
         );
+        for v in pier_wood.mesh.positions.chunks_exact(3) {
+            let (vx, vz) = (v[0] as f64, v[2] as f64);
+            assert!(
+                crate::waterfront::point_in_ring(&p7_ring, vx, vz),
+                "Pier 7 timber vertex ({vx:.2}, {vz:.2}) overhangs open water outside real ring!"
+            );
+        }
     }
 
     #[test]
@@ -2006,6 +2139,12 @@ mod tests {
         assert!(std.throughway_clear_m >= 1.82);
         assert!(std.level_change_max_m <= 0.007);
         assert!(std.planter_solid_max_m >= 0.60);
+        // Verify Ferry Building forecourt pedestrian throughway between café bays (`v = 3.8 m`),
+        // bench furnishing line (`v = 9.6 m`), and Ribbon of Light (`v = 12.0 m`) exceeds `throughway_clear_m`.
+        let cafe_to_bench_clear = 9.6 - 0.35 - 3.8;
+        let bench_to_ribbon_clear = 12.0 - (9.6 + 0.35);
+        assert!(cafe_to_bench_clear >= std.throughway_clear_m, "cafe->bench clear={cafe_to_bench_clear:.2}");
+        assert!(bench_to_ribbon_clear >= std.throughway_clear_m, "bench->ribbon clear={bench_to_ribbon_clear:.2}");
 
         // Zero benches, bins, kiosks, or plaques may encroach on Ferry Building arcade or south café patios.
         for &(u, v, _) in PROMENADE_BENCHES {
@@ -2027,6 +2166,79 @@ mod tests {
         // Ferry Building itself must NOT classify as Pier 7.
         let fb = Frame::current().uv_world(100.0, -10.0);
         assert!(!is_pier7(fb[0], fb[1]), "Ferry Building must not classify as Pier 7");
+    }
+
+    #[test]
+    fn real_sf_coastline_and_pier7_ring_containment_hold() {
+        let _g = TEST_LOCK.lock().unwrap();
+        let paths = eo_data::DataPaths::discover().expect("discover SF data paths");
+        let boundary = eo_water::load_boundary(&paths.repo_root).expect("load SF coastline boundary");
+        let shore = eo_water::shoreline::Oracle::citywide(&boundary).expect("citywide shoreline oracle");
+        let rings = crate::waterfront::load_pier_rings(&paths.repo_root).expect("load sf-map-citywide piers");
+        let probe = pier7_probe_xz();
+        let p7_ring = rings
+            .iter()
+            .find(|r| crate::waterfront::point_in_ring(r, probe[0], probe[1]))
+            .expect("Pier 7 ring in sf-map-citywide.json.gz");
+
+        // 1. Every Pier 7 timber deck vertex, Pier 7 railing/lamp/bench vertex, and Pier 7 light stays inside Pier 7!
+        set_enabled(true);
+        let built = build(&|_, _| 2.5, &|_, _| false, Some((p7_ring.as_slice(), 2.45)));
+        clear_override();
+        let f = Frame::current();
+        for s in &built.structures {
+            for v in s.mesh.positions.chunks_exact(3) {
+                let (vx, vz) = (v[0] as f64, v[2] as f64);
+                let (u, vv) = f.world_to_uv_surv(vx, vz);
+                if (-375.0..=-335.0).contains(&u) && vv < -4.2 {
+                    assert!(
+                        crate::waterfront::point_in_ring(p7_ring, vx, vz),
+                        "Pier 7 vertex in {} at ({vx:.2}, {vz:.2}) uv=({u:.1}, {vv:.1}) overhangs open SF Bay!",
+                        s.name
+                    );
+                }
+            }
+        }
+        for l in &built.lights {
+            let (u, vv) = f.world_to_uv_surv(l.pos[0], l.pos[2]);
+            if (-375.0..=-335.0).contains(&u) && vv < -4.2 {
+                assert!(
+                    crate::waterfront::point_in_ring(p7_ring, l.pos[0], l.pos[2])
+                        && crate::waterfront::ring_distance(p7_ring, l.pos[0], l.pos[2]) >= 0.50,
+                    "Pier 7 lamp light at uv=({u:.1}, {vv:.1}) too close to or over water!"
+                );
+            }
+        }
+
+        // 2. Every non-Pier-7 promenade bench, bin, pylon, kiosk, plaque, bollard, banner lamp, and flagpole
+        //    sits strictly on dry SF land or a built pier (never over open SF Bay water!).
+        let on_land_or_pier = |p: [f64; 2]| -> bool {
+            !shore.is_water(p[0], p[1]) || rings.iter().any(|r| crate::waterfront::point_in_ring(r, p[0], p[1]))
+        };
+        for (i, &(u, v, _)) in PROMENADE_BENCHES.iter().enumerate() {
+            assert!(on_land_or_pier(f.uv_world(u, v)), "PROMENADE_BENCHES[{i}] uv=({u},{v}) sits over open water!");
+        }
+        for (i, &(u, v)) in TRASH_BIN_PAIRS.iter().enumerate() {
+            assert!(on_land_or_pier(f.uv_world(u, v)), "TRASH_BIN_PAIRS[{i}] uv=({u},{v}) sits over open water!");
+        }
+        for (i, &(u, v)) in CITYS_EDGE_PYLONS.iter().enumerate() {
+            assert!(on_land_or_pier(f.uv_world(u, v)), "CITYS_EDGE_PYLONS[{i}] uv=({u},{v}) sits over open water!");
+        }
+        for (i, &(u, v, _)) in MAP_KIOSKS.iter().enumerate() {
+            assert!(on_land_or_pier(f.uv_world(u, v)), "MAP_KIOSKS[{i}] uv=({u},{v}) sits over open water!");
+        }
+        for (i, &(u, v, _)) in HISTORIC_PLAQUES.iter().enumerate() {
+            assert!(on_land_or_pier(f.uv_world(u, v)), "HISTORIC_PLAQUES[{i}] uv=({u},{v}) sits over open water!");
+        }
+        for (i, &(u, v)) in MARITIME_BOLLARDS.iter().enumerate() {
+            assert!(on_land_or_pier(f.uv_world(u, v)), "MARITIME_BOLLARDS[{i}] uv=({u},{v}) sits over open water!");
+        }
+        for (i, &(u, v, _)) in MEDIAN_BANNER_LAMPS.iter().enumerate() {
+            assert!(on_land_or_pier(f.uv_world(u, v)), "MEDIAN_BANNER_LAMPS[{i}] uv=({u},{v}) sits over open water!");
+        }
+        for (i, &(u, v)) in PLAZA_FLAGPOLES.iter().enumerate() {
+            assert!(on_land_or_pier(f.uv_world(u, v)), "PLAZA_FLAGPOLES[{i}] uv=({u},{v}) sits over open water!");
+        }
     }
 
     #[test]

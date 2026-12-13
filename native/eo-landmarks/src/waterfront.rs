@@ -959,14 +959,14 @@ impl ShorePress {
         &self.edges
     }
 
-    /// Exact drawn pier deck elevation at `(x, z)` when `(x, z)` lies inside a built pier ring.
-    pub fn pier_deck_at(&self, x: f64, z: f64) -> Option<f64> {
+    /// Exact built pier outline ring and deck elevation at `(x, z)` when `(x, z)` lies inside a pier.
+    pub fn pier_at(&self, x: f64, z: f64) -> Option<(&[[f64; 2]], f64)> {
         let key = ((x / self.cell).floor() as i64, (z / self.cell).floor() as i64);
         let list = self.pier_cells.get(&key)?;
         for &i in list {
             let (ring, mn, mx, deck) = &self.piers[i as usize];
             if x >= mn[0] && x <= mx[0] && z >= mn[1] && z <= mx[1] && point_in_ring(ring, x, z) {
-                return Some(*deck);
+                return Some((ring.as_slice(), *deck));
             }
         }
         None

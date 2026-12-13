@@ -1767,8 +1767,8 @@ impl LandmarkSet {
             return None;
         }
         let probe = crate::embarcadero_detail::pier7_probe_xz();
-        let pier7_deck_y = self.press.as_ref().and_then(|p| p.pier_deck_at(probe[0], probe[1]));
-        let ed = crate::embarcadero_detail::build(ground_at, building_at, pier7_deck_y);
+        let pier7 = self.press.as_ref().and_then(|p| p.pier_at(probe[0], probe[1]));
+        let ed = crate::embarcadero_detail::build(ground_at, building_at, pier7);
         let tris = ed.triangles;
         self.structures.extend(ed.structures);
         self.lights.extend(ed.lights);
