@@ -320,19 +320,23 @@ fn ferry_building_projector_rows() -> (Vec<[f32; 12]>, u32, u32) {
 
     let west_n = [n[0], 0.0, n[1]];
     let east_n = [-n[0], 0.0, -n[1]];
-    // 1. Four west pavilion Corinthian column & giant arch grazing uplights (matching 35_night_pavilion_uplights_flare.jpg).
+    // 1. Four west pavilion Corinthian column & giant arch grazing uplights (pulled back to `pd + 9.8 m`
+    //    with wide feathered `14..48 deg` penumbra so column pedestals never clip into bright hot blobs,
+    //    matching 35_night_pavilion_uplights_flare.jpg's velvety neutral-warm stone wash).
     for col_u in [mid_pav - 1.5 * pp, mid_pav - 0.5 * pp, mid_pav + 0.5 * pp, mid_pav + 1.5 * pp] {
-        rows.push(make_proj(at_frame(col_u, pd + 3.4, 5.2), at_frame(col_u, pd + 0.1, 15.2), west_n, 15.0, 26.0, 54.0, 0.08));
+        rows.push(make_proj(at_frame(col_u, pd + 9.8, 2.6), at_frame(col_u, pd + 0.1, 14.0), west_n, 8.2, 14.0, 48.0, 0.05));
     }
     // 2. Two lower west pavilion entrance pier & MARKETPLACE frieze grazing uplights.
     for off in [-7.5 * s, 7.5 * s] {
-        rows.push(make_proj(at_frame(mid_pav + off, pd + 5.8, 1.5), at_frame(mid_pav + off, pd + 0.1, 6.8), west_n, 12.0, 34.0, 62.0, 0.08));
+        rows.push(make_proj(at_frame(mid_pav + off, pd + 11.5, 2.0), at_frame(mid_pav + off, pd + 0.1, 7.0), west_n, 6.8, 20.0, 56.0, 0.05));
     }
     // 3. Four north & south wing arcade grazing uplights across the full 200 m west frontage.
     for wu in [22.0, 56.0, 144.0, 178.0] {
-        rows.push(make_proj(at_frame(wu * s, 7.5, 2.2), at_frame(wu * s, 0.0, 11.8), west_n, 13.0, 40.0, 68.0, 0.08));
+        rows.push(make_proj(at_frame(wu * s, 13.5, 2.5), at_frame(wu * s, 0.0, 10.5), west_n, 7.2, 24.0, 60.0, 0.05));
     }
-    // 4. Four 245-ft Giralda clock tower shaft floodlights (all 4 faces: west, south, east, north).
+    // 4. Four 245-ft Giralda clock tower shaft floodlights (all 4 faces: west, south, east, north),
+    //    kept restrained (`7.2 lux`, target `Y ~ 95..105` matching real vlog 35 `Y = 93.9`) so the
+    //    warm backlit clock dial (`34 lux`, `Y ~ 158..166`) remains the undisputed jewel of the tower.
     let face_ns: [([f64; 2], [f64; 3]); 4] = [
         ([0.0, 1.0], west_n),
         ([1.0, 0.0], [u[0], 0.0, u[1]]),
@@ -340,25 +344,25 @@ fn ferry_building_projector_rows() -> (Vec<[f32; 12]>, u32, u32) {
         ([-1.0, 0.0], [-u[0], 0.0, -u[1]]),
     ];
     for (nd, wn) in face_ns {
-        let src = at_frame(tc[0] + nd[0] * (h0 + 7.5), tc[1] + nd[1] * (h0 + 7.5), 21.0);
-        let tgt = at_frame(tc[0] + nd[0] * h0, tc[1] + nd[1] * h0, 37.0);
-        rows.push(make_proj(src, tgt, wn, 16.0, 28.0, 56.0, 0.06));
+        let src = at_frame(tc[0] + nd[0] * (h0 + 10.5), tc[1] + nd[1] * (h0 + 10.5), 20.5);
+        let tgt = at_frame(tc[0] + nd[0] * h0, tc[1] + nd[1] * h0, 38.0);
+        rows.push(make_proj(src, tgt, wn, 7.2, 24.0, 56.0, 0.05));
     }
     // 5. Two upper tower belfry & lantern dome accent projectors (west & east).
     for (sgn, wn) in [(1.0, west_n), (-1.0, east_n)] {
-        let src = at_frame(tc[0], tc[1] + sgn * (h0 + 9.0), 41.5);
+        let src = at_frame(tc[0], tc[1] + sgn * (h0 + 11.0), 41.5);
         let tgt = at_frame(tc[0], tc[1] + sgn * (h0 * 0.7), 53.5);
-        rows.push(make_proj(src, tgt, wn, 11.0, 30.0, 58.0, 0.06));
+        rows.push(make_proj(src, tgt, wn, 5.8, 26.0, 56.0, 0.05));
     }
     let body_count = rows.len() as u32;
 
-    // 6. Four dedicated warm ~2600K backlit clock-dial projectors (one per clock face, replacing
-    //    the clipped pure-white `vec3(1.55, 1.36, 0.98)` glow while keeping numerals razor-crisp;
-    //    offset `5.0 m` out with `40 deg` inner beam so the entire `3.35 m` radius dial lights evenly).
+    // 6. Four dedicated warm ~2650K backlit clock-dial projectors (one per clock face, replacing
+    //    the clipped pure-white `vec3(1.55, 1.36, 0.98)` glow while shining clearly brighter than
+    //    the neutral-lit stone shaft around them, matching real vlog 35 `Y = 162.4` vs `93.9`).
     for (nd, wn) in face_ns {
         let src = at_frame(tc[0] + nd[0] * (h0 + 5.0), tc[1] + nd[1] * (h0 + 5.0), dial_y_rel);
         let tgt = at_frame(tc[0] + nd[0] * (h0 + 0.12), tc[1] + nd[1] * (h0 + 0.12), dial_y_rel);
-        rows.push(make_proj(src, tgt, wn, 22.0, 40.0, 58.0, 0.04));
+        rows.push(make_proj(src, tgt, wn, 34.0, 40.0, 58.0, 0.04));
     }
     let dial_count = rows.len() as u32 - body_count;
     (rows, body_count, dial_count)
@@ -494,7 +498,18 @@ pub fn authored_constants_wgsl() -> String {
     }
     s.push_str(&body.join(",\n"));
     s.push_str("\n);\n");
-    let c = eo_landmarks::skyline::flood_colour_linear();
+    // Under `--ferry-architecture`, calibrate architectural floodlights to authentic neutral-warm
+    // white (~3900K, sRGB `#fff1dc`, unit-luminance normalized `[1.123, 0.990, 0.803]`) so dressed
+    // Colusa sandstone & painted clock-tower stucco stay crisp pale stone-ivory at night (matching
+    // real vlog `35_night_pavilion_uplights_flare.jpg` instead of saturated orange `#d9b78b`),
+    // while `--no-ferry-architecture` preserves the exact baseline `flood_colour_linear()`.
+    let c = if v3 && eo_landmarks::features::ferry_architecture() {
+        let raw = [1.00_f64, 0.882, 0.715];
+        let l = 0.2126 * raw[0] + 0.7152 * raw[1] + 0.0722 * raw[2];
+        [raw[0] / l, raw[1] / l, raw[2] / l]
+    } else {
+        eo_landmarks::skyline::flood_colour_linear()
+    };
     s.push_str(&format!("const LM_TOWER_FLOOD_RGB: vec3<f32> = vec3<f32>({:.6}, {:.6}, {:.6});\n", c[0], c[1], c[2]));
     let (mut proj, _) = eo_landmarks::towers3::projector_rows();
     if v3 && eo_landmarks::features::ferry_architecture() {
@@ -742,6 +757,9 @@ pub fn append(scene: &mut Scene, set: &LandmarkSet, materials: &mut MaterialTabl
             gm.params[1] = 0.0;
             gm.rough_flatten = FERRY_CLOCK_DIAL_TAG;
             if let Some((_, _, dial_first, dial_count)) = ferry_flood_rig {
+                // Warm antique milk-glass linear tint so the 34-lux backlit dial reads ~2650K golden-ivory
+                // against the cooler ~3900K neutral-warm floodlit clock-tower shaft (vlog 35 `#ada471`).
+                ferry_bake_rgb = Some([1.00_f32, 0.92, 0.72]);
                 gm.flags |= F_LM_FLOOD;
                 gm.thin_absorption = -1000.0;
                 gm.params[2] = 0.0;
@@ -770,7 +788,9 @@ pub fn append(scene: &mut Scene, set: &LandmarkSet, materials: &mut MaterialTabl
             gm.thin_absorption = -1000.0;
             gm.base = [body_first as f32, ferry_base_y as f32, body_count as f32, 1.0];
             materials.named(flood_key, gm)
-        } else if s.name == "ferry-building:skylight" || s.name == "ferry-building:skylight:glass" {
+        } else if s.name == "ferry-building:skylight"
+            || (eo_landmarks::features::ferry_architecture() && s.name == "ferry-building:skylight:glass")
+        {
             // Ferry Building nave roof monitor clerestory & skylight (glossy glass by day,
             // subtle warm dusk/night interior lantern HDR glow).
             let mut gm = material(&s.material, [0.0, 0.0], false);
@@ -1974,6 +1994,8 @@ mod bridge_pavement_tests {
             eo_landmarks::set::Structure { name: "plaza-paving".into(), cast: false, footway: true, kit: None, material: mat.clone(), mesh: plain_frozen },
             eo_landmarks::set::Structure { name: "ferry-building:skylight:glass".into(), cast: true, footway: false, kit: None, material: mat, mesh: sky_frozen },
         ];
+        let prev_arch = eo_landmarks::features::ferry_architecture();
+        eo_landmarks::features::set_ferry_architecture(true);
         let mut scene = Scene {
             vertices: vec![],
             indices: vec![],
@@ -1984,6 +2006,18 @@ mod bridge_pavement_tests {
         };
         let mut materials = MaterialTable::new();
         append(&mut scene, &set, &mut materials, 0);
+        eo_landmarks::features::set_ferry_architecture(false);
+        let mut scene_off = Scene {
+            vertices: vec![],
+            indices: vec![],
+            objects: vec![],
+            stats: Default::default(),
+            world_min: [0.0; 3],
+            world_max: [0.0; 3],
+        };
+        let mut materials_off = MaterialTable::new();
+        append(&mut scene_off, &set, &mut materials_off, 0);
+        eo_landmarks::features::set_ferry_architecture(prev_arch);
 
         // Tagged footway preserves non-zero kd bytes (36, 54); untagged footway gets -127.
         let mut saw_36 = 0;
@@ -1999,8 +2033,9 @@ mod bridge_pavement_tests {
             }
         }
         assert_eq!((saw_36, saw_54, saw_untagged), (2, 2, 4), "expected tagged footway kd bytes preserved and untagged footway at -127");
-        let sky_idx = materials.by_name("structure:ferry-building:skylight").expect("ferry-building:skylight:glass must register clerestory material") as usize;
-        assert!((materials.gpu[sky_idx].rough_flatten - FERRY_CLERESTORY_TAG).abs() < 1e-5, "expected FERRY_CLERESTORY_TAG on skylight:glass");
+        let sky_idx = materials.by_name("structure:ferry-building:skylight").expect("ferry-building:skylight:glass must register clerestory material when --ferry-architecture is ON") as usize;
+        assert!((materials.gpu[sky_idx].rough_flatten - FERRY_CLERESTORY_TAG).abs() < 1e-5, "expected FERRY_CLERESTORY_TAG on skylight:glass when ON");
+        assert!(materials_off.by_name("structure:ferry-building:skylight").is_none(), "skylight:glass must NOT register clerestory glow when --ferry-architecture is OFF (parity)");
     }
 
     #[test]
@@ -2010,6 +2045,7 @@ mod bridge_pavement_tests {
         let base_proj = eo_landmarks::towers3::projector_rows().0.len();
         let wgsl_off = authored_constants_wgsl();
         assert!(wgsl_off.contains(&format!("const LM_PROJ_COUNT: u32 = {base_proj}u;")));
+        assert!(wgsl_off.contains("const LM_TOWER_FLOOD_RGB: vec3<f32> = vec3<f32>(1.598"), "OFF must keep baseline flood RGB");
         assert!(ferry_projector_layout().is_none());
 
         eo_landmarks::features::set_ferry_architecture(true);
@@ -2019,6 +2055,7 @@ mod bridge_pavement_tests {
         assert_eq!(fb_rows.len(), 20);
         let wgsl_on = authored_constants_wgsl();
         assert!(wgsl_on.contains(&format!("const LM_PROJ_COUNT: u32 = {}u;", base_proj + 20)));
+        assert!(wgsl_on.contains("const LM_TOWER_FLOOD_RGB: vec3<f32> = vec3<f32>(1.117"), "ON must emit neutral-warm ~3900K flood RGB");
 
         let mut stone_mesh = eo_landmarks::MeshArrays::new("ferry-building:stone");
         stone_mesh.quad([0.0, 5.0, 0.0], [1.0, 5.0, 0.0], [1.0, 6.0, 0.0], [0.0, 6.0, 0.0], [0.95, 0.94, 0.92]);

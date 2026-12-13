@@ -2471,45 +2471,49 @@ pub fn build_stitched(
         }
 
         // 2. Iconic rooftop `PORT OF SAN FRANCISCO` open-lattice steel sign (`Ferry_Building_1_2024-02-29.jpeg`,
-        //    `35_night_pavilion_uplights_flare.jpg` & `10_Ferry_Building...jpg`):
-        //    Mounted at `v = -9.5 m`, `y = 20.8..24.35 m` along the western roof ridge behind the wing
-        //    parapet so its dark open-lattice letters & crimson neon rise cleanly above BOTH wing parapets
-        //    from Harry Bridges Plaza (`corridor1`/`corridor7`) AND read unobstructed from SF Bay (`corridor5`).
-        let sign_w = Wall::new([length, -9.5], [0.0, -9.5], [0.0, -1.0]);
-        let sign_y0 = 20.8;
-        let sign_h = 3.55;
+        //    `35_night_pavilion_uplights_flare.jpg` & `23_day_plaza_hero.jpg`):
+        //    Recessed cleanly along the roof monitor ridge at `v = -20.5 m`, compact `2.45 m` letter
+        //    height (`y = 21.15..23.60 m`) so its upper half peeks modestly above the wing parapets
+        //    in `corridor1`/`corridor7` (clear of the west flagpoles!) while reading boldly across SF Bay.
+        //    The slim open steel truss & channels stay within `v = -20.58..-20.42` so both east and
+        //    west crimson neon tubes (`skyline.rs`) stand 100% proud and unobstructed.
+        let sign_w = Wall::new([length, -20.5], [0.0, -20.5], [0.0, -1.0]);
+        let sign_y0 = 21.15;
+        let sign_h = 2.45;
         let sign_y1 = sign_y0 + sign_h;
-        let port_s0 = (length - pu1 - 29.0).max(6.0);
-        let port_s1 = (length - pu1 - 5.5).max(port_s0 + 16.0);
-        let sf_s0 = (length - pu0 + 5.5).min(length - 44.0);
-        let sf_s1 = (length - pu0 + 43.5).min(length - 6.0);
+        let port_s0 = (length - pu1 - 27.5).max(6.0);
+        let port_s1 = (length - pu1 - 7.0).max(port_s0 + 14.0);
+        let sf_s0 = (length - pu0 + 6.5).min(length - 39.0);
+        let sf_s1 = (length - pu0 + 38.5).min(length - 6.0);
         let emit_sign_run = |b: &mut B, text: &str, rs0: f64, rs1: f64| {
-            let truss_d = -0.35;
-            // Structural open dark-steel chords, stanchions & diagonal roof back-stays.
-            b.wbox(F::Frame, &sign_w, [rs0 - 0.8, rs1 + 0.8], [sign_y0 - 0.35, sign_y0 - 0.15], [truss_d - 0.12, truss_d + 0.12], true, true, 0.92);
-            b.wbox(F::Frame, &sign_w, [rs0 - 0.8, rs1 + 0.8], [sign_y1 + 0.12, sign_y1 + 0.30], [truss_d - 0.12, truss_d + 0.12], true, true, 0.92);
-            let posts = ((rs1 - rs0) / 3.6).round().max(3.0) as usize;
+            let truss_d = 0.0;
+            // Structural open dark-steel chords, stanchions & rear roof stays (tucked below `sign_y0`
+            // so nothing blocks the west-facing crimson neon tubes at `v = -20.30 m`).
+            b.wbox(F::Frame, &sign_w, [rs0 - 0.6, rs1 + 0.6], [sign_y0 - 0.28, sign_y0 - 0.12], [truss_d - 0.05, truss_d + 0.05], true, true, 0.92);
+            b.wbox(F::Frame, &sign_w, [rs0 - 0.6, rs1 + 0.6], [sign_y1 + 0.10, sign_y1 + 0.24], [truss_d - 0.05, truss_d + 0.05], true, true, 0.92);
+            let posts = ((rs1 - rs0) / 3.8).round().max(3.0) as usize;
             let fc = b.tone(F::Frame);
             for i in 0..=posts {
-                let ps = (rs0 - 0.6) + ((rs1 - rs0) + 1.2) * (i as f64 / posts as f64);
-                b.wbox(F::Frame, &sign_w, [ps - 0.08, ps + 0.08], [inf.roof_monitor_foot_m - 0.4, sign_y1 + 0.30], [truss_d - 0.08, truss_d + 0.08], true, false, 0.90);
-                // Angled rear brace strut down to the nave monitor foot.
-                let a = b.p(&sign_w, ps, sign_y1, truss_d);
-                let c = b.p(&sign_w, ps, inf.roof_monitor_foot_m, truss_d - 2.4);
-                b.mesh(F::Frame).beam_up(a, c, 0.11, 0.11, fc, None);
+                let ps = (rs0 - 0.5) + ((rs1 - rs0) + 1.0) * (i as f64 / posts as f64);
+                b.wbox(F::Frame, &sign_w, [ps - 0.055, ps + 0.055], [inf.roof_monitor_foot_m - 0.4, sign_y1 + 0.24], [truss_d - 0.05, truss_d + 0.05], true, false, 0.90);
+                // Angled rear brace strut down to the nave monitor foot (kept below letter bottom).
+                let a = b.p(&sign_w, ps, sign_y0 - 0.15, truss_d);
+                let c = b.p(&sign_w, ps, inf.roof_monitor_foot_m - 0.2, truss_d - 2.2);
+                b.mesh(F::Frame).beam_up(a, c, 0.09, 0.09, fc, None);
                 if i < posts {
-                    let ps_n = (rs0 - 0.6) + ((rs1 - rs0) + 1.2) * ((i + 1) as f64 / posts as f64);
-                    let d0 = b.p(&sign_w, ps, sign_y0 - 0.2, truss_d);
-                    let d1 = b.p(&sign_w, ps_n, sign_y1 + 0.15, truss_d);
-                    b.mesh(F::Frame).beam_up(d0, d1, 0.08, 0.08, fc, None);
+                    let ps_n = (rs0 - 0.5) + ((rs1 - rs0) + 1.0) * ((i + 1) as f64 / posts as f64);
+                    let d0 = b.p(&sign_w, ps, sign_y0 - 0.18, truss_d);
+                    let d1 = b.p(&sign_w, ps_n, sign_y1 + 0.12, truss_d);
+                    b.mesh(F::Frame).beam_up(d0, d1, 0.055, 0.055, fc, None);
                 }
             }
-            // Bold 3D block sans-serif channel letters (dark steel body + bright painted-white bayward face).
+            // Bold 3D block sans-serif channel letters (slim dark steel return `v = -20.58..-20.42`
+            // + bright painted-white bayward face at `v = -20.59`).
             let chars: Vec<char> = text.chars().collect();
             let step = (rs1 - rs0) / chars.len() as f64;
-            let lw = (step * 0.74).min(2.05);
+            let lw = (step * 0.72).min(1.65);
             let lh = sign_h;
-            let st = (lw * 0.22).clamp(0.24, 0.36);
+            let st = (lw * 0.22).clamp(0.18, 0.28);
             for (idx, ch) in chars.into_iter().enumerate() {
                 if ch == ' ' {
                     continue;
@@ -2532,14 +2536,14 @@ pub fn build_stitched(
                 let fc = b.tone(F::Frame);
                 let sc = b.tone(F::Sash);
                 for &[ax, ay, bx, by] in strokes {
-                    // Dark steel channel return body.
-                    let pa = b.p(&sign_w, x0 + ax * lw, sign_y0 + ay * lh, -0.08);
-                    let pb = b.p(&sign_w, x0 + bx * lw, sign_y0 + by * lh, -0.08);
-                    b.mesh(F::Frame).beam_up(pa, pb, st, 0.28, fc, Some(up_n));
-                    // Crisp painted-white bayward front stroke face proud by +0.10 m.
-                    let fa = b.p(&sign_w, x0 + ax * lw, sign_y0 + ay * lh, 0.11);
-                    let fb = b.p(&sign_w, x0 + bx * lw, sign_y0 + by * lh, 0.11);
-                    b.mesh(F::Sash).beam_up(fa, fb, st * 0.86, 0.06, sc, Some(up_n));
+                    // Slim dark steel channel return body (`v = -20.58..-20.42`).
+                    let pa = b.p(&sign_w, x0 + ax * lw, sign_y0 + ay * lh, 0.0);
+                    let pb = b.p(&sign_w, x0 + bx * lw, sign_y0 + by * lh, 0.0);
+                    b.mesh(F::Frame).beam_up(pa, pb, st, 0.16, fc, Some(up_n));
+                    // Crisp painted-white bayward front stroke face proud by +0.09 m (`v = -20.59`).
+                    let fa = b.p(&sign_w, x0 + ax * lw, sign_y0 + ay * lh, 0.09);
+                    let fb = b.p(&sign_w, x0 + bx * lw, sign_y0 + by * lh, 0.09);
+                    b.mesh(F::Sash).beam_up(fa, fb, st * 0.84, 0.04, sc, Some(up_n));
                 }
             }
         };
