@@ -739,13 +739,18 @@ fn cam_flare(pos: vec2<f32>, dims: vec2<f32>) -> vec3<f32> {
         let len_x = 420.0 * (0.55 + 0.45 * ss);
         let along = abs(d.x) / px;
         let across = abs(d.y) / px;
-        if (along <= len_x + 4.0 && across <= 28.0) {
+        if (along <= len_x + 4.0 && across <= 64.0) {
             let wing = clamp(along / max(len_x, 1.0), 0.0, 1.0);
-            let wy = 1.55 + 0.005 * along;
-            let py = exp(-(across * across) / (wy * wy)) + 0.24 * exp(-(across * across) / (10.24 * wy * wy));
-            let fx = (0.55 * exp(-along / (0.16 * len_x)) + 0.45 * exp(-along / (0.48 * len_x))) * (1.0 - smoothstep(0.50, 1.0, wing));
+            let wy = 2.25 + 0.009 * along;
+            let ay = across / wy;
+            let ay2 = ay * ay;
+            let py = 0.48 * exp(-ay2) + 0.34 * exp(-ay2 * 0.145) + 0.18 * exp(-ay2 * 0.032);
+            let fx = (0.54 * exp(-along / (0.15 * len_x)) + 0.46 * exp(-along / (0.46 * len_x))) * (1.0 - smoothstep(0.45, 1.0, wing));
             let sun_tint = ana_streak_tint(col, wing);
-            out = out + sun_tint * (py * fx * (0.48 + 0.42 * ss));
+            let raw_sun = sun_tint * (py * fx * (0.42 + 0.36 * ss));
+            let max_sun = max(raw_sun.r, max(raw_sun.g, raw_sun.b));
+            let sun_sc = select(1.0, 1.05 / (1.05 + max_sun), max_sun > 1e-6);
+            out = out + raw_sun * sun_sc;
         }
         // 3 restrained coated-prime vertical-oval ghosts along the optical axis through screen centre.
         let axis = vec2<f32>(0.5) - suv;

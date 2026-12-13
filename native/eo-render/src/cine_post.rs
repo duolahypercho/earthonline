@@ -145,14 +145,14 @@ pub const ANA_STREAK_PEAK_K: f64 = 0.72;
 /// Soft log-compression knee (exposed units) on emitter energy written to `bloom_tex.a` so
 /// isolated sub-pixel specular glints stay temporally smooth without flickering.
 pub const ANA_STREAK_SOFT_CAP: f64 = 8.0;
-/// Screen-space horizontal streak gain `[night, day]` and soft saturation ceiling (exposed linear).
-pub const ANA_SCREEN_STREAK_GAIN: [f64; 2] = [0.056, 0.032];
-pub const ANA_SCREEN_STREAK_CAP: f64 = 0.85;
+/// Screen-space horizontal streak gain `[night, day]` and chromaticity-preserving ceiling (exposed linear).
+pub const ANA_SCREEN_STREAK_GAIN: [f64; 2] = [0.052, 0.030];
+pub const ANA_SCREEN_STREAK_CAP: f64 = 0.68;
 /// Analytic point-emitter horizontal streak gain (scaling `cam_stars` flux amplitude `a.z`),
-/// per-source soft ceiling, and maximum half-length (px of a 1080-line frame).
-pub const ANA_POINT_STREAK_GAIN: f64 = 0.24;
-pub const ANA_POINT_STREAK_CAP: f64 = 1.25;
-pub const ANA_POINT_STREAK_MAX_PX: f64 = 320.0;
+/// chromaticity-preserving per-source ceiling, and maximum half-length (px of a 1080-line frame).
+pub const ANA_POINT_STREAK_GAIN: f64 = 0.22;
+pub const ANA_POINT_STREAK_CAP: f64 = 0.80;
+pub const ANA_POINT_STREAK_MAX_PX: f64 = 280.0;
 /// Vertical-to-horizontal oval aspect ratio of coated-prime anamorphic ghosts (cylindrical
 /// horizontal squeeze unsqueezed back to widescreen yields ~1.68:1 vertical ovals).
 pub const ANA_GHOST_OVAL: f64 = 1.68;
@@ -170,11 +170,12 @@ pub const ANA_HALATION_CAP: [f64; 2] = [0.12, 0.26];
 pub const ANA_VIG_ELLIPSE: [f64; 2] = [1.18, 0.90];
 pub const ANA_VIG_BOOST: f64 = 1.12;
 pub const ANA_EDGE_BREATHE: f64 = 0.26;
-/// Multi-coated cylindrical-element wing tints: cool cobalt-cyan on cool/neutral highlights,
-/// warm amber-gold on sodium/incandescent practicals, and ruby-crimson on red neon / brake lamps.
-pub const ANA_TINT_COOL: [f64; 3] = [0.38, 0.78, 1.48];
-pub const ANA_TINT_WARM: [f64; 3] = [1.34, 0.88, 0.40];
-pub const ANA_TINT_CRIMSON: [f64; 3] = [1.45, 0.30, 0.20];
+/// Multi-coated cylindrical-element wing tints: rich optical cobalt-cyan on cool/neutral/LED
+/// highlights, warm amber-gold on historic tungsten & sodium practicals, and ruby-crimson on
+/// red neon / vehicle taillights (calibrated to hold vivid hue through AgX & gamut mapping).
+pub const ANA_TINT_COOL: [f64; 3] = [0.12, 0.64, 1.92];
+pub const ANA_TINT_WARM: [f64; 3] = [1.58, 0.78, 0.12];
+pub const ANA_TINT_CRIMSON: [f64; 3] = [1.74, 0.20, 0.08];
 
 /// (`--anamorphic-lens`) CPU reference of the strict high-luminance emitter threshold
 /// (`sky_bloom.wgsl::bl_ana_energy`): returns `0.0` for daylight walls, clouds, and sky while
@@ -198,26 +199,44 @@ pub fn anamorphic_emitter_weight(exposed_rgb: [f64; 3], night_w: f64) -> f64 {
 
 /// (`--anamorphic-lens`) CPU reference of `look_cine.wgsl::ana_streak_tint`: maps an emitter's
 /// scene-linear chromaticity and normalized distance along the horizontal streak (`wing` in
-/// `0..=1`) to its physically coated anamorphic streak color (cobalt-cyan on cool/neutral
-/// highlights, amber-gold on warm practicals, ruby-crimson on saturated red neon).
+/// `0..=1`) to its coated cylindrical-element streak color (cobalt-cyan on cool/neutral/3000K LED
+/// highlights, warm amber-gold on 2700K historic / sodium / incandescent practicals, ruby-crimson
+/// on saturated red neon & taillights) without complementary cool/warm grey cancellation.
 pub fn anamorphic_streak_tint(rgb: [f64; 3], wing: f64) -> [f64; 3] {
     let c = rgb.map(|v| if v.is_finite() { v.max(0.0) } else { 0.0 });
     let y = luma(c).max(1e-5);
     let ch = c.map(|v| (v / y).min(4.0));
     let sum = (ch[0] + ch[1] + ch[2]).max(1e-4);
     let warmth = ((ch[0] - ch[2]) / sum).clamp(-1.0, 1.0);
-    let warm_w = eo_look::math::smoothstep(0.08, 0.34, warmth);
+    let warm_w = eo_look::math::smoothstep(0.20, 0.26, warmth);
     let crimson_w = eo_look::math::smoothstep(0.32, 0.72, (ch[0] - ch[1].max(ch[2])) / ch[0].max(1e-4));
     let mut wing_col = [0.0; 3];
     for i in 0..3 {
         let base = ANA_TINT_COOL[i] + (ANA_TINT_WARM[i] - ANA_TINT_COOL[i]) * warm_w;
-        wing_col[i] = base + (ANA_TINT_CRIMSON[i] - base) * (crimson_w * 0.88);
+        wing_col[i] = base + (ANA_TINT_CRIMSON[i] - base) * (crimson_w * 0.90);
     }
-    let w = 0.36 + 0.54 * wing.clamp(0.0, 1.0);
-    [0, 1, 2].map(|i| {
-        let core = ch[i] + (1.0 - ch[i]) * 0.22;
-        core + (wing_col[i] - core) * w
-    })
+    let w = 0.78 + 0.20 * wing.clamp(0.0, 1.0);
+    [0, 1, 2].map(|i| ch[i] + (wing_col[i] - ch[i]) * w)
+}
+
+/// (`--anamorphic-lens`) Chromaticity-preserving peak-luminance soft roll-off
+/// (`cap / (cap + max(r, g, b))`): bounds streak amplitude smoothly below AgX's desaturation knee
+/// while keeping exact `R:G:B` channel ratios intact at all source intensities.
+pub fn anamorphic_peak_soft_cap(rgb: [f64; 3], cap: f64) -> [f64; 3] {
+    let c = rgb.map(|v| if v.is_finite() { v.max(0.0) } else { 0.0 });
+    let max_c = c[0].max(c[1]).max(c[2]);
+    let scale = if max_c > 1e-6 && cap > 0.0 { cap / (cap + max_c) } else { 1.0 };
+    c.map(|v| v * scale)
+}
+
+/// (`--anamorphic-lens`) CPU reference of `look_cine_flare.wgsl`'s 3-lobe cylindrical-prime
+/// vertical diffraction profile (normalized core + mid optical bloom sheath + wide atmospheric veil)
+/// in 1080p-equivalent pixels.
+pub fn anamorphic_vertical_profile(across_px: f64, along_px: f64) -> f64 {
+    let wy = 1.85 + 0.0085 * along_px.max(0.0);
+    let ay = across_px.abs() / wy;
+    let ay2 = ay * ay;
+    0.52 * (-ay2).exp() + 0.34 * (-ay2 * 0.154).exp() + 0.14 * (-ay2 * 0.037).exp()
 }
 
 /// (`--anamorphic-lens`) CPU reference of `look_cine.wgsl::ana_vignette`: strictly scalar
@@ -4462,13 +4481,37 @@ mod tests {
         assert!(anamorphic_emitter_weight([4.6, 0.25, 0.12], 1.0) > 0.5, "crimson rooftop neon clears threshold via peak channel");
         assert!(anamorphic_emitter_weight([3.4, 3.0, 2.2], 1.0) > 0.2, "glowing clock dial clears night threshold");
 
-        // 2. Color-temperature-aware streak tinting: cobalt-cyan on cool/neutral, amber-gold on warm, ruby on crimson.
+        // 2. Color-temperature-aware streak tinting across all real SF light classes:
+        //    cobalt-cyan on neutral/cool/3000K LED/headlights, warm amber-gold on 2700K historic &
+        //    2050K sodium lamps, ruby-crimson on neon/taillights — with zero grey cancellation.
         let cool = anamorphic_streak_tint([1.0, 1.0, 1.0], 1.0);
-        assert!(cool[2] > cool[1] && cool[1] > cool[0] && cool[2] / cool[0] > 2.0, "neutral glint -> cobalt-cyan wing: {cool:?}");
-        let warm = anamorphic_streak_tint([1.35, 0.92, 0.35], 1.0);
-        assert!(warm[0] > warm[1] && warm[1] > warm[2] && warm[0] / warm[2] > 2.2, "warm lamp -> amber-gold wing: {warm:?}");
-        let crim = anamorphic_streak_tint([2.2, 0.15, 0.08], 1.0);
-        assert!(crim[0] > 3.0 * crim[1] && crim[0] > 3.5 * crim[2], "crimson neon -> ruby-crimson wing: {crim:?}");
+        assert!(cool[2] > cool[1] && cool[1] > cool[0] && cool[2] / cool[0] > 8.0, "neutral glint -> cobalt-cyan wing: {cool:?}");
+        let led3000_inner = anamorphic_streak_tint([1.260, 0.948, 0.753], 0.1);
+        assert!(led3000_inner[2] > led3000_inner[1] && led3000_inner[1] > led3000_inner[0] && led3000_inner[2] / led3000_inner[0] > 3.5, "3000K SF LED stays vivid cobalt-cyan even near core: {led3000_inner:?}");
+        let historic = anamorphic_streak_tint([1.427, 0.915, 0.589], 0.5);
+        assert!(historic[0] > historic[1] && historic[1] > historic[2] && historic[0] / historic[2] > 6.0, "2700K historic globe -> warm amber-gold: {historic:?}");
+        let sodium = anamorphic_streak_tint([1.986, 0.783, 0.243], 1.0);
+        assert!(sodium[0] > sodium[1] && sodium[1] > sodium[2] && sodium[0] / sodium[2] > 10.0, "2050K sodium -> deep amber-gold wing: {sodium:?}");
+        let crim = anamorphic_streak_tint([3.8, 0.25, 0.12], 1.0);
+        assert!(crim[0] > 6.0 * crim[1] && crim[0] > 12.0 * crim[2], "crimson neon -> ruby-crimson wing: {crim:?}");
+
+        // 2b. Chromaticity-preserving peak-luminance soft roll-off keeps exact R:G:B ratios even at
+        //     extreme emitter amplitude and preserves visible wing hue through `hue_tone` + `gamut`.
+        let extreme_blue = [cool[0] * 100.0, cool[1] * 100.0, cool[2] * 100.0];
+        let capped = anamorphic_peak_soft_cap(extreme_blue, ANA_POINT_STREAK_CAP);
+        assert!(capped[2] < ANA_POINT_STREAK_CAP && capped[2] > 0.95 * ANA_POINT_STREAK_CAP, "bounded peak: {capped:?}");
+        assert!(((capped[2] / capped[0]) - (cool[2] / cool[0])).abs() < 1e-9, "exact B/R ratio preserved under peak cap");
+        let toned = hue_tone(capped, CAM_TOE[0]);
+        assert!(toned[2] > 2.0 * toned[0] && toned[2] > 1.3 * toned[1], "streak retains rich cobalt-cyan through hue_tone: {toned:?}");
+
+        // 2c. 3-lobe cylindrical-prime vertical profile: normalized peak, plush FWHM (>= 3.5 px),
+        //     soft atmospheric sheath at 6 px, and negligible tail at the 46 px vertical AABB guard.
+        assert!((anamorphic_vertical_profile(0.0, 20.0) - 1.0).abs() < 1e-12);
+        let p2 = anamorphic_vertical_profile(2.0, 20.0);
+        let p6 = anamorphic_vertical_profile(6.0, 20.0);
+        let p12 = anamorphic_vertical_profile(12.0, 20.0);
+        let p46 = anamorphic_vertical_profile(46.0, 200.0);
+        assert!(p2 > 0.55 && p6 > 0.18 && p12 < p6 && p12 > 0.02 && p46 < 0.002, "3-lobe profile: p2={p2} p6={p6} p12={p12} p46={p46}");
 
         // 3. Elliptical cos^4 optical fall-off: unity at center, elliptical horizontal framing, neutral scalar.
         let tf = [0.487 * (16.0 / 9.0), 0.487];
