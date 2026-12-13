@@ -460,10 +460,11 @@ pub const FACADE_ROWS: usize = 6;
 
 /// Each facade style as six rows of the WGSL table.
 pub fn facade_rows_at(level: u8) -> Vec<[f32; 4 * FACADE_ROWS]> {
+    let ferry_arch = crate::features::ferry_architecture();
     data_at(level)
         .facades
-        .values()
-        .map(|f| {
+        .iter()
+        .map(|(name, f)| {
             let mut g = hex_linear(&f.glass_srgb);
             let mut metal = 0.85;
             if f.reflectance > 0.0 {
@@ -475,6 +476,15 @@ pub fn facade_rows_at(level: u8) -> Vec<[f32; 4 * FACADE_ROWS]> {
                 metal = m;
             }
             let pattern = if f.pattern == "screen" { 1.0 } else { 0.0 };
+            // Under `--ferry-architecture`, keep `sf-beacon-red` (`PORT OF SAN FRANCISCO` rooftop
+            // neon) in AgX's high-chroma sweet spot (`window_cd = 1.25` -> `R = 4.50, G = 0.38,
+            // B = 0.27 cd/m2` instead of `R = 57.6 cd/m2`, which clipped/desaturated to cream-white
+            // `#8e8074` in `corridor7`), preserving vivid crimson-red neon (`H ~ 2..8 deg`, `S >= 50%`).
+            let window_cd = if ferry_arch && name == "sf-beacon-red" {
+                1.25
+            } else {
+                f.window_cd
+            };
             [
                 f.module_m,
                 f.storey_m,
@@ -491,7 +501,7 @@ pub fn facade_rows_at(level: u8) -> Vec<[f32; 4 * FACADE_ROWS]> {
                 metal,
                 f.jitter_deg.to_radians(),
                 f.bay_modules,
-                f.window_cd,
+                window_cd,
                 f.spandrel_tone,
                 f.reveal_shadow,
                 f.polish_share,
@@ -4294,5 +4304,14 @@ mod record_height_tests {
         let v2_red = v2_night.draws.iter().find(|dr| dr.role == Role::Near && dr.key == "beacon-red").expect("beacon-red draw");
         assert!(v2_red.mesh.triangles() > 400, "expected double-sided rooftop crimson neon in beacon-red, got {}", v2_red.mesh.triangles());
         assert!(v2_red.mesh.max_y < 32.0, "beacon-red must stay on piers/rooftop sign (max_y={:.2}), never daytime red belfry", v2_red.mesh.max_y);
+        // AgX-safe crimson rooftop neon intensity when ON vs exact baseline when OFF.
+        let red_idx = facade_index("sf-beacon-red").expect("sf-beacon-red facade index");
+        crate::features::set_ferry_architecture(false);
+        let off_cd = facade_rows_at(4)[red_idx][15];
+        crate::features::set_ferry_architecture(true);
+        let on_cd = facade_rows_at(4)[red_idx][15];
+        crate::features::set_ferry_architecture(false);
+        assert!((off_cd - 16.0).abs() < 1e-3, "OFF sf-beacon-red window_cd={off_cd} != 16.0");
+        assert!((on_cd - 1.25).abs() < 1e-3, "ON sf-beacon-red window_cd={on_cd} != 1.25 (AgX crimson)");
     }
 }

@@ -320,23 +320,24 @@ fn ferry_building_projector_rows() -> (Vec<[f32; 12]>, u32, u32) {
 
     let west_n = [n[0], 0.0, n[1]];
     let east_n = [-n[0], 0.0, -n[1]];
-    // 1. Four west pavilion Corinthian column & giant arch grazing uplights (pulled back to `pd + 9.8 m`
-    //    with wide feathered `14..48 deg` penumbra so column pedestals never clip into bright hot blobs,
-    //    matching 35_night_pavilion_uplights_flare.jpg's velvety neutral-warm stone wash).
+    // 1. Four west pavilion Corinthian column & giant arch grazing uplights (tightened upward
+    //    `14..38 deg` cone & `y = 12.6` aim so columns sculpt smoothly without overshooting up onto
+    //    the clock tower shaft, zero pedestal hotspots).
     for col_u in [mid_pav - 1.5 * pp, mid_pav - 0.5 * pp, mid_pav + 0.5 * pp, mid_pav + 1.5 * pp] {
-        rows.push(make_proj(at_frame(col_u, pd + 9.8, 2.6), at_frame(col_u, pd + 0.1, 14.0), west_n, 8.2, 14.0, 48.0, 0.05));
+        rows.push(make_proj(at_frame(col_u, pd + 9.8, 2.6), at_frame(col_u, pd + 0.1, 12.6), west_n, 8.4, 14.0, 38.0, 0.02));
     }
     // 2. Two lower west pavilion entrance pier & MARKETPLACE frieze grazing uplights.
     for off in [-7.5 * s, 7.5 * s] {
-        rows.push(make_proj(at_frame(mid_pav + off, pd + 11.5, 2.0), at_frame(mid_pav + off, pd + 0.1, 7.0), west_n, 6.8, 20.0, 56.0, 0.05));
+        rows.push(make_proj(at_frame(mid_pav + off, pd + 11.5, 2.0), at_frame(mid_pav + off, pd + 0.1, 6.8), west_n, 6.8, 20.0, 50.0, 0.02));
     }
     // 3. Four north & south wing arcade grazing uplights across the full 200 m west frontage.
     for wu in [22.0, 56.0, 144.0, 178.0] {
-        rows.push(make_proj(at_frame(wu * s, 13.5, 2.5), at_frame(wu * s, 0.0, 10.5), west_n, 7.2, 24.0, 60.0, 0.05));
+        rows.push(make_proj(at_frame(wu * s, 13.5, 2.5), at_frame(wu * s, 0.0, 10.2), west_n, 7.2, 24.0, 54.0, 0.02));
     }
     // 4. Four 245-ft Giralda clock tower shaft floodlights (all 4 faces: west, south, east, north),
-    //    kept restrained (`7.2 lux`, target `Y ~ 95..105` matching real vlog 35 `Y = 93.9`) so the
-    //    warm backlit clock dial (`34 lux`, `Y ~ 158..166`) remains the undisputed jewel of the tower.
+    //    pulled to `h0 + 14.0 m` and restrained to `3.6 lux` (target `Y ~ 95..105` matching real
+    //    vlog 35 `Y = 93.9`) so the warm backlit clock dial (`52 lux`, `Y ~ 158..166`) shines clearly
+    //    brighter than the neutral-lit stone shaft around it.
     let face_ns: [([f64; 2], [f64; 3]); 4] = [
         ([0.0, 1.0], west_n),
         ([1.0, 0.0], [u[0], 0.0, u[1]]),
@@ -344,25 +345,25 @@ fn ferry_building_projector_rows() -> (Vec<[f32; 12]>, u32, u32) {
         ([-1.0, 0.0], [-u[0], 0.0, -u[1]]),
     ];
     for (nd, wn) in face_ns {
-        let src = at_frame(tc[0] + nd[0] * (h0 + 10.5), tc[1] + nd[1] * (h0 + 10.5), 20.5);
+        let src = at_frame(tc[0] + nd[0] * (h0 + 14.0), tc[1] + nd[1] * (h0 + 14.0), 24.5);
         let tgt = at_frame(tc[0] + nd[0] * h0, tc[1] + nd[1] * h0, 38.0);
-        rows.push(make_proj(src, tgt, wn, 7.2, 24.0, 56.0, 0.05));
+        rows.push(make_proj(src, tgt, wn, 3.6, 20.0, 46.0, 0.02));
     }
     // 5. Two upper tower belfry & lantern dome accent projectors (west & east).
     for (sgn, wn) in [(1.0, west_n), (-1.0, east_n)] {
-        let src = at_frame(tc[0], tc[1] + sgn * (h0 + 11.0), 41.5);
+        let src = at_frame(tc[0], tc[1] + sgn * (h0 + 13.0), 42.0);
         let tgt = at_frame(tc[0], tc[1] + sgn * (h0 * 0.7), 53.5);
-        rows.push(make_proj(src, tgt, wn, 5.8, 26.0, 56.0, 0.05));
+        rows.push(make_proj(src, tgt, wn, 3.2, 22.0, 48.0, 0.02));
     }
     let body_count = rows.len() as u32;
 
-    // 6. Four dedicated warm ~2650K backlit clock-dial projectors (one per clock face, replacing
-    //    the clipped pure-white `vec3(1.55, 1.36, 0.98)` glow while shining clearly brighter than
-    //    the neutral-lit stone shaft around them, matching real vlog 35 `Y = 162.4` vs `93.9`).
+    // 6. Four dedicated warm ~2600K backlit clock-dial projectors (one per clock face, `52 lux`
+    //    with warm antique ivory-gold vertex tint `[1.00, 0.88, 0.58]` so the dial shines clearly
+    //    brighter at `Y ~ 158..168` than the `Y ~ 95..105` stone shaft, matching vlog 35 `162.4` vs `93.9`).
     for (nd, wn) in face_ns {
-        let src = at_frame(tc[0] + nd[0] * (h0 + 5.0), tc[1] + nd[1] * (h0 + 5.0), dial_y_rel);
+        let src = at_frame(tc[0] + nd[0] * (h0 + 5.5), tc[1] + nd[1] * (h0 + 5.5), dial_y_rel);
         let tgt = at_frame(tc[0] + nd[0] * (h0 + 0.12), tc[1] + nd[1] * (h0 + 0.12), dial_y_rel);
-        rows.push(make_proj(src, tgt, wn, 34.0, 40.0, 58.0, 0.04));
+        rows.push(make_proj(src, tgt, wn, 52.0, 42.0, 58.0, 0.03));
     }
     let dial_count = rows.len() as u32 - body_count;
     (rows, body_count, dial_count)
@@ -757,9 +758,9 @@ pub fn append(scene: &mut Scene, set: &LandmarkSet, materials: &mut MaterialTabl
             gm.params[1] = 0.0;
             gm.rough_flatten = FERRY_CLOCK_DIAL_TAG;
             if let Some((_, _, dial_first, dial_count)) = ferry_flood_rig {
-                // Warm antique milk-glass linear tint so the 34-lux backlit dial reads ~2650K golden-ivory
-                // against the cooler ~3900K neutral-warm floodlit clock-tower shaft (vlog 35 `#ada471`).
-                ferry_bake_rgb = Some([1.00_f32, 0.92, 0.72]);
+                // Warm antique ivory-gold milk-glass linear tint so the 52-lux backlit dial reads
+                // rich ~2600K golden-ivory against the cooler ~3900K neutral-warm floodlit shaft (vlog 35 `#ada471`).
+                ferry_bake_rgb = Some([1.00_f32, 0.88, 0.58]);
                 gm.flags |= F_LM_FLOOD;
                 gm.thin_absorption = -1000.0;
                 gm.params[2] = 0.0;

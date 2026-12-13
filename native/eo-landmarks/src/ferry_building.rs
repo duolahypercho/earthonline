@@ -3536,10 +3536,20 @@ pub fn build_stitched(
             };
             parts.push(Part { key, kit, cast: *cast, footway: *footway, rough, metal: *metal, mesh });
         }
+        let mut ferry_lights = arcade_lights(f.base);
+        // Route `--ferry-architecture` central portal downlights & `--corridor-plaza-arch`
+        // Harry Bridges Plaza granite pools with `covered_road = true` so `models.rs:476`
+        // (`lt_interior_shop`) lights them inside resident props tiles (`sky_lights.wgsl:456`
+        // suppresses `lt_lamps` inside loaded props tiles; OFF emits 0 extra lights).
+        for mut pl in portal_lights(f.base) {
+            pl.covered_road = true;
+            ferry_lights.push(pl);
+        }
+        ferry_lights.extend(crate::plaza_architecture::harry_bridges_plaza_night_pools(f.base));
         crate::lights::record_ferry_lighting(
             interior_volumes(f.base),
             interior_probes(f.base),
-            arcade_lights(f.base),
+            ferry_lights,
         );
         return Built { parts, base_y: f.base, length_m: length, depth_m: depth, bays: counts, triangles };
     }
@@ -3732,10 +3742,10 @@ pub fn portal_lights(base_y: f64) -> Vec<crate::LandmarkLight> {
                 ap.frame.at(cx, pd - 1.9, 4.75),
                 ap.frame.at(cx, pd - 1.9, 0.02),
                 colour,
-                920.0,
-                14.0,
-                74.0_f64.to_radians(),
-                0.45,
+                1_150.0,
+                15.0,
+                76.0_f64.to_radians(),
+                0.48,
             )
         })
         .collect()
