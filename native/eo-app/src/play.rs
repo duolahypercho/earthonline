@@ -62,6 +62,7 @@ mod counters; // the play window's game-lane counters (`play-counters.json`)
 mod tap_script; // (`--tap-script N`) scripted Jump taps through the play window's own key handler
 mod tap_bench; // the scripted Jump taps at 144 and 240 fps (`--segments jump_taps`, `--latch-taps`)
 mod swim_bench; // the scripted swims (`--segments swim_cove,swim_kelp,swim_surf,swim_channel,swim_reef`)
+mod jump_bench; // (`--jump-assist`) the drawn coyote-time and jump-buffer demos (`--segments jump_demo_coyote,jump_demo_buffer`)
 mod swim_surge; // (`--swim-surge`) the beach surf's push on a swimmer
 mod swim_water; // what the `--swim-*` switches read from the drawn world
 #[cfg(test)]
@@ -4145,6 +4146,16 @@ fn bench(args: &Args, opts: &PlayOpts, process_start: Instant) -> Result<()> {
         }
         let capture_dir = args.out_dir.clone().unwrap_or_else(|| std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../bench-out"));
         let (report, ok) = swim_bench::run(name, args, opts, &world, &mut gpu_state, &mut agents_rt, &mut props_rt, &mut visual, &capture_dir)?;
+        verdicts.push((name, ok));
+        reports.push(report);
+    }
+    // (`--jump-assist`) the drawn jump-assist demos (jump_bench.rs), each only when `--segments` names it
+    for name in jump_bench::ROUTES {
+        if !opts.segments.as_ref().is_some_and(|only| only.iter().any(|s| s == name)) {
+            continue;
+        }
+        let capture_dir = args.out_dir.clone().unwrap_or_else(|| std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../bench-out"));
+        let (report, ok) = jump_bench::run(name, args, opts, &world, &mut gpu_state, &mut agents_rt, &mut props_rt, &mut visual, &capture_dir)?;
         verdicts.push((name, ok));
         reports.push(report);
     }
