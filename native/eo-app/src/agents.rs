@@ -2225,6 +2225,7 @@ pub struct AgentRuntime {
     /// Extra scripted people pushed per frame (e.g. Embarcadero commuters from `SubwayLife`).
     extra_people: Vec<GpuAgent>,
     pub(super) test_rows: Vec<[f32; 4]>,
+    pub(super) hero_rows: Vec<[f32; 4]>,
     /// the parked cars near the camera (static instances, set each frame).
     pub parked: Vec<GpuAgent>,
     pub started: Instant,
@@ -2369,7 +2370,7 @@ fn region_config(density: u32, crowd: Option<f64>, traffic: Option<f64>, npc: cr
     cfg.npc_dogs = npc.dogs(); // (`--npc-life`, `--no-npc-dogs`) the dogs' actions
     cfg.npc_vehicles = npc.vehicles;
     cfg.npc_social = npc.social;
-    cfg.joggers = eo_agents::motion::realistic_gait();
+    cfg.joggers = eo_agents::motion::realistic_gait() || eo_agents::npc_gait::enabled();
     cfg
 }
 
@@ -2603,6 +2604,7 @@ impl AgentRuntime {
             extras: vec![],
             extra_people: vec![],
             test_rows: vec![],
+            hero_rows: vec![],
             parked: vec![], // props
             hide_near: vec![],
             hide_parked: vec![],
@@ -2704,6 +2706,7 @@ impl AgentRuntime {
             fleet_v4: args.fleet_v4,
             studio_cars: args.studio_cars,
             realistic_gait: eo_agents::motion::realistic_gait(),
+            npc_hero_gait: eo_agents::npc_gait::enabled(),
             lounge_motions: args.lounge_motions,
             // (`--npc-life` dogs, `--pigeons`, `--crows`) the animals' models, appended after loading.
             creatures: opts.npc.dogs() || opts.pigeons || opts.crows,
@@ -2747,9 +2750,27 @@ impl AgentRuntime {
                     } else {
                         eo_agents::people::add_contact_anchors(&mut lib);
                     }
-                    let issue = test_character.as_ref().and_then(|selection| {
+                    let mut issue = test_character.as_ref().and_then(|selection| {
                         lib.install_test_player(selection).err().map(|e| format!("test character {}: {e:#}", selection.id))
                     });
+                    if eo_agents::hero_locomotion::enabled() {
+                        match lib.install_hero_locomotion(cache.as_deref()) {
+                            Ok(true) => {}
+                            Ok(false) => {
+                                eprintln!(
+                                    "agents: --hero-locomotion unavailable: {}",
+                                    eo_data::external::HERO_MOTIONS.looked_in()
+                                );
+                            }
+                            Err(e) => {
+                                let msg = format!("hero locomotion: {e:#}");
+                                eprintln!("agents: {msg}");
+                                if issue.is_none() {
+                                    issue = Some(msg);
+                                }
+                            }
+                        }
+                    }
                     let trains = if crate::trains::enabled() {
                         Some(crate::trains::Network::load(&mut lib, &repo, cache.as_deref(), rail_ground)?)
                     } else { None };
@@ -3584,8 +3605,8 @@ impl AgentRuntime {
         // Read only for a frame the feed takes: a pump with no new frame does no more than without
         // the hero (a capture's people step on the pumps' timing).
         let hero_ctx = self.opts.npc.any_hero();
-        let (last_hour, player) = (self.last_hour, self.player_hero_input);
-        let feed_ctx = || hero_ctx.then(|| hero_feed_context(renderer, focus, last_hour, player));
+        let (last_hour, player) = (self.last_hour, self.player_hero_input.clone());
+        let feed_ctx = || hero_ctx.then(|| hero_feed_context(renderer, focus, last_hour, player.clone()));
         if let Some(sim) = &mut self.sim {
             if let Some(obs) = self.traffic_observations.take() {
                 sim.set_traffic_observations(obs);
@@ -3830,7 +3851,8 @@ impl AgentRuntime {
                     }
                 };
                 st.upload_bytes = st.uploaded * std::mem::size_of::<GpuAgent>()
-                    + g.upload_test_player(&ctx.queue, &self.test_rows);
+                    + g.upload_test_player(&ctx.queue, &self.test_rows)
+                    + g.upload_hero_player(&ctx.queue, &self.hero_rows);
             }
         }
         st.cpu_ms = t0.elapsed().as_secs_f64() * 1e3;
@@ -4027,6 +4049,7 @@ impl AgentRuntime {
     pub fn set_player_entry(&mut self, visual: &mut PlayerVisual, player: &eo_player::Player, cw: &eo_player::CollisionWorld, body_visible: bool, dt: f64, transfer: Option<&crate::car_access::Frame>, boarding: Option<&crate::boarding::Frame>) {
         self.extras.clear();
         self.test_rows.clear();
+        self.hero_rows.clear();
         self.player_hero_input = None;
         if let Some(lib) = &self.lib {
             let helm = (self.opts.occupants && body_visible).then(|| crate::boarding::pilot(player, cw)).flatten();
@@ -4064,6 +4087,9 @@ impl AgentRuntime {
             let feed_has_player = self.last.as_deref().is_some_and(|l| l.iter().any(|a| a.flags & eo_agents::AGENT_PLAYER != 0));
             let draw_body = body_visible && lib.test_player.is_none() && placement.is_none() && !(unified && feed_has_player);
             visual.instances_with_door(lib, player, cw, draw_body, dt, &mut self.extras, door);
+            if !visual.hero_rows.is_empty() {
+                self.hero_rows.extend_from_slice(&visual.hero_rows);
+            }
             if lib.test_player.is_none() {
                 if let Some(frame) = placement {
                     let phase = frame.walk_metres / f64::from(lib.meta.motion.walk_of(0, 0)[0].max(0.3));
@@ -4088,6 +4114,9 @@ impl AgentRuntime {
                 }
             }
             if unified {
+                if visual.last_hero_pose.is_none() && lib.hero_locomotion.is_some() {
+                    let _ = visual.eval_hero_locomotion(lib, player, cw, dt);
+                }
                 let f = player.character.feet();
                 let height = lib.meta.family_heights.first().copied().unwrap_or(1.75) as f64 * f64::from(visual.dna.map_or(1.0, |d| d.height_scale));
                 self.player_hero_input = Some(eo_agents::feed::PlayerHeroInput {
@@ -4101,6 +4130,7 @@ impl AgentRuntime {
                     look_target_world: None,
                     speaking: 0.0,
                     visible: true,
+                    pose_override: visual.last_hero_pose.clone(),
                 });
                 if !draw_body {
                     eo_render::deck_rooms::set_player(Some(([f.x, f.y, f.z], height)));
@@ -4503,6 +4533,12 @@ pub struct PlayerVisual {
     pub time: f64,
     /// (`--people-gait`) unified biomechanical locomotion state for the player.
     pub loco: eo_agents::locomotion::LocomotionState,
+    /// (`--hero-locomotion`) 6-layer continuous motion-matching locomotion controller.
+    pub hero_loco: eo_agents::hero_locomotion::HeroLocomotionController,
+    /// (`--hero-locomotion`) This frame's live 55-joint skinning rows (2.6 KB) for `upload_hero_player`.
+    pub hero_rows: Vec<[f32; 4]>,
+    /// (`--hero-locomotion` + `--player-dna`) Latest evaluated 55-joint pose for `LivePosePool`.
+    pub last_hero_pose: Option<Arc<eo_agents::pose_pool::BipPose>>,
     /// Local player emote / lounging pose (shown in both offline `--play` and online `--connect`).
     pub emote: eo_net::presence::Emote,
     emote_started: f64,
@@ -4664,6 +4700,84 @@ pub fn fit_player_vehicles_with_lib(
 }
 
 impl PlayerVisual {
+    /// (`--hero-locomotion`) Evaluate one frame of the 6-layer continuous motion-matching
+    /// locomotion controller, writing 55 live skinning rows into `self.hero_rows` and
+    /// storing the posed `BipPose` in `self.last_hero_pose`.
+    pub fn eval_hero_locomotion(
+        &mut self,
+        lib: &Library,
+        player: &eo_player::Player,
+        cw: &eo_player::world::CollisionWorld,
+        dt: f64,
+    ) -> Option<GpuAgent> {
+        let hl = lib.hero_locomotion.as_ref()?;
+        let f = player.drawn_feet();
+        let scale = if let Some(d) = self.dna.as_ref() {
+            eo_data::groundscale::people() as f32 * d.height_scale
+        } else {
+            eo_data::groundscale::people() as f32
+        };
+        let idle_pose = lib
+            .models
+            .get(lib.meta.player_model as usize)
+            .and_then(|m| lib.meshes.get(m.meshes[0] as usize))
+            .map(|mesh| {
+                let secs = lib.meta.clip_seconds[eo_agents::CLIP_IDLE as usize].max(0.1) as f64;
+                let idle_s = if lib.meta.motion.looped(eo_agents::CLIP_IDLE as usize) {
+                    lib.meta.motion.player_seconds[eo_agents::CLIP_IDLE as usize].max(0.1) as f64
+                } else {
+                    secs
+                };
+                let ph = lib.meta.motion.clip_phase(eo_agents::CLIP_IDLE as usize, 0, self.time / idle_s);
+                let bip = eo_agents::pose_pool::sample_baked_slot(
+                    lib,
+                    mesh.pad[0] as usize,
+                    mesh.pad[1] as usize,
+                    eo_agents::CLIP_IDLE as usize,
+                    ph,
+                    &hl.bind,
+                );
+                eo_agents::cmu_retarget::core_pose_from_bip(&bip)
+            });
+        let (pose, _diag) = self.hero_loco.step(
+            &hl.db,
+            &hl.bind,
+            &eo_agents::hero_locomotion::HeroLocoInput {
+                pos: glam::Vec3::new(f.x as f32, f.y as f32, f.z as f32),
+                yaw: player.facing_yaw as f32,
+                look_yaw: Some(player.yaw as f32),
+                vel_xz: Some([player.momentum.vx as f32, player.momentum.vz as f32]),
+                accel_xz: Some([player.momentum.ax as f32, player.momentum.az as f32]),
+                plant_yaw: player.momentum.plant_yaw.map(|y| y as f32),
+                sprint_blend: player.sprint as f32,
+                speed: player.ground_speed as f32,
+                dt: dt as f32,
+                time: self.time,
+                scale,
+                crouching: player.character.crouched,
+                airborne: !player.character.grounded,
+                idle_pose,
+            },
+            |wx, wz| cw.surface_beside(f, wx, wz),
+        );
+        self.hero_rows.clear();
+        eo_agents::hero_locomotion::write_skin_rows_exact(&pose, &hl.bind, hl.joints as usize, &mut self.hero_rows);
+        self.last_hero_pose = Some(Arc::new(pose));
+        Some(GpuAgent {
+            pos: [f.x as f32, f.y as f32, f.z as f32],
+            model: hl.model,
+            rot: glam::Quat::from_rotation_y(player.facing_yaw as f32).to_array(),
+            color: 0xffffffff,
+            flags: eo_agents::AGENT_PLAYER,
+            anim: self.phase as f32,
+            steer: 0.0,
+            speed: player.ground_speed as f32,
+            scale,
+            clip_phase: 0.0,
+            clip: eo_agents::CLIP_IDLE,
+        })
+    }
+
     pub fn instances(&mut self, lib: &Library, player: &eo_player::Player, cw: &eo_player::world::CollisionWorld, body_visible: bool, dt: f64, out: &mut Vec<GpuAgent>) {
         self.instances_with_door(lib, player, cw, body_visible, dt, out, None);
     }
@@ -4672,6 +4786,8 @@ impl PlayerVisual {
         use eo_net::presence::Emote;
         use eo_player::Mode;
         self.time += dt;
+        self.hero_rows.clear();
+        self.last_hero_pose = None;
         if self.emote != Emote::None {
             let dur = self.emote.seconds();
             if (dur > 0.0 && self.time - self.emote_started >= dur)
@@ -4693,7 +4809,10 @@ impl PlayerVisual {
             let f = player.drawn_feet(); // (`--no-player-interp`: the feet at the newest step)
             // a held pose (an emote, a platform bench sit) steps the gait at rest.
             let held = self.emote != Emote::None || self.bench_pose != crate::subway_life::PlayerBenchPose::None;
-            let body = if lib.meta.motion.realistic_gait && lib.meta.motion.styled() {
+            let use_hero_loco = !held && !player.is_swimming(cw) && lib.hero_locomotion.is_some();
+            let body = if use_hero_loco {
+                self.eval_hero_locomotion(lib, player, cw, dt)
+            } else if lib.meta.motion.realistic_gait && lib.meta.motion.styled() {
                 let b = eo_agents::feed::player_body_loco(
                     lib,
                     &mut self.loco,
@@ -5253,6 +5372,7 @@ mod tests {
             extras: vec![],
             extra_people: vec![],
             test_rows: vec![],
+            hero_rows: vec![],
             parked: vec![],
             hide_near: vec![],
             hide_parked: vec![],

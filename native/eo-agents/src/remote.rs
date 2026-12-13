@@ -170,7 +170,7 @@ impl RemoteBody {
                 None => (crate::CLIP_IDLE, ((inp.time / meta.clip_seconds[crate::CLIP_IDLE as usize].max(0.1) as f64).rem_euclid(1.0)) as f32),
             },
         };
-        if mo.realistic_gait && mo.styled() {
+        if (mo.realistic_gait || mo.npc_hero_gait) && mo.styled() {
             let walk_style = self.style.map(|s| s.0).unwrap_or_else(|| {
                 let st = mo.pick_style(look, 1.35, scale as f32, false, &key_str(inp.key));
                 self.style = Some((st, false));
@@ -181,6 +181,7 @@ impl RemoteBody {
                 (slot as u32, mo.clip_phase(slot, l, inp.time / secs))
             });
             let loco_speed = if inp.sprint && inp.speed > 0.5 { inp.speed.max(5.2) } else { inp.speed.max(0.0) };
+            let rkey = key_str(inp.key);
             let out = self.loco.step(
                 mo,
                 &crate::locomotion::LocomotionInput {
@@ -191,7 +192,9 @@ impl RemoteBody {
                     scale: scale as f32,
                     pool: look,
                     walk_style,
-                    jog_style: Some(mo.pick_jog_style(&key_str(inp.key))),
+                    jog_style: Some(mo.pick_jog_style(&rkey)),
+                    run_style: Some(mo.pick_run_style(&rkey)),
+                    sprint_style: Some(mo.pick_sprint_style(&rkey)),
                     stand_clip,
                     stand_phase,
                     crouch_idle,

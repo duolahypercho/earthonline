@@ -357,7 +357,7 @@ pub struct Args {
     /// car doors with `--npc-life`, the market's doors, checkout, trolleys and room
     /// tone with `--supermarket`; silent without either.
     pub audio_cues: bool,
-    /// (game_lane.rs) The game lane's switches: `--latch-taps`, `--play-hud`, `--tap-script N`.
+    /// (game_lane.rs) The game lane's switches: `--latch-taps`, `--play-hud`, `--jump-assist`, `--tap-script N`.
     pub game: game_lane::GameSwitches,
     /// The critic-gated lighting switches (eo-ui light_switches.rs: `--sky-transport`,
     /// `--source-lighting`, `--night-sky`, ...): the tier's, the play look's or a Settings
@@ -1505,6 +1505,15 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             "--people-gait" | "--no-people-gait" => {
                 eo_agents::motion::set_realistic_gait(s == "--people-gait");
             }
+            "--hero-locomotion" | "--no-hero-locomotion" => {
+                eo_agents::hero_locomotion::set_enabled(s == "--hero-locomotion");
+            }
+            "--npc-hero-gait" | "--no-npc-hero-gait" => {
+                eo_agents::npc_gait::set_enabled(s == "--npc-hero-gait");
+            }
+            "--no-hero-motions-cache" => {
+                eo_agents::cmu_retarget::set_cache_enabled(false);
+            }
             // read by eo_render::hlod::HlodOptions::from_env (`--no-hlod`, etc.)
             s if eo_render::hlod::HlodOptions::FLAGS.iter().any(|(f, _)| *f == s) => {
                 if eo_render::hlod::HlodOptions::FLAGS.iter().any(|(f, v)| *f == s && *v) {
@@ -1729,6 +1738,7 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --no-cut-slopes      No graded cut slope behind a walk cut into a hill (on by default)\n\
     --street-relief      With --one-ground: the measured ground behind a walk cut into a hill (the survey and the cooked 2 m relief of the 1 m DEM), not the inferred 1V:1.5H cut slope (opt-in; --no-street-relief: as before)\n\
     --smooth-curb-step   Smooth angled pedestrian curb traversal without jumping (opt-in; --no-smooth-curb-step)\n\
+    --jump-assist        In --play: coyote time and a jump buffer on foot, a Jump still starting just after walking off a kerb or ledge and a Jump pressed just before landing starting on landing (opt-in; --no-jump-assist: as before; no effect with --connect)\n\
     --no-real-time-clock In --play: the world clock (water, clouds, escalator steps) advances 1/60 s a frame as before, not by the real frame time\n\
     --sidewalk-blend     Automatic walkable sidewalk-to-ground blending & urban plaza stitching (opt-in; --no-sidewalk-blend)\n\
     --surveyed-frontages  Per-side widths and sidewalk connections to nearby walls with --streetscape (opt-in, --no-surveyed-frontages)\n\

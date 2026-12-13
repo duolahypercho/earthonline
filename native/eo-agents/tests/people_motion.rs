@@ -174,7 +174,7 @@ fn clips_and_walks_on_every_group() {
             let n = match s {
                 BakeSrc::Style { .. } => motion::WALK_FRAMES as usize + 1,
                 BakeSrc::Clip { frames, .. } => *frames as usize,
-                BakeSrc::Vehicle { .. } => unreachable!("this fixture builds locomotion and social clips"),
+                BakeSrc::Vehicle { .. } | BakeSrc::HoldCycle { .. } => unreachable!("this fixture builds locomotion and social clips"),
             };
             first.push(f);
             lens.push(n);
@@ -188,7 +188,7 @@ fn clips_and_walks_on_every_group() {
             let (a, n) = (first[i], lens[i]);
             let frames = a..a + n;
             match s {
-                BakeSrc::Vehicle { .. } => unreachable!("this fixture builds locomotion and social clips"),
+                BakeSrc::Vehicle { .. } | BakeSrc::HoldCycle { .. } => unreachable!("this fixture builds locomotion and social clips"),
                 BakeSrc::Style { cycle } => {
                     let (stride, slide) = b.strides[i].unwrap_or_else(|| panic!("{id} {}: no planted foot", cycle.name));
                     let scaled = cycle.stride * cycle.stride_scale * sk.pos[pelvis].y / cycle.nodes.iter().find(|n| n.name == "Hips").unwrap().t.y;
@@ -387,7 +387,7 @@ fn steady_heads_look_ahead() {
             let (name, n) = match s {
                 BakeSrc::Style { cycle } => (cycle.name.clone(), motion::WALK_FRAMES as usize + 1),
                 BakeSrc::Clip { role, frames, .. } => (role.name.to_string(), *frames as usize),
-                BakeSrc::Vehicle { .. } => unreachable!("this fixture builds locomotion and social clips"),
+                BakeSrc::Vehicle { .. } | BakeSrc::HoldCycle { .. } => unreachable!("this fixture builds locomotion and social clips"),
             };
             let before: Vec<f32> = (f0..f0 + n - 1).map(|f| nod_at(&plain.rows, f)).collect();
             let after: Vec<f32> = (f0..f0 + n - 1).map(|f| nod_at(&steady.rows, f)).collect();
@@ -595,7 +595,7 @@ fn phone_grip_curls_fingers_and_keeps_ear_clearance() {
         let mut f0 = 0usize;
         for (src, &n) in srcs.iter().zip(&counts) {
             match src {
-                BakeSrc::Vehicle { .. } => unreachable!("this fixture only builds phone and walk clips"),
+                BakeSrc::Vehicle { .. } | BakeSrc::HoldCycle { .. } => unreachable!("this fixture only builds phone and walk clips"),
                 BakeSrc::Style { cycle } => {
                     let side = if cycle.name == "OnPhoneLeft" { "L" } else { "R" };
                     let b0 = median((f0..f0 + n - 1).map(|f| finger_bend(&plain.rows, sk, f, side, "2")).collect());

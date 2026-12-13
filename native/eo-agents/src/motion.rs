@@ -1591,6 +1591,16 @@ pub struct MotionMeta {
     pub stair_descend_style: Option<usize>,
     pub carry_bag_style: Option<usize>,
     pub carry_coffee_style: Option<usize>,
+    /// (`--npc-hero-gait`) 4 distinct HOLD Vicon walk + 4 distinct HOLD Vicon run cycles baked in slot 0.
+    pub npc_hero_gait: bool,
+    /// Slot-0 indices of the 4 HOLD NPC walking archetypes (`HoldWalkStroll`, `Everyday`, `Confident`, `Brisk`).
+    pub npc_walk_styles: Vec<usize>,
+    /// Slot-0 indices of the 4 HOLD NPC running archetypes (`HoldRunEasyJog`, `TempoJog`, `Urgent`, `Sprint`).
+    pub npc_run_styles: Vec<usize>,
+    /// All slot-0 fast-run (`GaitKind::Run`) cycles available for hurrying/fleeing NPCs.
+    pub run_styles: Vec<usize>,
+    /// All slot-0 full-sprint (`GaitKind::Sprint`) cycles.
+    pub sprint_styles: Vec<usize>,
 }
 
 impl MotionMeta {
@@ -1706,6 +1716,9 @@ impl MotionMeta {
 
     /// Pick a deterministic non-phone walk style whose arms hang free for carrying a handheld prop.
     pub fn pick_free_hands_style(&self, pool: usize, pace: f64, scale: f32, key: &str) -> Option<usize> {
+        if self.npc_hero_gait && !self.npc_walk_styles.is_empty() {
+            return Some(self.pick_npc_walk_weighted(pool, pace, scale, key, "motion-walk-style-prop"));
+        }
         let cands: Vec<usize> = (0..self.styles.len())
             .filter(|&i| !self.styles[i].phone && self.styles[i].kind == GaitKind::Walk && !self.is_hands_occupied_style(i))
             .collect();
@@ -1778,6 +1791,37 @@ impl MotionMeta {
         }
     }
 
+    /// Pace-matched deterministic draw across the 4 HOLD Vicon NPC walking archetypes
+    /// (`HoldWalkStroll`, `HoldWalkEveryday`, `HoldWalkConfident`, `HoldWalkBrisk`) so every
+    /// sidewalk displays all 4 natural walk types matched to each walker's cruise speed.
+    fn pick_npc_walk_weighted(&self, pool: usize, pace: f64, scale: f32, key: &str, salt: &str) -> usize {
+        let styles = &self.npc_walk_styles;
+        if styles.is_empty() {
+            return 0;
+        }
+        let sigma = 0.28f64;
+        let weights: Vec<f64> = styles
+            .iter()
+            .map(|&i| {
+                let nat = (self.walk_of(pool, i)[1] as f64 * scale as f64).max(0.4);
+                let d = (pace - nat) / sigma;
+                (-0.5 * d * d).exp() + 0.08
+            })
+            .collect();
+        let total: f64 = weights.iter().sum();
+        let r = eo_sim::rng::keyed_random(key, salt);
+        if total > 0.0 {
+            let mut acc = r * total;
+            for (&i, &w) in styles.iter().zip(&weights) {
+                acc -= w;
+                if acc <= 0.0 {
+                    return i;
+                }
+            }
+        }
+        styles[((r * styles.len() as f64) as usize).min(styles.len() - 1)]
+    }
+
     /// Pick a jogging style for a street jogger (or fall back to `jog_style` / 0).
     pub fn pick_jog_style(&self, key: &str) -> usize {
         if !self.jog_styles.is_empty() {
@@ -1785,6 +1829,24 @@ impl MotionMeta {
             return self.jog_styles[((r * self.jog_styles.len() as f64) as usize).min(self.jog_styles.len() - 1)];
         }
         self.jog_style.unwrap_or(0)
+    }
+
+    /// Pick a fast-running (`GaitKind::Run`) style for a hurrying/fleeing NPC.
+    pub fn pick_run_style(&self, key: &str) -> usize {
+        if !self.run_styles.is_empty() {
+            let r = eo_sim::rng::keyed_random(key, "motion-run-style");
+            return self.run_styles[((r * self.run_styles.len() as f64) as usize).min(self.run_styles.len() - 1)];
+        }
+        self.run_style.unwrap_or_else(|| self.pick_jog_style(key))
+    }
+
+    /// Pick a full-sprint (`GaitKind::Sprint`) style for an all-out sprinting NPC/character.
+    pub fn pick_sprint_style(&self, key: &str) -> usize {
+        if !self.sprint_styles.is_empty() {
+            let r = eo_sim::rng::keyed_random(key, "motion-sprint-style");
+            return self.sprint_styles[((r * self.sprint_styles.len() as f64) as usize).min(self.sprint_styles.len() - 1)];
+        }
+        self.sprint_style.unwrap_or_else(|| self.pick_run_style(key))
     }
 
     /// The walk style of a walker keyed `key` at `pace` m/s, drawn per walker
@@ -1797,8 +1859,12 @@ impl MotionMeta {
             return 0;
         }
         let want_phone = phone && self.styles.iter().any(|s| s.phone);
-        if self.realistic_gait && !want_phone && pace >= 2.25 && (!self.jog_styles.is_empty() || self.jog_style.is_some()) {
+        let multi_gait = self.realistic_gait || self.npc_hero_gait;
+        if multi_gait && !want_phone && pace >= 2.25 && (!self.jog_styles.is_empty() || self.jog_style.is_some()) {
             return self.pick_jog_style(key);
+        }
+        if self.npc_hero_gait && !want_phone && !self.npc_walk_styles.is_empty() {
+            return self.pick_npc_walk_weighted(pool, pace, scale, key, "motion-walk-style");
         }
         let ratio = |i: usize| pace / (self.walk_of(pool, i)[1] as f64 * scale as f64).max(0.1);
         let cands: Vec<usize> = (0..n)

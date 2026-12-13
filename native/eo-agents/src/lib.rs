@@ -22,10 +22,12 @@
 pub mod bicycle;
 mod bicycle_pedaling;
 pub mod catalog;
+pub mod cmu_retarget; // (`--hero-locomotion`) curated 60 fps continuous athletic mocap retargeter & motion-matching database
 pub mod corridor_life; // (`--no-corridor-life`) realistic SF street-life calibration, slope/stair gaits, and curated avatar pools
 pub mod creatures; // (`--npc-life` dogs, `--pigeons`) animals skinned from clip sets of their own (`CLASS_CREATURE`)
 pub mod feed;
 pub mod gait;
+pub mod hero_locomotion; // (`--hero-locomotion`) 6-layer motion matching, inertialization, stride/orientation warping, world foot-lock & spine inertia
 pub mod interp; // (eo-app `--no-agent-interp`) the movers drawn at the display time between the feed's builds
 pub mod wardrobe;
 pub mod humans;
@@ -34,6 +36,7 @@ pub mod library;
 pub mod morphs; // (`--npc-hero`) the 67 facial blendshapes (ARKit + visemes) and the facial controller
 pub mod locomotion;
 pub mod motion;
+pub mod npc_gait; // (`--npc-hero-gait`) 4 distinct Vicon NPC walk types + 4 distinct Vicon NPC run types baked into slot 0
 pub mod occupants;
 pub mod packed_glb; // people
 pub mod people;

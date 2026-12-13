@@ -78,6 +78,10 @@ pub struct LocomotionInput {
     pub walk_style: usize,
     /// Optional preferred jog style index in slot 0 (falls back to `MotionMeta::jog_style`).
     pub jog_style: Option<usize>,
+    /// Optional preferred fast-run style index in slot 0 (falls back to `MotionMeta::run_style`).
+    pub run_style: Option<usize>,
+    /// Optional preferred full-sprint style index in slot 0 (falls back to `MotionMeta::sprint_style`).
+    pub sprint_style: Option<usize>,
     /// Standing slot (`1..=3`) and normalized phase (`0..1`) when stopped / blending from stand.
     pub stand_clip: u32,
     pub stand_phase: f32,
@@ -103,6 +107,8 @@ impl Default for LocomotionInput {
             pool: 0,
             walk_style: 0,
             jog_style: None,
+            run_style: None,
+            sprint_style: None,
             stand_clip: CLIP_IDLE,
             stand_phase: 0.0,
             crouch_idle: None,
@@ -247,10 +253,11 @@ impl LocomotionState {
         }
 
         // 5. Select active gait pair `(style_a_or_stand, style_b, blend_w)` and blended stride.
+        let multi_gait = mo.realistic_gait || mo.npc_hero_gait;
         let base_walk = inp.walk_style.min(mo.styles.len().saturating_sub(1));
         let jog_style = inp.jog_style.or(mo.jog_style).unwrap_or(base_walk);
-        let run_style = mo.run_style.unwrap_or(jog_style);
-        let sprint_style = mo.sprint_style.unwrap_or(run_style);
+        let run_style = inp.run_style.or(mo.run_style).unwrap_or(jog_style);
+        let sprint_style = inp.sprint_style.or(mo.sprint_style).unwrap_or(run_style);
         let crouch_style = mo.crouch_style.unwrap_or(base_walk);
         let stride_of = |st: usize| -> f64 { (mo.walk_of(inp.pool, st)[0] as f64 * scale).max(0.35) };
 
@@ -262,7 +269,7 @@ impl LocomotionState {
             let (c_clip, _c_phase) = inp.crouch_idle.unwrap_or((inp.stand_clip, inp.stand_phase));
             let w = smoothstep(0.08, 0.42, v_eff);
             (c_clip, None, crouch_style, w, stride_of(crouch_style))
-        } else if v_eff < WALK_TO_JOG_LO || !mo.realistic_gait || jog_style == base_walk {
+        } else if v_eff < WALK_TO_JOG_LO || !multi_gait || jog_style == base_walk {
             let w = smoothstep(0.08, 0.58, v_eff);
             (inp.stand_clip, None, base_walk, w, stride_of(base_walk))
         } else if v_eff < WALK_TO_JOG_HI {

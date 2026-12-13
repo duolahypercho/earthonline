@@ -393,6 +393,24 @@ read from the folder `EO_SURVEY_ROOT` names.
   International (CC BY 4.0). Walking and running styles for the street people
   and player, read from a GLB repackaging. Manifest:
   `native/assets/100style-manifest.json`.
+- **HOLD: Humanoid Omniskill Loco-manipulation Dataset** (`--hero-locomotion`;
+  `external/hero-motions/hold/`): RAI Institute and Boston Dynamics
+  (https://github.com/rai-opensource/hold), licensed under Creative Commons
+  Attribution 4.0 International (CC BY 4.0). Curated 120 Hz Vicon optical
+  motion-capture locomotion trajectories (walks, jogs, runs, full-room sprints,
+  sharp pivots, smooth speed transitions, turns-in-place, sidesteps, and
+  backward walks) with calibrated heel and toe sole-contact bones. Retargeted
+  at runtime to the Bip01 skeleton; downloaded files are not modified.
+  Manifest: `native/assets/hero-motions-manifest.json`.
+- **CMU Graphics Lab Motion Capture Database** (`--hero-locomotion` jump
+  supplement; `external/hero-motions/`): The data used in this project was
+  obtained from https://mocap.cs.cmu.edu/. The database was created with
+  funding from NSF EIA-0196217. Licensed under `LicenseRef-CMU-Mocap`
+  (https://mocap.cs.cmu.edu/faqs.php; free for use in commercial and
+  non-commercial products, raw data may not be resold as-is). Airborne jump
+  captures read from CodePawl's glTF 2.0 `skeleton/` repackaging on Hugging
+  Face (`codepawl/cmu-mocap-glb`). Manifest:
+  `native/assets/hero-motions-manifest.json`.
 - **Sounds**: clips from Freesound through the FSD50K dataset (Fonseca et
   al., 2020, https://zenodo.org/records/4060432; the dataset is CC BY 4.0,
   each clip keeps its own licence, and only CC0 1.0 and CC BY 3.0 clips are

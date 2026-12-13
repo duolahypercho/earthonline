@@ -256,6 +256,10 @@ pub struct CookOptions {
     /// retargeting, stance foot-lock IK, natural everyday arm swing, and 100STYLE
     /// jog/run/sprint/crouch cycles. Off: the cook and cache key are as before.
     pub realistic_gait: bool,
+    /// `--npc-hero-gait`: 4 distinct walking types and 4 distinct running types
+    /// extracted from multi-performer HOLD 120 Hz Vicon mocap (`external/hero-motions`)
+    /// and baked into slot 0 for street NPCs. Off: the cook and cache key are as before.
+    pub npc_hero_gait: bool,
     /// Park-lounging & sunbathing loops (`motion::LOUNGE_ROLES`, slot 3) baked
     /// after the other standing roles. Off by default in `CookOptions::default()`
     /// so default tables, `clip_phase` hashes, and cache keys stay byte-identical.
@@ -307,6 +311,22 @@ impl CookOptions {
     }
 }
 
+/// (`--hero-locomotion`) Runtime live-palette player model and continuous
+/// 60 fps motion-matching database, attached at load without altering the city cache.
+#[derive(Clone, Debug)]
+pub struct HeroLocomotionAssets {
+    /// Cloned `GpuModel` sharing the player's vertices/indices/materials with `live_palette = 1`.
+    pub model: u32,
+    /// Joint offset in `Library::bones` (1 joint = 3 `vec4<f32>` rows = 48 bytes).
+    pub palette: u32,
+    /// Joint count in the live palette (55).
+    pub joints: u32,
+    /// Continuous mirrored 60 fps pose-search database.
+    pub db: crate::cmu_retarget::MotionDatabase,
+    /// Bip01 bind positions for the player's proportion group.
+    pub bind: Vec<[f32; 3]>,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Library {
     pub vertices: Vec<AgentVertex>,
@@ -332,6 +352,8 @@ pub struct Library {
     /// Runtime appearance choices, independent of the cached body library.
     pub generator: Option<crate::wardrobe::Generator>,
     pub test_player: Option<crate::test_characters::PlayerBody>,
+    /// (`--hero-locomotion`) Live-palette clone of the player model + continuous motion-matching DB.
+    pub hero_locomotion: Option<HeroLocomotionAssets>,
     pub meta: Meta,
     /// How it was loaded (not cached).
     pub from_cache: bool,
@@ -637,6 +659,15 @@ fn motion_key(h: &mut Sha256, motions: &MotionRoots, opts: CookOptions) {
             h.update([present as u8]);
         }
     }
+    // (`--npc-hero-gait`) 8 multi-performer HOLD Vicon NPC walk/run cycles; nothing added when off.
+    if opts.npc_hero_gait && motions.any() {
+        h.update(b"npc-hero-gait");
+        h.update(crate::npc_gait::NPC_HERO_GAIT_COOK_VERSION.to_le_bytes());
+        h.update(crate::cmu_retarget::HERO_DB_VERSION.to_le_bytes());
+        h.update(eo_assets::glb::sha256_hex(crate::cmu_retarget::HERO_MOTIONS_MANIFEST_JSON.as_bytes()).as_bytes());
+        let hero_present = eo_data::external::HERO_MOTIONS.root().is_some_and(|d| d.join("hold").is_dir());
+        h.update([hero_present as u8]);
+    }
     // (`--no-corridor-life`) SF human atlas calibration and slope/stair/carry cycles; nothing added when off.
     if opts.corridor_life {
         h.update(b"corridor-life");
@@ -726,6 +757,96 @@ impl Library {
         builder.sync_hero_extra_len();
         *self = builder.lib;
         Ok(())
+    }
+
+    /// (`--hero-locomotion`) Attach a dedicated live-palette clone of the player model
+    /// and load (or cook & cache) the continuous 60 fps motion-matching database.
+    /// Returns `Ok(false)` gracefully if `external/hero-motions` is not installed.
+    pub fn install_hero_locomotion(&mut self, cache_dir: Option<&Path>) -> Result<bool> {
+        if self.hero_locomotion.is_some() || self.meta.people_models.is_empty() {
+            return Ok(false);
+        }
+        let Some(base_model_idx) = self.models.get(self.meta.player_model as usize).copied() else {
+            return Ok(false);
+        };
+        let group_idx = self.meta.motion.person_group.first().copied().unwrap_or(0) as usize;
+        let Some(bind) = self
+            .meta
+            .motion
+            .group_bind
+            .get(group_idx)
+            .filter(|b| b.len() >= crate::pose_pool::LIVE_POSE_JOINTS)
+            .cloned()
+        else {
+            return Ok(false);
+        };
+        let joints = crate::pose_pool::LIVE_POSE_JOINTS as u32;
+        let needed_meshes = base_model_idx.meshes.iter().filter(|&&mi| mi != NO_MESH).count();
+        anyhow::ensure!(
+            self.meshes.len() + needed_meshes <= MAX_MESHES,
+            "no free agent mesh slots for hero locomotion live palette"
+        );
+
+        // Sample the player's own native Rocketbox neutral idle pose for calm standing rest.
+        let idle_bip = self
+            .meshes
+            .get(base_model_idx.meshes[0] as usize)
+            .map(|mesh| {
+                let idle_phase = self.meta.motion.clip_phase(crate::CLIP_IDLE as usize, 0, 0.0);
+                crate::pose_pool::sample_baked_slot(
+                    self,
+                    mesh.pad[0] as usize,
+                    mesh.pad[1] as usize,
+                    crate::CLIP_IDLE as usize,
+                    idle_phase,
+                    &bind,
+                )
+            })
+            .unwrap_or_else(|| crate::pose_pool::BipPose::bind(&bind));
+        let idle_core = crate::cmu_retarget::core_pose_from_bip(&idle_bip);
+
+        let t0 = std::time::Instant::now();
+        let Some((db, hit)) = crate::cmu_retarget::load_or_build(&bind, idle_core, cache_dir)? else {
+            return Ok(false);
+        };
+        let ms = t0.elapsed().as_secs_f64() * 1e3;
+        eprintln!(
+            "startup: hero-locomotion {} ({:.1} ms, {} clips, {} poses, {} searchable)",
+            if hit { "cache hit" } else { "cooked" },
+            ms,
+            db.clips.len(),
+            db.poses.len(),
+            db.search_frames.len()
+        );
+
+        // Append one 55-joint live palette initialized to the standing idle pose.
+        let palette = (self.bones.len() / 3) as u32;
+        crate::hero_locomotion::write_skin_rows_exact(&idle_bip, &bind, joints as usize, &mut self.bones);
+
+        // Clone the player model's LOD mesh headers (zero vertex/index/material duplication!)
+        // pointing each LOD at the live palette (`pad[0] = palette`, `pad[1] = joints`, `pad[2] = 1`).
+        let mut live_meshes = [NO_MESH; LODS];
+        for (slot, &mi) in base_model_idx.meshes.iter().enumerate() {
+            if mi == NO_MESH {
+                continue;
+            }
+            let Some(mut gm) = self.meshes.get(mi as usize).copied() else {
+                continue;
+            };
+            gm.pad = [palette, joints, 1];
+            let new_mi = self.meshes.len() as u32;
+            self.meshes.push(gm);
+            live_meshes[slot] = new_mi;
+        }
+        let model = self.models.len() as u32;
+        let mut live_model = base_model_idx;
+        live_model.meshes = live_meshes;
+        // Keep `live_model.skeleton` and `live_model.pad` pointing to the baked skeleton & contact
+        // anchors so ground contact / capsule shaders stay valid with zero shader edits.
+        self.models.push(live_model);
+        self.meta.model_names.push("player_hero_live".to_string());
+        self.hero_locomotion = Some(HeroLocomotionAssets { model, palette, joints, db, bind });
+        Ok(true)
     }
 
     /// (`--npc-hero`) A car model's seats, steering wheel and door hinges (None without the hero cook).
@@ -1501,7 +1622,7 @@ fn bake_shared(b: &mut Builder, opts: CookOptions, motions: &MotionRoots) -> Res
     use crate::humans::refit;
     let binds = refit::crowd_binds()?;
     let mut motion = crate::motion::MotionMeta::default();
-    let mo = motion_sources(motions, &mut motion, opts.more_idles, opts.rich_motions, opts.lounge_motions, opts.vehicle_poses, opts.realistic_gait, opts.corridor_life)?;
+    let mo = motion_sources(motions, &mut motion, opts.more_idles, opts.rich_motions, opts.lounge_motions, opts.vehicle_poses, opts.realistic_gait, opts.corridor_life, opts.npc_hero_gait)?;
     let mut missing = Vec::new();
     let (segs, tables) = bake_groups(&[&binds[0], &binds[1]], &[true, false], &mo, &mut motion, &mut missing, opts.steady_heads, opts.rich_motions, opts.realistic_gait, opts.corridor_life);
     if tables.iter().any(|t| t.is_none()) {
@@ -1557,7 +1678,7 @@ pub fn export_shared_skeleton(index: usize, style: crate::humans::BodyStyle, ref
     std::fs::write(refit, serde_json::to_vec(&maps.export(rf::CROWD_BINDS[group], &old, bind))?)?;
     let mut meta = crate::motion::MotionMeta::default();
     // The rich families too, for a chair to sit on.
-    let mo = motion_sources(&MotionRoots::from_env(), &mut meta, false, true, false, false, gait, false)?;
+    let mo = motion_sources(&MotionRoots::from_env(), &mut meta, false, true, false, false, gait, false, false)?;
     let mut missing = Vec::new();
     let (segs, tables) = bake_groups(&[bind], &[female], &mo, &mut meta, &mut missing, false, false, gait, false);
     let rows = tables
@@ -1689,7 +1810,7 @@ fn cook_original(b: &mut Builder, opts: CookOptions, root: &Path, motions: &Moti
 fn cook_human_dna(b: &mut Builder, gen_root: &Path, motions: &MotionRoots, opts: CookOptions) -> Result<u32> {
     let mut motion = crate::motion::MotionMeta::default();
     // (`--people-gait`) not on the DNA pack yet: its Bip01 skeletons keep the default gait bake.
-    let mo = motion_sources(motions, &mut motion, opts.more_idles, opts.rich_motions, opts.lounge_motions, opts.vehicle_poses, false, false)?;
+    let mo = motion_sources(motions, &mut motion, opts.more_idles, opts.rich_motions, opts.lounge_motions, opts.vehicle_poses, false, false, opts.npc_hero_gait)?;
     b.lib.meta.vehicle_poses = opts.vehicle_poses;
     // (`--npc-life`) room kept for the props and the dog appended after loading, and the phone and the contact patch.
     let reserve = if opts.rich_motions { crate::props::HANDHELD_PROP_COUNT + 1 } else { 0 } + 2;
@@ -1875,8 +1996,8 @@ fn cook_human_dna(b: &mut Builder, gen_root: &Path, motions: &MotionRoots, opts:
 /// motion). The player's body is the first pool avatar. Returns the atlas
 /// side. Nothing is appended to the library unless at least one avatar cooked.
 fn cook_rocketbox(b: &mut Builder, root: &Path, motions: &MotionRoots, opts: CookOptions) -> Result<u32> {
-    let (steady, more_idles, rich_motions, lounge_motions, realistic_gait, corridor_life) =
-        (opts.steady_heads, opts.more_idles, opts.rich_motions, opts.lounge_motions, opts.realistic_gait, opts.corridor_life);
+    let (steady, more_idles, rich_motions, lounge_motions, realistic_gait, corridor_life, npc_hero_gait) =
+        (opts.steady_heads, opts.more_idles, opts.rich_motions, opts.lounge_motions, opts.realistic_gait, opts.corridor_life, opts.npc_hero_gait);
     // (`--npc-hero`) the HD heads and the morphs on LOD 0; the default cook without them.
     let hero_opts = opts.hero_cook();
     let manifest = rocketbox::Manifest::load()?;
@@ -1884,7 +2005,7 @@ fn cook_rocketbox(b: &mut Builder, root: &Path, motions: &MotionRoots, opts: Coo
     rocketbox::read_verified(root, &manifest, "LICENSES.md").context("the copy's LICENSES.md")?;
     // The motions first: without them nothing could move the avatars.
     let mut motion = crate::motion::MotionMeta::default();
-    let mo = motion_sources(motions, &mut motion, more_idles, rich_motions, lounge_motions, opts.vehicle_poses, realistic_gait, corridor_life)?;
+    let mo = motion_sources(motions, &mut motion, more_idles, rich_motions, lounge_motions, opts.vehicle_poses, realistic_gait, corridor_life, npc_hero_gait)?;
     b.lib.meta.vehicle_poses = opts.vehicle_poses;
     // (`--npc-life` / `--no-corridor-life`) room kept for the handheld props and dog appended after loading.
     let reserve = if corridor_life {
@@ -2107,6 +2228,8 @@ fn cook_rocketbox(b: &mut Builder, root: &Path, motions: &MotionRoots, opts: Coo
 enum SegKind {
     /// A 100STYLE walk (index into the loaded cycles).
     Style(usize),
+    /// (`--npc-hero-gait`) A HOLD 120 Hz Vicon NPC gait cycle (index into `MotionSources::hold_cycles`).
+    HoldCycle(usize),
     /// A `motion::roles` loop.
     Role(usize),
     Vehicle,
@@ -2124,6 +2247,8 @@ struct Seg {
 struct MotionSources {
     clips: HashMap<String, crate::motion::RbClip>,
     styles: Vec<crate::motion::StyleCycle>,
+    /// (`--npc-hero-gait`) 4 distinct walking + 4 distinct running HOLD Vicon NPC cycles.
+    hold_cycles: Vec<crate::npc_gait::HoldNpcCycle>,
     /// The standing loops baked (`motion::roles`).
     roles: Vec<crate::motion::Role>,
     vehicle: bool,
@@ -2139,6 +2264,7 @@ fn motion_sources(
     vehicle: bool,
     realistic_gait: bool,
     corridor_life: bool,
+    npc_hero_gait: bool,
 ) -> Result<MotionSources> {
     use crate::motion::{GaitKind, Manifest, load_rb_clip};
     let roles = crate::motion::roles_all(more_idles, rich_motions, lounge_motions);
@@ -2259,13 +2385,39 @@ fn motion_sources(
         Ok(v)
     })()
     .context("the 100STYLE walks")?;
-    Ok(MotionSources { clips, styles, roles, vehicle })
+    let hold_cycles = if npc_hero_gait {
+        match eo_data::external::HERO_MOTIONS.root() {
+            Some(hero_root) => {
+                let ref_bind = crate::npc_gait::canonical_adult_bind();
+                match crate::npc_gait::load_npc_gait_cycles(&hero_root, &ref_bind) {
+                    Ok(cycles) => cycles,
+                    Err(e) => {
+                        meta.notes.push(format!("--npc-hero-gait unavailable ({e:#}); falling back to 100STYLE"));
+                        Vec::new()
+                    }
+                }
+            }
+            None => {
+                meta.notes.push(format!(
+                    "--npc-hero-gait absent (no copy at {}; run scripts/setup-assets.py --only hero-motions)",
+                    eo_data::external::HERO_MOTIONS.looked_in()
+                ));
+                Vec::new()
+            }
+        }
+    } else {
+        Vec::new()
+    };
+    Ok(MotionSources { clips, styles, hold_cycles, roles, vehicle })
 }
 
 /// the stretches of every table, in order: one walk loop a style in slot 0,
 /// the `motion::roles` loops of each standing slot after it.
 fn layout(mo: &MotionSources) -> Vec<Seg> {
     let mut segs: Vec<Seg> = (0..mo.styles.len()).map(|i| Seg { slot: 0, kind: SegKind::Style(i), frames: crate::motion::WALK_FRAMES + 1 }).collect();
+    for i in 0..mo.hold_cycles.len() {
+        segs.push(Seg { slot: 0, kind: SegKind::HoldCycle(i), frames: crate::motion::WALK_FRAMES + 1 });
+    }
     for slot in 1..CLIPS {
         for (i, r) in mo.roles.iter().enumerate().filter(|(_, r)| r.slot == slot) {
             segs.push(Seg { slot, kind: SegKind::Role(i), frames: (r.seconds * r.fps).round() as u32 + 1 });
@@ -2308,13 +2460,14 @@ fn bake_groups(
                     seated: mo.clips.get(if female[g] { "f-sit-chair-idle-neutral-01" } else { "m-sit-chair-idle-neutral-01" })?,
                 }),
                 SegKind::Style(i) => Some(BakeSrc::Style { cycle: &mo.styles[i] }),
+                SegKind::HoldCycle(i) => Some(BakeSrc::HoldCycle { cycle: &mo.hold_cycles[i] }),
                 SegKind::Role(r) => clip_of(r).map(|clip| BakeSrc::Clip { clip, role: &roles[r], frames: s.frames, layer: layer_of(r) }),
             })
             .collect();
         match srcs.ok_or_else(|| anyhow!("a role's clip is missing")).and_then(|srcs| rocketbox::bake_list_all(sk, &srcs, relaxed.as_deref(), steady, phone_grip, realistic_gait)) {
             Ok(bk) => {
                 if g == 0 && steady {
-                    let moved: Vec<String> = segs.iter().zip(&bk.nods).filter_map(|(s, n)| n.filter(|(a, b)| (a - b).abs() > 0.5).map(|(a, b)| format!("{} {a:+.0} -> {b:+.0}", match s.kind { SegKind::Style(i) => mo.styles[i].name.clone(), SegKind::Role(r) => roles[r].name.to_string(), SegKind::Vehicle => "vehicle entry".into() }))).collect();
+                    let moved: Vec<String> = segs.iter().zip(&bk.nods).filter_map(|(s, n)| n.filter(|(a, b)| (a - b).abs() > 0.5).map(|(a, b)| format!("{} {a:+.0} -> {b:+.0}", match s.kind { SegKind::Style(i) => mo.styles[i].name.clone(), SegKind::HoldCycle(i) => mo.hold_cycles[i].name.clone(), SegKind::Role(r) => roles[r].name.to_string(), SegKind::Vehicle => "vehicle entry".into() }))).collect();
                     meta.notes.push(format!("steady heads (mean nod, degrees down): {}", moved.join(", ")));
                 }
                 tables.push(Some(bk.rows));
@@ -2348,6 +2501,19 @@ fn bake_groups(
             stride_scale: c.stride_scale,
         })
         .collect();
+    let hold_base = meta.styles.len();
+    for c in &mo.hold_cycles {
+        meta.styles.push(StyleMeta {
+            name: c.name.clone(),
+            phone: false,
+            kind: c.kind,
+            seconds: c.seconds,
+            stride: c.stride,
+            speed: c.speed,
+            from_s: c.from_s,
+            stride_scale: 1.0,
+        });
+    }
     if realistic_gait {
         meta.brisk_style = meta.style_index("Rushed").or_else(|| meta.style_index("Proud"));
         meta.jog_style = meta.style_index("NeutralJog").or_else(|| meta.style_index("ProudJog"));
@@ -2358,7 +2524,7 @@ fn bake_groups(
             .styles
             .iter()
             .enumerate()
-            .filter_map(|(i, s)| (s.kind == GaitKind::Jog).then_some(i))
+            .filter_map(|(i, s)| (i < hold_base && s.kind == GaitKind::Jog).then_some(i))
             .collect();
     }
     meta.corridor_life = corridor_life;
@@ -2369,6 +2535,37 @@ fn bake_groups(
         meta.stair_descend_style = meta.style_index("StairDescend");
         meta.carry_bag_style = meta.style_index("CarryBagRight");
         meta.carry_coffee_style = meta.style_index("CarryCoffeeRight");
+    }
+    if !mo.hold_cycles.is_empty() {
+        meta.npc_hero_gait = true;
+        meta.npc_walk_styles = (hold_base..meta.styles.len())
+            .filter(|&i| meta.styles[i].kind == GaitKind::Walk)
+            .collect();
+        meta.npc_run_styles = (hold_base..meta.styles.len())
+            .filter(|&i| meta.styles[i].kind.is_run())
+            .collect();
+        let hold_jogs: Vec<usize> = (hold_base..meta.styles.len())
+            .filter(|&i| meta.styles[i].kind == GaitKind::Jog)
+            .collect();
+        let hold_runs: Vec<usize> = (hold_base..meta.styles.len())
+            .filter(|&i| meta.styles[i].kind == GaitKind::Run)
+            .collect();
+        let hold_sprints: Vec<usize> = (hold_base..meta.styles.len())
+            .filter(|&i| meta.styles[i].kind == GaitKind::Sprint)
+            .collect();
+        if !hold_jogs.is_empty() {
+            meta.jog_styles = hold_jogs;
+            meta.jog_style = meta.jog_styles.first().copied();
+        }
+        if !hold_runs.is_empty() {
+            meta.run_styles = hold_runs;
+            meta.run_style = meta.run_styles.first().copied();
+        }
+        if !hold_sprints.is_empty() {
+            meta.sprint_styles = hold_sprints;
+            meta.sprint_style = meta.sprint_styles.first().copied();
+        }
+        meta.brisk_style = meta.style_index("HoldWalkBrisk").or(meta.brisk_style);
     }
     for (g, sk) in skels.iter().enumerate() {
         let mut row = vec![];
@@ -2391,6 +2588,31 @@ fn bake_groups(
             };
             row.push([stride, stride / c.seconds.max(0.3)]);
         }
+        for (i, c) in mo.hold_cycles.iter().enumerate() {
+            let seg = segs.iter().position(|s| matches!(s.kind, SegKind::HoldCycle(x) if x == i)).unwrap();
+            let leg_ratio = (sk.pos[0].y / c.ref_hip_y.max(0.5)).clamp(0.55, 1.35);
+            let scaled = c.stride * leg_ratio;
+            let tol = if c.kind.is_run() { 0.45 } else { 0.30 };
+            let stride = match strides.get(g).and_then(|v| v.get(seg)).copied().flatten() {
+                Some((s, slide)) if (s / scaled - 1.0).abs() < tol => {
+                    if g == 0 || slide > 0.15 {
+                        meta.notes.push(format!(
+                            "group {g} {} ({}): stride {s:.3} m measured ({scaled:.3} m by leg length), median planted-foot slide {:.0} %",
+                            c.name, c.label, slide * 100.0
+                        ));
+                    }
+                    s
+                }
+                other => {
+                    meta.notes.push(format!(
+                        "group {g} {} ({}): stride by leg length {scaled:.3} m (measured {other:?})",
+                        c.name, c.label
+                    ));
+                    scaled
+                }
+            };
+            row.push([stride, stride / c.seconds.max(0.25)]);
+        }
         meta.group_walk.push(row);
     }
     let mut first = [0u32; CLIPS];
@@ -2403,6 +2625,12 @@ fn bake_groups(
     }
     for c in mo.styles.iter() {
         meta.notes.push(format!("100STYLE {}: a {:.2} s cycle of {:.2} m ({:.2} m/s) from {:.1} s of the take ({} cycles in it, {:.1} degrees of turn over it and the one before), stride x {:.2}", c.name, c.seconds, c.stride, c.speed, c.from_s, c.cycles, c.turn_deg, c.stride_scale));
+    }
+    for c in mo.hold_cycles.iter() {
+        meta.notes.push(format!(
+            "HOLD NPC {} ({}, {:?}, {}): a {:.2} s cycle of {:.2} m ({:.2} m/s) from {:.1} s ({:.1} deg turn, {:.1} deg seam, {:.1} deg elbow)",
+            c.name, c.label, c.kind, c.source_clip, c.seconds, c.stride, c.speed, c.from_s, c.turn_deg, c.seam_deg, c.mean_elbow_deg
+        ));
     }
     (segs, tables)
 }
@@ -2549,6 +2777,7 @@ pub fn read_cache(path: &Path) -> Result<Library> {
         human_dna: None,
         generator: None,
         test_player: None,
+        hero_locomotion: None,
         meta,
         from_cache: true,
         load_ms: 0.0,
@@ -2701,6 +2930,7 @@ pub fn read_hum1_cache(path: &Path) -> Result<Library> {
         human_dna,
         generator: None,
         test_player: None,
+        hero_locomotion: None,
         meta,
         from_cache: true,
         load_ms: 0.0,

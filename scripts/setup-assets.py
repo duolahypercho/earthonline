@@ -18,6 +18,7 @@ script downloads exactly those files into one git-ignored folder per set:
     external/sign-art        native/eo-props/data/sign-art-manifest.json
     external/dem             native/assets/dem-manifest.json
     external/human-dna       native/assets/human-dna-manifest.json
+    external/hero-motions    native/assets/hero-motions-manifest.json
 
 The game reads each set from its folder there unless the set's environment
 variable (EO_PEOPLE_ROOT and the others, see native/README.md) names another
@@ -105,6 +106,7 @@ SETS = [
     ('sign-art', 'EO_SIGN_ART_ROOT', 'native/eo-props/data/sign-art-manifest.json'),
     ('dem', 'EO_DEM_ROOT', 'native/assets/dem-manifest.json'),
     ('human-dna', 'EO_HUMAN_DNA_ROOT', 'native/assets/human-dna-manifest.json'),
+    ('hero-motions', 'EO_HERO_MOTIONS_ROOT', 'native/assets/hero-motions-manifest.json'),
 ]
 
 VEHICLE_PLAYTEST = ('people', 'people-motions', 'people-styles', 'radio')
@@ -114,6 +116,7 @@ VEHICLE_PLAYTEST = ('people', 'people-motions', 'people-styles', 'radio')
 REDIRECT_HOSTS = {
     'huggingface.co': ('*.hf.co',),
     'github.com': ('objects.githubusercontent.com', 'release-assets.githubusercontent.com', 'codeload.github.com'),
+    'media.githubusercontent.com': ('objects.githubusercontent.com', 'release-assets.githubusercontent.com'),
     'ambientcg.com': ('acg-download.struffelproductions.com',),
     'kaino.dev': ('a3abcd2451736f6a3867db58e7c8ec05.r2.cloudflarestorage.com',),
 }
@@ -231,6 +234,7 @@ PLANS = {
     'sign-art': plan_sign_art,
     'dem': plan_dem,
     'human-dna': plan_files,
+    'hero-motions': plan_files,
 }
 
 

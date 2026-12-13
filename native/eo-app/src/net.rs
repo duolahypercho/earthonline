@@ -358,6 +358,13 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             "--pigeons" | "--no-pigeons" | "--crows" | "--no-crows" | "--animal-sounds" | "--no-animal-sounds" => {}
             // (`--npc-interact`) accepted, no effect online: the server's cars and walkers are not the player's to take.
             "--npc-interact" | "--no-npc-interact" => {}
+            // (`--jump-assist`, game_lane.rs) accepted, no effect online: the server steps every player
+            // without it, so the client's prediction must too or every assisted jump would be corrected.
+            "--jump-assist" | "--no-jump-assist" => {
+                if s == "--jump-assist" {
+                    eprintln!("--jump-assist: no effect with --connect (the server steps every player without the jump assist)");
+                }
+            }
             // (`--supermarket`) accepted, no effect online: the market's doors and venue run in local play only.
             "--supermarket" | "--no-supermarket" => {}
             // (`--gas-station`) accepted, no effect online: the station is drawn by the local world only.
@@ -3156,6 +3163,17 @@ mod tests {
         assert!(!online_look(&[]).cinematic_reflections);
         assert!(online_look(&["--cinematic-reflections"]).cinematic_reflections);
         assert!(!online_look(&["--cinematic-reflections", "--no-cinematic-reflections"]).cinematic_reflections);
+    }
+
+    /// (`--jump-assist`) Online launches take the switch and leave the assist off: the server
+    /// steps every player without it, and the prediction must step as the server does.
+    #[test]
+    fn jump_assist_is_taken_online_and_left_off() {
+        for flags in [vec!["--jump-assist"], vec!["--no-jump-assist"], vec!["--no-jump-assist", "--jump-assist"]] {
+            let raw: Vec<String> = ["--connect", "local"].iter().chain(&flags).map(|s| s.to_string()).collect();
+            let (a, _) = parse(&raw).expect("the online arguments parse");
+            assert!(!a.game.jump_assist, "{flags:?}: online the jump assist stays off");
+        }
     }
 
     /// Online launches take the poster hoarding switch as `--play` does: off by default,
