@@ -223,9 +223,11 @@ pub fn cloth_micro_ao_and_roughness(rgb_lin: [f32; 3], normal: [f32; 3]) -> (f32
 pub fn is_everyday_sf_avatar(name: &str) -> bool {
     !matches!(
         name,
-        "female-adult-06"
+        "female-adult-03"
+            | "female-adult-06"
             | "female-adult-10"
             | "female-adult-12"
+            | "male-adult-04"
             | "male-adult-06"
             | "male-adult-15"
             | "male-adult-19"
@@ -290,7 +292,7 @@ pub const SF_CASUAL_AVATARS: &[&str] = &[
     "male-adult-11",   // olive casual shirt + blue jeans
     "female-adult-07", // warm brown jacket + blue jeans
     "male-adult-13",   // grey sweater + blue jeans
-    "male-adult-04",   // dark charcoal/olive casual jacket + jeans
+    "male-adult-18",   // heather grey knit henley + charcoal pants + sneakers
     "male-adult-02",   // warm beige polo + dark pants
     "female-adult-13", // charcoal knit top + blue jeans
     "male-adult-16",   // slate-blue tee + blue jeans
@@ -307,8 +309,6 @@ pub const SF_CASUAL_AVATARS: &[&str] = &[
     "female-adult-14", // casual neutral cardigan + jeans
     "male-adult-12",   // denim casual + sneakers
     "female-adult-05", // soft muted top + blue jeans
-    "male-adult-18",   // dark sweater + casual pants
-    "female-adult-03", // muted plum top + dark pants
     "male-adult-03",   // casual jacket + pants
     "wood-male-01",    // everyday workwear plaid/denim
 ];
@@ -411,7 +411,9 @@ mod tests {
             assert!(is_everyday_sf_avatar(id), "curated SF pool contains excluded outlier {id}");
         }
         for outlier in [
+            "female-adult-03",
             "female-adult-12",
+            "male-adult-04",
             "male-adult-19",
             "male-adult-21",
             "male-adult-15",

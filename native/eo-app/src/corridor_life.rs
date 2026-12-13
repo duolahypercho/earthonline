@@ -932,6 +932,19 @@ const FILBERT_LANDINGS: [([f64; 2], [f64; 2], Family, Option<HeldPropKind>); 6] 
 /// landings) smoothly use flat `Neutral` walking so neither foot hovers or sinks.
 const STAIR_CYCLE_GRADE_MIN: f32 = 0.14;
 
+/// Vertical tread-nosing clearance (metres) applied strictly on steep surveyed
+/// stair decks (`|local_grade| >= STAIR_CYCLE_GRADE_MIN` with `decks.is_some()`),
+/// preventing the leading sneaker toe of `StairClimb` / `StairDescend` cycles from
+/// dipping 2–3 cm into discrete plank nosings while keeping flat landings at 0.0 m.
+#[inline]
+fn stair_tread_clearance_m(local_grade: f32, has_decks: bool) -> f64 {
+    if has_decks && local_grade.abs() >= STAIR_CYCLE_GRADE_MIN {
+        0.032
+    } else {
+        0.0
+    }
+}
+
 #[inline]
 fn select_stair_style(local_grade: f32, climb_st: usize, descend_st: usize, flat_st: usize) -> usize {
     if local_grade >= STAIR_CYCLE_GRADE_MIN {
@@ -970,10 +983,18 @@ fn append_filbert_steps(
         let local_grade = ((y_ahead - y_behind) / 1.20) as f32;
         let st = select_stair_style(local_grade, climb_st, descend_st, flat_st);
         let yaw = yaw_toward(fwd[0], fwd[1]);
-        emit_walker(
+        let y_clear = stair_tread_clearance_m(local_grade, decks.is_some()) as f32;
+        if let Some(person_idx) = emit_walker(
             lib, ground, decks, focus, &casual, slot, key, raw,
             yaw, speed, travel, st, prop, true, 0.72, placed, out,
-        );
+        ) {
+            if y_clear > 0.0 {
+                // Keep walker + any socketed handheld prop aligned above wooden/concrete tread nosings.
+                for a in &mut out[person_idx..] {
+                    a.pos[1] += y_clear;
+                }
+            }
+        }
     };
 
     // 1. Wooden plank stairs through Grace Marchant Garden (iconic center section: 5 active climbers/descenders).
@@ -1293,6 +1314,10 @@ mod tests {
         assert_eq!(select_stair_style(-0.08, 10, 11, 0), 0, "shallow landing descent uses flat walk");
         assert_eq!(select_stair_style(0.33, 10, 11, 0), 10, "ascending wooden stairs uses StairClimb");
         assert_eq!(select_stair_style(-0.33, 10, 11, 0), 11, "descending wooden stairs uses StairDescend");
+        assert_eq!(stair_tread_clearance_m(0.0, true), 0.0, "flat landing needs zero vertical offset");
+        assert_eq!(stair_tread_clearance_m(0.33, false), 0.0, "without stair deck mesh, no offset");
+        assert!((stair_tread_clearance_m(0.33, true) - 0.032).abs() < 1e-6, "ascending stair deck clears plank nosing");
+        assert!((stair_tread_clearance_m(-0.33, true) - 0.032).abs() < 1e-6, "descending stair deck clears plank nosing");
     }
 
     #[test]
