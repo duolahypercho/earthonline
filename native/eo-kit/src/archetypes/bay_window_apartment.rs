@@ -454,9 +454,10 @@ fn add_bay_projections(plan: &mut Plan, frame: &Frame, spec: &J) {
             plan.add_box(&basis, sash(gs1 - f, gs1, wy0, wy1, fw1));
             plan.add_box(&basis, sash(gs0, gs1, wy1 - f, wy1, fw1));
             plan.add_box(&basis, sash(gs0, gs1, wy0, wy0 + f, fw1));
+            let (mw, md) = if detail_on { (0.032, 0.008) } else { (0.03, 0.01) };
             for t in [1.0 / 3.0, 2.0 / 3.0] {
                 let mm = gs0 + (gs1 - gs0) * t;
-                plan.add_box(&basis, sash(mm - 0.032, mm + 0.032, wy0, wy1, fw1 - 0.008));
+                plan.add_box(&basis, sash(mm - mw, mm + mw, wy0, wy1, fw1 - md));
             }
             if detail_on {
                 // Horizontal double-hung meeting rail + upper transom bar (fixes undivided flat bay panes!)
