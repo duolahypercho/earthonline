@@ -37,6 +37,14 @@ pub const SWITCHES: &[Switch] = &[
         what: "the HUD on every frame of play, minimal for a player who never set it, its text on a 4.5:1 halo",
         counters: &["hud.frames_drawn", "hud.frames_with_street_line", "hud.frames_with_clock_halo"],
     },
+    Switch {
+        name: "jump-assist",
+        step: "GA2 F4",
+        what: "coyote time and a jump buffer on foot (eo-player `Character::jump_assist`, windows in fixed steps \
+               from `tuning::jump_assist`): a Jump still starts for a moment in the air after walking off a kerb or \
+               ledge, and a Jump pressed just before landing starts on landing; never a second jump in the air",
+        counters: &["player.jumps_from_coyote", "player.jumps_from_buffer"],
+    },
 ];
 
 /// (`--play-hud`) What the switch does to the play HUD, in one place: the play window
@@ -65,6 +73,8 @@ pub struct GameSwitches {
     pub latch_taps: bool,
     /// (`--play-hud`) GA3.
     pub play_hud: bool,
+    /// (`--jump-assist`) GA2 F4.
+    pub jump_assist: bool,
     /// (`--tap-script N`) the scripted taps of the play window; 0: none.
     pub tap_script: u32,
 }
@@ -86,6 +96,7 @@ impl GameSwitches {
         let slot = match name {
             "latch-taps" => &mut self.latch_taps,
             "play-hud" => &mut self.play_hud,
+            "jump-assist" => &mut self.jump_assist,
             _ => return Ok(None),
         };
         *slot = on;
@@ -97,6 +108,7 @@ impl GameSwitches {
         match name {
             "latch-taps" => Some(self.latch_taps),
             "play-hud" => Some(self.play_hud),
+            "jump-assist" => Some(self.jump_assist),
             _ => None,
         }
     }
