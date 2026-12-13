@@ -4,12 +4,12 @@
  "rule": 2,
  "note": "Generated from committed code; no line numbers are stored. added = author date of the oldest non-test line naming the switch when the row was first written, kept after (git blame moves it later whenever a line is edited). stream_by name/crate is a keyword rule, not an owner's assignment. play_look_default comes from eo-app's play_look_defaults; tiers set fields, not names, and are not listed yet. documented: names a README gives that no code names.",
  "counts": {
-  "features": 1153,
-  "names": 1860,
+  "features": 1154,
+  "names": 1862,
   "kill_only": 306,
   "opt_in_only": 140,
-  "both_forms": 707,
-  "play_look_on": 227,
+  "both_forms": 708,
+  "play_look_on": 226,
   "refused": 39,
   "other_program": 14,
   "accepted_unread": 30,
@@ -33,7 +33,7 @@
   "ST": 59,
   "SU": 13,
   "TE": 45,
-  "VG": 102,
+  "VG": 103,
   "VH": 50,
   "WA": 61
  },
@@ -6773,6 +6773,46 @@
      "play": "accepted",
      "net": "accepted",
      "ui": "unknown"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "corridor-grass",
+   "on": "--corridor-grass",
+   "off": "--no-corridor-grass",
+   "form": "both",
+   "stream": "VG",
+   "stream_by": "name",
+   "crates": [
+    "eo-app",
+    "eo-landmarks"
+   ],
+   "files": [
+    "native/eo-app/src/net.rs",
+    "native/eo-app/src/play.rs",
+    "native/eo-app/src/ui.rs",
+    "native/eo-landmarks/src/ground_cover.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": "on",
+   "added": "2026-12-13",
+   "added_commit": "e325dbb6",
+   "parser": {
+    "--corridor-grass": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-corridor-grass": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
     }
    },
    "status": []
@@ -14377,7 +14417,7 @@
    ],
    "read": true,
    "read_by": "direct",
-   "play_look_default": "on",
+   "play_look_default": null,
    "added": "2026-12-13",
    "added_commit": "26851835",
    "parser": {
@@ -14385,15 +14425,15 @@
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",
-     "net": "accepted",
-     "ui": "accepted"
+     "net": "unknown",
+     "ui": "unknown"
     },
     "--no-hero-locomotion": {
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",
-     "net": "accepted",
-     "ui": "accepted"
+     "net": "unknown",
+     "ui": "unknown"
     }
    },
    "status": []
@@ -21892,7 +21932,7 @@
    ],
    "read": true,
    "read_by": "direct",
-   "play_look_default": "on",
+   "play_look_default": null,
    "added": "2026-12-13",
    "added_commit": "26851835",
    "parser": {
@@ -21900,15 +21940,15 @@
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",
-     "net": "accepted",
-     "ui": "accepted"
+     "net": "unknown",
+     "ui": "unknown"
     },
     "--no-npc-hero-gait": {
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",
-     "net": "accepted",
-     "ui": "accepted"
+     "net": "unknown",
+     "ui": "unknown"
     }
    },
    "status": []
