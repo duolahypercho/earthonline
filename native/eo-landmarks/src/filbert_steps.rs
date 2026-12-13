@@ -3540,12 +3540,14 @@ impl<'a> Reader<'a> {
     }
     fn f32_vec(&mut self) -> Result<Vec<f32>> {
         let n = self.u32()? as usize;
-        let bytes = self.take(n.checked_mul(4).context("overflow")?)?;
+        let byte_len = n.checked_mul(4).context("Filbert Steps cache f32_vec length overflow")?;
+        let bytes = self.take(byte_len)?;
         Ok(bytes.chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect())
     }
     fn u32_vec(&mut self) -> Result<Vec<u32>> {
         let n = self.u32()? as usize;
-        let bytes = self.take(n.checked_mul(4).context("overflow")?)?;
+        let byte_len = n.checked_mul(4).context("Filbert Steps cache u32_vec length overflow")?;
+        let bytes = self.take(byte_len)?;
         Ok(bytes.chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).collect())
     }
     fn opt_str(&mut self) -> Result<Option<String>> {
