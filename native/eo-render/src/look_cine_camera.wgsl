@@ -1111,6 +1111,10 @@ fn cam_shade_gain(x: vec3<f32>) -> vec3<f32> {
     return exp2(w * (vec3<f32>(rise) + k * (own - vec3<f32>(rise))));
 }
 
+/// (`--shade-tone`) the gain read before the curve, carried to the finished display: one under
+/// `--one-camera`, whose branch has no shade tone.
+var<private> cam_shade_read: vec3<f32> = vec3<f32>(1.0);
+
 // sf:end
 /// The camera model's display value of a pixel.
 fn cine_camera(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
@@ -1200,9 +1204,6 @@ fn cine_camera(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
     let vig_s = select(vig_k, vig_k * mix(1.0, 0.60, clamp(cine.grade.w, 0.0, 1.0)), SF_PHOTO_TONEMAP);
     let vig = 1.0 - vig_s * (1.0 - c2 * c2);
     c = c * vig;
-// sf:end
-// sf:SHADE_TONE+
-    var shade_gain = vec3<f32>(1.0);
 // sf:end
     var d: vec3<f32>;
     if (SF_ONE_CAMERA) {
@@ -1297,7 +1298,8 @@ fn cine_camera(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
             x = rgb * ((1.0 - 0.095 * foot) * gain);
         }
 // sf:SHADE_TONE+
-        shade_gain = cam_shade_gain(x);
+        let shade_gain = cam_shade_gain(x);
+        cam_shade_read = shade_gain;
 // sf:end
         // (`--camera-hue`) the curve on the luminance, the colour the scene's; else per channel.
         // (`--photo-tonemap`) daytime photographic AgX inset + velvety toe + airy shoulder, fading
@@ -1432,10 +1434,13 @@ fn cine_camera(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
         }
     }
 // sf:end
+// sf:CLEAR_WATER-
     }
+// sf:end
 // sf:SHADE_TONE+
     // (`--shade-tone`) the shade's gain on the finished display: after the grain, so its noise
     // keeps its stops, and before the dither.
+    let shade_gain = cam_shade_read;
     if (any(shade_gain != vec3<f32>(1.0))) {
         d = to_srgb(min(from_srgb(max(d, vec3<f32>(0.0))) * shade_gain, vec3<f32>(1.0)));
     }

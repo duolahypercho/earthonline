@@ -2621,7 +2621,7 @@ impl ShaderFeatures {
         clear_water: false,
         water_waves: false,
         wave_optics: false,
-        lake_gusts: true,
+        lake_gusts: false, // (gated by `wave_optics`, which `ALL` leaves out)
         cinematic_reflections: false,
         anamorphic: false,
         enclosed_light: false,
@@ -3113,8 +3113,12 @@ impl ShaderFeatures {
         l.water_profiles &= self.water_profiles;
         l.clear_water &= self.clear_water;
         l.water_waves &= self.water_waves;
+        // (`--lake-gusts`) a sub-switch of `--wave-optics`: limited only where wave optics are asked,
+        // left as asked otherwise (its default is on, its parent's off).
+        if l.wave_optics {
+            l.lake_gusts &= self.wave_optics && self.lake_gusts;
+        }
         l.wave_optics &= self.wave_optics;
-        l.lake_gusts &= l.wave_optics && self.lake_gusts;
         l.cinematic_reflections &= self.cinematic_reflections;
         l.anamorphic &= self.anamorphic;
         if !self.aerial_ocean {
