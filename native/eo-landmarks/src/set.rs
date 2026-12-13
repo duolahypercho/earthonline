@@ -225,6 +225,11 @@ pub fn claimed_records() -> std::collections::HashSet<String> {
         .collect();
     if crate::features::ferry_building() {
         out.insert(crate::ferry_building::RECORD.to_string());
+        if crate::features::ferry_architecture() {
+            // Bayward mezzanine canopy footprint superseded by the Ferry Building's own
+            // cantilevered glass mezzanine & open bayfront arcade (`ferry_building.rs`).
+            out.insert("1189071405".to_string());
+        }
     }
     if crate::dolores_park::enabled() {
         out.extend(crate::dolores_park::CLAIMED_BUILDINGS.iter().map(|s| (*s).to_string()));
@@ -1625,6 +1630,30 @@ impl LandmarkSet {
             });
             self.structures.push(Structure { cast: p.cast, footway: p.footway, kit: p.kit.map(str::to_string), name: format!("ferry-building:{}", p.key), material, mesh: p.mesh });
         }
+        // (`--corridor-plaza-arch`) Reusable civic plaza & promenade architectural furniture on Harry Bridges Plaza.
+        if crate::features::corridor_plaza_arch() {
+            let ground_fn = |x: f64, z: f64| paved_at(x, z).unwrap_or_else(|| level_at(x, z));
+            let pa = crate::plaza_architecture::build_ferry_corridor(&ground_fn);
+            if !pa.granite.is_empty() {
+                self.structures.push(Structure { cast: true, footway: false, kit: None, name: crate::plaza_architecture::GRANITE.into(), material: plain_material(0.72, 0.0, "facade-masonry"), mesh: pa.granite });
+            }
+            if !pa.concrete.is_empty() {
+                self.structures.push(Structure { cast: true, footway: false, kit: None, name: crate::plaza_architecture::CONCRETE.into(), material: plain_material(0.84, 0.0, "facade-masonry"), mesh: pa.concrete });
+            }
+            if !pa.steel.is_empty() {
+                self.structures.push(Structure { cast: true, footway: false, kit: None, name: crate::plaza_architecture::STEEL.into(), material: plain_material(0.42, 0.65, "painted-metal"), mesh: pa.steel });
+            }
+            if !pa.wood.is_empty() {
+                self.structures.push(Structure { cast: true, footway: false, kit: None, name: crate::plaza_architecture::WOOD.into(), material: plain_material(0.62, 0.0, "facade-masonry"), mesh: pa.wood });
+            }
+            if !pa.metal.is_empty() {
+                self.structures.push(Structure { cast: true, footway: false, kit: None, name: crate::plaza_architecture::METAL.into(), material: plain_material(0.36, 0.70, "facade-metal"), mesh: pa.metal });
+            }
+            if !pa.glass.is_empty() {
+                self.structures.push(Structure { cast: false, footway: false, kit: None, name: crate::plaza_architecture::GLASS.into(), material: plain_material(0.08, 0.0, "facade-glass"), mesh: pa.glass });
+            }
+            self.lights.extend(pa.lights);
+        }
         Some(crate::ferry_building::Report { ms: t0.elapsed().as_secs_f64() * 1e3, ..report })
     }
 
@@ -1674,11 +1703,15 @@ impl LandmarkSet {
             return Ok(None);
         }
         let paths = eo_data::DataPaths::discover()?;
-        let kerb = ts::Kerb::standard(&eo_data::CaStandards::load(&paths)?)?;
+        let ca = eo_data::CaStandards::load(&paths)?;
+        let kerb = ts::Kerb::standard(&ca)?;
+        let stds = ts::PlatformStandards::load(&ca)?;
         let centre = crate::ferry_building::spec().tower.centre_surveyed;
         let (frame, all) = ts::platforms()?;
         let (islands, merged) = ts::corridor_platforms(&all, centre, crate::tram::CORRIDOR_M);
         let built = ts::build(&islands, surface_at, kerb, tints);
+        let track_ways = crate::tram::load_corridor_ways(repo_root, centre).unwrap_or_default();
+        let dressing = ts::build_dressing(&islands, &track_ways, surface_at, kerb, stds);
         let t0 = std::time::Instant::now();
         let (stops, feed_error) = match ts::all_rail_stops(repo_root) {
             Ok(s) => (s, None),
@@ -1689,12 +1722,31 @@ impl LandmarkSet {
             .into_iter()
             .map(|(s, m)| (s.stop_id.clone(), s.routes.join("+"), m.map(|(p, d)| (p.id, d))))
             .collect();
-        let tris = built.kerbs.triangles() + built.tops.triangles();
+        let tris = built.kerbs.triangles() + built.tops.triangles() + dressing.triangles();
         // the street's own material: the kerbs in its kerb classes (eo-render landmarks.rs by `ts::KERBS`),
         // the tops in its footway layer (a footway structure, as the plazas), so the island's
         // concrete is the sidewalk's and the kerb's across the lane, not a wall scan.
         self.structures.push(Structure { cast: true, footway: false, kit: None, name: ts::KERBS.into(), material: plain_material(0.9, 0.0, "sidewalk"), mesh: built.kerbs });
         self.structures.push(Structure { cast: false, footway: true, kit: None, name: ts::TOPS.into(), material: plain_material(0.9, 0.0, "sidewalk"), mesh: built.tops });
+        if !dressing.tactile.is_empty() {
+            self.structures.push(Structure { cast: false, footway: false, kit: None, name: ts::TACTILE.into(), material: plain_material(0.80, 0.0, "sidewalk"), mesh: dressing.tactile });
+        }
+        if !dressing.frame.is_empty() {
+            self.structures.push(Structure { cast: true, footway: false, kit: None, name: ts::SHELTER_FRAME.into(), material: plain_material(0.42, 0.65, "painted-metal"), mesh: dressing.frame });
+        }
+        if !dressing.roof.is_empty() {
+            self.structures.push(Structure { cast: true, footway: false, kit: None, name: ts::SHELTER_ROOF.into(), material: plain_material(0.36, 0.72, "facade-metal"), mesh: dressing.roof });
+        }
+        if !dressing.glass.is_empty() {
+            self.structures.push(Structure { cast: false, footway: false, kit: None, name: ts::SHELTER_GLASS.into(), material: plain_material(0.05, 0.0, "facade-glass"), mesh: dressing.glass });
+        }
+        if !dressing.wood.is_empty() {
+            self.structures.push(Structure { cast: true, footway: false, kit: None, name: ts::BENCH_WOOD.into(), material: plain_material(0.62, 0.0, "facade-masonry"), mesh: dressing.wood });
+        }
+        if !dressing.sign.is_empty() {
+            self.structures.push(Structure { cast: true, footway: false, kit: None, name: ts::STOP_SIGN.into(), material: plain_material(0.38, 0.25, "painted-metal"), mesh: dressing.sign });
+        }
+        self.lights.extend(dressing.lights);
         Ok(Some(TransitStopsReport { table: all.len(), islands: built.count, eligible: islands.len() + merged.len(), merged, triangles: tris, stops: matched, feed_error, feed_s }))
     }
 

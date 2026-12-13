@@ -53,6 +53,7 @@ pub mod park_upper_track;
 pub mod polo_hedge;
 mod park_verges;
 pub mod plaza;
+pub mod plaza_architecture;
 pub mod promenade;
 pub mod rocks; // the shore's boulders and the seawall's armour stone
 pub mod set;

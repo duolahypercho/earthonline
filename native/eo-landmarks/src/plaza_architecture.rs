@@ -1,0 +1,571 @@
+//! Reusable civic plaza & waterfront promenade architectural furniture
+//! (`--corridor-plaza-arch` / `--no-corridor-plaza-arch`), grounded in
+//! licensed San Francisco real-world photographs of Harry Bridges Plaza and
+//! the Ferry Building promenade (Herb Caen Way).
+//!
+//! Every primitive (`emit_beacon_tower`, `emit_spherical_bollard`,
+//! `emit_crosswalk_guide_rail`, `emit_wayfinding_pylon`, `emit_slatted_bench`,
+//! `emit_utility_hatch`) is location-agnostic and citywide reusable, emits
+//! explicit 4K CC0 PBR semantic suffixes (`:granite`, `:concrete`, `:steel`,
+//! `:wood`, `:metal`), and grounds every foot strictly on `ground_at(x, z)`.
+
+use crate::geometry::{Faces, Frozen, MeshArrays, Rgb};
+use crate::waterfront::PIER_GUARD_M;
+use crate::LandmarkLight;
+use std::f64::consts::{FRAC_PI_2, PI, TAU};
+
+/// Built civic plaza architecture meshes and night lights.
+pub struct PlazaArchitecture {
+    pub granite: Frozen,
+    pub concrete: Frozen,
+    pub steel: Frozen,
+    pub wood: Frozen,
+    pub metal: Frozen,
+    pub glass: Frozen,
+    pub lights: Vec<LandmarkLight>,
+    pub triangles: usize,
+}
+
+pub const GRANITE: &str = "corridor-plaza:granite";
+pub const CONCRETE: &str = "corridor-plaza:concrete";
+pub const STEEL: &str = "corridor-plaza:steel";
+pub const WOOD: &str = "corridor-plaza:wood";
+pub const METAL: &str = "corridor-plaza:metal";
+pub const GLASS: &str = "corridor-plaza:glass";
+
+pub struct PlazaMeshes {
+    pub granite: MeshArrays,
+    pub concrete: MeshArrays,
+    pub steel: MeshArrays,
+    pub wood: MeshArrays,
+    pub metal: MeshArrays,
+    pub glass: MeshArrays,
+    pub lights: Vec<LandmarkLight>,
+}
+
+impl PlazaMeshes {
+    fn new() -> Self {
+        Self {
+            granite: MeshArrays::new(GRANITE),
+            concrete: MeshArrays::new(CONCRETE),
+            steel: MeshArrays::new(STEEL),
+            wood: MeshArrays::new(WOOD),
+            metal: MeshArrays::new(METAL),
+            glass: MeshArrays::new(GLASS),
+            lights: Vec::new(),
+        }
+    }
+
+    fn freeze(self) -> PlazaArchitecture {
+        let granite = self.granite.freeze();
+        let concrete = self.concrete.freeze();
+        let steel = self.steel.freeze();
+        let wood = self.wood.freeze();
+        let metal = self.metal.freeze();
+        let glass = self.glass.freeze();
+        let triangles = granite.triangles()
+            + concrete.triangles()
+            + steel.triangles()
+            + wood.triangles()
+            + metal.triangles()
+            + glass.triangles();
+        PlazaArchitecture {
+            granite,
+            concrete,
+            steel,
+            wood,
+            metal,
+            glass,
+            lights: self.lights,
+            triangles,
+        }
+    }
+}
+
+/// Regular `sides`-gon ring around `(cx, cz)` of radius `r`, oriented for `MeshArrays::prism`
+/// (negative signed area in x, z so outward normals face away from center).
+fn reg_ring(cx: f64, cz: f64, r: f64, sides: usize, phase: f64) -> Vec<[f64; 2]> {
+    (0..sides)
+        .map(|i| {
+            let a = phase + TAU * (i as f64) / (sides as f64);
+            [cx + r * a.cos(), cz + r * a.sin()]
+        })
+        .collect()
+}
+
+/// Reusable civic plaza architectural light-beacon tower (modeled on the twin Harry Bridges Plaza
+/// beacon towers flanking the Ferry Building central axis): stepped octagonal granite seating plinth,
+/// fluted cylindrical concrete pedestal column, dark-steel slotted lantern frame with 4 tapered radial
+/// ribs, luminous frosted glass core, inverted octagonal trumpet dish crown, and warm night luminaire.
+pub fn emit_beacon_tower(m: &mut PlazaMeshes, cx: f64, cz: f64, y0: f64, yaw: f64) {
+    let gran_light: Rgb = [0.46, 0.45, 0.43];
+    let gran_dark: Rgb = [0.24, 0.24, 0.25];
+    let conc_col: Rgb = [0.54, 0.52, 0.49];
+    let steel_dark: Rgb = [0.13, 0.14, 0.15];
+    let metal_crown: Rgb = [0.36, 0.37, 0.38];
+    let glass_frost: Rgb = [0.68, 0.70, 0.72];
+
+    let sink = 0.08;
+    // 1. Three stepped octagonal granite plinth/seating tiers (`0.0 .. 1.15 m`, outer radius 3.45 m).
+    let steps = [(3.45, -sink, 0.38, gran_light), (2.82, 0.38, 0.76, gran_dark), (2.18, 0.76, 1.15, gran_light)];
+    for (r, ya, yb, col) in steps {
+        let ring = reg_ring(cx, cz, r, 8, yaw + PI / 8.0);
+        m.granite.prism(&ring, y0 + ya, y0 + yb, col, true, false);
+    }
+    // 2. Stepped granite column base & cylindrical fluted concrete lower shaft (`1.15 .. 5.20 m`).
+    let ped_ring = reg_ring(cx, cz, 1.15, 8, yaw + PI / 8.0);
+    m.granite.prism(&ped_ring, y0 + 1.15, y0 + 1.65, gran_dark, true, false);
+    let shaft_prof = [
+        [0.92, y0 + 1.65],
+        [0.86, y0 + 1.85],
+        [0.82, y0 + 5.05],
+        [0.96, y0 + 5.22],
+        [0.96, y0 + 5.45],
+    ];
+    m.concrete.lathe(cx, cz, &shaft_prof, 12, conc_col, None, None);
+
+    // 3. Translucent frosted glass luminous lantern core (`5.45 .. 9.65 m`) + tapered upper collar.
+    let glass_prof = [
+        [0.54, y0 + 5.45],
+        [0.58, y0 + 7.20],
+        [0.82, y0 + 9.45],
+        [0.86, y0 + 9.85],
+    ];
+    m.glass.lathe(cx, cz, &glass_prof, 10, glass_frost, None, None);
+
+    // 4. Four radial architectural dark-steel flaring structural fins (`5.45 .. 10.65 m`) + upper steel rings.
+    for k in 0..4 {
+        let ang = yaw + (k as f64) * FRAC_PI_2;
+        let (dx, dz) = (ang.cos(), ang.sin());
+        let p0 = [cx + dx * 0.78, y0 + 5.35, cz + dz * 0.78];
+        let p1 = [cx + dx * 1.48, y0 + 10.45, cz + dz * 1.48];
+        m.steel.beam_up(p0, p1, 0.14, 0.22, steel_dark, None);
+        // Inner brace strut connecting fin to column collar.
+        let b0 = [cx + dx * 0.65, y0 + 7.45, cz + dz * 0.65];
+        let b1 = [cx + dx * 1.12, y0 + 7.45, cz + dz * 1.12];
+        m.steel.beam_up(b0, b1, 0.10, 0.12, steel_dark, None);
+    }
+    for (ry, rr, rh) in [(7.45, 1.05, 0.12), (9.55, 1.38, 0.14)] {
+        let r_ring = reg_ring(cx, cz, rr, 8, yaw + PI / 8.0);
+        m.steel.prism(&r_ring, y0 + ry, y0 + ry + rh, steel_dark, true, true);
+    }
+
+    // 5. Flared inverted octagonal dish / trumpet canopy crown (`10.15 .. 11.45 m`).
+    let crown_bot = reg_ring(cx, cz, 1.25, 8, yaw + PI / 8.0);
+    let crown_rim = reg_ring(cx, cz, 2.35, 8, yaw + PI / 8.0);
+    let crown_top = reg_ring(cx, cz, 2.10, 8, yaw + PI / 8.0);
+    m.metal.loft(&crown_bot, y0 + 10.15, &crown_rim, y0 + 10.72, metal_crown, false);
+    m.steel.prism(&crown_rim, y0 + 10.72, y0 + 11.02, steel_dark, false, false);
+    m.metal.loft(&crown_rim, y0 + 11.02, &crown_top, y0 + 11.28, metal_crown, false);
+    m.steel.prism(&crown_top, y0 + 11.28, y0 + 11.42, steel_dark, true, false);
+
+    // 6. Warm architectural plaza luminaire inside the frosted lantern collar (downward plaza wash +
+    //    upward wash illuminating the frosted cylinder & inverted octagonal crown at dusk/night, matching
+    //    01_Ferry_Building_at_night.jpg).
+    let colour = crate::lights::unit_luminance(0xffe1b0);
+    m.lights.push(crate::lights::light(
+        [cx, y0 + 9.45, cz],
+        [cx, y0 + 0.2, cz],
+        colour,
+        520.0,
+        18.0,
+        74.0_f64.to_radians(),
+        0.52,
+    ));
+    let crown_col = crate::lights::unit_luminance(0xfff4e0);
+    m.lights.push(crate::lights::light(
+        [cx, y0 + 6.20, cz],
+        [cx, y0 + 11.20, cz],
+        crown_col,
+        360.0,
+        7.5,
+        72.0_f64.to_radians(),
+        0.55,
+    ));
+}
+
+/// Reusable iconic SF Embarcadero spherical granite plaza bollard (`0.72 m` diameter sphere seated
+/// on a dark honed-granite collar plinth, flush to `y0`).
+pub fn emit_spherical_bollard(m: &mut PlazaMeshes, cx: f64, cz: f64, y0: f64) {
+    let sphere_col: Rgb = [0.55, 0.54, 0.51];
+    let plinth_col: Rgb = [0.22, 0.22, 0.23];
+    // Dark granite base collar sinking 4 cm below grade so sloped plazas never expose a gap.
+    let collar = [[0.24, y0 - 0.04], [0.24, y0 + 0.06], [0.21, y0 + 0.09]];
+    m.granite.lathe(cx, cz, &collar, 10, plinth_col, None, None);
+    // Smooth spherical granite body (`r = 0.36 m`, centered at `y0 + 0.41 m`).
+    let r = 0.36;
+    let cy = y0 + 0.41;
+    let segs = 7usize;
+    let mut prof = Vec::with_capacity(segs + 1);
+    for i in 0..=segs {
+        let th = -FRAC_PI_2 * 0.78 + (FRAC_PI_2 * 1.78) * (i as f64 / segs as f64);
+        prof.push([(r * th.cos()).max(0.0), cy + r * th.sin()]);
+    }
+    m.granite.lathe(cx, cz, &prof, 10, sphere_col, None, None);
+}
+
+/// Reusable dark charcoal-steel tubular pedestrian crosswalk refuge guide rail
+/// (matching the foreground guide rails at Harry Bridges Plaza in Ferry_Building_1_2024-02-29.jpeg).
+pub fn emit_crosswalk_guide_rail(
+    m: &mut PlazaMeshes,
+    a: [f64; 2],
+    b: [f64; 2],
+    ground_at: &dyn Fn(f64, f64) -> f64,
+) {
+    let steel: Rgb = [0.10, 0.115, 0.115];
+    let (dx, dz) = (b[0] - a[0], b[1] - a[1]);
+    let len = dx.hypot(dz);
+    if len < 0.8 {
+        return;
+    }
+    let h = PIER_GUARD_M.min(1.04); // CBC 1015.3 / pedestrian guide rail (~1.04 m)
+    let spans = (len / 1.65).round().max(1.0) as usize;
+    let mut pts = Vec::with_capacity(spans + 1);
+    for i in 0..=spans {
+        let t = i as f64 / spans as f64;
+        let x = a[0] + dx * t;
+        let z = a[1] + dz * t;
+        let y = ground_at(x, z);
+        pts.push([x, y, z]);
+        // Vertical tubular steel post + bolted base plate.
+        let p0 = [x, y - 0.04, z];
+        let p1 = [x, y + h, z];
+        m.steel.beam_up(p0, p1, 0.055, 0.055, steel, None);
+        m.steel.box_(x, z, y - 0.02, y + 0.025, 0.085, 0.085, dz.atan2(dx), steel, Faces { top: true, bottom: false });
+    }
+    for seg in pts.windows(2) {
+        let (p0, p1) = (seg[0], seg[1]);
+        // Top tubular rail + mid rail + lower kick rail.
+        for (ry, rsz) in [(h - 0.02, 0.055), (h * 0.56, 0.040), (0.20, 0.036)] {
+            m.steel.beam_up([p0[0], p0[1] + ry, p0[2]], [p1[0], p1[1] + ry, p1[2]], rsz, rsz, steel, None);
+        }
+    }
+}
+
+/// Reusable Port of San Francisco curved brushed-steel architectural wayfinding pylon
+/// (visible flanking the Ferry Building crosswalk in Ferry_Building_July_2022_4.JPG).
+pub fn emit_wayfinding_pylon(m: &mut PlazaMeshes, cx: f64, cz: f64, y0: f64, yaw: f64) {
+    let base_col: Rgb = [0.16, 0.17, 0.18];
+    let body_col: Rgb = [0.48, 0.50, 0.52];
+    let accent_col: Rgb = [0.58, 0.24, 0.10]; // Port of SF warm terracotta/amber header band
+    let panel_col: Rgb = [0.09, 0.11, 0.13];
+
+    // Heavy stepped plinth base (`-0.04 .. 0.38 m`).
+    m.steel.box_(cx, cz, y0 - 0.04, y0 + 0.38, 0.34, 0.16, yaw, base_col, Faces { top: true, bottom: false });
+    // Tapered architectural upright stele (`0.38 .. 2.72 m`).
+    m.metal.box_(cx, cz, y0 + 0.38, y0 + 2.72, 0.30, 0.11, yaw, body_col, Faces { top: true, bottom: false });
+    // Warm amber/terracotta wayfinding header band (`2.32 .. 2.66 m`).
+    m.metal.box_(cx, cz, y0 + 2.32, y0 + 2.66, 0.315, 0.125, yaw, accent_col, Faces { top: true, bottom: true });
+    // Framed dark map/directory glass faces on both sides (`0.72 .. 2.16 m`).
+    m.glass.box_(cx, cz, y0 + 0.72, y0 + 2.16, 0.25, 0.122, yaw, panel_col, Faces { top: false, bottom: false });
+}
+
+/// Reusable classic Embarcadero cast-iron & warm slatted-wood promenade bench (`2.10 m` wide).
+/// `yaw` aligns local `+X` along the bench length and local `+Z` forward (direction sitters face).
+pub fn emit_slatted_bench(m: &mut PlazaMeshes, cx: f64, cz: f64, y0: f64, yaw: f64) {
+    let iron: Rgb = [0.11, 0.12, 0.12];
+    let wood: Rgb = [0.36, 0.22, 0.12];
+    let (sy, cy) = yaw.sin_cos();
+    // Local (lx along bench, lz forward) -> world [x, z] matching `MeshArrays::box_`:
+    // x = cx + lx*cos(yaw) + lz*sin(yaw), z = cz - lx*sin(yaw) + lz*cos(yaw).
+    let at = |lx: f64, lz: f64| -> [f64; 2] { [cx + lx * cy + lz * sy, cz - lx * sy + lz * cy] };
+
+    // Three dark cast-iron leg frames (left, center armrest, right).
+    for lx in [-0.92, 0.0, 0.92] {
+        let p_front = at(lx, 0.22);
+        let p_back = at(lx, -0.22);
+        let p_top = at(lx, -0.28);
+        m.steel.beam_up([p_front[0], y0 - 0.03, p_front[1]], [p_front[0], y0 + 0.45, p_front[1]], 0.05, 0.05, iron, None);
+        m.steel.beam_up([p_back[0], y0 - 0.03, p_back[1]], [p_top[0], y0 + 0.86, p_top[1]], 0.05, 0.055, iron, None);
+        m.steel.beam_up([p_front[0], y0 + 0.43, p_front[1]], [p_back[0], y0 + 0.43, p_back[1]], 0.045, 0.045, iron, None);
+        // Armrest loop on left, center, right dividers.
+        m.steel.beam_up([p_front[0], y0 + 0.61, p_front[1]], [p_top[0], y0 + 0.64, p_top[1]], 0.04, 0.035, iron, None);
+        m.steel.beam_up([p_front[0], y0 + 0.44, p_front[1]], [p_front[0], y0 + 0.61, p_front[1]], 0.038, 0.038, iron, None);
+    }
+    // 4 warm timber seat slats (`y = 0.45 m`) + 3 contoured backrest slats (`y = 0.60..0.84 m`).
+    for lz in [-0.15, -0.04, 0.07, 0.18] {
+        let p = at(0.0, lz);
+        m.wood.box_(p[0], p[1], y0 + 0.44, y0 + 0.478, 1.04, 0.042, yaw, wood, Faces { top: true, bottom: true });
+    }
+    for (by, bz) in [(0.58, -0.24), (0.70, -0.26), (0.82, -0.28)] {
+        let p = at(0.0, bz);
+        m.wood.box_(p[0], p[1], y0 + by, y0 + by + 0.085, 1.04, 0.022, yaw, wood, Faces { top: true, bottom: true });
+    }
+}
+
+/// Reusable flush galvanized steel sidewalk utility access hatch (`1.35 x 0.90 m`, `+4 mm` proud
+/// frame & recessed split lids, matching the promenade utility hatches in 08_Farmers_Market...jpg).
+pub fn emit_utility_hatch(m: &mut PlazaMeshes, cx: f64, cz: f64, y0: f64, yaw: f64) {
+    let frame_c: Rgb = [0.22, 0.23, 0.24];
+    let lid_c: Rgb = [0.34, 0.35, 0.36];
+    let seam_c: Rgb = [0.12, 0.12, 0.13];
+    // Outer angle-iron rim seated flush (`-0.015 .. +0.005 m`).
+    m.steel.box_(cx, cz, y0 - 0.015, y0 + 0.005, 0.68, 0.45, yaw, frame_c, Faces { top: true, bottom: false });
+    // Twin diamond-plate lid panels + crisp central hinge seam.
+    m.metal.box_(cx, cz, y0 + 0.004, y0 + 0.009, 0.63, 0.40, yaw, lid_c, Faces { top: true, bottom: false });
+    m.steel.box_(cx, cz, y0 + 0.008, y0 + 0.011, 0.016, 0.40, yaw, seam_c, Faces { top: true, bottom: false });
+}
+
+/// Build the surveyed Ferry Building & Harry Bridges Plaza civic furniture & architectural landmarks
+/// on `ground_at` (the drawn hard-paving elevation). Returns empty when `--no-corridor-plaza-arch`.
+pub fn build_ferry_corridor(ground_at: &dyn Fn(f64, f64) -> f64) -> PlazaArchitecture {
+    let mut m = PlazaMeshes::new();
+    if !crate::features::corridor_plaza_arch() {
+        return m.freeze();
+    }
+
+    let sp = crate::ferry_building::spec();
+    let s = eo_data::groundscale::scale();
+    let sc = |p: [f64; 2]| [p[0] * s, p[1] * s];
+    let r = &sp.record;
+    let (nw, nb, sw) = (sc(r.north_west), sc(r.north_bay), sc(r.south_west));
+    let len = (sw[0] - nw[0]).hypot(sw[1] - nw[1]);
+    let u = [(sw[0] - nw[0]) / len, (sw[1] - nw[1]) / len];
+    let mut n = [-u[1], u[0]];
+    if (nw[0] - nb[0]) * n[0] + (nw[1] - nb[1]) * n[1] < 0.0 {
+        n = [-n[0], -n[1]];
+    }
+    let at_uv = |lu_s: f64, lv_s: f64| -> [f64; 2] {
+        let (lu, lv) = (lu_s * s, lv_s * s);
+        [nw[0] + u[0] * lu + n[0] * lv, nw[1] + u[1] * lu + n[1] * lv]
+    };
+    // Yaw whose local +X runs along `u` (NW -> SW) and +Z runs along `-n` (east toward Ferry Building).
+    let yaw_face_ferry = (-u[1]).atan2(u[0]);
+    let yaw_face_plaza = (u[1]).atan2(-u[0]);
+
+    // Surveyed Southbound Embarcadero centerline curve across Harry Bridges Plaza
+    // (`sf-city.json.gz` detailRoads: `(u, v_center)` in surveyed metres).
+    let sb_center_v = |qu: f64| -> f64 {
+        const CTRL: [(f64, f64); 5] = [
+            (25.8, 64.6),
+            (60.0, 72.3),
+            (98.3, 75.5),
+            (138.4, 72.2),
+            (180.8, 61.4),
+        ];
+        if qu <= CTRL[0].0 {
+            return CTRL[0].1;
+        }
+        for w in CTRL.windows(2) {
+            if qu <= w[1].0 {
+                let t = (qu - w[0].0) / (w[1].0 - w[0].0);
+                return w[0].1 + (w[1].1 - w[0].1) * t;
+            }
+        }
+        CTRL[CTRL.len() - 1].1
+    };
+
+    // 1. Twin Harry Bridges Plaza architectural light-beacon towers flanking the central axis
+    //    (07_Ferry_Building_San_Francisco_from_Hyatt_Regency_.jpg & 01_Ferry_Building_at_night.jpg),
+    //    centered cleanly on the open granite plaza (`v = 58.5 m`: 9.4 m clear of the south boarding
+    //    island `v <= 49.1`, and 9.3 m clear of the curved SB Embarcadero curb `v ~ 67.8`).
+    for bu in [68.0_f64, 131.2_f64] {
+        let p = at_uv(bu, 58.5);
+        emit_beacon_tower(&mut m, p[0], p[1], ground_at(p[0], p[1]), yaw_face_ferry);
+    }
+
+    // 2. Tubular steel pedestrian crosswalk guide rails flanking the central Ferry Building crosswalk
+    //    (`u = 100.4..101.2`): on Harry Bridges Plaza west of the F-Market tracks (`v = 50.2`) and on
+    //    the bayside promenade east of the cycleway (`v = 16.4`, clearing both Ribbon of Light `v = 13.3`
+    //    and the bayside cycleway `v = 18.4..23.3`).
+    for (u0, v0, u1, v1) in [
+        (85.0, 50.2, 93.0, 50.2),
+        (108.0, 50.2, 115.5, 50.2),
+        (87.0, 16.4, 93.2, 16.4),
+        (107.2, 16.4, 113.4, 16.4),
+    ] {
+        emit_crosswalk_guide_rail(&mut m, at_uv(u0, v0), at_uv(u1, v1), ground_at);
+    }
+
+    // 3. Iconic spherical pale granite bollards curving gracefully along Harry Bridges Plaza's
+    //    bow-shaped west edge (`2.2 m` inside the SB Embarcadero east curb, leaving the central
+    //    Market St crosswalk mouth `u = 93..114` wide open).
+    for bu in [48.0, 54.0, 60.0, 66.0, 72.0, 78.0, 84.0, 90.0, 117.0, 123.0, 129.0, 135.0, 141.0, 147.0, 153.0] {
+        let bv = sb_center_v(bu) - 7.2;
+        let p = at_uv(bu, bv);
+        emit_spherical_bollard(&mut m, p[0], p[1], ground_at(p[0], p[1]));
+    }
+
+    // 4. Port of San Francisco curved brushed-steel wayfinding pylons flanking the central entrance
+    //    forecourt and Harry Bridges Plaza promenade (Ferry_Building_July_2022_4.JPG).
+    for (pu, pv, yaw) in [
+        (74.8, 10.2, yaw_face_plaza),
+        (124.4, 10.2, yaw_face_plaza),
+        (83.5, 53.5, yaw_face_ferry),
+        (116.5, 53.5, yaw_face_ferry),
+    ] {
+        let p = at_uv(pu, pv);
+        emit_wayfinding_pylon(&mut m, p[0], p[1], ground_at(p[0], p[1]), yaw);
+    }
+
+    // 5. Classic Embarcadero cast-iron & warm slatted-wood promenade benches along Harry Bridges Plaza
+    //    north/south borders (clear of tracks, beacon towers, and curved west curb bollards) and the
+    //    Ferry Building north arcade promenade (03_Embarcadero...jpg & 01_Ferry_Building_at_night.jpg).
+    for (bu, bv, yaw) in [
+        (44.0, 56.2, yaw_face_ferry),
+        (50.5, 56.2, yaw_face_ferry),
+        (57.0, 56.2, yaw_face_ferry),
+        (142.0, 55.2, yaw_face_ferry),
+        (148.5, 55.2, yaw_face_ferry),
+        (155.0, 55.2, yaw_face_ferry),
+        // North wing Ferry Building promenade benches (south wing already holds the 10 outdoor café patios).
+        (18.0, 3.2, yaw_face_plaza),
+        (32.0, 3.2, yaw_face_plaza),
+        (46.0, 3.2, yaw_face_plaza),
+        (60.0, 3.2, yaw_face_plaza),
+    ] {
+        let p = at_uv(bu, bv);
+        emit_slatted_bench(&mut m, p[0], p[1], ground_at(p[0], p[1]), yaw);
+    }
+
+    // 6. Flush galvanized steel sidewalk utility access hatches beside the Ribbon of Light
+    //    (08_Farmers_Market_at_the_Ferry_Building_20220528_-_.jpg foreground).
+    for hu in [24.0, 52.0, 71.5, 130.5, 156.0, 182.0] {
+        let p = at_uv(hu, 10.7);
+        emit_utility_hatch(&mut m, p[0], p[1], ground_at(p[0], p[1]), yaw_face_ferry);
+    }
+
+    // 7. Architectural night uplight spots on the Ferry Building west entrance pavilion Corinthian
+    //    column pedestals & wing string courses (01_Ferry_Building_at_night.jpg: washes the paired
+    //    Corinthian columns, 3 giant arches & entablature cornice warmly at dusk/night).
+    let pav: Vec<[f64; 2]> = r
+        .pavilion
+        .iter()
+        .map(|p| {
+            let sp_p = sc(*p);
+            let d = [sp_p[0] - nw[0], sp_p[1] - nw[1]];
+            [(d[0] * u[0] + d[1] * u[1]) / s, (d[0] * n[0] + d[1] * n[1]) / s]
+        })
+        .collect();
+    let (pu0, pu1, pd) = (pav[0][0].min(pav[1][0]), pav[2][0].max(pav[3][0]), pav[1][1].max(pav[2][1]));
+    let mid_pav = 0.5 * (pu0 + pu1);
+    let pp = sp.inferred.pavilion_arch_pitch_m / s;
+    let uplight_col = crate::lights::unit_luminance(0xffe7c2);
+    for col_u in [mid_pav - 1.5 * pp, mid_pav - 0.5 * pp, mid_pav + 0.5 * pp, mid_pav + 1.5 * pp] {
+        let p_src = at_uv(col_u, pd + 0.95);
+        let p_aim = at_uv(col_u, pd + 0.10);
+        let g = ground_at(p_src[0], p_src[1]);
+        m.lights.push(crate::lights::light(
+            [p_src[0], g + 6.95, p_src[1]],
+            [p_aim[0], g + 17.6, p_aim[1]],
+            uplight_col,
+            780.0,
+            18.5,
+            52.0_f64.to_radians(),
+            0.55,
+        ));
+    }
+    for wing_u in [42.0_f64, 158.0_f64] {
+        let p_src = at_uv(wing_u, 1.45);
+        let p_aim = at_uv(wing_u, 0.05);
+        let g = ground_at(p_src[0], p_src[1]);
+        m.lights.push(crate::lights::light(
+            [p_src[0], g + 7.90, p_src[1]],
+            [p_aim[0], g + 15.6, p_aim[1]],
+            uplight_col,
+            540.0,
+            24.0,
+            68.0_f64.to_radians(),
+            0.60,
+        ));
+    }
+
+    m.freeze()
+}
+
+/// Pedestrian walkway polylines across the Ferry Building western forecourt promenade, open north
+/// and south arcade galleries, central pavilion entrance connectors, and bayfront Ferry Plaza pier
+/// walk — strictly clear of the pavilion footprint (`v = 0..8.93 m`), south-wing café patios
+/// (`u = 149..191, v = 1.25..3.8 m`), and streetcar tracks so pedestrians populate the entire
+/// 200 m waterfront corridor naturally.
+pub fn ferry_promenade_walk_paths() -> Vec<(String, Vec<[f64; 2]>)> {
+    if !crate::features::corridor_plaza_arch() {
+        return Vec::new();
+    }
+    let sp = crate::ferry_building::spec();
+    let s = eo_data::groundscale::scale();
+    let sc = |p: [f64; 2]| [p[0] * s, p[1] * s];
+    let r = &sp.record;
+    let (nw, nb, sw) = (sc(r.north_west), sc(r.north_bay), sc(r.south_west));
+    let len = (sw[0] - nw[0]).hypot(sw[1] - nw[1]);
+    let u = [(sw[0] - nw[0]) / len, (sw[1] - nw[1]) / len];
+    let mut n = [-u[1], u[0]];
+    if (nw[0] - nb[0]) * n[0] + (nw[1] - nb[1]) * n[1] < 0.0 {
+        n = [-n[0], -n[1]];
+    }
+    let at_uv = |lu_s: f64, lv_s: f64| -> [f64; 2] {
+        let (lu, lv) = (lu_s * s, lv_s * s);
+        [nw[0] + u[0] * lu + n[0] * lv, nw[1] + u[1] * lu + n[1] * lv]
+    };
+    let line = |u0: f64, v0: f64, u1: f64, v1: f64, step: f64| -> Vec<[f64; 2]> {
+        let dist = (u1 - u0).hypot(v1 - v0);
+        let n_seg = (dist / step).round().max(1.0) as usize;
+        (0..=n_seg)
+            .map(|i| {
+                let t = i as f64 / n_seg as f64;
+                at_uv(u0 + (u1 - u0) * t, v0 + (v1 - v0) * t)
+            })
+            .collect()
+    };
+
+    vec![
+        // 1. Main western Ferry Building forecourt promenade (Herb Caen Way / Ribbon of Light, clearing pavilion `pd=8.93 m`).
+        ("ferry-promenade-west-outer".into(), line(4.0, 11.4, 197.0, 11.4, 8.0)),
+        ("ferry-promenade-west-north".into(), line(6.0, 6.2, 74.0, 6.2, 8.0)),
+        ("ferry-promenade-west-south".into(), line(125.0, 6.2, 196.0, 6.2, 8.0)),
+        // 2. Open sandstone arcade galleries behind the 22 arches (north & south wings).
+        ("ferry-arcade-north".into(), line(6.0, -2.8, 72.0, -2.8, 7.0)),
+        ("ferry-arcade-south".into(), line(127.0, -2.8, 195.0, -2.8, 7.0)),
+        // 3. Archway cross-connectors linking the open arcade galleries to the forecourt promenade.
+        ("ferry-arcade-link-n1".into(), line(24.0, -2.8, 24.0, 11.4, 5.0)),
+        ("ferry-arcade-link-n2".into(), line(56.0, -2.8, 56.0, 11.4, 5.0)),
+        ("ferry-arcade-link-s1".into(), line(138.0, -2.8, 138.0, 11.4, 5.0)),
+        ("ferry-arcade-link-s2".into(), line(174.0, -2.8, 174.0, 11.4, 5.0)),
+        // 4. Bayfront Ferry Plaza waterfront promenade (open 10 m deck `v = -47.2..-57.1 m` behind
+        //    the Ferry Building, clear of the `-49.73 m` cantilevered mezzanine & `-57.1 m` quay rail).
+        ("ferry-bayfront-pier".into(), line(8.0, -53.2, 194.0, -53.2, 9.0)),
+        // 5. Harry Bridges Plaza pedestrian promenade spine (`v = 53.0 m`: clear of guide rails at
+        //    `v = 50.2`, beacon plinths at `v >= 55.05`, and benches at `v >= 55.2`).
+        ("harry-bridges-plaza-spine".into(), line(46.0, 53.0, 154.0, 53.0, 9.0)),
+        ("harry-bridges-plaza-cross".into(), line(101.2, 47.0, 101.2, 65.5, 6.0)),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn corridor_plaza_architecture_grounds_and_kills_cleanly() {
+        crate::features::set_corridor_plaza_arch(false);
+        let off = build_ferry_corridor(&|_, _| 2.5);
+        assert_eq!(off.triangles, 0);
+        assert!(off.lights.is_empty());
+
+        crate::features::set_corridor_plaza_arch(true);
+        let on = build_ferry_corridor(&|_, _| 2.5);
+        crate::features::set_corridor_plaza_arch(false);
+
+        assert!(on.triangles > 3_000 && on.triangles < 25_000, "unexpected plaza arch tris: {}", on.triangles);
+        assert_eq!(on.lights.len(), 10, "expected 10 Harry Bridges Plaza & Ferry pavilion architectural lights");
+        assert!(!on.granite.is_empty() && !on.steel.is_empty() && !on.wood.is_empty() && !on.metal.is_empty() && !on.glass.is_empty());
+        // Check vertical grounding: all vertices between y0 - 0.25 and y0 + 12.0 m.
+        for mesh in [&on.granite, &on.concrete, &on.steel, &on.wood, &on.metal, &on.glass] {
+            for v in mesh.positions.chunks_exact(3) {
+                let y = v[1] as f64;
+                assert!(y >= 2.5 - 0.25 && y <= 2.5 + 12.0, "plaza arch vertex out of vertical bounds: y={y}");
+            }
+        }
+        eprintln!(
+            "corridor-plaza-arch: total={} tris (granite={}, concrete={}, steel={}, wood={}, metal={}, glass={}), lights={}",
+            on.triangles,
+            on.granite.triangles(),
+            on.concrete.triangles(),
+            on.steel.triangles(),
+            on.wood.triangles(),
+            on.metal.triangles(),
+            on.glass.triangles(),
+            on.lights.len(),
+        );
+    }
+}

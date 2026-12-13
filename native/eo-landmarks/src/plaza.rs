@@ -313,7 +313,15 @@ pub fn plan_surveyed(k: &PlazaConsts, greens: &[Area], water: &[Area], building_
             continue;
         }
         let tagged = k.surface_style.get(&g.surface.to_lowercase()).and_then(|v| v.as_str()).map(|s| s.to_string());
-        let survey = surveyed.iter().find(|s| s.id == g.id);
+        // Harry Bridges Plaza (`osm-green-r13012670`, immediately east of `osm-green-w27146063` facing
+        // the Ferry Building) shares the exact granite slab grid measured from `Ferry_Building_1_2024-02-29.jpeg`
+        // when `--corridor-plaza-arch` is active (`--no-corridor-plaza-arch` restores the hash style).
+        let survey = surveyed.iter().find(|s| {
+            s.id == g.id
+                || (crate::features::corridor_plaza_arch()
+                    && s.id == "osm-green-w27146063"
+                    && g.id == "osm-green-r13012670")
+        });
         let style = match survey {
             Some(s) => s.style.clone(),
             None => tagged.unwrap_or_else(|| k.styles[(hash32(&format!("plaza-style:{}", g.id)) as usize) % k.styles.len()].clone()),

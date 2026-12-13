@@ -463,7 +463,9 @@ pub fn frontage_edges(city: &eo_data::City) -> Vec<eo_sim::native::FrontEdge> {
         let storeys = b.tags.levels.filter(|l| *l >= 1.0).unwrap_or(b.height as f64 / eo_kit::classify::STOREY_METRES).max(1.0) as f32;
         let am = b.tags.amenity.as_str();
         let night = NIGHT_USES.contains(&am);
-        let shops = !night && ((!am.is_empty() && !NOT_SHOPS.contains(&am)) || SHOP_BUILDINGS.contains(&b.tags.building.as_str()));
+        let terminal_shop = eo_landmarks::features::corridor_plaza_arch()
+            && matches!(b.tags.building.as_str(), "terminal" | "train_station" | "transportation");
+        let shops = !night && ((!am.is_empty() && !NOT_SHOPS.contains(&am)) || SHOP_BUILDINGS.contains(&b.tags.building.as_str()) || terminal_shop);
         for i in 0..n {
             let (p, q) = (b.ring[i], b.ring[(i + 1) % n]);
             out.push(eo_sim::native::FrontEdge { a: [p[0] as f64, p[1] as f64], b: [q[0] as f64, q[1] as f64], storeys, shops, night });
@@ -1863,6 +1865,23 @@ impl AgentRuntime {
                             let rings = plaza_rings(&paths.repo_root, sw);
                             let inset = source.dims.frontage_zone_m + 0.5 * source.dims.throughway_m;
                             walks.extend(plaza_paths(&rings, inset));
+                            // Reusable citywide rail boarding island walkways (`--transit-stops`) &
+                            // waterfront promenade / open arcade / pier walkways (`--corridor-plaza-arch`).
+                            if eo_landmarks::features::transit_stops() {
+                                if let Ok((_, all_p)) = eo_landmarks::transit_stops::platforms() {
+                                    let centre = eo_landmarks::ferry_building::spec().tower.centre_surveyed;
+                                    let (islands, _) = eo_landmarks::transit_stops::corridor_platforms(&all_p, centre, eo_landmarks::tram::CORRIDOR_M);
+                                    let tracks = eo_landmarks::tram::load_corridor_ways(&paths.repo_root, centre).unwrap_or_default();
+                                    for (id, pts) in eo_landmarks::transit_stops::platform_walk_paths(&islands, &tracks) {
+                                        walks.push(eo_sim::native::PathWay { id, highway: "pedestrian".into(), points: pts });
+                                    }
+                                }
+                            }
+                            if eo_landmarks::features::corridor_plaza_arch() {
+                                for (id, pts) in eo_landmarks::plaza_architecture::ferry_promenade_walk_paths() {
+                                    walks.push(eo_sim::native::PathWay { id, highway: "pedestrian".into(), points: pts });
+                                }
+                            }
                             *plazas_out.lock().unwrap() = Some(Arc::new(eo_agents::feed::Plazas::new(rings.into_iter().map(|(_, r)| r).collect())));
                             sections = drawn_sections(sw);
                             if people_crosswalks() {

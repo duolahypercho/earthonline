@@ -500,12 +500,15 @@ enum F {
     Floor,
     RibbonConcrete,
     RibbonGlass,
+    /// (`--ferry-architecture`) Warm cream-painted window sashes, diamond-lattice fanlight tracery,
+    /// roofline flagpoles, and the painted bayward letter faces of the rooftop `PORT OF SAN FRANCISCO` sign.
+    Sash,
 }
 
 /// key, kit finish (kit-material-specs.json), casts, footway, and a vertex-colour part's roughness and metalness.
 /// Every part carries either a shared 4K CC0 kit finish or an explicit `:surface` semantic tag suffix.
 type PartSpec = (&'static str, Option<&'static str>, bool, bool, f64, f64);
-const PARTS: [PartSpec; 15] = [
+const PARTS: [PartSpec; 16] = [
     ("stone", None, true, false, 0.0, 0.0),       // main body Colusa sandstone (limestone-ashlar), set below
     ("trim", Some("cast-stone-trim"), true, false, 0.0, 0.0),
     ("tower", None, true, false, 0.0, 0.0),       // smooth painted off-white clock tower, set below
@@ -529,6 +532,7 @@ const PARTS: [PartSpec; 15] = [
     // 0.30 m translucent green-slate glass-block pavers.
     ("ribbon-concrete:concrete", None, false, true, 0.9, 0.0),
     ("ribbon-glass:glass-block", None, false, false, 0.20, 0.0),
+    ("sash", Some("painted-white"), true, false, 0.0, 0.0),
 ];
 
 struct B {
@@ -542,6 +546,8 @@ struct B {
     dt: Option<Detail>,
     /// The third pass (None: the second pass's output, `--no-facade-relief`).
     rl: Option<Relief>,
+    /// Authentic Beaux-Arts architectural pass (`--ferry-architecture`).
+    arch_v2: bool,
 }
 
 impl B {
@@ -601,6 +607,9 @@ impl B {
             F::RibbonConcrete => [0.965, 0.980, 0.970],
             // Recessed central strip of translucent green-slate glass-block pavers (0.30 m modular tiles).
             F::RibbonGlass => [0.155, 0.205, 0.148],
+            // Warm off-white / pale cream painted window sashes & diamond-lattice fanlights
+            // matching Ferry_Building_1_2024-02-29.jpeg & 08_Farmers_Market...jpg.
+            F::Sash => [0.85, 0.83, 0.77],
             _ => [1.0; 3],
         }
     }
@@ -977,6 +986,10 @@ impl B {
 
     /// Mullions and transoms of a glazed or shop opening at the pane's depth `d`.
     fn mullions(&mut self, w: &Wall, o: &Op, d: f64, shop: bool) {
+        if self.arch_v2 && !shop && o.w >= 1.5 {
+            self.mullions_arch_v2(w, o, d, if o.w > 5.0 { 5 } else { 3 });
+            return;
+        }
         let proud = self.rl.as_ref().map(|r| r.frame_proud_m).unwrap_or(0.07);
         let fw = self.rl.as_ref().map(|r| r.frame_width_m).unwrap_or(0.1);
         let (bw, dd) = (0.08, [d, d + proud]);
@@ -1026,6 +1039,154 @@ impl B {
                 let col = self.tone(F::Frame);
                 self.mesh(F::Frame).beam_up(a, b, bw, 0.07, col, Some(up));
             }
+        }
+    }
+
+    /// (`--ferry-architecture`) Authentic pale-cream painted Beaux-Arts window frames:
+    /// `cols` vertical casement bays (3 for nave arches, 5 for giant pavilion arches), heavy
+    /// springline & casement transoms, curved outer & inner arch rings, and intersecting
+    /// +/-45-deg diagonal diamond-lattice fanlight tracery clipped to the semicircular head.
+    fn mullions_arch_v2(&mut self, w: &Wall, o: &Op, d: f64, cols: usize) {
+        let proud = self.rl.as_ref().map(|r| r.frame_proud_m).unwrap_or(0.11);
+        let fw = self.rl.as_ref().map(|r| r.frame_width_m).unwrap_or(0.13);
+        let dd = [d, d + proud];
+        let cols = cols.max(2);
+        // Perimeter jambs & sill rail in warm cream painted sash.
+        self.wbox(F::Sash, w, [o.l(), o.l() + fw], [o.sill, o.spring], dd, false, false, 1.0);
+        self.wbox(F::Sash, w, [o.rt() - fw, o.rt()], [o.sill, o.spring], dd, false, false, 1.0);
+        self.wbox(F::Sash, w, [o.l(), o.rt()], [o.sill, o.sill + fw], dd, false, true, 1.0);
+        // Vertical casement mullions (stopping cleanly at the springline transom!).
+        let mw = if cols >= 5 { 0.11 } else { 0.13 };
+        for k in 1..cols {
+            let x = o.l() + o.w * (k as f64 / cols as f64);
+            self.wbox(F::Sash, w, [x - mw * 0.5, x + mw * 0.5], [o.sill, o.spring], dd, false, false, 1.0);
+        }
+        // Heavy springline transom + upper casement transom bar (matching 08_Farmers_Market...jpg).
+        let spring_h = if o.w > 5.0 { 0.22 } else { 0.18 };
+        self.wbox(F::Sash, w, [o.l(), o.rt()], [o.spring - spring_h * 0.5, o.spring + spring_h * 0.5], [d, d + proud + 0.03], false, true, 1.0);
+        let h_rect = o.spring - o.sill;
+        if h_rect > 1.8 {
+            let trans_y = o.sill + h_rect * 0.64;
+            self.wbox(F::Sash, w, [o.l(), o.rt()], [trans_y - 0.045, trans_y + 0.045], [d, d + proud * 0.85], false, true, 1.0);
+            if h_rect > 3.5 {
+                let low_y = o.sill + h_rect * 0.30;
+                self.wbox(F::Sash, w, [o.l(), o.rt()], [low_y - 0.04, low_y + 0.04], [d, d + proud * 0.8], false, true, 1.0);
+            }
+        }
+        if o.arch {
+            self.fanlight_diamond_tracery(w, o, d, proud, fw, F::Sash);
+        }
+    }
+
+    /// (`--ferry-architecture`) Diagonal diamond-lattice fanlight tracery + concentric arch ring
+    /// clipped cleanly inside the semicircular arch `(o.s, o.spring, r = o.r())`, using lean 3-face
+    /// bars (front + 2 side cheeks, skipping hidden glass-side backs and end caps: 6 tris/bar).
+    fn fanlight_diamond_tracery(&mut self, w: &Wall, o: &Op, d: f64, proud: f64, fw: f64, mat: F) {
+        let col = self.tone(mat);
+        let front_n = self.wn(w, 1.0);
+        let r = o.r();
+        // Lean 3-face bar on wall `w` between 2D wall-plane coordinates `(s0, y0)` and `(s1, y1)`.
+        let emit_bar = |b: &mut B, s0: f64, y0: f64, s1: f64, y1: f64, width: f64, depth_p: f64| {
+            let (ds, dy) = (s1 - s0, y1 - y0);
+            let l = ds.hypot(dy);
+            if l < 1e-4 {
+                return;
+            }
+            let (ps, py) = (-dy / l * width * 0.5, ds / l * width * 0.5);
+            let d0 = d;
+            let d1 = d + depth_p;
+            let a0 = b.p(w, s0 - ps, y0 - py, d0);
+            let a1 = b.p(w, s0 + ps, y0 + py, d0);
+            let b0 = b.p(w, s1 - ps, y1 - py, d0);
+            let b1 = b.p(w, s1 + ps, y1 + py, d0);
+            let fa0 = b.p(w, s0 - ps, y0 - py, d1);
+            let fa1 = b.p(w, s0 + ps, y0 + py, d1);
+            let fb0 = b.p(w, s1 - ps, y1 - py, d1);
+            let fb1 = b.p(w, s1 + ps, y1 + py, d1);
+            let side_t = b.wt(w, ps);
+            let sn = [side_t[0], py, side_t[2]];
+            let m = b.mesh(mat);
+            quad(m, fa0, fb0, fb1, fa1, col, front_n);
+            quad(m, a1, b1, fb1, fa1, mul(col, 0.88), sn);
+            quad(m, a0, b0, fb0, fa0, mul(col, 0.88), [-sn[0], -sn[1], -sn[2]]);
+        };
+        let outer_segs = if r > 2.4 { 10usize } else { 8usize };
+        let inner_segs = if r > 2.4 { 8usize } else { 6usize };
+        for (ring_r, rw, rd, segs) in [(r - fw * 0.45, fw, proud, outer_segs), (r * 0.56, 0.065, proud * 0.72, inner_segs)] {
+            for i in 0..segs {
+                let th0 = PI - PI * i as f64 / segs as f64;
+                let th1 = PI - PI * (i + 1) as f64 / segs as f64;
+                emit_bar(
+                    self,
+                    o.s + ring_r * th0.cos(),
+                    o.spring + ring_r * th0.sin(),
+                    o.s + ring_r * th1.cos(),
+                    o.spring + ring_r * th1.sin(),
+                    rw,
+                    rd,
+                );
+            }
+        }
+        // Intersecting +45 deg and -45 deg diagonal lattice muntins clipped to y >= 0, x^2 + y^2 <= r_in^2.
+        let r_in = (r - fw * 0.5).max(0.2);
+        let pitch = if r > 2.4 { 0.68 } else { 0.86 };
+        let bar_w = if r > 2.4 { 0.055 } else { 0.048 };
+        let bar_d = proud * 0.65;
+        let max_k = ((r_in * 1.41421356) / pitch).floor() as i32;
+        for sign in [-1.0_f64, 1.0_f64] {
+            for k in -max_k..=max_k {
+                let c = (k as f64 + 0.5) * pitch * 1.41421356;
+                let disc = 2.0 * r_in * r_in - c * c;
+                if disc <= 1e-4 {
+                    continue;
+                }
+                let root = disc.sqrt();
+                let mut x0 = (-sign * c - root) * 0.5;
+                let mut x1 = (-sign * c + root) * 0.5;
+                if x0 > x1 {
+                    std::mem::swap(&mut x0, &mut x1);
+                }
+                let (mut y0, mut y1) = (sign * x0 + c, sign * x1 + c);
+                if y0 < 0.0 && y1 < 0.0 {
+                    continue;
+                }
+                if y0 < 0.0 {
+                    x0 = -sign * c;
+                    y0 = 0.0;
+                }
+                if y1 < 0.0 {
+                    x1 = -sign * c;
+                    y1 = 0.0;
+                }
+                if (x1 - x0).hypot(y1 - y0) < 0.25 {
+                    continue;
+                }
+                emit_bar(self, o.s + x0, o.spring + y0, o.s + x1, o.spring + y1, bar_w, bar_d);
+            }
+        }
+    }
+
+    /// (`--ferry-architecture`) Diagonal-cross cream muntin sash for the flanking pavilion triple windows.
+    fn triple_window_sash(&mut self, w: &Wall, o: &Op, d: f64) {
+        let proud = 0.10;
+        let fw = 0.09;
+        let dd = [d, d + proud];
+        self.wbox(F::Sash, w, [o.l(), o.l() + fw], [o.sill, o.spring], dd, false, false, 1.0);
+        self.wbox(F::Sash, w, [o.rt() - fw, o.rt()], [o.sill, o.spring], dd, false, false, 1.0);
+        self.wbox(F::Sash, w, [o.l(), o.rt()], [o.sill, o.sill + fw], dd, false, true, 1.0);
+        self.wbox(F::Sash, w, [o.l(), o.rt()], [o.spring - fw, o.spring], dd, false, true, 1.0);
+        let ym = (o.sill + o.spring) * 0.5;
+        self.wbox(F::Sash, w, [o.l(), o.rt()], [ym - 0.035, ym + 0.035], [d, d + proud * 0.8], false, true, 1.0);
+        let col = self.tone(F::Sash);
+        let up = self.wn(w, 1.0);
+        // Crisp diamond/X muntin lattice matching the flanking pavilion windows in Ferry_Building_1_2024-02-29.jpeg.
+        for (ya, yb) in [(o.sill + fw, ym), (ym, o.spring - fw)] {
+            let p00 = self.p(w, o.l() + fw, ya, d + 0.04);
+            let p11 = self.p(w, o.rt() - fw, yb, d + 0.04);
+            let p10 = self.p(w, o.rt() - fw, ya, d + 0.04);
+            let p01 = self.p(w, o.l() + fw, yb, d + 0.04);
+            self.mesh(F::Sash).beam_up(p00, p11, 0.038, 0.05, col, Some(up));
+            self.mesh(F::Sash).beam_up(p10, p01, 0.038, 0.05, col, Some(up));
         }
     }
 
@@ -1236,14 +1397,16 @@ impl B {
             self.wbox(k_trim, &w, [0.0, w.len], [y, y + 0.16], [-0.17, 0.17], true, false, 1.0);
             self.wbox(k_trim, &w, [0.0, w.len], [y + ht - 0.15, y + ht], [-0.19, 0.19], true, true, 1.0);
             let run = w.len - 2.0 * ped;
-            let n = (run / d.baluster_pitch_m).floor().max(1.0) as usize;
+            let pitch = if self.arch_v2 { d.baluster_pitch_m.max(0.42) } else { d.baluster_pitch_m };
+            let sides = if self.arch_v2 { 4 } else { 6 };
+            let n = (run / pitch).floor().max(1.0) as usize;
             for k in 0..n {
                 let s = ped + run * (k as f64 + 0.5) / n as f64;
                 let c = self.p(&w, s, 0.0, 0.0);
                 let (y0, y1) = (y + 0.16, y + ht - 0.15);
                 let prof = [[r * 0.7, y0], [r * 0.75, y0 + 0.06], [r, y0 + (y1 - y0) * 0.3], [r * 0.55, y0 + (y1 - y0) * 0.72], [r * 0.6, y1 - 0.05], [r * 0.75, y1]];
                 let prof: Vec<[f64; 2]> = prof.iter().map(|[a, yy]| [*a, base + yy]).collect();
-                self.mesh(k_trim).lathe(c[0], c[2], &prof, 6, col, None, None);
+                self.mesh(k_trim).lathe(c[0], c[2], &prof, sides, col, None, None);
             }
             // the pedestal at the wall's start corner (each corner once)
             self.wbox(k_trim, &w, [-ped / 2.0, ped / 2.0], [y, y + ht + 0.08], [-ped / 2.0, ped / 2.0], true, true, 1.0);
@@ -1386,6 +1549,7 @@ pub fn build_stitched(
     };
     let dt = crate::features::ferry_building_detail().then(|| sp.detail.clone());
     let rl = (dt.is_some() && crate::features::ferry_building_relief()).then(|| sp.relief.clone());
+    let arch_v2 = crate::features::ferry_architecture();
     let (stone, trim) = sp.stone.tints();
     let (tower, tower_trim) = sp.tower_finish.tints();
     let mut b = B {
@@ -1397,6 +1561,7 @@ pub fn build_stitched(
         tower_trim,
         dt: dt.clone(),
         rl: rl.clone(),
+        arch_v2,
     };
     // the upper windows' reveal (the second pass sets the glazing deeper)
     let upper_reveal = dt.as_ref().map(|d| d.upper_reveal_m).unwrap_or(inf.upper_reveal_m);
@@ -1427,8 +1592,29 @@ pub fn build_stitched(
         if i < 3 {
             counts[i] = centres.len();
         }
-        let arcade: Vec<Op> = centres.iter().map(|&c| Op { s: c, w: inf.arcade_arch_width_m, sill: 0.0, spring: inf.arcade_spring_m, arch: true }).collect();
-        let upper: Vec<Op> = centres.iter().map(|&c| Op { s: c, w: inf.upper_arch_width_m, sill: inf.upper_sill_m, spring: inf.upper_spring_m, arch: true }).collect();
+        let bay_mezz = b.arch_v2 && i == 2;
+        let arcade: Vec<Op> = centres
+            .iter()
+            .map(|&c| Op {
+                s: c,
+                w: inf.arcade_arch_width_m,
+                sill: 0.0,
+                spring: if bay_mezz { 4.95 } else { inf.arcade_spring_m },
+                arch: !bay_mezz,
+            })
+            .collect();
+        let upper: Vec<Op> = centres
+            .iter()
+            .map(|&c| {
+                if bay_mezz {
+                    // Bayward lunette arches sitting directly above the cantilevered glass mezzanine
+                    // (10_Ferry_Building_clock_tower_as_seen_from_the_Nort.jpg).
+                    Op { s: c, w: 5.2, sill: 9.0, spring: 9.6, arch: true }
+                } else {
+                    Op { s: c, w: inf.upper_arch_width_m, sill: inf.upper_sill_m, spring: inf.upper_spring_m, arch: true }
+                }
+            })
+            .collect();
         // the overlap at a corner: long boxes run past the wall's ends by their projection.
         let ext = |p: f64| [-p, w.len + p];
         let mut ops = arcade.clone();
@@ -1513,6 +1699,23 @@ pub fn build_stitched(
                 let q = [b.p(&w, g0, 0.02, 0.0), b.p(&w, g1, 0.02, 0.0), b.p(&w, g1, 0.02, back_d), b.p(&w, g0, 0.02, back_d)];
                 quad(b.mesh(F::Floor), q[0], q[1], q[2], q[3], col, [0.0, 1.0, 0.0]);
             }
+            // (`--ferry-architecture`) Vintage hanging enamel-dome arcade gallery pendant lamps
+            // suspended down the centerline of each open nave archway (08_Farmers_Market...jpg).
+            if b.arch_v2 {
+                let pend_d = -wall_t - gallery * 0.44;
+                let stem_c = b.tone(F::Frame);
+                let globe_c: Rgb = [0.95, 0.84, 0.62];
+                for o in &arcade {
+                    let top_p = b.p(&w, o.s, ceil, pend_d);
+                    let lamp_y = ceil - 1.50;
+                    // Slender 4-sided suspension stem + flared enamel shade + warm diffuser bowl (28 tris/lamp).
+                    b.wbox(F::Frame, &w, [o.s - 0.025, o.s + 0.025], [lamp_y + 0.14, ceil], [pend_d - 0.025, pend_d + 0.025], false, false, 0.90);
+                    let shade_prof = [[0.08, b.f.base + lamp_y + 0.22], [0.28, b.f.base + lamp_y + 0.05]];
+                    b.mesh(F::Frame).lathe(top_p[0], top_p[2], &shade_prof, 4, stem_c, None, None);
+                    let bulb_prof = [[0.14, b.f.base + lamp_y + 0.05], [0.0, b.f.base + lamp_y - 0.11]];
+                    b.mesh(F::Sash).lathe(top_p[0], top_p[2], &bulb_prof, 4, globe_c, None, None);
+                }
+            }
         }
     }
 
@@ -1527,71 +1730,261 @@ pub fn build_stitched(
         let w = pfront;
         let mid = w.len / 2.0;
         let pp = inf.pavilion_arch_pitch_m;
-        let mut centres: Vec<f64> = vec![mid - pp, mid, mid + pp];
-        let inner = pp + inf.pavilion_arch_width_m / 2.0 + 1.6;
-        let side = bays(0.0, mid - inner + 0.0, pitch, 2.4);
-        for c in &side {
-            centres.push(*c);
-            centres.push(w.len - c);
-        }
-        centres.sort_by(|a, b| a.total_cmp(b));
-        let main = |c: f64| (c - mid).abs() <= pp + 0.1;
-        let ground: Vec<Op> = centres.iter().map(|&c| Op { s: c, w: inf.pavilion_arch_width_m, sill: 0.0, spring: inf.pavilion_arch_spring_m, arch: true }).collect();
-        let upper: Vec<Op> = centres.iter().map(|&c| Op { s: c, w: inf.pavilion_upper_arch_width_m, sill: inf.pavilion_upper_sill_m, spring: inf.pavilion_upper_spring_m, arch: true }).collect();
-        let (pc0, pc1) = (inf.pavilion_cornice[0], inf.pavilion_cornice[1]);
-        let attic: Vec<Op> = centres.iter().map(|&c| Op { s: c, w: 1.6, sill: pc1 + 0.8, spring: pc1 + 2.3, arch: false }).collect();
-        let mut ops = ground.clone();
-        ops.extend(upper.iter().copied());
-        ops.extend(attic.iter().copied());
-        let scy = inf.pavilion_arch_spring_m + inf.pavilion_arch_width_m / 2.0 + 0.25;
-        b.panel_bands(F::Stone, &w, [0.0, w.len], [foot, ptop - 0.3], &[scy, pc1], 0.0, &ops, 1.0);
-        for o in &ground {
-            // the entrances: a vestibule with glazed doors at its back.
-            let d = if main(o.s) { wall_t + 2.4 } else { wall_t };
-            b.opening(&w, o, d, Back::Shop, 0.5, false, false);
-        }
-        for o in &upper {
-            b.opening(&w, o, upper_reveal, Back::Glass, 0.32, true, true);
-            b.sill_streaks(F::Stone, &w, o, o.sill - 0.16, 1.2, 0.0);
-        }
-        for o in &attic {
-            b.opening(&w, o, if b.dt.is_some() { 0.45 } else { 0.3 }, Back::Glass, 0.0, true, true);
-            b.surround(&w, o, 0.18, 0.1);
-        }
-        let mut spans = Vec::new();
-        let mut cur = 0.0;
-        for o in &ground {
-            spans.push([cur, o.l()]);
-            cur = o.rt();
-        }
-        spans.push([cur, w.len]);
-        b.plinth(&w, &spans, foot, (inf.plinth_m, 0.14));
-        b.rustication(&w, &spans, inf.pavilion_arch_spring_m);
-        // string course over the entrances, the entablature, cornice, attic cornice, parapet
-        b.wbox(F::Trim, &w, [-0.3, w.len + 0.3], [scy, scy + 0.5], [0.0, 0.3], false, true, 1.0);
-        b.wbox(F::Trim, &w, [-0.45, w.len + 0.45], [pc0, pc0 + 0.35], [0.0, 0.45], false, true, 1.0);
-        b.wbox(F::Trim, &w, [-1.0, w.len + 1.0], [pc0 + 0.35, pc1], [0.0, 1.0], false, true, 1.0);
-        b.modillions(&w, [0.4, w.len - 0.4], pc0 + 0.35, 0.45, 1.0);
-        b.crown(&w, [-1.06, w.len + 1.06], pc1, 1.0);
-        let heads = upper.iter().map(|o| o.top()).fold(scy + 0.5, f64::max);
-        b.under_cornice(&w, [0.0, w.len], pc0, heads + 0.05);
-        b.wbox(F::Trim, &w, [-0.5, w.len + 0.5], [ptop - 0.6, ptop - 0.3], [0.0, 0.5], false, true, 1.0);
-        b.wbox(F::Stone, &w, [0.0, w.len], [ptop - 0.3, ptop], [-0.5, 0.0], true, false, 1.0);
-        // the paired Corinthian columns either side of the main bays, on their pedestals
-        let cd = inf.column_diameter_m;
-        let col_tone = b.tone(F::Trim);
-        let mut posts: Vec<f64> = vec![mid - 1.5 * pp, mid - 0.5 * pp, mid + 0.5 * pp, mid + 1.5 * pp];
-        posts.retain(|p| *p > 1.0 && *p < w.len - 1.0);
-        let y0 = scy + 0.5;
-        for p in posts {
-            for off in [-0.62, 0.62] {
-                let cs = p + off;
-                b.wbox(F::Trim, &w, [cs - cd * 0.7, cs + cd * 0.7], [y0, y0 + 0.9], [0.0, cd * 1.05], false, false, 1.0);
-                let c = b.p(&w, cs, 0.0, cd * 0.45);
-                let base = b.f.base;
-                let prof = [[cd * 0.62, y0 + 0.9], [cd * 0.56, y0 + 1.15], [cd * 0.5, y0 + 1.25], [cd * 0.5, pc0 - 1.0], [cd * 0.45, pc0 - 0.9], [cd * 0.6, pc0 - 0.45], [cd * 0.72, pc0 - 0.2], [cd * 0.72, pc0]];
-                let prof: Vec<[f64; 2]> = prof.iter().map(|[rr, y]| [*rr, base + y]).collect();
-                b.mesh(F::Trim).lathe(c[0], c[2], &prof, 12, col_tone, None, None);
+        if b.arch_v2 {
+            // (`--ferry-architecture`, Ferry_Building_1_2024-02-29.jpeg & 07_Ferry_Building...jpg):
+            // 3 monumental central bays (tall rectangular recessed portals under giant semicircular
+            // diamond-lattice arched windows between 4 pairs of Corinthian columns), 2 flanking bays
+            // (arched ground portal with diamond-lattice fanlight + triple grouped upper windows),
+            // and a solid stepped classical parapet with roofline flagpoles (zero attic windows).
+            let main_c = [mid - pp, mid, mid + pp];
+            let outer_offset = (w.len - (mid + 1.5 * pp + 1.1)).max(4.8) * 0.5;
+            let side_c = [outer_offset.min(mid - 1.5 * pp - 2.9), (w.len - outer_offset).max(mid + 1.5 * pp + 2.9)];
+            let (pc0, pc1) = (inf.pavilion_cornice[0], inf.pavilion_cornice[1]);
+            let scy = 6.20;
+            let ground_main: Vec<Op> = main_c
+                .iter()
+                .map(|&c| Op { s: c, w: inf.pavilion_arch_width_m, sill: 0.0, spring: 5.15, arch: false })
+                .collect();
+            let ground_side: Vec<Op> = side_c
+                .iter()
+                .map(|&c| Op { s: c, w: 4.2, sill: 0.0, spring: 4.10, arch: true })
+                .collect();
+            let upper_main: Vec<Op> = main_c
+                .iter()
+                .map(|&c| Op { s: c, w: 5.5, sill: 8.0, spring: 12.85, arch: true })
+                .collect();
+            let mut upper_side: Vec<Op> = Vec::with_capacity(6);
+            for &scx in &side_c {
+                for off in [-1.42, 0.0, 1.42] {
+                    upper_side.push(Op { s: scx + off, w: 1.04, sill: 11.2, spring: 14.0, arch: false });
+                }
+            }
+            let mut ops = Vec::with_capacity(ground_main.len() + ground_side.len() + upper_main.len() + upper_side.len());
+            ops.extend_from_slice(&ground_main);
+            ops.extend_from_slice(&ground_side);
+            ops.extend_from_slice(&upper_main);
+            ops.extend_from_slice(&upper_side);
+            b.panel_bands(F::Stone, &w, [0.0, w.len], [foot, pc1], &[scy], 0.0, &ops, 1.0);
+            for o in &ground_main {
+                b.opening(&w, o, wall_t + 2.8, Back::Shop, 0.0, false, false);
+                // Recessed stone portal architrave lintel & cornice beam over each central entrance.
+                b.wbox(F::Trim, &w, [o.l() - 0.25, o.rt() + 0.25], [o.spring, o.spring + 0.38], [0.0, 0.22], false, true, 1.0);
+            }
+            for o in &ground_side {
+                b.opening(&w, o, wall_t + 0.8, Back::Shop, 0.42, false, false);
+                b.fanlight_diamond_tracery(&w, o, -(wall_t + 0.8), 0.10, 0.12, F::Sash);
+            }
+            for o in &upper_main {
+                b.opening(&w, o, upper_reveal.max(0.75), Back::Glass, 0.42, true, true);
+                b.sill_streaks(F::Stone, &w, o, o.sill - 0.16, 1.1, 0.0);
+                // Molded stone balustrade/spandrel apron under each giant pavilion arch.
+                b.wbox(F::Trim, &w, [o.l() - 0.15, o.rt() + 0.15], [scy + 0.55, o.sill - 0.16], [0.0, 0.14], false, true, 0.96);
+            }
+            for &scx in &side_c {
+                // Continuous projecting stone sill ledge tying the 3 grouped flanking windows together.
+                b.wbox(F::Trim, &w, [scx - 2.15, scx + 2.15], [10.96, 11.20], [0.0, 0.22], false, true, 1.0);
+            }
+            for o in &upper_side {
+                let at = b.mark(F::Stone);
+                b.reveal(F::Stone, &w, o, 0.0, -upper_reveal, true, 0.78);
+                if let Some(deep) = b.rl.as_ref().map(|r| r.reveal_deep_tone) {
+                    let rref = b.wref(&w);
+                    b.shade_from(F::Stone, at, &move |p| 1.0 - (1.0 - deep) * smooth(-rref.d(p) / upper_reveal));
+                }
+                b.pane(F::Glass, &w, o, -upper_reveal, 1.0);
+                b.triple_window_sash(&w, o, -upper_reveal);
+                b.surround(&w, o, 0.16, 0.10);
+                b.sill_streaks(F::Stone, &w, o, 10.96, 1.2, 0.0);
+            }
+            // Ground-floor plinth & banded rustication across all piers between the 5 portals.
+            let mut ground_all: Vec<Op> = ground_main.iter().chain(ground_side.iter()).copied().collect();
+            ground_all.sort_by(|a, b| a.s.total_cmp(&b.s));
+            let mut spans = Vec::new();
+            let mut cur = 0.0;
+            for o in &ground_all {
+                spans.push([cur, o.l()]);
+                cur = o.rt();
+            }
+            spans.push([cur, w.len]);
+            b.plinth(&w, &spans, foot, (inf.plinth_m, 0.14));
+            b.rustication(&w, &spans, 5.15);
+            // Continuous string course over the ground storey, pavilion entablature & modillion cornice.
+            b.wbox(F::Trim, &w, [-0.32, w.len + 0.32], [scy, scy + 0.55], [0.0, 0.34], false, true, 1.0);
+            b.wbox(F::Trim, &w, [-0.45, w.len + 0.45], [pc0, pc0 + 0.35], [0.0, 0.48], false, true, 1.0);
+            b.wbox(F::Trim, &w, [-1.05, w.len + 1.05], [pc0 + 0.35, pc1], [0.0, 1.05], false, true, 1.0);
+            b.modillions(&w, [0.4, w.len - 0.4], pc0 + 0.35, 0.48, 1.05);
+            b.crown(&w, [-1.10, w.len + 1.10], pc1, 1.05);
+            b.under_cornice(&w, [0.0, w.len], pc0, 15.65);
+            // Solid stepped classical parapet (taller over the 3 central bays, stepped down over flanks; no attic windows).
+            let c_lo = mid - 1.5 * pp - 1.35;
+            let c_hi = mid + 1.5 * pp + 1.35;
+            let side_top = ptop - 0.65;
+            for (s0, s1, htop) in [(0.0, c_lo, side_top), (c_lo, c_hi, ptop), (c_hi, w.len, side_top)] {
+                b.wbox(F::Stone, &w, [s0, s1], [pc1, htop - 0.32], [-0.55, 0.0], true, false, 1.0);
+                // Recessed architectural frieze tablet molding along the parapet face.
+                if s1 - s0 > 3.0 {
+                    b.wbox(F::Trim, &w, [s0 + 0.55, s1 - 0.55], [pc1 + 0.55, htop - 0.85], [0.0, 0.14], false, true, 0.97);
+                }
+                b.wbox(F::Trim, &w, [s0 - 0.12, s1 + 0.12], [htop - 0.32, htop], [-0.62, 0.24], true, true, 1.0);
+            }
+            // 4 pairs of giant Corinthian columns framing the 3 central arches, standing on tall stone pedestals.
+            let cd = inf.column_diameter_m;
+            let col_tone = b.tone(F::Trim);
+            let posts = [mid - 1.5 * pp, mid - 0.5 * pp, mid + 0.5 * pp, mid + 1.5 * pp];
+            let y0 = scy + 0.55;
+            for p in posts {
+                if p <= 1.0 || p >= w.len - 1.0 {
+                    continue;
+                }
+                // Shared projecting pier pedestal base tying each Corinthian column pair together.
+                b.wbox(F::Trim, &w, [p - 1.25, p + 1.25], [y0, y0 + 1.15], [0.0, cd * 1.12], false, true, 1.0);
+                // Stepped entablature resault / block projecting over each column pair.
+                b.wbox(F::Trim, &w, [p - 1.30, p + 1.30], [pc0, pc1], [0.0, 1.25], false, true, 1.0);
+                for off in [-0.62, 0.62] {
+                    let cs = p + off;
+                    let c = b.p(&w, cs, 0.0, cd * 0.52);
+                    let base = b.f.base;
+                    let prof = [
+                        [cd * 0.64, y0 + 1.15],
+                        [cd * 0.58, y0 + 1.42],
+                        [cd * 0.50, y0 + 1.55],
+                        [cd * 0.46, pc0 - 1.15],
+                        [cd * 0.44, pc0 - 1.00],
+                        [cd * 0.62, pc0 - 0.50],
+                        [cd * 0.74, pc0 - 0.18],
+                        [cd * 0.74, pc0],
+                    ];
+                    let prof: Vec<[f64; 2]> = prof.iter().map(|[rr, y]| [*rr, base + y]).collect();
+                    b.mesh(F::Trim).lathe(c[0], c[2], &prof, 10, col_tone, None, None);
+                }
+            }
+            // 5 tapered white roofline flagpoles along the pavilion parapet (Ferry_Building_1_2024-02-29.jpeg)
+            // + 6 along the north and south nave parapets (07_Ferry_Building...jpg), with billowing civic flags.
+            let sash_col = b.tone(F::Sash);
+            let base = b.f.base;
+            let emit_flag = |b: &mut B, fu: f64, fv: f64, y_top: f64, flen: f64, fh: f64, col_top: Rgb, col_bot: Rgb| {
+                // Breeze blowing gently south-southeast along the waterfront (+u, slight -v).
+                let segs = 3usize;
+                for i in 0..segs {
+                    let t0 = i as f64 / segs as f64;
+                    let t1 = (i + 1) as f64 / segs as f64;
+                    let w0 = (t0 * PI * 1.4).sin() * 0.18;
+                    let w1 = (t1 * PI * 1.4).sin() * 0.18;
+                    let u0 = fu + 0.06 + flen * t0;
+                    let u1 = fu + 0.06 + flen * t1;
+                    let v0 = fv - flen * 0.18 * t0 + w0;
+                    let v1 = fv - flen * 0.18 * t1 + w1;
+                    let ym = y_top - fh * 0.5;
+                    let yb = y_top - fh;
+                    for (ya, yc, c) in [(ym, y_top, col_top), (yb, ym, col_bot)] {
+                        let a = b.f.at(u0, v0, ya);
+                        let bb = b.f.at(u1, v1, ya);
+                        let cc = b.f.at(u1, v1, yc);
+                        let dd = b.f.at(u0, v0, yc);
+                        let nw_f = b.f.dir(0.0, 1.0, 0.0);
+                        let sw_f = b.f.dir(0.0, -1.0, 0.0);
+                        quad(b.mesh(F::Sash), a, bb, cc, dd, c, nw_f);
+                        quad(b.mesh(F::Sash), dd, cc, bb, a, c, sw_f);
+                    }
+                }
+            };
+            let flag_specs: [(f64, f64, f64, f64, Option<(Rgb, Rgb)>); 11] = [
+                (pu0 + 2.8, pd - 0.35, side_top, 6.2, Some(([0.06, 0.11, 0.28], [0.06, 0.11, 0.28]))),   // navy civic banner
+                (pu0 + 11.2, pd - 0.35, ptop, 6.8, Some(([0.88, 0.86, 0.80], [0.58, 0.08, 0.08]))),      // California Bear Flag
+                ((pu0 + pu1) * 0.5, pd - 0.35, ptop, 7.2, Some(([0.86, 0.72, 0.18], [0.88, 0.86, 0.80]))), // SF City Flag
+                (pu1 - 11.2, pd - 0.35, ptop, 6.8, Some(([0.86, 0.86, 0.84], [0.78, 0.80, 0.82]))),      // Port of SF white flag
+                (pu1 - 2.8, pd - 0.35, side_top, 6.2, Some(([0.06, 0.11, 0.28], [0.06, 0.11, 0.28]))),   // navy civic banner
+                (18.0, -0.35, top, 5.8, Some(([0.52, 0.12, 0.12], [0.82, 0.78, 0.72]))),
+                (42.0, -0.35, top, 5.8, None),
+                (pu0 - 10.0, -0.35, top, 5.8, Some(([0.14, 0.22, 0.44], [0.82, 0.82, 0.78]))),
+                (pu1 + 10.0, -0.35, top, 5.8, Some(([0.78, 0.62, 0.16], [0.86, 0.84, 0.78]))),
+                (length - 42.0, -0.35, top, 5.8, None),
+                (length - 18.0, -0.35, top, 5.8, Some(([0.14, 0.22, 0.44], [0.82, 0.82, 0.78]))),
+            ];
+            for (fp_u, fp_v, y_foot, pole_h, flag_cols) in flag_specs {
+                let p = b.f.at(fp_u, fp_v, 0.0);
+                let prof = [
+                    [0.095, base + y_foot],
+                    [0.068, base + y_foot + pole_h * 0.5],
+                    [0.042, base + y_foot + pole_h],
+                    [0.105, base + y_foot + pole_h + 0.14],
+                    [0.0, base + y_foot + pole_h + 0.26],
+                ];
+                b.mesh(F::Sash).lathe(p[0], p[2], &prof, 6, sash_col, None, None);
+                if let Some((ct, cb)) = flag_cols {
+                    emit_flag(&mut b, fp_u, fp_v, y_foot + pole_h - 0.15, 2.35, 1.45, ct, cb);
+                }
+            }
+            // Iconic American flag atop the 83.1 m Ferry Building clock tower flagstaff.
+            let tc_flag = b.f.local(sc(sp.tower.centre_surveyed));
+            emit_flag(&mut b, tc_flag[0], tc_flag[1], sp.tower.flagstaff_top_m - 0.45, 3.2, 1.95, [0.06, 0.10, 0.28], [0.60, 0.09, 0.09]);
+        } else {
+            let mut centres: Vec<f64> = vec![mid - pp, mid, mid + pp];
+            let inner = pp + inf.pavilion_arch_width_m / 2.0 + 1.6;
+            let side = bays(0.0, mid - inner + 0.0, pitch, 2.4);
+            for c in &side {
+                centres.push(*c);
+                centres.push(w.len - c);
+            }
+            centres.sort_by(|a, b| a.total_cmp(b));
+            let main = |c: f64| (c - mid).abs() <= pp + 0.1;
+            let ground: Vec<Op> = centres.iter().map(|&c| Op { s: c, w: inf.pavilion_arch_width_m, sill: 0.0, spring: inf.pavilion_arch_spring_m, arch: true }).collect();
+            let upper: Vec<Op> = centres.iter().map(|&c| Op { s: c, w: inf.pavilion_upper_arch_width_m, sill: inf.pavilion_upper_sill_m, spring: inf.pavilion_upper_spring_m, arch: true }).collect();
+            let (pc0, pc1) = (inf.pavilion_cornice[0], inf.pavilion_cornice[1]);
+            let attic: Vec<Op> = centres.iter().map(|&c| Op { s: c, w: 1.6, sill: pc1 + 0.8, spring: pc1 + 2.3, arch: false }).collect();
+            let mut ops = ground.clone();
+            ops.extend(upper.iter().copied());
+            ops.extend(attic.iter().copied());
+            let scy = inf.pavilion_arch_spring_m + inf.pavilion_arch_width_m / 2.0 + 0.25;
+            b.panel_bands(F::Stone, &w, [0.0, w.len], [foot, ptop - 0.3], &[scy, pc1], 0.0, &ops, 1.0);
+            for o in &ground {
+                // the entrances: a vestibule with glazed doors at its back.
+                let d = if main(o.s) { wall_t + 2.4 } else { wall_t };
+                b.opening(&w, o, d, Back::Shop, 0.5, false, false);
+            }
+            for o in &upper {
+                b.opening(&w, o, upper_reveal, Back::Glass, 0.32, true, true);
+                b.sill_streaks(F::Stone, &w, o, o.sill - 0.16, 1.2, 0.0);
+            }
+            for o in &attic {
+                b.opening(&w, o, if b.dt.is_some() { 0.45 } else { 0.3 }, Back::Glass, 0.0, true, true);
+                b.surround(&w, o, 0.18, 0.1);
+            }
+            let mut spans = Vec::new();
+            let mut cur = 0.0;
+            for o in &ground {
+                spans.push([cur, o.l()]);
+                cur = o.rt();
+            }
+            spans.push([cur, w.len]);
+            b.plinth(&w, &spans, foot, (inf.plinth_m, 0.14));
+            b.rustication(&w, &spans, inf.pavilion_arch_spring_m);
+            // string course over the entrances, the entablature, cornice, attic cornice, parapet
+            b.wbox(F::Trim, &w, [-0.3, w.len + 0.3], [scy, scy + 0.5], [0.0, 0.3], false, true, 1.0);
+            b.wbox(F::Trim, &w, [-0.45, w.len + 0.45], [pc0, pc0 + 0.35], [0.0, 0.45], false, true, 1.0);
+            b.wbox(F::Trim, &w, [-1.0, w.len + 1.0], [pc0 + 0.35, pc1], [0.0, 1.0], false, true, 1.0);
+            b.modillions(&w, [0.4, w.len - 0.4], pc0 + 0.35, 0.45, 1.0);
+            b.crown(&w, [-1.06, w.len + 1.06], pc1, 1.0);
+            let heads = upper.iter().map(|o| o.top()).fold(scy + 0.5, f64::max);
+            b.under_cornice(&w, [0.0, w.len], pc0, heads + 0.05);
+            b.wbox(F::Trim, &w, [-0.5, w.len + 0.5], [ptop - 0.6, ptop - 0.3], [0.0, 0.5], false, true, 1.0);
+            b.wbox(F::Stone, &w, [0.0, w.len], [ptop - 0.3, ptop], [-0.5, 0.0], true, false, 1.0);
+            // the paired Corinthian columns either side of the main bays, on their pedestals
+            let cd = inf.column_diameter_m;
+            let col_tone = b.tone(F::Trim);
+            let mut posts: Vec<f64> = vec![mid - 1.5 * pp, mid - 0.5 * pp, mid + 0.5 * pp, mid + 1.5 * pp];
+            posts.retain(|p| *p > 1.0 && *p < w.len - 1.0);
+            let y0 = scy + 0.5;
+            for p in posts {
+                for off in [-0.62, 0.62] {
+                    let cs = p + off;
+                    b.wbox(F::Trim, &w, [cs - cd * 0.7, cs + cd * 0.7], [y0, y0 + 0.9], [0.0, cd * 1.05], false, false, 1.0);
+                    let c = b.p(&w, cs, 0.0, cd * 0.45);
+                    let base = b.f.base;
+                    let prof = [[cd * 0.62, y0 + 0.9], [cd * 0.56, y0 + 1.15], [cd * 0.5, y0 + 1.25], [cd * 0.5, pc0 - 1.0], [cd * 0.45, pc0 - 0.9], [cd * 0.6, pc0 - 0.45], [cd * 0.72, pc0 - 0.2], [cd * 0.72, pc0]];
+                    let prof: Vec<[f64; 2]> = prof.iter().map(|[rr, y]| [*rr, base + y]).collect();
+                    b.mesh(F::Trim).lathe(c[0], c[2], &prof, 12, col_tone, None, None);
+                }
             }
         }
     }
@@ -1600,28 +1993,49 @@ pub fn build_stitched(
         let front_at_end = w.t[1] > 0.0;
         let mid = if front_at_end { w.len - pd / 2.0 } else { pd / 2.0 };
         let ext = |p: f64| if front_at_end { [0.0, w.len + p] } else { [-p, w.len] };
-        let ground_op = Op { s: mid, w: inf.arcade_arch_width_m * 0.8, sill: 0.0, spring: inf.pavilion_arch_spring_m, arch: true };
+        let ground_op = Op { s: mid, w: inf.arcade_arch_width_m * 0.8, sill: 0.0, spring: if b.arch_v2 { 4.10 } else { inf.pavilion_arch_spring_m }, arch: true };
         // Three side-by-side rectangular multi-pane windows above the pavilion side entrance arch (matching real SF return elevation).
-        let mezz_ops = [-1.72, 0.0, 1.72].map(|off| Op { s: mid + off, w: 1.25, sill: 10.6, spring: 13.3, arch: false });
+        let (msill, mspring) = if b.arch_v2 { (11.2, 14.0) } else { (10.6, 13.3) };
+        let mezz_ops = [-1.52, 0.0, 1.52].map(|off| Op { s: mid + off, w: 1.12, sill: msill, spring: mspring, arch: false });
         let mut ops = vec![ground_op];
         ops.extend(mezz_ops);
-        let scy = inf.pavilion_arch_spring_m + inf.pavilion_arch_width_m / 2.0 + 0.25;
-        b.panel_bands(F::Stone, &w, [0.0, w.len], [foot, ptop - 0.3], &[scy], 0.0, &ops, 1.0);
+        let scy = if b.arch_v2 { 6.20 } else { inf.pavilion_arch_spring_m + inf.pavilion_arch_width_m / 2.0 + 0.25 };
+        let side_ptop = if b.arch_v2 { ptop - 0.65 } else { ptop };
+        b.panel_bands(F::Stone, &w, [0.0, w.len], [foot, side_ptop - 0.3], &[scy], 0.0, &ops, 1.0);
         b.opening(&w, &ground_op, wall_t + 0.6, Back::Shop, 0.42, false, false);
+        if b.arch_v2 {
+            b.fanlight_diamond_tracery(&w, &ground_op, -(wall_t + 0.6), 0.10, 0.12, F::Sash);
+            b.wbox(F::Trim, &w, [mid - 2.25, mid + 2.25], [msill - 0.24, msill], [0.0, 0.22], false, true, 1.0);
+        }
         for o in &mezz_ops {
-            b.opening(&w, o, upper_reveal, Back::Glass, 0.0, true, true);
+            if b.arch_v2 {
+                let at = b.mark(F::Stone);
+                b.reveal(F::Stone, &w, o, 0.0, -upper_reveal, true, 0.78);
+                if let Some(deep) = b.rl.as_ref().map(|r| r.reveal_deep_tone) {
+                    let rref = b.wref(&w);
+                    b.shade_from(F::Stone, at, &move |p| 1.0 - (1.0 - deep) * smooth(-rref.d(p) / upper_reveal));
+                }
+                b.pane(F::Glass, &w, o, -upper_reveal, 1.0);
+                b.triple_window_sash(&w, o, -upper_reveal);
+            } else {
+                b.opening(&w, o, upper_reveal, Back::Glass, 0.0, true, true);
+            }
             b.surround(&w, o, 0.16, 0.09);
             b.sill_streaks(F::Stone, &w, o, o.sill - 0.16, 0.9, 0.0);
         }
         let (pc0, pc1) = (inf.pavilion_cornice[0], inf.pavilion_cornice[1]);
-        b.wbox(F::Trim, &w, ext(0.3), [scy, scy + 0.5], [0.0, 0.3], false, true, 1.0);
-        b.wbox(F::Trim, &w, ext(0.45), [pc0, pc0 + 0.35], [0.0, 0.45], false, true, 1.0);
-        b.wbox(F::Trim, &w, ext(1.0), [pc0 + 0.35, pc1], [0.0, 1.0], false, true, 1.0);
-        b.modillions(&w, [0.4, w.len - 0.4], pc0 + 0.35, 0.45, 1.0);
-        b.crown(&w, ext(1.06), pc1, 1.0);
-        b.under_cornice(&w, [0.0, w.len], pc0, 13.5);
-        b.wbox(F::Trim, &w, ext(0.5), [ptop - 0.6, ptop - 0.3], [0.0, 0.5], false, true, 1.0);
-        b.wbox(F::Stone, &w, [0.0, w.len], [ptop - 0.3, ptop], [-0.5, 0.0], true, false, 1.0);
+        b.wbox(F::Trim, &w, ext(0.32), [scy, scy + if b.arch_v2 { 0.55 } else { 0.50 }], [0.0, if b.arch_v2 { 0.34 } else { 0.30 }], false, true, 1.0);
+        b.wbox(F::Trim, &w, ext(0.45), [pc0, pc0 + 0.35], [0.0, if b.arch_v2 { 0.48 } else { 0.45 }], false, true, 1.0);
+        b.wbox(F::Trim, &w, ext(if b.arch_v2 { 1.05 } else { 1.0 }), [pc0 + 0.35, pc1], [0.0, if b.arch_v2 { 1.05 } else { 1.0 }], false, true, 1.0);
+        b.modillions(&w, [0.4, w.len - 0.4], pc0 + 0.35, 0.45, if b.arch_v2 { 1.05 } else { 1.0 });
+        b.crown(&w, ext(if b.arch_v2 { 1.10 } else { 1.06 }), pc1, if b.arch_v2 { 1.05 } else { 1.0 });
+        b.under_cornice(&w, [0.0, w.len], pc0, mspring + 0.2);
+        if b.arch_v2 {
+            b.wbox(F::Trim, &w, ext(0.24), [side_ptop - 0.32, side_ptop], [-0.62, 0.24], true, true, 1.0);
+        } else {
+            b.wbox(F::Trim, &w, ext(0.5), [side_ptop - 0.6, side_ptop - 0.3], [0.0, 0.5], false, true, 1.0);
+            b.wbox(F::Stone, &w, [0.0, w.len], [side_ptop - 0.3, side_ptop], [-0.5, 0.0], true, false, 1.0);
+        }
         let spans = [[0.0, ground_op.l()], [ground_op.rt(), w.len]];
         b.plinth(&w, &spans, foot, (inf.plinth_m, 0.14));
         b.rustication(&w, &spans, inf.pavilion_arch_spring_m);
@@ -1700,6 +2114,131 @@ pub fn build_stitched(
         }
         let (p0, p1) = (f.at(inset, vc, ridge + 0.08), f.at(length - inset, vc, ridge + 0.08));
         b.mesh(F::Frame).beam_up(p0, p1, 0.5, 0.25, col, None);
+    }
+
+    // ---- (`--ferry-architecture`) bayward cantilevered steel-and-glass mezzanine & rooftop PORT OF SAN FRANCISCO sign ----
+    if b.arch_v2 {
+        // 1. Bayward cantilevered steel-and-glass mezzanine overhang (10_Ferry_Building_clock_tower...jpg):
+        //    continuous steel fascia beams, diagonal pier brackets, and ribbon glazing spanning the bay elevation,
+        //    topping out at `y = 8.55 m` cleanly below the bayward lunette arch sills (`9.0 m`).
+        let proj = 2.55;
+        let (y_bot, y_sill, y_head, y_top) = (5.05, 5.45, 8.15, 8.55);
+        let (s0, s1) = (2.0, bay.len - 2.0);
+        b.wbox(F::Frame, &bay, [s0, s1], [y_bot, y_sill], [0.0, proj], false, true, 0.92);
+        b.wbox(F::Frame, &bay, [s0, s1], [y_head, y_top], [0.0, proj + 0.14], false, true, 0.96);
+        b.wbox(F::Frame, &bay, [s0, s0 + 0.35], [y_sill, y_head], [0.0, proj], false, false, 0.95);
+        b.wbox(F::Frame, &bay, [s1 - 0.35, s1], [y_sill, y_head], [0.0, proj], false, false, 0.95);
+        // Continuous ribbon glazing set back 0.14 m inside the steel fascia.
+        let m_gl = Op { s: (s0 + s1) * 0.5, w: s1 - s0 - 0.70, sill: y_sill, spring: y_head, arch: false };
+        let glass_d = proj - 0.14;
+        let bays_m = ((m_gl.w / 2.25).round().max(12.0)) as usize;
+        let bw_m = m_gl.w / bays_m as f64;
+        let want_bay = b.wn(&bay, 1.0);
+        let base_g = b.tone(F::Glass);
+        for k in 0..bays_m {
+            let x0 = m_gl.l() + bw_m * k as f64;
+            let x1 = x0 + bw_m;
+            let t = 0.85 + 0.45 * h01(x0, 91.0, 51 + k as i64);
+            let q = [
+                b.p(&bay, x0, y_sill, glass_d),
+                b.p(&bay, x1, y_sill, glass_d),
+                b.p(&bay, x1, y_head, glass_d),
+                b.p(&bay, x0, y_head, glass_d),
+            ];
+            quad(b.mesh(F::Glass), q[0], q[1], q[2], q[3], mul(base_g, t), want_bay);
+            if k > 0 {
+                b.wbox(F::Frame, &bay, [x0 - 0.045, x0 + 0.045], [y_sill, y_head], [glass_d, proj], false, false, 1.0);
+            }
+        }
+        let mid_my = y_sill + (y_head - y_sill) * 0.65;
+        b.wbox(F::Frame, &bay, [m_gl.l(), m_gl.rt()], [mid_my - 0.04, mid_my + 0.04], [glass_d, proj], false, true, 1.0);
+        // Cantilevered diagonal steel brackets beneath the mezzanine at every nave pier.
+        let frame_c = b.tone(F::Frame);
+        let bay_centres = bays(0.0, bay.len, pitch, corner_pier);
+        for w_pair in bay_centres.windows(2) {
+            let pier_s = (w_pair[0] + w_pair[1]) * 0.5;
+            if pier_s > s0 + 1.0 && pier_s < s1 - 1.0 {
+                let p0 = b.p(&bay, pier_s, y_bot - 1.05, 0.05);
+                let p1 = b.p(&bay, pier_s, y_bot, proj - 0.25);
+                b.mesh(F::Frame).beam_up(p0, p1, 0.16, 0.18, frame_c, None);
+            }
+        }
+
+        // 2. Iconic rooftop `PORT OF SAN FRANCISCO` open-lattice steel sign (07_Ferry_Building...jpg,
+        //    10_Ferry_Building...jpg & 01_Ferry_Building_at_night.jpg):
+        //    Mounted high on the bayward shoulder of the central nave skylight monitor (`v = -depth + 16.5 m`,
+        //    `y = 20.0..23.4 m`), rising cleanly above the `22.6 m` roof ridge so it reads both from the Bay
+        //    and in iconic reversed open-lattice silhouette & crimson neon from Harry Bridges Plaza.
+        let sign_w = Wall::new([length, -depth + 16.5], [0.0, -depth + 16.5], [0.0, -1.0]);
+        let sign_y0 = 20.0;
+        let sign_h = 3.40;
+        let sign_y1 = sign_y0 + sign_h;
+        let port_s0 = (length - pu1 - 29.0).max(6.0);
+        let port_s1 = (length - pu1 - 5.5).max(port_s0 + 16.0);
+        let sf_s0 = (length - pu0 + 5.5).min(length - 44.0);
+        let sf_s1 = (length - pu0 + 43.5).min(length - 6.0);
+        let emit_sign_run = |b: &mut B, text: &str, rs0: f64, rs1: f64| {
+            let truss_d = -0.35;
+            // Structural open dark-steel chords, stanchions & diagonal roof back-stays.
+            b.wbox(F::Frame, &sign_w, [rs0 - 0.8, rs1 + 0.8], [sign_y0 - 0.35, sign_y0 - 0.15], [truss_d - 0.12, truss_d + 0.12], true, true, 0.92);
+            b.wbox(F::Frame, &sign_w, [rs0 - 0.8, rs1 + 0.8], [sign_y1 + 0.12, sign_y1 + 0.30], [truss_d - 0.12, truss_d + 0.12], true, true, 0.92);
+            let posts = ((rs1 - rs0) / 3.6).round().max(3.0) as usize;
+            let fc = b.tone(F::Frame);
+            for i in 0..=posts {
+                let ps = (rs0 - 0.6) + ((rs1 - rs0) + 1.2) * (i as f64 / posts as f64);
+                b.wbox(F::Frame, &sign_w, [ps - 0.08, ps + 0.08], [inf.roof_monitor_foot_m - 0.4, sign_y1 + 0.30], [truss_d - 0.08, truss_d + 0.08], true, false, 0.90);
+                // Angled rear brace strut down to the nave monitor foot.
+                let a = b.p(&sign_w, ps, sign_y1, truss_d);
+                let c = b.p(&sign_w, ps, inf.roof_monitor_foot_m, truss_d - 2.4);
+                b.mesh(F::Frame).beam_up(a, c, 0.11, 0.11, fc, None);
+                if i < posts {
+                    let ps_n = (rs0 - 0.6) + ((rs1 - rs0) + 1.2) * ((i + 1) as f64 / posts as f64);
+                    let d0 = b.p(&sign_w, ps, sign_y0 - 0.2, truss_d);
+                    let d1 = b.p(&sign_w, ps_n, sign_y1 + 0.15, truss_d);
+                    b.mesh(F::Frame).beam_up(d0, d1, 0.08, 0.08, fc, None);
+                }
+            }
+            // Bold 3D block sans-serif channel letters (dark steel body + bright painted-white bayward face).
+            let chars: Vec<char> = text.chars().collect();
+            let step = (rs1 - rs0) / chars.len() as f64;
+            let lw = (step * 0.74).min(2.05);
+            let lh = sign_h;
+            let st = (lw * 0.22).clamp(0.24, 0.36);
+            for (idx, ch) in chars.into_iter().enumerate() {
+                if ch == ' ' {
+                    continue;
+                }
+                let x0 = rs0 + step * (idx as f64 + 0.5) - lw * 0.5;
+                let strokes: &[[f64; 4]] = match ch {
+                    'P' => &[[0.0, 0.0, 0.0, 1.0], [0.0, 1.0, 0.85, 1.0], [0.85, 1.0, 0.85, 0.52], [0.0, 0.52, 0.85, 0.52]],
+                    'O' => &[[0.05, 0.0, 0.05, 1.0], [0.95, 0.0, 0.95, 1.0], [0.05, 1.0, 0.95, 1.0], [0.05, 0.0, 0.95, 0.0]],
+                    'R' => &[[0.0, 0.0, 0.0, 1.0], [0.0, 1.0, 0.85, 1.0], [0.85, 1.0, 0.85, 0.54], [0.0, 0.54, 0.85, 0.54], [0.48, 0.54, 0.95, 0.0]],
+                    'T' => &[[0.0, 1.0, 1.0, 1.0], [0.5, 0.0, 0.5, 1.0]],
+                    'F' => &[[0.05, 0.0, 0.05, 1.0], [0.05, 1.0, 0.95, 1.0], [0.05, 0.52, 0.78, 0.52]],
+                    'S' => &[[0.92, 1.0, 0.08, 1.0], [0.08, 1.0, 0.08, 0.52], [0.08, 0.52, 0.92, 0.52], [0.92, 0.52, 0.92, 0.0], [0.92, 0.0, 0.08, 0.0]],
+                    'A' => &[[0.0, 0.0, 0.5, 1.0], [1.0, 0.0, 0.5, 1.0], [0.22, 0.36, 0.78, 0.36]],
+                    'N' => &[[0.05, 0.0, 0.05, 1.0], [0.95, 0.0, 0.95, 1.0], [0.05, 1.0, 0.95, 0.0]],
+                    'C' => &[[0.95, 1.0, 0.08, 1.0], [0.08, 1.0, 0.08, 0.0], [0.08, 0.0, 0.95, 0.0]],
+                    'I' => &[[0.5, 0.0, 0.5, 1.0], [0.22, 1.0, 0.78, 1.0], [0.22, 0.0, 0.78, 0.0]],
+                    _ => &[],
+                };
+                let up_n = b.wn(&sign_w, 1.0);
+                let fc = b.tone(F::Frame);
+                let sc = b.tone(F::Sash);
+                for &[ax, ay, bx, by] in strokes {
+                    // Dark steel channel return body.
+                    let pa = b.p(&sign_w, x0 + ax * lw, sign_y0 + ay * lh, -0.08);
+                    let pb = b.p(&sign_w, x0 + bx * lw, sign_y0 + by * lh, -0.08);
+                    b.mesh(F::Frame).beam_up(pa, pb, st, 0.28, fc, Some(up_n));
+                    // Crisp painted-white bayward front stroke face proud by +0.10 m.
+                    let fa = b.p(&sign_w, x0 + ax * lw, sign_y0 + ay * lh, 0.11);
+                    let fb = b.p(&sign_w, x0 + bx * lw, sign_y0 + by * lh, 0.11);
+                    b.mesh(F::Sash).beam_up(fa, fb, st * 0.86, 0.06, sc, Some(up_n));
+                }
+            }
+        };
+        emit_sign_run(&mut b, "PORT OF", port_s0, port_s1);
+        emit_sign_run(&mut b, "SAN FRANCISCO", sf_s0, sf_s1);
     }
 
     // ---- the clock tower (smooth painted off-white/pale-grey above the slate-blue pavilion) ----
@@ -2942,5 +3481,43 @@ mod tests {
             }
         }
         assert!(tucked > 0, "expected the tuck strip under the walk");
+    }
+
+    #[test]
+    fn ferry_architecture_v2_adds_tracery_sign_mezzanine_and_kills_cleanly() {
+        let _g = PASSES.lock().unwrap_or_else(|e| e.into_inner());
+        crate::features::set_ferry_building_detail(true);
+        crate::features::set_ferry_building_relief(true);
+        crate::features::set_ferry_architecture(false);
+        let base_a = build(&|_, _| 3.0);
+        assert!(base_a.parts.iter().all(|p| p.key != "sash"), "baseline must omit sash");
+
+        crate::features::set_ferry_architecture(true);
+        let arch = build(&|_, _| 3.0);
+        crate::features::set_ferry_architecture(false);
+        let base_b = build(&|_, _| 3.0);
+
+        assert_eq!(base_a.triangles, base_b.triangles, "kill switch must restore exact baseline triangles");
+        let sash = arch.parts.iter().find(|p| p.key == "sash").expect("sash part present with --ferry-architecture");
+        assert_eq!(sash.kit, Some("painted-white"));
+        assert!(sash.mesh.triangles() > 4_000, "expected diamond tracery + sign faces + flagpoles in sash, got {}", sash.mesh.triangles());
+        for p in &arch.parts {
+            assert!(p.kit.is_some() || p.key == "glass" || p.key.contains(':'), "part `{}` lacks semantic/kit tag", p.key);
+        }
+        let (lo, hi) = arch.parts.iter().flat_map(|p| p.mesh.positions.chunks_exact(3).map(|v| v[1] as f64)).fold((f64::MAX, f64::MIN), |(l, h), y| (l.min(y), h.max(y)));
+        assert!(lo > 3.0 - 6.0 && hi <= 3.0 + spec().tower.flagstaff_top_m + 1e-3, "bounds {lo}..{hi}");
+        assert!(arch.triangles < 150_000, "ferry_architecture triangles {} exceeded 150k budget", arch.triangles);
+        // Also verify with forecourt included stays strictly under the 150k ceiling.
+        crate::features::set_ferry_architecture(true);
+        let arch_fc = build_with(&|_, _| 2.5, &|_, _| None, &|_, _| 2.0);
+        crate::features::set_ferry_architecture(false);
+        assert!(arch_fc.triangles < 150_000, "ferry_architecture + forecourt triangles {} exceeded 150k budget", arch_fc.triangles);
+        eprintln!(
+            "ferry-architecture-v2: baseline={} tris, v2={} tris, v2+forecourt={} tris (sash={} tris)",
+            base_a.triangles,
+            arch.triangles,
+            arch_fc.triangles,
+            sash.mesh.triangles()
+        );
     }
 }

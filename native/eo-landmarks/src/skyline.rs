@@ -3090,6 +3090,15 @@ pub fn build_all(repo_root: &std::path::Path, height_at: &(dyn Fn(f64, f64) -> O
     };
     let entries = d_all.buildings.len() + d_all.waterfront.len();
     for e in d_all.buildings.iter().chain(d_all.waterfront.iter()) {
+        // When `--ferry-architecture` is active, the Ferry Building's own bayward cantilevered
+        // glass mezzanine & open arcade (`ferry_building.rs`) supersedes OSM way 1189071405
+        // (`waterfront-ferry-plaza-canopy`, building=roof along v = -50..-47.2 m).
+        if e.record == "1189071405"
+            && crate::features::ferry_building()
+            && crate::features::ferry_architecture()
+        {
+            continue;
+        }
         let Some(points) = recs.get(&e.record) else { continue };
         let ring = ring_of(points);
         if ring.len() < 3 {
@@ -3129,6 +3138,23 @@ pub fn build_all(repo_root: &std::path::Path, height_at: &(dyn Fn(f64, f64) -> O
                 }
                 None => misses.push(format!("{} (record {}: no whole-footprint lidar)", e.id, e.record)),
             }
+        }
+        // (`--ferry-architecture`, photo-verified against 01_Port_of_San_Francisco_-_panoramio_2.jpg):
+        // The Agriculture Building (101 The Embarcadero, record 104599975) is dark warm red-brown
+        // tapestry brick with tan sandstone quoins/belt course & dark Mission tile hipped roof,
+        // not pale beige Colusa sandstone (`--no-ferry-architecture` restores the prior table entry).
+        let e_photo: Entry;
+        if e.record == "104599975" && crate::features::ferry_architecture() {
+            let mut patched = e.clone();
+            patched.facade = "sf-waterfront-brick".into();
+            patched.stone_srgb = "#6b453a".into();
+            patched.stone_roughness = 0.84;
+            patched.roof_srgb = "#3e3430".into();
+            if let Some(obj) = patched.crown.as_object_mut() {
+                obj.insert("roofSrgb".into(), json!("#3e3430"));
+            }
+            e_photo = patched;
+            e = &e_photo;
         }
         if let Some(mut b) = build_tower(e, points, &ground) {
             if let Some(f) = b.shop_front.clone() {
@@ -3340,6 +3366,86 @@ pub fn build_ferry_night_illumination(height_at: &(dyn Fn(f64, f64) -> Option<f6
     }
     if length - pu1 > 8.0 {
         push_q(&mut arcade_near, at_frame(pu1 + 2.0, -back_glaze, base + 3.2), at_frame(length - 4.5, -back_glaze, base + 3.2), at_frame(length - 4.5, -back_glaze, base + 6.1), at_frame(pu1 + 2.0, -back_glaze, base + 6.1), plaza_n, arcade_col);
+    }
+    // (`--ferry-architecture`) Night-only illumination matching 01_Ferry_Building_at_night.jpg:
+    // warm Great Nave glow inside the 3 deeply recessed central pavilion entrance vestibules
+    // and slender crimson-neon tubing down the center of the rooftop `PORT OF SAN FRANCISCO`
+    // white channel letters (preserves 100% crisp daytime Fresnel sky reflections on all upper glass).
+    if crate::features::ferry_architecture() {
+        let mid_pav = 0.5 * (pu0 + pu1);
+        let pp = inf.pavilion_arch_pitch_m;
+        // 3a. Central pavilion deeply recessed ground entrance portals (`portal_v` 3.6 m inside wall).
+        for cx in [mid_pav - pp, mid_pav, mid_pav + pp] {
+            let hw = 2.45;
+            let portal_v = pd - (inf.wall_m + 2.65);
+            push_q(&mut arcade_near, at_frame(cx - hw, portal_v, base + 0.35), at_frame(cx + hw, portal_v, base + 0.35), at_frame(cx + hw, portal_v, base + 4.85), at_frame(cx - hw, portal_v, base + 4.85), plaza_n, arcade_col);
+        }
+        // 3b. Iconic crimson/red-neon night tubing centered on the rooftop `PORT OF SAN FRANCISCO` letters
+        //     (high on the bayward shoulder of the skylight monitor at `v = -depth + 16.5`, `y = 20.0..23.4 m`,
+        //     matching 07_Ferry_Building...jpg, 10_Ferry_Building...jpg & 01_Ferry_Building_at_night.jpg;
+        //     slender 26% tube width keeps white channel faces crisp in daylight while blazing vivid red at night!).
+        let sign_v = -depth + 16.5;
+        let sign_y0 = base + 20.0;
+        let sign_h = 3.40;
+        let port_u0 = (pu1 + 5.5).min(length - 22.0);
+        let port_u1 = (pu1 + 29.0).min(length - 6.0);
+        let sf_u0 = (pu0 - 43.5).max(6.0);
+        let sf_u1 = (pu0 - 5.5).max(sf_u0 + 24.0);
+        let mut emit_neon_run = |text: &str, u_start: f64, u_end: f64| {
+            let chars: Vec<char> = text.chars().collect();
+            let step = (u_end - u_start) / chars.len() as f64;
+            let lw = (step * 0.74).min(2.05);
+            let st = (lw * 0.22).clamp(0.24, 0.36);
+            for (idx, ch) in chars.into_iter().enumerate() {
+                if ch == ' ' {
+                    continue;
+                }
+                let u_left = u_end - step * (idx as f64 + 0.5) + lw * 0.5;
+                let strokes: &[[f64; 4]] = match ch {
+                    'P' => &[[0.0, 0.0, 0.0, 1.0], [0.0, 1.0, 0.85, 1.0], [0.85, 1.0, 0.85, 0.52], [0.0, 0.52, 0.85, 0.52]],
+                    'O' => &[[0.05, 0.0, 0.05, 1.0], [0.95, 0.0, 0.95, 1.0], [0.05, 1.0, 0.95, 1.0], [0.05, 0.0, 0.95, 0.0]],
+                    'R' => &[[0.0, 0.0, 0.0, 1.0], [0.0, 1.0, 0.85, 1.0], [0.85, 1.0, 0.85, 0.54], [0.0, 0.54, 0.85, 0.54], [0.48, 0.54, 0.95, 0.0]],
+                    'T' => &[[0.0, 1.0, 1.0, 1.0], [0.5, 0.0, 0.5, 1.0]],
+                    'F' => &[[0.05, 0.0, 0.05, 1.0], [0.05, 1.0, 0.95, 1.0], [0.05, 0.52, 0.78, 0.52]],
+                    'S' => &[[0.92, 1.0, 0.08, 1.0], [0.08, 1.0, 0.08, 0.52], [0.08, 0.52, 0.92, 0.52], [0.92, 0.52, 0.92, 0.0], [0.92, 0.0, 0.08, 0.0]],
+                    'A' => &[[0.0, 0.0, 0.5, 1.0], [1.0, 0.0, 0.5, 1.0], [0.22, 0.36, 0.78, 0.36]],
+                    'N' => &[[0.05, 0.0, 0.05, 1.0], [0.95, 0.0, 0.95, 1.0], [0.05, 1.0, 0.95, 0.0]],
+                    'C' => &[[0.95, 1.0, 0.08, 1.0], [0.08, 1.0, 0.08, 0.0], [0.08, 0.0, 0.95, 0.0]],
+                    'I' => &[[0.5, 0.0, 0.5, 1.0], [0.22, 1.0, 0.78, 1.0], [0.22, 0.0, 0.78, 0.0]],
+                    _ => &[],
+                };
+                for &[ax, ay, bx, by] in strokes {
+                    let pa_e = at_frame(u_left - ax * lw, sign_v - 0.16, sign_y0 + ay * sign_h);
+                    let pb_e = at_frame(u_left - bx * lw, sign_v - 0.16, sign_y0 + by * sign_h);
+                    beacon_red_near.beam_up(pa_e, pb_e, st * 0.28, 0.035, red_col, Some(bay_n));
+                    beacon_red_far.beam_up(pa_e, pb_e, st * 0.85, 0.08, red_col, Some(bay_n));
+                    // Subtle backlit red neon tube visible through open steel truss from Harry Bridges Plaza.
+                    let pa_w = at_frame(u_left - ax * lw, sign_v + 0.09, sign_y0 + ay * sign_h);
+                    let pb_w = at_frame(u_left - bx * lw, sign_v + 0.09, sign_y0 + by * sign_h);
+                    beacon_red_near.beam_up(pa_w, pb_w, st * 0.24, 0.035, red_col, Some(plaza_n));
+                }
+            }
+        };
+        emit_neon_run("PORT OF", port_u0, port_u1);
+        emit_neon_run("SAN FRANCISCO", sf_u0, sf_u1);
+    }
+    // (`--corridor-plaza-arch`) Luminous frosted-glass lantern cores inside the twin Harry Bridges
+    // Plaza light-beacon towers (`sf-ferry-clock-glow`: frosted warm-ivory by day, 16 cd/m2 glowing
+    // beacon column at night, matching 01_Ferry_Building_at_night.jpg).
+    if crate::features::corridor_plaza_arch() {
+        for bu in [68.0_f64, 131.2_f64] {
+            let p = at_frame(bu * s, 58.5 * s, 0.0);
+            // Match `drawn_ground` (elevation + road/footway lift) and tuck ends into opaque plinth/crown collars.
+            let gy = height_at(p[0], p[2]).unwrap_or(base) + crate::LandmarksJs::get().default_road_lift_m + 0.15;
+            let prof = [
+                [0.56, gy + 5.38],
+                [0.60, gy + 7.20],
+                [0.84, gy + 9.45],
+                [0.88, gy + 9.88],
+            ];
+            clock_near.lathe(p[0], p[2], &prof, 10, dial_col, None, None);
+            clock_far.lathe(p[0], p[2], &prof, 8, dial_col, None, None);
+        }
     }
     // Far (`06a_night_skyline` at 1.15 km, 0% drawn in `08` Near!): unoccluded warm marketplace arches & upper nave arches
     // cleanly set 22 cm inside the bay-side wall (`-depth + 0.22`) so stone arcade piers frame the warm golden light across all 22 bays!
