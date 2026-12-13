@@ -301,7 +301,7 @@ pub fn plaza_rings(root: &std::path::Path, sw: &eo_street::StreetWorld) -> Vec<(
 /// present) within which random simulated pedestrians (never placed `extras`
 /// subjects or vehicles) are kept clear of the lens so a foreground back never
 /// fills the frame or hijacks autofocus DoF (matching `PEOPLE_NEAR_CLEAR_M = 4.0`).
-pub const SHOT_LENS_PERSON_CLEAR_M: f32 = 5.2;
+pub const SHOT_LENS_PERSON_CLEAR_M: f32 = 5.8;
 
 fn should_clear_lens_agent(
     a: &GpuAgent,
@@ -317,6 +317,65 @@ fn should_clear_lens_agent(
     }
     let r = if is_person { clear_m } else { clear_m + 0.65 };
     (a.pos[0] - focus[0] as f32).hypot(a.pos[2] - focus[1] as f32) < r
+}
+
+/// (`--corridor-plaza-arch`, dusk/night) Suppress automotive headlamp emission (`FLAG_PARKED`) on
+/// bicycles and on strictly off-frustum behind-camera / far-side-street vehicles whose 45 m
+/// headlamp spheres do not enter the visible forward view cone. This prevents dozens of unseen
+/// side-street cars from saturating the 32-light per-cluster cap and evicting Tier-1 civic plaza
+/// night pools (`harry_bridges_plaza_night_pools`) into blocky cluster-cell dark cutoffs, while
+/// keeping every visible vehicle and nearby forward-shining behind-camera vehicle 100% lit.
+fn suppress_offscreen_vehicle_headlights(agents: &mut [GpuAgent], focus: [f64; 3], lib: Option<&Library>) {
+    let Some(l) = lib else { return };
+    let (cam_fx, cam_fz) = focus[2].sin_cos();
+    let bike_model = l.meta.bicycle.as_ref().map(|b| b.index);
+    for a in agents.iter_mut() {
+        if (a.flags & eo_render::agents::FLAG_PARKED) != 0 {
+            continue;
+        }
+        if !l.models.get(a.model as usize).is_some_and(|m| m.class == eo_agents::CLASS_VEHICLE) {
+            continue;
+        }
+        if bike_model == Some(a.model) {
+            a.flags |= eo_render::agents::FLAG_PARKED;
+            continue;
+        }
+        let dx = a.pos[0] as f64 - focus[0];
+        let dz = a.pos[2] as f64 - focus[1];
+        let fwd_d = dx * cam_fx + dz * cam_fz;
+        let lat = (dx * cam_fz - dz * cam_fx).abs();
+        let in_front_cone = fwd_d >= -3.0 && lat <= fwd_d.max(0.0) * 0.85 + 10.0;
+        if in_front_cone {
+            continue;
+        }
+        let car_fwd3 = glam::Quat::from_array(a.rot) * glam::Vec3::Z;
+        let h_len = (car_fwd3.x as f64).hypot(car_fwd3.z as f64);
+        let (car_fx, car_fz) = if h_len > 1e-4 {
+            (car_fwd3.x as f64 / h_len, car_fwd3.z as f64 / h_len)
+        } else {
+            (0.0, 1.0)
+        };
+        if fwd_d < -3.0 {
+            // Keep headlights only for vehicles immediately behind the camera shining forward
+            // past the viewer into the visible corridor.
+            let align = car_fx * cam_fx + car_fz * cam_fz;
+            if fwd_d >= -12.0 && lat <= 12.0 && align >= 0.45 {
+                continue;
+            }
+            a.flags |= eo_render::agents::FLAG_PARKED;
+            continue;
+        }
+        // Vehicle is ahead (`fwd_d >= -3.0`) but outside the side view frustum: keep headlights
+        // only if its forward beam midpoint (22.5 m ahead) sweeps into the visible cone.
+        let bx = dx + car_fx * 22.5;
+        let bz = dz + car_fz * 22.5;
+        let beam_fwd = bx * cam_fx + bz * cam_fz;
+        let beam_lat = (bx * cam_fz - bz * cam_fx).abs();
+        if beam_fwd > 2.0 && beam_lat <= beam_fwd * 0.85 + 10.0 {
+            continue;
+        }
+        a.flags |= eo_render::agents::FLAG_PARKED;
+    }
 }
 
 /// `--crowd`: the landmarks' walkable paving (`Structure::footway`: the
@@ -1054,16 +1113,44 @@ fn build_corridor_arch_obstacle_zones(interior_open: bool) -> Vec<SubwayOpeningZ
     for (pu, pv) in [(74.8, 10.2), (124.4, 10.2), (83.5, 53.5), (116.5, 53.5)] {
         push_ring(fg.uv_box(pu - 0.38, pu + 0.38, pv - 0.22, pv + 0.22));
     }
-    // 5. Classic Embarcadero & bayfront slatted promenade benches (`2.10 x 0.65 m`).
+    // 5. Classic Embarcadero, bayfront & Ferry Boarding Gate canopy slatted benches (`2.10 x 0.65 m`),
+    //    padded `±1.35 m` along length and `±0.80 m` in depth so pedestrians never clip seated slats.
     for (bu, bv) in [
         (44.0, 56.2), (50.5, 56.2), (57.0, 56.2),
         (142.0, 55.2), (148.5, 55.2), (155.0, 55.2),
         (18.0, 3.2), (32.0, 3.2), (46.0, 3.2), (60.0, 3.2),
-        // Bayfront Ferry Plaza north & south waterfront benches (`plaza_architecture.rs`).
+        // Bayfront Ferry Plaza north & south waterfront benches (`plaza_architecture.rs:994-1001`).
         (18.0, -56.15), (34.0, -56.15), (62.0, -56.15), (78.0, -56.15), (94.0, -56.15), (110.0, -56.15),
-        (132.0, -57.8), (152.0, -57.8), (172.0, -57.8),
+        (132.0, -57.8), (152.0, -57.8), (178.0, -57.8),
+        // Ferry Boarding Gate canopy waiting benches (`emit_ferry_gate_cantilever_shelter`, `db = +0.10`
+        // along `bay_axis = -n`, i.e., `v = center_v - 0.10`: GATE C `(-5.4, -60.6)` & GATE E `(166.0, -63.0)`).
+        (-5.4, -60.70),
+        (163.4, -63.10),
+        (168.6, -63.10),
     ] {
-        push_ring(fg.uv_box(bu - 1.08, bu + 1.08, bv - 0.34, bv + 0.34));
+        push_ring(fg.uv_box(bu - 1.35, bu + 1.35, bv - 0.80, bv + 0.80));
+    }
+    // 5a. Ferry Boarding Gate arch pavilion granite piers & canopy column spines (`GATE B`, `GATE C`,
+    //     `GATE E`, `GATE F`, `GATE G` in `plaza_architecture.rs:1040-1048`) so no pedestrian clips
+    //     monolithic stone gatehouse piers or shelter steel posts.
+    for (gu, gv, canopy_len) in [(47.5_f64, -59.2_f64, 8.2_f64), (166.0, -81.0, 7.8)] {
+        // Flanking Beaux-Arts granite gatehouse piers (`u = gu ± 2.45`, padded `±0.95 u, ±1.20 v`).
+        for sgn in [-1.0_f64, 1.0_f64] {
+            let pu = gu + sgn * 2.45;
+            push_ring(fg.uv_box(pu - 0.95, pu + 0.95, gv - 1.20, gv + 1.20));
+            // Bayward curved canopy side steel columns (`u = gu ± 2.35`, `db = 0.85 .. 0.85 + canopy_len`).
+            let cu = gu + sgn * 2.35;
+            push_ring(fg.uv_box(cu - 0.40, cu + 0.40, gv - 0.85 - canopy_len - 0.25, gv - 0.85 + 0.25));
+        }
+    }
+    // Cantilever shelter steel column spines (`db = -half_d * 0.35`, i.e., `v = center_v + half_d * 0.35`).
+    for (su, sv, len_m, depth_m) in [
+        (-5.4_f64, -60.6_f64, 6.2_f64, 4.2_f64),   // GATE C
+        (166.0, -63.0, 10.4, 4.4),                  // GATE E
+        (186.0, -66.5, 8.2, 4.4),                   // GATE F
+    ] {
+        let col_v = sv + depth_m * 0.175;
+        push_ring(fg.uv_box(su - len_m * 0.5 - 0.35, su + len_m * 0.5 + 0.35, col_v - 0.45, col_v + 0.45));
     }
     // 5b. Bay-side overhang outdoor café clusters (`v = -49.15 m`, `plaza_architecture.rs`),
     //     bayfront oyster-bar patio pergolas/tables/umbrellas (`u = 42, 62, 128, 148, 168, v = -48.2 m`),
@@ -4150,7 +4237,10 @@ impl AgentRuntime {
                     && self.opts.crowd
                     && !self.opts.npc.any_hero()
                     && eo_landmarks::features::corridor_plaza_arch();
-                let list: &[GpuAgent] = if self.extras.is_empty() && self.parked.is_empty() && self.hide_near.is_empty() && !lens_clear_on && self.remap_people.is_empty() && !dolores_on && !corridor_on && !water_visitors && !subway_extra_on && !subway_capture_on && self.trains.is_none() { // + parked; + hide_near; + lens_clear; + remap_people; + dolores_visitors; + corridor_life; + water_life; + subway_life; + trains
+                let tod_now = renderer.look.time_of_day();
+                let night_headlight_cull_on = eo_landmarks::features::corridor_plaza_arch()
+                    && (tod_now < 6.5 || tod_now > 17.5);
+                let list: &[GpuAgent] = if self.extras.is_empty() && self.parked.is_empty() && self.hide_near.is_empty() && !lens_clear_on && !night_headlight_cull_on && self.remap_people.is_empty() && !dolores_on && !corridor_on && !water_visitors && !subway_extra_on && !subway_capture_on && self.trains.is_none() { // + parked; + hide_near; + lens_clear; + night_headlight_cull; + remap_people; + dolores_visitors; + corridor_life; + water_life; + subway_life; + trains
                     base
                 } else {
                     self.scratch.clear();
@@ -4231,6 +4321,9 @@ impl AgentRuntime {
                             }
                             car
                         }));
+                    }
+                    if night_headlight_cull_on {
+                        suppress_offscreen_vehicle_headlights(&mut self.scratch, focus, self.lib.as_deref());
                     }
                     &self.scratch
                 };
@@ -6952,18 +7045,73 @@ mod tests {
         }
         assert!(apron_checked >= 10, "expected raised Ag Bldg / Embarcadero apron samples, got {apron_checked}");
 
-        // 3. Camera lens clearance helper clears a 1.4 m foreground person (corridor2) while
-        //    keeping walkers >= 4.0 m away and vehicles completely untouched.
+        // 3. Camera lens clearance helper clears foreground people inside `SHOT_LENS_PERSON_CLEAR_M`
+        //    (5.8 m, eliminating extreme right-edge cropped walkers in `corridor7`) while keeping
+        //    walkers >= 6.0 m away and vehicles completely untouched.
         let mut lib = Library::default();
         lib.models.push(eo_agents::GpuModel { class: eo_agents::CLASS_PERSON, ..Default::default() });
         lib.models.push(eo_agents::GpuModel { class: eo_agents::CLASS_VEHICLE, ..Default::default() });
         let focus = [100.0, 200.0, 0.0];
         let close_person = GpuAgent { pos: [101.0, 0.0, 201.0], model: 0, ..Default::default() };
+        let edge_person = GpuAgent { pos: [105.5, 0.0, 200.0], model: 0, ..Default::default() };
         let mid_person = GpuAgent { pos: [106.0, 0.0, 200.0], model: 0, ..Default::default() };
         let close_car = GpuAgent { pos: [101.0, 0.0, 201.0], model: 1, ..Default::default() };
         assert!(should_clear_lens_agent(&close_person, focus, Some(&lib), SHOT_LENS_PERSON_CLEAR_M));
+        assert!(should_clear_lens_agent(&edge_person, focus, Some(&lib), SHOT_LENS_PERSON_CLEAR_M));
         assert!(!should_clear_lens_agent(&mid_person, focus, Some(&lib), SHOT_LENS_PERSON_CLEAR_M));
         assert!(!should_clear_lens_agent(&close_car, focus, Some(&lib), SHOT_LENS_PERSON_CLEAR_M));
+
+        // 3b. Bayfront Ferry Boarding Gate canopy benches (GATE C, GATE E) & granite gatehouse piers
+        //     (GATE B, GATE G) are all covered by `build_corridor_arch_obstacle_zones` (`±1.35 u, ±0.80 v`
+        //     for benches, `±0.95 u, ±1.20 v` for piers).
+        let obs_zones = build_corridor_arch_obstacle_zones(true);
+        let in_obs = |u_m: f64, v_m: f64| -> bool {
+            let [px, pz] = fg.at_uv(u_m, v_m);
+            obs_zones.iter().any(|z| {
+                let ring = &z.ring;
+                let mut inside = false;
+                let n = ring.len();
+                for i in 0..n {
+                    let [ax, az] = ring[i];
+                    let [bx, bz] = ring[(i + 1) % n];
+                    if ((az > pz) != (bz > pz)) && (px < (bx - ax) * (pz - az) / (bz - az) + ax) {
+                        inside = !inside;
+                    }
+                }
+                inside
+            })
+        };
+        for &(bu, bv, label) in &[
+            (-5.4, -60.70, "GATE C canopy bench"),
+            (163.4, -63.10, "GATE E north canopy bench"),
+            (168.6, -63.10, "GATE E south canopy bench"),
+            (178.0, -57.80, "south waterfront bench u=178"),
+            (45.05, -59.20, "GATE B north granite pier"),
+            (49.95, -59.20, "GATE B south granite pier"),
+            (163.55, -81.00, "GATE G north granite pier"),
+            (168.45, -81.00, "GATE G south granite pier"),
+        ] {
+            assert!(in_obs(bu, bv), "{label} at ({bu:.2}, {bv:.2}) missing from corridor obstacle zones");
+        }
+
+        // 3c. Night off-frustum vehicle headlight suppression keeps visible & nearby forward-shining
+        //     vehicles untouched while suppressing unseen behind-camera / off-frustum cars so
+        //     Harry Bridges Plaza clusters never overflow `LS_CLUSTER_CAP = 32`.
+        let rot_fwd = glam::Quat::IDENTITY.to_array(); // +Z matches focus yaw=0
+        let rot_back = glam::Quat::from_rotation_y(std::f32::consts::PI).to_array(); // -Z
+        let mut cars = [
+            GpuAgent { pos: [100.0, 0.0, 225.0], rot: rot_fwd, model: 1, flags: 0, ..Default::default() }, // visible ahead -> KEEP
+            GpuAgent { pos: [102.0, 0.0, 192.0], rot: rot_fwd, model: 1, flags: 0, ..Default::default() }, // 8 m behind shining forward -> KEEP
+            GpuAgent { pos: [102.0, 0.0, 175.0], rot: rot_fwd, model: 1, flags: 0, ..Default::default() }, // 25 m behind -> SUPPRESS
+            GpuAgent { pos: [102.0, 0.0, 192.0], rot: rot_back, model: 1, flags: 0, ..Default::default() }, // 8 m behind facing away -> SUPPRESS
+            GpuAgent { pos: [165.0, 0.0, 220.0], rot: rot_fwd, model: 1, flags: 0, ..Default::default() }, // 65 m off-side driving parallel -> SUPPRESS
+        ];
+        suppress_offscreen_vehicle_headlights(&mut cars, focus, Some(&lib));
+        assert_eq!(cars[0].flags & eo_render::agents::FLAG_PARKED, 0, "visible car must keep headlights");
+        assert_eq!(cars[1].flags & eo_render::agents::FLAG_PARKED, 0, "close behind-camera forward-shining car must keep headlights");
+        assert_ne!(cars[2].flags & eo_render::agents::FLAG_PARKED, 0, "distant behind-camera car must suppress off-frustum headlights");
+        assert_ne!(cars[3].flags & eo_render::agents::FLAG_PARKED, 0, "behind-camera car facing away must suppress headlights");
+        assert_ne!(cars[4].flags & eo_render::agents::FLAG_PARKED, 0, "far off-side parallel car must suppress headlights");
 
         // 4. Real LandmarkSet 1F concrete (`+0.02 m`) vs 2F marble (`+5.20 m`) stacked decks:
         //    including `ferry-interior:floor-marble` in `footway_decks` must NEVER pull 1F shoppers

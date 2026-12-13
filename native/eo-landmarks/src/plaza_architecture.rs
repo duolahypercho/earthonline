@@ -538,11 +538,13 @@ pub fn emit_ferry_gate_arch_pavilion(
     yaw: f64,
     canopy_len: f64,
 ) {
-    let gran_cool: Rgb = [0.072, 0.084, 0.112]; // `#414856` weathered overcast granite/steel gatehouse (`sheet_08` #07)
-    let gran_trim: Rgb = [0.16, 0.17, 0.19];
-    let steel_rib: Rgb = [0.028, 0.048, 0.044]; // deep dark marine steel framing
-    let metal_brow: Rgb = [0.46, 0.48, 0.49]; // brushed-aluminum curved brow & fascia letters
-    let letter_col: Rgb = [0.72, 0.74, 0.76];
+    let plinth_gran: Rgb = [0.13, 0.14, 0.15]; // dark grounded granite base plinth (`m.granite`)
+    let ashlar_main: Rgb = [0.22, 0.23, 0.24]; // smooth dressed monolithic Beaux-Arts ashlar stone (`m.concrete`)
+    let ashlar_trim: Rgb = [0.29, 0.30, 0.31]; // chamfered water-table collar, pilasters, capital & cornice cap
+    let frieze_dark: Rgb = [0.052, 0.048, 0.044]; // rubbed dark bronze-charcoal header fascia recess
+    let steel_rib: Rgb = [0.028, 0.048, 0.044]; // deep dark marine steel framing & pier corbels
+    let metal_brow: Rgb = [0.46, 0.48, 0.49]; // brushed-aluminum curved brow & fascia trim
+    let letter_col: Rgb = [0.76, 0.78, 0.80];
     let glass_roof: Rgb = [0.52, 0.58, 0.56]; // translucent warm-cool skylight glass (`F_GLASS | F_BLEND`)
     let tactile_yel: Rgb = [0.62, 0.42, 0.06]; // non-slip yellow boarding ramp threshold (`sheet_08` #08)
 
@@ -550,44 +552,73 @@ pub fn emit_ferry_gate_arch_pavilion(
         [center[0] + u_axis[0] * du + bay_axis[0] * db, center[1] + u_axis[1] * du + bay_axis[1] * db]
     };
 
-    // 1. Flanking weathered-granite architectural gatehouse piers (`u = ±2.45 m`, clear `3.8 m` mouth).
+    // 1. Flanking monolithic Beaux-Arts ashlar granite gatehouse piers (`u = ±2.45 m`, clear `3.8 m` mouth):
+    //    dark grounded granite base plinth + chamfered water-table collar + smooth dressed monolithic
+    //    shaft with vertical pilaster reveals + classical molded capital collar (zero noisy stacked cobble blocks).
     for sgn in [-1.0_f64, 1.0_f64] {
         let pp = pt(sgn * 2.45, 0.0);
-        m.granite.box_(pp[0], pp[1], y0 - 0.05, y0 + 4.35, 0.56, 0.85, yaw, gran_cool, Faces { top: true, bottom: false });
-        // Molded granite base plinth & capital collar.
-        m.granite.box_(pp[0], pp[1], y0 - 0.05, y0 + 0.55, 0.64, 0.94, yaw, gran_trim, Faces { top: true, bottom: false });
-        m.granite.box_(pp[0], pp[1], y0 + 4.25, y0 + 4.55, 0.64, 0.94, yaw, gran_trim, Faces { top: true, bottom: true });
+        // Dark granite grounded plinth base (`-0.05..0.48 m`).
+        m.granite.box_(pp[0], pp[1], y0 - 0.05, y0 + 0.48, 0.64, 0.94, yaw, plinth_gran, Faces { top: true, bottom: false });
+        // Chamfered dressed water-table collar (`0.48..0.64 m`).
+        m.concrete.box_(pp[0], pp[1], y0 + 0.48, y0 + 0.64, 0.60, 0.90, yaw, ashlar_trim, Faces { top: true, bottom: false });
+        // Monolithic smooth dressed ashlar shaft (`0.64..4.28 m`).
+        m.concrete.box_(pp[0], pp[1], y0 + 0.64, y0 + 4.28, 0.54, 0.84, yaw, ashlar_main, Faces { top: true, bottom: false });
+        // Crisp classical corner pilaster framing strips on promenade & bay faces (`u ± 0.42 m`).
+        for psgn in [-1.0_f64, 1.0_f64] {
+            for bsgn in [-1.0_f64, 1.0_f64] {
+                let rp = pt(sgn * 2.45 + psgn * 0.42, bsgn * 0.85);
+                m.concrete.box_(rp[0], rp[1], y0 + 0.64, y0 + 4.28, 0.08, 0.03, yaw, ashlar_trim, Faces { top: true, bottom: false });
+            }
+        }
+        // Classical molded capital collar (`4.28..4.52 m`).
+        m.concrete.box_(pp[0], pp[1], y0 + 4.28, y0 + 4.52, 0.62, 0.92, yaw, ashlar_trim, Faces { top: true, bottom: true });
     }
-    // 2. Stepped classical gatehouse header lintel, attic parapet & curved cantilevered brow canopy (`sheet_08` #06/#07).
-    m.granite.box_(center[0], center[1], y0 + 4.35, y0 + 5.65, 3.15, 0.92, yaw, gran_cool, Faces { top: true, bottom: true });
-    m.granite.box_(center[0], center[1], y0 + 5.65, y0 + 5.95, 3.32, 1.06, yaw, gran_trim, Faces { top: true, bottom: true });
-    // Projecting curved-brow fascia on the promenade-facing side (`-bay_axis`).
+    // 2. Monolithic dressed classical entablature, recessed dark-bronze signage frieze, molded cornice cap
+    //    & sleek cantilevered brushed-aluminum brow canopy (`sheet_08` #06/#07).
+    m.concrete.box_(center[0], center[1], y0 + 4.35, y0 + 5.62, 3.12, 0.90, yaw, ashlar_main, Faces { top: true, bottom: true });
+    let frieze_p = pt(0.0, -0.92);
+    m.steel.box_(frieze_p[0], frieze_p[1], y0 + 4.92, y0 + 5.44, 2.75, 0.04, yaw, frieze_dark, Faces { top: true, bottom: true });
+    m.concrete.box_(center[0], center[1], y0 + 5.62, y0 + 5.95, 3.30, 1.04, yaw, ashlar_trim, Faces { top: true, bottom: true });
+    // Sleek projecting brushed-aluminum brow canopy on the promenade-facing side (`-bay_axis`).
     let brow_p = pt(0.0, -1.25);
-    m.metal.box_(brow_p[0], brow_p[1], y0 + 4.30, y0 + 4.86, 3.10, 0.45, yaw, metal_brow, Faces { top: true, bottom: true });
-    // Raised brushed-aluminum `GATE B` / `GATE G` fascia lettering on both promenade & attic faces.
-    let face_o = pt(0.0, -1.74);
+    m.metal.box_(brow_p[0], brow_p[1], y0 + 4.34, y0 + 4.84, 3.06, 0.42, yaw, metal_brow, Faces { top: true, bottom: true });
+    // Raised brushed-aluminum `GATE B` / `GATE G` fascia lettering cleanly framed on the promenade brow.
+    let face_o = pt(0.0, -1.70);
     let west_out = [-bay_axis[0], -bay_axis[1]];
-    emit_gate_fascia_text(m, label, face_o, u_axis, west_out, y0 + 4.40, 2.35, 0.34, letter_col);
+    emit_gate_fascia_text(m, label, face_o, u_axis, west_out, y0 + 4.42, 2.35, 0.34, letter_col);
     // Warm yellow non-slip tactile boarding threshold across the gate mouth (`sheet_08` frame `08`).
     let thr = pt(0.0, 0.6);
     m.concrete.box_(thr[0], thr[1], y0 + 0.004, y0 + 0.020, 1.88, 0.42, yaw, tactile_yel, Faces { top: true, bottom: false });
 
-    // 3. Curved dark-steel ribbed & translucent `glass-pane` barrel-vault boarding canopy extending bayward.
+    // 3. Curved dark-steel ribbed & translucent `glass-pane` barrel-vault boarding canopy extending bayward,
+    //    cleanly tied into the rear pier faces via structural steel corbel brackets at `k == 0` (zero column-vs-pier collision!).
     let span_hw = 2.35;
     let eave_y = y0 + 3.55;
     let rise = 0.85;
     let arch_segs = 6usize;
     let rib_count = ((canopy_len / 2.6).round().max(2.0)) as usize;
-    let db_start = 0.85;
+    let db_start = 0.90;
     let db_end = db_start + canopy_len;
     let mut rib_dbs = Vec::with_capacity(rib_count + 1);
     for k in 0..=rib_count {
         let db = db_start + canopy_len * (k as f64 / rib_count as f64);
         rib_dbs.push(db);
-        // Side dark-steel columns supporting each arch rib.
-        for sgn in [-1.0_f64, 1.0_f64] {
-            let cp = pt(sgn * span_hw, db);
-            m.steel.beam_up([cp[0], y0 - 0.04, cp[1]], [cp[0], eave_y, cp[1]], 0.11, 0.11, steel_rib, None);
+        if k == 0 {
+            // Tie the first arch rib directly into the rear face of each stone gatehouse pier via
+            // heavy steel wall tie-plates & angled corbel brackets (omitting colliding side posts).
+            for sgn in [-1.0_f64, 1.0_f64] {
+                let plate = pt(sgn * span_hw, 0.87);
+                m.steel.box_(plate[0], plate[1], eave_y - 0.62, eave_y + 0.14, 0.14, 0.05, yaw, steel_rib, Faces { top: true, bottom: true });
+                let c_lo = pt(sgn * span_hw, 0.86);
+                let c_hi = pt(sgn * span_hw, db_start + 0.45);
+                m.steel.beam_up([c_lo[0], eave_y - 0.56, c_lo[1]], [c_hi[0], eave_y, c_hi[1]], 0.10, 0.11, steel_rib, None);
+            }
+        } else {
+            // Free-standing bayward dark-steel side columns supporting ribs `k >= 1`.
+            for sgn in [-1.0_f64, 1.0_f64] {
+                let cp = pt(sgn * span_hw, db);
+                m.steel.beam_up([cp[0], y0 - 0.04, cp[1]], [cp[0], eave_y, cp[1]], 0.11, 0.11, steel_rib, None);
+            }
         }
         // Curved barrel-vault arch rib spanning `-span_hw .. +span_hw`.
         for j in 0..arch_segs {
@@ -714,12 +745,20 @@ pub fn emit_ferry_gate_cantilever_shelter(
             m.glass.quad(v3, v2, v1, v0, glass_roof);
         }
     }
-    // Brushed-metal gate header sign band on promenade edge (`-half_d`) with raised `GATE C/E/F` text.
-    let sign_c = pt(0.0, -half_d - 0.05);
-    m.metal.box_(sign_c[0], sign_c[1], y0 + col_h - 0.22, y0 + col_h + 0.24, 1.55, 0.07, yaw, metal_fascia, Faces { top: true, bottom: true });
+    // Integrated full-span architectural dark bronze-charcoal fascia header band flush along the
+    // outer promenade eave (`-half_d`) with crisp top/bottom brushed-metal accent trim rails and
+    // raised light brushed-metal `GATE C/E/F` lettering (eliminates the floating tan sign plate).
+    let fascia_dark: Rgb = [0.048, 0.042, 0.038];
+    let trim_light: Rgb = [0.56, 0.58, 0.60];
+    let letter_light: Rgb = [0.78, 0.80, 0.82];
+    let sign_c = pt(0.0, -half_d - 0.02);
+    m.steel.box_(sign_c[0], sign_c[1], y0 + col_h - 0.16, y0 + col_h + 0.12, half_l, 0.045, yaw, fascia_dark, Faces { top: true, bottom: true });
+    m.metal.box_(sign_c[0], sign_c[1], y0 + col_h + 0.12, y0 + col_h + 0.148, half_l + 0.03, 0.055, yaw, trim_light, Faces { top: true, bottom: true });
+    m.metal.box_(sign_c[0], sign_c[1], y0 + col_h - 0.188, y0 + col_h - 0.16, half_l + 0.03, 0.055, yaw, trim_light, Faces { top: true, bottom: true });
     let west_out = [-bay_axis[0], -bay_axis[1]];
-    let txt_o = pt(0.0, -half_d - 0.14);
-    emit_gate_fascia_text(m, label, txt_o, u_axis, west_out, y0 + col_h - 0.14, 1.85, 0.28, letter_dark);
+    let txt_o = pt(0.0, -half_d - 0.085);
+    emit_gate_fascia_text(m, label, txt_o, u_axis, west_out, y0 + col_h - 0.12, 1.80, 0.22, letter_light);
+    let _ = letter_dark;
     // Tactile yellow boarding guidance band along bayward edge.
     let t_p = pt(0.0, half_d * 0.82);
     m.concrete.box_(t_p[0], t_p[1], y0 + 0.004, y0 + 0.018, half_l * 0.90, 0.24, yaw, tactile_yel, Faces { top: true, bottom: false });
@@ -931,8 +970,11 @@ pub fn build_ferry_corridor_with_bay(ground_at: &dyn Fn(f64, f64) -> f64, bay_de
     let tag_for_kd = |kd: f64| -> i8 {
         (kd.clamp(0.0, 6.2) * 20.0).round().clamp(18.0, 124.0) as i8
     };
-    let bay_base_col: Rgb = [0.76, 0.77, 0.78]; // neutral-cool light concrete (`luma 0.769 > 0.576`)
+    let bay_base_col: Rgb = [0.38, 0.37, 0.34]; // natural weathered warm-neutral SF pier concrete (`#a4a29c` sRGB over 4K `concrete_wall_008`)
+    let bay_seam_col: Rgb = [0.20, 0.19, 0.165]; // subtle weathered concrete expansion joint tone (`#7c7870` sRGB, zero stark charcoal-black grid)
     let bay_y_slab = bay_y + 0.003;
+    let bay_y_seam = bay_y_slab + 0.002;
+    let seam_half = 0.019_f64; // refined thin `0.038 m` architectural score seam width
     let emit_bay_slab_rect = |m: &mut PlazaMeshes, u_start: f64, u_end: f64, v_lo: f64, v_hi: f64| {
         let mut v_cuts = vec![v_lo];
         let mut cv = v_lo + bay_strip_w;
@@ -943,6 +985,18 @@ pub fn build_ferry_corridor_with_bay(ground_at: &dyn Fn(f64, f64) -> f64, bay_de
         v_cuts.push(v_hi);
         let u_step = 4.0_f64;
         let n_u_bay = (((u_end - u_start) / u_step).round() as usize).max(1);
+        let push_bay_quad = |m: &mut PlazaMeshes, a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3], col: Rgb, kd_a: i8, kd_b: i8| {
+            let e1 = [b[0] - a[0], b[2] - a[2]];
+            let e2 = [d[0] - a[0], d[2] - a[2]];
+            let cross_y = e1[1] * e2[0] - e1[0] * e2[1];
+            if cross_y >= 0.0 {
+                m.bay_floor.quad(a, b, c, d, col);
+                m.bay_floor_tags.extend_from_slice(&[kd_a, kd_a, kd_b, kd_b]);
+            } else {
+                m.bay_floor.quad(d, c, b, a, col);
+                m.bay_floor_tags.extend_from_slice(&[kd_b, kd_b, kd_a, kd_a]);
+            }
+        };
         for ui in 0..n_u_bay {
             let u0 = u_start + ui as f64 * u_step;
             let u1 = (u0 + u_step).min(u_end);
@@ -953,25 +1007,59 @@ pub fn build_ferry_corridor_with_bay(ground_at: &dyn Fn(f64, f64) -> f64, bay_de
                 let p11 = at_uv(u1, vb);
                 let p01 = at_uv(u0, vb);
                 let h = (((ui as i64).wrapping_mul(73_856_093) ^ (vi_band as i64).wrapping_mul(19_349_663)).rem_euclid(19) as f64) / 18.0;
-                let k = 0.965 + 0.055 * h;
+                let k = 0.955 + 0.090 * h;
                 let col = [bay_base_col[0] * k, bay_base_col[1] * k, bay_base_col[2] * k];
-                let a = [p00[0], bay_y_slab, p00[1]];
-                let b = [p10[0], bay_y_slab, p10[1]];
-                let c = [p11[0], bay_y_slab, p11[1]];
-                let d = [p01[0], bay_y_slab, p01[1]];
-                // Ensure +Y upward normal winding.
-                let e1 = [b[0] - a[0], b[2] - a[2]];
-                let e2 = [d[0] - a[0], d[2] - a[2]];
-                let cross_y = e1[1] * e2[0] - e1[0] * e2[1];
                 let (kd_a, kd_b) = (tag_for_kd(bay_pitch_m + (vb - va)), tag_for_kd(bay_pitch_m));
-                if cross_y >= 0.0 {
-                    m.bay_floor.quad(a, b, c, d, col);
-                    m.bay_floor_tags.extend_from_slice(&[kd_a, kd_a, kd_b, kd_b]);
-                } else {
-                    m.bay_floor.quad(d, c, b, a, col);
-                    m.bay_floor_tags.extend_from_slice(&[kd_b, kd_b, kd_a, kd_a]);
-                }
+                push_bay_quad(
+                    m,
+                    [p00[0], bay_y_slab, p00[1]],
+                    [p10[0], bay_y_slab, p10[1]],
+                    [p11[0], bay_y_slab, p11[1]],
+                    [p01[0], bay_y_slab, p01[1]],
+                    col,
+                    kd_a,
+                    kd_b,
+                );
             }
+        }
+        // Subtle thin architectural concrete expansion score seams along orthogonal pour bays
+        // (`width = 0.038 m`, warm weathered `#7c7870` tone, replacing thick black `wr_joints` grids).
+        let seam_kd = tag_for_kd(bay_pitch_m);
+        for &vc in &v_cuts[1..v_cuts.len().saturating_sub(1)] {
+            let p00 = at_uv(u_start, vc - seam_half);
+            let p10 = at_uv(u_end, vc - seam_half);
+            let p11 = at_uv(u_end, vc + seam_half);
+            let p01 = at_uv(u_start, vc + seam_half);
+            push_bay_quad(
+                m,
+                [p00[0], bay_y_seam, p00[1]],
+                [p10[0], bay_y_seam, p10[1]],
+                [p11[0], bay_y_seam, p11[1]],
+                [p01[0], bay_y_seam, p01[1]],
+                bay_seam_col,
+                seam_kd,
+                seam_kd,
+            );
+        }
+        for ui in 1..n_u_bay {
+            let uc = u_start + ui as f64 * u_step;
+            if uc >= u_end - 0.25 {
+                break;
+            }
+            let p00 = at_uv(uc - seam_half, v_lo);
+            let p10 = at_uv(uc + seam_half, v_lo);
+            let p11 = at_uv(uc + seam_half, v_hi);
+            let p01 = at_uv(uc - seam_half, v_hi);
+            push_bay_quad(
+                m,
+                [p00[0], bay_y_seam, p00[1]],
+                [p10[0], bay_y_seam, p10[1]],
+                [p11[0], bay_y_seam, p11[1]],
+                [p01[0], bay_y_seam, p01[1]],
+                bay_seam_col,
+                seam_kd,
+                seam_kd,
+            );
         }
     };
     // Main 200 m bayfront promenade strictly inside the surveyed `ferryPier` deck (`v = -56.95..-47.18 m`),

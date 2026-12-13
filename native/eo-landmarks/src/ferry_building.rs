@@ -2558,46 +2558,51 @@ pub fn build_stitched(
         }
 
         // 2. Iconic two-sided open-backed rooftop `PORT OF SAN FRANCISCO` crimson neon sign
-        //    (`sheet_09` frames `20`, `21`, `26`, `27`, `28`):
-        //    Mounted on an open dark-steel lattice truss at `v = -20.5 m` (`PORT OF` south of tower,
-        //    `SAN FRANCISCO` north, `y = 21.15..23.60 m`) aligned 1:1 with `skyline.rs`.
-        //    In daytime: dark structural crimson-red channel letters (`F::Neon` `#751615`, ZERO glow)
-        //    on dark open lattice steel (`F::Frame`). At night: `F::Neon` emits AgX-safe vivid
-        //    ruby-crimson (`#F0414B`, `[1.0, 0.04, 0.03]`) on BOTH East (bay-facing) AND West
-        //    (reverse-glowing parapet silhouette) faces via dedicated `LM_PROJ` neon projectors!
-        let sign_w = Wall::new([length, -20.5], [0.0, -20.5], [0.0, -1.0]);
-        let sign_y0 = 21.15;
-        let sign_h = 2.45;
+        //    (`sheet_09` frames `20`, `21`, `26`, `27`, `28`, `sheet_04` #36):
+        //    Mounted solidly atop the central nave roof monitor ridge (`v = -0.5 * depth`,
+        //    `y = 23.85..26.45 m`) with symmetric East+West angled roof stay braces into the monitor
+        //    slopes so BOTH `PORT OF` (south wing) and `SAN FRANCISCO` (north wing) clear the East
+        //    bay cornice in `hero1`, clear the West central pavilion parapet (`SAN` never clipped in
+        //    `corridor1`/`corridor7`), and keep `'F'` cleanly open at the bottom with ZERO mounting
+        //    bars emitted into `F::Neon` (all rails/stanchions live strictly in `F::Frame`).
+        let sign_v = -0.5 * depth;
+        let sign_w = Wall::new([length, sign_v], [0.0, sign_v], [0.0, -1.0]);
+        let sign_y0 = 23.85;
+        let sign_h = 2.60;
         let sign_y1 = sign_y0 + sign_h;
-        let port_s0 = (length - pu1 - 27.5).max(6.0);
-        let port_s1 = (length - pu1 - 7.0).max(port_s0 + 14.0);
-        let sf_s0 = (length - pu0 + 6.5).min(length - 39.0);
-        let sf_s1 = (length - pu0 + 38.5).min(length - 6.0);
+        let port_s0 = (length - pu1 - 35.0).max(6.0);
+        let port_s1 = (length - pu1 - 13.5).max(port_s0 + 18.0);
+        let sf_s0 = (length - pu0 + 22.5).min(length - 35.0);
+        let sf_s1 = (length - pu0 + 51.5).min(length - 6.0);
         let emit_sign_run = |b: &mut B, text: &str, rs0: f64, rs1: f64| {
             let truss_d = 0.0;
-            // Structural open dark-steel chords, stanchions & rear roof stays (tucked below `sign_y0`
-            // so nothing blocks either East or West open-backed crimson neon tubes).
-            b.wbox(F::Frame, &sign_w, [rs0 - 0.6, rs1 + 0.6], [sign_y0 - 0.28, sign_y0 - 0.12], [truss_d - 0.05, truss_d + 0.05], true, true, 0.92);
-            b.wbox(F::Frame, &sign_w, [rs0 - 0.6, rs1 + 0.6], [sign_y1 + 0.10, sign_y1 + 0.24], [truss_d - 0.05, truss_d + 0.05], true, true, 0.92);
-            let posts = ((rs1 - rs0) / 3.8).round().max(3.0) as usize;
+            // Structural open dark-steel backing rails, stanchions & symmetric East/West roof stays
+            // strictly in `F::Frame` (recessed behind the letter channels with NO bottom bar under
+            // `sign_y0` and NO top cap above `sign_y1`, matching real open-sky rooftop neon letters).
+            b.wbox(F::Frame, &sign_w, [rs0 - 0.35, rs1 + 0.35], [sign_y0 + 0.34, sign_y0 + 0.44], [truss_d - 0.04, truss_d + 0.04], true, true, 0.90);
+            b.wbox(F::Frame, &sign_w, [rs0 - 0.35, rs1 + 0.35], [sign_y0 + 1.78, sign_y0 + 1.88], [truss_d - 0.04, truss_d + 0.04], true, true, 0.90);
+            let posts = ((rs1 - rs0) / 4.2).round().max(3.0) as usize;
             let fc = b.tone(F::Frame);
             for i in 0..=posts {
-                let ps = (rs0 - 0.5) + ((rs1 - rs0) + 1.0) * (i as f64 / posts as f64);
-                b.wbox(F::Frame, &sign_w, [ps - 0.055, ps + 0.055], [inf.roof_monitor_foot_m - 0.4, sign_y1 + 0.24], [truss_d - 0.05, truss_d + 0.05], true, false, 0.90);
-                // Angled rear brace strut down to the nave monitor foot (kept below letter bottom).
-                let a = b.p(&sign_w, ps, sign_y0 - 0.15, truss_d);
-                let c = b.p(&sign_w, ps, inf.roof_monitor_foot_m - 0.2, truss_d - 2.2);
-                b.mesh(F::Frame).beam_up(a, c, 0.09, 0.09, fc, None);
+                let ps = (rs0 - 0.25) + ((rs1 - rs0) + 0.5) * (i as f64 / posts as f64);
+                // Vertical steel stanchion anchored solidly into the nave roof monitor structure.
+                b.wbox(F::Frame, &sign_w, [ps - 0.055, ps + 0.055], [inf.roof_monitor_foot_m - 0.4, sign_y1 - 0.20], [truss_d - 0.045, truss_d + 0.045], true, false, 0.90);
+                // Symmetric East & West angled roof stay braces bolted onto both monitor slopes.
+                let brace_top = b.p(&sign_w, ps, sign_y0 + 0.38, truss_d);
+                let brace_e = b.p(&sign_w, ps, inf.roof_clerestory_top_m - 0.25, truss_d + 2.4);
+                let brace_w = b.p(&sign_w, ps, inf.roof_clerestory_top_m - 0.25, truss_d - 2.4);
+                b.mesh(F::Frame).beam_up(brace_top, brace_e, 0.085, 0.085, fc, None);
+                b.mesh(F::Frame).beam_up(brace_top, brace_w, 0.085, 0.085, fc, None);
                 if i < posts {
-                    let ps_n = (rs0 - 0.5) + ((rs1 - rs0) + 1.0) * ((i + 1) as f64 / posts as f64);
-                    let d0 = b.p(&sign_w, ps, sign_y0 - 0.18, truss_d);
-                    let d1 = b.p(&sign_w, ps_n, sign_y1 + 0.12, truss_d);
-                    b.mesh(F::Frame).beam_up(d0, d1, 0.055, 0.055, fc, None);
+                    let ps_n = (rs0 - 0.25) + ((rs1 - rs0) + 0.5) * ((i + 1) as f64 / posts as f64);
+                    let d0 = b.p(&sign_w, ps, sign_y0 + 0.38, truss_d);
+                    let d1 = b.p(&sign_w, ps_n, sign_y0 + 1.82, truss_d);
+                    b.mesh(F::Frame).beam_up(d0, d1, 0.05, 0.05, fc, None);
                 }
             }
-            // Bold 3D block sans-serif channel letters: slim dark steel channel body (`v = -20.57..-20.43`)
-            // flanked by two-sided open-backed crimson neon tubes (`F::Neon`) proud on BOTH East (`v = -20.68`)
-            // and West (`v = -20.25`) faces so vivid ruby-crimson glows from SF Bay AND Harry Bridges Plaza.
+            // Bold 3D block sans-serif channel letters: slim dark steel channel body (`d = 0.0`)
+            // flanked by two-sided open-backed crimson neon tubes (`F::Neon`) proud on BOTH East (`d = +0.18`)
+            // and West (`d = -0.22`) faces so vivid ruby-crimson glows from SF Bay AND Harry Bridges Plaza.
             let chars: Vec<char> = text.chars().collect();
             let step = (rs1 - rs0) / chars.len() as f64;
             let lw = (step * 0.72).min(1.65);
@@ -2626,17 +2631,17 @@ pub fn build_stitched(
                 let fc = b.tone(F::Frame);
                 let nc = b.tone(F::Neon);
                 for &[ax, ay, bx, by] in strokes {
-                    // Slim dark steel structural channel return body (`v = -20.57..-20.43`).
+                    // Slim dark steel structural channel return body (`d = 0.0`).
                     let pa = b.p(&sign_w, x0 + ax * lw, sign_y0 + ay * lh, 0.0);
                     let pb = b.p(&sign_w, x0 + bx * lw, sign_y0 + by * lh, 0.0);
                     b.mesh(F::Frame).beam_up(pa, pb, st, 0.14, fc, Some(up_east));
-                    // East (Bay-facing) crimson neon tube (`d = +0.18` -> `v = -20.68`, proud of channel & skyline neon).
+                    // East (Bay-facing) crimson neon tube (`d = +0.18`, proud of dark steel channel).
                     let ea = b.p(&sign_w, x0 + ax * lw, sign_y0 + ay * lh, 0.18);
                     let eb = b.p(&sign_w, x0 + bx * lw, sign_y0 + by * lh, 0.18);
                     b.mesh(F::Neon).beam_up(ea, eb, st * 0.72, 0.095, nc, Some(up_east));
-                    // West (reverse-glowing Harry Bridges Plaza silhouette) crimson neon tube (`d = -0.25` -> `v = -20.25`).
-                    let wa = b.p(&sign_w, x0 + ax * lw, sign_y0 + ay * lh, -0.25);
-                    let wb = b.p(&sign_w, x0 + bx * lw, sign_y0 + by * lh, -0.25);
+                    // West (reverse-glowing Harry Bridges Plaza silhouette) crimson neon tube (`d = -0.22`).
+                    let wa = b.p(&sign_w, x0 + ax * lw, sign_y0 + ay * lh, -0.22);
+                    let wb = b.p(&sign_w, x0 + bx * lw, sign_y0 + by * lh, -0.22);
                     b.mesh(F::Neon).beam_up(wa, wb, st * 0.72, 0.095, nc, Some(up_west));
                 }
             }
@@ -4224,6 +4229,7 @@ pub(crate) mod tests {
         assert!(bay_metal.mesh.triangles() > 2_000, "expected bayward seafoam-sage metal spandrel & lunette tracery, got {}", bay_metal.mesh.triangles());
         let neon = arch.parts.iter().find(|p| p.key == "neon:emissive-glass").expect("neon:emissive-glass part present with --ferry-architecture");
         assert!(neon.kit.is_none() && !neon.cast && neon.mesh.triangles() > 1_000, "expected two-sided rooftop crimson neon tubes, got {}", neon.mesh.triangles());
+        assert!(neon.mesh.min_y >= 3.0 + 23.6, "rooftop neon must stand cleanly above the 22.6 m monitor ridge for East+West visibility, got min_y={:.2}", neon.mesh.min_y);
         for p in &arch.parts {
             assert!(p.kit.is_some() || p.key == "glass" || p.key.contains(':'), "part `{}` lacks semantic/kit tag", p.key);
         }
