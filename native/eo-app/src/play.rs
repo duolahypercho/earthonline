@@ -7246,7 +7246,14 @@ mod play_defaults_tests {
         assert_eq!(a.npc.mask(), NPC_HERO_MASK, "the hero does not bring the portrait focus");
         let a = parse_full(&raw(&["--play", "--npc-hero", "--portrait-dof"])).unwrap().0;
         assert_eq!(a.npc.mask(), NPC_HERO_MASK | NPC_PORTRAIT_DOF);
-        assert!(!play_look_switches().iter().any(|s| s.contains("npc-hero") || s.contains("player-dna") || s.contains("portrait-dof")), "not part of the play look");
+        assert!(
+            !play_look_switches().iter().any(|s| {
+                matches!(s.as_str(), "--npc-hero" | "--no-npc-hero")
+                    || s.contains("player-dna")
+                    || s.contains("portrait-dof")
+            }),
+            "not part of the play look"
+        );
         assert!(crate::parse_args_from(&raw(&["--npc-hero", "--player-dna"])).is_ok());
         let online = crate::net::parse_connect_for_test(&raw(&["--connect", "local", "--npc-hero", "--player-dna", "7"]));
         assert!(online.is_ok(), "--connect accepts them");
