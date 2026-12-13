@@ -187,6 +187,7 @@ pub struct PlayGlobals {
     transit_stop_furniture: Option<bool>,
     corridor_plaza_arch: Option<bool>,
     shop_depth: Option<bool>,
+    anamorphic_lens: Option<bool>,
 }
 
 /// The vegetation globals the play look sets, for the switch registry's probes (switches.rs:
@@ -306,6 +307,7 @@ impl PlayGlobals {
         if let Some(v) = self.transit_stop_furniture { eo_landmarks::features::set_transit_stop_furniture(v); }
         if let Some(v) = self.corridor_plaza_arch { eo_landmarks::features::set_corridor_plaza_arch(v); }
         if let Some(v) = self.shop_depth { eo_landmarks::features::set_shop_depth(v); }
+        if let Some(v) = self.anamorphic_lens { eo_render::cine_post::set_anamorphic_lens(v); }
     }
 }
 
@@ -1766,6 +1768,7 @@ fn play_look_defaults_with(
     g.transit_stop_furniture = Some(ts && query("--transit-stop-furniture", "--no-transit-stop-furniture", None));
     g.corridor_plaza_arch = Some(query("--corridor-plaza-arch", "--no-corridor-plaza-arch", None));
     g.shop_depth = Some(query("--shop-depth", "--no-shop-depth", None));
+    g.anamorphic_lens = Some(query("--anamorphic-lens", "--no-anamorphic-lens", None));
 }
 
 fn load_world(args: &Args) -> Result<World> {

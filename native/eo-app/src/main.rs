@@ -1264,6 +1264,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             "--transit-stop-furniture" | "--no-transit-stop-furniture" => eo_landmarks::features::set_transit_stop_furniture(s == "--transit-stop-furniture"), // citywide platform tactile strips, curved glass shelters, benches, guardrails & stop pylons
             "--ferry-architecture" | "--no-ferry-architecture" => eo_landmarks::features::set_ferry_architecture(s == "--ferry-architecture"), // authentic Ferry Building Beaux-Arts pavilion, diamond tracery, rooftop sign & bay mezzanine
             "--corridor-plaza-arch" | "--no-corridor-plaza-arch" => eo_landmarks::features::set_corridor_plaza_arch(s == "--corridor-plaza-arch"), // Harry Bridges Plaza beacon towers, granite slabs, spherical bollards, guide rails, pylons, benches & hatches
+            "--anamorphic-lens" | "--no-anamorphic-lens" => eo_render::cine_post::set_anamorphic_lens(s == "--anamorphic-lens"), // cinema-grade horizontal anamorphic streak flare, coated oval ghosts & bounded film halation
             "--bus-sign" => *BUS_SIGN_ROUTE.lock().unwrap_or_else(|e| e.into_inner()) = Some(BUS_SIGN_DEFAULT_ROUTE.to_string()), // the bus's destination sign as an LED matrix with a feed route (opt-in; off: the model's lettering, as before)
             "--bus-sign-route" => *BUS_SIGN_ROUTE.lock().unwrap_or_else(|e| e.into_inner()) = Some(val()?), // (`--bus-sign` with this route_short_name)
             "--no-bus-sign" => *BUS_SIGN_ROUTE.lock().unwrap_or_else(|e| e.into_inner()) = None,
