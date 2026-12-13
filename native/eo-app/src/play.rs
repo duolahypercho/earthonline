@@ -1188,6 +1188,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
                 g.people_motion = Some(on);
                 g.people_idles = Some(on);
                 g.people_gait = Some(on);
+                g.npc_hero_gait = Some(on);
             }
             "--street-survey" | "--no-street-survey" => {
                 let on = s == "--street-survey";
@@ -1711,6 +1712,8 @@ fn play_look_defaults_with(
     g.people_motion = Some(query("--people-motion", "--no-people-motion", Some(("--crowd", "--no-crowd"))));
     g.people_idles = Some(query("--people-idles", "--no-people-idles", Some(("--crowd", "--no-crowd"))));
     g.people_gait = Some(query("--people-gait", "--no-people-gait", Some(("--crowd", "--no-crowd"))));
+    g.hero_locomotion = Some(query("--hero-locomotion", "--no-hero-locomotion", None));
+    g.npc_hero_gait = Some(query("--npc-hero-gait", "--no-npc-hero-gait", Some(("--crowd", "--no-crowd"))));
     // 8. Night photometry, lit interiors, luminaires & signal spill (`--night-photometry`, `--signals`)
     a.look.sky.night_photometry = query("--night-photometry", "--no-night-photometry", None);
     a.look.sky.lamp_bounce = query("--lamp-bounce", "--no-lamp-bounce", Some(("--night-photometry", "--no-night-photometry")));
