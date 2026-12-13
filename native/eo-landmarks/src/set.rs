@@ -1867,6 +1867,37 @@ impl LandmarkSet {
         Some(report)
     }
 
+    /// Market Street corridor photorealism and 1:1 streetscape
+    /// (`market_street_detail.rs`: Muni F-Market brick boarding islands with
+    /// golden-yellow wave shelters & black inverted-U guardrails, extended
+    /// F-Market rails & red transit lanes, granite curb headers, utility
+    /// patches & vault hatches, Morris kiosks, Bigbelly bins, newsrack banks,
+    /// Powell cable-car turntable, and rich ground-floor storefront depth).
+    /// Nothing when `--no-market-street-detail`.
+    pub fn add_market_street_detail<'a>(
+        &mut self,
+        repo_root: &std::path::Path,
+        ca: &eo_data::CaStandards,
+        cache_dir: Option<&std::path::Path>,
+        cache_tag: &str,
+        build_query: impl FnOnce() -> crate::market_street_detail::StreetQuery<'a>,
+    ) -> Result<Option<crate::market_street_detail::Report>> {
+        if !crate::market_street_detail::enabled() {
+            return Ok(None);
+        }
+        let built = crate::market_street_detail::build_cached(repo_root, ca, cache_dir, cache_tag, build_query)?;
+        self.structures.extend(built.structures);
+        self.lights.extend(built.lights);
+        if !built.walk_faces.is_empty() || !built.barrier_faces.is_empty() {
+            self.promenade_surfaces.push(crate::promenade::Surfaces {
+                name: "Market Street Boarding Islands",
+                walk: built.walk_faces,
+                barrier: built.barrier_faces,
+            });
+        }
+        Ok(Some(built.report))
+    }
+
     pub fn triangles(&self, role: Role) -> usize {
         self.landmarks.iter().flat_map(|l| &l.draws).filter(|d| d.role == role).map(|d| d.mesh.triangles()).sum()
     }
