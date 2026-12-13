@@ -572,6 +572,29 @@ pub fn structure_class_for(key: &str, flags: u32) -> Option<ClassUse> {
     if key.contains("ferry-pier-deck") {
         return Some(cu("concrete_wall_008", None, MODE_DETAIL, DRIVE_NONE, 0.8, 0.0, 0.3, 0.8));
     }
+    // Harry Bridges Plaza civic furniture & Embarcadero transit boarding island architectural materials:
+    // route each specialized surface to its authentic 4K CC0 PBR scan rather than coarse generic fallbacks.
+    if key.contains("corridor-plaza:") {
+        if key.ends_with(":granite") {
+            return Some(cu("granite_wall", None, MODE_DETAIL, DRIVE_NONE, 0.88, 0.0, 0.30, 0.80));
+        }
+        if key.ends_with(":concrete") {
+            // Smooth fluted architectural cast concrete (beacon shafts), not board-formed timber shuttering.
+            return Some(cu("concrete_wall_008", None, MODE_DETAIL, DRIVE_NONE, 0.84, 0.0, 0.30, 0.78));
+        }
+        if key.ends_with(":wood") {
+            // Oiled hardwood bench slats (`Planks010`), not house clapboard siding.
+            return Some(cu("Planks010", None, MODE_DETAIL, DRIVE_NONE, 0.95, 0.0, 0.24, 0.76));
+        }
+    }
+    if key.contains("transit:tactile-warning") {
+        // Federal Yellow ADA truncated-dome tactile strips: matte textured mineral/elastomer micro-relief
+        // (`gravel_floor_03`), never board-formed wood concrete.
+        return Some(cu("gravel_floor_03", None, MODE_DETAIL, DRIVE_NONE, 0.95, 0.0, 0.18, 0.48));
+    }
+    if key.contains("transit:bench-wood") {
+        return Some(cu("Planks010", None, MODE_DETAIL, DRIVE_NONE, 0.95, 0.0, 0.24, 0.76));
+    }
     // Golden Gate Bridge, Bay Bridge (West & East Span), Sutro Tower, and road-bridge painted steel.
     if surf == SURFACE_PAINTED_STEEL
         || key.ends_with(":orange")
@@ -1829,5 +1852,35 @@ mod tests {
         assert_eq!(c.unmapped(), base + 3);
         let buckets = c.vertex_excluded + c.kit_no_scan.values().sum::<usize>() + c.vertex_no_scan.values().sum::<usize>() + c.flat.values().sum::<usize>() + c.uv0_own_maps;
         assert_eq!(buckets, c.unmapped(), "every unmapped row is in one bucket");
+    }
+
+    #[test]
+    fn ferry_corridor_and_transit_structures_route_to_4k_cc0_sets() {
+        for (key, want_set, want_mode) in [
+            ("structure:corridor-plaza:granite", "granite_wall", MODE_DETAIL),
+            ("structure:corridor-plaza:concrete", "concrete_wall_008", MODE_DETAIL),
+            ("structure:corridor-plaza:steel", "blue_metal_plate", MODE_PAINTED),
+            ("structure:corridor-plaza:metal", "blue_metal_plate", MODE_PAINTED),
+            ("structure:corridor-plaza:wood", "Planks010", MODE_DETAIL),
+            ("structure:transit:tactile-warning:concrete", "gravel_floor_03", MODE_DETAIL),
+            ("structure:transit:shelter-frame:steel", "blue_metal_plate", MODE_PAINTED),
+            ("structure:transit:shelter-roof:metal", "blue_metal_plate", MODE_PAINTED),
+            ("structure:transit:bench-wood:wood", "Planks010", MODE_DETAIL),
+            ("structure:transit:stop-sign:metal", "blue_metal_plate", MODE_PAINTED),
+        ] {
+            let c = structure_class(key).unwrap_or_else(|| panic!("missing 4K CC0 class for {key}"));
+            assert_eq!(c.a, want_set, "{key}");
+            assert_eq!(c.mode, want_mode, "{key}");
+            assert!(layer_of(c.a).is_some(), "{key}: layer_of({}) missing", c.a);
+        }
+        // Glass windscreens & ribbon glass blocks are excluded by design (F_GLASS / smooth dielectric).
+        for key in ["structure:corridor-plaza:glass", "structure:transit:shelter-glass", "structure:ferry-building:ribbon-glass:glass-block"] {
+            assert!(structure_class(key).is_none(), "{key} must stay excluded");
+        }
+        // Ferry Building kit finishes all bind 4K CC0 sets cleanly.
+        for kit in ["limestone-ashlar", "cast-stone-trim", "cast-stone", "painted-white", "painted-steel", "asphalt-roof"] {
+            let c = kit_class(kit).unwrap_or_else(|| panic!("missing kit_class for {kit}"));
+            assert!(layer_of(c.a).is_some(), "{kit}: layer_of({}) missing", c.a);
+        }
     }
 }

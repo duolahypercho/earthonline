@@ -575,11 +575,19 @@ pub fn append(scene: &mut Scene, set: &LandmarkSet, materials: &mut MaterialTabl
             let first = scene.objects.len();
             out.objects += push_chunks(scene, next_chunks(), ObjectKind::Street, crate::scene::LOD_ALWAYS, crate::scene::NO_GROUP, mat);
             let vfirst = scene.objects[first].base_vertex as usize;
-            // no kerb line (-127); a surveyed slab plaza its record instead (plaza_slab_w).
-            let w = eo_landmarks::plaza::slab_paving_index(&s.name).map_or(-127i8, plaza_slab_w);
+            // Surveyed slab plazas carry their record code (plaza_slab_w); footways with
+            // explicit per-vertex kerb-distance tags (`s.mesh.tags`, e.g. Ferry Building
+            // forecourt and rail boarding island decks) preserve their packed `normal.w` so
+            // `cc0_scoring`, `wx_walk` and `sp_slabs` draw true 3-ft SF scored concrete; all
+            // other footways take -127 (no kerb line).
+            let slab_w = eo_landmarks::plaza::slab_paving_index(&s.name).map(plaza_slab_w);
+            let keep_tags = slab_w.is_none() && s.mesh.tags.is_some();
+            let fallback_w = slab_w.unwrap_or(-127i8);
             for v in &mut scene.vertices[vfirst..] {
                 v.color = (v.color & 0x00ff_ffff) | ((crate::street::class::FOOTWAY as u32) << 24);
-                v.normal = (v.normal & 0x00ff_ffff) | ((w as u8 as u32) << 24);
+                if !keep_tags || (v.normal >> 24) == 0 {
+                    v.normal = (v.normal & 0x00ff_ffff) | ((fallback_w as u8 as u32) << 24);
+                }
             }
             out.always_triangles += s.mesh.triangles();
             continue;
@@ -599,7 +607,7 @@ pub fn append(scene: &mut Scene, set: &LandmarkSet, materials: &mut MaterialTabl
             gm.rough_flatten = FERRY_CLOCK_DIAL_TAG;
             gm.thin_absorption = dial_ceil_y as f32;
             materials.named("structure:ferry-building:dial", gm)
-        } else if s.name == "ferry-building:skylight" {
+        } else if s.name == "ferry-building:skylight" || s.name == "ferry-building:skylight:glass" {
             // Ferry Building nave roof monitor clerestory & skylight (glossy glass by day,
             // subtle warm dusk/night interior lantern HDR glow).
             let mut gm = material(&s.material, [0.0, 0.0], false);
@@ -1758,5 +1766,64 @@ mod bridge_pavement_tests {
         assert_ne!(gm.flags & F_GLASS, 0, "toll booth glazing must set F_GLASS");
         assert_ne!(gm.flags & F_BLEND, 0, "toll booth glazing must set F_BLEND");
         assert!(gm.base[3] > 0.05 && gm.base[3] < 0.30, "unexpected booth glass opacity {}", gm.base[3]);
+    }
+
+    #[test]
+    fn tagged_footways_preserve_kerb_distance_and_skylight_glass_binds_clerestory_tag() {
+        let mut tagged_mesh = eo_landmarks::MeshArrays::new("ferry-building:floor:concrete");
+        tagged_mesh.quad([0.0, 2.0, 0.0], [1.0, 2.0, 0.0], [1.0, 2.0, 1.0], [0.0, 2.0, 1.0], [0.84, 0.85, 0.86]);
+        let mut tagged_frozen = tagged_mesh.freeze();
+        tagged_frozen.tags = Some(vec![36, 36, 54, 54]);
+
+        let mut plain_mesh = eo_landmarks::MeshArrays::new("plaza-paving");
+        plain_mesh.quad([5.0, 2.0, 0.0], [6.0, 2.0, 0.0], [6.0, 2.0, 1.0], [5.0, 2.0, 1.0], [0.70, 0.70, 0.70]);
+        let plain_frozen = plain_mesh.freeze();
+
+        let mut sky_mesh = eo_landmarks::MeshArrays::new("ferry-building:skylight:glass");
+        sky_mesh.quad([0.0, 20.0, 0.0], [1.0, 20.0, 0.0], [1.0, 20.0, 1.0], [0.0, 20.0, 1.0], [0.06, 0.07, 0.08]);
+        let sky_frozen = sky_mesh.freeze();
+
+        let mat = eo_landmarks::data::Material {
+            roughness: 0.9,
+            metalness: 0.0,
+            env_class: "sidewalk".into(),
+            surface: None,
+            draw: None,
+            wire: false,
+            surface_options: None,
+        };
+        let mut set = LandmarkSet::default();
+        set.structures = vec![
+            eo_landmarks::set::Structure { name: "ferry-building:floor:concrete".into(), cast: false, footway: true, kit: None, material: mat.clone(), mesh: tagged_frozen },
+            eo_landmarks::set::Structure { name: "plaza-paving".into(), cast: false, footway: true, kit: None, material: mat.clone(), mesh: plain_frozen },
+            eo_landmarks::set::Structure { name: "ferry-building:skylight:glass".into(), cast: true, footway: false, kit: None, material: mat, mesh: sky_frozen },
+        ];
+        let mut scene = Scene {
+            vertices: vec![],
+            indices: vec![],
+            objects: vec![],
+            stats: Default::default(),
+            world_min: [0.0; 3],
+            world_max: [0.0; 3],
+        };
+        let mut materials = MaterialTable::new();
+        append(&mut scene, &set, &mut materials, 0);
+
+        // Tagged footway preserves non-zero kd bytes (36, 54); untagged footway gets -127.
+        let mut saw_36 = 0;
+        let mut saw_54 = 0;
+        let mut saw_untagged = 0;
+        for v in &scene.vertices {
+            let w = (v.normal >> 24) as i8;
+            match w {
+                36 => saw_36 += 1,
+                54 => saw_54 += 1,
+                -127 => saw_untagged += 1,
+                _ => {}
+            }
+        }
+        assert_eq!((saw_36, saw_54, saw_untagged), (2, 2, 4), "expected tagged footway kd bytes preserved and untagged footway at -127");
+        let sky_idx = materials.by_name("structure:ferry-building:skylight").expect("ferry-building:skylight:glass must register clerestory material") as usize;
+        assert!((materials.gpu[sky_idx].rough_flatten - FERRY_CLERESTORY_TAG).abs() < 1e-5, "expected FERRY_CLERESTORY_TAG on skylight:glass");
     }
 }

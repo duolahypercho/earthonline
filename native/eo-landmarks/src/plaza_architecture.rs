@@ -145,9 +145,15 @@ pub fn emit_beacon_tower(m: &mut PlazaMeshes, cx: f64, cz: f64, y0: f64, yaw: f6
         let b1 = [cx + dx * 1.12, y0 + 7.45, cz + dz * 1.12];
         m.steel.beam_up(b0, b1, 0.10, 0.12, steel_dark, None);
     }
-    for (ry, rr, rh) in [(7.45, 1.05, 0.12), (9.55, 1.38, 0.14)] {
+    // Open octagonal perimeter steel collar rings (leaving the glowing frosted glass core continuous
+    // from collar to canopy dish instead of slicing across the lantern interior).
+    for (ry, rr, rh) in [(7.45, 1.05, 0.11), (9.55, 1.38, 0.13)] {
         let r_ring = reg_ring(cx, cz, rr, 8, yaw + PI / 8.0);
-        m.steel.prism(&r_ring, y0 + ry, y0 + ry + rh, steel_dark, true, true);
+        for i in 0..r_ring.len() {
+            let a = r_ring[i];
+            let b = r_ring[(i + 1) % r_ring.len()];
+            m.steel.beam_up([a[0], y0 + ry, a[1]], [b[0], y0 + ry, b[1]], 0.08, rh, steel_dark, None);
+        }
     }
 
     // 5. Flared inverted octagonal dish / trumpet canopy crown (`10.15 .. 11.45 m`).
@@ -167,9 +173,9 @@ pub fn emit_beacon_tower(m: &mut PlazaMeshes, cx: f64, cz: f64, y0: f64, yaw: f6
         [cx, y0 + 9.45, cz],
         [cx, y0 + 0.2, cz],
         colour,
-        520.0,
-        18.0,
-        74.0_f64.to_radians(),
+        950.0,
+        26.0,
+        78.0_f64.to_radians(),
         0.52,
     ));
     let crown_col = crate::lights::unit_luminance(0xfff4e0);
@@ -177,8 +183,8 @@ pub fn emit_beacon_tower(m: &mut PlazaMeshes, cx: f64, cz: f64, y0: f64, yaw: f6
         [cx, y0 + 6.20, cz],
         [cx, y0 + 11.20, cz],
         crown_col,
-        360.0,
-        7.5,
+        420.0,
+        8.5,
         72.0_f64.to_radians(),
         0.55,
     ));
@@ -449,13 +455,13 @@ pub fn build_ferry_corridor(ground_at: &dyn Fn(f64, f64) -> f64) -> PlazaArchite
             [p_src[0], g + 6.95, p_src[1]],
             [p_aim[0], g + 17.6, p_aim[1]],
             uplight_col,
-            780.0,
-            18.5,
+            960.0,
+            20.0,
             52.0_f64.to_radians(),
             0.55,
         ));
     }
-    for wing_u in [42.0_f64, 158.0_f64] {
+    for wing_u in [22.0_f64, 56.0_f64, 144.0_f64, 178.0_f64] {
         let p_src = at_uv(wing_u, 1.45);
         let p_aim = at_uv(wing_u, 0.05);
         let g = ground_at(p_src[0], p_src[1]);
@@ -463,10 +469,26 @@ pub fn build_ferry_corridor(ground_at: &dyn Fn(f64, f64) -> f64) -> PlazaArchite
             [p_src[0], g + 7.90, p_src[1]],
             [p_aim[0], g + 15.6, p_aim[1]],
             uplight_col,
-            540.0,
-            24.0,
+            620.0,
+            26.0,
             68.0_f64.to_radians(),
             0.60,
+        ));
+    }
+    // Dedicated architectural floodlights washing the Giralda clock tower shaft & belfry at night
+    // (01_Ferry_Building_at_night.jpg & sheet_04 frame 35).
+    for off_u in [-2.8_f64, 2.8_f64] {
+        let p_src = at_uv(mid_pav + off_u, pd - 0.8);
+        let p_aim = at_uv(mid_pav + off_u * 0.35, -3.5);
+        let g = ground_at(p_src[0], p_src[1]);
+        m.lights.push(crate::lights::light(
+            [p_src[0], g + 20.6, p_src[1]],
+            [p_aim[0], g + 46.5, p_aim[1]],
+            uplight_col,
+            1600.0,
+            38.0,
+            42.0_f64.to_radians(),
+            0.50,
         ));
     }
 
@@ -537,6 +559,7 @@ mod tests {
 
     #[test]
     fn corridor_plaza_architecture_grounds_and_kills_cleanly() {
+        let _g = crate::plaza::tests::PLAZA_ARCH_SWITCH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         crate::features::set_corridor_plaza_arch(false);
         let off = build_ferry_corridor(&|_, _| 2.5);
         assert_eq!(off.triangles, 0);
@@ -547,13 +570,45 @@ mod tests {
         crate::features::set_corridor_plaza_arch(false);
 
         assert!(on.triangles > 3_000 && on.triangles < 25_000, "unexpected plaza arch tris: {}", on.triangles);
-        assert_eq!(on.lights.len(), 10, "expected 10 Harry Bridges Plaza & Ferry pavilion architectural lights");
+        assert_eq!(on.lights.len(), 14, "expected 14 Harry Bridges Plaza, Ferry pavilion, wing & clock tower lights");
         assert!(!on.granite.is_empty() && !on.steel.is_empty() && !on.wood.is_empty() && !on.metal.is_empty() && !on.glass.is_empty());
-        // Check vertical grounding: all vertices between y0 - 0.25 and y0 + 12.0 m.
-        for mesh in [&on.granite, &on.concrete, &on.steel, &on.wood, &on.metal, &on.glass] {
+        // Check vertical grounding: all vertices between y0 - 0.25 and y0 + 12.0 m, and every
+        // structural bucket touches grade (zero floating furniture).
+        for (label, mesh) in [
+            ("granite", &on.granite),
+            ("concrete", &on.concrete),
+            ("steel", &on.steel),
+            ("wood", &on.wood),
+            ("metal", &on.metal),
+            ("glass", &on.glass),
+        ] {
             for v in mesh.positions.chunks_exact(3) {
                 let y = v[1] as f64;
-                assert!(y >= 2.5 - 0.25 && y <= 2.5 + 12.0, "plaza arch vertex out of vertical bounds: y={y}");
+                assert!(y >= 2.5 - 0.25 && y <= 2.5 + 12.0, "plaza arch {label} vertex out of vertical bounds: y={y}");
+            }
+        }
+        assert!(on.granite.min_y <= 2.5, "granite plinths/bollards must anchor into grade");
+        assert!(on.steel.min_y <= 2.5, "steel legs/rails/pylons must anchor into grade");
+        // Verify zero overlap with streetcar trackbed (v = 38.5..44.2) and south-wing outdoor cafe
+        // patios (u = 149..191, v = 1.25..3.8) across all emitted plaza architecture vertices.
+        let sp = crate::ferry_building::spec();
+        let s = eo_data::groundscale::scale();
+        let sc = |p: [f64; 2]| [p[0] * s, p[1] * s];
+        let (nw, nb, sw) = (sc(sp.record.north_west), sc(sp.record.north_bay), sc(sp.record.south_west));
+        let len = (sw[0] - nw[0]).hypot(sw[1] - nw[1]);
+        let u = [(sw[0] - nw[0]) / len, (sw[1] - nw[1]) / len];
+        let mut n = [-u[1], u[0]];
+        if (nw[0] - nb[0]) * n[0] + (nw[1] - nb[1]) * n[1] < 0.0 {
+            n = [-n[0], -n[1]];
+        }
+        for mesh in [&on.granite, &on.concrete, &on.steel, &on.wood, &on.metal, &on.glass] {
+            for p in mesh.positions.chunks_exact(3) {
+                let dx = p[0] as f64 - nw[0];
+                let dz = p[2] as f64 - nw[1];
+                let lu = (dx * u[0] + dz * u[1]) / s;
+                let lv = (dx * n[0] + dz * n[1]) / s;
+                assert!(!(lv > 38.5 && lv < 44.2), "plaza arch vertex encroaches on streetcar trackbed: u={lu:.1}, v={lv:.1}");
+                assert!(!(lu > 148.0 && lu < 192.0 && lv > 1.0 && lv < 4.5), "plaza arch vertex overlaps south-wing cafe patios: u={lu:.1}, v={lv:.1}");
             }
         }
         eprintln!(
