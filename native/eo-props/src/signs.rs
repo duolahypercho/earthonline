@@ -74,6 +74,7 @@ pub fn is_critical_sign_face(face: &str) -> bool {
         face,
         "stop"
             | "allWay"
+            | "yield"
             | "doNotEnter"
             | "school"
             | "schoolAhead"
@@ -467,12 +468,22 @@ pub struct PlacedPost {
 }
 
 /// Hang the plates of a post seated on `host`'s spot (`merge_posts`) on `host`.
-fn mount_on(host: &mut PlacedPost, stack: &[(u16, f64, f64, i32)], top: f64, post_yaw: Option<f64>, post_r: f64, secondary_min: f64) {
+fn mount_on(
+    host: &mut PlacedPost,
+    stack: &[(u16, f64, f64, i32)],
+    top: f64,
+    post_yaw: Option<f64>,
+    post_r: f64,
+    secondary_min: f64,
+    stack_has_critical: bool,
+) {
     let max_yaw = MERGE_YAW_DEG.to_radians();
     let back = BACK_TO_BACK_DEG.to_radians();
-    // Follow the host post's actual packed lean so merged plates stay 100% flush with the pole shaft
-    // (plumb if the host carries a critical regulatory sign, leaning only if the host post leans).
-    let lean = host
+    // Follow the host post's actual packed lean so merged plates stay 100% flush with the pole shaft,
+    // EXCEPT if any newly mounted plate is a safety-critical regulatory/crossing sign (`STOP`, `YIELD`,
+    // `ONE WAY`, `DO NOT ENTER`, `PED XING`, `SCHOOL`): straighten the host post and its existing
+    // plates cleanly back to strictly plumb `[0.0, 0.0]`.
+    let old_lean = host
         .props
         .last()
         .filter(|p| p.model == Model::SignPost)
@@ -481,6 +492,26 @@ fn mount_on(host: &mut PlacedPost, stack: &[(u16, f64, f64, i32)], top: f64, pos
             [u[0] as f64, u[1] as f64]
         })
         .unwrap_or([0.0, 0.0]);
+    let lean = if stack_has_critical {
+        if old_lean[0].abs() > 1e-6 || old_lean[1].abs() > 1e-6 {
+            for prop in &mut host.props {
+                match prop.model {
+                    Model::SignPlate => {
+                        let h_mid = prop.pos[1] - host.ground;
+                        prop.pos[0] -= old_lean[0] * h_mid;
+                        prop.pos[2] -= old_lean[1] * h_mid;
+                    }
+                    Model::SignPost => {
+                        prop.variant = 0;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        [0.0, 0.0]
+    } else {
+        old_lean
+    };
     let mut cursor = top;
     for pl in stack {
         let h = pl.2;
@@ -619,7 +650,18 @@ pub fn plan_posts_with(w: &PropsWorld, key: (i32, i32), paved: bool, structures:
                 }
             }
             if let Some((_, p)) = host {
-                mount_on(&mut placed[p], &stack, top, post_yaw, post_r, w.std.sign_mount_secondary_min);
+                let stack_has_critical = stack
+                    .iter()
+                    .any(|pl| inv.faces.get(pl.0 as usize).is_some_and(|f| is_critical_sign_face(f)));
+                mount_on(
+                    &mut placed[p],
+                    &stack,
+                    top,
+                    post_yaw,
+                    post_r,
+                    w.std.sign_mount_secondary_min,
+                    stack_has_critical,
+                );
                 continue;
             }
         }
@@ -1012,7 +1054,7 @@ mod tests {
 
     #[test]
     fn critical_sign_faces_stay_strictly_plumb_while_non_critical_lean_within_1_2_deg() {
-        for f in ["stop", "allWay", "doNotEnter", "school", "schoolAhead", "pedestrian", "oneWayRight", "oneWayLeft"] {
+        for f in ["stop", "allWay", "yield", "doNotEnter", "school", "schoolAhead", "pedestrian", "oneWayRight", "oneWayLeft"] {
             assert!(is_critical_sign_face(f), "{f} should be classified critical");
             assert_eq!(post_lean_xz_for_faces_forced(2248.8, -1914.6, &[f]), [0.0, 0.0]);
             assert_eq!(post_lean_xz_for_faces_forced(2248.8, -1914.6, &["regulatory", f]), [0.0, 0.0]);
@@ -1037,6 +1079,61 @@ mod tests {
         }
         assert!(mid_band > 180, "organic 0.5..1.2 deg lean should cover non-critical aged posts ({mid_band}/500)");
         assert!(max_tan > 0.018 && max_tan <= cap_tan + 1e-12);
+    }
+
+    #[test]
+    fn merging_critical_plate_straightens_leaning_host_post_to_plumb() {
+        let seat = [2248.8, -1914.6];
+        let ground = 4.2;
+        let post_r = 0.03;
+        let lean = [0.016, -0.011];
+        let packed = pack_post_lean_variant(lean);
+        let unpacked = unpack_post_lean_variant(packed);
+        let h_mid0 = 2.4;
+        let yaw0 = 0.0f64;
+        let mut host = PlacedPost {
+            index: 1,
+            listed: seat,
+            seat,
+            moved_m: 0.0,
+            plates: vec![(5, yaw0, h_mid0)],
+            spans: vec![(yaw0, 2.15, 2.65)],
+            ground,
+            top: 2.65,
+            props: vec![
+                Prop {
+                    model: Model::SignPlate,
+                    pos: [
+                        seat[0] + unpacked[0] as f64 * h_mid0 + yaw0.sin() * post_r,
+                        ground + h_mid0,
+                        seat[1] + unpacked[1] as f64 * h_mid0 + yaw0.cos() * post_r,
+                    ],
+                    yaw: yaw0,
+                    scale: [0.30, 0.50, 1.0],
+                    variant: 5,
+                    live: Live::None,
+                },
+                Prop {
+                    model: Model::SignPost,
+                    pos: [seat[0], ground, seat[1]],
+                    yaw: yaw0,
+                    scale: [1.0, 2.65, 1.0],
+                    variant: packed,
+                    live: Live::None,
+                },
+            ],
+        };
+        // Mounting a critical STOP plate (face 0) straightens the host post and re-centers all plates.
+        mount_on(&mut host, &[(0, 0.762, 0.762, 255)], 3.10, Some(yaw0), post_r, 1.83, true);
+        let post = host.props.last().expect("host sign post");
+        assert_eq!(post.model, Model::SignPost);
+        assert_eq!(post.variant, 0, "merged critical regulatory post must be strictly plumb");
+        for plate in host.props.iter().filter(|p| p.model == Model::SignPlate) {
+            let ex = seat[0] + plate.yaw.sin() * post_r;
+            let ez = seat[1] + plate.yaw.cos() * post_r;
+            assert!((plate.pos[0] - ex).abs() < 1e-6, "plate x should sit flush on plumb post");
+            assert!((plate.pos[2] - ez).abs() < 1e-6, "plate z should sit flush on plumb post");
+        }
     }
 
     #[test]
