@@ -636,6 +636,8 @@ struct LibFacts {
     wall_meter_recessed: bool,
     /// Whether the 3 Embarcadero hero GLBs cooked: `[LAMP_EMBARCADERO, FERRY_CAFE_PATIO, EMBARCADERO_TREE_GRATE]`.
     embarcadero_models: [bool; 3],
+    /// GPU-instanced Russian Hill botanicals (`eo-landmarks::russian_hill_detail`) partitioned by 128 m tile key.
+    russian_hill_plants: HashMap<Key, Vec<eo_landmarks::russian_hill_detail::CorridorPlant>>,
 }
 
 /// (`--tree-impostors`) what the tile workers make a far tree's impostor record from.
@@ -1124,6 +1126,10 @@ impl PropsRuntime {
         let city = world.city.clone(); // the furniture frontage and the service drops read the loaded buildings
         let structures = world.structures.clone(); // the grade-separated roads (`--structures`)
         let supermarket = world.supermarket.as_ref().map(|sm| sm.venue_layout()); // (`--supermarket`)
+        let mut russian_hill_plants: HashMap<Key, Vec<eo_landmarks::russian_hill_detail::CorridorPlant>> = HashMap::new();
+        for &p in world.russian_hill_plants.iter() {
+            russian_hill_plants.entry(eo_street::tile_key(p.pos[0], p.pos[2])).or_default().push(p);
+        }
         let gas_station_exclusions = world
             .gas_station
             .as_ref()
@@ -1285,7 +1291,7 @@ impl PropsRuntime {
                         heroes: heroes.as_deref().map(|h| h.as_slice()),
                         leaf_pbr: p2.leaf_pbr && arbor.is_some(),
                         tree_impostors: ti_on,
-                        switchback_plants: street.o.switchback_streets && street.o.streetscape,
+                        switchback_plants: (street.o.switchback_streets && street.o.streetscape) || !russian_hill_plants.is_empty(),
                     };
                     eo_props::wall_meter::set_enabled(p2.wall_meter_model && p2.furniture);
                     let lib = PropLibrary::load_full(&paths.repo_root, &js, lens, &extras, dome, cache.as_deref())?;
@@ -1398,7 +1404,7 @@ impl PropsRuntime {
                     let wall_meter_recessed = lib.models.get(lib2::WALL_METER_RECESSED as usize).is_some_and(|m| m.meshes[0] != eo_render::props_lib::NONE);
                     let embarcadero_models = [lib2::LAMP_EMBARCADERO, lib2::FERRY_CAFE_PATIO, lib2::EMBARCADERO_TREE_GRATE]
                         .map(|slot| lib.models.get(slot as usize).is_some_and(|m| m.meshes[0] != eo_render::props_lib::NONE));
-                    let facts = LibFacts { park_trees, park, species: lib.tree_species.len(), tree_dims: lib.tree_dims.clone(), sign_variants: overhead_js.as_ref().map(|o| o.sign_variants.len()).unwrap_or(0), veg, sockets, sign_faces, signal_poles, signal_pole_variants: p2.signal_pole_variants, name_signs, push_buttons: p2.push_buttons, pole_cut: p2.pole_cut, level_arm_diameter: p2.arm_diameter, cabinet_model, pull_boxes: p2.pull_boxes, sign_channels: p2.sign_channels, arbor: arbor_drawn.zip(ez.as_deref()).map(|(a, e)| ArborFacts::new(e, a, lib.tree_species.len())), ti: ti_facts, supermarket, gas_station_exclusions, wall_meter_recessed, embarcadero_models };
+                    let facts = LibFacts { park_trees, park, species: lib.tree_species.len(), tree_dims: lib.tree_dims.clone(), sign_variants: overhead_js.as_ref().map(|o| o.sign_variants.len()).unwrap_or(0), veg, sockets, sign_faces, signal_poles, signal_pole_variants: p2.signal_pole_variants, name_signs, push_buttons: p2.push_buttons, pole_cut: p2.pole_cut, level_arm_diameter: p2.arm_diameter, cabinet_model, pull_boxes: p2.pull_boxes, sign_channels: p2.sign_channels, arbor: arbor_drawn.zip(ez.as_deref()).map(|(a, e)| ArborFacts::new(e, a, lib.tree_species.len())), ti: ti_facts, supermarket, gas_station_exclusions, wall_meter_recessed, embarcadero_models, russian_hill_plants };
                     // (`--tree-impostors`) the set baked (or read from the cache) and every list tree's far
                     // record estimated, each on a thread of its own
                     let ti = match (&facts.ti, &ez) {
@@ -2716,7 +2722,9 @@ fn cook_fine(world: &PropsWorld, veg: Option<&vegetation::VegGround>, key: Key) 
     if eo_props::ground_plants::any() {
         let c = vegetation::FINE_CELL_M;
         let (x0, z0) = (key.0 as f64 * c, key.1 as f64 * c);
-        ground_plants::cell_instances(world, x0, z0, x0 + c, z0 + c, eo_look::sun::day_of_year(), &mut instances, &mut extra_counts);
+        let day = eo_look::sun::day_of_year();
+        ground_plants::cell_instances(world, x0, z0, x0 + c, z0 + c, day, &mut instances, &mut extra_counts);
+        crate::filbert_foliage::cook_fine_cell(world, x0, z0, x0 + c, z0 + c, day, &mut instances, &mut extra_counts);
     }
     TilePack { key, ring: RING_FINE, instances, lives: vec![], parked: vec![], counts: HashMap::new(), ms: t0.elapsed().as_secs_f64() * 1e3, wires: vec![], lights: vec![], overhead_ms: 0.0, extra_counts, far: vec![], fall: vec![] }
 }
@@ -2914,7 +2922,20 @@ fn cook(world: &PropsWorld, source: &eo_sim::native::NativeSource, junctions: &M
     let mut lives = vec![];
     let mut counts: HashMap<Model, usize> = HashMap::new();
     let mut extra_counts: HashMap<&'static str, usize> = HashMap::new();
+    let mut filbert_garden = Vec::new();
+    crate::filbert_foliage::cook_tile(
+        world,
+        key,
+        p2.eztree,
+        facts.arbor.is_some(),
+        &facts.tree_dims,
+        &mut props,
+        &mut plants,
+        &mut filbert_garden,
+        &mut extra_counts,
+    );
     vegetation::instances(&plants, &mut instances, &mut extra_counts);
+    instances.extend(filbert_garden);
     // (`--switchback-streets`) Universal trimmed evergreen border hedges & lush flowering terrace
     // bushes rooted on every solved `SwitchbackTerrace` (O(1) no-op on non-switchback tiles and
     // when `--switchback-streets` is off).
@@ -2925,6 +2946,25 @@ fn cook(world: &PropsWorld, source: &eo_sim::native::NativeSource, junctions: &M
             } else {
                 "switchback garden bush"
             };
+            *extra_counts.entry(name).or_insert(0) += 1;
+            instances.push(GpuPropInstance {
+                pos: [sp.pos[0] as f32, sp.pos[1] as f32, sp.pos[2] as f32],
+                yaw: sp.yaw,
+                scale: sp.scale,
+                model: lib2::SWITCHBACK_PLANT_BASE + sp.kind as u32,
+                variant: sp.seed & 255,
+                lamp: vegetation::pack_tint(sp.tint),
+                slope: 0.0,
+                pad: vegetation::pack_grad(sp.grad),
+            });
+        }
+    }
+    // Russian Hill botanicals (Lombard 1000-block boxwood hedges & 4-color hydrangeas + hillside
+    // planters) routed through Earth Online's existing `switchback_plants` instanced GPU pipeline
+    // (empty when `--no-russian-hill-detail`; Lombard skips when `--switchback-streets` is on).
+    if let Some(rh_plants) = facts.russian_hill_plants.get(&key) {
+        for sp in rh_plants {
+            let name = if sp.is_hedge { "russian-hill border hedge" } else { "russian-hill garden bush" };
             *extra_counts.entry(name).or_insert(0) += 1;
             instances.push(GpuPropInstance {
                 pos: [sp.pos[0] as f32, sp.pos[1] as f32, sp.pos[2] as f32],

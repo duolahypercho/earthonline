@@ -107,7 +107,7 @@ fn cam_build(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id
     if (SF_CAM_SHADE_BAL && li < 8u) {
         atomicStore(&wg_shade[li], 0u);
     }
-    if (SF_CAM_FLARE && li == 0u) {
+    if ((SF_CAM_FLARE || SF_CAM_ANAMORPHIC) && li == 0u) {
         atomicStore(&wg_star, 0u);
         atomicStore(&wg_star_li, 0xffffffffu);
     }
@@ -250,9 +250,9 @@ fn cam_build(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id
         }
         cam_cols[col] = t;
     }
-    // (`--lens-flare`) the cell's point source: its brightest block over the threshold, the
+    // (`--lens-flare` / `--anamorphic-lens`) the cell's point source: its brightest block over the threshold, the
     // first thread holding it refines and tests it.
-    if (SF_CAM_FLARE) {
+    if (SF_CAM_FLARE || SF_CAM_ANAMORPHIC) {
         if (blk > CAM_FLARE_DETECT) {
             atomicMax(&wg_star, bitcast<u32>(blk));
         }

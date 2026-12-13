@@ -1082,6 +1082,16 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
     }
 // sf:end
     let n = s.n;
+// sf:OPTICS_PBR+
+    // (`--optics-pbr`) NDF specular AA from micro-normal deviation (`1 - dot(n, ng)`):
+    // catches 4K normal-map & micro-crack slopes on flat walls/sidewalks that geometric `dpdx(in.normal)`
+    // misses, preventing specular sparkle/plastic aliasing while preserving mirror glass & puddles.
+    if ((m.flags & F_GLASS) == 0u && s.env != ENV_PARK_LAKE && s.env != ENV_INDOOR_WATER && s.env != ENV_WET_FILM) {
+        let op_ndev = clamp(1.0 - dot(n, ng), 0.0, 1.0);
+        let op_aa_k = select(0.18, 0.06, ng.y > 0.65 && s.rough < 0.24);
+        s.rough = sqrt(min(s.rough * s.rough + op_aa_k * op_ndev, 1.0));
+    }
+// sf:end
 // sf:SUPERMARKET+
     // Anti-firefly micro-normal GGX broadening for non-glass, non-wet surfaces (protects
     // default Medium where `SF_AAA_BRDF` is off against grazing sun/lamp bump sparkles).
@@ -1347,10 +1357,10 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
     if (SF_TRUE_DARK) {
         rim = vec3<f32>(0.0);
     }
-    if (SF_GAME_CINEMATIC) {
-        // (`--game-cinematic`) Zero unshadowed world rim fill on environment geometry so overcast,
-        // rain, twilight, and night shadows hold authentic contrast ratios without fake back-glare
-        // on wet pavement (hero characters compile with `game_cinematic = false` in `agents.rs`).
+    if (SF_GAME_CINEMATIC || SF_OPTICS_PBR) {
+        // (`--game-cinematic` / `--optics-pbr`) Zero unshadowed world rim fill on environment geometry
+        // so overcast, rain, twilight, and night shadows hold authentic contrast ratios without fake
+        // back-glare on wet pavement or shaded walls.
         rim = vec3<f32>(0.0);
     }
     if (SF_HOUSE && (room_enclosure > 0.0 || measured_wall > 0.0)) {
@@ -1684,7 +1694,7 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
 // sf:AAA_BUILDINGS+
         // (`--shade-fill`, `SF_AAA_SHADE_FILL`; look.rs `AAA_SHADE_FILL`)
         // LIGHT-LEDGER(shade-fill): a sky-coloured lift on shaded surfaces ("shadow-crush rescue").
-        if (!SF_PHOTOREAL && SF_AAA_SHADE_FILL && !SF_TRUE_DARK && day_cool > 0.001) {
+        if (!SF_PHOTOREAL && !SF_OPTICS_PBR && SF_AAA_SHADE_FILL && !SF_TRUE_DARK && day_cool > 0.001) {
             let sun_hit = smoothstep(0.0, 0.28, lk_luma(key) / max(lk_luma(look.key.xyz), 1e-4));
             let in_shade = 1.0 - sun_hit;
             let up_sky = 0.42 + 0.58 * clamp(n.y * 0.5 + 0.5, 0.0, 1.0);
@@ -1715,7 +1725,7 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
         // (`--night-indigo`, `SF_AAA_NIGHT_INDIGO`; look.rs `AAA_NIGHT_INDIGO`)
         // LIGHT-LEDGER(night-indigo-ambient): a constant colour divided by exposure, added at night.
         if (SF_AAA_NIGHT_INDIGO && !SF_GAME_CINEMATIC && !SF_TRUE_DARK && night_cool > 0.001) {
-            if (SF_PHOTOREAL) {
+            if (SF_PHOTOREAL || SF_OPTICS_PBR) {
                 // (`--photoreal`) Keep unlit night facades deep neutral charcoal (per SF night photo);
                 // only upward open roofs take a faint midnight sky-visibility trace.
                 let av_up = clamp(amb_vis(av, n) / max(n.y * 0.5 + 0.5, 0.15), 0.0, 1.0);
@@ -1916,9 +1926,10 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
     gl_garage_skip = (GL_ENCLOSURE || (SF_REF_LOOKDEV && GL_ENCLOSURE_EYE)) && gl_e < 0.99 && (SF_REF_LOOKDEV || EO_LIGHT_ENV_ACTIVE);
     gl_rt_skip = gl_rt_skip || gl_garage_skip;
 // sf:end
-    // (`--game-cinematic`) Keep wet non-mirror road films on full-res SSR + unified physical
-    // sky + real specular occlusion rather than half-res RT sky-miss glare wash.
-    let gc_wet_film = SF_GAME_CINEMATIC && !glass && !kitchen && ng.y > 0.6 && (sky_w2_water > 0.01 || sky_streak_w > 0.01) && rough > 0.10;
+    // (`--game-cinematic` / `--optics-pbr`) Keep wet non-mirror road films on full-res SSR + unified
+    // physical sky + real specular occlusion rather than half-res RT sky-miss glare wash (mirror puddles
+    // `rough <= 0.22` and architectural glass stay traced).
+    let gc_wet_film = (SF_GAME_CINEMATIC || SF_OPTICS_PBR) && !glass && !kitchen && ng.y > 0.6 && (sky_w2_water > 0.01 || sky_streak_w > 0.01) && rough > select(0.10, 0.22, SF_OPTICS_PBR && !SF_GAME_CINEMATIC);
     // Inside sky-sealed interiors (`iv.seal_sky > 0.05` / `sm_enc > 0.5`), stacked `F_BLEND` glass
     // skips inline BVH traces (`lk_blend_rt_skip`) and vertical/sloped brushed or rough opaque
     // surfaces (`iv.seal_sky > 0.5 && ng.y < 0.70 && rough >= 0.10`) skip half-res BVH traces
@@ -1968,10 +1979,10 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
         let local = select(indoor_field * (hemi + look.ambient.xyz + env_e * env_i) / LK_PI, room_diffuse + surface_fixture, measured_room);
         rad = mix(rad, local, room_enclosure * smoothstep(0.18, 0.75, rough));
     }
-// sf:PHOTOREAL_CITY-
+// sf:PHOTOREAL_CITY|OPTICS_PBR-
     var spec_occ = clamp(pow(nv + ao, exp2(-16.0 * rough - 1.0)) - 1.0 + ao, 0.0, 1.0);
-// sf:PHOTOREAL_CITY+
-    // (`--photoreal`) Single-bounce raw visibility for specular occlusion (Lagarde & de Rousiers):
+// sf:PHOTOREAL_CITY|OPTICS_PBR+
+    // (`--photoreal` / `--optics-pbr`) Single-bounce raw visibility for specular occlusion (Lagarde & de Rousiers):
     // prevents multi-bounce diffuse AO lift from leaking unoccluded sky IBL under cars, feet, and arches.
     let ao_spec = s.ao * ao4.a;
     var spec_occ = clamp(pow(nv + ao_spec, exp2(-16.0 * rough - 1.0)) - 1.0 + ao_spec, 0.0, 1.0);
@@ -1987,7 +1998,7 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
 // sf:UNIFIED_REFLECT+
     // LIGHT-LEDGER(mirror-spec-occlusion-floor): a mirror-class surface's reflection is never
     // occluded under 45 %, whatever blocks it (a fin under an arcade reflects the open sky).
-    if (ur_outdoor && ur_cls == REFL_MIRROR && (!(SF_GAME_CINEMATIC || SF_PHOTOREAL) || glass) && !SF_TRUE_DARK) {
+    if (ur_outdoor && ur_cls == REFL_MIRROR && (!(SF_GAME_CINEMATIC || SF_PHOTOREAL || SF_OPTICS_PBR) || glass) && !SF_TRUE_DARK) {
         spec_occ = mix(0.45, 1.0, spec_occ);
     }
 // sf:end
@@ -2312,7 +2323,7 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
 // sf:WEATHER_FX_FLOOR&PHOTOREAL_CITY+
         indirect_s = indirect_s * ph_arch_occ;
 // sf:WEATHER_FX_FLOOR+
-        if (!SF_PHOTOREAL && !SF_GAME_CINEMATIC && cine_day > 0.001 && !aaa_bldg_on && abs(ng.y) < 0.75 && rough > 0.20) {
+        if (!SF_PHOTOREAL && !SF_GAME_CINEMATIC && !SF_OPTICS_PBR && cine_day > 0.001 && !aaa_bldg_on && abs(ng.y) < 0.75 && rough > 0.20) {
             let om = 1.0 - max(dot(n, v), 0.0);
             let om2 = om * om;
             let rim_f = om2 * om2 * (1.0 - smoothstep(0.22, 0.74, abs(ng.y)));

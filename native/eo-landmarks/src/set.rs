@@ -97,6 +97,8 @@ pub struct LandmarkSet {
     pub wall_material: Option<Material>,
     pub structures: Vec<Structure>,
     pub promenade_surfaces: Vec<crate::promenade::Surfaces>,
+    /// GPU-instanced Russian Hill botanicals (`eo_render::props_lib2::switchback_plants`; empty when `--no-russian-hill-detail`).
+    pub russian_hill_plants: Vec<crate::russian_hill_detail::CorridorPlant>,
     pub build_ms: f64,
     pub walls_ms: f64,
     /// the terrain press of the built waterfront (None with the waterfront off).
@@ -1117,6 +1119,7 @@ impl LandmarkSet {
             access,
             inland_water,
             ferry_pier_deck_y,
+            russian_hill_plants: Vec::new(),
         })
     }
 
@@ -1862,6 +1865,119 @@ impl LandmarkSet {
         Some(tris)
     }
 
+    /// The Embarcadero corridor architectural waterfront detail (`embarcadero_detail.rs`):
+    /// raised concrete median palm planters, Harry Bridges Plaza granite planters & civic
+    /// foreground, F-Market Ferry Terminal & Washington boarding canopies/bollards/tactile
+    /// strips, Pier 7 weathered timber deck + Victorian X-lattice railings & lanterns,
+    /// Herb Caen Way linear trench drain, benches, bins, kiosks, plaques, mooring bollards,
+    /// median banner lamps, and bay-side rooftop sign gantry. Nothing when `--no-embarcadero-detail`.
+    pub fn add_embarcadero_detail(
+        &mut self,
+        ground_at: &dyn Fn(f64, f64) -> f64,
+        building_at: &dyn Fn(f64, f64) -> bool,
+    ) -> Option<usize> {
+        if !crate::embarcadero_detail::enabled() {
+            return None;
+        }
+        // Build a fast 16 m spatial grid over already-built `footway == true` landmark surfaces
+        // in the Embarcadero corridor (`ferry-building:floor`, `ferry-building:ribbon`,
+        // `plaza-paving` / Harry Bridges Plaza, `waterfront:paving`, `waterfront:quay-fill`)
+        // so every bench, kiosk, trench drain, planter, and Pier 7 threshold grounds flush
+        // on the exact drawn visible slab rather than sinking into underlying terrain/press.
+        let gs = eo_data::groundscale::scale();
+        let (bx0, bx1, bz0, bz1) = (1720.0 * gs, 2700.0 * gs, -2650.0 * gs, -1400.0 * gs);
+        let cell = 16.0;
+        let mut tris: Vec<[[f64; 3]; 3]> = Vec::new();
+        let mut grid: std::collections::HashMap<(i64, i64), Vec<u32>> = std::collections::HashMap::new();
+        for s in self.structures.iter().filter(|s| s.footway) {
+            let p = &s.mesh.positions;
+            for t in s.mesh.indices.chunks_exact(3) {
+                let v = |i: u32| -> Option<[f64; 3]> {
+                    let k = 3 * i as usize;
+                    Some([*p.get(k)? as f64, *p.get(k + 1)? as f64, *p.get(k + 2)? as f64])
+                };
+                let (Some(a), Some(b), Some(c)) = (v(t[0]), v(t[1]), v(t[2])) else { continue };
+                let x0 = a[0].min(b[0]).min(c[0]);
+                let x1 = a[0].max(b[0]).max(c[0]);
+                let z0 = a[2].min(b[2]).min(c[2]);
+                let z1 = a[2].max(b[2]).max(c[2]);
+                if x1 < bx0 || x0 > bx1 || z1 < bz0 || z0 > bz1 {
+                    continue;
+                }
+                let id = tris.len() as u32;
+                tris.push([a, b, c]);
+                for r in (z0 / cell).floor() as i64..=(z1 / cell).floor() as i64 {
+                    for col in (x0 / cell).floor() as i64..=(x1 / cell).floor() as i64 {
+                        grid.entry((col, r)).or_default().push(id);
+                    }
+                }
+            }
+        }
+        let footway_y = |x: f64, z: f64| -> Option<f64> {
+            let key = ((x / cell).floor() as i64, (z / cell).floor() as i64);
+            let list = grid.get(&key)?;
+            let mut best: Option<f64> = None;
+            for &id in list {
+                let [a, b, c] = tris[id as usize];
+                let det = (b[2] - c[2]) * (a[0] - c[0]) + (c[0] - b[0]) * (a[2] - c[2]);
+                if det.abs() < 1e-8 {
+                    continue;
+                }
+                let l1 = ((b[2] - c[2]) * (x - c[0]) + (c[0] - b[0]) * (z - c[2])) / det;
+                let l2 = ((c[2] - a[2]) * (x - c[0]) + (a[0] - c[0]) * (z - c[2])) / det;
+                let l3 = 1.0 - l1 - l2;
+                if l1 >= -1e-4 && l2 >= -1e-4 && l3 >= -1e-4 {
+                    let y = l1 * a[1] + l2 * b[1] + l3 * c[1];
+                    best = Some(best.map_or(y, |cur| cur.max(y)));
+                }
+            }
+            best
+        };
+        let drawn_ground = |x: f64, z: f64| -> f64 {
+            let base = ground_at(x, z);
+            footway_y(x, z).map_or(base, |fy| fy.max(base))
+        };
+
+        let probe = crate::embarcadero_detail::pier7_probe_xz();
+        let pier7 = self.press.as_ref().and_then(|p| p.pier_at(probe[0], probe[1]));
+        let ed = crate::embarcadero_detail::build(&drawn_ground, building_at, pier7);
+        let tris = ed.triangles;
+        self.structures.extend(ed.structures);
+        self.lights.extend(ed.lights);
+        if !ed.walk_faces.is_empty() || !ed.barrier_faces.is_empty() {
+            self.promenade_surfaces.push(crate::promenade::Surfaces {
+                name: "The Embarcadero",
+                walk: ed.walk_faces,
+                barrier: ed.barrier_faces,
+            });
+        }
+        Some(tris)
+    }
+
+    /// Filbert Street Steps (filbert_steps.rs: Telegraph Hill concrete & wooden
+    /// stair runs, Napier Lane boardwalk, Darrell Place, cottages, gardens, lamps)
+    /// seated on the drawn ground (`ground_at`). Nothing when `--no-filbert-steps`.
+    pub fn add_filbert_steps(&mut self, ground_at: &dyn Fn(f64, f64) -> f64) -> Option<usize> {
+        if !crate::filbert_steps::enabled() {
+            return None;
+        }
+        let fs = crate::filbert_steps::build_cached(ground_at);
+        let tris = fs.triangles;
+        self.structures.extend(fs.structures);
+        if let Some(lm) = fs.wire_landmark {
+            self.landmarks.push(lm);
+        }
+        self.lights.extend(fs.lights);
+        if !fs.walk_faces.is_empty() || !fs.barrier_faces.is_empty() {
+            self.promenade_surfaces.push(crate::promenade::Surfaces {
+                name: "Filbert Street Steps",
+                walk: fs.walk_faces,
+                barrier: fs.barrier_faces,
+            });
+        }
+        Some(tris)
+    }
+
     /// Mission Dolores Park sunlit picnic life (dolores_life.rs: terrain-draped
     /// woven blankets, backpacks/totes/coolers, shade tents, and parked bicycles)
     /// seated on the drawn ground (`ground_at`). Nothing when `--no-dolores-life`.
@@ -1886,6 +2002,74 @@ impl LandmarkSet {
         let (structs, report) = crate::dolores_landmarks::build_structures(level_at);
         self.structures.extend(structs);
         Some(report)
+    }
+
+    /// Market Street corridor photorealism and 1:1 streetscape
+    /// (`market_street_detail.rs`: Muni F-Market brick boarding islands with
+    /// golden-yellow wave shelters & black inverted-U guardrails, extended
+    /// F-Market rails & red transit lanes, granite curb headers, utility
+    /// patches & vault hatches, Morris kiosks, Bigbelly bins, newsrack banks,
+    /// Powell cable-car turntable, and rich ground-floor storefront depth).
+    /// Nothing when `--no-market-street-detail`.
+    pub fn add_market_street_detail<'a>(
+        &mut self,
+        repo_root: &std::path::Path,
+        ca: &eo_data::CaStandards,
+        cache_dir: Option<&std::path::Path>,
+        cache_tag: &str,
+        build_query: impl FnOnce() -> crate::market_street_detail::StreetQuery<'a>,
+    ) -> Result<Option<crate::market_street_detail::Report>> {
+        if !crate::market_street_detail::enabled() {
+            return Ok(None);
+        }
+        let built = crate::market_street_detail::build_cached(repo_root, ca, cache_dir, cache_tag, build_query)?;
+        self.structures.extend(built.structures);
+        self.lights.extend(built.lights);
+        if !built.walk_faces.is_empty() || !built.barrier_faces.is_empty() {
+            self.promenade_surfaces.push(crate::promenade::Surfaces {
+                name: "Market Street Boarding Islands",
+                walk: built.walk_faces,
+                barrier: built.barrier_faces,
+            });
+        }
+        Ok(Some(built.report))
+    }
+
+    /// Russian Hill steep-grade streetscape & hillside architectural detail
+    /// (russian_hill_detail.rs): grooved steep sidewalks, granite curbs, red curb paint,
+    /// stepped sidewalk stairs & pipe handrails, Vallejo balustrade retaining walls,
+    /// Lombard 1000-block garden edges, stepped Victorian/Edwardian stoops/gates/planters/
+    /// fire escapes, leveled garage driveway aprons, Powell-Hyde cable car trackway,
+    /// Hyde corner cafe awnings/parklets, SF fire hydrants, wood utility poles & street trees.
+    /// Nothing when `--no-russian-hill-detail`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_russian_hill_detail(
+        &mut self,
+        repo_root: &std::path::Path,
+        cache_root: Option<&std::path::Path>,
+        spans: &[crate::russian_hill_detail::StreetSpan],
+        surface_at: &dyn Fn(f64, f64) -> f64,
+        ground_at: &dyn Fn(f64, f64) -> f64,
+        in_building: &dyn Fn(f64, f64) -> bool,
+        rail_lift_m: f64,
+        switchback_active: bool,
+    ) -> Result<Option<crate::russian_hill_detail::Report>> {
+        if !crate::russian_hill_detail::enabled() {
+            return Ok(None);
+        }
+        let rh = crate::russian_hill_detail::build(repo_root, cache_root, spans, surface_at, ground_at, in_building, rail_lift_m, switchback_active)?;
+        self.landmarks.extend(rh.landmarks);
+        self.structures.extend(rh.structures);
+        self.lights.extend(rh.lights);
+        self.russian_hill_plants.extend(rh.plants);
+        if !rh.walk_faces.is_empty() {
+            self.promenade_surfaces.push(crate::promenade::Surfaces {
+                name: "Russian Hill Steep Streetscape",
+                walk: rh.walk_faces,
+                barrier: Vec::new(),
+            });
+        }
+        Ok(Some(rh.report))
     }
 
     pub fn triangles(&self, role: Role) -> usize {

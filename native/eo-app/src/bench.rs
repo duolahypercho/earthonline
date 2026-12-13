@@ -2301,7 +2301,8 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
     out["procedural_signs"] = serde_json::json!(eo_street::options::procedural_signs()); // S7/props procedural traffic signs (`--no-procedural-signs`)
     out["streetscape_traffic_laws"] = serde_json::json!(eo_street::options::streetscape_traffic_laws()); // StreetContract traffic laws (`--no-streetscape-traffic-laws`)
     out["streetscape_look"] = serde_json::json!(crate::streetscape_look()); // layout-driven street/sidewalk PBR (`--streetscape-look`)
-    out["aged_signs"] = serde_json::json!(crate::aged_signs()); // physically weathered traffic & storefront signage (`--aged-signs`)
+    out["aged_signs"] = serde_json::json!(eo_render::props::aged_signs()); // physically weathered traffic & storefront signage (`--aged-signs`)
+    out["optics_pbr"] = serde_json::json!(eo_render::optics_pbr::enabled()); // roughness-first PBR, reflection purity & 4K micro-detail (`--optics-pbr`)
     out["smooth_curb_step"] = serde_json::json!(crate::smooth_curb_step()); // smooth angled pedestrian curb traversal (`--smooth-curb-step`)
     out["sidewalk_blend"] = serde_json::json!(eo_street::options::sidewalk_blend()); // walkable sidewalk-to-ground blending (`--sidewalk-blend`)
     out["driveway_cuts"] = serde_json::json!(eo_street::options::driveway_cuts()); // 3D depressed driveway & lot curb cuts (`--driveway-cuts`)
@@ -2358,6 +2359,7 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
         out["cine_camera"]["wb_luma_weight"] = json!(bit(eo_render::cine_post::CAM_BIT_WB_LUMA));
         out["cine_camera"]["sunlit_meter"] = json!(bit(eo_render::cine_post::CAM_BIT_SUNLIT));
         out["cine_camera"]["shade_balance"] = json!(bit(eo_render::cine_post::CAM_BIT_SHADE_BAL));
+        out["cine_camera"]["anamorphic_lens"] = json!(bit(eo_render::cine_post::CAM_BIT_ANAMORPHIC));
     }
     if renderer.far_shadow.attached() {
         // the far sun shadow maps (`--far-shadows`): rings, bytes, what they drew over the run.

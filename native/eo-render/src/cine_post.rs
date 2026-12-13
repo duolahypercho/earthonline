@@ -90,254 +90,6 @@ use bytemuck::{Pod, Zeroable};
 use eo_look::cinematic::grade;
 use std::sync::Mutex;
 
-// ---------------------------------------------------------------------------
-// (`--anamorphic-lens` / `--no-anamorphic-lens`) Cinema-grade anamorphic lens
-// optics kill switch, physical constants, WGSL emission, and CPU references.
-// Default `false`: 0.000 ms GPU overhead and bit-identical baseline shaders.
-// ---------------------------------------------------------------------------
-
-static ANAMORPHIC_LENS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-thread_local! {
-    static ANAMORPHIC_LENS_SCOPE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
-}
-
-/// (`--anamorphic-lens` / `--no-anamorphic-lens`) Toggle cinema-grade anamorphic lens optics:
-/// thresholded horizontal anamorphic streak flares (cool cobalt-cyan on cool/neutral highlights,
-/// warm amber-gold on warm practicals, ruby-crimson on saturated red neon), restrained
-/// coated-prime vertical-oval ghosts strictly on extreme emitters, bounded warm red-orange
-/// film-base halation around intense bright-to-dark night practicals, and subtle elliptical
-/// `cos^4` edge fall-off with gentle horizontal peripheral breathing.
-/// Default `false` (zero GPU cost and bit-identical baseline output).
-pub fn set_anamorphic_lens(on: bool) {
-    ANAMORPHIC_LENS.store(on, std::sync::atomic::Ordering::Relaxed);
-}
-
-/// Whether `--anamorphic-lens` is currently active (default `false`).
-pub fn anamorphic_lens() -> bool {
-    ANAMORPHIC_LENS_SCOPE
-        .with(|s| s.get())
-        .unwrap_or_else(|| ANAMORPHIC_LENS.load(std::sync::atomic::Ordering::Relaxed))
-}
-
-/// Runs `body` with `anamorphic_lens()` overridden on the current thread (safe for parallel tests).
-pub fn with_anamorphic_lens<R>(on: bool, body: impl FnOnce() -> R) -> R {
-    let prev = ANAMORPHIC_LENS_SCOPE.with(|s| s.replace(Some(on)));
-    struct Restore(Option<bool>);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            ANAMORPHIC_LENS_SCOPE.with(|s| s.set(self.0));
-        }
-    }
-    let _restore = Restore(prev);
-    body()
-}
-
-/// Strict exposed scene-linear threshold `[lo, hi]` for screen-space horizontal anamorphic
-/// streaks by midday (excludes sunlit stone, clouds, and open sky; passes intense specular glints
-/// on glass, Bay water, and chrome), golden hour (catches restrained warm low-sun window/water/chrome
-/// glints while keeping sunlit walls and sky strictly 0), and dusk/night (passes streetlamps,
-/// oncoming headlights, crimson rooftop neon, glowing beacon towers, and backlit clock dials).
-pub const ANA_STREAK_THR_DAY: [f64; 2] = [3.2, 6.5];
-pub const ANA_STREAK_THR_GOLDEN: [f64; 2] = [2.55, 5.2];
-pub const ANA_STREAK_THR_NIGHT: [f64; 2] = [1.85, 4.0];
-/// Peak-channel scale (`max(r, g, b) * e * k`) in effective emitter luminance so saturated red
-/// neon and brake lamps clear the streak threshold cleanly despite low Rec. 709 red luma weight.
-pub const ANA_STREAK_PEAK_K: f64 = 0.72;
-/// Soft log-compression knee (exposed units) on emitter energy written to `bloom_tex.a` so
-/// isolated sub-pixel specular glints stay temporally smooth without flickering.
-pub const ANA_STREAK_SOFT_CAP: f64 = 8.0;
-/// Screen-space horizontal streak gain `[night, midday]`, golden-hour sun-glint gain, and
-/// chromaticity-preserving ceiling (exposed linear).
-pub const ANA_SCREEN_STREAK_GAIN: [f64; 2] = [0.052, 0.030];
-pub const ANA_SCREEN_STREAK_GOLDEN_GAIN: f64 = 0.042;
-pub const ANA_SCREEN_STREAK_CAP: f64 = 0.68;
-/// Analytic point-emitter horizontal streak gain (scaling `cam_stars` flux amplitude `a.z`),
-/// chromaticity-preserving per-source ceiling, and maximum half-length (px of a 1080-line frame).
-pub const ANA_POINT_STREAK_GAIN: f64 = 0.19;
-pub const ANA_POINT_STREAK_CAP: f64 = 0.80;
-pub const ANA_POINT_STREAK_MAX_PX: f64 = 220.0;
-/// Vertical-to-horizontal oval aspect ratio of coated-prime anamorphic ghosts (cylindrical
-/// horizontal squeeze unsqueezed back to widescreen yields ~1.68:1 vertical ovals).
-pub const ANA_GHOST_OVAL: f64 = 1.68;
-/// Minimum `cam_stars` flux amplitude `a.z` required to emit inverse-radial coated-prime oval
-/// bokeh discs (restricts ghosts strictly to extreme point emitters).
-pub const ANA_GHOST_MIN_AMP: f64 = 0.55;
-/// Restrained coated-prime translucent oval bokeh ghost intensity scales (point emitters, sun).
-pub const ANA_POINT_GHOST_GAIN: f64 = 0.014;
-pub const ANA_SUN_GHOST_GAIN: f64 = 0.036;
-/// Bounded warm red-orange film-base halation color and exposed linear caps `[day, night]`.
-pub const ANA_HALATION_RGB: [f64; 3] = [1.0, 0.24, 0.06];
-pub const ANA_HALATION_CAP: [f64; 2] = [0.12, 0.26];
-/// Subtle elliptical `cos^4` field scaling `[x_scale, y_scale]`, gentle vignette factor, and
-/// subtle outer-horizontal edge breathing strength (leaves central 65% tack-sharp and neutral).
-pub const ANA_VIG_ELLIPSE: [f64; 2] = [1.18, 0.90];
-pub const ANA_VIG_BOOST: f64 = 1.12;
-pub const ANA_EDGE_BREATHE: f64 = 0.26;
-/// Multi-coated cylindrical-element wing tints: rich optical cobalt-cyan on cool/neutral/LED
-/// highlights, warm amber-gold on historic tungsten & sodium practicals, and ruby-crimson on
-/// red neon / vehicle taillights (calibrated to hold vivid hue through AgX & gamut mapping).
-pub const ANA_TINT_COOL: [f64; 3] = [0.12, 0.64, 1.92];
-pub const ANA_TINT_WARM: [f64; 3] = [1.58, 0.78, 0.12];
-pub const ANA_TINT_CRIMSON: [f64; 3] = [1.74, 0.20, 0.08];
-
-/// (`--anamorphic-lens`) CPU reference of the strict high-luminance emitter threshold
-/// (`sky_bloom.wgsl::bl_ana_energy`): returns `0.0` for daylight/golden walls, clouds, and sky
-/// while passing high-luminance specular glints, lamps, crimson neon, beacons, and headlights.
-pub fn anamorphic_emitter_weight_at(exposed_rgb: [f64; 3], night_w: f64, sun_sin_alt: f64) -> f64 {
-    let nw = night_w.clamp(0.0, 1.0);
-    let golden_w = (1.0 - nw)
-        * (1.0 - eo_look::math::smoothstep(0.14, 0.44, sun_sin_alt))
-        * eo_look::math::smoothstep(-0.04, 0.06, sun_sin_alt);
-    let c = exposed_rgb.map(|v| if v.is_finite() { v.max(0.0) } else { 0.0 });
-    let l_exp = luma(c);
-    let m_exp = c[0].max(c[1]).max(c[2]);
-    let l_eff = l_exp.max(ANA_STREAK_PEAK_K * m_exp);
-    let day_lo = ANA_STREAK_THR_DAY[0] + (ANA_STREAK_THR_GOLDEN[0] - ANA_STREAK_THR_DAY[0]) * golden_w;
-    let day_hi = ANA_STREAK_THR_DAY[1] + (ANA_STREAK_THR_GOLDEN[1] - ANA_STREAK_THR_DAY[1]) * golden_w;
-    let thr_lo = day_lo + (ANA_STREAK_THR_NIGHT[0] - day_lo) * nw;
-    let thr_hi = day_hi + (ANA_STREAK_THR_NIGHT[1] - day_hi) * nw;
-    let gate = eo_look::math::smoothstep(thr_lo, thr_hi, l_eff);
-    let over = (l_eff - thr_lo).max(0.0) * gate;
-    if over > ANA_STREAK_SOFT_CAP {
-        ANA_STREAK_SOFT_CAP * (1.0 + (over / ANA_STREAK_SOFT_CAP).ln())
-    } else {
-        over
-    }
-}
-
-/// (`--anamorphic-lens`) Midday/night convenience wrapper for `anamorphic_emitter_weight_at`.
-pub fn anamorphic_emitter_weight(exposed_rgb: [f64; 3], night_w: f64) -> f64 {
-    anamorphic_emitter_weight_at(exposed_rgb, night_w, if night_w > 0.5 { -0.35 } else { 0.78 })
-}
-
-/// (`--anamorphic-lens`) CPU reference of `look_cine.wgsl::ana_streak_tint`: maps an emitter's
-/// scene-linear chromaticity and normalized distance along the horizontal streak (`wing` in
-/// `0..=1`) to its coated cylindrical-element streak color (cobalt-cyan on cool/neutral/3000K LED
-/// highlights, warm amber-gold on 2700K historic / sodium / incandescent practicals, ruby-crimson
-/// on saturated red neon & taillights) without complementary cool/warm grey cancellation.
-pub fn anamorphic_streak_tint(rgb: [f64; 3], wing: f64) -> [f64; 3] {
-    let c = rgb.map(|v| if v.is_finite() { v.max(0.0) } else { 0.0 });
-    let y = luma(c).max(1e-5);
-    let ch = c.map(|v| (v / y).min(4.0));
-    let sum = (ch[0] + ch[1] + ch[2]).max(1e-4);
-    let warmth = ((ch[0] - ch[2]) / sum).clamp(-1.0, 1.0);
-    let warm_w = eo_look::math::smoothstep(0.20, 0.26, warmth);
-    let crimson_w = eo_look::math::smoothstep(0.32, 0.72, (ch[0] - ch[1].max(ch[2])) / ch[0].max(1e-4));
-    let mut wing_col = [0.0; 3];
-    for i in 0..3 {
-        let base = ANA_TINT_COOL[i] + (ANA_TINT_WARM[i] - ANA_TINT_COOL[i]) * warm_w;
-        wing_col[i] = base + (ANA_TINT_CRIMSON[i] - base) * (crimson_w * 0.90);
-    }
-    let w = 0.78 + 0.20 * wing.clamp(0.0, 1.0);
-    [0, 1, 2].map(|i| ch[i] + (wing_col[i] - ch[i]) * w)
-}
-
-/// (`--anamorphic-lens`) Chromaticity-preserving peak-luminance soft roll-off
-/// (`cap / (cap + max(r, g, b))`): bounds streak amplitude smoothly below AgX's desaturation knee
-/// while keeping exact `R:G:B` channel ratios intact at all source intensities.
-pub fn anamorphic_peak_soft_cap(rgb: [f64; 3], cap: f64) -> [f64; 3] {
-    let c = rgb.map(|v| if v.is_finite() { v.max(0.0) } else { 0.0 });
-    let max_c = c[0].max(c[1]).max(c[2]);
-    let scale = if max_c > 1e-6 && cap > 0.0 { cap / (cap + max_c) } else { 1.0 };
-    c.map(|v| v * scale)
-}
-
-/// (`--anamorphic-lens`) CPU reference of `look_cine_flare.wgsl`'s 3-lobe cylindrical-prime
-/// vertical diffraction profile (normalized core + mid optical bloom sheath + wide atmospheric veil)
-/// in 1080p-equivalent pixels.
-pub fn anamorphic_vertical_profile(across_px: f64, along_px: f64) -> f64 {
-    let wy = 1.85 + 0.0085 * along_px.max(0.0);
-    let ay = across_px.abs() / wy;
-    let ay2 = ay * ay;
-    0.52 * (-ay2).exp() + 0.34 * (-ay2 * 0.154).exp() + 0.14 * (-ay2 * 0.037).exp()
-}
-
-/// (`--anamorphic-lens`) CPU reference of `look_cine.wgsl::ana_oval_ghost` radial profile at
-/// normalized elliptical radius `u >= 0`: soft filled translucent bokeh disc (monotonically
-/// brightest at `u = 0`, whisper-subtle chromatic dispersion feather, strictly `0` past `u = 1.58`,
-/// zero hollow dark-centered O-rings).
-pub fn anamorphic_oval_ghost_profile(u: f64) -> [f64; 3] {
-    let uu = u.abs();
-    let u2 = uu * uu;
-    let mask = 1.0 - eo_look::math::smoothstep(0.82, 1.58, uu);
-    let core = (-u2 * 1.75).exp() * mask;
-    let fr = (-u2 * 0.92).exp() * mask;
-    let fg = (-u2 * 1.12).exp() * mask;
-    let fb = (-u2 * 1.38).exp() * mask;
-    [0.68 * core + 0.32 * fr, 0.68 * core + 0.32 * fg, 0.68 * core + 0.32 * fb]
-}
-
-/// (`--anamorphic-lens`) CPU reference of `look_cine.wgsl::ana_vignette`: strictly scalar
-/// elliptical `cos^4` optical fall-off preserving exact R=G=B achromatic neutrality.
-pub fn anamorphic_vignette_gain(uv: [f64; 2], tan_half_fov_xy: [f64; 2], strength: f64) -> f64 {
-    let ax = (uv[0] * 2.0 - 1.0) * tan_half_fov_xy[0] * ANA_VIG_ELLIPSE[0];
-    let ay = (uv[1] * 2.0 - 1.0) * tan_half_fov_xy[1] * ANA_VIG_ELLIPSE[1];
-    let c2 = 1.0 / (1.0 + ax * ax + ay * ay);
-    let eff = (strength * ANA_VIG_BOOST).clamp(0.0, 0.65);
-    (1.0 - eff * (1.0 - c2 * c2)).clamp(0.55, 1.0)
-}
-
-/// (`--anamorphic-lens`) CPU reference of bounded warm red-orange film-base halation along
-/// high-contrast bright-to-dark optical boundaries (zero on bright cores, walls, and open sky).
-pub fn anamorphic_halation_rgb(excess_y: f64, cur_y: f64, night_w: f64) -> [f64; 3] {
-    let nw = night_w.clamp(0.0, 1.0);
-    let thr_lo = 0.08 + (0.03 - 0.08) * nw;
-    let thr_hi = 0.36 + (0.18 - 0.36) * nw;
-    let hal_gate = eo_look::math::smoothstep(thr_lo, thr_hi, excess_y.max(0.0));
-    let dark_edge = 1.0 - eo_look::math::smoothstep(0.16, 0.85, cur_y.max(0.0));
-    let gain = 0.14 + (0.28 - 0.14) * nw;
-    let cap = ANA_HALATION_CAP[0] + (ANA_HALATION_CAP[1] - ANA_HALATION_CAP[0]) * nw;
-    let amt = (excess_y.max(0.0) * gain * hal_gate * dark_edge).min(cap);
-    ANA_HALATION_RGB.map(|c| c * amt)
-}
-
-/// (`--anamorphic-lens`) Standalone WGSL constants shared by `sky_bloom.wgsl`, `look_cine.wgsl`,
-/// `look_cine_flare.wgsl`, and `look_cine_camera.wgsl`.
-pub fn anamorphic_wgsl(on: bool) -> String {
-    let f = |v: f64| format!("{:?}", v as f32);
-    format!(
-        "\n// generated by cine_post.rs anamorphic_wgsl (`--anamorphic-lens`)\nconst SF_ANAMORPHIC_LENS: bool = {on};\nconst ANA_STREAK_THR_DAY: vec2<f32> = vec2<f32>({}, {});\nconst ANA_STREAK_THR_GOLDEN: vec2<f32> = vec2<f32>({}, {});\nconst ANA_STREAK_THR_NIGHT: vec2<f32> = vec2<f32>({}, {});\nconst ANA_STREAK_PEAK_K: f32 = {};\nconst ANA_STREAK_SOFT_CAP: f32 = {};\nconst ANA_SCREEN_STREAK_GAIN: vec2<f32> = vec2<f32>({}, {});\nconst ANA_SCREEN_STREAK_GOLDEN_GAIN: f32 = {};\nconst ANA_SCREEN_STREAK_CAP: f32 = {};\nconst ANA_POINT_STREAK_GAIN: f32 = {};\nconst ANA_POINT_STREAK_CAP: f32 = {};\nconst ANA_POINT_STREAK_MAX_PX: f32 = {};\nconst ANA_GHOST_OVAL: f32 = {};\nconst ANA_GHOST_MIN_AMP: f32 = {};\nconst ANA_POINT_GHOST_GAIN: f32 = {};\nconst ANA_SUN_GHOST_GAIN: f32 = {};\nconst ANA_HALATION_RGB: vec3<f32> = vec3<f32>({}, {}, {});\nconst ANA_HALATION_CAP: vec2<f32> = vec2<f32>({}, {});\nconst ANA_VIG_ELLIPSE: vec2<f32> = vec2<f32>({}, {});\nconst ANA_VIG_BOOST: f32 = {};\nconst ANA_EDGE_BREATHE: f32 = {};\nconst ANA_TINT_COOL: vec3<f32> = vec3<f32>({}, {}, {});\nconst ANA_TINT_WARM: vec3<f32> = vec3<f32>({}, {}, {});\nconst ANA_TINT_CRIMSON: vec3<f32> = vec3<f32>({}, {}, {});\n",
-        f(ANA_STREAK_THR_DAY[0]),
-        f(ANA_STREAK_THR_DAY[1]),
-        f(ANA_STREAK_THR_GOLDEN[0]),
-        f(ANA_STREAK_THR_GOLDEN[1]),
-        f(ANA_STREAK_THR_NIGHT[0]),
-        f(ANA_STREAK_THR_NIGHT[1]),
-        f(ANA_STREAK_PEAK_K),
-        f(ANA_STREAK_SOFT_CAP),
-        f(ANA_SCREEN_STREAK_GAIN[0]),
-        f(ANA_SCREEN_STREAK_GAIN[1]),
-        f(ANA_SCREEN_STREAK_GOLDEN_GAIN),
-        f(ANA_SCREEN_STREAK_CAP),
-        f(ANA_POINT_STREAK_GAIN),
-        f(ANA_POINT_STREAK_CAP),
-        f(ANA_POINT_STREAK_MAX_PX),
-        f(ANA_GHOST_OVAL),
-        f(ANA_GHOST_MIN_AMP),
-        f(ANA_POINT_GHOST_GAIN),
-        f(ANA_SUN_GHOST_GAIN),
-        f(ANA_HALATION_RGB[0]),
-        f(ANA_HALATION_RGB[1]),
-        f(ANA_HALATION_RGB[2]),
-        f(ANA_HALATION_CAP[0]),
-        f(ANA_HALATION_CAP[1]),
-        f(ANA_VIG_ELLIPSE[0]),
-        f(ANA_VIG_ELLIPSE[1]),
-        f(ANA_VIG_BOOST),
-        f(ANA_EDGE_BREATHE),
-        f(ANA_TINT_COOL[0]),
-        f(ANA_TINT_COOL[1]),
-        f(ANA_TINT_COOL[2]),
-        f(ANA_TINT_WARM[0]),
-        f(ANA_TINT_WARM[1]),
-        f(ANA_TINT_WARM[2]),
-        f(ANA_TINT_CRIMSON[0]),
-        f(ANA_TINT_CRIMSON[1]),
-        f(ANA_TINT_CRIMSON[2]),
-    )
-}
-
 /// The pass's uniform (look_cine.wgsl `Cine`).
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable, Debug, Default, PartialEq)]
@@ -906,7 +658,12 @@ pub const CAM_SHADE_SLOTS: u64 = 8;
 /// (cine_camera.wgsl `cam_build`): the surfaces' weight, the sunlit weight, and the
 /// sunlit blocks' EV over `CAM_SUNLIT_EV[0]` summed by weight (x 64).
 pub const CAM_SUNLIT_SLOTS: u64 = 3;
-pub const CAM_BITS_ALL: u32 = CAM_BIT_TONE | CAM_BIT_WB | CAM_BIT_HALATION | CAM_BIT_SHARPEN | CAM_BIT_FLARE | CAM_BIT_RESOLVE | CAM_BIT_PRINT | CAM_BIT_HUE | CAM_BIT_METER | CAM_BIT_CHROMA | CAM_BIT_WB_LUMA | CAM_BIT_SUNLIT | CAM_BIT_SHADE_BAL;
+/// (`--anamorphic-lens` / `--no-anamorphic-lens`) physically grounded cylindrical anamorphic
+/// lens optics (horizontal diffraction streaks on bright point sources & over-white speculars,
+/// solar cylindrical flare + 2:1 elliptical ghosts, subtle horizontal-dominant cylindrical lateral
+/// dispersion), executed strictly post-TAA and pre-AgX tonemap in exposed scene-linear HDR.
+pub const CAM_BIT_ANAMORPHIC: u32 = 8192;
+pub const CAM_BITS_ALL: u32 = CAM_BIT_TONE | CAM_BIT_WB | CAM_BIT_HALATION | CAM_BIT_SHARPEN | CAM_BIT_FLARE | CAM_BIT_RESOLVE | CAM_BIT_PRINT | CAM_BIT_HUE | CAM_BIT_METER | CAM_BIT_CHROMA | CAM_BIT_WB_LUMA | CAM_BIT_SUNLIT | CAM_BIT_SHADE_BAL | CAM_BIT_ANAMORPHIC;
 /// (`--camera-chroma`) the profile's chroma gain about luminance (INFERRED: 0.061 / 0.051,
 /// rounded down so the shaded leaves, 0.025 against 0.027, are not pushed past the photos).
 pub const CAM_HUE_CHROMA: f64 = 1.15;
@@ -1820,9 +1577,8 @@ pub fn bloom_level_weights() -> [f32; crate::sky::CAM_BLOOM_LEVELS] {
 pub fn bloom_wgsl(camera: bool) -> String {
     let karis = crate::look::shader_features().bloom_karis;
     format!(
-        "\n// generated by cine_post.rs bloom_wgsl (`--cine-camera`, `--bloom-karis`)\nconst SF_CAMERA: bool = {camera};\nconst SF_BLOOM_KARIS: bool = {karis};\n{}{}",
+        "\n// generated by cine_post.rs bloom_wgsl (`--cine-camera`, `--bloom-karis`)\nconst SF_CAMERA: bool = {camera};\nconst SF_BLOOM_KARIS: bool = {karis};\n{}",
         bloom_part_wgsl(camera),
-        anamorphic_wgsl(anamorphic_lens()),
     )
 }
 
@@ -2244,7 +2000,7 @@ pub fn wgsl() -> String {
         f(grade::CINE_WHITEN_EV[0]),
         f(grade::CINE_WHITEN_EV[1]),
         grade::CINE_MAX_X,
-    ) + &anamorphic_wgsl(anamorphic_lens())
+    )
 }
 
 /// The pass's uniform struct (look_cine.wgsl and cine_camera.wgsl).
@@ -2447,6 +2203,8 @@ fn later_wgsl() -> String {
     );
     // (`--air-lens`) the sharpen's edge (read only behind `SF_AIR_LENS`)
     o += &format!("const CAM_AIR_SHARPEN_EDGE: vec2<f32> = vec2<f32>({}, {});\n", f(CAM_AIR_SHARPEN_EDGE[0]), f(CAM_AIR_SHARPEN_EDGE[1]));
+    // (`--anamorphic-lens`) cylindrical anamorphic lens optics constants & guard
+    o += &crate::anamorphic::wgsl(bits & CAM_BIT_ANAMORPHIC != 0);
     o
 }
 
@@ -2479,11 +2237,27 @@ pub fn shader_source() -> String {
             "{}{}\n@group(0) @binding(9) var<storage, read> cam_state: CamState;\n@group(0) @binding(10) var cam_grid: texture_3d<f32>;\n{}{}",
             camera_wgsl(),
             bloom_part_wgsl(true),
-            // (`--lens-flare`) the meter's point sources and their spikes; a stub without it.
-            if crate::look::shader_features().camera_bits & CAM_BIT_FLARE != 0 {
-                format!("@group(0) @binding(11) var<storage, read> cam_stars: CamStarsR;\n{}", crate::wgsl!("look_cine_flare.wgsl"))
-            } else {
-                "\nfn cam_spikes(pos: vec2<f32>, dims: vec2<f32>) -> vec3<f32> {\n    return vec3<f32>(0.0);\n}\n".to_string()
+            // (`--lens-flare` / `--anamorphic-lens`) the meter's point sources and their optical streaks; stubs without them.
+            {
+                let bits = crate::look::shader_features().camera_bits;
+                let has_flare = bits & CAM_BIT_FLARE != 0;
+                let has_anam = bits & CAM_BIT_ANAMORPHIC != 0;
+                let mut s = String::new();
+                if has_flare || has_anam {
+                    s.push_str("@group(0) @binding(11) var<storage, read> cam_stars: CamStarsR;\n");
+                }
+                if has_flare {
+                    s.push_str(crate::wgsl!("look_cine_flare.wgsl"));
+                } else {
+                    s.push_str("\nfn cam_spikes(pos: vec2<f32>, dims: vec2<f32>) -> vec3<f32> {\n    return vec3<f32>(0.0);\n}\n");
+                }
+                if has_anam {
+                    s.push_str("\n");
+                    s.push_str(crate::wgsl!("look_cine_anamorphic.wgsl"));
+                } else {
+                    s.push_str("\nfn cam_anamorphic(pos: vec2<f32>, uv: vec2<f32>, dims: vec2<f32>, e_exp: f32) -> vec3<f32> {\n    return vec3<f32>(0.0);\n}\n");
+                }
+                s
             },
             // (`--npc-hero`) the portrait focus (`// sf:PORTRAIT_DOF+`), compiled in only with it.
             crate::look::sf_select(crate::wgsl!("look_cine_camera.wgsl"))
@@ -2503,7 +2277,7 @@ pub fn shader_source() -> String {
 
 /// (`--cine-camera`) the meter's, the grid's and the sun's compute passes.
 pub fn camera_compute_source() -> String {
-    let stars = if crate::look::shader_features().camera_bits & CAM_BIT_FLARE != 0 { CAM_STARS_COMPUTE_WGSL } else { CAM_STARS_STUB_WGSL };
+    let stars = if crate::look::shader_features().camera_bits & (CAM_BIT_FLARE | CAM_BIT_ANAMORPHIC) != 0 { CAM_STARS_COMPUTE_WGSL } else { CAM_STARS_STUB_WGSL };
     format!(
         "{}\n{}{}\n{}\n{}",
         crate::look::look_common_source(),
@@ -2614,7 +2388,7 @@ impl CameraGpu {
         let e = |binding, ty| wgpu::BindGroupLayoutEntry { binding, visibility: cs, ty, count: None };
         let ubuf = wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None };
         let sbuf = wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: false }, has_dynamic_offset: false, min_binding_size: None };
-        let flare = crate::look::shader_features().camera_bits & CAM_BIT_FLARE != 0;
+        let flare = crate::look::shader_features().camera_bits & (CAM_BIT_FLARE | CAM_BIT_ANAMORPHIC) != 0;
         // the look, the sky, the frame, a linear sampler, the histogram, the state, the cells,
         // the columns, the grid texture, the pass's uniform; (`--lens-flare`) the source list.
         let mut entries = vec![
@@ -2808,8 +2582,8 @@ impl CineGpu {
             // (`--cine-camera`) the meter's state and the local exposure's grid.
             entries.push(e(9, wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: true }, has_dynamic_offset: false, min_binding_size: None }));
             entries.push(e(10, tex(wgpu::TextureViewDimension::D3)));
-            if crate::look::shader_features().camera_bits & CAM_BIT_FLARE != 0 {
-                // (`--lens-flare`) the meter's point sources.
+            if crate::look::shader_features().camera_bits & (CAM_BIT_FLARE | CAM_BIT_ANAMORPHIC) != 0 {
+                // (`--lens-flare` / `--anamorphic-lens`) the meter's point sources.
                 entries.push(e(11, wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: true }, has_dynamic_offset: false, min_binding_size: None }));
             }
         }
@@ -3451,7 +3225,7 @@ mod tests {
             naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all()).validate(&module).unwrap_or_else(|e| panic!("{name}: {e:?}"));
             module
         };
-        for bits in [0, CAM_BIT_TONE, CAM_BIT_WB, CAM_BIT_HALATION, CAM_BIT_SHARPEN, CAM_BIT_FLARE, CAM_BIT_RESOLVE, CAM_BIT_PRINT, CAM_BIT_HUE, CAM_BITS_ALL] {
+        for bits in [0, CAM_BIT_TONE, CAM_BIT_WB, CAM_BIT_HALATION, CAM_BIT_SHARPEN, CAM_BIT_FLARE, CAM_BIT_ANAMORPHIC, CAM_BIT_RESOLVE, CAM_BIT_PRINT, CAM_BIT_HUE, CAM_BITS_ALL] {
         let on = crate::look::ShaderFeatures { cinematic: true, camera: true, camera_bits: bits, ..crate::look::ShaderFeatures::NONE };
         crate::look::with_shader_features(on, || {
             let m = validate("look_cine.wgsl + camera", &shader_source());
@@ -3481,10 +3255,11 @@ mod tests {
             assert!(camera_compute_source().contains(&format!("const SF_CAM_WB: bool = {};", bits & CAM_BIT_WB != 0)));
             assert!(post.contains(&format!("const SF_CAM_SHARPEN: bool = {};", bits & CAM_BIT_SHARPEN != 0)));
             assert!(post.contains(&format!("const SF_CAM_FLARE: bool = {};", bits & CAM_BIT_FLARE != 0)));
+            assert!(post.contains(&format!("const SF_CAM_ANAMORPHIC: bool = {};", bits & CAM_BIT_ANAMORPHIC != 0)));
             assert!(post.contains(&format!("const SF_CAM_PRINT: bool = {};", bits & CAM_BIT_PRINT != 0)));
             assert!(post.contains(&format!("const SF_CAM_HUE: bool = {};", bits & CAM_BIT_HUE != 0)));
-            // (`--lens-flare`) the source list is bound in the meter and the pass only with its bit.
-            let flare = bits & CAM_BIT_FLARE != 0;
+            // (`--lens-flare` / `--anamorphic-lens`) the source list is bound in the meter and the pass only with either bit.
+            let flare = bits & (CAM_BIT_FLARE | CAM_BIT_ANAMORPHIC) != 0;
             assert_eq!(post.contains("var<storage, read> cam_stars"), flare);
             assert_eq!(camera_compute_source().contains("var<storage, read_write> cam_stars"), flare);
             // (`--one-camera`, CA1) the pass and the meter validate with it on as well.
@@ -4399,192 +4174,5 @@ mod tests {
         assert!((inside.cam3[1] as f64 - CAM_STATION_INDOOR_HIGHLIGHT_ROOM_EV).abs() < 1e-4, "highlight room expanded: {}", inside.cam3[1]);
         assert!((inside.cam9[3] - 1.0).abs() < 1e-6, "station_w carried in cam9.w");
         assert_eq!(inside.cam7[0], 1.0, "outdoor hour WB neutralized underground");
-    }
-
-    #[test]
-    fn anamorphic_lens_defaults_off_and_validates_wgsl_and_msl() {
-        assert!(!anamorphic_lens(), "anamorphic_lens must default false");
-        let off_wgsl = wgsl();
-        assert!(off_wgsl.contains("const SF_ANAMORPHIC_LENS: bool = false;"));
-        with_anamorphic_lens(true, || {
-            assert!(anamorphic_lens());
-            assert!(wgsl().contains("const SF_ANAMORPHIC_LENS: bool = true;"));
-        });
-        assert!(!anamorphic_lens(), "with_anamorphic_lens must restore previous state");
-
-        let validate_msl = |name: &str, src: &str| {
-            let module = naga::front::wgsl::parse_str(src).unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(src)));
-            #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
-            let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
-                .validate(&module)
-                .unwrap_or_else(|e| panic!("{name}: {e:?}"));
-            #[cfg(target_os = "macos")]
-            {
-                let opts = naga::back::msl::Options { lang_version: (2, 4), ..Default::default() };
-                naga::back::msl::write_string(&module, &info, &opts, &naga::back::msl::PipelineOptions::default())
-                    .unwrap_or_else(|e| panic!("{name} MSL: {e:?}"));
-            }
-        };
-
-        for ana in [false, true] {
-            with_anamorphic_lens(ana, || {
-                validate_msl(&format!("wgsl standalone ana={ana}"), &wgsl());
-                for (label, f) in [
-                    (
-                        "play-look",
-                        crate::look::ShaderFeatures {
-                            cinematic: true,
-                            cinematic_shaders: true,
-                            camera: true,
-                            camera_bits: CAM_BITS_ALL,
-                            photo_tonemap: true,
-                            bloom_karis: true,
-                            rcas: true,
-                            dof: true,
-                            ..crate::look::ShaderFeatures::ALL
-                        },
-                    ),
-                    (
-                        "camera-no-flare",
-                        crate::look::ShaderFeatures {
-                            cinematic: true,
-                            camera: true,
-                            camera_bits: CAM_BITS_ALL & !CAM_BIT_FLARE,
-                            bloom_karis: false,
-                            ..crate::look::ShaderFeatures::NONE
-                        },
-                    ),
-                    (
-                        "photoreal",
-                        crate::look::ShaderFeatures {
-                            cinematic: true,
-                            cinematic_shaders: true,
-                            camera: true,
-                            camera_bits: CAM_BITS_ALL,
-                            photoreal: true,
-                            air_lens: true,
-                            bloom_karis: true,
-                            ..crate::look::ShaderFeatures::ALL
-                        },
-                    ),
-                    (
-                        "cine-no-camera",
-                        crate::look::ShaderFeatures {
-                            cinematic: true,
-                            cinematic_shaders: true,
-                            camera: false,
-                            camera_bits: 0,
-                            bloom_karis: true,
-                            ..crate::look::ShaderFeatures::NONE
-                        },
-                    ),
-                ] {
-                    crate::look::with_shader_features(f, || {
-                        let post = shader_source();
-                        assert!(post.contains(&format!("const SF_ANAMORPHIC_LENS: bool = {ana};")));
-                        validate_msl(&format!("look_cine {label} ana={ana}"), &post);
-                        let bloom_src = format!("{}\n{}\n{}", crate::wgsl!("sky_common.wgsl"), bloom_wgsl(f.camera), crate::wgsl!("sky_bloom.wgsl"));
-                        assert!(bloom_src.contains(&format!("const SF_ANAMORPHIC_LENS: bool = {ana};")));
-                        validate_msl(&format!("sky_bloom {label} ana={ana}"), &bloom_src);
-                        if f.camera {
-                            validate_msl(&format!("cine_camera {label} ana={ana}"), &camera_compute_source());
-                        }
-                    });
-                }
-            });
-        }
-    }
-
-    #[test]
-    fn anamorphic_optics_physical_invariants_and_pass_order() {
-        // 1. Strict daylight threshold: sunlit stone, clouds, and clear sky yield exactly 0.0.
-        for day_surf in [[0.55, 0.50, 0.42], [1.55, 1.52, 1.48], [0.60, 0.95, 1.50], [2.4, 2.4, 2.4]] {
-            assert_eq!(anamorphic_emitter_weight(day_surf, 0.0), 0.0, "daylight surface must not flare: {day_surf:?}");
-        }
-        // High-luminance daylight specular glints on glass/water/chrome pass cleanly and compress softly.
-        let glint = anamorphic_emitter_weight([10.0, 10.0, 10.0], 0.0);
-        let extreme = anamorphic_emitter_weight([500.0, 500.0, 500.0], 0.0);
-        assert!(glint > 1.0 && extreme > glint && extreme < 60.0 && extreme.is_finite(), "glint={glint} extreme={extreme}");
-        // Golden hour (sun_alt ~ 10 deg, sin ~ 0.174): sunlit warm stone and golden sky stay strictly 0.0,
-        // while intense low-sun window/water/chrome glints pass cleanly.
-        for golden_bg in [[1.4, 1.1, 0.7], [2.1, 1.85, 1.35]] {
-            assert_eq!(anamorphic_emitter_weight_at(golden_bg, 0.0, 0.174), 0.0, "golden wall/sky stays clean: {golden_bg:?}");
-        }
-        assert!(anamorphic_emitter_weight_at([5.6, 3.8, 1.4], 0.0, 0.174) > 0.5, "golden-hour glass/water sun glint passes");
-
-        // Night emitters: warm streetlamp, crimson rooftop neon (high R, low Rec.709 Y), and glowing clock dial pass;
-        // dim lit facade stays strictly 0.0.
-        assert_eq!(anamorphic_emitter_weight([0.45, 0.40, 0.32], 1.0), 0.0, "dim lit night facade stays clean");
-        assert!(anamorphic_emitter_weight([6.5, 4.2, 1.8], 1.0) > 1.0, "night streetlamp streaks");
-        assert!(anamorphic_emitter_weight([4.6, 0.25, 0.12], 1.0) > 0.5, "crimson rooftop neon clears threshold via peak channel");
-        assert!(anamorphic_emitter_weight([3.4, 3.0, 2.2], 1.0) > 0.2, "glowing clock dial clears night threshold");
-
-        // 2. Color-temperature-aware streak tinting across all real SF light classes:
-        //    cobalt-cyan on neutral/cool/3000K LED/headlights, warm amber-gold on 2700K historic &
-        //    2050K sodium lamps, ruby-crimson on neon/taillights — with zero grey cancellation.
-        let cool = anamorphic_streak_tint([1.0, 1.0, 1.0], 1.0);
-        assert!(cool[2] > cool[1] && cool[1] > cool[0] && cool[2] / cool[0] > 8.0, "neutral glint -> cobalt-cyan wing: {cool:?}");
-        let led3000_inner = anamorphic_streak_tint([1.260, 0.948, 0.753], 0.1);
-        assert!(led3000_inner[2] > led3000_inner[1] && led3000_inner[1] > led3000_inner[0] && led3000_inner[2] / led3000_inner[0] > 3.5, "3000K SF LED stays vivid cobalt-cyan even near core: {led3000_inner:?}");
-        let historic = anamorphic_streak_tint([1.427, 0.915, 0.589], 0.5);
-        assert!(historic[0] > historic[1] && historic[1] > historic[2] && historic[0] / historic[2] > 6.0, "2700K historic globe -> warm amber-gold: {historic:?}");
-        let sodium = anamorphic_streak_tint([1.986, 0.783, 0.243], 1.0);
-        assert!(sodium[0] > sodium[1] && sodium[1] > sodium[2] && sodium[0] / sodium[2] > 10.0, "2050K sodium -> deep amber-gold wing: {sodium:?}");
-        let crim = anamorphic_streak_tint([3.8, 0.25, 0.12], 1.0);
-        assert!(crim[0] > 6.0 * crim[1] && crim[0] > 12.0 * crim[2], "crimson neon -> ruby-crimson wing: {crim:?}");
-
-        // 2b. Chromaticity-preserving peak-luminance soft roll-off keeps exact R:G:B ratios even at
-        //     extreme emitter amplitude and preserves visible wing hue through `hue_tone` + `gamut`.
-        let extreme_blue = [cool[0] * 100.0, cool[1] * 100.0, cool[2] * 100.0];
-        let capped = anamorphic_peak_soft_cap(extreme_blue, ANA_POINT_STREAK_CAP);
-        assert!(capped[2] < ANA_POINT_STREAK_CAP && capped[2] > 0.95 * ANA_POINT_STREAK_CAP, "bounded peak: {capped:?}");
-        assert!(((capped[2] / capped[0]) - (cool[2] / cool[0])).abs() < 1e-9, "exact B/R ratio preserved under peak cap");
-        let toned = hue_tone(capped, CAM_TOE[0]);
-        assert!(toned[2] > 2.0 * toned[0] && toned[2] > 1.3 * toned[1], "streak retains rich cobalt-cyan through hue_tone: {toned:?}");
-
-        // 2c. 3-lobe cylindrical-prime vertical profile: normalized peak, plush FWHM (>= 3.5 px),
-        //     soft atmospheric sheath at 6 px, and negligible tail at the 46 px vertical AABB guard.
-        assert!((anamorphic_vertical_profile(0.0, 20.0) - 1.0).abs() < 1e-12);
-        let p2 = anamorphic_vertical_profile(2.0, 20.0);
-        let p6 = anamorphic_vertical_profile(6.0, 20.0);
-        let p12 = anamorphic_vertical_profile(12.0, 20.0);
-        let p46 = anamorphic_vertical_profile(46.0, 200.0);
-        assert!(p2 > 0.55 && p6 > 0.18 && p12 < p6 && p12 > 0.02 && p46 < 0.002, "3-lobe profile: p2={p2} p6={p6} p12={p12} p46={p46}");
-
-        // 2d. Translucent coated-lens oval bokeh ghost: strictly monotonically brightest at center
-        //     (u = 0) with gentle chromatic dispersion feather and clean zero past u = 1.58 (no hollow rings).
-        let g0 = anamorphic_oval_ghost_profile(0.0);
-        let g4 = anamorphic_oval_ghost_profile(0.4);
-        let g8 = anamorphic_oval_ghost_profile(0.8);
-        let g11 = anamorphic_oval_ghost_profile(1.1);
-        let g_out = anamorphic_oval_ghost_profile(1.6);
-        for ch in 0..3 {
-            assert!((g0[ch] - 1.0).abs() < 1e-12, "center normalized: {g0:?}");
-            assert!(g0[ch] > g4[ch] && g4[ch] > g8[ch] && g8[ch] > g11[ch] && g11[ch] > 0.0, "monotone filled bokeh ch={ch}: {g0:?} {g4:?} {g8:?} {g11:?}");
-            assert_eq!(g_out[ch], 0.0, "clean zero outside AABB: {g_out:?}");
-        }
-        assert!(g8[0] > g8[1] && g8[1] > g8[2], "subtle chromatic outer dispersion feather: {g8:?}");
-
-        // 3. Elliptical cos^4 optical fall-off: unity at center, elliptical horizontal framing, neutral scalar.
-        let tf = [0.487 * (16.0 / 9.0), 0.487];
-        assert!((anamorphic_vignette_gain([0.5, 0.5], tf, 0.35) - 1.0).abs() < 1e-12, "center untouched");
-        let h_edge = anamorphic_vignette_gain([0.0, 0.5], tf, 0.35);
-        let v_edge = anamorphic_vignette_gain([0.5, 0.0], tf, 0.35);
-        let corner = anamorphic_vignette_gain([0.0, 0.0], tf, 0.35);
-        assert!(h_edge < v_edge && corner >= 0.55 && corner < h_edge, "elliptical cos^4: h={h_edge} v={v_edge} c={corner}");
-
-        // 4. Bounded red-orange film halation: zero on bright sky/cores, warm red-orange on dark practical rims.
-        assert_eq!(anamorphic_halation_rgb(1.0, 1.2, 0.0), [0.0; 3], "bright sky/wall gets zero halation");
-        assert_eq!(anamorphic_halation_rgb(0.01, 0.02, 1.0), [0.0; 3], "low excess gets zero halation");
-        let hal_n = anamorphic_halation_rgb(2.0, 0.04, 1.0);
-        assert!(hal_n[0] > hal_n[1] && hal_n[1] > hal_n[2] && hal_n[0] <= ANA_HALATION_CAP[1] + 1e-9, "bounded warm halation: {hal_n:?}");
-
-        // 5. Strict post-processing pass order: anamorphic streaks/flares run BEFORE AgX tone map & post-TAA grain.
-        let cam_src = crate::wgsl!("look_cine_camera.wgsl");
-        let fn_body = &cam_src[cam_src.find("fn cine_camera(").unwrap()..];
-        let p_streak = fn_body.find("ana_screen_streak(").expect("ana_screen_streak call");
-        let p_agx = fn_body.find("cam_agx(").expect("cam_agx tone map");
-        let p_grain = fn_body.find("cam_grain_4k(").expect("post-TAA grain");
-        assert!(p_streak < p_agx && p_agx < p_grain, "strict order: streak ({p_streak}) < tonemap ({p_agx}) < post-TAA grain ({p_grain})");
     }
 }

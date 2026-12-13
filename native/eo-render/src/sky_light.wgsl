@@ -32,12 +32,12 @@ fn sky_contact_shadow(world: vec3<f32>, ng: vec3<f32>) -> f32 {
     // and plinths beneath vehicles, tires, bollards, and pedestrian feet; skip vertical walls &
     // columns (`abs(ng.y) < 0.55`) where forward-sun marching behind the column's own front depth
     // self-shadowed sunlit limestone/granite facades (`card3` sunlit column, `card1` left tower).
-    let ph_ground = select(1.0, smoothstep(0.55, 0.82, abs(ng.y)), SF_PHOTOREAL);
+    let ph_ground = select(1.0, smoothstep(0.55, 0.82, abs(ng.y)), SF_PHOTOREAL || SF_OPTICS_PBR);
     if (ph_ground <= 0.001) {
         return 1.0;
     }
     let dims = vec2<i32>(textureDimensions(lk_ao_z));
-    let cine = (SF_CINEMATIC_SHADERS || SF_PHOTOREAL) && SKY_CINE_FULL && sky_on(skyu.flags.x, SKY_CINEMATIC);
+    let cine = (SF_CINEMATIC_SHADERS || SF_PHOTOREAL || SF_OPTICS_PBR) && SKY_CINE_FULL && sky_on(skyu.flags.x, SKY_CINEMATIC);
     let graz = 1.0 - clamp(nl, 0.0, 1.0);
     let bias = select(max(0.022, dist * 0.0015), max(0.013, dist * 0.0012) * (1.0 + 1.35 * graz), cine);
     let start = world + ng * bias;
@@ -76,7 +76,7 @@ fn sky_contact_shadow(world: vec3<f32>, ng: vec3<f32>) -> f32 {
         }
     }
     let occ = clamp(hits / select(0.45 * 8.0, 2.20, cine), 0.0, 1.0);
-    return 1.0 - occ * select(0.72, select(0.82, 0.86, SF_PHOTOREAL), cine) * fade * smoothstep(select(0.0, 0.02, cine), 0.25, nl) * ph_ground;
+    return 1.0 - occ * select(0.72, select(0.82, 0.86, SF_PHOTOREAL || SF_OPTICS_PBR), cine) * fade * smoothstep(select(0.0, 0.02, cine), 0.25, nl) * ph_ground;
 // sf:end
 // sf:WEATHER_FX_FLOOR-
     let dims = vec2<i32>(textureDimensions(lk_ao_z));

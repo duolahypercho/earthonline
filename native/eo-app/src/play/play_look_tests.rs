@@ -660,3 +660,56 @@ fn the_canopy_light_is_opt_in_everywhere() {
 fn the_live_data_kill_switch_parses_with_play() {
     assert!(parse_full(&raw(&["--play", eo_data::tables::NO_LIVE_DATA_SWITCH])).is_ok());
 }
+
+/// `--anamorphic-lens`, `--optics-pbr`, and `--aged-signs` are enabled by default in `--play`
+/// and `--play-look`, each cleanly toggled off by its `--no-*` kill switch, and remain off on
+/// plain `medium` so default `medium` stays bit-identical.
+#[test]
+fn play_look_enables_anamorphic_optics_pbr_and_aged_signs_with_kill_switches() {
+    let anam = eo_render::cine_post::CAM_BIT_ANAMORPHIC;
+    let (p_on, pg_on) = play(&[]);
+    let m_on = main_parse(&["--play-look"]);
+    assert_ne!(p_on.look.sky.cam_bits & anam, 0, "--anamorphic-lens on in --play");
+    assert_ne!(m_on.look.sky.cam_bits & anam, 0, "--anamorphic-lens on in --play-look");
+    assert_eq!(pg_on.optics_pbr, Some(true), "--optics-pbr on in --play");
+    assert_eq!(m_on.play_globals.as_ref().unwrap().optics_pbr, Some(true), "--optics-pbr on in --play-look");
+    assert_eq!(pg_on.aged_signs, Some(true), "--aged-signs on in --play");
+    assert_eq!(m_on.play_globals.as_ref().unwrap().aged_signs, Some(true), "--aged-signs on in --play-look");
+
+    let (p_off, pg_off) = play(&["--no-anamorphic-lens", "--no-optics-pbr", "--no-aged-signs"]);
+    let m_off = main_parse(&["--play-look", "--no-anamorphic-lens", "--no-optics-pbr", "--no-aged-signs"]);
+    assert_eq!(p_off.look.sky.cam_bits & anam, 0);
+    assert_eq!(m_off.look.sky.cam_bits & anam, 0);
+    assert_eq!(pg_off.optics_pbr, Some(false));
+    assert_eq!(m_off.play_globals.as_ref().unwrap().optics_pbr, Some(false));
+    assert_eq!(pg_off.aged_signs, Some(false));
+    assert_eq!(m_off.play_globals.as_ref().unwrap().aged_signs, Some(false));
+    assert_eq!(m_off.look.sky.cam_bits | anam, m_on.look.sky.cam_bits, "only CAM_BIT_ANAMORPHIC moves");
+
+    // Plain `medium` keeps all three off (`0.000 ms` overhead).
+    let plain = main_parse(&[]);
+    assert_eq!(plain.look.sky.cam_bits & anam, 0, "plain medium leaves anamorphic off");
+    assert!(plain.play_globals.is_none());
+    assert!(!crate::aged_signs_in(&[]), "plain medium leaves aged signs off");
+    assert_eq!(eo_render::optics_pbr::last_given::<&str>(&[]), None, "plain medium leaves optics-pbr off");
+
+    // Online (`--connect`) and UI (`--ui`) parsers toggle CAM_BIT_ANAMORPHIC cleanly and accept all six forms.
+    let net_on = crate::net::parse_args_for_test(&raw(&["--connect", "local", "--anamorphic-lens", "--optics-pbr", "--aged-signs"])).unwrap();
+    assert_ne!(net_on.look.sky.cam_bits & anam, 0, "--connect --anamorphic-lens sets CAM_BIT_ANAMORPHIC");
+    let net_off = crate::net::parse_args_for_test(&raw(&[
+        "--connect",
+        "local",
+        "--anamorphic-lens",
+        "--no-anamorphic-lens",
+        "--optics-pbr",
+        "--no-optics-pbr",
+        "--aged-signs",
+        "--no-aged-signs",
+    ]))
+    .unwrap();
+    assert_eq!(net_off.look.sky.cam_bits & anam, 0, "--connect --no-anamorphic-lens clears CAM_BIT_ANAMORPHIC");
+    let ui_on = crate::ui::parse_args(&raw(&["--ui", "--anamorphic-lens", "--optics-pbr", "--aged-signs"])).unwrap();
+    assert_ne!(ui_on.look.sky.cam_bits & anam, 0, "--ui --anamorphic-lens sets CAM_BIT_ANAMORPHIC");
+    let ui_off = crate::ui::parse_args(&raw(&["--ui", "--anamorphic-lens", "--no-anamorphic-lens", "--no-optics-pbr", "--no-aged-signs"])).unwrap();
+    assert_eq!(ui_off.look.sky.cam_bits & anam, 0, "--ui --no-anamorphic-lens clears CAM_BIT_ANAMORPHIC");
+}

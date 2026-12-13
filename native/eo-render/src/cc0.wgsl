@@ -732,11 +732,23 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
                     let bev = max(bu, bv);
                     micro_tn = micro_tn + vec2<f32>(select(1.0, -1.0, fuv.x < 0.5) * bu, select(1.0, -1.0, fuv.y < 0.5) * bv) * 0.28;
                     micro_rough = micro_rough * (1.0 - 0.14 * bev);
-// sf:PHOTOREAL_CITY+
+// sf:PHOTOREAL_CITY|OPTICS_PBR+
                     // Crisp precast groove cavity depth + subtle chamfer specular highlight (with footprint AA)
+                    // + near-field footprint-filtered hairline shrinkage micro-cracks on weathered panels.
                     micro_ao = micro_ao * (1.0 - 0.20 * groove);
                     let pr_br = clamp(micro_rough * (1.0 - 0.08 * bev), 0.38, 1.15);
                     micro_rough = sqrt(clamp(pr_br * pr_br + min(0.14, 0.12 * smoothstep(0.01, 0.09, fw)), 0.0009, 1.32));
+                    let keep_cr = 1.0 - smoothstep(0.004, 0.032, fw);
+                    if (keep_cr > 0.01 && wear > 0.30) {
+                        let cw = vec2<f32>(wall_u, wall_v) * 1.45 + vec2<f32>(seed * 3.7, seed * 1.9);
+                        let warp = vec2<f32>(st_noise(cw * 2.8) - 0.5, st_noise(cw * 2.8 + vec2<f32>(7.1, 3.3)) - 0.5) * 0.26;
+                        let ridge = abs(st_noise((cw + warp) * 3.4) - 0.5);
+                        let patch_cr = smoothstep(0.56, 0.84, st_noise(cw * 0.72 + vec2<f32>(11.3, 5.1)));
+                        let hcr = (1.0 - smoothstep(0.003, 0.014 + fw * 0.35, ridge)) * patch_cr * keep_cr * smoothstep(0.28, 0.72, wear);
+                        alb = alb * (1.0 - 0.26 * hcr);
+                        micro_ao = micro_ao * (1.0 - 0.38 * hcr);
+                        micro_rough = mix(micro_rough, 1.18, hcr * 0.80);
+                    }
 // sf:end
                 }
             }
@@ -776,6 +788,20 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
                     micro_tn.y = micro_tn.y + select(1.0, -1.0, fsv < 0.5) * bv_s * 0.24;
                 }
             }
+// sf:OPTICS_PBR+
+            // (`--optics-pbr`) Subtle near-field stucco hairline thermal cracks & plaster roughness variation.
+            let keep_sc = 1.0 - smoothstep(0.004, 0.030, fw);
+            if (keep_sc > 0.01 && wear > 0.32) {
+                let sw_p = vec2<f32>(wall_u, wall_v) * 1.65 + vec2<f32>(seed * 5.3, seed * 2.7);
+                let sw_w = vec2<f32>(st_noise(sw_p * 3.1) - 0.5, st_noise(sw_p * 3.1 + vec2<f32>(4.9, 8.2)) - 0.5) * 0.24;
+                let s_ridge = abs(st_noise((sw_p + sw_w) * 3.9) - 0.5);
+                let s_mask = smoothstep(0.58, 0.86, st_noise(sw_p * 0.65 + vec2<f32>(3.1, 9.7)));
+                let scr = (1.0 - smoothstep(0.0025, 0.012 + fw * 0.32, s_ridge)) * s_mask * keep_sc * smoothstep(0.30, 0.78, wear);
+                alb = alb * (1.0 - 0.24 * scr);
+                micro_ao = micro_ao * (1.0 - 0.36 * scr);
+                micro_rough = mix(micro_rough, 1.16, scr * 0.78);
+            }
+// sf:end
         } else if (layer == CC0_L_GRANITE_WALL || layer == CC0_L_WHITE_SANDSTONE_BLOCKS_02) {
             // Honed vs polished granite & ashlar contrast: smoother mineral faces vs matte recessed mortar joints.
             let joint = 1.0 - smoothstep(lx.z - 0.18, lx.z + 0.04, t.h);
@@ -798,7 +824,7 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
                 let fleck = st_noise(vec2<f32>(wall_u, wall_v) * 18.0);
                 micro_rough = micro_rough * (0.86 + 0.26 * fleck);
             }
-// sf:PHOTOREAL_CITY+
+// sf:PHOTOREAL_CITY|OPTICS_PBR+
             // Crisp granite & sandstone ashlar micro-grain, deeper mortar-joint cavity AO,
             // crystalline honed-stone specular contrast (card3 columns), and coastal rain-streak &
             // damp ashlar mortar contrast on Ferry Building Colusa sandstone (card5).
@@ -851,6 +877,25 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
             }
             micro_rough = mix(micro_rough * sheen, 1.20, lap);
             micro_ao = micro_ao * (1.0 - select(0.28, 0.38, SF_AAA_DETAIL) * lap * keep_j);
+// sf:OPTICS_PBR+
+        } else if (layer == CC0_L_RED_BRICKS_04 || layer == CC0_L_BRICK_WALL_006 || layer == CC0_L_YELLOW_BRICKS) {
+            // (`--optics-pbr`) Roughness-first kiln-fired masonry contrast: crisp recessed matte mortar
+            // cavities (`micro_rough ~ 1.24`, deeper joint AO) vs varied semi-matte brick faces, plus
+            // wet coastal darkening & brick-face specular sheen in rain (preserving gritty relief).
+            let b_joint = 1.0 - smoothstep(lx.z - 0.16, lx.z + 0.04, t.h);
+            let b_jk = b_joint * keep_j;
+            let brick_var = st_noise(vec2<f32>(floor(wall_u / 0.22), floor(wall_v / 0.075)) + seed * 4.7);
+            micro_ao = micro_ao * (1.0 - 0.34 * b_jk);
+            alb = alb * (1.0 - 0.14 * b_jk) * (0.94 + 0.12 * brick_var * keep_j);
+            micro_rough = mix(micro_rough * (0.80 + 0.22 * brick_var), 1.24, b_joint);
+            if (sky_on(skyu.flags.x, SKY_WET) && skyu.wet.x > 0.02) {
+                let bw_r = smoothstep(0.08, 0.45, skyu.wet.x);
+                let b_damp = clamp(0.32 + 0.48 * b_joint, 0.0, 1.0) * bw_r;
+                alb = alb * (1.0 - 0.28 * b_damp);
+                micro_ao = micro_ao * (1.0 - 0.20 * b_jk * bw_r);
+                micro_rough = mix(micro_rough, min(micro_rough, 0.44), bw_r * (1.0 - b_joint) * 0.58);
+            }
+// sf:end
         }
     }
     // Lived-in SF built-up flat-roof PBR articulation (`05a_hills_vista`, kit & exterior Blender roofs):

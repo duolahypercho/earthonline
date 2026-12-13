@@ -22,11 +22,13 @@ pub mod data;
 pub mod dolores_landmarks;
 pub mod dolores_life;
 pub mod dolores_park;
+pub mod embarcadero_detail;
 pub mod features;
 pub mod flora2; // the second flora pass: the Battery Spencer knoll's bare chert, the Baker bluff's serpentinite rock and boulders
 pub mod flora; // the flora pass: the scrub by species, the grassland's season, chert and serpentinite ground, flowers
 pub mod ferry_building;
 pub mod ferry_interior;
+pub mod filbert_steps; // Telegraph Hill Filbert Street Steps (`--no-filbert-steps`, `--no-filbert-steps-cache`)
 pub mod floating_docks;
 pub mod geometry;
 pub mod hill_rock; // the hill rock outcrops and blocks (the coarse vegetation layer's third part)
@@ -36,6 +38,7 @@ pub mod grove; // the groves round Coit and Sutro towers
 pub mod inland_water; // all 72 SF inland water bodies (lakes, lagoons, ponds, reservoirs, basins)
 pub mod lift_car; // a lift car's interior as a transit lift's is finished (`--no-lift-interior`)
 pub mod lights;
+pub mod market_street_detail; // Market Street corridor photorealism & 1:1 SF streetscape (`--no-market-street-detail`)
 pub mod palms;
 pub mod park;
 pub mod park_buildings;
@@ -57,6 +60,7 @@ pub mod plaza;
 pub mod plaza_architecture;
 pub mod promenade;
 pub mod rocks; // the shore's boulders and the seawall's armour stone
+pub mod russian_hill_detail; // Russian Hill steep streetscape & hillside architectural detail (`--no-russian-hill-detail`)
 pub mod set;
 pub mod shore;
 pub mod shopfront; // (`--shop-depth`) the room behind an authored storefront

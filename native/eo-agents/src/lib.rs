@@ -22,6 +22,7 @@
 pub mod bicycle;
 mod bicycle_pedaling;
 pub mod catalog;
+pub mod corridor_life; // (`--no-corridor-life`) realistic SF street-life calibration, slope/stair gaits, and curated avatar pools
 pub mod creatures; // (`--npc-life` dogs, `--pigeons`) animals skinned from clip sets of their own (`CLASS_CREATURE`)
 pub mod feed;
 pub mod gait;

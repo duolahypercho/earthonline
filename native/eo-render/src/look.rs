@@ -1752,6 +1752,7 @@ pub fn city_shader_source_far() -> String {
             "SF_LAMP_STREAKS",
             "SF_SCREEN_REFLECT",
             "SF_INTERIOR_VOLUMES",
+            "SF_OPTICS_PBR",
             "LK_INTERIOR_PBR",
             "LK_GLASS_COAT",
             "LK_STREAKS",
@@ -1821,6 +1822,7 @@ pub fn city_shader_source_wire() -> String {
             "SF_WET_RELIEF",
             "SF_LAMP_STREAKS",
             "SF_INTERIOR_VOLUMES",
+            "SF_OPTICS_PBR",
             "LK_INTERIOR_PBR",
             "LK_GLASS_COAT",
             "LK_STREAKS",
@@ -2881,6 +2883,7 @@ impl ShaderFeatures {
                 ("SF_LIQUID_MICRO", self.liquid_physics && self.liquid_micro),
                 ("SF_AERIAL_OCEAN", self.aerial_ocean),
                 ("SF_PHOTOREAL", self.photoreal),
+                ("SF_OPTICS_PBR", crate::optics_pbr::enabled()),
                 ("SF_PHOTO_TONEMAP", self.photo_tonemap),
                 ("SF_STATION_PATINA", self.station_patina),
                 ("SF_GLOBAL_GI", self.global_gi),
@@ -3132,6 +3135,11 @@ fn sf_select_full(
         // `PHOTOREAL_CITY`: city near/blend/post/AO only, stripped from props/agents base/far hlod for Metal IR headroom)
         "PHOTOREAL" => f.photoreal,
         "PHOTOREAL_CITY" => f.photoreal && weather_fx_floor,
+        // (`--optics-pbr`) roughness-first PBR, reflection purity, contact grounding & 4K micro-detail:
+        // `OPTICS_PBR` active in near city/street/blend/post/AO (stripped from props/agents/hlod for
+        // Apple Metal IR headroom); `OPTICS_PBR_ALL` for dedicated AO and post passes.
+        "OPTICS_PBR" => crate::optics_pbr::enabled() && weather_fx_floor,
+        "OPTICS_PBR_ALL" => crate::optics_pbr::enabled(),
         "PHOTO_TONEMAP" => f.photo_tonemap,
         "STATION_PATINA" => f.station_patina && weather_fx_floor,
         "STATION_PATINA_ALL" => f.station_patina,
@@ -4202,6 +4210,7 @@ pub fn props_city_source(src: String) -> String {
             "SF_MOTION_BLUR",
             "SF_BLOOM_KARIS",
             "SF_INTERIOR_VOLUMES",
+            "SF_OPTICS_PBR",
         ],
     )
 }
@@ -4510,6 +4519,7 @@ fn city_shader_source_variant_ex(ambient: crate::ambient::ShaderLevels, shadow: 
                 "SF_MOTION_BLUR",
                 "SF_BLOOM_KARIS",
                 "SF_GLOBAL_PATINA",
+                "SF_OPTICS_PBR",
                 "CC0_WORLD_DECALS",
             ],
         );
@@ -4572,6 +4582,7 @@ fn city_shader_source_variant_ex(ambient: crate::ambient::ShaderLevels, shadow: 
             "SF_BLOOM_KARIS",
             "SF_INTERIOR_VOLUMES",
             "SF_GLOBAL_PATINA",
+            "SF_OPTICS_PBR",
             "GL_ENCLOSURE",
             "GL_DECK_ON",
             "CC0_WORLD_DECALS",

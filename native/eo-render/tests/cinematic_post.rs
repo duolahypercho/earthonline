@@ -182,20 +182,30 @@ fn the_look_off_draws_the_default_frame_with_the_look_compiled_in() {
 fn anamorphic_lens_kill_switch_restores_cinematic_post_bit_for_bit() {
     let ctx = ctx();
     let cam = Camera::new(Vec3::new(0.0, 2.0, 0.0), -1.6, 0.05, W as f32 / H as f32);
-    assert!(!eo_render::cine_post::anamorphic_lens());
-    let r_off = cinematic(&ctx);
+    let anam = eo_render::cine_post::CAM_BIT_ANAMORPHIC;
+    let mut r_off = cinematic(&ctx);
+    let base = r_off.look.options;
+    let opts_off = LookOptions {
+        sky: eo_render::sky::SkyOptions { cine_camera: true, cam_bits: base.sky.cam_bits & !anam, ..base.sky },
+        ..base
+    };
+    r_off.look.set_options(&ctx.device, opts_off);
     r_off.look.set_time_of_day(22.0);
     let (_, out_off) = render(&ctx, &r_off, &cam, 2);
-    let out_on = eo_render::cine_post::with_anamorphic_lens(true, || {
-        let r_on = cinematic(&ctx);
-        r_on.look.set_time_of_day(22.0);
-        let (_, out) = render(&ctx, &r_on, &cam, 2);
-        out
-    });
+
+    let mut r_on = cinematic(&ctx);
+    let opts_on = LookOptions {
+        sky: eo_render::sky::SkyOptions { cine_camera: true, cam_bits: opts_off.sky.cam_bits | anam, ..opts_off.sky },
+        ..opts_off
+    };
+    r_on.look.set_options(&ctx.device, opts_on);
+    r_on.look.set_time_of_day(22.0);
+    let (_, out_on) = render(&ctx, &r_on, &cam, 2);
     assert_eq!(out_on.len(), out_off.len());
+
     // Toggling back off restores baseline bit for bit.
-    let r_off2 = cinematic(&ctx);
-    r_off2.look.set_time_of_day(22.0);
-    let (_, out_off2) = render(&ctx, &r_off2, &cam, 2);
+    r_on.look.set_options(&ctx.device, opts_off);
+    r_on.look.set_time_of_day(22.0);
+    let (_, out_off2) = render(&ctx, &r_on, &cam, 2);
     assert!(out_off == out_off2, "--no-anamorphic-lens must restore baseline bit for bit");
 }

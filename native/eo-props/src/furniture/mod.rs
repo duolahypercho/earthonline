@@ -1596,6 +1596,7 @@ impl Furniture {
             self.residential_wall_meters(w, ei, ids, &items, &mut props);
         }
         crate::embarcadero_props::apply_entry_promenade(self, w, ei, &mut props, &mut lights);
+        crate::market_street_props::apply_entry_corridor(self, w, ei, &mut props, &mut lights);
         if w.street.o.streetscape {
             self.apply_streetscape_corridor_furniture(w, ei, &mut props, &mut lights);
         }

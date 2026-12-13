@@ -34,6 +34,8 @@ pub const LOUNGE_MOTIONS_COOK_VERSION: u32 = 2;
 pub const HERO_COOK_VERSION: u32 = 15; // -> 15 (the HD maps sampled by their own source region only)
 /// (`--people-gait`) Bump when the realistic-gait cook changes (part of the key with the option on).
 pub const REALISTIC_GAIT_COOK_VERSION: u32 = 1;
+/// (`--no-corridor-life`) Bump when SF corridor human atlas calibration or slope/stair/carry gaits change.
+pub const CORRIDOR_LIFE_COOK_VERSION: u32 = 1;
 /// Bump when the cooked layout or the cook changes.
 pub const COOK_VERSION: u32 = 8; // -> 8 (GpuModel carries both driver_door and pad)
 const MAGIC: &[u8; 4] = b"EOAL";
@@ -276,6 +278,10 @@ pub struct CookOptions {
     /// `EO_HUMAN_DNA_ROOT`) through its own `HUM1` cache, the player one of them; the Rocketbox
     /// people when the pack is absent. Off: the library and its cache key are as before.
     pub human_dna: bool,
+    /// (`--no-corridor-life`) SF outdoor human clothing/skin atlas calibration, slope/stair/carry
+    /// baked locomotion styles, and corridor handheld props + companion bulldog. Off by default in
+    /// `CookOptions::default()` so legacy tests and `--no-corridor-life` keep bit-identical caches.
+    pub corridor_life: bool,
 }
 
 impl CookOptions {
@@ -551,6 +557,14 @@ fn cache_key(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motions: &M
                 h.update([present as u8]);
             }
         }
+        // (`--no-corridor-life`) SF human atlas calibration and slope/stair/carry cycles; nothing added when off.
+        if opts.corridor_life {
+            h.update(b"corridor-life");
+            h.update(CORRIDOR_LIFE_COOK_VERSION.to_le_bytes());
+            if motions.any() {
+                h.update(crate::motion::CORRIDOR_GAIT_VERSION.to_le_bytes());
+            }
+        }
         h.update(rocketbox::COOK_VERSION.to_le_bytes());
         h.update(rocketbox::Manifest::digest().as_bytes());
         // which motions are cooked in.
@@ -703,11 +717,13 @@ impl Library {
                         if opts.bicycle { crate::bicycle::Manifest::compiled().verified(repo_root)?; }
                         lib.from_cache = true;
                         lib.add_contact_model();
-                        if opts.handheld_props {
+                        if opts.handheld_props || opts.corridor_life {
                             lib.install_handheld_props(repo_root);
                         }
                         if opts.creatures {
                             lib.install_creatures(repo_root);
+                        } else if opts.corridor_life {
+                            lib.install_corridor_dog(repo_root);
                         }
                         lib.load_ms = t.elapsed().as_secs_f64() * 1e3;
                         lib.cache_path = Some(p);
@@ -741,11 +757,13 @@ impl Library {
             }
         }
         lib.add_contact_model();
-        if opts.handheld_props {
+        if opts.handheld_props || opts.corridor_life {
             lib.install_handheld_props(repo_root);
         }
         if opts.creatures {
             lib.install_creatures(repo_root);
+        } else if opts.corridor_life {
+            lib.install_corridor_dog(repo_root);
         }
         lib.load_ms = t.elapsed().as_secs_f64() * 1e3;
         say_people(&lib, people, &motions);
@@ -856,6 +874,24 @@ impl Library {
                 }
                 Err(e) => eprintln!("agents: {} refused ({e:#})", path.display()),
             }
+        }
+    }
+
+    /// (`--no-corridor-life`) Append ONLY the shipped skinned French bulldog and
+    /// catenary leash segment for corridor dog walkers (5 meshes total, leaving
+    /// birds/puddles unloaded unless `CookOptions::creatures` is also set). Idempotent.
+    pub fn install_corridor_dog(&mut self, repo_root: &Path) {
+        if self.creature(crate::creatures::BULLDOG.name).is_none() && self.meshes.len() + LODS <= MAX_MESHES {
+            if let Err(e) = crate::creatures::cook(repo_root, &crate::creatures::BULLDOG).and_then(|c| self.append_creature(c)) {
+                eprintln!("agents: corridor bulldog not drawn ({e:#})");
+            }
+        }
+        if self.meta.leash_model.is_none() && self.meshes.len() < MAX_MESHES {
+            let body = crate::creatures::leash_segment_body();
+            let m = self.append_static_body(&body, "leash-segment", 0.0);
+            self.models[m as usize].class = crate::CLASS_CREATURE;
+            self.models[m as usize].pad[3] = crate::CREATURE_STRETCH;
+            self.meta.leash_model = Some(m);
         }
     }
 
@@ -1357,7 +1393,7 @@ pub const MAX_MESHES: usize = 511;
 fn cook_human_dna(b: &mut Builder, gen_root: &Path, motions: &MotionRoots, opts: CookOptions) -> Result<u32> {
     let mut motion = crate::motion::MotionMeta::default();
     // (`--people-gait`) not on the DNA pack yet: its Bip01 skeletons keep the default gait bake.
-    let mo = motion_sources(motions, &mut motion, opts.more_idles, opts.rich_motions, opts.lounge_motions, opts.vehicle_poses, false)?;
+    let mo = motion_sources(motions, &mut motion, opts.more_idles, opts.rich_motions, opts.lounge_motions, opts.vehicle_poses, false, false)?;
     b.lib.meta.vehicle_poses = opts.vehicle_poses;
     // (`--npc-life`) room kept for the props and the dog appended after loading, and the phone and the contact patch.
     let reserve = if opts.rich_motions { crate::props::HANDHELD_PROP_COUNT + 1 } else { 0 } + 2;
@@ -1395,7 +1431,7 @@ fn cook_human_dna(b: &mut Builder, gen_root: &Path, motions: &MotionRoots, opts:
     }
     let female: Vec<bool> = group_male.iter().map(|&m| !m).collect();
     let skels: Vec<&rocketbox::BipSkeleton> = group_first.iter().map(|&i| &archetypes[i].skeleton).collect();
-    let (segs, tables) = bake_groups(&skels, &female, &mo, &mut motion, &mut b.lib.meta.missing, opts.steady_heads, opts.rich_motions, false);
+    let (segs, tables) = bake_groups(&skels, &female, &mo, &mut motion, &mut b.lib.meta.missing, opts.steady_heads, opts.rich_motions, false, false);
     if tables.iter().all(|t| t.is_none()) {
         bail!("no Unified DNA Bip01 proportion group could be baked");
     }
@@ -1543,8 +1579,8 @@ fn cook_human_dna(b: &mut Builder, gen_root: &Path, motions: &MotionRoots, opts:
 /// motion). The player's body is the first pool avatar. Returns the atlas
 /// side. Nothing is appended to the library unless at least one avatar cooked.
 fn cook_rocketbox(b: &mut Builder, root: &Path, motions: &MotionRoots, opts: CookOptions) -> Result<u32> {
-    let (steady, more_idles, rich_motions, lounge_motions, realistic_gait) =
-        (opts.steady_heads, opts.more_idles, opts.rich_motions, opts.lounge_motions, opts.realistic_gait);
+    let (steady, more_idles, rich_motions, lounge_motions, realistic_gait, corridor_life) =
+        (opts.steady_heads, opts.more_idles, opts.rich_motions, opts.lounge_motions, opts.realistic_gait, opts.corridor_life);
     // (`--npc-hero`) the HD heads and the morphs on LOD 0; the default cook without them.
     let hero_opts = opts.hero_cook();
     let manifest = rocketbox::Manifest::load()?;
@@ -1552,10 +1588,16 @@ fn cook_rocketbox(b: &mut Builder, root: &Path, motions: &MotionRoots, opts: Coo
     rocketbox::read_verified(root, &manifest, "LICENSES.md").context("the copy's LICENSES.md")?;
     // The motions first: without them nothing could move the avatars.
     let mut motion = crate::motion::MotionMeta::default();
-    let mo = motion_sources(motions, &mut motion, more_idles, rich_motions, lounge_motions, opts.vehicle_poses, realistic_gait)?;
+    let mo = motion_sources(motions, &mut motion, more_idles, rich_motions, lounge_motions, opts.vehicle_poses, realistic_gait, corridor_life)?;
     b.lib.meta.vehicle_poses = opts.vehicle_poses;
-    // (`--npc-life`) room kept for the props and the dog appended after loading.
-    let reserve = if rich_motions { crate::props::HANDHELD_PROP_COUNT + 1 } else { 0 };
+    // (`--npc-life` / `--no-corridor-life`) room kept for the handheld props and dog appended after loading.
+    let reserve = if corridor_life {
+        crate::props::HANDHELD_PROP_COUNT + 6
+    } else if rich_motions {
+        crate::props::HANDHELD_PROP_COUNT + 1
+    } else {
+        0
+    };
     let budget = MAX_MESHES.saturating_sub(b.lib.meshes.len() + reserve) / LODS;
     // (`--npc-life`) the child avatars, cooked after the pool's adults.
     let child_defs: Vec<&rocketbox::ManifestAvatar> =
@@ -1583,7 +1625,7 @@ fn cook_rocketbox(b: &mut Builder, root: &Path, motions: &MotionRoots, opts: Coo
                     loop {
                         let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         let Some(a) = pool.get(i) else { break };
-                        out.push((i, i >= adult_count, rocketbox::cook_avatar_opts(root, &manifest, a, hero_opts, realistic_gait).with_context(|| a.id.clone())));
+                        out.push((i, i >= adult_count, rocketbox::cook_avatar_full(root, &manifest, a, hero_opts, realistic_gait, corridor_life).with_context(|| a.id.clone())));
                     }
                     out
                 })
@@ -1631,7 +1673,7 @@ fn cook_rocketbox(b: &mut Builder, root: &Path, motions: &MotionRoots, opts: Coo
         })
         .collect();
     let skels: Vec<&rocketbox::BipSkeleton> = group_first.iter().map(|&i| &grouped[i].0.skeleton).collect();
-    let (segs, tables) = bake_groups(&skels, &female, &mo, &mut motion, &mut b.lib.meta.missing, steady, rich_motions, realistic_gait);
+    let (segs, tables) = bake_groups(&skels, &female, &mo, &mut motion, &mut b.lib.meta.missing, steady, rich_motions, realistic_gait, corridor_life);
     let mut kept = vec![];
     for (av, g, is_child) in grouped {
         match &tables[g] {
@@ -1800,6 +1842,7 @@ fn motion_sources(
     lounge_motions: bool,
     vehicle: bool,
     realistic_gait: bool,
+    corridor_life: bool,
 ) -> Result<MotionSources> {
     use crate::motion::{GaitKind, Manifest, load_rb_clip};
     let roles = crate::motion::roles_all(more_idles, rich_motions, lounge_motions);
@@ -1908,6 +1951,12 @@ fn motion_sources(
                 v.push(crate::motion::derive_sprint_cycle(&rc));
             }
         }
+        // (`--no-corridor-life`) Append slope, stair, and carry-arm locomotion cycles after all
+        // existing slot-0 cycles so existing style indices never shift.
+        if corridor_life {
+            let neutral_base = v.iter().find(|c| c.name == "Neutral").cloned().unwrap_or_else(|| v[0].clone());
+            v.extend(crate::motion::derive_corridor_cycles(&neutral_base));
+        }
         if let Some(deg) = crate::motion::level_heads(&mut v) {
             meta.notes.push(format!("100STYLE: the Neutral take's mean neck and head rotations ({deg:.1} degrees together) taken out of every style"));
         }
@@ -1943,6 +1992,7 @@ fn bake_groups(
     steady: bool,
     phone_grip: bool,
     realistic_gait: bool,
+    corridor_life: bool,
 ) -> (Vec<Seg>, Vec<Option<Vec<[f32; 4]>>>) {
     use crate::motion::{GaitKind, LoopMeta, StyleMeta};
     use rocketbox::BakeSrc;
@@ -2014,6 +2064,15 @@ fn bake_groups(
             .enumerate()
             .filter_map(|(i, s)| (s.kind == GaitKind::Jog).then_some(i))
             .collect();
+    }
+    meta.corridor_life = corridor_life;
+    if corridor_life {
+        meta.uphill_style = meta.style_index("UphillWalk");
+        meta.downhill_style = meta.style_index("DownhillWalk");
+        meta.stair_climb_style = meta.style_index("StairClimb");
+        meta.stair_descend_style = meta.style_index("StairDescend");
+        meta.carry_bag_style = meta.style_index("CarryBagRight");
+        meta.carry_coffee_style = meta.style_index("CarryCoffeeRight");
     }
     for (g, sk) in skels.iter().enumerate() {
         let mut row = vec![];

@@ -470,7 +470,8 @@ pub(crate) fn apply_feature_overrides(
                 args.look.look = eo_render::look::LookProfile::Cinematic;
                 args.look.sky.cinematic = true;
                 args.look.sky.cine_camera = true;
-                args.look.sky.cam_bits = ALL_CAM_BITS;
+                let keep_anam = args.look.sky.cam_bits & eo_render::cine_post::CAM_BIT_ANAMORPHIC;
+                args.look.sky.cam_bits = ALL_CAM_BITS | keep_anam;
                 if args.look.photo_finish == 0 {
                     args.look.photo_finish = 1;
                 }
@@ -827,6 +828,7 @@ impl Flags {
                 "--lawn-kinds" | "--no-lawn-kinds" => {}
                 "--lawn-photoreal" | "--no-lawn-photoreal" => {}
                 "--foliage-photoreal" | "--no-foliage-photoreal" => {}
+                "--optics-pbr" | "--no-optics-pbr" => {}
                 "--volumetric-clouds" => args.look.sky.volumetric_clouds = true,
                 "--no-volumetric-clouds" => args.look.sky.volumetric_clouds = false,
                 "--weather-fx" => args.look.sky.weather_fx = true,
@@ -843,6 +845,8 @@ impl Flags {
                 "--cine-camera" | "--no-cine-camera" => args.look.sky.cine_camera = s == "--cine-camera",
                 "--camera-hue" => args.look.sky.cam_bits |= eo_render::cine_post::CAM_BIT_HUE,
                 "--no-camera-hue" => args.look.sky.cam_bits &= !eo_render::cine_post::CAM_BIT_HUE,
+                "--anamorphic-lens" => args.look.sky.cam_bits |= eo_render::cine_post::CAM_BIT_ANAMORPHIC,
+                "--no-anamorphic-lens" => args.look.sky.cam_bits &= !eo_render::cine_post::CAM_BIT_ANAMORPHIC,
                 "--car-finish" => args.look.car_finish = 1,
                 "--no-car-finish" => args.look.car_finish = 0,
                 "--car-lamps" => args.look.car_lamps = 1,
@@ -907,6 +911,11 @@ impl Flags {
                 "--no-external" => {} // main's `external_flag`
                 s if s == eo_data::tables::NO_LIVE_DATA_SWITCH => {} // eo-data tables.rs: every data table from the binary's built-in copy
                 "--no-dolores-park" | "--no-dolores-landmarks" | "--no-dolores-foliage" | "--no-lawn-blades" | "--no-dolores-life" | "--dolores-optics" | "--no-dolores-optics" => {} // Mission Dolores Park 1:1
+                "--no-embarcadero-detail" => {} // The Embarcadero corridor 1:1 detail
+                "--market-street-detail" | "--no-market-street-detail" | "--no-market-street-detail-cache" => {} // Market Street 1:1 corridor
+                "--no-russian-hill-detail" | "--no-russian-hill-detail-cache" => {} // Russian Hill steep streetscape detail
+                "--no-filbert-steps" | "--no-filbert-steps-cache" => {} // Filbert Street Steps 1:1
+                "--corridor-life" | "--no-corridor-life" => {} // 4-corridor SF street life
                 s if s == eo_landmarks::vegetation::DOLORES_PALM_RECORDS_SWITCH => {} // the Dolores palm rows as their records give them
                 "--lounge" | "--no-lounge" => args.lounge_motions = s == "--lounge",
                 flag if crate::kit_look_switch(flag) => {} // `--stucco-variety`, `--wall-palette-v2`
@@ -1157,6 +1166,7 @@ fn default_args() -> Args {
 pub fn run(flags: Result<Flags>, process_start: Instant) -> Result<()> {
     let flags = flags?;
     crate::props::ground_plants::apply(&flags.args); // the ground plants' parts, before anything is built
+    eo_render::optics_pbr::set_from_args(&flags.raw);
     match flags.mode.clone() {
         Mode::Window => window::run(&flags, process_start),
         Mode::Capture(list) => capture(&flags.args, &list, process_start),

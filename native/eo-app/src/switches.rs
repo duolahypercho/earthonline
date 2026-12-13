@@ -854,7 +854,7 @@ mod tests {
         lawn: [bool; 3],
         foliage_photoreal: bool,
         tree_impostors: [bool; 2],
-        render: [bool; 4],
+        render: [bool; 5],
         agents: [bool; 3],
     }
 
@@ -868,7 +868,7 @@ mod tests {
                 lawn: [sw::lawn_mix_enabled(), sw::lawn_kinds_enabled(), sw::lawn_photoreal_enabled()],
                 foliage_photoreal: eo_render::props_lib2::foliage_photoreal_enabled(),
                 tree_impostors: [ti::requested(), ti::shadows()],
-                render: [eo_render::rt_scene::wanted(), eo_render::shade_fix::enabled(), eo_render::hybrid_rooms::enabled(), eo_render::light_balance::enabled()],
+                render: [eo_render::rt_scene::wanted(), eo_render::shade_fix::enabled(), eo_render::hybrid_rooms::enabled(), eo_render::light_balance::enabled(), eo_render::optics_pbr::enabled()],
                 agents: [ag::npc_fade(), ag::people_contact(), ag::people_capsules()],
             }
         }
@@ -890,6 +890,7 @@ mod tests {
             eo_render::shade_fix::set_enabled(self.render[1]);
             eo_render::hybrid_rooms::set_enabled(self.render[2]);
             eo_render::light_balance::set_enabled(self.render[3]);
+            eo_render::optics_pbr::set_enabled(self.render[4]);
             ag::set_npc_fade(self.agents[0]);
             ag::set_people_contact(self.agents[1]);
             ag::set_people_capsules(self.agents[2]);

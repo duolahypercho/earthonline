@@ -11,7 +11,9 @@
 static ALLOC: eo_render::alloc::EoAlloc = eo_render::alloc::EoAlloc;
 
 mod agents; // agents
+mod corridor_life;
 mod dolores_visitors;
+mod market_street; // Market Street 1:1 corridor detail (`--no-market-street-detail`)
 mod test_characters;
 mod car_access;
 mod bicycle;
@@ -26,6 +28,7 @@ mod station_modular; // Embarcadero & reusable modular station F_UV0_MAPS hero G
 mod station_heroes; // Hyper-realistic individual Clipper TVM & animated Elevator F_UV0_MAPS hero GLBs (`--uv0-maps`)
 mod subway_life; // Embarcadero commuters, ticketed faregate physics, TVM/booth prompts (`--subway`)
 mod park_aaa_assets;
+mod filbert_foliage; // (`--no-filbert-steps`) asset-first Telegraph Hill garden foliage bridge
 mod ggb_heroes; // Golden Gate Bridge F_UV0_MAPS hero GLBs & world decals (`--uv0-maps`, `--world-decals`)
 mod city_heroes; // Bay Bridge, Ferry Building, Conservatory & Dolores Park F_UV0_MAPS hero GLBs & world decals
 mod play;
@@ -1185,6 +1188,8 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             "--no-sunlit-meter" => a.look.sky.cam_bits &= !eo_render::cine_post::CAM_BIT_SUNLIT,
             "--shade-balance" => a.look.sky.cam_bits |= eo_render::cine_post::CAM_BIT_SHADE_BAL,
             "--no-shade-balance" => a.look.sky.cam_bits &= !eo_render::cine_post::CAM_BIT_SHADE_BAL,
+            "--anamorphic-lens" => a.look.sky.cam_bits |= eo_render::cine_post::CAM_BIT_ANAMORPHIC,
+            "--no-anamorphic-lens" => a.look.sky.cam_bits &= !eo_render::cine_post::CAM_BIT_ANAMORPHIC,
             "--no-contact-shadows" => a.look.sky.contact = false,
             // canonical group 7: physical atmosphere (`--phys-sky` / `--no-phys-sky`)
             "--phys-sky" | "--no-phys-sky" => {
@@ -1265,7 +1270,6 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             "--ferry-architecture" | "--no-ferry-architecture" => if !play_look { eo_landmarks::features::set_ferry_architecture(s == "--ferry-architecture"); }, // authentic Ferry Building Beaux-Arts pavilion, diamond tracery, rooftop sign & bay mezzanine
             "--ferry-interior" | "--no-ferry-interior" => if !play_look { eo_landmarks::features::set_ferry_interior(s == "--ferry-interior"); }, // walkable 200 m Ferry Building Great Nave interior, vaulted skylight trusses, 2F 1898 marble mosaic & artisan stalls
             "--corridor-plaza-arch" | "--no-corridor-plaza-arch" => if !play_look { eo_landmarks::features::set_corridor_plaza_arch(s == "--corridor-plaza-arch"); }, // Harry Bridges Plaza beacon towers, granite slabs, spherical bollards, guide rails, pylons, benches & hatches
-            "--anamorphic-lens" | "--no-anamorphic-lens" => if !play_look { eo_render::cine_post::set_anamorphic_lens(s == "--anamorphic-lens"); }, // cinema-grade horizontal anamorphic streak flare, coated oval ghosts & bounded film halation
             "--bus-sign" => *BUS_SIGN_ROUTE.lock().unwrap_or_else(|e| e.into_inner()) = Some(BUS_SIGN_DEFAULT_ROUTE.to_string()), // the bus's destination sign as an LED matrix with a feed route (opt-in; off: the model's lettering, as before)
             "--bus-sign-route" => *BUS_SIGN_ROUTE.lock().unwrap_or_else(|e| e.into_inner()) = Some(val()?), // (`--bus-sign` with this route_short_name)
             "--no-bus-sign" => *BUS_SIGN_ROUTE.lock().unwrap_or_else(|e| e.into_inner()) = None,
@@ -1453,6 +1457,11 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             "--no-hill-outcrops" => {} // read by eo-landmarks (rocks/hills.rs: the hills' scanned rock faces, stones and cliffs)
             "--no-outcrop-cache" => {} // read by eo-landmarks (rocks/outcrop_cache.rs: the hills' rock placed on the ground read again, its cache written again)
             "--no-dolores-park" | "--no-dolores-landmarks" | "--no-dolores-foliage" | "--no-lawn-blades" | "--no-dolores-life" | "--dolores-optics" | "--no-dolores-optics" => {} // read by their crates (Mission Dolores Park 1:1)
+            "--no-embarcadero-detail" => {} // read by eo-landmarks (embarcadero_detail.rs) & eo-props (embarcadero_props.rs)
+            "--market-street-detail" | "--no-market-street-detail" | "--no-market-street-detail-cache" => {} // read by eo-landmarks & eo-props (Market Street 1:1 corridor)
+            "--no-russian-hill-detail" | "--no-russian-hill-detail-cache" => {} // read by eo-landmarks (russian_hill_detail.rs)
+            "--no-filbert-steps" | "--no-filbert-steps-cache" => {} // read by eo-landmarks (filbert_steps.rs: Telegraph Hill Filbert Street Steps 1:1)
+            "--corridor-life" | "--no-corridor-life" => {} // read by eo-agents & eo-app (corridor_life.rs: 4-corridor SF street life)
             s if s == eo_landmarks::vegetation::DOLORES_PALM_RECORDS_SWITCH => {} // read by its crates (the Dolores palm rows as their records give them, eo-landmarks and eo-render)
             "--no-deck-ground" => {} // read by eo-data (decks.rs: the roof decks the survey keeps as ground, Moscone South's, down to the streets' grade)
             "--no-real-stature" => {} // read by eo-data (stature.rs: the drawn adults at their authored size)
@@ -1497,6 +1506,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             s if eo_render::lawn_blades::sward::LAWN_KINDS_SWITCHES.contains(&s) => {} // read by its crate (`--lawn-kinds`; play look sets it via PlayGlobals)
             s if eo_render::lawn_blades::sward::LAWN_PHOTOREAL_SWITCHES.contains(&s) => {} // read by its crate (`--lawn-photoreal`; play look sets it via PlayGlobals)
             s if eo_render::props_lib2::FOLIAGE_PHOTOREAL_SWITCHES.contains(&s) => {} // read by its crate (`--foliage-photoreal`; play look sets it via PlayGlobals)
+            s if eo_render::optics_pbr::SWITCHES.contains(&s) => {} // read by its crate (`--optics-pbr`; play look sets it via PlayGlobals)
             s if crate::ROAD_REVIEW_SWITCHES.contains(&s) => {}
             s if eo_landmarks::suspension::AGING_SWITCHES.contains(&s) => {} // read by its crate (the Golden Gate's aging)
             // (`--rt-contact`; off by default, in no tier nor the play look) traced contact grounding.
@@ -1833,6 +1843,7 @@ Display, world, capture, streaming & hardware:\n\
     eo_render::lawn_blades::sward::set_lawn_kinds_from_args(raw);
     eo_render::lawn_blades::sward::set_lawn_photoreal_from_args(raw);
     eo_render::props_lib2::set_foliage_photoreal(eo_render::props_lib2::foliage_photoreal_in_args(raw));
+    eo_render::optics_pbr::set_from_args(raw);
     // (`--hybrid-rooms`) Tier A instanced 3D rooms & near-rung kit glass partition.
     eo_render::hybrid_rooms::set_enabled(a.look.hybrid_rooms);
     // (`--light-balance`, off by default; bundled with `--photoreal` unless `--no-light-balance`) indirect light of the right amount and kind.
@@ -2498,6 +2509,8 @@ pub struct World {
     /// The drawn east sidewalk, kept at its own elevation for crowd contacts.
     pub bridge_walk: Option<Arc<eo_agents::feed::Decks>>,
     pub promenades: Vec<eo_landmarks::promenade::Surfaces>,
+    /// GPU-instanced Russian Hill botanicals routed through `switchback_plants` (empty when `--no-russian-hill-detail`).
+    pub russian_hill_plants: Arc<Vec<eo_landmarks::russian_hill_detail::CorridorPlant>>,
     /// The terrain's drawn heights and colours on the elevation grid, copied out of
     /// `scene` once at the load for the vegetation and the ocean floor (None when
     /// neither reads them): `scene`'s vertices are freed once uploaded.
@@ -2757,7 +2770,8 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
     // seawalls on the drawn land and beach (the carpet), beside the rest of the load.
     let plaza_job = match (&street_world, args.landmarks) {
         (Some(sw), true) => {
-            let (sw, city, root) = (sw.clone(), city.clone(), paths.repo_root.clone());
+            let (sw, city, root, standards, plaza_cache) = (sw.clone(), city.clone(), paths.repo_root.clone(), standards.clone(), cache_dir(args));
+            let authored_records: HashSet<String> = authored.group_of_record.keys().cloned().collect();
             let bay_tones = args.landmarks2;
             Some(std::thread::spawn(move || -> Result<(eo_landmarks::LandmarkSet, eo_landmarks::set::PlazaReport, [(usize, usize); 2])> {
                 let mut laps = startup::Laps::new();
@@ -2966,8 +2980,9 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
                             Err(e) => eprintln!("warning: corridor palms not built ({e:#})"),
                         }
                     }
+                    market_street::add(&mut s, &root, &standards, &sw, &city, &authored_records, plaza_cache.as_deref(), lift);
                 }
-                laps.lap("plazas: corridor palms");
+                laps.lap("plazas: corridor palms, market street detail");
                 Ok((s, r, pr))
             }))
         }
@@ -3414,11 +3429,16 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
         (None, structures)
     } else { (None, Vec::new()) };
     let inland_water = landmark_set.as_ref().and_then(|s| s.inland_water.clone());
+    let shore_press = landmark_set.as_ref().and_then(|s| s.press.clone());
+    let pier_ground_water = eo_landmarks::embarcadero_detail::enabled()
+        .then(|| shore_press.clone())
+        .flatten();
     // The street ground (eo-street `ground_overlay`) must stand down wherever coastal
-    // water press, Golden Gate Park's carved lakes/shorelines/bridge banks, OR citywide
-    // mapped lakes own the terrain, otherwise uncarved raw-DEM triangles float over water.
+    // water press, pier decks/shore press, Golden Gate Park's carved lakes/shorelines/bridge
+    // banks, OR citywide mapped lakes own the terrain, otherwise uncarved raw-DEM triangles
+    // float over water or pier entry throats.
     if let Some(sw) = &street_world
-        && (press.is_some() || park.is_some() || inland_water.is_some())
+        && (press.is_some() || park.is_some() || inland_water.is_some() || pier_ground_water.is_some())
     {
         let p = press.clone();
         let g = sw.terrain.grid.clone();
@@ -3437,14 +3457,19 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
             {
                 return true;
             }
-            let Some(p) = &p else { return false };
             let y = g.ground(x, z);
+            if pier_ground_water
+                .as_ref()
+                .is_some_and(|sp| sp.suppresses_street_ground(x, z, y))
+            {
+                return true;
+            }
+            let Some(p) = &p else { return false };
             (p.field.press_ground_rings(x, z, y) - y).abs() > 0.01
                 || (p.field.press_beach(x, z, y) - y).abs() > 0.01
         }));
     }
     eo_landmarks::park_aaa::set_suppressed(0);
-    let shore_press = landmark_set.as_ref().and_then(|s| s.press.clone());
     // a terrain vertex's colour from the open-space ground: beach
     // sand (its shore distance, metres inland, in the alpha byte: 1.5 a metre
     // from 64 m offshore; 255 is no beach) or a green's tone; sRGB bytes as
@@ -3757,6 +3782,15 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
             "park aaa assets: placed {} instances ({} tris, {} texture layers, {} hero / {} cc0 slots)",
             stats.instances, stats.triangles, park_aaa_layer_count, stats.hero_slots, stats.cc0_slots
         );
+        if args.landmarks2 && eo_landmarks::filbert_steps::enabled() {
+            let filbert_ground = |x: f64, z: f64| {
+                eo_data::detail_ground::height(x, z)
+                    .unwrap_or_else(|| street_world.as_ref().map_or_else(|| elevation.ground(x, z), |sw| sw.carpet_y(x, z)))
+            };
+            let filbert_anchors = eo_landmarks::filbert_steps::hero_botanical_placements(&filbert_ground);
+            let fstats = park_aaa.append_filbert_steps(&mut scene, &authored.materials, &filbert_anchors);
+            eprintln!("filbert-steps hero flora: placed {} Cycles-baked GLB instances ({} tris)", fstats.instances, fstats.triangles);
+        }
     }
     // (`--uv0-maps`, `--world-decals`) Phase 3 authored `F_UV0_MAPS` hero GLBs & Y-banded `cc0_decals`
     // world weathering decals for Embarcadero Station, Golden Gate Bridge, Bay Bridge, Ferry Building,
@@ -3907,6 +3941,7 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
     let mut dock_walls = Vec::new();
     let mut bridge_walk = None;
     let mut promenades = Vec::new();
+    let mut russian_hill_plants = Vec::new();
     let mut landmark_solids = None;
     let (mut lift_defs, mut lift_cars) = (vec![], None);
     let landmarks = if let Some(mut set) = landmark_set {
@@ -3921,6 +3956,7 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
         let _pr = if let Some(job) = plaza_job {
             let (plazas, _r, pr) = job.join().map_err(|_| anyhow::anyhow!("plaza thread panicked"))??;
             set.structures.extend(plazas.structures);
+            set.lights.extend(plazas.lights);
             set.promenade_surfaces.extend(plazas.promenade_surfaces);
             pr
         } else {
@@ -3938,6 +3974,65 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
             };
             let _ = set.add_dolores_park(&drawn_ground);
             let _ = set.add_dolores_life(&drawn_ground);
+            let emb_ground = |x: f64, z: f64| {
+                street_world.as_ref().map_or_else(|| elevation.ground(x, z), |sw| sw.surface_at(x, z, None))
+            };
+            let emb_building = |x: f64, z: f64| {
+                street_world.as_ref().is_some_and(|sw| sw.buildings.contains(x, z))
+            };
+            let _ = set.add_embarcadero_detail(&emb_ground, &emb_building);
+            if eo_landmarks::russian_hill_detail::enabled()
+                && let Some(sw) = street_world.as_deref()
+            {
+                let rh_spans: Vec<eo_landmarks::russian_hill_detail::StreetSpan> = sw
+                    .plan
+                    .entries
+                    .iter()
+                    .filter(|e| e.structure_leg.is_none())
+                    .filter_map(|e| {
+                        let name = &sw.city.segments[e.road].street_name;
+                        (eo_landmarks::russian_hill_detail::is_russian_hill_street(name)
+                            && e.points.iter().any(|p| eo_landmarks::russian_hill_detail::in_russian_hill(p[0], p[1])))
+                        .then(|| {
+                            let blocked = |side: usize| -> Vec<[f64; 2]> {
+                                e.kerb_ramps[side]
+                                    .iter()
+                                    .map(|r| [r.flare_lo.min(r.lo), r.flare_hi.max(r.hi)])
+                                    .chain(e.walk_yield_spans[side].iter().copied())
+                                    .collect()
+                            };
+                            eo_landmarks::russian_hill_detail::StreetSpan {
+                                street_name: name.clone(),
+                                highway: e.highway.clone(),
+                                points: e.points.clone(),
+                                half_width: e.half,
+                                walks: e.walks,
+                                s0: e.s0(),
+                                s1: e.s1(),
+                                blocked_curb: [blocked(0), blocked(1)],
+                            }
+                        })
+                    })
+                    .collect();
+                let rail_lift = sw.o.junction_paint_lift + (sw.o.junction_paint_lift - sw.o.marking_lift).abs();
+                let rh_cache = cache_dir(args);
+                let switchback_active = sw.o.switchback_streets && sw.o.streetscape;
+                if let Err(e) = set.add_russian_hill_detail(
+                    &paths.repo_root,
+                    rh_cache.as_deref(),
+                    &rh_spans,
+                    &|x, z| sw.surface_at(x, z, None),
+                    &drawn_ground,
+                    &|x, z| sw.buildings.at(x, z).is_some(),
+                    rail_lift,
+                    switchback_active,
+                ) {
+                    eprintln!("warning: russian-hill-detail not built ({e:#})");
+                } else {
+                    russian_hill_plants = std::mem::take(&mut set.russian_hill_plants);
+                }
+            }
+            let _ = set.add_filbert_steps(&drawn_ground);
         }
         let base = authored.groups.len() as u32 + kit_set.as_ref().map(|k| k.groups.len() as u32).unwrap_or(0) + street_parts.as_ref().map(|p| p.0.groups.len() as u32).unwrap_or(0);
         if keep_footways || args.agents {
@@ -4142,7 +4237,7 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
         rx => rx,
     };
     let landmark_claims = Arc::new(landmark_claims.clone());
-    let mut world = World { landmark_solids, landmark_claims, kit_city_shared, farshore, park, places, terrain_grid: None, scene_released: false, marine_floor: None, house_layer_count, supermarket_layer_count, park_aaa_layer_count, hero_uv0_layer_count, supermarket, supermarket_handles, station_objects, station_vertex_base, station, station_zone, station_textures, hero_faregate_leaves, hero_faregate_beacons, lift_defs, lift_cars, house_vertex_base, house, paths, city, elevation, scene, authored: Arc::new(authored), kit_rx, kit: kit_set, kit_city_rx, shop_lights, street, load_ms, street_maps, facade_detail, water, dive_sites, landmarks, inland_water, hlod, hlod_trees, structures, structures_drawn, berths: Arc::new(berths), pier_piles, fleet, fleet_bodies, boat_interiors, dock_walls, footway_decks: Arc::new(footway_decks), garage_cuts, bridge_walk, promenades, gas_station_layer_count, gas_station }; // hlod
+    let mut world = World { landmark_solids, landmark_claims, kit_city_shared, farshore, park, places, terrain_grid: None, scene_released: false, marine_floor: None, house_layer_count, supermarket_layer_count, park_aaa_layer_count, hero_uv0_layer_count, supermarket, supermarket_handles, station_objects, station_vertex_base, station, station_zone, station_textures, hero_faregate_leaves, hero_faregate_beacons, lift_defs, lift_cars, house_vertex_base, house, paths, city, elevation, scene, authored: Arc::new(authored), kit_rx, kit: kit_set, kit_city_rx, shop_lights, street, load_ms, street_maps, facade_detail, water, dive_sites, landmarks, inland_water, hlod, hlod_trees, structures, structures_drawn, berths: Arc::new(berths), pier_piles, fleet, fleet_bodies, boat_interiors, dock_walls, footway_decks: Arc::new(footway_decks), garage_cuts, bridge_walk, promenades, russian_hill_plants: Arc::new(russian_hill_plants), gas_station_layer_count, gas_station }; // hlod
     let marine = args.look.ocean_life && args.look.water;
     // the vegetation's (props.rs) and the ocean floor's ground, copied before the scene's vertices are freed.
     if marine || eo_landmarks::vegetation::switches().any() {
@@ -4694,6 +4789,17 @@ mod tests {
         assert!(!eo_render::rt_reflect::glass_reproject_in(&line(&["--play", "--play-look"])), "off in the play look");
         assert!(eo_render::rt_reflect::glass_reproject_in(&line(&["--play", "--glass-reproject"])));
         assert!(!eo_render::rt_reflect::glass_reproject_in(&line(&["--play", "--no-glass-reproject"])));
+    }
+
+    #[test]
+    fn the_russian_hill_detail_switches_parse_in_every_mode() {
+        for form in [eo_landmarks::russian_hill_detail::SWITCH, eo_landmarks::russian_hill_detail::CACHE_SWITCH] {
+            assert!(super::parse_args_from(&[form.to_string()]).is_ok(), "{form}");
+            assert!(super::parse_args_from(&[form.to_string(), "--play-look".into()]).is_ok(), "{form} with --play-look");
+            assert!(crate::play::parse_full_for_test(&[form.to_string()]).is_ok(), "{form} with --play");
+            assert!(crate::net::parse_connect_for_test(&["--connect".into(), "local".into(), form.to_string()]).is_ok(), "{form} with --connect");
+            assert!(crate::ui::parse_args(&[form.to_string()]).is_ok(), "{form} with --ui");
+        }
     }
 
     /// `--no-city-classes` and `--no-city-glass` (eo-render `CityClasses`, `CityGlass`,
