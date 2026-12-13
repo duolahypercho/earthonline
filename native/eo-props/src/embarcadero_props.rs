@@ -118,9 +118,62 @@ pub fn load(repo: &Path) -> Result<EmbarcaderoAssets> {
     })
 }
 
+/// Kill switch disabling Embarcadero corridor detail overrides (mirrors `eo_landmarks::embarcadero_detail::SWITCH`).
+pub const DETAIL_SWITCH: &str = "--no-embarcadero-detail";
+
 /// 0 = follow `props_v2::active()`, 1 = force off, 2 = force on (for deterministic tests).
 static OVERRIDE: AtomicU8 = AtomicU8::new(0);
+/// 0 = read CLI (`--no-embarcadero-detail`), 1 = forced off, 2 = forced on.
+static DETAIL_OVERRIDE: AtomicU8 = AtomicU8::new(0);
 static ASSETS: OnceLock<Option<EmbarcaderoAssets>> = OnceLock::new();
+
+/// Override Embarcadero corridor detail prop enhancements (`None` reads CLI `--no-embarcadero-detail`).
+pub fn set_detail_enabled(on: Option<bool>) {
+    DETAIL_OVERRIDE.store(
+        match on {
+            None => 0,
+            Some(false) => 1,
+            Some(true) => 2,
+        },
+        Ordering::Relaxed,
+    );
+}
+
+/// Whether Embarcadero corridor detail prop enhancements are active (`--no-embarcadero-detail` disables).
+pub fn detail_enabled() -> bool {
+    if !enabled() {
+        return false;
+    }
+    match DETAIL_OVERRIDE.load(Ordering::Relaxed) {
+        1 => false,
+        2 => true,
+        _ => {
+            static CLI_ON: OnceLock<bool> = OnceLock::new();
+            *CLI_ON.get_or_init(|| !std::env::args().any(|a| a == DETAIL_SWITCH))
+        }
+    }
+}
+
+/// Whether `(x, z)` lies inside one of the 4 surveyed Embarcadero F-Market boarding platforms
+/// (Ferry Terminal & Washington) whose curved corrugated canopies are drawn by `eo-landmarks::embarcadero_detail`.
+pub fn in_fmarket_platform_footprint(x: f64, z: f64) -> bool {
+    let s = eo_data::groundscale::scale();
+    let (u, v) = ferry_uv(x, z);
+    let u_s = u / s;
+    let v_s = v / s;
+    let in_u = (44.0..=158.0).contains(&u_s) || (-174.0..=-48.0).contains(&u_s);
+    in_u && (31.0..=53.0).contains(&v_s)
+}
+
+/// Whether `(x, z)` lies on the Embarcadero bayside or center-median corridor (`u in [-580, 520]`,
+/// `v in [-10, 56]`) where generic cobra/historic streetlamps upgrade to teal `LampEmbarcadero`.
+pub fn in_embarcadero_lamp_corridor(x: f64, z: f64) -> bool {
+    let s = eo_data::groundscale::scale();
+    let (u, v) = ferry_uv(x, z);
+    let u_s = u / s;
+    let v_s = v / s;
+    (-580.0..=520.0).contains(&u_s) && (-10.0..=56.0).contains(&v_s)
+}
 
 /// Override whether Embarcadero hero props placement is enabled (`None` follows `--street-props-v2`).
 pub fn set_enabled(on: Option<bool>) {
@@ -275,6 +328,42 @@ pub(crate) fn apply_entry_promenade(
         return;
     }
     let e = &w.street.plan.entries[ei];
+    let s = eo_data::groundscale::scale();
+    let (_, _, _, len) = ferry_frame();
+    let (core_u0, core_u1) = (-8.0 * s, len + 8.0 * s);
+    let in_core_bayside = |x: f64, z: f64| -> bool {
+        let (u, v) = ferry_uv(x, z);
+        u >= core_u0 && u <= core_u1 && v < 25.5 * s
+    };
+
+    // Corridor-wide Embarcadero detail enhancements (`--no-embarcadero-detail` turns off cleanly):
+    // - Suppress generic small bus-shelter boxes inside the 4 surveyed F-Market platforms owned by
+    //   `eo-landmarks::embarcadero_detail`'s curved corrugated "FERRY TERMINAL" canopies.
+    // - Upgrade generic black cobra/historic poles on the Embarcadero bayside & median corridor
+    //   (outside the core Ferry Building frontage) to historic SF teal double-globe `LampEmbarcadero`.
+    if detail_enabled() && w.segment_of(e).street_name == "The Embarcadero" {
+        let mut kept_detail = Vec::with_capacity(props.len());
+        for mut p in props.drain(..) {
+            if matches!(p.model, Model::TransitShelter) && in_fmarket_platform_footprint(p.pos[0], p.pos[2]) {
+                continue;
+            }
+            if matches!(p.model, Model::LampHistoric | Model::LampBanner | Model::LampCobra)
+                && !in_core_bayside(p.pos[0], p.pos[2])
+                && in_embarcadero_lamp_corridor(p.pos[0], p.pos[2])
+            {
+                p.model = Model::LampEmbarcadero;
+                p.yaw += FRAC_PI_2;
+                p.scale = [1.0, 1.0, 1.0];
+                p.variant = 0;
+                if let Some(l) = lights.iter_mut().find(|l| l.base.map(f64::to_bits) == p.pos.map(f64::to_bits)) {
+                    *l = f.luminaire([p.pos[0], p.pos[1] + LAMP_LIGHT_HEIGHT_M, p.pos[2]], p.pos, LAMP_LIGHT_HEIGHT_M, Model::LampHistoric);
+                }
+            }
+            kept_detail.push(p);
+        }
+        *props = kept_detail;
+    }
+
     if !is_embarcadero_ferry_entry(w, e) {
         return;
     }
@@ -283,16 +372,9 @@ pub(crate) fn apply_entry_promenade(
     if !(walk >= w.street.o.min_sidewalk_width) {
         return;
     }
-    let s = eo_data::groundscale::scale();
-    let (_, _, _, len) = ferry_frame();
-    let (core_u0, core_u1) = (-8.0 * s, len + 8.0 * s);
     let is_bayside_pos = |x: f64, z: f64| -> bool {
         let (_, v) = ferry_uv(x, z);
         v < 25.5 * s
-    };
-    let in_core_bayside = |x: f64, z: f64| -> bool {
-        let (u, v) = ferry_uv(x, z);
-        u >= core_u0 && u <= core_u1 && v < 25.5 * s
     };
 
     // 1. Upgrade bayside Embarcadero lamps outside the core frontage in-place to `LampEmbarcadero`
@@ -499,5 +581,34 @@ pub(crate) fn plan_tile_cafes(w: &PropsWorld, key: (i32, i32), out: &mut TilePla
             variant: 0,
             live: Live::None,
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn embarcadero_detail_prop_zones_and_kill_switch() {
+        let s = eo_data::groundscale::scale();
+        // Ferry Building northbound F-Market platform (way 196670577: u=60..83, v=34.8..37.8)
+        let nb = ferry_xz(72.0 * s, 36.2 * s);
+        assert!(in_fmarket_platform_footprint(nb[0], nb[1]));
+        assert!(in_embarcadero_lamp_corridor(nb[0], nb[1]));
+        // Ferry Building bayside arcade must NOT match F-Market platform suppression
+        let arcade = ferry_xz(100.0 * s, 3.0 * s);
+        assert!(!in_fmarket_platform_footprint(arcade[0], arcade[1]));
+        // Market Street well inland (`v = 160 m`) must NOT match Embarcadero lamp corridor
+        let market = ferry_xz(100.0 * s, 160.0 * s);
+        assert!(!in_embarcadero_lamp_corridor(market[0], market[1]));
+
+        // Kill switch disables detail overrides even when base props_v2 is enabled
+        set_enabled(Some(true));
+        set_detail_enabled(Some(false));
+        assert!(!detail_enabled());
+        set_detail_enabled(Some(true));
+        assert!(detail_enabled());
+        set_detail_enabled(None);
+        set_enabled(None);
     }
 }
