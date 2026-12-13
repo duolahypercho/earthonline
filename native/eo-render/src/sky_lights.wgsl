@@ -1231,13 +1231,14 @@ fn lt_cluster_hit(l: SkyLight, lo: vec3<f32>, hi: vec3<f32>) -> bool {
     if (!lt_fit_light(l, lo, hi)) {
         return false;
     }
-// sf:SOURCE_LIGHTING+
-    let center = select(l.pos, l.pos + l.dir * (0.5 * l.range), is_head);
-    let rad = select(lt_cell_reach(l), 0.55 * l.range, is_head);
-// sf:SOURCE_LIGHTING-
-    let is_int_down = (l.kind == 4u || l.kind == 11u) && l.cos_outer < 0.0 && l.dir.y < -0.7;
+// sf:end
     var center = select(l.pos, l.pos + l.dir * (0.5 * l.range), is_head);
     var rad = select(l.range, 0.55 * l.range, is_head);
+// sf:SOURCE_LIGHTING+
+    rad = select(lt_cell_reach(l), 0.55 * l.range, is_head);
+// sf:end
+// sf:SOURCE_LIGHTING-
+    let is_int_down = (l.kind == 4u || l.kind == 11u) && l.cos_outer < 0.0 && l.dir.y < -0.7;
     if (is_int_down) {
         center = l.pos + l.dir * (0.25 * l.range);
         rad = 0.88 * l.range;
@@ -1319,10 +1320,9 @@ fn lt_cell_key(k: u32, lo: vec3f, hi: vec3f) -> u32 {
     // exponent + two mantissa bits to avoid churn on tiny camera moves.
     let flux = l.intensity * dot(l.color, vec3f(0.2126, 0.7152, 0.0722));
     let power = max(0., flux * w * w / max(d2, 0.04));
-// sf:SOURCE_LIGHTING&!CLUSTER_FIT+
-    let bucket = bitcast<u32>(power) >> 21u;
+    var bucket = bitcast<u32>(power) >> 21u;
 // sf:CLUSTER_FIT+
-    let bucket = bitcast<u32>(power * lt_fit_share(l, d2, lo, hi)) >> 21u;
+    bucket = bitcast<u32>(power * lt_fit_share(l, d2, lo, hi)) >> 21u;
 // sf:SOURCE_LIGHTING+
     var tier = select(2u, 1u, lt_shop_tier(l));
     if (LT_LAMP_BOUNCE && l.kind == LT_BOUNCE_KIND) { tier = 0u; }

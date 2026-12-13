@@ -1087,8 +1087,12 @@ const CAM_SHADE_T0: f32 = -0.21074;
 /// off curve itself (0.09 of slope per sixteenth of a stop).
 fn cam_shade_rise(t: f32) -> f32 {
     let v = clamp(t - CAM_SHADE_T0, 0.0, 3.3 - CAM_SHADE_T0);
-    return v * v * (0.1256922 + v * (0.7977411 + v * (-1.446889 + v * (1.12184
-        + v * (-0.4267309 + v * (0.0781459 - 0.005529135 * v))))));
+    if (v <= 0.0) {
+        return 0.0;
+    }
+    let u = v * (2.0 / (3.3 - CAM_SHADE_T0)) - 1.0;
+    return max(0.0, 0.6958035 + u * (1.460193 + u * (0.8713188 + u * (-0.8680393
+        + u * (-1.771513 + u * (0.2636491 + u * (1.469456 + u * (-0.02490302 - 0.4341652 * u))))))));
 }
 
 /// (`--shade-tone`) the gain on a tone input `x`'s display, a channel at a time: the rise at its
