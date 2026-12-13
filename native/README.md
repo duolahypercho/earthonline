@@ -1003,10 +1003,12 @@ command to start each run with, such as a local queue. A wrapper that hands
 out the GPU sets `EO_GPU_GATE=<program>` (eo-render `gpu_turn.rs`): eo-app
 runs `<program>` to take a turn on the GPU and `<program> --release` to hand
 it back. A bench builds its world and renderer without a turn, takes one for
-its first frame and passes it on between paths once its GPU work has
-finished, so benches started together load together, take turns path by
-path and never draw at the same time (`load_ms.gpu_turn_wait` in the JSON
-is the time it waited). With a wrapper, `run` starts every run at once
+its first frame and first path, then releases it between paths while the next
+path's CPU/streaming settle runs (`EO_GPU_GATE_HOLD_SETTLE=1` holds the gate
+across inter-segment settles, as before) and takes a turn again for RT builds
+and measured frames, so benches started together load and settle together, take
+turns path by path and never draw at the same time (`load_ms.gpu_turn_wait` in
+the JSON is the time it waited). With a wrapper, `run` starts every run at once
 (`--no-overlap`: one by one). `EO_BENCH_POSES` adds
 held cameras at the poses of a `--shots` file as paths `pose-<name>`. Its
 tests, and those of `tools/cargo_test_summary.py`:
@@ -1865,6 +1867,7 @@ take effect on the next launch. An absent file uses normal defaults.
 | `EO_DEVLOGS`, `EO_DEVLOGS_FILTER` | DevLogs mode, as `--devlogs` and `--devlogs-filter`: `1`/`true`/`on`/`stderr` for stderr alone, any other value a log file path, `0`/`off` off |
 | `EO_PERF_LOG`, `EO_PERF_TAGS`, `EO_PERF_HITCH_MS`, `EO_PERF_INTERVAL_MS` | The performance log, as `--perf-log` and its switches (the same values as `EO_DEVLOGS`); a command-line switch wins |
 | `EO_PIPELINE_THREADS` | How many worker threads build Metal pipelines at start-up (default 12, eo-render `pipeline_threads.rs`); `0` builds them where they are created, as `--no-pipeline-threads` |
+| `EO_GPU_GATE_HOLD_SETTLE` | `1`/`true`: hold the `EO_GPU_GATE` lock across inter-segment bench streaming settles, as before; unset (default): release the gate between paths so CPU/streaming settles overlap and take the gate only for RT builds and measured drawing |
 
 ### Global lighting, bounce & surface tuning (`eo_render::light_env`)
 
