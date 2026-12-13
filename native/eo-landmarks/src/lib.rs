@@ -57,6 +57,7 @@ mod park_verges;
 pub mod plaza;
 pub mod promenade;
 pub mod rocks; // the shore's boulders and the seawall's armour stone
+pub mod russian_hill_detail; // Russian Hill steep streetscape & hillside architectural detail (`--no-russian-hill-detail`)
 pub mod set;
 pub mod shore;
 pub mod shopfront; // (`--shop-depth`) the room behind an authored storefront

@@ -1898,6 +1898,41 @@ impl LandmarkSet {
         Ok(Some(built.report))
     }
 
+    /// Russian Hill steep-grade streetscape & hillside architectural detail
+    /// (russian_hill_detail.rs): grooved steep sidewalks, granite curbs, red curb paint,
+    /// stepped sidewalk stairs & pipe handrails, Vallejo balustrade retaining walls,
+    /// Lombard 1000-block garden edges, stepped Victorian/Edwardian stoops/gates/planters/
+    /// fire escapes, leveled garage driveway aprons, Powell-Hyde cable car trackway,
+    /// Hyde corner cafe awnings/parklets, SF fire hydrants, wood utility poles & street trees.
+    /// Nothing when `--no-russian-hill-detail`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_russian_hill_detail(
+        &mut self,
+        repo_root: &std::path::Path,
+        cache_root: Option<&std::path::Path>,
+        spans: &[crate::russian_hill_detail::StreetSpan],
+        surface_at: &dyn Fn(f64, f64) -> f64,
+        ground_at: &dyn Fn(f64, f64) -> f64,
+        in_building: &dyn Fn(f64, f64) -> bool,
+        rail_lift_m: f64,
+    ) -> Result<Option<crate::russian_hill_detail::Report>> {
+        if !crate::russian_hill_detail::enabled() {
+            return Ok(None);
+        }
+        let rh = crate::russian_hill_detail::build(repo_root, cache_root, spans, surface_at, ground_at, in_building, rail_lift_m)?;
+        self.landmarks.extend(rh.landmarks);
+        self.structures.extend(rh.structures);
+        self.lights.extend(rh.lights);
+        if !rh.walk_faces.is_empty() {
+            self.promenade_surfaces.push(crate::promenade::Surfaces {
+                name: "Russian Hill Steep Streetscape",
+                walk: rh.walk_faces,
+                barrier: Vec::new(),
+            });
+        }
+        Ok(Some(rh.report))
+    }
+
     pub fn triangles(&self, role: Role) -> usize {
         self.landmarks.iter().flat_map(|l| &l.draws).filter(|d| d.role == role).map(|d| d.mesh.triangles()).sum()
     }

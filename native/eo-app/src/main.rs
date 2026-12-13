@@ -1453,6 +1453,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             "--no-dolores-park" | "--no-dolores-landmarks" | "--no-dolores-foliage" | "--no-lawn-blades" | "--no-dolores-life" | "--dolores-optics" | "--no-dolores-optics" => {} // read by their crates (Mission Dolores Park 1:1)
             "--no-embarcadero-detail" => {} // read by eo-landmarks (embarcadero_detail.rs) & eo-props (embarcadero_props.rs)
             "--market-street-detail" | "--no-market-street-detail" | "--no-market-street-detail-cache" => {} // read by eo-landmarks & eo-props (Market Street 1:1 corridor)
+            "--no-russian-hill-detail" | "--no-russian-hill-detail-cache" => {} // read by eo-landmarks (russian_hill_detail.rs)
             s if s == eo_landmarks::vegetation::DOLORES_PALM_RECORDS_SWITCH => {} // read by its crates (the Dolores palm rows as their records give them, eo-landmarks and eo-render)
             "--no-deck-ground" => {} // read by eo-data (decks.rs: the roof decks the survey keeps as ground, Moscone South's, down to the streets' grade)
             "--no-real-stature" => {} // read by eo-data (stature.rs: the drawn adults at their authored size)
@@ -3948,6 +3949,43 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
                 street_world.as_ref().is_some_and(|sw| sw.buildings.contains(x, z))
             };
             let _ = set.add_embarcadero_detail(&emb_ground, &emb_building);
+            if eo_landmarks::russian_hill_detail::enabled()
+                && let Some(sw) = street_world.as_deref()
+            {
+                let rh_spans: Vec<eo_landmarks::russian_hill_detail::StreetSpan> = sw
+                    .plan
+                    .entries
+                    .iter()
+                    .filter(|e| e.structure_leg.is_none())
+                    .filter_map(|e| {
+                        let name = &sw.city.segments[e.road].street_name;
+                        (eo_landmarks::russian_hill_detail::is_russian_hill_street(name)
+                            && e.points.iter().any(|p| eo_landmarks::russian_hill_detail::in_russian_hill(p[0], p[1])))
+                        .then(|| eo_landmarks::russian_hill_detail::StreetSpan {
+                            street_name: name.clone(),
+                            highway: e.highway.clone(),
+                            points: e.points.clone(),
+                            half_width: e.half,
+                            walks: e.walks,
+                            s0: e.s0(),
+                            s1: e.s1(),
+                        })
+                    })
+                    .collect();
+                let rail_lift = sw.o.junction_paint_lift + (sw.o.junction_paint_lift - sw.o.marking_lift).abs();
+                let rh_cache = cache_dir(args);
+                if let Err(e) = set.add_russian_hill_detail(
+                    &paths.repo_root,
+                    rh_cache.as_deref(),
+                    &rh_spans,
+                    &|x, z| sw.surface_at(x, z, None),
+                    &drawn_ground,
+                    &|x, z| sw.buildings.at(x, z).is_some(),
+                    rail_lift,
+                ) {
+                    eprintln!("warning: russian-hill-detail not built ({e:#})");
+                }
+            }
         }
         let base = authored.groups.len() as u32 + kit_set.as_ref().map(|k| k.groups.len() as u32).unwrap_or(0) + street_parts.as_ref().map(|p| p.0.groups.len() as u32).unwrap_or(0);
         if keep_footways || args.agents {
@@ -4689,6 +4727,15 @@ mod tests {
         assert!(!eo_render::rt_reflect::glass_reproject_in(&line(&["--play", "--play-look"])), "off in the play look");
         assert!(eo_render::rt_reflect::glass_reproject_in(&line(&["--play", "--glass-reproject"])));
         assert!(!eo_render::rt_reflect::glass_reproject_in(&line(&["--play", "--no-glass-reproject"])));
+    }
+
+    #[test]
+    fn the_russian_hill_detail_switches_parse_in_every_mode() {
+        for form in [eo_landmarks::russian_hill_detail::SWITCH, eo_landmarks::russian_hill_detail::CACHE_SWITCH] {
+            assert!(super::parse_args_from(&[form.to_string()]).is_ok(), "{form}");
+            assert!(super::parse_args_from(&[form.to_string(), "--play-look".into()]).is_ok(), "{form} with --play-look");
+            assert!(crate::net::parse_connect_for_test(&["--connect".into(), "local".into(), form.to_string()]).is_ok(), "{form} with --connect");
+        }
     }
 
     /// `--no-city-classes` and `--no-city-glass` (eo-render `CityClasses`, `CityGlass`,
