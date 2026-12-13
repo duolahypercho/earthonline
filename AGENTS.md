@@ -293,38 +293,69 @@ It is not evidence about how a frame looks.
 - Vehicles are hand-built in Blender. Never use a text- or image-to-3D
   generator for a vehicle body, not even as a shape guide.
 
-## Materials and 4K textures
+## Materials, UVs, shader tags and 4K textures
+
+*Applies only when authoring, editing, or importing 3D assets, Blender/GLB
+models, textures, or world geometry/materials (skip for non-asset tasks).*
 
 Building walls, bridges (Golden Gate Bridge, Bay Bridge, and any future
-bridges), landmarks, parks/open-space structures, and streets must use at least
-**4K (4096x4096)** scanned PBR textures (albedo, tangent normal, and
-roughness/AO/height) via the shared CC0 material pipeline (`eo_assets::cc0`,
-`eo_render::cc0`). `--no-cc0-4k` / `--cc0-res 2048` restores 2048 px for A/B
-timing and visual comparisons.
+bridges), landmarks, parks/open-space structures, hero props, and streets must
+use at least **4K (4096x4096)** scanned or baked PBR textures (albedo, OpenGL
+`+Y` tangent normal, and ORM `[R=AO, G=roughness, B=metalness]`) via the shared
+CC0 / 4K hero pipelines (`eo_assets::cc0`, `eo_render::cc0`, `HeroPbrAsset`,
+`uv4k`), routed through the engine's **global shaders** (`draw.wgsl` +
+`cc0.wgsl` + `look_light.wgsl`, `props_draw.wgsl` + `look_light.wgsl`,
+`agents_draw.wgsl` + `look_light.wgsl`) rather than ad-hoc custom shaders or
+untagged flat materials. `--no-cc0-4k` / `--cc0-res 2048` restores 2048 px for
+A/B timing and visual comparisons.
 
-Whenever adding or editing any building, bridge, park/plaza feature, landmark,
-or street, **reuse and tag into existing shared materials first**:
+Whenever adding or editing any 3D asset, building, bridge, park/plaza feature,
+landmark, prop, or street:
 
-- **Buildings and architectural parts** (Blender GLBs, `eo-kit`,
-  `eo-landmarks::Structure`): tag with an existing kit material name from
-  `native/eo-assets/data/kit-material-specs.json` (`<kit-name>`,
-  `<kit-name>@rrggbb`, or `Structure::kit = Some("<kit-name>*<scale>~<contrast>")`),
-  so `eo_render::cc0::kit_class()` routes the surface through the shared 4K
-  BC7/BC5 CC0 pipeline automatically.
-- **Streets, sidewalks, plazas, park paths, and bridge decks**: reuse
-  `materials.street()` (`Structure::footway = true`,
-  `StructureClass::DeckSurface`, or `eo-street` surface classes).
-- **Bridges, landmarks, and custom structures** (`eo-landmarks`,
-  `eo-structures`): assign a standard `surface` kind (`painted-steel`,
-  `concrete`, `seawall`, `precast`) or a standard material tag suffix
-  (`:steel`, `:concrete`, `:stone`, `:granite`, `:brick`, `:stucco`, `:wood`,
-  `:plaza`, `:sand`, `:planting`, `:park`, `:asphalt`) so
-  `eo_render::cc0::structure_class_for()` automatically binds the matching
-  shared 4K CC0 PBR set.
-- **New CC0 sets**: only introduce a new material set when no existing shared
-  material fits. Any new set must be fetched at 4K (or higher) under `CC0-1.0`
-  through `native/tools/fetch-cc0.mjs` / `native/tools/fetch_cc0.py` with its
-  provenance and digests recorded in `native/assets/cc0-manifest.json`.
+- **UV0 & smooth shading**: always unwrap finite, non-degenerate `TEXCOORD_0`
+  UVs and export smooth unit vertex `NORMAL` attributes (auto-smooth / weighted
+  normals + bevels) so meshes shade smoothly and sample PBR textures cleanly.
+- **Glass tagging (`F_GLASS`)**: always tag glazing so `look_light.wgsl`
+  applies Fresnel clearcoat and glass reflections — use kit glass names
+  (`glass-clear`, `glass-low-iron`, `glass-storefront`, etc.), a semantic
+  `:glass` / `:clear-glass` / `:frosted-glass` / `:emissive-glass` /
+  `:glass-block` suffix, `Material::draw = Some("glass-pane")` on landmarks, or
+  `VehicleGlass` / `VehicleGlassTint` on vehicles.
+- **Metallic tagging & roughness calibration**: tag bare metals with
+  `:metallic` / `:metal` / `:bare-metal` / `:chrome` / `:stainless` / `:brass`
+  (or kit `anodized-aluminium`, `standing-seam-metal`, `corrugated-metal`,
+  `brushed-stainless`, `diamond-plate`) with `metallicFactor` `0.85–1.0` (`1.0`
+  when driven by an ORM texture), painted metals with `:painted-metal` /
+  `painted-steel*` / `enamel-metal`, and dielectrics at `metallicFactor = 0.0`.
+  Calibrate roughness (`roughnessFactor` and ORM green channel) to physical
+  ranges (clear glass `0.04–0.14`, bare metal `0.15–0.45`, painted metal
+  `0.35–0.55`, matte stone/brick/stucco/wood/asphalt `0.65–0.95`).
+- **Reuse and tag into existing shared 4K materials first**:
+  - **Buildings and architectural parts** (Blender GLBs, `eo-kit`,
+    `eo-landmarks::Structure`): kit material names from
+    `native/eo-assets/data/kit-material-specs.json` (`<kit-name>`,
+    `<kit-name>@rrggbb`, or `Structure::kit = Some("<kit-name>*<scale>~<contrast>")`)
+    so `eo_render::cc0::kit_class()` routes the surface through the shared 4K
+    BC7/BC5 CC0 pipeline automatically.
+  - **Streets, sidewalks, plazas, park paths, and bridge decks**: reuse
+    `materials.street()` (`Structure::footway = true`,
+    `StructureClass::DeckSurface`, or `eo-street` surface classes).
+  - **Bridges, landmarks, and custom structures** (`eo-landmarks`,
+    `eo-structures`): assign a standard `surface` kind (`painted-steel`,
+    `concrete`, `seawall`, `precast`) or standard tag suffix (`:steel`,
+    `:metal`, `:metallic`, `:concrete`, `:stone`, `:granite`, `:brick`,
+    `:stucco`, `:wood`, `:plaza`, `:sand`, `:planting`, `:park`, `:asphalt`) so
+    `eo_render::cc0::structure_class_for()` binds the matching 4K CC0 set.
+  - **New CC0 sets**: only introduce a new material set when no existing shared
+    material fits. Fetch at 4K (or higher) under `CC0-1.0` through
+    `native/tools/fetch-cc0.mjs` / `native/tools/fetch_cc0.py` with provenance
+    and digests recorded in `native/assets/cc0-manifest.json`.
+- **Natural, calibrated albedos (avoid blunt/flat color)**: author linear
+  dielectric albedos within measured physical reflectance ranges (`0.03–0.85`
+  linear — never dead chalk whites `> 0.85`, crushed blacks `< 0.03`, or raw
+  oversaturated primaries) with realistic hue/value/roughness variation grounded
+  in real-world reference photos (details in
+  [Docs/ASSET-PBR-UV-SHADERS.md](Docs/ASSET-PBR-UV-SHADERS.md)).
 
 ## California street standards
 

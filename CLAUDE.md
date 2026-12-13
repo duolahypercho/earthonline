@@ -70,16 +70,20 @@ the two differ, AGENTS.md wins.
   `KIT_SOURCE_HASH`), and builds per tile near the camera. State cold and
   warm launch times. See
   [AGENTS.md](AGENTS.md#start-up-build-once-near-the-camera).
-- **Materials and 4K textures.** Building walls, bridges, landmarks,
-  parks/open-space structures and streets use at least **4K (4096x4096)**
-  scanned PBR textures through the shared CC0 pipeline (`--no-cc0-4k` /
-  `--cc0-res 2048` restores 2048 px). Always reuse and tag into existing shared
-  materials first (kit names in `native/eo-assets/data/kit-material-specs.json`,
-  `materials.street()`, or standard `surface` kinds / `:steel`, `:concrete`,
+- **Materials, UVs, shader tags and 4K textures** *(3D assets / world geometry
+  only — skip for non-asset tasks)*. Always unwrap clean `TEXCOORD_0` UVs and
+  smooth unit normals; tag glazing (`glass-*`, `:glass`, `glass-pane`) so
+  `F_GLASS` activates; tag bare metals (`:metallic`, `:metal`, kit metals) with
+  accurate `metallicFactor` / ORM and calibrated roughness; keep linear albedos
+  natural and varied (no flat/blunt oversaturated primaries, chalk whites, or
+  crushed blacks); and route through shared **4K (4096x4096)** CC0 / hero PBR
+  pipelines and global shaders first (kit names in
+  `native/eo-assets/data/kit-material-specs.json`, `materials.street()`, or
+  standard `surface` kinds / `:steel`, `:metal`, `:metallic`, `:concrete`,
   `:stone`, `:granite`, `:brick`, `:stucco`, `:wood`, `:plaza`, `:sand`,
-  `:planting`, `:park`, `:asphalt` tags for `eo_render::cc0::structure_class_for()`);
-  add a new 4K `CC0-1.0` set only when no existing material fits. See
-  [AGENTS.md](AGENTS.md#materials-and-4k-textures).
+  `:planting`, `:park`, `:asphalt`). See
+  [AGENTS.md](AGENTS.md#materials-uvs-shader-tags-and-4k-textures) and
+  [Docs/ASSET-PBR-UV-SHADERS.md](Docs/ASSET-PBR-UV-SHADERS.md).
 - **Kill switches.** Every visual feature has a `--no-<feature>` switch that
   restores the previous output; a new feature adds one.
 - **Real places are in the map.** A park, station, garage or other place
