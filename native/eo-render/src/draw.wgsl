@@ -1771,32 +1771,44 @@ fn sgn_sign(s: ptr<function, Surface>, g: SgnCode, t: vec2<f32>, du: vec2<f32>, 
 // sf:AGED_SIGNS+
     if (SF_AGED_SIGNS) {
         // Physically grounded SF storefront fascia & blade sign weathering:
-        // top-rim rain-drip soot, coastal perimeter frame oxidation, dusty acrylic interior bottom lip,
-        // and per-sign roughness/diffuser variance (zero uniform noise; compiled out when off).
+        // top-rim rain-drip soot, corner steel-bracket gravity rust streaks, coastal perimeter frame
+        // oxidation, dusty acrylic interior bottom lip, acrylic surface crazing, and per-sign
+        // roughness/diffuser & aged neon tube variance (compiled out completely when off).
         let s_age = fract(sin(f32(group & 65535u) * 12.9898 + f32(g.cell) * 78.233 + f32(g.field) * 37.719) * 43758.5453);
         let s_phase = fract(s_age * 17.31 + 0.19);
         let uv_c = clamp(t, vec2<f32>(0.0), vec2<f32>(1.0));
         let d_top = max(1.0 - uv_c.y, 0.0);
         let d_bot = uv_c.y;
-        let d_edge = min(min(uv_c.x, 1.0 - uv_c.x), min(d_top, d_bot));
+        let d_side = min(uv_c.x, 1.0 - uv_c.x);
+        let d_edge = min(d_side, min(d_top, d_bot));
         let drip_n = st_noise(vec2<f32>(uv_c.x * 16.0 * max(aspect * 0.25, 0.6) + s_phase * 13.0, uv_c.y * 2.4)) * 0.62
             + st_noise(vec2<f32>(uv_c.x * 42.0 + s_age * 7.0, uv_c.y * 5.2)) * 0.38;
         let top_drip = exp(-d_top * mix(4.2, 2.4, s_age)) * smoothstep(0.32, 0.78, drip_n) * (0.45 + 0.55 * s_age);
         let top_rim = 1.0 - smoothstep(0.0, 0.08, d_top);
         let bot_dust = (1.0 - smoothstep(0.0, 0.16, d_bot)) * (0.45 + 0.55 * drip_n) * (0.35 + 0.65 * s_age);
         let frame_ox = (1.0 - smoothstep(0.0, 0.06, d_edge)) * smoothstep(0.38, 0.80, st_noise(uv_c * 24.0 + s_phase * 11.0)) * (0.35 + 0.65 * s_age);
+        // Corner steel mounting-bracket downward iron-oxide rust streaks strictly near upper left/right frame corners.
+        let brk_rust = (1.0 - smoothstep(0.01, 0.085, d_side))
+            * exp(-d_top * mix(5.5, 2.8, s_age))
+            * smoothstep(0.36, 0.80, drip_n)
+            * smoothstep(0.35, 0.85, s_age);
         let grime = clamp(top_drip * 0.78 + top_rim * 0.26, 0.0, 1.0);
-        // Subtle coastal chalking & acrylic yellowing on older lightboxes while keeping lettering readable.
+        // Subtle coastal chalking, corner bracket rust, and acrylic yellowing while keeping lettering crisp.
         (*s).albedo = (*s).albedo * (1.0 - 0.30 * grime - 0.20 * bot_dust);
         (*s).albedo = mix((*s).albedo, (*s).albedo * vec3<f32>(1.03, 1.00, 0.91) + vec3<f32>(0.025), frame_ox * 0.35);
-        (*s).ao = (*s).ao * (1.0 - 0.22 * top_rim - 0.16 * bot_dust);
-        // Roughness-first acrylic/enamel contrast: glossier intact panel (0.20..0.34) vs dusty/oxidized edges (0.64..0.82).
-        let base_sr = mix(0.20, 0.44, s_age) + 0.08 * (drip_n - 0.5);
-        let aged_sr = clamp(mix(base_sr, 0.68, grime * 0.72) + 0.16 * frame_ox + 0.14 * bot_dust, 0.16, 0.88);
+        (*s).albedo = mix((*s).albedo, vec3<f32>(0.24, 0.082, 0.028), brk_rust * 0.68);
+        (*s).ao = (*s).ao * (1.0 - 0.22 * top_rim - 0.16 * bot_dust - 0.18 * brk_rust);
+        // Roughness-first acrylic/enamel contrast: glossier intact panel (0.18..0.34) vs dusty/oxidized/rusty edges (0.64..0.92).
+        let base_sr = mix(0.18, 0.42, s_age) + 0.08 * (drip_n - 0.5);
+        let aged_sr = clamp(mix(base_sr, 0.68, grime * 0.72) + 0.16 * frame_ox + 0.14 * bot_dust + 0.24 * brk_rust, 0.16, 0.92);
         (*s).rough = select(aged_sr, mix(aged_sr, (*s).rough, tube), g.mode == SGN_NEON);
         if (g.mode != 0u) {
-            // Diffuser age & bottom-lip dust attenuation on illuminated signs.
-            let diff_k = mix(1.04, 0.78, s_age) * (1.0 - 0.26 * bot_dust - 0.18 * grime);
+            // Diffuser age & bottom-lip dust attenuation on illuminated boxes; rare subtly dimmer aged segment on vintage neon.
+            var diff_k = mix(1.04, 0.78, s_age) * (1.0 - 0.26 * bot_dust - 0.18 * grime);
+            if (g.mode == SGN_NEON && s_age > 0.72) {
+                let seg_n = st_noise(vec2<f32>(floor(uv_c.x * 6.0) + s_phase * 9.0, 1.7));
+                diff_k = diff_k * mix(1.0, 0.62, smoothstep(0.76, 0.94, seg_n) * (s_age - 0.72) * 3.2);
+            }
             o.emit = o.emit * diff_k;
         }
     }

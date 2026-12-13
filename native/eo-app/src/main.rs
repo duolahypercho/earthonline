@@ -1185,6 +1185,8 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             "--no-sunlit-meter" => a.look.sky.cam_bits &= !eo_render::cine_post::CAM_BIT_SUNLIT,
             "--shade-balance" => a.look.sky.cam_bits |= eo_render::cine_post::CAM_BIT_SHADE_BAL,
             "--no-shade-balance" => a.look.sky.cam_bits &= !eo_render::cine_post::CAM_BIT_SHADE_BAL,
+            "--anamorphic-lens" => a.look.sky.cam_bits |= eo_render::cine_post::CAM_BIT_ANAMORPHIC,
+            "--no-anamorphic-lens" => a.look.sky.cam_bits &= !eo_render::cine_post::CAM_BIT_ANAMORPHIC,
             "--no-contact-shadows" => a.look.sky.contact = false,
             // canonical group 7: physical atmosphere (`--phys-sky` / `--no-phys-sky`)
             "--phys-sky" | "--no-phys-sky" => {
@@ -1492,6 +1494,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             s if eo_render::lawn_blades::sward::LAWN_KINDS_SWITCHES.contains(&s) => {} // read by its crate (`--lawn-kinds`; play look sets it via PlayGlobals)
             s if eo_render::lawn_blades::sward::LAWN_PHOTOREAL_SWITCHES.contains(&s) => {} // read by its crate (`--lawn-photoreal`; play look sets it via PlayGlobals)
             s if eo_render::props_lib2::FOLIAGE_PHOTOREAL_SWITCHES.contains(&s) => {} // read by its crate (`--foliage-photoreal`; play look sets it via PlayGlobals)
+            s if eo_render::optics_pbr::SWITCHES.contains(&s) => {} // read by its crate (`--optics-pbr`; play look sets it via PlayGlobals)
             s if crate::ROAD_REVIEW_SWITCHES.contains(&s) => {}
             s if eo_landmarks::suspension::AGING_SWITCHES.contains(&s) => {} // read by its crate (the Golden Gate's aging)
             // (`--rt-contact`; off by default, in no tier nor the play look) traced contact grounding.
@@ -1828,6 +1831,7 @@ Display, world, capture, streaming & hardware:\n\
     eo_render::lawn_blades::sward::set_lawn_kinds_from_args(raw);
     eo_render::lawn_blades::sward::set_lawn_photoreal_from_args(raw);
     eo_render::props_lib2::set_foliage_photoreal(eo_render::props_lib2::foliage_photoreal_in_args(raw));
+    eo_render::optics_pbr::set_from_args(raw);
     // (`--hybrid-rooms`) Tier A instanced 3D rooms & near-rung kit glass partition.
     eo_render::hybrid_rooms::set_enabled(a.look.hybrid_rooms);
     // (`--light-balance`, off by default; bundled with `--photoreal` unless `--no-light-balance`) indirect light of the right amount and kind.

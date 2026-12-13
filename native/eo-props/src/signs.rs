@@ -953,3 +953,35 @@ fn plan_streetscape_sign_specs_with(
 
     out
 }
+
+#[cfg(test)]
+mod aged_sign_tests {
+    use super::*;
+
+    #[test]
+    fn post_lean_is_deterministic_bounded_and_varied() {
+        let mut near_plumb = 0usize;
+        let mut leaned = 0usize;
+        for i in 0..400 {
+            let x = 100.0 + (i as f64) * 3.7;
+            let z = -2000.0 + ((i * 19) % 97) as f64 * 4.3;
+            let a = post_lean_xz_forced(x, z);
+            let b = post_lean_xz_forced(x, z);
+            assert_eq!(a, b, "post lean must be strictly deterministic per world position");
+            let mag = a[0].hypot(a[1]);
+            assert!(mag <= MAX_POST_LEAN_TAN + 1e-9, "post lean {mag} exceeds CA MUTCD 1.5 deg cap");
+            if mag < 0.3f64.to_radians().tan() {
+                near_plumb += 1;
+            } else {
+                leaned += 1;
+            }
+            let packed = pack_post_lean_variant(a);
+            let unpacked = unpack_post_lean_variant(packed);
+            assert!((unpacked[0] as f64 - a[0]).abs() < 4e-4, "packed x round-trip drift");
+            assert!((unpacked[1] as f64 - a[1]).abs() < 4e-4, "packed z round-trip drift");
+        }
+        assert!(near_plumb > 100 && leaned > 120, "expected natural mix of plumb ({near_plumb}) and leaned ({leaned}) posts");
+        assert_eq!(pack_post_lean_variant([0.0, 0.0]), 0);
+        assert_eq!(unpack_post_lean_variant(0), [0.0, 0.0]);
+    }
+}

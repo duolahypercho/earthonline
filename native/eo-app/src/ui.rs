@@ -827,6 +827,7 @@ impl Flags {
                 "--lawn-kinds" | "--no-lawn-kinds" => {}
                 "--lawn-photoreal" | "--no-lawn-photoreal" => {}
                 "--foliage-photoreal" | "--no-foliage-photoreal" => {}
+                "--optics-pbr" | "--no-optics-pbr" => {}
                 "--volumetric-clouds" => args.look.sky.volumetric_clouds = true,
                 "--no-volumetric-clouds" => args.look.sky.volumetric_clouds = false,
                 "--weather-fx" => args.look.sky.weather_fx = true,
@@ -843,6 +844,8 @@ impl Flags {
                 "--cine-camera" | "--no-cine-camera" => args.look.sky.cine_camera = s == "--cine-camera",
                 "--camera-hue" => args.look.sky.cam_bits |= eo_render::cine_post::CAM_BIT_HUE,
                 "--no-camera-hue" => args.look.sky.cam_bits &= !eo_render::cine_post::CAM_BIT_HUE,
+                "--anamorphic-lens" => args.look.sky.cam_bits |= eo_render::cine_post::CAM_BIT_ANAMORPHIC,
+                "--no-anamorphic-lens" => args.look.sky.cam_bits &= !eo_render::cine_post::CAM_BIT_ANAMORPHIC,
                 "--car-finish" => args.look.car_finish = 1,
                 "--no-car-finish" => args.look.car_finish = 0,
                 "--car-lamps" => args.look.car_lamps = 1,

@@ -402,6 +402,8 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             "--lawn-kinds" | "--no-lawn-kinds" => {}
             "--lawn-photoreal" | "--no-lawn-photoreal" => {}
             "--foliage-photoreal" | "--no-foliage-photoreal" => {}
+            "--optics-pbr" | "--no-optics-pbr" => {}
+            "--anamorphic-lens" | "--no-anamorphic-lens" => {}
             "--volumetric-clouds" => a.look.sky.volumetric_clouds = true,
             "--no-volumetric-clouds" => a.look.sky.volumetric_clouds = false,
             "--weather-fx" => a.look.sky.weather_fx = true,

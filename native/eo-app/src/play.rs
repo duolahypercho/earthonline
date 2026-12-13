@@ -136,6 +136,7 @@ pub struct PlayGlobals {
     streetscape: Option<bool>,
     streetscape_look: Option<bool>,
     aged_signs: Option<bool>,
+    optics_pbr: Option<bool>,
     auto_merge_gaps: Option<bool>,
     procedural_signs: Option<bool>,
     streetscape_traffic_laws: Option<bool>,
@@ -241,6 +242,9 @@ impl PlayGlobals {
         if let Some(v) = self.aged_signs {
             eo_render::props::set_aged_signs(v);
             eo_props::signs::set_aged_signs(v);
+        }
+        if let Some(v) = self.optics_pbr {
+            eo_render::optics_pbr::set_enabled(v);
         }
         if let Some(v) = self.auto_merge_gaps { eo_street::options::set_auto_merge_gaps(v); }
         if let Some(v) = self.procedural_signs { eo_street::options::set_procedural_signs(v); }
@@ -1054,6 +1058,8 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--no-lawn-photoreal" => g.lawn_photoreal = Some(false),
             "--foliage-photoreal" => g.foliage_photoreal = Some(true),
             "--no-foliage-photoreal" => g.foliage_photoreal = Some(false),
+            "--optics-pbr" => g.optics_pbr = Some(true),
+            "--no-optics-pbr" => g.optics_pbr = Some(false),
             "--lawn-pattern" => a.look.nature |= eo_render::look::NATURE_LAWN_PATTERN,
             "--no-lawn-pattern" => a.look.nature &= !eo_render::look::NATURE_LAWN_PATTERN,
             "--lawn-tone" => a.look.nature |= eo_render::look::NATURE_LAWN_TONE,
@@ -1066,6 +1072,8 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--natural-ground" | "--no-natural-ground" => a.look.natural_ground = s == "--natural-ground",
             "--camera-hue" => a.look.sky.cam_bits |= eo_render::cine_post::CAM_BIT_HUE,
             "--no-camera-hue" => a.look.sky.cam_bits &= !eo_render::cine_post::CAM_BIT_HUE,
+            "--anamorphic-lens" => a.look.sky.cam_bits |= eo_render::cine_post::CAM_BIT_ANAMORPHIC,
+            "--no-anamorphic-lens" => a.look.sky.cam_bits &= !eo_render::cine_post::CAM_BIT_ANAMORPHIC,
             // (`--npc-life`; off by default, not part of the play look) resident NPC life.
             "--npc-life" | "--no-npc-life" => a.npc = a.npc.relife(s == "--npc-life"),
             "--npc-dogs" | "--no-npc-dogs" => a.npc.no_dogs = s == "--no-npc-dogs",
@@ -1628,6 +1636,9 @@ fn play_look_defaults_with(
     g.lawn_kinds = Some(query("--lawn-kinds", "--no-lawn-kinds", None));
     g.lawn_photoreal = Some(query("--lawn-photoreal", "--no-lawn-photoreal", None));
     g.foliage_photoreal = Some(query("--foliage-photoreal", "--no-foliage-photoreal", None));
+    // (`--optics-pbr`, `--aged-signs`) roughness-first PBR/reflection/4K micro-detail polish & per-instance aged signs
+    g.optics_pbr = Some(query("--optics-pbr", "--no-optics-pbr", None));
+    g.aged_signs = Some(query("--aged-signs", "--no-aged-signs", None));
     // V8. The street's ground plants (eo-props `ground_plants`; the owner's word of 2026-11-29:
     // default in the game): every part on, each `--no-<part>` turning its part off and
     // `--no-ground-plants` all of them.
@@ -1662,6 +1673,8 @@ fn play_look_defaults_with(
             ("--sunlit-meter", "--no-sunlit-meter", eo_render::cine_post::CAM_BIT_SUNLIT),
             // (2026-12-01, matched against SF photographs) the shade's sky-blue cast half taken off
             ("--shade-balance", "--no-shade-balance", eo_render::cine_post::CAM_BIT_SHADE_BAL),
+            // physically grounded cylindrical anamorphic lens optics (post-TAA, pre-AgX tonemap)
+            ("--anamorphic-lens", "--no-anamorphic-lens", eo_render::cine_post::CAM_BIT_ANAMORPHIC),
         ] {
             if query(on, off, None) {
                 cb |= bit;
@@ -6766,7 +6779,9 @@ mod play_defaults_tests {
         assert_eq!((a.look.car_lamps, a.look.car_wet), (0, 0), "car-lamps/car-wet remain opt-in for Apple Metal compiler safety");
         assert!(!a.look.structure_weather && !a.look.car_signals && a.look.injury_fx, "Phase 4A switches remain opt-in with injury_fx enabled by default");
         assert_eq!(g.streetscape, None, "--streetscape remains opt-in");
-        assert_eq!(g.aged_signs, None, "--aged-signs remains opt-in");
+        assert_eq!(g.aged_signs, Some(true), "--aged-signs is enabled by default in --play");
+        assert_eq!(g.optics_pbr, Some(true), "--optics-pbr is enabled by default in --play");
+        assert_ne!(a.look.sky.cam_bits & eo_render::cine_post::CAM_BIT_ANAMORPHIC, 0, "--anamorphic-lens is enabled by default in --play");
         assert_eq!(g.auto_merge_gaps, None);
         assert_eq!(g.procedural_signs, None);
         assert_eq!(g.streetscape_traffic_laws, None);
@@ -6797,7 +6812,10 @@ mod play_defaults_tests {
         assert!(!a_off.look.structure_weather && !a_off.look.car_signals && a_off.look.injury_fx);
         assert!(!o_off.smooth_curb_step);
         assert_eq!(g_off.streetscape, Some(false));
-        assert_eq!(g_off.aged_signs, None);
+        assert_eq!(g_off.aged_signs, Some(true));
+        assert_eq!(parse_full(&raw(&["--play", "--no-aged-signs"])).unwrap().2.aged_signs, Some(false));
+        assert_eq!(parse_full(&raw(&["--play", "--no-optics-pbr"])).unwrap().2.optics_pbr, Some(false));
+        assert_eq!(parse_full(&raw(&["--play", "--no-anamorphic-lens"])).unwrap().0.look.sky.cam_bits & eo_render::cine_post::CAM_BIT_ANAMORPHIC, 0);
         assert_eq!(parse_full(&raw(&["--play", "--streetscape", "--no-aged-signs"])).unwrap().2.aged_signs, Some(false));
         assert_eq!(parse_full(&raw(&["--play", "--aged-signs"])).unwrap().2.aged_signs, Some(true));
         assert_eq!(g_off.auto_merge_gaps, Some(false));
