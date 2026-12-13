@@ -616,9 +616,10 @@ fn to_world(basis: &Basis, s: f64, w: f64) -> P2 {
 
 #[allow(clippy::too_many_arguments)]
 fn add_sash(plan: &mut Plan, fb: &Basis, edge: usize, a: f64, b: f64, y0: f64, y1: f64, w_face: f64, face: &str) {
+    let detail_on = crate::typology::detail_enabled();
     let f = SASH_FRAME_M;
     let w0 = w_face - 0.02;
-    let w1 = w_face + SASH_PROUD_M;
+    let w1 = w_face + if detail_on { 0.074 } else { SASH_PROUD_M };
     let meta = json!({ "archetype": KIND, "face": face });
     let c = |kind: &str, s0: f64, s1: f64, y0: f64, y1: f64, w0: f64, w1: f64| {
         PartArgs::new(kind, "frame", s0, s1, y0, y1, w0, w1).edge(edge).meta(meta.clone()).shadow(false)
@@ -634,9 +635,30 @@ fn add_sash(plan: &mut Plan, fb: &Basis, edge: usize, a: f64, b: f64, y0: f64, y
     }
     let mid = (y0 + y1) / 2.0 + 0.08;
     plan.add_box(fb, c("mullion", a, b, mid - 0.03, mid + 0.03, w0 + 0.01, w1 - 0.01));
-    if crate::typology::detail_enabled() {
-        plan.add_box(fb, PartArgs::new("sill", "trim", a - 0.05, b + 0.05, y0 - 0.075, y0 + 0.01, w_face - 0.01, w1 + 0.045).edge(edge).meta(meta.clone()));
-        plan.add_box(fb, PartArgs::new("window-head", "trim", a - 0.05, b + 0.05, y1 + 0.01, y1 + 0.11, w_face - 0.01, w1 + 0.045).edge(edge).meta(meta.clone()));
+    if detail_on {
+        if y1 - y0 >= 1.50 {
+            let tr = y1 - (y1 - y0) * 0.22;
+            plan.add_box(fb, c("mullion", a, b, tr - 0.018, tr + 0.018, w0 + 0.01, w1 - 0.016));
+        }
+        plan.add_box(fb, PartArgs::new("sill", "trim", a - 0.06, b + 0.06, y0 - 0.08, y0 + 0.01, w_face - 0.01, w1 + 0.055).edge(edge).meta(meta.clone()));
+        plan.add_box(fb, PartArgs::new("window-head", "trim", a - 0.065, b + 0.065, y1 + 0.01, y1 + 0.125, w_face - 0.01, w1 + 0.055).edge(edge).meta(meta.clone()));
+        let bh = crate::rng::hash_seed(&format!("{}|edw-b|{edge}|{}|{face}", plan.seed, (y0 * 10.0) as i64));
+        if (bh % 100) < 40 {
+            plan.materials.entry("glassBlind".into()).or_insert_with(|| "glass-louvre".into());
+            plan.materials.entry("glassShade".into()).or_insert_with(|| "glass-dark".into());
+            let dark = ((bh >> 8) & 3) == 0;
+            let drop = 0.24 + 0.42 * (((bh >> 10) % 100) as f64 / 100.0);
+            let by1 = y1 - f * 0.55;
+            let by0 = by1 - ((y1 - y0 - f) * drop).max(0.22);
+            let slot = if dark { "glassShade" } else { "glassBlind" };
+            plan.add_box(
+                fb,
+                PartArgs::new("window-blind", slot, a + f * 0.55, b - f * 0.55, by0, by1, w_face + 0.016, w_face + 0.024)
+                    .edge(edge)
+                    .meta(json!({ "archetype": KIND, "face": face, "faces": 1 }))
+                    .shadow(false),
+            );
+        }
     }
     plan.add_box(
         fb,

@@ -1131,7 +1131,7 @@ fn emit_opening(plan: &mut Plan, ctx: &Ctx, edge: &Edge, op: &Opening, storey: &
     let mut common = Common { edge: Some(edge.index), storey: Some(storey.index as i64), bay: Some(bay.index as i64), meta: None };
     let detail = crate::typology::detail_enabled();
     let reveal_pref = bay.spec.f("reveal").or(elev.f("reveal")).unwrap_or(defaults.num("reveal"));
-    let reveal = (if detail && op.type_ == "punched" { reveal_pref.max(0.24) } else { reveal_pref }).min(ctx.wall_thickness - 0.02);
+    let reveal = (if detail && op.type_ == "punched" { reveal_pref.max(0.28) } else { reveal_pref }).min(ctx.wall_thickness - 0.02);
     match op.type_.as_str() {
         // a parking structure's open bays: nothing in them
         "open" | "portal" => {}
@@ -1167,27 +1167,71 @@ fn emit_opening(plan: &mut Plan, ctx: &Ctx, edge: &Edge, op: &Opening, storey: &
                 "",
                 None,
             );
+            // Per-window subtle drawn blind/curtain variation on upper-storey punched windows (`storey >= 2`,
+            // keeping ground & 2nd floor Tier A `--hybrid-rooms` openings 100% unobstructed!).
+            if detail && !ribbon && storey.index >= 2 && (op.y1 - op.y0) >= 1.0 && (op.s1 - op.s0) >= 0.55 {
+                let h = crate::rng::hash_seed(&format!("{}|wb|{}|{}|{}", plan.seed, edge.index, storey.index, bay.index));
+                let roll = (h % 1000) as f64 / 1000.0;
+                if roll < 0.44 {
+                    plan.materials.entry("glassBlind".into()).or_insert_with(|| "glass-louvre".into());
+                    plan.materials.entry("glassShade".into()).or_insert_with(|| "glass-dark".into());
+                    let fw = w.f("frameWidth").unwrap_or(defaults["window"].num("frameWidth"));
+                    let dark_shade = ((h >> 10) & 3) == 0;
+                    let drop = 0.24 + 0.44 * (((h >> 12) % 100) as f64 / 100.0);
+                    let by1 = op.y1 - fw * 0.55;
+                    let by0 = by1 - ((op.y1 - op.y0 - fw) * drop).max(0.22);
+                    let slot = if dark_shade { "glassShade" } else { "glassBlind" };
+                    plan.add_box(
+                        &basis,
+                        PartArgs::new("window-blind", slot, op.s0 + fw * 0.55, op.s1 - fw * 0.55, by0, by1, -reveal + 0.006, -reveal + 0.014)
+                            .common(&common)
+                            .shadow(false)
+                            .meta(json!({ "faces": 1 })),
+                    );
+                }
+            }
             let sill_over = if ribbon { Some(json!({ "height": 0.06, "projection": 0.03, "overhang": 0.02 })) } else { elev.at("sill").cloned() };
             let sill = merge(&defaults["sill"], sill_over.as_ref());
             let mut sill_h = 0.0;
             if let Some(sill) = &sill {
                 let slot = elev.s("sillSlot").filter(|s| !s.is_empty()).unwrap_or("trim");
-                let extra_p = if detail && !ribbon { 0.045 } else { 0.0 };
-                let extra_o = if detail && !ribbon { 0.03 } else { 0.0 };
+                let extra_p = if detail && !ribbon { 0.055 } else { 0.0 };
+                let extra_o = if detail && !ribbon { 0.035 } else { 0.0 };
                 sill_h = sill.num("height");
+                let proj = (sill.num("projection") + extra_p).min(edge.allowance);
                 let profile = trim_profile(
                     sill.s("profile").filter(|s| !s.is_empty()).unwrap_or("sloped"),
-                    (sill.num("projection") + extra_p).min(edge.allowance),
+                    proj,
                     sill_h,
                     op.y0 - sill_h,
                     -reveal,
                 );
                 plan.add_profile(&basis, PartArgs::profile("sill", slot, op.s0 - sill.num("overhang") - extra_o, op.s1 + sill.num("overhang") + extra_o, profile).common(&common));
+                if detail && !ribbon && proj >= 0.045 {
+                    // Subtle recessed dark under-sill shadow / rain-drip lip beneath projecting sills
+                    plan.add_box(
+                        &basis,
+                        PartArgs::new("sill-drip", "frame", op.s0 - sill.num("overhang") - extra_o + 0.02, op.s1 + sill.num("overhang") + extra_o - 0.02, op.y0 - sill_h - 0.032, op.y0 - sill_h, 0.0, (proj * 0.65).max(0.025))
+                            .common(&common)
+                            .shadow(false)
+                            .meta(json!({ "faces": 33 })),
+                    );
+                }
             } else if detail && !ribbon && edge.allowance >= 0.02 {
                 // Cast-stone projecting sill on punched openings that previously had none (`midcentury-stucco`, `bay-window-apartment`)
                 sill_h = 0.085;
-                let profile = trim_profile("sloped", 0.08f64.min(edge.allowance), sill_h, op.y0 - sill_h, -reveal);
+                let proj = 0.09f64.min(edge.allowance);
+                let profile = trim_profile("sloped", proj, sill_h, op.y0 - sill_h, -reveal);
                 plan.add_profile(&basis, PartArgs::profile("sill", "trim", op.s0 - 0.06, op.s1 + 0.06, profile).common(&common));
+                if proj >= 0.045 {
+                    plan.add_box(
+                        &basis,
+                        PartArgs::new("sill-drip", "frame", op.s0 - 0.04, op.s1 + 0.04, op.y0 - sill_h - 0.032, op.y0 - sill_h, 0.0, (proj * 0.65).max(0.025))
+                            .common(&common)
+                            .shadow(false)
+                            .meta(json!({ "faces": 33 })),
+                    );
+                }
             }
             if truthy(elev.at("lintel")) {
                 let l = spread(Some(&json!({ "height": 0.25, "projection": 0.05, "overhang": 0.12 })), elev.at("lintel"));
@@ -1228,9 +1272,21 @@ fn emit_opening(plan: &mut Plan, ctx: &Ctx, edge: &Edge, op: &Opening, storey: &
             let mullions = (js_round((op.s1 - op.s0) / sf.num("mullionSpacing")) - 1.0).max(0.0) as i64;
             let transom_y = op.y1 - sf.num("transom");
             let shop = Common { meta: Some(shop_joinery_meta()), ..common.clone() };
-            let setback = reveal.min(sf.f("setback").unwrap_or(0.12));
+            let base_setback = sf.f("setback").unwrap_or(0.12);
+            let setback = if detail {
+                base_setback.max(0.24).min(ctx.wall_thickness - 0.04)
+            } else {
+                reveal.min(base_setback)
+            };
             let fw = sf.num("frameWidth");
             let fd = sf.num("frameDepth");
+            if detail && setback >= 0.16 {
+                // Deeply recessed dark-shadowed storefront reveal jambs & soffit head framing the retail glazing
+                let rv = 0.048;
+                plan.add_box(&basis, PartArgs::new("recess", "storefront", op.s0, op.s0 + rv, op.y0, op.y1, -setback, -0.008).common(&shop));
+                plan.add_box(&basis, PartArgs::new("recess", "storefront", op.s1 - rv, op.s1, op.y0, op.y1, -setback, -0.008).common(&shop));
+                plan.add_box(&basis, PartArgs::new("recess", "storefront", op.s0, op.s1, op.y1 - rv, op.y1, -setback, -0.008).common(&shop));
+            }
             emit_frame_and_glass(plan, edge, op, storey.index, bay.index, "storefront", fw, fd, -setback, mullions, 0, None, "glass", "", Some(shop_joinery_meta()));
             if truthy(sf.at("mullionCap")) && mullions > 0 {
                 let cap = spread(Some(&json!({ "width": fw * 0.9, "depth": 0.05 })), if sf.at("mullionCap").map(|v| v.is_object()).unwrap_or(false) { sf.at("mullionCap") } else { None });

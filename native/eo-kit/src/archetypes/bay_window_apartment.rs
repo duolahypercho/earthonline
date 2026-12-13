@@ -328,11 +328,23 @@ fn add_bay_projections(plan: &mut Plan, frame: &Frame, spec: &J) {
             });
             let faces: Vec<(f64, Basis)> = (0..3).map(|k| bay_face_basis(&basis, outline[k], outline[k + 1])).collect();
             for &(flen, fbasis) in &faces {
-                plan.add_profile(&fbasis, PartArgs::profile("bay-cap", "trim", -0.04, flen + 0.04, trim_profile_d("ogee", 0.12, 0.24, y1)).edge(e));
-                plan.add_profile(&fbasis, PartArgs::profile("bay-sill", "trim", -0.04, flen + 0.04, trim_profile_d("stepped", 0.10, 0.20, y0 - 0.20)).edge(e));
+                plan.add_profile(&fbasis, PartArgs::profile("bay-cap", "trim", -0.04, flen + 0.04, trim_profile_d("ogee", 0.14, 0.26, y1)).edge(e));
+                plan.add_profile(&fbasis, PartArgs::profile("bay-sill", "trim", -0.04, flen + 0.04, trim_profile_d("stepped", 0.11, 0.20, y0 - 0.20)).edge(e));
+                // Sculpted vertical corner pilasters framing canted bay faces + under-cap cornice modillions
+                if flen >= 0.65 {
+                    plan.add_box(&fbasis, PartArgs::new("bay-post", "trim", 0.0, 0.085, y0, y1, -0.01, 0.055).edge(e).meta(json!({ "archetype": kind, "part": "bay-pilaster" })));
+                    plan.add_box(&fbasis, PartArgs::new("bay-post", "trim", flen - 0.085, flen, y0, y1, -0.01, 0.055).edge(e).meta(json!({ "archetype": kind, "part": "bay-pilaster" })));
+                    let mc = ((flen - 0.16) / 0.48).floor().max(1.0) as usize;
+                    for mi in 0..=mc {
+                        let ms = 0.08 + (flen - 0.16) * (mi as f64 / mc as f64);
+                        plan.add_box(&fbasis, PartArgs::new("dentil", "trim", ms - 0.038, ms + 0.038, y1 - 0.14, y1, -0.01, 0.10).edge(e).shadow(false).meta(json!({ "archetype": kind, "part": "bay-dentil" })));
+                    }
+                }
             }
             let f = BAY_SASH_FRAME_M;
             let m = json!({ "archetype": kind, "part": "bay-glazing" });
+            plan.materials.entry("glassBlind".into()).or_insert_with(|| "glass-louvre".into());
+            plan.materials.entry("glassShade".into()).or_insert_with(|| "glass-dark".into());
             for i in 1..n {
                 let wy0 = lift + plan.storeys[i].y0 + 0.72;
                 let wy1 = lift + plan.storeys[i].y1 - 0.34;
@@ -347,7 +359,7 @@ fn add_bay_projections(plan: &mut Plan, frame: &Frame, spec: &J) {
                         continue;
                     }
                     let fw0 = -0.02;
-                    let fw1 = BAY_SASH_PROUD_M;
+                    let fw1 = 0.078;
                     let sash = |x0: f64, x1: f64, yy0: f64, yy1: f64, w1: f64| {
                         PartArgs::new("bay-sash", "frame", x0, x1, yy0, yy1, fw0, w1).edge(e).meta(m.clone())
                     };
@@ -355,16 +367,23 @@ fn add_bay_projections(plan: &mut Plan, frame: &Frame, spec: &J) {
                     plan.add_box(&fbasis, sash(b - f, b, wy0, wy1, fw1));
                     plan.add_box(&fbasis, sash(a, b, wy1 - f, wy1, fw1));
                     plan.add_box(&fbasis, sash(a, b, wy0, wy0 + f, fw1));
-                    // Double-hung meeting rail + front mullions on center face
+                    // Double-hung meeting rail + upper transom muntin + front mullions on center face
                     let rail = wy0 + (wy1 - wy0) * 0.54;
-                    plan.add_box(&fbasis, sash(a, b, rail - 0.025, rail + 0.025, fw1 - 0.01));
+                    plan.add_box(&fbasis, sash(a, b, rail - 0.028, rail + 0.028, fw1 - 0.008));
+                    if wy1 - wy0 >= 1.55 {
+                        let tr = wy1 - (wy1 - wy0) * 0.22;
+                        plan.add_box(&fbasis, sash(a, b, tr - 0.018, tr + 0.018, fw1 - 0.018));
+                    }
                     if fi == 1 && b - a > 1.35 {
                         let mm = (a + b) * 0.5;
-                        plan.add_box(&fbasis, PartArgs::new("bay-post", "frame", mm - 0.045, mm + 0.045, wy0, wy1, fw0, fw1 + 0.01).edge(e).meta(m.clone()));
+                        plan.add_box(&fbasis, PartArgs::new("bay-post", "frame", mm - 0.048, mm + 0.048, wy0, wy1, fw0, fw1 + 0.012).edge(e).meta(m.clone()));
+                    } else if fi == 1 && b - a > 0.85 {
+                        let mm = (a + b) * 0.5;
+                        plan.add_box(&fbasis, sash(mm - 0.022, mm + 0.022, wy0, wy1, fw1 - 0.014));
                     }
-                    // Projecting window sill & head trim on each canted bay face
-                    plan.add_box(&fbasis, PartArgs::new("sill", "trim", a - 0.05, b + 0.05, wy0 - 0.08, wy0 + 0.01, -0.01, fw1 + 0.055).edge(e).meta(m.clone()));
-                    plan.add_box(&fbasis, PartArgs::new("window-head", "trim", a - 0.06, b + 0.06, wy1 + 0.01, wy1 + 0.12, -0.01, fw1 + 0.055).edge(e).meta(m.clone()));
+                    // Projecting window sill & molded coved eyebrow head cornice on each canted bay face
+                    plan.add_box(&fbasis, PartArgs::new("sill", "trim", a - 0.06, b + 0.06, wy0 - 0.085, wy0 + 0.01, -0.01, fw1 + 0.06).edge(e).meta(m.clone()));
+                    plan.add_profile(&fbasis, PartArgs::profile("window-head", "trim", a - 0.075, b + 0.075, trim_profile_d("cove", fw1 + 0.065, 0.14, wy1 + 0.01)).edge(e).meta(m.clone()));
                     plan.add_box(
                         &fbasis,
                         PartArgs::new("glass", "glass", a + f * 0.5, b - f * 0.5, wy0 + f * 0.5, wy1 - f * 0.5, 0.004, 0.014)
@@ -372,6 +391,22 @@ fn add_bay_projections(plan: &mut Plan, frame: &Frame, spec: &J) {
                             .meta(m.clone())
                             .shadow(false),
                     );
+                    // Varied drawn Venetian blind / dark shade breaking up flat smudged bay glazing (2 tris)
+                    let bh = hash_seed(&format!("{}|bwa-cb|{e}|{i}|{fi}|{}", plan.seed, (centre * 10.0) as i64));
+                    if (bh % 100) < 42 {
+                        let dark = ((bh >> 8) & 3) == 0;
+                        let drop = 0.25 + 0.42 * (((bh >> 10) % 100) as f64 / 100.0);
+                        let by1 = wy1 - f * 0.55;
+                        let by0 = by1 - ((wy1 - wy0 - f) * drop).max(0.22);
+                        let slot = if dark { "glassShade" } else { "glassBlind" };
+                        plan.add_box(
+                            &fbasis,
+                            PartArgs::new("window-blind", slot, a + f * 0.55, b - f * 0.55, by0, by1, 0.016, 0.024)
+                                .edge(e)
+                                .meta(json!({ "archetype": kind, "part": "bay-blind", "faces": 1 }))
+                                .shadow(false),
+                        );
+                    }
                 }
             }
             continue;
@@ -392,11 +427,18 @@ fn add_bay_projections(plan: &mut Plan, frame: &Frame, spec: &J) {
         let face = projection;
         let f = BAY_SASH_FRAME_M;
         let fw0 = face - 0.02;
-        let fw1 = face + BAY_SASH_PROUD_M;
+        let fw1 = face + if detail_on { 0.078f64.min((outermost - face).max(BAY_SASH_PROUD_M)) } else { BAY_SASH_PROUD_M };
         let gs0 = s0 + 0.2f64.min(width * 0.08);
         let gs1 = s1 - 0.2f64.min(width * 0.08);
         if gs1 - gs0 < 0.8 {
             continue;
+        }
+        if detail_on {
+            // Vertical sculpted corner pilasters & under-cap dentils framing rectangular bays
+            plan.add_box(&basis, PartArgs::new("bay-post", "trim", s0 - 0.01, s0 + 0.095, y0, y1, face - 0.02, face + 0.05).edge(e).meta(json!({ "archetype": kind, "part": "bay-pilaster" })));
+            plan.add_box(&basis, PartArgs::new("bay-post", "trim", s1 - 0.095, s1 + 0.01, y0, y1, face - 0.02, face + 0.05).edge(e).meta(json!({ "archetype": kind, "part": "bay-pilaster" })));
+            plan.materials.entry("glassBlind".into()).or_insert_with(|| "glass-louvre".into());
+            plan.materials.entry("glassShade".into()).or_insert_with(|| "glass-dark".into());
         }
         let m = json!({ "archetype": kind, "part": "bay-glazing" });
         for i in 1..n {
@@ -414,11 +456,34 @@ fn add_bay_projections(plan: &mut Plan, frame: &Frame, spec: &J) {
             plan.add_box(&basis, sash(gs0, gs1, wy0, wy0 + f, fw1));
             for t in [1.0 / 3.0, 2.0 / 3.0] {
                 let mm = gs0 + (gs1 - gs0) * t;
-                plan.add_box(&basis, sash(mm - 0.03, mm + 0.03, wy0, wy1, fw1 - 0.01));
+                plan.add_box(&basis, sash(mm - 0.032, mm + 0.032, wy0, wy1, fw1 - 0.008));
             }
             if detail_on {
-                plan.add_box(&basis, PartArgs::new("sill", "trim", gs0 - 0.06, gs1 + 0.06, wy0 - 0.08, wy0 + 0.01, face - 0.01, fw1 + 0.055).edge(e).meta(m.clone()));
-                plan.add_box(&basis, PartArgs::new("window-head", "trim", gs0 - 0.07, gs1 + 0.07, wy1 + 0.01, wy1 + 0.12, face - 0.01, fw1 + 0.055).edge(e).meta(m.clone()));
+                // Horizontal double-hung meeting rail + upper transom bar (fixes undivided flat bay panes!)
+                let rail = wy0 + (wy1 - wy0) * 0.54;
+                plan.add_box(&basis, sash(gs0, gs1, rail - 0.028, rail + 0.028, fw1 - 0.010));
+                if wy1 - wy0 >= 1.55 {
+                    let tr = wy1 - (wy1 - wy0) * 0.22;
+                    plan.add_box(&basis, sash(gs0, gs1, tr - 0.018, tr + 0.018, fw1 - 0.016));
+                }
+                let head_p = (fw1 + 0.06).min(outermost + 0.04);
+                plan.add_box(&basis, PartArgs::new("sill", "trim", gs0 - 0.065, gs1 + 0.065, wy0 - 0.085, wy0 + 0.01, face - 0.01, head_p).edge(e).meta(m.clone()));
+                plan.add_box(&basis, PartArgs::new("window-head", "trim", gs0 - 0.08, gs1 + 0.08, wy1 + 0.01, wy1 + 0.135, face - 0.01, head_p).edge(e).meta(m.clone()));
+                let bh = hash_seed(&format!("{}|bwa-rb|{e}|{i}|{}", plan.seed, (centre * 10.0) as i64));
+                if (bh % 100) < 42 {
+                    let dark = ((bh >> 8) & 3) == 0;
+                    let drop = 0.25 + 0.42 * (((bh >> 10) % 100) as f64 / 100.0);
+                    let by1 = wy1 - f * 0.55;
+                    let by0 = by1 - ((wy1 - wy0 - f) * drop).max(0.22);
+                    let slot = if dark { "glassShade" } else { "glassBlind" };
+                    plan.add_box(
+                        &basis,
+                        PartArgs::new("window-blind", slot, gs0 + f * 0.55, gs1 - f * 0.55, by0, by1, face + 0.016, face + 0.024)
+                            .edge(e)
+                            .meta(json!({ "archetype": kind, "part": "bay-blind", "faces": 1 }))
+                            .shadow(false),
+                    );
+                }
             }
             plan.add_box(
                 &basis,
@@ -430,6 +495,15 @@ fn add_bay_projections(plan: &mut Plan, frame: &Frame, spec: &J) {
             if face - 0.24 > 0.2 {
                 for (c0, c1) in [(s0 - 0.014, s0 - 0.004), (s1 + 0.004, s1 + 0.014)] {
                     plan.add_box(&basis, PartArgs::new("glass", "glass", c0, c1, wy0, wy1, 0.12, face - 0.12).edge(e).meta(m.clone()).shadow(false));
+                }
+                if detail_on {
+                    // Molded sash frames & horizontal meeting rails on rectangular bay cheek windows
+                    let rail = wy0 + (wy1 - wy0) * 0.54;
+                    for (c0, c1) in [(s0 - 0.036, s0 + 0.01), (s1 - 0.01, s1 + 0.036)] {
+                        plan.add_box(&basis, PartArgs::new("bay-sash", "frame", c0, c1, wy0 - 0.02, wy0 + 0.05, 0.10, face - 0.10).edge(e).meta(m.clone()));
+                        plan.add_box(&basis, PartArgs::new("bay-sash", "frame", c0, c1, wy1 - 0.05, wy1 + 0.02, 0.10, face - 0.10).edge(e).meta(m.clone()));
+                        plan.add_box(&basis, PartArgs::new("bay-sash", "frame", c0, c1, rail - 0.024, rail + 0.024, 0.11, face - 0.11).edge(e).meta(m.clone()));
+                    }
                 }
             }
         }
