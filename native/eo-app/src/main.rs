@@ -1944,6 +1944,8 @@ pub(crate) fn kit_look_switch(flag: &str) -> bool {
         "--street-dress" | "--no-street-dress" => eo_street::street_dress::set_street_dress(flag == "--street-dress"),
         "--enterable-houses" | "--no-enterable-houses" => eo_render::kit::set_enterable_houses(flag == "--enterable-houses"),
         "--house-plans" | "--no-house-plans" => eo_render::enterable::set_house_plans(flag == "--house-plans"),
+        // (off by default everywhere) foundation skirts with their sides' outward normals (eo-render scene.rs)
+        "--skirt-normals" | "--no-skirt-normals" => eo_render::scene::set_skirt_normals(flag == "--skirt-normals"),
         _ => return false,
     }
     true
