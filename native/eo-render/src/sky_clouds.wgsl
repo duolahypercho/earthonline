@@ -2300,17 +2300,13 @@ fn cs_macro_sdf(p: vec3<f32>, fp: f32, lod: f32) -> vec4<f32> {
     let st_mass = 0.56 * sub_lobe + 0.26 * pw + 0.18 * tur_plume;
     let st_rift = 1.0 - smoothstep(0.18, 0.82, st_mass);
     let pouch_w = max(rainy * 0.55, storm_3d);
-    let roll_undul = (0.58 * st_rift + 0.42 * (1.0 - st_billow)) * mix(0.08, 0.17, pouch_w);
-    let hc_base_st = 0.015 + roll_undul;
-    let st_rise = (hc - hc_base_st) * mix(3.4, 2.9, storm_3d);
+    let roll_undul = (0.58 * st_rift + 0.42 * (1.0 - st_billow)) * mix(0.035, 0.075, pouch_w);
+    let hc_base_st = 0.010 + roll_undul;
+    let st_rise = (hc - hc_base_st) * mix(3.6, 3.1, storm_3d);
     let st_ceil = (0.98 - hc) * 3.0;
     let st_body = mix(0.14, 0.56, clamp(0.55 * st_mass + 0.45 * st_billow, 0.0, 1.0));
     var d_st = min(cs_smin(st_rise, st_body, 0.18), st_ceil);
-    let dp_st = clamp(
-        cov_w * mix(0.45, 1.0, st_mass) * smoothstep(0.0, 0.22, max(hc - hc_base_st + 0.06, 0.0)) * (1.0 - smoothstep(0.70, 1.0, hc01)),
-        0.0,
-        1.0,
-    );
+    let dp_st = clamp(cov_w * mix(0.28, 1.0, st_mass) * (1.0 - smoothstep(0.70, 1.0, hc01)), 0.0, 1.0);
 
     let d = clamp(mix(d_cu, d_st, st), -1.0, 1.0);
     let dp = mix(clamp(c_cu * 0.68, 0.0, 1.0), dp_st, st);
@@ -2761,8 +2757,8 @@ fn cs_scatter(
         let lobe_tint = mix(vec3<f32>(1.00, 1.00, 1.02), vec3<f32>(1.20, 0.96, 0.64), low_sun);
         let lobe_col = lobe_tint * (indirect_lobe * mix(0.52, 0.78, low_sun) * lobe_exp * twi_ms_keep / 12.566371);
 
-        // Damp direct solar punch under thick raining storm decks (`06-storm-dramatic`): diffuse skylight only.
-        direct_sun = e_sun * (vec3<f32>(beam) + rim_glow + ms_col + lobe_col) * (CS_SUN_GAIN * mix(1.0, 1.10, low_sun) * mix(1.0, 0.18, storm_w));
+        // Damp direct warm solar punch under thick raining storm decks (`06-storm-dramatic`): cool diffuse skylight only.
+        direct_sun = e_sun * (vec3<f32>(beam) + rim_glow + ms_col + lobe_col) * (CS_SUN_GAIN * mix(1.0, 1.10, low_sun) * mix(1.0, 0.03, storm_w));
     }
 
     // 4. Luminous physical sky-dome ambient with sculpted underside pockets, cool backlit `02` cores,
@@ -2778,7 +2774,7 @@ fn cs_scatter(
     let bot_w = mix(bot_w_cu, 0.52 * (1.0 - 0.35 * smoothstep(0.15, 0.55, hc)), storm_w);
     let lower_amb = bot_col * mix(0.84, 1.16, lower_vis) * base_core * mix(vec3<f32>(0.95, 0.98, 1.05), cool_sh, 0.30 + 0.16 * low_sun);
     let ridge_lit = smoothstep(0.34, 0.88, cavity) * smoothstep(0.18, 0.78, lower_vis) * exp(-0.28 * tau);
-    let under_lit = sun_under * (1.0 - smoothstep(0.0, 0.46, hc)) * ridge_lit * mix(1.05, 1.32, twi_low);
+    let under_lit = sun_under * (1.0 - smoothstep(0.0, 0.46, hc)) * ridge_lit * mix(1.05, 1.32, twi_low) * (1.0 - 0.92 * storm_w);
     let under_mask = 1.0 - smoothstep(0.04, 0.30, hc);
     // Deeper billowing pocket relief on undersides kills airbrushed smooth bellies (`01`, `03`, `05`, `07`).
     let cav_lo = mix(mix(0.50, 0.48, low_sun), mix(0.56, 0.54, low_sun), under_mask);
@@ -2790,18 +2786,21 @@ fn cs_scatter(
     let twi_shade_w = twi_low * smoothstep(0.16, 0.74, hc + 0.26 * (1.0 - exp(-0.52 * tau)));
     let twi_cool = mix(vec3<f32>(1.0), vec3<f32>(0.46, 0.48, 0.74), twi_shade_w * 0.86);
 
-    // Sweeping brooding coastal storm relief (`06-storm-dramatic`): smooth ~2.4x charcoal-slate to
-    // soft cool pewter-silver range (`06_storm_deck.jpg`, `06_storm_sf.jpg`; zero cliff, zero blowouts).
-    let st_open_f = clamp(0.40 * smoothstep(0.02, 0.28, open_sky) + 0.36 * lower_vis + 0.24 * cavity, 0.0, 1.0);
-    let st_core = (1.0 - smoothstep(0.14, 0.78, st_open_f)) * (0.45 + 0.55 * clamp(dp, 0.0, 1.0));
+    // Sweeping brooding coastal storm relief (`06-storm-dramatic`): drive `st_core` from real 3D
+    // pouch mass (`dp`), hanging base depth (`hc`), upper thickness (`open_sky`), and concave folds
+    // (`cavity`) — NOT `lower_vis` (which is trivially ~1.0 in clear air beneath `base`)!
+    let st_arch = smoothstep(0.02, 0.11, hc);
+    let st_thin = smoothstep(0.02, 0.26, open_sky);
+    let st_open_f = clamp(0.32 * st_arch + 0.28 * st_thin + 0.22 * (1.0 - smoothstep(0.28, 0.84, dp)) + 0.18 * cavity, 0.0, 1.0);
+    let st_core = 1.0 - smoothstep(0.14, 0.84, st_open_f);
     let deck_relief = mix(
         1.0,
-        mix(mix(0.62, 0.58, storm_w), mix(1.18, 1.02, storm_w), smoothstep(0.10, 0.90, st_open_f)),
+        mix(mix(0.62, 0.68, storm_w), mix(1.18, 1.06, storm_w), smoothstep(0.10, 0.90, st_open_f)),
         strat,
     );
     let storm_grade = mix(
         vec3<f32>(1.0),
-        mix(vec3<f32>(0.90, 0.95, 1.03) * 0.96, vec3<f32>(0.72, 0.79, 0.94) * 0.66, st_core),
+        mix(vec3<f32>(0.44, 0.49, 0.56), vec3<f32>(0.22, 0.26, 0.34), st_core),
         storm_w,
     );
     var amb = (mix(upper_amb, lower_amb, bot_w) * cav_amb * deck_relief * back_grade * twi_cool * storm_grade + under_lit);
