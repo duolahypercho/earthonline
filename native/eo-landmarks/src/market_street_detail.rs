@@ -170,6 +170,8 @@ pub struct MarketStandards {
     pub tree_basin_m: f64,
     /// Minimum hydrant clearance from street trees (`street-tree-spacing-sf.hydrant`, 1.524 m).
     pub hydrant_clear_m: f64,
+    /// Standard SF city travel lane width (`travel-lane-clearance-at-bulbout-auto-sf`, 3.048 m).
+    pub lane_width_m: f64,
 }
 
 impl MarketStandards {
@@ -192,6 +194,7 @@ impl MarketStandards {
             guardrail_height_m: ca.metric_key("minor-sidewalk-encroachment-heights-sf", "fenceTypicalMax")?,
             tree_basin_m: ca.metric_key("street-tree-basin-sf", "basinAcrossWalk13")?,
             hydrant_clear_m: ca.metric_key("street-tree-spacing-sf", "hydrant")?,
+            lane_width_m: ca.metric(eo_data::standards::CITY_LANE_ID)?,
         })
     }
 }
@@ -270,6 +273,8 @@ pub struct StreetQuery<'a> {
     pub marking_lift: f64,
     /// Rail lift over road paving (matching `tram::build`).
     pub rail_lift: f64,
+    /// Surveyed curb top width from `StreetOptions::curb_top_width` (`CaStandards`).
+    pub curb_top_width: f64,
     /// Market Street runs extracted from the street plan.
     pub runs: Vec<MarketRun>,
     /// Surveyed street tree positions along Market Street (drawn plan `[x, z]`).
@@ -438,7 +443,7 @@ impl Batches {
         Self {
             island_granite: MeshArrays::new("market-st:island-granite:granite"),
             island_brick: MeshArrays::new("market-st:island-brick:brick"),
-            tactile_yellow: MeshArrays::new("market-st:tactile-yellow:concrete"),
+            tactile_yellow: MeshArrays::new("market-st:tactile-yellow:precast"),
             shelter_canopy: MeshArrays::new("market-st:shelter-canopy:metal"),
             shelter_frame: MeshArrays::new("market-st:shelter-frame:steel"),
             shelter_glass: MeshArrays::new("market-st:shelter-glass:glass"),
@@ -446,11 +451,11 @@ impl Batches {
             shelter_vitrine: MeshArrays::new("market-st:shelter-vitrine:precast"),
             transit_lane: MeshArrays::new("market-st:transit-lane:asphalt"),
             curb_granite: MeshArrays::new("market-st:curb-granite:granite"),
-            utility_patches: MeshArrays::new("market-st:utility-patches:concrete"),
+            utility_patches: MeshArrays::new("market-st:utility-patches:precast"),
             vault_hatches: MeshArrays::new("market-st:vault-hatches:steel"),
             kiosk_green: MeshArrays::new("market-st:kiosk-green:steel"),
             bigbelly: MeshArrays::new("market-st:bigbelly:steel"),
-            floral_foliage: MeshArrays::new("market-st:floral-foliage:planting"),
+            floral_foliage: MeshArrays::new("market-st:floral-foliage:grass"),
             floral_petals: MeshArrays::new("market-st:floral-petals:stucco"),
             powell_wood: MeshArrays::new("market-st:powell-turntable:wood"),
             storefront_stone: MeshArrays::new("market-st:storefront-stone:stone"),
@@ -485,27 +490,31 @@ impl Batches {
             ..plain_material(0.055, 0.0, "facade-glass")
         };
 
+        // Every opaque vertex-colored Structure keeps `kit: None` so `eo_render::cc0::structure_class_for()`
+        // routes its `:granite`/`:brick`/`:precast`/`:metal`/`:steel`/`:asphalt`/`:grass`/`:stucco`/`:wood`/`:stone`
+        // suffix through the shared 4K CC0 PBR pipeline normalized to mean 1.0 (avoiding `cc0.wgsl`
+        // `kit` base-color double-multiplication that darkens/muddies calibrated SF albedos).
         push(self.island_granite, true, false, None, plain_material(0.78, 0.0, "sidewalk"));
-        push(self.island_brick, false, false, Some("brick-common-bond"), plain_material(0.84, 0.0, "sidewalk"));
-        push(self.tactile_yellow, false, false, Some("concrete-precast"), plain_material(0.74, 0.0, "sidewalk"));
-        push(self.shelter_canopy, true, false, Some("painted-steel-light"), plain_material(0.24, 0.05, "painted-metal"));
-        push(self.shelter_frame, true, false, Some("painted-steel"), plain_material(0.42, 0.25, "painted-metal"));
+        push(self.island_brick, false, false, None, plain_material(0.84, 0.0, "sidewalk"));
+        push(self.tactile_yellow, false, false, None, plain_material(0.74, 0.0, "sidewalk"));
+        push(self.shelter_canopy, true, false, None, plain_material(0.24, 0.05, "painted-metal"));
+        push(self.shelter_frame, true, false, None, plain_material(0.42, 0.25, "painted-metal"));
         push(self.shelter_glass, false, false, None, glass_mat(0.30));
-        push(self.shelter_bench, true, false, Some("perforated-metal"), plain_material(0.48, 0.35, "painted-metal"));
-        push(self.shelter_vitrine, false, false, Some("lamp-lens"), plain_material(0.34, 0.0, "painted-metal"));
+        push(self.shelter_bench, true, false, None, plain_material(0.48, 0.35, "painted-metal"));
+        push(self.shelter_vitrine, false, false, None, plain_material(0.34, 0.0, "painted-metal"));
         push(self.transit_lane, false, false, None, plain_material(0.88, 0.0, "asphalt"));
         push(self.curb_granite, false, false, None, plain_material(0.76, 0.0, "sidewalk"));
-        push(self.utility_patches, false, false, Some("concrete-precast"), plain_material(0.86, 0.0, "sidewalk"));
-        push(self.vault_hatches, false, false, Some("painted-steel-mid"), plain_material(0.58, 0.55, "facade-metal"));
-        push(self.kiosk_green, true, false, Some("painted-steel"), plain_material(0.44, 0.12, "painted-metal"));
-        push(self.bigbelly, true, false, Some("painted-steel-mid"), plain_material(0.48, 0.18, "painted-metal"));
+        push(self.utility_patches, false, false, None, plain_material(0.86, 0.0, "sidewalk"));
+        push(self.vault_hatches, false, false, None, plain_material(0.58, 0.55, "facade-metal"));
+        push(self.kiosk_green, true, false, None, plain_material(0.44, 0.12, "painted-metal"));
+        push(self.bigbelly, true, false, None, plain_material(0.48, 0.18, "painted-metal"));
         push(self.floral_foliage, true, false, None, plain_material(0.72, 0.0, "facade-painted"));
-        push(self.floral_petals, true, false, Some("painted-stucco"), plain_material(0.76, 0.0, "facade-painted"));
-        push(self.powell_wood, false, false, Some("wood-siding"), plain_material(0.82, 0.0, "sidewalk"));
-        push(self.storefront_stone, true, false, Some("cast-stone"), plain_material(0.72, 0.0, "facade-masonry"));
-        push(self.storefront_tile, true, false, Some("glazed-tile"), plain_material(0.32, 0.0, "facade-masonry"));
-        push(self.storefront_metal, true, false, Some("painted-steel"), plain_material(0.40, 0.35, "painted-metal"));
-        push(self.storefront_awning, true, false, Some("awning-canvas"), plain_material(0.90, 0.0, "fabric"));
+        push(self.floral_petals, true, false, None, plain_material(0.76, 0.0, "facade-painted"));
+        push(self.powell_wood, false, false, None, plain_material(0.82, 0.0, "sidewalk"));
+        push(self.storefront_stone, true, false, None, plain_material(0.72, 0.0, "facade-masonry"));
+        push(self.storefront_tile, true, false, None, plain_material(0.32, 0.0, "facade-masonry"));
+        push(self.storefront_metal, true, false, None, plain_material(0.40, 0.35, "painted-metal"));
+        push(self.storefront_awning, true, false, None, plain_material(0.90, 0.0, "fabric"));
         push(self.storefront_glass, false, false, None, glass_mat(0.38));
 
         out
@@ -750,14 +759,18 @@ fn build_boarding_islands(
     let ramp_concrete = srgb_hex(0xa3a098);
 
     let curb_h = std.curb_height; // 0.152 m from CaStandards
-    let coping_w = 0.17;
+    let coping_w = q.curb_top_width.max(std.curb_height); // from StreetOptions::curb_top_width / CaStandards
     let batter: f64 = 0.25; // SF Public Works Standard Plan 87,170 1:4 batter
     let tilt = batter.atan();
     let sink_m = 0.05; // embed firmly below crowned asphalt
-    let top_bump = if crate::features::transit_stops() { 0.006 } else { 0.0 };
+    let wrap_transit_stops = crate::features::transit_stops();
+    let top_bump = if wrap_transit_stops { 0.006 } else { 0.0 };
 
     for island in &main_islands {
-        let ring = orient_ring(&island.ring);
+        let base_ring = orient_ring(&island.ring);
+        // When `--transit-stops` is also enabled, expand outer kerb ring by +10 mm so vertical
+        // battered granite faces cleanly wrap `transit:island-kerbs` with zero coplanar Z-fighting.
+        let ring = if wrap_transit_stops { offset_ring(&base_ring, 0.010) } else { base_ring };
         let foot = offset_ring(&ring, curb_h * batter);
         let top_y = |pt: [f64; 2]| (q.surface_at)(pt[0], pt[1]) + curb_h + top_bump;
 
@@ -1218,6 +1231,7 @@ fn load_market_tram_ways(repo_root: &Path, corridor: &CorridorFrame) -> Result<(
 fn build_extended_rails_and_transit_lanes(
     repo_root: &Path,
     corridor: &CorridorFrame,
+    std: &MarketStandards,
     q: &StreetQuery<'_>,
     b: &mut Batches,
     extra_structures: &mut Vec<Structure>,
@@ -1289,7 +1303,7 @@ fn build_extended_rails_and_transit_lanes(
     let red_lift = (q.marking_lift * 0.52).clamp(0.004, 0.010);
     let red_base = srgb_hex(0x9a4f4a);
     let manhole_iron = srgb_hex(0x323438);
-    let half_lane = 1.52; // ~3.04 m red transit lane around F-Market track axis
+    let half_lane = 0.5 * std.lane_width_m; // CaStandards `CITY_LANE_ID` (3.048 m / 2)
 
     for (wi, way) in all_market_ways.iter().enumerate() {
         let mut s_acc = 0.0;
@@ -1391,6 +1405,7 @@ fn build_sidewalk_and_furniture(
     let mut placed_kiosks: Vec<[f64; 2]> = Vec::new();
     let mut placed_bigbelly: Vec<[f64; 2]> = Vec::new();
     let mut placed_newsracks: Vec<[f64; 2]> = Vec::new();
+    let mut placed_floral: Vec<[f64; 2]> = Vec::new();
     let mut placed_patches: Vec<[f64; 2]> = Vec::new();
 
     for (ri, run) in q.runs.iter().enumerate() {
@@ -1409,7 +1424,7 @@ fn build_sidewalk_and_furniture(
 
             // 1. Dressed Sierra granite curb block coping along brick-paved Market Street runs (`07_F_Market`!).
             let block_len = std.curb_joint_m; // 1.524 m (5 ft) from CaStandards
-            let curb_w = 0.20;
+            let curb_w = q.curb_top_width.max(std.curb_height); // from StreetOptions::curb_top_width / CaStandards
             let mut s = run.s0 + 0.6;
             let mut bi = 0u64;
             while s + block_len <= run.s1 - 0.6 {
@@ -1681,44 +1696,54 @@ fn build_sidewalk_and_furniture(
                 }
             }
 
-            // 7. Hanging Floral Basket Pairs suspended along Market Street Path of Gold lamp cadence (`07_San_Francisco_721`!).
-            let basket_pitch = 30.0;
-            let mut fl_s = run.s0 + 10.0;
+            // 7. Grounded Ornamental Cast-Iron Market Street Floral Standards & Hanging Basket Pairs (`07_San_Francisco_721`!).
+            // Every basket pair hangs from a solid cast-iron fluted standard embedded -0.06 m into the
+            // brick sidewalk (zero floating mid-air brackets), clear of ramps, trees, subways, and prior props.
+            let basket_pitch = 42.0;
+            let mut fl_s = run.s0 + 12.0;
             let mut fi = 0u64;
-            while fl_s <= run.s1 - 10.0 {
-                if !run.in_ramp(side_idx, fl_s, 1.5) {
+            while fl_s <= run.s1 - 12.0 {
+                if !run.in_ramp(side_idx, fl_s, 2.0) {
                     if let Some((p, tan, nrm)) = run.sample(fl_s) {
-                        let flat = run.half_width + std.edge_offset_m + 0.24;
-                        let fx = p[0] + nrm[0] * side * flat;
-                        let fz = p[1] + nrm[1] * side * flat;
-                        if (q.is_sidewalk)(fx, fz) && !(q.is_building)(fx, fz) && !near_any(subway_entrances, [fx, fz], 6.0) {
+                        let fx = p[0] + nrm[0] * side * furn_lat;
+                        let fz = p[1] + nrm[1] * side * furn_lat;
+                        if can_place_at(fx, fz, 0.55, &placed_furniture) && !near_any(&placed_floral, [fx, fz], 38.0) {
                             let fy = (q.surface_at)(fx, fz);
                             let ff = LocalFrame::from_dir([fx, fy, fz], tan);
                             let post_h = 3.55;
-                            // Only emit delicate twin floral bracket + hanging bowls on alternating lamp stations
-                            if (fi + ri as u64 + side_idx as u64) % 2 == 0 {
-                                // Twin dark-iron cross-bracket at y = 3.55 m + slender dark bracket collar
-                                ff.add_box(&mut b.shelter_frame, -0.58, 0.58, post_h, post_h + 0.045, -0.025, 0.025, srgb_hex(0x232528), ALL);
-                                for &bx_off in &[-0.50_f64, 0.50_f64] {
-                                    // Hanging chain rod
-                                    ff.add_beam(&mut b.shelter_frame, [bx_off, post_h, 0.0], [bx_off, post_h - 0.34, 0.0], 0.018, 0.018, srgb_hex(0x232528));
-                                    // Mossy hanging basket bowl
-                                    ff.add_cyl(&mut b.floral_foliage, bx_off, 0.0, post_h - 0.58, post_h - 0.34, 0.14, 0.28, 8, leaf_green, true);
-                                    // Overflowing lush trailing foliage & pink/red/white geranium blossom clusters
-                                    ff.add_cyl(&mut b.floral_foliage, bx_off, 0.0, post_h - 0.42, post_h - 0.20, 0.32, 0.22, 8, leaf_green, true);
-                                    let pcol = match (fi + if bx_off > 0.0 { 1 } else { 0 }) % 3 {
-                                        0 => petal_pink,
-                                        1 => petal_red,
-                                        _ => petal_white,
-                                    };
-                                    for c_i in 0..5 {
-                                        let ang = c_i as f64 * TAU / 5.0 + fi as f64 * 0.7;
-                                        let (ox, oz) = (bx_off + ang.cos() * 0.21, ang.sin() * 0.21);
-                                        ff.add_cyl(&mut b.floral_petals, ox, oz, post_h - 0.36, post_h - 0.18, 0.11, 0.07, 6, pcol, true);
-                                    }
-                                    rep.flower_baskets += 1;
+                            let iron_col = srgb_hex(0x282b30);
+                            let gold_ring = srgb_hex(0xb8964c);
+                            // Grounded octagonal cast-iron pedestal base & fluted column shaft (embedded -0.06 m)
+                            ff.add_cyl(&mut b.shelter_frame, 0.0, 0.0, -0.06, 0.48, 0.19, 0.145, 8, iron_col, true);
+                            ff.add_cyl(&mut b.shelter_frame, 0.0, 0.0, 0.48, 0.66, 0.15, 0.105, 8, iron_col, true);
+                            ff.add_cyl(&mut b.shelter_frame, 0.0, 0.0, 0.66, 3.88, 0.10, 0.072, 8, iron_col, true);
+                            ff.add_cyl(&mut b.shelter_frame, 0.0, 0.0, 3.88, 4.02, 0.105, 0.095, 8, gold_ring, true);
+                            ff.add_cyl(&mut b.shelter_frame, 0.0, 0.0, 4.02, 4.28, 0.065, 0.020, 8, iron_col, true);
+                            // Twin dark-iron cross-bracket & diagonal scroll knee braces bolted to shaft
+                            ff.add_box(&mut b.shelter_frame, -0.58, 0.58, post_h, post_h + 0.045, -0.025, 0.025, iron_col, ALL);
+                            for &bx_off in &[-0.50_f64, 0.50_f64] {
+                                // Diagonal support brace from shaft to hanger arm
+                                ff.add_beam(&mut b.shelter_frame, [bx_off.signum() * 0.06, post_h - 0.32, 0.0], [bx_off * 0.78, post_h + 0.01, 0.0], 0.020, 0.020, iron_col);
+                                // Hanging chain rod
+                                ff.add_beam(&mut b.shelter_frame, [bx_off, post_h, 0.0], [bx_off, post_h - 0.34, 0.0], 0.018, 0.018, iron_col);
+                                // Mossy hanging basket bowl
+                                ff.add_cyl(&mut b.floral_foliage, bx_off, 0.0, post_h - 0.58, post_h - 0.34, 0.14, 0.28, 8, leaf_green, true);
+                                // Overflowing lush trailing foliage & pink/red/white geranium blossom clusters
+                                ff.add_cyl(&mut b.floral_foliage, bx_off, 0.0, post_h - 0.42, post_h - 0.20, 0.32, 0.22, 8, leaf_green, true);
+                                let pcol = match (fi + if bx_off > 0.0 { 1 } else { 0 }) % 3 {
+                                    0 => petal_pink,
+                                    1 => petal_red,
+                                    _ => petal_white,
+                                };
+                                for c_i in 0..5 {
+                                    let ang = c_i as f64 * TAU / 5.0 + fi as f64 * 0.7;
+                                    let (ox, oz) = (bx_off + ang.cos() * 0.21, ang.sin() * 0.21);
+                                    ff.add_cyl(&mut b.floral_petals, ox, oz, post_h - 0.36, post_h - 0.18, 0.11, 0.07, 6, pcol, true);
                                 }
+                                rep.flower_baskets += 1;
                             }
+                            placed_floral.push([fx, fz]);
+                            placed_furniture.push([fx, fz]);
                         }
                     }
                 }
@@ -1728,9 +1753,10 @@ fn build_sidewalk_and_furniture(
         }
     }
 
-    // 8. Flush circular/square concrete tree-well collar rings around surveyed Market Street trees (`#12`).
-    let collar_r_outer = (0.5 * std.tree_basin_m + 0.08).clamp(0.74, 0.92);
-    let collar_r_inner = collar_r_outer - 0.14;
+    // 8. Flush concrete tree-well collar rings strictly outside `EmbarcaderoTreeGrate`
+    //    (`basins.rs` grate outer radius = `0.5 * across * 0.92`; `0.96` keeps >= 30 mm radial clearance).
+    let collar_r_inner = 0.5 * std.tree_basin_m * 0.96;
+    let collar_r_outer = collar_r_inner + 0.14;
     for &tsite in &q.tree_sites {
         if !corridor.in_corridor(tsite, 26.0)
             || !(q.is_sidewalk)(tsite[0], tsite[1])
@@ -1740,6 +1766,15 @@ fn build_sidewalk_and_furniture(
             continue;
         }
         let segs = 12usize;
+        let outer_clear = (0..segs).all(|i| {
+            let a = (i as f64 / segs as f64) * TAU;
+            let ox = tsite[0] + a.cos() * collar_r_outer;
+            let oz = tsite[1] + a.sin() * collar_r_outer;
+            !(q.is_building)(ox, oz) && !(q.is_carriageway)(ox, oz)
+        });
+        if !outer_clear {
+            continue;
+        }
         for i in 0..segs {
             let a0 = (i as f64 / segs as f64) * TAU;
             let a1 = ((i + 1) as f64 / segs as f64) * TAU;
@@ -2127,7 +2162,7 @@ pub fn build(repo_root: &Path, ca: &CaStandards, q: &StreetQuery<'_>) -> Result<
     let mut report = Report::default();
 
     build_boarding_islands(&corridor, &std, q, &mut batches, &mut report);
-    build_extended_rails_and_transit_lanes(repo_root, &corridor, q, &mut batches, &mut extra_structures, &mut report);
+    build_extended_rails_and_transit_lanes(repo_root, &corridor, &std, q, &mut batches, &mut extra_structures, &mut report);
     build_sidewalk_and_furniture(&corridor, &std, q, &subway_entrances, &mut batches, &mut report);
     build_storefront_details(repo_root, &corridor, &std, q, &subway_entrances, &mut batches, &mut report);
 
@@ -2481,6 +2516,7 @@ mod tests {
         assert!((s.tactile_depth_m - 0.914).abs() < 1e-6);
         assert!((s.throughway_min_m - 1.829).abs() < 1e-6);
         assert!((s.guardrail_height_m - 0.914).abs() < 1e-6);
+        assert!((s.lane_width_m - 3.048).abs() < 1e-6);
         assert!(s.ramp_max_slope > 0.05 && s.ramp_max_slope <= 0.085);
     }
 
@@ -2497,6 +2533,7 @@ mod tests {
             is_ramp: &|_, _| false,
             marking_lift: 0.015,
             rail_lift: 0.025,
+            curb_top_width: 0.152,
             runs: vec![],
             tree_sites: vec![],
             buildings: vec![],
@@ -2537,6 +2574,7 @@ mod tests {
             is_ramp: &|_, _| false,
             marking_lift: 0.015,
             rail_lift: 0.025,
+            curb_top_width: 0.152,
             runs: vec![run],
             tree_sites: vec![tree],
             buildings: vec![],
@@ -2553,27 +2591,33 @@ mod tests {
         assert!(built.report.kiosks >= 1, "expected JCDecaux Morris kiosks");
         assert!(built.report.bigbelly_stations >= 2, "expected Bigbelly solar compactor bins");
         assert!(built.report.newsrack_banks >= 1, "expected newsrack banks");
+        assert!(built.report.flower_baskets >= 2, "expected grounded floral basket standards");
         assert!(built.report.storefront_bays >= 50, "expected Market St storefront bays, got {}", built.report.storefront_bays);
         assert!(!built.walk_faces.is_empty(), "boarding islands must emit walkable deck triangles");
         assert!(!built.lights.is_empty(), "shelters and kiosks must emit night practical lights");
 
-        // Verify zero non-finite coordinates and every structure uses shared 4K CC0 kit or standard material tag.
+        // Verify zero non-finite coordinates, zero kit double-multiplied albedos, and 100% 4K CC0 routing suffixes.
         for s in &built.structures {
             assert!(s.mesh.positions.iter().all(|v| v.is_finite()), "non-finite vertex in {}", s.name);
             assert!(s.mesh.normals.iter().all(|v| v.is_finite()), "non-finite normal in {}", s.name);
-            let tagged = s.kit.is_some()
-                || s.footway
-                || s.material.surface.is_some()
-                || s.name.ends_with(":granite")
-                || s.name.ends_with(":concrete")
+            assert!(s.kit.is_none(), "vertex-colored structure {} must keep kit=None to avoid cc0.wgsl double albedo darkening", s.name);
+            let tagged = s.name.ends_with(":granite")
+                || s.name.ends_with(":brick")
+                || s.name.ends_with(":precast")
+                || s.name.ends_with(":metal")
                 || s.name.ends_with(":steel")
                 || s.name.ends_with(":asphalt")
-                || s.name.ends_with(":planting")
+                || s.name.ends_with(":grass")
+                || s.name.ends_with(":stucco")
                 || s.name.ends_with(":wood")
+                || s.name.ends_with(":stone")
                 || s.name.ends_with(":glass")
                 || s.name.starts_with("market-st:tram-");
-            assert!(tagged, "structure {} missing 4K CC0 material tag", s.name);
+            assert!(tagged, "structure {} missing 4K CC0 structure_class_for suffix", s.name);
         }
+        // Verify grounded floral standard bases embed below the 5.0 m synthetic sidewalk datum.
+        let frame_mesh = built.structures.iter().find(|s| s.name == "market-st:shelter-frame:steel").expect("shelter-frame");
+        assert!(frame_mesh.mesh.min_y < 4.97, "grounded standards must embed into sidewalk, min_y={}", frame_mesh.mesh.min_y);
 
         // Verify build-once startup disk cache binary codec round-trips losslessly.
         let encoded = encode_detail(&built);

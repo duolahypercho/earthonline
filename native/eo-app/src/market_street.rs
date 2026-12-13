@@ -45,13 +45,14 @@ pub(crate) fn add(
     );
 
     let cache_tag = format!(
-        "runs={};claimed={};streetscape={};brick={};ml={:.4};rl={:.4};fl={:.4};og={:.4}",
+        "runs={};claimed={};streetscape={};brick={};ml={:.4};rl={:.4};ctw={:.4};fl={:.4};og={:.4}",
         market_entries.len(),
         claimed_buildings.len(),
         u8::from(o.streetscape),
         u8::from(o.market_brick),
         o.marking_lift,
         rail_lift,
+        o.curb_top_width,
         o.footway_lift,
         o.open_ground_lift,
     );
@@ -165,6 +166,7 @@ pub(crate) fn add(
             is_ramp: &is_ramp,
             marking_lift: o.marking_lift,
             rail_lift,
+            curb_top_width: o.curb_top_width,
             runs,
             tree_sites,
             buildings,
