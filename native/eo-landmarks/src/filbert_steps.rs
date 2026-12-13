@@ -4017,6 +4017,8 @@ pub(crate) fn deserialize_cache(expected_key: &str, bytes: &[u8]) -> Result<Filb
 mod tests {
     use super::*;
 
+    static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     fn synthetic_telegraph_hill(x: f64, z: f64) -> f64 {
         // Approximate Telegraph Hill eastern slope rising from ~4.5 m at Sansome (x=1414)
         // to ~78 m at Telegraph Hill Blvd (x=1211), with realistic cross-slope roll.
@@ -4038,6 +4040,7 @@ mod tests {
 
     #[test]
     fn kill_switch_disables_geometry_and_grove_clear() {
+        let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         set_enabled(false);
         assert!(!enabled());
         assert!(!clears_grove(1355.0, -2662.0));
@@ -4055,6 +4058,7 @@ mod tests {
 
     #[test]
     fn filbert_steps_build_grounded_cc0_tagged_and_walkable() {
+        let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         set_enabled(true);
         let built = build(&synthetic_telegraph_hill);
         clear_override();
@@ -4101,6 +4105,7 @@ mod tests {
 
     #[test]
     fn disk_cache_roundtrip_and_tamper_rejection() {
+        let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         set_enabled(true);
         let built = build(&synthetic_telegraph_hill);
         clear_override();
@@ -4297,6 +4302,7 @@ mod tests {
 
     #[test]
     fn real_sf_dem_stairs_clear_terrain_and_napier_junction_is_unobstructed() {
+        let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let paths = eo_data::DataPaths::discover().expect("discover repo DataPaths");
         let grid = eo_data::ElevationGrid::load(&paths).expect("load real sf-elevation.bin.gz DEM");
         let ground = |x: f64, z: f64| grid.sample(x, z).unwrap_or(0.0);
@@ -4350,6 +4356,7 @@ mod tests {
 
     #[test]
     fn real_asset_botanical_placements_clear_stairs_cottages_and_respect_kill_switch() {
+        let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let paths = eo_data::DataPaths::discover().expect("discover repo DataPaths");
         let grid = eo_data::ElevationGrid::load(&paths).expect("load real sf-elevation.bin.gz DEM");
         let ground = |x: f64, z: f64| grid.sample(x, z).unwrap_or(0.0);

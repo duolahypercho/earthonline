@@ -2508,6 +2508,8 @@ pub fn build_cached<'a>(
 mod tests {
     use super::*;
 
+    static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn standards_load_from_california_table_without_magic_numbers() {
         let ca = CaStandards::bundled().expect("bundled CaStandards");
@@ -2522,6 +2524,7 @@ mod tests {
 
     #[test]
     fn kill_switch_disables_all_market_street_geometry() {
+        let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let ca = CaStandards::bundled().expect("bundled CaStandards");
         let paths = eo_data::DataPaths::discover().expect("repo root");
         set_enabled(false);
@@ -2549,6 +2552,7 @@ mod tests {
 
     #[test]
     fn market_street_detail_builds_islands_shelters_rails_furniture_and_storefronts() {
+        let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let ca = CaStandards::bundled().expect("bundled CaStandards");
         let paths = eo_data::DataPaths::discover().expect("repo root");
         let corridor = CorridorFrame::new();
