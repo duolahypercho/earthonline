@@ -296,12 +296,35 @@ pub fn plaza_rings(root: &std::path::Path, sw: &eo_street::StreetWorld) -> Vec<(
     plan.plazas.iter().filter_map(|p| p.rings.first().map(|r| (p.id.clone(), r.clone()))).collect()
 }
 
+/// Minimum distance (m) from a capture camera eye (`--shots`, no player body
+/// present) within which random simulated pedestrians (never placed `extras`
+/// subjects or vehicles) are kept clear of the lens so a foreground back never
+/// fills the frame or hijacks autofocus DoF (matching `PEOPLE_NEAR_CLEAR_M = 4.0`).
+pub const SHOT_LENS_PERSON_CLEAR_M: f32 = 3.8;
+
+fn should_clear_lens_agent(
+    a: &GpuAgent,
+    focus: [f64; 3],
+    lib: Option<&Library>,
+    clear_m: f32,
+) -> bool {
+    let Some(l) = lib else { return false };
+    let is_person = l.models.get(a.model as usize).is_some_and(|m| m.class == eo_agents::CLASS_PERSON);
+    let is_prop = !is_person && l.meta.handheld_prop_models.contains(&a.model);
+    if !is_person && !is_prop {
+        return false;
+    }
+    let r = if is_person { clear_m } else { clear_m + 0.65 };
+    (a.pos[0] - focus[0] as f32).hypot(a.pos[2] - focus[1] as f32) < r
+}
+
 /// `--crowd`: the landmarks' walkable paving (`Structure::footway`: the
-/// quay's apron along the seawall, the pier decks, the plazas' paving) as
+/// quay's apron along the seawall, the pier decks, the plazas' paving, plus
+/// flush recessed glass-block sidewalk strips like the Ribbon of Light) as
 /// triangles for the feed's `Decks`.
 pub fn footway_decks(structures: &[eo_landmarks::set::Structure]) -> Vec<[[f32; 3]; 3]> {
     let mut out = vec![];
-    for s in structures.iter().filter(|s| s.footway) {
+    for s in structures.iter().filter(|s| s.footway || s.name.contains("ribbon-glass")) {
         let p = &s.mesh.positions;
         let v = |i: u32| -> Option<[f32; 3]> { let k = 3 * i as usize; p.get(k..k + 3).map(|x| [x[0], x[1], x[2]]) };
         for t in s.mesh.indices.chunks_exact(3) {
@@ -1274,17 +1297,39 @@ pub fn ferry_corridor_walk_paths() -> Vec<eo_sim::native::PathWay> {
         0,
         0.80,
     );
-    // 5. Bayfront Ferry Plaza pier promenade (`v = -54.0`, clear of mezzanine `-49.7` & quay rail `-57.1`,
-    //    keeping strolling tourists & bay-gazers close to the quay railing as in real Ferry Plaza walks).
-    out.push(eo_sim::native::PathWay {
-        id: "ferry-bayfront-pier".into(),
-        highway: "pedestrian".into(),
-        points: line(8.0, -54.0, 194.0, -54.0, 9.0),
-        role: ScenicWaterfront,
-        view_side: 1, // +normal faces east directly out over San Francisco Bay & the Bay Bridge
-        shop_share: 0.0,
-        place_weight: 1.0,
-    });
+    // 5. Bayfront Ferry Plaza pier (`v = -55.2`, ScenicWaterfront facing East over SF Bay & Bay Bridge,
+    //    1.9 m clear of the bay quay guardrail at `-57.1`) and connected bayfront overhang café promenade
+    //    (`v = -51.4`, CivicMarketplace facing West toward the bayfront café windows & overhang seating,
+    //    clear of overhang tables along `v = -47.2..-50.0`).
+    push_chain(
+        &mut out,
+        "ferry-bayfront-pier",
+        &[(8.0, -55.2), (28.0, -55.2), (72.0, -55.2), (128.0, -55.2), (174.0, -55.2), (194.0, -55.2)],
+        8.5,
+        ScenicWaterfront,
+        1, // +normal faces east directly out over San Francisco Bay & the Bay Bridge
+        0.0,
+    );
+    push_chain(
+        &mut out,
+        "ferry-bayfront-overhang",
+        &[(18.0, -51.4), (28.0, -51.4), (72.0, -51.4), (128.0, -51.4), (174.0, -51.4), (184.0, -51.4)],
+        8.0,
+        CivicMarketplace,
+        -1, // -normal faces west into the bayfront café windows & mezzanine overhang seating
+        0.90,
+    );
+    for (label, lu) in [("b1", 28.0), ("b2", 72.0), ("b3", 128.0), ("b4", 174.0)] {
+        push_chain(
+            &mut out,
+            &format!("ferry-bayfront-link-{label}"),
+            &[(lu, -55.2), (lu, -51.4)],
+            3.8,
+            ScenicWaterfront,
+            0,
+            0.0,
+        );
+    }
     // 6. Harry Bridges Plaza pedestrian promenade spine (`v = 52.0`, centered cleanly between
     //    crosswalk guide rails at `50.2` and wayfinding pylons / beacons / benches at `>= 53.5`),
     //    west-plaza loop behind the twin beacons (`v = 63.8`, clearing plinths `<= 61.95` and
@@ -1476,9 +1521,48 @@ fn clamp_fed_output_with_surfaces(
             }
         }
     }
+    // Keep deflected pedestrians from stacking onto a neighbor's personal space along
+    // an obstacle boundary (re-checked against zones & re-grounded on decks).
+    let min_gap = if eo_agents::feed::personal_space() {
+        eo_agents::feed::PARTY_MIN_SPACE_M.max(0.75)
+    } else {
+        2.0 * eo_agents::feed::BODY_RADIUS_M
+    };
+    for &(idx, _, _) in &shifts {
+        let mut p = [f64::from(list[idx].pos[0]), f64::from(list[idx].pos[2])];
+        let py = f64::from(list[idx].pos[1]);
+        let mut pushed = false;
+        for (j, other) in list.iter().enumerate() {
+            if j == idx || !is_exterior_walker_or_dog(other) || (f64::from(other.pos[1]) - py).abs() > 1.5 {
+                continue;
+            }
+            let (dx, dz) = (p[0] - f64::from(other.pos[0]), p[1] - f64::from(other.pos[2]));
+            let d = dx.hypot(dz);
+            if d < min_gap {
+                let (ux, uz) = if d > 1e-4 { (dx / d, dz / d) } else { let a = (idx as f64) * 2.39996; (a.cos(), a.sin()) };
+                let cand = [p[0] + ux * (min_gap - d), p[1] + uz * (min_gap - d)];
+                if !blocked(cand[0], cand[1]) && !zones.iter().any(|z| z.contains_with_margin(cand[0], cand[1], margin)) {
+                    p = cand;
+                    pushed = true;
+                }
+            }
+        }
+        if pushed {
+            let old = list[idx].pos;
+            let ny = eo_agents::feed::walker_y_parts(ground, plazas, decks, bridge_walk, p[0], p[1], Some(([f64::from(old[0]), f64::from(old[2])], py))) as f32;
+            list[idx].pos = [p[0] as f32, ny, p[1] as f32];
+            if let Some(slot) = walkers.iter_mut().find(|s| s.index == idx) {
+                slot.feet = list[idx].pos;
+            }
+        }
+    }
     for slot in walkers.iter_mut() {
         if let Some(&(_, _, new_pos)) = shifts.iter().find(|&&(idx, _, _)| idx == slot.index) {
-            slot.feet = new_pos;
+            if let Some(a) = list.get(slot.index) {
+                slot.feet = a.pos;
+            } else {
+                slot.feet = new_pos;
+            }
         }
     }
     if let Some(h) = hero.as_mut() {
@@ -3298,12 +3382,21 @@ impl AgentRuntime {
                 let dolores_on = !self.hide_people && crate::dolores_visitors::active_near(focus);
                 let subway_extra_on = !self.hide_people && !self.extra_people.is_empty();
                 let subway_capture_on = !self.hide_people && !subway_extra_on && crate::subway_life::active_near(focus);
-                let list: &[GpuAgent] = if self.extras.is_empty() && self.parked.is_empty() && self.hide_near.is_empty() && self.remap_people.is_empty() && !dolores_on && !subway_extra_on && !subway_capture_on { // + parked; + hide_near; + remap_people; + dolores_visitors; + subway_life
+                let lens_clear_on = self.hide_near.is_empty()
+                    && self.on_foot_player.is_none()
+                    && self.driver_eye.is_none()
+                    && self.opts.crowd
+                    && !self.opts.npc.any_hero()
+                    && eo_landmarks::features::corridor_plaza_arch();
+                let list: &[GpuAgent] = if self.extras.is_empty() && self.parked.is_empty() && self.hide_near.is_empty() && !lens_clear_on && self.remap_people.is_empty() && !dolores_on && !subway_extra_on && !subway_capture_on { // + parked; + hide_near; + lens_clear; + remap_people; + dolores_visitors; + subway_life
                     base
                 } else {
                     self.scratch.clear();
-                    if self.hide_near.is_empty() {
+                    if self.hide_near.is_empty() && !lens_clear_on {
                         self.scratch.extend_from_slice(base);
+                    } else if lens_clear_on {
+                        let lib = self.lib.as_deref();
+                        self.scratch.extend(base.iter().filter(|a| !should_clear_lens_agent(a, focus, lib, SHOT_LENS_PERSON_CLEAR_M)));
                     } else {
                         // captures only. An agent is hidden when its body's
                         // bounding radius comes within `r` of a point (a bus as well as a car).
@@ -3357,7 +3450,7 @@ impl AgentRuntime {
                     &self.scratch
                 };
                 // (`--npc-hero`) with the heroes when the list keeps the feed's order (no person hidden).
-                let hero = self.last_hero.as_deref().filter(|h| !h.instances.is_empty() && !self.hide_people && self.hide_near.is_empty());
+                let hero = self.last_hero.as_deref().filter(|h| !h.instances.is_empty() && !self.hide_people && self.hide_near.is_empty() && !lens_clear_on);
                 st.uploaded = match hero {
                     // no new hero frame: the list alone, as without the hero (a capture's people
                     // step on the pumps' timing).
@@ -5581,5 +5674,106 @@ mod tests {
         assert!(corridor_arch_obstacle_zones().is_empty());
         assert!(corridor_cafe_obstacle_zones().is_empty());
         assert!(ferry_corridor_walk_paths().is_empty());
+    }
+
+    #[test]
+    fn ferry_corridor_ribbon_and_ag_apron_have_zero_sunk_pedestrians() {
+        eo_landmarks::features::set_ferry_architecture(true);
+        eo_landmarks::features::set_corridor_plaza_arch(true);
+        let paths = eo_data::DataPaths::discover().unwrap();
+        let elev = Arc::new(eo_data::ElevationGrid::load(&paths).unwrap());
+        let o = eo_street::StreetOptions::load().unwrap();
+        let fw_lift = o.footway_lift;
+        let open_lift = o.open_ground_lift;
+        let sc = eo_street::StreetCity::load().unwrap();
+        let plan = eo_street::plan::build_plan(&sc, &o);
+        let sw = Arc::new(eo_street::StreetWorld::from_plan(
+            o,
+            sc,
+            plan,
+            eo_street::Terrain { grid: elev.clone(), carpet_lift: open_lift },
+            eo_street::BuildingIndex::new(Vec::new()),
+        ));
+        let ground = Ground::Street(sw.clone());
+        let ca = eo_data::CaStandards::bundled().unwrap();
+        let mut lm = eo_landmarks::set::LandmarkSet::build(&paths.repo_root, &|x, z| elev.sample(x, z), &ca).unwrap();
+        let _ = lm.add_plazas(
+            &paths.repo_root,
+            &|x, z| sw.buildings.contains(x, z),
+            &[],
+            &|x, z| sw.ground(x, z) + fw_lift,
+            &|x, z| sw.paved_at(x, z),
+            0.0,
+        );
+        let _ = lm.add_quay_fill(
+            &|x, z| elev.sample(x, z),
+            &|x, z| sw.paved_at(x, z),
+            &|x, z| sw.buildings.contains(x, z),
+            &|x, z| sw.carpet_y(x, z),
+            sw.ramp_running_slope_max,
+        );
+        let _ = lm.add_ferry_building(
+            &|x, z| sw.ground(x, z) + fw_lift,
+            &|x, z| sw.paved_at(x, z),
+            &|x, z| sw.carpet_y(x, z),
+        );
+        let decks = eo_agents::feed::Decks::new(footway_decks(&lm.structures));
+        let fg = FerryFrameGeom::compute();
+
+        // 1. Entire 200 m Ribbon of Light glass-block centerline (`v = 11.4`, `corridor8`):
+        //    `footway_decks` must include `ferry-building:ribbon-glass:glass-block` so ZERO
+        //    pedestrians drop through the -4 mm glass strip onto lower DEM terrain.
+        let mut ribbon_checked = 0usize;
+        for step in 0..=45 {
+            let us = 10.0 + (step as f64) * 4.0;
+            let [x, z] = fg.at_uv(us, 11.4);
+            let Some(top) = decks.top(x, z) else {
+                panic!("Ribbon of Light glass-block centerline missing footway deck at u={us:.1}, v=11.4 ({x:.1}, {z:.1})");
+            };
+            let y_fresh = eo_agents::feed::walker_y_parts(&ground, None, Some(&decks), None, x, z, None);
+            let y_prev = eo_agents::feed::walker_y_parts(&ground, None, Some(&decks), None, x, z, Some(([x - 0.1, z], sw.ground(x, z))));
+            assert!(y_fresh >= top - 0.01, "Ribbon fresh drop at u={us:.1}: y={y_fresh:.3} < deck={top:.3}");
+            assert!(y_prev >= top - 0.01, "Ribbon prev drop at u={us:.1}: y={y_prev:.3} < deck={top:.3}");
+            ribbon_checked += 1;
+        }
+        assert!(ribbon_checked >= 40);
+
+        // 2. Agriculture Building north promenade apron (`card8/0041..0045`, x in 2320..2350, z in -1825..-1795):
+        //    Every point covered by a solid at-grade quay/plaza deck must seat walkers flush on top
+        //    even when stepping over a buried street/verge slope (`prev_y = ground.y`).
+        let mut apron_checked = 0usize;
+        for ix in 0..=15 {
+            for iz in 0..=15 {
+                let x = 2320.0 + ix as f64 * 2.0;
+                let z = -1825.0 + iz as f64 * 2.0;
+                let gy = ground.y(x, z);
+                if let Some(top) = decks.support(x, z, gy + eo_agents::feed::DECK_HEADROOM_M) {
+                    if top > gy + 0.05 {
+                        let y_fresh = eo_agents::feed::walker_y_parts(&ground, None, Some(&decks), None, x, z, None);
+                        let y_prev = eo_agents::feed::walker_y_parts(&ground, None, Some(&decks), None, x, z, Some(([x - 0.1, z], gy)));
+                        assert!(y_fresh >= top - 0.01, "Ag apron fresh sunk at ({x:.1},{z:.1}): y={y_fresh:.3} < deck={top:.3} (gy={gy:.3})");
+                        assert!(y_prev >= top - 0.01, "Ag apron prev sunk at ({x:.1},{z:.1}): y={y_prev:.3} < deck={top:.3} (gy={gy:.3})");
+                        apron_checked += 1;
+                    }
+                }
+            }
+        }
+        assert!(apron_checked >= 10, "expected raised Ag Bldg / Embarcadero apron samples, got {apron_checked}");
+
+        // 3. Camera lens clearance helper clears a 1.4 m foreground person (corridor2) while
+        //    keeping walkers >= 4.0 m away and vehicles completely untouched.
+        let mut lib = Library::default();
+        lib.models.push(eo_agents::GpuModel { class: eo_agents::CLASS_PERSON, ..Default::default() });
+        lib.models.push(eo_agents::GpuModel { class: eo_agents::CLASS_VEHICLE, ..Default::default() });
+        let focus = [100.0, 200.0, 0.0];
+        let close_person = GpuAgent { pos: [101.0, 0.0, 201.0], model: 0, ..Default::default() };
+        let mid_person = GpuAgent { pos: [105.0, 0.0, 200.0], model: 0, ..Default::default() };
+        let close_car = GpuAgent { pos: [101.0, 0.0, 201.0], model: 1, ..Default::default() };
+        assert!(should_clear_lens_agent(&close_person, focus, Some(&lib), SHOT_LENS_PERSON_CLEAR_M));
+        assert!(!should_clear_lens_agent(&mid_person, focus, Some(&lib), SHOT_LENS_PERSON_CLEAR_M));
+        assert!(!should_clear_lens_agent(&close_car, focus, Some(&lib), SHOT_LENS_PERSON_CLEAR_M));
+
+        eo_landmarks::features::set_corridor_plaza_arch(false);
+        eo_landmarks::features::set_ferry_architecture(false);
     }
 }

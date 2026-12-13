@@ -1199,9 +1199,15 @@ impl Crowd {
             let mid = k - (size - 1.0) / 2.0;
             let on_platform = lead.leg.is_none()
                 && net.footways[lead.footway as usize].activity.role == WalkwayRole::TransitPlatform;
-            let abreast_m = if on_platform { 0.44 } else { GROUP_ABREAST_M };
-            let line_m = if on_platform { 0.62 } else { GROUP_ABREAST_M };
-            let talk_gap_m = if on_platform { 0.72 } else { GROUP_TALK_GAP_M };
+            let abreast_m = if on_platform { 0.68 } else { GROUP_ABREAST_M };
+            let line_m = if on_platform {
+                0.76
+            } else if !walking_form && p.size == 2 && lead.kerb.is_none() {
+                0.84
+            } else {
+                GROUP_ABREAST_M
+            };
+            let talk_gap_m = if on_platform { 0.88 } else { GROUP_TALK_GAP_M };
             let sq = if squeeze_deadlocks { lead.party_squeeze.clamp(0.0, 1.0) } else { 0.0 };
             let target = if walking_form {
                 let back = if p.size == 3 && p.slot == 1 { -GROUP_V_BACK_M } else { 0.0 };
@@ -1245,6 +1251,15 @@ impl Crowd {
                     p.at = target;
                 } else {
                     p.at = [p.at[0] + dx * reach / d, p.at[1] + dz * reach / d];
+                }
+                // Keep a 2-person party from pinching through its midpoint along a straight
+                // chord while pivoting between walking abreast and stopping in line/talk.
+                if p.size == 2 && !lead.kerb.is_some() && sq <= 1e-4 {
+                    let r_cur = p.at[0].hypot(p.at[1]);
+                    let r_min = (0.5 * abreast_m).min(target[0].hypot(target[1]));
+                    if r_cur > 1e-4 && r_cur < r_min {
+                        p.at = [p.at[0] * (r_min / r_cur), p.at[1] * (r_min / r_cur)];
+                    }
                 }
             }
             // forward (sin, cos) of the frame's heading, across (cos, -sin).
