@@ -1841,6 +1841,30 @@ impl LandmarkSet {
         Some(tris)
     }
 
+    /// Filbert Street Steps (filbert_steps.rs: Telegraph Hill concrete & wooden
+    /// stair runs, Napier Lane boardwalk, Darrell Place, cottages, gardens, lamps)
+    /// seated on the drawn ground (`ground_at`). Nothing when `--no-filbert-steps`.
+    pub fn add_filbert_steps(&mut self, ground_at: &dyn Fn(f64, f64) -> f64) -> Option<usize> {
+        if !crate::filbert_steps::enabled() {
+            return None;
+        }
+        let fs = crate::filbert_steps::build_cached(ground_at);
+        let tris = fs.triangles;
+        self.structures.extend(fs.structures);
+        if let Some(lm) = fs.wire_landmark {
+            self.landmarks.push(lm);
+        }
+        self.lights.extend(fs.lights);
+        if !fs.walk_faces.is_empty() || !fs.barrier_faces.is_empty() {
+            self.promenade_surfaces.push(crate::promenade::Surfaces {
+                name: "Filbert Street Steps",
+                walk: fs.walk_faces,
+                barrier: fs.barrier_faces,
+            });
+        }
+        Some(tris)
+    }
+
     /// Mission Dolores Park sunlit picnic life (dolores_life.rs: terrain-draped
     /// woven blankets, backpacks/totes/coolers, shade tents, and parked bicycles)
     /// seated on the drawn ground (`ground_at`). Nothing when `--no-dolores-life`.
