@@ -1,0 +1,46 @@
+{
+  "title": "Default --play-look character locomotion wiring",
+  "base": "232de2a1d (--no-hero-locomotion --no-npc-hero-gait)",
+  "after": "c93dd28cf (default --play-look, no extra hero flags)",
+  "createdAt": "2026-12-13T12:18:32.246520+00:00",
+  "diffThreshold": 24,
+  "embedded": true,
+  "pairs": [
+    {
+      "id": "walk-frame-060",
+      "name": "Walk (frame 060)",
+      "note": "Default --play-look activates 6-layer Vicon walk with relaxed elbow flex, medial-palm hands, and grounded shoe contact.",
+      "before": "before/walk-frame-060.png",
+      "after": "after/walk-frame-060.png",
+      "beforeSHA256": "3d5fca3c06104e79179e63a37569d2bf6ebcb371a4d289a5f05fcf8eff4b3a0c",
+      "afterSHA256": "11ad78d4da15505802ef56ffbf1fbdc6e61fe497fa7e7c99927b8e662697daa6",
+      "identical": false,
+      "changedPercent": 5.64,
+      "diff": "diff/walk-frame-060.png"
+    },
+    {
+      "id": "run-frame-180",
+      "name": "Run (frame 180)",
+      "note": "Default --play-look activates athletic Vicon running posture with tucked arms, forward lean, and full trailing heel lift.",
+      "before": "before/run-frame-180.png",
+      "after": "after/run-frame-180.png",
+      "beforeSHA256": "70365ef965555dc9e83e40b7d6147208207b4ab8eb4def44339eb50d7ad81ea7",
+      "afterSHA256": "a6845be17d88932469b76e075a9432a23edda14ec5efe92a0b6c0b35bb0526a3",
+      "identical": false,
+      "changedPercent": 6.37,
+      "diff": "diff/run-frame-180.png"
+    },
+    {
+      "id": "sprint-frame-300",
+      "name": "Sprint (frame 300)",
+      "note": "Default --play-look activates forward-leaning Vicon sprint with closed fists, high knee drive, and toe-off push (replacing splayed open palms).",
+      "before": "before/sprint-frame-300.png",
+      "after": "after/sprint-frame-300.png",
+      "beforeSHA256": "3ddd28b22672618c4597d285b4e632af42eddd7d6c8ef2fb53ae84e0d5933274",
+      "afterSHA256": "b1eb51e69f3ad4aa3806fd3d27792752e82e667d570d0249d8b435d5239ad91d",
+      "identical": false,
+      "changedPercent": 4.82,
+      "diff": "diff/sprint-frame-300.png"
+    }
+  ]
+}
