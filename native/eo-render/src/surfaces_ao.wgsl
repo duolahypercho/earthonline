@@ -178,8 +178,8 @@ fn ao_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         macro_far = 11.0;
     }
 // sf:INTERIOR_PBR|INTERIOR_VOLUMES_ALL|GARAGE_LIGHTS+
-    // (`--photoreal`) 4 mm..30 mm over 1.5..16 m: tyre, shoe, kerb and arch-base contact crevices
-    let gc_outdoor_bias = select(select(0.03, mix(0.005, 0.03, smoothstep(1.5, 22.0, vd)), SF_GAME_CINEMATIC), mix(0.004, 0.03, smoothstep(1.5, 16.0, vd)), SF_PHOTOREAL);
+    // (`--photoreal` / `--optics-pbr`) 4 mm..30 mm over 1.5..16 m: tyre, shoe, kerb and arch-base contact crevices
+    let gc_outdoor_bias = select(select(0.03, mix(0.005, 0.03, smoothstep(1.5, 22.0, vd)), SF_GAME_CINEMATIC), mix(0.004, 0.03, smoothstep(1.5, 16.0, vd)), SF_PHOTOREAL || SF_OPTICS_PBR);
     // (`--garage-cinematic`, `--ref-lookdev`) a tighter near bias and a 0.026 far end; both off: as before.
     let near_bias = select(0.004, 0.0022, SF_REF_LOOKDEV);
     let far_bias = select(0.03, 0.026, SF_GARAGE_CINEMATIC || SF_REF_LOOKDEV);
@@ -188,7 +188,7 @@ fn ao_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     var macro_vis = 0.0;
 // sf:end
 // sf:INTERIOR_PBR|INTERIOR_VOLUMES_ALL|GARAGE_LIGHTS-
-    let gc_tan_bias = select(select(0.03, mix(0.005, 0.03, smoothstep(1.5, 22.0, vd)), SF_GAME_CINEMATIC), mix(0.004, 0.03, smoothstep(1.5, 16.0, vd)), SF_PHOTOREAL); // (`--photoreal`: 4 mm..30 mm over 1.5..16 m)
+    let gc_tan_bias = select(select(0.03, mix(0.005, 0.03, smoothstep(1.5, 22.0, vd)), SF_GAME_CINEMATIC), mix(0.004, 0.03, smoothstep(1.5, 16.0, vd)), SF_PHOTOREAL || SF_OPTICS_PBR); // (`--photoreal` / `--optics-pbr`: 4 mm..30 mm over 1.5..16 m)
 // sf:end
     var vis = 0.0;
     var bounce = vec3<f32>(0.0);

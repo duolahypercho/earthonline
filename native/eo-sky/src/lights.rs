@@ -77,6 +77,38 @@ pub const NIGHT_ADAPTING_CD_M2: f64 = 2.0;
 /// 1.0, dim 0.9, dark 0.8): a night street seen in its own surround.
 pub const DARK_SURROUND_F: f64 = 0.8;
 
+/// (`--true-lamp-colour`) Whether the night's sources are written with their
+/// own chromaticity (the camera's white balance is then the only adaptation)
+/// instead of the colour a night-adapted observer sees. Off unless the app
+/// sets it before the lights' colours are made (eo-render
+/// `look::set_shader_features`).
+static TRUE_SOURCE_COLOUR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Sets `--true-lamp-colour` for every colour made after this call.
+pub fn set_true_source_colour(on: bool) {
+    TRUE_SOURCE_COLOUR.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether `--true-lamp-colour` is set.
+pub fn true_source_colour() -> bool {
+    TRUE_SOURCE_COLOUR.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The degree of adaptation written into a night source's colour: CIECAM02's
+/// at a night street (`NIGHT_ADAPTING_CD_M2`, `DARK_SURROUND_F`), or none with
+/// `true_colour` (`--true-lamp-colour`: the source's own chromaticity on the
+/// D65 output, which the camera then balances as it does any frame).
+pub fn source_adaptation(true_colour: bool) -> f64 {
+    if true_colour { 0.0 } else { degree_of_adaptation(NIGHT_ADAPTING_CD_M2, DARK_SURROUND_F) }
+}
+
+/// `source_adaptation` as the app set it: the one degree the street lamps
+/// (`led_street_lamp_color`), the shops (`shops::colour`), the cinematic lamp
+/// tints (`cine_lamps`) and the lamp units' bins (`lamp_units`) are written with.
+pub fn night_source_adaptation() -> f64 {
+    source_adaptation(true_source_colour())
+}
+
 /// The CIE 1931 chromaticity of a Planckian radiator at `cct` kelvin (Kim et
 /// al. 2002 cubic approximation, 1667-25000 K).
 pub fn planckian_xy(cct: f64) -> [f64; 2] {
@@ -146,7 +178,7 @@ pub fn adapted_white(cct: f64, d: f64) -> [f64; 3] {
 /// SF's 3000 K LED street lamps as a camera or eye adapted to a night street
 /// sees them (linear sRGB at unit luminance): near-white warm.
 pub fn led_street_lamp_color() -> [f64; 3] {
-    adapted_white(SF_LED_CCT_K, degree_of_adaptation(NIGHT_ADAPTING_CD_M2, DARK_SURROUND_F))
+    adapted_white(SF_LED_CCT_K, night_source_adaptation())
 }
 
 /// The street lamp role's colour as a chromaticity key (linear, its largest
@@ -689,5 +721,24 @@ mod tests {
         // Half a spacing away (16 m) the pool still lights the road.
         let mid = street_lamp_lux(&l, 16.0);
         assert!(mid > 1.0 && mid < peak, "{mid}");
+    }
+
+    /// (`--true-lamp-colour`) With the switch the night's sources are written
+    /// at their own chromaticity (the camera balances them); without it, at the
+    /// night observer's degree as before the switch.
+    #[test]
+    fn true_lamp_colour_leaves_the_adaptation_to_the_camera() {
+        assert_eq!(source_adaptation(false), degree_of_adaptation(NIGHT_ADAPTING_CD_M2, DARK_SURROUND_F));
+        assert_eq!(source_adaptation(true), 0.0);
+        // nothing in this crate sets the switch: the colours are the ones from before it.
+        assert!(!true_source_colour());
+        assert_eq!(night_source_adaptation(), source_adaptation(false));
+        assert_eq!(led_street_lamp_color(), adapted_white(SF_LED_CCT_K, source_adaptation(false)));
+        // the lamp's own colour: 3000 K on the D65 output, blue over red 0.15 (0.60 adapted).
+        let raw = adapted_white(SF_LED_CCT_K, source_adaptation(true));
+        assert!((eo_look::math::luminance(raw) - 1.0).abs() < 1e-9);
+        assert!((raw[0] - 1.770).abs() < 0.02 && (raw[1] - 0.845).abs() < 0.02 && (raw[2] - 0.272).abs() < 0.02, "{raw:?}");
+        let led = led_street_lamp_color();
+        assert!((raw[2] / raw[0] - 0.154).abs() < 0.015 && (led[2] / led[0] - 0.596).abs() < 0.03, "{raw:?} {led:?}");
     }
 }

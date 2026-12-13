@@ -295,6 +295,17 @@ impl Corridors {
         Corridors { ways, params, seed, rng: Mulberry32::new(seed.wrapping_add(0x5eed)), next_id: 1, filled_hour: f64::NAN, last_hour: f64::NAN, hour: Arc::new(AtomicU64::new(12f64.to_bits())), out: vec![], time: 0.0 }
     }
 
+    /// A stopped through-car handed to the local player no longer follows its way.
+    pub(crate) fn take_vehicle(&mut self, id: u32) {
+        for way in &mut self.ways {
+            if let Some(i) = way.movers.iter().position(|car| car.id == id) {
+                way.movers.remove(i);
+                break;
+            }
+        }
+        self.out.retain(|car| car.id != id);
+    }
+
     /// Seconds stepped since the layer was built (its own clock: the walkers' clip phase).
     pub fn time(&self) -> f64 {
         self.time
@@ -687,6 +698,19 @@ mod tests {
             handover: false,
             next: None,
         }
+    }
+
+    #[test]
+    fn a_taken_car_leaves_corridor_output_and_motion() {
+        let mut c = Corridors::new(vec![straight(3000.0, 3, 3000.0)], Params::with_time_gap(3.0), 1);
+        c.step(1.0 / 60.0, None);
+        let before = c.movers();
+        let id = c.out[0].id;
+        c.take_vehicle(id);
+        assert_eq!(c.movers(), before - 1);
+        assert!(c.out.iter().all(|v| v.id != id));
+        c.step(1.0 / 60.0, None);
+        assert!(c.out.iter().all(|v| v.id != id));
     }
 
     #[test]

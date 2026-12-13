@@ -1,0 +1,15 @@
+[
+  {
+    "name": "market-court",
+    "geo_eye": {
+      "lat": 37.78950361,
+      "lon": -122.40176088,
+      "height_m": 1.65,
+      "heading": 45,
+      "pitch": -28,
+      "fov": 55
+    },
+    "time_of_day": 13,
+    "weather": "clear"
+  }
+]

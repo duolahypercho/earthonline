@@ -413,6 +413,63 @@ pub fn night_footfall(hour: f64) -> f64 {
     TABLE[i % 24] * (1.0 - f) + TABLE[(i + 1) % 24] * f
 }
 
+/// Semantic pedestrian-activity role of a walkway (`--crowd`), driving citywide
+/// reusable waiting, scenic gazing, marketplace window-browsing, and destination
+/// footfall weighting without hard-coding any location. `Standard` preserves
+/// bit-for-bit baseline behavior.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum WalkwayRole {
+    #[default]
+    Standard = 0,
+    /// Rail/tram/bus boarding island: patient waiting facing the boarding track
+    /// with short repositioning strolls instead of continuous end-to-end pacing.
+    TransitPlatform = 1,
+    /// Waterfront pier or scenic overlook promenade: relaxed strolling with frequent
+    /// viewing pauses facing outward toward the bay, harbor, or horizon.
+    ScenicWaterfront = 2,
+    /// Major public marketplace, open arcade gallery, or civic plaza promenade:
+    /// lively commercial & social footfall (holding warmly into dusk/evening),
+    /// window-browsing along arcades/cafés, and natural conversational pauses.
+    CivicMarketplace = 3,
+    /// Indoor/outdoor food-hall or artisan-stall counter browsing & queuing lane:
+    /// shoppers pause and queue facing the stall counter (`view_side`) along a
+    /// narrow counter-front strip clear of the adjacent strolling aisle.
+    MarketCounter = 4,
+}
+
+/// Additional citywide destination footfall (people/hour equivalent) for
+/// `WalkwayRole` walkways beyond the base street/place terms:
+/// * `TransitPlatform`: waiting riders accumulate along a 20–30 m rail island
+///   (~6–8 riders peak day, ~4–5 dusk/evening).
+/// * `ScenicWaterfront`: leisurely bayfront pier strollers and horizon gazers.
+/// * `CivicMarketplace`: flagship public marketplaces, open colonnades, and civic plazas.
+/// * `MarketCounter`: artisan marketplace stalls, espresso bars, and bakery queues.
+pub const CROWD_FLOW_TRANSIT_PLATFORM_PPH: f64 = 1950.0;
+pub const CROWD_FLOW_WATERFRONT_PPH: f64 = 360.0;
+pub const CROWD_FLOW_CIVIC_PLAZA_PPH: f64 = 320.0;
+pub const CROWD_FLOW_CIVIC_EVENING_PPH: f64 = 140.0;
+pub const CROWD_FLOW_MARKET_COUNTER_PPH: f64 = 220.0;
+pub const CROWD_FLOW_MARKET_COUNTER_EVENING_PPH: f64 = 90.0;
+
+/// Role-specific walk-leg and pause durations (seconds) for citywide `WalkwayRole` paths.
+pub const TRANSIT_WALK_LEG_SECONDS: [f64; 2] = [3.0, 9.0];
+pub const TRANSIT_WAIT_SECONDS: [f64; 2] = [14.0, 42.0];
+pub const WATERFRONT_WALK_LEG_SECONDS: [f64; 2] = [10.0, 28.0];
+pub const WATERFRONT_GAZE_SECONDS: [f64; 2] = [8.0, 22.0];
+pub const MARKETPLACE_WALK_LEG_SECONDS: [f64; 2] = [10.0, 36.0];
+pub const MARKET_COUNTER_WALK_LEG_SECONDS: [f64; 2] = [6.0, 18.0];
+pub const MARKET_COUNTER_PAUSE_SECONDS: [f64; 2] = [10.0, 26.0];
+/// Tighter lateral half-envelope (m) on raised rail boarding islands so riders
+/// remain well inside the 6-inch curb and clear of shelters/benches.
+pub const PLATFORM_LATERAL_LIMIT_M: f64 = 0.32;
+/// Neat counter-front lateral half-envelope (m) for marketplace stall queues & browsers
+/// so shoppers stand parallel to counters without clipping stalls or blocking main aisles.
+pub const MARKET_COUNTER_LATERAL_LIMIT_M: f64 = 0.42;
+/// Wider open-pier lateral half-envelope (m) on scenic waterfront promenades so strollers
+/// and couples scatter naturally across wide concrete piers instead of marching single-file.
+pub const WATERFRONT_LATERAL_LIMIT_M: f64 = 1.30;
+
 /// What fronts a footway (`--crowd`; `Footway::activity`): the shares of its
 /// length fronted by walk-in shops and by the evening economy, the mean
 /// storeys of whatever fronts it (0 where nothing does), and how much the walk
@@ -430,6 +487,11 @@ pub struct FootActivity {
     /// of the front found at its middle (0 without a frontage survey). Read
     /// by `--people-windows` (`shop_front_at`).
     pub shop_fronts: u64,
+    /// Semantic pedestrian-activity role (`Standard` by default: bit-for-bit baseline).
+    pub role: WalkwayRole,
+    /// Preferred viewing/boarding side relative to the footway's right-hand normal
+    /// (`0` = default street facing, `+1` = along `+normal`, `-1` = along `-normal`).
+    pub view_side: i8,
 }
 
 /// The stretches `FootActivity::shop_fronts` divides a walking line into.
@@ -457,9 +519,26 @@ pub fn footway_density(class_weight: f64, a: FootActivity, hour: f64) -> f64 {
 pub fn footway_density_with(class_weight: f64, a: FootActivity, hour: f64, evening: bool) -> f64 {
     let day = hour_footfall(hour);
     let shops = if evening { shop_footfall(hour) } else { day };
-    let flow = ((CROWD_FLOW_CLASS_PPH + CROWD_FLOW_STOREY_PPH * a.storeys as f64) * class_weight + CROWD_FLOW_PLACE_PPH * a.place as f64) * day
+    let mut flow = ((CROWD_FLOW_CLASS_PPH + CROWD_FLOW_STOREY_PPH * a.storeys as f64) * class_weight + CROWD_FLOW_PLACE_PPH * a.place as f64) * day
         + CROWD_FLOW_SHOPS_PPH * a.shops as f64 * shops
         + CROWD_FLOW_NIGHT_PPH * a.night as f64 * night_footfall(hour);
+    match a.role {
+        WalkwayRole::Standard => {}
+        WalkwayRole::TransitPlatform => {
+            let commuter = 0.55 * day + 0.45 * shop_footfall(hour);
+            flow += CROWD_FLOW_TRANSIT_PLATFORM_PPH * commuter;
+        }
+        WalkwayRole::ScenicWaterfront => {
+            let scenic = 0.50 * day + 0.50 * shop_footfall(hour);
+            flow += CROWD_FLOW_WATERFRONT_PPH * scenic;
+        }
+        WalkwayRole::CivicMarketplace => {
+            flow += CROWD_FLOW_CIVIC_PLAZA_PPH * shops + CROWD_FLOW_CIVIC_EVENING_PPH * night_footfall(hour);
+        }
+        WalkwayRole::MarketCounter => {
+            flow += CROWD_FLOW_MARKET_COUNTER_PPH * shops + CROWD_FLOW_MARKET_COUNTER_EVENING_PPH * night_footfall(hour);
+        }
+    }
     flow / (3600.0 * PED_CRUISE_MODE)
 }
 

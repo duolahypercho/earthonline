@@ -54,7 +54,7 @@
 //! back or a wet road under a near lamp keeps a bright highlight that does
 //! not clip to a white disc.
 
-use crate::lights::{DARK_SURROUND_F, LampLight, NIGHT_ADAPTING_CD_M2, SF_LED_CCT_K, degree_of_adaptation};
+use crate::lights::{LampLight, SF_LED_CCT_K, night_source_adaptation};
 use crate::shops::adapted_source;
 
 /// A street's lamp colour under the cinematic look.
@@ -91,7 +91,7 @@ impl LampTint {
     /// Its colour (linear sRGB, unit luminance) to an eye adapted to the
     /// city's 3000 K lamps (as `lights::led_street_lamp_color` and `shops::colour`).
     pub fn colour(self) -> [f64; 3] {
-        adapted_source(self.cct(), SF_LED_CCT_K, degree_of_adaptation(NIGHT_ADAPTING_CD_M2, DARK_SURROUND_F))
+        adapted_source(self.cct(), SF_LED_CCT_K, night_source_adaptation())
     }
 }
 

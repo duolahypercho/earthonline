@@ -1,0 +1,7 @@
+survey-sprays-v1.provenance.json and survey-sprays-v1.png: procedural foliage spray atlas and provenance manifest for the San Francisco street-tree survey models (eo-render, eo-props).
+Built by scripts/vegetation/bake-survey-sprays.py from native/eo-props/data/survey-foliage-v1.json.gz.
+Output sha256: 6306cba9ddbcb99c01d8e5ae3b68f6a6f10b3ee3d2e532719296e2c38a1ad687 (survey-sprays-v1.provenance.json)
+Output sha256: 497259165527a20a3d1970da1a4df170c5719933397548ba028b8c7245341c9e (survey-sprays-v1.png)
+
+Source: Photoreal Trees (GPL-3.0 generator), procedural output for Earth Online.
+Attribution & Licence: San Francisco Public Works, DataSF Street Tree List (PDDL-1.0). See native/eo-props/data/sf-tree-species-v1.NOTICE.txt and native/eo-props/data/survey-foliage-v1.json.NOTICE.txt for botanical inputs and licences.

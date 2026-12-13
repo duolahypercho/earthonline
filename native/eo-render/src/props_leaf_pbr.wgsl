@@ -185,6 +185,10 @@ fn pr_leaf_pbr(in: PrOut, front: bool) -> vec4<f32> {
     albedo = mix(albedo * fp_var, vec3<f32>(fp_alb_l) * vec3<f32>(1.22, 1.06, 0.62), fp_dry * 0.16);
     upper = mix(upper * fp_var, vec3<f32>(dot(upper, vec3<f32>(0.2126, 0.7152, 0.0722))) * vec3<f32>(1.22, 1.06, 0.62), fp_dry * 0.16);
 // sf:end
+// sf:PALACE_GARDEN+
+    albedo = pr_garden_colour(albedo, false);
+    upper = pr_garden_colour(upper, false);
+// sf:end
 // ld:on+
     if (LP_DIAG == 4u) {
         albedo = vec3<f32>(LP_DIAG_GREY);

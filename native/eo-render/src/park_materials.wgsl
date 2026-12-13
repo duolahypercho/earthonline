@@ -1037,6 +1037,42 @@ fn park_bed_stones(p: vec2<f32>, px: f32, spacing: f32, occupancy: f32, seed: f3
     return vec4<f32>(col * dome, mask);
 }
 
+// sf:PALACE_LAGOON+
+// At low eye heights a pixel spans much more water along the sight line
+// than across it. The wave packet's cross-wind frequency is only 0.53 of
+// its forward frequency, so filter along the actual direction of each band.
+fn lagoon_wave_px(dir: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, px: f32) -> f32 {
+    let projected = max(abs(dot(dir, dx)), abs(dot(dir, dy)));
+    return max(px * 0.53, projected);
+}
+// sf:end
+// sf:WATER_PROFILES+
+// The surveyed bank provides an inferred bed, not a water-quality reading.
+// Use a sheltered organic pond to exposed clear lake continuum as a prior.
+// Disturbing shallow sediment increases mineral backscatter locally. Weight
+// the coefficients first so the optical solve runs only once per fragment.
+fn wp_inland_albedo(openness: f32, sediment: f32, depth: f32, ray_length: f32, bottom: vec3f) -> vec3f {
+// sf:WATER_WAVES+
+    // Basin size is a proxy for wind exposure, not proof of clear water.
+    // Keep some dissolved colour and suspended matter even at full fetch.
+    // This is an inferred mix in the absence of local samples.
+    let lake = 0.57 * smoothstep(0.08, 0.85, openness);
+// sf:WATER_PROFILES&!WATER_WAVES+
+    let lake = smoothstep(0.08, 0.85, openness);
+// sf:WATER_PROFILES+
+    let silt = clamp(sediment, 0.0, 1.0);
+    let profile = wp_resolve(
+        mix(mix(WP_POND.a, WP_LAKE.a, lake), WP_SILT.a, silt),
+        mix(mix(WP_POND.b, WP_LAKE.b, lake), WP_SILT.b, silt),
+        mix(mix(WP_POND.bb, WP_LAKE.bb, lake), WP_SILT.bb, silt),
+    );
+    // Diffuse downward light reaches the bed, then its image loses contrast
+    // along the refracted return ray. Convert Rrs to the lighting pass's
+    // Lambertian equivalent before fading in the scattered radiance.
+    let through = wp_bottom_transmission(profile, depth, ray_length);
+    return mix(3.14159265 * profile.rrs, bottom, through);
+}
+// sf:end
 fn park_littoral(s: ptr<function, Surface>, world: vec3<f32>, dx: vec3<f32>, dy: vec3<f32>, bank_fraction: f32) {
     let p = world.xz;
     let wind = skyu.wind.xy;
@@ -1047,11 +1083,66 @@ fn park_littoral(s: ptr<function, Surface>, world: vec3<f32>, dx: vec3<f32>, dy:
     let bank_m = 15.0 * bank_fraction;
     let shelter = mix(0.50, 1.0, smoothstep(0.0, 12.0, bank_m));
     let gust = 0.45 + 0.85 * st_noise(p * 0.085 - along * t * 0.045);
+// sf:PALACE_LAGOON+
+    // The enclosed Palace lagoon has little fetch. Keep the short wind
+    // ripples but suppress long swells that break up the reflected columns.
+    let palace_lagoon = (*s).albedo.b > 0.5;
+    var amplitudes = select(vec4<f32>(0.094, 0.067, 0.040, 0.022),
+                            vec4<f32>(0.031, 0.056, 0.050, 0.036), palace_lagoon);
+    let dir2 = 0.82 * along + 0.57236 * side;
+    let dir3 = 0.67 * along - 0.74236 * side;
+    let dir4 = -0.34 * along + 0.9404 * side;
+    var widths = vec4<f32>(px);
+    if (palace_lagoon) {
+        widths = vec4<f32>(lagoon_wave_px(along, dx.xz, dy.xz, px), lagoon_wave_px(dir2, dx.xz, dy.xz, px),
+                           lagoon_wave_px(dir3, dx.xz, dy.xz, px), lagoon_wave_px(dir4, dx.xz, dy.xz, px));
+    }
+    let swell = park_wave_band(p, along, select(0.96, 1.36, palace_lagoon), t, widths.x, vec2<f32>(2.8, 41.4));
+    var packet = p;
+    var crossed = vec2<f32>(0.0);
+    var cross_width = 0.0;
+    var chop = 1.0;
+    if (palace_lagoon) {
+        // The swell bends the short crests. Resolve centimetre ripples at
+        // the bank and a faint crossing swell in the distant reflection.
+        packet += 0.055 * vec2<f32>(swell.y, -swell.x);
+        let cross_dir = -0.94 * along + 0.34117 * side;
+        let width = lagoon_wave_px(cross_dir, dx.xz, dy.xz, px);
+        if (CINEMATIC_SURFACES) {
+            // Short waves grow in streaks on exposed, wind-facing slopes.
+            // Reuse the moving swell and gust field so sheltered patches
+            // retain long reflections even as the fine crests die away.
+            let exposed = smoothstep(0.32, 0.96, shelter * gust + 0.20 * dot(swell, along));
+            chop = mix(0.34, 1.28, exposed);
+            amplitudes.z *= chop;
+            amplitudes.w *= chop;
+            cross_width = width;
+        }
+        if (width < 0.04) {
+            crossed = (0.031 * chop) * park_wave_band(packet, cross_dir, 0.055, t, width, vec2<f32>(8.7, 26.5));
+        } else if (width > 0.18) {
+            crossed = 0.018 * smoothstep(0.18, 0.60, width)
+                    * park_wave_band(p, cross_dir, 4.1, t, width, vec2<f32>(7.1, 14.5));
+        }
+    }
+    let h = amplitudes.x * swell
+          + amplitudes.y * park_wave_band(packet, dir2, 0.38, t, widths.y, vec2<f32>(12.6, 3.5))
+          + amplitudes.z * park_wave_band(packet, dir3, 0.14, t, widths.z, vec2<f32>(23.9, 5.6))
+          + amplitudes.w * park_wave_band(packet, dir4, 0.085, t, widths.w, vec2<f32>(31.4, 17.2))
+          + crossed;
+// sf:PALACE_LAGOON-
     let h = 0.094 * park_wave_band(p, along, 0.96, t, px, vec2<f32>(2.8, 41.4))
           + 0.067 * park_wave_band(p, 0.82 * along + 0.57236 * side, 0.38, t, px, vec2<f32>(12.6, 3.5))
           + 0.040 * park_wave_band(p, 0.67 * along - 0.74236 * side, 0.14, t, px, vec2<f32>(23.9, 5.6))
           + 0.022 * park_wave_band(p, -0.34 * along + 0.9404 * side, 0.085, t, px, vec2<f32>(31.4, 17.2));
+// sf:end
+// sf:WATER_PROFILES+
+    // The basin attenuates the wind sea, while local wakes remain independent.
+    let openness = clamp((*s).albedo.g, 0.0, 1.0);
+    let strength = shelter * gust * mix(0.36, 1.08, openness) * clamp(0.12 + 0.23 * length(wind), 0.12, 1.6);
+// sf:WATER_PROFILES-
     let strength = shelter * gust * clamp(0.38 + 0.20 * length(wind), 0.38, 1.6);
+// sf:end
 
     // (`--liquid-physics`) Couple live 2D propagating ripples, duck/boat wakes, and rain
     // disturbances from `LiquidGpu` directly into optical littoral lakes so `--park-lake-optics`
@@ -1071,13 +1162,49 @@ fn park_littoral(s: ptr<function, Surface>, world: vec3<f32>, dx: vec3<f32>, dy:
             lq_steep = fm.y;
         }
     }
-    let total_slope = h * strength + lq_slope;
+// sf:WATER_WAVES+
+    let breeze = vec2f(look.sh[0].w, look.sh[1].w);
+    let waves = lake_waves(p, dx.xz, dy.xz, t, breeze, openness, bank_m);
+// sf:WATER_WAVES&!PALACE_LAGOON+
+    let wind_slope = waves;
+// sf:WATER_WAVES&PALACE_LAGOON+
+    let wind_slope = select(waves, h * strength, palace_lagoon);
+// sf:WATER_WAVES-
+    let wind_slope = h * strength;
+// sf:end
+    let v_dir = normalize(frame.cam_pos.xyz - world);
+// sf:WATER_WAVES&WAVE_OPTICS+
+    let total_slope = lake_visible_slope(wind_slope + lq_slope, v_dir);
+// sf:WATER_WAVES&WAVE_OPTICS-
+    let total_slope = wind_slope + lq_slope;
+// sf:end
     (*s).n = normalize(vec3<f32>(-total_slope.x, 1.0, -total_slope.y));
 
-    let v_dir = normalize(frame.cam_pos.xyz - world);
+// sf:WATER_PROFILES&WATER_WAVES&WAVE_OPTICS+
+    // Match the view cosine used by look_light for the reflected share.
+    // A larger transmission floor leaks bed light through grazing rays.
+    let cosine = clamp(dot(v_dir, (*s).n), 1e-4, 1.0);
+// sf:WATER_PROFILES&!WATER_WAVES+
+    let cosine = clamp(dot(v_dir, (*s).n), 0.02, 1.0);
+// sf:WATER_PROFILES&WATER_WAVES&!WAVE_OPTICS+
+    let cosine = clamp(dot(v_dir, (*s).n), 0.02, 1.0);
+// sf:PALACE_LAGOON&!WATER_PROFILES+
+    // Use the same ripple normal as the traced reflection for transmission.
+    let cosine = select(max(0.02, v_dir.y), clamp(dot(v_dir, (*s).n), 0.02, 1.0), palace_lagoon);
+// sf:PALACE_LAGOON|WATER_PROFILES-
     let cosine = max(0.02, v_dir.y);
+// sf:WATER_PROFILES-
     let transmitted_cosine = sqrt(1.0 - (1.0 - cosine * cosine) / (1.333 * 1.333));
+// sf:end
+// sf:WATER_WAVES&!PALACE_LAGOON+
+    let fres_lake = lake_fresnel(cosine);
+// sf:WATER_WAVES&PALACE_LAGOON+
+    let fres_lake = select(lake_fresnel(cosine), lk_lagoon_fresnel(cosine), palace_lagoon);
+// sf:PALACE_LAGOON&!WATER_WAVES+
+    let fres_lake = select(0.0204 + 0.9796 * pow(1.0 - cosine, 5.0), lk_lagoon_fresnel(cosine), palace_lagoon);
+// sf:PALACE_LAGOON|WATER_WAVES-
     let fres_lake = 0.0204 + 0.9796 * pow(1.0 - cosine, 5.0);
+// sf:end
     let trans_view = 1.0 - fres_lake;
 
     // Resolve shore distance seamlessly for both GGP (`SF_PARK_MARGINS`) and citywide inland
@@ -1091,9 +1218,22 @@ fn park_littoral(s: ptr<function, Surface>, world: vec3<f32>, dx: vec3<f32>, dy:
             elev_ok = 1.0 - smoothstep(0.10, 0.72, abs(world.y - margin.z));
         }
     }
+// sf:PALACE_LAGOON+
+    let depth_m = select(min(bank_d * 0.24, 3.8), min(bank_d * 0.25, 1.8), palace_lagoon);
+// sf:PALACE_LAGOON-
     let depth_m = min(bank_d * 0.24, 3.8);
+// sf:end
     // Snell-refracted bed coordinates warped gently by live wind + `LiquidGpu` wave slopes.
+// sf:WATER_PROFILES+
+    let bed_ray = refract(-v_dir, (*s).n, 1.0 / 1.333);
+    // The bank slope alone extrapolates a lake bed into even the smallest
+    // garden pond. Bound the inferred depth by the basin's available fetch.
+    let basin_depth = min(depth_m, mix(0.65, 3.8, smoothstep(0.04, 0.50, openness)));
+    let ray_length = basin_depth / max(0.35, -bed_ray.y);
+    let p_bed = p + bed_ray.xz * ray_length;
+// sf:WATER_PROFILES-
     let p_bed = p - v_dir.xz * (depth_m * 0.52 / max(transmitted_cosine, 0.35)) + total_slope * (depth_m * 0.36);
+// sf:end
 
     // Natural multi-scale freshwater lakebed: domain-warped silt bars, sunken organic detritus,
     // and crisp refracted Franciscan cobbles/pebbles near shallow banks.
@@ -1137,15 +1277,48 @@ fn park_littoral(s: ptr<function, Surface>, world: vec3<f32>, dx: vec3<f32>, dy:
     let c_web = pow(1.0 - min(c_n1, c_n2), 3.4);
     let sun_up = smoothstep(0.05, 0.35, look.key_dir.y);
     let shallow_c = (1.0 - smoothstep(0.35, 4.6, bank_d)) * elev_ok;
+// sf:WATER_WAVES+
+    let wave_caustic = (wind_slope.x + wind_slope.y) * 1.4 + (lq_slope.x + lq_slope.y) * 3.2;
+// sf:WATER_WAVES-
     let wave_caustic = (h.x + h.y) * 2.4 + (lq_slope.x + lq_slope.y) * 3.2;
+// sf:end
     let caustic = clamp(1.0 + wave_caustic * shallow_c + (c_web * 0.64 - 0.08) * shallow_c * sun_up, 0.78, 1.58);
     bottom *= caustic;
 
     // Beer-Lambert littoral clarity at steep-to-mid view angles weighted by Fresnel transmission
     // `(1 - F)` so grazing mirror reflections of overhanging trees and bridges stay deeply saturated.
+// sf:WATER_PROFILES+
+    let stirred = smoothstep(0.02, 0.24, lq_steep);
+// sf:WATER_WAVES+
+    // Wind waves stir fine sediment in the littoral zone. Reuse the
+    // mineral profile and let its scattering determine the return path.
+    let suspension = smoothstep(0.0, 6.0, length(breeze)) * openness;
+// sf:WATER_WAVES&WAVE_OPTICS+
+    // Resuspension is strongest where orbiting water reaches the bed. A
+    // smooth falloff avoids a visible ring at the edge of the shallow mesh.
+    // The inferred mineral fraction stays independent of the viewing angle.
+    let mobilized = suspension * exp(-basin_depth * 0.78);
+    let sediment = shallow_zone * (0.03 * silt_macro + 0.16 * stirred)
+                 + 0.24 * mobilized;
+// sf:WATER_WAVES&!WAVE_OPTICS+
+    let sediment = shallow_zone * (0.03 * silt_macro + 0.16 * stirred)
+                 + 0.105 * suspension * (1.0 - smoothstep(0.5, 3.0, basin_depth));
+// sf:WATER_PROFILES&!WATER_WAVES+
+    let sediment = shallow_zone * (0.03 * silt_macro + 0.16 * stirred);
+// sf:WATER_PROFILES+
+    var lake_alb = wp_inland_albedo(openness, sediment, basin_depth, ray_length, bottom) * trans_view;
+// sf:PALACE_LAGOON&!WATER_PROFILES+
+    // Suspended silt absorbs blue over the longer path across the basin.
+    // Colour only the submerged light, leaving reflected sky and stone neutral.
+    let body = select(vec3<f32>(0.010, 0.030, 0.021), vec3<f32>(0.037, 0.042, 0.023), palace_lagoon);
+    let extinction = select(vec3<f32>(1.42, 0.82, 1.06), vec3<f32>(2.10, 2.22, 3.25), palace_lagoon);
+    let transmission = exp(-depth_m * extinction / transmitted_cosine) * trans_view;
+// sf:PALACE_LAGOON|WATER_PROFILES-
     let body = vec3<f32>(0.010, 0.030, 0.021);
     let transmission = exp(-depth_m * vec3<f32>(1.42, 0.82, 1.06) / transmitted_cosine) * trans_view;
+// sf:WATER_PROFILES-
     var lake_alb = mix(body * (0.65 + 0.35 * trans_view), bottom, transmission);
+// sf:end
     if (lq_lacy > 0.005) {
         let fres_foam = 1.0 - 0.58 * pow(1.0 - cosine, 4.0);
         lake_alb = mix(lake_alb, vec3<f32>(0.25, 0.33, 0.31), lq_lacy * fres_foam * 0.34);
@@ -1153,8 +1326,43 @@ fn park_littoral(s: ptr<function, Surface>, world: vec3<f32>, dx: vec3<f32>, dy:
     (*s).albedo = lake_alb;
 
     // Unresolved slope variance broadens the reflection without flicker.
-    var r_lake = sqrt(0.008 + strength * strength * (0.002 * smoothstep(0.028, 0.077, px)
+// sf:LAKE_REFLECTIONS+
+    // Resolved ripples already bend the ray. Keep the calm GGX floor below
+    // RR_MIRROR so those ripples do not also get a random microfacet ray.
+    let calm_alpha = 0.04 * 0.04;
+// sf:LAKE_REFLECTIONS-
+    let calm_alpha = 0.008;
+// sf:end
+// sf:WATER_WAVES+
+    // The resolved slope is already in the normal. Integrate progressively
+    // smaller bands spatially in rr_lake_lobe, retaining a coherent ray.
+// sf:WATER_WAVES&WAVE_OPTICS+
+    // Roughness encodes unresolved slope, separate from resolved wave
+    // direction. Calm water retains a narrow lobe even at a distance.
+    let stress = clamp(length(breeze) / 5.0, 0.0, 1.0) * mix(0.35, 1.0, openness);
+    var r_lake = sqrt(0.00040 + stress * (0.00045 + 0.00175 * smoothstep(0.018, 0.36, px)));
+// sf:WATER_WAVES&!WAVE_OPTICS+
+    var r_lake = mix(0.026, 0.056, smoothstep(0.018, 0.36, px));
+// sf:WATER_WAVES-
+    var r_lake = sqrt(calm_alpha + strength * strength * (0.002 * smoothstep(0.028, 0.077, px)
                    + 0.005 * smoothstep(0.076, 0.209, px) + 0.009 * smoothstep(0.192, 0.528, px)));
+// sf:end
+// sf:PALACE_LAGOON+
+    if (palace_lagoon) {
+        // The weaker bands leave less unresolved variance.
+        r_lake = sqrt(min(0.0040, calm_alpha) + strength * strength * (0.0016 * smoothstep(0.028, 0.077, widths.z)
+                     + 0.0012 * smoothstep(0.076, 0.209, widths.y) + 0.0006 * smoothstep(0.272, 0.748, widths.x)));
+        if (CINEMATIC_SURFACES) {
+            // Carry the filtered short bands into the reflection lobe.
+            // The slope variance follows the square of the amplitude.
+            let fine = 0.0016 * smoothstep(0.028, 0.077, widths.z);
+            let capillary = 0.00064 * smoothstep(0.017, 0.04675, widths.w)
+                          + 0.00048 * smoothstep(0.011, 0.03025, cross_width);
+            let delta = (fine + capillary) * chop * chop - fine;
+            r_lake = sqrt(max(0.0, r_lake * r_lake + strength * strength * delta));
+        }
+    }
+// sf:end
     r_lake = mix(r_lake, 0.115, meniscus * 0.72);
     if (lq_lacy > 0.005 || lq_steep > 0.01) {
         r_lake = clamp(mix(r_lake, 0.23, lq_lacy * 0.42) + min(lq_steep * 0.045, 0.04), 0.025, 0.42);
@@ -1162,6 +1370,9 @@ fn park_littoral(s: ptr<function, Surface>, world: vec3<f32>, dx: vec3<f32>, dy:
     (*s).rough = r_lake;
     (*s).metal = 0.0;
     (*s).env = ENV_PARK_LAKE;
+// sf:PALACE_LAGOON+
+    if (palace_lagoon) { (*s).env = ENV_PALACE_LAGOON; }
+// sf:end
 }
 
 // Loose grains in a compacted tread. The texture footprint removes relief before

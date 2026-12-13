@@ -106,3 +106,29 @@ fn game_cinematic_all_shaders_validate_with_naga() {
         validate("ao-gtao-only (game_cinematic=true)", &look::ao_shader_source());
     });
 }
+
+#[test]
+fn anamorphic_lens_validates_with_game_cinematic_and_play_look() {
+    let anam = eo_render::cine_post::CAM_BIT_ANAMORPHIC;
+    let base_bits = eo_render::cine_post::CAM_BITS_ALL & !anam;
+    for ana in [false, true] {
+        let f = ShaderFeatures {
+            cinematic: true,
+            cinematic_shaders: true,
+            game_cinematic: true,
+            photo_tonemap: true,
+            bloom_karis: true,
+            rcas: true,
+            dof: true,
+            camera: true,
+            camera_bits: if ana { base_bits | anam } else { base_bits },
+            ..ShaderFeatures::ALL
+        };
+        look::with_shader_features(f, || {
+            let post = eo_render::cine_post::shader_source();
+            assert!(post.contains(&format!("const SF_CAM_ANAMORPHIC: bool = {ana};")));
+            validate(&format!("cine_post (game_cinematic, ana={ana})"), &post);
+            validate(&format!("cine_post::wgsl (ana={ana})"), &eo_render::cine_post::wgsl());
+        });
+    }
+}

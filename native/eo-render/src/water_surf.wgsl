@@ -155,6 +155,22 @@ fn sf_profile(u: f32, lam: f32, bk: SfBreak, swell_k: f32) -> vec4<f32> {
     return vec4<f32>(x, y, foam, face * swell_k);
 }
 
+// The foam left by the previous bore ages until the new face washes it
+// away. Spread that replacement over the face (sf_profile, 0.09 periods).
+// An instantaneous reset at phase zero makes a hard line all the way
+// along the crest, including the gaps where there is no fresh roller.
+fn sf_foam_age(phase: f32, period: f32, swell_k: f32) -> f32 {
+    let elapsed = fract(phase) * period;
+    if (!W_SURF_OPTICS) {
+        return elapsed;
+    }
+    let u = phase - floor(phase + 0.5);
+    let previous = (1.0 + u) * period;
+    let recent = max(u, 0.0) * period;
+    let age = mix(previous, recent, wg_smooth(-0.09, 0.0, u));
+    return mix(elapsed, age, swell_k);
+}
+
 fn sf_model_depth(s: f32) -> f32 {
     return min(max(s, 0.0) * SF_SLOPE + SF_TOE, SF_MAX_DEPTH);
 }
@@ -331,7 +347,7 @@ fn surf_at_bathy(time: f32, signed: f32, along: f32, weight: f32, amp: f32) -> S
     o.foam = max(ww, persist) * w;
     o.whitewater = ww * w;
     o.face = prof.w * w;
-    o.age = fract(phase) * WB_PERIOD_S;
+    o.age = sf_foam_age(phase, WB_PERIOD_S, swell_k);
     o.bored = bored * w;
     return o;
 }
@@ -417,7 +433,7 @@ fn surf_at(time: f32, offshore: f32, along: f32, weight: f32, amp: f32) -> Surf 
     o.foam = max(ww, persist) * w;
     o.whitewater = ww * w;
     o.face = prof.w * w;
-    o.age = fract(phase) * SF_PERIOD;
+    o.age = sf_foam_age(phase, SF_PERIOD, swell_k);
     o.bored = bored * w;
     return o;
 }
@@ -657,7 +673,13 @@ fn sf_aged_patches(old: f32, p: vec2<f32>, shoreward: vec2<f32>, t: f32) -> f32 
         let d1 = textureSampleLevel(w_detail, w_repeat, q / 64.0 + vec2<f32>(0.23, 0.71), 0.0);
         let d2 = textureSampleLevel(w_detail, w_repeat, q / 26.0 + vec2<f32>(0.67, 0.13) - vec2<f32>(t * 0.004, 0.0), 0.0);
         let raft = wg_smooth(0.18, 0.78, d1.x * 0.62 + d2.y * 0.38);
-        return clamp(old * mix(0.22, 1.58, raft), 0.0, 1.0);
+        let density = old * mix(0.22, 1.58, raft);
+        if (W_SURF_OPTICS) {
+            // Overlapping remnants leave some water visible even at the
+            // back of a fresh roller. Their coverage tends to zero with age.
+            return 1.0 - exp(-density);
+        }
+        return clamp(density, 0.0, 1.0);
     }
     if (length(p - wu.cam.xz) > 250.0) {
         return old;
@@ -704,6 +726,17 @@ fn sf_fresh_foam(ww: f32, lace: f32, p: vec2<f32>, shoreward: vec2<f32>, t: f32,
             return ws_b * edge_b * inner;
         }
         return wg_smooth(0.25, 0.7, ww) * (0.82 + 0.18 * lace) * inner;
+    }
+    if (W_SURF_OPTICS) {
+        if (ww <= 0.002) {
+            return 0.0;
+        }
+        // A grazing pixel spans many more bubbles along the view than
+        // across it. Use the same footprint that filtered the lace in w_lace.
+        let footprint = max(length(w_wdx), length(w_wdy));
+        let q = p - W_FOAM_SURF_AX * (t * 1.15);
+        let td = textureSampleLevel(w_detail, w_repeat, q / 18.0 + vec2<f32>(0.41, 0.29), 0.0);
+        return sf_roller_coverage(ww, inner, lace, td.x * 0.65 + td.z * 0.35, footprint);
     }
     let ws = wg_smooth(0.25, 0.7, ww);
     if (ws <= 0.001) {

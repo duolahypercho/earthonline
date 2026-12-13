@@ -244,8 +244,15 @@ fn ct_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
         let u = fract(base + vec2<f32>(fi / f32(rays), fi * 0.6180339887));
         let d = rt_cosine(n, vec2<f32>(min(u.x, 0.999), u.y));
         let t = ct_hit(o, d, tmin, reach, world, n);
+// sf:CONTACT_VISIBILITY+
+        // (`--contact-visibility`) the ray's own visibility: hidden by geometry inside the
+        // near field or open, so the mean is the share of the cosine-weighted sky left
+        // (eo-look contact.rs `ray_hidden`).
+        occ = occ + select(0.0, 1.0, t < reach);
+// sf:CONTACT_VISIBILITY-
         let x = clamp(1.0 - t / reach, 0.0, 1.0);
         occ = occ + x * x;
+// sf:end
         near = min(near, t);
     }
     let vis = clamp(1.0 - occ / f32(rays), 0.0, 1.0);
@@ -406,6 +413,14 @@ fn ct_atrous(@builtin(global_invocation_id) gid: vec3<u32>) {
     } else if (ct.params2.w > 0.5) {
         textureStore(ct_ao_out, hp, vec4<f32>(gt.rgb, v));
     } else {
+// sf:CONTACT_VISIBILITY+
+        // (`--contact-visibility`) one visibility estimated twice, by the screen's gather and
+        // by the traced near field: the lesser is kept, never their product, and the gathered
+        // bounce keeps the share of it that is still open (eo-look contact.rs `fold`).
+        let a = min(gt.a, v);
+        textureStore(ct_ao_out, hp, vec4<f32>(gt.rgb * (a / max(gt.a, 1e-4)), a));
+// sf:CONTACT_VISIBILITY-
         textureStore(ct_ao_out, hp, vec4<f32>(gt.rgb * v, gt.a * v));
+// sf:end
     }
 }

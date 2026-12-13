@@ -13,6 +13,7 @@
 use super::rng::{hash_pos, unit};
 use super::species::{Species, index, table};
 use super::{BASIN, CRACK, GroundPlant, IVY, KERB, Site, cell_of, jitter, on};
+use crate::roadway::Ring;
 use crate::{Model, Prop, PropsWorld, basins, project, station_at};
 use eo_street::plan::Entry;
 use std::collections::HashSet;
@@ -118,12 +119,37 @@ fn crack_grad_at(w: &PropsWorld, x: f64, z: f64, tx: f64, tz: f64) -> [f32; 2] {
     [(slope * tx) as f32, (slope * tz) as f32]
 }
 
+/// Reuse exactly the rings registered by eo_net::game::set_subway, in
+/// game metres. Keep them with the world, like its per-ribbon plant cache.
+pub(crate) fn street_openings() -> Vec<Ring> {
+    if !eo_landmarks::features::subway() {
+        return Vec::new();
+    }
+    eo_street::ground_openings().into_iter().filter(|r| r.len() >= 3).enumerate().map(|(id, r)| Ring::new(r, id as u32)).collect()
+}
+
 struct Out<'a> {
     plants: &'a mut Vec<GroundPlant>,
     taken: HashSet<(u16, i64, i64)>,
+    openings: &'a [Ring],
 }
 
 impl Out<'_> {
+    fn push(&mut self, plant: GroundPlant) {
+        if !self.openings.is_empty() {
+            // Keep leaves growing from beside a well off its steps, too.
+            let sp = &table()[plant.species as usize];
+            let reach = 0.5 * sp.spread_m[1] * plant.scale[0].max(plant.scale[2]) + sp.height_m[1] * plant.scale[1] * plant.lean.abs();
+            if self.openings.iter().any(|r| r.touches(plant.pos[0], plant.pos[2], f64::from(reach))) {
+                // A rejected root must not reserve a cell straddling the lip.
+                let cell = cell_of(sp, plant.pos[0], plant.pos[2]);
+                self.taken.remove(&(plant.species, cell.0, cell.1));
+                return;
+            }
+        }
+        self.plants.push(plant);
+    }
+
     /// Plant `id` at (x, y, z) unless its lattice cell already holds one of its kind.
     #[allow(clippy::too_many_arguments)]
     fn put(&mut self, id: usize, site: Site, x: f64, y: f64, z: f64, grad: [f32; 2], yaw: Option<f32>, scale: f32, stretch: f32) {
@@ -138,7 +164,7 @@ impl Out<'_> {
             return;
         }
         let (seed, jyaw, s, lean, tint) = jitter(sp, x, z);
-        self.plants.push(GroundPlant {
+        self.push(GroundPlant {
             species: id as u16,
             site,
             pos: [x, y, z],
@@ -193,7 +219,7 @@ fn ids(names: &[(&str, f64)]) -> Vec<(usize, f64)> {
 /// The ground plants of ribbon `e` (index `ei`), given the props its walk placed
 /// (`props`: its trees, palms and basins), for the switches that are on.
 pub fn plan_entry(w: &PropsWorld, e: &Entry, props: &[Prop], out: &mut Vec<GroundPlant>) {
-    let mut o = Out { plants: out, taken: HashSet::new() };
+    let mut o = Out { plants: out, taken: HashSet::new(), openings: &w.ground_openings };
     let o = &mut o;
     // the trees that stand in a planted strip (their basins are the strip's).
     let mut strips: Vec<(usize, Strip)> = vec![];
@@ -261,7 +287,7 @@ fn basin(b: &Prop, o: &mut Out) {
         let cell = cell_of(sp, c[0], c[1]);
         if o.taken.insert((bed as u16, cell.0, cell.1)) {
             let (seed, _, _, _, tint) = jitter(sp, c[0], c[1]);
-            o.plants.push(GroundPlant {
+            o.push(GroundPlant {
                 species: bed as u16,
                 site: Site::Basin,
                 pos: [c[0], b.pos[1] - 0.001, c[1]],
@@ -475,7 +501,7 @@ fn kerb_strip(w: &PropsWorld, e: &Entry, tree: &Prop, kind: Strip, basins: &[&Pr
             let c = cell_of(sp, cx, cz);
             if o.taken.insert((bed as u16, c.0, c.1)) {
                 let (seed, _, _, _, tint) = jitter(sp, cx, cz);
-                o.plants.push(GroundPlant {
+                o.push(GroundPlant {
                     species: bed as u16,
                     site: Site::Kerb,
                     pos: [cx, y_pos, cz],
@@ -778,7 +804,13 @@ fn is_verge_soil(w: &PropsWorld, x: f64, z: f64) -> bool {
     if w.street.buildings.contains(x, z) || crate::embarcadero_props::in_ferry_plaza_exclusion(x, z) {
         return false;
     }
-    matches!(w.street.paved_layer_at(x, z), None | Some(eo_street::Layer::Verge) | Some(eo_street::Layer::Ground))
+    match w.street.paved_layer_at(x, z) {
+        // An opening cuts away the walk. Its lip must not seed a new
+        // sidewalk-to-soil transition or a field of verge plants.
+        None => !w.ground_openings.iter().any(|r| r.touches(x, z, 0.)),
+        Some(eo_street::Layer::Verge | eo_street::Layer::Ground) => true,
+        _ => false,
+    }
 }
 
 /// Whether `(x, z)` is clear of every surveyed street/corridor tree or palm trunk (`r_clear` m).
@@ -1084,7 +1116,7 @@ fn ivy(w: &PropsWorld, e: &Entry, o: &mut Out) {
                 let c = cell_of(sp, x, z);
                 if o.taken.insert((id as u16, c.0, c.1)) {
                     let (seed, _, _, _, tint) = jitter(sp, x, z);
-                    o.plants.push(GroundPlant { species: id as u16, site: Site::Ivy, pos: [x, w.ground(x, z) - 0.05, z], yaw, scale: [scale, scale * up, scale], lean: 0.0, tint, grad: [0.0; 2], seed });
+                    o.push(GroundPlant { species: id as u16, site: Site::Ivy, pos: [x, w.ground(x, z) - 0.05, z], yaw, scale: [scale, scale * up, scale], lean: 0.0, tint, grad: [0.0; 2], seed });
                 }
                 s += wid * if full { 0.75 } else { 1.0 } + if full { 0.0 } else { 0.5 + 3.5 * unit(rq.rotate_left(13)) as f64 };
             }
@@ -1095,6 +1127,36 @@ fn ivy(w: &PropsWorld, e: &Entry, o: &mut Out) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn subway_ground_plants_clear_real_wells_and_their_lips_only_when_open() {
+        let species = index("poa").unwrap();
+        let mut plants = Vec::new();
+        let place = |openings: &[Ring], x, z, plants: &mut Vec<GroundPlant>| {
+            let mut out = Out { plants, openings, taken: HashSet::new() };
+            out.put(species, Site::Crack, x, 0., z, [0.; 2], None, 1., 1.);
+            assert_eq!(out.taken.len(), out.plants.len());
+        };
+        let rings = eo_landmarks::subway_deck::all_opening_rings().unwrap();
+        assert!(rings.iter().any(|r| r.len() > 4), "exercise the rounded stairwell as well as the lift");
+        for ring in rings {
+            let n = ring.len() as f64;
+            let x = ring.iter().map(|p| p[0]).sum::<f64>() / n;
+            let z = ring.iter().map(|p| p[1]).sum::<f64>() / n;
+            let cut = [Ring::new(ring, 0)];
+            place(&cut, x, z, &mut plants);
+            assert!(plants.is_empty(), "no root above a stair or lift");
+            place(&[], x, z, &mut plants);
+            assert_eq!(plants.len(), 1, "the same root survives without the cut");
+            plants.clear();
+        }
+        // A diagonal well leaves the corners of its bounding box untouched.
+        let cut = [Ring::new(vec![[0., 4.], [4., 0.], [8., 4.], [4., 8.]], 0)];
+        place(&cut, 2., 1.99, &mut plants);
+        assert!(plants.is_empty(), "the crown would overhang the lip");
+        place(&cut, 0.2, 0.2, &mut plants);
+        assert_eq!(plants.len(), 1, "plant outside the actual opening");
+    }
 
     #[test]
     fn poor_pavement_grows_more_weeds() {

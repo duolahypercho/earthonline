@@ -5,8 +5,8 @@ A test run's output is read by whoever started it, and an agent pays for every l
 reads. The summary is a few lines: the result per test binary, each failing test's name
 with the first lines of its panic, the first compile errors, and where the full log is.
 
-  python3 native/tools/cargo_test_summary.py --log /tmp/t.log -- cargo test --release -p eo-street
-  python3 scripts/test-changed.py --summary          # the same for the changed crates
+  # From native/
+  python3 tools/cargo_test_summary.py --log target/placement.log -- cargo test --release -p eo-assets placement_matches_the_js_registry
 
 Exit status is cargo's. Standard library only.
 """

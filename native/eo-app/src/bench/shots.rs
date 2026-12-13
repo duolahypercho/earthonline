@@ -68,7 +68,9 @@
 //! 9 rounded), `rounded` (default true), `cat_eye` (default true) and
 //! `peaking` (the window's focus marks, for a review of them). `"subject"` stands the player's body there: `at` [x, z] game
 //! metres on the street surface, `facing` (compass degrees; default toward
-//! the camera), `model` (an index into the people models), `walking`. With
+//! the camera), `model` (an index into the people models), `walking`.
+//! `lineup` (1 to 12) centres a row at `at`, with the player first and the
+//! same pedestrian identities in every shot. With
 //! `--no-photo-mode` the lens's field of view is kept and nothing else of it
 //! (no depth of field, grade, finish or roll): the shot as before photo mode.
 
@@ -141,6 +143,43 @@ impl Mode {
 
 /// Pumps at most spent evicting what an earlier shot left resident (each evicts a few packs and models).
 const STALE_PUMPS_MAX: usize = 2000;
+
+/// (`--capture-lock`, default off) Two runs of one build draw one scene: a shot's kit and street
+/// packs stream in from empty arenas and the shot waits until their list has stopped changing,
+/// and the feed builds every warm-up step of the people. Without it a shot starts from what the
+/// shot before left resident: where the view wants more than the kit arena holds, the packs that
+/// fit are the ones that arrived first, and a street tile that arrives while another still owns
+/// its decal slot is drawn without its decals.
+fn capture_lock() -> bool {
+    crate::last_switch("capture-lock").unwrap_or(false)
+}
+
+/// (`--capture-lock`) Settle rounds in a row the pack list must stay the same, and the rounds
+/// allowed. Neither number is measured.
+const LOCK_STABLE_ROUNDS: usize = 8;
+const LOCK_ROUNDS_MAX: usize = 400;
+/// (`--capture-lock`) Pumps at most spent emptying the pack arenas (each evicts a few packs).
+const LOCK_FLUSH_PUMPS_MAX: usize = 4000;
+/// (`--capture-lock`) How far from the shot the streaming is pumped to empty the arenas, m (past every load radius).
+const LOCK_FLUSH_AWAY_M: f32 = 1.0e6;
+/// (`--capture-lock`) The view clock's step over the flush, s: longer than the view hold
+/// (eo-render view_detail, 2.5 s), so no tile is kept for the last shot's view, and than the
+/// tracker's jump limit (0.5 s), so the cut is not read as a turn that widens the cone.
+const LOCK_VIEW_GAP_S: f64 = 10.0;
+/// (`--capture-lock`) The longest wait for the feed to build one warm-up step, s.
+const LOCK_FEED_WAIT_S: f64 = 5.0;
+
+/// (`--capture-lock`) The resident kit packs, the resident street packs, and the packs each defers for space.
+type PackState = (Option<Vec<(u32, u8, u32)>>, Option<Vec<(u32, u32, bool)>>, Option<usize>, Option<usize>);
+
+/// FNV-1a of the bytes as 16 hex digits: a list's fingerprint in the sidecar.
+fn digest(bytes: &[u8]) -> String {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for b in bytes {
+        h = (h ^ u64::from(*b)).wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{h:016x}")
+}
 
 fn arg(name: &str) -> Option<String> {
     let a: Vec<String> = std::env::args().collect();
@@ -276,13 +315,14 @@ pub enum FocusSpec {
 }
 
 /// `"subject"`: the player's body standing in the shot.
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct SubjectSpec {
     pub at: [f64; 2],
     /// Compass degrees the subject faces; None: toward the camera.
     pub facing_deg: Option<f64>,
     pub model: Option<usize>,
     pub walking: bool,
+    pub lineup: usize,
 }
 
 /// `"vehicles": [{"body", "lat", "lon", "heading", "paint"}]`: a body of the
@@ -322,7 +362,7 @@ fn parse_vehicles(name: &str, v: &Value) -> Result<Vec<VehicleSpec>> {
 }
 
 const PHOTO_KEYS: &[&str] = &["focal_mm", "f_number", "focus", "grade", "strength", "filter", "fade", "ev", "vignette", "grain", "letterbox", "frame_offset", "roll", "blades", "rounded", "cat_eye", "peaking"];
-const SUBJECT_KEYS: &[&str] = &["at", "facing", "model", "walking"];
+const SUBJECT_KEYS: &[&str] = &["at", "facing", "model", "walking", "lineup"];
 
 fn parse_photo(name: &str, v: &Value) -> Result<PhotoSpec> {
     let o = v.as_object().ok_or_else(|| anyhow!("shot \"{name}\": \"photo\" is not an object"))?;
@@ -395,8 +435,13 @@ fn parse_subject(name: &str, v: &Value) -> Result<SubjectSpec> {
         Some(Value::Array(a)) if a.len() == 2 && a.iter().all(|x| x.as_f64().is_some_and(f64::is_finite)) => [a[0].as_f64().unwrap(), a[1].as_f64().unwrap()],
         _ => bail!("shot \"{name}\": subject \"at\" is [x, z] game metres"),
     };
+    let lineup = match o.get("lineup") {
+        None => 1,
+        Some(n) => n.as_u64().filter(|n| (1..=12).contains(n)).ok_or_else(|| anyhow!("shot \"{name}\": subject \"lineup\" must be an integer from 1 to 12"))? as usize,
+    };
     Ok(SubjectSpec {
         at,
+        lineup,
         facing_deg: o.get("facing").and_then(Value::as_f64),
         model: o.get("model").and_then(Value::as_u64).map(|m| m as usize),
         walking: o.get("walking").and_then(Value::as_bool).unwrap_or(false),
@@ -687,8 +732,8 @@ pub struct Shot {
     pub notes: Vec<String>,
     /// photo mode's settings for this shot (None: the frame as before photo mode).
     pub photo: Option<eo_render::photo_mode::PhotoParams>,
-    /// A person standing in the shot: feet, body yaw, model index, walking.
-    pub subject: Option<([f64; 3], f64, Option<usize>, bool)>,
+    /// The subject's ground centre, body yaw and input.
+    pub subject: Option<([f64; 3], f64, SubjectSpec)>,
 }
 
 /// The resolved pose's manifest entries: eye, orientation (radians and
@@ -778,7 +823,7 @@ pub fn resolve(spec: &Spec, world: &World, gf: &GeoFrame, args: &Args, aspect: f
     crate::ocean_habitat::dive_lens(world, &mut cam);
     let subject = spec.subject.as_ref().map(|s| {
         let (feet, yaw) = subject_place(world, s, cam.eye.as_dvec3());
-        (feet, yaw, s.model, s.walking)
+        (feet, yaw, *s)
     });
     let photo = match (&spec.photo, crate::photo::enabled()) {
         (Some(p), true) => {
@@ -827,8 +872,8 @@ pub fn resolve(spec: &Spec, world: &World, gf: &GeoFrame, args: &Args, aspect: f
         }
         _ => None,
     };
-    if let Some(s) = subject {
-        info.insert("subject".into(), json!({ "feet": s.0, "yaw_rad": s.1, "model": s.2, "walking": s.3 }));
+    if let Some((feet, yaw, s)) = subject {
+        info.insert("subject".into(), json!({ "feet": feet, "yaw_rad": yaw, "model": s.model, "walking": s.walking }));
     }
     info.insert("resolved".into(), pose_json(gf, world, &cam, look_at));
     if let Some(w) = &spec.what {
@@ -958,8 +1003,20 @@ impl Io<'_> {
         if !self.agents.ready() {
             return json!({ "on": true, "ready": false, "errors": self.agents.errors });
         }
+        let sync = crate::last_switch("sync-capture").unwrap_or(false);
+        if let Some(sim) = &mut self.agents.sim {
+            sim.set_sync_capture(sync);
+        }
+        // (`--capture-lock`) the feed builds every step. It builds only the newest frame posted,
+        // and it starts each walker's stride at the first frame it built of them (eo-agents
+        // motion `walk_step`), so steps it skipped on a busy machine left another gait pose.
+        let lock = capture_lock();
+        let mut feed_late = 0;
         for _ in 0..AGENT_STEPS {
             self.agents.pump(self.ctx, self.renderer, focus, FRAME_S);
+            if lock && !self.feed_step(focus) {
+                feed_late += 1;
+            }
         }
         self.hold_agents(focus);
         let snap = self.agents.snapshot();
@@ -974,16 +1031,75 @@ impl Io<'_> {
             .filter(|a| class(a) == Some(eo_agents::CLASS_PERSON))
             .filter(|a| (a.pos[0] as f64 - focus[0]).hypot(a.pos[2] as f64 - focus[1]) < 90.0)
             .count();
-        json!({
+        let mut out = json!({
             "on": true, "ready": true, "density": self.agents.opts.density,
-            "focus": focus, "steps": AGENT_STEPS, "sim_time_s": self.agents.sim_time,
+            "focus": focus, "steps": AGENT_STEPS, "sim_time_s": self.agents.sim_time, "sync_capture": sync,
             "instances": snap.len(), "vehicles": vehicles, "people": people,
             "people_drawable": self.people_drawable(),
             "people_source": lib.as_ref().map(|l| l.meta.people_source.clone()),
             "people_fallback": lib.as_ref().and_then(|l| l.meta.people_fallback.clone()),
             "people_depth_contact": { "on": eo_render::agents::people_depth_contact(), "people_within_90m_of_focus": depth_reach, "frames_drawn": eo_render::agents::people_depth_frames().0, "frames_unread_depth": eo_render::agents::people_depth_frames().1, "in_pass_quad": eo_render::agents::people_ground_pass() && !eo_render::agents::people_depth_contact() },
             "rebuild_ms": t.elapsed().as_secs_f64() * 1e3,
-        })
+        });
+        if lock {
+            // every instance's place, turn, clip and stride: two runs' people are in one pose or they are not.
+            out["pose_digest"] = json!(digest(bytemuck::cast_slice::<GpuAgent, u8>(&snap)));
+            out["feed_late_steps"] = json!(feed_late);
+        }
+        out
+    }
+
+    /// (`--capture-lock`) Pump with dt 0 until the feed has built the step just posted and its
+    /// build is taken. False when it has not within `LOCK_FEED_WAIT_S`.
+    fn feed_step(&mut self, focus: [f64; 3]) -> bool {
+        let t = Instant::now();
+        while !self.agents.feed_caught_up() {
+            if t.elapsed().as_secs_f64() > LOCK_FEED_WAIT_S {
+                return false;
+            }
+            std::thread::sleep(std::time::Duration::from_micros(200));
+            self.agents.pump(self.ctx, self.renderer, focus, 0.0);
+        }
+        true
+    }
+
+    /// (`--capture-lock`) The resident packs and the deferred counts, as the sidecar lists them.
+    fn pack_state(&self) -> PackState {
+        (
+            self.models.kit.as_ref().map(|k| k.capture_packs()),
+            self.models.street.as_ref().map(|s| s.capture_packs()),
+            self.models.kit.as_ref().map(|k| k.deferred_count()),
+            self.models.street.as_ref().map(|s| s.deferred_count()),
+        )
+    }
+
+    /// (`--capture-lock`) No kit or street pack resident or deferred.
+    fn packs_empty(&self) -> bool {
+        let (kit, street, kit_deferred, street_deferred) = self.pack_state();
+        kit.is_none_or(|k| k.is_empty()) && street.is_none_or(|s| s.is_empty())
+            && kit_deferred.unwrap_or(0) == 0 && street_deferred.unwrap_or(0) == 0
+    }
+
+    /// (`--capture-lock`) No kit or street pack asked for, cooking or uploading.
+    fn packs_idle(&self) -> bool {
+        self.models.kit.as_ref().is_none_or(|k| k.settled()) && self.models.street.as_ref().is_none_or(|s| s.settled())
+    }
+
+    /// (`--capture-lock`) Empty the pack arenas and forget the last shot's view: pump the
+    /// streaming from far outside every load radius until no pack is resident, then step the
+    /// view clock past the view hold and show the tracker this shot's camera. The pumps spent,
+    /// and whether the arenas emptied.
+    fn flush_packs(&mut self, cam: &Camera) -> Result<(usize, bool)> {
+        let away = cam.eye + Vec3::new(0.0, 0.0, LOCK_FLUSH_AWAY_M);
+        self.models.set_camera(away);
+        let mut pumps = 0;
+        while !(self.packs_empty() && self.packs_idle()) && pumps < LOCK_FLUSH_PUMPS_MAX {
+            let _ = self.models.pump(self.ctx, self.renderer, self.world, away)?;
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            pumps += 1;
+        }
+        self.renderer.observe_view(cam, Some(super::view_bench::advance(LOCK_VIEW_GAP_S)));
+        Ok((pumps, self.packs_empty()))
     }
 
     /// Pump with dt 0 until the instance list stops changing (the feed caught up).
@@ -1014,6 +1130,13 @@ impl Io<'_> {
     /// Stream until the view is resident (the upload queue empty, every
     /// tile the view wants in), the parked cars in, and again.
     pub fn settle(&mut self, cam: &Camera, timeout_s: f64) -> Result<Value> {
+        if let Some(kit) = &mut self.models.kit {
+            kit.capture_order = crate::last_switch("sync-capture").unwrap_or(false);
+        }
+        // (`--capture-lock`) this camera's packs stream into empty arenas, in the workers' own
+        // order (in view first, then nearest), whatever the shot before left.
+        let decal_busy = self.models.street.as_ref().map(|s| s.stats.decal_slot_busy);
+        let flush = if capture_lock() { Some(self.flush_packs(cam)?) } else { None };
         let mut a = settle_p(self.ctx, self.renderer, self.world, self.models, Some(&mut *self.props), cam, timeout_s)?;
         // what an earlier shot's camera left resident (kit packs and models
         // no longer wanted here, evicted a few a pump) goes before the frame
@@ -1026,12 +1149,50 @@ impl Io<'_> {
         }
         crate::props::sync_parked(self.ctx, self.renderer, self.props, self.agents, cam);
         let b = settle_p(self.ctx, self.renderer, self.world, self.models, Some(&mut *self.props), cam, timeout_s)?;
+        // (`--capture-lock`) "settled" counts a pack deferred for space as done, and an eviction
+        // can free room that a deferred pack is then asked into: the list must have stopped moving.
+        let mut held = None;
+        if let Some((flush_pumps, flushed)) = flush {
+            let mut state = self.pack_state();
+            let (mut same, mut rounds, mut changes) = (0, 0, 0);
+            while same < LOCK_STABLE_ROUNDS && rounds < LOCK_ROUNDS_MAX {
+                a += settle_p(self.ctx, self.renderer, self.world, self.models, Some(&mut *self.props), cam, timeout_s)?;
+                let now = self.pack_state();
+                if now == state {
+                    same += 1;
+                } else {
+                    same = 0;
+                    changes += 1;
+                    state = now;
+                }
+                rounds += 1;
+            }
+            let decal_busy_now = self.models.street.as_ref().map(|s| s.stats.decal_slot_busy);
+            held = Some(json!({
+                "locked": flushed && same >= LOCK_STABLE_ROUNDS,
+                "flushed": flushed, "flush_pumps": flush_pumps, "view_gap_s": LOCK_VIEW_GAP_S,
+                "stable_rounds": same, "stable_rounds_needed": LOCK_STABLE_ROUNDS, "rounds": rounds, "changes": changes,
+                // street tiles that arrived while another tile owned their decal slot (drawn without decals; `street_packs` names them).
+                "decal_slot_busy": decal_busy_now.zip(decal_busy).map(|(now, before)| now - before),
+                "pack_digest": digest(format!("{state:?}").as_bytes()),
+            }));
+        }
         let settled = self.models.settled() && self.props.settled();
-        Ok(json!({
+        let mut out = json!({
             "ms": a + b, "timeout_s": timeout_s, "settled": settled, "stale_pumps": pumps, "stale_left": self.models.stale(),
             "unsettled": (!settled).then(|| self.models.unsettled()),
             "uploads_pending": self.models.uploads.pending(),
-        }))
+            "kit_workers": self.args.kit_threads,
+            "kit_packs": self.models.kit.as_ref().map(|k| k.capture_packs()),
+            "street_packs": self.models.street.as_ref().map(|s| s.capture_packs()),
+            "kit_deferred": self.models.kit.as_ref().map(|k| k.deferred_count()),
+            "street_deferred": self.models.street.as_ref().map(|s| s.deferred_count()),
+            "decal_slot_busy_total": self.models.street.as_ref().map(|s| s.stats.decal_slot_busy),
+        });
+        if let Some(lock) = held {
+            out["lock"] = lock;
+        }
+        Ok(out)
     }
 
     /// Draw until the temporal resolve has converged under the static camera, then write the PNG.
@@ -1050,6 +1211,15 @@ impl Io<'_> {
         // (`eo_render::one_camera::SETTLED_EV`), within `ONE_CAMERA_MAX_FRAMES`.
         let one_camera = eo_render::one_camera::enabled();
         let mut meter_gap: Option<f64> = None;
+        // (`EO_SHOT_FRAMES=<n>`) the two sides of a matched pair must draw the same number of
+        // frames: the frame-seeded grain and the history follow the count, and a switch that
+        // changes what is left every frame can end the rule a step earlier on one side. With it
+        // set the loop draws exactly n frames (rounded to the step, within the limits) and the
+        // rule only reports whether the last comparison held.
+        let fixed = std::env::var("EO_SHOT_FRAMES").ok().and_then(|v| v.parse::<usize>().ok())
+            .map(|n| n.clamp(TAA_MIN_FRAMES + 3 * TAA_STEP, TAA_MAX_FRAMES) / TAA_STEP * TAA_STEP);
+        let smoke = (self.args.shader_lab && self.args.lab_smoke).then(||
+            eo_render::lab_smoke::Smoke::new(&self.ctx.device, self.color.format(), &self.targets.depth, self.args.msaa));
         let img = loop {
             for _ in 0..TAA_STEP {
                 draw(self.ctx, self.renderer, self.attach, self.resolve, &self.targets.depth, cam);
@@ -1058,19 +1228,25 @@ impl Io<'_> {
             if frames < TAA_MIN_FRAMES {
                 continue;
             }
+            if let Some(smoke) = &smoke {
+                let mut enc = self.ctx.device.create_command_encoder(&Default::default());
+                smoke.encode(self.ctx, &mut enc, self.resolve.unwrap_or(self.attach), cam,
+                    &self.renderer.look.frame(), crate::shader_lab::center(), 0., 1.2, None);
+                self.ctx.queue.submit([enc.finish()]);
+            }
             let img = read_color(self.ctx, self.color)?;
             if let Some(p) = &prev {
                 last = difference(p, &img);
                 trace.push((frames, last.0, last.1));
+                converged = None;
                 let mut pix = None;
                 if last.0 <= TAA_RMS {
                     pix = Some("under the RMS");
-                }
-                if let [.., a, b, c] = trace.as_slice() {
+                } else if let [.., a, b, c] = trace.as_slice() {
                     let spread = |x: [f64; 3]| (x.iter().fold(f64::MIN, |m, v| m.max(*v)) - x.iter().fold(f64::MAX, |m, v| m.min(*v)), (x[0] + x[1] + x[2]) / 3.0);
                     let (rs, rm) = spread([a.1, b.1, c.1]);
                     let (ss, sm) = spread([a.2, b.2, c.2]);
-                    if pix.is_none() && rs <= TAA_STATIONARY * rm && ss <= 0.5 * sm.max(1e-5) {
+                    if rs <= TAA_STATIONARY * rm && ss <= 0.5 * sm.max(1e-5) {
                         pix = Some("stationary: what is left changes every frame");
                     }
                 }
@@ -1080,10 +1256,12 @@ impl Io<'_> {
                 };
                 if let Some(by) = pix.filter(|_| meter_ok) {
                     converged = Some(by);
-                    break img;
+                    if fixed.is_none() {
+                        break img;
+                    }
                 }
             }
-            if frames >= if one_camera { ONE_CAMERA_MAX_FRAMES } else { TAA_MAX_FRAMES } {
+            if frames >= fixed.unwrap_or(if one_camera { ONE_CAMERA_MAX_FRAMES } else { TAA_MAX_FRAMES }) {
                 break img;
             }
             prev = Some(img);
@@ -1095,7 +1273,7 @@ impl Io<'_> {
         Ok(json!({
             "scene_light": scene_light,
             "meter_gap_ev": meter_gap,
-            "frames": frames, "converged": converged.is_some(), "by": converged, "rms_8bit": last.0, "share_over_8_levels": last.1,
+            "frames": frames, "fixed_frames": fixed, "converged": converged.is_some(), "by": converged, "rms_8bit": last.0, "share_over_8_levels": last.1,
             "trace_frame_rms_share": trace.iter().map(|t| json!([t.0, (t.1 * 1e3).round() / 1e3, (t.2 * 1e6).round() / 1e6])).collect::<Vec<_>>(),
             "rule": format!("two frames {TAA_STEP} apart (one jitter cycle) under {TAA_RMS} RMS (8-bit), or the last three such differences within {} % of their mean RMS and half of their mean share of channels more than 8 levels apart; at least {TAA_MIN_FRAMES} and at most {TAA_MAX_FRAMES} frames, the camera still", TAA_STATIONARY * 100.0),
         }))
@@ -1148,10 +1326,24 @@ pub fn inside_building(world: &World, eye: Vec3) -> Option<Value> {
     None
 }
 
+/// SHA-256 of the file at this process's executable path, read once per process (the binary is
+/// some 110 MB) at the first manifest; None where it cannot be read. It is the file at that
+/// path then: a rebuild over the path while this process runs is what it names, so pairs are
+/// taken from a pinned copy.
+fn exe_sha256() -> Option<&'static str> {
+    static HASH: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    HASH.get_or_init(|| {
+        let bytes = std::fs::read(std::env::current_exe().ok()?).ok()?;
+        Some(eo_assets::glb::sha256_hex(&bytes))
+    })
+    .as_deref()
+}
+
 /// The build, read once: the commit it was built from, the checkout's state now, and every
 /// data table read at run time with its digest and the copy it came from (eo-data `tables`:
 /// "checkout", or "built-in" with `--no-live-data` or outside the build folder;
 /// `builtin_sha256` only where the checkout's file differs from the binary's copy).
+/// `exe_sha256` tells two builds of one changed checkout apart, which `commit` cannot.
 pub fn build_json(repo: &Path) -> Value {
     let git = |a: &[&str]| -> Option<String> {
         let o = std::process::Command::new("git").arg("-C").arg(repo).args(a).output().ok()?;
@@ -1159,6 +1351,7 @@ pub fn build_json(repo: &Path) -> Value {
     };
     json!({
         "commit": env!("EO_BUILD_COMMIT"),
+        "exe_sha256": exe_sha256(),
         "profile": if cfg!(debug_assertions) { "debug" } else { "release" },
         "checkout_commit": git(&["rev-parse", "HEAD"]),
         "checkout_changed_tracked_files": git(&["status", "--porcelain", "--untracked-files=no"]).map(|s| s.lines().filter(|l| !l.trim().is_empty()).count()),
@@ -1176,7 +1369,7 @@ pub fn switches_json(args: &Args) -> Value {
         "height_scale": gs::height_scale(), "height_scale_source": gs::height_source(),
         "low_camera": gs::low_camera(), "people_scale": gs::people(), "vehicle_scale": gs::vehicles(),
         "models": args.models, "kit": args.kit, "streets": args.streets, "terrain_lod": args.terrain_lod,
-        "props": args.props, "agents": args.agents, "agent_density": args.agent_density, "rocketbox": args.rocketbox,
+        "props": args.props, "agents": args.agents, "water_life": args.water_life, "agent_density": args.agent_density, "rocketbox": args.rocketbox,
         "landmarks": args.landmarks, "landmarks2": args.landmarks2, "msaa": args.msaa, "far_m": args.far,
         "play_look": args.play_globals.is_some(),
         "look_digest": look_digest(args),
@@ -1225,6 +1418,7 @@ pub fn common_json(io: &Io, mode: &str) -> Map<String, Value> {
     let mut m = Map::new();
     m.insert("mode".into(), json!(mode));
     m.insert("build".into(), build_json(&io.world.paths.repo_root));
+    m.insert("look_debug".into(), json!(std::env::var("EO_LOOK_DEBUG").or_else(|_| std::env::var("EO_AO_DEBUG")).ok()));
     m.insert("command_line".into(), json!(std::env::args().collect::<Vec<_>>()));
     m.insert("width".into(), json!(io.color.width()));
     m.insert("height".into(), json!(io.color.height()));
@@ -1233,7 +1427,69 @@ pub fn common_json(io: &Io, mode: &str) -> Map<String, Value> {
     m.insert("camera_colour".into(), eo_render::camera_colour::record());
     // (`--camera-curve`) whether the display tone curve drew this run, and its values.
     m.insert("camera_curve".into(), eo_render::camera_curve::record());
+    m.insert("optics".into(), super::optics_json(&io.args.look, io.renderer.rt_reflect().is_some(), None));
+    if mode != "shots" {
+        capture_stats(io, &mut m);
+    }
     m
+}
+
+// The batch header is written before the first camera settles. Only read draw
+// counters after the captured frame has finished and its feedback has arrived.
+fn capture_stats(io: &Io, m: &mut Map<String, Value>) {
+    if let Some(c) = &io.renderer.cluster_draw {
+        c.capture_feedback(io.ctx);
+    }
+    if let Some(c) = crate::cluster_scene::stats(io.renderer) {
+        m.insert("cluster_geometry".into(), c);
+    }
+    if let Some(c) = io.renderer.radiance_cache() {
+        m.insert("radiance_cache".into(), c.stats().json(c.target_bytes()));
+    }
+    if let Some(p) = io.renderer.rt_path_trace() {
+        m.insert("rt_path_trace".into(), p.stats().json());
+    }
+}
+
+/// Each traced pass's frame counters now: the frames it encoded, the frames it traced and, for
+/// the reflections, the frames their glass pass traced (in order the reflections, the diffuse
+/// light, the sun shadows, the path tracer; zeros for a pass the renderer did not make).
+fn rt_frame_counts(r: &Renderer) -> [[u64; 3]; 4] {
+    [
+        r.rt_reflect().map_or([0; 3], |p| {
+            let s = p.stats();
+            [s.frames, s.traced_frames, s.glass_frames]
+        }),
+        r.rt_gi().map_or([0; 3], |p| {
+            let s = p.stats();
+            [s.frames, s.traced_frames, 0]
+        }),
+        r.rt_shadow().map_or([0; 3], |p| {
+            let s = p.stats();
+            [s.frames, s.traced_frames, 0]
+        }),
+        r.rt_path_trace().map_or([0; 3], |p| {
+            let s = p.stats();
+            [s.frames, s.traced_frames, 0]
+        }),
+    ]
+}
+
+/// The traced passes in a shot's sidecar: the run's totals as the bench reports them
+/// (`quality::rt_json`) and, under `shot`, what each pass did in this shot's own frames (since
+/// `before`, read just before them). `optics.rt_reflect.live` only says the pass was made: one
+/// that idles (a multisampled depth, a traced scene not yet live) encodes its frames and
+/// traces none of them.
+fn rt_shot_json(io: &Io, before: [[u64; 3]; 4]) -> Value {
+    let now = rt_frame_counts(io.renderer);
+    let pass = |i: usize| json!({ "frames": now[i][0].saturating_sub(before[i][0]), "traced_frames": now[i][1].saturating_sub(before[i][1]) });
+    let mut reflect = pass(0);
+    reflect["glass_frames"] = json!(now[0][2].saturating_sub(before[0][2]));
+    // the glass pass offers its target only while the last frame traced it (rt_reflect.rs `glass_view`)
+    reflect["glass_traced_last_frame"] = json!(io.renderer.rt_reflect().is_some_and(|p| p.glass_view().is_some()));
+    let mut v = crate::quality::rt_json(io.args, io.renderer);
+    v["shot"] = json!({ "reflect": reflect, "gi": pass(1), "shadows": pass(2), "path_trace": pass(3) });
+    v
 }
 
 fn weather_name(w: WeatherMode) -> String {
@@ -1506,6 +1762,7 @@ pub fn shoot(io: &mut Io, common: &Map<String, Value>, shot: &Shot, dir: &Path, 
     io.renderer.look.sky.snap_adaptation();
     let agents = io.place_agents(shot.focus);
     let custom_sim_time = shot.info.get("input").and_then(|i| i.get("agent_sim_time_s")).and_then(Value::as_f64);
+    io.agents.rail_view_time = custom_sim_time;
     if let Some(t_s) = custom_sim_time {
         io.agents.sim_time = t_s;
         io.agents.pump(io.ctx, io.renderer, shot.focus, 0.0);
@@ -1596,6 +1853,7 @@ pub fn shoot(io: &mut Io, common: &Map<String, Value>, shot: &Shot, dir: &Path, 
     }
     let png = dir.join(format!("{}.png", shot.name));
     io.renderer.photo_mode.set(shot.photo); // photo mode's pipeline (None: as before)
+    let rt_before = rt_frame_counts(io.renderer); // the traced passes' counters before the shot's own frames
     let taa = io.converge_and_write(&cam, &png);
     io.renderer.photo_mode.set(None);
     let taa = taa?;
@@ -1620,6 +1878,64 @@ pub fn shoot(io: &mut Io, common: &Map<String, Value>, shot: &Shot, dir: &Path, 
     }
     io.agents.extras.clear();
     let mut m = common.clone();
+    capture_stats(io, &mut m);
+    m.insert("rt".into(), rt_shot_json(io, rt_before)); // whether the traced passes ran in this shot's frames
+    if let Some(samples) = io.renderer.light_samples.get() {
+        m.insert("light_samples".into(), samples.read(io.ctx)?);
+        m.insert("lighting_state".into(), io.renderer.look.sky.lighting_state());
+        m.insert("light_sources".into(), super::light_sources(&io.renderer.look));
+        // A gathered light can be off camera, out of range, or in shadow.
+        // Keep the lists separate from per-pixel energy. Read them only for still probes.
+        let sky = &io.renderer.look.sky;
+        let (lights, clusters) = sky.lights_readback(io.ctx)?;
+        let mut gathered = std::collections::BTreeMap::<u32, usize>::new();
+        let mut clustered = std::collections::BTreeMap::<u32, usize>::new();
+        let mut inactive = 0;
+        let mut shadow_slots = 0;
+        let mut mapped_road_lights = 0;
+        let mut linked = vec![false; lights.len()];
+        for &index in clusters.iter().flatten() {
+            anyhow::ensure!((index as usize) < linked.len(), "cluster refers to absent light {index}");
+            linked[index as usize] = true;
+        }
+        for (light, linked) in lights.iter().zip(linked) {
+            *gathered.entry(light.kind).or_default() += 1;
+            if linked {
+                *clustered.entry(light.kind).or_default() += 1;
+            }
+            if light.kind == eo_render::garage_lights::DECK_KIND {
+                continue; // Encodes a volume, not a lamp.
+            }
+            if !(light.intensity > 0.0 && light.range > 0.0 && light.color.iter().any(|&x| x > 0.0)) {
+                inactive += 1;
+            }
+            if linked && matches!(light.kind, 0 | 3) && light.pad.rem_euclid(1.0) == 0.25 {
+                mapped_road_lights += 1;
+            }
+            if linked && light.pad >= 1.0 {
+                shadow_slots += 1;
+            }
+        }
+        m.insert("light_lists".into(), json!({
+            "enabled": sky.options().lights,
+            "shop_inputs": sky.shop_light_count(),
+            "gathered_by_kind": gathered,
+            "clustered_by_kind": clustered,
+            "inactive_gathered_sources": inactive,
+            "clustered_with_shadow_slot": shadow_slots,
+            "clustered_road_pool_candidates": mapped_road_lights,
+            "nonempty_clusters": clusters.iter().filter(|c| !c.is_empty()).count(),
+            "full_clusters": clusters.iter().filter(|c| c.len() == eo_render::sky::CLUSTER_CAP as usize).count(),
+            "max_cluster_len": clusters.iter().map(Vec::len).max().unwrap_or(0),
+        }));
+    }
+    if let Some(photo) = shot.photo {
+        let dof = photo.dof.is_some() && io.renderer.photo_mode.options.dof;
+        m.insert("optics".into(), super::optics_json(&io.args.look, io.renderer.rt_reflect().is_some(), Some(dof)));
+    }
+    if let Some(life) = &io.agents.water_life {
+        m.insert("water_visitors".into(), json!(life.visitors()));
+    }
     m.insert("name".into(), json!(shot.name));
     m.insert("file".into(), json!(png.file_name().map(|f| f.to_string_lossy().to_string())));
     for (k, v) in &shot.info {
@@ -1718,6 +2034,57 @@ fn place_vehicles(io: &mut Io, gf: &GeoFrame, spec: &Spec, shot: &mut Shot) {
     }
 }
 
+/// Place the row across the direction the subjects face. Each pair of feet
+/// samples its own ground height so a sloping street doesn't lift anyone.
+fn stage_subject(io: &mut Io, spec_name: &str, shot: &mut Shot) {
+    let Some((centre, yaw, s)) = shot.subject else { return };
+    // (`--player-stance`) each shot's subject draws its stance by the shot's name.
+    if eo_agents::motion::player_stance() {
+        eo_agents::motion::set_player_stance_n(stance_n(spec_name));
+    }
+    let (speed, phase) = if s.walking { (eo_player::tuning::speed::WALK_MPS, 0.3) } else { (0.0, 0.0) };
+    let spacing = 0.85 * eo_data::groundscale::people();
+    for i in 0..s.lineup {
+        let offset = (i as f64 - (s.lineup - 1) as f64 * 0.5) * spacing;
+        let feet = if offset == 0.0 {
+            centre
+        } else {
+            let x = centre[0] + yaw.cos() * offset;
+            let z = centre[2] - yaw.sin() * offset;
+            [x, shot_ground_y(io.world, x, z), z]
+        };
+        io.agents.hide_near.push((feet.map(|v| v as f32), 0.9));
+        let Some(lib) = io.agents.lib.as_deref() else { break };
+        let Some(mut a) = eo_agents::feed::player_body(lib, feet, yaw, speed, phase, 0.0) else { break };
+        let models = &lib.meta.people_models;
+        let pool = if i == 0 {
+            s.model
+        } else {
+            a.flags &= !eo_agents::AGENT_PLAYER;
+            Some(if let Some(g) = lib.generator {
+                a.color = g.walker(0, i as u32);
+                g.model(a.color, models.len())
+            } else {
+                i % models.len()
+            })
+        };
+        if let Some(&model) = pool.and_then(|k| models.get(k)) {
+            a.model = model;
+            a.scale = lib.meta.model_scale(model) as f32;
+        }
+        if i == 0 {
+            shot.info.insert("subject_stance".into(), stance_json(Some(lib), &a));
+        }
+        shot.extras.push(a);
+    }
+    if shot.extras.is_empty() {
+        shot.notes.push("no subject: the optional people assets are absent".into());
+    } else if s.lineup > 1 {
+        let row: Vec<_> = shot.extras.iter().map(|a| json!({ "feet": a.pos, "model": a.model, "color": a.color })).collect();
+        shot.info.insert("lineup".into(), Value::Array(row));
+    }
+}
+
 pub fn run(io: &mut Io, mode: Mode, dir: &Path) -> Result<()> {
     std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
     // A still must not depend on how long anything ran: the water's clock is fixed, its FFT runs every frame.
@@ -1736,31 +2103,7 @@ pub fn run(io: &mut Io, mode: Mode, dir: &Path) -> Result<()> {
             for spec in specs.iter().filter(|s| wanted(&s.name)) {
                 let mut shot = resolve(spec, io.world, &gf, io.args, aspect, far);
                 shot.info.insert("shots_file".into(), json!(path.display().to_string()));
-                // the subject: the player's body (a chosen person model), the street's people kept clear of it.
-                if let Some((feet, yaw, model, walking)) = shot.subject {
-                    let lib = io.agents.lib.clone();
-                    // (`--player-stance`) each shot's subject draws its stance by the shot's name.
-                    if eo_agents::motion::player_stance() {
-                        eo_agents::motion::set_player_stance_n(stance_n(&spec.name));
-                    }
-                    let body = lib.as_deref().and_then(|l| {
-                        let (speed, phase) = if walking { (eo_player::tuning::speed::WALK_MPS, 0.3) } else { (0.0, 0.0) };
-                        let mut a = eo_agents::feed::player_body(l, feet, yaw, speed, phase, 0.0)?;
-                        if let Some(m) = model.and_then(|k| l.meta.people_models.get(k)) {
-                            a.model = *m;
-                            a.scale = l.meta.model_scale(a.model) as f32;
-                        }
-                        Some(a)
-                    });
-                    if let Some(a) = &body {
-                        shot.info.insert("subject_stance".into(), stance_json(lib.as_deref(), a));
-                    }
-                    match body {
-                        Some(a) => shot.extras = vec![a],
-                        None => shot.notes.push("no subject: the optional people assets are absent".into()),
-                    }
-                    io.agents.hide_near = vec![([feet[0] as f32, feet[1] as f32, feet[2] as f32], 0.9)];
-                }
+                stage_subject(io, &spec.name, &mut shot);
                 if let Some((feet, heading)) = spec.person {
                     // The player's body (the first pool person), standing; the simulated people near it hidden.
                     let h = heading.to_radians();
@@ -1806,6 +2149,32 @@ mod tests {
     use eo_data::groundscale;
     use eo_data::roof_colours::PlanFrame;
     use eo_landmarks::data::LandmarksJs;
+
+    /// (`--capture-lock`) Off unless asked for: the test binary's arguments carry no such switch.
+    #[test]
+    fn capture_lock_is_off_unless_asked_for() {
+        assert!(!capture_lock());
+    }
+
+    /// (`--capture-lock`) The sidecar's fingerprints are FNV-1a 64 (the algorithm's published test vectors).
+    #[test]
+    fn capture_lock_digest_is_fnv1a_64() {
+        assert_eq!(digest(b""), "cbf29ce484222325");
+        assert_eq!(digest(b"a"), "af63dc4c8601ec8c");
+        assert_eq!(digest(b"foobar"), "85944171f73967e8");
+    }
+
+    /// (`--capture-lock`) A street tile that lost its decal slot (B37 02-stockton-approach,
+    /// tile 5323) is another pack state, and another fingerprint.
+    #[test]
+    fn capture_lock_pack_states_that_differ_have_different_digests() {
+        let a: PackState = (Some(vec![(4949, 0, 54)]), Some(vec![(5323, 3, true)]), Some(22), Some(0));
+        let mut b = a.clone();
+        assert_eq!(digest(format!("{a:?}").as_bytes()), digest(format!("{b:?}").as_bytes()));
+        b.1 = Some(vec![(5323, 3, false)]);
+        assert!(a != b);
+        assert_ne!(digest(format!("{a:?}").as_bytes()), digest(format!("{b:?}").as_bytes()));
+    }
 
     fn frame() -> GeoFrame {
         let f = eo_data::Frame::sf(); // the city's projection (eo-data's geo test checks it against sf-city.json)
@@ -1870,6 +2239,19 @@ mod tests {
         assert!(s[1].vehicles.is_empty(), "no vehicles unless given");
         for bad in [r#"[{"name": "a", "eye": [0, 2, 0], "yaw": 0, "pitch": 0, "vehicles": {"body": "x"}}]"#, r#"[{"name": "a", "eye": [0, 2, 0], "yaw": 0, "pitch": 0, "vehicles": [{"body": "x", "lat": 1}]}]"#, r#"[{"name": "a", "eye": [0, 2, 0], "yaw": 0, "pitch": 0, "vehicles": [{"body": "x", "lat": 1, "lon": 2, "colour": "red"}]}]"#] {
             assert!(parse_specs(&serde_json::from_str(bad).unwrap()).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn subject_lineup_counts_the_player_and_rejects_invalid_sizes() {
+        let solo = parse_subject("one", &json!({"at": [2, 3]})).unwrap();
+        assert_eq!(solo.lineup, 1);
+        for count in [1, 6, 12] {
+            let row = parse_subject("row", &json!({"at": [2, 3], "lineup": count, "model": 4, "walking": true})).unwrap();
+            assert_eq!((row.lineup, row.model, row.walking), (count, Some(4), true));
+        }
+        for bad in [json!(0), json!(13), json!(-1), json!(2.5), json!("6"), Value::Null] {
+            assert!(parse_subject("row", &json!({"at": [2, 3], "lineup": bad})).is_err());
         }
     }
 

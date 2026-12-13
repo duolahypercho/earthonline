@@ -132,7 +132,7 @@ fn cine_fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         let b = max(textureSampleLevel(bloom_tex, ph_lin, uv, 0.0).rgb, vec3<f32>(0.0));
         let part = cine.bloom.x * cn_bright(c);
         if (SF_CINEMATIC_SHADERS) {
-// sf:PHOTOREAL+
+// sf:PHOTOREAL|OPTICS_PBR_ALL+
             let r_uv = vec2<f32>(dims.y / max(dims.x, 1.0), 1.0) * (2.0 / 1080.0);
             let b_wide = 0.25 * (
                 max(textureSampleLevel(bloom_tex, ph_lin, uv + vec2<f32>(r_uv.x, r_uv.y), 0.0).rgb, vec3<f32>(0.0)) +
@@ -148,7 +148,7 @@ fn cine_fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
             let dark_edge = 1.0 - smoothstep(0.18, 0.95, dot(c, lw) * e);
             let hal = vec3<f32>(1.0, 0.28, 0.06) * (min(ex_hal_y * 0.14 * hal_gate * dark_edge, 0.12) / e);
             c = max(c - skyu.bloom.w * part, vec3<f32>(0.0)) + skyu.bloom.w * (b + hal);
-// sf:PHOTOREAL-
+// sf:PHOTOREAL|OPTICS_PBR_ALL-
             let excess = max(b - part, vec3<f32>(0.0));
             let r_uv = vec2<f32>(dims.y / max(dims.x, 1.0), 1.0) * (2.8 / 1080.0);
             let b_wide = 0.25 * (

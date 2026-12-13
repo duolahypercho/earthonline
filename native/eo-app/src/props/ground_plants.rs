@@ -43,9 +43,17 @@ pub fn instance(p: &gp::GroundPlant, day: f64) -> GpuPropInstance {
 }
 
 /// The ground plants of the fine cell [x0, x1) x [z0, z1) on day `day`.
-pub fn cell_instances(world: &PropsWorld, x0: f64, z0: f64, x1: f64, z1: f64, day: f64, out: &mut Vec<GpuPropInstance>, counts: &mut HashMap<&'static str, usize>) {
+pub fn cell_instances(world: &PropsWorld, palace_width: Option<f64>, x0: f64, z0: f64, x1: f64, z1: f64, day: f64, out: &mut Vec<GpuPropInstance>, counts: &mut HashMap<&'static str, usize>) {
     let plants = world.ground_plants_in(x0, z0, x1, z1);
     for p in &plants {
+        // The mapped lagoon walk is laid by landmarks after the street
+        // survey. Keep the whole rosette clear of this asphalt surface.
+        if p.site == gp::Site::Crack && palace_width.is_some_and(|w| {
+            let spread = gp::table()[p.species as usize].spread_m[1] * p.scale[0].max(p.scale[2]);
+            eo_landmarks::palace::approach_paved(p.pos[0], p.pos[2], w + f64::from(spread))
+        }) {
+            continue;
+        }
         out.push(instance(p, day));
         let k = match p.site {
             gp::Site::Basin => "ground plants: basins",

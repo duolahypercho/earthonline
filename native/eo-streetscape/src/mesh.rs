@@ -7,6 +7,9 @@
 //!   continuous `uv: [long_m, lat_m]` never wrapped mid-triangle, `wheel_path_coord`,
 //!   `stop_line_dist_m`, `gutter_dist_m`, `wear_seed`, `flags`) aligned with `@render-look`.
 
+mod sidewalk;
+pub use sidewalk::{SidewalkFrame, SidewalkSurfaces};
+
 use crate::access::AccessAndRoadsideLayout;
 use crate::blocks::BlockLayout;
 use crate::contract::{NoParkReason, StreetContract};
@@ -813,22 +816,7 @@ pub(crate) fn build_meshes_lod_full_for_tile(
     //      2 incident corridors along both leg mouths).
     // This strict acyclic order lets every seam-clipped corridor or junction pin boundary
     // vertices to its host's exact elevation (0.000 mm step) and blend smoothly inward!
-    let corr_bboxes: Vec<(P2, P2)> = jlayout
-        .trimmed_corridors
-        .iter()
-        .map(|tc| {
-            let mut mn = [f64::INFINITY, f64::INFINITY];
-            let mut mx = [f64::NEG_INFINITY, f64::NEG_INFINITY];
-            for poly in tc.all_carriageway_polygons() {
-                let (a, b) = crate::geom2d::bbox(poly);
-                mn[0] = mn[0].min(a[0]);
-                mn[1] = mn[1].min(a[1]);
-                mx[0] = mx[0].max(b[0]);
-                mx[1] = mx[1].max(b[1]);
-            }
-            (mn, mx)
-        })
-        .collect();
+    let corr_bboxes = sidewalk::corridor_bounds(jlayout);
     let j_bboxes: Vec<(P2, P2)> = jlayout
         .junctions
         .iter()
@@ -1488,7 +1476,7 @@ pub(crate) fn build_meshes_lod_full_for_tile(
                 c_paving
             };
             let rgba = color_for_surface(skind);
-            let strip_seed = seed_base ^ (strip.ordinal as u32).wrapping_mul(0x9e3779b9);
+            let strip_seed = strip.wear_seed(c.id);
 
             // Compute left/right edges scaled smoothly with any S2 taper along `s`!
             // Normalise against actual carriageway strip extents `(base_l, base_r)` rather than
@@ -4283,80 +4271,11 @@ pub(crate) fn build_meshes_lod_full_for_tile(
     // `sidewalk_y(terrain + road_lift_m, min_dist_to_roads(p).min(walk_slope_cap_m))` ->
     // 0.000 mm continuity across `CurbFace <-> CurbTop <-> Sidewalk <-> ExteriorWalkStrip` and
     // across 128 m tile borders!
-    let ground_road_refs: Vec<((P2, P2), &[P2])> = jlayout
-        .trimmed_corridors
-        .iter()
-        .filter(|tc| tc.level_id == 0)
-        .flat_map(|tc| tc.all_carriageway_polygons())
-        .map(|p| (crate::geom2d::bbox(p), p.as_slice()))
-        .chain(
-            jlayout
-                .junctions
-                .iter()
-                .filter(|j| j.level_id == 0 && j.polygon.len() >= 3)
-                .map(|j| (crate::geom2d::bbox(&j.polygon), j.polygon.as_slice())),
-        )
-        .collect();
-    let walk_slope_cap_m = heights.curb_height_m * 10.0;
-
-    // Helper for per-face sidewalk & curb paving resolution when `--real-paving` is active:
-    // finds the nearest bordering ground corridor kerb edge (with a modest corner preference for
-    // explicit OSM/overlay corridors like Market St so brick + granite curb wraps corners cleanly)
-    // and mixes a deterministic per-block-face `BlockSlabVariation`.
-    let resolve_face_paving = |pt: P2,
-                               owner_id: u64,
-                               local_corrs: &[usize],
-                               fallback_ci: Option<usize>|
-     -> Option<ResolvedPaving> {
-        let plan = paving?;
-        let mut best: Option<(f64, usize)> = None;
-        for &ci in local_corrs {
-            let tc = &jlayout.trimmed_corridors[ci];
-            let mut d = f64::INFINITY;
-            for edge in [&tc.left_kerb_edge, &tc.right_kerb_edge] {
-                for seg in edge.windows(2) {
-                    d = d.min(crate::geom2d::project_point_to_segment(pt, seg[0], seg[1]).2);
-                }
-            }
-            if !d.is_finite() {
-                continue;
-            }
-            let Some(&rp) = plan.corridors.get(ci) else { continue };
-            let bonus = if d <= 5.0
-                && (rp.sidewalk_tier != ResolutionTier::RulebookDefault
-                    || rp.curb_tier != ResolutionTier::RulebookDefault)
-            {
-                0.8
-            } else {
-                0.0
-            };
-            let score = d - bonus;
-            if best.is_none_or(|b| score < b.0 - 1e-4) {
-                best = Some((score, ci));
-            }
-        }
-        let chosen_ci = best.map(|(_, ci)| ci).or(fallback_ci);
-        if let Some(ci) = chosen_ci {
-            if let Some(&rp) = plan.corridors.get(ci) {
-                let face_id = owner_id ^ net.corridors[ci].id.rotate_left(17);
-                return Some(with_block_variation(rp, face_id));
-            }
-        }
-        // Rare isolated pedestrian island touching only junctions: fall back to nearest junction.
-        let mut best_j: Option<(f64, usize)> = None;
-        for (ji, j) in jlayout.junctions.iter().enumerate() {
-            if j.level_id != 0 {
-                continue;
-            }
-            let d = dist(pt, j.center);
-            if best_j.is_none_or(|b| d < b.0) {
-                best_j = Some((d, ji));
-            }
-        }
-        best_j
-            .and_then(|(_, ji)| plan.junctions.get(ji).copied())
-            .map(|rp| with_block_variation(rp, owner_id))
-    };
+    let surfaces = SidewalkSurfaces::from_layout(
+        jlayout, paving, corr_bboxes, blocks.walk_slope_cap_m(heights.curb_height_m),
+    );
+    let corr_bboxes = &surfaces.corridor_bounds;
+    let walk_slope_cap_m = surfaces.slope_cap_m;
 
     for b in &blocks.blocks {
         let b_seed = (b.id & 0xFFFF_FFFF) as u32;
@@ -4364,27 +4283,15 @@ pub(crate) fn build_meshes_lod_full_for_tile(
         if !hits_target(bbb, 0.5) {
             continue;
         }
-        let block_paving_corrs: Vec<usize> = if paving.is_some() {
-            jlayout
-                .trimmed_corridors
-                .iter()
-                .enumerate()
-                .filter(|&(ci, tc)| {
-                    tc.level_id == 0
-                        && crate::geom2d::bboxes_overlap(bbb, corr_bboxes[ci], 8.0)
-                })
-                .map(|(ci, _)| ci)
-                .collect()
-        } else {
-            Vec::new()
-        };
+        let frame = surfaces.block(b);
+        let block_paving_corrs = &frame.corridors;
         // Detect enclosed planted/palm median blocks sandwiched between opposing one-way
         // carriageways of a boulevard with a special median paving rule (e.g., The Embarcadero
         // palm medians -> `PavingMaterial::GraniteSett` + `CurbMaterial::GraniteCurb`).
         let block_median_override: Option<(PavingMaterial, CurbMaterial)> =
             if paving.is_some() && b.area_m2 < 4000.0 && block_paving_corrs.len() >= 2 {
                 let mut med_sides: Vec<(PavingMaterial, CurbMaterial, P2)> = Vec::new();
-                for &ci in &block_paving_corrs {
+                for &ci in block_paving_corrs {
                     let mc = &net.corridors[ci];
                     let Some((mp, mcp)) = crate::paving_material::median_paving_override(
                         &mc.name,
@@ -4443,13 +4350,9 @@ pub(crate) fn build_meshes_lod_full_for_tile(
                 (other, _) => other,
             }
         };
-        let local_roads: Vec<((P2, P2), &[P2])> = ground_road_refs
-            .iter()
-            .filter(|(rbb, _)| crate::geom2d::bboxes_overlap(bbb, *rbb, walk_slope_cap_m + 2.0))
-            .copied()
-            .collect();
+        let local_roads = &frame.roads;
         let eval_walk_y = |p: P2| -> f64 {
-            let (d_kerb, q_kerb) = min_dist_and_pt_to_roads(p, &local_roads);
+            let (d_kerb, q_kerb) = min_dist_and_pt_to_roads(p, &frame.roads);
             heights.eval_sidewalk_y(p, q_kerb, d_kerb, walk_slope_cap_m, terrain)
         };
         let block_cgs: Vec<&CarvedDrivewayGeom> = carved_geoms
@@ -4588,7 +4491,7 @@ pub(crate) fn build_meshes_lod_full_for_tile(
                         let is_red = is_red_curb_pt(c2);
                         let ct_flags = if is_red { sem_flags::RED_CURB | sem_flags::NO_PARK_ZONE } else { 0 };
                         let ct_rgba = if is_red { pack_rgba([206, 46, 42]) } else { curb_top_rgba };
-                        let ct_paving = apply_block_med_override(resolve_face_paving(c2, b.id, &block_paving_corrs, None));
+                        let ct_paving = apply_block_med_override(frame.paving_at(c2));
                         let sems = tri.map(|vi| {
                             let mut sem = VertexSemantics {
                                 surface_kind: SurfaceKind::CurbTop as u8,
@@ -4703,7 +4606,7 @@ pub(crate) fn build_meshes_lod_full_for_tile(
                             (sv[tri[0]][0] + sv[tri[1]][0] + sv[tri[2]][0]) / 3.0,
                             (sv[tri[0]][1] + sv[tri[1]][1] + sv[tri[2]][1]) / 3.0,
                         ];
-                        let sw_paving = apply_block_med_override(resolve_face_paving(c2, b.id, &block_paving_corrs, None));
+                        let sw_paving = apply_block_med_override(frame.paving_at(c2));
                         let sems = [0, 1, 2].map(|k| {
                             let p = sv[tri[k]];
                             let mut sem = VertexSemantics {
@@ -4774,7 +4677,7 @@ pub(crate) fn build_meshes_lod_full_for_tile(
                                     wear_seed: b_seed ^ 0x51A7,
                                     flags: sem_flags::NO_PARK_ZONE,
                                 };
-                                if let Some(rp) = resolve_face_paving(p, b.id, &block_paving_corrs, None) {
+                                if let Some(rp) = frame.paving_at(p) {
                                     stamp_paving(&mut sem, SurfaceKind::Verge, Some(rp));
                                 }
                                 sem
@@ -4828,7 +4731,7 @@ pub(crate) fn build_meshes_lod_full_for_tile(
                             (sv[tri[0]][0] + sv[tri[1]][0] + sv[tri[2]][0]) / 3.0,
                             (sv[tri[0]][1] + sv[tri[1]][1] + sv[tri[2]][1]) / 3.0,
                         ];
-                        let isl_paving = apply_block_med_override(resolve_face_paving(c2, b.id, &block_paving_corrs, None));
+                        let isl_paving = apply_block_med_override(frame.paving_at(c2));
                         let sems = [0, 1, 2].map(|k| {
                             let p = sv[tri[k]];
                             let mut sem = VertexSemantics {
@@ -4867,49 +4770,9 @@ pub(crate) fn build_meshes_lod_full_for_tile(
 
         if skind == SurfaceKind::Sidewalk && tc.level_id == 0 {
             let ebb = crate::geom2d::bbox(&ext.polygon);
-            let ext_paving_corrs: Vec<usize> = if paving.is_some() {
-                jlayout
-                    .trimmed_corridors
-                    .iter()
-                    .enumerate()
-                    .filter(|&(ci, otc)| {
-                        otc.level_id == 0
-                            && crate::geom2d::bboxes_overlap(ebb, corr_bboxes[ci], 8.0)
-                    })
-                    .map(|(ci, _)| ci)
-                    .collect()
-            } else {
-                Vec::new()
-            };
-            let local_roads: Vec<((P2, P2), &[P2])> = ground_road_refs
-                .iter()
-                .filter(|(rbb, _)| crate::geom2d::bboxes_overlap(ebb, *rbb, walk_slope_cap_m + 2.0))
-                .copied()
-                .collect();
-            let mut kerb_segs: Vec<[P2; 2]> = Vec::new();
-            let collect_kerb_edges = |ring: &[P2], out: &mut Vec<[P2; 2]>| {
-                let rn = ring.len();
-                for i in 0..rn {
-                    let a = ring[i];
-                    let b = ring[(i + 1) % rn];
-                    if crate::geom2d::dist(a, b) < 0.05 {
-                        continue;
-                    }
-                    let mid = [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5];
-                    let mbb = (mid, mid);
-                    let near_road = local_roads.iter().any(|&(rbb, r)| {
-                        crate::geom2d::bboxes_overlap(mbb, rbb, 0.35)
-                            && crate::geom2d::distance_to_ring_boundary(mid, r) <= 0.30
-                    });
-                    if near_road {
-                        out.push([a, b]);
-                    }
-                }
-            };
-            collect_kerb_edges(&ext.polygon, &mut kerb_segs);
-            for h in &ext.holes {
-                collect_kerb_edges(h, &mut kerb_segs);
-            }
+            let frame = surfaces.exterior(ext);
+            let local_roads = &frame.roads;
+            let kerb_segs = frame.exterior_edges();
 
             let curb_top_w = sec_ext
                 .kerb_width_left_m
@@ -4918,7 +4781,7 @@ pub(crate) fn build_meshes_lod_full_for_tile(
             let mut curb_top_cutters: Vec<Vec<P2>> = Vec::new();
             if curb_top_w > 0.02 && !kerb_segs.is_empty() {
                 let mut ct_quads: Vec<Vec<P2>> = Vec::new();
-                for &[a, b] in &kerb_segs {
+                for &[a, b] in kerb_segs {
                     ct_quads.extend(build_inward_ribbon_quads(&[a, b], curb_top_w, 0.02, &ext.polygon));
                 }
                 if !ct_quads.is_empty() {
@@ -4941,7 +4804,7 @@ pub(crate) fn build_meshes_lod_full_for_tile(
             }
 
             let eval_walk_y = |p: P2| -> f64 {
-                let (d_kerb, q_kerb) = min_dist_and_pt_to_roads(p, &local_roads);
+                let (d_kerb, q_kerb) = min_dist_and_pt_to_roads(p, &frame.roads);
                 heights.eval_sidewalk_y(p, q_kerb, d_kerb, walk_slope_cap_m, terrain)
             };
             let ext_cgs: Vec<&CarvedDrivewayGeom> = carved_geoms
@@ -5035,12 +4898,7 @@ pub(crate) fn build_meshes_lod_full_for_tile(
                             let is_red = is_red_curb_pt(c2);
                             let ct_flags = if is_red { sem_flags::RED_CURB | sem_flags::NO_PARK_ZONE } else { 0 };
                             let ct_rgba = if is_red { pack_rgba([206, 46, 42]) } else { curb_top_rgba };
-                            let ct_paving = resolve_face_paving(
-                                c2,
-                                ext.id,
-                                &ext_paving_corrs,
-                                Some(ext.corridor_idx),
-                            );
+                            let ct_paving = frame.paving_at(c2);
                             let sems = tri.map(|vi| {
                                 let mut sem = VertexSemantics {
                                     surface_kind: SurfaceKind::CurbTop as u8,
@@ -5107,31 +4965,6 @@ pub(crate) fn build_meshes_lod_full_for_tile(
             } else {
                 crate::geom2d::poly_difference(&ext.polygon, &sub_all)
             };
-            // Dominant street tangent for kerb-aligned sidewalk slab scoring even on wide (> 6 m)
-            // diagonal sidewalks where `gutter_dist_m` clamps.
-            let dom_tan = kerb_segs
-                .iter()
-                .max_by(|a, b| dist(a[0], a[1]).total_cmp(&dist(b[0], b[1])))
-                .map(|&[a, b]| normalize(sub(b, a)))
-                .filter(|&t| crate::geom2d::len(t) > 0.5)
-                .unwrap_or_else(|| {
-                    if tc.centerline.len() >= 2 {
-                        normalize(sub(*tc.centerline.last().unwrap(), tc.centerline[0]))
-                    } else {
-                        [1.0, 0.0]
-                    }
-                });
-            let dom_nrm = [-dom_tan[1], dom_tan[0]];
-            let dist_to_kerb_segs = |p: P2| -> f64 {
-                if kerb_segs.is_empty() {
-                    return 0.5;
-                }
-                let mut best = f64::INFINITY;
-                for &[a, b] in &kerb_segs {
-                    best = best.min(crate::geom2d::project_point_to_segment(p, a, b).2);
-                }
-                best.clamp(0.0, 6.0)
-            };
             for wb in &walk_bodies {
                 if wb.outer.len() < 3 || crate::geom2d::polygon_area(&wb.outer) < 0.02 {
                     continue;
@@ -5157,42 +4990,15 @@ pub(crate) fn build_meshes_lod_full_for_tile(
                             heights.eval_sidewalk_y(p, q_kerb, d_kerb, walk_slope_cap_m, terrain)
                         })
                         .collect();
-                    let vert_dkerbs: Vec<f32> = verts
-                        .iter()
-                        .map(|&p| dist_to_kerb_segs(p) as f32)
-                        .collect();
                     let tb = builders.entry(tkey).or_insert_with(|| TileBuilder::new(tkey));
                     for tri in tris {
-                        let d_kerbs = tri.map(|vi| vert_dkerbs[vi]);
                         let pts = tri.map(|vi| [verts[vi][0], vert_ys[vi], verts[vi][1]]);
                         let c2 = [
                             (verts[tri[0]][0] + verts[tri[1]][0] + verts[tri[2]][0]) / 3.0,
                             (verts[tri[0]][1] + verts[tri[1]][1] + verts[tri[2]][1]) / 3.0,
                         ];
-                        let sw_paving = resolve_face_paving(
-                            c2,
-                            ext.id,
-                            &ext_paving_corrs,
-                            Some(ext.corridor_idx),
-                        );
-                        let sems = [0, 1, 2].map(|k| {
-                            let p = verts[tri[k]];
-                            let u_along = (p[0] * dom_tan[0] + p[1] * dom_tan[1]) as f32;
-                            let v_across = (p[0] * dom_nrm[0] + p[1] * dom_nrm[1]) as f32;
-                            let mut sem = VertexSemantics {
-                                surface_kind: SurfaceKind::Sidewalk as u8,
-                                material_id: material_id_for(SurfaceKind::Sidewalk),
-                                lane_id: 0,
-                                uv: [u_along, v_across],
-                                wheel_path_coord: -2.0,
-                                stop_line_dist_m: -1.0,
-                                gutter_dist_m: d_kerbs[k],
-                                wear_seed: seed,
-                                flags: sem_flags::NO_PARK_ZONE,
-                            };
-                            stamp_paving(&mut sem, SurfaceKind::Sidewalk, sw_paving);
-                            sem
-                        });
+                        let paving = frame.paving_at(c2);
+                        let sems = tri.map(|vi| frame.vertex(verts[vi], paving));
                         tb.push_tri(pts, rgba, SurfaceKind::Sidewalk, sems);
                     }
                 }
@@ -5231,7 +5037,8 @@ pub(crate) fn build_meshes_lod_full_for_tile(
             crate::geom2d::poly_difference(&ext.polygon, &sub_all)
         };
         let verge_local_roads: Vec<((P2, P2), &[P2])> = if tc.level_id == 0 {
-            ground_road_refs
+            surfaces
+                .ground_roads
                 .iter()
                 .filter(|(rbb, _)| crate::geom2d::bboxes_overlap(ext_bb, *rbb, walk_slope_cap_m + 4.0))
                 .copied()
@@ -5389,11 +5196,7 @@ pub(crate) fn build_meshes_lod_full_for_tile(
         }
         let seed = (d.id & 0xFFFF_FFFF) as u32;
         let d_paving = d.corridor_idx.and_then(&corridor_paving);
-        let local_roads: Vec<((P2, P2), &[P2])> = ground_road_refs
-            .iter()
-            .filter(|(rbb, _)| crate::geom2d::bboxes_overlap(cg.cutter_bbox, *rbb, walk_slope_cap_m + 2.0))
-            .copied()
-            .collect();
+        let local_roads = surfaces.roads_near(cg.cutter_bbox);
         let eval_walk_y = |p: P2| -> f64 {
             let (d_kerb, q_kerb) = min_dist_and_pt_to_roads(p, &local_roads);
             heights.eval_sidewalk_y(p, q_kerb, d_kerb, walk_slope_cap_m, terrain)

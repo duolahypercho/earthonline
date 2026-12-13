@@ -336,12 +336,105 @@ impl Walker {
 
     /// `advancePedestrianActivity`: returns whether the walker moves this step.
     fn advance_activity(&mut self, net: &Network, hour: f64, dt: f64, groups: bool, windows: bool) -> bool {
+        let fw_act = net.footways[self.footway as usize].activity;
         if self.activity_timer.is_nan() {
             self.activity_leg = 0;
-            self.activity_timer = 4.0 + walker_draw_salt(self.key, "seed") * 24.0;
-            self.ambulatory = self.ambulatory_for(hour);
-            self.activity = self.ambulatory.unwrap_or(Activity::Walk);
-            self.facing = Facing::Keep;
+            match fw_act.role {
+                WalkwayRole::TransitPlatform => {
+                    // Most riders arriving on a rail boarding island wait patiently facing
+                    // the tracks instead of all marching end-to-end in lockstep.
+                    if walker_draw_salt(self.key, "transit-init") < 0.65 {
+                        let r = walker_draw_salt(self.key, "transit-act");
+                        self.activity = if r < 0.55 {
+                            Activity::Wait
+                        } else if r < 0.80 {
+                            Activity::Phone
+                        } else if r < 0.95 && self.group {
+                            Activity::Talk
+                        } else {
+                            Activity::Stand
+                        };
+                        self.ambulatory = None;
+                        self.facing = if self.activity == Activity::Talk { Facing::Partner } else { Facing::Across };
+                        self.activity_timer = 6.0 + walker_draw_salt(self.key, "seed") * 28.0;
+                        return false;
+                    }
+                    self.activity_timer = 2.5 + walker_draw_salt(self.key, "seed") * 6.5;
+                    self.ambulatory = self.ambulatory_for(hour);
+                    self.activity = self.ambulatory.unwrap_or(Activity::Walk);
+                    self.facing = Facing::Keep;
+                }
+                WalkwayRole::ScenicWaterfront => {
+                    if walker_draw_salt(self.key, "waterfront-init") < 0.36 {
+                        let r = walker_draw_salt(self.key, "waterfront-act");
+                        self.activity = if r < 0.42 {
+                            Activity::Browse
+                        } else if r < 0.66 {
+                            Activity::Stand
+                        } else if r < 0.84 && self.group {
+                            Activity::Talk
+                        } else {
+                            Activity::Phone
+                        };
+                        self.ambulatory = None;
+                        self.facing = if self.activity == Activity::Talk { Facing::Partner } else { Facing::Inward };
+                        self.activity_timer = 5.0 + walker_draw_salt(self.key, "seed") * 18.0;
+                        return false;
+                    }
+                    self.activity_timer = 4.0 + walker_draw_salt(self.key, "seed") * 20.0;
+                    self.ambulatory = self.ambulatory_for(hour);
+                    self.activity = self.ambulatory.unwrap_or(Activity::Walk);
+                    self.facing = Facing::Keep;
+                }
+                WalkwayRole::CivicMarketplace if fw_act.shops >= 0.80 && walker_draw_salt(self.key, "market-init") < 0.22 => {
+                    let r = walker_draw_salt(self.key, "market-act");
+                    self.activity = if r < 0.45 {
+                        Activity::Browse
+                    } else if r < 0.72 && self.group {
+                        Activity::Talk
+                    } else if r < 0.88 {
+                        Activity::Phone
+                    } else {
+                        Activity::Stand
+                    };
+                    self.ambulatory = None;
+                    self.facing = match self.activity {
+                        Activity::Browse => Facing::Inward,
+                        Activity::Talk => Facing::Partner,
+                        _ => Facing::Keep,
+                    };
+                    self.activity_timer = 4.0 + walker_draw_salt(self.key, "seed") * 12.0;
+                    return false;
+                }
+                WalkwayRole::MarketCounter => {
+                    if walker_draw_salt(self.key, "counter-init") < 0.48 {
+                        let r = walker_draw_salt(self.key, "counter-act");
+                        self.activity = if r < 0.50 {
+                            Activity::Browse
+                        } else if r < 0.78 {
+                            Activity::Wait
+                        } else if r < 0.92 && self.group {
+                            Activity::Talk
+                        } else {
+                            Activity::Stand
+                        };
+                        self.ambulatory = None;
+                        self.facing = if self.activity == Activity::Talk { Facing::Partner } else { Facing::Inward };
+                        self.activity_timer = 5.0 + walker_draw_salt(self.key, "seed") * 18.0;
+                        return false;
+                    }
+                    self.activity_timer = 3.0 + walker_draw_salt(self.key, "seed") * 12.0;
+                    self.ambulatory = self.ambulatory_for(hour);
+                    self.activity = self.ambulatory.unwrap_or(Activity::Walk);
+                    self.facing = Facing::Keep;
+                }
+                WalkwayRole::Standard | WalkwayRole::CivicMarketplace => {
+                    self.activity_timer = 4.0 + walker_draw_salt(self.key, "seed") * 24.0;
+                    self.ambulatory = self.ambulatory_for(hour);
+                    self.activity = self.ambulatory.unwrap_or(Activity::Walk);
+                    self.facing = Facing::Keep;
+                }
+            }
         }
         self.activity_timer -= dt;
         if self.activity_timer > 0.0 {
@@ -354,7 +447,13 @@ impl Walker {
         self.activity_leg += 1;
         let leg = self.activity_leg;
         if !self.keeps_walking() {
-            let [lo, hi] = WALK_LEG_SECONDS;
+            let [lo, hi] = match fw_act.role {
+                WalkwayRole::Standard => WALK_LEG_SECONDS,
+                WalkwayRole::TransitPlatform => TRANSIT_WALK_LEG_SECONDS,
+                WalkwayRole::ScenicWaterfront => WATERFRONT_WALK_LEG_SECONDS,
+                WalkwayRole::CivicMarketplace => MARKETPLACE_WALK_LEG_SECONDS,
+                WalkwayRole::MarketCounter => MARKET_COUNTER_WALK_LEG_SECONDS,
+            };
             self.activity_timer = lo + walker_draw(self.key, "walk-", leg) * (hi - lo);
             self.ambulatory = self.ambulatory_for(hour);
             self.activity = self.ambulatory.unwrap_or(Activity::Walk);
@@ -362,12 +461,61 @@ impl Walker {
             return true;
         }
         self.ambulatory = None;
+        // Citywide transit boarding island waiting & scenic waterfront gazing pauses.
+        if fw_act.role == WalkwayRole::TransitPlatform {
+            let r = walker_draw(self.key, "transit-pause-", leg);
+            self.activity = if r < 0.52 {
+                Activity::Wait
+            } else if r < 0.74 {
+                Activity::Phone
+            } else if r < 0.90 && self.group {
+                Activity::Talk
+            } else {
+                Activity::Stand
+            };
+            self.facing = if self.activity == Activity::Talk { Facing::Partner } else { Facing::Across };
+            let [lo, hi] = TRANSIT_WAIT_SECONDS;
+            self.activity_timer = lo + walker_draw(self.key, "transit-dur-", leg) * (hi - lo);
+            return false;
+        }
+        if fw_act.role == WalkwayRole::ScenicWaterfront {
+            let r = walker_draw(self.key, "waterfront-pause-", leg);
+            self.activity = if r < 0.40 {
+                Activity::Browse
+            } else if r < 0.62 {
+                Activity::Stand
+            } else if r < 0.82 && self.group {
+                Activity::Talk
+            } else {
+                Activity::Phone
+            };
+            self.facing = if self.activity == Activity::Talk { Facing::Partner } else { Facing::Inward };
+            let [lo, hi] = WATERFRONT_GAZE_SECONDS;
+            self.activity_timer = lo + walker_draw(self.key, "waterfront-dur-", leg) * (hi - lo);
+            return false;
+        }
+        if fw_act.role == WalkwayRole::MarketCounter {
+            let r = walker_draw(self.key, "counter-pause-", leg);
+            self.activity = if r < 0.48 {
+                Activity::Browse
+            } else if r < 0.76 {
+                Activity::Wait
+            } else if r < 0.92 && self.group {
+                Activity::Talk
+            } else {
+                Activity::Stand
+            };
+            self.facing = if self.activity == Activity::Talk { Facing::Partner } else { Facing::Inward };
+            let [lo, hi] = MARKET_COUNTER_PAUSE_SECONDS;
+            self.activity_timer = lo + walker_draw(self.key, "counter-dur-", leg) * (hi - lo);
+            return false;
+        }
         // (`--crowd`) at a nightlife front in its hours, a walk often ends at
         // the doors: a group stands talking, facing each other; one alone
         // stands or takes a call with their back to the front, looking out
         // at the street, as people outside a bar do (not at its door)
         // (zero without the frontage survey: no draw, the JS pause below).
-        let night = net.footways[self.footway as usize].activity.night as f64 * night_footfall(hour);
+        let night = fw_act.night as f64 * night_footfall(hour);
         if night > 0.0 && walker_draw(self.key, "door-", leg) < night * DOOR_GATHER_SHARE {
             self.activity = if self.group {
                 Activity::Talk
@@ -387,21 +535,22 @@ impl Walker {
         // windows: the browsing stop's weight is taken by the share of the
         // walk's frontage that is walk-in shops (none beside a blank wall, a
         // car park or houses; with the frontage survey, `--crowd`).
-        let shops = net.footways[self.footway as usize].activity.shops as f64;
+        let shops = fw_act.shops as f64;
         // (`--people-windows`) and only in front of a shop's window: the front
         // at the walker's own stretch of the walk, not the walk's share (a
         // walk half shops, half houses had people looking into the houses'
         // fronts and blank walls, standing with their faces to them).
-        let window = if windows { net.footways[self.footway as usize].activity.shop_front_at(self.s, total) as u8 as f64 } else { 1.0 };
+        let window = if windows { fw_act.shop_front_at(self.s, total) as u8 as f64 } else { 1.0 };
+        let browse_boost = if fw_act.role == WalkwayRole::CivicMarketplace { 1.6 } else { 1.0 };
         let weight = |e: &(Activity, f64, f64, f64, bool)| {
             if e.0 != Activity::Browse {
                 e.1
             } else if windows {
-                e.1 * window
+                e.1 * window * browse_boost
             } else if groups {
-                e.1 * shops.clamp(0.0, 1.0)
+                e.1 * shops.clamp(0.0, 1.0) * browse_boost
             } else {
-                e.1
+                e.1 * browse_boost
             }
         };
         let mut weight_total = 0.0;
@@ -1060,6 +1209,11 @@ impl Crowd {
                 continue;
             };
             let lead = self.walkers[li].clone();
+            let role = if lead.leg.is_none() {
+                net.footways[lead.footway as usize].activity.role
+            } else {
+                WalkwayRole::Standard
+            };
             let w = &mut self.walkers[i];
             let (key, gait, gait_freq, yaw) = (w.key, w.gait, w.gait_freq, w.yaw);
             *w = lead;
@@ -1069,6 +1223,17 @@ impl Crowd {
             w.gait_freq = gait_freq;
             w.gait = gait + if w.ground_speed > 0.0 { gait_freq * dt * (w.ground_speed / w.speed) } else { 0.0 };
             w.lod_debt = 0.0;
+            // On semantic promenade/waterfront/marketplace roles (keeping `Standard` bit-identical),
+            // avoid cloning a single leader's phone call onto every companion simultaneously.
+            if role != WalkwayRole::Standard && w.activity == Activity::Phone {
+                w.activity = if w.ground_speed > 0.0 || w.leg.is_some() {
+                    Activity::Walk
+                } else if role == WalkwayRole::ScenicWaterfront || role == WalkwayRole::MarketCounter {
+                    Activity::Browse
+                } else {
+                    Activity::Stand
+                };
+            }
         }
         // Every member at its place about the anchor.
         let turn = PEDESTRIAN_TURN_RATE * dt.max(0.0);
@@ -1087,6 +1252,22 @@ impl Crowd {
             let line = !walking_form && (lead.kerb.is_some() || matches!(lead.facing, Facing::Across | Facing::Inward));
             let (k, size) = (p.slot as f64, p.size as f64);
             let mid = k - (size - 1.0) / 2.0;
+            let role = if lead.leg.is_none() {
+                net.footways[lead.footway as usize].activity.role
+            } else {
+                WalkwayRole::Standard
+            };
+            let on_platform = role == WalkwayRole::TransitPlatform;
+            let on_counter = role == WalkwayRole::MarketCounter;
+            let abreast_m = if on_platform { 0.68 } else if on_counter { 0.72 } else { GROUP_ABREAST_M };
+            let line_m = if on_platform || on_counter {
+                0.76
+            } else if !walking_form && p.size == 2 && lead.kerb.is_none() {
+                0.84
+            } else {
+                GROUP_ABREAST_M
+            };
+            let talk_gap_m = if on_platform || on_counter { 0.88 } else { GROUP_TALK_GAP_M };
             let sq = if squeeze_deadlocks { lead.party_squeeze.clamp(0.0, 1.0) } else { 0.0 };
             let target = if walking_form {
                 let back = if p.size == 3 && p.slot == 1 { -GROUP_V_BACK_M } else { 0.0 };
@@ -1095,9 +1276,9 @@ impl Crowd {
                     // own angle (keyed by its leader), the V's middle still back.
                     let turn = (2.0 * walker_draw_salt(p.leader, "stagger") - 1.0) * GROUP_STAGGER_RAD;
                     let (ts, tc) = turn.sin_cos();
-                    [mid * GROUP_ABREAST_M * tc, mid * GROUP_ABREAST_M * ts + back]
+                    [mid * abreast_m * tc, mid * abreast_m * ts + back]
                 } else {
-                    [mid * GROUP_ABREAST_M, back]
+                    [mid * abreast_m, back]
                 };
                 if sq > 1e-4 {
                     let single_file = [0.0, -k * (WALKER_LEN_M + 0.14)];
@@ -1111,11 +1292,11 @@ impl Crowd {
             } else if line && lead.kerb.is_some() {
                 // at the kerb the leader stands at the crossing's foot; the
                 // others along the kerb behind it, none past it into the junction.
-                [0.0, -k * GROUP_ABREAST_M]
+                [0.0, -k * line_m]
             } else if line {
-                [0.0, mid * GROUP_ABREAST_M]
+                [0.0, mid * line_m]
             } else {
-                let r = GROUP_TALK_GAP_M / (2.0 * (std::f64::consts::PI / size).sin());
+                let r = talk_gap_m / (2.0 * (std::f64::consts::PI / size).sin());
                 let a = std::f64::consts::PI + std::f64::consts::TAU * k / size;
                 [r * a.cos(), r * a.sin()]
             };
@@ -1130,6 +1311,15 @@ impl Crowd {
                     p.at = target;
                 } else {
                     p.at = [p.at[0] + dx * reach / d, p.at[1] + dz * reach / d];
+                }
+                // Keep a 2-person party from pinching through its midpoint along a straight
+                // chord while pivoting between walking abreast and stopping in line/talk.
+                if p.size == 2 && !lead.kerb.is_some() && sq <= 1e-4 {
+                    let r_cur = p.at[0].hypot(p.at[1]);
+                    let r_min = (0.5 * abreast_m).min(target[0].hypot(target[1]));
+                    if r_cur > 1e-4 && r_cur < r_min {
+                        p.at = [p.at[0] * (r_min / r_cur), p.at[1] * (r_min / r_cur)];
+                    }
                 }
             }
             // forward (sin, cos) of the frame's heading, across (cos, -sin).
@@ -1147,7 +1337,17 @@ impl Crowd {
                     }
                 }
             }
-            let want = if walking_form || line { lead.yaw } else { (ax - x).atan2(az - z) };
+            let want = if walking_form {
+                lead.yaw
+            } else if line {
+                if p.slot > 0 && lead.leg.is_none() && net.footways[lead.footway as usize].activity.view_side != 0 {
+                    normalize_angle(lead.yaw + (walker_draw_salt(self.walkers[i].key, "line-yaw") - 0.5) * 0.28)
+                } else {
+                    lead.yaw
+                }
+            } else {
+                (ax - x).atan2(az - z)
+            };
             let from = if p.yaw.is_nan() { lead.yaw } else { p.yaw };
             p.yaw = normalize_angle(from + js_clamp(normalize_angle(want - from), -turn, turn));
             let w = &mut self.walkers[i];
@@ -1177,8 +1377,18 @@ pub(crate) fn position_at(net: &Network, w: &Walker, arc: f64) -> P2 {
             crossing_offset(arc, l.total) * f64::from(w.dir) * sign
         });
     if w.lateral != 0.0 || keep_side != 0.0 || w.passing_offset != 0.0 {
+        let lat_limit = if w.leg.is_none() {
+            match net.footways[w.footway as usize].activity.role {
+                WalkwayRole::TransitPlatform => PLATFORM_LATERAL_LIMIT_M,
+                WalkwayRole::MarketCounter => MARKET_COUNTER_LATERAL_LIMIT_M,
+                WalkwayRole::ScenicWaterfront => WATERFRONT_LATERAL_LIMIT_M,
+                WalkwayRole::Standard | WalkwayRole::CivicMarketplace => WALKER_LATERAL_LIMIT_M,
+            }
+        } else {
+            WALKER_LATERAL_LIMIT_M
+        };
         let lat = (w.lateral + keep_side + w.passing_offset)
-            .clamp(-WALKER_LATERAL_LIMIT_M, WALKER_LATERAL_LIMIT_M);
+            .clamp(-lat_limit, lat_limit);
         // `at` returns the unit direction; the JS offsets along (-dz, dx) of the segment.
         x += -dz * lat;
         z += dx * lat;
@@ -2613,8 +2823,18 @@ fn step_walker(ctx: &WalkCtx, w: &mut Walker, dt: f64, gap: f64, stats: &mut Cro
     let (_, _, dx, dz) = w.at(net, w.s);
     let (fx, fz) = if w.dir > 0 { (dx, dz) } else { (-dx, -dz) };
     let travel_yaw = fx.atan2(fz);
+    let fw_act = net.footways[w.footway as usize].activity;
     let target = if moving {
         travel_yaw
+    } else if fw_act.view_side != 0 && matches!(w.facing, Facing::Across | Facing::Inward) {
+        // Citywide role-aware viewing/boarding orientation: face `view_side * normal`
+        // (toward the track on a TransitPlatform, out toward the Bay on a ScenicWaterfront,
+        // or into marketplace storefronts/cafés on a CivicMarketplace), with subtle natural
+        // per-person body-angle variation (±15°).
+        let s = f64::from(fw_act.view_side);
+        let base_yaw = (s * dz).atan2(-s * dx);
+        let jitter = (walker_draw(w.key, "view-yaw-", w.activity_leg) - 0.5) * 0.52;
+        normalize_angle(base_yaw + jitter)
     } else {
         let across = (-dz).atan2(dx);
         match w.facing {

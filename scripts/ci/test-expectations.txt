@@ -121,6 +121,7 @@ fails      eo-structures  test:integration  real_data::the_city_meshes_clear_the
 
 # Tests that need a GPU adapter and fail without one; they run on a Mac
 # (AGENTS.md, Tests in CI). Each must fail naming the adapter.
+needs-gpu  eo-render  lib  lab_smoke::tests::lab_smoke_pipelines
 needs-gpu  eo-render  lib  draw_ranges::tests::every_slot_the_gpu_cull_fills_is_in_a_range
 needs-gpu  eo-render  test:integration  aaa_wave3_combo::all_wave3_switches_compile_and_draw_on_metal_gpu_without_ir_abort
 needs-gpu  eo-render  test:integration  aaa_wave3_combo::play_embarcadero_no_tunnels_compiles_agents_on_metal_gpu
@@ -213,6 +214,11 @@ needs-gpu  eo-render  test:integration  props::props2_boats_drawn_in_their_pose_
 needs-gpu  eo-render  test:integration  props::props2_kinds_fade_wires_lights
 needs-gpu  eo-render  test:integration  props::props2_kinds_fade_wires_lights_with_stand_ins
 needs-gpu  eo-render  test:integration  props::props_cull_lod_occlusion_shadow_and_lamps
+needs-gpu  eo-render  test:integration  dynamic_light::offscreen_bounce_tracks_lamp_and_blocker
+needs-gpu  eo-render  test:integration  dynamic_light::traced_gi_shadows_the_lamp_not_the_receiver
+needs-gpu  eo-render  test:integration  enclosed_light::closed_room_blocks_daylight_but_accepts_local_light
+needs-gpu  eo-render  test:integration  metal_panel::materials_follow_an_offscreen_panel
+needs-gpu  eo-render  test:integration  metal_panel::secondary_copper_preserves_directional_light
 needs-gpu  eo-render  test:integration  rt_gi::traced_light_runs_and_sees_the_canopy
 needs-gpu  eo-render  test:integration  shader_features::a_feature_compiled_in_alone_draws_as_with_every_feature_in
 needs-gpu  eo-render  test:integration  shader_features::compiling_the_features_out_leaves_the_default_frame_unchanged
@@ -250,9 +256,19 @@ needs-gpu  eo-render  test:integration  veg_seams::the_props_pipelines_are_creat
 needs-gpu  eo-render  test:integration  volume_classes::the_classes_split_by_the_volumes_draw_the_frame_one_pipeline_a_class_draws
 needs-gpu  eo-render  test:integration  water::a_hull_keeps_the_sea_out
 needs-gpu  eo-render  test:integration  water::a_new_sea_plan_eases_in
+needs-gpu  eo-render  test:integration  water::clear_water_preserves_snells_window_and_attenuation
 needs-gpu  eo-render  test:integration  water::cove_bed_daylight_keeps_the_measured_vertical_loss_across_the_waterline
 needs-gpu  eo-render  test:integration  water::fft_matches_the_cpu_sum
+needs-gpu  eo-render  test:integration  water::profiles_change_the_water_only
 needs-gpu  eo-render  test:integration  water::submerged_camera_obeys_depth_critical_angle_and_shore
 needs-gpu  eo-render  test:integration  water::the_physics_height_is_the_drawn_surface
+needs-gpu  eo-render  test:integration  water::wave_optics_filters_submerged_optics
 needs-gpu  eo-render  test:integration  water::water_draws_where_the_field_says_water
 needs-gpu  eo-render  test:integration  water::whitecaps_form_on_the_gpu
+needs-gpu  eo-render  test:integration  water_profiles::optical_mixtures_match_cpu
+needs-gpu  eo-render  test:integration  water_profiles::water_waves_respond_to_fetch_wind_time_and_footprint
+needs-gpu  eo-render  test:integration  water_profiles::wave_optics_foam_conserves_drift_and_bounds_aerated_water
+needs-gpu  eo-render  test:integration  water_profiles::wave_optics_capillary_bands_preserve_slope_power
+needs-gpu  eo-render  test:integration  water_profiles::wave_optics_kelp_blades_keep_their_roots_and_bound_scatter
+needs-gpu  eo-render  test:integration  water_profiles::wave_optics_meters_transmitted_light_and_bounds_fish_reflections
+needs-gpu  eo-render  test:integration  water_profiles::wave_optics_reflected_sky_and_solar_disk_are_bounded

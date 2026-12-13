@@ -19,9 +19,20 @@ struct LbTuft {
     weed_col: f32,
     stalk_col: f32,
     leaf_drift: f32,
+// sf:NATURAL_GRASS-
     dry_k: f32,
+// sf:end
+// sf:NATURAL_GRASS+
+    // Reuse the dry and straw words without increasing the storage stride.
+    pigment: u32, // 5 bits each for R, G, B (x20) and dry-tip share (x31)
+// sf:end
     clover_p: f32,
+// sf:NATURAL_GRASS-
     straw_f: f32,
+// sf:end
+// sf:NATURAL_GRASS+
+    growth: u32, // mowing direction xy, lay and clump density
+// sf:end
 };
 
 fn lb_turn(q: vec2<f32>, a: f32) -> vec2<f32> {

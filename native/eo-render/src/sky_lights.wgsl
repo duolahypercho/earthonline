@@ -194,7 +194,22 @@ fn lt_units_on() -> bool {
     return LU_ON && (skyu.flags.x & LU_BIT) != 0u;
 }
 
+// sf:SOURCE_LIGHTING+
+// A light record is a source only while it has positive power, color
+// and reach. Inactive records must not evict a neighboring real lamp.
+fn lt_powered(l: SkyLight) -> bool {
+    return l.intensity > 0. && l.range > 0. && any(l.color > vec3f(0.));
+}
+// sf:end
+
 fn lt_push(l: SkyLight) {
+// sf:SOURCE_LIGHTING&GARAGE_LIGHTS+
+    // Deck volumes carry a precomputed irradiance density in size and
+    // geometry in color. Their zero intensity is intentional.
+    if (l.kind != GL_DECK_KIND && !lt_powered(l)) { return; }
+// sf:SOURCE_LIGHTING&!GARAGE_LIGHTS+
+    if (!lt_powered(l)) { return; }
+// sf:end
     let i = atomicAdd(&lt_count[0], 1u);
     if (i < lt.counts.z) {
         lt_frame[i] = l;
@@ -343,14 +358,86 @@ fn lt_eye_share(head: vec3<f32>) -> f32 {
     return clamp((1.0 + 1.5 * (1.0 - c * c)) * tail, LT_EYE_LENS_FLOOR, 1.0);
 }
 
+// A continuous night pool can extend past the authored radius in the
+// near-city material pass. Keep the gather's record unchanged for other
+// consumers of the same light.
+fn lt_cell_reach(l: SkyLight) -> f32 {
+// sf:SOURCE_LIGHTING&PHOTOREAL_CITY+
+    if (smoothstep(0.35, 0.75, skyu.night.z) > 0.01) {
+        if (l.kind == 0u || l.kind == 3u) { return 1.42 * l.range; }
+        if (l.kind == SHOP_KIND && l.cos_outer >= 0.) { return 1.38 * l.range; }
+    }
+// sf:end
+    return l.range;
+}
+
+// sf:LAMP_OWNERSHIP+
+// (`--lamp-ownership`, with `--source-lighting`) Static lamps and their HLOD
+// copies have the same input order, even with a recolored palette. Props and
+// signal lenses have no static ID.
+// The first eight counter words hold counts and indirect draw arguments.
+var<private> lt_static_id: u32;
+fn lt_claim_core() {
+    if (lt_static_id == 0u) { return; }
+    let index = lt_static_id - 1u;
+    let word = 8u + (index >> 5u);
+    if (word < arrayLength(&lt_count)) {
+        atomicOr(&lt_count[word], 1u << (index & 31u));
+    }
+}
+
+// One pass draws a lamp's lens: the one that shows more of the lamp, as it
+// did before the switch, so the switch changes no lamp's brightness beyond
+// taking the dimmer copy away. The far city's sprite shows the lamp's
+// intensity times its fade-in between LT_FAR_LAMP_NEAR_M and
+// LT_FAR_LAMP_FULL_M (hlod_lights.rs `NEAR_M`, `FULL_M`); the near lens shows
+// LT_LENS_DISC of the intensity toward the eye (sky_fx.wgsl `sprite_fs`: its
+// soft-edged disc). Where the two are equal the lamp changes hands, so there
+// is no step there. Only a static lamp has a far sprite, and only while the
+// far lamps are attached (sky.rs `set_far_lamps`: props flag bit 4).
+const LT_FLAG_FAR_LAMPS: u32 = 16u;
+const LT_FAR_LAMP_NEAR_M: f32 = 450.0;
+const LT_FAR_LAMP_FULL_M: f32 = 650.0;
+const LT_LENS_DISC: f32 = 0.648;
+
+/// The share of the luminaire at `head`'s intensity its near lens sends the eye.
+fn lt_lens_eye(head: vec3<f32>, cutoff: bool) -> f32 {
+    if (LT_NIGHT_PHOTOMETRY && cutoff && (skyu.flags.x & LT_NIGHT_PHOTOMETRY_BIT) != 0u) {
+        return lt_eye_share(head);
+    }
+    return 1.0;
+}
+
+/// The far sprite, not the near lens, draws this invocation's static lamp at `head`.
+fn lt_far_lens(head: vec3<f32>, cutoff: bool) -> bool {
+    if (lt_static_id == 0u || (lt_props_flags() & LT_FLAG_FAR_LAMPS) == 0u) {
+        return false;
+    }
+    let far = smoothstep(LT_FAR_LAMP_NEAR_M, LT_FAR_LAMP_FULL_M, distance(head, skyu.eye.xyz));
+    return far > LT_LENS_DISC * lt_lens_eye(head, cutoff);
+}
+
+// sf:end
 /// A street lamp into the frame's lights (near) and the luminaires (to the
 /// sprite reach). `head` is the luminaire (the lens; the source may stand
 /// above it); `cutoff` a full-cutoff street luminaire (`--night-photometry`:
 /// its sprite carries its intensity toward the eye, `lt_eye_share`).
-fn lt_emit(l: SkyLight, head: vec3<f32>, cutoff: bool, lantern: bool) {
-    let near = lt_visible(l.pos, l.range);
+fn lt_emit(l: SkyLight, head: vec3<f32>, cutoff: bool, lantern: bool, in_map: bool) {
+// sf:SOURCE_LIGHTING+
+    if (!lt_powered(l)) { return; }
+// sf:end
+    let reach = lt_cell_reach(l);
+    let near = lt_visible(l.pos, reach);
     if (near) {
+// sf:SOURCE_LIGHTING+
+        // Only the frame copy carries the pool tag. The integer part
+        // remains the shadow atlas slot and the sprite has separate flags.
+        var frame = l;
+        if (in_map) { frame.pad = 0.25; }
+        lt_push(frame);
+// sf:SOURCE_LIGHTING-
         lt_push(l);
+// sf:end
     }
     // The luminaire (and, far, its pool) for the fx pass.
     let v = lt_view(head);
@@ -368,7 +455,13 @@ fn lt_emit(l: SkyLight, head: vec3<f32>, cutoff: bool, lantern: bool) {
             if (k < LT_SPRITE_CAP) {
                 var s = l;
                 // bit 0: shaded by the clusters (no pool decal); bit 1: by the water (its glitter in the sea).
-                s.pad = select(0.0, 1.0, near && v.z - l.range <= skyu.cluster.y) + select(0.0, 2.0, by_water);
+                var pooled = near && v.z - reach <= skyu.cluster.y;
+// sf:SOURCE_LIGHTING+
+                // Suppress only the second pool. Preserve the actual lens
+                // and the glint of this lamp in water.
+                pooled = pooled || (in_map && skyu.spare.w > 0.0) || (l.kind == 3u && l.size == 0.0);
+// sf:end
+                s.pad = select(0.0, 1.0, pooled) + select(0.0, 2.0, by_water);
                 if (LT_NIGHT_PHOTOMETRY && cutoff && (skyu.flags.x & LT_NIGHT_PHOTOMETRY_BIT) != 0u) {
                     // (`--night-photometry`) its share toward the eye in the fraction (sky_fx.wgsl `fx_eye_share`).
                     s.pad = s.pad + 0.999 * (1.0 - lt_eye_share(head));
@@ -378,6 +471,17 @@ fn lt_emit(l: SkyLight, head: vec3<f32>, cutoff: bool, lantern: bool) {
                     // the lamp inside (sky_fx.wgsl `sprite_vs`)
                     s.pad = s.pad + 4.0;
                 }
+// sf:LAMP_OWNERSHIP+
+                // bit 3: the far sprite draws this lamp's lens (sky_fx.wgsl `sprite_vs`
+                // leaves the lens out; the pool decal, glare and glitter stay). Else
+                // this lens is the lamp's and the far sprite stands down. Outside the
+                // sprite reach or over capacity nothing is marked: the far sprite stays.
+                if (lt_far_lens(head, cutoff)) {
+                    s.pad = s.pad + 8.0;
+                } else {
+                    lt_claim_core();
+                }
+// sf:end
                 lt_sprites[k] = s;
             }
         }
@@ -452,8 +556,29 @@ fn lights_lamps(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
         return;
     }
+// sf:LAMP_OWNERSHIP+
+    lt_static_id = i + 1u;
+// sf:SOURCE_LIGHTING+
+    // Explicit point and spot sources have their own power, colour and
+    // cone. District ownership, pole failures and road tints do not apply.
+    if (l.pad == LT_REGISTERED) {
+        l.pad = 0.0;
+        l.intensity *= lt.scale.x;
+        lt_emit(l, l.pos, false, false, false);
+        return;
+    }
+// sf:end
     // The fallback placement stands down where the props slice's real lamps are resident.
     if (lt_props_tile(l.pos)) {
+// sf:LAMP_OWNERSHIP+
+        // The district's real lamps stand here and draw their own lenses, so
+        // this lamp's far sprite stands down, even where the district has no
+        // socket. Past the change-over the far sprite stands for the place,
+        // as it did before the switch (the real lenses have no far sprite).
+        if (!lt_far_lens(l.pos, l.kind == 0u)) {
+            lt_claim_core();
+        }
+// sf:end
         return;
     }
     l.intensity = l.intensity * lt.scale.x;
@@ -476,7 +601,7 @@ fn lights_lamps(@builtin(global_invocation_id) gid: vec3<u32>) {
         l.color = lt_led(l.color);
     }
     l.color = l.color * lu_tint(seed, units); // (`--lamp-units`) its colour bin
-    lt_emit(l, l.pos, l.kind == 0u, false);
+    lt_emit(l, l.pos, l.kind == 0u, false, l.kind == 0u);
     if (LT_LAMP_BOUNCE && l.kind == 0u) {
         lt_bounce(l.pos, l.size, l.intensity, l.color); // (`--lamp-bounce`) its pool (`size`: the head's height)
     }
@@ -523,8 +648,8 @@ fn lights_props(@builtin(global_invocation_id) gid: vec3<u32>) {
         l.pad = 0.0;
         // Only the lens side of the shielded head is visible to the driver.
         if (dot(l.dir, skyu.eye.xyz - p.pos) > 0.0) {
-            lt_emit(l, p.pos, true, false);
-        } else if (lt_visible(l.pos, l.range)) {
+            lt_emit(l, p.pos, true, false, false);
+        } else if (lt_visible(l.pos, lt_cell_reach(l))) {
             lt_push(l);
         }
         return;
@@ -532,6 +657,11 @@ fn lights_props(@builtin(global_invocation_id) gid: vec3<u32>) {
     // (`--lamp-units`) a district light is a unit (its seed from its post's foot, eo-app props `pad1`;
     // its fixture's glass takes the same, props_draw.wgsl) and (`--luminaires`) a lantern of a
     // twin post carries its share of the post's light (`pad2`, f32 bits; 0: the whole).
+// sf:SOURCE_LIGHTING+
+    // Check the record before the fitted street distribution can
+    // reconstruct nonzero reach and power from its mounting height.
+    if (!(p.range > 0.0 && p.intensity > 0.0 && any(p.colour > vec3f(0.0)))) { return; }
+// sf:end
     let units = lt_units_on() && !tunnel && p.kind != LT_LANDMARK;
     let uf = lu_factor(p.pad1, skyu.night.x, units) * select(1.0, bitcast<f32>(p.pad2), (LUM_ON || tunnel) && p.pad2 != 0u);
     if (uf <= 0.0) {
@@ -580,7 +710,16 @@ fn lights_props(@builtin(global_invocation_id) gid: vec3<u32>) {
     // (`--luminaires`: its sprite keeps its core over the fixture drawn with its glass lit:
     // the lamp seen through a lantern's clear panes, a cobra head's lens's glare)
     let lantern = LUM_ON && (skyu.flags.x & LUM_BIT) != 0u && !tunnel && (p.kind == LT_MODEL_HISTORIC || p.kind == LT_MODEL_BANNER);
-    lt_emit(l, p.pos, !tunnel && p.kind != LT_LANDMARK && p.kind != LT_MODEL_HISTORIC && p.kind != LT_MODEL_BANNER, lantern);
+    var in_map = false;
+// sf:SOURCE_LIGHTING+
+    // Mirror lamp_pools::Pool::district before the final gather. Bore,
+    // elevated and decorative sources do not hand off to a ground map.
+    let road = p.kind == LT_MODEL_HISTORIC || p.kind == LT_MODEL_BANNER || p.kind == LT_MODEL_COBRA || p.kind == LT_MODEL_EMBARCADERO;
+    let share = select(1.0, bitcast<f32>(p.pad2), LUM_ON && p.pad2 != 0u);
+    let reach = (p.source_lift / LT_JS_SOURCE_LIFT_MH) * LT_CINE_RANGE_MH;
+    in_map = p.pad0 == 0u && road && reach > 0.0 && reach <= LT_TILE_M && share > 0.0 && share <= 1.0;
+// sf:end
+    lt_emit(l, p.pos, !tunnel && p.kind != LT_LANDMARK && p.kind != LT_MODEL_HISTORIC && p.kind != LT_MODEL_BANNER, lantern, in_map);
     if (LT_LAMP_BOUNCE && !tunnel && p.kind != LT_LANDMARK && p.source_lift > 0.0) {
         // (`--lamp-bounce`) its pool: the nadir at the RP-8 peak from its head's height.
         let hb = p.source_lift / LT_JS_SOURCE_LIFT_MH;
@@ -685,7 +824,7 @@ const SHOP_INT_TUBE_Y: u32 = 32771u;
 const SHOP_INT_SHADOW_FLAG: u32 = 65536u;
 const INTERIOR_SHADOW_LIGHT_KIND: u32 = 11u;
 
-/// (`--supermarket`, `--interior-volumes`) An interior practical (open all day, aimed down): lit
+/// (`--supermarket`, `--interior-volumes`) An interior practical (open all day): lit
 /// day and night at the indoor scale (`lt.interior.x`), its tube's axis carried by the cone's
 /// cosines (`sky_sm_tube_axis` / `iv_tube_axis`). When bit 16 (`SHOP_INT_SHADOW_FLAG`) is set in
 /// `p.kind`, emits `INTERIOR_SHADOW_LIGHT_KIND` (11) so `light_shadow.wgsl::ls_is_lamp` allocates
@@ -849,7 +988,18 @@ fn lights_shops(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
 // sf:end
-// sf:SUPERMARKET|INTERIOR_VOLUMES_ALL+
+// sf:SOURCE_LIGHTING&SUPERMARKET|SOURCE_LIGHTING&INTERIOR_VOLUMES_ALL+
+    if (i < min(u32(lt.shops.x), arrayLength(&lt_shops))) {
+        let tube = lt_shops[i];
+        let kind = tube.kind & ~SHOP_INT_SHADOW_FLAG;
+        if (kind == SHOP_INT_TUBE_X || kind == SHOP_INT_TUBE_Y || kind == SHOP_INT_TUBE_Z) {
+            // The tag identifies the fixture. Its direction only shapes the
+            // beam. An inactive tagged tube cannot become a shop window.
+            if (tube.span >= 24.0) { lt_interior_shop(tube); }
+            return;
+        }
+    }
+// sf:!SOURCE_LIGHTING&SUPERMARKET|!SOURCE_LIGHTING&INTERIOR_VOLUMES_ALL+
     if (i < min(u32(lt.shops.x), arrayLength(&lt_shops)) && lt_shops[i].span >= 24.0 && lt_shops[i].dir.y < -0.5) {
         lt_interior_shop(lt_shops[i]); // (`--supermarket`, `--interior-volumes`) interior practicals: their own scale and reach
         return;
@@ -905,21 +1055,24 @@ fn lights_shops(@builtin(global_invocation_id) gid: vec3<u32>) {
     l.kind = SHOP_KIND;
     l.size = p.area;
     l.pad = 0.0;
-    if (lt_visible(l.pos, l.range)) {
+    if (lt_visible(l.pos, lt_cell_reach(l))) {
         lt_push(l);
     }
 }
 
 // ---- deterministic nearest-first light ranking & clustering (even without `--light-shadows`) ----
-// Eliminates froxel-grid block artefacts and frame-to-frame TAA flicker when >32 lights overlap
-// a cluster by sorting `lt_frame[0..n]` by priority tier (streetlamps/headlights -> shops/neon/
-// rear-lamps/signals -> bounce) and distance to the eye before filling each froxel deterministically.
+// The atlas and unsaturated clusters use a common tier and eye-distance order.
+// Source lighting resolves oversubscription locally, after the intersection tests.
 
 const LT_SHOP_RANK_M2: f32 = 1.0e7;
 
+fn lt_shop_tier(l: SkyLight) -> bool {
+    return l.kind == SHOP_KIND || l.kind == NEON_KIND || l.kind == NT_SIGNAL_KIND || l.kind == NT_REAR_KIND || l.kind == LT_REAR_KIND || l.kind == 2u;
+}
+
 fn lt_rank_key(l: SkyLight) -> vec4<u32> {
     let d = l.pos - skyu.eye.xyz;
-    let tier1 = l.kind == SHOP_KIND || l.kind == NEON_KIND || l.kind == NT_SIGNAL_KIND || l.kind == NT_REAR_KIND || l.kind == LT_REAR_KIND || l.kind == 2u;
+    let tier1 = lt_shop_tier(l);
     var d2 = select(dot(d, d), dot(d, d) + LT_SHOP_RANK_M2, tier1);
     if (LT_LAMP_BOUNCE && l.kind == LT_BOUNCE_KIND) {
         d2 = dot(d, d) + 2.0 * LT_SHOP_RANK_M2;
@@ -942,12 +1095,146 @@ fn lt_rank_less(a: vec4<u32>, am: vec2<u32>, ai: u32, b: vec4<u32>, bm: vec2<u32
     return ai < bi;
 }
 
+// sf:CLUSTER_FIT+
+// (`--cluster-fit`, with `--source-lighting`) A light enters a cell only where
+// its field can reach it. Three tests, each exact about where a light is zero
+// and conservative about the cell: a light's sphere against the cell itself
+// (the frustum slice between its four side planes: the box `lo`..`hi` round
+// it is up to 3.4 times the cell's width at the frame's edge); a low beam's
+// sideways wedge against the cell's ball (sky_light.wgsl kind 1: `side` is a
+// smoothstep from `cos_outer` on the horizontal angle from the heading,
+// widened by SKY_NL_BEAM_SIDE_WIDEN under `--night-light`); a kind 3 spot's
+// cone against the ball (a smoothstep from `cos_outer` on the angle from its
+// axis). And a full cell ranks a low beam by the most of its peak the cell can
+// take (`lt_fit_share`): by its peak alone, 20,000 cd outranked every lamp in
+// cells only the beam's 0.3-3 % stray reaches, and the lights a cell kept
+// changed from one cell to the next.
+const LT_FIT_HEAD_WIDEN: f32 = 1.5;
+// The low beam over its cut-off (sky_light.wgsl `sky_head_glare`, SKY_HEAD_STRAY):
+// x..y deg over the horizontal the fall's ends, z the stray share, w the glare's.
+const LT_FIT_HEAD_STRAY: vec4<f32> = vec4<f32>(4.0, 10.0, 0.0031, 0.031);
+// The low beam's near-field limit (sky_light.wgsl: x (d / 6.5)^2 inside 6.5 m), squared.
+const LT_FIT_HEAD_NEAR_M2: f32 = 42.25;
+
+/// The ball round a cell's box (view space): xyz its middle, w its radius.
+fn lt_fit_ball(lo: vec3<f32>, hi: vec3<f32>) -> vec4<f32> {
+    return vec4<f32>(0.5 * (lo + hi), 0.5 * length(hi - lo));
+}
+
+/// Whether the sphere at `c` (view space) of radius `r` meets the cell whose
+/// box is `lo`..`hi`: between its two depths and its four side planes through
+/// the eye (x = k z, y = k z; the box's corners give each slope back).
+fn lt_fit_cell(c: vec3<f32>, r: f32, lo: vec3<f32>, hi: vec3<f32>) -> bool {
+    if (c.z + r < lo.z || c.z - r > hi.z) {
+        return false;
+    }
+    let k0 = vec2<f32>(lo.x / select(lo.z, hi.z, lo.x < 0.0), lo.y / select(lo.z, hi.z, lo.y < 0.0));
+    let k1 = vec2<f32>(hi.x / select(hi.z, lo.z, hi.x < 0.0), hi.y / select(hi.z, lo.z, hi.y < 0.0));
+    let under = k0 * c.z - c.xy;
+    let over = c.xy - k1 * c.z;
+    return all(under <= r * sqrt(vec2<f32>(1.0) + k0 * k0)) && all(over <= r * sqrt(vec2<f32>(1.0) + k1 * k1));
+}
+
+/// Whether the cone at `p` about the unit axis `a`, of half angle `t` (under a
+/// quarter turn, where it is convex), can reach the ball: the ball's middle is
+/// no further than its radius outside the cone's side.
+fn lt_fit_cone(p: vec3<f32>, a: vec3<f32>, t: f32, ball: vec4<f32>) -> bool {
+    let v = ball.xyz - p;
+    let ax = dot(v, a);
+    let perp = sqrt(max(dot(v, v) - ax * ax, 0.0));
+    return perp * cos(t) - ax * sin(t) <= ball.w;
+}
+
+/// Whether the light's own field can reach the cell whose box is `lo`..`hi`.
+fn lt_fit_light(l: SkyLight, lo: vec3<f32>, hi: vec3<f32>) -> bool {
+    let ball = lt_fit_ball(lo, hi);
+    let p = lt_view(l.pos);
+    let a = vec3<f32>(dot(l.dir, skyu.cam_right.xyz), dot(l.dir, skyu.cam_up.xyz), dot(l.dir, skyu.cam_fwd.xyz));
+    if (l.kind == 1u) {
+        // the heading's wedge in the horizontal plane (the world's up, in view space)
+        let up = vec3<f32>(skyu.cam_right.y, skyu.cam_up.y, skyu.cam_fwd.y);
+        let ah = a - up * dot(a, up);
+        let al = length(ah);
+        if (al < 1e-3) {
+            return true;
+        }
+        let v = ball.xyz - p;
+        let t = min(acos(clamp(l.cos_outer, -1.0, 1.0)) * LT_FIT_HEAD_WIDEN, 1.5);
+        return lt_fit_cone(vec3<f32>(0.0), ah / al, t, vec4<f32>(v - up * dot(v, up), ball.w));
+    }
+    if (l.kind == 3u && l.cos_outer > 0.0 && l.cos_outer < 1.0) {
+        return lt_fit_cone(p, a / max(length(a), 1e-6), acos(l.cos_outer), ball);
+    }
+    return true;
+}
+
+/// The most of a low beam's peak a point of the cell can take, over the
+/// inverse square the cell's rank already holds (`d2`: the light to the box,
+/// squared): its vertical law (UN ECE R112 as sky_light.wgsl kind 1 shapes
+/// it) over the ball's elevations from the lamp, and its near-field limit.
+/// 1 for every other light.
+fn lt_fit_share(l: SkyLight, d2: f32, lo: vec3<f32>, hi: vec3<f32>) -> f32 {
+    if (l.kind != 1u) {
+        return 1.0;
+    }
+    let near = max(d2, 0.04) / max(d2, LT_FIT_HEAD_NEAR_M2);
+    let ball = lt_fit_ball(lo, hi);
+    let v = ball.xyz - lt_view(l.pos);
+    let dist = length(v);
+    if (dist <= ball.w) {
+        return near;
+    }
+    let up = vec3<f32>(skyu.cam_right.y, skyu.cam_up.y, skyu.cam_fwd.y);
+    // degrees under the lamp's horizontal: the ball's middle, and its angular radius
+    let mid = -asin(clamp(dot(v, up) / dist, -1.0, 1.0)) * 57.29578;
+    let half = asin(clamp(ball.w / dist, 0.0, 1.0)) * 57.29578;
+    let dep = vec2<f32>(mid - half, mid + half);
+    var vert = 1.0;
+    if (dep.y < 0.6) {
+        // all of it over the cut-off: the glare zone, the stray light high over it
+        vert = mix(LT_FIT_HEAD_STRAY.w, LT_FIT_HEAD_STRAY.z, smoothstep(LT_FIT_HEAD_STRAY.x, LT_FIT_HEAD_STRAY.y, -dep.y));
+    } else if (dep.y < 1.3) {
+        vert = mix(LT_FIT_HEAD_STRAY.w, 1.0, (dep.y - 0.6) / 0.7);
+    } else if (dep.x > 2.5) {
+        vert = (2.5 / dep.x) * (2.5 / dep.x);
+    }
+    return vert * near;
+}
+// sf:end
+
 /// Tightened cluster intersection test: vehicle headlights (`kind == 1`) project forward along
 /// `l.dir`, and downward interior ceiling practicals (`kind == 4|11`, `cos_outer < 0`, `dir.y < -0.7`)
 /// emit into the room below the ceiling rather than the slab above, cutting cross-level cluster
 /// overlap ~3-4x while covering the full luminaire lobe.
 fn lt_cluster_hit(l: SkyLight, lo: vec3<f32>, hi: vec3<f32>) -> bool {
     let is_head = l.kind == 1u;
+// sf:SOURCE_LIGHTING+
+    // Keep every point that can see a practical. The old displaced
+    // sphere both clipped the sides of a tube's lobe and admitted cells
+    // wholly behind it. Compare the largest possible axial projection
+    // to the most permissive cutoff anywhere in the cell. A grazing
+    // corner must survive even if the centre is outside the lobe.
+    if (l.kind == SHOP_KIND || l.kind == 11u) {
+        let p = lt_view(l.pos);
+        let r = lt_cell_reach(l);
+        let d = p - clamp(p, lo, hi);
+        if (dot(d, d) > r * r) { return false; }
+        if (l.cos_outer <= -1.) { return true; }
+        let a = vec3f(dot(l.dir, skyu.cam_right.xyz), dot(l.dir, skyu.cam_up.xyz), dot(l.dir, skyu.cam_fwd.xyz));
+        let axial = dot(a, select(lo, hi, a >= vec3f(0.)) - p);
+        // Exterior shop spill can wrap to -0.22. The negative cutoff
+        // makes a larger distance a conservative bound on the cone.
+        let cutoff = select(-0.22, l.cos_outer, l.cos_outer < 0.);
+        return axial >= cutoff * max(r, 0.2);
+    }
+// sf:CLUSTER_FIT+
+    if (!lt_fit_light(l, lo, hi)) {
+        return false;
+    }
+// sf:SOURCE_LIGHTING+
+    let center = select(l.pos, l.pos + l.dir * (0.5 * l.range), is_head);
+    let rad = select(lt_cell_reach(l), 0.55 * l.range, is_head);
+// sf:SOURCE_LIGHTING-
     let is_int_down = (l.kind == 4u || l.kind == 11u) && l.cos_outer < 0.0 && l.dir.y < -0.7;
     var center = select(l.pos, l.pos + l.dir * (0.5 * l.range), is_head);
     var rad = select(l.range, 0.55 * l.range, is_head);
@@ -955,8 +1242,14 @@ fn lt_cluster_hit(l: SkyLight, lo: vec3<f32>, hi: vec3<f32>) -> bool {
         center = l.pos + l.dir * (0.25 * l.range);
         rad = 0.88 * l.range;
     }
+// sf:end
     let v = lt_view(center);
     let dd = v - clamp(v, lo, hi);
+// sf:CLUSTER_FIT+
+    if (!lt_fit_cell(v, rad, lo, hi)) {
+        return false;
+    }
+// sf:end
     return dot(dd, dd) <= rad * rad;
 }
 
@@ -1006,6 +1299,69 @@ fn lights_rank(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_inv
 }
 
 var<workgroup> ltc_hits: array<u32, 64>;
+// sf:SOURCE_LIGHTING+
+// Overflow only. Merge the best 32 with at most one 64-light batch.
+// Each candidate refers to a rank in lt_order. The atlas keeps its
+// original priority and shadow cache keys whatever this cell chooses.
+var<workgroup> ltc_candidates: array<u32, 96>;
+var<workgroup> ltc_keys: array<u32, 96>;
+
+fn lt_cell_key(k: u32, lo: vec3f, hi: vec3f) -> u32 {
+    let l = lt_frame[lt_order[k]];
+    let p = lt_view(l.pos);
+    let q = p - clamp(p, lo, hi);
+    let d2 = dot(q, q);
+    let reach = lt_cell_reach(l);
+    let u = d2 / max(reach * reach, 1e-8);
+    let w = max(1. - u * u, 0.);
+    // Peak unoccluded irradiance over the box, using the shader's
+    // inverse-square floor and squared window. Group similar powers by
+    // exponent + two mantissa bits to avoid churn on tiny camera moves.
+    let flux = l.intensity * dot(l.color, vec3f(0.2126, 0.7152, 0.0722));
+    let power = max(0., flux * w * w / max(d2, 0.04));
+// sf:SOURCE_LIGHTING&!CLUSTER_FIT+
+    let bucket = bitcast<u32>(power) >> 21u;
+// sf:CLUSTER_FIT+
+    let bucket = bitcast<u32>(power * lt_fit_share(l, d2, lo, hi)) >> 21u;
+// sf:SOURCE_LIGHTING+
+    var tier = select(2u, 1u, lt_shop_tier(l));
+    if (LT_LAMP_BOUNCE && l.kind == LT_BOUNCE_KIND) { tier = 0u; }
+// sf:SOURCE_LIGHTING&GARAGE_LIGHTS+
+    // A deck stores its irradiance in size, never in intensity.
+    if (l.kind == GL_DECK_KIND) { tier = 3u; }
+// sf:SOURCE_LIGHTING+
+    // Only the deck needs reserved service. A shadow tile does not make a
+    // weak tube more luminous. Break ties within a power bucket by class,
+    // world position and finally unique gather rank (1024 frame lights).
+    let deck = select(0u, 0x80000000u, tier == 3u);
+    // A storage vec3 may lower to packed_float3 on Metal, whose size
+    // differs from uint3. Reinterpret the three scalar lanes exactly.
+    let b = vec3u(bitcast<u32>(l.pos.x), bitcast<u32>(l.pos.y), bitcast<u32>(l.pos.z));
+    let tie = u32(sky_hash1(b.x ^ (b.y * 17u) ^ (b.z * 257u)) * 511.);
+    return deck | (bucket << 21u) | (tier << 19u) | (tie << 10u) | (1023u - k);
+}
+
+fn lt_cell_trim(lid: u32, count: u32, lo: vec3f, hi: vec3f) {
+    var ids = vec2u(0u);
+    var keys = vec2u(0u);
+    for (var j = 0u; j < 2u; j++) {
+        let i = lid + 64u * j;
+        if (i < count) {
+            ids[j] = ltc_candidates[i];
+            keys[j] = lt_cell_key(ids[j], lo, hi);
+            ltc_keys[i] = keys[j];
+        }
+    }
+    workgroupBarrier();
+    var rank = vec2u(0u);
+    for (var j = 0u; j < count; j++) {
+        rank += select(vec2u(0u), vec2u(1u), vec2u(ltc_keys[j]) > keys);
+    }
+    if (lid < count && rank.x < LT_CAP) { ltc_candidates[rank.x] = ids.x; }
+    if (lid + 64u < count && rank.y < LT_CAP) { ltc_candidates[rank.y] = ids.y; }
+    workgroupBarrier();
+}
+// sf:end
 
 @compute @workgroup_size(64)
 fn lights_cluster(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) lid: u32) {
@@ -1064,6 +1420,14 @@ fn lights_cluster(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocati
             workgroupBarrier();
         }
         let slot = count + ltc_hits[lid] - 1u;
+// sf:SOURCE_LIGHTING+
+        if (hit == 1u) { ltc_candidates[slot] = k; }
+        count += workgroupUniformLoad(&ltc_hits[63]);
+        if (count > LT_CAP) {
+            lt_cell_trim(lid, count, lo, hi);
+            count = LT_CAP;
+        }
+// sf:SOURCE_LIGHTING-
         if (hit == 1u && slot < LT_CAP) {
             lt_clusters[total + c * LT_CAP + slot] = idx;
         }
@@ -1072,7 +1436,13 @@ fn lights_cluster(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocati
         if (count >= LT_CAP) {
             break;
         }
+// sf:end
     }
+// sf:SOURCE_LIGHTING+
+    if (lid < count) {
+        lt_clusters[total + c * LT_CAP + lid] = lt_order[ltc_candidates[lid]];
+    }
+// sf:end
     if (lid == 0u) {
         lt_clusters[c] = min(count, LT_CAP);
         if (c == 0u) {

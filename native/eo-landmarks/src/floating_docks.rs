@@ -338,7 +338,7 @@ pub fn build_meshes(docks: &[Dock], sea: f64) -> DockMeshes {
         // Guide piles: along a main walk every PILE_PITCH_M, sides alternating;
         // one at a finger's outer end.
         let pile = |m: &mut MeshArrays, c: [f64; 2]| {
-            m.lathe(c[0], c[1], &[[PILE_R_M, sea - PILE_FOOT_M], [PILE_R_M, top + PILE_TOP_M], [0.0, top + PILE_TOP_M]], 8, pile_c, None, None);
+            m.round_lathe(c[0], c[1], &[[PILE_R_M, sea - PILE_FOOT_M], [PILE_R_M, top + PILE_TOP_M], [0.0, top + PILE_TOP_M]], 8, pile_c);
         };
         let len = length(&d.line);
         let pts = samples(&d.line, 0.5);

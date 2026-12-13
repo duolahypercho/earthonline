@@ -1,0 +1,192 @@
+[
+  {
+    "name": "dome-rib",
+    "eye": [
+      14.7,
+      110,
+      -119
+    ],
+    "look_at": [
+      14.03979,
+      95.00788,
+      -132.28837
+    ],
+    "fov": 13,
+    "weather": "clear",
+    "time_of_day": 14,
+    "day_of_year": 265
+  },
+  {
+    "name": "dome-lead",
+    "eye": [
+      14.7,
+      110,
+      -119
+    ],
+    "look_at": [
+      15.28651,
+      94.86997,
+      -132.64832
+    ],
+    "fov": 13,
+    "weather": "clear",
+    "time_of_day": 14,
+    "day_of_year": 265
+  },
+  {
+    "name": "east-rib",
+    "eye": [
+      39,
+      109,
+      -140
+    ],
+    "look_at": [
+      22.80442,
+      95.00788,
+      -141.053
+    ],
+    "fov": 24,
+    "weather": "clear",
+    "time_of_day": 9,
+    "day_of_year": 265
+  },
+  {
+    "name": "east-lead",
+    "eye": [
+      39,
+      109,
+      -140
+    ],
+    "look_at": [
+      22.44447,
+      94.86997,
+      -142.29971
+    ],
+    "fov": 24,
+    "weather": "clear",
+    "time_of_day": 9,
+    "day_of_year": 265
+  },
+  {
+    "name": "dome-full",
+    "eye": [
+      102,
+      79,
+      -145
+    ],
+    "look_at": [
+      14,
+      76,
+      -141.053
+    ],
+    "fov": 38,
+    "weather": "clear",
+    "time_of_day": 9,
+    "day_of_year": 265
+  },
+  {
+    "name": "facing-plaza",
+    "eye": [
+      151,
+      23,
+      -144
+    ],
+    "look_at": [
+      14,
+      49,
+      -141.053
+    ],
+    "fov": 46,
+    "weather": "clear",
+    "time_of_day": 9,
+    "day_of_year": 265
+  },
+  {
+    "name": "dome-dusk",
+    "eye": [
+      84,
+      97,
+      -148
+    ],
+    "look_at": [
+      14,
+      90,
+      -141
+    ],
+    "fov": 31,
+    "weather": "clear",
+    "time_of_day": 18.7,
+    "day_of_year": 265
+  },
+  {
+    "name": "dome-rain",
+    "eye": [
+      88,
+      64,
+      -150
+    ],
+    "look_at": [
+      14,
+      69,
+      -141
+    ],
+    "fov": 43,
+    "weather": "drizzle",
+    "time_of_day": 19,
+    "day_of_year": 265
+  },
+  {
+    "time_of_day": 10.3,
+    "day_of_year": 265,
+    "weather": "clear",
+    "far": 2800,
+    "fov": 52,
+    "name": "hall-near",
+    "eye": [
+      14.0398,
+      63.2142,
+      53.9964
+    ],
+    "look_at": [
+      14.0398,
+      63.2142,
+      -141.053
+    ]
+  },
+  {
+    "time_of_day": 10.3,
+    "day_of_year": 265,
+    "weather": "clear",
+    "far": 2800,
+    "fov": 52,
+    "name": "hall-front",
+    "eye": [
+      47,
+      19,
+      -78
+    ],
+    "look_at": [
+      28,
+      25,
+      -137
+    ]
+  },
+  {
+    "time_of_day": 10.3,
+    "day_of_year": 265,
+    "weather": "clear",
+    "far": 2800,
+    "fov": 52,
+    "name": "hall-far",
+    "eye": [
+      14,
+      80,
+      401
+    ],
+    "look_at": [
+      14.0398,
+      63.2142,
+      -141.053
+    ]
+  }
+]

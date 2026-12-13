@@ -388,11 +388,14 @@ impl Frame {
 struct Mailbox {
     /// Frame time posted by the render thread and not yet simulated.
     pending_dt: f64,
+    // Set by offline captures only. Acknowledge after frame publication.
+    capture_ack: Option<std::sync::mpsc::Sender<()>>,
     foci: Vec<Option<Focus>>,
     traffic_obstacle: Option<(Option<TrafficObstacle>, Option<TrafficObstacle>)>,
     traffic_observations: Option<Vec<TrafficObservation>>,
-    /// (`--npc-interact`) the player's actions since the last step; empty without it.
-    pending_commands: Vec<SimCommand>,
+    /// Region index and local action. Through traffic has a separate identity space.
+    pending_commands: Vec<(usize, SimCommand)>,
+    taken_corridor: Vec<u32>,
     middle: Frame,
     fresh: bool,
     shutdown: bool,
@@ -407,6 +410,7 @@ struct AsyncShared {
 pub struct AsyncSim {
     shared: Arc<AsyncShared>,
     front: Frame,
+    sync_capture: bool,
     thread: Option<JoinHandle<World>>,
 }
 
@@ -425,10 +429,12 @@ impl AsyncSim {
         let shared = Arc::new(AsyncShared {
             mail: Mutex::new(Mailbox {
                 pending_dt: 0.0,
+                capture_ack: None,
                 foci: vec![None; regions],
                 traffic_obstacle: None,
                 traffic_observations: None,
                 pending_commands: Vec::new(),
+                taken_corridor: Vec::new(),
                 middle: first.clone(),
                 fresh: false,
                 shutdown: false,
@@ -442,9 +448,9 @@ impl AsyncSim {
                 let mut back = Frame::default();
                 let mut foci: Vec<Option<Focus>> = vec![None; regions];
                 loop {
-                    let (dt, obstacle, observations, commands) = {
+                    let (dt, obstacle, observations, commands, taken_corridor, capture_ack) = {
                         let mut m = s.mail.lock().unwrap();
-                        while m.pending_dt <= 0.0 && m.pending_commands.is_empty() && !m.shutdown {
+                        while m.pending_dt <= 0.0 && m.pending_commands.is_empty() && m.taken_corridor.is_empty() && !m.shutdown {
                             m = s.wake.wait(m).unwrap();
                         }
                         if m.shutdown {
@@ -459,6 +465,8 @@ impl AsyncSim {
                             m.traffic_obstacle.take(),
                             m.traffic_observations.take(),
                             std::mem::take(&mut m.pending_commands),
+                            std::mem::take(&mut m.taken_corridor),
+                            m.capture_ack.take(),
                         )
                     };
                     for (i, f) in foci.iter().enumerate() {
@@ -474,22 +482,25 @@ impl AsyncSim {
                         region.traffic_observations = observations;
                     }
                     hook(&mut world); // agents
-                    // (`--npc-interact`) the player's actions, on the first region (the local one).
-                    let had_commands = !commands.is_empty();
-                    if had_commands {
-                        let t = world.time;
-                        if let Some(region) = world.regions.first_mut() {
-                            for cmd in commands {
-                                region.apply_command(&world.net, cmd, t);
-                            }
+                    let had_commands = !commands.is_empty() || !taken_corridor.is_empty();
+                    if let Some(corridors) = &mut world.corridors {
+                        for id in taken_corridor {
+                            corridors.take_vehicle(id);
+                        }
+                    }
+                    for &(index, cmd) in &commands {
+                        if let Some(region) = world.regions.get_mut(index) {
+                            region.apply_command(&world.net, cmd, world.time);
                         }
                     }
                     let ran = world.advance(dt);
                     if ran == 0 && had_commands {
                         // no step this time: the output shows the action now.
                         let t = world.time;
-                        if let Some(region) = world.regions.first_mut() {
-                            region.write_output(&world.net, t);
+                        for (index, _) in commands {
+                            if let Some(region) = world.regions.get_mut(index) {
+                                region.write_output(&world.net, t);
+                            }
                         }
                     }
                     if ran > 0 || had_commands {
@@ -498,17 +509,41 @@ impl AsyncSim {
                         std::mem::swap(&mut m.middle, &mut back);
                         m.fresh = true;
                     }
+                    if let Some(ack) = capture_ack {
+                        let _ = ack.send(());
+                    }
                 }
             })
             .expect("spawn simulation thread");
-        AsyncSim { shared, front: first, thread: Some(thread) }
+        AsyncSim { shared, front: first, sync_capture: false, thread: Some(thread) }
+    }
+
+    /// Offline captures submit frames faster than wall time. Make those
+    /// posts wait for publication so separate frames cannot accumulate into
+    /// a single post and hit the real-time catch-up limit.
+    pub fn set_sync_capture(&mut self, enabled: bool) {
+        self.sync_capture = enabled;
     }
 
     /// (`--npc-interact`) Queue a player's action (a car taken, a walker bumped, a horn)
     /// for the simulation thread, applied before its next step.
     pub fn push_command(&self, cmd: SimCommand) {
         let mut m = self.shared.mail.lock().unwrap();
-        m.pending_commands.push(cmd);
+        m.pending_commands.push((0, cmd));
+        self.shared.wake.notify_one();
+    }
+
+    /// Take the exact vehicle identified by the feed's region/id or through-traffic key.
+    pub fn take_traffic_vehicle(&self, key: u64, player_pos: [f64; 3], player_yaw: f64) {
+        let mut m = self.shared.mail.lock().unwrap();
+        let vehicle_id = key as u32;
+        if key & (1 << 63) != 0 {
+            m.taken_corridor.push(vehicle_id);
+        } else {
+            m.pending_commands.push(((key >> 32) as usize, SimCommand::StealVehicle {
+                vehicle_id, player_pos, player_yaw,
+            }));
+        }
         self.shared.wake.notify_one();
     }
 
@@ -543,7 +578,15 @@ impl AsyncSim {
                 *slot = Some(f);
             }
         }
-        self.shared.wake.notify_one();
+        if self.sync_capture && frame_dt > 0.0 {
+            let (tx, rx) = std::sync::mpsc::channel();
+            m.capture_ack = Some(tx);
+            self.shared.wake.notify_one();
+            drop(m);
+            rx.recv().expect("simulation stopped before capture frame was published");
+        } else {
+            self.shared.wake.notify_one();
+        }
     }
 
     /// Render thread: the newest published frame (swapped in if the simulation has finished one).

@@ -437,7 +437,7 @@ pub fn apply_foot_slope_ik(
     for (idx, &(_, _, foot, toe)) in feet.iter().enumerate() {
         let f_world = world_pos + world_rot * (pose.pos[foot] * s);
         let gy = ground_fn(f_world.x as f64, f_world.z as f64) as f32;
-        let dy = ((gy - world_pos.y) / s).clamp(-0.32, 0.32);
+        let dy = ((gy - world_pos.y) / s).clamp(-0.42, 0.42);
         let bind_ankle_y = bind[foot][1];
         let lift = (pose.pos[foot].y - bind_ankle_y).max(0.0);
         // Strongly plant stance foot; smoothly release during swing phase.

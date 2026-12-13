@@ -166,6 +166,26 @@ struct LookUniform {
 pub const LOOK_UNIFORM_BYTES: usize = std::mem::size_of::<LookUniform>();
 pub const LOOK_LX_OFFSET: usize = std::mem::offset_of!(LookUniform, lx);
 
+// The daylight model already integrates the Lambertian lower hemisphere.
+// Keep the total and the part driven by direct sun separate, in the same
+// weather grade as apply_daylight. The shader applies daylight weight once.
+fn ground_daylight(d: &eo_look::phys::Daylight, grade: [f64; 3]) -> [[f32; 3]; 2] {
+    let total = d.face_split([0., -1., 0.]).ground;
+    let sky = d.face_split([0., 1., 0.]).sky;
+    let solar = eo_look::bounce::sh_ground_sun(total, sky, d.key, d.sun[1], 1.);
+    [total, solar].map(|rgb| [0, 1, 2].map(|i| (rgb[i] * grade[i]) as f32))
+}
+
+fn write_ground_daylight(u: &mut LookUniform, [ground, solar]: [[f32; 3]; 2]) {
+    // sh[0..4].w carry wind, cloud attenuation and the reference exposure.
+    for c in 0..3 {
+        u.sh[4 + c][3] = ground[c];
+    }
+    u.sh[7][3] = solar[0];
+    u.sh[8][3] = solar[1];
+    u.lx[23][3] = solar[2];
+}
+
 /// Precompute the frame-constant ambient occluder, soffit, and ground-lobe terms
 /// into `u.lx[16..24]` so `ambient.wgsl` avoids redundant per-pixel SH9 reads and
 /// physical-sky branches across every city fragment pipeline (reducing Apple AGX VGPR pressure).
@@ -199,7 +219,7 @@ fn populate_occluder_lx(u: &mut LookUniform, phys_sky: bool) {
         u.lx[22][c] = g_lobe;
         u.lx[23][c] = (u.hemi_ground[c] + p_gnd * (0.60 * w)) * bounce_mul;
     }
-    crate::light_balance::fill_lx(&mut u.lx, &u.sh, u.key, u.key_dir, u.hemi_sky, w); // (`--light-balance`) lx[16..19].w
+    crate::light_balance::fill_lx(&mut u.lx, &u.sh, u.key, u.key_dir, u.hemi_sky, w); // (`--light-balance`) lx[16,22,18,19].w
 }
 
 #[repr(C)]
@@ -273,6 +293,69 @@ pub fn refresh_mask(force_all: bool, jumped: bool, turned: bool, stable: bool, r
         _ if stable => REFRESH_MASKS_STABLE[rotation % REFRESH_MASKS_STABLE.len()],
         _ => 1u32 << REFRESH_SCHEDULE[rotation % REFRESH_SCHEDULE.len()],
     }
+}
+
+/// Keep the normal cadence unless the old box would clamp samples from
+/// this view. Use the six normalized culling planes (distances in metres).
+/// For a plane, the least distance over a rectangular frustum slice is
+/// attained at an extreme corner on one of its two end faces.
+fn shadow_coverage_mask(
+    mut mask: u32,
+    cam: &CascadeCamera,
+    held: &[shadow::Cascade; CASCADES],
+    fitted: &[shadow::Cascade; CASCADES],
+    blend: bool,
+    soft: bool,
+) -> u32 {
+    if mask == (1 << CASCADES) - 1 {
+        return mask;
+    }
+    let h = (0.5 * cam.fov_y_deg.to_radians()).tan();
+    let eye = glam::DVec3::from(cam.eye);
+    let forward = glam::DVec3::from(cam.forward);
+    let right = glam::DVec3::from(cam.right) * (cam.aspect * h);
+    let up = glam::DVec3::from(cam.up) * h;
+    for c in 0..CASCADES {
+        let bit = 1 << c;
+        let old = &held[c];
+        if mask & bit != 0 || old.view_proj == fitted[c].view_proj {
+            continue;
+        }
+        let far = fitted[c].split_far;
+        let mut near = if c == 0 { cam.near } else { fitted[c - 1].split_far };
+        if blend && c > 0 {
+            let start = if c == 1 { 0.0 } else { fitted[c - 2].split_far };
+            near -= (near - start) * shadow::CASCADE_BLEND_BAND;
+        }
+        let clearance = |plane: [f32; 4]| {
+            let n = glam::DVec3::new(plane[0] as f64, plane[1] as f64, plane[2] as f64);
+            let slope = n.dot(forward) - n.dot(right).abs() - n.dot(up).abs();
+            n.dot(eye) + plane[3] as f64 + slope * if slope < 0.0 { far } else { near }
+        };
+        // lk_cascade / lk_cascade_soft: normal offset at grazing, the
+        // capped search disc or tent, and a texel for bilinear support.
+        let texel = old.texel_world;
+        let offset = old.normal_bias + 1.65 * texel;
+        let radius = if soft { eo_look::penumbra::search_radius_texels(texel).min(6.0) } else { 0.0 };
+        let xy = offset + (radius.max(1.0) + 1.0) * texel;
+        // A projected tap can move in depth along both plane gradients.
+        let z = offset + 2.8 * old.depth_bias_m
+            + radius * texel * std::f64::consts::SQRT_2 * eo_look::penumbra::MAX_PLANE_SLOPE;
+        for (i, &plane) in old.planes.iter().enumerate() {
+            let room = clearance(plane);
+            let guard = if i < 4 { xy } else { z };
+            if room < guard {
+                let fresh = clearance(fitted[c].planes[i]);
+                // Some newly fitted corners also have a tight margin.
+                // Repainting the same edge cannot restore missing room.
+                if fresh > room && (room < 0.0 || fresh >= guard || fresh - room > 2.0 * texel) {
+                    mask |= bit;
+                    break;
+                }
+            }
+        }
+    }
+    mask
 }
 
 /// The count emulation's recovery cull of the shadow lists counts every
@@ -370,6 +453,20 @@ pub struct LookOptions {
     pub water: bool,
     /// the water pass's features (water.rs `FEAT_*`; `--no-water-instanced`, `--no-water-brdf`, `--no-water-body`, `--no-water-foam-cover`).
     pub water_features: u32,
+    /// Shared optical profiles for marine and inland waters (opt-in at launch).
+    pub water_profiles: bool,
+    /// Resolve calm lake reflections and omit cinematic film grain (`--clear-water`).
+    pub clear_water: bool,
+    /// Wind waves and depth-dependent clarity on inland water (`--water-waves`).
+    pub water_waves: bool,
+    /// Horizon-aware reflections and submerged light filtering (--wave-optics).
+    pub wave_optics: bool,
+    /// Directional gusts on inland ripples, gated by wave optics.
+    pub lake_gusts: bool,
+    /// Use the sky pass's spectral scale for reflected light.
+    pub cinematic_reflections: bool,
+    /// Cylindrical lens streaks and vertically oval out-of-focus highlights.
+    pub anamorphic: bool,
     /// the water's iteration-2 and -3 parts left out on top of the command
     /// line's (eo-water `switches` bits; the quality tier's: eo-app quality.rs
     /// leaves `switches::LEAN` out below high unless `--water-lean`); 0 draws
@@ -416,6 +513,10 @@ pub struct LookOptions {
     /// normals for vehicle shadow bias, casts player car at LOD 0 in C0, and
     /// suppresses stale previous-frame half-res contact shadows on vehicles.
     pub stable_car_shadows: bool,
+    /// Platform fixtures, rail finishes and interior reflections (`--rail-lighting`).
+    pub rail_lighting: bool,
+    /// Layered glazing, exposed metal and scene reflections within rail lighting.
+    pub rail_finish: bool,
     /// Surface weathering that reads (`--grime 1|2`, stage W1; weathering.rs):
     /// 0 off (the frame as before), 1 high, 2 hyper. Carried to the shaders in
     /// the frame switches (`facade::grime_bits`).
@@ -621,6 +722,8 @@ pub struct LookOptions {
     /// statistical canopy over its floor from class shares, slope, aspect and the season
     /// (terrain_cover.rs, terrain_cover.wgsl; `ShaderFeatures::natural_ground`).
     pub natural_ground: bool,
+    /// The mapped lawns and their blades share one filtered field of growth and wear.
+    pub natural_grass: bool,
     /// (`--rt-local-lights` / `--no-rt-local-lights`; default on when RT is active) Evaluate
     /// `SkyGpu`'s real per-frame `lt_frame` local lights (streetlamps, storefronts, neon signs,
     /// vehicle headlights/taillights) on night `RtScene` hits instead of the legacy 28 m
@@ -676,6 +779,20 @@ pub struct LookOptions {
     /// comes back as the glass's roughness, so a far tower face reflects as its many panes do,
     /// not as one mirror. Off: its code compiled out, the frame as before.
     pub far_filter: bool,
+    /// (`--shop-luminance` / `--no-shop-luminance`; off everywhere) a lit shop's room at its
+    /// window's own luminance (`ShaderFeatures::shop_luminance`, rooms.wgsl
+    /// `// sf:HYBRID_ROOMS&SHOP_LUMINANCE`): the hybrid shop room's surfaces take the light that
+    /// gives the window its trade's cd/m2 at the hour's level (the rule `rm_room` holds), where
+    /// they took about an eighth of it compressed toward 60 cd/m2. Works only with
+    /// `hybrid_rooms`. Off: its code compiled out, the frame as before.
+    pub shop_luminance: bool,
+    /// (`--lit-windows` / `--no-lit-windows`; off everywhere) lit rooms, not occupied homes: the
+    /// homes' occupancy in the look's uniform times rooms.rs `LIT_ROOM_SHARE` (near rooms, far
+    /// walls, far boxes and reflections alike: `rooms::lit_windows_env`), and a far home's
+    /// windows lit by the room at the near homes' lamp bands and level spread, box filtered over
+    /// the pixel (`ShaderFeatures::lit_windows`, hlod_draw.wgsl `// sf:LIT_WINDOWS`). Off: its
+    /// code compiled out, the drive and the frame as before.
+    pub lit_windows: bool,
     /// (`--liquid-physics` / `--no-liquid-physics`; default on) Unified camera-local 2D GPU
     /// shallow-water fluid solver, 4-channel liquid phase memory (wet/film/foam/strand),
     /// interactive impulses (player feet/shoes, boats, vehicles, rain), and continuous PPR
@@ -719,6 +836,7 @@ pub struct LookOptions {
     /// 3-cascade toroidal probe volume feeding `rt_gi`, `rt_reflect`, and `rt_composite`. Requires
     /// hardware ray queries (falls back gracefully when unavailable). Opt-in only.
     pub radiance_cache: bool,
+    pub dynamic_lighting: bool,
     /// Global material-class surface patina (`--global-patina` / `--no-global-patina`;
     /// `SF_GLOBAL_PATINA`, `// sf:GLOBAL_PATINA+`): honed stone micro-scratches and wear, worn
     /// stair treads/nosings/risers, brushed metal grain, and baseboard grounding driven by shared
@@ -978,6 +1096,13 @@ impl Default for LookOptions {
             facade: crate::facade::RUN_AGE | crate::facade::RUN_DETAIL | crate::facade::RUN_ATLAS2 | crate::facade::RUN_PROBE | crate::facade::RUN_ROOMS | crate::facade::RUN_AGENT_HZB | crate::facade::RUN_PROBE_DEFER,
             water: true,
             water_features: crate::water::FEAT_ALL,
+            water_profiles: false,
+            clear_water: false,
+            water_waves: false,
+            wave_optics: false,
+            lake_gusts: true,
+            cinematic_reflections: false,
+            anamorphic: false,
             water_parts_off: 0,
             water_optics: false,
             ocean_life: false,
@@ -999,6 +1124,8 @@ impl Default for LookOptions {
             lighting: LightingOptions::OFF,
             shadow_slope_bias: false,
             stable_car_shadows: true,
+            rail_lighting: false,
+            rail_finish: true,
             grime: 0,
             street_life: 0,
             photo_finish: 0,
@@ -1034,6 +1161,7 @@ impl Default for LookOptions {
             rt_shadows: false,
             turf_sward: false,
             natural_ground: false,
+            natural_grass: false,
             rt_local_lights: true,
             street_pbr: false,
             air_lens: false,
@@ -1043,6 +1171,8 @@ impl Default for LookOptions {
             interior_volumes: false,
             far_haze: false,
             far_filter: false,
+            shop_luminance: false,
+            lit_windows: false,
             liquid_physics: true,
             liquid_micro: true,
             photoreal: false,
@@ -1052,6 +1182,7 @@ impl Default for LookOptions {
             global_gi: false,
             hybrid_reflect: false,
             radiance_cache: false,
+            dynamic_lighting: false,
             global_patina: false,
             ms_ggx: false,
             kit_scan_gaps: false,
@@ -1707,7 +1838,7 @@ const WD_ALL: u32 = WD_STATION | WD_PLAZA | WD_LANDMARK;
 
 pub fn city_shader_source_far() -> String {
     fold_const_false(
-        city_shader_source_variant_ex(crate::ambient::ShaderLevels::Plane, ShadowLevels::Far, true, false, false, false, false, 0),
+        city_shader_source_variant_ex(crate::ambient::ShaderLevels::Plane, ShadowLevels::Far, true, false, false, false, false, 0, false),
         &[
             "SF_HOUSE",
             "SF_STRUCTURES",
@@ -1752,6 +1883,7 @@ pub fn city_shader_source_far() -> String {
             "SF_LAMP_STREAKS",
             "SF_SCREEN_REFLECT",
             "SF_INTERIOR_VOLUMES",
+            "SF_OPTICS_PBR",
             "LK_INTERIOR_PBR",
             "LK_GLASS_COAT",
             "LK_STREAKS",
@@ -1765,7 +1897,7 @@ pub fn city_shader_source_far() -> String {
 /// house, vehicle, structure and seabed features wires never reach.
 pub fn city_shader_source_wire() -> String {
     fold_const_false(
-        city_shader_source_variant_ex(crate::ambient::ShaderLevels::Full, ShadowLevels::Full, true, false, false, false, false, 0),
+        city_shader_source_variant_ex(crate::ambient::ShaderLevels::Full, ShadowLevels::Full, true, false, false, false, false, 0, false),
         &[
             "SF_HOUSE",
             "SF_STRUCTURES",
@@ -1821,6 +1953,7 @@ pub fn city_shader_source_wire() -> String {
             "SF_WET_RELIEF",
             "SF_LAMP_STREAKS",
             "SF_INTERIOR_VOLUMES",
+            "SF_OPTICS_PBR",
             "LK_INTERIOR_PBR",
             "LK_GLASS_COAT",
             "LK_STREAKS",
@@ -2188,6 +2321,8 @@ pub struct ShaderFeatures {
     /// city and far-layer shaders, draw.wgsl's `// sf:NATURAL_GROUND+` hook. Opt-in (`ALL` and
     /// `NONE` leave it false).
     pub natural_ground: bool,
+    /// The mapped lawns and their blades share one filtered field of growth and wear.
+    pub natural_grass: bool,
     /// Pillar 5 TAA polish + wire/curb/window anti-shimmer (`--taa-polish`; `SF_TAA_POLISH`,
     /// `// sf:TAA_POLISH+`). Opt-in (`ALL` and `NONE` leave it false so `medium` stays bit-identical).
     pub taa_polish: bool,
@@ -2294,6 +2429,98 @@ pub struct ShaderFeatures {
     pub liquid_micro: bool,
     /// Multi-weather aerial & coastal ocean cinematography (`--aerial-ocean` / `--no-aerial-ocean`, default on).
     pub aerial_ocean: bool,
+    /// Inland absorption, scattering and wind shelter (`--water-profiles`).
+    pub water_profiles: bool,
+    /// Resolve calm lake reflections and omit cinematic film grain (`--clear-water`).
+    pub clear_water: bool,
+    /// Wind waves and depth-dependent clarity on inland water (`--water-waves`).
+    pub water_waves: bool,
+    /// Horizon-aware reflections and submerged light filtering (--wave-optics).
+    pub wave_optics: bool,
+    /// Directional gusts on inland ripples, gated by wave optics.
+    pub lake_gusts: bool,
+    /// Use the sky pass's spectral scale for reflected light.
+    pub cinematic_reflections: bool,
+    /// Cylindrical lens streaks and vertically oval out-of-focus highlights.
+    pub anamorphic: bool,
+    /// Respect sealed interiors and sky visibility in ordinary raster lighting.
+    pub enclosed_light: bool,
+    /// Draw direct light from the solar or lunar key and active emitter records.
+    pub source_lighting: bool,
+    /// (`--lamp-ownership`) Each static lamp shows its lens once, by the draw
+    /// that showed more of it: the near lens up close, the far sprite from
+    /// where it is the brighter (hlod_lights.rs `far_draws_lens`). Works only
+    /// with `source_lighting` (`lamp_ownership_active`; `// sf:LAMP_OWNERSHIP+`).
+    pub lamp_ownership: bool,
+    /// (`--far-lamp-photometry`) Parsed and reported, but no shader reads it:
+    /// its first law dimmed the far sprite to the near lens's level and was
+    /// taken out (hlod_lights.rs). Works only with lamp ownership
+    /// (`far_lamp_photometry_active`).
+    pub far_lamp_photometry: bool,
+    /// (`--pool-return`) Past the near lamps' bounce lights, a surface takes the
+    /// street's return of its lamps' pools from the lamp pool map
+    /// (look_light.wgsl `lk_pool_return`). Works only with `source_lighting`
+    /// (`pool_return_active`; `// sf:POOL_RETURN+`).
+    pub pool_return: bool,
+    /// (`--cluster-fit`) A light enters only the light cells its field can
+    /// reach, and a full cell ranks a low beam by its share toward the cell
+    /// (sky_lights.wgsl `lt_fit_light`, `lt_fit_cell`, `lt_fit_share`). Works
+    /// only with `source_lighting` (`cluster_fit_active`; `// sf:CLUSTER_FIT+`).
+    pub cluster_fit: bool,
+    /// (`--true-lamp-colour`) The night's sources emit their own chromaticity:
+    /// the adaptation written into their colours is left to the camera
+    /// (eo-sky `lights::night_source_adaptation`). Works only with
+    /// `source_lighting` (`true_lamp_colour_active`); no shader text reads it.
+    pub true_lamp_colour: bool,
+    /// (`--shop-luminance`) A lit shop's hybrid room at its window's own
+    /// luminance (rooms.wgsl `rm_hybrid_shop_pane`, `rm_hybrid_room`;
+    /// `// sf:HYBRID_ROOMS&SHOP_LUMINANCE+`). In only with `hybrid_rooms`
+    /// (`ShaderFeatures::of`).
+    pub shop_luminance: bool,
+    /// (`--lit-windows`) A far home's windows lit by the room (hlod_draw.wgsl
+    /// `lw_night`; `// sf:LIT_WINDOWS+`); the look's uniform carries the share
+    /// of lit rooms with the option (`rooms::lit_windows_env`).
+    pub lit_windows: bool,
+    /// Use the skyline fallback only where the ambient volume lacks coverage.
+    pub visible_bounce: bool,
+    /// Apply upper sky and lower ground visibility to their own daylight lobes.
+    pub sky_transport: bool,
+    /// Set the post-camera grain from the camera's gain (one code by day, the sensor's noise by night); the output dither stays.
+    pub shadow_grain: bool,
+    /// Reject cross-surface taps in screen bounce history and its reconstruction.
+    pub gi_visibility: bool,
+    /// (`--contact-visibility`; `// sf:CONTACT_VISIBILITY+` in rt_contact.wgsl) The traced near
+    /// field as a visibility, joined with the gather's by the lesser of the two. The near-field
+    /// pass (rt_contact.rs) is made with it, without `rt_contact`'s traced sun shadow part.
+    /// Opt-in (`ALL` and `NONE` leave it false).
+    pub contact_visibility: bool,
+    /// (`--night-sky`; `// sf:NIGHT_SKY+` in look_sky.wgsl, probe_sky.wgsl, sky_resolve.wgsl and
+    /// night_sky.wgsl; sky.rs `night_sky_common`, `night_sky_volume`) The clear night sky from its
+    /// sources: the natural sky, the moon's light scattered by the air, and the street lamps' flux
+    /// scattered back by the air over the city (eo-sky night_sky.rs), the stars at their flux; under
+    /// a clear sky the dome's night tints and the resolve's indigo regrade and floor are not
+    /// applied. Opt-in (`ALL` and `NONE` leave it false).
+    pub night_sky: bool,
+    /// Encode each compact indirect light channel logarithmically in scene units.
+    pub cache_precision: bool,
+    /// Reconstruct probe lighting from samples on the receiving surface.
+    pub cache_visibility: bool,
+    /// Linear diagnostics for the separate tunnel shader, only in probe captures.
+    pub bore_probe: bool,
+    /// Use a stable sampling phase and consistent cascade transitions.
+    pub stable_shadows: bool,
+    /// Keep the daytime highlight knee above middle grey in shade-dominated frames.
+    pub daylight_highlights: bool,
+    /// (`--shade-tone`) open shade at street-photo contrast in the photographic camera's display.
+    pub shade_tone: bool,
+    /// Preserve metal roughness and energy and transform traced normals correctly.
+    pub surface_lighting: bool,
+    /// Stable projections on continuous finishes and tangent frames on imported meshes.
+    pub continuous_surfaces: bool,
+    /// Weathered grey sheet, separate from the gilt.
+    pub cladding_finish: bool,
+    /// Isolate the grey panels' projector contribution.
+    pub skip_cladding_flood: bool,
     /// Unified photorealism lookdev pass (`--photoreal`; `SF_PHOTOREAL`, `// sf:PHOTOREAL+`,
     /// `// sf:PHOTOREAL_CITY+`). Opt-in (`ALL` and `NONE` leave it false; inert when off).
     pub photoreal: bool,
@@ -2313,6 +2540,7 @@ pub struct ShaderFeatures {
     /// Real-time world-space cascaded DDGI multi-bounce radiance cache (`--radiance-cache`;
     /// `SF_RADIANCE_CACHE`, `// sf:RADIANCE_CACHE+`). Opt-in (`ALL` and `NONE` leave it false).
     pub radiance_cache: bool,
+    pub dynamic_lighting: bool,
     /// Global material-class surface patina & stair wear (`--global-patina`; `SF_GLOBAL_PATINA`,
     /// `// sf:GLOBAL_PATINA+`, `// sf:GLOBAL_PATINA_ALL+`). Opt-in (`ALL` and `NONE` leave it false).
     pub global_patina: bool,
@@ -2357,6 +2585,7 @@ impl ShaderFeatures {
         rt_shadows: false,
         turf_sward: false,
         natural_ground: false,
+        natural_grass: false,
         taa_polish: false,
         taau: false,
         rcas: false,
@@ -2388,12 +2617,45 @@ impl ShaderFeatures {
         liquid_physics: true,
         liquid_micro: true,
         aerial_ocean: true,
+        water_profiles: false,
+        clear_water: false,
+        water_waves: false,
+        wave_optics: false,
+        lake_gusts: true,
+        cinematic_reflections: false,
+        anamorphic: false,
+        enclosed_light: false,
+        source_lighting: false,
+        lamp_ownership: false,
+        far_lamp_photometry: false,
+        pool_return: false,
+        cluster_fit: false,
+        true_lamp_colour: false,
+        shop_luminance: false,
+        lit_windows: false,
+        visible_bounce: false,
+        sky_transport: false,
+        shadow_grain: false,
+        gi_visibility: false,
+        contact_visibility: false,
+        night_sky: false,
+        cache_precision: false,
+        cache_visibility: false,
+        bore_probe: false,
+        stable_shadows: false,
+        daylight_highlights: false,
+        shade_tone: false,
+        surface_lighting: false,
+        continuous_surfaces: false,
+        cladding_finish: false,
+        skip_cladding_flood: false,
         photoreal: false,
         photo_tonemap: false,
         station_patina: false,
         global_gi: false,
         hybrid_reflect: false,
         radiance_cache: false,
+        dynamic_lighting: false,
         global_patina: false,
         ms_ggx: false,
     };
@@ -2431,6 +2693,7 @@ impl ShaderFeatures {
         rt_shadows: false,
         turf_sward: false,
         natural_ground: false,
+        natural_grass: false,
         taa_polish: false,
         taau: false,
         rcas: false,
@@ -2462,12 +2725,45 @@ impl ShaderFeatures {
         liquid_physics: true,
         liquid_micro: true,
         aerial_ocean: true,
+        water_profiles: false,
+        clear_water: false,
+        water_waves: false,
+        wave_optics: false,
+        lake_gusts: false,
+        cinematic_reflections: false,
+        anamorphic: false,
+        enclosed_light: false,
+        source_lighting: false,
+        lamp_ownership: false,
+        far_lamp_photometry: false,
+        pool_return: false,
+        cluster_fit: false,
+        true_lamp_colour: false,
+        shop_luminance: false,
+        lit_windows: false,
+        visible_bounce: false,
+        sky_transport: false,
+        shadow_grain: false,
+        gi_visibility: false,
+        contact_visibility: false,
+        night_sky: false,
+        cache_precision: false,
+        cache_visibility: false,
+        bore_probe: false,
+        stable_shadows: false,
+        daylight_highlights: false,
+        shade_tone: false,
+        surface_lighting: false,
+        continuous_surfaces: false,
+        cladding_finish: false,
+        skip_cladding_flood: false,
         photoreal: false,
         photo_tonemap: false,
         station_patina: false,
         global_gi: false,
         hybrid_reflect: false,
         radiance_cache: false,
+        dynamic_lighting: false,
         global_patina: false,
         ms_ggx: false,
     };
@@ -2520,7 +2816,7 @@ impl ShaderFeatures {
             wet_relief: o.sky.wet_relief,
             lamp_streaks: o.sky.lamp_streaks,
             camera: o.look.is_cinematic() && o.sky.cine_camera,
-            camera_bits: if o.look.is_cinematic() && o.sky.cine_camera { o.sky.cam_bits & crate::cine_post::CAM_BITS_ALL } else { 0 },
+            camera_bits: if o.look.is_cinematic() && o.sky.cine_camera { o.sky.cam_bits & (crate::cine_post::CAM_BITS_ALL | crate::cine_post::CAM_BIT_SHADE_EXPOSURE) } else { 0 },
             car_materials: o.car_materials > 0,
             car_reflections: o.car_materials > 0 && o.car_reflections > 0,
             car_lamps: o.car_materials > 0 && o.car_lamps > 0,
@@ -2560,6 +2856,7 @@ impl ShaderFeatures {
             rt_shadows: o.rt_shadows,
             turf_sward: o.turf_sward,
             natural_ground: o.natural_ground,
+            natural_grass: o.natural_grass,
             taa_polish: o.sky.taa_polish,
             taau: o.sky.render_scale < 0.999 || o.sky.taa_polish,
             rcas: o.sky.rcas,
@@ -2591,12 +2888,46 @@ impl ShaderFeatures {
             liquid_physics: o.liquid_physics,
             liquid_micro: o.liquid_physics && o.liquid_micro,
             aerial_ocean: (o.water_features & crate::water::FEAT_AERIAL_OCEAN) != 0,
+            water_profiles: o.water_profiles,
+            clear_water: o.clear_water,
+            water_waves: o.water_waves,
+            wave_optics: o.wave_optics,
+            lake_gusts: o.wave_optics && o.lake_gusts,
+            cinematic_reflections: o.cinematic_reflections,
+            anamorphic: o.anamorphic && o.look.is_cinematic() && o.sky.cine_camera,
+            enclosed_light: false,
+            source_lighting: false,
+            lamp_ownership: false,
+            far_lamp_photometry: false,
+            pool_return: false,
+            cluster_fit: false,
+            true_lamp_colour: false,
+            // (`--shop-luminance`) the hybrid shop rooms' code alone: nothing to compile in without them
+            shop_luminance: o.hybrid_rooms && o.shop_luminance,
+            lit_windows: o.lit_windows,
+            visible_bounce: false,
+            sky_transport: false,
+            shadow_grain: false,
+            gi_visibility: false,
+            contact_visibility: false,
+            night_sky: false,
+            cache_precision: false,
+            cache_visibility: false,
+            bore_probe: (18..=25).contains(&(probe_channel().round() as i32)),
+            stable_shadows: false,
+            daylight_highlights: false,
+            shade_tone: false,
+            surface_lighting: false,
+            continuous_surfaces: false,
+            cladding_finish: false,
+            skip_cladding_flood: false,
             photoreal: o.photoreal,
             photo_tonemap: o.photo_tonemap,
             station_patina: o.station_patina,
             global_gi: o.global_gi,
             hybrid_reflect: o.hybrid_reflect,
             radiance_cache: o.radiance_cache,
+            dynamic_lighting: o.dynamic_lighting,
             global_patina: o.global_patina,
             ms_ggx: o.ms_ggx,
         }
@@ -2608,6 +2939,39 @@ impl ShaderFeatures {
     /// and `supermarket` are active.
     pub fn interior_volumes_active(&self) -> bool {
         self.interior_volumes || self.station || (self.interior_pbr && self.supermarket)
+    }
+
+    /// Whether the per-lamp ownership bits are compiled in (`--lamp-ownership`):
+    /// only with source lighting, whose gather writes them.
+    pub fn lamp_ownership_active(&self) -> bool {
+        self.source_lighting && self.lamp_ownership
+    }
+
+    /// Whether the far lamp sprites take the near lens's brightness
+    /// (`--far-lamp-photometry`): only where lamp ownership hands a lamp from
+    /// one draw to the other.
+    pub fn far_lamp_photometry_active(&self) -> bool {
+        self.lamp_ownership_active() && self.far_lamp_photometry
+    }
+
+    /// Whether surfaces take the pools' return from the lamp pool map
+    /// (`--pool-return`): only with source lighting, which took out the fill
+    /// that stood for it.
+    pub fn pool_return_active(&self) -> bool {
+        self.source_lighting && self.pool_return
+    }
+
+    /// Whether the light cells are fitted to each light's field
+    /// (`--cluster-fit`): only with source lighting, whose full cells choose
+    /// their own lights.
+    pub fn cluster_fit_active(&self) -> bool {
+        self.source_lighting && self.cluster_fit
+    }
+
+    /// Whether the night's sources emit their own chromaticity
+    /// (`--true-lamp-colour`): only with source lighting.
+    pub fn true_lamp_colour_active(&self) -> bool {
+        self.source_lighting && self.true_lamp_colour
     }
 
     /// Whether the lamp and headlight shadow test is compiled in (light_shadow.rs `use_wgsl`).
@@ -2724,6 +3088,7 @@ impl ShaderFeatures {
         l.hybrid_rooms &= self.hybrid_rooms;
         l.rt_shadows &= self.rt_shadows;
         l.natural_ground &= self.natural_ground;
+        l.natural_grass &= self.natural_grass;
         l.street_pbr &= self.street_pbr;
         l.sky.taa_polish &= self.taa_polish;
         if !self.taau {
@@ -2741,8 +3106,17 @@ impl ShaderFeatures {
         l.interior_volumes &= self.interior_volumes_active();
         l.far_haze &= self.far_haze;
         l.far_filter &= self.far_filter;
+        l.shop_luminance &= self.shop_luminance;
+        l.lit_windows &= self.lit_windows;
         l.liquid_physics &= self.liquid_physics;
         l.liquid_micro &= self.liquid_physics && self.liquid_micro;
+        l.water_profiles &= self.water_profiles;
+        l.clear_water &= self.clear_water;
+        l.water_waves &= self.water_waves;
+        l.wave_optics &= self.wave_optics;
+        l.lake_gusts &= l.wave_optics && self.lake_gusts;
+        l.cinematic_reflections &= self.cinematic_reflections;
+        l.anamorphic &= self.anamorphic;
         if !self.aerial_ocean {
             l.water_features &= !crate::water::FEAT_AERIAL_OCEAN;
         }
@@ -2881,7 +3255,10 @@ impl ShaderFeatures {
                 ("SF_LIQUID_MICRO", self.liquid_physics && self.liquid_micro),
                 ("SF_AERIAL_OCEAN", self.aerial_ocean),
                 ("SF_PHOTOREAL", self.photoreal),
+                ("SF_OPTICS_PBR", crate::optics_pbr::enabled()),
                 ("SF_PHOTO_TONEMAP", self.photo_tonemap),
+                ("SF_SOURCE_LIGHTING", self.source_lighting),
+                ("SF_ENCLOSED_LIGHT", self.enclosed_light),
                 ("SF_STATION_PATINA", self.station_patina),
                 ("SF_GLOBAL_GI", self.global_gi),
                 ("SF_HYBRID_REFLECT", self.hybrid_reflect),
@@ -3032,6 +3409,8 @@ fn sf_select_full(
         "SUPERMARKET" => f.supermarket && weather_fx_floor,
         "UV0_MAPS" => (f.supermarket || f.park_aaa || f.uv0_maps) && weather_fx_floor,
         "PARK_AAA" => f.park_aaa && weather_fx_floor && park_aaa_mask,
+        "PALACE_LAGOON" => weather_fx_floor && eo_landmarks::palace::cinematic(),
+        "PALACE_GARDEN" => eo_landmarks::palace::garden(),
         "INTERIOR_PBR" => f.interior_pbr && f.supermarket && weather_fx_floor,
         // (`--garage-lights`) parking garage luminaires & enclosure
         "GARAGE_LIGHTS" => f.garage_lights,
@@ -3066,6 +3445,8 @@ fn sf_select_full(
         // (`--natural-ground`) the terrain's hook: the city's pipelines and the far layer only (the
         // props', agents' and hlod pipelines never draw the terrain: their shaders as before)
         "NATURAL_GROUND" => f.natural_ground && weather_fx_floor,
+        // Only terrain draws keep the field here. Blade passes select their own blocks.
+        "NATURAL_GRASS" => f.natural_grass && aaa_buildings,
         // Pillar 5 camera & post-processing polish (opt-in; compiled out when off so `medium` stays bit-identical).
         // `TAA_POLISH` and `TAAU` stay out of `props_city_base_source()` (`prop-opaque`/`prop-cutout`),
         // `agents`, and `hlod-draw` (`weather_fx_floor == false`), keeping those shaders well under
@@ -3094,6 +3475,9 @@ fn sf_select_full(
         // (`--palm-leaf-light`) the corridor's date palm leaflets lit as a measured leaf (draw.wgsl)
         "PALM_LEAF_LIGHT" => f.palm_leaf_light,
         "AIR_LENS" => f.air_lens,
+        "ANAMORPHIC" => f.anamorphic,
+        "ANAMORPHIC_FLARE" => f.anamorphic && f.camera_bits & crate::cine_post::CAM_BIT_FLARE != 0,
+        "CINEMATIC_REFLECTIONS" => f.cinematic_reflections,
         // (`--far-haze`) the skyline aerial's day pull-back toward the sun only (sky_resolve.wgsl)
         "FAR_HAZE" => f.far_haze,
         // (`--far-filter`) far glass filtered by its pixel footprint (far_box.wgsl, hlod_draw.wgsl)
@@ -3128,10 +3512,48 @@ fn sf_select_full(
         // (`--aerial-ocean` / `--no-aerial-ocean`) multi-weather aerial & coastal ocean cinematography.
         "AERIAL_OCEAN" => f.aerial_ocean && weather_fx_floor,
         "AERIAL_OCEAN_ALL" => f.aerial_ocean,
+        "WATER_PROFILES" => (f.water_profiles || f.water_waves) && weather_fx_floor,
+        "CLEAR_WATER" => f.clear_water,
+        "WATER_WAVES" => f.water_waves && weather_fx_floor,
+        "WAVE_OPTICS" => f.wave_optics,
+        "LAKE_GUSTS" => f.wave_optics && f.lake_gusts,
+        "LAKE_REFLECTIONS" => f.clear_water || f.water_waves,
         // (`--photoreal`) unified photorealism lookdev pass (`PHOTOREAL`: all `sf_select` shaders;
         // `PHOTOREAL_CITY`: city near/blend/post/AO only, stripped from props/agents base/far hlod for Metal IR headroom)
+        "ENCLOSED_LIGHT" => f.enclosed_light,
+        "SOURCE_LIGHTING" => f.source_lighting,
+        "LAMP_OWNERSHIP" => f.lamp_ownership_active(),
+        "FAR_LAMP_PHOTOMETRY" => f.far_lamp_photometry_active(),
+        "POOL_RETURN" => f.pool_return_active(),
+        "CLUSTER_FIT" => f.cluster_fit_active(),
+        // (`--shop-luminance`, `--lit-windows`) rooms.wgsl writes the first as `HYBRID_ROOMS&SHOP_LUMINANCE`
+        "SHOP_LUMINANCE" => f.shop_luminance,
+        "LIT_WINDOWS" => f.lit_windows,
+        "VISIBLE_BOUNCE" => f.visible_bounce,
+        "SKY_TRANSPORT" => f.sky_transport,
+        "SHADOW_GRAIN" => f.shadow_grain,
+        "GI_VISIBILITY" => f.gi_visibility,
+        // (`--contact-visibility`) the traced near field as a visibility, the lesser of it and the gather's kept (rt_contact.wgsl)
+        "CONTACT_VISIBILITY" => f.contact_visibility,
+        // (`--night-sky`) the clear night sky from its sources (night_sky.wgsl)
+        "NIGHT_SKY" => f.night_sky,
+        "CACHE_PRECISION" => f.cache_precision && f.radiance_cache,
+        "CACHE_VISIBILITY" => f.cache_visibility && f.radiance_cache,
+        "BORE_PROBE" => f.bore_probe,
+        "STABLE_SHADOWS" => f.stable_shadows,
+        "DAYLIGHT_HIGHLIGHTS" => f.daylight_highlights,
+        "SHADE_TONE" => f.shade_tone,
+        "SURFACE_LIGHTING" => f.surface_lighting,
+        "CONTINUOUS_SURFACES" => f.continuous_surfaces,
+        "CLADDING_FINISH" => f.cladding_finish,
+        "SKIP_CLADDING_FLOOD" => f.skip_cladding_flood,
         "PHOTOREAL" => f.photoreal,
         "PHOTOREAL_CITY" => f.photoreal && weather_fx_floor,
+        // (`--optics-pbr`) roughness-first PBR, reflection purity, contact grounding & 4K micro-detail:
+        // `OPTICS_PBR` active in near city/street/blend/post/AO (stripped from props/agents/hlod for
+        // Apple Metal IR headroom); `OPTICS_PBR_ALL` for dedicated AO and post passes.
+        "OPTICS_PBR" => crate::optics_pbr::enabled() && weather_fx_floor,
+        "OPTICS_PBR_ALL" => crate::optics_pbr::enabled(),
         "PHOTO_TONEMAP" => f.photo_tonemap,
         "STATION_PATINA" => f.station_patina && weather_fx_floor,
         "STATION_PATINA_ALL" => f.station_patina,
@@ -3141,6 +3563,7 @@ fn sf_select_full(
         "GLOBAL_GI" => f.global_gi,
         "HYBRID_REFLECT" => f.hybrid_reflect,
         "RADIANCE_CACHE" => f.radiance_cache,
+        "DYNAMIC_LIGHTING" => f.dynamic_lighting && f.radiance_cache,
         "GLOBAL_PATINA" => f.global_patina && weather_fx_floor,
         "GLOBAL_PATINA_ALL" => f.global_patina,
         // (`--world-decals`, `--no-world-decals`) Class-specialized Y-banded world PBR weathering decals:
@@ -3215,6 +3638,9 @@ static SHADER_FEATURES: std::sync::RwLock<ShaderFeatures> = std::sync::RwLock::n
 /// Chooses the features compiled into every pipeline made after this call
 /// (eo-app, before it makes the renderer). Not set: `ShaderFeatures::ALL`.
 pub fn set_shader_features(f: ShaderFeatures) {
+    // (`--true-lamp-colour`) the lamps', shops' and lamp units' colours are made
+    // after this call (shader constants, uniforms, the shop lights' records).
+    eo_sky::lights::set_true_source_colour(f.true_lamp_colour_active());
     *SHADER_FEATURES.write().unwrap_or_else(|e| e.into_inner()) = f;
 }
 
@@ -3580,7 +4006,8 @@ fn city_class_source(class: u32, glass_split: bool, landmark_trim: bool) -> Stri
         CITY_STREET | CITY_GLASS => 0,
         _ => WD_ALL,
     };
-    let src = city_shader_source_variant_ex(crate::ambient::ShaderLevels::Full, ShadowLevels::Full, true, house_v, streetscape_v, park_aaa_mask, park_pbr4k, wd_mask);
+    let terrain = matches!(class, 0 | CITY_GENERAL);
+    let src = city_shader_source_variant_ex(crate::ambient::ShaderLevels::Full, ShadowLevels::Full, true, house_v, streetscape_v, park_aaa_mask, park_pbr4k, wd_mask, terrain);
     debug_assert_eq!(src.matches(CITY_CLASS_ALL_WGSL).count(), 1);
     let s = src.replacen(CITY_CLASS_ALL_WGSL, &format!("const CITY_CLASS: u32 = {class}u; // (look.rs city_shader_source_class)\n"), 1);
     match class {
@@ -3821,7 +4248,7 @@ fn city_class_source(class: u32, glass_split: bool, landmark_trim: bool) -> Stri
 pub fn city_shader_source_blend() -> String {
     let f = shader_features();
     fold_const_false(
-        city_shader_source_variant_ex(crate::ambient::ShaderLevels::Full, ShadowLevels::Full, true, f.house, false, false, false, 0),
+        city_shader_source_variant_ex(crate::ambient::ShaderLevels::Full, ShadowLevels::Full, true, f.house, false, false, false, 0, false),
         &[
             "SF_STREET_PBR",
             "SF_STREET_WEAR",
@@ -3877,7 +4304,7 @@ pub fn city_shader_source_probe() -> String {
     // Omit `PARK_AAA` (`discard`) and 4K park PBR arrays from 128 px cubemap probe faces so the
     // combined `CITY_ALL` probe shader stays well under Apple AGX's Metal compiler IR limit.
     fold_const_false(
-        city_shader_source_variant_ex(crate::ambient::ShaderLevels::Full, ShadowLevels::Full, true, false, false, false, false, 0),
+        city_shader_source_variant_ex(crate::ambient::ShaderLevels::Full, ShadowLevels::Full, true, false, false, false, false, 0, false),
         &[
             // Strictly dead when `frame.copy_step.z > 0.5` or skipped by `probe_cull.wgsl`:
             "SF_SOFT_SHADOWS",
@@ -4007,6 +4434,7 @@ pub fn city_shader_source_blend_rt(rt_scene_group2_wgsl: &str) -> String {
             false,
             false,
             0,
+            false,
         ),
         &[
             "SF_STREET_PBR",
@@ -4202,6 +4630,7 @@ pub fn props_city_source(src: String) -> String {
             "SF_MOTION_BLUR",
             "SF_BLOOM_KARIS",
             "SF_INTERIOR_VOLUMES",
+            "SF_OPTICS_PBR",
         ],
     )
 }
@@ -4395,6 +4824,26 @@ fn pendant_gloss(direct: vec3<f32>, world: vec3<f32>, n: vec3<f32>, v: vec3<f32>
 }
 "#;
 
+fn probe_channel() -> f32 {
+    static PROBE: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    *PROBE.get_or_init(|| {
+        std::env::var("EO_LOOK_DEBUG")
+            .or_else(|_| std::env::var("EO_AO_DEBUG"))
+            .ok()
+            .and_then(|v| v.parse::<f32>().ok())
+            .unwrap_or(0.0)
+    })
+}
+
+fn ao_use_source() -> std::borrow::Cow<'static, str> {
+    let src = crate::wgsl!("surfaces_ao_use.wgsl");
+    if shader_features().gi_visibility {
+        std::borrow::Cow::Owned(format!("{}\n{}", crate::wgsl!("gi_visible_bilinear.wgsl"), src))
+    } else {
+        std::borrow::Cow::Borrowed(src)
+    }
+}
+
 /// Lean base city shader for the street-props module (`props.rs::prop_draw_source`):
 /// identical shading to `props_city_source(city_shader_source_variant_probes(Plane, Near, false))`,
 /// without the ~16,500 lines of unreachable city/facade/room/landmark/street/house WGSL.
@@ -4405,7 +4854,7 @@ pub fn props_city_base_source() -> String {
         street_constants_wgsl(),
         look_common_source(),
         crate::rt_composite::splice_look_light(crate::wgsl!("look_light.wgsl"), false),
-        crate::wgsl!("surfaces_ao_use.wgsl"),
+        ao_use_source(),
         crate::wgsl!("sky_light_core.wgsl"),
         crate::sky_reflect::sky_light_source(false),
         LOOK_EXT_WGSL,
@@ -4429,12 +4878,12 @@ pub fn props_city_base_source() -> String {
 pub fn city_shader_source_variant_probes(ambient: crate::ambient::ShaderLevels, shadow: ShadowLevels, single_probe: bool) -> String {
     let f = shader_features();
     let streetscape_on = single_probe && shadow != ShadowLevels::Far && (f.street & STREETSCAPE_LOOK != 0);
-    let park_pbr4k = single_probe && shadow != ShadowLevels::Far;
-    let wd_mask = if single_probe && shadow != ShadowLevels::Far { WD_ALL } else { 0 };
-    city_shader_source_variant_ex(ambient, shadow, single_probe, f.house && single_probe && shadow != ShadowLevels::Far, streetscape_on, single_probe, park_pbr4k, wd_mask)
+    let terrain = single_probe && shadow != ShadowLevels::Far;
+    let wd_mask = if terrain { WD_ALL } else { 0 };
+    city_shader_source_variant_ex(ambient, shadow, single_probe, f.house && terrain, streetscape_on, single_probe, terrain, wd_mask, terrain)
 }
 
-fn city_shader_source_variant_ex(ambient: crate::ambient::ShaderLevels, shadow: ShadowLevels, single_probe: bool, house_varyings: bool, streetscape_varyings: bool, park_aaa_mask: bool, park_pbr4k: bool, world_decals_mask: u32) -> String {
+fn city_shader_source_variant_ex(ambient: crate::ambient::ShaderLevels, shadow: ShadowLevels, single_probe: bool, house_varyings: bool, streetscape_varyings: bool, park_aaa_mask: bool, park_pbr4k: bool, world_decals_mask: u32, terrain: bool) -> String {
     // The far layer (`ShadowLevels::Far`: hlod-draw, hlod-trees, hlod-lights) lies past
     // street-level puddle/rain-ring range and stands at Apple's shader compiler's limit.
     // `single_probe` is true for city & far-layer building shaders and false for props/agents,
@@ -4442,15 +4891,28 @@ fn city_shader_source_variant_ex(ambient: crate::ambient::ShaderLevels, shadow: 
     // `INTERIOR_VOLUMES` active for agents (`props_city_source` strips the tagged IV blocks).
     let weather_fx_floor = single_probe && shadow != ShadowLevels::Far;
     let interior_volumes = shadow != ShadowLevels::Far;
-    let mut s = sf_select_full(
-        &city_shader_parts_ex(ambient, shadow, single_probe, house_varyings, streetscape_varyings, park_pbr4k),
-        weather_fx_floor,
-        single_probe,
-        park_aaa_mask,
-        interior_volumes,
-        !single_probe && interior_volumes,
-        world_decals_mask,
-    ); // the natural-detail, weather-fx and building blocks (`// sf:`) of the features compiled in
+    // Only the opaque terrain draw (including its coarse tiles) shades lawns.
+    // In particular, blend-rt shares the city shader but has no terrain and
+    // Metal can exhaust its compiler budget before pruning this path.
+    let mut features = shader_features();
+    features.natural_grass &= terrain && features.nature & NATURE_TURF != 0;
+    let mut s = with_shader_features(features, || {
+        sf_select_full(
+            &city_shader_parts_ex(ambient, shadow, single_probe, house_varyings, streetscape_varyings, park_pbr4k),
+            weather_fx_floor,
+            single_probe,
+            park_aaa_mask,
+            interior_volumes,
+            !single_probe && interior_volumes,
+            world_decals_mask,
+        )
+    });
+    if weather_fx_floor && (shader_features().water_profiles || shader_features().water_waves) {
+        s.push_str(&eo_water::profiles::wgsl_constants());
+        if shader_features().water_waves {
+            s.push_str(&sf_select(crate::wgsl!("lake_waves.wgsl")));
+        }
+    }
     if ambient == crate::ambient::ShaderLevels::Plane {
         // (`--occluder-light`) the plane-only pipelines (the far layer, the props) keep the
         // stand-in for the blocked sky: on Apple's GPU `hlod-draw` failed to build with the
@@ -4510,6 +4972,7 @@ fn city_shader_source_variant_ex(ambient: crate::ambient::ShaderLevels, shadow: 
                 "SF_MOTION_BLUR",
                 "SF_BLOOM_KARIS",
                 "SF_GLOBAL_PATINA",
+                "SF_OPTICS_PBR",
                 "CC0_WORLD_DECALS",
             ],
         );
@@ -4572,6 +5035,7 @@ fn city_shader_source_variant_ex(ambient: crate::ambient::ShaderLevels, shadow: 
             "SF_BLOOM_KARIS",
             "SF_INTERIOR_VOLUMES",
             "SF_GLOBAL_PATINA",
+            "SF_OPTICS_PBR",
             "GL_ENCLOSURE",
             "GL_DECK_ON",
             "CC0_WORLD_DECALS",
@@ -4603,7 +5067,7 @@ fn city_shader_parts_ex(ambient: crate::ambient::ShaderLevels, shadow: ShadowLev
         street_constants_wgsl(),
         look_common_source(),
         crate::rt_composite::splice_look_light(crate::wgsl!("look_light.wgsl"), rt_gbuf), // (`--rt-gi`, `--rt-reflect`, `--path-trace`, `--glass-rt`, `--rt-shadows`) the hook, with an option only
-        crate::wgsl!("surfaces_ao_use.wgsl"),
+        ao_use_source(),
         crate::wgsl!("facade_age.wgsl"),             // facade
         crate::facade::facade_constants_wgsl()        // facade
     ) + "\n" + &crate::rooms::wgsl_constants() + crate::wgsl!("rooms.wgsl")
@@ -4625,6 +5089,7 @@ fn city_shader_parts_ex(ambient: crate::ambient::ShaderLevels, shadow: ShadowLev
         + &crate::aerial_ground::wgsl() // the open ground's colour from the aerial survey (`--no-aerial-ground`)
         + &if shader_features().natural_ground { crate::farshore::terrain_cover::city_wgsl() } else { String::new() } // (`--natural-ground`) the natural ground's canopy model
         + "\n" + crate::wgsl!("far_box.wgsl") // the far box's facade
+        + if f.natural_grass { crate::wgsl!("grass_field.wgsl") } else { "" }
         + &crate::lawn_blades::sward::wgsl() // (`--turf-sward`) the lawn sward's material and presets: nothing without it
         + if shader_features().park_margins { crate::wgsl!("park_margins.wgsl") } else { "\nfn park_margin_sample(p:vec2<f32>) -> vec4<f32> {return vec4<f32>(3.0,9.0,-128.0,0.0); }\n" }
         + if shader_features().park_aerial_ground { crate::wgsl!("park_aerial.wgsl") } else { "\nfn park_observation(p:vec2<f32>, dx:vec2<f32>, dy:vec2<f32>) -> vec4<f32> {return vec4<f32>(0.0); }\n" }
@@ -4696,6 +5161,9 @@ pub fn ao_shader_source() -> String {
     if ao_gi_compiled {
         // (`--screen-gi` / `--station-gi`) the gather (eo-look `screen_gi`'s constants).
         s.push_str(&gi_constants());
+        if shader_features().gi_visibility {
+            s.push_str(crate::wgsl!("gi_visible_bilinear.wgsl"));
+        }
         s.push_str(&sf_select(crate::wgsl!("surfaces_ao_gi.wgsl")));
     }
     s
@@ -4736,6 +5204,12 @@ pub fn ao_gi_filter_source() -> String {
 
 /// look_common.wgsl with (surfaces) the street field's constants (GF_*), from
 /// eo-look's `GroundField` (data/ground-field.json, the JS DEFAULT_GROUND_FIELD).
+/// The dome's source (inside the city pass): the common look source, (`--urban-sky`) the stars'
+/// constants, look_sky.wgsl with the frame's features, and (`--night-sky`) night_sky.wgsl.
+pub(crate) fn sky_dome_source() -> String {
+    format!("{}\n{}\n{}{}", look_common_source(), crate::sky::urban_sky_wgsl(), sf_select(crate::wgsl!("look_sky.wgsl")), crate::sky::night_sky_wgsl())
+}
+
 pub fn look_common_source() -> String {
     let g = eo_look::ground_field::GroundField::get();
     let f = |v: f64| format!("{v:.8}");
@@ -4763,7 +5237,7 @@ pub fn look_common_source() -> String {
     for (n, t, v) in consts {
         s.push_str(&format!("const {n}: {t} = {v};\n"));
     }
-    s.push_str(crate::wgsl!("sky_common.wgsl")); // sky
+    s.push_str(&crate::sky::night_sky_common(crate::wgsl!("sky_common.wgsl"))); // sky (`--night-sky`: + the uniform's glow_c, glow_l)
     let dolores_optics = dolores_optics_enabled();
     if dolores_optics {
         // (`--dolores-optics`) luminous daytime California sky & coastal 2-4 km aerial perspective
@@ -4782,6 +5256,12 @@ pub fn look_common_source() -> String {
     s.push_str(&crate::sky::sea_wgsl()); // sky
     let sf = shader_features();
     s.push_str(&sf.wgsl()); // the features compiled in (stage P1)
+    if sf.continuous_surfaces {
+        s.push_str(crate::wgsl!("surface_frame.wgsl"));
+    }
+    if sf.cladding_finish {
+        s.push_str(crate::wgsl!("cladding.wgsl"));
+    }
     s.push_str(&format!("const SF_DOLORES_OPTICS: bool = {dolores_optics};\n"));
     // (`--aged-signs` with `--gas-station`) the UV0 signs' coastal weathering; the streetscape's
     // weathered signage is `SF_AGED_SIGNS` (`ShaderFeatures::street` `AGED_SIGNS`), a pass of its own
@@ -4956,6 +5436,22 @@ fn shadow_texture(device: &wgpu::Device, size: u32) -> (Vec<wgpu::TextureView>, 
         .collect();
     let array = tex.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
     (layers, array, size as u64 * size as u64 * 2 * CASCADES as u64)
+}
+
+// The rig's second directional light represents open sky opposite the
+// key. Convert the remaining share once on a copy of the frame, like
+// eo_sky::frame::apply_cinematic_fill. An open, horizontal grey card
+// receives the same diffuse irradiance. The sky lobe is occluded and
+// can't generate a second solar highlight. Do not reinstate fill which
+// was explicitly disabled. Physical clear daylight already has zero rim.
+fn source_light_frame(f: &mut LookFrame, rim_disabled: bool) {
+    if !rim_disabled {
+        let up = f.rim_dir[1].max(0.0);
+        for (sky, rim) in f.hemi_sky.iter_mut().zip(f.rim) {
+            *sky += rim * up;
+        }
+    }
+    f.rim = [0.0; 3];
 }
 
 impl LookGpu {
@@ -5227,7 +5723,7 @@ impl LookGpu {
         let depth_pipeline_sloped = depth_with("shadow-depth (slope bias)", wgpu::DepthBiasState { constant: 0, slope_scale: SLOPE_BIAS_SCALE, clamp: SLOPE_BIAS_CLAMP });
 
         // Sky (inside the city pass: same targets and sample count).
-        let sky_src = format!("{}\n{}\n{}", look_common_source(), crate::sky::urban_sky_wgsl(), crate::wgsl!("look_sky.wgsl")); // (`--urban-sky`) the stars' constants
+        let sky_src = sky_dome_source(); // (`--urban-sky`) the stars' constants
         let sky_module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("look_sky.wgsl"), source: wgpu::ShaderSource::Wgsl(sky_src.into()) });
         // + the sky uniform (moon, stars).
         let look_only_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("look-only-bgl"), entries: &[entry(0, vf, ubuf), entry(1, vf, ubuf)] });
@@ -5471,11 +5967,13 @@ impl LookGpu {
     /// group 1 binding 25 (`lx_interiors`). Passing an empty slice clears explicit volumes
     /// (falling back to `interior_enclosure` if set).
     pub fn set_interior_volumes(&self, queue: &wgpu::Queue, volumes: &[crate::interior_volumes::InteriorVolume]) {
-        let clamped = &volumes[..volumes.len().min(crate::interior_volumes::MAX_INTERIOR_VOLUMES)];
+        let clamped: Vec<_> = volumes.iter().take(crate::interior_volumes::MAX_INTERIOR_VOLUMES)
+            .map(|v| v.for_lighting(self.compiled.enclosed_light))
+            .collect();
         if !clamped.is_empty() {
-            queue.write_buffer(&self.interior_volumes_buf, 0, bytemuck::cast_slice(clamped));
+            queue.write_buffer(&self.interior_volumes_buf, 0, bytemuck::cast_slice(&clamped));
         }
-        *self.interior_volumes.lock().unwrap() = clamped.to_vec();
+        *self.interior_volumes.lock().unwrap() = clamped;
         *self.interior_volumes_active_mask.lock().unwrap() = None;
         *self.interior_enclosure_synced.lock().unwrap() = None;
     }
@@ -5672,8 +6170,8 @@ impl LookGpu {
         if ao.as_ref().map(|t| t.size) != Some(size) {
             // (`--screen-gi`) the view depth is copied into the history: its target can be a copy's source.
             let z_extra = if self.ao_gi.is_some() { wgpu::TextureUsages::COPY_SRC } else { wgpu::TextureUsages::empty() };
-            // (`--rt-contact`) rt_contact.rs copies the occlusion before it folds the traced term in.
-            let ao_extra = if self.options.rt_contact { wgpu::TextureUsages::COPY_SRC } else { wgpu::TextureUsages::empty() };
+            // (`--rt-contact`, `--contact-visibility`) rt_contact.rs copies the occlusion before it folds the traced term in.
+            let ao_extra = if self.options.rt_contact || self.compiled.contact_visibility { wgpu::TextureUsages::COPY_SRC } else { wgpu::TextureUsages::empty() };
             let ao_view = ao_texture_with(&self.device, AO_FORMAT, size, ao_extra);
             let z_view = ao_texture_with(&self.device, AO_Z_FORMAT, size, z_extra);
             let gi = self.ao_gi.as_ref().map(|p| {
@@ -6094,6 +6592,12 @@ impl LookGpu {
 
     /// Bloom pass reading `src_hdr` (post-wire / DoF / Motion Blur when active, else `t.hist[parity]`)
     /// and binding `--cine-camera`'s `cam_state` buffer at binding 6 for synchronized bloom threshold.
+    pub(crate) fn active_meter_buffer(&self) -> Option<&wgpu::Buffer> {
+        self.cine.as_ref()
+            .filter(|_| self.options.look.is_cinematic() && crate::sky::camera_on(&self.sky.options()))
+            .and_then(|c| c.camera_state_buffer())
+    }
+
     pub(crate) fn encode_sky_bloom(
         &self,
         enc: &mut wgpu::CommandEncoder,
@@ -6101,11 +6605,7 @@ impl LookGpu {
         src_hdr: Option<&wgpu::TextureView>,
         ts: Option<(&wgpu::QuerySet, u32)>,
     ) {
-        let cam_state = self
-            .cine
-            .as_ref()
-            .filter(|_| self.options.look.is_cinematic() && crate::sky::camera_on(&self.sky.options()))
-            .and_then(|c| c.camera_state_buffer());
+        let cam_state = self.active_meter_buffer();
         self.sky.encode_bloom(enc, parity, src_hdr, cam_state, ts);
     }
 
@@ -6218,7 +6718,10 @@ impl LookGpu {
     /// the moon key, the night exposure; eo-sky `frame::look_frame`), rebuilt
     /// when the weather moves; with every stage off, the JS clear frame as before.
     pub fn frame(&self) -> LookFrame {
-        let f = self.frame_built();
+        let mut f = self.frame_built();
+        if self.compiled.source_lighting {
+            source_light_frame(&mut f, self.compiled.photoreal || self.compiled.game_cinematic);
+        }
         if self.options.dome_env {
             // (`--dome-yield`) When physical daylight (`--phys-sky`) owns `env_sh`,
             // never overwrite its calibrated Rayleigh+Mie+ground-bounce SH with the
@@ -6523,6 +7026,11 @@ impl LookGpu {
         let smooth = self.options.lighting.smooth_time;
         let turned = smooth && st.cascade_dirs.iter().any(|d| d.is_none_or(|d| crate::smooth_time::angle_deg(d, f.key_dir) > crate::smooth_time::REFIT_DEG));
         let mask = refresh_mask(st.force_all, jumped, turned, self.options.stable_car_shadows, st.rotation, one_cascade());
+        let mask = if self.compiled.stable_shadows && shadows_on && one_cascade().is_none() {
+            shadow_coverage_mask(mask, &cc, &st.last_cascades, &fitted, self.options.lighting.cascade_blend, self.options.soft_shadows)
+        } else {
+            mask
+        };
         if smooth {
             for c in 0..CASCADES {
                 if mask & (1 << c) != 0 {
@@ -6625,6 +7133,28 @@ impl LookGpu {
         for (k, c) in f.env_sh.iter().enumerate() {
             sh[k] = v4(*c, 0.0);
         }
+        if self.compiled.source_lighting {
+            // Like the two wind components below, use only the spare W.
+            // Zero means clear. Never dim the primary key here, since raster
+            // receivers already sample the cloud map at the receiver.
+            sh[2][3] = self.sky.source_transport().map_or(0., |frame| 1. - frame.sun_transmission);
+            // Match the rig's radiance limits in an outdoor reference view.
+            // Neither the adapted eye nor a tunnel/station prior is a light.
+            sh[3][3] = terms.map_or(f.exposure, |t| t.exposure_target) as f32;
+        }
+        if self.options.water_waves {
+            // Use the same over-water forcing as the sea. The weather preset
+            // alone has no breeze on a clear afternoon. SH uses RGB only.
+            let wx = self.sky.weather();
+            let (wind, _) = crate::sky::clock_wind(&self.sky.options(), &wx);
+            let on = eo_water::switches::on() & !self.options.water_parts_off;
+            let breeze = eo_water::waves::sea_state_on(
+                eo_look::sun::day_of_year(), self.time_of_day(), wind, wx.severity,
+                on & eo_water::switches::EXPOSURE != 0, on & eo_water::switches::STREAK_CAPS != 0,
+            ).bay;
+            sh[0][3] = (breeze.u10 * breeze.dir.cos()) as f32;
+            sh[1][3] = (breeze.u10 * breeze.dir.sin()) as f32;
+        }
         if dolores_optics_enabled() {
             // (`--dolores-optics`) gentle sunlit California sky/turf indirect bounce fill in
             // isotropic SH band 0 during clear daytime so shaded facades & alcoves stay open.
@@ -6724,17 +7254,7 @@ impl LookGpu {
             ao_params: [
                 if ao_made.is_some() { 1.0 } else { 0.0 },
                 1.0 / focal_px,
-                {
-                    // Radiance probe read-back (`EO_LOOK_DEBUG=10..18`, also read as `EO_AO_DEBUG`; eo-look `probe`).
-                    static PROBE: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
-                    *PROBE.get_or_init(|| {
-                        std::env::var("EO_LOOK_DEBUG")
-                            .or_else(|_| std::env::var("EO_AO_DEBUG"))
-                            .ok()
-                            .and_then(|v| v.parse::<f32>().ok())
-                            .unwrap_or(0.0)
-                    })
-                },
+                probe_channel(),
                 // the occlusion's additions that run: bit 0 (`--sun-bounce`) the gather (it reads
                 // ring 1 of the far sun map, in the occlusion pass), bit 1 (`--ao-albedo`) the albedo's multi-bounce,
                 // bit 2 (`--occluder-light`) the light of what hides the sky, bit 3 (`--sky-vis`) the canyon-scale sky visibility,
@@ -6765,7 +7285,8 @@ impl LookGpu {
             },
             dome_zenith: v4(m.zenith_radiance, 0.0),
             // (`--look cinematic`, stage L2: more lit homes, the screens' share and flicker; rooms.rs `drive_look`)
-            rooms_env: crate::rooms::drive_look(m.sun.altitude_deg, self.time_of_day(), smooth, self.options.look.is_cinematic()).0,
+            // (`--lit-windows`: the occupancy as lit rooms, rooms.rs `lit_windows_env`; off, the drive's own)
+            rooms_env: crate::rooms::lit_windows_env(crate::rooms::drive_look(m.sun.altitude_deg, self.time_of_day(), smooth, self.options.look.is_cinematic()).0, self.options.lit_windows),
             rooms_work: crate::rooms::drive_look(m.sun.altitude_deg, self.time_of_day(), smooth, self.options.look.is_cinematic()).1,
             wx: [(m.profile.overcast * wx_keep) as f32, (m.profile.isotropy * wx_keep) as f32, (m.profile.desaturation * wx_keep) as f32, if m.ext.on { 1.0 } else { 0.0 }], // eo-look `SkyExt`
             cove: [if self.options.cove_sediment && self.options.cove_detail { 1.0 / eo_data::groundscale::scale() as f32 } else { 0.0 },
@@ -6810,6 +7331,12 @@ impl LookGpu {
         let mut u = u;
         let garage_indoor = *self.garage_indoor.lock().unwrap();
         populate_occluder_lx(&mut u, self.sky.options().phys_sky);
+        if self.compiled.sky_transport && u.hemi_sky[3] > 0.0
+            && let (Some(d), Some(t)) = (daylight.as_deref(), terms)
+        {
+            let profile = t.weather.profile;
+            write_ground_daylight(&mut u, ground_daylight(d, profile.tint.map(|x| x * profile.brightness)));
+        }
         // (`--garage-enclosure`) covered-storey eye indoor share (`0..1`, `0` outdoors or off) for
         // `sky_resolve.wgsl` so outdoor atmospheric haze never fills an enclosed garage deck.
         u.lx[17][3] = garage_indoor;
@@ -7517,6 +8044,11 @@ impl LookGpu {
         }
     }
 
+    /// Capture metadata must distinguish a measured zero from an uninstrumented bore.
+    pub fn bore_probe_enabled(&self) -> bool {
+        self.compiled.bore_probe
+    }
+
     // what the agent renderer (agents.rs) needs to cast into the cascades.
     /// The cascades the last `encode_shadows` refreshed (bit c), 0 when shadows are off.
     pub fn encoded_shadow_mask(&self) -> u32 {
@@ -7583,6 +8115,90 @@ mod dome_env_phys_tests {
         let down_dome = eo_look::sh_eval(&dome, [0.0, -1.0, 0.0]);
         assert!(down_phys[0] > down_phys[2], "physical ground bounce is warm: {down_phys:?}");
         assert!(down_phys[0] > down_dome[0], "physical ground bounce outshines legacy dome ground: {down_phys:?} vs {down_dome:?}");
+    }
+}
+
+#[test]
+fn wave_optics_lake_gusts_select_both_sides_of_the_surface() {
+    let defaults = LookOptions::default();
+    assert!(!ShaderFeatures::of(&defaults, false, false, false).lake_gusts);
+    let requested = LookOptions { wave_optics: true, water_waves: true, ..defaults };
+    assert!(ShaderFeatures::of(&requested, false, false, false).lake_gusts);
+    assert!(!ShaderFeatures::NONE.limit(&requested).lake_gusts);
+    for wave_optics in [false, true] {
+        for lake_gusts in [false, true] {
+            let active = wave_optics && lake_gusts;
+            let manual = ShaderFeatures { wave_optics, lake_gusts, ..ShaderFeatures::NONE };
+            assert_eq!(manual.limit(&requested).lake_gusts, active);
+            with_shader_features(manual, || {
+                let waves = sf_select(crate::wgsl!("lake_waves.wgsl"));
+                assert_eq!(waves.contains("fn lake_stress("), active);
+            });
+            for water_waves in [false, true] {
+                let opts = LookOptions { water_waves, wave_optics, lake_gusts, ..Default::default() };
+                let features = ShaderFeatures::of(&opts, false, false, false);
+                assert_eq!(features.lake_gusts, active);
+                with_shader_features(features, || {
+                    let surface = city_shader_source_class(CITY_LANDMARK);
+                    assert_eq!(surface.contains("fn lake_waves("), water_waves);
+                    assert_eq!(surface.contains("fn lake_stress("), water_waves && active);
+                    let common = crate::water::common_source(false, crate::water::ShaderBits { features: 0, parts: 0, debug: 0.0, optics: false });
+                    let underwater = crate::water::draw_source(&common, &opts);
+                    assert_eq!(underwater.contains("fn lake_stress("), active);
+                });
+            }
+        }
+    }
+}
+
+#[test]
+fn natural_grass_ground_is_opt_in_and_valid_across_blade_distance() {
+    use wgpu::naga;
+    assert!(!LookOptions::default().natural_grass);
+    assert!(!ShaderFeatures::ALL.natural_grass && !ShaderFeatures::NONE.natural_grass);
+    let options = LookOptions { natural_grass: true, nature: NATURE_TURF, ..LookOptions::default() };
+    let f = ShaderFeatures::of(&options, false, false, false);
+    assert!(f.natural_grass && f.limit(&options).natural_grass);
+    assert!(!ShaderFeatures::NONE.limit(&options).natural_grass);
+    for (on, sward, photoreal) in [(false, false, false), (true, false, false), (true, false, true), (true, true, true)] {
+        let features = ShaderFeatures { natural_grass: on, turf_sward: sward, ..f };
+        crate::lawn_blades::sward::with_lawn_photoreal(photoreal, || with_shader_features(features, || {
+            for (label, source, active) in [
+                ("opaque", city_shader_source(), on),
+                ("terrain", city_shader_source_class(CITY_GENERAL), on),
+                ("far buildings", city_shader_source_far(), false),
+            ] {
+                assert_eq!(source.contains("natural_grass_ground(&s,"), active, "{label}");
+                assert_eq!(source.matches("fn grass_field_filtered(").count(), usize::from(active), "{label}");
+                let module = naga::front::wgsl::parse_str(&source).unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(&source)));
+                naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                    .validate(&module)
+                    .unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(&source)));
+            }
+        }));
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn natural_grass_leaves_non_terrain_city_shaders_identical() {
+    let sources = |natural_grass| {
+        let f = ShaderFeatures { natural_grass, nature: NATURE_TURF, glass_rt: true, ..ShaderFeatures::ALL };
+        with_shader_features(f, || [
+            city_shader_source_blend_rt(&crate::rt_scene::blend_trace_wgsl(2)),
+            city_shader_source_blend(),
+            city_shader_source_class(CITY_GLASS),
+            city_shader_source_class(CITY_STREET),
+            city_shader_source_class(CITY_SPECIAL),
+            city_shader_source_class(CITY_LANDMARK),
+            city_shader_source_variant_probes(crate::ambient::ShaderLevels::Plane, ShadowLevels::Near, false),
+            city_shader_source_far(),
+            city_shader_source_wire(),
+            city_shader_source_probe(),
+        ])
+    };
+    for (i, (off, on)) in sources(false).into_iter().zip(sources(true)).enumerate() {
+        assert!(off == on, "non-terrain variant {i} changed with natural grass");
     }
 }
 
@@ -8559,6 +9175,156 @@ mod rt_shadows_tests {
     }
 
     #[test]
+    fn source_lighting_preserves_open_sky_and_the_key() {
+        assert!(!ShaderFeatures::of(&LookOptions::default(), false, false, false).source_lighting);
+        for hour in [0.0, 6.5, 13., 20.5] {
+            let mut f = LookFrame::new(hour);
+            let base = f;
+            source_light_frame(&mut f, false);
+            assert_eq!(f.key, base.key);
+            assert_eq!(f.key_dir, base.key_dir);
+            assert_eq!(f.exposure, base.exposure);
+            assert_eq!(f.shadow_strength, base.shadow_strength);
+            assert_eq!(f.rim, [0.; 3]);
+            for i in 0..3 {
+                assert_eq!(f.hemi_sky[i], base.hemi_sky[i] + base.rim[i] * base.rim_dir[1].max(0.));
+            }
+            let sky = f.hemi_sky;
+            source_light_frame(&mut f, false);
+            assert_eq!(f.hemi_sky, sky);
+            let mut no_fill = base;
+            source_light_frame(&mut no_fill, true);
+            assert_eq!(no_fill.hemi_sky, base.hemi_sky);
+            assert_eq!(no_fill.rim, [0.; 3]);
+        }
+    }
+
+    #[test]
+    fn bore_probe_specializations_validate() {
+        for bore_probe in [false, true] {
+            with_shader_features(ShaderFeatures { bore_probe, ..ShaderFeatures::ALL }, || {
+                for src in [city_shader_source(), city_shader_source_class(CITY_STREET)] {
+                    assert_eq!(src.contains("let bore_clustered ="), bore_probe);
+                    validate("tunnel source diagnostics", &src);
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn gi_visibility_specializations_validate() {
+        assert!(!ShaderFeatures::of(&LookOptions::default(), false, false, false).gi_visibility);
+        for gi_visibility in [false, true] {
+            let f = ShaderFeatures { gi_visibility, screen_gi: true, ..ShaderFeatures::ALL };
+            with_shader_features(f, || {
+                for (name, src) in [
+                    ("history", ao_shader_source()),
+                    ("city", city_shader_source()),
+                    ("street", city_shader_source_class(CITY_STREET)),
+                    ("props", crate::props::prop_draw_source()),
+                ] {
+                    assert_eq!(src.contains("fn gi_visible_bilinear("), gi_visibility, "{name}");
+                    assert_eq!(src.contains("gi_visible_bilinear(uv,"), gi_visibility, "{name}");
+                    validate(name, &src);
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn daylight_visibility_specializations_validate() {
+        let baseline = ShaderFeatures::of(&LookOptions::default(), false, false, false);
+        assert!(!baseline.visible_bounce && !baseline.stable_shadows && !baseline.daylight_highlights && !baseline.source_lighting);
+        for (visible_bounce, stable_shadows, enclosed_light, source_lighting) in [
+            (true, false, false, false), (false, true, false, false), (true, true, true, false),
+            (false, false, false, true), (true, true, true, true),
+        ] {
+            let f = ShaderFeatures {
+                source_lighting,
+                visible_bounce,
+                stable_shadows,
+                enclosed_light,
+                interior_volumes: true,
+                ..ShaderFeatures::ALL
+            };
+            with_shader_features(f, || {
+                for (name, src) in [
+                    ("daylight city", city_shader_source()),
+                    ("daylight street", city_shader_source_class(CITY_STREET)),
+                    ("daylight props base", props_city_base_source()),
+                    ("daylight props", crate::props::prop_draw_source()),
+                    ("daylight distant", city_shader_source_far()),
+                ] {
+                    validate(name, &src);
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn enclosed_light_validates_outdoor_and_interior_shaders() {
+        assert!(!ShaderFeatures::of(&LookOptions::default(), false, false, false).enclosed_light);
+        for interior_volumes in [false, true] {
+            let f = ShaderFeatures {
+                enclosed_light: true,
+                interior_volumes,
+                station: false,
+                supermarket: false,
+                surface_lighting: interior_volumes,
+                ..ShaderFeatures::ALL
+            };
+            with_shader_features(f, || {
+                let city = city_shader_source();
+                assert!(!city.contains("iv_base = select(max(lk_luma(irr)"));
+                assert_eq!(city.contains("let iv_reflection_base = (iv_base"), interior_volumes);
+                for (label, src) in [
+                    ("outdoor", city),
+                    ("glass", city_shader_source_blend()),
+                    ("landmark", city_shader_source_class(CITY_LANDMARK)),
+                    ("street", city_shader_source_class(CITY_STREET)),
+                    ("far", city_shader_source_far()),
+                    ("props", props_city_base_source()),
+                ] {
+                    validate(label, &src);
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn surface_lighting_is_opt_in_and_survives_traced_gi() {
+        assert!(!ShaderFeatures::of(&LookOptions::default(), false, false, false).surface_lighting);
+        for surface_lighting in [false, true] {
+            for rt in [false, true] {
+                let f = ShaderFeatures {
+                    surface_lighting,
+                    rt_gi: rt,
+                    rt_reflect: rt,
+                    rt_shadows: rt,
+                    photoreal: rt,
+                    ..if rt { ShaderFeatures::ALL } else { ShaderFeatures::NONE }
+                };
+                with_shader_features(f, || {
+                    let city = city_shader_source();
+                    assert_eq!(city.contains("fn lk_metal_scatter("), surface_lighting);
+                    assert_eq!(city.contains("indirect_response / LK_PI * s.ao"), surface_lighting && rt);
+                    for (label, src) in [
+                        ("city", city),
+                        ("general", city_shader_source_class(CITY_GENERAL)),
+                        ("street", city_shader_source_class(CITY_STREET)),
+                        ("blend", city_shader_source_blend()),
+                        ("far", city_shader_source_far()),
+                        ("props", props_city_base_source()),
+                        ("agents", city_shader_source_variant_probes(crate::ambient::ShaderLevels::Plane, ShadowLevels::Near, false)),
+                    ] {
+                        validate(label, &src);
+                    }
+                });
+            }
+        }
+    }
+
+    #[test]
     fn photoreal_guard_contract_and_shader_validation() {
         assert!(!LookOptions::default().photoreal, "photoreal must default off");
         assert!(!ShaderFeatures::NONE.photoreal && !ShaderFeatures::ALL.photoreal, "photoreal opt-in in NONE and ALL");
@@ -8944,6 +9710,10 @@ mod agent_interior_volume_tests {
 }
 
 #[cfg(test)]
+#[path = "sky_transport_test.rs"]
+mod sky_transport_test;
+
+#[cfg(test)]
 mod global_lighting_switch_tests {
     //! Opt-in foundation contract for `--global-gi`, `--hybrid-reflect`, `--radiance-cache`,
     //! and `--global-patina`: strictly false in defaults/`NONE`/`ALL`, clean `of`/`limit`/`wgsl`/
@@ -9206,5 +9976,102 @@ mod window_daylight_tests {
                     .unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(&on)));
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod stable_shadows_coverage {
+    use super::*;
+
+    // Stockton approach, including the filmed FOV and daylight direction.
+    fn pose() -> Camera {
+        let mut c = Camera::new(glam::vec3(1083.52, 28.944, -1332.88), -0.15984462, 0.08197931, 16. / 9.);
+        c.fov_y_deg = 55.;
+        c.far = 1250.;
+        c
+    }
+
+    fn sun(altitude: f64) -> [f64; 3] {
+        let (s, c) = altitude.to_radians().sin_cos();
+        let (x, z) = 203.0269214_f64.to_radians().sin_cos();
+        [x * c, s, -z * c]
+    }
+
+    fn slices(cam: &Camera, altitude: f64) -> (CascadeCamera, [shadow::Cascade; CASCADES]) {
+        let cc = CascadeCamera {
+            eye: cam.eye.as_dvec3().to_array(),
+            right: cam.right().as_dvec3().to_array(),
+            up: cam.up().as_dvec3().to_array(),
+            forward: cam.forward().as_dvec3().to_array(),
+            fov_y_deg: cam.fov_y_deg as f64,
+            aspect: cam.aspect as f64,
+            near: cam.near as f64,
+            far: cam.far as f64,
+        };
+        (cc, shadow::fit_cascades(&cc, sun(altitude), shadow::MAP_SIZE))
+    }
+
+    #[test]
+    fn fast_turn_restores_only_uncovered_slices() {
+        let mut cam = pose();
+        let alt = 50.417354;
+        let (_, old) = slices(&cam, alt);
+        cam.yaw += 18_f32.to_radians();
+        let (cc, fit) = slices(&cam, alt);
+        // Project a real screen corner at 55 m into both maps. The
+        // previous middle map would sample a clamped border texel.
+        let h = (cam.fov_y_deg.to_radians() * 0.5).tan();
+        let p = cam.eye + (cam.forward() + cam.right() * (cam.aspect * h) + cam.up() * h) * 55.;
+        let project = |c: &shadow::Cascade| (glam::Mat4::from_cols_array_2d(&c.view_proj) * p.extend(1.)).x;
+        assert!(project(&old[1]) > 1.01 && project(&fit[1]).abs() < 1.);
+        for soft in [false, true] {
+            for blend in [false, true] {
+                assert_eq!(shadow_coverage_mask(1, &cc, &old, &fit, blend, soft), 7);
+                for c in 0..CASCADES {
+                    let mut one_stale = fit;
+                    one_stale[c] = old[c];
+                    assert_eq!(shadow_coverage_mask(1, &cc, &one_stale, &fit, blend, soft), 1 | (1 << c));
+                }
+                assert_eq!(shadow_coverage_mask(7, &cc, &old, &fit, blend, soft), 7);
+            }
+        }
+    }
+
+    #[test]
+    fn guard_anticipates_the_filter_before_the_centre_leaves() {
+        let mut cam = pose();
+        let (_, old) = slices(&cam, 50.417354);
+        cam.yaw += 11.7_f32.to_radians();
+        let (cc, fit) = slices(&cam, 50.417354);
+        // The middle map has about six texels left. Its tent fits,
+        // while a six-texel soft search plus normal offset does not.
+        assert_eq!(shadow_coverage_mask(1, &cc, &old, &fit, true, false), 1);
+        assert_eq!(shadow_coverage_mask(1, &cc, &old, &fit, true, true), 3);
+    }
+
+    #[test]
+    fn still_jitter_and_smooth_travel_keep_the_day_and_twilight_cadence() {
+        for alt in [50.417354, 3.] {
+            for moving in [false, true] {
+                let mut cam = pose();
+                let (_, mut old) = slices(&cam, alt);
+                for i in 0..64 {
+                    let phase = if i % 2 == 0 { 1. } else { -1. };
+                    cam.jitter = [phase / 1920., -phase / 1080.];
+                    if moving {
+                        cam.eye += cam.forward() * 0.13;
+                        cam.yaw += 0.2_f32.to_radians();
+                    }
+                    let (cc, fit) = slices(&cam, alt);
+                    let mask = REFRESH_MASKS_STABLE[i % REFRESH_MASKS_STABLE.len()];
+                    assert_eq!(shadow_coverage_mask(mask, &cc, &old, &fit, true, true), mask, "alt={alt} moving={moving} i={i}");
+                    for c in 0..CASCADES {
+                        if mask & (1 << c) != 0 {
+                            old[c] = fit[c];
+                        }
+                    }
+                }
+            }
+        }
     }
 }

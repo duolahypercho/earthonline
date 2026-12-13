@@ -13,13 +13,17 @@
 //! - Applies `eo-streetscape` S8 anti-fight and retaining-wall verge closure so
 //!   fighting walkable surfaces and verge-banks-over-paving drop cleanly to 0!
 
+#[cfg(test)]
+mod frontage_tests;
+mod separators;
+
 use crate::{Layer, STREET_TILE_M, StreetWorld, TileMesh};
 use eo_streetscape::access::CorridorRoadsideBand;
 use eo_streetscape::contract::{NoParkReason, StreetContract};
 use eo_streetscape::geom2d::{P2, point_in_polygon, project_point_to_polyline};
 use eo_streetscape::heights::ElevationSampler;
 use eo_streetscape::ingest::{GlobalFrame, ParkingSideHint, SourceNetwork, SourceOneway, SourceWay};
-use eo_streetscape::mesh::{StreetscapeLod, StreetscapeTileMesh};
+use eo_streetscape::mesh::{SidewalkSurfaces, StreetscapeLod, StreetscapeTileMesh};
 use eo_streetscape::paving_material::{
     CurbMaterial, PavingMaterial, ResolutionTier, ResolvedPaving, apply_to_semantics,
     unpack_material_id, with_block_variation,
@@ -1999,7 +2003,7 @@ impl StreetWorld {
             return Some(TileMesh::default());
         }
         if lod == StreetscapeLod::Near {
-            let verge_groups = if self.o.sidewalk_blend {
+            let verge_groups = if self.o.blend_sidewalk_edges() {
                 self.append_streetscape_verge_skirts_blended(key, &sw, &mut mesh)
             } else {
                 self.append_streetscape_verge_skirts(key, &sw, &mut mesh)
@@ -2009,6 +2013,9 @@ impl StreetWorld {
                 close_open_kerb_edges(&mut mesh, sw.heights.curb_height_m);
             }
             self.append_streetscape_surface_hardware(key, &sw, &mut mesh);
+            if self.o.surveyed_frontages && self.o.bikeways && self.o.bike_separators {
+                self.append_bike_separators(key, &sw, &mut mesh);
+            }
         }
         Some(mesh)
     }
@@ -2527,7 +2534,7 @@ impl StreetWorld {
                 return;
             }
             let base = mesh.positions.len() as u32;
-            let apron_paving = if is_urban && (self.o.real_paving || self.o.streetscape) {
+            let apron_paving = if is_urban && self.o.real_paving {
                 resolve_urban_frontage_paving(sw, [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5], seed as u64)
             } else {
                 None
@@ -3108,7 +3115,7 @@ impl StreetWorld {
                 };
                 let clipped = clip_quad_to_tile_rect(&tri, x0, x1, z0, z1);
                 if clipped.len() >= 3 {
-                    let apron_paving = if self.o.real_paving || self.o.streetscape {
+                    let apron_paving = if self.o.real_paving {
                         resolve_urban_frontage_paving(sw, v, seed as u64)
                     } else {
                         None
@@ -3178,9 +3185,9 @@ impl StreetWorld {
         verge_groups
     }
 
-    /// (`--sidewalk-blend`) Automatic walkable sidewalk-to-ground blending & overlap-free
+    /// (`--sidewalk-blend` or `--surveyed-frontages`) Walkable sidewalk-to-ground blending and
     /// attachment for `--streetscape` tiles:
-    /// - Building-adjacent edges retain crisp level concrete frontage aprons (zero gaps).
+    /// - Surveyed frontages extend the walk's cross slope to the building footprint.
     /// - Steep uphill cuts (`> curb_face_height`) and steep drops (`> verge_max_drop` or
     ///   insufficient clearance for walkable slope `<= verge_grade_tan`) retain crisp
     ///   vertical `Layer::CurbFace` (`SurfaceKind::RetainingWall`) closure.
@@ -3333,10 +3340,11 @@ impl StreetWorld {
         };
 
         let sampler = StreetWorldSampler::for_tile(self, key);
-        let walk_slope_cap_m = sw.heights.curb_height_m * 10.0;
-        // Match `eo-streetscape/src/mesh.rs::eval_walk_y` + `convert_streetscape_tile_mesh`
-        // (including hillside cliff ADA cross-slope clamping!) to 0.000 mm so urban frontages,
-        // graded aprons, and hillside retaining walls attach seamlessly to the sidewalk outer edge.
+        let walk_slope_cap_m = sw.blocks.walk_slope_cap_m(sw.heights.curb_height_m);
+        // Subdividing a long edge puts new points between S9 vertices. On a hill, sampling the
+        // terrain again there can miss the straight edge of the actual triangle. Index only the
+        // pre-apron mesh, never the tile cache (which is still being built here).
+        let walk_mesh = self.o.surveyed_frontages.then(|| crate::SurfaceTile::build(&[mesh], key));
         let walk_y = |p: P2| -> f64 {
             let mut best_d = f64::INFINITY;
             let mut best_q = p;
@@ -3374,7 +3382,23 @@ impl StreetWorld {
             let raw = sw
                 .heights
                 .eval_sidewalk_y(p, best_q, best_d, walk_slope_cap_m, &sampler);
-            raw.max(self.carpet_y(p[0], p[1]) + 0.022)
+            let solved = raw.max(self.carpet_y(p[0], p[1]) + 0.022);
+            // Use S9's solved height for points outside this tile. At stacked streets choose
+            // the sidewalk at the intended level, never the highest deck.
+            walk_mesh.as_ref().and_then(|tile| {
+                tile.hits_at(p[0] as f32 as f64, p[1] as f32 as f64)
+                    .filter_map(|(layer, y)| (layer == Layer::Sidewalk).then_some(y))
+                    .min_by(|a, b| (a - solved).abs().total_cmp(&(b - solved).abs()))
+            }).unwrap_or(solved)
+        };
+        // The property line drains toward the curb (SF RX-2 G27, or the selected local
+        // rulebook). Use the same height at a shared vertex of an apron and a corner bevel.
+        let frontage_y = |inner: P2, y: f64, outer: P2| -> f64 {
+            if self.o.surveyed_frontages {
+                y + sw.heights.sidewalk_cross_slope * eo_streetscape::geom2d::dist(inner, outer)
+            } else {
+                (self.edge_ground(outer[0], outer[1]) + 0.024).max(y - 0.015)
+            }
         };
 
         // Helper: emit a vertical retaining-wall quad clipped strictly to this tile.
@@ -3474,6 +3498,29 @@ impl StreetWorld {
             RetainingUp,
         }
 
+        let surfaces = self.o.surveyed_frontages.then(|| SidewalkSurfaces::new(sw));
+        // Match the block ring snap tolerance in eo_streetscape::blocks::frontages.
+        const SNAP: f64 = 1e-3;
+        // Endpoint rays alone can miss a bay or a second footprint between them.
+        // Reject only an actual overlap, permitting a shared edge along a facade.
+        let mut nearby_buildings = Vec::new();
+        let mut intersecting_buildings = |slab: &[P2]| -> Vec<Vec<P2>> {
+            if !self.o.surveyed_frontages {
+                return Vec::new();
+            }
+            let [x_min, x_max, z_min, z_max] = ring_aabb(slab);
+            self.buildings.nearby(
+                (x_min + x_max) * 0.5,
+                (z_min + z_max) * 0.5,
+                (x_max - x_min).max(z_max - z_min) * 0.5,
+                &mut nearby_buildings,
+            );
+            nearby_buildings.iter()
+                .map(|&id| &self.buildings.rings[id as usize])
+                .filter(|ring| eo_streetscape::geom2d::polygons_strictly_overlap(slab, ring, SNAP))
+                .cloned()
+                .collect()
+        };
         let mut emit_blended_ring = |raw_ring: &[P2], inward: bool, skip_block: Option<usize>, skip_ext: Option<usize>| {
             if raw_ring.len() < 3 {
                 return;
@@ -3535,6 +3582,14 @@ impl StreetWorld {
                 let raw_n = if inward { [-dz / l, dx / l] } else { [dz / l, -dx / l] };
                 let out_n = [raw_n[0] * wind_sign, raw_n[1] * wind_sign];
                 let mid = [(a[0] + c[0]) * 0.5, (a[1] + c[1]) * 0.5];
+                // A closed block keeps its kerb even where the mapped walk ends.
+                // An adjacent building must not turn that bare kerb into a sidewalk.
+                if self.o.surveyed_frontages && skip_block
+                    .and_then(|bi| sw.blocks.blocks[bi].kerb_inner_loop.as_deref())
+                    .is_some_and(|kerb| eo_streetscape::geom2d::distance_to_ring_boundary(mid, kerb) <= SNAP)
+                {
+                    continue;
+                }
                 if self.cut_floor(mid[0], mid[1]).is_some()
                     || (!sw.switchbacks.is_empty()
                         && (sw.switchbacks.point_near_any_envelope_or_stairway(a, 0.25)
@@ -3806,7 +3861,93 @@ impl StreetWorld {
             // a flush connecting concrete bevel wedge (zero dark-grey corner doorway voids!).
             let mut urban_outs: Vec<Option<(P2, P2)>> = vec![None; n];
 
+            // Reuse the parent sidewalk's paving, texture axes and wear pattern
+            // on both straight aprons and the wedges between them.
+            let frame = surfaces.as_ref().and_then(|surfaces| {
+                if !edges.iter().any(|e| e.mode == EdgeMode::UrbanFrontage) {
+                    return None;
+                }
+                if let Some(bi) = skip_block {
+                    Some(surfaces.block(&sw.blocks.blocks[bi]))
+                } else {
+                    skip_ext.map(|ei| surfaces.exterior(&sw.blocks.exterior_strips[ei]))
+                }
+            });
+            let emit_frontage = |mesh: &mut TileMesh,
+                                 clipped: &[[f64; 3]],
+                                 nrm: [f32; 3],
+                                 anchor: P2,
+                                 legacy_edge: Option<(P2, P2)>| {
+                let paving = if let Some(frame) = &frame {
+                    frame.paving_at(anchor)
+                } else if self.o.real_paving {
+                    resolve_urban_frontage_paving(sw, anchor, seed as u64)
+                } else {
+                    None
+                };
+                let base = mesh.positions.len() as u32;
+                for &[x, y, z] in clipped {
+                    let sem = if let Some(frame) = &frame {
+                        frame.vertex([x, z], paving)
+                    } else {
+                        // Retain the original blend's fixed gutter offsets for A/B.
+                        let gutter_dist_m = if let Some((a, normal)) = legacy_edge {
+                            let out_d = ((x - a[0]) * normal[0] + (z - a[1]) * normal[1]).max(0.0);
+                            (2.4 + out_d).min(6.0) as f32
+                        } else {
+                            2.6
+                        };
+                        let mut sem = VertexSemantics {
+                            surface_kind: SurfaceKind::Sidewalk as u8,
+                            material_id: SurfaceKind::Sidewalk as u8,
+                            uv: [x as f32, z as f32],
+                            gutter_dist_m,
+                            wear_seed: seed,
+                            flags: sem_flags::NO_PARK_ZONE,
+                            ..VertexSemantics::default()
+                        };
+                        if let Some(rp) = paving {
+                            apply_to_semantics(&mut sem, SurfaceKind::Sidewalk, rp);
+                        }
+                        sem
+                    };
+                    mesh.positions.push([x as f32, y as f32, z as f32]);
+                    mesh.normals.push(nrm);
+                    mesh.colors.push(real_paving_vertex_rgba(mat, sem, walk_rgb));
+                    mesh.kerb.push(sem.gutter_dist_m);
+                    mesh.semantics.push(sem);
+                }
+                for k in 1..(clipped.len() - 1) {
+                    mesh.indices.extend_from_slice(&[base, base + k as u32, base + (k + 1) as u32]);
+                    mesh.layers.push(Layer::Sidewalk);
+                }
+            };
+
             // Emit continuous mitered frontage aprons, walkable graded aprons, or retaining walls.
+            let emit_corner = |mesh: &mut TileMesh, p0: [f64; 3], p1: [f64; 3], p2: [f64; 3], v: P2| {
+                let mut nrm = {
+                    let ab = [p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]];
+                    let ac = [p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]];
+                    let cx = ab[1] * ac[2] - ab[2] * ac[1];
+                    let cy = ab[2] * ac[0] - ab[0] * ac[2];
+                    let cz = ab[0] * ac[1] - ab[1] * ac[0];
+                    let nl = (cx * cx + cy * cy + cz * cz).sqrt();
+                    if nl > 1e-6 { [(cx / nl) as f32, (cy / nl) as f32, (cz / nl) as f32] } else { [0.0, 1.0, 0.0] }
+                };
+                let tri = if nrm[1] < 0.0 {
+                    nrm = [-nrm[0], -nrm[1], -nrm[2]];
+                    [p0, p2, p1, p1]
+                } else {
+                    [p0, p1, p2, p2]
+                };
+                let count = if self.o.surveyed_frontages { 3 } else { 4 };
+                let clipped = clip_quad_to_tile_rect(&tri[..count], x0, x1, z0, z1);
+                if clipped.len() < 3 {
+                    return;
+                }
+                emit_frontage(mesh, &clipped, nrm, v, None);
+            };
+
             for i in 0..n {
                 let ei = edges[i];
                 if ei.mode == EdgeMode::None {
@@ -3882,8 +4023,48 @@ impl StreetWorld {
                     fallback
                 };
 
-                let a_out = miter_vertex(a, ei.out_n, ei.reach, edges[prev]);
-                let b_out = miter_vertex(b, ei.out_n, ei.reach, edges[next]);
+                // Smoothing chooses a fallback for gaps and a common miter direction at a
+                // turn. Measure each end independently *after* that step so a slanted facade
+                // keeps both true intersections, including setbacks shorter than one probe.
+                let outer_vertex = |v: P2, y: f64, adj: EdgeInfo| -> (P2, Option<crate::WallHit>) {
+                    let fallback = miter_vertex(v, ei.out_n, ei.reach, adj);
+                    if !is_urban || !self.o.surveyed_frontages {
+                        return (fallback, None);
+                    }
+                    // An overlapping footprint has no positive setback here. Its
+                    // opposite wall cannot be used as a frontage anchor.
+                    if self.buildings.contains(v[0], v[1]) {
+                        return (v, None);
+                    }
+                    let dir = [fallback[0] - v[0], fallback[1] - v[1]];
+                    let Some(hit) = self.buildings.ray_wall(v, dir, frontage_limit) else {
+                        return (fallback, None);
+                    };
+                    // Do not project the walk across a cut to a lower lot.
+                    let [x, z] = hit.point;
+                    if dir[0] * hit.normal[0] + dir[1] * hit.normal[1] >= 0.0
+                        || y - self.drawn_open_ground(x, z) > verge_max_drop
+                    {
+                        return (fallback, None);
+                    }
+                    // A miter ray can be longer than the original three clearance probes or
+                    // angled differently. Recheck the full run before accepting the contact.
+                    let steps = (hit.t / step_m).ceil() as usize;
+                    for s in 1..=steps {
+                        let t = s as f64 / steps as f64;
+                        let p = [v[0] + t * (x - v[0]), v[1] + t * (z - v[1])];
+                        if point_on_other_paving(p, skip_block, skip_ext)
+                            || self.on_other_carriageway(p[0], p[1], usize::MAX)
+                            || self.cut_floor(p[0], p[1]).is_some()
+                            || sw.switchbacks.point_in_any_envelope_or_stairway(p)
+                        {
+                            return (fallback, None);
+                        }
+                    }
+                    (hit.point, Some(hit))
+                };
+                let (a_out, a_wall) = outer_vertex(a, ya, edges[prev]);
+                let (b_out, b_wall) = outer_vertex(b, yb, edges[next]);
 
                 let mn_x = a[0].min(b[0]).min(a_out[0]).min(b_out[0]);
                 let mx_x = a[0].max(b[0]).max(a_out[0]).max(b_out[0]);
@@ -3912,9 +4093,34 @@ impl StreetWorld {
                 }
 
                 if is_urban {
+                    let slab = [a, b, b_out, a_out];
+                    let walls = intersecting_buildings(&slab);
+                    if !walls.is_empty() {
+                        // A projecting corner can intersect just one end of a
+                        // slab. Keep the pavement connected to the public walk
+                        // and trim its far edge to the footprint.
+                        use eo_streetscape::geom2d::{poly_difference, project_point_to_segment, triangulate_polygon};
+                        let anchor = [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5];
+                        for piece in poly_difference(&slab, &walls) {
+                            if !piece.outer.iter().any(|&p| project_point_to_segment(p, a, b).2 <= SNAP) {
+                                continue;
+                            }
+                            let (vertices, triangles) = triangulate_polygon(&piece.outer, &piece.holes);
+                            for tri in triangles {
+                                let [p, q, r] = tri.map(|j| {
+                                    let v = vertices[j];
+                                    let (base, t, _) = project_point_to_segment(v, a, b);
+                                    let y = frontage_y(base, ya + (yb - ya) * t, v);
+                                    [v[0], y, v[1]]
+                                });
+                                emit_corner(mesh, p, q, r, anchor);
+                            }
+                        }
+                        continue;
+                    }
                     urban_outs[i] = Some((a_out, b_out));
-                    let ya_f = (self.edge_ground(a_out[0], a_out[1]) + 0.024).max(ya - 0.015);
-                    let yb_f = (self.edge_ground(b_out[0], b_out[1]) + 0.024).max(yb - 0.015);
+                    let ya_f = frontage_y(a, ya, a_out);
+                    let yb_f = frontage_y(b, yb, b_out);
                     let p0 = [a[0], ya, a[1]];
                     let p1 = [b[0], yb, b[1]];
                     let p2 = [b_out[0], yb_f, b_out[1]];
@@ -3938,44 +4144,9 @@ impl StreetWorld {
                     if clipped.len() < 3 {
                         continue;
                     }
-                    let base = mesh.positions.len() as u32;
-                    let apron_paving = if self.o.real_paving || self.o.streetscape {
-                        resolve_urban_frontage_paving(
-                            sw,
-                            [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5],
-                            seed as u64,
-                        )
-                    } else {
-                        None
-                    };
-                    for pt in &clipped {
-                        let out_d = ((pt[0] - a[0]) * ei.out_n[0] + (pt[2] - a[1]) * ei.out_n[1]).max(0.0);
-                        let g_dist = (2.4 + out_d).min(6.0) as f32;
-                        let mut sem = VertexSemantics {
-                            surface_kind: SurfaceKind::Sidewalk as u8,
-                            material_id: SurfaceKind::Sidewalk as u8,
-                            lane_id: 0,
-                            uv: [pt[0] as f32, pt[2] as f32],
-                            wheel_path_coord: -2.0,
-                            stop_line_dist_m: -1.0,
-                            gutter_dist_m: g_dist,
-                            wear_seed: seed,
-                            flags: sem_flags::NO_PARK_ZONE,
-                        };
-                        if let Some(rp) = apron_paving {
-                            apply_to_semantics(&mut sem, SurfaceKind::Sidewalk, rp);
-                        }
-                        let v_rgba = real_paving_vertex_rgba(mat, sem, walk_rgb);
-                        mesh.positions.push([pt[0] as f32, pt[1] as f32, pt[2] as f32]);
-                        mesh.normals.push(nrm);
-                        mesh.colors.push(v_rgba);
-                        mesh.kerb.push(g_dist);
-                        mesh.semantics.push(sem);
-                    }
-                    for k in 1..(clipped.len() - 1) {
-                        mesh.indices.extend_from_slice(&[base, base + k as u32, base + (k + 1) as u32]);
-                        mesh.layers.push(Layer::Sidewalk);
-                    }
+                    let anchor = [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5];
+                    emit_frontage(mesh, &clipped, nrm, anchor, Some((a, ei.out_n)));
+
                     // Seal exposed vertical side cheeks where prev/next is a retaining drop
                     // (NOT a flush-stitched `EdgeMode::None` inter-sidewalk plaza, where
                     // `ground_overlay` already stitches flush to the apron edge!).
@@ -4010,6 +4181,40 @@ impl StreetWorld {
                         let el = e_dir[0].hypot(e_dir[1]).max(1e-6);
                         close_blended_cheek(mesh, b, yb, b_out, yb_f, [e_dir[0] / el, e_dir[1] / el]);
                     }
+
+                    // Two hits on adjacent walls can straddle a recessed corner.
+                    // Only fill the triangle on the far side of the apron chord.
+                    let (Some(wa), Some(wb)) = (a_wall, b_wall) else { continue };
+                    if wa.building != wb.building || wa.edge == wb.edge {
+                        continue;
+                    }
+                    let tip = if wa.b == wb.a {
+                        wa.b
+                    } else if wa.a == wb.b {
+                        wa.a
+                    } else {
+                        continue;
+                    };
+                    use eo_streetscape::geom2d::{orient2d, project_point_to_segment};
+                    let (base, t, reach) = project_point_to_segment(tip, a, b);
+                    let y_base = ya + t * (yb - ya);
+                    if !(0.0 < t && t < 1.0)
+                        || orient2d(a_out, b_out, anchor) * orient2d(a_out, b_out, tip) >= 0.0
+                        || reach > frontage_limit
+                        || y_base - self.drawn_open_ground(tip[0], tip[1]) > verge_max_drop
+                        || !intersecting_buildings(&[a_out, b_out, tip]).is_empty()
+                        || [tip, [(a_out[0] + b_out[0] + tip[0]) / 3.0,
+                                  (a_out[1] + b_out[1] + tip[1]) / 3.0]].into_iter().any(|p| {
+                            point_on_other_paving(p, skip_block, skip_ext)
+                                || self.on_other_carriageway(p[0], p[1], usize::MAX)
+                                || self.cut_floor(p[0], p[1]).is_some()
+                                || sw.switchbacks.point_in_any_envelope_or_stairway(p)
+                        })
+                    {
+                        continue;
+                    }
+                    let corner = [tip[0], frontage_y(base, y_base, tip), tip[1]];
+                    emit_corner(mesh, p3, p2, corner, anchor);
                     continue;
                 }
 
@@ -4206,7 +4411,8 @@ impl StreetWorld {
                     (v[0] + pb_out[0] + ca_out[0]) / 3.0,
                     (v[1] + pb_out[1] + ca_out[1]) / 3.0,
                 ];
-                if point_on_other_paving(mid_out, skip_block, skip_ext)
+                if !intersecting_buildings(&[v, pb_out, ca_out]).is_empty()
+                    || point_on_other_paving(mid_out, skip_block, skip_ext)
                     || self.on_other_carriageway(mid_out[0], mid_out[1], usize::MAX)
                     || (!sw.switchbacks.is_empty()
                         && (sw.switchbacks.point_in_any_envelope_or_stairway(tri_cen)
@@ -4217,62 +4423,12 @@ impl StreetWorld {
                     continue;
                 }
                 let yv = walk_y(v);
-                let yp = (self.edge_ground(pb_out[0], pb_out[1]) + 0.024).max(yv - 0.015);
-                let yc = (self.edge_ground(ca_out[0], ca_out[1]) + 0.024).max(yv - 0.015);
+                let yp = frontage_y(v, yv, pb_out);
+                let yc = frontage_y(v, yv, ca_out);
                 let p0 = [v[0], yv, v[1]];
                 let p1 = [pb_out[0], yp, pb_out[1]];
                 let p2 = [ca_out[0], yc, ca_out[1]];
-                let mut nrm = {
-                    let ab = [p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]];
-                    let ac = [p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]];
-                    let cx = ab[1] * ac[2] - ab[2] * ac[1];
-                    let cy = ab[2] * ac[0] - ab[0] * ac[2];
-                    let cz = ab[0] * ac[1] - ab[1] * ac[0];
-                    let nl = (cx * cx + cy * cy + cz * cz).sqrt();
-                    if nl > 1e-6 { [(cx / nl) as f32, (cy / nl) as f32, (cz / nl) as f32] } else { [0.0, 1.0, 0.0] }
-                };
-                let tri = if nrm[1] < 0.0 {
-                    nrm = [-nrm[0], -nrm[1], -nrm[2]];
-                    [p0, p2, p1, p1]
-                } else {
-                    [p0, p1, p2, p2]
-                };
-                let clipped = clip_quad_to_tile_rect(&tri, x0, x1, z0, z1);
-                if clipped.len() < 3 {
-                    continue;
-                }
-                let apron_paving = if self.o.real_paving || self.o.streetscape {
-                    resolve_urban_frontage_paving(sw, v, seed as u64)
-                } else {
-                    None
-                };
-                let base = mesh.positions.len() as u32;
-                for pt in &clipped {
-                    let mut sem = VertexSemantics {
-                        surface_kind: SurfaceKind::Sidewalk as u8,
-                        material_id: SurfaceKind::Sidewalk as u8,
-                        lane_id: 0,
-                        uv: [pt[0] as f32, pt[2] as f32],
-                        wheel_path_coord: -2.0,
-                        stop_line_dist_m: -1.0,
-                        gutter_dist_m: 2.6,
-                        wear_seed: seed,
-                        flags: sem_flags::NO_PARK_ZONE,
-                    };
-                    if let Some(rp) = apron_paving {
-                        apply_to_semantics(&mut sem, SurfaceKind::Sidewalk, rp);
-                    }
-                    let v_rgba = real_paving_vertex_rgba(mat, sem, walk_rgb);
-                    mesh.positions.push([pt[0] as f32, pt[1] as f32, pt[2] as f32]);
-                    mesh.normals.push(nrm);
-                    mesh.colors.push(v_rgba);
-                    mesh.kerb.push(2.6);
-                    mesh.semantics.push(sem);
-                }
-                for k in 1..(clipped.len() - 1) {
-                    mesh.indices.extend_from_slice(&[base, base + k as u32, base + (k + 1) as u32]);
-                    mesh.layers.push(Layer::Sidewalk);
-                }
+                emit_corner(mesh, p0, p1, p2, v);
             }
         };
 
@@ -5354,7 +5510,7 @@ impl StreetWorld {
 
     fn build_streetscape_tile(&self, key: (i32, i32)) -> Option<StreetscapeWorld> {
         let rb = sf_rulebook();
-        let use_real_paving = self.o.real_paving || self.o.streetscape;
+        let use_real_paving = self.o.real_paving;
         let overlay = if use_real_paving {
             self.streetscape_paving_overlay
                 .get_or_init(|| {
@@ -5370,13 +5526,14 @@ impl StreetWorld {
         // Phase II cook from authoritative Phase I `CityStreetTopology`:
         // adjacent 128 m tiles inherit mathematically identical frozen cluster centers,
         // tile-invariant `corridor.id`/`lane.id`, `corridor_enclosed_sides`, and `LevelSeam` welds!
-        // Switchback/stairway tiles (`--switchback-streets`, ~4 tiles citywide) fall through to
-        // `build_streetscape_tile_local` so `prepare_switchback_source` runs across the full chain.
+        // Switchback/stairway tiles (`--switchback-streets`, ~4 tiles citywide) and `--surveyed-frontages`
+        // (which needs per-entry `:e<ei>` kerbside tracks and explicit zero-walk survey values)
+        // fall through to `build_streetscape_tile_local`.
         let use_switchback_local = self.o.switchback_streets && {
             let (has_sb, has_steps) = self.switchback_tile_flags(key);
             has_sb || has_steps
         };
-        if !use_switchback_local {
+        if !use_switchback_local && !self.o.surveyed_frontages {
             if let Some((topo, source)) = self.streetscape_topology() {
                 let has_corr = topo
                     .tile_corridors
@@ -5407,6 +5564,7 @@ impl StreetWorld {
                 let opts = StreetscapeBuildOptions {
                     paving_overlay: overlay,
                     real_paving: use_real_paving,
+                    surveyed_frontages: self.o.surveyed_frontages,
                     switchback_streets: false,
                     auto_merge_gaps: self.o.auto_merge_gaps,
                     procedural_signs: self.o.procedural_signs,
@@ -5676,13 +5834,39 @@ impl StreetWorld {
             }
             // In `eo-street`, `walks[0]` (`sidewalk_left`) sits on `+n = (-dz, dx)`, which
             // matches `eo-streetscape`'s `+1` (`right_normal`), just like `parking[0]` and `cycle[0]`.
-            // Filter `> 0.1` so `Some(0.0)` never masks a paired carriageway's outer sidewalk,
-            // and never attach pedestrian sidewalks to motorways/trunks/ramps.
+            // Keep unknown and explicitly absent sidewalks distinct. The paired-road
+            // merge takes the maximum of the corresponding sides after orientation.
             let is_motorway = matches!(
                 seg.highway.as_str(),
                 "motorway" | "motorway_link" | "trunk_link"
             );
-            if !is_motorway {
+            if self.o.surveyed_frontages && !is_motorway {
+                // A merged run can adopt its longer neighbour's walk independently
+                // of the chosen roadway. A raw zero is only unknown if no field exists.
+                let width = |walk: f64, side: Option<f64>| {
+                    let valid = |w: &f64| w.is_finite() && *w >= 0.0;
+                    (walk > 0.0 || side.filter(valid).or_else(|| seg.sidewalk_w.filter(valid)).is_some())
+                        .then_some(walk)
+                };
+                sw.sidewalk_right_m = width(e.walks[0], seg.sidewalk_left);
+                sw.sidewalk_left_m = width(e.walks[1], seg.sidewalk_right);
+                // The source cycle width already includes both buffer and pan
+                // (paint.rs). Keep the entire allocation outside parked cars,
+                // as in eo-props::parking. Use the narrow end of the rulebook
+                // pan range within this constrained section.
+                for (side, track) in sw.kerbside_tracks.iter_mut().enumerate() {
+                    if seg.cycle_kerbside[side] && seg.cycle[side] > 0.0 {
+                        let gutter = rb.metric_range("gutter-pan-state-highway", "range")
+                            .expect("SF gutter pan width range")[0];
+                        *track = Some(eo_streetscape::ingest::KerbsideTrack {
+                            total_m: seg.cycle[side],
+                            buffer_m: seg.cycle_buffer[side],
+                            gutter_m: gutter,
+                            parking_m: seg.parking[side],
+                        });
+                    }
+                }
+            } else if !is_motorway {
                 sw.sidewalk_right_m = (e.walks[0] > 0.1)
                     .then_some(e.walks[0])
                     .or_else(|| seg.sidewalk_left.filter(|&w| w > 0.1))
@@ -5828,7 +6012,8 @@ impl StreetWorld {
         let has_stairway = self.o.switchback_streets && net.ways.iter().any(|w| w.stairway);
         let opts = StreetscapeBuildOptions {
             paving_overlay: overlay,
-            real_paving: self.o.real_paving || self.o.streetscape,
+            real_paving: self.o.real_paving,
+            surveyed_frontages: self.o.surveyed_frontages,
             switchback_streets: sb_aabb.is_some() || has_stairway,
             auto_merge_gaps: self.o.auto_merge_gaps,
             procedural_signs: self.o.procedural_signs,
@@ -8197,7 +8382,7 @@ fn is_thin_paved_graze_fight(p: &[[f64; 3]; 3], q: &[[f64; 3]; 3]) -> bool {
     (fights_pos || fights_neg) && max_d.abs().max(min_d.abs()) <= 0.020
 }
 
-fn clip_quad_to_tile_rect(quad: &[[f64; 3]; 4], x0: f64, x1: f64, z0: f64, z1: f64) -> Vec<[f64; 3]> {
+fn clip_quad_to_tile_rect(quad: &[[f64; 3]], x0: f64, x1: f64, z0: f64, z1: f64) -> Vec<[f64; 3]> {
     let clip_hp = |poly: &[[f64; 3]], eval: &dyn Fn([f64; 3]) -> f64| -> Vec<[f64; 3]> {
         if poly.len() < 3 {
             return Vec::new();

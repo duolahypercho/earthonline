@@ -4,7 +4,8 @@
 //!
 //! What is marked follows what the world draws: the garages only with
 //! `--garage-structures` (the registry's every kind, at each building's
-//! footprint), the stations only with `--subway`. The rail lines are the
+//! footprint), the stations only with `--subway`, and the train stops with
+//! their trains. The rail lines are the
 //! city's (`eo-landmarks` `tram::line_ways`: every running way of BART, the
 //! Muni Metro, the streetcars, the cable cars and Caltrain, in the street or
 //! under it, each in its line's colour); `--no-map-rail-lines` marks only the
@@ -127,6 +128,9 @@ pub fn build(paths: &DataPaths, city: &City) -> MapPois {
     }
     if eo_landmarks::features::subway() {
         pois.stations = stations(k);
+        if crate::trains::enabled() {
+            add_train_stations(&mut pois.stations, k);
+        }
     }
     if rail_lines_enabled() {
         pois.rails = lines(paths);
@@ -223,6 +227,70 @@ fn stations(k: f64) -> Vec<StationMark> {
             }
         })
         .collect()
+}
+
+/// Opposite directions can name the same intersection in either order.
+/// Also keep one badge where passengers change between services.
+fn train_station_name(name: &str) -> &str {
+    match name {
+        "Metro Terminal" | "San Jose Avenue & Geneva Avenue" => "Balboa Park",
+        "Church Street & Market Street" => "Church",
+        "Right of Way & 18th Street" => "Church Street & 18th Street",
+        "Church Street & Duboce Avenue" => "Duboce Avenue & Church Street",
+        "46th Avenue & Taraval Street" => "Taraval Street & 46th Avenue",
+        "Orizaba Avenue & Broad Street" => "Broad Street & Orizaba Avenue",
+        "King Street & 4th Street" | "4th Street & King Street" | "San Francisco 4th & King Street" => "4th & King",
+        "Mission Rock (Northbound)" | "Mission Rock (Southbound)" => "Mission Rock",
+        _ => name,
+    }
+}
+
+/// One point per stop, preserving the full outline and entrances wherever
+/// an indoor plan exists. Repeated services on the same track count once
+/// when finding the centre of the platforms.
+fn add_train_stations(marks: &mut Vec<StationMark>, k: f64) {
+    let routes = match eo_landmarks::trains::routes() {
+        Ok(routes) => routes,
+        Err(e) => {
+            eprintln!("map: no train stop marks: {e:#}");
+            return;
+        }
+    };
+    let mut by_name = std::collections::BTreeMap::new();
+    for route in routes {
+        let line = match route.line.as_str() {
+            "BART" => RailLine::Bart,
+            "Caltrain" => RailLine::Caltrain,
+            _ => RailLine::MuniMetro,
+        };
+        for stop in &route.stops {
+            let name = train_station_name(&stop.name);
+            let (points, lines) = by_name.entry(name).or_insert_with(|| (Vec::new(), Vec::new()));
+            let p = route.points[stop.index];
+            if !points.contains(&p) {
+                points.push(p);
+            }
+            if !lines.contains(&line) {
+                lines.push(line);
+            }
+        }
+    }
+    let first = marks.len();
+    for (name, (points, lines)) in by_name {
+        if marks[..first].iter().any(|m| m.name == name) {
+            continue;
+        }
+        let [x, z] = points.iter().fold([0.0, 0.0], |[x, z], p| [x + p[0], z + p[1]]);
+        let scale = k / points.len() as f64;
+        marks.push(StationMark {
+            name: name.to_owned(),
+            outline: vec![[(x * scale) as f32, (z * scale) as f32]],
+            entrances: Vec::new(),
+            lines: RailLine::ALL.into_iter().filter(|l| lines.contains(l)).map(|l| l.label().to_owned()).collect(),
+        });
+    }
+    // At a small map scale, transfer stations have first claim on a badge.
+    marks[first..].sort_by_key(|mark| std::cmp::Reverse(mark.lines.len()));
 }
 
 /// Every rail way of the city file that runs underground, on the scaled plan.
@@ -536,6 +604,31 @@ mod tests {
         assert_eq!(e.lines, ["BART", "Muni Metro"], "deepest first: the BART platform, then Muni Metro's");
         assert_eq!(e.entrances.len(), 7, "six street entrances and the lift");
         assert!(e.outline.len() >= 3 && e.outline.first() != e.outline.last(), "the box, open: the mesh closes it");
+    }
+
+    #[test]
+    fn train_stops_share_one_mark_per_station_and_keep_the_indoor_plan() {
+        let k = eo_data::groundscale::scale();
+        let plan = stations(k);
+        let mut marks = plan.clone();
+        add_train_stations(&mut marks, k);
+        assert_eq!(&marks[..plan.len()], &plan);
+        let by_name: HashMap<_, _> = marks.iter().map(|m| (m.name.as_str(), m)).collect();
+        assert_eq!(by_name.len(), marks.len());
+        for route in eo_landmarks::trains::routes().unwrap() {
+            for stop in &route.stops {
+                let mark = by_name[train_station_name(&stop.name)];
+                let [x, z] = route.points[stop.index];
+                let n = mark.outline.len() as f64;
+                let [mx, mz] = mark.outline.iter().fold([0.0, 0.0], |[a, b], p| [a + p[0] as f64 / n, b + p[1] as f64 / n]);
+                assert!((mx / k - x).hypot(mz / k - z) < 160.0, "{} too far from its badge", stop.name);
+            }
+        }
+        assert_eq!(by_name["4th & King"].lines, ["Muni Metro", "Caltrain"]);
+        assert_eq!(by_name["Balboa Park"].lines, ["BART", "Muni Metro"]);
+        assert_eq!(by_name["Chinatown-Rose Pak"].lines, ["Muni Metro"]);
+        assert_eq!(by_name["22nd Street"].lines, ["Caltrain"]);
+        assert!(marks[plan.len()..].iter().all(|m| m.outline.len() == 1 && m.entrances.is_empty()));
     }
 
     #[test]

@@ -45,6 +45,7 @@ LICENCES = [
     ("CC-BY-4.0", r"CC BY 4\.0|creativecommons\.org/licenses/by/4\.0|Attribution 4\.0"),
     ("CC0-1.0", r"CC0"),
     ("Apache-2.0", r"Apache-2\.0"),
+    ("MIT", r"\bMIT\b"),
     ("public-domain", r"[Pp]ublic domain|U\.S\. Government work"),
 ]
 OUTPUT_SHA = re.compile(r"Output (?:sha256|SHA-256)[:\s]+([0-9a-f]{64})")
@@ -185,7 +186,13 @@ def compiled_in(native: Path) -> list[Path]:
 
 def notice_for(p: Path) -> Path | None:
     n = p.parent / f"{p.name.split('.')[0]}.NOTICE.txt"
-    return n if n.exists() else None
+    if n.exists():
+        return n
+    if p.suffix == ".gz":
+        alt = p.with_suffix(".NOTICE.txt")
+        if alt.exists():
+            return alt
+    return None
 
 
 def crate_tables(native: Path) -> list[tuple[str, Path, Path | None]]:

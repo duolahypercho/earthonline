@@ -1179,9 +1179,47 @@ fn surveyed_circuit_tiles_arrive_and_leave_as_a_group() {
     connected(&world.net);
 }
 
+#[test]
+fn sync_capture_preserves_each_fixed_step_even_in_a_burst() {
+    let mut sim = eo_sim::AsyncSim::start(world_around(&[*SOMA], 0));
+    let start = sim.latest().steps;
+    sim.set_sync_capture(true);
+    for step in 1..=120 {
+        sim.post(1.0 / 60.0, &[]);
+        assert_eq!(sim.latest().steps, start + step);
+    }
+    sim.post(0.0, &[]);
+    assert_eq!(sim.latest().steps, start + 120);
+    sim.set_sync_capture(false);
+    let end = sim.stop();
+    assert_eq!(end.steps, start + 120);
+}
+
 /// (`--npc-interact`) A car the player takes leaves the simulation through the
 /// simulation thread's command queue, even on a frame with no step, and a
 /// world nobody commands steps exactly as before.
+#[test]
+fn a_taken_car_leaves_only_the_addressed_region() {
+    let centres = [*SOMA, *SOMA];
+    let mut world = world_around(&centres, 0);
+    run(&mut world, &centres, 4);
+    let id = world.regions[1].fleet.cars[3].id;
+    let counts = [world.regions[0].fleet.cars.len(), world.regions[1].fleet.cars.len()];
+    let mut sim = eo_sim::AsyncSim::start(world);
+    sim.take_traffic_vehicle((1_u64 << 32) | u64::from(id), [0.0; 3], 0.0);
+    let t = std::time::Instant::now();
+    loop {
+        let frame = sim.latest();
+        if !frame.regions[1].vehicles.iter().any(|v| v.id == id) {
+            assert_eq!(frame.regions[0].vehicles.len(), counts[0]);
+            assert_eq!(frame.regions[1].vehicles.len(), counts[1] - 1);
+            break;
+        }
+        assert!(t.elapsed().as_secs_f64() < 10.0, "command was not applied");
+        std::thread::yield_now();
+    }
+}
+
 #[test]
 fn a_taken_car_leaves_the_fleet_through_the_command_queue() {
     let mut world = world_around(&[*SOMA], 0);

@@ -60,7 +60,7 @@ fn gi_ign(p: vec2<f32>) -> f32 {
 fn gi_radiance(sp: vec2<i32>, dims: vec2<i32>, iv_in: bool, enclosure: f32) -> vec3<f32> {
     let raw = max(textureLoad(ao_hdr_in, clamp(sp, vec2<i32>(0), dims - 1), 0).rgb, vec3<f32>(0.0));
     if (SF_GLOBAL_GI || iv_in) {
-        let inv_exp = 1.0 / max(look.key.w, 0.25);
+        let inv_exp = 1.0 / max(lk_bounce_scale(), 0.25);
         let r_pk = max(raw.r, max(raw.g, raw.b));
         if (r_pk <= 1e-5) {
             return vec3<f32>(0.0);
@@ -102,6 +102,10 @@ fn gi_history(world: vec3<f32>) -> vec4<f32> {
     if (any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0))) {
         return none;
     }
+// sf:GI_VISIBILITY+
+    let expect = dot(world - look.ao_cam.xyz, look.ao_fwd.xyz);
+    return gi_visible_bilinear(uv, expect, 0.04 * expect + 0.12, gi_hist, gi_hist_z, gi_samp);
+// sf:GI_VISIBILITY-
     let dims = vec2<i32>(textureDimensions(gi_hist_z));
     let tp = clamp(vec2<i32>(uv * vec2<f32>(dims)), vec2<i32>(0), dims - 1);
     let z = textureLoad(gi_hist_z, tp, 0).r;
@@ -110,6 +114,7 @@ fn gi_history(world: vec3<f32>) -> vec4<f32> {
         return none;
     }
     return textureSampleLevel(gi_hist, gi_samp, uv, 0.0);
+// sf:end
 }
 
 // The frame's estimate into the history. A frame's own visibility may lie past

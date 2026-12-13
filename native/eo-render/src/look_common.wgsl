@@ -20,6 +20,7 @@ struct Look {
     // envMapIntensity: facade-painted, facade-glass, asphalt, sidewalk/ground
     env_class: vec4<f32>,
     // cosine-convolved SH9 of the environment (irradiance)
+    // RGB irradiance coefficients. With inland waves, w of 0 and 1 carries wind x and z (m/s).
     sh: array<vec4<f32>, 9>,
     // x near, y far (three's range fog), z,w unused
     fog: vec4<f32>,
@@ -142,6 +143,117 @@ struct InteriorVolume {
     probe_box_max: vec4<f32>,
 };
 
+// Raster and traced hits share this geometry. No resource bindings or
+// uniform reads here, so inline tracing uses the same functions too.
+const IV_SEAL_SUN: u32 = 1u;
+const IV_SEAL_SKY: u32 = 2u;
+const IV_PORTAL_FRONT: u32 = 1u;
+const IV_PORTAL_BACK: u32 = 2u;
+const IV_PORTAL_LEFT: u32 = 4u;
+const IV_PORTAL_RIGHT: u32 = 8u;
+const IV_PORTAL_TRANSLUCENT_ROOF: u32 = 16u;
+const IV_ROOF_SIDES: u32 = 32u;
+
+// A registered roof filter owns sky transmission even when fully clear.
+// A haze, probe or micro-AO volume alone cannot cancel a room enclosure.
+fn iv_controls_sky(flags: u32, side_mask: u32) -> bool {
+    return (flags & IV_SEAL_SKY) != 0u || (side_mask & IV_PORTAL_TRANSLUCENT_ROOF) != 0u;
+}
+
+fn iv_fallback_seal(dedicated: f32, controls_sky: bool) -> f32 {
+    return select(dedicated, 0.0, controls_sky);
+}
+
+// The portal mask describes specific sides. Leave other inner faces at full
+// weight and put the short transition beyond the wall, not in the room.
+fn iv_portal_box(flags: u32, sides: u32) -> bool {
+    let explicit_roof = (sides & IV_ROOF_SIDES) != 0u;
+    let doorway = (sides & 15u) != 0u &&
+        (flags & (IV_SEAL_SUN | IV_SEAL_SKY)) == (IV_SEAL_SUN | IV_SEAL_SKY);
+    return SF_ENCLOSED_LIGHT && (explicit_roof || doorway);
+}
+
+fn iv_side_weight(distance_in: f32, edge: f32, open: bool) -> f32 {
+    if (open) { return smoothstep(0., edge, distance_in); }
+    return smoothstep(-0.05, 0., distance_in);
+}
+
+// Evaluate one volume's smooth containment & portal-attenuated weight at `world`
+// given preloaded bounds & local coordinates `(lx, lz)`.
+fn iv_box_weight(
+    yb: vec4<f32>,
+    oe: vec4<f32>,
+    pr: vec4<f32>,
+    lx: f32,
+    lz: f32,
+    world_y: f32,
+    closed_box: bool,
+) -> f32 {
+    let floor_y = yb.x;
+    let ceil_y = yb.y;
+    let fade = max(yb.w, 0.05);
+    let w = oe.z;
+    let d = oe.w;
+    let sides = u32(max(pr.z, 0.) + 0.5);
+    var in_y: f32;
+    var in_box: f32;
+    if (closed_box) {
+        // Fully-sealed solid-walled boxes (underground stations): full weight 1.0 up to and
+        // including the inner side walls (`lx = 0..w`, `lz = 0..d`) and ceiling slab (`ceil_y`),
+        // fading smoothly to 0 across a 0.35 m wall-thickness skin outside.
+        in_y = smoothstep(floor_y - fade, floor_y - 0.02, world_y)
+            * (1.0 - smoothstep(select(ceil_y - 0.04, ceil_y, SF_ENCLOSED_LIGHT), ceil_y + 0.10, world_y));
+        in_box = smoothstep(-0.35, 0.0, lx) * (1.0 - smoothstep(w, w + 0.35, lx))
+            * smoothstep(-0.35, 0.0, lz) * (1.0 - smoothstep(d, d + 0.35, lz));
+    } else if (iv_portal_box(u32(yb.z + 0.5), sides)) {
+        in_y = smoothstep(floor_y - fade, floor_y - 0.02, world_y)
+            * (1. - smoothstep(ceil_y, ceil_y + 0.05, world_y));
+        let edge = min(fade, min(w, d) * 0.25);
+        in_box = iv_side_weight(lx, edge, (sides & IV_PORTAL_LEFT) != 0u)
+            * iv_side_weight(w - lx, edge, (sides & IV_PORTAL_RIGHT) != 0u)
+            * iv_side_weight(lz, edge, (sides & IV_PORTAL_FRONT) != 0u)
+            * iv_side_weight(d - lz, edge, (sides & IV_PORTAL_BACK) != 0u);
+    } else {
+        in_y = smoothstep(floor_y - fade, floor_y - 0.02, world_y)
+            * (1.0 - smoothstep(ceil_y - min(fade * 0.5, 0.14), ceil_y + 0.05, world_y));
+        let edge = min(fade, min(w, d) * 0.25);
+        in_box = smoothstep(0.0, edge, lx) * (1.0 - smoothstep(w - edge, w, lx))
+            * smoothstep(0.0, edge, lz) * (1.0 - smoothstep(d - edge, d, lz));
+    }
+    let base = in_y * in_box;
+    if (base <= 1e-4) {
+        return 0.0;
+    }
+    // A roof's xy are opacity coefficients, never a doorway interval.
+    let open_sides = sides & 15u;
+    if (open_sides == 0u || (sides & IV_ROOF_SIDES) != 0u) {
+        return base;
+    }
+    let reach = max(pr.w, 0.5);
+    let u0 = pr.x;
+    let u1 = pr.y;
+    var depth_w = 1.0;
+    if ((open_sides & IV_PORTAL_FRONT) != 0u) {
+        let door_w = select(
+            0.0,
+            smoothstep(u0 - 1.2, u0, lx) * (1.0 - smoothstep(u1, u1 + 1.2, lx)),
+            u1 > u0,
+        );
+        let z_reach = mix(reach * 0.76, reach, door_w);
+        depth_w = depth_w * smoothstep(0.12, max(z_reach, 0.25), lz);
+    }
+    if ((open_sides & IV_PORTAL_BACK) != 0u) {
+        depth_w = depth_w * smoothstep(0.12, max(reach, 0.25), d - lz);
+    }
+    if ((open_sides & IV_PORTAL_LEFT) != 0u) {
+        depth_w = depth_w * smoothstep(0.12, max(reach * 0.72, 0.25), lx);
+    }
+    if ((open_sides & IV_PORTAL_RIGHT) != 0u) {
+        depth_w = depth_w * smoothstep(0.12, max(reach * 0.72, 0.25), w - lx);
+    }
+    return base * mix(0.35, 1.0, depth_w);
+}
+
 // The feature bits of `look.lx[0].x` (look.rs `LX_BIT_*`).
 const LX_BIT_CASCADE_BLEND: u32 = 1u;
 const LX_BIT_FAR_SHADOWS: u32 = 2u;
@@ -177,6 +289,67 @@ fn lk_cove_weight(p: vec2<f32>) -> f32 {
     let lo = smoothstep(vec2<f32>(-725.0, -3750.0), vec2<f32>(-635.0, -3620.0), p);
     let hi = 1.0 - smoothstep(vec2<f32>(-150.0, -3150.0), vec2<f32>(-65.0, -3030.0), p);
     return lo.x * lo.y * hi.x * hi.y;
+}
+
+// Correlated Smith GGX integrated over incident directions at F0 = 1
+// and F0 = 0. tools/critic/conductor_integral.py regenerates both fits.
+// Valid on N.V [0.15, 1] and roughness [0.5, 1]. The first term is
+// also the normalization of the broad ray estimate in rt_gi.
+fn lk_rough_albedo(nv: f32, rough: f32) -> vec2f {
+    let x = clamp(4. * (rough - 0.75), -1., 1.);
+    let t = vec4f(1., x, x*x, x*x*x);
+    let y = 1. - clamp(nv, 0.15, 1.);
+    let u = vec4f(1., y, y*y, y*y*y);
+    let energy = dot(u, vec4f(
+        dot(t, vec4f(0.625955, -0.35623, -0.0172104, 0.0531364)),
+        dot(t, vec4f(0.0412141, 0.2409086, 0.1079429, -0.1295661)),
+        dot(t, vec4f(-0.1374509, 0.1595318, -0.2554805, 0.0285178)),
+        dot(t, vec4f(0.3941031, -0.0920915, 0.1329407, 0.0732364))));
+    let bias = dot(u, vec4f(
+        dot(t, vec4f(-0.000269, -0.0000622, 0.0002579, -0.0001865)),
+        dot(t, vec4f(0.0113376, 0.0011424, -0.0071386, 0.0041269)),
+        dot(t, vec4f(-0.0365672, -0.0121624, 0.0136636, -0.0005379)),
+        dot(t, vec4f(0.0960248, -0.05236, 0.0352397, -0.0213876))));
+    return vec2f(energy, max(0., bias));
+}
+
+// For smoother conductors, integrate over the GGX half-vector CDF
+// (tools/critic/conductor_integral.py). Fit only the departure from
+// a perfect mirror so a polished surface has no spurious broad lobe.
+// Valid on N.V [0.15, 1], roughness [0, 0.52].
+fn lk_glossy_albedo(nv: f32, rough: f32) -> vec2f {
+    let x = 4. * rough * rough;
+    let t = (x*x) * vec4f(1., x, x*x, x*x*x);
+    let v = clamp(nv, 0.15, 1.);
+    let y = (1. - v) / (1. + v);
+    let u = vec4f(1., y, y*y, y*y*y);
+    let energy = 1. + dot(u, vec4f(
+        dot(t, vec4f(-0.0133712, -0.26616, 0.3231751, -0.1279561)),
+        dot(t, vec4f(-1.7515984, 7.5559909, -10.2126581, 4.264762)),
+        dot(t, vec4f(9.5357947, -45.2625603, 59.4425369, -23.9651086)),
+        dot(t, vec4f(-15.6038867, 63.8479521, -77.9165286, 30.1386528))));
+    let bias = pow(1. - v, 5.) + dot(u, vec4f(
+        dot(t, vec4f(0.1157226, -0.3923773, 0.4362826, -0.1605175)),
+        dot(t, vec4f(-3.8251012, 12.5476385, -13.6939313, 4.979421)),
+        dot(t, vec4f(22.3158374, -68.8775454, 72.9341875, -26.0641883)),
+        dot(t, vec4f(-31.566228, 90.1441831, -92.0895088, 32.2661114))));
+    return vec2f(min(1., energy), clamp(bias, 0., energy));
+}
+
+// Compare the widths (alpha = roughness squared) of the two GGX lobes.
+// Keep small normal-map and quantization differences within the same
+// lobe. At a quarter-width change the angular estimate is no longer
+// interchangeable. Irradiance itself is independent of this test.
+fn lk_lobe_support(a: f32, b: f32) -> f32 {
+    let r = clamp(vec2f(a, b), vec2f(0.50), vec2f(1.));
+    let width = r * r;
+    return 1. - smoothstep(0.0625, 0.25, abs(width.x - width.y) / max(width.x, width.y));
+}
+
+// Freeze spike rejection at the lighting rig's scale during camera
+// adaptation. The spare SH component is zero in the legacy path.
+fn lk_bounce_scale() -> f32 {
+    return select(look.key.w, look.sh[3].w, look.sh[3].w > 0.);
 }
 
 fn lk_luma(c: vec3<f32>) -> f32 {

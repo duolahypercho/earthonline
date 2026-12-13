@@ -1898,16 +1898,23 @@ fn photoreal_blades() -> bool {
     sward::lawn_photoreal_enabled() && (crate::look::shader_features().nature & crate::look::NATURE_TURF) != 0
 }
 
+// Culling computes root tint. Only the sward floor also samples this field while drawing.
+fn grass_compute_source() -> &'static str {
+    if crate::look::shader_features().natural_grass { crate::wgsl!("grass_field.wgsl") } else { "" }
+}
+
 fn cull_feature_consts() -> String {
     let photoreal = photoreal_blades();
-    format!("const LB_LAWN_PHOTOREAL: bool = {photoreal};\n{}", crate::wgsl!("lawn_blades_shared.wgsl"))
+    let grass = grass_compute_source();
+    let shared = crate::look::sf_select(crate::wgsl!("lawn_blades_shared.wgsl"));
+    format!("const LB_LAWN_PHOTOREAL: bool = {photoreal};\n{grass}{shared}")
 }
 
 pub fn cull_plain_wgsl() -> String {
     format!(
         "{}{}\nfn lb_hzb_blocked(root: vec3<f32>, dist: f32) -> bool {{ return false; }}\n",
         cull_feature_consts(),
-        crate::wgsl!("lawn_blades_cull.wgsl")
+        crate::look::sf_select(crate::wgsl!("lawn_blades_cull.wgsl"))
     )
 }
 
@@ -1933,7 +1940,7 @@ fn lb_hzb_blocked(root: vec3<f32>, dist: f32) -> bool {{\n\
     return ndc.z < hzb_z * (1.0 - 2e-4);\n\
 }}\n",
         cull_feature_consts(),
-        crate::wgsl!("lawn_blades_cull.wgsl")
+        crate::look::sf_select(crate::wgsl!("lawn_blades_cull.wgsl"))
     )
 }
 
@@ -1942,6 +1949,9 @@ pub fn draw_wgsl() -> String {
     // strip `GARAGE_LIGHTS` blocks completely before WGSL/MSL compilation and fold `SF_REF_LOOKDEV` off.
     let mut sf = crate::look::shader_features();
     sf.garage_lights = false;
+    // No terrain shading in this pass. Only the sward floor needs the
+    // grass field, supplied separately from the lighting module.
+    sf.natural_grass = false;
     let lighting = crate::look::with_shader_features(sf, || {
         crate::look::city_shader_source_variant_probes(
             crate::ambient::ShaderLevels::Plane,
@@ -1950,7 +1960,7 @@ pub fn draw_wgsl() -> String {
         )
     })
     .replacen("const SF_REF_LOOKDEV: bool = true;", "const SF_REF_LOOKDEV: bool = false;", 1);
-    format!("{lighting}\n{}{}", crate::wgsl!("lawn_blades_shared.wgsl"), crate::wgsl!("lawn_blades_draw.wgsl"))
+    format!("{lighting}\n{}{}", crate::look::sf_select(crate::wgsl!("lawn_blades_shared.wgsl")), crate::look::sf_select(crate::wgsl!("lawn_blades_draw.wgsl")))
 }
 
 struct LawnMutableState {
@@ -3013,6 +3023,108 @@ mod tests {
             // Buried paving sitting below raised grassy ground_overlay must NOT mask out grass on top!
             assert!(!is_masked(31.0, 15.0), "buried street skirt below raised grassy ground_overlay must not mask grass");
         });
+    }
+
+    #[test]
+    fn natural_grass_gpu_returns_stable_park_samples() {
+        use crate::{GpuContext, GpuOptions};
+        use wgpu::BufferUsages as U;
+        let opts = GpuOptions::default();
+        let ctx = match GpuContext::new(GpuContext::create_instance(&opts), None, opts) {
+            Ok(ctx) => ctx,
+            Err(e) if e.to_string().contains("no GPU adapter") => {
+                eprintln!("grass field GPU test skipped: {e}");
+                return;
+            }
+            Err(e) => panic!("{e:#}"),
+        };
+        let d = &ctx.device;
+        let src = concat!(include_str!("grass_field.wgsl"), r#"
+@group(0) @binding(0) var<storage, read_write> samples: array<vec4<f32>>;
+@compute @workgroup_size(32)
+fn sample_park(@builtin(global_invocation_id) id: vec3<u32>) {
+    let centre = select(vec2<f32>(-1302.0,244.0), vec2<f32>(-3493.0,711.0), id.x >= 128u);
+    let p = centre + vec2<f32>(f32(id.x % 128u) * 0.28, 0.0);
+    let a = grass_field(p);
+    let b = grass_field_filtered(p,0.0);
+    let c = grass_field(p + vec2<f32>(0.001,0.0));
+    samples[id.x] = vec4<f32>(grass_keep(a,0.0), grass_height(a,0.0),
+        abs(a.wear-b.wear) + abs(a.moisture-b.moisture), abs(a.wear-c.wear));
+}
+"#);
+        let module = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(src.into()) });
+        let pipe = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: None, layout: None, module: &module, entry_point: Some("sample_park"),
+            compilation_options: Default::default(), cache: None,
+        });
+        let run = || {
+            let make = |usage| d.create_buffer(&wgpu::BufferDescriptor { label: None, size: 4096, usage, mapped_at_creation: false });
+            let out = make(U::STORAGE | U::COPY_SRC);
+            let read = make(U::COPY_DST | U::MAP_READ);
+            let bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: None, layout: &pipe.get_bind_group_layout(0),
+                entries: &[wgpu::BindGroupEntry { binding: 0, resource: out.as_entire_binding() }],
+            });
+            let mut enc = d.create_command_encoder(&Default::default());
+            {
+                let mut pass = enc.begin_compute_pass(&Default::default());
+                pass.set_pipeline(&pipe);
+                pass.set_bind_group(0, &bg, &[]);
+                pass.dispatch_workgroups(8,1,1);
+            }
+            enc.copy_buffer_to_buffer(&out, 0, &read, 0, 4096);
+            ctx.queue.submit([enc.finish()]);
+            bytemuck::pod_collect_to_vec::<u8, [f32; 4]>(&crate::read_mapped(&ctx, &read).unwrap())
+        };
+        let a = run();
+        assert_eq!(a, run());
+        for park in a.chunks_exact(128) {
+            assert!(park.iter().any(|s| (s[0] - park[0][0]).abs() > 0.02));
+            for &[keep, height, delta, step] in park {
+                assert!((0.0..=1.0).contains(&keep) && height > 0.0 && height <= 1.01);
+                assert!(delta < 1e-6 && step < 0.015);
+            }
+        }
+    }
+
+    #[test]
+    fn natural_grass_shares_the_field_and_preserves_both_instance_layouts() {
+        use crate::look::{NATURE_ALL, ShaderFeatures, with_shader_features};
+        use wgpu::naga;
+        for turf_sward in [false, true] {
+            let (name, stride) = if turf_sward { ("SwClump", 48) } else { ("LbTuft", TUFT_BYTES) };
+            for natural_grass in [false, true] {
+                let features = ShaderFeatures { nature: NATURE_ALL, turf_sward, natural_grass, ..ShaderFeatures::ALL };
+                with_shader_features(features, || {
+                    let sources = if turf_sward {
+                        [sward::cull_plain_wgsl(), sward::cull_hzb_wgsl(), sward::draw_wgsl()]
+                    } else {
+                        [cull_plain_wgsl(), cull_hzb_wgsl(), draw_wgsl()]
+                    };
+                    for (label, src) in ["plain", "hzb", "draw"].into_iter().zip(sources) {
+                        let tag = format!("{name} {label} natural_grass={natural_grass}");
+                        // Regular blades consume precomputed pigment only. The sward's
+                        // floor also samples the shared field in its fragment shader.
+                        let needs_field = label != "draw" || turf_sward;
+                        assert_eq!(src.matches("fn grass_field(").count(), usize::from(natural_grass && needs_field), "{tag}");
+                        if label == "draw" && !turf_sward {
+                            assert!(!src.contains("@location(6) @interpolate(flat) pigment"), "{tag}");
+                            assert_eq!(src.contains("f32(tuft.pigment)"), natural_grass, "{tag}");
+                        }
+                        if label != "draw" {
+                            assert_eq!(src.contains("grass_keep("), natural_grass, "{tag}");
+                        }
+                        let module = naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{tag}: {}", e.emit_to_string(&src)));
+                        let instance = module.types.iter().find(|(_, t)| t.name.as_deref() == Some(name)).unwrap().1;
+                        let naga::TypeInner::Struct { span, .. } = &instance.inner else { panic!("{tag}") };
+                        assert_eq!(u64::from(*span), stride, "{tag}");
+                        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                            .validate(&module)
+                            .unwrap_or_else(|e| panic!("{tag}: {}", e.emit_to_string(&src)));
+                    }
+                });
+            }
+        }
     }
 
     #[test]

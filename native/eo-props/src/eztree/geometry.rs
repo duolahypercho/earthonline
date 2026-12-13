@@ -6,6 +6,7 @@
 //! in f64, written back as f32), so every intermediate rounding matches.
 
 use super::generator::{Buffers, Detail, Tree, TreeOptions, js_hypot, js_max, js_min, js_round};
+use super::sprigs::{Sprigs, stem_u};
 use super::{EzData, EzMesh, EzSpecies, EzUserData};
 use anyhow::{Result, anyhow};
 use std::f64::consts::PI;
@@ -99,7 +100,7 @@ fn tier<'a>(sp: &'a EzSpecies, tier: &str) -> Result<&'a super::EzTier> {
 }
 
 /// `generateRaw`: the generator's wood and leaves for a species at a tier.
-fn generate_raw(data: &EzData, sp: &EzSpecies, tier_name: &str, seed: u32, leaf_scale: f64) -> Result<(Part, Part)> {
+fn generate_raw(data: &EzData, sp: &EzSpecies, tier_name: &str, seed: u32, leaf_scale: f64) -> Result<(Part, Part, Sprigs)> {
     let options = TreeOptions::from_value(&data.options_value(&sp.id, seed as f64)?)?;
     let t = tier(sp, tier_name)?;
     let tier_leaf_scale = t.leaf_scale.unwrap_or(1.0);
@@ -110,8 +111,14 @@ fn generate_raw(data: &EzData, sp: &EzSpecies, tier_name: &str, seed: u32, leaf_
         leaf_scale: if leaf_scale == 1.0 { tier_leaf_scale } else { tier_leaf_scale * leaf_scale },
         billboard_double: t.billboard.as_deref().map(|b| b == "double"),
     };
+    let sprigs = Sprigs {
+        seed,
+        stride: detail.leaf_stride.floor().max(1.0) as u32,
+        double: detail.billboard_double.unwrap_or(options.leaf_double),
+        stem: stem_u(&sp.leaf),
+    };
     let (wood, leaves) = Tree::generate(options, &detail);
-    Ok((Part::from(wood), Part::from(leaves)))
+    Ok((Part::from(wood), Part::from(leaves), sprigs))
 }
 
 /// `scaleGeometry`: non-uniform scale with the inverse-transpose normal fix.
@@ -254,8 +261,11 @@ fn compact_to_index(p: &mut Part, index: Vec<u32>) {
 }
 
 /// `pruneLeaves`: drop leaf triangles reaching below the clearance (and their vertices).
-fn prune_leaves(p: &mut Part, clearance: f64) -> u32 {
+fn prune_leaves(p: &mut Part, clearance: f64, sprigs: Option<Sprigs>) -> u32 {
     if !(clearance > 0.0) {
+        if let Some(s) = sprigs {
+            s.fold(&mut p.pos, &mut p.nrm, &p.index);
+        }
         return 0;
     }
     let mut kept = Vec::with_capacity(p.index.len());
@@ -265,6 +275,11 @@ fn prune_leaves(p: &mut Part, clearance: f64) -> u32 {
             continue;
         }
         kept.extend_from_slice(t);
+    }
+    // Preserve the original clearance decision. Compacting first would
+    // lose the four-corner layout for a partially pruned card.
+    if let Some(s) = sprigs {
+        s.fold(&mut p.pos, &mut p.nrm, &kept);
     }
     let dropped = ((p.index.len() - kept.len()) / 3) as u32;
     if dropped == 0 {
@@ -362,8 +377,8 @@ fn crown_cover_of(data: &EzData, p: &Part, cell_id: &str) -> f64 {
 }
 
 /// `buildOnce`: one uncached build at a leaf-card multiplier.
-fn build_once(data: &EzData, sp: &EzSpecies, tier_name: &str, seed: u32, leaf_scale: f64, budget: f64, lift: bool) -> Result<EzMesh> {
-    let (mut wood, mut leaves) = generate_raw(data, sp, tier_name, seed, leaf_scale)?;
+fn build_once(data: &EzData, sp: &EzSpecies, tier_name: &str, seed: u32, leaf_scale: f64, budget: f64, lift: bool, natural: bool) -> Result<EzMesh> {
+    let (mut wood, mut leaves, sprigs) = generate_raw(data, sp, tier_name, seed, leaf_scale)?;
     let measure = |w: &Part, l: &Part| {
         let b = Box3::of(&w.pos);
         if l.count() > 0 { b.union(&Box3::of(&l.pos)) } else { b }
@@ -387,7 +402,7 @@ fn build_once(data: &EzData, sp: &EzSpecies, tier_name: &str, seed: u32, leaf_sc
     let clearance = sp.clearance_m.unwrap_or(0.0);
     let t = tier(sp, tier_name)?;
     let lifted = if lift && t.lift_leaves { lift_leaves(&mut leaves, clearance, sp.height_m, budget) } else { 0 };
-    let pruned = prune_leaves(&mut leaves, clearance);
+    let pruned = prune_leaves(&mut leaves, clearance, natural.then_some(sprigs));
     let crown_cover = crown_cover_of(data, &leaves, &sp.leaf);
     remap_bark(data, &mut wood, sp.bark_tint);
     remap_leaves(data, &mut leaves, &sp.leaf, sp.leaf_tint)?;
@@ -451,10 +466,10 @@ fn crown_leaf_scale(data: &EzData, sp: &EzSpecies, seed: u32, tier_name: &str) -
     let start = if tier_name == "near" { 1.0 } else { crown_leaf_scale(data, sp, seed, "near")?.leaf_scale };
     let mut budget = f64::INFINITY;
     if tier(sp, tier_name)?.lift_leaves {
-        let base = build_once(data, sp, tier_name, seed, start, 0.0, false)?;
+        let base = build_once(data, sp, tier_name, seed, start, 0.0, false, false)?;
         budget = base.user.leaf_triangles as f64;
     }
-    let cover_at = |scale: f64| -> Result<f64> { Ok(build_once(data, sp, tier_name, seed, scale, budget, true)?.user.crown_cover) };
+    let cover_at = |scale: f64| -> Result<f64> { Ok(build_once(data, sp, tier_name, seed, scale, budget, true, false)?.user.crown_cover) };
     let rule = data.crown_cover;
     let cap = start * rule.max_leaf_scale;
     let cover_before = cover_at(start)?;
@@ -474,12 +489,16 @@ fn crown_leaf_scale(data: &EzData, sp: &EzSpecies, seed: u32, tier_name: &str) -
 /// a single metric mesh, root at the origin, +Y up. Deterministic per
 /// (species, tier, variant); not cached here (the cooker caches).
 pub fn build_ez_tree(species_id: &str, tier: &str, variant: u32) -> Result<EzMesh> {
+    build_with_leaves(species_id, tier, variant, crate::survey_models::natural_leaves())
+}
+
+pub(super) fn build_with_leaves(species_id: &str, tier: &str, variant: u32, natural: bool) -> Result<EzMesh> {
     let data = EzData::get()?;
     let sp = data.species(species_id)?;
     let seed_id = sp.seed_id.as_deref().unwrap_or(species_id);
     let seed = hash_seed(&format!("{}:{}:{}", data.geometry_version, seed_id, variant));
     let ls = crown_leaf_scale(data, sp, seed, tier)?;
-    let mut m = build_once(data, sp, tier, seed, ls.leaf_scale, ls.budget, true)?;
+    let mut m = build_once(data, sp, tier, seed, ls.leaf_scale, ls.budget, true, natural)?;
     m.user.crown_leaf_scale = ls.leaf_scale;
     m.user.crown_cover_before_rule = ls.cover_before;
     Ok(m)

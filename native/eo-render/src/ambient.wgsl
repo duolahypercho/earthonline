@@ -243,10 +243,11 @@ fn amb_bounce(a: AmbGround, n: vec3<f32>, cloud: f32) -> vec3<f32> {
     let share = min(amb_vis(a.g, n), a.w * lower);
     let sun = look.lx[0].yzw * cloud;
     let lobe_sun = max(look.hemi_ground.xyz - AMB_LOBE_SKY_ALBEDO * (look.hemi_sky.xyz + look.ambient.xyz), vec3<f32>(0.0));
-// sf:LIGHT_BALANCE+
+// sf:LIGHT_BALANCE&!SKY_TRANSPORT+
+    // (`--sky-transport` takes the SH's sun part out itself, in `amb_day_return`: both would take it twice.)
     // (`--light-balance`, light_balance.rs; eo-look `bounce::added_irradiance_balanced`) under the
     // physical daylight (weight lx[19].w) the environment SH holds the sunlit ground: its lobe's
-    // sun part (lx[16..18].w) leaves the known lower hemisphere as far as `amb_irradiance` kept
+    // sun part (lx[16,22,18].w) leaves the known lower hemisphere as far as `amb_irradiance` kept
     // the SH there (`amb_lb_keep`) and comes back over the open share; the rig's lobe (1 - w)
     // as before with its own exitance at its share. Counted once, at the SH's own albedo.
     // Only as far as the geometry itself faces the lower hemisphere (`lb_t`): on up-facing
@@ -254,7 +255,7 @@ fn amb_bounce(a: AmbGround, n: vec3<f32>, cloud: f32) -> vec3<f32> {
     // on the road is another change's).
     let lb_w = look.lx[19].w;
     if ((LB_PARTS & LB_PART_GROUND) != 0u && lb_w > 0.0) {
-        let lb_sh = vec3<f32>(look.lx[16].w, look.lx[17].w, look.lx[18].w) * cloud;
+        let lb_sh = vec3<f32>(look.lx[16].w, look.lx[22].w, look.lx[18].w) * cloud;
         let lb_back = (1.0 - lb_w) * sun + lb_sh;
         let lb_out = (a.w * lower) * amb_lb_keep * lb_sh;
         let lb_t = clamp((0.5 - 0.5 * amb_lb_up) / max(lower, 1e-4), 0.0, 1.0);
@@ -378,7 +379,14 @@ fn amb_lobe_sky() -> vec3<f32> {
 // - H/W), and such a wall sees 1/2 (1 + W/H - sqrt(1 + (W/H)^2)) of it
 // (the two-dimensional canyon's view factors), OL_SIDE_OPEN in the open.
 fn amb_wall_sky(vg: f32) -> f32 {
+// sf:ENCLOSED_LIGHT+
+    // The minimum sky in the street model limits the inferred canyon
+    // height. Below that range the volume can resolve an enclosure.
+    // This form of W/H stays finite at zero sky.
+    let s = clamp(vg, 0.0, OL_MAX_STREET_SKY);
+// sf:ENCLOSED_LIGHT-
     let s = clamp(vg, OL_MIN_STREET_SKY, OL_MAX_STREET_SKY);
+// sf:end
     let x = 2.0 * s / (1.0 - s * s); // W / H
     return OL_SIDE_OPEN * (1.0 + x - sqrt(1.0 + x * x));
 }
@@ -387,7 +395,15 @@ fn amb_wall_sky(vg: f32) -> f32 {
 // using the frame-constant coefficients precomputed in `look.lx[16..19]`.
 fn amb_occluder_exitance(vg: f32) -> vec3<f32> {
     let vw = amb_wall_sky(vg);
+// sf:ENCLOSED_LIGHT+
+    // lx[16] assumes sunlit street below the wall. Fade just that
+    // estimate below the canyon model's range. Keep the measured open
+    // ground and its matching subtraction together in amb_bounce.
+    let street = clamp(vg / OL_MIN_STREET_SKY, 0.0, 1.0);
+    let e = look.lx[16].xyz * street + look.lx[17].xyz * vw + look.lx[18].xyz * vg;
+// sf:ENCLOSED_LIGHT-
     let e = look.lx[16].xyz + look.lx[17].xyz * vw + look.lx[18].xyz * vg;
+// sf:end
     return OL_WALL_ALBEDO * e / (vec3<f32>(1.0) - OL_WALL_ALBEDO * (OL_SIDE_OPEN - vw));
 }
 
@@ -450,10 +466,121 @@ fn amb_rim_hidden(c: vec4<f32>, d: vec3<f32>) -> f32 {
 // ground lobe (AMB_OCCLUDER's stand-in) as before.
 fn amb_occluder_light() -> vec3<f32> {
     if (amb_ol_on()) {
+// sf:ENCLOSED_LIGHT+
+        // The agent stand-in is set before sampling visibility. Apply
+        // the same support to diffuse and specular without mutating it.
+        if (AMB_OL_PRE) {
+            return amb_occ_m * clamp(amb_vg / OL_MIN_STREET_SKY, 0.0, 1.0);
+        }
+// sf:end
         return amb_occ_m;
     }
     return look.lx[23].xyz;
 }
+
+// sf:SKY_TRANSPORT+
+// The daylight SH includes sky above and reflected sunlight below the
+// horizon. A wall may see a bright street under a dark overhang, or a
+// bright sky above a shaded road. Only visibility within each hemisphere
+// belongs on that hemisphere's integral. Local captured probes already
+// describe the scene and must bypass this open-environment approximation.
+var<private> amb_day_mask: f32 = 1.;
+var<private> amb_day_open: vec3f;
+var<private> amb_day_kept: vec3f;
+var<private> amb_sun_kept: vec3f;
+var<private> amb_ground_keep: f32;
+
+fn amb_day_weight() -> f32 {
+    return clamp(look.hemi_sky.w, 0., 1.) * amb_day_mask;
+}
+
+fn amb_day_ground() -> vec3f {
+    return vec3f(look.sh[4].w, look.sh[5].w, look.sh[6].w);
+}
+
+fn amb_day_solar() -> vec3f {
+    return vec3f(look.sh[7].w, look.sh[8].w, look.lx[23].w);
+}
+
+// `rig` is the share of `env` that the legacy rig keeps on this surface.
+fn amb_day_environment(env: vec3f, t: f32, vs: f32, vg: f32, rig: f32) -> vec3f {
+    // Apply the correction to the open SH before interpolation. A partially
+    // covered wall must blend the fully covered and uncovered endpoints.
+    let open = select(env, amb_day_open, amb_day_mask < 1.);
+    let ground = amb_day_ground();
+    // Bound the lower part by the integral actually present after SH
+    // reconstruction. This also bounds the later subtraction under shade.
+    let below = min(open, ground * (1. - t));
+    amb_ground_keep = vg;
+    amb_day_kept = below * vg;
+    amb_sun_kept = amb_day_kept * (amb_day_solar() / max(ground, vec3f(1e-8)));
+    let upper = (open - below) * (vs / max(t, 1e-6));
+    return env * rig + (upper + amb_day_kept - open * rig) * amb_day_weight();
+}
+
+// The open share can receive the full sky. Its sun follows the cloud. The
+// sun kept with the lower lobe leaves over the `known` share of the ground.
+// The open ground the levels measure lies within their reach: the street,
+// whose sunlit exitance is the ground bounce's (look.lx[0].yzw, eo-look
+// `bounce::sun_exitance`: the street's GROUND_ALBEDO 0.20, LBNL and US EPA
+// 2012). The SH's ground holds the daylight's albedo averaged over 2 km
+// (eo-look phys.rs GROUND_ALBEDO_RADIUS_M, trees and sea in it), which is
+// what leaves. Its sky-lit part stays the SH's.
+fn amb_day_measured(share: f32, known: f32, cloud: f32) -> vec3f {
+    let sky = max(amb_day_ground() - amb_day_solar(), vec3f(0.));
+    return share * (look.lx[0].yzw * cloud + sky * (1. - amb_ground_keep)) - known * amb_sun_kept;
+}
+
+fn amb_day_return(a: AmbGround, n: vec3f, cloud: f32, legacy: vec3f) -> vec3f {
+    // a.g is already multiplied by coverage. Subtract only the part of the
+    // sunlit lower lobe that was kept under this receiver, over known ground.
+    let measured = min(amb_vis(a.g, n), a.w * (0.5 - 0.5 * n.y));
+    // An underside sees as much open ground as the street under it sees of
+    // the sky: the same edges from the other side (eo-look
+    // `occluder::soffit_exitance`). The levels' share also holds the bake's
+    // sun likelihood, which is no one hour's, and reads less beside a wall.
+    // The sun then returns over the street's sky, so an underside keeps at
+    // least the lobe kept under it, once. By -n.y: a wall has no such relation.
+    // Only where the street's sky was read (`--occluder-light`): without it
+    // `amb_ground_keep` is 1, the ground counted whole, which says nothing of
+    // what covers it, and the levels' share stands alone.
+    let facing = select(0., a.w * max(-n.y, 0.) * amb_ground_keep, amb_ol_on());
+    return mix(legacy, amb_day_measured(max(measured, facing), a.w, cloud), amb_day_weight());
+}
+
+// Plane shaders read neither the street's sky, the ground levels nor the
+// occluder model, and the plane holds no measure of the ground. Outside a
+// lid they keep the default: trees and their leaves stand there, and no
+// measure says their ground is darker. Under a lid the deck's underside
+// lights the blocked sky in place of the stand-in `occluder` and the
+// plane's own sky facing up stands for the street's sky, both by the lid's
+// share: the Full path's terms on the plane's visibility. Rig terms are
+// unchanged.
+fn amb_day_plane(c: vec4f, env: vec3f, t: f32, vs: f32, occluder: f32) -> vec3f {
+    let rig = 1. - t + vs;
+    if (AMB_SHADER_LEVELS > 0u) {
+        return amb_day_environment(env, t, vs, 1., rig);
+    }
+    let vg = clamp(c.x + c.z, 0., 1.);
+    let lid = amb_lid_share(c);
+    let deck = amb_soffit_exitance(vg) - look.lx[23].xyz * occluder;
+    let under = deck * (amb_day_weight() * (t - vs)) + amb_day_environment(env, t, vs, vg, rig);
+    // The ground the default counts, for the foot sample that replaces it.
+    let below = min(select(env, amb_day_open, amb_day_mask < 1.), amb_day_ground() * (1. - t));
+    amb_day_kept = mix(below * rig, amb_day_kept, lid);
+    return mix(env * rig, under, lid);
+}
+
+// The plane holds no ground share. Under a lid the street's sky stands for
+// the open share, with no measure of a receiver's height there, by the
+// lid's share as `amb_day_plane` (`c` the same sample). `amb_day_kept` then
+// holds all the ground light counted.
+fn amb_day_plane_return(c: vec4f, n: vec3f, cloud: f32) -> vec3f {
+    let back = amb_day_measured((0.5 - 0.5 * n.y) * amb_ground_keep, 1., cloud) * amb_lid_share(c);
+    amb_day_kept += back;
+    return back * amb_day_weight();
+}
+// sf:end
 
 // look_light's indirect diffuse irradiance with the volume. The hemisphere's
 // sky part and the environment's diffuse take the visible sky (never more
@@ -475,7 +602,11 @@ fn amb_irradiance(c: vec4<f32>, n: vec3<f32>, env: vec3<f32>) -> vec3<f32> {
         if (!AMB_OL_PRE) {
             amb_occ_m = amb_occluder_mix(c);
         }
+// sf:ENCLOSED_LIGHT+
+        let lit = look.hemi_sky.xyz * vs + (look.hemi_ground.xyz - amb_lobe_sky() * (1.0 - amb_vg)) * lower + amb_occluder_light() * (t - vs);
+// sf:ENCLOSED_LIGHT-
         let lit = look.hemi_sky.xyz * vs + (look.hemi_ground.xyz - amb_lobe_sky() * (1.0 - amb_vg)) * lower + amb_occ_m * (t - vs);
+// sf:end
         // the rig's rim (a directional stand-in for the sky opposite the sun, never
         // shadowed) hidden as the sky along it is, taken from the fill it stands for
         // (so the screen-space occlusion takes its share of it too; look_light's
@@ -489,14 +620,71 @@ fn amb_irradiance(c: vec4<f32>, n: vec3<f32>, env: vec3<f32>) -> vec3<f32> {
 // sf:LIGHT_BALANCE+
         amb_lb_keep = vs + lower * amb_vg;
 // sf:end
+// sf:SKY_TRANSPORT+
+        return lit + look.ambient.xyz * (vs + lower * amb_vg) + amb_day_environment(env, t, vs, amb_vg, vs + lower * amb_vg) - rim;
+// sf:SKY_TRANSPORT-
         return lit + (look.ambient.xyz + env) * (vs + lower * amb_vg) - rim;
+// sf:end
     }
+// sf:ENCLOSED_LIGHT+
+    // Plane shaders skip the street read. Bound only their surrogate
+    // occluder by the local upward visibility. amb_vg is unset here.
+    let support = clamp((c.x + c.z) / OL_MIN_STREET_SKY, 0.0, 1.0);
+    let fill = look.hemi_sky.xyz * vs + look.hemi_ground.xyz * (1.0 - t) + look.lx[23].xyz * (support * AMB_OCCLUDER * (t - vs));
+// sf:ENCLOSED_LIGHT-
     let fill = look.hemi_sky.xyz * vs + look.hemi_ground.xyz * (1.0 - t) + look.lx[23].xyz * (AMB_OCCLUDER * (t - vs));
+// sf:end
 // sf:LIGHT_BALANCE+
     amb_lb_keep = 1.0 - t + vs;
 // sf:end
+// sf:ENCLOSED_LIGHT+
+    // Ambient represents the same sky as the environment. Its upper
+    // hemisphere must lose the same blocked share. Keep occluder bounce.
+// sf:ENCLOSED_LIGHT&SKY_TRANSPORT+
+    return fill + look.ambient.xyz * (1.0 - t + vs) + amb_day_plane(c, env, t, vs, support * AMB_OCCLUDER);
+// sf:ENCLOSED_LIGHT&!SKY_TRANSPORT+
+    return fill + (look.ambient.xyz + env) * (1.0 - t + vs);
+// sf:!ENCLOSED_LIGHT&SKY_TRANSPORT+
+    return fill + look.ambient.xyz + amb_day_plane(c, env, t, vs, AMB_OCCLUDER);
+// sf:!ENCLOSED_LIGHT&!SKY_TRANSPORT+
     return fill + look.ambient.xyz + env * (1.0 - t + vs);
+// sf:end
 }
+
+// sf:ENCLOSED_LIGHT+
+// The analytic lower lobe presumes a lit street. Remove it only where
+// the resident ground, the point and the street all lack an opening.
+// The volume premultiplies g by coverage, so the unknown fraction stays
+// unchanged at streaming edges. Keep captured geometry and room probes.
+fn amb_closed_ground(c: vec4f, a: AmbGround, has_probe: bool) -> f32 {
+    let sky = max(c.x + c.z, amb_vg);
+    let support = max(sky * a.w, a.g.x - a.g.z);
+    return select(clamp(a.w - support / OL_MIN_STREET_SKY, 0., a.w), 0., has_probe);
+}
+// sf:end
+
+// Apply the correction only to the environment estimate. Visible upper
+// sky, occluder exitance and subsequent traced hits keep their own energy.
+fn amb_env_weight(x: f32, ry: f32, minimum: f32, closed: f32) -> f32 {
+    let weight = mix(minimum, 1., x);
+// sf:ENCLOSED_LIGHT+
+    let assumed = mix(minimum, 1., 0.5 - 0.5 * ry);
+    return max(0., weight - closed * assumed);
+// sf:ENCLOSED_LIGHT-
+    return weight;
+// sf:end
+}
+
+// sf:ENCLOSED_LIGHT+
+// The post-blend visibility also acts on a captured probe. Only the
+// analytic input includes the assumed lower hemisphere, so change its
+// relative gain before interpolation and leave the probe unmodified.
+fn amb_before_probe(c: vec4f, r: vec3f, minimum: f32, closed: f32) -> f32 {
+    if (closed == 0.) { return 1.; }
+    let w = amb_reflection(c, r).x;
+    return amb_env_weight(w, r.y, minimum, closed) / max(mix(minimum, 1., w), 1e-8);
+}
+// sf:end
 
 // The specular environment's weights along the reflection r: its own share
 // (the sky it sees, and all of what lies below the horizon) and the
@@ -504,5 +692,11 @@ fn amb_irradiance(c: vec4<f32>, n: vec3<f32>, env: vec3<f32>) -> vec3<f32> {
 fn amb_reflection(c: vec4<f32>, r: vec3<f32>) -> vec2<f32> {
     let t = r.y * 0.5 + 0.5;
     let vs = min(amb_vis(c, r), t);
+// sf:ENCLOSED_LIGHT+
+    if (!amb_ol_on()) {
+        let support = clamp((c.x + c.z) / OL_MIN_STREET_SKY, 0.0, 1.0);
+        return vec2<f32>(1.0 - t + vs, support * AMB_OCCLUDER * (t - vs));
+    }
+// sf:end
     return vec2<f32>(1.0 - t + vs, AMB_OCCLUDER * (t - vs));
 }

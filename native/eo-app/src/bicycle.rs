@@ -52,6 +52,10 @@ pub fn instances(lib: &Library, player: &Player, visible: bool, out: &mut Vec<Gp
         color: u32::MAX,
         ..Default::default()
     };
+    if let Some(g) = lib.generator {
+        avatar.scale = lib.meta.model_scale(avatar.model) as f32;
+        avatar.color = g.player();
+    }
     let phase = (bike.crank_angle / std::f64::consts::TAU) as f32;
     let pose = if rider.mount_fraction >= 1.0 {
         Posture::Pedal(phase)

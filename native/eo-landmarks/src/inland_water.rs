@@ -428,6 +428,8 @@ pub struct WaterBody {
     pub kind: String,
     /// Level water surface elevation in world metres.
     pub level: f64,
+    /// Wetted plan area in world square metres, excluding islands.
+    pub water_area_m2: f64,
     /// Outer polygon bounding box in scaled world metres.
     pub bounds: Bounds,
     /// True when the water body lies inside Golden Gate Park's footprint.
@@ -459,11 +461,14 @@ impl WaterBody {
         let bounds = footprint_bounds(&polygon);
         let hole_bounds: Vec<Bounds> = holes.iter().map(|h| footprint_bounds(h)).collect();
         let bvh = SegmentBvh::build(&polygon, &holes);
+        let water_area_m2 = crate::geometry::signed_area(&polygon).abs()
+            - holes.iter().map(|h| crate::geometry::signed_area(h).abs()).sum::<f64>();
 
         let mut body = Self {
             id: area.id,
             kind: area.kind,
             level: 0.0,
+            water_area_m2: water_area_m2.max(0.0),
             bounds,
             in_ggp,
             polygon,
@@ -1083,13 +1088,18 @@ impl InlandWater {
     ///
     /// Returns `None` on dry land and on islands.
     pub fn inland_water_at(&self, x: f64, z: f64) -> Option<(f32, f32)> {
-        let mut best: Option<(f32, f32)> = None;
+        self.inland_body_at(x, z).map(|(body, distance)| (body.level as f32, distance))
+    }
+
+    /// The same spatial query, retaining basin identity for local optical properties.
+    pub fn inland_body_at(&self, x: f64, z: f64) -> Option<(&WaterBody, f32)> {
+        let mut best: Option<(&WaterBody, f32)> = None;
         for &idx in self.grid.cell_at(x, z) {
             let body = &self.bodies[idx as usize];
             if body.contains(x, z) {
                 let d = body.edge_distance(x, z) as f32;
                 if best.is_none_or(|(_, bd)| d > bd) {
-                    best = Some((body.level as f32, d));
+                    best = Some((body, d));
                 }
             }
         }
@@ -1221,6 +1231,10 @@ mod tests {
 
         // Point on island must return None and keep island terrain elevation untouched.
         assert!(iw.inland_water_at(0.0, 0.0).is_none());
+        assert!(iw.inland_body_at(0.0, 0.0).is_none());
+        let (basin, bank) = iw.inland_body_at(25.0, 0.0).unwrap();
+        assert_eq!(bank, sdf);
+        assert_eq!(basin.water_area_m2, 80.0 * 80.0 - 20.0 * 20.0);
         assert!((iw.ground_under_water(0.0, 0.0, 22.5) - 22.5).abs() < 1e-9);
         assert!((iw.ground_under_water(25.0, 0.0, 12.5) - (12.5 - WATER_CLEARANCE_M)).abs() < 1e-9);
 

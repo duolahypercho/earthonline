@@ -25,6 +25,7 @@ struct Gfx {
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
     ctx: GpuContext,
+    smoke: Option<eo_render::lab_smoke::Smoke>,
     renderer: Renderer,
     targets: Targets,
     models: ModelRuntime,
@@ -41,6 +42,7 @@ struct App {
     msaa: u32,
     opts: GpuOptions,
     gfx: Option<Gfx>,
+    lab: Option<crate::shader_lab::Lab>,
     cam: Camera,
     keys: HashSet<KeyCode>,
     looking: bool,
@@ -57,7 +59,7 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
     }
     let world = load_world(args)?;
     let aspect = args.width as f32 / args.height as f32;
-    let cam = if let Some(habitat) = args.dive_site {
+    let mut cam = if let Some(habitat) = args.dive_site {
         let site = world.dive_sites.iter().find(|s| s.habitat == habitat)
             .ok_or_else(|| anyhow::anyhow!("the requested dive site requires water and a shallow, submerged bed"))?;
         if args.surface_start && site.beach.is_none() { anyhow::bail!("the cove beach waterline is unavailable"); }
@@ -72,6 +74,11 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
         let ground = world.elevation.ground(spawn[0] as f64, spawn[1] as f64) as f32;
         Camera::new(Vec3::new(spawn[0], ground + 1.7, spawn[1]), 0.8, 0.0, aspect)
     };
+    let lab = args.shader_lab.then(|| {
+        let mut lab = crate::shader_lab::Lab::new(&world, &mut cam, args.far);
+        lab.smoke = usize::from(args.lab_smoke);
+        lab
+    });
     let event_loop = EventLoop::new()?;
     let mut app = App {
         world,
@@ -86,6 +93,7 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
             ..Default::default()
         },
         gfx: None,
+        lab,
         cam,
         keys: HashSet::new(),
         looking: false,
@@ -136,7 +144,8 @@ impl App {
         crate::props::global_start(&self.world, &self.args); // props
         let pacer = eo_render::pace::WaitPacer::new(self.args.perf.submit_pacing);
         let audio = crate::audio::AudioRuntime::start(&self.world, eo_audio::Output::Device, &self.args); // audio
-        self.gfx = Some(Gfx { window, surface, config, ctx, renderer, targets, models, agents, audio, pacer, perf });
+        let smoke = self.lab.as_ref().map(|_| eo_render::lab_smoke::Smoke::new(&ctx.device, format, &targets.depth, self.msaa));
+        self.gfx = Some(Gfx { smoke, window, surface, config, ctx, renderer, targets, models, agents, audio, pacer, perf });
         Ok(())
     }
 
@@ -149,6 +158,7 @@ impl App {
         g.config.height = h;
         g.surface.configure(&g.ctx.device, &g.config);
         g.targets = Targets::new(&g.ctx.device, w, h, g.config.format, self.msaa);
+        if let Some(smoke) = &mut g.smoke { smoke.resize(&g.ctx.device, &g.targets.depth); }
         self.cam.aspect = w as f32 / h as f32;
         crate::perf_log::log_window("resize", w, h, g.window.scale_factor(), self.msaa, g.config.present_mode);
     }
@@ -161,6 +171,19 @@ impl App {
         }
         if k(KeyCode::ControlLeft) {
             speed *= 0.2;
+        }
+        if let Some(lab) = &mut self.lab {
+            if !lab.paused { lab.seconds += dt; }
+            let axis = |a,b| k(a) as i32 as f32 - k(b) as i32 as f32;
+            use KeyCode::*;
+            self.cam.yaw += axis(ArrowRight, ArrowLeft) * dt;
+            self.cam.pitch = (self.cam.pitch + axis(ArrowUp, ArrowDown) * dt).clamp(-1.5,1.5);
+            if lab.orbit {
+                self.cam.yaw += axis(KeyD, KeyA) * dt;
+                self.cam.pitch = (self.cam.pitch + axis(KeyQ, KeyE) * dt).clamp(-1.5,1.5);
+                lab.zoom(&mut self.cam, axis(KeyW, KeyS)*speed*dt);
+                return;
+            }
         }
         let f = self.cam.forward();
         let r = self.cam.right();
@@ -253,6 +276,12 @@ impl App {
                 g.renderer.encode(&mut enc, attach, resolve, &g.targets.depth, ts);
             });
         }
+        if let (Some(lab), Some(smoke)) = (&self.lab, &g.smoke) {
+            if lab.smoke != 0 {
+                smoke.encode(&g.ctx, &mut enc, &view, &self.cam, &g.renderer.look.frame(),
+                    lab.pivot, lab.seconds, [0., 1.2, 3.8][lab.smoke], None);
+            }
+        }
         g.perf.gpu_ts_resolve(&mut enc, &g.renderer);
         let cbs = eo_render::hitch::timed(eo_render::hitch::Phase::Finish, || g.renderer.finish_frame(enc));
         eo_render::hitch::timed(eo_render::hitch::Phase::Submit, || {
@@ -268,11 +297,15 @@ impl App {
         self.fps_frames += 1;
         let el = self.fps_t.elapsed().as_secs_f32();
         if el >= 1.0 {
-            g.window.set_title(&format!(
-                "Earth Online native slice - {:.0} fps ({:.2} ms) - slice renderer, not the game",
-                self.fps_frames as f32 / el,
-                el * 1e3 / self.fps_frames as f32
-            ));
+            if let Some(lab) = &self.lab {
+                g.window.set_title(&lab.title(&g.renderer.look));
+            } else {
+                g.window.set_title(&format!(
+                    "Earth Online native slice - {:.0} fps ({:.2} ms) - slice renderer, not the game",
+                    self.fps_frames as f32 / el,
+                    el * 1e3 / self.fps_frames as f32
+                ));
+            }
             self.fps_frames = 0;
             self.fps_t = Instant::now();
         }
@@ -301,6 +334,12 @@ impl ApplicationHandler for App {
                 let on = !self.looking;
                 self.set_looking(on);
             }
+            WindowEvent::MouseWheel { delta, .. } => {
+                if let Some(lab) = &mut self.lab {
+                    use winit::event::MouseScrollDelta::*;
+                    lab.zoom(&mut self.cam, match delta { LineDelta(_, y) => y, PixelDelta(p) => p.y as f32 / 80. });
+                }
+            }
             WindowEvent::KeyboardInput { event, .. } => {
                 if let PhysicalKey::Code(code) = event.physical_key {
                     match event.state {
@@ -308,6 +347,10 @@ impl ApplicationHandler for App {
                             let shift = self.keys.contains(&KeyCode::ShiftLeft) || self.keys.contains(&KeyCode::ShiftRight);
                             if !event.repeat && crate::devlog::handle_hotkey(code, shift, None) {
                                 return;
+                            }
+                            if !event.repeat && let (Some(lab), Some(g)) = (&mut self.lab, &self.gfx) {
+                                lab.key(&mut self.cam, code, shift, &g.renderer, &g.ctx.queue);
+                                g.window.set_title(&lab.title(&g.renderer.look));
                             }
                             if code == KeyCode::Escape {
                                 if self.looking {

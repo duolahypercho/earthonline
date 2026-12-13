@@ -314,6 +314,485 @@ fn open_ground_sidewalk_blends_smoothly_to_edge_ground_without_undercut_or_dropo
     }
 }
 
+#[test]
+fn bike_separators_survive_valencia_junctions() {
+    use eo_streetscape::SurfaceKind;
+    use eo_streetscape::section::StripKind;
+    let paths = DataPaths::discover().unwrap();
+    let mut streets = StreetCity::load().unwrap();
+    streets.apply_parking_survey();
+    // Native photo eye on Valencia just south of the crossing.
+    let key = eo_street::tile_key(-200.9606, 1792.6257);
+    let nearby = |[x, z]: [f64; 2]| {
+        let (tx, tz) = eo_street::tile_key(x, z);
+        (tx - key.0).abs() <= 2 && (tz - key.1).abs() <= 2
+    };
+    streets
+        .segments
+        .retain(|s| s.points.iter().copied().any(nearby));
+    let mut o = StreetOptions::parse(eo_street::options::OPTIONS_JSON).unwrap();
+    o.streetscape = true;
+    o.surveyed_frontages = true;
+    o.real_paving = true;
+    o.driveway_cuts = true;
+    o.bikeways = true;
+    o.bike_lane_green = true;
+    o.bike_separators = true;
+    o.survey_parking = true;
+    o.midblock = true;
+    o.tapers = true;
+    let terrain = Terrain {
+        grid: Arc::new(ElevationGrid::load(&paths).unwrap()),
+        carpet_lift: o.open_ground_lift,
+    };
+    let world = StreetWorld::build(o, streets, terrain, BuildingIndex::new(vec![]));
+    for k in [(key.0, key.1 - 1), key] {
+        let sw = world.streetscape_tile(k).unwrap();
+        let mesh = world.tile_mesh(k);
+        let mut posts = [0, 0];
+        let green = eo_street::bikeway::srgb_bytes(world.bike_dims.unwrap().green);
+        let rgb = u32::from_le_bytes([green[0], green[1], green[2], 255]);
+        assert!(
+            mesh.semantics
+                .iter()
+                .zip(&mesh.colors)
+                .any(|(s, c)| s.surface_kind == SurfaceKind::BikeLane as u8 && *c == rgb)
+        );
+        for tc in &sw.junctions.trimmed_corridors {
+            let ci = tc.corridor_idx;
+            let c = &sw.network.corridors[ci];
+            let sec = &sw.sections[ci];
+            if !c.name.to_lowercase().contains("valencia") {
+                continue;
+            }
+            for strip in sec
+                .strips
+                .iter()
+                .filter(|s| s.kind == StripKind::BikeBuffer)
+            {
+                let seed = strip.wear_seed(c.id);
+                let side = usize::from(strip.center_u() < 0.0);
+                // Count upright white stems, not just the flat diagonal paint.
+                posts[side] += mesh
+                    .semantics
+                    .iter()
+                    .zip(&mesh.normals)
+                    .filter(|(v, normal)| {
+                        v.wear_seed == seed
+                            && v.surface_kind == SurfaceKind::Marking as u8
+                            && (v.uv[1] as f64 - strip.center_u()).abs() < 0.001
+                            && normal[1].abs() < 0.01
+                    })
+                    .count();
+            }
+        }
+        assert!(
+            posts.iter().all(|&n| n > 0),
+            "no markers in {k:?} on one side {posts:?}"
+        );
+    }
+}
+
+#[test]
+fn bike_separators_follow_both_valencia_buffers_and_share_the_road_grade() {
+    use eo_streetscape::SurfaceKind;
+    use eo_streetscape::section::StripKind;
+
+    let paths = DataPaths::discover().unwrap();
+    let mut streets = StreetCity::load().unwrap();
+    streets
+        .segments
+        .retain(|s| s.key.as_deref() == Some("sf-street-1383954428:0"));
+    assert_eq!(streets.segments.len(), 1);
+    let mut o = StreetOptions::parse(eo_street::options::OPTIONS_JSON).unwrap();
+    o.streetscape = true;
+    o.surveyed_frontages = true;
+    o.bikeways = true;
+    o.bike_separators = false;
+    let terrain = Terrain {
+        grid: Arc::new(ElevationGrid::load(&paths).unwrap()),
+        carpet_lift: o.open_ground_lift,
+    };
+    let mut world = StreetWorld::build(o, streets, terrain, BuildingIndex::new(vec![]));
+    let d = world.bike_dims.unwrap();
+    assert!(
+        world
+            .bikeways
+            .iter()
+            .flatten()
+            .any(|b| b.posts && b.class == 4)
+    );
+    let mut posts = [
+        std::collections::BTreeSet::new(),
+        std::collections::BTreeSet::new(),
+    ];
+    let mut paint = [0; 2];
+    for key in world.tile_keys() {
+        let Some(sw) = world.streetscape_tile(key) else {
+            continue;
+        };
+        world.o.bike_separators = false;
+        let base = world.tile_mesh(key);
+        world.o.bike_separators = true;
+        let mesh = world.tile_mesh(key);
+        assert_eq!(mesh.positions.len(), mesh.semantics.len());
+        assert_eq!(mesh.positions.len(), mesh.kerb.len());
+        assert_eq!(mesh.positions[..base.positions.len()], base.positions);
+        for sec in &sw.sections {
+            for strip in sec
+                .strips
+                .iter()
+                .filter(|s| s.kind == StripKind::BikeBuffer)
+            {
+                let seed = strip.wear_seed(sec.corridor_id);
+                let side = usize::from(strip.center_u() < 0.0);
+                for i in base.positions.len()..mesh.positions.len() {
+                    let v = mesh.semantics[i];
+                    if v.wear_seed != seed {
+                        continue;
+                    }
+                    assert_eq!(v.surface_kind, SurfaceKind::Marking as u8);
+                    let [s, u] = v.uv.map(f64::from);
+                    assert!(u >= strip.u_lo - 0.001 && u <= strip.u_hi + 0.001);
+                    if (u - strip.center_u()).abs() > 0.001 {
+                        paint[side] += 1;
+                        continue;
+                    }
+                    // The centre fan of the post cap is directly over the
+                    // mount. Sample the unmodified mesh there, including its
+                    // crown, crossfall and any terrain subdivision.
+                    let [x, y, z] = mesh.positions[i].map(f64::from);
+                    let Some(h) = test_buffer_height(&base, seed, [x, z]) else {
+                        continue;
+                    };
+                    if (y - h - d.post_height).abs() < 0.001 {
+                        posts[side].insert((s * 1000.0).round() as i64);
+                    }
+                }
+            }
+        }
+    }
+    eprintln!(
+        "Valencia post stations {:?}, painted vertices {paint:?}",
+        posts.each_ref().map(|p| p.len())
+    );
+    assert!(posts.iter().all(|p| p.len() >= 2), "{posts:?}");
+    assert!(paint.iter().all(|&n| n > 0));
+}
+
+fn test_buffer_height(mesh: &TileMesh, seed: u32, [x, z]: [f64; 2]) -> Option<f64> {
+    mesh.indices.chunks_exact(3).enumerate()
+        .filter(|(_, tri)| tri.iter().any(|&i| mesh.semantics[i as usize].wear_seed == seed))
+        .find_map(|(t, _)| tri_height(mesh, t, x, z))
+}
+
+#[test]
+fn surveyed_frontages_keep_valencia_parking_outside_the_kerbside_tracks() {
+    use eo_streetscape::section::StripKind;
+
+    // DataSF bike survey and street-city.json.gz, Valencia at the cycle lane.
+    // Test the segment with and without the observed extra parking side.
+    let paths = DataPaths::discover().unwrap();
+    let grid = Arc::new(ElevationGrid::load(&paths).unwrap());
+    for survey in [false, true] {
+        let mut streets = StreetCity::load().unwrap();
+        if survey {
+            streets.apply_parking_survey();
+        }
+        // Segment IDs repeat across map windows. The source way and fragment key is unique.
+        streets.segments.retain(|s| s.key.as_deref() == Some("sf-street-1383954428:0"));
+        assert_eq!(streets.segments.len(), 1);
+        let source = streets.segments.first().unwrap().clone();
+        assert_eq!(source.cycle_kerbside, [true, true]);
+        let [x, z] = source.points[source.points.len() / 2];
+        let mut o = StreetOptions::parse(eo_street::options::OPTIONS_JSON).unwrap();
+        o.streetscape = true;
+        o.surveyed_frontages = true;
+        let terrain = Terrain { grid: grid.clone(), carpet_lift: o.open_ground_lift };
+        let world = StreetWorld::build(o, streets, terrain, BuildingIndex::new(vec![]));
+        let tile = world.streetscape_tile(eo_street::tile_key(x, z)).unwrap();
+        assert!(!tile.sections.is_empty());
+        for sec in &tile.sections {
+            let width = sec.carriage_left_m + sec.carriage_right_m;
+            assert!((width - source.width).abs() < 0.001, "{width} vs {}", source.width);
+            for (i, sign) in [(0, 1.0), (1, -1.0)] {
+                let mut edge = width * 0.5;
+                for kind in [StripKind::Gutter, StripKind::BikeOnly, StripKind::BikeBuffer, StripKind::Parking] {
+                    let strip = sec.strips.iter().find(|s| {
+                        s.kind == kind && (s.u_lo + s.u_hi) * sign > 0.0
+                    });
+                    if kind == StripKind::Parking && source.parking[i] == 0.0 {
+                        assert!(strip.is_none());
+                        continue;
+                    }
+                    let s = strip.unwrap_or_else(|| panic!("missing {kind:?} on side {i}"));
+                    let outer = (s.u_lo * sign).max(s.u_hi * sign);
+                    assert!((outer - edge).abs() < 0.001, "{kind:?} is out of order");
+                    if kind == StripKind::Parking {
+                        assert!((s.width() - source.parking[i]).abs() < 0.001);
+                    }
+                    edge -= s.width();
+                    if kind == StripKind::BikeBuffer {
+                        assert!((s.width() - source.cycle_buffer[i]).abs() < 0.001);
+                        assert!((width * 0.5 - edge - source.cycle[i]).abs() < 0.001);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn surveyed_frontages_reach_mapped_walls_on_real_street_tiles() {
+    use eo_streetscape::SurfaceKind;
+    use eo_streetscape::geom2d::distance_to_ring_boundary;
+    // Saved eye positions in tools/critic/cards/veg-cards.shots.json, at
+    // veg-plane-fidi, veg-fig-unionsq and veg-kerb-weeds respectively.
+    let paths = DataPaths::discover().unwrap();
+    let city = City::load(&paths).unwrap();
+    let frame = eo_data::geo::GeoFrame::of_city(&city.meta);
+    let eyes = [(37.794624, -122.397095), (37.786989, -122.407218), (37.7516, -122.4318)]
+        .map(|(lat, lon)| frame.plan_xz(lat, lon));
+    let keys = eyes.map(|[x, z]| eo_street::tile_key(x, z));
+    let nearby = |x: f64, z: f64| {
+        let (tx, tz) = eo_street::tile_key(x, z);
+        keys.iter().any(|&(i, j)| (i - tx).abs() <= 2 && (j - tz).abs() <= 2)
+    };
+    let mut streets = StreetCity::load().unwrap();
+    streets.segments.retain(|s| s.points.iter().any(|p| nearby(p[0], p[1])));
+    let rings = city.buildings.iter()
+        .filter(|b| b.ring.iter().any(|p| nearby(p[0] as f64, p[1] as f64)))
+        .map(|b| b.ring.iter().map(|p| [p[0] as f64, p[1] as f64]).collect())
+        .collect();
+    let mut o = StreetOptions::parse(eo_street::options::OPTIONS_JSON).unwrap();
+    o.streetscape = true;
+    o.real_paving = true;
+    o.surveyed_frontages = true;
+    let terrain = Terrain {
+        grid: Arc::new(ElevationGrid::load(&paths).unwrap()),
+        carpet_lift: o.open_ground_lift,
+    };
+    let world = StreetWorld::build(o, streets, terrain, BuildingIndex::new(rings));
+    let mut checked = 0;
+    let mut roads = 0;
+    for key in keys {
+        let solved = world.streetscape_tile(key).unwrap_or_else(|| panic!("missing street at {key:?}"));
+        for (c, s) in solved.network.corridors.iter().zip(&solved.sections) {
+            if !s.has_kerb || c.level_id != 0 || c.is_switchback {
+                continue;
+            }
+            if let Some(width) = c.width_override_m {
+                roads += 1;
+                // A width-change taper stores the narrower junction end in
+                // the base section. Measure the actual section at midblock.
+                let station = c.length() * 0.5;
+                let actual = s.carriageway_half_left_at(station) + s.carriageway_half_right_at(station);
+                assert!((actual - width).abs() < 0.001, "{} {key:?} {actual} vs {width}", c.name);
+            }
+            for (source, kerb, walk) in [
+                (c.sidewalk_left_m, s.kerb_width_left_m, s.walk_left_m),
+                (c.sidewalk_right_m, s.kerb_width_right_m, s.walk_right_m),
+            ] {
+                if let Some(width) = source {
+                    let expected = (width - kerb).max(0.0);
+                    assert!((expected - walk).abs() < 0.001, "{} {key:?} {expected} vs {walk}", c.name);
+                    checked += 1;
+                }
+            }
+        }
+        let mesh = world.cached_mesh(key);
+        let size = eo_street::STREET_TILE_M;
+        let x = key.0 as f64 * size;
+        let z = key.1 as f64 * size;
+        let walls = world.buildings.rings_in_aabb(x, x + size, z, z + size);
+        let mut points = std::collections::HashSet::new();
+        for (p, sem) in mesh.positions.iter().zip(&mesh.semantics) {
+            assert!(p.iter().all(|v| v.is_finite()));
+            if sem.surface_kind != SurfaceKind::Sidewalk as u8 {
+                continue;
+            }
+            let q = [p[0] as f64, p[2] as f64];
+            if walls.iter().any(|ring| distance_to_ring_boundary(q, ring) < 0.001) {
+                points.insert((p[0].to_bits(), p[2].to_bits()));
+            }
+        }
+        eprintln!("{key:?} distinct sidewalk vertices on mapped walls = {}", points.len());
+        assert!(!points.is_empty(), "no contacts with building footprints on {key:?}");
+    }
+    eprintln!("checked {checked} known sidewalk sides in the three tile neighbourhoods");
+    eprintln!("checked {roads} midblock curb-to-curb widths after junction constraints");
+    assert!(checked > 0 && roads > 0);
+}
+
+#[test]
+fn surveyed_frontages_keep_the_walk_material_and_kerb_distance_across_tiles() {
+    use eo_streetscape::SurfaceKind;
+    use eo_streetscape::paving_material::unpack_material_id;
+
+    // A north-south road exercises kerb-aligned UVs. The same wall crosses the
+    // z=128 clip plane, where a tile-based wear seed would change halfway along it.
+    for real_paving in [false, true] {
+        let mut o = StreetOptions::parse(eo_street::options::OPTIONS_JSON).unwrap();
+        o.streetscape = true;
+        o.surveyed_frontages = true;
+        o.real_paving = real_paving;
+        let wall = vec![[44.0, 80.0], [54.5, 80.0], [54.5, 176.0], [44.0, 176.0]];
+        let seg = make_segment("tile-seam", vec![[64.0, 8.0], [64.0, 248.0]], 10.0, 3.0);
+        let terrain = Terrain { grid: synthetic_elevation(|_, _| 20.0), carpet_lift: o.open_ground_lift };
+        let world = StreetWorld::build(o, synthetic_city(vec![seg]), terrain, BuildingIndex::new(vec![wall]));
+        let mut seam = None;
+        for key in [(0, 0), (0, 1)] {
+            let sw = world.streetscape_tile(key).unwrap();
+            let body = &sw.meshes.tiles[&key];
+            let sidewalk = SurfaceKind::Sidewalk as u8;
+            let (_, reference) = body.positions.iter().zip(&body.semantics)
+                .find(|(p, sem)| sem.surface_kind == sidewalk && p[0] < 64.0 && (96.0..=160.0).contains(&p[2]))
+                .expect("native sidewalk on the wall side");
+            assert_eq!(unpack_material_id(reference.material_id).is_some(), real_paving);
+            let tc = &sw.junctions.trimmed_corridors[0];
+            let curb_x = tc.left_kerb_edge[0][0].min(tc.right_kerb_edge[0][0]) as f32;
+            let mesh = world.cached_mesh(key);
+            let mut at_wall = 0;
+            for (i, &[x, _, z]) in mesh.positions.iter().enumerate() {
+                let sem = mesh.semantics[i];
+                if sem.surface_kind != sidewalk || (x - 54.5).abs() > 1e-4 || !(96.0..=160.0).contains(&z) {
+                    continue;
+                }
+                assert_eq!(sem.material_id, reference.material_id);
+                assert_eq!(sem.wear_seed, reference.wear_seed);
+                assert!((sem.uv[0].abs() - z).abs() < 1e-4);
+                assert!((sem.uv[1].abs() - x).abs() < 1e-4);
+                assert!((sem.gutter_dist_m - (curb_x - x)).abs() < 1e-4);
+                assert_eq!(mesh.kerb[i], sem.gutter_dist_m);
+                if (z - 128.0).abs() < 1e-4 {
+                    let value = (sem.wear_seed, sem.uv, sem.gutter_dist_m);
+                    assert_eq!(*seam.get_or_insert(value), value);
+                    at_wall += 1;
+                }
+            }
+            assert!(at_wall > 0, "missing wall seam on tile {key:?}");
+        }
+    }
+}
+
+#[test]
+fn surveyed_frontages_meet_an_oblique_wall_at_the_solved_walk_grade() {
+    // The shallow footprint is thinner than the frontage probe interval. Each end
+    // of a slab must stop at the facing wall, even when it is not parallel to the curb.
+    let wall_z = |x: f64| 54.0 + (x - 64.0) / 64.0;
+    for blend in [false, true] {
+        let mut o = StreetOptions::parse(eo_street::options::OPTIONS_JSON).unwrap();
+        o.streetscape = true;
+        o.sidewalk_blend = blend;
+        o.surveyed_frontages = true;
+        let thickness = o.frontage_step / 2.0;
+        let ring = vec![
+            [20.0, wall_z(20.0) - thickness],
+            [108.0, wall_z(108.0) - thickness],
+            [108.0, wall_z(108.0)],
+            [20.0, wall_z(20.0)],
+        ];
+        let seg = make_segment("oblique", vec![[8.0, 64.0], [120.0, 64.0]], 10.0, 3.0);
+        let terrain = Terrain { grid: synthetic_elevation(|_, _| 20.0), carpet_lift: o.open_ground_lift };
+        let w = StreetWorld::build(o, synthetic_city(vec![seg]), terrain, BuildingIndex::new(vec![ring]));
+        let sw = w.streetscape_tile((0, 0)).unwrap();
+        let walk_z = sw.blocks.exterior_strips.iter()
+            .flat_map(|strip| &strip.polygon)
+            .map(|p| p[1])
+            .reduce(f64::min).unwrap() as f32 as f64;
+        let mesh = w.cached_mesh((0, 0));
+        let sidewalk_y = |x, z| {
+            mesh.layers.iter().enumerate()
+                .filter(|&(_, layer)| *layer == Layer::Sidewalk)
+                .filter_map(|(t, _)| tri_height(&mesh, t, x, z))
+                .collect::<Vec<_>>()
+        };
+        for x in [32.0, 48.0, 64.0, 80.0, 96.0] {
+            let seam = sidewalk_y(x, walk_z);
+            assert!(seam.len() >= 2, "missing walk or apron at {x}, blend={blend}");
+            assert!(seam.iter().all(|y| (y - seam[0]).abs() < 1e-4), "vertical gap at {x}: {seam:?}");
+            let near_wall_z = wall_z(x) + 1e-4;
+            let apron = sidewalk_y(x, near_wall_z);
+            assert!(!apron.is_empty(), "gap at wall at {x}, blend={blend}");
+            let expected = seam[0] + (walk_z - near_wall_z) * sw.heights.sidewalk_cross_slope;
+            assert!(apron.iter().all(|y| (y - expected).abs() < 1e-4), "incorrect cross slope at {x}: {apron:?}");
+            assert!(sidewalk_y(x, wall_z(x) - 1e-4).is_empty(), "slab penetrates wall at {x}, blend={blend}");
+        }
+    }
+}
+
+#[test]
+fn surveyed_frontages_follow_the_recess_between_two_oblique_walls() {
+    let mut o = StreetOptions::parse(eo_street::options::OPTIONS_JSON).unwrap();
+    o.streetscape = true;
+    o.surveyed_frontages = true;
+    let wall = vec![[20.0, 40.0], [108.0, 40.0], [108.0, 55.0], [63.25, 53.0], [20.0, 55.0]];
+    let road = make_segment("recess", vec![[8.0, 64.0], [120.0, 64.0]], 10.0, 3.0);
+    let terrain = Terrain { grid: synthetic_elevation(|_, _| 20.0), carpet_lift: o.open_ground_lift };
+    let w = StreetWorld::build(o, synthetic_city(vec![road]), terrain, BuildingIndex::new(vec![wall]));
+    let mesh = w.cached_mesh((0, 0));
+    let paved = |z| mesh.layers.iter().enumerate().any(|(t, layer)| {
+        *layer == Layer::Sidewalk && tri_height(&mesh, t, 63.25, z).is_some()
+    });
+    assert!(paved(53.001), "walk must follow the recess to the corner");
+    assert!(!paved(52.999), "walk must not extend through the corner");
+}
+
+#[test]
+fn surveyed_frontages_leave_a_bare_kerb_on_an_enclosed_block() {
+    // A building within normal frontage reach must not recreate an explicitly
+    // missing walk on the north edge of an otherwise walkable block.
+    let [a, b, c, d] = [[16.0, 16.0], [112.0, 16.0], [112.0, 112.0], [16.0, 112.0]];
+    let roads = vec![
+        make_segment("north", vec![a, b], 10.0, 0.0),
+        make_segment("east", vec![b, c], 10.0, 3.0),
+        make_segment("south", vec![c, d], 10.0, 3.0),
+        make_segment("west", vec![d, a], 10.0, 3.0),
+    ];
+    let mut o = StreetOptions::parse(eo_street::options::OPTIONS_JSON).unwrap();
+    o.streetscape = true;
+    o.surveyed_frontages = true;
+    let terrain = Terrain { grid: synthetic_elevation(|_, _| 20.0), carpet_lift: o.open_ground_lift };
+    let ring = vec![[40.0, 24.5], [88.0, 24.5], [88.0, 36.0], [40.0, 36.0]];
+    let w = StreetWorld::build(o, synthetic_city(roads), terrain, BuildingIndex::new(vec![ring]));
+    let sw = w.streetscape_tile((0, 0)).unwrap();
+    let block = sw.blocks.blocks.iter()
+        .find(|block| eo_streetscape::geom2d::point_in_polygon([64.0, 64.0], &block.kerb_loop))
+        .expect("the four roads must enclose a block");
+    let core = block.sidewalk_inner_loop.as_deref().unwrap();
+    let kerb = block.kerb_inner_loop.as_deref().unwrap();
+    let north = kerb.iter().map(|p| p[1]).reduce(f64::min).unwrap();
+    assert!(eo_streetscape::geom2d::distance_to_ring_boundary([64.0, north], core) < 1e-3);
+    let mesh = w.cached_mesh((0, 0));
+    let sidewalk_at = |z| mesh.layers.iter().enumerate()
+        .any(|(t, l)| *l == Layer::Sidewalk && tri_height(&mesh, t, 64.0, z).is_some());
+    assert!(!sidewalk_at((north + 24.5) * 0.5), "no sidewalk behind the north kerb");
+    assert!(sidewalk_at(106.0), "the south walk must still be present");
+}
+
+#[test]
+fn surveyed_frontages_reject_slabs_inside_a_wall_or_across_a_bay() {
+    let mut o = StreetOptions::parse(eo_street::options::OPTIONS_JSON).unwrap();
+    o.streetscape = true;
+    o.surveyed_frontages = true;
+    let terrain = Terrain { grid: synthetic_elevation(|_, _| 20.0), carpet_lift: o.open_ground_lift };
+    let road = make_segment("bay", vec![[8.0, 64.0], [120.0, 64.0]], 10.0, 3.0);
+    // A narrow bay can fit between two endpoint rays. Farther along the block
+    // the footprint itself extends over the back edge of the mapped walk.
+    let ring = vec![
+        [20.0, 44.0], [108.0, 44.0], [108.0, 54.0], [88.0, 54.0],
+        [88.0, 57.0], [76.0, 57.0], [76.0, 54.0], [50.5, 54.0],
+        [50.5, 55.75], [50.0, 55.75], [50.0, 54.0], [20.0, 54.0],
+    ];
+    let w = StreetWorld::build(o, synthetic_city(vec![road]), terrain, BuildingIndex::new(vec![ring]));
+    let mesh = w.cached_mesh((0, 0));
+    let sidewalk_at = |x, z| mesh.layers.iter().enumerate()
+        .any(|(t, l)| *l == Layer::Sidewalk && tri_height(&mesh, t, x, z).is_some());
+    assert!(sidewalk_at(32.0, 54.01), "ordinary frontage must still meet the wall");
+    assert!(!sidewalk_at(50.25, 55.0), "an apron crosses the projecting bay");
+    assert!(!sidewalk_at(82.0, 55.85), "an apron starts inside the building");
+}
+
 /// 2. Steep hillside drop (> verge_max_drop) and steep uphill cut (> curb_face_height)
 ///    preserve crisp `Layer::CurbFace` retaining walls with zero gaps, while building-adjacent
 ///    sidewalks keep flush level frontage and foundation closure (`float_gap <= 0`).

@@ -1220,10 +1220,9 @@ mod tests {
 
     #[test]
     fn model_ids_and_shader_constants_stay_aligned() {
-        assert_eq!(
-            crate::props_lib2::SWITCHBACK_PLANT_BASE as usize + COUNT as usize,
-            crate::props_lib2::RENDER_MODEL_COUNT
-        );
+        use crate::props_lib2::{GRANT_LAMP, RENDER_MODEL_COUNT, SWITCHBACK_PLANT_BASE};
+        assert_eq!(SWITCHBACK_PLANT_BASE + COUNT, GRANT_LAMP);
+        assert_eq!(GRANT_LAMP as usize + 1, RENDER_MODEL_COUNT);
         let types = crate::props::pr_types_src();
         assert!(types.contains(&format!("const PR_SB_PLANT_BASE: u32 = {}u;", crate::props_lib2::SWITCHBACK_PLANT_BASE)));
         assert!(types.contains(&format!("const PR_SB_PLANT_END: u32 = {}u;", crate::props_lib2::SWITCHBACK_PLANT_BASE + COUNT)));

@@ -571,7 +571,22 @@ fn style_frames_opts(sk: &BipSkeleton, c: &StyleCycle, relaxed: Option<&[Quat]>,
         }
         out.push((p, r));
     }
-    if realistic_gait {
+    if c.kind.is_sloped() || c.kind.is_carry() {
+        straighten_heading(&mut out, &c.name);
+        scale_stride(sk, &mut out, c.stride_scale);
+        ground_stance_feet(sk, &mut out, crate::motion::GaitKind::Walk);
+        if c.kind.is_sloped() {
+            let lift0 = lift_of(sk, &out);
+            for (p, _) in &mut out {
+                for q in p.iter_mut() {
+                    q.y += lift0;
+                }
+            }
+            apply_slope_or_stair_gait(sk, &mut out, c.kind);
+        } else {
+            apply_carry_arm_pose(sk, &mut out, c.kind);
+        }
+    } else if realistic_gait {
         straighten_heading(&mut out, &c.name);
         polish_gait(sk, &mut out, c);
         scale_stride(sk, &mut out, c.stride_scale);
@@ -859,6 +874,196 @@ fn polish_gait(sk: &BipSkeleton, frames: &mut [Pose], c: &StyleCycle) {
                 }
             }
         }
+        crate::motion::GaitKind::UphillWalk
+        | crate::motion::GaitKind::DownhillWalk
+        | crate::motion::GaitKind::StairClimb
+        | crate::motion::GaitKind::StairDescend
+        | crate::motion::GaitKind::CarryBag
+        | crate::motion::GaitKind::CarryCoffee => return,
+    }
+    frames[n] = frames[0].clone();
+}
+
+/// (`--no-corridor-life`) Bake slope- or stair-adapted posture and 2-bone leg IK
+/// onto a flat-grounded walk cycle so feet land cleanly on `y(z) = (z - z0) * grade`
+/// with zero floating or sinking on steep SF hills (`±20%`) and stairs (`±38%`).
+fn apply_slope_or_stair_gait(sk: &BipSkeleton, frames: &mut [Pose], kind: crate::motion::GaitKind) {
+    let n = frames.len().saturating_sub(1);
+    if n < 8 {
+        return;
+    }
+    let jid = |b: &str| JOINTS.iter().position(|(x, _)| *x == b);
+    let (Some(lt), Some(lc), Some(lf), Some(lt0)) = (jid("Bip01 L Thigh"), jid("Bip01 L Calf"), jid("Bip01 L Foot"), jid("Bip01 L Toe0")) else { return };
+    let (Some(rt), Some(rc), Some(rf), Some(rt0)) = (jid("Bip01 R Thigh"), jid("Bip01 R Calf"), jid("Bip01 R Foot"), jid("Bip01 R Toe0")) else { return };
+    let (Some(sp0), Some(sp1), Some(neck)) = (jid("Bip01 Spine"), jid("Bip01 Spine1"), jid("Bip01 Neck")) else { return };
+    let (Some(lu), Some(le), Some(lh)) = (jid("Bip01 L UpperArm"), jid("Bip01 L Forearm"), jid("Bip01 L Hand")) else { return };
+    let (Some(ru), Some(re), Some(rh)) = (jid("Bip01 R UpperArm"), jid("Bip01 R Forearm"), jid("Bip01 R Hand")) else { return };
+
+    let grade = kind.slope_grade();
+    let is_stair = kind.is_stair();
+    let legs = [[lt, lc, lf, lt0], [rt, rc, rf, rt0]];
+    let lens: Vec<(f32, f32)> = legs
+        .iter()
+        .map(|l| ((sk.pos[l[1]] - sk.pos[l[0]]).length(), (sk.pos[l[2]] - sk.pos[l[1]]).length()))
+        .collect();
+
+    // Neutral Z pivot where the ground/stair datum passes through local y = 0.
+    let z_center = frames[..n].iter().map(|(p, _)| 0.5 * (p[lf].z + p[rf].z)).sum::<f32>() / n as f32;
+    let k_lmax = (0..n)
+        .max_by(|&a, &b| (frames[a].0[lf].z - frames[a].0[rf].z).total_cmp(&(frames[b].0[lf].z - frames[b].0[rf].z)))
+        .unwrap_or(0);
+
+    let sub_sp0 = subtree(sk, sp0);
+    let sub_sp1 = subtree(sk, sp1);
+    let sub_neck = subtree(sk, neck);
+    let sub_lu = subtree(sk, lu);
+    let sub_le = subtree(sk, le);
+    let sub_ru = subtree(sk, ru);
+    let sub_re = subtree(sk, re);
+    let sub_lf = subtree(sk, lf);
+    let sub_rf = subtree(sk, rf);
+
+    let (lean_deg, neck_deg, arm_swing_deg, elbow_deg, base_drop_m): (f32, f32, f32, f32, f32) = match kind {
+        crate::motion::GaitKind::UphillWalk => (9.5, -7.5, 7.0, 32.0, 0.022),
+        crate::motion::GaitKind::DownhillWalk => (-4.5, 8.0, 4.0, 26.0, 0.024),
+        crate::motion::GaitKind::StairClimb => (13.0, -5.5, 6.0, 40.0, 0.052),
+        crate::motion::GaitKind::StairDescend => (-3.5, 15.0, 3.5, 32.0, 0.056),
+        _ => return,
+    };
+
+    for k in 0..n {
+        let phi = std::f32::consts::TAU * (k as f32 - k_lmax as f32) / n as f32;
+        let c_l = -phi.cos();
+        let c_r = phi.cos();
+        let (p, r) = &mut frames[k];
+
+        // Compute world-height foot targets BEFORE dropping pelvis so soles stay locked to y(z) = (z - z0) * grade.
+        let mut clears = [0.0f32; 2];
+        let mut targets = [Vec3::ZERO; 2];
+        for (li, l) in legs.iter().enumerate() {
+            let ankle = l[2];
+            let a = p[ankle];
+            let clear = (a.y - sk.pos[ankle].y).max(0.0);
+            clears[li] = clear;
+            let y_slope = (a.z - z_center) * grade;
+            let stair_lift = if is_stair {
+                // Lift the swinging foot cleanly over the riser nose during mid-swing while
+                // keeping rear push-off and front landing feet firmly planted on their treads.
+                let swing_w = ((clear - 0.014) / 0.045).clamp(0.0, 1.0);
+                let z_peak = if grade > 0.0 { z_center + 0.04 } else { z_center };
+                let mid_w = (1.0 - ((a.z - z_peak) / 0.20).abs()).clamp(0.0, 1.0);
+                let amp = if grade > 0.0 { 0.135 } else { 0.085 };
+                swing_w * mid_w * amp
+            } else {
+                0.0
+            };
+            targets[li] = Vec3::new(a.x, a.y + y_slope + stair_lift, a.z);
+        }
+
+        // Gentle pelvis drop gives knee-bend headroom on steep hills & stairs.
+        for q in p.iter_mut() {
+            q.y -= base_drop_m;
+        }
+
+        // Physiological slope/stair torso pitch + counter-balanced neck gaze.
+        rotate_subtree(&sub_sp0, p, r, Quat::from_rotation_x((lean_deg * 0.45).to_radians()));
+        rotate_subtree(&sub_sp1, p, r, Quat::from_rotation_x((lean_deg * 0.55).to_radians()));
+        rotate_subtree(&sub_neck, p, r, Quat::from_rotation_x(neck_deg.to_radians()));
+
+        // Natural balancing arm swing and elbow bend.
+        for (is_left, contra) in [(true, c_l), (false, c_r)] {
+            let (u, e, h, sub_u, sub_e) = if is_left { (lu, le, lh, &sub_lu, &sub_le) } else { (ru, re, rh, &sub_ru, &sub_re) };
+            rotate_subtree(sub_u, p, r, Quat::from_rotation_x(-(contra * arm_swing_deg).to_radians()));
+            let ud = (p[e] - p[u]).normalize_or(Vec3::NEG_Y);
+            let fd = (p[h] - p[e]).normalize_or(Vec3::NEG_Y);
+            let add_deg = ((elbow_deg + 8.0 * contra) - ud.angle_between(fd).to_degrees()).max(0.0);
+            if add_deg > 0.25 {
+                rotate_subtree(sub_e, p, r, Quat::from_axis_angle(Vec3::NEG_X, add_deg.to_radians()));
+            }
+        }
+
+        solve_legs_ik(p, r, &legs, &lens, &targets, 0.22);
+
+        // On paved hills (not horizontal stair treads), pitch planted shoes softly to hug the grade.
+        if !is_stair {
+            let slope_rad = grade.atan();
+            for (li, sub_f) in [(&sub_lf), (&sub_rf)].into_iter().enumerate() {
+                let stance_w = (1.0 - (clears[li] / 0.035).clamp(0.0, 1.0)).clamp(0.0, 1.0);
+                if stance_w > 0.05 {
+                    rotate_subtree(sub_f, p, r, Quat::from_rotation_x(-slope_rad * 0.55 * stance_w));
+                }
+            }
+        }
+    }
+    frames[n] = frames[0].clone();
+}
+
+/// (`--no-corridor-life`) Bake an ergonomic right-arm carry pose (`CarryBag` for
+/// briefcase/grocery bag beside the hip; `CarryCoffee` for an upright takeout
+/// coffee cup cradled ahead of the torso) with natural left-arm counterbalance.
+fn apply_carry_arm_pose(sk: &BipSkeleton, frames: &mut [Pose], kind: crate::motion::GaitKind) {
+    use crate::pose_edit::{Side, curl, orient_hand, reach, straighten};
+    let n = frames.len().saturating_sub(1);
+    if n < 8 {
+        return;
+    }
+    let jid = |b: &str| JOINTS.iter().position(|(x, _)| *x == b);
+    let (Some(lf), Some(rf)) = (jid("Bip01 L Foot"), jid("Bip01 R Foot")) else { return };
+    let (Some(lu), Some(le), Some(lh)) = (jid("Bip01 L UpperArm"), jid("Bip01 L Forearm"), jid("Bip01 L Hand")) else { return };
+    let (ru, re, rh) = (Side::Right.j("UpperArm"), Side::Right.j("Forearm"), Side::Right.j("Hand"));
+    let l1 = (sk.pos[re] - sk.pos[ru]).length().max(0.20);
+    let l2 = (sk.pos[rh] - sk.pos[re]).length().max(0.18);
+    let sub_lu = subtree(sk, lu);
+    let sub_le = subtree(sk, le);
+    let k_lmax = (0..n)
+        .max_by(|&a, &b| (frames[a].0[lf].z - frames[a].0[rf].z).total_cmp(&(frames[b].0[lf].z - frames[b].0[rf].z)))
+        .unwrap_or(0);
+
+    for k in 0..n {
+        let phi = std::f32::consts::TAU * (k as f32 - k_lmax as f32) / n as f32;
+        let c_l = -phi.cos();
+        let (p, r) = &mut frames[k];
+        // Natural left-arm counterbalance swing.
+        rotate_subtree(&sub_lu, p, r, Quat::from_rotation_x(-(c_l * 7.5).to_radians()));
+        let ud = (p[le] - p[lu]).normalize_or(Vec3::NEG_Y);
+        let fd = (p[lh] - p[le]).normalize_or(Vec3::NEG_Y);
+        let add_deg = ((22.0 + 8.0 * c_l) - ud.angle_between(fd).to_degrees()).max(0.0);
+        if add_deg > 0.25 {
+            rotate_subtree(&sub_le, p, r, Quat::from_axis_angle(Vec3::NEG_X, add_deg.to_radians()));
+        }
+
+        let sh = p[ru];
+        match kind {
+            crate::motion::GaitKind::CarryBag => {
+                // Hanging steadily beside right thigh with gentle inertia sway.
+                let target = Vec3::new(sh.x - 0.055, sh.y - (l1 + l2) * 0.94, sh.z + 0.035 + 0.022 * phi.cos());
+                let pole = Vec3::new(-0.35, -0.15, -1.0);
+                reach(sk, p, r, Side::Right, target, pole);
+                orient_hand(sk, p, r, Side::Right, Vec3::NEG_Y, Vec3::X);
+                for f in 0..5 {
+                    straighten(sk, p, r, Side::Right, f);
+                }
+                curl(sk, p, r, Side::Right, 0, [28.0, 26.0, 14.0]);
+                for f in 1..5 {
+                    curl(sk, p, r, Side::Right, f, [52.0, 74.0, 38.0]);
+                }
+            }
+            crate::motion::GaitKind::CarryCoffee => {
+                // Cradled upright & level ahead of lower ribcage with damped vertical bounce.
+                let target = Vec3::new(sh.x + 0.045, sh.y - l1 * 0.95 + 0.008 * (2.0 * phi).sin(), sh.z + l2 * 0.88);
+                let pole = Vec3::new(-0.42, -0.58, -0.70);
+                reach(sk, p, r, Side::Right, target, pole);
+                orient_hand(sk, p, r, Side::Right, Vec3::Z, Vec3::X);
+                for f in 0..5 {
+                    straighten(sk, p, r, Side::Right, f);
+                }
+                curl(sk, p, r, Side::Right, 0, [26.0, 22.0, 12.0]);
+                for f in 1..5 {
+                    curl(sk, p, r, Side::Right, f, [40.0, 56.0, 30.0]);
+                }
+            }
+            _ => {}
+        }
     }
     frames[n] = frames[0].clone();
 }
@@ -1042,6 +1247,47 @@ fn lift_of(sk: &BipSkeleton, frames: &[Pose]) -> f32 {
         }
     }
     if lowest.is_finite() { -lowest } else { 0.0 }
+}
+
+/// `stride_of`, measuring planted-foot contact against a sloped plane `y(z) = (z - z0) * grade`
+/// (`grade = 0.0` matches `stride_of` identically).
+pub fn stride_of_sloped(sk: &BipSkeleton, frames: &[Pose], lift: f32, grade: f32) -> Option<(f32, f32)> {
+    let n = frames.len().checked_sub(1)?;
+    if n < 8 {
+        return None;
+    }
+    let id = |b: &str| JOINTS.iter().position(|(x, _)| *x == b);
+    let (lf, rf) = (id("Bip01 L Foot")?, id("Bip01 R Foot")?);
+    let z_center = if grade.abs() > 1e-4 {
+        frames[..n].iter().map(|(p, _)| 0.5 * (p[lf].z + p[rf].z)).sum::<f32>() / n as f32
+    } else {
+        0.0
+    };
+    let mut samples = vec![];
+    for (ankle, toe) in [(lf, id("Bip01 L Toe0")?), (rf, id("Bip01 R Toe0")?)] {
+        let contact = |k: usize| -> Option<usize> {
+            let (p, _) = &frames[k];
+            let ha = (p[ankle].y + lift - sk.pos[ankle].y) - (p[ankle].z - z_center) * grade;
+            let ht = (p[toe].y + lift - sk.pos[toe].y) - (p[toe].z - z_center) * grade;
+            let (j, h) = if ha <= ht { (ankle, ha) } else { (toe, ht) };
+            (h < 0.032).then_some(j)
+        };
+        for k in 0..n {
+            let (Some(a), Some(b)) = (contact(k), contact(k + 1)) else { continue };
+            if a != b {
+                continue;
+            }
+            samples.push(-(frames[k + 1].0[a].z - frames[k].0[a].z) * n as f32);
+        }
+    }
+    if samples.len() < 6 {
+        return None;
+    }
+    samples.sort_by(f32::total_cmp);
+    let s = samples[samples.len() / 2];
+    let mut off: Vec<f32> = samples.iter().map(|x| (x - s).abs() / s.abs().max(0.1)).collect();
+    off.sort_by(f32::total_cmp);
+    Some((s, off[off.len() / 2]))
 }
 
 /// the metres a closed walk loop's planted foot travels
@@ -1279,12 +1525,19 @@ pub fn bake_list_all(
                 crate::occupants::bake(sk, stand, clip_pose_at(sk, seated, 2.0)?)
             }
         };
-        let retain_root = matches!(src, BakeSrc::Vehicle { .. }) || matches!(src, BakeSrc::Clip { role, .. } if role.edit.is_lounge());
+        let sloped_style = matches!(src, BakeSrc::Style { cycle } if cycle.kind.is_sloped());
+        let retain_root = matches!(src, BakeSrc::Vehicle { .. })
+            || matches!(src, BakeSrc::Clip { role, .. } if role.edit.is_lounge())
+            || sloped_style;
         let keep_steady = (steady || (realistic_gait && matches!(src, BakeSrc::Style { .. })) || matches!(src, BakeSrc::HoldCycle { .. })) && !retain_root;
         out.nods.push(if keep_steady { steady_head(sk, &mut frames) } else { None });
         let lift = if retain_root { 0.0 } else { lift_of(sk, &frames) };
         out.lifts.push(lift);
-        out.strides.push(if matches!(src, BakeSrc::Style { .. } | BakeSrc::HoldCycle { .. }) { stride_of(sk, &frames, lift) } else { None });
+        out.strides.push(match src {
+            BakeSrc::Style { cycle } if cycle.kind.is_sloped() => stride_of_sloped(sk, &frames, lift, cycle.kind.slope_grade()),
+            BakeSrc::Style { .. } | BakeSrc::HoldCycle { .. } => stride_of(sk, &frames, lift),
+            _ => None,
+        });
         for (p, r) in &frames {
             for k in 0..n {
                 let m = Mat4::from_translation(p[k] + Vec3::Y * lift) * Mat4::from_quat(r[k] * sk.rot[k].inverse()) * Mat4::from_translation(-sk.pos[k]);
@@ -2708,7 +2961,7 @@ pub(crate) fn material_atlas(
     compress_planes(Planes { albedo, normal, orm, cutout })
 }
 
-fn build_planes(g: &Glb, regions: &HashMap<String, Region>) -> Result<Planes> {
+fn build_planes_opts(g: &Glb, regions: &HashMap<String, Region>, calibrate_sf: bool) -> Result<Planes> {
     let n = (ATLAS_RES * ATLAS_RES) as usize;
     let lut = srgb_lut();
     let mut p = Planes { albedo: vec![[0.5, 0.5, 0.5, 1.0]; n], normal: vec![[0.0, 0.0, 1.0]; n], orm: vec![[1.0, 0.85, 0.0]; n], cutout: vec![false; n] };
@@ -2742,30 +2995,66 @@ fn build_planes(g: &Glb, regions: &HashMap<String, Region>) -> Result<Planes> {
                 let s = (y * ss + x) as usize;
                 let d = ((sy + y) * ATLAS_RES + sx + x) as usize;
                 let c = base[s];
-                p.albedo[d] = [c[0], c[1], c[2], if r.cutout { c[3] } else { 1.0 }];
-                p.cutout[d] = r.cutout;
-                if let Some(nm) = &normal {
+                let norm = if let Some(nm) = &normal {
                     let v = Vec3::new(nm[s][0] * 2.0 - 1.0, nm[s][1] * 2.0 - 1.0, nm[s][2] * 2.0 - 1.0).normalize_or(Vec3::Z);
-                    p.normal[d] = v.to_array();
-                }
+                    v.to_array()
+                } else {
+                    [0.0, 0.0, 1.0]
+                };
+                p.normal[d] = norm;
+                p.cutout[d] = r.cutout;
                 // Roughness by class (no specular map ships): skin 0.5, hair 0.45,
                 // cloth 0.85, glasses 0.15, gear 0.6; metalness 0 throughout.
                 let srgb = [to_srgb8(c[0]) as f32 / 255.0, to_srgb8(c[1]) as f32 / 255.0, to_srgb8(c[2]) as f32 / 255.0];
-                let rough = match r.class {
-                    Class::Head => ROUGH_HEAD,
-                    Class::Hair => ROUGH_HAIR,
-                    Class::Glass => ROUGH_GLASS,
-                    Class::Gear => ROUGH_GEAR,
-                    Class::Cloth => ROUGH_CLOTH,
-                    Class::Body => {
-                        if skin_like(srgb[0], srgb[1], srgb[2]) {
-                            ROUGH_SKIN
-                        } else {
-                            ROUGH_CLOTH
+                if calibrate_sf {
+                    let (cal_rgb, ao, rough) = match r.class {
+                        Class::Head => {
+                            let rgb = if crate::corridor_life::skin_like_broad(srgb[0], srgb[1], srgb[2]) {
+                                crate::corridor_life::calibrate_skin_albedo([c[0], c[1], c[2]])
+                            } else {
+                                [c[0], c[1], c[2]]
+                            };
+                            (rgb, 1.0, ROUGH_HEAD)
                         }
-                    }
-                };
-                p.orm[d] = [1.0, rough, 0.0];
+                        Class::Hair => ([c[0], c[1], c[2]], 1.0, ROUGH_HAIR),
+                        Class::Glass => ([c[0], c[1], c[2]], 1.0, ROUGH_GLASS),
+                        Class::Gear => (crate::corridor_life::calibrate_cloth_albedo([c[0], c[1], c[2]]), 0.96, ROUGH_GEAR),
+                        Class::Cloth => {
+                            let rgb = crate::corridor_life::calibrate_cloth_albedo([c[0], c[1], c[2]]);
+                            let (ao, rough) = crate::corridor_life::cloth_micro_ao_and_roughness(rgb, norm);
+                            (rgb, ao, rough)
+                        }
+                        Class::Body => {
+                            if crate::corridor_life::skin_like_broad(srgb[0], srgb[1], srgb[2]) {
+                                let rgb = crate::corridor_life::calibrate_skin_albedo([c[0], c[1], c[2]]);
+                                (rgb, 0.96, ROUGH_SKIN)
+                            } else {
+                                let rgb = crate::corridor_life::calibrate_cloth_albedo([c[0], c[1], c[2]]);
+                                let (ao, rough) = crate::corridor_life::cloth_micro_ao_and_roughness(rgb, norm);
+                                (rgb, ao, rough)
+                            }
+                        }
+                    };
+                    p.albedo[d] = [cal_rgb[0], cal_rgb[1], cal_rgb[2], if r.cutout { c[3] } else { 1.0 }];
+                    p.orm[d] = [ao, rough, 0.0];
+                } else {
+                    p.albedo[d] = [c[0], c[1], c[2], if r.cutout { c[3] } else { 1.0 }];
+                    let rough = match r.class {
+                        Class::Head => ROUGH_HEAD,
+                        Class::Hair => ROUGH_HAIR,
+                        Class::Glass => ROUGH_GLASS,
+                        Class::Gear => ROUGH_GEAR,
+                        Class::Cloth => ROUGH_CLOTH,
+                        Class::Body => {
+                            if skin_like(srgb[0], srgb[1], srgb[2]) {
+                                ROUGH_SKIN
+                            } else {
+                                ROUGH_CLOTH
+                            }
+                        }
+                    };
+                    p.orm[d] = [1.0, rough, 0.0];
+                }
             }
         }
     }
@@ -5423,6 +5712,18 @@ pub fn cook_avatar(root: &Path, m: &Manifest, a: &ManifestAvatar) -> Result<RbAv
 /// Cook one avatar with optional hero upgrades (`hd_head`, `hd_head_2k`, `morphs`) and
 /// optional symmetric pelvis-aligned facing (`--people-gait`).
 pub fn cook_avatar_opts(root: &Path, m: &Manifest, a: &ManifestAvatar, hero_opts: HeroCookOpts, symmetric_face: bool) -> Result<RbAvatar> {
+    cook_avatar_full(root, m, a, hero_opts, symmetric_face, false)
+}
+
+/// `cook_avatar_opts` with optional SF outdoor cloth/skin lighting-parity atlas calibration (`--no-corridor-life`).
+pub fn cook_avatar_full(
+    root: &Path,
+    m: &Manifest,
+    a: &ManifestAvatar,
+    hero_opts: HeroCookOpts,
+    symmetric_face: bool,
+    calibrate_sf: bool,
+) -> Result<RbAvatar> {
     let t0 = std::time::Instant::now();
     let mut notes = vec![];
     let file = |k: &str| a.files.get(k).cloned().ok_or_else(|| anyhow!("{}: no {k} file", a.id));
@@ -5461,7 +5762,7 @@ pub fn cook_avatar_opts(root: &Path, m: &Manifest, a: &ManifestAvatar, hero_opts
             }
         }
     }
-    let atlas = compress_planes(build_planes(&full, &regions)?);
+    let atlas = compress_planes(build_planes_opts(&full, &regions, calibrate_sf)?);
     let is_male = !a.id.to_ascii_lowercase().contains("female");
     let (hd_head, detail) = if hero_opts.hd_head {
         let (hd, prof) = build_hd_head_layer(
@@ -5924,5 +6225,76 @@ mod tests {
         }
         assert_eq!(av.atlas.bc_levels, ATLAS_LEVELS);
         assert_eq!(av.atlas.bc[0].len(), (0..ATLAS_LEVELS).map(|l| bc_level_bytes(0, ATLAS_RES >> l)).sum::<usize>());
+    }
+
+    /// (`--no-corridor-life`) Verify SF atlas calibration preserves `eo-render` roughness
+    /// material bands and all 6 slope/stair/carry locomotion cycles bake grounded with
+    /// exact bone lengths and slope-matched foot heights.
+    #[test]
+    fn corridor_gaits_and_sf_atlas_calibration_verify_on_real_rocketbox() {
+        let Some(root) = root_from_env() else {
+            eprintln!("rocketbox: no copy at {}; skipped", eo_data::external::PEOPLE.looked_in());
+            return;
+        };
+        let motions = crate::motion::MotionRoots::from_env();
+        let Some(styles_root) = motions.styles.as_ref() else {
+            eprintln!("100style: no copy at {}; skipped", eo_data::external::PEOPLE_STYLES.looked_in());
+            return;
+        };
+        let m = Manifest::load().unwrap();
+        let a = m.avatars.iter().find(|a| a.id == "business-male-06").unwrap();
+        let full_bytes = read_verified(&root, &m, a.files.get("web").unwrap()).unwrap();
+        let full = Glb::parse(&full_bytes).unwrap();
+        let regions = regions_of(&full).unwrap();
+        let planes = build_planes_opts(&full, &regions, true).unwrap();
+        // Verify calibrated cloth roughness stays inside PP_CLOTH_BAND [0.75, 0.95) and skin inside [0.47, 0.58).
+        for o in &planes.orm {
+            assert!((0.75..=1.0).contains(&o[0]), "ao out of range: {}", o[0]);
+            let r = o[1];
+            let valid_band = (0.12..=0.18).contains(&r) // glass
+                || (0.42..0.47).contains(&r) // hair
+                || (0.47..0.58).contains(&r) // skin/head
+                || (0.58..=0.63).contains(&r) // gear
+                || (0.75..0.95).contains(&r); // cloth
+            assert!(valid_band, "ORM roughness {r} escaped eo-render material bands");
+        }
+        // Verify all 6 corridor locomotion cycles bake cleanly with grounded feet & preserved leg lengths.
+        let av = cook_avatar_full(&root, &m, a, HeroCookOpts::default(), true, true).unwrap();
+        let sk = &av.skeleton;
+        let sm = crate::motion::Manifest::styles().unwrap();
+        let neutral_bytes = sm.read(styles_root, &crate::motion::style_file("Neutral")).unwrap();
+        let neutral = crate::motion::style_from_bytes_opts(&neutral_bytes, "Neutral", false, crate::motion::GaitKind::Walk, true).unwrap();
+        let derived = crate::motion::derive_corridor_cycles(&neutral);
+        assert_eq!(derived.len(), 6);
+        let jid = |b: &str| JOINTS.iter().position(|(x, _)| *x == b).unwrap();
+        let (lt, lc, lf, rf) = (jid("Bip01 L Thigh"), jid("Bip01 L Calf"), jid("Bip01 L Foot"), jid("Bip01 R Foot"));
+        let l1_bind = (sk.pos[lc] - sk.pos[lt]).length();
+        let l2_bind = (sk.pos[lf] - sk.pos[lc]).length();
+        for cyc in &derived {
+            let frames = style_frames_opts(sk, cyc, None, true).unwrap();
+            assert_eq!(frames.len(), (crate::motion::WALK_FRAMES + 1) as usize);
+            // Bone lengths preserved across every frame.
+            for (p, _) in &frames {
+                let l1 = (p[lc] - p[lt]).length();
+                let l2 = (p[lf] - p[lc]).length();
+                assert!((l1 - l1_bind).abs() < 2e-3 && (l2 - l2_bind).abs() < 2e-3, "{} leg stretch", cyc.name);
+            }
+            // Sloped & stair cycles place forward foot higher uphill and lower downhill.
+            if cyc.kind.is_sloped() {
+                let grade = cyc.kind.slope_grade();
+                let k_fwd = (0..frames.len() - 1)
+                    .max_by(|&a, &b| (frames[a].0[lf].z - frames[a].0[rf].z).total_cmp(&(frames[b].0[lf].z - frames[b].0[rf].z)))
+                    .unwrap();
+                let (p, _) = &frames[k_fwd];
+                let dy = (p[lf].y - sk.pos[lf].y) - (p[rf].y - sk.pos[rf].y);
+                let dz = p[lf].z - p[rf].z;
+                assert!(dz > 0.15, "{} stride dz={dz:.3}", cyc.name);
+                if grade > 0.0 {
+                    assert!(dy > 0.03, "{} uphill front foot should be higher than rear foot (dy={dy:.3})", cyc.name);
+                } else {
+                    assert!(dy < -0.03, "{} downhill front foot should be lower than rear foot (dy={dy:.3})", cyc.name);
+                }
+            }
+        }
     }
 }

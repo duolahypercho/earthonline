@@ -47,7 +47,7 @@ struct TiOut {
     @location(1) @interpolate(flat) centre: vec3<f32>,
     @location(2) @interpolate(flat) scale: vec3<f32>,
     @location(3) @interpolate(flat) yaw: vec2<f32>,
-    // the three views (i | j << 8), and x: the layer | flags << 16 | mode << 24
+    // xyz: the three views (i | j << 8 | page << 16), w: layer | flags << 16 | mode << 24
     @location(4) @interpolate(flat) views: vec4<u32>,
     @location(5) @interpolate(flat) weights: vec3<f32>,
     // x the fade-in (0..1), y the tint jitter (-1..1)
@@ -76,10 +76,14 @@ fn ti_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> Ti
         // the props' measure (props_cull.wgsl `pr_sphere`): the 3D distance to the model's sphere
         let fc = t.pos + ti_rot(cs, info.fade.xyz * sc);
         let d = max(distance(fc, cam) - info.fade.w * smax, 0.0);
-        if (d < ti.range.x) {
+        var handoff = ti.range.xy;
+        if ((info.flags & 2u) != 0u) {
+            handoff *= box_range(box_projection(frame.view_proj, sc));
+        }
+        if (d < handoff.x) {
             return out;
         }
-        fade = clamp((d - ti.range.x) / max(ti.range.y - ti.range.x, 1e-3), 0.0, 1.0);
+        fade = clamp((d - handoff.x) / max(handoff.y - handoff.x, 1e-3), 0.0, 1.0);
         mode = 1u;
     } else {
         // the far cards' (hlod_trees.wgsl): the ground distance
@@ -134,6 +138,17 @@ fn ti_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> Ti
     let vb = cell + vec2<f32>(1.0, 0.0);
     let vc = cell + vec2<f32>(0.0, 1.0);
     out.views = vec4<u32>(u32(va.x) | (u32(va.y) << 8u), u32(vb.x) | (u32(vb.y) << 8u), u32(vc.x) | (u32(vc.y) << 8u), layer | ((info.flags & 255u) << 16u) | (mode << 24u));
+    // Resolve the three pages once per vertex. The original grid coordinates
+    // stay available for the angles, small trees and coarse coverage query.
+    if ((info.flags & TI_FLAG_DETAIL) != 0u) {
+        let first = info.flags >> TI_PAGE_SHIFT;
+        let cells = TI_GRID / TI_DETAIL_SCALE;
+        for (var k_page = 0u; k_page < 3u; k_page++) {
+            let v = out.views[k_page];
+            let page = first + (v & 255u) / cells + (v >> 8u) / cells * TI_DETAIL_SCALE;
+            out.views[k_page] = v | (page << 16u);
+        }
+    }
     // the weights sharpened (squared, summing to 1): the nearest view leads the outline, which an
     // even blend of three views would erode where only some of them cover
     let w2 = max(w, vec3<f32>(0.0)) * max(w, vec3<f32>(0.0));
@@ -142,16 +157,15 @@ fn ti_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> Ti
     return out;
 }
 
-fn ti_albedo_at(g: vec2<f32>, p: vec2<f32>, layer: u32, lod: f32) -> vec4<f32> {
+fn ti_albedo_at(g: vec2<f32>, p: vec2<f32>, layer: u32, lod: f32, scale: f32) -> vec4<f32> {
     if (abs(p.x) > 1.0 || abs(p.y) > 1.0) {
         return vec4<f32>(0.0);
     }
-    return textureSampleLevel(ti_albedo, kit_sampler, ti_view_uv(g, p, lod, TI_FRAME), i32(layer), lod);
+    return textureSampleLevel(ti_albedo, kit_sampler, ti_page_uv(g, p, lod, TI_FRAME, scale), i32(layer), lod);
 }
 
-fn ti_aux_at(g: vec2<f32>, p: vec2<f32>, layer: u32, lod: f32) -> vec4<f32> {
-    let l = max(lod - 1.0, 0.0);
-    return textureSampleLevel(ti_aux, kit_sampler, ti_view_uv(g, clamp(p, vec2<f32>(-1.0), vec2<f32>(1.0)), l, TI_AUX_FRAME), i32(layer), l);
+fn ti_aux_at(g: vec2<f32>, p: vec2<f32>, layer: u32, l: f32, scale: f32) -> vec4<f32> {
+    return textureSampleLevel(ti_aux, kit_sampler, ti_page_uv(g, p, l, TI_AUX_FRAME, scale), i32(layer), l);
 }
 
 struct TiSample {
@@ -164,14 +178,16 @@ struct TiSample {
 };
 
 // One view read along the ray o + t d (the form's frame, units of its radius).
-fn ti_view(view: u32, o: vec3<f32>, d: vec3<f32>, layer: u32, lod: f32) -> TiSample {
+fn ti_view(view: u32, o: vec3<f32>, d: vec3<f32>, base: u32, lod: f32, aux_lod: f32, scale: f32) -> TiSample {
     var s: TiSample;
     s.albedo = vec4<f32>(0.0);
     s.n = vec3<f32>(0.0, 1.0, 0.0);
     s.t = 1.0;
     s.code = 0.0;
-    let g = vec2<f32>(f32(view & 255u), f32((view >> 8u) & 255u));
-    let f = ti_frame_dir(g);
+    let cell = vec2<u32>(view & 255u, (view >> 8u) & 255u);
+    let f = ti_frame_dir(vec2<f32>(cell));
+    let g = vec2<f32>(select(cell, cell % vec2<u32>(TI_GRID / TI_DETAIL_SCALE), scale > 1.0));
+    let layer = select(base, view >> 16u, scale > 1.0);
     let r = ti_right(f);
     let u = cross(f, r);
     let den = dot(d, f);
@@ -181,12 +197,12 @@ fn ti_view(view: u32, o: vec3<f32>, d: vec3<f32>, layer: u32, lod: f32) -> TiSam
     let o_f = dot(o, f);
     // the view's plane, its depth there, the ray at that depth
     let p0 = o + d * (-o_f / den);
-    let h = ti_aux_at(g, vec2<f32>(dot(p0, r), dot(p0, u)), layer, lod).b * 2.0 - 1.0;
+    let h = ti_aux_at(g, vec2<f32>(dot(p0, r), dot(p0, u)), layer, aux_lod, scale).b * 2.0 - 1.0;
     let t1 = (h - o_f) / den;
     let p1 = o + d * t1;
     let q = vec2<f32>(dot(p1, r), dot(p1, u));
-    s.albedo = ti_albedo_at(g, q, layer, lod);
-    let x = ti_aux_at(g, q, layer, lod);
+    s.albedo = ti_albedo_at(g, q, layer, lod, scale);
+    let x = ti_aux_at(g, q, layer, aux_lod, scale);
     let nxy = x.rg * 2.0 - 1.0;
     s.n = r * nxy.x + u * nxy.y + f * sqrt(max(1.0 - dot(nxy, nxy), 0.0));
     s.t = t1;
@@ -223,7 +239,8 @@ fn ti_shade(in: TiOut) -> TiLit {
     // the views' level: the pixel's footprint over a view texel
     let px = max(length(dpdx(in.world)), length(dpdy(in.world)));
     let texel = 2.0 * rr * max(max(in.scale.x, in.scale.y), in.scale.z) / TI_FRAME;
-    let lod = clamp(log2(max(px / texel, 1e-4)), 0.0, f32(TI_LEVELS - 1u));
+    let footprint = log2(max(px / texel, 1e-4));
+    var lod = clamp(footprint, 0.0, f32(TI_LEVELS - 1u));
     // a pixel well outside the crown leaves before the views' reads: the heaviest view's coverage
     // where the ray meets its plane, two levels coarser (a texel there spans the parallax step's
     // reach), none at all
@@ -249,6 +266,15 @@ fn ti_shade(in: TiOut) -> TiLit {
             }
         }
     }
+    var scale = 1.0;
+    var aux_lod = max(lod - 1.0, 0.0);
+    if ((flags & TI_FLAG_DETAIL) != 0u && footprint < 0.0) {
+        // Both maps converge to the ordinary layer's first level as the
+        // tree shrinks to 64 px. No second set of samples or crossfade.
+        scale = f32(TI_DETAIL_SCALE);
+        lod = max(footprint + log2(scale), 0.0);
+        aux_lod = max(lod - 1.0, 0.0) + smoothstep(-1.0, 0.0, footprint);
+    }
     var col = vec3<f32>(0.0);
     var cover = 0.0;
     var n = vec3<f32>(0.0);
@@ -259,7 +285,7 @@ fn ti_shade(in: TiOut) -> TiLit {
         if (w <= 1e-4) {
             continue;
         }
-        let s = ti_view(in.views[k], o, d, layer, lod);
+        let s = ti_view(in.views[k], o, d, layer, lod, aux_lod, scale);
         let wa = w * s.albedo.a;
         col = col + w * s.albedo.rgb;
         cover = cover + wa;
@@ -304,7 +330,7 @@ fn ti_shade(in: TiOut) -> TiLit {
         albedo = albedo * (1.0 + TI_TINT * in.misc.y * vec3<f32>(1.3, 1.0, 0.7) * leaf);
     }
 // sf:CROWN+
-    else {
+    else if ((flags & 2u) == 0u) {
         // (`--crown-light`) the props' leaves' measured chroma (props_draw.wgsl `PR_LEAF_CHROMA`), as an ez leaf has it
         let lum = dot(albedo, vec3<f32>(0.2126, 0.7152, 0.0722));
         albedo = mix(albedo, mix(albedo, TI_LEAF_CHROMA * lum, 0.5), leaf);
@@ -320,19 +346,39 @@ fn ti_shade(in: TiOut) -> TiLit {
     s.env = -1;
     // a leaf's light through it (props_leaf_pbr.wgsl `pr_lp_through`): the sun on its far face,
     // shadowed there, forward scattered in part; the sky and ground on that side
+    let l = look.key_dir.xyz;
+    let incidence = dot(nw, l);
+    let moment = (flags & TI_FLAG_LEAF_MOMENT) != 0u && leaf > 0.0;
+    var dif = mix(0.25 * (1.0 + dot(l, v)), max(incidence, 0.0), kappa);
+    var back = -incidence;
+    if (moment) {
+        // Filtering opposite broad blades can cancel the vertical component
+        // of the mean normal. Preserve the projected area of both faces in
+        // high sun using E[abs(n.y)] from the leaf channel. The positive and
+        // negative parts sum to the total projected area through the pixel.
+        let area = max(abs(incidence), kappa * abs(l.y));
+        dif = mix(dif, 0.5 * (area + incidence), leaf);
+        back = mix(back, 0.5 * (area - incidence), leaf);
+    }
+    let sh = lk_shadow(hit, nw) * sky_cloud_transmittance(hit);
     var through = vec3<f32>(0.0);
     if (leaf > 0.0) {
         let tr = albedo * TI_T_OVER_R * info.transmission * leaf;
         let b = -nw;
-        let l = look.key_dir.xyz;
-        let bl = dot(b, l);
+        let bl = back;
         var e = vec3<f32>(0.0);
         if (bl > 0.0) {
             let g = TI_FWD_G;
             let cs = dot(-v, l);
             let hg = (1.0 - g * g) / (4.0 * LK_PI * pow(max(1.0 + g * g - 2.0 * g * cs, 1e-4), 1.5));
             let phase = (1.0 - TI_FWD_SHARE) / LK_PI + TI_FWD_SHARE * hg;
-            e = look.key.xyz * bl * lk_shadow(hit, b) * sky_cloud_transmittance(hit) * phase * LK_PI;
+            if (moment) {
+                // A single sun visibility sample covers this unresolved
+                // group of blades, including its transmitted component.
+                e = look.key.xyz * bl * sh * phase * LK_PI;
+            } else {
+                e = look.key.xyz * bl * lk_shadow(hit, b) * sky_cloud_transmittance(hit) * phase * LK_PI;
+            }
         }
         let env_i = look.ambient.w * look.env_class.x;
         let irr = mix(look.hemi_ground.xyz, look.hemi_sky.xyz, b.y * 0.5 + 0.5) + look.ambient.xyz + lk_sh(b) * env_i;
@@ -353,11 +399,8 @@ fn ti_shade(in: TiOut) -> TiLit {
     // so a crown does not light as one smooth surface. look_light leaves the key out (a geometric
     // normal from the sun), as the far cards' leaf volume does; added here with the far map's
     // shadow, fogged as look_light fogs.
-    let l = look.key_dir.xyz;
-    let dif = mix(0.25 * (1.0 + dot(l, v)), max(dot(nw, l), 0.0), kappa);
     var lit: TiLit;
     lit.color = look_light(s, m, v, hit, -l, 0u);
-    let sh = lk_shadow(hit, nw) * sky_cloud_transmittance(hit);
     let vd = dot(hit - look.cam_pos.xyz, look.cam_fwd.xyz);
     let fog = select(lk_smooth(look.fog.x, look.fog.y, vd), lk_fog_out, SF_AAA_DETAIL);
     lit.color = vec4<f32>(lit.color.rgb + look.key.xyz * s.albedo * dif * sh / LK_PI * (1.0 - fog), lit.color.a);

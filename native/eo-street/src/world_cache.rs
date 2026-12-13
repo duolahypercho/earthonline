@@ -505,6 +505,8 @@ fn switches() -> Vec<(&'static str, bool)> {
         // by the build: keyed all the same (with it on, the world is built again, not shared)
         ("STREETSCAPE_FAR_LOD", options::streetscape_far_lod()),
         ("SIDEWALK_BLEND", options::sidewalk_blend()),
+        ("SURVEYED_FRONTAGES", options::surveyed_frontages()),
+        ("BIKE_SEPARATORS", options::bike_separators()),
         ("DRIVEWAY_CUTS", options::driveway_cuts()),
         ("REAL_PAVING", options::real_paving()),
         ("SWITCHBACK_STREETS", options::switchback_streets()),

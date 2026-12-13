@@ -191,6 +191,12 @@ fn sky_color(ndc: vec2<f32>) -> vec4<f32> {
             rgb = mix(rgb, tw_n * (nl_tw * 0.84), dusk_n * clear_w * 0.34 * smoothstep(0.06, 0.35, max(d.y, 0.0)));
         }
     }
+// sf:NIGHT_SKY+
+    // (`--night-sky`) at night the dome is its sources' light: the natural sky and the moon's
+    // (the city's is the volume's, night_sky.wgsl `ns_city`). The blue cast, the indigo and the
+    // table's airglow and glow rows above are replaced, not regraded.
+    rgb = mix(rgb, ns_natural(d) + ns_moonlit(d), ns_weight());
+// sf:end
     if (dot(d, look.sun.xyz) > look.disc.w) {
         rgb = rgb + look.disc.xyz * smoothstep(0.15, 0.6, skyu.cloud1.w); // not through a rain deck
     }

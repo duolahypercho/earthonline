@@ -13,7 +13,7 @@ use crate::{BORE_CLEAR_M, ChainKind, EndKind, Hold, Status, StructureClass, Stru
 type Tri = [[f64; 3]; 3];
 
 /// Solved and meshed (as `mesh_tests::meshed`).
-fn meshed_on(c: &Case, options: StructureOptions) -> StructureWorld {
+pub(crate) fn meshed_on(c: &Case, options: StructureOptions) -> StructureWorld {
     let mut w = solve(c, vec![], options);
     let ca = standards();
     let lane = ca.metric("travel-lane-width-state-highway-min").unwrap();
@@ -172,7 +172,7 @@ fn a_structure_end_where_a_street_passes_through_is_a_junction_leg_and_the_deck_
 }
 
 /// A primary road through a 40 m hill: at grade, a tunnel, at grade.
-fn hill_tunnel() -> Case {
+pub(crate) fn hill_tunnel() -> Case {
     let hill = |x: f64, _z: f64| 40.0 * (-(x * x) / (2.0 * 110.0 * 110.0)).exp();
     let mut s = vec![];
     way(&mut s, "500", "primary", 12.0, 0.0, [-500.0, 0.0], [-320.0, 0.0], false);

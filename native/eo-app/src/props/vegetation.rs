@@ -5,6 +5,8 @@
 //! strait), and the plants as props instances (`eo_landmarks::vegetation`
 //! places them; eo-render's `props_lib2::vegetation_models` draws them).
 
+mod palace;
+
 use eo_landmarks::vegetation::{Cover, Kind, Lithology, Plant, Site, Switches};
 use eo_render::props::GpuPropInstance;
 use eo_render::props_lib2::vegetation_models as vm;
@@ -499,6 +501,9 @@ pub fn park_tree_canopy_ok(x: f64, z: f64) -> bool {
 }
 
 pub struct VegGround {
+    palace_lagoon: Option<eo_landmarks::plaza::Area>,
+    palace_park: Option<eo_landmarks::plaza::Area>,
+    pub(super) palace_width: Option<f64>,
     /// The wooded park uses its own tree sites, with ground plants between them.
     park: Option<Arc<crate::park::Preview>>,
     pub grid: Arc<TerrainGrid>,
@@ -535,7 +540,7 @@ pub struct VegGround {
 }
 
 impl VegGround {
-    pub fn new(grid: Arc<TerrainGrid>, street: Arc<eo_street::StreetWorld>, portal_ground: Option<Arc<eo_structures::StructureWorld>>, land: Option<eo_data::LandCover>, water: Option<Arc<eo_water::WaterData>>, farshore: Option<Arc<eo_farshore::FarTerrain>>, switches: Switches, repo_root: &std::path::Path, park: Option<Arc<crate::park::Preview>>) -> Self {
+    pub fn new(grid: Arc<TerrainGrid>, street: Arc<eo_street::StreetWorld>, portal_ground: Option<Arc<eo_structures::StructureWorld>>, land: Option<eo_data::LandCover>, water: Option<Arc<eo_water::WaterData>>, farshore: Option<Arc<eo_farshore::FarTerrain>>, switches: Switches, repo_root: &std::path::Path, park: Option<Arc<crate::park::Preview>>, palace_garden: bool) -> Self {
         let tm = eo_street::STREET_TILE_M;
         let mut tiles = HashSet::new();
         for j in 0..grid.h {
@@ -553,10 +558,15 @@ impl VegGround {
         if let Some(w) = water.clone() {
             eo_landmarks::vegetation::install_shore_distance(Box::new(move |x, z| w.field.signed_at(x, z).abs()));
         }
-        let greens = eo_landmarks::plaza::load_areas(repo_root)
+        let (greens, lakes) = eo_landmarks::plaza::load_areas(repo_root)
             .map_err(|e| eprintln!("vegetation: greens not read ({e:#})"))
-            .map(|(g, _)| g)
             .unwrap_or_default();
+        let palace_lagoon = if palace_garden { lakes.into_iter().find(|a| a.id == palace::LAGOON) } else { None };
+        let palace_park = if palace_lagoon.is_some() && eo_landmarks::palace::garden() {
+            greens.iter().find(|a| a.id == "osm-green-w69422745").cloned()
+        } else {
+            None
+        };
         let presidio_ring = presidio_ring_from(&greens);
         let paved_plazas = PavedPlazas::from_areas(&greens);
         if presidio_ring.is_none() {
@@ -590,7 +600,8 @@ impl VegGround {
                 }
             }
         };
-        VegGround { park, grid, street, portal_ground, land, water, switches, g3, naip, city, bedrock, presidio: presidio(), presidio_ring, paved_plazas, baker_south_z: game_xz(BAKER_STRIP_SOUTH_LAT, -122.48).1, serpentine: serpentine_bound(), tiles, farshore }
+        let palace_width = crate::palace_walk_width(&street);
+        VegGround { palace_lagoon, palace_park, palace_width, park, grid, street, portal_ground, land, water, switches, g3, naip, city, bedrock, presidio: presidio(), presidio_ring, paved_plazas, baker_south_z: game_xz(BAKER_STRIP_SOUTH_LAT, -122.48).1, serpentine: serpentine_bound(), tiles, farshore }
     }
 
     /// Inside the Presidio: its mapped park polygon, or Baker Beach's strip.
@@ -747,6 +758,7 @@ impl VegGround {
         self.street.buildings.contains(x, z)
             || self.street.paved_at(x, z).is_some()
             || self.paved_plazas.contains(x, z)
+            || self.palace_width.is_some_and(|w| eo_landmarks::palace::approach_paved(x, z, w))
             || self.park.as_ref().is_some_and(|p| p.blocks_planting(x, z))
     }
 
@@ -924,7 +936,17 @@ impl VegGround {
             return None;
         }
         let class = self.land.as_ref().map(|l| l.class_at(x, z)).unwrap_or(0);
-        let cover = if mapped_rock {
+        // Mown park turf uses the near grass pass. Let the dedicated bank
+        // geometry handle rushes instead of planting annual meadow patches
+        // across the adjoining path or out into open water.
+        let cover = if self.palace_park.as_ref().is_some_and(|park| {
+            let scale = eo_data::groundscale::scale();
+            (-2606. * scale..-2404. * scale).contains(&x) && (-2920. * scale..-2621. * scale).contains(&z)
+                && eo_landmarks::waterfront::point_in_ring(&park.polygon, x, z)
+                && !park.holes.iter().any(|ring| eo_landmarks::waterfront::point_in_ring(ring, x, z))
+        }) {
+            Some(Cover::Lawn)
+        } else if mapped_rock {
             Some(Cover::Rock)
         } else if sand_cliff || self.cliff_band(x, z, s) {
             Some(Cover::Cliff)

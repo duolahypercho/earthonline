@@ -23,6 +23,11 @@ fn ao_fetch(world: vec3<f32>) -> vec4<f32> {
         return none;
     }
     let dims = vec2<i32>(textureDimensions(lk_ao_z));
+// sf:GI_VISIBILITY+
+    let expect = dot(world - look.ao_cam.xyz, look.ao_fwd.xyz);
+    let res = gi_visible_bilinear(uv, expect, 0.04 * expect + 0.12, lk_ao, lk_ao_z, lk_ao_samp);
+    if (res.a < 0.) { return none; }
+// sf:GI_VISIBILITY-
     let tp = clamp(vec2<i32>(uv * vec2<f32>(dims)), vec2<i32>(0), dims - 1);
     let z = textureLoad(lk_ao_z, tp, 0).r;
     let expect = dot(world - look.ao_cam.xyz, look.ao_fwd.xyz);
@@ -30,6 +35,7 @@ fn ao_fetch(world: vec3<f32>) -> vec4<f32> {
         return none;
     }
     let res = textureSampleLevel(lk_ao, lk_ao_samp, uv, 0.0);
+// sf:end
     if (SF_REF_LOOKDEV && look.lx[17].w > 0.05) {
         // (`--ref-lookdev`) Depth-aware 5-tap cross-bilateral smoothing on real screen-space color
         // bounce (`rgb`) inside covered garages while keeping contact occlusion (`a`) razor-sharp.
@@ -45,12 +51,20 @@ fn ao_fetch(world: vec3<f32>) -> vec4<f32> {
         );
         for (var i = 0; i < 4; i = i + 1) {
             let uv_k = clamp(uv + offs[i], vec2<f32>(0.0), vec2<f32>(1.0));
+// sf:GI_VISIBILITY+
+            let tap = gi_visible_bilinear(uv_k, expect, z_tol, lk_ao, lk_ao_z, lk_ao_samp);
+            if (tap.a >= 0.) {
+                b_sum += tap.rgb;
+                b_w += 1.;
+            }
+// sf:GI_VISIBILITY-
             let tp_k = clamp(vec2<i32>(uv_k * vec2<f32>(dims)), vec2<i32>(0), dims - 1);
             let zk = textureLoad(lk_ao_z, tp_k, 0).r;
             if (zk > 0.0 && abs(zk - expect) <= z_tol) {
                 b_sum = b_sum + textureSampleLevel(lk_ao, lk_ao_samp, uv_k, 0.0).rgb;
                 b_w = b_w + 1.0;
             }
+// sf:end
         }
         return vec4<f32>(b_sum / b_w, res.a);
     }

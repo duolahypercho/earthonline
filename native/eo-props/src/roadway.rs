@@ -23,7 +23,7 @@ struct SegPiece {
 }
 
 #[derive(Clone)]
-struct Ring {
+pub(crate) struct Ring {
     ring: Vec<P2>,
     min: P2,
     max: P2,
@@ -31,7 +31,7 @@ struct Ring {
 }
 
 impl Ring {
-    fn new(ring: Vec<P2>, id: u32) -> Self {
+    pub(crate) fn new(ring: Vec<P2>, id: u32) -> Self {
         let mut min = [f64::INFINITY; 2];
         let mut max = [f64::NEG_INFINITY; 2];
         for p in &ring {
@@ -40,7 +40,7 @@ impl Ring {
         }
         Ring { ring, min, max, id }
     }
-    fn touches(&self, x: f64, z: f64, r: f64) -> bool {
+    pub(crate) fn touches(&self, x: f64, z: f64, r: f64) -> bool {
         if x < self.min[0] - r || x > self.max[0] + r || z < self.min[1] - r || z > self.max[1] + r {
             return false;
         }

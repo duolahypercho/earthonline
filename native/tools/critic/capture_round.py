@@ -53,7 +53,7 @@ QUEUE_LIMIT_S = 8 * 3600  # waiting for the shared runner's turn (run-eo.sh is f
 # `parse_full`, 8ab8707d): the High tier with the grade-separated roads and
 # tunnels, then every promoted feature. The three `--reef-*` defaults have no
 # main.rs switch (they follow `--rocky-reef` there). Re-check when play.rs
-# changes; superseded by `--play-look` once the binary has it.
+# changes; current builds use `--play-look`.
 PLAY_LOOK_EXPLICIT = [
     "--quality", "high", "--structures", "--tunnels",
     "--ocean-life", "--ocean-reef", "--coastal-habitat", "--rocky-reef", "--dive-detail", "--reef-materials", "--dive-daylight",
@@ -111,7 +111,7 @@ def play_mode(binary, want, probe=accepts):
     if want == "auto":
         return "native" if native else "explicit"
     if want == "native" and not native:
-        raise common.Refused(f"{binary} has no --play-look; use --play-look explicit until it lands")
+        raise common.Refused(f"{binary} has no --play-look; use --play-look explicit for this older binary")
     return want
 
 

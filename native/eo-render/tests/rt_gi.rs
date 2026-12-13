@@ -186,6 +186,31 @@ fn traced_light_runs_and_sees_the_canopy() {
     let (a, b) = (luma(&off, Vec3::new(25.0, 0.0, 9.0)), luma(&lit, Vec3::new(25.0, 0.0, 9.0)));
     println!("under the canopy: {a:.4} without, {b:.4} with the traced light");
     assert!(b < a * 0.9, "the canopy's shade deepens ({b} vs {a})");
+    // Compare the two diffuse paths on the same device. Use linear HDR from
+    // identical points so the display transform cannot deepen the shade.
+    let mut shade = [0.0; 2];
+    for surface_lighting in [false, true] {
+        let scope = ctx.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let features = ShaderFeatures { path_trace: true, rt_reflect: true, surface_lighting, ..ShaderFeatures::ALL };
+        let frame = eo_render::look::with_shader_features(features, || {
+            let r = scene(&ctx);
+            let frame = render(&ctx, &r, 30);
+            let pt = r.rt_path_trace().expect("path tracing with ray queries");
+            assert_eq!(pt.config.max_bounces, 2);
+            assert!(pt.stats().traced_frames >= 29, "{:?}", pt.stats());
+            frame
+        });
+        let err = pollster::block_on(scope.pop());
+        assert!(err.is_none(), "path tracer validation: {err:?}");
+        assert!(frame.chunks_exact(2).all(|h| f16(h).is_finite()));
+        let sheltered = luma(&frame, Vec3::new(25.0, 0.0, 9.0));
+        let exposed = luma(&frame, Vec3::new(25.0, 0.0, -40.0));
+        println!("two bounces, surface lighting {surface_lighting}: sheltered {sheltered:.5}, exposed {exposed:.5}");
+        assert!(sheltered >= 0.0 && sheltered < exposed, "sheltered {sheltered}, exposed {exposed}");
+        shade[usize::from(surface_lighting)] = sheltered;
+    }
+    assert!(shade[1] < shade[0], "blocked outgoing rays should reduce the sky term under the canopy: {shade:?}");
+
     // (`--rt-reflect`, stage R3) the reflections, alone and with the diffuse
     // light: no validation error, a finite frame and a finite result.
     for gi in [false, true] {

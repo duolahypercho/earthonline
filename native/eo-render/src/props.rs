@@ -342,6 +342,115 @@ fn aged_signs_and_streetscape_props_shaders_validate_on_and_off() {
     });
 }
 
+/// (`--leaf-shapes`) The survey trees' drawn leaves. With the switch the draw module parses and
+/// validates with the `lsh:` blocks, props_leaf_shapes.wgsl and the kinds' table, bare and with the
+/// play look's features; without it no line of them is in the module, and a blade's flutter is as before.
+#[test]
+fn leaf_shapes_shader_validates_and_strips_out() {
+    use crate::look::ShaderFeatures;
+    let off = crate::props_yards::draw_wgsl_with(false, true, true, false, None, false);
+    assert!(!off.contains("pr_lsh") && !off.contains("lsh:"), "off: nothing of the drawn leaves");
+    assert_eq!(off, crate::props_yards::draw_wgsl_for(false, true, true, false, None));
+    let on = crate::props_yards::draw_wgsl_with(false, true, true, false, None, true);
+    assert!(!on.contains("// lsh:"), "no marker is left");
+    for call in ["pr_lsh_cut(in.uv, duvx, duvy, in.clip.xy, m.flags, m.layer, vm)", "pr_lsh_surface(&s, &leaf_through, n,", "fn pr_lsh_kind(f: u32) -> PrLshKind", "fn pr_lsh_draw("] {
+        assert!(on.contains(call), "{call}");
+    }
+    // a row a kind, in eo-props' order
+    let shapes = eo_props::survey_models::leaf_shapes::SHAPES;
+    let at = |name: &str| on.find(&format!("; // {name}\n")).or_else(|| on.find(&format!("}} // {name}\n"))).unwrap_or_else(|| panic!("no {name} row"));
+    assert!(shapes.windows(2).all(|p| at(p[0].name) < at(p[1].name)));
+    assert_eq!(on.matches("case ").count() - off.matches("case ").count(), shapes.len() - 1);
+    // the vertex side: a blade polygon flutters by its own cell's length
+    let old = "let free = select(max(0.0, 1.0 - 2.0 * local.y), max(0.0, local.x - 0.012), blade);";
+    let new = "let free = select(max(0.0, 1.0 - 2.0 * local.y), max(0.0, (fract(local.x * 16.0) - 0.04) / 0.92), blade);";
+    let types = pr_types_src();
+    assert!(types.contains(old) && !types.contains(new) && !types.contains("lsh:"), "off: the flutter as before");
+    let instance = marker_select(crate::wgsl!("props_instance.wgsl"), "lsh", true);
+    assert!(instance.contains(new) && !instance.contains(old));
+    let types = types.replace(old, new);
+    let play = ShaderFeatures { cinematic: true, cinematic_shaders: true, game_cinematic: true, taa_polish: true, aaa_buildings: crate::look::AAA_ALL, nature: crate::look::NATURE_ALL, ..ShaderFeatures::ALL };
+    for (label, features) in [("bare", ShaderFeatures::NONE), ("play look", play)] {
+        let src = crate::look::with_shader_features(features, || {
+            format!("{}\n{}\n{}", crate::look::props_city_base_source(), types, signal_light_select(&crate::look::sf_select(&on)))
+        });
+        let module = wgpu::naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(&src)));
+        wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all())
+            .validate(&module)
+            .unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(&src)));
+    }
+}
+
+/// (`--leaf-shapes`) The GPU's own compiler builds every prop pipeline with the drawn leaves in
+/// `prop-cutout`, which stands at Apple Metal's compiler limit, with the play look's cinematic
+/// and nature sets on top of the full set. Its own process: the survey switches are global.
+#[test]
+fn leaf_shapes_prop_pipelines_build_on_the_gpu() {
+    const KEY: &str = "EO_TEST_LEAF_SHAPES_GPU";
+    if std::env::var_os(KEY).is_none() {
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "props::leaf_shapes_prop_pipelines_build_on_the_gpu", "--nocapture", "--test-threads=1"])
+            .env(KEY, "1")
+            .output()
+            .unwrap();
+        let log = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success(), "{log}");
+        for line in log.lines().filter(|l| l.starts_with("leaf shapes gpu:")) {
+            eprintln!("{line}");
+        }
+        return;
+    }
+    use crate::look::ShaderFeatures;
+    use crate::scene::{GpuObject, ObjectKind, Vertex};
+    let opts = crate::GpuOptions::default();
+    let Ok(ctx) = crate::GpuContext::new(crate::GpuContext::create_instance(&opts), None, opts) else {
+        eprintln!("leaf shapes gpu: no adapter, nothing built");
+        return;
+    };
+    let play = ShaderFeatures { cinematic: true, cinematic_shaders: true, game_cinematic: true, taa_polish: true, aaa_buildings: crate::look::AAA_ALL, nature: crate::look::NATURE_ALL, ..ShaderFeatures::ALL };
+    crate::look::set_shader_features(play);
+    let (mut v, mut i) = (vec![], vec![]);
+    for k in 0..8 {
+        let p = [if k & 1 != 0 { 20.0 } else { -20.0 }, if k & 2 != 0 { 0.0 } else { -1.0 }, if k & 4 != 0 { 20.0 } else { -20.0 }];
+        v.push(Vertex { pos: p, normal: 0, color: 0xff80_8080 });
+    }
+    for f in [[0, 1, 3, 2], [4, 6, 7, 5], [0, 4, 5, 1], [2, 3, 7, 6], [0, 2, 6, 4], [1, 5, 7, 3]] {
+        i.extend_from_slice(&[f[0], f[1], f[2], f[0], f[2], f[3]]);
+    }
+    let o = [GpuObject::new(ObjectKind::Terrain, [-20.0, -1.0, -20.0], [20.0, 0.0, 20.0], 0, 36, 0)];
+    let r = crate::Renderer::from_parts(&ctx, &v, &i, &o, wgpu::TextureFormat::Rgba8UnormSrgb, 1).unwrap();
+    let paths = eo_data::DataPaths::discover().expect("repo data");
+    let js = eo_props::JsProps::load().unwrap();
+    let lens = eo_data::CaStandards::load(&paths).unwrap().metric_key("signal-lens-size", "circularNewFaces").unwrap();
+    let lib = PropLibrary::cook(&paths.repo_root, &js, lens).unwrap();
+    // the tree switches as eo-app sets them (`--photoreal-trees --tree-impostors --natural-leaves
+    // --leaf-geometry --botanical-box --box-growth`), after the cook: the pipelines read them,
+    // the library above (the stock props) does not need them
+    eo_props::survey_models::configure(true, true);
+    eo_props::survey_models::set_natural_leaves(true);
+    eo_props::survey_models::set_leaf_geometry(true);
+    eo_props::survey_models::set_botanical_box(true);
+    eo_props::survey_models::set_box_growth(true);
+    // on first (the one in question), then off: the same build without the leaves
+    for on in [true, false] {
+        eo_props::survey_models::leaf_shapes::set(on);
+        assert_eq!(eo_props::survey_models::leaf_shapes::enabled(), on);
+        assert_eq!(prop_draw_source().contains("fn pr_lsh_draw("), on);
+        let internal = ctx.device.push_error_scope(wgpu::ErrorFilter::Internal);
+        let validation = ctx.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let t = std::time::Instant::now();
+        let built = PropsGpu::new(&r.props_init(&ctx), &lib);
+        ctx.device.poll(wgpu::PollType::wait_indefinitely()).ok();
+        let errors = [pollster::block_on(validation.pop()), pollster::block_on(internal.pop())];
+        eprintln!("leaf shapes gpu: switch {on}: every prop pipeline built in {:.1} s", t.elapsed().as_secs_f64());
+        assert!(built.is_ok(), "switch {on}: {:?}", built.err());
+        for e in errors.into_iter().flatten() {
+            panic!("switch {on}: GPU error building the prop pipelines: {e}");
+        }
+    }
+    eo_props::survey_models::leaf_shapes::set(false);
+}
+
 /// (`--leaf-pbr`) the leaf pipeline's module parses and validates with each nature and detail
 /// combination the colour module is tested with, and the routed cull too.
 #[test]
@@ -653,6 +762,15 @@ pub(crate) fn pr_types_src_with(birds: bool, bank_flowers: bool, verge_life: boo
         ferry_n[1] as f32,
         emb_scale
     );
+    let box_model = if eo_props::survey_models::botanical_box() {
+        eo_props::survey_models::brisbane_box_row().ok()
+            .and_then(eo_props::survey_models::index)
+            .map_or(u32::MAX, |s| crate::props_lib2::SURVEY_BASE + s as u32)
+    } else { u32::MAX };
+    let zoom = crate::impostor_bake::box_zoom();
+    let growth = eo_props::survey_models::box_growth();
+    let chain = chain + &format!("const PR_BOX_MODEL: u32 = {box_model}u;\nconst PR_BOX_ZOOM: bool = {zoom};\nconst PR_BOX_GROWTH: bool = {growth};\n")
+        + crate::wgsl!("box_detail.wgsl");
     let boats = crate::props_lib2::BOAT_BASE..crate::props_lib2::SIGN_MODEL_BASE;
     let verge_base = crate::props_lib2::VERGE_LIFE_BASE;
     let blackbird_base = verge_base + eo_landmarks::park_verge_life::Form::Cock as u32;
@@ -668,7 +786,8 @@ pub(crate) fn pr_types_src_with(birds: bool, bank_flowers: bool, verge_life: boo
         crate::props_lib2::YARD_FENCE,
         crate::props_lib2::YARD_ITEM_BASE,
         crate::props_lib2::YARD_BACK_BASE + crate::props_lib2::yard_backs::COUNT,
-        crate::props_lib2::ground_plant_models::types_wgsl(&format!("{}\n{}", crate::wgsl!("props_types.wgsl"), crate::wgsl!("props_instance.wgsl")))
+        // (`--leaf-shapes`) a survey tree's blade polygon flutters by its own cell's length (the `lsh:` pair)
+        crate::props_lib2::ground_plant_models::types_wgsl(&format!("{}\n{}", crate::wgsl!("props_types.wgsl"), marker_select(crate::wgsl!("props_instance.wgsl"), "lsh", eo_props::survey_models::leaf_shapes::enabled())))
     ) + &leaf_legacy_wgsl(veg_bits() & VEG_LEGACY_LEAF_HUE != 0)
 }
 
@@ -1304,7 +1423,7 @@ pub struct PropsGpu {
     cull_s: [wgpu::ComputePipeline; 3],
     cull_c: [wgpu::ComputePipeline; 3],
     /// Workgroups of the cull's `offsets` step: one per view (props_cull.wgsl), or one for
-    /// `offsets_large` (a library past `PROP_MESH_MAX`).
+    /// `offsets_large` (the serial fallback).
     offsets_groups: u32,
     draw_bg: wgpu::BindGroup,
     /// group 0 again with the CC0 scanned sets in bindings 17-20 and 22 (once they are on the
@@ -1507,23 +1626,23 @@ fn preserve_coverage(chain: &mut [Vec<u8>], res: usize, test: f32) {
     }
 }
 
-/// What the props' group 0 binds, kept so it can be bound again with the CC0 sets.
-struct DrawParts {
-    layout: wgpu::BindGroupLayout,
-    frame: wgpu::Buffer,
-    objects: wgpu::Buffer,
-    materials: wgpu::Buffer,
-    kit: [wgpu::TextureView; 3],
-    sampler: wgpu::Sampler,
-    probe: wgpu::TextureView,
-    probe_sh: wgpu::Buffer,
+/// What the props' and agents' group 0 binds, kept so it can be bound again with the CC0 sets.
+pub(super) struct DrawParts {
+    pub(super) layout: wgpu::BindGroupLayout,
+    pub(super) frame: wgpu::Buffer,
+    pub(super) objects: wgpu::Buffer,
+    pub(super) materials: wgpu::Buffer,
+    pub(super) kit: [wgpu::TextureView; 3],
+    pub(super) sampler: wgpu::Sampler,
+    pub(super) probe: wgpu::TextureView,
+    pub(super) probe_sh: wgpu::Buffer,
     /// the CC0 stand-ins: a one-texel array and a small table.
-    cc0_tex: wgpu::TextureView,
-    cc0_layers: wgpu::Buffer,
+    pub(super) cc0_tex: wgpu::TextureView,
+    pub(super) cc0_layers: wgpu::Buffer,
 }
 
 impl DrawParts {
-    fn bind(&self, d: &wgpu::Device, label: &str, cc0: Option<(&[wgpu::TextureView; 3], &wgpu::Sampler, &wgpu::Buffer)>) -> wgpu::BindGroup {
+    pub(super) fn bind(&self, d: &wgpu::Device, label: &str, cc0: Option<(&[wgpu::TextureView; 3], &wgpu::Sampler, &wgpu::Buffer)>) -> wgpu::BindGroup {
         fn tv(binding: u32, v: &wgpu::TextureView) -> wgpu::BindGroupEntry<'_> {
             wgpu::BindGroupEntry { binding, resource: wgpu::BindingResource::TextureView(v) }
         }
@@ -1555,11 +1674,8 @@ impl DrawParts {
     }
 }
 
-/// The most meshes a props library may hold on the fast offsets pass: props_cull.wgsl
-/// `PR_MESH_MAX` (each view's workgroup keeps its per-mesh offsets in one workgroup array
-/// of this many: `PROP_CULL_WG_BYTES`; checked at build). The play look's library, Golden
-/// Gate Park's plants with it, holds 1294 (eo-render tests/props_mesh_budget.rs); past this,
-/// `offsets_large`, one thread a view, about 0.45 ms a cull pass on the play look's library.
+/// Standard fast offsets capacity (props_cull.wgsl `PR_MESH_MAX`). The survey
+/// path can specialize the same per-view scan for a larger library at load time.
 pub const PROP_MESH_MAX: u32 = 2048;
 /// The views the cull writes (props_types.wgsl `PR_VIEWS`: the camera, three cascades and
 /// the camera's cross-fade pair): the offsets pass's workgroups, one a view.
@@ -1571,12 +1687,79 @@ pub const PROP_CULL_WG_BYTES: u32 = (PROP_MESH_MAX + 1 + 256) * 4;
 /// The workgroup memory Apple's GPUs give a compute pass (bytes): the cull's ceiling.
 pub const PROP_CULL_WG_CEILING: u32 = 32 * 1024;
 
+/// One workgroup per view. Round the mesh table to a whole number of slots
+/// per lane and account for the 256-word scan scratch and padded total.
+fn offsets_capacity(meshes: u32, natural: bool, storage: u32) -> Option<u32> {
+    if meshes <= PROP_MESH_MAX {
+        return Some(PROP_MESH_MAX);
+    }
+    if !natural || meshes > 1 << 12 {
+        return None;
+    }
+    let capacity = meshes.next_multiple_of(256);
+    let bytes = ((capacity + 256 + 1) * 4).next_multiple_of(16);
+    (bytes <= storage.min(PROP_CULL_WG_CEILING)).then_some(capacity)
+}
+
+fn offsets_source(lp_first: Option<u32>, ti: bool, glass: bool, capacity: Option<u32>) -> String {
+    let mut body = cull_source(lp_first, ti);
+    match capacity {
+        Some(cap) if cap > PROP_MESH_MAX => {
+            let chunk = cap / 256;
+            let rest = marker_select(&body, "stock", false);
+            body = format!("const PR_MESH_MAX: u32 = {cap}u;\nconst PR_CHUNK: u32 = {chunk}u;\nvar<workgroup> pr_wg: array<u32, {cap}>;\n{rest}");
+        }
+        None => body.push_str(&marker_select(crate::wgsl!("props_offsets_large.wgsl"), "lp", lp_first.is_some())),
+        _ => {}
+    }
+    marker_select(&body, "mg", glass)
+}
+
+pub(super) static SURVEY_LIMITS: std::sync::OnceLock<wgpu::Limits> = std::sync::OnceLock::new();
+
+/// First successful device's limits, for the props loader running off the render thread.
+/// PropsGpu::new checks the actual device again in case it was replaced.
+pub fn survey_limits() -> Option<&'static wgpu::Limits> {
+    SURVEY_LIMITS.get()
+}
+
+/// Check the cooked library before committing to survey tree placements. Light shadows
+/// bind the full vertex and index buffers as storage, so both device limits apply.
+pub fn check_survey_buffers(lib: &PropLibrary, limits: &wgpu::Limits) -> Result<()> {
+    if lib.models.len() <= crate::props_lib2::SURVEY_BASE as usize {
+        return Ok(());
+    }
+    let vertices = std::mem::size_of_val(lib.vertices.as_slice()) as u64;
+    let indices = std::mem::size_of_val(lib.indices.as_slice()) as u64;
+    check_survey_sizes(vertices, indices, limits)
+}
+
+fn check_survey_sizes(vertices: u64, indices: u64, limits: &wgpu::Limits) -> Result<()> {
+    let limit = limits.max_buffer_size.min(u64::from(limits.max_storage_buffer_binding_size));
+    for (what, bytes) in [("vertices", vertices), ("indices", indices)] {
+        if bytes > limit {
+            return Err(anyhow!("props {what} with survey trees need {bytes} B, device limit {limit} B. Try --no-photoreal-trees"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn survey_buffers_respect_allocation_and_storage_limits() {
+    let mut limits = wgpu::Limits { max_buffer_size: 128, max_storage_buffer_binding_size: 64, ..Default::default() };
+    check_survey_sizes(64, 64, &limits).unwrap();
+    assert!(check_survey_sizes(96, 64, &limits).is_err());
+    limits.max_buffer_size = 32;
+    assert!(check_survey_sizes(32, 36, &limits).is_err());
+}
+
 impl PropsGpu {
     /// Build on any thread (pipelines, buffers, texture mips): `init` from `Renderer::props_init`.
     pub fn new(pi: &PropsInit, lib: &PropLibrary) -> Result<Self> {
         let d = &pi.device;
         let q = &pi.queue;
         let (sample_count, debug_ids, late_bgl) = (pi.sample_count, pi.debug_ids, &pi.late_bgl);
+        check_survey_buffers(lib, &d.limits())?;
         let mesh_count = lib.meshes.len() as u32;
         // A cull record packs the mesh into its upper 12 bits and the instance slot into 20.
         // INSTANCE_CAPACITY is below 2^20, so even the last mesh cannot collide with PR_NONE.
@@ -1652,12 +1835,14 @@ impl PropsGpu {
         let (t_alb, b0) = texture_array(d, q, "prop-albedo", wgpu::TextureFormat::Rgba8UnormSrgb, crate::props_lib::ALBEDO_RES, &alb, (!cov_layers.is_empty()).then_some((cov_layers.as_slice(), lib.alpha_test)));
         let (t_nor, b1) = texture_array(d, q, "prop-normal", wgpu::TextureFormat::Rgba8Unorm, crate::props_lib::AUX_RES, &nor, None);
         let (t_orm, b2) = texture_array(d, q, "prop-orm", wgpu::TextureFormat::Rgba8Unorm, crate::props_lib::AUX_RES, &orm, None);
-        // the big array (vegetation atlas with coverage-preserving mips, sign faces, printed faces).
+        // Restore coverage only for the vegetation atlases, including on a warm library load.
         let big: Vec<&[u8]> = lib.big_layers.iter().map(|l| l.as_slice()).collect();
         let fallback = crate::props_lib::flat_layer([255; 4], 4);
         let big_ok = !big.is_empty() && big.iter().all(|l| l.len() == (crate::props_lib::BIG_RES as usize).pow(2) * 4);
         let (t_big, b3) = if big_ok {
-            texture_array(d, q, "prop-big", wgpu::TextureFormat::Rgba8UnormSrgb, crate::props_lib::BIG_RES, &big, Some((&[0], lib.alpha_test)))
+            use crate::props_lib2::survey_models;
+            let coverage: &[usize] = if survey_models::has_sprays(&lib.big_layers, &lib.materials) { &[0, survey_models::SPRAY_LAYER] } else { &[0] };
+            texture_array(d, q, "prop-big", wgpu::TextureFormat::Rgba8UnormSrgb, crate::props_lib::BIG_RES, &big, Some((coverage, lib.alpha_test)))
         } else {
             texture_array(d, q, "prop-big", wgpu::TextureFormat::Rgba8UnormSrgb, 4, &[&fallback, &fallback, &fallback], None)
         };
@@ -1732,24 +1917,17 @@ impl PropsGpu {
         let lp_first = lib.arbor.as_ref().filter(|_| lib.leaf_pbr).map(|a| a.first_mesh).filter(|&f| f < mesh_count);
         // (`--tree-impostors`) the street trees' camera end, where their models carry one
         let ti = lib.models.iter().any(|m| m.cast[2] != 0);
-        // Libraries that fit in the workgroup's scratch arrays keep the original fast path.
-        // Optional model combinations can exceed it. Their scan uses the per-view buffers.
-        let offsets_groups = if mesh_count > PROP_MESH_MAX { 1 } else { PROP_CULL_VIEWS };
-        let (offsets, large_scan) = if mesh_count > PROP_MESH_MAX {
-            ("offsets_large", marker_select(crate::wgsl!("props_offsets_large.wgsl"), "lp", lp_first.is_some()))
-        } else {
-            ("offsets", String::new())
-        };
+        let capacity = offsets_capacity(mesh_count, eo_props::survey_models::natural_leaves(), d.limits().max_compute_workgroup_storage_size);
+        let (offsets, offsets_groups) = if capacity.is_some() { ("offsets", PROP_CULL_VIEWS) } else { ("offsets_large", 1) };
         let has_model = |id: u32| lib.models.get(id as usize).is_some_and(|model| model.meshes[0] != crate::props_lib::NONE);
         let prop_types = pr_types_src_with(has_model(crate::props_lib2::HUMMINGBIRD), has_model(crate::props_lib2::MONKEYFLOWER_BASE), has_model(crate::props_lib2::VERGE_LIFE_BASE));
-        let cull_src = marker_select(&cull_source(lp_first, ti), "mg", glass_commands > 0);
-        let large_scan = marker_select(&large_scan, "mg", glass_commands > 0);
-        let plain_src = format!("{prop_types}\n{cull_src}{large_scan}\nfn pr_occluded(mn: vec3<f32>, mx: vec3<f32>) -> bool {{ return false; }}\n");
+        let cull_src = offsets_source(lp_first, ti, glass_commands > 0, capacity);
+        let plain_src = format!("{prop_types}\n{cull_src}\nfn pr_occluded(mn: vec3<f32>, mx: vec3<f32>) -> bool {{ return false; }}\n");
         let hzb_tail = format!(
             "struct HzbInfo {{ screen: vec4<f32> }};\n@group(1) @binding(0) var hzb: texture_2d<f32>;\n@group(1) @binding(1) var<uniform> hzb_info: HzbInfo;\n{}\nfn pr_occluded(mn: vec3<f32>, mx: vec3<f32>) -> bool {{ return hzb_occluded(mn, mx, pr.view_proj, hzb_info.screen.xy); }}\n",
             crate::occlusion::OCCLUSION_WGSL
         );
-        let hzb_src = format!("{prop_types}\n{cull_src}{large_scan}\n{hzb_tail}");
+        let hzb_src = format!("{prop_types}\n{cull_src}\n{hzb_tail}");
         let plain_mod = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("props_cull.wgsl"), source: wgpu::ShaderSource::Wgsl(plain_src.into()) });
         let hzb_mod = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("props_cull.wgsl (hzb)"), source: wgpu::ShaderSource::Wgsl(hzb_src.into()) });
         let lay_s = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("prop-cull-layout"), bind_group_layouts: &[Some(&cull_bgl)], immediate_size: 0 });
@@ -2863,6 +3041,123 @@ pub(crate) fn weather_wind_params(wx: &eo_sky::WeatherState) -> ([f32; 2], f32, 
     let rain_boost = ((wx.rain_mm_h / 22.0).clamp(0.0, 1.0) as f32) * 0.08;
     let amp = 0.07 + 0.50 * speed_norm.powf(1.15) + rain_boost;
     (dir, amp, speed_norm)
+}
+
+#[cfg(test)]
+mod survey_offsets {
+    use super::*;
+
+    #[test]
+    fn stock_and_extended_capacities_fit_the_device() {
+        for opt_in in [false, true] {
+            for n in [1297, 2048] {
+                assert_eq!(offsets_capacity(n, opt_in, 16384), Some(PROP_MESH_MAX));
+            }
+        }
+        assert_eq!(offsets_capacity(2215, false, 32768), None);
+        assert_eq!(offsets_capacity(2215, true, 10255), None);
+        assert_eq!(offsets_capacity(2215, true, 10256), Some(2304));
+        assert_eq!(offsets_capacity(2215 + 306, true, 16384), Some(2560));
+        assert_eq!(offsets_capacity(4096, true, 16384), None);
+        assert_eq!(offsets_capacity(4096, true, 32768), Some(4096));
+        assert_eq!(offsets_capacity(4097, true, 32768), None);
+    }
+
+    fn source(lp: Option<u32>, ti: bool, glass: bool, capacity: Option<u32>) -> String {
+        format!("{}\n{}\nfn pr_occluded(mn: vec3<f32>, mx: vec3<f32>) -> bool {{ return false; }}\n", pr_types_src(), offsets_source(lp, ti, glass, capacity))
+    }
+
+    #[test]
+    fn scan_variants_validate_with_leaf_glass_and_impostor_switches() {
+        for cap in [None, Some(2304), Some(2560), Some(4096)] {
+            for mask in 0..8 {
+                let src = source((mask & 1 != 0).then_some(1999), mask & 2 != 0, mask & 4 != 0, cap);
+                let module = wgpu::naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+                wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all())
+                    .validate(&module)
+                    .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+                assert_eq!(src.contains("fn offsets_large("), cap.is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn gpu_parallel_matches_serial_for_sparse_leaves_empty_fade_and_glass() {
+        use crate::props_lib::GpuPropMesh;
+        use wgpu::BufferUsages as U;
+        let opts = crate::GpuOptions::default();
+        let ctx = match GpuContext::new(GpuContext::create_instance(&opts), None, opts) {
+            Ok(ctx) => ctx,
+            Err(e) if e.to_string().contains("no GPU adapter") => {
+                eprintln!("survey offsets GPU test skipped: {e}");
+                return;
+            }
+            Err(e) => panic!("{e:#}"),
+        };
+        const M: usize = 2304; // exact capacity, with a visible mesh in the last slot
+        const FIRST: usize = 1999;
+        let mut pr = PrParams::zeroed();
+        pr.counts = [0, M as u32, 64, 0];
+        pr.mode[1] = 63;
+        let mut meshes = vec![GpuPropMesh::default(); M];
+        let mut counts = vec![0u32; M * 12];
+        for (j, n) in [(2, 1), (7, 2), (FIRST + 7, 3), (M - 1, 4)] {
+            meshes[j] = GpuPropMesh { count: 3, cut_count: 6, cut_first: j as u32 * 9, ..Default::default() };
+            for view in [0, 1, 2, 3, 5] {
+                counts[view * M + j] = n;
+            }
+        }
+        meshes[2].cut_count = 0;
+        meshes[2].glass_count = 6;
+        meshes[2].glass_slot = 1;
+        let d = &ctx.device;
+        let run = |opt_in| {
+            let cap = offsets_capacity(M as u32, opt_in, d.limits().max_compute_workgroup_storage_size);
+            assert_eq!(cap.is_some(), opt_in);
+            let src = source(Some(FIRST as u32), true, true, cap);
+            let module = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(src.into()) });
+            let pipe = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: None, layout: None, module: &module, entry_point: Some(if opt_in { "offsets" } else { "offsets_large" }),
+                compilation_options: Default::default(), cache: None,
+            });
+            let buf = |usage, contents: &[u8]| d.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, usage, contents });
+            let rw = U::STORAGE | U::COPY_SRC;
+            let buffers = [
+                (0, buf(U::UNIFORM, bytemuck::bytes_of(&pr))),
+                (3, buf(U::STORAGE, bytemuck::cast_slice(&meshes))),
+                (10, buf(rw, &[255; 16 * 4])),
+                (7, buf(rw, &vec![255; (M * 12 + 2) * 20])),
+                (8, buf(rw, &[255; 16 * 4])),
+                (6, buf(rw, bytemuck::cast_slice(&counts))),
+            ];
+            let entries = buffers.each_ref().map(|(binding, b)| wgpu::BindGroupEntry { binding: *binding, resource: b.as_entire_binding() });
+            let bg = d.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &pipe.get_bind_group_layout(0), entries: &entries });
+            let mut enc = d.create_command_encoder(&Default::default());
+            {
+                let mut pass = enc.begin_compute_pass(&Default::default());
+                pass.set_pipeline(&pipe);
+                pass.set_bind_group(0, &bg, &[]);
+                pass.dispatch_workgroups(if opt_in { PROP_CULL_VIEWS } else { 1 }, 1, 1);
+            }
+            let size = buffers[2..].iter().map(|(_, b)| b.size()).sum();
+            let staging = d.create_buffer(&wgpu::BufferDescriptor { label: None, size, usage: U::MAP_READ | U::COPY_DST, mapped_at_creation: false });
+            let mut offset = 0;
+            for (_, b) in &buffers[2..] {
+                enc.copy_buffer_to_buffer(b, 0, &staging, offset, b.size());
+                offset += b.size();
+            }
+            ctx.queue.submit([enc.finish()]);
+            bytemuck::pod_collect_to_vec::<u8, u32>(&crate::read_mapped(&ctx, &staging).unwrap())
+        };
+        let serial = run(false);
+        let parallel = run(true);
+        assert_eq!(&parallel[..15], &[4, 1, 4, 3, 4, 3, 4, 3, 0, 0, 4, 1, 2, 0, 2]);
+        let start = 16 + (M + FIRST) * 5;
+        assert_eq!(&parallel[start..start + 5], &[6, 3, (FIRST as u32 + 7) * 9, 0, 3]);
+        assert_eq!(&parallel[start + 5..start + 10], &[6, 4, (M as u32 - 1) * 9, 0, 6]);
+        assert_eq!(&parallel[start + 10..start + 15], &[0; 5]);
+        assert_eq!(parallel.iter().zip(serial).position(|(a, b)| *a != b), None, "first differing output word");
+    }
 }
 
 #[cfg(test)]

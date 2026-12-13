@@ -53,6 +53,17 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 pub const OVERHEAD_JS_GZ: &[u8] = include_bytes!("../data/overhead-js.json.gz");
 
+static CHINATOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub fn chinatown() -> bool {
+    CHINATOWN.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Set before building the overhead index. Off retains the original lantern strings.
+pub fn set_chinatown(on: bool) {
+    CHINATOWN.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// (`--no-one-cabinet` off) One controller cabinet a signalised junction (the city's inventory
 /// has one per signal: DataSF Traffic Signals, field CABINET_SI): the walk's furniture draws none
 /// (`signalCabinet`) and the nodes of one junction ([`JUNCTION_LINK_M`]) share the first one any
@@ -1094,6 +1105,54 @@ fn street_way_id(street_id: Option<&str>) -> Option<u64> {
     s.parse().ok()
 }
 
+// BE Chinatown describes the building-to-building strings on Grant Avenue from
+// Bush to Broadway, including the 2017 installation and the 2023 additions.
+// https://bechinatown.weebly.com/be-grant-avenue.html
+// The export covers Sacramento to Jackson. Add only the other blocks where
+// Walker Adventures SF's May 2026 walk shows overhead rows (00:44, 05:55, 06:19)
+// https://www.youtube.com/watch?v=PMBxAYyQLdU . Use the OSM ways in
+// street-city.json.gz. One set keeps a single placement pass per entry.
+// Stations remain estimates from the existing street-light spacing and span model.
+fn lantern_ways(tables: &Value, chinatown: bool) -> HashSet<u64> {
+    let mut ways: HashSet<u64> = tables["lanternWays"].as_array().unwrap().iter().filter_map(Value::as_u64).collect();
+    if chinatown {
+        ways.extend([
+            1041351160, 1041351161, // Bush to Pine
+            91181758,               // California to Sacramento
+        ]);
+    }
+    ways
+}
+
+#[test]
+fn chinatown_lanterns_add_only_observed_grant_blocks() -> Result<()> {
+    let js = OverheadJs::load()?;
+    let off = lantern_ways(&js.tables, false);
+    let on = lantern_ways(&js.tables, true);
+    let city = eo_street::StreetCity::load_with(None)?;
+    let grant: Vec<_> = city.segments.iter().filter(|s| s.street_name == "Grant Avenue").collect();
+    // Use the actual intersections, including ways split into several segments.
+    let crossing_z = |name: &str| {
+        city.segments.iter().filter(|s| s.street_name == name)
+            .flat_map(|s| &s.points).find(|p| grant.iter().any(|g| g.points.contains(p)))
+            .unwrap_or_else(|| panic!("Grant does not meet {name}"))[1]
+    };
+    let gateway = crossing_z("Pine Street")..crossing_z("Bush Street");
+    let cafe = crossing_z("Sacramento Street")..crossing_z("California Street");
+    let mut added = HashSet::new();
+    for segment in grant {
+        let way = street_way_id(segment.street_id.as_deref()).unwrap();
+        let z = (segment.points[0][1] + segment.points.last().unwrap()[1]) / 2.0;
+        if gateway.contains(&z) || cafe.contains(&z) {
+            added.insert(way);
+        }
+    }
+    assert_eq!(added.len(), 3);
+    assert!(off.is_disjoint(&added));
+    assert_eq!(on, off.union(&added).copied().collect(), "other blocks must be unchanged");
+    Ok(())
+}
+
 impl Overhead {
     pub fn new(w: &PropsWorld, js: Arc<OverheadJs>, std: OverheadStandards, buildings: Vec<DropBuilding>) -> Self {
         let t0 = std::time::Instant::now();
@@ -1107,7 +1166,7 @@ impl Overhead {
         for i in (0..dw.len().saturating_sub(1)).step_by(2) {
             dist_ways.insert(dw[i].as_u64().unwrap(), dw[i + 1].as_u64().unwrap());
         }
-        let lantern_ways: HashSet<u64> = tables["lanternWays"].as_array().unwrap().iter().filter_map(|v| v.as_u64()).collect();
+        let lantern_ways = lantern_ways(tables, chinatown());
         let overlays: Vec<Overlay> = serde_json::from_value(tables["observed"].clone()).unwrap_or_default();
         let n = plan.entries.len();
         let mut src = Vec::with_capacity(n);

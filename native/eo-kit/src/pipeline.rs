@@ -605,15 +605,27 @@ pub fn plan_building(rec: &LoadedRecord, world: &KitWorld, self_id: u32, base_y:
     plan.extra.insert("lotLineEdges".into(), json!(opened));
     plan.extra.insert("streetReturnEdges".into(), json!(returns));
     plan.id = rec.id.clone();
+    let chinatown = crate::chinatown_enabled();
     let fen = if garage {
         vec![]
     } else {
-        crate::roof_plant::add(&mut plan, &frame, &c);
+        let pavilion = chinatown && crate::chinatown::add(&mut plan, &frame);
+        if chinatown {
+            crate::grant_fronts::add(&mut plan, &frame);
+        }
+        if !pavilion {
+            crate::roof_plant::add(&mut plan, &frame, &c);
+        }
         fenestrate_blind_walls(&mut plan, &frame, &world.occlusion, self_id, c.height)
     };
     plan.extra.insert("fenestratedEdges".into(), json!(fen));
     if let Some(name) = plan.material("wall").and_then(fenestrated_material_name) {
         plan.materials.insert(FENESTRATED_WALL_SLOT.into(), name);
+    }
+    if chinatown {
+        crate::old_st_mary::apply(&mut plan, &frame);
+        crate::portsmouth::add(&mut plan, &frame);
+        crate::grant_shops::add(&mut plan, &frame);
     }
     Some(Planned { classified: c, frame, front, street_returns, spec: spec0, plan })
 }

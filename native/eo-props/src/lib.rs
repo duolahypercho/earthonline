@@ -33,6 +33,7 @@ pub mod boats; // moored boats at the floating docks' berths (eo-app `--no-boats
 pub mod clearance;
 pub mod data;
 pub mod embarcadero_props; // Embarcadero teal double-globe lamps, Ferry café patios, circular grates & plaza exclusion
+pub mod market_street_props; // Market Street Path of Gold lamps, cast-iron tree grates & furnishing line (`--no-market-street-detail`)
 pub mod eztree;
 pub mod furniture;
 pub mod inventory; // PR1: per model, where positions come from and what draws it; stand-ins counted
@@ -57,6 +58,7 @@ pub mod sign_models; // the SFMTA sign plates as Blender models (eo-app `--no-si
 pub mod signs;
 pub mod stencil; // (`--garage-bays`) floor words cut as a stencil from the sign art's face
 pub mod switchback_plants; // (`--switchback-streets`) universal trimmed border hedges & flowering terrace bushes
+pub mod survey_models;
 pub mod tree_survey; // the list trees joined to the current DataSF records (`--tree-sizes`, `--tree-species`)
 pub mod trees;
 pub mod veg_instance; // the vegetation programme's instance words and region-grid record (layouts only)
@@ -213,6 +215,38 @@ pub struct Prop {
     pub scale: [f32; 3],
     pub variant: u16,
     pub live: Live,
+}
+
+/// Grant's decorative column, at the existing historic head height. The SFPUC
+/// documents the extent, not each surviving lamp. Keep the furniture walk's
+/// estimated seats, including its clearances and its shared-pole exclusions.
+/// https://waterpowersewer.wordpress.com/2019/11/14/a-look-back-in-history-chinatown-decorative-streetlights/
+pub const GRANT_LAMP_VARIANT: u16 = u16::MAX;
+
+fn grant_lamp_way(id: Option<&str>) -> bool {
+    // sf-city.json.gz, Grant Avenue from Bush to Broadway, south to north.
+    matches!(id, Some(
+        "sf-street-1041351160" | "sf-street-1041351161" | "sf-street-29023741" |
+        "sf-street-91181758" | "sf-street-425516616" | "sf-street-1041363480" |
+        "sf-street-1041363478" | "sf-street-1041363477" | "sf-street-425516639" |
+        "sf-street-425516632" | "sf-street-437946229"
+    ))
+}
+
+#[test]
+fn chinatown_decorative_lamps_stay_on_grant_between_bush_and_broadway() -> Result<()> {
+    let city = eo_street::StreetCity::load_with(None)?;
+    let mut ways = std::collections::HashSet::new();
+    for seg in &city.segments {
+        if grant_lamp_way(seg.street_id.as_deref()) {
+            assert_eq!(seg.street_name, "Grant Avenue");
+            ways.insert(seg.street_id.as_deref().unwrap());
+        }
+    }
+    assert_eq!(ways.len(), 11);
+    assert!(!grant_lamp_way(Some("sf-street-721174652"))); // south of Bush
+    assert!(!grant_lamp_way(Some("sf-street-28808425"))); // north of Broadway
+    Ok(())
 }
 
 /// A parked car (static; drawn with eo-agents' vehicle library).
@@ -387,6 +421,8 @@ pub struct PropsWorld {
     tree_owner: Mutex<HashMap<u32, u32>>,
     /// (`ground_plants`) each ribbon's ground plants, planned on first use.
     ground_cache: Mutex<HashMap<u32, Arc<Vec<ground_plants::GroundPlant>>>>,
+    /// Stair and lift wells opened in this world's street surface before planting.
+    ground_openings: Vec<roadway::Ring>,
     /// `--tree-basins` (`basins::tree_basins()` when the world was built): a basin under each street tree.
     pub tree_basins: bool,
     /// The street-furniture walk's world (built on first use). // props2
@@ -458,6 +494,7 @@ impl PropsWorld {
             kerb_rules: std::sync::OnceLock::new(),
             tree_owner: Mutex::new(HashMap::new()),
             ground_cache: Mutex::new(HashMap::new()),
+            ground_openings: ground_plants::placement::street_openings(),
             tree_basins: basins::tree_basins(),
             furniture: std::sync::OnceLock::new(),
             clear_dims: std::sync::OnceLock::new(),
@@ -1113,6 +1150,21 @@ impl PropsWorld {
                 ep.props.remove(first_prop + k);
             }
             ep.lights.retain(|l| l.base != m.from);
+        }
+        if overhead::chinatown() && grant_lamp_way(self.segment_of(e).street_id.as_deref()) {
+            let f = self.furniture();
+            let h = f.js.consts.lamp_head["column"].height_m;
+            for p in &mut ep.props[first_prop..] {
+                // A moved trolley support retains its full pole and arm.
+                if p.model != Model::LampBanner || !fe.props.iter().any(|q| q.model == p.model && q.pos == p.pos) {
+                    continue;
+                }
+                let Some(l) = ep.lights.iter_mut().find(|l| l.base == p.pos) else { continue };
+                p.model = Model::LampHistoric;
+                p.variant = GRANT_LAMP_VARIANT;
+                let height = h * p.scale[1] as f64;
+                *l = f.luminaire([p.pos[0], p.pos[1] + height, p.pos[2]], p.pos, height, p.model);
+            }
         }
         ep.parked = parking::plan_entry(self, ei as usize);
         let ep = Arc::new(ep);

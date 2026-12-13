@@ -852,7 +852,12 @@ pub fn interior_practical(
     let kind = (tube_kind & 0xffff) | if shadowed { INTERIOR_SHADOW_FLAG } else { 0 };
     GpuShopLight {
         pos,
-        range: range.max(0.5),
+        // A disabled emitter must not gain a half-metre light volume.
+        range: if range < 0.5 && crate::look::shader_features().source_lighting {
+            range.max(0.0)
+        } else {
+            range.max(0.5)
+        },
         colour,
         candela: candela.max(0.0),
         dir: [dir[0] / dl, dir[1] / dl, dir[2] / dl],
@@ -869,10 +874,19 @@ pub fn is_shadowed_interior(l: &GpuShopLight) -> bool {
     is_interior(l) && (l.kind & INTERIOR_SHADOW_FLAG) != 0
 }
 
-/// (`--supermarket`) Whether a light is one of the market's practicals (lit all day, aimed
-/// down), not a shop window's (sky_lights.wgsl `lights_shops` tells them apart the same way).
+/// Identify interior practicals using the mode compiled into the light gather.
 pub fn is_interior(l: &GpuShopLight) -> bool {
-    // (`--garage-lights`: a garage's luminaire, lit all day and aimed down too, is not the market's)
+    gathers_interior(l, crate::look::shader_features().source_lighting)
+}
+
+pub(crate) fn gathers_interior(l: &GpuShopLight, source_lighting: bool) -> bool {
+    if source_lighting {
+        // Mirror lights_shops and lt_powered. Direction sets the emission
+        // lobe. Only the optional atlas bit may accompany a tube tag.
+        return l.span >= 24.0
+            && matches!(l.kind & !INTERIOR_SHADOW_FLAG, INTERIOR_TUBE_X_KIND | INTERIOR_TUBE_Y_KIND | INTERIOR_TUBE_Z_KIND)
+            && l.candela > 0.0 && l.range > 0.0 && l.colour.iter().any(|&v| v > 0.0);
+    }
     l.span >= 24.0 && l.dir[1] < -0.5 && l.kind != crate::garage_lights::ENTRY_KIND && l.kind != crate::garage_lights::DECK_ENTRY_KIND
 }
 
@@ -1033,6 +1047,53 @@ mod tests {
         assert!(w.contains(&format!("const SHOP_BOX_KIND: u32 = {}u;", super::SIGN_BOX_GPU_KIND)));
     }
     /// The market's tube kinds, and how its practicals are told from shop windows, are the gather's.
+    #[test]
+    fn source_practical_tags_power_and_legacy_direction() {
+        use crate::look::{ShaderFeatures, with_shader_features};
+
+        let lamp = |kind, shadow, range| interior_practical(
+            [0., 3., -4.], [1., 0., 0.], [1.; 3], 0.01, range, 0.4, kind, shadow,
+        );
+        let legacy = ShaderFeatures { supermarket: true, ..ShaderFeatures::NONE };
+        with_shader_features(legacy, || {
+            let sideways = lamp(INTERIOR_TUBE_X_KIND, true, 4.);
+            assert!(!is_interior(&sideways) && !is_shadowed_interior(&sideways));
+            assert!(is_shadowed_interior(&GpuShopLight { dir: [0., -1., 0.], ..sideways }));
+            assert_eq!(lamp(INTERIOR_TUBE_X_KIND, true, 0.).range, 0.5);
+        });
+        with_shader_features(ShaderFeatures { source_lighting: true, ..legacy }, || {
+            for kind in [INTERIOR_TUBE_X_KIND, INTERIOR_TUBE_Y_KIND, INTERIOR_TUBE_Z_KIND] {
+                for shadow in [false, true] {
+                    for dir in [[0., -1., 0.], [0., 1., 0.], [1., 0., 0.], [0., 0., 1.]] {
+                        let l = GpuShopLight { dir, ..lamp(kind, shadow, 4.) };
+                        assert!(is_interior(&l));
+                        assert_eq!(is_shadowed_interior(&l), shadow);
+                    }
+                }
+            }
+            let l = lamp(INTERIOR_TUBE_X_KIND, true, 4.);
+            for range in [-1., 0.] {
+                let inactive = lamp(INTERIOR_TUBE_X_KIND, true, range);
+                assert_eq!(inactive.range, 0.);
+                assert!(!is_interior(&inactive) && !is_shadowed_interior(&inactive));
+            }
+            assert_eq!(lamp(INTERIOR_TUBE_Y_KIND, false, 0.25).range, 0.25);
+            for inactive in [
+                GpuShopLight { candela: 0., ..l },
+                GpuShopLight { colour: [0.; 3], ..l },
+                GpuShopLight { span: 23., ..l },
+                GpuShopLight { kind: l.kind | (1 << 22), ..l },
+            ] {
+                assert!(!is_interior(&inactive) && !is_shadowed_interior(&inactive));
+            }
+            for kind in [0, 4, SIGN_NEON_GPU_KIND, SIGN_BOX_GPU_KIND,
+                         crate::garage_lights::ENTRY_KIND, crate::garage_lights::DECK_ENTRY_KIND] {
+                let other = GpuShopLight { kind, dir: [0., -1., 0.], ..l };
+                assert!(!is_interior(&other) && !is_shadowed_interior(&other));
+            }
+        });
+    }
+
     #[test]
     fn the_interior_tube_kinds_are_the_gathers() {
         let src = crate::wgsl!("sky_lights.wgsl");

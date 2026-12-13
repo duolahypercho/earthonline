@@ -1,0 +1,132 @@
+{
+  "licence": "Apache-2.0",
+  "copyrightOwner": "Earth Online contributors",
+  "source": "Original Blender meshes and materials. Reference dimensions and visual cues only. No third-party geometry, textures or fonts.",
+  "references": {
+    "BART cab and side glass": "https://www.bart.gov/sites/default/files/images/basic_page/WelcomeAboard_1000x550px.jpg",
+    "BART destination panel": "https://www.bart.gov/sites/default/files/images/basic_page/SEPDS_illustration_nopixels.png",
+    "Muni cab, stripe and door arrangement": "https://www.sfmta.com/blog/your-first-new-muni-train-san-francisco",
+    "Caltrain Stadler factory livery and front": "https://www.caltrain.com/files/calmod/CalMod-6-car.png",
+    "BART Gen 2 section, dimensions and gauge": "https://www.bart.gov/about/history/facts",
+    "BART doors, displays and handholds": "https://www.bart.gov/sites/default/files/docs/FoF_Accessibility_web.pdf",
+    "BART seating colours": "https://www.bart.gov/about/projects/cars/accessibility",
+    "LRV4 dimensions and entrance height": "https://www.mobility.siemens.com/us/en/portfolio/rolling-stock/light-rail-vehicles.html",
+    "LRV4 seats and poles": "https://www.sfmta.com/blog/your-first-new-muni-train-san-francisco",
+    "Caltrain KISS general arrangement, pp. 8-9": "https://www.caltrain.com/media/35388/download",
+    "KISS cross section, Stadler CMD 2025 p. 90": "https://www.stadlerrail.com/api/docs/x/2648a2b96e/stadler_cmd_2025_en.pdf",
+    "BART D car lower skirt, underframe and window breaks": "https://commons.wikimedia.org/wiki/File:Future_Fleet_Open_House_at_El_Cerrito_Del_Norte_Station_(cropped).jpg",
+    "BART E car side finish and sill": "https://commons.wikimedia.org/wiki/File:BART_E_cars_at_19th_Street_Oakland_station,_March_2018.jpg",
+    "BART D car interior, restraints and seat shells": "https://commons.wikimedia.org/wiki/File:Interior_of_BART_D_car,_March_2018.jpg",
+    "BART aisle joint and floor finish": "https://commons.wikimedia.org/wiki/File:Empty_Antioch%E2%80%93SFO%E2%80%93Millbrae_line_BART_train.jpg",
+    "BART priority seats and screen": "https://www.bart.gov/sites/default/files/images/basic_page/PassengerInformationScreens.jpg",
+    "BART display bezel and map proportions": "https://commons.wikimedia.org/wiki/File:Map_screen_in_new_BART_car,_March_2018.JPG",
+    "Muni S200 coupler, glass, door buttons and skirt": "https://commons.wikimedia.org/wiki/File:Muni_2013_at_Carl_and_Cole,_April_2018.JPG",
+    "Muni S200 interior rails, straps and colours": "https://commons.wikimedia.org/wiki/File:Muni_Siemens_S200_Interior.jpg",
+    "Caltrain KISS underframe and livery": "https://www.caltrain.com/electrictrains",
+    "Caltrain KISS seats and luggage rack": "https://commons.wikimedia.org/wiki/File:Caltrain_EMU_interior_upper_deck.jpg",
+    "Caltrain KISS lighting and centre fairing": "https://commons.wikimedia.org/wiki/File:Caltrain_159,_using_Stadler_KISS_EMU_321-322_(1).jpg",
+    "Caltrain KISS daylight finish and front": "https://commons.wikimedia.org/wiki/File:Caltrain_KISS_leaving_Millbrae_station,_August_2024.jpg",
+    "BART doorway profiles at 24th Street": "https://commons.wikimedia.org/wiki/File:New_trains_at_24th_Street_Mission_station,_February_2019.jpg",
+    "Muni S200 door lights and sill at Van Ness": "https://commons.wikimedia.org/wiki/File:Muni_2022_at_Van_Ness_station,_June_2018.JPG"
+  },
+  "interpretation": "Representative BART D/E, Muni LRV4 and Caltrain KISS B/C cars. Livery, cab shapes, seats, door spacing, fittings and small details are approximations.",
+  "coordinates": "metres, +Y up, +Z leading cab, origin at railhead midway between coupler faces",
+  "doorSlide": "Door leaves tagged door_pos_ and door_neg_ travel 0.68 m along local +Z and -Z respectively.",
+  "generator": "scripts/blender-subway/build_trains.py",
+  "generatorSha256": "6459bc138adfe2993130ff30b923f6292cf20e372bdb63abe33a6d3e37d6dc5f",
+  "cabinLight": "scripts/blender-subway/cabin_light.py",
+  "cabinLightSha256": "53705815eb2eca1a0f05e078a0b1de22a5c3dee96d65c1d981efdbe3da98a3a4",
+  "blender": "5.3.0",
+  "models": {
+    "bart": {
+      "url": "/assets/trains/bart.glb",
+      "sha256": "488281aaf63a57bba984d507d416485a22c358ac8f8e857079ea3b4ebd3c9245",
+      "bytes": 1273212,
+      "triangles": 19814,
+      "min": [
+        -1.625012,
+        0,
+        -10.668
+      ],
+      "max": [
+        1.625012,
+        3.917975,
+        10.668
+      ],
+      "floor": 0.9906,
+      "gauge": 1.6764
+    },
+    "bart_coach": {
+      "url": "/assets/trains/bart_coach.glb",
+      "sha256": "c45833e949c329e7a718962097e95ec2210cb282923383b0c819f0c626558ec1",
+      "bytes": 1166648,
+      "triangles": 18042,
+      "min": [
+        -1.6172,
+        0,
+        -10.668
+      ],
+      "max": [
+        1.6172,
+        3.917975,
+        10.668
+      ],
+      "floor": 0.9906,
+      "gauge": 1.6764
+    },
+    "muni": {
+      "url": "/assets/trains/muni.glb",
+      "sha256": "19ddc01fbf51857980efe0ad1a3e15d965548b26705747a029c77f3f2dc3c7f3",
+      "bytes": 1344300,
+      "triangles": 19914,
+      "min": [
+        -1.38,
+        0,
+        -11.435
+      ],
+      "max": [
+        1.38,
+        4.298432,
+        11.435
+      ],
+      "floor": 0.8636,
+      "gauge": 1.435
+    },
+    "caltrain": {
+      "url": "/assets/trains/caltrain.glb",
+      "sha256": "af6d9eddd5846d53ac46c781a48e75603aa227ae170c4365da307e817e15ed2c",
+      "bytes": 1333476,
+      "triangles": 19926,
+      "min": [
+        -1.5255,
+        0.0,
+        -13.7475
+      ],
+      "max": [
+        1.5255,
+        5.59832,
+        13.7475
+      ],
+      "floor": 0.55,
+      "gauge": 1.435
+    },
+    "caltrain_coach": {
+      "url": "/assets/trains/caltrain_coach.glb",
+      "sha256": "c8136fa4a79c2d14d4f78dcecb9b8ddd9ebb292a7e1ed4571c90f85a1db1eab8",
+      "bytes": 1118940,
+      "triangles": 16628,
+      "min": [
+        -1.5255,
+        0.0,
+        -12.555
+      ],
+      "max": [
+        1.5255,
+        5.59832,
+        12.555
+      ],
+      "floor": 0.55,
+      "gauge": 1.435
+    }
+  }
+}

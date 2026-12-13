@@ -810,9 +810,13 @@ impl Region {
             return 0;
         }
         let first = self.crowd.walkers.len();
+        let role = f.activity.role;
+        let on_platform = role == WalkwayRole::TransitPlatform;
+        let on_counter = role == WalkwayRole::MarketCounter;
         let as_group = rng.next_f64() < GROUP_SHARE;
         let members = if as_group {
-            GROUP_SIZE[1].min(GROUP_SIZE[0] + (rng.next_f64() * (GROUP_SIZE[1] - GROUP_SIZE[0] + 1) as f64) as u32)
+            let max_m = if on_platform || on_counter { 2 } else { GROUP_SIZE[1] };
+            max_m.min(GROUP_SIZE[0] + (rng.next_f64() * (GROUP_SIZE[1] - GROUP_SIZE[0] + 1) as f64) as u32)
         } else {
             1
         };
@@ -829,10 +833,22 @@ impl Region {
         let speed = pedestrian_cruise_speed(rng.next_f64());
         let side = f.road_side as f64;
         for m in 0..members {
-            let lateral = if members > 1 {
+            let raw_lateral = if members > 1 {
                 ((m as f64 - (members - 1) as f64 / 2.0) * 0.38 + rng.next_f64() * 0.14) * side
             } else {
                 (rng.next_f64() * 0.90 - 0.38) * side
+            };
+            let lateral = match role {
+                WalkwayRole::TransitPlatform => {
+                    (raw_lateral * 0.25).clamp(-PLATFORM_LATERAL_LIMIT_M, PLATFORM_LATERAL_LIMIT_M)
+                }
+                WalkwayRole::MarketCounter => {
+                    (raw_lateral * 0.45).clamp(-MARKET_COUNTER_LATERAL_LIMIT_M, MARKET_COUNTER_LATERAL_LIMIT_M)
+                }
+                WalkwayRole::ScenicWaterfront => {
+                    (raw_lateral * 1.45).clamp(-WATERFRONT_LATERAL_LIMIT_M, WATERFRONT_LATERAL_LIMIT_M)
+                }
+                WalkwayRole::Standard | WalkwayRole::CivicMarketplace => raw_lateral,
             };
             let solo = if as_group { None } else { Some(rng.next_f64()) };
             let _cadence = rng.next_f64();
@@ -859,8 +875,25 @@ impl Region {
         if self.cfg.groups && members > 1 {
             let leader = self.crowd.walkers[first].key;
             let mean = self.crowd.walkers[first..].iter().map(|w| w.lateral).sum::<f64>() / members as f64;
+            // On wide waterfront piers & public marketplace concourses (leaving `Standard` bit-identical),
+            // give each social party a deterministic lateral lane anchor across the walkway width so
+            // consecutive couples/families pass naturally instead of lining up dead-center shoulder-to-shoulder.
+            let party_lat = match role {
+                WalkwayRole::ScenicWaterfront => {
+                    let spread = (crate::rng::walker_draw_salt(leader, "wf-lat") * 2.0 - 1.0) * 1.05;
+                    (mean * 0.35 + spread).clamp(-WATERFRONT_LATERAL_LIMIT_M + 0.18, WATERFRONT_LATERAL_LIMIT_M - 0.18)
+                }
+                WalkwayRole::CivicMarketplace => {
+                    let spread = (crate::rng::walker_draw_salt(leader, "mkt-lat") * 2.0 - 1.0) * 0.48;
+                    (mean + spread).clamp(-WALKER_LATERAL_LIMIT_M + 0.18, WALKER_LATERAL_LIMIT_M - 0.18)
+                }
+                WalkwayRole::MarketCounter => {
+                    mean.clamp(-MARKET_COUNTER_LATERAL_LIMIT_M + 0.10, MARKET_COUNTER_LATERAL_LIMIT_M - 0.10)
+                }
+                WalkwayRole::Standard | WalkwayRole::TransitPlatform => mean,
+            };
             self.crowd.walkers[first].s = base;
-            self.crowd.walkers[first].lateral = mean;
+            self.crowd.walkers[first].lateral = party_lat;
             for (k, w) in self.crowd.walkers[first..].iter_mut().enumerate() {
                 w.party = Some(crate::pedestrians::Party { leader, slot: k as u8, size: members as u8, at: [f64::NAN; 2], frame: f64::NAN, yaw: f64::NAN });
             }
@@ -1966,15 +1999,21 @@ impl Region {
                 flags |= FLAG_FAR;
             }
             // (`--people-groups`) a member of a social group, and its place in it.
+            let mut activity = w.activity;
             if let Some(p) = w.party.filter(|p| p.size > 1) {
                 flags |= FLAG_PARTY | (((p.slot as u16) << FLAG_PARTY_SLOT_SHIFT) & FLAG_PARTY_SLOT_MASK);
+                // With --npc-life the party shares its leader's schedule, but a call
+                // belongs to the leader alone. Use the same choice for the pose and prop.
+                if self.cfg.npc_social && p.slot != 0 && activity == Activity::Phone {
+                    activity = if w.ground_speed > 0.0 { Activity::Walk } else { Activity::Stand };
+                }
             }
             out.walkers.push(AgentInstance {
                 pos: [(self.crowd.x[i] - origin[0]) as f32, 0.0, (self.crowd.z[i] - origin[1]) as f32],
                 heading: w.yaw as f32,
                 speed: w.ground_speed as f32,
                 anim: (w.gait % std::f64::consts::TAU) as f32,
-                kind: KIND_WALKER_BASE + w.activity as u16,
+                kind: KIND_WALKER_BASE + activity as u16,
                 flags,
                 id: w.key,
             });
@@ -1992,7 +2031,7 @@ impl Region {
                 let rain = self.cfg.rain_intensity > 0.15;
                 let held_prop = if rain {
                     HeldPropKind::Umbrella
-                } else if w.activity == Activity::Phone {
+                } else if activity == Activity::Phone {
                     HeldPropKind::Phone
                 } else {
                     HeldPropKind::None
@@ -2067,6 +2106,55 @@ mod tests {
         let mut net = source.new_network();
         net.add(source.build(&crate::native::tiles_around(0.0, 0.0, 600.0)));
         net
+    }
+
+    #[test]
+    fn npc_social_party_shares_the_walk_but_only_one_phone_call() {
+        use crate::pedestrians::Party;
+
+        let net = passing_street();
+        let mut cfg = RegionConfig::js_pool(0, 0);
+        cfg.vehicle_pool = 0;
+        cfg.groups = true;
+        let mut region = Region::new(&net, 0, cfg, Focus { x: 0.0, z: 0.0, yaw: 0.0 });
+        // The first three share a party schedule. The fourth is an independent caller.
+        for key in 0..4 {
+            let mut w = Walker::new(key, 0, 0.0, 1, 1.0, 0.0, 1, key < 3, 0.0);
+            w.activity = Activity::Phone;
+            w.ground_speed = w.speed;
+            w.party = (key < 3).then_some(Party {
+                leader: 0, slot: key as u8, size: 3, at: [0.0; 2], frame: 0.0, yaw: 0.0,
+            });
+            region.crowd.push(w);
+            region.ambient_social.insert(key, SocialDirective::default());
+        }
+        let kind = |a: Activity| KIND_WALKER_BASE + a as u16;
+        region.write_output(&net, 0.0);
+        assert!(region.out.walkers.iter().all(|w| w.kind == kind(Activity::Phone)));
+
+        region.cfg.npc_social = true;
+        for (speed, companion) in [(1.0, Activity::Walk), (0.0, Activity::Stand)] {
+            for w in &mut region.crowd.walkers {
+                w.ground_speed = speed;
+            }
+            region.write_output(&net, 0.0);
+            assert_eq!(region.out.npc_rich.len(), 4);
+            for (i, w) in region.out.walkers.iter().enumerate() {
+                let caller = i == 0 || i == 3;
+                assert_eq!(w.kind, kind(if caller { Activity::Phone } else { companion }));
+                assert_eq!(region.out.npc_rich[i].held_prop, if caller { HeldPropKind::Phone } else { HeldPropKind::None });
+                assert_eq!(w.speed, speed as f32);
+            }
+            assert!(region.crowd.walkers.iter().all(|w| w.activity == Activity::Phone));
+        }
+        for activity in [Activity::Walk, Activity::Wait, Activity::Talk, Activity::Browse, Activity::Stand, Activity::Carry] {
+            for w in &mut region.crowd.walkers {
+                w.activity = activity;
+            }
+            region.write_output(&net, 0.0);
+            assert!(region.out.walkers.iter().all(|w| w.kind == kind(activity)));
+            assert!(region.out.npc_rich.iter().all(|w| w.held_prop == HeldPropKind::None));
+        }
     }
 
     #[test]

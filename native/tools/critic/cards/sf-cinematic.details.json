@@ -1,0 +1,114 @@
+[
+  {
+    "name": "bay-at-first-light",
+    "what": "Sunrise under the western span of the Bay Bridge.",
+    "geo_eye": {"lat": 37.793083, "lon": -122.391404, "height_m": 1.62, "heading": 83, "pitch": -0.65, "fov": 26},
+    "time_of_day": 7.14,
+    "day_of_year": 265,
+    "weather": "clear",
+    "sky": "cirrus",
+    "sky_oktas": 2,
+    "photo": {"grade": "neutral", "ev": -0.43, "grain": 0.08, "focus": 120, "f_number": 8},
+    "far": 12000
+  },
+  {
+    "name": "mission-sidewalk",
+    "what": "Morning on the north side of Mission at Third. Pedestrians and traffic in alternating light and shade.",
+    "geo_eye": {"lat": 37.7863443, "lon": -122.4020222, "height_m": 1.67, "heading": 44, "pitch": -1, "fov": 37},
+    "time_of_day": 10.45,
+    "day_of_year": 265,
+    "weather": "clear",
+    "sky": "cirrus",
+    "sky_oktas": 2,
+    "photo": {"grade": "neutral", "ev": -0.15, "grain": 0.08, "focus": 5.5, "f_number": 2.8}
+  },
+  {
+    "name": "grant-walk",
+    "what": "Street level on Grant. Awnings, balconies and the shop windows on the west side.",
+    "geo_eye": {"lat": 37.793052, "lon": -122.406111, "height_m": 1.52, "heading": 343, "pitch": 4, "fov": 37},
+    "time_of_day": 16.55,
+    "day_of_year": 265,
+    "weather": "clear",
+    "sky": "cirrus",
+    "sky_oktas": 2,
+    "photo": {"grade": "neutral", "ev": -0.15, "grain": 0.08, "focus": 6.25, "f_number": 3.5}
+  },
+  {
+    "name": "lanterns",
+    "what": "Looking up Grant toward Sacramento after a shower.",
+    "geo_eye": {"lat": 37.793841, "lon": -122.406271, "height_m": 1.38, "heading": 6, "pitch": 0, "fov": 34},
+    "time_of_day": 19.18,
+    "day_of_year": 265,
+    "weather": "damp",
+    "photo": {"grade": "neutral", "ev": -0.25, "grain": 0.08, "focus": 6.2, "f_number": 2.2}
+  },
+  {
+    "name": "long-bridge",
+    "what": "Long Bridge Street after a shower, from the east sidewalk.",
+    "geo_eye": {"lat": 37.7725285, "lon": -122.3925403, "height_m": 1.52, "heading": 40, "pitch": -4, "fov": 37},
+    "time_of_day": 19.38,
+    "day_of_year": 265,
+    "weather": "drizzle",
+    "photo": {"grade": "neutral", "ev": -0.22, "grain": 0.08, "focus": 8, "f_number": 2.4}
+  },
+  {
+    "name": "peaks-downtown",
+    "what": "The Financial District beyond the sunlit hillsides from Twin Peaks.",
+    "geo_eye": {"lat": 37.754561, "lon": -122.446364, "height_m": 1.67, "heading": 42, "pitch": -2.1, "fov": 14},
+    "time_of_day": 17.7,
+    "day_of_year": 265,
+    "weather": "clear",
+    "sky": "cirrus",
+    "sky_oktas": 2,
+    "photo": {"grade": "neutral", "ev": -0.3, "grain": 0.08, "focus": 350, "f_number": 8},
+    "far": 13000
+  },
+  {
+    "name": "peaks-sunset",
+    "what": "The last light on downtown and the Bay from Twin Peaks.",
+    "geo_eye": {"lat": 37.754561, "lon": -122.446364, "height_m": 1.67, "heading": 42, "pitch": -2.1, "fov": 14},
+    "time_of_day": 18.83,
+    "day_of_year": 265,
+    "weather": "clear",
+    "sky": "cirrus",
+    "sky_oktas": 2,
+    "photo": {"grade": "neutral", "ev": -0.3, "grain": 0.08, "focus": 350, "f_number": 8},
+    "far": 13000
+  },
+  {
+    "name": "peaks-evening",
+    "what": "Lights along Market Street from Twin Peaks.",
+    "geo_eye": {"lat": 37.754561, "lon": -122.446364, "height_m": 1.67, "heading": 42, "pitch": -2.1, "fov": 14},
+    "time_of_day": 19.45,
+    "day_of_year": 265,
+    "weather": "clear",
+    "sky": "cirrus",
+    "sky_oktas": 2,
+    "photo": {"grade": "neutral", "ev": -0.55, "grain": 0.08, "focus": 350, "f_number": 8},
+    "far": 13000
+  },
+  {
+    "name": "blue-hour",
+    "what": "The skyline at blue hour from above the bay.",
+    "geo": {"lat": 37.791, "lon": -122.401, "alt": 96, "range": 2900, "heading": 249, "tilt": 83, "fov": 19},
+    "far": 20000,
+    "time_of_day": 19.34,
+    "day_of_year": 265,
+    "weather": "clear",
+    "sky": "cirrus",
+    "sky_oktas": 2,
+    "photo": {"grade": "neutral", "ev": -0.12}
+  },
+  {
+    "name": "east-bay",
+    "what": "Morning light on the waterfront, seen above the Bay Bridge.",
+    "geo": {"lat": 37.791, "lon": -122.401, "alt": 96, "range": 2900, "heading": 249, "tilt": 83, "fov": 19},
+    "far": 20000,
+    "time_of_day": 8.48,
+    "day_of_year": 265,
+    "weather": "clear",
+    "sky": "cirrus",
+    "sky_oktas": 2,
+    "photo": {"grade": "neutral", "ev": -0.24}
+  }
+]

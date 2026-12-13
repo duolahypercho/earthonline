@@ -14,6 +14,15 @@
 //!
 //! Without the switch the pass is not made, the occlusion target has its usages as before and
 //! `rt_shadow.wgsl` compiles as before: the frame and its cost are today's.
+//!
+//! `--contact-visibility` (off by default; `ShaderFeatures::contact_visibility`; this pass is
+//! made with it too, the sun shadow's part is not) runs the near-field occlusion as a
+//! visibility: each ray is hidden or open inside the reach, with no exponent and no floor
+//! (`RtContactConfig::visibility`), over the reach two street photographs give (eo-look
+//! `contact::VISIBILITY_REACH_M`), and the fold keeps the lesser of the gather's and the
+//! trace's visibility in place of their product (`// sf:CONTACT_VISIBILITY+` in
+//! rt_contact.wgsl; eo-look contact.rs holds the same sums). Without it rt_contact.wgsl is the
+//! text it was.
 
 use crate::rt_scene::RtScene;
 use glam::{Mat4, Vec3};
@@ -62,8 +71,16 @@ impl Default for RtContactConfig {
 }
 
 impl RtContactConfig {
+    /// (`--contact-visibility`) The traced term as the share of the cosine-weighted sky the
+    /// near field leaves: as traced (exponent 1), no floor, over the reach measured beside two
+    /// parked cars in open shade (eo-look `contact::VISIBILITY_REACH_M`). The rays, the history
+    /// and the fade are the pass's own.
+    pub fn visibility() -> Self {
+        Self { reach_m: eo_look::contact::VISIBILITY_REACH_M, strength: 1.0, floor: 0.0, ..Self::default() }
+    }
+
     pub fn from_env() -> Self {
-        let mut c = Self::default();
+        let mut c = if crate::look::shader_features().contact_visibility { Self::visibility() } else { Self::default() };
         let num = |k: &str| std::env::var(k).ok().and_then(|v| v.parse::<f32>().ok());
         if let Some(d) = num("EO_RT_CONTACT_DEBUG") {
             c.debug = d as u32;
@@ -443,5 +460,69 @@ mod tests {
         let o = crate::look::LookOptions::default();
         assert!(!o.rt_contact);
         assert!(!crate::look::ShaderFeatures::of(&o, false, false, false).rt_contact);
+    }
+
+    /// `--contact-visibility` is off in `NONE`, `ALL` and the default options, and with it off
+    /// the pass's source is the file with the switch's blocks cut out by hand: the lines the
+    /// pass had before the switch, byte for byte.
+    #[test]
+    fn contact_visibility_off_is_the_pass_as_it_was() {
+        assert!(!crate::look::ShaderFeatures::NONE.contact_visibility && !crate::look::ShaderFeatures::ALL.contact_visibility);
+        assert!(!crate::look::ShaderFeatures::of(&crate::look::LookOptions::default(), false, false, false).contact_visibility);
+        // 0: outside the switch's blocks, 1: in its on-form (dropped), 2: in its off-form (kept, to its `sf:end`)
+        let (mut before, mut state, mut blocks) = (String::new(), 0, 0);
+        for line in crate::wgsl!("rt_contact.wgsl").split_inclusive('\n') {
+            match (state, line.trim()) {
+                (0, "// sf:CONTACT_VISIBILITY+") => state = 1,
+                (1, "// sf:CONTACT_VISIBILITY-") => state = 2,
+                (2, "// sf:end") => {
+                    state = 0;
+                    blocks += 1;
+                }
+                (1, _) => {}
+                _ => before.push_str(line),
+            }
+        }
+        assert_eq!((state, blocks), (0, 2), "the ray's weight and the fold, each with both forms");
+        assert!(!before.contains("CONTACT_VISIBILITY") && before.contains("occ = occ + x * x;") && before.contains("vec4<f32>(gt.rgb * v, gt.a * v)"));
+        let base = crate::look::ShaderFeatures { rt_shadows: true, rt_contact: true, ..crate::look::ShaderFeatures::NONE };
+        let off = crate::look::with_shader_features(base, shader_source);
+        let was = crate::look::with_shader_features(base, || crate::rt_scene::module_source(&before));
+        assert!(off == was, "with the switch off the pass's source changed");
+        assert!(!off.contains("contact-visibility") && !off.contains("min(gt.a, v)") && !off.contains("select(0.0, 1.0, t < reach)"));
+    }
+
+    /// `--contact-visibility`: each ray hidden or open and the lesser visibility kept, in
+    /// place of the weight by distance and the product; the pass validates with it.
+    #[test]
+    fn contact_visibility_swaps_the_ray_weight_and_the_fold_alone() {
+        for glass_rt in [false, true] {
+            // (without `rt_contact`: the switch makes the pass on its own)
+            let f = crate::look::ShaderFeatures { rt_shadows: true, contact_visibility: true, rt_reflect: glass_rt, glass_rt, unified_reflect: glass_rt, ..crate::look::ShaderFeatures::NONE };
+            let on = crate::look::with_shader_features(f, shader_source);
+            let m = validate(&on, &format!("contact_visibility glass_rt={glass_rt}"));
+            for ep in ["ct_trace", "ct_temporal", "ct_atrous"] {
+                assert!(m.entry_points.iter().any(|e| e.name == ep), "missing entry point {ep}");
+            }
+            assert!(on.contains("occ = occ + select(0.0, 1.0, t < reach);") && !on.contains("occ = occ + x * x;"));
+            assert!(on.contains("let a = min(gt.a, v);") && on.contains("vec4<f32>(gt.rgb * (a / max(gt.a, 1e-4)), a)") && !on.contains("vec4<f32>(gt.rgb * v, gt.a * v)"));
+        }
+    }
+
+    /// The switch's config: the trace as traced over the photographs' reach, the rest the
+    /// pass's own; the `--rt-contact` default is untouched.
+    #[test]
+    fn the_visibility_config_is_the_trace_as_traced() {
+        let (c, d) = (RtContactConfig::visibility(), RtContactConfig::default());
+        assert_eq!((c.strength, c.floor), (1.0, 0.0), "no exponent, no floor: the share of the sky left");
+        assert_eq!(c.reach_m, eo_look::contact::VISIBILITY_REACH_M);
+        assert!(c.reach_m > 0.5 && c.reach_m < d.reach_m, "inside the pass's own near field");
+        assert_eq!((c.rays, c.max_frames, c.fade_start_m, c.fade_end_m, c.origin_per_m, c.debug), (d.rays, d.max_frames, d.fade_start_m, d.fade_end_m, d.origin_per_m, d.debug));
+        assert_eq!((d.reach_m, d.strength, d.floor), (2.0, 1.25, 0.1));
+        let on = crate::look::ShaderFeatures { contact_visibility: true, ..crate::look::ShaderFeatures::NONE };
+        if ["EO_RT_CONTACT_DEBUG", "EO_RT_CONTACT_RAYS", "EO_RT_CONTACT_STRENGTH", "EO_RT_CONTACT_REACH"].iter().all(|k| std::env::var(k).is_err()) {
+            assert_eq!(crate::look::with_shader_features(on, RtContactConfig::from_env), c);
+            assert_eq!(crate::look::with_shader_features(crate::look::ShaderFeatures::NONE, RtContactConfig::from_env), d);
+        }
     }
 }

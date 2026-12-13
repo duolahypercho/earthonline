@@ -73,6 +73,11 @@ pub struct BikeDims {
 /// SoMa bikeways (1.26-1.64). INFERRED (the CFR box bounds chromaticity only).
 pub const GREEN_LUMINANCE: f64 = 0.18;
 
+/// Footprint of the rubber mount used to draw the marker and clear access openings.
+pub(crate) fn marker_foot_radius(post_radius: f64) -> f64 {
+    post_radius * 3.8
+}
+
 impl BikeDims {
     pub fn load(ca: &eo_data::CaStandards, o: &crate::StreetOptions) -> Result<Self> {
         let k = |id: &str, key: &str| ca.metric_key(id, key);

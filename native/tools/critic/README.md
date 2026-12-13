@@ -41,10 +41,11 @@ python3 -I report.py --round R                           # report.md and report.
 - `capture_round.py` holds the GPU lock for a whole side, waits for 60 s
   with no other `eo-app` before each card, and records the binary's commit
   and SHA-256, the checkout's state, every PNG's and manifest's SHA-256 and
-  the switch set's digest in `round.json`. A capture whose manifest lacks
-  `play_look: true` is refused. Until the binary has `--play-look`,
-  `--play-look explicit` (picked automatically) spells out the `--play`
-  defaults (`PLAY_LOOK_EXPLICIT`) and marks the round provisional. With
+  the switch set's digest in `round.json`. The default `auto` probes the binary.
+  Current builds use `--play-look` and require `play_look: true` in the
+  capture manifest. For older binaries without this flag, the fallback
+  uses historical defaults (`PLAY_LOOK_EXPLICIT`) and marks the round
+  provisional. To require native support, pass `--play-look native`. With
   `--play-look` a shot waits at most 150 s (`--settle-timeout`): the shop
   lights never settle by day, so a still whose only unsettled part is the
   shop lights is kept. Every eo-app run goes through the sessions' shared
@@ -190,6 +191,8 @@ light, clocks) or resolved another pose than the before side gets no floor
 binary, environment and cards file are the before side's.
 
 ## Tests
+
+Run from the repository root.
 
 ```sh
 python3 -I -m unittest discover -s native/tools/critic/tests -v

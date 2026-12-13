@@ -198,11 +198,9 @@ pub fn threshold_over_interior() -> f64 {
     THRESHOLD_K * TUNNEL_DAY_STOPS.exp2()
 }
 
-/// The additional light the renderer puts into a lit portal. The unlit
-/// switch leaves the legacy exposure in place for dark bores.
-pub(crate) fn metered_bore_zone(depth: f64, lamps_on: f64, lit: bool) -> f64 {
+pub(crate) fn portal_exposure_enabled() -> bool {
     static METER_THRESHOLD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    let enabled = *METER_THRESHOLD.get_or_init(|| {
+    *METER_THRESHOLD.get_or_init(|| {
         let mut active = false;
         for arg in std::env::args() {
             match arg.as_str() {
@@ -212,8 +210,39 @@ pub(crate) fn metered_bore_zone(depth: f64, lamps_on: f64, lit: bool) -> f64 {
             }
         }
         active
-    });
-    if lit && enabled { bore_zone_light(depth, lamps_on) } else { 1.0 }
+    })
+}
+
+// Keep the controls for direct practicals and portal daylight independent.
+// In particular, neither diagnostic changes the exposure prior.
+pub(crate) fn bore_lamps_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| !std::env::args().any(|s| s == "--no-tunnel-lamps"))
+}
+
+pub(crate) fn portal_sky_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| !std::env::args().any(|s| s == "--no-tunnel-portal-sky"))
+}
+
+pub(crate) fn physical_portal_sky_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        portal_sky_enabled()
+            && std::env::args().any(|s| s == "--physical-portal-sky")
+            && !std::env::args().any(|s| s == "--no-physical-portal-sky")
+    })
+}
+
+pub(crate) fn mouth_light_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| !std::env::args().any(|s| s == "--no-tunnel-mouth-lighting")
+        && std::env::args().any(|s| s == "--tunnel-mouth-lighting"))
+}
+
+/// Account for threshold lamps only in lit bores.
+pub(crate) fn metered_bore_zone(depth: f64, lamps_on: f64, lit: bool) -> f64 {
+    if lit && portal_exposure_enabled() { bore_zone_light(depth, lamps_on) } else { 1.0 }
 }
 
 /// The threshold and transition zones' level at `d` m in from a portal,
@@ -421,9 +450,14 @@ impl Tints {
         order.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
         let mut rgb: Vec<[u8; 3]> = vec![];
         for (c, _) in order {
+            // This marker shares the tile albedo but has no reflected crown strip.
+            if c == eo_structures::TUNNEL_WALL_TILE_TINT { continue; }
             if !rgb.iter().any(|r| chroma_dist(chroma(*r), chroma(c)) < TINT_CHROMA_TOL) && rgb.len() < 255 {
                 rgb.push(c);
             }
+        }
+        if counts.contains_key(&eo_structures::TUNNEL_WALL_TILE_TINT) {
+            rgb.push(eo_structures::TUNNEL_WALL_TILE_TINT);
         }
         Self { rgb }
     }
@@ -433,6 +467,7 @@ impl Tints {
         let q = chroma(c);
         let mut best = (0usize, f32::MAX);
         for (i, r) in self.rgb.iter().enumerate() {
+            if (*r == eo_structures::TUNNEL_WALL_TILE_TINT) != (c == eo_structures::TUNNEL_WALL_TILE_TINT) { continue; }
             let d = chroma_dist(chroma(*r), q);
             if d < best.1 {
                 best = (i, d);
@@ -485,6 +520,8 @@ fn srgb_to_linear(b: u8) -> f32 {
 /// the concrete's roughness, its finish in `params.z`. Read only by
 /// structures.wgsl (`ObjectKind::Structure`): no vertex colour, no texture.
 pub fn concrete_material(c: [u8; 3]) -> GpuMaterial {
+    let wall_lights = c == eo_structures::TUNNEL_WALL_TILE_TINT;
+    let c = if wall_lights { eo_structures::TUNNEL_TILE_TINT } else { c };
     let mut m = GpuMaterial::vertex_colour();
     m.flags = 0;
     let lin = [srgb_to_linear(c[0]), srgb_to_linear(c[1]), srgb_to_linear(c[2])];
@@ -495,7 +532,7 @@ pub fn concrete_material(c: [u8; 3]) -> GpuMaterial {
     let l = 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2];
     m.base = [l + (lin[0] - l) * keep, l + (lin[1] - l) * keep, l + (lin[2] - l) * keep, 1.0];
     let rough = if finish_of(c) == FINISH_TILE { TILE_ROUGHNESS } else { CONCRETE_ROUGHNESS };
-    m.params = [rough, 0.0, finish_of(c) as f32, 0.0];
+    m.params = [rough, 0.0, finish_of(c) as f32, u8::from(wall_lights) as f32];
     m
 }
 
@@ -910,10 +947,11 @@ pub fn wgsl() -> String {
     let [l0, l1, l2] = TUNNEL_LAMP_LINEAR;
     let east_paving = eo_structures::east_span_pavement();
     let joints = eo_structures::east_span_paving_joints().map(|[x, z, d]| format!("vec3<f32>({x:.8}, {z:.8}, {d:.6})")).join(", ");
-    let mouth_light = !std::env::args().any(|s| s == "--no-tunnel-mouth-lighting")
-        && std::env::args().any(|s| s == "--tunnel-mouth-lighting");
+    let mouth_light = mouth_light_enabled();
+    let portal_sky = portal_sky_enabled();
+    let physical_portal_sky = physical_portal_sky_enabled();
     format!(
-        "\n// generated by structures.rs wgsl\nconst SX_EAST_PAVING: bool = {east_paving};\nconst SX_PAVING_JOINTS: array<vec3<f32>, 3> = array({joints});\nconst SX_MOUTH_LIGHTING: bool = {mouth_light};\nconst SX_QUANT: f32 = {QUANT_M:.6};\nconst SX_V_BIAS: f32 = {V_BIAS_M:.3};\nconst SX_COLUMN_V: f32 = {COLUMN_V_M:.3};\nconst SX_FINISH_BANDED: u32 = {FINISH_BANDED}u;\nconst SX_FINISH_CLEAN: u32 = {FINISH_CLEAN}u;\n{}{}",
+        "\n// generated by structures.rs wgsl\nconst SX_EAST_PAVING: bool = {east_paving};\nconst SX_PAVING_JOINTS: array<vec3<f32>, 3> = array({joints});\nconst SX_MOUTH_LIGHTING: bool = {mouth_light};\nconst SX_BORE_DAYLIGHT: bool = {portal_sky};\nconst SX_PHYSICAL_PORTAL_SKY: bool = {physical_portal_sky};\nconst SX_QUANT: f32 = {QUANT_M:.6};\nconst SX_V_BIAS: f32 = {V_BIAS_M:.3};\nconst SX_COLUMN_V: f32 = {COLUMN_V_M:.3};\nconst SX_FINISH_BANDED: u32 = {FINISH_BANDED}u;\nconst SX_FINISH_CLEAN: u32 = {FINISH_CLEAN}u;\n{}{}",
         format_args!(
             "{}const SX_FINISH_TILE: u32 = {FINISH_TILE}u;\nconst SX_TILE_M: f32 = {TILE_M:.9};\nconst SX_GROUT_M: f32 = {GROUT_M:.6};\nconst SX_TILE_EDGE_M: f32 = {TILE_EDGE_M:.6};\nconst SX_GROUT_RGB: vec3<f32> = vec3<f32>({g0:.6}, {g1:.6}, {g2:.6});\nconst SX_BORE_BIT: u32 = {BORE_BIT}u;\nconst SX_LUMINAIRE_BIT: u32 = {LUMINAIRE_BIT}u;\nconst SX_PORTAL_VALID: u32 = {PORTAL_VALID}u;\nconst SX_PORTAL_MARGIN_M: f32 = {PORTAL_MARGIN_M:.3};\nconst SX_PORTAL_QUANT: f32 = {PORTAL_QUANT:.3};\nconst SX_PORTAL_R2: f32 = {:.4};\nconst SX_PORTAL_SKY: f32 = {PORTAL_MOUTH_SKY:.4};\nconst SX_PORTAL_DAY_M: f32 = {PORTAL_DAY_M:.3};\nconst SX_BORE_BOUNCE: f32 = {BORE_BOUNCE:.4};\nconst SX_LUMINAIRE_OVER: f32 = {LUMINAIRE_OVER_INTERIOR:.3};\nconst SX_BORE_REACH_M: f32 = {BORE_REACH_M:.3};\nconst SX_LAMP_FACE_M: f32 = {LUMINAIRE_FACE_M:.3};\nconst SX_LAMP_HALF_M: f32 = {LUMINAIRE_HALF_M:.3};\nconst SX_LAMP_RGB: vec3<f32> = vec3<f32>({l0:.4}, {l1:.4}, {l2:.4});\n",
             a9_wgsl(),
@@ -2110,6 +2148,21 @@ mod tests {
     /// tint index under it, its material the tint's) and its object kind
     /// (`ERA_SHIFT`, read by structures.wgsl `sx_era_k`); an old structure's
     /// part is as before, part, material and kind; a mesh with no era is old.
+    #[test]
+    fn stockton_side_lighting_preserves_tile_finish_without_the_crown_glint() {
+        let regular = eo_structures::TUNNEL_TILE_TINT;
+        let wall = eo_structures::TUNNEL_WALL_TILE_TINT;
+        // Both tints ordinarily land in the same chromaticity cluster.
+        let tints = Tints::from_counts(&BTreeMap::from([(regular, 1), (wall, 100)]));
+        assert_ne!(tints.index(regular), tints.index(wall));
+        let material = |c| concrete_material(tints.rgb[tints.index(c) as usize]);
+        let (a, b) = (material(regular), material(wall));
+        assert_eq!(a.base, b.base);
+        assert_eq!(a.params[..3], b.params[..3]);
+        assert_eq!(a.params[2] as u32, FINISH_TILE);
+        assert_eq!((a.params[3], b.params[3]), (0., 1.));
+    }
+
     #[test]
     fn a_concrete_parts_era_rides_its_key_and_its_object_kind() {
         let tints = Tints { rgb: vec![[176, 170, 159], [200, 197, 190]] };

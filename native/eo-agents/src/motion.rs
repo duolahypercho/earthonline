@@ -140,13 +140,54 @@ pub enum GaitKind {
     Run,
     Sprint,
     Crouch,
+    /// (`--no-corridor-life`) Steep SF uphill walk (~20% grade, forward trunk lean, grounded slope IK).
+    UphillWalk,
+    /// (`--no-corridor-life`) Steep SF downhill walk (~-19% grade, braced trunk, grounded slope IK).
+    DownhillWalk,
+    /// (`--no-corridor-life`) Stairway climb (~38% pitch, high knee lift, level-tread feet).
+    StairClimb,
+    /// (`--no-corridor-life`) Stairway descent (~-38% pitch, downward gaze, level-tread feet).
+    StairDescend,
+    /// (`--no-corridor-life`) Everyday walk with right arm stabilized beside hip for carrying a bag/briefcase.
+    CarryBag,
+    /// (`--no-corridor-life`) Everyday walk with right forearm cradled level in front of chest for a coffee cup.
+    CarryCoffee,
 }
 
 impl GaitKind {
     pub fn is_run(self) -> bool {
         matches!(self, Self::Jog | Self::Run | Self::Sprint)
     }
+
+    /// True if this cycle bakes sloped or stair foot-elevation IK (`y(z) = z * slope_grade()`).
+    pub fn is_sloped(self) -> bool {
+        matches!(self, Self::UphillWalk | Self::DownhillWalk | Self::StairClimb | Self::StairDescend)
+    }
+
+    /// True if this cycle is a stair climb or descent (treads stay level, higher swing knee clearance).
+    pub fn is_stair(self) -> bool {
+        matches!(self, Self::StairClimb | Self::StairDescend)
+    }
+
+    /// True if this cycle locks the right arm for carrying a bag or coffee cup.
+    pub fn is_carry(self) -> bool {
+        matches!(self, Self::CarryBag | Self::CarryCoffee)
+    }
+
+    /// Target vertical rise per metre of horizontal `+Z` travel baked into the feet.
+    pub fn slope_grade(self) -> f32 {
+        match self {
+            Self::UphillWalk => 0.20,
+            Self::DownhillWalk => -0.19,
+            Self::StairClimb => 0.38,
+            Self::StairDescend => -0.38,
+            _ => 0.0,
+        }
+    }
 }
+
+/// Bump when the corridor street-life slope/stair/carry bake changes (part of cache key only when enabled).
+pub const CORRIDOR_GAIT_VERSION: u32 = 1;
 
 /// (`CookOptions::realistic_gait`) Additional 100STYLE gait clips (runs and
 /// crouched walk) appended after `STYLES` (and `RICH_STYLES`) so existing walk
@@ -1281,6 +1322,10 @@ pub fn extract_cycle_opts(
         GaitKind::Run => (1.32, 0.28),
         GaitKind::Sprint => (1.38, 0.40),
         GaitKind::Crouch => (1.06, 0.0),
+        GaitKind::UphillWalk => (0.80, 0.0),
+        GaitKind::DownhillWalk => (0.84, 0.0),
+        GaitKind::StairClimb | GaitKind::StairDescend => (0.56, 0.0),
+        GaitKind::CarryBag | GaitKind::CarryCoffee => (1.0, 0.0),
     };
     Ok(StyleCycle {
         name: name.to_string(),
@@ -1358,9 +1403,56 @@ pub fn synthesize_gait_cycle(base: &StyleCycle, name: &str, kind: GaitKind) -> S
             c.stride_scale = 1.05;
             c.run_warp = 0.0;
         }
+        GaitKind::UphillWalk => {
+            c.seconds = (base.seconds * 1.08).max(1.0);
+            c.stride_scale = 0.80;
+            c.run_warp = 0.0;
+        }
+        GaitKind::DownhillWalk => {
+            c.seconds = (base.seconds * 0.98).max(0.9);
+            c.stride_scale = 0.84;
+            c.run_warp = 0.0;
+        }
+        GaitKind::StairClimb => {
+            c.seconds = (base.seconds * 1.12).max(1.05);
+            c.stride_scale = 0.56;
+            c.run_warp = 0.0;
+        }
+        GaitKind::StairDescend => {
+            c.seconds = (base.seconds * 1.02).max(0.95);
+            c.stride_scale = 0.56;
+            c.run_warp = 0.0;
+        }
+        GaitKind::CarryBag => {
+            c.seconds = base.seconds;
+            c.stride_scale = 1.0;
+            c.run_warp = 0.0;
+        }
+        GaitKind::CarryCoffee => {
+            c.seconds = (base.seconds * 1.02).max(0.95);
+            c.stride_scale = 1.0;
+            c.run_warp = 0.0;
+        }
         GaitKind::Walk => {}
     }
     c
+}
+
+/// (`CookOptions::corridor_life`) Derive the 6 SF corridor locomotion cycles from
+/// the verified 100STYLE `Neutral` forward walk, appended after all existing
+/// slot-0 styles so existing style indices never shift.
+pub fn derive_corridor_cycles(neutral: &StyleCycle) -> Vec<StyleCycle> {
+    [
+        ("UphillWalk", GaitKind::UphillWalk),
+        ("DownhillWalk", GaitKind::DownhillWalk),
+        ("StairClimb", GaitKind::StairClimb),
+        ("StairDescend", GaitKind::StairDescend),
+        ("CarryBagRight", GaitKind::CarryBag),
+        ("CarryCoffeeRight", GaitKind::CarryCoffee),
+    ]
+    .into_iter()
+    .map(|(name, kind)| synthesize_gait_cycle(neutral, name, kind))
+    .collect()
 }
 
 /// The performer carries the head pitched down in every take (about 20
@@ -1491,6 +1583,14 @@ pub struct MotionMeta {
     pub crouch_style: Option<usize>,
     /// All slot-0 jogging cycles available for street joggers (`NeutralJog`, `ProudJog`, ...).
     pub jog_styles: Vec<usize>,
+    /// (`--no-corridor-life`) SF corridor slope/stair/carry locomotion cycles and human atlas calibration.
+    pub corridor_life: bool,
+    pub uphill_style: Option<usize>,
+    pub downhill_style: Option<usize>,
+    pub stair_climb_style: Option<usize>,
+    pub stair_descend_style: Option<usize>,
+    pub carry_bag_style: Option<usize>,
+    pub carry_coffee_style: Option<usize>,
     /// (`--npc-hero-gait`) 4 distinct HOLD Vicon walk + 4 distinct HOLD Vicon run cycles baked in slot 0.
     pub npc_hero_gait: bool,
     /// Slot-0 indices of the 4 HOLD NPC walking archetypes (`HoldWalkStroll`, `Everyday`, `Confident`, `Brisk`).
@@ -1620,7 +1720,7 @@ impl MotionMeta {
             return Some(self.pick_npc_walk_weighted(pool, pace, scale, key, "motion-walk-style-prop"));
         }
         let cands: Vec<usize> = (0..self.styles.len())
-            .filter(|&i| !self.styles[i].phone && !self.is_hands_occupied_style(i))
+            .filter(|&i| !self.styles[i].phone && self.styles[i].kind == GaitKind::Walk && !self.is_hands_occupied_style(i))
             .collect();
         if cands.is_empty() {
             return None;
@@ -1768,10 +1868,7 @@ impl MotionMeta {
         }
         let ratio = |i: usize| pace / (self.walk_of(pool, i)[1] as f64 * scale as f64).max(0.1);
         let cands: Vec<usize> = (0..n)
-            .filter(|&i| {
-                self.styles[i].phone == want_phone
-                    && (!multi_gait || self.styles[i].kind == GaitKind::Walk)
-            })
+            .filter(|&i| self.styles[i].phone == want_phone && self.styles[i].kind == GaitKind::Walk)
             .collect();
         let need = 3.min(cands.len()).max(1);
         let mut fits: Vec<usize> = vec![];

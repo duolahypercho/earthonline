@@ -70,6 +70,62 @@ pub const F_HOUSE_SPECIAL: u32 = 1 << 24;
 /// Reuses bit 24 (`CC_F_HOUSE_MASK` is inspected solely by `cull.wgsl::city_class`).
 pub const F_STATION_SPECIAL: u32 = F_HOUSE_SPECIAL;
 
+/// Extract the trailing semantic `:tag` suffix from a glTF material name
+/// (stripping any `@rrggbb` tint suffix, e.g. `window:glass@d8ecf4` -> `"glass"`).
+pub fn semantic_material_tag(name: &str) -> Option<&str> {
+    let base = name.split('@').next().unwrap_or(name);
+    let (_, tag) = base.rsplit_once(':')?;
+    let tag = tag.trim();
+    (!tag.is_empty()).then_some(tag)
+}
+
+/// True when a glTF material should bind the global glass shader (`F_GLASS`):
+/// either via an explicit glass semantic tag (`:glass`, `:clear-glass`,
+/// `:frosted-glass`, `:emissive-glass`, `:lamp-glass`, `:glass-block`), or
+/// `AlphaMode::Blend` with a glazing name (`glass`, `polycarb`, `acrylic`,
+/// `globe`, `dome`, `lens`).
+pub fn is_glass_material_name(name: &str, alpha_mode: AlphaMode) -> bool {
+    if let Some(tag) = semantic_material_tag(name)
+        && matches!(
+            tag.to_ascii_lowercase().as_str(),
+            "glass" | "clear-glass" | "frosted-glass" | "emissive-glass" | "lamp-glass" | "glass-block"
+        )
+    {
+        return true;
+    }
+    let name_lc = name.to_ascii_lowercase();
+    alpha_mode == AlphaMode::Blend
+        && (name_lc.contains("glass")
+            || name_lc.contains("polycarb")
+            || name_lc.contains("acrylic")
+            || name_lc.contains("globe")
+            || name_lc.contains("dome")
+            || name_lc.contains("lens"))
+}
+
+/// True when a glTF material carries an explicit bare-metallic semantic tag
+/// (`:metallic`, `:metal`, `:bare-metal`, `:chrome`, `:stainless`, `:brass`,
+/// `:copper`, `:bronze`, `:zinc`, `:aluminum`, `:aluminium`).
+/// Excludes `:painted-metal`, whose paint coat is dielectric.
+pub fn is_bare_metallic_tag(name: &str) -> bool {
+    semantic_material_tag(name).is_some_and(|tag| {
+        matches!(
+            tag.to_ascii_lowercase().as_str(),
+            "metallic"
+                | "metal"
+                | "bare-metal"
+                | "chrome"
+                | "stainless"
+                | "brass"
+                | "copper"
+                | "bronze"
+                | "zinc"
+                | "aluminum"
+                | "aluminium"
+        )
+    })
+}
+
 /// One material (64 bytes, std430).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable, PartialEq)]
@@ -243,13 +299,34 @@ impl MaterialTable {
         if let Some(&i) = self.by_key.get(&key) {
             return i;
         }
-        // Non-kit glass is made transparent by dressScene; BLEND is the glTF's own.
-        let blend = m.alpha_mode == AlphaMode::Blend || m.name.starts_with("glass");
+        // Non-kit glass is made transparent by dressScene (`glass*` prefix) or tagged via `:glass`;
+        // BLEND is the glTF's own alpha mode. Bind `F_GLASS` so `look_light.wgsl` applies Fresnel
+        // clearcoat and glass reflections instead of flat alpha blending.
+        let glass_tag = is_glass_material_name(&m.name, AlphaMode::Opaque);
+        let blend = m.alpha_mode == AlphaMode::Blend
+            || m.name.starts_with("glass")
+            || (glass_tag && m.base_color[3] < 0.99);
+        let is_glass = glass_tag
+            || m.name.starts_with("glass")
+            || is_glass_material_name(&m.name, m.alpha_mode);
+        let metallic = if is_bare_metallic_tag(&m.name) && m.metallic < 0.5 {
+            0.85
+        } else {
+            m.metallic
+        };
         // MASK with a constant alpha: drawn or not, decided once.
         if m.alpha_mode == AlphaMode::Mask && m.base_color[3] < m.alpha_cutoff {
             // Fully cut out: keep it in the table but transparent at zero opacity.
         }
         let s = m.emissive_strength;
+        let mut flags = if blend || (m.alpha_mode == AlphaMode::Mask && m.base_color[3] < m.alpha_cutoff) {
+            F_BLEND
+        } else {
+            0
+        };
+        if is_glass {
+            flags |= F_GLASS;
+        }
         let g = GpuMaterial {
             base: [
                 m.base_color[0],
@@ -258,11 +335,11 @@ impl MaterialTable {
                 if m.alpha_mode == AlphaMode::Mask { if m.base_color[3] < m.alpha_cutoff { 0.0 } else { 1.0 } } else if blend { m.base_color[3] } else { 1.0 },
             ],
             emissive: [m.emissive[0] * s, m.emissive[1] * s, m.emissive[2] * s, 0.0],
-            params: [m.roughness, m.metallic, 0.0, 0.0],
+            params: [m.roughness, metallic, 0.0, 0.0],
             layer: -1,
-            flags: if blend || (m.alpha_mode == AlphaMode::Mask && m.base_color[3] < m.alpha_cutoff) { F_BLEND } else { 0 },
+            flags,
             rough_flatten: 0.0,
-            thin_absorption: 0.0,
+            thin_absorption: if is_glass && blend { 0.06 } else { 0.0 },
         };
         self.factor_materials += 1;
         self.push(key, g)
@@ -415,6 +492,9 @@ pub struct AuthoredBuilding {
 
 pub struct AuthoredSet {
     pub buildings: Vec<AuthoredBuilding>,
+    /// Source rings for the assembled exterior models with a closed round
+    /// ground storey. No inferred curves on ordinary polygonal buildings.
+    pub closed_pavilions: Vec<Vec<[f64; 2]>>,
     /// Manifest entries not drawn from their model, with the reason.
     pub skipped: Vec<(String, String)>,
     pub materials: MaterialTable,
@@ -436,6 +516,7 @@ impl AuthoredSet {
     pub fn empty() -> Self {
         Self {
             buildings: vec![],
+            closed_pavilions: vec![],
             skipped: vec![],
             materials: MaterialTable::new(),
             groups: vec![],
@@ -515,6 +596,9 @@ impl AuthoredSet {
             set.index_capacity += c.indices;
             set.object_capacity += c.parts;
             set.triangles_reserved += c.indices as u64 / 3;
+            if b.report.as_ref().and_then(|r| r.ground.as_deref()) == Some("pavilion") {
+                set.closed_pavilions.push(rec.ring.iter().map(|p| p.map(f64::from)).collect());
+            }
             set.buildings.push(AuthoredBuilding {
                 id: b.id.clone(),
                 record_key: rec.id.clone(),
@@ -569,6 +653,46 @@ pub struct ModelUpload {
     pub triangles: u64,
 }
 
+// model_upload produces snorm8 XYZ, W initially zero. Preserve all three
+// normal channels and the material. The marker travels with the vertices,
+// so flat trim in the very same draw keeps its original UV projection.
+const CURVED_FINISH: u32 = 123 << 24;
+
+fn continuous_finish(name: &str) -> bool {
+    // Classify the scan, so new tints and kit aliases inherit the same
+    // projection. A directional pattern (mortar, seams, siding) must keep
+    // its authored alignment even on a curved wall.
+    let base = name.split(['@', '*', '~']).next().unwrap_or_default();
+    crate::cc0::kit_class(base).is_some_and(|scan| {
+        matches!(scan.a, "white_stucco" | "blue_metal_plate" | "concrete_wall_008")
+    })
+}
+
+fn smooth_upright(vertices: &[Vertex], indices: &[u32]) -> bool {
+    indices.chunks_exact(3).any(|tri| {
+        let [a, b, c] = [tri[0], tri[1], tri[2]].map(|i| vertices[i as usize].normal & 0x00ff_ffff);
+        if a == b && b == c || a == 0 || b == 0 || c == 0 {
+            return false;
+        }
+        let [x, y, z] = [a, b, c].map(eo_assets::glb::unpack_normal);
+        // Only a horizontal turn. Reject roof bevels and accidental
+        // interpolation between opposing normals.
+        x.y.abs().max(y.y.abs()).max(z.y.abs()) < 0.1
+            && x.dot(y).min(y.dot(z)).min(z.dot(x)) > 0.5
+            && ((a ^ b) | (a ^ c)) & 0xff00ff != 0
+    })
+}
+
+fn mark_smooth_walls(vertices: &mut [Vertex], indices: &[u32]) {
+    for tri in indices.chunks_exact(3) {
+        if smooth_upright(vertices, tri) {
+            for &i in tri {
+                vertices[i as usize].normal |= CURVED_FINISH;
+            }
+        }
+    }
+}
+
 /// Transform a cooked model into its slot: world-space vertices (white
 /// vertex colour), indices local to the model, one object per part with
 /// absolute draw ranges, world AABB, material and LOD group.
@@ -598,7 +722,7 @@ pub fn model_upload(
     let m: Mat4 = b.placement.world_from_model.as_mat4();
     let nm = Mat3::from_mat4(m).inverse().transpose();
     let white = u32::MAX;
-    let vertices: Vec<Vertex> = model
+    let mut vertices: Vec<Vertex> = model
         .positions
         .iter()
         .zip(&model.normals)
@@ -639,6 +763,12 @@ pub fn model_upload(
         }
         o.lod_group = b.group;
         o.lod_role = LOD_NEAR;
+        if eo_kit::clutter::continuous_surfaces()
+            && model.materials.get(part.material as usize).is_some_and(|m| continuous_finish(&m.name))
+        {
+            let start = part.first_index as usize;
+            mark_smooth_walls(&mut vertices, &model.indices[start..start + part.index_count as usize]);
+        }
         objects.push(o);
     }
     debug_assert!(objects.iter().all(|o| o.lod_group != NO_GROUP));
@@ -1065,10 +1195,20 @@ impl Uv0HeroLibrary {
         let key = key.into();
         let mut mat_ids = Vec::with_capacity(mesh.materials.len());
         let mut double_sided = Vec::with_capacity(mesh.materials.len());
+        let mut uses_uv0 = false;
         for (idx, mat) in mesh.materials.iter().enumerate() {
             let id = self.register_material(&key, idx, mat, materials);
+            if materials.gpu.get(id as usize).is_some_and(|g| g.flags & F_UV0_MAPS != 0) {
+                uses_uv0 = true;
+            }
             mat_ids.push(id);
             double_sided.push(mat.alpha_mode == AlphaMode::Mask || (thin_sheet && mat.double_sided));
+        }
+        if uses_uv0 && mesh.missing_uv_primitives > 0 {
+            eprintln!(
+                "uv0 hero ({}): asset '{key}' has {} primitive(s) missing TEXCOORD_0; UV-mapped PBR textures will sample [0, 0]",
+                self.prefix, mesh.missing_uv_primitives
+            );
         }
         let asset = Uv0HeroAsset {
             mesh,
@@ -1089,14 +1229,12 @@ impl Uv0HeroLibrary {
         let has_any_map = mat.albedo.is_some() || mat.normal.is_some() || mat.orm.is_some();
         let s = mat.emissive_strength;
         let emissive = [mat.emissive[0] * s, mat.emissive[1] * s, mat.emissive[2] * s, 0.0];
-        let name_lc = mat.name.to_ascii_lowercase();
-        let glass_like = mat.alpha_mode == AlphaMode::Blend
-            && (name_lc.contains("glass")
-                || name_lc.contains("polycarb")
-                || name_lc.contains("acrylic")
-                || name_lc.contains("globe")
-                || name_lc.contains("dome")
-                || name_lc.contains("lens"));
+        let glass_like = is_glass_material_name(&mat.name, mat.alpha_mode);
+        let metallic = if mat.orm.is_none() && is_bare_metallic_tag(&mat.name) && mat.metallic < 0.5 {
+            0.85
+        } else {
+            mat.metallic.clamp(0.0, 1.0)
+        };
 
         if !has_any_map {
             let blend = mat.alpha_mode == AlphaMode::Blend;
@@ -1112,11 +1250,11 @@ impl Uv0HeroLibrary {
                     if blend { mat.base_color[3].clamp(0.0, 1.0) } else { 1.0 },
                 ],
                 emissive,
-                params: [mat.roughness.clamp(0.04, 1.0), mat.metallic.clamp(0.0, 1.0), 0.0, 0.0],
+                params: [mat.roughness.clamp(0.04, 1.0), metallic, 0.0, 0.0],
                 layer: -1,
                 flags,
                 rough_flatten: 0.0,
-                thin_absorption: if glass_like { 0.06 } else { 0.0 },
+                thin_absorption: if glass_like && blend { 0.06 } else { 0.0 },
             };
             let key = format!("{}flat/{tag}/{idx}/{}", self.prefix, mat.name);
             return table.named(&key, gpu);
@@ -1142,7 +1280,7 @@ impl Uv0HeroLibrary {
             Some(img) => img.resize_rgba(res).rgba,
             None => {
                 let r = (mat.roughness.clamp(0.04, 1.0) * 255.0).round() as u8;
-                let m = (mat.metallic.clamp(0.0, 1.0) * 255.0).round() as u8;
+                let m = (metallic * 255.0).round() as u8;
                 flat_rgba_u8([255, r, m, 255], eo_assets::kit::HIGH_RES)
             }
         };
@@ -1169,7 +1307,7 @@ impl Uv0HeroLibrary {
         };
 
         let (flags, base_a) = match mat.alpha_mode {
-            AlphaMode::Opaque => (F_UV0_MAPS, 1.0),
+            AlphaMode::Opaque => (F_UV0_MAPS | if glass_like { F_GLASS } else { 0 }, 1.0),
             AlphaMode::Mask => (F_UV0_MAPS | F_ALPHA_MASK, mat.alpha_cutoff.clamp(0.05, 0.95)),
             AlphaMode::Blend => (
                 F_UV0_MAPS | F_BLEND | if glass_like { F_GLASS } else { 0 },
@@ -1181,14 +1319,14 @@ impl Uv0HeroLibrary {
             emissive,
             params: [
                 mat.roughness.clamp(0.04, 1.0),
-                mat.metallic.clamp(0.0, 1.0),
+                metallic,
                 if has_normal { 1.0 } else { 0.0 },
                 1.0,
             ],
             layer: rel_layer as i32,
             flags,
             rough_flatten: 0.0,
-            thin_absorption: if glass_like { 0.06 } else { 0.0 },
+            thin_absorption: if glass_like && mat.alpha_mode == AlphaMode::Blend { 0.06 } else { 0.0 },
         };
         let key = format!("{}{tag}/{idx}/{}", self.prefix, mat.name);
         let id = table.named(&key, gpu);
@@ -1391,6 +1529,39 @@ mod kit_repeat_tests {
     use super::*;
 
     #[test]
+    fn continuous_pavilion_preserves_flat_faces_and_panel_joints() {
+        // sf-building-112072207. The source endpoints are rounded to the
+        // same snorm8 values as the model upload, before interpolation.
+        let vertex = |x, y, z, nx: i8, nz: i8| Vertex {
+            pos: [x, y, z],
+            normal: (nx as u8 as u32) | ((nz as u8 as u32) << 16),
+            color: u32::MAX,
+        };
+        let a = vertex(-4952.9785, 54.0, -3284.4558, -20, 125);
+        let b = vertex(-4951.52, 54.0, -3284.344, 0, 127);
+        let c = vertex(-4951.52, 56.0, -3284.344, 0, 127);
+        assert!(continuous_finish("painted-stucco@ecd3a2"));
+        assert!(continuous_finish("anodized-aluminium*0.7~0.6"));
+        assert!(continuous_finish("painted-concrete"));
+        assert!(continuous_finish("cast-stone-trim"));
+        for jointed in ["brick-running-bond", "standing-seam-metal", "glazed-tile", "window-glass"] {
+            assert!(!continuous_finish(jointed), "{jointed}");
+        }
+        assert!(!continuous_finish("granite-panel"));
+        assert!(!continuous_finish("brick"));
+        assert!(smooth_upright(&[a, b, c], &[0, 1, 2]));
+        let flat = Vertex { normal: b.normal, ..a };
+        assert!(!smooth_upright(&[flat, b, c, a], &[0, 1, 2, 3, 3, 3]));
+        let mut run = [a, b, c, flat, b, c];
+        mark_smooth_walls(&mut run, &[0, 1, 2, 3, 4, 5]);
+        assert_eq!(run[0].normal, a.normal | CURVED_FINISH);
+        assert_eq!(run[2].normal, c.normal | CURVED_FINISH);
+        assert_eq!(&run[3..], &[flat, b, c]);
+        let top = Vertex { normal: eo_assets::glb::pack_normal(Vec3::Y), ..c };
+        assert!(!smooth_upright(&[a, b, top], &[0, 1, 2]));
+    }
+
+    #[test]
     fn a_finish_key_reads_its_repeat_and_contrast() {
         assert_eq!(kit_repeat("limestone-ashlar"), ("limestone-ashlar", 1.0, 1.0));
         assert_eq!(kit_repeat("limestone-ashlar*3.300"), ("limestone-ashlar", 3.3, 1.0));
@@ -1430,6 +1601,7 @@ mod kit_repeat_tests {
             }],
             min: [0.0, 0.0, 0.0],
             max: [1.0, 1.0, 0.0],
+            missing_uv_primitives: 0,
         };
 
         let mut table = MaterialTable::new();
@@ -1470,5 +1642,52 @@ mod kit_repeat_tests {
         assert_eq!(scene.objects[0].kind, ObjectKind::Model as u32);
         assert_eq!(scene.objects[1].kind, (ObjectKind::LandmarkNoShadow as u32) | BLEND_BIT);
         assert_eq!(scene.vertices[0].color, pack_uv0_f16([0.25, 0.75]));
+    }
+
+    #[test]
+    fn semantic_glass_and_metallic_tags_bind_expected_flags_and_metalness() {
+        assert_eq!(semantic_material_tag("window:glass@d8ecf4"), Some("glass"));
+        assert_eq!(semantic_material_tag("railing:metallic"), Some("metallic"));
+        assert_eq!(semantic_material_tag("plain_wall"), None);
+        assert!(is_glass_material_name("canopy:glass", AlphaMode::Opaque));
+        assert!(!is_glass_material_name("clear_pane", AlphaMode::Blend));
+        assert!(is_glass_material_name("clear_glass", AlphaMode::Blend));
+        assert!(!is_glass_material_name("glass_frame", AlphaMode::Opaque));
+        assert!(is_bare_metallic_tag("trim:metallic"));
+        assert!(is_bare_metallic_tag("cap:chrome"));
+        assert!(!is_bare_metallic_tag("pole:painted-metal"));
+
+        let kit = KitLibrary::load().expect("kit specs");
+        let mut table = MaterialTable::new();
+
+        let mat_with = |name: &str, alpha_mode: AlphaMode, base_a: f32, metallic: f32, roughness: f32| CookedMaterial {
+            name: name.into(),
+            base_color: [0.4, 0.5, 0.55, base_a],
+            metallic,
+            roughness,
+            emissive: [0.0; 3],
+            emissive_strength: 1.0,
+            alpha_mode,
+            alpha_cutoff: 0.5,
+            double_sided: false,
+        };
+
+        let g_blend = table.resolve(&kit, &mat_with("canopy:glass", AlphaMode::Blend, 0.25, 0.0, 0.06)) as usize;
+        assert_eq!(table.gpu[g_blend].flags & (F_GLASS | F_BLEND), F_GLASS | F_BLEND);
+        assert!((table.gpu[g_blend].thin_absorption - 0.06).abs() < 1e-6);
+
+        let g_opaque = table.resolve(&kit, &mat_with("spandrel:glass", AlphaMode::Opaque, 1.0, 0.0, 0.08)) as usize;
+        assert_eq!(table.gpu[g_opaque].flags & F_GLASS, F_GLASS);
+        assert_eq!(table.gpu[g_opaque].flags & F_BLEND, 0);
+
+        let g_prefix = table.resolve(&kit, &mat_with("glass_custom", AlphaMode::Opaque, 0.35, 0.0, 0.05)) as usize;
+        assert_eq!(table.gpu[g_prefix].flags & (F_GLASS | F_BLEND), F_GLASS | F_BLEND);
+
+        let m_bare = table.resolve(&kit, &mat_with("trim:metallic", AlphaMode::Opaque, 1.0, 0.0, 0.28)) as usize;
+        assert!(table.gpu[m_bare].params[1] >= 0.85, "explicit :metallic tag must bind bare-metal reflectance");
+        assert!((table.gpu[m_bare].params[0] - 0.28).abs() < 1e-6);
+
+        let m_paint = table.resolve(&kit, &mat_with("pole:painted-metal", AlphaMode::Opaque, 1.0, 0.0, 0.45)) as usize;
+        assert!(table.gpu[m_paint].params[1] < 0.01, ":painted-metal keeps dielectric metallicFactor");
     }
 }

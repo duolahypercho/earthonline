@@ -12,8 +12,117 @@ fn play(flags: &[&str]) -> (Args, PlayGlobals) {
     (a, g)
 }
 
+#[test]
+fn shade_exposure_matches_play_and_capture_and_is_reversible() {
+    let opt = eo_render::cine_post::CAM_BIT_SHADE_EXPOSURE;
+    let (on, off) = ("--shade-exposure", "--no-shade-exposure");
+    let bits = |a: Args| a.look.sky.cam_bits;
+    let base = bits(play(&[]).0);
+    assert_eq!(base & opt, 0);
+    assert_eq!(bits(play(&[on]).0), base | opt);
+    assert_eq!(bits(main_parse(&["--play-look", on])), base | opt);
+    assert_eq!(bits(main_parse(&["--play-look", on, off])), base);
+    assert_eq!(bits(play(&[on, off]).0), base);
+    assert_eq!(bits(play(&[off, on]).0), base | opt);
+    assert_eq!(bits(main_parse(&["--cine-camera"])) & opt, 0);
+    assert_eq!(bits(main_parse(&[on, "--cine-camera"])) & opt, opt);
+    assert_eq!(bits(play(&[on, "--no-cine-camera"]).0), 0);
+}
+
 fn main_parse(flags: &[&str]) -> Args {
     crate::parse_args_from(&raw(flags)).unwrap()
+}
+
+#[test]
+fn anamorphic_matches_between_play_and_captures_and_leaves_camera_flags_alone() {
+    let default = play(&[]).0.look;
+    let active = |a: &Args| eo_render::look::ShaderFeatures::of(&a.look, false, false, false).anamorphic;
+    for (flags, enabled) in [
+        (&[][..], false),
+        (&["--anamorphic"], true),
+        (&["--anamorphic", "--no-anamorphic"], false),
+        (&["--no-anamorphic", "--anamorphic"], true),
+    ] {
+        let (p, g) = play(flags);
+        let m = main_parse(&[&["--play-look"], flags].concat());
+        assert_same_frame(&p, &g, &m, &format!("{flags:?}"));
+        assert_eq!(p.look.anamorphic, enabled);
+        assert_eq!(active(&p), enabled);
+        assert!(p.look.sky.cine_camera);
+        assert_eq!(p.look.sky.cam_bits, default.sky.cam_bits);
+    }
+    for flags in [["--no-cine-camera", "--anamorphic"], ["--anamorphic", "--no-cine-camera"]] {
+        let (p, g) = play(&flags);
+        let m = main_parse(&[&["--play-look"][..], &flags].concat());
+        assert_same_frame(&p, &g, &m, &format!("{flags:?}"));
+        assert!(!p.look.sky.cine_camera && !active(&p));
+    }
+}
+
+#[test]
+fn cinematic_reflections_match_between_play_and_captures_independently_of_the_lens() {
+    for (flags, reflections, lens) in [
+        (&[][..], false, false),
+        (&["--cinematic-reflections"], true, false),
+        (&["--no-cinematic-reflections", "--cinematic-reflections", "--anamorphic"], true, true),
+        (&["--cinematic-reflections", "--anamorphic", "--no-cinematic-reflections"], false, true),
+        (&["--anamorphic", "--cinematic-reflections", "--no-anamorphic"], true, false),
+    ] {
+        let (p, g) = play(flags);
+        let m = main_parse(&[&["--play-look"], flags].concat());
+        assert_same_frame(&p, &g, &m, &format!("{flags:?}"));
+        assert_eq!((p.look.cinematic_reflections, p.look.anamorphic), (reflections, lens));
+    }
+}
+
+#[test]
+fn water_life_matches_between_play_and_captures() {
+    for flags in [&[][..], &["--water-life"], &["--water-life", "--no-water-life"], &["--no-water-life", "--water-life"]] {
+        let expected = flags.last() == Some(&"--water-life");
+        assert_eq!(play(flags).0.water_life, expected);
+        assert_eq!(main_parse(&[&["--play-look"], flags].concat()).water_life, expected);
+        crate::net::parse_connect_for_test(&raw(&[&["--connect", "local"], flags].concat())).unwrap();
+    }
+}
+
+#[test]
+fn water_profiles_match_between_play_and_captures() {
+    for flags in [&[][..], &["--water-profiles"], &["--water-profiles", "--no-water-profiles"]] {
+        let expected = flags.last() == Some(&"--water-profiles");
+        assert_eq!(play(flags).0.look.water_profiles, expected);
+        assert_eq!(main_parse(&[&["--play-look"], flags].concat()).look.water_profiles, expected);
+        crate::net::parse_connect_for_test(&raw(&[&["--connect", "local"], flags].concat())).unwrap();
+    }
+}
+
+#[test]
+fn clear_water_matches_between_play_and_captures() {
+    for flags in [&[][..], &["--clear-water"], &["--clear-water", "--no-clear-water"]] {
+        let expected = flags.last() == Some(&"--clear-water");
+        assert_eq!(play(flags).0.look.clear_water, expected);
+        assert_eq!(main_parse(&[&["--play-look"], flags].concat()).look.clear_water, expected);
+        crate::net::parse_connect_for_test(&raw(&[&["--connect", "local"], flags].concat())).unwrap();
+    }
+}
+
+#[test]
+fn water_waves_match_between_play_and_captures() {
+    for flags in [&[][..], &["--water-waves"], &["--water-waves", "--no-water-waves"]] {
+        let expected = flags.last() == Some(&"--water-waves");
+        assert_eq!(play(flags).0.look.water_waves, expected);
+        assert_eq!(main_parse(&[&["--play-look"], flags].concat()).look.water_waves, expected);
+        crate::net::parse_connect_for_test(&raw(&[&["--connect", "local"], flags].concat())).unwrap();
+    }
+}
+
+#[test]
+fn wave_optics_match_between_play_and_captures() {
+    for flags in [&[][..], &["--wave-optics"], &["--wave-optics", "--no-wave-optics"]] {
+        let expected = flags.last() == Some(&"--wave-optics");
+        assert_eq!(play(flags).0.look.wave_optics, expected);
+        assert_eq!(main_parse(&[&["--play-look"], flags].concat()).look.wave_optics, expected);
+        crate::net::parse_connect_for_test(&raw(&[&["--connect", "local"], flags].concat())).unwrap();
+    }
 }
 
 /// Every part of `Args` that decides the frame (the manifest's `look_digest`),
@@ -386,6 +495,32 @@ fn the_play_look_plants_the_ground_and_keeps_each_kill_switch() {
     }
 }
 
+#[test]
+fn emerald_luxe_selects_the_studio_body_without_replacing_the_default_sedan() {
+    let (args, opts, _) = parse_full(&raw(&["--play", "--vehicle", "emerald-luxe"])).unwrap();
+    assert!(args.studio_cars);
+    assert_eq!(opts.vehicle.spec().config.model.body(), "sedanLuxe");
+    let (old, opts, _) = parse_full(&raw(&["--play", "--vehicle", "sedanLuxe", "--no-studio-cars"])).unwrap();
+    assert!(!old.studio_cars);
+    assert_eq!(opts.vehicle.model.body(), "sedanLuxe");
+    assert_eq!(parse_full(&raw(&["--play"])).unwrap().1.vehicle.model.body(), "sedan");
+}
+
+#[test]
+fn studio_cars_follow_play_and_can_revert_to_the_previous_fleet() {
+    assert!(!main_parse(&["--quality", "medium"]).studio_cars);
+    assert!(main_parse(&["--studio-cars"]).studio_cars);
+    for tier in ["low", "medium", "high", "hyper"] {
+        assert!(play(&["--quality", tier]).0.studio_cars);
+        assert!(main_parse(&["--play-look", "--quality", tier]).studio_cars);
+    }
+    let old = play(&["--no-studio-cars"]).0;
+    assert!(old.fleet_v4 && !old.studio_cars);
+    assert!(!main_parse(&["--play-look", "--no-fleet-v4"]).studio_cars);
+    assert!(!main_parse(&["--play-look", "--no-studio-cars"]).studio_cars);
+    assert!(crate::net::parse_connect_for_test(&raw(&["--connect", "local", "--studio-cars"])).is_ok());
+}
+
 /// `--fleet-v4` (the fleet-v4 car bodies) is a play-look default since the gated merge
 /// of 2026-11-30: on in `--play` and `--play-look` (every tier), off in plain runs and
 /// plain `--quality` tiers until a line asks; `--no-fleet-v4` wins when it comes last,
@@ -659,4 +794,62 @@ fn the_canopy_light_is_opt_in_everywhere() {
 #[test]
 fn the_live_data_kill_switch_parses_with_play() {
     assert!(parse_full(&raw(&["--play", eo_data::tables::NO_LIVE_DATA_SWITCH])).is_ok());
+}
+
+/// `--anamorphic-lens`, `--optics-pbr`, and `--aged-signs` remain opt-in in `--play`,
+/// `--play-look`, and plain `medium` until visual-gate review (AGENTS.md), while every parser
+/// cleanly toggles them on and off with their `--<flag>` / `--no-<flag>` pairs.
+#[test]
+fn anamorphic_optics_pbr_and_aged_signs_stay_opt_in_in_play_look_with_switches() {
+    let anam = eo_render::cine_post::CAM_BIT_ANAMORPHIC;
+    let (p_def, pg_def) = play(&[]);
+    let m_def = main_parse(&["--play-look"]);
+    assert_eq!(p_def.look.sky.cam_bits & anam, 0, "--anamorphic-lens stays opt-in in --play");
+    assert_eq!(m_def.look.sky.cam_bits & anam, 0, "--anamorphic-lens stays opt-in in --play-look");
+    assert_eq!(pg_def.optics_pbr, None, "--optics-pbr stays opt-in in --play");
+    assert_eq!(m_def.play_globals.as_ref().unwrap().optics_pbr, None, "--optics-pbr stays opt-in in --play-look");
+    assert_eq!(pg_def.aged_signs, None, "--aged-signs stays opt-in in --play");
+    assert_eq!(m_def.play_globals.as_ref().unwrap().aged_signs, None, "--aged-signs stays opt-in in --play-look");
+
+    let (p_on, pg_on) = play(&["--anamorphic-lens", "--optics-pbr", "--aged-signs"]);
+    let m_on = main_parse(&["--play-look", "--anamorphic-lens", "--optics-pbr", "--aged-signs"]);
+    assert_ne!(p_on.look.sky.cam_bits & anam, 0, "--play --anamorphic-lens enables CAM_BIT_ANAMORPHIC");
+    assert_ne!(m_on.look.sky.cam_bits & anam, 0, "--play-look --anamorphic-lens enables CAM_BIT_ANAMORPHIC");
+    assert_eq!(pg_on.optics_pbr, Some(true), "--play --optics-pbr sets PlayGlobals.optics_pbr");
+    assert_eq!(pg_on.aged_signs, Some(true), "--play --aged-signs sets PlayGlobals.aged_signs");
+    assert_eq!(m_def.look.sky.cam_bits | anam, m_on.look.sky.cam_bits, "only CAM_BIT_ANAMORPHIC moves");
+
+    let (p_off, pg_off) = play(&["--anamorphic-lens", "--no-anamorphic-lens", "--optics-pbr", "--no-optics-pbr", "--aged-signs", "--no-aged-signs"]);
+    let m_off = main_parse(&["--play-look", "--anamorphic-lens", "--no-anamorphic-lens", "--optics-pbr", "--no-optics-pbr", "--aged-signs", "--no-aged-signs"]);
+    assert_eq!(p_off.look.sky.cam_bits & anam, 0);
+    assert_eq!(m_off.look.sky.cam_bits & anam, 0);
+    assert_eq!(pg_off.optics_pbr, Some(false));
+    assert_eq!(pg_off.aged_signs, Some(false));
+
+    // Plain `medium` keeps all three off (`0.000 ms` overhead).
+    let plain = main_parse(&[]);
+    assert_eq!(plain.look.sky.cam_bits & anam, 0, "plain medium leaves anamorphic off");
+    assert!(plain.play_globals.is_none());
+    assert!(!crate::aged_signs_in(&[]), "plain medium leaves aged signs off");
+    assert_eq!(eo_render::optics_pbr::last_given::<&str>(&[]), None, "plain medium leaves optics-pbr off");
+
+    // Online (`--connect`) and UI (`--ui`) parsers toggle CAM_BIT_ANAMORPHIC cleanly and accept all six forms.
+    let net_on = crate::net::parse_args_for_test(&raw(&["--connect", "local", "--anamorphic-lens", "--optics-pbr", "--aged-signs"])).unwrap();
+    assert_ne!(net_on.look.sky.cam_bits & anam, 0, "--connect --anamorphic-lens sets CAM_BIT_ANAMORPHIC");
+    let net_off = crate::net::parse_args_for_test(&raw(&[
+        "--connect",
+        "local",
+        "--anamorphic-lens",
+        "--no-anamorphic-lens",
+        "--optics-pbr",
+        "--no-optics-pbr",
+        "--aged-signs",
+        "--no-aged-signs",
+    ]))
+    .unwrap();
+    assert_eq!(net_off.look.sky.cam_bits & anam, 0, "--connect --no-anamorphic-lens clears CAM_BIT_ANAMORPHIC");
+    let ui_on = crate::ui::parse_args(&raw(&["--ui", "--anamorphic-lens", "--optics-pbr", "--aged-signs"])).unwrap();
+    assert_ne!(ui_on.look.sky.cam_bits & anam, 0, "--ui --anamorphic-lens sets CAM_BIT_ANAMORPHIC");
+    let ui_off = crate::ui::parse_args(&raw(&["--ui", "--anamorphic-lens", "--no-anamorphic-lens", "--no-optics-pbr", "--no-aged-signs"])).unwrap();
+    assert_eq!(ui_off.look.sky.cam_bits & anam, 0, "--ui --no-anamorphic-lens clears CAM_BIT_ANAMORPHIC");
 }

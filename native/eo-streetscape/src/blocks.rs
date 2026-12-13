@@ -22,6 +22,8 @@ use anyhow::Result;
 use eo_data::standards::Rulebook;
 use serde::{Deserialize, Serialize};
 
+mod frontages;
+
 /// One enclosed city block extracted from the planar kerb graph, with unbroken
 /// perimeter sidewalk rings around all corners.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -72,6 +74,19 @@ pub struct BlockLayout {
     pub plazas: Vec<PlazaArea>,
     /// Closed kerb rings (one per block + exterior contours) for kerb-continuity validation.
     pub kerb_loops: Vec<Vec<P2>>,
+    /// The full crossfall must reach the back of a measured public walk.
+    /// Keep the legacy cap on unmeasured layouts and large plaza interiors.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surveyed_walk_span_m: Option<f64>,
+}
+
+impl BlockLayout {
+    pub fn walk_slope_cap_m(&self, curb_height_m: f64) -> f64 {
+        // Keep every public walk inside the full-strength part of the terrain
+        // clamp. A wider road in a neighbouring halo cannot change its slope.
+        let radius = self.surveyed_walk_span_m.unwrap_or_default() / crate::heights::WALK_FADE_START;
+        (curb_height_m * 10.0).max(radius)
+    }
 }
 
 /// Clip a 2D polygon against half-plane `eval(p) >= 0` (Sutherland-Hodgman).
@@ -268,6 +283,7 @@ fn build_corridor_side_ribbon(
     sec: &CorridorSection,
     side_sgn: i8,
     inner_pad_m: f64,
+    surveyed_frontages: bool,
 ) -> Option<SideRibbon> {
     if tc.level_id != 0
         || !matches!(c.level_kind, LevelKind::Ground | LevelKind::Ramp)
@@ -301,7 +317,8 @@ fn build_corridor_side_ribbon(
             } else {
                 sec.walk_left_at(s_abs)
             };
-            if w > 0.02 { kerb_w + w } else { 0.0 }
+            let min_w = if surveyed_frontages { 0.0 } else { 0.02 };
+            if w > min_w { kerb_w + w } else { 0.0 }
         }
     };
 
@@ -356,7 +373,8 @@ fn build_corridor_side_ribbon(
         .iter()
         .map(|&ds| span_at_abs(s0 + ds))
         .fold(0.0f64, f64::max);
-    if max_span <= 0.1 {
+    let walk_cutoff = if surveyed_frontages { 0.0 } else { 0.1 };
+    if max_span <= walk_cutoff {
         return None;
     }
 
@@ -461,6 +479,7 @@ fn build_continuous_corner_apron(
     j_walk_fallback: f64,
     j_verge_fallback: f64,
     inner_pad_m: f64,
+    surveyed_frontages: bool,
 ) -> Option<CornerApron> {
     if fillet.kerb_points.len() < 2
         || fillet.leg_a >= j.leg_mouths.len()
@@ -491,15 +510,16 @@ fn build_continuous_corner_apron(
         (cb.length() - tc_b.trim_end_m).max(0.0)
     };
 
+    let walk_cutoff = if surveyed_frontages { 0.0 } else { 0.1 };
     // Outward-right of leg A -> corridor-right if `at_start`, corridor-left if `!at_start`.
     let walk_a = if is_freeway(ca) || ca.rural_verge_ditch {
         0.0
     } else if la.at_start {
         let w = sa_sec.walk_right_at(s_a);
-        if w > 0.1 { w + sa_sec.kerb_width_right_m } else { 0.0 }
+        if w > walk_cutoff { w + sa_sec.kerb_width_right_m } else { 0.0 }
     } else {
         let w = sa_sec.walk_left_at(s_a);
-        if w > 0.1 { w + sa_sec.kerb_width_left_m } else { 0.0 }
+        if w > walk_cutoff { w + sa_sec.kerb_width_left_m } else { 0.0 }
     };
     let verge_a = if ca.rural_verge_ditch {
         if la.at_start {
@@ -516,10 +536,10 @@ fn build_continuous_corner_apron(
         0.0
     } else if lb.at_start {
         let w = sb_sec.walk_left_at(s_b);
-        if w > 0.1 { w + sb_sec.kerb_width_left_m } else { 0.0 }
+        if w > walk_cutoff { w + sb_sec.kerb_width_left_m } else { 0.0 }
     } else {
         let w = sb_sec.walk_right_at(s_b);
-        if w > 0.1 { w + sb_sec.kerb_width_right_m } else { 0.0 }
+        if w > walk_cutoff { w + sb_sec.kerb_width_right_m } else { 0.0 }
     };
     let verge_b = if cb.rural_verge_ditch {
         if lb.at_start {
@@ -531,15 +551,15 @@ fn build_continuous_corner_apron(
         0.0
     };
 
-    let (kind, w_a, w_b) = if walk_a > 0.1 || walk_b > 0.1 {
-        let wa = if walk_a > 0.1 { walk_a } else { walk_b };
-        let wb = if walk_b > 0.1 { walk_b } else { walk_a };
+    let (kind, w_a, w_b) = if walk_a > walk_cutoff || walk_b > walk_cutoff {
+        let wa = if surveyed_frontages || walk_a > walk_cutoff { walk_a } else { walk_b };
+        let wb = if surveyed_frontages || walk_b > walk_cutoff { walk_b } else { walk_a };
         (StripKind::SidewalkThroughway, wa, wb)
     } else if verge_a > 0.1 || verge_b > 0.1 {
         let va = if verge_a > 0.1 { verge_a } else { verge_b };
         let vb = if verge_b > 0.1 { verge_b } else { verge_a };
         (StripKind::Verge, va, vb)
-    } else if j.leg_mouths.len() >= 2 && j_walk_fallback > 0.1 {
+    } else if !surveyed_frontages && j.leg_mouths.len() >= 2 && j_walk_fallback > 0.1 {
         let fb = j_walk_fallback.min(6.0);
         (StripKind::SidewalkThroughway, fb, fb)
     } else if j.leg_mouths.len() >= 2 && j_verge_fallback > 0.1 {
@@ -674,7 +694,7 @@ fn build_continuous_corner_apron(
     // Endpoint weld fans bridging seamlessly to leg A and leg B corridor sidewalk outer edges
     // with ZERO `d >= 0.998` early-return gaps!
     let mut push_end_weld = |anchor: P2, v_kerb: P2, n_leg: P2, w_leg: f64, n_fil: P2, out_fil: P2| {
-        if w_leg <= 0.1 || crate::geom2d::len(n_leg) < 0.5 || crate::geom2d::len(n_fil) < 0.5 {
+        if w_leg <= walk_cutoff || crate::geom2d::len(n_leg) < 0.5 || crate::geom2d::len(n_fil) < 0.5 {
             return;
         }
         let d = crate::geom2d::dot(n_leg, n_fil).clamp(-1.0, 1.0);
@@ -757,7 +777,7 @@ pub fn build_blocks_and_sidewalks(
     jlayout: &JunctionLayout,
     rb: &Rulebook,
 ) -> Result<BlockLayout> {
-    build_blocks_and_sidewalks_with_enclosure(net, sections, jlayout, rb, None)
+    build_blocks_full(net, sections, jlayout, rb, None, false)
 }
 
 /// Run S4 City Block extraction & continuous block-perimeter sidewalk generation, optionally
@@ -774,6 +794,28 @@ pub fn build_blocks_and_sidewalks_with_enclosure(
     rb: &Rulebook,
     corridor_enclosed_sides: Option<&[[Option<u64>; 2]]>,
 ) -> Result<BlockLayout> {
+    build_blocks_full(net, sections, jlayout, rb, corridor_enclosed_sides, false)
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn build_blocks_with_frontages(
+    net: &CleanedNetwork,
+    sections: &[CorridorSection],
+    jlayout: &JunctionLayout,
+    rb: &Rulebook,
+    surveyed_frontages: bool,
+) -> Result<BlockLayout> {
+    build_blocks_full(net, sections, jlayout, rb, None, surveyed_frontages)
+}
+
+pub(crate) fn build_blocks_full(
+    net: &CleanedNetwork,
+    sections: &[CorridorSection],
+    jlayout: &JunctionLayout,
+    rb: &Rulebook,
+    corridor_enclosed_sides: Option<&[[Option<u64>; 2]]>,
+    surveyed_frontages: bool,
+) -> Result<BlockLayout> {
     let curb_h = rb.curb_height()?;
     let edge_z = rb.sidewalk_edge_zone()?;
     let furn_w = rb.sidewalk_furnishing_min()?;
@@ -782,6 +824,7 @@ pub fn build_blocks_and_sidewalks_with_enclosure(
     let refuge_min_w = rb.pedestrian_refuge_min_width()?.min_width_m;
     let min_island_inradius = (min_through * 0.5 + curb_h).max(refuge_min_w * 0.40);
     let min_island_area = refuge_min_w * min_through * 1.5;
+    let walk_cutoff = if surveyed_frontages { 0.0 } else { 0.1 };
 
     // 1. Gather all ground-level road polygons (carriageways + junctions) for exact
     //    snap-rounded `i_overlay` complement extraction, and track shared plazas separately.
@@ -829,7 +872,7 @@ pub fn build_blocks_and_sidewalks_with_enclosure(
         .zip(net.corridors.iter().zip(sections.iter()))
     {
         for side_sgn in [-1i8, 1i8] {
-            if let Some(ribbon) = build_corridor_side_ribbon(tc, c, sec, side_sgn, inner_pad) {
+            if let Some(ribbon) = build_corridor_side_ribbon(tc, c, sec, side_sgn, inner_pad, surveyed_frontages) {
                 side_ribbons.push(ribbon);
             }
         }
@@ -897,6 +940,7 @@ pub fn build_blocks_and_sidewalks_with_enclosure(
                 j_walk_fallback,
                 j_verge_fallback,
                 inner_pad,
+                surveyed_frontages,
             ) {
                 corner_aprons.push(apron);
             }
@@ -908,7 +952,7 @@ pub fn build_blocks_and_sidewalks_with_enclosure(
     let road_idx = GroundRoadIndex::build(jlayout);
     let raw_faces = extract_complement_blocks(&ground_road_polys, 2.0, 2_500_000.0);
 
-    let ground_corr_meta: Vec<((P2, P2), &[P2], bool, bool, bool)> = jlayout
+    let ground_corr_meta: Vec<((P2, P2), &[P2], bool, bool, bool, &TrimmedCorridor, &CorridorSection)> = jlayout
         .trimmed_corridors
         .iter()
         .zip(net.corridors.iter().zip(sections.iter()))
@@ -916,9 +960,9 @@ pub fn build_blocks_and_sidewalks_with_enclosure(
         .flat_map(|(tc, (c, sec))| {
             let is_sb = c.is_switchback;
             let is_mw = matches!(c.highway.as_str(), "motorway" | "motorway_link");
-            let is_cw = sec.has_kerb && (sec.walk_left_m > 0.1 || sec.walk_right_m > 0.1);
+            let is_cw = sec.has_kerb && (sec.walk_left_m > walk_cutoff || sec.walk_right_m > walk_cutoff);
             tc.all_carriageway_polygons()
-                .map(move |poly| (crate::geom2d::bbox(poly), poly.as_slice(), is_sb, is_mw, is_cw))
+                .map(move |poly| (crate::geom2d::bbox(poly), poly.as_slice(), is_sb, is_mw, is_cw, tc, sec))
         })
         .collect();
     let mway_junc_meta: Vec<((P2, P2), &[P2])> = jlayout
@@ -953,6 +997,7 @@ pub fn build_blocks_and_sidewalks_with_enclosure(
 
         let area_m2 = polygon_area(&face);
         let kerb_inner = inset_polygon(&face, curb_h);
+        let mut kerbs = Vec::new();
         let mut touches_motorway = false;
         let mut touches_curbed_walk = false;
         let mut touches_switchback = false;
@@ -964,8 +1009,11 @@ pub fn build_blocks_and_sidewalks_with_enclosure(
                 [v0, [(v0[0] + v1[0]) * 0.5, (v0[1] + v1[1]) * 0.5]]
             })
             .collect();
-        for &(pbb, poly, is_sb, is_mw, is_cw) in &ground_corr_meta {
+        for &(pbb, poly, is_sb, is_mw, is_cw, tc, sec) in &ground_corr_meta {
             if crate::geom2d::bboxes_overlap(fbb, pbb, 3.5) {
+                if surveyed_frontages && sec.has_kerb {
+                    frontages::collect_kerbs(&mut kerbs, tc, sec);
+                }
                 let near_face = face_samples
                     .iter()
                     .any(|&v| crate::geom2d::distance_to_ring_boundary(v, poly) <= 3.5);
@@ -1002,66 +1050,79 @@ pub fn build_blocks_and_sidewalks_with_enclosure(
         if touches_motorway && (!touches_curbed_walk || area_m2 < 3_500.0) {
             continue;
         }
-
-        // Per-edge sidewalk band subtraction: carve each bounding street's OWN exact
-        // `walk_left_at(s)` / `walk_right_at(s)` ribbon and continuous corner aprons from `face`
-        // (NEVER overriding every side of a block with uniform `max(incident_walk)`!).
-        // Respect `corridor_enclosed_sides` when provided so enclosed vs open sides agree
-        // identically across every 128 m tile border!
-        let mut block_walk_cutters: Vec<Vec<P2>> = Vec::new();
-        for sr in &side_ribbons {
-            if sr.kind == StripKind::Verge || !crate::geom2d::bboxes_overlap(fbb, sr.bbox, 0.25) {
-                continue;
+        let (furn_inner, sw_inner) = if surveyed_frontages {
+            match kerb_inner
+                .as_deref()
+                .and_then(|inner| frontages::insets(&face, inner, &kerbs))
+            {
+                Some(rings) => (rings.furnishing, rings.frontage),
+                None => (
+                    inset_polygon(&face, curb_h + furn_w),
+                    touches_curbed_walk.then(|| safe_inset(&face, curb_h + furn_w + through_w)).flatten(),
+                ),
             }
-            if let Some(enc) = corridor_enclosed_sides {
-                if let Some(sides) = enc.get(sr.corridor_idx) {
-                    let side_idx = if sr.side < 0 { 0 } else { 1 };
-                    if sides[side_idx].is_none() {
-                        // Phase I proved this corridor side faces the open exterior, not an enclosed
-                        // city block; skip only if at least one other side is enclosed or verify
-                        // actual interior overlap below.
-                        let any_enclosed = sides[0].is_some() || sides[1].is_some();
-                        if any_enclosed {
-                            continue;
+        } else {
+            // Per-edge sidewalk band subtraction: carve each bounding street's OWN exact
+            // `walk_left_at(s)` / `walk_right_at(s)` ribbon and continuous corner aprons from `face`
+            // (NEVER overriding every side of a block with uniform `max(incident_walk)`!).
+            // Respect `corridor_enclosed_sides` when provided so enclosed vs open sides agree
+            // identically across every 128 m tile border!
+            let mut block_walk_cutters: Vec<Vec<P2>> = Vec::new();
+            for sr in &side_ribbons {
+                if sr.kind == StripKind::Verge || !crate::geom2d::bboxes_overlap(fbb, sr.bbox, 0.25) {
+                    continue;
+                }
+                if let Some(enc) = corridor_enclosed_sides {
+                    if let Some(sides) = enc.get(sr.corridor_idx) {
+                        let side_idx = if sr.side < 0 { 0 } else { 1 };
+                        if sides[side_idx].is_none() {
+                            // Phase I proved this corridor side faces the open exterior, not an enclosed
+                            // city block; skip only if at least one other side is enclosed or verify
+                            // actual interior overlap below.
+                            let any_enclosed = sides[0].is_some() || sides[1].is_some();
+                            if any_enclosed {
+                                continue;
+                            }
                         }
                     }
                 }
-            }
-            for poly in &sr.polys {
-                if polygons_strictly_overlap(&face, poly, 0.05) {
-                    block_walk_cutters.push(poly.clone());
+                for poly in &sr.polys {
+                    if polygons_strictly_overlap(&face, poly, 0.05) {
+                        block_walk_cutters.push(poly.clone());
+                    }
                 }
             }
-        }
-        for ca in &corner_aprons {
-            if ca.kind == StripKind::Verge || !crate::geom2d::bboxes_overlap(fbb, ca.bbox, 0.25) {
-                continue;
-            }
-            for poly in &ca.polys {
-                if polygons_strictly_overlap(&face, poly, 0.05) {
-                    block_walk_cutters.push(poly.clone());
+            for ca in &corner_aprons {
+                if ca.kind == StripKind::Verge || !crate::geom2d::bboxes_overlap(fbb, ca.bbox, 0.25) {
+                    continue;
+                }
+                for poly in &ca.polys {
+                    if polygons_strictly_overlap(&face, poly, 0.05) {
+                        block_walk_cutters.push(poly.clone());
+                    }
                 }
             }
-        }
 
-        let furn_inner = inset_polygon(&face, curb_h + furn_w);
-        // Shrink `kerb_inner` by a tiny 2 cm safety margin so `sidewalk_inner_loop` is strictly
-        // contained inside `kerb_inner_loop` as a clean `earcut` hole even along zero-walk edges.
-        let sw_inner = if let Some(ref k_in) = kerb_inner {
-            if !block_walk_cutters.is_empty() {
-                let base_core = inset_polygon(k_in, 0.02).unwrap_or_else(|| k_in.clone());
-                poly_difference(&base_core, &block_walk_cutters)
-                    .into_iter()
-                    .map(|s| s.outer)
-                    .filter(|r| r.len() >= 3 && polygon_area(r) >= 0.5)
-                    .max_by(|a, b| polygon_area(a).total_cmp(&polygon_area(b)))
-            } else if touches_curbed_walk {
-                safe_inset(&face, curb_h + furn_w + through_w)
+            let furn_inner = inset_polygon(&face, curb_h + furn_w);
+            // Shrink `kerb_inner` by a tiny 2 cm safety margin so `sidewalk_inner_loop` is strictly
+            // contained inside `kerb_inner_loop` as a clean `earcut` hole even along zero-walk edges.
+            let sw_inner = if let Some(ref k_in) = kerb_inner {
+                if !block_walk_cutters.is_empty() {
+                    let base_core = inset_polygon(k_in, 0.02).unwrap_or_else(|| k_in.clone());
+                    poly_difference(&base_core, &block_walk_cutters)
+                        .into_iter()
+                        .map(|s| s.outer)
+                        .filter(|r| r.len() >= 3 && polygon_area(r) >= 0.5)
+                        .max_by(|a, b| polygon_area(a).total_cmp(&polygon_area(b)))
+                } else if touches_curbed_walk {
+                    safe_inset(&face, curb_h + furn_w + through_w)
+                } else {
+                    None
+                }
             } else {
                 None
-            }
-        } else {
-            None
+            };
+            (furn_inner, sw_inner)
         };
         let solid_island = sw_inner.is_none();
         let mut planted_median_bed: Option<Vec<P2>> = None;
@@ -1236,7 +1297,13 @@ pub fn build_blocks_and_sidewalks_with_enclosure(
         }
     }
 
-    Ok(BlockLayout { blocks, exterior_strips, plazas, kerb_loops })
+    let surveyed_walk_span_m = surveyed_frontages.then(|| {
+        sections.iter().filter(|s| s.has_kerb).fold(0.0_f64, |span, s| {
+            span.max(s.kerb_width_left_m + s.walk_left_m)
+                .max(s.kerb_width_right_m + s.walk_right_m)
+        })
+    });
+    Ok(BlockLayout { blocks, exterior_strips, plazas, kerb_loops, surveyed_walk_span_m })
 }
 
 /// True when `poly` is a pinched interior gore sliver trapped between converging ground roads:

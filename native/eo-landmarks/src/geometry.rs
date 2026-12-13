@@ -1,9 +1,19 @@
 //! Plain mesh accumulation for the landmark generators: a port of
 //! src/world/landmarks/landmark-geometry.js (`MeshArrays`, `srgbHex`,
-//! `gridSampler`, `sampleLandmarkGround`, the ring helpers). Every part is a
-//! flat-shaded convex solid: a vertex carries its face normal and a linear
+//! `gridSampler`, `sampleLandmarkGround`, the ring helpers). Vertices
+//! carry face normals (radial normals on selected turned parts) and a linear
 //! vertex colour, the indices are plain triangles. Arithmetic is f64 as the
 //! JS's; `freeze` turns it into f32 as the JS's Float32Arrays do.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static CONTINUOUS_SURFACES: AtomicBool = AtomicBool::new(false);
+
+/// Set before any landmark meshes are built. Only explicitly round generators
+/// consult this switch. Authored normals and the faceted lathe keep their input.
+pub fn set_continuous_surfaces(enabled: bool) {
+    CONTINUOUS_SURFACES.store(enabled, Ordering::Relaxed);
+}
 
 pub type V3 = [f64; 3];
 pub type Rgb = [f64; 3];
@@ -396,6 +406,36 @@ impl MeshArrays {
         }
     }
 
+    /// A turned circular part with hard profile breaks. Use `lathe` instead
+    /// for faceted, fluted or panelled objects. Never average adjacent faces.
+    pub(crate) fn round_lathe(&mut self, cx: f64, cz: f64, profile: &[[f64; 2]], segments: usize, color: Rgb) {
+        self.round_lathe_with(cx, cz, profile, segments, color, CONTINUOUS_SURFACES.load(Ordering::Relaxed));
+    }
+
+    fn round_lathe_with(&mut self, cx: f64, cz: f64, profile: &[[f64; 2]], segments: usize, color: Rgb, continuous: bool) {
+        if !continuous {
+            self.lathe(cx, cz, profile, segments, color, None, None);
+            return;
+        }
+        for band in profile.windows(2) {
+            let first = self.positions.len();
+            self.lathe(cx, cz, band, segments, color, None, None);
+            let ([r0, y0], [r1, y1]) = (band[0], band[1]);
+            if r0 <= 1e-6 || r1 <= 1e-6 || y0 == y1 {
+                continue; // Keep the authored ledge or cap.
+            }
+            // For p = (r cos(t), y, -r sin(t)), the circumferential
+            // tangent crossed with the band tangent gives (dy radial, -dr).
+            // Preserve its sign on inward-facing surfaces, e.g. a basin.
+            let [radial, up, _] = normalise([y1 - y0, r0 - r1, 0.]);
+            for (p, n) in self.positions[first..].chunks_exact(3).zip(self.normals[first..].chunks_exact_mut(3)) {
+                let (dx, dz) = (p[0] - cx, p[2] - cz);
+                let scale = radial / dx.hypot(dz);
+                n.copy_from_slice(&[scale * dx, up, scale * dz]);
+            }
+        }
+    }
+
     /// `shadeOcclusion`: bake the occlusion a member's surroundings throw on
     /// it into its vertex colours (faces turned down take less sky, faces
     /// turned in toward the structure's core look at its other members).
@@ -571,4 +611,55 @@ pub fn chamfered_rect_ring(cx: f64, cz: f64, half_x: f64, half_z: f64, chamfer: 
         [-half_x + ch, -half_z],
     ];
     local.map(|[x, z]| [cx + x * c - z * s, cz + x * s + z * c])
+}
+
+#[test]
+fn continuous_surfaces_preserve_lathe_caps_creases_and_authored_normals() {
+    // Dolores fountain bowl, including the ledge and inward sloping basin.
+    let profile = [[0.18, 0.94], [0.20, 1.00], [0.16, 1.00], [0.04, 0.97], [0.0, 1.03]];
+    let (cx, cz) = (-653.5, 2102.2);
+    let color = [0.7, 0.6, 0.5];
+    for sides in [6, 8, 10, 12, 20] {
+        let mut flat = MeshArrays::new("flat");
+        let mut round = MeshArrays::new("round");
+        let mut baseline = MeshArrays::new("baseline");
+        for mesh in [&mut flat, &mut round, &mut baseline] {
+            // Coincident authored normals and an intentionally fluted part.
+            mesh.vertex([cx + 0.18, 0.94, cz], [0., 0., 1.], color);
+            mesh.lathe(cx, cz, &profile[..2], 24, color, Some(&|a, r| r + (8. * a).cos() * 0.01), None);
+        }
+        let start = flat.positions.len();
+        baseline.lathe(cx, cz, &profile, sides, color, None, None);
+        flat.round_lathe_with(cx, cz, &profile, sides, color, false);
+        round.round_lathe_with(cx, cz, &profile, sides, color, true);
+        assert_eq!(baseline.normals, flat.normals);
+        for m in [&flat, &round] {
+            assert_eq!(baseline.positions, m.positions);
+            assert_eq!(baseline.indices, m.indices);
+            assert_eq!(baseline.colors, m.colors);
+        }
+        let band = 12 * sides;
+        let a = &flat.normals;
+        let b = &round.normals;
+        assert_eq!(a[..start], b[..start]);
+        assert_eq!(a[start + band..start + 2 * band], b[start + band..start + 2 * band]);
+        assert_eq!(a[start + 3 * band..], b[start + 3 * band..]);
+        assert_ne!(b[start + 9..start + 12], b[start + band..start + band + 3]);
+        for k in [0, 2] {
+            let first = start + k * band;
+            let ([r0, y0], [r1, y1]) = (profile[k], profile[k + 1]);
+            for j in 0..sides {
+                let q = first + j * 12;
+                let next = first + (j + 1) % sides * 12;
+                assert_ne!(a[q + 3..q + 6], a[next..next + 3]);
+                for i in 0..3 {
+                    assert!((b[q + 3 + i] - b[next + i]).abs() < 1e-9);
+                    assert!((b[q + 6 + i] - b[next + 9 + i]).abs() < 1e-9);
+                }
+                let angle = std::f64::consts::TAU * j as f64 / sides as f64;
+                let n = normalise([(y1 - y0) * angle.cos(), r0 - r1, -(y1 - y0) * angle.sin()]);
+                assert!(length(sub(b[q..q + 3].try_into().unwrap(), n)) < 1e-9);
+            }
+        }
+    }
 }

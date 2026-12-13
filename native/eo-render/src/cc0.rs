@@ -211,8 +211,8 @@ fn set_a_loaded() -> impl Iterator<Item = &'static ac::SetDef> {
 /// track walls take (loaded here only when set A has not loaded it), the 4K brushed stainless
 /// steel (`Metal009`) for transit hardware, the 4K yellow ADA truncated-dome platform warning
 /// tiles (`TactilePaving003`), and the 4K raw architectural cast concrete (`Concrete042A`) for
-/// William Mitchell's brutalist wall reliefs and platform coping edges. Off: none loaded, the
-/// arrays as before.
+/// William Mitchell's brutalist wall reliefs and platform coping edges. Granite001B
+/// is also used on its own by City Hall with `--dome-cladding`.
 pub use ac::STATION_SETS;
 
 static STATION_ON: AtomicBool = AtomicBool::new(false);
@@ -226,9 +226,36 @@ pub fn station_sets_on() -> bool {
     STATION_ON.load(Ordering::Relaxed)
 }
 
-/// The stations' loaded sets, in layer order (none already in set A's).
+const DRESSED_GRANITE: &str = "Granite001B";
+
+/// City Hall's Raymond granite (towers3.rs). The honed scan has no baked
+/// block seams across shafts and mouldings. A base-only CC0 installation
+/// still has granite_wall. Choose once so array sizes, uploads and material
+/// indices agree even if optional downloads finish while the city is open.
+fn city_hall_granite() -> Option<&'static str> {
+    static SET: OnceLock<Option<&'static str>> = OnceLock::new();
+    *SET.get_or_init(|| {
+        if !eo_landmarks::towers::dome_cladding_enabled() {
+            return None;
+        }
+        let present = ac::root().is_some_and(|root| {
+            ac::Cc0Manifest::get().asset(DRESSED_GRANITE).is_some_and(|a| {
+                a.files.iter().filter(|f| f.role != "archive").all(|f| {
+                    std::fs::metadata(root.join(&f.path)).is_ok_and(|m| m.is_file() && m.len() == f.bytes)
+                })
+            })
+        });
+        Some(if present { DRESSED_GRANITE } else { "granite_wall" })
+    })
+}
+
+/// Share just the granite with City Hall when station textures are off.
+fn station_scans(set_a: u32, on: bool, hall: Option<&'static str>) -> impl Iterator<Item = &'static ac::SetDef> {
+    STATION_SETS.iter().filter(move |d| (on || Some(d.id) == hall) && !set_a_loaded_for(set_a).any(|a| a.id == d.id))
+}
+
 fn station_loaded_for(set_a: u32, on: bool) -> impl Iterator<Item = &'static ac::SetDef> {
-    STATION_SETS.iter().filter(move |d| on && !set_a_loaded_for(set_a).any(|a| a.id == d.id))
+    station_scans(set_a, on, city_hall_granite())
 }
 
 fn station_loaded() -> impl Iterator<Item = &'static ac::SetDef> {
@@ -273,9 +300,37 @@ pub fn gas_station_sets_on() -> bool {
     GAS_STATION_ON.load(Ordering::Relaxed)
 }
 
+// The cool dome shares the unjointed micrograin, never the other
+// machinery maps. Choose the optional layer before building any tables.
+const CLADDING_GRAIN: &str = "Metal029";
+static CLADDING_GRAIN_ON: AtomicBool = AtomicBool::new(false);
+
+pub fn set_cladding_grain(on: bool) {
+    let present = on && ac::root().is_some_and(|root| {
+        ac::Cc0Manifest::get().asset(CLADDING_GRAIN).is_some_and(|a| {
+            a.files.iter().filter(|f| f.role != "archive").all(|f| {
+                std::fs::metadata(root.join(&f.path)).is_ok_and(|m| m.is_file() && m.len() == f.bytes)
+            })
+        })
+    });
+    CLADDING_GRAIN_ON.store(present, Ordering::Relaxed);
+}
+
+fn machinery_scans(station: bool, grain: bool) -> impl Iterator<Item = &'static ac::SetDef> {
+    GAS_STATION_SETS.iter().filter(move |d| station || (grain && d.id == CLADDING_GRAIN))
+}
+
 fn gas_station_loaded() -> impl Iterator<Item = &'static ac::SetDef> {
-    let on = gas_station_sets_on();
-    GAS_STATION_SETS.iter().filter(move |_| on)
+    machinery_scans(gas_station_sets_on(), CLADDING_GRAIN_ON.load(Ordering::Relaxed))
+}
+
+#[test]
+fn cladding_grain_is_independent_of_machinery_and_not_duplicated() {
+    let ids = |s, g| machinery_scans(s, g).map(|d| d.id).collect::<Vec<_>>();
+    assert!(ids(false, false).is_empty());
+    assert_eq!(ids(false, true), vec!["Metal029"]);
+    assert_eq!(ids(true, false), ids(true, true));
+    assert_eq!(ids(true, true).iter().filter(|id| **id == CLADDING_GRAIN).count(), 1);
 }
 
 fn terrain_layers() -> usize {
@@ -572,6 +627,85 @@ pub fn structure_class_for(key: &str, flags: u32) -> Option<ClassUse> {
     if key.contains("ferry-pier-deck") {
         return Some(cu("concrete_wall_008", None, MODE_DETAIL, DRIVE_NONE, 0.8, 0.0, 0.3, 0.8));
     }
+    // Ferry Building night-floodlit masonry & painted-tower structures (`--ferry-architecture`):
+    // bind their exact 4K CC0 PBR sets so daytime sandstone/trim/tower matches the kit finishes
+    // 1:1 while `F_LM_FLOOD` (`lm_flood3`) sculpts the columns, arches, wings & clock shaft at night.
+    if key.starts_with("structure:ferry-building:") && key.ends_with(":flood") {
+        if key == "structure:ferry-building:stone:flood" {
+            return Some(cu("white_sandstone_blocks_02", None, MODE_DETAIL, DRIVE_NONE, 0.21, 0.002, 0.16, 0.24));
+        }
+        if key == "structure:ferry-building:trim:flood" || key == "structure:ferry-building:tower-trim:flood" {
+            return Some(cu("concrete_wall_008", None, MODE_DETAIL, DRIVE_NONE, 0.50, 0.0, 0.20, 0.45));
+        }
+        if key == "structure:ferry-building:tower:flood" || key == "structure:ferry-building:sash:flood" {
+            return Some(cu("white_stucco", None, MODE_PAINTED, DRIVE_NONE, 0.45, 0.0, 0.16, 0.35));
+        }
+    }
+    // Walkable 200 m Ferry Building Great Nave Interior (`--ferry-interior`, `ferry_interior.rs`):
+    // route each merged architectural bucket to its exact 4K CC0 PBR scan, preferring loaded
+    // station sets (`Concrete042A`, `Marble012`, `Metal009`, `plastered_wall_02`) when active and
+    // falling back seamlessly to always-resident 4K `MATERIAL_SETS` in `MODE_PAINTED` so:
+    // - polished 1F dark-slate concrete (`floor-concrete`) & warm 2F 1898 speckled marble mosaic
+    //   (`floor-marble`) bypass both `cc0_promenade_scoring` AND `cc0.wgsl` Dolores Park curb darkening
+    //   (`mode == CC0_MODE_DETAIL`), preserving sleek `0.15..0.19` cubemap probe reflections;
+    // - 1F/2F buff Roman brick (`brick`) uses clean uniform `brick_wall_006` at gentle `0.32` normal /
+    //   `1 mm` POM instead of chunky rough `yellow_bricks` stone blocks;
+    // - honey-oak handrails & slats (`wood`) use continuous-grain `WoodSiding009` with zero plank
+    //   butt-joint seam notches across round cylindrical handrails.
+    if key.starts_with("structure:ferry-interior:") {
+        if key.ends_with(":floor-concrete") {
+            let set = if layer_of("Concrete042A").is_some() { "Concrete042A" } else { "white_stucco" };
+            return Some(cu(set, None, MODE_PAINTED, DRIVE_NONE, 0.12, 0.0, 0.04, 0.24));
+        }
+        if key.ends_with(":floor-marble") {
+            let set = if layer_of("Marble012").is_some() { "Marble012" } else { "white_stucco" };
+            return Some(cu(set, None, MODE_PAINTED, DRIVE_NONE, 0.14, 0.0, 0.04, 0.28));
+        }
+        if key.ends_with(":brick") {
+            return Some(cu("brick_wall_006", None, MODE_PAINTED, DRIVE_NONE, 0.32, 0.001, 0.08, 0.42));
+        }
+        if key.ends_with(":vault-plaster") {
+            let set = if layer_of("plastered_wall_02").is_some() { "plastered_wall_02" } else { "concrete_wall_008" };
+            return Some(cu(set, None, MODE_PAINTED, DRIVE_NONE, 0.38, 0.0, 0.10, 0.36));
+        }
+        if key.ends_with(":steel") {
+            let set = if layer_of("Metal009").is_some() { "Metal009" } else { "blue_metal_plate" };
+            return Some(cu(set, None, MODE_PAINTED, DRIVE_NONE, 0.48, 0.0, 0.18, 0.62));
+        }
+        if key.ends_with(":wood") {
+            return Some(cu("WoodSiding009", None, MODE_PAINTED, DRIVE_NONE, 0.38, 0.0, 0.06, 0.44));
+        }
+        if key.ends_with(":tile-accent") {
+            return Some(cu("rectangular_facade_tiles", None, MODE_PAINTED, DRIVE_NONE, 0.44, 0.002, 0.08, 0.44));
+        }
+        if key.ends_with(":pendant-opal") {
+            return Some(cu("white_stucco", None, MODE_PAINTED, DRIVE_NONE, 0.08, 0.0, 0.0, 0.10));
+        }
+        return None;
+    }
+    // Harry Bridges Plaza civic furniture & Embarcadero transit boarding island architectural materials:
+    // route each specialized surface to its authentic 4K CC0 PBR scan rather than coarse generic fallbacks.
+    if key.contains("corridor-plaza:") {
+        if key.ends_with(":granite") {
+            return Some(cu("granite_wall", None, MODE_DETAIL, DRIVE_NONE, 0.88, 0.0, 0.30, 0.80));
+        }
+        if key.ends_with(":concrete") {
+            // Smooth fluted architectural cast concrete (beacon shafts), not board-formed timber shuttering.
+            return Some(cu("concrete_wall_008", None, MODE_DETAIL, DRIVE_NONE, 0.84, 0.0, 0.30, 0.78));
+        }
+        if key.ends_with(":wood") {
+            // Oiled hardwood bench slats (`Planks010`), not house clapboard siding.
+            return Some(cu("Planks010", None, MODE_DETAIL, DRIVE_NONE, 0.95, 0.0, 0.24, 0.76));
+        }
+    }
+    if key.contains("transit:tactile-warning") {
+        // Federal Yellow ADA truncated-dome tactile strips: matte textured mineral/elastomer micro-relief
+        // (`gravel_floor_03`), never board-formed wood concrete.
+        return Some(cu("gravel_floor_03", None, MODE_DETAIL, DRIVE_NONE, 0.95, 0.0, 0.18, 0.48));
+    }
+    if key.contains("transit:bench-wood") {
+        return Some(cu("Planks010", None, MODE_DETAIL, DRIVE_NONE, 0.95, 0.0, 0.24, 0.76));
+    }
     // Golden Gate Bridge, Bay Bridge (West & East Span), Sutro Tower, and road-bridge painted steel.
     if surf == SURFACE_PAINTED_STEEL
         || key.ends_with(":orange")
@@ -582,15 +716,24 @@ pub fn structure_class_for(key: &str, flags: u32) -> Option<ClassUse> {
         return Some(cu("blue_metal_plate", None, MODE_PAINTED, DRIVE_NONE, 0.65, 0.0, 0.25, 0.75));
     }
     // Landmark metal & gilded dome cladding (e.g. Transamerica metal, City Hall dome).
-    if surf == SURFACE_GILDED_CLADDING || key.ends_with(":metal") || key.contains(":metal:") {
+    if surf == SURFACE_GILDED_CLADDING
+        || key.ends_with(":metal")
+        || key.contains(":metal:")
+        || key.ends_with(":metallic")
+        || key.contains(":metallic:")
+    {
         return Some(cu("blue_metal_plate", None, MODE_PAINTED, DRIVE_NONE, 0.50, 0.0, 0.18, 0.65));
+    }
+    // The thin exposed rafters need a square wood scan with a roughness map.
+    if key == "structure:dragon-gate:wood" {
+        return Some(cu("Planks010", None, MODE_DETAIL, DRIVE_NONE, 0.95, 0.0, 0.22, 0.72));
     }
     // Tagged architectural stone, granite, masonry, stucco, and timber.
     if key.ends_with(":granite") || key.contains(":granite:") {
         return Some(cu("granite_wall", None, MODE_DETAIL, DRIVE_NONE, 0.90, 0.0, 0.35, 0.85));
     }
     if key.ends_with(":stone") || key.contains(":stone:") {
-        return Some(cu("white_sandstone_blocks_02", None, MODE_DETAIL, DRIVE_NONE, 0.85, 0.0, 0.32, 0.82));
+        return Some(architectural_stone(key, city_hall_granite()));
     }
     if key.ends_with(":brick") || key.contains(":brick:") {
         return Some(cu("red_bricks_04", None, MODE_DETAIL, DRIVE_NONE, 1.00, 0.0, 0.40, 0.88));
@@ -640,6 +783,15 @@ pub fn structure_class_for(key: &str, flags: u32) -> Option<ClassUse> {
 /// layer and drawn by the street material: cc0.wgsl `cc0_street_concrete`.)
 pub fn structure_class(key: &str) -> Option<ClassUse> {
     structure_class_for(key, 0)
+}
+
+fn architectural_stone(key: &str, hall: Option<&'static str>) -> ClassUse {
+    // MODE_DETAIL normalises each channel to retain the model's cool grey.
+    let scan = match (key, hall) {
+        ("landmark:city-hall:stone", Some(scan)) => scan,
+        _ => "white_sandstone_blocks_02",
+    };
+    cu(scan, None, MODE_DETAIL, DRIVE_NONE, 0.85, 0.0, 0.32, 0.82)
 }
 
 /// The scans' measures, per layer.
@@ -740,7 +892,10 @@ pub fn material_table(mt: &MaterialTable, kit_means: &[[f32; 3]], layers: &[Laye
             continue;
         }
         // (`<finish>*<k>~<c>`: a kit finish drawn k times larger, its scan's variation times c.)
-        let (base, rep, contrast) = crate::authored::kit_repeat(name.split('@').next().unwrap_or(""));
+        let (base, mut rep, contrast) = crate::authored::kit_repeat(name.split('@').next().unwrap_or(""));
+        if name == "structure:ferry-building:stone:flood" {
+            rep = eo_landmarks::ferry_building::spec().detail.ashlar_scale();
+        }
         let (rep, contrast) = (rep as f32, contrast as f32);
         let textured_kit = g.flags & F_TEXTURED != 0 && g.flags & F_GLASS == 0 && g.layer >= 0;
         let optic_tag = if g.flags & F_VERTEX_COLOUR != 0 { structure_optic_tag(name) } else { -1.0 };
@@ -785,8 +940,19 @@ pub fn material_table(mt: &MaterialTable, kit_means: &[[f32; 3]], layers: &[Laye
         v[i * MAT_VEC4 + 1] = [ma[0], ma[1], ma[2], (c.mode | c.drive << 4) as f32];
         // (A scaled finish is dressed stone at a larger course, not a larger rough
         // block: its relief keeps the scan's height, so its slopes ease by the scale.)
-        v[i * MAT_VEC4 + 2] = [mb[0], mb[1], mb[2], c.normal / rep.sqrt()];
-        v[i * MAT_VEC4 + 3] = [c.pom_m, c.grime, c.contrast * contrast, lb.map(|l| 1.0 / (layers[l as usize].size_m[0] * rep)).unwrap_or(0.0)];
+        // Under `--ferry-architecture`, the Ferry Building's scaled Colusa sandstone
+        // (`limestone-ashlar*3.300~...`, `rep > 2.5`) is smooth dressed architectural
+        // ashlar with fine hairline joints rather than rough rock-faced quarry blocks.
+        let dressed_ferry_stone = base == "limestone-ashlar"
+            && rep > 2.5
+            && eo_landmarks::features::ferry_architecture();
+        let (eff_normal, eff_pom, eff_grime) = if dressed_ferry_stone {
+            ((c.normal / rep.sqrt()) * 0.42, 0.002_f32, 0.16_f32)
+        } else {
+            (c.normal / rep.sqrt(), c.pom_m, c.grime)
+        };
+        v[i * MAT_VEC4 + 2] = [mb[0], mb[1], mb[2], eff_normal];
+        v[i * MAT_VEC4 + 3] = [eff_pom, eff_grime, c.contrast * contrast, lb.map(|l| 1.0 / (layers[l as usize].size_m[0] * rep)).unwrap_or(0.0)];
         mapped += 1;
     }
     (v, mapped)
@@ -956,14 +1122,25 @@ pub fn wgsl_constants(scoring_m: f32) -> String {
         // (a layer index past the arrays when the terrain's sets are off: never sampled then, GG3_MATERIALS false)
         s.push_str(&format!("const CC0_L_{}: i32 = {};\n", d.id.to_uppercase(), ac::MATERIAL_SETS.len() + k));
     }
-    // (set A) a loaded set's layer; a set not loaded is -1, read only by code its use compiles in
-    if set_a_uses() != 0 {
-        for (_, d) in SET_A_SETS.iter() {
-            s.push_str(&format!("const CC0_L_{}: i32 = {};\n", d.id.to_uppercase(), layer_of(d.id).map_or(-1, |l| l as i32)));
-        }
+    // WGSL resolves names even in disabled branches of the shared draw
+    // module. Keep unloaded layers at the same -1 sentinel as partial sets.
+    for (_, d) in SET_A_SETS.iter() {
+        s.push_str(&format!("const CC0_L_{}: i32 = {};\n", d.id.to_uppercase(), layer_of(d.id).map_or(-1, |l| l as i32)));
+    }
+    // Optional station scans may follow terrain and set A. The railway
+    // uses their resolved indices, never a fixed layer or a duplicate array.
+    for id in ["Marble012", "Metal009", "Concrete042A", "TactilePaving003", "Rubber004"] {
+        let layer = layer_of(id).map_or(-1, |i| i as i32);
+        s.push_str(&format!("const RAIL_{}: i32 = {layer};\n", id.to_uppercase()));
     }
     // (`--gas-station`) opt-in wash-cloth layer constant (-1 when gas-station sets are off).
     s.push_str(&format!("const CC0_L_FABRIC030: i32 = {};\n", layer_of("Fabric030").map_or(-1, |l| l as i32)));
+    let grain = if CLADDING_GRAIN_ON.load(Ordering::Relaxed) {
+        layer_of(CLADDING_GRAIN).map_or(-1, |l| l as i32)
+    } else {
+        -1
+    };
+    s.push_str(&format!("const CC0_L_CLADDING_GRAIN: i32 = {grain};\n"));
     s.push_str(&format!("const CC0_MAT_LAYERS: u32 = {}u;\n", material_layers()));
     s.push_str(&format!(
         "const CC0_SLOT_SIDE: i32 = {SLOT_SIDE};\nconst CC0_SLOTS: u32 = {SLOTS}u;\nconst CC0_CELLS: u32 = {}u;\nconst CC0_MAX_DECALS: u32 = {}u;\nconst CC0_TILE_M: f32 = {:.1};\n",
@@ -1489,6 +1666,19 @@ mod tests {
     }
 
     #[test]
+    fn chinatown_materials_use_registered_scans() {
+        let mut set = eo_landmarks::LandmarkSet::default();
+        eo_landmarks::dragon_gate::add(&mut set, &|_, _| 0.0);
+        for s in set.structures {
+            let class = match &s.kit {
+                Some(name) => kit_class(name),
+                None => structure_class(&format!("structure:{}", s.name)),
+            }.expect("gate finish");
+            assert!(layer_of(class.a).is_some(), "{}: {}", s.name, class.a);
+        }
+    }
+
+    #[test]
     fn every_class_names_a_set() {
         for name in [
             "painted-clapboard",
@@ -1522,6 +1712,32 @@ mod tests {
     }
 
     #[test]
+    fn city_hall_dressed_granite_is_opt_in_and_shared() {
+        let key = "landmark:city-hall:stone";
+        let granite = Some(DRESSED_GRANITE);
+        assert_eq!(architectural_stone(key, None).a, "white_sandstone_blocks_02");
+        assert_eq!(architectural_stone("structure:wall:stone", granite).a, "white_sandstone_blocks_02");
+        let stone = architectural_stone(key, granite);
+        assert_eq!((stone.a, stone.mode), ("Granite001B", MODE_DETAIL));
+        let alone: Vec<_> = station_scans(0, false, granite).map(|s| s.id).collect();
+        assert_eq!(alone, [stone.a]);
+        for set_a in [0, SET_A_STUCCO_WEAR] {
+            let shared: Vec<_> = station_scans(set_a, true, granite).map(|s| s.id).collect();
+            assert_eq!(shared, station_scans(set_a, true, None).map(|s| s.id).collect::<Vec<_>>());
+            assert_eq!(shared.iter().filter(|&&id| id == stone.a).count(), 1);
+        }
+        let fallback = Some("granite_wall");
+        assert_eq!(station_scans(0, false, fallback).count(), 0);
+        let fallback_stone = architectural_stone(key, fallback);
+        assert_eq!(fallback_stone.a, "granite_wall");
+        assert!(ac::MATERIAL_SETS.iter().any(|d| d.id == fallback_stone.a));
+        let scan = ac::Cc0Manifest::get().asset(stone.a).unwrap();
+        for role in ["albedo", "normal", "height", "roughness"] {
+            assert!(ac::is_4k_resolution(&scan.file(role).expect(role).resolution));
+        }
+    }
+
+    #[test]
     fn structure_class_routes_bridges_landmarks_parks_and_excludes_glass_and_far() {
         use crate::landmarks::{F_LANDMARK, surface_flags};
 
@@ -1547,12 +1763,16 @@ mod tests {
         check("landmark:coit-tower:concrete", F_LANDMARK | surface_flags(SURFACE_CONCRETE), "wood_textured_concrete", MODE_DETAIL);
         check("landmark:transamerica-pyramid:precast", F_LANDMARK | surface_flags(SURFACE_PRECAST), "concrete_wall_008", MODE_DETAIL);
         check("landmark:transamerica-pyramid:metal", F_LANDMARK, "blue_metal_plate", MODE_PAINTED);
+        check("landmark:pavilion:metallic", F_LANDMARK, "blue_metal_plate", MODE_PAINTED);
         check("landmark:city-hall:stone", F_LANDMARK, "white_sandstone_blocks_02", MODE_DETAIL);
         check("landmark:city-hall:dome", F_LANDMARK | surface_flags(SURFACE_GILDED_CLADDING), "blue_metal_plate", MODE_PAINTED);
 
         // Parks, plazas, seawalls & shared tag conventions
         check("structure:ggp:park", 0, "Grass004", MODE_DETAIL);
         check("structure:ggp:grass", 0, "Grass004", MODE_DETAIL);
+        check("structure:palace-of-fine-arts:granite", 0, "granite_wall", MODE_DETAIL);
+        check("structure:palace-of-fine-arts:grass", 0, "Grass004", MODE_DETAIL);
+        check("structure:palace-of-fine-arts:wood", 0, "WoodSiding009", MODE_DETAIL);
         check("structure:ocean-beach-seawall:planting", 0, "park_dirt", MODE_DETAIL);
         check("structure:ocean-beach-seawall:concrete", 0, "wood_textured_concrete", MODE_DETAIL);
         check("structure:civic:plaza", 0, "patterned_concrete_pavers", MODE_PLAZA);
@@ -1829,5 +2049,103 @@ mod tests {
         assert_eq!(c.unmapped(), base + 3);
         let buckets = c.vertex_excluded + c.kit_no_scan.values().sum::<usize>() + c.vertex_no_scan.values().sum::<usize>() + c.flat.values().sum::<usize>() + c.uv0_own_maps;
         assert_eq!(buckets, c.unmapped(), "every unmapped row is in one bucket");
+    }
+
+    #[test]
+    fn ferry_corridor_and_transit_structures_route_to_4k_cc0_sets() {
+        for (key, want_set, want_mode) in [
+            ("structure:corridor-plaza:granite", "granite_wall", MODE_DETAIL),
+            ("structure:corridor-plaza:concrete", "concrete_wall_008", MODE_DETAIL),
+            ("structure:corridor-plaza:steel", "blue_metal_plate", MODE_PAINTED),
+            ("structure:corridor-plaza:metal", "blue_metal_plate", MODE_PAINTED),
+            ("structure:corridor-plaza:wood", "Planks010", MODE_DETAIL),
+            ("structure:transit:tactile-warning:concrete", "gravel_floor_03", MODE_DETAIL),
+            ("structure:transit:shelter-frame:steel", "blue_metal_plate", MODE_PAINTED),
+            ("structure:transit:shelter-roof:metal", "blue_metal_plate", MODE_PAINTED),
+            ("structure:transit:bench-wood:wood", "Planks010", MODE_DETAIL),
+            ("structure:transit:stop-sign:metal", "blue_metal_plate", MODE_PAINTED),
+            ("landmark:waterfront-agriculture-bldg:facade:brick", "red_bricks_04", MODE_DETAIL),
+            ("landmark:waterfront-agriculture-bldg:roof:precast", "concrete_wall_008", MODE_DETAIL),
+            ("structure:ferry-building:stone:flood", "white_sandstone_blocks_02", MODE_DETAIL),
+            ("structure:ferry-building:trim:flood", "concrete_wall_008", MODE_DETAIL),
+            ("structure:ferry-building:tower:flood", "white_stucco", MODE_PAINTED),
+            ("structure:ferry-building:tower-trim:flood", "concrete_wall_008", MODE_DETAIL),
+            ("structure:ferry-building:sash:flood", "white_stucco", MODE_PAINTED),
+        ] {
+            let c = structure_class(key).unwrap_or_else(|| panic!("missing 4K CC0 class for {key}"));
+            assert_eq!(c.a, want_set, "{key}");
+            assert_eq!(c.mode, want_mode, "{key}");
+            assert!(layer_of(c.a).is_some(), "{key}: layer_of({}) missing", c.a);
+        }
+        // Glass windscreens & ribbon glass blocks are excluded by design (F_GLASS / smooth dielectric).
+        for key in ["structure:corridor-plaza:glass", "structure:transit:shelter-glass", "structure:ferry-building:ribbon-glass:glass-block"] {
+            assert!(structure_class(key).is_none(), "{key} must stay excluded");
+        }
+        // Ferry Building kit finishes all bind 4K CC0 sets cleanly.
+        for kit in ["limestone-ashlar", "cast-stone-trim", "cast-stone", "painted-white", "painted-steel", "asphalt-roof"] {
+            let c = kit_class(kit).unwrap_or_else(|| panic!("missing kit_class for {kit}"));
+            assert!(layer_of(c.a).is_some(), "{kit}: layer_of({}) missing", c.a);
+        }
+        // Dressed Colusa sandstone calibration applies ONLY to Ferry Building's scaled ashlar
+        // (`rep > 2.5`) when `--ferry-architecture` is enabled; standard `limestone-ashlar`
+        // and `--no-ferry-architecture` keep exact baseline normal/POM/grime.
+        let mut mt = MaterialTable::new();
+        let mut kit_m = crate::authored::GpuMaterial::vertex_colour();
+        kit_m.flags = F_TEXTURED;
+        kit_m.layer = 0;
+        let idx_ferry = mt.named("limestone-ashlar*3.300~0.240", kit_m) as usize;
+        let idx_std = mt.named("limestone-ashlar", kit_m) as usize;
+        let kit_means = vec![[0.55f32, 0.50, 0.42]];
+        let infos = vec![LayerInfo { mean_rgb: [0.5; 3], mean_rough: 0.8, mean_ao: 0.9, mean_height: 0.5, size_m: [2.0, 2.0] }; material_layers()];
+
+        eo_landmarks::features::set_ferry_architecture(false);
+        let (off_t, _) = material_table(&mt, &kit_means, &infos);
+        eo_landmarks::features::set_ferry_architecture(true);
+        let (on_t, _) = material_table(&mt, &kit_means, &infos);
+        eo_landmarks::features::set_ferry_architecture(false);
+
+        assert!(on_t[idx_ferry * MAT_VEC4 + 2][3] < off_t[idx_ferry * MAT_VEC4 + 2][3] * 0.5, "dressed sandstone normal should ease under --ferry-architecture");
+        assert!((on_t[idx_ferry * MAT_VEC4 + 3][0] - 0.002).abs() < 1e-6, "dressed sandstone POM should ease to 2 mm");
+        assert!((on_t[idx_ferry * MAT_VEC4 + 3][1] - 0.16).abs() < 1e-6, "dressed sandstone grime should ease to 0.16");
+        assert_eq!(on_t[idx_std * MAT_VEC4 + 2], off_t[idx_std * MAT_VEC4 + 2], "unrelated limestone-ashlar buildings must remain unchanged");
+        assert_eq!(on_t[idx_std * MAT_VEC4 + 3], off_t[idx_std * MAT_VEC4 + 3], "unrelated limestone-ashlar POM/grime must remain unchanged");
+    }
+
+    #[test]
+    fn ferry_interior_buckets_route_to_resident_4k_cc0_sets() {
+        // Without optional station sets (`--subway-art` off), every opaque interior bucket resolves
+        // cleanly to an always-loaded 4K `MATERIAL_SETS` layer (and never trips promenade scoring on floors).
+        for (key, want_set, want_mode) in [
+            ("structure:ferry-interior:floor-concrete", "white_stucco", MODE_PAINTED),
+            ("structure:ferry-interior:floor-marble", "white_stucco", MODE_PAINTED),
+            ("structure:ferry-interior:brick", "brick_wall_006", MODE_PAINTED),
+            ("structure:ferry-interior:vault-plaster", "concrete_wall_008", MODE_PAINTED),
+            ("structure:ferry-interior:steel", "blue_metal_plate", MODE_PAINTED),
+            ("structure:ferry-interior:wood", "WoodSiding009", MODE_PAINTED),
+            ("structure:ferry-interior:tile-accent", "rectangular_facade_tiles", MODE_PAINTED),
+            ("structure:ferry-interior:pendant-opal", "white_stucco", MODE_PAINTED),
+        ] {
+            let c = structure_class(key).unwrap_or_else(|| panic!("missing 4K CC0 class for {key}"));
+            assert_eq!(c.a, want_set, "{key}");
+            assert_eq!(c.mode, want_mode, "{key}");
+            assert!(layer_of(c.a).is_some(), "{key}: layer_of({}) missing", c.a);
+        }
+        // When optional 4K station sets are enabled, concrete/marble/plaster/steel upgrade seamlessly.
+        let _switches = crate::garage_lights::SWITCHES.lock().unwrap_or_else(|e| e.into_inner());
+        set_station_sets(true);
+        for (key, want_set) in [
+            ("structure:ferry-interior:floor-concrete", "Concrete042A"),
+            ("structure:ferry-interior:floor-marble", "Marble012"),
+            ("structure:ferry-interior:vault-plaster", "plastered_wall_02"),
+            ("structure:ferry-interior:steel", "Metal009"),
+        ] {
+            let c = structure_class(key).unwrap_or_else(|| panic!("missing station-upgraded class for {key}"));
+            assert_eq!(c.a, want_set, "{key}");
+            assert!(layer_of(c.a).is_some(), "{key}: layer_of({}) missing", c.a);
+        }
+        set_station_sets(false);
+        // Clear glass skylight / balustrades / pastry cases stay excluded (blended Schlick Fresnel glazing).
+        assert!(structure_class("structure:ferry-interior:clear-glass").is_none());
+        assert!(structure_class_for("structure:ferry-interior:clear-glass", F_GLASS | F_BLEND).is_none());
     }
 }

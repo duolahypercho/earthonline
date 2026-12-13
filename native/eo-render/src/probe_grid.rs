@@ -918,9 +918,10 @@ pub(crate) fn atmo_source() -> String {
 
 /// (`--probe-sky`) The sky fill's and the GGX levels' module: the look's
 /// common code, probe_fill.wgsl (its bindings and the faces' basis), the
-/// volume's sky (`atmo_source`), probe_sky.wgsl.
+/// volume's sky (`atmo_source`), probe_sky.wgsl with the frame's features, and
+/// (`--night-sky`) night_sky.wgsl.
 pub(crate) fn sky_source() -> String {
-    format!("{}\n{}\n{}\n{}", crate::look::look_common_source(), crate::wgsl!("probe_fill.wgsl"), atmo_source(), crate::wgsl!("probe_sky.wgsl"))
+    format!("{}\n{}\n{}\n{}{}", crate::look::look_common_source(), crate::wgsl!("probe_fill.wgsl"), atmo_source(), crate::look::sf_select(crate::wgsl!("probe_sky.wgsl")), crate::sky::night_sky_wgsl())
 }
 
 impl SkyFill {

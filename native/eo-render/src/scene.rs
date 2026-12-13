@@ -6,6 +6,7 @@ use bytemuck::{Pod, Zeroable};
 use eo_data::standards::{self, CaStandards};
 use eo_data::{City, ElevationGrid, LandCover, SEA_LEVEL_Y};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 /// The terrain surface pass's relief patches and materials (round 3).
@@ -197,6 +198,29 @@ pub struct Skirt {
     pub bottom: f32,
 }
 
+static SKIRT_NORMALS: AtomicBool = AtomicBool::new(false);
+
+/// `--skirt-normals` (off by default in every run, tier and the play look;
+/// `--no-skirt-normals` keeps the skirts as before): each side of a foundation
+/// skirt carries its outward unit normal, packed as a kit vertex's
+/// (`eo_assets::glb::pack_normal`). Off, its vertices carry `normal: 0` and
+/// the lit shader takes the face from the screen derivatives of the absolute
+/// world position (draw.wgsl `shade`, `face`). A kilometre from the origin
+/// their f32 rounding turns that face, one 2x2 pixel quad at a time, by enough
+/// that the material frame (facade_age.wgsl `fa_frame`) moves the skirt's
+/// wall coordinate `dot(world, fr.t)` (cc0.wgsl: its scan, formwork joints,
+/// bays and recesses) by metres from one quad to the next: a per-pixel
+/// speckle. Set before any kit tile is cooked; its tag joins the near tile
+/// cache key (kit.rs `tile_cache_key`).
+pub fn set_skirt_normals(on: bool) {
+    SKIRT_NORMALS.store(on, Ordering::Relaxed);
+}
+
+/// Whether `--skirt-normals` is on.
+pub fn skirt_normals() -> bool {
+    SKIRT_NORMALS.load(Ordering::Relaxed)
+}
+
 /// Append a skirt wall round `ring` (closed or not) to vertex/index lists.
 pub fn skirt_quads(ring: &[[f32; 2]], base: f32, bottom: f32, color: u32, verts: &mut Vec<Vertex>, idx: &mut Vec<u32>) {
     skirt_quads_cut(ring, base, bottom, &[], color, verts, idx)
@@ -205,6 +229,13 @@ pub fn skirt_quads(ring: &[[f32; 2]], base: f32, bottom: f32, color: u32, verts:
 /// `skirt_quads` with spans of the outline where the skirt's top is lower than `base`: each
 /// cut is two points on one of the ring's sides and the top there (a garage apron's mouth).
 pub fn skirt_quads_cut(ring: &[[f32; 2]], base: f32, bottom: f32, cuts: &[([f32; 2], [f32; 2], f32)], color: u32, verts: &mut Vec<Vertex>, idx: &mut Vec<u32>) {
+    skirt_quads_with(ring, base, bottom, cuts, color, skirt_normals(), verts, idx)
+}
+
+/// `skirt_quads_cut`, each side's vertices with its outward unit normal when
+/// `normals` (`--skirt-normals`), else `normal: 0`.
+#[allow(clippy::too_many_arguments)]
+fn skirt_quads_with(ring: &[[f32; 2]], base: f32, bottom: f32, cuts: &[([f32; 2], [f32; 2], f32)], color: u32, normals: bool, verts: &mut Vec<Vertex>, idx: &mut Vec<u32>) {
     let mut r: Vec<[f32; 2]> = ring.to_vec();
     if r.len() > 1 && r[0] == r[r.len() - 1] {
         r.pop();
@@ -212,6 +243,18 @@ pub fn skirt_quads_cut(ring: &[[f32; 2]], base: f32, bottom: f32, cuts: &[([f32;
     if r.len() < 3 || !(base > bottom) {
         return;
     }
+    // Outward is to the right of a side on a ring of positive x-z shoelace area, to its
+    // left on one of negative area (in f64 about the first point: no cancellation).
+    let outward_right = {
+        let o = [r[0][0] as f64, r[0][1] as f64];
+        let mut area2 = 0.0f64;
+        for i in 0..r.len() {
+            let (a, b) = (r[i], r[(i + 1) % r.len()]);
+            let (ax, az, bx, bz) = (a[0] as f64 - o[0], a[1] as f64 - o[1], b[0] as f64 - o[0], b[1] as f64 - o[1]);
+            area2 += ax * bz - bx * az;
+        }
+        area2 > 0.0
+    };
     for i in 0..r.len() {
         let (a, b) = (r[i], r[(i + 1) % r.len()]);
         if (a[0] - b[0]).abs() < 1e-6 && (a[1] - b[1]).abs() < 1e-6 {
@@ -242,6 +285,12 @@ pub fn skirt_quads_cut(ring: &[[f32; 2]], base: f32, bottom: f32, cuts: &[([f32;
         if t < 1.0 {
             spans.push((t, 1.0, base));
         }
+        // the side's outward normal, horizontal (one for every span of the side)
+        let normal = if normals {
+            eo_assets::glb::pack_normal(if outward_right { glam::Vec3::new(dz, 0.0, -dx) } else { glam::Vec3::new(-dz, 0.0, dx) })
+        } else {
+            0
+        };
         for (t0, t1, top) in spans {
             if !(top > bottom) || t1 - t0 < 1e-6 {
                 continue;
@@ -249,7 +298,7 @@ pub fn skirt_quads_cut(ring: &[[f32; 2]], base: f32, bottom: f32, cuts: &[([f32;
             let (p0, p1) = ([a[0] + dx * t0, a[1] + dz * t0], [a[0] + dx * t1, a[1] + dz * t1]);
             let s = verts.len() as u32;
             for (p, y) in [(p0, bottom), (p1, bottom), (p1, top), (p0, top)] {
-                verts.push(Vertex { pos: [p[0], y, p[1]], normal: 0, color });
+                verts.push(Vertex { pos: [p[0], y, p[1]], normal, color });
             }
             idx.extend_from_slice(&[s, s + 1, s + 2, s, s + 2, s + 3]);
         }
@@ -1240,6 +1289,70 @@ mod tests {
             mx = [mx[0].max(q[0]), mx[1].max(q[1])];
         }
         TerrainCut { chain: 0, s0: 0.0, s1: 0.0, ring, floor, min: mn, max: mx, canopy, buried_roof: None }
+    }
+
+    /// `--skirt-normals`: every skirt vertex carries the unit normal of its
+    /// side, horizontal and pointing out of the ring, whichever way the ring
+    /// runs, closed or open, convex or not, cut under an apron or not, at a
+    /// kilometre from the origin as the Stockton approach's skirts stand; the
+    /// same positions and triangles as without it, whose vertices carry 0.
+    #[test]
+    fn skirt_normals_point_out_of_the_ring() {
+        let inside = |ring: &[[f64; 2]], p: [f64; 2]| {
+            let mut hit = false;
+            for i in 0..ring.len() {
+                let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
+                if (a[1] > p[1]) != (b[1] > p[1]) && p[0] < a[0] + (p[1] - a[1]) / (b[1] - a[1]) * (b[0] - a[0]) {
+                    hit = !hit;
+                }
+            }
+            hit
+        };
+        // a 21 x 13 m rectangle turned 8.6 degrees (the Stockton wall's heading) and an L, about (1077, -1370)
+        let (c, s) = (8.6f64.to_radians().cos(), 8.6f64.to_radians().sin());
+        let at = |x: f64, z: f64| [1077.6 + x * c - z * s, -1369.6 + x * s + z * c];
+        let rect: Vec<[f64; 2]> = [(0.0, 0.0), (21.0, 0.0), (21.0, 13.0), (0.0, 13.0)].iter().map(|&(x, z)| at(x, z)).collect();
+        let ell: Vec<[f64; 2]> = [(0.0, 0.0), (18.0, 0.0), (18.0, 6.0), (7.0, 6.0), (7.0, 15.0), (0.0, 15.0)].iter().map(|&(x, z)| at(x, z)).collect();
+        // an apron's mouth on the rectangle's first side, 6 to 11 m along it, its top 2.5 m below the base
+        let apron = ([at(6.0, 0.0)[0] as f32, at(6.0, 0.0)[1] as f32], [at(11.0, 0.0)[0] as f32, at(11.0, 0.0)[1] as f32], 30.0f32);
+        let mut cases = 0;
+        for poly in [rect.as_slice(), ell.as_slice()] {
+            for reversed in [false, true] {
+                for closed in [false, true] {
+                    for cuts in [vec![], vec![apron]] {
+                        let mut ring: Vec<[f32; 2]> = poly.iter().map(|p| [p[0] as f32, p[1] as f32]).collect();
+                        if reversed {
+                            ring.reverse();
+                        }
+                        if closed {
+                            ring.push(ring[0]);
+                        }
+                        let (mut v0, mut i0, mut v1, mut i1) = (vec![], vec![], vec![], vec![]);
+                        skirt_quads_with(&ring, 32.5, 20.0, &cuts, 0xd8d8d8, false, &mut v0, &mut i0);
+                        skirt_quads_with(&ring, 32.5, 20.0, &cuts, 0xd8d8d8, true, &mut v1, &mut i1);
+                        assert_eq!(i0, i1, "the same triangles");
+                        assert_eq!(v0.len(), v1.len());
+                        assert!(v0.len() >= 4 * poly.len(), "a quad on every side");
+                        for (a, b) in v0.iter().zip(&v1) {
+                            assert_eq!((a.pos, a.color, a.normal), (b.pos, b.color, 0), "off: the vertex as before");
+                        }
+                        for q in v1.chunks_exact(4) {
+                            assert!(q.iter().all(|v| v.normal == q[0].normal), "one normal a quad");
+                            let n = eo_assets::glb::unpack_normal(q[0].normal);
+                            assert!((n.length() - 1.0).abs() < 0.01, "unit: {n}");
+                            assert_eq!(n.y, 0.0, "horizontal: {n}");
+                            let side = glam::Vec3::from(q[1].pos) - glam::Vec3::from(q[0].pos);
+                            assert!(n.dot(side.normalize()).abs() < 0.01, "across its side: {n}, side {side}");
+                            let mid = [(q[0].pos[0] + q[1].pos[0]) as f64 / 2.0, (q[0].pos[2] + q[1].pos[2]) as f64 / 2.0];
+                            let step = |k: f64| [mid[0] + n.x as f64 * k, mid[1] + n.z as f64 * k];
+                            assert!(!inside(poly, step(0.05)) && inside(poly, step(-0.05)), "outward: {n} at {mid:?} (reversed {reversed})");
+                        }
+                        cases += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(cases, 16);
     }
 
     /// Stage A8: an open cut (x 0..40, z -6..6, its portal face at x 40)

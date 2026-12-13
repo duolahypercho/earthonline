@@ -455,7 +455,20 @@ mod tests {
 
     #[test]
     fn path_trace_shader_validates_and_matches_uniform_size() {
-        let src = shader_source();
+        use crate::look::{ShaderFeatures, with_shader_features};
+        for surface_lighting in [false, true] {
+            for photoreal in [false, true] {
+                let f = ShaderFeatures { surface_lighting, photoreal, rt_refine: photoreal, source_lighting: true, ..ShaderFeatures::ALL };
+                validate(&with_shader_features(ShaderFeatures { source_lighting: false, ..f }, shader_source));
+                let src = with_shader_features(f, shader_source);
+                assert_eq!(src.contains("rt_sun_visible(hp_w, sky_dir"), surface_lighting);
+                assert_eq!(src.contains("next_energy < 0.35"), !surface_lighting);
+                validate(&src);
+            }
+        }
+    }
+
+    fn validate(src: &str) {
         let m = wgpu::naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
         wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all())
             .validate(&m)

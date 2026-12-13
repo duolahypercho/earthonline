@@ -109,11 +109,26 @@ FN_STR_PARAMS = re.compile(r"\b([a-z_][a-z0-9_]*)\s*:\s*&(?:'[a-z_]+\s+)?str\b")
 FN_CLOSURE_PARAMS = re.compile(r"\b([a-z_][a-z0-9_]*)\s*:\s*(?:&\s*dyn|impl)\s+Fn\(\s*&str\s*\)\s*->\s*bool")
 
 
+def _call_args(line: str, open_paren: int) -> str:
+    """Slice inside the balanced `(...)` starting at `open_paren`."""
+    depth = 0
+    for i in range(open_paren, len(line)):
+        c = line[i]
+        if c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+            if depth == 0:
+                return line[open_paren + 1 : i]
+    return line[open_paren + 1 :]
+
+
 def helper_names(files: list[Path]) -> tuple[dict[str, tuple[str, ...]], dict[str, set[str]]]:
     """The switch helpers and the forms each reads: HELPERS (both forms), every fn whose
-    body builds a switch name (`--no-` alone when it only builds that form), and every fn
-    that passes one of its own `&str` parameters on to a helper (a wrapper such as
-    `shore_ground(name)` over `shore_ground_in(args, name)`), to a fixed point.
+    body builds a switch name (`--no-` alone when it only builds that form) and takes a
+    `&str` parameter, and every fn that passes one of its own `&str` parameters on to a
+    helper (a wrapper such as `shore_ground(name)` over `shore_ground_in(args, name)`),
+    to a fixed point.
 
     Also the closure parameters that read switches: a fn's `on: &dyn Fn(&str) -> bool`
     parameter, when some call of the fn passes a helper in (`gg3_ground_wgsl(&|n|
@@ -131,8 +146,9 @@ def helper_names(files: list[Path]) -> tuple[dict[str, tuple[str, ...]], dict[st
                 sig = code.split(m.group(1), 1)[1]
                 bodies.append((current, FN_STR_PARAMS.findall(sig), FN_CLOSURE_PARAMS.findall(sig), []))
             if current:
-                for b in BUILDS_NAME.finditer(code):
-                    built[current].add("--no-" if "no-" in b.group(0) else "--")
+                if bodies[-1][1]:  # only a fn taking `&str` can be a switch-name reader
+                    for b in BUILDS_NAME.finditer(code):
+                        built[current].add("--no-" if "no-" in b.group(0) else "--")
                 bodies[-1][3].append(code)
     for fn, kinds in built.items():
         if fn not in forms:
@@ -140,27 +156,35 @@ def helper_names(files: list[Path]) -> tuple[dict[str, tuple[str, ...]], dict[st
     grew = True
     while grew:
         grew = False
-        call = re.compile(r"\b(" + "|".join(sorted(forms, key=len, reverse=True)) + r")\s*\(([^;]*)")
+        call = re.compile(r"(?<!\.)\b(" + "|".join(sorted(forms, key=len, reverse=True)) + r")\s*\(")
         for fn, params, _, lines in bodies:
             if fn in forms or not params:
                 continue
             for line in lines:
-                m = call.search(line)
-                if m and m.group(1) != fn and any(re.search(rf"\b{p}\b", m.group(2)) for p in params):
-                    forms[fn] = forms[m.group(1)]
-                    grew = True
+                matched = False
+                for m in call.finditer(line):
+                    if m.group(1) == fn or re.search(r"\bfn\s+$", line[: m.start()]):
+                        continue
+                    args = _call_args(line, m.end() - 1)
+                    if any(re.search(rf"\b{p}\b", args) for p in params):
+                        forms[fn] = forms[m.group(1)]
+                        grew = True
+                        matched = True
+                        break
+                if matched:
                     break
     closures: dict[str, set[str]] = defaultdict(set)
     takers = {fn: cps for fn, _, cps, _ in bodies if cps}
     if takers:
-        taker_call = re.compile(r"\b(" + "|".join(sorted(takers, key=len, reverse=True)) + r")\s*\(([^;]*)")
+        taker_call = re.compile(r"(?<!\.)\b(" + "|".join(sorted(takers, key=len, reverse=True)) + r")\s*\(")
         helper_in = re.compile(r"\b(" + "|".join(sorted(forms, key=len, reverse=True)) + r")\b")
         for fn, _, _, lines in bodies:
             for line in lines:
                 for m in taker_call.finditer(line):
                     if re.search(r"\bfn\s+$", line[: m.start()]):
                         continue  # the taker's own definition
-                    h = helper_in.search(m.group(2))
+                    args = _call_args(line, m.end() - 1)
+                    h = helper_in.search(args)
                     if h:
                         for p in takers[m.group(1)]:
                             closures[m.group(1)].add(f"{p}\0" + "|".join(forms[h.group(1)]))
@@ -168,8 +192,7 @@ def helper_names(files: list[Path]) -> tuple[dict[str, tuple[str, ...]], dict[st
 
 
 def helper_call_re(names: set[str]) -> re.Pattern:
-    # the rest of the line after the call: arguments may hold calls
-    return re.compile(r"\b(" + "|".join(sorted(names, key=len, reverse=True)) + r")\s*\((.*)$")
+    return re.compile(r"(?<!\.)\b(" + "|".join(sorted(names, key=len, reverse=True)) + r")\s*\(")
 BARE = re.compile(r'"([a-z][a-z0-9-]*[a-z0-9])"')
 NAME_BIT_ROW = re.compile(r'\(\s*"([a-z][a-z0-9-]*[a-z0-9])"\s*,\s*[A-Z_0-9]+\s*\)')
 PREFIX_READ = re.compile(r'(?:strip_prefix|starts_with)\(\s*"(--[a-z0-9][a-z0-9-]*-)"\s*\)')
@@ -363,13 +386,17 @@ def scan(files: list[Path] | None = None, detail: dict | None = None) -> dict:
                 prefixes.append((m.group(1), {"file": rel, "line": no, "crate": crate}))
             if kind == "list":
                 body = code.split("=", 1)[1] if opened_here else code
-                tuples = TUPLE.findall(body)
+                struct_row = bool(switch_list and re.search(r'\bflag\s*:\s*"[a-z][a-z0-9-]*[a-z0-9]"', body))
+                tuples = [] if struct_row else TUPLE.findall(body)
                 chunks = tuples if tuples else [body]
                 for chunk in chunks:
                     carriers = [c for c in UPPER_IDENT.findall(chunk)] + [f"." + m for m in MUT_FIELD.findall(chunk)]
                     names = [m.group(1) for m in LIT.finditer(chunk)]
                     bare = []
-                    if switch_list and (tuples or re.search(r"SWITCHES\s*:\s*\[&str", code)):
+                    struct_flag = re.search(r'\bflag\s*:\s*"([a-z][a-z0-9-]*[a-z0-9])"', chunk) if switch_list else None
+                    if struct_flag:
+                        bare = [struct_flag.group(1)]
+                    elif switch_list and (tuples or re.search(r"SWITCHES\s*:\s*\[&str", code)):
                         bare = [b.group(1) for b in BARE.finditer(chunk) if not b.group(1).startswith("-")]
                         if tuples:
                             bare = bare[:1] if re.match(r'\s*"[a-z]', chunk) else []
@@ -394,7 +421,10 @@ def scan(files: list[Path] | None = None, detail: dict | None = None) -> dict:
                 for m in LIT.finditer(code):
                     sites[m.group(1)].append({"file": rel, "line": no, "crate": crate, "kind": kind})
             for m in HELPER_CALL.finditer(code):
-                for b in BARE.finditer(m.group(2)):
+                if re.search(r"\bfn\s+$", code[: m.start()]):
+                    continue
+                args = _call_args(code, m.end() - 1)
+                for b in BARE.finditer(args):
                     for pre in helper_forms[m.group(1)]:
                         sites[f"{pre}{b.group(1)}"].append({"file": rel, "line": no, "crate": crate, "kind": "read"})
             if in_list and depth <= 0:
@@ -476,6 +506,22 @@ def resolve_carriers(sites: dict, texts: dict, list_defs: dict, detail: dict | N
     def field_used(fd: str) -> bool:
         return fd in used_field
 
+    # Index constants in the same file (`pub const SOURCE_LIGHTING: usize = 4;` beside `LIGHT_SWITCHES`):
+    # a struct-row switch table carries its row `i` through the `usize` constant equal to `i`.
+    index_consts: dict[tuple[str, int], list[str]] = defaultdict(list)
+    idx_def = re.compile(r"\b(?:pub\s+)?const\s+([A-Z][A-Z0-9_]*)\s*:\s*usize\s*=\s*(\d+)\s*;")
+    for f, rows in texts.items():
+        try:
+            frel = f.relative_to(ROOT).as_posix()
+        except ValueError:
+            frel = f.as_posix()
+        for _, code, in_list in rows:
+            if in_list:
+                continue
+            im = idx_def.search(code)
+            if im:
+                index_consts[(frel, int(im.group(2)))].append(im.group(1))
+
     for name, ss in sites.items():
         for s in ss:
             if s.get("kind") != "list":
@@ -489,6 +535,8 @@ def resolve_carriers(sites: dict, texts: dict, list_defs: dict, detail: dict | N
                     carriers.append(bits[s["index"]])
                 else:
                     via = "index"
+            if not carriers and (s["file"], s["index"]) in index_consts:
+                carriers.extend(index_consts[(s["file"], s["index"])])
             if any((field_used(c[1:]) if c.startswith(".") else const_used(c)) for c in carriers):
                 via = "carrier"
             s["via"] = via

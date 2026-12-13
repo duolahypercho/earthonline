@@ -8,9 +8,8 @@ hash-verifies against the provenance file beside each asset.
 
 Those sources are nearly 2 GB across a few hundred files. Committing them
 would cost that much permanent Git history for bytes no build or
-runtime reads, so the binaries live in an object store and only
-`artifacts/ASSETS.lock.json` is committed. The JSON and Markdown provenance
-beside them stays in Git.
+runtime reads. The binaries live in an object store. Keep the source scripts,
+provenance and `artifacts/ASSETS.lock.json` in Git.
 
 This store is separate from the optional runtime content (people, motions,
 scanned surfaces, sound, sign art, far-shore terrain), which
@@ -83,8 +82,9 @@ only what a given task needs.
   one slips through another path.
 - `.blend1` (Blender autosave) and `.pyc` are regenerable junk: ignored,
   never archived.
-- Adding a source asset: drop the file in, run `npm run assets:lock`, run
-  `npm run assets:push`, then commit the lock change.
+- Adding a source asset: use `npm run assets:lock:merge` to retain unpulled
+  entries. Check the lock diff and run `npm run verify:asset-lock` before
+  publishing blobs with `npm run assets:push` and committing the lock change.
 - Provenance beside an asset stays accurate. Regenerate it with the asset's
   build script; never hand-edit a digest.
 

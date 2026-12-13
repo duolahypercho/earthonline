@@ -2882,24 +2882,20 @@ fn build_furniture_and_lamps(
         // Small circular stone splash pad
         concrete_mesh.lathe(p[0], p[1], &[[0.55, y - 0.18], [0.55, y + 0.06], [0.0, y + 0.065]], 8, conc_bench, None, None);
         // Fluted dark-green cast-iron pedestal + low pet-bowl spout
-        dark_metal.lathe(
+        dark_metal.round_lathe(
             p[0],
             p[1],
             &[[0.18, y + 0.05], [0.16, y + 0.14], [0.10, y + 0.22], [0.09, y + 0.88], [0.18, y + 0.94]],
             8,
             lamp_green,
-            None,
-            None,
         );
         // Brushed stainless basin rim & bubbler nozzle
-        chrome_metal.lathe(
+        chrome_metal.round_lathe(
             p[0],
             p[1],
             &[[0.18, y + 0.94], [0.20, y + 1.00], [0.16, y + 1.00], [0.04, y + 0.97], [0.0, y + 1.03]],
             8,
             fountain_steel,
-            None,
-            None,
         );
     }
 
@@ -2909,7 +2905,7 @@ fn build_furniture_and_lamps(
         let y = ground(p[0], p[1]);
         let h = 4.65;
         // Fluted dark-green SF park pole with stepped cast-iron plinth, collar rings & finial
-        dark_metal.lathe(
+        dark_metal.round_lathe(
             p[0],
             p[1],
             &[
@@ -2926,11 +2922,9 @@ fn build_furniture_and_lamps(
             ],
             8,
             lamp_green,
-            None,
-            None,
         );
         // Warm frosted acorn/globe luminaire
-        globe_mesh.lathe(
+        globe_mesh.round_lathe(
             p[0],
             p[1],
             &[
@@ -2942,18 +2936,14 @@ fn build_furniture_and_lamps(
             ],
             8,
             globe_white,
-            None,
-            None,
         );
         // Cast-iron acorn cap & spire finial
-        dark_metal.lathe(
+        dark_metal.round_lathe(
             p[0],
             p[1],
             &[[0.07, y + h + 0.31], [0.03, y + h + 0.36], [0.0, y + h + 0.48]],
             6,
             lamp_green,
-            None,
-            None,
         );
         lights.push(acorn_lamp_light(p, y));
     }

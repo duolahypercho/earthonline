@@ -143,15 +143,30 @@ fn butterfly(a: vec4<f32>, b: vec4<f32>, w: vec2<f32>) -> array<vec4<f32>, 2> {
     return array<vec4<f32>, 2>(a + t, a - t);
 }
 
-// 8 radix-2 Stockham stages over the workgroup arrays; thread j owns
-// butterfly j each stage. The result ends in (a0, b0) (an even stage count).
-fn stockham(j: u32) {
-    var ns = 1u;
-    for (var s = 0u; s < LOG2N; s = s + 1u) {
-        let k = j % ns;
+// Thread j loads and consumes the same pair (j, j + HALF) at the two ends
+// of the transform. Only the seven exchanges between stages need shared
+// memory and a barrier. Keep the two packed fields in butterfly order.
+struct FftPair {
+    a: array<vec4<f32>, 2>,
+    b: array<vec4<f32>, 2>,
+};
+
+fn stockham(j: u32, lo: array<vec4<f32>, 2>, hi: array<vec4<f32>, 2>) -> FftPair {
+    // Stage zero has a unit twiddle and writes consecutive pairs.
+    let first_a = butterfly(lo[0], hi[0], vec2<f32>(1.0, 0.0));
+    let first_b = butterfly(lo[1], hi[1], vec2<f32>(1.0, 0.0));
+    a1[2u * j] = first_a[0];
+    a1[2u * j + 1u] = first_a[1];
+    b1[2u * j] = first_b[0];
+    b1[2u * j + 1u] = first_b[1];
+    workgroupBarrier();
+
+    for (var s = 1u; s < LOG2N - 1u; s = s + 1u) {
+        let ns = 1u << s;
+        let k = j & (ns - 1u);
         let ang = TWO_PI * f32(k) / f32(2u * ns);
         let w = vec2<f32>(cos(ang), sin(ang));
-        let d = (j / ns) * ns * 2u + k;
+        let d = 2u * j - k; // 2 * (j - k) + k
         if ((s & 1u) == 0u) {
             let ra = butterfly(a0[j], a0[j + HALF], w);
             let rb = butterfly(b0[j], b0[j + HALF], w);
@@ -168,8 +183,12 @@ fn stockham(j: u32) {
             b0[d + ns] = rb[1];
         }
         workgroupBarrier();
-        ns = ns * 2u;
     }
+
+    // Stage seven reads stage six from a1/b1. Here k == d == j.
+    let ang = TWO_PI * f32(j) / f32(N);
+    let w = vec2<f32>(cos(ang), sin(ang));
+    return FftPair(butterfly(a1[j], a1[j + HALF], w), butterfly(b1[j], b1[j + HALF], w));
 }
 
 @compute @workgroup_size(128)
@@ -177,20 +196,12 @@ fn fft_rows(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_id) 
     let c = wg.x / N;
     let m = wg.x % N;
     let j = lid.x;
-    for (var e = 0u; e < 2u; e = e + 1u) {
-        let n = j + e * HALF;
-        let p = packed(c, m, n);
-        a0[n] = p[0];
-        b0[n] = p[1];
-    }
-    workgroupBarrier();
-    stockham(j);
-    for (var e = 0u; e < 2u; e = e + 1u) {
-        let n = j + e * HALF;
-        let at = (c * N * N + m * N + n) * 2u;
-        spec[at] = a0[n];
-        spec[at + 1u] = b0[n];
-    }
+    let pair = stockham(j, packed(c, m, j), packed(c, m, j + HALF));
+    let at = (c * N * N + m * N + j) * 2u;
+    spec[at] = pair.a[0];
+    spec[at + 1u] = pair.b[0];
+    spec[at + 2u * HALF] = pair.a[1];
+    spec[at + 2u * HALF + 1u] = pair.b[1];
 }
 
 @compute @workgroup_size(128)
@@ -198,19 +209,16 @@ fn fft_cols(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_id) 
     let c = wg.x / N;
     let n = wg.x % N;
     let j = lid.x;
-    for (var e = 0u; e < 2u; e = e + 1u) {
-        let m = j + e * HALF;
-        let at = (c * N * N + m * N + n) * 2u;
-        a0[m] = spec[at];
-        b0[m] = spec[at + 1u];
-    }
-    workgroupBarrier();
-    stockham(j);
+    let at = (c * N * N + j * N + n) * 2u;
+    let other = at + 2u * HALF * N;
+    let lo = array<vec4<f32>, 2>(spec[at], spec[at + 1u]);
+    let hi = array<vec4<f32>, 2>(spec[other], spec[other + 1u]);
+    let pair = stockham(j, lo, hi);
     for (var e = 0u; e < 2u; e = e + 1u) {
         let m = j + e * HALF;
         let sgn = select(-1.0, 1.0, ((m + n) & 1u) == 0u);
-        let u = a0[m] * sgn;
-        let v = b0[m] * sgn;
+        let u = select(pair.a[0], pair.a[1], e == 1u) * sgn;
+        let v = select(pair.b[0], pair.b[1], e == 1u) * sgn;
         let height = u.x;
         let dx = u.y * fp.choppiness;
         let dz = u.z * fp.choppiness;

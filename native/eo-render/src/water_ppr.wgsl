@@ -60,6 +60,23 @@ fn ppr_project(@builtin(global_invocation_id) id: vec3<u32>) {
     if (h < select(0.05, 0.01, lq_ppr)) {
         return;
     }
+    // Reject mirrors outside the frame or the packed offset range before
+    // fetching four more depths and reconstructing the surface normal.
+    let pm = vec3<f32>(p.x, sea - h, p.z);
+    let c = wu.view_proj * vec4<f32>(pm, 1.0);
+    if (c.w <= 0.1) {
+        return;
+    }
+    let uv = vec2<f32>(c.x / c.w * 0.5 + 0.5, 0.5 - c.y / c.w * 0.5);
+    if (any(uv < vec2<f32>(0.0)) || any(uv >= vec2<f32>(1.0))) {
+        return;
+    }
+    let q = vec2<i32>(uv * vec2<f32>(dims));
+    let ox = px.x - q.x;
+    let oy = q.y - px.y; // the source stands above its mirror image
+    if (oy < 0 || oy > 2047 || abs(ox) > 511) {
+        return;
+    }
     // the surface's normal from its neighbours (the nearer of each pair, so an edge takes its own side)
     let pr = pp_world(px + vec2<i32>(1, 0), dims);
     let pl = pp_world(px - vec2<i32>(1, 0), dims);
@@ -94,21 +111,6 @@ fn ppr_project(@builtin(global_invocation_id) id: vec3<u32>) {
         } else if (cm_dot < 0.02) {
             return;
         }
-    }
-    let pm = vec3<f32>(p.x, sea - h, p.z);
-    let c = wu.view_proj * vec4<f32>(pm, 1.0);
-    if (c.w <= 0.1) {
-        return;
-    }
-    let uv = vec2<f32>(c.x / c.w * 0.5 + 0.5, 0.5 - c.y / c.w * 0.5);
-    if (any(uv < vec2<f32>(0.0)) || any(uv >= vec2<f32>(1.0))) {
-        return;
-    }
-    let q = vec2<i32>(uv * vec2<f32>(dims));
-    let ox = px.x - q.x;
-    let oy = q.y - px.y; // the source stands above its mirror image
-    if (oy < 0 || oy > 2047 || abs(ox) > 511) {
-        return;
     }
     // the mirrored point's view depth, log2 over 0.25 m .. 64 km in 2047 steps, nearer larger
     let lk = clamp(log2(max(c.w, 0.25) / 0.25) * (2047.0 / 18.0), 0.0, 2046.0);

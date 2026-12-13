@@ -448,6 +448,61 @@ pub fn salesforce_opened(site: &Value, g: &GroundGrid, open: bool) -> Out {
 pub const COIT_FLUTE_DEPTH_M: f64 = 0.45;
 pub const COIT_RIB_SHARE: f64 = 0.34;
 
+const COIT_GALLERY_FACETS: usize = 48;
+const COIT_LANTERN_FACETS: usize = 32;
+
+fn coit_openings_args(args: impl IntoIterator<Item = impl AsRef<std::ffi::OsStr>>) -> bool {
+    let mut enabled = false;
+    for arg in args {
+        if arg.as_ref() == "--no-coit-openings" {
+            return false;
+        }
+        enabled |= arg.as_ref() == "--coit-openings";
+    }
+    enabled
+}
+
+fn coit_openings_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| coit_openings_args(std::env::args_os()))
+}
+
+// Clip each painted opening to the faces of the same polygon as the backing
+// concrete, at the original panel radius. The gallery crowns and lantern
+// centres in the site record fall on facet seams.
+fn coit_panel(
+    mesh: &mut MeshArrays,
+    [cx, cz]: [f64; 2],
+    sides: usize,
+    radius: f64,
+    [start, end]: [f64; 2],
+    [sill, spring, crown]: [f64; 3],
+    color: Rgb,
+) {
+    let step = 2.0 * PI / sides as f64;
+    let apothem = radius * (0.5 * step).cos();
+    let mid = (start + end) * 0.5;
+    for k in (start / step).floor() as usize..(end / step).ceil() as usize {
+        let left = start.max(k as f64 * step);
+        let right = end.min((k + 1) as f64 * step);
+        if right - left < 1e-10 {
+            continue; // round-off at a shared boundary
+        }
+        let normal = (k as f64 + 0.5) * step;
+        let edge = |a: f64| {
+            let r = apothem / (a - normal).cos();
+            let x = cx + r * a.cos();
+            let z = cz - r * a.sin();
+            let t = ((a - mid) / (end - mid)).abs();
+            let head = crown - (crown - spring) * t;
+            ([x, sill, z], [x, head, z])
+        };
+        let (a, d) = edge(left);
+        let (b, c) = edge(right);
+        mesh.quad(a, b, c, d, color);
+    }
+}
+
 pub fn coit(site: &Value, g: &GroundGrid) -> Out {
     coit_opened(site, g, false)
 }
@@ -456,6 +511,10 @@ pub fn coit(site: &Value, g: &GroundGrid) -> Out {
 /// solid band and its painted openings, which the gallery draws as a real
 /// arcade, and the far item's band there (as towers.rs `coit_opened`).
 pub fn coit_opened(site: &Value, g: &GroundGrid, open: bool) -> Out {
+    coit_mesh(site, g, open, coit_openings_enabled())
+}
+
+fn coit_mesh(site: &Value, g: &GroundGrid, open: bool, conform: bool) -> Out {
     let d = &site["dimensions"];
     let concrete_c = hex(d, "concreteSrgb");
     let shade = concrete_c.map(|c| c * 0.82);
@@ -509,7 +568,7 @@ pub fn coit_opened(site: &Value, g: &GroundGrid, open: bool) -> Out {
         }
     }
     if !open {
-        concrete.lathe(cx, cz, &[[r1, bel0], [r1, bel1]], 48, shade, None, None);
+        concrete.lathe(cx, cz, &[[r1, bel0], [r1, bel1]], COIT_GALLERY_FACETS, shade, None, None);
     }
     let cornice_r = r1 + 0.7;
     concrete.lathe(cx, cz, &[[r1, bel1], [cornice_r, bel1], [cornice_r, bel1 + cornice_m], [lr + 0.6, bel1 + cornice_m], [0.0, bel1 + cornice_m + 0.01]], 48, concrete_c, None, None);
@@ -522,16 +581,24 @@ pub fn coit_opened(site: &Value, g: &GroundGrid, open: bool) -> Out {
         let p = |a: f64, y: f64| [cx + a.cos() * r, y, cz - a.sin() * r];
         let sill = bel0 + 0.9;
         let spring = bel1 - 1.8;
+        if conform {
+            coit_panel(&mut openings, [cx, cz], COIT_GALLERY_FACETS, r, [a0, a1], [sill, spring, bel1 - 0.6], opening);
+            continue;
+        }
         openings.quad(p(a0, sill), p(a1, sill), p(a1, spring), p(a0, spring), opening);
         openings.tri(p(a0, spring), p(a1, spring), p(am, bel1 - 0.6), opening);
     }
     let l0 = bel1 + cornice_m;
-    concrete.lathe(cx, cz, &[[lr, l0], [lr, top - 0.8], [lr + 0.3, top - 0.8], [lr + 0.3, top - 0.3], [0.0, top]], 32, concrete_c, None, None);
+    concrete.lathe(cx, cz, &[[lr, l0], [lr, top - 0.8], [lr + 0.3, top - 0.8], [lr + 0.3, top - 0.3], [0.0, top]], COIT_LANTERN_FACETS, concrete_c, None, None);
     for k in 0..8 {
         let a0 = ((k as f64 + 0.25) / 8.0) * PI * 2.0;
         let a1 = ((k as f64 + 0.75) / 8.0) * PI * 2.0;
         let r = lr + 0.05;
         let p = |a: f64, y: f64| [cx + a.cos() * r, y, cz - a.sin() * r];
+        if conform {
+            coit_panel(&mut openings, [cx, cz], COIT_LANTERN_FACETS, r, [a0, a1], [l0 + 0.6, top - 1.2, top - 1.2], opening);
+            continue;
+        }
         openings.quad(p(a0, l0 + 0.6), p(a1, l0 + 0.6), p(a1, top - 1.2), p(a0, top - 1.2), opening);
     }
     if open {
@@ -559,6 +626,86 @@ pub fn coit_opened(site: &Value, g: &GroundGrid, open: bool) -> Out {
         materials,
         lights: vec![],
         stats: serde_json::json!({ "baseY": base_ground, "topY": top, "shaftRadiusM": r0, "shaftFootY": base, "fluteDepthM": COIT_FLUTE_DEPTH_M }),
+    }
+}
+
+#[test]
+fn coit_openings_conform_to_gallery_and_lantern_facets() {
+    use crate::geometry::Frozen;
+
+    assert!(!coit_openings_args(["eo-app"]));
+    assert!(coit_openings_args(["--coit-openings"]));
+    assert!(!coit_openings_args(["--coit-openings", "--no-coit-openings"]));
+    assert!(!coit_openings_args(["--no-coit-openings", "--coit-openings"]));
+
+    let js = LandmarksJs::get();
+    let site = &js.buildings["coit-tower"];
+    let entry = &js.registry["coit-tower"];
+    let ground = entry.ground.sampled(&|_, _| Some(0.0));
+    let d = &site["dimensions"];
+    let bel = n(d, "belvedereToM");
+    let point = |mesh: &Frozen, i: u32| {
+        let j = i as usize * 3;
+        [0, 1, 2].map(|k| mesh.positions[j + k] as f64)
+    };
+    for open in [false, true] {
+        let old = coit_mesh(site, &ground, open, false);
+        let new = coit_mesh(site, &ground, open, true);
+        assert_eq!(old.stats, new.stats);
+        assert_eq!(old.far.positions, new.far.positions);
+        assert_eq!(old.far.indices, new.far.indices);
+        assert_eq!(new.groups.len(), n(&entry.budget, "mainDraws") as usize);
+        let wall = &new.groups[0].1;
+        assert_eq!(wall.positions, old.groups[0].1.positions);
+        assert_eq!(wall.indices, old.groups[0].1.indices);
+        let panes = &new.groups[1].1;
+        assert_eq!(new.groups[1].0, "openings");
+        assert!(wall.triangles() + panes.triangles() <= n(&entry.budget, "triangles") as usize);
+        assert!(new.far.triangles() <= n(&entry.budget, "farTriangles") as usize);
+        assert_eq!(panes.triangles(), if open { 32 } else { 128 });
+
+        for (sill, count, strips, penetration) in [
+            (n(d, "belvedereFromM") + 0.9, if open { 0 } else { 12 }, 4, 0.025),
+            (bel + n(d, "corniceM") + 0.6, 8, 2, 0.008),
+        ] {
+            // Take supporting planes from the actual concrete crossing this sill.
+            let mut planes = Vec::new();
+            for tri in wall.indices.chunks_exact(3) {
+                let [a, b, c] = [0, 1, 2].map(|k| point(wall, tri[k]));
+                if a[1].min(b[1]).min(c[1]) < sill && a[1].max(b[1]).max(c[1]) > sill {
+                    let i = tri[0] as usize * 3;
+                    let nx = wall.normals[i] as f64;
+                    let nz = wall.normals[i + 2] as f64;
+                    planes.push(move |p: V3| (p[0] - a[0]) * nx + (p[2] - a[2]) * nz);
+                }
+            }
+            // Every original bottom chord passes inside the wall at its midpoint.
+            let before = &old.groups[1].1;
+            let mut crossed = 0;
+            for tri in before.indices.chunks_exact(3) {
+                let [a, b] = [0, 1].map(|k| point(before, tri[k]));
+                if (a[1] - sill).abs() < 0.001 && (b[1] - sill).abs() < 0.001 {
+                    let mid = [0, 1, 2].map(|k| 0.5 * (a[k] + b[k]));
+                    assert!(planes.iter().all(|distance| distance(mid) < -penetration));
+                    crossed += 1;
+                }
+            }
+            assert_eq!(crossed, count);
+
+            // One supporting plane must clear all three vertices and thus the
+            // entire triangle, including the centre of the old chord.
+            let mut checked = 0;
+            for tri in panes.indices.chunks_exact(3) {
+                let p = [0, 1, 2].map(|k| point(panes, tri[k]));
+                if (p[0][1] - sill).abs() < 0.001 {
+                    assert!(planes.iter().any(|distance| {
+                        p.iter().all(|&v| (0.049..0.051).contains(&distance(v)))
+                    }));
+                    checked += 1;
+                }
+            }
+            assert_eq!(checked, count * strips * 2);
+        }
     }
 }
 

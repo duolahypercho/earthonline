@@ -1,0 +1,268 @@
+//! Opt-in readback of matching image patches across the actual frame graph.
+//! The capture driver maps a single buffer after the frame has finished.
+//! Normal gameplay has no sample allocation, copies, mapping, or waits.
+use crate::{GpuContext, ambient_bake::f16_value};
+use anyhow::{Result, ensure};
+use serde_json::{Value, json};
+use std::sync::Mutex;
+use wgpu::{BufferUsages, TextureFormat as F};
+
+const SIDE: u32 = 31;
+const PITCH: u32 = 256;
+const BYTES: u64 = (SIDE * PITCH) as u64;
+const MAX_LAYERS: usize = 16;
+const STATE: u64 = 256;
+
+struct Layer {
+    name: &'static str,
+    format: F,
+    size: [u32; 2],
+    side: u32,
+}
+#[derive(Default)]
+struct Frame {
+    layers: Vec<Layer>,
+    camera: bool,
+    serial: u64,
+}
+pub struct Samples {
+    uv: Vec<[f32; 2]>,
+    buffer: wgpu::Buffer,
+    frame: Mutex<Frame>,
+}
+
+fn bytes_per_pixel(f: F) -> Option<usize> {
+    match f {
+        F::Rgba16Float => Some(8),
+        F::R32Float
+        | F::Rgb10a2Unorm
+        | F::Rgba8Unorm
+        | F::Rgba8UnormSrgb
+        | F::Bgra8Unorm
+        | F::Bgra8UnormSrgb => Some(4),
+        _ => None,
+    }
+}
+
+fn decode(f: F, p: &[u8]) -> [f32; 4] {
+    match f {
+        F::Rgba16Float => [0, 2, 4, 6].map(|i| f16_value(u16::from_le_bytes([p[i], p[i + 1]]))),
+        F::R32Float => [f32::from_le_bytes(p[..4].try_into().unwrap()), 0., 0., 1.],
+        F::Rgb10a2Unorm => {
+            let v = u32::from_le_bytes(p[..4].try_into().unwrap());
+            [
+                (v & 1023) as f32 / 1023.,
+                ((v >> 10) & 1023) as f32 / 1023.,
+                ((v >> 20) & 1023) as f32 / 1023.,
+                (v >> 30) as f32 / 3.,
+            ]
+        }
+        F::Bgra8Unorm | F::Bgra8UnormSrgb => [2, 1, 0, 3].map(|i| p[i] as f32 / 255.),
+        _ => [0, 1, 2, 3].map(|i| p[i] as f32 / 255.),
+    }
+}
+fn linear(c: f32) -> f32 {
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+// Keep the same field of view for quarter/half-rate shading and full-rate
+// color. Round to a physical texel, with one sample at the smallest mip.
+fn patch_side(full: [u32; 2], size: [u32; 2]) -> u32 {
+    let scale = (size[0] as f32 / full[0] as f32).min(size[1] as f32 / full[1] as f32);
+    ((SIDE as f32 * scale).round() as u32).clamp(1, SIDE.min(size[0]).min(size[1]))
+}
+
+fn origin(uv: [f32; 2], size: [u32; 2], side: u32) -> [u32; 2] {
+    [0, 1].map(|i| {
+        ((uv[i] * size[i] as f32).round() as u32)
+            .saturating_sub(side / 2)
+            .min(size[i] - side)
+    })
+}
+
+impl Samples {
+    pub fn new(d: &wgpu::Device, uv: Vec<[f32; 2]>) -> Result<Self> {
+        ensure!(
+            (1..=32).contains(&uv.len()) && uv.iter().flatten().all(|x| (0.0..=1.).contains(x)),
+            "light samples need 1..32 normalized UV pairs"
+        );
+        let buffer = d.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("linear lighting samples"),
+            size: STATE + BYTES * uv.len() as u64 * MAX_LAYERS as u64,
+            usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        Ok(Self {
+            uv,
+            buffer,
+            frame: Mutex::new(Frame::default()),
+        })
+    }
+    pub(crate) fn begin(&self) {
+        let mut f = self.frame.lock().unwrap();
+        f.layers.clear();
+        f.camera = false;
+        f.serial += 1;
+    }
+    pub(crate) fn camera(&self, enc: &mut wgpu::CommandEncoder, state: &wgpu::Buffer) {
+        enc.copy_buffer_to_buffer(state, 0, &self.buffer, 0, crate::cine_post::CAM_STATE_BYTES);
+        self.frame.lock().unwrap().camera = true;
+    }
+    pub(crate) fn capture(
+        &self,
+        enc: &mut wgpu::CommandEncoder,
+        name: &'static str,
+        src: &wgpu::TextureView,
+    ) {
+        let tex = src.texture();
+        if tex.sample_count() != 1
+            || !tex.usage().contains(wgpu::TextureUsages::COPY_SRC)
+            || bytes_per_pixel(tex.format()).is_none()
+        {
+            return;
+        }
+        let mut f = self.frame.lock().unwrap();
+        let layer = f.layers.len();
+        assert!(layer < MAX_LAYERS);
+        let size = [tex.width(), tex.height()];
+        let full = f.layers.first().map_or(size, |raster| raster.size);
+        let side = patch_side(full, size);
+        for (i, &uv) in self.uv.iter().enumerate() {
+            let [x, y] = origin(uv, size, side);
+            enc.copy_texture_to_buffer(
+                wgpu::TexelCopyTextureInfo {
+                    texture: tex,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d { x, y, z: 0 },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &self.buffer,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: STATE + BYTES * (layer * self.uv.len() + i) as u64,
+                        bytes_per_row: Some(PITCH),
+                        rows_per_image: None,
+                    },
+                },
+                wgpu::Extent3d {
+                    width: side,
+                    height: side,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
+        f.layers.push(Layer {
+            name,
+            format: tex.format(),
+            size,
+            side,
+        });
+    }
+
+    pub fn read(&self, ctx: &GpuContext) -> Result<Value> {
+        let f = self.frame.lock().unwrap();
+        let bytes = crate::read_mapped(ctx, &self.buffer)?;
+        let mut result = json!({"frame":f.serial,"uv":self.uv,"layers":{}});
+        if f.camera {
+            let s: Vec<f32> =
+                bytemuck::pod_collect_to_vec(&bytes[..crate::cine_post::CAM_STATE_BYTES as usize]);
+            result["meter"] = json!({"ev":s[0],"gain":s[1],"mean":s[2],"sun_e":s[3],"init":s[4],"k_shadow":s[5],"k_high":s[6],"lo":s[7],"held":s[10],"shade_k":s[11],"outdoor_held":s[16]});
+        }
+        for (j, l) in f.layers.iter().enumerate() {
+            let mut patches = vec![];
+            for (i, &uv) in self.uv.iter().enumerate() {
+                let start = (STATE + BYTES * (j * self.uv.len() + i) as u64) as usize;
+                let mut sums = [0f64; 4];
+                let mut valid = 0;
+                let mut y_sum = 0.;
+                let mut y2 = 0.;
+                for r in 0..l.side as usize {
+                    for c in 0..l.side as usize {
+                        let o = start + r * PITCH as usize + c * bytes_per_pixel(l.format).unwrap();
+                        let mut rgba = decode(l.format, &bytes[o..]);
+                        ensure!(
+                            rgba.iter().all(|x| x.is_finite()),
+                            "nonfinite {} sample at {uv:?}",
+                            l.name
+                        );
+                        if l.format == F::R32Float && rgba[0] > 0. {
+                            valid += 1
+                        }
+                        if l.name == "display" {
+                            for x in &mut rgba[..3] {
+                                *x = linear(*x)
+                            }
+                        }
+                        for (sum, v) in sums.iter_mut().zip(rgba) {
+                            *sum += v as f64
+                        }
+                        let y = 0.2126 * rgba[0] as f64
+                            + 0.7152 * rgba[1] as f64
+                            + 0.0722 * rgba[2] as f64;
+                        y_sum += y;
+                        y2 += y * y;
+                    }
+                }
+                let n = (l.side * l.side) as f64;
+                // Keep the addressed texel too. A 31-pixel mean can hide
+                // a 2-pixel silhouette or mix different compact HDR scales.
+                let start_xy = origin(uv, l.size, l.side);
+                let center = [0, 1].map(|axis| {
+                    ((uv[axis] * l.size[axis] as f32).round() as u32).min(l.size[axis] - 1)
+                });
+                let at = start + (center[1] - start_xy[1]) as usize * PITCH as usize
+                    + (center[0] - start_xy[0]) as usize * bytes_per_pixel(l.format).unwrap();
+                let mut pixel = decode(l.format, &bytes[at..]);
+                if l.name == "display" {
+                    for x in &mut pixel[..3] { *x = linear(*x); }
+                }
+                let mut patch = json!({"origin":start_xy,"mean":sums.map(|s|s/n),"pixel":center,"rgba":pixel});
+                if l.format == F::R32Float {
+                    patch["valid_fraction"] = json!(valid as f64 / n);
+                } else if matches!(
+                    l.name,
+                    "raster"
+                        | "composite"
+                        | "scene"
+                        | "resolved"
+                        | "display"
+                        | "environment"
+                        | "direct"
+                        | "ray_radiance"
+                ) {
+                    patch["y"] = json!(y_sum / n);
+                    patch["sigma"] = json!((y2 / n - (y_sum / n).powi(2)).max(0.).sqrt());
+                }
+                patches.push(patch);
+            }
+            result["layers"][l.name] = json!({"size":l.size,"side":l.side,"format":format!("{:?}",l.format),"patches":patches});
+        }
+        Ok(result)
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn light_samples_clip_at_edges_and_decode_hdr_and_gbuffer() {
+        let full = [1920, 1080];
+        assert_eq!(patch_side(full, full), 31);
+        assert_eq!(patch_side(full, [960, 540]), 16);
+        assert_eq!(patch_side(full, [480, 270]), 8);
+        assert_eq!(patch_side(full, [1, 1]), 1);
+        assert_eq!(origin([1., 0.], [1920, 1080], 31), [1889, 0]);
+        assert_eq!(origin([0.5, 0.5], [1920, 1080], 31), [945, 525]);
+        assert_eq!(
+            decode(F::Rgba16Float, &[0, 60, 0, 64, 0, 56, 0, 0]),
+            [1., 2., 0.5, 0.]
+        );
+        assert_eq!(
+            decode(F::Rgb10a2Unorm, &0xc00003ffu32.to_le_bytes()),
+            [1., 0., 0., 1.]
+        );
+        assert!((linear(0.5) - 0.21404114).abs() < 1e-6);
+    }
+}

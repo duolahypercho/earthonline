@@ -3,9 +3,9 @@
  "rule": 2,
  "note": "static: a site is one place in code that begins a pass; a site may run many times a frame or not at all.",
  "counts": {
-  "sites": 106,
+  "sites": 107,
   "timed": 16,
-  "conditional": 58,
+  "conditional": 59,
   "untimed": 31,
   "unknown": 1
  },
@@ -175,6 +175,12 @@
   "native/eo-render/src/far_shadow.rs": {
    "timed": 0,
    "conditional": 2,
+   "untimed": 0,
+   "unknown": 0
+  },
+  "native/eo-render/src/lab_smoke.rs": {
+   "timed": 0,
+   "conditional": 1,
    "untimed": 0,
    "unknown": 0
   },
@@ -401,6 +407,13 @@
    "kind": "compute",
    "label": "hybrid-rooms-cull-plain",
    "timer": "untimed"
+  },
+  {
+   "file": "native/eo-render/src/lab_smoke.rs",
+   "n": 1,
+   "kind": "render",
+   "label": "lab smoke",
+   "timer": "conditional"
   },
   {
    "file": "native/eo-render/src/lawn_blades.rs",

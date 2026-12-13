@@ -182,7 +182,12 @@ fn sward_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) ->
     var kind_w_mul = 1.0;
     var kind_id = 0u; // 0 live, 1 dying/dead straw, 2 low curled thatch, 3 flat weed rosette, 4 clover leaflet
     let bj = sw_hb(seed, i, 0x16u);
+// sf:NATURAL_GRASS-
     let tuft_sp = ts_noise(root.xz / 0.68 + vec2<f32>(3.4, 7.1));
+// sf:end
+// sf:NATURAL_GRASS+
+    let tuft_sp = f32(c.group >> 27u) / 31.0;
+// sf:end
     if (TS_LAWN_PHOTOREAL) {
         // Radial tuft crown fanning: center blades grow taller and more upright, outer rim blades
         // arch outward at steeper lean angles, creating organic clumping and micro-pockets of thatch.
@@ -195,7 +200,15 @@ fn sward_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) ->
         // Fuller live blade width so tufts fill out lushly instead of sparse sticks.
         kind_w_mul = mix(1.12, 1.42, sw_hb(seed, i, 0x24u));
     }
+// sf:NATURAL_GRASS-
     let lean_dir = t1 * cos(lean_az) + t2 * sin(lean_az);
+// sf:end
+// sf:NATURAL_GRASS+
+    let grain_z = f32((c.group >> 17u) & 31u) / 31.0;
+    let lay = f32((c.group >> 22u) & 31u) * (2.0 / 31.0) - 1.0;
+    let grain = vec3<f32>(sqrt(max(1.0 - grain_z * grain_z, 0.0)), 0.0, grain_z);
+    let lean_dir = normalize(t1 * cos(lean_az) + t2 * sin(lean_az) + (grain - up * dot(up, grain)) * (0.38 * lay));
+// sf:end
     if (TS_LAWN_KINDS || TS_LAWN_PHOTOREAL) {
         let bk = sw_hb(seed, i, 0x21u);
         let weed_patch = smoothstep(0.64, 0.86, ts_noise(root.xz / 4.2 + vec2<f32>(8.1, 2.7)));
@@ -287,6 +300,12 @@ fn sward_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) ->
     out.world = world;
     out.n_terr = n_terr;
     out.n_blade = n_round;
+// sf:NATURAL_GRASS+
+    if (kind_id == 0u) {
+        let dry_tip = smoothstep(0.91 - 0.37 * cure, 1.0, t) * smoothstep(0.14, 0.62, cure + 0.18 * bj);
+        alb = mix(alb, pr.straw, 0.43 * dry_tip);
+    }
+// sf:end
     out.albedo = alb;
     // the torn mown tip: its last 1-3 mm paler
     let tip_m = mix(0.001, 0.003, sw_hb(seed, i, 0x1au));
@@ -315,7 +334,13 @@ fn sw_shade(in: SwOut, front: bool) -> vec4<f32> {
         let ground = ts_albedo(f, TsPatch(preset, in.blade.y, 1.0e4));
         let thatch = mix(pr.straw * 0.82, pr.soil, 0.42);
         let to_g = clamp(-in.blade.x - 1.0, 0.0, 1.0);
+// sf:NATURAL_GRASS+
+        let floor_growth = grass_field(in.world.xz);
+// sf:end
         alb = mix(mix(ground * 1.04, thatch, 0.16 + 0.14 * f.cure), ground, to_g);
+// sf:NATURAL_GRASS+
+        alb = mix(alb * grass_tint(floor_growth), pr.soil, floor_growth.soil);
+// sf:end
     } else if (in.blade.x > in.blade.y) {
         alb = mix(alb, pr.straw * 0.95, 0.5);
     }

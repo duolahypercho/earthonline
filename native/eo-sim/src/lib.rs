@@ -38,6 +38,7 @@ pub mod native;
 pub mod network;
 pub mod output;
 pub mod parking;
+pub mod rail;
 pub mod pedestrians;
 pub mod region;
 pub mod rng;

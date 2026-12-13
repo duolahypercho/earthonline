@@ -1,0 +1,96 @@
+{
+  "version": "survey-sprays-v1",
+  "file": "survey-sprays-v1.png",
+  "sha256": "497259165527a20a3d1970da1a4df170c5719933397548ba028b8c7245341c9e",
+  "source": "Photoreal Trees (GPL-3.0 generator), procedural output for Earth Online",
+  "attribution": "San Francisco Public Works, DataSF Street Tree List (PDDL 1.0). See sf-tree-species-v1.NOTICE.txt for botanical inputs and licences.",
+  "foliage": "3e15038aa2afaf53b63804c45b41eeeb3d14ab1ff690c202529660312e94a930",
+  "builder": "4e07419d9b632d1645437a52567d070b1979f516c1e786f8bee196e4c4a22527",
+  "layout": "4x4 row-major from upper left, local origin bottom left",
+  "color": "sRGB, mean linear Rec. 709 luminance 0.18",
+  "width": 2048,
+  "height": 2048,
+  "tile": 512,
+  "cells": [
+    {
+      "name": "elliptic",
+      "row": 1,
+      "coverage": 0.36152
+    },
+    {
+      "name": "broad",
+      "row": 3,
+      "coverage": 0.35369
+    },
+    {
+      "name": "deciduous",
+      "row": 7,
+      "coverage": 0.34083
+    },
+    {
+      "name": "lobed",
+      "row": 0,
+      "coverage": 0.36552
+    },
+    {
+      "name": "maple",
+      "row": 35,
+      "coverage": 0.37157
+    },
+    {
+      "name": "oak",
+      "row": 265,
+      "coverage": 0.3688
+    },
+    {
+      "name": "fan",
+      "row": 15,
+      "coverage": 0.36441
+    },
+    {
+      "name": "compound",
+      "row": 59,
+      "coverage": 0.3534
+    },
+    {
+      "name": "divided",
+      "row": 33,
+      "coverage": 0.27905
+    },
+    {
+      "name": "narrow",
+      "row": 10,
+      "coverage": 0.34951
+    },
+    {
+      "name": "weeping",
+      "row": 251,
+      "coverage": 0.34606
+    },
+    {
+      "name": "gum",
+      "row": 54,
+      "coverage": 0.37168
+    },
+    {
+      "name": "pine",
+      "row": 22,
+      "coverage": 0.29366
+    },
+    {
+      "name": "needle",
+      "row": 68,
+      "coverage": 0.28187
+    },
+    {
+      "name": "cypress",
+      "row": 20,
+      "coverage": 0.34492
+    },
+    {
+      "name": "blade",
+      "row": null,
+      "coverage": 1.0
+    }
+  ]
+}

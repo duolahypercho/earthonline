@@ -494,6 +494,14 @@ mod tests {
     }
 
     #[test]
+    fn emerald_luxe_checkpoint_preserves_the_body_and_payload() {
+        let config = VehicleConfig { model: VehicleModel::EmeraldLuxe, occupants_kg: 75, cargo_kg: 80 };
+        let mut bytes = vec![];
+        put_vehicle_config(&mut bytes, config);
+        assert_eq!(get_vehicle_config(&mut ByteReader::new(&bytes)).unwrap(), config);
+    }
+
+    #[test]
     fn checkpoints_keep_each_loaded_vehicle_and_the_riders_launch_velocity() {
         let van = VehicleConfig { model: VehicleModel::DeliveryVan, occupants_kg: 80, cargo_kg: 600 };
         let mut state = PlayerState { vehicles: vec![VehicleState::default(), VehicleState { config: van, ..Default::default() }], ..Default::default() };

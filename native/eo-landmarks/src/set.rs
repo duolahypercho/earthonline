@@ -97,6 +97,8 @@ pub struct LandmarkSet {
     pub wall_material: Option<Material>,
     pub structures: Vec<Structure>,
     pub promenade_surfaces: Vec<crate::promenade::Surfaces>,
+    /// GPU-instanced Russian Hill botanicals (`eo_render::props_lib2::switchback_plants`; empty when `--no-russian-hill-detail`).
+    pub russian_hill_plants: Vec<crate::russian_hill_detail::CorridorPlant>,
     pub build_ms: f64,
     pub walls_ms: f64,
     /// the terrain press of the built waterfront (None with the waterfront off).
@@ -122,6 +124,10 @@ pub struct LandmarkSet {
     /// terrain depression (`ground_under_water`), and bank-SDF query (`inland_water_at`).
     /// `None` when `Options::citywide_lakes` is off.
     pub inland_water: Option<std::sync::Arc<crate::inland_water::InlandWater>>,
+    /// Drawn deck elevation of the Ferry Plaza bayfront pier behind the Ferry Building
+    /// (recorded when `opts.waterfront` plans the piers so bayfront promenade slabs and
+    /// furniture ground dead-flush with the pier deck).
+    pub ferry_pier_deck_y: Option<f64>,
 }
 
 /// what the set builds beyond the first landmarks slice. All on
@@ -225,11 +231,20 @@ pub fn claimed_records() -> std::collections::HashSet<String> {
         .collect();
     if crate::features::ferry_building() {
         out.insert(crate::ferry_building::RECORD.to_string());
+        if crate::features::ferry_architecture() {
+            // Bayward mezzanine canopy footprint superseded by the Ferry Building's own
+            // cantilevered glass mezzanine & open bayfront arcade (`ferry_building.rs`).
+            out.insert("1189071405".to_string());
+        }
     }
     if crate::dolores_park::enabled() {
         out.extend(crate::dolores_park::CLAIMED_BUILDINGS.iter().map(|s| (*s).to_string()));
     }
     out.extend(crate::dolores_landmarks::claims().iter().map(|s| (*s).to_string()));
+    if crate::palace::enabled() {
+        out.insert(crate::palace::HALL_RECORD.to_string());
+        out.extend(crate::palace::CLAIMS.iter().copied().map(str::to_owned));
+    }
     out
 }
 
@@ -874,6 +889,7 @@ impl LandmarkSet {
         let (mut press, mut census, mut piers_built) = (None, None, (0usize, 0usize));
         let (mut docks, mut docks_built, mut berths) = (Vec::new(), (0usize, 0usize, 0.0f64), Vec::new());
         let mut pier_piles = crate::waterfront::PierPiles::default();
+        let mut ferry_pier_deck_y: Option<f64> = None;
         let walls = if !opts.waterfront {
             let walls = crate::shore::city_walls(&sh.seawall, js.sea_level_y, &oracle, height_at, &top_at, js.sea_level_y - sh.bottom_below_sea_m, &rule, wall_colour);
             if let Some(deck) = crate::shore::ferry_pier_deck(&fp.outline, lift, thick, js.sea_level_y, &elev, &|x, z| oracle.is_water(x, z)) {
@@ -921,11 +937,32 @@ impl LandmarkSet {
             // surface=asphalt): the promenades' asphalt albedo (landmarks-js.json
             // `promenades.structureAlbedo.asphalt`); every other pier the ferry pier's deck tone
             let pier_deck = crate::geometry::srgb_hex(fp.deck_srgb);
+            // (`--corridor-plaza-arch` / `--ferry-architecture`, `corridor5` `12_day_bay_mezzanine_cafes.jpg`):
+            // The Ferry Plaza bayfront pier behind the Ferry Building is smooth light-grey scored concrete,
+            // not dark medieval cobblestones (`fp.deck_srgb` linear luma 0.116 < 0.576 trips `cc0_p_plaza`
+            // stone cobbles on `waterfront:paving`). Lift ONLY Ferry Plaza corridor pier decks to neutral-cool
+            // architectural concrete (`luma 0.749 > 0.576`, matching `ferry-building:floor:concrete`).
+            let ferry_bay_concrete = [0.74, 0.75, 0.76];
+            let ferry_pier_light = crate::features::corridor_plaza_arch() || crate::features::ferry_architecture();
+            let ferry_pier_reach = 210.0 * eo_data::groundscale::scale();
             let asphalt = {
                 let a = &js.promenades["structureAlbedo"]["asphalt"];
                 [0, 1, 2].map(|k| a[k].as_f64().unwrap_or(pier_deck[k]))
             };
-            let deck_of = |i: usize| if line_rings.iter().any(|r| r == &piers[i].ring) { asphalt } else { pier_deck };
+            let deck_of = |i: usize| {
+                if line_rings.iter().any(|r| r == &piers[i].ring) {
+                    asphalt
+                } else if ferry_pier_light {
+                    let c = crate::geometry::ring_centroid(&piers[i].ring);
+                    if (c[0] - corridor_c[0]).hypot(c[1] - corridor_c[1]) <= ferry_pier_reach {
+                        ferry_bay_concrete
+                    } else {
+                        pier_deck
+                    }
+                } else {
+                    pier_deck
+                }
+            };
             let m = wf::build_meshes_with(&edges, &piers, &oracle, &crest_at, js.sea_level_y, wf::COPING_LAND_M, concrete, wf::UNDER_DECK_LINEAR, apron, &deck_of);
             let mut inner_feet = wf::PileFeet::default();
             if opts.cove_detail && let Some(mesh) = wf::municipal_parapet_with_feet(&piers, &mut inner_feet) {
@@ -975,6 +1012,7 @@ impl LandmarkSet {
             // deck, walls and roofs in the kit's corrugated metal and membrane.
             let c0 = crate::geometry::ring_centroid(&fp.outline);
             let deck_y = piers.iter().find(|p| p.contains(c0[0], c0[1])).map(|p| p.deck_y).unwrap_or_else(|| elev(c0[0], c0[1]) + lift);
+            ferry_pier_deck_y = Some(deck_y);
             let gates = if crate::features::pier_sheds() { wf::ferry_gate_sheds(&fp.outline, &fp.sheds, deck_y) } else { None };
             if let Some(g) = gates {
                 // the gate sheds as built pieces (waterfront.rs `ferry_gate_sheds`)
@@ -1084,6 +1122,8 @@ impl LandmarkSet {
             berths,
             access,
             inland_water,
+            ferry_pier_deck_y,
+            russian_hill_plants: Vec::new(),
         })
     }
 
@@ -1615,15 +1655,62 @@ impl LandmarkSet {
         }
         let t0 = Instant::now();
         let b = crate::ferry_building::build_stitched(level_at, paved_at, clip_segments_for, carpet_at);
-        let report = crate::ferry_building::Report { base_y: b.base_y, length_m: b.length_m, depth_m: b.depth_m, bays: b.bays, triangles: b.triangles, ms: 0.0 };
+        let mut report = crate::ferry_building::Report { base_y: b.base_y, length_m: b.length_m, depth_m: b.depth_m, bays: b.bays, triangles: b.triangles, ms: 0.0 };
+        let interior_on = crate::features::ferry_interior();
         for p in b.parts {
             // a part without a kit finish draws its vertex colour at its own roughness and metalness.
-            let material = plain_material(p.rough, p.metal, match p.key {
+            let mut material = plain_material(p.rough, p.metal, match p.key {
                 "floor:concrete" | "ribbon-concrete:concrete" | "ribbon-glass:glass-block" => "sidewalk",
                 "glass" | "shop:glass" | "skylight:glass" => "facade-glass",
                 _ => "facade-masonry",
             });
+            // (`--ferry-interior`) Render the exterior roof monitor skylight as transparent
+            // blended glazing (`glass-pane`) so looking up from inside the Great Nave shows real
+            // San Francisco sky & clouds while sunlight streams through the vaulted steel trusses.
+            if interior_on && p.key == "skylight:glass" {
+                material.draw = Some("glass-pane".into());
+                material.surface_options = Some(serde_json::json!({ "opacity": 0.24 }));
+            }
             self.structures.push(Structure { cast: p.cast, footway: p.footway, kit: p.kit.map(str::to_string), name: format!("ferry-building:{}", p.key), material, mesh: p.mesh });
+        }
+        self.lights.extend(crate::ferry_building::portal_lights(b.base_y));
+        // (`--ferry-interior`) Walkable 200 m Great Nave interior structures & warm ~2700K
+        // dusk/night practical lights (24/7 covered mezzanine/stall practicals & interior
+        // volumes/probes register via `ferry_building::interior_volumes`/`arcade_lights`).
+        if interior_on {
+            let interior_parts = crate::ferry_interior::build_structures(b.base_y);
+            report.triangles += interior_parts.iter().map(|s| s.mesh.triangles()).sum::<usize>();
+            self.structures.extend(interior_parts);
+            self.lights.extend(crate::ferry_interior::interior_night_lights(b.base_y));
+        }
+        // (`--corridor-plaza-arch`) Reusable civic plaza & promenade architectural furniture on Harry Bridges Plaza
+        // and the bayfront Ferry Plaza pier (`corridor5`: orthogonal scored concrete slabs, sage-teal X-braced quay
+        // guardrail, waterfront benches, and bay overhang outdoor café seating).
+        if crate::features::corridor_plaza_arch() {
+            let ground_fn = |x: f64, z: f64| paved_at(x, z).unwrap_or_else(|| level_at(x, z));
+            let pa = crate::plaza_architecture::build_ferry_corridor_with_bay(&ground_fn, self.ferry_pier_deck_y);
+            if !pa.bay_floor.is_empty() {
+                self.structures.push(Structure { cast: false, footway: true, kit: None, name: crate::plaza_architecture::BAY_FLOOR.into(), material: plain_material(0.90, 0.0, "sidewalk"), mesh: pa.bay_floor });
+            }
+            if !pa.granite.is_empty() {
+                self.structures.push(Structure { cast: true, footway: false, kit: None, name: crate::plaza_architecture::GRANITE.into(), material: plain_material(0.72, 0.0, "facade-masonry"), mesh: pa.granite });
+            }
+            if !pa.concrete.is_empty() {
+                self.structures.push(Structure { cast: true, footway: false, kit: None, name: crate::plaza_architecture::CONCRETE.into(), material: plain_material(0.84, 0.0, "facade-masonry"), mesh: pa.concrete });
+            }
+            if !pa.steel.is_empty() {
+                self.structures.push(Structure { cast: true, footway: false, kit: None, name: crate::plaza_architecture::STEEL.into(), material: plain_material(0.42, 0.65, "painted-metal"), mesh: pa.steel });
+            }
+            if !pa.wood.is_empty() {
+                self.structures.push(Structure { cast: true, footway: false, kit: None, name: crate::plaza_architecture::WOOD.into(), material: plain_material(0.62, 0.0, "facade-masonry"), mesh: pa.wood });
+            }
+            if !pa.metal.is_empty() {
+                self.structures.push(Structure { cast: true, footway: false, kit: None, name: crate::plaza_architecture::METAL.into(), material: plain_material(0.36, 0.70, "facade-metal"), mesh: pa.metal });
+            }
+            if !pa.glass.is_empty() {
+                self.structures.push(Structure { cast: false, footway: false, kit: None, name: crate::plaza_architecture::GLASS.into(), material: plain_material(0.08, 0.0, "facade-glass"), mesh: pa.glass });
+            }
+            self.lights.extend(pa.lights);
         }
         Some(crate::ferry_building::Report { ms: t0.elapsed().as_secs_f64() * 1e3, ..report })
     }
@@ -1674,11 +1761,15 @@ impl LandmarkSet {
             return Ok(None);
         }
         let paths = eo_data::DataPaths::discover()?;
-        let kerb = ts::Kerb::standard(&eo_data::CaStandards::load(&paths)?)?;
+        let ca = eo_data::CaStandards::load(&paths)?;
+        let kerb = ts::Kerb::standard(&ca)?;
+        let stds = ts::PlatformStandards::load(&ca)?;
         let centre = crate::ferry_building::spec().tower.centre_surveyed;
         let (frame, all) = ts::platforms()?;
         let (islands, merged) = ts::corridor_platforms(&all, centre, crate::tram::CORRIDOR_M);
         let built = ts::build(&islands, surface_at, kerb, tints);
+        let track_ways = crate::tram::load_corridor_ways(repo_root, centre).unwrap_or_default();
+        let dressing = ts::build_dressing(&islands, &track_ways, surface_at, kerb, stds);
         let t0 = std::time::Instant::now();
         let (stops, feed_error) = match ts::all_rail_stops(repo_root) {
             Ok(s) => (s, None),
@@ -1689,12 +1780,38 @@ impl LandmarkSet {
             .into_iter()
             .map(|(s, m)| (s.stop_id.clone(), s.routes.join("+"), m.map(|(p, d)| (p.id, d))))
             .collect();
-        let tris = built.kerbs.triangles() + built.tops.triangles();
+        let tris = built.kerbs.triangles() + built.tops.triangles() + dressing.triangles();
         // the street's own material: the kerbs in its kerb classes (eo-render landmarks.rs by `ts::KERBS`),
         // the tops in its footway layer (a footway structure, as the plazas), so the island's
         // concrete is the sidewalk's and the kerb's across the lane, not a wall scan.
         self.structures.push(Structure { cast: true, footway: false, kit: None, name: ts::KERBS.into(), material: plain_material(0.9, 0.0, "sidewalk"), mesh: built.kerbs });
         self.structures.push(Structure { cast: false, footway: true, kit: None, name: ts::TOPS.into(), material: plain_material(0.9, 0.0, "sidewalk"), mesh: built.tops });
+        if !dressing.tactile.is_empty() {
+            self.structures.push(Structure { cast: false, footway: false, kit: None, name: ts::TACTILE.into(), material: plain_material(0.80, 0.0, "sidewalk"), mesh: dressing.tactile });
+        }
+        if !dressing.frame.is_empty() {
+            self.structures.push(Structure { cast: true, footway: false, kit: None, name: ts::SHELTER_FRAME.into(), material: plain_material(0.42, 0.65, "painted-metal"), mesh: dressing.frame });
+        }
+        if !dressing.roof.is_empty() {
+            self.structures.push(Structure { cast: true, footway: false, kit: None, name: ts::SHELTER_ROOF.into(), material: plain_material(0.36, 0.72, "facade-metal"), mesh: dressing.roof });
+        }
+        if !dressing.glass.is_empty() {
+            // Transparent tempered safety glass windscreens (`DRAW_GLASS_PANE`, Schlick Fresnel reflections +
+            // see-through view of the plaza & Ferry Building behind the shelter, matching real Embarcadero shelters).
+            let glass_mat = Material {
+                draw: Some("glass-pane".into()),
+                surface_options: Some(serde_json::json!({ "opacity": 0.24 })),
+                ..plain_material(0.05, 0.0, "facade-glass")
+            };
+            self.structures.push(Structure { cast: false, footway: false, kit: None, name: ts::SHELTER_GLASS.into(), material: glass_mat, mesh: dressing.glass });
+        }
+        if !dressing.wood.is_empty() {
+            self.structures.push(Structure { cast: true, footway: false, kit: None, name: ts::BENCH_WOOD.into(), material: plain_material(0.62, 0.0, "facade-masonry"), mesh: dressing.wood });
+        }
+        if !dressing.sign.is_empty() {
+            self.structures.push(Structure { cast: true, footway: false, kit: None, name: ts::STOP_SIGN.into(), material: plain_material(0.38, 0.25, "painted-metal"), mesh: dressing.sign });
+        }
+        self.lights.extend(dressing.lights);
         Ok(Some(TransitStopsReport { table: all.len(), islands: built.count, eligible: islands.len() + merged.len(), merged, triangles: tris, stops: matched, feed_error, feed_s }))
     }
 
@@ -1727,6 +1844,16 @@ impl LandmarkSet {
         crate::palms::canopy_crowns(&sites, ground_at, crate::features::palm_detail(), leaflets)
     }
 
+    /// Keep the Palace's open arches and their solid supports together in the scene.
+    pub fn add_palace(&mut self, ground_at: &dyn Fn(f64, f64) -> f64) {
+        if crate::palace::enabled() {
+            let lagoon = self.inland_water.as_deref().and_then(|w| w.by_id(crate::palace::LAGOON_ID));
+            let (structures, surfaces) = crate::palace::build(ground_at, lagoon);
+            self.structures.extend(structures);
+            self.promenade_surfaces.push(surfaces);
+        }
+    }
+
     /// Mission Dolores Park hardscape (dolores_park.rs) seated on the drawn
     /// ground (`ground_at`): curving walkways, Helen Diller Playground, iconic
     /// red steel truss footbridge, sports courts, staircases, restroom pavilions,
@@ -1747,6 +1874,119 @@ impl LandmarkSet {
                 name: "Mission Dolores Park",
                 walk: dp.walk_faces,
                 barrier: dp.barrier_faces,
+            });
+        }
+        Some(tris)
+    }
+
+    /// The Embarcadero corridor architectural waterfront detail (`embarcadero_detail.rs`):
+    /// raised concrete median palm planters, Harry Bridges Plaza granite planters & civic
+    /// foreground, F-Market Ferry Terminal & Washington boarding canopies/bollards/tactile
+    /// strips, Pier 7 weathered timber deck + Victorian X-lattice railings & lanterns,
+    /// Herb Caen Way linear trench drain, benches, bins, kiosks, plaques, mooring bollards,
+    /// median banner lamps, and bay-side rooftop sign gantry. Nothing when `--no-embarcadero-detail`.
+    pub fn add_embarcadero_detail(
+        &mut self,
+        ground_at: &dyn Fn(f64, f64) -> f64,
+        building_at: &dyn Fn(f64, f64) -> bool,
+    ) -> Option<usize> {
+        if !crate::embarcadero_detail::enabled() {
+            return None;
+        }
+        // Build a fast 16 m spatial grid over already-built `footway == true` landmark surfaces
+        // in the Embarcadero corridor (`ferry-building:floor`, `ferry-building:ribbon`,
+        // `plaza-paving` / Harry Bridges Plaza, `waterfront:paving`, `waterfront:quay-fill`)
+        // so every bench, kiosk, trench drain, planter, and Pier 7 threshold grounds flush
+        // on the exact drawn visible slab rather than sinking into underlying terrain/press.
+        let gs = eo_data::groundscale::scale();
+        let (bx0, bx1, bz0, bz1) = (1720.0 * gs, 2700.0 * gs, -2650.0 * gs, -1400.0 * gs);
+        let cell = 16.0;
+        let mut tris: Vec<[[f64; 3]; 3]> = Vec::new();
+        let mut grid: std::collections::HashMap<(i64, i64), Vec<u32>> = std::collections::HashMap::new();
+        for s in self.structures.iter().filter(|s| s.footway) {
+            let p = &s.mesh.positions;
+            for t in s.mesh.indices.chunks_exact(3) {
+                let v = |i: u32| -> Option<[f64; 3]> {
+                    let k = 3 * i as usize;
+                    Some([*p.get(k)? as f64, *p.get(k + 1)? as f64, *p.get(k + 2)? as f64])
+                };
+                let (Some(a), Some(b), Some(c)) = (v(t[0]), v(t[1]), v(t[2])) else { continue };
+                let x0 = a[0].min(b[0]).min(c[0]);
+                let x1 = a[0].max(b[0]).max(c[0]);
+                let z0 = a[2].min(b[2]).min(c[2]);
+                let z1 = a[2].max(b[2]).max(c[2]);
+                if x1 < bx0 || x0 > bx1 || z1 < bz0 || z0 > bz1 {
+                    continue;
+                }
+                let id = tris.len() as u32;
+                tris.push([a, b, c]);
+                for r in (z0 / cell).floor() as i64..=(z1 / cell).floor() as i64 {
+                    for col in (x0 / cell).floor() as i64..=(x1 / cell).floor() as i64 {
+                        grid.entry((col, r)).or_default().push(id);
+                    }
+                }
+            }
+        }
+        let footway_y = |x: f64, z: f64| -> Option<f64> {
+            let key = ((x / cell).floor() as i64, (z / cell).floor() as i64);
+            let list = grid.get(&key)?;
+            let mut best: Option<f64> = None;
+            for &id in list {
+                let [a, b, c] = tris[id as usize];
+                let det = (b[2] - c[2]) * (a[0] - c[0]) + (c[0] - b[0]) * (a[2] - c[2]);
+                if det.abs() < 1e-8 {
+                    continue;
+                }
+                let l1 = ((b[2] - c[2]) * (x - c[0]) + (c[0] - b[0]) * (z - c[2])) / det;
+                let l2 = ((c[2] - a[2]) * (x - c[0]) + (a[0] - c[0]) * (z - c[2])) / det;
+                let l3 = 1.0 - l1 - l2;
+                if l1 >= -1e-4 && l2 >= -1e-4 && l3 >= -1e-4 {
+                    let y = l1 * a[1] + l2 * b[1] + l3 * c[1];
+                    best = Some(best.map_or(y, |cur| cur.max(y)));
+                }
+            }
+            best
+        };
+        let drawn_ground = |x: f64, z: f64| -> f64 {
+            let base = ground_at(x, z);
+            footway_y(x, z).map_or(base, |fy| fy.max(base))
+        };
+
+        let probe = crate::embarcadero_detail::pier7_probe_xz();
+        let pier7 = self.press.as_ref().and_then(|p| p.pier_at(probe[0], probe[1]));
+        let ed = crate::embarcadero_detail::build(&drawn_ground, building_at, pier7);
+        let tris = ed.triangles;
+        self.structures.extend(ed.structures);
+        self.lights.extend(ed.lights);
+        if !ed.walk_faces.is_empty() || !ed.barrier_faces.is_empty() {
+            self.promenade_surfaces.push(crate::promenade::Surfaces {
+                name: "The Embarcadero",
+                walk: ed.walk_faces,
+                barrier: ed.barrier_faces,
+            });
+        }
+        Some(tris)
+    }
+
+    /// Filbert Street Steps (filbert_steps.rs: Telegraph Hill concrete & wooden
+    /// stair runs, Napier Lane boardwalk, Darrell Place, cottages, gardens, lamps)
+    /// seated on the drawn ground (`ground_at`). Nothing when `--no-filbert-steps`.
+    pub fn add_filbert_steps(&mut self, ground_at: &dyn Fn(f64, f64) -> f64) -> Option<usize> {
+        if !crate::filbert_steps::enabled() {
+            return None;
+        }
+        let fs = crate::filbert_steps::build_cached(ground_at);
+        let tris = fs.triangles;
+        self.structures.extend(fs.structures);
+        if let Some(lm) = fs.wire_landmark {
+            self.landmarks.push(lm);
+        }
+        self.lights.extend(fs.lights);
+        if !fs.walk_faces.is_empty() || !fs.barrier_faces.is_empty() {
+            self.promenade_surfaces.push(crate::promenade::Surfaces {
+                name: "Filbert Street Steps",
+                walk: fs.walk_faces,
+                barrier: fs.barrier_faces,
             });
         }
         Some(tris)
@@ -1776,6 +2016,74 @@ impl LandmarkSet {
         let (structs, report) = crate::dolores_landmarks::build_structures(level_at);
         self.structures.extend(structs);
         Some(report)
+    }
+
+    /// Market Street corridor photorealism and 1:1 streetscape
+    /// (`market_street_detail.rs`: Muni F-Market brick boarding islands with
+    /// golden-yellow wave shelters & black inverted-U guardrails, extended
+    /// F-Market rails & red transit lanes, granite curb headers, utility
+    /// patches & vault hatches, Morris kiosks, Bigbelly bins, newsrack banks,
+    /// Powell cable-car turntable, and rich ground-floor storefront depth).
+    /// Nothing when `--no-market-street-detail`.
+    pub fn add_market_street_detail<'a>(
+        &mut self,
+        repo_root: &std::path::Path,
+        ca: &eo_data::CaStandards,
+        cache_dir: Option<&std::path::Path>,
+        cache_tag: &str,
+        build_query: impl FnOnce() -> crate::market_street_detail::StreetQuery<'a>,
+    ) -> Result<Option<crate::market_street_detail::Report>> {
+        if !crate::market_street_detail::enabled() {
+            return Ok(None);
+        }
+        let built = crate::market_street_detail::build_cached(repo_root, ca, cache_dir, cache_tag, build_query)?;
+        self.structures.extend(built.structures);
+        self.lights.extend(built.lights);
+        if !built.walk_faces.is_empty() || !built.barrier_faces.is_empty() {
+            self.promenade_surfaces.push(crate::promenade::Surfaces {
+                name: "Market Street Boarding Islands",
+                walk: built.walk_faces,
+                barrier: built.barrier_faces,
+            });
+        }
+        Ok(Some(built.report))
+    }
+
+    /// Russian Hill steep-grade streetscape & hillside architectural detail
+    /// (russian_hill_detail.rs): grooved steep sidewalks, granite curbs, red curb paint,
+    /// stepped sidewalk stairs & pipe handrails, Vallejo balustrade retaining walls,
+    /// Lombard 1000-block garden edges, stepped Victorian/Edwardian stoops/gates/planters/
+    /// fire escapes, leveled garage driveway aprons, Powell-Hyde cable car trackway,
+    /// Hyde corner cafe awnings/parklets, SF fire hydrants, wood utility poles & street trees.
+    /// Nothing when `--no-russian-hill-detail`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_russian_hill_detail(
+        &mut self,
+        repo_root: &std::path::Path,
+        cache_root: Option<&std::path::Path>,
+        spans: &[crate::russian_hill_detail::StreetSpan],
+        surface_at: &dyn Fn(f64, f64) -> f64,
+        ground_at: &dyn Fn(f64, f64) -> f64,
+        in_building: &dyn Fn(f64, f64) -> bool,
+        rail_lift_m: f64,
+        switchback_active: bool,
+    ) -> Result<Option<crate::russian_hill_detail::Report>> {
+        if !crate::russian_hill_detail::enabled() {
+            return Ok(None);
+        }
+        let rh = crate::russian_hill_detail::build(repo_root, cache_root, spans, surface_at, ground_at, in_building, rail_lift_m, switchback_active)?;
+        self.landmarks.extend(rh.landmarks);
+        self.structures.extend(rh.structures);
+        self.lights.extend(rh.lights);
+        self.russian_hill_plants.extend(rh.plants);
+        if !rh.walk_faces.is_empty() {
+            self.promenade_surfaces.push(crate::promenade::Surfaces {
+                name: "Russian Hill Steep Streetscape",
+                walk: rh.walk_faces,
+                barrier: Vec::new(),
+            });
+        }
+        Ok(Some(rh.report))
     }
 
     pub fn triangles(&self, role: Role) -> usize {

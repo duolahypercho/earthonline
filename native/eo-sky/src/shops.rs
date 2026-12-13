@@ -24,7 +24,7 @@
 //! at 02:00, a few markets, pharmacies and laundromats round the clock.
 
 use crate::hash::{hash01, hash_string, mix32};
-use crate::lights::{DARK_SURROUND_F, NIGHT_ADAPTING_CD_M2, SF_LED_CCT_K, degree_of_adaptation, planckian_xy, xyz_to_linear_srgb};
+use crate::lights::{SF_LED_CCT_K, night_source_adaptation, planckian_xy, xyz_to_linear_srgb};
 
 /// What a shop's window shows at night.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -358,7 +358,7 @@ pub fn adapted_source(cct: f64, adapt: f64, d: f64) -> [f64; 3] {
 /// is, so a 3000 K shop reads as the lamps do, a bar warmer, a market or a
 /// laundromat cooler.
 pub fn colour(kind: ShopKind, key: u32) -> [f64; 3] {
-    adapted_source(cct(kind, key), SF_LED_CCT_K, degree_of_adaptation(NIGHT_ADAPTING_CD_M2, DARK_SURROUND_F))
+    adapted_source(cct(kind, key), SF_LED_CCT_K, night_source_adaptation())
 }
 
 /// The lit window's luminance seen from the street (cd/m2): the trade's,
@@ -451,7 +451,7 @@ mod tests {
         }
         // a 3000 K shop is the street lamps' own colour (eo-sky lights::led_street_lamp_color).
         let lamp = crate::lights::led_street_lamp_color();
-        let same = adapted_source(SF_LED_CCT_K, SF_LED_CCT_K, degree_of_adaptation(NIGHT_ADAPTING_CD_M2, DARK_SURROUND_F));
+        let same = adapted_source(SF_LED_CCT_K, SF_LED_CCT_K, crate::lights::source_adaptation(false));
         assert!((0..3).all(|i| (lamp[i] - same[i]).abs() < 1e-6), "{lamp:?} vs {same:?}");
     }
 

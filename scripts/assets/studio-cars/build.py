@@ -1,0 +1,262 @@
+# /// script
+# dependencies = ["numpy==2.5.5","meshoptimizer==0.2.30a0"]
+# ///
+"""Run uv run scripts/assets/studio-cars/build.py MASTERS --blender /path/to/Blender."""
+
+import argparse
+import hashlib
+import json
+import struct
+import subprocess
+import tempfile
+from pathlib import Path
+
+import numpy as np
+from model import LIGHTS, parts, tiers
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[2]
+DEST = ROOT / "public/assets/vehicles/studio-cars"
+CATALOG = ROOT / "native/eo-agents/data/studio-cars.json"
+SOURCES = {
+    "sedanSport": "Garnet Sport - Studio 02/Garnet Sport",
+    "coupe": "Blue Coupe - Studio 07/Blue Coupe",
+    "compactHatchSport": "Metro Sport - Studio 02/Metro Sport",
+    "sedanLuxe": "Emerald Luxe - Studio 07/Emerald Luxe",
+}
+
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def record(path):
+    return {"sha256": digest(path), "bytes": path.stat().st_size}
+
+
+def document(path):
+    data = path.read_bytes()
+    return json.loads(data[20 : 20 + struct.unpack_from("<I", data, 12)[0]])
+
+
+def encode(rig, batches, palette):
+    nodes, meshes, materials, views, accessors = [], [], [], [], []
+    doc = {
+        "asset": {"version": "2.0", "generator": "Earth Online Studio vehicle cook"},
+        "scene": 0,
+        "scenes": [{"nodes": []}],
+        "nodes": nodes,
+        "meshes": meshes,
+        "materials": materials,
+        "accessors": accessors,
+        "bufferViews": views,
+    }
+    binary = bytearray()
+
+    def accessor(a):
+        binary.extend(bytes(-len(binary) % 4))
+        views.append({"buffer": 0, "byteOffset": len(binary), "byteLength": a.nbytes})
+        binary.extend(a.tobytes())
+        d = {"bufferView": len(views) - 1, "count": len(a)}
+        if a.ndim == 1:
+            d.update(
+                componentType=5123 if a.dtype.itemsize == 2 else 5125, type="SCALAR"
+            )
+        else:
+            assert np.isfinite(a).all()
+            d.update(
+                componentType=5126,
+                type="VEC3",
+                min=a.min(0).tolist(),
+                max=a.max(0).tolist(),
+            )
+        accessors.append(d)
+        return len(accessors) - 1
+
+    labels = sorted({m for node, m in batches})
+    assert LIGHTS | {
+        "VehicleGlass",
+        "VehiclePlate",
+        "VehiclePaint",
+        "VehicleTyre",
+    } <= set(labels), labels
+    for label in labels:
+        if label == "VehicleBrakeLamp":
+            mat = dict(palette["VehicleTaillamp"], name=label)
+        elif label == "VehicleGlassTint" and label not in palette:
+            mat = dict(palette["VehicleGlass"], name=label)
+        else:
+            mat = palette[label].copy()
+        mat.pop("extensions", None)
+        materials.append(mat)
+    names = sorted({n for n, m in batches} | set(rig))
+    for name in names:
+        parent = (
+            name[:8]
+            if name.endswith("_Spin")
+            else "Door_FL"
+            if name == "Handle_FL"
+            else None
+        )
+        origin = rig.get(parent or name, {}).get("pivot", np.zeros(3))
+        node = {"name": name}
+        if parent:
+            nodes[names.index(parent)].setdefault("children", []).append(len(nodes))
+        else:
+            doc["scenes"][0]["nodes"].append(len(nodes))
+            node["translation"] = origin.tolist()
+        if name.startswith("Door_"):
+            node["extras"] = {
+                "hingeAxis": rig[name]["axis"],
+                "openSign": 1,
+                "openLimitRadians": rig[name]["angle"],
+            }
+        if name.startswith("Wheel_") and not parent:
+            node["extras"] = {"steers": name.startswith("Wheel_F")}
+        primitives = []
+        for m, mat in enumerate(labels):
+            chunks = batches.get((name, mat))
+            if not chunks:
+                continue
+            positions, normals, faces = zip(*chunks)
+            p = (np.vstack(positions) - origin).astype("<f4")
+            n = np.vstack(normals).astype("<f4")
+            offsets = np.cumsum([0] + [len(v) for v in positions[:-1]])
+            idx = np.concatenate([a + b for a, b in zip(faces, offsets)]).astype(
+                "<u2" if len(p) < 65536 else "<u4"
+            )
+            assert idx.max() < len(p) and len(idx) % 3 == 0
+            primitives.append(
+                {
+                    "attributes": {"POSITION": accessor(p), "NORMAL": accessor(n)},
+                    "indices": accessor(idx),
+                    "material": m,
+                }
+            )
+        if primitives:
+            node["mesh"] = len(meshes)
+            meshes.append({"name": name, "primitives": primitives})
+        nodes.append(node)
+    binary.extend(bytes(-len(binary) % 4))
+    doc["buffers"] = [{"byteLength": len(binary)}]
+    metadata = json.dumps(doc, separators=(",", ":"), allow_nan=False).encode()
+    metadata += b" " * (-len(metadata) % 4)
+    return (
+        struct.pack(
+            "<4sIIII",
+            b"glTF",
+            2,
+            28 + len(metadata) + len(binary),
+            len(metadata),
+            0x4E4F534A,
+        )
+        + metadata
+        + struct.pack("<II", len(binary), 0x004E4942)
+        + binary
+    )
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("masters", type=Path)
+    parser.add_argument("--blender", default="blender")
+    parser.add_argument(
+        "--verify",
+        action="store_true",
+        help="Rebuild and compare every output byte without installing",
+    )
+    args = parser.parse_args()
+    recipe = {
+        str((HERE / f).relative_to(ROOT)): digest(HERE / f)
+        for f in [
+            "build.py",
+            "extract.py",
+            "model.py",
+            "hood.py",
+            "luxe_optics.py",
+            "luxe_surface.py",
+        ]
+    }
+    provenance = {
+        "licence": "Original work of Earth Online contributors, derived from the hand-built fleet and the project's Blender studio masters.",
+        "copyrightOwner": "Earth Online contributors",
+        "sourcePixels": "none",
+        "recipeSha256": recipe,
+        "blender": "5.3.0",
+        "bodies": {},
+        "outputs": {},
+    }
+    overlay = {"vehicles": {}}
+    with tempfile.TemporaryDirectory() as work:
+        stage = Path(work)
+        for key, stem in SOURCES.items():
+            src = args.masters / (stem + ".blend")
+            original = DEST.parent / "fleet-v4" / (key + "-lod0.glb")
+            palette = {m["name"]: m for m in document(original)["materials"]}
+            if key == "sedanLuxe":
+                # Dark reflectors behind the clear shields when the lamps are
+                # off. The engine applies signal colours and brightness separately.
+                for label, rgb in {
+                    "VehicleHeadlamp": (0.014, 0.019, 0.026),
+                    "VehicleIndicator": (0.085, 0.023, 0.002),
+                    "VehicleReverse": (0.035, 0.041, 0.048),
+                    "VehicleTaillamp": (0.16, 0.002, 0.001),
+                }.items():
+                    palette[label]["pbrMetallicRoughness"]["baseColorFactor"] = [
+                        *rgb,
+                        1,
+                    ]
+            archive = stage / (key + ".npz")
+            subprocess.run(
+                [
+                    args.blender,
+                    "-b",
+                    "-t",
+                    "5",
+                    "--factory-startup",
+                    "--python-exit-code",
+                    "1",
+                    "-P",
+                    str(HERE / "extract.py"),
+                    "--",
+                    str(src.resolve()),
+                    str(archive),
+                ],
+                check=True,
+            )
+            rig, meshes = parts(key, archive)
+            provenance["bodies"][key] = {
+                "master": stem + ".blend",
+                "masterSha256": digest(src),
+                "palette": str(original.relative_to(ROOT)),
+                "paletteSha256": digest(original),
+            }
+            levels = []
+            for k, count, groups in tiers(meshes, rig, key):
+                path = stage / f"{key}-lod{k}.glb"
+                path.write_bytes(encode(rig, groups, palette))
+                info = record(path)
+                url = f"/assets/vehicles/studio-cars/{path.name}"
+                provenance["outputs"][url] = dict(triangles=count, **info)
+                levels.append(dict(url=url, **info))
+                print(key, k, count, info, flush=True)
+            overlay["vehicles"][key] = {"lods": levels}
+        paths = {DEST / name.name: name for name in stage.glob("*.glb")}
+        for dest, data in [
+            (DEST / "studio-cars.provenance.json", provenance),
+            (CATALOG, overlay),
+        ]:
+            file = stage / dest.name
+            file.write_text(json.dumps(data, indent=2) + "\n")
+            paths[dest] = file
+        for target, path in paths.items():
+            if args.verify:
+                assert target.read_bytes() == path.read_bytes(), target
+            else:
+                target.parent.mkdir(exist_ok=True, parents=True)
+                target.write_bytes(path.read_bytes())
+        print("Verified" if args.verify else "Installed", len(paths), "files")
+
+
+if __name__ == "__main__":
+    main()

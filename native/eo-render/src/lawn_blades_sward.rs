@@ -385,14 +385,14 @@ pub fn wgsl() -> String {
 pub fn field_wgsl() -> String {
     let src = crate::wgsl!("turf_sward.wgsl");
     let cut = src.find(MARKER).unwrap_or(src.len());
-    format!("{}{}\n{}", sward_feature_consts(), &src[..cut], presets_wgsl())
+    format!("{}{}{}\n{}", super::grass_compute_source(), sward_feature_consts(), &src[..cut], presets_wgsl())
 }
 
 pub fn cull_plain_wgsl() -> String {
     format!(
         "{}\n{}\nfn sw_hzb_blocked(root: vec3<f32>, dist: f32) -> bool {{ return false; }}\n",
         field_wgsl(),
-        crate::wgsl!("lawn_blades_sward_cull.wgsl")
+        crate::look::sf_select(crate::wgsl!("lawn_blades_sward_cull.wgsl"))
     )
 }
 
@@ -418,7 +418,7 @@ fn sw_hzb_blocked(root: vec3<f32>, dist: f32) -> bool {{\n\
     return ndc.z < hzb_z * (1.0 - 2e-4);\n\
 }}\n",
         field_wgsl(),
-        crate::wgsl!("lawn_blades_sward_cull.wgsl")
+        crate::look::sf_select(crate::wgsl!("lawn_blades_sward_cull.wgsl"))
     )
 }
 
@@ -427,11 +427,14 @@ pub fn draw_wgsl() -> String {
     // Outdoor turf sward blades never enter parking garages; strip `GARAGE_LIGHTS` before WGSL/MSL compilation.
     let mut sf = crate::look::shader_features();
     sf.garage_lights = false;
+    // No terrain shading in this pass. Only the sward floor needs the
+    // grass field, supplied separately from the lighting module.
+    sf.natural_grass = false;
     let lighting = crate::look::with_shader_features(sf, || {
         crate::look::city_shader_source_variant_probes(crate::ambient::ShaderLevels::Plane, crate::look::ShadowLevels::Near, false)
     })
     .replacen("const SF_REF_LOOKDEV: bool = true;", "const SF_REF_LOOKDEV: bool = false;", 1);
-    format!("{lighting}\n{}", crate::wgsl!("lawn_blades_sward_draw.wgsl"))
+    format!("{lighting}\n{}{}", super::grass_compute_source(), crate::look::sf_select(crate::wgsl!("lawn_blades_sward_draw.wgsl")))
 }
 
 // ---- lawn patches (the reuse API) -----------------------------------------------------

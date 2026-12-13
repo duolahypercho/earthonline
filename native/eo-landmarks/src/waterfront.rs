@@ -952,11 +952,49 @@ pub struct ShorePress {
 /// bay water pass draw cleanly over the submerged footprint without touching real dry quays.
 pub const SUNKEN_LAND_REACH_M: f64 = 26.0;
 pub const SUNKEN_LAND_CEILING_M: f64 = 0.15;
+/// Extra border (m) beyond a pier outline ring where `eo-street`'s 2 m `ground_overlay`
+/// lattice must stand down (`2.0 m` terrain-press apron + `1.0 m` half-cell overhang guard)
+/// so unpressed raw-DEM triangles cannot bridge across pier entry throats.
+pub const PIER_GROUND_SUPPRESS_M: f64 = 3.0;
 
 impl ShorePress {
     /// The walled and pier edges the press stands behind.
     pub fn edges(&self) -> &[ShoreEdge] {
         &self.edges
+    }
+
+    /// Exact built pier outline ring and deck elevation at `(x, z)` when `(x, z)` lies inside a pier.
+    pub fn pier_at(&self, x: f64, z: f64) -> Option<(&[[f64; 2]], f64)> {
+        let key = ((x / self.cell).floor() as i64, (z / self.cell).floor() as i64);
+        let list = self.pier_cells.get(&key)?;
+        for &i in list {
+            let (ring, mn, mx, deck) = &self.piers[i as usize];
+            if x >= mn[0] && x <= mx[0] && z >= mn[1] && z <= mx[1] && point_in_ring(ring, x, z) {
+                return Some((ring.as_slice(), *deck));
+            }
+        }
+        None
+    }
+
+    /// True where a built pier deck (plus `PIER_GROUND_SUPPRESS_M` border) or shore-edge press
+    /// owns the terrain, so `eo-street`'s 2 m `ground_overlay` stands down instead of floating
+    /// unpressed concrete triangles across pier entry throats.
+    pub fn suppresses_street_ground(&self, x: f64, z: f64, y: f64) -> bool {
+        if (self.press(x, z, y) - y).abs() > 0.01 {
+            return true;
+        }
+        let key = ((x / self.cell).floor() as i64, (z / self.cell).floor() as i64);
+        let Some(list) = self.pier_cells.get(&key) else { return false };
+        for &i in list {
+            let (ring, mn, mx, _) = &self.piers[i as usize];
+            if x < mn[0] || x > mx[0] || z < mn[1] || z > mx[1] {
+                continue;
+            }
+            if point_in_ring(ring, x, z) || ring_distance(ring, x, z) < PIER_GROUND_SUPPRESS_M {
+                return true;
+            }
+        }
+        false
     }
 
 
@@ -976,10 +1014,16 @@ impl ShorePress {
         }
         let mut pier_cells: HashMap<(i64, i64), Vec<u32>> = HashMap::new();
         let mut list = Vec::new();
+        let pier_pad = PIER_GROUND_SUPPRESS_M.max(2.0);
         for (i, p) in piers.iter().enumerate() {
-            list.push((p.ring.clone(), [p.min[0] - 2.0, p.min[1] - 2.0], [p.max[0] + 2.0, p.max[1] + 2.0], p.deck_y));
-            for r in ((p.min[1] - 2.0) / cell).floor() as i64..=((p.max[1] + 2.0) / cell).floor() as i64 {
-                for c in ((p.min[0] - 2.0) / cell).floor() as i64..=((p.max[0] + 2.0) / cell).floor() as i64 {
+            list.push((
+                p.ring.clone(),
+                [p.min[0] - pier_pad, p.min[1] - pier_pad],
+                [p.max[0] + pier_pad, p.max[1] + pier_pad],
+                p.deck_y,
+            ));
+            for r in ((p.min[1] - pier_pad) / cell).floor() as i64..=((p.max[1] + pier_pad) / cell).floor() as i64 {
+                for c in ((p.min[0] - pier_pad) / cell).floor() as i64..=((p.max[0] + pier_pad) / cell).floor() as i64 {
                     pier_cells.entry((c, r)).or_default().push(i as u32);
                 }
             }
@@ -1296,7 +1340,9 @@ pub fn build_meshes_with(
         let p_mid = [(p.min[0] + p.max[0]) * 0.5, (p.min[1] + p.max[1]) * 0.5];
         let fb_dist = (p_mid[0] - fb_c[0]).hypot(p_mid[1] - fb_c[1]);
         // Narrow public Embarcadero promenade piers (e.g. Pier 14, Gate floats) get maritime railings & lamp stanchions.
-        let is_prom_pier = !is_municipal && fb_dist < prom_reach && p.area_m2 < 3_000.0 * gs * gs;
+        // Pier 7 yields its generic railings to `embarcadero_detail` (Victorian X-lattice railings & lanterns) when enabled.
+        let is_pier7_detailed = crate::embarcadero_detail::enabled() && crate::embarcadero_detail::is_pier7(p_mid[0], p_mid[1]);
+        let is_prom_pier = !is_municipal && !is_pier7_detailed && fb_dist < prom_reach && p.area_m2 < 3_000.0 * gs * gs;
         let inward = if signed_area(&p.ring) > 0.0 { 1.0 } else { -1.0 };
         for i in 0..p.ring.len() {
             let (a, b) = (p.ring[i], p.ring[(i + 1) % p.ring.len()]);

@@ -139,6 +139,9 @@ const _: () = assert!(std::mem::size_of::<VertexSemantics>() == 32);
 pub struct StreetscapeBuildOptions<'a> {
     pub paving_overlay: Option<&'a paving_material::PavingOverlay>,
     pub real_paving: bool,
+    /// Use curb-face survey widths, distinct per-side block offsets and precise
+    /// fitting of ordinary curb-to-curb sections. Legacy dimensions when off.
+    pub surveyed_frontages: bool,
     /// Opt-in universal Z-style serpentine switchback roadway, curved retaining walls,
     /// concentric curb rim, and watertight teardrop terraces (`--switchback-streets`).
     /// Defaults to `false` so existing output is 100% preserved when off.
@@ -156,6 +159,7 @@ impl<'a> Default for StreetscapeBuildOptions<'a> {
         Self {
             paving_overlay: None,
             real_paving: false,
+            surveyed_frontages: false,
             switchback_streets: false,
             auto_merge_gaps: true,
             procedural_signs: true,
@@ -484,6 +488,7 @@ impl StreetscapeWorld {
             terrain,
             &std::collections::HashSet::new(),
             auto_merge,
+            false,
         )
     }
 
@@ -493,10 +498,17 @@ impl StreetscapeWorld {
         terrain: &dyn heights::ElevationSampler,
         switchback_way_ids: &std::collections::HashSet<String>,
         auto_merge: bool,
+        surveyed_frontages: bool,
     ) -> Result<CityStreetTopology> {
-        let network =
-            network::clean_network_full(source, rb, Some(terrain), switchback_way_ids, auto_merge)?;
-        let sections = section::build_sections(&network, rb)?;
+        let network = network::clean_network_full_with_frontages(
+            source,
+            rb,
+            Some(terrain),
+            switchback_way_ids,
+            auto_merge,
+            surveyed_frontages,
+        )?;
+        let sections = section::build_sections_with_frontages(&network, rb, surveyed_frontages)?;
         let mut handoff = structures_handoff::build_structures_handoff(&network, &sections, rb)?;
         structures_handoff::populate_handoff_seam_heights(&mut handoff, &network, terrain, rb)?;
         let corridor_enclosed_sides = network::compute_planar_enclosed_sides(&network);
@@ -968,6 +980,7 @@ impl StreetscapeWorld {
                 paving_overlay,
                 real_paving,
                 switchback_streets: false,
+                surveyed_frontages: false,
                 ..Default::default()
             },
         )
@@ -993,6 +1006,7 @@ impl StreetscapeWorld {
             terrain,
             &switchback_way_ids,
             opts.auto_merge_gaps,
+            opts.surveyed_frontages,
         )?;
         let eff_opts = if opts.real_paving && opts.paving_overlay.is_none() {
             StreetscapeBuildOptions {
@@ -1033,12 +1047,13 @@ impl StreetscapeWorld {
     ) -> Result<Self> {
         let coverage = active_src.coverage_summary();
         let junctions = junction::build_junctions_and_shed(&mut network, &mut sections, rb)?;
-        let blocks = blocks::build_blocks_and_sidewalks_with_enclosure(
+        let blocks = blocks::build_blocks_full(
             &network,
             &sections,
             &junctions,
             rb,
             corridor_enclosed_sides,
+            opts.surveyed_frontages,
         )?;
         let mut access = access::build_access_and_roadside(active_src, &network, &sections, &junctions, &blocks, rb)?;
         let mut contract = contract::build_street_contract_with_options(

@@ -59,6 +59,9 @@ pub struct CookConfig {
     pub halo_m: f64,
     pub build_far_lod: bool,
     pub build_coarse_lod: bool,
+    /// Match the dimensions and paving used by the interactive builder.
+    pub surveyed_frontages: bool,
+    pub real_paving: bool,
 }
 
 impl Default for CookConfig {
@@ -68,6 +71,8 @@ impl Default for CookConfig {
             halo_m: 192.0,
             build_far_lod: true,
             build_coarse_lod: true,
+            surveyed_frontages: false,
+            real_paving: false,
         }
     }
 }
@@ -329,7 +334,14 @@ pub fn cook_tile_with_rulebook(
     }
     let (local_net, origin_xz) = extract_tile_halo_network(source, key, cfg);
     let shifted_terrain = ShiftedElevation { inner: terrain, origin_xz };
-    let world = StreetscapeWorld::build_with_rulebook(&local_net, rb, &shifted_terrain)?;
+    let world = StreetscapeWorld::build_with_build_options(
+        &local_net, rb, &shifted_terrain,
+        crate::StreetscapeBuildOptions {
+            surveyed_frontages: cfg.surveyed_frontages,
+            real_paving: cfg.real_paving,
+            ..Default::default()
+        },
+    )?;
     let val = validate_world(&world);
 
     let mut near = world
@@ -1547,6 +1559,30 @@ mod tests {
         net.ways.push(w_ns);
         net.signals.push([cx, cz]);
         net
+    }
+
+    #[test]
+    fn surveyed_frontages_survive_tile_cooking_and_binary_round_trip() {
+        use crate::paving_material::unpack_material_id;
+        for id in ["us-ca-sf", "jp-tokyo", "nl-amsterdam", "un-vienna-baseline"] {
+            let mut net = cross_network("frontage", id, 64.0, 64.0);
+            let rb = Rulebook::bundled(id).unwrap();
+            net.ways[0].sidewalk_left_m = Some(rb.sidewalk_width_commercial().unwrap());
+            net.ways[0].sidewalk_right_m = Some(rb.sidewalk_width_residential().unwrap());
+            let cfg = CookConfig { surveyed_frontages: true, real_paving: true, ..Default::default() };
+            let tile = cook_tile(&net, (0, 0), &FlatElevation(0.0), &cfg).unwrap();
+            let bytes = encode_tile_bin(&tile).unwrap();
+            let decoded = decode_tile_bin(&bytes).unwrap();
+            assert_eq!(tile.validation_errors, 0, "{id}");
+            assert_eq!(decoded.near.positions, tile.near.positions);
+            assert_eq!(decoded.near.semantics, tile.near.semantics);
+            assert!(decoded.near.semantics.iter().any(|s| {
+                s.surface_kind == SurfaceKind::Sidewalk as u8 && unpack_material_id(s.material_id).is_some()
+            }), "{id}");
+            let other = CookConfig { surveyed_frontages: false, ..cfg };
+            let legacy = cook_tile(&net, (0, 0), &FlatElevation(0.0), &other).unwrap();
+            assert_ne!(tile.near.positions, legacy.near.positions, "{id}");
+        }
     }
 
     #[test]

@@ -12,6 +12,7 @@
 use anyhow::{Context, Result, anyhow, bail};
 use bytemuck::{Pod, Zeroable};
 use eo_props::{JsProps, MODEL_COUNT, Model};
+use crate::props_lib2::survey_models;
 use std::path::Path;
 
 pub const PROPS_LIB_VERSION: &str = "eo-props-lib-v2";
@@ -39,7 +40,7 @@ fn atlas_digest_note(path: &Path, bytes: &[u8]) -> Option<String> {
 pub const ALBEDO_RES: u32 = 512;
 /// Normal / ORM arrays. // props2
 pub const AUX_RES: u32 = 256;
-/// the big array (layer 0 the vegetation atlas, 1 the sign faces, 2 the printed faces).
+/// Big array layers 0 vegetation, 1 sign faces, 2 printed faces, 3 optional survey sprays.
 pub const BIG_RES: u32 = 2048;
 pub const NONE: u32 = u32::MAX;
 /// Levels a model can have (the last is its far form).
@@ -86,6 +87,7 @@ pub struct GpuPropModel {
     pub center: [f32; 3],
     pub radius: f32,
     /// x: cascades it casts into (0 none, 1 = cascade 0, ...); y: flags.
+    /// z: camera hands off to impostors. w: close mesh is camera-only.
     pub cast: [u32; 4],
 }
 
@@ -152,9 +154,9 @@ pub fn surface_tag_for_material(name: &str) -> u32 {
     }
     match name.rsplit(':').next().unwrap_or("").trim().to_ascii_lowercase().as_str() {
         "painted-metal" | "enamel" | "powder-coat" => SURFACE_TAG_PAINTED_METAL,
-        "metal" | "bare-metal" | "zinc" | "brass" | "aluminum" | "aluminium" => SURFACE_TAG_BARE_METAL,
+        "metal" | "metallic" | "bare-metal" | "chrome" | "stainless" | "zinc" | "brass" | "copper" | "bronze" | "aluminum" | "aluminium" => SURFACE_TAG_BARE_METAL,
         "cast-iron" | "iron" | "steel" => SURFACE_TAG_CAST_IRON,
-        "emissive-glass" | "lamp-glass" | "glass" => SURFACE_TAG_EMISSIVE_GLASS,
+        "emissive-glass" | "lamp-glass" | "glass" | "clear-glass" | "frosted-glass" | "window-glass" => SURFACE_TAG_EMISSIVE_GLASS,
         "fabric" | "canvas" | "awning" | "cloth" => SURFACE_TAG_FABRIC,
         "wood" | "timber" => SURFACE_TAG_WOOD,
         "foliage" | "leaf" | "leaves" | "plant" => SURFACE_TAG_FOLIAGE,
@@ -235,11 +237,17 @@ pub struct PropLibrary {
     pub hero_cache: Option<std::path::PathBuf>,
 }
 
-#[derive(Default)]
 pub(crate) struct Builder {
+    continuous_surfaces: bool,
     pub(crate) v: Vec<PropVertex>,
     pub(crate) opaque: Vec<u32>,
     pub(crate) cut: Vec<u32>,
+}
+
+impl Default for Builder {
+    fn default() -> Self {
+        Self::with_surfaces(eo_kit::clutter::continuous_surfaces())
+    }
 }
 
 fn pack_n(n: [f32; 3]) -> [i8; 4] {
@@ -252,6 +260,14 @@ fn uv16(u: f32, v: f32) -> [u16; 2] {
 }
 
 impl Builder {
+    pub(crate) fn continuous_surfaces(&self) -> bool {
+        self.continuous_surfaces
+    }
+
+    pub(crate) fn with_surfaces(continuous_surfaces: bool) -> Self {
+        Self { continuous_surfaces, v: Vec::new(), opaque: Vec::new(), cut: Vec::new() }
+    }
+
     pub(crate) fn vert(&mut self, p: [f32; 3], n: [f32; 3], uv: [f32; 2], c: [u8; 3], m: u32) -> u32 {
         self.v.push(PropVertex { pos: p, normal: pack_n(n), uv: uv16(uv[0], uv[1]), color: [c[0], c[1], c[2], 255], material: m, pad: 0 });
         self.v.len() as u32 - 1
@@ -269,30 +285,71 @@ impl Builder {
         let l = if cut { &mut self.cut } else { &mut self.opaque };
         l.extend_from_slice(&[a, b, c]);
     }
-    /// A capped tapered cylinder along +y from y0 to y1 (radii r0, r1) at (cx, cz).
+    /// A tapered cylinder along +y with an optional top. The seam needs
+    /// distinct U coordinates but exactly the same positions and normals.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn cylinder(&mut self, c: [f32; 3], y0: f32, y1: f32, r0: f32, r1: f32, sides: u32, col: [u8; 3], m: u32, cap: bool) {
         let base = self.v.len() as u32;
+        let smooth = self.continuous_surfaces;
+        if smooth && (sides < 3 || y1 <= y0 || r0 < 0.0 || r1 < 0.0 || r0.max(r1) == 0.0) {
+            return;
+        }
+        // Perpendicular to the generator (dr cos a, dy, dr sin a).
+        let (radial, up) = if smooth {
+            let (dy, dr) = (y1 - y0, r1 - r0);
+            let length = dy.hypot(dr);
+            (dy / length, -dr / length)
+        } else {
+            (1.0, 0.0)
+        };
         for i in 0..=sides {
-            let a = i as f32 / sides as f32 * std::f32::consts::TAU;
+            let u = i as f32 / sides as f32;
+            let a = if smooth && i == sides { 0.0 } else { u * std::f32::consts::TAU };
             let (s, co) = a.sin_cos();
-            self.vert([c[0] + co * r0, c[1] + y0, c[2] + s * r0], [co, 0.0, s], [i as f32 / sides as f32, 0.0], col, m);
-            self.vert([c[0] + co * r1, c[1] + y1, c[2] + s * r1], [co, 0.0, s], [i as f32 / sides as f32, 1.0], col, m);
+            let n = [co * radial, up, s * radial];
+            self.vert([c[0] + co * r0, c[1] + y0, c[2] + s * r0], n, [u, 0.0], col, m);
+            self.vert([c[0] + co * r1, c[1] + y1, c[2] + s * r1], n, [u, 1.0], col, m);
         }
         for i in 0..sides {
             let (a, b, c2, d) = (base + 2 * i, base + 2 * i + 1, base + 2 * i + 2, base + 2 * i + 3);
-            self.tri(false, a, c2, b);
-            self.tri(false, b, c2, d);
+            if smooth {
+                // Wind outward. At a cone tip only the triangle on the nonzero rim exists.
+                if r0 > 0.0 {
+                    self.tri(false, a, b, c2);
+                }
+                if r1 > 0.0 {
+                    self.tri(false, b, d, c2);
+                }
+            } else {
+                self.tri(false, a, c2, b);
+                self.tri(false, b, c2, d);
+            }
         }
         if cap {
-            let top = self.vert([c[0], c[1] + y1, c[2]], [0.0, 1.0, 0.0], [0.5, 0.5], col, m);
-            let ring = self.v.len() as u32;
-            for i in 0..=sides {
-                let a = i as f32 / sides as f32 * std::f32::consts::TAU;
-                self.vert([c[0] + a.cos() * r1, c[1] + y1, c[2] + a.sin() * r1], [0.0, 1.0, 0.0], [0.5, 0.5], col, m);
-            }
-            for i in 0..sides {
-                self.tri(false, top, ring + i + 1, ring + i);
+            self.cylinder_cap([c[0], c[1] + y1, c[2]], r1, sides, col, m, true);
+        }
+    }
+
+    /// Separate rims keep the edge hard. Flip V so the two charts both face out.
+    pub(crate) fn cylinder_cap(&mut self, center: [f32; 3], r: f32, sides: u32, col: [u8; 3], m: u32, top: bool) {
+        if self.continuous_surfaces && r == 0.0 {
+            return;
+        }
+        let sign = if top { 1.0 } else { -1.0 };
+        let n = [0.0, sign, 0.0];
+        let hub = self.vert(center, n, [0.5, 0.5], col, m);
+        for i in 0..=sides {
+            let a = if self.continuous_surfaces && i == sides { 0.0 } else { i as f32 / sides as f32 * std::f32::consts::TAU };
+            let (x, z) = (a.cos(), a.sin());
+            let uv = if self.continuous_surfaces { [0.5 + 0.5 * x, 0.5 - sign * 0.5 * z] } else { [0.5, 0.5] };
+            self.vert([center[0] + x * r, center[1], center[2] + z * r], n, uv, col, m);
+        }
+        for i in 0..sides {
+            let k = hub + i + 1;
+            if top {
+                self.tri(false, hub, k + 1, k);
+            } else {
+                self.tri(false, hub, k, k + 1);
             }
         }
     }
@@ -705,12 +762,23 @@ impl PropLibrary {
 
     /// the key over every input (the ez-tree bake's street forms, the sign atlases, the overhead export, the domes).
     pub fn key_with(js: &JsProps, x: &crate::props_lib2::LibExtras, dome: [f32; 4]) -> String {
+        Self::key_for_surfaces(js, x, dome, eo_kit::clutter::continuous_surfaces())
+    }
+
+    fn key_for_surfaces(js: &JsProps, x: &crate::props_lib2::LibExtras, dome: [f32; 4], continuous: bool) -> String {
         use sha2::Digest;
         let mut h = sha2::Sha256::new();
         h.update(PROPS_LIB_VERSION.as_bytes());
         h.update(eo_props::data::PROPS_JS_GZ);
         h.update(include_bytes!("props_lib.rs"));
         h.update(include_bytes!("props_lib2.rs"));
+        if continuous {
+            h.update(b"continuous-revolved-surfaces");
+        }
+        if eo_props::overhead::chinatown() {
+            h.update(b"grant-lamp");
+            h.update(eo_props::furniture::data::FURNITURE_JS_GZ);
+        }
         // the procedural furniture kinds (and whether they draw: `--no-furniture-models`).
         h.update(include_bytes!("props_lib2/furniture_models.rs"));
         h.update(include_bytes!("props_lib2/vegetation_models.rs"));
@@ -863,6 +931,19 @@ impl PropLibrary {
         if x.species_lod {
             h.update(b"species-lod");
         }
+        if eo_props::survey_models::natural_leaves() {
+            h.update(b"natural-leaves-v1");
+            h.update(include_bytes!("../../eo-props/src/eztree/sprigs.rs"));
+        }
+        if eo_props::survey_models::enabled() {
+            // The manifest digest keys the packed models without growing meshes on a cache hit.
+            h.update(b"survey-trees");
+            h.update(include_bytes!("props_lib2/survey_models.rs"));
+            h.update(eo_props::survey_models::source_hash().as_bytes());
+            if eo_props::survey_models::natural_leaves() {
+                h.update(survey_models::SPRAY_PROVENANCE.as_bytes());
+            }
+        }
         if x.tree_crowns {
             h.update(b"tree-crowns");
             h.update(include_bytes!("../../eo-props/src/eztree/crown.rs"));
@@ -975,7 +1056,15 @@ impl PropLibrary {
         let tag = if absent.contains('0') { format!("-{absent}") } else { String::new() };
         let path = cache_dir.map(|d| d.join("props").join(format!("{}{tag}.eopl", Self::key_with(js, x, dome))));
         if let Some(p) = &path {
-            if let Ok(mut l) = Self::read_cache(p) {
+            let sprays = eo_props::survey_models::enabled() && eo_props::survey_models::natural_leaves();
+            if let Ok(mut l) = Self::read_cache(p)
+                && (!sprays || survey_models::has_sprays(&l.big_layers, &l.materials))
+                && (!sprays || !eo_props::survey_models::leaf_geometry()
+                    || survey_models::complete_close_slots(&l.models, eo_props::survey_models::model_count()?, l.meshes.len()))
+            {
+                if sprays {
+                    survey_models::read_sprays(repo)?;
+                }
                 l.hero_repo = Some(repo.to_path_buf());
                 l.hero_cache = cache_dir.map(Path::to_path_buf);
                 return Ok(l);
@@ -1369,6 +1458,11 @@ impl PropLibrary {
                         let size = if lod == 0 { 0.42 } else { 0.62 };
                         add_card(&mut b, c, size, a + 1.3, (i as f32 * 0.9).sin() * 0.6);
                     }
+                } else if eo_props::survey_models::natural_leaves() {
+                    // Last-resort distant form without the ez models. Two offset, inclined
+                    // sprays keep the original four triangles without crossing at the stem.
+                    add_card(&mut b, [-0.11, 0.62, 0.08], 0.80, 0.34, 0.19);
+                    add_card(&mut b, [0.14, 0.71, -0.09], 0.73, 2.68, -0.32);
                 } else {
                     // Far form: two crossed cards over the whole crown, trunk included.
                     for yaw in [0.0f32, std::f32::consts::FRAC_PI_2] {
@@ -1526,6 +1620,9 @@ impl PropLibrary {
             if extras.switchback_plants {
                 crate::props_lib2::switchback_plants::cook(&mut out);
             }
+            if eo_props::survey_models::enabled() {
+                survey_models::cook(&mut out, extras, m_bark, m_leaf, repo, &mut big_layers)?;
+            }
             // (`--arbor`) the arbor trees, the library's last meshes (off: the library as before)
             let arbor = crate::props_lib2::arbor_models::cook(&mut out, repo, extras, m_bark);
             // (`--grown-trees`) the pollarded planes' close level, after the arbor meshes (so the leaf
@@ -1539,6 +1636,10 @@ impl PropLibrary {
             // (G2) every plant model's flags and drawn height for the plant cast rule (the
             // cull reads them only with `--no-plant-cast-rule` off: props.rs `F_PLANT_CAST`)
             out.plant_casters();
+            if eo_props::survey_models::enabled() && out.meshes.len() > 1 << 12 {
+                // The cull records use twelve bits per mesh. Never cache a truncated catalog.
+                bail!("props with survey trees need {} meshes, exceeding the 4096 mesh limit", out.meshes.len());
+            }
             (info, arbor)
         };
         let (info, arbor) = info;
@@ -1785,8 +1886,19 @@ impl PropLibrary {
             [(sum[0] / n as f64) as f32, (sum[1] / n as f64) as f32, (sum[2] / n as f64) as f32]
         }
 
+        let surface_lighting = crate::look::shader_features().surface_lighting;
+        let mut orm_tags = HashMap::new();
         let layer_means: Vec<[f32; 3]> = self.layers.iter().map(|l| mean_opaque_rgba(&l[0])).collect();
-        let big_means: Vec<[f32; 3]> = self.big_layers.iter().map(|l| mean_opaque_rgba(l)).collect();
+        let mut big_means: Vec<[f32; 3]> = self.big_layers.iter().map(|l| mean_opaque_rgba(l)).collect();
+        // Match pr_shade's luminance normalization for the survey leaves.
+        // The species pigment is already present in the vertex colour.
+        if survey_models::has_sprays(&self.big_layers, &self.materials) {
+            let layer = survey_models::SPRAY_LAYER;
+            if let Some(m) = self.materials.iter().find(|m| m.layer == layer as i32 && m.flags & (P_LEAF | P_BIG) == (P_LEAF | P_BIG)) {
+                let [r, g, b] = big_means[layer];
+                big_means[layer] = [(0.2126 * r + 0.7152 * g + 0.0722 * b) * m.params[3]; 3];
+            }
+        }
 
         let mut models = Vec::new();
         for (model_id, m) in self.models.iter().enumerate() {
@@ -1851,6 +1963,14 @@ impl PropLibrary {
                                 vtag = RT_DYN_VTAG_FOLIAGE;
                             } else if (mat.flags & 8) != 0 {
                                 vtag = RT_DYN_VTAG_GLASS;
+                            } else if surface_lighting && !is_tree && mat.flags & P_PARK_BOTANICAL == 0 && surface_tag_of(mat.flags) != SURFACE_TAG_FOLIAGE {
+                                vtag = if mat.flags & P_GLB_MAPS != 0 {
+                                    *orm_tags.entry(mat.layer).or_insert_with(|| {
+                                        self.layers.get(mat.layer as usize).map_or(RT_DYN_VTAG_OPAQUE, rt_orm_tag)
+                                    })
+                                } else {
+                                    crate::rt_scene::opaque_material_tag(mat.params[0], mat.params[1])
+                                };
                             }
                         } else if is_cut && is_tree {
                             vtag = RT_DYN_VTAG_FOLIAGE;
@@ -1963,6 +2083,35 @@ impl PropLibrary {
         }
         RtDynLibrary { models }
     }
+}
+
+/// Mapped props store placeholder factors of (1, 1). Match the proxy's
+/// mean base colour with an opaque-texel mean of the linear ORM channels.
+fn rt_orm_tag(layer: &[Vec<u8>; 3]) -> u8 {
+    use crate::rt_scene::{RT_DYN_VTAG_OPAQUE, opaque_material_tag};
+    let [albedo, _, orm] = layer;
+    let a = ALBEDO_RES as usize;
+    let b = AUX_RES as usize;
+    if albedo.len() != a * a * 4 || orm.len() != b * b * 4 {
+        return RT_DYN_VTAG_OPAQUE;
+    }
+    let mut rough = 0u32;
+    let mut metal = 0u32;
+    let mut count = 0;
+    for (i, p) in orm.chunks_exact(4).enumerate() {
+        let x = (i % b) * a / b;
+        let y = (i / b) * a / b;
+        if albedo[4 * (y * a + x) + 3] >= 96 {
+            rough += u32::from(p[1]);
+            metal += u32::from(p[2]);
+            count += 1;
+        }
+    }
+    if count == 0 {
+        return RT_DYN_VTAG_OPAQUE;
+    }
+    let scale = 1.0 / (255.0 * count as f32);
+    opaque_material_tag(rough as f32 * scale, metal as f32 * scale)
 }
 
 /// Build a compact multi-cluster organic bough-tuft canopy mesh fitted to a tree or shrub's real
@@ -2323,7 +2472,7 @@ pub fn is_rt_tree_model(model: u32) -> bool {
 /// bike racks, news boxes, boats, yard fences/items/backs — skipping only flat ground pads/grass).
 pub fn is_rt_prop_model(model: u32) -> bool {
     use crate::props_lib2::{
-        BOAT_BASE, FERRY_CAFE_PATIO, LAMP_EMBARCADERO, MAX_SIGN_VARIANTS, OH_BASE, OH_SIGN_BASE, SIGN_MODEL_BASE,
+        BOAT_BASE, FERRY_CAFE_PATIO, GRANT_LAMP, LAMP_EMBARCADERO, MAX_SIGN_VARIANTS, OH_BASE, OH_SIGN_BASE, SIGN_MODEL_BASE,
         SIGNAL_LAMP_BASE, SIGNAL_LAMP_MODELS, SIGNAL_POLE_BASE, YARD_BACK_BASE, YARD_FENCE, YARD_ITEM_BASE, yard_backs,
     };
     use eo_props::Model as M;
@@ -2335,6 +2484,7 @@ pub fn is_rt_prop_model(model: u32) -> bool {
         || (SIGN_MODEL_BASE..SIGNAL_POLE_BASE).contains(&model)
         || (SIGNAL_POLE_BASE..SIGNAL_LAMP_BASE + SIGNAL_LAMP_MODELS).contains(&model)
         || model == LAMP_EMBARCADERO
+        || model == GRANT_LAMP
         || model == FERRY_CAFE_PATIO
         || model == YARD_FENCE
         || (YARD_ITEM_BASE..YARD_BACK_BASE + yard_backs::COUNT).contains(&model)
@@ -2606,6 +2756,41 @@ pub fn cook_or_load_hero_pbr(repo: &Path, cache_dir: Option<&Path>, asset: &Hero
 mod atlas_tests {
     use super::*;
 
+    #[test]
+    fn prop_cylinder_taper_normals_follow_the_surface_through_the_uv_seam() {
+        use glam::Vec3;
+        let h = 0.42 / 6.9;
+        for (bottom, top) in [(0.26, 0.2), (0.2, 0.26), (0.2, 0.2)] {
+            let mut b = Builder::with_surfaces(true);
+            b.cylinder([0.0; 3], 0.0, h, bottom, top, 12, [128; 3], 2, false);
+            for v in &b.v {
+                let [x, y, z, _] = v.normal;
+                let n = Vec3::new(x as f32, y as f32, z as f32) / 127.0;
+                let radial = Vec3::new(v.pos[0], 0.0, v.pos[2]).normalize();
+                let generator = (radial * (top - bottom) + Vec3::Y * h).normalize();
+                assert!(n.dot(radial) > 0.0);
+                // Each component is rounded to the nearest snorm8 step.
+                assert!(n.dot(generator).abs() < 0.008);
+            }
+            for level in [0, u16::MAX] {
+                let at = |u| b.v.iter().find(|v| v.uv == [u, level]).unwrap();
+                assert_eq!(at(0).pos, at(u16::MAX).pos);
+                assert_eq!(at(0).normal, at(u16::MAX).normal);
+            }
+        }
+    }
+
+    #[test]
+    fn prop_cylinder_switch_separates_cached_vertices_and_preserves_legacy_geometry() {
+        let js = JsProps::load().unwrap();
+        let key = |on| PropLibrary::key_for_surfaces(&js, &Default::default(), [0.0; 4], on);
+        assert_ne!(key(false), key(true));
+        let mut b = Builder::with_surfaces(false);
+        b.cylinder([0.0; 3], 0.0, 1.0, 0.5, 0.25, 6, [255; 3], 1, true);
+        assert_eq!(b.opaque.len(), 18 * 3);
+        assert!(b.v.iter().all(|v| v.normal[1] == 0 || (v.normal[1] == 127 && v.uv == uv16(0.5, 0.5))));
+    }
+
     /// The shipped vegetation atlas is the one its provenance records: the
     /// library's key follows the provenance, so a mismatch would keep a stale
     /// library (the load also warns).
@@ -2618,6 +2803,67 @@ mod atlas_tests {
         let bytes = std::fs::read(&path).unwrap();
         assert_eq!(atlas_digest_note(&path, &bytes), None);
         assert!(atlas_digest_note(&path, b"not the atlas").is_some());
+    }
+
+    #[test]
+    fn opaque_material_tags_prop_proxy_reads_orm_without_reclassifying_special_hits() {
+        use crate::look::{ShaderFeatures, with_shader_features};
+        use crate::rt_scene::{RT_DYN_VTAG_FOLIAGE, RT_DYN_VTAG_GLASS, RT_DYN_VTAG_LAMP_GLOW};
+        use eo_props::Model;
+
+        let mut materials = Vec::new();
+        push_mat(&mut materials, [255; 3], 0.4, 0.5, 0, 0);
+        glb_mat(&mut materials, 0);
+        for flags in [P_LAMP_GLOW, crate::authored::F_GLASS, P_LEAF, P_PARK_BOTANICAL, surface_tag_flags(SURFACE_TAG_FOLIAGE)] {
+            push_mat(&mut materials, [255; 3], 0.2, 1.0, flags, 0);
+        }
+        let mut vertices = Vec::new();
+        for material in 0..materials.len() as u32 {
+            for pos in [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]] {
+                vertices.push(PropVertex { pos, material, color: [120, 80, 50, 255], ..Default::default() });
+            }
+        }
+        let pole = Model::SignalPole as usize;
+        let tree = Model::Tree as usize;
+        let mut models = vec![GpuPropModel { meshes: [u32::MAX; 4], ..Default::default() }; 1 + pole.max(tree)];
+        models[pole].meshes = [0; 4];
+        models[tree].meshes = [1; 4];
+        let mut albedo = flat_layer([255; 4], ALBEDO_RES);
+        let mut orm = flat_layer([255, 51, 255, 255], AUX_RES);
+        // The transparent bottom half must not contribute to the linear G/B mean.
+        albedo.chunks_exact_mut(4).skip((ALBEDO_RES * ALBEDO_RES / 2) as usize).for_each(|p| p[3] = 0);
+        orm.chunks_exact_mut(4).skip((AUX_RES * AUX_RES / 2) as usize).for_each(|p| p.fill(0));
+        let mesh = |count| GpuPropMesh { count, ..Default::default() };
+        let lib = PropLibrary {
+            indices: (0..vertices.len() as u32).collect(),
+            meshes: vec![mesh(vertices.len() as u32), mesh(3)],
+            vertices, models, materials, layers: vec![[albedo, vec![], orm]],
+            faces: vec![], lens: [[0.0; 4]; 6], alpha_test: 0.5, sources: vec![], missing: vec![],
+            big_layers: vec![], tree_species: vec![], tree_dims: vec![], face_count: 0, dome: [0.0; 4],
+            arbor: None, leaf_pbr: false, hero_pbr: vec![], hero_repo: None, hero_cache: None,
+        };
+        let cook = |surface_lighting| {
+            let features = ShaderFeatures { surface_lighting, ..ShaderFeatures::NONE };
+            with_shader_features(features, || lib.build_rt_library())
+        };
+        let off = cook(false);
+        let on = cook(true);
+        assert_eq!(off.models.len(), 2);
+        assert_eq!(on.models.len(), 2);
+        // Plain pole (6/15, 7/14) and mapped surface (3/15, 14/14).
+        let expected = [126, 235, RT_DYN_VTAG_LAMP_GLOW, RT_DYN_VTAG_GLASS, RT_DYN_VTAG_FOLIAGE, 0, 0];
+        for (a, b) in off.models.iter().zip(&on.models) {
+            assert_eq!(a.model_id, b.model_id);
+            assert_eq!(a.parts, b.parts);
+            let is_tree = a.model_id as usize == tree;
+            assert_eq!(b.vertices.len(), if is_tree { 3 } else { 3 * expected.len() });
+            for (i, (v, w)) in a.vertices.iter().zip(&b.vertices).enumerate() {
+                let (before, after) = (v.color.to_le_bytes(), w.color.to_le_bytes());
+                assert_eq!(before[..3], after[..3]);
+                assert_eq!(before[3], if i < 6 { 0 } else { expected[i / 3] });
+                assert_eq!(after[3], if is_tree { 0 } else { expected[i / 3] });
+            }
+        }
     }
 
     #[test]
@@ -2658,7 +2904,7 @@ mod atlas_tests {
     #[test]
     fn rt_prop_and_tree_filters_cover_street_furniture_signs_boats_and_all_coastal_trees() {
         use crate::props_lib2::{
-            BOAT_BASE, EMBARCADERO_TREE_GRATE, FERRY_CAFE_PATIO, LAMP_EMBARCADERO, MAX_SIGN_VARIANTS, OH_SIGN_BASE,
+            BOAT_BASE, EMBARCADERO_TREE_GRATE, FERRY_CAFE_PATIO, GRANT_LAMP, LAMP_EMBARCADERO, MAX_SIGN_VARIANTS, OH_SIGN_BASE,
             SIGN_MODEL_BASE, YARD_BACK_BASE, YARD_FENCE, YARD_ITEM_BASE,
             arbor_models::ARBOR_BASE,
             vegetation_models::{V_GARDEN, V_GARDEN_TREE, V_GARDEN_TREES, V_GRASS, V_SHRUB, V_TREE, V_TREES},
@@ -2682,6 +2928,8 @@ mod atlas_tests {
         assert!(is_rt_prop_model(SIGN_MODEL_BASE));
         assert!(is_rt_prop_model(BOAT_BASE));
         assert!(is_rt_prop_model(LAMP_EMBARCADERO));
+        assert!(is_rt_prop_model(GRANT_LAMP));
+        assert!(!is_rt_tree_model(GRANT_LAMP));
         assert!(is_rt_prop_model(FERRY_CAFE_PATIO));
         assert!(!is_rt_prop_model(EMBARCADERO_TREE_GRATE));
         assert!(is_rt_prop_model(YARD_FENCE));
@@ -2740,6 +2988,10 @@ mod atlas_tests {
             ("grate_bark_mulch:organic-mulch", SURFACE_TAG_SOIL_MULCH),
             ("ferry-building:ribbon-concrete:concrete", SURFACE_TAG_STONE_CONCRETE),
             ("ferry-building:ribbon-glass:glass-block", SURFACE_TAG_GLASS_BLOCK),
+            ("railing_trim:metallic", SURFACE_TAG_BARE_METAL),
+            ("bench_bolt:stainless", SURFACE_TAG_BARE_METAL),
+            ("kiosk_pane:glass", SURFACE_TAG_EMISSIVE_GLASS),
+            ("kiosk_pane:clear-glass", SURFACE_TAG_EMISSIVE_GLASS),
             ("untagged_material", SURFACE_TAG_GENERIC),
         ];
         for (name, want) in cases {

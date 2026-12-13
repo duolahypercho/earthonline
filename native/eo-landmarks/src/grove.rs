@@ -404,7 +404,7 @@ pub fn plant(site: &Site, centre: [f64; 2], g: &Ground) -> Vec<Tree> {
             let x = (i as f64 + 0.1 + 0.8 * hash(i, j, 1)) * s;
             let z = (j as f64 + 0.1 + 0.8 * hash(i, j, 2)) * s;
             let r = (x - centre[0]).hypot(z - centre[1]);
-            if r > site.reach_m || r < site.keep_out_m {
+            if r > site.reach_m || r < site.keep_out_m || crate::filbert_steps::clears_grove(x, z) {
                 continue;
             }
             if !g.greens.iter().any(|(ring, holes)| inside(ring, x, z) && !holes.iter().any(|h| inside(h, x, z))) {
@@ -698,7 +698,7 @@ pub fn plant4(site: &Site, centre: [f64; 2], g: &Ground, summit: Option<&Summit>
             let x = (i as f64 + 0.1 + 0.8 * hash(i, j, 1)) * s;
             let z = (j as f64 + 0.1 + 0.8 * hash(i, j, 2)) * s;
             let r = (x - centre[0]).hypot(z - centre[1]);
-            if r > site.reach_m || r < site.keep_out_m {
+            if r > site.reach_m || r < site.keep_out_m || crate::filbert_steps::clears_grove(x, z) {
                 continue;
             }
             if !g.greens.iter().any(|(ring, holes)| inside(ring, x, z) && !holes.iter().any(|h| inside(h, x, z))) {
@@ -891,6 +891,9 @@ pub fn forest_floor(trees: &[Tree], name: &str, height_at: &dyn Fn(f64, f64) -> 
     for jj in 0..nj {
         for ii in 0..ni {
             let (x, z) = ((i0 + ii as i64) as f64 * c, (j0 + jj as i64) as f64 * c);
+            if crate::filbert_steps::clears_grove(x, z) {
+                continue;
+            }
             let Some(list) = buckets.get(&((x / bucket).floor() as i64, (z / bucket).floor() as i64)) else { continue };
             let mut cover = 0.0;
             for &k in list {

@@ -477,7 +477,209 @@ pub fn sutro(site: &Value, g: &GroundGrid) -> Out {
     }
 }
 
+mod portico;
+
+/// Civic Center Plaza entrance, independently switchable from the dome.
+pub fn civic_entrance_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| portico::enabled(std::env::args_os()))
+}
+
+fn dome_cladding_args(args: impl IntoIterator<Item = impl AsRef<std::ffi::OsStr>>) -> bool {
+    let mut enabled = false;
+    for arg in args {
+        if arg.as_ref() == "--no-dome-cladding" {
+            return false;
+        }
+        enabled |= arg.as_ref() == "--dome-cladding";
+    }
+    enabled
+}
+
+/// City Hall's continuous cladding and the matching material selection.
+pub fn dome_cladding_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| dome_cladding_args(std::env::args_os()))
+}
+
+// Dllu, San Francisco City Hall and United Nations Plaza (Wikimedia Commons,
+// CC BY-SA 4.0): the ribs run continuously along the curved cladding. Retain
+// the site's profile, section sizes and colour tags from the original export.
+#[derive(Clone, Copy)]
+struct DomeRow {
+    r: f64,
+    y: f64,
+    // Unit outward normal and offset per unit of half-depth in (radius, height).
+    normal: [f64; 2],
+    offset: [f64; 2],
+}
+
+fn dome_profile(radius: f64, rise: f64, lantern: f64, steps: usize) -> Vec<DomeRow> {
+    dome_profile_by(radius, rise, lantern, steps, false)
+}
+
+// A chord's normal error is approximately |p'' · n| dt²/8. Match the
+// parameter spacing at the two ends to its inverse square root. This
+// gives the steeper turn by the lantern more rows than the lower skirt.
+fn dome_profile_by(radius: f64, rise: f64, lantern: f64, steps: usize, balance: bool) -> Vec<DomeRow> {
+    const EXP: f64 = 0.85;
+    // At the exact intersection with the vertical lantern collar, end the
+    // smooth part of r = radius*cos(t)^EXP, y = rise*sin(t).
+    let end = (lantern / radius).powf(1.0 / EXP).acos();
+    let warp = if balance {
+        let (s, c) = end.sin_cos();
+        let speed = (rise * c).hypot(radius * EXP * s * c.powf(EXP - 1.0));
+        let ratio = (rise * c.powf(EXP - 1.0) * (1.0 + (1.0 - EXP) * s * s) / speed).sqrt();
+        (ratio - 1.0) / (ratio + 1.0)
+    } else {
+        0.0
+    };
+    let mut rows = Vec::new();
+    for k in 0..=steps {
+        let u = k as f64 / steps as f64;
+        let t = if balance { end * (u + warp * u * (1.0 - u)) } else { (u * PI / 2.0).min(end) };
+        let (s, c) = t.sin_cos();
+        let (dy, dr) = (rise * c, -radius * EXP * s * c.powf(EXP - 1.0));
+        let length = dy.hypot(dr);
+        let normal = [dy / length, -dr / length];
+        let y = rise * s;
+        if t == end {
+            // One miter, two normals. The offset projects to one half-depth
+            // on both the curved crown and the vertical collar.
+            let offset = [1.0, normal[1] / (1.0 + normal[0])];
+            rows.push(DomeRow { r: lantern, y, normal, offset });
+            rows.push(DomeRow { r: lantern, y, normal: [1.0, 0.0], offset });
+            rows.push(DomeRow { r: lantern, y: rise, normal: [1.0, 0.0], offset: [1.0, 0.0] });
+            break;
+        }
+        rows.push(DomeRow { r: radius * c.powf(EXP), y, normal, offset: normal });
+    }
+    rows
+}
+
+fn strip_quad(mesh: &mut MeshArrays, a: u32, b: u32, c: u32, d: u32) {
+    mesh.tri_idx(a, b, c);
+    mesh.tri_idx(a, c, d);
+}
+
+fn dome_shell(mesh: &mut MeshArrays, center: V3, rows: &[DomeRow], segments: u32, color: Rgb) {
+    dome_rings(mesh, center, rows, |_| segments, color);
+}
+
+// The equator sets the allowable radial chord error. Retain a longitude
+// on every rib axis as the rings shrink, including both collar rows.
+fn dome_sectors(radius: f64, r: f64) -> u32 {
+    let limit = radius * (1.0 - (PI / 96.0).cos());
+    (1..=6).map(|k| k * 16).find(|&n| r * (1.0 - (PI / n as f64).cos()) <= limit).unwrap_or(96)
+}
+
+fn dome_rings(mesh: &mut MeshArrays, center: V3, rows: &[DomeRow], count: impl Fn(f64) -> u32, color: Rgb) {
+    let mut previous = 0;
+    for (i, row) in rows.iter().enumerate() {
+        let segments = count(row.r);
+        let first = mesh.vertex_count();
+        for k in 0..segments {
+            let (s, c) = (k as f64 / segments as f64 * PI * 2.0).sin_cos();
+            let [nr, ny] = row.normal;
+            let p = [center[0] + c * row.r, center[1] + row.y, center[2] - s * row.r];
+            mesh.vertex(p, [c * nr, ny, -s * nr], color);
+        }
+        if i > 0 && rows[i - 1].y != row.y {
+            // Walk both circles by angle. Every edge of each ring is
+            // consumed once, even where the number of segments changes.
+            let lower = |k| first - previous + k % previous;
+            let upper = |k| first + k % segments;
+            let (mut a, mut b) = (0, 0);
+            while a < previous || b < segments {
+                let (next_a, next_b) = ((a + 1) * segments, (b + 1) * previous);
+                if next_a == next_b {
+                    strip_quad(mesh, lower(a), lower(a + 1), upper(b + 1), upper(b));
+                } else if next_a < next_b {
+                    mesh.tri_idx(lower(a), lower(a + 1), upper(b));
+                } else {
+                    mesh.tri_idx(lower(a), upper(b + 1), upper(b));
+                }
+                a += u32::from(next_a <= next_b);
+                b += u32::from(next_b <= next_a);
+            }
+        }
+        previous = segments;
+    }
+}
+
+// Sweep a rectangular section along a radial profile. Each face shares its
+// longitudinal edges between spans. Duplicate only the hard corners, with
+// identical positions, and cap the two ends of the complete strip.
+fn curved_rib(mesh: &mut MeshArrays, center: V3, rows: &[DomeRow], angle: f64, width: f64, depth: f64, color: Rgb) {
+    let (s, c) = angle.sin_cos();
+    let mut prev = [[0; 2]; 4];
+    for (i, row) in rows.iter().enumerate() {
+        let corner = |side: f64, face: f64| {
+            let r = row.r + 0.5 * face * depth * row.offset[0];
+            let y = row.y + 0.5 * face * depth * row.offset[1];
+            let u = 0.5 * side * width;
+            [center[0] + c * r - s * u, center[1] + y, center[2] - s * r - c * u]
+        };
+        let corners = [corner(-1.0, 1.0), corner(1.0, 1.0), corner(1.0, -1.0), corner(-1.0, -1.0)];
+        let [nr, ny] = row.normal;
+        let normals = [[c * nr, ny, -s * nr], [-s, 0.0, -c], [-c * nr, -ny, s * nr], [s, 0.0, c]];
+        for j in 0..4 {
+            let a = mesh.vertex(corners[j], normals[j], color);
+            let b = mesh.vertex(corners[(j + 1) % 4], normals[j], color);
+            if i > 0 && rows[i - 1].y != row.y {
+                strip_quad(mesh, prev[j][0], prev[j][1], b, a);
+            }
+            prev[j] = [a, b];
+        }
+        if i == 0 {
+            mesh.quad(corners[3], corners[2], corners[1], corners[0], color);
+        } else if i + 1 == rows.len() {
+            mesh.quad(corners[0], corners[1], corners[2], corners[3], color);
+        }
+    }
+}
+
+// Daderot, Dome of San Francisco City Hall, DSC01299 (Wikimedia
+// Commons, CC0): the shafts are round. The base, shoulder and capital
+// meet them at hard breaks. Keep the original stone courses and use
+// the conical surface normal only along each swept band.
+fn hall_column(mesh: &mut MeshArrays, x: f64, z: f64, profile: &[[f64; 2]], sides: usize, color: Rgb, cladding: bool) {
+    if !cladding {
+        mesh.lathe(x, z, profile, sides, color, None, None);
+        return;
+    }
+    for pair in profile.windows(2) {
+        let first = mesh.positions.len();
+        mesh.lathe(x, z, pair, sides, color, None, None);
+        let ([r0, h0], [r1, h1]) = (pair[0], pair[1]);
+        if r1 == 0.0 {
+            continue; // existing hard cap
+        }
+        for (p, n) in mesh.positions[first..].chunks_exact(3).zip(mesh.normals[first..].chunks_exact_mut(3)) {
+            let (dx, dz) = (p[0] - x, p[2] - z);
+            let scale = (h1 - h0) / dx.hypot(dz);
+            n.copy_from_slice(&crate::geometry::normalise([scale * dx, r0 - r1, scale * dz]));
+        }
+    }
+}
+
 pub fn city_hall(site: &Value, g: &GroundGrid) -> Out {
+    city_hall_mesh(site, g, crate::towers4_on(), dome_cladding_enabled())
+}
+
+fn city_hall_mesh(site: &Value, g: &GroundGrid, cut_openings: bool, cladding: bool) -> Out {
+    city_hall_finished(site, g, cut_openings, cladding, civic_entrance_enabled())
+}
+
+fn city_hall_finished(site: &Value, g: &GroundGrid, cut_openings: bool, cladding: bool, entrance: bool) -> Out {
+    let mut out = city_hall_facade(site, g, cut_openings, cladding, entrance);
+    if entrance {
+        portico::batch_by_finish(&mut out, hex(&site["dimensions"], "goldSrgb"));
+    }
+    out
+}
+
+fn city_hall_facade(site: &Value, g: &GroundGrid, cut_openings: bool, cladding: bool, entrance: bool) -> Out {
     let d = &site["dimensions"];
     let fr = &site["frame"];
     let (cx, cz, u, v, hu, hv) = (n(fr, "cx"), n(fr, "cz"), v2(&fr["u"]), v2(&fr["v"]), n(fr, "hu"), n(fr, "hv"));
@@ -517,7 +719,7 @@ pub fn city_hall(site: &Value, g: &GroundGrid) -> Out {
     };
     let column = |stone: &mut MeshArrays, f: &Face, s: f64, e: f64, h0: f64, h1: f64, r: f64| {
         let p = fp(f, s, e, 0.0);
-        stone.lathe(p[0], p[2], &[[r * 1.08, y(h0)], [r, y(h0 + 0.4)], [r * 0.86, y(h1 - 0.7)], [r * 1.1, y(h1 - 0.3)], [0.0, y(h1 - 0.3) + 0.001]], 12, stone_c, None, None);
+        hall_column(stone, p[0], p[2], &[[r * 1.08, y(h0)], [r, y(h0 + 0.4)], [r * 0.86, y(h1 - 0.7)], [r * 1.1, y(h1 - 0.3)], [0.0, y(h1 - 0.3) + 0.001]], 12, stone_c, cladding);
         face_box(stone, f, s, e, h0 - 0.5, h0, r * 1.3, r * 1.3, shade_c);
         face_box(stone, f, s, e, h1 - 0.3, h1, r * 1.3, r * 1.3, stone_c);
     };
@@ -538,9 +740,30 @@ pub fn city_hall(site: &Value, g: &GroundGrid) -> Out {
     for f in &faces {
         let front = is_front(f);
         let (half, e) = (f.half, f.off);
+        let span_from = -half + end_w;
+        let span_to = half - end_w;
+        let count = ((span_to - span_from) / bay).floor() as i64;
+        let start = span_from + ((span_to - span_from) - count as f64 * bay) / 2.0;
+        // The rusticated courses stop at the window jambs. Use the same openings
+        // for stone and glazing so the two materials never share a patch of wall.
+        // Facade reference: Dllu, San Francisco City Hall and United Nations Plaza,
+        // Wikimedia Commons (CC BY-SA 4.0). All dimensions are the site's existing ones.
+        let bay_mid = |k: i64| {
+            let m = start + k as f64 * bay + bay / 2.0;
+            (!(front && m.abs() < portico_half)).then_some(m)
+        };
+        let (sill, head, window_half, plane) = (2.2_f64, 5.8_f64, 1.0, e + 0.03);
         let mut h = 0.85;
         while h < h_base - 0.6 {
-            face_quad(&mut stone, f, -half, half, e + 0.03, h - 0.07, h + 0.07, shade_c);
+            let (lo, hi) = (h - 0.07, h + 0.07);
+            let mut left = -half;
+            if cut_openings && hi > sill && lo < head {
+                for m in (0..count).filter_map(bay_mid) {
+                    face_quad(&mut stone, f, left, m - window_half, plane, lo, hi, shade_c);
+                    left = m + window_half;
+                }
+            }
+            face_quad(&mut stone, f, left, half, plane, lo, hi, shade_c);
             h += 0.85;
         }
         for sgn in [-1.0, 1.0] {
@@ -556,10 +779,6 @@ pub fn city_hall(site: &Value, g: &GroundGrid) -> Out {
                 face_quad(&mut windows, f, s + ds - 0.8, s + ds + 0.8, e + pd + 0.04, h_ent + 0.6, h_top - 0.6, window);
             }
         }
-        let span_from = -half + end_w;
-        let span_to = half - end_w;
-        let count = ((span_to - span_from) / bay).floor() as i64;
-        let start = span_from + ((span_to - span_from) - count as f64 * bay) / 2.0;
         for k in 0..=count {
             let s = start + k as f64 * bay;
             if !(front && s.abs() < portico_half + 0.5) {
@@ -568,11 +787,8 @@ pub fn city_hall(site: &Value, g: &GroundGrid) -> Out {
             if k == count {
                 continue;
             }
-            let m = s + bay / 2.0;
-            if front && m.abs() < portico_half {
-                continue;
-            }
-            face_quad(&mut windows, f, m - 1.0, m + 1.0, e + 0.03, 2.2, 5.8, window);
+            let Some(m) = bay_mid(k) else { continue };
+            face_quad(&mut windows, f, m - window_half, m + window_half, plane, sill, head, window);
             face_quad(&mut windows, f, m - 1.1, m + 1.1, e - loggia + 0.03, h_base + 1.6, h_col - 1.4, window);
             face_quad(&mut windows, f, m - 0.8, m + 0.8, e + 0.03, h_ent + 0.5, h_top - 0.9, window);
         }
@@ -587,12 +803,24 @@ pub fn city_hall(site: &Value, g: &GroundGrid) -> Out {
             continue;
         }
         let pe = e + portico_depth / 2.0;
-        face_box(&mut stone, f, 0.0, pe, -0.5, h_base, portico_half, portico_depth / 2.0, stone_c);
         face_box(&mut far, f, 0.0, pe, -0.5, h_ent, portico_half, portico_depth / 2.0, stone_c);
         let pc = n(d, "porticoColumns");
-        for k in 0..pc as i64 {
-            let s = -portico_half + 2.0 + ((2.0 * portico_half - 4.0) * k as f64) / (pc - 1.0);
-            column(&mut stone, f, s, e + portico_depth - 1.1, h_base, h_col, col_r * 1.25);
+        // The plaza is on the east side (access.rs, City Hall lift). The west
+        // facade keeps its own massing. Only the six-column record fits this layout.
+        if entrance && f.na * u[0] + f.nb * v[0] > 0.0 && pc == 6.0 {
+            let at = |s, depth, h| fp(f, s, e + depth, h);
+            let block = |mesh: &mut MeshArrays, s, depth, lo, hi, hw, hd, color| face_box(mesh, f, s, e + depth, lo, hi, hw, hd, color);
+            let outer = portico_half - 2.0;
+            let pitch = portico::build(&mut stone, &mut windows, d, g, outer, at, block);
+            for s in [-outer, -1.5 * pitch, -0.5 * pitch, 0.5 * pitch, 1.5 * pitch, outer] {
+                column(&mut stone, f, s, e + portico_depth - 1.1, h_base + 0.5, h_col, col_r * 1.25);
+            }
+        } else {
+            face_box(&mut stone, f, 0.0, pe, -0.5, h_base, portico_half, portico_depth / 2.0, stone_c);
+            for k in 0..pc as i64 {
+                let s = -portico_half + 2.0 + ((2.0 * portico_half - 4.0) * k as f64) / (pc - 1.0);
+                column(&mut stone, f, s, e + portico_depth - 1.1, h_base, h_col, col_r * 1.25);
+            }
         }
         face_box(&mut stone, f, 0.0, pe, h_col, h_ent, portico_half + 0.4, portico_depth / 2.0 + 0.3, stone_c);
         let ridge = h_ent + n(d, "pedimentRiseM");
@@ -639,7 +867,7 @@ pub fn city_hall(site: &Value, g: &GroundGrid) -> Out {
     for k in 0..columns as i64 {
         let a = (((k / 2) as f64 + 0.5) / pairs_n) * PI * 2.0 + if k % 2 != 0 { 0.045 } else { -0.045 };
         let (x, z) = (c[0] + a.cos() * r0, c[2] - a.sin() * r0);
-        stone.lathe(x, z, &[[0.72, y(rot_top + 1.6)], [0.62, y(rot_top + 2.1)], [0.54, y(drum_top - 0.6)], [0.8, y(drum_top)], [0.0, y(drum_top) + 0.001]], 10, stone_c, None, None);
+        hall_column(&mut stone, x, z, &[[0.72, y(rot_top + 1.6)], [0.62, y(rot_top + 2.1)], [0.54, y(drum_top - 0.6)], [0.8, y(drum_top)], [0.0, y(drum_top) + 0.001]], 10, stone_c, cladding);
     }
     for k in 0..pairs_n as i64 {
         let a0 = ((k as f64 - 0.2) / pairs_n) * PI * 2.0;
@@ -658,22 +886,34 @@ pub fn city_hall(site: &Value, g: &GroundGrid) -> Out {
     far.lathe(c[0], c[2], &[[r0 + 1.5, y(rot_top)], [r0 + 1.5, y(e_top)]], 16, stone_c, None, None);
     let rd = n(d, "domeDiameterM") / 2.0;
     let (lantern_r, dome_rise) = (n(d, "lanternRadiusM"), n(d, "domeRiseM"));
-    let mut profile: Vec<[f64; 2]> = Vec::new();
-    for k in 0..=12 {
-        let t = k as f64 / 12.0;
-        let r = lantern_r.max(rd * ((t * PI) / 2.0).cos().powf(0.85));
-        profile.push([r, y(e_top + dome_rise * ((t * PI) / 2.0).sin())]);
-    }
-    dome.lathe(c[0], c[2], &profile, 64, dome_c, None, None);
-    let coarse: Vec<[f64; 2]> = profile.iter().enumerate().filter(|(k, _)| k % 3 == 0).map(|(_, p)| *p).collect();
-    far.lathe(c[0], c[2], &coarse, 16, dome_c, None, None);
     let ribs = n(d, "domeRibs");
     let rib_w = n(d, "ribWidthM");
-    for k in 0..ribs as i64 {
-        let a = (k as f64 / ribs) * PI * 2.0;
-        let at = |p: usize| [c[0] + a.cos() * (profile[p][0] + 0.15), profile[p][1], c[2] - a.sin() * (profile[p][0] + 0.15)];
-        for p in 0..profile.len() - 1 {
-            dome.beam(at(p), at(p + 1), rib_w, 0.35, gold);
+    if cladding {
+        let center = [c[0], y(e_top), c[2]];
+        let rows = dome_profile_by(rd, dome_rise, lantern_r, 23, true);
+        dome_rings(&mut dome, center, &rows, |r| dome_sectors(rd, r), dome_c);
+        dome_shell(&mut far, center, &dome_profile(rd, dome_rise, lantern_r, 4), 16, dome_c);
+        for k in 0..ribs as i64 {
+            let a = (k as f64 / ribs) * PI * 2.0;
+            let origin = [center[0] + 0.15 * a.cos(), center[1], center[2] - 0.15 * a.sin()];
+            curved_rib(&mut dome, origin, &rows, a, rib_w, 0.35, gold);
+        }
+    } else {
+        let mut profile: Vec<[f64; 2]> = Vec::new();
+        for k in 0..=12 {
+            let t = k as f64 / 12.0;
+            let r = lantern_r.max(rd * ((t * PI) / 2.0).cos().powf(0.85));
+            profile.push([r, y(e_top + dome_rise * ((t * PI) / 2.0).sin())]);
+        }
+        dome.lathe(c[0], c[2], &profile, 64, dome_c, None, None);
+        let coarse: Vec<[f64; 2]> = profile.iter().enumerate().filter(|(k, _)| k % 3 == 0).map(|(_, p)| *p).collect();
+        far.lathe(c[0], c[2], &coarse, 16, dome_c, None, None);
+        for k in 0..ribs as i64 {
+            let a = (k as f64 / ribs) * PI * 2.0;
+            let at = |p: usize| [c[0] + a.cos() * (profile[p][0] + 0.15), profile[p][1], c[2] - a.sin() * (profile[p][0] + 0.15)];
+            for p in 0..profile.len() - 1 {
+                dome.beam(at(p), at(p + 1), rib_w, 0.35, gold);
+            }
         }
     }
     dome.lathe(c[0], c[2], &[[rd + 0.2, y(e_top + 1.3)], [rd + 0.2, y(e_top + 2.1)]], 64, gold, None, None);
@@ -682,7 +922,7 @@ pub fn city_hall(site: &Value, g: &GroundGrid) -> Out {
     let (lantern_top, lidar_top, dome_top) = (n(d, "lanternTopM"), n(d, "lidarTopM"), n(d, "domeTopM"));
     for k in 0..8 {
         let a = ((k as f64 + 0.5) / 8.0) * PI * 2.0;
-        dome.lathe(c[0] + a.cos() * lr, c[2] - a.sin() * lr, &[[0.35, y(l0)], [0.3, y(lantern_top)], [0.0, y(lantern_top) + 0.001]], 8, gold, None, None);
+        hall_column(&mut dome, c[0] + a.cos() * lr, c[2] - a.sin() * lr, &[[0.35, y(l0)], [0.3, y(lantern_top)], [0.0, y(lantern_top) + 0.001]], if cladding { 16 } else { 8 }, gold, cladding);
     }
     dome.lathe(c[0], c[2], &[[lr - 1.0, y(l0)], [lr - 1.0, y(lantern_top)]], 24, dome_c, None, None);
     let cupola_colour = |p: usize, _mid: f64| if p == 0 || p == 2 { dome_c } else { gold };
@@ -745,10 +985,271 @@ pub fn build_opened(id: &str, site: &Value, g: &GroundGrid, open: bool) -> Optio
         "salesforce-tower" => salesforce_opened(site, g, open),
         "coit-tower" => coit_opened(site, g, open),
         "sutro-tower" => sutro(site, g),
-        "city-hall" => city_hall(site, g),
+        "city-hall" => city_hall_mesh(site, g, false, false), // original export with --no-towers2
         _ => return None,
     })
 }
 
 /// the ids of the landmark buildings this port builds.
 pub const BUILDING_IDS: [&str; 5] = ["transamerica-pyramid", "salesforce-tower", "coit-tower", "sutro-tower", "city-hall"];
+
+#[test]
+fn city_hall_stone_courses_stop_at_the_base_window_jambs() {
+    let js = crate::LandmarksJs::get();
+    let id = "city-hall";
+    let ground = js.registry[id].ground.sampled(&|_, _| Some(0.0));
+    let old = city_hall_mesh(&js.buildings[id], &ground, false, false);
+    let fixed = city_hall_mesh(&js.buildings[id], &ground, true, false);
+    let group = |mesh: &Out, key: &str| mesh.groups.iter().position(|(k, _)| k == key).unwrap();
+    let panes = &fixed.groups[group(&fixed, "windows")].1;
+    assert_eq!(panes.positions, old.groups[group(&old, "windows")].1.positions);
+    assert_eq!(fixed.far.positions, old.far.positions);
+
+    let mut checked = 0;
+    for (quad, p) in panes.positions.chunks_exact(12).enumerate() {
+        if p[1] != 2.2 || p[7] != 5.8 {
+            continue;
+        }
+        // Test both triangles of every course against this pane's plane.
+        // The tolerance allows rounding after the rotated frame is packed into f32.
+        let n = &panes.normals[quad * 12..];
+        let project = |q: &[f32]| {
+            let (dx, dz) = (q[0] - p[0], q[2] - p[2]);
+            (dx * n[0] + dz * n[2], dx * n[2] - dz * n[0])
+        };
+        let end = project(&p[3..]).1;
+        let (a, b) = (end.min(0.0), end.max(0.0));
+        let eps = p.iter().map(|v| v.abs()).fold(0.0, f32::max) * f32::EPSILON * 4.0;
+        let contacts = |model: &Out| {
+            let stone = &model.groups[group(model, "stone")].1;
+            let mut counts = [0; 3];
+            for tri in stone.indices.chunks_exact(3) {
+                let (mut left, mut right) = (f32::INFINITY, f32::NEG_INFINITY);
+                if tri.iter().all(|&i| {
+                    let q = &stone.positions[3 * i as usize..];
+                    let (depth, along) = project(q);
+                    left = left.min(along);
+                    right = right.max(along);
+                    depth.abs() <= eps && q[1] > p[1] && q[1] < p[7]
+                }) {
+                    if left < b - eps && right > a + eps {
+                        counts[0] += 1;
+                    } else if (right - a).abs() <= eps {
+                        counts[1] += 1;
+                    } else if (left - b).abs() <= eps {
+                        counts[2] += 1;
+                    }
+                }
+            }
+            counts
+        };
+        let [crossing, _, _] = contacts(&old);
+        assert!(crossing > 0);
+        assert_eq!(contacts(&fixed), [0, crossing, crossing], "pane {quad}");
+        checked += 1;
+    }
+    assert!(checked > 0);
+    eprintln!("City Hall: {checked} panes with no coplanar stone and both jambs intact");
+}
+
+#[test]
+fn city_hall_cladding_shares_seams_and_follows_the_profile() {
+    use crate::geometry::{cross, sub};
+    let js = crate::LandmarksJs::get();
+    let site = &js.buildings["city-hall"];
+    let d = &site["dimensions"];
+    let radius = n(d, "domeDiameterM") / 2.0;
+    let rise = n(d, "domeRiseM");
+    let lantern = n(d, "lanternRadiusM");
+    let rows = dome_profile(radius, rise, lantern, 24);
+    let mut shell = MeshArrays::new("shell");
+    dome_shell(&mut shell, [0.0; 3], &rows, 96, [1.0; 3]);
+    let dot = |a: V3, b: V3| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    // Independent implicit equation (r/R)^(2/0.85) + (y/H)^2 = 1.
+    // Away from the collar its gradient must be parallel to every shell normal.
+    let exponent = 2.0 / 0.85;
+    for (p, n) in shell.positions.chunks_exact(3).zip(shell.normals.chunks_exact(3)) {
+        let r = p[0].hypot(p[2]);
+        let normal: V3 = n.try_into().unwrap();
+        if (r - lantern).abs() < 1e-10 && n[1] == 0.0 {
+            assert!((p[0] * n[0] + p[2] * n[2] - lantern).abs() < 1e-10);
+        } else {
+            assert!(((r / radius).powf(exponent) + (p[1] / rise).powi(2) - 1.0).abs() < 1e-10);
+            let radial = exponent * (r / radius).powf(exponent) / (r * r);
+            let grad = [p[0] * radial, 2.0 * p[1] / (rise * rise), p[2] * radial];
+            assert!(dot(normal, crate::geometry::normalise(grad)) > 1.0 - 1e-10);
+        }
+    }
+
+    // Weld by actual position, including vertices split at hard corners.
+    // A rib is one closed solid, not one independently capped box per span.
+    let topology = |mesh: &MeshArrays, closed: bool| {
+        let mut points = std::collections::HashSet::new();
+        let mut edges = std::collections::HashMap::new();
+        let vertex = |a: &[f64], v: u32| -> V3 { a[3 * v as usize..][..3].try_into().unwrap() };
+        for tri in mesh.indices.chunks_exact(3) {
+            let ids = [tri[0], tri[1], tri[2]];
+            let [a, b, c] = ids.map(|v| vertex(&mesh.positions, v));
+            let normal = cross(sub(b, a), sub(c, a));
+            assert!(ids.iter().all(|&v| dot(normal, vertex(&mesh.normals, v)) > 0.0));
+            let [pa, pb, pc] = [a, b, c].map(|p| p.map(|x| x as f32 as f64));
+            let packed = cross(sub(pb, pa), sub(pc, pa));
+            assert!(dot(packed, normal) > 0.0, "packed triangle collapsed or reversed");
+            let keys = [a, b, c].map(|p| p.map(|x| (x as f32).to_bits()));
+            points.extend(keys);
+            for j in 0..3 {
+                let (a, b) = (keys[j], keys[(j + 1) % 3]);
+                let counts = edges.entry((a.min(b), a.max(b))).or_insert([0, 0]);
+                counts[usize::from(a < b)] += 1;
+            }
+        }
+        for ((a, b), count) in &edges {
+            if !closed && a[1] == b[1] && [0.0, rise as f32].contains(&f32::from_bits(a[1])) {
+                assert_eq!(count[0] + count[1], 1);
+            } else {
+                assert_eq!(*count, [1, 1]);
+            }
+        }
+        assert_eq!(points.len() + mesh.triangles(), edges.len() + if closed { 2 } else { 0 });
+    };
+    topology(&shell, false);
+    for k in 0..n(d, "domeRibs") as usize {
+        let mut rib = MeshArrays::new("rib");
+        let a = k as f64 / n(d, "domeRibs") * 2.0 * PI;
+        curved_rib(&mut rib, [0.0; 3], &rows, a, n(d, "ribWidthM"), 0.35, [1.0; 3]);
+        topology(&rib, true);
+    }
+    // Run the same winding, welded-edge and no-hole checks on the
+    // curved production profile and on every change in ring density.
+    let refined = dome_profile_by(radius, rise, lantern, 23, true);
+    let mut adaptive = MeshArrays::new("near shell");
+    dome_rings(&mut adaptive, [0.; 3], &refined, |r| dome_sectors(radius, r), [1.; 3]);
+    topology(&adaptive, false);
+    for k in 0..n(d, "domeRibs") as usize {
+        let mut rib = MeshArrays::new("near rib");
+        let a = k as f64 / n(d, "domeRibs") * 2.0 * PI;
+        curved_rib(&mut rib, [0.; 3], &refined, a, n(d, "ribWidthM"), 0.35, [1.; 3]);
+        topology(&rib, true);
+    }
+}
+
+#[test]
+fn city_hall_cladding_limits_profile_and_ring_chord_errors() {
+    let js = crate::LandmarksJs::get();
+    let site = &js.buildings["city-hall"];
+    let d = &site["dimensions"];
+    let radius = n(d, "domeDiameterM") / 2.0;
+    let rise = n(d, "domeRiseM");
+    let lantern = n(d, "lanternRadiusM");
+    let old = dome_profile(radius, rise, lantern, 24);
+    let rows = dome_profile_by(radius, rise, lantern, 23, true);
+    // Measure the analytic trace against the actual chord rather than
+    // the second-derivative approximation used to place the knots.
+    let error = |rows: &[DomeRow]| {
+        let mut worst = 0.0f64;
+        for pair in rows.windows(2) {
+            let (a, b) = (pair[0], pair[1]);
+            if a.r == b.r {
+                continue;
+            }
+            let (dr, dy) = (b.r - a.r, b.y - a.y);
+            let (t0, t1) = ((a.y / rise).asin(), (b.y / rise).asin());
+            for i in 1..32 {
+                let t = t0 + (t1 - t0) * i as f64 / 32.0;
+                let (r, y) = (radius * t.cos().powf(0.85), rise * t.sin());
+                worst = worst.max(((y - a.y) * dr - (r - a.r) * dy).abs() / dr.hypot(dy));
+            }
+        }
+        worst
+    };
+    let ring_error = rows.iter().map(|row| {
+        let count = dome_sectors(radius, row.r);
+        assert_eq!(count % n(d, "domeRibs") as u32, 0);
+        row.r * (1.0 - (PI / count as f64).cos())
+    }).fold(0.0, f64::max);
+    assert!(ring_error <= radius * (1.0 - (PI / 96.0).cos()));
+    assert!(error(&rows) < 0.010 && error(&old) > 0.015);
+    eprintln!("City Hall profile max {:.3} -> {:.3} mm, rings max {:.3} mm",
+        1000. * error(&old), 1000. * error(&rows), 1000. * ring_error);
+
+    let ground = js.registry["city-hall"].ground.sampled(&|_, _| Some(0.0));
+    let budget = &js.registry["city-hall"].budget;
+    for entrance in [false, true] {
+        let out = city_hall_finished(site, &ground, true, true, entrance);
+        let near: usize = out.groups.iter().map(|(_, mesh)| mesh.triangles()).sum();
+        assert_eq!(out.groups.len(), n(budget, "mainDraws") as usize);
+        assert!(near <= n(budget, "triangles") as usize);
+        assert_eq!(out.far.triangles(), 266);
+        eprintln!("City Hall entrance={entrance}: {near} near, {} far triangles, {} batches",
+            out.far.triangles(), out.groups.len());
+    }
+}
+
+#[test]
+fn city_hall_cladding_smooths_only_round_shafts() {
+    use crate::geometry::{cross, sub};
+    let dot = |a: V3, b: V3| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let vertex = |a: &[f64], i: usize| -> V3 { a[3 * i..][..3].try_into().unwrap() };
+    let profile = [[0.72, 0.0], [0.62, 0.5], [0.54, 17.8], [0.8, 18.4], [0.0, 18.401]];
+    for sides in [10, 12, 16] {
+        let mut old = MeshArrays::new("old");
+        let mut new = MeshArrays::new("smooth");
+        hall_column(&mut old, 0., 0., &profile, sides, [1.; 3], false);
+        hall_column(&mut new, 0., 0., &profile, sides, [1.; 3], true);
+        assert_eq!(old.positions, new.positions);
+        assert_eq!(old.indices, new.indices);
+        assert_eq!(old.colors, new.colors);
+        for ring in 0..3 {
+            let base = 4 * ring * sides;
+            for k in 0..sides {
+                let i = base + k * 4 + 1;
+                let j = base + ((k + 1) % sides) * 4;
+                let continuity = |m: &MeshArrays| dot(vertex(&m.normals, i), vertex(&m.normals, j));
+                assert!(continuity(&old) < 0.99);
+                assert!(continuity(&new) > 1. - 1e-12);
+            }
+        }
+        let cap = 12 * sides;
+        assert_eq!(old.normals[3 * cap..], new.normals[3 * cap..]);
+        assert!(dot(vertex(&new.normals, cap - 1), vertex(&new.normals, cap)) < 0.5);
+        for tri in new.indices.chunks_exact(3) {
+            let ids = [tri[0], tri[1], tri[2]].map(|i| i as usize);
+            let [a, b, c] = ids.map(|i| vertex(&new.positions, i).map(|x| x as f32 as f64));
+            let normal = cross(sub(b, a), sub(c, a));
+            assert!(ids.iter().all(|&i| dot(normal, vertex(&new.normals, i)) > 0.));
+        }
+    }
+}
+
+#[test]
+fn city_hall_cladding_is_opt_in_and_keeps_the_landmark_budget() {
+    let (yes, no) = ("--dome-cladding", "--no-dome-cladding");
+    assert!(!dome_cladding_args(["--play-look"]));
+    assert!(dome_cladding_args([yes]));
+    assert!(!dome_cladding_args([no, yes]));
+    assert!(!dome_cladding_args([yes, no]));
+
+    let js = crate::LandmarksJs::get();
+    let id = "city-hall";
+    let ground = js.registry[id].ground.sampled(&|_, _| Some(0.0));
+    let old = city_hall_mesh(&js.buildings[id], &ground, true, false);
+    let new = city_hall_mesh(&js.buildings[id], &ground, true, true);
+    assert_eq!(old.stats, new.stats);
+    for ((key, a), (name, b)) in old.groups.iter().zip(&new.groups) {
+        assert_eq!(key, name);
+        if key == "dome" {
+            assert_ne!(a.normals, b.normals);
+            assert_eq!(a.max_y, b.max_y);
+            assert_eq!(b.min_y, n(&js.buildings[id]["dimensions"], "drumTopM") + n(&js.buildings[id]["dimensions"], "entablatureM"));
+        } else {
+            assert_eq!(a.positions, b.positions);
+            if key == "stone" { assert_ne!(a.normals, b.normals); }
+        }
+    }
+    let budget = &js.registry[id].budget;
+    let near: usize = new.groups.iter().map(|(_, mesh)| mesh.triangles()).sum();
+    let far = new.far.triangles();
+    eprintln!("City Hall cladding: {near} near and {far} far triangles");
+    assert!(near <= budget["triangles"].as_f64().unwrap() as usize);
+    assert!(far <= budget["farTriangles"].as_f64().unwrap() as usize);
+}

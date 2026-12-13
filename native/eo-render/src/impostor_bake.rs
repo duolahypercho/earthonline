@@ -25,6 +25,7 @@
 //! `<cache>/props/impostors-<key>.bin`; the key covers this file, the bake's
 //! constants, every form's mesh and the texture provenance it samples.
 
+use crate::photoreal_trees::{Photoreal, SURVEYED};
 use anyhow::{Context, Result, anyhow, bail};
 use eo_props::eztree::EzMesh;
 use glam::{Vec2, Vec3};
@@ -62,12 +63,14 @@ pub const BAKE_VERSION: &str = "tree-impostors-v1";
 /// park model (hlod_trees.rs `park_model`: 1 oak, 2 ash, 3 pine; 0, a measured tree, as the oak).
 pub const PARK_STREET_FORMS: [&str; 4] = ["street-oak", "street-oak", "street-ash", "street-high"];
 
-/// A set's entries: the street species (the near tier's street tree models in order), then
-/// (with arbor) its slots.
+/// Street forms in near-tier order, optional arbor slots, then optional survey-only layers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Layout {
     pub street: u32,
     pub arbor: u32,
+    pub photoreal: bool,
+    /// Dense, surveyed model slots after the two stored layers, clipped to the device.
+    pub geometry: u32,
 }
 
 impl Layout {
@@ -84,8 +87,28 @@ impl Layout {
         self.street(k as u32)
     }
     pub fn count(&self) -> u32 {
-        self.street + self.arbor
+        self.street + self.arbor + self.geometry + if self.photoreal { SURVEYED.len() as u32 } else { 0 }
     }
+}
+
+/// Resolve a zero-based sf-tree-species-v1 survey row using its scientific name.
+/// Street silhouettes and park model numbers are never evidence of species identity.
+pub fn photoreal_layer(layout: &Layout, row: usize) -> Option<u32> {
+    if !layout.photoreal {
+        return None;
+    }
+    if layout.geometry > 0
+        && let Some(slot) = eo_props::survey_models::index(row)
+        && slot < layout.geometry as usize
+    {
+        return Some(layout.count() - layout.geometry + slot as u32);
+    }
+    let entry = eo_props::arbor::species::SpeciesTable::get().ok()?.rows.get(row)?;
+    if entry.rank != "species" {
+        return None;
+    }
+    let i = SURVEYED.iter().position(|&(key, _)| key == entry.key.as_str())?;
+    Some(layout.street + layout.arbor + i as u32)
 }
 
 /// One form's numbers (tree_impostors.wgsl `TiInfo`, 48 bytes).
@@ -103,11 +126,21 @@ pub struct ImpostorInfo {
     pub reach: f32,
     /// The leaves' light through them over their reflectance (the species' transmission).
     pub transmission: f32,
-    /// 1: an arbor form (its leaves in the leaf pipeline's model).
+    /// Low byte: arbor light (1), zoom handoff (2), extra pages (4).
+    /// Bit 3 selects the unsigned vertical leaf normal moment in aux alpha.
+    /// The high bits hold the first extra page for this form.
     pub flags: u32,
 }
 
 pub const FLAG_ARBOR: u32 = 1;
+const FLAG_BOX_ZOOM: u32 = 2;
+pub(crate) const FLAG_DETAIL: u32 = 4;
+pub(crate) const FLAG_LEAF_MOMENT: u32 = 8;
+pub(crate) const PAGE_SHIFT: u32 = 8;
+/// A grid of extra pages, each holding a subset of the full set of directions
+/// at four times the resolution. No page takes an existing species' slot.
+pub(crate) const DETAIL_SCALE: u32 = 4;
+const PAGES_PER_FORM: u32 = DETAIL_SCALE * DETAIL_SCALE;
 
 /// The view direction of grid point (i, j): the unit vector from the form toward the eye.
 pub fn frame_dir(i: u32, j: u32) -> Vec3 {
@@ -198,11 +231,19 @@ pub struct CardMaps {
     pub lower_ratio: [f32; 3],
 }
 
-/// The leaves' maps: the vegetation atlas (atlas UVs), or an arbor species' cards (tile UVs).
+/// The leaves' maps: the vegetation atlas (atlas UVs), an arbor species' cards (tile UVs), or a
+/// form's own leaf and bark maps (`--photoreal-impostors`: the leaf's UVs in its map, the bark's
+/// repeating; a twig, part `PART_TWIG`, is its vertex colour alone).
 pub enum Leaves<'a> {
     Atlas,
     Cards(&'a CardMaps),
+    Own { leaf: &'a Image, bark: &'a Image },
 }
+
+/// A twig's part in an `Own` form (neither leaf nor bark texel).
+pub const PART_TWIG: u8 = 3;
+
+const WHITE: [u8; 4] = [255; 4];
 
 /// One form to bake.
 pub struct Source<'a> {
@@ -231,6 +272,10 @@ struct Texel {
 /// Bake one form: its views, levels and BC7 blocks.
 pub fn bake_form(src: &Source, atlas: &Image, alpha_test: f32) -> Baked {
     let (info, albedo, aux) = bake_form_rgba(src, atlas, alpha_test);
+    encode(info, &albedo, &aux)
+}
+
+fn encode(info: ImpostorInfo, albedo: &[Vec<u8>], aux: &[Vec<u8>]) -> Baked {
     let albedo = albedo.iter().enumerate().map(|(l, b)| eo_assets::bc::bc7_rgba(b, SIDE >> l, SIDE >> l)).collect();
     let aux = aux.iter().enumerate().map(|(l, b)| eo_assets::bc::bc7_rgba(b, AUX_SIDE >> l, AUX_SIDE >> l)).collect();
     Baked { info, albedo, aux }
@@ -238,6 +283,16 @@ pub fn bake_form(src: &Source, atlas: &Image, alpha_test: f32) -> Baked {
 
 /// `bake_form` before the block compression: its levels as RGBA8 (rows top first).
 pub fn bake_form_rgba(src: &Source, atlas: &Image, alpha_test: f32) -> (ImpostorInfo, Vec<Vec<u8>>, Vec<Vec<u8>>) {
+    bake_page(src, atlas, alpha_test, 1, 0, None)
+}
+
+// A page covers a square subset of the same angular grid. Rasterize at
+// twice the output resolution on each axis even for the largest views.
+fn bake_page(src: &Source, atlas: &Image, alpha_test: f32, scale: u32, page: u32, mut moments: Option<&mut [Vec2]>) -> (ImpostorInfo, Vec<Vec<u8>>, Vec<Vec<u8>>) {
+    let grid = GRID / scale;
+    let frame = FRAME * scale;
+    let aux_frame = AUX_FRAME * scale;
+    let raster = RASTER * scale as usize;
     let m = src.mesh;
     // the bounds: the box's centre, the farthest vertex from it
     let (mut lo, mut hi) = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
@@ -251,27 +306,28 @@ pub fn bake_form_rgba(src: &Source, atlas: &Image, alpha_test: f32) -> (Impostor
     let mut alb = vec![[0f32; 4]; (SIDE * SIDE) as usize];
     let mut aux = vec![[0f32; 4]; (AUX_SIDE * AUX_SIDE) as usize];
     let mut aux_w = vec![0f32; (AUX_SIDE * AUX_SIDE) as usize];
-    let n = RASTER * RASTER;
+    let n = raster * raster;
     let mut depth = vec![f32::NEG_INFINITY; n];
     let mut tex = vec![Texel::default(); n];
     let mut screen = vec![Vec3::ZERO; m.positions.len()];
-    for j in 0..GRID {
-        for i in 0..GRID {
-            let f = frame_dir(i, j);
+    for j in 0..grid {
+        for i in 0..grid {
+            let f = frame_dir(i + page % scale * grid, j + page / scale * grid);
             let (right, up) = frame_basis(f);
             depth.fill(f32::NEG_INFINITY);
             for (s, p) in screen.iter_mut().zip(&m.positions) {
                 let q = Vec3::from(*p) - c;
                 *s = Vec3::new(q.dot(right) / r, q.dot(up) / r, q.dot(f) / r);
             }
-            let px = |s: Vec3| Vec2::new((s.x * 0.5 + 0.5) * RASTER as f32, (0.5 - s.y * 0.5) * RASTER as f32);
+            let px = |s: Vec3| Vec2::new((s.x * 0.5 + 0.5) * raster as f32, (0.5 - s.y * 0.5) * raster as f32);
             for t in m.indices.chunks_exact(3) {
                 let ids = [t[0] as usize, t[1] as usize, t[2] as usize];
                 let part = ids.map(|k| m.part.get(k).copied().unwrap_or(0));
                 if part.contains(&2) {
                     continue; // (a crown core: not on a near form)
                 }
-                let leaf = part.iter().any(|&p| p != 0);
+                let twig = part.contains(&PART_TWIG);
+                let leaf = !twig && part.iter().any(|&p| p != 0);
                 let [sa, sb, sc] = ids.map(|k| screen[k]);
                 // facing the eye: counter-clockwise in the view's frame (y up), as the props' front faces
                 let front = (sb - sa).truncate().perp_dot((sc - sa).truncate()) > 0.0;
@@ -298,13 +354,16 @@ pub fn bake_form_rgba(src: &Source, atlas: &Image, alpha_test: f32) -> (Impostor
                 // their average is the coverage); the bark's, a texel about half a raster pixel
                 let img = match (&src.leaves, leaf) {
                     (Leaves::Cards(cm), true) => &cm.albedo,
+                    (Leaves::Own { leaf, .. }, true) => *leaf,
+                    (Leaves::Own { bark, .. }, false) => *bark,
                     _ => atlas,
                 };
+                let wrap = matches!(src.leaves, Leaves::Own { .. }) && !leaf;
                 let (tw, th) = img.size();
                 let uv_area = ((ub - ua).perp_dot(uc - ua)).abs() * (tw * th) as f32;
                 let lod = if leaf { 0 } else { (0.5 * (uv_area / area.abs()).max(1e-6).log2() - 1.0).max(0.0) as usize };
                 let lo_px = a.min(b).min(cc).floor().max(Vec2::ZERO);
-                let hi_px = a.max(b).max(cc).ceil().min(Vec2::splat(RASTER as f32));
+                let hi_px = a.max(b).max(cc).ceil().min(Vec2::splat(raster as f32));
                 for y in lo_px.y as usize..hi_px.y as usize {
                     for x in lo_px.x as usize..hi_px.x as usize {
                         let q = Vec2::new(x as f32 + 0.5, y as f32 + 0.5);
@@ -314,13 +373,19 @@ pub fn bake_form_rgba(src: &Source, atlas: &Image, alpha_test: f32) -> (Impostor
                         if w0 < 0.0 || w1 < 0.0 || w2 < 0.0 {
                             continue;
                         }
-                        let k = y * RASTER + x;
+                        let k = y * raster + x;
                         let z = w0 * sa.z + w1 * sb.z + w2 * sc.z;
                         if z <= depth[k] {
                             continue;
                         }
                         let uv = ua * w0 + ub * w1 + uc * w2;
-                        let texel = img.at(uv, lod);
+                        let texel = if twig {
+                            WHITE
+                        } else if wrap {
+                            img.at(Vec2::new(uv.x.rem_euclid(1.0), uv.y.rem_euclid(1.0)), lod)
+                        } else {
+                            img.at(uv, lod)
+                        };
                         if leaf && (texel[3] as f32) < cut * 255.0 {
                             continue;
                         }
@@ -350,12 +415,12 @@ pub fn bake_form_rgba(src: &Source, atlas: &Image, alpha_test: f32) -> (Impostor
                 }
             }
             // the view into its place in the layers: albedo 2 x 2 raster pixels a texel, aux 4 x 4
-            let (fx, fy) = ((i * FRAME) as usize, (j * FRAME) as usize);
-            for oy in 0..FRAME as usize {
-                for ox in 0..FRAME as usize {
+            let (fx, fy) = ((i * frame) as usize, (j * frame) as usize);
+            for oy in 0..frame as usize {
+                for ox in 0..frame as usize {
                     let mut s = [0f32; 4];
                     for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-                        let k = (2 * oy + dy) * RASTER + 2 * ox + dx;
+                        let k = (2 * oy + dy) * raster + 2 * ox + dx;
                         if depth[k] > f32::NEG_INFINITY {
                             for ch in 0..3 {
                                 s[ch] += tex[k].albedo[ch] * 0.25;
@@ -366,15 +431,20 @@ pub fn bake_form_rgba(src: &Source, atlas: &Image, alpha_test: f32) -> (Impostor
                     alb[(fy + oy) * SIDE as usize + fx + ox] = s;
                 }
             }
-            let (gx, gy) = ((i * AUX_FRAME) as usize, (j * AUX_FRAME) as usize);
-            for oy in 0..AUX_FRAME as usize {
-                for ox in 0..AUX_FRAME as usize {
+            let (gx, gy) = ((i * aux_frame) as usize, (j * aux_frame) as usize);
+            for oy in 0..aux_frame as usize {
+                for ox in 0..aux_frame as usize {
                     let (mut nn, mut d, mut leaf, mut w) = (Vec3::ZERO, 0.0, 0.0, 0.0);
+                    let mut vertical = 0.0;
                     for dy in 0..AUX_STEP {
                         for dx in 0..AUX_STEP {
-                            let k = (AUX_STEP * oy + dy) * RASTER + AUX_STEP * ox + dx;
+                            let k = (AUX_STEP * oy + dy) * raster + AUX_STEP * ox + dx;
                             if depth[k] > f32::NEG_INFINITY {
                                 nn += Vec3::from(tex[k].normal);
+                                if moments.is_some() && tex[k].leaf > 0.0 {
+                                    // Recover model Y. The horizontal right axis has no Y component.
+                                    vertical += (tex[k].normal[1] * up.y + tex[k].normal[2] * f.y).abs();
+                                }
                                 d += tex[k].depth;
                                 leaf += tex[k].leaf;
                                 w += 1.0;
@@ -388,22 +458,47 @@ pub fn bake_form_rgba(src: &Source, atlas: &Image, alpha_test: f32) -> (Impostor
                         let nn = nn.normalize_or(Vec3::Z);
                         aux[at] = [nn.x, nn.y, d / w, code(leaf / w >= 0.5, kappa)];
                         aux_w[at] = w;
+                        if let Some(m) = moments.as_deref_mut() {
+                            m[at] = Vec2::new(vertical, leaf);
+                        }
                     }
                 }
             }
-            dilate(&mut aux, &mut aux_w, gx, gy);
+            dilate(&mut aux, &mut aux_w, gx, gy, aux_frame as usize);
         }
     }
-    // the levels: box filters (each view's texels stay its own: a view's side halves with them);
-    // the albedo's coverage kept at each level (`keep_coverage`)
+    let (albedo, aux) = levels(alb, aux, grid);
+    let info = ImpostorInfo { center: c.to_array(), radius: r, fade: [0.0; 4], top, reach, transmission: src.transmission, flags: src.flags };
+    (info, albedo, aux)
+}
+
+/// The levels from the first: box filters (each view's texels stay its own: a view's side halves
+/// with them); the albedo's coverage kept at each level (`keep_coverage`).
+fn levels(alb: Vec<[f32; 4]>, aux: Vec<[f32; 4]>, grid: u32) -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
     let mut alb_levels = mips(alb, SIDE as usize, LEVELS as usize);
-    keep_coverage(&mut alb_levels);
+    keep_coverage(&mut alb_levels, grid);
     let aux_levels = aux_mips(aux, AUX_SIDE as usize, AUX_LEVELS as usize);
     let albedo = alb_levels.iter().map(|px| px.iter().flat_map(|p| [linear_to_srgb8(p[0]), linear_to_srgb8(p[1]), linear_to_srgb8(p[2]), (p[3].clamp(0.0, 1.0) * 255.0).round() as u8]).collect()).collect();
     let u = |v: f32| ((v * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0).round() as u8;
     let aux = aux_levels.iter().map(|px| px.iter().flat_map(|p| [u(p[0]), u(p[1]), u(p[2]), (p[3].clamp(0.0, 1.0) * 255.0).round() as u8]).collect()).collect();
-    let info = ImpostorInfo { center: c.to_array(), radius: r, fade: [0.0; 4], top, reach, transmission: src.transmission, flags: src.flags };
-    (info, albedo, aux)
+    (albedo, aux)
+}
+
+/// A form from its first levels as `bake_form_rgba` writes them (RGBA8, `SIDE` and `AUX_SIDE`
+/// square): every level again, block-compressed (a stored set: `--photoreal-impostors`).
+pub fn form_from_first(info: ImpostorInfo, albedo0: &[u8], aux0: &[u8]) -> Result<Baked> {
+    let (al, ax) = levels_from_first(albedo0, aux0)?;
+    Ok(encode(info, &al, &ax))
+}
+
+fn levels_from_first(albedo0: &[u8], aux0: &[u8]) -> Result<(Vec<Vec<u8>>, Vec<Vec<u8>>)> {
+    if albedo0.len() != (SIDE * SIDE * 4) as usize || aux0.len() != (AUX_SIDE * AUX_SIDE * 4) as usize {
+        bail!("first levels of {} and {} bytes, not {SIDE} and {AUX_SIDE} px square", albedo0.len(), aux0.len());
+    }
+    let alb = albedo0.chunks_exact(4).map(|p| [srgb_to_linear(p[0] as f32 / 255.0), srgb_to_linear(p[1] as f32 / 255.0), srgb_to_linear(p[2] as f32 / 255.0), p[3] as f32 / 255.0]).collect();
+    let s = |v: u8| v as f32 / 255.0 * 2.0 - 1.0;
+    let aux = aux0.chunks_exact(4).map(|p| [s(p[0]), s(p[1]), s(p[2]), p[3] as f32 / 255.0]).collect();
+    Ok(levels(alb, aux, GRID))
 }
 
 fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
@@ -413,8 +508,7 @@ fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
 
 /// Fill a view's uncovered aux texels from their covered neighbours (normal, depth; code 0),
 /// `DILATE` rings out; the rest face the eye on the view's centre plane.
-fn dilate(aux: &mut [[f32; 4]], w: &mut [f32], gx: usize, gy: usize) {
-    let s = AUX_FRAME as usize;
+fn dilate(aux: &mut [[f32; 4]], w: &mut [f32], gx: usize, gy: usize, s: usize) {
     let at = |x: usize, y: usize| (gy + y) * AUX_SIDE as usize + gx + x;
     for _ in 0..DILATE {
         let mut fill = vec![];
@@ -445,12 +539,9 @@ fn dilate(aux: &mut [[f32; 4]], w: &mut [f32], gx: usize, gy: usize) {
         }
         for (k, v) in fill {
             aux[k] = v;
-            w[k] = -1.0; // filled (not covered): read as a neighbour from the next ring on
-        }
-        for v in w.iter_mut() {
-            if *v < 0.0 {
-                *v = 1e-3;
-            }
+            // The ring was collected in full above. Its neighbours first
+            // read it next pass, without rescanning every other view.
+            w[k] = 1e-3;
         }
     }
     for y in 0..s {
@@ -475,8 +566,8 @@ const FAR_FILL: f32 = 0.85;
 /// at the coarsest: as the props' cards fill a crown once a card is a pixel or two (their
 /// coverage-keeping maps pass a card's texel whole) and a real crown reads at a distance. The first
 /// level, the one the hand-over at 200 m reads, is the bake's own.
-fn keep_coverage(levels: &mut [Vec<[f32; 4]>]) {
-    let g = GRID as usize;
+fn keep_coverage(levels: &mut [Vec<[f32; 4]>], grid: u32) {
+    let g = grid as usize;
     let side0 = SIDE as usize;
     let f0 = side0 / g;
     for j in 0..g {
@@ -507,7 +598,9 @@ fn keep_coverage(levels: &mut [Vec<[f32; 4]>]) {
                         any += (levels[l][at(x, y)][3] > 0.02) as usize;
                     }
                 }
-                let reach = (l as f32 / (levels.len() - 1).max(1) as f32).min(1.0);
+                // The detail pages end where the ordinary layer starts. Preserve the
+                // measured gaps here and apply far fill only below that resolution.
+                let reach = if grid == GRID { l as f32 / (levels.len() - 1).max(1) as f32 } else { 0.0 };
                 let target = target + (FAR_FILL * any as f32 / (f * f) as f32 - target).max(0.0) * reach;
                 let (mut lo, mut hi) = (1.0f32, 64.0f32);
                 if share(1.0, &levels[l]) >= target {
@@ -610,7 +703,8 @@ pub struct Inputs<'a> {
     pub alpha_test: f32,
 }
 
-/// The set: one entry a form in `Layout` order.
+/// Forms in `Layout` order, then any detail pages. Only the forms are
+/// addressable by the placement table. The GPU budget includes both.
 pub struct ImpostorSet {
     pub layout: Layout,
     pub forms: Vec<Baked>,
@@ -634,13 +728,23 @@ pub fn form_dims(m: &EzMesh) -> [f32; 2] {
 }
 
 /// The set's layout and each entry's `form_dims`, from the forms it is baked from (no bake).
-pub fn layout_dims(ez: &eo_props::eztree::EzLibrary, arbor: Option<&eo_props::arbor::ArborLibrary>) -> Result<(Layout, Vec<[f32; 2]>)> {
+pub fn layout_dims(ez: &eo_props::eztree::EzLibrary, arbor: Option<&eo_props::arbor::ArborLibrary>, repo: &Path) -> Result<(Layout, Vec<[f32; 2]>)> {
     let streets = street_forms(ez);
-    let layout = Layout { street: streets.len() as u32, arbor: arbor.map_or(0, |a| a.forms.len() as u32) };
+    let layout = active_layout(streets.len(), arbor.map_or(0, |a| a.forms.len()), photoreal())?;
     let mut dims: Vec<[f32; 2]> = streets.iter().map(|s| form_dims(&s.mesh)).collect();
     if let Some(a) = arbor {
         dims.extend(arbor_forms(a)?.iter().map(|m| form_dims(m)));
     }
+    if layout.photoreal {
+        let pr = Photoreal::read(repo)?;
+        for (_, preset) in SURVEYED {
+            let info = pr.info(preset)?;
+            dims.push([info.top, info.reach]);
+        }
+    }
+    // Match the placement envelope in props/surveyed.rs. Workers use
+    // these dimensions even before the detailed source has been generated.
+    dims.extend(std::iter::repeat_n(SURVEY_DIMS, layout.geometry as usize));
     Ok((layout, dims))
 }
 
@@ -723,17 +827,270 @@ fn crop(rgba: &[u8], w: usize, x0: u32, y0: u32, tile: u32) -> Vec<u8> {
     out
 }
 
-/// The set from the cache, else baked (on every core) and cached.
+static PHOTOREAL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// (`--photoreal-impostors`, off by default) Append layers for identified survey species.
+/// Set before the world loads (eo-app).
+pub fn set_photoreal(on: bool) {
+    PHOTOREAL.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn photoreal() -> bool {
+    PHOTOREAL.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+static GEOMETRY_IMPOSTORS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_geometry_impostors(on: bool) {
+    GEOMETRY_IMPOSTORS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+static PLANE_CROWNS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Request finer distant views for the two surveyed plane species. The
+/// geometry impostor layout determines whether their slots are available.
+pub fn set_plane_crowns(on: bool) {
+    PLANE_CROWNS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn plane_crowns() -> bool {
+    PLANE_CROWNS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub(crate) fn box_zoom() -> bool {
+    photoreal() && eo_props::survey_models::botanical_box()
+        && GEOMETRY_IMPOSTORS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+const SURVEY_DIMS: [f32; 2] = [eo_props::survey_models::HEIGHT, eo_props::survey_models::WIDTH * 0.5];
+
+// Placement and the background bake must see the same cap, including
+// when startup has not published the device limits yet.
+fn layer_limit() -> u32 {
+    static LAYERS: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *LAYERS.get_or_init(|| crate::props::survey_limits().map_or(256, |l| l.max_texture_array_layers.min(4096)))
+}
+
+fn active_layout(street: usize, arbor: usize, photoreal: bool) -> Result<Layout> {
+    let mut layout = Layout { street: street as u32, arbor: arbor as u32, photoreal, geometry: 0 };
+    if photoreal && eo_props::survey_models::leaf_geometry()
+        && GEOMETRY_IMPOSTORS.load(std::sync::atomic::Ordering::Relaxed)
+    {
+        let cap = layer_limit();
+        layout.geometry = (eo_props::survey_models::model_count()? as u32).min(cap.saturating_sub(layout.count()));
+    }
+    Ok(layout)
+}
+
+// Detail pages follow all ordinary forms. Keep the existing Brisbane
+// allocation first, even when a plane has an earlier slot in the survey.
+const PLANE_SPECIES: [&str; 2] = ["Platanus racemosa", "Platanus x hispanica"];
+
+#[derive(Default)]
+struct DetailPages {
+    first: u32,
+    slots: Vec<usize>,
+    plane_slots: Vec<usize>,
+}
+
+impl DetailPages {
+    fn for_survey(layout: Layout, cap: u32, growth: bool, planes: bool) -> Result<Self> {
+        let mut slots = Vec::new();
+        if growth {
+            slots.push(eo_props::survey_models::index(eo_props::survey_models::brisbane_box_row()?));
+        }
+        let mut plane_slots = Vec::new();
+        if planes {
+            let table = eo_props::arbor::species::SpeciesTable::get()?;
+            for key in PLANE_SPECIES {
+                let row = table.rows.iter().position(|r| r.rank == "species" && r.key == key);
+                if let Some(slot) = row.and_then(eo_props::survey_models::index) {
+                    plane_slots.push(slot);
+                    slots.push(Some(slot));
+                }
+            }
+        }
+        let mut pages = Self::allocate(layout, cap, slots);
+        pages.plane_slots = plane_slots;
+        Ok(pages)
+    }
+
+    fn allocate(layout: Layout, cap: u32, candidates: impl IntoIterator<Item = Option<usize>>) -> Self {
+        let first = layout.count();
+        let capacity = cap.saturating_sub(first) / PAGES_PER_FORM;
+        let mut slots = Vec::new();
+        for slot in candidates.into_iter().flatten() {
+            if slots.len() >= capacity as usize {
+                break;
+            }
+            if slot < layout.geometry as usize && !slots.contains(&slot) {
+                slots.push(slot);
+            }
+        }
+        Self { first, slots, plane_slots: Vec::new() }
+    }
+
+    fn count(&self) -> u32 {
+        self.slots.len() as u32 * PAGES_PER_FORM
+    }
+
+    fn offset(&self, slot: usize) -> Option<u32> {
+        self.slots.iter().position(|&s| s == slot).map(|k| k as u32 * PAGES_PER_FORM)
+    }
+
+    fn flags(&self, slot: usize) -> u32 {
+        self.offset(slot).map_or(0, |offset| {
+            let moment = if self.plane_slots.contains(&slot) { FLAG_LEAF_MOMENT } else { 0 };
+            FLAG_DETAIL | moment | ((self.first + offset) << PAGE_SHIFT)
+        })
+    }
+
+    // The same layer count can represent different species on a capped device.
+    fn hash(&self, h: &mut impl sha2::Digest) {
+        h.update(self.first.to_le_bytes());
+        h.update(self.count().to_le_bytes());
+        for slot in &self.slots {
+            h.update((*slot as u32).to_le_bytes());
+            h.update(self.flags(*slot).to_le_bytes());
+        }
+    }
+}
+
+// Keep signed normal filtering, bark, depth and coverage unchanged. Only
+// after the normal mips are complete do we replace a leaf's coherence by
+// the mean of |normal.y|. Opposite leaf faces then add instead of cancelling.
+// Vec2 holds (sum, samples), so a sparse edge never gets a full texel's vote.
+// Return the last level's sums to seed the ordinary layer without rounding.
+fn apply_leaf_moments(aux: &mut [Vec<u8>], mut side: usize, mut moments: Vec<Vec2>) -> Vec<Vec2> {
+    for (l, level) in aux.iter_mut().enumerate() {
+        if l > 0 {
+            let mut next = Vec::with_capacity(side * side / 4);
+            for y in (0..side).step_by(2) {
+                for x in (0..side).step_by(2) {
+                    let i = y * side + x;
+                    next.push(moments[i] + moments[i + 1] + moments[i + side] + moments[i + side + 1]);
+                }
+            }
+            moments = next;
+            side /= 2;
+        }
+        debug_assert_eq!(level.len(), moments.len() * 4);
+        for (rgba, m) in level.chunks_exact_mut(4).zip(&moments) {
+            if rgba[3] >= 128 && m.y > 0.0 {
+                rgba[3] = (code(true, m.x / m.y) * 255.0).round() as u8;
+            }
+        }
+    }
+    moments
+}
+
+fn copy_page<T: Copy>(dst: &mut [T], tile: &[T], page: u32, side: u32, channels: u32) {
+    let width = side / DETAIL_SCALE;
+    let x = (page % DETAIL_SCALE) * width;
+    let y = (page / DETAIL_SCALE) * width;
+    for (row, line) in tile.chunks_exact((width * channels) as usize).enumerate() {
+        let at = (((y + row as u32) * side + x) * channels) as usize;
+        dst[at..at + line.len()].copy_from_slice(line);
+    }
+}
+
+// Reuse the exact detail level at the crossover for the ordinary 64 px
+// layer. The shadow path samples this layer as usual. No mesh is baked twice.
+fn bake_detail_pages(src: &Source, atlas: &Image, alpha_test: f32) -> Result<(Baked, Vec<Baked>)> {
+    const L: usize = DETAIL_SCALE.ilog2() as usize;
+    let mut albedo = vec![0; (SIDE * SIDE * 4) as usize];
+    let mut aux = vec![0; (AUX_SIDE * AUX_SIDE * 4) as usize];
+    let mut pages = Vec::with_capacity(PAGES_PER_FORM as usize);
+    let blank = || vec![Vec2::ZERO; (AUX_SIDE * AUX_SIDE) as usize];
+    let mut base_moments = (src.flags & FLAG_LEAF_MOMENT != 0).then(blank);
+    for page in 0..PAGES_PER_FORM {
+        let mut moments = base_moments.is_some().then(blank);
+        let (mut info, al, mut ax) = bake_page(src, atlas, alpha_test, DETAIL_SCALE, page, moments.as_deref_mut());
+        [info.top, info.reach] = SURVEY_DIMS;
+        copy_page(&mut albedo, &al[L], page, SIDE, 4);
+        copy_page(&mut aux, &ax[L], page, AUX_SIDE, 4);
+        if let (Some(dst), Some(m)) = (&mut base_moments, moments) {
+            let sums = apply_leaf_moments(&mut ax, AUX_SIDE as usize, m);
+            copy_page(dst, &sums, page, AUX_SIDE, 1);
+        }
+        pages.push(encode(info, &al, &ax));
+    }
+    let (al, mut ax) = levels_from_first(&albedo, &aux)?;
+    if let Some(m) = base_moments {
+        apply_leaf_moments(&mut ax, AUX_SIDE as usize, m);
+    }
+    Ok((encode(pages[0].info, &al, &ax), pages))
+}
+
+// Only the leaf surface is averaged. The individual outlines, gaps, twig
+// positions and fold normals are rasterised independently in all 64 views.
+fn append_survey_bakes(forms: &mut Vec<Baked>, atlas: &Image, alpha_test: f32, threads: usize, count: usize, pages: &DetailPages) -> Result<()> {
+    let leaf = Image::new(1, 1, &WHITE);
+    let box_row = box_zoom().then(eo_props::survey_models::brisbane_box_row).transpose()?;
+    let models = eo_props::survey_models::models()?;
+    let stream = std::sync::Mutex::new(eo_props::survey_models::close_meshes_plain()?.take(count).enumerate()); // (`--leaf-shapes` or not: the plain polygons)
+    let mut baked = std::thread::scope(|scope| {
+        let workers = (0..threads).map(|_| scope.spawn(|| -> Result<Vec<(usize, Baked)>> {
+            let mut out = Vec::new();
+            loop {
+                let job = stream.lock().map_err(|_| anyhow!("interrupted survey bake"))?.next();
+                let Some((slot, record)) = job else { break };
+                let (row, mesh) = record?;
+                let model = models.get(slot).filter(|m| m.row == row).context("survey bake order changed")?;
+                let transmission = match model.transmission_class { 1 => 0.51, 2 => 0.77, 3 => 0.93, 4 => 1.06, _ => 1.0 };
+                let mut flags = pages.flags(slot);
+                if Some(row) == box_row {
+                    flags |= FLAG_BOX_ZOOM;
+                }
+                let src = Source { mesh: &mesh, leaves: Leaves::Own { leaf: &leaf, bark: atlas }, transmission, flags };
+                let mut b = if flags & FLAG_DETAIL != 0 {
+                    let (base, detail) = bake_detail_pages(&src, atlas, alpha_test)?;
+                    let offset = (flags >> PAGE_SHIFT) - pages.first;
+                    out.extend(detail.into_iter().enumerate().map(|(k, page)| (count + offset as usize + k, page)));
+                    base
+                } else {
+                    bake_form(&src, atlas, alpha_test)
+                };
+                [b.info.top, b.info.reach] = SURVEY_DIMS;
+                out.push((slot,b));
+            }
+            Ok(out)
+        })).collect::<Vec<_>>();
+        let mut parts = Vec::new();
+        for worker in workers {
+            parts.extend(worker.join().map_err(|_| anyhow!("survey bake worker failed"))??);
+        }
+        Ok::<_,anyhow::Error>(parts)
+    })?;
+    baked.sort_unstable_by_key(|x| x.0);
+    if baked.len() != count + pages.count() as usize || baked.iter().enumerate().any(|(i, (slot, _))| i != *slot) {
+        bail!("incomplete survey impostor set");
+    }
+    forms.extend(baked.into_iter().map(|(_,b)| b));
+    Ok(())
+}
+
+/// Load the set from cache, or bake and cache every form in `Layout` order.
 pub fn load_or_bake(inp: &Inputs, cache_dir: Option<&Path>) -> Result<ImpostorSet> {
     use sha2::Digest;
     let t0 = std::time::Instant::now();
+    let photoreal = photoreal().then(|| Photoreal::read(inp.repo)).transpose()?;
     let streets = street_forms(inp.ez);
     let arbors = inp.arbor.map(arbor_forms).transpose()?.unwrap_or_default();
-    let layout = Layout { street: streets.len() as u32, arbor: inp.arbor.map_or(0, |a| a.forms.len() as u32) };
+    let layout = active_layout(streets.len(), inp.arbor.map_or(0, |a| a.forms.len()), photoreal.is_some())?;
+    let pages = if layout.geometry > 0 {
+        DetailPages::for_survey(layout, layer_limit(), box_zoom() && eo_props::survey_models::box_growth(), plane_crowns())?
+    } else {
+        DetailPages::default()
+    };
     let cards = inp.arbor.map(|_| eo_props::arbor::Cards::get()).transpose()?;
     // the key: this file, the bake's constants, the forms, the maps' provenance
     let mut h = sha2::Sha256::new();
     h.update(BAKE_VERSION.as_bytes());
+    if layout.geometry > 0 {
+        h.update(eo_props::survey_models::source_hash_plain().as_bytes());
+        pages.hash(&mut h);
+    }
     h.update(include_bytes!("impostor_bake.rs"));
     h.update(format!("{GRID} {FRAME} {AUX_FRAME} {LEVELS} {AUX_LEVELS} {RASTER} {MARGIN} {} {:?}", inp.alpha_test, layout).as_bytes());
     h.update(crate::props_lib::VEGETATION_PROVENANCE.as_bytes());
@@ -748,11 +1105,18 @@ pub fn load_or_bake(inp: &Inputs, cache_dir: Option<&Path>) -> Result<ImpostorSe
             hash_mesh(&mut h, m);
         }
     }
+    if let Some(pr) = &photoreal {
+        h.update(include_bytes!("photoreal_trees.rs"));
+        h.update(pr.provenance.as_bytes());
+    }
     let key: String = h.finalize().iter().take(12).map(|b| format!("{b:02x}")).collect();
     let path = cache_dir.map(|d| d.join("props").join(format!("impostors-{key}.bin")));
     if let Some(p) = &path
-        && let Ok(forms) = read_cache(p, layout.count())
+        && let Ok(forms) = read_cache(p, layout.count() + pages.count())
     {
+        if let Some(pr) = &photoreal {
+            pr.verify_surveyed()?;
+        }
         return Ok(ImpostorSet { layout, forms, from_cache: true, millis: t0.elapsed().as_secs_f64() * 1e3 });
     }
     // the maps
@@ -810,7 +1174,17 @@ pub fn load_or_bake(inp: &Inputs, cache_dir: Option<&Path>) -> Result<ImpostorSe
     for (k, b) in done {
         forms[k] = Some(b);
     }
-    let forms: Vec<Baked> = forms.into_iter().map(|f| f.unwrap()).collect();
+    let mut forms: Vec<Baked> = forms.into_iter().map(|f| f.unwrap()).collect();
+    if let Some(pr) = &photoreal {
+        for (_, preset) in SURVEYED {
+            forms.push(pr.form(preset)?);
+        }
+    }
+    if layout.geometry > 0 {
+        let t = std::time::Instant::now();
+        append_survey_bakes(&mut forms, &atlas, inp.alpha_test, threads, layout.geometry as usize, &pages)?;
+        eprintln!("tree impostors: {} survey meshes, {} directions each, {} extra pages in {:.0} ms", layout.geometry, GRID * GRID, pages.count(), t.elapsed().as_secs_f64()*1000.);
+    }
     if let Some(p) = &path
         && let Err(e) = write_cache(p, &forms)
     {
@@ -883,6 +1257,230 @@ fn read_cache(path: &PathBuf, count: u32) -> Result<Vec<Baked>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn photoreal_layers_are_exclusive_to_identified_survey_rows() {
+        let street = eo_props::eztree::street_tree_species().unwrap().len() as u32;
+        let survey = eo_props::arbor::species::SpeciesTable::get().unwrap();
+        for arbor in [0, 96] {
+            let off = Layout { street, arbor, photoreal: false, geometry: 0 };
+            let on = Layout { photoreal: true, ..off };
+            let base = off.count();
+            assert_eq!(base, street + arbor);
+            assert_eq!(on.count(), base + 2);
+            for model in 0..=PARK_STREET_FORMS.len() as u32 {
+                assert_eq!(off.park(model), on.park(model));
+            }
+            for i in 0..=on.count() {
+                assert_eq!(off.street(i), on.street(i));
+                assert_eq!(off.arbor(i), on.arbor(i));
+            }
+            for row in 0..=survey.rows.len() {
+                let expected = match row {
+                    20 => Some(base),
+                    86 => Some(base + 1),
+                    _ => None,
+                };
+                assert_eq!(photoreal_layer(&off, row), None);
+                assert_eq!(photoreal_layer(&on, row), expected, "survey row {row}");
+            }
+        }
+    }
+
+    #[test]
+    fn geometry_impostors_follow_dense_survey_order_and_device_cap() {
+        let count = eo_props::survey_models::model_count().unwrap() as u32;
+        let layout = Layout { street: 12, arbor: 96, photoreal: true, geometry: count };
+        let capped = Layout { geometry: 146, ..layout };
+        let off = Layout { geometry: 0, ..layout };
+        let table = eo_props::arbor::species::SpeciesTable::get().unwrap();
+        let mut layers = std::collections::BTreeSet::new();
+        for row in 0..=table.rows.len() {
+            let slot = eo_props::survey_models::index(row);
+            let layer = photoreal_layer(&layout,row);
+            if let Some(k) = slot {
+                assert_eq!(layer,Some(off.count()+k as u32));
+                assert!(layers.insert(layer.unwrap()));
+                let fallback = if k<146 {layer} else {photoreal_layer(&off,row)};
+                assert_eq!(photoreal_layer(&capped,row),fallback);
+            } else {
+                assert_eq!(layer,photoreal_layer(&off,row));
+            }
+        }
+        assert_eq!(layers.len(),count as usize);
+        assert_eq!(capped.count(),256);
+    }
+
+    #[test]
+    fn box_growth_pages_never_displace_a_species() {
+        let layout = Layout { street: 12, arbor: 96, photoreal: true, geometry: 146 };
+        let cap = layout.count() + PAGES_PER_FORM;
+        let count = |slot, cap| DetailPages::allocate(layout, cap, [slot]).count();
+        assert_eq!(count(None, cap), 0);
+        assert_eq!(count(Some(146), cap), 0);
+        assert_eq!(count(Some(145), layout.count()), 0);
+        assert_eq!(count(Some(145), cap - 1), 0);
+        assert_eq!(count(Some(145), cap), PAGES_PER_FORM);
+    }
+
+    #[test]
+    fn plane_crowns_reserve_whole_pages_per_identified_species() {
+        use eo_props::survey_models;
+        let geometry = survey_models::model_count().unwrap() as u32;
+        let layout = Layout { street: 12, arbor: 96, photoreal: true, geometry };
+        let table = eo_props::arbor::species::SpeciesTable::get().unwrap();
+        let slot = |key: &str| {
+            let row = table.rows.iter().position(|s| s.key == key).unwrap();
+            survey_models::index(row).unwrap()
+        };
+        let brisbane = slot("Lophostemon confertus");
+        let [sycamore, london] = PLANE_SPECIES.map(slot);
+        let first = layout.count();
+        for (growth, planes, expected) in [
+            (false, false, vec![]),
+            (true, false, vec![brisbane]),
+            (false, true, vec![sycamore, london]),
+            (true, true, vec![brisbane, sycamore, london]),
+        ] {
+            for spare in 0..=PAGES_PER_FORM * 3 {
+                let pages = DetailPages::for_survey(layout, first + spare, growth, planes).unwrap();
+                let n = expected.len().min((spare / PAGES_PER_FORM) as usize);
+                assert_eq!(pages.count(), n as u32 * PAGES_PER_FORM);
+                for s in 0..geometry as usize {
+                    if let Some(i) = expected[..n].iter().position(|&k| s == k) {
+                        let flags = pages.flags(s);
+                        let moment = if s == brisbane { 0 } else { FLAG_LEAF_MOMENT };
+                        assert_eq!(flags & 255, FLAG_DETAIL | moment);
+                        assert_eq!(flags >> PAGE_SHIFT, first + i as u32 * PAGES_PER_FORM);
+                    } else {
+                        assert_eq!(pages.flags(s), 0);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn plane_crowns_opposite_leaf_faces_keep_vertical_light_across_mips() {
+        // Two full vertical samples with opposing signs, one sparse
+        // horizontal leaf and a bark texel. Only leaf samples count.
+        let base = vec![
+            [0., 1., 0.2, code(true, 1.)],
+            [0., -1., 0.2, code(true, 1.)],
+            [0., 0., 0.2, code(true, 1.)],
+            [0., 0., 0.2, code(false, 0.8)],
+        ];
+        let weights = [16., 16., 1., 0.];
+        let moments: Vec<Vec2> = base.iter().zip(weights)
+            .map(|(p, w)| Vec2::new(p[1].abs() * w, w)).collect();
+        let mut levels: Vec<Vec<u8>> = aux_mips(base, 2, 2).iter().map(|level| {
+            level.iter().flat_map(|p| [127, 35, 140, (255. * p[3]).round() as u8]).collect()
+        }).collect();
+        let original = levels.clone();
+        let sums = apply_leaf_moments(&mut levels, 2, moments);
+        assert_eq!(&levels[0][12..], &original[0][12..]);
+        for (a, b) in levels.iter().zip(&original) {
+            for (pixel, old) in a.chunks_exact(4).zip(b.chunks_exact(4)) {
+                assert_eq!(&pixel[..3], &old[..3]);
+            }
+        }
+        let (leaf, value) = decode(levels[1][3] as f32 / 255.);
+        assert!(leaf && (value - 32. / 33.).abs() < 0.005);
+        let mut ordinary = [original[1].clone()];
+        apply_leaf_moments(&mut ordinary, 1, sums);
+        assert_eq!(ordinary[0], levels[1]);
+    }
+
+    #[test]
+    fn plane_crowns_cache_tracks_the_actual_page_order() {
+        use sha2::Digest;
+        let layout = Layout { street: 1, arbor: 0, photoreal: true, geometry: 3 };
+        let key = |candidates| {
+            let pages = DetailPages::allocate(layout, layout.count() + 2 * PAGES_PER_FORM, candidates);
+            let mut h = sha2::Sha256::new();
+            pages.hash(&mut h);
+            h.finalize()
+        };
+        let first = key([Some(2), Some(0), None, None]);
+        assert_ne!(first, key([Some(0), Some(2), None, None]));
+        assert_ne!(first, key([Some(2), Some(1), None, None]));
+        // Duplicates, unavailable slots and candidates beyond the cap
+        // produce the same ordered pages and reuse the same cached bake.
+        assert_eq!(first, key([Some(3), Some(2), Some(2), Some(0)]));
+        assert_eq!(first, key([Some(2), Some(0), Some(1), None]));
+    }
+
+    #[test]
+    fn box_growth_fine_gap_survives_and_joins_the_same_shadow_mip() {
+        // A 7 cm slice of sky through a 10 m crown. From +Z (last column
+        // of the first grid row) it lies between the old raster samples.
+        let mut mesh = EzMesh::default();
+        for (a, b) in [(-2.0, -0.035), (0.035, 2.0)] {
+            let i = mesh.positions.len() as u32;
+            mesh.positions.extend([[a, 0., 0.], [b, 0., 0.], [b, 10., 0.], [a, 10., 0.]]);
+            mesh.part.extend([1; 4]);
+            mesh.indices.extend([i, i + 1, i + 2, i, i + 2, i + 3]);
+        }
+        let white = Image::new(1, 1, &WHITE);
+        let src = Source {
+            mesh: &mesh,
+            leaves: Leaves::Own { leaf: &white, bark: &white },
+            transmission: 1.,
+            flags: FLAG_BOX_ZOOM | FLAG_DETAIL,
+        };
+        let (_, regular, _) = bake_form_rgba(&src, &white, 0.5);
+        let (_, zoom, _) = bake_page(&src, &white, 0.5, DETAIL_SCALE, DETAIL_SCALE - 1, None);
+        let gap = |px: &[u8], frame: u32| {
+            let mid = (frame / 2 * SIDE + SIDE - frame / 2) as usize;
+            [mid - 2, mid - 1, mid, mid + 1].map(|i| px[4 * i + 3])
+        };
+        assert_eq!(gap(&regular[0], FRAME), [255; 4]);
+        assert_eq!(gap(&zoom[0], FRAME * DETAIL_SCALE), [255, 0, 0, 255]);
+
+        // Every page must meet the ordinary layer at the exact same BC7
+        // texels, including the normals and depth used for parallax.
+        let (base, pages) = bake_detail_pages(&src, &white, 0.5).unwrap();
+        assert_eq!(pages.len(), PAGES_PER_FORM as usize);
+        let l = DETAIL_SCALE.ilog2() as usize;
+        for (page, b) in pages.iter().enumerate() {
+            for (full, tile, side) in [(&base.albedo[0], &b.albedo[l], SIDE), (&base.aux[0], &b.aux[l], AUX_SIDE)] {
+                let columns = side as usize / 4;
+                let n = columns / DETAIL_SCALE as usize;
+                for (row, blocks) in tile.chunks_exact(n * 16).enumerate() {
+                    let y = page / DETAIL_SCALE as usize * n + row;
+                    let x = page % DETAIL_SCALE as usize * n;
+                    let start = (y * columns + x) * 16;
+                    assert!(blocks == &full[start..start + blocks.len()], "page {page}, row {row}, side {side}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn geometry_impostors_have_coverage_and_relief_in_every_direction() {
+        let white=Image::new(1,1,&WHITE);
+        let (row,mesh) = eo_props::survey_models::close_meshes().unwrap().find_map(|r| {
+            let (row,m)=r.unwrap();
+            (row==4).then_some((row,m))
+        }).unwrap();
+        assert_eq!(row,4);
+        let source = Source{ mesh:&mesh, leaves:Leaves::Own { leaf:&white, bark:&white }, transmission:1., flags:0 };
+        let (_info,albedo,aux)=bake_form_rgba(&source,&white,0.5);
+        let tile = |data:&[u8], x:u32, y:u32, size:u32, channel:u32| -> Vec<u8> {
+            (0..size*size).map(|i| data[((((y*size+i/size)*size*GRID+x*size+i%size)*4)+channel) as usize]).collect()
+        };
+        let mut shapes=std::collections::BTreeSet::new();
+        for y in 0..GRID {
+            for x in 0..GRID {
+                let cover=tile(&albedo[0],x,y,FRAME,3);
+                let relief=tile(&aux[0],x,y,AUX_FRAME,2);
+                assert!(cover.iter().filter(|&&v| v>127).count()>90, "empty angle {x} {y}");
+                assert!(relief.into_iter().collect::<std::collections::BTreeSet<_>>().len()>15, "no depth at {x} {y}");
+                shapes.insert(cover);
+            }
+        }
+        assert!(shapes.len()>=49);
+    }
 
     #[test]
     fn the_grid_round_trips_its_views() {

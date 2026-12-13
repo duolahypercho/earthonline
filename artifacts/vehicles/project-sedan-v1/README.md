@@ -6,11 +6,15 @@ the station tables in `sedan_lib.py`.
 
 ## Files
 
+Run `npm run assets:pull -- project-sedan-v1` from the repository root to
+restore the locked binaries in `out/`, `out-lod1/` and `out-lod2/`.
+Run the Blender command from this directory with a separate output folder.
+
 - `project-sedan-v1.glb` - LOD0, ~165k triangles, 31 materials, 3.6 MB.
 - `project-sedan-v1-lod1.glb` - LOD1, ~62k triangles, 1.4 MB (lofts decimated to 30%, interior, lamp internals and brake parts dropped).
 - `project-sedan-v1.blend` - editable scene (Sedan collection + review camera/lights).
 - `sedan_lib.py`, `build_sedan.py`, `headless_build.py` - rebuild from scratch:
-  `Blender -b -P headless_build.py -- <out_dir> <tag> export` (renders review shots, exports LOD0/LOD1 and the .blend, ~50 s).
+  `blender -b -P headless_build.py -- "$(mktemp -d)" review export` (renders review shots, exports LOD0/LOD1 and the .blend, ~50 s).
 - `render_closeups.py` - alignment review: 14 close-ups of every junction from the saved .blend (`renders/close/`).
 - `renders/` - EEVEE review shots: closed (`front34`, `side_close`, `cabin`, `inside`), everything open
   (`open_*`), a roof-off cutaway of the cabin (`open_cutaway*`), dusk shots with the lamps lit (`dusk_*`), and `close/`.
@@ -40,7 +44,7 @@ the station tables in `sedan_lib.py`.
   smeared cut edges into spikes; smooth-by-angle shading from `new_obj` is enough.
 - Fake shut-line, bonnet-line and boot-line strips are gone; the bumper cover seams remain as strips.
 
-## Conventions (match `src/vehicles/vehicle-geometry.js`)
+## Authoring conventions
 
 - Y-up glTF, forward is **+Z** (nose at z = +2.36), ground plane at y = 0.
 - Origin on the ground under the wheelbase centre.
@@ -92,12 +96,14 @@ Other material groups: `VehiclePaint` (tint per instance), `VehicleGlass` (alpha
 
 ## Checks
 
-- `node scripts/qa/probe-vehicle-glb-articulation.mjs <glb>` rotates or slides all 40 moving nodes in three.js, checks the
-  lamp groups carry meshes and that every light material is present; fails if any part is missing or does not move.
-- `node scripts/qa/probe-vehicle-glb-load.mjs <glb>` parses the file with the project's GLTFLoader and prints mesh/material/triangle/bbox stats.
-- `build()` asserts the body still has its roof after all cuts (a boolean failure once removed it silently).
-- The runtime loader hash-verifies both GLBs (`src/vehicles/hero-sedan-glb.js`, `src/render/passes/vehicle-hero-overlay.js`);
-  update those SHA-256 constants after every export, the export is not byte-deterministic.
+- `build()` asserts the body still has its roof after all cuts.
+- From the repository root, run `npm run verify:asset-lock` to check local
+  source binaries against the lock. Missing optional files are allowed.
+- For the native fleet, follow the [catalogue](../../../native/eo-agents/src/catalog.rs)
+  and [fleet builder](../../../scripts/assets/enhance-vehicles/build_fleet_v4.py).
+  Regenerate provenance through the builder. Never edit digests by hand.
+  From `native/`, run `cargo test --release -p eo-agents every_fleet_v4_file_matches_its_provenance`.
+  This checks the shipped fleet, not articulation in a local sedan export.
 
 ## Known limits
 
@@ -105,14 +111,13 @@ Other material groups: `VehiclePaint` (tint per instance), `VehicleGlass` (alpha
 - Interior is blocked out from primitives; no stitching, gauges, switchgear or trim detail yet. Seat belts, inner door latches
   and the trunk floor/lining are not modelled.
 - Door skins are solid slabs (~9 cm) rather than hollow shells, so a rolled-down window needs runtime clipping below the belt.
-- No LOD2 yet; LOD1 is a straight decimate, not a hand-retopo.
-- The runtime only drives wheels so far; door, window, mirror, lamp and interior states are exposed by node/material name but not yet animated by the game.
+- The original LOD1 uses decimation. See [build_lod1_mid.py](build_lod1_mid.py)
+  and [build_lod2.py](build_lod2.py) for the separate lower-detail builds.
 
 ## Dressed scene (Blender MCP pass, 2026-09-02)
 
 `project-sedan-v1-dressed.blend` / `project-sedan-v1-dressed.glb` are the procedural build plus ~300 hand-placed
-parts added live through the Blender MCP; review shots in `renders/dressed/`. Not wired into the runtime (the
-hero overlay still loads the lighter `project-sedan-v1.glb`); procedural node materials do not survive glTF export.
+parts added live through the Blender MCP; review shots in `renders/dressed/`. Procedural node materials do not survive glTF export.
 
 - Engine bay: radiator, fan shroud, front crossmember, strut towers with top mounts, battery, fuse box, air box and
   intake duct, coolant/washer/brake reservoirs, brake booster, cam-cover ribs, intake manifold and runners,

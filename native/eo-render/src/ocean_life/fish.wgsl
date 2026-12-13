@@ -432,6 +432,16 @@ fn spots(p:vec2f,cell:f32,radius:f32,seed:f32,blur:f32)->f32 {
     let v=normalize(to_eye);
     var sun=light.dir.xyz;
     if CANOPY_LIGHT { sun=-refract(-sun,vec3f(0.,1.,0.),1./1.333); }
+    let fin=part>=1u && part<=4u && species!=18u;
+    if FISH_WAVE_OPTICS {
+        // Use the same hemispherical irradiance and diffuse sky as the reef.
+        var fill=mix(light.ground.rgb,light.sky.rgb,clamp(.52+.46*n.y,0.,1.))+light.ambient.rgb;
+        if CANOPY_LIGHT { fill+=reef_sky(n)*light.ambient.w*light.environment.w; }
+        let silvery=species==0u || species==4u || species==5u || species==10u || species==11u || species==14u;
+        let lit=fish_surface_light(alb,fill,light.key.rgb,dot(n,sun),dot(reflect(-sun,n),v),
+                                   footprint,silvery,fin,part==5u);
+        return vec4f(max(lit,vec3f(0.0)),1.0);
+    }
     let world=i.rel+view.eye_time.xyz;
     let depth=max(SEA_Y-world.y,0.);
     let t_c=view.eye_time.w;
@@ -443,7 +453,6 @@ fn spots(p:vec2f,cell:f32,radius:f32,seed:f32,blur:f32)->f32 {
     var ambient=mix(light.ground.rgb*1.85+light.sky.rgb*0.30,light.sky.rgb*1.25,clamp(.52+.46*n.y,0.,1.))+light.ambient.rgb;
     if CANOPY_LIGHT { ambient+=reef_sky(n)*light.ambient.w*light.environment.w; }
     var radiance=alb*(ambient*1.32+light.key.rgb*lambert*caustic*1.48)/3.14159;
-    let fin=part>=1u && part<=4u && species!=18u;
     if fin {
         // Thin fin membranes glow softly with transmitted sunlight and skylight.
         radiance+=alb*light.key.rgb*0.44*max(-dot(n,sun),0.)*caustic/3.14159+alb*light.sky.rgb*0.26/3.14159;

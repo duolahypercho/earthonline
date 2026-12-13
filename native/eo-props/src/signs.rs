@@ -48,9 +48,10 @@ pub fn merge_posts() -> bool {
     MERGE_POSTS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// (`--aged-signs` / `--no-aged-signs`) Enable subtle deterministic post lean (`<= 1.5°` max)
-/// on standalone street sign posts (never tilting signal poles or mast arms). Off by default so
-/// baseline `medium` stays bit-identical.
+/// (`--aged-signs` / `--no-aged-signs`) Enable subtle deterministic post lean (`<= 1.2°` max,
+/// strictly within CA MUTCD tolerance) on non-critical standalone street sign posts (never tilting
+/// critical regulatory/crossing posts, signal poles, or mast arms). Off by default so baseline
+/// `medium` stays bit-identical.
 pub fn set_aged_signs(on: bool) {
     AGED_SIGNS.store(on, std::sync::atomic::Ordering::Relaxed);
 }
@@ -59,16 +60,36 @@ pub fn aged_signs() -> bool {
     AGED_SIGNS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// Maximum standalone street-sign post lean tangent (`tan(1.5°) = 0.026186` m/m),
+/// Hard upper bound on standalone street-sign post lean tangent (`tan(1.5°) = 0.026186` m/m),
 /// kept strictly within CA MUTCD legibility & plumbness tolerances.
 pub const MAX_POST_LEAN_TAN: f64 = 0.0261859215654415; // 1.5 deg
 
-/// Deterministic subtle post lean `(dx_per_m, dz_per_m)` for a standalone street sign post at
-/// `(x, z)` when `--aged-signs` is enabled (zero when disabled). Never applied to signal poles
-/// or overhead mast arms.
+/// Organic upper lean bound for non-critical weathered sign posts (`1.2°` max).
+pub const AGED_POST_LEAN_MAX_DEG: f64 = 1.2;
+
+/// True for safety-critical regulatory and pedestrian/school crossing sign faces whose standalone
+/// posts remain strictly plumb (`0°` lean) even when `--aged-signs` is enabled.
+pub fn is_critical_sign_face(face: &str) -> bool {
+    matches!(
+        face,
+        "stop"
+            | "allWay"
+            | "doNotEnter"
+            | "school"
+            | "schoolAhead"
+            | "pedestrian"
+            | "oneWayRight"
+            | "oneWayLeft"
+    )
+}
+
+/// Deterministic subtle post lean `(dx_per_m, dz_per_m)` for a non-critical standalone street sign
+/// post at `(x, z)` when `--aged-signs` is enabled (zero when disabled). Never applied to critical
+/// regulatory/crossing posts, signal poles, or overhead mast arms.
 ///
-/// ~45% of posts stay nearly plumb (`< 0.3°`), ~40% carry mild urban lean (`0.3°..1.0°`), and
-/// ~15% carry noticeable aged lean (`1.0°..1.5°`), strictly clamped to `<= 1.5°`.
+/// ~35% of non-critical posts stay nearly plumb (`< 0.38°`), ~45% carry mild urban lean
+/// (`0.45°..0.95°`), and ~20% carry noticeable coastal aged lean (`0.95°..1.20°`), strictly clamped
+/// to `<= 1.2°` (`<= MAX_POST_LEAN_TAN`).
 pub fn post_lean_xz(x: f64, z: f64) -> [f64; 2] {
     if !aged_signs() {
         return [0.0, 0.0];
@@ -86,17 +107,26 @@ pub fn post_lean_xz_forced(x: f64, z: f64) -> [f64; 2] {
     h ^= h >> 27;
     let u_ang = ((h & 0xffff) as f64) / 65536.0;
     let u_mag = (((h >> 16) & 0xffff) as f64) / 65536.0;
-    // Skewed distribution: most posts nearly vertical, a minority noticeably leaned up to 1.5°.
-    let deg = if u_mag < 0.45 {
-        u_mag / 0.45 * 0.28
-    } else if u_mag < 0.85 {
-        0.28 + (u_mag - 0.45) / 0.40 * 0.72
+    // Skewed distribution: ~35% nearly vertical, ~45% mild 0.45°..0.95°, ~20% aged 0.95°..1.20°.
+    let deg = if u_mag < 0.35 {
+        u_mag / 0.35 * 0.38
+    } else if u_mag < 0.80 {
+        0.45 + (u_mag - 0.35) / 0.45 * 0.50
     } else {
-        1.00 + (u_mag - 0.85) / 0.15 * 0.50
+        0.95 + (u_mag - 0.80) / 0.20 * (AGED_POST_LEAN_MAX_DEG - 0.95)
     };
-    let mag = deg.min(1.5).to_radians().tan().min(MAX_POST_LEAN_TAN);
+    let mag = deg.min(AGED_POST_LEAN_MAX_DEG).to_radians().tan().min(MAX_POST_LEAN_TAN);
     let ang = u_ang * std::f64::consts::TAU;
     [ang.cos() * mag, ang.sin() * mag]
+}
+
+/// Pure deterministic post-lean resolver honoring [`is_critical_sign_face`]: returns `[0.0, 0.0]`
+/// when any mounted face is safety-critical, otherwise [`post_lean_xz_forced`].
+pub fn post_lean_xz_for_faces_forced(x: f64, z: f64, faces: &[&str]) -> [f64; 2] {
+    if faces.iter().any(|f| is_critical_sign_face(f)) {
+        return [0.0, 0.0];
+    }
+    post_lean_xz_forced(x, z)
 }
 
 /// Pack a standalone `Model::SignPost` lean `(lx, lz)` (`|l| <= 0.03` m/m) into its unused
@@ -440,7 +470,17 @@ pub struct PlacedPost {
 fn mount_on(host: &mut PlacedPost, stack: &[(u16, f64, f64, i32)], top: f64, post_yaw: Option<f64>, post_r: f64, secondary_min: f64) {
     let max_yaw = MERGE_YAW_DEG.to_radians();
     let back = BACK_TO_BACK_DEG.to_radians();
-    let lean = post_lean_xz(host.seat[0], host.seat[1]);
+    // Follow the host post's actual packed lean so merged plates stay 100% flush with the pole shaft
+    // (plumb if the host carries a critical regulatory sign, leaning only if the host post leans).
+    let lean = host
+        .props
+        .last()
+        .filter(|p| p.model == Model::SignPost)
+        .map(|p| {
+            let u = unpack_post_lean_variant(p.variant);
+            [u[0] as f64, u[1] as f64]
+        })
+        .unwrap_or([0.0, 0.0]);
     let mut cursor = top;
     for pl in stack {
         let h = pl.2;
@@ -602,7 +642,10 @@ pub fn plan_posts_with(w: &PropsWorld, key: (i32, i32), paved: bool, structures:
             continue;
         }
         let ground = w.ground(x, z);
-        let lean = post_lean_xz(x, z);
+        let has_critical = stack
+            .iter()
+            .any(|pl| inv.faces.get(pl.0 as usize).is_some_and(|f| is_critical_sign_face(f)));
+        let lean = if has_critical { [0.0, 0.0] } else { post_lean_xz(x, z) };
         let mut cursor = top;
         let mut plates = vec![];
         let mut spans = vec![];
@@ -859,20 +902,19 @@ fn plan_streetscape_sign_specs_with(
         let face = lookup_sign_face(w, face_name);
         let yaw = spec.face_yaw_rad;
 
-        // Supplemental ALL WAY plaque shares its co-located procedural STOP pole.
+        // Supplemental ALL WAY plaque shares its co-located procedural STOP pole (kept strictly plumb).
         if matches!(spec.kind, SignKind::AllWayPlaque) {
             if let Some(&(sp_xz, sp_g, sp_bot)) = placed_stop_posts
                 .iter()
                 .find(|(p, _, _)| (p[0] - x).hypot(p[1] - z) <= 0.35)
             {
-                let lean = post_lean_xz(sp_xz[0], sp_xz[1]);
                 let plaque_h = (sp_bot - ph * 0.5).max(w.std.sign_mount_secondary_min);
                 out.push(Prop {
                     model: Model::SignPlate,
                     pos: [
-                        sp_xz[0] + lean[0] * plaque_h + yaw.sin() * post_r,
+                        sp_xz[0] + yaw.sin() * post_r,
                         sp_g + plaque_h,
-                        sp_xz[1] + lean[1] * plaque_h + yaw.cos() * post_r,
+                        sp_xz[1] + yaw.cos() * post_r,
                     ],
                     yaw,
                     scale: [pw as f32, ph as f32, 1.0],
@@ -921,7 +963,17 @@ fn plan_streetscape_sign_specs_with(
             }
         }
 
-        let lean = if !is_overhead { post_lean_xz(sx, sz) } else { [0.0, 0.0] };
+        let is_critical_kind = matches!(
+            spec.kind,
+            SignKind::Stop
+                | SignKind::AllWayPlaque
+                | SignKind::Yield
+                | SignKind::DoNotEnter
+                | SignKind::RailCrossbuck
+                | SignKind::PedestrianCrossing
+                | SignKind::OneWay { .. }
+        );
+        let lean = if !is_overhead && !is_critical_kind { post_lean_xz(sx, sz) } else { [0.0, 0.0] };
         let h_mid = bottom + ph * 0.5;
         out.push(Prop {
             model: Model::SignPlate,
@@ -952,4 +1004,65 @@ fn plan_streetscape_sign_specs_with(
     }
 
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn critical_sign_faces_stay_strictly_plumb_while_non_critical_lean_within_1_2_deg() {
+        for f in ["stop", "allWay", "doNotEnter", "school", "schoolAhead", "pedestrian", "oneWayRight", "oneWayLeft"] {
+            assert!(is_critical_sign_face(f), "{f} should be classified critical");
+            assert_eq!(post_lean_xz_for_faces_forced(2248.8, -1914.6, &[f]), [0.0, 0.0]);
+            assert_eq!(post_lean_xz_for_faces_forced(2248.8, -1914.6, &["regulatory", f]), [0.0, 0.0]);
+        }
+        for f in ["regulatory", "guide", "streetCleaning", "bikeGuide", "towAway", "noParking", "permitParking"] {
+            assert!(!is_critical_sign_face(f), "{f} should be non-critical");
+        }
+        let cap_tan = AGED_POST_LEAN_MAX_DEG.to_radians().tan();
+        let mut mid_band = 0usize;
+        let mut max_tan = 0.0f64;
+        for i in 0..500 {
+            let x = 2200.0 + (i as f64) * 1.9;
+            let z = -2000.0 + ((i * 11 % 97) as f64) * 2.3;
+            let l = post_lean_xz_for_faces_forced(x, z, &["guide"]);
+            let mag = l[0].hypot(l[1]);
+            assert!(mag <= cap_tan + 1e-12 && mag <= MAX_POST_LEAN_TAN + 1e-12);
+            let deg = mag.atan().to_degrees();
+            if (0.5..=1.2).contains(&deg) {
+                mid_band += 1;
+            }
+            max_tan = max_tan.max(mag);
+        }
+        assert!(mid_band > 180, "organic 0.5..1.2 deg lean should cover non-critical aged posts ({mid_band}/500)");
+        assert!(max_tan > 0.018 && max_tan <= cap_tan + 1e-12);
+    }
+
+    #[test]
+    fn post_lean_is_deterministic_bounded_and_varied() {
+        let mut near_plumb = 0usize;
+        let mut leaned = 0usize;
+        for i in 0..400 {
+            let x = 100.0 + (i as f64) * 3.7;
+            let z = -2000.0 + ((i * 19) % 97) as f64 * 4.3;
+            let a = post_lean_xz_forced(x, z);
+            let b = post_lean_xz_forced(x, z);
+            assert_eq!(a, b, "post lean must be strictly deterministic per world position");
+            let mag = a[0].hypot(a[1]);
+            assert!(mag <= MAX_POST_LEAN_TAN + 1e-9, "post lean {mag} exceeds CA MUTCD 1.5 deg cap");
+            if mag < 0.3f64.to_radians().tan() {
+                near_plumb += 1;
+            } else {
+                leaned += 1;
+            }
+            let packed = pack_post_lean_variant(a);
+            let unpacked = unpack_post_lean_variant(packed);
+            assert!((unpacked[0] as f64 - a[0]).abs() < 4e-4, "packed x round-trip drift");
+            assert!((unpacked[1] as f64 - a[1]).abs() < 4e-4, "packed z round-trip drift");
+        }
+        assert!(near_plumb > 100 && leaned > 120, "expected natural mix of plumb ({near_plumb}) and leaned ({leaned}) posts");
+        assert_eq!(pack_post_lean_variant([0.0, 0.0]), 0);
+        assert_eq!(unpack_post_lean_variant(0), [0.0, 0.0]);
+    }
 }

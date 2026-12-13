@@ -16,18 +16,6 @@
   {
    "section": "crate_table_gaps",
    "kind": "no_licence",
-   "layer": "native/assets/people-manifest.json",
-   "note": "its notice (or its own licence field) names no licence the check knows (found by DA1 round 3: compiled-in, sources, src data and manifests now counted)"
-  },
-  {
-   "section": "crate_table_gaps",
-   "kind": "no_licence",
-   "layer": "native/assets/rocketbox-motions-manifest.json",
-   "note": "its notice (or its own licence field) names no licence the check knows (found by DA1 round 3: compiled-in, sources, src data and manifests now counted)"
-  },
-  {
-   "section": "crate_table_gaps",
-   "kind": "no_licence",
    "layer": "native/eo-landmarks/data/plaza-surveys.json",
    "note": "its notice (or its own licence field) names no licence the check knows (found by DA1 round 3: compiled-in, sources, src data and manifests now counted)"
   },

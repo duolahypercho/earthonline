@@ -37,7 +37,8 @@ use eo_landmarks::park_aaa::{
     self as slots, ConservatoryAnchors, PlacementAnchor, WindmillAnchor,
 };
 use eo_render::authored::{
-    F_ALPHA_MASK, F_BLEND, F_UV0_MAPS, GpuMaterial, MaterialTable,
+    F_ALPHA_MASK, F_BLEND, F_GLASS, F_UV0_MAPS, GpuMaterial, MaterialTable,
+    is_bare_metallic_tag, is_glass_material_name,
 };
 use eo_render::scene::{BLEND_BIT, GpuObject, ObjectKind, Scene, Vertex};
 use glam::{Mat3, Vec3};
@@ -129,13 +130,23 @@ impl<'a> MaterialCooker<'a> {
     fn cook_mesh(&mut self, tag: &str, mesh: ParkAssetMesh, thin_sheet: bool) -> LoadedAsset {
         let mut materials = Vec::with_capacity(mesh.materials.len());
         let mut double_sided = Vec::with_capacity(mesh.materials.len());
+        let mut uses_uv0 = false;
         for (idx, mat) in mesh.materials.iter().enumerate() {
             let mat_id = self.register_material(tag, idx, mat);
+            if self.table.gpu.get(mat_id as usize).is_some_and(|g| g.flags & F_UV0_MAPS != 0) {
+                uses_uv0 = true;
+            }
             materials.push(mat_id);
             // Alpha-cutout foliage and open botanical/pot sheets duplicate reversed backfaces;
             // closed solid meshes (rocks, barrels, benches, ironwork, solid pots) stay single-sided
             // so we avoid 2x vertex/BLAS inflation on Poly Haven's `doubleSided: true` exports.
             double_sided.push(mat.alpha_mode == AlphaMode::Mask || (thin_sheet && mat.double_sided));
+        }
+        if uses_uv0 && mesh.missing_uv_primitives > 0 {
+            eprintln!(
+                "park-aaa: asset '{tag}' has {} primitive(s) missing TEXCOORD_0; UV-mapped PBR textures will sample [0, 0]",
+                mesh.missing_uv_primitives
+            );
         }
         LoadedAsset {
             mesh,
@@ -153,8 +164,18 @@ impl<'a> MaterialCooker<'a> {
             mat.emissive[2] * s,
             0.0,
         ];
+        let glass_like = is_glass_material_name(&mat.name, mat.alpha_mode);
+        let metallic = if mat.orm.is_none() && is_bare_metallic_tag(&mat.name) && mat.metallic < 0.5 {
+            0.85
+        } else {
+            mat.metallic.clamp(0.0, 1.0)
+        };
         if !has_any_map {
             let blend = mat.alpha_mode == AlphaMode::Blend;
+            let mut flags = if blend { F_BLEND } else { 0 };
+            if glass_like {
+                flags |= F_GLASS;
+            }
             let gpu = GpuMaterial {
                 base: [
                     mat.base_color[0],
@@ -163,11 +184,11 @@ impl<'a> MaterialCooker<'a> {
                     if blend { mat.base_color[3] } else { 1.0 },
                 ],
                 emissive,
-                params: [mat.roughness.clamp(0.04, 1.0), mat.metallic.clamp(0.0, 1.0), 0.0, 0.0],
+                params: [mat.roughness.clamp(0.04, 1.0), metallic, 0.0, 0.0],
                 layer: -1,
-                flags: if blend { F_BLEND } else { 0 },
+                flags,
                 rough_flatten: 0.0,
-                thin_absorption: 0.0,
+                thin_absorption: if glass_like && blend { 0.06 } else { 0.0 },
             };
             let key = format!("park-aaa-flat/{tag}/{idx}/{}", mat.name);
             return self.table.named(&key, gpu);
@@ -195,7 +216,7 @@ impl<'a> MaterialCooker<'a> {
             Some(img) => img.resize_rgba(res).rgba,
             None => {
                 let r = (mat.roughness.clamp(0.04, 1.0) * 255.0).round() as u8;
-                let m = (mat.metallic.clamp(0.0, 1.0) * 255.0).round() as u8;
+                let m = (metallic * 255.0).round() as u8;
                 flat_rgba([255, r, m, 255], HIGH_RES)
             }
         };
@@ -225,23 +246,26 @@ impl<'a> MaterialCooker<'a> {
         };
 
         let (flags, base_a) = match mat.alpha_mode {
-            AlphaMode::Opaque => (F_UV0_MAPS, 1.0),
+            AlphaMode::Opaque => (F_UV0_MAPS | if glass_like { F_GLASS } else { 0 }, 1.0),
             AlphaMode::Mask => (F_UV0_MAPS | F_ALPHA_MASK, mat.alpha_cutoff.clamp(0.05, 0.95)),
-            AlphaMode::Blend => (F_UV0_MAPS | F_BLEND, mat.base_color[3].clamp(0.0, 1.0)),
+            AlphaMode::Blend => (
+                F_UV0_MAPS | F_BLEND | if glass_like { F_GLASS } else { 0 },
+                mat.base_color[3].clamp(0.0, 1.0),
+            ),
         };
         let gpu = GpuMaterial {
             base: [mat.base_color[0], mat.base_color[1], mat.base_color[2], base_a],
             emissive,
             params: [
                 mat.roughness.clamp(0.04, 1.0),
-                mat.metallic.clamp(0.0, 1.0),
+                metallic,
                 if has_normal { 1.0 } else { 0.0 },
                 1.0,
             ],
             layer: rel_layer as i32,
             flags,
             rough_flatten: 0.0,
-            thin_absorption: 0.0,
+            thin_absorption: if glass_like && mat.alpha_mode == AlphaMode::Blend { 0.06 } else { 0.0 },
         };
         let key = format!("{MATERIAL_PREFIX}{tag}/{idx}/{}", mat.name);
         self.table.named(&key, gpu)
@@ -742,6 +766,49 @@ impl ParkAaaAssets {
         stats
     }
 
+    /// Append committed Blender Cycles-baked botanical hero `.glb`s (`highland_fern_cluster-v1.glb`
+    /// and `orchid_terracotta_hero-v1.glb`) along the Filbert Street Steps corridor using the
+    /// already-loaded hero slots and texture layers (zero extra texture layers, culled past 95 m,
+    /// skipped completely when `--no-filbert-steps` is set).
+    pub fn append_filbert_steps(
+        &self,
+        scene: &mut Scene,
+        materials: &MaterialTable,
+        anchors: &[eo_landmarks::filbert_steps::HeroBotanicalPlacement],
+    ) -> AppendStats {
+        use eo_landmarks::filbert_steps::FilbertHeroKind;
+        let mut stats = AppendStats {
+            instances: 0,
+            triangles: 0,
+            hero_slots: self.hero_slots,
+            cc0_slots: self.cc0_slots,
+        };
+        if anchors.is_empty() {
+            return stats;
+        }
+        let start = scene.objects.len();
+        for a in anchors {
+            match a.kind {
+                FilbertHeroKind::HighlandFern => {
+                    if let Some(hf) = &self.highland_fern {
+                        append_instance(scene, materials, hf, a.pos, a.yaw, a.scale, &mut stats);
+                    }
+                }
+                FilbertHeroKind::TerracottaOrchid => {
+                    if let Some(orch) = &self.orchid_hero {
+                        append_instance(scene, materials, orch, a.pos, a.yaw, a.scale, &mut stats);
+                    }
+                }
+            }
+        }
+        for o in &mut scene.objects[start..] {
+            o.lod_role = eo_render::scene::LOD_PARK_AAA;
+            o.far_first_index = 95;
+            o.far_index_count = 0;
+        }
+        stats
+    }
+
     fn append_conservatory(
         &self,
         scene: &mut Scene,
@@ -1223,7 +1290,34 @@ mod tests {
             materials: vec![mat],
             min: [0.0, 0.0, 0.0],
             max: [1.0, 1.0, 0.0],
+            missing_uv_primitives: 0,
         }
+    }
+
+    #[test]
+    fn park_aaa_glass_and_metallic_tags_bind_global_shader_flags() {
+        let mut table = MaterialTable::new();
+        let mut cooker = MaterialCooker::new(&mut table);
+
+        let mut glass_mesh = synthetic_asset(AlphaMode::Blend, false);
+        glass_mesh.materials[0].name = "conservatory_pane:glass".into();
+        glass_mesh.materials[0].base_color[3] = 0.28;
+        glass_mesh.materials[0].roughness = 0.06;
+        let glass_asset = cooker.cook_mesh("test/glass", glass_mesh, false);
+
+        let mut metal_mesh = synthetic_asset(AlphaMode::Opaque, false);
+        metal_mesh.materials[0].name = "finial:metallic".into();
+        metal_mesh.materials[0].metallic = 0.0;
+        metal_mesh.materials[0].orm = None;
+        let metal_asset = cooker.cook_mesh("test/metal", metal_mesh, false);
+        drop(cooker);
+
+        let g = table.gpu[glass_asset.materials[0] as usize];
+        assert_eq!(g.flags, F_UV0_MAPS | F_BLEND | F_GLASS);
+        assert!((g.thin_absorption - 0.06).abs() < 1e-6);
+
+        let m = table.gpu[metal_asset.materials[0] as usize];
+        assert!(m.params[1] >= 0.85, ":metallic tag binds bare-metal reflectance when ORM is absent");
     }
 
     #[test]
