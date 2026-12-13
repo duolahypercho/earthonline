@@ -113,6 +113,8 @@ mod tests {
                 let city = crate::look::city_shader_source();
                 assert!(city.contains("const SF_OPTICS_PBR: bool = false;"));
                 assert!(!city.contains("let op_ndev ="), "OPTICS_PBR block stripped on medium");
+                assert!(!city.contains("let op_day_g ="), "OPTICS_PBR glass depth block stripped on medium");
+                assert!(!city.contains("let coastal_fill ="), "OPTICS_PBR coastal bounce block stripped on medium");
                 validate_msl("city-medium-off", &city);
             });
         });
@@ -136,9 +138,20 @@ mod tests {
                 let city = crate::look::city_shader_source();
                 assert!(city.contains("const SF_OPTICS_PBR: bool = true;"));
                 assert!(city.contains("let op_ndev ="), "OPTICS_PBR active in near city shader");
+                assert!(city.contains("let op_day_g ="), "OPTICS_PBR glass depth active in near city shader");
+                assert!(city.contains("let coastal_fill ="), "OPTICS_PBR coastal bounce active in near city shader");
                 validate_msl("city-optics-pbr-on", &city);
                 validate_msl("city-street-optics-pbr-on", &crate::look::city_shader_source_class(crate::look::CITY_STREET));
                 validate_msl("city-general-optics-pbr-on", &crate::look::city_shader_source_class(crate::look::CITY_GENERAL));
+
+                // Also validate with `--window-glass` (`WINDOW_GLASS`) enabled alongside `OPTICS_PBR`
+                // so the anti-blotch `wg_dirt` glass path compiles cleanly in WGSL + MSL 2.4.
+                let play_wg = crate::look::ShaderFeatures { window_glass: true, ..play_sf };
+                crate::look::with_shader_features(play_wg, || {
+                    let city_wg = crate::look::city_shader_source();
+                    assert!(city_wg.contains("wg_dirt * op_day_g"), "OPTICS_PBR&WINDOW_GLASS block active");
+                    validate_msl("city-optics-pbr-window-glass-on", &city_wg);
+                });
 
                 let post = crate::cine_post::shader_source();
                 assert!(post.contains("const SF_CAM_ANAMORPHIC: bool = true;"));
@@ -163,6 +176,8 @@ mod tests {
                 );
                 assert!(agents_city.contains("const SF_OPTICS_PBR: bool = false;"), "SF_OPTICS_PBR must fold false in agents city base");
                 assert!(!agents_city.contains("let op_ndev ="), "OPTICS_PBR must strip from agents for Metal IR safety & rim-light parity");
+                assert!(!agents_city.contains("let coastal_fill ="), "OPTICS_PBR coastal bounce must strip from agents");
+                assert!(!agents_city.contains("let op_day_g ="), "OPTICS_PBR glass depth must strip from agents");
                 validate_msl("agents-city-optics-pbr-stripped", &agents_city);
 
                 let far = crate::look::city_shader_source_far();
