@@ -1963,6 +1963,38 @@ pub fn draw_wgsl() -> String {
     format!("{lighting}\n{}{}", crate::look::sf_select(crate::wgsl!("lawn_blades_shared.wgsl")), crate::look::sf_select(crate::wgsl!("lawn_blades_draw.wgsl")))
 }
 
+/// Extract the Palace of Fine Arts lawn helper functions and edge distance table from
+/// `landmarks::city_wgsl()` without pulling in `look_light` or full city surface shading.
+fn palace_lawn_vel_wgsl() -> String {
+    let city = crate::landmarks::city_wgsl();
+    let start = city.find("const PALACE_GARDEN_INV:").expect("city_wgsl has PALACE_GARDEN_INV");
+    let end_turf = city[start..].find("fn palace_soil_share(").map(|i| start + i).expect("city_wgsl has palace_soil_share");
+    let edge_start = city[end_turf..].find("fn palace_edge_distance(").map(|i| end_turf + i).expect("city_wgsl has palace_edge_distance");
+    let edge_close = "    return sqrt(d2);\n}\n";
+    let edge_end_rel = city[edge_start..].find(edge_close).expect("palace_edge_distance closes cleanly");
+    let edge_end = edge_start + edge_end_rel + edge_close.len();
+    format!("{}\n{}", &city[start..end_turf], &city[edge_start..edge_end])
+}
+
+/// Standalone dynamic motion-vector shader source for near-field 3D manicured lawn grass blades.
+pub fn velocity_wgsl() -> String {
+    let f = crate::look::shader_features();
+    let turf = f.nature & crate::look::NATURE_TURF != 0;
+    let lb_consts = format!(
+        "const LB_LAWN_MIX: bool = {};\nconst LB_LAWN_KINDS: bool = {};\nconst LB_LAWN_PHOTOREAL: bool = {};\n",
+        sward::lawn_mix_enabled() && turf,
+        sward::lawn_kinds_enabled() && turf,
+        sward::lawn_photoreal_enabled() && turf,
+    );
+    format!(
+        "{}\n{lb_consts}\n{}\n{}\n{}",
+        crate::look::look_common_source(),
+        palace_lawn_vel_wgsl(),
+        crate::look::sf_select(crate::wgsl!("lawn_blades_shared.wgsl")),
+        crate::look::sf_select(crate::wgsl!("lawn_blades_velocity.wgsl")),
+    )
+}
+
 struct LawnMutableState {
     verts: Vec<LbVert>,
     mask: Vec<u32>,
@@ -2030,6 +2062,11 @@ pub struct LawnBladesGpu {
     draw_bg: wgpu::BindGroup,
     data_bg: wgpu::BindGroup,
     draw_pipe: wgpu::RenderPipeline,
+    device: wgpu::Device,
+    draw_layout: wgpu::PipelineLayout,
+    sample_count: u32,
+    debug_ids: bool,
+    vel: std::sync::OnceLock<Option<wgpu::RenderPipeline>>,
     camera_late: AtomicBool,
     active: AtomicBool,
 }
@@ -2324,6 +2361,11 @@ impl LawnBladesGpu {
             draw_bg,
             data_bg,
             draw_pipe,
+            device: d.clone(),
+            draw_layout,
+            sample_count,
+            debug_ids,
+            vel: std::sync::OnceLock::new(),
             camera_late: AtomicBool::new(false),
             active: AtomicBool::new(false),
         }
@@ -2542,6 +2584,66 @@ impl LawnBladesGpu {
         pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint16);
         pass.draw_indexed_indirect(&self.args, 0);
         true
+    }
+
+    fn init_velocity(&self) -> Option<wgpu::RenderPipeline> {
+        if self.sample_count != 1 || self.debug_ids {
+            return None;
+        }
+        let module = self.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("lawn_blades_velocity.wgsl"),
+            source: wgpu::ShaderSource::Wgsl(velocity_wgsl().into()),
+        });
+        let targets = [Some(wgpu::ColorTargetState {
+            format: crate::sky::VEL_FORMAT,
+            blend: None,
+            write_mask: wgpu::ColorWrites::ALL,
+        })];
+        let fs_entry = if photoreal_blades() { "lawn_vel_pr_fs" } else { "lawn_vel_fs" };
+        Some(self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("lb-velocity"),
+            layout: Some(&self.draw_layout),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("lawn_vel_vs"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
+                stencil: Default::default(),
+                bias: wgpu::DepthBiasState { constant: 4, slope_scale: 1.0, clamp: 0.0 },
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some(fs_entry),
+                compilation_options: Default::default(),
+                targets: &targets,
+            }),
+            multiview_mask: None,
+            cache: None,
+        }))
+    }
+
+    /// Inside the `sky-velocity` pass (Rg16Float, read-only city depth): emit screen-space motion
+    /// vectors for wind-animated 3D manicured lawn grass blades.
+    pub fn draw_velocity(&self, pass: &mut wgpu::RenderPass<'_>, look: &LookGpu) {
+        if !self.active.load(Ordering::Relaxed) || self.sample_count != 1 || self.debug_ids {
+            return;
+        }
+        let Some(pipe) = self.vel.get_or_init(|| self.init_velocity()).as_ref() else {
+            return;
+        };
+        pass.set_pipeline(pipe);
+        pass.set_bind_group(0, &self.draw_bg, &[]);
+        look.bind_main(pass);
+        pass.set_bind_group(2, &self.data_bg, &[]);
+        pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint16);
+        pass.draw_indexed_indirect(&self.args, 0);
     }
 }
 
@@ -3274,5 +3376,80 @@ fn sample_park(@builtin(global_invocation_id) id: vec3<u32>) {
         // Case 2 (x = 24.20, z = 12.0): true retaining wall with no steep Ground skirt MUST trigger wall_mask!
         let (m_wall, w_wall, _) = sample(24.20, 12.0);
         assert!(m_wall && w_wall, "elevated retaining wall without Ground skirt must set mask and wall_mask");
+    }
+
+    #[test]
+    fn lawn_velocity_shader_validates_across_feature_variants() {
+        use crate::look::{NATURE_ALL, NATURE_TURF, ShaderFeatures, with_shader_features};
+        let validate = |label: &str, src: &str| {
+            let module = wgpu::naga::front::wgsl::parse_str(src)
+                .unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(src)));
+            let info = wgpu::naga::valid::Validator::new(
+                wgpu::naga::valid::ValidationFlags::all(),
+                wgpu::naga::valid::Capabilities::all(),
+            )
+            .validate(&module)
+            .unwrap_or_else(|e| panic!("{label}: {e:?}"));
+            // Verify LbTuft storage struct layout stride matches TUFT_BYTES (80 B).
+            let mut found_tuft = false;
+            for (_, ty) in module.types.iter() {
+                if ty.name.as_deref() == Some("LbTuft") {
+                    if let wgpu::naga::TypeInner::Struct { span, .. } = ty.inner {
+                        assert_eq!(u64::from(span), TUFT_BYTES, "{label}: LbTuft stride mismatch");
+                        found_tuft = true;
+                    }
+                }
+            }
+            assert!(found_tuft, "{label}: LbTuft struct not found");
+            #[cfg(target_os = "macos")]
+            {
+                let opts = wgpu::naga::back::msl::Options { lang_version: (2, 4), ..Default::default() };
+                wgpu::naga::back::msl::write_string(
+                    &module,
+                    &info,
+                    &opts,
+                    &wgpu::naga::back::msl::PipelineOptions::default(),
+                )
+                .unwrap_or_else(|e| panic!("{label} (msl): {e:?}"));
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = info;
+        };
+
+        let cases = [
+            ("none", ShaderFeatures::NONE, false, false, false),
+            ("turf-classic", ShaderFeatures { nature: NATURE_TURF, natural_grass: false, ..ShaderFeatures::NONE }, false, false, false),
+            ("turf-kinds-nat", ShaderFeatures { nature: NATURE_ALL, natural_grass: true, ..ShaderFeatures::ALL }, true, true, false),
+            ("turf-photoreal-classic", ShaderFeatures { nature: NATURE_ALL, natural_grass: false, ..ShaderFeatures::ALL }, true, true, true),
+            ("turf-photoreal-nat", ShaderFeatures { nature: NATURE_ALL, natural_grass: true, ..ShaderFeatures::ALL }, true, true, true),
+        ];
+        for (label, sf, mix, kinds, photoreal) in cases {
+            with_shader_features(sf, || {
+                sward::with_lawn_mix(mix, || {
+                    sward::with_lawn_kinds(kinds, || {
+                        sward::with_lawn_photoreal(photoreal, || {
+                            let src = velocity_wgsl();
+                            assert!(!src.contains("fn look_light("), "{label}: velocity shader must not pull in look_light");
+                            assert!(!src.contains("// sf:"), "{label}: stray sf marker");
+                            for ep in ["lawn_vel_vs", "lawn_vel_fs", "lawn_vel_pr_fs"] {
+                                assert!(src.contains(&format!("fn {ep}(")), "{label}: missing {ep}");
+                            }
+                            validate(label, &src);
+                        });
+                    });
+                });
+            });
+        }
+    }
+
+    #[test]
+    fn lawn_wind_velocity_math_sanity() {
+        let wave = |t: f32, px: f32, pz: f32, s0: f32| (t * 2.1 + px * 0.42 + pz * 0.29 + s0 * 2.0).sin() * 0.015;
+        let t = 5.25f32;
+        let dt = 1.0 / 60.0f32;
+        assert_eq!(wave(t, 12.0, -8.0, 0.37) - wave(t, 12.0, -8.0, 0.37), 0.0, "zero dt => zero delta");
+        let dw = (wave(t, 12.0, -8.0, 0.37) - wave(t - dt, 12.0, -8.0, 0.37)).abs();
+        let max_dw = 0.015 * 2.1 * dt + 1e-6;
+        assert!(dw.is_finite() && dw > 1e-6 && dw <= max_dw, "unexpected lawn sway delta {dw} (max {max_dw})");
     }
 }
