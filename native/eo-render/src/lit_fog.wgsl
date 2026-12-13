@@ -328,7 +328,7 @@ fn lf_sun_scatter(p: vec3<f32>, vd: f32, dir: vec3<f32>, sigma: f32, marine_sig:
     let cs_clear = cs_on && skyu.cloud3.x <= 0.0002 && skyu.atmo3.x <= 0.15;
     let near_clean = select(
         select(1.0, smoothstep(12.0, 36.0, vd), SF_PHOTOREAL && skyu.cloud3.x <= 0.0002 && skyu.atmo3.x <= 0.15),
-        smoothstep(28.0, 110.0, vd) * 0.36,
+        smoothstep(32.0, 120.0, vd) * 0.22,
         cs_clear,
     );
     var in_scat = sun_rgb * (sigma * near_clean);
@@ -349,13 +349,13 @@ fn lf_sun_scatter(p: vec3<f32>, vd: f32, dir: vec3<f32>, sigma: f32, marine_sig:
             let ray_in = select(smoothstep(2.0, 7.0, vd), smoothstep(24.0, 58.0, vd), SF_PHOTOREAL);
             let ray_dist = ray_in * (1.0 - smoothstep(38.0, 68.0, vd)) * alt_damp;
             let ph_ray = min(lf_hg(cs, 0.82), 2.6) * fwd_ray;
-            let sig_ray = select(mix(0.00018, 0.00072, low_sun), mix(0.00009, 0.00028, low_sun), SF_PHOTOREAL) * ray_dist * clear_air * select(1.0, 0.55, cs_clear);
+            let sig_ray = select(mix(0.00018, 0.00072, low_sun), mix(0.00009, 0.00028, low_sun), SF_PHOTOREAL) * ray_dist * clear_air * select(1.0, 0.40, cs_clear);
 
             // (2) Soft coastal Mie forward-scattered sunlight glow around the sun & horizon (`vd > 14 m`).
-            // Under `--cloud-sculpt` clear air, tightly focus the aureole so the wide synthetic peach
-            // fog pancake never washes out foreground silhouettes (`02`, `07`, `08`).
+            // Under `--cloud-sculpt` clear air, tightly focus the aureole (`~12-18 deg`) so zero wide
+            // khaki-beige glare pancake leaks over golden-hour skies & foreground silhouettes (`02`, `03`, `07`, `08`).
             let ang_gate = smoothstep(0.0, 0.24, cs);
-            let cs_ang_gate = smoothstep(0.55, 0.90, cs);
+            let cs_ang_gate = smoothstep(0.82, 0.97, cs);
             let mie_fwd = select(
                 (pow(cs, 4.5) * 0.28 + min(lf_hg(cs, 0.84), 2.2) * 0.13) * ang_gate,
                 (pow(cs, 14.0) * 0.14 + min(lf_hg(cs, 0.90), 1.8) * 0.06) * cs_ang_gate,
@@ -367,7 +367,7 @@ fn lf_sun_scatter(p: vec3<f32>, vd: f32, dir: vec3<f32>, sigma: f32, marine_sig:
                 cs_clear,
             );
             let mie_dist = select(smoothstep(14.0, 75.0, vd), smoothstep(45.0, 140.0, vd), SF_PHOTOREAL) * alt_damp;
-            let sig_mie = select(mix(0.00013, 0.00038, low_sun), mix(0.00008, 0.00022, low_sun), SF_PHOTOREAL) * mie_dist * clear_air * select(1.0, 0.22, cs_clear);
+            let sig_mie = select(mix(0.00013, 0.00038, low_sun), mix(0.00008, 0.00022, low_sun), SF_PHOTOREAL) * mie_dist * clear_air * select(1.0, 0.12, cs_clear);
 
             let total_phase_sig = ph_ray * sig_ray + (mie_fwd + hz_glow) * sig_mie;
             if (total_phase_sig > 0.0) {

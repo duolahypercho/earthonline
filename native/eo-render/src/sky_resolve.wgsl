@@ -740,13 +740,20 @@ fn rs_photo_sky(rgb: vec3<f32>, ray: vec3<f32>) -> vec3<f32> {
     }
     let gw = rs_photo_golden_w();
     if (gw > 0.001) {
+        let cs_on = skyu.cirrus.z > 2.5;
         let cl = max(lk_luma(c), 1e-4);
         let blue_ex = (c.b - 0.5 * (c.r + c.g)) / cl;
         let sky_b = smoothstep(0.02, 0.14, blue_ex);
         let hz = exp(-clamp(ray.y, 0.0, 1.0) / 0.14);
-        let sunward = smoothstep(0.10, 0.90, clamp(dot(ray, look.sun.xyz), -1.0, 1.0));
+        let c_sun = clamp(dot(ray, look.sun.xyz), -1.0, 1.0);
+        let sunward = smoothstep(0.10, 0.90, c_sun);
         let crisp_blue = mix(vec3<f32>(1.0), vec3<f32>(0.958, 0.996, 1.052), sky_b * (1.0 - 0.65 * hz));
-        let hz_warm = mix(vec3<f32>(1.0), vec3<f32>(1.020, 1.002, 0.972), hz * (0.25 + 0.75 * sunward));
+        let hz_w = select(
+            hz * (0.25 + 0.75 * sunward),
+            exp(-clamp(ray.y, 0.0, 1.0) / 0.065) * smoothstep(0.84, 0.97, c_sun),
+            cs_on,
+        );
+        let hz_warm = mix(vec3<f32>(1.0), vec3<f32>(1.020, 1.002, 0.972), hz_w);
         c = c * mix(vec3<f32>(1.0), crisp_blue * hz_warm, gw);
     }
     return c;
@@ -1036,11 +1043,12 @@ fn resolve_fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
                 let corona_td = mix(raw_td * 0.40, max(sun_td, raw_td * 0.30), smoothstep(0.06, 0.006, ang)) * beam_vis;
                 let rim_ang = max(ang - r * 0.85, 0.0);
                 // (`--cloud-sculpt`) Compact optical diffraction aureole so golden-hour and sunset
-                // sun discs radiate cleanly without flooding the surrounding sky in milky beige glare.
-                let inner = exp(-rim_ang / select(0.0055, 0.0040, cs_on)) * select(0.075, 0.052, cs_on);
-                let mid = exp(-rim_ang / select(0.026, 0.0135, cs_on)) * select(0.0075, 0.0036, cs_on);
-                let outer = exp(-rim_ang / select(0.085, 0.038, cs_on)) * select(0.0011, 0.00028, cs_on) * smoothstep(select(0.22, 0.115, cs_on), select(0.08, 0.035, cs_on), ang);
-                let sun_col = mix(tr / max(lk_luma(tr), 1e-4), vec3<f32>(1.0), select(0.35, 0.22, cs_on) * smoothstep(0.0, 0.18, su.y));
+                // sun discs radiate cleanly without flooding the surrounding sky or bloom pyramid.
+                let cs_hi_tame = select(1.0, mix(1.0, 0.38, smoothstep(0.05, 0.20, su.y)), cs_on);
+                let inner = exp(-rim_ang / select(0.0055, 0.0032, cs_on)) * select(0.075, 0.036 * cs_hi_tame, cs_on);
+                let mid = exp(-rim_ang / select(0.026, 0.0095, cs_on)) * select(0.0075, 0.0018 * cs_hi_tame, cs_on);
+                let outer = exp(-rim_ang / select(0.085, 0.024, cs_on)) * select(0.0011, 0.00010 * cs_hi_tame, cs_on) * smoothstep(select(0.22, 0.072, cs_on), select(0.08, 0.022, cs_on), ang);
+                let sun_col = mix(tr / max(lk_luma(tr), 1e-4), vec3<f32>(1.0), select(0.35, 0.20, cs_on) * smoothstep(0.0, 0.18, su.y));
                 c = c + sun_col * dl * (inner + mid + outer) * corona_td * smoothstep(-0.012, 0.004, el_s);
             }
         }

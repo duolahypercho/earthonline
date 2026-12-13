@@ -147,18 +147,17 @@ fn at_mie_phase(c: f32) -> f32 {
 }
 
 /// (`--cloud-sculpt`) Clean coastal maritime aerosol phase (strictly normalized over 4 pi):
-/// compact forward diffraction peak (`g = 0.958`) for a tight luminous solar aureole +
-/// restrained mid-angle lobe (`g = 0.78`) + soft wide background (`CS g = 0.25`), eliminating
-/// the wide milky beige/peach glare skirt across golden-hour and sunset skies.
+/// tight forward diffraction peak (`g = 0.968`) + compact aureole shoulder (`g = 0.895`) +
+/// quiet wide backscatter-balanced marine component (`g = -0.15`), confining golden-hour solar
+/// glare within ~12-18 deg of the sun so crisp cool Rayleigh sky blue recovers by 20-30 deg.
 fn at_mie_phase_cs(c: f32) -> f32 {
-    let h1 = 0.958;
+    let h1 = 0.968;
     let hg1 = (1.0 - h1 * h1) / (4.0 * AT_PI * pow(max(1.0 + h1 * h1 - 2.0 * h1 * c, 1e-5), 1.5));
-    let h2 = 0.78;
+    let h2 = 0.895;
     let hg2 = (1.0 - h2 * h2) / (4.0 * AT_PI * pow(max(1.0 + h2 * h2 - 2.0 * h2 * c, 1e-4), 1.5));
-    let g3 = 0.25;
-    let k3 = 3.0 / (8.0 * AT_PI) * (1.0 - g3 * g3) / (2.0 + g3 * g3);
-    let cs3 = k3 * (1.0 + c * c) / pow(max(1.0 + g3 * g3 - 2.0 * g3 * c, 1e-4), 1.5);
-    return 0.28 * hg1 + 0.54 * hg2 + 0.18 * cs3;
+    let h3 = -0.15;
+    let hg3 = (1.0 - h3 * h3) / (4.0 * AT_PI * pow(max(1.0 + h3 * h3 - 2.0 * h3 * c, 1e-4), 1.5));
+    return 0.24 * hg1 + 0.20 * hg2 + 0.56 * hg3;
 }
 
 /// The sky table's (u, v) for a view direction: u the azimuth about the sun

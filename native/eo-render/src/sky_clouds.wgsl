@@ -2221,12 +2221,33 @@ fn cs_macro_sdf(p: vec3<f32>, fp: f32, lod: f32) -> vec4<f32> {
     let tur_g = clamp((tur.g - 0.24) / 0.46, 0.0, 1.0);
     let tur_plume = smoothstep(0.08, 0.86, 0.52 * tur_r + 0.48 * tur_g);
 
+    // Normalized 3D Perlin-Worley billow channels + curl-curved mid-scale sub-lobe / storm-roll
+    // field (`640 m` cumulus sub-puffs or `2.56 km x 1.28 km` curved storm shelf waves; exact 51.2 km wrap).
+    let bn_r = clamp((bn.r - 0.28) / 0.64, 0.0, 1.0);
+    let bn_g = clamp((bn.g - 0.26) / 0.44, 0.0, 1.0);
+    let bn_b = clamp((bn.b - 0.28) / 0.42, 0.0, 1.0);
+    let bn_a = clamp((bn.a - 0.29) / 0.41, 0.0, 1.0);
+    let w_fbm = 0.54 * bn_g + 0.30 * bn_b + 0.16 * bn_a;
+    let pw = cl_remap(bn_r, (1.0 - w_fbm) * 0.34, 1.0);
+    let sub_lod = clamp(lod + 0.10, 0.0, 2.3);
+    let sub_warp = cv * mix(80.0, 140.0, st) + vec2<f32>(bn_g - 0.5, bn_b - 0.5) * mix(95.0, 120.0, st);
+    let sub_p = q.xz + sub_warp;
+    let sub_q = vec2<f32>(0.8 * sub_p.x - 0.6 * sub_p.y + 310.0, 0.6 * sub_p.x + 0.8 * sub_p.y + 520.0);
+    let sn_uv = select(
+        vec3<f32>(sub_q.x / 640.0, p.y / 1100.0, sub_q.y / 640.0),
+        vec3<f32>(sub_q.x / 2560.0, p.y / 1280.0, sub_q.y / 1280.0),
+        st > 0.5,
+    );
+    let sn = textureSampleLevel(cl_base, vol_rep, sn_uv, sub_lod);
+    let sub_lobe = smoothstep(0.14, 0.86, clamp((0.58 * sn.r + 0.42 * sn.g - 0.26) / 0.54, 0.0, 1.0));
+    let sub_notch = smoothstep(0.16, 0.84, clamp((sn.b - 0.28) / 0.42, 0.0, 1.0));
+
     let lcl_b = wm.z;
     let base_lift = mix(0.014 + smoothstep(0.22, 0.82, 1.0 - lcl_b) * 0.028, 0.022, st);
     let breadth = smoothstep(0.14, 0.74, wm.w);
-    let ceil_frac = clamp(0.46 * wm.y + 0.38 * tur_plume + 0.16 * breadth, 0.0, 1.0);
-    let ceil_pow = pow(max(ceil_frac, 1e-5), 1.18);
-    let cu_top = min(base_lift + mix(0.18, 0.96, ceil_pow) * mix(0.44, 1.0, breadth), 0.97);
+    let ceil_frac = clamp(0.52 * wm.y + 0.24 * tur_plume + 0.14 * breadth + 0.08 * sub_lobe, 0.0, 1.0);
+    let ceil_pow = ceil_frac * (0.18 + 0.82 * ceil_frac);
+    let cu_top = min(base_lift + mix(0.14, 0.94, ceil_pow) * mix(0.46, 1.0, breadth), 0.96);
     let st_top = clamp(0.58 + 0.40 * (0.50 * wm.y + 0.50 * tur_plume), 0.58, 0.98);
     let cloud_top = mix(cu_top, st_top, st);
     let hc = (h - base_lift) / max(cloud_top - base_lift, 0.06);
@@ -2235,27 +2256,16 @@ fn cs_macro_sdf(p: vec3<f32>, fp: f32, lod: f32) -> vec4<f32> {
     }
     let hc01 = clamp(hc, 0.0, 1.0);
 
-    // Vertically continuous 3D Perlin-Worley billow field + 2:1 breeze-stretched horizontal sub-lobes
-    // (`sub_q.x/1280`, `p.y/1280`, `sub_q.z/640` — exact integer wrap at 51.2 km, zero vertical pancakes).
-    let bn_r = clamp((bn.r - 0.28) / 0.64, 0.0, 1.0);
-    let bn_g = clamp((bn.g - 0.26) / 0.44, 0.0, 1.0);
-    let bn_b = clamp((bn.b - 0.28) / 0.42, 0.0, 1.0);
-    let bn_a = clamp((bn.a - 0.29) / 0.41, 0.0, 1.0);
-    let w_fbm = 0.54 * bn_g + 0.30 * bn_b + 0.16 * bn_a;
-    let pw = cl_remap(bn_r, (1.0 - w_fbm) * 0.34, 1.0);
-    let sub_lod = clamp(lod + 0.15, 0.0, 2.3);
-    let sub_q = vec2<f32>(0.8 * q.x - 0.6 * q.z + 310.0, 0.6 * q.x + 0.8 * q.z + 520.0);
-    let sn = textureSampleLevel(cl_base, vol_rep, vec3<f32>(sub_q.x / 1280.0, p.y / 1280.0, sub_q.y / 640.0), sub_lod);
-    let sub_head = clamp((0.54 * sn.g + 0.46 * sn.b - 0.27) / 0.44, 0.0, 1.0);
     let tip_coh = smoothstep(0.42, 0.86, hc01) * (1.0 - st);
-    let small_puff = (1.0 - breadth) * (1.0 - st);
-    // Smooth vertically coherent shape across the whole column (no discontinuous `base_foot` shelf).
+    // Shatter isolated/small cumulus ovals (`01` egg, `05` gumdrop, `07` heart, `08` pancakes) right
+    // in the macro field using high-contrast 160-320 m multi-tufted sub-lobes & ragged notches.
+    let iso_puff = clamp(max(1.0 - breadth, 1.0 - smoothstep(0.24, 0.62, wm.x)), 0.0, 1.0) * (1.0 - st);
     let body_3d = mix(
-        0.50 * pw + 0.24 * bn_g + 0.14 * sub_head + 0.12 * tur_plume,
-        0.38 * pw + 0.22 * bn_g + 0.30 * sub_head + 0.10 * tur_plume,
-        small_puff,
+        0.44 * pw + 0.20 * bn_g + 0.26 * sub_lobe + 0.10 * tur_plume,
+        0.22 * pw + 0.16 * bn_g + 0.44 * sub_lobe + 0.18 * sub_notch,
+        iso_puff,
     );
-    let crown_3d = 0.54 * pw + 0.24 * bn_g + 0.12 * sub_head + 0.10 * tur_plume;
+    let crown_3d = 0.46 * pw + 0.22 * bn_g + 0.22 * sub_lobe + 0.10 * tur_plume;
     let shape_3d = mix(pw, mix(body_3d, crown_3d, tip_coh), 1.0 - st);
 
     // Monotonic pyramidal buoyancy profile: broadest over lower third (`hc ~ 0.12..0.28`), then
@@ -2263,41 +2273,43 @@ fn cs_macro_sdf(p: vec3<f32>, fp: f32, lod: f32) -> vec4<f32> {
     let bot_ramp = smoothstep(0.0, 0.16, hc01);
     let top_exp = mix(0.74, 0.98, wm.y);
     let top_taper = 1.0 - smoothstep(0.14, 1.0, pow(max(hc01, 1e-6), top_exp));
-    let shoulder = 1.0 + 0.22 * smoothstep(0.0, 0.14, hc01) * (1.0 - smoothstep(0.20, 0.68, hc01));
+    let shoulder = 1.0 + 0.20 * smoothstep(0.0, 0.14, hc01) * (1.0 - smoothstep(0.20, 0.68, hc01));
     let cu_prof = bot_ramp * top_taper * shoulder;
 
-    // Clean column support prunes stray floating micro-dots while giving solid lower-shoulder support
-    // so deep subtractive cauliflower & wisp carving never hollows out wide cloud banks.
-    let cov_w = smoothstep(0.085, 0.80, wm.x);
-    let col_gate = smoothstep(mix(0.07, 0.36, tip_coh), mix(0.26, 0.64, tip_coh), cov_w * cu_prof);
-    let c_cu = cov_w * mix(1.38, 1.62, max(wm.y, tur_plume * 0.65)) * cu_prof;
-    let core_fill = smoothstep(0.60, 1.06, c_cu) * 0.26;
+    // Clean column support prunes isolated tiny pebbles (`03` lower-left) while keeping small puffs
+    // inside `d_cu < 0.46` so full fractal boundary sculpting runs across their entire silhouette.
+    let cov_w = smoothstep(0.125, 0.80, wm.x);
+    let col_gate = smoothstep(mix(0.10, 0.38, tip_coh), mix(0.29, 0.65, tip_coh), cov_w * cu_prof);
+    let c_cu = cov_w * mix(1.22, 1.56, max(wm.y, tur_plume * 0.65)) * cu_prof;
+    let core_fill = smoothstep(0.62, 1.08, c_cu) * 0.24;
     var d_cu = (shape_3d + core_fill - (1.0 - c_cu)) * 1.38;
     d_cu = mix(-0.48, d_cu, col_gate);
-    // Softly undulating, smooth-blended condensation base (kills razor-cut surfboard/loaf bottom lips).
-    let base_wave = 0.11 * (bn_g - 0.48) + 0.07 * (sub_head - 0.48) + 0.04 * (bn_b - 0.50);
-    let floor_sdf = (hc - 0.012 + base_wave) * 1.42;
+    // Turbulent ragged condensation base kills flat ruler-cut surfboard/loaf lips (`05`, `07`).
+    let base_wave = 0.14 * (bn_g - 0.48) + 0.11 * (sub_lobe - 0.48) + 0.05 * (sub_notch - 0.50);
+    let floor_sdf = (hc - 0.015 + base_wave) * 1.28;
     let ceil_sdf = (0.988 - hc) * 3.0;
-    d_cu = cs_smin(d_cu, floor_sdf, 0.18);
+    d_cu = cs_smin(d_cu, floor_sdf, 0.22);
     d_cu = min(d_cu, ceil_sdf);
 
-    // Multi-scale 3D brooding convective storm bank signed field: deep rain-laden pouches hang
-    // lower with rich underside contours while thinner elevated sky breaks glow between cores.
+    // Sweeping directional 3D convective storm bank (`06_storm_deck.jpg`) with continuous upper-deck
+    // seal (`roof_seal`) so ZERO sharp white punch-through pinholes can ever pierce the storm ceiling!
     let rainy = smoothstep(2.0, 8.0, skyu.wet.z);
     let storm_3d = smoothstep(10.0, 20.0, skyu.wet.z);
-    let st_billow = 0.48 * pw + 0.32 * w_fbm + 0.20 * sub_head;
-    let st_mass = 0.56 * pw + 0.44 * tur_plume;
-    let st_rift = 1.0 - smoothstep(0.22, 0.72, st_mass);
+    let st_billow = 0.44 * sub_lobe + 0.36 * pw + 0.20 * w_fbm;
+    let st_mass = 0.52 * sub_lobe + 0.30 * pw + 0.18 * tur_plume;
+    let st_rift = 1.0 - smoothstep(0.24, 0.78, st_mass);
     let pouch_w = max(rainy * 0.55, storm_3d);
-    let pendant = ((0.55 * bn_g + 0.45 * sub_head) - 0.46) * mix(0.18, 0.44, pouch_w) * smoothstep(0.58, 0.04, hc01);
-    let base_dip = mix(0.0, 0.14 * (1.0 - 2.0 * st_rift), storm_3d);
-    let hc_st = clamp(hc + base_dip * 0.45 + pendant * 0.22, 0.0, 1.0);
+    let pendant = (sub_lobe - 0.48) * mix(0.16, 0.34, pouch_w) * smoothstep(0.48, 0.04, hc01);
+    let base_dip = mix(0.0, 0.10 * (1.0 - 2.0 * st_rift), storm_3d);
+    let hc_st = clamp(hc + base_dip * 0.32 + pendant * 0.24, 0.0, 1.0);
     let st_prof = smoothstep(0.0, 0.14, hc_st) * (1.0 - smoothstep(0.66, 1.0, hc01));
-    let dp_st = clamp(cov_w * mix(1.32, 1.48, storm_3d) * st_prof * mix(1.0, 0.68, st_rift * storm_3d), 0.0, 1.0);
-    let st_open = mix(0.20, 0.58, st_billow) + max(pendant, -0.10);
-    var d_st = (dp_st * (0.72 + 0.94 * st_open) - 0.26) * 1.65;
-    let st_floor = (hc + 0.05 + base_dip + pendant * 0.52) * mix(2.4, 1.75, storm_3d);
-    d_st = cs_smin(d_st, st_floor, 0.14);
+    let dp_st = clamp(cov_w * mix(1.32, 1.46, storm_3d) * st_prof * mix(1.0, 0.82, st_rift * storm_3d), 0.0, 1.0);
+    let st_open = mix(0.26, 0.62, st_billow) + max(pendant, -0.06);
+    var d_st = (dp_st * (0.78 + 0.90 * st_open) - 0.22) * 1.65;
+    let st_floor = (hc + 0.055 + base_dip + pendant * 0.45) * mix(2.3, 1.80, storm_3d);
+    d_st = cs_smin(d_st, st_floor, 0.16);
+    let roof_seal = smoothstep(0.28, 0.46, hc01) * (1.0 - smoothstep(0.74, 0.94, hc01));
+    d_st = max(d_st, mix(0.22, 0.58, st_mass) * roof_seal);
     d_st = min(d_st, (1.0 - hc) * 3.2);
 
     let d = clamp(mix(d_cu, d_st, st), -1.0, 1.0);
@@ -2308,8 +2320,8 @@ fn cs_macro_sdf(p: vec3<f32>, fp: f32, lod: f32) -> vec4<f32> {
 /// High-contrast multi-scale fractal cauliflower & wind-frayed filament boundary sculpting (`--cloud-sculpt`):
 /// Evaluates ONLY inside the active surface skirt (`d > -skirt && d < 0.48`).
 /// Full-contrast un-averaged 3-octave 3D cascades (320 m -> 200 m -> 80 m, all exact integer-periodic
-/// at 51.2 km) bite crisp self-shadowed V-crevices deeply inward while keeping protruding florets
-/// strictly attached to the macro skin (zero Play-Doh smoothness, zero marshmallow eggs, zero stray dots).
+/// at 51.2 km) carve crisp boiling florets & deep turbulent underside pockets without interior
+/// Swiss-cheese pinholes (`04`) and keep storm ceilings silky wind-swept folds (`06`).
 /// Returns: x displaced signed field `d`, y crisp cavity (`0` deep fold .. `1` protruding crown).
 fn cs_boundary_detail(p: vec3<f32>, d_in: f32, hc: f32, dp: f32, st: f32, t: f32, fp: f32, want_fine: bool) -> vec2<f32> {
     let fp_full = fp * 0.5;
@@ -2325,14 +2337,14 @@ fn cs_boundary_detail(p: vec3<f32>, d_in: f32, hc: f32, dp: f32, st: f32, t: f32
     let w_spd = smoothstep(1.0, 14.0, length(skyu.wind.xy));
     let boil_p = skyu.eye.w * (1.0 / 86400.0);
 
-    // Broad fractus/flank mask turns isolated small/medium fair-weather puffs into frothy,
-    // irregular wind-sheared clusters instead of solid molded marshmallow eggs or gumdrops.
-    let small_fractus = clamp(max(1.0 - smoothstep(0.18, 0.62, dp), (1.0 - smoothstep(0.04, 0.30, d_in)) * 0.65), 0.0, 1.0) * (1.0 - st);
-    let billow_h = smoothstep(0.06, 0.28, hc) * (1.0 - 0.52 * small_fractus);
-    let under_w = (1.0 - smoothstep(0.04, 0.30, hc)) * (1.0 - 0.35 * st);
-    let wisp_w = clamp(max(under_w, small_fractus * 0.92), 0.0, 1.0);
+    // Separate true isolated small puffs (`iso_puff`) from thick bank flanks so small eggs/gumdrops
+    // fray completely into lacy wisps while dense bank flanks NEVER develop interior Swiss-cheese pinholes.
+    let iso_puff = (1.0 - smoothstep(0.18, 0.52, dp)) * (1.0 - st);
+    let billow_h = smoothstep(0.05, 0.26, hc) * (1.0 - 0.48 * iso_puff);
+    let under_w = (1.0 - smoothstep(0.04, 0.30, hc)) * (1.0 - 0.30 * st);
+    let wisp_w = clamp(max(max(under_w, iso_puff * 0.94), st * 0.88), 0.0, 1.0);
 
-    // Divergence-free helical curl warp + wind-coupled downwind eddy drag breaks smooth contours.
+    // Divergence-free helical curl warp breaks vertical regularity.
     let cv = vc_curl_at(wxz * 2.0, fp_full * 2.0);
     let hel_a = p.y * 0.0052;
     let hc_s = sin(hel_a);
@@ -2341,48 +2353,49 @@ fn cs_boundary_detail(p: vec3<f32>, d_in: f32, hc: f32, dp: f32, st: f32, t: f32
     let dq0 = vec3<f32>(wxz.x, p.y, wxz.y) + vec3<f32>(cv_h.x, 0.38 * (cv.x - cv.y), cv_h.y) * mix(46.0, 24.0, hc);
 
     // Octave 1 (320 m exact periodic tile: 51200 / 160, `VC_ROT1`, 5.0 m/texel):
-    // Un-averaged full-contrast cellular domes (`dn1.r`) & torn vapor filaments (`dn1.b`).
+    // Full-contrast cellular boiling domes (`dn1.r`) & silky wind-torn vapor filaments (`dn1.b`).
     let lod1 = clamp(log2(max(fp_full, 1.0) / 9.5), 0.0, 2.5);
     let u1 = VC_ROT1 * (dq0 / 320.0) - boil_p * vec3<f32>(-106.0, 204.0, 142.0);
     let dn1 = textureSampleLevel(vc_detail, vol_rep, u1, lod1);
-    let dome1 = smoothstep(0.14, 0.88, 0.78 * dn1.r + 0.22 * dn1.g);
-    let wisp1 = smoothstep(0.16, 0.86, 0.72 * dn1.b + 0.28 * dn1.a);
-    // Subtractive-biased cellular profile: deep dark V-crevices bite sharply inward while domes bulge out.
-    let oct1 = mix(wisp1 - 0.56, dome1 - 0.58, mix(0.18, 0.94, billow_h));
+    let dome1 = smoothstep(0.12, 0.86, 0.80 * dn1.r + 0.20 * dn1.g);
+    let wisp1 = smoothstep(0.15, 0.85, 0.72 * dn1.b + 0.28 * dn1.a);
+    let under_mix1 = mix(wisp1, dome1, mix(0.46, 0.94, billow_h));
+    let src1 = mix(under_mix1, wisp1, st * 0.78);
+    let oct1 = src1 - mix(0.56, 0.58, billow_h);
     var disp = oct1 * 0.56;
-    var cav_acc = (mix(wisp1, dome1, mix(0.18, 0.94, billow_h)) - 0.50) * 0.62;
+    var cav_acc = (src1 - 0.50) * 0.68;
 
     // Octave 2 (200 m exact periodic tile: 51200 / 256, `VC_ROT2`, domain-warped by Octave 1 + live wind):
-    // crisp boiling micro-florets (`dn2.g`) on crowns + wind-sheared lacy tendrils (`dn_w.b`) on bases/fractus.
+    // crisp boiling micro-florets (`dn2.g`) on crowns/undersides + wind-sheared lacy tendrils (`dn_w.b`).
     if (want_fine && t < 42000.0) {
         let fine_fade = (1.0 - smoothstep(22000.0, 42000.0, t)) * (1.0 - smoothstep(18.0, 72.0, fp_full));
         if (fine_fade > 0.002) {
-            let wind_drag = ((dn1.b - 0.5) * 44.0 + (dn1.a - 0.5) * 28.0) * wisp_w * (0.65 + 0.55 * w_spd);
+            let wind_drag = ((dn1.b - 0.5) * 48.0 + (dn1.a - 0.5) * 30.0) * wisp_w * (0.65 + 0.55 * w_spd);
             let swirl2 = vec3<f32>(
                 (dn1.a - 0.5) * 1.15 + (dn1.b - 0.5) * 0.50,
                 (dn1.b - 0.5) * 0.86 - (dn1.g - 0.5) * 0.36,
                 (dn1.g - 0.5) * 1.10 - (dn1.a - 0.5) * 0.44,
             ) * mix(56.0, 28.0, hc) + vec3<f32>(wdir.x * wind_drag, 0.0, wdir.y * wind_drag);
             let dq2 = dq0 + swirl2;
-            let lod2 = clamp(log2(max(fp_full, 1.0) / 4.4), 0.0, 2.5);
+            let lod2 = clamp(log2(max(fp_full, 1.0) / 4.2), 0.0, 2.5);
             let u2 = VC_ROT2 * (dq2 / VC_FINE_TILE) + vec3<f32>(0.37, 0.19, 0.61) - boil_p * vec3<f32>(287.0, 265.0, 185.0);
             let dn2 = textureSampleLevel(vc_detail, vol_rep, u2, lod2);
-            let dome2 = smoothstep(0.14, 0.88, 0.72 * dn2.g + 0.28 * dn2.r);
-            var wisp2 = smoothstep(0.16, 0.86, 0.70 * dn2.b + 0.30 * dn2.a);
-            // Wind-sheared silky filaments on undersides, frayed rims & small cumulus humilis/fractus.
+            let dome2 = smoothstep(0.12, 0.86, 0.76 * dn2.g + 0.24 * dn2.r);
+            var wisp2 = smoothstep(0.15, 0.85, 0.70 * dn2.b + 0.30 * dn2.a);
             let wf = wisp_w * (1.0 - smoothstep(14000.0, 26000.0, t));
             if (wf > 0.02) {
                 let u_w = VC_WISP_SHEAR * (dq2 / VC_FINE_TILE) + vec3<f32>(0.13, 0.47, 0.29) - vec3<f32>(0.0, boil_p * 497.0, 0.0);
                 let dn_w = textureSampleLevel(vc_detail, vol_rep, u_w, lod2);
-                let sw_f = smoothstep(0.16, 0.86, 0.72 * dn_w.b + 0.28 * dn_w.a);
+                let sw_f = smoothstep(0.15, 0.85, 0.74 * dn_w.b + 0.26 * dn_w.a);
                 wisp2 = mix(wisp2, sw_f, wf);
             }
-            let oct2 = mix(wisp2 - 0.56, dome2 - 0.58, mix(0.14, 0.90, billow_h));
-            disp = disp + oct2 * mix(0.42, 0.56, max(small_fractus, 0.35 * billow_h)) * fine_fade;
-            let cav2_src = mix(dome2, wisp2, under_w * 0.78) - 0.50;
-            cav_acc = cav_acc + cav2_src * 0.44 * fine_fade;
+            let under_mix2 = mix(wisp2, dome2, mix(0.42, 0.92, billow_h));
+            let src2 = mix(under_mix2, wisp2, st * 0.85);
+            let oct2 = src2 - mix(0.56, 0.58, billow_h);
+            disp = disp + oct2 * mix(0.42, 0.56, max(iso_puff, 0.35 * billow_h)) * fine_fade;
+            cav_acc = cav_acc + (src2 - 0.50) * 0.50 * fine_fade;
 
-            // Octave 3 (80 m exact periodic tile: 51200 / 640, `VC_ROT3`, up to 16 km): frothy close micro-vapor.
+            // Octave 3 (80 m exact periodic tile: 51200 / 640, `VC_ROT3`, up to 16 km): crisp close florets.
             if (t < 16000.0) {
                 let micro_fade = (1.0 - smoothstep(8500.0, 16000.0, t)) * (1.0 - smoothstep(3.5, 18.0, fp_full));
                 if (micro_fade > 0.002) {
@@ -2390,65 +2403,66 @@ fn cs_boundary_detail(p: vec3<f32>, d_in: f32, hc: f32, dp: f32, st: f32, t: f32
                     let lod3 = clamp(log2(max(fp_full, 1.0) / 2.2), 0.15, 2.4);
                     let u3 = VC_ROT3 * (dq3 / VC_MICRO_TILE) + vec3<f32>(0.53, 0.29, 0.17) - boil_p * vec3<f32>(246.0, 926.0, 499.0);
                     let dn3 = textureSampleLevel(vc_detail, vol_rep, u3, lod3);
-                    let m3_d = smoothstep(0.16, 0.86, 0.58 * dn3.g + 0.42 * dn3.r);
-                    let m3_w = smoothstep(0.16, 0.86, 0.68 * dn3.b + 0.32 * dn3.a);
-                    let oct3 = mix(m3_w, m3_d, mix(0.25, 0.88, billow_h)) - 0.56;
-                    disp = disp + oct3 * mix(0.26, 0.38, small_fractus) * micro_fade;
-                    cav_acc = cav_acc + (oct3 + 0.04) * mix(0.26, 0.14, under_w) * micro_fade;
+                    let m3_d = smoothstep(0.14, 0.86, 0.62 * dn3.g + 0.38 * dn3.r);
+                    let m3_w = smoothstep(0.15, 0.85, 0.68 * dn3.b + 0.32 * dn3.a);
+                    let m3_src = mix(mix(m3_w, m3_d, mix(0.38, 0.90, billow_h)), m3_w, st * 0.85);
+                    let oct3 = m3_src - 0.56;
+                    disp = disp + oct3 * mix(0.28, 0.38, iso_puff) * micro_fade;
+                    cav_acc = cav_acc + (m3_src - 0.50) * mix(0.28, 0.18, under_w) * micro_fade;
                 }
             }
         }
     }
 
-    // Asymmetric carving: strong inward V-crevice & filament erosion (cannot spawn stray floating dots!)
-    // + crisp outward floret protrusion strictly anchored to the macro cloud skin (`d_in > -0.07`).
+    // Thick banks keep strong interior `core_protect` (zero Swiss-cheese pinholes in `04` left bank!);
+    // isolated puffs fray cleanly into lacy wisps; storm erosion stays strictly on lower skirt (`hc < 0.32`).
     let core_protect = mix(
-        1.0 - 0.68 * smoothstep(0.26, 0.58, d_in),
-        1.0 - 0.28 * smoothstep(0.30, 0.62, d_in),
-        small_fractus,
+        1.0 - 0.86 * smoothstep(0.16, 0.40, d_in),
+        1.0 - 0.32 * smoothstep(0.28, 0.58, d_in),
+        iso_puff,
     );
-    let skin_attach = smoothstep(-0.07, 0.05, d_in);
-    let storm_amp = mix(0.32, 0.54, smoothstep(6.0, 18.0, skyu.wet.z));
-    let amp_in = mix(mix(0.76, 0.90, billow_h) + 0.34 * small_fractus + 0.16 * under_w, storm_amp, st) * det_fade * core_protect;
-    let amp_out = mix(mix(0.42, 0.56, billow_h) + 0.14 * small_fractus, storm_amp * 0.72, st) * det_fade * core_protect * skin_attach;
+    let skin_attach = smoothstep(-0.08, 0.04, d_in);
+    let st_skirt = 1.0 - smoothstep(0.14, 0.32, hc);
+    let storm_amp = mix(0.20, 0.30, smoothstep(6.0, 18.0, skyu.wet.z)) * st_skirt;
+    let amp_in = mix(mix(0.72, 0.84, billow_h) + 0.24 * iso_puff + 0.14 * under_w, storm_amp, st) * det_fade * core_protect;
+    let amp_out = mix(mix(0.46, 0.60, billow_h) + 0.16 * iso_puff, storm_amp * 0.78, st) * det_fade * core_protect * skin_attach;
     let disp_eff = select(disp * amp_in, disp * amp_out, disp > 0.0);
-    let peel = (mix(0.055, 0.145, small_fractus) + 0.050 * under_w) * det_fade * (1.0 - st) * core_protect;
+    let peel = (mix(0.045, 0.115, iso_puff) + 0.042 * under_w) * det_fade * (1.0 - st) * core_protect;
     let d_out = d_in + disp_eff - peel;
-    let raw_cav = clamp(smoothstep(-0.42, 0.42, cav_acc), 0.0, 1.0);
-    let cav = mix(raw_cav, mix(0.26, 0.92, raw_cav), under_w * 0.65);
+    let raw_cav = clamp(smoothstep(-0.46, 0.46, cav_acc), 0.0, 1.0);
+    let cav = mix(raw_cav, mix(0.14, 0.96, raw_cav), under_w * 0.45);
     return vec2<f32>(d_out, mix(0.5 + 0.38 * dp, cav, det_fade));
 }
 
-/// Convert signed cloud field `d` into natural translucent vapor density (`0..~1.4`):
-/// crisp sunlit cauliflower domes wrapped in a delicate gossamer vapor halo, while small
-/// `humilis`/`fractus` puffs and turbulent LCL bases stay frothy and light-permeable (zero clay/wax).
+/// Convert signed cloud field `d` into crisp photographic cloud vapor density (`0..~1.4`):
+/// sharp sunlit boiling cauliflower crowns (`04_aerial_towers.jpg`, `01_cumulus_day.jpg`) with a
+/// whisper-thin translucent rim (zero blurry cotton fuzz), and frothy lacy small-puff margins.
 fn cs_density_from_d(d: f32, hc: f32, dp: f32, moist: f32, st: f32, t: f32, p: vec3<f32>) -> f32 {
-    if (d <= -0.020) {
+    if (d <= -0.016) {
         return 0.0;
     }
     let far_w = smoothstep(24000.0, 62000.0, t);
-    let small_f = (1.0 - smoothstep(0.12, 0.46, dp)) * (1.0 - st);
-    let base_soft = (1.0 - smoothstep(0.02, 0.24, hc)) * (1.0 - st);
-    let crown_crisp = smoothstep(0.20, 0.48, hc) * smoothstep(0.16, 0.44, dp) * (1.0 - st);
+    let small_f = (1.0 - smoothstep(0.14, 0.48, dp)) * (1.0 - st);
+    let base_soft = (1.0 - smoothstep(0.02, 0.22, hc)) * (1.0 - st);
+    let crown_crisp = smoothstep(0.16, 0.44, hc) * smoothstep(0.14, 0.42, dp) * (1.0 - st);
     let ramp_hi = mix(
-        mix(0.28, 0.145, crown_crisp) + 0.14 * small_f + 0.09 * base_soft,
-        mix(0.32, 0.195, crown_crisp) + 0.10 * small_f,
+        mix(0.185, 0.095, crown_crisp) + 0.085 * small_f + 0.055 * base_soft,
+        mix(0.240, 0.155, crown_crisp) + 0.065 * small_f,
         far_w,
     );
-    // Delicate translucent outer vapor skirt (`k_halo`) wraps the solidifying convective core (`k_core`).
-    let k_core = smoothstep(-0.008, ramp_hi, d);
-    let k_halo = smoothstep(-0.020, ramp_hi * 1.65, d);
-    let k = k_halo * mix(0.24 + 0.76 * k_core, 0.42 + 0.58 * k_core, small_f);
-    let adiabatic = mix(mix(0.46, 0.48, st), 1.42, smoothstep(0.0, 0.44, hc));
+    let k_core = smoothstep(-0.005, ramp_hi, d);
+    let k_halo = smoothstep(-0.016, ramp_hi * 1.38, d);
+    let k = k_halo * mix(0.12 + 0.88 * k_core, 0.30 + 0.70 * k_core, small_f);
+    let adiabatic = mix(mix(0.52, 0.54, st), 1.44, smoothstep(0.0, 0.42, hc));
     let moisture = mix(0.84, 1.24, moist);
     var rho = k * adiabatic * moisture;
-    if (t < 1150.0) {
+    if (t < 620.0) {
         let eddy = textureSampleLevel(vc_detail, vol_rep, p / 260.0 - vec3<f32>(0.0, skyu.eye.w * 0.0004, 0.0), 0.5);
         let wet = smoothstep(0.12, 0.84, 0.62 * eddy.r + 0.38 * eddy.b);
-        let near_fade = smoothstep(120.0, 1150.0, t);
-        rho = rho * mix(0.04 + 0.22 * wet, 1.0, near_fade);
+        let near_fade = smoothstep(90.0, 620.0, t);
+        rho = rho * mix(0.06 + 0.24 * wet, 1.0, near_fade);
     }
-    return rho * mix(mix(0.56, 1.0, smoothstep(0.06, 0.44, dp)), 1.0, st);
+    return rho * mix(mix(0.68, 1.0, smoothstep(0.06, 0.42, dp)), 1.0, st);
 }
 
 /// Coarse density (macro SDF + Cascade-1 billow) shared by the 3D radiance cache, shadow map,
@@ -2692,40 +2706,47 @@ fn cs_scatter(
     }
 
     // Crisp sun-facing cauliflower relief slope directly from 14 m, 46 m & 130 m local shadow taps.
-    let sun_slope = clamp((0.50 * (k0 - k1) + 0.32 * (k0 - k2) + 0.18 * (k0 - k3)) / (0.30 + 0.70 * max(k0, max(k1, k2))), -1.0, 1.0);
-    let front_w = (0.60 - 0.32 * mu) * cu_w;
-    let slope_gain = max(0.36, 1.0 + 1.02 * sun_slope * front_w);
+    let sun_slope = clamp((0.50 * (k0 - k1) + 0.32 * (k0 - k2) + 0.18 * (k0 - k3)) / (0.28 + 0.72 * max(k0, max(k1, k2))), -1.0, 1.0);
+    let front_w = (0.62 - 0.32 * mu) * cu_w;
+    let slope_gain = max(0.32, 1.0 + 1.18 * sun_slope * front_w);
     // Physical water droplets have single-scattering albedo ~1.0: direct beam carves razor-crisp
     // boiling floret relief while multi-order scatter stays radiant snow-white / luminous apricot!
-    let cav_direct = mix(1.0, 0.42 + 0.78 * cavity, cu_w);
-    let cav_ms = mix(1.0, 0.84 + 0.22 * cavity, cu_w);
-    let powder = mix(1.0, 1.0 - exp(-2.4 * tau_near), 0.24 * (0.54 - 0.46 * mu) * cu_w);
+    let cav_direct = mix(1.0, 0.34 + 0.88 * cavity, cu_w);
+    let cav_ms = mix(1.0, 0.82 + 0.26 * cavity, cu_w);
+    let powder = mix(1.0, 1.0 - exp(-2.4 * tau_near), 0.26 * (0.54 - 0.46 * mu) * cu_w);
 
-    // 3. Energy-conserving water-droplet multiple scattering & physical Mie silver-gold diffraction rims.
+    // Horizon-grazing twilight mask (`08-sf-twilight-fire` only; 0.0 on `01..05, 07`): separates
+    // dark dusky slate-violet shaded cores from fiery molten amber-coral lower rims (`08_altocumulus.jpg`).
+    let twi_low = smoothstep(0.055, -0.015, skyu.atmo.y) * (1.0 - night_w) * cu_w;
+    let twi_body = smoothstep(0.24, 0.72, hc) * (1.0 - exp(-0.65 * tau));
+
+    // 3. Energy-conserving water-droplet multiple scattering & intense backlit silver-gold rims.
     let mu_eff = mix(min(mu, VOL_AIR_VEIL_COS), mu, veil_bs);
     var direct_sun = vec3<f32>(0.0);
     if (any(e_sun > vec3<f32>(0.0))) {
         let ph_d = mix(cs_droplet_phase(min(mu, VOL_AIR_VEIL_COS), spike_w), cs_droplet_phase(mu, spike_w), veil_bs);
         let beam = exp(-tau) * ph_d * powder * slope_gain * cav_direct;
-        // Incandescent physical backlit diffraction silver-gold rim peaking on thin translucent margins.
-        let rim_dist = 1.0 - 0.45 * smoothstep(24000.0, 56000.0, t);
+        // Incandescent backlit Mie diffraction silver-gold rim peaking on thin translucent margins (`02`, `07`, `08`).
+        let rim_dist = 1.0 - 0.42 * smoothstep(24000.0, 56000.0, t);
         let rim_fwd = smoothstep(0.28, 0.95, mu_eff) * spike_w * cu_w * veil_bs * rim_dist;
-        let rim_hot = smoothstep(0.64, 0.992, mu_eff) * spike_w * cu_w * veil_bs * rim_dist;
-        let margin_t = exp(-0.62 * tau) * (0.35 + 0.65 * (1.0 - exp(-2.4 * tau_near)));
-        let lip_t = exp(-0.34 * tau) * smoothstep(0.28, 0.88, cavity);
-        let rim_col1 = mix(vec3<f32>(1.14, 1.15, 1.18), vec3<f32>(1.42, 1.14, 0.62), low_sun);
-        let rim_col2 = mix(vec3<f32>(1.22, 1.22, 1.20), vec3<f32>(1.56, 1.26, 0.72), low_sun);
+        let rim_hot = smoothstep(0.62, 0.992, mu_eff) * spike_w * cu_w * veil_bs * rim_dist;
+        let margin_t = exp(-0.56 * tau) * (0.28 + 0.72 * (1.0 - exp(-2.8 * tau_near)));
+        let lip_t = exp(-0.34 * tau) * smoothstep(0.26, 0.88, cavity);
+        let rim_col1 = mix(vec3<f32>(1.18, 1.19, 1.22), vec3<f32>(1.56, 1.28, 0.76), low_sun);
+        let rim_col2 = mix(vec3<f32>(1.28, 1.28, 1.26), vec3<f32>(1.78, 1.50, 0.96), low_sun);
         let rim_glow = (
-            rim_col1 * (rim_fwd * margin_t * mix(0.68, 1.38, low_sun))
-            + rim_col2 * (rim_hot * lip_t * mix(0.36, 0.78, low_sun))
+            rim_col1 * (rim_fwd * margin_t * mix(0.75, 1.85, low_sun))
+            + rim_col2 * (rim_hot * lip_t * mix(0.42, 1.12, low_sun))
         ) * (0.48 + 0.52 * cavity) / 12.566371;
 
         // 4-order luminous water-droplet multiple scattering: radiant snow-white daytime crowns,
-        // warm golden-apricot mid-scatter, and luminous periwinkle deep transmission (never black mud).
+        // warm golden-apricot mid-scatter, luminous periwinkle deep transmission; muted inside
+        // shadowed civil-twilight cores (`twi_low`) so `08` bridge puffs never read flat salmon clay!
+        let twi_ms_keep = 1.0 - 0.78 * twi_low * twi_body;
         let m1 = (0.48 + 0.12 * mu_eff) * exp(-0.32 * tau) * cav_ms;
-        let m2 = (0.28 + 0.03 * mu_eff) * exp(-0.095 * tau);
-        let m3 = mix(0.115, 0.088, low_sun) * exp(-0.024 * tau);
-        let m4 = mix(0.042, 0.038, low_sun) * exp(-0.006 * tau);
+        let m2 = (0.28 + 0.03 * mu_eff) * exp(-0.095 * tau) * twi_ms_keep;
+        let m3 = mix(0.115, 0.088, low_sun) * exp(-0.024 * tau) * twi_ms_keep;
+        let m4 = mix(0.042, 0.038, low_sun) * exp(-0.006 * tau) * twi_ms_keep;
         let gold_t1 = mix(vec3<f32>(1.20, 0.96, 0.62), vec3<f32>(1.12, 1.04, 0.82), smoothstep(0.20, 0.85, hc));
         let gold_t2 = mix(vec3<f32>(1.22, 0.88, 0.56), vec3<f32>(1.14, 0.95, 0.72), smoothstep(0.20, 0.85, hc));
         let t1 = mix(vec3<f32>(1.01, 1.01, 1.01), gold_t1, low_sun);
@@ -2737,13 +2758,13 @@ fn cs_scatter(
         // Real 3D neighbor-lobe indirect radiance bounce from `cl_light3d` mips 1..3.
         let lobe_exp = (0.55 + 0.45 * open_sky) * (0.58 + 0.42 * cavity);
         let lobe_tint = mix(vec3<f32>(1.00, 1.00, 1.02), vec3<f32>(1.20, 0.96, 0.64), low_sun);
-        let lobe_col = lobe_tint * (indirect_lobe * mix(0.52, 0.78, low_sun) * lobe_exp / 12.566371);
+        let lobe_col = lobe_tint * (indirect_lobe * mix(0.52, 0.78, low_sun) * lobe_exp * twi_ms_keep / 12.566371);
 
         direct_sun = e_sun * (vec3<f32>(beam) + rim_glow + ms_col + lobe_col) * (CS_SUN_GAIN * mix(1.0, 1.10, low_sun));
     }
 
-    // 4. Luminous physical sky-dome ambient (prevents crushed black-navy cardboard undersides in `07`
-    //    and gives twilight clouds cool slate-lavender upper/core contrast against fiery underlit rims).
+    // 4. Luminous physical sky-dome ambient with sculpted underside pockets, cool backlit `02` cores,
+    //    dusky slate-violet `08` twilight bodies, and sweeping brooding `06` storm shelves.
     let up = smoothstep(0.0, 1.0, hc);
     let deep_cool = mix(vec3<f32>(0.88, 0.94, 1.11), vec3<f32>(0.90, 0.90, 1.09), low_sun);
     let cool_sh = mix(deep_cool, vec3<f32>(1.0), clamp(open_sky, 0.0, 1.0));
@@ -2752,32 +2773,35 @@ fn cs_scatter(
     let upper_amb = mix(side_col, top_col, 0.28 + 0.72 * up) * sky_open * cool_sh;
     let bot_w = (1.0 - smoothstep(0.0, 0.44, hc)) * mix(0.34, 0.70, lower_vis);
     let lower_amb = bot_col * mix(0.84, 1.16, lower_vis) * base_core * mix(vec3<f32>(0.95, 0.98, 1.05), cool_sh, 0.30 + 0.16 * low_sun);
-    let ridge_lit = smoothstep(0.36, 0.88, cavity) * smoothstep(0.20, 0.78, lower_vis) * exp(-0.28 * tau);
-    let under_lit = sun_under * (1.0 - smoothstep(0.0, 0.50, hc)) * ridge_lit * 1.05;
+    let ridge_lit = smoothstep(0.34, 0.88, cavity) * smoothstep(0.18, 0.78, lower_vis) * exp(-0.28 * tau);
+    let under_lit = sun_under * (1.0 - smoothstep(0.0, 0.46, hc)) * ridge_lit * mix(1.05, 1.32, twi_low);
     let under_mask = 1.0 - smoothstep(0.04, 0.30, hc);
-    let cav_lo = mix(mix(0.68, 0.64, low_sun), mix(0.76, 0.72, low_sun), under_mask);
-    let cav_amb = mix(1.0, mix(cav_lo, 1.14, cavity), cu_w);
-    // Twilight upper/back core cooling breaks flat uniform salmon pancakes (`08`) into cool
-    // slate-indigo shaded domes over warm sunlit golden-coral undersides.
-    let twi_core = low_sun * cu_w * (1.0 - night_w) * smoothstep(0.30, 0.82, hc) * (1.0 - exp(-0.45 * tau));
-    let twi_cool = mix(vec3<f32>(1.0), vec3<f32>(0.76, 0.84, 1.14), twi_core * 0.55);
+    // Deeper billowing pocket relief on undersides kills airbrushed smooth bellies (`01`, `03`, `05`, `07`).
+    let cav_lo = mix(mix(0.50, 0.48, low_sun), mix(0.56, 0.54, low_sun), under_mask);
+    let cav_amb = mix(1.0, mix(cav_lo, 1.24, cavity), cu_w);
+    // Rich cool slate-blue backlit interiors in `02` contrast cleanly against blazing silver-gold rims.
+    let back_core = smoothstep(0.62, 0.96, mu) * low_sun * cu_w * (1.0 - night_w) * (1.0 - exp(-0.35 * tau));
+    let back_grade = mix(vec3<f32>(1.0), vec3<f32>(0.68, 0.76, 1.04) * 0.76, back_core * 0.72);
+    // Moody dusky slate-violet cores on civil-twilight clouds (`08`) kill uniform salmon pancakes.
+    let twi_shade_w = twi_low * smoothstep(0.16, 0.74, hc + 0.26 * (1.0 - exp(-0.52 * tau)));
+    let twi_cool = mix(vec3<f32>(1.0), vec3<f32>(0.46, 0.48, 0.74), twi_shade_w * 0.86);
 
-    // Brooding coastal storm bank relief (`06-storm-dramatic`): thick rain-laden cores plunge into
-    // charcoal-indigo-slate while thin coastal sky breaks glow silver-pewter (dry fog stays neutral).
+    // Sweeping brooding coastal storm relief (`06-storm-dramatic`): deep charcoal-indigo storm rolls
+    // alternating smoothly with soft luminous pewter-silver troughs (zero blotches, zero holes).
     let storm_w = smoothstep(6.0, 18.0, skyu.wet.z) * strat;
-    let st_open_f = clamp(0.40 * open_sky + 0.34 * lower_vis + 0.26 * cavity, 0.0, 1.0);
-    let st_core = smoothstep(0.56, 0.16, st_open_f) * smoothstep(0.24, 0.80, dp);
+    let st_open_f = clamp(0.42 * open_sky + 0.34 * lower_vis + 0.24 * cavity, 0.0, 1.0);
+    let st_core = smoothstep(0.58, 0.16, st_open_f) * smoothstep(0.24, 0.80, dp);
     let deck_relief = mix(
         1.0,
-        mix(mix(0.62, 0.34, storm_w), mix(1.18, 1.48, storm_w), smoothstep(0.10, 0.90, st_open_f)),
+        mix(mix(0.62, 0.42, storm_w), mix(1.18, 1.38, storm_w), smoothstep(0.12, 0.88, st_open_f)),
         strat,
     );
     let storm_grade = mix(
         vec3<f32>(1.0),
-        mix(vec3<f32>(0.96, 1.00, 1.07), vec3<f32>(0.76, 0.84, 1.02), st_core) * mix(1.0, 0.62, 0.45 + 0.55 * st_core),
+        mix(vec3<f32>(0.96, 1.00, 1.08) * 1.04, vec3<f32>(0.70, 0.78, 0.98) * 0.56, st_core),
         storm_w,
     );
-    var amb = (mix(upper_amb, lower_amb, bot_w) * cav_amb * deck_relief * twi_cool * storm_grade + under_lit);
+    var amb = (mix(upper_amb, lower_amb, bot_w) * cav_amb * deck_relief * back_grade * twi_cool * storm_grade + under_lit);
 
     if (cl_cloud_fringe_on() && strat > 0.08) {
         let ov_w = smoothstep(0.08, 0.46, strat) * (1.0 - night_w) * (1.0 - 0.35 * low_sun) * (1.0 - 0.65 * storm_w);
@@ -2844,9 +2868,9 @@ fn cs_air_shafts(eye: vec3<f32>, dir: vec3<f32>, l: vec3<f32>, mu: f32, travel: 
             if (rw > 0.005) {
                 let rv = clamp(textureSampleLevel(cl_light3d, vol_lin, clamp(uv, vec3<f32>(0.005), vec3<f32>(0.995)), 0.0).r, 0.0, 1.0);
                 // Crisp polynomial transmittance contrast (zero `pow()`): sharp sunbeam fans & dark shadow lanes.
-                let rv_s = smoothstep(0.24, 0.90, rv);
-                let rv_c = rv_s * rv_s * (0.35 + 0.65 * rv_s);
-                let shadow_att = exp(-0.000018 * hit_x);
+                let rv_s = smoothstep(0.28, 0.88, rv);
+                let rv_c = rv_s * rv_s * (0.25 + 0.75 * rv_s);
+                let shadow_att = exp(-0.000016 * hit_x);
                 vis = mix(1.0, rv_c, shadow_att);
                 cache_w = rw;
             }
@@ -2855,33 +2879,34 @@ fn cs_air_shafts(eye: vec3<f32>, dir: vec3<f32>, l: vec3<f32>, mu: f32, travel: 
             let g_s = q.xz - l.xz * ((q.y - SKY_SEA_Y) * inv_ly);
             let mw = (1.0 - smoothstep(0.40, 0.48, length(g_s - eye.xz) * inv_map_span)) * csh_el_w;
             let raw_2d = clamp(textureSampleLevel(cl_shadow, vol_rep, g_s * inv_map_span, 0.0).r, 0.0, 1.0);
-            let r2 = smoothstep(0.18, 0.90, raw_2d);
-            let vis_2d = mix(1.0, r2 * (0.35 + 0.65 * r2), mw);
+            let r2 = smoothstep(0.22, 0.88, raw_2d);
+            let vis_2d = mix(1.0, r2 * r2 * (0.25 + 0.75 * r2), mw);
             vis = mix(vis_2d, vis, cache_w);
         }
-        let h_air = exp(-max(q.y, 0.0) / 2400.0);
-        let dist_att = exp(-d_ray * 0.000032);
-        let w = h_air * dist_att * ds;
+        let near_w = smoothstep(250.0, 2400.0, d_ray);
+        let h_air = exp(-max(q.y, 0.0) / 2800.0);
+        let dist_att = exp(-d_ray * 0.000024);
+        let w = h_air * dist_att * near_w * ds;
         w_tot = w_tot + w;
-        lit_sum = lit_sum + vis * w;
+        lit_sum = lit_sum + (vis * vis) * w;
         occ_sum = occ_sum + (1.0 - vis) * w;
     }
     let occ_frac = occ_sum / max(w_tot, 1.0);
     let broken_w = smoothstep(0.05, 0.26, skyu.cloud0.z) * (1.0 - strat);
-    let el_w = smoothstep(0.015, 0.065, l.y) * mix(0.16, 1.0, smoothstep(0.52, 0.08, l.y));
+    let el_w = smoothstep(0.015, 0.065, l.y) * mix(0.14, 1.0, smoothstep(0.52, 0.08, l.y));
     let mu0 = max(mu, 0.0);
     let fwd2 = mu0 * mu0;
     let fwd4 = fwd2 * fwd2;
-    // Cool physical shadowed-air corridor carve-out behind backlit clouds (`02_backlit_rays_a.jpg`).
-    let sh_att = exp(-min(0.62, occ_frac * broken_w * el_w * (0.20 + 0.64 * fwd4) * mix(0.45, 1.24, low_sun)));
+    // Unmistakable cool shadowed-air wedge carve-out behind backlit clouds (`02_backlit_rays_a.jpg`).
+    let sh_att = exp(-min(0.96, occ_frac * broken_w * el_w * (0.28 + 0.96 * fwd4) * mix(0.32, 1.55, low_sun)));
     var shaft_rgb = vec3<f32>(0.0);
-    if (mu > 0.20) {
-        let ph_raw = 0.78 * cl_hg(mu, 0.86) + 0.22 * cl_hg(mu, 0.48);
-        let ph = (ph_raw / (1.0 + 0.42 * ph_raw)) * smoothstep(0.20, 0.62, mu);
-        let aer = max(skyu.atmo3.y, 0.000060) * mix(0.68, 1.28, low_sun);
-        let e_sh = cl_sun(max(eye.y + 350.0, 20.0)) * heavy * mix(vec3<f32>(1.0), vec3<f32>(1.16, 0.97, 0.66), low_sun);
-        let beam_cap = mix(0.045, 0.22, low_sun);
-        shaft_rgb = min(e_sh * (ph * el_w * broken_w * aer * lit_sum * mix(0.42, 1.08, low_sun)), e_sh * beam_cap);
+    if (mu > 0.28) {
+        let ph_raw = 0.82 * cl_hg(mu, 0.88) + 0.18 * cl_hg(mu, 0.50);
+        let ph = (ph_raw / (1.0 + 0.40 * ph_raw)) * smoothstep(0.28, 0.68, mu);
+        let aer = max(skyu.atmo3.y, 0.000065) * mix(0.68, 1.35, low_sun);
+        let e_sh = cl_sun(max(eye.y + 350.0, 20.0)) * heavy * mix(vec3<f32>(1.0), vec3<f32>(1.18, 0.98, 0.66), low_sun);
+        let beam_cap = mix(0.050, 0.68, low_sun);
+        shaft_rgb = min(e_sh * (ph * el_w * broken_w * aer * lit_sum * mix(0.40, 2.25, low_sun)), e_sh * beam_cap);
     }
     return vec4<f32>(shaft_rgb, sh_att);
 }
