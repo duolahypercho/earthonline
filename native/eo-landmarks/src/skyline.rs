@@ -1423,6 +1423,7 @@ fn emit_beaux_arts_relief(
     h: f64,
     style: &FacadeStyle,
     stone: Rgb,
+    trim_override: Option<Rgb>,
     plinth_m: f64,
     belt_frac: f64,
     window_trim: bool,
@@ -1432,9 +1433,10 @@ fn emit_beaux_arts_relief(
     }
     let c = ring_centroid(ring);
     let fc = ring_centroid(far_ring);
-    let plinth_c = [stone[0] * 0.74, stone[1] * 0.75, stone[2] * 0.77];
-    let trim_c = stone.map(|v| (v * 1.06).min(0.86));
-    let trim_dark = stone.map(|v| v * 0.62);
+    let trim_base = trim_override.unwrap_or(stone);
+    let plinth_c = [trim_base[0] * 0.74, trim_base[1] * 0.75, trim_base[2] * 0.77];
+    let trim_c = trim_base.map(|v| (v * 1.06).min(0.86));
+    let trim_dark = trim_base.map(|v| v * 0.62);
 
     // 1. Rusticated stone water-table plinth + projecting bevelled stone water-table ledge.
     if plinth_m > 0.25 {
@@ -2597,7 +2599,12 @@ pub fn build_tower(e: &Entry, points: &[f64], ground_at: &dyn Fn(f64, f64) -> f6
     // Optional Beaux-Arts / classical relief (rusticated plinth, mid-story belt course, window sills/keystones/capitals).
     if e.plinth_m > 0.25 || (e.belt_frac > 0.08 && e.belt_frac < 0.92) || e.window_trim {
         if let Some((base_near, base_far, _, base_y1)) = plans.first() {
-            emit_beaux_arts_relief(&mut ms, base_near, base_far, base, (base_y1 - base).max(3.0), style, stone, e.plinth_m, e.belt_frac, e.window_trim);
+            // (`--ferry-architecture`, 01_Port_of_San_Francisco_-_panoramio_2.jpg): Agriculture Building
+            // (`104599975`) pairs dark red-brown tapestry brick walls with contrasting warm tan Colusa
+            // sandstone plinth, belt course, quoins, window sills & keystones.
+            let trim_override = (e.record == "104599975" && crate::features::ferry_architecture())
+                .then(|| hex_linear("#bfa782"));
+            emit_beaux_arts_relief(&mut ms, base_near, base_far, base, (base_y1 - base).max(3.0), style, stone, trim_override, e.plinth_m, e.belt_frac, e.window_trim);
         }
     }
 
@@ -2628,9 +2635,23 @@ pub fn build_tower(e: &Entry, points: &[f64], ground_at: &dyn Fn(f64, f64) -> f6
         }
     }
     if let Some(sh) = &e.sunshades {
-        let sy0 = (base + h * sh.from_frac).max(shaft_y0);
-        let sy1 = (base + h * sh.to_frac).min(shaft_y1);
-        emit_sunshades(&mut ms, shaft_ring, shaft_far_ring, sy0, sy1, style.storey_m, sh, stone);
+        // (`--corridor-plaza-arch`): Hyatt Regency San Francisco (`28319370`) wraps cantilevered concrete
+        // balcony bands across all 6 stepped ziggurat tiers, preventing flat blank side walls in corridor4.
+        if e.record == "28319370" && crate::features::corridor_plaza_arch() {
+            let req_y0 = base + h * sh.from_frac;
+            let req_y1 = base + h * sh.to_frac;
+            for (tr, tfr, ty0, ty1) in &plans {
+                let sy0 = req_y0.max(*ty0);
+                let sy1 = req_y1.min(*ty1);
+                if sy1 > sy0 + style.storey_m {
+                    emit_sunshades(&mut ms, tr, tfr, sy0, sy1, style.storey_m, sh, stone);
+                }
+            }
+        } else {
+            let sy0 = (base + h * sh.from_frac).max(shaft_y0);
+            let sy1 = (base + h * sh.to_frac).min(shaft_y1);
+            emit_sunshades(&mut ms, shaft_ring, shaft_far_ring, sy0, sy1, style.storey_m, sh, stone);
+        }
     }
     if let Some(b) = &e.braces {
         // Diagonal braces across every long face, one X per `storeysPerBay` storeys (preserved in both Near AND Far!).
@@ -3155,6 +3176,36 @@ pub fn build_all(repo_root: &std::path::Path, height_at: &(dyn Fn(f64, f64) -> O
             }
             e_photo = patched;
             e = &e_photo;
+        } else if e.record == "28319370" && crate::features::corridor_plaza_arch() {
+            // (`--corridor-plaza-arch`, corridor4 Hyatt Regency San Francisco): deepen travertine concrete
+            // tone slightly so 18:25 golden sun never clips to flat white, and express Portman's vertical
+            // precast balcony fins + horizontal balcony bands across all 6 stepped ziggurat tiers.
+            let mut patched = e.clone();
+            patched.stone_srgb = "#b5aea0".into();
+            patched.stone_roughness = 0.82;
+            if let Some(ribs) = patched.ribs.as_mut() {
+                ribs.corners_only = false;
+                ribs.spacing_m = 4.6;
+                ribs.width_m = 0.52;
+                ribs.depth_m = 0.48;
+                ribs.srgb = Some("#b0a899".into());
+                ribs.all_tiers = true;
+            }
+            if let Some(sh) = patched.sunshades.as_mut() {
+                sh.srgb = Some("#b8b0a1".into());
+            }
+            e_photo = patched;
+            e = &e_photo;
+        } else if e.record == "132238425" && crate::features::corridor_plaza_arch() {
+            // (`--corridor-plaza-arch`, corridor4 Southern Pacific Building): extend Beaux-Arts pilasters
+            // down onto the ground podium so grazing golden-hour corners show sculpted vertical relief.
+            let mut patched = e.clone();
+            if let Some(ribs) = patched.ribs.as_mut() {
+                ribs.from_frac = 0.0;
+                ribs.all_tiers = true;
+            }
+            e_photo = patched;
+            e = &e_photo;
         }
         if let Some(mut b) = build_tower(e, points, &ground) {
             if let Some(f) = b.shop_front.clone() {
@@ -3313,7 +3364,15 @@ pub fn build_ferry_night_illumination(height_at: &(dyn Fn(f64, f64) -> Option<f6
         let face_pt = |off_t: f64, y: f64, off_n: f64| at_frame(tc[0] + td[0] * off_t + nd[0] * off_n, tc[1] + td[1] * off_t + nd[1] * off_n, y);
         let segs = 16usize;
         let ctr = face_pt(0.0, dial_y, h0 + 0.138);
-        for dst in [&mut clock_near, &mut clock_far] {
+        // Under `--ferry-architecture`, `ferry-building:dial` (`LM_FERRY_CLOCK_DIAL` at `d = 0.12`)
+        // provides balanced warm amber-ivory night backlighting without clipping our crisp black
+        // Roman numerals & hands (`d = 0.245..0.34`, matching `01_Ferry_Building_at_night.jpg` &
+        // `sheet_04` frames 35/36). Keep `clock_far` for the 1.15 km Bay Bridge skyline view (`06a`).
+        let emit_near_clock = !crate::features::ferry_architecture();
+        for (is_near, dst) in [(true, &mut clock_near), (false, &mut clock_far)] {
+            if is_near && !emit_near_clock {
+                continue;
+            }
             for k in 0..segs {
                 let a0 = 2.0 * PI * k as f64 / segs as f64;
                 let a1 = 2.0 * PI * (k + 1) as f64 / segs as f64;

@@ -1738,7 +1738,14 @@ impl LandmarkSet {
             self.structures.push(Structure { cast: true, footway: false, kit: None, name: ts::SHELTER_ROOF.into(), material: plain_material(0.36, 0.72, "facade-metal"), mesh: dressing.roof });
         }
         if !dressing.glass.is_empty() {
-            self.structures.push(Structure { cast: false, footway: false, kit: None, name: ts::SHELTER_GLASS.into(), material: plain_material(0.05, 0.0, "facade-glass"), mesh: dressing.glass });
+            // Transparent tempered safety glass windscreens (`DRAW_GLASS_PANE`, Schlick Fresnel reflections +
+            // see-through view of the plaza & Ferry Building behind the shelter, matching real Embarcadero shelters).
+            let glass_mat = Material {
+                draw: Some("glass-pane".into()),
+                surface_options: Some(serde_json::json!({ "opacity": 0.24 })),
+                ..plain_material(0.05, 0.0, "facade-glass")
+            };
+            self.structures.push(Structure { cast: false, footway: false, kit: None, name: ts::SHELTER_GLASS.into(), material: glass_mat, mesh: dressing.glass });
         }
         if !dressing.wood.is_empty() {
             self.structures.push(Structure { cast: true, footway: false, kit: None, name: ts::BENCH_WOOD.into(), material: plain_material(0.62, 0.0, "facade-masonry"), mesh: dressing.wood });

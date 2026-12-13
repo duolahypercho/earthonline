@@ -752,8 +752,9 @@ pub fn build_dressing(
                     let g1 = [pbn[0], ybn + 0.22, pbn[1]];
                     let g2 = [pbn[0], ybn + 2.24, pbn[1]];
                     let g3 = [pb[0], yb + 2.24, pb[1]];
+                    // Single-sided pane (`DRAW_GLASS_PANE` blended pipeline draws with `cull_mode: None`,
+                    // avoiding double-blended overdraw while keeping clear reflections from both sides).
                     glass.quad(g0, g1, g2, g3, glass_col);
-                    glass.quad(g3, g2, g1, g0, glass_col);
                     // Horizontal windscreen frame rails (bottom & top glazing channel).
                     frame.beam_up(g0, g1, 0.055, 0.055, steel_dark, None);
                     frame.beam_up(g3, g2, 0.055, 0.055, steel_dark, None);
@@ -945,6 +946,8 @@ fn tri_area(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> f64 {
 pub fn build(islands: &[Platform], surface_at: &dyn Fn(f64, f64) -> f64, kerb: Kerb, tints: Tints) -> Islands {
     let mut kerbs = MeshArrays::new(KERBS);
     let mut tops = MeshArrays::new(TOPS);
+    let tag_tops = crate::features::transit_stop_furniture();
+    let mut top_tags: Vec<i8> = Vec::new();
     let (face_c, band_c, top_c): (Rgb, Rgb, Rgb) = (crate::geometry::srgb_hex(tints.curb_face), crate::geometry::srgb_hex(tints.curb_top), crate::geometry::srgb_hex(tints.top));
     let h = kerb.height;
     let up: V3 = [0.0, 1.0, 0.0];
@@ -996,9 +999,22 @@ pub fn build(islands: &[Platform], surface_at: &dyn Fn(f64, f64) -> f64, kerb: K
         };
         let mut idx: Vec<u32> = vec![];
         earcut::Earcut::<f64>::new().earcut(fill.iter().copied(), &[] as &[u32], &mut idx);
+        let pf = PlatformFrame::from_ring(&ring);
         let base = tops.vertex_count();
         for q in &fill {
             tops.vertex([q[0], top_y(*q), q[1]], up, if inner_ok { top_c } else { band_c });
+            if tag_tops {
+                // Kerb-distance coordinate along the island's transverse axis (`pf.v`), unlocking
+                // real SF 3-ft scored sidewalk slabs & subtle kerb-edge weathering on boarding decks.
+                let kd = match &pf {
+                    Some(f) => {
+                        let dv = (q[0] - f.origin[0]) * f.v[0] + (q[1] - f.origin[1]) * f.v[1];
+                        (dv + f.wid * 0.5).clamp(kerb.top_width.max(0.15), 6.20)
+                    }
+                    None => 1.0,
+                };
+                top_tags.push(((kd / 6.35).min(1.0) * 127.0).round().clamp(3.0, 124.0) as i8);
+            }
         }
         for t in idx.chunks_exact(3) {
             let (a, b, c) = (t[0] as usize, t[1] as usize, t[2] as usize);
@@ -1011,7 +1027,11 @@ pub fn build(islands: &[Platform], surface_at: &dyn Fn(f64, f64) -> f64, kerb: K
         }
         count += 1;
     }
-    Islands { kerbs: kerbs.freeze(), tops: tops.freeze(), count }
+    let mut tops_frozen = tops.freeze();
+    if tag_tops && top_tags.len() == tops_frozen.vertices() && !top_tags.is_empty() {
+        tops_frozen.tags = Some(top_tags);
+    }
+    Islands { kerbs: kerbs.freeze(), tops: tops_frozen, count }
 }
 
 #[cfg(test)]
@@ -1031,17 +1051,27 @@ mod tests {
 
         crate::features::set_transit_stop_furniture(false);
         let off = build_dressing(&islands, &[], &|_, _| 2.4, kerb, stds);
+        let off_slabs = build(&islands, &|_, _| 2.4, kerb, Tints { curb_face: 0xc2c4c4, curb_top: 0xd0d2d2, top: 0xeceeef });
         assert_eq!(off.triangles(), 0);
         assert!(off.lights.is_empty());
+        assert!(off_slabs.tops.tags.is_none(), "off switch must keep island tops untagged");
 
         crate::features::set_transit_stop_furniture(true);
         let on = build_dressing(&islands, &[], &|_, _| 2.4, kerb, stds);
+        let on_slabs = build(&islands, &|_, _| 2.4, kerb, Tints { curb_face: 0xc2c4c4, curb_top: 0xd0d2d2, top: 0xeceeef });
+        let top_tags = on_slabs.tops.tags.as_ref().expect("island tops must carry kd scoring tags when furniture is enabled");
+        assert_eq!(top_tags.len(), on_slabs.tops.vertices());
+        assert!(top_tags.iter().all(|&t| (3..=124).contains(&t)), "unexpected island top kd tags");
         assert!(on.shelters >= 2, "expected >=2 Ferry Building shelters from OSM shelter=1, got {}", on.shelters);
         assert!(on.benches >= 2, "expected >=2 platform benches, got {}", on.benches);
         assert!(on.tactile_strips >= 4, "expected tactile strips on rail platforms, got {}", on.tactile_strips);
         assert!(!on.tactile.is_empty() && !on.frame.is_empty() && !on.roof.is_empty() && !on.glass.is_empty() && !on.wood.is_empty() && !on.sign.is_empty());
         assert!(on.triangles() > 1_000 && on.triangles() < 25_000, "unexpected dressing tris: {}", on.triangles());
         assert!(!on.lights.is_empty());
+        // Strict vertical grounding: every column/leg/post anchors into platform top (`2.4 + kerb.height`).
+        let top_y = 2.4 + kerb.height;
+        assert!(on.frame.min_y <= top_y + 1e-3 && on.frame.min_y >= top_y - 0.12, "shelter/bench legs must ground cleanly on deck: min_y={}", on.frame.min_y);
+        assert!(on.tactile.min_y >= top_y - 0.01 && on.tactile.max_y <= top_y + 0.03, "tactile warning mat must sit flush on deck");
         eprintln!(
             "transit-stop-dressing (<=250m): islands={}, shelters={}, benches={}, tactile_strips={}, tris={}, lights={}",
             islands.len(),
