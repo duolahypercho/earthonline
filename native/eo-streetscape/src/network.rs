@@ -4527,8 +4527,10 @@ mod tests {
         let width = rb.sidewalk_width_commercial().unwrap();
         for reverse_points in [false, true] {
             // Reuse the parallel pair as a ground-level divided boulevard.
+            // Sort by id to match S1's canonical way-id order (`mw-ew-eb` before `mw-ew-wb`).
             let mut src = build_world_hardset_network("motorway-stack-interchange").unwrap();
             src.ways.retain(|w| matches!(w.id.as_str(), "mw-ew-wb" | "mw-ew-eb"));
+            src.ways.sort_by(|a, b| a.id.cmp(&b.id));
             for way in &mut src.ways {
                 way.highway = "secondary".into();
                 way.bridge = false;
@@ -4538,7 +4540,7 @@ mod tests {
             let other = &mut src.ways[1];
             if reverse_points {
                 other.points.reverse();
-                other.oneway = SourceOneway::Reverse;
+                other.oneway = SourceOneway::Forward;
                 other.sidewalk_left_m = Some(width);
             } else {
                 other.sidewalk_right_m = Some(width);

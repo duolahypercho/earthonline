@@ -2534,7 +2534,7 @@ impl StreetWorld {
                 return;
             }
             let base = mesh.positions.len() as u32;
-            let apron_paving = if is_urban && (self.o.real_paving || self.o.streetscape) {
+            let apron_paving = if is_urban && self.o.real_paving {
                 resolve_urban_frontage_paving(sw, [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5], seed as u64)
             } else {
                 None
@@ -3115,7 +3115,7 @@ impl StreetWorld {
                 };
                 let clipped = clip_quad_to_tile_rect(&tri, x0, x1, z0, z1);
                 if clipped.len() >= 3 {
-                    let apron_paving = if self.o.real_paving || self.o.streetscape {
+                    let apron_paving = if self.o.real_paving {
                         resolve_urban_frontage_paving(sw, v, seed as u64)
                     } else {
                         None
@@ -3880,7 +3880,7 @@ impl StreetWorld {
                                  legacy_edge: Option<(P2, P2)>| {
                 let paving = if let Some(frame) = &frame {
                     frame.paving_at(anchor)
-                } else if self.o.real_paving || self.o.streetscape {
+                } else if self.o.real_paving {
                     resolve_urban_frontage_paving(sw, anchor, seed as u64)
                 } else {
                     None
@@ -5510,7 +5510,7 @@ impl StreetWorld {
 
     fn build_streetscape_tile(&self, key: (i32, i32)) -> Option<StreetscapeWorld> {
         let rb = sf_rulebook();
-        let use_real_paving = self.o.real_paving || self.o.streetscape;
+        let use_real_paving = self.o.real_paving;
         let overlay = if use_real_paving {
             self.streetscape_paving_overlay
                 .get_or_init(|| {
@@ -6012,7 +6012,7 @@ impl StreetWorld {
         let has_stairway = self.o.switchback_streets && net.ways.iter().any(|w| w.stairway);
         let opts = StreetscapeBuildOptions {
             paving_overlay: overlay,
-            real_paving: self.o.real_paving || self.o.streetscape,
+            real_paving: self.o.real_paving,
             surveyed_frontages: self.o.surveyed_frontages,
             switchback_streets: sb_aabb.is_some() || has_stairway,
             auto_merge_gaps: self.o.auto_merge_gaps,

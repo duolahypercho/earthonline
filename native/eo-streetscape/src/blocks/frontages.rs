@@ -173,13 +173,17 @@ fn inset(inner: &[P2], spans: &[Span], width: fn(Widths) -> f64) -> Option<Vec<P
         let mut offset = 0.0;
         for (j, s) in spans[i..next].iter().enumerate() {
             let n = right_normal(normalize(sub(s.b, s.a)));
-            let p = add(s.a, scale(n, w));
+            let p_raw = add(s.a, scale(n, w));
+            // Share the exact join vertex across collinear / near-collinear spans so
+            // 1-ULP normal drift never creates a sub-mm bevel dropped by `prep_poly_for_overlay`
+            // (which otherwise leaves a zero-width hairpin slit in `poly_difference`).
+            let p = if dist(prev_tip, p_raw) <= SNAP { prev_tip } else { p_raw };
             if j > 0 {
                 offset += dist(s.a, s.b);
                 w = start + (end - start) * (offset / gap);
             }
             let q = add(s.b, scale(n, w));
-            if orient2d(s.a, prev_tip, p) < 0.0 {
+            if p != prev_tip && orient2d(s.a, prev_tip, p) < 0.0 {
                 clips.push(vec![s.a, prev_tip, p]);
             }
             clips.push(vec![s.a, s.b, q, p]);
