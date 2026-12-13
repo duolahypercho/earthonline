@@ -1293,7 +1293,7 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
             renderer.encode(&mut enc, attach, resolve, &targets.depth, ts);
             if let Some(smoke) = &lab_smoke {
                 smoke.encode(&ctx, &mut enc, &color_view, &cam, &renderer.look.frame(),
-                    crate::shader_lab::center(), cam_i as f32 * FRAME_PERIOD_S as f32, 1.2);
+                    crate::shader_lab::center(), cam_i as f32 * FRAME_PERIOD_S as f32, 1.2, None);
             }
             enc.copy_buffer_to_buffer(renderer.counter_buffer(), 0, &stats_buf, i as u64 * cw, cw);
             enc.copy_buffer_to_buffer(renderer.look.shadow_counter_buffer(), 0, &shadow_stats_buf, i as u64 * scw, scw);

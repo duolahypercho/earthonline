@@ -99,6 +99,7 @@ impl Smoke {
         center: Vec3,
         seconds: f32,
         density: f32,
+        timestamp_writes: Option<RenderPassTimestampWrites<'_>>,
     ) {
         let half = (cam.fov_y_deg.to_radians() * 0.5).tan();
         let key = Vec3::from_array(light.key_dir.map(|v| v as f32));
@@ -123,6 +124,7 @@ impl Smoke {
                     store: StoreOp::Store,
                 },
             })],
+            timestamp_writes,
             ..Default::default()
         });
         pass.set_pipeline(&self.pipeline);

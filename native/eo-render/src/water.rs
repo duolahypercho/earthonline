@@ -251,8 +251,12 @@ pub const WATER_REPROJECTION_SWITCHES: &[&str] = &["--water-reprojection", "--no
 
 fn water_reprojection_in(args: impl IntoIterator<Item = impl AsRef<str>>) -> bool {
     args.into_iter()
-        .filter_map(|s| WATER_REPROJECTION_SWITCHES.iter().position(|&key| key == s.as_ref()))
-        .last() == Some(0)
+        .filter_map(|s| match s.as_ref() {
+            "--water-reprojection" => Some(true),
+            "--no-water-reprojection" => Some(false),
+            _ => None,
+        })
+        .last() == Some(true)
 }
 
 /// Last switch wins. Read when building the shader and reporting the bench configuration.
@@ -286,6 +290,7 @@ pub const DIVE_METER_DEPTH_M: f32 = 0.3;
 /// through the wave focus and the canopy's gaps), `--sea-clarity` (the open
 /// Pacific's water by the season and the sea state).
 pub const UNDERWATER_FX_SWITCHES: &[&str] = &["--no-caustic-detile", "--no-dive-shade", "--no-dive-cloud-shadow", "--no-silt-patches", "--no-waterline-meniscus", "--no-dive-radiance", "--no-dive-meter", "--no-dive-motes", "--no-dive-shafts", "--no-sea-clarity", "--no-capillary-filter", "--no-inland-dive"];
+const UNDERWATER_FX_BITS: [u16; 12] = [UW_FX_CAUSTIC_DETILE, UW_FX_SHADE, UW_FX_CLOUD_SHADOW, UW_FX_SILT_PATCHES, UW_FX_MENISCUS, UW_FX_RADIANCE, UW_FX_METER, UW_FX_MOTES, UW_FX_SHAFTS, UW_FX_SEA_CLARITY, UW_FX_CAPILLARY_FILTER, UW_FX_INLAND_DIVE];
 /// The underwater effects that are off unless asked for, and the bit each turns on.
 pub const UNDERWATER_FX_OPT_IN: &[&str] = &["--silt-patches", "--dive-radiance", "--dive-meter", "--dive-motes", "--dive-shafts", "--sea-clarity"];
 const UNDERWATER_FX_OPT_IN_BITS: [u16; 6] = [UW_FX_SILT_PATCHES, UW_FX_RADIANCE, UW_FX_METER, UW_FX_MOTES, UW_FX_SHAFTS, UW_FX_SEA_CLARITY];
@@ -310,9 +315,9 @@ pub fn uw_fx_on(bit: u16) -> bool {
     let mut v = UW_FX.load(Ordering::Relaxed);
     if v & 0x8000 != 0 {
         let args: Vec<String> = std::env::args().collect();
-        v = UNDERWATER_FX_SWITCHES.iter().enumerate()
-            .filter(|(_, s)| !args.iter().any(|a| a == *s))
-            .fold(0, |m, (i, _)| m | (1 << i));
+        v = UNDERWATER_FX_SWITCHES.iter().zip(UNDERWATER_FX_BITS)
+            .filter(|(s, _)| !args.iter().any(|a| a == *s))
+            .fold(0, |m, (_, b)| m | b);
         for (name, b) in UNDERWATER_FX_OPT_IN.iter().zip(UNDERWATER_FX_OPT_IN_BITS) {
             if !args.iter().any(|a| a == name) {
                 v &= !b;

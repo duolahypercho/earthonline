@@ -1231,7 +1231,7 @@ impl Io<'_> {
             if let Some(smoke) = &smoke {
                 let mut enc = self.ctx.device.create_command_encoder(&Default::default());
                 smoke.encode(self.ctx, &mut enc, self.resolve.unwrap_or(self.attach), cam,
-                    &self.renderer.look.frame(), crate::shader_lab::center(), 0., 1.2);
+                    &self.renderer.look.frame(), crate::shader_lab::center(), 0., 1.2, None);
                 self.ctx.queue.submit([enc.finish()]);
             }
             let img = read_color(self.ctx, self.color)?;

@@ -279,7 +279,7 @@ impl App {
         if let (Some(lab), Some(smoke)) = (&self.lab, &g.smoke) {
             if lab.smoke != 0 {
                 smoke.encode(&g.ctx, &mut enc, &view, &self.cam, &g.renderer.look.frame(),
-                    lab.pivot, lab.seconds, [0., 1.2, 3.8][lab.smoke]);
+                    lab.pivot, lab.seconds, [0., 1.2, 3.8][lab.smoke], None);
             }
         }
         g.perf.gpu_ts_resolve(&mut enc, &g.renderer);
