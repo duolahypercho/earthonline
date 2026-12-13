@@ -61,6 +61,7 @@ use crate::data::sha256_hex;
 // the official artwork (FHWA SHS 2024, Caltrans CA codes) and Overpass, verified from outside the repo.
 #[path = "sign_art.rs"]
 pub mod art;
+pub mod rail;
 #[path = "sign_svg.rs"]
 pub mod svg;
 

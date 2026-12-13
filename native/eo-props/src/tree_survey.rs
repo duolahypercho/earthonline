@@ -18,6 +18,9 @@
 //! `young_trees` (`--young-trees`: a placeholder DBH sized from its planting
 //! date, its block or a young prior, eo-data `SizeSource`).
 
+mod photoreal;
+pub use photoreal::survey_rows;
+
 use crate::PropsWorld;
 use eo_data::tree_sizes::{SizeOptions, SizeSource, TreeSizes, hold_form};
 
@@ -34,6 +37,8 @@ pub struct JoinOptions {
 pub const JOIN_M: f64 = 1.0;
 
 pub struct TreeJoin {
+    /// Strict survey matches are built only on demand.
+    photoreal: photoreal::Matches,
     pub table: TreeSizes,
     /// Per list tree: the record joined (index into `table.trees`).
     pub record: Vec<Option<u32>>,
@@ -96,7 +101,7 @@ impl TreeJoin {
             source.push(src);
         }
         drop(sizer);
-        TreeJoin { table, record, size, joined, sized, opts, source, changed }
+        TreeJoin { table, record, size, joined, sized, opts, source, changed, photoreal: photoreal::Matches::new(w) }
     }
 
     /// The full species of list tree `i` ("Ulmus parvifolia :: Chinese Elm"), where joined.

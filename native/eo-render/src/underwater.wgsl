@@ -10,6 +10,7 @@ struct UwView {
     @location(4) to_near: vec3<f32>,
     // (`--dive-motes`) the swell's orbital sway of the water at the eye (m, x and z)
     @location(5) @interpolate(flat) sway: vec2<f32>,
+    @location(6) @interpolate(flat) window_zenith: vec3f,
 };
 
 // Invert the horizontal choppiness for the point whose displaced position
@@ -30,11 +31,14 @@ fn uw_relative_near(ndc: vec2f) -> vec3f {
     return direction / (dot(direction, wu.fwd.xyz) * near_w);
 }
 
-// Water-mass clarity (0 = turbid SF Bay estuary, 1 = open Pacific coastal water):
-// keyed to geography across the Golden Gate (scale-aware via `W_COVE_SCALE`),
-// so Pacific reefs sheltered behind a headland (`wb.kr < 1`) never inherit SF Bay mud.
-fn uw_ocean_clarity(x: f32) -> f32 {
-    return max(wg_ocean(x), wg_smooth(-4950.0 * W_COVE_SCALE, -6200.0 * W_COVE_SCALE, x));
+// In a perspective projection clip w is forward depth. Reconstruct its
+// reciprocal directly. Subtracting two positions kilometres from the origin
+// instead can move a nearby bed by a pixel and corrupt its normal.
+fn uw_forward_depth(ndc: vec2f, pixel: vec2i) -> f32 {
+    let z = textureLoad(w_depth, pixel, 0);
+    if z <= 0.0 { return 1e9; }
+    let inv_w = (wu.inv_view_proj * vec4f(ndc, z, 1.0)).w;
+    return max(1.0 / max(inv_w, 1e-9), 1e-9 / z);
 }
 
 // Lightweight baseline exposure for default `--quality medium` (`!UW_OPTICS`):
@@ -51,6 +55,12 @@ fn uw_baseline_exposure(ocean: f32, depth: f32) -> vec3<f32> {
 
 @vertex
 fn uw_vs(@builtin(vertex_index) vi: u32) -> UwView {
+    if UW_INLAND && wu.inland.y > 0.0 {
+        let clip = vec4f(f32(i32(vi & 1u) * 4 - 1), f32(i32(vi >> 1u) * 4 - 1), 0., 1.);
+        let gain = w_atmo_gain();
+        return UwView(clip, wu.inland.x, vec2f(0.), gain, uw_inland_meter(gain),
+                      uw_relative_near(clip.xy), vec2f(0.), vec3f(0.));
+    }
     let xz = wu.cam.xz;
     let spacing = wg_spacing(0.0, wu.fwd.w);
     w_expo_set(xz); // (iteration 2, exposure) the waves over the eye, as the surface's vertex
@@ -60,7 +70,7 @@ fn uw_vs(@builtin(vertex_index) vi: u32) -> UwView {
     var out: UwView;
     out.clip = vec4<f32>(f32(i32(vi & 1u) * 4 - 1), f32(i32(vi >> 1u) * 4 - 1), 0.0, 1.0);
     out.to_near = vec3f(0.);
-    if UW_DIVE_DETAIL { out.to_near = uw_relative_near(out.clip.xy); }
+    if UW_DIVE_DETAIL || UW_WAVE_OPTICS { out.to_near = uw_relative_near(out.clip.xy); }
     // Across the near plane depth below the tangent wave is affine in screen XY.
     // If all four corners and the eye are well above the meniscus & near-plane seal band, every fragment would discard.
     let wet_margin = select(-0.001, -0.040, UW_MENISCUS);
@@ -72,7 +82,7 @@ fn uw_vs(@builtin(vertex_index) vi: u32) -> UwView {
             let corner = vec2f(f32(k & 1u), f32(k >> 1u)) * 2.0 - 1.0;
             let h = wu.inv_view_proj * vec4f(corner, 1.0, 1.0);
             var delta = h.xyz / h.w - wu.cam.xyz;
-            if UW_DIVE_DETAIL { delta = uw_relative_near(corner); }
+            if UW_DIVE_DETAIL || UW_WAVE_OPTICS { delta = uw_relative_near(corner); }
             wet_corner = wet_corner || d0_vs - delta.y + dot(slope_eff, delta.xz) > wet_margin;
         }
         if (!wet_corner) {out.clip = vec4f(0., 0., 0., 1.);}
@@ -80,7 +90,14 @@ fn uw_vs(@builtin(vertex_index) vi: u32) -> UwView {
     out.level = y;
     out.tilt = slope;
     out.atmo_gain = w_atmo_gain();
-    let ocean = uw_ocean_clarity(xz.x);
+    out.window_zenith = vec3f(0.0);
+    if UW_CLEAR_WATER && W_PROFILES && !UW_RADIANCE {
+        // At normal incidence the zenith is unchanged in direction. Use the
+        // same sky and transmission as the ray through Snell's window.
+        w_atmo_g = out.atmo_gain;
+        out.window_zenith = w_atmo_dome(vec3f(0.0, 1.0, 0.0)) * ((1.0 - WO_F0) * WO_IOR * WO_IOR);
+    }
+    let ocean = wo_ocean_clarity(xz.x);
     out.exposure = select(uw_baseline_exposure(ocean, max(y - wu.cam.y, 0.0)), vec3<f32>(1.0), UW_OPTICS);
     if (UW_DEPTH_EXPOSURE) {
         // Open the camera for the downwelling light lost between the surface and eye.
@@ -100,6 +117,7 @@ fn uw_vs(@builtin(vertex_index) vi: u32) -> UwView {
         if look.cove.z > 0.5 {
             light = exp(-wo_marine_kd(ocean,cove)*depth);
         }
+        if W_PROFILES { light = exp(-uw_water(ocean).kd * depth); }
         let meter = max(lk_luma(light), mix(1.0 / 16.0, 1.0 / 5.0, cove));
         // Partial chromatic adaptation to the local illuminant. The view path
         // still carries its full spectral extinction and distance-dependent cast.
@@ -112,7 +130,7 @@ fn uw_vs(@builtin(vertex_index) vi: u32) -> UwView {
         }
         if UW_METER {
             // (the depth a passing crest does not move, as the daylight's above)
-            out.exposure = uw_meter(ocean, mix(depth, max(wu.grid.z - wu.cam.y, 0.0), smoothstep(0.08, 1.5, depth)), wu.fwd.y);
+            out.exposure = uw_meter(ocean, mix(depth, max(wu.grid.z - wu.cam.y, 0.0), smoothstep(0.08, 1.5, depth)), wu.fwd.y, out.window_zenith);
         }
     }
     out.sway = vec2f(0.);
@@ -132,6 +150,7 @@ fn uw_vs(@builtin(vertex_index) vi: u32) -> UwView {
 // coastal water) across the Gate. The radiance nodes blend geometrically.
 struct UwWater {
     c: vec3<f32>,
+    bb: vec3f,
     b: vec3<f32>,
     kd: vec3<f32>,
     nadir: vec3<f32>,
@@ -148,6 +167,19 @@ fn uw_water(ocean: f32) -> UwWater {
     w.nadir = exp(mix(log(UW_BAY_LN), log(max(wu.dive[3].xyz, lo)), ocean));
     w.horizon = exp(mix(log(UW_BAY_LH), log(max(wu.dive[4].xyz, lo)), ocean));
     w.zenith = exp(mix(log(UW_BAY_LZ), log(max(wu.dive[5].xyz, lo)), ocean));
+    if W_PROFILES {
+        let mass = wo_profile(ocean, w_field_at(wu.cam.xz), wo_cove(wu.cam.xz));
+        w.c = mass.a + mass.b;
+        w.b = mass.b;
+        w.bb = mass.bb;
+        w.kd = mass.kd;
+        if UW_WAVE_OPTICS {
+            // Invert the air-interface conversion in wp_resolve. A downward
+            // ray sees the local mixture's sub-surface reflectance, including
+            // clear shelf water and resuspended sediment.
+            w.nadir = max(mass.rrs / (0.52 + 1.7 * mass.rrs), lo);
+        }
+    }
     return w;
 }
 
@@ -168,6 +200,23 @@ fn uw_field(w: UwWater, mu: f32) -> vec3<f32> {
     return w.horizon * pow(w.nadir / w.horizon, vec3f(-mu));
 }
 
+fn uw_ambient_open() -> vec3f {
+    return w_sh(vec3f(0.0, 1.0, 0.0)) * look.ambient.w * look.env_class.w + look.hemi_sky.xyz + look.ambient.xyz;
+}
+
+fn uw_open_sun(sun: vec3f) -> vec3f {
+    return look.key.xyz * (1.0 - wo_fresnel(sun.y, WO_IOR)) * smoothstep(0.0, 0.08, sun.y);
+}
+
+// Meter the same mixture of reflected water and transmitted sky as the
+// interface. Integrate over each band's half-width to avoid a step in the
+// whole frame's exposure as the band crosses the critical angle.
+fn uw_meter_sample(w: UwWater, mu: f32, light: vec3f, share: vec3f, sky: vec3f) -> f32 {
+    let ray = vec3f(sqrt(max(0.0, 1.0 - mu * mu)), mu, 0.0);
+    let reflection = uw_window(ray, vec3f(0.0, 1.0, 0.0), 0.175, 0.0).w;
+    return lk_luma(mix(sky, uw_field(w, mu) * share, reflection) * light);
+}
+
 // (`--dive-meter`) The dive's exposure: what a camera's averaging meter reads
 // of the modelled water at the eye's depth, against the card the in-air
 // exposure is set for (0.18 / pi of the downwelling irradiance in the air, an
@@ -184,9 +233,23 @@ fn uw_field(w: UwWater, mu: f32) -> vec3<f32> {
 // channel at most 2x up, 0.6x down. The global
 // exposure is held at the in-air card's while the eye is under water (sky.rs
 // `set_dive`), so this is the whole meter.
-fn uw_meter(ocean: f32, depth: f32, fwd_y: f32) -> vec3<f32> {
+fn uw_meter(ocean: f32, depth: f32, fwd_y: f32, window_zenith: vec3f) -> vec3<f32> {
     let w = uw_water(ocean);
     let light = exp(-w.kd * depth);
+    if UW_WAVE_OPTICS && UW_CLEAR_WATER && W_PROFILES && !UW_RADIANCE {
+        // The directional sun has not yet scattered into the whole field.
+        // Meter its local diffuse share, as in the fragment pass below.
+        let sun = normalize(look.key_dir.xyz);
+        let open_ed = uw_ambient_open() + uw_open_sun(sun) * max(sun.y, 0.0);
+        let surface = uw_surface_fraction(window_zenith, open_ed, w.zenith);
+        let share = uw_diffuse_fraction(surface, w.b * (1.0 - WO_PHASE_G), depth);
+        let sky = window_zenith / max((1.0 - WO_F0) * open_ed, vec3f(1e-6));
+        let readings = vec3f(
+            uw_meter_sample(w, min(fwd_y + 0.35, 1.0), light, share, sky),
+            uw_meter_sample(w, fwd_y, light, share, sky),
+            uw_meter_sample(w, max(fwd_y - 0.35, -1.0), light, share, sky));
+        return uw_irradiance_meter(readings, light);
+    }
     // Track pitch slightly more closely and average in log-luminance (geometric mean)
     // so the steep zenith lobe in clear Pacific water does not stop down level/downward dives.
     let at = mix(0.5, 0.65, ocean) * fwd_y;
@@ -229,6 +292,24 @@ fn uw_integral(ext: vec3<f32>, path: f32, d0: f32, d1: f32, mu: f32) -> vec3<f32
     return (a - b) / (ext * k);
 }
 
+// Reuse the dive radiance model for short sightlines. Forward scattering
+// retains more image contrast nearby. At range the beam loses that light.
+// The volume and the boundary must use the same effective extinction.
+fn uw_directional_extinction(kd: vec3f, ext: vec3f, ocean: f32, path: f32, mu: f32) -> vec3f {
+    let near_m = mix(0.10, 0.07, ocean);
+    let far_m = mix(0.42, 0.21, ocean);
+    let base_mix = mix(near_m, far_m, smoothstep(0.6, mix(5.5, 14.0, ocean), path));
+    let up_clear = mix(base_mix, min(base_mix, mix(0.08, 0.06, ocean)), 0.78 * smoothstep(0.08, 0.60, mu));
+    return mix(kd, ext, up_clear);
+}
+
+fn uw_profile_extinction(kd: vec3f, ext: vec3f, ocean: f32, path: f32, mu: f32) -> vec3f {
+    if UW_CLEAR_WATER && W_PROFILES {
+        return uw_directional_extinction(kd, ext, ocean, path, mu);
+    }
+    return mix(kd, ext, mix(0.28, 0.16, ocean));
+}
+
 // Integral of exp(-extinction * distance - Kd * depth) between the two
 // endpoints. Use the midpoint limit per wavelength when optical depths meet.
 fn uw_skylight_path(ext: vec3f, kd: vec3f, path: f32, d0: f32, d1: f32) -> vec3f {
@@ -240,31 +321,83 @@ fn uw_skylight_path(ext: vec3f, kd: vec3f, path: f32, d0: f32, d1: f32) -> vec3f
     return path * select(integral, exp(-0.5*(start + finish)), close);
 }
 
+// A broad sky loses light with Kd. Detail against it (a pier or tree)
+// loses contrast with the directional extinction along the view ray.
+struct UwAirLight {
+    scene: vec3f,
+    sky: vec3f,
+};
+
+// A footprint at Snell's rim can straddle the critical angle. Integrate
+// Fresnel transmission only over the portion facing air. A box with the
+// same variance as the pixel cone plus unresolved slopes has half-width
+// sqrt(3 * variance). Half the total slope power lies in the view plane.
+// xyz is the normal of the transmitted ray's centroid, w is reflectance.
+fn uw_window(ray: vec3f, n: vec3f, pixel_cone: f32, slope_power: f32) -> vec4f {
+    let eta = 1.0 / WO_IOR;
+    let c = clamp(dot(ray, n), 0.0, 1.0);
+    let point = vec4f(n, wo_fresnel(c, eta));
+    if !UW_WAVE_OPTICS { return point; }
+    let width = sqrt(max(0.0, (1.0 - c*c) * (pixel_cone*pixel_cone + 1.5 * slope_power)));
+    let critical = sqrt(1.0 - eta*eta);
+    if width < 1e-6 || c + width <= critical || c >= critical + 2.0*width || c > 0.99999 {
+        return point;
+    }
+    let lo = max(critical, c - width);
+    let hi = min(1.0, c + width);
+    // Two-point Gauss quadrature avoids a discontinuous sky sample as a
+    // wave normal crosses the critical angle. Only one sky lookup follows.
+    let taps = mix(vec2f(lo), vec2f(hi), vec2f(0.21132487, 0.78867513));
+    let weights = vec2f(1.0) - vec2f(wo_fresnel(taps.x, eta), wo_fresnel(taps.y, eta));
+    let sum = weights.x + weights.y;
+    if sum <= 1e-6 { return point; }
+    let keep = 1.0 - smoothstep(width, 2.0*width, c - critical);
+    let t = mix(c, clamp(dot(taps, weights) / sum, critical, 1.0), keep);
+    let normal = ray*t + normalize(n - c*ray) * sqrt(max(0.0, 1.0 - t*t));
+    let through = clamp((hi - lo) * sum / (4.0 * width), 0.0, 1.0);
+    return vec4f(normal, mix(point.w, 1.0 - through, keep));
+}
+
 // Use the actual frame along the bent ray where it projects on screen.
 // Off screen the atmosphere supplies the sky and the scene probe the skyline.
-fn uw_air_light(p: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
+fn uw_air_light(p: vec3<f32>, dir: vec3<f32>) -> UwAirLight {
     var radiance = w_drawn_sky(dir, w_atmo_dome(dir));
-    if (wu.flags.y > 0.5 && dir.y < 0.25) {
+    let sky = max(uw_finite3(radiance, vec3f(0.0)), vec3f(0.0));
+    let inland = UW_INLAND && wu.inland.y > 0.0;
+    if (wu.flags.y > 0.5 && dir.y < 0.25 && !inland) {
         radiance = mix(w_probe_sample(dir, 0.0), radiance, smoothstep(0.0, 0.25, dir.y));
     }
     let s = w_to_screen(p + dir * 1000.0);
     if (s.z > 0.0 && all(s.xy > vec2<f32>(0.0)) && all(s.xy < vec2<f32>(1.0))) {
         let view_depth = w_scene_depth(s.xy);
         var behind_surface = view_depth < 1e8 && view_depth > w_view_depth(p);
-        if ((UW_RADIANCE || UW_KELP_FOREST) && behind_surface) {
+        if ((UW_RADIANCE || UW_KELP_FOREST || UW_WAVE_OPTICS) && behind_surface) {
             // Only refract genuine above-water geometry (piers, bridges, skyline):
             // never refract submerged distant kelp canopy blades through Snell's window.
             let s_ndc = vec2<f32>(s.x * 2.0 - 1.0, 1.0 - s.y * 2.0);
             let s_ray = normalize(uw_relative_near(s_ndc));
             let s_dist = view_depth / max(dot(s_ray, wu.fwd.xyz), 1e-4);
-            behind_surface = (wu.cam.y + s_ray.y * s_dist) > wu.grid.z + 0.05;
+            behind_surface = (wu.cam.y + s_ray.y * s_dist) > select(wu.grid.z, wu.inland.x, inland) + 0.05;
         }
         if (behind_surface) {
             let scene_air = max(uw_finite3(textureSampleLevel(w_scene, w_clamp, s.xy, 0.0).rgb, radiance), vec3<f32>(0.0));
             radiance = mix(radiance, scene_air, w_edge(s.xy));
         }
     }
-    return max(uw_finite3(radiance, vec3<f32>(0.0)), vec3<f32>(0.0));
+    return UwAirLight(max(uw_finite3(radiance, vec3<f32>(0.0)), vec3<f32>(0.0)), sky);
+}
+
+// For a flat interface and a uniform sky, integrating (c - Kd * mu)
+// returns exp(-Kd * depth) - exp(-c * path). Adding the transmitted beam
+// then recovers exactly the measured diffuse loss. The reflected part of
+// the cone and all rays beyond the critical angle retain the in-water field.
+fn uw_profile_source(water: UwWater, ed0: vec3f, path_ext: vec3f, mu: f32, sky: vec3f, transmission: f32) -> vec3f {
+    let rate = max(path_ext - water.kd * mu, vec3f(0.0));
+    let source = ed0 * (uw_field(water, mu) * rate);
+    if UW_CLEAR_WATER && W_PROFILES {
+        return mix(source, sky * (WO_IOR * WO_IOR) * rate, transmission);
+    }
+    return source;
 }
 
 // Suspended grains advect with the water. Traverse only the nearby cells
@@ -525,7 +658,12 @@ fn uw_beam_light(origin: vec3<f32>, ray: vec3<f32>, path: f32, d0: f32, ext: f32
         let light = uw_entry_light(p, depth, sun_up, cam, cover);
         sun += w * light.x;
         weight += w;
-        if reads {
+        if reads && UW_WAVE_OPTICS {
+            // The same wave curvature and gaps between fronds modulate
+            // shafts and bed illumination. A flat surface has unit focus.
+            let focus = uw_shaft_focus(p, depth, sun_up, ext, swell_curv);
+            shaft += w * light.x * mix(1.0, focus, wu.flags.w) * reef_transmission(p, sun_up).x;
+        } else if reads {
             // Every point along one refracted sun ray shares `entry_xz`, projecting wave-focused
             // surface convergence bands into coherent diagonal shafts of sunlight.
             let entry_xz = p.xz + sun_up.xz * (depth / mu);
@@ -614,7 +752,7 @@ fn uw_fs(i: UwView) -> @location(0) vec4<f32> {
     let ndc = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
     let near_h = wu.inv_view_proj * vec4<f32>(ndc, 1.0, 1.0);
     var to_near = near_h.xyz / near_h.w - wu.cam.xyz;
-    if UW_DIVE_DETAIL { to_near = i.to_near; }
+    if UW_DIVE_DETAIL || UW_WAVE_OPTICS { to_near = i.to_near; }
     let ray = normalize(to_near);
     let pixel_cone = 0.5 * max(length(dpdx(ray)), length(dpdy(ray)));
     let d0 = i.level - wu.cam.y;
@@ -625,10 +763,15 @@ fn uw_fs(i: UwView) -> @location(0) vec4<f32> {
     let tilt_eff = i.tilt * mix(0.25, 1.0, smoothstep(-0.06, 0.03, d0));
     let rise = ray.y - dot(tilt_eff, ray.xz);
     let near_seal = 0.028 * smoothstep(-0.005, -0.055, ray.y) * smoothstep(0.02, -0.002, d0) * (1.0 - smoothstep(0.04, 0.10, -d0));
-    let d_near = d0 - rise * length(to_near) + near_seal;
+    let inland = UW_INLAND && wu.inland.y > 0.0;
+    // Downward rays need the clipped lake continued to the near plane.
+    // On upward rays that have already exited by that plane the actual
+    // sky and bank are visible. Wet those pixels as the lens front dips.
+    let lake_delta = min(to_near.y, to_near.y * wu.inland_bed.w);
+    let d_near = select(d0 - rise * length(to_near) + near_seal, d0 - lake_delta, inland);
     // Rasterization clips the sea inside the near plane. Continue the
     // wave across that plane so a crossing can show both media in a frame.
-    let dry = d0 <= 0.0 && d_near <= 0.0;
+    let dry = (d0 <= 0.0 || (inland && !UW_MENISCUS)) && d_near <= 0.0;
     // (`--no-waterline-meniscus`: a hard edge) Where the surface crosses the
     // lens, water clings to it: a film thinning above the line and a meniscus
     // whose curved face bends the light away (a dark band) and, at its foot,
@@ -656,7 +799,13 @@ fn uw_fs(i: UwView) -> @location(0) vec4<f32> {
     if !UW_DIVE_DAYLIGHT && dry && !film_pixel { discard; }
     let start = select(0.0, max(d0 / min(rise, -1e-5), 0.0), d0 < 0.0);
     let origin = wu.cam.xyz + ray * start;
-    let raw_hit = w_scene_depth(uv) / max(dot(ray, wu.fwd.xyz), 1e-4);
+    var view_depth = 0.0;
+    if UW_WAVE_OPTICS {
+        view_depth = uw_forward_depth(ndc, vec2i(i.clip.xy));
+    } else {
+        view_depth = w_scene_depth(uv);
+    }
+    let raw_hit = view_depth / max(dot(ray, wu.fwd.xyz), 1e-4);
     let hit = select(1e9, clamp(raw_hit, 0.0, 1e9), raw_hit >= 0.0 && raw_hit <= 1e12);
     var receiver_normal = vec3f(0., 1., 0.);
     if UW_DIVE_DAYLIGHT {
@@ -667,8 +816,22 @@ fn uw_fs(i: UwView) -> @location(0) vec4<f32> {
         receiver_normal = uw_finite3(oriented * inverseSqrt(max(dot(face,face), 1e-18)), vec3f(0., 1., 0.));
         if dry && !film_pixel { discard; }
     }
+    if inland {
+        if film_pixel { return vec4f(0., 0., 0., film); }
+        let shown = uw_inland_light(i, ray, pixel_cone, hit, start, film, foot, dims);
+        if UW_MENISCUS {
+            // Where the underside survives clipping it is opaque. Do not
+            // expose that reverse face through the dry part of the port.
+            let opaque = d0 > 0. && d0 >= to_near.y;
+            let edge = select(smoothstep(0., 0.85, uw_mx), 1., opaque);
+            let lens_m = dot(to_near, wu.fwd.xyz) * wu.inland_bed.w;
+            let coverage = uw_port_coverage(d0, lens_m, edge);
+            return vec4f(shown.rgb * coverage, mix(film, 1., coverage));
+        }
+        return shown;
+    }
     w_expo_set(origin.xz); // (iteration 2, exposure) the place's swell share and waves, as the surface's
-    let ocean = uw_ocean_clarity(origin.x);
+    let ocean = wo_ocean_clarity(origin.x);
     let cove = wo_cove(origin.xz);
     var scatter = mix(mix(WO_BAY_S, WO_COAST_S, ocean), WO_COVE_S, cove);
     var ext = mix(mix(WO_BAY_A, WO_COAST_A, ocean), WO_COVE_A, cove) + scatter;
@@ -677,7 +840,7 @@ fn uw_fs(i: UwView) -> @location(0) vec4<f32> {
     // (`--dive-radiance` and baseline `!UW_OPTICS`) the water the eye is in (eo-water `dive`)
     var water: UwWater;
     let grain_scatter = scatter; // (the grains' as before)
-    if UW_RADIANCE || !UW_OPTICS {
+    if UW_RADIANCE || !UW_OPTICS || W_PROFILES {
         water = uw_water(ocean);
         ext = water.c;
         scatter = water.b;
@@ -689,9 +852,9 @@ fn uw_fs(i: UwView) -> @location(0) vec4<f32> {
     if (daylight > 0.0) {
         diffuse_depth = mix(diffuse_depth, 0.75 * wo_daylight_ratio(ext, look.cove.y), daylight);
     }
-    if look.cove.z > 0.5 { diffuse_depth=0.75*lk_luma(kd)/max(lk_luma(ext),0.001); }
+    if look.cove.z > 0.5 || W_PROFILES { diffuse_depth=0.75*lk_luma(kd)/max(lk_luma(ext),0.001); }
     var limit = 10.0 / min(ext.r, min(ext.g, ext.b));
-    if UW_RADIANCE || !UW_OPTICS {
+    if UW_RADIANCE || !UW_OPTICS || W_PROFILES {
         // Keep the full Snell's window and overhead wave interface unclipped even in turbid bay water.
         limit = 10.0 / min(kd.r, min(kd.g, kd.b));
     }
@@ -740,7 +903,7 @@ fn uw_fs(i: UwView) -> @location(0) vec4<f32> {
     let sun = normalize(look.key_dir.xyz);
     let sun_up = wo_refracted_sun_up(sun);
     let entry = origin + sun_up * (down0 / max(sun_up.y, 0.1));
-    let open_sun = look.key.xyz * (1.0 - wo_fresnel(sun.y, WO_IOR)) * smoothstep(0.0, 0.08, sun.y);
+    let open_sun = uw_open_sun(sun);
     // the cloud decks' and the sun shadow's transmission at the eye's entry
     let cam_light = vec2<f32>(sky_cloud_transmittance(entry), w_shadow(entry, vec3<f32>(0.0, 1.0, 0.0)));
     var direct = open_sun * cam_light.x * cam_light.y;
@@ -751,7 +914,10 @@ fn uw_fs(i: UwView) -> @location(0) vec4<f32> {
     var direct_shaft = direct;
     if UW_SHADE || UW_CLOUD_SHADOW || UW_SHAFTS {
         // Each lit point's own entry: the volume's along the sightline, the bed's and the surface's below.
-        let jitter = fract(52.9829189 * fract(dot(i.clip.xy, vec2<f32>(0.06711056, 0.00583715))));
+        // The submerged pass finishes after temporal reconstruction. A
+        // screen-space hash here stays visible as stationary grain. Use
+        // midpoint quadrature of the same world-space light distribution.
+        let jitter = select(fract(52.9829189 * fract(dot(i.clip.xy, vec2<f32>(0.06711056, 0.00583715)))), 0.5, UW_WAVE_OPTICS);
         let shaft_sun_ext = select(lk_luma(ext), lk_luma(mix(kd, ext, 0.22)), UW_RADIANCE);
         let beam_raw = uw_beam_light(origin, ray, path, down0, lk_luma(ext), shaft_sun_ext, sun_up, jitter, cam_light);
         let beam = clamp(uw_finite3(beam_raw, vec3<f32>(cam_light.x * cam_light.y, 1.0, cam_light.x * cam_light.y)), vec3<f32>(0.0), vec3<f32>(8.0));
@@ -762,16 +928,28 @@ fn uw_fs(i: UwView) -> @location(0) vec4<f32> {
     }
     // The entry hemisphere illuminates the suspended volume even in
     // bridge shadow. The diffuse irradiance includes sky and ambient fill.
-    let ambient_open = w_sh(vec3<f32>(0.0, 1.0, 0.0)) * look.ambient.w * look.env_class.w + look.hemi_sky.xyz + look.ambient.xyz;
+    let ambient_open = uw_ambient_open();
     let ambient = ambient_open * beam_sky;
+    var surface_share = vec3f(1.0);
+    var volume_share = vec3f(1.0);
+    if UW_CLEAR_WATER && W_PROFILES && !UW_RADIANCE {
+        // The asymptotic field redistributes the whole incident beam. Right
+        // at the surface the sun is still directional. Normalize the diffuse
+        // field's zenith to the transmitted sky, preserving the local shadow
+        // and canopy weights. The volume approaches the mixed field over a
+        // transport mean free path, 1 / (b * (1 - g)), at the midpoint depth.
+        let open_ed = ambient_open + open_sun * max(sun.y, 0.0);
+        surface_share = uw_surface_fraction(i.window_zenith, open_ed, water.zenith);
+        volume_share = uw_diffuse_fraction(surface_share, water.b * (1.0 - WO_PHASE_G), 0.5 * (down0 + down1));
+    }
     // Lightweight baseline underwater medium (`!UW_OPTICS`, default `--quality medium`):
     // Beer-Lambert water volume absorption, rippling underside surface refraction + Snell's window
     // sky cone, and smooth waterline meniscus — skipping heavy grains/caustics/SSR loops.
     if !UW_OPTICS {
         let ed0 = ambient + direct * max(sun.y, 0.0);
-        let path_ext = mix(kd, ext, mix(0.28, 0.16, ocean));
-        let source = uw_field(water, ray.y) * max(path_ext - kd * ray.y, vec3<f32>(0.0));
-        let vol_b = ed0 * source * uw_skylight_path(path_ext, kd, path, down0, down1);
+        let path_ext = uw_profile_extinction(kd, ext, ocean, path, ray.y);
+        var sky = vec3f(0.0);
+        var transmitted = 0.0;
         var bnd = vec3<f32>(0.0);
         var bnd_ext = path_ext;
         if (surface) {
@@ -784,27 +962,35 @@ fn uw_fs(i: UwView) -> @location(0) vec4<f32> {
             let n = normalize(vec3<f32>(-sl.x, 1.0, -sl.y));
             let cos_s = max(dot(ray, n), 0.0);
             let cos_c = sqrt(1.0 - 1.0 / (WO_IOR * WO_IOR));
-            let f = wo_fresnel(cos_s, 1.0 / WO_IOR);
+            let window = uw_window(ray, n, pixel_cone, 0.0);
+            let f = window.w;
             let mirror = reflect(ray, n);
             let rim_glow = smoothstep(cos_c - 0.28, cos_c, cos_s);
             let tir_dir = mix(mirror.y, max(mirror.y, 0.25), rim_glow * 0.65);
-            bnd = ed0 * uw_field(water, tir_dir);
-            let win = smoothstep(cos_c - 0.05, cos_c + 0.16, cos_s);
-            bnd_ext = mix(path_ext, kd * mix(0.60, 0.68, ocean), max(win, smoothstep(0.08, 0.55, ray.y) * 0.72));
-            if (f < 0.999 && cos_s > cos_c + 1e-4) {
+            bnd = ed0 * surface_share * uw_field(water, tir_dir);
+            if !UW_CLEAR_WATER || !W_PROFILES {
+                let win = smoothstep(cos_c - 0.05, cos_c + 0.16, cos_s);
+                bnd_ext = mix(path_ext, kd * mix(0.60, 0.68, ocean), max(win, smoothstep(0.08, 0.55, ray.y) * 0.72));
+            }
+            if (f < 0.999 && (UW_WAVE_OPTICS || cos_s > cos_c + 1e-4)) {
                 w_atmo_g = i.atmo_gain;
-                let air = refract(ray, -n, WO_IOR);
+                let air = refract(ray, -window.xyz, WO_IOR);
                 if (dot(air, air) > 1e-4) {
                     let air_dir = normalize(vec3<f32>(air.x, max(air.y, 0.002), air.z));
-                    let f_soft = max(f, 1.0 - smoothstep(cos_c, cos_c + mix(0.08, 0.03, ocean), cos_s));
-                    let air_rad = uw_finite3(uw_air_light(end, air_dir) * (WO_IOR * WO_IOR), bnd);
+                    let f_soft = select(max(f, 1.0 - smoothstep(cos_c, cos_c + mix(0.08, 0.03, ocean), cos_s)), f, UW_WAVE_OPTICS);
+                    let light = uw_air_light(end, air_dir);
+                    let air_rad = uw_finite3(light.scene * (WO_IOR * WO_IOR), bnd);
                     bnd = mix(air_rad, bnd, f_soft);
+                    sky = light.sky;
+                    transmitted = 1.0 - f_soft;
                 }
             }
         } else if (hit - start < limit) {
             let scene_b = max(uw_finite3(textureLoad(w_scene, vec2<i32>(i.clip.xy), 0).rgb, vec3<f32>(0.0)), vec3<f32>(0.0));
             bnd = scene_b * exp(-kd * down1);
         }
+        let source = uw_profile_source(water, ed0 * volume_share, path_ext, ray.y, sky, transmitted);
+        let vol_b = source * uw_skylight_path(path_ext, kd, path, down0, down1);
         let vol_b_fb = max(ed0 * uw_field(water, clamp(ray.y, -1.0, 1.0)) * exp(-kd * down0), vec3<f32>(1e-4));
         let vol_b_safe = max(uw_finite3(vol_b, vol_b_fb), vec3<f32>(0.0));
         let bnd_safe = max(uw_finite3(bnd, vec3<f32>(0.0)), vec3<f32>(0.0));
@@ -831,7 +1017,7 @@ fn uw_fs(i: UwView) -> @location(0) vec4<f32> {
         }
         return disp_b;
     }
-    let back = scatter * mix(mix(WO_BAY_BB, WO_COAST_BB, ocean), 0.045, cove);
+    let back = select(scatter * mix(mix(WO_BAY_BB, WO_COAST_BB, ocean), 0.045, cove), water.bb, W_PROFILES);
     let multiple = 1.32 * back / (ext - scatter + back);
     // The same converging beam crosses the suspended material before it
     // lights the bed. Sample it within one optical mean free path of the eye.
@@ -879,12 +1065,17 @@ fn uw_fs(i: UwView) -> @location(0) vec4<f32> {
     // never jumps on the boolean `surface`, eliminating any horizon/circle seam; Snell's
     // window air-sky transmission blends cleanly across the Fresnel factor `f` below.
     var path_ext = ext;
+    var window_sky = vec3f(0.0);
+    var window_transmission = 0.0;
+    // A particle-rich profile has much higher beam extinction than diffuse
+    // attenuation. The sky fills a hemisphere, so most forward-scattered
+    // light still reaches the eye. Use the same directional transport as
+    // the lightweight dive. Leave the optional shaft treatment independent.
+    if W_PROFILES && !UW_RADIANCE {
+        path_ext = uw_profile_extinction(kd, ext, ocean, path, ray.y);
+    }
     if UW_RADIANCE {
-        let near_m = mix(0.10, 0.07, ocean);
-        let far_m = mix(0.42, 0.21, ocean);
-        let base_mix = mix(near_m, far_m, smoothstep(0.6, mix(5.5, 14.0, ocean), path));
-        let up_clear = mix(base_mix, min(base_mix, mix(0.08, 0.06, ocean)), 0.78 * smoothstep(0.08, 0.60, ray.y));
-        path_ext = mix(kd, ext, up_clear);
+        path_ext = uw_directional_extinction(kd, ext, ocean, path, ray.y);
         let canopy_sky = mix(0.36, 0.82, volume_light.y);
         let ed0 = ambient * canopy_sky + direct * max(sun.y, 0.0) * mix(volume_light.y, volume_light.x, 0.48);
         let source = uw_field(water, ray.y) * max(path_ext - kd * ray.y, vec3<f32>(0.0));
@@ -917,13 +1108,26 @@ fn uw_fs(i: UwView) -> @location(0) vec4<f32> {
         var foam = 0.0;
         var fine = 0.0;
         var first_band = 1u;
-        if UW_DIVE_DAYLIGHT { slope = vec2f(0.); first_band = 0u; }
+        if UW_DIVE_DAYLIGHT || UW_WAVE_OPTICS { slope = vec2f(0.); first_band = 0u; }
+        var slope_power = 0.0;
+        var resolution = vec4f(1.0);
+        var gain = vec4f(1.0);
+        let footprint = 2.0 * pixel_cone * path / max(ray.y, 0.06);
+        if UW_DIVE_DAYLIGHT || UW_WAVE_OPTICS {
+            let shore = w_field_at(end.xz);
+            gain = vec4f(w_wave_ramp(shore));
+            // Sheltered water can carry short wind waves under a pier even
+            // when the long swell is absent. Match w_displacement's gains.
+            if UW_WAVE_OPTICS && wv_feat(2048u) { gain = w_cascade_ramp(shore); }
+            gain *= wu.flags.w;
+            resolution = wg_band(footprint);
+        }
         for (var c = first_band; c < 4u; c++) {
             let d = textureSampleLevel(w_deriv, w_repeat, w_casc_uv(end.xz, c), c, 0.0);
-            var resolved = 1.;
-            if UW_DIVE_DAYLIGHT {
-                let footprint = 2.*pixel_cone*path/max(ray.y,0.06);
-                resolved = wg_band(footprint)[c] * w_wave_ramp(w_field_at(end.xz)) * wu.flags.w;
+            let resolved = resolution[c] * gain[c];
+            if UW_WAVE_OPTICS {
+                let scale = amp[c] * gain[c];
+                slope_power += wu.wv_mss[c] * scale * scale * (1.0 - resolution[c]*resolution[c]);
             }
             slope += d.xy * amp[c] * resolved;
             foam = max(foam, mix(d.w, d.z, ocean));
@@ -933,20 +1137,35 @@ fn uw_fs(i: UwView) -> @location(0) vec4<f32> {
         let rough = wv_ripple(end.x);
         var chop_footprint = path / dims.y;
         var capillary_share = 1.;
-        if UW_DIVE_DAYLIGHT {
-            chop_footprint = 2.*pixel_cone*path/max(ray.y,0.06);
+        if UW_DIVE_DAYLIGHT || UW_WAVE_OPTICS {
+            chop_footprint = footprint;
             capillary_share = 1. - smoothstep(0.012,0.045,chop_footprint);
         }
-        slope += w_chop(end.xz, wu.cam.w, chop_footprint, 1.0, rough) + w_capillary(end.xz) * (rough*capillary_share);
+        var cap_bands = vec2f(1.0);
+        if UW_WAVE_OPTICS {
+            var omitted = dot(WC_GAIN, WC_GAIN) * (1.0 - capillary_share*capillary_share);
+            if WC_FILTER {
+                let bands = wc_bands(footprint, WC_SHORTEST_M);
+                cap_bands = bands.xy;
+                // Transfer only the power lost from the still-visible share.
+                omitted += bands.z * capillary_share*capillary_share;
+            }
+            slope_power += omitted * wu.wv_mss.w * rough*rough;
+        }
+        slope += w_chop(end.xz, wu.cam.w, chop_footprint, 1.0, rough) + w_capillary(end.xz, cap_bands) * (rough*capillary_share);
         let n = normalize(vec3<f32>(-slope.x, 1.0, -slope.y));
         // Above the critical angle the underside reflects only the water.
-        let f = wo_fresnel(max(dot(ray, n), 0.0), 1.0 / WO_IOR);
+        let window = uw_window(ray, n, pixel_cone, slope_power);
+        let f = window.w;
         let mirror = reflect(ray, n);
         boundary = ambient * (0.25 * scatter / ext + multiple)
             + direct * (scatter / ext * wo_phase(dot(mirror, sun_up)) + multiple / WG_PI);
         if UW_DIVE_DAYLIGHT {
             // The water mirrored by a grazing facet sees the same diffuse sky as the dive.
             boundary = scatter / ext * ((ambient + direct * multiple) / WG_PI + direct * wo_phase(dot(mirror,sun_up)));
+        }
+        if W_PROFILES && !UW_RADIANCE {
+            boundary = (ambient + direct * max(sun.y, 0.0)) * surface_share * uw_field(water, mirror.y);
         }
         let cos_s = max(dot(ray, n), 0.0);
         let cos_c = sqrt(1.0 - 1.0 / (WO_IOR * WO_IOR));
@@ -971,7 +1190,15 @@ fn uw_fs(i: UwView) -> @location(0) vec4<f32> {
                 if (error >= 0.0 && error < distance * 0.45 && scene_z > w_view_depth(end)) {
                     var seen = max(uw_finite3(textureSampleLevel(w_scene, w_clamp, projected.xy, 0.0).rgb, boundary), vec3<f32>(0.0));
                     var refl_w = exp(-ext * distance) * w_edge(projected.xy);
-                    if (UW_RADIANCE || UW_KELP_FOREST) {
+                    if UW_WAVE_OPTICS {
+                        // The depth belongs to the opaque scene, not the
+                        // march point. Reject geometry above the interface
+                        // and fade uncertain hits at the end of each step.
+                        let seen_y = wu.cam.y + (q.y - wu.cam.y) * (scene_z / projected.z);
+                        if seen_y >= end.y { continue; }
+                        seen *= exp(-kd * max(wu.grid.z - seen_y, 0.0));
+                        refl_w *= 1.0 - smoothstep(0.0, 0.45, error / distance);
+                    } else if (UW_RADIANCE || UW_KELP_FOREST) {
                         // Attenuate reflected submerged geometry by its downwelling water depth
                         // so choppy Pacific underside waves never splatter bright unattenuated kelp confetti.
                         seen *= exp(-kd * max(wu.grid.z - q.y, 0.0));
@@ -982,6 +1209,10 @@ fn uw_fs(i: UwView) -> @location(0) vec4<f32> {
                 }
             }
         }
+        if W_PROFILES && !UW_RADIANCE && !UW_CLEAR_WATER {
+            let win = smoothstep(cos_c - 0.05, cos_c + 0.16, cos_s);
+            boundary_ext = mix(path_ext, kd, max(win, smoothstep(0.08, 0.55, ray.y) * 0.72));
+        }
         if UW_RADIANCE {
             // Overhead wave underside & Snell's window carry diffuse downwelling light (`kd`),
             // keeping both Pacific Snell's cone and SF Bay overhead surface light clearly legible.
@@ -989,17 +1220,20 @@ fn uw_fs(i: UwView) -> @location(0) vec4<f32> {
             let up_glow = smoothstep(0.05, 0.50, ray.y);
             boundary_ext = mix(path_ext, kd * mix(0.42, 0.60, ocean), max(win, up_glow * 0.85));
         }
-        if (f < 0.999 && cos_s > cos_c + 1e-4) {
+        if (f < 0.999 && (UW_WAVE_OPTICS || cos_s > cos_c + 1e-4)) {
             w_atmo_g = i.atmo_gain;
-            let air = refract(ray, -n, WO_IOR);
+            let air = refract(ray, -window.xyz, WO_IOR);
             if (dot(air, air) > 1e-4) {
                 let air_dir = normalize(vec3<f32>(air.x, max(air.y, 0.002), air.z));
                 // Radiance / n² is invariant across a lossless interface; keep Snell's window crisp
                 // across wave-tilted crests while feathering the critical-angle rim smoothly.
                 let f_soft = max(f, 1.0 - smoothstep(cos_c, cos_c + mix(0.08, 0.025, ocean), cos_s));
-                let f_blend = select(f, f_soft, UW_RADIANCE);
-                let air_rad = uw_finite3(uw_air_light(end, air_dir) * (WO_IOR * WO_IOR), boundary);
+                let f_blend = select(f, f_soft, UW_RADIANCE && !UW_WAVE_OPTICS);
+                let light = uw_air_light(end, air_dir);
+                let air_rad = uw_finite3(light.scene * (WO_IOR * WO_IOR), boundary);
                 boundary = mix(air_rad, boundary, f_blend);
+                window_sky = light.sky;
+                window_transmission = 1.0 - f_blend;
             }
         }
         // Whitecap bubbles diffuse incident light on the underside.
@@ -1025,6 +1259,7 @@ fn uw_fs(i: UwView) -> @location(0) vec4<f32> {
         var foam_sun = direct;
         if UW_SHADE || UW_CLOUD_SHADOW { foam_sun = open_sun * uw_entry_light(end, 0.0, sun_up, cam_light, false).x; }
         boundary = mix(boundary, transmission * (ambient + foam_sun * max(sun.y, 0.0)) / WG_PI, cover);
+        window_transmission *= 1.0 - cover;
     } else if (hit - start < limit) {
         // Only the incident sunlight is focused. Keep ambient in open shade.
         var direct_share = lk_luma(direct) / max(lk_luma(direct + ambient), 1e-5);
@@ -1040,17 +1275,24 @@ fn uw_fs(i: UwView) -> @location(0) vec4<f32> {
         if W_CAUSTIC_DETILE {
             // (`--no-caustic-detile`: the ripples' focus, blurred as one below) each cascade blurred at its own scale
             let metres = down1 / max(sun_up.y, 0.1);
-            let scattered = select(0., metres * sqrt(1. - exp(-lk_luma(scatter) * metres)) * (1. - WO_PHASE_G), UW_DIVE_DAYLIGHT);
+            var scattered = select(0., metres * sqrt(1. - exp(-lk_luma(scatter) * metres)) * (1. - WO_PHASE_G), UW_DIVE_DAYLIGHT);
+            if UW_WAVE_OPTICS {
+                // Add the receiver pixel's projected variance to that of
+                // the light beam before filtering each caustic cascade.
+                let radius = path * pixel_cone / max(abs(dot(receiver_normal, ray)), 0.05);
+                scattered = sqrt(scattered * scattered + radius * radius / 3.0);
+            }
             focus = w_caustic_soft(end, down1, sun_up, cove, scattered);
         } else {
             focus = mix(1.0, w_caustic(end, down1, sun_up), w_focus_coherence(end.x, down1, sun_up.y, cove));
         }
+        if UW_WAVE_OPTICS { focus = mix(1.0, focus, wu.flags.w); }
         var incident = mix(exp(-ext * mix(1.0, 0.63, cove) * down1 / 0.75),
             exp(-ext * down1 / max(sun_up.y, 0.1)) * focus, direct_share);
         if (daylight > 0.0) {
             incident = mix(incident, wo_daylight_bed(down1, ext, sun_up.y, direct_share, focus, look.cove.y), daylight);
         }
-        if look.cove.z > 0.5 {
+        if look.cove.z > 0.5 || W_PROFILES {
             let flux=exp(-kd*down1);
             let direct_beam=min(flux,exp(-ext*down1/max(sun_up.y,0.1)));
             incident=flux+direct_beam*direct_share*(focus-1.);
@@ -1083,7 +1325,7 @@ fn uw_fs(i: UwView) -> @location(0) vec4<f32> {
             let blur = metres * angular_spread / baseline;
             var focus_change = (focus - 1.) / (1. + blur*blur);
             if W_CAUSTIC_DETILE { focus_change = focus - 1.; } // (the scatter's blur is in `w_caustic_soft`)
-            if UW_RADIANCE && receiver_normal.y > 0.05 && down1 < 18.0 && ray.y < 0.25 {
+            if UW_RADIANCE && !UW_WAVE_OPTICS && receiver_normal.y > 0.05 && down1 < 18.0 && ray.y < 0.25 {
                 let web = uw_caustic_web(end.xz + sun_up.xz * metres, wu.cam.w);
                 let web_mask = smoothstep(0.05, 0.55, receiver_normal.y) * exp(-0.075 * down1) * mix(0.20, 1.0, ocean);
                 focus_change += web * 1.15 * web_mask;
@@ -1106,6 +1348,14 @@ fn uw_fs(i: UwView) -> @location(0) vec4<f32> {
         let scene_bed = max(uw_finite3(textureLoad(w_scene, vec2<i32>(i.clip.xy), 0).rgb, vec3<f32>(0.0)), vec3<f32>(0.0));
         boundary = scene_bed * max(uw_finite3(incident, vec3<f32>(0.0)), vec3<f32>(0.0));
     }
+    if W_PROFILES && !UW_RADIANCE {
+        let ed0 = ambient * volume_light.y + direct * max(sun.y, 0.0) * volume_light.x;
+        let source = uw_profile_source(water, ed0 * volume_share, path_ext, ray.y, window_sky, window_transmission);
+        vol = source * uw_skylight_path(path_ext, kd, path, down0, down1);
+        if UW_SHAFTS {
+            vol += direct_shaft * scatter * wo_phase(dot(ray, sun_up)) * uw_integral(ext, path, down0, down1, max(sun_up.y, 0.1));
+        }
+    }
     var silt = vec2<f32>(2.0);
     if UW_SILT_PATCHES {
         silt = vec2<f32>(uw_silt(origin + ray * 0.25), uw_silt(origin + ray * 0.75));
@@ -1119,7 +1369,9 @@ fn uw_fs(i: UwView) -> @location(0) vec4<f32> {
         vol *= 1.0 + near_share * 0.5 * (near - 1.0);
     }
     var grains = 0.0;
-    if !UW_MOTES {
+    // Unresolved sediment already contributes to the measured scattering
+    // coefficient. Reserve visible aggregates for the explicit particle modes.
+    if !UW_MOTES && (!UW_WAVE_OPTICS || UW_SILT_PATCHES) {
         grains = uw_grains(origin, ray, path, lk_luma(ext), select(select(0.0, cove, look.cove.x > 0.0), 1., UW_DIVE_DAYLIGHT), pixel_cone, silt);
     }
     let vol_fb = select(
@@ -1171,7 +1423,15 @@ fn uw_fs(i: UwView) -> @location(0) vec4<f32> {
         disp_out = finish_color(shown, i.clip, dims);
     }
     if UW_MENISCUS {
-        // C0-continuous premultiplied meniscus crossfade across the waterline (eliminates 54+ luma jump).
+        if UW_WAVE_OPTICS {
+            // The close dive camera and the surface camera have different
+            // near planes. A fixed depth cutoff can expose the air image
+            // through the underside until an entire strip switches at once.
+            let near_m = dot(to_near, wu.fwd.xyz);
+            let edge = smoothstep(0.0, 0.85, uw_mx);
+            let coverage = uw_port_coverage(d0, near_m, edge);
+            return vec4f(disp_out.rgb * coverage, mix(film, 1., coverage));
+        }
         let sub_t = select(
             min(smoothstep(0.0, 0.85, uw_mx), mix(smoothstep(0.0, 0.05, d_near), 1.0, smoothstep(2e-5, 8e-5, uw_grad))),
             1.0,

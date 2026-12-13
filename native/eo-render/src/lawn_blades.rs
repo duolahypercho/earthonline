@@ -26,9 +26,9 @@
 //!   places tufts locked to world cells (zero TAA/camera swim), enforces
 //!   hardscape clearance (exact terrain lawn weight + static/streamed hardscape
 //!   bitmask + tree trunk exclusion + HZB occlusion past 18 m), and fills
-//!   `DrawIndirectArgs` (`[60, count, 0, 0]`) capped at `MAX_VISIBLE`.
-//! - The city pass draws all surviving tufts in one `draw_indirect` call via
-//!   `lawn_blades_draw.wgsl` (procedural 60-vertex / 4 curved 3-segment blade
+//!   the instance count in `DrawIndexedIndirectArgs` capped at `MAX_VISIBLE`.
+//! - The city pass draws all surviving tufts in one `draw_indexed_indirect` call via
+//!   `lawn_blades_draw.wgsl` (procedural 60-index / 4 curved 3-segment blade
 //!   vertex pulling, zero vertex buffer, lit by `look_light` with dual-lobe
 //!   sunlit chlorophyll translucency & grazing satin sheen).
 //!
@@ -75,8 +75,29 @@ const LB_OV_MAX_SLOTS: usize = 512;
 const LB_WALL_SIDE: usize = 128;
 const LB_WALL_WORDS: usize = (LB_WALL_SIDE * LB_WALL_SIDE) / 32; // 512
 
-const VERTS_PER_TUFT: u32 = 60; // 4 curved 3-segment blades x 5 triangles x 3 vertices
+// lawn_vs derives the blade and corner from the original vertex number. Reuse
+// a corner only when it has the same meaning for every shape that blade can take.
+fn tuft_indices(photoreal: bool) -> [u16; 60] {
+    const BLADE: [u16; 15] = [0, 1, 2, 1, 4, 2, 2, 4, 8, 4, 10, 8, 8, 10, 14];
+    // The stem ends before a separate head quad. The last triangle collapses
+    // on a blossom but must still form the tip on an ordinary blade.
+    const FLOWER: [u16; 15] = [0, 1, 2, 1, 4, 2, 6, 7, 8, 7, 10, 8, 12, 13, 14];
+    // A fallen leaf uses only the first quad, collapsing the rest to its centre.
+    const LEAF: [u16; 15] = [0, 1, 2, 1, 4, 2, 6, 7, 8, 7, 10, 8, 8, 10, 14];
+    std::array::from_fn(|i| {
+        let (blade, corner) = (i / 15, i % 15);
+        let local = match (photoreal, blade) {
+            (true, 0 | 1) => FLOWER[corner],
+            (true, 2) => LEAF[corner],
+            (false, 3) => corner as u16, // the five-petal fan can use every corner
+            _ => BLADE[corner],
+        };
+        blade as u16 * 15 + local
+    })
+}
+
 const MAX_VISIBLE: u32 = 114_688;
+const TUFT_BYTES: u64 = 80; // LbTuft in lawn_blades_shared.wgsl
 
 // Dual-ring world-snapped candidate grids around the camera.
 const RING0_PITCH_M: f32 = 0.105;
@@ -1861,17 +1882,27 @@ impl LawnBladesData {
     }
 }
 
+fn photoreal_blades() -> bool {
+    sward::lawn_photoreal_enabled() && (crate::look::shader_features().nature & crate::look::NATURE_TURF) != 0
+}
+
+// Culling computes root tint. Only the sward floor also samples this field while drawing.
+fn grass_compute_source() -> &'static str {
+    if crate::look::shader_features().natural_grass { crate::wgsl!("grass_field.wgsl") } else { "" }
+}
+
 fn cull_feature_consts() -> String {
-    let photoreal = sward::lawn_photoreal_enabled()
-        && (crate::look::shader_features().nature & crate::look::NATURE_TURF) != 0;
-    format!("const LB_LAWN_PHOTOREAL: bool = {photoreal};\n")
+    let photoreal = photoreal_blades();
+    let grass = grass_compute_source();
+    let shared = crate::look::sf_select(crate::wgsl!("lawn_blades_shared.wgsl"));
+    format!("const LB_LAWN_PHOTOREAL: bool = {photoreal};\n{grass}{shared}")
 }
 
 pub fn cull_plain_wgsl() -> String {
     format!(
         "{}{}\nfn lb_hzb_blocked(root: vec3<f32>, dist: f32) -> bool {{ return false; }}\n",
         cull_feature_consts(),
-        crate::wgsl!("lawn_blades_cull.wgsl")
+        crate::look::sf_select(crate::wgsl!("lawn_blades_cull.wgsl"))
     )
 }
 
@@ -1897,7 +1928,7 @@ fn lb_hzb_blocked(root: vec3<f32>, dist: f32) -> bool {{\n\
     return ndc.z < hzb_z * (1.0 - 2e-4);\n\
 }}\n",
         cull_feature_consts(),
-        crate::wgsl!("lawn_blades_cull.wgsl")
+        crate::look::sf_select(crate::wgsl!("lawn_blades_cull.wgsl"))
     )
 }
 
@@ -1906,6 +1937,9 @@ pub fn draw_wgsl() -> String {
     // strip `GARAGE_LIGHTS` blocks completely before WGSL/MSL compilation and fold `SF_REF_LOOKDEV` off.
     let mut sf = crate::look::shader_features();
     sf.garage_lights = false;
+    // No terrain shading in this pass. Only the sward floor needs the
+    // grass field, supplied separately from the lighting module.
+    sf.natural_grass = false;
     let lighting = crate::look::with_shader_features(sf, || {
         crate::look::city_shader_source_variant_probes(
             crate::ambient::ShaderLevels::Plane,
@@ -1914,7 +1948,7 @@ pub fn draw_wgsl() -> String {
         )
     })
     .replacen("const SF_REF_LOOKDEV: bool = true;", "const SF_REF_LOOKDEV: bool = false;", 1);
-    format!("{lighting}\n{}", crate::wgsl!("lawn_blades_draw.wgsl"))
+    format!("{lighting}\n{}{}", crate::look::sf_select(crate::wgsl!("lawn_blades_shared.wgsl")), crate::look::sf_select(crate::wgsl!("lawn_blades_draw.wgsl")))
 }
 
 struct LawnMutableState {
@@ -1923,6 +1957,39 @@ struct LawnMutableState {
     wall_mask: Vec<u32>,
     ov_slots: Vec<u32>,
     ov_data: Vec<u32>,
+}
+
+/// Append one range per lawn chunk to the GPU grid. A tree can affect tufts
+/// on both sides of a boundary. Keep source order within each chunk so the
+/// shader accumulates overlapping collars in the same order as a full scan.
+fn grid_with_tree_ranges(data: &LawnBladesData) -> (Vec<u32>, Vec<[f32; 4]>) {
+    let mut bins = vec![Vec::new(); data.chunk_count as usize];
+    for &tree @ [x, z, _, canopy] in &data.trees {
+        // The shader checks canopy + 2 m. Pad by a terrain step to include
+        // edge cases where grid coordinates round differently on the GPU.
+        let reach = canopy + 2.0 + data.step_m;
+        let cell = |p: f32| (p / data.chunk_m).floor() as u32;
+        let x0 = cell(x - reach - data.origin_x);
+        let x1 = cell(x + reach - data.origin_x).min(data.grid_w - 1);
+        let z0 = cell(z - reach - data.origin_z);
+        let z1 = cell(z + reach - data.origin_z).min(data.grid_h - 1);
+        for gz in z0..=z1 {
+            for gx in x0..=x1 {
+                let chunk = data.grid[(gz * data.grid_w + gx) as usize];
+                if chunk != u32::MAX {
+                    bins[chunk as usize].push(tree);
+                }
+            }
+        }
+    }
+    let mut grid = data.grid.clone();
+    let mut trees = Vec::with_capacity(data.trees.len());
+    grid.push(0);
+    for bin in bins {
+        trees.extend(bin);
+        grid.push(trees.len() as u32);
+    }
+    (grid, trees)
 }
 
 pub struct LawnBladesGpu {
@@ -1934,7 +2001,6 @@ pub struct LawnBladesGpu {
     grid_w: u32,
     grid_h: u32,
     mask_side: usize,
-    tree_count: u32,
     grid_cpu: Vec<u32>,
     state: Mutex<LawnMutableState>,
     verts_buf: wgpu::Buffer,
@@ -1945,7 +2011,7 @@ pub struct LawnBladesGpu {
     params: wgpu::Buffer,
     frame: wgpu::Buffer,
     args: wgpu::Buffer,
-    args_template: wgpu::Buffer,
+    indices: wgpu::Buffer,
     cull_bg: wgpu::BindGroup,
     cull_plain: wgpu::ComputePipeline,
     cull_hzb: wgpu::ComputePipeline,
@@ -1988,7 +2054,8 @@ impl LawnBladesGpu {
             d.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size: size.max(16).next_multiple_of(16), usage, mapped_at_creation: false })
         };
 
-        let grid_buf = init("lb-grid", bytemuck::cast_slice(&data.grid), U::STORAGE);
+        let (grid, trees) = grid_with_tree_ranges(&data);
+        let grid_buf = init("lb-grid", bytemuck::cast_slice(&grid), U::STORAGE);
         let verts_buf = init("lb-verts", bytemuck::cast_slice(&data.verts), U::STORAGE | U::COPY_DST);
         let mask_buf = init("lb-mask", bytemuck::cast_slice(&data.mask), U::STORAGE | U::COPY_DST);
         let photoreal_gpu = data.mask_side == LB_PHOTOREAL_MASK_SIDE && !data.ov_slots.is_empty();
@@ -2007,13 +2074,13 @@ impl LawnBladesGpu {
         } else {
             init("lb-wall-mask-dummy", bytemuck::cast_slice(&[0u32; 4]), U::STORAGE)
         };
-        let tree_count = data.trees.len() as u32;
-        let tree_slice: &[[f32; 4]] = if data.trees.is_empty() { &[[0.0; 4]] } else { &data.trees };
+        let tree_slice: &[[f32; 4]] = if trees.is_empty() { &[[0.0; 4]] } else { &trees };
         let trees_buf = init("lb-trees", bytemuck::cast_slice(tree_slice), U::STORAGE);
-        let tufts_buf = empty("lb-tufts", MAX_VISIBLE as u64 * 32, U::STORAGE);
-        let template_words: [u32; 4] = [VERTS_PER_TUFT, 0, 0, 0];
-        let args_template = init("lb-args-template", bytemuck::cast_slice(&template_words), U::COPY_SRC);
-        let args = empty("lb-args", 16, U::STORAGE | U::INDIRECT | U::COPY_DST);
+        let tufts_buf = empty("lb-tufts", MAX_VISIBLE as u64 * TUFT_BYTES, U::STORAGE);
+        let corners = tuft_indices(photoreal_blades());
+        let indices = init("lb-indices", bytemuck::cast_slice(&corners), U::INDEX);
+        let draw = wgpu::util::DrawIndexedIndirectArgs { index_count: corners.len() as u32, ..Default::default() };
+        let args = init("lb-args", draw.as_bytes(), U::STORAGE | U::INDIRECT | U::COPY_DST);
         let params = empty("lb-params", std::mem::size_of::<LbParams>() as u64, U::UNIFORM | U::COPY_DST);
         let frame = empty("lb-frame", std::mem::size_of::<LbFrame>() as u64, U::UNIFORM | U::COPY_DST);
 
@@ -2208,7 +2275,7 @@ impl LawnBladesGpu {
             cache: None,
         });
 
-        let bytes = [&grid_buf, &verts_buf, &mask_buf, &ov_slots_buf, &ov_data_buf, &wall_mask_buf, &trees_buf, &tufts_buf, &args_template, &args, &params, &frame, &objects_buf, &materials_buf, &probe_sh]
+        let bytes = [&grid_buf, &verts_buf, &mask_buf, &ov_slots_buf, &ov_data_buf, &wall_mask_buf, &trees_buf, &tufts_buf, &indices, &args, &params, &frame, &objects_buf, &materials_buf, &probe_sh]
             .iter()
             .map(|b| b.size())
             .sum::<u64>();
@@ -2222,7 +2289,6 @@ impl LawnBladesGpu {
             grid_w: data.grid_w,
             grid_h: data.grid_h,
             mask_side: data.mask_side,
-            tree_count,
             grid_cpu: data.grid,
             state: Mutex::new(LawnMutableState {
                 verts: data.verts,
@@ -2239,7 +2305,7 @@ impl LawnBladesGpu {
             params,
             frame,
             args,
-            args_template,
+            indices,
             cull_bg,
             cull_plain,
             cull_hzb,
@@ -2405,7 +2471,7 @@ impl LawnBladesGpu {
 
         let p = LbParams {
             planes: frustum_planes(vp).map(|v| v.to_array()),
-            cam: [cam.eye.x, cam.eye.y, cam.eye.z, self.tree_count as f32],
+            cam: [cam.eye.x, cam.eye.y, cam.eye.z, 0.0],
             view_proj: vp.to_cols_array_2d(),
             grid_origin: [self.origin_x, self.origin_z, self.chunk_m, self.step_m],
             grid_dims: [self.grid_w, self.grid_h, MAX_VISIBLE, TOTAL_CANDIDATES],
@@ -2431,7 +2497,7 @@ impl LawnBladesGpu {
         if !self.active.load(Ordering::Relaxed) {
             return;
         }
-        enc.copy_buffer_to_buffer(&self.args_template, 0, &self.args, 0, 16);
+        enc.clear_buffer(&self.args, 4, Some(4)); // only instance_count changes
         if !self.camera_late.load(Ordering::Relaxed) {
             let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("lb-cull-plain"),
@@ -2461,7 +2527,8 @@ impl LawnBladesGpu {
         pass.set_bind_group(0, &self.draw_bg, &[]);
         look.bind_main(pass);
         pass.set_bind_group(2, &self.data_bg, &[]);
-        pass.draw_indirect(&self.args, 0);
+        pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint16);
+        pass.draw_indexed_indirect(&self.args, 0);
         true
     }
 }
@@ -2469,6 +2536,59 @@ impl LawnBladesGpu {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn indexed_tuft_preserves_each_triangle_for_every_blade_shape() {
+        // Corner identities in lawn_vs, including the collapsed triangles and
+        // the legacy flower's repeated centre and closing petal.
+        let ribbon = [0, 1, 2, 1, 3, 2, 2, 3, 4, 3, 5, 4, 4, 5, 6];
+        let blossom = [0, 1, 2, 1, 3, 2, 4, 5, 6, 5, 7, 6, 8, 8, 8];
+        let leaf = [0, 1, 2, 1, 3, 2, 4, 4, 4, 4, 4, 4, 4, 4, 4];
+        let fan = [0, 1, 2, 0, 2, 3, 0, 3, 4, 0, 4, 5, 0, 5, 1];
+        for photoreal in [false, true] {
+            let indices = tuft_indices(photoreal);
+            for (i, &vertex) in indices.iter().enumerate() {
+                let j = vertex as usize;
+                assert_eq!(i / 15, j / 15);
+                let variant = match (photoreal, i / 15) {
+                    (true, 0 | 1) => blossom,
+                    (true, 2) => leaf,
+                    (false, 3) => fan,
+                    _ => ribbon,
+                };
+                assert_eq!(ribbon[i % 15], ribbon[j % 15]);
+                assert_eq!(variant[i % 15], variant[j % 15]);
+            }
+            assert!(indices.into_iter().collect::<HashSet<_>>().len() <= 38);
+        }
+    }
+
+    #[test]
+    fn local_tree_ranges_match_a_full_scan_across_chunk_boundaries() {
+        let verts = make_grid(-128.0, -128.0, 8.0, |_, _| 20.0, pack_rgba(84, 120, 62, 255));
+        let tile = GpuObject::new(ObjectKind::Terrain, [-128.0, 20.0, -128.0], [128.0, 20.0, 128.0], 0, 0, 0);
+        let mut data = LawnBladesData::build_with(&[tile], &verts, &[], false, None).unwrap();
+        data.trees = vec![
+            [0.0, 0.0, 0.3, 3.0],
+            [-1.0, 2.0, 0.4, 4.0],
+            [-126.0, -124.0, 0.3, 3.0],
+            [67.0, 60.0, 0.5, 6.0],
+        ];
+        let (grid, trees) = grid_with_tree_ranges(&data);
+        let (cells, offsets) = grid.split_at(data.grid.len());
+        assert_eq!(cells, data.grid);
+        assert_eq!(offsets.len(), data.chunk_count as usize + 1);
+        assert_eq!(offsets.last().copied(), Some(trees.len() as u32));
+        assert!(offsets.windows(2).any(|r| r[0] == r[1]), "distant chunks should skip all rings");
+        for z in -128..128 {
+            for x in -128..128 {
+                let chunk = cells[((z + 128) / 64 * 4 + (x + 128) / 64) as usize] as usize;
+                let local = &trees[offsets[chunk] as usize..offsets[chunk + 1] as usize];
+                let affects = |t: &&[f32; 4]| (x as f32 - t[0]).abs().max((z as f32 - t[1]).abs()) <= t[3] + 2.0;
+                assert!(local.iter().filter(affects).eq(data.trees.iter().filter(affects)), "at {x}, {z}");
+            }
+        }
+    }
 
     fn pack_rgba(r: u8, g: u8, b: u8, a: u8) -> u32 {
         (r as u32) | ((g as u32) << 8) | ((b as u32) << 16) | ((a as u32) << 24)
@@ -2894,10 +3014,115 @@ mod tests {
     }
 
     #[test]
+    fn natural_grass_gpu_returns_stable_park_samples() {
+        use crate::{GpuContext, GpuOptions};
+        use wgpu::BufferUsages as U;
+        let opts = GpuOptions::default();
+        let ctx = match GpuContext::new(GpuContext::create_instance(&opts), None, opts) {
+            Ok(ctx) => ctx,
+            Err(e) if e.to_string().contains("no GPU adapter") => {
+                eprintln!("grass field GPU test skipped: {e}");
+                return;
+            }
+            Err(e) => panic!("{e:#}"),
+        };
+        let d = &ctx.device;
+        let src = concat!(include_str!("grass_field.wgsl"), r#"
+@group(0) @binding(0) var<storage, read_write> samples: array<vec4<f32>>;
+@compute @workgroup_size(32)
+fn sample_park(@builtin(global_invocation_id) id: vec3<u32>) {
+    let centre = select(vec2<f32>(-1302.0,244.0), vec2<f32>(-3493.0,711.0), id.x >= 128u);
+    let p = centre + vec2<f32>(f32(id.x % 128u) * 0.28, 0.0);
+    let a = grass_field(p);
+    let b = grass_field_filtered(p,0.0);
+    let c = grass_field(p + vec2<f32>(0.001,0.0));
+    samples[id.x] = vec4<f32>(grass_keep(a,0.0), grass_height(a,0.0),
+        abs(a.wear-b.wear) + abs(a.moisture-b.moisture), abs(a.wear-c.wear));
+}
+"#);
+        let module = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(src.into()) });
+        let pipe = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: None, layout: None, module: &module, entry_point: Some("sample_park"),
+            compilation_options: Default::default(), cache: None,
+        });
+        let run = || {
+            let make = |usage| d.create_buffer(&wgpu::BufferDescriptor { label: None, size: 4096, usage, mapped_at_creation: false });
+            let out = make(U::STORAGE | U::COPY_SRC);
+            let read = make(U::COPY_DST | U::MAP_READ);
+            let bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: None, layout: &pipe.get_bind_group_layout(0),
+                entries: &[wgpu::BindGroupEntry { binding: 0, resource: out.as_entire_binding() }],
+            });
+            let mut enc = d.create_command_encoder(&Default::default());
+            {
+                let mut pass = enc.begin_compute_pass(&Default::default());
+                pass.set_pipeline(&pipe);
+                pass.set_bind_group(0, &bg, &[]);
+                pass.dispatch_workgroups(8,1,1);
+            }
+            enc.copy_buffer_to_buffer(&out, 0, &read, 0, 4096);
+            ctx.queue.submit([enc.finish()]);
+            bytemuck::pod_collect_to_vec::<u8, [f32; 4]>(&crate::read_mapped(&ctx, &read).unwrap())
+        };
+        let a = run();
+        assert_eq!(a, run());
+        for park in a.chunks_exact(128) {
+            assert!(park.iter().any(|s| (s[0] - park[0][0]).abs() > 0.02));
+            for &[keep, height, delta, step] in park {
+                assert!((0.0..=1.0).contains(&keep) && height > 0.0 && height <= 1.01);
+                assert!(delta < 1e-6 && step < 0.015);
+            }
+        }
+    }
+
+    #[test]
+    fn natural_grass_shares_the_field_and_preserves_both_instance_layouts() {
+        use crate::look::{NATURE_ALL, ShaderFeatures, with_shader_features};
+        use wgpu::naga;
+        for turf_sward in [false, true] {
+            let (name, stride) = if turf_sward { ("SwClump", 48) } else { ("LbTuft", TUFT_BYTES) };
+            for natural_grass in [false, true] {
+                let features = ShaderFeatures { nature: NATURE_ALL, turf_sward, natural_grass, ..ShaderFeatures::ALL };
+                with_shader_features(features, || {
+                    let sources = if turf_sward {
+                        [sward::cull_plain_wgsl(), sward::cull_hzb_wgsl(), sward::draw_wgsl()]
+                    } else {
+                        [cull_plain_wgsl(), cull_hzb_wgsl(), draw_wgsl()]
+                    };
+                    for (label, src) in ["plain", "hzb", "draw"].into_iter().zip(sources) {
+                        let tag = format!("{name} {label} natural_grass={natural_grass}");
+                        // Regular blades consume precomputed pigment only. The sward's
+                        // floor also samples the shared field in its fragment shader.
+                        let needs_field = label != "draw" || turf_sward;
+                        assert_eq!(src.matches("fn grass_field(").count(), usize::from(natural_grass && needs_field), "{tag}");
+                        if label == "draw" && !turf_sward {
+                            assert!(!src.contains("@location(6) @interpolate(flat) pigment"), "{tag}");
+                            assert_eq!(src.contains("f32(tuft.pigment)"), natural_grass, "{tag}");
+                        }
+                        if label != "draw" {
+                            assert_eq!(src.contains("grass_keep("), natural_grass, "{tag}");
+                        }
+                        let module = naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{tag}: {}", e.emit_to_string(&src)));
+                        let instance = module.types.iter().find(|(_, t)| t.name.as_deref() == Some(name)).unwrap().1;
+                        let naga::TypeInner::Struct { span, .. } = &instance.inner else { panic!("{tag}") };
+                        assert_eq!(u64::from(*span), stride, "{tag}");
+                        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                            .validate(&module)
+                            .unwrap_or_else(|e| panic!("{tag}: {}", e.emit_to_string(&src)));
+                    }
+                });
+            }
+        }
+    }
+
+    #[test]
     fn wgsl_shaders_parse_and_validate() {
         use wgpu::naga;
         let validate = |label: &str, src: &str| {
             let module = naga::front::wgsl::parse_str(src).unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(src)));
+            let tuft = module.types.iter().find(|(_, t)| t.name.as_deref() == Some("LbTuft")).unwrap().1;
+            let naga::TypeInner::Struct { span, .. } = &tuft.inner else { panic!("tuft layout") };
+            assert_eq!(u64::from(*span), TUFT_BYTES, "{label}: storage stride");
             naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
                 .validate(&module)
                 .unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(src)));

@@ -2,8 +2,7 @@
 
 What is being worked on, at most five items. The owner edits this page. An
 item is done when the owner plays the build and says keep; then it leaves the
-page. `Docs/EARTH-ENGINE-PLAN.md` is reference only: read a section by its id
-(`TE1`, `VG`, ...), never the whole file.
+page. [VISION.md](VISION.md) describes the longer-term goals.
 
 | # | Problem you can see | Where to look | Branch or PR | Done when |
 | --- | --- | --- | --- | --- |

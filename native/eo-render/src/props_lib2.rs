@@ -46,6 +46,9 @@ pub mod vegetation_models;
 pub mod park_botanical_atlas;
 /// (`--arbor`) the arbor street trees (render ids from `ARBOR_BASE`, the library's last meshes).
 pub mod arbor_models;
+pub(crate) mod survey_models;
+/// First dense survey-tree model. Reserve the Arbor range even when Arbor is off.
+pub const SURVEY_BASE: u32 = arbor_models::ARBOR_BASE + arbor_models::ARBOR_MODELS;
 /// The street's ground plants (eo-props `ground_plants`; `--basin-plants` .. `--wall-ivy`), after the yards' models.
 pub mod ground_plant_models;
 pub mod chain_link_models; // the chain-link fence (`--underpass-dressing`)
@@ -191,9 +194,11 @@ pub const WORN_TURF_BASE: u32 = TEA_TREE_BASE + 5;
 pub const VERGE_LIFE_BASE: u32 = WORN_TURF_BASE + 5;
 /// The chain-link fence's models (`--underpass-dressing`, `chain_link_models`).
 pub const CHAIN_LINK_BASE: u32 = VERGE_LIFE_BASE + eo_landmarks::park_verge_life::FORMS.len() as u32;
-/// Universal switchback terrace hedges & flowering bushes (`--switchback-streets`, `switchback_plants`), the library's last static slot before `ARBOR_BASE`.
+/// Universal switchback terrace hedges & flowering bushes (`--switchback-streets`, `switchback_plants`).
 pub const SWITCHBACK_PLANT_BASE: u32 = CHAIN_LINK_BASE + chain_link_models::COUNT;
-pub const RENDER_MODEL_COUNT: usize = SWITCHBACK_PLANT_BASE as usize + switchback_plants::COUNT as usize;
+/// The decorative Grant Avenue variant of the historic column light.
+pub const GRANT_LAMP: u32 = SWITCHBACK_PLANT_BASE + switchback_plants::COUNT;
+pub const RENDER_MODEL_COUNT: usize = GRANT_LAMP as usize + 1;
 /// A pole lamp leaves out the triangles of its light's mesh wholly below this (m over its foot):
 /// the district lights' base cover (`lampCobra-v2`, `lampBanner-v2`: 0.185 m round to 0.39 m
 /// up, wider than the mast pole). The post (one tube from 0.3 m inside the cover to its top)
@@ -494,15 +499,8 @@ fn bx_rot(b: &mut Builder, m: u32, w: f32, h: f32, d: f32, col: [u8; 3], rz: f32
 fn cyl(b: &mut Builder, m: u32, r_top: f32, r_bot: f32, h: f32, sides: u32, col: [u8; 3], at: [f32; 3], axis: Option<char>) {
     let from = b.v.len();
     b.cylinder([0.0; 3], -h / 2.0, h / 2.0, r_bot, r_top, sides, col, m, true);
-    // A bottom cap as well (the JS cylinders are closed).
-    let ring = b.v.len() as u32;
-    let c0 = b.vert([0.0, -h / 2.0, 0.0], [0.0, -1.0, 0.0], [0.5, 0.5], col, m);
-    for i in 0..=sides {
-        let a = i as f32 / sides as f32 * std::f32::consts::TAU;
-        b.vert([a.cos() * r_bot, -h / 2.0, a.sin() * r_bot], [0.0, -1.0, 0.0], [0.5, 0.5], col, m);
-    }
-    for i in 0..sides {
-        b.tri(false, c0, ring + 1 + i, ring + 2 + i);
+    if b.v.len() > from {
+        b.cylinder_cap([0.0, -h / 2.0, 0.0], r_bot, sides, col, m, false);
     }
     for v in &mut b.v[from..] {
         let [x, y, z] = v.pos;
@@ -524,8 +522,65 @@ fn cyl(b: &mut Builder, m: u32, r_top: f32, r_bot: f32, h: f32, sides: u32, col:
     }
 }
 
+/// Revolve the authored profile, measuring V along its length so even flat ledges get UV area.
+fn lathe_surface(b: &mut Builder, m: u32, profile: &[[f32; 2]], sides: u32, col: [u8; 3], at: [f32; 3]) {
+    use glam::Vec2;
+    if profile.len() < 2 || sides < 3 {
+        return;
+    }
+    // A sampled arc can give a tiny negative radius at its pole.
+    let point = |i: usize| Vec2::new(profile[i][0].max(0.0), profile[i][1]);
+    let delta = |i: usize| point(i + 1) - point(i);
+    let bands = profile.len() - 1;
+    let length: f32 = (0..bands).map(|i| delta(i).length()).sum();
+    if length == 0.0 {
+        return;
+    }
+    let rim = |b: &mut Builder, p: Vec2, tangent: Vec2, v: f32| {
+        let base = b.v.len() as u32;
+        for i in 0..=sides {
+            let u = i as f32 / sides as f32;
+            let angle = if i == sides { 0.0 } else { u * std::f32::consts::TAU };
+            let (s, c) = angle.sin_cos();
+            let pos = [at[0] + c * p.x, at[1] + p.y, at[2] + s * p.x];
+            b.vert(pos, [c * tangent.y, -tangent.x, s * tangent.y], [u, v], col, m);
+        }
+        base
+    };
+    let mut shared = None;
+    let mut distance = 0.0;
+    for i in 0..bands {
+        let (p, q) = (point(i), point(i + 1));
+        let d = delta(i);
+        let v0 = distance / length;
+        distance += d.length();
+        if p == q || (p.x == 0.0 && q.x == 0.0) {
+            shared = None;
+            continue;
+        }
+        let lo = shared.unwrap_or_else(|| rim(b, p, d, v0));
+        // A duplicate point or a turn of at least 90 degrees marks a hard edge.
+        let next = if i + 1 < bands { delta(i + 1) } else { Vec2::ZERO };
+        let blend = q.x > 0.0 && d.dot(next) > 0.0;
+        let tangent = if blend { d.normalize() + next.normalize() } else { d };
+        let hi = rim(b, q, tangent, distance / length);
+        shared = blend.then_some(hi);
+        for j in 0..sides {
+            if p.x > 0.0 {
+                b.tri(false, lo + j, hi + j, lo + j + 1);
+            }
+            if q.x > 0.0 {
+                b.tri(false, hi + j, hi + j + 1, lo + j + 1);
+            }
+        }
+    }
+}
+
 /// `lathe(profile, sides, hex, x, y, z)`: [radius, height] pairs bottom up, about +Y.
 fn lathe(b: &mut Builder, m: u32, profile: &[[f32; 2]], sides: u32, col: [u8; 3], at: [f32; 3]) {
+    if b.continuous_surfaces() {
+        return lathe_surface(b, m, profile, sides, col, at);
+    }
     let base = b.v.len() as u32;
     let rows = profile.len() as u32;
     for i in 0..=sides {
@@ -1027,6 +1082,19 @@ pub(crate) fn cook_extras(out: &mut Out, repo: &std::path::Path, js: &JsProps, x
             let k = out.finish();
             out.set(model as u32, [k, k, k], [near, near, 0.0, near], cascades_for(h), 0.0);
         }
+    }
+    if eo_props::overhead::chinatown() {
+        let (mut pm, cx) = stand_kit(&mut stand, out, js, x, [m_paint, m_metal, m_matte]);
+        if x.luminaires {
+            pm.glass = push_mat(out.materials, hex("#efe4c8"), 0.14, 0.0, crate::props_lib::P_LAMP_GLOW, 0);
+            out.materials[pm.glass as usize].emissive = [1.0, GRANT_PANE_AREA, cx.column, 1.0];
+        }
+        let levels = std::array::from_fn(|l| {
+            grant_lamp(&mut out.b, &pm, cx.column, l, x.luminaires);
+            out.finish()
+        });
+        out.set(GRANT_LAMP, levels, [30.0, 75.0, 0.0, near], cascades_for(cx.column), 0.0);
+        out.sources.push("Grant Avenue: decorative dragon streetlight".into());
     }
     // The vehicle signal head and the palm are cooked by `props_lib`; without their GLBs
     // it draws a plain box round the lenses and a bare trunk, replaced here (`x.stand_ins`).
@@ -3076,6 +3144,71 @@ fn lamp_banner(b: &mut Builder, pm: &PMats, cx: &StandInCtx, l: usize) {
     }
 }
 
+// SFPUC, 2019-11-14. The casting proportions are visual estimates relative to
+// the existing column fixture. Leave the light centre fixed on that socket.
+// https://waterpowersewer.wordpress.com/2019/11/14/a-look-back-in-history-chinatown-decorative-streetlights/
+const GRANT_PANE_RADIUS: f32 = 0.29;
+const GRANT_PANE_HALF: f32 = 0.40;
+const GRANT_PANE_AREA: f32 = 4.0 * GRANT_PANE_RADIUS * GRANT_PANE_HALF;
+
+fn grant_lamp(b: &mut Builder, m: &PMats, h: f32, level: usize, glow: bool) {
+    let (teal, gold, red) = (hex("#22877d"), hex("#d8a74d"), hex("#b62e22"));
+    let oct = Turn::facets(8);
+    let round = Turn::round(fa(level, 14));
+    let shaft = if level == 0 { Turn::fluted(32, 8, 0.13) } else { round };
+    let base = Vec3::ZERO;
+    turn(b, m.satin, &[kp(0.23, 0.0), kp(0.23, 0.11), kp(0.19, 0.17), kp(0.18, 0.66)], oct, teal, base);
+    turn(b, m.metal, &[kp(0.2, 0.66), kp(0.2, 0.74), kp(0.14, 0.82)], oct, gold, base);
+    turn(b, m.satin, &[kp(0.14, 0.82), kp(0.1, 1.12), kp(0.145, 1.2)], round, red, base);
+    turn(b, m.paint, &[kp(0.11, 1.2), kp(0.078, h - 0.70), kp(0.163, h - 0.48)], shaft, teal, base);
+    if level < 2 {
+        for y in [1.2, 1.98, 2.76, 3.54, h - 0.70] {
+            turn(b, m.metal, &[kp(0.115, y), sp(0.13, y + 0.035), kp(0.106, y + 0.065)], round, gold, base);
+        }
+    }
+    let socket = v3(0.0, h, 0.0);
+    for side in [-1.0, 1.0] {
+        // Paired cast dragons curling away from the shaft to the lantern seat.
+        let p = |x: f32, y: f32| socket + v3(x * side, y, 0.0);
+        sweep(b, m.metal, &[p(0.06,-1.56), p(0.3,-1.31), p(0.25,-1.1), p(0.37,-0.88),
+            p(0.46,-0.69), p(0.34,-0.56), p(0.22,-0.5)], &[0.03,0.055,0.067,0.083,0.105,0.093,0.052], fa(level, 9), gold, true);
+        if level == 0 {
+            sweep(b, m.metal, &[p(0.49,-0.71), p(0.59,-0.68), p(0.63,-0.55)], &[0.038, 0.025, 0.005], 5, gold, true);
+            for z in [-0.095, 0.095] {
+                turn(b, m.paint, &[kp(0.023,-0.025), kp(0.023,0.025)], round, red, p(0.438,-0.666) + Vec3::Z * z);
+            }
+        }
+    }
+    let a = GRANT_PANE_HALF;
+    turn(b, m.satin, &[kp(0.16,-0.51), kp(0.34,-0.45), kp(0.34,-a)], oct, red, socket);
+    turn(b, m.satin, &[kp(0.34,a), kp(0.51,a+0.06), kp(0.27,a+0.12), kp(0.075,a+0.29)], oct, red, socket);
+    turn(b, m.metal, &[kp(0.08,a+0.29), sp(0.06,a+0.39), kp(0.0,a+0.49)], round, gold, socket);
+    if level < 2 {
+        for i in 0..8 {
+            let (s, c) = ((i as f32 + 0.5) * std::f32::consts::FRAC_PI_4).sin_cos();
+            let p = |r: f32, y: f32| socket + v3(r * c, y, r * s);
+            sweep(b, m.metal, &[p(0.255,-a), p(GRANT_PANE_RADIUS,a)], &[0.019], 4, gold, false);
+            if level == 0 {
+                // Upturned eaves and the suspended bronze bells.
+                sweep(b, m.satin, &[p(0.41,a+0.06), p(0.55,a+0.105), p(0.61,a+0.19)], &[0.055,0.039,0.008], 5, red, true);
+                turn(b, m.metal, &[kp(0.047,-0.13), kp(0.022,-0.07), kp(0.009,0.0)], Turn::facets(6), gold, p(0.49,a+0.06));
+            }
+        }
+    }
+    dirt(b, 0, dirt_of("lampHistoric"));
+    mottle(b, 0, 0.11);
+    let first = b.v.len();
+    turn(b, m.glass, &[kp(0.255,-a), kp(GRANT_PANE_RADIUS,a)], oct, hex("#efe4c8"), socket);
+    if glow {
+        // Same pane encoding as add_mesh_glow, written after patina so the
+        // colour channels retain their photometric values.
+        let q = |x: f32| (x * 255.0).round() as u8;
+        for v in &mut b.v[first..] {
+            v.color = [q(GRANT_PANE_AREA / 0.5), q(h / 10.0), 255, 64];
+        }
+    }
+}
+
 /// Historic ornamental light (`lampHistoric`, the Market Street family): an
 /// octagonal plinth, a fluted bell base with rings, a fluted cast-iron shaft, a
 /// collar and a six-sided lantern with its glass round the light (`LAMP_HEAD.column`),
@@ -3456,6 +3589,80 @@ fn signal_head_stand_in(out: &mut Out, pm: &PMats, cx: &StandInCtx) {
 mod stand_in_tests {
     use super::*;
 
+    #[test]
+    fn prop_cylinder_lathe_preserves_profile_corners_and_closes_poles_and_seams() {
+        let profile = [[0.0, 0.0], [0.5, 0.0], [0.5, 0.8], [0.4, 1.0], [0.0, 1.1]];
+        let mut b = Builder::with_surfaces(true);
+        lathe(&mut b, 7, &profile, 8, [255; 3], [0.0; 3]);
+        // One triangle per sector at each pole, two for each intervening band.
+        assert_eq!(b.opaque.len(), 8 * 6 * 3);
+        for tri in b.opaque.chunks_exact(3) {
+            let verts = [tri[0], tri[1], tri[2]].map(|i| &b.v[i as usize]);
+            let [a, b, c] = verts.map(|v| Vec3::from(v.pos));
+            let face = (b - a).cross(c - a);
+            let [p, q, r] = verts.map(|v| glam::Vec2::new(v.uv[0] as f32, v.uv[1] as f32));
+            assert!((q - p).perp_dot(r - p).abs() > 0.0);
+            for v in verts {
+                let [x, y, z, _] = v.normal;
+                assert!(face.dot(Vec3::new(x as f32, y as f32, z as f32)) > 0.0);
+            }
+        }
+        for [radius, y] in profile {
+            let start = [radius, y, 0.0];
+            assert!(b.v.iter().any(|v| v.pos == start && v.uv[0] == 0));
+        }
+        for v in b.v.iter().filter(|v| v.uv[0] == 0) {
+            assert!(b.v.iter().any(|w| w.uv == [u16::MAX, v.uv[1]] && w.pos == v.pos && w.normal == v.normal));
+        }
+        for normal in [[0, -127, 0, 0], [127, 0, 0, 0]] {
+            assert!(b.v.iter().any(|v| v.pos == [0.5, 0.0, 0.0] && v.normal == normal));
+        }
+        let mut off = Builder::with_surfaces(false);
+        lathe(&mut off, 7, &profile, 8, [255; 3], [0.0; 3]);
+        assert_eq!(off.opaque.len(), 8 * 8 * 3);
+        assert!(off.v.iter().all(|v| v.uv == [0, 0]));
+    }
+
+    #[test]
+    fn prop_cylinder_rotated_caps_and_cone_tips_have_outward_faces_and_usable_uvs() {
+        for axis in [None, Some('x'), Some('z')] {
+            for (bottom, top) in [(0.6, 0.4), (0.6, 0.0), (0.0, 0.4)] {
+                let mut b = Builder::with_surfaces(true);
+                cyl(&mut b, 7, top, bottom, 1.0, 8, [255; 3], [1.0, -3.0, 2.0], axis);
+                let axial = match axis {
+                    Some('x') => -Vec3::X,
+                    Some('z') => Vec3::Z,
+                    _ => Vec3::Y,
+                };
+                let mut caps = [0, 0];
+                for tri in b.opaque.chunks_exact(3) {
+                    let verts = [tri[0], tri[1], tri[2]].map(|i| &b.v[i as usize]);
+                    let [a, b, c] = verts.map(|v| Vec3::from(v.pos));
+                    let face = (b - a).cross(c - a);
+                    let [p, q, r] = verts.map(|v| glam::Vec2::new(v.uv[0] as f32, v.uv[1] as f32));
+                    assert!((q - p).perp_dot(r - p).abs() > 0.0);
+                    for v in verts {
+                        let [x, y, z, _] = v.normal;
+                        let n = Vec3::new(x as f32, y as f32, z as f32);
+                        assert!(face.dot(n) > 0.0);
+                    }
+                    if face.cross(axial).length_squared() == 0.0 {
+                        let positive = face.dot(axial) > 0.0;
+                        caps[usize::from(positive)] += 1;
+                        for v in verts {
+                            let [x, y, z, _] = v.normal;
+                            let n = Vec3::new(x as f32, y as f32, z as f32);
+                            assert_eq!(n.dot(axial), if positive { 127.0 } else { -127.0 });
+                        }
+                    }
+                }
+                let rims = [bottom, top].map(|r| if r > 0.0 { 8 } else { 0 });
+                assert_eq!(caps, rims);
+                assert_eq!(b.opaque.len(), 6 * (rims[0] + rims[1]));
+            }
+        }
+    }
+
     /// (the vegetation programme's channel contract) `arbor_mesh` uploads an arbor form as
     /// `tree_mesh_bark` does, byte for byte, but for each leaf vertex's colour alpha, its card id
     /// (wood keeps 255), and the normal's w, the crown bake's sky visibility (0 on the base); a
@@ -3534,6 +3741,32 @@ mod stand_in_tests {
 
     fn bounds(b: &Builder) -> (Vec3, Vec3) {
         b.v.iter().fold((Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)), |(mn, mx), v| (mn.min(Vec3::from(v.pos)), mx.max(Vec3::from(v.pos))))
+    }
+
+    #[test]
+    fn chinatown_lamp_keeps_one_centered_socket_at_every_level() {
+        let (_, cx) = ctx();
+        let mut previous = usize::MAX;
+        for l in 0..3 {
+            let mut b = Builder::default();
+            grant_lamp(&mut b, &pm(), cx.column, l, true);
+            assert_eq!(bounds(&b).0.y, 0.0);
+            assert!(b.opaque.len() < previous);
+            previous = b.opaque.len();
+            let mut low = Vec3::splat(f32::MAX);
+            let mut high = Vec3::splat(f32::MIN);
+            for v in &b.v {
+                assert!(v.pos.iter().all(|x| x.is_finite()));
+                if v.material == pm().glass {
+                    assert_eq!(v.color[3], 64);
+                    low = low.min(Vec3::from(v.pos));
+                    high = high.max(Vec3::from(v.pos));
+                } else {
+                    assert_eq!(v.color[3], 255);
+                }
+            }
+            assert!(((high + low) * 0.5 - Vec3::Y * cx.column).length() < 1e-4);
+        }
     }
 
     /// Every stand-in has three levels, each lighter than the one before, a near level in
@@ -3668,8 +3901,8 @@ mod stand_in_tests {
                 let mut keep = true;
                 for l in src.split_inclusive('\n') {
                     match l.trim() {
-                        "// sl:on+" | "// yd:on+" | "// cr:on+" | "// cl:on+" | "// ld:on+" | "// llh:on+" => keep = false,
-                        "// sl:off+" | "// yd:off+" | "// cr:off+" | "// cl:off+" | "// ld:off+" | "// llh:off+" | "// sl:end" | "// yd:end" | "// cr:end" | "// cl:end" | "// ld:end" | "// llh:end" => keep = true,
+                        "// sl:on+" | "// yd:on+" | "// cr:on+" | "// cl:on+" | "// ld:on+" | "// llh:on+" | "// lsh:on+" => keep = false,
+                        "// sl:off+" | "// yd:off+" | "// cr:off+" | "// cl:off+" | "// ld:off+" | "// llh:off+" | "// lsh:off+" | "// sl:end" | "// yd:end" | "// cr:end" | "// cl:end" | "// ld:end" | "// llh:end" | "// lsh:end" => keep = true,
                         _ if keep => out.push_str(l),
                         _ => {}
                     }

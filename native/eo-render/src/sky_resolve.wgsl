@@ -518,6 +518,15 @@ fn rs_aaa_vol(vol_in: vec4<f32>, uv: vec2<f32>, dist: f32, ray: vec3<f32>, d: f3
                     out_a = mix(out_a, soft_vol_a, w_n);
                 }
             }
+// sf:NIGHT_SKY+
+            // (`--night-sky`) under a clear sky the volume's night light keeps its own colour and
+            // level: the regrade above (to indigo, over a floor of 0.0011 / exposure on the sky) is
+            // not applied; with the deck's cover it returns, as the dome's tints do (night_sky.wgsl
+            // `ns_weight`: the city's light on cloud is not the switch's)
+            let ns_clear = clamp(1.0 - skyu.cloud0.z, 0.0, 1.0);
+            out_rgb = mix(out_rgb, vol_in.rgb, ns_clear);
+            out_a = mix(out_a, vol_in.a, ns_clear);
+// sf:end
         }
         if (dusk_n > 0.001 && is_sky) {
             // Smooth & feather blue-hour twilight clouds (`10_neighborhood_dusk_houses`):

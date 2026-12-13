@@ -99,7 +99,7 @@ const CASUAL_PARK_AVATARS: &[&str] = &[
 /// Pick the subset of `lib.meta.people_models` wearing verified casual everyday park clothes,
 /// ordered deterministically to match `CASUAL_PARK_AVATARS` (falling back to the full street
 /// pool only if none match).
-fn casual_pool(lib: &Library) -> Vec<(usize, u32)> {
+pub(super) fn casual_pool(lib: &Library) -> Vec<(usize, u32)> {
     let mut out: Vec<(usize, u32)> = Vec::with_capacity(CASUAL_PARK_AVATARS.len());
     for &wanted in CASUAL_PARK_AVATARS {
         if let Some((pool_idx, &model_id)) = lib
@@ -205,7 +205,7 @@ fn standing_pose(lib: &Library, family: Family, key: &str, time_s: f64, phase_of
 
 /// Build one grounded `GpuAgent` standing/crouching or walking at `(wx, y, wz)`.
 #[allow(clippy::too_many_arguments)]
-fn make_visitor(
+pub(super) fn make_visitor(
     lib: &Library,
     pool_idx: usize,
     model_id: u32,
@@ -575,7 +575,8 @@ pub fn append_visitors(
         // Per-zone disjoint bijection over all 25 verified casual avatars: zero clones within any shot
         let (pool_idx, model_id) = pool[unique_pool_slot(slot, pool.len())];
         let scale_jitter = 0.96 + ((slot * 17) % 9) as f32 * 0.01; // 0.96..1.04 natural adult height variety
-        let agent = make_visitor(lib, pool_idx, model_id, wx, y, wz, rot, family, speed, key, time_s, phase_off, scale_jitter);
+        let mut agent = make_visitor(lib, pool_idx, model_id, wx, y, wz, rot, family, speed, key, time_s, phase_off, scale_jitter);
+        if let Some(g) = lib.generator { agent.color = g.park(slot); }
         out.push(agent);
         emitted += 1;
     };

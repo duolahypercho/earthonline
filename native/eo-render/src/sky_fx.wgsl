@@ -125,6 +125,14 @@ fn sprite_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -
         out.extra = vec4<f32>(-1.0, l.cos_outer, l.cos_inner, select(0.0, 1.0, k3));
         return out;
     }
+// sf:LAMP_OWNERSHIP+
+    // (`--lamp-ownership`) bit 3: the far city's sprite draws this lamp's lens
+    // (sky_lights.wgsl `lt_far_lens`), so the lens and its air light are left
+    // out here; the pool decal above stays.
+    if ((u32(l.pad) & 8u) != 0u) {
+        return out;
+    }
+// sf:end
     // The core never under 1.5 px (its energy kept), the halo a few metres.
     let px = fx_pixel_m(z);
     var core = max(FX_LENS_M, 1.5 * px);

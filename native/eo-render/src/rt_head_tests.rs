@@ -1,0 +1,167 @@
+//! Real visibility rays for lifted luminaires. Change only the input frame
+//! records and their count. Production selection, optics and ray queries run
+//! unchanged against small independent blockers in parallel lanes.
+
+use crate::look::{ShaderFeatures, with_shader_features};
+use crate::{GpuContext, GpuOptions, read_mapped, rt_scene};
+use wgpu::util::DeviceExt;
+
+const LANES: usize = 12;
+const PROBE: &str = r#"
+var<private> fixture_lamps: array<RtLocalLight, 2>;
+@group(1) @binding(0) var<storage, read_write> result: array<vec4f>;
+
+@compute @workgroup_size(1)
+fn head_probe(@builtin(global_invocation_id) id: vec3u) {
+    let i = id.x;
+    let z = 4. * f32(i);
+    let x = select(0., 2., i >= 3u && i <= 5u);
+    let pos = vec3f(0., 6.28, z);
+    let size = select(2.28, 0., i == 6u || i == 9u);
+    let kind = select(3u, 0u, i == 7u);
+    let reach = select(12., 5., i == 11u);
+    let cd = select(64., 0., i == 8u);
+    // Both dominant slots must use the same visibility convention.
+    fixture_lamps[0] = RtLocalLight(pos, cd, vec3f(1.,0.,0.), reach, vec3f(0.,-1.,0.), 0., 0.5, kind, size, 0.);
+    fixture_lamps[1] = RtLocalLight(pos, cd * 0.5, vec3f(0.,0.,1.), reach, vec3f(0.,-1.,0.), 0., 0.5, kind, size, 0.);
+    let n = vec3f(0.,1.,0.);
+    var spec = vec3f(0.);
+    result[i] = rt_eval_local_lights(vec3f(x,0.,z), n, RtHit(), n, &spec);
+}
+"#;
+
+fn probe(source: bool, dynamic: bool, gi: bool) -> String {
+    let f = ShaderFeatures {
+        source_lighting: source,
+        dynamic_lighting: dynamic,
+        radiance_cache: dynamic,
+        rt_reflect: true,
+        rt_refine: true,
+        ..ShaderFeatures::NONE
+    };
+    let mut src = with_shader_features(f, || rt_scene::module_source(&format!("const RT_PASS_GI: bool = {gi};\n{PROBE}")));
+    for (before, after) in [
+        ("return rt_local_lights[i];", "return fixture_lamps[i];"),
+        ("let max_l = min(u32(rt_water.lights.z + 0.5), 1024u);", "let max_l = 2u;"),
+        ("let frame_count = min(rt_local_count[0], max_l);", "let frame_count = max_l;"),
+    ] {
+        assert_eq!(src.matches(before).count(), 1, "fixture binding drift: {before}");
+        src = src.replace(before, after);
+    }
+    src
+}
+
+#[test]
+fn lifted_lamp_permutations_validate() {
+    for source in [false, true] {
+        for dynamic in [false, true] {
+            for gi in [false, true] {
+                let src = probe(source, dynamic, gi);
+                let m = wgpu::naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+                wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all())
+                    .validate(&m).unwrap_or_else(|e| panic!("source={source} dynamic={dynamic} gi={gi}: {e:#}"));
+            }
+        }
+    }
+}
+
+#[test]
+fn lifted_lamp_gpu_rejects_a_shutter_but_keeps_light_under_its_vault() {
+    let options = GpuOptions::default();
+    let wanted = rt_scene::wanted();
+    rt_scene::set_wanted(true);
+    let gpu = GpuContext::new(GpuContext::create_instance(&options), None, options);
+    rt_scene::set_wanted(wanted);
+    let ctx = gpu.expect("a GPU adapter is required");
+    if !ctx.ray_query {
+        eprintln!("SKIP: {} has no inline ray queries", ctx.info.name);
+        return;
+    }
+    let d = &ctx.device;
+    // Receiver at y=0, lens at y=4, virtual optical source at y=6.28.
+    // At y=2 the off-axis paths cross x=1 and x=1.36 respectively.
+    let mut verts: Vec<[f32; 3]> = Vec::new();
+    for (lane, x, y) in [
+        (1, 0., 4.2), (2, 0., 3.8), (4, 1., 2.), (5, 1.36, 2.),
+        (6, 0., 4.2), (7, 0., 4.2), (9, 0., 6.08), (10, 0., 4.),
+    ] {
+        let z = 4. * lane as f32;
+        // Single triangle. The accepted segment lands strictly in its interior.
+        verts.extend([[x - 0.20, y, z - 0.5], [x + 0.20, y, z - 0.5], [x, y, z + 0.5]]);
+    }
+    let vb = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("lamp blockers"), contents: bytemuck::cast_slice(&verts), usage: wgpu::BufferUsages::BLAS_INPUT,
+    });
+    let size = wgpu::BlasTriangleGeometrySizeDescriptor {
+        vertex_format: wgpu::VertexFormat::Float32x3, vertex_count: verts.len() as u32,
+        index_format: None, index_count: None, flags: wgpu::AccelerationStructureGeometryFlags::OPAQUE,
+    };
+    let flags = wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE;
+    let update_mode = wgpu::AccelerationStructureUpdateMode::Build;
+    let blas = d.create_blas(
+        &wgpu::CreateBlasDescriptor { label: None, flags, update_mode },
+        wgpu::BlasGeometrySizeDescriptors::Triangles { descriptors: vec![size.clone()] },
+    );
+    let mut tlas = d.create_tlas(&wgpu::CreateTlasDescriptor { label: None, max_instances: 1, flags, update_mode });
+    tlas[0] = Some(wgpu::TlasInstance::new(&blas, [1.,0.,0.,0., 0.,1.,0.,0., 0.,0.,1.,0.], 0, 0xff));
+    let entry = wgpu::BlasBuildEntry {
+        blas: &blas,
+        geometry: wgpu::BlasGeometries::TriangleGeometries(vec![wgpu::BlasTriangleGeometry {
+            size: &size, vertex_buffer: &vb, first_vertex: 0, vertex_stride: 12,
+            index_buffer: None, first_index: None, transform_buffer: None, transform_buffer_offset: None,
+        }]),
+    };
+    let mut enc = d.create_command_encoder(&Default::default());
+    enc.build_acceleration_structures(std::iter::once(&entry), std::iter::once(&tlas));
+    ctx.queue.submit([enc.finish()]);
+
+    let buffer = |usage| d.create_buffer(&wgpu::BufferDescriptor {
+        label: None, size: 16 * LANES as u64, usage, mapped_at_creation: false,
+    });
+    let result = buffer(wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
+    let staging = buffer(wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
+    for (source, dynamic, gi) in [
+        (false, false, false), (true, false, false), (false, true, false),
+        (false, true, true), (true, true, true),
+    ] {
+        let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("lifted lamp"), source: wgpu::ShaderSource::Wgsl(probe(source, dynamic, gi).into()),
+        });
+        let pipe = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: None, layout: None, module: &module, entry_point: Some("head_probe"),
+            compilation_options: Default::default(), cache: None,
+        });
+        let bind = |index, binding, resource| d.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None, layout: &pipe.get_bind_group_layout(index), entries: &[wgpu::BindGroupEntry { binding, resource }],
+        });
+        let scene = bind(0, 1, tlas.as_binding());
+        let output = bind(1, 0, result.as_entire_binding());
+        let mut enc = d.create_command_encoder(&Default::default());
+        {
+            let mut pass = enc.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&pipe);
+            pass.set_bind_group(0, &scene, &[]);
+            pass.set_bind_group(1, &output, &[]);
+            pass.dispatch_workgroups(LANES as u32, 1, 1);
+        }
+        enc.copy_buffer_to_buffer(&result, 0, &staging, 0, result.size());
+        ctx.queue.submit([enc.finish()]);
+        let got = bytemuck::pod_read_unaligned::<[[f32; 4]; LANES]>(&read_mapped(&ctx, &staging).unwrap());
+        // Analytic inverse square, cosine and range window from the virtual
+        // point. Only visibility uses the physical lens. Legacy shadows leave 8%.
+        let blocked = if source || dynamic { 0. } else { 0.08 };
+        let above = if source || dynamic { 1. } else { blocked };
+        let narrow = if source || dynamic { 0. } else { 1. };
+        let near_spot = if source { 0. } else { 1. };
+        let visibility = [1., above, blocked, 1., narrow, above, blocked, blocked, 0., near_spot, above, 0.];
+        for (i, sample) in got.iter().enumerate() {
+            let x: f32 = if (3..=5).contains(&i) { 2. } else { 0. };
+            let d2 = 6.28f32.powi(2) + x*x;
+            let expected = 64. * (1. - (d2 / 144.).powi(2)).powi(2) / d2 * (6.28 / d2.sqrt()) * visibility[i];
+            for (actual, target) in sample.iter().zip([expected, 0., expected * 0.5, if i == 8 || i == 11 { 0. } else { 2. }]) {
+                assert!((actual - target).abs() < 0.0005, "source={source} dynamic={dynamic} gi={gi} lane={i}: {sample:?} expected {target}");
+            }
+        }
+        eprintln!("source={source} dynamic={dynamic} gi={gi} red={:?}", got.map(|v| v[0]));
+    }
+}

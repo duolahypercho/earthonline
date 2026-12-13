@@ -132,6 +132,8 @@ pub struct SurfaceMesh {
 pub trait GroundProvider: Send + Sync {
     /// Bare ground height at (x, z), game metres (what the heightfield samples).
     fn ground_y(&self, x: f64, z: f64) -> f64;
+    /// Height of the drawn hard paving under a structure, if the provider has it.
+    fn hard_paving_y(&self, _x: f64, _z: f64) -> Option<f64> { None }
     /// Paved street cross-sections and junctions shared with traffic on this ground.
     fn traffic_plan(&self) -> eo_data::sim_source::TrafficPlan {
         eo_data::sim_source::TrafficPlan::default()

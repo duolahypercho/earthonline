@@ -415,6 +415,9 @@ pub struct AuthoredBuilding {
 
 pub struct AuthoredSet {
     pub buildings: Vec<AuthoredBuilding>,
+    /// Source rings for the assembled exterior models with a closed round
+    /// ground storey. No inferred curves on ordinary polygonal buildings.
+    pub closed_pavilions: Vec<Vec<[f64; 2]>>,
     /// Manifest entries not drawn from their model, with the reason.
     pub skipped: Vec<(String, String)>,
     pub materials: MaterialTable,
@@ -436,6 +439,7 @@ impl AuthoredSet {
     pub fn empty() -> Self {
         Self {
             buildings: vec![],
+            closed_pavilions: vec![],
             skipped: vec![],
             materials: MaterialTable::new(),
             groups: vec![],
@@ -515,6 +519,9 @@ impl AuthoredSet {
             set.index_capacity += c.indices;
             set.object_capacity += c.parts;
             set.triangles_reserved += c.indices as u64 / 3;
+            if b.report.as_ref().and_then(|r| r.ground.as_deref()) == Some("pavilion") {
+                set.closed_pavilions.push(rec.ring.iter().map(|p| p.map(f64::from)).collect());
+            }
             set.buildings.push(AuthoredBuilding {
                 id: b.id.clone(),
                 record_key: rec.id.clone(),
@@ -569,6 +576,46 @@ pub struct ModelUpload {
     pub triangles: u64,
 }
 
+// model_upload produces snorm8 XYZ, W initially zero. Preserve all three
+// normal channels and the material. The marker travels with the vertices,
+// so flat trim in the very same draw keeps its original UV projection.
+const CURVED_FINISH: u32 = 123 << 24;
+
+fn continuous_finish(name: &str) -> bool {
+    // Classify the scan, so new tints and kit aliases inherit the same
+    // projection. A directional pattern (mortar, seams, siding) must keep
+    // its authored alignment even on a curved wall.
+    let base = name.split(['@', '*', '~']).next().unwrap_or_default();
+    crate::cc0::kit_class(base).is_some_and(|scan| {
+        matches!(scan.a, "white_stucco" | "blue_metal_plate" | "concrete_wall_008")
+    })
+}
+
+fn smooth_upright(vertices: &[Vertex], indices: &[u32]) -> bool {
+    indices.chunks_exact(3).any(|tri| {
+        let [a, b, c] = [tri[0], tri[1], tri[2]].map(|i| vertices[i as usize].normal & 0x00ff_ffff);
+        if a == b && b == c || a == 0 || b == 0 || c == 0 {
+            return false;
+        }
+        let [x, y, z] = [a, b, c].map(eo_assets::glb::unpack_normal);
+        // Only a horizontal turn. Reject roof bevels and accidental
+        // interpolation between opposing normals.
+        x.y.abs().max(y.y.abs()).max(z.y.abs()) < 0.1
+            && x.dot(y).min(y.dot(z)).min(z.dot(x)) > 0.5
+            && ((a ^ b) | (a ^ c)) & 0xff00ff != 0
+    })
+}
+
+fn mark_smooth_walls(vertices: &mut [Vertex], indices: &[u32]) {
+    for tri in indices.chunks_exact(3) {
+        if smooth_upright(vertices, tri) {
+            for &i in tri {
+                vertices[i as usize].normal |= CURVED_FINISH;
+            }
+        }
+    }
+}
+
 /// Transform a cooked model into its slot: world-space vertices (white
 /// vertex colour), indices local to the model, one object per part with
 /// absolute draw ranges, world AABB, material and LOD group.
@@ -598,7 +645,7 @@ pub fn model_upload(
     let m: Mat4 = b.placement.world_from_model.as_mat4();
     let nm = Mat3::from_mat4(m).inverse().transpose();
     let white = u32::MAX;
-    let vertices: Vec<Vertex> = model
+    let mut vertices: Vec<Vertex> = model
         .positions
         .iter()
         .zip(&model.normals)
@@ -639,6 +686,12 @@ pub fn model_upload(
         }
         o.lod_group = b.group;
         o.lod_role = LOD_NEAR;
+        if eo_kit::clutter::continuous_surfaces()
+            && model.materials.get(part.material as usize).is_some_and(|m| continuous_finish(&m.name))
+        {
+            let start = part.first_index as usize;
+            mark_smooth_walls(&mut vertices, &model.indices[start..start + part.index_count as usize]);
+        }
         objects.push(o);
     }
     debug_assert!(objects.iter().all(|o| o.lod_group != NO_GROUP));
@@ -1389,6 +1442,39 @@ impl Uv0HeroLibrary {
 #[cfg(test)]
 mod kit_repeat_tests {
     use super::*;
+
+    #[test]
+    fn continuous_pavilion_preserves_flat_faces_and_panel_joints() {
+        // sf-building-112072207. The source endpoints are rounded to the
+        // same snorm8 values as the model upload, before interpolation.
+        let vertex = |x, y, z, nx: i8, nz: i8| Vertex {
+            pos: [x, y, z],
+            normal: (nx as u8 as u32) | ((nz as u8 as u32) << 16),
+            color: u32::MAX,
+        };
+        let a = vertex(-4952.9785, 54.0, -3284.4558, -20, 125);
+        let b = vertex(-4951.52, 54.0, -3284.344, 0, 127);
+        let c = vertex(-4951.52, 56.0, -3284.344, 0, 127);
+        assert!(continuous_finish("painted-stucco@ecd3a2"));
+        assert!(continuous_finish("anodized-aluminium*0.7~0.6"));
+        assert!(continuous_finish("painted-concrete"));
+        assert!(continuous_finish("cast-stone-trim"));
+        for jointed in ["brick-running-bond", "standing-seam-metal", "glazed-tile", "window-glass"] {
+            assert!(!continuous_finish(jointed), "{jointed}");
+        }
+        assert!(!continuous_finish("granite-panel"));
+        assert!(!continuous_finish("brick"));
+        assert!(smooth_upright(&[a, b, c], &[0, 1, 2]));
+        let flat = Vertex { normal: b.normal, ..a };
+        assert!(!smooth_upright(&[flat, b, c, a], &[0, 1, 2, 3, 3, 3]));
+        let mut run = [a, b, c, flat, b, c];
+        mark_smooth_walls(&mut run, &[0, 1, 2, 3, 4, 5]);
+        assert_eq!(run[0].normal, a.normal | CURVED_FINISH);
+        assert_eq!(run[2].normal, c.normal | CURVED_FINISH);
+        assert_eq!(&run[3..], &[flat, b, c]);
+        let top = Vertex { normal: eo_assets::glb::pack_normal(Vec3::Y), ..c };
+        assert!(!smooth_upright(&[a, b, top], &[0, 1, 2]));
+    }
 
     #[test]
     fn a_finish_key_reads_its_repeat_and_contrast() {

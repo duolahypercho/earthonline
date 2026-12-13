@@ -30,6 +30,9 @@ use eo_data::ElevationGrid;
 use eo_data::standards::Rulebook;
 use serde::{Deserialize, Serialize};
 
+/// Fraction of the queried radius with full terrain slope clamping.
+pub(crate) const WALK_FADE_START: f64 = 0.80;
+
 /// Terrain elevation query trait (works with real SF `ElevationGrid` or worldwide synthetic terrain).
 pub trait ElevationSampler: Send + Sync {
     fn sample_ground(&self, x: f64, z: f64) -> f64;
@@ -202,7 +205,7 @@ impl HeightSolution {
             let g_k = terrain.sample_ground(q_kerb[0], q_kerb[1]);
             let max_cross = d_kerb * self.ramp_max_slope.max(self.sidewalk_cross_slope);
             let clamped = g_p.clamp(g_k - max_cross, g_k + max_cross);
-            let fade_lo = walk_slope_cap_m * 0.80;
+            let fade_lo = walk_slope_cap_m * WALK_FADE_START;
             let w = if d_kerb <= fade_lo {
                 1.0
             } else {

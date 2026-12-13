@@ -47,6 +47,16 @@ fn ag_joint_rows(base: u32, joints: u32, j: u32, wf0: u32, wf1: u32, wt: f32, cf
     return r;
 }
 
+// Sliding leaves use the same pose in the colour, shadow and velocity
+// passes. A stopped train must have zero residual motion in a held frame.
+fn ag_rail_door(pos: vec3f, tag: u32, phase: f32) -> vec3f {
+    let part = (tag >> 16u) & 255u;
+    if (pos.x * phase <= 0.0 || (part != 15u && part != 16u)) { return pos; }
+    let plug = sign(pos.x) * 0.064 * smoothstep(0.0, 0.18, abs(phase));
+    let slide = select(-0.68, 0.68, part == 15u) * smoothstep(0.12, 1.0, abs(phase));
+    return pos + vec3f(plug, 0., slide);
+}
+
 fn ag_pose(entry: u32, pos: vec3<f32>, normal: vec3<f32>, joints: vec4<u32>, weights: vec4<f32>, tag: u32) -> AgPose {
     let index = entry & 0x0fffffffu;
     let lod = entry >> 28u;
@@ -55,7 +65,47 @@ fn ag_pose(entry: u32, pos: vec3<f32>, normal: vec3<f32>, joints: vec4<u32>, wei
     var p = pos;
     var n = normal;
     let creature = m.model_class == AG_CREATURE;
-    if (creature && (m.pad.w & AG_CREATURE_STRETCH) != 0u) {
+    if (m.skeleton == AG_RAIL) {
+        let kind = a.clip & 255u;
+        // At island platforms only the bay behind the tactile strip
+        // contracts. The same fit applies to walls, lights and signage.
+        if ((a.clip >> 21u) != 0u) {
+            let hinge = f32((a.clip >> 9u) & 4095u) * 0.001;
+            var ratio = f32(a.clip >> 21u) / 2047.0;
+            // The paired Caltrain modules carry the width at either
+            // end of the eight-metre source mesh. Interpolate before
+            // longitudinal scaling and before mitering the joint.
+            if (kind == 2u && (a.color & 0xffc00000u) == 0xff800000u) {
+                let near_fit = f32(a.color & 2047u);
+                let far_fit = f32((a.color >> 11u) & 2047u);
+                ratio = mix(near_fit, far_fit, clamp(pos.z * 0.125 + 0.5, 0.0, 1.0)) / 2047.0;
+            }
+            p.x = min(p.x, hinge) + max(0.0, p.x - hinge) * ratio;
+        }
+        if (kind == 2u) {
+            // The city already owns the grooved rails in the central
+            // corridor. Collapse those triangles only, keeping the wires.
+            if (a.color == 0xff000000u && (tag & (1u << 20u)) != 0u) {
+                p = vec3f(0.);
+            }
+            p.z *= a.steer;
+            // Continuous extrusions span the full eight-metre module.
+            // Fit just their ends to the adjacent track's miter plane.
+            if (abs(pos.z) >= 3.999) {
+                p.z += p.x * select(a.speed, a.clip_phase, pos.z > 0.);
+            }
+        } else if (kind == 4u) {
+            // The well's mapped open length scales only the canopy run.
+            p.z *= a.steer;
+            n = normalize(vec3f(n.xy,n.z/max(0.01,a.steer)));
+        } else if (kind == 5u) {
+            // Span the surveyed Caltrain tracks with a transverse gantry.
+            p.x *= a.steer;
+            n = normalize(vec3f(n.x/max(0.01,a.steer),n.yz));
+        } else if (kind == 1u) {
+            p = ag_rail_door(pos, tag, a.clip_phase);
+        }
+    } else if (creature && (m.pad.w & AG_CREATURE_STRETCH) != 0u) {
         // a leash's segment: the unit-long part stretched to its span (steer), its
         // girth by the instance scale.
         p = vec3<f32>(pos.xy * a.scale, pos.z * a.steer);

@@ -496,6 +496,8 @@ fn switches() -> Vec<(&'static str, bool)> {
         ("MARKET_BRICK", options::market_brick()),
         ("STREETSCAPE", options::streetscape()),
         ("SIDEWALK_BLEND", options::sidewalk_blend()),
+        ("SURVEYED_FRONTAGES", options::surveyed_frontages()),
+        ("BIKE_SEPARATORS", options::bike_separators()),
         ("DRIVEWAY_CUTS", options::driveway_cuts()),
         ("REAL_PAVING", options::real_paving()),
         ("SWITCHBACK_STREETS", options::switchback_streets()),

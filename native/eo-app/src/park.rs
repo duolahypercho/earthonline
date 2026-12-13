@@ -780,6 +780,24 @@ impl Preview {
         self.contains(x, z) && matches!(cover.tree_class_at(x, z), 1 | 2)
     }
 
+    /// Stand only on the actual clipped tread. The planting mask alone can extend
+    /// beyond the mesh at a verge or span a cut in the path.
+    pub(crate) fn trail_y(&self, x: f64, z: f64) -> Option<f64> {
+        if !self.trails.as_ref()?.contains(x, z) {
+            return None;
+        }
+        let mesh = self.collision.get(&TileKey::of(x, z))?;
+        mesh.street.iter().filter_map(|tri| {
+            let [a, b, c] = tri.map(|p| glam::DVec2::new(p[0] - x, p[2] - z));
+            let w = [b.perp_dot(c), c.perp_dot(a), a.perp_dot(b)];
+            let sum = w.iter().sum::<f64>();
+            if sum.abs() < 1e-10 || w.iter().any(|&v| v * sum < 0.0) {
+                return None;
+            }
+            Some((w[0] * tri[0][1] + w[1] * tri[1][1] + w[2] * tri[2][1]) / sum)
+        }).max_by(f64::total_cmp)
+    }
+
     pub fn has_trails(&self) -> bool {
         self.trails.is_some()
     }

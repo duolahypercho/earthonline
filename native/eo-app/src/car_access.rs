@@ -80,7 +80,13 @@ impl CarAccess {
             };
             let drawn = i.and_then(|i| visual.override_body(i));
             self.boarding = library.and_then(|lib| crate::boarding::Transfer::start(player, world, lib, drawn));
-            if self.boarding.is_none() && library.is_some_and(|l| l.meta.vehicle_poses)
+            // Only a rigged car can have a rejected door route. Bodies without a
+            // seat anchor use the same instant toggle for entering and leaving.
+            let animated = library.is_some_and(|lib| lib.meta.vehicle_poses && i.is_some_and(|idx| {
+                let body = visual.vehicle_body(idx, &player.vehicles[idx]);
+                lib.model(body).is_some_and(|model| lib.meta.driver_cabins.contains_key(&model))
+            }));
+            if self.boarding.is_none() && animated
                 && i.is_some() && (matches!(player.mode, Mode::Driving(i) if player.vehicles[i].forward_speed(world).abs() <= 0.5) || player.mode == Mode::OnFoot)
                 && player.nearby_boat(world).is_none() {
                 // Keep the door closed when its standing point or the path to it is obstructed.
@@ -89,7 +95,7 @@ impl CarAccess {
             }
         }
         let Some(transfer) = &self.boarding else { return player.advance(world, &input, dt) };
-        player.clear_vehicle_toggle();
+        player.clear_pending_taps();
         let steps = player.advance(world, &crate::boarding::hold(), dt);
         if transfer.expired(player) {
             transfer.finish(player, world);
@@ -126,9 +132,9 @@ impl CarAccess {
             // no animated transfer: F enters or leaves the car at once, as without the switch.
             return player.advance(world, &input, dt);
         };
-        input.vehicle_toggle = false;
-        player.clear_vehicle_toggle();
         let Some(body) = body else {
+            input.vehicle_toggle = false;
+            player.clear_vehicle_toggle();
             self.active = None;
             return player.advance(world, &input, dt);
         };
@@ -141,6 +147,7 @@ impl CarAccess {
             handbrake: true,
             ..Default::default()
         };
+        player.clear_pending_taps();
         let steps = player.advance(world, &hold, dt);
         let duration = body.rig.seconds(transfer.clip);
         if transfer.elapsed(player.ticks) >= duration {

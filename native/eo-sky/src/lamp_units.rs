@@ -53,7 +53,7 @@ pub fn population_on(sun_alt_deg: f64, dome: f64) -> f64 {
 /// The CCT bin's tint at `cct` over the nominal's (linear sRGB, unit luminance
 /// ratio; the colour the eye adapted to the nominal sees).
 fn bin_tint(cct: f64) -> [f64; 3] {
-    let d = crate::lights::degree_of_adaptation(crate::lights::NIGHT_ADAPTING_CD_M2, crate::lights::DARK_SURROUND_F);
+    let d = crate::lights::night_source_adaptation();
     let c = crate::shops::adapted_source(cct, NOMINAL_CCT_K, d);
     let n = crate::shops::adapted_source(NOMINAL_CCT_K, NOMINAL_CCT_K, d);
     [c[0] / n[0], c[1] / n[1], c[2] / n[2]]

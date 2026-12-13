@@ -67,6 +67,8 @@ pub struct Corridor {
     pub bike_left: bool,
     pub bike_right: bool,
     pub bike_separated: bool,
+    #[serde(default, skip_serializing_if = "crate::ingest::no_tracks")]
+    pub kerbside_tracks: [Option<crate::ingest::KerbsideTrack>; 2],
     pub bus_lane: bool,
     pub parking_left: crate::ingest::ParkingSideHint,
     pub parking_right: crate::ingest::ParkingSideHint,
@@ -260,6 +262,15 @@ pub fn clean_network_with_switchbacks(
     source: &SourceNetwork,
     rulebook: &Rulebook,
     switchback_way_ids: &HashSet<String>,
+) -> Result<CleanedNetwork> {
+    clean_network_with_frontages(source, rulebook, switchback_way_ids, false)
+}
+
+pub(crate) fn clean_network_with_frontages(
+    source: &SourceNetwork,
+    rulebook: &Rulebook,
+    switchback_way_ids: &HashSet<String>,
+    surveyed_frontages: bool,
 ) -> Result<CleanedNetwork> {
     let lane_w = rulebook.lane_width_urban()?;
     let parking_w = rulebook.parking_parallel_width()?;
@@ -590,17 +601,35 @@ pub fn clean_network_with_switchbacks(
                 0.0
             };
             comb.width_m = Some(sep_m + 0.5 * (w_i + w_j));
-            let pos_opt = |o: Option<f64>| o.filter(|&v| v.is_finite() && v > 0.1);
-            let max_opt = |a: Option<f64>, b: Option<f64>| match (pos_opt(a), pos_opt(b)) {
+            // Measured zero is an absent sidewalk. Keep it distinct from an
+            // unknown side so S2 won't substitute a rulebook default.
+            let valid = |o: Option<f64>| {
+                o.filter(|&v| v.is_finite() && if surveyed_frontages { v >= 0.0 } else { v > 0.1 })
+            };
+            let max_opt = |a: Option<f64>, b: Option<f64>| match (valid(a), valid(b)) {
                 (Some(x), Some(y)) => Some(x.max(y)),
                 (Some(x), None) => Some(x),
                 (None, Some(y)) => Some(y),
                 (None, None) => None,
             };
-            // `wj` runs opposite to `wi`, so `wj`'s outer right sidewalk sits on `wi`'s left side
-            // and `wj`'s outer left sidewalk sits on `wi`'s right side.
-            comb.sidewalk_left_m = max_opt(wi.sidewalk_left_m, wj.sidewalk_right_m);
-            comb.sidewalk_right_m = max_opt(wi.sidewalk_right_m, wj.sidewalk_left_m);
+            // Widths follow vertex order. Opposite traffic with one Reverse
+            // way means both polylines actually point in the same direction.
+            let (left, right) = if surveyed_frontages && wi.oneway != wj.oneway {
+                (wj.sidewalk_left_m, wj.sidewalk_right_m)
+            } else {
+                (wj.sidewalk_right_m, wj.sidewalk_left_m)
+            };
+            comb.sidewalk_left_m = max_opt(wi.sidewalk_left_m, left);
+            comb.sidewalk_right_m = max_opt(wi.sidewalk_right_m, right);
+            if surveyed_frontages {
+                let mut other = wj.kerbside_tracks;
+                if wi.oneway == wj.oneway {
+                    other.reverse();
+                }
+                for (track, incoming) in comb.kerbside_tracks.iter_mut().zip(other) {
+                    *track = track.or(incoming);
+                }
+            }
             comb.surface = wi.surface.clone().or_else(|| wj.surface.clone());
             comb.sidewalk_surface = wi
                 .sidewalk_surface
@@ -981,6 +1010,7 @@ pub fn clean_network_with_switchbacks(
                 bike_left: w.bike_left,
                 bike_right: w.bike_right,
                 bike_separated: w.bike_separated,
+                kerbside_tracks: w.kerbside_tracks,
                 bus_lane: w.bus_lane,
                 parking_left: w.parking_left,
                 parking_right: w.parking_right,
@@ -1702,6 +1732,41 @@ mod tests {
             for leg in &cl.legs {
                 assert_eq!(net.corridors[leg.corridor_idx].level_id, cl.level_id);
             }
+        }
+    }
+
+    #[test]
+    fn surveyed_frontages_on_divided_roads_preserve_zero_and_follow_vertex_order() {
+        let rb = Rulebook::bundled("us-ca-sf").unwrap();
+        let width = rb.sidewalk_width_commercial().unwrap();
+        for reverse_points in [false, true] {
+            // Reuse the parallel pair as a ground-level divided boulevard.
+            let mut src = build_world_hardset_network("motorway-stack-interchange").unwrap();
+            src.ways.retain(|w| matches!(w.id.as_str(), "mw-ew-wb" | "mw-ew-eb"));
+            for way in &mut src.ways {
+                way.highway = "secondary".into();
+                way.bridge = false;
+                way.layer = 0;
+            }
+            src.ways[0].sidewalk_left_m = Some(0.0);
+            let other = &mut src.ways[1];
+            if reverse_points {
+                other.points.reverse();
+                other.oneway = SourceOneway::Reverse;
+                other.sidewalk_left_m = Some(width);
+            } else {
+                other.sidewalk_right_m = Some(width);
+            }
+            let net = clean_network_with_frontages(&src, &rb, &HashSet::new(), true).unwrap();
+            assert_eq!(net.merged_divided_pairs, 1);
+            let c = &net.corridors[0];
+            assert_eq!(c.sidewalk_left_m, Some(0.0));
+            assert_eq!(c.sidewalk_right_m, Some(width));
+
+            let legacy = clean_network(&src, &rb).unwrap();
+            let c = &legacy.corridors[0];
+            assert_eq!(c.sidewalk_left_m, (!reverse_points).then_some(width));
+            assert_eq!(c.sidewalk_right_m, reverse_points.then_some(width));
         }
     }
 

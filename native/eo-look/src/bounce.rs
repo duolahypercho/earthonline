@@ -100,7 +100,7 @@ pub fn added_irradiance_whole(f: &LookFrame, share: f64, lower: f64, cloud: f64,
 /// ground, the key's beam on it (`key` x `sun_up`, the key direction's height)
 /// over the beam and the sky facing up (`sky_up`). The ground's albedo cancels:
 /// the part taken out and the exitance put back are the SH's own (eo-render
-/// light_balance.rs `fill_lx`, the uniform's `lx[16..18].w`). Zero with the
+/// light_balance.rs `fill_lx`, the uniform's `lx[16,22,18].w`). Zero with the
 /// daylight out (`weight` 0) or the sun down.
 pub fn sh_ground_sun(ground_down: Rgb, sky_up: Rgb, key: Rgb, sun_up: f64, weight: f64) -> Rgb {
     let up = sun_up.max(0.0);

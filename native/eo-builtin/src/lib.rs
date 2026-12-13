@@ -19,6 +19,8 @@ pub const TABLES: &[(&str, &str)] = &[
     ("eo-landmarks/data/landmarks-js.json", include_str!("../../eo-landmarks/data/landmarks-js.json")),
     ("eo-landmarks/data/sf-rail-tunnels.json", include_str!("../../eo-landmarks/data/sf-rail-tunnels.json")),
     ("eo-landmarks/data/sf-subway-dimensions.json", include_str!("../../eo-landmarks/data/sf-subway-dimensions.json")),
+    ("eo-landmarks/data/sf-trains.json", include_str!("../../eo-landmarks/data/sf-trains.json")),
+    ("eo-landmarks/data/sf-terminal.json", include_str!("../../eo-landmarks/data/sf-terminal.json")),
     ("eo-landmarks/data/sf-subway.json", include_str!("../../eo-landmarks/data/sf-subway.json")),
     ("eo-landmarks/data/skyline-buildings.json", include_str!("../../eo-landmarks/data/skyline-buildings.json")),
 ];

@@ -81,26 +81,26 @@ impl V3 {
     pub const fn new(x: f64, y: f64, z: f64) -> Self {
         Self { x, y, z }
     }
-    fn add(self, o: V3) -> V3 {
+    pub(super) fn add(self, o: V3) -> V3 {
         V3::new(self.x + o.x, self.y + o.y, self.z + o.z)
     }
-    fn sub(self, o: V3) -> V3 {
+    pub(super) fn sub(self, o: V3) -> V3 {
         V3::new(self.x - o.x, self.y - o.y, self.z - o.z)
     }
-    fn mul(self, s: f64) -> V3 {
+    pub(super) fn mul(self, s: f64) -> V3 {
         V3::new(self.x * s, self.y * s, self.z * s)
     }
     fn dot(self, o: V3) -> f64 {
         self.x * o.x + self.y * o.y + self.z * o.z
     }
-    fn cross(a: V3, b: V3) -> V3 {
+    pub(super) fn cross(a: V3, b: V3) -> V3 {
         V3::new(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x)
     }
-    fn length(self) -> f64 {
+    pub(super) fn length(self) -> f64 {
         (self.x * self.x + self.y * self.y + self.z * self.z).sqrt()
     }
     /// `normalize()` = `divideScalar(length() || 1)` = `multiplyScalar(1 / l)`.
-    fn normalize(self) -> V3 {
+    pub(super) fn normalize(self) -> V3 {
         let l = self.length();
         let l = if l == 0.0 || l.is_nan() { 1.0 } else { l };
         self.mul(1.0 / l)

@@ -64,7 +64,36 @@ struct RtTrace {
 @group(2) @binding(3) var rt_in_d: texture_2d<f32>;
 @group(2) @binding(4) var rt_out_a: texture_storage_2d<rgba16float, write>;
 @group(2) @binding(5) var rt_out_b: texture_storage_2d<rgba32float, write>;
+// sf:SURFACE_LIGHTING-
 @group(2) @binding(6) var rt_out_c: texture_storage_2d<r32float, write>;
+// sf:SURFACE_LIGHTING+
+@group(2) @binding(6) var rt_out_c: texture_storage_2d<rg32float, write>;
+@group(2) @binding(9) var rt_direction: texture_2d<f32>;
+@group(2) @binding(10) var rt_previous_direction: texture_2d<f32>;
+
+@group(1) @binding(3) var rt_gb_finish: texture_2d<f32>;
+
+// Integrate the unresolved lobe with the existing cosine rays. The
+// material's directional albedo is already applied in the composite.
+// Fade to the hemisphere at grazing views where cosine sampling is noisy.
+fn rt_broad_weight(n: vec3f, v: vec3f, d: vec3f, perceptual: f32) -> f32 {
+    let nv = clamp(dot(n, v), 0., 1.);
+    let nl = max(0., dot(n, d));
+    let nh2 = (nv + nl) * (nv + nl) / max(1e-5, 2. + 2. * dot(v, d));
+    let rough = clamp(perceptual, 0.50, 1.);
+    let a2 = rough * rough * rough * rough;
+    let den = 1. + (a2 - 1.) * min(nh2, 1.);
+    let smith = nl * sqrt(a2 + (1. - a2) * nv * nv)
+              + nv * sqrt(a2 + (1. - a2) * nl * nl);
+    let albedo = lk_rough_albedo(nv, rough).x;
+    let weight = a2 / max(1e-5, 2. * den * den * smith * albedo);
+    return mix(1., weight, smoothstep(0.42, 0.84, nv));
+}
+
+fn rt_direction_ratio(pair: vec2f) -> f32 {
+    return select(1., pair.x / max(1e-6, pair.y), pair.y > 1e-6);
+}
+// sf:end
 @group(2) @binding(7) var<uniform> rt_step: vec4<u32>;
 @group(2) @binding(8) var rt_in_e: texture_2d<f32>;
 
@@ -133,19 +162,32 @@ fn rt_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
 // sf:RADIANCE_CACHE+
         let rc_hit_p = o + d * h.t;
         let rc_mb = rc_sample_irradiance(rc_hit_p, h.n, -d);
+// sf:DYNAMIC_LIGHTING+
+        let hit_sky_eff = 0.0;
+// sf:RADIANCE_CACHE&!DYNAMIC_LIGHTING+
         let hit_sky_eff = rt.params.z * (1.0 - 0.85 * rc_mb.a);
 // sf:RADIANCE_CACHE-
         let hit_sky_eff = rt.params.z;
 // sf:end
 // sf:RT_REFINE-
         l = rt_hit_light(h, o, d, hit_sky_eff, 2.0 * rt.fwd.w);
-// sf:RT_REFINE+
+// sf:RT_REFINE&!SURFACE_LIGHTING+
         l = rt_hit_light(h, o, d, hit_sky_eff, 2.0 * rt.fwd.w, 0.55);
+// sf:RT_REFINE&SURFACE_LIGHTING+
+        // A sampled emitter has the same radiance on glossy and diffuse paths.
+        // The irradiance firefly limit below still applies.
+        l = rt_hit_light(h, o, d, hit_sky_eff, 2.0 * rt.fwd.w, 1.0);
 // sf:end
 // sf:RADIANCE_CACHE+
         l = l + rc_mb.rgb * (h.albedo / LK_PI) * (0.85 * rc_mb.a);
 // sf:end
         open = 0.0;
+// sf:ENCLOSED_LIGHT+
+    } else {
+        let escape = rt_escape(world);
+        l = escape.rgb + l * escape.a;
+        open = escape.a;
+// sf:end
     }
     // one cosine-distributed sample: the irradiance estimate is pi x its radiance,
     // soft-clamped relative to exposure to eliminate single-ray bounce fireflies.
@@ -159,6 +201,11 @@ fn rt_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (gi_lum > gi_cap) {
         irr = irr * (gi_cap / max(gi_lum, 1e-5));
     }
+// sf:SURFACE_LIGHTING+
+    let y = lk_luma(irr);
+    let weight = rt_broad_weight(n, normalize(-c.xyz), d, textureLoad(rt_gb_finish, px, 0).a);
+    textureStore(rt_out_c, hp, vec4f(y * weight, y, 0., 0.));
+// sf:end
     textureStore(rt_out_a, hp, vec4<f32>(irr, open));
     textureStore(rt_out_b, hp, vec4<f32>(n, vd));
 }
@@ -176,13 +223,20 @@ fn rt_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
     let hp = vec2<i32>(gid.xy);
-    let cur = textureLoad(rt_in_a, hp, 0);
+    var cur = textureLoad(rt_in_a, hp, 0);
+    var empty_frames = 0.;
     let g = textureLoad(rt_in_b, hp, 0);
     if (g.w < 0.0) {
         textureStore(rt_out_a, hp, vec4<f32>(0.0));
         textureStore(rt_out_b, hp, vec4<f32>(0.0));
         return;
     }
+// sf:SURFACE_LIGHTING+
+    var angular = textureLoad(rt_direction, hp, 0).xy;
+    var old_angular = vec2f(0.);
+    var angular_support = 0.;
+    let finish = clamp(textureLoad(rt_gb_finish, hp * 2, 0).a, 0.5, 1.);
+// sf:end
     var hist = vec4<f32>(0.0);
     var mom = vec4<f32>(0.0);
     if (rt.prev_cam.w > 0.5) {
@@ -216,12 +270,27 @@ fn rt_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
                 }
                 let bw = select(1.0 - fr.x, fr.x, o.x == 1) * select(1.0 - fr.y, fr.y, o.y == 1);
                 hist = hist + textureLoad(rt_in_d, q, 0) * bw;
-                mom = mom + textureLoad(rt_in_e, q, 0) * bw;
+                let prior = textureLoad(rt_in_e, q, 0);
+// sf:SURFACE_LIGHTING-
+                mom = mom + prior * bw;
+// sf:SURFACE_LIGHTING+
+                // Decode each tap before interpolation. The integer part is the
+                // consecutive empty frame count, the fraction is half roughness.
+                mom += vec4f(prior.xyz, floor(prior.w)) * bw;
+                let keep = bw * lk_lobe_support(finish, 2. * fract(prior.w));
+                old_angular += textureLoad(rt_previous_direction, q, 0).xy * keep;
+                angular_support += keep;
+// sf:end
                 wsum = wsum + bw;
             }
             if (wsum > 0.05) {
                 hist = hist / wsum;
                 mom = mom / wsum;
+// sf:SURFACE_LIGHTING+
+                old_angular /= max(angular_support, 1e-6);
+                var angles = vec2f(0.);
+                var current_support = 0.;
+// sf:end
                 // 3x3 variance-guided neighborhood clamp to prevent disocclusion ghosting & firefly trails.
                 var m1 = vec4<f32>(0.0);
                 var m2 = vec4<f32>(0.0);
@@ -240,6 +309,11 @@ fn rt_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
 // sf:end
                             let s = textureLoad(rt_in_a, nq, 0);
                             m1 = m1 + s;
+// sf:SURFACE_LIGHTING+
+                            let keep = lk_lobe_support(finish, textureLoad(rt_gb_finish, nq * 2, 0).a);
+                            angles += textureLoad(rt_direction, nq, 0).xy * keep;
+                            current_support += keep;
+// sf:end
                             m2 = m2 + s * s;
                             cnt = cnt + 1.0;
                         }
@@ -247,8 +321,41 @@ fn rt_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
                 }
                 if (cnt >= 3.0) {
                     let mean = m1 / cnt;
+// sf:SURFACE_LIGHTING+
+                    let previous = hist;
+                    // The moments describe spatial means, each from up to
+                    // nine rays. Scale variance to single-ray support before
+                    // deciding that a dark footprint really observed darkness.
+                    let spread = max(0., mom.z - mom.y * mom.y);
+                    let sparse = spread * cnt > mom.y * mom.y;
+                    let edited = rt_changed_near(world, g.xyz, rt.fwd.w);
+                    if (cnt >= 6.) {
+                        if (lk_luma(mean.rgb) <= 1e-6 && sparse) {
+                            empty_frames = min(6., floor(mom.w + 0.5) + 1.);
+                            if (edited && !rt_has_lit_neighbor(hp, g, rt_in_a, rt_in_b, rt_gb_finish, -1.)) {
+                                empty_frames = 6.;
+                            }
+                        }
+                        // An eight-frame history of spatial estimates already
+                        // covers 48–72 samples. A 24-frame EMA retained 36%
+                        // of the previous illumination even after 24 frames.
+                        // The light can move during an edit. Shorten the history
+                        // there and start a new estimate when the source appears.
+                        let limit = select(7., select(3., 0., mom.y <= 1e-6), edited);
+                        mom.x = min(mom.x, limit);
+                        cur = vec4f(mean.rgb, cur.a);
+                        angular = angles / max(current_support, 1.);
+                    }
+// sf:end
                     let sigma = sqrt(max(m2 / cnt - mean * mean, vec4<f32>(0.0)));
                     hist = clamp(hist, max(mean - sigma * 2.75, vec4<f32>(0.0)), mean + sigma * 2.75);
+// sf:SURFACE_LIGHTING+
+                    if (empty_frames > 0. && empty_frames < 6.) {
+                        hist = vec4f(previous.rgb, hist.a);
+                    } else if (empty_frames >= 6.) {
+                        mom = vec4f(0.);
+                    }
+// sf:end
                 }
             } else {
                 hist = vec4<f32>(0.0);
@@ -257,9 +364,15 @@ fn rt_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
     }
     let n = min(mom.x + 1.0, rt.params.w);
+// sf:SURFACE_LIGHTING+
+    let reuse = select(1., 1. / n, angular_support > 0.05);
+    let moment = mix(old_angular, angular, reuse);
+    textureStore(rt_out_c, hp, vec4f(moment, 0., 0.));
+    empty_frames += 0.5 * finish;
+// sf:end
     let gs = rt_guide(cur, g.xyz);
     textureStore(rt_out_a, hp, mix(hist, cur, 1.0 / n));
-    textureStore(rt_out_b, hp, vec4<f32>(n, mix(mom.yz, vec2<f32>(gs, gs * gs), 1.0 / n), 0.0));
+    textureStore(rt_out_b, hp, vec4<f32>(n, mix(mom.yz, vec2<f32>(gs, gs * gs), 1.0 / n), empty_frames));
 }
 
 // ---------------------------------------------------------------------------
@@ -299,7 +412,12 @@ fn rt_atrous(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (step == 0) {
         textureStore(rt_out_a, hp, c0);
         if (last) {
+// sf:SURFACE_LIGHTING+
+            let ratio = rt_direction_ratio(textureLoad(rt_direction, hp, 0).xy);
+            textureStore(rt_out_c, hp, vec4f(g0.w, ratio, 0., 0.));
+// sf:SURFACE_LIGHTING-
             textureStore(rt_out_c, hp, vec4<f32>(g0.w));
+// sf:end
         }
         return;
     }
@@ -330,6 +448,12 @@ fn rt_atrous(@builtin(global_invocation_id) gid: vec3<u32>) {
     let sd = sqrt(var3 / 9.0) / (1.0 + f32(rt_step.z));
     let young = 1.0 - lk_smooth(1.0, 6.0, n0);
     let lstop = RT_LUMA_SIGMA * sd + (RT_LUMA_FLOOR + young) * max(i0, 1e-3);
+// sf:SURFACE_LIGHTING+
+    var direction_sum = vec2f(0.);
+    // The final pass reads the angular moments directly. The finish
+    // travels with them in the existing full-precision history target.
+    let finish = 2. * fract(textureLoad(rt_in_c, hp, 0).w);
+// sf:end
     var sum = vec4<f32>(0.0);
     var wsum = 0.0;
     for (var dy = -2; dy <= 2; dy++) {
@@ -347,15 +471,32 @@ fn rt_atrous(@builtin(global_invocation_id) gid: vec3<u32>) {
             let dist = abs(dot(pq - p0, g0.xyz));
             let wp = exp(-dist / tol);
             let cq = textureLoad(rt_in_a, q, 0);
+// sf:SURFACE_LIGHTING-
             let wl = exp(-abs(rt_guide(cq, gq.xyz) - i0) / lstop);
+// sf:SURFACE_LIGHTING+
+            // After disocclusion or a lighting edit, a single dark sample
+            // has zero variance. Do not let it reject all of its lit peers.
+            let iq = rt_guide(cq, gq.xyz);
+            let wl = exp(-abs(iq - i0) / max(lstop, young * 4. * max(i0, iq)));
+// sf:end
             let w = kern[dx + 2] * kern[dy + 2] * wn * wp * wl;
             sum = sum + cq * w;
+// sf:SURFACE_LIGHTING+
+            if (last) {
+                let adjacent = 2. * fract(textureLoad(rt_in_c, q, 0).w);
+                direction_sum += textureLoad(rt_direction, q, 0).xy * (w * lk_lobe_support(finish, adjacent));
+            }
+// sf:end
             wsum = wsum + w;
         }
     }
     let r = select(c0, sum / wsum, wsum > 1e-6);
     textureStore(rt_out_a, hp, r);
     if (last) {
+// sf:SURFACE_LIGHTING+
+        textureStore(rt_out_c, hp, vec4f(g0.w, rt_direction_ratio(direction_sum), 0., 0.));
+// sf:SURFACE_LIGHTING-
         textureStore(rt_out_c, hp, vec4<f32>(g0.w));
+// sf:end
     }
 }

@@ -194,6 +194,15 @@ pub const RT_DYN_VTAG_TAILLIGHT: u8 = 5;
 pub const RT_DYN_VTAG_LAMP_GLOW: u8 = 6;
 pub const RT_DYN_VTAG_PERSON: u8 = 7;
 
+/// Opaque surfaces only. Reserve 0..=7 for unclassified and special hits.
+/// The proxy has one byte after RGB. The remaining 248 codes fit 15 metallic
+/// steps (including exactly 0.5) and 16 roughness steps, both linear.
+pub(crate) fn opaque_material_tag(roughness: f32, metallic: f32) -> u8 {
+    let rough = (roughness.clamp(0.0, 1.0) * 15.0).round() as u8;
+    let metal = (metallic.clamp(0.0, 1.0) * 14.0).round() as u8;
+    8 + (metal << 4) + rough
+}
+
 /// Bit flags packed into `RtDynInstGpu::meta[2]` (`extra_flags`) for vehicles (mirrors `rt_scene.wgsl`).
 pub const RT_VEH_IN_BORE: u32 = 1 << 0;
 pub const RT_VEH_PARKED: u32 = 1 << 1;
@@ -234,8 +243,47 @@ struct RtWaterParams {
     field: [f32; 4],
     /// `[sea_level_y (m), active (1/0), water_clock_s (s), wind_rough (0.04..0.55)]`
     sea: [f32; 4],
-    /// `[local_lights_enabled (1/0), neon_emit_gain (1.0), max_lights (FRAME_LIGHT_CAP), spare]`
+    /// `[local_lights_enabled (1/0), neon_emit_gain (1.0), max_lights (FRAME_LIGHT_CAP), changed bounds]`
     lights: [f32; 4],
+    /// Pairs of world-space corners, only consulted when a sparse history goes dark.
+    changes: [[[f32; 4]; 2]; 4],
+}
+
+/// Retain only active, edited static geometry. A dynamic TLAS refresh or a
+/// camera crossing a residency boundary is not itself a lighting event.
+#[derive(Default)]
+struct StaticChanges(Vec<(Vec3, Vec3)>);
+
+impl StaticChanges {
+    fn record(&mut self, active: &[RtKey], key: RtKey, min: Vec3, max: Vec3) {
+        if active.binary_search(&key).is_ok() {
+            self.0.push((min, max));
+        }
+    }
+
+    // Consume on the next rendered frame, never on a prepare-only submission.
+    // Streaming bursts favour the four closest distinct changes. More distant
+    // receivers keep the ordinary short, variance-limited history.
+    fn publish(&mut self, eye: Vec3, params: &mut RtWaterParams) -> bool {
+        if self.0.is_empty() && params.lights[3] == 0.0 {
+            return false;
+        }
+        let distance = |&(lo, hi): &(Vec3, Vec3)| (lo - eye).max(eye - hi).max(Vec3::ZERO).length_squared();
+        self.0.sort_unstable_by(|a, b| distance(a).total_cmp(&distance(b)));
+        let mut count = 0;
+        for (min, max) in self.0.drain(..) {
+            let bounds = [min.extend(0.0).to_array(), max.extend(0.0).to_array()];
+            if !params.changes[..count].contains(&bounds) {
+                params.changes[count] = bounds;
+                count += 1;
+                if count == params.changes.len() {
+                    break;
+                }
+            }
+        }
+        params.lights[3] = count as f32;
+        true
+    }
 }
 
 /// Whether a vehicle snapshot changed enough (count, model, paint, lamp/parked flags, move or rotation) to warrant a TLAS refresh.
@@ -659,6 +707,7 @@ struct SceneState {
     stats: RtSceneStats,
     /// Shore-masked Bay/Pacific water uniform state (binding 15).
     water_params: RtWaterParams,
+    static_changes: Option<StaticChanges>,
     water_shore_ready: bool,
     /// (`--interior-pbr`) the market's box's rows (None: none) and its practicals' scale and count.
     interior_box_gpu: Option<[[f32; 4]; 3]>,
@@ -693,6 +742,7 @@ pub struct RtScene {
     local_count_buf: wgpu::Buffer,
     /// (`--interior-pbr`) rt_scene.wgsl bindings 7 and 8 (made only with its code compiled in).
     interior_bufs: Option<(wgpu::Buffer, wgpu::Buffer)>,
+    source_lighting: bool,
     /// (`--interior-volumes`) rt_scene.wgsl binding 18 (compute-only; `blend-rt` reads Group 1's `lx_interiors`).
     interior_volumes_buf: Option<wgpu::Buffer>,
     tlas: Mutex<wgpu::Tlas>,
@@ -724,6 +774,24 @@ pub struct RtSceneInit<'a> {
 /// rt_scene.wgsl: group 0 of every tracing pipeline and the hit's shading.
 pub const SCENE_WGSL: crate::shader_src::WgslSrc = crate::shader_src::WgslSrc(|| crate::wgsl!("rt_scene.wgsl"));
 
+pub(crate) fn selected_scene() -> String {
+    let mut source = crate::look::sf_select(&SCENE_WGSL);
+    if source.contains("fn rt_gilt_finish(") {
+        let gc = &eo_landmarks::LandmarksJs::get().surfaces.kinds["gilded-cladding"];
+        let n = |key| eo_landmarks::data::num(gc, key);
+        let (rough, metal) = if eo_landmarks::towers_level() >= 4 {
+            (eo_landmarks::towers3::GILT4_ROUGHNESS, 1.0)
+        } else {
+            (n("giltRoughness"), n("giltMetalness"))
+        };
+        source.push_str(&format!(
+            "\nconst RT_GILT: vec4f = vec4f({:.6}, {:.6}, {rough:.6}, {metal:.6});\n",
+            n("warmFrom"), n("warmTo")
+        ));
+    }
+    source
+}
+
 /// A tracing pass's shader source: the ray-query extension, the look's
 /// common code, the street constants, the scene (rt_scene.wgsl), then `pass`.
 pub fn module_source(pass: &str) -> String {
@@ -741,7 +809,7 @@ pub fn module_source(pass: &str) -> String {
         crate::look::look_common_source(),
         crate::look::street_constants_wgsl(),
         rt_pass_gi_fallback,
-        crate::look::sf_select(&SCENE_WGSL),
+        selected_scene(),
         pass_sel,
     )
 }
@@ -762,7 +830,7 @@ pub fn city_blend_trace_wgsl(group: u32) -> String {
 }
 
 fn blend_trace_wgsl_ex(group: u32, share_city_materials: bool) -> String {
-    let selected = crate::look::sf_select(&SCENE_WGSL);
+    let selected = selected_scene();
     let mut out = String::with_capacity(selected.len());
     for line in selected.split_inclusive('\n') {
         let trimmed = line.trim_start();
@@ -1215,6 +1283,7 @@ impl RtScene {
             field: [0.0, 0.0, 1.0, 1.0],
             sea: [0.0, 0.0, 0.0, 0.16],
             lights: [0.0, 1.0, crate::sky::FRAME_LIGHT_CAP as f32, 0.0],
+            changes: Default::default(),
         };
         let water_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("rt-water-params"),
@@ -1317,6 +1386,7 @@ impl RtScene {
             local_lights_buf,
             local_count_buf,
             interior_bufs,
+            source_lighting: features.source_lighting,
             interior_volumes_buf,
             tlas: Mutex::new(tlas),
             bgl,
@@ -1348,12 +1418,13 @@ impl RtScene {
                 tlas_live: false,
                 stats: RtSceneStats::default(),
                 water_params: init_water,
+                static_changes: features.surface_lighting.then(StaticChanges::default),
                 water_shore_ready: false,
                 interior_box_gpu: None,
                 interior_params: init_int,
                 interior_light_count: 0,
             }),
-            bytes: TABLE_ENTRIES as u64 * 16 + layers as u64 * 16 + int_bytes + dyn_buf_bytes + water_field_bytes + 48 + 96,
+            bytes: TABLE_ENTRIES as u64 * 16 + layers as u64 * 16 + int_bytes + dyn_buf_bytes + water_field_bytes + std::mem::size_of::<RtWaterParams>() as u64 + 96,
         }
     }
 
@@ -1793,11 +1864,7 @@ impl RtScene {
         let triangles = geoms.iter().map(|g| g.index_count as u64 / 3).sum();
         let mut st = self.state.lock().unwrap();
         if let Some(old) = st.entries.insert(key, Entry { geoms, min, max, triangles, built: None }) {
-            st.spatial.remove(key, old.min, old.max);
-            st.built_set.remove(&key);
-            if let Some(b) = old.built {
-                st.table.free(b.table_at, b.table_len);
-            }
+            Self::retire(&mut st, key, old);
         }
         st.spatial.insert(key, min, max);
     }
@@ -1806,11 +1873,19 @@ impl RtScene {
     pub fn remove(&self, key: RtKey) {
         let mut st = self.state.lock().unwrap();
         if let Some(old) = st.entries.remove(&key) {
-            st.spatial.remove(key, old.min, old.max);
-            st.built_set.remove(&key);
-            if let Some(b) = old.built {
-                st.table.free(b.table_at, b.table_len);
+            Self::retire(&mut st, key, old);
+        }
+    }
+
+    fn retire(st: &mut SceneState, key: RtKey, old: Entry) {
+        st.spatial.remove(key, old.min, old.max);
+        st.built_set.remove(&key);
+        if let Some(b) = old.built {
+            // A material swap can reuse both the key and the bounds.
+            if let Some(changes) = &mut st.static_changes {
+                changes.record(&st.instances, key, old.min, old.max);
             }
+            st.table.free(b.table_at, b.table_len);
         }
     }
 
@@ -1850,11 +1925,16 @@ impl RtScene {
         if st.interior_box_gpu.is_none() && st.interior_light_count == 0 {
             return;
         }
-        let (night_k, lamps_on, beam) = match look.sky.terms() {
-            Some(t) => ((t.lamp_units_per_lux * 0.48) as f32, t.lamps_on.clamp(0.0, 1.0) as f32, eo_sky::night::mean_beam(&t.weather) as f32),
-            None => (0.0014, 0.0, 1.0),
+        let next = if self.source_lighting {
+            // Raster has already integrated the lamp schedule, sky, deck and
+            // station exposure. Never apply a second day/night blend at a hit.
+            look.sky.source_transport().filter(|_| look.options.sky.lights).map_or([0.; 4], |frame| {
+                [frame.indoor_units_per_cd, 1., frame.sun_transmission, st.interior_light_count as f32]
+            })
+        } else {
+            // Legacy replay. The old sky terms slot was always empty.
+            [0.0014, 0., 1., st.interior_light_count as f32]
         };
-        let next = [night_k, lamps_on, beam, st.interior_light_count as f32];
         if st.interior_params.light_scale != next {
             st.interior_params.light_scale = next;
             let params = st.interior_params;
@@ -1895,6 +1975,12 @@ impl RtScene {
         guard.stats.updates += 1;
         guard.frame_seq = guard.frame_seq.wrapping_add(1);
         self.update_scene(&mut guard, enc, eye, self.config.build_triangles, false);
+        let st = &mut *guard;
+        if let Some(changes) = &mut st.static_changes
+            && changes.publish(eye, &mut st.water_params)
+        {
+            self.queue.write_buffer(&self.water_buf, 0, bytemuck::bytes_of(&st.water_params));
+        }
     }
 
     /// (bench settling, no frame drawn) Build what the camera of the last
@@ -2258,6 +2344,9 @@ impl RtScene {
                 if let Some(e) = st.entries.get_mut(&k) {
                     st.stats.blas_builds += 1;
                     st.stats.built_triangles += e.triangles;
+                    if st.tlas_live && let Some(changes) = &mut st.static_changes {
+                        changes.record(&inst, k, e.min, e.max);
+                    }
                     e.built = Some(Built { blas, table_at: at, table_len: n });
                     st.built_set.insert(k);
                 }
@@ -2305,6 +2394,46 @@ impl RtScene {
 mod tests {
     use super::*;
     use crate::scene::ObjectKind;
+
+    #[test]
+    fn active_static_changes_publish_once() {
+        let panel = RtKey::Model(20);
+        let shutter = RtKey::Model(21);
+        let mut params = RtWaterParams { lights: [1.0, 1.0, 1024.0, 0.0], ..Default::default() };
+        let mut edits = StaticChanges::default();
+        let eye = Vec3::ZERO;
+        // A built but suppressed source is absent from the active TLAS.
+        edits.record(&[panel], shutter, Vec3::ZERO, Vec3::ONE);
+        assert!(!edits.publish(eye, &mut params));
+
+        // A same-bounds material replacement retires and installs one box.
+        let lo = Vec3::new(2.35, -3.0, 3.0);
+        let hi = Vec3::new(3.65, 23.0, 3.0);
+        edits.record(&[panel], panel, lo, hi);
+        edits.record(&[panel], panel, lo, hi);
+        assert!(edits.publish(eye, &mut params));
+        assert_eq!(params.lights, [1.0, 1.0, 1024.0, 1.0]);
+        assert_eq!(params.changes[0], [lo.extend(0.0).to_array(), hi.extend(0.0).to_array()]);
+
+        // Removing the old shutter alone, without a replacement, is a change.
+        edits.record(&[panel, shutter], shutter, -Vec3::ONE, Vec3::ONE);
+        assert!(edits.publish(eye, &mut params));
+        assert_eq!(params.changes[0][0][0], -1.0);
+        assert!(edits.publish(eye, &mut params));
+        assert_eq!(params.lights, [1.0, 1.0, 1024.0, 0.0]);
+        assert!(!edits.publish(eye, &mut params));
+
+        // A streaming burst stays local, never one city-wide bounding box.
+        for x in (1..=8).rev() {
+            let min = Vec3::X * x as f32;
+            edits.record(&[panel], panel, min, min + Vec3::ONE);
+        }
+        assert!(edits.publish(eye, &mut params));
+        assert_eq!(params.lights[3], 4.0);
+        assert_eq!(params.changes.map(|pair| pair[0][0]), [1.0, 2.0, 3.0, 4.0]);
+        assert!(edits.publish(eye, &mut params));
+        assert_eq!(params.lights[3], 0.0);
+    }
 
     #[test]
     fn static_cells_take_the_traced_kinds_with_their_vertex_counts() {
@@ -2412,6 +2541,27 @@ mod tests {
     }
 
     #[test]
+    fn opaque_material_tags_roundtrip_without_aliasing_special_hits() {
+        let mut used = [false; 256];
+        for tag in [
+            RT_DYN_VTAG_OPAQUE, RT_DYN_VTAG_VEHICLE_PAINT, RT_DYN_VTAG_GLASS, RT_DYN_VTAG_FOLIAGE,
+            RT_DYN_VTAG_HEADLIGHT, RT_DYN_VTAG_TAILLIGHT, RT_DYN_VTAG_LAMP_GLOW, RT_DYN_VTAG_PERSON,
+        ] {
+            used[tag as usize] = true;
+        }
+        for m in 0..=14 {
+            for r in 0..=15 {
+                let tag = opaque_material_tag(r as f32 / 15.0, m as f32 / 14.0);
+                assert!(!std::mem::replace(&mut used[tag as usize], true));
+                let packed = ((tag as f32 / 255.0) * 255.0).round() as u8 - 8;
+                assert_eq!((packed & 15, packed >> 4), (r, m));
+            }
+        }
+        assert_eq!(opaque_material_tag(-1.0, -1.0), 8);
+        assert_eq!(opaque_material_tag(2.0, 2.0), 247);
+    }
+
+    #[test]
     fn prop_and_agent_transforms_match_shader_conventions() {
         let apply = |m: [f32; 12], v: Vec3| Vec3::new(m[0] * v.x + m[1] * v.y + m[2] * v.z + m[3], m[4] * v.x + m[5] * v.y + m[6] * v.z + m[7], m[8] * v.x + m[9] * v.y + m[10] * v.z + m[11]);
         // Prop: pr_rot(yaw, v * scale) + pos (props_types.wgsl)
@@ -2450,6 +2600,27 @@ mod tests {
         assert_eq!(cells.len(), 2, "{cells:?}");
         assert!(cells.iter().any(|(k, g, _, _)| *k == RtKey::FarBox(0, 0) && g.len() == 1 && g[0].vertex_count == 4));
         assert!(cells.iter().any(|(k, g, _, _)| *k == RtKey::FarAuthored(42) && g.len() == 1 && g[0].vertex_count == 3));
+    }
+
+    #[test]
+    fn rt_proxy_normal_matches_transformed_triangle() {
+        let u = Vec3::new(1.0, 0.3, -0.1);
+        let v = Vec3::new(-0.4, 0.8, 1.2);
+        let n = u.cross(v).normalize();
+        for (scale, uniform) in [([0.4, 2.2, 0.7], false), ([1.2; 3], true)] {
+            let m = prop_transform_3x4([12.0, -3.0, 7.0], 0.7, scale);
+            let basis = Mat3::from_cols(
+                Vec3::new(m[0], m[4], m[8]),
+                Vec3::new(m[1], m[5], m[9]),
+                Vec3::new(m[2], m[6], m[10]),
+            );
+            let expected = (basis * u).cross(basis * v).normalize();
+            // WGSL (n * world_to_object).xyz takes the dot with each linear column.
+            let inv = basis.inverse();
+            let actual = Vec3::new(n.dot(inv.x_axis), n.dot(inv.y_axis), n.dot(inv.z_axis)).normalize();
+            assert!(expected.dot(actual) > 0.99999);
+            assert_eq!(expected.dot((basis * n).normalize()) > 0.99999, uniform);
+        }
     }
 
     #[test]
@@ -2495,13 +2666,29 @@ mod tests {
             crate::look::ShaderFeatures::NONE,
             crate::look::ShaderFeatures::ALL,
             crate::look::ShaderFeatures { rt_reflect: true, rt_refine: true, ..crate::look::ShaderFeatures::NONE },
+            crate::look::ShaderFeatures { rt_reflect: true, surface_lighting: true, ..crate::look::ShaderFeatures::NONE },
+            crate::look::ShaderFeatures { rt_reflect: true, photoreal: true, ..crate::look::ShaderFeatures::NONE },
+            crate::look::ShaderFeatures { rt_reflect: true, photoreal: true, surface_lighting: true, ..crate::look::ShaderFeatures::NONE },
             crate::look::ShaderFeatures { rt_gi: true, supermarket: true, interior_pbr: true, ..crate::look::ShaderFeatures::NONE },
+            crate::look::ShaderFeatures { rt_reflect: true, source_lighting: true, ..crate::look::ShaderFeatures::NONE },
+            crate::look::ShaderFeatures { rt_reflect: true, interior_volumes: true, enclosed_light: true, ..crate::look::ShaderFeatures::NONE },
+            crate::look::ShaderFeatures {
+                rt_reflect: true, source_lighting: true, interior_volumes: true,
+                enclosed_light: true, supermarket: true, interior_pbr: true,
+                ..crate::look::ShaderFeatures::NONE
+            },
+            crate::look::ShaderFeatures {
+                source_lighting: true, interior_volumes: true, dynamic_lighting: true, radiance_cache: true,
+                enclosed_light: true, surface_lighting: true, supermarket: true, interior_pbr: true,
+                ..crate::look::ShaderFeatures::ALL
+            },
         ];
         for f in perms {
             crate::look::with_shader_features(f, || {
                 for (name, src) in [
                     ("rt_gi", crate::rt_gi::shader_source()),
                     ("rt_reflect", crate::rt_reflect::shader_source()),
+                    ("rt_path_trace", crate::rt_path_trace::shader_source()),
                     ("rt_shadow_probe", module_source(shadow_probe)),
                 ] {
                     let m = wgpu::naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{name} ({f:?}): {}", e.emit_to_string(&src)));
@@ -2518,6 +2705,15 @@ mod tests {
                     }
                 }
                 let blend = blend_trace_wgsl(2);
+                assert_eq!(blend.contains("return (n * world_to_object).xyz;"), f.surface_lighting);
+                assert_eq!(blend.contains("return (object_to_world * vec4<f32>(n, 0.0)).xyz;"), !f.surface_lighting);
+                // Naga accepts reads of an uninitialized ray query. Both canopy
+                // paths must finish their first traversal before fetching a hit.
+                let hit = blend.split_once("fn rt_hit_ex(").unwrap().1;
+                let start = hit.find("rayQueryInitialize(").unwrap();
+                let trace = hit.find("rayQueryProceed(").unwrap();
+                let read = hit.find("rayQueryGetCommittedIntersection(").unwrap();
+                assert!(start < trace && trace < read, "read before first traversal ({f:?})");
                 assert!(!blend.contains("@group(0)"), "blend_trace_wgsl left @group(0)");
                 assert!(blend.contains("@group(2) @binding(1) var rt_acc:"));
                 assert!(blend.contains("@group(2) @binding(13) var rt_water_field:"));

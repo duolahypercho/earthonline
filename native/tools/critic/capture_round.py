@@ -16,10 +16,9 @@ capture invalid. round.json records the binary's commit and digest, the
 checkout's state, the full command line, every PNG's and manifest's SHA-256
 and the switch set's digest.
 
-A capture whose manifest lacks `play_look: true` is refused. Until the binary
-has `--play-look` (detected from the binary), `--play-look explicit` draws
-with the play defaults spelled out (PLAY_LOOK_EXPLICIT, from play.rs at
-8ab8707d) and records the round as provisional.
+Native captures require play_look: true in the manifest. Auto mode uses
+--play-look on current binaries and falls back to provisional explicit
+flags (PLAY_LOOK_EXPLICIT, from play.rs at 8ab8707d) on older binaries.
 """
 
 import argparse
@@ -44,7 +43,7 @@ QUEUE_LIMIT_S = 8 * 3600  # waiting for the shared runner's turn (run-eo.sh is f
 # `parse_full`, 8ab8707d): the High tier with the grade-separated roads and
 # tunnels, then every promoted feature. The three `--reef-*` defaults have no
 # main.rs switch (they follow `--rocky-reef` there). Re-check when play.rs
-# changes; superseded by `--play-look` once the binary has it.
+# changes; current builds use `--play-look`.
 PLAY_LOOK_EXPLICIT = [
     "--quality", "high", "--structures", "--tunnels",
     "--ocean-life", "--ocean-reef", "--coastal-habitat", "--rocky-reef", "--dive-detail", "--reef-materials", "--dive-daylight",
@@ -102,7 +101,7 @@ def play_mode(binary, want, probe=accepts):
     if want == "auto":
         return "native" if native else "explicit"
     if want == "native" and not native:
-        raise common.Refused(f"{binary} has no --play-look; use --play-look explicit until it lands")
+        raise common.Refused(f"{binary} has no --play-look; use --play-look explicit for this older binary")
     return want
 
 

@@ -1,0 +1,80 @@
+{
+  "vehicles": {
+    "sedanSport": {
+      "lods": [
+        {
+          "url": "/assets/vehicles/studio-cars/sedanSport-lod0.glb",
+          "sha256": "baaf83347929f88fecd560a8e44ccd5d2a555052465bb68b451c1f2a862c3e11",
+          "bytes": 3193608
+        },
+        {
+          "url": "/assets/vehicles/studio-cars/sedanSport-lod1.glb",
+          "sha256": "21837d86553467951008905e363bd8a0841f23c5985526a89aea7de573f15f37",
+          "bytes": 574916
+        },
+        {
+          "url": "/assets/vehicles/studio-cars/sedanSport-lod2.glb",
+          "sha256": "e0e0af87dd234a9eb872662acc0e0a1863b8532f6bc1edff927c242f6a55fdb8",
+          "bytes": 198572
+        }
+      ]
+    },
+    "coupe": {
+      "lods": [
+        {
+          "url": "/assets/vehicles/studio-cars/coupe-lod0.glb",
+          "sha256": "50820f2f38f2d7da0eb2717c9dcc626361103d69431b358c1641a4a8b56ad848",
+          "bytes": 3250960
+        },
+        {
+          "url": "/assets/vehicles/studio-cars/coupe-lod1.glb",
+          "sha256": "37dc092be86b9f69f0d1945d99d4b194f753f1cc1d8f7bfb600313a5eedc1668",
+          "bytes": 609644
+        },
+        {
+          "url": "/assets/vehicles/studio-cars/coupe-lod2.glb",
+          "sha256": "8b20dfd0bccb73039bd2e258da030967b542123e17d951ec688c3616c0769b76",
+          "bytes": 204012
+        }
+      ]
+    },
+    "compactHatchSport": {
+      "lods": [
+        {
+          "url": "/assets/vehicles/studio-cars/compactHatchSport-lod0.glb",
+          "sha256": "11c2f09a15b527e94a0837ea33b70417f70c888259b52676cf35cfd3a84ddcef",
+          "bytes": 2989576
+        },
+        {
+          "url": "/assets/vehicles/studio-cars/compactHatchSport-lod1.glb",
+          "sha256": "a1a781de878e5cbbbad884dd8987c84a1a09361cdb3dad646f5e3e19efffef5d",
+          "bytes": 539228
+        },
+        {
+          "url": "/assets/vehicles/studio-cars/compactHatchSport-lod2.glb",
+          "sha256": "25e4d680cc828820dbb90918d5d8c671209f920ea26181f5be58ed8450cde667",
+          "bytes": 177972
+        }
+      ]
+    },
+    "sedanLuxe": {
+      "lods": [
+        {
+          "url": "/assets/vehicles/studio-cars/sedanLuxe-lod0.glb",
+          "sha256": "e7cba2cf1133a0f2bfb9160f8bca4975678214d8ae4c96cbbb0f53784d34e80d",
+          "bytes": 3168320
+        },
+        {
+          "url": "/assets/vehicles/studio-cars/sedanLuxe-lod1.glb",
+          "sha256": "f445fee0c7a8e78915aeecd9ad325725e88185fc70e6da16d114656ff48b9e8a",
+          "bytes": 592192
+        },
+        {
+          "url": "/assets/vehicles/studio-cars/sedanLuxe-lod2.glb",
+          "sha256": "cc3a5384e5871ed205d6fc80be013078802e821c729de7eb3c0c36fde73249be",
+          "bytes": 203248
+        }
+      ]
+    }
+  }
+}

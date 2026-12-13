@@ -77,6 +77,7 @@ struct AgMesh {
 };
 
 const AG_VEHICLE: u32 = 0u;
+const AG_RAIL: u32 = 0x5241494cu; // eo_agents::rail::RAIL
 const AG_PERSON: u32 = 1u;
 // eo-agents CLASS_CREATURE: an animal skinned from its own clip set (the
 // model's wheel[0] the frames of each slot, wheel[1] where each slot starts,

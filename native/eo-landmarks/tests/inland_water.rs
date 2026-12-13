@@ -22,6 +22,11 @@ fn all_72_sf_inland_water_bodies_build_valid_littoral_meshes_and_spatial_queries
     let all = InlandWater::load(&paths.repo_root, &elevation, false).expect("load all 72");
     let load_ms = t0.elapsed().as_secs_f64() * 1e3;
     assert_eq!(all.len(), 72, "expected all 72 SF inland water polygons");
+    let (merced, bank) = all.inland_body_at(-6900.0, 6120.0).expect("Lake Merced camera");
+    assert_eq!(merced.id, "osm-water-r16308125");
+    assert!(bank > 15.0 && merced.water_area_m2 > 100_000.0);
+    let floor = all.ground_under_water(-6900.0, 6120.0, elevation.ground(-6900.0, 6120.0));
+    assert!(floor < 3.90 && 3.90 < merced.level);
 
     let t1 = std::time::Instant::now();
     let structs = all.structures();

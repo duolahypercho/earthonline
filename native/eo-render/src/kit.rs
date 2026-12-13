@@ -29,7 +29,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, Sender};
+use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -2081,12 +2081,17 @@ pub struct KitRuntime {
     idx: RangeAlloc,
     obj: RangeAlloc,
     slots: HashMap<(u32, u8), Slot>,
+    /// Break equal-priority request and eviction ties in a repeatable
+    /// order during offline capture. Worker count and budgets are unchanged.
+    pub capture_order: bool,
     mirror: Vec<GpuLodGroup>,
     pending: Arc<Mutex<Vec<(u32, u8)>>>,
     /// requests and cancellations not yet applied to `pending`.
     outbox: crate::hitch::Outbox<(u32, u8)>,
     camera: Arc<Mutex<Vec3>>,
-    rx: Receiver<PackArrival>,
+    rx: Receiver<(PackArrival, Vec<crate::cluster_draw::kit::Candidate>)>,
+    cluster_config: Arc<std::sync::OnceLock<crate::cluster_geometry::KitConfig>>,
+    cluster_pending: HashMap<u32, Vec<crate::cluster_draw::kit::Candidate>>,
     stop: Arc<AtomicBool>,
     in_flight: Arc<AtomicUsize>,
     threads: Vec<std::thread::JoinHandle<()>>,
@@ -2136,6 +2141,37 @@ pub struct KitRuntime {
     ctx_slot: Arc<Mutex<Option<Arc<CookContext>>>>,
 }
 
+// Hash iteration otherwise changes which equally ranked tile enters a
+// full arena first. Sorting belongs only to the offline capture control.
+fn visit_pack_keys(keys: impl Iterator<Item = (u32, u8)>, stable: bool, visit: impl FnMut((u32, u8))) {
+    if stable {
+        let mut ordered: Vec<_> = keys.collect();
+        ordered.sort_unstable();
+        ordered.into_iter().for_each(visit);
+    } else {
+        keys.for_each(visit);
+    }
+}
+
+#[test]
+fn capture_order_is_independent_of_hash_iteration() {
+    let keys = [(42, 1), (10, 1), (42, 0), (6, 0), (7, 1)];
+    let choose = |keys: &[(u32, u8)], stable| {
+        let mut admitted = Vec::new();
+        visit_pack_keys(keys.iter().copied(), stable, |k| {
+            if admitted.len() < EVICTIONS_PER_FRAME {
+                admitted.push(k);
+            }
+        });
+        admitted
+    };
+    let mut reversed = keys;
+    reversed.reverse();
+    assert_eq!(choose(&keys, true), choose(&reversed, true));
+    assert_eq!(choose(&keys, false), keys[..EVICTIONS_PER_FRAME]);
+    assert_ne!(choose(&keys, false), choose(&reversed, false));
+}
+
 impl KitRuntime {
     /// give the near packs (rung 0) their own part of the arena,
     /// at its end: `vertices`, `indices` and `objects` of the capacities. The
@@ -2179,7 +2215,8 @@ impl KitRuntime {
         split_materials: bool,
         started: Instant,
     ) -> Self {
-        let (tx, rx): (Sender<PackArrival>, Receiver<PackArrival>) = std::sync::mpsc::channel();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let cluster_config = Arc::new(std::sync::OnceLock::new());
         let pending: Arc<Mutex<Vec<(u32, u8)>>> = Arc::new(Mutex::new(vec![]));
         let cam = Arc::new(Mutex::new(camera));
         let stop = Arc::new(AtomicBool::new(false));
@@ -2204,6 +2241,7 @@ impl KitRuntime {
                 (tx.clone(), pending.clone(), cam.clone(), stop.clone(), in_flight.clone(), ctx_slot.clone(), set.clone());
             let (view, tile_y) = (view.clone(), tile_y.clone());
             let worker_split_glass = split_glass && !split_materials;
+            let cluster_config = cluster_config.clone();
             handles.push(std::thread::spawn(move || {
                 crate::hitch::worker_started(); // below the render thread
                 while !stop.load(Ordering::Relaxed) {
@@ -2227,17 +2265,24 @@ impl KitRuntime {
                             .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap());
                         best.map(|(k, _)| {
                             in_flight.fetch_add(1, Ordering::SeqCst);
-                            p.swap_remove(k)
+                            (p.swap_remove(k), v)
                         })
                     };
-                    let Some((tile, rung)) = next else {
+                    let Some(((tile, rung), cluster_view)) = next else {
                         std::thread::sleep(std::time::Duration::from_millis(5));
                         continue;
                     };
-                    let arrival = load_pack(&ctx, tile, rung)
+                    let mut arrival = load_pack(&ctx, tile, rung)
                         .into_upload_for_glass(worker_split_glass.then_some(ctx.set.palette_glass.as_slice()));
+                    let mut clusters = match cluster_config.get() {
+                        Some(config) if rung == RUNG_NEAR && !split_materials =>
+                            crate::cluster_draw::kit::prepare(&arrival, config, cluster_view.as_ref()),
+                        _ => Vec::new(),
+                    };
+                    crate::cluster_draw::kit::pack_corners(&mut arrival, &mut clusters);
+                    let sent = tx.send((arrival, clusters));
                     in_flight.fetch_sub(1, Ordering::SeqCst);
-                    if tx.send(arrival).is_err() {
+                    if sent.is_err() {
                         break;
                     }
                 }
@@ -2278,11 +2323,14 @@ impl KitRuntime {
             split_materials,
             split_glass,
             slots: HashMap::new(),
+            capture_order: false,
             mirror,
             pending,
             outbox: Default::default(),
             camera: cam,
             rx,
+            cluster_config,
+            cluster_pending: HashMap::new(),
             stop,
             in_flight,
             threads: handles,
@@ -2328,6 +2376,9 @@ impl KitRuntime {
     /// Per-tile work only (the tiles around the camera).
     pub fn update(&mut self, renderer: &crate::Renderer, queue: &wgpu::Queue, uploads: &mut UploadQueue, cam: Vec3) {
         self.updates += 1;
+        if let Some(config) = renderer.cluster_draw.as_ref().and_then(|c| c.kit_config.as_ref()) {
+            self.cluster_config.get_or_init(|| config.clone());
+        }
         crate::hitch::try_set(&self.camera, cam); // never wait for a worker's lock
         // the mid packs stay radial; a near pack is wanted only while
         // its tile is in the widened view (or was, within the hold).
@@ -2404,20 +2455,17 @@ impl KitRuntime {
         // Evict and cancel what is no longer wanted (resident packs: at most
         // EVICTIONS_PER_FRAME a frame, the rest stay drawn one more frame).
         let mut evictable = 0;
-        let gone: Vec<(u32, u8)> = self
-            .slots
-            .iter()
-            .filter(|(k, _)| !self.wanted_scratch.contains(k))
-            .filter(|(_, s)| {
-                if matches!(s, Slot::Resident(_)) {
-                    evictable += 1;
-                    evictable <= EVICTIONS_PER_FRAME
-                } else {
-                    true
+        let mut gone = Vec::new();
+        let stale = self.slots.keys().filter(|k| !self.wanted_scratch.contains(*k)).copied();
+        visit_pack_keys(stale, self.capture_order, |k| {
+            if matches!(self.slots[&k], Slot::Resident(_)) {
+                evictable += 1;
+                if evictable > EVICTIONS_PER_FRAME {
+                    return;
                 }
-            })
-            .map(|(k, _)| *k)
-            .collect();
+            }
+            gone.push(k);
+        });
         self.stale_resident = evictable;
         if !gone.is_empty() {
             self.gone_scratch.clear();
@@ -2442,6 +2490,7 @@ impl KitRuntime {
                         self.free(a);
                         self.rt_pending.remove(&k);
                         if k.1 == RUNG_NEAR {
+                            self.cluster_pending.remove(&k.0);
                             self.rooms_pending.remove(&k.0);
                         }
                         self.stats.packs_dropped_unneeded += 1;
@@ -2451,15 +2500,15 @@ impl KitRuntime {
             }
         }
         // Request what is wanted and absent.
-        for &k in &self.wanted_scratch {
+        visit_pack_keys(self.wanted_scratch.iter().copied(), self.capture_order, |k| {
             if !self.slots.contains_key(&k) {
                 self.slots.insert(k, Slot::Requested);
                 self.outbox.request(k); // hitch
             }
-        }
+        });
         self.outbox.flush(&self.pending); // try_lock only
         // Arrivals: allocate and queue the upload.
-        while let Ok(mut a) = self.rx.try_recv() {
+        while let Ok((mut a, candidates)) = self.rx.try_recv() {
             crate::hitch::count(crate::hitch::Event::Arrival, 1); // hitch
             self.stats.worker_ms += a.ms;
             match a.source {
@@ -2485,6 +2534,9 @@ impl KitRuntime {
             match self.make_job(&mut a, renderer.rt_scene_live()) {
                 Some((job, alloc)) => {
                     self.slots.insert(key, Slot::Uploading(alloc));
+                    if !candidates.is_empty() {
+                        self.cluster_pending.insert(key.0, candidates);
+                    }
                     uploads.push(job);
                 }
                 None => {
@@ -2711,6 +2763,7 @@ impl KitRuntime {
         crate::hitch::count(crate::hitch::Event::Eviction, 1); // hitch
         renderer.rt_remove(crate::rt_scene::RtKey::Kit(key.0, key.1)); // (`--rt-gi`) out of the traced set this frame
         if key.1 == RUNG_NEAR {
+            if let Some(c) = &renderer.cluster_draw { c.remove_kit(queue, key.0); }
             self.rooms_pending.remove(&key.0);
             renderer.evict_hybrid_rooms(queue, key.0);
             self.doors_pending.remove(&key.0);
@@ -2791,6 +2844,11 @@ impl KitRuntime {
                 renderer.rt_add(crate::rt_scene::RtKey::Kit(key.0, key.1), g, mn, mx); // (`--rt-gi`) traced from the next encode
             }
             if key.1 == RUNG_NEAR {
+                if let Some(candidates) = self.cluster_pending.remove(&key.0) {
+                    if let Some(c) = &renderer.cluster_draw {
+                        c.offer_kit(key.0, self.arena.object_base + a.object, a.objects, candidates);
+                    }
+                }
                 if let Some(spans) = self.doors_pending.remove(&key.0) {
                     self.doors_by_tile.insert(key.0, spans.iter().map(|d| d.0).collect());
                     self.doors.extend(spans);
@@ -2813,6 +2871,11 @@ impl KitRuntime {
     /// Reset the per-frame group byte count (call before `update`).
     pub fn begin_frame(&mut self) {
         self.last_group_bytes = 0;
+    }
+
+    /// Packs that could not get arena space at capture time.
+    pub fn deferred_count(&self) -> usize {
+        self.slots.values().filter(|slot| matches!(slot, Slot::Deferred)).count()
     }
 
     /// Everything wanted around the camera is resident (nothing requested,
@@ -2848,6 +2911,13 @@ impl KitRuntime {
     /// the near part's own use and peak (vertices, indices, objects), when split.
     pub fn near_pool_use(&self) -> Option<[(u32, u32); 3]> {
         self.near_pool.as_ref().map(|p| [(p.vtx.used, p.vtx.peak), (p.idx.used, p.idx.peak), (p.obj.used, p.obj.peak)])
+    }
+
+    /// Compare what the GPU can draw, independent of allocator offsets.
+    pub fn capture_packs(&self) -> Vec<(u32, u8, u32)> {
+        let mut keys: Vec<_> = self.resident().into_iter().map(|((tile, rung), (_, count))| (tile, rung, count)).collect();
+        keys.sort_unstable();
+        keys
     }
 
     /// Resident packs, for tests: (tile, rung) -> object range.

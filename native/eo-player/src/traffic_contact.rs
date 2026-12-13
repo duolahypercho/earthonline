@@ -63,7 +63,7 @@ impl TrafficModel {
         }
     }
 
-    fn reference(self) -> VehicleSpec {
+    pub fn reference(self) -> VehicleSpec {
         let base = match self {
             Self::Road(model) => model,
             Self::Pickup | Self::FullSizeSuv | Self::BoxTruck | Self::CityBus => VehicleModel::DeliveryVan,
@@ -402,6 +402,12 @@ pub struct ContactTraffic {
 pub type PosedTraffic = (u64, [f32; 3], [f32; 4], f32);
 
 impl ContactTraffic {
+    /// A player-owned car must not reappear as a displaced parking obstacle.
+    pub(crate) fn take_body(&mut self, id: u64) -> Option<rapier3d::prelude::RigidBodyHandle> {
+        self.displaced.remove(&id);
+        self.drivers.remove(&id).map(|driver| driver.car.body)
+    }
+
     pub(crate) fn body(&self, id: u64) -> Option<rapier3d::prelude::RigidBodyHandle> {
         self.drivers.get(&id).map(|driver| driver.car.body)
     }
@@ -644,6 +650,26 @@ mod tests {
                 chassis: TrafficChassis::Class { length, width: 2.0 },
             },
         }
+    }
+
+    #[test]
+    fn takeover_restores_a_blocked_car_and_retires_an_accepted_one() {
+        let mut world = world();
+        world.load_blocking(DVec3::ZERO, crate::world::STEP_RADIUS_M);
+        let mut scripted = TrafficBodies::default();
+        let car = target(TrafficModel::Coupe, 4.5);
+        let id = car.pose.id;
+        ContactTraffic::sync(&mut world, &mut scripted, DVec3::ZERO, 0.0, WeatherPhysics::default(), [car]);
+        let original = world.contact_traffic.body(id).unwrap();
+        let collider = world.physics.bodies[original].colliders()[0];
+        let groups = world.physics.colliders[collider].collision_groups();
+        assert!(!scripted.handoff(&mut world, id, |_| false));
+        assert_eq!(world.contact_traffic.body(id), Some(original));
+        assert_eq!(world.physics.colliders[collider].collision_groups(), groups);
+        assert!(scripted.handoff(&mut world, id, |_| true));
+        assert!(world.contact_traffic.body(id).is_none());
+        assert!(world.physics.bodies.get(original).is_none());
+        assert!(world.physics.colliders.get(collider).is_none());
     }
 
     #[test]

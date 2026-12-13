@@ -87,6 +87,21 @@ pub enum TaperHintKind {
     Drop2To1Zipper,
 }
 
+/// Measured street space from the curb face to the traffic side of a cycle
+/// track. The total includes the drainage pan and buffer, excluding parking.
+/// A positive parking width places a parallel bay beyond the buffer.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct KerbsideTrack {
+    pub total_m: f64,
+    pub gutter_m: f64,
+    pub buffer_m: f64,
+    pub parking_m: f64,
+}
+
+pub(crate) fn no_tracks(tracks: &[Option<KerbsideTrack>; 2]) -> bool {
+    tracks.iter().all(Option::is_none)
+}
+
 /// One ingested street/footway/ramp/bridge/tunnel way with provenance tags.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SourceWay {
@@ -101,6 +116,9 @@ pub struct SourceWay {
     pub turn_lanes_backward: Vec<LaneRoleHint>,
     pub width_m: Option<f64>,
     pub median_width_m: Option<f64>,
+    /// In surveyed frontage mode both sides measure from the curb face to
+    /// the back of the public walk, including the curb top. Normalize input
+    /// units and reference lines on import. Zero means absent, None unknown.
     pub sidewalk_left_m: Option<f64>,
     pub sidewalk_right_m: Option<f64>,
     pub kerb_free: bool,
@@ -108,6 +126,9 @@ pub struct SourceWay {
     pub bike_left: bool,
     pub bike_right: bool,
     pub bike_separated: bool,
+    /// Positive then negative lateral side, relative to vertex order.
+    #[serde(default, skip_serializing_if = "no_tracks")]
+    pub kerbside_tracks: [Option<KerbsideTrack>; 2],
     pub bus_lane: bool,
     pub parking_left: ParkingSideHint,
     pub parking_right: ParkingSideHint,
@@ -160,6 +181,7 @@ impl SourceWay {
             bike_left: false,
             bike_right: false,
             bike_separated: false,
+            kerbside_tracks: [None; 2],
             bus_lane: false,
             parking_left: ParkingSideHint::None,
             parking_right: ParkingSideHint::None,

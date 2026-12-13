@@ -21,7 +21,7 @@
 //! generator's and geometry.js's own algorithm constants are code here, as
 //! they are code there.
 //!
-//! Output is what the JS builds, up to float rounding: the same vertex order,
+//! With natural leaves off the output matches JS up to float rounding, with the same vertex order,
 //! the same index, positions / normals / UVs / colours as the JS's
 //! `Float32Array`s hold them (UVs y-up, as three.js), `part` 0 wood / 1 leaf.
 
@@ -31,6 +31,7 @@ mod garden;
 pub mod crown;
 mod generator;
 mod geometry;
+mod sprigs;
 mod street;
 
 pub use coastal::{COASTAL_SHRUBS, COASTAL_TREES};

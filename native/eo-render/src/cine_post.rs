@@ -90,6 +90,35 @@ use bytemuck::{Pod, Zeroable};
 use eo_look::cinematic::grade;
 use std::sync::Mutex;
 
+pub const SURFACES: &str = "--cinematic-surfaces";
+pub const NO_SURFACES: &str = "--no-cinematic-surfaces";
+
+fn surface_args(args: impl Iterator<Item = impl AsRef<str>>) -> bool {
+    let mut enabled = false;
+    for arg in args {
+        match arg.as_ref() {
+            NO_SURFACES => return false,
+            SURFACES => enabled = true,
+            _ => {}
+        }
+    }
+    enabled
+}
+
+/// Shared by the city, vegetation, lens and reflection pipeline builders.
+pub fn cinematic_surfaces() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| surface_args(std::env::args()))
+}
+
+#[test]
+fn cinematic_surfaces_are_opt_in_and_off_wins() {
+    assert!(!surface_args(["--play-look"].into_iter()));
+    assert!(surface_args([SURFACES].into_iter()));
+    assert!(!surface_args([NO_SURFACES, SURFACES].into_iter()));
+    assert!(!surface_args([SURFACES, NO_SURFACES].into_iter()));
+}
+
 /// The pass's uniform (look_cine.wgsl `Cine`).
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable, Debug, Default, PartialEq)]
@@ -641,6 +670,11 @@ pub const CAM_SHADE_SLOTS: u64 = 8;
 /// (cine_camera.wgsl `cam_build`): the surfaces' weight, the sunlit weight, and the
 /// sunlit blocks' EV over `CAM_SUNLIT_EV[0]` summed by weight (x 64).
 pub const CAM_SUNLIT_SLOTS: u64 = 3;
+mod shade_exposure;
+
+/// Explicit local exposure adjustment. The standard camera bundle keeps
+/// its original settings even when selected with --cine-camera.
+pub const CAM_BIT_SHADE_EXPOSURE: u32 = 1 << 13;
 pub const CAM_BITS_ALL: u32 = CAM_BIT_TONE | CAM_BIT_WB | CAM_BIT_HALATION | CAM_BIT_SHARPEN | CAM_BIT_FLARE | CAM_BIT_RESOLVE | CAM_BIT_PRINT | CAM_BIT_HUE | CAM_BIT_METER | CAM_BIT_CHROMA | CAM_BIT_WB_LUMA | CAM_BIT_SUNLIT | CAM_BIT_SHADE_BAL;
 /// (`--camera-chroma`) the profile's chroma gain about luminance (INFERRED: 0.061 / 0.051,
 /// rounded down so the shaded leaves, 0.025 against 0.027, are not pushed past the photos).
@@ -1442,7 +1476,7 @@ pub fn gamut(c: [f64; 3]) -> [f64; 3] {
 // (`--cine-camera`) the camera model's constants.
 
 /// The meter's state buffer (cine_camera.wgsl `CamState`).
-pub const CAM_STATE_BYTES: u64 = 64;
+pub const CAM_STATE_BYTES: u64 = 68;
 /// The histogram's bins over `CAM_HIST_EV` (log2 of the luminance exposed by
 /// the hour's exposure: middle grey is log2 0.18 = -2.47).
 pub const CAM_HIST_BINS: u32 = 128;
@@ -2049,6 +2083,8 @@ struct CamState {
     wb_g: f32,
     wb_b: f32,
     wb_ok: f32,
+    // Smoothed daylight hold excluding any extra stop-down from an opening.
+    outdoor_held: f32,
 };
 ";
 
@@ -2140,6 +2176,7 @@ fn later_wgsl() -> String {
         f(CAM_SUNLIT_SHADE_EV[0]),
         f(CAM_SUNLIT_SHADE_EV[1]),
     );
+    o += &crate::look::sf_select(crate::wgsl!("cine_shadow.wgsl"));
     o += &format!(
         "const SF_CAM_HUE: bool = {};\nconst CAM_HUE_EV: vec2<f32> = vec2<f32>({}, {});\n",
         bits & CAM_BIT_HUE != 0,
@@ -2206,12 +2243,24 @@ pub fn shader_source() -> String {
             bloom_part_wgsl(true),
             // (`--lens-flare`) the meter's point sources and their spikes; a stub without it.
             if crate::look::shader_features().camera_bits & CAM_BIT_FLARE != 0 {
-                format!("@group(0) @binding(11) var<storage, read> cam_stars: CamStarsR;\n{}", crate::wgsl!("look_cine_flare.wgsl"))
+                format!("@group(0) @binding(11) var<storage, read> cam_stars: CamStarsR;\n{}", crate::look::sf_select(crate::wgsl!("look_cine_flare.wgsl")))
             } else {
                 "\nfn cam_spikes(pos: vec2<f32>, dims: vec2<f32>) -> vec3<f32> {\n    return vec3<f32>(0.0);\n}\n".to_string()
             },
             // (`--npc-hero`) the portrait focus (`// sf:PORTRAIT_DOF+`), compiled in only with it.
-            crate::look::sf_select(crate::wgsl!("look_cine_camera.wgsl"))
+            {
+                let mut camera = format!("\nconst CINEMATIC_SURFACES: bool = {};\n", cinematic_surfaces());
+                if eo_landmarks::palace::cinematic() {
+                    let [x, z] = eo_data::groundscale::plan(eo_landmarks::palace::CENTRE);
+                    camera.push_str(&format!("\nconst PALACE_XZ: vec2<f32> = vec2<f32>({x:.5}, {z:.5});\n"));
+                }
+                let features = crate::look::shader_features();
+                if features.anamorphic && features.camera_bits & CAM_BIT_FLARE != 0 {
+                    camera.push_str(crate::wgsl!("anamorphic.wgsl"));
+                }
+                camera.push_str(&crate::look::sf_select(crate::wgsl!("look_cine_camera.wgsl")));
+                camera
+            }
         )
     } else {
         "\nfn cine_camera(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {\n    return vec4<f32>(0.0);\n}\n".to_string()
@@ -2783,6 +2832,12 @@ impl CineGpu {
             // it on `grade.w` (the photographic AgX weight) stays 0, so `--photo-tonemap`'s curve is off.
             photo_tonemap_terms(&mut u, sun_alt_deg, overcast);
         }
+        if camera && bits & CAM_BIT_SHADE_EXPOSURE != 0 {
+            let indoor = lift_car_w.max(f64::from(garage_indoor))
+                .max(f64::from(station_indoor))
+                .max(f64::from(bore_awareness(bore_depth_m)));
+            u.apply_shade_exposure(sun_alt_deg, indoor, overcast);
+        }
         if camera && station_indoor > 0.0 {
             u.apply_station_indoor(station_indoor);
         }
@@ -2838,6 +2893,10 @@ impl CineGpu {
         n * n * n * 8 + self.uniform.size() + self.uniform_upstream.size() + self.photo.size() + cam
     }
 }
+
+#[cfg(test)]
+#[path = "cine_portal_tests.rs"]
+mod cine_portal_tests;
 
 #[cfg(test)]
 mod tests {
@@ -2974,6 +3033,25 @@ mod tests {
                     assert!(module.entry_points.iter().any(|e| e.name == entry), "{entry}");
                 }
             });
+        }
+    }
+
+    /// Film grain is added after temporal filtering. The camera has no material
+    /// mask here, so clear water omits it across the frame and keeps display dither.
+    #[test]
+    fn clear_water_camera_omits_grain_and_keeps_display_dither() {
+        for photoreal in [false, true] {
+            for clear_water in [false, true] {
+                let f = crate::look::ShaderFeatures { cinematic: true, camera: true, photoreal, clear_water, ..crate::look::ShaderFeatures::ALL };
+                let src = crate::look::with_shader_features(f, shader_source);
+                let camera = src.split_once("fn cine_camera(").expect("camera compiled in").1;
+                assert_eq!(camera.contains("cine.cam2.x"), !clear_water);
+                assert_eq!(camera.contains("cam_grain_photoreal("), photoreal && !clear_water);
+                assert_eq!(camera.contains("cam_grain_filmic("), !photoreal && !clear_water);
+                assert!(camera.contains("hash(pos, look.post2.w)"));
+                let module = naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+                naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all()).validate(&module).expect("camera validates");
+            }
         }
     }
 
@@ -3156,6 +3234,33 @@ mod tests {
         let g = crate::sky::glare_params(1080);
         assert!(g[3] < 0.0 && (g[1] as f64 - grade::CINE_GLARE_LENGTH_PX).abs() < 1e-4);
         assert!((crate::sky::glare_params(540)[1] - g[1] * 0.5).abs() < 1e-4);
+    }
+
+    #[test]
+    fn anamorphic_lens_tracks_camera_and_visible_sources() {
+        use crate::look::{self, LookOptions, LookProfile, ShaderFeatures};
+        use wgpu::naga;
+        for (camera, enabled, flare) in [(false, true, true), (true, false, true), (true, true, false), (true, true, true)] {
+            let mut o = LookOptions { look: LookProfile::Cinematic, anamorphic: enabled, ..Default::default() };
+            o.sky.cine_camera = camera;
+            o.sky.cam_bits = if flare { CAM_BITS_ALL } else { CAM_BITS_ALL & !CAM_BIT_FLARE };
+            let f = ShaderFeatures::of(&o, false, false, false);
+            assert_eq!(f.anamorphic, enabled && camera);
+            let src = look::with_shader_features(f, shader_source);
+            let meter = look::with_shader_features(f, camera_compute_source);
+            assert_eq!(meter.contains("centre += moment"), enabled && camera && flare);
+            let compute = naga::front::wgsl::parse_str(&meter).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&meter)));
+            naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                .validate(&compute)
+                .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&meter)));
+            assert_eq!(src.contains("fn anamorphic_streak("), enabled && camera && flare);
+            assert_eq!(src.contains("0.625 * cos(th)"), enabled && camera);
+            assert_eq!(src.contains("var<storage, read> cam_stars"), camera && flare);
+            let m = naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+            naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                .validate(&m)
+                .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+        }
     }
 
     /// (`--cine-camera`) the post pass with the model compiled in, the meter's

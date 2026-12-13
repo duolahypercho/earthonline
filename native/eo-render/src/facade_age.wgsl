@@ -191,7 +191,7 @@ fn fa_weather(w: FaW, p: vec3<f32>, n: vec3<f32>) -> FaOut {
     var axis = rotated;
     if ((w.flags & 1u) != 0u) {
         let nxz = n.xz;
-        let wall = dot(local, vec2<f32>(-nxz.y, nxz.x));
+        let wall = select(dot(local, vec2<f32>(-nxz.y, nxz.x)), rotated, fa_curved);
         let upright = fa_ss(0.35, 0.7, length(nxz));
         axis = mix(rotated, wall, upright);
     }
@@ -407,6 +407,47 @@ fn fa_kit(d: FaD, cls: u32) -> FaW {
     return w;
 }
 
+// sf:CONTINUOUS_SURFACES+
+// The chart is constant in world metres on each projection. Only weights
+// (never UVs) depend on the interpolated normal. A sign changes only when
+// its chart has zero weight. The gradient uses the very same linear map.
+struct FaChart {
+    t: vec3<f32>,
+    side: vec3<f32>,
+    blend: f32,
+    along: vec2<f32>,
+};
+var<private> fa_curved: bool;
+var<private> fa_chart: FaChart;
+
+fn fa_wall_chart(n: vec3<f32>) -> FaChart {
+    let z = vec3<f32>(select(-1., 1., n.z >= 0.), 0., 0.);
+    let x = vec3<f32>(0., 0., select(1., -1., n.x >= 0.));
+    let w = n.xz * n.xz;
+    let b = w * w;
+    return FaChart(z, x, b.x / max(b.x + b.y, 1e-8), abs(n.zx) / max(length(n.xz), 1e-6));
+}
+
+fn fa_project(p: vec3<f32>, t: vec3<f32>) -> vec2<f32> {
+    return vec2<f32>(dot(p, t), p.y);
+}
+
+// Project a pair of signed normal slopes onto the real smooth tangent.
+// A neutral scan has no contribution, including where the two charts meet.
+fn fa_slopes(a: vec2<f32>, b: vec2<f32>, c: FaChart) -> vec2<f32> {
+    return mix(a * vec2<f32>(c.along.x, 1.), b * vec2<f32>(c.along.y, 1.), c.blend);
+}
+// sf:end
+// sf:CONTINUOUS_SURFACES-
+const fa_curved: bool = false;
+// sf:end
+
+// Broad streaks use one continuous field. Never interpolate projected
+// coordinates weighted by a changing frame, even for the weather mask.
+fn fa_finish_u(p: vec3<f32>, flat_u: f32) -> f32 {
+    return select(flat_u, dot(p.xz, vec2<f32>(0.8, -0.6)), fa_curved);
+}
+
 // The directional face frame (directional-surface-projection.js).
 struct FaFrame {
     t: vec3<f32>,
@@ -429,6 +470,28 @@ fn fa_frame(n_in: vec3<f32>) -> FaFrame {
 // facadeDetailSampleNode: one cell at wall metres, explicit level clamped at
 // log2(padPx). Row 0 of the JS atlas is at the image bottom (flipY); the
 // texture here is stored top row first, so v is mirrored.
+// sf:CONTINUOUS_SURFACES+
+struct FaAtlasTap {
+    albedo: vec3<f32>,
+    slope: vec2<f32>,
+    rough: f32,
+};
+
+fn fa_finish_atlas(p: vec3<f32>, dx: vec3<f32>, dy: vec3<f32>, axis: vec3<f32>, m: Material) -> FaAtlasTap {
+    let k = m.params.w * vec2<f32>(1., -1.);
+    let uv = fa_project(p, axis);
+    let a = uv * k;
+    let b = (uv + vec2<f32>(0.73, 1.19)) * k;
+    let w = fa_ss(0.2, 0.8, fa_noise(uv / 3.7, 19.0));
+    let dxg = fa_project(dx, axis) * k;
+    let dyg = fa_project(dy, axis) * k;
+    let al = mix(textureSampleGrad(kit_albedo, kit_sampler, a, m.layer, dxg, dyg), textureSampleGrad(kit_albedo, kit_sampler, b, m.layer, dxg, dyg), w);
+    let nm = mix(textureSampleGrad(kit_normal, kit_sampler, a, m.layer, dxg, dyg), textureSampleGrad(kit_normal, kit_sampler, b, m.layer, dxg, dyg), w);
+    let orm = mix(textureSampleGrad(kit_orm, kit_sampler, a, m.layer, dxg, dyg), textureSampleGrad(kit_orm, kit_sampler, b, m.layer, dxg, dyg), w);
+    return FaAtlasTap(al.rgb, nm.xy * 2. - 1., orm.g);
+}
+// sf:end
+
 struct FaDetail {
     texel: vec4<f32>,
     lod: f32,
@@ -459,13 +522,26 @@ fn fp_stucco_micro(s: ptr<function, Surface>, world: vec3<f32>, ng: vec3<f32>, b
         return;
     }
     let fr = fa_frame(ng);
-    let uv = vec2<f32>(dot(world, fr.t), dot(world, fr.b));
+    let uv = vec2<f32>(fa_finish_u(world, dot(world, fr.t)), select(dot(world, fr.b), world.y, fa_curved));
     let fw2 = abs(vec2<f32>(dot(dpx, fr.t), dot(dpx, fr.b))) + abs(vec2<f32>(dot(dpy, fr.t), dot(dpy, fr.b)));
     let fwm = max(fw2.x, fw2.y);
     // photographed fine stucco relief from facade-detail-v1 on Blender walls (cell 1 white_stucco
     // has crisp uniform sand-float micro-grain without coarse blotches or wood knots).
     if (authored && AGE_DETAIL && (run & FA_RUN_DETAIL) != 0u && !cc0_wall_hit) {
-        let sm = fa_detail_sample(1.0, 1.45, uv, fw2);
+        var sm: FaDetail;
+// sf:CONTINUOUS_SURFACES+
+        if (fa_curved) {
+            let c = fa_chart;
+            let a = fa_detail_sample(1., 1.45, fa_project(world, c.t), abs(fa_project(dpx, c.t)) + abs(fa_project(dpy, c.t)));
+            let b = fa_detail_sample(1., 1.45, fa_project(world, c.side), abs(fa_project(dpx, c.side)) + abs(fa_project(dpy, c.side)));
+            sm.lod = mix(a.lod, b.lod, c.blend);
+            let slopes = fa_slopes(a.texel.xy - 0.5, b.texel.xy - 0.5, c);
+            sm.texel = vec4<f32>(slopes + 0.5, mix(a.texel.zw, b.texel.zw, c.blend));
+        } else
+// sf:end
+        {
+            sm = fa_detail_sample(1.0, 1.45, uv, fw2);
+        }
         if (sm.texel.a > 0.5) {
             let cavity = sm.texel.z - 0.5;
             let near = 1.0 - fa_ss(2.5, 4.0, sm.lod);
@@ -524,7 +600,7 @@ fn fp_stucco_micro(s: ptr<function, Surface>, world: vec3<f32>, ng: vec3<f32>, b
         let ly = world.y - base_y;
         let upright = fa_ss(0.35, 0.7, length(ng.xz));
         if (upright > 0.01 && ly > -0.05 && ly < 2.4) {
-            let along = dot(world.xz, fr.t.xz);
+            let along = fa_finish_u(world, dot(world.xz, fr.t.xz));
             let keep_sp = 1.0 - fa_ss(0.01, 0.045, fwm);
             let top = 0.30 * (0.75 + 0.5 * fa_noise(vec2<f32>(along / 0.85, 1.9 + seed), 81.0));
             let sp = (1.0 - fa_ss(top * 0.45, top + max(0.025, fwm), ly)) * upright;
@@ -600,7 +676,7 @@ fn fa_apply(s: ptr<function, Surface>, m: Material, world: vec3<f32>, ng: vec3<f
         let cls4 = (m.flags >> 8u) & 7u;
         if (wx_level() != 0u && dot(ng.xz, ng.xz) > 0.25) {
             // weathering (`--grime`, weathering.wgsl): the graph's darkening deepened, splash-back at the foot.
-            (*s).albedo = (*s).albedo * wx_authored(wo.color, world.y - w.base_y, dot(world.xz, vec2<f32>(-ng.z, ng.x)), w.patch_seed);
+            (*s).albedo = (*s).albedo * wx_authored(wo.color, world.y - w.base_y, fa_finish_u(world, dot(world.xz, vec2<f32>(-ng.z, ng.x))), w.patch_seed);
             (*s).rough = clamp((*s).rough + wo.rough, min_r, 1.0);
             // stage W2c: the plumes and the damp that read from a block away (not on glossy glass or metal)
             if ((*s).rough > 0.35) {
@@ -615,7 +691,7 @@ fn fa_apply(s: ptr<function, Surface>, m: Material, world: vec3<f32>, ng: vec3<f
         if (blender_ext && SF_FACADE_PATINA && (m.flags & F_GLASS) == 0u && dot(ng.xz, ng.xz) > 0.25 && (*s).rough > 0.35) {
             let fw_b = max(length(dpx), length(dpy));
             let keep_b = 1.0 - smoothstep(0.03, 0.24, fw_b);
-            let along_b = dot(world.xz, vec2<f32>(-ng.z, ng.x)) + w.patch_seed * 7.31;
+            let along_b = fa_finish_u(world, dot(world.xz, vec2<f32>(-ng.z, ng.x))) + w.patch_seed * 7.31;
             let ly_b = world.y - w.base_y;
             let dtop_b = max(ob.max.y - world.y, 0.0);
             var dirt_b = 0.0;

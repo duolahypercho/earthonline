@@ -40,6 +40,41 @@ fn car(model: VehicleModel, cargo: u16, slope: f64) -> (Player, CollisionWorld) 
 }
 
 #[test]
+fn sideways_skid_through_puddles_loses_grip_and_displaces_water() {
+    let slide = |speed: f32, puddle_fill| {
+        let (mut player, mut world) = car(VehicleModel::Sedan, 0, 0.0);
+        let car = &mut player.vehicles[0];
+        let weather = WeatherPhysics {
+            wetness: 1.0,
+            puddle_fill,
+            ..Default::default()
+        };
+        let body = &mut world.physics.bodies[car.body];
+        body.set_linvel([speed, 0.0, 0.0].into(), true);
+        car.pre_step_with_weather(&mut world, 0.0, 0.0, 0.0, false, true, &weather);
+        let tyre_impulse: f32 = car
+            .controller
+            .wheels()
+            .iter()
+            .map(|w| w.side_impulse.abs())
+            .sum();
+        let body = &world.physics.bodies[car.body];
+        let total_loss = body.mass() * (speed.abs() - body.linvel().x.abs());
+        (tyre_impulse, total_loss - tyre_impulse)
+    };
+    for speed in [-28.0, 28.0] {
+        // The same wet film and wind in both runs isolate the standing water.
+        let (grip, air) = slide(speed, 0.0);
+        let (hydro_grip, air_and_water) = slide(speed, 1.0);
+        assert!(hydro_grip < grip, "lateral impulses {hydro_grip} vs {grip}");
+        assert!(
+            air_and_water > air,
+            "drag impulses {air_and_water} vs {air}"
+        );
+    }
+}
+
+#[test]
 fn payload_changes_axle_load_ride_height_and_acceleration_with_the_same_engine() {
     let run = |cargo| {
         let (mut p, mut w) = car(VehicleModel::DeliveryVan, cargo, 0.0);
@@ -1003,12 +1038,30 @@ fn a_sedan_and_a_walker_exchange_momentum_then_the_walker_recovers_on_the_ground
 }
 
 #[test]
+fn emerald_luxe_uses_the_sedan_rig_and_payload_limits() {
+    let mut config = VehicleConfig {
+        model: VehicleModel::parse("emerald-luxe").unwrap(),
+        occupants_kg: 100,
+        cargo_kg: 350,
+    };
+    let spec = config.validated().unwrap().spec();
+    assert_eq!(spec.config.model.body(), "sedanLuxe");
+    assert_eq!(VehicleModel::from_code(config.model as u8), Some(config.model));
+    assert_eq!(VehicleModel::from_code(4), None);
+    assert!((spec.wheelbase - 2.82).abs() < 1e-6);
+    assert_eq!(spec.wheel_radius, 0.34);
+    config.cargo_kg += 1;
+    assert!(config.validated().is_err());
+}
+
+#[test]
 fn held_service_brakes_stop_and_hold_each_vehicle_in_both_directions() {
     for model in [
         VehicleModel::Hatchback,
         VehicleModel::Sedan,
         VehicleModel::DeliveryVan,
         VehicleModel::CatalogueSedan,
+        VehicleModel::EmeraldLuxe,
     ] {
         for (grade, speed) in [(0.0, 8.0), (0.0, -5.0), (0.12, 8.0), (0.12, -5.0), (-0.12, 8.0), (-0.12, -5.0)] {
             let (mut p, mut world) = car(model, 0, grade);

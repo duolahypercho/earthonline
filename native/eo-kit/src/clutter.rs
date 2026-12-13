@@ -72,6 +72,16 @@ use std::sync::atomic::{AtomicU8, Ordering};
 pub const VERSION: u32 = 5;
 
 static LEVEL: AtomicU8 = AtomicU8::new(0);
+static CONTINUOUS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Set once before starting kit workers, alongside the clutter level.
+pub fn set_continuous_surfaces(enabled: bool) {
+    CONTINUOUS.store(enabled, Ordering::Relaxed);
+}
+
+pub fn continuous_surfaces() -> bool {
+    CONTINUOUS.load(Ordering::Relaxed)
+}
 
 /// The level the game draws (eo-app sets it from `--facade-clutter` before
 /// the kit city is built); 0 is off.
@@ -85,7 +95,11 @@ pub fn level() -> u8 {
 
 /// A tag for the kit tile cache key (empty when off: the key is today's).
 pub fn cache_tag() -> String {
-    tag_for(level())
+    let mut tag = tag_for(level());
+    if !tag.is_empty() && CONTINUOUS.load(Ordering::Relaxed) {
+        tag.push_str("-curves-v2");
+    }
+    tag
 }
 
 /// `cache_tag` at a given level.
@@ -1100,6 +1114,17 @@ fn rod(sink: &mut Sink, a: V3, b: V3, h: f64) {
 
 /// An n-sided prism of radius `r` along `a` -> `b` (round pipes, pots, discs).
 fn cyl(sink: &mut Sink, a: V3, b: V3, r: f64, sides: usize, caps: bool) {
+    cyl_with(sink, a, b, r, sides, caps, continuous_surfaces());
+}
+
+fn cyl_with(sink: &mut Sink, a: V3, b: V3, r: f64, sides: usize, caps: bool, continuous: bool) {
+    // Both scaffold rungs describe round pipe. The shared frustum uses
+    // outward winding, one radial normal per longitude and hard cap rims.
+    // Square bars and the already smooth elbows keep their own generators.
+    if continuous {
+        cyl_smooth(sink, a, b, r, r, sides, caps, caps);
+        return;
+    }
     let d = norm(sub(b, a));
     let mut x = cross(d, [0.0, 1.0, 0.0]);
     if len(x) < 1e-6 {
@@ -1236,6 +1261,39 @@ fn plate(sink: &mut Sink, o: V3, ax: V3, ay: V3, pts: &[[f64; 2]], t0: f64, t1: 
 
 /// A closed (w, y) profile swept along s from `s0` to `s1` (and its end caps).
 fn sweep(sink: &mut Sink, e: &Eb, prof: &[[f64; 2]], s0: f64, s1: f64, caps: bool) {
+    sweep_profile(sink, e, prof, s0, s1, caps, None);
+}
+
+// The fabric runs wall-to-lip, then back on the underside. Only the two
+// authored quarter ellipses are smooth. The lip, back and ends keep their
+// own face normals, including where a torn valance is a separate piece.
+#[derive(Clone, Copy)]
+struct Barrel {
+    segments: usize,
+    projection: f64,
+    fall: f64,
+}
+
+impl Barrel {
+    fn edge_normals(self, i: usize, n: usize, nn: V3) -> Option<[[f32; 3]; 2]> {
+        let (j, sign, radius) = if i < self.segments {
+            (i, 1.0, self.projection)
+        } else if i >= n - 1 - self.segments && i < n - 1 {
+            (n - 1 - i, -1.0, self.projection - AW_FABRIC_M)
+        } else {
+            return None;
+        };
+        let normal = |k: usize| {
+            let a = std::f64::consts::FRAC_PI_2 * k as f64 / self.segments as f64;
+            let w = self.fall * a.sin();
+            let u = norm([nn[0] * w, radius * a.cos(), nn[2] * w]);
+            u.map(|x| (sign * x) as f32)
+        };
+        Some([normal(j), normal(if sign > 0.0 { j + 1 } else { j - 1 })])
+    }
+}
+
+fn sweep_profile(sink: &mut Sink, e: &Eb, prof: &[[f64; 2]], s0: f64, s1: f64, caps: bool, barrel: Option<Barrel>) {
     let n = prof.len();
     if n < 3 {
         return;
@@ -1260,7 +1318,11 @@ fn sweep(sink: &mut Sink, e: &Eb, prof: &[[f64; 2]], s0: f64, s1: f64, caps: boo
             py = -py;
         }
         let normal = [nn[0] * pw, py, nn[2] * pw];
+        let base = sink.normals.len();
         quad(sink, e.p(s0, ya, wa), e.p(s1, ya, wa), e.p(s1, yb, wb), e.p(s0, yb, wb), normal);
+        if let Some([a, b]) = barrel.and_then(|arc| arc.edge_normals(i, n, nn)) {
+            sink.normals[base..].copy_from_slice(&[a, a, b, b]);
+        }
     }
     if caps {
         let mut tri: Vec<u32> = vec![];
@@ -3617,6 +3679,10 @@ fn draw_escape(m: &mut Mesher, e: &Eb, esc: &Escape, near: bool) {
 }
 
 fn draw_awning(m: &mut Mesher, e: &Eb, aw: &Awning, near: bool) {
+    draw_awning_shell(m, e, aw, near, CONTINUOUS.load(Ordering::Relaxed));
+}
+
+fn draw_awning_shell(m: &mut Mesher, e: &Eb, aw: &Awning, near: bool, smooth: bool) {
     let (top, p, fall, val) = (aw.top, aw.proj, aw.fall, aw.valance);
     let t = AW_FABRIC_M;
     // the fabric line in (w, y), wall to the front edge.
@@ -3631,6 +3697,7 @@ fn draw_awning(m: &mut Mesher, e: &Eb, aw: &Awning, near: bool) {
         3 => vec![[0.0, top], [p, top - fall]],
         _ => vec![[0.0, top], [p * 0.5, top - fall * 0.52], [p, top - fall]],
     };
+    let barrel = (smooth && aw.form == 1).then_some(Barrel { segments: line.len() - 1, projection: p, fall });
     // the fabric as a thin shell: the line, the valance down from the front,
     // back up its inside and along the line's underside (a simple polygon).
     let under = |q: &[f64; 2]| [q[0] - t * q[0] / p, q[1] - t];
@@ -3662,7 +3729,7 @@ fn draw_awning(m: &mut Mesher, e: &Eb, aw: &Awning, near: bool) {
             Some((at, width)) if near && *b > at - width / 2.0 && *a < at + width / 2.0 => {
                 // the canopy runs on; the valance hangs torn (shorter, the tear's edge sagging).
                 let canopy: Vec<[f64; 2]> = line.iter().copied().chain(line.iter().rev().map(under)).collect();
-                sweep(sk, e, &canopy, *a, *b, false);
+                sweep_profile(sk, e, &canopy, *a, *b, false, barrel);
                 let ta = (at - width / 2.0).max(*a);
                 let tb = (at + width / 2.0).min(*b);
                 let v = |s0: f64, s1: f64, drop: f64, sk: &mut Sink| {
@@ -3674,7 +3741,7 @@ fn draw_awning(m: &mut Mesher, e: &Eb, aw: &Awning, near: bool) {
                 v(tb, *b, val, sk);
                 v(ta, tb, val * 0.3, sk);
             }
-            _ => sweep(sk, e, &prof, *a, *b, false),
+            _ => sweep_profile(sk, e, &prof, *a, *b, false, barrel),
         }
     }
     // the end panels (closed sides) or open sides.
@@ -4396,6 +4463,56 @@ pub fn add_to_rung(planned: &Planned, rung: u32, level: u8, drawn: &DrawnMateria
 }
 
 #[cfg(test)]
+#[test]
+fn barrel_joins_match_across_strips_without_softening_seams() {
+    let e = Eb { o: [10.0, 20.0], u: [0.8, -0.6], n: [0.6, 0.8] };
+    for form in 0..=3 {
+        for torn in [None, Some((1.4, 0.6))] {
+            let aw = Awning {
+                face: 0, s0: 0.0, s1: 3.0, top: 3.4, proj: 1.2, fall: 0.47,
+                valance: 0.21, form, colour: [45, 70, 50],
+                stripe: Some(([180, 166, 140], 0.5)), torn, closed_sides: true,
+            };
+            let mesh = |smooth| {
+                let mut m = Mesher::default();
+                draw_awning_shell(&mut m, &e, &aw, true, smooth);
+                m.groups
+            };
+            let (off, on) = (mesh(false), mesh(true));
+            assert_eq!(off.len(), on.len());
+            for ((mat, col, glow, a), (mat2, col2, glow2, b)) in off.iter().zip(&on) {
+                assert_eq!((mat, col, glow), (mat2, col2, glow2));
+                assert_eq!(a.positions, b.positions);
+                assert_eq!(a.indices, b.indices);
+                if form != 1 || a.normals == b.normals {
+                    assert_eq!(a.normals, b.normals);
+                    continue;
+                }
+                assert_ne!(a.normals[3], a.normals[4]);
+                for k in 1..8 {
+                    assert_eq!(b.normals[4*k - 1], b.normals[4*k]);
+                    assert_eq!(b.normals[4*k - 2], b.normals[4*k + 1]);
+                }
+                assert_eq!(a.normals[32..36], b.normals[32..36]);
+                for (flat, smooth) in a.normals.iter().zip(&b.normals) {
+                    let dot = flat.iter().zip(smooth).map(|(x, y)| x * y).sum::<f32>();
+                    assert!(dot > 0.95, "normal changed side: {dot}");
+                }
+            }
+            if form == 1 {
+                assert_ne!(off[0].3.normals, on[0].3.normals);
+                assert_eq!(on[0].3.normals[..32], on[1].3.normals[..32]);
+                if torn.is_none() {
+                    for k in 12..19 {
+                        assert_eq!(on[0].3.normals[4*k - 1], on[0].3.normals[4*k]);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
 mod sign_light_tests {
     use super::*;
 
@@ -4471,6 +4588,47 @@ mod sign_light_tests {
             assert!(r.color_rgb.iter().all(|c| c.is_finite() && *c >= 0.0));
             assert!(r.color_rgb[0] + r.color_rgb[1] + r.color_rgb[2] > 0.1);
             assert!(r.size[0] >= 0.2 && r.size[1] >= 0.15);
+        }
+    }
+}
+
+#[test]
+fn continuous_surfaces_round_pipes_match_rungs_and_keep_hard_caps() {
+    let a = [-653.5, 1.5, 2102.2];
+    for b in [[-653.5, 3.5, 2102.2], [-651.4, 1.5, 2102.2], [-651.4, 3.5, 2102.2]] {
+        let axis = norm(sub(b, a));
+        let make = |sides, smooth| {
+            let mut sink = Sink::default();
+            cyl_with(&mut sink, a, b, 0.024, sides, true, smooth);
+            sink
+        };
+        let near = make(8, true);
+        let far = make(4, true);
+        for j in 0..4 {
+            assert_eq!(near.normals[j * 2], far.normals[j]);
+            assert!(len(sub(near.positions[2 * j], far.positions[j])) < 1e-10);
+        }
+        for (n, on) in [(8, &near), (4, &far)] {
+            let off = make(n, false);
+            assert_eq!(off.triangles(), on.triangles());
+            assert_eq!(on.triangles(), 4 * n - 4);
+            assert_ne!(off.normals[1], off.normals[4]);
+            for p in &off.positions {
+                assert!(on.positions.iter().any(|&q| len(sub(*p, q)) < 1e-10));
+            }
+            for j in 0..n {
+                let side = on.normals[j].map(f64::from);
+                assert_eq!(on.normals[j], on.normals[j + n]);
+                assert!(len(sub(norm(sub(on.positions[j], a)), side)) < 1e-6);
+                assert!(dot3(axis, side).abs() < 1e-6);
+                assert_eq!(on.normals[2 * n + j], neg(axis).map(|x| x as f32));
+                assert_eq!(on.normals[3 * n + j], axis.map(|x| x as f32));
+            }
+            for tri in on.indices.chunks_exact(3) {
+                let [p, q, r] = [tri[0], tri[1], tri[2]].map(|i| on.positions[i as usize]);
+                let face = cross(sub(q, p), sub(r, p));
+                assert!(tri.iter().all(|&j| dot3(face, on.normals[j as usize].map(f64::from)) > 0.));
+            }
         }
     }
 }

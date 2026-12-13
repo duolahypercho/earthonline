@@ -1,17 +1,15 @@
 # cable-car-v1
 
 Reference set for an original open-sided cable tram streetcar, generated with the
-built-in ImageGen tool. The vehicle catalogue in `src/vehicles/vehicle-catalogue.js`
-has room for this body and currently has nothing in it: 20 bodies are registered
-(compact hatch, sedan, coupe, wagon, crossover, pickup, panel van, box truck,
-transit bus, taxi, patrol sedan, compact minivan, full-size SUV, four trims and the
-autonomous two-door cab), and no rail-guided or cable-hauled vehicle is among them.
-`src/world.js` already draws a static cable car on California Street out of
-`RoundedBoxGeometry` primitives; this is the authored body that replaces it.
+built-in ImageGen tool. For the native fleet, see the
+[vehicle catalogue](../../../native/eo-agents/src/catalog.rs).
+These images are design references. Vehicle bodies must be built by hand
+in Blender under the [asset rules](../../../AGENTS.md#the-asset-store).
 
 ## Files
 
-`refs/` - seven views of one consistent subject, all 1536x1024 landscape except
+Run `npm run assets:pull -- cable-car-v1` from the repository root to
+restore `refs/`. It contains six views of one consistent subject, all 1536x1024 landscape except
 where noted:
 
 | file | view | use |

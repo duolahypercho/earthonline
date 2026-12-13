@@ -25,6 +25,15 @@ fn cam_spikes(pos: vec2<f32>, dims: vec2<f32>) -> vec3<f32> {
     for (var i = 0u; i < n; i = i + 1u) {
         let a = cam_stars.s[2u * i];
         let d = pos - a.xy;
+// sf:ANAMORPHIC_FLARE+
+        // Use the same contrast-tested HDR glints and lamps as the normal
+        // camera. Screen-space sources are already visibility tested.
+        let reach = min(560.0, 6.5 * a.w / px);
+        if (abs(d.x) > reach * px || abs(d.y) > 14.0 * px) { continue; }
+        let col = cam_stars.s[2u * i + 1u].rgb;
+        let flux = 0.32 * a.z / (1.0 + 0.25 * a.z);
+        acc += anamorphic_streak(d / px, reach, col, flux);
+// sf:ANAMORPHIC_FLARE-
         if (max(abs(d.x), abs(d.y)) > a.w + 2.0 * px) {
             continue;
         }
@@ -42,6 +51,7 @@ fn cam_spikes(pos: vec2<f32>, dims: vec2<f32>) -> vec3<f32> {
             sp = sp + f * (prof * taper);
         }
         acc = acc + cam_stars.s[2u * i + 1u].rgb * sp * a.z;
+// sf:end
     }
     return select(acc, vec3<f32>(0.0), any(acc != acc));
 }

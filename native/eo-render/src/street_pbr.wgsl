@@ -1110,7 +1110,7 @@ struct SpPave {
     tn: vec2<f32>,
 };
 
-// The scan's taps at `uv` over the tiles `m` keeps of `hx`, blended by height.
+// The scan taps and the tile mask that must also be used by the shadow ray.
 struct SpTaps {
     alb: vec3<f32>,
     nrm: vec2<f32>,
@@ -1119,9 +1119,10 @@ struct SpTaps {
     // the tiles' tone shift (-0.5..0.5) and the blended height
     tone: f32,
     h: f32,
+    mask: vec3<f32>,
 };
 
-fn sp_pave_taps(uv: vec2<f32>, hx: SpHex, m: vec3<f32>, la: i32, ugx: vec2<f32>, ugy: vec2<f32>) -> SpTaps {
+fn sp_pave_taps(uv: vec2<f32>, hx: SpHex, stochastic: bool, la: i32, ugx: vec2<f32>, ugy: vec2<f32>) -> SpTaps {
     var t: SpTaps;
 // sf:TAAU-
     let gx_p = ugx;
@@ -1132,7 +1133,9 @@ fn sp_pave_taps(uv: vec2<f32>, hx: SpHex, m: vec3<f32>, la: i32, ugx: vec2<f32>,
     let gx_p = ugx * gs_p;
     let gy_p = ugy * gs_p;
 // sf:end
-    // roughness, occlusion, height of each tile that may show (one read each)
+    // Read each candidate once. Parallax applies only to the plain scan, so
+    // tile selection and shading sample identical coordinates and gradients.
+    let m = select(vec3<f32>(0.0), vec3<f32>(1.0), hx.w > vec3<f32>(0.0));
     var r0 = vec4<f32>(0.0);
     var r1 = vec4<f32>(0.0);
     var r2 = vec4<f32>(0.0);
@@ -1145,8 +1148,17 @@ fn sp_pave_taps(uv: vec2<f32>, hx: SpHex, m: vec3<f32>, la: i32, ugx: vec2<f32>,
     if (m.z > 0.0) {
         r2 = textureSampleGrad(cc0_rhm, cc0_samp, uv + hx.o2, la, gx_p, gy_p);
     }
-    let hs = vec3<f32>(r0.z, r1.z, r2.z);
-    let wb = sp_hex_blend(hx.w, hs, m);
+    var hs = vec3<f32>(r0.z, r1.z, r2.z);
+    t.mask = m;
+    if (stochastic) {
+        let w0 = sp_hex_blend(hx.w, hs, m);
+        let keep = w0 > vec3<f32>(0.002);
+        t.mask = select(vec3<f32>(0.0), vec3<f32>(1.0), keep);
+        hs = select(vec3<f32>(0.0), hs, keep);
+    }
+    // Recompute weights after pruning. Rejected tiles have exactly zero
+    // weight, including for the roughness and occlusion channels below.
+    let wb = sp_hex_blend(hx.w, hs, t.mask);
     t.h = dot(wb, hs);
     t.rough = dot(wb, vec3<f32>(r0.x, r1.x, r2.x));
     t.ao = dot(wb, vec3<f32>(r0.y, r1.y, r2.y));
@@ -1221,16 +1233,6 @@ fn sp_pave(la: i32, p: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>, world: vec3<f32>
     let v = to_eye / max(dist, 1e-4);
     let hexk = select(0.0, smoothstep(SP_HEX_NEAR, SP_HEX_NEAR * 1.5, dist), stochastic);
     let plain = sp_hex_plain();
-    let one = vec3<f32>(1.0, 0.0, 0.0);
-    var hx = plain;
-    var m = one;
-    if (hexk > 0.0) {
-        hx = sp_hex(uv);
-        // the tiles that show at all (most pixels: one)
-        let m_all = select(vec3<f32>(0.0), vec3<f32>(1.0), hx.w > vec3<f32>(0.0));
-        let w0 = sp_hex_blend(hx.w, sp_hex_hs(uv, hx, m_all, la, ugx, ugy), m_all);
-        m = select(vec3<f32>(0.0), vec3<f32>(1.0), w0 > vec3<f32>(0.002));
-    }
     var uvp = uv;
     // Parallax occlusion near the eye (inside SP_HEX_NEAR: the scan's own
     // tiling): the ray from the stones' tops (the drawn plane) down through
@@ -1264,11 +1266,22 @@ fn sp_pave(la: i32, p: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>, world: vec3<f32>
     }
     // the shading taps at the hit: the scan's own tiling, the stochastic one, or both across the band between
     var t: SpTaps;
+    var shadow_tiles = plain;
+    var shadow_height = 0.0;
     if (hexk < 1.0) {
-        t = sp_pave_taps(uvp, plain, one, la, ugx, ugy);
+        t = sp_pave_taps(uvp, plain, false, la, ugx, ugy);
+        shadow_height = t.h;
     }
     if (hexk > 0.0) {
-        let th = sp_pave_taps(uvp, hx, m, la, ugx, ugy);
+        let hx = sp_hex(uv);
+        let th = sp_pave_taps(uvp, hx, true, la, ugx, ugy);
+        // Start on the dominant tiling even where both contribute to colour.
+        // Its unblended height was already sampled at the ray origin.
+        if (hexk >= 0.5) {
+            shadow_tiles = hx;
+            shadow_height = th.h;
+            t.mask = th.mask;
+        }
         if (hexk >= 1.0) {
             t = th;
         } else {
@@ -1353,21 +1366,7 @@ fn sp_pave(la: i32, p: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>, world: vec3<f32>
         var vis = g1;
         let near = 1.0 - smoothstep(SP_SHADOW_FAR * 0.6, SP_SHADOW_FAR, dist);
         if (near > 0.0) {
-            // over the tiling that dominates the pixel, from its own height there
-            // (a start off the field it marches would shadow the stone by itself)
-            var hs_x = plain;
-            var hs_m = one;
-            var h0 = hb;
-            if (hexk > 0.0 && hexk < 1.0) {
-                if (hexk >= 0.5) {
-                    hs_x = hx;
-                    hs_m = m;
-                }
-                h0 = max(sp_hex_height(uvp, hs_x, hs_m, la, ugx, ugy), fill);
-            } else if (hexk >= 1.0) {
-                hs_x = hx;
-                hs_m = m;
-            }
+            let h0 = max(shadow_height, fill);
             let reach = min((1.0 - h0) * SP_PAVE_DEPTH / tan_el, SP_SHADOW_REACH);
             var march = 1.0;
             if (reach > 5e-4) {
@@ -1377,7 +1376,7 @@ fn sp_pave(la: i32, p: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>, world: vec3<f32>
                     let s = reach * f32(i) / 8.0;
                     // (a few hundredths of the relief over the start: the filtered field's own slope)
                     let hr = h0 + SP_SHADOW_BIAS + s * tan_el / SP_PAVE_DEPTH;
-                    let hq = sp_hex_height(uvp + dir * s, hs_x, hs_m, la, ugx, ugy);
+                    let hq = sp_hex_height(uvp + dir * s, shadow_tiles, t.mask, la, ugx, ugy);
                     // soft: the height above the ray over the penumbra's width there
                     occ = max(occ, (hq - hr) * SP_PAVE_DEPTH / (s * SP_PENUMBRA + 4e-4));
                     if (occ >= 1.0) {

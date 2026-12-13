@@ -79,8 +79,9 @@ struct RtWaterParams {
     field: vec4<f32>,
     // x sea_level_y (m), y active (1/0), z water_clock_s (s), w wind_rough (0.04..0.55)
     sea: vec4<f32>,
-    // x local_lights_enabled (1/0), y neon_emit_gain (1.0), z max_lights (1024), w spare
+    // x local_lights_enabled (1/0), y neon_emit_gain (1.0), z max_lights (1024), w changed bounds
     lights: vec4<f32>,
+    changes: array<array<vec4f, 2>, 4>,
 };
 
 // Mirrors `SkyLight` (sky_light_core.wgsl, 64 bytes) for read-only night local light evaluation.
@@ -110,6 +111,50 @@ struct RtLocalLight {
 @group(0) @binding(16) var<storage, read> rt_local_lights: array<RtLocalLight>;
 @group(0) @binding(17) var<storage, read> rt_local_count: array<u32>;
 
+// sf:SURFACE_LIGHTING+
+// A moved source and a power cut both edit the acceleration structure.
+// If a sparse 3x3 footprint goes dark during an edit, check the 16 rays
+// immediately around it for current light on the same receiver. Never
+// import a neighbour's radiance. A negative finish requests irradiance,
+// which is independent of the receiving material.
+fn rt_has_lit_neighbor(hp: vec2i, g: vec4f, samples: texture_2d<f32>,
+                       geom: texture_2d<f32>, finish: texture_2d<f32>, rough: f32) -> bool {
+    let dims = vec2i(textureDimensions(samples));
+    for (var i = 0; i < 16; i++) {
+        let side = i / 4;
+        let a = i % 4 - 2;
+        let p = select(vec2i(a, -2), vec2i(2, a), side % 2 == 1);
+        let q = hp + select(p, -p, side >= 2);
+        if (any(q < vec2i(0)) || any(q >= dims)) { continue; }
+        if (lk_luma(textureLoad(samples, q, 0).rgb) <= 1e-6) { continue; }
+        let surface = textureLoad(geom, q, 0);
+        if (abs(surface.w - g.w) > 0.01 * g.w || dot(g.xyz, surface.xyz) < 0.95) { continue; }
+        if (rough >= 0. && abs(abs(textureLoad(finish, q * 2, 0).a) - rough) > 0.08) { continue; }
+        return true;
+    }
+    return false;
+}
+
+// A changed box can invalidate a dark receiver only in its upper
+// hemisphere and within ray reach. Ignore distant streaming edits whose
+// projected area cannot cover even one of eight 3x3 cosine footprints.
+fn rt_changed_near(p: vec3f, n: vec3f, reach: f32) -> bool {
+    for (var i = 0u; i < u32(rt_water.lights.w); i++) {
+        let lo = rt_water.changes[i][0].xyz;
+        let hi = rt_water.changes[i][1].xyz;
+        if (dot(select(lo, hi, n >= vec3f(0.)) - p, n) <= 0.) { continue; }
+        let nearest = clamp(p, lo, hi) - p;
+        let d2 = dot(nearest, nearest);
+        let span = hi - lo;
+        let area_bound = dot(span, span.yzx);
+        if (d2 <= reach * reach && LK_PI * d2 <= 72. * area_bound) {
+            return true;
+        }
+    }
+    return false;
+}
+// sf:end
+
 // Neon sign area light kind (`eo_render::shop_lights::NEON_LIGHT_KIND`).
 const RT_NEON_LIGHT_KIND: u32 = 9u;
 
@@ -132,10 +177,11 @@ struct RtIvSample {
     seal_sun: f32,
     weight: f32,
     ambient: vec3<f32>,
+    controls_sky: bool,
 };
 
 fn rt_iv_eval(world: vec3<f32>) -> RtIvSample {
-    var out = RtIvSample(0.0, 0.0, 0.0, vec3<f32>(0.0));
+    var out = RtIvSample(0.0, 0.0, 0.0, vec3<f32>(0.0), false);
     if (look.lx[21].w < 0.5) {
         return out;
     }
@@ -162,10 +208,13 @@ fn rt_iv_eval(world: vec3<f32>) -> RtIvSample {
         let fl = u32(max(v.y_bounds_flags.z, 0.0) + 0.5);
         let side_mask = u32(max(v.portal_rect.z, 0.0) + 0.5);
         let closed_box = side_mask == 0u && (fl & 3u) == 3u;
-        let wall_pad = select(0.0, 0.35, closed_box);
+        let wall_pad = select(select(0.0, 0.05, iv_portal_box(fl, side_mask)), 0.35, closed_box);
         if (lx < -wall_pad || lx > w + wall_pad || lz < -wall_pad || lz > d + wall_pad) {
             continue;
         }
+// sf:INTERIOR_VOLUMES_ALL&ENCLOSED_LIGHT+
+        let wt = iv_box_weight(v.y_bounds_flags, v.origin_extent, v.portal_rect, lx, lz, world.y, closed_box);
+// sf:INTERIOR_VOLUMES_ALL&!ENCLOSED_LIGHT+
         var wt: f32;
         if (closed_box) {
             let sx = smoothstep(-0.35, 0.0, lx) * (1.0 - smoothstep(w, w + 0.35, lx));
@@ -179,6 +228,7 @@ fn rt_iv_eval(world: vec3<f32>) -> RtIvSample {
             let sy = smoothstep(y0 - fade, y0 - 0.02, world.y) * (1.0 - smoothstep(y1 - min(fade * 0.5, 0.14), y1 + 0.05, world.y));
             wt = sx * sz * sy;
         }
+// sf:INTERIOR_VOLUMES_ALL+
         if (wt > out.weight) {
             var sun_k = select(0.0, 1.0, (fl & 1u) != 0u);
             var sky_k = select(0.0, 1.0, (fl & 2u) != 0u);
@@ -189,7 +239,14 @@ fn rt_iv_eval(world: vec3<f32>) -> RtIvSample {
             out.weight = wt;
             out.seal_sun = wt * sun_k;
             out.seal_sky = wt * sky_k;
+// sf:INTERIOR_VOLUMES_ALL&ENCLOSED_LIGHT+
+            out.controls_sky = iv_controls_sky(fl, side_mask);
+            // Match the raster seal. A zero authored floor stays zero in
+            // reflected misses and in every recursive cache update.
+            let floor_l = max(0., v.ambient_floor.w);
+// sf:INTERIOR_VOLUMES_ALL&!ENCLOSED_LIGHT+
             let floor_l = select(0.030 / max(look.key.w, 0.25), v.ambient_floor.w, v.ambient_floor.w > 0.0);
+// sf:INTERIOR_VOLUMES_ALL+
             out.ambient = v.ambient_floor.rgb * floor_l;
             if (wt >= 0.999) {
                 break;
@@ -213,6 +270,8 @@ const RT_SC_GUTTER: u32 = 1u;
 const RT_SC_KERB_FACE: u32 = 3u;
 
 // Landmark surface-kind decoding (mirrored from landmarks.rs `surface_flags` / `SURFACE_*`).
+const RT_LM_SOLID_LAYER: i32 = -2;
+const RT_LM_PANE_LAYER: i32 = -3;
 const RT_LM_SURFACE_SHIFT: u32 = 25u;
 const RT_LM_SURFACE_HIGH_SHIFT: u32 = 28u;
 const RT_LM_PRECAST: u32 = 4u;
@@ -341,6 +400,21 @@ fn rt_rig_irradiance(n: vec3<f32>) -> vec3<f32> {
 fn rt_hemi_radiance(d: vec3<f32>) -> vec3<f32> {
     return select(look.hemi_ground.xyz, look.hemi_sky.xyz, d.y >= 0.0) / LK_PI;
 }
+
+// A ray reaching the sky needs the physical sky term even when both legacy
+// hemispheres vanish. Only primary diffuse misses receive SH in the composite.
+fn rt_open_radiance(d: vec3<f32>) -> vec3<f32> {
+    let phys = clamp(look.hemi_sky.w, 0.0, 1.0);
+    let env_i = mix(look.ambient.w * look.env_class.x, 1.0, phys);
+    return rt_hemi_radiance(d) + rt_sh(d) * env_i / LK_PI;
+}
+
+// sf:SURFACE_LIGHTING+
+fn rt_gilt_finish(color: vec3f, backing: vec2f) -> vec2f {
+    let warmth = (color.r - color.b) / max(color.r, 1e-3);
+    return mix(backing, RT_GILT.zw, smoothstep(RT_GILT.x, RT_GILT.y, warmth));
+}
+// sf:end
 
 fn rt_srgb(c: vec3<f32>) -> vec3<f32> {
     return select(pow((c + 0.055) / 1.055, vec3<f32>(2.4)), c / 12.92, c <= vec3<f32>(0.04045));
@@ -594,11 +668,26 @@ fn rt_interior_k() -> f32 {
 
 // (`--interior-pbr`) The store's light for a reflection ray that leaves through a seam, downward.
 fn rt_interior_miss_radiance() -> vec3<f32> {
+// sf:INTERIOR_PBR&SOURCE_LIGHTING+
+    // A miss has no hit surface from which to return a lamp pool.
+    return vec3f(0.);
+// sf:INTERIOR_PBR&!SOURCE_LIGHTING+
     let int_k = rt_interior_k();
     return vec3<f32>(1.01, 0.98, 0.93) * (int_k * 8.0 / LK_PI);
+// sf:INTERIOR_PBR+
 }
 
 // sf:end
+// Visibility rays are also used for ambient probes and local lamps. Apply
+// weather only at direct solar evaluations, never inside the ray query.
+fn rt_solar_transmission() -> f32 {
+// sf:SOURCE_LIGHTING+
+    return 1. - clamp(look.sh[2].w, 0., 1.);
+// sf:SOURCE_LIGHTING-
+    return 1.;
+// sf:end
+}
+
 fn rt_vpos(i: u32) -> vec3<f32> {
     let b = i * 5u;
     return vec3<f32>(bitcast<f32>(rt_verts[b]), bitcast<f32>(rt_verts[b + 1u]), bitcast<f32>(rt_verts[b + 2u]));
@@ -638,12 +727,69 @@ fn rt_vnoise3(p: vec3<f32>) -> f32 {
     return mix(mix(x00, x10, u.y), mix(x01, x11, u.y), u.z);
 }
 
+// sf:SOURCE_LIGHTING+
+fn rt_leaf_face(custom: u32, geo: u32, tri: u32) -> bool {
+    if ((custom & RT_DYN_BIT) == 0u) { return false; }
+    let ib = (custom & 0x7fffffu) * RT_DYN_INST_WORDS;
+    let gb = RT_DYN_GEO_BASE_W + (rt_dyn[ib + 4u] + geo) * RT_DYN_GEO_WORDS;
+    if (rt_dyn[gb + 2u] == RT_DYN_PART_FOLIAGE) { return true; }
+    let ia = RT_DYN_IDX_BASE_W + rt_dyn[gb + 1u] + 3u * tri;
+    let i0 = rt_dyn[gb] + rt_dyn[ia];
+    return (rt_dyn[RT_DYN_VERT_BASE_W + i0 * 5u + 4u] >> 24u) == RT_DYN_VTAG_FOLIAGE;
+}
+
+fn rt_crown_transmission(p: vec3f) -> f32 {
+    let density = 0.60 * rt_vnoise3(p * 2.4) + 0.40 * rt_vnoise3(p * 6.8 + vec3f(13.7, 29.1, 7.3));
+    return mix(0.18, 0.56, smoothstep(0.28, 0.78, density));
+}
+
+// First use the ordinary hardware opaque query. A crown can dim sunlight,
+// but it is never evidence of open sky behind it. Only on that branch run
+// a second query over the entire segment, confirming all non-leaf faces.
+// The separation used for sampling *density* must not skip thin blockers.
+fn rt_key_segment(o: vec3f, l: vec3f, tmin: f32, reach: f32, primary: bool) -> vec3f {
+    if (reach <= tmin) { return vec3f(1., reach, 0.); }
+    var rq: ray_query;
+    rayQueryInitialize(&rq, rt_acc, RayDesc(RAY_FLAG_FORCE_OPAQUE, 0xFFu, tmin, reach, o, l));
+    while (rayQueryProceed(&rq)) {}
+    let first = rayQueryGetCommittedIntersection(&rq);
+    if (first.kind != RAY_QUERY_INTERSECTION_TRIANGLE) { return vec3f(1., reach, 0.); }
+    if (!rt_leaf_face(first.instance_custom_data, first.geometry_index, first.primitive_index)) {
+        return vec3f(0., first.t, 0.);
+    }
+    let start = first.t;
+    var next_leaf = reach;
+    rayQueryInitialize(&rq, rt_acc, RayDesc(RAY_FLAG_FORCE_NO_OPAQUE, 0xFFu, tmin, reach, o, l));
+    while (rayQueryProceed(&rq)) {
+        let face = rayQueryGetCandidateIntersection(&rq);
+        if (face.kind == RAY_QUERY_INTERSECTION_TRIANGLE) {
+            if (!rt_leaf_face(face.instance_custom_data, face.geometry_index, face.primitive_index)) {
+                rayQueryConfirmIntersection(&rq);
+            } else if (!primary && face.t >= start + 0.14) {
+                next_leaf = min(next_leaf, face.t);
+            }
+        }
+    }
+    let wall = rayQueryGetCommittedIntersection(&rq);
+    if (wall.kind == RAY_QUERY_INTERSECTION_TRIANGLE) {
+        return vec3f(0., select(start, wall.t, primary), 1.);
+    }
+    if (primary) { return vec3f(1., reach, 1.); }
+    var transmission = rt_crown_transmission(o + l * start);
+    if (next_leaf < reach) { transmission *= rt_crown_transmission(o + l * next_leaf); }
+    return vec3f(transmission, start, 1.);
+}
+// sf:end
+
 // Key-light visibility + nearest blocker distance from `o` along unit sun direction `l`
 // within `[tmin, reach]`: returns `vec2(vis, blocker_dist_m)` for secondary reflections & GI.
 // Static city geometry (including hollow-shell `RT_F_GLASS` building facades) and dynamic
 // vehicles (including cabins/glass) are 100% opaque so direct sun never punches through
 // solid buildings or car interiors; dynamic foliage crowns transmit soft dappled sunlight.
 fn rt_sun_visibility(o: vec3<f32>, l: vec3<f32>, tmin: f32, reach: f32) -> vec2<f32> {
+// sf:SOURCE_LIGHTING+
+    return rt_key_segment(o, l, tmin, reach, false).xy;
+// sf:SOURCE_LIGHTING-
     if (reach <= tmin) {
         return vec2<f32>(1.0, reach);
     }
@@ -685,6 +831,7 @@ fn rt_sun_visibility(o: vec3<f32>, l: vec3<f32>, tmin: f32, reach: f32) -> vec2<
         return vec2<f32>(0.0, first_blocker);
     }
     return vec2<f32>(vis, first_blocker);
+// sf:end
 }
 
 // Primary `--rt-shadows` visibility helper: returns `vec3(vis_opaque, blocker_dist_m, foliage_hit)`.
@@ -695,6 +842,9 @@ fn rt_sun_visibility(o: vec3<f32>, l: vec3<f32>, tmin: f32, reach: f32) -> vec2<
 // shadows (`min(vis_rt_opaque, vis_csm)`) while still casting crisp opaque RT shadows from trunks,
 // cars, pedestrians, props, and buildings behind or inside the canopy.
 fn rt_sun_visibility_primary(o: vec3<f32>, l: vec3<f32>, tmin: f32, reach: f32) -> vec3<f32> {
+// sf:SOURCE_LIGHTING+
+    return rt_key_segment(o, l, tmin, reach, true);
+// sf:SOURCE_LIGHTING-
     if (reach <= tmin) {
         return vec3<f32>(1.0, reach, 0.0);
     }
@@ -731,6 +881,7 @@ fn rt_sun_visibility_primary(o: vec3<f32>, l: vec3<f32>, tmin: f32, reach: f32) 
         return vec3<f32>(0.0, h.t, foliage_hit);
     }
     return vec3<f32>(1.0, reach, foliage_hit);
+// sf:end
 }
 
 // The key's visibility from a point: any hit toward the sun within `reach` (with dappled
@@ -794,6 +945,7 @@ fn rt_eval_water_radiance(
     if (trace_shadow && look.sun.y > -0.04 && look.key_dir.w > 0.0 && reach > 0.02) {
         sun_vis = rt_sun_visible(hit_p + vec3<f32>(0.0, 0.05, 0.0), l, reach);
     }
+    sun_vis *= rt_solar_transmission();
     let nv = max(dot(n_w, -d), 0.0);
     let f_w = 0.02 + 0.98 * pow(1.0 - nv, 5.0);
     let wr = reflect(d, n_w);
@@ -840,13 +992,80 @@ struct RtHit {
     // the hit triangle's normal, facing the ray's origin
     n: vec3<f32>,
     albedo: vec3<f32>,
+// sf:SURFACE_LIGHTING+
+    conductor_f0: vec3f,
+    metal: f32,
+    rough: f32,
+// sf:end
     // hit emission (linear rgb): kit neon/lit signs (all tiers) + material emissive (`--rt-refine`)
     emissive: vec3<f32>,
     // the hit's material flags (RT_F_GLASS: a pane; RT_HF_* in bits 21, 22, 24..31)
     flags: u32,
+// sf:PALACE_LAGOON+
+    palace_garden: bool,
+// sf:end
 };
 
 // S1 lettered-sign ink palette (matching `draw.wgsl` `SGN_INKS`, linear RGB) for RT sign reflections.
+// sf:SURFACE_LIGHTING+
+// Separate the base color of bare conductor grains from diffuse paint.
+// Keep a linear mixture for worn, partially exposed areas. Water, dielectric
+// glazing, coated vehicle bodies and lights keep their dedicated responses.
+fn rt_finish(h: RtHit, rough: f32, metal: f32) -> RtHit {
+    var r = h;
+    r.metal = clamp(metal, 0.0, 1.0);
+    r.rough = clamp(rough, 0.04, 1.0);
+    r.conductor_f0 = clamp(h.albedo, vec3f(0.0), vec3f(1.0));
+    r.albedo = h.albedo * (1.0 - r.metal);
+    return r;
+}
+
+fn rt_metal_fresnel(f0: vec3f, vh: f32) -> vec3f {
+    return mix(f0, vec3f(1.0), pow(1.0 - clamp(vh, 0., 1.), 5.0));
+}
+
+fn rt_smith_g1(c: f32, a2: f32) -> f32 {
+    let u = max(c, 0.);
+    return 2.0 * u / max(u + sqrt(a2 + (1.0 - a2) * u * u), 1e-6);
+}
+
+// Specular BRDF only. The incoming irradiance already contains N.L.
+fn rt_metal_brdf(h: RtHit, v: vec3f, l: vec3f) -> vec3f {
+    let nl = dot(h.n, l);
+    let nv = dot(h.n, v);
+    if (nl <= 0.0 || nv <= 0.0 || h.metal <= 0.) { return vec3f(0.); }
+    let halfway = normalize(v + l);
+    let nh = clamp(dot(h.n, halfway), 0., 1.);
+    let a = h.rough * h.rough;
+    let a2 = a * a;
+    let den = (1. - nh * nh) + nh * nh * a2;
+    let d = a2 / (LK_PI * den * den);
+    let g = rt_smith_g1(nl, a2) * rt_smith_g1(nv, a2);
+    return rt_metal_fresnel(h.conductor_f0, dot(v, halfway))
+        * (h.metal * d * g / max(4. * nl * nv, 1e-7));
+}
+
+struct RtScatter { dir: vec3f, weight: vec3f };
+
+// Sample the visible GGX normal distribution in the stretched view frame.
+// The visibility term toward the eye cancels with the sampling density.
+fn rt_metal_scatter(h: RtHit, v: vec3f, u: vec2f) -> RtScatter {
+    let t = rt_basis(h.n);
+    let a = h.rough * h.rough;
+    let vh = normalize(vec3f(a * dot(v,t[0]), a * dot(v,t[1]), max(dot(v,h.n), 1e-5)));
+    let phi = 2.0 * LK_PI * u.y;
+    let x = sqrt(u.x) * cos(phi);
+    let y = mix(sqrt(max(0., 1. - x*x)), sqrt(u.x) * sin(phi), 0.5 + 0.5 * vh.z);
+    let lensq = dot(vh.xy, vh.xy);
+    let axis = select(vec3f(1.,0.,0.), vec3f(-vh.y,vh.x,0.) * inverseSqrt(max(lensq, 1e-12)), lensq > 1e-12);
+    let m = x * axis + y * cross(vh, axis) + sqrt(max(0.,1. - x*x - y*y)) * vh;
+    let half_vec = normalize(t[0] * (a * m.x) + t[1] * (a * m.y) + h.n * max(m.z, 0.));
+    let l = reflect(-v, half_vec);
+    let weight = rt_metal_fresnel(h.conductor_f0, dot(v,half_vec)) * rt_smith_g1(dot(h.n,l),a*a);
+    return RtScatter(l, weight);
+}
+// sf:end
+
 fn rt_sgn_ink(ink: u32) -> vec3<f32> {
     if (ink == 0u) {
         return vec3<f32>(0.88, 0.82, 0.68);
@@ -879,6 +1098,28 @@ fn rt_sgn_neon_col(ink: u32, cell: u32, field: u32) -> vec3<f32> {
     return vec3<f32>(1.0, 0.36, 0.18);
 }
 
+// Keep the normal perpendicular to the transformed triangle under non-uniform
+// prop scale. A row vector times the inverse affine matrix gives the inverse
+// transpose in xyz. The translation affects only w.
+fn rt_proxy_normal(n: vec3<f32>, object_to_world: mat4x3<f32>, world_to_object: mat4x3<f32>) -> vec3<f32> {
+// sf:SURFACE_LIGHTING+
+    return (n * world_to_object).xyz;
+// sf:SURFACE_LIGHTING-
+    return (object_to_world * vec4<f32>(n, 0.0)).xyz;
+// sf:end
+}
+
+fn rt_canopy_edge(n: vec3<f32>, d: vec3<f32>) -> f32 {
+// sf:SURFACE_LIGHTING+
+    // Avoid biasing small triangles toward +X as inverse scale shrinks n.
+    let unit = n * inverseSqrt(max(dot(n, n), 1e-30));
+    return pow(clamp(1.0 - abs(dot(unit, d)), 0.0, 1.0), 1.15);
+// sf:SURFACE_LIGHTING-
+    let unit = normalize(n + vec3<f32>(1e-6, 0.0, 0.0));
+    return pow(1.0 - abs(dot(unit, d)), 1.15);
+// sf:end
+}
+
 // The nearest hit along d from o within [tmin, tmax].
 // When `stop_on_bf` is true (used by DDGI `radiance_cache.wgsl`), solid backface hits
 // return early with `RT_HF_BACKFACE` in a single BVH traversal without shading albedo.
@@ -905,7 +1146,7 @@ fn rt_hit_ex(o: vec3<f32>, d: vec3<f32>, tmin: f32, tmax: f32, stop_on_bf: bool)
                 let cp1 = rt_dyn_vpos(cv + rt_dyn[cia + 1u]);
                 let cp2 = rt_dyn_vpos(cv + rt_dyn[cia + 2u]);
                 let cn_o = cross(cp1 - cp0, cp2 - cp0);
-                let cn_w = (ch.object_to_world * vec4<f32>(cn_o, 0.0)).xyz;
+                let cn_w = rt_proxy_normal(cn_o, ch.object_to_world, ch.world_to_object);
                 let cnd = abs(dot(cn_w * inverseSqrt(max(dot(cn_w, cn_w), 1e-30)), d));
                 // Open lacy twig gaps along tuft silhouettes while keeping cohesive foliage interior.
                 thresh = mix(0.66, 0.34, smoothstep(0.08, 0.72, cnd));
@@ -920,14 +1161,12 @@ fn rt_hit_ex(o: vec3<f32>, d: vec3<f32>, tmin: f32, tmax: f32, stop_on_bf: bool)
     // (`--photoreal`, card3 Pin 3) Step past outer canopy gaps on closed RT street-tree proxy
     // hulls (`RT_DYN_PART_FOLIAGE`) so glass reflections show ragged leafy bough silhouettes
     // with buildings and sky peeking through instead of a solid smooth olive potato blob.
-    var h_t_cur = tmin;
+    // Resolve the first forced-opaque hit before inspecting it. At most four
+    // gaps can be skipped, so the fifth traversal always supplies the result.
+    rayQueryInitialize(&rq, rt_acc, RayDesc(RAY_FLAG_FORCE_OPAQUE, 0xFFu, tmin, tmax, o, d));
+    while (rayQueryProceed(&rq)) {}
     var h = rayQueryGetCommittedIntersection(&rq);
-    for (var step_f = 0u; step_f < 5u; step_f = step_f + 1u) {
-        // Foliage parts are non-opaque in the BLAS (main's lacy cut-out above): forced opaque here,
-        // the closed hulls this canopy-gap stepping expects.
-        rayQueryInitialize(&rq, rt_acc, RayDesc(RAY_FLAG_FORCE_OPAQUE, 0xFFu, h_t_cur, tmax, o, d));
-        while (rayQueryProceed(&rq)) {}
-        h = rayQueryGetCommittedIntersection(&rq);
+    for (var step_f = 1u; step_f < 5u; step_f = step_f + 1u) {
         if (h.kind != RAY_QUERY_INTERSECTION_TRIANGLE || (h.instance_custom_data & RT_DYN_BIT) == 0u) {
             break;
         }
@@ -943,8 +1182,8 @@ fn rt_hit_ex(o: vec3<f32>, d: vec3<f32>, tmin: f32, tmax: f32, stop_on_bf: bool)
         let s_p0 = rt_dyn_vpos(s_i0);
         let s_p1 = rt_dyn_vpos(s_v + rt_dyn[s_ia + 1u]);
         let s_p2 = rt_dyn_vpos(s_v + rt_dyn[s_ia + 2u]);
-        let s_ng = normalize((h.object_to_world * vec4<f32>(cross(s_p1 - s_p0, s_p2 - s_p0), 0.0)).xyz + vec3<f32>(1e-6, 0.0, 0.0));
-        let edge_f = pow(1.0 - abs(dot(s_ng, d)), 1.15);
+        let s_ng = rt_proxy_normal(cross(s_p1 - s_p0, s_p2 - s_p0), h.object_to_world, h.world_to_object);
+        let edge_f = rt_canopy_edge(s_ng, d);
         let c_m = rt_vnoise3(s_p * 1.85 + vec3<f32>(3.7, 1.3, 8.9));
         let c_l = rt_vnoise3(s_p * 5.8 + vec3<f32>(11.2, 5.1, 2.7));
         let c_f = rt_vnoise3(s_p * 15.5 + vec3<f32>(2.9, 17.4, 9.3));
@@ -952,10 +1191,14 @@ fn rt_hit_ex(o: vec3<f32>, d: vec3<f32>, tmin: f32, tmax: f32, stop_on_bf: bool)
         if (leaf_den >= 0.44 + 0.34 * edge_f || h.t + 0.48 >= tmax) {
             break;
         }
-        h_t_cur = h.t + 0.48;
+        rayQueryInitialize(&rq, rt_acc, RayDesc(RAY_FLAG_FORCE_OPAQUE, 0xFFu, h.t + 0.48, tmax, o, d));
+        while (rayQueryProceed(&rq)) {}
+        h = rayQueryGetCommittedIntersection(&rq);
     }
 // sf:end
-    var r = RtHit(false, tmax, vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0), vec3<f32>(0.0), 0u);
+    var r: RtHit;
+    r.t = tmax;
+    r.n = vec3f(0., 1., 0.);
     let bvh_hit = h.kind == RAY_QUERY_INTERSECTION_TRIANGLE;
     let bvh_t = select(tmax, h.t, bvh_hit);
     // Shore-masked analytic SF Bay / Pacific water at `y = rt_water.sea.x`: wins over submerged
@@ -1001,7 +1244,7 @@ fn rt_hit_ex(o: vec3<f32>, d: vec3<f32>, tmin: f32, tmax: f32, stop_on_bf: bool)
         let p1 = rt_dyn_vpos(i1);
         let p2 = rt_dyn_vpos(i2);
         var n_geo = cross(p1 - p0, p2 - p0);
-        n_geo = (h.object_to_world * vec4<f32>(n_geo, 0.0)).xyz;
+        n_geo = rt_proxy_normal(n_geo, h.object_to_world, h.world_to_object);
         n_geo = n_geo * inverseSqrt(max(dot(n_geo, n_geo), 1e-30));
         // Interpolate smooth vertex normals (packed snorm8x4 in word 3) so curved car panels,
         // people, and organic tree canopy lobes reflect smoothly without flat-facet artifacts.
@@ -1012,7 +1255,7 @@ fn rt_hit_ex(o: vec3<f32>, d: vec3<f32>, tmin: f32, tmax: f32, stop_on_bf: bool)
         let vn_obj = vn0 * bw0 + vn1 * h.barycentrics.x + vn2 * h.barycentrics.y;
         var n = n_geo;
         if (dot(vn_obj, vn_obj) > 1e-4) {
-            let ns = (h.object_to_world * vec4<f32>(vn_obj, 0.0)).xyz;
+            let ns = rt_proxy_normal(vn_obj, h.object_to_world, h.world_to_object);
             let ns_l2 = dot(ns, ns);
             if (ns_l2 > 1e-12) {
                 n = ns * inverseSqrt(ns_l2);
@@ -1095,6 +1338,12 @@ fn rt_hit_ex(o: vec3<f32>, d: vec3<f32>, tmin: f32, tmax: f32, stop_on_bf: bool)
             let tint = select(vec3<f32>(1.0), inst_col, dyn_kind == RT_DYN_KIND_PROP);
             r.albedo = clamp(base_rgb * tint, vec3<f32>(0.015), vec3<f32>(0.92));
             r.flags = 0u;
+// sf:SURFACE_LIGHTING+
+            if (vtag >= 8u && vtag < 248u) {
+                let finish_bits = vtag - 8u;
+                r = rt_finish(r, f32(finish_bits & 15u) / 15., f32(finish_bits >> 4u) / 14.);
+            }
+// sf:end
         }
         return r;
     }
@@ -1144,6 +1393,10 @@ fn rt_hit_ex(o: vec3<f32>, d: vec3<f32>, tmin: f32, tmax: f32, stop_on_bf: bool)
     // and bits 21..23 (`RT_HF_NEON_SIGN` / `RT_HF_PERSON` / `RT_HF_BACKFACE`) so static material
     // flags (including `BEDROOM_LIGHT_BIT = 1 << 23`) never collide with `RT_HF_*`.
     let m_hit = rt_fetch_mat(mi);
+// sf:PALACE_LAGOON+
+    // Palace granite, bark, leaves and windblown litter (landmarks.rs).
+    r.palace_garden = (kind == 9u || kind == 10u) && m_hit.rough_flatten >= -67.0 && m_hit.rough_flatten <= -64.0;
+// sf:end
     r.flags = m_hit.flags & 0x00ffffffu;
     r.flags = r.flags & (~(RT_HF_PERSON | RT_HF_NEON_SIGN | RT_HF_BACKFACE));
 // sf:RT_REFINE+
@@ -1195,8 +1448,18 @@ fn rt_hit_ex(o: vec3<f32>, d: vec3<f32>, tmin: f32, tmax: f32, stop_on_bf: bool)
         r.albedo = rt_uv0_albedo(mu, colour, c1, c2, h.barycentrics);
     }
 // sf:end
-    let lmk = select(0u, rt_lm_kind(m_hit.flags), kind == 9u || kind == 10u);
-    let is_tower_lm = (kind == 9u || kind == 10u)
+    // Modelled panes keep their painted tint and glass response. Neither
+    // they nor their masonry and trim receive a synthetic office grid at night.
+    let is_lm_hit = kind == 9u || kind == 10u;
+    let lmk = select(0u, rt_lm_kind(m_hit.flags), is_lm_hit);
+    let modeled_pane = is_lm_hit && m_hit.layer == RT_LM_PANE_LAYER;
+    if (modeled_pane) {
+        r.flags = r.flags | RT_F_GLASS;
+    }
+    let is_tower_lm = is_lm_hit && !modeled_pane && m_hit.layer != RT_LM_SOLID_LAYER
+// sf:SURFACE_LIGHTING+
+        && lmk != RT_LM_GILDED
+// sf:end
         && (lmk == RT_LM_FIN_CURTAIN || lmk == RT_LM_GILDED || lmk == RT_LM_AUTHORED
             || (lmk == RT_LM_PRECAST && m_hit.rough_flatten >= 0.0));
     // Procedural curtain-wall / punched-window shading on far boxes (kind 0) and skyline towers only
@@ -1212,6 +1475,24 @@ fn rt_hit_ex(o: vec3<f32>, d: vec3<f32>, tmin: f32, tmax: f32, stop_on_bf: bool)
             r.flags = r.flags | RT_F_GLASS;
         }
     }
+// sf:SURFACE_LIGHTING+
+    // Same palette lookup as the raster shader, after UV0 and facade decoding.
+    if ((r.flags & (RT_F_GLASS | RT_HF_NEON_SIGN)) == 0u) {
+        var finish = m_hit.params.xy;
+        if (lmk == RT_LM_GILDED) {
+            // As in lm_surface, the authored vertex color distinguishes
+            // thin metal leaf from the cooler weathered backing.
+// sf:SURFACE_LIGHTING&CLADDING_FINISH+
+            if (r.albedo.r - r.albedo.b <= RT_GILT.x * max(r.albedo.r, 1e-3)) {
+                let rain = select(0., skyu.wet.x, sky_on(skyu.flags.x, SKY_WET));
+                finish = cladding_response(finish, cladding_weather(hit_p), n.y, rain);
+            }
+// sf:SURFACE_LIGHTING+
+            finish = rt_gilt_finish(r.albedo, finish);
+        }
+        r = rt_finish(r, finish.x, finish.y);
+    }
+// sf:end
     if (kind == 6u || kind == 7u || kind == 1u) {
         r.flags = r.flags | RT_HF_STREET;
     } else if ((kind == 0u || kind == 4u || kind == 5u || is_tower_lm) && abs(n.y) < 0.45) {
@@ -1228,11 +1509,22 @@ fn rt_hit(o: vec3<f32>, d: vec3<f32>, tmin: f32, tmax: f32) -> RtHit {
 // Fast early-exit hardware shadow ray for local lights on night RT hits (blocks light
 // leakage through solid building walls and parked vehicles).
 fn rt_local_vis(o: vec3<f32>, l: vec3<f32>, max_t: f32) -> f32 {
+// sf:SOURCE_LIGHTING+
+    // The receiver was offset at the hit. Keep short occluders near
+    // either end of the segment, including those next to a luminaire.
+    let near_t = 0.005;
+// sf:SOURCE_LIGHTING-
+    let near_t = 0.08;
+// sf:end
+// sf:SOURCE_LIGHTING+
+    if (max_t <= near_t) {
+// sf:SOURCE_LIGHTING-
     if (max_t <= 0.15) {
+// sf:end
         return 1.0;
     }
     var rq: ray_query;
-    rayQueryInitialize(&rq, rt_acc, RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT | RAY_FLAG_FORCE_OPAQUE, 0xFFu, 0.08, max_t, o, l));
+    rayQueryInitialize(&rq, rt_acc, RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT | RAY_FLAG_FORCE_OPAQUE, 0xFFu, near_t, max_t, o, l));
     while (rayQueryProceed(&rq)) {}
     let h = rayQueryGetCommittedIntersection(&rq);
     return select(1.0, 0.0, h.kind == RAY_QUERY_INTERSECTION_TRIANGLE);
@@ -1260,20 +1552,137 @@ fn rt_headlight_shape(l: vec3<f32>, dir: vec3<f32>, cos_outer: f32, cos_inner: f
     return vert * side * near * near;
 }
 
-// Real night local light evaluation from `Sky`'s `lt_frame` + `lt_count`: shades reflected
-// streets, sidewalks, storefronts, vehicles, trees, and pedestrians with real streetlamps,
-// glowing shop windows, colored neon signs, headlights, and taillights. Uses ECE R112 headlight
-// shaping, finite-area shop/neon softening, excludes signal-lens streak beams (`kind == 6u`),
-// and traces fast `TERMINATE_ON_FIRST_HIT` shadow rays for the top two dominant lights so walls
-// and vehicles never leak light across night glass reflections. Returns `(irradiance.rgb, hits)`.
-fn rt_eval_local_lights(p: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
+// sf:DYNAMIC_LIGHTING|SOURCE_LIGHTING+
+// A lifted spot uses a virtual origin for its cone and inverse square
+// falloff. Its shadow ray ends at the lens, as in ls_head_of. Tracing
+// through that lens toward the virtual origin hits the vault behind it.
+fn rt_lamp_head(li: RtLocalLight) -> vec3f {
+    return select(li.pos, li.pos - vec3f(0., li.size, 0.), li.kind == 3u && li.size > 0.);
+}
+
+fn rt_lamp_segment(origin: vec3f, head: vec3f) -> vec4f {
+    let delta = head - origin;
+    let dist = sqrt(max(dot(delta, delta), 1e-8));
+    return vec4f(delta / dist, dist - min(0.02, 0.05 * dist));
+}
+// sf:SOURCE_LIGHTING+
+// Zero in the deterministic reflection path. Probe updates provide an
+// independent frame/ray sequence without changing their emission calibration.
+var<private> rt_lamp_sequence: u32;
+
+struct RtLamp {
+    pos: vec3f,
+    power: f32,
+    rgb: vec3f,
+    tint: u32,
+}
+struct RtLampSet {
+    key: RtLamp,
+    fill: RtLamp,
+    sample: RtLamp,
+    residual_rgb: vec3f,
+    distinct: bool,
+    weight: f32,
+    rank: f32,
+}
+
+// Frame lights arrive by atomic append. Break equal-power ties in world
+// space so changing the order cannot pick the source behind the wall.
+fn rt_lamp_precedes(a: RtLamp, b: RtLamp) -> bool {
+    if (a.power != b.power) { return a.power > b.power; }
+    if (a.pos.x != b.pos.x) { return a.pos.x < b.pos.x; }
+    if (a.pos.y != b.pos.y) { return a.pos.y < b.pos.y; }
+    if (a.pos.z != b.pos.z) { return a.pos.z < b.pos.z; }
+    if (a.rgb.x != b.rgb.x) { return a.rgb.x < b.rgb.x; }
+    return a.rgb.y < b.rgb.y;
+}
+
+// Share the two frame visibility rays and the interior ray. Up to three
+// contributors are exact, including mixed visibility and different colors.
+// For more lights, importance-sample only the remainder. Use emitter
+// coordinates, never the receiver's grid cell or the shortened ray endpoint.
+fn rt_offer_lamp(lamps: ptr<function, RtLampSet>, pos: vec3f, rgb: vec3f, color: vec3f, seed: u32) {
+    var a = RtLamp(pos, lk_luma(rgb), rgb, pack4x8unorm(vec4f(color / max(max(color.r, color.g), max(color.b, 1e-6)), 1.)));
+    if (a.power <= 0.) { return; }
+    if (rt_lamp_precedes(a, (*lamps).key)) {
+        let b = (*lamps).key;
+        (*lamps).key = a;
+        a = b;
+    }
+    if (a.power <= 0.) { return; }
+    if (rt_lamp_precedes(a, (*lamps).fill)) {
+        let b = (*lamps).fill;
+        (*lamps).fill = a;
+        a = b;
+    }
+    if (a.power <= 0.) { return; }
+    // Co-located sources have identical visibility and BRDF. Sum their
+    // spectra exactly whenever all residual power uses a single segment.
+    (*lamps).residual_rgb += a.rgb;
+    if ((*lamps).weight > 0. && any(a.pos != (*lamps).sample.pos)) { (*lamps).distinct = true; }
+    (*lamps).weight += a.power;
+    let id = bitcast<vec3u>(a.pos);
+    let hash = rt_pcg(id.x ^ rt_pcg(id.y ^ rt_pcg(id.z ^ seed ^ a.tint)));
+    let u = (f32(hash >> 9u) + 0.5) / 8388608.;
+    let rank = -log(u) / a.power;
+    if ((*lamps).sample.power <= 0. || rank < (*lamps).rank ||
+        (rank == (*lamps).rank && rt_lamp_precedes(a, (*lamps).sample))) {
+        (*lamps).rank = rank;
+        (*lamps).sample = a;
+    }
+}
+
+fn rt_lamp_visible(a: RtLamp, p: vec3f, h: RtHit, v: vec3f, spec: ptr<function,vec3f>) -> vec3f {
+    if (a.power <= 0.) { return vec3f(0.); }
+    let ray = rt_lamp_segment(p, a.pos);
+    let dir = ray.xyz;
+    let rgb = a.rgb * rt_local_vis(p, dir, ray.w);
+// sf:SOURCE_LIGHTING&SURFACE_LIGHTING+
+    if (h.metal > 0.) { *spec += rgb * rt_metal_brdf(h, v, dir); }
+// sf:SOURCE_LIGHTING+
+    return rgb;
+}
+// sf:SOURCE_LIGHTING&INTERIOR_PBR+
+// A frame record carries the actual shape and current power. Use the
+// dedicated upload only for lamps absent from this view. Match one-to-one
+// so even co-located practicals remain distinct, through the entire portal.
+fn rt_mark_practical(li: RtLocalLight, count: u32, seen: ptr<function,vec2u>) {
+    for (var j = 0u; j < count; j++) {
+        let bit = 1u << (j & 31u);
+        let word = j >> 5u;
+        if (((*seen)[word] & bit) != 0u) { continue; }
+        let a = rt_int_lights[j];
+        if (all(a.pos_range == vec4f(li.pos, li.range)) && all(a.color_intensity.rgb == li.color)) {
+            (*seen)[word] |= bit;
+            return;
+        }
+    }
+}
+// sf:end
+// Shared by reflections, diffuse hits and probes. A frame light represents
+// a physical source. Signal streaks and pavement bounce are not emitters.
+fn rt_eval_local_lights(p: vec3f, n: vec3f, hit: RtHit, v: vec3f, spec: ptr<function,vec3f>) -> vec4f {
     let max_l = min(u32(rt_water.lights.z + 0.5), 1024u);
-    let n_lights = min(rt_local_count[0], max_l);
+    let frame_count = min(rt_local_count[0], max_l);
+// sf:SOURCE_LIGHTING&INTERIOR_PBR+
+    let interior_weight = rt_in_interior_lights(p);
+    let extra = select(0u, min(u32(rt_int.light_scale.w + 0.5), 64u), interior_weight > 0.);
+    let n_lights = frame_count + extra;
+    var seen = vec2u(0u);
+// sf:!SOURCE_LIGHTING|!INTERIOR_PBR+
+    let n_lights = frame_count;
+// sf:end
     if (n_lights == 0u) {
         return vec4<f32>(0.0);
     }
     var sum = vec3<f32>(0.0);
     var hits = 0u;
+// sf:SOURCE_LIGHTING+
+    var lamps: RtLampSet;
+    // Vary the residual sample with a stochastic transport ray. For a
+    // deterministic reflection keep it fixed as the camera moves.
+    let light_seed = select(0x8e1fa231u ^ rt_lamp_sequence, rt_pcg(bitcast<u32>(v.x) ^ bitcast<u32>(v.y)), RT_PASS_GI);
+// sf:SOURCE_LIGHTING-
     var dom1_rgb = vec3<f32>(0.0);
     var dom1_score = 0.0;
     var dom1_dir = vec3<f32>(0.0, 1.0, 0.0);
@@ -1282,21 +1691,55 @@ fn rt_eval_local_lights(p: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
     var dom2_score = 0.0;
     var dom2_dir = vec3<f32>(0.0, 1.0, 0.0);
     var dom2_t = 0.0;
+// sf:DYNAMIC_LIGHTING&!SOURCE_LIGHTING+
+    let test_local = true;
+// sf:!DYNAMIC_LIGHTING&!SOURCE_LIGHTING+
+    let test_local = !RT_PASS_GI;
+// sf:SOURCE_LIGHTING-
+    var select_lamps = test_local;
+// sf:!SOURCE_LIGHTING&SURFACE_LIGHTING+
+    select_lamps = test_local || hit.metal > 0.;
+// sf:end
     for (var i = 0u; i < n_lights; i = i + 1u) {
-        let li = rt_fetch_local_light(i);
-        // Exclude traffic-signal streak lenses (`NT_SIGNAL_KIND = 6u`, skipped by surface clusters)
-        // and supermarket interior tubes (`kind == 4u && cos_outer < 0`, shaded by `rt_int_lights`).
-        if (li.kind == 6u || (li.kind == 4u && li.cos_outer < 0.0)) {
-            continue;
+// sf:SOURCE_LIGHTING&INTERIOR_PBR+
+        var li: RtLocalLight;
+        if (i < frame_count) {
+            li = rt_fetch_local_light(i);
+            if (extra > 0u && (li.kind == 4u || li.kind == 11u) && li.cos_outer < 0.) {
+                rt_mark_practical(li, extra, &seen);
+            }
+        } else {
+            let j = i - frame_count;
+            if ((seen[j >> 5u] & (1u << (j & 31u))) != 0u) { continue; }
+            let a = rt_int_lights[j];
+            let overhead = a.pos_range.y > rt_int.y_active.x + 2.45;
+            let cd = a.color_intensity.w * rt_interior_k() * interior_weight;
+            li = RtLocalLight(a.pos_range.xyz, cd, a.color_intensity.rgb, a.pos_range.w,
+                vec3f(0.,-1.,0.), select(-2., -0.30, overhead), select(-1., 0.45, overhead), 4u, 0., 0.);
         }
+// sf:!SOURCE_LIGHTING|!INTERIOR_PBR+
+        let li = rt_fetch_local_light(i);
+// sf:SOURCE_LIGHTING+
+        if (li.kind == 5u || li.kind == 6u || li.kind == 10u) { continue; }
+// sf:SOURCE_LIGHTING-
+        if (li.kind == 6u || (li.kind == 4u && li.cos_outer < 0.0)) { continue; }
+// sf:end
         let rng = li.range;
         let dv = li.pos - p;
         let d2 = dot(dv, dv);
+// sf:SOURCE_LIGHTING+
+        if (d2 >= rng * rng || rng <= 0.0 || li.intensity <= 0.0) {
+// sf:SOURCE_LIGHTING-
         if (d2 >= rng * rng || rng <= 0.1 || li.intensity <= 0.0) {
+// sf:end
             continue;
         }
         let d2c = max(d2, 0.08);
+// sf:SOURCE_LIGHTING+
+        let dist = sqrt(max(d2, 1e-8));
+// sf:SOURCE_LIGHTING-
         let dist = sqrt(d2c);
+// sf:end
         let l = dv / dist;
         let is_neon = li.kind == RT_NEON_LIGHT_KIND;
         let is_shop = li.kind == 4u && li.cos_outer >= 0.0;
@@ -1344,16 +1787,20 @@ fn rt_eval_local_lights(p: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
             // Pavement bounce: attenuated slightly so `mb` multi-bounce does not double-count it.
             shape = shape * 0.55;
         }
+// sf:SOURCE_LIGHTING+
+        if (shape <= 0.) { continue; }
+// sf:SOURCE_LIGHTING-
         if (shape <= 0.001) {
             continue;
         }
+// sf:end
         let u = dist / rng;
         let u2 = u * u;
         let win = clamp(1.0 - u2 * u2, 0.0, 1.0);
         let atten = li.intensity * shape * win * win / d2_eff * nl;
-// sf:PHOTOREAL-
+// sf:!PHOTOREAL|SOURCE_LIGHTING+
         let contrib = li.color * atten;
-// sf:PHOTOREAL+
+// sf:PHOTOREAL&!SOURCE_LIGHTING+
         var rt_lcol = li.color;
         if (is_shop) {
             let l_in = max(lk_luma(rt_lcol), 1e-4);
@@ -1366,12 +1813,25 @@ fn rt_eval_local_lights(p: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
         }
         let contrib = rt_lcol * atten;
 // sf:end
+// sf:SOURCE_LIGHTING+
+        rt_offer_lamp(&lamps, rt_lamp_head(li), contrib, li.color, light_seed);
+// sf:SOURCE_LIGHTING-
         sum = sum + contrib;
-        // Track top 2 strongest shadow-eligible lights (skipping upward pavement bounce `kind == 5u`).
-        if (!RT_PASS_GI && li.kind != 5u) {
+        if (select_lamps && li.kind != 5u) {
             let score = lk_luma(contrib);
             let pad = select(select(0.50, 0.30, is_neon), 0.65, is_shop);
+// sf:DYNAMIC_LIGHTING&!SOURCE_LIGHTING+
+            var ray = vec4f(l, dist - pad);
+            if (score > dom2_score && li.kind == 3u && li.size > 0.) {
+                // Recompute direction too, from the actual biased ray origin.
+                ray = rt_lamp_segment(p + n * 0.04, rt_lamp_head(li));
+            }
+            let ray_dir = ray.xyz;
+            let ray_t = ray.w;
+// sf:!DYNAMIC_LIGHTING&!SOURCE_LIGHTING+
+            let ray_dir = l;
             let ray_t = dist - pad;
+// sf:SOURCE_LIGHTING-
             if (score > dom1_score) {
                 dom2_rgb = dom1_rgb;
                 dom2_score = dom1_score;
@@ -1379,31 +1839,59 @@ fn rt_eval_local_lights(p: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
                 dom2_t = dom1_t;
                 dom1_rgb = contrib;
                 dom1_score = score;
-                dom1_dir = l;
+                dom1_dir = ray_dir;
                 dom1_t = ray_t;
             } else if (score > dom2_score) {
                 dom2_rgb = contrib;
                 dom2_score = score;
-                dom2_dir = l;
+                dom2_dir = ray_dir;
                 dom2_t = ray_t;
             }
         }
+// sf:end
         hits = hits + 1u;
-        if (hits >= 24u) {
-            break;
-        }
+// sf:SOURCE_LIGHTING-
+        if (hits >= 24u) { break; }
+// sf:end
     }
-    if (!RT_PASS_GI) {
+// sf:SOURCE_LIGHTING+
+    if (lamps.distinct) {
+        lamps.sample.rgb *= lamps.weight / lamps.sample.power;
+    } else {
+        lamps.sample.rgb = lamps.residual_rgb;
+    }
+    sum = rt_lamp_visible(lamps.key, p, hit, v, spec);
+    sum += rt_lamp_visible(lamps.fill, p, hit, v, spec);
+    sum += rt_lamp_visible(lamps.sample, p, hit, v, spec);
+// sf:SOURCE_LIGHTING-
+    if (select_lamps) {
         let so = p + n * 0.04;
-        if (dom1_score > 0.008 && dom1_t > 0.20) {
-            let vis1 = rt_local_vis(so, dom1_dir, dom1_t);
+        var vis1 = 1.0;
+        var vis2 = 1.0;
+// sf:!SOURCE_LIGHTING&DYNAMIC_LIGHTING|!SOURCE_LIGHTING&SURFACE_LIGHTING+
+        if (dom1_score > 0.) { vis1 = rt_local_vis(so, dom1_dir, dom1_t); }
+        if (dom2_score > 0.) { vis2 = rt_local_vis(so, dom2_dir, dom2_t); }
+// sf:!DYNAMIC_LIGHTING&!SURFACE_LIGHTING&!SOURCE_LIGHTING+
+        if (dom1_score > 0.008 && dom1_t > 0.20) { vis1 = rt_local_vis(so, dom1_dir, dom1_t); }
+        if (dom2_score > 0.015 && dom2_t > 0.20) { vis2 = rt_local_vis(so, dom2_dir, dom2_t); }
+// sf:DYNAMIC_LIGHTING&!SOURCE_LIGHTING+
+        sum = dom1_rgb * vis1 + dom2_rgb * vis2;
+// sf:!DYNAMIC_LIGHTING&!SOURCE_LIGHTING+
+        if (test_local && dom1_score > 0.008 && dom1_t > 0.20) {
             sum = max(sum - dom1_rgb * (0.92 * (1.0 - vis1)), vec3<f32>(0.0));
         }
-        if (dom2_score > 0.015 && dom2_t > 0.20) {
-            let vis2 = rt_local_vis(so, dom2_dir, dom2_t);
+        if (test_local && dom2_score > 0.015 && dom2_t > 0.20) {
             sum = max(sum - dom2_rgb * (0.92 * (1.0 - vis2)), vec3<f32>(0.0));
         }
+// sf:!SOURCE_LIGHTING&SURFACE_LIGHTING+
+        // A conductor and the corresponding diffuse hit see the same blockers.
+        if (hit.metal > 0.) {
+            *spec += dom1_rgb * rt_metal_brdf(hit, v, dom1_dir) * vis1;
+            *spec += dom2_rgb * rt_metal_brdf(hit, v, dom2_dir) * vis2;
+        }
+// sf:SOURCE_LIGHTING-
     }
+// sf:end
     return vec4<f32>(sum, f32(hits));
 }
 
@@ -1423,6 +1911,37 @@ fn rt_night_streetlamps(p: vec3<f32>, n: vec3<f32>, night_w: f32) -> vec3<f32> {
     let inv_ex = 1.0 / max(look.key.w, 0.22);
     let lamp_col = mix(vec3<f32>(1.18, 0.78, 0.40), vec3<f32>(1.05, 0.90, 0.72), step(0.5, h2));
     return lamp_col * (pool * up_w * height_fade * night_w * 0.42 * inv_ex);
+}
+
+// A geometric miss may be a seam in a registered enclosure. Apply the
+// same continuous portal transmission to all escaped paths, including the
+// environment term reconstructed by the diffuse composite.
+// sf:ENCLOSED_LIGHT+
+fn rt_escape(p: vec3f) -> vec4f {
+    var seal = 0.;
+    var fill = vec3f(0.);
+// sf:ENCLOSED_LIGHT&INTERIOR_PBR+
+    seal = rt_in_interior_enclosure(p);
+// sf:ENCLOSED_LIGHT&INTERIOR_VOLUMES_ALL+
+    let iv = rt_iv_eval(p);
+    if (iv.controls_sky) {
+        seal = clamp(iv.seal_sky, 0., 1.);
+        fill = iv.ambient / LK_PI;
+    }
+// sf:ENCLOSED_LIGHT+
+    return vec4f(fill * seal, 1. - seal);
+}
+// sf:end
+
+// Evaluate the same powered sign on every path. Other registered emissive
+// materials already carry emitted radiance, not diffuse albedo.
+fn rt_emitted(h: RtHit) -> vec3f {
+    if ((h.flags & RT_HF_NEON_SIGN) == 0u) { return h.emissive; }
+    let dusk = max(look.rooms_env.x, 1. - smoothstep(-0.04, 0.14, look.sun.y));
+    if (dusk <= 0.02) { return vec3f(0.); }
+    let inv_ex = 1. / max(look.key.w, 0.22);
+    let gi = select(1., 0.48, RT_PASS_GI);
+    return h.emissive * (dusk * inv_ex * rt_water.lights.y * gi);
 }
 
 // The radiance a hit sends back along the ray: Lambert multi-bounce matching `look_light.wgsl`'s
@@ -1451,6 +1970,8 @@ fn rt_hit_light_ex(h: RtHit, o: vec3<f32>, d: vec3<f32>, sky: f32, reach: f32, e
     let is_street = (h.flags & RT_HF_STREET) != 0u;
     let is_facade = (h.flags & RT_HF_FACADE) != 0u;
     let is_person = (h.flags & RT_HF_PERSON) != 0u;
+// sf:INTERIOR_VOLUMES_ALL+
+    let iv_rt = rt_iv_eval(p);
 // sf:INTERIOR_PBR-
     var e = rt_rig_irradiance(h.n) * sky;
     var in_enc = 0.0;
@@ -1458,15 +1979,25 @@ fn rt_hit_light_ex(h: RtHit, o: vec3<f32>, d: vec3<f32>, sky: f32, reach: f32, e
     // (`--interior-pbr`) inside the market's enclosure no open sky: the cream floor's warm bounce
     // (stronger on the down-facing ceiling slats and signs), and below its practicals.
     var in_enc = rt_in_interior_enclosure(p);
+// sf:INTERIOR_PBR&INTERIOR_VOLUMES_ALL&ENCLOSED_LIGHT+
+    in_enc = iv_fallback_seal(in_enc, iv_rt.controls_sky);
+// sf:INTERIOR_PBR+
     let in_lgt = rt_in_interior_lights(p);
     var e = rt_rig_irradiance(h.n) * sky * (1.0 - in_enc);
+// sf:INTERIOR_PBR&!DYNAMIC_LIGHTING&!ENCLOSED_LIGHT&!SOURCE_LIGHTING+
     if (in_enc > 0.001) {
         let warm_floor = vec3<f32>(1.01, 0.98, 0.93) * (rt_interior_k() * 14.5 * (0.60 + 0.40 * max(-h.n.y, 0.0)));
         e = e + warm_floor * in_enc;
     }
 // sf:end
-// sf:INTERIOR_VOLUMES_ALL+
-    let iv_rt = rt_iv_eval(p);
+// sf:INTERIOR_VOLUMES_ALL&ENCLOSED_LIGHT+
+    if (iv_rt.seal_sky > 0.0) {
+        let sky_cut = clamp(iv_rt.seal_sky, 0.0, 1.0);
+        let fill = iv_rt.ambient * mix(0.90, 1.08, h.n.y * 0.5 + 0.5);
+        e = mix(e, fill, sky_cut);
+        in_enc = sky_cut;
+    }
+// sf:INTERIOR_VOLUMES_ALL&!ENCLOSED_LIGHT+
     if (iv_rt.seal_sky > 0.001) {
         let sky_cut = clamp(iv_rt.seal_sky, 0.0, 1.0);
         e = e * (1.0 - sky_cut) + iv_rt.ambient * (0.65 + 0.35 * max(-h.n.y, 0.0)) * sky_cut;
@@ -1487,6 +2018,7 @@ fn rt_hit_light_ex(h: RtHit, o: vec3<f32>, d: vec3<f32>, sky: f32, reach: f32, e
 // sf:PHOTOREAL+
     let nl = select(max(nl_raw, 0.0), max(nl_raw * 0.84 + 0.16, 0.0), is_foliage);
 // sf:end
+    var sun_keep = 1.0;
     var sun_vis = 0.0;
     if (nl > 0.0 && look.sun.y > -0.04) {
         if (look.key_dir.w > 0.0) {
@@ -1495,23 +2027,23 @@ fn rt_hit_light_ex(h: RtHit, o: vec3<f32>, d: vec3<f32>, sky: f32, reach: f32, e
             if (is_foliage) {
                 // Soft porous canopy transmission: crowns transmit scattered sunlight instead of
                 // collapsing to black when a neighbouring lobe clips the shadow ray.
-// sf:PHOTOREAL-
+// sf:!PHOTOREAL&!SOURCE_LIGHTING&!ENCLOSED_LIGHT+
                 sun_vis = mix(0.32, 1.0, sun_vis);
-// sf:PHOTOREAL+
+// sf:PHOTOREAL|SOURCE_LIGHTING|ENCLOSED_LIGHT+
                 sun_vis = mix(0.0, 1.0, sun_vis);
 // sf:end
             }
         } else {
             sun_vis = 1.0;
         }
+        sun_vis *= rt_solar_transmission();
         // Match `look_light.wgsl` full sunlit irradiance (do not dim `look.key` by `key_dir.w`).
-        var sun_keep = 1.0;
 // sf:INTERIOR_VOLUMES_ALL+
         sun_keep = 1.0 - iv_rt.seal_sun;
 // sf:end
-// sf:INTERIOR_PBR-
+// sf:!INTERIOR_PBR|DYNAMIC_LIGHTING|SOURCE_LIGHTING+
         e = e + look.key.xyz * (nl * sun_vis * sun_keep);
-// sf:INTERIOR_PBR+
+// sf:INTERIOR_PBR&!DYNAMIC_LIGHTING&!SOURCE_LIGHTING+
         e = e + look.key.xyz * (nl * sun_vis * sun_keep * mix(1.0, 1.35, in_lgt));
 // sf:end
     }
@@ -1520,43 +2052,55 @@ fn rt_hit_light_ex(h: RtHit, o: vec3<f32>, d: vec3<f32>, sky: f32, reach: f32, e
     // Subtle backlit foliage translucency + gentle sky fill so off-screen RT trees & shoreline
     // bushes match on-screen rasterized/SSR dark-olive foliage seamlessly with zero glow.
     if (is_foliage && day_sun > 0.01) {
-// sf:PHOTOREAL-
+// sf:!PHOTOREAL&!SOURCE_LIGHTING&!ENCLOSED_LIGHT+
         let trans = pow(max(dot(d, l), 0.0), 3.0) * 0.14 + 0.03;
         e = e + look.key.xyz * (trans * max(sun_vis, 0.30) * day_sun) * vec3<f32>(1.00, 1.04, 0.88);
         e = e + rt_rig_irradiance(vec3<f32>(0.0, 1.0, 0.0)) * (0.08 * day_sun);
-// sf:PHOTOREAL+
-        // (`--photoreal`) Gate chlorophyll translucency strictly on real `sun_vis` (zero glow in
+// sf:PHOTOREAL|SOURCE_LIGHTING|ENCLOSED_LIGHT+
+        // Gate chlorophyll translucency strictly on real `sun_vis` (zero glow in
         // canyon shadow) and zero extra upper-sky lift so reflected canopies stay deep forest-olive.
         let trans = pow(max(dot(d, l), 0.0), 3.0) * 0.18;
+// sf:SOURCE_LIGHTING|ENCLOSED_LIGHT+
+        e = e + look.key.xyz * (trans * sun_vis * sun_keep * day_sun) * vec3<f32>(0.88, 0.98, 0.48);
+// sf:PHOTOREAL&!SOURCE_LIGHTING&!ENCLOSED_LIGHT+
         e = e + look.key.xyz * (trans * sun_vis * day_sun) * vec3<f32>(0.88, 0.98, 0.48);
 // sf:end
     }
     // Shaded opposing facades & canyon bounce fill (matches `look_light.wgsl` indirect sky + street
     // bounce so north-facing / shaded opposing FiDi towers read crisply instead of black slabs).
+// sf:!DYNAMIC_LIGHTING&!SOURCE_LIGHTING+
     if (is_facade && day_sun > 0.01 && in_enc < 0.5) {
         let phys = clamp(look.hemi_sky.w, 0.0, 1.0);
         let env_f = mix(look.ambient.w * look.env_class.x, 1.0, phys);
         let sky_fill = rt_sh(normalize(vec3<f32>(h.n.x, 0.35, h.n.z))) * env_f;
-// sf:PHOTOREAL-
+// sf:!DYNAMIC_LIGHTING&!PHOTOREAL&!SOURCE_LIGHTING+
         let street_bounce = look.key.xyz * (max(look.sun.y, 0.05) * 0.18);
         e = e + (sky_fill * 0.52 + street_bounce) * day_sun * (1.0 - sun_vis * 0.50) * (1.0 - in_enc);
-// sf:PHOTOREAL+
+// sf:!DYNAMIC_LIGHTING&PHOTOREAL&!SOURCE_LIGHTING+
         let street_bounce = look.key.xyz * (max(look.sun.y, 0.05) * 0.08);
         e = e + (sky_fill * 0.22 + street_bounce) * day_sun * (1.0 - sun_vis * 0.50) * (1.0 - in_enc);
-// sf:end
+// sf:!DYNAMIC_LIGHTING&!SOURCE_LIGHTING+
     }
+// sf:end
     // Local illumination on reflected surfaces: outdoor streetlamps/headlights at night AND
     // multi-volume interior practicals (`lt_frame`) day and night inside active `InteriorVolume`s.
+    var local_metal = vec3f(0.);
     var iv_local = false;
 // sf:INTERIOR_VOLUMES_ALL+
     iv_local = iv_rt.weight > 0.05;
 // sf:end
+// sf:DYNAMIC_LIGHTING|SOURCE_LIGHTING+
+    if (rt_water.lights.x > 0.5) {
+// sf:DYNAMIC_LIGHTING|SOURCE_LIGHTING-
     if (iv_local && rt_water.lights.x > 0.5) {
-        let rl_iv = rt_eval_local_lights(p, h.n);
+// sf:end
+        let rl_iv = rt_eval_local_lights(p, h.n, h, -d, &local_metal);
         e = e + rl_iv.rgb;
-    } else if (night_w > 0.02 && in_enc < 0.5) {
+    }
+// sf:!SOURCE_LIGHTING&!DYNAMIC_LIGHTING+
+    else if (night_w > 0.02 && in_enc < 0.5) {
         if (rt_water.lights.x > 0.5) {
-            let rl = rt_eval_local_lights(p, h.n);
+            let rl = rt_eval_local_lights(p, h.n, h, -d, &local_metal);
             let canopy_occ = select(1.0, 0.42, is_foliage);
             e = e + rl.rgb * (canopy_occ * (1.0 - in_enc));
             if (rl.w < 0.5 && (is_street || is_facade || is_foliage || is_person)) {
@@ -1572,12 +2116,11 @@ fn rt_hit_light_ex(h: RtHit, o: vec3<f32>, d: vec3<f32>, sky: f32, reach: f32, e
             e = e + rt_night_streetlamps(p, h.n, night_w) * lamp_gain * (1.0 - in_enc);
         }
     }
-// sf:PHOTOREAL-
+// sf:!PHOTOREAL&!DYNAMIC_LIGHTING&!SOURCE_LIGHTING+
     e = e + look.rim.xyz * max(dot(h.n, look.rim_dir.xyz), 0.0) * (1.0 - in_enc);
 // sf:end
-// sf:INTERIOR_PBR+
-    // the practicals (ceiling troffers and pendants through downward cones; the coolers', the
-    // deli's and the under-shelf strips all round), one shadow ray toward the strongest.
+// sf:INTERIOR_PBR&!SOURCE_LIGHTING+
+    // Legacy dedicated pass. Source lighting merges both lists above.
     let n_lights = min(u32(rt_int.light_scale.w + 0.5), 64u);
     if (in_lgt > 0.001 && n_lights > 0u) {
         let int_k = rt_interior_k();
@@ -1607,41 +2150,88 @@ fn rt_hit_light_ex(h: RtHit, o: vec3<f32>, d: vec3<f32>, sky: f32, reach: f32, e
             let shape = select(1.0, smoothstep(-0.30, 0.45, ldir.y), is_ceil);
             let atten = (li.color_intensity.w * int_k) * shape * win * win / d2 * nli;
             if (atten > 0.0) {
+// sf:INTERIOR_PBR&!DYNAMIC_LIGHTING&!SOURCE_LIGHTING+
                 e_int = e_int + li.color_intensity.rgb * atten;
+// sf:INTERIOR_PBR&!SOURCE_LIGHTING+
                 if (atten > dom_score) {
+// sf:INTERIOR_PBR&DYNAMIC_LIGHTING&!SOURCE_LIGHTING+
+                    e_int = li.color_intensity.rgb * atten;
+// sf:INTERIOR_PBR&!SOURCE_LIGHTING+
                     dom_score = atten;
                     dom_dir = ldir;
                     dom_dist = dist;
                 }
+// sf:INTERIOR_PBR&!SOURCE_LIGHTING+
             }
         }
+// sf:INTERIOR_PBR&DYNAMIC_LIGHTING&!SOURCE_LIGHTING+
+        // One shadow ray for the strongest fixture. Carry no untested
+        // practicals into the recursive field when the fixture is hidden.
+        e_int *= rt_local_vis(p, dom_dir, dom_dist - 0.25);
+// sf:INTERIOR_PBR&!DYNAMIC_LIGHTING&!SOURCE_LIGHTING+
         if (dom_score > 0.02 && dom_dist > 0.30) {
             // stopping 0.25 m short so the fixture never shades itself
             let dom_vis = rt_sun_visible(p, dom_dir, dom_dist - 0.25);
             e_int = e_int * mix(0.40, 1.0, dom_vis);
         }
+// sf:INTERIOR_PBR&!SOURCE_LIGHTING+
         e = e + e_int * in_lgt;
     }
 // sf:end
+// sf:DYNAMIC_LIGHTING|SOURCE_LIGHTING+
+    // The cache transports subsequent bounces. A second empirical multiplier
+    // here would amplify the same incident energy on every iteration.
+    var out = (clamp(h.albedo, vec3f(0.), vec3f(1.)) / LK_PI) * e;
+// sf:DYNAMIC_LIGHTING|SOURCE_LIGHTING-
     // Approximate 2nd+ order urban canyon multi-bounce energy: 1 / (1 - 0.42 * albedo)
     // and warm sunlit-facade carry (strictly daytime via `look.sun.y`, never moonlit night).
     let mb = vec3<f32>(1.0) / max(vec3<f32>(1.0) - min(h.albedo * 0.42, vec3<f32>(0.36)), vec3<f32>(0.64));
     let sun_warm = mix(vec3<f32>(1.0), vec3<f32>(1.14, 1.07, 0.96), sun_vis * max(nl, 0.0) * day_sun);
-// sf:INTERIOR_PBR-
+// sf:!INTERIOR_PBR&!DYNAMIC_LIGHTING&!SOURCE_LIGHTING+
     var out = (h.albedo / LK_PI) * e * mb * sun_warm;
-// sf:INTERIOR_PBR+
+// sf:INTERIOR_PBR&!DYNAMIC_LIGHTING&!SOURCE_LIGHTING+
     // (`--interior-pbr`) the diffuse light (not a reflection) a 1.95x lift deep inside the market:
     // the floor's, the ceiling's and the plaster's further bounces.
     var out = (h.albedo / LK_PI) * e * mb * sun_warm * select(1.0, mix(1.0, 1.95, in_enc), RT_PASS_GI);
 // sf:end
-    // Kit neon & backlit fascia/blade sign emission in RT reflections (active on both `high` and `hyper`).
-    if ((h.flags & RT_HF_NEON_SIGN) != 0u) {
-        let dusk_n = max(look.rooms_env.x, 1.0 - smoothstep(-0.04, 0.14, look.sun.y));
-        if (dusk_n > 0.02) {
-            let inv_ex_n = 1.0 / max(look.key.w, 0.22);
-            let gi_k = select(1.0, 0.48, RT_PASS_GI);
-            out = out + h.emissive * (dusk_n * inv_ex_n * rt_water.lights.y * gi_k);
+// sf:SURFACE_LIGHTING+
+    if (h.metal > 0.) {
+        out += local_metal + look.key.xyz * (nl * sun_vis * sun_keep) * rt_metal_brdf(h, -d, l);
+        // One bounded continuation for a conductor seen in a reflection
+        // or by a probe. A blocked ray cannot import background radiance.
+        let u = rt_rand2(bitcast<vec2u>(d.xy), bitcast<u32>(d.z), 0x371c4a21u);
+        let scatter = rt_metal_scatter(h, -d, u);
+        if (dot(scatter.dir,h.n) > 0.) {
+            let source = rt_hit(p, scatter.dir, 0.006, reach);
+            var incoming = vec3f(0.);
+            if (!source.hit) {
+                incoming = rt_open_radiance(scatter.dir);
+// sf:SURFACE_LIGHTING&ENCLOSED_LIGHT+
+                let escape = rt_escape(p);
+                incoming = escape.rgb + incoming * escape.a;
+// sf:SURFACE_LIGHTING+
+            } else {
+// sf:SURFACE_LIGHTING&SOURCE_LIGHTING+
+                incoming = rt_emitted(source);
+// sf:SURFACE_LIGHTING&!SOURCE_LIGHTING+
+                incoming = source.emissive;
+// sf:SURFACE_LIGHTING+
+                let snl = max(dot(source.n,l), 0.);
+                if (snl > 0. && look.sun.y > -0.04) {
+                    let src_p = p + scatter.dir * source.t + source.n * 0.01;
+                    var src_sun = rt_solar_transmission() * rt_sun_visible(src_p,l,reach);
+// sf:SURFACE_LIGHTING&ENCLOSED_LIGHT&INTERIOR_VOLUMES_ALL+
+                    src_sun *= 1. - rt_iv_eval(src_p).seal_sun;
+// sf:SURFACE_LIGHTING+
+                    incoming += source.albedo / LK_PI * look.key.xyz * (snl * src_sun);
+                }
+            }
+            out += incoming * scatter.weight * h.metal;
         }
+    }
+// sf:end
+    if ((h.flags & RT_HF_NEON_SIGN) != 0u) {
+        out += rt_emitted(h);
     }
 // sf:RT_REFINE+
     // (`--rt-refine`) emissive surfaces light and reflect; for the diffuse light a soft knee
@@ -1666,9 +2256,16 @@ fn rt_hit_light_ex(h: RtHit, o: vec3<f32>, d: vec3<f32>, sky: f32, reach: f32, e
         let phys_c = clamp(look.hemi_sky.w, 0.0, 1.0);
         let env_c = mix(look.ambient.w * look.env_class.y, 1.0, phys_c);
         var coat = rt_sample_sky_clouds(gr_c, env_c, night_w);
+// sf:ENCLOSED_LIGHT+
+        coat *= 1.0 - in_enc;
+// sf:end
         if (sun_vis > 0.0 && nl > 0.0 && day_sun > 0.01) {
             let glint = pow(max(dot(gr_c, l), 0.0), 64.0) * sun_vis * day_sun;
+// sf:ENCLOSED_LIGHT+
+            coat = coat + look.key.xyz * (glint * 0.65 * sun_keep);
+// sf:ENCLOSED_LIGHT-
             coat = coat + look.key.xyz * (glint * 0.65);
+// sf:end
         }
         out = out * (1.0 - fc * 0.65) + coat * fc;
     }
@@ -1714,12 +2311,22 @@ fn rt_hit_light_ex(h: RtHit, o: vec3<f32>, d: vec3<f32>, sky: f32, reach: f32, e
             let phys = clamp(look.hemi_sky.w, 0.0, 1.0);
             let env_i = mix(look.ambient.w * look.env_class.y, 1.0, phys);
             var g_sky = rt_sample_sky_clouds(gr, env_i, night_w);
+// sf:ENCLOSED_LIGHT+
+            g_sky *= 1. - in_enc;
+// sf:end
             if (sun_vis > 0.0 && nl > 0.0 && day_sun > 0.01) {
                 let sun_glint = pow(max(dot(gr, l), 0.0), 48.0) * sun_vis * day_sun * min(nl * 2.0, 1.0);
+// sf:ENCLOSED_LIGHT+
+                g_sky += look.key.xyz * (sun_glint * 0.45 * sun_keep);
+            }
+            out += g_sky * (fv * 0.88);
+// sf:ENCLOSED_LIGHT-
                 g_sky = g_sky + look.key.xyz * (sun_glint * 0.45);
             }
             out = out + g_sky * (fv * 0.88) * (1.0 - in_enc);
+// sf:end
         }
+// sf:SOURCE_LIGHTING-
         if (night_w > 0.02 && in_enc < 0.5 && is_facade) {
             // Multi-temperature lit windows on reflected night building facades + brighter ground-floor retail.
             let cell = floor(vec3<f32>(p.x / 3.0, p.y / 3.4, p.z / 3.0));
@@ -1734,6 +2341,7 @@ fn rt_hit_light_ex(h: RtHit, o: vec3<f32>, d: vec3<f32>, sky: f32, reach: f32, e
                 out = out + win_c * (gain * night_w * inv_ex * (1.0 - 0.45 * fv));
             }
         }
+// sf:end
     }
     return out;
 }

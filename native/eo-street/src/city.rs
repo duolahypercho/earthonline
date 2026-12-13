@@ -232,7 +232,33 @@ fn apply_park_widths(city: &mut StreetCity, path: &Path) -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn chinatown_grant_bend_preserves_the_street_contract() -> Result<()> {
+    use eo_data::street_survey::{GRANT_GATE, GRANT_NORTH};
+    let mut c = StreetCity::load_gz(&eo_data::native_dir().join("eo-street/data/street-city.json.gz"))?;
+    let i = c.segments.iter().position(|s| s.key.as_deref() == Some("sf-street-1041351160:0")).unwrap();
+    let before = c.segments[i].clone();
+    c.restore_grant_bend();
+    c.restore_grant_bend();
+    let after = &c.segments[i];
+    assert_eq!(after.points, [before.points[0], GRANT_GATE, GRANT_NORTH]);
+    assert_eq!(before.points.last(), after.points.last());
+    assert_eq!((after.width, after.sidewalk_left, after.sidewalk_right), (before.width, before.sidewalk_left, before.sidewalk_right));
+    Ok(())
+}
+
 impl StreetCity {
+    // Keep the junction's snapped endpoints, its lanes and all widths.
+    // A straight chord here drops the gate's west column into the road.
+    fn restore_grant_bend(&mut self) {
+        use eo_data::street_survey::{GRANT_GATE, GRANT_NORTH};
+        if let Some(seg) = self.segments.iter_mut().find(|s| s.key.as_deref() == Some("sf-street-1041351160:0"))
+            && seg.points.len() == 2 && seg.points[1] == GRANT_NORTH
+        {
+            seg.points.insert(1, GRANT_GATE);
+        }
+    }
+
     pub fn from_json(bytes: &[u8]) -> Result<Self> {
         let raw: RawCity = serde_json::from_slice(bytes)?;
         Ok(Self {
@@ -274,6 +300,9 @@ impl StreetCity {
     /// the park's observed carriageway totals.
     fn load_with_options(table: Option<&eo_data::way_traffic::WayTraffic>, surveyed: bool) -> Result<Self> {
         let mut c = Self::load_gz(&eo_data::native_dir().join("eo-street/data/street-city.json.gz"))?;
+        if !std::env::args_os().any(|arg| arg == "--no-chinatown") {
+            c.restore_grant_bend();
+        }
         if let Some(table) = table {
             c.apply_way_traffic(table);
         }

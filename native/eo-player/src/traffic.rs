@@ -62,7 +62,7 @@ impl TrafficBodies {
     /// Test and commit a local handoff while the old traffic chassis and the
     /// proposed player chassis occupy the same space. Keep the original
     /// collidable if the driver door or the walk to it is blocked.
-    pub fn handoff(&self, world: &mut CollisionWorld, id: u64, accept: impl FnOnce(&mut CollisionWorld) -> bool) -> bool {
+    pub fn handoff(&mut self, world: &mut CollisionWorld, id: u64, accept: impl FnOnce(&mut CollisionWorld) -> bool) -> bool {
         let body = world.contact_traffic.body(id).or_else(|| self.bodies.get(&id).map(|b| b.0));
         let mut groups = Vec::new();
         if let Some(body) = body.and_then(|h| world.physics.bodies.get(h)) {
@@ -73,7 +73,14 @@ impl TrafficBodies {
             }
         }
         let accepted = accept(world);
-        if !accepted {
+        if accepted {
+            if let Some(h) = world.contact_traffic.take_body(id) {
+                world.physics.remove_body(h);
+            }
+            if let Some((h, _, _)) = self.bodies.remove(&id) {
+                world.physics.remove_body(h);
+            }
+        } else {
             for (handle, previous) in groups {
                 world.physics.colliders[handle].set_collision_groups(previous);
             }

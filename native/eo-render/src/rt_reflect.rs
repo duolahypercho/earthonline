@@ -96,11 +96,13 @@ struct RtRefl {
     prev_vp: [[f32; 4]; 4],
     prev_cam: [f32; 4],
     prev_fwd: [f32; 4],
+    prev_height: [f32; 4],
     params: [f32; 4],
     limits: [f32; 4],
     sky_flags: [f32; 4],
     /// Physical sky-view LUT gain: rgb = `Daylight::sun_toa` (`skyu.atmo4.rgb`), w = daylight weight.
     atmo_gain: [f32; 4],
+    sky_weather: [f32; 4],
     size: [u32; 4],
 }
 
@@ -129,6 +131,22 @@ struct Cam {
     vp: Mat4,
     eye: Vec3,
     fwd: Vec3,
+}
+
+impl Cam {
+    /// Relative world height per metre of view depth at (u, v). Remove the
+    /// optical centre shift before inverting the projected right/up axes.
+    /// This also handles a rolled camera without inverting a translated VP.
+    fn height_plane(self) -> [f32; 4] {
+        let axis = |row: Vec3| {
+            let shift = row.dot(self.fwd);
+            let transverse = row - shift * self.fwd;
+            (transverse.y / transverse.length_squared().max(1e-8), shift)
+        };
+        let (x, sx) = axis(self.vp.row(0).truncate());
+        let (y, sy) = axis(self.vp.row(1).truncate());
+        [2.0 * x, -2.0 * y, self.fwd.y - x * (1.0 + sx) + y * (1.0 - sy), 0.0]
+    }
 }
 
 struct Targets {
@@ -190,6 +208,7 @@ struct State {
 pub struct RtReflect {
     pub config: RtReflectConfig,
     glass_rt: AtomicBool,
+    bounce_cache: Option<wgpu::BindGroup>,
     hybrid_reflect: bool,
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -254,7 +273,12 @@ pub fn glass_reproject_in(args: &[String]) -> bool {
 }
 
 pub fn shader_source() -> String {
-    crate::rt_scene::module_source(crate::wgsl!("rt_reflect.wgsl"))
+    let features = crate::look::shader_features();
+    let mut body = String::from(crate::wgsl!("rt_reflect.wgsl"));
+    if features.dynamic_lighting && features.radiance_cache {
+        body = format!("{}\n{}", crate::radiance_cache::sample_wgsl_at(3), body);
+    }
+    crate::rt_scene::module_source(&body)
 }
 
 fn target(device: &wgpu::Device, label: &str, size: (u32, u32), format: wgpu::TextureFormat) -> wgpu::TextureView {
@@ -289,6 +313,12 @@ fn dummy_tex(device: &wgpu::Device, label: &str, format: wgpu::TextureFormat) ->
 
 impl RtReflect {
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, scene: &RtScene) -> Self {
+        Self::new_with_cache(device, queue, scene, None)
+    }
+
+    pub fn new_with_cache(device: &wgpu::Device, queue: &wgpu::Queue, scene: &RtScene, cache: Option<&crate::radiance_cache::RadianceCache>) -> Self {
+        let f = crate::look::shader_features();
+        let cache = cache.filter(|_| f.dynamic_lighting && f.radiance_cache);
         let config = RtReflectConfig::from_env();
         let hybrid_reflect = crate::look::shader_features().hybrid_reflect;
         let uni_buf = device.create_buffer(&wgpu::BufferDescriptor { label: Some("rt-reflect"), size: std::mem::size_of::<RtRefl>() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
@@ -341,7 +371,11 @@ impl RtReflect {
         });
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("rt_reflect.wgsl"), source: wgpu::ShaderSource::Wgsl(shader_source().into()) });
         let pipe = |label: &str, bgl: &wgpu::BindGroupLayout| {
-            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some(label), bind_group_layouts: &[Some(scene.bind_group_layout()), Some(&bgl_frame), Some(bgl)], immediate_size: 0 });
+            let mut groups = vec![Some(scene.bind_group_layout()), Some(&bgl_frame), Some(bgl)];
+            if let Some(c) = cache.filter(|_| label == "rr_trace" || label == "rr_trace_glass") {
+                groups.push(Some(c.sample_bind_group_layout()));
+            }
+            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some(label), bind_group_layouts: &groups, immediate_size: 0 });
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some(label), layout: Some(&layout), module: &module, entry_point: Some(label), compilation_options: Default::default(), cache: None })
         };
         let trace = pipe("rr_trace", &bgl_trace);
@@ -351,6 +385,7 @@ impl RtReflect {
         Self {
             config,
             glass_rt: AtomicBool::new(false),
+            bounce_cache: cache.map(|c| c.sample_bind_group().clone()),
             hybrid_reflect,
             device: device.clone(),
             queue: queue.clone(),
@@ -575,12 +610,17 @@ impl RtReflect {
         let sky_o = look.sky.options();
         let clouds_on = if sky_o.clouds && sky_o.volumetric_clouds { 1.0 } else { 0.0 };
         let phys_on = if sky_o.phys_sky { 1.0 } else { 0.0 };
-        let beam = look.sky.terms().map(|t| (1.0 - t.weather.severity as f32).clamp(0.0, 1.0)).unwrap_or(1.0);
+        // The raster key includes cloud and deck transmission. Severity
+        // alone cannot reconstruct it. Legacy misses used an unobscured sun.
+        let beam = look.sky.source_transport().map_or(1.0, |frame| frame.sun_transmission);
         // Exact top-of-atmosphere solar spectral scale matching `sky.rs::atmo4` & `look_light.wgsl::lk_phys_sky`.
-        let atmo_gain = if sky_o.phys_sky {
-            eo_look::phys::last_daylight().map_or([0.0; 4], |d| [d.sun_toa[0] as f32, d.sun_toa[1] as f32, d.sun_toa[2] as f32, d.weight.clamp(0.0, 1.0) as f32])
+        let [atmo_gain, sky_weather] = if look.options.cinematic_reflections {
+            look.sky.reflection_daylight()
+        } else if sky_o.phys_sky {
+            let gain = eo_look::phys::last_daylight().map_or([0.0; 4], |d| [d.sun_toa[0] as f32, d.sun_toa[1] as f32, d.sun_toa[2] as f32, d.weight.clamp(0.0, 1.0) as f32]);
+            [gain, [0.0; 4]]
         } else {
-            [0.0; 4]
+            [[0.0; 4]; 2]
         };
         let u = RtRefl {
             cam: [eye.x, eye.y, eye.z, (st.frame % (1 << 23)) as f32],
@@ -588,10 +628,12 @@ impl RtReflect {
             prev_vp: prev.map(|p| p.vp.to_cols_array_2d()).unwrap_or([[0.0; 4]; 4]),
             prev_cam: prev.map(|p| p.eye.extend(1.0).to_array()).unwrap_or([0.0; 4]),
             prev_fwd: prev.map(|p| p.fwd.extend(0.0).to_array()).unwrap_or([0.0; 4]),
+            prev_height: prev.filter(|_| look.options.wave_optics).map(Cam::height_plane).unwrap_or_default(),
             params: [cfg.origin_m, cfg.origin_per_m, cfg.hit_sky, cfg.max_frames],
             limits: [cfg.fade_start_m, cfg.fade_end_m, cfg.max_rough, cfg.clamp],
             sky_flags: [clouds_on, phys_on, beam, if glass_on { 1.0 } else { 0.0 }],
             atmo_gain,
+            sky_weather,
             size: [size.0, size.1, size_full.0, size_full.1],
         };
         self.queue.write_buffer(&self.uni_buf, 0, bytemuck::bytes_of(&u));
@@ -604,6 +646,7 @@ impl RtReflect {
             pass.set_bind_group(1, &st.frame_bgs[frame_bg_idx].1, &[]);
             pass.set_pipeline(&self.trace);
             pass.set_bind_group(2, &t.trace[p], &[]);
+            if let Some(cache) = &self.bounce_cache { pass.set_bind_group(3, cache, &[]); }
             pass.dispatch_workgroups(groups.0, groups.1, 1);
             pass.set_pipeline(&self.temporal);
             pass.set_bind_group(2, &t.temporal[p], &[]);
@@ -617,6 +660,7 @@ impl RtReflect {
                 let full_groups = (size_full.0.div_ceil(8), size_full.1.div_ceil(8));
                 pass.set_pipeline(&self.trace_glass);
                 pass.set_bind_group(2, gbg, &[]);
+                if let Some(cache) = &self.bounce_cache { pass.set_bind_group(3, cache, &[]); }
                 pass.dispatch_workgroups(full_groups.0, full_groups.1, 1);
             }
         }
@@ -636,7 +680,7 @@ impl RtReflect {
     /// What the composite takes from a result (rt_composite.rs `RtResult`).
     pub fn composite_input<'a>(&self, result: &'a wgpu::TextureView, z: &'a wgpu::TextureView) -> crate::rt_composite::RtResult<'a> {
         let c = self.config;
-        crate::rt_composite::RtResult { result, z, weight: c.weight, fade: (c.fade_start_m, c.fade_end_m), keep: 0.0, debug: c.debug }
+        crate::rt_composite::RtResult { result, z, weight: c.weight, fade: (c.fade_start_m, c.fade_end_m), keep: c.max_rough, debug: c.debug }
     }
 
     /// The result's views (tests).
@@ -660,6 +704,26 @@ mod tests {
     }
 
     #[test]
+    fn wave_optics_history_height_tracks_the_previous_camera() {
+        let eye = Vec3::new(-6860.5, 6.7, 6065.0);
+        let mut camera = crate::Camera::new(eye, -2.2, -0.37, 16.0 / 9.0);
+        camera.fov_y_deg = 59.0;
+        for (roll, jitter) in [(0.0, [0.0, 0.0]), (0.34, [0.004, -0.002])] {
+            camera.roll = roll;
+            camera.jitter = jitter;
+            let cam = Cam { vp: camera.view_proj(), eye, fwd: camera.forward() };
+            let [x, y, intercept, _] = cam.height_plane();
+            for offset in [Vec3::new(-42.0, -2.66, 10.0), Vec3::new(-290.0, -2.66, 125.0), Vec3::new(-320.0, 12.0, 165.0)] {
+                let clip = cam.vp * (eye + offset).extend(1.0);
+                let u = 0.5 + 0.5 * clip.x / clip.w;
+                let v = 0.5 - 0.5 * clip.y / clip.w;
+                let height = (x * u + y * v + intercept) * offset.dot(cam.fwd);
+                assert!((height - offset.y).abs() < 0.002, "bank height {height}, expected {}", offset.y);
+            }
+        }
+    }
+
+    #[test]
     fn the_config_reads_its_defaults() {
         let c = RtReflectConfig::default();
         let s = crate::rt_scene::RtSceneConfig::default();
@@ -669,11 +733,22 @@ mod tests {
 
     #[test]
     fn glass_trace_and_skyline_handoff_validate_across_feature_variants() {
-        for rt_refine in [false, true] {
+        for (rt_refine, cinematic_reflections, wave_optics, photoreal) in [
+            (false, false, false, false),
+            (true, false, false, false),
+            (false, true, false, false),
+            (true, true, false, false),
+            (false, false, true, true),
+            (false, true, true, false),
+            (true, true, true, true),
+        ] {
             for interior_pbr in [false, true] {
                 let f = crate::look::ShaderFeatures {
                     rt_reflect: true,
                     rt_refine,
+                    cinematic_reflections,
+                    wave_optics,
+                    photoreal,
                     supermarket: interior_pbr,
                     interior_pbr,
                     unified_reflect: true,
@@ -728,9 +803,11 @@ mod tests {
     /// window glass on or off.
     #[test]
     fn traced_windows_hits_validate_and_are_absent_when_off() {
-        for rt_refine in [false, true] {
+        for (rt_refine, source_lighting) in [(false, false), (true, false), (false, true), (true, true)] {
             for interior_pbr in [false, true] {
                 let base = crate::look::ShaderFeatures {
+                    source_lighting,
+                    enclosed_light: source_lighting && interior_pbr,
                     rt_reflect: true,
                     rt_refine,
                     supermarket: interior_pbr,
@@ -742,6 +819,8 @@ mod tests {
                 let on = crate::look::with_shader_features(crate::look::ShaderFeatures { traced_windows: true, ..base }, shader_source);
                 assert!(on.contains("fn wg_window_hit(") && on.contains("wg_window_hit(hit, o, l, rad, gd.a)"), "compiled in with the switch");
                 assert!(!on.contains("// sf:"), "no marker is left");
+                assert_eq!(on.contains("let indigo_n ="), !source_lighting);
+                assert_eq!(on.contains("let run_on = run_h < share;"), !source_lighting);
                 let m = wgpu::naga::front::wgsl::parse_str(&on).unwrap_or_else(|e| panic!("rt_refine={rt_refine} interior_pbr={interior_pbr}: {}", e.emit_to_string(&on)));
                 wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all())
                     .validate(&m)

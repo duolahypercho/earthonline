@@ -45,6 +45,11 @@ fn main() {
     walk(&root.join("src"), &mut files);
     walk(&root.join("../eo-landmarks/src"), &mut files);
     walk(&root.join("../eo-landmarks/data"), &mut files);
+    // The Palace is placed on the finished ground after the deck solve.
+    // Its ornament, terrain samples and switches belong to the site's own
+    // cache. Editing a column must not regrade the city's road bridges.
+    let palace = root.join("../eo-landmarks/src/palace");
+    files.retain(|f| !f.starts_with(&palace) && *f != palace.with_extension("rs"));
     files.sort();
     let mut h = std::collections::hash_map::DefaultHasher::new();
     for f in &files {

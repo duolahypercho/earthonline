@@ -137,6 +137,8 @@ pub const FEAT_FOAM_LACE: u32 = 8192;
 /// smooth foreshore wet sand contours, organic coastal silt plumes, NDF
 /// specular AA, aerial swell & rain contrast, and altitude-aware night columns.
 pub const FEAT_AERIAL_OCEAN: u32 = 16384;
+// Opt-in. Both the surf strip and the sea compile this bit into their pipelines.
+const FEAT_PROFILES: u32 = 32768;
 pub const FEAT_ALL: u32 = FEAT_BRDF | FEAT_BODY | FEAT_FOAM | FEAT_INSTANCED | FEAT_GLINT | FEAT_TURBID | FEAT_SHORE | FEAT_FOAM_LIT | FEAT_PPR | FEAT_WIND | FEAT_GRAZE | FEAT_BASIN | FEAT_HULLS | FEAT_FOAM_LACE | FEAT_AERIAL_OCEAN;
 
 /// (dry hulls) The most floating hulls the sea knows each frame (the nearest the camera).
@@ -244,6 +246,20 @@ pub fn set_sea_ease(on: bool) {
     SEA_EASE.store(on as u8, Ordering::Relaxed);
 }
 
+/// Opt in to matching current water depth with previous-frame colour.
+pub const WATER_REPROJECTION_SWITCHES: &[&str] = &["--water-reprojection", "--no-water-reprojection"];
+
+fn water_reprojection_in(args: impl IntoIterator<Item = impl AsRef<str>>) -> bool {
+    args.into_iter()
+        .filter_map(|s| WATER_REPROJECTION_SWITCHES.iter().position(|&key| key == s.as_ref()))
+        .last() == Some(0)
+}
+
+/// Last switch wins. Read when building the shader and reporting the bench configuration.
+pub fn water_reprojection_from_args() -> bool {
+    water_reprojection_in(std::env::args())
+}
+
 /// (water-look, `--dive-meter`) how far under mean sea level the eye must be for
 /// the dive's meter to set the exposure. INFERRED: below the troughs of the
 /// bay's chop and a calm day's swell at the eye, so a swimmer at the surface
@@ -269,7 +285,7 @@ pub const DIVE_METER_DEPTH_M: f32 = 0.3;
 /// flocs and marine snow near the eye), `--dive-shafts` (the sun's shafts
 /// through the wave focus and the canopy's gaps), `--sea-clarity` (the open
 /// Pacific's water by the season and the sea state).
-pub const UNDERWATER_FX_SWITCHES: &[&str] = &["--no-caustic-detile", "--no-dive-shade", "--no-dive-cloud-shadow", "--no-silt-patches", "--no-waterline-meniscus", "--no-dive-radiance", "--no-dive-meter", "--no-dive-motes", "--no-dive-shafts", "--no-sea-clarity"];
+pub const UNDERWATER_FX_SWITCHES: &[&str] = &["--no-caustic-detile", "--no-dive-shade", "--no-dive-cloud-shadow", "--no-silt-patches", "--no-waterline-meniscus", "--no-dive-radiance", "--no-dive-meter", "--no-dive-motes", "--no-dive-shafts", "--no-sea-clarity", "--no-capillary-filter", "--no-inland-dive"];
 /// The underwater effects that are off unless asked for, and the bit each turns on.
 pub const UNDERWATER_FX_OPT_IN: &[&str] = &["--silt-patches", "--dive-radiance", "--dive-meter", "--dive-motes", "--dive-shafts", "--sea-clarity"];
 const UNDERWATER_FX_OPT_IN_BITS: [u16; 6] = [UW_FX_SILT_PATCHES, UW_FX_RADIANCE, UW_FX_METER, UW_FX_MOTES, UW_FX_SHAFTS, UW_FX_SEA_CLARITY];
@@ -283,6 +299,8 @@ pub const UW_FX_METER: u16 = 64;
 pub const UW_FX_MOTES: u16 = 128;
 pub const UW_FX_SHAFTS: u16 = 256;
 pub const UW_FX_SEA_CLARITY: u16 = 512;
+pub const UW_FX_CAPILLARY_FILTER: u16 = 1024;
+pub const UW_FX_INLAND_DIVE: u16 = 2048;
 /// The bits on; 0x8000 until read from the command line.
 static UW_FX: AtomicU16 = AtomicU16::new(0x8000);
 
@@ -373,6 +391,8 @@ struct WaterUniform {
     // (water-look) the open Pacific's water as the diver sees it (eo-water `dive::Channels::pack`):
     // c (1/m) with w the visibility (m), b, Kd, and the radiance looking down, level and up per unit Ed
     dive: [[f32; 4]; 6],
+    inland: [f32; 4],
+    inland_bed: [f32; 4],
 }
 
 #[repr(C)]
@@ -481,6 +501,7 @@ struct State {
     /// (day, storm share in twentieths, `--sea-clarity`) it was made for.
     dive_rows: [[f32; 4]; 6],
     dive_key: Option<(i64, i64, bool)>,
+    inland_nodes: Option<(f32, [[f32; 3]; 3])>,
     plan: Option<eo_water::waves::Plan>,
     /// The spectrum must be rebuilt on the GPU this frame.
     init: bool,
@@ -611,6 +632,7 @@ pub struct WaterGpu {
     draw_copy: wgpu::RenderPipeline,
     draw_blend: wgpu::RenderPipeline,
     submerged: Option<(wgpu::RenderPipeline, eo_water::field::ShoreField)>,
+    inland_source: std::sync::OnceLock<InlandSource>,
     fallback_dive: std::sync::atomic::AtomicBool,
     /// the spray pass (water_spray.wgsl).
     spray: wgpu::RenderPipeline,
@@ -691,11 +713,15 @@ pub(crate) fn draw_source(common: &str, o: &crate::look::LookOptions) -> String 
     let draw_src = format!("{common}\n{}\n{}\n{}\n{}\n{}", crate::look::look_common_source(), crate::wgsl!("sky_light_core.wgsl"), crate::look::LOOK_EXT_WGSL, crate::look::sf_select(crate::wgsl!("water.wgsl")), crate::wgsl!("water_surf.wgsl")) + crate::wgsl!("water_spray.wgsl") + "\n" + &crate::far_shadow::WGSL + "\n" + &crate::probe_grid::wgsl(true); // + the spray, the cloud shadow and the fog depth; + group 1 bindings 12-18; + the far sun shadow map's lookup and the probe grid's (lighting)
     let opt = o.water_optics;
     // + baseline vs full underwater optics constants, display transforms (look.rs `DISPLAY_SHADER`, camera look at group 0 bindings 16, 17)
-    draw_src + &format!("\nconst UW_OPTICS: bool = {};\nconst UW_DEPTH_EXPOSURE: bool = {};\nconst UW_DIVE_DETAIL: bool = {};\nconst UW_COASTAL_HABITAT: bool = {};\nconst UW_DIVE_DAYLIGHT: bool = {};\n", opt, opt && o.dive_exposure, opt && o.dive_detail, opt && o.coastal_habitat, opt && o.dive_daylight)
+    draw_src + &format!("\nconst UW_CLEAR_WATER: bool = {};\nconst UW_WAVE_OPTICS: bool = {};\n", o.clear_water, o.wave_optics)
+        + &format!("const UW_OPTICS: bool = {};\nconst UW_DEPTH_EXPOSURE: bool = {};\nconst UW_DIVE_DETAIL: bool = {};\nconst UW_COASTAL_HABITAT: bool = {};\nconst UW_DIVE_DAYLIGHT: bool = {};\n", opt, opt && o.dive_exposure, opt && o.dive_detail, opt && o.coastal_habitat, opt && o.dive_daylight)
         + &format!("const UW_SHADE: bool = {};\nconst UW_CLOUD_SHADOW: bool = {};\nconst UW_SILT_PATCHES: bool = {};\nconst UW_MENISCUS: bool = {};\nconst UW_DEBUG: u32 = {}u;\n", opt && uw_fx_on(UW_FX_SHADE), opt && uw_fx_on(UW_FX_CLOUD_SHADOW), opt && uw_fx_on(UW_FX_SILT_PATCHES), uw_fx_on(UW_FX_MENISCUS), uw_debug())
         // (water-look) the in-water light field, the dive's meter, the motes and the shafts, and the bay's water (eo-water `dive`)
         + &format!("const UW_RADIANCE: bool = {};\nconst UW_METER: bool = {};\nconst UW_MOTES: bool = {};\nconst UW_SHAFTS: bool = {};\nconst UW_KELP_FOREST: bool = {};\n", opt && uw_fx_on(UW_FX_RADIANCE), opt && uw_fx_on(UW_FX_METER), opt && uw_fx_on(UW_FX_MOTES), opt && uw_fx_on(UW_FX_SHAFTS), opt && (o.habitat_env & crate::ocean_life::ENV_KELP_FOREST != 0)) + &eo_water::dive::wgsl_constants()
-        + &crate::look::DISPLAY_SHADER + &crate::look::camera_wgsl_at(0, 16, 17) + if opt && o.reef_canopy_light { crate::wgsl!("ocean_life/canopy.wgsl") } else { "\nfn reef_transmission(p:vec3f, sun:vec3f) -> vec2f { return vec2f(1.); }\n" } + crate::wgsl!("underwater.wgsl")
+        + &crate::look::DISPLAY_SHADER + &crate::look::camera_wgsl_at(0, 16, 17) + if opt && o.reef_canopy_light { crate::wgsl!("ocean_life/canopy.wgsl") } else { "\nfn reef_transmission(p:vec3f, sun:vec3f) -> vec2f { return vec2f(1.); }\n" }
+        + &format!("\nconst UW_INLAND: bool = {};\n", o.wave_optics && uw_fx_on(UW_FX_INLAND_DIVE))
+        + &crate::look::sf_select(crate::wgsl!("lake_waves.wgsl"))
+        + crate::wgsl!("underwater_meter.wgsl") + crate::wgsl!("underwater.wgsl") + crate::wgsl!("underwater_inland.wgsl")
 }
 
 /// The water shaders' shared WGSL (constants generated from eo-water, the
@@ -708,6 +734,10 @@ pub(crate) fn draw_source(common: &str, o: &crate::look::LookOptions) -> String 
 /// registers (measured, golden_gate: the water pass 6.2 ms against 1.6 ms
 /// with the features and parts as constants, the output unchanged).
 pub(crate) fn common_source(cove_detail: bool, bits: ShaderBits) -> String {
+    common_source_with_reprojection(cove_detail, bits, water_reprojection_from_args())
+}
+
+fn common_source_with_reprojection(cove_detail: bool, bits: ShaderBits, reproject: bool) -> String {
     format!(
         "{}\n{}\n{}\n{}\nconst W_COVE_DETAIL: bool = {cove_detail};\nconst W_COVE_SCALE: f32 = {:.8};\nconst W_FEAT: u32 = {}u;\nconst W_GG2: u32 = {}u;\nconst W_DEBUG: f32 = {:.3};\nconst W_OPTICS: bool = {};\nconst W_CAUSTIC_DETILE: bool = {};\nconst W_LIQUID_PHYSICS: bool = {};\n",
         eo_water::optics::wgsl_constants(),
@@ -721,7 +751,12 @@ pub(crate) fn common_source(cove_detail: bool, bits: ShaderBits) -> String {
         bits.optics,
         uw_fx_on(UW_FX_CAUSTIC_DETILE),
         crate::look::shader_features().liquid_physics
-    )
+    ) + &format!("const W_PROFILES: bool = {};\nconst W_REPROJECT: bool = {reproject};\n", bits.features & FEAT_PROFILES != 0)
+        + &eo_water::profiles::wgsl_constants()
+        + &format!("\nconst WC_FILTER: bool = {};\nconst WC_SHORTEST_M: f32 = {:.8};\n", uw_fx_on(UW_FX_CAPILLARY_FILTER), eo_water::waves::CUT_M[eo_water::waves::CASCADES])
+        + crate::wgsl!("water_capillary.wgsl")
+        + "\n" + crate::wgsl!("water_foam.wgsl")
+        + "\n" + crate::wgsl!("water_roller.wgsl")
 }
 
 /// (iteration 2, current) the wind sea's amplitude gain per cascade on the
@@ -756,7 +791,81 @@ pub fn doppler_gain(current: f64) -> [f64; 4] {
 /// (current) the most the ebb steepens the wind sea (INFERRED: see `doppler_gain`).
 pub const DOPPLER_MAX: f64 = 2.0;
 
+struct InlandSource {
+    basins: std::sync::Arc<eo_landmarks::InlandWater>,
+    terrain: Box<dyn Fn(f64, f64) -> Option<(f32, [f32; 3])> + Send + Sync>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct InlandView {
+    level: f32,
+    floor: f32,
+    bank: f32,
+    openness: f32,
+    albedo: [f32; 3],
+}
+
+// Match the surface's inferred pond/lake mixture. Its remote-sensing
+// reflectance is measured in air. The immersed eye sees the directional
+// radiance field normalized to unit downwelling irradiance instead.
+fn inland_radiance_nodes(openness: f32) -> [[f32; 3]; 3] {
+    use eo_water::profiles::{LAKE, POND, Profile};
+    let t = ((f64::from(openness) - 0.08) / (0.85 - 0.08)).clamp(0.0, 1.0);
+    let mix = 0.57 * t * t * (3.0 - 2.0 * t);
+    let p = Profile::from_water(&POND)
+        .and_then(|pond| pond.mix(Profile::from_water(&LAKE)?, mix))
+        .expect("physical inland optical profiles");
+    let mut rows = [[0.; 3]; 3];
+    for c in 0..3 {
+        let nodes = eo_water::dive::radiance_nodes(p.a[c], p.bb[c], p.kd[c]);
+        for k in 0..3 { rows[k][c] = nodes[k] as f32; }
+    }
+    rows
+}
+
+impl InlandView {
+    // Approximate the wettable front of the lens by its focal length in
+    // front of the pinhole, bounded by the point where geometry starts.
+    fn lens_fraction(cam: &Camera) -> f32 {
+        let half_height = crate::cine_post::CAM_SENSOR_MM as f32 * 0.0005;
+        let focal_m = half_height / (0.5 * cam.fov_y_deg.to_radians()).tan();
+        (focal_m / cam.near).clamp(0., 1.)
+    }
+
+    pub(crate) fn submerged(self, cam: &Camera) -> bool {
+        cam.eye.y < self.level
+    }
+
+    // The whole near rectangle must fit inside the surveyed bank, even
+    // with a rolled camera. Don't seal dry ground or island pixels.
+    fn covers(cam: &Camera, level: f32, bank: f32, floor: f32) -> bool {
+        let h = (cam.fov_y_deg.to_radians() * 0.5).tan();
+        let radius = cam.near * (1.0 + h * h * (1.0 + cam.aspect * cam.aspect)).sqrt();
+        let lowest = cam.eye.y + cam.near * (cam.forward().y
+            - h * (cam.up().y.abs() + cam.aspect * cam.right().y.abs()));
+        bank > radius && floor < level && cam.eye.y > floor && (cam.eye.y <= level || lowest < level)
+    }
+}
+
 impl WaterGpu {
+    /// Reuse the world’s existing terrain sampler. No secondary height map or liquid solver needed.
+    pub fn attach_inland_dive(&self, basins: std::sync::Arc<eo_landmarks::InlandWater>,
+        terrain: impl Fn(f64, f64) -> Option<(f32, [f32; 3])> + Send + Sync + 'static,
+    ) {
+        let _ = self.inland_source.set(InlandSource { basins, terrain: Box::new(terrain) });
+    }
+
+    pub(crate) fn inland_view(&self, cam: &Camera) -> Option<InlandView> {
+        let src = self.inland_source.get()?;
+        let (x, z) = (cam.eye.x as f64, cam.eye.z as f64);
+        let (body, bank) = src.basins.inland_body_at(x, z)?;
+        let level = body.level as f32;
+        let (floor, albedo) = (src.terrain)(x, z)?;
+        if !InlandView::covers(cam, level, bank, floor) { return None; }
+        let openness = crate::landmarks::basin_openness(body.water_area_m2, eo_data::groundscale::scale());
+        Some(InlandView { level, floor, bank, openness, albedo })
+    }
+
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, look: &crate::look::LookGpu, late_bgl: &wgpu::BindGroupLayout, init: &WaterInit) -> Self {
         let d = device;
         let fld = &init.data.field;
@@ -1065,7 +1174,8 @@ impl WaterGpu {
                 wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&land_view) },
             ],
         });
-        let common = common_source(look.options.cove_detail, ShaderBits { features: look.options.water_features, parts: gg2, debug: debug_mode(), optics: look.options.water_optics });
+        let features = look.options.water_features | if look.options.water_profiles { FEAT_PROFILES } else { 0 };
+        let common = common_source(look.options.cove_detail, ShaderBits { features, parts: gg2, debug: debug_mode(), optics: look.options.water_optics });
         let plain_src = format!("{common}\n{}\nfn patch_occluded(mn: vec3<f32>, mx: vec3<f32>) -> bool {{ return false; }}\n", crate::wgsl!("water_cull.wgsl"));
         let hzb_src = format!(
             "{common}\n{}\nstruct HzbInfo {{ screen: vec4<f32> }};\n@group(1) @binding(0) var hzb: texture_2d<f32>;\n@group(1) @binding(1) var<uniform> hzb_info: HzbInfo;\n{}\nfn patch_occluded(mn: vec3<f32>, mx: vec3<f32>) -> bool {{ return hzb_occluded(mn, mx, wu.view_proj, hzb_info.screen.xy); }}\n",
@@ -1275,6 +1385,7 @@ impl WaterGpu {
             draw_copy,
             draw_blend,
             submerged,
+            inland_source: std::sync::OnceLock::new(),
             fallback_dive: std::sync::atomic::AtomicBool::new(false),
             spray,
             draw_bgl,
@@ -1311,6 +1422,7 @@ impl WaterGpu {
                 sea_day: f64::NAN,
                 dive_rows: [[0.0; 4]; 6],
                 dive_key: None,
+                inland_nodes: None,
                 plan: None,
                 init: false,
                 reset_foam: false,
@@ -1332,7 +1444,7 @@ impl WaterGpu {
             extent: init.extent,
             field_frame: [fld.origin[0] as f32, fld.origin[1] as f32, fld.size[0] as f32, fld.size[1] as f32],
             on: std::sync::atomic::AtomicBool::new(true),
-            features: look.options.water_features,
+            features,
             expo_view,
             expo_frame,
             expo_on,
@@ -1570,8 +1682,8 @@ impl WaterGpu {
     // On a device using fixed draw slots, keep the normal land renderer until
     // the dive camera reaches water. Both media at the waterline then use
     // the same displaced surface and the same opaque frame copy.
-    pub(crate) fn locate_fallback_dive(&self, cam: &Camera) {
-        let wet = self.submerged.as_ref().is_some_and(|(_, field)|
+    pub(crate) fn locate_fallback_dive(&self, cam: &Camera, inland: bool) {
+        let wet = inland || self.submerged.as_ref().is_some_and(|(_, field)|
             field.signed_at(cam.eye.x as f64, cam.eye.z as f64) > MASK_M as f64);
         self.fallback_dive.store(wet, Ordering::Relaxed);
     }
@@ -1667,10 +1779,10 @@ impl WaterGpu {
     /// (FFT and copy while water was seen lately; nothing drawn when all water
     /// is past `fog_far`, the look's range fog end), the uniforms.
     pub fn update(&self, queue: &wgpu::Queue, cam: &Camera, probe: Option<glam::Vec3>, active: bool, fog_far: f32) {
-        self.update_at_time(queue, cam, probe, active, fog_far, 0.0, None);
+        self.update_at_time(queue, cam, probe, active, fog_far, 0.0, None, self.inland_view(cam));
     }
 
-    pub(crate) fn update_at_time(&self, queue: &wgpu::Queue, cam: &Camera, probe: Option<glam::Vec3>, active: bool, fog_far: f32, world_time: f64, mapped_ocean: Option<crate::ocean_life::HabitatView>) {
+    pub(crate) fn update_at_time(&self, queue: &wgpu::Queue, cam: &Camera, probe: Option<glam::Vec3>, active: bool, fog_far: f32, world_time: f64, mapped_ocean: Option<crate::ocean_life::HabitatView>, inland: Option<InlandView>) {
         let mut st = self.state.lock().unwrap();
         st.active = active;
         if !active {
@@ -1689,13 +1801,14 @@ impl WaterGpu {
         let frame = st.frame;
         // Looking down can cull every surface patch. A submerged camera still
         // needs the current wave field and the opaque scene behind the water.
-        st.near_waterline = self.submerged.as_ref().is_some_and(|(_, field)| {
+        let near_sea = inland.is_none() && self.submerged.as_ref().is_some_and(|(_, field)| {
             cam.eye.y <= sea + BOX_M + cam.near
                 && cam.eye.x >= self.extent[0] - 60000.0 && cam.eye.x <= self.extent[2] + 60000.0
                 && cam.eye.z >= self.extent[1] - 60000.0 && cam.eye.z <= self.extent[3] + if mapped_ocean.is_some() {st.south_m} else {0.0}
                 && mapped_ocean.map(|v| v.wet).unwrap_or_else(||field.signed_at(cam.eye.x as f64, cam.eye.z as f64) > 0.0)
         });
-        let recent = st.always || st.near_waterline
+        st.near_waterline = near_sea || inland.is_some();
+        let recent = st.always || near_sea
             || match st.seen {
                 Some(s) => frame.saturating_sub(s) <= SEEN_HOLD_FRAMES,
                 None => st.stats.readbacks == 0,
@@ -1706,7 +1819,8 @@ impl WaterGpu {
             crate::hitch::mark(crate::hitch::Mark::WaterFftFlip, 1);
         }
         st.fft = recent && !st.fogged;
-        st.copy = st.fft;
+        // Inland light needs the opaque scene, never an extra ocean FFT.
+        st.copy = st.fft || inland.is_some();
         st.fft_ever |= st.fft;
         let dt = st.last_time.map(|l| (time - l).clamp(0.0, 0.1)).unwrap_or(1.0 / 60.0);
         // a clock jump (or none yet); the plan for this frame's sea.
@@ -1758,8 +1872,36 @@ impl WaterGpu {
         let dive_key = (eo_look::sun::day_of_year().round() as i64, (storm * 20.0).round() as i64, clarity);
         if self.submerged.is_some() && st.dive_key != Some(dive_key) {
             let water = if clarity { eo_water::dive::pacific(dive_key.0 as f64, dive_key.1 as f64 / 20.0) } else { eo_water::dive::PACIFIC_CONSTANT };
-            st.dive_rows = eo_water::dive::Channels::of(&water, eo_water::dive::PACIFIC_REF_M).pack();
+            let channels = eo_water::dive::Channels::of(&water, eo_water::dive::PACIFIC_REF_M);
+            st.dive_rows = channels.pack();
+            // Use the same RGB wavelengths as the other water masses. Keep
+            // the dive's directional radiance and pack bb in its spare lanes.
+            if self.features & FEAT_PROFILES != 0 {
+                let p = eo_water::profiles::Profile::from_water(&water).expect("physical coastal optics");
+                for i in 0..3 {
+                    st.dive_rows[0][i] = (p.a[i] + p.b[i]) as f32;
+                    st.dive_rows[1][i] = p.b[i] as f32;
+                    st.dive_rows[2][i] = p.kd[i] as f32;
+                    st.dive_rows[3 + i][3] = p.bb[i] as f32;
+                }
+            }
             st.dive_key = Some(dive_key);
+        }
+        // Only the submerged pass consumes these three RGB rows. Keep the
+        // marine coefficients in the other lanes for any visible sea.
+        let mut dive = st.dive_rows;
+        if let Some(lake) = inland {
+            let nodes = match st.inland_nodes {
+                Some((key, rows)) if key == lake.openness => rows,
+                _ => {
+                    let rows = inland_radiance_nodes(lake.openness);
+                    st.inland_nodes = Some((lake.openness, rows));
+                    rows
+                }
+            };
+            for (dst, row) in dive[3..].iter_mut().zip(nodes) {
+                dst[..3].copy_from_slice(&row);
+            }
         }
         let u = WaterUniform {
             view_proj: vp.to_cols_array_2d(),
@@ -1771,7 +1913,7 @@ impl WaterGpu {
             extent: self.extent,
             // x: EO_WATER_DEBUG (1: foam / column / shore distance; 2: beach / surf / collar), 0 off
             screen: [debug_mode(), crate::surf::hands_over(), self.features as f32, self.water_optics as u32 as f32], // y 1 while the surf strip draws (water_surf.wgsl `surf_cover`); z the shading features (`FEAT_*`); w 1 with the submerged camera's wave optics (`--water-optics`)
-            flags: [st.copy as u32 as f32, probe.is_some() as u32 as f32, MASK_M, st.fft_ever as u32 as f32],
+            flags: [st.fft as u32 as f32, probe.is_some() as u32 as f32, MASK_M, st.fft_ever as u32 as f32],
             sizes: [s[0] as f32, s[1] as f32, s[2] as f32, s[3] as f32],
             probe: { let p = probe.unwrap_or_default(); [p.x, p.y, p.z, BEACH_MASK_M] },
             bay: [BAY_SWELL, 1.0, 1.0, 1.0],
@@ -1789,7 +1931,9 @@ impl WaterGpu {
             wv_xa: pg.xa,
             wv_extra: self.extra_frame,
             reach: [st.south_m, mapped_ocean.map_or(0., |v| f32::from(v.canopy_bands)), mapped_ocean.map_or(0., |v| v.canopy_origin.x), mapped_ocean.map_or(0., |v| v.canopy_origin.y)],
-            dive: st.dive_rows,
+            dive,
+            inland: inland.map_or([0.0; 4], |v| [v.level, v.bank, v.openness, v.floor]),
+            inland_bed: inland.map_or([0.0; 4], |v| [v.albedo[0], v.albedo[1], v.albedo[2], InlandView::lens_fraction(cam)]),
         };
         queue.write_buffer(&self.uniform_buf, 0, bytemuck::bytes_of(&u));
         queue.write_buffer(&self.count_buf, 0, bytemuck::cast_slice(&[0u32, 0, 0, 0, u32::MAX, 0, 0, 0, self.index_count, 0, 0, 0, 0, 0, 0, 0]));
@@ -1920,9 +2064,9 @@ impl WaterGpu {
         then: impl FnOnce(&mut wgpu::RenderPass<'_>),
     ) {
         let ppr_tw = ts_ppr.map(|(q, b)| wgpu::ComputePassTimestampWrites { query_set: q, beginning_of_pass_write_index: Some(b), end_of_pass_write_index: Some(b + 1) });
-        let (copy, slot, fogged, spray) = {
+        let (copy, slot, fogged, spray, sea_copy) = {
             let st = self.state.lock().unwrap();
-            (st.copy, st.slot, st.fogged, st.spray)
+            (st.copy, st.slot, st.fogged, st.spray, st.fft)
         };
         let ht = hdr.texture();
         let (w, h) = (ht.width(), ht.height());
@@ -1960,7 +2104,7 @@ impl WaterGpu {
             }
             pb.as_ref().unwrap().2.clone()
         };
-        if copy && ppr_on && !fogged {
+        if sea_copy && ppr_on && !fogged {
             let pbg = {
                 let mut cache = self.ppr_bg.lock().unwrap();
                 let dt = depth.texture();
@@ -2048,7 +2192,7 @@ impl WaterGpu {
                 multiview_mask: None,
             });
             if !fogged {
-                pass.set_pipeline(if copy { &self.draw_copy } else { &self.draw_blend });
+                pass.set_pipeline(if sea_copy { &self.draw_copy } else { &self.draw_blend });
                 pass.set_bind_group(0, &bg, &[]);
                 look.bind_main(&mut pass);
                 pass.set_index_buffer(self.index_buf.slice(..), wgpu::IndexFormat::Uint32);
@@ -2529,10 +2673,168 @@ mod tests {
     use crate::look::{self, ShaderFeatures};
 
     #[test]
+    fn inland_dive_radiance_conserves_downwelling_irradiance() {
+        use eo_water::profiles::{LAKE, POND, Profile};
+        let pond = Profile::from_water(&POND).unwrap();
+        let lake = Profile::from_water(&LAKE).unwrap();
+        for (openness, share) in [(0.0, 0.0), (0.465, 0.285), (1.0, 0.57)] {
+            let p = pond.mix(lake, share).unwrap();
+            let [down, level, up] = inland_radiance_nodes(openness);
+            for c in 0..3 {
+                let below = p.rrs[c] / (0.52 + 1.7 * p.rrs[c]);
+                assert!((f64::from(down[c]) - below).abs() < 1e-6);
+                assert!(level[c] > down[c] && up[c] >= level[c]);
+                // Independently integrate the shader's log-linear upper field.
+                let flux = (0..512).map(|i| {
+                    let mu = (i as f64 + 0.5) / 512.;
+                    let l = f64::from(level[c]);
+                    mu * l * (f64::from(up[c]) / l).powf(mu)
+                }).sum::<f64>() * std::f64::consts::TAU / 512.;
+                assert!((flux - 1.).abs() < 1e-4, "channel {c}, flux {flux}");
+            }
+        }
+    }
+
+    #[test]
+    fn inland_dive_stays_in_the_shallow_column() {
+        let mut cam = Camera::new(glam::Vec3::new(-6900., 3.90, 6120.), 0., 0., 16. / 9.);
+        for fov in [12., 54.] {
+            cam.fov_y_deg = fov;
+            let wet_height = InlandView::lens_fraction(&cam) * cam.near * (0.5 * fov.to_radians()).tan();
+            assert!((wet_height - 0.012).abs() < 1e-6);
+        }
+        let wet = |cam: &Camera, bank| InlandView::covers(cam, 4.041, bank, 3.781);
+        assert!(wet(&cam, 50.));
+        assert!(!wet(&cam, 0.15));
+        assert!(!wet(&cam, -5.));
+        cam.eye.y = 3.78;
+        assert!(!wet(&cam, 50.));
+        cam.eye.y = 4.055;
+        assert!(wet(&cam, 50.));
+        cam.pitch = 1.1;
+        assert!(!wet(&cam, 50.));
+        cam.eye.y = 6.7;
+        cam.pitch = -1.5;
+        assert!(!wet(&cam, 50.));
+    }
+
+    #[test]
+    fn water_reprojection_is_opt_in_and_last_switch_wins() {
+        let on = "--water-reprojection";
+        let off = "--no-water-reprojection";
+        assert!(!water_reprojection_in(["eo-app", "--play-look"]));
+        assert!(!water_reprojection_in([on, "--bench", off]));
+        assert!(water_reprojection_in([off, on, "--play-look"]));
+    }
+
+    #[test]
+    fn water_reprojection_draw_variants_validate() {
+        use wgpu::naga;
+        for enabled in [false, true] {
+            for features in [ShaderFeatures::NONE, ShaderFeatures::ALL] {
+                let src = look::with_shader_features(features, || {
+                    let bits = ShaderBits { features: u32::MAX, parts: eo_water::switches::ALL, debug: 0.0, optics: true };
+                    let common = common_source_with_reprojection(false, bits, enabled);
+                    draw_source(&common, &look::LookOptions { water_optics: true, ..Default::default() })
+                });
+                assert!(src.contains(&format!("const W_REPROJECT: bool = {enabled};")));
+                let m = naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+                naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                    .validate(&m)
+                    .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+            }
+        }
+    }
+
+    #[test]
+    fn water_reprojection_gpu_distinguishes_current_depth_and_previous_colour() {
+        let opts = crate::GpuOptions::default();
+        let ctx = match crate::GpuContext::new(crate::GpuContext::create_instance(&opts), None, opts) {
+            Ok(ctx) => ctx,
+            Err(e) if e.to_string().contains("no GPU adapter") => {
+                eprintln!("SKIP water reprojection GPU: {e}");
+                return;
+            }
+            Err(e) => panic!("{e}"),
+        };
+        // Run the production helpers with a finite reverse-Z projection.
+        // This frame looks along +Z. The previous eye was 128 m right and
+        // 2 m forward, with its optical centre shifted by 0.125 NDC.
+        let water = crate::wgsl!("water.wgsl");
+        let helpers = &water[water.find("fn w_clip_uv(").unwrap()..water.find("fn w_drawn_sky(").unwrap()];
+        let src = String::from(r#"
+const W_REPROJECT = true;
+struct Frame { view_proj: mat4x4f, inv_view_proj: mat4x4f, cam: vec4f, fwd: vec4f }
+struct History { prev_vp: mat4x4f }
+var<private> wu: Frame;
+var<private> skyu: History;
+@group(0) @binding(0) var<storage, read_write> samples: array<vec2f, 6>;
+"#) + helpers + r#"
+@compute @workgroup_size(1)
+fn check_mirror() {
+    let x = vec4f(1, 0, 0, 0);
+    let y = vec4f(0, 1, 0, 0);
+    wu.view_proj = mat4x4f(x, y, vec4f(0, 0, -1.0 / 4096.0, 1), vec4f(0, 0, 1, 0));
+    wu.inv_view_proj = mat4x4f(x, y, vec4f(0, 0, 0, 1), vec4f(0, 0, 1, 1.0 / 4096.0));
+    wu.fwd = vec4f(0, 0, 1, 0);
+    skyu.prev_vp = mat4x4f(x, y, vec4f(0.125, 0, 0, 1), vec4f(-128, 0, 0, -2));
+    let d = vec3f(0.25, 0.125, 1);
+    let uv = w_depth_uv(d, w_clip_uv(skyu.prev_vp * vec4f(d, 0)));
+    samples[0] = uv;
+    samples[1] = w_history_uv(uv, 1.0 / 512.0 - 1.0 / 4096.0);
+    samples[2] = w_history_uv(uv, 1e-9 / 8192.0);
+    samples[3] = w_history_uv(uv, 0.0);
+    samples[4] = w_history_uv(uv, 1.0 - 1.0 / 4096.0);
+    samples[5] = w_depth_uv(-d, uv);
+}
+"#;
+        let d = &ctx.device;
+        let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("water reprojection"), source: wgpu::ShaderSource::Wgsl(src.into()),
+        });
+        let pipeline = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: None, layout: None, module: &module, entry_point: Some("check_mirror"), compilation_options: Default::default(), cache: None,
+        });
+        let size = 6 * 8;
+        let buffer = |usage| d.create_buffer(&wgpu::BufferDescriptor { label: None, size, usage, mapped_at_creation: false });
+        let out = buffer(wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
+        let read = buffer(wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
+        let group = d.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None, layout: &pipeline.get_bind_group_layout(0),
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: out.as_entire_binding() }],
+        });
+        let mut enc = d.create_command_encoder(&Default::default());
+        {
+            let mut pass = enc.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &group, &[]);
+            pass.dispatch_workgroups(1, 1, 1);
+        }
+        enc.copy_buffer_to_buffer(&out, 0, &read, 0, size);
+        ctx.queue.submit([enc.finish()]);
+        let got: Vec<[f32; 2]> = bytemuck::pod_collect_to_vec(&crate::read_mapped(&ctx, &read).unwrap());
+        let expected = [
+            [0.625, 0.4375], // current depth
+            [0.5 + 32.0 / 510.0, 0.5 - 32.0 / 510.0], // city
+            [0.5 + 1472.0 / 8190.0, 0.5 - 512.0 / 8190.0], // far layer
+            [0.6875, 0.4375], // sky
+            [-1.0; 2], // behind previous eye
+            [-1.0; 2], // behind current eye
+        ];
+        assert_eq!(got.len(), expected.len());
+        for (i, (a, b)) in got.iter().zip(expected).enumerate() {
+            assert!((a[0] - b[0]).abs() < 1e-5 && (a[1] - b[1]).abs() < 1e-5, "sample {i}: {a:?} vs {b:?}");
+        }
+    }
+
+    #[test]
     fn water_draw_shader_validates_with_and_without_aaa_buildings() {
         use wgpu::naga;
         let common = common_source(false, ShaderBits { features: u32::MAX, parts: eo_water::switches::ALL, debug: 0.0, optics: false });
         for (label, features, expect_aaa) in [
+            ("cinematic_reflections", ShaderFeatures { cinematic_reflections: true, phys_sky: true, ..ShaderFeatures::NONE }, false),
+            ("wave_optics", ShaderFeatures { wave_optics: true, ..ShaderFeatures::NONE }, false),
+            ("wave_optics_cinema", ShaderFeatures { wave_optics: true, cinematic_reflections: true, phys_sky: true, aaa_buildings: u32::MAX, ..ShaderFeatures::ALL }, true),
             ("default_medium", ShaderFeatures::NONE, false),
             ("aaa_high", ShaderFeatures { aaa_buildings: u32::MAX, ..ShaderFeatures::ALL }, true),
         ] {
@@ -2541,6 +2843,8 @@ mod tests {
                     + crate::wgsl!("water_spray.wgsl") + "\n" + &crate::far_shadow::WGSL + "\n" + &crate::probe_grid::wgsl(true)
             });
             assert_eq!(src.contains("fn w_rip2"), expect_aaa, "{label}: AAA water block presence mismatch");
+            assert_eq!(src.contains("let disc_m2"), features.wave_optics);
+            assert_eq!(src.contains("var g_mul = w_glints("), !features.wave_optics);
             let module = naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(&src)));
             naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
                 .validate(&module)
@@ -2554,18 +2858,20 @@ mod tests {
     #[test]
     fn the_submerged_shader_validates_with_each_underwater_switch() {
         use wgpu::naga;
-        let bits = [UW_FX_CAUSTIC_DETILE, UW_FX_SHADE, UW_FX_CLOUD_SHADOW, UW_FX_SILT_PATCHES, UW_FX_MENISCUS, UW_FX_RADIANCE, UW_FX_METER, UW_FX_MOTES, UW_FX_SHAFTS, UW_FX_SEA_CLARITY];
+        let bits = [UW_FX_CAUSTIC_DETILE, UW_FX_SHADE, UW_FX_CLOUD_SHADOW, UW_FX_SILT_PATCHES, UW_FX_MENISCUS, UW_FX_RADIANCE, UW_FX_METER, UW_FX_MOTES, UW_FX_SHAFTS, UW_FX_SEA_CLARITY, UW_FX_CAPILLARY_FILTER, UW_FX_INLAND_DIVE];
         assert_eq!(bits.len(), UNDERWATER_FX_SWITCHES.len());
         let before: Vec<bool> = bits.iter().map(|&b| uw_fx_on(b)).collect();
-        for mask in [0u16, 0x1f, 0x01, 0x02, 0x04, 0x06, 0x08, 0x10, 0x3ff, 0x20, 0x40, 0x80, 0x100, 0x200, 0x1e0, 0x3e6] {
+        for mask in [0u16, 0x1f, 0x01, 0x02, 0x04, 0x06, 0x08, 0x10, 0x3ff, 0x20, 0x40, 0x80, 0x100, 0x200, 0x1e0, 0x3e6, 0x400, 0x7ff, 0x800, 0xfff] {
             for daylight in [false, true] {
                 for &b in &bits {
                     set_uw_fx(b, mask & b != 0);
                 }
-                let o = look::LookOptions { water_optics: true, dive_exposure: true, dive_detail: true, coastal_habitat: daylight, dive_daylight: daylight, reef_canopy_light: daylight, habitat_env: if daylight { crate::ocean_life::ENV_KELP_FOREST } else { 0 }, ..Default::default() };
+                let o = look::LookOptions { wave_optics: mask >= 0x800, water_optics: true, dive_exposure: true, dive_detail: true, coastal_habitat: daylight, dive_daylight: daylight, reef_canopy_light: daylight, habitat_env: if daylight { crate::ocean_life::ENV_KELP_FOREST } else { 0 }, ..Default::default() };
                 let common = common_source(false, ShaderBits { features: u32::MAX, parts: eo_water::switches::ALL, debug: 0.0, optics: true });
                 let src = draw_source(&common, &o);
                 assert_eq!(src.contains("const W_CAUSTIC_DETILE: bool = true"), mask & UW_FX_CAUSTIC_DETILE != 0);
+                assert_eq!(src.contains("const WC_FILTER: bool = true"), mask & UW_FX_CAPILLARY_FILTER != 0);
+                assert_eq!(src.contains("const UW_INLAND: bool = true"), o.wave_optics && mask & UW_FX_INLAND_DIVE != 0);
                 let label = format!("mask {mask:#x} daylight {daylight}");
                 let module = naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(&src)));
                 naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())

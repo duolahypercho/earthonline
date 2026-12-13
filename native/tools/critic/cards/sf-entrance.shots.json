@@ -1,0 +1,53 @@
+[
+  {
+    "fov": 49,
+    "time_of_day": 14,
+    "day_of_year": 265,
+    "weather": "clear",
+    "name": "plaza-start",
+    "eye": [
+      151,
+      23,
+      -144
+    ],
+    "look_at": [
+      14,
+      49,
+      -141.053
+    ]
+  },
+  {
+    "fov": 49,
+    "time_of_day": 14,
+    "day_of_year": 265,
+    "weather": "clear",
+    "name": "plaza-near",
+    "eye": [
+      134,
+      27,
+      -126
+    ],
+    "look_at": [
+      14,
+      51,
+      -141.053
+    ]
+  },
+  {
+    "fov": 17,
+    "time_of_day": 14,
+    "day_of_year": 265,
+    "weather": "clear",
+    "name": "plaza-doors",
+    "eye": [
+      134,
+      27,
+      -126
+    ],
+    "look_at": [
+      14,
+      22,
+      -141.053
+    ]
+  }
+]

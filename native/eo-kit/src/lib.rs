@@ -20,6 +20,11 @@
 
 pub mod appearance; // facade
 pub mod archetypes;
+mod chinatown;
+mod grant_fronts;
+mod grant_shops;
+mod old_st_mary;
+mod portsmouth;
 pub mod city;
 pub mod classify;
 pub mod doors; // a planned building's front door: leaf, hinge, recess, steps (`--enterable-houses`)
@@ -46,6 +51,12 @@ pub mod typology; // the window module and a tower's facade system per building
 pub mod garages; // (`--garage-structures`) the city's multi-storey garages as open-deck parking structures
 pub mod wall_paint; // the wall paint per building on a neutral primer
 
+/// The Grant Avenue exterior pass shares a switch with the gate and lanterns.
+pub fn chinatown_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| !std::env::args_os().any(|a| a == "--no-chinatown"))
+}
+
 /// The kit's rule switches for the tile cache key (typology, the measured
 /// roofs' neutral rule, `--stucco-variety`, `--real-doors`, `--row-front-floor`, `--kit-relief`; the wall
 /// paint has its own `wall_paint::cache_tag`): empty with all of them off.
@@ -58,6 +69,7 @@ pub fn rules_cache_tag() -> String {
         pipeline::row_front_cache_tag().to_string(),
         relief::cache_tag(),
         garages::cache_tag(),
+        if chinatown_enabled() { "chinatown".into() } else { String::new() },
     ]
     .into_iter()
     .filter(|t| !t.is_empty())

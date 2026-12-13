@@ -721,11 +721,11 @@ impl Vehicle {
             } else {
                 let cp = w.chassis_connection_point_cs;
                 let wp = pos + rot * DVec3::new(cp.x as f64, cp.y as f64, cp.z as f64);
-                let (grip_s, lat_s) = weather.tyre_grip_scale(wp.x, wp.z, speed_mag);
+                let pud = weather.puddle_depth_at(wp.x, wp.z);
+                let (grip_s, lat_s) = weather.tyre_grip_at_depth(speed_mag, pud);
                 w.friction_slip = (s.tyre_friction * grip_s) as f32;
                 w.side_friction_stiffness = lat_s as f32;
                 if w.raycast_info().is_in_contact {
-                    let pud = weather.puddle_depth_at(wp.x, wp.z);
                     extra_drag_imp = weather.wheel_puddle_drag_n(speed_mag, pud) * dt;
                 }
             }
@@ -755,7 +755,7 @@ impl Vehicle {
         let p = &mut world.physics;
         let queries = p.broad_phase.as_query_pipeline_mut(p.narrow_phase.query_dispatcher(), &mut p.bodies, &mut p.colliders, filter);
         self.controller.update_vehicle(dt as f32, queries);
-        self.hold_brakes(world, c, weather, speed);
+        self.hold_brakes(world, c, weather);
     }
 
     /// No driver: brakes on, no drive (a parked car).

@@ -1,0 +1,73 @@
+[
+  {
+    "name": "01-kerouac-alley",
+    "what": "Jack Kerouac Alley from Grant Avenue. Compare the shaded passage with the sunlit pavement.",
+    "geo_eye": {
+      "lat": 37.79747112,
+      "lon": -122.4069776,
+      "height_m": 1.65,
+      "heading": 78,
+      "pitch": 2,
+      "fov": 60
+    },
+    "time_of_day": 13.0,
+    "weather": "clear"
+  },
+  {
+    "name": "02-stockton-approach",
+    "what": "Stockton Tunnel south portal from the street.",
+    "eye": [
+      1083.52,
+      28.944,
+      -1332.88
+    ],
+    "look_at": [
+      1077.6,
+      32.0,
+      -1369.6
+    ],
+    "fov": 55,
+    "far": 1250,
+    "time_of_day": 14,
+    "weather": "clear",
+    "note": "Recorded with 1.25 ground and elevation scales. Both camera vectors converted to the current 1.0 scale."
+  },
+  {
+    "name": "03-stockton-interior",
+    "what": "Inside Stockton Tunnel looking back toward daylight at the south portal.",
+    "eye": [
+      1071.984,
+      30.32,
+      -1404.744
+    ],
+    "look_at": [
+      1076.24,
+      31.84,
+      -1368.0
+    ],
+    "fov": 55,
+    "far": 1250,
+    "time_of_day": 14,
+    "weather": "clear",
+    "note": "Recorded with 1.25 ground and elevation scales. Both camera vectors converted to the current 1.0 scale."
+  },
+  {
+    "name": "04-geary-underpass",
+    "what": "Eastbound Geary Boulevard at the Fillmore Street bridge.",
+    "eye": [
+      -1228.0780749,
+      34.8118156,
+      -691.352911
+    ],
+    "look_at": [
+      -1193.3168709,
+      33.6079317,
+      -696.8934062
+    ],
+    "fov": 55,
+    "far": 1250,
+    "time_of_day": 14,
+    "weather": "clear",
+    "note": "Recorded with 1.25 ground and elevation scales. Both camera vectors converted to the current 1.0 scale."
+  }
+]

@@ -105,13 +105,13 @@ pub fn wgsl_consts() -> String {
     )
 }
 
-/// (`PART_GROUND`) Fills the look uniform's free lanes (`lx[16..18].w`: the
+/// (`PART_GROUND`) Fills the look uniform's free lanes (`lx[16,22,18].w`: the
 /// environment SH's ground lobe's sun part, r g b; `lx[19].w`: the daylight's
 /// weight it was taken at) from the frame's SH, key and daylight weight `w`
 /// (look.rs `populate_occluder_lx`, which also builds the lobe, `lx[22]`, from
 /// the same SH). Nothing while the part is off or the daylight is out.
 pub fn fill_lx(lx: &mut [[f32; 4]], sh: &[[f32; 4]; 9], key: [f32; 4], key_dir: [f32; 4], hemi_sky: [f32; 4], w: f32) {
-    if !part_on(PART_GROUND) || w <= 0.0 || lx.len() < 20 {
+    if !part_on(PART_GROUND) || w <= 0.0 || lx.len() < 23 {
         return;
     }
     let (up, down) = sh_up_down(sh);
@@ -122,8 +122,14 @@ pub fn fill_lx(lx: &mut [[f32; 4]], sh: &[[f32; 4]; 9], key: [f32; 4], key_dir: 
         key_dir[1] as f64,
         w as f64,
     );
-    for c in 0..3 {
-        lx[16 + c][3] = sun[c] as f32;
+    store_sun(lx, sun.map(|v| v as f32), w);
+}
+
+fn store_sun(lx: &mut [[f32; 4]], sun: [f32; 3], w: f32) {
+    // The eye's garage coverage owns lx[17].w and changes with the
+    // camera even when the light reaching the ground stays constant.
+    for (row, value) in [16, 22, 18].into_iter().zip(sun) {
+        lx[row][3] = value;
     }
     lx[19][3] = w;
 }
@@ -272,6 +278,20 @@ mod tests {
         // near-mirror water stays under it.
         let c = crate::rt_reflect::RtReflectConfig::default();
         assert!(NO_TRACE_ROUGH > c.max_rough && MIRROR_ROUGH < c.max_rough);
+    }
+
+    #[test]
+    fn garage_coverage_never_changes_ground_color() {
+        let rgb = [0.43, 0.38, 0.24];
+        for covered in [0., 0.5, 1.] {
+            let mut lx = [[0.; 4]; 24];
+            lx[17][3] = covered;
+            store_sun(&mut lx, rgb, 0.7);
+            assert_eq!(lx[17][3], covered);
+            lx[17][3] = 1. - covered;
+            assert_eq!([lx[16][3], lx[22][3], lx[18][3]], rgb);
+            assert_eq!(lx[19][3], 0.7);
+        }
     }
 
     #[test]

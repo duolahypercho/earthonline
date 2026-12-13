@@ -13,6 +13,7 @@ pub mod atmosphere;
 pub mod blend;
 pub mod bounce;
 pub mod cinematic;
+pub mod contact; // the near-field sky visibility at a contact (`--contact-visibility`)
 pub mod features;
 pub mod golden;
 pub mod ground_field;

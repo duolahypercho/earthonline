@@ -22,6 +22,7 @@ pub mod data;
 pub mod dolores_landmarks;
 pub mod dolores_life;
 pub mod dolores_park;
+pub mod dragon_gate;
 pub mod features;
 pub mod flora2; // the second flora pass: the Battery Spencer knoll's bare chert, the Baker bluff's serpentinite rock and boulders
 pub mod flora; // the flora pass: the scrub by species, the grassland's season, chert and serpentinite ground, flowers
@@ -35,6 +36,7 @@ pub mod grove; // the groves round Coit and Sutro towers
 pub mod inland_water; // all 72 SF inland water bodies (lakes, lagoons, ponds, reservoirs, basins)
 pub mod lift_car; // a lift car's interior as a transit lift's is finished (`--no-lift-interior`)
 pub mod lights;
+pub mod palace;
 pub mod palms;
 pub mod park;
 pub mod park_buildings;
@@ -58,6 +60,7 @@ pub mod rocks; // the shore's boulders and the seawall's armour stone
 pub mod set;
 pub mod shore;
 pub mod skyline; // the named skyline towers
+pub mod trains;
 pub mod subway; // the underground stations: plan (OSM indoor mapping) and cited dimensions
 pub mod subway_deck; // their walkable blockout (stage 2)
 pub mod subway_well; // their street wells as built (stage 3)

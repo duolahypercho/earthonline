@@ -1,0 +1,103 @@
+{
+  "about": "The Photoreal Trees add-on's species as far-tree impostors (eo-render photoreal_trees.rs, --photoreal-impostors). Each species is grown in headless Blender by scripts/vegetation/photoreal-export.py (seed 7) and baked by eo-render's impostor bake (examples/photoreal_impostors.rs); the PNGs are the bake's first albedo and aux levels, the game builds the rest.",
+  "source": {
+    "addon": "photoreal_trees-1.0.1.zip",
+    "addon_sha256": "9f777869025d2806503a84c8357e13ba3ad349af409c0d00d44a4e839257ddb2",
+    "author": "the repository owner",
+    "licence": "Apache-2.0",
+    "licence_note": "The add-on ships as GPL-3.0-or-later; its author, the repository owner, licenses its textures and the trees grown from it to this repository under its Apache-2.0 licence (owner, 2026-12-11)."
+  },
+  "bake": {
+    "grid": 8,
+    "frame": 64,
+    "aux_frame": 32,
+    "alpha_test": 0.44999998807907104,
+    "version": "tree-impostors-v1"
+  },
+  "street_forms": {
+    "street-round": "heartleaf",
+    "street-dome": "heartleaf",
+    "street-high": "cypress",
+    "street-mature": "gum"
+  },
+  "species": {
+    "heartleaf": {
+      "albedo": {
+        "file": "photoreal-heartleaf-albedo-v1.png",
+        "sha256": "34e1f7f5cf015ec5dbf230341cbabba4b38722d7dc3ed2c72633a67355b618d4"
+      },
+      "aux": {
+        "file": "photoreal-heartleaf-aux-v1.png",
+        "sha256": "1108da3bf681b3aa4000c3c39fc3d24699afe6a0bb016d0045699c1b883effa3"
+      },
+      "info": {
+        "center": [
+          0.07950091361999512,
+          5.989206314086914,
+          -0.08757781982421875
+        ],
+        "radius": 6.77899169921875,
+        "top": 12.04178237915039,
+        "reach": 6.256246089935303,
+        "transmission": 1.0
+      },
+      "mesh": {
+        "file": "heartleaf.eotree",
+        "sha256": "1e95121fed22b16d92f03b0ebdfcedd3dbad6a284306922fcdc706f22189b733",
+        "triangles": 419302
+      }
+    },
+    "cypress": {
+      "albedo": {
+        "file": "photoreal-cypress-albedo-v1.png",
+        "sha256": "7e548c7c4e0586d3d23b159ad533fef982e9dc1d0a531388fdc8cb1dca9f3229"
+      },
+      "aux": {
+        "file": "photoreal-cypress-aux-v1.png",
+        "sha256": "a398ba4dff9ea2890084a5ac36ceb93d04d6516a9b1745f00d1c1bdd969498cc"
+      },
+      "info": {
+        "center": [
+          0.44529104232788086,
+          11.930704116821289,
+          0.1738734245300293
+        ],
+        "radius": 15.117127418518066,
+        "top": 24.070377349853516,
+        "reach": 13.458654403686523,
+        "transmission": 1.0
+      },
+      "mesh": {
+        "file": "cypress.eotree",
+        "sha256": "149a2ee5de4ec1b1e9152cde8aae75740701d8ea39e91d4d8e4de35aa112e6c3",
+        "triangles": 684950
+      }
+    },
+    "gum": {
+      "albedo": {
+        "file": "photoreal-gum-albedo-v1.png",
+        "sha256": "48211b6729fd57321c1ca4e6fc7e1f03673d66f1e00b9b0b8b90ef2f223f219d"
+      },
+      "aux": {
+        "file": "photoreal-gum-aux-v1.png",
+        "sha256": "65cb03980e7eb05522675547ef062918c6669996297f0915d55c7ec2514310a9"
+      },
+      "info": {
+        "center": [
+          0.49573612213134766,
+          11.125188827514648,
+          0.17470264434814453
+        ],
+        "radius": 11.910896301269531,
+        "top": 22.370336532592773,
+        "reach": 7.600953578948975,
+        "transmission": 1.0
+      },
+      "mesh": {
+        "file": "gum.eotree",
+        "sha256": "932db5d8b2ce055ee6f8487eaf745a46c96aca90d951d50a6394872a30717d46",
+        "triangles": 375596
+      }
+    }
+  }
+}

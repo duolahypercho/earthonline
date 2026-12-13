@@ -2603,7 +2603,7 @@ impl StreetWorld {
     /// (`--bikeways`) A tubular marker: an octagonal white post of radius
     /// `r`, `h` tall, anchored on a beveled dark rubber surface-mount base
     /// collar standing at `base`.
-    fn tubular_marker(&self, m: &mut TileMesh, base: [f64; 3], r: f64, h: f64) {
+    pub(crate) fn tubular_marker(&self, m: &mut TileMesh, base: [f64; 3], r: f64, h: f64) {
         let n = 8;
         let c = WHITE();
         let rubber = [36, 38, 42];
@@ -2615,7 +2615,7 @@ impl StreetWorld {
         // Surface-mount rubber base plate & flex boot collar proportioned to
         // the CA MUTCD post radius `r` (`tubular-marker` minWidth / 2) and
         // tucked slightly under `base[1]` so cambered asphalt leaves no gap.
-        let r_base = r * 3.8;
+        let r_base = crate::bikeway::marker_foot_radius(r);
         let r_collar = r * 1.65;
         let y_tuck = -r * 0.3;
         let y_flange = r * 0.65;

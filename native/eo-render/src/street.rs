@@ -1315,6 +1315,11 @@ impl StreetRuntime {
         }
     }
 
+    /// Packs that could not get arena space at capture time.
+    pub fn deferred_count(&self) -> usize {
+        self.slots.values().filter(|slot| matches!(slot, Slot::Deferred)).count()
+    }
+
     pub fn settled(&self) -> bool {
         self.updates > 0
             && self.outbox.is_empty() // hitch
@@ -1325,6 +1330,16 @@ impl StreetRuntime {
 
     pub fn arena_use(&self) -> (u32, u32, u32, u32, u32, u32) {
         (self.vtx.used, self.vtx.peak, self.idx.used, self.idx.peak, self.obj.used, self.obj.peak)
+    }
+
+    /// Resident tiles, object counts and actual decal slot ownership.
+    pub fn capture_packs(&self) -> Vec<(u32, u32, bool)> {
+        let mut keys: Vec<_> = self.resident().into_iter().map(|(tile, (_, count))| {
+            let slot = crate::cc0::slot_of(self.set.tiles[tile as usize].key) as usize;
+            (tile, count, self.decal_slot.get(slot) == Some(&Some(tile)))
+        }).collect();
+        keys.sort_unstable();
+        keys
     }
 
     /// Resident tiles, for tests: tile -> object range.

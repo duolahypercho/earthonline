@@ -1,0 +1,22 @@
+sf-terminal.json - San Francisco 4th & King Caltrain terminal
+
+© OpenStreetMap contributors - https://www.openstreetmap.org/copyright
+This Derivative Database is available under the Open Database License (ODbL)
+1.0, https://opendatacommons.org/licenses/odbl/1-0/. Keep this attribution and
+make derivative databases available under the ODbL for public use.
+
+Source:         https://download.bbbike.org/osm/bbbike/SanFrancisco/SanFrancisco.osm.gz
+Last modified:  2026-11-29T04:16:52Z, retrieved 2026-12-01T04:47:11Z
+Source sha256:  adf13b0a70df1c2d0134bf305a52d7589f0e8cd2d9ef3a06646102e60346c7ef
+Projection:     public/data/sf/sf-city.json.gz (sha256 f1f41c398c24f6636c593a1aefb14e8e4d016b0a800d8f81d0fe7ad522639f1d)
+Produced by:    scripts/world-data/build-sf-terminal.py
+Output sha256:  0182dc28a5f01883a9c40f6d0b775f6b981dcd3fe798434bfbbe9ae971172f67 (sf-terminal.json)
+
+Platform and rail way IDs identify five mapped islands and their numbered
+tracks. Each span pairs coordinates on those ways, in unscaled metres east
+and south of the sf-city origin. Tracks run from the buffers to the projected
+end of each boarding polygon, snapped to a track node within one metre.
+Each approach follows its numbered way from the last span through the first
+mapped switch, in the same track order and coordinate frame as the spans.
+Shared switch nodes have identical endpoints. No elevation is inferred.
+Tracks 5 and 6 are in sf-trains.json. Further yard leads are outside this extract.

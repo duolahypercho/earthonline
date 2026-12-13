@@ -50,6 +50,14 @@ fn kf_plant(at:vec4f,size:vec4f)->KfPlant {
     p.d2=vec2f(cos(SWELL_DIR+0.6),sin(SWELL_DIR+0.6));
     p.ph1=t*SWELL_OMEGA-k*dot(at.xz,p.d1)-lag;
     p.ph2=0.77*t*SWELL_OMEGA-0.6*k*dot(at.xz,p.d2)+6.28*r1;
+    if KF_WAVE_OPTICS {
+        // Only the slack part of a stipe can follow the vertical surge.
+        // Stay inside the canopy band, without losing the original tether.
+        let slack_share = smoothstep(0., 0.55, p.L - p.H);
+        // Reserve space for the float's upper lip and the rooted end
+        // of each blade below the canopy, even on an upward surge.
+        p.H += slack_share * (0.12*cos(p.ph1) + 0.04*cos(p.ph2) - 0.24 - 0.18*r2);
+    }
     var D=p.amp*(p.d1*sin(p.ph1)+0.32*p.d2*sin(p.ph2));
     // The tidal current leans the stipe down it (habitat.wgsl LEAN_U2: tan(lean) = u^2/LEAN_U2).
     // Individual surge swirl around reef outcrops breaks up parallel alignment.
@@ -78,6 +86,12 @@ fn kf_plant(at:vec4f,size:vec4f)->KfPlant {
     let side=normalize(vec2f(-p.T.z,p.T.x)+rest*0.45+vec2f(1e-4,0.));
     let bow_mag=p.l1*(0.045+0.065*r1)*(0.60+0.40*sin(0.37*t+p.seed));
     p.bow=vec3f(side.x,0.,side.y)*bow_mag;
+    if KF_WAVE_OPTICS {
+        // Ease into the surface rather than flipping a whole fan on one
+        // frame. Limit mid-stipe lag for short plants growing near rock.
+        p.canopy = smoothstep(0., 0.65, 0.65 + vt - p.H);
+        p.flex *= min(1., 0.12*p.l1 / max(1e-5, length(p.flex)));
+    }
     p.flow=u+p.amp*SWELL_OMEGA*(p.d1*cos(p.ph1)+0.25*p.d2*cos(p.ph2));
     return p;
 }
@@ -136,7 +150,13 @@ fn kf_vs(pos:vec3f,normal:vec3f,color:vec4f,at:vec4f,size:vec4f,traits:vec4f,bla
     var local=pos;
     var n=normal;
     var dropped=false;
-    let surface_coord=vec3f(blade.y,blade.w,blade.x);
+    var surface_coord=vec3f(blade.y,blade.w,blade.x);
+    var grain_coord=vec2f(0.);
+    if KF_WAVE_OPTICS && (role==1u || role==2u) {
+        // Use the template cylinder for a material frame carried by the plant.
+        surface_coord.y = pos.x / max(length(pos.xz), 1e-4);
+        grain_coord = vec2f(6.2831853 * fract(p.seed), select(p.L, 0.242*p.g, role==2u));
+    }
     if role==0u {
         local=pos*p.g; // the holdfast, rigid on the rock
     } else if role==1u {
@@ -147,7 +167,13 @@ fn kf_vs(pos:vec3f,normal:vec3f,color:vec4f,at:vec4f,size:vec4f,traits:vec4f,bla
         let r=max(length(pos.xz),1e-4);
         // Keep distant stipes smoothly visible without turning into bloated dark wires.
         let here=0.0012*max(distance(at.xyz+c,eye),1.);
-        let widen=max(p.g,0.28*here/r);
+        var widen=max(p.g,0.28*here/r);
+        if KF_WAVE_OPTICS {
+            // Mature shafts thicken unevenly towards the hollow neck.
+            // Meet the original float and collar radii at both ends.
+            let girth = (0.16 + 0.28*fract(p.seed*0.73)) * smoothstep(0.,0.28,s) * (1.-smoothstep(0.85,1.,s));
+            widen = max(p.g * (1. + girth), 0.48*here/r);
+        }
         local=c+(pos.x*f[0]+pos.z*f[1])*widen;
         n=normal.x*f[0]+normal.z*f[1];
     } else {
@@ -166,25 +192,56 @@ fn kf_vs(pos:vec3f,normal:vec3f,color:vec4f,at:vec4f,size:vec4f,traits:vec4f,bla
             let len=KF_BLADE_MAX*share*pos.x*(0.8+0.4*hash1(id*1.3+p.seed*0.07));
             let az=pos.y+at.w;
             let fan=vec2f(cos(az),sin(az));
-            let flow=normalize(view.current.xz*1.5+kf_rest(p.seed)*0.6+p.flow*0.3+vec2f(1e-4,0.));
-            let bunch=normalize(fan*0.45+flow);
-            let d0=normalize(mix(vec3f(bunch.x*0.5,0.15,bunch.y*0.5)+tan*1.2,vec3f(bunch.x,0.04,bunch.y)+tan*0.6,p.canopy));
-            let droop=mix(2.2,0.22,p.canopy);
-            let base=top+tan*0.235*p.g;
-            let surface=KF_CANOPY_Y-at.y-base.y;
-            let q=kf_blade(p,a,len,d0,droop,surface,id);
-            let qt=kf_blade(p,min(a+0.03,1.),len,d0,droop,surface,id)-kf_blade(p,max(a-0.03,0.),len,d0,droop,surface,id);
-            let tb=normalize(qt+vec3f(0.,1e-5,0.));
-            var across=normalize(cross(tb,vec3f(0.,1.,0.))+vec3f(-sin(az),0.,cos(az))*0.05);
-            let tw=(1.-0.85*p.canopy)*0.7*sin(2.1*a+hash1(id+p.seed)*6.28+0.3*view.eye_time.w);
-            across=across*cos(tw)+cross(tb,across)*sin(tw);
-            let w=max(pos.z*p.g,0.45*pixel);
-            let n0=normalize(cross(across,tb));
-            // Organic cross-blade cupping and ruffled margins on 3-column near blades.
-            let cup=(1.-blade.w*blade.w)*0.16*w;
-            let ruffle=0.12*w*sin(19.*a+id*2.3+p.seed)*abs(blade.w)*smoothstep(0.08,0.35,a);
-            local=base+q+across*w*blade.w+n0*(cup+ruffle);
-            n=normalize(n0-across*(blade.w*0.30));
+            if KF_WAVE_OPTICS {
+                let phase = 6.2831853 * hash1(p.seed + id*1.87);
+                let scale = max(p.g, 0.55*pixel/0.05);
+                let base = top + tan * (0.235*scale);
+                let length_m = min(len, KF_BLADE_MAX);
+                // The float's bearing follows the surge more slowly than
+                // the local water. A flow reversal bends the fan through
+                // a finite angle instead of swinging its tips 180 degrees.
+                let flow = p.tail + p.flow * (0.58 * inverseSqrt(0.35 + dot(p.flow,p.flow)));
+                let limits = vec2f(KF_CANOPY_Y - at.y - base.y, base.y - 0.14*p.g);
+                // Shift the last rings towards the worn tip, where a
+                // tapered strip otherwise ends in a long triangular point.
+                let u = a + 0.42*a*a*(1.-a);
+                let leaf = kf_strap(u, length_m, fan, tan, flow, phase, view.eye_time.w, p.canopy, limits.x, limits.y);
+                let face = cross(leaf.span, leaf.axis);
+                let side = blade.w;
+                let folded = smoothstep(0.02, 0.42, u);
+                let corrugation = 0.08 * folded * sin(13.*u + phase);
+                let rim = 0.085 * folded * sin(18.*u + phase*1.85);
+                let breadth = 0.85 + 0.15*sin(phase*1.68);
+                // The template narrows to one tenth of its width on the
+                // final ring. Leave a blunt end on the shortened segment.
+                let tip = 1. + 3.5*smoothstep(0.94,1.,a);
+                let width = max(pos.z*p.g*breadth*tip*(1. + side*rim), 0.45*pixel);
+                let crown = (0.16 + corrugation) * folded;
+                local = base + leaf.offset + width * (side*leaf.span + ((1.-side*side)*crown + side*rim)*face);
+                n = normalize(face + leaf.span*(2.*side*crown - rim));
+                surface_coord.x = u;
+                grain_coord = vec2f(phase, length_m);
+            } else {
+                let flow=normalize(view.current.xz*1.5+kf_rest(p.seed)*0.6+p.flow*0.3+vec2f(1e-4,0.));
+                let bunch=normalize(fan*0.45+flow);
+                let d0=normalize(mix(vec3f(bunch.x*0.5,0.15,bunch.y*0.5)+tan*1.2,vec3f(bunch.x,0.04,bunch.y)+tan*0.6,p.canopy));
+                let droop=mix(2.2,0.22,p.canopy);
+                let base=top+tan*0.235*p.g;
+                let surface=KF_CANOPY_Y-at.y-base.y;
+                let q=kf_blade(p,a,len,d0,droop,surface,id);
+                let qt=kf_blade(p,min(a+0.03,1.),len,d0,droop,surface,id)-kf_blade(p,max(a-0.03,0.),len,d0,droop,surface,id);
+                let tb=normalize(qt+vec3f(0.,1e-5,0.));
+                var across=normalize(cross(tb,vec3f(0.,1.,0.))+vec3f(-sin(az),0.,cos(az))*0.05);
+                let tw=(1.-0.85*p.canopy)*0.7*sin(2.1*a+hash1(id+p.seed)*6.28+0.3*view.eye_time.w);
+                across=across*cos(tw)+cross(tb,across)*sin(tw);
+                let w=max(pos.z*p.g,0.45*pixel);
+                let n0=normalize(cross(across,tb));
+                // Organic cross-blade cupping and ruffled margins on 3-column near blades.
+                let cup=(1.-blade.w*blade.w)*0.16*w;
+                let ruffle=0.12*w*sin(19.*a+id*2.3+p.seed)*abs(blade.w)*smoothstep(0.08,0.35,a);
+                local=base+q+across*w*blade.w+n0*(cup+ruffle);
+                n=normalize(n0-across*(blade.w*0.30));
+            }
         }
     }
     var world=at.xyz+local;
@@ -196,7 +253,7 @@ fn kf_vs(pos:vec3f,normal:vec3f,color:vec4f,at:vec4f,size:vec4f,traits:vec4f,bla
     out.color=color.rgb*pigment;
     out.local=surface_coord;
     out.kind=kind;
-    out.fade=vec4f(traits.y,traits.z,0.,0.);
+    out.fade=vec4f(traits.y,traits.z,grain_coord);
     return out;
 }
 // Interleaved gradient noise (Jimenez 2014): the screen dither between templates.
@@ -216,6 +273,59 @@ fn kf_bump(n:vec3f,h:f32,w:vec3f)->vec3f {
     let tx=cross(py,n); let ty=cross(n,px); let det=dot(px,tx);
     return normalize(n-sign(det)*(dpdx(h)*tx+dpdy(h)*ty)/max(abs(det),1e-8));
 }
+// A kelp blade is a thin sheet. Light on the viewed side is reflected,
+// light on the reverse side can pass through. Entry loss, canopy shade,
+// wave focusing and the path back to the diver are in underwater.wgsl.
+fn kf_sheet_light(i: Out, role: u32, n0: vec3f, v: vec3f, sun: vec3f) -> vec3f {
+    let s = i.local.x;
+    let edge = i.local.y;
+    let phase = i.fade.z;
+    let metres = s * i.fade.w;
+    let blade = role == 3u;
+    let bulb = role == 2u;
+    let age = clamp(0.41 + 0.21*sin(phase) + 0.33*s, 0., 1.);
+    let hollow = 0.11 + 0.20*smoothstep(0.3, 0.91, s);
+    let thin = select(select(hollow, 0.39, bulb), 0.73 + 0.25*edge*edge, blade);
+    // Keep the skin on the plant as it rolls. Filter each corrugation
+    // against its own pixel footprint, including oblique and far views.
+    let rib_phase = 13.*edge + phase + 1.75*sin(4.6*metres + phase);
+    let ripple_phase = 28.*metres + 4.2*edge + 0.85*sin(10.*edge + phase);
+    let rib = sin(rib_phase) * (1. - smoothstep(1.45, 3.1, fwidth(rib_phase)));
+    let ripple = sin(ripple_phase) * (1. - smoothstep(1.45, 3.1, fwidth(ripple_phase)));
+    let uv = vec3f(metres*4.1, edge*1.35, phase*2.);
+    let detail = 1. - smoothstep(0.24, 0.98, length(fwidth(uv)));
+    var spot = 0.;
+    if detail > 0.01 { spot = (stone_noise(uv) - 0.5)*detail; }
+    let mottled = 0.96 + 0.06*rib + 0.06*ripple + 0.45*spot;
+    let relief = (0.00052*rib + 0.0013*ripple + 0.004*spot) * detail;
+    // Keep derivatives outside the detail branch. Bound the perturbation
+    // on edge-on triangles whose projected area approaches zero.
+    let n = normalize(mix(n0, kf_bump(n0, relief, i.world), 0.62));
+    let skin = kf_pigment(i.color*mottled, thin, age);
+    let mix_up = clamp(.52 + .46*n.y, 0., 1.);
+    var front = mix(light.ground.rgb, light.sky.rgb, mix_up) + light.ambient.rgb;
+    var back = mix(light.sky.rgb, light.ground.rgb, mix_up) + light.ambient.rgb;
+    if CANOPY_LIGHT {
+        let sky_weight = light.ambient.w * light.environment.w;
+        front += reef_sky(n) * sky_weight;
+        if blade || bulb { back += reef_sky(-n) * sky_weight; }
+    }
+    let mu = dot(n, sun);
+    front += light.key.rgb*max(mu, 0.);
+    let forward = kf_forward_scatter(dot(-sun,v));
+    back += light.key.rgb * (max(-mu, 0.) * forward);
+    // A half-vector belongs to a glint on the lit side. It degenerates
+    // when looking at the sun through the blade. Use the actual angle
+    // of the emerging ray for the transmission and diffuse exit losses.
+    let exit_loss = 0.002 + 0.998*pow(1.-min(abs(dot(n,v)),1.),5.);
+    let h = normalize(v + sun + vec3f(0., 1e-5, 0.));
+    let fresnel = 0.002 + 0.998*pow(1.-clamp(dot(h, v), 0., 1.), 5.);
+    let rough_power = mix(7., 24., detail);
+    let glint = (rough_power+2.)*pow(max(dot(n,h), 0.), rough_power)/(8.*3.14159265);
+    let diffuse = (skin.reflection*front + skin.transmission*back) / 3.14159265;
+    return max(vec3f(0.), (1.-exit_loss)*diffuse + light.key.rgb * (max(mu,0.) * fresnel * glint));
+}
+
 fn kf_fs(i:Out)->vec4f {
     let dither=kf_dither(floor(i.clip.xy));
     if dither<i.fade.x || dither>=i.fade.y { discard; }
@@ -234,6 +344,9 @@ fn kf_fs(i:Out)->vec4f {
     var sun=light.dir.xyz;
     if CANOPY_LIGHT { sun=-refract(-sun,vec3f(0.,1.,0.),1./1.333); }
     let role=u32(i.local.z+.5);
+    if KF_WAVE_OPTICS && role != 0u {
+        return vec4f(kf_sheet_light(i, role, n, v, sun), 1.);
+    }
     let fp=max(length(dpdx(i.world)),length(dpdy(i.world)));
     let near_detail=exp(-60.*fp);
     // Natural golden-olive-amber Monterey bull kelp chlorophyll-fucoxanthin balance

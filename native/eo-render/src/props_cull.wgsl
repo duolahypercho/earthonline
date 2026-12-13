@@ -128,6 +128,22 @@ fn pr_lod_of(m: PrModel, d: f32) -> u32 {
     return 2u;
 }
 
+// Use identical, projection-aware thresholds for classify and scatter.
+// Only the Brisbane box model (casts.w == 2) has the four matching tiers.
+fn pr_eye_model(inst: PrInstance) -> PrModel {
+    var m = pr_models[inst.model];
+    if (PR_BOX_MODEL != PR_NONE && inst.model == PR_BOX_MODEL && m.casts.w == 2u) {
+        let coverage = box_projection(pr.view_proj, inst.scale);
+// ti:on+
+        if (PR_BOX_ZOOM && m.casts.z != 0u) {
+            m.lod.y *= box_range(coverage);
+        }
+// ti:end
+        m.lod.z = clamp(8.0 * coverage, 5.5, 18.0);
+        m.lod.x = clamp(40.0 * coverage, 26.0, m.lod.y * 0.84);
+    }
+    return m;
+}
 fn pr_camera_lod_of(m: PrModel, d: f32) -> u32 {
     if (m.meshes.w != PR_NONE && d < m.lod.z) {
         return 3u;
@@ -206,7 +222,7 @@ fn classify(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (is_wild_shrub && inst.pos.x > 2692.0 && inst.pos.x < 2878.0 && inst.pos.z > -2486.0 && inst.pos.z < -2238.0) {
         return;
     }
-    let m = pr_models[inst.model];
+    let m = pr_eye_model(inst);
     if (pr_veg_scale(inst) <= 0.0) {
         return; // thinned out at this distance (vegetation)
     }
@@ -254,8 +270,17 @@ fn classify(@builtin(global_invocation_id) gid: vec3<u32>) {
             continue;
         }
         let shadow_lod = select(max(lod, min(c + 1u, 2u)), 2u, yard || c >= 1u || d > 10.0);
-        let ordinary = pr_mesh_at(m, shadow_lod);
-        let mesh = select(ordinary, m.meshes.w, c == 0u && m.meshes.w != PR_NONE && dl < m.lod.z);
+        let botanical = m.casts.w == 2u && inst.model == PR_BOX_MODEL;
+        let fine_shadow = botanical && c == 0u && d < 18.0;
+        let ordinary = pr_mesh_at(m, select(shadow_lod, 0u, fine_shadow));
+        // Match the nearest leaf shadows. Use the folded proxy beyond
+        // this range and leave the other surveys and boats unchanged.
+        // The radius includes the canopy and wind padding. Keep exact
+        // petioles when walking under a tree, then use its matching folded
+        // blades once the receiver is beyond the canopy's edge.
+        let blade_reach = select(5.0, clamp(0.32 * s.r, 1.6, 3.2), PR_BOX_GROWTH);
+        let close_shadow = m.casts.w == 0u || (botanical && d < blade_reach);
+        let mesh = select(ordinary, m.meshes.w, c == 0u && m.meshes.w != PR_NONE && dl < m.lod.z && close_shadow);
         if (mesh != PR_NONE) {
             pr_records[i * PR_VIEWS + 1u + c] = pr_take(1u + c, mesh);
         }
@@ -285,20 +310,33 @@ fn pr_glass_cmd(mesh: PrMesh, view: u32, instances: u32, first_instance: u32) {
 // Up to PR_MESH_MAX meshes (eo-render props.rs `PROP_MESH_MAX`): each view's per-mesh counts,
 // then (in place) their exclusive prefix sum; a mesh's count is the gap to the next offset
 // (the view's total past the last). With the 256-thread scan scratch (`pr_wg_blk`), total
-// workgroup storage is 9,220 bytes, under WebGPU's 16 KB floor (props.rs checks it).
+// workgroup storage is 9,220 bytes for the standard layout. Larger survey libraries
+// specialize these three declarations together, within the device's storage budget.
+// stock:on+
 const PR_MESH_MAX: u32 = 2048u;
 const PR_CHUNK: u32 = 8u; // PR_MESH_MAX / 256 (at most 32: a thread's meshes are bits of one u32 mask)
 // One workgroup per view (`offsets` is dispatched PR_VIEWS wide): a view's offsets and
 // command lists read and write only that view's counts, commands and list counts, so
 // the views run side by side instead of one after another in a single workgroup.
 var<workgroup> pr_wg: array<u32, 2048>; // PR_MESH_MAX: this view's per-mesh offsets
+// stock:end
 var<workgroup> pr_wg_total: array<u32, 1>; // this view's instance total
 var<workgroup> pr_wg_blk: array<u32, 256>; // 256-thread parallel scan / reduction scratch
 
 fn pr_wg_count(j: u32, meshes: u32) -> u32 {
-    let next = select(pr_wg_total[0], pr_wg[j + 1u], j + 1u < meshes);
-    return next - pr_wg[j];
+    // A select would still load one past pr_wg when the last slot is in use.
+    if (j + 1u == meshes) {
+        return pr_wg_total[0] - pr_wg[j];
+    }
+    return pr_wg[j + 1u] - pr_wg[j];
 }
+
+// lp:on+
+// Camera, outgoing and incoming cross-fade cutout lists (props.rs draw_routed).
+fn pr_lp_count_index(view: u32) -> u32 {
+    return PR_VIEWS * 2u + select(select(0u, 1u, view == 4u), 2u, view == 5u);
+}
+// lp:end
 
 // Parallel 256-thread inclusive Hillis-Steele prefix sum of `pr_wg_blk` in place.
 // Caller must invoke in uniform control flow after writing `pr_wg_blk[t]`.
@@ -443,6 +481,8 @@ fn offsets(@builtin(local_invocation_index) t: u32, @builtin(workgroup_id) wg: v
                     }
                 }
             }
+            // Every lane must finish reading the main cutout prefix before reusing it.
+            workgroupBarrier();
             pr_wg_blk[t] = c_lp;
             pr_wg_scan256(t);
             var lp_slot = 0u;
@@ -461,8 +501,7 @@ fn offsets(@builtin(local_invocation_index) t: u32, @builtin(workgroup_id) wg: v
                 }
             }
             if (t == 0u) {
-                let lp_idx = select(select(0u, 1u, v == 4u), 2u, v == 5u);
-                pr_list_counts[PR_VIEWS * 2u + lp_idx] = lp_total;
+                pr_list_counts[pr_lp_count_index(v)] = lp_total;
             }
             for (var z = PR_LP_FIRST + lp_total + t; z < meshes; z = z + 256u) {
                 pr_write_cmd(k * meshes + z, 0u, 0u, 0u, 0, 0u);
@@ -484,7 +523,7 @@ fn scatter(@builtin(global_invocation_id) gid: vec3<u32>) {
     if ((pr.mode.x & 48u) != 0u && (pr_records[i * PR_VIEWS + 4u] != PR_NONE)) {
         // the fade (0..255) rides the visible word.
         let inst = pr_instances[i];
-        let m = pr_models[inst.model];
+        let m = pr_eye_model(inst);
         let s = pr_sphere(inst, m);
         let d = max(distance(s.c, pr.cam.xyz) - s.r, 0.0);
         let dl = pr_lod_dist(inst, d);

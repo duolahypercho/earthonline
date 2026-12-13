@@ -939,9 +939,21 @@ pub struct FeatureSettings {
     pub tree_crowns: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub car_wet_lamps: Option<bool>,
+    // The critic-gated lighting switches (light_switches.rs), by their keys: a toggle the
+    // player set. A switch with none takes the preset's membership from the table.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub light_switches: std::collections::BTreeMap<String, bool>,
 }
 
 impl FeatureSettings {
+    /// A lighting switch (light_switches.rs) as the player's toggle or, without one, the
+    /// stored preset's membership from the table; None for any other key, or with no
+    /// preset (the tier's then, `default_bool`).
+    pub fn light_value(&self, key: &str) -> Option<bool> {
+        let i = crate::light_switches::index_of_key(key)?;
+        self.light_switches.get(key).copied().or_else(|| crate::light_switches::preset_set(self.preset.as_deref()?).map(|set| set.has(i)))
+    }
+
     pub fn is_empty(&self) -> bool {
         *self == Self::default()
     }
@@ -1007,6 +1019,8 @@ impl FeatureSettings {
             "farFacades" => self.far_facades,
             "treeCrowns" => self.tree_crowns,
             "carWetLamps" => self.car_wet_lamps,
+            // (the lighting switches, light_switches.rs) the player's toggle
+            key if crate::light_switches::index_of_key(key).is_some() => self.light_switches.get(key).copied(),
             _ => None,
         }
     }
@@ -1041,6 +1055,14 @@ impl FeatureSettings {
             "farFacades" => &mut self.far_facades,
             "treeCrowns" => &mut self.tree_crowns,
             "carWetLamps" => &mut self.car_wet_lamps,
+            // (the lighting switches, light_switches.rs) kept by key; None takes the preset's again
+            key if crate::light_switches::index_of_key(key).is_some() => {
+                match v {
+                    Some(on) => self.light_switches.insert(key.to_string(), on),
+                    None => self.light_switches.remove(key),
+                };
+                return;
+            }
             _ => return,
         };
         *slot = v;
@@ -1055,6 +1077,13 @@ impl FeatureSettings {
         // (`--tree-crowns`: on in the play look since the blind review of 2026-12-05, off elsewhere)
         if key == "treeCrowns" {
             return play_defaults;
+        }
+        // (the lighting switches, light_switches.rs) the tier's from the table; the play look
+        // draws at its own tier unless a stored "Lighting and detail" tier replaces it (eo-app
+        // ui.rs `apply_play_settings`).
+        if let Some(i) = crate::light_switches::index_of_key(key) {
+            let set = if play_defaults && tier == DEFAULT_LIGHTING_LEVEL { crate::light_switches::play_set() } else { crate::light_switches::tier_set(tier) };
+            return set.has(i);
         }
         if play_defaults {
             return true;
@@ -1072,7 +1101,8 @@ impl FeatureSettings {
     }
 
     pub fn effective_bool(&self, key: &str, tier: &str, play_defaults: bool) -> bool {
-        self.get_bool(key).unwrap_or_else(|| Self::default_bool(key, tier, play_defaults))
+        // (a lighting switch with no toggle: the stored preset's membership, `light_value`)
+        self.get_bool(key).or_else(|| self.light_value(key)).unwrap_or_else(|| Self::default_bool(key, tier, play_defaults))
     }
 
     pub fn effective_beaver_house(&self, play_defaults: bool) -> &str {
@@ -1245,6 +1275,8 @@ impl StartupSnapshot {
             .iter()
             .filter(|sp| sp.key != "beaverHouse" && sp.apply.needs_restart())
             .map(|sp| (sp.key, s.features.effective_bool(sp.key, tier, play_defaults)))
+            // (the lighting switches, light_switches.rs: compiled into the shaders at start)
+            .chain(crate::light_switches::LIGHT_SWITCHES.iter().map(|sw| (sw.key, s.features.effective_bool(sw.key, tier, play_defaults))))
             .collect();
         let compiled_flags = FEATURE_SPECS
             .iter()

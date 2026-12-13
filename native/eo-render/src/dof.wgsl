@@ -310,7 +310,14 @@ fn dof_gather(@builtin(global_invocation_id) gid: vec3<u32>) {
             let fi = f32(i);
             let frac = sqrt((fi + 0.5) / f32(DOF_TAPS));
             let ang = base_ang + fi * DOF_GOLDEN_ANGLE;
+// sf:ANAMORPHIC+
+            // A 1.6x squeeze narrows both layers' sampling footprints. Measure
+            // reach in the original pupil coordinates so depth clipping and
+            // the ratio of sampled area to blur area stay unchanged.
+            let dir = vec2<f32>(0.625 * cos(ang), sin(ang));
+// sf:ANAMORPHIC-
             let dir = vec2<f32>(cos(ang), sin(ang));
+// sf:end
 
             if (want_far) {
                 let rr = frac * r_far;

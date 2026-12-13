@@ -198,6 +198,11 @@ pub struct StreetOptions {
     /// overlap-free lot/frontage corridor clipping. Off by default so turning
     /// it off restores exact previous mesh output byte-for-byte.
     pub sidewalk_blend: bool,
+    /// Match each sidewalk to its own curb face and attach the paved frontage
+    /// to nearby walls in the shared streetscape builder. Off by default.
+    pub surveyed_frontages: bool,
+    /// Add posts and diagonal paint on mapped, buffered kerbside tracks.
+    pub bike_separators: bool,
     /// (`--driveway-cuts` / `--no-driveway-cuts`) Real 3D depressed driveway,
     /// drive-through, and surface parking-lot curb cuts with flared wings and
     /// red-curb tips fed into `eo-streetscape`. Off by default.
@@ -262,6 +267,26 @@ pub fn set_sidewalk_blend(on: bool) {
 
 pub fn sidewalk_blend() -> bool {
     SIDEWALK_BLEND.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+static SURVEYED_FRONTAGES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_surveyed_frontages(on: bool) {
+    SURVEYED_FRONTAGES.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn surveyed_frontages() -> bool {
+    SURVEYED_FRONTAGES.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+static BIKE_SEPARATORS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_bike_separators(on: bool) {
+    BIKE_SEPARATORS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn bike_separators() -> bool {
+    BIKE_SEPARATORS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// `--driveway-cuts` / `--no-driveway-cuts` for every street world this process builds (default: false).
@@ -402,6 +427,10 @@ fn set(v: &Value, key: &str) -> Result<HashSet<String>> {
 }
 
 impl StreetOptions {
+    pub(crate) fn blend_sidewalk_edges(&self) -> bool {
+        self.sidewalk_blend || (self.streetscape && self.surveyed_frontages)
+    }
+
     pub fn load() -> Result<Self> {
         let mut options = Self::parse(OPTIONS_JSON)?;
         if !std::env::args_os().any(|arg| arg == "--no-surveyed-junction") {
@@ -449,6 +478,14 @@ impl StreetOptions {
                 options.sidewalk_blend = true;
             } else if arg == "--no-sidewalk-blend" {
                 options.sidewalk_blend = false;
+            } else if arg == "--surveyed-frontages" {
+                options.surveyed_frontages = true;
+            } else if arg == "--no-surveyed-frontages" {
+                options.surveyed_frontages = false;
+            } else if arg == "--bike-separators" {
+                options.bike_separators = true;
+            } else if arg == "--no-bike-separators" {
+                options.bike_separators = false;
             } else if arg == "--driveway-cuts" {
                 options.driveway_cuts = true;
             } else if arg == "--no-driveway-cuts" {
@@ -596,6 +633,8 @@ impl StreetOptions {
             streetscape: streetscape(),
             market_brick: market_brick(),
             sidewalk_blend: sidewalk_blend(),
+            surveyed_frontages: surveyed_frontages(),
+            bike_separators: bike_separators(),
             driveway_cuts: driveway_cuts(),
             real_paving: real_paving(),
             switchback_streets: switchback_streets(),
@@ -638,6 +677,8 @@ impl StreetOptions {
             (self.kerb_stalls, "kerb-stalls-v1"),
             (self.streetscape, "streetscape-v1"),
             (self.sidewalk_blend, "sidewalk-blend-v1"),
+            (self.surveyed_frontages, "surveyed-frontages-v1"),
+            (self.bike_separators, "bike-separators-v1"),
             (self.driveway_cuts, "driveway-cuts-v1"),
             (self.real_paving, "real-paving-v1"),
             (self.switchback_streets, "switchback-streets-v1"),

@@ -299,3 +299,180 @@ fn decode_webp(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>)> {
     let rgba = if dec.has_alpha() { buf } else { buf[..px * 3].chunks_exact(3).flat_map(|c| [c[0], c[1], c[2], 255]).collect() };
     Ok((w, h, rgba))
 }
+
+#[cfg(test)]
+mod geometry_tests {
+    use super::*;
+    use anyhow::{Context, ensure};
+    use eo_data::external::{PEOPLE, PEOPLE_MOTIONS};
+    use glam::{DVec2, DVec3};
+    use std::collections::BTreeSet;
+    use std::fs;
+
+    fn check_primitive(g: &Glb, p: &Value) -> Result<()> {
+        ensure!(uint(p, "mode").unwrap_or(4) == 4, "expected triangle list");
+        let attrs = &p["attributes"];
+        let pos = uint(attrs, "POSITION").context("missing POSITION")?;
+        let vertices = uint(&g.json["accessors"][pos], "count").context("missing POSITION count")?;
+        ensure!(vertices > 0, "empty POSITION");
+        let mut mapped_set = None;
+        if let Some(id) = uint(p, "material") {
+            let material = g.json["materials"].get(id).context("missing material")?;
+            let pbr = &material["pbrMetallicRoughness"];
+            for (owner, slot) in [
+                (pbr, "baseColorTexture"), (pbr, "metallicRoughnessTexture"),
+                (material, "normalTexture"), (material, "emissiveTexture"), (material, "occlusionTexture"),
+            ] {
+                let Some(texture) = owner.get(slot) else { continue };
+                let set = format!("TEXCOORD_{}", uint(texture, "texCoord").unwrap_or(0));
+                ensure!(attrs.get(&set).is_some(), "{slot} needs {set}");
+                if slot == "normalTexture" {
+                    mapped_set = Some(set);
+                }
+            }
+        }
+        let mut positions = Vec::new();
+        let mut uv = None;
+        // The packed reader decodes quantized and filtered data. Check its
+        // actual output, including the deltas applied by facial animation.
+        let groups = std::iter::once(attrs).chain(p["targets"].as_array().into_iter().flatten());
+        for (group_index, group) in groups.enumerate() {
+            for (name, id) in group.as_object().context("invalid attribute map")? {
+                let id = id.as_u64().context("invalid attribute accessor")? as usize;
+                let a = &g.json["accessors"][id];
+                let shape = a["type"].as_str().context("missing attribute type")?;
+                let valid = match name.as_str() {
+                    "POSITION" | "NORMAL" => shape == "VEC3",
+                    "TANGENT" if group_index == 0 => shape == "VEC4",
+                    "TANGENT" => shape == "VEC3",
+                    n if n.starts_with("TEXCOORD_") => shape == "VEC2",
+                    n if n.starts_with("COLOR_") => matches!(shape, "VEC3" | "VEC4"),
+                    n if n.starts_with("JOINTS_") || n.starts_with("WEIGHTS_") => shape == "VEC4",
+                    _ => true,
+                };
+                ensure!(valid, "invalid {name} type {shape}");
+                ensure!(uint(a, "count") == Some(vertices), "{name} count differs from POSITION");
+                if name.starts_with("JOINTS_") {
+                    ensure!(matches!(uint(a, "componentType"), Some(5121 | 5123)), "invalid joint format");
+                    g.uints(id)?;
+                } else {
+                    let values = g.floats(id)?;
+                    ensure!(values.iter().flatten().all(|v| v.is_finite()), "non-finite {name} in accessor {id}");
+                    if group_index == 0 && name == "POSITION" {
+                        positions = values;
+                    } else if group_index == 0 && mapped_set.as_ref() == Some(name) {
+                        uv = Some(values);
+                    }
+                }
+            }
+        }
+        ensure!(mapped_set.is_none() || uv.is_some(), "missing UVs for normal map");
+        let indices: Vec<usize> = if p.get("indices").is_some() {
+            let id = uint(p, "indices").context("invalid index accessor")?;
+            let a = &g.json["accessors"][id];
+            ensure!(a["type"] == "SCALAR" && matches!(uint(a, "componentType"), Some(5121 | 5123 | 5125)), "invalid index format");
+            g.uints(id)?.into_iter().map(|i| i[0] as usize).collect()
+        } else {
+            (0..vertices).collect()
+        };
+        let count = indices.len();
+        ensure!(indices.iter().all(|&i| i < vertices), "index outside {vertices} local vertices");
+        ensure!(count > 0 && count % 3 == 0, "{count} indices do not form complete triangles");
+        // A few collapsed faces are legitimate at poles and seams. At least
+        // one face must be drawable and, if normal mapped, have a UV area.
+        for &[i, j, k] in indices.as_chunks::<3>().0 {
+            let [a, b, c] = [i, j, k].map(|v| DVec3::from_slice(&positions[v].map(f64::from)));
+            if (b - a).cross(c - a) == DVec3::ZERO {
+                continue;
+            }
+            let Some(uv) = &uv else { return Ok(()) };
+            let [a, b, c] = [i, j, k].map(|v| DVec2::from_slice(&uv[v].map(f64::from)));
+            if (b - a).perp_dot(c - a) != 0.0 {
+                return Ok(());
+            }
+        }
+        bail!("no drawable triangle with usable geometry and normal-map coordinates")
+    }
+
+    fn check_geometry(g: &Glb, motion: bool) -> Result<usize> {
+        if g.meshes().is_empty() {
+            ensure!(motion && !g.arr("animations").is_empty(), "missing meshes");
+            return Ok(0);
+        }
+        let mut count = 0;
+        for (m, mesh) in g.meshes().iter().enumerate() {
+            let primitives = mesh["primitives"].as_array().context("missing primitives")?;
+            ensure!(!primitives.is_empty(), "mesh {m} has no primitives");
+            for (i, p) in primitives.iter().enumerate() {
+                check_primitive(g, p).with_context(|| format!("mesh {m} primitive {i}"))?;
+                count += 1;
+            }
+        }
+        Ok(count)
+    }
+
+    #[test]
+    fn optional_meshopt_geometry() -> Result<()> {
+        let repo = eo_data::DataPaths::discover()?.repo_root;
+        for set in [PEOPLE, PEOPLE_MOTIONS] {
+            let roots = [set.resolve(None, Some(&repo)), set.root()];
+            let mut dirs: BTreeSet<_> = roots.into_iter().flatten().filter(|p| p.is_dir()).collect();
+            let (mut files, mut primitives) = (0, 0);
+            while let Some(dir) = dirs.pop_first() {
+                for entry in fs::read_dir(dir)? {
+                    let entry = entry?;
+                    let path = entry.path();
+                    if entry.file_type()?.is_dir() {
+                        dirs.insert(path);
+                    } else if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("glb")) {
+                        let g = Glb::parse(&fs::read(&path)?).with_context(|| path.display().to_string())?;
+                        if g.arr("bufferViews").iter().any(|v| v["extensions"].get("EXT_meshopt_compression").is_some()) {
+                            primitives += check_geometry(&g, set == PEOPLE_MOTIONS).with_context(|| path.display().to_string())?;
+                            files += 1;
+                        }
+                    }
+                }
+            }
+            if files == 0 {
+                eprintln!("skipping optional {} geometry, no packed GLBs in {}", set.dir, set.looked_in());
+            } else {
+                eprintln!("{} geometry checked {files} packed GLBs, {primitives} primitives", set.dir);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn checks_decoded_geometry_even_without_optional_files() {
+        use serde_json::json;
+        let vertices = [[0_f32, 0., 0.], [1., 0., 0.], [0., 1., 0.]];
+        let mut bin = meshopt::encode_vertex_buffer(&vertices).unwrap();
+        let start = bin.len();
+        bin.extend([0, 1, 2]);
+        let json = json!({
+            "bufferViews":[
+                {"extensions":{"EXT_meshopt_compression":{"byteLength":start,"count":3,"byteStride":12,"mode":"ATTRIBUTES"}}},
+                {"byteOffset":start,"byteLength":3}
+            ],
+            "accessors":[
+                {"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"},
+                {"bufferView":1,"componentType":5121,"count":3,"type":"SCALAR"}
+            ],
+            "meshes":[{"primitives":[{"attributes":{"POSITION":0},"indices":1}]}]
+        });
+        let mut g = Glb { json, bin };
+        assert_eq!(check_geometry(&g, false).unwrap(), 1);
+        g.json["meshes"][0]["primitives"][0]["material"] = json!(0);
+        g.json["materials"] = json!([{"pbrMetallicRoughness":{"baseColorTexture":{"index":0,"texCoord":1}}}]);
+        let err = check_geometry(&g, false).unwrap_err();
+        assert!(format!("{err:#}").contains("baseColorTexture needs TEXCOORD_1"));
+        g.json["materials"] = json!([{}]);
+        g.bin[start + 2] = 3;
+        assert!(check_geometry(&g, false).is_err());
+        g.bin[start + 2] = 1;
+        assert!(check_geometry(&g, false).is_err());
+        g.json = json!({"animations":[{}]});
+        assert_eq!(check_geometry(&g, true).unwrap(), 0);
+        assert!(check_geometry(&g, false).is_err());
+    }
+}

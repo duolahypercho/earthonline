@@ -21,6 +21,15 @@ const RC_VIS_TILE: u32 = 14u;
 const RC_VIS_ATLAS_W: u32 = 3360u;
 const RC_VIS_ATLAS_H: u32 = 336u;
 
+// The sampler sees the position that produced the committed atlas texels.
+// Only the update passes need the position proposed for the next trace.
+struct RcProbe {
+    published: vec4f,
+// sf:DYNAMIC_LIGHTING+
+    queued: vec4f,
+// sf:end
+};
+
 struct RcUniform {
     // Per cascade: xyz = world origin of logical cell (0, 0, 0) in metres, w = probe spacing (m).
     origin_spacing: array<vec4<f32>, 3>,
@@ -41,7 +50,7 @@ struct RcUniform {
 @group(3) @binding(1) var rc_irr_tex: texture_2d_array<f32>;
 @group(3) @binding(2) var rc_vis_tex: texture_2d_array<f32>;
 @group(3) @binding(3) var rc_samp: sampler;
-@group(3) @binding(4) var<storage, read> rc_probe_state: array<vec4<f32>>;
+@group(3) @binding(4) var<storage, read> rc_probe_state: array<RcProbe>;
 
 fn rc_sign_not_zero(v: vec2<f32>) -> vec2<f32> {
     return vec2<f32>(select(-1.0, 1.0, v.x >= 0.0), select(-1.0, 1.0, v.y >= 0.0));
@@ -98,6 +107,33 @@ fn rc_probe_atlas_uv(
     return px / atlas_size;
 }
 
+fn rc_min_variance(spacing: f32) -> f32 {
+    return 1e-4 * spacing * spacing;
+}
+
+// Return the irradiance weight and the support for the same tap. Crush
+// occlusion before interpolation so eight equal neighbours retain their
+// support, and a grazing, rejected tap cannot override a trusted cascade.
+fn rc_tap_weights(trilin: f32, facing: f32, cheb: f32, bf: f32, vis: f32, irr: f32) -> vec2f {
+    var w: f32;
+// sf:DYNAMIC_LIGHTING+
+    w = facing * cheb * bf * vis;
+// sf:DYNAMIC_LIGHTING-
+    w = trilin * facing * max(cheb, 0.0005) * bf * vis;
+// sf:end
+    const RC_CRUSH: f32 = 0.2;
+    if (w < RC_CRUSH) {
+        w = w * (w * w) * (1.0 / (RC_CRUSH * RC_CRUSH));
+    }
+    var weights: vec2f;
+// sf:DYNAMIC_LIGHTING+
+    weights = vec2f(w * trilin * irr);
+// sf:DYNAMIC_LIGHTING-
+    weights = vec2f(w * irr, trilin * vis * irr);
+// sf:end
+    return weights;
+}
+
 // Evaluate one DDGI cascade (`0 = Near`, `1 = Block`, `2 = District`) at world point `world`,
 // surface normal `n`, and unit view vector `v` (surface -> eye).
 // Returns `vec4(irradiance.rgb, confidence [0..1])`.
@@ -126,7 +162,7 @@ fn rc_eval_cascade(cascade: u32, world: vec3<f32>, n: vec3<f32>, v: vec3<f32>) -
 
     let irr_atlas = vec2<f32>(f32(RC_IRR_ATLAS_W), f32(RC_IRR_ATLAS_H));
     let vis_atlas = vec2<f32>(f32(RC_VIS_ATLAS_W), f32(RC_VIS_ATLAS_H));
-    let min_var = 1e-4 * spacing * spacing;
+    let min_var = rc_min_variance(spacing);
     let layer = i32(cascade);
 
     var sum_irr = vec3<f32>(0.0);
@@ -138,7 +174,7 @@ fn rc_eval_cascade(cascade: u32, world: vec3<f32>, n: vec3<f32>, v: vec3<f32>) -
         let lcoord = base + off;
         let tcoord = rc_toroidal_coord(lcoord + scroll, dims);
         let pidx = rc_probe_flat_idx(cascade, tcoord);
-        let pstate = rc_probe_state[pidx];
+        let pstate = rc_probe_state[pidx].published;
         // Skip probes invalidated by a toroidal scroll that have not yet been traced.
         if (pstate.w < 0.5) {
             continue;
@@ -175,23 +211,16 @@ fn rc_eval_cascade(cascade: u32, world: vec3<f32>, n: vec3<f32>, v: vec3<f32>) -
         }
         let bf_atten = 1.0 - smoothstep(0.15, 0.50, vis.b);
 
-        var w = trilin * smooth_back * max(cheb, 0.0005) * bf_atten * vis.a;
-        // Standard DDGI crush threshold keeps weakly occluded probes from leaking into lit interiors.
-        const RC_CRUSH: f32 = 0.2;
-        if (w < RC_CRUSH) {
-            w = w * (w * w) * (1.0 / (RC_CRUSH * RC_CRUSH));
-        }
-
         let irr_uv = rc_probe_atlas_uv(tcoord, dims, nn, f32(RC_IRR_OCT), f32(RC_IRR_TILE), irr_atlas);
         let irr_s = textureSampleLevel(rc_irr_tex, rc_samp, irr_uv, layer, 0.0);
         if (irr_s.a < 0.05) {
             continue;
         }
 
-        let wf = w * irr_s.a;
-        sum_irr = sum_irr + max(irr_s.rgb, vec3<f32>(0.0)) * wf;
-        sum_w = sum_w + wf;
-        valid_trilin = valid_trilin + trilin * vis.a * irr_s.a;
+        let weights = rc_tap_weights(trilin, smooth_back, cheb, bf_atten, vis.a, irr_s.a);
+        sum_irr = sum_irr + max(irr_s.rgb, vec3<f32>(0.0)) * weights.x;
+        sum_w += weights.x;
+        valid_trilin += weights.y;
     }
 
     if (sum_w <= 1e-6) {
@@ -206,6 +235,17 @@ fn rc_eval_cascade(cascade: u32, world: vec3<f32>, n: vec3<f32>, v: vec3<f32>) -
     return vec4<f32>(sum_irr / sum_w, border * coverage);
 }
 
+// Overlapping cascades observe the same light. Consume the residual coverage
+// in near-to-far order and never turn a low-confidence tap into full energy.
+// sf:DYNAMIC_LIGHTING+
+fn rc_over(near: vec4f, far: vec4f) -> vec4f {
+    let weight = (1. - near.a) * far.a;
+    let sum = near.a + weight;
+    let irradiance = (near.rgb * near.a + far.rgb * weight) / max(sum, 1e-8);
+    return vec4f(irradiance, sum);
+}
+// sf:end
+
 // Sample the tightest covering DDGI cascade (C0 -> C1 -> C2) with smooth 1-cell border transitions.
 // Returns `rgb = world-space multi-bounce irradiance`, `a = confidence [0..1]`.
 fn rc_sample_irradiance(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>) -> vec4<f32> {
@@ -213,6 +253,14 @@ fn rc_sample_irradiance(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>) -> vec4<f3
         return vec4<f32>(0.0);
     }
     let c0 = rc_eval_cascade(0u, world, n, v);
+// sf:DYNAMIC_LIGHTING+
+    if (c0.a < 1.) {
+        let mid = rc_eval_cascade(1u, world, n, v);
+        if (mid.a >= 1.) { return rc_over(c0, mid); }
+        let distant = rc_eval_cascade(2u, world, n, v);
+        return rc_over(c0, rc_over(mid, distant));
+    }
+// sf:end
     if (c0.a >= 0.995) {
         return c0;
     }

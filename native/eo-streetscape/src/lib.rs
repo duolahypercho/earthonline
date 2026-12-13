@@ -138,6 +138,9 @@ const _: () = assert!(std::mem::size_of::<VertexSemantics>() == 32);
 pub struct StreetscapeBuildOptions<'a> {
     pub paving_overlay: Option<&'a paving_material::PavingOverlay>,
     pub real_paving: bool,
+    /// Use curb-face survey widths, distinct per-side block offsets and precise
+    /// fitting of ordinary curb-to-curb sections. Legacy dimensions when off.
+    pub surveyed_frontages: bool,
     /// Opt-in universal Z-style serpentine switchback roadway, curved retaining walls,
     /// concentric curb rim, and watertight teardrop terraces (`--switchback-streets`).
     /// Defaults to `false` so existing output is 100% preserved when off.
@@ -200,6 +203,7 @@ impl StreetscapeWorld {
                 paving_overlay,
                 real_paving,
                 switchback_streets: false,
+                surveyed_frontages: false,
             },
         )
     }
@@ -220,10 +224,14 @@ impl StreetscapeWorld {
         };
         let active_src = patched_src_owned.as_ref().unwrap_or(source);
 
-        let mut network = network::clean_network_with_switchbacks(active_src, rb, &switchback_way_ids)?;
-        let mut sections = section::build_sections(&network, rb)?;
+        let mut network = network::clean_network_with_frontages(
+            active_src, rb, &switchback_way_ids, opts.surveyed_frontages,
+        )?;
+        let mut sections = section::build_sections_with_frontages(&network, rb, opts.surveyed_frontages)?;
         let junctions = junction::build_junctions_and_shed(&mut network, &mut sections, rb)?;
-        let blocks = blocks::build_blocks_and_sidewalks(&network, &sections, &junctions, rb)?;
+        let blocks = blocks::build_blocks_with_frontages(
+            &network, &sections, &junctions, rb, opts.surveyed_frontages,
+        )?;
         let mut access = access::build_access_and_roadside(active_src, &network, &sections, &junctions, &blocks, rb)?;
         let mut contract = contract::build_street_contract(active_src, &network, &sections, &junctions, &blocks, &access, rb)?;
         let mut handoff = structures_handoff::build_structures_handoff(&network, &sections, rb)?;

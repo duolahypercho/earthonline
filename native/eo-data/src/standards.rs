@@ -721,6 +721,10 @@ pub struct RulebookMeta {
     pub crosswalk_style: CrosswalkStyle,
     pub signal_placement: SignalPlacementStyle,
     pub turn_on_red_allowed: bool,
+    /// Whether class minimums include the curb top. Widths supplied by
+    /// surveys are normalized separately by the street importer.
+    #[serde(default)]
+    pub sidewalk_width_includes_curb: bool,
 }
 
 #[derive(Deserialize)]
@@ -888,6 +892,8 @@ impl Rulebook {
             crosswalk_style: CrosswalkStyle::Continental,
             signal_placement: SignalPlacementStyle::FarSideMastArm,
             turn_on_red_allowed: true,
+            // SF Better Streets, Sidewalk Width, "as measured from the face of the curb".
+            sidewalk_width_includes_curb: true,
         }
     }
 

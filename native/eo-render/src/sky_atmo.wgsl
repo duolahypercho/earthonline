@@ -35,6 +35,17 @@ const AT_MIE_A: f32 = 4.40e-3;
 const AT_OZONE: vec3<f32> = vec3<f32>(1.881e-3, 1.881e-3, 0.085e-3);
 const AT_MIE_ANG: vec3<f32> = vec3<f32>(0.76, 1.0, 1.34);
 const AT_PI: f32 = 3.14159265;
+const AT_SUN_SR: f32 = 6.80e-5;
+
+// Project the solar disk into half-vector space, dOmega_h = dOmega_l / (4 V.H).
+// A circular disk convolved with the GGX slope distribution has a central
+// peak of 1 / (pi * alpha^2 + disk area). Fit that peak for direct light
+// only. An environment reflection already contains its own angular extent.
+fn at_solar_roughness(roughness: f32, view_light: f32) -> f32 {
+    let vh = sqrt(max(0.0025, 0.5 * (1.0 + view_light)));
+    let alpha = roughness * roughness;
+    return sqrt(sqrt(min(1.0, alpha * alpha + AT_SUN_SR / (4.0 * AT_PI * vh))));
+}
 
 struct AtMedium {
     scat: vec3<f32>,
@@ -144,6 +155,54 @@ fn at_view_uv(d: vec3<f32>, sun: vec3<f32>) -> vec2<f32> {
     var u = a / (2.0 * AT_PI) + 0.5;
     u = u - floor(u);
     return vec2<f32>(u, v);
+}
+
+// The sky and its reflection sample the same direction and use the same
+// sky-view table. Limit the low aerosol peak against the sky at four degrees
+// in this azimuth, keeping the incident colour ratios.
+fn at_horizon_limit(c: vec3f, elevation: f32, reference_luma: f32) -> vec3f {
+    let luma = dot(c, vec3f(0.2126, 0.7152, 0.0722));
+    let cap = 1.25 * reference_luma;
+    if (luma > cap) {
+        return c * mix(cap / luma, 1.0, smoothstep(0.035, 0.0698, elevation));
+    }
+    return c;
+}
+
+fn at_day_color(incident: vec3f, elevation: f32, sun_y: f32, veil: f32, cover: f32, photoreal: bool) -> vec3f {
+    // Rebalance green-led twilight toward a warm neutral at the same luminance.
+    var c = incident;
+    let lc = dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let gex = clamp((c.g - max(c.r, c.b)) / max(c.g, 1e-6) * 12.0, 0.0, 0.9);
+    c = mix(c, lc * vec3<f32>(1.08, 0.99, 0.86), gex);
+    if (photoreal) {
+        // (`--photoreal`) Natural California coastal Rayleigh sky: keep clear midday sky crisp
+        // without pale cyan washout, while moderating zenith saturation into coastal
+        // blue-slate under partly-cloudy coastal cumulus.
+        let clear_day = smoothstep(0.35, 0.65, sun_y) * (1.0 - clamp(veil * 4.0, 0.0, 1.0)) * smoothstep(0.03, 0.26, elevation);
+        if (clear_day > 0.001) {
+            let cu_cov = clamp(cover, 0.0, 1.0);
+            let cu_k = smoothstep(0.15, 0.65, cu_cov);
+            let l_sky = dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
+            let c_cob = c * mix(vec3<f32>(0.68, 0.95, 1.26), vec3<f32>(0.84, 0.96, 1.12), cu_k);
+            let l_cob = max(dot(c_cob, vec3<f32>(0.2126, 0.7152, 0.0722)), 1e-6);
+            let c_deep = c_cob * ((l_sky * mix(0.73, 0.86, cu_k)) / l_cob);
+            c = mix(c, c_deep, clear_day * mix(0.78, 0.56, cu_k));
+        }
+    }
+    return c;
+}
+
+fn at_view_color(table: texture_2d<f32>, samp: sampler, incident: vec3f, d: vec3f, sun: vec3f,
+                 gain: vec3f, veil: f32, cover: f32, photoreal: bool) -> vec3f {
+    var c = incident;
+    if (d.y > -0.02 && d.y < 0.0698) {
+        let hd4 = sqrt(max(1.0 - d.y * d.y, 1e-6));
+        let d4 = vec3<f32>(d.x / hd4 * 0.99756, 0.0698, d.z / hd4 * 0.99756);
+        let l4 = dot(textureSampleLevel(table, samp, at_view_uv(d4, sun), 0.0).rgb * gain, vec3<f32>(0.2126, 0.7152, 0.0722));
+        c = at_horizon_limit(c, d.y, l4);
+    }
+    return at_day_color(c, d.y, sun.y, veil, cover, photoreal);
 }
 
 fn at_view_dir(uv: vec2<f32>, sun: vec3<f32>) -> vec3<f32> {

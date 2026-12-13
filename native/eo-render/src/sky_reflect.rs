@@ -56,6 +56,11 @@ pub(crate) struct ReflectTargets {
     pub(crate) bytes: u64,
 }
 
+fn pyramid_shader(depth_aware: bool) -> String {
+    format!("{}\nconst RP_DEPTH_AWARE: bool = {depth_aware};\n{}",
+        crate::wgsl!("sky_common.wgsl"), crate::wgsl!("sky_reflect.wgsl"))
+}
+
 impl ReflectPyramid {
     pub(crate) fn new(d: &wgpu::Device) -> Self {
         let cs = wgpu::ShaderStages::COMPUTE;
@@ -70,7 +75,7 @@ impl ReflectPyramid {
                 entry(4, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: false }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }),
             ],
         });
-        let src = format!("{}\n{}", crate::wgsl!("sky_common.wgsl"), crate::wgsl!("sky_reflect.wgsl"));
+        let src = pyramid_shader(crate::cine_post::cinematic_surfaces());
         let m = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("sky_reflect.wgsl"), source: wgpu::ShaderSource::Wgsl(src.into()) });
         let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("sky-reflect-pyramid-layout"), bind_group_layouts: &[Some(&bgl)], immediate_size: 0 });
         let pipe = |e: &str| d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some(e), layout: Some(&layout), module: &m, entry_point: Some(e), compilation_options: Default::default(), cache: None });
@@ -271,6 +276,18 @@ pub fn headlamp_stray() -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn reflection_pyramid_validates_both_depth_filters() {
+        use wgpu::naga;
+        for depth_aware in [false, true] {
+            let source = super::pyramid_shader(depth_aware);
+            let module = naga::front::wgsl::parse_str(&source)
+                .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+            naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                .validate(&module).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+        }
+    }
+
     #[test]
     fn the_headlamp_stray_switch_finds_its_constant() {
         // `--no-headlamp-stray` has one line to turn: the file keeps it, once.

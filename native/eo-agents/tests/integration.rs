@@ -36,6 +36,7 @@ mod crowd_floors;
 mod decks;
 mod far_body;
 mod fleet_v4;
+mod studio_cars;
 mod hero_rig;
 mod people_motion;
 mod street_traffic;

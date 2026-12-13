@@ -69,6 +69,16 @@ fn ag_sphere(a: AgAgent, m: AgModel) -> AgSphere {
     var s: AgSphere;
     s.c = a.pos + ag_rotate(a.rot, m.center * a.scale);
     s.r = m.radius * max(a.scale, 1.0);
+    if (m.skeleton == AG_RAIL && (a.clip & 255u) == 2u) {
+        // Include longitudinal stretch and the two outside miter corners.
+        s.r += 4.0 * max(a.steer - 1.0, 0.0) + 6.6 * max(abs(a.speed), abs(a.clip_phase));
+    } else if (m.skeleton == AG_RAIL && (a.clip & 255u) == 4u) {
+        s.c += ag_rotate(a.rot,vec3f(0.,0.,m.center.z*(a.steer-1.)));
+        s.r *= max(1.,a.steer);
+    } else if (m.skeleton == AG_RAIL && (a.clip & 255u) == 5u) {
+        s.c += ag_rotate(a.rot,vec3f(m.center.x*(a.steer-1.),0.,0.));
+        s.r *= max(1.,a.steer);
+    }
     return s;
 }
 
@@ -131,7 +141,7 @@ fn classify(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let m = ag_models[a.model];
     let s = ag_sphere(a, m);
-    if (!ag_in_camera(s) || (m.model_class == AG_PERSON && a.clip == AG_CABIN_CLIP)) {
+    if (m.skeleton == AG_RAIL || !ag_in_camera(s) || (m.model_class == AG_PERSON && a.clip == AG_CABIN_CLIP)) {
         return;
     }
     let cls = ag_class(m);
@@ -254,6 +264,23 @@ fn assign(@builtin(global_invocation_id) gid: vec3<u32>) {
     let m = ag_models[a.model];
     let s = ag_sphere(a, m);
     let cls = ag_class(m);
+    // Track modules are already selected by camera tile. They neither
+    // consume the road fleet's LOD quota nor cast through the ground.
+    if (m.skeleton == AG_RAIL) {
+        let r = vec3<f32>(s.r);
+        if ((views & 1u) != 0u && ag_in_camera(s) && !ag_occluded(s.c - r, s.c + r)) {
+            ag_records[i * AG_VIEWS] = ag_take(0u, m.meshes.x, 0u);
+        }
+        // Only above-ground trains and structures can cast a sun shadow.
+        if (a.anim == 0.0) {
+            for (var c = 0u; c < 3u; c++) {
+                if ((views & (2u << c)) != 0u && ag_in_cascade(c, s)) {
+                    ag_records[i * AG_VIEWS + c + 1u] = ag_take(c + 1u, m.meshes.x, 0u);
+                }
+            }
+        }
+        return;
+    }
     let d = ag_tier_distance(cls, s);
     let by_distance = ag_tier_by_distance(cls, d);
     // Cabin occupants have their own small feed budget. They consume no street crowd

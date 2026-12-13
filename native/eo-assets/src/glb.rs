@@ -208,6 +208,50 @@ struct PrimOut {
     indices: Vec<u32>,
 }
 
+// The glTF reader selects typed iterators directly from the accessor format.
+// Check their shapes and counts before reading or joining material batches.
+fn triangle_layout(p: &gltf::Primitive<'_>) -> Result<(u32, u32)> {
+    use gltf::Semantic;
+    use gltf::accessor::{DataType::*, Dimensions::*};
+
+    if p.mode() != gltf::mesh::Mode::Triangles {
+        bail!("primitive mode {:?} is not supported (triangles only)", p.mode());
+    }
+    let vertices = p.get(&Semantic::Positions).context("primitive without POSITION")?.count();
+    anyhow::ensure!(vertices > 0, "empty POSITION");
+    for (semantic, accessor) in p.attributes() {
+        anyhow::ensure!(accessor.count() == vertices, "{semantic:?} count differs from POSITION");
+        let format = (accessor.data_type(), accessor.dimensions());
+        let valid = match semantic {
+            Semantic::Positions | Semantic::Normals => format == (F32, Vec3),
+            Semantic::TexCoords(_) => matches!(format, (U8 | U16 | F32, Vec2)),
+            Semantic::Colors(_) => matches!(format, (U8 | U16 | F32, Vec3 | Vec4)),
+            _ => true,
+        };
+        anyhow::ensure!(valid, "unsupported {semantic:?} format {format:?}");
+        check_stride(&accessor)?;
+    }
+    let count = if let Some(ix) = p.indices() {
+        anyhow::ensure!(ix.dimensions() == Scalar && matches!(ix.data_type(), U8 | U16 | U32), "invalid index format");
+        check_stride(&ix)?;
+        ix.count()
+    } else {
+        vertices
+    };
+    anyhow::ensure!(count > 0 && count % 3 == 0, "{count} indices do not form complete triangles");
+    Ok((u32::try_from(vertices)?, u32::try_from(count)?))
+}
+
+fn check_stride(accessor: &gltf::Accessor<'_>) -> Result<()> {
+    if let Some(stride) = accessor.view().and_then(|v| v.stride()) {
+        anyhow::ensure!(stride >= accessor.size(), "accessor {} has overlapping elements", accessor.index());
+    }
+    if let Some(sparse) = accessor.sparse() {
+        anyhow::ensure!((1..=accessor.count()).contains(&sparse.count()), "invalid sparse accessor count");
+    }
+    Ok(())
+}
+
 /// Parse a (verified) GLB and flatten it.
 pub fn cook_glb(bytes: &[u8]) -> Result<CookedModel> {
     cook_mesh(bytes, None, None, None, None, None)
@@ -286,6 +330,7 @@ fn cook_mesh_colored(bytes: &[u8], mut uv: Option<&mut Vec<[f32; 2]>>, mut visib
     let default_material = materials.len() as u32;
     let mut used_default = false;
     let mut prims: Vec<PrimOut> = Vec::new();
+    let mut total_indices = 0u32;
     let scene = match doc.default_scene().or_else(|| doc.scenes().next()) {
         Some(s) => s,
         None => {
@@ -317,61 +362,81 @@ fn cook_mesh_colored(bytes: &[u8], mut uv: Option<&mut Vec<[f32; 2]>>, mut visib
             }
             continue;
         }
-        let normal_m = Mat3::from_mat4(world).inverse().transpose();
         for p in mesh.primitives() {
-            if p.mode() != gltf::mesh::Mode::Triangles {
-                bail!("primitive mode {:?} is not supported (triangles only)", p.mode());
-            }
+            let (vertex_count, index_count) = triangle_layout(&p)
+                .with_context(|| format!("mesh {} primitive {}", mesh.index(), p.index()))?;
+            let base = u32::try_from(model.positions.len())?;
+            let end = base.checked_add(vertex_count).context("GLB vertex count exceeds u32")?;
+            total_indices = total_indices.checked_add(index_count).context("GLB index count exceeds u32")?;
             let reader = p.reader(|b| match b.source() {
                 gltf::buffer::Source::Bin => blob,
                 gltf::buffer::Source::Uri(_) => None,
             });
-            let positions: Vec<[f32; 3]> =
-                reader.read_positions().ok_or_else(|| anyhow!("primitive without POSITION"))?.collect();
-            let normals: Option<Vec<[f32; 3]>> = reader.read_normals().map(|n| n.collect());
+            let positions = reader.read_positions().context("unreadable POSITION")?;
+            model.positions.reserve(positions.len());
+            for position in positions {
+                let wp = world.transform_point3(Vec3::from(position));
+                anyhow::ensure!(wp.is_finite(), "non-finite transformed POSITION");
+                model.positions.push(wp.to_array());
+            }
+            if p.get(&gltf::Semantic::Normals).is_some() {
+                let normals = reader.read_normals().context("unreadable NORMAL")?;
+                let linear = Mat3::from_mat4(world);
+                anyhow::ensure!(linear.determinant() != 0., "singular transform for NORMAL");
+                let normal_m = linear.inverse().transpose();
+                model.normals.reserve(normals.len());
+                for normal in normals {
+                    let n = normal_m * Vec3::from(normal);
+                    anyhow::ensure!(n.is_finite(), "non-finite transformed NORMAL");
+                    model.normals.push(pack_normal(n));
+                }
+            } else {
+                // A missing normal stays zero: the shader then takes the face normal.
+                model.normals.resize(end as usize, 0);
+            }
             if let Some(colors) = colors.as_deref_mut() {
-                let c: Vec<[f32; 4]> = reader.read_colors(0).ok_or_else(|| anyhow!("primitive without COLOR_0"))?.into_rgba_f32().collect();
-                anyhow::ensure!(c.len() == positions.len(), "colour count differs from POSITION");
-                colors.extend(c.iter().map(|v| [v[0], v[1], v[2]]));
+                for rgba in reader.read_colors(0).context("primitive without readable COLOR_0")?.into_rgba_f32() {
+                    anyhow::ensure!(rgba.iter().all(|c| c.is_finite()), "non-finite COLOR_0");
+                    colors.push([rgba[0], rgba[1], rgba[2]]);
+                }
             }
             if let Some(uv) = uv.as_deref_mut() {
-                let coords = reader.read_tex_coords(0).ok_or_else(|| anyhow!("primitive without TEXCOORD_0"))?.into_f32();
-                anyhow::ensure!(coords.len() == positions.len(), "texture coordinate count differs from POSITION");
-                uv.extend(coords);
+                for coord in reader.read_tex_coords(0).context("primitive without readable TEXCOORD_0")?.into_f32() {
+                    anyhow::ensure!(coord.iter().all(|v| v.is_finite()), "non-finite TEXCOORD_0");
+                    uv.push(coord);
+                }
             }
             if let Some(values) = visibility.as_deref_mut() {
-                if let Some(coords) = reader.read_tex_coords(1) {
-                    let coords = coords.into_f32();
-                    anyhow::ensure!(coords.len() == positions.len(), "visibility count differs from POSITION");
-                    for [value, _] in coords {
+                if p.get(&gltf::Semantic::TexCoords(1)).is_some() {
+                    for [value, _] in reader.read_tex_coords(1).context("unreadable TEXCOORD_1")?.into_f32() {
                         anyhow::ensure!((0.0..=1.0).contains(&value), "invalid near-field visibility");
                         values.push(value);
                     }
                 } else {
-                    values.resize(values.len() + positions.len(), 1.0);
+                    values.resize(end as usize, 1.0);
                 }
             }
-            let base = model.positions.len() as u32;
             if let Some(pattern) = cut.as_deref_mut()
-                && let Some(coords) = reader.read_tex_coords(2)
+                && p.get(&gltf::Semantic::TexCoords(2)).is_some()
             {
-                let coords = coords.into_f32();
-                anyhow::ensure!(coords.len() == positions.len(), "cut pattern count differs from POSITION");
+                let coords = reader.read_tex_coords(2).context("unreadable TEXCOORD_2")?.into_f32();
                 for (i, uv) in coords.enumerate() {
                     anyhow::ensure!(uv.iter().all(|c| (0.0..=1.0).contains(c)), "cut pattern outside fabric");
                     pattern.insert(base + i as u32, uv.map(|v| (v * 255.).round() as u8));
                 }
             }
-            for (i, p3) in positions.iter().enumerate() {
-                let wp = world.transform_point3(Vec3::from(*p3));
-                model.positions.push(wp.to_array());
-                let n = normals.as_ref().map(|n| normal_m * Vec3::from(n[i])).unwrap_or(Vec3::ZERO);
-                // A missing normal stays zero: the shader then takes the face normal.
-                model.normals.push(if normals.is_some() { pack_normal(n) } else { 0 });
-            }
-            let indices: Vec<u32> = match reader.read_indices() {
-                Some(ix) => ix.into_u32().map(|i| i + base).collect(),
-                None => (0..positions.len() as u32).map(|i| i + base).collect(),
+            // A bad local index can still land inside the next primitive once
+            // batches share a vertex buffer. Check before adding the base.
+            let indices = if p.indices().is_some() {
+                let ix = reader.read_indices().context("unreadable indices")?.into_u32();
+                let mut indices = Vec::with_capacity(ix.len());
+                for i in ix {
+                    anyhow::ensure!(i < vertex_count, "mesh {} primitive {} index {i} outside {vertex_count} vertices", mesh.index(), p.index());
+                    indices.push(base + i);
+                }
+                indices
+            } else {
+                (base..end).collect()
             };
             let material = match p.material().index() {
                 Some(i) => i as u32,
@@ -388,6 +453,7 @@ fn cook_mesh_colored(bytes: &[u8], mut uv: Option<&mut Vec<[f32; 2]>>, mut visib
         materials.push(CookedMaterial::default_material());
     }
     // Group by material, in material order: one part per material.
+    model.indices.reserve(total_indices as usize);
     let mut order: Vec<u32> = prims.iter().map(|p| p.material).collect();
     order.sort_unstable();
     order.dedup();
@@ -507,4 +573,80 @@ pub fn peek_header(path: &Path) -> Result<GlbHeader> {
         materials.push(CookedMaterial::default_material());
     }
     Ok(GlbHeader { counts: c, materials })
+}
+
+#[cfg(test)]
+mod geometry_tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    // Two primitives sharing a material. The second starts at vertex 3
+    // after batching, where a stray index in the first can appear valid.
+    fn fixture(change: impl FnOnce(&mut Value, &mut [u8])) -> Vec<u8> {
+        let mut bin = Vec::new();
+        for f in [
+            0.0_f32, 0., 0., 1., 0., 0., 0., 1., 0., // positions
+            0., 0., 1., 0., 0., 1., 0., 0., 1.,     // normals
+            -1., 0., 2., 0., 0., 1.,                 // tiling UVs
+        ] {
+            bin.extend(f.to_le_bytes());
+        }
+        bin.extend([0, 1, 2, 0]);
+        let mut doc = json!({
+            "asset":{"version":"2.0"}, "scenes":[{"nodes":[0]}], "nodes":[{"mesh":0}],
+            "buffers":[{"byteLength":bin.len()}],
+            "bufferViews":[{"buffer":0,"byteLength":bin.len()}],
+            "accessors":[
+                {"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]},
+                {"bufferView":0,"byteOffset":36,"componentType":5126,"count":3,"type":"VEC3"},
+                {"bufferView":0,"byteOffset":72,"componentType":5126,"count":3,"type":"VEC2"},
+                {"bufferView":0,"byteOffset":96,"componentType":5121,"count":3,"type":"SCALAR"}
+            ],
+            "meshes":[{"primitives":[
+                {"attributes":{"POSITION":0,"NORMAL":1,"TEXCOORD_0":2},"indices":3},
+                {"attributes":{"POSITION":0,"TEXCOORD_0":2}}
+            ]}]
+        });
+        change(&mut doc, &mut bin);
+        gltf::binary::Glb {
+            header: gltf::binary::Header { magic: *b"glTF", version: 2, length: 0 },
+            json: serde_json::to_vec(&doc).unwrap().into(),
+            bin: Some(bin.into()),
+        }.to_vec().unwrap()
+    }
+
+    #[test]
+    fn preserves_tiling_uvs_and_missing_normal_fallback() {
+        let bytes = fixture(|_, _| {});
+        let (model, uv) = cook_glb_with_uv0(&bytes).unwrap();
+        assert_eq!(model.indices, [0, 1, 2, 3, 4, 5]);
+        assert_eq!(&model.normals[..3], &[pack_normal(Vec3::Z); 3]);
+        assert_eq!(&model.normals[3..], &[0; 3]);
+        assert_eq!(uv, [[-1., 0.], [2., 0.], [0., 1.]].repeat(2));
+        assert_eq!(model, cook_glb(&bytes).unwrap());
+    }
+
+    #[test]
+    fn rejects_cross_primitive_indices_and_partial_triangles() {
+        let cross = fixture(|_, b| b[98] = 3);
+        assert!(cook_glb(&cross).is_err());
+        let short = fixture(|doc, _| doc["accessors"][3]["count"] = json!(2));
+        assert!(cook_glb(&short).is_err());
+        let unreadable = fixture(|doc, _| doc["accessors"][3]["byteOffset"] = json!(100));
+        assert!(cook_glb(&unreadable).is_err());
+    }
+
+    #[test]
+    fn rejects_malformed_or_nonfinite_attributes() {
+        for attr in [1, 2] {
+            let bytes = fixture(|doc, _| doc["accessors"][attr]["count"] = json!(2));
+            assert!(cook_glb_with_uv0(&bytes).is_err());
+        }
+        for offset in [0, 36, 72] {
+            let bytes = fixture(|_, b| b[offset..offset + 4].copy_from_slice(&f32::NAN.to_le_bytes()));
+            assert!(cook_glb_with_uv0(&bytes).is_err());
+        }
+        let unreadable = fixture(|doc, _| doc["accessors"][1]["byteOffset"] = json!(100));
+        assert!(cook_glb(&unreadable).is_err());
+    }
 }

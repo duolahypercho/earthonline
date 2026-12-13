@@ -10,6 +10,13 @@ use std::collections::HashMap;
 
 pub const FILE: &str = "sf-street-survey.json.gz";
 pub const VERSION: &str = "sf-street-survey-v1";
+
+/// Grant Avenue at the gateway, then toward Pine. The coordinates come
+/// from public/data/sf/sf-city.json.gz, detailRoads way 1041351160
+/// (OpenStreetMap contributors, ODbL, see sf-city.NOTICE.txt). The
+/// generalised roads entry omits the first of these two points.
+pub const GRANT_GATE: [f64; 2] = [1214.8, -1402.9];
+pub const GRANT_NORTH: [f64; 2] = [1208.2, -1443.7];
 const CELL_M: f64 = 32.0;
 
 /// A regulated stretch of kerb.

@@ -310,6 +310,52 @@ fn motor_yacht() -> CollisionWorld {
 }
 
 #[test]
+fn still_water_buoyancy_balances_the_worlds_gravity() {
+    let mut w = motor_yacht();
+    let h = w.harbour.as_mut().unwrap();
+    let body = h.boat(&w.physics, 0).unwrap().body;
+    for gravity in [w.physics.gravity.y, w.physics.gravity.y * 0.5] {
+        w.physics.gravity.y = gravity;
+        h.apply_forces(&mut w.physics, eo_player::tuning::FIXED_STEP_S);
+        let rb = &w.physics.bodies[body];
+        let weight = -gravity * rb.mass();
+        let lift = rb.user_force().y;
+        assert!((lift - weight).abs() <= weight * 1e-6, "lift {lift} N, weight {weight} N");
+    }
+}
+
+#[test]
+fn moorings_damp_the_waterline_attachments_during_roll() {
+    use rapier3d::prelude::Vector;
+    let mut w = motor_yacht();
+    let h = w.harbour.as_mut().unwrap();
+    let body = h.boat(&w.physics, 0).unwrap().body;
+    // At one radian per second about +Z, both attachments move toward -X
+    // because the centre of mass sits below the waterline.
+    let rb = &mut w.physics.bodies[body];
+    let arm = rb.translation().y - rb.center_of_mass().y;
+    rb.set_angvel(Vector::Z, true);
+    h.apply_forces(&mut w.physics, eo_player::tuning::FIXED_STEP_S);
+    let restoring = w.physics.bodies[body].user_force().x;
+    assert!(restoring > 0.0, "the lines must resist roll, got {restoring} N");
+
+    // Translate the centre just fast enough that both attachments stand still.
+    w.physics.bodies[body].set_linvel(Vector::X * arm, true);
+    h.apply_forces(&mut w.physics, eo_player::tuning::FIXED_STEP_S);
+    let force = w.physics.bodies[body].user_force().x;
+    assert!(force.abs() < restoring * 1e-6, "stationary lines exerted {force} N");
+}
+
+#[test]
+fn an_empty_harbour_advances_without_building_sea_grids() {
+    let sea = sea();
+    let mut w = world(&Arc::new(Fleet::default()), &sea, 0.0);
+    w.step_physics();
+    assert_eq!(w.harbour.as_ref().unwrap().time, eo_player::tuning::FIXED_STEP_S);
+    assert_eq!(sea.grids_held(), 0);
+}
+
+#[test]
 fn a_motorboat_drives_turns_reverses_and_stays_where_left() {
     let mut w = motor_yacht();
     let h = w.harbour.as_mut().unwrap();

@@ -272,7 +272,19 @@ fn cull(@builtin(global_invocation_id) id: vec3<u32>) {
         wear = max(wear, ts_cover_wear(sw_aerial(xz)) * 0.45);
     }
     let pr = ts_preset(preset);
+// sf:NATURAL_GRASS-
     let f = ts_field(xz, TsPatch(preset, wear, edge_m));
+// sf:end
+// sf:NATURAL_GRASS+
+    let growth = grass_field(xz);
+    var f = ts_field(xz, TsPatch(preset, wear, edge_m));
+    let shelter = clamp(max(lush, f.edge), 0.0, 1.0);
+    f.wear = max(f.wear, growth.wear * (1.0 - 0.55 * shelter));
+    f.soil = max(f.soil, growth.soil * (1.0 - 0.55 * shelter));
+    f.cure = max(f.cure, 0.38 * (1.0 - growth.moisture) + 0.30 * f.wear);
+    f.vigour = mix(f.vigour, 2.0 * growth.moisture - 1.0, 0.48);
+    f.clover *= 1.0 - f.wear;
+// sf:end
 
     // the level of detail: blades kept by their stable rank, the fade into the ground's material
     var keep = 1.0;
@@ -285,10 +297,20 @@ fn cull(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     let blades = min(pr.density * pitch * pitch, sw.lattice.w);
     let thin = mix(1.0, max(pr.edge_d, 0.75), f.edge) * mix(1.0, 0.80, f.wear) * mix(1.0, 0.78, f.soil);
+// sf:NATURAL_GRASS-
     let n_f = blades * keep * thin * sqrt(fade) - h2;
+// sf:end
+// sf:NATURAL_GRASS+
+    let n_f = blades * keep * thin * grass_keep(growth, shelter) * sqrt(fade) - h2;
+// sf:end
     var width = pr.blade_w_m / sqrt(max(keep, 0.04));
     width = max(width, 0.85 * sw.lod.w * dist);
+// sf:NATURAL_GRASS-
     let h = pr.height_m * (1.0 + pr.height_jitter * (h3 * 2.0 - 1.0)) * mix(1.0, pr.edge_h, f.edge) * mix(1.0, 0.72, f.cure) * mix(1.0, 1.12, lush) * fade;
+// sf:end
+// sf:NATURAL_GRASS+
+    let h = pr.height_m * (1.0 + pr.height_jitter * (h3 * 2.0 - 1.0)) * mix(1.0, pr.edge_h, f.edge) * mix(1.0, 0.72, f.cure) * mix(1.0, 1.12, lush) * fade * grass_height(growth, shelter);
+// sf:end
     // (no floor quad within a cell of a path or kerb: it would reach over the paving)
     let floor_on = dist < sw.misc.y + (h4 - 0.5) * 0.8 && edge_m > 0.25;
     var groups = u32(ceil(max(n_f, 0.0) / 4.0));
@@ -309,6 +331,12 @@ fn cull(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
     let packed_field = pack4x8unorm(vec4<f32>(f.cure, f.wear, f.clover, f.vigour * 0.5 + 0.5));
+// sf:NATURAL_GRASS+
+    // The high 15 bits of the group word are free. Share the cut direction,
+    // alternating lay and clump density without extending the instance record.
+    let grain = vec3<u32>(round(vec3<f32>(growth.grain.y, growth.mow, growth.clump) * 31.0));
+    let growth_bits = (grain.x << 17u) | (grain.y << 22u) | (grain.z << 27u);
+// sf:end
     for (var g = 0u; g < groups; g = g + 1u) {
         let s = first + g;
         if (s >= cap) {
@@ -321,7 +349,12 @@ fn cull(@builtin(global_invocation_id) id: vec3<u32>) {
             vec4<f32>(n_f, width, f.edge, h5),
             pack2x16snorm(vec2<f32>(n.x, n.z)),
             packed_field,
+// sf:NATURAL_GRASS-
             flags,
+// sf:end
+// sf:NATURAL_GRASS+
+            flags | growth_bits,
+// sf:end
             lush,
         );
     }

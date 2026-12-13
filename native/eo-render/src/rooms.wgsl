@@ -1403,6 +1403,14 @@ fn rm_hybrid_room(
                 light_rad = light_rad * vec3<f32>(1.07, 0.96, 0.82);
             }
             lit = 1.0;
+// sf:HYBRID_ROOMS&SHOP_LUMINANCE+
+            // (`--shop-luminance`) the room's surfaces under the light that gives the window its
+            // luminance: the rule `rm_room` holds (`rm_shop_override.rgb / RM_SHOP_ROOM_MEAN`), in
+            // place of SR_GAIN x RD_SHOP_SURFACE x 0.85 = 0.12 of it (and of the photoreal look's
+            // warm cast: the light's colour is the trade's own). The pane's soft shoulder below
+            // (`shop_cap`) stays.
+            light_rad = shop_rad / RM_SHOP_ROOM_MEAN;
+// sf:HYBRID_ROOMS+
         } else {
             let vacant = rm_w5.x > 0.5 && rm_w5.z > 0.5;
             lit = select(select(0.46, 0.74, SF_PHOTOREAL), 0.0, vacant);
@@ -1666,6 +1674,14 @@ fn rm_hybrid_shop_pane(
         shop_lit = select(0.0, 1.0, rm_shop_override.w > 0.0);
         shop_rad = rm_shop_override.rgb * sr_adapt(f.lum);
     }
+// sf:HYBRID_ROOMS&SHOP_LUMINANCE+
+    // (`--shop-luminance`) the window's own radiance (`rm_shop_light`: the trade table's cd/m2 x
+    // the hour's level, in the lamps' units), not compressed toward 60 cd/m2 window by window
+    // (`sr_adapt`).
+    if (shop_lit > 0.5) {
+        shop_rad = rm_shop_override.rgb;
+    }
+// sf:HYBRID_ROOMS+
     let lit_def = select(select(0.85, 1.0, rm_shop_override.w > 0.0), 0.0, f.vacant);
     let lvl = mix(0.82, 1.12, sr_r(f.key, 3u, 0));
     return rm_hybrid_room(loc, vec2<f32>(bw, fh), dir, fseed, 1.0, 0.0, true, distance, lit_def, lvl, env, work, shop_lit, shop_rad, shop_room);

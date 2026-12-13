@@ -128,15 +128,15 @@ pub(crate) fn look_at(eye: Vec3, at: Vec3, far: f32, aspect: f32, fov: f32) -> C
     Camera { far, fov_y_deg: fov, ..Camera::new(eye, yaw_of(d), pitch, aspect) }
 }
 
-mod fix3_shots;
-mod landmarks_bench; // landmarks
+pub(crate) mod fix3_shots;
+pub(crate) mod landmarks_bench; // landmarks
 mod light_shots; // bench JSON stats helpers for lighting passes
 mod occlusion_check; // occlusion
 mod sky_shots; // sky bench paths and sky metadata
-mod street_bench;
+pub(crate) mod street_bench;
 mod structures_bench; // the grade-separated roads' paths (`--structures`)
 mod view_bench;
-mod water_bench; // water
+pub(crate) mod water_bench; // water
 pub(crate) use water_bench::dive_camera;
 pub(crate) mod scene_cards; // the visual gate's eight scene cards (`--scene-cards`)
 mod scale_card; // the scale check card (`--scale-card`)
@@ -590,6 +590,78 @@ fn summary(v: &[f64]) -> serde_json::Value {
     json!({ "median": percentile(v, 50.0), "p95": percentile(v, 95.0), "p99": percentile(v, 99.0), "min": percentile(v, 0.0), "max": percentile(v, 100.0), "n": v.len() })
 }
 
+// Frame inputs used by shared shading, distinct from surface-specific
+// attenuation and per-pixel visibility in the linear raster diagnostics.
+fn light_sources(look: &eo_render::look::LookGpu) -> serde_json::Value {
+    let frame = look.frame();
+    json!({
+        "day_of_year": eo_look::sun::day_of_year(),
+        "bore_probe": look.bore_probe_enabled(),
+        "sun_altitude_deg": frame.model.sun.altitude_deg,
+        "key_direction": frame.key_dir,
+        "key_rgb": frame.key,
+        "rim_rgb": frame.rim,
+        "hemi_sky_rgb": frame.hemi_sky,
+        "hemi_ground_rgb": frame.hemi_ground,
+        "ambient_rgb": frame.ambient,
+        "shadow_strength": frame.shadow_strength,
+        "shadows_requested": look.options.shadows,
+        "soft_shadows": look.options.soft_shadows,
+        "shadow_refresh_mask": look.encoded_shadow_mask(),
+        "shadow_cascade_vps": look.shadow_cascade_vps(),
+    })
+}
+
+/// The shader features selected for this view, independent of whether a bright
+/// source or an out-of-focus surface lies in the frame. A photo overrides the
+/// normal depth of field, even when the shot has no aperture set.
+fn optics_json(look: &eo_render::look::LookOptions, rt_live: bool, photo_dof: Option<bool>) -> serde_json::Value {
+    let f = eo_render::look::shader_features();
+    // The cinematic camera retains its legacy gather without the dedicated DoF pass.
+    let dof = photo_dof.unwrap_or_else(|| f.dof || crate::photo::dof_enabled());
+    json!({
+        "anamorphic": {
+            "asked": look.anamorphic,
+            "live": f.anamorphic,
+            "streaks": f.anamorphic && f.camera_bits & eo_render::cine_post::CAM_BIT_FLARE != 0,
+            "bokeh": f.anamorphic && dof,
+        },
+        "cinematic_reflections": f.cinematic_reflections,
+        "rt_reflect": { "asked": look.lighting.rt_reflect, "live": rt_live },
+        "shader_features": {
+            "glass_rt": f.glass_rt,
+            "surface_lighting": f.surface_lighting,
+            "continuous_surfaces": f.continuous_surfaces,
+            "cladding_finish": f.cladding_finish,
+            "cladding_flood": !f.skip_cladding_flood,
+            "enclosed_light": f.enclosed_light,
+            "source_lighting": f.source_lighting,
+            "lamp_ownership": f.lamp_ownership_active(), // (`--lamp-ownership`: live only with source lighting)
+            "far_lamp_photometry": f.far_lamp_photometry_active(), // (`--far-lamp-photometry`: live only with lamp ownership)
+            "pool_return": f.pool_return_active(), // (`--pool-return`, `--cluster-fit`, `--true-lamp-colour`: live only with source lighting)
+            "cluster_fit": f.cluster_fit_active(),
+            "true_lamp_colour": f.true_lamp_colour_active(),
+            "shop_luminance": f.shop_luminance, // (`--shop-luminance`: live only beside the hybrid rooms, `ShaderFeatures::of`)
+            "lit_windows": f.lit_windows, // (`--lit-windows`)
+            "visible_bounce": f.visible_bounce,
+            "sky_transport": f.sky_transport,
+            "shadow_grain": f.shadow_grain,
+            "light_balance": f.light_balance, // (`--light-balance`, also on with `--photoreal`: a static, in no `Args` field)
+            "gi_visibility": f.gi_visibility,
+            "contact_visibility": f.contact_visibility, // (`--contact-visibility`: live only with its traced pass, models.rs)
+            "night_sky": f.night_sky, // (`--night-sky`)
+            "cache_precision": f.cache_precision,
+            "cache_visibility": f.cache_visibility,
+            "stable_shadows": f.stable_shadows,
+            "daylight_highlights": f.daylight_highlights,
+            "shade_tone": f.shade_tone,
+            "radiance_cache": f.radiance_cache,
+            "dynamic_lighting": f.dynamic_lighting && f.radiance_cache,
+            "global_patina": f.global_patina,
+        },
+    })
+}
+
 const CAVEAT: &str = "Slice renderer only: the game's Blender-built building exteriors (hash-verified GLBs, kit materials baked as the JS bakes them), the kit (archetype) buildings planned by a Rust port of the JS planner (near rung 0, mid rung 2, footprint boxes far), extruded footprints for anything not yet streamed, (slice 4) the street surface ported from the JS street-surface-v2 (carriageway, gutters, kerbs, kerb ramps, footways, frontage, banks, junction pads, corner returns, lane paint, crosswalks, limit lines) near and flat strips far, buildings on their street-front floor with a foundation skirt, 8 m terrain with a coarse far level, a sea plane; the JS game's light rig, analytic sky, distance fog, 3 sun shadow cascades, HDR + ACES + grade (eo-look). No AO, bloom, clouds, interiors, landmarks, pedestrian-only paths and plazas, street furniture, vegetation or physics; (agents) the simulated cars and people (eo-sim, the JS game's traffic bodies and the Rocketbox people) are drawn unless --no-agents. This is NOT the game's frame time.";
 
 /// Stream around `cam` until everything it wants is resident (or `timeout_s`).
@@ -716,6 +788,8 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
     });
     let color_view = color.create_view(&Default::default());
     let targets = Targets::new(&ctx.device, w, h, format, args.msaa);
+    let lab_smoke = (args.shader_lab && args.lab_smoke && !args.perf.occlusion_check).then(||
+        eo_render::lab_smoke::Smoke::new(&ctx.device, format, &targets.depth, args.msaa));
     let (attach, resolve) = match &targets.msaa {
         Some(m) => (m, Some(&color_view)),
         None => (&color_view, None),
@@ -1210,6 +1284,10 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
             }
             renderer.arm_split_finish(); // (`--split-finish`; off: nothing) its parts finish on workers
             renderer.encode(&mut enc, attach, resolve, &targets.depth, ts);
+            if let Some(smoke) = &lab_smoke {
+                smoke.encode(&ctx, &mut enc, &color_view, &cam, &renderer.look.frame(),
+                    crate::shader_lab::center(), cam_i as f32 * FRAME_PERIOD_S as f32, 1.2);
+            }
             enc.copy_buffer_to_buffer(renderer.counter_buffer(), 0, &stats_buf, i as u64 * cw, cw);
             enc.copy_buffer_to_buffer(renderer.look.shadow_counter_buffer(), 0, &shadow_stats_buf, i as u64 * scw, scw);
             if let Some(w) = renderer.water.get().filter(|_| renderer.water_active()) {
@@ -1892,6 +1970,12 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
         if let Some(r) = renderer.rt_path_trace() {
             report["rt_path_trace"] = r.stats().json();
         }
+        if let Some(c) = crate::cluster_scene::stats(&renderer) {
+            report["cluster_geometry"] = c;
+        }
+        if let Some(c) = renderer.radiance_cache() {
+            report["radiance_cache"] = c.stats().json(c.target_bytes());
+        }
         if let Some(s) = renderer.rt_scene() {
             report["rt_scene"] = s.stats().json();
         }
@@ -2126,6 +2210,8 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
             "shadows": renderer.look.options.shadows,
             "shadow_slope_bias": renderer.look.options.shadow_slope_bias,
             "stable_car_shadows": renderer.look.options.stable_car_shadows,
+            "rail_lighting": renderer.look.options.rail_lighting,
+            "rail_finish": renderer.look.options.rail_lighting && renderer.look.options.rail_finish,
             "liquid_physics": renderer.look.options.liquid_physics,
             "liquid_micro": renderer.look.options.liquid_micro,
             "aerial_ocean": (renderer.look.options.water_features & eo_render::water::FEAT_AERIAL_OCEAN) != 0,
@@ -2290,6 +2376,35 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
     out["streetscape_look"] = serde_json::json!(crate::streetscape_look()); // layout-driven street/sidewalk PBR (`--streetscape-look`)
     out["smooth_curb_step"] = serde_json::json!(crate::smooth_curb_step()); // smooth angled pedestrian curb traversal (`--smooth-curb-step`)
     out["sidewalk_blend"] = serde_json::json!(eo_street::options::sidewalk_blend()); // walkable sidewalk-to-ground blending (`--sidewalk-blend`)
+    out["dynamic_lighting"] = serde_json::json!(args.look.dynamic_lighting);
+    out["enclosed_light"] = serde_json::json!(crate::last_switch("enclosed-light").unwrap_or(false));
+    // (the critic-gated lighting switches, eo-ui light_switches: a tier, the play look or a preset can turn
+    // them on, so each as the shaders were compiled with it, not as the line alone named it)
+    out["source_lighting"] = serde_json::json!(eo_render::look::shader_features().source_lighting);
+    // what the shaders were compiled with: lamp ownership only with source lighting, the far lamps' photometry only with ownership
+    out["lamp_ownership"] = serde_json::json!(eo_render::look::shader_features().lamp_ownership_active());
+    out["far_lamp_photometry"] = serde_json::json!(eo_render::look::shader_features().far_lamp_photometry_active());
+    out["pool_return"] = serde_json::json!(eo_render::look::shader_features().pool_return_active());
+    out["cluster_fit"] = serde_json::json!(eo_render::look::shader_features().cluster_fit_active());
+    out["true_lamp_colour"] = serde_json::json!(eo_render::look::shader_features().true_lamp_colour_active());
+    out["visible_bounce"] = serde_json::json!(crate::last_switch("visible-bounce").unwrap_or(false));
+    out["sky_transport"] = serde_json::json!(eo_render::look::shader_features().sky_transport);
+    // what the shaders were compiled with, as `optics.shader_features` reports it (models.rs): the grain
+    // limiter only where the camera has it, the cache's two only with the compact cache on a device with ray queries
+    out["shadow_grain"] = serde_json::json!(eo_render::look::shader_features().shadow_grain);
+    out["gi_visibility"] = serde_json::json!(crate::last_switch("gi-visibility").unwrap_or(false));
+    out["contact_visibility"] = serde_json::json!(eo_render::look::shader_features().contact_visibility);
+    out["night_sky"] = serde_json::json!(eo_render::look::shader_features().night_sky);
+    out["cache_precision"] = serde_json::json!(eo_render::look::shader_features().cache_precision);
+    out["cache_visibility"] = serde_json::json!(eo_render::look::shader_features().cache_visibility);
+    out["stable_shadows"] = serde_json::json!(crate::last_switch("stable-shadows").unwrap_or(false));
+    out["daylight_highlights"] = serde_json::json!(crate::last_switch("daylight-highlights").unwrap_or(false));
+    out["shade_tone"] = serde_json::json!(eo_render::look::shader_features().shade_tone);
+    out["continuous_surfaces"] = serde_json::json!(crate::last_switch("continuous-surfaces").unwrap_or(false));
+    out["surface_lighting"] = serde_json::json!(crate::last_switch("surface-lighting").unwrap_or(false));
+    out["water_reprojection"] = serde_json::json!(eo_render::water::water_reprojection_from_args());
+    out["surveyed_frontages"] = serde_json::json!(eo_street::options::surveyed_frontages());
+    out["bike_separators"] = serde_json::json!(eo_street::options::bike_separators());
     out["driveway_cuts"] = serde_json::json!(eo_street::options::driveway_cuts()); // 3D depressed driveway & lot curb cuts (`--driveway-cuts`)
     out["real_paving"] = serde_json::json!(eo_street::options::real_paving() || eo_render::street_pbr::real_paving()); // 3-tier 4K CC0 paving materials (`--real-paving`)
     out["structure_weather"] = serde_json::json!(args.look.structure_weather); // bridge/viaduct/tunnel weathering (`--structure-weather`)
@@ -2311,6 +2426,7 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
     out["quay_fill"] = serde_json::json!(crate::quay_fill()); // the promenade paved on to the street's walk (`--quay-fill`)
     out["car_detail"] = crate::quality::car_detail_json(args); // far bodies and nearer full-detail cars (`--car-detail`)
     out["fleet_v4"] = serde_json::json!(args.fleet_v4); // the fleet-v4 car bodies (`--fleet-v4`)
+    out["studio_cars"] = serde_json::json!(args.studio_cars);
     // the CC0 set A uses on (`--roof-bitumen`, ..., eo-render cc0.rs `SET_A_SWITCHES`; `--rock-variety`, eo-landmarks)
     let set_a = eo_render::cc0::set_a_uses();
     let mut cc0_set_a: Vec<&str> = eo_render::cc0::SET_A_SWITCHES.iter().filter(|(_, b)| set_a & b != 0).map(|(n, _)| *n).collect();
@@ -2324,6 +2440,8 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
     out["shop_patrons"] = serde_json::json!(eo_render::look::shader_features().shop_patrons); // the shop rooms' people by the hour (`--shop-patrons`, with `--shop-light`)
     out["look_profile"] = crate::quality::look_profile_json(args); // the look profile (`--look cinematic`)
     out["grade_retune"] = serde_json::json!(eo_render::look::shader_features().grade_retune); // the cinematic grade's retuned day and golden hours (`--grade-retune`)
+    let photo_dof = renderer.photo_mode.params().map(|p| p.dof.is_some() && renderer.photo_mode.options.dof);
+    out["optics"] = optics_json(&args.look, renderer.rt_reflect().is_some(), photo_dof);
     out["cine_camera"] = json!({ "on": args.look.sky.cine_camera && args.look.look.is_cinematic() }); // the camera model (`--cine-camera`)
     {
         // (camera track, round 2) the model's later features (`--camera-tone`, `--white-balance`, `--lens-halation`,
@@ -2344,6 +2462,7 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
         out["cine_camera"]["wb_luma_weight"] = json!(bit(eo_render::cine_post::CAM_BIT_WB_LUMA));
         out["cine_camera"]["sunlit_meter"] = json!(bit(eo_render::cine_post::CAM_BIT_SUNLIT));
         out["cine_camera"]["shade_balance"] = json!(bit(eo_render::cine_post::CAM_BIT_SHADE_BAL));
+        out["cine_camera"]["shade_exposure"] = json!(bit(eo_render::cine_post::CAM_BIT_SHADE_EXPOSURE));
     }
     if renderer.far_shadow.attached() {
         // the far sun shadow maps (`--far-shadows`): rings, bytes, what they drew over the run.
@@ -2787,6 +2906,31 @@ const PREPAY_FREE_WAIT_MS: f64 = eo_render::pace::PREPAY_FREE_WAIT_MS; // one va
 
 fn fmt_opt(v: &[f64], p: f64) -> String {
     if v.is_empty() { "n/a".into() } else { format!("{:.3}", percentile(v, p)) }
+}
+
+#[test]
+fn anamorphic_diagnostics_distinguish_camera_flare_aperture_and_ray_queries() {
+    use eo_render::look::{LookOptions, LookProfile, ShaderFeatures, with_shader_features};
+    let mut look = LookOptions { look: LookProfile::Cinematic, anamorphic: true, cinematic_reflections: true, ..Default::default() };
+    look.lighting.rt_reflect = true;
+    look.sky.dof = true;
+    let report = |o: &LookOptions, live, photo_dof| {
+        with_shader_features(ShaderFeatures::of(o, false, false, false), || optics_json(o, live, photo_dof))
+    };
+    look.sky.cine_camera = false;
+    let off = report(&look, false, None);
+    assert_eq!(off["anamorphic"], json!({"asked": true, "live": false, "streaks": false, "bokeh": false}));
+    assert_eq!(off["cinematic_reflections"], true);
+    assert_eq!(off["rt_reflect"], json!({"asked": true, "live": false}));
+    look.sky.cine_camera = true;
+    look.sky.cam_bits = 0;
+    let lens = report(&look, true, None);
+    assert_eq!(lens["anamorphic"], json!({"asked": true, "live": true, "streaks": false, "bokeh": true}));
+    assert_eq!(lens["rt_reflect"]["live"], true);
+    look.sky.cam_bits = eo_render::cine_post::CAM_BIT_FLARE;
+    let photo = report(&look, true, Some(false));
+    assert_eq!(photo["anamorphic"], json!({"asked": true, "live": true, "streaks": true, "bokeh": false}));
+    assert_eq!(report(&look, true, Some(true))["anamorphic"]["bokeh"], true);
 }
 
 #[cfg(test)]

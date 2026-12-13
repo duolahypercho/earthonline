@@ -47,6 +47,21 @@ lists them with the source crate's SHA-256. Licence texts:
 [LICENSE.MIT](native/vendor/wgpu-hal/LICENSE.MIT),
 [LICENSE.APACHE](native/vendor/wgpu-hal/LICENSE.APACHE).
 
+### Surveyed street-tree growth records
+
+`native/eo-props/data/survey-models-v1.json.gz` contains quantised procedural
+output from the Photoreal Trees generator (GPL-3.0), using San Francisco
+Public Works street-tree data (PDDL 1.0) and the species table described in
+`native/eo-props/data/sf-tree-species-v1.NOTICE.txt`. The accompanying
+`survey-models-v1.json.NOTICE.txt` identifies the inputs and digests.
+The accompanying shoot orientations and individual blade samples in
+`survey-foliage-v1.json.gz` come from the same procedural generator.
+`survey-foliage-v1.json.NOTICE.txt` records the exporter and input digests.
+The original meshes use the game's existing vegetation atlas.
+The optional `public/assets/vegetation/survey-sprays-v1.png` is baked from
+these procedural records by `scripts/vegetation/bake-survey-sprays.py`.
+Its adjacent provenance file lists the licence, sources and SHA-256.
+
 ### ez-tree (port)
 
 `native/eo-props/src/eztree/` is a Rust port of ez-tree's tree generator.
@@ -112,7 +127,9 @@ carries its sources under `meta.sources`.
 - **OpenStreetMap**: © OpenStreetMap contributors, Open Database License
   (ODbL) 1.0, https://www.openstreetmap.org/copyright. Used in
   `sf-city.json.gz`, `sf-lots-parks.json.gz`, `sf-parking-osm.json.gz`, `sf-lot-survey.json.gz`, `sf-garages.json.gz`,
-  `sf-map-citywide.json.gz`, `building-metadata/`, the [traffic stop controls](native/eo-data/data/sf-traffic-stops.NOTICE.txt)
+  `sf-map-citywide.json.gz`, `building-metadata/`, the [traffic stop controls](native/eo-data/data/sf-traffic-stops.NOTICE.txt),
+  the [San Francisco passenger rail routes and boarding points](native/eo-landmarks/data/sf-trains.NOTICE.txt),
+  the [4th & King terminal tracks and islands](native/eo-landmarks/data/sf-terminal.NOTICE.txt),
   and the [7th & Harrison underpass site](native/eo-props/data/underpass-7th-harrison.NOTICE.txt),
   and through the street grades of `native/assets/sf-decks-v1.json`.
   These are Derivative Databases of OpenStreetMap and

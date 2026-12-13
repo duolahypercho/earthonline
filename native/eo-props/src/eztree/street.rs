@@ -262,7 +262,10 @@ pub fn street_crown_widths() -> &'static [f64] {
         let n = street_tree_species().map(|s| s.len()).unwrap_or(0);
         (0..n)
             .map(|v| {
-                let Ok(m) = build_street_tree_geometry(v, false, false, StreetTreeMode::default()) else { return f64::NAN };
+                // Instance sizing stays independent of the visual leaf switch.
+                let Ok(id) = street_tree_species_id(v, 0, StreetTreeMode::default()) else { return f64::NAN };
+                let Ok(source) = super::geometry::build_with_leaves(id, "near", 0, false) else { return f64::NAN };
+                let Ok(m) = street_form_of(id, &source, false, false) else { return f64::NAN };
                 let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
                 for (q, &part) in m.mesh.positions.iter().zip(&m.mesh.part) {
                     if part != 0 {

@@ -23,8 +23,10 @@ time, so a run more than --disturbed-ms (0.5) above the lowest run of its side i
 as disturbed. `run` then repeats just those paths (`--segments`, base and change again)
 until each side has two clean runs, at most --retries times.
 
-  python3 native/tools/bench_ab.py compare --base A1.json A2.json --new B1.json B2.json
-  python3 native/tools/bench_ab.py run --out DIR --rounds 2 \\
+From native/:
+
+  python3 tools/bench_ab.py compare --base A1.json A2.json --new B1.json B2.json
+  python3 tools/bench_ab.py run --out DIR --rounds 2 \\
       --base "./target/release/eo-app --bench --play-look --no-<feature>" \\
       --new  "./target/release/eo-app --bench --play-look"
 

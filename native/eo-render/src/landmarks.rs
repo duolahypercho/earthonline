@@ -33,6 +33,23 @@ use std::collections::HashMap;
 /// in their tables, whose lens index uses bits 24-25); bits 25-27 and 31 the
 /// surface kind (`surface_flags`; read only by draw.wgsl's `shade`).
 pub const F_LANDMARK: u32 = 1 << 29;
+
+// Vertex-colour landmarks have no kit texture. Keep the layer negative
+// while telling secondary rays which openings have actual geometry.
+// The primary path and the separate CC0 material table keep their flags.
+pub(crate) const RT_LM_SOLID_LAYER: i32 = -2;
+pub(crate) const RT_LM_PANE_LAYER: i32 = -3;
+
+pub(crate) fn mark_modeled_facade(g: &mut GpuMaterial, id: &str, role: Role, key: &str, enabled: bool) {
+    if enabled && id == "city-hall" && role == Role::Near && g.layer == -1 {
+        g.layer = match key {
+            "stone" | "dome" => RT_LM_SOLID_LAYER,
+            "windows" => RT_LM_PANE_LAYER,
+            _ => return,
+        };
+    }
+}
+
 pub const SURFACE_SHIFT: u32 = 25;
 /// The surface kind's fourth bit (8) moves to flag bit 31 by this shift.
 pub const SURFACE_HIGH_SHIFT: u32 = 28;
@@ -372,9 +389,43 @@ pub fn authored_constants_wgsl() -> String {
     s
 }
 
+/// INFERRED shelter from the diameter of a disc with the same wetted area.
+/// Count the actual surface triangles so islands and peninsulas do not
+/// contribute to fetch. The 150 m midpoint interpolates between a garden
+/// pond and an exposed lake when no local wind or water samples are available.
+fn inland_openness(mesh: &eo_landmarks::Frozen, scale: f64) -> f32 {
+    let point = |i: u32| {
+        let p = 3 * i as usize;
+        [mesh.positions[p] as f64, mesh.positions[p + 2] as f64]
+    };
+    let area: f64 = mesh.indices.chunks_exact(3).map(|tri| {
+        let [ax, az] = point(tri[0]);
+        let [bx, bz] = point(tri[1]);
+        let [cx, cz] = point(tri[2]);
+        ((bx - ax) * (cz - az) - (bz - az) * (cx - ax)).abs() * 0.5
+    }).sum();
+    basin_openness(area, scale)
+}
+
+pub(crate) fn basin_openness(area: f64, scale: f64) -> f32 {
+    let diameter = 2.0 * (area / std::f64::consts::PI).sqrt() / scale;
+    (diameter / (diameter + 150.0)) as f32
+}
+
 /// Append the set's static draws to the scene's arrays and table; their
 /// materials to `materials`; their LOD groups numbered from `group_base`.
 pub fn append(scene: &mut Scene, set: &LandmarkSet, materials: &mut MaterialTable, group_base: u32) -> LandmarkStatic {
+    append_with_water_profiles(scene, set, materials, group_base, false)
+}
+
+/// Pack a single per-basin fetch proxy for the opt-in freshwater shader.
+pub fn append_with_water_profiles(
+    scene: &mut Scene,
+    set: &LandmarkSet,
+    materials: &mut MaterialTable,
+    group_base: u32,
+    water_profiles: bool,
+) -> LandmarkStatic {
     // the bridges' lights and the towers' (eo-landmarks set.rs `tower_lights`).
     let lights = set.lights.iter().chain(&set.tower_lights).copied().collect();
     let mut out = LandmarkStatic { group_base, lights, ..Default::default() };
@@ -430,6 +481,10 @@ pub fn append(scene: &mut Scene, set: &LandmarkSet, materials: &mut MaterialTabl
     let t = std::time::Instant::now();
     let mut chunks = chunks.into_iter();
     let mut next_chunks = move || chunks.next().expect("one chunk list per mesh");
+    // This table is built before the renderer selects its shader variants.
+    let modeled_facades = eo_landmarks::towers::civic_entrance_enabled()
+        || eo_landmarks::towers::dome_cladding_enabled()
+        || crate::facade::last_switch(&std::env::args().collect::<Vec<_>>(), "--surface-lighting", "--no-surface-lighting");
     for (li, l) in set.landmarks.iter().enumerate() {
         let group = group_base + li as u32;
         let (mn, mx) = (Vec3::from(l.box_min), Vec3::from(l.box_max));
@@ -441,6 +496,7 @@ pub fn append(scene: &mut Scene, set: &LandmarkSet, materials: &mut MaterialTabl
         let features = eo_landmarks::suspension::features();
         for d in &l.draws {
             let mut gm = material(&d.material, l.anchor, true);
+            mark_modeled_facade(&mut gm, &l.id, d.role, &d.key, modeled_facades);
             if features.night && d.key == "far" && l.id == "golden-gate-bridge" {
                 gm.flags = (gm.flags & !surface_flags(15)) | surface_flags(SURFACE_FLOODLIT_FAR);
             }
@@ -508,6 +564,12 @@ pub fn append(scene: &mut Scene, set: &LandmarkSet, materials: &mut MaterialTabl
             out.wall_far_triangles += w.far.triangles();
         }
     }
+    // The first apron vertex is on the rotunda floor. Use the generated
+    // elevation so mortar beds and runoff track the site on either terrain.
+    let palace_floor = eo_landmarks::palace::cinematic().then(|| {
+        set.structures.iter().find(|s| s.name == "palace-of-fine-arts:plaza")
+            .and_then(|s| s.mesh.positions.get(1).copied())
+    }).flatten();
     let ordered: Vec<&eo_landmarks::set::Structure> = set
         .structures
         .iter()
@@ -537,16 +599,46 @@ pub fn append(scene: &mut Scene, set: &LandmarkSet, materials: &mut MaterialTabl
             let vfirst = scene.objects[first].base_vertex as usize;
             // no kerb line (-127); a surveyed slab plaza its record instead (plaza_slab_w).
             let w = eo_landmarks::plaza::slab_paving_index(&s.name).map_or(-127i8, plaza_slab_w);
+            let class = if s.name == eo_landmarks::palace::APPROACH_NAME {
+                crate::street::class::ASPHALT
+            } else {
+                crate::street::class::FOOTWAY
+            };
             for v in &mut scene.vertices[vfirst..] {
-                v.color = (v.color & 0x00ff_ffff) | ((crate::street::class::FOOTWAY as u32) << 24);
-                v.normal = (v.normal & 0x00ff_ffff) | ((w as u8 as u32) << 24);
+                v.color = (v.color & 0x00ff_ffff) | ((class as u32) << 24);
+                // The lagoon walk carries an interpolated edge distance
+                // in the signed byte already packed by the mesh chunker.
+                if class != crate::street::class::ASPHALT || s.mesh.tags.is_none() {
+                    v.normal = (v.normal & 0x00ff_ffff) | ((w as u8 as u32) << 24);
+                }
             }
             out.always_triangles += s.mesh.triangles();
             continue;
         }
         // a structure drawn in a kit finish takes the kit palette's material (textured, aged).
         // (`<finish>*<k>`: the finish at k times its texture repeat, authored::kit_repeat.)
-        let mat = if s.name == "ferry-building:dial" {
+        let mat = if let (Some(floor), Some(part)) = (palace_floor, s.name.strip_prefix("palace-of-fine-arts:")) {
+            let mut gm = material(&s.material, eo_data::groundscale::plan(eo_landmarks::palace::CENTRE), false);
+            // Vertex-colour solids leave the kit and glazing words free.
+            // The granite's damp line follows the actual lake elevation.
+            gm.thin_absorption = floor;
+            gm.rough_flatten = match part {
+                "precast" => -61.0,
+                "stucco" => -62.0,
+                "metal" => -63.0,
+                "granite" => {
+                    if let Some(lake) = set.inland_water.as_ref().and_then(|w| w.by_id(eo_landmarks::palace::LAGOON_ID)) {
+                        gm.thin_absorption = lake.level as f32;
+                    }
+                    -64.0
+                }
+                "wood" => -65.0,
+                "grass" => -66.0,
+                "litter:grass" => -67.0,
+                _ => 0.0,
+            };
+            materials.named(&format!("structure:{}", s.name), gm)
+        } else if s.name == "ferry-building:dial" {
             // Backlit 22-ft Ferry Building clock dials (subtle dusk/night HDR glow on vertical
             // dial faces below the shaft top, keeping the high flagstaff unlit matte white).
             let sp = eo_landmarks::ferry_building::spec();
@@ -575,7 +667,34 @@ pub fn append(scene: &mut Scene, set: &LandmarkSet, materials: &mut MaterialTabl
         };
         let kind = if s.cast { ObjectKind::Landmark } else { ObjectKind::LandmarkNoShadow };
         let first = scene.objects.len();
+        let vfirst = scene.vertices.len();
         out.objects += push_chunks(scene, next_chunks(), kind, crate::scene::LOD_ALWAYS, crate::scene::NO_GROUP, mat);
+        if s.name == "palace-of-fine-arts:litter:grass" {
+            // Include the whole wind excursion in the visibility bounds.
+            for o in &mut scene.objects[first..] {
+                for axis in 0..3 {
+                    o.min[axis] -= 2.0;
+                    o.max[axis] += 2.0;
+                }
+            }
+        }
+        // Green is free on the littoral mesh. Use the full basin before
+        // chunking so the same value reaches both sides of every cell edge.
+        if water_profiles && s.material.surface.as_deref() == Some("lake-littoral") {
+            let openness = srgb_byte(inland_openness(&s.mesh, eo_data::groundscale::scale()));
+            for v in &mut scene.vertices[vfirst..] {
+                v.color = (v.color & !0xff00) | (openness << 8);
+            }
+        }
+        // Littoral vertices encode bank distance in red. Reserve blue for the
+        // Palace lagoon alone, keeping the shared material and every shoreline.
+        if s.mesh.name == eo_landmarks::palace::LAGOON_ID && s.material.surface.as_deref() == Some("lake-littoral")
+            && eo_landmarks::palace::cinematic()
+        {
+            for v in &mut scene.vertices[vfirst..] {
+                v.color |= 0x00ff_0000;
+            }
+        }
         if s.name.contains(":lift-") && first < scene.objects.len() {
             let vfirst = scene.objects[first].base_vertex as u32;
             out.lift_parts.push((s.name.clone(), vfirst, scene.vertices.len() as u32 - vfirst));
@@ -714,6 +833,13 @@ fn chunk_mesh_with_finishes(m: &eo_landmarks::Frozen, wheel_wear: bool, markings
         let asphalt = eo_landmarks::geometry::srgb_hex(eo_landmarks::data::hex(&data.dimensions, "asphaltSrgb")).map(|v| v as f32);
         (eo_landmarks::golden_gate::Site::new(&data), eo_landmarks::data::num(&data.dimensions, "roadwayM") * 0.5, pack_colour(&asphalt) & 0x00ff_ffff)
     });
+    // The thin planting around the lagoon almost encircles the player.
+    // Cull it a few crowns at a time instead of drawing the whole bank
+    // when one tuft comes into view. The masonry uses normal city cells.
+    let cell_m = match m.name.as_str() {
+        "palace-of-fine-arts:grass" | "palace-of-fine-arts:wood" | "palace-of-fine-arts:granite" => 16.0,
+        _ => CHUNK_M,
+    };
     let mut cells: HashMap<(i64, i64), Vec<u32>> = HashMap::new();
     let mut order: Vec<(i64, i64)> = Vec::new();
     for t in m.indices.chunks_exact(3) {
@@ -722,7 +848,7 @@ fn chunk_mesh_with_finishes(m: &eo_landmarks::Frozen, wheel_wear: bool, markings
             x += m.positions[3 * i as usize] as f64;
             z += m.positions[3 * i as usize + 2] as f64;
         }
-        let key = ((x / 3.0 / CHUNK_M).floor() as i64, (z / 3.0 / CHUNK_M).floor() as i64);
+        let key = ((x / 3.0 / cell_m).floor() as i64, (z / 3.0 / cell_m).floor() as i64);
         let e = cells.entry(key).or_insert_with(|| {
             order.push(key);
             Vec::new()
@@ -1206,11 +1332,88 @@ pub fn cull_constants_wgsl() -> String {
     format!("\n// generated by landmarks.rs (LANDMARK_SET_RULES)\nconst LM_NEAR_M: f32 = {:.3};\nconst LM_HYSTERESIS_M: f32 = {:.3};\n", r.near_m, r.hysteresis_m)
 }
 
+pub const PALACE_LAWN_LAYERS: &str = "--palace-lawn-layers";
+pub const NO_PALACE_LAWN_LAYERS: &str = "--no-palace-lawn-layers";
+pub const PALACE_TURF_COVER: &str = "--palace-turf-cover";
+pub const NO_PALACE_TURF_COVER: &str = "--no-palace-turf-cover";
+
+fn palace_lawn_layers() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        eo_landmarks::palace::garden()
+            && std::env::args().any(|arg| arg == PALACE_LAWN_LAYERS)
+            && !std::env::args().any(|arg| arg == NO_PALACE_LAWN_LAYERS)
+    })
+}
+
+fn palace_turf_cover() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        palace_lawn_layers()
+            && std::env::args().any(|arg| arg == PALACE_TURF_COVER)
+            && !std::env::args().any(|arg| arg == NO_PALACE_TURF_COVER)
+    })
+}
+
+// The map is available before the renderer fans out shader compilation.
+// Shader inspection can happen earlier, so it must not cache a missing walk.
+static PALACE_WALK_WIDTH: std::sync::RwLock<Option<f64>> = std::sync::RwLock::new(None);
+
+/// Resolve the same two map ways as the paved mesh, only when its turf is active.
+pub fn set_palace_walk_width(resolve: impl FnOnce() -> Option<f64>) {
+    let width = if palace_turf_cover() && eo_landmarks::palace::verge() { resolve() } else { None };
+    *PALACE_WALK_WIDTH.write().unwrap() = width;
+}
+
+// Evaluate the actual paving chords, including the bends at both ends.
+// Each range shares a padded box so only short, nearby runs reach the
+// distance calculation. Off builds have no segment table or walk query.
+fn palace_edge_wgsl(enabled: bool) -> String {
+    use std::fmt::Write;
+    let mut src = String::from("fn palace_edge_distance(p: vec2<f32>) -> f32 {\n    var d2 = 1.0;\n");
+    if enabled {
+        let mut segments = eo_landmarks::palace::lawn_edge_segments();
+        if let Some(width) = *PALACE_WALK_WIDTH.read().unwrap() {
+            eo_landmarks::palace::verge_edges(width, |a, b| segments.push([a, b]));
+        }
+        for run in segments.chunks(4) {
+            let mut lo = [f64::INFINITY; 2];
+            let mut hi = [f64::NEG_INFINITY; 2];
+            for point in run.iter().flatten() {
+                for i in 0..2 {
+                    lo[i] = lo[i].min(point[i] - 1.);
+                    hi[i] = hi[i].max(point[i] + 1.);
+                }
+            }
+            writeln!(src, "    if (all(p >= vec2<f32>({:.6}, {:.6})) && all(p <= vec2<f32>({:.6}, {:.6}))) {{",
+                     lo[0], lo[1], hi[0], hi[1]).unwrap();
+            for &[[x, z], [u, v]] in run {
+                let (dx, dz) = (u - x, v - z);
+                writeln!(src, "        d2 = min(d2, palace_chord_d2(p - vec2<f32>({x:.6}, {z:.6}), vec2<f32>({dx:.6}, {dz:.6})));").unwrap();
+            }
+            src.push_str("    }\n");
+        }
+    }
+    src.push_str("    return sqrt(d2);\n}\n");
+    src
+}
+
 /// The landmarks' WGSL appended to the city shader (look.rs `city_shader_source`):
 /// the landmark surfaces, then the shore's ground and wall surfaces
 /// (`shore_surface.wgsl`, which uses the former's helpers).
 pub fn city_wgsl() -> String {
+    let garden_scale = if eo_landmarks::palace::garden() { eo_data::groundscale::scale().recip() } else { 0.0 };
     landmarks_constants_wgsl() + &authored_constants_wgsl() + crate::wgsl!("landmarks_surface.wgsl") + crate::wgsl!("shore_surface.wgsl")
+        + &format!("\nconst PALACE_GARDEN_INV: f32 = {garden_scale:.9};\n")
+        + &format!("const PALACE_HALL_INV: f32 = {:.9};\n", if eo_landmarks::palace::event_hall() { eo_data::groundscale::scale().recip() } else { 0.0 })
+        + &format!("const PALACE_LAWN_LAYERS: bool = {};\n", palace_lawn_layers())
+        + &format!("const PALACE_TURF_COVER: bool = {};\n", palace_turf_cover())
+        + &format!("const PALACE_VERGE: bool = {};\n", eo_landmarks::palace::verge())
+        + &format!("const CINEMATIC_SURFACES: bool = {};\n", crate::cine_post::cinematic_surfaces())
+        + crate::wgsl!("palace_turf.wgsl")
+        + &palace_edge_wgsl(palace_lawn_layers())
+        + crate::wgsl!("palace_surface.wgsl")
+        + crate::wgsl!("palace_drift.wgsl")
 }
 
 /// Contiguous index slice of wire members belonging to one bridge/landmark group,
@@ -1528,6 +1731,323 @@ mod plaza_slab_tests {
 }
 
 #[cfg(test)]
+mod water_profiles {
+    use super::*;
+    use crate::look;
+    use wgpu::naga;
+
+    #[test]
+    fn pond_and_lake_keep_one_exposure_across_chunks_and_preserve_the_bank() {
+        let paths = eo_data::DataPaths::discover().unwrap();
+        let water = eo_landmarks::InlandWater::load_with(&paths.repo_root, &|_, _| Some(0.), false).unwrap();
+        let mut set = LandmarkSet::default();
+        // Garden pond and a large lake. Exercise the same shared material.
+        set.structures = ["osm-water-w1191747040", "osm-water-r16308125"]
+            .map(|id| water.by_id(id).unwrap().surface(true)).into();
+        let build = |profiles| {
+            let mut scene = Scene {
+                vertices: vec![], indices: vec![], objects: vec![], stats: Default::default(),
+                world_min: [f32::MAX; 3], world_max: [f32::MIN; 3],
+            };
+            append_with_water_profiles(&mut scene, &set, &mut MaterialTable::new(), 0, profiles);
+            scene
+        };
+        let old = build(false);
+        let new = build(true);
+        assert_eq!(old.vertices.len(), new.vertices.len());
+        assert_eq!(old.indices, new.indices);
+        let mut codes = std::collections::BTreeSet::new();
+        for (a, b) in old.vertices.iter().zip(&new.vertices) {
+            assert_eq!(a.color, b.color & !0xff00);
+            codes.insert((b.color >> 8) & 255);
+        }
+        assert_eq!(codes.len(), 2);
+        assert!(*codes.first().unwrap() < 100 && *codes.last().unwrap() > 220);
+        let mut mesh = set.structures.pop().unwrap().mesh;
+        let original = inland_openness(&mesh, 1.);
+        mesh.positions.iter_mut().for_each(|x| *x *= 2.);
+        assert_eq!(original, inland_openness(&mesh, 2.));
+    }
+
+    #[test]
+    fn wave_optics_lake_slopes_keep_visible_rays_above_the_horizon() {
+        let opts = crate::GpuOptions::default();
+        let ctx = match crate::GpuContext::new(crate::GpuContext::create_instance(&opts), None, opts) {
+            Ok(ctx) => ctx,
+            Err(e) if e.to_string().contains("no GPU adapter") => {
+                eprintln!("SKIP wave_optics lake slopes: {e}");
+                return;
+            }
+            Err(e) => panic!("{e}"),
+        };
+        let features = look::ShaderFeatures { wave_optics: true, water_waves: true, ..look::ShaderFeatures::NONE };
+        let mut src = look::with_shader_features(features, || look::sf_select(crate::wgsl!("lake_waves.wgsl")));
+        src += r#"
+@group(0) @binding(0) var<storage, read_write> rays: array<vec4f, 256>;
+@compute @workgroup_size(16, 16)
+fn trace_slopes(@builtin(global_invocation_id) id: vec3u) {
+    let v = normalize(vec3f(0.8, exp2(f32(id.y) - 12.0), -0.6));
+    let along = vec2f(0.8, -0.6);
+    let cross_axis = vec2f(0.6, 0.8);
+    let s = (f32(id.x) - 8.0) * 0.04 * along + 0.12 * cross_axis;
+    let slope = lake_visible_slope(s, v);
+    let n = normalize(vec3f(-slope.x, 1.0, -slope.y));
+    let calm = lake_waves(vec2f(7051, 534), vec2f(0.002, 0), vec2f(0, 0.004), f32(id.x), vec2f(0), 1.0, 12.0);
+    rays[id.y * 16u + id.x] = vec4f(reflect(-v, n).y, dot(slope, cross_axis), length(slope - s), length(calm));
+}
+"#;
+        let d = &ctx.device;
+        let module = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(src.into()) });
+        let pipeline = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: None, layout: None, module: &module, entry_point: Some("trace_slopes"), compilation_options: Default::default(), cache: None,
+        });
+        let size = 256 * 16;
+        let buffer = |usage| d.create_buffer(&wgpu::BufferDescriptor { label: None, size, usage, mapped_at_creation: false });
+        let out = buffer(wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
+        let read = buffer(wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
+        let group = d.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None, layout: &pipeline.get_bind_group_layout(0),
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: out.as_entire_binding() }],
+        });
+        let mut enc = d.create_command_encoder(&Default::default());
+        {
+            let mut pass = enc.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &group, &[]);
+            pass.dispatch_workgroups(1, 1, 1);
+        }
+        enc.copy_buffer_to_buffer(&out, 0, &read, 0, size);
+        ctx.queue.submit([enc.finish()]);
+        let rays: Vec<[f32; 4]> = bytemuck::pod_collect_to_vec(&crate::read_mapped(&ctx, &read).unwrap());
+        for (i, [height, cross, change, calm]) in rays.into_iter().enumerate() {
+            assert!(height >= -1e-6 && height <= 1.000001, "ray {i}: y={height}");
+            assert!((cross - 0.12).abs() < 1e-6, "lateral ripple must survive masking");
+            if i % 16 <= 8 {
+                assert!(change < 1e-6, "windward facets must keep their slopes");
+            }
+            assert_eq!(calm, 0.0, "still water must stay still");
+        }
+    }
+
+    #[test]
+    fn city_shader_profiles_compile_with_and_without_live_liquid() {
+        for (water_profiles, liquid_physics, clear_water, water_waves, wave_optics) in [
+            (false, true, false, false, false), (true, false, false, false, false), (true, true, false, false, false),
+            (false, true, true, false, false), (true, false, true, false, false), (true, true, true, false, false),
+            (false, false, false, true, false), (true, false, true, true, false), (true, true, true, true, false),
+            (false, false, false, false, true), (true, false, false, false, true),
+            (false, false, false, true, true), (true, true, true, true, true),
+        ] {
+            let opts = look::LookOptions { water_profiles, liquid_physics, clear_water, water_waves, wave_optics, ..Default::default() };
+            let features = look::ShaderFeatures::of(&opts, false, false, false);
+            assert_eq!(features.limit(&opts).water_profiles, water_profiles);
+            assert_eq!(features.limit(&opts).clear_water, clear_water);
+            assert_eq!(features.limit(&opts).water_waves, water_waves);
+            look::with_shader_features(features, || {
+                let src = look::city_shader_source_class(look::CITY_LANDMARK);
+                assert_eq!(src.contains("fn wp_inland_albedo"), water_profiles || water_waves);
+                assert_eq!(src.contains("fn lake_waves("), water_waves);
+                assert_eq!(src.contains("fn lake_visible_slope("), wave_optics && water_waves);
+                assert!(!look::city_shader_source_far().contains("fn wp_inland_albedo"));
+                let module = naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+                naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                    .validate(&module).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+mod palace_lagoon_tests {
+    use super::*;
+    use crate::look;
+    use wgpu::naga;
+
+    #[test]
+    fn palace_verge_materials_validate_in_the_player_passes() {
+        use eo_landmarks::palace::{EVENT_HALL, GARDEN, VERGE};
+        let name = "landmarks::palace_lagoon_tests::palace_garden_materials_validate_in_the_player_passes";
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--", GARDEN, EVENT_HALL, VERGE])
+            .status().unwrap();
+        assert!(status.success());
+    }
+
+    #[test]
+    fn cinematic_surfaces_reach_ground_and_blade_passes() {
+        use crate::cine_post::{NO_SURFACES, SURFACES};
+        use eo_landmarks::palace::{EVENT_HALL, GARDEN, VERGE};
+        let name = "landmarks::palace_lagoon_tests::palace_garden_materials_validate_in_the_player_passes";
+        for extra in [&[SURFACES][..], &[VERGE, SURFACES], &[VERGE, NO_SURFACES, SURFACES]] {
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", name, "--", GARDEN, EVENT_HALL])
+                .args(extra)
+                .status().unwrap();
+            assert!(result.success(), "{extra:?}");
+        }
+    }
+
+    #[test]
+    fn palace_lawn_layers_validate_ground_and_blades() {
+        use eo_landmarks::palace::{GARDEN, NO_GARDEN, VERGE};
+        let has = |s: &str| std::env::args().any(|arg| arg == s);
+        // Each child selects a fresh process-wide garden and lawn configuration.
+        if !has(PALACE_LAWN_LAYERS) && !has(PALACE_TURF_COVER) {
+            assert!(!palace_lawn_layers());
+            assert!(!palace_turf_cover());
+            let name = "landmarks::palace_lagoon_tests::palace_lawn_layers_validate_ground_and_blades";
+            for extra in [
+                &[PALACE_LAWN_LAYERS][..],
+                &[GARDEN, PALACE_LAWN_LAYERS],
+                &[VERGE, crate::cine_post::SURFACES, PALACE_LAWN_LAYERS],
+                &[GARDEN, NO_PALACE_LAWN_LAYERS, PALACE_LAWN_LAYERS],
+                &[GARDEN, NO_GARDEN, PALACE_LAWN_LAYERS],
+                &[GARDEN, PALACE_TURF_COVER],
+                &[GARDEN, PALACE_LAWN_LAYERS, PALACE_TURF_COVER],
+                &[VERGE, crate::cine_post::SURFACES, PALACE_LAWN_LAYERS, PALACE_TURF_COVER],
+                &[GARDEN, PALACE_LAWN_LAYERS, PALACE_TURF_COVER, NO_PALACE_LAWN_LAYERS],
+                &[GARDEN, PALACE_LAWN_LAYERS, PALACE_TURF_COVER, NO_PALACE_TURF_COVER],
+                &[GARDEN, PALACE_LAWN_LAYERS, NO_PALACE_TURF_COVER, PALACE_TURF_COVER],
+            ] {
+                let result = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", name, "--"])
+                    .args(extra)
+                    .status().unwrap();
+                assert!(result.success(), "{extra:?}");
+            }
+            return;
+        }
+        let on = (has(GARDEN) || has(VERGE)) && !has(NO_GARDEN) && has(PALACE_LAWN_LAYERS) && !has(NO_PALACE_LAWN_LAYERS);
+        let cover = on && has(PALACE_TURF_COVER) && !has(NO_PALACE_TURF_COVER);
+        assert_eq!(palace_lawn_layers(), on);
+        assert_eq!(palace_turf_cover(), cover);
+        // Use a unit test span. The app supplies the two street records at runtime.
+        let width = eo_data::groundscale::scale();
+        let west_only = palace_edge_wgsl(on);
+        set_palace_walk_width(|| Some(width));
+        if cover && has(VERGE) {
+            let mut east = 0;
+            eo_landmarks::palace::verge_edges(width, |_, _| east += 1);
+            assert!(east > 0);
+            let chord = "d2 = min(d2, palace_chord_d2(";
+            assert_eq!(palace_edge_wgsl(on).matches(chord).count(), west_only.matches(chord).count() + east);
+            set_palace_walk_width(|| None);
+            assert_eq!(palace_edge_wgsl(on), west_only);
+            set_palace_walk_width(|| Some(width));
+        } else {
+            assert_eq!(palace_edge_wgsl(on), west_only);
+        }
+        let features = look::ShaderFeatures { park_aaa: true, ..look::ShaderFeatures::NONE };
+        look::with_shader_features(features, || {
+            let flag = format!("const PALACE_LAWN_LAYERS: bool = {on};");
+            for src in [
+                look::city_shader_source_class(look::CITY_GENERAL),
+                look::city_shader_source_class(look::CITY_LANDMARK),
+                crate::lawn_blades::draw_wgsl(),
+            ] {
+                assert!(src.contains(&flag));
+                assert!(src.contains(&format!("const PALACE_TURF_COVER: bool = {cover};")));
+                let m = naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+                assert!(m.functions.iter().any(|(_, f)| f.name.as_deref() == Some("palace_lawn_mix")));
+                naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                    .validate(&m).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+            }
+        });
+    }
+
+    #[test]
+    fn palace_garden_materials_validate_in_the_player_passes() {
+        // Run with real feature arguments so shader selection includes
+        // the opt-in camera and the blade, ground and paving treatments.
+        if !std::env::args().any(|arg| arg == eo_landmarks::palace::GARDEN) {
+            let name = "landmarks::palace_lagoon_tests::palace_garden_materials_validate_in_the_player_passes";
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", name, "--", eo_landmarks::palace::GARDEN, eo_landmarks::palace::EVENT_HALL])
+                .status().unwrap();
+            assert!(status.success());
+            return;
+        }
+        assert!(eo_landmarks::palace::garden() && eo_landmarks::palace::event_hall());
+        let features = look::ShaderFeatures { cinematic: true, camera: true, ..look::ShaderFeatures::NONE };
+        look::with_shader_features(features, || {
+            let street = look::city_shader_source_class(look::CITY_STREET);
+            let camera = crate::cine_post::shader_source();
+            let blades = crate::lawn_blades::draw_wgsl();
+            assert!(street.contains("palace_path_finish("));
+            if std::env::args().any(|arg| arg == eo_landmarks::palace::VERGE) {
+                assert!(street.contains("const PALACE_VERGE: bool = true;"));
+                assert!(street.contains("return palace_walk_surface("));
+                assert!(blades.contains("palace_east(root.xz)"));
+            }
+            let has = |s: &str| std::env::args().any(|arg| arg == s);
+            let enabled = has(crate::cine_post::SURFACES) && !has(crate::cine_post::NO_SURFACES);
+            let flag = format!("const CINEMATIC_SURFACES: bool = {enabled};");
+            assert!(street.contains(&flag) && blades.contains(&flag));
+            assert!(camera.contains(&flag));
+            assert!(camera.contains("let cloud_fill ="));
+            assert!(blades.contains("palace_sward("));
+            for src in [&street, &camera, &blades] {
+                let m = naga::front::wgsl::parse_str(src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(src)));
+                naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                    .validate(&m).unwrap_or_else(|e| panic!("{}", e.emit_to_string(src)));
+            }
+        });
+    }
+
+    #[test]
+    fn palace_lagoon_optics() {
+        // Exercise both sides of the process-wide switch with the real inland water mesh.
+        let on = std::env::args().any(|arg| arg == eo_landmarks::palace::CINEMATIC);
+        if !on {
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "landmarks::palace_lagoon_tests::palace_lagoon_optics", "--", eo_landmarks::palace::CINEMATIC])
+                .status().unwrap();
+            assert!(child.success());
+        }
+        assert_eq!(eo_landmarks::palace::cinematic(), on);
+        let paths = eo_data::DataPaths::discover().unwrap();
+        let water = eo_landmarks::InlandWater::load_with(&paths.repo_root, &|_, _| Some(0.), true).unwrap();
+        let lagoon = water.by_id(eo_landmarks::palace::LAGOON_ID).unwrap();
+        let other = water.bodies().iter().find(|b| b.id != lagoon.id).unwrap();
+        let mut set = LandmarkSet::default();
+        set.structures = vec![lagoon.surface(true), other.surface(true)];
+        let mut scene = Scene {
+            vertices: vec![], indices: vec![], objects: vec![], stats: Default::default(),
+            world_min: [f32::MAX; 3], world_max: [f32::MIN; 3],
+        };
+        append(&mut scene, &set, &mut MaterialTable::new(), 0);
+        let mut packed = scene.vertices.iter();
+        for (i, s) in set.structures.iter().enumerate() {
+            let marker = if on && i == 0 { 0x00ff_0000 } else { 0 };
+            let chunks = chunk_mesh(&s.mesh);
+            assert!(!chunks.is_empty());
+            for v in chunks.iter().flat_map(|c| &c.verts) {
+                assert_eq!(packed.next().unwrap().color, v.color | marker);
+            }
+        }
+        assert!(packed.next().is_none());
+        let features = look::ShaderFeatures {
+            rt_reflect: true, liquid_physics: true, cinematic: true, camera: true, ..look::ShaderFeatures::NONE
+        };
+        look::with_shader_features(features, || {
+            let city = look::city_shader_source_class(look::CITY_LANDMARK);
+            let camera = crate::cine_post::shader_source();
+            let reflections = crate::rt_reflect::shader_source();
+            assert_eq!(city.contains("let palace_lagoon ="), on);
+            assert_eq!(city.contains("fn palace_finish("), on);
+            assert_eq!(camera.contains("fn palace_daylight("), on);
+            assert_eq!(reflections.contains("!up_hit.palace_garden"), on);
+            assert!(!look::city_shader_source_far().contains("let palace_lagoon ="));
+            for src in [&city, &camera, &reflections] {
+                let m = naga::front::wgsl::parse_str(src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(src)));
+                naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                    .validate(&m).unwrap_or_else(|e| panic!("{}", e.emit_to_string(src)));
+            }
+        });
+    }
+}
+
+#[cfg(test)]
 mod bridge_pavement_tests {
     use super::*;
 
@@ -1680,6 +2200,56 @@ mod bridge_pavement_tests {
         let gt = material(&trim, [0.0, 0.0], true);
         assert_eq!(gt.rough_flatten, 0.0);
         assert_eq!(gt.thin_absorption, 0.0);
+    }
+
+    #[test]
+    fn palace_draws_keep_scans_tint_sky_and_open_shadow_gaps() {
+        let mut set = LandmarkSet::default();
+        set.structures = eo_landmarks::palace::build(&|_, _| 0.0, None).0;
+        let mut scene = Scene {
+            vertices: vec![], indices: vec![], objects: vec![], stats: Default::default(),
+            world_min: [f32::MAX; 3], world_max: [f32::MIN; 3],
+        };
+        let mut materials = MaterialTable::new();
+        append(&mut scene, &set, &mut materials, 0);
+        for (suffix, scan) in [("precast", "concrete_wall_008"), ("stucco", "white_stucco"), ("metal", "blue_metal_plate")] {
+            let key = format!("structure:palace-of-fine-arts:{suffix}");
+            let id = materials.names.iter().position(|k| *k == key).unwrap();
+            let flags = materials.gpu[id].flags;
+            assert_ne!(flags & F_VERTEX_COLOUR, 0);
+            assert_eq!(crate::cc0::structure_class_for(&key, flags).unwrap().a, scan);
+            let mut chunks = scene.objects.iter().filter(|o| o.material as usize == id).peekable();
+            assert!(chunks.peek().is_some() && chunks.all(|o| o.kind == ObjectKind::Landmark as u32), "{key} must cast");
+        }
+
+        // The sky byte must leave the warm mineral pigment intact through the sRGB round trip.
+        let trim = &set.structures.iter().find(|s| s.name.ends_with(":stucco")).unwrap().mesh;
+        let sky = trim.sky.as_ref().unwrap();
+        let i = (0..trim.vertices()).find(|&i| sky[i] < 0.95 && trim.colors[3 * i] > trim.colors[3 * i + 2] + 0.1).unwrap();
+        let rgb = 3 * i..3 * i + 3;
+        assert!(scene.vertices.iter().any(|v| {
+            let [r, g, b, a] = v.color.to_le_bytes();
+            v.pos == trim.positions[rgb.clone()] && (f32::from(a) / 254.0 - sky[i]).abs() < 0.002
+                && [r, g, b].into_iter().zip(&trim.colors[rgb.clone()]).all(|(byte, c)| {
+                    (eo_look::math::srgb_to_linear(f64::from(byte) / 255.0) - f64::from(*c)).abs() < 0.005
+                })
+        }), "lost the shaded trim colour or sky visibility");
+
+        // Trace vertical rays from eye height against the uploaded caster triangles.
+        let [x, z] = eo_data::groundscale::plan32([-2552.1, -2755.5]);
+        let covered = |origin: Vec3| scene.objects.iter().filter(|o| o.kind == ObjectKind::Landmark as u32).any(|o| {
+            let first = o.first_index as usize;
+            scene.indices[first..first + o.index_count as usize].chunks_exact(3).any(|tri| {
+                let [a, b, c] = [tri[0], tri[1], tri[2]].map(|i| Vec3::from(scene.vertices[o.base_vertex as usize + i as usize].pos) - origin);
+                let areas = Vec3::new(b.cross(c).y, c.cross(a).y, a.cross(b).y);
+                let area = areas.element_sum();
+                if area.abs() < 1e-6 { return false; }
+                let weights = areas / area;
+                weights.min_element() >= 0.0 && weights.dot(Vec3::new(a.y, b.y, c.y)) > 0.0
+            })
+        });
+        assert!(covered(Vec3::new(x + 2.6, 1.7, z + 1.7)), "sunlight leaked through the dome");
+        assert!(!covered(Vec3::new(x - 4.5, 1.7, z - 28.0)), "the north approach must remain open to the sky");
     }
 
     #[test]

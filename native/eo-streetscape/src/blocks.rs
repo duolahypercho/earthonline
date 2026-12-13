@@ -22,6 +22,8 @@ use anyhow::Result;
 use eo_data::standards::Rulebook;
 use serde::{Deserialize, Serialize};
 
+mod frontages;
+
 /// One enclosed city block extracted from the planar kerb graph, with unbroken
 /// perimeter sidewalk rings around all corners.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -67,6 +69,19 @@ pub struct BlockLayout {
     pub plazas: Vec<PlazaArea>,
     /// Closed kerb rings (one per block + exterior contours) for kerb-continuity validation.
     pub kerb_loops: Vec<Vec<P2>>,
+    /// The full crossfall must reach the back of a measured public walk.
+    /// Keep the legacy cap on unmeasured layouts and large plaza interiors.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surveyed_walk_span_m: Option<f64>,
+}
+
+impl BlockLayout {
+    pub fn walk_slope_cap_m(&self, curb_height_m: f64) -> f64 {
+        // Keep every public walk inside the full-strength part of the terrain
+        // clamp. A wider road in a neighbouring halo cannot change its slope.
+        let radius = self.surveyed_walk_span_m.unwrap_or_default() / crate::heights::WALK_FADE_START;
+        (curb_height_m * 10.0).max(radius)
+    }
 }
 
 /// Compute maximum non-collapsing inward inset of `ring` up to `target_m` via binary search.
@@ -120,11 +135,22 @@ pub fn build_blocks_and_sidewalks(
     jlayout: &JunctionLayout,
     rb: &Rulebook,
 ) -> Result<BlockLayout> {
+    build_blocks_with_frontages(net, sections, jlayout, rb, false)
+}
+
+pub(crate) fn build_blocks_with_frontages(
+    net: &CleanedNetwork,
+    sections: &[CorridorSection],
+    jlayout: &JunctionLayout,
+    rb: &Rulebook,
+    surveyed_frontages: bool,
+) -> Result<BlockLayout> {
     let curb_h = rb.curb_height()?;
     let furn_w = rb.sidewalk_furnishing_min()?;
     let min_through = rb.sidewalk_throughway_min()?;
     let through_w = rb.sidewalk_throughway_default()?;
     let default_walk = rb.sidewalk_width_residential()?;
+    let walk_cutoff = if surveyed_frontages { 0.0 } else { 0.1 };
 
     // 1. Gather all ground-level road polygons (carriageways + junctions) for exact
     //    snap-rounded `i_overlay` complement extraction, and track shared plazas separately.
@@ -185,6 +211,7 @@ pub fn build_blocks_and_sidewalks(
         let kerb_inner = inset_polygon(&face, curb_h);
         let fbb = crate::geom2d::bbox(&face);
         let mut incident_walk = default_walk;
+        let mut kerbs = Vec::new();
         let mut touches_motorway = false;
         let mut touches_curbed_walk = false;
         let mut touches_switchback = false;
@@ -206,6 +233,9 @@ pub fn build_blocks_and_sidewalks(
             }
             for poly in tc.all_carriageway_polygons() {
                 if crate::geom2d::bboxes_overlap(fbb, crate::geom2d::bbox(poly), 3.5) {
+                    if surveyed_frontages && sec.has_kerb {
+                        frontages::collect_kerbs(&mut kerbs, tc, sec);
+                    }
                     let near_face = face_samples
                         .iter()
                         .any(|&v| crate::geom2d::distance_to_ring_boundary(v, poly) <= 3.5);
@@ -214,7 +244,7 @@ pub fn build_blocks_and_sidewalks(
                             touches_switchback = true;
                         } else if matches!(c.highway.as_str(), "motorway" | "motorway_link") {
                             touches_motorway = true;
-                        } else if sec.has_kerb && (sec.walk_left_m > 0.1 || sec.walk_right_m > 0.1) {
+                        } else if sec.has_kerb && (sec.walk_left_m > walk_cutoff || sec.walk_right_m > walk_cutoff) {
                             touches_curbed_walk = true;
                         }
                     }
@@ -257,9 +287,15 @@ pub fn build_blocks_and_sidewalks(
         if touches_motorway && (!touches_curbed_walk || area_m2 < 3_500.0) {
             continue;
         }
-        let total_sw = (curb_h + furn_w + through_w).max(incident_walk);
-        let furn_inner = inset_polygon(&face, curb_h + furn_w);
-        let sw_inner = safe_inset(&face, total_sw);
+        let (furn_inner, sw_inner) = match kerb_inner.as_deref().and_then(|inner| {
+            frontages::insets(&face, inner, &kerbs)
+        }) {
+            Some(rings) => (rings.furnishing, rings.frontage),
+            None => {
+                let total_sw = (curb_h + furn_w + through_w).max(incident_walk);
+                (inset_polygon(&face, curb_h + furn_w), safe_inset(&face, total_sw))
+            }
+        };
         let solid_island = sw_inner.is_none();
 
         let id = stable_id(
@@ -309,13 +345,12 @@ pub fn build_blocks_and_sidewalks(
             (-1i8, sec.walk_left_m, sec.kerb_width_left_m, sec.verge_left_m),
             (1i8, sec.walk_right_m, sec.kerb_width_right_m, sec.verge_right_m),
         ] {
-            // Never emit a pedestrian SidewalkThroughway strip from a motorway barrier alone
-            // (`walk_w <= 0.1`); require actual pedestrian walk width on urban streets!
-            if !c.rural_verge_ditch && walk_w <= 0.1 {
+            // A kerb or barrier alone is not a sidewalk.
+            if !c.rural_verge_ditch && walk_w <= walk_cutoff {
                 continue;
             }
             let outer_span = if c.rural_verge_ditch { verge_w } else { kerb_w + walk_w };
-            if outer_span <= 0.1 {
+            if outer_span <= walk_cutoff {
                 continue;
             }
             // Note: do NOT skip based on a single midpoint probe! `poly_difference` below
@@ -477,8 +512,8 @@ pub fn build_blocks_and_sidewalks(
             let wa = if is_freeway(ca) {
                 0.0
             } else if la.at_start {
-                if sa.walk_right_m > 0.1 { sa.walk_right_m + sa.kerb_width_right_m } else { 0.0 }
-            } else if sa.walk_left_m > 0.1 {
+                if sa.walk_right_m > walk_cutoff { sa.walk_right_m + sa.kerb_width_right_m } else { 0.0 }
+            } else if sa.walk_left_m > walk_cutoff {
                 sa.walk_left_m + sa.kerb_width_left_m
             } else {
                 0.0
@@ -486,26 +521,33 @@ pub fn build_blocks_and_sidewalks(
             let wb = if is_freeway(cb) {
                 0.0
             } else if lb.at_start {
-                if sb.walk_left_m > 0.1 { sb.walk_left_m + sb.kerb_width_left_m } else { 0.0 }
-            } else if sb.walk_right_m > 0.1 {
+                if sb.walk_left_m > walk_cutoff { sb.walk_left_m + sb.kerb_width_left_m } else { 0.0 }
+            } else if sb.walk_right_m > walk_cutoff {
                 sb.walk_right_m + sb.kerb_width_right_m
             } else {
                 0.0
             };
-            let apron_w = if wa.max(wb) > 0.1 {
+            let apron_w = if surveyed_frontages || wa.max(wb) > walk_cutoff {
                 wa.max(wb)
             } else if j_walk_fallback > 0.1 {
                 j_walk_fallback.min(6.0)
             } else {
                 0.0
             };
-            if apron_w <= 0.1 {
+            if apron_w <= walk_cutoff {
                 continue;
             }
             let pts = &fillet.kerb_points;
+            // The two adjacent sides own this corner. An unrelated wide leg
+            // must not extend the apron past a narrow or missing sidewalk.
+            let stations = surveyed_frontages.then(|| crate::geom2d::arc_lengths(pts));
+            let width_at = |i: usize| match &stations {
+                Some(s) if s[pts.len() - 1] > 0.0 => wa + (wb - wa) * (s[i] / s[pts.len() - 1]),
+                _ => apron_w,
+            };
             let mut apron_quads: Vec<Vec<P2>> = Vec::new();
             let mut out_dirs: Vec<P2> = Vec::with_capacity(pts.len() - 1);
-            for seg in pts.windows(2) {
+            for (i, seg) in pts.windows(2).enumerate() {
                 let d = crate::geom2d::sub(seg[1], seg[0]);
                 let l = crate::geom2d::len(d);
                 if l < 1e-4 {
@@ -533,8 +575,8 @@ pub fn build_blocks_and_sidewalks(
                     continue;
                 }
                 out_dirs.push(out_n);
-                let o0 = crate::geom2d::add(seg[0], crate::geom2d::scale(out_n, apron_w));
-                let o1 = crate::geom2d::add(seg[1], crate::geom2d::scale(out_n, apron_w));
+                let o0 = crate::geom2d::add(seg[0], crate::geom2d::scale(out_n, width_at(i)));
+                let o1 = crate::geom2d::add(seg[1], crate::geom2d::scale(out_n, width_at(i + 1)));
                 let mut q = vec![seg[0], seg[1], o1, o0];
                 ensure_positive_winding(&mut q);
                 if polygon_area(&q) > 0.05 {
@@ -542,7 +584,7 @@ pub fn build_blocks_and_sidewalks(
                 }
             }
             let push_bevel_fan = |v: P2, n0: P2, w0: f64, n1: P2, w1: f64, quads: &mut Vec<Vec<P2>>| {
-                if crate::geom2d::len(n0) <= 0.5 || crate::geom2d::len(n1) <= 0.5 || w0 <= 0.1 || w1 <= 0.1 {
+                if crate::geom2d::len(n0) <= 0.5 || crate::geom2d::len(n1) <= 0.5 || w0 <= walk_cutoff || w1 <= walk_cutoff {
                     return;
                 }
                 let d = crate::geom2d::dot(n0, n1).clamp(-1.0, 1.0);
@@ -573,27 +615,28 @@ pub fn build_blocks_and_sidewalks(
             };
             // Bridge convex corner bevel wedges between consecutive fillet segments.
             for k in 0..out_dirs.len().saturating_sub(1) {
-                push_bevel_fan(pts[k + 1], out_dirs[k], apron_w, out_dirs[k + 1], apron_w, &mut apron_quads);
+                let w = width_at(k + 1);
+                push_bevel_fan(pts[k + 1], out_dirs[k], w, out_dirs[k + 1], w, &mut apron_quads);
             }
             // Bridge convex endpoint bevel wedges where the corner fillet meets leg A (`pts[0]`)
             // and leg B (`pts[last]`) so corridor sidewalks and junction corner aprons meet cleanly
             // with ZERO triangular V-notch holes at the kerb corner!
             if let Some(&first_out) = out_dirs.first() {
-                if wa > 0.1 {
+                if wa > walk_cutoff {
                     let mut n_a = crate::geom2d::right_normal(la.out_dir);
                     if crate::geom2d::dot(n_a, crate::geom2d::sub(la.right_pt, la.left_pt)) < 0.0 {
                         n_a = [-n_a[0], -n_a[1]];
                     }
-                    push_bevel_fan(pts[0], n_a, wa, first_out, apron_w, &mut apron_quads);
+                    push_bevel_fan(pts[0], n_a, wa, first_out, width_at(0), &mut apron_quads);
                 }
             }
             if let Some(&last_out) = out_dirs.last() {
-                if wb > 0.1 {
+                if wb > walk_cutoff {
                     let mut n_b = crate::geom2d::left_normal(lb.out_dir);
                     if crate::geom2d::dot(n_b, crate::geom2d::sub(lb.left_pt, lb.right_pt)) < 0.0 {
                         n_b = [-n_b[0], -n_b[1]];
                     }
-                    push_bevel_fan(pts[pts.len() - 1], last_out, apron_w, n_b, wb, &mut apron_quads);
+                    push_bevel_fan(pts[pts.len() - 1], last_out, width_at(pts.len() - 1), n_b, wb, &mut apron_quads);
                 }
             }
             if apron_quads.is_empty() {
@@ -646,7 +689,13 @@ pub fn build_blocks_and_sidewalks(
         }
     }
 
-    Ok(BlockLayout { blocks, exterior_strips, plazas, kerb_loops })
+    let surveyed_walk_span_m = surveyed_frontages.then(|| {
+        sections.iter().filter(|s| s.has_kerb).fold(0.0_f64, |span, s| {
+            span.max(s.kerb_width_left_m + s.walk_left_m)
+                .max(s.kerb_width_right_m + s.walk_right_m)
+        })
+    });
+    Ok(BlockLayout { blocks, exterior_strips, plazas, kerb_loops, surveyed_walk_span_m })
 }
 
 fn overlaps_any_ground_road(poly: &[P2], _own_tc: &TrimmedCorridor, jlayout: &JunctionLayout) -> bool {

@@ -304,6 +304,58 @@ fn hl_grid(in: HlOut) -> vec3<f32> {
     return vec3<f32>(select(2.6, 1.5, tower), select(3.2, 3.9, tower), 0.0);
 }
 
+// sf:LIT_WINDOWS+
+// (`--lit-windows`) a far home's lit windows by the near rooms' rule (rooms.wgsl): one choice
+// per room at the drive's share (the look's uniform: the occupancy x rooms.rs LIT_ROOM_SHARE)
+// by the building's own activity. A room is the whole number of bays nearest LW_ROOM_M, so a
+// curtain wall's 1.5 m modules light two by two and a 2.6 m bay stays one room. Its level is
+// the near pane's spread about its median (rooms.wgsl `wg_ev`, -1.6..+0.9 EV: 2^-1.25..2^+1.25,
+// 2.0 stops p10..p90; a night photograph's lit windows span 1.9-2.5) on the same 25 lux
+// diffuser as before (7.96 cd/m2 x the tints' luminance 0.77 = 6.2 cd/m2 at the median; eo-sky
+// shops.rs: a lit window ~6 cd/m2). Its colour is the near homes' lamp bands (rooms.wgsl
+// `rm_atlas_lamp_tint` under `--window-glass`: 62 % 2650-3000 K, 26 % 3300-3600 K, 12 %
+// 3900-4200 K, each `mix(1, fg_lamp(K), 0.88)` at the band's centre). The pixel's footprint
+// along the wall is box filtered over the rooms it covers, each with its own choice (three
+// taps: exact while a pixel spans up to two rooms), and gives way to the mean only past that
+// or once a storey is under a pixel: a wall seen aslant keeps its dim and bright rooms apart,
+// and a pixel carries the sum of its rooms' light either way (mirrored and tested in
+// night_windows_tests.rs).
+const LW_ROOM_M: f32 = 3.0; // a room's width along the wall (INFERRED: a bedroom's ~10 ft; no survey of the city's)
+const LW_EV: f32 = 1.25;
+const LW_EV_MEAN: f32 = 1.1299; // (2^1.25 - 2^-1.25) / (2.5 ln 2): the level's mean
+const LW_TINT_A: vec3<f32> = vec3<f32>(1.0, 0.660, 0.354); // 2825 K
+const LW_TINT_B: vec3<f32> = vec3<f32>(1.0, 0.810, 0.615); // 3450 K
+const LW_TINT_C: vec3<f32> = vec3<f32>(1.0, 0.946, 0.885); // 4050 K
+const LW_TINT_MEAN: vec3<f32> = vec3<f32>(1.0, 0.7333, 0.4856); // 0.62 A + 0.26 B + 0.12 C
+
+// one room's light for a unit diffuser: lit or dark, its lamp's tint, its level.
+fn lw_room(gf: u32, fl: i32, room: i32, occ: f32) -> vec3<f32> {
+    let key = fl * 977 + room;
+    let lit = step(hl_h3(gf, key, 8u), occ);
+    let rh = hl_h3(gf, key, 9u);
+    let tint = select(select(LW_TINT_C, LW_TINT_B, rh < 0.88), LW_TINT_A, rh < 0.62);
+    return tint * (lit * exp2(mix(-LW_EV, LW_EV, hl_h3(gf, key, 10u))));
+}
+
+fn lw_night(glass: f32, fx: f32, fy: f32, bay: f32, storey: f32, along: f32, fl: i32, gf: u32, hb: f32, base: f32) -> vec3<f32> {
+    let occ = clamp(look.rooms_env.y * (0.35 + 1.3 * hb), 0.0, 0.95);
+    let room_m = bay * max(round(LW_ROOM_M / bay), 1.0);
+    let u = along / room_m;
+    let r = floor(u);
+    let w = clamp(fx / room_m, 1e-3, 2.0);
+    // the footprint in rooms from this room's left edge: it reaches at most one room either side
+    let lo = (u - r) - 0.5 * w;
+    let hi = (u - r) + 0.5 * w;
+    let ri = i32(r);
+    let sum = lw_room(gf, fl, ri - 1, occ) * max(-lo, 0.0)
+        + lw_room(gf, fl, ri, occ) * (min(hi, 1.0) - max(lo, 0.0))
+        + lw_room(gf, fl, ri + 1, occ) * max(hi - 1.0, 0.0);
+    let mean = LW_TINT_MEAN * (occ * LW_EV_MEAN);
+    let a = max(smoothstep(2.0, 4.0, fx / room_m), smoothstep(0.6, 1.2, fy / storey));
+    return mix(sum / w, mean, a) * (glass * base);
+}
+
+// sf:end
 // lit windows by night with a building's own activity. A tower (an
 // office) lights whole floors, by the room drive's office share times the
 // tower's own activity (2.6 h^2: many towers mostly dark, a few busy); in a
@@ -327,6 +379,12 @@ fn hl_night_windows(in: HlOut, world: vec3<f32>, n: vec3<f32>, glass: f32, dpx: 
     let cell = i32(floor(along / bay));
     let hb = hl_h3(g, 0, 11u);
     let base = skyu.bloom_w2.z * 25.0 / LK_PI * dusk;
+// sf:LIT_WINDOWS+
+    // (`--lit-windows`) homes light by the room, offices by the floor: a low building or a residential tower
+    if (!tower || (in.flags & HL_RESIDENTIAL) != 0u) {
+        return lw_night(glass, fx, fy, bay, storey, along, fl, gf, hb, base);
+    }
+// sf:end
 // sf:AAA_BUILDINGS+
     if (tower && SF_AAA_DETAIL) {
         return hl_aaa_tower_night(in, world, n, glass, fx, fy, bay, storey, grid.z, along, fl, cell, g, gf, hb, base);

@@ -28,7 +28,7 @@ struct RtCompositeView {
     refl: vec4<f32>,
     // xy the results' size (half resolution), zw the output's
     size: vec4<f32>,
-    // x 1 with the diffuse light, y 1 with the reflection, z EO_RT_GI_DEBUG
+    // x diffuse mode, y 1 + trace roughness limit when active, z EO_RT_GI_DEBUG
     // (1 the traced diffuse light alone, 2 the open share, 3 the traced
     // irradiance), w EO_RT_REFLECT_DEBUG (1 the traced reflection alone, 2 its
     // radiance, 3 the rig's reflection it replaces)
@@ -100,7 +100,12 @@ fn rc_multi_bounce(v: f32) -> f32 {
 struct RcSample {
     v: vec4<f32>,
     w: f32,
+    directional: f32,
 };
+
+fn rc_value(value: vec4f, coverage: f32) -> RcSample {
+    return RcSample(value, coverage, 1.);
+}
 // sf:INTERIOR_PBR+
 
 // (`--interior-pbr`) The market's enclosure [0..1] (rt_scene.wgsl `rt_in_interior_enclosure`).
@@ -124,11 +129,11 @@ fn rc_in_interior(p: vec3<f32>) -> f32 {
 // sf:end
 
 // sf:RT_REFINE-
-fn rc_upsample(t: texture_2d<f32>, tz: texture_2d<f32>, p: vec2<i32>, vd: f32) -> RcSample {
+fn rc_upsample(t: texture_2d<f32>, tz: texture_2d<f32>, p: vec2<i32>, vd: f32, project_lobe: bool) -> RcSample {
 // sf:RT_REFINE+
 // (`--rt-refine`) joint-bilateral by depth (tighter up close) and by the normal `n_full`: no bleed
 // round a wall's foot or a shelf's edge.
-fn rc_upsample(t: texture_2d<f32>, tz: texture_2d<f32>, p: vec2<i32>, vd: f32, n_full: vec3<f32>) -> RcSample {
+fn rc_upsample(t: texture_2d<f32>, tz: texture_2d<f32>, p: vec2<i32>, vd: f32, n_full: vec3<f32>, project_lobe: bool) -> RcSample {
     let fd = vec2<i32>(rc_view.size.zw);
     let z_tol = 0.04 * vd + min(0.15, 0.025 * vd + 0.010);
 // sf:end
@@ -138,10 +143,19 @@ fn rc_upsample(t: texture_2d<f32>, tz: texture_2d<f32>, p: vec2<i32>, vd: f32, n
     let fr = f - floor(f);
     var s = vec4<f32>(0.0);
     var wsum = 0.0;
+    var angular = 0.;
+    var directional_weight = 0.;
+// sf:SURFACE_LIGHTING+
+    var finish = 0.;
+    if (project_lobe && rc_view.misc.y > 0.5) {
+        finish = textureLoad(rc_gb_c, p, 0).a;
+    }
+// sf:end
     for (var k = 0; k < 4; k++) {
         let o = vec2<i32>(k & 1, k >> 1);
         let q = clamp(base + o, vec2<i32>(0), hd - 1);
-        let z = textureLoad(tz, q, 0).r;
+        let depth_info = textureLoad(tz, q, 0);
+        let z = depth_info.r;
 // sf:RT_REFINE-
         if (z < 0.0 || abs(z - vd) > 0.04 * vd + 0.15) {
             continue;
@@ -158,22 +172,35 @@ fn rc_upsample(t: texture_2d<f32>, tz: texture_2d<f32>, p: vec2<i32>, vd: f32, n
 // sf:end
         s = s + textureLoad(t, q, 0) * bw;
         wsum = wsum + bw;
+// sf:SURFACE_LIGHTING+
+        // Combine incident irradiance on the geometric support above.
+        // The projected reflected lobe also depends on the receiver.
+        if (finish > 0.) {
+            let adjacent = textureLoad(rc_gb_c, q * 2, 0).a;
+            let support = bw * lk_lobe_support(finish, adjacent);
+            angular += depth_info.g * support;
+            directional_weight += support;
+        }
+// sf:end
     }
 // sf:RT_REFINE-
     if (wsum <= 1e-3) {
 // sf:RT_REFINE+
     if (wsum <= 1e-6) {
 // sf:end
-        return RcSample(vec4<f32>(0.0), 0.0);
+        return rc_value(vec4<f32>(0.0), 0.0);
     }
-    return RcSample(s / wsum, 1.0);
+// sf:SURFACE_LIGHTING+
+    let ratio = select(1., angular / max(directional_weight, 1e-6), directional_weight > 1e-6);
+    return RcSample(s / wsum, 1.0, ratio);
+// sf:SURFACE_LIGHTING-
+    return RcSample(s / wsum, 1.0, angular / wsum);
+// sf:end
 }
-// sf:PATH_TRACE+
+// sf:PATH_TRACE|LAKE_REFLECTIONS|CACHE_VISIBILITY+
 
-// Joint-bilateral (exact plane-distance + normal) upsample for half-res
-// demodulated path-traced irradiance. Using plane distance `abs(dot(pq - p0, n_full))`
-// prevents distant buildings from merging at grazing angles while keeping corners crisp.
-fn rc_ray_rel_pt(hp: vec2<i32>, vd: f32) -> vec3<f32> {
+// Camera-relative point at the actual full-resolution sample of a half-res ray.
+fn rc_ray_rel(hp: vec2<i32>, vd: f32) -> vec3<f32> {
     let dims = rc_view.size.zw;
     let uv = (vec2<f32>(hp * 2) + 0.5) / dims;
     let ndc = vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 1.0, 1.0);
@@ -181,7 +208,48 @@ fn rc_ray_rel_pt(hp: vec2<i32>, vd: f32) -> vec3<f32> {
     let dir = w.xyz / w.w;
     return dir * (vd / max(dot(dir, look.cam_fwd.xyz), 1e-6));
 }
+// sf:LAKE_REFLECTIONS+
 
+// Close to the horizon adjacent pixels on one level lake can be tens of
+// metres apart along the view. The usual 4% view-depth test then rejects
+// both neighbours on every odd row. Compare heights on the lake plane
+// instead. Shading normals carry ripples and cannot define that plane.
+fn rc_lake_reflection(p: vec2<i32>, height: f32) -> RcSample {
+    // rr_trace samples pixel 2*q. Even pixels keep their exact ray.
+    let f = vec2<f32>(p) * 0.5;
+    let hd = vec2<i32>(rc_view.size.xy);
+    let base = min(vec2<i32>(f), hd - 1);
+    let fr = fract(f);
+    var s = vec4<f32>(0.0);
+    var total = 0.0;
+    for (var k = 0; k < 4; k++) {
+        let o = vec2<i32>(k & 1, k >> 1);
+        let w = select(1.0 - fr.x, fr.x, o.x == 1) * select(1.0 - fr.y, fr.y, o.y == 1);
+        let q = base + o;
+        if (w <= 0.0 || any(q >= hd)) {
+            continue;
+        }
+        let z = textureLoad(rc_refl_z, q, 0).r;
+        if (z < 0.0 || textureLoad(rc_gb_c, q * 2, 0).a >= 0.0) {
+            continue;
+        }
+        // Allow one centimetre of depth reconstruction error.
+        if (abs(rc_ray_rel(q, z).y - height) > 0.01) {
+            continue;
+        }
+        s += w * textureLoad(rc_refl, q, 0);
+        total += w;
+    }
+    if (total == 0.0) {
+        return rc_value(vec4<f32>(0.0), 0.0);
+    }
+    return rc_value(s / total, 1.0);
+}
+// sf:PATH_TRACE+
+
+// Joint-bilateral (exact plane-distance + normal) upsample for half-res
+// demodulated path-traced irradiance. Using plane distance `abs(dot(pq - p0, n_full))`
+// prevents distant buildings from merging at grazing angles while keeping corners crisp.
 fn rc_upsample_pt(t: texture_2d<f32>, tz: texture_2d<f32>, p: vec2<i32>, vd: f32, p0: vec3<f32>, n_full: vec3<f32>) -> RcSample {
     let fd = vec2<i32>(rc_view.size.zw);
     let hd = vec2<i32>(rc_view.size.xy);
@@ -211,7 +279,7 @@ fn rc_upsample_pt(t: texture_2d<f32>, tz: texture_2d<f32>, p: vec2<i32>, vd: f32
         if (nd < 0.6) {
             continue;
         }
-        let pq = rc_ray_rel_pt(q, z);
+        let pq = rc_ray_rel(q, z);
         let dist = abs(dot(pq - p0, n_full));
         if (dist < best_dist && dist <= plane_tol * 2.0) {
             best_dist = dist;
@@ -228,11 +296,11 @@ fn rc_upsample_pt(t: texture_2d<f32>, tz: texture_2d<f32>, p: vec2<i32>, vd: f32
     }
     if (wsum <= 1e-6) {
         if (any_valid) {
-            return RcSample(textureLoad(t, best_q, 0), 0.5);
+            return rc_value(textureLoad(t, best_q, 0), 0.5);
         }
-        return RcSample(vec4<f32>(0.0), 0.0);
+        return rc_value(vec4<f32>(0.0), 0.0);
     }
-    return RcSample(s / wsum, smoothstep(0.0, 0.15, wsum));
+    return rc_value(s / wsum, smoothstep(0.0, 0.15, wsum));
 }
 // sf:end
 
@@ -263,10 +331,19 @@ fn rc_upsample_shadow(t: texture_2d<f32>, tz: texture_2d<f32>, p: vec2<i32>, vd:
         wsum = wsum + bw;
     }
     if (wsum <= 1e-6) {
-        return RcSample(vec4<f32>(0.0), 0.0);
+        return rc_value(vec4<f32>(0.0), 0.0);
     }
-    return RcSample(s / wsum, 1.0);
+    return rc_value(s / wsum, 1.0);
 }
+
+// sf:SURFACE_LIGHTING+
+// As a reflected lobe broadens the filtered environment becomes its estimate.
+// Match both value and slope at the configured trace boundary. A rejected
+// ray always leaves the full raster reflection in place.
+fn rc_ray_weight(rough: f32, limit: f32) -> f32 {
+    return 1.0 - smoothstep(max(limit - 0.10, 0.0), max(limit, 1e-5), rough);
+}
+// sf:end
 
 struct RcOut {
     @location(0) color: vec4<f32>,
@@ -299,6 +376,10 @@ fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
     var add = vec3<f32>(0.0);
     var dbg = vec3<f32>(0.0);
     var any_term = false;
+// sf:SURFACE_LIGHTING+
+    // Cosine-filtered incident light. A valid black field replaces a bright probe.
+    var broad = vec4f(0.);
+// sf:end
 // sf:PATH_TRACE+
     if (rc_view.misc.x > 1.5) {
         let fade = (1.0 - lk_smooth(rc_view.gi.z, rc_view.gi.w, vd)) * rc_view.gi.y;
@@ -313,6 +394,9 @@ fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
             let gb = textureLoad(rc_gb_b, p, 0);
             let sky_vis = clamp(s.v.a, 0.0, 1.0);
             let e = s.v.rgb + rc_sh(n_pt) * ga.a * (sky_vis * 0.65);
+// sf:PATH_TRACE&SURFACE_LIGHTING+
+            broad = vec4f(e / LK_PI, s.w);
+// sf:PATH_TRACE+
             let ao = rc_multi_bounce(mix(gb.a, 1.0, 0.15));
             let traced = gb.rgb * e * ao;
             add = fade * s.w * (traced - ga.rgb);
@@ -339,17 +423,20 @@ fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
         let fade = (1.0 - lk_smooth(rc_view.gi.z, rc_view.gi.w, vd)) * rc_view.gi.y * day_gi;
         if (fade > 0.0) {
 // sf:RT_REFINE-
-        let s = rc_upsample(rc_gi, rc_gi_z, p, vd);
+        let s = rc_upsample(rc_gi, rc_gi_z, p, vd, true);
 // sf:RT_REFINE+
-        let s = rc_upsample(rc_gi, rc_gi_z, p, vd, n_up);
+        let s = rc_upsample(rc_gi, rc_gi_z, p, vd, n_up, true);
 // sf:end
         if (s.w > 0.0) {
             let ga = textureLoad(rc_gb_a, p, 0);
             let gb = textureLoad(rc_gb_b, p, 0);
             let n = normalize(gn.xyz * 2.0 - 1.0);
-            // Keep a realistic residual indirect canyon floor so deeply occluded alleys never
-            // collapse to pure black, while preserving crisp traced bounce color & occlusion.
             let sky_vis = clamp(s.v.a, 0.0, 1.0);
+// sf:SURFACE_LIGHTING+
+            // The unresolved sky remains hemispherical. The second depth channel
+            // carries a direction estimate for traced incident radiance only.
+            broad = vec4f((s.v.rgb * s.directional + rc_sh(n) * ga.a * sky_vis) / LK_PI, s.w);
+// sf:end
 // sf:!INTERIOR_PBR&!INTERIOR_VOLUMES_ALL+
             let inside = 0.0;
             let amb_scale = 1.0;
@@ -358,9 +445,13 @@ fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
             let inside = smoothstep(0.05, 0.35, in_box);
             let amb_scale = mix(1.0, mix(0.18, 0.85, sky_vis), inside);
 // sf:end
-// sf:RT_REFINE-
+// sf:DYNAMIC_LIGHTING|ENCLOSED_LIGHT|SOURCE_LIGHTING+
+            // An opaque miss through the portal can see sky. A confirmed hit
+            // in the room already carries any return from the rig or a lamp.
+            let e = s.v.rgb + rc_sh(n) * ga.a * sky_vis;
+// sf:!RT_REFINE&!DYNAMIC_LIGHTING&!ENCLOSED_LIGHT&!SOURCE_LIGHTING+
             let e = s.v.rgb + look.ambient.xyz * amb_scale + rc_sh(n) * ga.a * mix(0.08 * (1.0 - inside), 1.0, sky_vis);
-// sf:RT_REFINE+
+// sf:RT_REFINE&!DYNAMIC_LIGHTING&!ENCLOSED_LIGHT&!SOURCE_LIGHTING+
             // (`--rt-refine`) the sky floor in the traced shade outdoors, none inside sealed interiors.
             let day_out = smoothstep(0.02, 0.16, look.sun.y) * (1.0 - inside);
             let cool_sh = mix(vec3<f32>(1.0), mix(vec3<f32>(0.90, 0.97, 1.12), vec3<f32>(1.0), sky_vis), day_out);
@@ -410,7 +501,11 @@ fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
                         // Half-resolution pre-evaluated DDGI irradiance (`rc_eval_half` bound in
                         // `rc_gi`/`rc_gi_z`) with normal+depth joint-bilateral upsample and exact
                         // full-res fallback on rejected 1-px silhouette edges.
+// sf:CACHE_VISIBILITY+
+                        let hs = rc_reconstruct_cache(p, rel, n_up, vd);
+// sf:RADIANCE_CACHE&!CACHE_VISIBILITY+
                         let hs = rc_upsample_shadow(rc_gi, rc_gi_z, p, vd, n_up);
+// sf:RADIANCE_CACHE+
                         if (hs.w > 0.0) {
                             ddgi = hs.v;
                         } else {
@@ -423,15 +518,24 @@ fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
                         let ga = textureLoad(rc_gb_a, p, 0);
                         var ga_rgb = ga.rgb;
                         if (rc_view.shadow_dbg.z > 1.5) {
-                            let ga_p = clamp(ga.rgb, vec3<f32>(0.0), vec3<f32>(0.999));
-                            ga_rgb = (ga_p / (vec3<f32>(1.0) - ga_p)) / max(look.key.w, 1e-3);
+                            ga_rgb = rc_decode_diffuse(ga, look.key.w);
                         }
+                        let ao_rc = rc_multi_bounce(mix(gb.a, 1.0, 0.35));
+// sf:DYNAMIC_LIGHTING+
+                        // The probe integral already includes escaping sky rays. Replace
+                        // the raster estimate as confidence rises, including when black.
+                        let ddgi_e = ddgi.rgb;
+                        let blend_w = ddgi.a * dist_fade;
+// sf:RADIANCE_CACHE&!DYNAMIC_LIGHTING+
                         let inside_rc = smoothstep(0.05, 0.35, in_box);
                         let amb_scale = mix(1.0, 0.22, inside_rc);
-                        let ao_rc = rc_multi_bounce(mix(gb.a, 1.0, 0.35));
                         let ddgi_e = ddgi.rgb + look.ambient.xyz * amb_scale;
-                        let traced_rc = gb_rgb * ddgi_e * ao_rc;
                         let blend_w = mix(0.65, 0.45, inside_rc) * ddgi.a * dist_fade;
+// sf:RADIANCE_CACHE+
+// sf:RADIANCE_CACHE&SURFACE_LIGHTING+
+                        broad = vec4f(ddgi.rgb / LK_PI, clamp(ddgi.a * dist_fade, 0., 1.));
+// sf:RADIANCE_CACHE+
+                        let traced_rc = gb_rgb * ddgi_e * ao_rc;
                         add = add + blend_w * (traced_rc - ga_rgb);
                         any_term = true;
                     }
@@ -457,22 +561,45 @@ fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
             rc_skip_refl = textureLoad(rc_gb_c, p, 0).a >= 0.10;
         }
 // sf:end
-        var s = RcSample(vec4<f32>(0.0), 0.0);
+        var s = rc_value(vec4<f32>(0.0), 0.0);
         if (fade > 0.0 && !rc_skip_refl) {
             if (is_glass) {
                 let gv = textureLoad(rc_glass_refl, p, 0);
-                s = RcSample(gv, select(0.0, 1.0, gv.a >= 0.0));
+                s = rc_value(gv, select(0.0, 1.0, gv.a >= 0.0));
+// sf:LAKE_REFLECTIONS+
+            } else if (textureLoad(rc_gb_c, p, 0).a < 0.0) {
+                s = rc_lake_reflection(p, w4.y / w4.w);
+// sf:end
             } else {
 // sf:RT_REFINE-
-                s = rc_upsample(rc_refl, rc_refl_z, p, vd);
+                s = rc_upsample(rc_refl, rc_refl_z, p, vd, false);
 // sf:RT_REFINE+
-                s = rc_upsample(rc_refl, rc_refl_z, p, vd, n_up);
+                s = rc_upsample(rc_refl, rc_refl_z, p, vd, n_up, false);
 // sf:end
             }
         }
+// sf:SURFACE_LIGHTING+
+        // At the cutoff replace the directional ray with the filtered hemisphere
+        // where available. Otherwise retain the raster environment. Weight the
+        // two contributions as a convex mix to avoid adding the same light twice.
+        if (!is_glass && !rc_skip_refl && fade > 0. && broad.a > 0.) {
+            let env = textureLoad(rc_gb_c, p, 0);
+            let limit = rc_view.misc.y - 1.;
+            if (limit > 0. && env.a >= max(0., limit - 0.10)) {
+                let response = textureLoad(rc_gb_d, p, 0).rgb;
+                let share = (1. - rc_ray_weight(env.a, limit)) * clamp(broad.a, 0., 1.);
+                add += fade * share * (response * broad.rgb - env.rgb);
+                any_term = true;
+            }
+        }
+// sf:end
         if (fade > 0.0 && s.w > 0.0) {
             let gc = textureLoad(rc_gb_c, p, 0);
-            let gd = textureLoad(rc_gb_d, p, 0);
+            var gd = textureLoad(rc_gb_d, p, 0);
+// sf:WAVE_OPTICS&LAKE_REFLECTIONS+
+            // D.gb on a lake hold the normal residual consumed by rr_trace.
+            if (gc.a < 0.0) { gd = gd.rrra; }
+// sf:end
 // sf:!INTERIOR_PBR&!INTERIOR_VOLUMES_ALL+
             let traced = gd.rgb * s.v.rgb;
 // sf:INTERIOR_PBR|INTERIOR_VOLUMES_ALL+
@@ -490,7 +617,13 @@ fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
             // `gc.rgb` carries only `indirect_s` (env IBL + SSR + glass coat) from `look_light.wgsl`
             // — never `local_lit` / `sky_cine_streaks` — so swapping `gc.rgb` for `traced` replaces
             // SSR cleanly without double-counting while leaving wet-asphalt GGX streaks 100% additive.
+// sf:SURFACE_LIGHTING+
+            let limit = rc_view.misc.y - 1.;
+            let trace_fraction = select(rc_ray_weight(gc.a, limit), 1., is_glass || gc.a < 0. || limit <= 0.);
+            add += fade * trace_fraction * (traced - gc.rgb);
+// sf:SURFACE_LIGHTING-
             add = add + fade * (traced - gc.rgb);
+// sf:end
             if (rc_view.misc.w > 0.5) {
                 if (rc_view.misc.w > 5.5) {
                     dbg = vec3<f32>(clamp(s.v.a / 50.0, 0.0, 1.0), clamp(s.v.a / 5.0, 0.0, 1.0), select(0.0, 1.0, s.v.a >= 0.0 && s.v.a < 1.0));

@@ -10,7 +10,7 @@ use crate::camera::DriveCamera;
 use crate::character::Character;
 use crate::tuning::{FIXED_STEP_S, GRAVITY_MPS2, capsule};
 use crate::world::{CollisionWorld, RayHit, layer};
-use crate::{Mode, Player, StepInput};
+use crate::{Mode, Player, StepInput, WeatherPhysics};
 use glam::{DQuat, DVec3};
 use rapier3d::prelude::*;
 
@@ -222,12 +222,12 @@ impl Bicycle {
         world.physics.bodies[self.body].wake_up(true);
     }
 
-    fn ride(&mut self, world: &mut CollisionWorld, input: &StepInput, wet: f64) {
+    fn ride(&mut self, world: &mut CollisionWorld, input: &StepInput, weather: &WeatherPhysics) {
         let Some(contact) = self.support(world) else {
             return;
         };
         let dt = FIXED_STEP_S;
-        let traction = 1.0 - 0.36 * wet.clamp(0.0, 1.0);
+        let traction = 1.0 - 0.36 * weather.wetness.clamp(0.0, 1.0);
         let pedal = if input.keyboard_forward {
             1.0
         } else {
@@ -244,7 +244,11 @@ impl Bicycle {
         let speed = vel.dot(prev);
 
         let cruise_accel = (power / (WEIGHT_KG * speed.max(1.0))).min(1.75);
-        let drag = 0.055 + 0.0039 * speed * speed;
+        // Project gusts onto the pitched frame. An overtaking tailwind can
+        // accelerate the rider, while rolling resistance always opposes travel.
+        let [wx, wz] = weather.effective_wind();
+        let air = wx * prev.x + wz * prev.z - speed;
+        let air_accel = 0.0039 * air * air.abs();
         let drive = if brake > 0.0 {
             0.0
         } else {
@@ -254,8 +258,8 @@ impl Bicycle {
         // gravity impulse Rapier is about to add so a held brake also holds a hill.
         let gravity = world_vec(world.physics.gravity) * dt;
         let gravity_step = gravity.dot(prev);
-        let free_speed = speed + drive * dt + gravity_step;
-        let resistance = (drag + 4.8 * traction * brake) * dt;
+        let free_speed = speed + (drive + air_accel) * dt + gravity_step;
+        let resistance = (0.055 + 4.8 * traction * brake) * dt;
         let next = free_speed - free_speed.clamp(-resistance, resistance);
 
         let lateral_limit = 4.8 * traction;
@@ -520,9 +524,9 @@ impl Player {
                 handbrake: true,
                 ..Default::default()
             };
-            self.bicycles[i].ride(world, &brake, self.weather.wetness);
+            self.bicycles[i].ride(world, &brake, &self.weather);
         } else {
-            self.bicycles[i].ride(world, input, self.weather.wetness);
+            self.bicycles[i].ride(world, input, &self.weather);
         }
     }
 

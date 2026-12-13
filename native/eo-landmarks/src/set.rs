@@ -211,6 +211,10 @@ pub fn claimed_records() -> std::collections::HashSet<String> {
         out.extend(crate::dolores_park::CLAIMED_BUILDINGS.iter().map(|s| (*s).to_string()));
     }
     out.extend(crate::dolores_landmarks::claims().iter().map(|s| (*s).to_string()));
+    if crate::palace::enabled() {
+        out.insert(crate::palace::HALL_RECORD.to_string());
+        out.extend(crate::palace::CLAIMS.iter().copied().map(str::to_owned));
+    }
     out
 }
 
@@ -1610,6 +1614,16 @@ impl LandmarkSet {
         // the leaves' waxy cuticle: a dielectric of moderate gloss.
         self.structures.push(Structure { cast: true, footway: false, kit: None, name: "palms:leaves".into(), material: plain_material(0.55, 0.0, "facade-painted"), mesh: p.leaves });
         Some((p.count, tris))
+    }
+
+    /// Keep the Palace's open arches and their solid supports together in the scene.
+    pub fn add_palace(&mut self, ground_at: &dyn Fn(f64, f64) -> f64) {
+        if crate::palace::enabled() {
+            let lagoon = self.inland_water.as_deref().and_then(|w| w.by_id(crate::palace::LAGOON_ID));
+            let (structures, surfaces) = crate::palace::build(ground_at, lagoon);
+            self.structures.extend(structures);
+            self.promenade_surfaces.push(surfaces);
+        }
     }
 
     /// Mission Dolores Park hardscape (dolores_park.rs) seated on the drawn

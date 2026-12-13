@@ -83,6 +83,17 @@ fn lm_bump(n: vec3<f32>, dpx: vec3<f32>, dpy: vec3<f32>, h: f32, hx: f32, hy: f3
 // night (LM_F_FLOOD).
 fn lm_surface(s: ptr<function, Surface>, m: Material, world: vec3<f32>, n: vec3<f32>, dpx: vec3<f32>, dpy: vec3<f32>, bank_distance: f32) {
     lm_surface_kind(s, m, world, n, dpx, dpy, bank_distance);
+// sf:CLADDING_FINISH+
+    if (lm_kind(m.flags) == 6u && (*s).albedo.r - (*s).albedo.b <= LM_GC_WARM_FROM * max((*s).albedo.r, 1e-3)) {
+        // Finish the scanned sheet before evaluating its projectors.
+        lk_sheet = true;
+        return;
+    }
+// sf:SKIP_CLADDING_FLOOD&!CLADDING_FINISH+
+    if (lm_kind(m.flags) == 6u && (*s).albedo.r - (*s).albedo.b <= LM_GC_WARM_FROM * max((*s).albedo.r, 1e-3)) {
+        return;
+    }
+// sf:end
     if (LM_V3) {
         lm_flood3(s, m, world); // projector rigs (eo-landmarks towers3.rs)
     } else {
@@ -882,9 +893,19 @@ fn lm_aaa_roof(s: ptr<function, Surface>, world: vec3<f32>, n: vec3<f32>, dpx: v
         // aggregate ballast drift, ponding stains & strict matte roughness guard (zero blue pool roofs).
         let macro_p = st_noise(world.xz / 6.2 + seed * 1.7);
         let stain = lm_ss(0.56, 0.86, macro_p);
+        var base_rough = max((*s).rough, select(0.80, 0.64, (*s).metal >= 0.25));
+        var min_rough = 0.62;
+// sf:AAA_BUILDINGS&SURFACE_LIGHTING+
+        // Only a pure conductor with no coating class can use its smoother authored finish.
+        // Keep the membrane guard on paint, aggregate, oxide and mixed materials.
+        if ((*s).metal == 1.0 && (*s).env <= 0 && (*s).rough < 0.64) {
+            base_rough = (*s).rough;
+            min_rough = base_rough;
+        }
+// sf:AAA_BUILDINGS+
         if (fp > 0.85) {
             (*s).albedo = c * (1.0 - 0.18 * stain);
-            (*s).rough = clamp(max((*s).rough, select(0.80, 0.64, (*s).metal >= 0.25)), 0.62, 0.96);
+            (*s).rough = clamp(base_rough, min_rough, 0.96);
         } else {
             let keep_seam = 1.0 - lm_ss(0.04, 0.28, fp);
             let strip_d = lm_line(world.x + seed.x * 3.1, 1.15);
@@ -896,7 +917,7 @@ fn lm_aaa_roof(s: ptr<function, Surface>, world: vec3<f32>, n: vec3<f32>, dpx: v
             let roll_tone = (st_hash(vec2<f32>(floor((world.x + seed.x * 3.1) / 1.15), floor(seed.y * 31.0))) - 0.5) * 0.08 * keep_seam;
             (*s).albedo = c * (0.94 + 0.12 * grain_p * (1.0 - lm_ss(0.06, 0.35, fp)) + roll_tone)
                 * (1.0 - 0.22 * stain) * (1.0 + 0.12 * gravel) * (1.0 - 0.24 * seam);
-            (*s).rough = clamp(max((*s).rough, select(0.80, 0.64, (*s).metal >= 0.25)) + 0.05 * gravel - 0.06 * stain, 0.62, 0.96);
+            (*s).rough = clamp(base_rough + 0.05 * gravel - 0.06 * stain, min_rough, 0.96);
             (*s).ao = clamp((*s).ao * (1.0 - 0.20 * seam), 0.25, 1.0);
         }
     }
@@ -4657,6 +4678,22 @@ fn lm_conservatory_surface(
     }
 }
 
+// A zero bay is the skyline builder's tag for unpanelled precast.
+// The landmark pipeline can compile out the detail lobes independently
+// of the building family. A missing detail pass must not create joints.
+// sf:CONTINUOUS_SURFACES+
+const LM_CONTINUOUS_TRIM: bool = true;
+// sf:end
+// sf:CONTINUOUS_SURFACES-
+const LM_CONTINUOUS_TRIM: bool = false;
+// sf:end
+
+fn lm_plain_precast(s: ptr<function, Surface>, local: vec3<f32>) {
+    let tone = lm_noise(local / LM_PC_PATCH_M) * (LM_PC_PATCH_TONE * 0.65);
+    (*s).albedo = (*s).albedo * (1.0 + tone);
+    (*s).rough = clamp((*s).rough + tone * (LM_PC_ROUGH_SPREAD / max(1e-3, LM_PC_PATCH_TONE)), 0.4, 0.95);
+}
+
 fn lm_building_surface(s: ptr<function, Surface>, m: Material, kind: u32, world: vec3<f32>, n: vec3<f32>, dpx: vec3<f32>, dpy: vec3<f32>) {
     let local = world - vec3<f32>(m.params.z, 0.0, m.params.w);
     let fr = fa_frame(n);
@@ -4673,9 +4710,7 @@ fn lm_building_surface(s: ptr<function, Surface>, m: Material, kind: u32, world:
         if (m.rough_flatten < 0.05) {
             // Contract with skyline.rs: `precast` with `bayM=0, storeyM=0` denotes landmark masonry
             // trim, corner piers, cornices & roofs (never clamp bayM to 0.1 m V-grooves).
-            let tone = lm_noise(local / LM_PC_PATCH_M) * (LM_PC_PATCH_TONE * 0.65);
-            (*s).albedo = (*s).albedo * (1.0 + tone);
-            (*s).rough = clamp((*s).rough + tone * (LM_PC_ROUGH_SPREAD / max(1e-3, LM_PC_PATCH_TONE)), 0.4, 0.95);
+            lm_plain_precast(s, local);
         } else {
             let cellm = vec2<f32>(max(m.rough_flatten, 0.1), max(m.thin_absorption, 0.1));
             let cell = floor(uv / cellm);
@@ -4714,6 +4749,11 @@ fn lm_building_surface(s: ptr<function, Surface>, m: Material, kind: u32, world:
             // Contract with skyline.rs: `precast` with `bayM=0, storeyM=0` denotes landmark masonry
             // trim, cornices, entablatures & pier walls (skip the 40 mm tower V-groove grid).
             lm_aaa_masonry(s, world, n, dpx, dpy, lm_seed, 4.2, true);
+            aaa_bldg_on = true;
+            aaa_glass_cov = 0.0;
+        } else if (LM_CONTINUOUS_TRIM && is_trim_or_roof) {
+            lm_plain_precast(s, local);
+            // Keep the same lighting classification as the panel branch.
             aaa_bldg_on = true;
             aaa_glass_cov = 0.0;
         } else {
