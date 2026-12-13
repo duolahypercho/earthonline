@@ -1281,24 +1281,13 @@ fn build_pier7(
             (fallback_ring.as_slice(), ground_at(entry_p[0], entry_p[1]))
         }
     };
-    // Probe drawn footway/quay-apron height across Pier 7's entry throat (`v = -3.8..-13.0 m`):
-    // where `waterfront.rs`'s quay apron / `quay-fill` ramp overlaps the throat slightly higher
-    // than `pier.deck_y`, lift the timber deck cleanly above that wedge (clamped `<= +0.35 m`)
-    // so zero concrete triangles can poke through Pier 7's weathered timber planks!
-    let mut throat_y = base_deck_y;
-    for &tv in &[-3.8, -5.0, -7.0, -9.5, -12.5] {
-        for &tu in &[-364.0, -360.0, -355.0, -350.0, -347.0] {
-            let tp = f.uv_world(tu, tv);
-            if crate::waterfront::point_in_ring(ring, tp[0], tp[1]) {
-                let gy = ground_at(tp[0], tp[1]);
-                if gy <= base_deck_y + 0.35 {
-                    throat_y = throat_y.max(gy);
-                }
-            }
-        }
-    }
+    // Sit Pier 7's weathered timber planking flush (26 mm plank thickness) on the real pier
+    // concrete deck (`base_deck_y`) so there is zero threshold step, the 24 cm perimeter bull-rail
+    // curb stays exposed, and pedestrians walking at `base_deck_y` stand cleanly on the planks.
+    // (`ShorePress::suppresses_street_ground` keeps `eo-street`'s unpressed `ground_overlay`
+    // triangles off the pier throat so no artificial lift is needed.)
     let deck_y = base_deck_y;
-    let wood_top = throat_y + 0.026;
+    let wood_top = deck_y + 0.026;
     // Standard SF pier guard height (`waterfront::PIER_GUARD_M`, 42 in = 1.067 m).
     let rail_h = crate::waterfront::PIER_GUARD_M;
 
@@ -1375,10 +1364,11 @@ fn build_pier7(
 
     // 3c. Two massive rough-hewn pink-grey granite bench blocks symmetrically framing Pier 7 entry
     //     (verified detail from Wikimedia `04_Pontoon_Pier_7_San_Francisco_July_2022.jpg`,
-    //     placed at `v = -8.4 m` where both north & south sides sit comfortably inside the real ring).
-    if let Some((ua, ub)) = pier7_u_span_at_v(f, ring, -8.4) {
-        for (i, bu) in [ua + 2.35, ub - 2.35].into_iter().enumerate() {
-            let gp = f.uv_world(bu, -8.4);
+    //     placed at `v = -9.8 m` past the north-west notch edge `v = -8.62..-8.28 m` so both
+    //     left & right blocks sit symmetrically >= 2.4 m inside Pier 7's real 29-vertex ring).
+    if let Some((ua, ub)) = pier7_u_span_at_v(f, ring, -9.8) {
+        for (i, bu) in [ua + 2.45, ub - 2.45].into_iter().enumerate() {
+            let gp = f.uv_world(bu, -9.8);
             if !crate::waterfront::point_in_ring(ring, gp[0], gp[1])
                 || crate::waterfront::ring_distance(ring, gp[0], gp[1]) < 0.95
             {
@@ -2118,11 +2108,10 @@ mod tests {
         assert!(granite.mesh.min_y < flat_y - 0.10, "granite planters/curbs must skirt below grade: min_y={}", granite.mesh.min_y);
         assert!(precast.mesh.min_y < flat_y - 0.10, "precast planters/bollards must skirt below grade: min_y={}", precast.mesh.min_y);
 
-        // Pier 7 timber deck sits cleanly above the max of queried Pier 7 deck datum and any
-        // overlapping entry-throat apron (`max(2.45, flat_y) + 0.026`), burying quay-fill wedges
-        // while every Pier 7 timber vertex stays strictly inside the real 29-vertex Pier 7 ring!
+        // Pier 7 timber deck sits flush (`deck_y + 0.026`) on the real pier slab (zero threshold
+        // step), while every Pier 7 timber vertex stays strictly inside the real 29-vertex ring.
         let pier_wood = built.structures.iter().find(|s| s.name == "embarcadero:pier7-deck:wood").unwrap();
-        let expected_wood_y = 2.45f64.max(flat_y) + 0.026;
+        let expected_wood_y = 2.45 + 0.026;
         assert!(
             (pier_wood.mesh.max_y - expected_wood_y).abs() < 0.01,
             "Pier 7 timber deck height mismatch: {} vs {expected_wood_y}",
@@ -2312,5 +2301,119 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn pier7_flush_deck_symmetric_granite_benches_and_throat_overlay_suppression() {
+        let _g = TEST_LOCK.lock().unwrap();
+        let old_gs = eo_data::groundscale::scale();
+        eo_data::groundscale::set_scale(1.0);
+        let paths = eo_data::DataPaths::discover().expect("discover SF data paths");
+        let elev = eo_data::ElevationGrid::load(&paths).expect("load sf-elevation.bin.gz");
+        let boundary = eo_water::load_boundary(&paths.repo_root).expect("load boundary");
+        let oracle = eo_water::shoreline::Oracle::citywide(&boundary).expect("oracle");
+        let js = crate::LandmarksJs::get();
+        let sh = &js.shore;
+        let beaches = crate::shore::load_beaches(&paths.repo_root).expect("beaches");
+        let rule = crate::shore::BeachRule {
+            beaches: &beaches,
+            reach_m: sh.beach_wall_reach_m,
+            wide_reach_m: sh.wide_foreshore_reach_m,
+            wide_sources: &sh.wide_foreshore_sources,
+        };
+        let road_lift = eo_data::one_ground::on_street(sh.road_lift);
+        let mut rings = crate::waterfront::load_pier_rings(&paths.repo_root).expect("pier rings");
+        let line_rings = crate::waterfront::load_pier_line_rings(&paths.repo_root, &rings).expect("line rings");
+        rings.extend(line_rings);
+        let piers = crate::waterfront::plan_piers(&rings, &oracle, &|x, z| elev.sample(x, z), js.sea_level_y, road_lift);
+        let (edges, _) = crate::waterfront::classify_edges(&oracle, &|x, z| elev.sample(x, z), js.sea_level_y, &rule, &piers);
+        let press = crate::waterfront::ShorePress::new(js.sea_level_y, &edges, &piers);
+
+        let f = Frame::current();
+        let probe = pier7_probe_xz();
+        let (ring, deck_y) = press.pier_at(probe[0], probe[1]).expect("real Pier 7 ring");
+
+        // 1. Timber deck stays flush (`deck_y + 0.026`, zero 35 cm threshold step) even when
+        //    raw unpressed ground returns `deck_y + 0.35 m` across Pier 7's throat.
+        set_enabled(true);
+        let built = build(&|_, _| deck_y + 0.35, &|_, _| false, Some((ring, deck_y)));
+        clear_override();
+        let deck = built
+            .structures
+            .iter()
+            .find(|s| s.name == "embarcadero:pier7-deck:wood")
+            .expect("pier7 timber deck");
+        let max_deck_y = deck
+            .mesh
+            .positions
+            .chunks_exact(3)
+            .map(|p| f64::from(p[1]))
+            .fold(f64::NEG_INFINITY, f64::max);
+        assert!(
+            (max_deck_y - (deck_y + 0.026)).abs() < 0.005,
+            "Pier 7 timber deck must sit flush at deck_y + 0.026 ({:.3}), got {max_deck_y:.3}",
+            deck_y + 0.026
+        );
+
+        // 2. Both left and right rough-hewn pink-grey granite entry bench blocks must exist
+        //    symmetrically inside Pier 7's real 29-vertex ring at `v = -9.8 m`.
+        let (ua, ub) = pier7_u_span_at_v(&f, ring, -9.8).expect("Pier 7 span at v=-9.8");
+        let mid_u = 0.5 * (ua + ub);
+        for (side, bu) in [("left", ua + 2.45), ("right", ub - 2.45)] {
+            let gp = f.uv_world(bu, -9.8);
+            assert!(
+                crate::waterfront::point_in_ring(ring, gp[0], gp[1]),
+                "{side} granite bench block outside Pier 7 ring"
+            );
+            let rd = crate::waterfront::ring_distance(ring, gp[0], gp[1]);
+            assert!(rd >= 1.5, "{side} granite bench block too close to Pier 7 edge: {rd:.2} m");
+        }
+        let granite = built
+            .structures
+            .iter()
+            .find(|s| s.name == "embarcadero:granite:granite")
+            .expect("granite structure");
+        let mut left_verts = 0usize;
+        let mut right_verts = 0usize;
+        for p in granite.mesh.positions.chunks_exact(3) {
+            let (u, v) = f.world_to_uv_surv(f64::from(p[0]), f64::from(p[2]));
+            if (-12.0..=-7.5).contains(&v) && (-368.0..=-344.0).contains(&u) {
+                if u < mid_u - 2.0 {
+                    left_verts += 1;
+                } else if u > mid_u + 2.0 {
+                    right_verts += 1;
+                }
+            }
+        }
+        assert!(left_verts >= 24, "missing left Pier 7 granite bench block (verts={left_verts})");
+        assert!(right_verts >= 24, "missing right Pier 7 granite bench block (verts={right_verts})");
+
+        // 3. `ShorePress::suppresses_street_ground` suppresses every floating 2 m `ground_overlay`
+        //    vertex across Pier 7's throat while leaving the Embarcadero promenade untouched.
+        for &(x, z) in &[
+            (1996.0, -2296.0), (1998.0, -2296.0), (2000.0, -2296.0),
+            (1996.0, -2294.0), (1998.0, -2294.0), (2000.0, -2294.0),
+            (1998.0, -2292.0), (2000.0, -2292.0), (1998.0, -2290.0),
+        ] {
+            let y = elev.ground(x, z);
+            assert!(
+                press.suppresses_street_ground(x, z, y),
+                "Pier 7 throat lattice vertex ({x},{z}) must suppress street ground_overlay"
+            );
+        }
+        for &(label, u, v) in &[
+            ("ferry_plaza", 0.0, 22.0),
+            ("fmarket", 0.0, 42.0),
+            ("median", -220.0, 35.0),
+            ("south_prom", 280.0, 6.0),
+        ] {
+            let pt = f.uv_world(u, v);
+            let y = elev.ground(pt[0], pt[1]);
+            assert!(
+                !press.suppresses_street_ground(pt[0], pt[1], y),
+                "promenade site {label} must not suppress street ground_overlay"
+            );
+        }
+        eo_data::groundscale::set_scale(old_gs);
     }
 }

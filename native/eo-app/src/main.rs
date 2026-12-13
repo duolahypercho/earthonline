@@ -3420,11 +3420,16 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
         (None, structures)
     } else { (None, Vec::new()) };
     let inland_water = landmark_set.as_ref().and_then(|s| s.inland_water.clone());
+    let shore_press = landmark_set.as_ref().and_then(|s| s.press.clone());
+    let pier_ground_water = eo_landmarks::embarcadero_detail::enabled()
+        .then(|| shore_press.clone())
+        .flatten();
     // The street ground (eo-street `ground_overlay`) must stand down wherever coastal
-    // water press, Golden Gate Park's carved lakes/shorelines/bridge banks, OR citywide
-    // mapped lakes own the terrain, otherwise uncarved raw-DEM triangles float over water.
+    // water press, pier decks/shore press, Golden Gate Park's carved lakes/shorelines/bridge
+    // banks, OR citywide mapped lakes own the terrain, otherwise uncarved raw-DEM triangles
+    // float over water or pier entry throats.
     if let Some(sw) = &street_world
-        && (press.is_some() || park.is_some() || inland_water.is_some())
+        && (press.is_some() || park.is_some() || inland_water.is_some() || pier_ground_water.is_some())
     {
         let p = press.clone();
         let g = sw.terrain.grid.clone();
@@ -3443,14 +3448,19 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
             {
                 return true;
             }
-            let Some(p) = &p else { return false };
             let y = g.ground(x, z);
+            if pier_ground_water
+                .as_ref()
+                .is_some_and(|sp| sp.suppresses_street_ground(x, z, y))
+            {
+                return true;
+            }
+            let Some(p) = &p else { return false };
             (p.field.press_ground_rings(x, z, y) - y).abs() > 0.01
                 || (p.field.press_beach(x, z, y) - y).abs() > 0.01
         }));
     }
     eo_landmarks::park_aaa::set_suppressed(0);
-    let shore_press = landmark_set.as_ref().and_then(|s| s.press.clone());
     // a terrain vertex's colour from the open-space ground: beach
     // sand (its shore distance, metres inland, in the alpha byte: 1.5 a metre
     // from 64 m offshore; 255 is no beach) or a green's tone; sRGB bytes as

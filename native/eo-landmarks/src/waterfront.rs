@@ -952,6 +952,10 @@ pub struct ShorePress {
 /// bay water pass draw cleanly over the submerged footprint without touching real dry quays.
 pub const SUNKEN_LAND_REACH_M: f64 = 26.0;
 pub const SUNKEN_LAND_CEILING_M: f64 = 0.15;
+/// Extra border (m) beyond a pier outline ring where `eo-street`'s 2 m `ground_overlay`
+/// lattice must stand down (`2.0 m` terrain-press apron + `1.0 m` half-cell overhang guard)
+/// so unpressed raw-DEM triangles cannot bridge across pier entry throats.
+pub const PIER_GROUND_SUPPRESS_M: f64 = 3.0;
 
 impl ShorePress {
     /// The walled and pier edges the press stands behind.
@@ -972,6 +976,27 @@ impl ShorePress {
         None
     }
 
+    /// True where a built pier deck (plus `PIER_GROUND_SUPPRESS_M` border) or shore-edge press
+    /// owns the terrain, so `eo-street`'s 2 m `ground_overlay` stands down instead of floating
+    /// unpressed concrete triangles across pier entry throats.
+    pub fn suppresses_street_ground(&self, x: f64, z: f64, y: f64) -> bool {
+        if (self.press(x, z, y) - y).abs() > 0.01 {
+            return true;
+        }
+        let key = ((x / self.cell).floor() as i64, (z / self.cell).floor() as i64);
+        let Some(list) = self.pier_cells.get(&key) else { return false };
+        for &i in list {
+            let (ring, mn, mx, _) = &self.piers[i as usize];
+            if x < mn[0] || x > mx[0] || z < mn[1] || z > mx[1] {
+                continue;
+            }
+            if point_in_ring(ring, x, z) || ring_distance(ring, x, z) < PIER_GROUND_SUPPRESS_M {
+                return true;
+            }
+        }
+        false
+    }
+
 
     pub fn new(sea: f64, edges: &[ShoreEdge], piers: &[Pier]) -> Self {
         let cell = 32.0;
@@ -989,10 +1014,16 @@ impl ShorePress {
         }
         let mut pier_cells: HashMap<(i64, i64), Vec<u32>> = HashMap::new();
         let mut list = Vec::new();
+        let pier_pad = PIER_GROUND_SUPPRESS_M.max(2.0);
         for (i, p) in piers.iter().enumerate() {
-            list.push((p.ring.clone(), [p.min[0] - 2.0, p.min[1] - 2.0], [p.max[0] + 2.0, p.max[1] + 2.0], p.deck_y));
-            for r in ((p.min[1] - 2.0) / cell).floor() as i64..=((p.max[1] + 2.0) / cell).floor() as i64 {
-                for c in ((p.min[0] - 2.0) / cell).floor() as i64..=((p.max[0] + 2.0) / cell).floor() as i64 {
+            list.push((
+                p.ring.clone(),
+                [p.min[0] - pier_pad, p.min[1] - pier_pad],
+                [p.max[0] + pier_pad, p.max[1] + pier_pad],
+                p.deck_y,
+            ));
+            for r in ((p.min[1] - pier_pad) / cell).floor() as i64..=((p.max[1] + pier_pad) / cell).floor() as i64 {
+                for c in ((p.min[0] - pier_pad) / cell).floor() as i64..=((p.max[0] + pier_pad) / cell).floor() as i64 {
                     pier_cells.entry((c, r)).or_default().push(i as u32);
                 }
             }
