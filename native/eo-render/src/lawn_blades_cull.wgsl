@@ -101,6 +101,29 @@ fn lb_lawn_wear(p: vec2<f32>) -> vec2<f32> {
     return vec2<f32>(thin_w, bare_w);
 }
 
+// (`--corridor-grass`) Organic meandering park foot-desire paths across wide SF lawns
+// (Alamo Square, Golden Gate Park, Dolores Park): domain-warped coprime-wavelength ridged
+// ribbons gated by a broad macro occupancy mask so soft worn trails meander naturally across
+// portions of open lawns without ever repeating on a visible grid.
+// Returns vec2(path_thin, path_core).
+fn lb_desire_path(p: vec2<f32>) -> vec2<f32> {
+    let mw = vec2<f32>(
+        lb_noise2(lb_turn(p / 23.7, 0.41) + vec2<f32>(3.1, 17.4)),
+        lb_noise2(lb_turn(p / 23.7, 1.98) + vec2<f32>(11.9, 6.2)),
+    ) - 0.5;
+    let pw = p + mw * 11.5;
+    let r_a = lb_noise2(lb_turn(pw / 37.3, 0.62) + vec2<f32>(5.7, 14.3));
+    let r_b = lb_noise2(lb_turn(pw / 61.7, 2.13) + vec2<f32>(19.2, 8.1));
+    let ridge_a = 1.0 - abs(r_a * 2.0 - 1.0);
+    let ridge_b = 1.0 - abs(r_b * 2.0 - 1.0);
+    let ribbon = max(smoothstep(0.86, 0.985, ridge_a), smoothstep(0.88, 0.99, ridge_b) * 0.85);
+    // Broad 43 m occupancy envelope keeps desire paths localized to natural lawn segments.
+    let occ = smoothstep(0.46, 0.74, lb_noise2(lb_turn(p / 43.1, 1.17) + vec2<f32>(8.4, 21.7)));
+    let edge_jag = 0.72 + 0.56 * lb_noise2(p / 1.45 + vec2<f32>(4.9, 12.1));
+    let path_k = clamp(ribbon * occ * edge_jag, 0.0, 1.0);
+    return vec2<f32>(smoothstep(0.18, 0.72, path_k) * 0.68, smoothstep(0.48, 0.92, path_k) * 0.42);
+}
+
 // Smoothly suppress open-hillside `bare_w` around Dolores Park foreground SW rim palm bases
 // (`golden_park` & `golden_park_exact`; mirrored 1:1 in `landmarks_surface.wgsl`).
 fn lb_rim_palm_bare_guard(p: vec2<f32>) -> f32 {
@@ -167,8 +190,12 @@ fn lb_make_tuft(pos_h: vec4<f32>, packed: u32, lush: f32, scale: f32, seed: f32)
             let seam_n = lb_noise2(p / 0.85 + vec2<f32>(7.3, 4.1)) * 0.60
                 + lb_noise2(p / 0.32 + vec2<f32>(13.5, 2.9)) * 0.40;
             let seam_k = smoothstep(0.28, 0.78, seam_n) * smoothstep(0.04, 0.45, flush_edge_w);
-            wear_thin = clamp(rw.x * w_slope_g + seam_k * 0.55 * w_slope_g, 0.0, 1.0);
-            wear_bare = clamp(rw.y * w_slope_g * palm_g + seam_k * 0.28 * w_slope_g * palm_g, 0.0, 1.0);
+            var dp = vec2<f32>(0.0);
+            if (LB_CORRIDOR_GRASS) {
+                dp = lb_desire_path(p);
+            }
+            wear_thin = clamp(rw.x * w_slope_g + seam_k * 0.55 * w_slope_g + dp.x * w_slope_g * 0.72, 0.0, 1.0);
+            wear_bare = clamp(rw.y * w_slope_g * palm_g + seam_k * 0.28 * w_slope_g * palm_g + dp.y * w_slope_g * palm_g * 0.65, 0.0, 1.0);
         }
         t.wear = vec2<f32>(wear_thin, wear_bare);
         let cw = vec2<f32>(
@@ -750,8 +777,12 @@ fn cull(@builtin(global_invocation_id) id: vec3<u32>) {
                     seam_wear_k = seam_prox * seam_pocket * (1.0 - lip_tuft_keep);
                 }
             }
-            let thin_w = clamp(raw_wear.x * base_guard + seam_wear_k * 0.62 * base_guard, 0.0, 1.0);
-            let bare_w = clamp(raw_wear.y * base_guard * palm_guard + seam_wear_k * 0.34 * base_guard * palm_guard, 0.0, 1.0);
+            var dp_c = vec2<f32>(0.0);
+            if (LB_CORRIDOR_GRASS) {
+                dp_c = lb_desire_path(p_w);
+            }
+            let thin_w = clamp(raw_wear.x * base_guard + seam_wear_k * 0.62 * base_guard + dp_c.x * base_guard * 0.72, 0.0, 1.0);
+            let bare_w = clamp(raw_wear.y * base_guard * palm_guard + seam_wear_k * 0.34 * base_guard * palm_guard + dp_c.y * base_guard * palm_guard * 0.65, 0.0, 1.0);
             wear_bare_cull = bare_w;
             near_stub_k = 1.0 - smoothstep(4.0, 9.5, dist);
             let bare_floor = mix(0.18, 0.42, near_stub_k);
@@ -777,12 +808,23 @@ fn cull(@builtin(global_invocation_id) id: vec3<u32>) {
     wear_h_mul *= grass_height(lb_growth, shelter);
 // sf:end
     if (LB_CORRIDOR_GRASS) {
-        // Multi-height California coastal hillside turf (Russian Hill, Telegraph Hill):
-        // gently expands organic clump height contrast on sloped banks while leaving flat lawns even.
+        // Citywide non-tiling natural blade clustering across BOTH flat SF parks (Alamo Square,
+        // Golden Gate Park, Dolores Park) and steep coastal hillside verges: coprime rotated
+        // multi-scale growth waves break uniform lawn cadence from standing eye-level while
+        // steep slopes get extra coastal clump height contrast.
+        let p_cg = vec2<f32>(wx, wz);
+        let mac_vig = lb_noise2(lb_turn(p_cg / 23.3, 0.53) + vec2<f32>(7.1, 13.4)) * 0.55
+            + lb_noise2(lb_turn(p_cg / 57.1, 1.87) + vec2<f32>(16.3, 4.9)) * 0.45;
+        let tuft_wav = lb_noise2(lb_turn(p_cg / 3.7, 0.92) + vec2<f32>(2.9, 8.7)) * 0.56
+            + lb_noise2(lb_turn(p_cg / 1.15, 2.34) + vec2<f32>(14.1, 5.3)) * 0.44;
+        // Shorter sun-stressed dry turf vs taller lush irrigated clumps on open park lawns.
+        let park_h_mul = mix(0.80, 1.24, smoothstep(0.20, 0.82, mac_vig * 0.58 + tuft_wav * 0.42));
+        h_boost = h_boost * park_h_mul;
+
         let hill_slope = smoothstep(0.985, 0.74, n.y);
         if (hill_slope > 0.01) {
-            let hill_clump = lb_noise2(vec2<f32>(wx, wz) / 1.45 + vec2<f32>(4.7, 9.2)) * 0.58
-                + lb_noise2(vec2<f32>(wx, wz) / 0.44 + vec2<f32>(12.3, 2.8)) * 0.42;
+            let hill_clump = lb_noise2(p_cg / 1.45 + vec2<f32>(4.7, 9.2)) * 0.58
+                + lb_noise2(p_cg / 0.44 + vec2<f32>(12.3, 2.8)) * 0.42;
             let ring_lift = select(1.08, 1.38, !is_ring0);
             h_boost = h_boost * mix(1.0, mix(1.06, 1.76, hill_clump) * ring_lift, hill_slope);
         }
