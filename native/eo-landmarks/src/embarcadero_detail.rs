@@ -219,16 +219,18 @@ fn inside_cafe_or_ferry(u_surv: f64, v_surv: f64) -> bool {
 // ---------------------------------------------------------------------------
 
 /// Surveyed Embarcadero north-median Canary Island date palms (DataSF `props-js.json.gz`,
-/// Broadway -> Washington `u=-554..-196`), filtered strictly to sites with `>= 1.1 m`
-/// carriageway clearance and `>= 2.2 m` rail clearance so raised concrete planters sit
-/// cleanly inside the median curb strips without encroaching on travel lanes or rails.
-const MEDIAN_PALMS_SURVEYED: &[[f64; 2]] = &[
-    [1847.30, -2430.10], [1857.70, -2437.10],
-    [1863.90, -2405.60], [1875.00, -2412.60],
-    [1875.10, -2391.30], [1884.90, -2397.60],
-    [1943.60, -2294.50], [1959.60, -2271.90],
-    [1975.40, -2248.70], [1992.40, -2225.30],
-    [2054.30, -2138.10], [2063.40, -2144.60],
+/// Broadway -> Washington `u=-554..-173`): `(x_surv, z_surv, compact_half_w)`.
+/// Standard wide median islands use `hz = 0.66 m` (`>= 1.1 m` road margin); tight median curb
+/// strips (`road_m >= 0.60 m`) use compact `hz = 0.50 m` so zero planter walls encroach on travel lanes.
+const MEDIAN_PALMS_SURVEYED: &[(f64, f64, bool)] = &[
+    (1847.30, -2430.10, false), (1857.70, -2437.10, false),
+    (1863.90, -2405.60, false), (1875.00, -2412.60, false),
+    (1875.10, -2391.30, false), (1884.90, -2397.60, false),
+    (1943.60, -2294.50, false), (1959.60, -2271.90, false),
+    (1975.40, -2248.70, false), (1992.40, -2225.30, false),
+    (2054.30, -2138.10, false), (2063.40, -2144.60, false),
+    // Compact curb-strip planter on the foreground Embarcadero/Washington median palm (`road_m=0.64m, rail_d=4.47m`)
+    (2075.80, -2125.60, true),
 ];
 
 /// Surveyed Harry Bridges Plaza crescent of Canary Island date palms (DataSF `props-js.json.gz`,
@@ -370,17 +372,17 @@ const MEDIAN_BANNER_LAMPS: &[(f64, f64, usize)] = &[
     (248.0, -3.5, 1), (342.0, -8.5, 2), (410.0, -5.5, 0),
 ];
 
-/// Surveyed Ferry Building bayside teal lamp stations (`u_surv`) receiving weathered blue/white
-/// `"TSUNAMI HAZARD ZONE"` aluminum pole plaques (`embarcadero_props.rs::PROMENADE_LAMP_U_SURVEYED`).
-const TSUNAMI_SIGN_LAMP_U: &[f64] = &[15.2, 55.5, 110.2, 168.5, 194.5];
+/// Surveyed Ferry Building bayside promenade stations (`u_surv`) receiving weathered blue/white
+/// `"TSUNAMI HAZARD ZONE"` aluminum signs on grounded slate-teal posts.
+const TSUNAMI_SIGN_LAMP_U: &[f64] = &[15.2, 55.5, 110.2, 168.5, 189.0];
 
-/// Flush circular cast-iron manhole covers `(u_surv, v_surv)` across Ferry Plaza,
-/// Herb Caen Way, Pier 7 threshold (`04_Pontoon_Pier_7...jpg`), and Harry Bridges Plaza.
+/// Flush circular cast-iron manhole covers `(u_surv, v_surv)` across level concrete bays of
+/// Ferry Plaza, Herb Caen Way, Pier 7 threshold, and Harry Bridges Plaza.
 const MANHOLE_COVERS: &[(f64, f64)] = &[
-    (-355.0, -1.6),  // Pier 7 concrete-to-timber promenade threshold (verified photo)
-    (-245.0, 4.5), (-135.0, 10.2), (-42.0, 11.0),
+    (-355.0, -4.9),  // Level Pier 7 entry apron behind threshold strip (zero slope puck!)
+    (-245.0, 14.2), (-135.0, 14.2), (-42.0, 13.8),
     (22.0, 8.8), (68.0, 8.8), (132.0, 8.8), (178.0, 8.8),
-    (238.0, 4.0), (296.0, -1.0), (356.0, -7.2),
+    (238.0, 4.0), (296.0, 3.8), (356.0, -7.2),
     (48.0, 94.0), (154.0, 94.0),
 ];
 
@@ -444,8 +446,8 @@ impl Palette {
             stainless: srgb_hex(0x9aa2a8),
             stainless_dark: srgb_hex(0x5b6369),
             bronze_patina: srgb_hex(0x574b38),
-            canopy_silver: srgb_hex(0x889096),
-            canopy_rib: srgb_hex(0x687076),
+            canopy_silver: srgb_hex(0xa4acb2),
+            canopy_rib: srgb_hex(0x7e878e),
             ferry_green: srgb_hex(0x1c5942),
             ferry_gold: srgb_hex(0xc49c45),
             tactile_yellow: srgb_hex(0xc9a32a),
@@ -729,16 +731,17 @@ fn build_palm_planters(
     // Strictly below SF `minor-sidewalk-encroachment-heights-sf.planterSolidBelow` (0.61 m).
     let wall_h = (std.planter_solid_max_m - 0.07).clamp(0.46, 0.56);
     let skirt = 0.22;
-    let hx = 1.04;
-    let hz = 0.66;
-    let wall_t = 0.16;
 
-    for (idx, &raw) in MEDIAN_PALMS_SURVEYED.iter().enumerate() {
-        let p = f.plan(raw);
+    for (idx, &(rx, rz, compact)) in MEDIAN_PALMS_SURVEYED.iter().enumerate() {
+        let p = f.plan([rx, rz]);
         if building_at(p[0], p[1]) {
             continue;
         }
-        let (y_mid, y_min, y_max) = footprint_ground_min_max(p, f.u, hx + 0.08, hz + 0.08, ground_at);
+        let hx = if compact { 0.86 } else { 1.04 };
+        let hz = if compact { 0.48 } else { 0.66 };
+        let wall_t = if compact { 0.13 } else { 0.16 };
+        let rim = if compact { 0.04 } else { 0.08 };
+        let (y_mid, y_min, y_max) = footprint_ground_min_max(p, f.u, hx + rim, hz + rim, ground_at);
         let y_bot = y_min - skirt;
         let y_top = y_max + wall_h;
         let cap_col = weather_tint(pal.precast_cap, idx);
@@ -750,8 +753,8 @@ fn build_palm_planters(
             p[1],
             y_bot,
             y_mid + std.level_change_max_m * 0.9,
-            hx + 0.08,
-            hz + 0.08,
+            hx + rim,
+            hz + rim,
             yaw,
             weather_tint(pal.granite_charcoal, idx),
             NO_BOTTOM,
@@ -1271,14 +1274,31 @@ fn build_pier7(
 ) {
     let yaw = f.yaw_u();
     let fallback_ring: Vec<[f64; 2]> = PIER7_FALLBACK_RING_SURVEYED.iter().map(|&p| f.plan(p)).collect();
-    let (ring, deck_y) = match pier7 {
+    let (ring, base_deck_y) = match pier7 {
         Some((r, y)) if r.len() >= 3 => (r, y),
         _ => {
             let entry_p = f.uv_world(-355.0, -3.5);
             (fallback_ring.as_slice(), ground_at(entry_p[0], entry_p[1]))
         }
     };
-    let wood_top = deck_y + 0.026;
+    // Probe drawn footway/quay-apron height across Pier 7's entry throat (`v = -3.8..-13.0 m`):
+    // where `waterfront.rs`'s quay apron / `quay-fill` ramp overlaps the throat slightly higher
+    // than `pier.deck_y`, lift the timber deck cleanly above that wedge (clamped `<= +0.35 m`)
+    // so zero concrete triangles can poke through Pier 7's weathered timber planks!
+    let mut throat_y = base_deck_y;
+    for &tv in &[-3.8, -5.0, -7.0, -9.5, -12.5] {
+        for &tu in &[-364.0, -360.0, -355.0, -350.0, -347.0] {
+            let tp = f.uv_world(tu, tv);
+            if crate::waterfront::point_in_ring(ring, tp[0], tp[1]) {
+                let gy = ground_at(tp[0], tp[1]);
+                if gy <= base_deck_y + 0.35 {
+                    throat_y = throat_y.max(gy);
+                }
+            }
+        }
+    }
+    let deck_y = base_deck_y;
+    let wood_top = throat_y + 0.026;
     // Standard SF pier guard height (`waterfront::PIER_GUARD_M`, 42 in = 1.067 m).
     let rail_h = crate::waterfront::PIER_GUARD_M;
 
@@ -1353,13 +1373,14 @@ fn build_pier7(
         );
     }
 
-    // 3c. Two massive rough-hewn pink-grey granite bench blocks strictly inside Pier 7 entry throat
-    //     (verified detail from Wikimedia `04_Pontoon_Pier_7_San_Francisco_July_2022.jpg`, `>= 0.85 m` inside ring).
-    if let Some((ua, ub)) = pier7_u_span_at_v(f, ring, -6.4) {
-        for (i, bu) in [ua + 2.6, ub - 2.6].into_iter().enumerate() {
-            let gp = f.uv_world(bu, -6.4);
+    // 3c. Two massive rough-hewn pink-grey granite bench blocks symmetrically framing Pier 7 entry
+    //     (verified detail from Wikimedia `04_Pontoon_Pier_7_San_Francisco_July_2022.jpg`,
+    //     placed at `v = -8.4 m` where both north & south sides sit comfortably inside the real ring).
+    if let Some((ua, ub)) = pier7_u_span_at_v(f, ring, -8.4) {
+        for (i, bu) in [ua + 2.35, ub - 2.35].into_iter().enumerate() {
+            let gp = f.uv_world(bu, -8.4);
             if !crate::waterfront::point_in_ring(ring, gp[0], gp[1])
-                || crate::waterfront::ring_distance(ring, gp[0], gp[1]) < 1.35
+                || crate::waterfront::ring_distance(ring, gp[0], gp[1]) < 0.95
             {
                 continue;
             }
@@ -1531,17 +1552,21 @@ fn build_ferry_forecourt_details(
         }
     }
 
-    // 4b. Flush circular cast-iron manhole & utility covers across corridor
+    // 4b. Flush circular cast-iron manhole & utility covers across level concrete bays
+    //     (skip any steeply sloped transition `> 40 mm` across the 0.8 m lid so covers never poke out like pucks).
     for &(mu, mv) in MANHOLE_COVERS {
         let mp = f.uv_world(mu, mv);
         if building_at(mp[0], mp[1]) {
             continue;
         }
-        let (y_mid, y_min, _) = footprint_ground_min_max(mp, f.u, 0.42, 0.42, ground_at);
-        let y_top = y_mid + std.level_change_max_m * 0.75;
-        // Outer iron collar ring + recessed inner textured cover lid
-        add_frustum(&mut m.iron, mp[0], mp[1], y_min - 0.08, y_top, 0.41, 0.41, 12, pal.iron_dark, true);
-        add_frustum(&mut m.iron, mp[0], mp[1], y_top - 0.003, y_top + 0.002, 0.34, 0.34, 12, pal.iron_black, true);
+        let (y_mid, y_min, y_max) = footprint_ground_min_max(mp, f.u, 0.40, 0.40, ground_at);
+        if y_max - y_min > 0.04 {
+            continue;
+        }
+        let y_top = y_max + std.level_change_max_m * 0.70;
+        add_frustum(&mut m.iron, mp[0], mp[1], y_min - 0.05, y_top, 0.41, 0.41, 12, pal.iron_dark, true);
+        add_frustum(&mut m.iron, mp[0], mp[1], y_top - 0.002, y_top + 0.002, 0.34, 0.34, 12, pal.iron_black, true);
+        let _ = y_mid;
     }
 
     // 4c. Weathered blue/white "TSUNAMI HAZARD ZONE" aluminum signs on grounded slate-teal posts
@@ -1583,28 +1608,7 @@ fn build_ferry_forecourt_details(
         );
     }
 
-    // 4d. Ferry Building ADA yellow truncated-dome curb-ramp warning mats at central plaza crosswalk
-    for &cu in &[95.0, 105.0, 15.0, 185.0] {
-        let cp = f.uv_world(cu, 19.4);
-        if building_at(cp[0], cp[1]) {
-            continue;
-        }
-        let (y_mid, y_min, _) = footprint_ground_min_max(cp, f.u, 1.3, 0.5, ground_at);
-        let y_top = y_mid + std.level_change_max_m * 0.85;
-        m.tactile.box_(
-            cp[0],
-            cp[1],
-            y_min - 0.06,
-            y_top,
-            1.25,
-            std.tactile_depth_m * 0.5,
-            yaw,
-            pal.tactile_yellow,
-            NO_BOTTOM,
-        );
-    }
-
-    // 4e. Bay-side Ferry Building rooftop open-truss "PORT OF SAN FRANCISCO" sign gantry
+    // 4d. Bay-side Ferry Building rooftop open-truss "PORT OF SAN FRANCISCO" sign gantry
     //     (verified Wikimedia `03_Ferry_Building_clock_tower_as_seen_from_the_Nort.jpg`)
     let mut lv: Vec<f64> = (0..=16)
         .map(|k| {
@@ -2114,12 +2118,14 @@ mod tests {
         assert!(granite.mesh.min_y < flat_y - 0.10, "granite planters/curbs must skirt below grade: min_y={}", granite.mesh.min_y);
         assert!(precast.mesh.min_y < flat_y - 0.10, "precast planters/bollards must skirt below grade: min_y={}", precast.mesh.min_y);
 
-        // Pier 7 timber deck sits cleanly on the queried Pier 7 deck datum (`2.45 + 0.026`)
-        // AND every single Pier 7 timber vertex stays strictly inside the real 29-vertex Pier 7 ring!
+        // Pier 7 timber deck sits cleanly above the max of queried Pier 7 deck datum and any
+        // overlapping entry-throat apron (`max(2.45, flat_y) + 0.026`), burying quay-fill wedges
+        // while every Pier 7 timber vertex stays strictly inside the real 29-vertex Pier 7 ring!
         let pier_wood = built.structures.iter().find(|s| s.name == "embarcadero:pier7-deck:wood").unwrap();
+        let expected_wood_y = 2.45f64.max(flat_y) + 0.026;
         assert!(
-            (pier_wood.mesh.max_y - (2.45 + 0.026)).abs() < 0.01,
-            "Pier 7 timber deck height mismatch: {}",
+            (pier_wood.mesh.max_y - expected_wood_y).abs() < 0.01,
+            "Pier 7 timber deck height mismatch: {} vs {expected_wood_y}",
             pier_wood.mesh.max_y
         );
         for v in pier_wood.mesh.positions.chunks_exact(3) {

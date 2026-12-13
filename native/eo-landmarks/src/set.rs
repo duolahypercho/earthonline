@@ -1766,9 +1766,68 @@ impl LandmarkSet {
         if !crate::embarcadero_detail::enabled() {
             return None;
         }
+        // Build a fast 16 m spatial grid over already-built `footway == true` landmark surfaces
+        // in the Embarcadero corridor (`ferry-building:floor`, `ferry-building:ribbon`,
+        // `plaza-paving` / Harry Bridges Plaza, `waterfront:paving`, `waterfront:quay-fill`)
+        // so every bench, kiosk, trench drain, planter, and Pier 7 threshold grounds flush
+        // on the exact drawn visible slab rather than sinking into underlying terrain/press.
+        let gs = eo_data::groundscale::scale();
+        let (bx0, bx1, bz0, bz1) = (1720.0 * gs, 2700.0 * gs, -2650.0 * gs, -1400.0 * gs);
+        let cell = 16.0;
+        let mut tris: Vec<[[f64; 3]; 3]> = Vec::new();
+        let mut grid: std::collections::HashMap<(i64, i64), Vec<u32>> = std::collections::HashMap::new();
+        for s in self.structures.iter().filter(|s| s.footway) {
+            let p = &s.mesh.positions;
+            for t in s.mesh.indices.chunks_exact(3) {
+                let v = |i: u32| -> Option<[f64; 3]> {
+                    let k = 3 * i as usize;
+                    Some([*p.get(k)? as f64, *p.get(k + 1)? as f64, *p.get(k + 2)? as f64])
+                };
+                let (Some(a), Some(b), Some(c)) = (v(t[0]), v(t[1]), v(t[2])) else { continue };
+                let x0 = a[0].min(b[0]).min(c[0]);
+                let x1 = a[0].max(b[0]).max(c[0]);
+                let z0 = a[2].min(b[2]).min(c[2]);
+                let z1 = a[2].max(b[2]).max(c[2]);
+                if x1 < bx0 || x0 > bx1 || z1 < bz0 || z0 > bz1 {
+                    continue;
+                }
+                let id = tris.len() as u32;
+                tris.push([a, b, c]);
+                for r in (z0 / cell).floor() as i64..=(z1 / cell).floor() as i64 {
+                    for col in (x0 / cell).floor() as i64..=(x1 / cell).floor() as i64 {
+                        grid.entry((col, r)).or_default().push(id);
+                    }
+                }
+            }
+        }
+        let footway_y = |x: f64, z: f64| -> Option<f64> {
+            let key = ((x / cell).floor() as i64, (z / cell).floor() as i64);
+            let list = grid.get(&key)?;
+            let mut best: Option<f64> = None;
+            for &id in list {
+                let [a, b, c] = tris[id as usize];
+                let det = (b[2] - c[2]) * (a[0] - c[0]) + (c[0] - b[0]) * (a[2] - c[2]);
+                if det.abs() < 1e-8 {
+                    continue;
+                }
+                let l1 = ((b[2] - c[2]) * (x - c[0]) + (c[0] - b[0]) * (z - c[2])) / det;
+                let l2 = ((c[2] - a[2]) * (x - c[0]) + (a[0] - c[0]) * (z - c[2])) / det;
+                let l3 = 1.0 - l1 - l2;
+                if l1 >= -1e-4 && l2 >= -1e-4 && l3 >= -1e-4 {
+                    let y = l1 * a[1] + l2 * b[1] + l3 * c[1];
+                    best = Some(best.map_or(y, |cur| cur.max(y)));
+                }
+            }
+            best
+        };
+        let drawn_ground = |x: f64, z: f64| -> f64 {
+            let base = ground_at(x, z);
+            footway_y(x, z).map_or(base, |fy| fy.max(base))
+        };
+
         let probe = crate::embarcadero_detail::pier7_probe_xz();
         let pier7 = self.press.as_ref().and_then(|p| p.pier_at(probe[0], probe[1]));
-        let ed = crate::embarcadero_detail::build(ground_at, building_at, pier7);
+        let ed = crate::embarcadero_detail::build(&drawn_ground, building_at, pier7);
         let tris = ed.triangles;
         self.structures.extend(ed.structures);
         self.lights.extend(ed.lights);
