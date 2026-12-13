@@ -10,8 +10,8 @@
 //!    tail tinting that preserves the source's true linear chromaticity at the core.
 //! 2. **High-luminance specular & practical horizontal streak** (`cam_anamorphic_bloom`):
 //!    8 dense overlapping symmetric horizontal bilinear pairs on the post-TAA HDR `bloom_tex`
-//!    (steps `<= 9.5 px` at 1080p, strictly inside half-res bloom tent support to prevent ghost
-//!    beading on compact glints/taillights) gated above `ANAM_BLOOM_KNEE`.
+//!    (steps `<= 4.5 px` at 1080p, strictly inside compact half-res bloom core FWHM to prevent
+//!    ghost beading on twin-globe lamps/taillights) gated above `ANAM_BLOOM_KNEE`.
 //! 3. **Solar cylindrical streak & 2:1 elliptical ghosts** (`cam_anamorphic_sun`): gated
 //!    strictly by the visible solar disc energy (`cam_state.sun_e`, zero when occluded).
 //! 4. **Cylindrical lateral dispersion** in `cam_lens`: subtle horizontal-dominant edge
@@ -47,17 +47,18 @@ pub const ANAM_COAT_MIX: f64 = 0.34;
 /// sunlit walls/skies vs ~0.06..0.55 of intense practicals, neon, headlights, and chrome glints).
 /// Keeps flat sunlit concrete, asphalt, and skies at exact zero.
 pub const ANAM_BLOOM_KNEE: [f64; 2] = [0.055, 0.22];
-/// Continuous HDR bloom horizontal streak gain (exposed linear units, compensating `CAM_BLOOM_MIST`).
-pub const ANAM_BLOOM_GAIN: f64 = 1.15;
+/// Continuous HDR bloom horizontal streak gain (exposed linear units; restrained so
+/// `cam_anamorphic_bloom` stays continuous while `cam_anamorphic_stars` carries crisp long streaks).
+pub const ANAM_BLOOM_GAIN: f64 = 0.65;
 /// Dense overlapping symmetric horizontal tap offsets (px at 1080p) into the half-res HDR bloom
-/// texture (`steps <= 9.5 px`, strictly inside bloom level-0 tent FWHM so compact headlights,
-/// taillights, and chrome glints form a smooth continuous streak with zero ghost beading).
-pub const ANAM_BLOOM_TAPS_A: [f64; 4] = [3.5, 8.0, 13.0, 19.0];
-pub const ANAM_BLOOM_TAPS_B: [f64; 4] = [26.0, 34.0, 43.0, 52.5];
+/// texture (`steps <= 4.5 px`, strictly inside compact lamp core FWHM so near twin-globe lamps,
+/// headlights, taillights, and chrome glints form a silky continuous streak with zero ghost beading).
+pub const ANAM_BLOOM_TAPS_A: [f64; 4] = [2.5, 5.5, 9.0, 13.0];
+pub const ANAM_BLOOM_TAPS_B: [f64; 4] = [17.5, 22.0, 26.5, 31.0];
 /// Normalized Gaussian-exponential weights for the 8 symmetric horizontal pairs (sum to 0.500 per
 /// side = 1.000 total across left + right).
-pub const ANAM_BLOOM_WEIGHTS_A: [f64; 4] = [0.137, 0.109, 0.085, 0.063];
-pub const ANAM_BLOOM_WEIGHTS_B: [f64; 4] = [0.045, 0.030, 0.019, 0.012];
+pub const ANAM_BLOOM_WEIGHTS_A: [f64; 4] = [0.147, 0.113, 0.083, 0.059];
+pub const ANAM_BLOOM_WEIGHTS_B: [f64; 4] = [0.040, 0.027, 0.018, 0.013];
 
 /// Solar horizontal cylindrical streak gain (scaled by `cam_state.sun_e` and `cine.cam2.y`).
 pub const ANAM_SUN_GAIN: f64 = 0.22;
@@ -223,10 +224,10 @@ mod tests {
     fn bloom_taps_overlap_continuously_and_sum_to_unit_weight() {
         let taps: Vec<f64> = ANAM_BLOOM_TAPS_A.into_iter().chain(ANAM_BLOOM_TAPS_B).collect();
         let wts: Vec<f64> = ANAM_BLOOM_WEIGHTS_A.into_iter().chain(ANAM_BLOOM_WEIGHTS_B).collect();
-        assert!(taps[0] <= 4.0, "innermost tap blends seamlessly from core");
+        assert!(taps[0] <= 3.0, "innermost tap blends seamlessly from compact lamp core");
         for w in taps.windows(2) {
             let gap = w[1] - w[0];
-            assert!(gap > 0.0 && gap <= 10.0, "adjacent bloom taps must overlap inside tent FWHM (gap={gap})");
+            assert!(gap > 0.0 && gap <= 4.5, "adjacent bloom taps must stay <= 4.5 px to prevent ghost beading (gap={gap})");
         }
         for w in wts.windows(2) {
             assert!(w[0] > w[1] && w[1] > 0.0, "bloom tap weights must strictly decay");

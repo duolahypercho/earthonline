@@ -1884,7 +1884,7 @@ fn pr_aged_sign_front(
         clamp(st_noise(pm * 52.0 + seed.z * 7.0) * 0.55 + rust_core * 0.45, 0.0, 1.0),
     );
     // Keep steel-bolt iron-oxide trails translucent over central legend ink so CA MUTCD text stays crisp.
-    let rust_str = select(0.42, 0.58, is_plate) * mix(0.52, 1.0, ink_guard);
+    let rust_str = select(0.36, 0.42, is_plate) * mix(0.45, 1.0, ink_guard);
     alb = mix(alb, rust_col, rust * rust_str);
     // Flat `PR_PLATE` signs paint procedural steel bolt/washer heads; 3D Blender sign GLBs already carry 3D bolt meshes.
     if (is_plate) {
@@ -1898,7 +1898,7 @@ fn pr_aged_sign_front(
     let top_drip = exp(-d_top / max(0.055 + 0.15 * seed.z, 0.035)) * smoothstep(0.32, 0.78, drip_n) * (0.45 + 0.55 * seed.x);
     let top_rim = (1.0 - smoothstep(0.0, 0.016 + fw * 0.5, d_top)) * (0.42 + 0.58 * drip_n);
     let grime = clamp(top_drip * 0.82 + top_rim * 0.42, 0.0, 1.0);
-    alb = alb * mix(1.0, 0.56, grime * 0.68 * mix(0.45, 1.0, ink_guard));
+    alb = alb * mix(1.0, 0.56, grime * 0.50 * mix(0.45, 1.0, ink_guard));
 
     var bird = 0.0;
     if (seed.w > 0.82) {
@@ -2044,17 +2044,17 @@ fn pr_aged_sign_back(
         + st_noise(vec2<f32>(pm.x * 9.0 + seed.x * 5.0, pm.y * 85.0)) * 0.42;
     let fine_patina = st_noise(vec2<f32>(pm.x * 16.0 + seed.z * 13.0, pm.y * 24.0 + seed.y * 9.0)) * 0.55
         + st_noise(vec2<f32>(pm.x * 42.0 + seed.x * 19.0, pm.y * 48.0 + 3.7)) * 0.45;
-    let ox = smoothstep(0.32, 0.82, fine_patina) * (0.28 + 0.34 * seed.x);
+    let ox = smoothstep(0.32, 0.82, fine_patina) * (0.14 + 0.16 * seed.x);
     let edge_m = min(min(pm.x, w_m - pm.x), min(pm.y, h_m - pm.y));
     let edge_ox = (1.0 - smoothstep(0.002, 0.018 + fw * 0.5, edge_m)) * (0.5 + 0.5 * keep);
 
-    let mill_al = vec3<f32>(0.54, 0.56, 0.58) * (0.94 + 0.11 * brush) * (0.96 + 0.08 * seed.x);
-    var alb = mix(mill_al, vec3<f32>(0.44, 0.45, 0.46), ox * 0.34);
-    alb = mix(alb, vec3<f32>(0.60, 0.61, 0.60), edge_ox * 0.36);
-    var metal = mix(0.76, 0.48, ox);
-    var rough = mix(0.32 + 0.10 * (1.0 - brush), 0.64, ox);
-    rough = mix(rough, 0.82, edge_ox * 0.68);
-    metal = mix(metal, 0.18, edge_ox * 0.68);
+    let mill_al = vec3<f32>(0.54, 0.56, 0.58) * (0.95 + 0.09 * brush) * (0.96 + 0.08 * seed.x);
+    var alb = mix(mill_al, mill_al * 0.88, ox);
+    alb = mix(alb, vec3<f32>(0.60, 0.61, 0.60), edge_ox * 0.28);
+    var metal = mix(0.72, 0.58, ox);
+    var rough = mix(0.36 + 0.06 * (1.0 - brush), 0.50, ox);
+    rough = mix(rough, 0.72, edge_ox * 0.55);
+    metal = mix(metal, 0.28, edge_ox * 0.55);
 
     // Mounting channel / post bracket shadow imprint (vertical post band on street signs; horizontal Z-channel on overhead blades).
     let chan_d = select(abs(pm.x - w_m * 0.50), abs(pm.y - h_m * 0.50), is_overhead);

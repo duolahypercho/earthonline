@@ -50,7 +50,7 @@ fn cam_anamorphic_stars(pos: vec2<f32>, dims: vec2<f32>) -> vec3<f32> {
 /// Continuous horizontal cylindrical glare streak across intense over-white speculars,
 /// storefront neon tubes, wet-pavement reflections, and headlamps using 8 dense overlapping
 /// symmetric horizontal bilinear tap pairs on the already-resident post-TAA HDR `bloom_tex`
-/// (steps <= 9.5 px at 1080p, strictly inside bloom level-0 tent support to avoid ghost beading).
+/// (steps <= 4.5 px at 1080p, strictly inside compact lamp core FWHM to prevent ghost beading).
 /// Skips `bloom_tex` whenever photo mode already composited bloom upstream (`SF_PHOTO_MODE && cine.bloom.y > 0.5`).
 fn cam_anamorphic_bloom(uv: vec2<f32>, dims: vec2<f32>, e_exp: f32) -> vec3<f32> {
     if (!(e_exp > 1e-6) || !(skyu.bloom.w > 0.5) || (SF_PHOTO_MODE && cine.bloom.y > 0.5)) {
