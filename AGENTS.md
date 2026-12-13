@@ -36,6 +36,7 @@ reviewable on its own.
 | `eo-data` | City file loaders, the street-standards registry and approved deviations | Rendering, simulation |
 | `eo-assets` | GLB verification and cooking, the model cache, kit materials, building placement, scanned surfaces | Runtime policy |
 | `eo-kit` | The procedural building planner and its meshes | GPU code |
+| `eo-frontage` | The street-to-house frontage planner (yards, paths, driveways, stoops, landings, walls, guards, storefront entries, base bands) and its neutral records, solids, meshes and props | GPU code, simulation |
 | `eo-streetscape` | Rulebook-driven cross sections, junctions, sidewalks, parking and traffic contracts | GPU code, simulation |
 | `eo-street` | The street surface, junctions, kerbs, ramps, crossings, paint, building floors | GPU code, traffic behaviour |
 | `eo-look`, `eo-sky` | Lighting model, sky, weather and night photometry as pure functions | GPU passes |

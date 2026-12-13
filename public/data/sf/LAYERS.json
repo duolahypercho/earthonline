@@ -1036,7 +1036,7 @@
   ]
  },
  "crate_table_counts": {
-  "tables": 99,
+  "tables": 100,
   "no_notice": 37,
   "no_licence": 3,
   "no_reader": 6,
@@ -1267,6 +1267,28 @@
    "readers": [
     "eo-data",
     "eo-render"
+   ],
+   "tier": null,
+   "coverage": null,
+   "known_errors": null
+  },
+  {
+   "layer": "native/assets/hero-motions-manifest.json",
+   "files": 1,
+   "bytes": 31185,
+   "sha256": "2eb0ff97e45270235a048df03f45e3eed0ec2423351157e9418780cb94dbc054",
+   "notice": "self",
+   "licences": [
+    "CC-BY-4.0"
+   ],
+   "recorded_output_sha256": null,
+   "digest_matches_notice": null,
+   "retrieved": null,
+   "builder": null,
+   "builder_in_repo": null,
+   "readers": [
+    "eo-agents",
+    "eo-data"
    ],
    "tier": null,
    "coverage": null,
