@@ -1320,9 +1320,10 @@ fn lt_cell_key(k: u32, lo: vec3f, hi: vec3f) -> u32 {
     // exponent + two mantissa bits to avoid churn on tiny camera moves.
     let flux = l.intensity * dot(l.color, vec3f(0.2126, 0.7152, 0.0722));
     let power = max(0., flux * w * w / max(d2, 0.04));
-    var bucket = bitcast<u32>(power) >> 21u;
+// sf:SOURCE_LIGHTING&!CLUSTER_FIT+
+    let bucket = bitcast<u32>(power) >> 21u;
 // sf:CLUSTER_FIT+
-    bucket = bitcast<u32>(power * lt_fit_share(l, d2, lo, hi)) >> 21u;
+    let bucket = bitcast<u32>(power * lt_fit_share(l, d2, lo, hi)) >> 21u;
 // sf:SOURCE_LIGHTING+
     var tier = select(2u, 1u, lt_shop_tier(l));
     if (LT_LAMP_BOUNCE && l.kind == LT_BOUNCE_KIND) { tier = 0u; }
