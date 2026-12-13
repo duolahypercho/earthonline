@@ -4287,10 +4287,27 @@ impl AgentRuntime {
                         if let Some(lib) = self.lib.as_deref() {
                             let before = self.scratch.len();
                             crate::corridor_life::append_people(lib, &self.ground, self.decks.as_deref(), focus, pose_time, &mut self.scratch);
-                            if lens_clear_on {
+                            let corridor_lens_clear = self.on_foot_player.is_none()
+                                && self.driver_eye.is_none()
+                                && self.opts.crowd
+                                && !self.opts.npc.any_hero()
+                                && eo_landmarks::features::corridor_plaza_arch();
+                            if corridor_lens_clear || !self.hide_near.is_empty() || !self.extras.is_empty() {
+                                let hide = &self.hide_near;
+                                let extras = &self.extras;
                                 let mut i = before;
                                 while i < self.scratch.len() {
-                                    if should_clear_lens_agent(&self.scratch[i], focus, Some(lib), SHOT_LENS_PERSON_CLEAR_M) {
+                                    let a = &self.scratch[i];
+                                    let too_close_lens = corridor_lens_clear
+                                        && should_clear_lens_agent(a, focus, Some(lib), SHOT_LENS_PERSON_CLEAR_M);
+                                    let in_hide_near = hide.iter().any(|(p, r)| {
+                                        let body_r = lib.models.get(a.model as usize).map(|m| m.radius * a.scale.max(1.0)).unwrap_or(0.45);
+                                        (a.pos[0] - p[0]).hypot(a.pos[2] - p[2]) < *r + body_r
+                                    });
+                                    let hits_extra = extras.iter().any(|e| {
+                                        (a.pos[0] - e.pos[0]).hypot(a.pos[2] - e.pos[2]) < 1.35
+                                    });
+                                    if too_close_lens || in_hide_near || hits_extra {
                                         self.scratch.swap_remove(i);
                                     } else {
                                         i += 1;
