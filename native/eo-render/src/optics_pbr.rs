@@ -116,6 +116,8 @@ mod tests {
                 assert!(!city.contains("let op_day_g ="), "OPTICS_PBR glass depth block stripped on medium");
                 assert!(!city.contains("let coastal_fill ="), "OPTICS_PBR coastal bounce block stripped on medium");
                 validate_msl("city-medium-off", &city);
+                let rt_refl_off = crate::rt_reflect::shader_source();
+                assert!(!rt_refl_off.contains("let canopy_amb ="), "OPTICS_PBR_ALL foliage glass block stripped on medium");
             });
         });
         // 2. Enabled on play-look-like feature set: active in city near, AO, and post; stripped from props/agents/far for Metal IR safety.
@@ -158,6 +160,10 @@ mod tests {
                 assert!(post.contains("fn cam_anamorphic_stars"));
                 validate_msl("cine-post-anamorphic-optics-on", &post);
                 validate_msl("cine-camera-compute-anamorphic-on", &crate::cine_post::camera_compute_source());
+
+                let rt_refl_on = crate::rt_reflect::shader_source();
+                assert!(rt_refl_on.contains("let canopy_amb ="), "OPTICS_PBR_ALL foliage glass block active in rt_reflect");
+                validate_msl("rt-reflect-optics-pbr-on", &rt_refl_on);
 
                 let props = crate::props::prop_draw_source();
                 assert!(props.contains("const SF_AGED_SIGNS: bool = true;"));

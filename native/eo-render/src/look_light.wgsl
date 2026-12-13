@@ -2965,10 +2965,11 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
         let wg_sg = (2.0 * wg_r1) / (1.0 + wg_r1) * mix(0.86, 1.0, spec_occ);
         lk_rt_fss = mix(lk_rt_fss, min(lk_rt_fss, vec3<f32>(wg_sg)), wg_single) * (1.0 - WG_FILM_REFL * wg_dirt);
 // sf:WINDOW_GLASS&OPTICS_PBR+
-        // (`--optics-pbr`) Physical Schlick exponent 5.0 and restrained `wg_dirt` reflection-hole carving
-        // so residential bay windows keep weathered sheen without binary cow-spot dropouts at grazing angles.
+        // (`--optics-pbr`) Physical Schlick exponent 5.0, soft grazing reflectance cap on residential
+        // single-sash glass, and restrained `wg_dirt` reflection-hole carving so bay windows keep
+        // natural weathered reflections without harsh binary sky-vs-foliage contrast at grazing angles.
         let wg_r1 = 0.04 + 0.96 * pow(1.0 - max(dot(n, v), 1e-3), 5.0);
-        let wg_sg = (2.0 * wg_r1) / (1.0 + wg_r1) * mix(0.86, 1.0, spec_occ);
+        let wg_sg = min((2.0 * wg_r1) / (1.0 + wg_r1), 0.72) * mix(0.86, 1.0, spec_occ);
         lk_rt_fss = mix(lk_rt_fss, min(lk_rt_fss, vec3<f32>(wg_sg)), wg_single) * (1.0 - (WG_FILM_REFL * 0.30) * wg_dirt);
 // sf:end
     }
