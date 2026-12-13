@@ -839,6 +839,8 @@ impl Flags {
                 "--no-ground-light" => args.look.sky.ground_light = false,
                 "--cloud-fringe" => args.look.sky.cloud_fringe = true,
                 "--no-cloud-fringe" => args.look.sky.cloud_fringe = false,
+                "--cloud-sculpt" => args.look.sky.cloud_sculpt = true,
+                "--no-cloud-sculpt" => args.look.sky.cloud_sculpt = false,
                 "--photo-tonemap" => args.look.photo_tonemap = true,
                 "--no-photo-tonemap" => args.look.photo_tonemap = false,
                 "--lawn-mix" | "--no-lawn-mix" => {}

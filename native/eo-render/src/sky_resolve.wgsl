@@ -301,8 +301,12 @@ fn rs_volume(uv: vec2<f32>, dist: f32, ray: vec3<f32>) -> vec4<f32> {
         let bw = select(1.0 - f.x, f.x, o.x == 1) * select(1.0 - f.y, f.y, o.y == 1);
         let z = textureLoad(rs_volz, p, 0).r;
         var dw = 0.001;
+        let v4 = textureLoad(rs_vol, p, 0);
         if (dist < 0.0) {
             dw = select(0.001, 1.0, z < 0.0);
+            if (skyu.cirrus.z > 2.5 && z > 120000.0 && v4.a < 0.05) {
+                dw = max(dw, 0.5);
+            }
         } else if (z >= 0.0) {
             dw = exp(-abs(z - dist) / (0.04 * dist + 0.5)) + 0.001;
             // past 3 km both ways (the far land, the sea toward its horizon) a
@@ -313,12 +317,14 @@ fn rs_volume(uv: vec2<f32>, dist: f32, ray: vec3<f32>) -> vec4<f32> {
             // and only within a factor of 2 of the pixel's own depth: a downtown tower
             // 3-5 km off took the volume of the land 10+ km behind it (its haze, its clouds) and
             // its top dissolved into the sky.
-            if (dist > 3000.0 && z > 3000.0 && z < 2.0 * dist && dist < 2.0 * z) {
+            if (dist > 3000.0 && z > 3000.0 && ((z < 2.0 * dist && dist < 2.0 * z) || (skyu.cirrus.z > 2.5 && dist > 25000.0 && z > 25000.0))) {
                 dw = max(dw, 0.5);
             }
+        } else if (skyu.cirrus.z > 2.5 && dist > 120000.0 && v4.a < 0.05) {
+            dw = max(dw, 0.5);
         }
         let w = bw * dw;
-        acc = acc + textureLoad(rs_vol, p, 0) * w;
+        acc = acc + v4 * w;
         wsum = wsum + w;
         agree = max(agree, dw);
     }

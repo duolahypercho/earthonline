@@ -1132,6 +1132,8 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             "--no-ground-light" => a.look.sky.ground_light = false,
             "--cloud-fringe" => a.look.sky.cloud_fringe = true,
             "--no-cloud-fringe" => a.look.sky.cloud_fringe = false,
+            "--cloud-sculpt" => a.look.sky.cloud_sculpt = true,
+            "--no-cloud-sculpt" => a.look.sky.cloud_sculpt = false,
             "--photo-tonemap" => a.look.photo_tonemap = true,
             "--no-photo-tonemap" => a.look.photo_tonemap = false,
             // canonical group 3: volumetric clouds (`--volumetric-clouds` / `--no-volumetric-clouds`)
@@ -1704,7 +1706,7 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
   Lighting & Sky:\n\
     --soft-shadows       Soft sun penumbra & distant shadow refinements (--shadow-slope-bias, --cascade-blend, --far-shadows)\n\
     --screen-gi          Screen-space GI, sun bounce, albedo AO, occluder light & sky dome env (--ambient-volume, --probe-grid)\n\
-    --volumetric-clouds  Deep volumetric cloudscape & cloud depth haze (--god-rays, --marine-fog, --fog, --shafts)\n\
+    --volumetric-clouds  Deep volumetric cloudscape & cloud depth haze (--cloud-sculpt, --god-rays, --marine-fog, --fog, --shafts)\n\
     --weather-fx         Physical rain splashes, standing puddles, wind sway & wet driving physics\n\
     --wet-surfaces       Porous wet darkening, rut ponding, screen reflections & wet tail-lamp streaks (--wet [0..1] / --no-wet)\n\
     --night-photometry   Night photometry, lamp bounce, urban sky, office floors, luminaires & lit windows (--shop-light, --neon-lights, --light-shadows, --lit-fog)\n\
