@@ -1205,6 +1205,8 @@ pub struct Feeder {
     pub bridge_walk: Option<Arc<Decks>>,
     /// (`--npc-life`) What is drawn for the residents beyond their bodies.
     pub life: FeedLifeConfig,
+    /// (`--no-corridor-life`) Slope-aware uphill/downhill gait & pace scaling and carry-arm styles for outdoor walkers.
+    pub corridor_life: bool,
     /// (`FeedLifeConfig::skinned_dogs`) each drawn dog's gait, by (region, id).
     dogs: HashMap<(usize, u32), DogGait>,
     /// (`FeedLifeConfig::skinned_dogs`) each dog drawn this build, for its sounds.
@@ -1476,6 +1478,7 @@ impl Feeder {
             decks: None,
             bridge_walk: None,
             life: FeedLifeConfig::default(),
+            corridor_life: false,
             dogs: HashMap::new(),
             dog_sounds: vec![],
             last_build_time: None,
@@ -2278,9 +2281,35 @@ impl Feeder {
                 let on_phone = activity == 3 || rich.is_some_and(|nr| nr.held_prop == HeldPropKind::Phone);
                 let carrying_non_phone_prop = self.life.handheld_props
                     && rich.is_some_and(|nr| !matches!(nr.held_prop, HeldPropKind::None | HeldPropKind::Phone));
+                // (`--no-corridor-life`) Sample local terrain grade along walking heading for
+                // slope-adapted uphill/downhill posture and natural uphill pace reduction.
+                let (slope_grade, slope_pace) = if self.corridor_life && interior_y.is_none() && !in_car_access && out_speed > 0.15 {
+                    let (sy, cy) = (out_yaw as f64).sin_cos();
+                    let y_ahead = self.walker_y(x + 0.55 * sy, z + 0.55 * cy, Some(([x, z], y)));
+                    let y_behind = self.walker_y(x - 0.55 * sy, z - 0.55 * cy, Some(([x, z], y)));
+                    let grade = (((y_ahead - y_behind) / 1.10) as f32).clamp(-0.65, 0.65);
+                    (grade, crate::corridor_life::slope_pace_factor(grade))
+                } else {
+                    (0.0, 1.0)
+                };
+                let drawn_speed = out_speed * slope_pace;
                 // the walk styles and the Rocketbox clips.
                 let mo = &lib.meta.motion;
                 if mo.any() {
+                    let corridor_override = if self.corridor_life && mo.corridor_life {
+                        match crate::corridor_life::classify_slope_gait(slope_grade) {
+                            Some(crate::motion::GaitKind::UphillWalk) => mo.uphill_style,
+                            Some(crate::motion::GaitKind::DownhillWalk) => mo.downhill_style,
+                            _ if carrying_non_phone_prop && !on_phone => match rich.map(|nr| nr.held_prop) {
+                                Some(HeldPropKind::CoffeeCup) => mo.carry_coffee_style,
+                                Some(HeldPropKind::GroceryBag | HeldPropKind::Briefcase) => mo.carry_bag_style,
+                                _ => None,
+                            },
+                            _ => None,
+                        }
+                    } else {
+                        None
+                    };
                     if let Some(ws) = self.walkers.get_mut(&key) {
                         // (`--npc-life`) a resident's standing loop from its social state and errand.
                         let rich_loop = rich
@@ -2331,8 +2360,8 @@ impl Feeder {
                                     ws.motion.phone_style = on_phone;
                                     ws.motion.style = Some(st);
                                 }
-                                let walk_style = ws.motion.style.unwrap_or(0);
-                                let jog_style = if on_phone || carrying_non_phone_prop {
+                                let walk_style = corridor_override.unwrap_or_else(|| ws.motion.style.unwrap_or(0));
+                                let jog_style = if on_phone || carrying_non_phone_prop || corridor_override.is_some() {
                                     Some(walk_style)
                                 } else {
                                     Some(mo.pick_jog_style(&wk))
@@ -2342,7 +2371,7 @@ impl Feeder {
                                     &crate::locomotion::LocomotionInput {
                                         pos_xz: [x, z],
                                         yaw: out_yaw as f64,
-                                        speed: out_speed as f64,
+                                        speed: drawn_speed as f64,
                                         dt: dt_w,
                                         scale: w.scale,
                                         pool: w.pool,
@@ -2364,9 +2393,26 @@ impl Feeder {
                                 rot = lout.rot;
                                 ws.motion.phase = lout.phase;
                                 active_slot = Some((lout.active_style, lout.phase as f32, lout.stride_m));
+                            } else if let Some(st) = corridor_override {
+                                let gait = (a.anim as f64 / std::f64::consts::TAU).rem_euclid(1.0);
+                                let pace = (drawn_speed as f64).max(0.05);
+                                if !ws.motion.seen {
+                                    ws.motion.phase = gait;
+                                    ws.motion.seen = true;
+                                } else {
+                                    let dc = (gait - ws.motion.last_gait).rem_euclid(1.0);
+                                    if dc < 0.9 {
+                                        let sim_stride = crate::gait::stride(pace, crate::gait::REFERENCE_HEIGHT_M);
+                                        let s = mo.walk_of(w.pool, st)[0] as f64 * w.scale as f64;
+                                        ws.motion.phase = (ws.motion.phase + dc * sim_stride / s.max(0.2)).rem_euclid(1.0);
+                                    }
+                                }
+                                ws.motion.last_gait = gait;
+                                anim = mo.walk_anim(st, ws.motion.phase);
+                                active_slot = Some((st, ws.motion.phase as f32, mo.walk_of(w.pool, st)[0] * w.scale));
                             } else {
                                 let gait = a.anim as f64 / std::f64::consts::TAU;
-                                anim = crate::motion::walk_step(mo, &mut ws.motion, w.pool, a.id, gait, a.speed as f64, w.scale, on_phone);
+                                anim = crate::motion::walk_step(mo, &mut ws.motion, w.pool, a.id, gait, drawn_speed as f64, w.scale, on_phone);
                             }
                         }
                     }
@@ -2412,7 +2458,7 @@ impl Feeder {
                     flags: (a.flags & !(FLAG_PARTY | FLAG_PARTY_SLOT_MASK)) as u32,
                     anim,
                     steer,
-                    speed: out_speed,
+                    speed: drawn_speed,
                     scale: w.scale,
                     clip_phase,
                     clip,
@@ -3553,5 +3599,72 @@ mod lamp_flag_tests {
         lib.meta.handheld_prop_models[crate::props::prop_slot(HeldPropKind::Phone).unwrap()] = 99;
         let ph2 = person_held_phone_instance(&lib, &person, Family::SitBenchPhone).expect("seated phone instance");
         assert_eq!(ph2.model, 99, "must prefer detailed Blender smartphone model when installed");
+    }
+
+    #[test]
+    fn feeder_corridor_life_adapts_slope_gait_and_pace_on_steep_sf_hill() {
+        let paths = eo_data::DataPaths::discover().expect("repo paths");
+        let elev = Arc::new(eo_data::ElevationGrid::load(&paths).expect("sf-elevation.bin.gz"));
+        let mut lib = Library::default();
+        lib.models.push(crate::GpuModel { class: crate::CLASS_PERSON, ..Default::default() });
+        lib.meta.people_models.push(0);
+        lib.meta.family_heights.push(1.75);
+        lib.meta.clip_seconds = [1.0; crate::CLIPS];
+        lib.meta.motion.walk = "100style".into();
+        lib.meta.motion.walk_frames = crate::motion::WALK_FRAMES;
+        lib.meta.motion.corridor_life = true;
+        lib.meta.motion.styles = vec![
+            crate::motion::StyleMeta { name: "Neutral".into(), kind: crate::motion::GaitKind::Walk, seconds: 1.0, stride: 1.3, speed: 1.3, ..Default::default() },
+            crate::motion::StyleMeta { name: "UphillWalk".into(), kind: crate::motion::GaitKind::UphillWalk, seconds: 1.08, stride: 1.04, speed: 0.96, ..Default::default() },
+            crate::motion::StyleMeta { name: "DownhillWalk".into(), kind: crate::motion::GaitKind::DownhillWalk, seconds: 0.98, stride: 1.09, speed: 1.11, ..Default::default() },
+        ];
+        lib.meta.motion.uphill_style = Some(1);
+        lib.meta.motion.downhill_style = Some(2);
+        lib.meta.motion.person_group = vec![0];
+        lib.meta.motion.group_walk = vec![vec![[1.3, 1.3], [1.04, 0.96], [1.09, 1.11]]];
+        let lib = Arc::new(lib);
+
+        // Russian Hill Hyde St (~19% climb heading south toward Lombard).
+        let [wx, wz] = eo_data::groundscale::plan([-37.0, -2704.0]);
+        let uphill_yaw = 0.16f32;
+        let downhill_yaw = uphill_yaw + std::f32::consts::PI;
+        let mk_frame = |yaw: f32| {
+            let mut frame = eo_sim::world::Frame { time: 1.0, ..Default::default() };
+            let mut reg = eo_sim::output::AgentBuffer { origin: [wx, wz], ..Default::default() };
+            reg.walkers.push(eo_sim::output::AgentInstance {
+                id: 7,
+                kind: KIND_WALKER_BASE,
+                pos: [0.0, 0.0, 0.0],
+                heading: yaw,
+                speed: 1.30,
+                anim: 0.5,
+                flags: 0,
+            });
+            frame.regions.push(reg);
+            frame
+        };
+
+        // With corridor_life ON: uphill slows pace and picks UphillWalk (style 1); downhill picks DownhillWalk (style 2).
+        let mut feeder_on = Feeder::new(lib.clone(), Ground::Elevation(elev.clone()), None, 42).unwrap();
+        feeder_on.corridor_life = true;
+        let mut out_up = vec![];
+        feeder_on.build(&mk_frame(uphill_yaw), &mut out_up);
+        assert_eq!(out_up.len(), 1);
+        assert_eq!(feeder_on.walker_slots[0].style, 1, "steep Hyde St climb must select UphillWalk");
+        assert!(out_up[0].speed < 1.12, "uphill pace must slow (got {:.3} m/s)", out_up[0].speed);
+
+        let mut feeder_dn = Feeder::new(lib.clone(), Ground::Elevation(elev.clone()), None, 42).unwrap();
+        feeder_dn.corridor_life = true;
+        let mut out_dn = vec![];
+        feeder_dn.build(&mk_frame(downhill_yaw), &mut out_dn);
+        assert_eq!(feeder_dn.walker_slots[0].style, 2, "steep Hyde St descent must select DownhillWalk");
+
+        // With corridor_life OFF (`--no-corridor-life`): preserves original style (0) and unscaled speed (1.30 m/s).
+        let mut feeder_off = Feeder::new(lib, Ground::Elevation(elev), None, 42).unwrap();
+        feeder_off.corridor_life = false;
+        let mut out_off = vec![];
+        feeder_off.build(&mk_frame(uphill_yaw), &mut out_off);
+        assert_eq!(feeder_off.walker_slots[0].style, 0, "off mode must keep Neutral walk");
+        assert!((out_off[0].speed - 1.30).abs() < 1e-4, "off mode must preserve speed");
     }
 }
