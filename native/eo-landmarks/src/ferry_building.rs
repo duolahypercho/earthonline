@@ -1700,6 +1700,7 @@ pub fn build_stitched(
     let dt = crate::features::ferry_building_detail().then(|| sp.detail.clone());
     let rl = (dt.is_some() && crate::features::ferry_building_relief()).then(|| sp.relief.clone());
     let arch_v2 = crate::features::ferry_architecture();
+    let interior_on = crate::features::ferry_interior();
     // SF sidewalk 3-ft scoring pitch read from `CaStandards` (never a hardcoded literal),
     // driving exact strip cuts and per-vertex `kd` tags on `ferry-building:floor:concrete`.
     let sf_scoring_pitch_m = eo_data::CaStandards::bundled()
@@ -1869,9 +1870,18 @@ pub fn build_stitched(
             b.panel(F::Stone, &back_wall, [g0, g1], [0.0, ceil], 0.0, 1.0, &shops, 0.72);
             for o in &shops {
                 b.reveal(F::Stone, &back_wall, o, 0.0, -0.25, false, 0.65);
-                let k = b.shop_tone(&back_wall, o.s);
-                b.pane(F::Shop, &back_wall, o, -0.25, k);
-                b.mullions(&back_wall, o, -0.25, true);
+                // (`--ferry-interior`) Open the 3 central east bayfront portals (`u = 86.99, 95.91, 104.84`)
+                // straight into the walkable Great Nave east cross-passage instead of a solid dead-end pane.
+                let open_bay_portal = interior_on
+                    && i == 2
+                    && crate::ferry_interior::EAST_OPEN_PORTAL_US
+                        .iter()
+                        .any(|&eu| ((length - o.s) / s - eu).abs() < 1.5);
+                if !open_bay_portal {
+                    let k = b.shop_tone(&back_wall, o.s);
+                    b.pane(F::Shop, &back_wall, o, -0.25, k);
+                    b.mullions(&back_wall, o, -0.25, true);
+                }
             }
             // its end walls
             for (sx, sign) in [(g0, 1.0), (g1, -1.0)] {
@@ -1991,7 +2001,13 @@ pub fn build_stitched(
                     let rref = b.wref(&w);
                     b.shade_from(F::Stone, at_rev, &move |p| 1.0 - (1.0 - deep) * 0.45 * smooth(-rref.d(p) / portal_depth));
                 }
-                b.central_portal_entry(&w, o, -portal_depth);
+                if !interior_on {
+                    b.central_portal_entry(&w, o, -portal_depth);
+                } else if o.spring > 3.86 + 0.05 {
+                    // (`--ferry-interior`) Keep the dressed stone vestibule lintel above the open
+                    // portal transom (`3.86..5.15 m`) while leaving the 3 central west doors wide open.
+                    b.wbox(F::Trim, &w, [o.l(), o.rt()], [3.86, o.spring], [-portal_depth - 0.02, -portal_depth + 0.06], false, true, 0.86);
+                }
                 // Paved vestibule floor continuing scored promenade slabs flush to the entrance doors.
                 {
                     let q = [b.p(&w, o.l(), 0.02, 0.0), b.p(&w, o.rt(), 0.02, 0.0), b.p(&w, o.rt(), 0.02, -portal_depth), b.p(&w, o.l(), 0.02, -portal_depth)];
@@ -2244,9 +2260,10 @@ pub fn build_stitched(
             let scy = inf.pavilion_arch_spring_m + inf.pavilion_arch_width_m / 2.0 + 0.25;
             b.panel_bands(F::Stone, &w, [0.0, w.len], [foot, ptop - 0.3], &[scy, pc1], 0.0, &ops, 1.0);
             for o in &ground {
-                // the entrances: a vestibule with glazed doors at its back.
+                // the entrances: a vestibule with glazed doors at its back (wide open when `--ferry-interior` is on).
                 let d = if main(o.s) { wall_t + 2.4 } else { wall_t };
-                b.opening(&w, o, d, Back::Shop, 0.5, false, false);
+                let back = if interior_on && main(o.s) { Back::Open } else { Back::Shop };
+                b.opening(&w, o, d, back, 0.5, false, false);
             }
             for o in &upper {
                 b.opening(&w, o, upper_reveal, Back::Glass, 0.32, true, true);
@@ -3534,7 +3551,10 @@ pub fn build_stitched(
                 (Some(r), "glass") => r.glass_roughness,
                 _ => *rough,
             };
-            parts.push(Part { key, kit, cast: *cast, footway: *footway, rough, metal: *metal, mesh });
+            // (`--ferry-interior`) Exterior roof monitor skylight must not cast opaque shadows so
+            // real engine sun shafts & truss shadows stream down into the triple-height Great Nave.
+            let cast = if interior_on && *key == "skylight:glass" { false } else { *cast };
+            parts.push(Part { key, kit, cast, footway: *footway, rough, metal: *metal, mesh });
         }
         crate::lights::record_ferry_lighting(
             interior_volumes(f.base),
@@ -3648,14 +3668,16 @@ pub fn interior_volumes(base_y: f64) -> Vec<crate::lights::InteriorVolumeSpec> {
             exposure_target: 0.0,
         });
     }
+    out.extend(crate::ferry_interior::interior_volumes(base_y));
     out
 }
 
 /// Static local reflection cubemap probe anchors centered inside the Ferry
-/// Building ground-floor open arcade galleries.
+/// Building ground-floor open arcade galleries (plus 3 Great Nave probes when `--ferry-interior` is on).
 pub fn interior_probes(base_y: f64) -> Vec<crate::lights::InteriorProbeSpec> {
-    interior_volumes(base_y)
+    let mut out: Vec<crate::lights::InteriorProbeSpec> = interior_volumes(base_y)
         .into_iter()
+        .filter(|v| !v.id.starts_with("ferry_building_nave_"))
         .map(|v| crate::lights::InteriorProbeSpec {
             id: v.id.clone(),
             pos: v.probe_pos,
@@ -3664,7 +3686,9 @@ pub fn interior_probes(base_y: f64) -> Vec<crate::lights::InteriorProbeSpec> {
             radius_m: 48.0,
             volume_id: Some(v.id),
         })
-        .collect()
+        .collect();
+    out.extend(crate::ferry_interior::interior_probes(base_y));
+    out
 }
 
 /// Recessed warm lantern downlights centered in the ceiling of every ground-floor
@@ -3706,6 +3730,7 @@ pub fn arcade_lights(base_y: f64) -> Vec<crate::LandmarkLight> {
             ));
         }
     }
+    out.extend(crate::ferry_interior::interior_day_lights(base_y));
     out
 }
 
@@ -4129,5 +4154,49 @@ pub(crate) mod tests {
             sash.mesh.triangles(),
             bay_metal.mesh.triangles(),
         );
+    }
+
+    #[test]
+    fn ferry_interior_opens_portals_unblocks_skylight_and_restores_exact_baseline_when_off() {
+        let _g = PASSES.lock().unwrap_or_else(|e| e.into_inner());
+        crate::features::set_ferry_building_detail(true);
+        crate::features::set_ferry_building_relief(true);
+        crate::features::set_ferry_architecture(true);
+        crate::features::set_ferry_interior(false);
+
+        let off_a = build(&|_, _| 2.4);
+        let vols_off = interior_volumes(2.4);
+        let probes_off = interior_probes(2.4);
+        let lights_off = arcade_lights(2.4);
+
+        crate::features::set_ferry_interior(true);
+        let on = build(&|_, _| 2.4);
+        let vols_on = interior_volumes(2.4);
+        let probes_on = interior_probes(2.4);
+        let lights_on = arcade_lights(2.4);
+
+        crate::features::set_ferry_interior(false);
+        crate::features::set_ferry_architecture(false);
+        let off_b = build(&|_, _| 2.4);
+        let _ = off_b;
+        crate::features::set_ferry_architecture(true);
+        let off_c = build(&|_, _| 2.4);
+        crate::features::set_ferry_architecture(false);
+
+        assert_eq!(off_a.triangles, off_c.triangles, "turning ferry_interior off must restore exact exterior triangles");
+        fn find_part<'a>(x: &'a Built, k: &str) -> &'a Part {
+            x.parts.iter().find(|p| p.key == k).unwrap_or_else(|| panic!("missing part {k}"))
+        }
+        assert!(find_part(&off_a, "skylight:glass").cast, "baseline skylight keeps cast=true");
+        assert!(!find_part(&on, "skylight:glass").cast, "ferry_interior skylight must disable shadow casting for sun shafts");
+        assert!(
+            find_part(&on, "shop:glass").mesh.triangles() < find_part(&off_a, "shop:glass").mesh.triangles(),
+            "opening 3 west + 3 east portals must remove dead-end shop:glass panes"
+        );
+        assert_eq!(vols_off.len(), 3);
+        assert_eq!(vols_on.len(), 6);
+        assert_eq!(probes_off.len(), 3);
+        assert_eq!(probes_on.len(), 6);
+        assert_eq!(lights_on.len(), lights_off.len() + 12);
     }
 }

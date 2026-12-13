@@ -586,6 +586,42 @@ pub fn structure_class_for(key: &str, flags: u32) -> Option<ClassUse> {
             return Some(cu("white_stucco", None, MODE_PAINTED, DRIVE_NONE, 0.45, 0.0, 0.16, 0.35));
         }
     }
+    // Walkable 200 m Ferry Building Great Nave Interior (`--ferry-interior`, `ferry_interior.rs`):
+    // route each merged architectural bucket to its exact 4K CC0 PBR scan, preferring loaded
+    // station sets (`Concrete042A`, `Marble012`, `Metal009`, `plastered_wall_02`) when active and
+    // falling back seamlessly to always-resident 4K `MATERIAL_SETS` (avoiding `cc0_promenade_scoring`
+    // on polished 1F/2F floors so roughness `0.20..0.28` preserves crisp cubemap probe reflections!).
+    if key.starts_with("structure:ferry-interior:") {
+        if key.ends_with(":floor-concrete") {
+            let set = if layer_of("Concrete042A").is_some() { "Concrete042A" } else { "white_stucco" };
+            return Some(cu(set, None, MODE_DETAIL, DRIVE_NONE, 0.34, 0.0, 0.14, 0.44));
+        }
+        if key.ends_with(":floor-marble") {
+            let set = if layer_of("Marble012").is_some() { "Marble012" } else { "granite_wall" };
+            return Some(cu(set, None, MODE_DETAIL, DRIVE_NONE, 0.28, 0.0, 0.08, 0.55));
+        }
+        if key.ends_with(":brick") {
+            return Some(cu("yellow_bricks", None, MODE_DETAIL, DRIVE_NONE, 0.92, 0.008, 0.28, 0.78));
+        }
+        if key.ends_with(":vault-plaster") {
+            let set = if layer_of("plastered_wall_02").is_some() { "plastered_wall_02" } else { "concrete_wall_008" };
+            return Some(cu(set, None, MODE_DETAIL, DRIVE_NONE, 0.55, 0.0, 0.16, 0.48));
+        }
+        if key.ends_with(":steel") {
+            let set = if layer_of("Metal009").is_some() { "Metal009" } else { "blue_metal_plate" };
+            return Some(cu(set, None, MODE_PAINTED, DRIVE_NONE, 0.62, 0.0, 0.24, 0.72));
+        }
+        if key.ends_with(":wood") {
+            return Some(cu("Planks010", None, MODE_DETAIL, DRIVE_NONE, 0.78, 0.0, 0.18, 0.72));
+        }
+        if key.ends_with(":tile-accent") {
+            return Some(cu("rectangular_facade_tiles", None, MODE_DETAIL, DRIVE_NONE, 0.58, 0.004, 0.14, 0.52));
+        }
+        if key.ends_with(":pendant-opal") {
+            return Some(cu("white_stucco", None, MODE_PAINTED, DRIVE_NONE, 0.12, 0.0, 0.0, 0.15));
+        }
+        return None;
+    }
     // Harry Bridges Plaza civic furniture & Embarcadero transit boarding island architectural materials:
     // route each specialized surface to its authentic 4K CC0 PBR scan rather than coarse generic fallbacks.
     if key.contains("corridor-plaza:") {
@@ -1940,5 +1976,43 @@ mod tests {
         assert!((on_t[idx_ferry * MAT_VEC4 + 3][1] - 0.16).abs() < 1e-6, "dressed sandstone grime should ease to 0.16");
         assert_eq!(on_t[idx_std * MAT_VEC4 + 2], off_t[idx_std * MAT_VEC4 + 2], "unrelated limestone-ashlar buildings must remain unchanged");
         assert_eq!(on_t[idx_std * MAT_VEC4 + 3], off_t[idx_std * MAT_VEC4 + 3], "unrelated limestone-ashlar POM/grime must remain unchanged");
+    }
+
+    #[test]
+    fn ferry_interior_buckets_route_to_resident_4k_cc0_sets() {
+        // Without optional station sets (`--subway-art` off), every opaque interior bucket resolves
+        // cleanly to an always-loaded 4K `MATERIAL_SETS` layer (and never trips promenade scoring on floors).
+        for (key, want_set, want_mode) in [
+            ("structure:ferry-interior:floor-concrete", "white_stucco", MODE_DETAIL),
+            ("structure:ferry-interior:floor-marble", "granite_wall", MODE_DETAIL),
+            ("structure:ferry-interior:brick", "yellow_bricks", MODE_DETAIL),
+            ("structure:ferry-interior:vault-plaster", "concrete_wall_008", MODE_DETAIL),
+            ("structure:ferry-interior:steel", "blue_metal_plate", MODE_PAINTED),
+            ("structure:ferry-interior:wood", "Planks010", MODE_DETAIL),
+            ("structure:ferry-interior:tile-accent", "rectangular_facade_tiles", MODE_DETAIL),
+            ("structure:ferry-interior:pendant-opal", "white_stucco", MODE_PAINTED),
+        ] {
+            let c = structure_class(key).unwrap_or_else(|| panic!("missing 4K CC0 class for {key}"));
+            assert_eq!(c.a, want_set, "{key}");
+            assert_eq!(c.mode, want_mode, "{key}");
+            assert!(layer_of(c.a).is_some(), "{key}: layer_of({}) missing", c.a);
+        }
+        // When optional 4K station sets are enabled, concrete/marble/plaster/steel upgrade seamlessly.
+        let _switches = crate::garage_lights::SWITCHES.lock().unwrap_or_else(|e| e.into_inner());
+        set_station_sets(true);
+        for (key, want_set) in [
+            ("structure:ferry-interior:floor-concrete", "Concrete042A"),
+            ("structure:ferry-interior:floor-marble", "Marble012"),
+            ("structure:ferry-interior:vault-plaster", "plastered_wall_02"),
+            ("structure:ferry-interior:steel", "Metal009"),
+        ] {
+            let c = structure_class(key).unwrap_or_else(|| panic!("missing station-upgraded class for {key}"));
+            assert_eq!(c.a, want_set, "{key}");
+            assert!(layer_of(c.a).is_some(), "{key}: layer_of({}) missing", c.a);
+        }
+        set_station_sets(false);
+        // Clear glass skylight / balustrades / pastry cases stay excluded (blended Schlick Fresnel glazing).
+        assert!(structure_class("structure:ferry-interior:clear-glass").is_none());
+        assert!(structure_class_for("structure:ferry-interior:clear-glass", F_GLASS | F_BLEND).is_none());
     }
 }

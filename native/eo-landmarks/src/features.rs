@@ -449,3 +449,22 @@ pub fn corridor_plaza_arch() -> bool {
 pub fn set_corridor_plaza_arch(on: bool) {
     CORRIDOR_PLAZA_ARCH.store(on, Ordering::Relaxed);
 }
+
+static FERRY_INTERIOR: AtomicBool = AtomicBool::new(false);
+
+/// Walkable 200 m Ferry Building Great Nave Interior (ferry_interior.rs):
+/// open west/east central portal pass-throughs, polished dark-slate 1F concourse,
+/// triple-height sunlit light wells with curved riveted steel arch trusses and
+/// continuous vaulted glass skylight, 2F 1898 speckled marble mosaic floor with
+/// California Great Seal medallion and glass/oak mezzanine bridges, grand central
+/// stone staircases, 32 distinct artisan marketplace stalls, real interior
+/// lighting volumes, reflection probes, and ~2700K milk-glass pendant practicals
+/// (`--ferry-interior` / `--no-ferry-interior`; off by default, restoring exact
+/// exterior behavior).
+pub fn ferry_interior() -> bool {
+    FERRY_INTERIOR.load(Ordering::Relaxed)
+}
+
+pub fn set_ferry_interior(on: bool) {
+    FERRY_INTERIOR.store(on, Ordering::Relaxed);
+}

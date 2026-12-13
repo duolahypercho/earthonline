@@ -1648,17 +1648,34 @@ impl LandmarkSet {
         }
         let t0 = Instant::now();
         let b = crate::ferry_building::build_stitched(level_at, paved_at, clip_segments_for, carpet_at);
-        let report = crate::ferry_building::Report { base_y: b.base_y, length_m: b.length_m, depth_m: b.depth_m, bays: b.bays, triangles: b.triangles, ms: 0.0 };
+        let mut report = crate::ferry_building::Report { base_y: b.base_y, length_m: b.length_m, depth_m: b.depth_m, bays: b.bays, triangles: b.triangles, ms: 0.0 };
+        let interior_on = crate::features::ferry_interior();
         for p in b.parts {
             // a part without a kit finish draws its vertex colour at its own roughness and metalness.
-            let material = plain_material(p.rough, p.metal, match p.key {
+            let mut material = plain_material(p.rough, p.metal, match p.key {
                 "floor:concrete" | "ribbon-concrete:concrete" | "ribbon-glass:glass-block" => "sidewalk",
                 "glass" | "shop:glass" | "skylight:glass" => "facade-glass",
                 _ => "facade-masonry",
             });
+            // (`--ferry-interior`) Render the exterior roof monitor skylight as transparent
+            // blended glazing (`glass-pane`) so looking up from inside the Great Nave shows real
+            // San Francisco sky & clouds while sunlight streams through the vaulted steel trusses.
+            if interior_on && p.key == "skylight:glass" {
+                material.draw = Some("glass-pane".into());
+                material.surface_options = Some(serde_json::json!({ "opacity": 0.24 }));
+            }
             self.structures.push(Structure { cast: p.cast, footway: p.footway, kit: p.kit.map(str::to_string), name: format!("ferry-building:{}", p.key), material, mesh: p.mesh });
         }
         self.lights.extend(crate::ferry_building::portal_lights(b.base_y));
+        // (`--ferry-interior`) Walkable 200 m Great Nave interior structures & warm ~2700K
+        // dusk/night practical lights (24/7 covered mezzanine/stall practicals & interior
+        // volumes/probes register via `ferry_building::interior_volumes`/`arcade_lights`).
+        if interior_on {
+            let interior_parts = crate::ferry_interior::build_structures(b.base_y);
+            report.triangles += interior_parts.iter().map(|s| s.mesh.triangles()).sum::<usize>();
+            self.structures.extend(interior_parts);
+            self.lights.extend(crate::ferry_interior::interior_night_lights(b.base_y));
+        }
         // (`--corridor-plaza-arch`) Reusable civic plaza & promenade architectural furniture on Harry Bridges Plaza
         // and the bayfront Ferry Plaza pier (`corridor5`: orthogonal scored concrete slabs, sage-teal X-braced quay
         // guardrail, waterfront benches, and bay overhang outdoor café seating).
