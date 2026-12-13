@@ -668,6 +668,8 @@ pub const NOT_VEGETATION: &[(&str, &str)] = &[
     ("--no-front-yards", "as --front-yards"),
     ("--canopy-shade", "the trees' and the corridor palms' crowns shading the ground with measured crown optics (eo-look light_truth canopy_shade, LI5.4): light"),
     ("--no-canopy-shade", "as --canopy-shade"),
+    ("--rt-canopy", "lightweight tree-crown canopy proxy hulls in RtScene for DDGI radiance-cache occlusion and bounce (eo-render rt_scene.rs): light"),
+    ("--no-rt-canopy", "as --rt-canopy"),
     ("--palm-leaf-light", "the sun and sky through a palm leaflet as a measured leaf passes them (eo-look light_truth palm_leaf_light, draw.wgsl PL_LEAF_LUM): light"),
     ("--no-palm-leaf-light", "as --palm-leaf-light"),
     ("--fit-name-blades", "a mast arm's Street Name sign scaled down to fit between its heads (eo-props signal_poles.rs, CA MUTCD 2D.43): signs"),
@@ -854,7 +856,7 @@ mod tests {
         lawn: [bool; 3],
         foliage_photoreal: bool,
         tree_impostors: [bool; 2],
-        render: [bool; 5],
+        render: [bool; 7],
         agents: [bool; 3],
     }
 
@@ -868,7 +870,15 @@ mod tests {
                 lawn: [sw::lawn_mix_enabled(), sw::lawn_kinds_enabled(), sw::lawn_photoreal_enabled()],
                 foliage_photoreal: eo_render::props_lib2::foliage_photoreal_enabled(),
                 tree_impostors: [ti::requested(), ti::shadows()],
-                render: [eo_render::rt_scene::wanted(), eo_render::shade_fix::enabled(), eo_render::hybrid_rooms::enabled(), eo_render::light_balance::enabled(), eo_render::optics_pbr::enabled()],
+                render: [
+                    eo_render::rt_scene::wanted(),
+                    eo_render::shade_fix::enabled(),
+                    eo_render::hybrid_rooms::enabled(),
+                    eo_render::light_balance::enabled(),
+                    eo_render::optics_pbr::enabled(),
+                    eo_render::rt_scene::rt_canopy(),
+                    eo_render::rt_scene::rt_underground(),
+                ],
                 agents: [ag::npc_fade(), ag::people_contact(), ag::people_capsules()],
             }
         }
@@ -891,6 +901,8 @@ mod tests {
             eo_render::hybrid_rooms::set_enabled(self.render[2]);
             eo_render::light_balance::set_enabled(self.render[3]);
             eo_render::optics_pbr::set_enabled(self.render[4]);
+            eo_render::rt_scene::set_rt_canopy(self.render[5]);
+            eo_render::rt_scene::set_rt_underground(self.render[6]);
             ag::set_npc_fade(self.agents[0]);
             ag::set_people_contact(self.agents[1]);
             ag::set_people_capsules(self.agents[2]);

@@ -2102,7 +2102,7 @@ impl Renderer {
             let rt_objs = rt_static_objects(init.objects, init.materials);
             // (`--rt-near-streets`) each street tile's far strips their own source, hidden where its near pack is traced
             let near_streets = street_render::rt_near_streets();
-            let cells = rt_scene::static_cells_split(&rt_objs, init.indices, vertex_capacity, rt_scene::traced_models(), near_streets);
+            let cells = rt_scene::static_cells_ranges(&rt_objs, init.indices, vertex_capacity, &rt_scene::traced_model_ranges(), near_streets);
             eprintln!("rt: scene on ({} static cells, {} triangles; near streets {}; {:?})", cells.len(), cells.iter().flat_map(|c| &c.1).map(|g| g.index_count as u64 / 3).sum::<u64>(), if near_streets { "traced" } else { "not traced (--no-rt-near-streets)" }, s.config);
             for (k, g, mn, mx) in cells {
                 s.add(k, g, mn, mx);

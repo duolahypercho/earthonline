@@ -45,6 +45,7 @@
 use crate::kit::RangeAlloc;
 use crate::scene::{BLEND_BIT, GpuObject, LOD_ALWAYS, LOD_FAR, LOD_KIT_BOX, LOD_LANDMARK_NEAR, LOD_STREET_FAR, Vertex};
 use glam::{Mat3, Quat, Vec3};
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -72,18 +73,106 @@ const STATIC_MODEL_MAX_TRIS: u64 = 180_000;
 /// (`--interior-pbr`) The market's practicals each traced hit reads at most (rt_scene.wgsl).
 pub const MAX_INTERIOR_LIGHTS: usize = 64;
 
-/// (`--supermarket`) The initial table's objects that are static hand-built models to trace
-/// (the market's: eo-app sets them before it makes the renderer); empty, none (as before).
-static TRACED_MODELS: Mutex<std::ops::Range<usize>> = Mutex::new(0..0);
+/// (`--rt-canopy` / `--no-rt-canopy`) Lightweight tree-crown canopy proxy coverage for park
+/// specimen trees, forked grove trees, and tea-tree hedges in `RtScene` (default off; enabled
+/// automatically with `--radiance-cache` unless `--no-rt-canopy` is passed).
+pub const RT_CANOPY_SWITCH: &str = "--rt-canopy";
+pub const NO_RT_CANOPY_SWITCH: &str = "--no-rt-canopy";
+pub const RT_CANOPY_SWITCHES: [&str; 2] = [RT_CANOPY_SWITCH, NO_RT_CANOPY_SWITCH];
 
-/// (`--supermarket`) The objects of the initial table whose opaque meshes join the traced scene
-/// (`static_cells`'s `RtKey::StaticModel` chunks): the walkable market's, so its walls, shelves
-/// and goods shade and occlude its traced light. Set before the renderer is made; `0..0` none.
+static RT_CANOPY_ENABLED: AtomicBool = AtomicBool::new(false);
+
+thread_local! {
+    static RT_CANOPY_SCOPED: Cell<Option<bool>> = const { Cell::new(None) };
+}
+
+pub fn set_rt_canopy(on: bool) {
+    RT_CANOPY_ENABLED.store(on, Ordering::Relaxed);
+}
+
+pub fn rt_canopy() -> bool {
+    RT_CANOPY_SCOPED.with(|s| s.get()).unwrap_or_else(|| RT_CANOPY_ENABLED.load(Ordering::Relaxed))
+}
+
+pub fn rt_canopy_last_given<S: AsRef<str>>(args: &[S]) -> Option<bool> {
+    args.iter().rev().map(|a| a.as_ref()).find(|a| *a == RT_CANOPY_SWITCH || *a == NO_RT_CANOPY_SWITCH).map(|a| a == RT_CANOPY_SWITCH)
+}
+
+pub fn with_rt_canopy<R>(on: bool, body: impl FnOnce() -> R) -> R {
+    let old = RT_CANOPY_SCOPED.with(|s| s.replace(Some(on)));
+    struct Restore(Option<bool>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            RT_CANOPY_SCOPED.with(|s| s.set(self.0));
+        }
+    }
+    let _restore = Restore(old);
+    body()
+}
+
+/// (`--rt-underground` / `--no-rt-underground`) Trace underground station shells (`--subway-art`)
+/// and playable interior static models (`--gas-station`, `--beaver-house`) in `RtScene` so DDGI
+/// probes inside stations and interiors never leak exterior sky light (default off; enabled
+/// automatically with `--radiance-cache` unless `--no-rt-underground` is passed).
+pub const RT_UNDERGROUND_SWITCH: &str = "--rt-underground";
+pub const NO_RT_UNDERGROUND_SWITCH: &str = "--no-rt-underground";
+pub const RT_UNDERGROUND_SWITCHES: [&str; 2] = [RT_UNDERGROUND_SWITCH, NO_RT_UNDERGROUND_SWITCH];
+
+static RT_UNDERGROUND_ENABLED: AtomicBool = AtomicBool::new(false);
+
+thread_local! {
+    static RT_UNDERGROUND_SCOPED: Cell<Option<bool>> = const { Cell::new(None) };
+}
+
+pub fn set_rt_underground(on: bool) {
+    RT_UNDERGROUND_ENABLED.store(on, Ordering::Relaxed);
+}
+
+pub fn rt_underground() -> bool {
+    RT_UNDERGROUND_SCOPED.with(|s| s.get()).unwrap_or_else(|| RT_UNDERGROUND_ENABLED.load(Ordering::Relaxed))
+}
+
+pub fn rt_underground_last_given<S: AsRef<str>>(args: &[S]) -> Option<bool> {
+    args.iter().rev().map(|a| a.as_ref()).find(|a| *a == RT_UNDERGROUND_SWITCH || *a == NO_RT_UNDERGROUND_SWITCH).map(|a| a == RT_UNDERGROUND_SWITCH)
+}
+
+pub fn with_rt_underground<R>(on: bool, body: impl FnOnce() -> R) -> R {
+    let old = RT_UNDERGROUND_SCOPED.with(|s| s.replace(Some(on)));
+    struct Restore(Option<bool>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            RT_UNDERGROUND_SCOPED.with(|s| s.set(self.0));
+        }
+    }
+    let _restore = Restore(old);
+    body()
+}
+
+/// (`--supermarket`, `--rt-underground`) The initial table's objects that are static hand-built
+/// models to trace (the market's, and when `--rt-underground` is active, the underground subway
+/// station's, gas station's, and playable house's: eo-app sets them before it makes the renderer);
+/// empty, none (as before).
+static TRACED_MODELS: Mutex<Vec<std::ops::Range<usize>>> = Mutex::new(Vec::new());
+
+/// (`--supermarket`) Set a single range of initial-table objects whose opaque `ObjectKind::Model`
+/// meshes join the traced scene (`static_cells`'s `RtKey::StaticModel` chunks). Set before the
+/// renderer is made; `0..0` none.
 pub fn set_traced_models(objects: std::ops::Range<usize>) {
-    *TRACED_MODELS.lock().unwrap() = objects;
+    set_traced_model_ranges(if objects.is_empty() { Vec::new() } else { vec![objects] });
+}
+
+/// (`--supermarket`, `--rt-underground`) Set one or more non-overlapping ranges of initial-table
+/// `ObjectKind::Model` objects whose opaque meshes join `RtScene` as `RtKey::StaticModel` chunks
+/// (market, underground subway station, gas station, playable house). Empty ranges are dropped.
+pub fn set_traced_model_ranges(ranges: Vec<std::ops::Range<usize>>) {
+    *TRACED_MODELS.lock().unwrap() = ranges.into_iter().filter(|r| !r.is_empty()).collect();
 }
 
 pub fn traced_models() -> std::ops::Range<usize> {
+    TRACED_MODELS.lock().unwrap().first().cloned().unwrap_or(0..0)
+}
+
+pub fn traced_model_ranges() -> Vec<std::ops::Range<usize>> {
     TRACED_MODELS.lock().unwrap().clone()
 }
 
@@ -922,11 +1011,18 @@ fn is_street_far_strip(o: &GpuObject) -> bool {
 /// can stop tracing them where the tile's near pack is built; off, they join the
 /// cells as before.
 pub fn static_cells_split(objects: &[GpuObject], indices: &[u32], vertex_capacity: u32, models: std::ops::Range<usize>, split_street_far: bool) -> Vec<(RtKey, Vec<RtGeom>, Vec3, Vec3)> {
+    let slice = if models.is_empty() { &[][..] } else { std::slice::from_ref(&models) };
+    static_cells_ranges(objects, indices, vertex_capacity, slice, split_street_far)
+}
+
+/// `static_cells_split` accepting multiple disjoint `ObjectKind::Model` ranges (e.g. supermarket,
+/// gas station, underground subway station, playable house) without spanning unrelated models.
+pub fn static_cells_ranges(objects: &[GpuObject], indices: &[u32], vertex_capacity: u32, models: &[std::ops::Range<usize>], split_street_far: bool) -> Vec<(RtKey, Vec<RtGeom>, Vec3, Vec3)> {
     let mut cells: HashMap<(i32, i32), (Vec<RtGeom>, Vec3, Vec3)> = HashMap::new();
     let mut street_far: HashMap<u32, (Vec<RtGeom>, Vec3, Vec3)> = HashMap::new();
     let mut model_buckets: BTreeMap<(i32, i32, i32), Vec<(RtGeom, Vec3, Vec3)>> = BTreeMap::new();
     for (i, o) in objects.iter().enumerate() {
-        let model = models.contains(&i) && o.kind & 255 == 4 && o.lod_role == LOD_ALWAYS && o.kind & BLEND_BIT == 0;
+        let model = models.iter().any(|r| r.contains(&i)) && o.kind & 255 == 4 && o.lod_role == LOD_ALWAYS && o.kind & BLEND_BIT == 0;
         if o.index_count < 3 || o.copy != 0 || !(model || static_object_traced(o)) || o.base_vertex < 0 {
             continue;
         }
@@ -2906,5 +3002,53 @@ mod tests {
         assert_eq!(dst.len(), 4 * 4 * 2);
         assert!(f16_to_f32(dst[0]) < -100.0, "west edge stays land: {}", f16_to_f32(dst[0]));
         assert!(f16_to_f32(dst[6]) > 200.0, "east edge stays water: {}", f16_to_f32(dst[6]));
+    }
+
+    #[test]
+    fn rt_canopy_and_underground_switches_parse_last_wins_and_scope_per_thread() {
+        assert_eq!(rt_canopy_last_given::<&str>(&[]), None);
+        assert_eq!(rt_canopy_last_given(&["--radiance-cache", "--rt-canopy"]), Some(true));
+        assert_eq!(rt_canopy_last_given(&["--rt-canopy", "--no-rt-canopy"]), Some(false));
+        assert_eq!(rt_canopy_last_given(&["--no-rt-canopy", "--rt-canopy"]), Some(true));
+
+        assert_eq!(rt_underground_last_given::<&str>(&[]), None);
+        assert_eq!(rt_underground_last_given(&["--radiance-cache", "--rt-underground"]), Some(true));
+        assert_eq!(rt_underground_last_given(&["--rt-underground", "--no-rt-underground"]), Some(false));
+        assert_eq!(rt_underground_last_given(&["--no-rt-underground", "--rt-underground"]), Some(true));
+
+        with_rt_canopy(true, || {
+            assert!(rt_canopy());
+            let other = std::thread::spawn(rt_canopy).join().unwrap();
+            assert!(!other, "other thread sees process default (off)");
+            with_rt_canopy(false, || assert!(!rt_canopy()));
+            assert!(rt_canopy());
+        });
+        with_rt_underground(true, || {
+            assert!(rt_underground());
+            let other = std::thread::spawn(rt_underground).join().unwrap();
+            assert!(!other, "other thread sees process default (off)");
+            with_rt_underground(false, || assert!(!rt_underground()));
+            assert!(rt_underground());
+        });
+    }
+
+    #[test]
+    fn static_cells_ranges_admits_disjoint_underground_and_interior_models_without_spanning_gaps() {
+        let indices = [0u32, 1, 2, 2, 3, 0];
+        let house = GpuObject::new(ObjectKind::Model, [0.0, 0.0, 0.0], [12.0, 8.0, 12.0], 0, 6, 0);
+        let unrelated = GpuObject::new(ObjectKind::Model, [40.0, 0.0, 40.0], [45.0, 4.0, 45.0], 0, 6, 4);
+        let station_shell = GpuObject::new(ObjectKind::Model, [100.0, -14.0, 100.0], [160.0, -4.0, 120.0], 0, 6, 8);
+        let mut station_glass = GpuObject::new(ObjectKind::Model, [110.0, -10.0, 105.0], [115.0, -6.0, 106.0], 0, 6, 12);
+        station_glass.kind |= BLEND_BIT;
+        let objs = vec![house, unrelated, station_shell, station_glass];
+
+        // Empty ranges: none of the Model objects are traced (baseline behavior).
+        assert!(static_cells_ranges(&objs, &indices, 64, &[], false).is_empty());
+
+        // Disjoint house (0..1) and underground station (2..4) skip the unrelated model at index 1
+        // and exclude blended glass at index 3.
+        let cells = static_cells_ranges(&objs, &indices, 64, &[0..1, 2..4], false);
+        let bases: Vec<u32> = cells.iter().flat_map(|(_, gs, _, _)| gs.iter().map(|g| g.base_vertex)).collect();
+        assert_eq!(bases, vec![0, 8], "expected house (base 0) and opaque station shell (base 8) only");
     }
 }

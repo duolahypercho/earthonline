@@ -674,10 +674,17 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
         interior_volumes: args.look.interior_volumes,
         ..features
     };
-    // The ray scene admits opaque objects in this contiguous block only.
-    // static_cells subdivides it spatially and enforces its BLAS budgets.
-    let traced_models = traced_shop_models(world.supermarket_handles.map(|h| h.objects), world.gas_station_objects, args.look.dynamic_lighting);
-    eo_render::rt_scene::set_traced_models(traced_models);
+    // The ray scene admits opaque static `ObjectKind::Model` objects in these ranges only.
+    // static_cells_ranges subdivides them spatially and enforces its BLAS budgets.
+    let traced_models = traced_static_model_ranges(
+        world.supermarket_handles.map(|h| h.objects),
+        world.gas_station_objects,
+        world.station_objects,
+        world.house_objects,
+        args.look.dynamic_lighting,
+        eo_render::rt_scene::rt_underground(),
+    );
+    eo_render::rt_scene::set_traced_model_ranges(traced_models);
     // other players' ground contact: in an online session that draws it (net.rs, `--no-player-contact`).
     let features = eo_render::look::ShaderFeatures { player_contact: args.player_contact, ..features };
     // photo mode's term in a shared pass (the cinematic look's bloom), unless `--no-photo-mode`.
@@ -2421,6 +2428,43 @@ fn traced_shop_models(market: Option<(usize, usize)>, station: Option<(usize, us
     }
 }
 
+/// Static `ObjectKind::Model` object ranges admitted into `RtScene::static_cells_ranges`.
+/// When `rt_underground` is off, matches `traced_shop_models` byte-for-byte; when on
+/// (`--radiance-cache` unless `--no-rt-underground`, or explicit `--rt-underground`), also
+/// traces the underground subway station GLB shell (`--subway-art`), fuel station (`--gas-station`),
+/// and playable house (`--beaver-house`) as disjoint ranges without spanning unrelated models.
+fn traced_static_model_ranges(
+    market: Option<(usize, usize)>,
+    gas_station: Option<(usize, usize)>,
+    subway_station: Option<(usize, usize)>,
+    house: Option<(usize, usize)>,
+    dynamic: bool,
+    rt_underground: bool,
+) -> Vec<std::ops::Range<usize>> {
+    if !rt_underground {
+        let r = traced_shop_models(market, gas_station, dynamic);
+        return if r.is_empty() { Vec::new() } else { vec![r] };
+    }
+    let mut raw: Vec<std::ops::Range<usize>> = [house, market, gas_station, subway_station]
+        .into_iter()
+        .flatten()
+        .filter(|(a, b)| a < b)
+        .map(|(a, b)| a..b)
+        .collect();
+    raw.sort_by_key(|r| (r.start, r.end));
+    let mut merged: Vec<std::ops::Range<usize>> = Vec::with_capacity(raw.len());
+    for r in raw {
+        if let Some(last) = merged.last_mut() {
+            if r.start <= last.end {
+                last.end = last.end.max(r.end);
+                continue;
+            }
+        }
+        merged.push(r);
+    }
+    merged
+}
+
 #[cfg(test)]
 mod supermarket_light_tests {
     #[test]
@@ -2432,6 +2476,24 @@ mod supermarket_light_tests {
         assert_eq!(range(None, shop, true), 20..38);
         assert_eq!(range(market, shop, true), 3..38);
         assert_eq!(range(Some((3, 14)), shop, true), 3..14);
+    }
+
+    #[test]
+    fn rt_underground_registers_disjoint_station_house_and_shop_ranges_and_off_matches_baseline() {
+        use super::traced_static_model_ranges as ranges;
+        let house = Some((10, 25));
+        let market = Some((30, 50));
+        let gas = Some((50, 62));
+        let subway = Some((62, 140));
+
+        // Off: byte-for-byte identical to baseline `traced_shop_models`.
+        assert_eq!(ranges(None, gas, subway, house, false, false), Vec::<std::ops::Range<usize>>::new());
+        assert_eq!(ranges(market, gas, subway, house, false, false), vec![30..50]);
+        assert_eq!(ranges(market, gas, subway, house, true, false), vec![30..62]);
+
+        // On: includes house, market, gas, and subway station, merging adjacent ranges without spanning gaps.
+        assert_eq!(ranges(market, gas, subway, house, false, true), vec![10..25, 30..140]);
+        assert_eq!(ranges(None, None, subway, None, false, true), vec![62..140]);
     }
 
     use super::supermarket_shop_lights_from;
