@@ -598,9 +598,11 @@
     "builder": "scripts/build-sf-elevation.mjs",
     "builder_in_repo": false,
     "readers": [
+     "eo-agents",
      "eo-app",
      "eo-data",
      "eo-farshore",
+     "eo-landmarks",
      "eo-player",
      "eo-render",
      "eo-water"
@@ -2118,7 +2120,8 @@
    "builder_in_repo": true,
    "readers": [
     "eo-builtin",
-    "eo-landmarks"
+    "eo-landmarks",
+    "eo-props"
    ],
    "tier": null,
    "coverage": null,
