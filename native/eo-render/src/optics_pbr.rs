@@ -147,12 +147,24 @@ mod tests {
                 validate_msl("city-general-optics-pbr-on", &crate::look::city_shader_source_class(crate::look::CITY_GENERAL));
 
                 // Also validate with `--window-glass` (`WINDOW_GLASS`) enabled alongside `OPTICS_PBR`
-                // so the anti-blotch `wg_dirt` glass path compiles cleanly in WGSL + MSL 2.4.
+                // so the anti-blotch `wg_dirt` glass path and inline `BLEND_GLASS_RT_HOOK` foliage
+                // reflection fix compile cleanly in WGSL + MSL 2.4.
                 let play_wg = crate::look::ShaderFeatures { window_glass: true, ..play_sf };
                 crate::look::with_shader_features(play_wg, || {
                     let city_wg = crate::look::city_shader_source();
                     assert!(city_wg.contains("wg_dirt * op_day_g"), "OPTICS_PBR&WINDOW_GLASS block active");
                     validate_msl("city-optics-pbr-window-glass-on", &city_wg);
+
+                    let blend_rt = crate::look::city_shader_source_blend_rt(&crate::rt_scene::city_blend_trace_wgsl(2));
+                    assert!(blend_rt.contains("let b_canopy_amb ="), "OPTICS_PBR inline foliage glass block active in blend-rt");
+                    assert!(blend_rt.contains("let b_wg_sg ="), "OPTICS_PBR&WINDOW_GLASS inline residential cap active in blend-rt");
+                    validate_msl("city-blend-rt-optics-pbr-on", &blend_rt);
+                });
+                // Confirm inline `BLEND_GLASS_RT_HOOK` strips OPTICS_PBR blocks cleanly when `--no-optics-pbr` is set.
+                with_enabled(false, || {
+                    let blend_rt_off = crate::look::city_shader_source_blend_rt(&crate::rt_scene::city_blend_trace_wgsl(2));
+                    assert!(!blend_rt_off.contains("let b_canopy_amb ="), "OPTICS_PBR inline foliage block stripped when off");
+                    assert!(!blend_rt_off.contains("let b_wg_sg ="), "OPTICS_PBR&WINDOW_GLASS inline cap stripped when off");
                 });
 
                 let post = crate::cine_post::shader_source();
