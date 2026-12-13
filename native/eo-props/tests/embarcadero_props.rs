@@ -311,12 +311,30 @@ fn ferry_hero_glbs_respect_kill_switches_placement_and_clearances() {
     assert!((seal_p.pos[1] - (base_y + 5.204)).abs() < 1e-4);
 
     // Verify all 16 Market Stalls stay strictly OUTSIDE `v in [-25.6, -17.4]` walkway (front extent <= ±0.675 m)
+    // AND sit dead-center inside their 26-bay Great Nave brick arch alcoves (`NAVE_U0 = 4.6`,
+    // `NAVE_U1 = 196.2`, `NAVE_BAYS = 26`, `pier_hw = 0.62`, folded accordion gate width = `0.60`),
+    // keeping `>= 0.50 m` lateral clearance from every brick pier and accordion gate (`hero4` canopy clearance!).
+    let nave_u0 = 4.6_f64;
+    let bay_pitch = 191.6_f64 / 26.0;
     for (p, us, vs) in &stalls {
         assert!((p.pos[1] - (base_y + 0.02)).abs() < 1e-4, "stall at u={us:.2} wrong y");
         let front_v = if *vs > -21.5 { *vs - 0.675 } else { *vs + 0.675 };
         assert!(
             front_v >= -17.4 || front_v <= -25.6,
             "stall at u={us:.2} v={vs:.2} front_v={front_v:.3} intrudes into [-25.6, -17.4] walkway!"
+        );
+        let bay_f = (*us - nave_u0) / bay_pitch;
+        let bay = bay_f.floor() as usize;
+        let expected_u = nave_u0 + (bay as f64 + 0.5) * bay_pitch;
+        assert!(
+            (*us - expected_u).abs() < 0.05,
+            "stall at u={us:.2} misaligned from 26-bay center {expected_u:.2} (bay {bay})"
+        );
+        // Stall half-width is 1.90 m; pier half-width (0.62) + folded gate (0.62) = 1.24 m from pier centerline.
+        let dist_to_nearest_pier = ((bay_f - bay_f.round()).abs()) * bay_pitch;
+        assert!(
+            dist_to_nearest_pier >= 1.90 + 1.24 + 0.45,
+            "stall at u={us:.2} clips pier/accordion gate (dist={dist_to_nearest_pier:.2} m)"
         );
     }
 

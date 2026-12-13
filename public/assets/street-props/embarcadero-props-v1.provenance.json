@@ -389,8 +389,8 @@
     "ferryDeparturesSign": {
       "path": "public/assets/street-props/ferryDeparturesSign-v1.glb",
       "url": "/assets/street-props/ferryDeparturesSign-v1.glb",
-      "sha256": "85f2ae1582397979bb5bbbf54840108b216e65e9e6c9c54aef03ca0c177716c0",
-      "bytes": 3212108,
+      "sha256": "77ac474fc0bcce808aac98e4e5a3ccd097f866a9a737e318c47d2ec418ab7806",
+      "bytes": 3486488,
       "triangles": 1236,
       "triangleBudget": 1800,
       "dimensionsM": [
@@ -442,7 +442,7 @@
             4096,
             4096
           ],
-          "bytes": 1250228
+          "bytes": 1386166
         },
         {
           "mime": "image/jpeg",
@@ -451,7 +451,7 @@
             4096,
             4096
           ],
-          "bytes": 1081637
+          "bytes": 1181955
         },
         {
           "mime": "image/jpeg",
@@ -460,13 +460,13 @@
             4096,
             4096
           ],
-          "bytes": 808662
+          "bytes": 846788
         }
       ],
       "source": {
         "generator": "procedural Blender 5.3.0 hero model and original 4K PBR texture atlas (CC0-1.0); zero third-party meshes or scraped photos",
         "script": "scripts/assets/build-ferry-heroes-v1.py",
-        "scriptSha256": "b5bafd090e7c2574c5b904840e23ea82820eb039228e9fa67d5cf90bb5cfb8dd",
+        "scriptSha256": "64dd6692b920414465a72e439176fcf226d6b4ca8e9dd879f2f75ab10b922d72",
         "blender": "5.3.0",
         "license": "CC0-1.0"
       },
@@ -479,8 +479,8 @@
     "ferryGreatSeal": {
       "path": "public/assets/street-props/ferryGreatSeal-v1.glb",
       "url": "/assets/street-props/ferryGreatSeal-v1.glb",
-      "sha256": "27faa74104df8076d11b4ffb923a4a04d0812ec8bac859c0a541c81e36e44b55",
-      "bytes": 4924988,
+      "sha256": "477e7b3912cda185cabd34786afef9797b7c67c3a3ae5b72d592f6e8088e247a",
+      "bytes": 5197448,
       "triangles": 936,
       "triangleBudget": 2200,
       "dimensionsM": [
@@ -526,7 +526,7 @@
             4096,
             4096
           ],
-          "bytes": 1781465
+          "bytes": 1839245
         },
         {
           "mime": "image/jpeg",
@@ -535,7 +535,7 @@
             4096,
             4096
           ],
-          "bytes": 2404922
+          "bytes": 2514514
         },
         {
           "mime": "image/jpeg",
@@ -544,13 +544,13 @@
             4096,
             4096
           ],
-          "bytes": 709040
+          "bytes": 814125
         }
       ],
       "source": {
         "generator": "procedural Blender 5.3.0 hero model and original 4K PBR texture atlas (CC0-1.0); zero third-party meshes or scraped photos",
         "script": "scripts/assets/build-ferry-heroes-v1.py",
-        "scriptSha256": "958bb5b730cdcdf5b5a00b9afd1a3037f43b75c9ea440c6ccd0f7e468ecfa2be",
+        "scriptSha256": "64dd6692b920414465a72e439176fcf226d6b4ca8e9dd879f2f75ab10b922d72",
         "blender": "5.3.0",
         "license": "CC0-1.0"
       },
@@ -561,9 +561,9 @@
     "ferryMarketStall": {
       "path": "public/assets/street-props/ferryMarketStall-v1.glb",
       "url": "/assets/street-props/ferryMarketStall-v1.glb",
-      "sha256": "903a089c83a1278552bdad53c89884f54338210497232bfd7232c1391347bd14",
-      "bytes": 5019200,
-      "triangles": 1904,
+      "sha256": "a5c3af6b6407ddda754f2dc64e6d051dafef803776fe0c920667797cce8b01ee",
+      "bytes": 5044080,
+      "triangles": 2270,
       "triangleBudget": 5500,
       "dimensionsM": [
         3.8,
@@ -647,7 +647,7 @@
             4096,
             4096
           ],
-          "bytes": 1979020
+          "bytes": 2009785
         },
         {
           "mime": "image/jpeg",
@@ -656,13 +656,13 @@
             4096,
             4096
           ],
-          "bytes": 1014537
+          "bytes": 1001352
         }
       ],
       "source": {
         "generator": "procedural Blender 5.3.0 hero model and original 4K PBR texture atlas (CC0-1.0); zero third-party meshes or scraped photos",
         "script": "scripts/assets/build-ferry-heroes-v1.py",
-        "scriptSha256": "b5bafd090e7c2574c5b904840e23ea82820eb039228e9fa67d5cf90bb5cfb8dd",
+        "scriptSha256": "64dd6692b920414465a72e439176fcf226d6b4ca8e9dd879f2f75ab10b922d72",
         "blender": "5.3.0",
         "license": "CC0-1.0"
       },

@@ -95,10 +95,11 @@ pub const MARKET_STALL_WEST_V_SURVEYED: f64 = -16.45;
 pub const MARKET_STALL_EAST_V_SURVEYED: f64 = -26.55;
 pub const MARKET_STALL_Y_REL_M: f64 = 0.02;
 
-/// Bay center `u` (surveyed metres) for 1F Great Nave artisan marketplace stall alcove `bay` (`0..24`).
+/// Bay center `u` (surveyed metres) for 1F Great Nave artisan marketplace stall alcove `bay` (`0..26`),
+/// matching `eo-landmarks::ferry_interior` (`NAVE_U0 = 4.6`, `NAVE_U1 = 196.2`, `NAVE_BAYS = 26`).
 #[inline]
 pub fn market_stall_bay_u(bay: usize) -> f64 {
-    3.2 + (bay as f64 + 0.5) * (194.4 / 24.0)
+    4.6 + (bay as f64 + 0.5) * (191.6 / 26.0)
 }
 
 /// Central Crossing overhead double-sided dark-bronze amber-LED departures board

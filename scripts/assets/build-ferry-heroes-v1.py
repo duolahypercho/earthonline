@@ -495,9 +495,16 @@ def build_atlas_great_seal(masters):
     """Full 4096x4096 PBR atlas for ferryGreatSeal-v1.glb."""
     H = W = ATLAS_PX
     src = masters['seal']
-    up = unsharp_srgb(lanczos3_resize(src, H, W), amount=0.52, passes=2)
-    lin = clamp_dielectric_linear(srgb_decode(up), lo=0.035, hi=0.82)
-    lum = luma_rgb(up)
+    up = unsharp_srgb(lanczos3_resize(src, H, W), amount=0.55, passes=2)
+
+    # Boost Venetian marble mosaic saturation (+24%) and deepen gamma/contrast (gamma=1.18)
+    # so terracotta, emerald laurel, antique gold, and navy tesserae retain unmistakable richness
+    # at oblique 2F Great Nave viewing angles under the bright skylight (matching real vlog #44).
+    lum_pre = luma_rgb(up)[:, :, None]
+    up_sat = np.clip(lum_pre + (up - lum_pre) * np.float32(1.24), np.float32(0.0), np.float32(1.0))
+    up_rich = np.power(np.clip(up_sat, np.float32(1e-4), np.float32(1.0)), np.float32(1.18))
+    lin = clamp_dielectric_linear(srgb_decode(up_rich), lo=0.032, hi=0.78)
+    lum = luma_rgb(up_rich)
 
     # Tesserae micro-grout detection: local high-pass negative peaks correspond to mortar lines
     blur = box_blur_3x3(box_blur_3x3(box_blur_3x3(lum)))
@@ -508,12 +515,17 @@ def build_atlas_great_seal(masters):
 
     # Subtle stone micro-grain on marble tesserae (razor sharp at 4K)
     lin *= (np.float32(0.95) + np.float32(0.10) * fine_stone[:, :, None])
-    lin = clamp_dielectric_linear(lin, lo=0.032, hi=0.83)
+    lin = clamp_dielectric_linear(lin, lo=0.032, hi=0.78)
 
-    # Honed Venetian marble terrazzo: 0.20-0.28 on polished tesserae, 0.72-0.82 in mortar grout
+    # Honed matte-satin Venetian marble terrazzo: 0.56-0.68 on tesserae, 0.78-0.88 in mortar grout.
+    # Suppresses grazing-angle Fresnel skylight mirror washout on the 2F mezzanine floor while
+    # keeping subtle stone micro-sheen; marble tesserae remain strictly dielectric (metal=0.0).
     rough = np.clip(
-        np.float32(0.22) + (med_stone - np.float32(0.5)) * np.float32(0.06) + grout * np.float32(0.54),
-        0.19, 0.84,
+        np.float32(0.62)
+        + (med_stone - np.float32(0.5)) * np.float32(0.10)
+        + (fine_stone - np.float32(0.5)) * np.float32(0.04)
+        + grout * np.float32(0.22),
+        0.56, 0.88,
     )
     metal = np.zeros((H, W), dtype=np.float32)
     ao = np.clip(np.float32(0.96) - grout * np.float32(0.36) - (np.float32(1.0) - fine_stone) * np.float32(0.04), 0.45, 1.0)
@@ -524,10 +536,10 @@ def build_atlas_great_seal(masters):
     rr = np.hypot((xx + 0.5) / W - 0.5, (yy + 0.5) / H - 0.5)
     is_bronze = rr > np.float32(0.468)
     if is_bronze.any():
-        b_alb, b_r, b_m, b_ao, b_h = synth_brushed_metal_tile(H, W, base_hex='#7d623e', rough_mid=0.30, metal_val=0.86, seed=1109)
+        b_alb, b_r, b_m, b_ao, b_h = synth_brushed_metal_tile(H, W, base_hex='#7d623e', rough_mid=0.30, metal_val=1.0, seed=1109)
         lin[is_bronze] = b_alb[is_bronze]
         rough[is_bronze] = b_r[is_bronze]
-        metal[is_bronze] = b_m[is_bronze]
+        metal[is_bronze] = np.float32(1.0)
         ao[is_bronze] = b_ao[is_bronze]
         height[is_bronze] = b_h[is_bronze]
 
@@ -535,14 +547,68 @@ def build_atlas_great_seal(masters):
     return lin, rough, metal, ao, nrm
 
 
+def _compose_departures_6row_led(bl_src):
+    """Compose 6 unique SF Bay Ferry amber dot-matrix LED schedule rows from the 5-row BL signage plate.
+    Bottom-to-top row order (58 px per row -> 348 px tall x 512 px wide):
+      Row 5 (Left-Top):    SAUSALITO  12:15
+      Row 4 (Left-Mid):    VALLEJO    12:30
+      Row 3 (Left-Bot):    OAKLAND    12:40
+      Row 2 (Right-Top):   TIBURON    12:45  (exact dot-matrix glyphs sampled from same master plate!)
+      Row 1 (Right-Mid):   ALAMEDA    12:50
+      Row 0 (Right-Bot):   LARKSPUR   13:00
+    """
+    rh = 58
+    bw = bl_src.shape[1]
+    # Exact 58 px row slices in bottom-to-top 512x512 BL quadrant:
+    # Row 0 LARKSPUR [35..93], Row 1 ALAMEDA [93..151], Row 2 OAKLAND [151..209],
+    # Row 3 VALLEJO [209..267], Row 4 SAUSALITO [267..325].
+    r_lark = bl_src[35:35 + rh].copy()
+    r_alam = bl_src[93:93 + rh].copy()
+    r_oak  = bl_src[151:151 + rh].copy()
+    r_vall = bl_src[209:209 + rh].copy()
+    r_saus = bl_src[267:267 + rh].copy()
+
+    # Build clean dark-glass LED row template (preserving exact horizontal divider seams & side bezel)
+    r_tibu = r_oak.copy()
+    blank = r_oak[:, 262:332, :]  # clean empty dark LED panel between destination & departure time
+    bw_tile = blank.shape[1]
+    for x0 in range(38, 336, bw_tile):
+        x1 = min(x0 + bw_tile, 336)
+        r_tibu[:, x0:x1, :] = blank[:, :x1 - x0, :]
+
+    # Extract exact 35 px tall x 24 px wide dot-matrix glyphs (y=11..46 inside each 58 px row)
+    # and paste at exact monospaced 26.5 px character column pitch!
+    def grab(row_img, x_start, width=24):
+        return row_img[10:47, x_start:x_start + width, :]
+
+    g_T = grab(r_saus, 231, 24)      # SAUSALI[T]O
+    g_I = grab(r_saus, 205, 24)      # SAUSAL[I]TO
+    g_P = grab(r_lark, 178, 24)      # LARKS[P]UR -> symmetric vertical union yields pixel-identical 'B'!
+    g_B = np.maximum(g_P, g_P[::-1, :, :])
+    g_U = grab(r_saus, 98, 24)       # SA[U]SALITO
+    g_R = grab(r_lark, 98, 24)       # LA[R]KSPUR
+    g_O = grab(r_oak, 45, 24)        # [O]AKLAND
+    g_N = grab(r_oak, 178, 24)       # OAKLA[N]D
+
+    col_xs = [45, 71, 98, 125, 151, 178, 205]
+    for cx, glyph in zip(col_xs, [g_T, g_I, g_B, g_U, g_R, g_O, g_N]):
+        r_tibu[10:47, cx:cx + glyph.shape[1], :] = glyph
+
+    # Departure time `12:45`: keep `12:4` from OAKLAND 12:40 (`x=336..442`) and paste `5` from SAUSALITO 12:15 (`x=442..469`)
+    r_tibu[10:47, 442:469, :] = r_saus[10:47, 442:469, :]
+
+    # Stack 6 unique rows bottom-to-top: LARKSPUR, ALAMEDA, TIBURON, OAKLAND, VALLEJO, SAUSALITO
+    return np.concatenate([r_lark, r_alam, r_tibu, r_oak, r_vall, r_saus], axis=0)
+
+
 def build_atlas_departures_sign(masters):
     """Full 4096x4096 PBR atlas for ferryDeparturesSign-v1.glb.
     Layout (Blender UV v=0 bottom, v=1 top):
-      - [0.00..1.00, 0.20..1.00] (4096 x 3277): BL quadrant of ferry_market_signage_atlas_albedo.jpg
-        -> Header `FERRY DEPARTURES - GATES B C E F G` at v in [0.76..0.97]
-        -> 5 Amber LED schedule rows at v in [0.22..0.72]
-      - [0.00..0.50, 0.00..0.20]: Brushed dark architectural bronze cabinet metal
-      - [0.50..1.00, 0.00..0.20]: Gunmetal steel suspension rods & brackets
+      - [0.00..1.00, 0.72..1.00] (4096 x 1147): Header `FERRY DEPARTURES - GATES B C E F G`
+      - [0.00..1.00, 0.43..0.72] (4096 x 1188): Left 3 LED rows (`SAUSALITO 12:15`, `VALLEJO 12:30`, `OAKLAND 12:40`)
+      - [0.00..1.00, 0.14..0.43] (4096 x 1188): Right 3 LED rows (`TIBURON 12:45`, `ALAMEDA 12:50`, `LARKSPUR 13:00`)
+      - [0.00..0.50, 0.00..0.14]: Brushed dark architectural bronze cabinet metal
+      - [0.50..1.00, 0.00..0.14]: Gunmetal steel suspension rods & brackets
     """
     H = W = ATLAS_PX
     alb = np.zeros((H, W, 3), dtype=np.float32)
@@ -551,57 +617,46 @@ def build_atlas_departures_sign(masters):
     ao = np.ones((H, W), dtype=np.float32)
     height = np.zeros((H, W), dtype=np.float32)
 
-    # Crop BL quadrant of signage atlas (u in [0.0, 0.5], v in [0.0, 0.5])
+    # Crop BL quadrant of signage atlas (u in [0.0, 0.5], v in [0.0, 0.5]) -> 512 x 512 bottom-to-top
     bl_src = crop_quad(masters['signage'], 0.0, 0.0, 0.5, 0.5)
-    top_h = int(round(0.80 * H))  # 3277 px tall x 4096 px wide
-    up = unsharp_srgb(lanczos3_resize(bl_src, top_h, W), amount=0.55, passes=2)
-    lin = srgb_decode(up)
-    lum = luma_rgb(up)
-
-    # Split header zone (top 31% of BL quadrant -> bronze plaque with raised brass text)
-    # vs LED screen zone (bottom 69% -> dark glass bezel with warm glowing amber LED matrix!)
-    y_split = int(round(0.67 * top_h))  # in bottom-to-top coords, rows >= y_split are the bronze header!
-    fine = hash_noise_2d(top_h, W, 512, 512, 2201)
-
-    r_top = np.full((top_h, W), 0.36, dtype=np.float32)
-    m_top = np.zeros((top_h, W), dtype=np.float32)
-    ao_top = np.ones((top_h, W), dtype=np.float32)
-    h_top = np.zeros((top_h, W), dtype=np.float32)
+    y_bot = int(round(0.14 * H))        # 573 px: bottom bronze/steel material strip
+    y_hdr = int(round(0.72 * H))        # 2949 px: split between 6-row LED panel and bronze header plaque
+    led_h = y_hdr - y_bot               # 2376 px (6 rows x 396 px each!)
+    hdr_h = H - y_hdr                   # 1147 px
 
     # 1. Upper dark-bronze header & raised brass lettering (`FERRY DEPARTURES - GATES B C E F G`)
-    hdr_lum = lum[y_split:]
+    hdr_src = bl_src[336:512, :, :]
+    hdr_up = unsharp_srgb(lanczos3_resize(hdr_src, hdr_h, W), amount=0.55, passes=2)
+    hdr_lin = srgb_decode(hdr_up)
+    hdr_lum = luma_rgb(hdr_up)
     hdr_brass = ss_np(0.32, 0.62, hdr_lum)
-    lin[y_split:] = np.clip(lin[y_split:] * (np.float32(0.95) + np.float32(0.10) * fine[y_split:, :, None]), 0.03, 0.85)
-    r_top[y_split:] = np.clip(np.float32(0.38) - hdr_brass * np.float32(0.14) + (fine[y_split:] - np.float32(0.5)) * np.float32(0.06), 0.20, 0.48)
-    m_top[y_split:] = np.clip(np.float32(0.78) + hdr_brass * np.float32(0.12), 0.72, 0.92)
-    ao_top[y_split:] = np.clip(np.float32(0.88) + hdr_brass * np.float32(0.12), 0.75, 1.0)
-    h_top[y_split:] = hdr_brass * np.float32(0.42) + (fine[y_split:] - np.float32(0.5)) * np.float32(0.05)
+    fine_h = hash_noise_2d(hdr_h, W, 512, 512, 2201)
+    alb[y_hdr:] = np.clip(hdr_lin * (np.float32(0.95) + np.float32(0.10) * fine_h[:, :, None]), 0.03, 0.85)
+    rough[y_hdr:] = np.clip(np.float32(0.38) - hdr_brass * np.float32(0.14) + (fine_h - np.float32(0.5)) * np.float32(0.06), 0.20, 0.48)
+    metal[y_hdr:] = np.clip(np.float32(0.78) + hdr_brass * np.float32(0.12), 0.72, 0.92)
+    ao[y_hdr:] = np.clip(np.float32(0.88) + hdr_brass * np.float32(0.12), 0.75, 1.0)
+    height[y_hdr:] = hdr_brass * np.float32(0.42) + (fine_h - np.float32(0.5)) * np.float32(0.05)
 
-    # 2. Lower recessed dark-glass amber LED display (`SAUSALITO 12:15` .. `LARKSPUR 13:00`)
-    led_rgb = up[:y_split]
-    # Amber LED pixels have high R and G, low B
-    led_glow = ss_np(0.24, 0.60, led_rgb[:, :, 0] * np.float32(0.75) + led_rgb[:, :, 1] * np.float32(0.35) - led_rgb[:, :, 2] * np.float32(0.35))
-    # Subtle physical LED dot-matrix micro-grid
-    yy_l = np.arange(y_split, dtype=np.float32)[:, None]
+    # 2. Middle 6-row recessed dark-glass amber LED display (6 unique SF Bay Ferry routes!)
+    led_6row = _compose_departures_6row_led(bl_src)
+    led_up = unsharp_srgb(lanczos3_resize(led_6row, led_h, W), amount=0.55, passes=2)
+    led_lin = srgb_decode(led_up)
+    led_glow = ss_np(
+        0.24, 0.60,
+        led_up[:, :, 0] * np.float32(0.75) + led_up[:, :, 1] * np.float32(0.35) - led_up[:, :, 2] * np.float32(0.35),
+    )
+    yy_l = np.arange(led_h, dtype=np.float32)[:, None]
     xx_l = np.arange(W, dtype=np.float32)[None, :]
     dot_grid = (np.sin(xx_l * np.float32(math.pi / 4.0)) ** 2 * np.sin(yy_l * np.float32(math.pi / 4.0)) ** 2)
-    # Keep dark glass substrate calibrated (`>= 0.032` linear) and amber LEDs vividly crisp!
-    dark_glass = np.clip(lin[:y_split], np.float32(0.032), np.float32(0.95))
+    dark_glass = np.clip(led_lin, np.float32(0.032), np.float32(0.95))
     amber_boost = dark_glass * (np.float32(1.0) + led_glow[:, :, None] * (np.float32(0.35) + np.float32(0.25) * dot_grid[:, :, None]))
-    lin[:y_split] = np.clip(amber_boost, np.float32(0.032), np.float32(0.98))
-    r_top[:y_split] = np.clip(np.float32(0.09) + (np.float32(1.0) - led_glow) * np.float32(0.03), 0.06, 0.14)
-    m_top[:y_split] = np.float32(0.0)
-    ao_top[:y_split] = np.float32(1.0)
-    h_top[:y_split] = led_glow * dot_grid * np.float32(0.06)
+    alb[y_bot:y_hdr] = np.clip(amber_boost, np.float32(0.032), np.float32(0.98))
+    rough[y_bot:y_hdr] = np.clip(np.float32(0.09) + (np.float32(1.0) - led_glow) * np.float32(0.03), 0.06, 0.14)
+    metal[y_bot:y_hdr] = np.float32(0.0)
+    ao[y_bot:y_hdr] = np.float32(1.0)
+    height[y_bot:y_hdr] = led_glow * dot_grid * np.float32(0.06)
 
-    y_bot = H - top_h
-    alb[y_bot:] = lin
-    rough[y_bot:] = r_top
-    metal[y_bot:] = m_top
-    ao[y_bot:] = ao_top
-    height[y_bot:] = h_top
-
-    # Bottom strip: architectural dark bronze frame (left) + gunmetal hanger steel (right)
+    # 3. Bottom strip: architectural dark bronze frame (left) + gunmetal hanger steel (right)
     b_alb, b_r, b_m, b_ao, b_h = synth_brushed_metal_tile(y_bot, W // 2, base_hex='#44382c', rough_mid=0.33, metal_val=0.84, seed=2203)
     alb[:y_bot, :W // 2] = b_alb
     rough[:y_bot, :W // 2] = b_r
@@ -766,7 +821,10 @@ def build_atlas_market_stall(masters):
 
     # (2, 3): Emerald & Cream Crackle-Glazed Subway Tiles + Brushed Brass Trim
     tl = unsharp_srgb(lanczos3_resize(crop_quad(sig, 0.5, 0.0, 1.0, 0.5), t, t), amount=0.50, passes=2)
-    tl_lin = clamp_dielectric_linear(srgb_decode(tl), lo=0.032, hi=0.83)
+    # Gentle warm interior albedo lift so the glazed tile backsplash catches warm evening light cleanly
+    tl_lin = clamp_dielectric_linear(
+        srgb_decode(tl) * np.array([1.16, 1.13, 1.05], dtype=np.float32), lo=0.032, hi=0.84,
+    )
     tl_lum = luma_rgb(tl)
     tl_blur = box_blur_3x3(box_blur_3x3(box_blur_3x3(tl_lum)))
     grout_t = ss_np(-0.02, -0.14, tl_lum - tl_blur)
@@ -799,22 +857,27 @@ def build_atlas_market_stall(masters):
     )
 
     # (0, 2): Golden Sourdough Loaves, Braids & Croissants in Wicker Baskets
+    # Gently brightened warm pastry vitrine albedo so golden loaves read warmly in evening light (`interior3`)
     br = unsharp_srgb(lanczos3_resize(crop_quad(gds, 0.0, 0.5, 0.5, 1.0), t, t), amount=0.52, passes=2)
-    br_lin = clamp_dielectric_linear(srgb_decode(br), lo=0.032, hi=0.82)
+    br_lin = clamp_dielectric_linear(
+        srgb_decode(br) * np.array([1.24, 1.18, 1.05], dtype=np.float32), lo=0.036, hi=0.84,
+    )
     br_lum = luma_rgb(br)
     br_blur = box_blur_3x3(box_blur_3x3(br_lum))
     put_tile(
         0, 2,
         br_lin,
-        np.clip(np.float32(0.72) - ss_np(0.55, 0.85, br_lum) * np.float32(0.12), 0.56, 0.86),
+        np.clip(np.float32(0.68) - ss_np(0.55, 0.85, br_lum) * np.float32(0.14), 0.52, 0.84),
         np.zeros((t, t), dtype=np.float32),
-        np.clip(np.float32(0.62) + br_lum * np.float32(0.38), 0.45, 1.0),
+        np.clip(np.float32(0.68) + br_lum * np.float32(0.32), 0.52, 1.0),
         br_lum * np.float32(0.42) + (br_lum - br_blur) * np.float32(0.65),
     )
 
     # (1, 2): Lush California Flower Bouquets (dahlias, sunflowers, hydrangeas, eucalyptus)
     fl = unsharp_srgb(lanczos3_resize(crop_quad(gds, 0.5, 0.5, 1.0, 1.0), t, t), amount=0.48, passes=2)
-    fl_lin = clamp_dielectric_linear(srgb_decode(fl), lo=0.032, hi=0.82)
+    fl_lin = clamp_dielectric_linear(
+        srgb_decode(fl) * np.array([1.14, 1.11, 1.04], dtype=np.float32), lo=0.034, hi=0.84,
+    )
     fl_lum = luma_rgb(fl)
     fl_blur = box_blur_3x3(box_blur_3x3(fl_lum))
     put_tile(
@@ -822,13 +885,15 @@ def build_atlas_market_stall(masters):
         fl_lin,
         np.clip(np.float32(0.84) - fl_lum * np.float32(0.08), 0.72, 0.90),
         np.zeros((t, t), dtype=np.float32),
-        np.clip(np.float32(0.58) + fl_lum * np.float32(0.42), 0.45, 1.0),
+        np.clip(np.float32(0.62) + fl_lum * np.float32(0.38), 0.48, 1.0),
         fl_lum * np.float32(0.36) + (fl_lum - fl_blur) * np.float32(0.55),
     )
 
     # (2, 2): Artisan Cheese Wheels & Racked Wine Bottles on Honey-Oak Shelves
     cw = unsharp_srgb(lanczos3_resize(crop_quad(gds, 0.0, 0.0, 0.5, 0.5), t, t), amount=0.50, passes=2)
-    cw_lin = clamp_dielectric_linear(srgb_decode(cw), lo=0.032, hi=0.82)
+    cw_lin = clamp_dielectric_linear(
+        srgb_decode(cw) * np.array([1.22, 1.16, 1.04], dtype=np.float32), lo=0.036, hi=0.84,
+    )
     cw_lum = luma_rgb(cw)
     cw_blur = box_blur_3x3(box_blur_3x3(cw_lum))
     # Dark glossy wine bottles on right half of BL quadrant get smoother specular!
@@ -839,7 +904,7 @@ def build_atlas_market_stall(masters):
         cw_lin,
         np.clip(np.float32(0.54) - is_bottle * np.float32(0.34), 0.18, 0.72),
         np.zeros((t, t), dtype=np.float32),
-        np.clip(np.float32(0.65) + cw_lum * np.float32(0.35), 0.50, 1.0),
+        np.clip(np.float32(0.70) + cw_lum * np.float32(0.30), 0.54, 1.0),
         cw_lum * np.float32(0.32) + (cw_lum - cw_blur) * np.float32(0.50),
     )
 
@@ -856,7 +921,7 @@ def build_atlas_market_stall(masters):
         height[:h2, x0:x1] = th
 
     put_half(0, *synth_carrara_marble_tile(h2, t, seed=4421))
-    put_half(1, *synth_brushed_metal_tile(h2, t, base_hex='#d4d8dc', rough_mid=0.24, metal_val=0.90, seed=4422))
+    put_half(1, *synth_brushed_metal_tile(h2, t, base_hex='#dce0e4', rough_mid=0.22, metal_val=0.90, seed=4422))
     put_half(2, *synth_brushed_metal_tile(h2, t, base_hex='#b89758', rough_mid=0.27, metal_val=0.88, seed=4423))
     put_half(3, *synth_clear_glass_tile(h2, t))
 
@@ -1344,17 +1409,15 @@ def build_ferry_departures_sign(m):
     `FERRY DEPARTURES - GATES B C E F G` board suspended from 1F ceiling (4.90 m).
     Origin y = 0.0 at bottom of sign cabinet -> world y = base_y + 3.65 .. 4.90 m.
     """
-    # Atlas regions:
-    # Header plaque inside BL quadrant (mapped to v in [0.20..1.00]):
-    # Header text sits in BL local v in [0.69..0.96] -> full atlas v in [0.752..0.968], u in [0.04..0.96]
-    uv_hdr = (0.036, 0.742, 0.964, 0.972)
-    # 5 LED schedule rows inside BL quadrant (BL local v in [0.045..0.635] -> full atlas v in [0.236..0.708]):
-    # Top 3 rows (`SAUSALITO 12:15`, `VALLEJO 12:30`, `OAKLAND 12:40`): v in [0.430..0.706]
-    uv_led_left = (0.038, 0.425, 0.962, 0.708)
-    # Bottom 3 rows (`OAKLAND 12:40`, `ALAMEDA 12:50`, `LARKSPUR 13:00`): v in [0.232..0.515]
-    uv_led_right = (0.038, 0.230, 0.962, 0.513)
-    uv_bronze = (0.02, 0.02, 0.48, 0.18)
-    uv_steel = (0.52, 0.02, 0.98, 0.18)
+    # Atlas regions (6 unique SF Bay Ferry rows with ZERO duplicate rows!):
+    # Header plaque inside v in [0.72..1.00]:
+    uv_hdr = (0.036, 0.742, 0.964, 0.976)
+    # Left 3 rows (`SAUSALITO 12:15`, `VALLEJO 12:30`, `OAKLAND 12:40`): v in [0.430..0.720]
+    uv_led_left = (0.038, 0.430, 0.962, 0.720)
+    # Right 3 rows (`TIBURON 12:45`, `ALAMEDA 12:50`, `LARKSPUR 13:00`): v in [0.140..0.430]
+    uv_led_right = (0.038, 0.140, 0.962, 0.430)
+    uv_bronze = (0.02, 0.02, 0.48, 0.12)
+    uv_steel = (0.52, 0.02, 0.98, 0.12)
 
     # 1. Main beveled dark-bronze signboard cabinet (x in [-2.40, +2.40], y in [0.00, 1.05], z in [-0.12, +0.12])
     # Main recessed body core
@@ -1623,25 +1686,27 @@ def build_ferry_market_stall(m):
     ]:
         # Tapered zinc florist bucket rising out of crate
         lathe_uv(m, [(fr * 0.52, 0.0), (fr * 0.68, 0.14), (fr * 0.72, 0.15)], 10, uv_chrome, 'stall_brass_chrome:metal', at=(fx, fy, fz), caps=(False, True))
-        # Tall organic ruffled floral bouquet cluster brimming out of bucket
+        # Tall organic ruffled floral bouquet cluster brimming out of bucket (smooth 20-sided profile!)
         prof = [
-            (fr * 0.66, 0.12), (fr * 1.06, 0.12 + fh * 0.35), (fr * 1.12, 0.12 + fh * 0.68),
-            (fr * 0.76, 0.12 + fh * 0.90), (0.0, 0.12 + fh),
+            (fr * 0.66, 0.12), (fr * 0.96, 0.12 + fh * 0.22), (fr * 1.10, 0.12 + fh * 0.46),
+            (fr * 1.12, 0.12 + fh * 0.68), (fr * 0.92, 0.12 + fh * 0.84),
+            (fr * 0.52, 0.12 + fh * 0.95), (0.0, 0.12 + fh),
         ]
         lathe_uv(
-            m, prof, 14, uv_flowers, 'stall_artisan_goods:fabric',
+            m, prof, 20, uv_flowers, 'stall_artisan_goods:fabric',
             at=(fx, fy, fz),
-            shape=lambda a: 1.0 + 0.13 * math.sin(4 * a) + 0.09 * math.cos(7 * a),
+            shape=lambda a: 1.0 + 0.11 * math.sin(4 * a) + 0.07 * math.cos(7 * a),
             caps=(False, False), pad=0.04,
         )
 
     # 8. Folded Riveted Perforated Gunmetal-Steel Lattice Gate Wings (`x in [-1.90..-1.66]` and `[+1.66..+1.90]`)
+    # Strictly trimmed flush beneath the walnut cornice fascia roof (`y <= 2.50 m`) so ZERO posts protrude!
     for sx in (-1.0, 1.0):
         gx_out = sx * 1.88
         gx_in = sx * 1.66
-        # Heavy steel jamb post + folded accordion gate leaf pair spanning `z = -0.64..+0.60, y = 0.00..2.52`
-        box_uv(m, (min(gx_out, gx_out - sx * 0.05), 0.00, 0.54), (max(gx_out, gx_out - sx * 0.05), 2.54, 0.66), uv_gate, 'stall_lattice_gate:iron', pad=0.02)
-        box_uv(m, (min(gx_out, gx_out - sx * 0.05), 0.00, -0.65), (max(gx_out, gx_out - sx * 0.05), 2.54, -0.57), uv_gate, 'stall_lattice_gate:iron', pad=0.02)
+        # Heavy steel jamb post + folded accordion gate leaf pair spanning `z = -0.64..+0.60, y = 0.00..2.50`
+        box_uv(m, (min(gx_out, gx_out - sx * 0.05), 0.00, 0.54), (max(gx_out, gx_out - sx * 0.05), 2.50, 0.66), uv_gate, 'stall_lattice_gate:iron', pad=0.02)
+        box_uv(m, (min(gx_out, gx_out - sx * 0.05), 0.00, -0.65), (max(gx_out, gx_out - sx * 0.05), 2.50, -0.57), uv_gate, 'stall_lattice_gate:iron', pad=0.02)
         # Perforated lattice wing panel running front-to-back along alcove side wall
         z_a, z_b = -0.58, 0.56
         x_mid = 0.5 * (gx_out + gx_in)
@@ -1649,10 +1714,10 @@ def build_ferry_market_stall(m):
         for face_in in (True, False):
             xf = x_mid - sx * (0.018 if face_in else -0.018)
             out_n = (-sx, 0, 0) if face_in else (sx, 0, 0)
-            quad_uv(m, (xf, 0.04, z_a), (xf, 0.04, z_b), (xf, 2.46, z_b), (xf, 2.46, z_a), uv_gate, 'stall_lattice_gate:iron', outward=out_n)
+            quad_uv(m, (xf, 0.04, z_a), (xf, 0.04, z_b), (xf, 2.45, z_b), (xf, 2.45, z_a), uv_gate, 'stall_lattice_gate:iron', outward=out_n)
         # Top & bottom steel frame rails of the gate leaf
         box_uv(m, (x_mid - 0.022, 0.00, -0.60), (x_mid + 0.022, 0.06, 0.58), uv_gate, 'stall_lattice_gate:iron')
-        box_uv(m, (x_mid - 0.022, 2.45, -0.60), (x_mid + 0.022, 2.52, 0.58), uv_gate, 'stall_lattice_gate:iron')
+        box_uv(m, (x_mid - 0.022, 2.44, -0.60), (x_mid + 0.022, 2.50, 0.58), uv_gate, 'stall_lattice_gate:iron')
 
     # 9. Overhead Walnut & Dark-Bronze Fascia Header Beam (`y = 2.48..2.65 m`, full `3.80 m W`)
     box_uv(m, (-1.90, 2.50, -0.66), (1.90, 2.65, 0.675), uv_walnut, 'stall_walnut_oak:wood')
