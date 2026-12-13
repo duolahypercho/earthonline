@@ -265,6 +265,33 @@ impl Decks {
         }
         best
     }
+
+    /// Lowest walkable triangle at or above `floor_y`: lets a fresh ground-level walker
+    /// spawning inside a multi-level concourse land on the 1st-floor deck rather than
+    /// snapping up onto an overhead 2nd-floor mezzanine bridge.
+    pub fn lowest_above(&self, x: f64, z: f64, floor_y: f64) -> Option<f64> {
+        let list = self.cells.get(&((x / DECK_CELL_M).floor() as i32, (z / DECK_CELL_M).floor() as i32))?;
+        let mut best: Option<f64> = None;
+        for &i in list {
+            let [a, b, c] = self.tris[i as usize];
+            let (ax, az, bx, bz, cx, cz) = (a[0], a[2], b[0], b[2], c[0], c[2]);
+            let d = (bz - cz) * (ax - cx) + (cx - bx) * (az - cz);
+            if d.abs() < 1e-9 {
+                continue;
+            }
+            let u = ((bz - cz) * (x - cx) + (cx - bx) * (z - cz)) / d;
+            let v = ((cz - az) * (x - cx) + (ax - cx) * (z - cz)) / d;
+            let w = 1.0 - u - v;
+            if u < -1e-6 || v < -1e-6 || w < -1e-6 {
+                continue;
+            }
+            let y = u * a[1] + v * b[1] + w * c[1];
+            if y >= floor_y {
+                best = Some(best.map_or(y, |b: f64| b.min(y)));
+            }
+        }
+        best
+    }
 }
 
 /// What the agents stand on.
@@ -1269,7 +1296,17 @@ pub fn walker_y_parts(ground: &Ground, plazas: Option<&Plazas>, decks: Option<&D
         None => f64::INFINITY,
     };
     if let Some(d) = decks {
-        if let Some(top) = d.support(x, z, ceiling) {
+        // When a ground-level walker freshly spawns over multi-storey walkable decks (e.g., 1F
+        // marketplace floor underneath a 2F mezzanine bridge), cap the search ceiling to the
+        // lowest reachable floor + `DECK_HEADROOM_M` so 1F shoppers never snap upstairs to 2F,
+        // while single elevated decks / piers over water still resolve identically.
+        let eff_ceiling = if ceiling.is_infinite() {
+            d.lowest_above(x, z, y - DECK_HEADROOM_M)
+                .map_or(ceiling, |lo| lo + DECK_HEADROOM_M)
+        } else {
+            ceiling
+        };
+        if let Some(top) = d.support(x, z, eff_ceiling) {
             y = y.max(top);
         }
         // Never entomb a walker knee- or waist-deep beneath a solid at-grade landmark
@@ -3698,5 +3735,29 @@ mod lamp_flag_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn multi_level_mezzanine_never_snaps_ground_floor_walker_upstairs() {
+        // Two stacked walkable slabs (1F Great Nave floor at y = 0.02 m + 2F mezzanine at y = 5.20 m):
+        // a freshly spawned walker (`previous = None`) must land flush on 1F (0.02 m), never snapping up to 2F!
+        let multi = Decks::new(vec![
+            [[0.0, 0.02, 0.0], [10.0, 0.02, 0.0], [10.0, 0.02, 10.0]],
+            [[0.0, 0.02, 0.0], [10.0, 0.02, 10.0], [0.0, 0.02, 10.0]],
+            [[0.0, 5.20, 0.0], [10.0, 5.20, 0.0], [10.0, 5.20, 10.0]],
+            [[0.0, 5.20, 0.0], [10.0, 5.20, 10.0], [0.0, 5.20, 10.0]],
+        ]);
+        let y_fresh = walker_y_parts(&Ground::Flat, None, Some(&multi), None, 5.0, 5.0, None);
+        assert!((y_fresh - 0.02).abs() < 1e-4, "fresh 1F walker snapped onto 2F mezzanine: got {y_fresh}");
+        let y_step = walker_y_parts(&Ground::Flat, None, Some(&multi), None, 5.1, 5.0, Some(([5.0, 5.0], 0.02)));
+        assert!((y_step - 0.02).abs() < 1e-4, "stepping 1F walker snapped onto 2F mezzanine: got {y_step}");
+
+        // Single elevated deck at y = 4.0 m (no 1F slab underneath) still lands on 4.0 m as before (`crowd_floors`).
+        let single_upper = Decks::new(vec![
+            [[0.0, 4.0, 0.0], [10.0, 4.0, 0.0], [10.0, 4.0, 10.0]],
+            [[0.0, 4.0, 0.0], [10.0, 4.0, 10.0], [0.0, 4.0, 10.0]],
+        ]);
+        let y_upper = walker_y_parts(&Ground::Flat, None, Some(&single_upper), None, 5.0, 5.0, None);
+        assert!((y_upper - 4.0).abs() < 1e-4, "single elevated deck should still resolve at 4.0 m, got {y_upper}");
     }
 }
