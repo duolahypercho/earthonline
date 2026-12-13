@@ -363,12 +363,16 @@ pub fn emit_utility_hatch(m: &mut PlazaMeshes, cx: f64, cz: f64, y0: f64, yaw: f
     m.steel.box_(cx, cz, y0 + 0.008, y0 + 0.011, 0.016, 0.40, yaw, seam_c, Faces { top: true, bottom: false });
 }
 
-/// Reusable San Francisco bayfront weathered sage-teal X-braced steel pier quay guardrail
-/// (`1.07 m` CBC 1015.3 height, matching `12_day_bay_mezzanine_cafes.jpg` #3 along Ferry Plaza).
+/// Reusable San Francisco bayfront deep maritime pine-teal X-braced steel pier quay guardrail
+/// (`1.07 m` CBC 1015.3 height, `#0E2721` deep pine-teal painted iron, `#614445` rubbed bronze top
+/// cylindrical handrail, and periodic fluted dome-capped cast-iron bollard stanchions matching
+/// `sheet_08` frames `11` & `12`).
 pub fn emit_teal_xbrace_quay_rail(m: &mut PlazaMeshes, a: [f64; 2], b: [f64; 2], y0: f64) {
-    // Weathered marine sage-teal painted steel (`#4b6b64` linear) + slightly darker base plates.
-    let teal: Rgb = [0.072, 0.148, 0.128];
-    let teal_dark: Rgb = [0.048, 0.102, 0.088];
+    // Deep maritime pine-teal (`#0E2721..#1A3730` linear, paired with `rough = 0.40, metal = 0.72`
+    // in `eo-render/src/landmarks.rs`) + oxidized rubbed bronze top handrail (`#614445`).
+    let teal: Rgb = [0.011, 0.036, 0.028];
+    let teal_dark: Rgb = [0.008, 0.024, 0.019];
+    let bronze_rail: Rgb = [0.138, 0.076, 0.068];
     let (dx, dz) = (b[0] - a[0], b[1] - a[1]);
     let len = dx.hypot(dz);
     if len < 1.2 {
@@ -383,16 +387,42 @@ pub fn emit_teal_xbrace_quay_rail(m: &mut PlazaMeshes, a: [f64; 2], b: [f64; 2],
         let x = a[0] + dx * t;
         let z = a[1] + dz * t;
         pts.push([x, y0, z]);
-        // Heavy tubular post + bolted base collar + rounded cap knob.
-        m.steel.beam_up([x, y0 - 0.04, z], [x, y0 + h + 0.03, z], 0.075, 0.075, teal, None);
-        m.steel.box_(x, z, y0 - 0.02, y0 + 0.035, 0.11, 0.11, yaw, teal_dark, Faces { top: true, bottom: false });
+        let is_bollard = i == 0 || i == spans || i % 3 == 0;
+        if is_bollard {
+            // Fluted dome-capped cast-iron bollard stanchion with bronze collar ring (`sheet_08` frame `12`).
+            let plinth_prof = [
+                [0.145, y0 - 0.04],
+                [0.145, y0 + 0.14],
+                [0.115, y0 + 0.24],
+                [0.095, y0 + 0.30],
+                [0.088, y0 + h - 0.05],
+                [0.098, y0 + h - 0.02],
+            ];
+            m.steel.lathe(x, z, &plinth_prof, 8, teal_dark, None, None);
+            let collar_prof = [[0.106, y0 + h - 0.02], [0.106, y0 + h + 0.035], [0.096, y0 + h + 0.05]];
+            m.metal.lathe(x, z, &collar_prof, 8, bronze_rail, None, None);
+            let dome_prof = [
+                [0.102, y0 + h + 0.045],
+                [0.096, y0 + h + 0.095],
+                [0.072, y0 + h + 0.135],
+                [0.032, y0 + h + 0.160],
+                [0.0, y0 + h + 0.172],
+            ];
+            m.steel.lathe(x, z, &dome_prof, 8, teal, None, None);
+        } else {
+            // Intermediate vertical tubular post + bolted base collar.
+            m.steel.beam_up([x, y0 - 0.04, z], [x, y0 + h + 0.01, z], 0.068, 0.068, teal, None);
+            m.steel.box_(x, z, y0 - 0.02, y0 + 0.035, 0.10, 0.10, yaw, teal_dark, Faces { top: true, bottom: false });
+        }
     }
     for seg in pts.windows(2) {
         let (p0, p1) = (seg[0], seg[1]);
-        // Wide top rail, upper transom rail, and lower sill bar.
-        m.steel.beam_up([p0[0], y0 + h - 0.02, p0[2]], [p1[0], y0 + h - 0.02, p1[2]], 0.085, 0.055, teal, None);
-        m.steel.beam_up([p0[0], y0 + h - 0.19, p0[2]], [p1[0], y0 + h - 0.19, p1[2]], 0.048, 0.038, teal, None);
-        m.steel.beam_up([p0[0], y0 + 0.14, p0[2]], [p1[0], y0 + 0.14, p1[2]], 0.052, 0.042, teal, None);
+        // Rubbed bronze top handrail (`#614445`) riding cleanly atop the deep pine-teal top channel.
+        m.metal.beam_up([p0[0], y0 + h + 0.018, p0[2]], [p1[0], y0 + h + 0.018, p1[2]], 0.074, 0.048, bronze_rail, None);
+        // Deep pine-teal structural top bar, upper transom rail, and lower sill bar.
+        m.steel.beam_up([p0[0], y0 + h - 0.035, p0[2]], [p1[0], y0 + h - 0.035, p1[2]], 0.062, 0.040, teal, None);
+        m.steel.beam_up([p0[0], y0 + h - 0.19, p0[2]], [p1[0], y0 + h - 0.19, p1[2]], 0.046, 0.036, teal, None);
+        m.steel.beam_up([p0[0], y0 + 0.14, p0[2]], [p1[0], y0 + 0.14, p1[2]], 0.050, 0.040, teal, None);
         // Twin repeating X-braced crossbars per 2.25 m bay (iconic SF Ferry Plaza diamond pattern).
         let mid = [0.5 * (p0[0] + p1[0]), y0, 0.5 * (p0[2] + p1[2])];
         let (y_lo, y_hi) = (y0 + 0.16, y0 + h - 0.20);
@@ -400,6 +430,306 @@ pub fn emit_teal_xbrace_quay_rail(m: &mut PlazaMeshes, a: [f64; 2], b: [f64; 2],
         for (sa, sb) in [(p0, mid), (mid, p1)] {
             m.steel.beam_up([sa[0], y_lo, sa[2]], [sb[0], y_hi, sb[2]], 0.032, 0.032, teal, None);
             m.steel.beam_up([sa[0], y_hi, sa[2]], [sb[0], y_lo, sb[2]], 0.032, 0.032, teal, None);
+        }
+    }
+}
+
+/// Reusable transparent `glass-pane` (`F_GLASS | F_BLEND`) bayfront outdoor patio windbreak screen
+/// with dark steel spigot posts and a warm live-edge timber bar ledge (`sheet_08` frame `05`).
+pub fn emit_bay_glass_windbreak(m: &mut PlazaMeshes, a: [f64; 2], b: [f64; 2], y0: f64, inward_dir: [f64; 2]) {
+    let steel_dark: Rgb = [0.065, 0.072, 0.075];
+    let metal_clip: Rgb = [0.38, 0.40, 0.42];
+    let wood_bar: Rgb = [0.28, 0.17, 0.095];
+    let glass_tint: Rgb = [0.42, 0.56, 0.54];
+    let (dx, dz) = (b[0] - a[0], b[1] - a[1]);
+    let len = dx.hypot(dz);
+    if len < 1.0 {
+        return;
+    }
+    let h = 1.20;
+    let spans = (len / 1.85).round().max(1.0) as usize;
+    let yaw = (-dz).atan2(dx);
+    let mut pts = Vec::with_capacity(spans + 1);
+    for i in 0..=spans {
+        let t = i as f64 / spans as f64;
+        let x = a[0] + dx * t;
+        let z = a[1] + dz * t;
+        pts.push([x, z]);
+        // Slim dark steel vertical spigot post + base shoe.
+        m.steel.beam_up([x, y0 - 0.02, z], [x, y0 + h, z], 0.044, 0.044, steel_dark, None);
+        m.metal.box_(x, z, y0 - 0.01, y0 + 0.06, 0.075, 0.075, yaw, metal_clip, Faces { top: true, bottom: false });
+    }
+    // Continuous low steel floor shoe, subtle top cap bar, and patio-side live-edge timber counter ledge.
+    m.steel.beam_up([a[0], y0 + 0.05, a[1]], [b[0], y0 + 0.05, b[1]], 0.055, 0.085, steel_dark, None);
+    m.metal.beam_up([a[0], y0 + h + 0.01, a[1]], [b[0], y0 + h + 0.01, b[1]], 0.036, 0.028, metal_clip, None);
+    let mid_x = 0.5 * (a[0] + b[0]) + inward_dir[0] * 0.18;
+    let mid_z = 0.5 * (a[1] + b[1]) + inward_dir[1] * 0.18;
+    m.wood.box_(mid_x, mid_z, y0 + 0.93, y0 + 0.99, len * 0.49, 0.16, yaw, wood_bar, Faces { top: true, bottom: true });
+    // Transparent tempered safety glass windbreak panes (`F_GLASS | F_BLEND` in `eo-render/src/landmarks.rs`).
+    for seg in pts.windows(2) {
+        let (p0, p1) = (seg[0], seg[1]);
+        let g0 = [p0[0], y0 + 0.10, p0[1]];
+        let g1 = [p1[0], y0 + 0.10, p1[1]];
+        let g2 = [p1[0], y0 + h - 0.02, p1[1]];
+        let g3 = [p0[0], y0 + h - 0.02, p0[1]];
+        // Double-sided glass quads so reflections & translucency read cleanly from both walkway & patio sides.
+        m.glass.quad(g0, g1, g2, g3, glass_tint);
+        m.glass.quad(g3, g2, g1, g0, glass_tint);
+    }
+}
+
+/// Reusable bold 3D brushed-metal stroke lettering rendered on a horizontal architectural gate fascia.
+#[allow(clippy::too_many_arguments)]
+fn emit_gate_fascia_text(
+    m: &mut PlazaMeshes,
+    text: &str,
+    origin: [f64; 2],
+    right_dir: [f64; 2],
+    out_dir: [f64; 2],
+    y0: f64,
+    run_w: f64,
+    lh: f64,
+    col: Rgb,
+) {
+    let chars: Vec<char> = text.chars().collect();
+    if chars.is_empty() {
+        return;
+    }
+    let step = run_w / chars.len() as f64;
+    let lw = (step * 0.72).min(lh * 0.78);
+    let st = (lw * 0.22).clamp(0.032, 0.052);
+    let up_n = [out_dir[0], 0.0, out_dir[1]];
+    for (idx, ch) in chars.into_iter().enumerate() {
+        if ch == ' ' {
+            continue;
+        }
+        let s_left = -0.5 * run_w + step * (idx as f64 + 0.5) - lw * 0.5;
+        let strokes: &[[f64; 4]] = match ch {
+            'G' => &[[0.92, 1.0, 0.08, 1.0], [0.08, 1.0, 0.08, 0.0], [0.08, 0.0, 0.92, 0.0], [0.92, 0.0, 0.92, 0.48], [0.50, 0.48, 0.92, 0.48]],
+            'A' => &[[0.0, 0.0, 0.5, 1.0], [1.0, 0.0, 0.5, 1.0], [0.22, 0.36, 0.78, 0.36]],
+            'T' => &[[0.0, 1.0, 1.0, 1.0], [0.5, 0.0, 0.5, 1.0]],
+            'E' => &[[0.05, 0.0, 0.05, 1.0], [0.05, 1.0, 0.92, 1.0], [0.05, 0.52, 0.76, 0.52], [0.05, 0.0, 0.92, 0.0]],
+            'B' => &[[0.05, 0.0, 0.05, 1.0], [0.05, 1.0, 0.80, 1.0], [0.80, 1.0, 0.80, 0.54], [0.05, 0.54, 0.88, 0.54], [0.88, 0.54, 0.88, 0.0], [0.05, 0.0, 0.88, 0.0]],
+            'C' => &[[0.92, 1.0, 0.08, 1.0], [0.08, 1.0, 0.08, 0.0], [0.08, 0.0, 0.92, 0.0]],
+            'F' => &[[0.05, 0.0, 0.05, 1.0], [0.05, 1.0, 0.92, 1.0], [0.05, 0.52, 0.76, 0.52]],
+            _ => &[],
+        };
+        for &[ax, ay, bx, by] in strokes {
+            let sa = s_left + ax * lw;
+            let sb = s_left + bx * lw;
+            let pa = [origin[0] + right_dir[0] * sa, y0 + ay * lh, origin[1] + right_dir[1] * sa];
+            let pb = [origin[0] + right_dir[0] * sb, y0 + by * lh, origin[1] + right_dir[1] * sb];
+            m.metal.beam_up(pa, pb, st, 0.045, col, Some(up_n));
+        }
+    }
+}
+
+/// Historic-style arched weathered-granite/bronze Ferry Boarding Gate Pavilion + curved dark-steel
+/// ribbed & translucent `glass-pane` barrel-vault boarding canopy (`GATE B` & `GATE G`, matching
+/// `sheet_08` frames `06`, `07`, `08`).
+#[allow(clippy::too_many_arguments)]
+pub fn emit_ferry_gate_arch_pavilion(
+    m: &mut PlazaMeshes,
+    label: &str,
+    center: [f64; 2],
+    u_axis: [f64; 2],
+    bay_axis: [f64; 2],
+    y0: f64,
+    yaw: f64,
+    canopy_len: f64,
+) {
+    let gran_cool: Rgb = [0.072, 0.084, 0.112]; // `#414856` weathered overcast granite/steel gatehouse (`sheet_08` #07)
+    let gran_trim: Rgb = [0.16, 0.17, 0.19];
+    let steel_rib: Rgb = [0.028, 0.048, 0.044]; // deep dark marine steel framing
+    let metal_brow: Rgb = [0.46, 0.48, 0.49]; // brushed-aluminum curved brow & fascia letters
+    let letter_col: Rgb = [0.72, 0.74, 0.76];
+    let glass_roof: Rgb = [0.52, 0.58, 0.56]; // translucent warm-cool skylight glass (`F_GLASS | F_BLEND`)
+    let tactile_yel: Rgb = [0.62, 0.42, 0.06]; // non-slip yellow boarding ramp threshold (`sheet_08` #08)
+
+    let pt = |du: f64, db: f64| -> [f64; 2] {
+        [center[0] + u_axis[0] * du + bay_axis[0] * db, center[1] + u_axis[1] * du + bay_axis[1] * db]
+    };
+
+    // 1. Flanking weathered-granite architectural gatehouse piers (`u = ±2.45 m`, clear `3.8 m` mouth).
+    for sgn in [-1.0_f64, 1.0_f64] {
+        let pp = pt(sgn * 2.45, 0.0);
+        m.granite.box_(pp[0], pp[1], y0 - 0.05, y0 + 4.35, 0.56, 0.85, yaw, gran_cool, Faces { top: true, bottom: false });
+        // Molded granite base plinth & capital collar.
+        m.granite.box_(pp[0], pp[1], y0 - 0.05, y0 + 0.55, 0.64, 0.94, yaw, gran_trim, Faces { top: true, bottom: false });
+        m.granite.box_(pp[0], pp[1], y0 + 4.25, y0 + 4.55, 0.64, 0.94, yaw, gran_trim, Faces { top: true, bottom: true });
+    }
+    // 2. Stepped classical gatehouse header lintel, attic parapet & curved cantilevered brow canopy (`sheet_08` #06/#07).
+    m.granite.box_(center[0], center[1], y0 + 4.35, y0 + 5.65, 3.15, 0.92, yaw, gran_cool, Faces { top: true, bottom: true });
+    m.granite.box_(center[0], center[1], y0 + 5.65, y0 + 5.95, 3.32, 1.06, yaw, gran_trim, Faces { top: true, bottom: true });
+    // Projecting curved-brow fascia on the promenade-facing side (`-bay_axis`).
+    let brow_p = pt(0.0, -1.25);
+    m.metal.box_(brow_p[0], brow_p[1], y0 + 4.30, y0 + 4.86, 3.10, 0.45, yaw, metal_brow, Faces { top: true, bottom: true });
+    // Raised brushed-aluminum `GATE B` / `GATE G` fascia lettering on both promenade & attic faces.
+    let face_o = pt(0.0, -1.74);
+    let west_out = [-bay_axis[0], -bay_axis[1]];
+    emit_gate_fascia_text(m, label, face_o, u_axis, west_out, y0 + 4.40, 2.35, 0.34, letter_col);
+    // Warm yellow non-slip tactile boarding threshold across the gate mouth (`sheet_08` frame `08`).
+    let thr = pt(0.0, 0.6);
+    m.concrete.box_(thr[0], thr[1], y0 + 0.004, y0 + 0.020, 1.88, 0.42, yaw, tactile_yel, Faces { top: true, bottom: false });
+
+    // 3. Curved dark-steel ribbed & translucent `glass-pane` barrel-vault boarding canopy extending bayward.
+    let span_hw = 2.35;
+    let eave_y = y0 + 3.55;
+    let rise = 0.85;
+    let arch_segs = 6usize;
+    let rib_count = ((canopy_len / 2.6).round().max(2.0)) as usize;
+    let db_start = 0.85;
+    let db_end = db_start + canopy_len;
+    let mut rib_dbs = Vec::with_capacity(rib_count + 1);
+    for k in 0..=rib_count {
+        let db = db_start + canopy_len * (k as f64 / rib_count as f64);
+        rib_dbs.push(db);
+        // Side dark-steel columns supporting each arch rib.
+        for sgn in [-1.0_f64, 1.0_f64] {
+            let cp = pt(sgn * span_hw, db);
+            m.steel.beam_up([cp[0], y0 - 0.04, cp[1]], [cp[0], eave_y, cp[1]], 0.11, 0.11, steel_rib, None);
+        }
+        // Curved barrel-vault arch rib spanning `-span_hw .. +span_hw`.
+        for j in 0..arch_segs {
+            let t0 = -1.0 + 2.0 * (j as f64 / arch_segs as f64);
+            let t1 = -1.0 + 2.0 * ((j + 1) as f64 / arch_segs as f64);
+            let p0 = pt(t0 * span_hw, db);
+            let p1 = pt(t1 * span_hw, db);
+            let y_a = eave_y + rise * (1.0 - t0 * t0);
+            let y_b = eave_y + rise * (1.0 - t1 * t1);
+            m.steel.beam_up([p0[0], y_a, p0[1]], [p1[0], y_b, p1[1]], 0.10, 0.12, steel_rib, None);
+        }
+    }
+    // Longitudinal eaves & ridge steel purlins.
+    for (t_p, sz) in [(-1.0, 0.10), (0.0, 0.11), (1.0, 0.10)] {
+        let py = eave_y + rise * (1.0 - t_p * t_p);
+        let p0 = pt(t_p * span_hw, db_start);
+        let p1 = pt(t_p * span_hw, db_end);
+        m.steel.beam_up([p0[0], py, p0[1]], [p1[0], py, p1[1]], sz, sz, steel_rib, None);
+    }
+    // Curved translucent `glass-pane` canopy roof panels spanning between steel ribs (`F_GLASS | F_BLEND`).
+    for w in rib_dbs.windows(2) {
+        let (da, db) = (w[0], w[1]);
+        for j in 0..arch_segs {
+            let t0 = -1.0 + 2.0 * (j as f64 / arch_segs as f64);
+            let t1 = -1.0 + 2.0 * ((j + 1) as f64 / arch_segs as f64);
+            let ya = eave_y + rise * (1.0 - t0 * t0) + 0.055;
+            let yb = eave_y + rise * (1.0 - t1 * t1) + 0.055;
+            let q00 = pt(t0 * span_hw, da);
+            let q10 = pt(t1 * span_hw, da);
+            let q11 = pt(t1 * span_hw, db);
+            let q01 = pt(t0 * span_hw, db);
+            let v0 = [q00[0], ya, q00[1]];
+            let v1 = [q10[0], yb, q10[1]];
+            let v2 = [q11[0], yb, q11[1]];
+            let v3 = [q01[0], ya, q01[1]];
+            m.glass.quad(v0, v1, v2, v3, glass_roof);
+            m.glass.quad(v3, v2, v1, v0, glass_roof);
+        }
+    }
+}
+
+/// Modern cantilevered curved dark-steel ribbed & translucent `glass-pane` Ferry Plaza boarding
+/// shelter with slatted timber benches & brushed-metal gate fascia (`GATE C`, `GATE E`, `GATE F`,
+/// matching `sheet_08` frames `08` & `09`).
+#[allow(clippy::too_many_arguments)]
+pub fn emit_ferry_gate_cantilever_shelter(
+    m: &mut PlazaMeshes,
+    label: &str,
+    center: [f64; 2],
+    u_axis: [f64; 2],
+    bay_axis: [f64; 2],
+    y0: f64,
+    yaw: f64,
+    length_m: f64,
+    depth_m: f64,
+    with_benches: bool,
+) {
+    let steel_rib: Rgb = [0.032, 0.052, 0.048]; // deep marine charcoal-steel ribs
+    let metal_fascia: Rgb = [0.48, 0.50, 0.52]; // brushed aluminum purlins & header band
+    let letter_dark: Rgb = [0.06, 0.07, 0.08];
+    let glass_roof: Rgb = [0.54, 0.60, 0.58]; // translucent glass skylight (`F_GLASS | F_BLEND`)
+    let tactile_yel: Rgb = [0.62, 0.42, 0.06];
+
+    let pt = |du: f64, db: f64| -> [f64; 2] {
+        [center[0] + u_axis[0] * du + bay_axis[0] * db, center[1] + u_axis[1] * du + bay_axis[1] * db]
+    };
+
+    let bays = ((length_m / 2.6).round().max(2.0)) as usize;
+    let half_l = length_m * 0.5;
+    let half_d = depth_m * 0.5;
+    let col_h = 3.55;
+    let roof_segs = 5usize;
+    let mut rib_us = Vec::with_capacity(bays + 1);
+    for k in 0..=bays {
+        let du = -half_l + length_m * (k as f64 / bays as f64);
+        rib_us.push(du);
+        // Sculpted cantilevered dark-steel column spine along rear-center + diagonal tension strut.
+        let c_base = pt(du, -half_d * 0.35);
+        let c_top = pt(du, -half_d * 0.35);
+        m.steel.beam_up([c_base[0], y0 - 0.04, c_base[1]], [c_top[0], y0 + col_h, c_top[1]], 0.14, 0.16, steel_rib, None);
+        m.steel.box_(c_base[0], c_base[1], y0 - 0.02, y0 + 0.14, 0.22, 0.22, yaw, steel_rib, Faces { top: true, bottom: false });
+        let brace_top = pt(du, half_d * 0.52);
+        m.steel.beam_up([c_base[0], y0 + 2.35, c_base[1]], [brace_top[0], y0 + col_h + 0.42, brace_top[1]], 0.075, 0.075, steel_rib, None);
+        // Sweeping curved cantilevered steel roof rib spanning `-half_d .. +half_d`.
+        for j in 0..roof_segs {
+            let t0 = j as f64 / roof_segs as f64;
+            let t1 = (j + 1) as f64 / roof_segs as f64;
+            let db0 = -half_d + depth_m * t0;
+            let db1 = -half_d + depth_m * t1;
+            let y_a = y0 + col_h + 0.58 * (t0 * PI * 0.72).sin();
+            let y_b = y0 + col_h + 0.58 * (t1 * PI * 0.72).sin();
+            let p0 = pt(du, db0);
+            let p1 = pt(du, db1);
+            m.steel.beam_up([p0[0], y_a, p0[1]], [p1[0], y_b, p1[1]], 0.11, 0.13, steel_rib, None);
+        }
+    }
+    // Longitudinal brushed-steel roof purlins & outer drip fascia.
+    for t_p in [0.0_f64, 0.33, 0.67, 1.0] {
+        let db = -half_d + depth_m * t_p;
+        let py = y0 + col_h + 0.58 * (t_p * PI * 0.72).sin();
+        let p0 = pt(-half_l, db);
+        let p1 = pt(half_l, db);
+        m.metal.beam_up([p0[0], py, p0[1]], [p1[0], py, p1[1]], 0.065, 0.075, metal_fascia, None);
+    }
+    // Translucent `glass-pane` curved canopy skylight panels (`F_GLASS | F_BLEND`).
+    for w in rib_us.windows(2) {
+        let (ua, ub) = (w[0], w[1]);
+        for j in 0..roof_segs {
+            let t0 = j as f64 / roof_segs as f64;
+            let t1 = (j + 1) as f64 / roof_segs as f64;
+            let db0 = -half_d + depth_m * t0;
+            let db1 = -half_d + depth_m * t1;
+            let ya = y0 + col_h + 0.58 * (t0 * PI * 0.72).sin() + 0.06;
+            let yb = y0 + col_h + 0.58 * (t1 * PI * 0.72).sin() + 0.06;
+            let q00 = pt(ua, db0);
+            let q10 = pt(ub, db0);
+            let q11 = pt(ub, db1);
+            let q01 = pt(ua, db1);
+            let v0 = [q00[0], ya, q00[1]];
+            let v1 = [q10[0], ya, q10[1]];
+            let v2 = [q11[0], yb, q11[1]];
+            let v3 = [q01[0], yb, q01[1]];
+            m.glass.quad(v0, v1, v2, v3, glass_roof);
+            m.glass.quad(v3, v2, v1, v0, glass_roof);
+        }
+    }
+    // Brushed-metal gate header sign band on promenade edge (`-half_d`) with raised `GATE C/E/F` text.
+    let sign_c = pt(0.0, -half_d - 0.05);
+    m.metal.box_(sign_c[0], sign_c[1], y0 + col_h - 0.22, y0 + col_h + 0.24, 1.55, 0.07, yaw, metal_fascia, Faces { top: true, bottom: true });
+    let west_out = [-bay_axis[0], -bay_axis[1]];
+    let txt_o = pt(0.0, -half_d - 0.14);
+    emit_gate_fascia_text(m, label, txt_o, u_axis, west_out, y0 + col_h - 0.14, 1.85, 0.28, letter_dark);
+    // Tactile yellow boarding guidance band along bayward edge.
+    let t_p = pt(0.0, half_d * 0.82);
+    m.concrete.box_(t_p[0], t_p[1], y0 + 0.004, y0 + 0.018, half_l * 0.90, 0.24, yaw, tactile_yel, Faces { top: true, bottom: false });
+    if with_benches {
+        // Warm slatted timber waiting benches nested cleanly under the cantilevered shelter (`sheet_08` #09).
+        let bench_n = ((length_m / 3.6).floor().max(1.0)) as usize;
+        for bi in 0..bench_n {
+            let bu = -half_l + length_m * ((bi as f64 + 0.5) / bench_n as f64);
+            let bp = pt(bu, 0.10);
+            emit_slatted_bench(m, bp[0], bp[1], y0, yaw);
         }
     }
 }
@@ -659,13 +989,13 @@ pub fn build_ferry_corridor_with_bay(ground_at: &dyn Fn(f64, f64) -> f64, bay_de
     emit_teal_xbrace_quay_rail(&mut m, at_uv(119.25, -69.90), at_uv(122.20, -94.00), bay_y);
 
     // Slatted wood-and-steel waterfront benches seated safely on the concrete quay deck
-    // (`v = -56.15 m`, clear of the `-56.80 m` teal rail and `-55.2 m` pier walkway, plus
-    // open pier-plaza benches at `v = -57.8 m` south of `u = 128`).
+    // (`v = -56.15 m`, clear of the `-56.80 m` pine-teal rail and `-53.2 m` pier walkway, plus
+    // open pier-plaza benches at `v = -57.8 m` south of `u = 128`, clear of GATE E at `u = 166`).
     for bu in [18.0_f64, 34.0, 62.0, 78.0, 94.0, 110.0] {
         let p = at_uv(bu, -56.15);
         emit_slatted_bench(&mut m, p[0], p[1], bay_y, yaw_face_plaza);
     }
-    for bu in [132.0_f64, 152.0, 172.0] {
+    for bu in [132.0_f64, 152.0, 178.0] {
         let p = at_uv(bu, -57.8);
         emit_slatted_bench(&mut m, p[0], p[1], bay_y, yaw_face_plaza);
     }
@@ -676,14 +1006,107 @@ pub fn build_ferry_corridor_with_bay(ground_at: &dyn Fn(f64, f64) -> f64, bay_de
         emit_utility_hatch(&mut m, p[0], p[1], bay_y_slab, yaw_face_ferry);
     }
 
-    // Bay-side overhang outdoor café seating clusters under the cantilevered glass mezzanine (`v = -49.15 m`,
-    // strictly clear of the `-51.4 m` overhang walkway and Ferry Building bay wall at `-47.18 m`).
-    for (ci, cu) in [32.0_f64, 48.0, 64.0, 80.0, 108.0, 124.0, 140.0, 156.0, 172.0, 184.0].into_iter().enumerate() {
+    // Bay-side overhang outdoor café seating clusters under the cantilevered glass mezzanine (`v = -49.15 m`):
+    // strictly coordinated with Lane A (`ferryBayPatio-v1.glb` at `u = 42, 62, 128, 148, 168`, `v = -48.2 m`)
+    // and the 3 open East Great Nave portals (`u = 86.99, 95.91, 104.84`), keeping >= 9 m clear of both!
+    for (ci, cu) in [22.0_f64, 76.0, 114.0, 184.0].into_iter().enumerate() {
         let p = at_uv(cu, -49.15);
         emit_bay_cafe_group(&mut m, p[0], p[1], bay_y, yaw_face_ferry, ci);
     }
 
+    // Transparent `glass-pane` (`F_GLASS | F_BLEND`) bayfront outdoor patio windbreak screens + live-edge
+    // timber bar ledges along `v = -50.85 m` (`sheet_08` frame `05`): cleanly framing every waterfront
+    // seating bay (including Lane A's hero patios at `42, 62, 128, 148, 168`) while staying 2.65 m clear
+    // of `v = -48.2 m`, 2.35 m clear of the `-53.2 m` walkway, and wide open across the 3 central portals.
+    for (wu0, wu1) in [
+        (16.5_f64, 27.5_f64),
+        (37.5, 46.5),
+        (57.5, 66.5),
+        (71.5, 80.5),
+        (109.5, 118.5),
+        (123.5, 132.5),
+        (143.5, 152.5),
+        (163.5, 172.5),
+        (179.5, 188.5),
+    ] {
+        emit_bay_glass_windbreak(&mut m, at_uv(wu0, -50.85), at_uv(wu1, -50.85), bay_y, n);
+    }
+
+    // 8. Architectural San Francisco Ferry Boarding Gate Canopies (`GATE B`, `GATE C`, `GATE E`,
+    //    `GATE F`, `GATE G` — `sheet_08` frames `06`–`09`), anchored strictly on surveyed solid
+    //    `ferryPier` concrete deck (zero water overhang, zero building overlap, zero sightline block):
+    let bay_axis = [-n[0], -n[1]];
+    // GATE B: historic arched gatehouse + curved steel/glass boarding canopy on surveyed north finger (`u = 42.9..52.2`).
+    emit_ferry_gate_arch_pavilion(&mut m, "GATE B", at_uv(47.5, -59.2), u, bay_axis, bay_y, yaw_face_ferry, 8.2);
+    // GATE C: cantilevered curved steel/glass boarding shelter on surveyed north pier apron (`u = -9.5..-1.2`).
+    emit_ferry_gate_cantilever_shelter(&mut m, "GATE C", at_uv(-5.4, -60.6), u, bay_axis, bay_y, yaw_face_ferry, 6.2, 4.2, true);
+    // GATE E: cantilevered curved steel/glass Ferry Plaza shelter & timber waiting benches (`corridor5` right midground!).
+    emit_ferry_gate_cantilever_shelter(&mut m, "GATE E", at_uv(166.0, -63.0), u, bay_axis, bay_y, yaw_face_ferry, 10.4, 4.4, true);
+    // GATE F: cantilevered curved steel/glass boarding canopy on South Ferry Plaza pier.
+    emit_ferry_gate_cantilever_shelter(&mut m, "GATE F", at_uv(186.0, -66.5), u, bay_axis, bay_y, yaw_face_ferry, 8.2, 4.4, false);
+    // GATE G: historic arched weathered-granite/bronze terminal pavilion + curved boarding canopy (`sheet_08` #07).
+    emit_ferry_gate_arch_pavilion(&mut m, "GATE G", at_uv(166.0, -81.0), u, bay_axis, bay_y, yaw_face_ferry, 7.8);
+
     m.freeze()
+}
+
+/// (`--corridor-plaza-arch`) Warm ~2700K bayfront Ferry Plaza pier, cantilevered patio overhang &
+/// Ferry Boarding Gate canopy night practical pools (`covered_road: true` -> `lt_interior_shop` so
+/// they illuminate the Bayfront pier warmly at night inside resident props tiles; OFF emits 0 lights).
+pub fn bayfront_pier_night_pools(base_y: f64) -> Vec<LandmarkLight> {
+    if !crate::features::corridor_plaza_arch() {
+        return Vec::new();
+    }
+    let sp = crate::ferry_building::spec();
+    let s = eo_data::groundscale::scale();
+    let sc = |p: [f64; 2]| [p[0] * s, p[1] * s];
+    let r = &sp.record;
+    let (nw, nb, sw) = (sc(r.north_west), sc(r.north_bay), sc(r.south_west));
+    let len = (sw[0] - nw[0]).hypot(sw[1] - nw[1]);
+    let u = [(sw[0] - nw[0]) / len, (sw[1] - nw[1]) / len];
+    let mut n = [-u[1], u[0]];
+    if (nw[0] - nb[0]) * n[0] + (nw[1] - nb[1]) * n[1] < 0.0 {
+        n = [-n[0], -n[1]];
+    }
+    let at_uv = |lu_s: f64, lv_s: f64| -> [f64; 2] {
+        let (lu, lv) = (lu_s * s, lv_s * s);
+        [nw[0] + u[0] * lu + n[0] * lv, nw[1] + u[1] * lu + n[1] * lv]
+    };
+    let colour = crate::lights::unit_luminance(0xffba68); // authentic ~2700K warm waterfront luminaire
+    let specs: [(f64, f64, f64, f64, f64); 12] = [
+        // 6 bayfront mezzanine overhang & glass-windbreak patio warm night pools (`v = -50.5 m`).
+        (22.0, -50.5, 4.6, 1_650.0, 18.0),
+        (52.0, -50.5, 4.6, 1_650.0, 18.0),
+        (86.0, -50.5, 4.6, 1_750.0, 18.5),
+        (114.0, -50.5, 4.6, 1_750.0, 18.5),
+        (148.0, -50.5, 4.6, 1_650.0, 18.0),
+        (178.0, -50.5, 4.6, 1_650.0, 18.0),
+        // 5 Ferry Boarding Gate under-canopy warm night pools (`GATE B`, `C`, `E`, `F`, `G`).
+        (47.5, -62.5, 4.2, 2_100.0, 19.0),
+        (-5.4, -60.6, 3.8, 1_900.0, 18.0),
+        (166.0, -63.0, 3.8, 2_150.0, 19.5),
+        (186.0, -66.5, 3.8, 2_050.0, 19.0),
+        (166.0, -83.5, 4.2, 2_150.0, 19.5),
+        // Open South Ferry Plaza pier promenade pool bridging the central-south bayfront plaza.
+        (144.0, -56.5, 5.4, 1_850.0, 20.0),
+    ];
+    specs
+        .into_iter()
+        .map(|(pu, pv, h, cd, range)| {
+            let p = at_uv(pu, pv);
+            let mut l = crate::lights::light(
+                [p[0], base_y + h, p[1]],
+                [p[0], base_y, p[1]],
+                colour,
+                cd,
+                range,
+                82.0_f64.to_radians(),
+                0.60,
+            );
+            l.covered_road = true;
+            l
+        })
+        .collect()
 }
 
 /// (`--corridor-plaza-arch`) Warm ~2600K Harry Bridges Plaza twin-beacon and civic plaza lamp
@@ -808,14 +1231,18 @@ mod tests {
         assert_eq!(off.triangles, 0);
         assert!(off.lights.is_empty());
         assert!(harry_bridges_plaza_night_pools(2.5).is_empty());
+        assert!(bayfront_pier_night_pools(2.5).is_empty());
 
         crate::features::set_corridor_plaza_arch(true);
         let on = build_ferry_corridor(&|_, _| 2.5);
         let pools = harry_bridges_plaza_night_pools(2.5);
+        let bay_pools = bayfront_pier_night_pools(2.5);
         crate::features::set_corridor_plaza_arch(false);
 
         assert_eq!(pools.len(), 6, "expected 6 covered_road Harry Bridges Plaza night pools");
         assert!(pools.iter().all(|l| l.covered_road && l.intensity > 0.0 && l.range_m <= 20.0));
+        assert_eq!(bay_pools.len(), 12, "expected 12 covered_road 2700K bayfront pier & gate night pools");
+        assert!(bay_pools.iter().all(|l| l.covered_road && l.intensity > 0.0 && l.range_m <= 20.0));
 
         assert!(on.triangles > 3_000 && on.triangles < 35_000, "unexpected plaza arch tris: {}", on.triangles);
         assert_eq!(on.lights.len(), 6, "expected 4 Harry Bridges Plaza twin beacon lights + 2 civic plaza lamp standards");
@@ -859,6 +1286,20 @@ mod tests {
                 let lv = (dx * n[0] + dz * n[1]) / s;
                 assert!(!(lv > 38.5 && lv < 44.2), "plaza arch vertex encroaches on streetcar trackbed: u={lu:.1}, v={lv:.1}");
                 assert!(!(lu > 148.0 && lu < 192.0 && lv > 1.0 && lv < 4.5), "plaza arch vertex overlaps south-wing cafe patios: u={lu:.1}, v={lv:.1}");
+                // Coordinate strictly with Lane A (`ferryBayPatio-v1.glb` at `u = 42, 62, 128, 148, 168`, `v = -48.2 m`)
+                // and Lane A (`ferryBronzePlaque-v1.glb` at `u = 90.0, 110.8`, `v = +2.35 m`): zero footprint overlap!
+                for patio_u in [42.0_f64, 62.0, 128.0, 148.0, 168.0] {
+                    assert!(
+                        !((lu - patio_u).abs() < 4.5 && lv > -50.2 && lv < -46.8),
+                        "plaza arch vertex overlaps Lane A ferryBayPatio-v1.glb at u={patio_u}: u={lu:.1}, v={lv:.1}"
+                    );
+                }
+                for plaque_u in [90.0_f64, 110.8] {
+                    assert!(
+                        !((lu - plaque_u).hypot(lv - 2.35) < 2.2),
+                        "plaza arch vertex overlaps Lane A ferryBronzePlaque-v1.glb at u={plaque_u}: u={lu:.1}, v={lv:.1}"
+                    );
+                }
             }
         }
         eprintln!(
