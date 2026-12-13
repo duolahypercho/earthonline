@@ -152,9 +152,9 @@ pub fn surface_tag_for_material(name: &str) -> u32 {
     }
     match name.rsplit(':').next().unwrap_or("").trim().to_ascii_lowercase().as_str() {
         "painted-metal" | "enamel" | "powder-coat" => SURFACE_TAG_PAINTED_METAL,
-        "metal" | "bare-metal" | "zinc" | "brass" | "aluminum" | "aluminium" => SURFACE_TAG_BARE_METAL,
+        "metal" | "metallic" | "bare-metal" | "chrome" | "stainless" | "zinc" | "brass" | "copper" | "bronze" | "aluminum" | "aluminium" => SURFACE_TAG_BARE_METAL,
         "cast-iron" | "iron" | "steel" => SURFACE_TAG_CAST_IRON,
-        "emissive-glass" | "lamp-glass" | "glass" => SURFACE_TAG_EMISSIVE_GLASS,
+        "emissive-glass" | "lamp-glass" | "glass" | "clear-glass" | "frosted-glass" | "window-glass" => SURFACE_TAG_EMISSIVE_GLASS,
         "fabric" | "canvas" | "awning" | "cloth" => SURFACE_TAG_FABRIC,
         "wood" | "timber" => SURFACE_TAG_WOOD,
         "foliage" | "leaf" | "leaves" | "plant" => SURFACE_TAG_FOLIAGE,
@@ -2740,6 +2740,10 @@ mod atlas_tests {
             ("grate_bark_mulch:organic-mulch", SURFACE_TAG_SOIL_MULCH),
             ("ferry-building:ribbon-concrete:concrete", SURFACE_TAG_STONE_CONCRETE),
             ("ferry-building:ribbon-glass:glass-block", SURFACE_TAG_GLASS_BLOCK),
+            ("railing_trim:metallic", SURFACE_TAG_BARE_METAL),
+            ("bench_bolt:stainless", SURFACE_TAG_BARE_METAL),
+            ("kiosk_pane:glass", SURFACE_TAG_EMISSIVE_GLASS),
+            ("kiosk_pane:clear-glass", SURFACE_TAG_EMISSIVE_GLASS),
             ("untagged_material", SURFACE_TAG_GENERIC),
         ];
         for (name, want) in cases {

@@ -529,11 +529,23 @@ pub struct ParkAssetMesh {
     pub materials: Vec<ParkAssetMaterial>,
     pub min: [f32; 3],
     pub max: [f32; 3],
+    /// Count of cooked primitives that omitted `TEXCOORD_0` and fell back to `[0.0, 0.0]`.
+    pub missing_uv_primitives: u32,
 }
 
 impl ParkAssetMesh {
     pub fn triangles(&self) -> u64 {
         self.indices.len() as u64 / 3
+    }
+
+    /// True when every primitive carried `TEXCOORD_0` and all UV0 coordinates are
+    /// finite and representable as IEEE-754 f16 (matching `F_UV0_MAPS` packing).
+    pub fn has_valid_uvs(&self) -> bool {
+        self.missing_uv_primitives == 0
+            && self.uvs.len() == self.positions.len()
+            && self.uvs.iter().all(|[u, v]| {
+                u.is_finite() && v.is_finite() && u.abs() < 65504.0 && v.abs() < 65504.0
+            })
     }
 
     pub fn dimensions(&self) -> [f32; 3] {
@@ -733,7 +745,10 @@ fn cook_document(
             }
             match reader.read_tex_coords(0) {
                 Some(t) => mesh_out.uvs.extend(t.into_f32()),
-                None => mesh_out.uvs.extend(std::iter::repeat_n([0.0, 0.0], n_verts)),
+                None => {
+                    mesh_out.missing_uv_primitives += 1;
+                    mesh_out.uvs.extend(std::iter::repeat_n([0.0, 0.0], n_verts));
+                }
             }
             chunks.push(PrimChunk {
                 material: prim.material().index(),
@@ -1216,6 +1231,8 @@ mod tests {
 
         let mut cooked = load_glb_bytes(&glb).expect("cook embedded GLB");
         assert_eq!(cooked.triangles(), 1);
+        assert_eq!(cooked.missing_uv_primitives, 0);
+        assert!(cooked.has_valid_uvs(), "authored TEXCOORD_0 must pass UV validation");
         assert_eq!(cooked.parts.len(), 1);
         assert_eq!(cooked.materials.len(), 1);
         let m = &cooked.materials[0];
@@ -1236,5 +1253,61 @@ mod tests {
         assert!(cooked.min[1].abs() < 1e-5);
         assert!((cooked.max[1] - 1.0).abs() < 1e-5);
         assert!((cooked.min[0] + cooked.max[0]).abs() < 1e-5);
+    }
+
+    #[test]
+    fn missing_texcoord0_records_missing_uv_primitive_and_fails_uv_check() {
+        let mut bin = Vec::<u8>::new();
+        let pos: [[f32; 3]; 3] = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+        let idx: [u16; 3] = [0, 1, 2];
+        bin.extend_from_slice(bytemuck::cast_slice(&pos));
+        let idx_off = bin.len();
+        bin.extend_from_slice(bytemuck::cast_slice(&idx));
+        while bin.len() % 4 != 0 {
+            bin.push(0);
+        }
+        let json = serde_json::json!({
+            "asset": { "version": "2.0" },
+            "scene": 0,
+            "scenes": [{ "nodes": [0] }],
+            "nodes": [{ "name": "no_uv", "mesh": 0 }],
+            "meshes": [{
+                "primitives": [{
+                    "attributes": { "POSITION": 0 },
+                    "indices": 1,
+                    "material": 0
+                }]
+            }],
+            "materials": [{ "name": "flat" }],
+            "buffers": [{ "byteLength": bin.len() }],
+            "bufferViews": [
+                { "buffer": 0, "byteOffset": 0, "byteLength": 36 },
+                { "buffer": 0, "byteOffset": idx_off, "byteLength": 6 }
+            ],
+            "accessors": [
+                { "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3", "min": [0.0, 0.0, 0.0], "max": [1.0, 1.0, 0.0] },
+                { "bufferView": 1, "componentType": 5123, "count": 3, "type": "SCALAR" }
+            ]
+        });
+        let mut json_bytes = serde_json::to_vec(&json).unwrap();
+        while json_bytes.len() % 4 != 0 {
+            json_bytes.push(b' ');
+        }
+        let total_len = 12 + 8 + json_bytes.len() + 8 + bin.len();
+        let mut glb = Vec::with_capacity(total_len);
+        glb.extend_from_slice(b"glTF");
+        glb.extend_from_slice(&2u32.to_le_bytes());
+        glb.extend_from_slice(&(total_len as u32).to_le_bytes());
+        glb.extend_from_slice(&(json_bytes.len() as u32).to_le_bytes());
+        glb.extend_from_slice(b"JSON");
+        glb.extend_from_slice(&json_bytes);
+        glb.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+        glb.extend_from_slice(b"BIN\0");
+        glb.extend_from_slice(&bin);
+
+        let cooked = load_glb_bytes(&glb).expect("cook GLB without UV0");
+        assert_eq!(cooked.missing_uv_primitives, 1);
+        assert!(!cooked.has_valid_uvs());
+        assert_eq!(cooked.uvs.len(), cooked.positions.len());
     }
 }

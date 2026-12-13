@@ -582,7 +582,12 @@ pub fn structure_class_for(key: &str, flags: u32) -> Option<ClassUse> {
         return Some(cu("blue_metal_plate", None, MODE_PAINTED, DRIVE_NONE, 0.65, 0.0, 0.25, 0.75));
     }
     // Landmark metal & gilded dome cladding (e.g. Transamerica metal, City Hall dome).
-    if surf == SURFACE_GILDED_CLADDING || key.ends_with(":metal") || key.contains(":metal:") {
+    if surf == SURFACE_GILDED_CLADDING
+        || key.ends_with(":metal")
+        || key.contains(":metal:")
+        || key.ends_with(":metallic")
+        || key.contains(":metallic:")
+    {
         return Some(cu("blue_metal_plate", None, MODE_PAINTED, DRIVE_NONE, 0.50, 0.0, 0.18, 0.65));
     }
     // Tagged architectural stone, granite, masonry, stucco, and timber.
@@ -1547,6 +1552,7 @@ mod tests {
         check("landmark:coit-tower:concrete", F_LANDMARK | surface_flags(SURFACE_CONCRETE), "wood_textured_concrete", MODE_DETAIL);
         check("landmark:transamerica-pyramid:precast", F_LANDMARK | surface_flags(SURFACE_PRECAST), "concrete_wall_008", MODE_DETAIL);
         check("landmark:transamerica-pyramid:metal", F_LANDMARK, "blue_metal_plate", MODE_PAINTED);
+        check("landmark:pavilion:metallic", F_LANDMARK, "blue_metal_plate", MODE_PAINTED);
         check("landmark:city-hall:stone", F_LANDMARK, "white_sandstone_blocks_02", MODE_DETAIL);
         check("landmark:city-hall:dome", F_LANDMARK | surface_flags(SURFACE_GILDED_CLADDING), "blue_metal_plate", MODE_PAINTED);
 
