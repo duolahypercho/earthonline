@@ -9,7 +9,9 @@
 //! Everything is decided on the GPU, after the sky's light gather (the frame
 //! list exists only there), in one compute pass and two depth passes:
 //!
-//! 1. `ls_rank`: the frame's lights ranked by their distance to the eye
+//! 1. With `--source-lighting`, use the sky gather's order and cluster lists
+//!    directly. Its storey, deck and beam tests already ran before the atlas.
+//!    Otherwise `ls_rank` ranks the frame's lights by their distance to the eye
 //!    (ties by position, kind, intensity, then slot), so `ls_cluster` builds
 //!    every light cluster's list in that order (the 32 a cluster keeps are
 //!    its nearest, the same set and order frame after frame and run after
@@ -297,8 +299,10 @@ struct Gpu {
     cand: wgpu::Buffer,
     recs: wgpu::Buffer,
     compute_bgl: wgpu::BindGroupLayout,
-    /// rank, cluster, vehicles, select, pads, cull city, cull props, cull agents, scan
-    pipes: Vec<wgpu::ComputePipeline>,
+    /// Only the original atlas path overwrites the gather's cluster lists.
+    legacy_clusters: Option<[wgpu::ComputePipeline; 2]>,
+    /// vehicles, select, pads, cull city, cull props, cull agents, scan
+    pipes: [wgpu::ComputePipeline; 7],
     draw_bgl: wgpu::BindGroupLayout,
     clear_bgl: wgpu::BindGroupLayout,
     clear_pipe: wgpu::RenderPipeline,
@@ -354,6 +358,10 @@ impl LightShadowGpu {
         let mut g = self.gpu.lock().unwrap();
         if g.as_ref().map(|g| g.layout) != layout {
             *g = layout.map(|l| Gpu::new(&self.device, r, l));
+            // The gather already accounts for the shared rank buffer.
+            let bytes = g.as_ref().map_or(0, |gpu| {
+                gpu.layout.bytes() - if gpu.legacy_clusters.is_none() { gpu.order.size() } else { 0 }
+            });
             match g.as_ref() {
                 Some(gpu) => {
                     r.look.set_light_shadows(Some(&gpu.atlas_sample), Some(&gpu.table));
@@ -368,12 +376,12 @@ impl LightShadowGpu {
                         gpu.layout.cols,
                         gpu.layout.rows,
                         TILE_PX,
-                        gpu.layout.bytes() as f64 / 1e6
+                        bytes as f64 / 1e6
                     );
                 }
                 None => r.look.set_light_shadows(None, None),
             }
-            *self.stats.lock().unwrap() = LightShadowStats { layout, bytes: layout.map(|l| l.bytes()).unwrap_or(0), ..Default::default() };
+            *self.stats.lock().unwrap() = LightShadowStats { layout, bytes, ..Default::default() };
         }
         let Some(gpu) = g.as_mut() else { return };
         let props = r.props.get().filter(|p| p.enabled() && p.high_water() > 0);
@@ -408,8 +416,8 @@ impl LightShadowGpu {
             off(enc, "off");
             return;
         };
-        if !r.look.sky.local_lights_on() || !r.look.sky.options().lights {
-            // by day with the lamps off: nothing to shadow (the gather's records keep their 0).
+        if !r.look.sky.shadow_lights_on(lamps_on) {
+            // No active sources need maps. The gather's records keep their 0.
             self.stats.lock().unwrap().skipped += 1;
             off(enc, "no lights");
             return;
@@ -430,26 +438,27 @@ impl LightShadowGpu {
             let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("light shadows (select, cull)"), timestamp_writes: tw });
             pass.set_bind_group(0, cbg, &[]);
             let lights = crate::sky::FRAME_LIGHT_CAP.div_ceil(64);
-            let clusters = crate::sky::CLUSTERS.iter().product::<u32>();
-            pass.set_pipeline(&gpu.pipes[0]);
-            pass.dispatch_workgroups(lights, 1, 1);
-            pass.set_pipeline(&gpu.pipes[1]);
-            pass.dispatch_workgroups(clusters, 1, 1);
+            if let Some([rank, cluster]) = &gpu.legacy_clusters {
+                pass.set_pipeline(rank);
+                pass.dispatch_workgroups(lights, 1, 1);
+                pass.set_pipeline(cluster);
+                pass.dispatch_workgroups(crate::sky::CLUSTERS.iter().product::<u32>(), 1, 1);
+            }
             let agents = r.agents.get().filter(|_| gpu.have.1).map(|a| a.count()).unwrap_or(0);
             if l.heads > 0 && agents > 0 {
-                pass.set_pipeline(&gpu.pipes[2]);
+                pass.set_pipeline(&gpu.pipes[0]);
                 pass.dispatch_workgroups(agents.div_ceil(64), 1, 1);
             }
-            pass.set_pipeline(&gpu.pipes[3]);
+            pass.set_pipeline(&gpu.pipes[1]);
             pass.set_bind_group(1, &gpu.args_bg, &[]);
             pass.dispatch_workgroups(1, 1, 1);
-            pass.set_pipeline(&gpu.pipes[4]);
+            pass.set_pipeline(&gpu.pipes[2]);
             pass.dispatch_workgroups(lights, 1, 1);
-            for (k, p) in gpu.pipes[5..8].iter().enumerate() {
+            for (k, p) in gpu.pipes[3..6].iter().enumerate() {
                 pass.set_pipeline(p);
                 pass.dispatch_workgroups_indirect(&gpu.args, 16 * k as u64);
             }
-            pass.set_pipeline(&gpu.pipes[8]);
+            pass.set_pipeline(&gpu.pipes[6]);
             pass.dispatch_workgroups(LISTS, 1, 1);
         }
         for (group, on, slot) in [(0u32, lamps_on, lighting::Q_LIGHT_SHADOWS), (1, heads_on, lighting::Q_HEADLIGHT_SHADOWS)] {
@@ -549,7 +558,7 @@ impl LightShadowGpu {
         Some((w, h, raw.chunks(row as usize).flat_map(|r| bytemuck::pod_collect_to_vec::<u8, u16>(&r[..(w * 2) as usize])).collect()))
     }
 
-    /// The frame's lights in the order `ls_rank` left them: each one's
+    /// The frame's lights in atlas selection order, from the gather or `ls_rank`: each one's
     /// position, kind and spare word (tests: the order of the lights
     /// themselves, whatever slots the gather's appends gave them).
     pub fn order_readback(&self, ctx: &crate::GpuContext, sky: &crate::sky::SkyGpu) -> Option<Vec<([f32; 3], u32, f32)>> {
@@ -596,7 +605,11 @@ impl Gpu {
         let state = buf("light-shadow-state", MAX_LAMPS as u64 * 16, U::STORAGE | U::COPY_SRC);
         let lists = buf("light-shadow-lists", LISTS_WORDS as u64 * 4, U::STORAGE | U::INDIRECT | U::COPY_DST | U::COPY_SRC);
         let args = buf("light-shadow-dispatch", ARGS_WORDS as u64 * 4, U::STORAGE | U::INDIRECT);
-        let order = buf("light-shadow-order", crate::sky::FRAME_LIGHT_CAP as u64 * 4, U::STORAGE | U::COPY_SRC);
+        // Both rankings give every eligible luminaire (kinds 0, 3 and 11)
+        // the same distance and tie breaks. Selection still tests every
+        // candidate, independent of the 32 entries a shading cluster keeps.
+        let shared_order = r.look.sky.shadow_order();
+        let order = shared_order.cloned().unwrap_or_else(|| buf("light-shadow-order", crate::sky::FRAME_LIGHT_CAP as u64 * 4, U::STORAGE | U::COPY_SRC));
         let cand = buf("light-shadow-candidates", CAND_CAP as u64 * 8, U::STORAGE);
         let recs = buf("light-shadow-records", LISTS as u64 * REC_CAP as u64 * 32, U::STORAGE);
 
@@ -636,10 +649,12 @@ impl Gpu {
         let cl = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("light-shadow-compute"), bind_group_layouts: &[Some(&compute_bgl)], immediate_size: 0 });
         // ls_select alone writes the culls' dispatch arguments (group 1).
         let sl = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("light-shadow-select"), bind_group_layouts: &[Some(&compute_bgl), Some(&args_bgl)], immediate_size: 0 });
-        let pipes = ["ls_rank", "ls_cluster", "ls_vehicles", "ls_select", "ls_pads", "ls_cull_city", "ls_cull_props", "ls_cull_agents", "ls_scan"]
-            .iter()
-            .map(|e| d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some(e), layout: Some(if *e == "ls_select" { &sl } else { &cl }), module: &cm, entry_point: Some(e), compilation_options: Default::default(), cache: None }))
-            .collect();
+        let pipeline = |e: &str| d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some(e), layout: Some(if e == "ls_select" { &sl } else { &cl }),
+            module: &cm, entry_point: Some(e), compilation_options: Default::default(), cache: None,
+        });
+        let legacy_clusters = shared_order.is_none().then(|| ["ls_rank", "ls_cluster"].map(pipeline));
+        let pipes = ["ls_vehicles", "ls_select", "ls_pads", "ls_cull_city", "ls_cull_props", "ls_cull_agents", "ls_scan"].map(pipeline);
 
         let vs = wgpu::ShaderStages::VERTEX;
         let clip = d.features().contains(wgpu::Features::CLIP_DISTANCES);
@@ -675,6 +690,7 @@ impl Gpu {
             cand,
             recs,
             compute_bgl,
+            legacy_clusters,
             pipes,
             draw_bgl,
             clear_bgl,
@@ -809,6 +825,367 @@ mod tests {
         let module = naga::front::wgsl::parse_str(src).unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(src)));
         naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all()).validate(&module).unwrap_or_else(|e| panic!("{label}: {e:?}"));
         module
+    }
+
+    #[test]
+    fn source_lighting_cluster_bound() {
+        use crate::look::{ShaderFeatures, sf_select, with_shader_features};
+        use crate::sky;
+        assert_eq!((sky::CLUSTER_CAP, sky::FRAME_LIGHT_CAP), (32, 1024));
+        for source_lighting in [false, true] {
+            for photoreal in [false, true] {
+                let f = ShaderFeatures { source_lighting, photoreal, garage_lights: photoreal, ..ShaderFeatures::NONE };
+                with_shader_features(f, || {
+                    let src = format!("{}\n{}\nconst LT_TILE_M: f32 = {:.1};\n{}{}",
+                        crate::wgsl!("sky_common.wgsl"), sky::sea_wgsl(), eo_street::STREET_TILE_M,
+                        crate::shop_lights::wgsl() + &sky::cine_lamps_wgsl(false) + &sky::night_photometry_wgsl()
+                            + &sky::lamp_bounce_wgsl() + &sky::lamp_units_wgsl(),
+                        sf_select(crate::wgsl!("sky_lights.wgsl")));
+                    let m = validate("light cell selection", &src);
+                    assert!(m.entry_points.iter().any(|e| e.name == "lights_cluster" && e.workgroup_size == [64, 1, 1]));
+                    assert_eq!(m.functions.iter().any(|(_, f)| f.name.as_deref() == Some("lt_cell_trim")), source_lighting);
+                    // A whole-vector bitcast of a storage vec3 validates in
+                    // WGSL but fails when Metal lays the position out packed.
+                    #[cfg(target_os = "macos")]
+                    {
+                        let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                            .validate(&m).unwrap();
+                        let opts = naga::back::msl::Options { lang_version: (2, 4), ..Default::default() };
+                        let msl = naga::back::msl::write_string(&m, &info, &opts, &Default::default()).unwrap().0;
+                        assert!(msl.contains("lights_cluster"));
+                        for line in msl.lines() {
+                            assert!(!(line.contains("as_type<metal::uint3>(") && line.contains(".pos)")),
+                                "invalid cast of a packed lamp position: {line}");
+                        }
+                    }
+                });
+            }
+        }
+
+        // Independent receiver at the left edge of cell (8, 4, 7). The
+        // old shrunken sphere excludes a grazing light that reaches it.
+        let p = glam::Vec3::new(0.04, 8., -4.);
+        let bulb = glam::Vec3::new(-3.86, 8.35, -4.);
+        assert!(p.distance(bulb) < 4. && (p - bulb).normalize().dot(-glam::Vec3::Y) > -0.33);
+        assert!(-bulb.x > 0.88 * 4.);
+        // For the away-facing bank even the cell corner nearest the beam
+        // is behind the -0.33 cutoff. Its entire range is a safe bound.
+        let z0 = 0.5 * 600_f32.powf(7. / 24.);
+        let z1 = 0.5 * 600_f32.powf(8. / 24.);
+        let y0 = 8. - z1 * (26_f32.to_radians()).tan() / 9.;
+        assert!(-0.6 * (y0 - 8.2) + 0.8 * (1.05 - z0) < -0.33 * 4.);
+    }
+
+    // Unoccluded irradiance on a fixed horizontal receiver from actual GPU
+    // records, before AO, shadowing, BRDF or camera response. These are
+    // downward X-tubes without the supermarket diffuser or station override.
+    fn tube_irradiance(l: &crate::sky::GpuLight) -> f64 {
+        use glam::DVec3;
+        assert!(matches!(l.kind, 4 | 11) && l.cos_outer < 0.);
+        let d = DVec3::from_array(l.pos.map(f64::from)) - DVec3::new(0.1, 8., -4.);
+        let r2 = d.length_squared();
+        let wi = d.normalize();
+        let ca = -wi.dot(DVec3::from_array(l.dir.map(f64::from)));
+        let u = ((ca - f64::from(l.cos_outer)) / f64::from(l.cos_inner - l.cos_outer)).clamp(0., 1.);
+        let cone = u * u * (3. - 2. * u);
+        let radial = (1. - (r2 / f64::from(l.range).powi(2)).powi(2)).max(0.).powi(2);
+        let y = DVec3::from_array(l.color.map(f64::from)).dot(DVec3::new(0.2126, 0.7152, 0.0722));
+        f64::from(l.intensity) * y * wi.y.max(0.) * cone * radial / r2.max(0.04)
+    }
+
+    // Inspect both production compute passes in one encoder. The receiver is
+    // 4 m ahead, at eye height. Its cell spans y=7.77..8.23. A lower tube at
+    // y=5 with r=4 overlaps by sphere, but its downward beam cannot reach it.
+    #[test]
+    fn source_lighting_cluster_pressure() {
+        use crate::camera::Camera;
+        use crate::garage_lights::{DECK_ENTRY_KIND, DECK_KIND, ENTRY_KIND};
+        use crate::look::{LookOptions, ShaderFeatures, with_shader_features};
+        use crate::scene::{GpuObject, ObjectKind, Vertex};
+        use crate::shop_lights::{GpuShopLight, INTERIOR_SHADOW_LIGHT_KIND, INTERIOR_TUBE_X_KIND, interior_practical};
+        use crate::sky::{CLUSTER_CAP, CLUSTERS, SkyOptions};
+        use crate::{GpuContext, GpuOptions, Renderer};
+
+        let opts = GpuOptions::default();
+        let ctx = GpuContext::new(GpuContext::create_instance(&opts), None, opts).expect("a GPU adapter is required");
+        let scope = ctx.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let cam = Camera::new(glam::Vec3::new(0., 8., 0.), 0., 0., 16. / 9.);
+        let cell = (8 + CLUSTERS[0] * (4 + CLUSTERS[1] * 7)) as usize;
+        let tube = |pos, mapped| interior_practical(pos, [0., -1., 0.], [1.; 3], 200., 4., 0.4, INTERIOR_TUBE_X_KIND, mapped);
+        let target = tube([0.05, 11., -4.2], false);
+        let key = [0.5, -0.5].map(|x| tube([x, 9.5, -4.], true));
+        let garage = |y| GpuShopLight { kind: ENTRY_KIND, pos: [0.1, y, -3.], area: 2., ..target };
+        // A deck's radiance is encoded in size. Its intensity must stay zero.
+        let deck = |y: f32| GpuShopLight {
+            kind: DECK_ENTRY_KIND, pos: [0., y - 1., -4.], dir: [1., y + 1., 0.],
+            colour: [-4., 4., 1.], area: 0., open: 0., ..target
+        };
+        let mut lamps: Vec<_> = (0..36).map(|i| tube([i as f32 * 0.01, 5., -2.8], false)).collect();
+        lamps.extend([target, key[0], key[1], garage(6.5), garage(9.5), deck(8.), deck(5.)]);
+        lamps.push(GpuShopLight { candela: 0., pos: [0., 8.5, -2.], ..target });
+
+        for source_lighting in [false, true] {
+            let lighting = LightingOptions { light_shadows: 1, ..LightingOptions::OFF };
+            let features = ShaderFeatures {
+                lx_bits: lighting.mask(), interior_volumes: true, garage_lights: true, source_lighting,
+                ..ShaderFeatures::NONE
+            };
+            with_shader_features(features, || {
+                let floor = [[-5., 7., -6.], [0., 7., 0.], [5., 7., -6.]].map(|pos| Vertex { pos, normal: 0, color: 0xff80_8080 });
+                let obj = GpuObject::new(ObjectKind::Building, [-5., 7., -6.], [5., 7., 0.], 0, 3, 0);
+                let mut r = Renderer::from_parts(&ctx, &floor, &[0, 1, 2], &[obj], wgpu::TextureFormat::Rgba8UnormSrgb, 1).unwrap();
+                let sky = SkyOptions { lights: true, clouds: false, fog: false, taa: false, ..SkyOptions::default() };
+                let opts = LookOptions { sky, lighting, interior_volumes: true, ..r.look.options };
+                r.look.set_options(&ctx.device, opts);
+                r.look.set_time_of_day(21.);
+                let sky = &r.look.sky;
+                let before = ctx.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("clusters before atlas"), size: sky.clusters.size(), mapped_at_creation: false,
+                    usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                });
+                let draw_at = |camera: &Camera| {
+                    r.update(&ctx.queue, camera);
+                    let mut enc = ctx.device.create_command_encoder(&Default::default());
+                    r.look.encode_sky_lights(&mut enc, None, None, None);
+                    enc.copy_buffer_to_buffer(&sky.clusters, 0, &before, 0, before.size());
+                    r.light_shadow.encode(&mut enc, &r, None);
+                    ctx.queue.submit([enc.finish()]);
+                    let words: Vec<u32> = bytemuck::pod_collect_to_vec(&crate::read_mapped(&ctx, &before).unwrap());
+                    let (lights, after) = sky.lights_readback(&ctx).unwrap();
+                    let gather = |i: usize| {
+                        let a = after.len() + i * CLUSTER_CAP as usize;
+                        &words[a..a + words[i] as usize]
+                    };
+                    if source_lighting {
+                        for (i, ids) in after.iter().enumerate() {
+                            assert_eq!(gather(i), ids.as_slice(), "atlas changed cluster {i}");
+                        }
+                    }
+                    let first = gather(cell).to_vec();
+                    (lights, first, after)
+                };
+                let draw = || draw_at(&cam);
+                for frame in 0..2 {
+                    if frame == 1 {
+                        // The disabled gather must clear the old prefix. On
+                        // resumption reverse the inputs and require tile reuse.
+                        r.look.set_sky_options(SkyOptions { lights: false, ..opts.sky });
+                        let (lights, _, cells) = draw();
+                        assert!(lights.is_empty() && cells.iter().all(Vec::is_empty));
+                        assert_eq!(r.light_shadow.stats().frames, 1);
+                        r.look.set_sky_options(opts.sky);
+                        lamps.reverse();
+                    }
+                    sky.set_shop_lights(&ctx.queue, &lamps);
+                    let (lights, first, cells) = draw();
+                    let at = |pos| lights.iter().position(|l| l.pos == pos).expect("missing gathered lamp") as u32;
+                    let ids = &cells[cell];
+                    let practical = at(target.pos);
+                    eprintln!("source_lighting={source_lighting} frame={frame} records={} first={} final={} retained={}",
+                        lights.len(), first.len(), ids.len(), ids.contains(&practical));
+                    assert_eq!(lights.len(), lamps.len() - usize::from(source_lighting));
+                    assert!(first.contains(&practical));
+                    if source_lighting {
+                        assert_eq!(first.len(), 5, "two keys, a tube, one garage fixture and one deck");
+                        assert!(ids.contains(&at(garage(9.5).pos)) && !ids.contains(&at(garage(6.5).pos)));
+                        let deck_id = at([0., 8., -4.]);
+                        let sentinel = lights[deck_id as usize];
+                        assert_eq!((sentinel.kind, sentinel.intensity), (DECK_KIND, 0.));
+                        assert!(sentinel.size > 0. && ids.contains(&deck_id));
+                        assert!(!ids.contains(&at([0., 5., -4.])));
+                        assert!(key.iter().all(|k| ids.contains(&at(k.pos))));
+                    } else {
+                        assert_eq!(ids.len(), CLUSTER_CAP as usize);
+                        assert!(!ids.contains(&practical), "negative control did not reproduce saturation");
+                    }
+                    let sel = r.light_shadow.readback(&ctx).unwrap();
+                    assert_eq!((sel.selected, sel.new_total, sel.lamps_shadowed), (2, 2, 2), "{sel:?}");
+                    let ordered = r.light_shadow.order_readback(&ctx, sky).unwrap();
+                    let mapped: Vec<_> = ordered.into_iter().filter(|l| l.1 == INTERIOR_SHADOW_LIGHT_KIND).collect();
+                    for (i, k) in key.iter().enumerate() {
+                        assert_eq!(sel.lamps[i], (k.pos.map(f32::to_bits), i as u32));
+                        assert_eq!(mapped[i], (k.pos, INTERIOR_SHADOW_LIGHT_KIND, (i + 1) as f32));
+                    }
+                    let saved = if source_lighting { sky.shadow_order().unwrap().size() } else { 0 };
+                    assert_eq!(r.light_shadow.bytes() + saved, Layout::of(&lighting).unwrap().bytes());
+                }
+                // Shared GPU lists, before and after shadow assignment.
+                // Position is the persistent ID, unlike the atomic gather slot.
+                let records_at = |src: &[GpuShopLight], dx: f32| {
+                    sky.set_shop_lights(&ctx.queue, src);
+                    let mut moved = cam;
+                    moved.eye.x += dx;
+                    let (lights, first, cells) = draw_at(&moved);
+                    assert_eq!(lights.len(), src.len());
+                    let positions = |ids: &[u32]| ids.iter().map(|&i| lights[i as usize].pos).collect::<Vec<_>>();
+                    let final_ids = positions(&cells[cell]);
+                    assert_eq!(positions(&first), final_ids);
+                    (final_ids, lights)
+                };
+                let selected = |src: &[GpuShopLight], dx| records_at(src, dx).0;
+
+                // A valid edge of a tube's lobe and an entire bank facing
+                // away. No hit goes away when pressure drops below capacity.
+                let grazing = tube([-3.86, 8.35, -4.], false);
+                let mut away: Vec<_> = (0..36).map(|i| GpuShopLight {
+                    dir: [0., -0.6, 0.8], ..tube([0.01 * i as f32, 8.2, -1.05], false)
+                }).collect();
+                away.extend([target, grazing]);
+                let seen = selected(&away, 0.);
+                if source_lighting {
+                    assert_eq!(seen, [target.pos, grazing.pos]);
+                } else {
+                    assert_eq!(seen.len(), 32);
+                    assert!(!seen.contains(&grazing.pos) && !seen.contains(&target.pos));
+                }
+
+                // Eye distance swaps the two edge lamps on a 4 cm move.
+                // Their receiver, power, cones and storey never change.
+                let lamp = |x, cd| GpuShopLight { candela: cd, ..tube([x, 9.5, -4.], false) };
+                // At x=±0.5 the squared distances cross 18.5, which is
+                // also the rounding boundary after adding the shop tier.
+                let bright = lamp(0.5, 2000.);
+                let dim = lamp(-0.5, 1.);
+                let mut bank: Vec<_> = (-15..=15).map(|i| lamp(i as f32 * 0.01, 8.)).collect();
+                let core = bank.clone();
+                bank.push(dim);
+                assert_eq!(selected(&bank, 0.).len(), 32, "exact capacity");
+                bank.push(bright);
+                let left = selected(&bank, -0.02);
+                bank.reverse();
+                let right = selected(&bank, 0.02);
+                eprintln!("source_lighting={source_lighting} bright retained: left={} right={}",
+                    left.contains(&bright.pos), right.contains(&bright.pos));
+                assert!(right.contains(&bright.pos) && !right.contains(&dim.pos));
+                assert_eq!(left.contains(&bright.pos), source_lighting);
+                assert_eq!(left.contains(&dim.pos), !source_lighting);
+                // Cross the two factors independently. In the second bank
+                // 32 low-output mapped fixtures precede the sole bright
+                // unshadowed tube in the global (atlas) list.
+                for mixed in [false, true] {
+                    let mut group = bank.clone();
+                    if mixed {
+                        for weak in group.iter_mut().filter(|p| p.pos != bright.pos) {
+                            *weak = GpuShopLight { candela: 1., ..tube(weak.pos, true) };
+                        }
+                    }
+                    let mut reference = [0.; 2];
+                    for reversed in [false, true] {
+                        if reversed { group.reverse(); }
+                        for (eye, dx) in [-0.02, 0.02].into_iter().enumerate() {
+                            let (ids, records) = records_at(&group, dx);
+                            assert_eq!(ids.len(), CLUSTER_CAP as usize);
+                            assert_eq!(records.iter().filter(|l| l.kind == 11).count(), if mixed { 32 } else { 0 });
+                            assert!(records.iter().any(|l| l.kind == 4 && l.pos == bright.pos));
+                            if mixed {
+                                let atlas = r.light_shadow.order_readback(&ctx, sky).unwrap();
+                                assert!(atlas[..32].iter().all(|l| l.1 == 11));
+                                assert_eq!(atlas[32].0, bright.pos, "atlas priority changed");
+                            }
+                            let total = records.iter().map(tube_irradiance).sum::<f64>();
+                            let kept = records.iter().filter(|l| ids.contains(&l.pos)).map(tube_irradiance).sum::<f64>();
+                            let fraction = kept / total;
+                            eprintln!("source_lighting={source_lighting} mixed={mixed} reversed={reversed} x={dx} incident Y {kept:.7} / {total:.7} retained {fraction:.6}");
+                            assert!(total > 0. && fraction.is_finite());
+                            let retained = source_lighting || (!mixed && eye == 1);
+                            assert_eq!(ids.contains(&bright.pos), retained);
+                            if retained {
+                                assert!(fraction > 0.999, "strong emitter lost");
+                            } else {
+                                assert!(fraction < 0.15, "legacy pressure did not lose the main source");
+                            }
+                            if reversed {
+                                assert!((fraction - reference[eye]).abs() < 1e-6, "gather order changed energy");
+                            } else {
+                                reference[eye] = fraction;
+                            }
+                        }
+                    }
+                    if source_lighting {
+                        assert!((reference[1] - reference[0]).abs() < 0.001, "stationary receiver flicker");
+                        if mixed {
+                            group.push(deck(8.));
+                            let kept = selected(&group, 0.);
+                            assert!(kept.contains(&bright.pos) && kept.contains(&[0., 8., -4.]));
+                        }
+                    }
+                }
+                if source_lighting {
+                    // The best light arrives in batch three. A full batch
+                    // must not terminate traversal early or keep stale hits.
+                    bank.extend((0..128).map(|i| GpuShopLight {
+                        pos: [0.002 * i as f32, 9.5, -3.8], ..lamp(0., 0.5)
+                    }));
+                    let late = selected(&bank, -0.02);
+                    for ids in [&left, &right, &late] {
+                        assert_eq!(ids.len(), 32);
+                        assert!(ids.contains(&bright.pos) && core.iter().all(|p| ids.contains(&p.pos)));
+                    }
+                    assert_eq!(selected(&[dim], 0.), [dim.pos]);
+                    assert!(selected(&[], 0.).is_empty());
+                }
+            });
+        }
+        let err = pollster::block_on(scope.pop());
+        assert!(err.is_none(), "validation error: {err:?}");
+    }
+
+    #[test]
+    fn source_lighting_cluster_rear_reach() {
+        use crate::camera::Camera;
+        use crate::look::{LookOptions, ShaderFeatures, with_shader_features};
+        use crate::scene::{GpuObject, ObjectKind, Vertex};
+        use crate::shop_lights::GpuShopLight;
+        use crate::sky::{CLUSTERS, SkyOptions};
+        use crate::{GpuContext, GpuOptions, Renderer};
+        use eo_sky::lights::{LampKind, LampLight};
+
+        let opts = GpuOptions::default();
+        let ctx = GpuContext::new(GpuContext::create_instance(&opts), None, opts).expect("a GPU adapter is required");
+        let cam = Camera::new(glam::Vec3::new(0., 8., 0.), 0., 0., 16. / 9.);
+        // Cell (8,4,0) begins 0.5 m in front of the camera. The 4.2 m
+        // pair behind the eye reaches that cell only with the night gain.
+        // The 5.8 m pair cannot reach it even at maximum gain.
+        let z = [2_f32, 4.2, 5.8];
+        let lamps = z.map(|z| LampLight {
+            pos: [0., 9.65, f64::from(z)], dir: [0., -1., 0.], color: [1.; 3], range: 4.,
+            candela: eo_sky::photometry::LAMP_POOL_PEAK_LUX * (4. / eo_sky::cine_lamps::RANGE_MOUNTING_HEIGHTS).powi(2),
+            cos_outer: 75_f64.to_radians().cos(), cos_inner: 60_f64.to_radians().cos(), kind: LampKind::Street,
+        });
+        let shops = z.map(|z| GpuShopLight {
+            pos: [0., 8.2, z], dir: [0., 0., -1.], colour: [1.; 3], range: 4., candela: 300.,
+            open: 0., span: 24., area: 1., security: 0., kind: 0,
+        });
+        for source_lighting in [false, true] {
+            let f = ShaderFeatures { photoreal: true, shop_light: true, source_lighting, ..ShaderFeatures::NONE };
+            with_shader_features(f, || {
+                let floor = [[-5., 7., -6.], [0., 7., 0.], [5., 7., -6.]].map(|pos| Vertex { pos, normal: 0, color: 0xff80_8080 });
+                let obj = GpuObject::new(ObjectKind::Building, [-5., 7., -6.], [5., 7., 0.], 0, 3, 0);
+                let mut r = Renderer::from_parts(&ctx, &floor, &[0, 1, 2], &[obj], wgpu::TextureFormat::Rgba8UnormSrgb, 1).unwrap();
+                let sky = SkyOptions { lights: true, shop_light: 1, clouds: false, fog: false, taa: false, ..SkyOptions::default() };
+                let opts = LookOptions { sky, photoreal: true, lighting: LightingOptions::OFF, ..r.look.options };
+                r.look.set_options(&ctx.device, opts);
+                r.look.set_time_of_day(21.);
+                let sky = &r.look.sky;
+                sky.set_lamps(&ctx.queue, &lamps);
+                sky.set_shop_lights(&ctx.queue, &shops);
+                r.update(&ctx.queue, &cam);
+                let mut enc = ctx.device.create_command_encoder(&Default::default());
+                r.look.encode_sky_lights(&mut enc, None, None, None);
+                ctx.queue.submit([enc.finish()]);
+                let (records, cells) = sky.lights_readback(&ctx).unwrap();
+                let ids = &cells[(8 + 4 * CLUSTERS[0]) as usize];
+                assert!(records.iter().all(|l| (l.range - 4.).abs() < 1e-5));
+                for kind in [0, 4] {
+                    for z in z {
+                        let expected = z == 2. || (source_lighting && z == 4.2);
+                        let slot = records.iter().position(|l| l.kind == kind && l.pos[2] == z);
+                        assert_eq!(slot.is_some(), expected, "rear gather {kind}, {z}");
+                        assert_eq!(slot.is_some_and(|i| ids.contains(&(i as u32))), expected, "rear cluster {kind}, {z}");
+                    }
+                }
+            });
+        }
     }
 
     #[test]

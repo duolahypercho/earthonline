@@ -148,6 +148,11 @@ pub struct StripSpec {
 }
 
 impl StripSpec {
+    /// The same strip keeps its seed when the surface is split at a tile boundary.
+    pub fn wear_seed(&self, corridor_id: u64) -> u32 {
+        corridor_id as u32 ^ (self.ordinal as u32).wrapping_mul(0x9e3779b9)
+    }
+
     pub fn width(&self) -> f64 {
         (self.u_hi - self.u_lo).abs()
     }
@@ -1533,9 +1538,54 @@ fn corridor_flows_out_of_cluster(c: &Corridor, at_start: bool) -> bool {
     }
 }
 
+/// Fit an ordinary curb-to-curb survey without spending bike, parking or gutter
+/// width on rounding differences. Preserve the same lane floors as the shedding
+/// ladder. When there is no feasible fit the ladder still has priority.
+fn fit_carriageway(sec: &mut CorridorSection, target: f64, rb: &Rulebook) -> Result<bool> {
+    let delta = target - (sec.carriage_left_m + sec.carriage_right_m);
+    let bus_min = rb.vehicle_width_max()?.max(crate::validate::BUS_MIN_LANE_M);
+    let weight = |s: &StripSpec| {
+        if !s.kind.is_drivable_motor_lane() {
+            return 0.0;
+        }
+        if delta >= 0.0 {
+            return 1.0;
+        }
+        let floor = if s.kind == StripKind::SharedYield {
+            crate::validate::SEDAN_MIN_LANE_M
+        } else {
+            bus_min
+        };
+        (s.width() - floor).max(0.0)
+    };
+    let total: f64 = sec.strips.iter().map(weight).sum();
+    if total == 0.0 || delta < -total {
+        return Ok(false);
+    }
+    // Pack in the existing lateral order. Expanding across the centre line
+    // before repacking can otherwise swap a lane with the median.
+    let mut u = -target * 0.5;
+    for s in sec.strips.iter_mut().filter(|s| s.kind.is_carriageway()) {
+        let width = s.width() + delta * weight(s) / total;
+        s.u_lo = u;
+        s.u_hi = u + width;
+        u = s.u_hi;
+    }
+    sec.repack_strips();
+    Ok(true)
+}
+
 /// Build S2 parametric cross-sections for every corridor in `net` using `rulebook`
 /// (zero street-dimension literals in Rust; all values read via `Rulebook`).
 pub fn build_sections(net: &CleanedNetwork, rb: &Rulebook) -> Result<Vec<CorridorSection>> {
+    build_sections_with_frontages(net, rb, false)
+}
+
+pub(crate) fn build_sections_with_frontages(
+    net: &CleanedNetwork,
+    rb: &Rulebook,
+    surveyed_frontages: bool,
+) -> Result<Vec<CorridorSection>> {
     let side = rb.driving_side();
     let bike_order_policy = rb.bike_strip_order();
     let lane_parking_w = rb.parking_parallel_width()?;
@@ -1954,6 +2004,20 @@ pub fn build_sections(net: &CleanedNetwork, rb: &Rulebook) -> Result<Vec<Corrido
         // - Floating bus island: Travel -> TransitPlatform -> [Buffer] -> Curbside BikeOnly -> Curb
         // - ParkingProtected (SF B_PARKING) / Class IV curbside: Travel -> Parking -> Buffer -> Curbside BikeOnly -> Curb
         // - Painted / Class II (between travel & parking): Travel -> [Buffer] -> BikeOnly -> Parking -> Curb
+        // A kerbside track and parking on the same side reverse the usual
+        // strip order. Reserve their measured widths before fitting the lanes.
+        let tracks = if surveyed_frontages && c.level_kind == LevelKind::Ground
+            && !c.kerb_free && !c.rural_verge_ditch && !c.shared_plaza
+            && !c.roundabout && !c.is_motorway_or_ramp()
+        {
+            c.kerbside_tracks.map(|t| t.filter(|v| {
+                [v.total_m, v.buffer_m, v.gutter_m, v.parking_m]
+                    .iter().all(|w| w.is_finite() && *w >= 0.0)
+                    && v.total_m > v.buffer_m + v.gutter_m
+            }))
+        } else {
+            [None; 2]
+        };
         let allow_parking = c.level_kind == LevelKind::Ground
             && !c.is_motorway_or_ramp()
             && !c.rural_verge_ditch
@@ -1962,6 +2026,15 @@ pub fn build_sections(net: &CleanedNetwork, rb: &Rulebook) -> Result<Vec<Corrido
         let mut parked_w_right = 0.0f64;
 
         for is_right in [true, false] {
+            let track_slot = if is_right { tracks[0] } else { tracks[1] };
+            if let Some(t) = track_slot {
+                if is_right {
+                    parked_w_right = t.parking_m;
+                } else {
+                    parked_w_left = t.parking_m;
+                }
+                continue;
+            }
             let (has_bike_flag, bike_sep_raw, bike_two_way, park_hint, park_back_in, float_bus, bus_bay, sdir) =
                 if is_right {
                     (
@@ -2128,30 +2201,37 @@ pub fn build_sections(net: &CleanedNetwork, rb: &Rulebook) -> Result<Vec<Corrido
         // Gutter pan on curbed streets.
         let has_kerb = !c.kerb_free && !c.rural_verge_ditch && !c.shared_plaza && !barrier_fwy;
         if has_kerb {
-            strips.push(StripSpec {
-                ordinal: ord,
-                kind: StripKind::Gutter,
-                role: None,
-                direction: 0,
-                u_lo: cursor_r,
-                u_hi: cursor_r + gutter_w,
-                parking_hint: ParkingSideHint::None,
-                parking_back_in: false,
-            });
-            ord += 1;
-            cursor_r += gutter_w;
-            strips.push(StripSpec {
-                ordinal: ord,
-                kind: StripKind::Gutter,
-                role: None,
-                direction: 0,
-                u_lo: cursor_l - gutter_w,
-                u_hi: cursor_l,
-                parking_hint: ParkingSideHint::None,
-                parking_back_in: false,
-            });
-            ord += 1;
-            cursor_l -= gutter_w;
+            for (track, cursor, sign, dir) in [
+                (tracks[0], &mut cursor_r, 1.0, right_dir),
+                (tracks[1], &mut cursor_l, -1.0, left_dir),
+            ] {
+                let mut add = |kind, width: f64, direction, role, parking_hint| {
+                    if width <= 0.0 {
+                        return;
+                    }
+                    let next = *cursor + sign * width;
+                    strips.push(StripSpec {
+                        ordinal: ord,
+                        kind,
+                        role,
+                        direction,
+                        u_lo: (*cursor).min(next),
+                        u_hi: (*cursor).max(next),
+                        parking_hint,
+                        parking_back_in: false,
+                    });
+                    ord += 1;
+                    *cursor = next;
+                };
+                if let Some(t) = track {
+                    let bike = t.total_m - t.buffer_m - t.gutter_m;
+                    add(StripKind::Parking, t.parking_m, dir, None, ParkingSideHint::Parallel);
+                    add(StripKind::BikeBuffer, t.buffer_m, 0, None, ParkingSideHint::None);
+                    add(StripKind::BikeOnly, bike, dir, Some(LaneRole::BikeOnly), ParkingSideHint::None);
+                }
+                let gutter = track.map_or(gutter_w, |t| t.gutter_m);
+                add(StripKind::Gutter, gutter, 0, None, ParkingSideHint::None);
+            }
         }
 
         let mut carriage_right_m = cursor_r;
@@ -2225,8 +2305,21 @@ pub fn build_sections(net: &CleanedNetwork, rb: &Rulebook) -> Result<Vec<Corrido
             verge_r = vw + dw;
         } else if has_kerb {
             let default_sw = sidewalk_width_for_class(c, rb)?;
-            let sw_l = c.sidewalk_left_m.unwrap_or(default_sw);
-            let sw_r = c.sidewalk_right_m.unwrap_or(default_sw);
+            // Survey inputs are normalized to the curb face. SF Better Streets
+            // also defines its class defaults from that face. Preserve clear
+            // width when using other jurisdictions' fallback walk dimensions.
+            let walk = |survey: Option<f64>| {
+                if !surveyed_frontages {
+                    return survey.unwrap_or(default_sw);
+                }
+                match survey.filter(|w| w.is_finite() && *w >= 0.0) {
+                    Some(width) => (width - curb_h).max(0.0),
+                    None if rb.meta.sidewalk_width_includes_curb => (default_sw - curb_h).max(0.0),
+                    None => default_sw,
+                }
+            };
+            let sw_l = walk(c.sidewalk_left_m);
+            let sw_r = walk(c.sidewalk_right_m);
             kerb_l = curb_h;
             kerb_r = curb_h;
 
@@ -2245,7 +2338,7 @@ pub fn build_sections(net: &CleanedNetwork, rb: &Rulebook) -> Result<Vec<Corrido
                     parking_back_in: false,
                 });
                 ord += 1;
-                if sw >= through_min {
+                if sw >= through_min || (surveyed_frontages && sw > 0.0) {
                     let mut u = k1;
                     let avail = sw;
                     let f_w = if avail >= through_min + furn_z + front_z { furn_z } else { 0.0 };
@@ -2479,13 +2572,29 @@ pub fn build_sections(net: &CleanedNetwork, rb: &Rulebook) -> Result<Vec<Corrido
         // squashing below vehicle minimum!), and symmetrically expand surviving motor lanes
         // to match surveyed `w_ov` whenever initial strips or discrete shedding undershoot it.
         if let Some(w_ov) = c.width_override_m {
+            // Keep the existing upper validity bound for survey imports.
+            let valid_width = w_ov.is_finite() && w_ov <= 48.0;
+            let fit = surveyed_frontages
+                && sec.has_kerb
+                && c.level_id == 0
+                && matches!(c.level_kind, LevelKind::Ground | LevelKind::Ramp)
+                && sec.tapers.is_empty()
+                && valid_width
+                && w_ov >= crate::validate::SEDAN_MIN_LANE_M;
+            if fit && fit_carriageway(&mut sec, w_ov, rb)? {
+                sections.push(sec);
+                continue;
+            }
             let cur_w = sec.carriage_left_m + sec.carriage_right_m;
             if w_ov.is_finite() && w_ov >= crate::validate::SEDAN_MIN_LANE_M && w_ov < cur_w - 0.1 {
                 let half_budget = 0.5 * w_ov;
                 let _ = sec.apply_shedding_ladder(Some(half_budget), Some(half_budget), rb)?;
+                if fit {
+                    fit_carriageway(&mut sec, w_ov, rb)?;
+                }
             }
             let cur_w2 = sec.carriage_left_m + sec.carriage_right_m;
-            if w_ov.is_finite() && w_ov > cur_w2 + 0.15 && w_ov <= 48.0 {
+            if valid_width && w_ov > cur_w2 + 0.15 {
                 let mut extra = w_ov - cur_w2;
                 // Restore a trimmed physical center median up toward its surveyed `divided_median_m`
                 // first so divided arterials keep a realistic concrete median curb width instead of
@@ -2933,6 +3042,69 @@ mod tests {
     use super::*;
     use crate::ingest::build_world_hardset_network;
     use crate::network::clean_network;
+
+    #[test]
+    fn surveyed_frontages_match_road_walk_and_curb_meshes_in_all_rulebooks() {
+        use crate::heights::FlatElevation;
+        use crate::ingest::{GlobalFrame, SourceNetwork, SourceWay};
+        use crate::{StreetscapeBuildOptions, StreetscapeWorld, SurfaceKind};
+
+        for id in ["us-ca-sf", "jp-tokyo", "nl-amsterdam", "un-vienna-baseline"] {
+            let rb = Rulebook::bundled(id).unwrap();
+            let mut src = SourceNetwork::empty("walk", id, GlobalFrame::at_lat_lon(0.0, 0.0, 1.0));
+            let mut way = SourceWay::simple("a", "A", "residential", vec![[8.0, 64.0], [120.0, 64.0]]);
+            way.lanes = Some(2);
+            let left = rb.sidewalk_width_commercial().unwrap();
+            let right = rb.sidewalk_throughway_min().unwrap();
+            let curb = rb.curb_height().unwrap();
+            way.sidewalk_left_m = Some(left);
+            way.sidewalk_right_m = Some(right);
+            src.ways.push(way);
+            let legacy = build_sections(&clean_network(&src, &rb).unwrap(), &rb).unwrap();
+            let nominal = legacy[0].carriage_left_m + legacy[0].carriage_right_m;
+            for width in [nominal - curb / 4.0, nominal + curb / 4.0] {
+                src.ways[0].width_m = Some(width);
+                let world = StreetscapeWorld::build_with_build_options(
+                    &src, &rb, &FlatElevation(0.0),
+                    StreetscapeBuildOptions { surveyed_frontages: true, ..Default::default() },
+                ).unwrap();
+                let sec = &world.sections[0];
+                let half = width * 0.5;
+                assert!((sec.carriage_left_m - half).abs() < 1e-8, "{id} {width}");
+                assert!((sec.carriage_right_m - half).abs() < 1e-8);
+                assert!((sec.walk_left_m + sec.kerb_width_left_m - left).abs() < 1e-8);
+                assert!((sec.walk_right_m + sec.kerb_width_right_m - right).abs() < 1e-8);
+                let mesh = &world.meshes.tiles[&(0, 0)];
+                let flow = world.heights.road_lift_m - world.heights.gutter_depth_m;
+                let top = flow + curb;
+                for (side, walk) in [(-1.0, left), (1.0, right)] {
+                    let face = 64.0 + side * half;
+                    let back = face + side * walk;
+                    let y = top + rb.sidewalk_cross_slope().unwrap() * walk;
+                    for (kind, z, height) in [
+                        (SurfaceKind::CurbFace, face, flow),
+                        (SurfaceKind::CurbFace, face, top),
+                        (SurfaceKind::Sidewalk, back, y),
+                    ] {
+                        // Geometry is snapped to a millimetre before packing into f32.
+                        assert!(mesh.positions.iter().zip(&mesh.semantics).any(|(p, sem)| {
+                            sem.surface_kind == kind as u8
+                                && (p[2] as f64 - z).abs() < 0.001
+                                && (p[1] as f64 - height).abs() < 0.001
+                        }), "{id} {kind:?} missing z={z} y={height}");
+                    }
+                }
+            }
+            src.ways[0].sidewalk_left_m = Some(0.0);
+            src.ways[0].sidewalk_right_m = None;
+            let net = clean_network(&src, &rb).unwrap();
+            let sec = &build_sections_with_frontages(&net, &rb, true).unwrap()[0];
+            assert_eq!(sec.walk_left_m, 0.0);
+            let width = rb.sidewalk_width_residential().unwrap();
+            let expected = if id == "us-ca-sf" { width - curb } else { width };
+            assert!((sec.walk_right_m - expected).abs() < 1e-8);
+        }
+    }
 
     #[test]
     fn rht_and_lht_mirror_lane_directions_automatically() {

@@ -172,12 +172,15 @@ fn cam_build(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id
                     atomicAdd(&wg_wb[3], u32(w * CAM_WB_SCALE + 0.5));
                 }
             }
+            // A negative tag carries -(1 + bore lift in EV). A final -1
+            // frame has no lift but still retires the bore's local hold.
+            let outdoor_ev = min(skyu.bloom_w2.x + 1.0, 0.0);
             if (SF_CAM_SUNLIT && !sky && am >= 2.0) {
                 // (`--sunlit-meter`) a surface, and whether it is sunlit at the hour's exposure
-                // (the histogram's own units: no feedback from the meter's last gain).
+                // (in a bore, undo the CPU lift here only, leaving the histogram and grid alone).
                 let mw = u32(cam_meter_weight(uv) * CAM_SUNLIT_W + 0.5);
                 atomicAdd(&wg_sunlit[0], mw);
-                let r = l - log2(0.18);
+                let r = l - log2(0.18) + outdoor_ev;
                 if (r >= CAM_SUNLIT_EV.x && r <= CAM_SUNLIT_EV.y) {
                     atomicAdd(&wg_sunlit[1], mw);
                     atomicAdd(&wg_sunlit[2], mw * u32((r - CAM_SUNLIT_EV.x) * CAM_SUNLIT_EV_SCALE + 0.5));
@@ -191,7 +194,7 @@ fn cam_build(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id
                 let mx = max(cs.r, max(cs.g, cs.b));
                 let chroma = (mx - min(cs.r, min(cs.g, cs.b))) / max(mx, 1e-12);
                 let w = cam_meter_weight(uv) * (1.0 - smoothstep(CAM_WB_CHROMA.x, CAM_WB_CHROMA.y, chroma));
-                let r = l - log2(0.18);
+                let r = l - log2(0.18) + outdoor_ev;
                 var o = 8u;
                 if (r >= CAM_SHADE_BAL_EV.x && r <= CAM_SHADE_BAL_EV.y) {
                     o = 0u;
@@ -327,6 +330,10 @@ fn cam_find_source(p0: vec2<i32>, dims: vec2<i32>) {
     let bc = bp / cell;
     let bci = bc.y * dims.x + bc.x;
     var flux = 0.0;
+// sf:ANAMORPHIC_FLARE+
+    var centre_weight = 0.0;
+    var moment = vec2<f32>(0.0);
+// sf:end
     var col = vec3<f32>(0.0);
     for (var k = 0; k < 121; k = k + 1) {
         let q = bp + vec2<i32>(k % 11 - 5, k / 11 - 5);
@@ -344,11 +351,34 @@ fn cam_find_source(p0: vec2<i32>, dims: vec2<i32>) {
         }
         let over = max(l - CAM_FLARE_FLUX_FLOOR, 0.0);
         flux = flux + over;
+// sf:ANAMORPHIC_FLARE+
+        // Track the centre of the exposed lamp or specular glint at
+        // subpixel precision. Limit influence from adjacent sources.
+        let offset = vec2<f32>(q - bp);
+        let weight = over / (1.0 + 0.16 * dot(offset, offset));
+        moment += offset * weight;
+        centre_weight += weight;
+// sf:end
         col = col + c * (over / max(l, 1e-6));
     }
     if (!(flux > 0.0)) {
         return;
     }
+// sf:ANAMORPHIC_FLARE+
+    // A broad highlight across a ripple can have several nearby maxima.
+    // Reserve long streaks for compact sources. The peak-normalized area
+    // comes from the same HDR samples, so no second gather is needed.
+    let area = flux / max(best - CAM_FLARE_FLUX_FLOOR, 1e-5);
+    let spread = smoothstep(7.0, 50.0, area);
+    let day = smoothstep(-0.06, 0.20, look.sun.y);
+    // Sun glitter lights up both rings around a peak, unlike a
+    // point light. Feed that energy to ordinary bloom alone when
+    // the darker of the two surrounds already exceeds diffuse white.
+    let surround = min(ring, ring2) * (e / 16.0);
+    let isolated = 1.0 - smoothstep(0.28, 1.0, surround);
+    flux *= mix(1.0, 0.33 * isolated, day) * (1.0 - 0.86 * spread);
+    if (flux <= 0.0) { return; }
+// sf:end
     let fc = select(flux, CAM_FLARE_FLUX_CAP * (1.0 + log(flux / CAM_FLARE_FLUX_CAP)), flux > CAM_FLARE_FLUX_CAP);
     let a = CAM_FLARE_SPIKE.x * fc;
     if (a < 2.0 * CAM_FLARE_SPIKE.w) {
@@ -361,7 +391,11 @@ fn cam_find_source(p0: vec2<i32>, dims: vec2<i32>) {
         return;
     }
     let len = min(len0, CAM_FLARE_SPIKE_MAX_PX) * px;
-    cam_star_push(vec4<f32>(vec2<f32>(bp) + 0.5, a, len), vec4<f32>(col / max(lk_luma(col), 1e-6), 0.0));
+    var centre = vec2<f32>(bp) + 0.5;
+// sf:ANAMORPHIC_FLARE+
+    centre += moment / max(centre_weight, 1e-6);
+// sf:end
+    cam_star_push(vec4<f32>(centre, a, len), vec4<f32>(col / max(lk_luma(col), 1e-6), 0.0));
 }
 
 var<workgroup> wa_cum: array<f32, CAM_HIST_BINS>;
@@ -489,8 +523,14 @@ fn cam_adapt(@builtin(local_invocation_index) li: u32) {
             cut_limit = ONE_CAM_RANGE_EV;
             lift_limit = ONE_CAM_RANGE_EV;
         }
+        // A prior from the bore can exceed the outdoor exposure by more stops than the
+        // ordinary meter is allowed to cut. Only measured daylight can use that reach.
+        let portal_ev = select(0.0, min(skyu.bloom_w2.x + 1.0, 0.0), SF_CAM_SUNLIT);
+        let history_limit = max(cut_limit, cine.cam1.w - portal_ev);
+        var meter_limit = cut_limit;
         var st = cam_state;
         var corr = 0.0;
+        var outdoor_t = 0.0;
         var held_t = 0.0; // (`--sunlit-meter`) what the hold takes off the correction
         if (wa_den[0] > 0.5) {
             var mean = wa_num[0] / wa_den[0];
@@ -509,7 +549,9 @@ fn cam_adapt(@builtin(local_invocation_index) li: u32) {
                 let tot = f32(atomicLoad(&cam_hist[CAM_SUNLIT_SLOT]));
                 let sw = f32(atomicLoad(&cam_hist[CAM_SUNLIT_SLOT + 1u]));
                 if (tot > 32.0 * CAM_SUNLIT_W && sw > 0.5) {
-                    let mean_sun = log2(0.18) + CAM_SUNLIT_EV.x + f32(atomicLoad(&cam_hist[CAM_SUNLIT_SLOT + 2u])) / (sw * CAM_SUNLIT_EV_SCALE);
+                    // Return the outdoor-referenced sum to the histogram's units before
+                    // constraining the gain. The global meter already cancels part of the lift.
+                    let mean_sun = log2(0.18) + CAM_SUNLIT_EV.x + f32(atomicLoad(&cam_hist[CAM_SUNLIT_SLOT + 2u])) / (sw * CAM_SUNLIT_EV_SCALE) - portal_ev;
 // sf:PHOTOREAL+
                     // (`--photoreal`) its 0.78 hold takes precedence over `--photo-tonemap`'s shade/wet terms.
                     let hold = smoothstep(CAM_SUNLIT_SHARE.x, CAM_SUNLIT_SHARE.y, sw / tot) * clamp(cine.cam8.z, 0.0, 1.0) * 0.78;
@@ -529,10 +571,24 @@ fn cam_adapt(@builtin(local_invocation_index) li: u32) {
                         hold = hold * (1.0 - smoothstep(0.25, 0.85, clamp(look.wx.x, 0.0, 1.0)));
                     }
 // sf:end
-                    raw = mix(raw, min(raw, log2(0.18) + cine.cam1.z - mean_sun), hold);
+                    let sun_corr = log2(0.18) + cine.cam1.z - mean_sun;
+                    raw = mix(raw, min(raw, sun_corr), hold);
+                    // Track the ordinary hold separately before the opening
+                    // changes the target. Its history survives the handoff.
+                    outdoor_t = max(clamp(raw0, -cut_limit, cine.cam0.z) - clamp(raw, -cut_limit, cine.cam0.z), 0.);
+                    if (portal_ev < 0.0) {
+                        // A distant opening occupies far less of the frame than an outdoor
+                        // street. Ignore isolated bright points (<1/128 of surface weight)
+                        // and reach the daylight constraint at 1/32, fading in over one EV.
+                        let opening = smoothstep(1.0 / 128.0, 1.0 / 32.0, sw / tot);
+                        let weight = opening * smoothstep(0.0, 1.0, -portal_ev) * clamp(cine.cam8.z, 0.0, 1.0);
+                        let metered = clamp(raw, -cut_limit, cine.cam0.z);
+                        meter_limit = history_limit;
+                        raw = mix(metered, min(metered, max(-meter_limit, sun_corr)), weight);
+                    }
                 }
             }
-            corr = clamp(raw, -cut_limit, lift_limit);
+            corr = clamp(raw, -meter_limit, lift_limit);
             held_t = max(clamp(raw0, -cut_limit, lift_limit) - corr, 0.0);
         }
         let target_ev = ev_hour + corr;
@@ -554,19 +610,27 @@ fn cam_adapt(@builtin(local_invocation_index) li: u32) {
                 ev = st.ev + (target_ev - st.ev) * (1.0 - exp(-dt * CAM_ADAPT_RATE));
             }
         }
-        let rel = clamp(ev - ev_hour, -cut_limit, lift_limit);
+        // Looking away from the opening releases the target immediately. Keep the
+        // previous exposure in range while it converges to that darker scene.
+        let rel = clamp(ev - ev_hour, -history_limit, lift_limit);
         st.ev = ev_hour + rel;
         st.gain = exp2(rel);
         if (SF_CAM_SUNLIT) {
             // (`--sunlit-meter`) the hold's EV, converging as the exposure does (snapped on a cut).
             var h = held_t;
+            var outdoor = outdoor_t;
             if (!cut && st.held == st.held) {
                 let dt = clamp(skyu.taa.w, 1.0 / 240.0, 0.25);
-                h = st.held + (held_t - st.held) * (1.0 - exp(-dt * CAM_ADAPT_RATE));
+                let weight = 1.0 - exp(-dt * CAM_ADAPT_RATE);
+                h = st.held + (held_t - st.held) * weight;
+                outdoor = st.outdoor_held + (outdoor_t - st.outdoor_held) * weight;
             }
-            st.held = max(h, 0.0);
+            // Retire only the portal history. An exit can still be in shade.
+            st.outdoor_held = max(outdoor, 0.);
+            st.held = select(max(h, 0.0), 0.0, skyu.bloom_w2.x == -1.0);
         } else {
             st.held = 0.0;
+            st.outdoor_held = 0.;
         }
         if (SF_CAM_SHADE_BAL) {
             // (`--shade-balance`) the shade's cast: half the log blue/red difference between the shaded
@@ -599,18 +663,32 @@ fn cam_adapt(@builtin(local_invocation_index) li: u32) {
         let mid = log2(0.18);
         // (`--sunlit-meter`: the dark end already given back what the hold took, as `cam_local` gives it)
         let lo0 = wa_range[0] + rel - mid;
+        let local_held = select(st.held, 0.0, portal_ev < 0.0);
 // sf:PHOTOREAL+
-        let lo = lo0 + st.held * (1.0 - smoothstep(CAM_SUNLIT_SHADE_EV.x, CAM_SUNLIT_SHADE_EV.y, lo0)) * (0.25 * smoothstep(-4.0, -1.6, lo0));
+        let shade_weight = (1.0 - smoothstep(CAM_SUNLIT_SHADE_EV.x, CAM_SUNLIT_SHADE_EV.y, lo0)) * (0.25 * smoothstep(-4.0, -1.6, lo0));
 // sf:PHOTOREAL-
-        let lo = lo0 + st.held * (1.0 - smoothstep(CAM_SUNLIT_SHADE_EV.x, CAM_SUNLIT_SHADE_EV.y, lo0));
+        let shade_weight = 1.0 - smoothstep(CAM_SUNLIT_SHADE_EV.x, CAM_SUNLIT_SHADE_EV.y, lo0);
 // sf:end
+        // Keep st.lo in the original diagnostic units. Under a raised
+        // prior, compress the shadows only if they still exceed display
+        // range after the recovery actually applied in cam_local.
+        let lo = lo0 + local_held * shade_weight;
+        var compress_lo = lo0 + st.outdoor_held * shade_weight;
+        if (portal_ev < 0.) {
+            // cam_recovery already weights the portal. Fade only the
+            // outdoor photo taper back to legacy metering over the last
+            // half stop, before PortalMeter retires at two deadbands.
+            let taper = smoothstep(2. * CAM_ADAPT_DEADBAND_EV, 0.5, -portal_ev);
+            compress_lo = lo0 + cam_recovery(skyu.bloom_w2.x, st.held, st.outdoor_held, lo0,
+                select(0., cine.grade.w * taper, SF_PHOTO_TONEMAP));
+        }
         let hi = wa_range[1] + rel - mid;
         let top = wa_range[2] + rel - mid;
         let knee = cine.cam3.w;
         var ks = 1.0;
         var kh = 1.0;
         if (total > 0.5 && total2 > 0.5) {
-            ks = clamp(cine.cam3.x / max(-lo, 1e-3), cine.cam0.x, 1.0);
+            ks = clamp(cine.cam3.x / max(-compress_lo, 1e-3), cine.cam0.x, 1.0);
             if (hi > cine.cam3.y) {
                 kh = clamp((cine.cam3.y - knee) / max(hi - knee, 1e-3), cine.cam0.y, 1.0);
             } else if (top > knee + 0.5 && top < cine.cam4.y) {
@@ -630,6 +708,7 @@ fn cam_adapt(@builtin(local_invocation_index) li: u32) {
                 // smoothly widening on clear shade-dominated close-ups (`mean_exp < -0.55 EV`)
                 // so sunlit curbs and streets shine cleanly while shaded foreground grass stays deep.
                 let pw = clamp(cine.grade.w, 0.0, 1.0);
+// sf:DAYLIGHT_HIGHLIGHTS-
                 let mean_exp = st.mean + rel - mid;
                 var shade_dom = 0.0;
                 if (mean_exp == mean_exp) {
@@ -639,9 +718,22 @@ fn cam_adapt(@builtin(local_invocation_index) li: u32) {
                 let kp = mix(knee, mix(0.65, -0.94, shade_dom), pw);
                 let top_t = mix(cine.cam4.y, 5.95, shade_dom);
                 let max_e = mix(max(cine.cam4.x, 1.0), 2.56, shade_dom);
+// sf:DAYLIGHT_HIGHLIGHTS+
+                // A shaded frame already has a metered gain. Keep the same
+                // shoulder as daylight outside, including the expansion
+                // limit and highlight target. cam_push uses this same knee.
+                let kp = mix(knee, 0.65, pw);
+                let top_t = cine.cam4.y;
+                let max_e = max(cine.cam4.x, 1.0);
+// sf:end
                 kh = 1.0;
                 if (top > kp + 0.5 && top < top_t) {
                     kh = clamp((top_t - kp) / (top - kp), 1.0, max_e);
+// sf:DAYLIGHT_HIGHLIGHTS+
+                    // The percentile moves in histogram steps. Fade in over
+                    // another half stop rather than snapping at the first bin.
+                    kh = mix(1.0, kh, smoothstep(0.5, 1.0, top - kp));
+// sf:end
                 }
             }
         }

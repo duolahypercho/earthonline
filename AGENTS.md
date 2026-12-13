@@ -2,7 +2,7 @@
 
 These rules apply to every change in this repository, by a person or by a
 coding agent: code, data, assets, docs and commit text. [CLAUDE.md](CLAUDE.md)
-is a short summary that points here.
+points here.
 
 ## Repository at a glance
 
@@ -14,14 +14,14 @@ workspace in `native/`.
 | --- | --- | --- |
 | `native/` | Cargo workspace: the game and its crates | [native/README.md](native/README.md) lists every crate, switch and test |
 | `native/assets/` | Small tracked inputs: manifests of the optional assets, sound credits, measured tables, the fallback font, building placement modules | Regenerate manifests with the scripts in `native/tools/` |
-| `native/tools/` | Node scripts that fetch optional assets and write their manifests | Inside the repository the only target is `external/<set>` |
+| `native/tools/` | Node and Python scripts that fetch optional assets and write their manifests | Inside the repository the only target is `external/<set>` |
 | `external/` | The optional assets (people, motions, scanned surfaces, sound, sign art, far-shore terrain), one folder per set, filled by `python3 scripts/setup-assets.py` | Git-ignored; never commit or stage its contents, or a link to it |
 | `scripts/setup-assets.py` | One-command download of the optional assets into `external/`, every file checked against its manifest | Python 3 standard library only; reads the manifests, never edits them |
 | `public/data/sf/` | The city data the game loads | Each file has a `*.NOTICE.txt` |
 | `public/assets/` | Shipped models and textures | Each has a provenance file; hash-verified at load |
 | `artifacts/` | Provenance and `ASSETS.lock.json` of the off-repository asset store | No binaries ([Docs/ASSET-STORE.md](Docs/ASSET-STORE.md)) |
-| `scripts/assets/`, `scripts/verify/` | Asset-store and vehicle tooling, the asset-lock check | Run through `npm run` |
-| `scripts/blender-buildings/` | The hand-built building pipeline | Blender, headless |
+| `scripts/assets/`, `scripts/verify/` | Asset-store and vehicle tooling, the asset-lock check | See [asset store](Docs/ASSET-STORE.md) and [vehicle builder](scripts/assets/enhance-vehicles/build_fleet_v4.py) |
+| `scripts/blender-buildings/` | [Building exports](scripts/blender-buildings/README.md) | Blender, headless |
 | `scripts/world-data/sources/` | The cited California street-standards table | [Docs/CALIFORNIA-STREET-STANDARDS.md](Docs/CALIFORNIA-STREET-STANDARDS.md) |
 | `Docs/` | Data pipeline, street standards, asset store, visual gate | |
 
@@ -36,9 +36,11 @@ reviewable on its own.
 | `eo-data` | City file loaders, the street-standards registry and approved deviations | Rendering, simulation |
 | `eo-assets` | GLB verification and cooking, the model cache, kit materials, building placement, scanned surfaces | Runtime policy |
 | `eo-kit` | The procedural building planner and its meshes | GPU code |
+| `eo-streetscape` | Rulebook-driven cross sections, junctions, sidewalks, parking and traffic contracts | GPU code, simulation |
 | `eo-street` | The street surface, junctions, kerbs, ramps, crossings, paint, building floors | GPU code, traffic behaviour |
 | `eo-look`, `eo-sky` | Lighting model, sky, weather and night photometry as pure functions | GPU passes |
 | `eo-water` | Shore field, ocean spectrum, water optics, surf | GPU passes |
+| `eo-hills` | Offline ground, relief and planting cooks and their readers | GPU passes |
 | `eo-landmarks`, `eo-farshore` | Bridges, waterfront, landmark towers, open-space ground; the land to the horizon | GPU passes |
 | `eo-structures` | Grade-separated roads (freeways, ramps, road bridges, tunnels): vertical profiles, deck, support and portal meshes, collision triangles | GPU passes, the street surface |
 | `eo-props` | Street furniture, signals, signs, trees, parked cars | GPU passes |
@@ -52,6 +54,43 @@ reviewable on its own.
 | `eo-app` | The binary: composition, modes, command-line switches, benches | Crate internals |
 | `eo-builtin` | The binaries' built-in copies of the data tables the crates read at run time (`eo_data::tables`) | Reading or parsing the tables |
 
+## What to work on
+
+Read [NOW.md](NOW.md) first for context. Follow the owner's current
+request, even when it falls outside that list. When choosing work yourself,
+pick an item from the list. See [VISION.md](VISION.md) for long-term goals.
+
+Use plans, audits and old pull requests to understand prior decisions.
+Check their assumptions against the current code. Proposed algorithms,
+task order, file assignments and example tests are options unless the
+owner or an active project rule requires them. Keep explicit decisions,
+source policies, street standards, performance budgets and visual gates.
+
+## Choosing an approach
+
+Start with the outcome the owner wants. Treat a suggested technique as a
+starting point unless the owner explicitly requires it. If you see a better
+way, bring it up even if the owner has never mentioned the technology.
+
+For an open problem, look beyond the existing implementation. When useful,
+check how others solve it in papers, documentation or open source code.
+Compare the strongest alternative with what we have on the same task.
+For a routine fix, go straight to the fix.
+
+When a small, reversible experiment can settle the question, run it within
+the rules below. For example, if distant buildings look blank, check which
+window details survive at that distance before adding more geometry.
+Explain what you learned in plain language, recommend an approach, and
+name its main cost and what evidence would change your mind.
+
+If a rule blocks a promising idea, explain why and propose the narrowest
+change that would let us try it. You can research and recommend an option
+before asking for [approval](#stop-and-ask). Get approval before taking
+the listed action.
+
+Keep findings in the response or pull request. Write, verify or revise a
+plan, audit or status log only when the owner asks for that document.
+
 ## Build and test
 
 All Cargo commands run from `native/`. See
@@ -61,9 +100,11 @@ environment variables.
 ```sh
 cargo build --release
 cargo test --release -p <crate> <filter> # the tests your change affects, each run under a minute
-cargo test --release --workspace         # everything: CI runs it (Tests in CI); several tests need a GPU
 ./target/release/eo-app --bench --check-max
 ```
+
+For matched vegetation captures, start with the [saved camera poses](native/tools/critic/cards/veg-cards.shots.json)
+and the [capture commands](native/tools/critic/README.md#a-round).
 
 ### Long runs: start, stop, read the verdict
 
@@ -76,9 +117,12 @@ tokens a turn here, and from 2026-12-06 to 12-08 one turn in six across all
 sessions went to checking on a run. Read a run's verdict, not its log:
 
 ```sh
-python3 scripts/test-changed.py --summary            # counts, failing tests, panics; log to a file
-python3 native/tools/cargo_test_summary.py --log L -- cargo test --release -p <crate>
-python3 native/tools/bench_ab.py run ...             # the per-path cost table (below)
+# From the repository root, check test registration without running the suite.
+python3 scripts/test-changed.py --check-listed
+
+# Run a focused test and save its log.
+cd native
+python3 tools/cargo_test_summary.py --log target/placement.log -- cargo test --release -p eo-assets placement_matches_the_js_registry
 ```
 
 Open the full log only to debug a failure the summary names.
@@ -91,17 +135,20 @@ path at a time, so benches started together load together and take turns
 A pull request from a branch in this repository gets its frame cost from
 the local bench bot ([native/README.md](native/README.md#the-bench-bot)):
 it benches each new head that changes `native/` against main and posts the
-table in one comment on the pull request, edited in place. Push, then read
-that comment; do not bench the branch again or keep a session waiting on it.
+table in one comment on the pull request, edited in place. Read the comment
+when available. Do not repeat the bot's run or wait for it. Large changes
+still require the local checks below.
 
 Most crates set `autotests = false` and build one test binary from
 `tests/integration.rs`: a new file in `tests/` runs only once it is listed
 there as `mod <name>;`. `python3 scripts/test-changed.py --check-listed`
 names any file that is not (every `test-changed.py` run checks this first).
 
-At the repository root (Node.js):
+From the repository root, check guide links, npm commands and crate ownership
+with Python 3, Git and Cargo. The asset check uses Node.js.
 
 ```sh
+python3 scripts/verify/check-guides.py
 npm run verify:asset-lock                # nothing binary tracked under artifacts/, nothing drifted
 ```
 
@@ -109,6 +156,19 @@ Tests that fail today are open defects: on the Mac they are listed in
 [native/README.md](native/README.md#known-failing-tests), and on the CI
 runner in `scripts/ci/test-expectations.txt`. Do not loosen them; a fix
 makes them pass.
+
+### What a test protects
+
+Prefer tests that would still pass after a correct rewrite. Check what
+the player sees or what another component relies on. For example, test
+the direction of water flow on both tides. Checking the spelling of a
+shader expression can miss a reversed current and reject a valid refactor.
+
+When a test blocks an alternative, identify the regression it guards
+against. If it checks an implementation detail, show how a proposed
+replacement catches the regression and accepts equivalent implementations.
+Keep the original check in place while doing so. The
+[approval rule](#stop-and-ask) still applies to failing tests and gates.
 
 ### Tests in CI
 
@@ -180,6 +240,11 @@ same way.
 
 ### Proof sizes
 
+For questions and design comparisons with no repository changes, report
+the evidence and uncertainties directly. For a local experiment, run the
+checks needed to answer the question and label the result provisional.
+Any change kept in the repository needs the applicable checks below.
+
 Proof is sized to the change. Pick the size from what the diff touches,
 before running anything, and name it in the completion report's `Assumption`
 line with the reason. In doubt, or when a change grows while it is made, take
@@ -201,8 +266,8 @@ the larger size.
   `npm run verify:asset-lock` where they apply.
 - The bench bot benches each pushed head of a pull request from this
   repository against main and posts the cost per bench path in one comment.
-  A session does not wait for it: the report says the cost is pending on the
-  pull request. A medium change is merged only once that comment is there.
+  If the comment has yet to arrive, report the cost as pending on the pull
+  request. A medium change is merged only once that comment is there.
   Where no bot runs (a fork, the bot paused), bench the paths the change can
   affect once (`eo-app --bench --segments ...`) before the merge.
 - A change that sits behind a switch the standard runs leave off (`--subway`,
@@ -225,18 +290,18 @@ crates by filter, and the GPU tests, benches and captures the rows name.
 | Any Rust code | `cargo build --release`; `cargo test --release -p <crate>` for each crate touched and each crate that depends on it |
 | A loader or data file in `public/data/sf/` | `cargo test --release -p eo-data`, and the tests of the crates that read it |
 | Buildings, kit, facades | `cargo test --release -p eo-kit -p eo-assets -p eo-render` |
-| Streets, kerbs, crossings, paint, building floors | `cargo test --release -p eo-street -p eo-data -p eo-render`; the street-standards rule below |
+| Streets, kerbs, crossings, paint, building floors | `cargo test --release -p eo-street -p eo-streetscape -p eo-data -p eo-render`; the street-standards rule below |
 | Signals, signs, props, parking | `cargo test --release -p eo-props`; the street-standards rule below |
 | Traffic or pedestrians | `cargo test --release -p eo-sim -p eo-agents` |
 | Player, collision, vehicle | `cargo test --release -p eo-player` |
 | Network | `cargo test --release -p eo-net -p eo-server` |
 | Sound | `cargo test --release -p eo-audio` |
 | Renderer, materials, a pass, streaming | `cargo test --release -p eo-render -p eo-app`; `eo-app --bench --check-max`; two matched captures (below) for anything visible |
-| Anything that can cost frame time | The cost per bench path from `python3 native/tools/bench_ab.py run` (with and without the change, two rounds; no idle machine needed), and `eo-app --bench --check-max` |
+| Anything that can cost frame time | The cost per bench path from `python3 tools/bench_ab.py run` (with and without the change, two rounds; no idle machine needed), and `eo-app --bench --check-max` |
 | A quality tier, or a feature switch a tier sets | `cargo test --release -p eo-app -p eo-ui`; `eo-app --bench --check-max --quality <tier>` for each tier that changes, against that tier's budget (native/README.md, Quality tiers), and for `hyper` also with `--structures --tunnels`; the default (`medium`) must not change |
 | Menus, settings, HUD | `cargo test --release -p eo-ui -p eo-app`; `eo-app --capture-ui <screen>` before and after, looked at; `eo-app --ui-bench` (menus 1.0 ms) |
 | Anything under `artifacts/` or `public/assets/` | `npm run verify:asset-lock`; the crate tests that load the asset |
-| Docs or rules only | Links and paths reviewed (`git ls-files`), the Markdown diff read, `git diff --check` |
+| Docs or rules only | Run `python3 scripts/verify/check-guides.py` from the root, links and paths reviewed (`git ls-files`), the Markdown diff read, `git diff --check` |
 
 A result of "N passed / 0 failed" means the tests ran and their checks held.
 It is not evidence about how a frame looks.
@@ -274,9 +339,8 @@ It is not evidence about how a frame looks.
 ### The asset store
 
 - Pipeline source binaries (Blender scenes, vehicle sources, texture
-  plates) live in an off-repository object store. Only
-  `artifacts/ASSETS.lock.json` and the JSON and Markdown provenance beside
-  the assets are tracked. `npm run assets:pull <substring>` restores what a
+  plates) live in an off-repository object store. Keep the lock, source
+  scripts and provenance in Git. `npm run assets:pull <substring>` restores what a
   task needs; a clone with nothing pulled is a valid state. See
   [Docs/ASSET-STORE.md](Docs/ASSET-STORE.md).
 - Never stage a `.glb`, `.blend`, `.fbx` or texture plate under
@@ -438,7 +502,7 @@ worst frame under the budget. The budget split is in
 [native/README.md](native/README.md#performance-target).
 
 A change that costs frame time says how much, per path, from
-`python3 native/tools/bench_ab.py run`: runs with and without it (its
+`native/` with `python3 tools/bench_ab.py run`: runs with and without it (its
 `--no-<feature>` switch, or the base build), two rounds in A B B A order.
 Other sessions' builds, tests and captures stretch the CPU side of a frame
 by a millisecond or more, so a frame-total median or worst frame from a
@@ -447,7 +511,16 @@ required. The tool reads what load leaves alone: the GPU frame as the sum of
 each pass's serial share (`gpu_serial_ms`, the water, glass and sky passes
 included) and the render thread's fastest CPU frame. Each path's noise is the
 spread between runs of one side, and a delta inside it is "within noise".
-Quote the tool's table. An absolute claim that a path meets the budget
+Quote the tool's table. For example, from `native/` with a release build,
+compare the same play look with lift interiors disabled and enabled.
+
+```sh
+python3 tools/bench_ab.py run --out bench-out/lifts --rounds 2 \
+  --base "./target/release/eo-app --bench --play-look --no-lift-interior" \
+  --new "./target/release/eo-app --bench --play-look --lift-interior"
+```
+
+An absolute claim that a path meets the budget
 (`--check-max`) is still read on an idle machine, and says so.
 
 ## Start-up: build once, near the camera

@@ -28,6 +28,8 @@ use crate::IslandTunnelSection;
 
 #[path = "presidio_lining.rs"]
 mod presidio;
+#[path = "stockton_lighting.rs"]
+mod stockton_lighting;
 
 use crate::mesh::{self, Builder, P, V3, p};
 use crate::section::Dims;
@@ -455,6 +457,10 @@ fn luminaire(st: &Station, info: &TunnelInfo, i: usize) -> Vec<P> {
 }
 
 fn ceiling_fixture(b: &mut Builder, st: &Station, centre: V3, u: f64, half_length: f64) {
+    fixture(b, st, centre, u, half_length, false);
+}
+
+fn fixture(b: &mut Builder, st: &Station, centre: V3, u: f64, half_length: f64, on_wall: bool) {
     let ring = |drop: f64| [(-1.0, -1.0), (-1.0, 1.0), (1.0, 1.0), (1.0, -1.0)].map(|(end, side)| {
         let along = end * half_length;
         let across = side * LIGHT_DROP_M;
@@ -466,7 +472,12 @@ fn ceiling_fixture(b: &mut Builder, st: &Station, centre: V3, u: f64, half_lengt
         let verts = points.map(|point| b.v(point, normal, tint, 0.0, [st.s, u], StructureClass::Metal));
         b.quad(verts, normal);
     };
+    if on_wall {
+        // A wall bracket exposes its top. Omit the back flush against the tile.
+        face(b, top, mesh::normal3(st, [0.0, 1.0]), [64, 64, 62]);
+    }
     for (k, normal) in [[-st.tx, 0.0, -st.tz], [st.nx, 0.0, st.nz], [st.tx, 0.0, st.tz], [-st.nx, 0.0, -st.nz]].into_iter().enumerate() {
+        if on_wall && k == (if u > 0. { 1 } else { 3 }) { continue; }
         let j = (k + 1) % 4;
         face(b, [top[k], top[j], lens[j], lens[k]], normal, [64, 64, 62]);
     }
@@ -532,10 +543,15 @@ pub(crate) fn run(b: &mut Builder, sw: &Sweep, c: &Chain, idx: &[usize], lod: u8
         });
     }
     let box_section = presidio::applies(c);
+    let wall_lights = stockton_lighting::applies(c);
     let lining = if box_section || info.plaza_soffit.is_some() { sw.tint } else { TILE_TINT };
     // the bore.
     for (a, z) in stretches(info, idx, true) {
         let part = &idx[a..=z];
+        if wall_lights {
+            stockton_lighting::lining(b, sw, part, info, lod);
+            continue;
+        }
         if let Some(shape) = island_lighting::applies(info) {
             let outline = |st: &Station| bore_outline(sw, st, info, at(st), lod, false);
             if matches!(shape, IslandTunnelSection::Vault { .. }) {
@@ -563,6 +579,9 @@ pub(crate) fn run(b: &mut Builder, sw: &Sweep, c: &Chain, idx: &[usize], lod: u8
         if lod < 2 && !box_section && info.plaza_soffit.is_none() {
             mesh::strip(b, sw, part, StructureClass::Metal, LUMINAIRE_RGB, &|st| luminaire(st, info, at(st)));
         }
+    }
+    if wall_lights && lod < 2 {
+        stockton_lighting::fixtures(b, c, sw, info, idx);
     }
     if box_section && lod < 2 {
         presidio::ceiling_lights(b, c, sw, idx);
@@ -772,6 +791,9 @@ fn portal_arch(b: &mut Builder, st: &Station, ring: &[P], out: V3, rgb: [u8; 3],
 /// the crown.
 pub(crate) fn lights(c: &Chain, sw: &Sweep) -> Vec<crate::TunnelLight> {
     let groups = light_groups(c, sw);
+    if stockton_lighting::applies(c) && let Some(info) = &sw.tunnel {
+        return stockton_lighting::rows(sw, info, groups);
+    }
     if let Some((info, shape)) = sw.tunnel.as_ref().and_then(|info| Some((info, island_lighting::applies(info)?))) {
         return groups.into_iter().flat_map(|group| {
             let st = sw.lerp(group.s);

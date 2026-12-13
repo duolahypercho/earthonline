@@ -239,6 +239,8 @@ pub struct CookOptions {
     /// (`catalog::AgentsJs::load_fleet`) instead of fleet-v3's. Off: no
     /// fleet-v4 file is read, and the library and its cache key are as before.
     pub fleet_v4: bool,
+    /// Replace the four studio bodies at all three authored detail levels.
+    pub studio_cars: bool,
     /// `--npc-life`: the residents' clips (`motion::RICH_ROLES`) and walk
     /// (`motion::RICH_STYLES`) baked after the others, the child avatars cooked,
     /// and room kept for the props. Off: the bake and the cache key are as before.
@@ -282,6 +284,15 @@ pub struct CookOptions {
     /// baked locomotion styles, and corridor handheld props + companion bulldog. Off by default in
     /// `CookOptions::default()` so legacy tests and `--no-corridor-life` keep bit-identical caches.
     pub corridor_life: bool,
+    /// Build the original body rig and clothes directly in the agent library.
+    pub generate_outfits: bool,
+    /// Fit the original cast to separate muscle, mass and pelvic profiles.
+    pub human_body: crate::humans::BodyStyle,
+    /// (`--shared-skeleton`) the original cast refitted onto the crowd's own
+    /// adult Bip01 binds (`humans::refit`) and moved by the crowd's clips and
+    /// walks. Off: the generated rig and its own four loops, and the library
+    /// and its cache key are as before.
+    pub shared_skeleton: bool,
 }
 
 impl CookOptions {
@@ -318,6 +329,8 @@ pub struct Library {
     pub strand_grooms: Vec<HeroStrandGroom>,
     /// (`--player-dna`) The unified digital-human catalog; None without it.
     pub human_dna: Option<crate::human_dna::HumanDnaCatalog>,
+    /// Runtime appearance choices, independent of the cached body library.
+    pub generator: Option<crate::wardrobe::Generator>,
     pub test_player: Option<crate::test_characters::PlayerBody>,
     pub meta: Meta,
     /// How it was loaded (not cached).
@@ -489,102 +502,63 @@ fn cache_key(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motions: &M
         h.update(b"fleet-v4");
         h.update(crate::catalog::FLEET_V4.as_bytes());
     }
+    if opts.studio_cars {
+        h.update(crate::catalog::STUDIO_CARS.as_bytes());
+    }
     // Which vehicle files this checkout holds (a body left out of it is not drawn).
     for b in js.vehicles.values() {
         for l in &b.lods {
             h.update([l.asset().path(repo_root).is_file() as u8]);
         }
     }
-    if let PeopleSource::Rocketbox(_) = people {
+    if opts.generate_outfits {
+        h.update(include_bytes!("humans.rs"));
+        h.update(include_bytes!("humans/head.rs"));
+        h.update(include_bytes!("humans/topology.rs"));
+        h.update(include_bytes!("humans/refine.rs"));
+        h.update(include_bytes!("humans/strands.rs"));
+        h.update(include_bytes!("humans/atlas.rs"));
+        crate::humans::atlas::fingerprint(&mut h, opts.human_body);
+        h.update(include_bytes!("humans/tops.rs"));
+        if opts.human_body != crate::humans::BodyStyle::Original {
+            h.update([u8::from(opts.human_body.training()), u8::from(opts.human_body.sculpt())]);
+            if opts.human_body.closeup() {
+                h.update(b"closeup");
+            }
+            h.update(include_bytes!("humans/body.rs"));
+            h.update(include_bytes!("humans/hands.rs"));
+            h.update(include_bytes!("humans/lower.rs"));
+        }
+        h.update(include_bytes!("humans/animate.rs"));
+        h.update(include_bytes!("humans/skin.rs"));
+        h.update(crate::humans::skin::INFO.as_bytes());
+        if opts.vehicle_poses {
+            h.update(include_bytes!("occupants.rs"));
+            h.update(include_bytes!("occupants/car_entry.rs"));
+            h.update(include_bytes!("occupants/climb.rs"));
+            h.update(include_bytes!("bicycle_pedaling.rs"));
+            h.update(include_bytes!("pose_edit.rs"));
+        }
+        h.update(include_bytes!("library.rs"));
+        // (`--shared-skeleton`) the crowd's binds and every clip baked on them; nothing added without it.
+        if opts.shared_skeleton {
+            h.update(b"shared-skeleton");
+            h.update(include_bytes!("humans/refit.rs"));
+            for id in crate::humans::refit::CROWD_BINDS {
+                h.update(id.as_bytes());
+            }
+            h.update(rocketbox::COOK_VERSION.to_le_bytes());
+            h.update(rocketbox::Manifest::digest().as_bytes());
+            motion_key(&mut h, motions, opts);
+            motions_in_key(&mut h, motions);
+        }
+    } else if let PeopleSource::Rocketbox(_) = people {
         h.update(b"rocketbox");
-        // (`--people-motion`) the steady heads; nothing added without them, so that key is as before.
-        if opts.steady_heads && motions.any() {
-            h.update(b"steady-heads");
-            h.update(STEADY_HEADS_VERSION.to_le_bytes());
-            for x in rocketbox::NOD_MEAN.iter().chain(&rocketbox::NOD_FRAME).chain(std::iter::once(&rocketbox::NOD_NECK_SHARE)) {
-                h.update(x.to_le_bytes());
-            }
-        }
-        // (`--people-idles`) the wider standing repertoire; nothing added without it.
-        if opts.more_idles && motions.any() {
-            h.update(b"more-idles");
-            h.update(MORE_IDLES_VERSION.to_le_bytes());
-            for r in &crate::motion::MORE_IDLES {
-                h.update(format!("{}|{}|{}|{}|{}|{}|{}|{}|{:?}", r.name, r.slot, r.female, r.male, r.start_s, r.start_m, r.seconds, r.fps, r.family).as_bytes());
-            }
-        }
-        // (`--npc-life`) the residents' clips and walk, the child avatars; nothing added without it.
-        if opts.rich_motions && motions.any() {
-            h.update(b"rich-motions");
-            h.update(b"child-avatars-v1");
-            h.update(RICH_MOTIONS_COOK_VERSION.to_le_bytes());
-            h.update(crate::motion::RICH_MOTIONS_VERSION.to_le_bytes());
-            for (style, phone) in crate::motion::RICH_STYLES {
-                h.update(style.as_bytes());
-                h.update([phone as u8]);
-            }
-            for r in &crate::motion::RICH_ROLES {
-                h.update(format!("{}|{}|{}|{}|{}|{}|{}|{}|{:?}", r.name, r.slot, r.female, r.male, r.start_s, r.start_m, r.seconds, r.fps, r.family).as_bytes());
-            }
-        }
-        // Park-lounging & transit commuter loops; nothing added when off so existing cache keys stay untouched.
-        if opts.lounge_motions && motions.any() {
-            h.update(b"lounge-motions");
-            h.update(LOUNGE_MOTIONS_COOK_VERSION.to_le_bytes());
-            h.update(crate::motion::LOUNGE_MOTIONS_VERSION.to_le_bytes());
-            for r in &crate::motion::LOUNGE_ROLES {
-                h.update(format!("{}|{}|{}|{}|{}|{}|{}|{}|{:?}", r.name, r.slot, r.female, r.male, r.start_s, r.start_m, r.seconds, r.fps, r.family).as_bytes());
-            }
-            h.update(b"transit-motions");
-            h.update(crate::motion::TRANSIT_MOTIONS_VERSION.to_le_bytes());
-            for r in &crate::motion::TRANSIT_ROLES {
-                h.update(format!("{}|{}|{}|{}|{}|{}|{}|{}|{:?}", r.name, r.slot, r.female, r.male, r.start_s, r.start_m, r.seconds, r.fps, r.family).as_bytes());
-            }
-        }
-        // (`--people-gait`) symmetric facing, foot-grounded multi-gait bake; nothing added without it.
-        if opts.realistic_gait && motions.any() {
-            h.update(b"realistic-gait");
-            h.update(REALISTIC_GAIT_COOK_VERSION.to_le_bytes());
-            h.update(crate::motion::REALISTIC_GAIT_VERSION.to_le_bytes());
-            for (name, clip_id, kind) in crate::motion::GAIT_CLIPS {
-                h.update(name.as_bytes());
-                h.update(clip_id.as_bytes());
-                h.update([kind as u8]);
-                let present = motions.styles.as_ref().is_some_and(|root| {
-                    let rel = crate::motion::style_clip_file(clip_id);
-                    rel.split('/').fold(root.to_path_buf(), |acc, c| acc.join(c)).is_file()
-                });
-                h.update([present as u8]);
-            }
-        }
-        // (`--no-corridor-life`) SF human atlas calibration and slope/stair/carry cycles; nothing added when off.
-        if opts.corridor_life {
-            h.update(b"corridor-life");
-            h.update(CORRIDOR_LIFE_COOK_VERSION.to_le_bytes());
-            if motions.any() {
-                h.update(crate::motion::CORRIDOR_GAIT_VERSION.to_le_bytes());
-            }
-        }
+        motion_key(&mut h, motions, opts);
         h.update(rocketbox::COOK_VERSION.to_le_bytes());
         h.update(rocketbox::Manifest::digest().as_bytes());
         // which motions are cooked in.
-        if motions.any() {
-            h.update(b"rocketbox-motions");
-            h.update(crate::motion::COOK_VERSION.to_le_bytes());
-            if motions.clips.is_some() {
-                h.update(b"clips");
-                h.update(eo_assets::glb::sha256_hex(crate::motion::CLIPS_MANIFEST_JSON.as_bytes()).as_bytes());
-            }
-            if motions.styles.is_some() {
-                h.update(b"styles");
-                h.update(eo_assets::glb::sha256_hex(crate::motion::STYLES_MANIFEST_JSON.as_bytes()).as_bytes());
-                // The walked styles themselves, so trimming the list re-cooks.
-                for (style, phone) in crate::motion::STYLES {
-                    h.update(style.as_bytes());
-                    h.update([phone as u8]);
-                }
-            }
-        }
+        motions_in_key(&mut h, motions);
         // (`--npc-hero`) the HD heads, the morphs, the close-up cast; nothing added without them.
         if opts.hd_head || opts.hd_head_2k || opts.morphs || opts.hero_cast {
             h.update(b"hero-people");
@@ -598,6 +572,100 @@ fn cache_key(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motions: &M
         h.update(HERO_COOK_VERSION.to_le_bytes());
     }
     eo_assets::glb::sha256_hex(&h.finalize())
+}
+
+/// The motion options a bake of the Rocketbox clips and 100STYLE walks depends
+/// on (the crowd's, and `--shared-skeleton`'s cast).
+fn motion_key(h: &mut Sha256, motions: &MotionRoots, opts: CookOptions) {
+    // (`--people-motion`) the steady heads; nothing added without them, so that key is as before.
+    if opts.steady_heads && motions.any() {
+        h.update(b"steady-heads");
+        h.update(STEADY_HEADS_VERSION.to_le_bytes());
+        for x in rocketbox::NOD_MEAN.iter().chain(&rocketbox::NOD_FRAME).chain(std::iter::once(&rocketbox::NOD_NECK_SHARE)) {
+            h.update(x.to_le_bytes());
+        }
+    }
+    // (`--people-idles`) the wider standing repertoire; nothing added without it.
+    if opts.more_idles && motions.any() {
+        h.update(b"more-idles");
+        h.update(MORE_IDLES_VERSION.to_le_bytes());
+        for r in &crate::motion::MORE_IDLES {
+            h.update(format!("{}|{}|{}|{}|{}|{}|{}|{}|{:?}", r.name, r.slot, r.female, r.male, r.start_s, r.start_m, r.seconds, r.fps, r.family).as_bytes());
+        }
+    }
+    // (`--npc-life`) the residents' clips and walk, the child avatars; nothing added without it.
+    if opts.rich_motions && motions.any() {
+        h.update(b"rich-motions");
+        h.update(b"child-avatars-v1");
+        h.update(RICH_MOTIONS_COOK_VERSION.to_le_bytes());
+        h.update(crate::motion::RICH_MOTIONS_VERSION.to_le_bytes());
+        for (style, phone) in crate::motion::RICH_STYLES {
+            h.update(style.as_bytes());
+            h.update([phone as u8]);
+        }
+        for r in &crate::motion::RICH_ROLES {
+            h.update(format!("{}|{}|{}|{}|{}|{}|{}|{}|{:?}", r.name, r.slot, r.female, r.male, r.start_s, r.start_m, r.seconds, r.fps, r.family).as_bytes());
+        }
+    }
+    // Park-lounging & transit commuter loops; nothing added when off so existing cache keys stay untouched.
+    if opts.lounge_motions && motions.any() {
+        h.update(b"lounge-motions");
+        h.update(LOUNGE_MOTIONS_COOK_VERSION.to_le_bytes());
+        h.update(crate::motion::LOUNGE_MOTIONS_VERSION.to_le_bytes());
+        for r in &crate::motion::LOUNGE_ROLES {
+            h.update(format!("{}|{}|{}|{}|{}|{}|{}|{}|{:?}", r.name, r.slot, r.female, r.male, r.start_s, r.start_m, r.seconds, r.fps, r.family).as_bytes());
+        }
+        h.update(b"transit-motions");
+        h.update(crate::motion::TRANSIT_MOTIONS_VERSION.to_le_bytes());
+        for r in &crate::motion::TRANSIT_ROLES {
+            h.update(format!("{}|{}|{}|{}|{}|{}|{}|{}|{:?}", r.name, r.slot, r.female, r.male, r.start_s, r.start_m, r.seconds, r.fps, r.family).as_bytes());
+        }
+    }
+    // (`--people-gait`) symmetric facing, foot-grounded multi-gait bake; nothing added without it.
+    if opts.realistic_gait && motions.any() {
+        h.update(b"realistic-gait");
+        h.update(REALISTIC_GAIT_COOK_VERSION.to_le_bytes());
+        h.update(crate::motion::REALISTIC_GAIT_VERSION.to_le_bytes());
+        for (name, clip_id, kind) in crate::motion::GAIT_CLIPS {
+            h.update(name.as_bytes());
+            h.update(clip_id.as_bytes());
+            h.update([kind as u8]);
+            let present = motions.styles.as_ref().is_some_and(|root| {
+                let rel = crate::motion::style_clip_file(clip_id);
+                rel.split('/').fold(root.to_path_buf(), |acc, c| acc.join(c)).is_file()
+            });
+            h.update([present as u8]);
+        }
+    }
+    // (`--no-corridor-life`) SF human atlas calibration and slope/stair/carry cycles; nothing added when off.
+    if opts.corridor_life {
+        h.update(b"corridor-life");
+        h.update(CORRIDOR_LIFE_COOK_VERSION.to_le_bytes());
+        if motions.any() {
+            h.update(crate::motion::CORRIDOR_GAIT_VERSION.to_le_bytes());
+        }
+    }
+}
+
+/// Which motion copies are cooked in (the clips' and walks' manifests).
+fn motions_in_key(h: &mut Sha256, motions: &MotionRoots) {
+    if motions.any() {
+        h.update(b"rocketbox-motions");
+        h.update(crate::motion::COOK_VERSION.to_le_bytes());
+        if motions.clips.is_some() {
+            h.update(b"clips");
+            h.update(eo_assets::glb::sha256_hex(crate::motion::CLIPS_MANIFEST_JSON.as_bytes()).as_bytes());
+        }
+        if motions.styles.is_some() {
+            h.update(b"styles");
+            h.update(eo_assets::glb::sha256_hex(crate::motion::STYLES_MANIFEST_JSON.as_bytes()).as_bytes());
+            // The walked styles themselves, so trimming the list re-cooks.
+            for (style, phone) in crate::motion::STYLES {
+                h.update(style.as_bytes());
+                h.update([phone as u8]);
+            }
+        }
+    }
 }
 
 pub fn cache_path(cache_dir: &Path, key: &str) -> PathBuf {
@@ -681,12 +749,17 @@ impl Library {
     /// `load_with` and the cook options (`--car-detail`: the far bodies).
     pub fn load_opts(repo_root: &Path, cache_dir: Option<&Path>, people: &PeopleSource, opts: CookOptions) -> Result<Self> {
         let t = Instant::now();
-        let js = AgentsJs::load_fleet(opts.fleet_v4)?;
-        // the Rocketbox clips and the 100STYLE walks, when present and not switched off.
-        let motions = if matches!(people, PeopleSource::Rocketbox(_)) { MotionRoots::from_env() } else { MotionRoots::default() };
+        let mut js = AgentsJs::load_fleet(opts.fleet_v4)?;
+        if opts.studio_cars {
+            js.apply_studio_cars()?;
+        }
+        // the Rocketbox clips and the 100STYLE walks, when present and not switched off
+        // (`--shared-skeleton`: they move the original cast too).
+        let wants_motions = matches!(people, PeopleSource::Rocketbox(_)) || (opts.generate_outfits && opts.shared_skeleton);
+        let motions = if wants_motions { MotionRoots::from_env() } else { MotionRoots::default() };
         let key = cache_key(repo_root, &js, people, &motions, opts);
         // (`--player-dna`) the unified digital-human library has a `HUM1` cache of its own.
-        let dna_root = if opts.human_dna && !matches!(people, PeopleSource::Off) { crate::human_dna::generated_root() } else { None };
+        let dna_root = if !opts.generate_outfits && opts.human_dna && !matches!(people, PeopleSource::Off) { crate::human_dna::generated_root() } else { None };
         let dna_key = dna_root.as_ref().and_then(|gr| {
             let raw = std::fs::read(gr.join("manifest.json")).ok()?;
             Some(hum1_cache_key(&key, &eo_assets::glb::sha256_hex(&raw), opts))
@@ -696,10 +769,14 @@ impl Library {
             if p.exists() {
                 match read_hum1_cache(&p) {
                     Ok(mut lib) => {
+                        if opts.bicycle { crate::bicycle::Manifest::compiled().verified(repo_root)?; }
                         lib.from_cache = true;
                         lib.add_contact_model();
                         if opts.handheld_props {
                             lib.install_handheld_props(repo_root);
+                        }
+                        if opts.creatures {
+                            lib.install_creatures(repo_root);
                         }
                         lib.load_ms = t.elapsed().as_secs_f64() * 1e3;
                         lib.cache_path = Some(p);
@@ -714,6 +791,7 @@ impl Library {
             if p.exists() {
                 match read_cache(&p) {
                     Ok(mut lib) => {
+                        if opts.generate_outfits { crate::humans::skin::verified(repo_root)?; }
                         if opts.bicycle { crate::bicycle::Manifest::compiled().verified(repo_root)?; }
                         lib.from_cache = true;
                         lib.add_contact_model();
@@ -989,7 +1067,7 @@ impl Library {
     }
 
     /// Append one static body (every level of detail the same mesh) as a model of its own.
-    fn append_static_body(&mut self, body: &CookedBody, name: &str, min_radius: f32) -> u32 {
+    pub(crate) fn append_static_body(&mut self, body: &CookedBody, name: &str, min_radius: f32) -> u32 {
         let mat0 = self.materials.len() as u32;
         self.materials.extend_from_slice(&body.materials);
         let base = self.vertices.len() as i32;
@@ -1152,6 +1230,24 @@ fn say_people(lib: &Library, people: &PeopleSource, motions: &MotionRoots) {
             lib.meta.people_models.len(),
             lib.strand_grooms.len(),
         );
+        return;
+    }
+    if lib.meta.people_source == "original" && lib.meta.skeletons == 2 {
+        // (`--shared-skeleton`) what moves the original cast.
+        let m = &lib.meta;
+        let loops: usize = m.motion.loops.iter().map(Vec::len).sum();
+        let roles: std::collections::BTreeSet<&str> = m.motion.loops.iter().flatten().map(|l| l.role.as_str()).collect();
+        eprintln!(
+            "agents: original cast ({}) on the crowd's two adult skeletons ({}): {loops} loops of {} clips, slot frames {:?}, {:.1} MB of joint rows",
+            if lib.from_cache { "from the cache" } else { "cooked" },
+            crate::humans::refit::CROWD_BINDS.join(", "),
+            roles.len(),
+            m.clip_frames,
+            m.people_bone_bytes as f64 / 1e6,
+        );
+        for note in &m.people_notes {
+            eprintln!("agents: {note}");
+        }
         return;
     }
     if let ("rocketbox", PeopleSource::Rocketbox(root), Some(clips), Some(styles)) = (lib.meta.people_source.as_str(), people, &motions.clips, &motions.styles) {
@@ -1324,7 +1420,13 @@ pub fn cook_opts(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motions
     let mut atlas_res = 0;
     b.lib.meta.people_source = "none".into();
     let mut cooked_dna = false;
-    if opts.human_dna && !matches!(people, PeopleSource::Off) {
+    if opts.generate_outfits {
+        let t = Instant::now();
+        atlas_res = cook_original(&mut b, opts, repo_root, motions)?;
+        b.lib.meta.people_source = "original".into();
+        b.lib.meta.people_cook_ms = t.elapsed().as_secs_f64() * 1e3;
+        cooked_dna = true;
+    } else if opts.human_dna && !matches!(people, PeopleSource::Off) {
         if let Some(gen_root) = crate::human_dna::generated_root() {
             let t = Instant::now();
             match cook_human_dna(&mut b, &gen_root, motions, opts) {
@@ -1386,6 +1488,200 @@ pub fn cook_opts(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motions
 
 /// the most meshes the agent cull addresses (its record keeps the mesh in 9 bits).
 pub const MAX_MESHES: usize = 511;
+
+/// (`--shared-skeleton`) The crowd's adult binds, women then men, with every
+/// clip and walk baked on them and appended to the bones: each one's first
+/// joint matrix, and the refit carrying the cast onto it.
+struct SharedRig {
+    at: [u32; 2],
+    refit: [crate::humans::refit::Refit; 2],
+}
+
+fn bake_shared(b: &mut Builder, opts: CookOptions, motions: &MotionRoots) -> Result<SharedRig> {
+    use crate::humans::refit;
+    let binds = refit::crowd_binds()?;
+    let mut motion = crate::motion::MotionMeta::default();
+    let mo = motion_sources(motions, &mut motion, opts.more_idles, opts.rich_motions, opts.lounge_motions, opts.vehicle_poses, opts.realistic_gait)?;
+    let mut missing = Vec::new();
+    let (segs, tables) = bake_groups(&[&binds[0], &binds[1]], &[true, false], &mo, &mut motion, &mut missing, opts.steady_heads, opts.rich_motions, opts.realistic_gait);
+    if tables.iter().any(|t| t.is_none()) {
+        bail!("the crowd's adult binds could not be baked: {}", missing.join("; "));
+    }
+    b.lib.meta.missing.extend(missing);
+    b.lib.meta.vehicle_poses = opts.vehicle_poses;
+    let bones_before = b.lib.bones.len();
+    let mut at = [0u32; 2];
+    for (g, rows) in tables.iter().flatten().enumerate() {
+        at[g] = (b.lib.bones.len() / 3) as u32;
+        b.lib.bones.extend_from_slice(rows);
+    }
+    let meta = &mut b.lib.meta;
+    meta.people_groups = 2;
+    meta.skeletons = 2;
+    meta.people_bone_bytes = ((b.lib.bones.len() - bones_before) * 16) as u64;
+    let mut base = 0;
+    for k in 0..CLIPS {
+        let frames: u32 = segs.iter().filter(|s| s.slot == k).map(|s| s.frames).sum();
+        meta.clip_frames[k] = frames;
+        meta.clip_base[k] = base;
+        base += frames;
+        meta.clip_seconds[k] = if motion.looped(k) { motion.loops[k].iter().map(|l| l.seconds).sum() } else { 1.0 };
+        motion.player_seconds[k] = motion.loops[k].first().map(|l| l.seconds).unwrap_or(1.0);
+    }
+    motion.slot_frames = meta.clip_frames;
+    meta.motion = motion;
+    let old = refit::generated_bind(opts.human_body);
+    let refit = [refit::Refit::new(&old, &binds[0]), refit::Refit::new(&old, &binds[1])];
+    for (r, id) in refit.iter().zip(refit::CROWD_BINDS) {
+        meta.people_notes.push(r.note(id));
+    }
+    Ok(SharedRig { at, refit })
+}
+
+/// (`--shared-skeleton`) What the Blender authoring scene needs to put cast
+/// member `index` on the crowd bind of its sex as the cook does
+/// (`scripts/blender-humans/original_refit.py`). `refit` gets the per-joint
+/// maps, the head move, the toe pivots and both joint sets; `motion` gets
+/// that bind's pivots with the crowd's own Neutral walk, first idle and a
+/// seated frame, in the layout of `humans::export_motion`; `gait` takes
+/// the foot-grounded bake of `--people-gait` instead of play's default.
+pub fn export_shared_skeleton(index: usize, style: crate::humans::BodyStyle, refit: &Path, motion: &Path, gait: bool) -> Result<()> {
+    use crate::humans::refit as rf;
+    use crate::motion::Family;
+    let female = index % 2 == 1;
+    let group = usize::from(!female);
+    let binds = rf::crowd_binds()?;
+    let bind = &binds[group];
+    let old = rf::generated_bind(style);
+    let maps = rf::Refit::new(&old, bind);
+    std::fs::write(refit, serde_json::to_vec(&maps.export(rf::CROWD_BINDS[group], &old, bind))?)?;
+    let mut meta = crate::motion::MotionMeta::default();
+    // The rich families too, for a chair to sit on.
+    let mo = motion_sources(&MotionRoots::from_env(), &mut meta, false, true, false, false, gait)?;
+    let mut missing = Vec::new();
+    let (segs, tables) = bake_groups(&[bind], &[female], &mo, &mut meta, &mut missing, false, false, gait);
+    let rows = tables
+        .into_iter()
+        .next()
+        .flatten()
+        .ok_or_else(|| anyhow!("the crowd bind {} could not be baked: {}", rf::CROWD_BINDS[group], missing.join("; ")))?;
+    let n = rocketbox::JOINTS.len() * 3;
+    let mut base = [0u32; CLIPS];
+    let mut total = 0;
+    for (k, b) in base.iter_mut().enumerate() {
+        *b = total;
+        total += segs.iter().filter(|s| s.slot == k).map(|s| s.frames).sum::<u32>();
+    }
+    let frame = |slot: usize, f: u32| &rows[(base[slot] + f) as usize * n..][..n];
+    let clip = |slot: usize, first: u32, count: u32| (first..first + count).map(|f| frame(slot, f)).collect::<Vec<_>>();
+    let walk = crate::CLIP_WALK as usize;
+    let style = meta.style_index("Neutral").unwrap_or(0);
+    let start: u32 = segs
+        .iter()
+        .filter(|s| s.slot == walk)
+        .take_while(|s| !matches!(s.kind, SegKind::Style(x) if x == style))
+        .map(|s| s.frames)
+        .sum();
+    let idle_slot = crate::CLIP_IDLE as usize;
+    let idle = meta.loops[idle_slot].first().ok_or_else(|| anyhow!("no crowd idle loop"))?;
+    let seated = [Family::SitBench, Family::SitChair];
+    let (seat_slot, seat) = seated
+        .iter()
+        .find_map(|f| meta.loops.iter().enumerate().find_map(|(k, l)| l.iter().find(|l| l.family == *f).map(|l| (k, l))))
+        .ok_or_else(|| anyhow!("no crowd seated loop"))?;
+    serde_json::to_writer(
+        std::io::BufWriter::new(std::fs::File::create(motion)?),
+        &serde_json::json!({
+            "pivots": meta.group_bind[0],
+            // The walk loop without its closing copy; the idle with it.
+            "walk": clip(walk, start, meta.walk_frames),
+            "idle": clip(idle_slot, idle.first, idle.frames + 1),
+            "sit": frame(seat_slot, seat.first + seat.frames / 2),
+            "stride": meta.group_walk[0][style][0],
+            "seconds": [meta.styles[style].seconds, idle.seconds],
+            "crowd_bind": rf::CROWD_BINDS[group],
+            "walk_style": meta.styles[style].name,
+            "idle_role": idle.role,
+            "sit_role": seat.role,
+        }),
+    )?;
+    Ok(())
+}
+
+fn cook_original(b: &mut Builder, opts: CookOptions, root: &Path, motions: &MotionRoots) -> Result<u32> {
+    let reserved = crate::props::HANDHELD_PROP_COUNT + 12;
+    let count = (MAX_MESHES.saturating_sub(b.lib.meshes.len() + reserved) / LODS).min(crate::humans::CAST_SIZE);
+    if count == 0 { bail!("no room for the generated player in the agent mesh budget"); }
+    // (`--shared-skeleton`) the crowd's binds and clips; without a copy of
+    // the people or their motions, the generated rig as before (and the
+    // library is not cached, so the next start tries again).
+    let shared = if opts.shared_skeleton {
+        match bake_shared(b, opts, motions) {
+            Ok(rig) => Some(rig),
+            Err(e) => {
+                let why = format!("shared skeleton: {e:#}; the original cast keeps its own rig");
+                eprintln!("agents: {why}");
+                b.lib.meta.people_fallback = Some(why);
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let skeleton = (b.lib.bones.len() / 3) as u32;
+    if shared.is_none() {
+        crate::humans::bake(&mut b.lib, opts.vehicle_poses, opts.human_body != crate::humans::BodyStyle::Original);
+    }
+    let complexion = (b.lib.atlases.len() + count) as f32;
+    let mut head_tiles = Vec::new();
+    for i in 0..count {
+        let (atlas, mut tiers) = crate::humans::build(i, opts.human_body);
+        // All portraits share the small relief tile set. Only explicitly
+        // authored identities allocate a full set of skin charts.
+        let portrait_offset = head_tiles.len() as f32;
+        let tiles = crate::humans::atlas::attach(&mut tiers[0], opts.human_body, i)?;
+        let offset = if tiles.is_empty() { 0.0 } else { portrait_offset };
+        head_tiles.extend(tiles);
+        let layer = b.lib.atlases.len() as i32;
+        b.lib.atlases.push(atlas);
+        let mat = b.material(&crate::humans::portrait_material(
+            i, opts.human_body, layer, complexion, offset,
+        ));
+        let female = i % 2 == 1;
+        let mut model = GpuModel {
+            center: [0., 0.92, 0.], radius: 1.23, class: CLASS_PERSON, skeleton, joints: 55,
+            ..GpuModel::default()
+        };
+        let (mut group, mut height) = (0, 1.79);
+        if let Some(rig) = &shared {
+            // Women take the crowd's female bind (group 0), men the male one.
+            group = usize::from(!female);
+            let refit = &rig.refit[group];
+            for t in &mut tiers {
+                refit.tier(t);
+            }
+            let (lo, hi) = (glam::Vec3::from(tiers[0].min), glam::Vec3::from(tiers[0].max));
+            model.center = ((lo + hi) * 0.5).to_array();
+            model.radius = (hi - lo).length() * 0.5 + 0.3;
+            model.skeleton = rig.at[group];
+            // The generated shader reads the face in its own rest frame.
+            model.wheel[0] = [refit.head.x, refit.head.y, refit.head.z, 0.0];
+            height = hi.y - lo.y.min(0.0);
+        }
+        model.meshes = std::array::from_fn(|k| b.tier(&tiers[k], mat, model.skeleton, 55));
+        let index = b.lib.models.len() as u32;
+        b.lib.models.push(model);
+        let meta = &mut b.lib.meta;
+        meta.model_names.push(format!("original-{}-{i:02}", if female { "female" } else { "male" }));
+        meta.people_models.push(index);
+        meta.family_heights.push(height);
+        meta.motion.person_group.push(group as u32);
+        if i == 0 { meta.player_model = index; }
+    }
+    b.lib.atlases.extend(crate::humans::skin::tiles(root, opts.human_body.closeup())?);
+    b.lib.atlases.extend(head_tiles);
+    Ok(256)
+}
 
 /// (`--player-dna`) Cook the unified digital-human pack (`external/human-dna/generated/manifest.json`)
 /// into `b`, baking all Rocketbox MIT clips and 100STYLE walks onto its canonical `Bip01`
@@ -2251,6 +2547,7 @@ pub fn read_cache(path: &Path) -> Result<Library> {
         hd_heads,
         strand_grooms: Vec::new(),
         human_dna: None,
+        generator: None,
         test_player: None,
         meta,
         from_cache: true,
@@ -2402,6 +2699,7 @@ pub fn read_hum1_cache(path: &Path) -> Result<Library> {
         hd_heads,
         strand_grooms,
         human_dna,
+        generator: None,
         test_player: None,
         meta,
         from_cache: true,

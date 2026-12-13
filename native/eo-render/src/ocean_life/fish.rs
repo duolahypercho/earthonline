@@ -1011,7 +1011,7 @@ impl FishLife {
         });
         let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("fish"),
-            source: wgpu::ShaderSource::Wgsl(shader_source(look.options.reef_canopy_light).into()),
+            source: wgpu::ShaderSource::Wgsl(shader_source(look.options.reef_canopy_light, look.options.wave_optics).into()),
         });
         let pipeline = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("fish in the opaque underwater scene"),
@@ -1229,11 +1229,12 @@ impl FishLife {
 }
 
 /// The fish shader with its constants.
-pub(super) fn shader_source(canopy_light: bool) -> String {
+pub(super) fn shader_source(canopy_light: bool, wave_optics: bool) -> String {
     format!(
-        "const CANOPY_LIGHT: bool = {canopy_light};\nconst SWELL_DIR: f32 = {:.7};\nconst SWELL_OMEGA: f32 = {:.7};\nconst SURGE_M: f32 = {SURGE_M:.4};\nconst SEA_Y: f32 = {SEA:.4};\n{}",
+        "const CANOPY_LIGHT: bool = {canopy_light};\nconst FISH_WAVE_OPTICS: bool = {wave_optics};\nconst SWELL_DIR: f32 = {:.7};\nconst SWELL_OMEGA: f32 = {:.7};\nconst SURGE_M: f32 = {SURGE_M:.4};\nconst SEA_Y: f32 = {SEA:.4};\n{}\n{}",
         eo_water::waves::SWELL_DIR,
         std::f64::consts::TAU / eo_water::waves::SWELL_TP[0],
+        crate::wgsl!("fish_light.wgsl"),
         crate::wgsl!("fish.wgsl"),
     )
 }
@@ -1277,8 +1278,8 @@ mod tests {
 
     #[test]
     fn the_fish_shader_validates() {
-        for canopy in [false, true] {
-            let src = shader_source(canopy);
+        for (canopy, optics) in [(false, false), (true, false), (false, true), (true, true)] {
+            let src = shader_source(canopy, optics);
             let module = wgpu::naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
             wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all())
                 .validate(&module)

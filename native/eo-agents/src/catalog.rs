@@ -14,6 +14,7 @@ pub const AGENTS_JS: &str = include_str!("../data/agents-js.json");
 /// scripts/assets/enhance-vehicles/build_fleet_v4.py with the provenance
 /// beside the files.
 pub const FLEET_V4: &str = include_str!("../data/fleet-v4.json");
+pub const STUDIO_CARS: &str = include_str!("../data/studio-cars.json");
 
 #[derive(Deserialize)]
 struct Overlay {
@@ -130,10 +131,18 @@ impl AgentsJs {
     /// level-of-detail files change (their digests too); the catalogue
     /// slot, footprint, paint and every other body are as loaded.
     pub fn apply_fleet_v4(&mut self) -> Result<()> {
-        let overlay: Overlay = serde_json::from_str(FLEET_V4).context("eo-agents/data/fleet-v4.json")?;
+        self.apply_overlay("fleet-v4", FLEET_V4)
+    }
+
+    pub fn apply_studio_cars(&mut self) -> Result<()> {
+        self.apply_overlay("studio-cars", STUDIO_CARS)
+    }
+
+    fn apply_overlay(&mut self, name: &str, data: &str) -> Result<()> {
+        let overlay: Overlay = serde_json::from_str(data).with_context(|| format!("eo-agents/data/{name}.json"))?;
         for (id, b) in overlay.vehicles {
-            let body = self.vehicles.get_mut(&id).ok_or_else(|| anyhow!("fleet-v4 body {id} is not in the catalogue"))?;
-            anyhow::ensure!(b.lods.len() == body.lods.len(), "fleet-v4 body {id} has {} levels of detail, the catalogue {}", b.lods.len(), body.lods.len());
+            let body = self.vehicles.get_mut(&id).ok_or_else(|| anyhow!("{name} body {id} is not in the catalogue"))?;
+            anyhow::ensure!(b.lods.len() == body.lods.len(), "{name} body {id} has {} levels of detail, the catalogue {}", b.lods.len(), body.lods.len());
             body.lods = b.lods;
         }
         Ok(())

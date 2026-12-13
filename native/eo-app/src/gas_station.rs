@@ -315,6 +315,8 @@ pub struct GasStation {
     lincoln_entry_z: Option<[f64; 2]>,
     /// The shop's footprint in the model's frame (x0, x1, z0, z1) and its ceiling.
     shop: ([f64; 4], f64),
+    /// Model X at the two jambs and lintel height above the slab, in metres.
+    shop_door: Option<[f64; 3]>,
 }
 
 /// The entrance's centre line and the shop's front wall in the model's frame,
@@ -430,6 +432,39 @@ fn point_of(frame: &LotFrame, base_y: f64, slope: DVec2, x: f64, y: f64, z: f64)
     DVec3::new(p.x, base_y + y + slope.x * x + slope.y * z, p.y)
 }
 
+fn shop_door_of(boxes: &[CollisionBox]) -> Option<[f64; 3]> {
+    let lintel = boxes.iter().find(|b| b.name == "shop-front-lintel")?;
+    // build_gas_station.py widens this collision gap 3 cm at each end of
+    // params.py DOOR_X. Remove the walking clearance to recover the model's jambs.
+    let left = lintel.lo[0] + 0.03;
+    let right = lintel.hi[0] - 0.03;
+    (left < right && lintel.lo[1] > 0.0).then_some([left, right, lintel.lo[1]])
+}
+
+fn station_lights(manifest: &Manifest, frame: &LotFrame, base_y: f64, slope: DVec2) -> Vec<crate::supermarket::PracticalLight> {
+    manifest
+        .practical_lights
+        .iter()
+        .map(|l| crate::supermarket::PracticalLight {
+            position: point_of(frame, base_y, slope, l.pos[0], l.pos[1], l.pos[2]).as_vec3(),
+            color: l.colour,
+            // Keep zero watts through loading. The renderer applies the
+            // fixture calibration when it registers the source.
+            intensity: l.power_w as f32 / 55.0,
+            radius_m: match l.kind.as_str() {
+                "shop-troffer" => 8.0,
+                "carwash-light" => 7.5,
+                _ => 10.5,
+            },
+            kind: match l.kind.as_str() {
+                "shop-troffer" => "troffer_z".into(),
+                "carwash-light" => "carwash_light".into(),
+                _ => "canopy_downlight".into(),
+            },
+        })
+        .collect()
+}
+
 /// The shop's footprint in the model's frame, from its four wall boxes.
 fn shop_of(boxes: &[CollisionBox]) -> [f64; 4] {
     let get = |name: &str| boxes.iter().find(|b| b.name == name);
@@ -525,25 +560,7 @@ impl GasStation {
         if let Some(uv) = model_uv.as_deref() {
             validate_uv0(&model, uv, &resolved, materials)?;
         }
-        let lights = manifest
-            .practical_lights
-            .iter()
-            .map(|l| crate::supermarket::PracticalLight {
-                position: point_of(&frame, base_y, DVec2::new(a, b), l.pos[0], l.pos[1], l.pos[2]).as_vec3(),
-                color: l.colour,
-                intensity: (l.power_w as f32 / 55.0).clamp(0.2, 2.0),
-                radius_m: match l.kind.as_str() {
-                    "shop-troffer" => 8.0,
-                    "carwash-light" => 7.5,
-                    _ => 10.5,
-                },
-                kind: match l.kind.as_str() {
-                    "shop-troffer" => "troffer_z".into(),
-                    "carwash-light" => "carwash_light".into(),
-                    _ => "canopy_downlight".into(),
-                },
-            })
-            .collect();
+        let lights = station_lights(&manifest, &frame, base_y, DVec2::new(a, b));
 
         let mut station = Self {
             frame,
@@ -562,6 +579,7 @@ impl GasStation {
             car_wash: car_wash_of(&manifest.collision),
             lincoln_entry_z: lincoln_entry_of(&manifest.collision),
             shop: (shop_of(&manifest.collision), manifest.frame.shop_ceiling_m.unwrap_or(2.75)),
+            shop_door: shop_door_of(&manifest.collision),
         };
         // the forecourt slab, walkable, facing up
         let q = [[0.0, 0.0, 0.0], [0.0, 0.0, lot_d], [lot_w, 0.0, lot_d], [lot_w, 0.0, 0.0]];
@@ -753,6 +771,29 @@ impl GasStation {
         let back = self.frame.into * ((z1 - z0) / 24.0);
         let mid = self.point((x0 + x1) * 0.5, 0.0, (z0 + z1) * 0.5);
         eo_render::look::InteriorEnclosure::from_basis([origin.x, origin.z], [across.x, across.y], [back.x, back.y], mid.y + 0.03, mid.y + self.shop.1)
+    }
+
+    /// The shop in metres, without the legacy market's scaled basis or side glazing.
+    pub(crate) fn shop_volume(&self) -> Option<eo_render::interior_volumes::InteriorVolume> {
+        use eo_render::interior_volumes::{IV_PORTAL_FRONT, IV_SEAL_SKY, IV_SEAL_SUN, IV_TUBE_SPEC, InteriorVolume};
+        let [x0, x1, z0, z1] = self.shop.0;
+        let [left, right, lintel] = self.shop_door?;
+        if left < x0 || right > x1 || lintel > self.shop.1 {
+            return None;
+        }
+        let origin = self.point(x0, 0.0, z0);
+        // The lot follows grade. Horizontal Y bounds must contain the slab
+        // and all ceiling fixtures at both ends of the building.
+        let ys = [(x0, z0), (x1, z0), (x0, z1), (x1, z1)].map(|(x, z)| self.point(x, 0.0, z).y);
+        let floor = ys.into_iter().fold(f64::INFINITY, f64::min) + 0.03;
+        let ceiling = ys.into_iter().fold(f64::NEG_INFINITY, f64::max) + self.shop.1;
+        let volume = InteriorVolume::from_basis(
+            [origin.x, origin.z], self.frame.along.to_array(), self.frame.into.to_array(),
+            [x1 - x0, z1 - z0], floor, ceiling, IV_SEAL_SUN | IV_SEAL_SKY | IV_TUBE_SPEC,
+        )?;
+        // The kernel represents openings by lateral span and depth falloff.
+        // Use one opening height of daylight reach through the glazed front.
+        Some(volume.with_portal((left - x0) as f32, (right - x0) as f32, IV_PORTAL_FRONT, lintel as f32))
     }
 
     /// Append the station to `scene`; returns the range of objects it added.
@@ -1226,8 +1267,27 @@ fn box_triangles(lo: [f64; 3], hi: [f64; 3]) -> Vec<[[f64; 3]; 3]> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// Shipped placement inputs on a rotated, sloping lot, without baking
+    /// textures or publishing street openings to other tests.
+    pub(crate) fn lighting_fixture() -> GasStation {
+        let m = manifest();
+        let frame = LotFrame { origin: DVec2::new(100., -250.), along: -DVec2::Y, into: DVec2::X };
+        let slope = DVec2::new(0.01, 0.02);
+        let base_y = 43.0;
+        GasStation {
+            frame, lot_m: m.frame.lot_m, base_y, slope,
+            model: CookedModel::default(), model_uv: None, materials: vec![],
+            texture_maps: vec![], uv4k_specs: vec![], has_alpha_mask: false,
+            lights: station_lights(&m, &frame, base_y, slope),
+            collision: DeckPart::default(), entrance: entrance_of(&m.collision),
+            car_wash: car_wash_of(&m.collision), lincoln_entry_z: lincoln_entry_of(&m.collision),
+            shop: (shop_of(&m.collision), m.frame.shop_ceiling_m.unwrap()),
+            shop_door: shop_door_of(&m.collision),
+        }
+    }
 
     fn repo_root() -> std::path::PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")

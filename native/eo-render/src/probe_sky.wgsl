@@ -47,11 +47,21 @@ fn ps_sky(d: vec3<f32>) -> vec3<f32> {
     let du = normalize(up + vec3<f32>(0.0, 1e-4, 0.0));
     var dome = lk_sky_dome(du);
     dome = dome * mix(vec3<f32>(1.0), PS_NIGHT_CAST, smoothstep(0.85, 1.0, skyu.night.z) * clamp(1.0 - skyu.cloud0.z, 0.0, 1.0));
+// sf:NIGHT_SKY+
+    // (`--night-sky`) the dome as look_sky.wgsl draws it with the switch: the natural sky and the moon's
+    dome = mix(dome, ns_natural(du) + ns_moonlit(du), ns_weight());
+// sf:end
     var sky = dome;
     if (skyu.atmo2.x > 0.5 && skyu.atmo2.y > 0.0) {
         sky = mix(dome, vol_atmo_sky(du), skyu.atmo2.y);
     }
+// sf:NIGHT_SKY-
     sky = sky + sky_city_glow(du, look.cam_pos.xyz, skyu.amb_top.w);
+// sf:end
+// sf:NIGHT_SKY+
+    // (`--night-sky`) the city's glow as the volume adds it to sky pixels (night_sky.wgsl `ns_city`)
+    sky = sky + ns_city(du, look.cam_pos.xyz, 1e9) * select(0.0, 1.0, skyu.amb_top.w > 0.0);
+// sf:end
     sky = mix(sky, vec3<f32>(lk_luma(sky)), clamp(skyu.cloud0.z, 0.0, 1.0) * PS_CLOUD_GREY);
     if (d.y >= 0.0) {
         return sky;

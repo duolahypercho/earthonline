@@ -160,9 +160,30 @@ pub fn city_decks(paths: &eo_data::DataPaths, elevation: &eo_data::ElevationGrid
         eo_player::Decks { parts: vec![base_bridge_walk(elevation), harbour_floor(paths, elevation)?], ..Default::default() }
     };
     if !ground.has_landmark_roads() { decks.parts.extend(bridge_roads(paths, elevation)?); }
+    decks.parts.push(dragon_gate(ground));
     let coast = eo_landmarks::promenade::collision(&|x,z| ground.ground_y(x,z));
     decks.parts.extend(coast.iter().map(eo_player::DeckPart::from));
     Ok(decks)
+}
+
+fn dragon_gate(ground: &dyn GroundProvider) -> eo_player::DeckPart {
+    let gate = eo_landmarks::dragon_gate::collision(&|x, z| {
+        ground.hard_paving_y(x, z).unwrap_or_else(|| ground.ground_y(x, z))
+    });
+    eo_player::DeckPart::from(&gate)
+}
+
+#[test]
+fn chinatown_piers_use_the_same_paving_as_the_visible_gate() {
+    struct Slope;
+    impl GroundProvider for Slope {
+        fn ground_y(&self, _: f64, _: f64) -> f64 { 8.0 }
+        fn hard_paving_y(&self, x: f64, _: f64) -> Option<f64> {
+            (x > 1214.0).then_some(8.2)
+        }
+    }
+    let drawn = eo_landmarks::dragon_gate::collision(&|x, _| if x > 1214.0 { 8.2 } else { 8.0 });
+    assert_eq!(dragon_gate(&Slope).barrier, eo_player::DeckPart::from(&drawn).barrier);
 }
 
 /// The underground stations' world switch (`--subway`, opt-in): their decks

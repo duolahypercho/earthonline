@@ -536,6 +536,32 @@ pub fn drive_look(sun_altitude_deg: f64, hour: f64, smooth: bool, cinematic: boo
     (env, work)
 }
 
+// ---- (`--lit-windows`) lit rooms, not occupied homes ----
+
+/// (`--lit-windows`) Lit windows per window of an occupied home: the drive's
+/// occupancy is the share of homes with someone awake, and such a home lights
+/// some of its rooms, not all. Counted by eye on a grid over one evening
+/// photograph of the city (18:21; night reference A3 of street-colour-check
+/// `real-night/SOURCES.md`, pixel boxes at full resolution): 40 of 78 windows
+/// lit on the slab block (2072,556)-(2880,846), 2-3 of 60 and more on the
+/// block (3712,1380)-(4110,1640), about a quarter on the towers
+/// (540,0)-(1560,600) and 40-50 % on the rowhouses (756,2950)-(2100,3456): a
+/// mean near 0.35 where the drive gives 0.59 at that hour under the cinematic
+/// look (0.513 x `CINE_OCCUPANCY_GAIN`). One evening, six facades: weakly
+/// referenced.
+pub const LIT_ROOM_SHARE: f32 = 0.6;
+
+/// (`--lit-windows`) The rooms' drive `env` (`drive_look`'s) as the look's
+/// uniform takes it: with `on`, the homes' occupancy (y) as lit rooms
+/// (x `LIT_ROOM_SHARE`), the one number every draw that lights home windows
+/// reads (rooms.wgsl, hlod_draw.wgsl, far_box.wgsl, landmarks_surface.wgsl,
+/// sky_light.wgsl, rt_reflect.wgsl, hybrid_rooms_draw.wgsl), so near and far
+/// agree; the dusk (x), the shops' share (z) and the cool share (w) as they
+/// were. Off: `env` itself.
+pub fn lit_windows_env(env: [f32; 4], on: bool) -> [f32; 4] {
+    if on { [env[0], env[1] * LIT_ROOM_SHARE, env[2], env[3]] } else { env }
+}
+
 /// `drive` without the 07:00 step (`--smooth-time`): the office share ramps
 /// to its full value over `OFFICE_MORNING_RAMP_H` before it; everything else
 /// is `drive`'s.
@@ -2437,6 +2463,12 @@ pub mod atlas {
         (mean, std, max_a)
     }
 }
+
+/// (`--shop-luminance`, `--lit-windows`) the night windows' two switches: the lit rooms' drive,
+/// the far homes' rooms, the shop room's rule, and their shaders with the bits in and out.
+#[cfg(test)]
+#[path = "night_windows_tests.rs"]
+mod night_windows_tests;
 
 #[cfg(test)]
 mod tests {

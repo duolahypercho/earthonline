@@ -174,6 +174,15 @@ pub(crate) fn apply_feature_overrides(
     if f.is_empty() {
         return;
     }
+    // (eo-ui light_switches) the critic-gated lighting switches: a stored toggle, or the stored
+    // preset's membership from the table, as each one's default; the line's `--X` / `--no-X`
+    // (`LightChoice::given`, from `quality::Switches`) still wins.
+    for (i, sw) in eo_ui::light_switches::LIGHT_SWITCHES.iter().enumerate() {
+        if let Some(v) = f.light_value(sw.key) {
+            args.light.defaults = args.light.defaults.with(i, v);
+        }
+    }
+    crate::quality::settle_light(args);
     if !cli_has_any(raw, &["--time-of-day", "--time"]) {
         if f.live_sf_time == Some(true) {
             args.time_of_day = sf_clock_hour_now();
@@ -769,7 +778,14 @@ impl Flags {
                 "--no-kit" => args.kit = false,
                 "--no-shadows" => args.look.shadows = false,
                 "--stable-car-shadows" | "--no-stable-car-shadows" => args.look.stable_car_shadows = s == "--stable-car-shadows",
+                "--rail-lighting" | "--no-rail-lighting" => args.look.rail_lighting = s == "--rail-lighting",
+                "--rail-finish" | "--no-rail-finish" => args.look.rail_finish = s == "--rail-finish",
                 "--liquid-physics" | "--no-liquid-physics" => args.look.liquid_physics = s == "--liquid-physics",
+                "--water-profiles" | "--no-water-profiles" => args.look.water_profiles = s == "--water-profiles",
+                "--water-life" | "--no-water-life" => args.water_life = s == "--water-life",
+                "--clear-water" | "--no-clear-water" => args.look.clear_water = s == "--clear-water",
+                "--water-waves" | "--no-water-waves" => args.look.water_waves = s == "--water-waves",
+                "--wave-optics" | "--no-wave-optics" => args.look.wave_optics = s == "--wave-optics",
                 "--liquid-micro" | "--no-liquid-micro" => args.look.liquid_micro = s == "--liquid-micro",
                 "--aerial-ocean" => args.look.water_features |= eo_render::water::FEAT_AERIAL_OCEAN,
                 "--no-aerial-ocean" => args.look.water_features &= !eo_render::water::FEAT_AERIAL_OCEAN,
@@ -843,6 +859,8 @@ impl Flags {
                 "--water-detail" => { args.look.water_features |= eo_render::water::FEAT_WIND; args.look.water_parts_off = 0; args.floating_docks = true; }
                 "--no-water-detail" => { args.look.water_features &= !eo_render::water::FEAT_WIND; args.look.water_parts_off = eo_water::switches::LEAN; args.floating_docks = false; }
                 "--cine-camera" | "--no-cine-camera" => args.look.sky.cine_camera = s == "--cine-camera",
+                "--anamorphic" | "--no-anamorphic" => args.look.anamorphic = s == "--anamorphic",
+                "--cinematic-reflections" | "--no-cinematic-reflections" => args.look.cinematic_reflections = s == "--cinematic-reflections",
                 "--camera-hue" => args.look.sky.cam_bits |= eo_render::cine_post::CAM_BIT_HUE,
                 "--no-camera-hue" => args.look.sky.cam_bits &= !eo_render::cine_post::CAM_BIT_HUE,
                 "--anamorphic-lens" => args.look.sky.cam_bits |= eo_render::cine_post::CAM_BIT_ANAMORPHIC,
@@ -910,6 +928,13 @@ impl Flags {
                 s if eo_render::cc0::SET_A_FLAGS.contains(&s) => {} // the CC0 set A uses (models.rs, eo-landmarks rocks::scan)
                 "--no-external" => {} // main's `external_flag`
                 s if s == eo_data::tables::NO_LIVE_DATA_SWITCH => {} // eo-data tables.rs: every data table from the binary's built-in copy
+                eo_landmarks::palace::SWITCH | eo_landmarks::palace::CACHE_SWITCH | eo_landmarks::palace::CINEMATIC | eo_landmarks::palace::NO_CINEMATIC
+                | eo_landmarks::palace::GARDEN | eo_landmarks::palace::NO_GARDEN
+                | eo_landmarks::palace::EVENT_HALL | eo_landmarks::palace::NO_EVENT_HALL | eo_landmarks::palace::NO_APPROACH
+                | eo_landmarks::palace::VERGE | eo_landmarks::palace::NO_VERGE => {} // read by eo-landmarks
+                eo_render::landmarks::PALACE_LAWN_LAYERS | eo_render::landmarks::NO_PALACE_LAWN_LAYERS => {} // read by eo-render
+                eo_render::landmarks::PALACE_TURF_COVER | eo_render::landmarks::NO_PALACE_TURF_COVER => {} // read by eo-render
+                eo_render::cine_post::SURFACES | eo_render::cine_post::NO_SURFACES => {} // read by eo-render
                 "--no-dolores-park" | "--no-dolores-landmarks" | "--no-dolores-foliage" | "--no-lawn-blades" | "--no-dolores-life" | "--dolores-optics" | "--no-dolores-optics" => {} // Mission Dolores Park 1:1
                 "--no-embarcadero-detail" => {} // The Embarcadero corridor 1:1 detail
                 "--transit-stops" | "--no-transit-stops" | "--transit-stop-furniture" | "--no-transit-stop-furniture"
@@ -921,6 +946,7 @@ impl Flags {
                 "--corridor-life" | "--no-corridor-life" => {} // 4-corridor SF street life
                 s if s == eo_landmarks::vegetation::DOLORES_PALM_RECORDS_SWITCH => {} // the Dolores palm rows as their records give them
                 "--lounge" | "--no-lounge" => args.lounge_motions = s == "--lounge",
+                "--no-chinatown" => {} // eo-kit and the props setup read this once at startup
                 flag if crate::kit_look_switch(flag) => {} // `--stucco-variety`, `--wall-palette-v2`
                 flag if crate::street_geometry_switch(flag) => {} // `--no-road-seams`, `--no-street-ground`, `--one-ground`, ...
                 s if eo_render::street_render::SWITCHES.contains(&s) => {} // read by eo-render (street_render.rs)
@@ -968,6 +994,12 @@ pub(crate) fn parse_args(raw: &[String]) -> Result<Args> {
 pub(crate) fn live_look(start: &eo_render::look::LookOptions, wanted: &eo_render::look::LookOptions) -> eo_render::look::LookOptions {
     let mut l = *wanted;
     l.grime = start.grime;
+    l.water_profiles = start.water_profiles;
+    l.clear_water = start.clear_water;
+    l.water_waves = start.water_waves;
+    l.wave_optics = start.wave_optics;
+    l.anamorphic = start.anamorphic;
+    l.cinematic_reflections = start.cinematic_reflections;
     l.street_life = start.street_life;
     l.sky.shop_light = start.sky.shop_light;
     let attached = |s: u8, w: u8| if w == 0 { 0 } else { s };
@@ -1071,6 +1103,7 @@ fn default_args() -> Args {
         park_bank_relief: false,
         park_bank_flowers: false,
         park_birds: false,
+        water_life: false,
         park_trails: false,
         park_lake_optics: false,
         park_widths: false,
@@ -1097,6 +1130,8 @@ fn default_args() -> Args {
         no_indirect_count: false,
         no_count_emulation: false,
         bounded_draws: false,
+        shader_lab: false,
+        lab_smoke: false,
         vsync: true,
         out_dir: None,
         label: None,
@@ -1130,12 +1165,14 @@ fn default_args() -> Args {
         time_of_day: eo_render::look::DEFAULT_HOUR,
         look: Default::default(),
         agents: true, // agents
+        crowd_walls: false,
         agent_density: 1,
         vehicle_occupants: false,
         bicycle: false,
         vehicle_entry: false,
         rocketbox: true, // people
         fleet_v4: false, // `--fleet-v4`
+        studio_cars: false,
         lounge_motions: true, // `--no-lounge` turns off
         test_character: None,
         props: true, // props
@@ -1163,6 +1200,7 @@ fn default_args() -> Args {
         aged_signs: true, // `--aged-signs` / `--no-aged-signs`
         site_driveways: true, // `--site-driveways` / `--no-site-driveways`
         audio_cues: false, // `--audio-cues`
+        light: Default::default(), // the critic-gated lighting switches (quality::Switches, `apply_feature_overrides`)
     }
 }
 
@@ -2649,6 +2687,52 @@ mod tests {
         assert!(Flags::parse_with(&line(&[eo_data::tables::NO_LIVE_DATA_SWITCH]), None).is_ok());
     }
 
+    fn check_launch_switch(enable: &str, disable: &str, enabled: fn(&LookOptions) -> bool) {
+        let on = args(&["--ui", "--quality", "high", "--cine-camera", enable], None).look;
+        let off = args(&["--ui", "--quality", "high", "--cine-camera", enable, disable], None).look;
+        assert!(enabled(&on) && !enabled(&off));
+        for (start, wanted) in [(on, off), (off, on)] {
+            let features = eo_render::look::ShaderFeatures::of(&start, false, false, false);
+            let live = eo_render::look::with_shader_features(features, || live_look(&start, &wanted));
+            assert_eq!(enabled(&live), enabled(&start));
+        }
+    }
+
+    #[test]
+    fn anamorphic_follows_the_launch_switch_across_live_settings() {
+        check_launch_switch("--anamorphic", "--no-anamorphic", |l| l.anamorphic);
+    }
+
+    #[test]
+    fn cinematic_reflections_follow_the_launch_switch_across_live_settings() {
+        check_launch_switch("--cinematic-reflections", "--no-cinematic-reflections", |l| l.cinematic_reflections);
+    }
+
+    #[test]
+    fn water_profiles_follow_the_launch_switch() {
+        assert!(args(&["--water-profiles"], None).look.water_profiles);
+        assert!(!args(&["--water-profiles", "--no-water-profiles"], None).look.water_profiles);
+    }
+
+    #[test]
+    fn clear_water_follows_the_launch_switch() {
+        assert!(args(&["--clear-water"], None).look.clear_water);
+        assert!(!args(&["--clear-water", "--no-clear-water"], None).look.clear_water);
+    }
+
+    #[test]
+    fn water_waves_follow_the_launch_switch() {
+        assert!(args(&["--water-waves"], None).look.water_waves);
+        assert!(!args(&["--water-waves", "--no-water-waves"], None).look.water_waves);
+    }
+
+    #[test]
+    fn palace_switches_parse_in_the_ui() {
+        for flag in ["--no-palace-of-fine-arts", "--no-palace-cache", "--palace-cinematic", "--no-palace-cinematic", "--palace-garden", "--no-palace-garden", "--palace-event-hall", "--no-palace-event-hall", "--no-palace-approach", "--palace-verge", "--no-palace-verge", "--palace-lawn-layers", "--no-palace-lawn-layers", "--palace-turf-cover", "--no-palace-turf-cover", "--cinematic-surfaces", "--no-cinematic-surfaces"] {
+            Flags::parse_with(&line(&[flag]), None).unwrap();
+        }
+    }
+
     /// `Args` has no PartialEq; its Debug form names every field and value.
     fn same(a: &Args, b: &Args) -> bool {
         format!("{a:?}") == format!("{b:?}")
@@ -2806,6 +2890,11 @@ mod tests {
         let before = format!("{play_args:?}");
         apply_play_settings(&Settings::default(), &line(&["--play"]), &mut play_args);
         assert_eq!(format!("{play_args:?}"), before);
+    }
+
+    #[test]
+    fn chinatown_switch_parses_in_ui() {
+        args(&["--ui", "--no-chinatown"], None);
     }
 
     #[test]

@@ -1,0 +1,318 @@
+// Reuse the depth strip from the cascade tests. Running the actual wet
+// loop and PCF lookup keeps the negative control on the same GPU and atlas.
+#[test]
+fn source_wet_streak_gpu_respects_visible_lamp_power_and_atlas_coverage() {
+    fn block(text: &str, marker: &str) -> String {
+        let start = text.find(marker).unwrap_or_else(|| panic!("missing {marker}"));
+        let rest = &text[start..];
+        rest[..rest.find("\n}").unwrap() + 2].to_string() + "\n"
+    }
+    assert_eq!(crate::sky_reflect::LAMP_KIND, 64);
+    let source = |source_lighting: bool, atlas: bool| {
+        let f = ShaderFeatures {
+            source_lighting, photoreal: true, interior_volumes: atlas, ..ShaderFeatures::NONE
+        };
+        let sky = with_shader_features(f, || sf_select(crate::wgsl!("sky_light.wgsl")));
+        let mut src = block(crate::wgsl!("sky_light_core.wgsl"), "struct SkyLight {");
+        src += r#"
+@group(0) @binding(0) var<storage, read_write> samples: array<f32>;
+@group(0) @binding(1) var lx_light_shadow_atlas: texture_depth_2d_array;
+@group(0) @binding(2) var lk_shadow_cmp: sampler_comparison;
+@group(0) @binding(3) var lk_ao: texture_2d<f32>;
+var<private> lx_light_shadow_table: array<vec4f, 6>;
+struct Rig { lights: vec4u, night: vec4f, eye: vec4f, cluster: vec4f, res: vec4f }
+var<private> skyu: Rig;
+var<private> sky_clusters: array<u32, 35>;
+var<private> sky_lights: array<SkyLight, 1>;
+const SKY_CLUSTER_CAP = 32u;
+const LK_PI = 3.14159265359;
+const SF_PHOTOREAL = true;
+const SKY_W2_FULL = false;
+const SKY_WR_FULL = false;
+const SKY_W2_RING_LOBE = vec2f(0.);
+const sky_w2_ring = 0.;
+const sky_w2_pud_alpha = 0.;
+const sky_wr_alpha_k = 1.;
+const sky_streak_pud = 1.;
+const sky_streak_w = 1.;
+fn sky_ls_lamps() -> u32 { return 0u; }
+fn st_noise(p: vec2f) -> f32 { return 0.; }
+// The fixture only needs the street, headlight and dedicated tail paths.
+const SF_CAR_LAMPS = false;
+const SF_REAR_LAMP_KIND = 8u;
+const SF_SIGNAL_SPILL = false;
+const SF_REAR_LAMPS = false;
+const NT_SIGNAL_KIND = 6u;
+const NT_REAR_KIND = 7u;
+const NT_REAR_V = 1.;
+const NT_REAR_H = 1.;
+const NT_SIGNAL_V = 1.;
+const NT_SIGNAL_H = 1.;
+fn nt_lobe(l: vec3f, d: vec3f, a: f32, b: f32) -> f32 { return 0.; }
+fn sf_rear_lamp_shape(l: vec3f, d: vec3f) -> f32 { return 0.; }
+"#;
+        src += crate::light_shadow::use_wgsl(atlas).split_once("fn ls_led(").unwrap().0;
+        for line in sky.lines().filter(|s| [
+            "const SKY_CINE_COBRA_", "const SKY_CINE_BEAM_", "const SKY_CINE_SRC_",
+            "const SKY_CINE_STREAK_", "const SKY_CINE_PUDDLE_ALPHA:", "const SKY_HEAD_STRAY",
+            "const SKY_NEON_KIND:", "const SKY_STREAK_CAP:",
+        ].iter().any(|k| s.starts_with(*k))) {
+            src += line;
+            src += "\n";
+        }
+        for name in ["sky_cine_cobra", "sky_head_glare", "sky_cine_low_beam", "sky_cine_film"] {
+            src += &block(&sky, &format!("fn {name}("));
+        }
+        if source_lighting {
+            src += &block(&sky, "fn sky_streak_window(");
+        }
+        src += &block(&sky, "fn sky_cine_streaks(");
+        src += r#"
+@compute @workgroup_size(1)
+fn furnace(@builtin(global_invocation_id) id: vec3u) {
+    let index = id.z * arrayLength(&samples) / 2u + id.x * 8u + id.y;
+    let i = id.z * 8u + id.y;
+    let world = vec3f(0.);
+    let n = vec3f(0.,1.,0.);
+    let v = vec3f(0.,0.6,-0.8);
+    let x = -1.26 + f32(id.x) * 0.04;
+    let depth = select(select(5., 0.25, i == 13u), 10., i == 14u);
+    lx_light_shadow_table[0] = vec4f(1.,1.,128.,1.);
+    lx_light_shadow_table[1] = vec4f(1.,0.,0.,0.);
+    lx_light_shadow_table[2] = vec4f(0.,-0.8,0.6,0.);
+    lx_light_shadow_table[3] = vec4f(0.,-0.6,-0.8,depth);
+    lx_light_shadow_table[4] = vec4f(1.,1.,x,0.);
+    lx_light_shadow_table[5] = vec4f(1.,9.,select(1.,0.,i==4u),0.015625);
+    if (i == 15u) {
+        samples[index] = ls_light_visibility(0u, world, n);
+        return;
+    }
+    skyu.res = vec4f(vec2f(textureDimensions(lk_ao)),0.,0.);
+    skyu.lights = vec4u(1u);
+    skyu.night = vec4f(select(0.,1.,i==10u));
+    sky_clusters[33] = 1u;
+    var li: SkyLight;
+    li.pos = vec3f(0.,3.,4.);
+    li.dir = vec3f(0.,-0.6,-0.8);
+    li.cos_inner = 0.95;
+    li.cos_outer = 0.;
+    li.color = vec3f(1.,0.7,0.3);
+    li.intensity = select(25.,0.,i==1u);
+    li.size = 0.04;
+    li.range = 10.;
+    li.kind = 3u;
+    li.pad = 1.;
+    switch (i) {
+        case 2u: { li.pad = -1.; }
+        case 3u: { li.pad = 2.; }
+        case 6u: { li.range = 5.; }
+        case 7u, 10u: { li.range = 4.; }
+        case 8u: { li.range = 0.; li.pad = 0.; li.kind = 64u; }
+        case 9u: { li.range = 0.; }
+        case 11u: { li.kind = 1u; }
+        case 12u: { li.pad = 0.; }
+        default: {}
+    }
+    sky_lights[0] = li;
+    let le_st = 1.;
+    let is_thin_glass_loc = i == 5u;
+    var out = vec3f(0.);
+"#;
+        src += sky.lines().find(|s| s.contains("out = out + sky_cine_streaks(")).unwrap();
+        src += "\n    samples[index] = out.r;\n}\n";
+        src
+    };
+    let opts = crate::GpuOptions::default();
+    let ctx = match crate::GpuContext::new(crate::GpuContext::create_instance(&opts), None, opts) {
+        Ok(ctx) => ctx,
+        Err(e) if e.to_string().contains("no GPU adapter") => {
+            eprintln!("SKIP wet streak GPU readback: {e}");
+            return;
+        }
+        Err(e) => panic!("{e}"),
+    };
+    let before = shadow_strip(&ctx, source(false, true));
+    let after = shadow_strip(&ctx, source(true, true));
+    let no_atlas = shadow_strip(&ctx, source(true, false));
+    // At the reflected direction H=N, with a smooth puddle and a spot
+    // subtending radius 0.3 / (2 * 5), the film BRDF simplifies to this.
+    let a = 0.006 + 0.3 / 10.;
+    let fresnel = 0.02 + 0.98 * 0.4_f32.powi(5);
+    let peak = fresnel / (4. * std::f32::consts::PI * a * a * f32::hypot(0.8 * a, 0.6));
+    let window = |range: f32| (1. - (5. / range).powi(4)).max(0.).powi(2);
+    let close = |a: f32, b: f32| {
+        assert!((a-b).abs() < 0.0001 * b.abs().max(1.), "{a} != {b}");
+    };
+    // Left side is blocked, right side is clear. The atlas rim fades
+    // back to unoccluded, then the lookup returns its outside value.
+    close(after.1[14][7], 0.);
+    close(after.1[50][7], 1.);
+    close(after.1[0][7], 1.);
+    assert!((0.1..0.95).contains(&after.1[8][7]));
+    for j in 0..64 {
+        let visibility = after.1[j][7];
+        close(before.0[j][0], peak);
+        close(before.0[j][7], peak);
+        assert!(before.1[j][0] > 0. && before.1[j][3] > 0.);
+        for i in 0..15 {
+            let get = |strip: &(Vec<[f32; 8]>, Vec<[f32; 8]>)| {
+                if i < 8 { strip.0[j][i] } else { strip.1[j][i-8] }
+            };
+            let energy = match i {
+                1 | 6 | 7 | 9 => 0.,
+                8 => get(&before),
+                10 => get(&before) * window(4. * 1.42),
+                _ => get(&before) * window(10.),
+            };
+            let shadow = if matches!(i, 0 | 10 | 11) { visibility } else { 1. };
+            close(get(&after), energy * shadow);
+            close(get(&no_atlas), energy);
+        }
+    }
+    eprintln!("wet streak blocked, open, fallback, off: {:.6} {:.6} {:.6} {:.6}",
+        after.0[14][0], after.0[50][0], after.0[14][2], after.0[14][1]);
+}
+
+// Exercise the actual local-light attenuation and PCF code with identical
+// light, geometry and AO. Only atlas scheduling and tile coverage change.
+fn local_atlas_probe(features: ShaderFeatures, atlas: bool) -> String {
+    let (sky, garage) = with_shader_features(features, || {
+        (sf_select(crate::wgsl!("sky_light.wgsl")), crate::garage_lights::consts_wgsl())
+    });
+    let local = sky.split_once("fn sky_local_lights_ao(").unwrap().1;
+    let start = local.find("if (LS_SHADER &&").unwrap();
+    let branch = local[start..].split_once("\n        if (e > 0.0) {").unwrap().0;
+    let core = crate::wgsl!("sky_light_core.wgsl");
+    let light = &core[core.find("struct SkyLight {").unwrap()..];
+    let mut src = light[..light.find("\n}").unwrap() + 2].to_string() + "\n";
+    src += garage.lines().find(|s| s.starts_with("const GL_KIND:")).unwrap();
+    src += r#"
+@group(0) @binding(0) var<storage, read_write> samples: array<f32>;
+@group(0) @binding(1) var lx_light_shadow_atlas: texture_depth_2d_array;
+@group(0) @binding(2) var lk_shadow_cmp: sampler_comparison;
+@group(0) @binding(3) var lk_ao: texture_2d<f32>;
+var<private> lx_light_shadow_table: array<vec4f, 6>;
+const SF_STATION_PATINA = false;
+const GL_CINEMATIC = false;
+"#;
+    src += crate::light_shadow::use_wgsl(atlas).split_once("fn ls_led(").unwrap().0;
+    src += r#"
+@compute @workgroup_size(1)
+fn furnace(@builtin(global_invocation_id) id: vec3u) {
+    let index = id.z * arrayLength(&samples) / 2u + id.x * 8u + id.y;
+    let i = id.z * 8u + id.y;
+    let world = vec3f(0.);
+    let n = vec3f(0.,1.,0.);
+    let x = -1.26 + f32(id.x) * 0.04;
+    lx_light_shadow_table[0] = vec4f(1.,1.,128.,1.);
+    lx_light_shadow_table[1] = vec4f(1.,0.,0.,0.);
+    lx_light_shadow_table[2] = vec4f(0.,-0.8,0.6,0.);
+    lx_light_shadow_table[3] = vec4f(0.,-0.6,-0.8,5.);
+    lx_light_shadow_table[4] = vec4f(1.,1.,x,0.);
+    lx_light_shadow_table[5] = vec4f(1.,9.,1.,0.015625);
+    if (i == 15u) {
+        samples[index] = ls_light_visibility(0u, world, n);
+        return;
+    }
+    // Zero means the selection pass slept. Minus one means it ran and
+    // left this same light unassigned. Positive one is the first tile.
+    var li: SkyLight;
+    li.kind = 4u;
+    li.pos = vec3f(0.,3.,4.);
+    li.pad = select(0., -1., i % 2u == 1u);
+    li.cos_outer = -0.33;
+    switch (i) {
+        case 2u, 3u: { li.kind = GL_KIND; }
+        case 4u, 5u: { li.kind = 11u; }
+        case 6u, 7u: { li.kind = 11u; li.pad = 1.; }
+        case 8u, 9u: { li.kind = 3u; }
+        case 10u: { li.kind = 3u; li.pad = 1.; }
+        case 11u: { li.kind = 1u; li.pad = 1.; }
+        case 12u: { li.kind = 0u; li.pad = 1.; }
+        case 13u: { li.kind = 2u; }
+        case 14u: { li.kind = 0u; }
+        default: {}
+    }
+    let is_neon = li.kind == 9u;
+    let is_shop = li.kind == 4u && li.cos_outer >= 0.;
+    let interior_diffuser = (li.kind == 4u || li.kind == 11u) && li.cos_outer < 0.;
+    let int_pbr = true;
+    let is_thin_glass_loc = i == 7u;
+    let gl_soffit_wash = false;
+    let ao = select(select(0.25, 0., id.x == 0u), 1., id.x == 63u);
+    var e = 1.;
+"#;
+    src += branch;
+    src += "\n    samples[index] = e;\n}\n";
+    src
+}
+
+#[test]
+fn source_local_atlas_shader_permutations() {
+    for source_lighting in [false, true] {
+        for (garage_lights, interior_volumes, supermarket) in [
+            (false, false, false), (true, true, false), (true, false, true),
+        ] {
+            let src = local_atlas_probe(ShaderFeatures {
+                source_lighting, garage_lights, interior_volumes, supermarket,
+                ..ShaderFeatures::NONE
+            }, true);
+            let module = wgpu::naga::front::wgsl::parse_str(&src)
+                .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+            wgpu::naga::valid::Validator::new(
+                wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all(),
+            ).validate(&module).unwrap();
+        }
+    }
+}
+
+#[test]
+fn source_local_atlas_gpu_unassigned_is_stable_and_mapped_lights_cast_shadows() {
+    let opts = crate::GpuOptions::default();
+    let ctx = match crate::GpuContext::new(crate::GpuContext::create_instance(&opts), None, opts) {
+        Ok(ctx) => ctx,
+        Err(e) if e.to_string().contains("no GPU adapter") => {
+            eprintln!("SKIP local atlas GPU readback: {e}");
+            return;
+        }
+        Err(e) => panic!("{e}"),
+    };
+    let probe = |source_lighting, atlas| shadow_strip(&ctx, local_atlas_probe(ShaderFeatures {
+        source_lighting, garage_lights: true, interior_volumes: true, ..ShaderFeatures::NONE
+    }, atlas));
+    let legacy = probe(false, true);
+    let active = probe(true, true);
+    let no_atlas = probe(true, false);
+    let close = |a: f32, b: f32| assert!((a - b).abs() < 0.0001, "{a} != {b}");
+    close(active.1[14][7], 0.);
+    close(active.1[50][7], 1.);
+    assert!((0.1..0.95).contains(&active.1[8][7]));
+    for j in 0..64 {
+        let ao = match j { 0 => 0., 63 => 1., _ => 0.25 };
+        let tube = 1. - 0.68 * (1. - ao);
+        let garage = 1. - 0.82 * (1. - ao);
+        let visible = active.1[j][7];
+        // Negative control: scheduling a different lamp changed this tube.
+        close(legacy.0[j][0], tube);
+        close(legacy.0[j][1], ao);
+        close(legacy.1[j][0], 1.);
+        close(legacy.1[j][1], ao);
+        for i in 0..2 {
+            close(active.0[j][i], tube);
+            close(active.0[j][2 + i], garage);
+            close(active.0[j][4 + i], ao);
+            close(active.1[j][i], ao);
+            close(no_atlas.0[j][i], tube);
+            close(no_atlas.0[j][2 + i], garage);
+            close(no_atlas.1[j][i], 1.);
+        }
+        close(active.0[j][6], ao * visible);
+        close(active.0[j][7], ao); // mapped thin glass keeps the existing exception
+        for i in 2..=4 { close(active.1[j][i], ao * visible); }
+        close(active.1[j][5], ao); // other direct point light
+        close(active.1[j][6], ao); // unassigned street lamp
+    }
+    eprintln!("tube skipped/unassigned legacy={:?} source={:?} garage={:?} blocked={} clear={}",
+        &legacy.0[14][..2], &active.0[14][..2], &active.0[14][2..4],
+        active.0[14][6], active.0[50][6]);
+}

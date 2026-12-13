@@ -97,15 +97,19 @@ pub const SAMPLE_WGSL: &str = include_str!("radiance_cache_sample.wgsl");
 /// Core DDGI compute update WGSL (expects `sample_wgsl_at(1)` prepended + `RtScene::module_source`).
 const UPDATE_WGSL: &str = include_str!("radiance_cache.wgsl");
 
+// RcProbe carries a second vec4 only for the queued relocation.
+fn probe_state_bytes() -> u64 {
+    let f = crate::look::shader_features();
+    let stride = if f.dynamic_lighting && f.radiance_cache { 32 } else { 16 };
+    TOTAL_PROBES as u64 * stride
+}
+
 /// Return [`SAMPLE_WGSL`] with its `@group(3)` bindings remapped to `@group(group)`.
 /// Use `group = 3` for `rt_gi.wgsl` / `rt_reflect.wgsl` and `group = 1` for
 /// `radiance_cache.wgsl` / `rt_composite.wgsl`.
 pub fn sample_wgsl_at(group: u32) -> String {
-    if group == 3 {
-        SAMPLE_WGSL.to_string()
-    } else {
-        SAMPLE_WGSL.replace("@group(3)", &format!("@group({group})"))
-    }
+    let source = crate::look::sf_select(SAMPLE_WGSL);
+    if group == 3 { source } else { source.replace("@group(3)", &format!("@group({group})")) }
 }
 
 /// Full compute shader source for `radiance_cache.wgsl`, composed through
@@ -439,7 +443,7 @@ pub fn frame_rotation_quat(frame_idx: u32) -> [f32; 4] {
 pub fn compute_target_bytes() -> u64 {
     let irr_bytes = (IRR_ATLAS_W as u64) * (IRR_ATLAS_H as u64) * (CASCADES as u64) * 8;
     let vis_bytes = (VIS_ATLAS_W as u64) * (VIS_ATLAS_H as u64) * (CASCADES as u64) * 8;
-    let state_bytes = (TOTAL_PROBES as u64) * 16;
+    let state_bytes = probe_state_bytes();
     let update_list_bytes = (MAX_ACTIVE_PROBES as u64) * 16;
     let reset_list_bytes = (TOTAL_PROBES as u64) * 4;
     let ray_scratch_bytes = (MAX_ACTIVE_PROBES as u64) * (MAX_RAYS_PER_PROBE as u64) * 16;
@@ -811,7 +815,7 @@ impl RadianceCache {
         let rw_storage = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST;
         let probe_state_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("rc-probe-state"),
-            size: (TOTAL_PROBES * 16) as u64,
+            size: probe_state_bytes(),
             usage: rw_storage,
             mapped_at_creation: false,
         });
@@ -1320,12 +1324,95 @@ mod tests {
     }
 
     #[test]
+    fn dynamic_probe_relocation_and_support_gpu() {
+        let opts = crate::GpuOptions::default();
+        let ctx = match crate::GpuContext::new(crate::GpuContext::create_instance(&opts), None, opts) {
+            Ok(ctx) => ctx,
+            Err(e) if e.to_string().contains("no GPU adapter") => {
+                eprintln!("SKIP radiance cache GPU: {e}");
+                return;
+            }
+            Err(e) => panic!("{e}"),
+        };
+        // Exercise the two update helpers and the sampler's weighting on a
+        // single block-cascade probe. No scene, ray extension or atlas needed.
+        let d = &ctx.device;
+        let run = |dynamic_lighting| {
+            let features = ShaderFeatures { dynamic_lighting, radiance_cache: true, ..ShaderFeatures::NONE };
+            let src = look::with_shader_features(features, || {
+                let update = look::sf_select(UPDATE_WGSL);
+                let begin = update.find("fn rc_trace_state(").unwrap();
+                let end = update[begin..].find("@compute").unwrap() + begin;
+                sample_wgsl_at(1) + "\n" + &update[begin..end] + r#"
+@group(0) @binding(0) var<storage, read_write> result: array<vec4f, 6>;
+@compute @workgroup_size(1)
+fn check_probe() {
+    // A half-metre relocation, then a centimetre of settling in an 8 m cell.
+    let a = rc_publish_probe(vec4f(0., 0., 0., 11.), vec3f(.5, 0., 0.), 8.);
+    let b = rc_publish_probe(rc_trace_state(a), vec3f(.51, 0., 0.), 8.);
+    result[0] = a.published;
+    result[1] = rc_trace_state(a);
+    result[2] = b.published;
+    result[3] = rc_trace_state(b);
+    // Eight equal open taps vs one tap facing away from the receiver.
+    result[4] = vec4f(8. * rc_tap_weights(.125, 1., 1., 1., 1., 1.),
+                     rc_tap_weights(1., .02, 1., 1., 1., 1.));
+    // Occluded or largely backfacing: both cases must lose confidence.
+    result[5] = vec4f(rc_tap_weights(1., 1., .01, 1., 1., 1.),
+                     rc_tap_weights(1., 1., 1., .05, 1., 1.));
+}
+"#
+            });
+            let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("probe relocation"), source: wgpu::ShaderSource::Wgsl(src.into()),
+            });
+            let pipeline = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: None, layout: None, module: &module, entry_point: Some("check_probe"),
+                compilation_options: Default::default(), cache: None,
+            });
+            let size = 6 * 16;
+            let buffer = |usage| d.create_buffer(&wgpu::BufferDescriptor { label: None, size, usage, mapped_at_creation: false });
+            let out = buffer(wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
+            let read = buffer(wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
+            let group = d.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: None, layout: &pipeline.get_bind_group_layout(0),
+                entries: &[wgpu::BindGroupEntry { binding: 0, resource: out.as_entire_binding() }],
+            });
+            let mut enc = d.create_command_encoder(&Default::default());
+            {
+                let mut pass = enc.begin_compute_pass(&Default::default());
+                pass.set_pipeline(&pipeline);
+                pass.set_bind_group(0, &group, &[]);
+                pass.dispatch_workgroups(1, 1, 1);
+            }
+            enc.copy_buffer_to_buffer(&out, 0, &read, 0, size);
+            ctx.queue.submit([enc.finish()]);
+            bytemuck::pod_collect_to_vec::<u8, [f32; 4]>(&crate::read_mapped(&ctx, &read).unwrap())
+        };
+        let legacy = run(false);
+        assert_eq!(legacy[0], [0.5, 0., 0., 12.]);
+        assert_eq!(legacy[0], legacy[1]);
+        assert!(legacy[4][0] < 0.4 && legacy[4][1] == 1. && legacy[4][3] == 1.);
+        assert_eq!(legacy[5][1], 1.);
+        let revised = run(true);
+        assert_eq!(revised[0], [0., 0., 0., 12.]);
+        assert_eq!(revised[1], [0.5, 0., 0., 0.]);
+        assert_eq!(revised[2], [0.5, 0., 0., 1.]);
+        assert_eq!(revised[3], [0.51, 0., 0., 1.]);
+        assert_eq!(revised[4][..2], [1., 1.]);
+        for pair in [&revised[4][2..], &revised[5][..2], &revised[5][2..]] {
+            assert!(pair[0] < 0.02 && pair[0] == pair[1], "untrusted support: {pair:?}");
+        }
+    }
+
+    #[test]
     fn rc_uniform_layout_and_wgsl_validation() {
         assert_eq!(std::mem::size_of::<RcUniform>(), 192);
         assert_eq!(std::mem::size_of::<RcUniform>() % 16, 0);
 
-        let variants: [(&str, ShaderFeatures); 5] = [
+        let variants: [(&str, ShaderFeatures); 6] = [
             ("NONE", ShaderFeatures::NONE),
+            ("DYNAMIC", ShaderFeatures { dynamic_lighting: true, radiance_cache: true, ..ShaderFeatures::NONE }),
             ("ALL", ShaderFeatures::ALL),
             ("RT_REFINE", ShaderFeatures { rt_refine: true, ..ShaderFeatures::NONE }),
             ("INTERIOR_PBR", ShaderFeatures { interior_pbr: true, rt_refine: true, ..ShaderFeatures::NONE }),
@@ -1338,6 +1425,9 @@ mod tests {
         for (name, sf) in variants {
             let src = look::with_shader_features(sf, shader_source);
             let module = validate_wgsl(name, &src);
+            let (_, probe) = module.types.iter().find(|(_, t)| t.name.as_deref() == Some("RcProbe")).unwrap();
+            let wgpu::naga::TypeInner::Struct { span: stride, .. } = probe.inner else { panic!("RcProbe is not a struct") };
+            assert_eq!(u64::from(stride) * TOTAL_PROBES as u64, look::with_shader_features(sf, probe_state_bytes));
             let (_, ty) = module
                 .types
                 .iter()
@@ -1366,6 +1456,35 @@ fn test_sample() {
 "#;
         validate_wgsl("sample_group3", &format!("{}\n{}", SAMPLE_WGSL, probe_ep));
         validate_wgsl("sample_group1", &format!("{}\n{}", sample_wgsl_at(1), probe_ep));
+    }
+
+    #[test]
+    fn dynamic_lighting_composes_cache_reflections_and_fallback() {
+        for cached in [false, true] {
+            for rt_refine in [false, true] {
+                let f = ShaderFeatures {
+                    dynamic_lighting: true,
+                    radiance_cache: cached,
+                    hybrid_reflect: true,
+                    rt_reflect: true,
+                    rt_refine,
+                    photoreal: rt_refine,
+                    ..ShaderFeatures::ALL
+                };
+                look::with_shader_features(f, || {
+                    let refl = crate::rt_reflect::shader_source();
+                    assert_eq!(refl.contains("fn rr_bounced_hit("), cached);
+                    assert_eq!(refl.contains("fn rc_sample_irradiance("), cached);
+                    validate_wgsl("reflected radiance", &refl);
+                    validate_wgsl("probe cache", &shader_source());
+                    let composite = crate::rt_composite::shader_source();
+                    assert_eq!(composite.contains("let ddgi_e = ddgi.rgb;"), cached);
+                    assert!(!composite.contains("ddgi.rgb + look.ambient"));
+                    validate_wgsl("composite", &composite);
+                    validate_wgsl("GI", &crate::rt_gi::shader_source());
+                });
+            }
+        }
     }
 
     #[test]

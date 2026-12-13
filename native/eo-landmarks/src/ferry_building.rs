@@ -1550,11 +1550,11 @@ impl B {
                 let (y0, y1) = (y + 0.16, y + ht - 0.15);
                 if self.arch_v2 {
                     let prof = [[r * 0.72, base + y0], [r, base + y0 + (y1 - y0) * 0.34], [r * 0.58, base + y0 + (y1 - y0) * 0.74], [r * 0.75, base + y1]];
-                    self.mesh(k_trim).lathe(c[0], c[2], &prof, sides, col, None, None);
+                    self.mesh(k_trim).round_lathe(c[0], c[2], &prof, sides, col);
                 } else {
                     let prof = [[r * 0.7, y0], [r * 0.75, y0 + 0.06], [r, y0 + (y1 - y0) * 0.3], [r * 0.55, y0 + (y1 - y0) * 0.72], [r * 0.6, y1 - 0.05], [r * 0.75, y1]];
                     let prof: Vec<[f64; 2]> = prof.iter().map(|[a, yy]| [*a, base + yy]).collect();
-                    self.mesh(k_trim).lathe(c[0], c[2], &prof, sides, col, None, None);
+                    self.mesh(k_trim).round_lathe(c[0], c[2], &prof, sides, col);
                 }
             }
             // the pedestal at the wall's start corner (each corner once)
@@ -1566,7 +1566,7 @@ impl B {
                 let urn_sides = if self.arch_v2 { 6 } else { 8 };
                 let prof = [[0.16, y0], [0.12, y0 + 0.12], [0.2, y0 + u * 0.35], [0.24, y0 + u * 0.55], [0.13, y0 + u * 0.75], [0.07, y0 + u * 0.85], [0.1, y0 + u * 0.9], [0.0, y0 + u]];
                 let prof: Vec<[f64; 2]> = prof.iter().map(|[a, yy]| [*a, base + yy]).collect();
-                self.mesh(k_trim).lathe(c[0], c[2], &prof, urn_sides, col, None, None);
+                self.mesh(k_trim).round_lathe(c[0], c[2], &prof, urn_sides, col);
             }
         }
     }
@@ -2306,7 +2306,7 @@ pub fn build_stitched(
                     let base = b.f.base;
                     let prof = [[cd * 0.62, y0 + 0.9], [cd * 0.56, y0 + 1.15], [cd * 0.5, y0 + 1.25], [cd * 0.5, pc0 - 1.0], [cd * 0.45, pc0 - 0.9], [cd * 0.6, pc0 - 0.45], [cd * 0.72, pc0 - 0.2], [cd * 0.72, pc0]];
                     let prof: Vec<[f64; 2]> = prof.iter().map(|[rr, y]| [*rr, base + y]).collect();
-                    b.mesh(F::Trim).lathe(c[0], c[2], &prof, 12, col_tone, None, None);
+                    b.mesh(F::Trim).round_lathe(c[0], c[2], &prof, 12, col_tone);
                 }
             }
         }
@@ -2800,7 +2800,7 @@ pub fn build_stitched(
                             [0.25, spring],
                         ];
                         let prof: Vec<[f64; 2]> = prof.iter().map(|[r, yy]| [*r, base + yy]).collect();
-                        b.mesh(F::TowerTrim).lathe(c[0], c[2], &prof, 10, col_tone, None, None);
+                        b.mesh(F::TowerTrim).round_lathe(c[0], c[2], &prof, 10, col_tone);
                     }
                     for s0 in [-0.14, w.len - pier + 0.14] {
                         b.wbox(F::Tower, &w, [s0, s0 + pier], [y, stg.top_m - 0.4], [0.0, 0.14], false, false, 1.0);
@@ -2832,7 +2832,7 @@ pub fn build_stitched(
                         let prof = [[0.36, y0], [0.36, y0 + 0.2], [0.27, y0 + 0.32], [0.25, y1 - 0.55], [0.3, y1 - 0.35], [0.38, y1 - 0.12], [0.38, y1]];
                         let prof: Vec<[f64; 2]> = prof.iter().map(|[r, yy]| [*r, base + yy]).collect();
                         let col = b.tone(F::TowerTrim);
-                        b.mesh(F::TowerTrim).lathe(c[0], c[2], &prof, 10, col, None, None);
+                        b.mesh(F::TowerTrim).round_lathe(c[0], c[2], &prof, 10, col);
                     }
                 }
             }
@@ -2876,10 +2876,10 @@ pub fn build_stitched(
         .map(|[r, yy]| [*r, base + yy])
         .collect();
         let trim = b.tone(F::TowerTrim);
-        b.mesh(F::TowerTrim).lathe(c[0], c[2], &prof, 20, trim, None, None);
+        b.mesh(F::TowerTrim).round_lathe(c[0], c[2], &prof, 20, trim);
         let pole = [[0.09, base + t.finial_top_m], [0.05, base + t.flagstaff_top_m], [0.0, base + t.flagstaff_top_m]];
         let white = b.tone(F::Dial);
-        b.mesh(F::Dial).lathe(c[0], c[2], &pole, 8, white, None, None);
+        b.mesh(F::Dial).round_lathe(c[0], c[2], &pole, 8, white);
     }
 
     // ---- the forecourt: flush graded western promenade apron + Embarcadero "Ribbon of Light" ----

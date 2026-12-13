@@ -681,6 +681,10 @@ impl WorldGround {
 }
 
 impl GroundProvider for WorldGround {
+    fn hard_paving_y(&self, x: f64, z: f64) -> Option<f64> {
+        self.inner.hard_paving_y(x, z)
+    }
+
     fn ground_y(&self, x: f64, z: f64) -> f64 {
         let d_in = self.distance_inside_city(x, z);
         let Some(regional) = &self.regional else {

@@ -19,6 +19,7 @@ pub mod lit_fog;
 pub mod moon;
 pub mod night;
 pub mod night_photometry;
+pub mod night_sky;
 pub mod photo;
 pub mod photometry;
 pub mod shops;

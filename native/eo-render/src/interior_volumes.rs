@@ -34,6 +34,10 @@ pub const IV_PORTAL_RIGHT: u32 = 1 << 3;
 /// Translucent glass roof / canopy partial filter: `portal_rect[0]` = `sky_seal` (`0..1`),
 /// `portal_rect[1]` = `sun_seal` (`0..1`).
 pub const IV_PORTAL_TRANSLUCENT_ROOF: u32 = 1 << 4;
+// Explicit side ownership distinguishes an empty open-side mask (walls)
+// from an old roof-only record (unspecified sides). No extra GPU fields.
+const IV_ROOF_SIDES: u32 = 1 << 5;
+const IV_SIDES: u32 = IV_PORTAL_FRONT | IV_PORTAL_BACK | IV_PORTAL_LEFT | IV_PORTAL_RIGHT;
 
 /// High flag bit OR'd into `GpuShopLight::kind` to promote a key interior practical
 /// (e.g. Embarcadero concourse/atrium/platform hero bay, Conservatory dome uplight,
@@ -175,8 +179,39 @@ impl InteriorVolume {
         self
     }
 
+    /// Legacy canopy filter. Use `with_skylight` or `with_roof_sides` when wall coverage is known.
     pub fn with_translucent_roof(mut self, sky_seal: f32, sun_seal: f32) -> Self {
         self.portal_rect = [sky_seal.clamp(0.0, 1.0), sun_seal.clamp(0.0, 1.0), IV_PORTAL_TRANSLUCENT_ROOF as f32, 0.0];
+        self
+    }
+
+    /// Roof filter over four solid walls. Seal coefficients run from clear (0) to opaque (1).
+    pub fn with_skylight(self, sky_seal: f32, sun_seal: f32) -> Self {
+        self.with_roof_sides(sky_seal, sun_seal, 0)
+    }
+
+    /// Roof filter with independent full-side openings, specified by the
+    /// IV_PORTAL_FRONT/BACK/LEFT/RIGHT bits. The side fade is independent of
+    /// both roof coefficients, including when a roof closes completely.
+    pub fn with_roof_sides(self, sky_seal: f32, sun_seal: f32, open_sides: u32) -> Self {
+        let mut v = self.with_translucent_roof(sky_seal, sun_seal);
+        v.portal_rect[2] = (IV_PORTAL_TRANSLUCENT_ROOF | IV_ROOF_SIDES | (open_sides & IV_SIDES)) as f32;
+        v
+    }
+
+    pub(crate) fn for_lighting(mut self, enclosed: bool) -> Self {
+        // Off restores the original canopy record. Only legacy roof-only
+        // records infer a sealed box from an exactly opaque roof.
+        if !enclosed && (self.portal_rect[2] as u32 & IV_ROOF_SIDES) != 0 {
+            self.portal_rect[2] = IV_PORTAL_TRANSLUCENT_ROOF as f32;
+        }
+        let both = IV_SEAL_SKY | IV_SEAL_SUN;
+        if enclosed && self.flags() & both == both
+            && self.portal_rect[2] == IV_PORTAL_TRANSLUCENT_ROOF as f32
+            && self.portal_rect[0] == 1. && self.portal_rect[1] == 1.
+        {
+            self.portal_rect = [0.; 4];
+        }
         self
     }
 
@@ -233,8 +268,12 @@ impl InteriorVolume {
             && world[1] <= self.y_bounds_flags[1]
     }
 
-    /// CPU mirror of `interior_volumes.wgsl::iv_volume_weight`.
+    /// CPU mirror of `look_common.wgsl::iv_box_weight`.
     pub fn eval_weight(&self, world: [f32; 3]) -> f32 {
+        self.weight_for(world, crate::look::shader_features().enclosed_light)
+    }
+
+    fn weight_for(&self, world: [f32; 3], enclosed: bool) -> f32 {
         fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
             let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
             t * t * (3.0 - 2.0 * t)
@@ -251,21 +290,36 @@ impl InteriorVolume {
             return 0.0;
         }
         let [lx, lz] = self.world_to_local([world[0], world[2]]);
-        let side_mask = self.portal_rect[2].max(0.0).round() as u32;
+        let side_mask = self.for_lighting(enclosed).portal_rect[2].max(0.0).round() as u32;
         let flags = self.flags();
         let closed_box = side_mask == 0 && (flags & (IV_SEAL_SUN | IV_SEAL_SKY)) == (IV_SEAL_SUN | IV_SEAL_SKY);
-        let wall_pad = if closed_box { 0.35 } else { 0.0 };
+        let explicit_roof = side_mask & IV_ROOF_SIDES != 0;
+        let portal_box = enclosed && (explicit_roof || (side_mask & IV_SIDES != 0
+            && (flags & (IV_SEAL_SUN | IV_SEAL_SKY)) == (IV_SEAL_SUN | IV_SEAL_SKY)));
+        let wall_pad = if closed_box { 0.35 } else if portal_box { 0.05 } else { 0.0 };
         if lx < -wall_pad || lx > w + wall_pad || lz < -wall_pad || lz > d + wall_pad {
             return 0.0;
         }
         let (in_y, in_box) = if closed_box {
             (
                 smoothstep(floor_y - fade, floor_y - 0.02, world[1])
-                    * (1.0 - smoothstep(ceil_y - 0.04, ceil_y + 0.10, world[1])),
+                    * (1.0 - smoothstep(if enclosed { ceil_y } else { ceil_y - 0.04 }, ceil_y + 0.10, world[1])),
                 smoothstep(-0.35, 0.0, lx)
                     * (1.0 - smoothstep(w, w + 0.35, lx))
                     * smoothstep(-0.35, 0.0, lz)
                     * (1.0 - smoothstep(d, d + 0.35, lz)),
+            )
+        } else if portal_box {
+            let edge = fade.min(w.min(d) * 0.25);
+            let side = |s, distance| if side_mask & s != 0 {
+                smoothstep(0., edge, distance)
+            } else {
+                smoothstep(-0.05, 0., distance)
+            };
+            (
+                smoothstep(floor_y - fade, floor_y - 0.02, world[1]) * (1. - smoothstep(ceil_y, ceil_y + 0.05, world[1])),
+                side(IV_PORTAL_LEFT, lx) * side(IV_PORTAL_RIGHT, w - lx)
+                    * side(IV_PORTAL_FRONT, lz) * side(IV_PORTAL_BACK, d - lz),
             )
         } else {
             let edge = fade.min(w.min(d) * 0.25);
@@ -282,8 +336,9 @@ impl InteriorVolume {
         if base <= 1e-4 {
             return 0.0;
         }
-        let open_sides = side_mask & 15;
-        if open_sides == 0 {
+        // Roof xy are filter coefficients, never a doorway interval.
+        let open_sides = side_mask & IV_SIDES;
+        if open_sides == 0 || explicit_roof {
             return base;
         }
         let reach = self.portal_rect[3].max(0.5);
@@ -435,6 +490,151 @@ mod tests {
         assert!((deep - 1.0).abs() < 1e-4, "deep inside market: {deep}");
         assert!(doorway > 0.30 && doorway < 0.75, "doorway daylight bleed: {doorway}");
         assert_eq!(vol.eval_weight(at(12.0, 12.0, 12.0)), 0.0, "above ceiling");
+    }
+
+    #[test]
+    fn enclosed_light_portal_keeps_closed_surfaces_sealed() {
+        let enclosure = InteriorEnclosure::from_basis([0.; 2], [1., 0.], [0., 1.], 0., 4.).unwrap();
+        let v = InteriorVolume::from_enclosure(enclosure);
+        let closed = v.with_portal(0., 0., 0, 0.);
+        let shut = v.with_translucent_roof(1., 1.);
+        assert_eq!(shut.for_lighting(true).portal_rect, closed.portal_rect);
+        assert_eq!(shut.for_lighting(false).portal_rect, shut.portal_rect);
+        for partial in [v.with_translucent_roof(0.99, 1.), v.with_translucent_roof(1., 0.99)] {
+            assert_eq!(partial.for_lighting(true).portal_rect, partial.portal_rect);
+        }
+        for delta in [0., 0.008, 0.03] {
+            for p in [[24. - delta, 2., 12.], [12., 2., 24. - delta], [12., 4. - delta, 12.]] {
+                assert_eq!(v.weight_for(p, true), 1., "solid surface {p:?}");
+                assert_eq!(closed.weight_for(p, true), 1., "closed box {p:?}");
+                assert_eq!(shut.weight_for(p, true), 1., "closed skylight {p:?}");
+            }
+        }
+        assert!(closed.weight_for([12., 4., 12.], false) < 0.81);
+        assert_eq!(v.weight_for([12., 2., 24.], false), 0.);
+        for p in [[0., 2., 12.], [12., 2., 0.], [24.1, 2., 12.], [12., 4.2, 12.]] {
+            assert_eq!(v.weight_for(p, true), 0., "opening or outside {p:?}");
+        }
+        let front = [12., 2., 1.];
+        assert_eq!(v.weight_for(front, false), v.weight_for(front, true));
+    }
+
+    #[test]
+    fn enclosed_light_portal_transfer_and_authored_fill() {
+        let enclosure = InteriorEnclosure::from_basis([0.; 2], [1., 0.], [0., 1.], 0., 4.).unwrap();
+        let volume = InteriorVolume::from_enclosure(enclosure).with_ambient_floor([1.; 3], 0.2);
+        // A smoothstep has value 1/2 at the midpoint. At these points the
+        // solid box has unit weight, so a raw box incorrectly blocks all sky.
+        let front = (0.12 + 3.8) * 0.5;
+        let side = (0.12 + 3.8 * 0.72) * 0.5;
+        let all_sides = volume.with_portal(10.6, 13.4, 15, 3.8);
+        for p in [[12., 2., front], [12., 2., 24. - front], [side, 2., 12.], [24. - side, 2., 12.]] {
+            let (sun, sky) = all_sides.eval_seals(p);
+            assert!((sun - 0.675).abs() < 1e-5 && (sky - 0.675).abs() < 1e-5, "{p:?} sun={sun} sky={sky}");
+            // Unit outdoor irradiance, upward normal (1.08), authored 0.2.
+            let e = (1. - sky) + sky * volume.ambient_floor[3] * 1.08;
+            assert!((e - 0.4708).abs() < 1e-5);
+            let doubled = (1. - sky).powi(2) + sky * volume.ambient_floor[3] * 1.08;
+            assert!(e - doubled > 0.21);
+        }
+        assert_eq!(volume.eval_seals([12., 2., 0.]), (0., 0.));
+        assert_eq!(volume.eval_seals([12., 2., 12.]), (1., 1.));
+        assert_eq!(volume.with_translucent_roof(0., 0.75).eval_seals([12., 2., 12.]), (0.75, 0.));
+        assert!(volume.eval_weight([3., 2., front]) > volume.eval_weight([12., 2., front]));
+    }
+
+    #[test]
+    fn enclosed_light_roof_sides_keep_walls_independent_of_opacity() {
+        use crate::look::{ShaderFeatures, with_shader_features};
+        let room = InteriorVolume::from_basis([0.; 2], [1., 0.], [0., 1.], [10.; 2], 0., 4., IV_SEAL_SKY | IV_SEAL_SUN)
+            .unwrap()
+            .with_portal_fade(0.25);
+        for enclosed_light in [false, true] {
+            with_shader_features(ShaderFeatures { enclosed_light, ..ShaderFeatures::NONE }, || {
+                for (sky, sun) in [(0., 0.), (0., 1.), (1., 0.), (0.99, 1.), (1., 0.99), (1., 1.)] {
+                    let canopy = room.with_translucent_roof(sky, sun);
+                    let skylight = room.with_skylight(sky, sun);
+                    for mask in 0..=IV_SIDES {
+                        let v = room.with_roof_sides(sky, sun, mask);
+                        if mask == 0 {
+                            assert_eq!(v.portal_rect, skylight.portal_rect);
+                        }
+                        if !enclosed_light {
+                            assert_eq!(v.for_lighting(false).portal_rect, canopy.portal_rect);
+                        }
+                        for t in [0., 0.03, 0.125, 0.25] {
+                            for (side, p) in [
+                                (IV_PORTAL_FRONT, [5., 2., t]), (IV_PORTAL_BACK, [5., 2., 10. - t]),
+                                (IV_PORTAL_LEFT, [t, 2., 5.]), (IV_PORTAL_RIGHT, [10. - t, 2., 5.]),
+                            ] {
+                                if !enclosed_light {
+                                    assert_eq!(v.eval_seals(p), canopy.eval_seals(p));
+                                    continue;
+                                }
+                                let u = t / 0.25;
+                                let k = if mask & side == 0 { 1. } else { u * u * (3. - 2. * u) };
+                                let (s, a) = v.eval_seals(p);
+                                assert!((s - k * sun).abs() < 1e-5 && (a - k * sky).abs() < 1e-5,
+                                    "sides={mask}, p={p:?}, sky={sky}, sun={sun}, got {a}, {s}");
+                            }
+                        }
+                        if enclosed_light {
+                            assert_eq!(v.eval_seals([5., 4., 5.]), (sun, sky));
+                            assert_eq!(v.eval_seals([5., 2., -0.06]), (0., 0.));
+                        }
+                    }
+                }
+                let wall = [5., 2., 0.03];
+                let legacy = room.with_translucent_roof(0.99, 1.);
+                assert!(legacy.eval_seals(wall).1 < 0.04);
+                if enclosed_light {
+                    assert_eq!(room.with_skylight(0.99, 1.).eval_seals(wall), (1., 0.99));
+                    // Roof coefficients also specify the active channels in a sky-only volume.
+                    let mut sky_only = room.with_roof_sides(0.7, 0., IV_PORTAL_BACK);
+                    sky_only.y_bounds_flags[2] = IV_SEAL_SKY as f32;
+                    assert_eq!(sky_only.eval_seals(wall), (0., 0.7));
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn enclosed_light_portal_shader_parity() {
+        use crate::look::{ShaderFeatures, with_shader_features};
+        // Check calls in the compiled graph. A shared helper present in the
+        // preamble but bypassed by a hit shader must fail this test.
+        let calls = |m: &naga::Module, from: &str, to: &str| {
+            let (_, f) = m.functions.iter().find(|(_, f)| f.name.as_deref() == Some(from))
+                .unwrap_or_else(|| panic!("missing {from}"));
+            f.expressions.iter().any(|(_, e)| {
+                matches!(e, naga::Expression::CallResult(h) if m.functions[*h].name.as_deref() == Some(to))
+            })
+        };
+        for (enclosed_light, source_lighting) in [(false, false), (false, true), (true, false), (true, true)] {
+            let f = ShaderFeatures {
+                enclosed_light, source_lighting, supermarket: true, interior_pbr: true,
+                interior_volumes: true, rt_gi: true, rt_reflect: true,
+                ..ShaderFeatures::NONE
+            };
+            with_shader_features(f, || {
+                for (label, src, eval, hit) in [
+                    ("raster", crate::look::city_shader_source(), "iv_eval", "look_light"),
+                    ("gi", crate::rt_gi::shader_source(), "rt_iv_eval", "rt_hit_light_ex"),
+                    ("reflection", crate::rt_reflect::shader_source(), "rt_iv_eval", "rt_hit_light_ex"),
+                ] {
+                    let m = naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(&src)));
+                    naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                        .validate(&m).unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(&src)));
+                    assert!(calls(&m, hit, eval), "{label}: {hit} bypassed {eval}");
+                    assert_eq!(calls(&m, eval, "iv_box_weight"), label == "raster" || enclosed_light, "{label}");
+                    if enclosed_light {
+                        assert!(calls(&m, eval, "iv_portal_box") && calls(&m, "iv_box_weight", "iv_portal_box"),
+                            "{label} bypassed side-aware culling or transfer");
+                    }
+                    assert_eq!(calls(&m, hit, "iv_fallback_seal"), enclosed_light, "{label}");
+                }
+            });
+        }
     }
 
     #[test]

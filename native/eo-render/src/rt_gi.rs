@@ -142,8 +142,8 @@ struct State {
     /// The camera the history in the targets was made with.
     made: Option<Cam>,
     targets: Option<Targets>,
-    /// Group 1 of the trace (its uniform, the depth, the normal), for one depth and normal texture.
-    frame_bg: Option<((wgpu::Texture, wgpu::Texture), wgpu::BindGroup)>,
+    /// The G-buffer may be reallocated independently of the depth texture.
+    frame_bg: Option<((wgpu::Texture, wgpu::Texture, Option<wgpu::Texture>), wgpu::BindGroup)>,
     stats: RtGiStats,
 }
 
@@ -151,6 +151,7 @@ struct State {
 pub struct RtGi {
     pub config: RtGiConfig,
     has_radiance_cache: bool,
+    pub(crate) directional: bool,
     device: wgpu::Device,
     queue: wgpu::Queue,
     trace_buf: wgpu::Buffer,
@@ -224,16 +225,29 @@ impl RtGi {
         let tex = wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: false }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false };
         let depth_tex = wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Depth, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false };
         let store = |format| wgpu::BindingType::StorageTexture { access: wgpu::StorageTextureAccess::WriteOnly, format, view_dimension: wgpu::TextureViewDimension::D2 };
-        let bgl_frame = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("rt-gi-bgl-frame"), entries: &[e(0, ubuf), e(1, depth_tex), e(2, tex)] });
-        let bgl_trace = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("rt-gi-bgl-trace"), entries: &[e(4, store(GI_FORMAT)), e(5, store(G_FORMAT))] });
-        let bgl_temporal = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("rt-gi-bgl-temporal"),
-            entries: &[e(0, tex), e(1, tex), e(2, tex), e(3, tex), e(8, tex), e(4, store(GI_FORMAT)), e(5, store(MOMENTS_FORMAT))],
-        });
-        let bgl_atrous = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("rt-gi-bgl-atrous"),
-            entries: &[e(0, tex), e(1, tex), e(2, tex), e(4, store(GI_FORMAT)), e(6, store(GI_Z_FORMAT)), e(7, ubuf)],
-        });
+        let directional = crate::look::shader_features().surface_lighting;
+        let mut frame_entries = vec![e(0, ubuf), e(1, depth_tex), e(2, tex)];
+        if directional {
+            frame_entries.push(e(3, tex));
+        }
+        let bgl_frame = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("rt-gi-bgl-frame"), entries: &frame_entries });
+        // An independent directional moment reuses the existing cosine rays.
+        // The z target is scratch until the last filter pass writes depth.
+        let mut trace_entries = vec![e(4, store(GI_FORMAT)), e(5, store(G_FORMAT))];
+        let mut temporal_entries = vec![e(0, tex), e(1, tex), e(2, tex), e(3, tex), e(8, tex), e(4, store(GI_FORMAT)), e(5, store(MOMENTS_FORMAT))];
+        let mut filter_entries = vec![e(0, tex), e(1, tex), e(2, tex), e(4, store(GI_FORMAT)), e(7, ubuf)];
+        if directional {
+            let moment = e(6, store(wgpu::TextureFormat::Rg32Float));
+            trace_entries.push(moment);
+            temporal_entries.extend([moment, e(9, tex), e(10, tex)]);
+            filter_entries.extend([moment, e(9, tex)]);
+        } else {
+            filter_entries.push(e(6, store(GI_Z_FORMAT)));
+        }
+        let layout = |label, entries: &[_]| device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some(label), entries });
+        let bgl_trace = layout("rt-gi-bgl-trace", &trace_entries);
+        let bgl_temporal = layout("rt-gi-bgl-temporal", &temporal_entries);
+        let bgl_atrous = layout("rt-gi-bgl-atrous", &filter_entries);
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("rt_gi.wgsl"), source: wgpu::ShaderSource::Wgsl(shader_source().into()) });
         let pipe = |label: &str, bgl: &wgpu::BindGroupLayout, with_rc: bool| {
             let layouts: Vec<Option<&wgpu::BindGroupLayout>> = if with_rc {
@@ -250,6 +264,7 @@ impl RtGi {
         Self {
             config,
             has_radiance_cache,
+            directional,
             device: device.clone(),
             queue: queue.clone(),
             trace_buf,
@@ -284,13 +299,25 @@ impl RtGi {
         let cnt = [target(d, "rt-gi-moments0", size, MOMENTS_FORMAT, s), target(d, "rt-gi-moments1", size, MOMENTS_FORMAT, s)];
         let ping = [target(d, "rt-gi-a", size, GI_FORMAT, s), target(d, "rt-gi-b", size, GI_FORMAT, s)];
         let out = target(d, "rt-gi", size, GI_FORMAT, s);
-        let z = target(d, "rt-gi-z", size, GI_Z_FORMAT, s);
+        let z_format = if self.directional { wgpu::TextureFormat::Rg32Float } else { GI_Z_FORMAT };
+        let z = target(d, "rt-gi-z", size, z_format, s);
+        let angular = self.directional.then(|| ["rt-gi-direction0", "rt-gi-direction1"].map(|name| target(d, name, size, z_format, s)));
         use wgpu::BindingResource::TextureView as T;
         let bg = |layout: &wgpu::BindGroupLayout, entries: &[wgpu::BindGroupEntry]| d.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("rt-gi-bg"), layout, entries });
         let be = |binding: u32, resource| wgpu::BindGroupEntry { binding, resource };
-        let trace = [0, 1].map(|p| bg(&self.bgl_trace, &[be(4, T(&cur)), be(5, T(&g[p]))]));
+        let trace = [0, 1].map(|p| {
+            let mut entries = vec![be(4, T(&cur)), be(5, T(&g[p]))];
+            if self.directional {
+                entries.push(be(6, T(&z)));
+            }
+            bg(&self.bgl_trace, &entries)
+        });
         let temporal = [0, 1].map(|p| {
-            bg(&self.bgl_temporal, &[be(0, T(&cur)), be(1, T(&g[p])), be(2, T(&g[1 - p])), be(3, T(&hist[1 - p])), be(8, T(&cnt[1 - p])), be(4, T(&hist[p])), be(5, T(&cnt[p]))])
+            let mut entries = vec![be(0, T(&cur)), be(1, T(&g[p])), be(2, T(&g[1 - p])), be(3, T(&hist[1 - p])), be(8, T(&cnt[1 - p])), be(4, T(&hist[p])), be(5, T(&cnt[p]))];
+            if let Some(pair) = &angular {
+                entries.extend([be(6, T(&pair[p])), be(9, T(&z)), be(10, T(&pair[1 - p]))]);
+            }
+            bg(&self.bgl_temporal, &entries)
         });
         let passes = self.step_bufs.len();
         let atrous = [0, 1].map(|p| {
@@ -298,13 +325,17 @@ impl RtGi {
             let mut v = vec![];
             for k in 0..passes {
                 let dst = if k + 1 == passes { &out } else { &ping[k % 2] };
-                v.push(bg(&self.bgl_atrous, &[be(0, T(src)), be(1, T(&g[p])), be(2, T(&cnt[p])), be(4, T(dst)), be(6, T(&z)), be(7, self.step_bufs[k].as_entire_binding())]));
+                let mut entries = vec![be(0, T(src)), be(1, T(&g[p])), be(2, T(&cnt[p])), be(4, T(dst)), be(6, T(&z)), be(7, self.step_bufs[k].as_entire_binding())];
+                if let Some(pair) = &angular {
+                    entries.push(be(9, T(&pair[p])));
+                }
+                v.push(bg(&self.bgl_atrous, &entries));
                 src = dst;
             }
             v
         });
         let px = size.0 as u64 * size.1 as u64;
-        let bytes = px * (8 + 2 * 16 + 2 * 8 + 2 * 16 + 2 * 8 + 8 + 4);
+        let bytes = px * (8 + 2 * 16 + 2 * 8 + 2 * 16 + 2 * 8 + 8 + 4 + if self.directional { 20 } else { 0 });
         Targets { size, gi_view: out, z_view: z, trace, temporal, atrous, bytes }
     }
 
@@ -330,6 +361,22 @@ impl RtGi {
         rc_bg: Option<&wgpu::BindGroup>,
         ts: lighting::Ts<'_>,
     ) -> Option<(wgpu::TextureView, wgpu::TextureView)> {
+        self.encode_with_finish(enc, scene, look, depth, gb_n, None, rc_bg, ts)
+    }
+
+    /// The opaque reflection buffer holds the final perceptual roughness.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn encode_with_finish(
+        &self,
+        enc: &mut wgpu::CommandEncoder,
+        scene: &RtScene,
+        look: &crate::look::LookGpu,
+        depth: &wgpu::TextureView,
+        gb_n: &wgpu::TextureView,
+        finish: Option<&wgpu::TextureView>,
+        rc_bg: Option<&wgpu::BindGroup>,
+        ts: lighting::Ts<'_>,
+    ) -> Option<(wgpu::TextureView, wgpu::TextureView)> {
         let t0 = std::time::Instant::now();
         let mut guard = self.state.lock().unwrap();
         let st: &mut State = &mut guard;
@@ -351,17 +398,24 @@ impl RtGi {
             st.targets = Some(self.make_targets(size));
             st.made = None;
         }
-        let key = (dt.clone(), gb_n.texture().clone());
+        // GI-only configurations have no specular target and never consume
+        // the angular component. Reuse the normal binding in that case.
+        let finish = self.directional.then(|| finish.unwrap_or(gb_n));
+        let key = (dt.clone(), gb_n.texture().clone(), finish.map(|v| v.texture().clone()));
         if st.frame_bg.as_ref().is_none_or(|(k, _)| *k != key) {
             crate::hitch::mark(crate::hitch::Mark::BindGroupCreated, 1);
+            let mut entries = vec![
+                wgpu::BindGroupEntry { binding: 0, resource: self.trace_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(depth) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(gb_n) },
+            ];
+            if let Some(view) = finish {
+                entries.push(wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(view) });
+            }
             let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("rt-gi-bg-frame"),
                 layout: &self.bgl_frame,
-                entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: self.trace_buf.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(depth) },
-                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(gb_n) },
-                ],
+                entries: &entries,
             });
             st.frame_bg = Some((key, bg));
         }

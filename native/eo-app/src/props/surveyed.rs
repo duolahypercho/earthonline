@@ -1,0 +1,255 @@
+//! Model choice only after the walk has accepted a particular list tree.
+//! A park tree, overlay or duplicate at the same foot cannot borrow that ID.
+use super::{LibFacts, Model, PropsWorld, lib2};
+use eo_props::{Prop, survey_models};
+use std::collections::HashMap;
+
+type Foot = (u64, u64);
+pub(super) type Rows = HashMap<Foot, usize>;
+
+fn foot(x: f64, z: f64) -> Foot {
+    (x.to_bits(), z.to_bits())
+}
+
+fn placed(
+    props: &[Prop],
+    settled: &[(u32, Option<[f64; 2]>)],
+    match_id: impl Fn(u32) -> Option<usize>,
+) -> Rows {
+    let mut by_foot = HashMap::new();
+    for &(id, at) in settled {
+        let Some([x, z]) = at else { continue };
+        by_foot
+            .entry(foot(x, z))
+            .and_modify(|slot| *slot = None)
+            .or_insert(Some(id));
+    }
+    let mut rows = Rows::new();
+    for p in props
+        .iter()
+        .filter(|p| matches!(p.model, Model::Tree | Model::Palm))
+    {
+        let key = foot(p.pos[0], p.pos[2]);
+        if let Some(Some(id)) = by_foot.remove(&key) {
+            if p.model == Model::Tree {
+                if let Some(row) = match_id(id) {
+                    rows.insert(key, row);
+                }
+            }
+        } else {
+            rows.remove(&key);
+        }
+    }
+    rows
+}
+
+pub(super) fn rows(
+    world: &PropsWorld,
+    props: &[Prop],
+    settled: &[(u32, Option<[f64; 2]>)],
+) -> Rows {
+    if !survey_models::survey_required() || settled.is_empty() {
+        return Rows::new();
+    }
+    let Some(join) = &world.furniture().tree_join else {
+        return Rows::new();
+    };
+    placed(props, settled, |id| join.photoreal_row(world, id))
+}
+
+pub(super) fn row(rows: &Rows, p: &Prop) -> Option<usize> {
+    rows.get(&foot(p.pos[0], p.pos[2])).copied()
+}
+
+// Keep the accepted tree's height and never exceed the existing fit against
+// the facade. Preserve specifically pollarded crowns and bare winter trees.
+pub(super) fn size(facts: &LibFacts, p: &Prop) -> Option<[f32; 3]> {
+    let street = eo_props::arbor::untag_variant(p.variant).0 as usize;
+    let &[height, reach] = facts.tree_dims.get(street)?;
+    let ez = eo_props::eztree::EzData::get().ok()?;
+    let key = ez.street.species.get(street)?;
+    if key.starts_with("street-pollard") {
+        return None;
+    }
+    let r = ez
+        .species
+        .get(key)?
+        .facade_reach_m
+        .map_or(reach, |cap| reach.min(cap as f32));
+    Some([
+        2. * reach * p.scale[0],
+        height * p.scale[1],
+        2. * r * p.scale[2],
+    ])
+}
+
+pub(super) fn model(facts: &LibFacts, p: &Prop, row: usize) -> Option<(u32, [f32; 3])> {
+    let index = survey_models::index(row)?;
+    let [x, y, z] = size(facts, p)?;
+    let scale = [x / survey_models::WIDTH, y / survey_models::HEIGHT, z / survey_models::WIDTH];
+    // Optional reference export. Only report nearby box transforms on
+    // request, and leave every placement unmodified.
+    static BOX_POSE: std::sync::OnceLock<Option<(f64, f64)>> = std::sync::OnceLock::new();
+    if survey_models::botanical_box()
+        && let Some(&(x, z)) = BOX_POSE.get_or_init(|| {
+            let point = std::env::var("EO_BOX_POSE").ok()?;
+            let (x, z) = point.split_once(',')?;
+            Some((x.parse().ok()?, z.parse().ok()?))
+        }).as_ref()
+        && (p.pos[0] - x).hypot(p.pos[2] - z) < 20.
+        && Some(row) == survey_models::brisbane_box_row().ok()
+    {
+        eprintln!("box pose: pos={:?} yaw={} scale={scale:?}", p.pos, p.yaw);
+    }
+    Some((lib2::SURVEY_BASE + index as u32, scale))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::props::Props2Args;
+
+    #[test]
+    fn survey_models_require_one_placed_tree_and_one_confirmed_record() {
+        let tree = |x| Prop {
+            model: Model::Tree,
+            pos: [x, 1., 0.],
+            yaw: 0.,
+            scale: [1.; 3],
+            variant: 0,
+            live: eo_props::Live::None,
+        };
+        let props = [
+            tree(1.),
+            tree(2.),
+            tree(3.),
+            tree(4.),
+            tree(4.),
+            tree(5.),
+            tree(6.),
+            Prop {
+                model: Model::Palm,
+                ..tree(7.)
+            },
+        ];
+        let sites = [
+            (1, Some([1., 0.])),
+            (2, None),
+            (3, Some([3., 0.])),
+            (4, Some([4., 0.])),
+            (5, Some([5., 0.])),
+            (8, Some([5., 0.])),
+            (7, Some([7., 0.])),
+        ];
+        let got = placed(&props, &sites, |id| (id != 3).then_some(id as usize));
+        assert_eq!(got, HashMap::from([(foot(1., 0.), 1)]));
+    }
+
+    #[test]
+    fn survey_models_plane_crowns_do_not_select_another_tree() {
+        let mut a = Props2Args::default();
+        assert!(!a.plane_crowns);
+        assert!(a.parse_flag("--plane-crowns") && a.plane_crowns);
+        assert!(!a.box_growth && !a.botanical_box && !a.geometry_impostors);
+        assert!(a.parse_flag("--box-growth") && a.box_growth);
+        assert!(a.parse_flag("--no-plane-crowns") && !a.plane_crowns);
+        assert!(a.box_growth);
+    }
+
+    #[test]
+    fn survey_models_box_growth_is_independent_and_reversible() {
+        let mut a = Props2Args::default();
+        assert!(!a.box_growth);
+        assert!(a.parse_flag("--box-growth") && a.box_growth);
+        assert!(!a.botanical_box && !a.leaf_geometry_enabled());
+        assert!(a.parse_flag("--botanical-box") && a.botanical_box);
+        assert!(a.parse_flag("--no-box-growth") && !a.box_growth);
+        assert!(a.botanical_box);
+    }
+
+    #[test]
+    fn survey_models_leaf_shapes_is_off_by_default_and_reversible() {
+        let mut a = Props2Args::default();
+        assert!(!a.leaf_shapes);
+        assert!(a.parse_flag("--leaf-shapes") && a.leaf_shapes);
+        // its own switch: it selects no other tree feature
+        assert!(!a.leaf_geometry_enabled() && !a.botanical_box && !a.box_growth && !a.natural_leaves);
+        assert!(a.parse_flag("--no-props2") && a.leaf_shapes, "the props2 reset keeps the choice");
+        assert!(a.parse_flag("--no-leaf-shapes") && !a.leaf_shapes);
+    }
+
+    #[test]
+    fn survey_models_botanical_box_is_independent_and_reversible() {
+        let mut a = Props2Args::default();
+        assert!(!a.botanical_box);
+        assert!(a.parse_flag("--botanical-box") && a.botanical_box);
+        assert!(!a.leaf_geometry_enabled());
+        assert!(a.parse_flag("--no-botanical-box") && !a.botanical_box);
+    }
+
+    #[test]
+    fn survey_models_leaf_geometry_requires_both_flags() {
+        let mut a = Props2Args::default();
+        assert!(!a.leaf_geometry_enabled());
+        assert!(!a.geometry_impostors);
+        assert!(a.parse_flag("--geometry-impostors") && a.geometry_impostors);
+        assert!(!a.leaf_geometry_enabled() && !a.photoreal_impostors);
+        assert!(a.parse_flag("--no-geometry-impostors") && !a.geometry_impostors);
+        for (flag, enabled) in [
+            ("--leaf-geometry", false),
+            ("--natural-leaves", false),
+            ("--photoreal-trees", true),
+            ("--no-photoreal-impostors", true),
+            ("--no-natural-leaves", false),
+            ("--natural-leaves", true),
+            ("--no-leaf-geometry", false),
+            ("--leaf-geometry", true),
+            ("--no-photoreal-trees", false),
+            ("--photoreal-trees", true),
+            ("--no-props2", false),
+        ] {
+            assert!(a.parse_flag(flag));
+            assert_eq!(a.leaf_geometry_enabled(), enabled, "{flag}");
+        }
+    }
+
+    #[test]
+    fn survey_models_geometry_impostors_keep_the_prop_sphere() {
+        use crate::props::TiFacts;
+        use eo_render::props_lib::GpuPropModel;
+
+        let mut tf = TiFacts {
+            layout: eo_render::impostor_bake::Layout { street: 1, arbor: 1, photoreal: true, geometry: 0 },
+            dims: vec![[8., 3.]; 6],
+        };
+        let mut models = vec![GpuPropModel::default(); lib2::SURVEY_BASE as usize + 2];
+        let layers = [lib2::TREE_BASE, lib2::arbor_models::ARBOR_BASE, lib2::SURVEY_BASE, lib2::SURVEY_BASE + 1];
+        for (i, slot) in layers.into_iter().enumerate() {
+            models[slot as usize].center = [0.5, i as f32, -0.25];
+            models[slot as usize].radius = 8. + i as f32;
+        }
+        let legacy = (0..tf.layout.count()).map(|k| tf.fade_sphere(k, &models)).collect::<Vec<_>>();
+        assert_eq!(legacy, [[0.5, 0., -0.25, 8.], [0.5, 1., -0.25, 9.], [0., 4., 0., 5.], [0., 4., 0., 5.]]);
+        tf.layout.geometry = 2;
+        for (k, sphere) in legacy.into_iter().enumerate() {
+            assert_eq!(tf.fade_sphere(k as u32, &models), sphere);
+        }
+        assert_eq!(tf.fade_sphere(4, &models), [0.5, 2., -0.25, 10.]);
+        assert_eq!(tf.fade_sphere(5, &models), [0.5, 3., -0.25, 11.]);
+    }
+
+    #[test]
+    fn survey_models_are_opt_in_and_reversible() {
+        let mut a = Props2Args::default();
+        assert!(!a.photoreal_trees && !a.photoreal_impostors && !a.natural_leaves);
+        assert!(a.parse_flag("--natural-leaves") && a.natural_leaves && !a.photoreal_trees);
+        assert!(a.parse_flag("--no-natural-leaves") && !a.natural_leaves);
+        assert!(a.parse_flag("--photoreal-trees") && a.photoreal_trees && a.photoreal_impostors);
+        assert!(
+            a.parse_flag("--no-photoreal-impostors") && a.photoreal_trees && !a.photoreal_impostors
+        );
+        assert!(
+            a.parse_flag("--no-photoreal-trees") && !a.photoreal_trees && !a.photoreal_impostors
+        );
+    }
+}

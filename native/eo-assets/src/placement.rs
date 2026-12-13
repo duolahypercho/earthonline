@@ -190,6 +190,65 @@ pub struct Placement {
     pub lod_radius: f64,
 }
 
+/// Ground wall of a closed, round pavilion, following fit_circle and
+/// arc_ring in scripts/blender-buildings/build_fort.py. The safety rail,
+/// eaves and upper drum do not bound pedestrian space at grade.
+pub fn pavilion_wall(ring: &[[f64; 2]]) -> Option<Vec<[f64; 2]>> {
+    if ring.len() < 3 {
+        return None;
+    }
+    let n = ring.len() as f64;
+    let mean = ring.iter().map(|&p| DVec2::from_array(p)).sum::<DVec2>() / n;
+    let mut square = DVec2::ZERO;
+    let mut cross = 0.;
+    let mut rhs = DVec2::ZERO;
+    let mut area = 0.;
+    for (i, &p) in ring.iter().enumerate() {
+        let v = DVec2::from_array(p) - mean;
+        square += v * v;
+        cross += v.x * v.y;
+        rhs += v * v.length_squared();
+        area += v.perp_dot(DVec2::from_array(ring[(i + 1) % ring.len()]) - mean);
+    }
+    let det = square.x * square.y - cross * cross;
+    if det <= f64::EPSILON || area.abs() <= f64::EPSILON {
+        return None;
+    }
+    let centre = (DVec2::new(square.y * rhs.x - cross * rhs.y, square.x * rhs.y - cross * rhs.x)) / (2. * det);
+    let radius = ((square.x + square.y) / n + centre.length_squared()).sqrt();
+    if !radius.is_finite() {
+        return None;
+    }
+    // The pavilion builder's segmentM (also specified by the generated
+    // Round House Café input). This controls wall tessellation only.
+    const SEGMENT_M: f64 = 1.6;
+    let mut out = Vec::new();
+    for (i, &point) in ring.iter().enumerate() {
+        let a = DVec2::from_array(point);
+        let b = DVec2::from_array(ring[(i + 1) % ring.len()]);
+        let edge = b - a;
+        let len = edge.length();
+        let count = (len / SEGMENT_M).ceil() as usize;
+        out.push(point);
+        if count < 2 {
+            continue;
+        }
+        let half = len * 0.5;
+        if half >= radius {
+            return None;
+        }
+        let inward = edge.perp() * (area.signum() / len);
+        let c = (a + b) * 0.5 + inward * (radius * radius - half * half).sqrt();
+        let start = (a - c).to_angle();
+        let turn = area.signum() * 2. * (half / radius).asin();
+        for j in 1..count {
+            let q = c + radius * DVec2::from_angle(start + turn * j as f64 / count as f64);
+            out.push(q.to_array());
+        }
+    }
+    Some(out)
+}
+
 /// Place `b` on its record's polygon. `ring` is the record polygon in world
 /// metres exactly as the record lists it (including a closing duplicate if
 /// the source has one), `height` the record height.

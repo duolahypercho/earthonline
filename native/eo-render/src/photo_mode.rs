@@ -657,7 +657,7 @@ impl PhotoModeGpu {
                 &[entry(0, ubuf), entry(1, t2(false)), entry(2, depth2), entry(5, t2(true)), entry(9, samp), entry(12, t2(false)), entry(13, t2(false)), entry(14, t2(false)), entry(15, store(COV_FORMAT)), entry(16, store(HALF_FORMAT)), entry(17, t2(true))],
             ),
         ];
-        let module = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("photo_mode.wgsl"), source: wgpu::ShaderSource::Wgsl(crate::wgsl!("photo_mode.wgsl").into()) });
+        let module = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("photo_mode.wgsl"), source: wgpu::ShaderSource::Wgsl(crate::look::sf_select(crate::wgsl!("photo_mode.wgsl")).into()) });
         let names = ["prep", "tiles", "dilate", "gather", "final_pass"];
         let pipes = std::array::from_fn(|i| {
             let l = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("photo-layout"), bind_group_layouts: &[Some(&bgl[i])], immediate_size: 0 });
@@ -979,14 +979,20 @@ mod tests {
     #[test]
     fn the_shader_validates_and_its_uniform_matches() {
         use wgpu::naga;
-        let src = crate::wgsl!("photo_mode.wgsl");
-        let module = naga::front::wgsl::parse_str(src).unwrap_or_else(|e| panic!("photo_mode.wgsl: {}", e.emit_to_string(src)));
-        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all()).validate(&module).expect("photo_mode.wgsl validates");
-        let (_, ty) = module.types.iter().find(|(_, t)| t.name.as_deref() == Some("Photo")).expect("Photo struct");
-        let naga::TypeInner::Struct { span, .. } = &ty.inner else { panic!("Photo is a struct") };
-        assert_eq!(*span as usize, std::mem::size_of::<PhotoUniform>());
-        for entry in ["prep", "tiles", "dilate", "gather", "final_pass"] {
-            assert!(module.entry_points.iter().any(|e| e.name == entry), "{entry}");
+        for anamorphic in [false, true] {
+            let f = crate::look::ShaderFeatures { anamorphic, ..crate::look::ShaderFeatures::NONE };
+            crate::look::with_shader_features(f, || {
+                let src = crate::look::sf_select(crate::wgsl!("photo_mode.wgsl"));
+                let src = src.as_str();
+                let module = naga::front::wgsl::parse_str(src).unwrap_or_else(|e| panic!("photo_mode.wgsl: {}", e.emit_to_string(src)));
+                naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all()).validate(&module).expect("photo_mode.wgsl validates");
+                let (_, ty) = module.types.iter().find(|(_, t)| t.name.as_deref() == Some("Photo")).expect("Photo struct");
+                let naga::TypeInner::Struct { span, .. } = &ty.inner else { panic!("Photo is a struct") };
+                assert_eq!(*span as usize, std::mem::size_of::<PhotoUniform>());
+                for entry in ["prep", "tiles", "dilate", "gather", "final_pass"] {
+                    assert!(module.entry_points.iter().any(|e| e.name == entry), "{entry}");
+                }
+            });
         }
     }
 

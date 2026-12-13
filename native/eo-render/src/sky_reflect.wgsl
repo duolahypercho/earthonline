@@ -9,7 +9,8 @@
 // each tap to the bloom's source ceiling (threshold x ceiling, the sun's disc
 // and nothing else), so a disc a few pixels wide cannot spread a glow
 // through the coarse levels; the mean is otherwise energy-conserving (no
-// Karis weights: a tail lamp keeps its power as it spreads).
+// Karis weights: a tail lamp keeps its power as it spreads). With
+// --cinematic-surfaces the later levels also weight by depth continuity.
 //
 // The alpha is the trace's hierarchical depth (sky_reflect.rs): level 1's the
 // occlusion pass's half-resolution view depth (`rp_z`, the trace's own), each
@@ -53,8 +54,9 @@ fn rp_near_down(p: vec2<u32>) -> f32 {
     return z;
 }
 
-fn rp_tap(uv: vec2<f32>, ceiling: bool) -> vec3<f32> {
-    var c = max(textureSampleLevel(rp_src, rp_lin, uv, 0.0).rgb, vec3<f32>(0.0));
+fn rp_tap(uv: vec2<f32>, ceiling: bool) -> vec4<f32> {
+    let src = textureSampleLevel(rp_src, rp_lin, uv, 0.0);
+    var c = max(src.rgb, vec3<f32>(0.0));
     if (any(c != c)) {
         c = vec3<f32>(0.0);
     }
@@ -63,24 +65,39 @@ fn rp_tap(uv: vec2<f32>, ceiling: bool) -> vec3<f32> {
         let m = max(c.r, max(c.g, c.b));
         c = c * (cap / max(m, cap));
     }
-    return c;
+    return vec4<f32>(c, src.a);
+}
+
+// The glossy cone reads these levels at the material's lobe width. Keep
+// foreground silhouettes from smearing over distant radiance. A partial
+// weight retains small bright sources and keeps the transition continuous.
+// Level 0 alpha is history metadata, so the first reduction stays spatial.
+fn rp_lobe(tap: vec4<f32>, centre: f32, first: bool) -> vec4<f32> {
+    var weight = 1.0;
+    if (RP_DEPTH_AWARE && !first) {
+        let span = max(0.1, max(centre, tap.a));
+        weight -= 0.80 * smoothstep(0.08 * span, 0.36 * span, abs(tap.a - centre));
+    }
+    return vec4<f32>(tap.rgb * weight, weight);
 }
 
 fn rp_down13(uv: vec2<f32>, t: vec2<f32>, ceiling: bool) -> vec3<f32> {
-    let a = rp_tap(uv + t * vec2<f32>(-2.0, -2.0), ceiling);
-    let b = rp_tap(uv + t * vec2<f32>(0.0, -2.0), ceiling);
-    let c = rp_tap(uv + t * vec2<f32>(2.0, -2.0), ceiling);
-    let d = rp_tap(uv + t * vec2<f32>(-2.0, 0.0), ceiling);
-    let e = rp_tap(uv, ceiling);
-    let f = rp_tap(uv + t * vec2<f32>(2.0, 0.0), ceiling);
-    let g = rp_tap(uv + t * vec2<f32>(-2.0, 2.0), ceiling);
-    let h = rp_tap(uv + t * vec2<f32>(0.0, 2.0), ceiling);
-    let i = rp_tap(uv + t * vec2<f32>(2.0, 2.0), ceiling);
-    let j = rp_tap(uv + t * vec2<f32>(-1.0, -1.0), ceiling);
-    let k = rp_tap(uv + t * vec2<f32>(1.0, -1.0), ceiling);
-    let l = rp_tap(uv + t * vec2<f32>(-1.0, 1.0), ceiling);
-    let m = rp_tap(uv + t * vec2<f32>(1.0, 1.0), ceiling);
-    return e * 0.125 + (a + c + g + i) * 0.03125 + (b + d + f + h) * 0.0625 + (j + k + l + m) * 0.125;
+    let centre = rp_tap(uv, ceiling);
+    let a = rp_lobe(rp_tap(uv + t * vec2<f32>(-2.0, -2.0), ceiling), centre.a, ceiling);
+    let b = rp_lobe(rp_tap(uv + t * vec2<f32>(0.0, -2.0), ceiling), centre.a, ceiling);
+    let c = rp_lobe(rp_tap(uv + t * vec2<f32>(2.0, -2.0), ceiling), centre.a, ceiling);
+    let d = rp_lobe(rp_tap(uv + t * vec2<f32>(-2.0, 0.0), ceiling), centre.a, ceiling);
+    let e = vec4<f32>(centre.rgb, 1.0);
+    let f = rp_lobe(rp_tap(uv + t * vec2<f32>(2.0, 0.0), ceiling), centre.a, ceiling);
+    let g = rp_lobe(rp_tap(uv + t * vec2<f32>(-2.0, 2.0), ceiling), centre.a, ceiling);
+    let h = rp_lobe(rp_tap(uv + t * vec2<f32>(0.0, 2.0), ceiling), centre.a, ceiling);
+    let i = rp_lobe(rp_tap(uv + t * vec2<f32>(2.0, 2.0), ceiling), centre.a, ceiling);
+    let j = rp_lobe(rp_tap(uv + t * vec2<f32>(-1.0, -1.0), ceiling), centre.a, ceiling);
+    let k = rp_lobe(rp_tap(uv + t * vec2<f32>(1.0, -1.0), ceiling), centre.a, ceiling);
+    let l = rp_lobe(rp_tap(uv + t * vec2<f32>(-1.0, 1.0), ceiling), centre.a, ceiling);
+    let m = rp_lobe(rp_tap(uv + t * vec2<f32>(1.0, 1.0), ceiling), centre.a, ceiling);
+    let sum = e * 0.125 + (a + c + g + i) * 0.03125 + (b + d + f + h) * 0.0625 + (j + k + l + m) * 0.125;
+    return sum.rgb / sum.a;
 }
 
 fn rp_run(gid: vec3<u32>, ceiling: bool) {
@@ -90,7 +107,14 @@ fn rp_run(gid: vec3<u32>, ceiling: bool) {
     }
     let uv = (vec2<f32>(gid.xy) + 0.5) / vec2<f32>(od);
     let t = 1.0 / vec2<f32>(textureDimensions(rp_src));
-    let z = select(rp_near_down(gid.xy), rp_near_first(gid.xy), ceiling);
+    // Only the first reduction has a full depth binding. Later levels
+    // read depth from the previous mip instead of sampling the dummy.
+    var z: f32;
+    if (ceiling) {
+        z = rp_near_first(gid.xy);
+    } else {
+        z = rp_near_down(gid.xy);
+    }
     textureStore(rp_dst, vec2<i32>(gid.xy), vec4<f32>(rp_down13(uv, t, ceiling), z));
 }
 

@@ -121,7 +121,9 @@ fn lm_beach(s: ptr<function, Surface>, wp: vec3<f32>, shore: f32) {
     colour = mix(colour, under, submerged);
     (*s).albedo = colour;
     (*s).rough = clamp(mix(0.94, mix(0.45, 0.28, wet), wet), 0.06, 1.0);
+// sf:WAVE_OPTICS-
     lm_beach_swash_wet(s, wp, shore);
+// sf:end
 }
 
 // the sand the swash wets (the water pass runs each bore up the beach
@@ -145,7 +147,12 @@ fn lm_beach_swash_wet(s: ptr<function, Surface>, wp: vec3<f32>, shore: f32) {
     // sand-ripple trough pooling, glossy receding mirror film, and bubble-lace strandlines.
     // Early-out outside the active swash band (`shore in -25..38 m`) to skip SWE reads on dry dunes.
     if (lq_coastal_active() && shore > -25.0 && shore < 38.0) {
+// sf:WAVE_OPTICS+
+        // Blend to the static pore moisture before either end of the solver band.
+        let lq_w = lq_window_w(wp.xz) * lm_ss(-25.0, -15.0, shore) * lm_ss(38.0, 28.0, shore);
+// sf:WAVE_OPTICS-
         let lq_w = lq_window_w(wp.xz);
+// sf:end
         if (lq_w > 0.01) {
             let ph = lq_phase(wp.xz);
             let st = lq_state(wp.xz);
@@ -165,8 +172,18 @@ fn lm_beach_swash_wet(s: ptr<function, Surface>, wp: vec3<f32>, shore: f32) {
             let rip_f = lm_mx_noise(vec3<f32>(wp.x * 2.4, wp.z * 2.4, 4.3));
             let trough_bias = clamp(1.22 - 0.36 * rip_m - 0.14 * rip_f, 0.55, 1.25);
 
+// sf:WAVE_OPTICS+
+            // The water table leaves a broad damp fringe above the running sheet.
+            // The decimetre scale matches the existing 0.35 m capillary transition.
+            // Keep the coarser solver's saturation, then drain the crests first.
+            let fringe = lm_ss(0.44, 0.09, swash_y - sea_y + 0.07 * patchy);
+            let wet = mix(wet_static, max(0.78 * fringe, ph.r), lq_w);
+            let pooling = clamp(0.88 + 0.24 * patchy + 0.12 * rip_warp, 0.4, 1.0);
+            let film_raw = clamp(ph.g * mix(pooling * trough_bias, 1.0, sub), 0.0, 1.0);
+// sf:WAVE_OPTICS-
             let wet = mix(wet_static, clamp(ph.r, 0.0, 1.0), lq_w);
             let film_raw = clamp(ph.g * trough_bias, 0.0, 1.0);
+// sf:end
             let film = mix(film_static, film_raw, lq_w);
 
             if (wet > 0.004 || film > 0.004 || ph.a > 0.01) {
@@ -184,16 +201,33 @@ fn lm_beach_swash_wet(s: ptr<function, Surface>, wp: vec3<f32>, shore: f32) {
                     (*s).n = mirror_n;
                     (*s).rough = mix((*s).rough, mix(0.11, 0.032, film), film);
                     (*s).albedo = (*s).albedo * (1.0 - 0.12 * film);
+// sf:WAVE_OPTICS+
+                    lm_beach_film = lm_ss(0.01, 1.0, film);
+// sf:WAVE_OPTICS-
                     if (film > 0.06) {
                         (*s).env = ENV_WET_FILM;
                     }
+// sf:end
                 }
 
                 // Delicate receding bubble-lace strandline deposited ONLY along freshly gleaming receding film
                 let lace_n = lm_mx_noise(vec3<f32>(wp.x * 2.8, wp.z * 2.8, 3.7)) * 0.55
                     + lm_mx_noise(vec3<f32>(wp.x * 9.2, wp.z * 9.2, 9.1)) * 0.45;
+// sf:WAVE_OPTICS+
+                // B follows the moving water while A accumulates only after
+                // retreat. Requiring A first creates a gap at the running lip.
+                // Let the receding sheet leave its remaining bubbles in the
+                // troughs, then return the coverage to the water as it deepens.
+                let bubbles = ph.a + (1.0 - ph.a) * ph.b;
+                let fresh = lm_ss(0.06, 0.45, ph.g) * (1.0 - sub) * lq_w;
+                let resolved = lm_ss(45.0, 12.0, length(frame.cam_pos.xyz - wp));
+                let lace = mix(0.42, lm_ss(-0.20, 0.29, lace_n), resolved);
+                let strand_k = min(0.68, bubbles * fresh * trough_bias * lace);
+                lm_beach_film *= 1.0 - strand_k;
+// sf:WAVE_OPTICS-
                 let fresh_edge = lm_ss(0.26, 0.64, ph.g) * lm_ss(0.18, 0.50, ph.a);
                 let strand_k = clamp((ph.a * 0.68 + ph.b * 0.22) * fresh_edge * lm_ss(0.44, 0.82, lace_n) * (1.0 - sub) * lq_w, 0.0, 0.48);
+// sf:end
                 if (strand_k > 0.01) {
                     (*s).albedo = mix((*s).albedo, vec3<f32>(0.85, 0.89, 0.92), strand_k);
                     (*s).rough = mix((*s).rough, 0.36, strand_k);
@@ -228,7 +262,13 @@ fn lm_beach_swash_wet(s: ptr<function, Surface>, wp: vec3<f32>, shore: f32) {
     (*s).n = normalize(mix((*s).n, vec3<f32>(0.0, 1.0, 0.0), film * 0.5));
     (*s).rough = mix((*s).rough, 0.07, film);
     (*s).albedo = (*s).albedo * (1.0 - 0.1 * film);
+// sf:WAVE_OPTICS+
+    // The damp fringe can have zero standing film, including when the
+    // solver is off. Do not promote the entire damp band to a mirror.
+    lm_beach_film = lm_ss(0.01, 1.0, film);
+// sf:WAVE_OPTICS-
     (*s).env = ENV_WET_FILM;
+// sf:end
 }
 
 // The shore ground pass's sand (`GG2_SAND`, cc0.rs `shore_ground_wgsl`;

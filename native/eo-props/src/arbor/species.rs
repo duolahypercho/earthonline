@@ -41,6 +41,8 @@ pub struct Row {
     pub fallback: Option<String>,
     /// The list's trees it covers.
     pub trees: usize,
+    /// Where the SF Plant Finder identifies a plant type.
+    pub plant_finder: Option<PlantFinder>,
     /// The raw list names it covers.
     pub names: Vec<String>,
     /// The leaf as the row's sources describe it (None: the row has none).
@@ -55,6 +57,12 @@ pub struct Leaf {
     /// The blade's length, shortest and longest (cm), as the row's sources give it (either may be
     /// missing).
     pub length_cm: Option<[Option<f64>; 2]>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlantFinder {
+    pub plant_type: String,
 }
 
 /// A cultivar whose habit differs from its row's.
@@ -117,6 +125,11 @@ impl SpeciesTable {
             names.insert(raw, (e.row, e.cultivar));
         }
         Ok(Self { rows: f.rows, archetypes: f.archetypes, names })
+    }
+
+    /// Zero-based index in the source catalogue, including its name aliases.
+    pub fn row_index(&self, raw: &str) -> Option<usize> {
+        self.names.get(raw).map(|(i, _)| *i)
     }
 
     /// The row (and cultivar, where it has a habit of its own) of a raw list name

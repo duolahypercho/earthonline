@@ -7,6 +7,40 @@
 
 const CAM_LW: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);
 
+// sf:PALACE_LAGOON+
+// One continuous adaptation volume over the lagoon and both peristyles.
+// The photographic daytime and weather weights already track the sky.
+fn palace_day() -> f32 {
+    let delta = vec3<f32>(look.cam_pos.xz - PALACE_XZ, look.cam_pos.y);
+    return (1.0 - smoothstep(135.0, 210.0, length(delta))) * clamp(cine.grade.w, 0.0, 1.0);
+}
+
+// Keep shadow hue through the toe and hand the brightest clouds to AgX.
+// Multiplication keeps scene black at zero and leaves the print grain alone.
+fn palace_daylight(x: vec3<f32>) -> vec3<f32> {
+    let y = max(dot(x, CAM_LW), 0.0);
+    let cloud = smoothstep(0.28, 0.85, look.wx.x);
+    let fill = 0.18 / (0.18 + y);
+    let cool = smoothstep(0.31, 0.94, y) * cloud;
+    let balance = mix(vec3<f32>(1.045, 1.013, 0.943), vec3<f32>(0.986, 1.003, 1.105), cool);
+    let gain = 1.0 + (0.08 + 0.30 * cloud) * fill;
+    // At low sun, a single neutral white balance greys the blue skylight.
+    // Adapt cool illuminants separately. Scale by scene luminance to avoid
+    // lifting the black point in silhouettes and deeply shaded recesses.
+    let morning = (1.0 - smoothstep(0.26, 0.63, look.sun.y)) * (1.0 - cloud);
+    let chroma = (x.b - x.r) / max(y, 0.001);
+    let skylight = smoothstep(-0.12, 0.13, chroma);
+    let bright = smoothstep(0.056, 0.29, y);
+    let marine = mix(vec3<f32>(0.78, 0.96, 1.24), vec3<f32>(1.05, 1.92, 3.73), bright);
+    // The exposed buff casting and rose shafts lose chroma in a hard
+    // highlight push. Leave specular white free to pass through the knee.
+    let chalk = smoothstep(1.15, 3.9, y);
+    let stone = mix(vec3<f32>(0.85, 0.69, 0.46), vec3<f32>(1.08, 0.97, 0.91), chalk);
+    let warm = mix(vec3<f32>(0.73, 1.01, 1.68), stone, bright);
+    let illumination = mix(warm, marine, skylight);
+    return max(x, vec3<f32>(0.0)) * balance * gain * mix(vec3<f32>(1.0), illumination, morning);
+}
+// sf:end
 /// The camera's response in log2 about middle grey (cine_post.rs `tone_log`):
 /// the contrast `CAM_CONTRAST` from the mid-tones up, easing to `CAM_TOE.x` in
 /// the deep shadows (a softplus about `CAM_TOE.y` EV, `CAM_TOE.z` EV wide), so
@@ -391,22 +425,9 @@ fn cam_local(pos: vec2<f32>, dims: vec2<f32>, lx: f32) -> f32 {
     let knee = cine.cam3.w;
     var shift = 0.0;
     if (SF_CAM_SUNLIT) {
-        // (`--sunlit-meter`) the shade given back what the sunlit hold took off the frame
-        // (all of it under `CAM_SUNLIT_SHADE_EV.x`, none from `.y`: the sunlit ground keeps the hold).
-// sf:PHOTOREAL+
-        // (`--photoreal`) taper sunlit-hold lift in deep crevices so shadows retain authentic depth.
-        let give = max(cam_state.held, 0.0) * (1.0 - smoothstep(CAM_SUNLIT_SHADE_EV.x, CAM_SUNLIT_SHADE_EV.y, rb)) * (0.25 * smoothstep(-4.0, -1.6, rb));
-// sf:PHOTOREAL-
-        var give = max(cam_state.held, 0.0) * (1.0 - smoothstep(CAM_SUNLIT_SHADE_EV.x, CAM_SUNLIT_SHADE_EV.y, rb));
-        if (SF_PHOTO_TONEMAP) {
-            // Preserve velvety deep-shadow crevices under sunlit-meter hold (avoid lifting
-            // tree shadows and crevices into a milky black floor while keeping mid-shadows legible).
-            let pw = clamp(cine.grade.w, 0.0, 1.0);
-            give = give * mix(1.0, 0.45 * smoothstep(-4.4, -2.0, rb), pw);
-        }
-// sf:end
-        rb = rb + give;
-        shift = give;
+        shift = cam_recovery(skyu.bloom_w2.x, cam_state.held, cam_state.outdoor_held, rb,
+            select(0., cine.grade.w, SF_PHOTO_TONEMAP));
+        rb += shift;
     }
     let sun_give = shift;
     if (rb < 0.0) {
@@ -427,12 +448,19 @@ fn cam_local(pos: vec2<f32>, dims: vec2<f32>, lx: f32) -> f32 {
             // drain throats, pole collars, curb toes, shrub root cavities) to `p01 ~ 11-13,
             // p05 ~ 33-36, Crush <= 0.35%` without re-crushing warm mulch (`rb >= -1.00 EV`),
             // while giving overcast daylight & marine-layer sky crisp highlight airiness.
+// sf:PALACE_LAGOON+
+            // Large areas of shade in the reflected arcade are not crevices.
+            let pre_contact = shift;
+// sf:end
             if (rb < -1.00) {
                 shift = shift - 0.40 * ov_w * min(-1.00 - rb, 1.35) * smoothstep(-5.05, -3.15, rb);
             }
             if (px_ev < -1.35) {
                 shift = shift - 0.44 * ov_w * min(-1.35 - px_ev, 1.35) * smoothstep(-5.05, -3.25, px_ev);
             }
+// sf:PALACE_LAGOON+
+            shift = mix(shift, pre_contact, 0.56 * palace_day());
+// sf:end
             shift = shift + 0.16 * ov_w * smoothstep(0.20, 1.35, rb) + 0.15 * ov_w * smoothstep(1.15, 2.20, rb);
         }
         let clear_w = 1.0 - smoothstep(0.25, 0.75, clamp(look.wx.x, 0.0, 1.0));
@@ -501,6 +529,7 @@ fn cam_push(x: vec3<f32>) -> vec3<f32> {
     var kp = select(cine.cam3.w, cine.cam9.z, SF_AIR_LENS);
     if (SF_PHOTO_TONEMAP && !SF_AIR_LENS && cine.grade.w > 0.001) {
         let pw = clamp(cine.grade.w, 0.0, 1.0);
+// sf:DAYLIGHT_HIGHLIGHTS-
         var shade_dom = 0.0;
         if (cam_state.init > 0.5) {
             let mean_exp = cam_state.mean + log2(max(cam_state.gain, 1e-6)) - log2(0.18);
@@ -510,6 +539,11 @@ fn cam_push(x: vec3<f32>) -> vec3<f32> {
             }
         }
         let photo_kp = mix(0.65, -0.94, shade_dom);
+// sf:DAYLIGHT_HIGHLIGHTS+
+        // Keep a diffuse middle-grey surface out of highlight expansion
+        // when the camera turns from a bright street into a shaded court.
+        let photo_kp = 0.65;
+// sf:end
         kp = mix(kp, photo_kp, pw);
     }
     let u = log2(max(dot(x, CAM_LW), 1e-12) / 0.18) - kp;
@@ -611,8 +645,7 @@ fn cam_sharpen(p: vec2<i32>, c: vec3<f32>, e: f32, strength: f32) -> vec3<f32> {
 /// 1080-line frame, red against blue at the corner, red outward and blue
 /// inward as the square of the radius; three taps a side across each colour's
 /// band, so the fringe is a soft spectrum, not a doubled edge).
-fn cam_lens(pos: vec2<f32>, dims: vec2<f32>) -> vec3<f32> {
-    var c = textureLoad(hdr, vec2<i32>(pos), 0).rgb;
+fn cam_lens(pos: vec2<f32>, dims: vec2<f32>, c: vec3<f32>) -> vec3<f32> {
     let ca = cine.cam2.w * dims.y / 1080.0;
     if (!(ca > 0.0)) {
         return c;
@@ -678,7 +711,11 @@ fn cam_dof(pos: vec2<f32>, dims: vec2<f32>, c0: vec3<f32>, a0: f32, coc0: f32) -
     for (var i = 0; i < CAM_DOF_TAPS; i = i + 1) {
         let rr = r0 * sqrt((f32(i) + 0.5) / f32(CAM_DOF_TAPS));
         let th = f32(i) * 2.3999632;
+// sf:ANAMORPHIC+
+        let q = pos + vec2f(0.625 * cos(th), sin(th)) * rr;
+// sf:ANAMORPHIC-
         let q = pos + vec2<f32>(cos(th), sin(th)) * rr;
+// sf:end
         let a = textureLoad(hdr, clamp(vec2<i32>(q), vec2<i32>(0), dmax), 0).a;
         var rt = 0.5 * cam_coc(a, dims);
         if (a > a0) {
@@ -732,6 +769,10 @@ fn cam_flare(pos: vec2<f32>, dims: vec2<f32>) -> vec3<f32> {
     var out = (mix(col, vec3<f32>(1.0), 0.3 * core) * (1.2 * core) + col * (0.55 * skirt)) * cine.cam4.z;
     // the starburst: subtle three-blade diffraction rays, kept compact.
     let ss = smoothstep(CAM_FLARE_EV.x + 1.5, CAM_FLARE_EV.y + 1.0, le);
+// sf:ANAMORPHIC_FLARE+
+    // sun_e measures the unobstructed fraction of the solar disc in HDR.
+    out += anamorphic_streak(d / px, mix(270.0, 930.0, ss), col, 1.1 * ss);
+// sf:ANAMORPHIC_FLARE-
     var star = 0.0;
     for (var k = 0; k < 3; k = k + 1) {
         let ang = 0.2618 + f32(k) * 1.0471976;
@@ -742,6 +783,7 @@ fn cam_flare(pos: vec2<f32>, dims: vec2<f32>) -> vec3<f32> {
     let len = 140.0 * (0.5 + 0.5 * ss);
     let fall = pow(1.0 + r / 6.0, -1.8) * (1.0 - smoothstep(0.3 * len, len, r));
     out = out + col * (star * fall * 0.65 * ss);
+// sf:end
     // coated-prime ghosts kept very faint so artificial colored hexagon rings do not clutter the view.
     let axis = vec2<f32>(0.5) - suv;
     let rot = vec2<f32>(cos(0.2618), sin(0.2618));
@@ -758,7 +800,14 @@ fn cam_flare(pos: vec2<f32>, dims: vec2<f32>) -> vec3<f32> {
         }
         let gc = (suv + axis * g.x) * dims;
         let rad = g.y * px;
+// sf:ANAMORPHIC_FLARE+
+        let h = cam_hex((pos - gc) * vec2f(1.6, 1.0), rad, rot);
+// sf:ANAMORPHIC_FLARE-
         let h = cam_hex(pos - gc, rad, rot);
+// sf:end
+        // Outside this hexagon the body is zero and the rim is below
+        // exp(-121), smaller than the least positive f32 subnormal.
+        if (h >= 2.2 * rad) { continue; }
         let soft = 0.28 * rad;
         let body = 1.0 - smoothstep(-soft, soft, h);
         let rim = exp(-(h * h) / (0.04 * rad * rad));
@@ -833,6 +882,7 @@ fn cam_filmic_halation(
 // sf:end
 }
 
+// sf:CLEAR_WATER-
 /// Resolution-independent 35mm film grain: identical native `ph_grain` up to 1440p,
 /// and smooth variance-normalized two-octave film grain above 1440p (4K `3840x2160`)
 /// so grain stays fine and organic rather than shrinking into 1-px aliasing specks.
@@ -892,7 +942,7 @@ fn cam_grain_filmic(pos: vec2<f32>, dims: vec2<f32>, seed: u32) -> vec3<f32> {
     return vec3<f32>(gl) * 0.86 + vec3<f32>(gr, gg, gb) * 0.14;
 }
 
-// sf:PHOTOREAL+
+// sf:PHOTOREAL&!CLEAR_WATER+
 /// Smooth variance-normalized bilinear value-noise octave in ~N(0, 1).
 fn cam_grain_oct(p: vec2<f32>, seed: u32, k: u32) -> f32 {
     let i0 = vec2<i32>(floor(p));
@@ -997,16 +1047,84 @@ fn cam_filmic_finish(x0: vec3<f32>) -> vec3<f32> {
 // sf:end
 }
 
+// sf:SHADE_TONE+
+/// (`--shade-tone`) the day camera's shadow response, as a gain on the finished display. From
+/// where the camera's curve first falls faster than one display stop a scene stop (0.21 stop
+/// over middle grey) down to the clear-sky shade's level it falls one display stop a scene stop
+/// (the off curve: 1.0 to 2.1 there); deeper it keeps the off curve's own shape, one gain on
+/// the display, so tyres, trim, paint and a black surface's texture keep their stops. Sunlit
+/// surfaces from 0.21 stop over grey up, night, a covered sky, a lift, garage or station, the
+/// bore and a frame the meter already exposes for its shade are unchanged.
+///
+/// The switch's share of the frame: the photographic day (`cine.grade.w`), the sunlit meter's
+/// outdoor day share (`cine.cam8.z`), the bore's awareness (`cine.cam9.x`: none from half of
+/// it, 10 m in), the sky's cover (`look.wx.x`), and the meter's lift over the hour's exposure:
+/// all of it up to the lift that puts sunlit asphalt at the day key (1.6 EV: the asphalt at
+/// -1.1 EV at the hour's exposure, cine_post.rs `CAM_SUNLIT_EV`, to `CAM_PHOTO_METER_EV` +0.5),
+/// none at the day meter's largest lift (`CAM_PHOTO_METER_LIFT_EV` 2.5), where the frame is
+/// exposed for its shade (the B38 mission-sidewalk and market-court poses: 2.5).
+fn cam_shade_weight() -> f32 {
+    let meter_ev = log2(max(cam_state.gain, 1e-6));
+    return clamp(cine.grade.w, 0.0, 1.0) * clamp(cine.cam8.z, 0.0, 1.0)
+        * (1.0 - smoothstep(0.0, 0.5, clamp(cine.cam9.x, 0.0, 1.0)))
+        * (1.0 - smoothstep(0.25, 0.75, clamp(look.wx.x, 0.0, 1.0)))
+        * (1.0 - smoothstep(1.6, 2.5, meter_ev));
+}
+
+/// (`--shade-tone`) where the day curve (`cam_photo_agx`, the hour's table and the gamut's edge)
+/// first falls faster than one display stop a scene stop: 0.21074 stop over middle grey.
+const CAM_SHADE_T0: f32 = -0.21074;
+
+/// (`--shade-tone`) the display stops added to a tone input `t` stops under middle grey: the
+/// off curve's fall in excess of one display stop a scene stop, summed from `CAM_SHADE_T0` and
+/// faded out from 1.7 to 3.3 stops under (a polynomial within 0.003 stop of it; 1.66 stops from
+/// 3.3 under on). One display stop a scene stop: a reproduction that keeps the scene's ratios
+/// (colorimetric; the B39 shade critique's "about 1 display stop per scene stop" in shade; no
+/// photograph here measures it alone). 2.5 stops under, the fade's middle: the clear-sky shade on
+/// asphalt, 2.74 stops (Market Street, 2014: 0.152) under sunlit asphalt drawn up to half a stop
+/// under grey (sRGB 114-154 in the photographs, 123-132 on the sunlit meter's frames,
+/// cine_post.rs `CAM_SUNLIT_EV`). 1.6 stops: the narrowest fade that bends no harder than the
+/// off curve itself (0.09 of slope per sixteenth of a stop).
+fn cam_shade_rise(t: f32) -> f32 {
+    let v = clamp(t - CAM_SHADE_T0, 0.0, 3.3 - CAM_SHADE_T0);
+    return v * v * (0.1256922 + v * (0.7977411 + v * (-1.446889 + v * (1.12184
+        + v * (-0.4267309 + v * (0.0781459 - 0.005529135 * v))))));
+}
+
+/// (`--shade-tone`) the gain on a tone input `x`'s display, a channel at a time: the rise at its
+/// luminance, and under grey each channel's own (its chroma then falls as its channel curves
+/// do, one stop a stop down to the shade and the off curve's under it). One where the rise is
+/// none (0.21 stop over grey and up), and where the weight is under a thousandth (at most 0.002
+/// stop): a frame at the meter's largest lift, or the day's last light, is the same bits as off.
+fn cam_shade_gain(x: vec3<f32>) -> vec3<f32> {
+    let w = cam_shade_weight();
+    let c = max(x, vec3<f32>(0.0));
+    let y = dot(c, CAM_LW);
+    if (!(w > 1e-3) || !(y > 1e-12) || y >= 0.18 * exp2(-CAM_SHADE_T0)) {
+        return vec3<f32>(1.0);
+    }
+    let t = log2(0.18 / y);
+    let rise = cam_shade_rise(t);
+    let tc = log2(vec3<f32>(0.18) / max(c, vec3<f32>(1e-12)));
+    let own = vec3<f32>(cam_shade_rise(tc.x), cam_shade_rise(tc.y), cam_shade_rise(tc.z));
+    let k = smoothstep(CAM_SHADE_T0, CAM_SHADE_T0 + 1.0, t);
+    return exp2(w * (vec3<f32>(rise) + k * (own - vec3<f32>(rise))));
+}
+
+// sf:end
 /// The camera model's display value of a pixel.
 fn cine_camera(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
-    var c = cam_lens(pos, dims);
+    let centre = textureLoad(hdr, vec2<i32>(pos), 0);
+    var c = cam_lens(pos, dims, centre.rgb);
     // keep gameplay crisp: bypass legacy single-pass cam_dof when dedicated 3-pass DoF (`--dof`)
     // runs or `--no-dof` zeroes `cam4.w`; otherwise only apply past a 1.25 px circle of confusion.
     let pillar5_dof = SF_DOF && (u32(look.fog_color.w + 0.5) & 16u) != 0u;
-    let a0 = textureLoad(hdr, vec2<i32>(pos), 0).a;
-    let coc0 = select(cam_coc(a0, dims), 0.0, pillar5_dof);
-    if (!pillar5_dof && coc0 > 1.25 && cine.cam2.z < 1.5) {
-        c = cam_dof(pos, dims, c, a0, coc0);
+    var coc0 = 0.0;
+    if (!pillar5_dof) {
+        coc0 = cam_coc(centre.a, dims);
+        if (coc0 > 1.25 && cine.cam2.z < 1.5) {
+            c = cam_dof(pos, dims, c, centre.a, coc0);
+        }
     }
     if (any(c != c)) {
         c = vec3<f32>(0.0);
@@ -1083,6 +1201,9 @@ fn cine_camera(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
     let vig = 1.0 - vig_s * (1.0 - c2 * c2);
     c = c * vig;
 // sf:end
+// sf:SHADE_TONE+
+    var shade_gain = vec3<f32>(1.0);
+// sf:end
     var d: vec3<f32>;
     if (SF_ONE_CAMERA) {
         // (`--one-camera`, CA1; one_camera.rs) the metered exposure alone (no local exposure, push,
@@ -1110,7 +1231,7 @@ fn cine_camera(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
             // (`--shade-balance`) the shade's cast taken off as far as the pixel lies in shade at the
             // hour's exposure (its luminance kept): only the light's colour moves, not the surface's chroma.
             let yb = dot(x, CAM_LW);
-            let w = 1.0 - smoothstep(CAM_SHADE_BAL_PX_EV.x, CAM_SHADE_BAL_PX_EV.y, log2(max(dot(c * e0, CAM_LW), 1e-12) / 0.18));
+            let w = 1.0 - smoothstep(CAM_SHADE_BAL_PX_EV.x, CAM_SHADE_BAL_PX_EV.y, log2(max(dot(c * e0, CAM_LW), 1e-12) / 0.18) + min(skyu.bloom_w2.x + 1.0, 0.0));
             let k = cam_state.shade_k * w;
             let xb = x * exp2(vec3<f32>(k, 0.0, -k));
             x = xb * (yb / max(dot(xb, CAM_LW), 1e-12));
@@ -1149,8 +1270,35 @@ fn cine_camera(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
             x = x + cam_anamorphic(pos, pos / dims, dims, e0 * g_anam) * (wbg * vig);
         }
         if (SF_CINEMATIC_SHADERS || SF_GAME_CINEMATIC) {
+// sf:PALACE_LAGOON+
+            let local_day = palace_day();
+            x = mix(cam_filmic_finish(x), palace_daylight(x), 0.80 * local_day);
+// sf:PALACE_LAGOON-
             x = cam_filmic_finish(x);
+// sf:end
         }
+// sf:PALACE_GARDEN+
+        // Diffuse daylight under a marine layer. Meter the reflected middle
+        // values independently of the bright sky and unlit shadow floor.
+        let cloud_fill = smoothstep(0.30, 0.86, look.wx.x) * clamp(cine.grade.w, 0.0, 1.0);
+        let reflected = dot(max(x, vec3<f32>(0.)), CAM_LW);
+        let print_weight = smoothstep(0.004, 0.046, reflected) * (1.0 - smoothstep(0.26, 0.88, reflected));
+        x *= vec3<f32>(1.0) + vec3<f32>(0.32, 0.26, 0.24) * cloud_fill * print_weight;
+// sf:end
+        if (CINEMATIC_SURFACES) {
+            // Preserve chromaticity through the lower stops. The shoulder
+            // compresses only above diffuse white and retains highlight order.
+            let rgb = max(x, vec3<f32>(0.0));
+            let y = dot(rgb, CAM_LW);
+            let foot = smoothstep(0.002, 0.036, y) * (1.0 - smoothstep(0.045, 0.18, y));
+            let excess = max(0.0, y - 1.0);
+            let roll = 1.0 / (1.0 + 0.16 * excess);
+            let gain = 1.0 - (1.0 - roll) * excess / max(y, 0.001);
+            x = rgb * ((1.0 - 0.095 * foot) * gain);
+        }
+// sf:SHADE_TONE+
+        shade_gain = cam_shade_gain(x);
+// sf:end
         // (`--camera-hue`) the curve on the luminance, the colour the scene's; else per channel.
         // (`--photo-tonemap`) daytime photographic AgX inset + velvety toe + airy shoulder, fading
         // smoothly to the baseline path across sunrise/sunset so blue hour and night stay untouched.
@@ -1197,6 +1345,7 @@ fn cine_camera(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
             d = to_srgb(cam_curve(from_srgb(clamp(d, vec3<f32>(0.0), vec3<f32>(1.0)))));
         }
     }
+// sf:CLEAR_WATER-
     // film grain: one luminance pattern a little over a pixel across (`ph_grain` / `cam_grain_4k`,
     // about Gaussian), peaking in the shadows and low mid-tones (`cam2.x` at its peak: more at night),
     // clean in bright skies/highlights, fading cleanly to zero at true black. Under `SF_CINEMATIC_SHADERS`,
@@ -1205,14 +1354,14 @@ fn cine_camera(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
     if (!(SF_SENSOR_NOISE && SF_ONE_CAMERA)) {
     let y = clamp(dot(d, CAM_LW), 0.0, 1.0);
     let seed = u32(max(look.post2.w, 0.0)) % 4096u;
-// sf:PHOTOREAL+
+// sf:PHOTOREAL&!CLEAR_WATER+
     // (`--photoreal`, post-TAA) exposure-density-enveloped 35mm organic dye-cloud film grain:
     // strictly 0 in deep shadows (`y < 0.06`, keeping night dark dirt & crevices silky clean and
     // preserving `f(0) = 0`) and gone in bright skies (`y > 0.66`), right before triangular dither.
     let gw_p = smoothstep(0.06, 0.18, y) * (1.0 - smoothstep(0.36, 0.66, y));
     let amp_p = cine.cam2.x * select(1.0, sqrt(clamp(cam_state.gain, 0.6, 1.5)), SF_CAM_TONE) * gw_p;
     d = clamp(d + cam_grain_photoreal(pos, dims, seed) * amp_p, vec3<f32>(0.0), vec3<f32>(1.0));
-// sf:PHOTOREAL-
+// sf:PHOTOREAL|CLEAR_WATER-
     if (SF_GAME_CINEMATIC) {
         let gw_gc = smoothstep(0.02, 0.14, y) * (1.0 - smoothstep(0.38, 0.72, y));
         let gain_k = select(1.0, sqrt(clamp(cam_state.gain, 0.5, 3.0)), SF_CAM_TONE);
@@ -1228,7 +1377,38 @@ fn cine_camera(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
         if (SF_CAM_TONE) {
             // (`--camera-tone`) the sensor's noise follows its gain (the meter's lift over the
             // hour's exposure, whose own grain is the night's or the day's: `cam2.x`).
+// sf:SHADOW_GRAIN&!PHOTOREAL&!CLEAR_WATER+
+            // Film grain lands in graded sRGB after temporal resolve. Keep
+            // its RMS within the calibrated stock and one 8-bit code. A
+            // raised meter must not amplify it again in the shadows. Reach
+            // full density at the same code level as the fine film stock.
+            let iso = sqrt(clamp(cam_state.gain, 0.5, 3.0));
+            let stock = min(cine.cam2.x * min(iso, 1.0), 1.0 / 255.0);
+            let density = smoothstep(0.015, 0.18, y) * (1.0 - smoothstep(0.38, 0.74, y));
+            // The sensor's gain, where it gives more than the stock. By day the shutter
+            // has the room, the camera stays at ISO 100 and the stock is all there is. As
+            // the camera's day share falls (cine_post.rs `day_share`: the sun 2 .. -9 deg)
+            // the shutter stops at 1/48 s (180 deg at 24 frames a second) and the rest of
+            // the exposure comes from the sensor: ISO = 100 N^2 / (t 2^EV100). The night
+            // meter (eo-sky night_photometry, `--night-photometry`) shows 9 lux at its
+            // adapted key, EV100 2.52, at exposure 1.608, so ISO = 520 N^2 x exposure
+            // through the model's lens (`CAM_F_NUMBER`: f/5.6 at night, f/8 by day), held
+            // to a full-frame body's native 25600. A full-frame camera's own night
+            // picture at ISO 12800, 1920 pixels across, carries sigma^2 = 0.0490 code +
+            // 0.710 (8-bit codes) on its flat tiles from code 5 to 70: the shot part
+            // follows the gain, the read part its square. The display dither is a
+            // quarter of a code squared of that already; the grain carries the rest,
+            // from black up, under the same fade into the highlights.
+            let sensor_day = smoothstep(-9.0, 2.0, asin(clamp(look.sun.y, -1.0, 1.0)) * 57.29578);
+            let sensor_lens = mix(5.6, 8.0, sensor_day);
+            let sensor_night_iso = 520.0 * sensor_lens * sensor_lens * max(look.key.w * cam_state.gain, 0.0);
+            let sensor_speed = clamp(100.0 * pow(max(sensor_night_iso, 100.0) / 100.0, 1.0 - sensor_day), 100.0, 25600.0) / 12800.0;
+            let sensor_var = (1.922e-4 * y + 1.092e-5 * sensor_speed) * sensor_speed - 0.25 * look.post2.y * look.post2.y;
+            let sensor = sqrt(max(sensor_var, 0.0)) * smoothstep(0.0, 0.015, y) * (1.0 - smoothstep(0.38, 0.74, y));
+            let amp = select(cine.cam2.x * g_gain * iso * gw, max(stock * density, sensor), SF_CINEMATIC_SHADERS);
+// sf:PHOTOREAL|CLEAR_WATER|SHADOW_GRAIN-
             let amp = cine.cam2.x * g_gain * sqrt(clamp(cam_state.gain, 0.5, 3.0)) * gw;
+// sf:PHOTOREAL|CLEAR_WATER-
             if (SF_CINEMATIC_SHADERS) {
                 let g_luma = cam_grain_4k(pos, dims, seed);
                 let g_rb = cam_grain_4k(pos + vec2<f32>(17.3, 9.1), dims, seed ^ 137u);
@@ -1253,6 +1433,13 @@ fn cine_camera(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
     }
 // sf:end
     }
+// sf:SHADE_TONE+
+    // (`--shade-tone`) the shade's gain on the finished display: after the grain, so its noise
+    // keeps its stops, and before the dither.
+    if (any(shade_gain != vec3<f32>(1.0))) {
+        d = to_srgb(min(from_srgb(max(d, vec3<f32>(0.0))) * shade_gain, vec3<f32>(1.0)));
+    }
+// sf:end
     // Display dither: triangular, +-1 step of 8-bit (as `finish_color`).
     let amp = look.post2.y;
     let n = hash(pos, look.post2.w) + hash(pos.yx * 1.31, look.post2.w + 3.7) - 1.0;

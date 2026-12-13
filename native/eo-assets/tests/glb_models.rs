@@ -95,6 +95,14 @@ fn cooked_models_round_trip_the_cache() {
         assert_eq!(second, m);
         let p = cache::model_path(&tmp, &asset.sha256);
         let mut b = std::fs::read(&p).unwrap();
+        // A pre-validation cache has no per-primitive vertex boundaries.
+        // Its payload can match the digest and still need a fresh cook.
+        b[4..8].copy_from_slice(&(cache::VERSION - 1).to_le_bytes());
+        std::fs::write(&p, &b).unwrap();
+        let (fresh, src) = cache::load_model(&repo, Some(&tmp), &asset).unwrap();
+        assert_eq!(src, LoadSource::Cooked);
+        assert_eq!(fresh, first);
+        b[4..8].copy_from_slice(&cache::VERSION.to_le_bytes());
         let k = b.len() - 7;
         b[k] ^= 1;
         std::fs::write(&p, &b).unwrap();

@@ -199,6 +199,7 @@ fn base_args() -> Args {
         park_bank_relief: false,
         park_bank_flowers: false,
         park_birds: false,
+        water_life: false,
         park_trails: false,
         park_lake_optics: false,
         park_widths: false,
@@ -225,6 +226,8 @@ fn base_args() -> Args {
         no_indirect_count: false,
         no_count_emulation: false,
         bounded_draws: false,
+        shader_lab: false,
+        lab_smoke: false,
         vsync: true,
         out_dir: None,
         label: None,
@@ -257,12 +260,14 @@ fn base_args() -> Args {
         time_of_day: eo_render::look::DEFAULT_HOUR,
         look: Default::default(),
         agents: true,
+        crowd_walls: false,
         agent_density: 1,
         bicycle: false,
         vehicle_occupants: false,
         vehicle_entry: false,
         rocketbox: true, // people
         fleet_v4: false, // `--fleet-v4`
+        studio_cars: false,
         lounge_motions: true, // `--no-lounge` turns off
         test_character: None,
         props: true,
@@ -290,6 +295,7 @@ fn base_args() -> Args {
         aged_signs: true, // `--aged-signs` / `--no-aged-signs` (accepted, no effect online)
         site_driveways: true, // `--site-driveways` / `--no-site-driveways` (accepted, no effect online)
         audio_cues: false, // `--audio-cues` (accepted, no effect online)
+        light: Default::default(), // the critic-gated lighting switches (quality::Switches)
     }
 }
 
@@ -397,6 +403,10 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             "--no-haze-medium" => a.look.sky.haze_medium = false,
             "--far-haze" | "--no-far-haze" => a.look.far_haze = s == "--far-haze",
             "--far-filter" | "--no-far-filter" => a.look.far_filter = s == "--far-filter",
+            // the night's windows (off unless asked; eo-render `LookOptions::shop_luminance`, `LookOptions::lit_windows`)
+            "--shop-luminance" | "--no-shop-luminance" => a.look.shop_luminance = s == "--shop-luminance",
+            "--lit-windows" | "--no-lit-windows" => a.look.lit_windows = s == "--lit-windows",
+            "--natural-grass" | "--no-natural-grass" => a.look.natural_grass = s == "--natural-grass",
             "--deck-sun" => a.look.sky.deck_sun = true,
             "--no-deck-sun" => a.look.sky.deck_sun = false,
             "--ground-light" => a.look.sky.ground_light = true,
@@ -405,6 +415,16 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             "--no-cloud-fringe" => a.look.sky.cloud_fringe = false,
             "--photo-tonemap" => a.look.photo_tonemap = true,
             "--no-photo-tonemap" => a.look.photo_tonemap = false,
+            "--shade-exposure" => a.look.sky.cam_bits |= eo_render::cine_post::CAM_BIT_SHADE_EXPOSURE,
+            "--no-shade-exposure" => a.look.sky.cam_bits &= !eo_render::cine_post::CAM_BIT_SHADE_EXPOSURE,
+            "--cine-camera" | "--no-cine-camera" => {
+                let on = s == "--cine-camera";
+                a.look.sky.cine_camera = on;
+                let shade = a.look.sky.cam_bits & eo_render::cine_post::CAM_BIT_SHADE_EXPOSURE;
+                a.look.sky.cam_bits = if on { eo_render::cine_post::CAM_BITS_ALL | shade } else { 0 };
+            }
+            "--anamorphic" | "--no-anamorphic" => a.look.anamorphic = s == "--anamorphic",
+            "--cinematic-reflections" | "--no-cinematic-reflections" => a.look.cinematic_reflections = s == "--cinematic-reflections",
             "--lawn-mix" | "--no-lawn-mix" => {}
             "--lawn-kinds" | "--no-lawn-kinds" => {}
             "--lawn-photoreal" | "--no-lawn-photoreal" => {}
@@ -430,7 +450,14 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             // (the corridor's date palm leaflets lit as a measured leaf; opt-in) read by eo_look::light_truth::light_truth
             "--palm-leaf-light" | "--no-palm-leaf-light" => {}
             "--stable-car-shadows" | "--no-stable-car-shadows" => a.look.stable_car_shadows = s == "--stable-car-shadows",
+            "--rail-lighting" | "--no-rail-lighting" => a.look.rail_lighting = s == "--rail-lighting",
+            "--rail-finish" | "--no-rail-finish" => a.look.rail_finish = s == "--rail-finish",
             "--liquid-physics" | "--no-liquid-physics" => a.look.liquid_physics = s == "--liquid-physics",
+            "--water-profiles" | "--no-water-profiles" => a.look.water_profiles = s == "--water-profiles",
+            "--water-life" | "--no-water-life" => a.water_life = s == "--water-life",
+            "--clear-water" | "--no-clear-water" => a.look.clear_water = s == "--clear-water",
+            "--water-waves" | "--no-water-waves" => a.look.water_waves = s == "--water-waves",
+            "--wave-optics" | "--no-wave-optics" => a.look.wave_optics = s == "--wave-optics",
             "--liquid-micro" | "--no-liquid-micro" => a.look.liquid_micro = s == "--liquid-micro",
             "--citywide-lakes" => a.citywide_lakes = true,
             "--no-citywide-lakes" => a.citywide_lakes = false,
@@ -491,6 +518,7 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             "--no-rocketbox" => a.rocketbox = false, // people
             "--people-gait" | "--no-people-gait" => o.people_gait = Some(s == "--people-gait"),
             "--fleet-v4" | "--no-fleet-v4" => a.fleet_v4 = s == "--fleet-v4", // the fleet-v4 car bodies (off by default)
+            "--studio-cars" | "--no-studio-cars" => a.studio_cars = s == "--studio-cars",
             "--lounge" | "--no-lounge" => a.lounge_motions = s == "--lounge", // ground-lounging loops & controls (on by default)
             "--no-thread-priority" => a.perf.thread_priority = false,
             "--no-submit-pacing" => a.perf.submit_pacing = false,
@@ -503,6 +531,13 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             "--low-camera" | "--default-camera" => {}
             s if eo_landmarks::suspension::SWITCHES.contains(&s) => {} // eo_landmarks::suspension::features
             "--no-external" => {} // main's `external_flag`
+            eo_landmarks::palace::SWITCH | eo_landmarks::palace::CACHE_SWITCH | eo_landmarks::palace::CINEMATIC | eo_landmarks::palace::NO_CINEMATIC
+            | eo_landmarks::palace::GARDEN | eo_landmarks::palace::NO_GARDEN
+            | eo_landmarks::palace::EVENT_HALL | eo_landmarks::palace::NO_EVENT_HALL | eo_landmarks::palace::NO_APPROACH
+            | eo_landmarks::palace::VERGE | eo_landmarks::palace::NO_VERGE => {} // read by eo-landmarks
+            eo_render::landmarks::PALACE_LAWN_LAYERS | eo_render::landmarks::NO_PALACE_LAWN_LAYERS => {} // read by eo-render
+            eo_render::landmarks::PALACE_TURF_COVER | eo_render::landmarks::NO_PALACE_TURF_COVER => {} // read by eo-render
+            eo_render::cine_post::SURFACES | eo_render::cine_post::NO_SURFACES => {} // read by eo-render
             "--no-dolores-park" | "--no-dolores-landmarks" | "--no-dolores-foliage" | "--no-lawn-blades" | "--no-dolores-life" | "--dolores-optics" | "--no-dolores-optics" => {} // Mission Dolores Park 1:1
             "--no-embarcadero-detail" => {} // The Embarcadero corridor 1:1 detail
             "--transit-stops" | "--no-transit-stops" | "--transit-stop-furniture" | "--no-transit-stop-furniture"
@@ -543,6 +578,35 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             // the underwater environment's opt-in parts (render-only; main's `apply_cove_look` reads them)
             s if eo_render::ocean_life::is_env_switch(s) => {}
             // the underwater light and effects (render-only, eo-render `water::UNDERWATER_FX_*` reads them)
+            "--dynamic-lighting" | "--no-dynamic-lighting" | "--cluster-geometry" | "--no-cluster-geometry" => {}
+            "--cluster-cache" | "--no-cluster-cache" | "--cluster-view" | "--no-cluster-view" => {}
+            "--civic-entrance" | "--no-civic-entrance"
+            | "--coit-openings" | "--no-coit-openings"
+            | "--dome-cladding" | "--no-dome-cladding"
+            | "--tunnel-lamps" | "--no-tunnel-lamps"
+            | "--tunnel-portal-sky" | "--no-tunnel-portal-sky"
+            | "--physical-portal-sky" | "--no-physical-portal-sky"
+            | "--tunnel-portal-exposure" | "--no-tunnel-portal-exposure"
+            | "--tunnel-mouth-lighting" | "--no-tunnel-mouth-lighting"
+            | "--stockton-side-lighting" | "--no-stockton-side-lighting"
+            | "--light-samples" | "--no-light-samples" => {}
+            "--enclosed-light" | "--no-enclosed-light" => {}
+            "--source-lighting" | "--no-source-lighting" => {}
+            "--lamp-ownership" | "--no-lamp-ownership" | "--far-lamp-photometry" | "--no-far-lamp-photometry" => {}
+            "--pool-return" | "--no-pool-return" | "--cluster-fit" | "--no-cluster-fit" | "--true-lamp-colour" | "--no-true-lamp-colour" => {}
+            "--visible-bounce" | "--no-visible-bounce" => {}
+            "--sky-transport" | "--no-sky-transport" | "--shadow-grain" | "--no-shadow-grain" => {}
+            "--gi-visibility" | "--no-gi-visibility" => {}
+            "--contact-visibility" | "--no-contact-visibility" => {}
+            "--night-sky" | "--no-night-sky" => {}
+            "--cache-precision" | "--no-cache-precision" | "--cache-visibility" | "--no-cache-visibility" => {}
+            "--stable-shadows" | "--no-stable-shadows" => {}
+            "--daylight-highlights" | "--no-daylight-highlights" => {}
+            "--shade-tone" | "--no-shade-tone" => {}
+            "--continuous-surfaces" | "--no-continuous-surfaces" => {}
+            "--cladding-finish" | "--no-cladding-finish" | "--cladding-flood" | "--no-cladding-flood" => {}
+            "--surface-lighting" | "--no-surface-lighting" => {}
+            s if eo_render::water::WATER_REPROJECTION_SWITCHES.contains(&s) => {}
             s if eo_render::water::UNDERWATER_FX_SWITCHES.contains(&s) || eo_render::water::UNDERWATER_FX_OPT_IN.contains(&s) => {}
             "--no-real-stature" => {} // read by eo-data (stature.rs): drawn people only
             s if s == eo_data::tables::NO_LIVE_DATA_SWITCH => {} // read by eo-data (tables.rs): every data table from the binary's built-in copy
@@ -563,9 +627,18 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
     tier.apply(&mut a);
     // (`--npc-hero`, `--player-dna`) accepted (Switches::take), no effect online yet: the people
     // drawn as before, the player's own body as before.
-    a.npc = crate::quality::NpcLifeOptions::OFF;
+    // Network players use the shared fitted bodies and the account look from the wire.
+    // The online feed has no live hero poses.
+    a.npc = crate::quality::NpcLifeOptions {
+        human_generator: a.npc.human_generator,
+        human_body: a.npc.human_body,
+        human_skeleton: a.npc.human_skeleton,
+        no_human_cache: a.npc.no_human_cache,
+        ..crate::quality::NpcLifeOptions::OFF
+    };
     a.player_dna = None;
     crate::apply_cove_look(&mut a, raw);
+    crate::apply_natural_grass(&mut a, raw);
     // The contact patches' shading compiled in only when they are drawn (`ShaderFeatures::player_contact`).
     a.player_contact = o.presence.bodies && o.presence.contact;
     if o.connect.is_empty() {
@@ -573,6 +646,11 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
     }
     a.bench = o.mode != Mode2::Window;
     o.vehicle.validated()?;
+    if o.vehicle.model == eo_player::vehicle::VehicleModel::EmeraldLuxe
+        && !raw.iter().any(|arg| matches!(arg.as_str(), "--no-fleet-v4" | "--no-studio-cars"))
+    {
+        a.studio_cars = true;
+    }
     o.weather_physics = a.look.sky.weather_fx;
     Ok((a, o))
 }
@@ -684,6 +762,11 @@ fn server_addr(world: &World, game: &Arc<GameWorld>, o: &NetOpts, around: [f64; 
 
 /// Remote player paints (the civilian set's, by player id).
 const PAINTS: [&str; 6] = ["#2f5d8c", "#d9d4c7", "#1d1f22", "#6b7a3a", "#c9a227", "#7c2f3e"];
+
+fn remote_vehicle_model(flags: u16) -> eo_player::vehicle::VehicleModel {
+    // The server puts the model above the brake and driver bits.
+    eo_player::vehicle::VehicleModel::from_code(((flags >> 2) & 7) as u8).unwrap_or_default()
+}
 
 /// The online client's per-frame work on the render thread.
 pub struct NetSession {
@@ -1102,6 +1185,7 @@ impl NetSession {
                             let body = self.bodies.entry(s.id).or_default();
                             let inp = RemoteInput { feet: s.pos, yaw: s.yaw, speed: s.speed, sprint: s.flags & flag::SPRINT != 0, airborne: s.flags & flag::AIRBORNE != 0, emote: emote_family(emote as u8), emote_count: count, key: local, look: s.kind as usize, time: v.sim_time, dt };
                             if let Some(mut b) = body.step(lib, &inp) {
+                                if let Some(g) = lib.generator { b.color = g.online(local); }
                                 // Align lounging remote players with sloped open ground (stay level on flat decks/floors).
                                 if emote.is_lounge() {
                                     let gy = self.game.ground.ground_y(s.pos[0], s.pos[2]);
@@ -1133,7 +1217,7 @@ impl NetSession {
                                         agents.extras.push(ph);
                                     }
                                 }
-                                if !player_models.contains(&b.model) {
+                                if lib.generator.is_none() && !player_models.contains(&b.model) {
                                     player_models.push(b.model);
                                 }
                                 // The ground under the shoes, shins and a crouch's seat.
@@ -1153,6 +1237,7 @@ impl NetSession {
                     r.0 = eo_agents::gait::advance_phase(r.0, s.speed, dt, height);
                     if s.flags & 1 == 0 {
                         if let Some(mut b) = eo_agents::feed::player_body(lib, s.pos, s.yaw, s.speed, r.0, v.sim_time) {
+                            if let Some(g) = lib.generator { b.color = g.online(local); }
                             if !lib.meta.people_models.is_empty() {
                                 b.model = lib.meta.people_models[s.kind as usize % lib.meta.people_models.len()];
                                 b.scale = lib.meta.model_scale(b.model) as f32;
@@ -1166,8 +1251,9 @@ impl NetSession {
                     let r = self.remote.entry(s.id).or_insert((0.0, 0.0));
                     r.1 += s.speed * dt / 0.33;
                     let q = eo_server::compose_ypr(s.yaw, s.pitch, s.roll);
-                    let model = eo_player::vehicle::VehicleModel::from_code(((s.flags >> 2) & 3) as u8).unwrap_or_default();
-                    if let Some(c) = eo_agents::feed::player_car(lib, model.body(), s.pos, [q.x, q.y, q.z, q.w], r.1, s.steer, s.speed, s.flags & 1 != 0, PAINTS[s.kind as usize % PAINTS.len()]) {
+                    let model = remote_vehicle_model(s.flags);
+                    let paint = crate::agents::player_car_paint(model, PAINTS[s.kind as usize % PAINTS.len()]);
+                    if let Some(c) = eo_agents::feed::player_car(lib, model.body(), s.pos, [q.x, q.y, q.z, q.w], r.1, s.steer, s.speed, s.flags & 1 != 0, paint) {
                         agents.extras.push(c);
                     }
                 }
@@ -1206,7 +1292,8 @@ impl NetSession {
                 e.pos[0] += offset.x as f32;
                 e.pos[1] += offset.y as f32;
                 e.pos[2] += offset.z as f32;
-                if e.model == lib.meta.player_model && !lib.meta.people_models.is_empty() {
+                if (e.model == lib.meta.player_model || (lib.generator.is_some() && lib.meta.people_models.contains(&e.model))) && !lib.meta.people_models.is_empty() {
+                    if let Some(g) = lib.generator { e.color = g.online(mine); }
                     e.model = lib.meta.people_models[look as usize % lib.meta.people_models.len()];
                     e.scale = lib.meta.model_scale(e.model) as f32;
                 } else {
@@ -3023,9 +3110,52 @@ mod net_shots {
 mod tests {
     use super::parse;
 
+    #[test]
+    fn emerald_luxe_keeps_its_model_and_paint_in_vehicle_snapshots() {
+        let mut raw = ["--connect", "local", "--vehicle", "emerald-luxe"].map(String::from).to_vec();
+        let (args, opts) = parse(&raw).unwrap();
+        assert!(args.studio_cars);
+        for bits in 0..4 {
+            let model = super::remote_vehicle_model((opts.vehicle.model as u16) << 2 | bits);
+            assert_eq!(model.body(), "sedanLuxe");
+            assert_eq!(crate::agents::player_car_paint(model, "#abcdff"), "#105540");
+        }
+        raw.push("--no-studio-cars".into());
+        assert!(!parse(&raw).unwrap().0.studio_cars);
+    }
+
     fn parsed(flags: &[&str]) -> bool {
         let raw: Vec<String> = ["--connect", "local"].iter().chain(flags).map(|s| s.to_string()).collect();
         parse(&raw).expect("the online arguments parse").0.props2.poster_hoardings
+    }
+
+    fn online_look(flags: &[&str]) -> eo_render::look::LookOptions {
+        let raw: Vec<String> = ["--connect", "local", "--look", "cinematic", "--cine-camera"].iter().chain(flags).map(|s| s.to_string()).collect();
+        parse(&raw).unwrap().0.look
+    }
+
+    #[test]
+    fn shade_exposure_online_is_opt_in() {
+        let opt = eo_render::cine_post::CAM_BIT_SHADE_EXPOSURE;
+        let base = online_look(&[]).sky.cam_bits;
+        assert_eq!(base & opt, 0);
+        assert_eq!(online_look(&["--shade-exposure"]).sky.cam_bits, base | opt);
+        assert_eq!(online_look(&["--shade-exposure", "--no-shade-exposure"]).sky.cam_bits, base);
+    }
+
+    #[test]
+    fn anamorphic_switch_online_respects_the_camera() {
+        assert!(!online_look(&[]).anamorphic);
+        assert!(online_look(&["--anamorphic"]).anamorphic);
+        assert!(!online_look(&["--anamorphic", "--no-anamorphic"]).anamorphic);
+        assert!(!online_look(&["--no-cine-camera", "--anamorphic"]).sky.cine_camera);
+    }
+
+    #[test]
+    fn cinematic_reflections_switch_online() {
+        assert!(!online_look(&[]).cinematic_reflections);
+        assert!(online_look(&["--cinematic-reflections"]).cinematic_reflections);
+        assert!(!online_look(&["--cinematic-reflections", "--no-cinematic-reflections"]).cinematic_reflections);
     }
 
     /// Online launches take the poster hoarding switch as `--play` does: off by default,

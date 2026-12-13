@@ -97,6 +97,27 @@ fn pt_blue_rand2(p: vec2<u32>, frame: u32) -> vec2<f32> {
 // Stage 1: IGN+R2 blue-noise multi-bounce path trace.
 // ---------------------------------------------------------------------------
 
+// Match the reflected-hit key. Shadow strength enables visibility testing,
+// it is not the intensity of an unobstructed light. Roof and weather
+// transmission are physical attenuation even with the shadow query disabled.
+fn pt_key_light(p: vec3f, l: vec3f, reach: f32, nl: f32) -> f32 {
+// sf:SOURCE_LIGHTING+
+    var vis = rt_solar_transmission();
+    if (look.key_dir.w > 0.) {
+        vis *= rt_sun_visible(p, l, reach);
+    }
+    let cosine = nl;
+// sf:SOURCE_LIGHTING-
+    if (look.key_dir.w <= 0.) { return 0.; }
+    var vis = rt_solar_transmission() * rt_sun_visible(p, l, reach);
+    let cosine = nl * look.key_dir.w;
+// sf:end
+// sf:ENCLOSED_LIGHT&INTERIOR_VOLUMES_ALL|SOURCE_LIGHTING&INTERIOR_VOLUMES_ALL+
+    vis *= 1. - rt_iv_eval(p).seal_sun;
+// sf:end
+    return cosine * vis;
+}
+
 @compute @workgroup_size(8, 8)
 fn pt_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (gid.x >= pt.size.x || gid.y >= pt.size.y) {
@@ -132,55 +153,135 @@ fn pt_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
     let sun_dir = look.key_dir.xyz;
     let shadow_reach = pt.fwd.w * 1.25;
 
+// sf:SURFACE_LIGHTING+
+    var prev_was_metal = false;
+    var prev_n = n;
+// sf:end
     for (var bounce = 0u; bounce < max_bounces; bounce = bounce + 1u) {
         let hit = rt_hit(ray_o, ray_d, 0.015, pt.fwd.w);
         if (!hit.hit) {
             if (bounce == 0u) {
                 sky_vis = 1.0;
             }
-            irr = irr + throughput * rt_hemi_radiance(ray_d);
+// sf:SURFACE_LIGHTING+
+            // First-miss SH is added by the composite using sky_vis. For a
+            // secondary escape evaluate the rig at the scattering surface.
+            var sky = rt_hemi_radiance(ray_d);
+            if (bounce > 0u) {
+                sky = select(rt_rig_irradiance(prev_n) / LK_PI, rt_open_radiance(ray_d), prev_was_metal);
+            }
+// sf:SURFACE_LIGHTING-
+            var sky = rt_hemi_radiance(ray_d);
+// sf:ENCLOSED_LIGHT+
+            let escape = rt_escape(ray_o);
+            sky_vis *= escape.a;
+            sky = escape.rgb + sky * escape.a;
+// sf:end
+            irr = irr + throughput * sky;
+// sf:end
             break;
         }
 
         let hp_w = ray_o + ray_d * hit.t + hit.n * clamp(hit.t * 0.008, 0.004, 0.03);
 
-        // Next-event direct sun evaluation with hardware shadow ray on bounce 0.
         let nl = dot(hit.n, sun_dir);
-        if (bounce == 0u && nl > 0.0 && look.key_dir.w > 0.0) {
-            let sun_vis = rt_sun_visible(hp_w, sun_dir, shadow_reach);
-            if (sun_vis > 0.0) {
-                irr = irr + throughput * (hit.albedo / LK_PI) * look.key.xyz * (nl * look.key_dir.w * sun_vis);
+// sf:SURFACE_LIGHTING+
+        // Each diffuse hit may see a sunlit patch, even in a shaded street.
+        if (nl > 0.0) {
+// sf:SURFACE_LIGHTING-
+        if (bounce == 0u && nl > 0.0) {
+// sf:end
+            let key_light = pt_key_light(hp_w, sun_dir, shadow_reach, nl);
+            if (key_light > 0.0) {
+// sf:SURFACE_LIGHTING+
+                irr += throughput * rt_metal_brdf(hit, -ray_d, sun_dir) * look.key.xyz * key_light;
+// sf:end
+                irr = irr + throughput * (hit.albedo / LK_PI) * look.key.xyz * key_light;
             }
         }
+// sf:SOURCE_LIGHTING+
+        if (rt_water.lights.x > 0.5) {
+            var reflected = vec3f(0.);
+            let practical = rt_eval_local_lights(hp_w, hit.n, hit, -ray_d, &reflected);
+            irr += throughput * (hit.albedo * practical.rgb / LK_PI + reflected);
+        }
+        irr += throughput * rt_emitted(hit);
+// sf:!SURFACE_LIGHTING&!SOURCE_LIGHTING+
         // Rim fill for consistency with the city rig.
         let n_rim = max(dot(hit.n, look.rim_dir.xyz), 0.0);
         if (n_rim > 0.0) {
             irr = irr + throughput * (hit.albedo / LK_PI) * look.rim.xyz * n_rim;
         }
-// sf:RT_REFINE+
+// sf:RT_REFINE&!SOURCE_LIGHTING+
         irr = irr + throughput * hit.emissive;
 // sf:end
 
+// sf:SURFACE_LIGHTING+
+        // A closed recess cannot receive unshadowed sky at the depth limit.
+        // Take one cosine-weighted visibility sample in the exit hemisphere.
+        // No further surface scattering beyond the configured bounce count.
+        prev_n = hit.n;
+        // The probability of sampling a grain equals its area fraction.
+        // Divide the selected component by that probability only once.
+        let select_u = rt_rand2(gid.xy, frame, 0x68bc21ebu + bounce).x;
+        let bounce_u = rt_rand2(gid.xy, frame, 0x85ebca6bu + bounce * 0xc2b2ae35u);
+        prev_was_metal = select_u < hit.metal;
+        var step = RtScatter(rt_cosine(hit.n, bounce_u), hit.albedo / max(1.0 - hit.metal, 1e-6));
+        if (prev_was_metal) {
+            step = rt_metal_scatter(hit, -ray_d, bounce_u);
+        }
+        if (dot(step.dir, hit.n) <= 0.) { break; }
+        if (bounce + 1u >= max_bounces) {
+            let sky_dir = step.dir;
+            let vis = rt_sun_visible(hp_w, sky_dir, pt.fwd.w);
+            var sky = select(rt_rig_irradiance(hit.n) / LK_PI, rt_open_radiance(sky_dir), prev_was_metal);
+// sf:SURFACE_LIGHTING&ENCLOSED_LIGHT+
+            let escape = rt_escape(hp_w);
+            sky = escape.rgb + sky * escape.a;
+// sf:SURFACE_LIGHTING+
+            irr += throughput * step.weight * sky * vis;
+            break;
+        }
+// sf:SURFACE_LIGHTING-
         // Terminal bounce or low-albedo hit: close remaining indirect sky/ambient energy.
         let next_energy = lk_luma(throughput * hit.albedo) / LK_PI;
         if (bounce + 1u >= max_bounces || next_energy < 0.35) {
+// sf:!SURFACE_LIGHTING&SOURCE_LIGHTING|!SURFACE_LIGHTING&ENCLOSED_LIGHT+
+            let exit_dir = rt_cosine(hit.n, rt_rand2(gid.xy, frame, 0x85ebca6bu + bounce * 0xc2b2ae35u));
+            let visibility = rt_sun_visible(hp_w, exit_dir, pt.fwd.w);
+            var sky = rt_rig_irradiance(hit.n) / LK_PI;
+// sf:!SURFACE_LIGHTING&ENCLOSED_LIGHT+
+            let escape = rt_escape(hp_w);
+            sky = escape.rgb + sky * escape.a;
+// sf:!SURFACE_LIGHTING&SOURCE_LIGHTING|!SURFACE_LIGHTING&ENCLOSED_LIGHT+
+            irr += throughput * hit.albedo * sky * visibility;
+// sf:!SURFACE_LIGHTING&!SOURCE_LIGHTING&!ENCLOSED_LIGHT+
             irr = irr + throughput * (hit.albedo / LK_PI) * rt_rig_irradiance(hit.n) * 0.65;
+// sf:SURFACE_LIGHTING-
             break;
         }
 
+// sf:end
         if (bounce >= 1u) {
             let u_rr = rt_rand2(gid.xy, frame, 0x9e3779b9u + bounce * 0x27d4eb2du).x;
             let p_survive = clamp(max(throughput.r, max(throughput.g, throughput.b)) / LK_PI, 0.05, 0.80);
             if (u_rr > p_survive) {
+// sf:!SURFACE_LIGHTING&!SOURCE_LIGHTING&!ENCLOSED_LIGHT+
                 irr = irr + throughput * (hit.albedo / LK_PI) * rt_rig_irradiance(hit.n) * 0.50;
+// sf:end
                 break;
             }
             throughput = throughput / p_survive;
         }
 
+// sf:SURFACE_LIGHTING+
+        ray_d = step.dir;
+        throughput *= step.weight;
+// sf:SURFACE_LIGHTING-
         let u_next = rt_rand2(gid.xy, frame, 0x85ebca6bu + bounce * 0xc2b2ae35u);
         ray_d = rt_cosine(hit.n, u_next);
         throughput = throughput * hit.albedo;
+// sf:end
         if (lk_luma(throughput) < 0.06) {
             break;
         }

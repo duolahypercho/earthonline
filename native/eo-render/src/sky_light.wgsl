@@ -428,7 +428,29 @@ fn sky_cine_film(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, t: vec3<f32>, at: f32
 /// (stage L3) The streak lights' reflections in the wet film at a street
 /// point (radiance): every one, whatever its distance (no reach), its
 /// emission toward the point the larger of its pool's and its lens's.
+// sf:SOURCE_LIGHTING+
+// The streak list is global. Apply the same radial window as the clustered
+// direct light, even when this receiver belongs to a different cluster.
+fn sky_streak_window(li: SkyLight, d2: f32) -> f32 {
+    // Dedicated rear strands (sky_lamp_streaks.wgsl) carry no cluster
+    // radius or map. Their source power already includes their own fade.
+    if (li.kind == 64u && li.range == 0.0 && li.pad == 0.0) { return 1.0; }
+    if (li.range <= 0.0) { return 0.0; }
+// sf:SOURCE_LIGHTING&PHOTOREAL_CITY+
+    let ph_night = smoothstep(0.35, 0.75, skyu.night.z);
+    let ph_rng_k = select(1.0, select(1.42, 1.38, li.kind == 4u && li.cos_outer >= 0.0), ph_night > 0.01 && (li.kind == 0u || li.kind == 3u || (li.kind == 4u && li.cos_outer >= 0.0)));
+    let r_max = max(li.range * ph_rng_k, 1e-4);
+// sf:SOURCE_LIGHTING&!PHOTOREAL_CITY+
+    let r_max = max(li.range, 1e-4);
+// sf:SOURCE_LIGHTING+
+    let r2 = d2 / (r_max * r_max);
+    let w = clamp(1.0 - r2 * r2, 0.0, 1.0);
+    return w * w;
+}
+fn sky_cine_streaks(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, thin_glass: bool) -> vec3<f32> {
+// sf:SOURCE_LIGHTING-
 fn sky_cine_streaks(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>) -> vec3<f32> {
+// sf:end
     let g = skyu.lights.yzw;
     let base = g.x * g.y * g.z * (1u + SKY_CLUSTER_CAP);
     // (`--lamp-streaks`) the cars' rear lamps appended to the list (`sky_ls_lamps`; none without)
@@ -475,6 +497,10 @@ fn sky_cine_streaks(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>) -> vec3<f32> {
         let li = sky_lights[sky_clusters[base + 1u + k]];
         let d = li.pos - world;
         let d2 = max(dot(d, d), 0.04);
+// sf:SOURCE_LIGHTING+
+        var incident = sky_streak_window(li, d2);
+        if (incident <= 0.0 || li.intensity <= 0.0) { continue; }
+// sf:end
         let dist = sqrt(d2);
         let l = d / dist;
         if (dot(ns, l) <= 0.0) {
@@ -519,6 +545,15 @@ fn sky_cine_streaks(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>) -> vec3<f32> {
 // sf:end
         }
         // the source's size widens the lobe both ways (as the clusters' specular)
+// sf:SOURCE_LIGHTING+
+        if (shape <= 0.0) { continue; }
+        // Use the surface normal for map bias. The film grain only shapes
+        // the lobe. Unassigned or uncovered maps keep the range fade.
+        if (LS_SHADER && li.pad >= 1.0 && !thin_glass) {
+            incident *= ls_light_visibility(u32(li.pad) - 1u, world, n);
+            if (incident <= 0.0) { continue; }
+        }
+// sf:end
         let wide = src / (2.0 * dist);
         // (`--wet-surfaces`, in rain) the rings' lobe over their share (one
         // call site: the lit pipelines stand at Apple's compiler's limit)
@@ -538,6 +573,9 @@ fn sky_cine_streaks(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>) -> vec3<f32> {
             // clustered right behind bumpers & across the crosswalk (no 25 m neon laser stripes).
             e = pow(max(e * 18.0, 0.0), 0.76) / 18.0 * 1.15 * exp(-dist * 0.125);
         }
+// sf:SOURCE_LIGHTING+
+        e *= incident;
+// sf:end
         out = out + li.color * e * min(f, d2 / (LK_PI * src * src));
     }
     // Suppress grazing streak fireflies along sharply bent curb arrises & tilted curb-ramp flares
@@ -547,6 +585,19 @@ fn sky_cine_streaks(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>) -> vec3<f32> {
 }
 
 /// The clustered city lights at a surface.
+// sf:SOURCE_LIGHTING+
+var<private> sky_retroreflector: bool;
+
+// Redirect 1/32 of the plate diffuse power into a reciprocal return lobe.
+// Its projected solid angle is at most 2*pi/(512+2), attained at normal
+// incidence. The 257 factor thus cannot add power, even for a white plate.
+// The broad street pool (sky.rs BOUNCE_LIGHT_KIND, 5) is indirect.
+fn sky_source_diffuse(d: vec3<f32>, l: vec3<f32>, v: vec3<f32>, direct: bool) -> vec3<f32> {
+    if (!direct || !sky_retroreflector) { return d; }
+    let retro = pow(clamp(dot(l, v), 0.0, 1.0), 512.0);
+    return d * (31.0 / 32.0 + (257.0 / 32.0) * retro);
+}
+// sf:end
 fn sky_local_lights(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: vec3<f32>, f0: vec3<f32>, rough: f32) -> vec3<f32> {
     return sky_local_lights_ao(world, n, v, diffuse, f0, rough, 1.0);
 }
@@ -612,6 +663,9 @@ var<private> sky_loc_ng: vec3<f32> = vec3<f32>(0.0);
 // Geometric pavement normal, set by the street shader for the photometric beam.
 // The normal map can redistribute reflections, but cannot increase projected area.
 var<private> sky_headlamp_pavement_n: vec3<f32>;
+// sf:SOURCE_LIGHTING+
+var<private> sky_street_pool: vec4f;
+// sf:end
 
 fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: vec3<f32>, f0: vec3<f32>, rough: f32, ao: f32) -> vec3<f32> {
     if (!sky_on(skyu.flags.x, SKY_LIGHTS) || skyu.lights.x == 0u || frame.copy_step.z > 0.5) {
@@ -687,13 +741,16 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: ve
             continue;
         }
         let d2 = max(d2_raw, 0.04);
-        let dist = sqrt(d2);
+        // The finite-emitter near clamp belongs in attenuation only. A
+        // short-range dimmer still needs its real cone and range window.
+        let geometric_d2 = select(d2, max(d2_raw, 1e-8), SF_SOURCE_LIGHTING);
+        let dist = sqrt(geometric_d2);
         let l = d / dist;
-        let r2 = d2 / (r_max * r_max);
+        let r2 = geometric_d2 / (r_max * r_max);
         let w = clamp(1.0 - r2 * r2, 0.0, 1.0);
         let w2 = w * w;
 // sf:INTERIOR_PBR|INTERIOR_VOLUMES+
-        if ((li.kind == 4u || li.kind == 11u) && li.cos_outer < 0.0 && w2 < 0.015) {
+        if (!SF_SOURCE_LIGHTING && (li.kind == 4u || li.kind == 11u) && li.cos_outer < 0.0 && w2 < 0.015) {
             continue;
         }
         if (is_thin_glass_loc && dot(r_refl, l) < 0.20) {
@@ -717,6 +774,9 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: ve
             if (cine) {
                 shape = sky_cine_cobra(l, li.dir); // (`--look cinematic`) the cobra head's pool
             }
+// sf:SOURCE_LIGHTING+
+            if (fract(li.pad) == 0.25) { shape *= 1. - sky_street_pool.w; }
+// sf:end
         } else if (li.kind == 1u) {
             // A low beam as UN ECE R112 shapes one: the hot spot just under
             // the cut-off (0.6-2.5 deg down), the foreground falling as
@@ -768,6 +828,11 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: ve
                 // softened over most of the cone, so its pool falls off instead of ending in a ring
                 shape = smoothstep(li.cos_outer, mix(li.cos_outer, 1.0, SKY_NL_SPOT_PENUMBRA), ca);
             }
+// sf:end
+// sf:SOURCE_LIGHTING+
+            // A virtual district spot can share the map too. Tunnels
+            // and independent spots have no such handoff.
+            if (li.kind == 3u && fract(li.pad) == 0.25) { shape *= 1. - sky_street_pool.w; }
 // sf:end
             if (SF_CAR_LAMPS && li.kind == SF_REAR_LAMP_KIND) {
                 shape = sf_rear_lamp_shape(-l, li.dir); // (`--car-lamps`) a car's rear lamp's field (agents.rs)
@@ -835,11 +900,11 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: ve
             // wide retail windows cast gentle sidewalk spill (~25-55 lux) without blowing
             // out sidewalks, canopy soffits, or adjacent awnings.
             let area = max(li.size, 0.5);
-// sf:PHOTOREAL-
+// sf:!SOURCE_LIGHTING&!PHOTOREAL+
             let transom = 1.0 - 0.88 * smoothstep(0.08, 0.55, max(-l.y, 0.0));
             shape = smoothstep(0.18, 0.96, ca) * transom * 0.55;
             d2_eff = d2 + 1.15 * area + 1.5;
-// sf:PHOTOREAL+
+// sf:!SOURCE_LIGHTING&PHOTOREAL+
             // (`--photoreal`) Wide linear-bay storefront spill: suppress the sharp circular downward
             // hotspot on adjacent flat matte grass/soil verges (card6 Pin 1) while preserving warm
             // satin sheen on worn brick (`rough < 0.55`) and upward amber kiss on fascia/palms (Pins 2, 3, 6).
@@ -848,6 +913,15 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: ve
             let verge_clamp = (1.0 - 0.58 * smoothstep(0.18, 0.62, max(l.y, 0.0)) * smoothstep(0.50, 0.80, n.y)) * (1.0 - 0.54 * matte_verge);
             shape = smoothstep(-0.22, 0.62, ca) * transom * verge_clamp * 0.66;
             d2_eff = d2 + 5.20 * area + 12.20;
+// sf:SOURCE_LIGHTING+
+            // (`--source-lighting`) The bay as the Lambertian area it is: its luminance
+            // times its glazed area (the light's intensity), by the form factor of a
+            // disc of that area seen at `ca` from its normal (E = L A cos cos /
+            // (d^2 + A / pi): exact on the axis, the inverse square far off, finite
+            // at the glass). No receiver is exempt: the walk in front of a lit shop
+            // takes its window's light.
+            shape = max(ca, 0.0);
+            d2_eff = d2 + area / LK_PI;
 // sf:end
         }
 // sf:SUPERMARKET|INTERIOR_VOLUMES+
@@ -887,14 +961,21 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: ve
         }
 // sf:end
 // sf:INTERIOR_PBR|INTERIOR_VOLUMES+
-        if (interior_diffuser && e < 0.012) {
+        if (!SF_SOURCE_LIGHTING && interior_diffuser && e < 0.012) {
             continue;
         }
-        if (is_thin_glass_loc && e < 0.02) {
+        if (!SF_SOURCE_LIGHTING && is_thin_glass_loc && e < 0.02) {
             continue;
         }
 // sf:end
+// sf:SOURCE_LIGHTING+
+        // The integral part of pad is 0 when the atlas sleeps. Selection writes
+        // -1 for an unassigned light. Both mean the same missing tile. Keep
+        // the full AO factor for map candidates even when slots run out.
+        if (LS_SHADER && (li.pad >= 1.0 || li.kind == 0u || li.kind == 1u || li.kind == 3u || li.kind == 11u) && e > 0.0) {
+// sf:SOURCE_LIGHTING-
         if (LS_SHADER && li.pad != 0.0 && e > 0.0) {
+// sf:end
             e = e * ao;
 // sf:INTERIOR_PBR|INTERIOR_VOLUMES+
             if (li.pad >= 1.0 && !is_thin_glass_loc) {
@@ -927,6 +1008,12 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: ve
         else if (interior_diffuser && e > 0.0) {
             // Ground pumps, islands, bollards, and wash-bay arches with SSAO under canopy/tunnel LEDs.
             e = e * mix(1.0, ao, 0.72);
+        }
+// sf:SOURCE_LIGHTING+
+        // Other sources without a dedicated fallback keep the ordinary
+        // local occlusion used by the running shadow pass.
+        else if (LS_SHADER && e > 0.0) {
+            e = e * ao;
         }
 // sf:end
 // sf:LEAF_SHADE+
@@ -1022,7 +1109,11 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: ve
                 }
 // sf:INTERIOR_PBR|INTERIOR_VOLUMES+
                 }
+// sf:INTERIOR_PBR&SOURCE_LIGHTING|INTERIOR_VOLUMES&SOURCE_LIGHTING+
+                let contrib = li.color * e * (sky_source_diffuse(diffuse, l, v, li.kind != 5u) / LK_PI + spec);
+// sf:INTERIOR_PBR&!SOURCE_LIGHTING|INTERIOR_VOLUMES&!SOURCE_LIGHTING+
                 let contrib = li.color * e * (diffuse / LK_PI + spec);
+// sf:INTERIOR_PBR|INTERIOR_VOLUMES+
                 if (has_shadow_map) {
                     // Already shadow-mapped by `ls_light_visibility`: skip double-darkening by `sky_interior_shadow`.
                     out = out + contrib;
@@ -1118,6 +1209,9 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: ve
             }
             let le_spec = select(1.0, EO_SURFACE_SPEC_GAIN * select(1.0, EO_FLOOR_SPEC_GAIN, n.y > 0.65), EO_LIGHT_ENV_ACTIVE);
 // sf:PHOTOREAL_CITY-
+// sf:!PHOTOREAL_CITY&SOURCE_LIGHTING+
+            out = out + li_col * e * (sky_source_diffuse(diffuse, l, v, li.kind != 5u) / LK_PI + spec * le_spec);
+// sf:!PHOTOREAL_CITY&!SOURCE_LIGHTING+
             out = out + li_col * e * (diffuse / LK_PI + spec * le_spec);
 // sf:PHOTOREAL_CITY+
             var ph_col = li_col; // (the garage luminaires' photometric colour and flux, `li_col`)
@@ -1154,6 +1248,9 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: ve
                     ph_spec = mix(ph_spec, min(ph_spec, vec3<f32>(0.12)), matte_gnd * ph_night);
                 }
             }
+// sf:PHOTOREAL_CITY&SOURCE_LIGHTING+
+            out = out + ph_col * ph_e * (sky_source_diffuse(diffuse, l, v, li.kind != 5u) / LK_PI + ph_spec);
+// sf:PHOTOREAL_CITY&!SOURCE_LIGHTING+
             out = out + ph_col * ph_e * (diffuse / LK_PI + ph_spec);
 // sf:end
 // sf:GARAGE_LIGHTS&REF_LOOKDEV_CITY+
@@ -1246,7 +1343,7 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: ve
         }
     }
 // sf:INTERIOR_PBR|INTERIOR_VOLUMES+
-    if (dom_e > 0.02 && !is_thin_glass_loc) {
+    if (dom_e > select(0.02, 0., SF_SOURCE_LIGHTING) && !is_thin_glass_loc) {
         let sh_int = sky_interior_shadow(world, n, dom_l, dom_dist, rough);
         out = out + int_out * mix(1.0, sh_int, 0.78);
 // sf:INTERIOR_PBR+
@@ -1263,7 +1360,13 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: ve
 // sf:end
     if (LK_STREAKS && SKY_CINE_FULL && cine && sky_streak_w > 0.0) {
         let le_st = select(1.0, EO_SURFACE_SPEC_GAIN * select(1.0, EO_FLOOR_SPEC_GAIN, n.y > 0.65), EO_LIGHT_ENV_ACTIVE);
+// sf:SOURCE_LIGHTING&INTERIOR_PBR|SOURCE_LIGHTING&INTERIOR_VOLUMES+
+        out = out + sky_cine_streaks(world, n, v, is_thin_glass_loc) * le_st;
+// sf:SOURCE_LIGHTING&!INTERIOR_PBR&!INTERIOR_VOLUMES+
+        out = out + sky_cine_streaks(world, n, v, false) * le_st;
+// sf:SOURCE_LIGHTING-
         out = out + sky_cine_streaks(world, n, v) * le_st; // (stage L3) the lights' streaks on the wet street
+// sf:end
     }
     if (EO_LIGHT_ENV_ACTIVE) {
         out = out * EO_LIGHT_LOCAL_GAIN;

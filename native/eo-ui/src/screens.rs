@@ -773,6 +773,29 @@ struct SettingRow {
     live: bool,
 }
 
+/// The critic-gated lighting switches (light_switches.rs) as toggles, as the Depth of Field
+/// and Motion Blur rows are: each on as the player set it or, untouched, as the preset or
+/// tier has it from the table. Compiled into the shaders at start, so each asks a restart.
+fn light_switch_rows(c: &Ctx) -> Vec<SettingRow> {
+    let (s, pd) = (c.settings, c.play_defaults);
+    crate::light_switches::LIGHT_SWITCHES
+        .iter()
+        .map(|sw| {
+            let on = s.features.effective_bool(sw.key, &s.performance.lighting, pd);
+            SettingRow {
+                label: sw.label,
+                value: if on { "ON".into() } else { "OFF".into() },
+                kind: RowKind::Toggle,
+                action: Action::PlayerToggle(sw.key),
+                frac: None,
+                toggle_on: on,
+                desc: sw.desc,
+                live: false,
+            }
+        })
+        .collect()
+}
+
 fn player_settings_rows(c: &Ctx) -> Vec<SettingRow> {
     let s = c.settings;
     let pl = &s.player;
@@ -780,7 +803,8 @@ fn player_settings_rows(c: &Ctx) -> Vec<SettingRow> {
     let detail = |lvl: usize| settings::DETAIL_TIERS[lvl.min(3)].to_string();
 
     match c.player_tab {
-        PlayerSettingsTab::Graphics => vec![
+        // (then the lighting switches' rows, `light_switch_rows`)
+        PlayerSettingsTab::Graphics => [vec![
             SettingRow {
                 label: "Graphics Quality",
                 value: s.graphics_preset_label().to_string(),
@@ -881,7 +905,7 @@ fn player_settings_rows(c: &Ctx) -> Vec<SettingRow> {
                 desc: "Widens or narrows the camera perspective while walking and driving through downtown corridors.",
                 live: true,
             },
-        ],
+        ], light_switch_rows(c)].into_iter().flatten().collect(),
         PlayerSettingsTab::Display => vec![
             SettingRow {
                 label: "Display Mode",
@@ -1911,6 +1935,10 @@ fn map_pin_card(p: &mut Painter, c: &mut Ctx, card: &PinCard) {
     }
 }
 
+fn map_badge_fits(badge: Rect, drawn: &[Rect], declutter: bool) -> bool {
+    !declutter || !drawn.iter().any(|q| crate::pins::overlaps(badge, *q))
+}
+
 fn pause_map_fullbleed(p: &mut Painter, c: &mut Ctx) {
     let (w, h) = (c.vp.w, c.vp.h);
     let pane = Rect::new(0.0, 0.0, w, h);
@@ -1990,17 +2018,19 @@ fn pause_map_fullbleed(p: &mut Painter, c: &mut Ctx) {
             let n = outline.len() as f32;
             outline.iter().fold([0.0, 0.0], |a, q| [a[0] + q[0] / n, a[1] + q[1] / n])
         };
-        let stations: Vec<_> = pois.stations.iter().filter(|st| layers.stations && !st.outline.is_empty()).collect();
+        let mut stations: Vec<_> = pois.stations.iter().filter(|st| layers.stations && !st.outline.is_empty()).collect();
         // the badges first (stations; garages zoomed in, in the new palettes),
         // so the labels after them keep clear of every badge
         let mut badges: Vec<Rect> = Vec::new();
         let garage_badges = !classic && pois.station_icons && s >= 0.9 && layers.parking;
         if pois.station_icons {
-            for station in &stations {
+            // A hidden badge's label waits for the same zoom as its badge.
+            stations.retain(|station| {
                 let centre = centre_of(&station.outline);
                 let [px, py] = to_px(centre[0], centre[1]);
-                if !in_view(px, py) {
-                    continue;
+                let b = Rect::new(px - badge_r, py - badge_r, badge_r * 2.0, badge_r * 2.0);
+                if !in_view(px, py) || !map_badge_fits(b, &badges, pois.declutter) {
+                    return false;
                 }
                 if classic {
                     let fills: Vec<Color> = station.lines.iter().map(|l| crate::map::RailLine::named(l).map_or(theme::map_pins::STATION, |l| l.color(&mc))).collect();
@@ -2008,8 +2038,9 @@ fn pause_map_fullbleed(p: &mut Painter, c: &mut Ctx) {
                 } else {
                     crate::pins::place_badge_sized(p, crate::pins::PlaceKind::Station, [px, py], theme::map_pins::RADIUS_PX, 1.0, mc.station);
                 }
-                badges.push(Rect::new(px - badge_r, py - badge_r, badge_r * 2.0, badge_r * 2.0));
-            }
+                badges.push(b);
+                true
+            });
         }
         if garage_badges {
             let r = theme::map_pins::RADIUS_PX - 2.0;
@@ -2017,7 +2048,7 @@ fn pause_map_fullbleed(p: &mut Painter, c: &mut Ctx) {
                 let [px, py] = to_px(g.at[0], g.at[1]);
                 let b = Rect::new(px - r - 2.0, py - r - 2.0, 2.0 * r + 4.0, 2.0 * r + 4.0);
                 // decluttered, a garage whose badge would cover another keeps its dot until a closer zoom
-                if in_view(px, py) && !(pois.declutter && badges.iter().any(|q| crate::pins::overlaps(b, *q))) {
+                if in_view(px, py) && map_badge_fits(b, &badges, pois.declutter) {
                     crate::pins::parking_badge(p, [px, py], r, 1.0, mc.parking);
                     badges.push(b);
                 }
@@ -3257,6 +3288,17 @@ mod tests {
             assert!(ratio(t, encoded) >= WCAG_TEXT_MIN, "sRGB blend: {:.2}:1", ratio(t, encoded));
             assert!(ratio(t, h.surround_luminance(text, 1.0, cov * 0.99)) < WCAG_TEXT_MIN, "the alpha is the least, not a margin");
         }
+    }
+
+    #[test]
+    fn nearby_map_badges_wait_for_zoom_only_when_decluttered() {
+        let here = Rect::new(100.0, 100.0, 24.0, 24.0);
+        let near = Rect::new(116.0, 100.0, 24.0, 24.0);
+        let apart = Rect::new(132.0, 100.0, 24.0, 24.0);
+        assert!(map_badge_fits(here, &[], true));
+        assert!(!map_badge_fits(near, &[here], true));
+        assert!(map_badge_fits(apart, &[here], true));
+        assert!(map_badge_fits(near, &[here], false));
     }
 
     /// The card's distance and walking time: miles to a tenth, feet under a

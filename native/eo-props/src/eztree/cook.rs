@@ -17,8 +17,9 @@
 //! bounding radius and f64 facade reach / street lean (NaN when not pruned).
 //! The payload digest is checked on read; written via a temporary file and a rename.
 
+use super::geometry::build_with_leaves;
 use super::street::street_form_of;
-use super::{EzData, EzMesh, EzUserData, StreetTreeMesh, StreetTreeMode, build_ez_tree};
+use super::{EzData, EzMesh, EzUserData, StreetTreeMesh, StreetTreeMode};
 use anyhow::{Context, Result, anyhow, bail};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -147,16 +148,26 @@ fn plan(d: &EzData) -> (Vec<(String, String)>, Vec<(String, StreetForm)>) {
     (builds, forms)
 }
 
-fn cache_key(d_bytes: &[u8]) -> String {
+fn cache_key(d_bytes: &[u8], natural: bool) -> String {
     let mut h = Sha256::new();
     h.update(FORMAT.as_bytes());
     h.update((d_bytes.len() as u64).to_le_bytes());
     h.update(d_bytes);
+    if natural {
+        h.update(b"natural-leaves");
+        h.update(include_bytes!("sprigs.rs"));
+    }
     for s in SOURCES {
         h.update((s.len() as u64).to_le_bytes());
         h.update(s);
     }
     h.finalize()[..16].iter().map(|b| format!("{b:02x}")).collect()
+}
+
+#[test]
+fn natural_leaves_cook_uses_a_distinct_cache() {
+    let data = super::EZTREE_JS_GZ;
+    assert_ne!(cache_key(data, false), cache_key(data, true));
 }
 
 /// Run `jobs` on `threads` workers; results in job order.
@@ -192,7 +203,8 @@ pub fn cook_all(cache_dir: Option<&Path>) -> Result<Arc<EzLibrary>> {
 pub fn cook_all_with(cache_dir: Option<&Path>, threads: usize) -> Result<Arc<EzLibrary>> {
     let t0 = Instant::now();
     let d = EzData::get()?;
-    let path = cache_dir.map(|c| c.join("props").join(format!("eztree-{}.bin", cache_key(super::EZTREE_JS_GZ))));
+    let natural = crate::survey_models::natural_leaves();
+    let path = cache_dir.map(|c| c.join("props").join(format!("eztree-{}.bin", cache_key(super::EZTREE_JS_GZ, natural))));
     if let Some(p) = &path {
         if let Ok(bytes) = std::fs::read(p) {
             match decode(&bytes) {
@@ -204,7 +216,7 @@ pub fn cook_all_with(cache_dir: Option<&Path>, threads: usize) -> Result<Arc<EzL
         }
     }
     let (build_jobs, form_jobs) = plan(d);
-    let built = parallel(&build_jobs, threads, |(sp, tier)| build_ez_tree(sp, tier, 0).with_context(|| format!("ez-tree {sp} {tier}")))?;
+    let built = parallel(&build_jobs, threads, |(sp, tier)| build_with_leaves(sp, tier, 0, natural).with_context(|| format!("ez-tree {sp} {tier}")))?;
     let mut builds = BTreeMap::new();
     for ((sp, tier), m) in build_jobs.iter().zip(built) {
         builds.insert((sp.clone(), tier.clone(), 0u32), Arc::new(m));

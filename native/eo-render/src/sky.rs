@@ -44,7 +44,21 @@ pub const Q_SKY_BLOOM: u32 = 30;
 /// The cloud-shadow map's pass (and the noise bake on the first frame).
 pub const Q_CLOUD_SHADOW: u32 = 32;
 
+mod lamp_pools;
+#[cfg(test)]
+mod district_test;
+
 pub const LAMP_CAP: u32 = 65_536;
+
+// The first eight words include the indirect sprite draw. Only the
+// source-lighting gather with lamp ownership (`--lamp-ownership`;
+// `look::ShaderFeatures::lamp_ownership_active`) appends a bit per static
+// light, cleared together with the counts before each dispatch, even if
+// gathering is disabled. Without it the counter is the eight words alone.
+pub(crate) const LIGHT_COUNTER_BYTES: u64 = 32;
+pub(crate) const fn light_counter_bytes(lamp_ownership: bool) -> u64 {
+    LIGHT_COUNTER_BYTES + if lamp_ownership { (LAMP_CAP / 8) as u64 } else { 0 }
+}
 
 /// (`--far-street-light`, on unless `--no-far-street-light`) past the frame's lamp
 /// lights' reach a street is lit from a map of every placed lamp's pool on the
@@ -60,43 +74,81 @@ pub fn far_street_light_enabled() -> bool {
     *ON.get_or_init(|| !std::env::args().any(|a| a == "--no-far-street-light"))
 }
 
+// The static map has one population-wide twilight schedule. Individual
+// switching thresholds are evaluated only by the live lamp shaders.
+fn lamp_map_spare(lamp_k: f64, lamps_on: f64, led: bool, deck_sun: bool) -> [f32; 4] {
+    let c = if led { let l = led_params().0; [l[0] as f64, l[1] as f64, l[2] as f64] } else { eo_sky::lights::street_lamp_color() };
+    let k = lamp_k * lamps_on;
+    let on = far_street_light_enabled() && k > 0.0;
+    let w_flag = match (on, deck_sun) {
+        (false, false) => 0.0,
+        (true, false) => 1.0,
+        (false, true) => -1.0,
+        (true, true) => 2.0,
+    };
+    [(c[0] * k) as f32, (c[1] * k) as f32, (c[2] * k) as f32, w_flag]
+}
+
+// Same f32 world position and wrapping hash as lu_seed_at in the
+// fallback gather and the distant lamp sprites. Props use post feet.
+fn fallback_lamp_seed(pos: [f64; 3]) -> u32 {
+    use eo_sky::lamp_units::hash;
+    let x = (pos[0] as f32).to_bits();
+    let z = (pos[2] as f32).to_bits();
+    hash(x ^ hash(z.wrapping_add(1_759_714_724))) | 1
+}
+
+fn powered_lamp(l: &LampLight) -> bool {
+    let positive = |x: f64| (x as f32).is_finite() && x as f32 > 0.;
+    positive(l.candela) && positive(l.range) && l.color.iter().all(|&c| (c as f32).is_finite())
+        && l.color.into_iter().any(positive)
+}
+
+// Static R is the nominal pool. Only builds where the live unit
+// switch is available need G, the same footprint with unit failures
+// and individual full-night output. Both share skyu.spare at dusk.
+#[derive(Clone, Copy)]
+struct LampMapLayout {
+    side: u32,
+    unit_channel: bool,
+}
+
+impl LampMapLayout {
+    fn new(enabled: bool, source_lighting: bool, lamp_units: bool) -> Self {
+        Self {
+            side: if enabled { LAMP_MAP_SIZE } else { 1 },
+            unit_channel: enabled && source_lighting && lamp_units,
+        }
+    }
+
+    fn format(self) -> wgpu::TextureFormat {
+        if self.unit_channel { wgpu::TextureFormat::Rg16Float } else { wgpu::TextureFormat::R16Float }
+    }
+
+    fn channels(self) -> u32 {
+        if self.unit_channel { 2 } else { 1 }
+    }
+
+    fn row_bytes(self) -> u32 {
+        self.side * self.channels() * 2
+    }
+
+    fn bytes(self) -> u64 {
+        u64::from(self.side) * u64::from(self.row_bytes())
+    }
+}
+
 /// Each lamp's illuminance on the ground (lux) summed into the map: its
 /// batwing (sky_light.wgsl's street head, `eo_sky::lights::street_lamp_lux`'s
 /// shape) from its head's height (`candela / LAMP_POOL_PEAK_LUX`, the pool's
 /// nadir the RP-8 peak), inverse square, the ground's cosine, out to the cobra
 /// head's reach (`RANGE_MOUNTING_HEIGHTS`) under the shader's window.
 pub fn bake_lamp_map(lamps: &[LampLight]) -> Vec<f32> {
-    let n = LAMP_MAP_SIZE as usize;
-    let mut map = vec![0.0f32; n * n];
-    for l in lamps {
-        if l.kind != LampKind::Street || l.candela <= 0.0 {
-            continue;
-        }
-        let h = (l.candela / eo_sky::photometry::LAMP_POOL_PEAK_LUX).sqrt();
-        let range = h * eo_sky::cine_lamps::RANGE_MOUNTING_HEIGHTS;
-        let (fx, fz) = (((l.pos[0] as f32 - LAMP_MAP_ORIGIN_M) / LAMP_MAP_TEXEL_M) as f64, ((l.pos[2] as f32 - LAMP_MAP_ORIGIN_M) / LAMP_MAP_TEXEL_M) as f64);
-        let rt = range / LAMP_MAP_TEXEL_M as f64;
-        let (x0, x1) = ((fx - rt).floor().max(0.0) as usize, ((fx + rt).ceil() as usize).min(n - 1));
-        let (z0, z1) = ((fz - rt).floor().max(0.0) as usize, ((fz + rt).ceil() as usize).min(n - 1));
-        if fx + rt < 0.0 || fz + rt < 0.0 || x0 > n - 1 || z0 > n - 1 {
-            continue;
-        }
-        for z in z0..=z1 {
-            for x in x0..=x1 {
-                let (dx, dz) = ((x as f64 + 0.5 - fx) * LAMP_MAP_TEXEL_M as f64, (z as f64 + 0.5 - fz) * LAMP_MAP_TEXEL_M as f64);
-                let r = (dx * dx + dz * dz).sqrt();
-                if r >= range {
-                    continue;
-                }
-                let d2 = h * h + r * r;
-                let cos_t = h / d2.sqrt();
-                let shape = (1.0 + 1.5 * (1.0 - cos_t * cos_t)) * eo_look::math::smoothstep(l.cos_outer, l.cos_inner, cos_t);
-                let w = 1.0 - (r / range).powi(4);
-                map[z * n + x] += (l.candela * shape / d2 * cos_t * w * w) as f32;
-            }
-        }
-    }
-    map
+    bake_lamp_map_for(lamps, false, LampMapLayout::new(true, false, false))
+}
+
+fn bake_lamp_map_for(lamps: &[LampLight], source_lighting: bool, layout: LampMapLayout) -> Vec<f32> {
+    lamp_pools::bake(lamps, source_lighting, layout)
 }
 pub const FRAME_LIGHT_CAP: u32 = 1024;
 /// Luminaires drawn a frame (near and far; sky_lights.wgsl LT_SPRITE_CAP).
@@ -172,6 +224,46 @@ pub fn lamp_bounce_wgsl() -> String {
 pub fn urban_sky_wgsl() -> String {
     format!("\n// generated by sky.rs urban_sky_wgsl\nconst SKY_URBAN_SKY: u32 = {SKY_URBAN_SKY_BIT}u;\n{}", eo_sky::urban_sky::wgsl())
 }
+/// (`--night-sky`) night_sky.wgsl for the passes that draw the sky and declare `skyu` (the dome,
+/// the probes' sky, the volume); nothing without the switch, so their text is unchanged.
+pub(crate) fn night_sky_wgsl() -> String {
+    if crate::look::shader_features().night_sky {
+        format!("\n{}", crate::look::sf_select(crate::wgsl!("night_sky.wgsl")))
+    } else {
+        String::new()
+    }
+}
+/// The uniform's last field in sky_common.wgsl, after which `night_sky_common` declares the
+/// switch's two (`SkyUniform::glow_c`, `glow_l`).
+pub(crate) const NIGHT_SKY_STRUCT_ANCHOR: &str = "    atmo_g: vec4<f32>,\n};";
+/// (`--night-sky`) sky_common.wgsl with the uniform's `glow_c`, `glow_l` (the Rust struct always
+/// carries them: every buffer is `size_of::<SkyUniform>`, and WGSL may bind a smaller struct);
+/// the text as it is without the switch. sky_common.wgsl itself is not edited: about seventeen
+/// passes include it raw.
+pub(crate) fn night_sky_common(src: &str) -> std::borrow::Cow<'_, str> {
+    if crate::look::shader_features().night_sky && src.contains(NIGHT_SKY_STRUCT_ANCHOR) {
+        std::borrow::Cow::Owned(src.replacen(NIGHT_SKY_STRUCT_ANCHOR, "    atmo_g: vec4<f32>,\n    // (`--night-sky`) the city's glow (sky.rs `SkyUniform::glow_c`, `glow_l`)\n    glow_c: vec4<f32>,\n    glow_l: vec4<f32>,\n};", 1))
+    } else {
+        std::borrow::Cow::Borrowed(src)
+    }
+}
+/// sky_volume.wgsl's line that adds the hand-placed city glow (sky_common.wgsl `sky_city_glow`).
+pub(crate) const NIGHT_SKY_VOLUME_GLOW: &str = "        L = L + sky_city_glow(dir, eye, skyu.amb_top.w) * veil * glow_k * mix(1.0, T, 0.5);";
+/// sky_volume.wgsl's `--photoreal` deep-night darkening of the clear dome (to 6 %).
+pub(crate) const NIGHT_SKY_VOLUME_DARK: &str = "            let dark_w = 0.94 * dn_s;";
+/// (`--night-sky`) the volume's source with the city's glow from the lamps (night_sky.wgsl
+/// `ns_city`: integrated along the ray to the surface, or the sky) in place of the hand-placed
+/// glow, its fixed veil and gains, and the `--photoreal` darkening of the clear night dome left
+/// out where the dome is the switch's; the text as it is without the switch. sky_volume.wgsl
+/// itself is not edited: tests and light_balance.rs validate it raw.
+pub(crate) fn night_sky_volume(vol_src: &str) -> std::borrow::Cow<'_, str> {
+    if !crate::look::shader_features().night_sky {
+        return std::borrow::Cow::Borrowed(vol_src);
+    }
+    let glow = "        // (`--night-sky`) the city's light scattered toward the eye in front of the surface (behind\n        // the clouds' half on sky pixels, as before), from the street lamps' flux: night_sky.wgsl\n        L = L + ns_city(dir, eye, min(dist, 1e9)) * select(1.0, mix(1.0, T, 0.5), dist > 1e8);";
+    let dark = "            let dark_w = 0.94 * dn_s * (1.0 - ns_weight());";
+    std::borrow::Cow::Owned(vol_src.replacen(NIGHT_SKY_VOLUME_GLOW, glow, 1).replacen(NIGHT_SKY_VOLUME_DARK, dark, 1))
+}
 /// (`--office-floors`) rooms.wgsl `rm_office_floor`: an office building's
 /// glass shows open-plan storeys (floors and tenants, mullions, spandrels).
 pub const SKY_OFFICE_FLOORS_BIT: u32 = 1 << 28;
@@ -198,6 +290,7 @@ pub const SKY_SIGNAL_SPILL_BIT: u32 = 1 << 20;
 pub const SIGNAL_LIGHT_CAP: u32 = 256;
 /// (`--signal-spill`) the mark a signal lens's record carries in its spare word.
 pub const SIGNAL_MARK: f32 = -3.0;
+const REGISTERED_MARK: f32 = -4.;
 /// (`--luminaires`) a lantern's lamp seen through its clear panes: the fx pass's
 /// core's radius over a lantern drawn lit (m; a corn-cob LED or an A19-sized lamp,
 /// INFERRED), in place of a cobra head's lens (sky_fx.wgsl `FX_LENS_M`).
@@ -231,7 +324,7 @@ pub fn lamp_units_wgsl() -> String {
     let f = crate::look::shader_features();
     let red = eo_sky::lights::rear_lamp_color();
     format!(
-        "{}const LUM_ON: bool = {};\nconst SG_ON: bool = {};\nconst SG_BIT: u32 = {SKY_SIGNAL_SPILL_BIT}u;\nconst SG_MARK: f32 = {SIGNAL_MARK:?};\n// (`--rear-lamps`) eo-sky lights `REAR_*`\nconst RL_ON: bool = {};\nconst RL_BIT: u32 = {SKY_REAR_LAMPS_BIT}u;\nconst RL_TAIL_CD: f32 = {:.3};\nconst RL_STOP_CD: f32 = {:.3};\nconst RL_REACH_LUX: f32 = {:.4};\nconst RL_INNER_DEG: f32 = {:.2};\nconst RL_OUTER_DEG: f32 = {:.2};\nconst RL_LENS_AREA_M2: f32 = {:.4};\nconst RL_LOW_BEAM_PEAK_CD: f32 = {:.1};\nconst RL_RED: vec3<f32> = vec3<f32>({:.5}, {:.5}, {:.5});\n",
+        "{}const LUM_ON: bool = {};\nconst SG_ON: bool = {};\nconst SG_BIT: u32 = {SKY_SIGNAL_SPILL_BIT}u;\nconst SG_MARK: f32 = {SIGNAL_MARK:?};\nconst LT_REGISTERED: f32 = {REGISTERED_MARK:?};\n// (`--rear-lamps`) eo-sky lights `REAR_*`\nconst RL_ON: bool = {};\nconst RL_BIT: u32 = {SKY_REAR_LAMPS_BIT}u;\nconst RL_TAIL_CD: f32 = {:.3};\nconst RL_STOP_CD: f32 = {:.3};\nconst RL_REACH_LUX: f32 = {:.4};\nconst RL_INNER_DEG: f32 = {:.2};\nconst RL_OUTER_DEG: f32 = {:.2};\nconst RL_LENS_AREA_M2: f32 = {:.4};\nconst RL_LOW_BEAM_PEAK_CD: f32 = {:.1};\nconst RL_RED: vec3<f32> = vec3<f32>({:.5}, {:.5}, {:.5});\n",
         lamp_units_wgsl_with(f.lamp_units),
         f.luminaires,
         f.signal_spill,
@@ -825,6 +918,59 @@ pub struct SkyUniform {
     // (`--sky-ground-light`) rgb the ground's albedo under the air (sky_atmo_luts.wgsl
     // `at_ms_main`'s ground term), w on (1/0)
     atmo_g: [f32; 4],
+    // (`--night-sky`) the city's glow from the street lamp inventory (night_sky.wgsl `ns_city`):
+    // xy the lamps' flux-weighted centre (world x, z), z their RMS radius (m), w on (1/0); zero
+    // without the switch, whose shaders do not declare it (`night_sky_common`)
+    glow_c: [f32; 4],
+    // (`--night-sky`) rgb the zenith glow over that centre in the lamps' units, w unused
+    glow_l: [f32; 4],
+}
+
+impl SkyUniform {
+    #[cfg(test)]
+    pub(crate) fn set_camera_history(&mut self, dt: f32) {
+        self.taa[1] = 1.0;
+        self.taa[3] = dt;
+    }
+}
+
+/// The CPU adaptation outlasts a bore's geometric boundary. Carry only that
+/// part of its exposure into the street, never a new outdoor metering gain.
+#[derive(Default)]
+pub(crate) struct PortalMeter {
+    lift_ev: f64,
+}
+
+impl PortalMeter {
+    pub(crate) fn update(&mut self, u: &mut SkyUniform, in_bore: bool, drawn: f64, daylight: f64, target: f64, sun_alt_deg: f64) {
+        let continuing = self.lift_ev > 0.0 && u.taa[1] >= 0.5;
+        if !in_bore && !continuing {
+            self.lift_ev = 0.0;
+            return;
+        }
+        let reference = if in_bore { daylight } else { daylight.max(target) };
+        let mut lift = if drawn > reference && reference > 0.0 && crate::cine_post::day_share(sun_alt_deg) > 0.0 {
+            (drawn / reference).log2()
+        } else {
+            0.0
+        };
+        if !in_bore {
+            // Even if the outdoor meter moves, decay at least as fast as
+            // Adaptation::step. The log-domain path settles within its deadband.
+            let decay = (-f64::from(u.taa[3]) / eo_sky::night::ADAPT_TAU_FALL_S).exp();
+            lift = lift.min((1.0 + (self.lift_ev.exp2() - 1.0) * decay).log2());
+            if lift <= 2.0 * eo_sky::night::ADAPT_V2_DEADBAND_EV {
+                lift = 0.0;
+            }
+        }
+        self.lift_ev = lift;
+        if lift > 0.0 || continuing {
+            // Bloom has its own level buffer. The unused fifth weight here is
+            // nonnegative. Encode the lift below -1 and send exactly -1 once
+            // to retire the portal hold before ordinary shade recovery resumes.
+            u.bloom_w2[0] = -1.0 - lift as f32;
+        }
+    }
 }
 
 /// The resolve's source after the common look source: (`// sf:ESCALATORS`) the running belts'
@@ -833,9 +979,30 @@ pub(crate) fn resolve_source(common: &str) -> String {
     format!("{common}\n{}\n{}", crate::look::sf_select(&crate::escalators::wgsl_motion()), crate::look::sf_select(crate::wgsl!("sky_resolve.wgsl")))
 }
 
+/// The volume's source after the common look source: sky_volume.wgsl up to its noise module,
+/// the clouds (sky_clouds.wgsl), and (`--night-sky`) the switch's glow and night_sky.wgsl.
+pub(crate) fn volume_source(common: &str, vol_src: &str) -> String {
+    format!("{common}\n{}\n{}{}", night_sky_volume(vol_src), crate::wgsl!("sky_clouds.wgsl"), night_sky_wgsl())
+}
+
 /// The aerial-perspective volume: texels (azimuth about the sun, elevation, distance) and reach.
 pub const AP_SIZE: [u32; 3] = [32, 32, 32];
 pub const AP_REACH_KM: f32 = 40.0;
+
+// Secondary rays do not bind the moving cloud map. Reproduce the
+// continuous-deck part of sky_cloud_transmittance, including the clear
+// and no-cloud limits. This is not a visibility factor for sky or lamps.
+fn transport_beam(cover: f32, deck_sun: bool, mean: f32, altitude: f64) -> f32 {
+    if altitude <= 0. { return 1.; }
+    let stratus = ((cover - 0.75) / if deck_sun { 0.10 } else { 0.20 }).clamp(0., 1.);
+    1. - (1. - mean.clamp(0., 1.)) * stratus
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct SourceTransport {
+    pub indoor_units_per_cd: f32,
+    pub sun_transmission: f32,
+}
 
 /// One light as the GPU reads it (sky_light.wgsl `SkyLight`), 64 bytes.
 #[repr(C)]
@@ -856,6 +1023,30 @@ pub struct GpuLight {
 const _: () = assert!(std::mem::size_of::<GpuLight>() == 64);
 
 impl GpuLight {
+    fn for_gather(l: &LampLight, source_lighting: bool) -> Self {
+        let mut g = Self::from_lamp(l);
+        if source_lighting && !powered_lamp(l) {
+            // Lamp spread derives a new range from the head's height,
+            // and the bounce also uses that height. Both must stay off.
+            g.intensity = 0.;
+        } else {
+            g.size = (l.candela / eo_sky::photometry::LAMP_POOL_PEAK_LUX).sqrt() as f32;
+        }
+        g
+    }
+
+    fn registered(l: &LampLight) -> Self {
+        // Static authored spotlights share the input Street variant but
+        // carry their own cones. Their candela do not encode pole height.
+        let mut g = Self::for_gather(l, true);
+        if l.kind == LampKind::Street {
+            g.kind = 3;
+        }
+        g.size = 0.;
+        g.pad = REGISTERED_MARK;
+        g
+    }
+
     pub fn from_lamp(l: &LampLight) -> Self {
         let f = |v: [f64; 3]| v.map(|x| x as f32);
         Self {
@@ -959,6 +1150,81 @@ struct SceneBinds {
     resolve: [wgpu::BindGroup; 2],
 }
 
+/// Shadow-casting interior practicals can be the only lamps powered by
+/// day. Index their gather regions at upload, independently of fog and
+/// sprite activity. A frame only visits candidates in the eye's cell.
+#[derive(Default)]
+struct InteriorShadowLights {
+    cells: std::collections::HashMap<[i32; 2], Vec<crate::shop_lights::GpuShopLight>>,
+    live: bool,
+}
+
+impl InteriorShadowLights {
+    fn for_features(f: crate::look::ShaderFeatures) -> Option<Self> {
+        (f.source_lighting && (f.supermarket || f.interior_volumes_active())
+            && f.lx_bits & crate::look::LX_BIT_LIGHT_SHADOWS != 0)
+            .then(Self::default)
+    }
+
+    fn cell(v: f32) -> i32 {
+        (v / crate::shop_lights::reach_m(1) as f32).floor() as i32
+    }
+
+    // Match sky_lights.wgsl lt_interior_shop, including the underground cap.
+    fn reach(y: f32) -> f32 {
+        let r = crate::shop_lights::reach_m(1) as f32;
+        if y < 1.5 { r.min(48.0) } else { r }
+    }
+
+    fn replace(&mut self, lights: &[crate::shop_lights::GpuShopLight]) {
+        self.live = false;
+        self.cells.clear();
+        for l in lights {
+            if l.kind & crate::shop_lights::INTERIOR_SHADOW_FLAG == 0
+                || !crate::shop_lights::gathers_interior(l, true)
+            {
+                continue;
+            }
+            let [x, y, z] = l.pos;
+            let r = Self::reach(y);
+            for i in Self::cell(x - r)..=Self::cell(x + r) {
+                for j in Self::cell(z - r)..=Self::cell(z + r) {
+                    self.cells.entry([i, j]).or_default().push(*l);
+                }
+            }
+        }
+    }
+
+    fn visible(&self, cam: &Camera, day: f32, night: f32) -> bool {
+        let cell = [Self::cell(cam.eye.x), Self::cell(cam.eye.z)];
+        let Some(lamps) = self.cells.get(&cell) else { return false };
+        let fwd = cam.forward();
+        let right = cam.right();
+        let up = right.cross(fwd);
+        let tan = (0.5 * cam.fov_y_deg.to_radians()).tan();
+        lamps.iter().any(|l| {
+            let scale = if l.security > 0.5 { day } else { night };
+            let delta = glam::Vec3::from(l.pos) - cam.eye;
+            let underground = l.pos[1] < 1.5;
+            if scale <= 0. || (underground && delta.y.abs() > 10.5) || delta.length() > Self::reach(l.pos[1]) {
+                return false;
+            }
+            // Same widened frustum as lt_visible. Only flagged practicals
+            // enter this index, so the underground range limit is 10 m.
+            let r = if underground { l.range.min(10.) } else { l.range };
+            let z = fwd.dot(delta);
+            let h = z.max(0.1) * tan;
+            z >= -r && z - r <= CLUSTER_FAR_M
+                && right.dot(delta).abs() <= h * cam.aspect + 1.5 * r
+                && up.dot(delta).abs() <= h + 1.5 * r
+        })
+    }
+}
+
+fn shadow_sources_on(lights: bool, ordinary: bool, lamp_maps: bool, interior: Option<&InteriorShadowLights>) -> bool {
+    lights && (ordinary || (lamp_maps && interior.is_some_and(|s| s.live)))
+}
+
 struct State {
     opts: SkyOptions,
     frame: u32,
@@ -997,8 +1263,13 @@ struct State {
     atmo_built: Option<[[f32; 4]; 5]>,
     /// the medium the tables are built for (`atmo_m`, `atmo_s`, `atmo_r`, `atmo_o`), the rebuild key.
     atmo_medium: [[f32; 4]; 5],
+    /// (`--night-sky`) the street lamp inventory's glow (`set_lamps_with_registered_prefix`); none
+    /// without the switch.
+    city_glow: Option<eo_sky::night_sky::CityGlow>,
     /// exact input key `(medium, sun_dir_bits, r0_bits)` for the sky-view and aerial-perspective LUTs
     /// (`at_view_main` and `at_ap_main` depend only on medium, `skyu.atmo.xyz`, and `AT_R + max(eye.y, 1.0) * 0.001`).
+    // Calibration and weather read from the same frame as the sky pass.
+    reflection_daylight: [[f32; 4]; 2],
     atmo_view_key: Option<([[f32; 4]; 5], [u32; 3], u32)>,
     atmo_view_built: Option<([[f32; 4]; 5], [u32; 3], u32)>,
     ap_built: Option<([[f32; 4]; 5], [u32; 3], u32)>,
@@ -1012,6 +1283,9 @@ struct State {
     cut_hold: bool,
     hist_n: u32,
     terms: Option<eo_sky::SkyTerms>,
+    // The scales actually uploaded to the raster shaders. A dedicated lamp
+    // can be outside the camera gather while still illuminating a traced hit.
+    transport: Option<SourceTransport>,
     exposure: f64,
     agents_bg: Option<(u32, wgpu::BindGroup)>,
     /// The depth texture usable by the passes after the city (single-sample, bindable).
@@ -1026,6 +1300,7 @@ struct State {
     lights_bg0: Option<wgpu::BindGroup>,
     /// The props tiles resident (their mask words as last written) and the waterside grid.
     tiles: Vec<u32>,
+    pools: Option<lamp_pools::PoolMap>,
     water: ([f32; 4], [u32; 4]),
     /// (`--look cinematic`, stage L2) the lamp palette's grid: its cell (m; 0
     /// none), columns, rows (`set_lamp_palette`; its corner is the waterside grid's).
@@ -1037,7 +1312,11 @@ struct State {
     /// eye is (None outside), and whether bores with lamps are drawn (their
     /// lamps are lit by day too). None and false without tunnels.
     bore_depth: Option<f64>,
+    portal_meter: PortalMeter,
     tunnel_lamps: bool,
+    // Inputs actually used by the last frame, exposed only to --light-samples.
+    light_probe: [f64; 3],
+    cpu_meter_read: bool,
     /// (water-look, `--dive-meter`, `set_dive`) the eye is under the water: the
     /// exposure is the in-air card's, the dive's own meter (underwater.wgsl
     /// `uw_meter`) the rest; false without the switch.
@@ -1074,6 +1353,7 @@ struct State {
     /// (`--supermarket`) `shops` holds the market's practicals (a light open all day aimed
     /// down: shop_lights.rs `is_interior`), lit and gathered without `--shop-light`.
     has_interior_shops: bool,
+    interior_shadow_lights: Option<InteriorShadowLights>,
     /// (`--garage-lights`) `shops` holds the garages' luminaires (garage_lights.rs `ENTRY_KIND`):
     /// gathered with or without the shop windows', lit at all hours.
     has_garage_lights: bool,
@@ -1145,6 +1425,12 @@ pub struct SkyGpu {
     lamp_map: wgpu::Texture,
     pub(crate) lamp_map_view: wgpu::TextureView,
     lamp_count: AtomicU32,
+    /// Of the static lamps, the registered sources at the front of the list
+    /// (`set_lamps_with_registered_prefix`): the gather draws them as given, not as cut-off street heads.
+    registered_count: AtomicU32,
+    /// (`--lamp-ownership`) the far city's lamp sprites attached over the static lamps
+    /// (`set_far_lamps`; 0: none, every near lens draws).
+    far_lamp_count: AtomicU32,
     /// (`--signal-spill`) the signal lens lights after the static lamps (`set_signal_lights`).
     signal_count: AtomicU32,
     /// Of them, by the water.
@@ -1155,6 +1441,11 @@ pub struct SkyGpu {
     pub(crate) clusters: wgpu::Buffer,
     /// Deterministic nearest-first permutation of `frame_lights[0..n]` (`sky_lights.wgsl::lt_order`).
     light_order: wgpu::Buffer,
+    // Keep CPU light classification and shadow ordering on the same
+    // specialization even when the light upload leaves the shader scope.
+    source_lighting: bool,
+    lamp_map_layout: LampMapLayout,
+    district_luminaires: bool,
     pub(crate) lt_params: wgpu::Buffer,
     /// The bytes of `LtParams` written each frame: all of it with the market's code compiled in
     /// (`ShaderFeatures::supermarket`), else all but its `interior` row (the write as before).
@@ -1295,7 +1586,7 @@ pub fn cine_lamps_wgsl(on: bool) -> String {
     let tints: Vec<String> = LampTint::ALL.iter().map(|t| v3(t.colour())).collect();
     let k = eo_sky::lights::street_lamp_chroma();
     let mut src = format!(
-        "\n// generated by sky.rs cine_lamps_wgsl (`--look cinematic`, stage L2)\nconst LT_CINE: bool = {on};\nconst LT_AAA_NIGHT_LAMPS: bool = {};\nconst LT_PALETTE_WORD: u32 = {MASK_WORDS}u;\nconst LT_CINE_TINTS = array<vec3<f32>, 4>({});\nconst LT_CINE_KEY: vec3<f32> = {};\nconst LT_CINE_KEY_TOL: f32 = {LED_KEY_TOLERANCE:?};\nconst LT_CINE_RANGE_MH: f32 = {RANGE_MOUNTING_HEIGHTS:?};\nconst LT_CINE_AXIS_TILT: f32 = {CINE_AXIS_TILT:?};\nconst LT_CINE_COS_CUT: f32 = {:.6};\nconst LT_CINE_COS_PEAK: f32 = {:.6};\nconst LT_MODEL_HISTORIC: u32 = {}u;\nconst LT_MODEL_BANNER: u32 = {}u;\nconst LT_LANDMARK: u32 = {}u;\nconst LT_LAMP_SPREAD: bool = {};\n",
+        "\n// generated by sky.rs cine_lamps_wgsl (`--look cinematic`, stage L2)\nconst LT_CINE: bool = {on};\nconst LT_AAA_NIGHT_LAMPS: bool = {};\nconst LT_PALETTE_WORD: u32 = {MASK_WORDS}u;\nconst LT_CINE_TINTS = array<vec3<f32>, 4>({});\nconst LT_CINE_KEY: vec3<f32> = {};\nconst LT_CINE_KEY_TOL: f32 = {LED_KEY_TOLERANCE:?};\nconst LT_CINE_RANGE_MH: f32 = {RANGE_MOUNTING_HEIGHTS:?};\nconst LT_CINE_AXIS_TILT: f32 = {CINE_AXIS_TILT:?};\nconst LT_CINE_COS_CUT: f32 = {:.6};\nconst LT_CINE_COS_PEAK: f32 = {:.6};\nconst LT_MODEL_HISTORIC: u32 = {}u;\nconst LT_MODEL_BANNER: u32 = {}u;\nconst LT_MODEL_COBRA: u32 = {}u;\nconst LT_MODEL_EMBARCADERO: u32 = {}u;\nconst LT_LANDMARK: u32 = {}u;\nconst LT_LAMP_SPREAD: bool = {};\n",
         crate::look::shader_features().aaa_buildings != 0,
         tints.join(", "),
         v3(k),
@@ -1303,6 +1594,8 @@ pub fn cine_lamps_wgsl(on: bool) -> String {
         eo_sky::lights::STREET_PEAK_DEG.to_radians().cos(),
         eo_props::Model::LampHistoric as u32,
         eo_props::Model::LampBanner as u32,
+        eo_props::Model::LampCobra as u32,
+        eo_props::Model::LampEmbarcadero as u32,
         crate::landmarks::LIGHT_KIND_LANDMARK,
         lamp_spread_enabled(),
     );
@@ -1376,14 +1669,16 @@ impl SkyGpu {
         let st = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST;
         let uniform = buffer("sky-uniform", std::mem::size_of::<SkyUniform>() as u64, uni);
         let lamps = buffer("sky-lamps", LAMP_CAP as u64 * 64, st);
-        let map_n = if far_street_light_enabled() { LAMP_MAP_SIZE } else { 1 };
+        let sf_now = crate::look::shader_features();
+        let lamp_map_layout = LampMapLayout::new(far_street_light_enabled(), sf_now.source_lighting, sf_now.lamp_units);
+        let map_n = lamp_map_layout.side;
         let lamp_map = d.create_texture(&wgpu::TextureDescriptor {
             label: Some("sky-lamp-map"),
             size: wgpu::Extent3d { width: map_n, height: map_n, depth_or_array_layers: 1 },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::R16Float,
+            format: lamp_map_layout.format(),
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
@@ -1398,7 +1693,7 @@ impl SkyGpu {
         let frame_lights = buffer("sky-frame-lights", (FRAME_LIGHT_CAP as u64 + rear) * 64, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
         let sprites = buffer("sky-sprites", SPRITE_CAP as u64 * 64, wgpu::BufferUsages::STORAGE);
         // (COPY_SRC: the light shadows' tests read the frame's light count, light_shadow.rs)
-        let counter = buffer("sky-light-counter", 32, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC);
+        let counter = buffer("sky-light-counter", light_counter_bytes(sf_now.lamp_ownership_active()), wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC);
         let ncl = (CLUSTERS[0] * CLUSTERS[1] * CLUSTERS[2]) as u64;
         // (COPY_SRC: the shop lights' tests and cards read the clusters, `lights_readback`)
         // (`--look cinematic`, stage L3 / `--streetscape-look`) the streak lights' count and indices after the clusters.
@@ -1406,9 +1701,12 @@ impl SkyGpu {
         // (`--lamp-streaks`) the cars' rear lamps' indices after them, only with both compiled in.
         let streak_words = streak_words + rear;
         let clusters = buffer("sky-clusters", (ncl * (1 + CLUSTER_CAP as u64) + streak_words) * 4, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC);
-        let light_order = buffer("sky-light-order", FRAME_LIGHT_CAP as u64 * 4, wgpu::BufferUsages::STORAGE);
+        // The optional shadow atlas reuses this permutation, including its diagnostic readback.
+        // Capture the feature here. The atlas can be created later, outside the shader scope.
+        let share_shadow_order = sf_now.source_lighting;
+        let order_usage = if share_shadow_order { wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC } else { wgpu::BufferUsages::STORAGE };
+        let light_order = buffer("sky-light-order", FRAME_LIGHT_CAP as u64 * 4, order_usage);
         // (`--supermarket`, `--interior-volumes`) the `interior` row only with market or multi-volume code compiled in: the uniform as before without it.
-        let sf_now = crate::look::shader_features();
         let lt_params_len = if sf_now.supermarket || sf_now.interior_volumes_active() { std::mem::size_of::<LtParams>() } else { std::mem::offset_of!(LtParams, interior) };
         let lt_params = buffer("sky-light-params", lt_params_len as u64, uni);
         let dummy_storage = buffer("sky-dummy-storage", 256, wgpu::BufferUsages::STORAGE);
@@ -1565,7 +1863,7 @@ impl SkyGpu {
             ],
         });
         let atmo_src = crate::wgsl!("sky_atmo.wgsl");
-        let vm = module("sky_volume.wgsl", format!("{common}\n{vol_src}\n{}", crate::wgsl!("sky_clouds.wgsl"))); // + the cloud density and light
+        let vm = module("sky_volume.wgsl", volume_source(&common, vol_src)); // + the cloud density and light
         // the atmosphere tables (Hillaire 2020), rebuilt each frame (the sun moves, the eye climbs).
         let atmo_sizes = [(256u32, 64u32), (32, 32), (192, 108)];
         let atmo_tex: Vec<wgpu::Texture> = ["sky-atmo-transmittance", "sky-atmo-multi", "sky-atmo-view"]
@@ -1762,7 +2060,8 @@ impl SkyGpu {
                 wgpu::BindGroupEntry { binding: 2, resource: sprites.as_entire_binding() },
             ],
         });
-        let fm = module("sky_fx.wgsl", format!("{common}\n{}", crate::wgsl!("sky_fx.wgsl")));
+        // (`--lamp-ownership` is the file's one switch block: cut out, the text is as it was.)
+        let fm = module("sky_fx.wgsl", format!("{common}\n{}", crate::look::sf_select(crate::wgsl!("sky_fx.wgsl"))));
         let fl = layout("sky-fx-layout", &fx_bgl);
         let fx_pipe = |label: &str, vs: &str, fsn: &str, blend: wgpu::BlendState| {
             d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -1824,7 +2123,7 @@ impl SkyGpu {
             .create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
         let bytes = uniform.size() + lamps.size() + frame_lights.size() + sprites.size() + counter.size() + clusters.size() + (SHEET_RES as u64).pow(2) * 4 * 4 / 3 + (NOISE_RES as u64).pow(3) * 4 * 8 / 7;
         let _ = (init.shadow_array, init.cmp_sampler);
-        let bytes = bytes + masks.size() + clouds.bytes; // clouds
+        let bytes = bytes + masks.size() + clouds.bytes + lamp_map_layout.bytes();
         Self {
             device: d.clone(),
             uniform,
@@ -1841,6 +2140,8 @@ impl SkyGpu {
             lamp_map,
             lamp_map_view,
             lamp_count: AtomicU32::new(0),
+            registered_count: AtomicU32::new(0),
+            far_lamp_count: AtomicU32::new(0),
             signal_count: AtomicU32::new(0),
             waterside: AtomicU32::new(0),
             frame_lights,
@@ -1848,6 +2149,9 @@ impl SkyGpu {
             counter,
             clusters,
             light_order,
+            source_lighting: sf_now.source_lighting,
+            district_luminaires: sf_now.luminaires,
+            lamp_map_layout,
             lt_params,
             lt_params_len,
             masks,
@@ -1914,6 +2218,8 @@ impl SkyGpu {
                 meter_floor: 0,
                 atmo_built: None,
                 atmo_medium: [[0.0; 4]; 5],
+                city_glow: None,
+                reflection_daylight: [[0.0; 4]; 2],
                 atmo_view_key: None,
                 atmo_view_built: None,
                 ap_built: None,
@@ -1922,6 +2228,7 @@ impl SkyGpu {
                 cut_hold: false,
                 hist_n: 0,
                 terms: None,
+                transport: None,
                 exposure: 1.0,
                 agents_bg: None,
                 depth_ok: false,
@@ -1931,11 +2238,15 @@ impl SkyGpu {
                 props: None,
                 lights_bg0: None,
                 tiles: vec![0; TILE_WORDS],
+                pools: None,
                 water: ([0.0; 4], [0; 4]),
                 palette: (0.0, 0, 0),
                 smooth: false,
                 bore_depth: None,
+                portal_meter: PortalMeter::default(),
                 tunnel_lamps: false,
+                light_probe: [0.; 3],
+                cpu_meter_read: false,
                 dive: false,
                 lights_live: false,
                 sprites_live: false,
@@ -1950,6 +2261,7 @@ impl SkyGpu {
                 photo: 0,
                 shops: None,
                 has_interior_shops: false,
+                interior_shadow_lights: InteriorShadowLights::for_features(crate::look::shader_features()),
                 has_garage_lights: false,
             }),
             bytes,
@@ -1996,6 +2308,19 @@ impl SkyGpu {
     /// passes otherwise (by day nothing is scattered unless `--god-rays` is live).
     pub(crate) fn local_lights_on(&self) -> bool {
         self.state.lock().unwrap().lights_live
+    }
+
+    /// The gather finishes ranking before the shadow pass. Only the live prefix,
+    /// bounded by the counter that the gather clears every frame, can be read.
+    pub(crate) fn shadow_order(&self) -> Option<&wgpu::Buffer> {
+        self.source_lighting.then_some(&self.light_order)
+    }
+
+    /// The shadow pass also serves nearby, individually mapped practicals
+    /// by day. Keep the local light and fog switches independent.
+    pub(crate) fn shadow_lights_on(&self, lamp_maps: bool) -> bool {
+        let s = self.state.lock().unwrap();
+        shadow_sources_on(s.opts.lights, s.lights_live, lamp_maps, s.interior_shadow_lights.as_ref())
     }
 
     /// Whether daytime 3D froxel sun shafts (`--god-rays` + `--shafts`, sun > -4 deg) are active
@@ -2102,14 +2427,38 @@ impl SkyGpu {
         if s.frame > 0 { Some(s.exposure) } else { None }
     }
 
+    pub fn lighting_state(&self) -> serde_json::Value {
+        let s = self.state.lock().unwrap();
+        let [outdoor, zone, units] = s.light_probe;
+        serde_json::json!({
+            "frame": s.frame, "history_valid": s.history_valid, "history_frames": s.hist_n,
+            "district_pools": s.pools.as_ref().map(lamp_pools::PoolMap::stats),
+            "exterior_prior": outdoor, "drawn_exposure": s.exposure,
+            "cpu_meter_read": s.cpu_meter_read, "camera": camera_on(&s.opts),
+            "bore_depth_m": s.bore_depth, "threshold_prior": zone,
+            "bore_lamp_units": units, "bore_lamp_pool": units / crate::structures::TUNNEL_POOL_OVERLAP,
+            "portal_sky": crate::structures::portal_sky_enabled(),
+            "physical_portal_sky": crate::structures::physical_portal_sky_enabled(),
+            "mouth_light": crate::structures::mouth_light_enabled(),
+            "portal_exposure": crate::structures::portal_exposure_enabled(),
+        })
+    }
+
+    pub(crate) fn reflection_daylight(&self) -> [[f32; 4]; 2] {
+        self.state.lock().unwrap().reflection_daylight
+    }
+
     pub fn options(&self) -> SkyOptions {
         self.state.lock().unwrap().opts
     }
 
     pub(crate) fn set_options(&self, o: SkyOptions) {
         let mut s = self.state.lock().unwrap();
-        if s.opts.weather != o.weather || s.opts.seed != o.seed || s.opts.continuous_weather != o.continuous_weather || s.opts.wet_override != o.wet_override {
+        if s.opts != o {
             s.terms = None;
+            s.transport = None;
+        }
+        if s.opts.weather != o.weather || s.opts.seed != o.seed || s.opts.continuous_weather != o.continuous_weather || s.opts.wet_override != o.wet_override {
             s.weather_cache = None;
             s.weather_now = None;
         }
@@ -2294,6 +2643,11 @@ impl SkyGpu {
         self.weather()
     }
 
+    pub(crate) fn source_transport(&self) -> Option<SourceTransport> {
+        self.state.lock().unwrap().transport
+    }
+
+    /// The sky actually uploaded, as distinct from the next requested hour.
     pub fn terms(&self) -> Option<eo_sky::SkyTerms> {
         self.state.lock().unwrap().terms
     }
@@ -2302,21 +2656,77 @@ impl SkyGpu {
     /// The fallback placement's street lamps (they stand down where the props
     /// slice's real lamps are resident, `set_props_tiles`).
     pub fn set_lamps(&self, queue: &wgpu::Queue, lamps: &[LampLight]) -> usize {
+        self.set_lamps_with_registered_prefix(queue, lamps, 0)
+    }
+
+    pub fn source_lighting(&self) -> bool {
+        self.source_lighting
+    }
+
+    /// (`--lamp-ownership`) Whether this sky's gather marks the static lamps
+    /// whose lens it draws: its counter then carries a bit per lamp after the
+    /// eight count words (`light_counter_bytes`).
+    pub fn lamp_ownership(&self) -> bool {
+        self.counter.size() > LIGHT_COUNTER_BYTES
+    }
+
+    /// The registered sources at the front of the static lamp list, as the
+    /// gather has them (0 without source lighting).
+    pub fn registered_lamps(&self) -> u32 {
+        self.registered_count.load(Ordering::Relaxed)
+    }
+
+    /// (`--lamp-ownership`) The far city's lamp sprites are attached over the
+    /// static lamps, in their order (hlod_lights.rs `FarLights::new`). The
+    /// gather may then leave a lamp's lens to its far sprite
+    /// (sky_lights.wgsl `lt_far_lens`); with none attached every near lens draws.
+    pub fn set_far_lamps(&self, count: u32) {
+        self.far_lamp_count.store(count, Ordering::Relaxed);
+    }
+
+    /// The props flags' bit 4 (sky_lights.wgsl `LT_FLAG_FAR_LAMPS`): set only
+    /// with lamp ownership compiled in and far sprites attached, so the
+    /// gather's uniform is as before without the switch.
+    fn far_lamps_flag(&self) -> u32 {
+        ((self.lamp_ownership() && self.far_lamp_count.load(Ordering::Relaxed) > 0) as u32) << 4
+    }
+
+    /// Registered lights precede procedural road lights. District uploads
+    /// can displace only the latter, even when the list is capped.
+    pub fn set_lamps_with_registered_prefix(&self, queue: &wgpu::Queue, lamps: &[LampLight], registered: usize) -> usize {
         let n = lamps.len().min(LAMP_CAP as usize);
-        // `size`: the head's height over the street (the pool decal stands under it).
-        let gpu: Vec<GpuLight> = lamps[..n].iter().map(|l| GpuLight { size: (l.candela / eo_sky::photometry::LAMP_POOL_PEAK_LUX).sqrt() as f32, ..GpuLight::from_lamp(l) }).collect();
+        let registered = if self.source_lighting { registered.min(n) } else { 0 };
+        self.registered_count.store(registered as u32, Ordering::Relaxed);
+        let (sources, fallback) = lamps[..n].split_at(registered);
+        let gpu: Vec<GpuLight> = sources.iter().map(GpuLight::registered)
+            .chain(fallback.iter().map(|l| GpuLight::for_gather(l, self.source_lighting))).collect();
         if !gpu.is_empty() {
             queue.write_buffer(&self.lamps, 0, bytemuck::cast_slice(&gpu));
         }
         self.lamp_count.store(n as u32, Ordering::Relaxed);
+        if crate::look::shader_features().night_sky {
+            // (`--night-sky`) the glow the street lamps give the sky: their centre, spread and flux
+            // (the fallback placement is the whole city's inventory, placed once at load: models.rs)
+            self.state.lock().unwrap().city_glow = eo_sky::night_sky::CityGlow::from_lamps(fallback);
+        }
         if far_street_light_enabled() {
             // (`--far-street-light`) the pools on the ground, for the streets past the frame's lights.
-            let map: Vec<u16> = bake_lamp_map(&lamps[..n]).into_iter().map(crate::ambient_bake::f16_bits).collect();
-            let side = LAMP_MAP_SIZE;
+            let layout = self.lamp_map_layout;
+            if self.source_lighting {
+                let mut s = self.state.lock().unwrap();
+                if let Some(pools) = &mut s.pools {
+                    pools.reindex(fallback);
+                } else {
+                    s.pools = Some(lamp_pools::PoolMap::new(fallback, layout));
+                }
+            }
+            let map: Vec<u16> = bake_lamp_map_for(fallback, self.source_lighting, layout)
+                .into_iter().map(crate::ambient_bake::f16_bits).collect();
+            let side = layout.side;
             queue.write_texture(
                 wgpu::TexelCopyTextureInfo { texture: &self.lamp_map, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
                 bytemuck::cast_slice(&map),
-                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(side * 2), rows_per_image: Some(side) },
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(layout.row_bytes()), rows_per_image: Some(side) },
                 wgpu::Extent3d { width: side, height: side, depth_or_array_layers: 1 },
             );
         }
@@ -2427,6 +2837,30 @@ impl SkyGpu {
         }
     }
 
+    /// Publish a complete tile on upload completion, or relinquish it on
+    /// eviction. An empty resident list explicitly owns a dark tile.
+    pub fn set_district_lights(&self, queue: &wgpu::Queue, key: (i32, i32), lamps: Option<&[crate::props::GpuLampLight]>) {
+        if !self.source_lighting || !(-128..128).contains(&key.0) || !(-128..128).contains(&key.1) {
+            return;
+        }
+        let b = ((key.1 + 128) * 256 + key.0 + 128) as usize;
+        let mut s = self.state.lock().unwrap();
+        let word = &mut s.tiles[b / 32];
+        let bit = 1u32 << (b % 32);
+        let was_resident = *word & bit != 0;
+        if !was_resident && lamps.is_none() {
+            return;
+        }
+        if was_resident != lamps.is_some() {
+            *word ^= bit;
+            queue.write_buffer(&self.masks, (b / 32 * 4) as u64, bytemuck::bytes_of(word));
+        }
+        if self.lamp_map_layout.side > 1 {
+            let pools = s.pools.get_or_insert_with(|| lamp_pools::PoolMap::new(&[], self.lamp_map_layout));
+            pools.replace(key, lamps, self.district_luminaires);
+        }
+    }
+
     /// The props slice's lamp lights (`PropsGpu::lights_buffer`, `light_count_buffer`), once they exist.
     pub(crate) fn bind_props(&self, props: Option<(&wgpu::Buffer, &wgpu::Buffer)>) {
         let mut s = self.state.lock().unwrap();
@@ -2449,7 +2883,10 @@ impl SkyGpu {
     /// their hours. An empty set binds the stand-in and gathers nothing.
     pub fn set_shop_lights(&self, queue: &wgpu::Queue, lights: &[crate::shop_lights::GpuShopLight]) {
         let mut s = self.state.lock().unwrap();
-        s.has_interior_shops = lights.iter().any(crate::shop_lights::is_interior);
+        s.has_interior_shops = lights.iter().any(|l| crate::shop_lights::gathers_interior(l, self.source_lighting));
+        if let Some(index) = &mut s.interior_shadow_lights {
+            index.replace(lights);
+        }
         s.has_garage_lights = lights.iter().any(|l| l.kind == crate::garage_lights::ENTRY_KIND || l.kind == crate::garage_lights::DECK_ENTRY_KIND);
         s.shops = (!lights.is_empty()).then(|| {
             let b = self.device.create_buffer(&wgpu::BufferDescriptor {
@@ -2775,6 +3212,9 @@ impl SkyGpu {
         // not grow with the twilight; it shows once the sky is darker than it,
         // from nautical twilight: sun -6 .. -12 deg)
         let glow = terms.lamps_on * (1.0 - eo_look::math::smoothstep(-12.0, -6.0, f.model.sun.altitude_deg)) * w.profile.urban_glow / eo_sky::weather::CLEAR.urban_glow;
+        // (`--night-sky`) the glow's ramp and weather without the practical gain below: the
+        // switch's glow is the lamps' own flux, already on their photometric scale.
+        let ns_glow = glow;
         // (`--urban-sky`) the skyglow is the street lamps' light scattered back by the air over the
         // city: on their photometric scale (`--night-photometry`'s practical gain; 1 without it).
         let glow = if o.urban_sky && o.night_photometry { glow * eo_sky::night_photometry::practical_gain(f.model.sun.altitude_deg) } else { glow };
@@ -3007,7 +3447,8 @@ impl SkyGpu {
         } else {
             eo_sky::night::mean_beam(&terms.weather)
         };
-        let (interior_k, interior_night_k) = if shop_n > 0 && s.has_interior_shops {
+        let gather_interior = shop_n > 0 && s.has_interior_shops;
+        let (indoor_units, night_units) = if gather_interior || (self.source_lighting && o.lights) {
             let day_g = eo_sky::night::key_on_ground(f) * eff_beam + eo_sky::night::ground_fill(f, eo_sky::night::SIDEWALK_ENV);
             let day_k = 0.022 * (0.45 + 0.55 * day_g).max(0.75);
             let night_k = lamp_k * 0.48;
@@ -3019,15 +3460,23 @@ impl SkyGpu {
         } else {
             (0.0, 0.0)
         };
+        // A dedicated ray light does not by itself activate a raster gather.
+        let (interior_k, interior_night_k) = if gather_interior { (indoor_units, night_units) } else { (0., 0.) };
         let veh = if o.lights { terms.vehicle_lamps } else { 0.0 };
         let moon = terms.moon;
         let volume_ok = depth_ok && o.needs_volume() && !s.ug_frame.no_sky_portal;
         // stage A8 (`--tunnels`): the bores' interior irradiance (0 without bores or lights).
-        let bore_units = if s.tunnel_lamps && o.lights { crate::structures::bore_interior_units(f, terms) } else { 0.0 };
+        let bore_units = if s.tunnel_lamps && o.lights && crate::structures::bore_lamps_enabled() { crate::structures::bore_interior_units(f, terms) } else { 0.0 };
+        s.light_probe = [terms.exposure_target, bore_open_loop.map_or(1., |(_, zone, _, _)| zone), bore_units];
+        s.cpu_meter_read = meter_had_reading;
         // (lighting, `--lit-fog`) any local light lit this frame.
         s.lights_live = lamps_on > 0.0 || veh > 0.0 || bore_units > 0.0 || (o.neon_lights && shop_k > 0.0);
         s.sprites_live = lamps_on > 0.0 || bore_units > 0.0;
         s.shops_live = shop_k > 0.0 || interior_k > 0.0 || (shop_n > 0 && s.has_garage_lights);
+        let interiors_only = !s.lights_live && shop_n > 0;
+        if let Some(index) = &mut s.interior_shadow_lights {
+            index.live = interiors_only && index.visible(cam, interior_k as f32, interior_night_k as f32);
+        }
         s.rain_live = rate > 0.0;
         s.sun_shafts_live = f.model.sun.altitude_deg > -4.0;
         // Trigger a full `cl_shadow` refresh when sun/key direction shifts past ~0.35 deg
@@ -3059,7 +3508,19 @@ impl SkyGpu {
             }
             None => w.kind == eo_sky::Kind::Damp,
         };
-        let u = SkyUniform {
+        // (`--night-sky`) the city's glow from the street lamp inventory (eo-sky night_sky.rs): its
+        // centre and spread, and the zenith over the centre in the lamps' units (the lamps' colour,
+        // the city's ground albedo, the frame's medium), x the glow's night ramp and weather.
+        let ns_on = crate::look::shader_features().night_sky;
+        let (glow_c, glow_l) = match s.city_glow.filter(|_| ns_on) {
+            Some(c) => {
+                let z = c.zenith(pool, eo_look::atmosphere::URBAN_GROUND_ALBEDO, &eo_sky::night_sky::Medium::from_atmosphere(&atm));
+                let k = lamp_k * ns_glow;
+                ([c.centre[0] as f32, c.centre[1] as f32, c.rms_radius_m as f32, 1.0], [(z[0] * k) as f32, (z[1] * k) as f32, (z[2] * k) as f32, 0.0])
+            }
+            None => ([0.0; 4], [0.0; 4]),
+        };
+        let mut u = SkyUniform {
             vp: vp.to_cols_array_2d(),
             prev_vp: prev_vp.to_cols_array_2d(),
             eye: [cam.eye.x, cam.eye.y, cam.eye.z, (world_s % 86400.0) as f32],
@@ -3095,7 +3556,8 @@ impl SkyGpu {
             cam_up: up.extend(porch_lens).to_array(),
             night: [lamps_on as f32, terms.dusk as f32, terms.nightness as f32, veh as f32],
             moon: v4(moon.dir, if o.moon_stars { terms.moon_disc } else { 0.0 }),
-            stars: [if o.moon_stars { terms.star_level as f32 } else { 0.0 }, (f.hour * 15.041 * std::f64::consts::PI / 180.0) as f32, moon.illuminated as f32, if moon.waxing { 1.0 } else { 0.0 }],
+            // (`--night-sky`) x the scale at which a star's drawn core carries its own flux
+            stars: [if o.moon_stars { if ns_on { (terms.star_level * eo_sky::night_sky::star_flux_scale(lamp_k)) as f32 } else { terms.star_level as f32 } } else { 0.0 }, (f.hour * 15.041 * std::f64::consts::PI / 180.0) as f32, moon.illuminated as f32, if moon.waxing { 1.0 } else { 0.0 }],
             // (`--look cinematic`: z the lamp glare's angle, rad; the default's z 1 is read by nothing)
             // w: the bloom's share (0 off; under 1 where the house's source lens takes the view)
             bloom: [threshold as f32, if cine { eo_look::cinematic::grade::CINE_BLOOM_KNEE as f32 } else if photo { eo_look::tone::PHOTO_BLOOM_KNEE as f32 } else { 0.55 }, if cine { eo_look::cinematic::grade::CINE_GLARE_ANGLE_DEG.to_radians() as f32 } else { 1.0 }, glare],
@@ -3173,19 +3635,23 @@ impl SkyGpu {
             // luminance; SF's LED under the lighting's `led`) x units per lux x lamps on, w on.
             // (`--deck-sun`) w encodes both `on` (`> 0.0` in `look_light.wgsl`) and `o.deck_sun`
             // (`< -0.5 || > 1.5` in `sky_light_core.wgsl`): 0/1 when off, -1/2 when on.
-            spare: {
-                let c = if s.led { let l = led_params().0; [l[0] as f64, l[1] as f64, l[2] as f64] } else { eo_sky::lights::street_lamp_color() };
-                let k = lamp_k * lamps_on;
-                let on = far_street_light_enabled() && k > 0.0;
-                let w_flag = match (on, o.deck_sun) {
-                    (false, false) => 0.0,
-                    (true, false) => 1.0,
-                    (false, true) => -1.0,
-                    (true, true) => 2.0,
-                };
-                [(c[0] * k) as f32, (c[1] * k) as f32, (c[2] * k) as f32, w_flag]
-            },
+            spare: lamp_map_spare(lamp_k, lamps_on, s.led, o.deck_sun),
+            glow_c,
+            glow_l,
         };
+        if bore_open_loop.is_some() || s.portal_meter.lift_ev > 0.0 {
+            if camera_on(&o) && crate::structures::portal_exposure_enabled() {
+                s.portal_meter.update(&mut u, bore_open_loop.is_some(), exposure, terms.exposure_target, target, alt);
+            } else {
+                s.portal_meter = PortalMeter::default();
+            }
+        }
+        s.terms = Some(*terms);
+        s.transport = self.source_lighting.then_some(SourceTransport {
+            indoor_units_per_cd: indoor_units as f32,
+            sun_transmission: transport_beam(u.cloud0[2], o.deck_sun, u.beam[0], alt),
+        });
+        s.reflection_daylight = [u.atmo4, [u.atmo3[0], u.cloud0[2].max(u.prev_eye[3]), u.atmo2[0], u.atmo2[1]]];
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&u));
         s.bloom_terms = [u.bloom[0], u.bloom[1], u.bloom_w2[1], u.bloom[3]];
         // The lights' scales: candela -> irradiance units, on with the lamps.
@@ -3195,6 +3661,22 @@ impl SkyGpu {
         // scale, `lamp_k` over the night's units per lux, apply); their pools
         // are set to the RP-8 peak (sky_lights.wgsl `lights_props`).
         let props_k = lamp_k / eo_sky::night::lamp_units_per_lux();
+        // Bulk uploads can finish together. Rebuild each affected block
+        // once from its live sources before this frame samples the map.
+        if let Some(pools) = s.pools.as_mut() {
+            pools.flush(|[x, y], [width, height], bits| {
+                queue.write_texture(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &self.lamp_map, mip_level: 0, origin: wgpu::Origin3d { x, y, z: 0 }, aspect: wgpu::TextureAspect::All,
+                    },
+                    bytemuck::cast_slice(bits),
+                    wgpu::TexelCopyBufferLayout {
+                        offset: 0, bytes_per_row: Some(width * self.lamp_map_layout.channels() * 2), rows_per_image: Some(height),
+                    },
+                    wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+                );
+            });
+        }
         let tiles_any = s.tiles.iter().any(|w| *w != 0);
         // stage A8 (`--tunnels`): the bores' lamps' pool at the nadir (0 without bores or lights).
         let tunnel_pool = bore_units / crate::structures::TUNNEL_POOL_OVERLAP;
@@ -3214,7 +3696,7 @@ impl SkyGpu {
         } else {
             day_k.powf(1.0 - night_t) * veh_night_k.powf(night_t)
         };
-        let props_flags = (tiles_any as u32) | ((o.neon_lights as u32) << 1) | (((o.shop_light >= 2) as u32) << 2) | ((o.vehicle_signal_lights as u32) << 3);
+        let props_flags = (tiles_any as u32) | ((o.neon_lights as u32) << 1) | (((o.shop_light >= 2) as u32) << 2) | ((o.vehicle_signal_lights as u32) << 3) | self.far_lamps_flag();
         let tail_streak_k = if o.lamp_streaks {
             let night_tail = lamp_k * veh * lamps_on;
             // (`--photoreal` / `--streetscape-look`) In daytime overcast/drizzle/rain (`u.wet[0] > 0.12`,
@@ -4210,6 +4692,98 @@ mod lamp_map_tests {
     }
 
     #[test]
+    fn source_lighting_lamp_map_storage_matches_live_unit_switch() {
+        let single = LampMapLayout::new(true, true, false);
+        let dual = LampMapLayout::new(true, true, true);
+        for layout in [single, LampMapLayout::new(true, false, true), LampMapLayout::new(true, false, false)] {
+            assert_eq!(layout.format(), wgpu::TextureFormat::R16Float);
+            assert_eq!(layout.row_bytes(), 6144);
+            assert_eq!(layout.bytes(), 18 << 20);
+        }
+        assert_eq!(dual.format(), wgpu::TextureFormat::Rg16Float);
+        assert_eq!(dual.row_bytes(), 12288);
+        assert_eq!(dual.bytes() - single.bytes(), 18 << 20);
+        let off = LampMapLayout::new(false, true, true);
+        assert_eq!(off.format(), wgpu::TextureFormat::R16Float);
+        assert_eq!(off.bytes(), 2);
+    }
+
+    #[test]
+    fn source_lighting_filters_failed_and_disconnected_lamp_pools() {
+        // Texel centres, disjoint footprints. The second street unit has a
+        // failed-cell variate of 0.0064572096, below the 2% failure cutoff.
+        let lamp = |x| LampLight {
+            pos: [x, 8., 4.], candela: 1920., color: [1.; 3], range: 27.2,
+            dir: [0., -1., 0.], cos_outer: 75f64.to_radians().cos(),
+            cos_inner: 60f64.to_radians().cos(), kind: LampKind::Street,
+        };
+        let lamps = [
+            lamp(4.), lamp(164.),
+            LampLight { color: [0.; 3], ..lamp(324.) },
+            LampLight { range: 0., ..lamp(484.) },
+            LampLight { candela: 0., ..lamp(644.) },
+            LampLight { color: [0.25; 3], ..lamp(804.) },
+        ];
+        assert_eq!(fallback_lamp_seed(lamps[0].pos), 2_203_747_213);
+        assert_eq!(fallback_lamp_seed(lamps[1].pos), 3_805_875_415);
+        let feet = |source, units| {
+            let layout = LampMapLayout::new(true, source, units);
+            let map = bake_lamp_map_for(&lamps, source, layout);
+            assert_eq!(map.len() * 2, layout.bytes() as usize, "packed half upload");
+            let read = |channel: usize| lamps.map(|l| {
+                let cell = |p: f64| ((p as f32 - LAMP_MAP_ORIGIN_M) / LAMP_MAP_TEXEL_M) as usize;
+                let texel = cell(l.pos[2]) * layout.side as usize + cell(l.pos[0]);
+                map[texel * layout.channels() as usize + channel]
+            });
+            (read(0), layout.unit_channel.then(|| read(1)))
+        };
+        // Legacy map ignores both unit failures and disconnected records.
+        assert_eq!(feet(false, true), ([30., 30., 30., 30., 0., 30.], None));
+        let nominal = [30., 30., 0., 0., 0., 7.5];
+        assert_eq!(feet(true, false), (nominal, None));
+        // Both toggles read these very same texels, without re-registration.
+        let (red, green) = feet(true, true);
+        assert_eq!(red, nominal);
+        let night = green.unwrap();
+        assert!((night[0] - 30. * 0.82387216).abs() < 1e-5);
+        assert_eq!(night[1..5], [0.; 4]);
+        assert!((night[5] - 7.5 * 1.06333215).abs() < 1e-5);
+
+        for l in &lamps[2..5] {
+            let g = GpuLight::for_gather(l, true);
+            assert_eq!((g.intensity, g.size), (0., 0.), "spread revived {l:?}");
+        }
+        let old = GpuLight::for_gather(&lamps[3], false);
+        assert_eq!((old.intensity, old.size), (1920., 8.));
+        // Do not scale or drop the valid near records. GPU lu_factor
+        // decides their individual switching time with the current sky.
+        for l in &lamps[..2] {
+            let g = GpuLight::for_gather(l, true);
+            assert_eq!((g.intensity, g.size), (1920., 8.));
+        }
+    }
+
+    #[test]
+    fn source_lighting_far_schedule_uses_one_population_scale() {
+        use eo_sky::lamp_units::{factor, population_on};
+        let p = [4., -0.5, -8.].map(|alt| population_on(alt, 1.));
+        assert!(p[0] == 0. && p[1] > 0. && p[1] < 1. && p[2] == 1.);
+        let gain = |share| lamp_map_spare(0.5, share, false, false);
+        let day = gain(p[0]);
+        let dusk = gain(p[1]);
+        let night = gain(p[2]);
+        assert_eq!(day, [0.; 4]);
+        assert!(night[3] > 0. && dusk[3] > 0.);
+        for c in 0..3 {
+            assert!(night[c] > 0.);
+            assert!((dusk[c] - night[c] * p[1] as f32).abs() < 1e-6);
+        }
+        for share in p {
+            assert_eq!(factor(fallback_lamp_seed([164., 8., 4.]), share), 0.);
+        }
+    }
+
+    #[test]
     fn a_lamps_pool_lands_in_the_map_at_its_foot() {
         let h = 8.84;
         let l = LampLight { pos: [100.0, h, -40.0], candela: eo_sky::photometry::nadir_candela_for_pool(h), color: [1.0; 3], range: h * 2.6, dir: [0.0, -1.0, 0.0], cos_outer: 75f64.to_radians().cos(), cos_inner: 60f64.to_radians().cos(), kind: LampKind::Street };
@@ -4335,6 +4909,20 @@ mod night_lights_core_tests {
 mod tests {
     use super::*;
     use wgpu::naga;
+
+    #[test]
+    fn source_transport_matches_the_continuous_deck_and_clear_limits() {
+        let wx = eo_sky::weather::preset(eo_sky::Kind::Overcast);
+        let measured = eo_sky::night::deck_mean_beam(&wx, 65.) as f32;
+        let analytic = (-5.0_f32 / 65.0_f32.to_radians().sin()).exp();
+        assert!((transport_beam(0.86, true, measured, 65.) - analytic).abs() < 1e-6);
+        assert_eq!(transport_beam(0., true, measured, 65.), 1.);
+        assert_eq!(transport_beam(0.75, true, measured, 65.), 1.);
+        assert_eq!(transport_beam(1., true, measured, -2.), 1., "do not dim moonlight");
+        for (cover, deck_sun) in [(0.80, true), (0.85, false)] {
+            assert!((transport_beam(cover, deck_sun, measured, 65.) - (1. + measured) * 0.5).abs() < 1e-6);
+        }
+    }
 
     fn validate_wgsl(label: &str, src: &str) -> (naga::Module, naga::valid::ModuleInfo) {
         let m = naga::front::wgsl::parse_str(src).unwrap_or_else(|e| panic!("{label}:\n{}", e.emit_to_string(src)));
@@ -4605,6 +5193,29 @@ mod tests {
             let l = eo_look::math::luminance(ins);
             assert!((l - 1.0).abs() < 1e-6, "{d} km: {l}");
         }
+    }
+
+    #[test]
+    fn portal_meter_releases_without_claiming_unrelated_exposure() {
+        let mut meter = PortalMeter::default();
+        let mut frame = |in_bore, history, drawn, target| {
+            let mut u = SkyUniform::zeroed();
+            u.bloom_w2[0] = 0.25;
+            if history {
+                u.set_camera_history(1.0 / 60.0);
+            }
+            meter.update(&mut u, in_bore, drawn, 0.4, target, 52.0);
+            u.bloom_w2[0]
+        };
+        assert_eq!(frame(false, true, 8.0, 1.0), 0.25);
+        assert_eq!(frame(true, false, 3.2, 3.2), -4.0);
+        // An outdoor target of 0.8 is legitimately twice the reference.
+        // Only the remaining factor of two is a bore correction.
+        assert_eq!(frame(false, true, 1.6, 0.8), -2.0);
+        assert_eq!(frame(false, true, 0.8, 0.8), -1.0);
+        assert_eq!(frame(false, true, 1.6, 0.8), 0.25);
+        assert_eq!(frame(true, true, 3.2, 3.2), -4.0);
+        assert_eq!(frame(false, false, 1.6, 0.8), 0.25, "a cut discards history");
     }
 
     #[test]
@@ -5176,4 +5787,92 @@ fn overcast_measured_report(sun_alt_deg: f64, overcast: f64, beam: f64, wetness:
         1.0 + 0.38 * w,
         1.0 + 0.58 * w
     );
+}
+
+#[cfg(test)]
+mod source_lighting_interior_shadows {
+    use super::{Camera, InteriorShadowLights, shadow_sources_on};
+    use crate::look::{LX_BIT_HEADLIGHT_SHADOWS, LX_BIT_LIGHT_SHADOWS, ShaderFeatures};
+    use crate::shop_lights::{GpuShopLight, INTERIOR_SHADOW_FLAG, INTERIOR_TUBE_Z_KIND, interior_practical};
+
+    fn features() -> ShaderFeatures {
+        ShaderFeatures {
+            source_lighting: true,
+            interior_volumes: true,
+            lx_bits: LX_BIT_LIGHT_SHADOWS,
+            ..ShaderFeatures::NONE
+        }
+    }
+
+    fn tube() -> GpuShopLight {
+        interior_practical([0., -3., -12.], [0., -1., 0.], [1.; 3], 460., 12., 0.4, INTERIOR_TUBE_Z_KIND, true)
+    }
+
+    #[test]
+    fn a_daytime_tube_can_start_the_shadow_pass_alone() {
+        let mut index = InteriorShadowLights::for_features(features()).unwrap();
+        index.replace(&[tube()]);
+        let camera = Camera::new(glam::vec3(-0.5, -5., 0.), 0., 0., 16. / 9.);
+        index.live = index.visible(&camera, 0.028, 0.);
+        assert!(shadow_sources_on(true, false, true, Some(&index)));
+        assert!(!shadow_sources_on(false, false, true, Some(&index)));
+        assert!(!shadow_sources_on(true, false, false, Some(&index)));
+        assert!(!shadow_sources_on(true, false, true, None));
+        assert!(shadow_sources_on(true, true, false, None)); // ordinary headlamps
+        assert!(!shadow_sources_on(false, true, true, None));
+        for inactive in [
+            ShaderFeatures { source_lighting: false, ..features() },
+            ShaderFeatures { interior_volumes: false, ..features() },
+            ShaderFeatures { lx_bits: LX_BIT_HEADLIGHT_SHADOWS, ..features() },
+        ] {
+            assert!(InteriorShadowLights::for_features(inactive).is_none());
+        }
+        index.replace(&[]);
+        assert!(!shadow_sources_on(true, false, true, Some(&index)));
+        assert!(!index.visible(&camera, 0.028, 0.));
+    }
+
+    #[test]
+    fn source_practical_sideways_shadow_follows_the_powered_tag() {
+        let mut index = InteriorShadowLights::for_features(features()).unwrap();
+        let camera = Camera::new(glam::Vec3::ZERO, 0., 0., 16. / 9.);
+        let l = GpuShopLight { dir: [1., 0., 0.], candela: 0.01, ..tube() };
+        index.replace(&[l]);
+        assert!(index.visible(&camera, 0.02, 0.));
+        index.replace(&[GpuShopLight { security: 0., ..l }]);
+        assert!(!index.visible(&camera, 0.02, 0.));
+        assert!(index.visible(&camera, 0.02, 0.01));
+        index.replace(&[
+            GpuShopLight { kind: INTERIOR_SHADOW_FLAG | 4, dir: [0., -1., 0.], ..l },
+            GpuShopLight { kind: l.kind & !INTERIOR_SHADOW_FLAG, ..l },
+            GpuShopLight { range: 0., ..l },
+            GpuShopLight { candela: 0., ..l },
+        ]);
+        assert!(!index.visible(&camera, 0.02, 0.01));
+    }
+
+    #[test]
+    fn inactive_or_unreachable_tubes_do_not_start_maps() {
+        let mut index = InteriorShadowLights::for_features(features()).unwrap();
+        let l = tube();
+        let camera = Camera::new(glam::Vec3::ZERO, 0., 0., 16. / 9.);
+        index.replace(&[
+            GpuShopLight { candela: 0., ..l },
+            GpuShopLight { range: 0., ..l },
+            GpuShopLight { colour: [0.; 3], ..l },
+            GpuShopLight { kind: l.kind & !INTERIOR_SHADOW_FLAG, ..l },
+            GpuShopLight { kind: 4, ..l },
+            GpuShopLight { span: 16., ..l },
+            GpuShopLight { security: 0., ..l },
+            GpuShopLight { pos: [0., -3., -49.], ..l },
+            GpuShopLight { pos: [0., -11., -12.], ..l },
+            GpuShopLight { pos: [0., -3., 12.], ..l },
+            GpuShopLight { pos: [0., 4., -161.], ..l },
+        ]);
+        assert!(!index.visible(&camera, 0.028, 0.));
+        assert!(index.visible(&camera, 0., 0.01)); // photocell only
+        index.replace(&[GpuShopLight { pos: [0., 4., -159.], ..l }]);
+        assert!(!index.visible(&camera, 0., 0.));
+        assert!(index.visible(&camera, 0.02, 0.));
+    }
 }

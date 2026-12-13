@@ -49,6 +49,7 @@ pub mod hlod_district; // hlod
 pub mod hlod_lights; // hlod
 mod cove_canopy;
 pub mod impostor_bake; // (`--tree-impostors`) the distant trees' octahedral impostors' bake
+pub mod photoreal_trees; // (`--photoreal-impostors`) the Photoreal Trees add-on's species as stored impostors
 pub mod tree_impostors; // (`--tree-impostors`) their draw
 mod park_aerial;
 pub mod park_pbr4k;
@@ -61,8 +62,25 @@ pub mod landmarks; // landmarks
 pub mod deck_rooms; // the landmark decks' rooms: the camera meter's room and the player on a deck (look uniform)
 pub mod light_shadow; // the lamp and headlight shadow hook (lighting)
 pub mod lighting; // the lighting additions' timestamp set and slots
+pub mod lab_smoke;
 pub mod lit_fog; // the lit fog hook (lighting)
 pub mod look;
+#[cfg(test)]
+mod metal_energy_tests;
+#[cfg(test)]
+mod shade_tone_tests;
+#[cfg(test)]
+mod rt_head_tests;
+#[cfg(test)]
+mod cache_precision_test;
+#[cfg(test)]
+mod shadow_grain_test;
+#[cfg(test)]
+mod cache_visibility_test;
+#[cfg(test)]
+mod night_sky_test;
+#[cfg(test)]
+mod patina_response_tests;
 pub mod occlusion; // occlusion
 pub mod pace;
 pub mod split_finish; // (`--split-finish`, opt-in) a frame's command buffers finished on worker threads
@@ -99,6 +117,9 @@ pub mod hybrid_rooms; // (`--hybrid-rooms`) Stage 2 Tier A real instanced 3D int
 pub mod light_env; // (`EO_LIGHT_*`, `EO_FLOOR_*`, `EO_SURFACE_*`, `EO_EXPOSURE_EV`) global lighting, bounce & surface env controls
 pub mod light_balance; // (`--light-balance`) indirect light of the right amount and kind
 pub mod canopy; // (`--light-balance`) the trees' crowns over the ground, for the occlusion pass
+pub mod cluster_draw;
+pub mod light_samples;
+pub mod cluster_geometry;
 pub mod radiance_cache; // cascaded world-space multi-bounce DDGI radiance cache (`--radiance-cache`)
 pub mod rt_composite; // the ray-traced passes' G-buffer and deferred composite (`--rt-gi`, `--rt-reflect`, `--rt-shadows`)
 pub mod rt_gi; // ray-traced one-bounce diffuse light (`--rt-gi`)
@@ -493,6 +514,7 @@ impl GpuContext {
             ..Default::default()
         }))
         .context("request_device")?;
+        let _ = props::SURVEY_LIMITS.set(device.limits());
         // wgpu reports a lost device only through this callback (its errors
         // after the loss are dropped, and submissions quietly do nothing), so
         // say it, with the driver's reason, instead of failing later on a wait.
@@ -845,6 +867,8 @@ pub struct Renderer {
     kit_textures: [wgpu::Texture; 3],
     draw_buf: wgpu::Buffer,
     counter_buf: wgpu::Buffer,
+    pub cluster_draw: Option<cluster_draw::ClusterDraw>,
+    pub light_samples: std::sync::OnceLock<light_samples::Samples>,
     cull_params_buf: wgpu::Buffer,
     frame_buf: wgpu::Buffer,
     lod_pipeline: wgpu::ComputePipeline,
@@ -1043,7 +1067,7 @@ fn hitch_target(t: upload::Target) -> usize {
         Target::Texture { .. } => 5,
         Target::PropInstances => 6,
         Target::PropWires => 7,
-        Target::PropLights => 8,
+        Target::PropLights | Target::DistrictLights { .. } => 8,
         Target::Cc0Texture { .. } => 5, // counted with the textures
         Target::Cc0Grid | Target::Cc0Decals => 10, // the street decal grid and records
         Target::StreetSemantics => 0, // streamed with the street vertices (`--streetscape-look`)
@@ -1369,6 +1393,16 @@ impl Renderer {
     pub fn from_init_with_park_surfaces(ctx: &GpuContext, init: &RendererInit,
         field: Option<&eo_landmarks::park_margins::Margins>,
         survey: Option<&eo_landmarks::park_surface::SurfaceMap>) -> Result<Self> {
+        Self::from_init_with_clusters(ctx, init, field, survey, None)
+    }
+
+    pub fn from_init_with_clusters(
+        ctx: &GpuContext,
+        init: &RendererInit<'_>,
+        field: Option<&eo_landmarks::park_margins::Margins>,
+        survey: Option<&eo_landmarks::park_surface::SurfaceMap>,
+        clusters: Option<cluster_geometry::Cooked>,
+    ) -> Result<Self> {
         // Serialize Renderer construction across threads in the same process so
         // parallel GPU tests do not thrash Apple's MTLCompiler on identical
         // shaders simultaneously. The first thread warms the driver shader cache
@@ -1503,6 +1537,9 @@ impl Renderer {
             c.register("city", &counter_buf, l)
         });
         let cull_params_buf = buffer("cull-params", std::mem::size_of::<CullParams>() as u64, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST);
+        let cluster_draw = clusters.filter(|c| n == 1 && (!c.clusters.is_empty() || c.stream_kit.is_some()))
+            .map(|c| cluster_draw::ClusterDraw::new(ctx, c, &object_buf, &cull_params_buf, &counter_buf, 32, 4, 1.0, counts.as_ref()))
+            .transpose()?;
         let frame_buf = buffer("frame", std::mem::size_of::<FrameUniform>() as u64, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST);
 
         // Kit maps: three 2D arrays, one layer per map source, filled by upload_kit.
@@ -1525,7 +1562,7 @@ impl Renderer {
         let cull_module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("cull.wgsl"),
             // + the pyramid test
-            source: wgpu::ShaderSource::Wgsl(format!("{}\n{}{}{}{}", crate::wgsl!("cull.wgsl"), occlusion::OCCLUSION_WGSL, landmarks::cull_constants_wgsl(), hlod::cull_constants_wgsl(), CityClasses::cull_wgsl()).into()), // + the set's near rule // hlod: + the far layer's switch and band // + the city's classes
+            source: wgpu::ShaderSource::Wgsl(format!("{}\n{}{}{}{}", cluster_draw::cull_source(crate::wgsl!("cull.wgsl"), cluster_draw.is_some()), occlusion::OCCLUSION_WGSL, landmarks::cull_constants_wgsl(), hlod::cull_constants_wgsl(), CityClasses::cull_wgsl()).into()), // + the set's near rule // hlod: + the far layer's switch and band // + the city's classes
         });
         let occlusion_gpu = occlusion::OcclusionGpu::new(d, object_count, init.sample_count); // occlusion
         // Only compile the monolithic `draw.wgsl` uber-module when needed (no city-class split
@@ -1556,7 +1593,7 @@ impl Renderer {
         let storage = |read_only| wgpu::BufferBindingType::Storage { read_only };
         let cull_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("cull-bgl"),
-            entries: &[
+            entries: &cluster_draw::layout_entries(&[
                 buf_entry(0, cs, wgpu::BufferBindingType::Uniform),
                 buf_entry(1, cs, storage(true)),
                 buf_entry(2, cs, storage(false)),
@@ -1569,7 +1606,7 @@ impl Renderer {
                 buf_entry(9, cs, storage(true)),  // the materials (the city's classes)
                 buf_entry(10, cs, wgpu::BufferBindingType::Uniform), // the look (`VolumeClasses`: the active volumes' count)
                 buf_entry(11, cs, storage(true)), // the active interior volumes (`VolumeClasses`)
-            ],
+            ], cluster_draw.as_ref()),
         });
         let cull_layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("cull-layout"),
@@ -1618,7 +1655,8 @@ impl Renderer {
         // (`--uv0-maps`, `--supermarket`, `--park-aaa-assets`) the vertex stage reads a model's/hero's material for its UV0 maps
         // (draw.wgsl `vs`, the `// sf:UV0_MAPS` block, compiled in with any of the three).
         let sf = look::shader_features();
-        let materials_vis = if sf.supermarket || sf.park_aaa || sf.uv0_maps { vf } else { fs };
+        // The Palace leaf drift uses its own material tag, including when UV0 is off.
+        let materials_vis = if sf.supermarket || sf.park_aaa || sf.uv0_maps || eo_landmarks::palace::cinematic() { vf } else { fs };
         let mut draw_entries = vec![
                 buf_entry(0, vf, wgpu::BufferBindingType::Uniform),
                 buf_entry(1, vf, storage(true)),
@@ -1762,7 +1800,7 @@ impl Renderer {
         let cull_bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("cull-bg"),
             layout: &cull_bgl,
-            entries: &[
+            entries: &cluster_draw::bind_entries(&[
                 wgpu::BindGroupEntry { binding: 0, resource: cull_params_buf.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 1, resource: object_buf.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 2, resource: draw_buf.as_entire_binding() },
@@ -1775,7 +1813,7 @@ impl Renderer {
                 wgpu::BindGroupEntry { binding: 9, resource: material_buf.as_entire_binding() },          // the city's classes
                 wgpu::BindGroupEntry { binding: 10, resource: look_gpu.look_buffer().as_entire_binding() }, // `VolumeClasses`
                 wgpu::BindGroupEntry { binding: 11, resource: look_gpu.interior_volumes_buffer().as_entire_binding() }, // `VolumeClasses`
-            ],
+            ], cluster_draw.as_ref()),
         });
         let draw_layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("draw-layout"),
@@ -2037,6 +2075,12 @@ impl Renderer {
             groups: std::mem::size_of_val(groups.as_slice()) as u64 + hlod_map_buf.size() + hlod_state_buf.size() + hlod_flags_buf.size(), // + the far layer's per-group words
             textures: ab + nb + mb + look_gpu.bytes + facade_gpu.bytes + probe_gpu.bytes + hero_probe_bytes + sign_gpu.bytes + aerial_gpu.bytes + rooms_gpu.bytes + field.map_or(0, |f| f.rgba.len() as u64) + hybrid_rooms.as_ref().map_or(0, |h| h.bytes) + station_signs_bytes, // shadow map, shadow lists, uniforms; ages, weather; hero probe, signs, aerial ground, room atlas, park margins, Tier A rooms & station signs
         };
+        if let Some(c) = &cluster_draw {
+            let s = c.stats();
+            let index_bytes = s.pinned_index_bytes + u64::from(s.slots) * cluster_geometry::PAGE_INDICES as u64 * 4;
+            bytes.index += index_bytes;
+            bytes.draws += s.buffer_bytes - index_bytes;
+        }
         // (`--rt-gi`, `--rt-reflect`, `--glass-rt`) the traced scene with its static cells, far boxes, and passes.
         let rt_scene = rt_live.then(|| {
             let rt_albedo_view = array_view(&albedo_tex);
@@ -2170,6 +2214,7 @@ impl Renderer {
         });
         let radiance_cache = rt_scene.as_ref().filter(|_| rt_features.radiance_cache).map(|s| {
             let rc = radiance_cache::RadianceCache::new(d, s);
+            bytes.textures += rc.target_bytes();
             eprintln!("radiance-cache: on ({:.1} MB, {:?})", rc.target_bytes() as f64 / 1e6, rc.config);
             rc
         });
@@ -2192,7 +2237,7 @@ impl Renderer {
             r
         });
         let rt_reflect = rt_scene.as_ref().filter(|_| rt_refl_on).map(|s| {
-            let r = rt_reflect::RtReflect::new(d, &ctx.queue, s);
+            let r = rt_reflect::RtReflect::new_with_cache(d, &ctx.queue, s, radiance_cache.as_ref());
             if rt_features.glass_rt {
                 r.set_glass_rt(true);
             }
@@ -2209,9 +2254,10 @@ impl Renderer {
             eprintln!("path-trace: on ({:?})", r.config);
             r
         });
-        let rt_contact = rt_scene.as_ref().filter(|_| rt_features.rt_contact).map(|s| {
+        // (`--contact-visibility`) the near-field pass is made with it too, as a visibility (rt_contact.rs)
+        let rt_contact = rt_scene.as_ref().filter(|_| rt_features.rt_contact || rt_features.contact_visibility).map(|s| {
             let r = rt_contact::RtContact::new(d, &ctx.queue, s);
-            eprintln!("rt-contact: on ({:?})", r.config);
+            eprintln!("rt-contact: on (contact_visibility={}, {:?})", rt_features.contact_visibility, r.config);
             r
         });
         let groundcover = groundcover::GroundCover::default();
@@ -2280,6 +2326,8 @@ impl Renderer {
             kit_textures: [albedo_tex, normal_tex, orm_tex],
             draw_buf,
             counter_buf,
+            cluster_draw,
+            light_samples: Default::default(),
             cull_params_buf,
             frame_buf,
             lod_pipeline,
@@ -2659,6 +2707,7 @@ impl Renderer {
         }
         let l = hlod_lights::FarLights::new(&hlod_lights::FarLightsInit {
             device: &ctx.device,
+            sky: &self.look.sky,
             draw_bgl: &self.draw_bgl,
             main_bgl: self.look.main_bind_group_layout(),
             sample_count: self.sample_count,
@@ -2854,6 +2903,7 @@ impl Renderer {
             Target::PropInstances => self.props.get().map(|p| p.instance_buffer()),
             Target::PropWires => self.props.get().map(|p| p.wire_buffer()),
             Target::PropLights => self.props.get().map(|p| p.lights_buffer()),
+            Target::DistrictLights { .. } => None,
             Target::Texture { .. } | Target::Cc0Texture { .. } => None,
             // the street decal grid and records (once the CC0 buffers are attached).
             Target::Cc0Grid => self.cc0.grid_buffer(),
@@ -2962,6 +3012,27 @@ impl Renderer {
             Target::PropWires => {
                 if let Some(p) = self.props.get() {
                     queue.write_buffer(p.wire_buffer(), offset, data);
+                }
+            }
+            Target::DistrictLights { key } => {
+                if let Some(p) = self.props.get() {
+                    // An empty list still owns its tile. Finish writes are
+                    // byte vectors and need not be aligned to GpuLampLight.
+                    let owned;
+                    let lamps = if data.is_empty() {
+                        &[][..]
+                    } else {
+                        queue.write_buffer(p.lights_buffer(), offset, data);
+                        if let Ok(lights) = bytemuck::try_cast_slice(data) {
+                            lights
+                        } else {
+                            let size = std::mem::size_of::<props::GpuLampLight>();
+                            assert_eq!(data.len() % size, 0);
+                            owned = data.chunks_exact(size).map(bytemuck::pod_read_unaligned).collect::<Vec<_>>();
+                            &owned
+                        }
+                    };
+                    self.look.sky.set_district_lights(queue, key, Some(lamps));
                 }
             }
             Target::PropLights => {
@@ -3091,6 +3162,7 @@ impl Renderer {
                 a.bind_hero_probe(hp.cube_view.clone(), hp.sh_buf.clone()); // (`--npc-hero`)
             }
             let _ = self.agents.set(a);
+            self.bind_instance_cc0();
         }
         Ok(())
     }
@@ -3124,7 +3196,7 @@ impl Renderer {
                 s.set_prop_library(pl);
             }
             let _ = self.props.set(p);
-            self.bind_props_cc0();
+            self.bind_instance_cc0();
         }
         Ok(())
     }
@@ -3153,7 +3225,7 @@ impl Renderer {
             }
             let _ = self.props.set(p);
         }
-        self.bind_props_cc0();
+        self.bind_instance_cc0();
     }
 
     /// build the sea over its shore field and spectrum (once; later calls are ignored).
@@ -3378,14 +3450,20 @@ impl Renderer {
     pub fn cc0_finish(&self, queue: &wgpu::Queue, mats: &[[f32; 4]], layers: &[[f32; 4]]) {
         self.cc0.finish(queue, mats, layers);
         self.rebuild_draw_bgs(&self.look.device);
-        self.bind_props_cc0();
+        self.bind_instance_cc0();
     }
 
-    /// the street props' group 0 with the CC0 sets (the tree basins' soil), once they are on.
-    fn bind_props_cc0(&self) {
-        if let (true, Some(p)) = (self.cc0.is_on(), self.props.get()) {
-            let b = self.cc0.bind();
+    /// Share the resident arrays with both instance libraries, whichever finishes first.
+    fn bind_instance_cc0(&self) {
+        if !self.cc0.is_on() {
+            return;
+        }
+        let b = self.cc0.bind();
+        if let Some(p) = self.props.get() {
             p.bind_cc0(&self.look.device, &b.mat, &self.cc0.sampler, &b.layers);
+        }
+        if let Some(a) = self.agents.get() {
+            a.bind_cc0(&self.look.device, &b.mat, &self.cc0.sampler, &b.layers);
         }
     }
 
@@ -3420,11 +3498,16 @@ impl Renderer {
     }
 
     fn update_with(&self, queue: &wgpu::Queue, cam: &Camera, occlusion: bool) {
+        if let Some(c) = &self.cluster_draw {
+            c.update(queue, cam, self.look.render_size().1);
+        }
         let (prev_ug, ug) = self.look.sky.eval_underground(cam.eye, &frustum_planes(cam.view_proj()).map(|p| p.to_array()));
-        let eff_water_active = self.water_active() && !ug.below_street;
+        let inland = self.water.get().filter(|w| self.look.options.wave_optics && !ug.below_street && w.on() && !self.debug_ids && self.sample_count == 1)
+            .and_then(|w| w.inland_view(cam));
+        let eff_water_active = (self.water_active() || inland.is_some()) && !ug.below_street;
         self.look.set_shadows_suppressed(ug.deep_enclosed);
         if !self.compact && let Some(w) = self.water.get() {
-            w.locate_fallback_dive(cam);
+            w.locate_fallback_dive(cam, inland.is_some());
         }
         if let Some(c) = &self.counts {
             // a cut (the camera moved CUT_M or turned past CUT_COS since the last
@@ -3630,7 +3713,11 @@ impl Renderer {
         }
         if let Some(w) = self.water.get() {
             // (water-look, `--dive-meter`) under the water the exposure is the dive's own meter's (sky.rs `set_dive`)
-            self.look.sky.set_dive(water::uw_fx_on(water::UW_FX_METER) && w.eye_submerged(cam, mapped_ocean.as_ref().map(|v| v.wet)));
+            let submerged = || inland.map_or_else(
+                || w.eye_submerged(cam, mapped_ocean.as_ref().map(|v| v.wet)),
+                |lake| self.look.options.water_optics && self.look.options.dive_exposure && lake.submerged(cam),
+            );
+            self.look.sky.set_dive(water::uw_fx_on(water::UW_FX_METER) && submerged());
         }
         self.look.set_garage_indoor(garage_lights::eye_indoor_share([cam.eye.x, cam.eye.y, cam.eye.z]));
         // (`--npc-hero` under the camera model) the portrait focus on the nearest hero's eyes.
@@ -3715,6 +3802,7 @@ impl Renderer {
         }
         if let Some(a) = self.agents.get() {
             a.set_camera_late(occlusion && self.compact && fx & facade::RUN_AGENT_HZB != 0); // the camera view against this frame's pyramid
+            a.set_cc0_run(self.cc0.run_bits());
             a.update(queue, cam, &self.look, 0.0); // agents
             a.update_hero(queue, cam, &self.look, self.look.sky.world_time()); // (`--npc-hero`) the heroes, on the world's clock
         }
@@ -3741,7 +3829,7 @@ impl Renderer {
             let clock = if self.look.options.water_optics { self.look.sky.world_time() } else { 0.0 };
             w.set_south_reach(if cine_world { water::CINEMATIC_SOUTH_REACH_M } else { 0.0 }); // stage L5
             let fog_far = if cine_world { cine_fog_far } else { self.look.frame().aerial.far as f32 };
-            w.update_at_time(queue, cam, probe, eff_water_active, fog_far, clock, mapped_ocean);
+            w.update_at_time(queue, cam, probe, eff_water_active, fog_far, clock, mapped_ocean, inland);
         }
         if let Some(s) = self.surf.get() {
             let swell_hs = self.water.get().and_then(|w| w.plan()).map(|p| p.state.swell.hs as f32).unwrap_or(1.8); // the swell's Hs scales the incoming surf
@@ -3932,6 +4020,7 @@ impl Renderer {
     }
 
     fn encode_cull(&self, enc: &mut wgpu::CommandEncoder, occlusion: bool, ts: Option<(&wgpu::QuerySet, u32)>) {
+        if let Some(c) = &self.cluster_draw { c.clear(enc); }
         let ug = self.look.sky.underground_frame();
         enc.clear_buffer(&self.counter_buf, 0, None);
         // (the bounded draws: the far layer's and the distant trees' bounds; a list not planned draws nothing)
@@ -3957,6 +4046,7 @@ impl Renderer {
         }
         pass.set_pipeline(&self.cull_pipeline);
         pass.dispatch_workgroups(self.object_count.div_ceil(64), 1, 1);
+        if let Some(c) = &self.cluster_draw { c.encode(&mut pass); }
         // without occlusion the far layer is culled here (after the LOD
         // pass wrote the state); with it, after the pyramid (encode_with_ids).
         if let Some(h) = hlod {
@@ -4379,7 +4469,7 @@ impl Renderer {
                     {
                         // stage 3, the far lamps over the sky and the city (with water: after the water pass).
                         self.look.bind_main(&mut pass);
-                        l.draw(&mut pass);
+                        l.draw(&mut pass, active_depth);
                     }
                 }
                 if use_blend_rt && std::ptr::eq(pipeline, active_blend) {
@@ -4410,6 +4500,7 @@ impl Renderer {
                         }
                     }
                 }
+                if let Some(c) = &self.cluster_draw { c.draw(&mut pass, offset, &self.index_buf); }
             }
             if last && !water_on {
                 if let Some(a) = self.agents.get() {
@@ -4444,6 +4535,7 @@ impl Renderer {
                     pass.set_bind_group(0, &self.cull_bg, &[]);
                     pass.set_bind_group(1, hzb_bg, &[]);
                     pass.dispatch_workgroups(self.object_count.div_ceil(64), 1, 1);
+                    if let Some(c) = &self.cluster_draw { c.encode(pass); }
                     if let Some(p) = self.props.get() {
                         p.cull_camera(pass, hzb_bg); // the camera view against this frame's pyramid
                     }
@@ -4487,7 +4579,13 @@ impl Renderer {
                 }
             }
         }
+        if let Some(c) = &self.cluster_draw { c.feedback(enc); }
         // (`--glass-reproject`) the RT G-buffer's normal and the glass's traced reflection for the resolve
+        let samples = self.light_samples.get();
+        if let Some(m) = samples {
+            m.begin();
+            m.capture(enc, "raster", &hdr);
+        }
         let mut glass_reproject: Option<(wgpu::TextureView, wgpu::TextureView)> = None;
         if let Some((scene, comp, _)) = &rt {
             // (`--radiance-cache`) update the 3-cascade toroidal DDGI radiance cache before
@@ -4512,7 +4610,10 @@ impl Renderer {
             });
             let gi = match (&self.rt_gi, gb(rt_composite::GSlot::N)) {
                 _ if pt.is_some() => None,
-                (Some(g), Some(n)) => g.encode_with_rc(enc, scene, &self.look, active_depth, &n, rc_bg, lts),
+                (Some(g), Some(n)) => {
+                    let finish = g.directional.then(|| gb(rt_composite::GSlot::C)).flatten();
+                    g.encode_with_finish(enc, scene, &self.look, active_depth, &n, finish.as_ref(), rc_bg, lts)
+                }
                 _ => {
                     lighting::empty_span(enc, lts, lighting::Q_RT_GI, "rt-gi (off)");
                     None
@@ -4532,6 +4633,17 @@ impl Renderer {
                     None
                 }
             };
+            if let Some(m) = samples {
+                use rt_composite::GSlot;
+                for (slot, label) in [(GSlot::N, "normal"), (GSlot::A, "indirect"), (GSlot::B, "diffuse_factor"),
+                                      (GSlot::C, "environment"), (GSlot::D, "specular_factor"), (GSlot::K, "direct")] {
+                    if let Some(view) = gb(slot) { m.capture(enc, label, &view); }
+                }
+                if let Some((color, depth)) = &refl {
+                    m.capture(enc, "ray_radiance", color);
+                    m.capture(enc, "ray_depth", depth);
+                }
+            }
             let gi_in = self.rt_gi.as_ref().zip(gi.as_ref()).map(|(g, (r, z))| g.composite_input(r, z));
             let refl_in = self.rt_reflect.as_ref().zip(refl.as_ref()).map(|(p, (r, z))| p.composite_input(r, z));
             let shad_in = self.rt_shadow.as_ref().zip(shad.as_ref()).map(|(sh, (r, z))| sh.composite_input(r, z));
@@ -4545,6 +4657,12 @@ impl Renderer {
                     comp.encode_path_trace_with_rc(enc, active_depth, &hdr, pt_in, refl_in, glass_view.as_ref(), shad_in, rc_bg, rc_debug, scene.interior_box_gpu(), lts);
                 }
                 _ => comp.encode_all_with_rc(enc, active_depth, &hdr, gi_in, refl_in, glass_view.as_ref(), shad_in, rc_bg, rc_debug, scene.interior_box_gpu(), lts),
+            }
+            if let Some(m) = samples {
+                m.capture(enc, "composite", &hdr);
+                if comp.rc_compact && rc_bg.is_some() && rc_debug == 0 {
+                    comp.capture_cache_half(enc, m);
+                }
             }
             city_pass(enc, true, true, CityPart::Rest, lts.map(|(q, b)| (q, b + lighting::Q_CITY_REST)));
         } else {
@@ -4602,7 +4720,7 @@ impl Renderer {
                     // stage 3, the far lamps after the water.
                     pass.set_bind_group(0, &draw_bg, &[]);
                     self.look.bind_main(pass);
-                    l.draw(pass);
+                    l.draw(pass, active_depth);
                 }
                 if fold_wires {
                     if let Some(p) = self.props.get() {
@@ -4630,6 +4748,7 @@ impl Renderer {
             }
         }
         self.cut_frame(enc); // (split finish) the water and the wires finish on a worker
+        if let Some(m) = samples { m.capture(enc, "scene", &hdr); }
         self.look.encode_ao(enc, active_depth, &hdr, ts); // surfaces
         if let (Some(c), Some((scene, _, _))) = (&self.rt_contact, &rt) {
             c.encode(enc, scene, &self.look, active_depth); // (`--rt-contact`) the traced near field into the occlusion target
@@ -4718,6 +4837,11 @@ impl Renderer {
         }
         // `--cine-camera` exposure adapt BEFORE `sky-bloom` so bloom binding 6 reads fresh `cam_state.gain`.
         self.look.encode_cine_camera(enc, cur_hdr.as_ref(), lts);
+        if let Some(m) = samples {
+            let resolved = cur_hdr.clone().unwrap_or_else(|| self.look.post_source_view(&hdr));
+            m.capture(enc, "resolved", &resolved);
+            if let Some(state) = self.look.active_meter_buffer() { m.camera(enc, state); }
+        }
         // Bloom reading `cur_hdr` (or `t.hist[parity]` when `cur_hdr` is None) + `cam_state`.
         self.look.encode_sky_bloom(enc, parity, cur_hdr.as_ref(), ts);
         // Legacy bridge wire overlay when `!wire_before_post` (`medium` default path bit-identical).
@@ -4768,6 +4892,7 @@ impl Renderer {
             true,
         );
         self.look.set_post_hdr_override(None);
+        if let Some(m) = samples { m.capture(enc, "display", output); }
         if let Some(c) = &self.counts {
             c.encode_copies(enc); // this frame's counts, read back for the next bounds
         }

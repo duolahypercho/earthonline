@@ -31,6 +31,8 @@ struct RtRefl {
     // w 1: a history is usable
     prev_cam: vec4<f32>,
     prev_fwd: vec4<f32>,
+    // dot(xyz, vec3(uv, 1)) gives the previous height per metre of view depth.
+    prev_height: vec4f,
     // x origin offset (m), y per metre of view depth, z the sky's share at a
     // hit, w the most frames a rough surface's history averages
     params: vec4<f32>,
@@ -42,6 +44,8 @@ struct RtRefl {
     sky_flags: vec4<f32>,
     // Physical sky-view LUT gain: rgb = Daylight::sun_toa (skyu.atmo4.rgb), w = daylight weight (0..1)
     atmo_gain: vec4<f32>,
+    // Veil, cloud fraction, atmosphere enabled, and atmospheric sky weight.
+    sky_weather: vec4f,
     // half-resolution size (xy), full-resolution size (zw)
     size: vec4<u32>,
 };
@@ -124,9 +128,21 @@ fn rr_hemi_oct(d: vec3<f32>) -> vec2<f32> {
 // + live volumetric cloud reflection dome + horizon/night fallback for rays escaping the BVH.
 fn rr_miss_sky(l: vec3<f32>, rough: f32, env_i: f32) -> vec3<f32> {
     let up = normalize(vec3<f32>(l.x, max(l.y, 0.004), l.z) + vec3<f32>(1e-5, 0.0, 0.0));
+// sf:CINEMATIC_REFLECTIONS&WAVE_OPTICS+
+    // The lake normal already contains the wave slope. A second elevation
+    // bias moves the sky relative to the reflected tree line at the horizon.
+    let sky_up = up;
+// sf:CINEMATIC_REFLECTIONS&WAVE_OPTICS-
     let lift = 0.045 * (1.0 - smoothstep(0.0, 0.35, up.y));
     let sky_up = normalize(vec3<f32>(up.x, clamp(up.y + lift * 0.72, 0.035, 0.995), up.z));
+// sf:CINEMATIC_REFLECTIONS&WAVE_OPTICS+
+    // Use this frame's measured sky with its weather-dependent dome weight.
+    let phys = clamp(rr.atmo_gain.w, 0.0, 1.0) * rr.sky_flags.y * rr.sky_weather.z * rr.sky_weather.w;
+// sf:CINEMATIC_REFLECTIONS&!WAVE_OPTICS+
+    let phys = clamp(rr.atmo_gain.w, 0.0, 1.0) * rr.sky_flags.y;
+// sf:CINEMATIC_REFLECTIONS-
     let phys = clamp(look.hemi_sky.w, 0.0, 1.0) * rr.sky_flags.y;
+// sf:end
     var sky = lk_sky_sample(sky_up) * env_i;
     if (phys > 0.001) {
         let sun_d = look.sun.xyz;
@@ -135,6 +151,10 @@ fn rr_miss_sky(l: vec3<f32>, rough: f32, env_i: f32) -> vec3<f32> {
         if (rr.atmo_gain.w > 0.001 && (rr.atmo_gain.r + rr.atmo_gain.g + rr.atmo_gain.b) > 1e-4) {
             // Exact physical sky scale matching `look_light.wgsl::lk_phys_sky` and `sky_volume.wgsl`.
             phys_sky = at_spectral(raw_dir * rr.atmo_gain.rgb, 1.0);
+// sf:CINEMATIC_REFLECTIONS&WAVE_OPTICS+
+            phys_sky = at_view_color(rr_atmo_view, rr_sky_samp, phys_sky, sky_up, sun_d,
+                                     rr.atmo_gain.rgb, rr.sky_weather.x, rr.sky_weather.y, SF_PHOTOREAL);
+// sf:end
         } else {
             let raw_zen = textureSampleLevel(rr_atmo_view, rr_sky_samp, at_view_uv(vec3<f32>(0.0, 1.0, 0.0), sun_d), 0.0).rgb;
             let sh_hz = normalize(vec2<f32>(sun_d.x, sun_d.z) + vec2<f32>(1e-5, 0.0));
@@ -146,25 +166,41 @@ fn rr_miss_sky(l: vec3<f32>, rough: f32, env_i: f32) -> vec3<f32> {
         }
         sky = mix(sky, phys_sky, phys);
     }
+// sf:CINEMATIC_REFLECTIONS-
     let day_c = smoothstep(0.05, 0.24, look.sun.y);
     if (day_c > 0.001) {
         // Preserve bright clear-day San Francisco azure brilliance in low-F0 storefront & window glass
         // reflections without altering golden-hour (`sun.y <= 0.05`) or night photometry.
         sky = sky * mix(vec3<f32>(1.0), vec3<f32>(1.02, 1.14, 1.32), day_c * 0.72);
     }
+// sf:end
     if (rr.sky_flags.x > 0.5 && look.sun.y > -0.06) {
         let mip = clamp((rough - 0.03) * 5.0, 0.0, 3.0);
+// sf:CINEMATIC_REFLECTIONS&WAVE_OPTICS+
+        let cl_up = up;
+// sf:CINEMATIC_REFLECTIONS&WAVE_OPTICS-
         let cl_up = normalize(vec3<f32>(up.x, clamp(up.y + lift * 0.90, 0.055, 0.995), up.z));
+// sf:end
         let cr = textureSampleLevel(rr_cloud_refl, rr_sky_samp, rr_hemi_oct(cl_up), mip);
         let cloud_env = mix(env_i, 1.0, phys);
+// sf:CINEMATIC_REFLECTIONS+
+        let comp = sky * (1.0 - clamp(cr.a, 0.0, 1.0)) + max(cr.rgb, vec3f(0.0)) * cloud_env;
+// sf:CINEMATIC_REFLECTIONS-
         let comp = sky * (1.0 - clamp(cr.a, 0.0, 1.0)) + max(cr.rgb, vec3<f32>(0.0)) * (1.14 * cloud_env);
+// sf:end
         let base_l = lk_luma(sky);
         let comp_l = lk_luma(comp);
         sky = comp * min(1.0, (base_l * 6.5 + 1e-4) / max(comp_l, 1e-6));
     }
     if (look.sun.y > -0.02) {
         let cs = max(dot(sky_up, look.sun.xyz), 0.0);
+// sf:CINEMATIC_REFLECTIONS+
+        // The LUT already includes the solar aureole. Direct highlights
+        // belong to the surface BRDF. Retain the analytic fallback at dusk.
+        let beam = rr.sky_flags.z * smoothstep(-0.02, 0.08, look.sun.y) * (1.0 - phys);
+// sf:CINEMATIC_REFLECTIONS-
         let beam = rr.sky_flags.z * smoothstep(-0.02, 0.08, look.sun.y);
+// sf:end
         let corona = (pow(cs, 16.0) * 0.24 + pow(cs, 84.0) * 0.72) * beam * (1.0 - clamp(rough * 2.2, 0.0, 0.85));
         sky = sky + look.key.xyz * (corona * 0.08);
         // Gentle golden-hour Mie shoulder so low-sun forward sky reflections never blow out.
@@ -179,6 +215,7 @@ fn rr_miss_sky(l: vec3<f32>, rough: f32, env_i: f32) -> vec3<f32> {
         }
     }
     let night_w = 1.0 - smoothstep(-0.08, 0.02, look.sun.y);
+// sf:SOURCE_LIGHTING-
     if (night_w > 0.01) {
         // Preserve deep midnight-indigo night sky reflections in RT glass/wet streets
         // (avoiding flat grey/brown sky fallback when night sky LUT attenuates).
@@ -186,6 +223,7 @@ fn rr_miss_sky(l: vec3<f32>, rough: f32, env_i: f32) -> vec3<f32> {
         let indigo_n = vec3<f32>(0.010, 0.023, 0.068) * (0.42 + 0.58 * smoothstep(0.0, 0.65, up.y)) * env_i * inv_ex;
         sky = mix(sky, max(sky * vec3<f32>(0.85, 0.94, 1.18), indigo_n), night_w * 0.85);
     }
+// sf:end
     if (l.y >= 0.03) {
         return sky;
     }
@@ -258,16 +296,20 @@ fn rr_skyline_far_hit(world: vec3<f32>, r: vec3<f32>, start_m: f32) -> vec3<f32>
 // evaluates physical sky + live volumetric clouds + >380m SF skyline heightfield handoff +
 // shore-masked analytic SF Bay / Pacific water plane beyond BVH reach. Returns vec4(radiance, effective_t).
 fn rr_eval_miss(world: vec3<f32>, n: vec3<f32>, o: vec3<f32>, l: vec3<f32>, rough: f32, env_i: f32) -> vec4<f32> {
-// sf:INTERIOR_PBR+
+// sf:INTERIOR_PBR&!ENCLOSED_LIGHT+
     if (l.y < 0.0 && rt_in_interior_enclosure(world) > 0.5) {
         return vec4<f32>(rt_interior_miss_radiance(), rr.fwd.w);
     }
 // sf:end
-// sf:INTERIOR_VOLUMES_ALL+
+// sf:INTERIOR_VOLUMES_ALL&!ENCLOSED_LIGHT+
     let iv_m = rt_iv_eval(world);
     if (iv_m.seal_sky > 0.5) {
         return vec4<f32>(iv_m.ambient * 0.45, rr.fwd.w);
     }
+// sf:end
+// sf:ENCLOSED_LIGHT+
+    let escape = rt_escape(world);
+    if (escape.a <= 0.) { return vec4f(escape.rgb, rr.fwd.w); }
 // sf:end
     var rad = rr_miss_sky(l, rough, env_i);
     var t = rr.fwd.w;
@@ -294,12 +336,14 @@ fn rr_eval_miss(world: vec3<f32>, n: vec3<f32>, o: vec3<f32>, l: vec3<f32>, roug
         let dark_bldg = vec3<f32>(0.045, 0.068, 0.105) * sky_l + sky_up * (0.085 + 0.145 * far.y);
         let warm_bldg = look.key.xyz * vec3<f32>(0.22, 0.19, 0.155) * (0.30 + 0.70 * far.y) * face_sun;
         var bldg_refl = dark_bldg + warm_bldg;
+// sf:SOURCE_LIGHTING-
         if (night_w > 0.02) {
             let win_h = fract(sin(dot(floor(l.xz * 34.0 + l.y * 24.0), vec2<f32>(12.9898, 78.233))) * 43758.5453);
             let win_col = mix(vec3<f32>(1.12, 0.70, 0.30), vec3<f32>(0.70, 0.90, 1.24), step(0.48, fract(win_h * 7.3)));
             let inv_ex = 1.0 / max(look.key.w, 0.22);
             bldg_refl = bldg_refl + win_col * (0.14 * inv_ex * (0.25 + 0.75 * win_h) * night_w);
         }
+// sf:end
         // Soft aerial haze into horizon sky so far towers >1.5 km sit naturally in SF atmosphere.
         let haze = clamp(1.0 - exp(-far.z / 3600.0), 0.0, 0.68);
         bldg_refl = mix(bldg_refl, sky_up, haze);
@@ -307,6 +351,9 @@ fn rr_eval_miss(world: vec3<f32>, n: vec3<f32>, o: vec3<f32>, l: vec3<f32>, roug
         rad = mix(rad, bldg_refl, refl_w);
         t = min(t, min(far.z, rr.fwd.w));
     }
+// sf:ENCLOSED_LIGHT+
+    rad = escape.rgb + rad * escape.a;
+// sf:end
     return vec4<f32>(rad, t);
 }
 
@@ -376,6 +423,10 @@ fn wg_window_hit(h: RtHit, o: vec3<f32>, d: vec3<f32>, rad_rig: vec3<f32>, env_i
     let gr = reflect(d, n);
     let far_w = max(smoothstep(WG_HIT_NEAR, WG_HIT_FAR, h.t), 1.0 - day);
     var refl = rr_miss_sky(gr, 0.06, env_i) * mix(0.55, 1.0, smoothstep(0.0, 0.35, gr.y));
+// sf:TRACED_WINDOWS&ENCLOSED_LIGHT+
+    let window_escape = rt_escape(p);
+    refl = window_escape.rgb + refl * window_escape.a;
+// sf:TRACED_WINDOWS+
     if (far_w < 1.0) {
         let o2 = p + n * 0.06;
         let h2 = rt_hit(o2, gr, 0.04, WG_HIT_FAR);
@@ -390,10 +441,18 @@ fn wg_window_hit(h: RtHit, o: vec3<f32>, d: vec3<f32>, rad_rig: vec3<f32>, env_i
             near_r = rr_miss_sky(gr, 0.06, env_i);
             // the sun in the pane, where the street lets the pane see it: a glint
             let cs = max(dot(gr, look.key_dir.xyz), 0.0);
-            near_r = near_r + look.key.xyz * (pow(cs, 320.0) * 2.5 * day);
+            near_r = near_r + look.key.xyz * (pow(cs, 320.0) * 2.5 * day * rr.sky_flags.z);
+// sf:TRACED_WINDOWS&ENCLOSED_LIGHT+
+            near_r = window_escape.rgb + near_r * window_escape.a;
+// sf:TRACED_WINDOWS+
         }
         refl = mix(near_r, refl, far_w);
     }
+// sf:TRACED_WINDOWS&SOURCE_LIGHTING+
+    // The previous hit already evaluated the source list, visibility and
+    // emitted radiance. Replace only the pane's reflected lobe here.
+    return refl * fr + rad_rig * (1.0 - fr);
+// sf:TRACED_WINDOWS&!SOURCE_LIGHTING+
     // the room behind, by the room
     let t_h = normalize(vec3<f32>(-n.z, 0.0, n.x) + vec3<f32>(1e-5, 0.0, 0.0));
     let plane = floor(dot(p.xz, n.xz) * 0.25);
@@ -449,6 +508,7 @@ fn wg_window_hit(h: RtHit, o: vec3<f32>, d: vec3<f32>, rad_rig: vec3<f32>, env_i
         }
     }
     return refl * fr + room * (1.0 - fr);
+// sf:TRACED_WINDOWS+
 }
 // sf:end
 
@@ -463,14 +523,14 @@ struct RrSsrHit {
     t: f32,
 };
 
-fn rr_ssr_water(world: vec3<f32>, r: vec3<f32>, rough: f32) -> RrSsrHit {
+fn rr_ssr_water(world: vec3<f32>, r: vec3<f32>, rough: f32, reach_m: f32) -> RrSsrHit {
     let miss = RrSsrHit(vec3<f32>(0.0), 0.0, rr.fwd.w);
     if (rr.prev_cam.w < 0.5 || textureNumLevels(rr_prev_hdr) <= 2u || r.y < -0.02 || r.y > 0.88) {
         return miss;
     }
     let d0 = dot(world - rr.prev_cam.xyz, rr.prev_fwd.xyz);
     let dr = dot(r, rr.prev_fwd.xyz);
-    var reach = min(rr.fwd.w, 165.0);
+    var reach = reach_m;
     if (dr < -1e-4) {
         reach = min(reach, (0.45 - d0) / dr);
     }
@@ -496,14 +556,22 @@ fn rr_ssr_water(world: vec3<f32>, r: vec3<f32>, rough: f32) -> RrSsrHit {
     if (s1.y < 0.0) { f_end = min(f_end, -s0.y / ds.y); }
     if (s1.y > dims.y) { f_end = min(f_end, (dims.y - s0.y) / ds.y); }
     let len = length(ds);
-    if (len * max(f_end, 0.0) < 2.0) {
+    var start_px = 1.75;
+// sf:WAVE_OPTICS&LAKE_REFLECTIONS+
+    // Only lake rays travelling away from the eye have a monotonically
+    // increasing depth and a known horizontal surface. A distant bank can
+    // occupy the very next depth cell. Test the plane instead of skipping it.
+    let bank_ray = reach_m > min(rr.fwd.w, 165.0) && dr > 1e-4;
+    if (bank_ray) { start_px = 0.25; }
+// sf:end
+    if (len * max(f_end, 0.0) < start_px + 0.25) {
         return miss;
     }
     let l_top = min(5, i32(textureNumLevels(rr_prev_hdr)) - 2);
     let inv = vec2<f32>(select(1e30, 1.0 / ds.x, abs(ds.x) > 1e-6), select(1e30, 1.0 / ds.y, abs(ds.y) > 1e-6));
     let toward = select(vec2<f32>(0.0), vec2<f32>(1.0), ds > vec2<f32>(0.0));
     let nudge = 1e-3 / len;
-    var f = 1.75 / len;
+    var f = start_px / len;
     var lvl = 0;
     var f_prev = f;
     var f_hit = -1.0;
@@ -533,6 +601,38 @@ fn rr_ssr_water(world: vec3<f32>, r: vec3<f32>, rough: f32) -> RrSsrHit {
         }
         // `sky_reflect.wgsl` stores sky/empty Hi-Z depth as `RP_FAR_M = 65000.0` (f16 max 65504).
         let solid = z > 0.25 && z < 60000.0;
+// sf:WAVE_OPTICS&LAKE_REFLECTIONS+
+        if (bank_ray) {
+            // AO samples the top-left full-resolution pixel of each 2x2
+            // cell. A cell midpoint can put the lake itself above the
+            // surface by tens of centimetres at grazing angles. Undo the
+            // RP_NEAR_ROUND bias and allow for half-float depth.
+            let sample_uv = (2.0 * cell + 0.5) / vec2f(rr.size.zw);
+            let depth = z / 0.998;
+            let plane = world.y - rr.prev_cam.y;
+            let rise = depth * dot(rr.prev_height.xyz, vec3f(sample_uv, 1.0)) - plane;
+            let tolerance = 0.003 + abs(plane) * 0.0006;
+            let gap = za - depth;
+            let thick = 0.85 + 0.095 * depth + (zb - za);
+            if (solid && rise > tolerance && depth > d0 && gap < thick) {
+                // Within this cell depth is constant. Solve z(t)=depth
+                // exactly in view space, then project back to the traversed
+                // interval. This replaces the three search taps and reload.
+                let t = min((depth - d0) / dr, reach);
+                let hit = t * k0 / (t * k0 + (reach - t) * k1);
+                let sp = s0 + ds * clamp(hit, f, f_out);
+                let edge = min(sp, dims - sp);
+                let exy = smoothstep(vec2f(0.0), vec2f(2.0), edge);
+                let w = exy.x * exy.y * (1.0 - smoothstep(0.68 * thick, thick, gap));
+                let col = max(textureSampleLevel(rr_prev_hdr, rr_sky_samp, sp / dims, 0.0).rgb, vec3f(0.0));
+                if (any(col != col)) { return miss; }
+                return RrSsrHit(col, w, clamp(t, 0.1, rr.fwd.w));
+            }
+            f = f_out + nudge;
+            lvl = min(1, l_top);
+            continue;
+        }
+// sf:end
         let f_mid = 0.5 * (f + f_out);
         let k_mid = mix(k0, k1, f_mid);
         let ray_t = reach * k1 * f_mid / max(k_mid, 1e-6);
@@ -594,13 +694,23 @@ fn rr_ssr_water(world: vec3<f32>, r: vec3<f32>, rough: f32) -> RrSsrHit {
     if (surf_y_best <= world.y + 0.030) {
         return miss;
     }
-    let mip = clamp((rough - 0.02) * 10.0, 0.0, 1.8);
+    var mip = clamp((rough - 0.02) * 10.0, 0.0, 1.8);
+    var fade = vec3f(0.035, 0.065, 0.035);
+// sf:WAVE_OPTICS&LAKE_REFLECTIONS+
+    // The long lake ray already has a spatial lobe in rr_lake_lobe.
+    // At the viewport boundary retain the two depth texels required
+    // for the hit refinement on both axes, including a high tree line.
+    if (reach_m > min(rr.fwd.w, 165.0)) {
+        mip = 0.0;
+        fade = 2.0 / dims.xyy;
+    }
+// sf:end
     let col = max(textureSampleLevel(rr_prev_hdr, rr_sky_samp, uv, mip).rgb, vec3<f32>(0.0));
     if (any(col != col)) {
         return miss;
     }
-    let ex = smoothstep(0.0, 0.035, min(uv.x, 1.0 - uv.x));
-    let ey = smoothstep(0.0, 0.065, uv.y) * smoothstep(0.0, 0.035, 1.0 - uv.y);
+    let ex = smoothstep(0.0, fade.x, min(uv.x, 1.0 - uv.x));
+    let ey = smoothstep(0.0, fade.y, uv.y) * smoothstep(0.0, fade.z, 1.0 - uv.y);
     let tw = 1.0 - smoothstep(hit_thick * 0.68, hit_thick, hit_gap);
     let elev_best = smoothstep(0.45, 1.05, surf_y_best - world.y);
     let high_best = smoothstep(1.15, 2.20, surf_y_best - world.y);
@@ -799,7 +909,7 @@ fn rr_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
     let px = min(hp * 2, vec2<i32>(rr.size.zw) - 1);
     let gn = textureLoad(rr_gb_n, px, 0);
     let gc = textureLoad(rr_gb_c, px, 0);
-    let gd = textureLoad(rr_gb_d, px, 0);
+    var gd = textureLoad(rr_gb_d, px, 0);
     // (`--glass-rt`) Architectural glass (`gn.a >= RR_GLASS_ALPHA`) is traced at native full
     // resolution in `rr_trace_glass`; skip it here so glass never bleeds into rough mullions.
     if (rr.sky_flags.w > 0.5 && gn.a >= RR_GLASS_ALPHA) {
@@ -809,7 +919,15 @@ fn rr_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let c = rr_pos(px);
     let vd = dot(c.xyz, rr.fwd.xyz);
+// sf:LAKE_REFLECTIONS-
     let rough = gc.a;
+// sf:LAKE_REFLECTIONS+
+    // The roughness sign identifies lake water for the deferred resolve.
+    let rough = abs(gc.a);
+// sf:WAVE_OPTICS&LAKE_REFLECTIONS+
+    let lake_residual = gd.gb - 0.5;
+    if (gc.a < 0.0) { gd = gd.rrra; }
+// sf:end
     if (gn.a < 0.5 || c.w <= 0.0 || vd >= rr.limits.y || rough > rr.limits.z || max(gd.r, max(gd.g, gd.b)) < 1e-3) {
         textureStore(rr_out_a, hp, vec4<f32>(0.0));
         textureStore(rr_out_b, hp, vec4<f32>(0.0, 1.0, 0.0, RR_NONE));
@@ -817,6 +935,15 @@ fn rr_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let v = normalize(-c.xyz);
     var n = normalize(gn.xyz * 2.0 - 1.0);
+// sf:WAVE_OPTICS&LAKE_REFLECTIONS+
+    if (gc.a < 0.0) {
+        // Recover the XZ slope before reflecting. The Y component of a
+        // shallow ripple often rounds all the way to one in RGB10A2.
+        let lake_xz = (gn.xz * 2.0 - 1.0) + lake_residual * (2.0 / 1023.0);
+        let lake_y = sign(n.y) * sqrt(max(0.0, 1.0 - dot(lake_xz, lake_xz)));
+        n = vec3f(lake_xz.x, lake_y, lake_xz.y);
+    }
+// sf:end
     if (dot(n, v) < 0.0) {
         n = -n; // a two-sided face seen from behind
     }
@@ -873,12 +1000,23 @@ fn rr_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
 // sf:end
     var l = reflect(-v, n);
 // sf:!INTERIOR_PBR&!INTERIOR_VOLUMES_ALL+
-    if (rough >= RR_MIRROR) {
-        let h = rr_vndf(v, n, rough * rough, rt_rand2(gid.xy, u32(rr.cam.w), 0x5bd1e995u));
+    let lobe = rough;
 // sf:INTERIOR_PBR|INTERIOR_VOLUMES_ALL+
-    if (trace_rough >= RR_MIRROR) {
-        let h = rr_vndf(v, n, trace_rough * trace_rough, rt_rand2(gid.xy, u32(rr.cam.w), 0x5bd1e995u));
+    let lobe = trace_rough;
 // sf:end
+    if (lobe >= RR_MIRROR) {
+        var sample_uv = rt_rand2(gid.xy, u32(rr.cam.w), 0x5bd1e995u);
+// sf:SURFACE_LIGHTING+
+        // Temporal filtering can pool up to nine compatible rays. Give
+        // each 3x3 tile a randomly shifted rank-one lattice so its rays
+        // cover different parts of the visible normal distribution.
+        if (lobe >= 0.10) {
+            let lane = gid.x % 3u + 3u * (gid.y % 3u);
+            let shift = rt_rand2(gid.xy / vec2u(3), u32(rr.cam.w), 0x5bd1e995u);
+            sample_uv = fract(shift + vec2f(f32(lane), f32(5u * lane % 9u)) / 9.);
+        }
+// sf:end
+        let h = rr_vndf(v, n, lobe * lobe, sample_uv);
         let lh = reflect(-v, h);
         if (dot(lh, n) > 1e-3) {
             l = lh;
@@ -890,8 +1028,20 @@ fn rr_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
     // branches, bushes, ducks, Conservatory palms & lily pads; falls through seamlessly to RT on
     // misses, sky gaps, and off-screen treetops (skipping BVH trace completely on solid SSR hits).
     var ssr = RrSsrHit(vec3<f32>(0.0), 0.0, rr.fwd.w);
+    var trace_reach = rr.fwd.w;
     if (n.y > 0.55 && rough <= 0.22) {
-        ssr = rr_ssr_water(world, r_mirror, rough);
+        var reach_m = min(rr.fwd.w, 165.0);
+// sf:WAVE_OPTICS&LAKE_REFLECTIONS+
+        // The far bank can lie outside the nearby acceleration structure.
+        // Use the visible depth pyramid out to the same horizon as the
+        // skyline fallback. On a miss, the existing ray may also hit an
+        // off-screen bank if it is resident. No extra rays or streamed tiles.
+        if (gc.a < 0.0 && r_mirror.y >= 0.0) {
+            reach_m = mix(reach_m, rr.fwd.w * 5.0, 1.0 - smoothstep(0.05, 0.23, r_mirror.y));
+            trace_reach = max(rr.fwd.w, reach_m);
+        }
+// sf:end
+        ssr = rr_ssr_water(world, r_mirror, rough, reach_m);
     }
     var rad = vec3<f32>(0.0);
     var t = rr.fwd.w;
@@ -906,14 +1056,16 @@ fn rr_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
         // (`--rt-refine`) up close the ray starts nearer the surface
         let o = world + n * (min(rr.params.x, max(0.003, vd * 0.004)) + rr.params.y * vd);
 // sf:end
-        let hit = rt_hit(o, l, 0.0, rr.fwd.w);
+        let hit = rt_hit(o, l, 0.0, trace_reach);
         if (hit.hit) {
-// sf:RT_REFINE-
+// sf:DYNAMIC_LIGHTING+
+            rad = rr_bounced_hit(hit, o, l, true);
+// sf:!DYNAMIC_LIGHTING&!RT_REFINE+
             rad = rt_hit_light(hit, o, l, rr.params.z, 2.0 * rr.fwd.w);
-// sf:RT_REFINE+
+// sf:!DYNAMIC_LIGHTING&RT_REFINE+
             rad = rt_hit_light(hit, o, l, rr.params.z, 2.0 * rr.fwd.w, 1.0);
 // sf:end
-            t = hit.t;
+            t = min(hit.t, rr.fwd.w);
             em_hit = (hit.flags & (RT_HF_NEON_SIGN | RT_HF_HEADLIGHT | RT_HF_TAILLIGHT | RT_HF_LAMP_GLOW)) != 0u || lk_luma(hit.emissive) > 0.5;
         } else {
             let miss = rr_eval_miss(world, n, o, l, rough, gd.a * 4.0);
@@ -923,7 +1075,13 @@ fn rr_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
             // unoccluded open-sky blue if grazing SSR/RT rays shoot through the arch opening.
             if (n.y > 0.65 && rough <= 0.22 && l.y > -0.02) {
                 let up_hit = rt_hit(o, vec3<f32>(0.0, 1.0, 0.0), 0.20, 14.0);
+// sf:PALACE_LAGOON+
+                // Garden overhangs are not bridge decks. Only the actual
+                // reflected ray can put a willow or bank stone in the lagoon.
+                if (up_hit.hit && !up_hit.palace_garden) {
+// sf:PALACE_LAGOON-
                 if (up_hit.hit) {
+// sf:end
 // sf:RT_REFINE-
                     let arch_rad = rt_hit_light(up_hit, o, vec3<f32>(0.0, 1.0, 0.0), rr.params.z, 2.0 * rr.fwd.w);
 // sf:RT_REFINE+
@@ -1058,10 +1216,18 @@ fn rr_trace_glass(@builtin(global_invocation_id) gid: vec3<u32>) {
     var rad: vec3<f32>;
     var t = rr.fwd.w;
     if (hit.hit) {
-// sf:RT_REFINE-
-        rad = rt_hit_light(hit, o, l, rr.params.z, 2.0 * rr.fwd.w);
-// sf:RT_REFINE+
-        rad = rt_hit_light(hit, o, l, rr.params.z, 2.0 * rr.fwd.w, 1.0);
+// sf:TRACED_WINDOWS&SOURCE_LIGHTING+
+        // wg_window_hit traces the pane reflection itself. Keep the
+        // diffuse hit and cache return behind that pane, once.
+        let spec_hit = (hit.flags & (RT_F_GLASS | RT_HF_FACADE)) != (RT_F_GLASS | RT_HF_FACADE);
+// sf:!TRACED_WINDOWS|!SOURCE_LIGHTING+
+        let spec_hit = true;
+// sf:DYNAMIC_LIGHTING+
+        rad = rr_bounced_hit(hit, o, l, spec_hit);
+// sf:!DYNAMIC_LIGHTING&!RT_REFINE+
+        rad = rt_hit_light_ex(hit, o, l, rr.params.z, 2.0 * rr.fwd.w, spec_hit);
+// sf:!DYNAMIC_LIGHTING&RT_REFINE+
+        rad = rt_hit_light_ex(hit, o, l, rr.params.z, 2.0 * rr.fwd.w, 1.0, spec_hit);
 // sf:end
         t = hit.t;
 // sf:TRACED_WINDOWS+
@@ -1098,7 +1264,8 @@ fn rr_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
     let hp = vec2<i32>(gid.xy);
-    let cur = textureLoad(rr_in_a, hp, 0);
+    var cur = textureLoad(rr_in_a, hp, 0);
+    var empty_frames = 0.;
     let g = textureLoad(rr_in_b, hp, 0);
     if (g.w < 0.0) {
         textureStore(rr_out_a, hp, vec4<f32>(0.0));
@@ -1106,7 +1273,11 @@ fn rr_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
     let px = min(hp * 2, vec2<i32>(rr.size.zw) - 1);
+// sf:LAKE_REFLECTIONS-
     let rough = textureLoad(rr_gb_c, px, 0).a;
+// sf:LAKE_REFLECTIONS+
+    let rough = abs(textureLoad(rr_gb_c, px, 0).a);
+// sf:end
 // sf:INTERIOR_PBR|INTERIOR_VOLUMES_ALL+
     var in_int_floor = false;
 // sf:end
@@ -1126,6 +1297,9 @@ fn rr_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
     let most = mix(1.0, rr.params.w, smoothstep(RR_MIRROR, 0.35, eff_rough));
 // sf:RT_REFINE+
     let most = mix(1.0, rr.params.w, pow(clamp((eff_rough - RR_MIRROR) / 0.24, 0.0, 1.0), 0.85)); // (`--rt-refine`)
+// sf:end
+// sf:SURFACE_LIGHTING+
+    var history_cap = most;
 // sf:end
     var hist = vec4<f32>(0.0);
     var mom = vec4<f32>(0.0);
@@ -1182,6 +1356,11 @@ fn rr_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
 // sf:RT_REFINE+
                         if (ng.w >= 0.0 && abs(ng.w - g.w) < n_ztol && dot(ng.xyz, g.xyz) > 0.85) {
 // sf:end
+// sf:SURFACE_LIGHTING+
+                            if (abs(abs(textureLoad(rr_gb_c, nq * 2, 0).a) - rough) > 0.08) {
+                                continue;
+                            }
+// sf:end
                             let s = textureLoad(rr_in_a, nq, 0).rgb;
                             m1 = m1 + s;
                             m2 = m2 + s * s;
@@ -1191,6 +1370,46 @@ fn rr_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
                 }
                 if (cnt >= 3.0) {
                     let mean = m1 / cnt;
+// sf:SURFACE_LIGHTING+
+                    let previous = hist;
+                    // The moments describe spatial means, each from up to
+                    // nine rays. Scale variance to single-ray support before
+                    // deciding that a dark footprint really observed darkness.
+                    let spread = max(0., mom.z - mom.y * mom.y);
+                    let sparse = spread * cnt > mom.y * mom.y;
+                    let edited = rt_changed_near(world, g.xyz, rr.fwd.w);
+                    // Estimate how many bright rays support the new lobe:
+                    // (sum of radiance)^2 / sum of squared radiance. A single
+                    // hit can be a long-tail sample. Give it the full history
+                    // budget, but let corroborating rays move the edge now.
+                    if (edited && rough <= 0.25 && cnt >= 6.) {
+                        let support = lk_luma(m1 * m1) / max(lk_luma(m2), 1e-8);
+                        let confidence = smoothstep(1., 3., support);
+                        let available = mix(rr.params.w, 1., confidence);
+                        history_cap = max(history_cap, available);
+                        mom.x = min(mom.x, available - 1.);
+                        cur = vec4f(mean.rgb, cur.a);
+                    }
+                    if (rough > 0.25 && cnt >= 6.) {
+                        if (lk_luma(mean.rgb) <= 1e-6 && sparse) {
+                            // Keep adding the zero samples to the running mean.
+                            // After 16 misses the eight-frame EMA retains <12%.
+                            // A nearby edit requires current spatial support.
+                            empty_frames = min(16., floor(mom.w + 0.5) + 1.);
+                            if (edited && !rt_has_lit_neighbor(hp, g, rr_in_a, rr_in_b, rr_gb_c, rough)) {
+                                empty_frames = 16.;
+                            }
+                        }
+                        // An eight-frame history of spatial estimates already
+                        // covers 48–72 samples. A 24-frame EMA retained 36%
+                        // of the previous illumination even after 24 frames.
+                        // The light can move during an edit. Shorten the history
+                        // there and start a new estimate when the source appears.
+                        let limit = select(7., select(3., 0., mom.y <= 1e-6), edited);
+                        mom.x = min(mom.x, limit);
+                        cur = vec4f(mean.rgb, cur.a);
+                    }
+// sf:end
                     let sigma = sqrt(max(m2 / cnt - mean * mean, vec3<f32>(0.0)));
 // sf:RT_REFINE-
                     hist = vec4<f32>(clamp(hist.rgb, max(mean - sigma * 2.25, vec3<f32>(0.0)), mean + sigma * 2.25), hist.a);
@@ -1199,6 +1418,13 @@ fn rr_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
                     let clamp_k = mix(3.6, 2.25, smoothstep(0.08, 0.28, rough));
                     hist = vec4<f32>(clamp(hist.rgb, max(mean - sigma * clamp_k, vec3<f32>(0.0)), mean + sigma * clamp_k), hist.a);
 // sf:end
+// sf:SURFACE_LIGHTING+
+                    if (empty_frames > 0. && empty_frames < 16.) {
+                        hist = vec4f(previous.rgb, hist.a);
+                    } else if (empty_frames >= 16.) {
+                        mom = vec4f(0.);
+                    }
+// sf:end
                 }
             } else {
                 hist = vec4<f32>(0.0);
@@ -1206,13 +1432,40 @@ fn rr_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
             }
         }
     }
+// sf:SURFACE_LIGHTING+
+    let n = min(mom.x + 1.0, history_cap);
+// sf:SURFACE_LIGHTING-
     let n = min(mom.x + 1.0, most);
+// sf:end
     let y = lk_luma(cur.rgb);
     textureStore(rr_out_a, hp, mix(hist, cur, 1.0 / n));
-    textureStore(rr_out_b, hp, vec4<f32>(n, mix(mom.yz, vec2<f32>(y, y * y), 1.0 / n), 0.0));
+    textureStore(rr_out_b, hp, vec4<f32>(n, mix(mom.yz, vec2<f32>(y, y * y), 1.0 / n), empty_frames));
 }
 
 // ---------------------------------------------------------------------------
+// sf:DYNAMIC_LIGHTING+
+// At a secondary surface the previous screen is insufficient. Gather the
+// radiance field at the world-space hit, replacing the rig's sky term once.
+// Direct sun, real lamps and self-emission are still evaluated at the hit.
+fn rr_bounced_hit(h: RtHit, o: vec3f, d: vec3f, spec_hit: bool) -> vec3f {
+    let bounce = rc_sample_irradiance(o + h.t * d, h.n, -d);
+    let coverage = select(clamp(bounce.a, 0.0, 1.0), 0.0, (h.flags & RT_HF_WATER) != 0u);
+    var fallback = 0.0;
+    // Outside the probe volume a visibility query must still reach the sky.
+    // A closed ceiling and a downward-facing hit admit no environment fill.
+    if (coverage < 0.999 && h.n.y > -0.99 && (h.flags & RT_HF_WATER) == 0u) {
+        let p = o + d * h.t + h.n * 0.01;
+        let sky_dir = normalize(h.n + vec3f(0., 1., 0.));
+        fallback = (1.0 - coverage) * rr.params.z * rt_sun_visible(p, sky_dir, rr.fwd.w);
+    }
+// sf:DYNAMIC_LIGHTING&!RT_REFINE+
+    let direct = rt_hit_light_ex(h, o, d, fallback, 2.0 * rr.fwd.w, spec_hit);
+// sf:DYNAMIC_LIGHTING&RT_REFINE+
+    let direct = rt_hit_light_ex(h, o, d, fallback, 2.0 * rr.fwd.w, 1.0, spec_hit);
+// sf:DYNAMIC_LIGHTING+
+    return direct + clamp(h.albedo, vec3f(0.0), vec3f(1.0)) * bounce.rgb * (coverage / LK_PI);
+}
+// sf:end
 // Stage 3: a-trous. In: a the history (or the previous pass), b this frame's
 // normal and depth, c this frame's moments. rr_step: x the step, y 1 on the
 // last pass, z the pass. Out: a the filtered result; the last pass also
@@ -1227,6 +1480,46 @@ fn rr_ray_rel(hp: vec2<i32>, vd: f32) -> vec3<f32> {
     let dir = w.xyz / w.w;
     return dir * (vd / max(dot(dir, rr.fwd.xyz), 1e-6));
 }
+
+// sf:LAKE_REFLECTIONS+
+// The calm ray has no stochastic microfacet offset. Integrate its narrow
+// angular lobe in the existing half-resolution filter passes. Across the
+// view the lobe foreshortens at grazing angles. Along the view it broadens
+// as the projected pixel outgrows the shortest resolved wave packets.
+fn rr_lake_lobe(hp: vec2i, vd: f32, c: vec4f, rough: f32, vertical: bool) -> vec4f {
+    let height = rr_ray_rel(hp, vd).y;
+    let cosine = clamp(abs(height) / vd, 0.001, 1.0);
+    let rows = f32(rr.size.y);
+// sf:WAVE_OPTICS&LAKE_REFLECTIONS+
+    // The lake material has already folded the projected wave footprint
+    // into roughness. Applying it twice blurs calm reflected banks.
+    let alpha = rough * rough;
+    let projected = 2.0 * rows * alpha * c.w / max(vd + c.w, 0.001);
+    let sigma = clamp(projected * select(cosine, 1.0, vertical), 0.46, 1.45);
+// sf:LAKE_REFLECTIONS&!WAVE_OPTICS+
+    let footprint = vd / (rows * cosine);
+    let lost = smoothstep(0.085, 0.96, footprint);
+    let alpha = mix(rough * rough, 0.008, lost);
+    let projected = 2.0 * rows * alpha * c.w / max(vd + c.w, 0.001);
+    let sigma = clamp(projected * select(cosine, 1.0, vertical), 0.5, 2.5);
+// sf:LAKE_REFLECTIONS+
+    let axis = select(vec2i(1, 0), vec2i(0, 1), vertical);
+    let radius = min(5, i32(ceil(2.0 * sigma)));
+    var sum = c.rgb;
+    var total = 1.0;
+    for (var i = -radius; i <= radius; i++) {
+        let q = hp + axis * i;
+        if (i == 0 || any(q < vec2i(0)) || any(q >= vec2i(rr.size.xy))) { continue; }
+        let z = textureLoad(rr_in_b, q, 0).w;
+        if (z <= 0.0 || textureLoad(rr_gb_c, q * 2, 0).a >= 0.0) { continue; }
+        if (abs(rr_ray_rel(q, z).y - height) > 0.01) { continue; }
+        let w = exp(-0.5 * f32(i * i) / (sigma * sigma));
+        sum += w * textureLoad(rr_in_a, q, 0).rgb;
+        total += w;
+    }
+    return vec4f(sum / total, c.w);
+}
+// sf:end
 
 @compute @workgroup_size(8, 8)
 fn rr_atrous(@builtin(global_invocation_id) gid: vec3<u32>) {
@@ -1245,7 +1538,16 @@ fn rr_atrous(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
     let px = min(hp * 2, vec2<i32>(rr.size.zw) - 1);
+// sf:LAKE_REFLECTIONS-
     let r0 = textureLoad(rr_gb_c, px, 0).a;
+// sf:LAKE_REFLECTIONS+
+    let signed_rough = textureLoad(rr_gb_c, px, 0).a;
+    let r0 = abs(signed_rough);
+    if (signed_rough < 0.0 && r0 < RR_MIRROR && rr_step.x > 0u && (last || rr_step.z == 0u)) {
+        textureStore(rr_out_a, hp, rr_lake_lobe(hp, g0.w, c0, r0, last));
+        return;
+    }
+// sf:end
 // sf:RT_REFINE-
     // the filter's reach: none on a mirror, the whole kernel from roughness 0.4.
     let reach = smoothstep(RR_MIRROR, 0.4, r0);
@@ -1254,7 +1556,13 @@ fn rr_atrous(@builtin(global_invocation_id) gid: vec3<u32>) {
     // sharp), the whole kernel from 0.36.
     let reach = smoothstep(0.11, 0.36, r0);
 // sf:end
+// sf:SURFACE_LIGHTING+
+    // A rough reflection covers a wider footprint. The second pass
+    // can reach farther without increasing the number of filter taps.
+    let step = select(i32(rr_step.x), 3, rr_step.x == 2u && r0 > 0.25);
+// sf:SURFACE_LIGHTING-
     let step = i32(rr_step.x);
+// sf:end
     if (step == 0 || reach <= 0.0) {
         textureStore(rr_out_a, hp, c0);
         return;
@@ -1283,13 +1591,25 @@ fn rr_atrous(@builtin(global_invocation_id) gid: vec3<u32>) {
             if (gq.w < 0.0) {
                 continue;
             }
+// sf:LAKE_REFLECTIONS-
             let rq = textureLoad(rr_gb_c, min(q * 2, vec2<i32>(rr.size.zw) - 1), 0).a;
+// sf:LAKE_REFLECTIONS+
+            let rq = abs(textureLoad(rr_gb_c, min(q * 2, vec2<i32>(rr.size.zw) - 1), 0).a);
+// sf:end
             let wn = pow(max(dot(g0.xyz, gq.xyz), 0.0), 64.0);
             let pq = rr_ray_rel(q, gq.w);
             let wp = exp(-abs(dot(pq - p0, g0.xyz)) / tol);
             let wr = exp(-abs(rq - r0) * 12.0);
             let cq = textureLoad(rr_in_a, q, 0);
+// sf:SURFACE_LIGHTING-
             let wl = exp(-abs(lk_luma(cq.rgb) - y0) / lstop);
+// sf:SURFACE_LIGHTING+
+            let yq = lk_luma(cq.rgb);
+            let short = 1. - smoothstep(1., 6., m0.x);
+            let noisy = smoothstep(0.25, 0.75, sd/max(m0.y, 1e-6));
+            let uncertain = select(0., max(short, noisy), r0 > 0.25 && abs(rq - r0) < 0.08);
+            let wl = exp(-abs(yq - y0) / max(lstop, uncertain * 4. * max(y0, yq)));
+// sf:end
             let centre = dx == 0 && dy == 0;
             let k = select(kern[dx + 2] * kern[dy + 2] * reach, kern[2] * kern[2], centre);
             let w = k * wn * wp * wr * wl;

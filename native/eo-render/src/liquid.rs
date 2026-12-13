@@ -1026,28 +1026,30 @@ mod tests {
                 .validate(&module)
                 .unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(src)));
         };
-        for (on, micro) in [(true, true), (true, false), (false, false)] {
-            let f = crate::look::ShaderFeatures { liquid_physics: on, liquid_micro: micro, park_materials: true, ..crate::look::ShaderFeatures::NONE };
+        // Cover both the live and static beach film, including the far pass
+        // where shore optics must work without access to the local simulation.
+        for (on, micro, wave_optics) in [(true, true, false), (true, false, false), (false, false, false), (true, true, true), (false, false, true)] {
+            let f = crate::look::ShaderFeatures { liquid_physics: on, liquid_micro: micro, wave_optics, park_materials: true, ..crate::look::ShaderFeatures::NONE };
             crate::look::with_shader_features(f, || {
                 let city = crate::look::city_shader_source();
                 assert_eq!(city.contains("lx_liquid_state, lk_ao_samp"), on, "city near shader liquid_physics={on}");
                 assert_eq!(city.contains("lx_liquid_micro, lk_ao_samp"), on && micro, "city near shader liquid_micro={micro}");
-                validate(&format!("city (liquid_physics={on}, micro={micro})"), &city);
+                validate(&format!("city (liquid_physics={on}, micro={micro}, wave_optics={wave_optics})"), &city);
 
                 let far = crate::look::city_shader_source_far();
                 assert!(!far.contains("lx_liquid_state, lk_ao_samp"), "far shader must never pull in liquid sampling");
                 assert!(!far.contains("lx_liquid_micro"), "far shader must never pull in liquid micro sampling");
-                validate(&format!("city_far (liquid_physics={on}, micro={micro})"), &far);
+                validate(&format!("city_far (liquid_physics={on}, micro={micro}, wave_optics={wave_optics})"), &far);
 
                 let bits = crate::water::ShaderBits { features: crate::water::FEAT_ALL, parts: eo_water::switches::ALL, debug: 0.0, optics: false };
                 let common = crate::water::common_source(false, bits);
                 let ppr = format!("{common}\n{}", crate::wgsl!("water_ppr.wgsl"));
                 validate(&format!("water_ppr (liquid_physics={on})"), &ppr);
 
-                let o = crate::look::LookOptions { liquid_physics: on, liquid_micro: micro, ..Default::default() };
+                let o = crate::look::LookOptions { liquid_physics: on, liquid_micro: micro, wave_optics, ..Default::default() };
                 let wsrc = crate::water::draw_source(&common, &o);
                 assert_eq!(wsrc.contains("lx_liquid_phase, w_clamp"), on, "water shader liquid_physics={on}");
-                validate(&format!("water (liquid_physics={on})"), &wsrc);
+                validate(&format!("water (liquid_physics={on}, wave_optics={wave_optics})"), &wsrc);
             });
         }
     }

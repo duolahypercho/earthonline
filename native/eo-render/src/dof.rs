@@ -26,6 +26,16 @@ pub const DEFAULT_DEADZONE_PX: f32 = 0.75;
 /// Reference focal length (mm on 24 mm vertical sensor height at 52 deg FOV).
 pub const REF_FOCAL_MM: f64 = 24.6;
 
+/// At full daylight, closing the aperture four stops quarters the pupil
+/// diameter and the blur radius. Follow the sky's twilight transition back
+/// to the original lens at night. Preserve explicit focus and exposure.
+fn aperture_scale(cinematic_surfaces: bool, nightness: f32, override_d: f32) -> f32 {
+    if !cinematic_surfaces || override_d > 0.0 {
+        return 1.0;
+    }
+    0.25 + 0.75 * nightness
+}
+
 /// Runtime parameters for the gameplay depth-of-field pass.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DofParams {
@@ -69,7 +79,7 @@ const TILE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg32Float;
 
 /// Complete WGSL source for `dof.wgsl` composed after `sky_common.wgsl`.
 pub fn shader_source() -> String {
-    format!("{}\n{}", crate::wgsl!("sky_common.wgsl"), crate::wgsl!("dof.wgsl"))
+    format!("{}\n{}", crate::wgsl!("sky_common.wgsl"), crate::look::sf_select(crate::wgsl!("dof.wgsl")))
 }
 
 struct CachedBinds {
@@ -219,11 +229,13 @@ impl DofPass {
         let deadzone_half = (0.5 * params.deadzone_px.clamp(0.0, 4.0) * scale_y).max(0.0);
         let override_m = params.focus_override_m.or_else(|| *self.focus_override.lock().unwrap());
         let override_d = override_m.filter(|m| m.is_finite() && *m > 0.05).map_or(0.0, |m| 1.0 / m);
+        let nightness = nightness.max(params.nightness).clamp(0.0, 1.0);
+        let coc_scale = focal_scale * aperture_scale(crate::cine_post::cinematic_surfaces(), nightness, override_d);
         let u = DofUniform {
             size: [w as f32, h as f32, 1.0 / w as f32, 1.0 / h as f32],
             half: [hw as f32, hh as f32, tw as f32, th as f32],
-            lens: [cam.near.max(0.05), cam.far.max(cam.near + 1.0), focal_scale, override_d],
-            cfg: [max_r_half, deadzone_half, nightness.max(params.nightness).clamp(0.0, 1.0), 1.0],
+            lens: [cam.near.max(0.05), cam.far.max(cam.near + 1.0), coc_scale, override_d],
+            cfg: [max_r_half, deadzone_half, nightness, 1.0],
         };
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&u));
         *self.written.lock().unwrap() = Some((w, h));
@@ -400,7 +412,28 @@ mod tests {
     use wgpu::naga;
 
     #[test]
+    fn cinematic_surfaces_only_stop_down_daylight_autofocus() {
+        assert_eq!(aperture_scale(true, 0.0, 0.0), 0.25);
+        assert_eq!(aperture_scale(true, 0.5, 0.0), 0.625);
+        assert_eq!(aperture_scale(true, 1.0, 0.0), 1.0);
+        for night in [0.0, 0.5, 1.0] {
+            assert_eq!(aperture_scale(false, night, 0.0), 1.0);
+            assert_eq!(aperture_scale(true, night, 0.5), 1.0);
+        }
+    }
+
+    #[test]
     fn dof_shader_validates_and_structs_match() {
+        validate_dof_shader();
+    }
+
+    #[test]
+    fn anamorphic_dof_preserves_the_pass_layout() {
+        let f = crate::look::ShaderFeatures { anamorphic: true, ..crate::look::ShaderFeatures::ALL };
+        crate::look::with_shader_features(f, validate_dof_shader);
+    }
+
+    fn validate_dof_shader() {
         let src = shader_source();
         let module = naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("dof.wgsl: {}", e.emit_to_string(&src)));
         naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
@@ -432,7 +465,11 @@ mod tests {
         let cam = Camera::new(glam::Vec3::ZERO, 0.0, 0.0, w as f32 / h as f32);
         let rev_z = |z_m: f32| -> f32 { cam.near / (cam.far - cam.near) * (cam.far / z_m - 1.0) };
 
-        let dof = DofPass::new(d);
+        let make_pass = |anamorphic| {
+            let f = crate::look::ShaderFeatures { anamorphic, ..crate::look::ShaderFeatures::ALL };
+            crate::look::with_shader_features(f, || DofPass::new(d))
+        };
+        let dof = make_pass(false);
         let sky_buf = d.create_buffer(&wgpu::BufferDescriptor {
             label: Some("dof-test-sky"),
             size: std::mem::size_of::<crate::sky::SkyUniform>() as u64,
@@ -470,7 +507,7 @@ mod tests {
             multiview_mask: None,
             cache: None,
         });
-        let run_case = |left_z: f32, right_z: f32, focus_m: f32| -> Vec<[f32; 4]> {
+        let run_case = |dof: &DofPass, left_z: f32, right_z: f32, focus_m: f32| -> Vec<[f32; 4]> {
             let src_tex = d.create_texture(&wgpu::TextureDescriptor {
                 label: Some("dof-test-src"),
                 size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
@@ -597,7 +634,7 @@ mod tests {
 
         // Case 1: Near blurred red foreground (0.6 m) against sharp green background (20 m, focused at 20 m).
         // Red foreground MUST bleed smoothly across x = w/2 + 2 onto the sharp green background!
-        let px_near = run_case(0.6, 20.0, 20.0);
+        let px_near = run_case(&dof, 0.6, 20.0, 20.0);
         let mid_y = (h / 2) as usize;
         let bg_near_edge = px_near[mid_y * w as usize + (w / 2 + 2) as usize];
         let bg_far_right = px_near[mid_y * w as usize + (w - 4) as usize];
@@ -607,9 +644,21 @@ mod tests {
 
         // Case 2: Sharp red foreground (1.5 m, focused at 1.5 m) against blurred green far background (200 m).
         // Blurred far background MUST NOT bleed onto the sharp red foreground!
-        let px_far = run_case(1.5, 200.0, 1.5);
+        let px_far = run_case(&dof, 1.5, 200.0, 1.5);
         let fg_near_edge = px_far[mid_y * w as usize + (w / 2 - 2) as usize];
         assert!(fg_near_edge[0] > 0.99 && fg_near_edge[1] < 0.01, "blurred background must not bleed onto sharp foreground: {fg_near_edge:?}");
         assert!((fg_near_edge[3] - 12.0).abs() < 0.2, "foreground alpha must be preserved verbatim: {fg_near_edge:?}");
+
+        // Compare the red foreground's horizontal spread over all tap rotations.
+        let oval = make_pass(true);
+        let narrower = run_case(&oval, 0.6, 20.0, 20.0);
+        let spill = |image: &[[f32; 4]]| -> f32 {
+            image.chunks_exact(w as usize).flat_map(|row| &row[(w / 2) as usize..]).map(|p| p[0]).sum()
+        };
+        let spread = spill(&narrower);
+        assert!(spread > 0.0 && spread < spill(&px_near), "the oval must reduce horizontal foreground spread");
+        let sharp = run_case(&oval, 1.5, 200.0, 1.5);
+        let edge = sharp[mid_y * w as usize + (w / 2 - 2) as usize];
+        assert!(edge[0] > 0.99 && edge[1] < 0.01 && (edge[3] - 12.0).abs() < 0.2, "the sharp foreground stays intact: {edge:?}");
     }
 }

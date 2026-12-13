@@ -96,6 +96,34 @@ fn pr_world(i: PrInstance, p: vec3<f32>, w: f32) -> vec3<f32> {
 }
 
 fn pr_world_leaf(i: PrInstance, p: vec3<f32>, uv: vec2<f32>, w: f32, is_leaf: bool) -> vec3<f32> {
+    if (PR_BOX_MODEL != PR_NONE && i.model == PR_BOX_MODEL && is_leaf && w <= -2.0) {
+        // Decode pack_bud. Scale the tree and the location of each bud, but
+        // keep the blade's physical dimensions even under a narrow street fit.
+        let word = bitcast<u32>(w);
+        let unit = vec4<f32>(0.002, 0.003, 0.005, 0.001)[(word >> 27u) & 3u];
+        let q = vec3<u32>(word, word >> 9u, word >> 18u) & vec3<u32>(511u);
+        let delta = (vec3<f32>(q) - 256.0) * unit;
+        let bud = p - delta;
+        let bend = 0.6 * pow(clamp(bud.y * 0.1, 0.0, 1.0), 2.0);
+        let free = smoothstep(0.03, 0.98, fract(uv.x * 4.0));
+        return pr_world(i, bud, bend) + pr_rot(i.yaw, delta)
+            + pr_leaf_wiggle(i, bud, uv, bend) * free;
+    }
+    if (is_leaf && w <= -1.0) {
+        // Survey spray root and blade petiole follow the branch. Only the
+        // outer half of a spray and the free end of a blade can flutter.
+        let bend = -1.0 - w;
+        let local = fract(uv * 4.0);
+        let blade = all(uv > vec2<f32>(0.75));
+// lsh:off+
+        let free = select(max(0.0, 1.0 - 2.0 * local.y), max(0.0, local.x - 0.012), blade);
+// lsh:end
+// lsh:on+
+        // (`--leaf-shapes`) a blade polygon maps one of 16 cells across the tile: its own length
+        let free = select(max(0.0, 1.0 - 2.0 * local.y), max(0.0, (fract(local.x * 16.0) - 0.04) / 0.92), blade);
+// lsh:end
+        return pr_world(i, p, bend) + pr_leaf_wiggle(i, p, uv, bend) * free;
+    }
     var world = pr_world(i, p, w);
     if (is_leaf) {
         world = world + pr_leaf_wiggle(i, p, uv, w);

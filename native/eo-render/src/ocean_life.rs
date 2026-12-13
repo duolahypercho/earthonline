@@ -51,22 +51,35 @@ fn reef_life_regions(env: u32) -> u32 {
     (if env & ENV_REEF_LIFE != 0 { reef_life::REGION_PACIFIC } else { 0 }) | (if env & ENV_BAY_BED_LIFE != 0 { reef_life::REGION_BAY } else { 0 })
 }
 
-/// Whether `arg` is one of the parts' switches (either form).
+// Sediment coverage is part of wave optics. Store the opt-out so the
+// default environment bit mask remains zero, including in the play look.
+const ENV_NO_SEDIMENT_BLEND: u32 = 1 << ENV_SWITCHES.len();
+
+fn env_switch(arg: &str) -> Option<(u32, bool)> {
+    let (name, off) = match arg.strip_prefix("--no-") {
+        Some(name) => (name, true),
+        None => (arg.strip_prefix("--")?, false),
+    };
+    if name == "sediment-blend" {
+        return Some((ENV_NO_SEDIMENT_BLEND, off));
+    }
+    let i = ENV_SWITCHES.iter().position(|&n| n == name)?;
+    Some((1 << i, !off))
+}
+
+/// Whether the command line names one of the habitat switches.
 pub fn is_env_switch(arg: &str) -> bool {
-    let name = arg.strip_prefix("--no-").or_else(|| arg.strip_prefix("--"));
-    name.is_some_and(|n| ENV_SWITCHES.contains(&n))
+    env_switch(arg).is_some()
 }
 
 /// The parts a command line asks for.
 pub fn env_from_args(raw: &[String]) -> u32 {
     let mut bits = 0;
-    for a in raw {
-        for (i, name) in ENV_SWITCHES.iter().enumerate() {
-            if a.strip_prefix("--no-") == Some(name) {
-                bits &= !(1 << i);
-            } else if a.strip_prefix("--") == Some(name) {
-                bits |= 1 << i;
-            }
+    for (bit, on) in raw.iter().filter_map(|a| env_switch(a)) {
+        if on {
+            bits |= bit;
+        } else {
+            bits &= !bit;
         }
     }
     bits
@@ -445,7 +458,7 @@ impl OceanLife {
                 buffers:&[
                     Some(wgpu::VertexBufferLayout{array_stride:size_of::<Vertex>() as u64,step_mode:wgpu::VertexStepMode::Vertex,attributes:&wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x3,2=>Unorm8x4,6=>Float32x4]}),
                     Some(wgpu::VertexBufferLayout{array_stride:size_of::<Instance>() as u64,step_mode:wgpu::VertexStepMode::Instance,attributes:&wgpu::vertex_attr_array![3=>Float32x4,4=>Float32x4,5=>Float32x4]})]},
-            fragment:Some(wgpu::FragmentState{module:&shader,entry_point:Some("fs"),compilation_options:Default::default(),targets:&[Some(wgpu::ColorTargetState{format:look::HDR_FORMAT,blend:None,write_mask:wgpu::ColorWrites::ALL})]}),
+            fragment:Some(wgpu::FragmentState{module:&shader,entry_point:Some("fs"),compilation_options:Default::default(),targets:&[Some(wgpu::ColorTargetState{format:look::HDR_FORMAT,blend:sediment_blend(&look.options),write_mask:wgpu::ColorWrites::ALL})]}),
             primitive:wgpu::PrimitiveState::default(),depth_stencil:Some(wgpu::DepthStencilState{format:crate::DEPTH_FORMAT,depth_write_enabled:Some(true),depth_compare:Some(wgpu::CompareFunction::GreaterEqual),stencil:Default::default(),bias:Default::default()}),
             multisample:wgpu::MultisampleState{count:samples,..Default::default()},multiview_mask:None,cache:None});
         let reef_life = (regions != 0)
@@ -917,14 +930,23 @@ fn sediment(centre: Vec2, sample: &Sampler, previous: &[Vertex]) -> (Vec<Vertex>
     (verts, ix)
 }
 
+// The sediment mesh is 12 mm above the opaque terrain. Blend its radiance
+// into that terrain in linear HDR, before underwater extinction. Keep the
+// same depth test and writes for occlusion by the bed. The rest of the
+// habitat returns unit coverage in this pipeline.
+fn sediment_blend(o: &look::LookOptions) -> Option<wgpu::BlendState> {
+    (o.wave_optics && o.habitat_env & ENV_NO_SEDIMENT_BLEND == 0).then_some(wgpu::BlendState::ALPHA_BLENDING)
+}
+
 /// The habitat shader for these options (`materials`: the reef scans' WGSL, if
 /// bound; `kelp`: whether the kelp forest draws).
 fn shader_source(materials: Option<&str>, o: &look::LookOptions, piles: bool, kelp: bool) -> String {
     format!(
-        "const REEF_MATERIALS: bool = {};\nconst DIVE_DETAIL: bool = {};\nconst COASTAL_HABITAT: bool = {};\nconst REEF_ROCKS: bool = {};\nconst CANOPY_LIGHT: bool = {};\nconst SWELL_DIR: f32 = {:.7};\nconst SWELL_OMEGA: f32 = {:.7};\n{}{}{}{}",
-        materials.is_some(), o.dive_detail, o.coastal_habitat, o.reef_rocks, o.reef_canopy_light, eo_water::waves::SWELL_DIR,
+        "const REEF_MATERIALS: bool = {};\nconst DIVE_DETAIL: bool = {};\nconst COASTAL_HABITAT: bool = {};\nconst REEF_ROCKS: bool = {};\nconst CANOPY_LIGHT: bool = {};\nconst KF_WAVE_OPTICS: bool = {};\nconst SEDIMENT_BLEND: bool = {};\nconst SWELL_DIR: f32 = {:.7};\nconst SWELL_OMEGA: f32 = {:.7};\n{}{}{}{}{}",
+        materials.is_some(), o.dive_detail, o.coastal_habitat, o.reef_rocks, o.reef_canopy_light, o.wave_optics && kelp,
+        sediment_blend(o).is_some(), eo_water::waves::SWELL_DIR,
         std::f64::consts::TAU / eo_water::waves::SWELL_TP[0], env_constants(o.habitat_env, piles), kelp_forest::constants(kelp),
-        crate::wgsl!("ocean_life/habitat.wgsl"), crate::wgsl!("ocean_life/kelp_forest.wgsl"),
+        crate::wgsl!("ocean_life/habitat.wgsl"), crate::wgsl!("ocean_life/kelp_blade.wgsl"), crate::wgsl!("ocean_life/kelp_forest.wgsl"),
     ) + materials.unwrap_or(
         "fn reef_material(k:u32,p:vec3f,local:vec3f,dx:vec3f,dy:vec3f,s:ReefSurface,b:f32)->ReefSurface{return s;}")
 }
@@ -986,12 +1008,42 @@ mod tests {
     }
 
     #[test]
+    fn wave_optics_require_the_kelp_forest_to_draw_blades() {
+        for kelp in [false, true] {
+            for wave_optics in [false, true] {
+                let o = look::LookOptions { wave_optics, ..Default::default() };
+                let src = shader_source(None, &o, false, kelp);
+                assert_eq!(src.contains("const KF_WAVE_OPTICS: bool = true;"), kelp && wave_optics);
+                assert_eq!(src.contains("const SEDIMENT_BLEND: bool = true;"), wave_optics);
+                let module = wgpu::naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+                wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all())
+                    .validate(&module)
+                    .unwrap();
+            }
+        }
+    }
+
+    #[test]
     fn the_environment_switches_toggle_their_own_bits() {
         let raw = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert_eq!(env_from_args(&raw(&["--play"])), 0);
         assert_eq!(env_from_args(&raw(&["--pier-piles", "--bed-ripples"])), ENV_PIER_PILES | ENV_BED_RIPPLES);
         assert_eq!(env_from_args(&raw(&["--fish-flight", "--kelp-variety", "--no-fish-flight"])), ENV_KELP_VARIETY);
         assert!(is_env_switch("--no-kelp-variety") && is_env_switch("--pier-piles") && !is_env_switch("--piles"));
+        assert!(is_env_switch("--sediment-blend") && is_env_switch("--no-sediment-blend"));
+        for mode in ["--bench", "--shots", "--clip"] {
+            for (forms, enabled) in [
+                (["--no-sediment-blend", "--sediment-blend"], true),
+                (["--sediment-blend", "--no-sediment-blend"], false),
+            ] {
+                let habitat_env = env_from_args(&raw(&[mode, "--underwater-habitats", "--bed-ripples", forms[0], forms[1]]));
+                assert_eq!(habitat_env & ENV_BED_RIPPLES, ENV_BED_RIPPLES);
+                for wave_optics in [false, true] {
+                    let o = look::LookOptions { wave_optics, habitat_env, ..Default::default() };
+                    assert_eq!(sediment_blend(&o).is_some(), enabled && wave_optics);
+                }
+            }
+        }
     }
 
     #[test]

@@ -15,18 +15,10 @@
 // and `rt_composite.wgsl` share one canonical definition.
 
 const IV_MAX_VOLUMES: u32 = 32u;
-const IV_SEAL_SUN: u32 = 1u;
-const IV_SEAL_SKY: u32 = 2u;
 const IV_DEPTH_HAZE: u32 = 4u;
 const IV_MICRO_AO: u32 = 8u;
 const IV_PARALLAX_PROBE: u32 = 16u;
 const IV_TUBE_SPEC: u32 = 32u;
-
-const IV_PORTAL_FRONT: u32 = 1u;
-const IV_PORTAL_BACK: u32 = 2u;
-const IV_PORTAL_LEFT: u32 = 4u;
-const IV_PORTAL_RIGHT: u32 = 8u;
-const IV_PORTAL_TRANSLUCENT_ROOF: u32 = 16u;
 
 struct IvEval {
     // Overall interior enclosure weight [0..1] (0 outside all volumes).
@@ -35,6 +27,7 @@ struct IvEval {
     seal_sun: f32,
     // Effective outdoor sky-IBL & marine-fog seal [0..1].
     seal_sky: f32,
+    controls_sky: bool,
     // Winning volume index (valid only when weight > 0.0).
     index: u32,
     // Winning volume flags bitmask.
@@ -74,6 +67,7 @@ fn iv_empty() -> IvEval {
         0.0,
         0.0,
         0.0,
+        false,
         0u,
         0u,
         vec4<f32>(0.0),
@@ -82,73 +76,6 @@ fn iv_empty() -> IvEval {
         vec4<f32>(0.0),
         vec4<f32>(1.0, 0.0, 0.0, 1.0),
     );
-}
-
-// Evaluate one volume's smooth containment & portal-attenuated weight at `world`
-// given preloaded bounds & local coordinates `(lx, lz)`.
-fn iv_box_weight(
-    yb: vec4<f32>,
-    oe: vec4<f32>,
-    pr: vec4<f32>,
-    lx: f32,
-    lz: f32,
-    world_y: f32,
-    closed_box: bool,
-) -> f32 {
-    let floor_y = yb.x;
-    let ceil_y = yb.y;
-    let fade = max(yb.w, 0.05);
-    let w = oe.z;
-    let d = oe.w;
-    var in_y: f32;
-    var in_box: f32;
-    if (closed_box) {
-        // Fully-sealed solid-walled boxes (underground stations): full weight 1.0 up to and
-        // including the inner side walls (`lx = 0..w`, `lz = 0..d`) and ceiling slab (`ceil_y`),
-        // fading smoothly to 0 across a 0.35 m wall-thickness skin outside.
-        in_y = smoothstep(floor_y - fade, floor_y - 0.02, world_y)
-            * (1.0 - smoothstep(ceil_y - 0.04, ceil_y + 0.10, world_y));
-        in_box = smoothstep(-0.35, 0.0, lx) * (1.0 - smoothstep(w, w + 0.35, lx))
-            * smoothstep(-0.35, 0.0, lz) * (1.0 - smoothstep(d, d + 0.35, lz));
-    } else {
-        in_y = smoothstep(floor_y - fade, floor_y - 0.02, world_y)
-            * (1.0 - smoothstep(ceil_y - min(fade * 0.5, 0.14), ceil_y + 0.05, world_y));
-        let edge = min(fade, min(w, d) * 0.25);
-        in_box = smoothstep(0.0, edge, lx) * (1.0 - smoothstep(w - edge, w, lx))
-            * smoothstep(0.0, edge, lz) * (1.0 - smoothstep(d - edge, d, lz));
-    }
-    let base = in_y * in_box;
-    if (base <= 1e-4) {
-        return 0.0;
-    }
-    let side_mask = u32(max(pr.z, 0.0) + 0.5);
-    let open_sides = side_mask & 15u;
-    if (open_sides == 0u) {
-        return base;
-    }
-    let reach = max(pr.w, 0.5);
-    let u0 = pr.x;
-    let u1 = pr.y;
-    var depth_w = 1.0;
-    if ((open_sides & IV_PORTAL_FRONT) != 0u) {
-        let door_w = select(
-            0.0,
-            smoothstep(u0 - 1.2, u0, lx) * (1.0 - smoothstep(u1, u1 + 1.2, lx)),
-            u1 > u0,
-        );
-        let z_reach = mix(reach * 0.76, reach, door_w);
-        depth_w = depth_w * smoothstep(0.12, max(z_reach, 0.25), lz);
-    }
-    if ((open_sides & IV_PORTAL_BACK) != 0u) {
-        depth_w = depth_w * smoothstep(0.12, max(reach, 0.25), d - lz);
-    }
-    if ((open_sides & IV_PORTAL_LEFT) != 0u) {
-        depth_w = depth_w * smoothstep(0.12, max(reach * 0.72, 0.25), lx);
-    }
-    if ((open_sides & IV_PORTAL_RIGHT) != 0u) {
-        depth_w = depth_w * smoothstep(0.12, max(reach * 0.72, 0.25), w - lx);
-    }
-    return base * mix(0.35, 1.0, depth_w);
 }
 
 // Evaluate all active `lx_interiors` at `world` with lazy SSBO field loads (1 vec4 Y-cull
@@ -182,7 +109,7 @@ fn iv_eval(world: vec3<f32>) -> IvEval {
         let side_mask = u32(max(pr.z, 0.0) + 0.5);
         let flags = u32(max(yb.z, 0.0) + 0.5);
         let closed_box = side_mask == 0u && (flags & (IV_SEAL_SUN | IV_SEAL_SKY)) == (IV_SEAL_SUN | IV_SEAL_SKY);
-        let wall_pad = select(0.0, 0.35, closed_box);
+        let wall_pad = select(select(0.0, 0.05, iv_portal_box(flags, side_mask)), 0.35, closed_box);
         if (lx < -wall_pad || lx > w_ext + wall_pad || lz < -wall_pad || lz > d_ext + wall_pad) {
             continue;
         }
@@ -197,6 +124,7 @@ fn iv_eval(world: vec3<f32>) -> IvEval {
             best.weight = w;
             best.seal_sun = w * sun_k;
             best.seal_sky = w * sky_k;
+            best.controls_sky = iv_controls_sky(flags, side_mask);
             best.index = i;
             best.flags = flags;
             best.ambient_floor = lx_interiors[idx].ambient_floor;

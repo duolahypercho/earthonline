@@ -40,6 +40,9 @@ pub enum Target {
     PropWires,
     /// the lamp-light slots (`props::PropsGpu::lights_buffer`).
     PropLights,
+    /// Finish only. The complete district light list and tile ownership
+    /// change together after the associated fixture geometry is resident.
+    DistrictLights { key: (i32, i32) },
     /// one mip of one layer of a CC0 array (0-2 the material maps, 3-5
     /// the decal maps), BC blocks. Producers push offset 0 and the whole mip;
     /// the queue bands it in whole block rows through the stager, as the kit maps.

@@ -1,0 +1,12 @@
+{
+  "attribution": "Earth Online contributors",
+  "bytes": 791751,
+  "format": "sRGB8",
+  "height": 1024,
+  "license": "MIT",
+  "sha256": "939b82156ebd904487ef57e8ddb9c77630b21c2da9b99ec1ccabb13e9aa884fe",
+  "source": "Original fictional adult complexion generated with OpenAI image generation, registered and baked by native/eo-agents/examples/rowan_skin.rs",
+  "source_sha256": "50c0dd3458a3f9bded1d3d2237bdcbea80351ab98efcea00ccc808edaefbf094",
+  "url": "/assets/characters/rowan/skin.png",
+  "width": 1024
+}

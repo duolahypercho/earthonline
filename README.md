@@ -19,12 +19,6 @@ is missing, and things change quickly. It is not a finished game. The
 project keeps a strict visual-quality gate, and its recorded verdict is
 currently REJECT; see [Docs/VISUAL_QUALITY_GATE.md](Docs/VISUAL_QUALITY_GATE.md).
 
-## Screenshots
-
-<!-- PLACEHOLDER: screenshots to be added. -->
-
-*Screenshots will be added here.*
-
 ## Download and play
 
 Ready-to-run builds for Windows, macOS (Apple silicon) and Linux are on the
@@ -35,16 +29,14 @@ start, and what to do when your computer blocks an unsigned program.
 
 ## Quick start
 
-To build it yourself, you need a stable Rust toolchain (Rust 1.88 or newer, from
-[rustup](https://rustup.rs)), a C/C++ compiler, a GPU that supports
-Vulkan, DirectX 12 or Metal, and Python 3 for the one-time asset
-download. The project is developed and tested on Windows; Linux and macOS
-are untested.
+See [native requirements](native/README.md#requirements) for the Rust
+toolchain, compiler, GPU and platform packages. Python 3 is needed only
+for downloading optional assets.
 
 ```sh
-git clone <repository-url> earth-online
+git clone https://github.com/duolahypercho/earthonline.git earth-online
 cd earth-online
-python3 scripts/setup-assets.py            # once: the optional assets into external/ (about 2 GB)
+python3 scripts/setup-assets.py            # optional, use --dry-run to preview
 cd native
 cargo run --release -p eo-app              # fly through the city
 cargo run --release -p eo-app -- --play    # walk and drive
@@ -55,28 +47,20 @@ The first start takes a while: models, building tiles and textures are
 cooked into `native/cache/` (several gigabytes), and later starts read that
 cache.
 
-Everything needed to run is in the repository. Street people, sound, the
-scanned CC0 surfaces, official sign art and the far-shore relief come from
-open sources and are too large for Git (about 2 GB):
-`python3 scripts/setup-assets.py` downloads them once into `external/` at
-the repository root, a git-ignored folder, checking every file against the
-manifest in the repository that pins it, and the game reads them from
-there. It needs Python 3 and nothing else; running it again fetches only
-what is missing. Never commit anything under `external/`. Without these
-files the game still runs, and those features are off. An environment
-variable per set (`EO_PEOPLE_ROOT`, `EO_PEOPLE_MOTIONS_ROOT` and
-`EO_PEOPLE_STYLES_ROOT` for people, `EO_AUDIO_ROOT`, `EO_CC0_ROOT`,
-`EO_SIGN_ART_ROOT`, `EO_DEM_ROOT`) points the game at another copy. See
-[native/README.md](native/README.md#optional-assets) for what each set adds
-and where it comes from, and for every command-line switch, environment
-variable and test.
+The game runs without the optional assets. Run `python3 scripts/setup-assets.py`
+from the repository root after a manifest changes. It verifies files in
+`external/` and skips those that already match. Keep that folder out of Git.
+Use `python3 scripts/setup-assets.py --help` for the current sets, environment
+overrides and vehicle playtest preset. Radio is opt-in.
+See [optional assets](native/README.md#optional-assets) for their sources.
 
 The source binaries of the asset pipelines (Blender scenes and similar)
 are in a separate optional store that the game never reads. If you work on
-those pipelines, restore what you need with Node.js:
+those pipelines, restore what you need with Node.js from the repository root. For example,
+to fetch the sedan sources, run
 
 ```sh
-npm run assets:pull <path-substring>
+npm run assets:pull -- project-sedan-v1
 ```
 
 See [Docs/ASSET-STORE.md](Docs/ASSET-STORE.md).
@@ -157,15 +141,17 @@ Contributions are welcome. Before you start:
 - Read [AGENTS.md](AGENTS.md): the repository layout, how to build and test,
   the commit message shape (`type(scope): summary`), and the rules every
   change follows.
-- Keep each change focused on one subsystem, and run the tests of the crates
-  you touch (`cargo test --release -p <crate>`).
+- Plans describe possible approaches. Alternatives are welcome. Explain
+  which outcome you expect to improve and how you checked it.
+- Keep each subsystem's changes reviewable and follow the
+  [verification matrix](AGENTS.md#verification-matrix) for local and CI tests.
 - New street, sidewalk, marking, signal, sign or parking values come from
   the California standards table or survey data, never a literal; see
   [Docs/CALIFORNIA-STREET-STANDARDS.md](Docs/CALIFORNIA-STREET-STANDARDS.md).
 - New data or assets need a recorded source, licence and digest; see
   [Docs/CITY_DATA_PIPELINE.md](Docs/CITY_DATA_PIPELINE.md) and
   [Docs/ASSET-STORE.md](Docs/ASSET-STORE.md).
-- Visual changes come with matched before/after captures and a switch to
-  turn them off. Do not describe a change as a quality improvement from
-  tests alone.
+- Follow the [capture requirements](AGENTS.md#proof-sizes) for the size
+  of the change and the [switch rules](AGENTS.md#kill-switches) for new
+  visual features. Tests alone cannot establish a visual improvement.
 - Keep the whole frame under 10 ms.

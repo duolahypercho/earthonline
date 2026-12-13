@@ -397,7 +397,8 @@ fn sx_tile(in: VOut, m: Material, n: vec3<f32>, dpx: vec3<f32>, dpy: vec3<f32>, 
     // "its specular streak repeats down the glossy walls"); broken from tile to
     // tile by their tilt, none in the grout. sx_bore_light lights it.
     sx_glint = vec3<f32>(0.0);
-    if (abs(n.y) < 0.6) {
+    // Side-lit tile (params.w = 1) reflects the local lights without a crown strip.
+    if (abs(n.y) < 0.6 && m.params.w == 0.0) {
         let vw = normalize(frame.cam_pos.xyz - in.world);
         let r = reflect(-vw, s.n);
         let rh = dot(r, normalize(vec3<f32>(n.x, 0.0, n.z)));
@@ -714,6 +715,17 @@ fn sx_portal_sky(object: u32, world: vec3<f32>) -> f32 {
     return sx_portal_sky_at(sx_portal_depth(object, world));
 }
 
+// phys::apply fades the rig's hemisphere and ambient to black as the
+// physical sky takes over. Its diffuse irradiance resides in the SH field.
+// The aperture below already accounts for the visible share of the sky.
+fn sx_portal_fill(n: vec3f, physical: bool) -> vec3f {
+    let rig = mix(look.hemi_ground.xyz, look.hemi_sky.xyz, n.y * 0.5 + 0.5) + look.ambient.xyz;
+    if (physical && lk_phys() > 0.) {
+        return rig + lk_sh(n) * lk_phys();
+    }
+    return rig;
+}
+
 fn sx_portal_sky_at(d: f32) -> f32 {
     if (d < 0.0) {
         return 0.0;
@@ -768,6 +780,9 @@ fn sx_bore_light_at(s: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, kin
     let fss = f0 * dfg.x + vec3<f32>(dfg.y);
     // the bore's lamps (and headlamps), direct.
     var lit = sky_local_lights(world, n, v, diffuse, f0, rough);
+// sf:BORE_PROBE+
+    let bore_clustered = lit;
+// sf:end
     // the interior's roadway irradiance in the rig's units (sky.rs `Sky.twi.w`:
     // structures.rs `bore_interior_units`; 0 with the lights off).
     let on = sky_on(skyu.flags.x, SKY_LIGHTS) && skyu.lights.x != 0u && frame.copy_step.z < 0.5;
@@ -777,18 +792,28 @@ fn sx_bore_light_at(s: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, kin
     // luminaire and its image in the glaze brighter with them.
     let th = sx_threshold(d);
     let extra = (th - 1.0) * e_int * (0.6 + 0.4 * max(n.y, 0.0));
-    lit = lit + extra * (diffuse / LK_PI * (vec3<f32>(1.0) - fss) + fss / LK_PI) * s.ao;
+    let threshold = extra * (diffuse / LK_PI * (vec3<f32>(1.0) - fss) + fss / LK_PI) * s.ao;
+    lit = lit + threshold;
     // the lined bore's interreflection of the lamps: even, and mirrored in the glaze;
     // the luminaire's own image in the glaze (sx_tile's streak on the walls).
     let e = SX_BORE_BOUNCE * e_int * th;
-    lit = lit + e * diffuse / LK_PI * (vec3<f32>(1.0) - fss) * s.ao + vec3<f32>(e / LK_PI) * fss * s.ao;
-    lit = lit + sx_glint * (SX_LUMINAIRE_OVER * e_int * th);
+    let wall_return = e * diffuse / LK_PI * (vec3<f32>(1.0) - fss) * s.ao;
+    let glaze = vec3<f32>(e / LK_PI) * fss * s.ao;
+    let fixture_image = sx_glint * (SX_LUMINAIRE_OVER * e_int * th);
+    lit = lit + wall_return + glaze;
+    lit = lit + fixture_image;
+// sf:BORE_PROBE+
+    let bore_lamps = lit;
+// sf:end
     // the daylight through the portal: the sky's share of the open fill.
-    let day = sx_portal_sky_at(d);
+    let day = select(0.0, sx_portal_sky_at(d), SX_BORE_DAYLIGHT);
+    var bore_sky = vec3f(0.);
     if (day > 0.0) {
-        let hemi = mix(look.hemi_ground.xyz, look.hemi_sky.xyz, n.y * 0.5 + 0.5) + look.ambient.xyz;
-        lit = lit + day * hemi * diffuse / LK_PI * (vec3<f32>(1.0) - fss) * s.ao;
+        let hemi = sx_portal_fill(n, SX_PHYSICAL_PORTAL_SKY);
+        bore_sky = day * hemi * diffuse / LK_PI * (vec3<f32>(1.0) - fss) * s.ao;
+        lit = lit + bore_sky;
     }
+    var diffuser = vec3f(0.);
     // the luminaire's diffuser.
     if ((kind & SX_LUMINAIRE_BIT) != 0u) {
         var lum_mod = 1.0;
@@ -805,7 +830,8 @@ fn sx_bore_light_at(s: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, kin
             lum_mod = mix(1.0, (1.0 - 0.72 * collar) * flicker_age, keep_l);
         }
 // sf:end
-        lit = lit + SX_LAMP_RGB * (SX_LUMINAIRE_OVER * e_int * th * lum_mod);
+        diffuser = SX_LAMP_RGB * (SX_LUMINAIRE_OVER * e_int * th * lum_mod);
+        lit = lit + diffuser;
     }
     // three's range fog on view depth, as look_light.
     var vd = dot(world - look.cam_pos.xyz, look.cam_fwd.xyz);
@@ -820,7 +846,26 @@ fn sx_bore_light_at(s: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, kin
     }
     // (the air in the bore is lit by its lamps, not by the day: it fades to the lined bore's own glow.)
     let fog = lk_smooth(look.fog.x, look.fog.y, lm_fog_depth(m, vd));
-    lit = mix(lit, vec3<f32>(e_int * th * (1.0 + SX_BORE_BOUNCE) * 0.5 / LK_PI) * SX_LAMP_RGB, fog);
+    let fog_light = vec3<f32>(e_int * th * (1.0 + SX_BORE_BOUNCE) * 0.5 / LK_PI) * SX_LAMP_RGB;
+    lit = mix(lit, fog_light, fog);
+// sf:BORE_PROBE+
+    // The interior has no directional key. Use the same units as look_light
+    // before interpolation at the mouth. Mode 24 partitions the final luma
+    // including the lamp-lit fog, with the exterior in the other branch.
+    let channel = i32(round(look.ao_params.z));
+    let portal_y = lk_luma(bore_sky) * (1. - fog);
+    let bounce = wall_return + glaze + fixture_image;
+    if (channel == 18) { lit = s.albedo; }
+    if (channel == 19) { lit = vec3f(s.metal, rough, 0.); }
+    if (channel == 20) {
+        lit = vec3f(0., lk_luma(wall_return + bore_sky), lk_luma(glaze + fixture_image));
+    }
+    if (channel == 21) { lit = vec3f(0.); }
+    if (channel == 22) { lit = vec3f(0., lk_luma(bore_clustered + threshold), lk_luma(diffuser)); }
+    if (channel == 23) { lit = vec3f(0., lk_luma(bounce), 0.); }
+    if (channel == 24) { lit = vec3f(0., lk_luma(mix(bore_lamps + diffuser, fog_light, fog)), portal_y); }
+    if (channel == 25) { lit = vec3f(lk_luma(bore_clustered), lk_luma(threshold), lk_luma(bounce)); }
+// sf:end
     return vec4<f32>(lit, s.alpha);
 }
 // sf:STRUCTURE_WEATHER+

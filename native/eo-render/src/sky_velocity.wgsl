@@ -42,6 +42,10 @@ fn ag_prev_world(
         return fallback_prev;
     }
     let m = ag_models[a.model];
+    if (m.skeleton == AG_RAIL) {
+        if ((a.clip & 255u) != 1u) { return cur_world; }
+        return pa.pos + ag_rotate(pa.rot, ag_rail_door(pos, tag, pa.clip_phase));
+    }
     var p = pos;
     if (m.model_class == AG_PERSON) {
         let mesh = ag_meshes[m.meshes[lod]];
@@ -128,7 +132,8 @@ fn agent_vel_vs(
     let pose = ag_pose(entry, pos, normal.xyz, joints, weights, tag);
     let a = ag_agents[pose.agent];
     let fwd = ag_rotate(a.rot, vec3<f32>(0.0, 0.0, 1.0));
-    var prev_world = pose.world - fwd * a.speed * skyu.taa.w;
+    let fixed_rail = ag_models[a.model].skeleton == AG_RAIL && (a.clip & 255u) != 1u;
+    var prev_world = pose.world - fwd * select(a.speed, 0., fixed_rail) * skyu.taa.w;
 // sf:TAA_POLISH|MOTION_BLUR+
     prev_world = ag_prev_world(entry, pos, joints, weights, tag, pose.world, prev_world);
 // sf:end

@@ -1,0 +1,1116 @@
+//! GPU selection of cooked submeshes in the existing city's opaque draws.
+//! Shadow and probe passes retain the complete original mesh. Only camera
+//! draws for participating, visible parents use the separate index slab.
+use crate::cluster_geometry::{Cooked, PAGE_INDICES, Residency};
+use crate::{Camera, DRAW_ARGS_BYTES, GpuContext, counted};
+use anyhow::{Result, ensure};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicU8, Ordering},
+};
+use wgpu::{Buffer, BufferUsages as Usage, util::DeviceExt};
+
+const MAX_SAMPLES: usize = 4096;
+const REGIONS: usize = 15;
+const HEADER_WORDS: usize = REGIONS + 10;
+
+#[path = "cluster_kit.rs"]
+pub(crate) mod kit;
+use crate::cluster_geometry::{Cluster, KitConfig};
+use bytemuck::Zeroable;
+const MASK_BINDING: u32 = 12;
+
+// Keep the parent cull authoritative. Membership is immutable: 0 is a normal
+// object and 1 is a clustered parent which has not passed this cull. The
+// selected list (2 + region) is consumed only by the immediately next dispatch.
+pub(crate) fn cull_source(src: &str, active: bool) -> std::borrow::Cow<'_, str> {
+    if !active {
+        return src.into();
+    }
+    let mut src = src.to_owned();
+    for (at, count, replacement) in [
+        (
+            "// CLUSTER_RESET",
+            2,
+            "if (cluster_route[i] != 0u) { cluster_route[i] = 1u; }",
+        ),
+        (
+            "// CLUSTER_EARLY",
+            1,
+            "if (cluster_take(i, o, c, false, first, count)) { return; }",
+        ),
+        (
+            "// CLUSTER_LATE",
+            1,
+            "if (cluster_take(i, o, c, true, first, count)) { return; }",
+        ),
+        (
+            "// CLUSTER_FIXED",
+            1,
+            r#"if (visible && cluster_take(i, o, 0u, false, first, count)) {
+            atomicAdd(&counters[11], 1u);
+            atomicAdd(&counters[12], count / 3u);
+            visible = false;
+        }"#,
+        ),
+    ] {
+        assert_eq!(
+            src.matches(at).count(),
+            count,
+            "missing or duplicated cull hook {at}"
+        );
+        src = src.replace(at, replacement);
+    }
+    src.push_str(r#"
+@group(0) @binding(12) var<storage, read_write> cluster_route: array<u32>;
+fn cluster_take(i: u32, o: Object, c: u32, late: bool, first: u32, count: u32) -> bool {
+    if (cluster_route[i] == 0u || first != o.first_index || count != o.index_count || (o.kind & BLEND_BIT) != 0u) {
+        return false;
+    }
+    var region = select(0u, 2u, late);
+    if (c != 0u) {
+        region = class_base(c, late) / params.blend_base;
+    }
+    cluster_route[i] = 2u + region;
+    count_drawn(o, 0u);
+    return true;
+}
+"#);
+    src.into()
+}
+
+pub(crate) fn layout_entries(
+    entries: &[wgpu::BindGroupLayoutEntry],
+    pass: Option<&ClusterDraw>,
+) -> Vec<wgpu::BindGroupLayoutEntry> {
+    let mut out = entries.to_vec();
+    if pass.is_some() {
+        out.push(wgpu::BindGroupLayoutEntry {
+            binding: MASK_BINDING,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only: false },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        });
+    }
+    out
+}
+pub(crate) fn bind_entries<'a>(
+    entries: &[wgpu::BindGroupEntry<'a>],
+    pass: Option<&'a ClusterDraw>,
+) -> Vec<wgpu::BindGroupEntry<'a>> {
+    let mut out = entries.to_vec();
+    if let Some(c) = pass {
+        out.push(wgpu::BindGroupEntry {
+            binding: MASK_BINDING,
+            resource: c.routes.as_entire_binding(),
+        });
+    }
+    out
+}
+
+/// A deterministic diagnostic sample of the most recent completed camera pass.
+/// error_px describes the original coarse approximation, before refinement.
+#[derive(Debug, Copy, Clone)]
+pub struct ClusterSample {
+    pub cluster_id: u32,
+    pub object_id: u32,
+    pub min: [f32; 3],
+    pub max: [f32; 3],
+    pub selected: &'static str,
+    pub error_px: f32,
+}
+
+#[derive(Debug, Default, Copy, Clone)]
+pub struct ClusterStats {
+    /// Last selection encoded and last selection actually read back.
+    pub submitted_serial: u64,
+    pub consumed_serial: u64,
+    /// Cumulative selections that could not acquire a free readback.
+    pub missed_copies: u64,
+    pub objects: u32,
+    pub clusters: u32,
+    pub pages: u32,
+    pub slots: u32,
+    pub resident_pages: u32,
+    /// High-water mark of occupied detail slots, excluding pinned indices.
+    pub peak_resident_pages: u32,
+    pub pinned_index_bytes: u64,
+    /// Dedicated GPU buffers, including the readback ring and empty page slots.
+    pub buffer_bytes: u64,
+    pub requested_pages: u32,
+    pub missing_pages: u32,
+    pub uploaded_pages: u32,
+    pub visible: u32,
+    pub fine: u32,
+    pub coarse: u32,
+    pub fallback: u32,
+    pub triangles: u32,
+    pub max_error_millipx: u32,
+    pub uploaded_bytes: u64,
+    pub cache_hit: bool,
+    pub kit_objects: u32,
+    pub kit_tiles: u32,
+    pub kit_switches: u64,
+    pub kit_visible: u32,
+    pub kit_fine: u32,
+    pub kit_triangles: u32,
+    pub kit_source_triangles: u32,
+    pub kit_parent_triangles: u32,
+    pub kit_coarse_bytes: u64,
+    pub kit_cache_hits: u64,
+    pub evicted_pages: u64,
+}
+
+#[repr(C)]
+#[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
+struct Projection {
+    forward: [f32; 3],
+    focal_px: f32,
+    near_m: f32,
+    tolerance_px: f32,
+    pool_first: u32,
+    page_indices: u32,
+    sample_info: [u32; 4],
+}
+
+const FREE: u8 = 0;
+const PENDING: u8 = 1;
+const READY: u8 = 2;
+struct Readback {
+    buf: Buffer,
+    state: Arc<AtomicU8>,
+    serial: u64,
+    bytes: u64,
+}
+struct Stream {
+    residency: Residency,
+    stats: ClusterStats,
+    reads: [Readback; 3],
+    snapshot: Vec<ClusterSample>,
+    samples: Vec<ClusterSample>,
+    pages: Vec<Vec<u32>>,
+    kit: kit::Roster,
+}
+
+pub struct ClusterDraw {
+    routes: Buffer,
+    projection: Buffer,
+    commands: Buffer,
+    feedback: Buffer,
+    indices: Buffer,
+    slots: Buffer,
+    pipeline: wgpu::ComputePipeline,
+    group: wgpu::BindGroup,
+    lists: Option<counted::CountedLists>,
+    pub(crate) kit_config: Option<KitConfig>,
+    metadata: Buffer,
+    static_clusters: usize,
+    static_objects: usize,
+    static_cache: Option<String>,
+    static_pages: usize,
+    static_indices: usize,
+    page_count: usize,
+    stream: Mutex<Stream>,
+    cluster_count: u32,
+    object_count: u64,
+    max_uploads: usize,
+    tolerance_px: f32,
+    pool_first: u32,
+    indirect_count: bool,
+    diagnostics: std::sync::atomic::AtomicBool,
+    sample_stride: u32,
+}
+
+impl ClusterDraw {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new(
+        ctx: &GpuContext,
+        mut cooked: Cooked,
+        objects: &Buffer,
+        cull: &Buffer,
+        city_counts: &Buffer,
+        slot_budget: usize,
+        max_uploads: usize,
+        tolerance_px: f32,
+        counts: Option<&Arc<counted::Counts>>,
+    ) -> Result<Self> {
+        let d = &ctx.device;
+        let object_count = objects.size() / size_of::<crate::scene::GpuObject>() as u64;
+        let static_clusters = cooked.clusters.len();
+        let static_pages = cooked.pages.len();
+        let static_indices = cooked.coarse_indices.len();
+        let banks = if cooked.stream_kit.is_some() {
+            kit::BANKS
+        } else {
+            0
+        };
+        let cluster_count = u32::try_from(static_clusters + banks * kit::CLUSTERS)?;
+        let page_count = static_pages + banks * kit::PAGES;
+        let slot_count = slot_budget.min(page_count);
+        ensure!(
+            cluster_count > 0 && (static_indices != 0 || banks != 0),
+            "no cooked geometry"
+        );
+        ensure!(
+            tolerance_px.is_finite() && tolerance_px > 0.0,
+            "invalid pixel tolerance"
+        );
+        ensure!(
+            cluster_count.div_ceil(64) <= d.limits().max_compute_workgroups_per_dimension,
+            "too many clusters"
+        );
+        let pool_first = u32::try_from(static_indices + banks * kit::WORDS)?;
+        let index_count = u32::try_from(pool_first as usize + slot_count * PAGE_INDICES)?;
+        let command_bytes = u64::from(cluster_count) * DRAW_ARGS_BYTES * REGIONS as u64;
+        cooked
+            .clusters
+            .resize(cluster_count as usize, Cluster::zeroed());
+        let stride = cooked.clusters.len().div_ceil(MAX_SAMPLES);
+        let samples: Vec<_> = cooked
+            .clusters
+            .iter()
+            .enumerate()
+            .step_by(stride)
+            .map(|(id, c)| ClusterSample {
+                cluster_id: id as u32,
+                object_id: c.object_id,
+                min: c.min,
+                max: c.max,
+                selected: "",
+                error_px: 0.0,
+            })
+            .collect();
+        let feedback_bytes = ((HEADER_WORDS + page_count + samples.len() * 2) * 4) as u64;
+        let storage_limit = d.limits().max_storage_buffer_binding_size as u64;
+        ensure!(
+            command_bytes.max(feedback_bytes) <= storage_limit
+                && u64::from(index_count) * 4 <= d.limits().max_buffer_size,
+            "cluster buffers exceed device limits"
+        );
+        let mut mask = vec![0u32; object_count as usize];
+        for &id in &cooked.object_ids {
+            ensure!(u64::from(id) < object_count, "invalid cluster parent {id}");
+            mask[id as usize] = 2;
+        }
+        ensure!(
+            cooked.pages.iter().all(|p| p.len() <= PAGE_INDICES),
+            "invalid index page size"
+        );
+        for c in &cooked.clusters[..static_clusters] {
+            ensure!(
+                mask.get(c.object_id as usize).is_some_and(|&v| v != 0)
+                    && c.coarse_count > 0
+                    && c.coarse_first
+                        .checked_add(c.coarse_count)
+                        .is_some_and(|end| end as usize <= static_indices),
+                "invalid cluster fallback"
+            );
+            if c.page != u32::MAX {
+                ensure!(
+                    c.fine_count > 0
+                        && cooked.pages.get(c.page as usize).is_some_and(|p| c
+                            .fine_first
+                            .checked_add(c.fine_count)
+                            .is_some_and(|end| end as usize <= p.len())),
+                    "invalid detail range"
+                );
+            }
+            mask[c.object_id as usize] = 1;
+        }
+        ensure!(!mask.contains(&2), "cluster parent without fallback");
+        let buffer = |label: &str, size: u64, usage| {
+            d.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size,
+                usage,
+                mapped_at_creation: false,
+            })
+        };
+        let readback = if cfg!(test) {
+            Usage::COPY_SRC
+        } else {
+            Usage::empty()
+        };
+        let init = |label: &str, contents: &[u8]| {
+            d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some(label),
+                contents,
+                usage: Usage::STORAGE | Usage::COPY_DST | readback,
+            })
+        };
+        let routes = init("cluster routes", bytemuck::cast_slice(&mask));
+        let clusters = init("geometry clusters", bytemuck::cast_slice(&cooked.clusters));
+        let slots = init(
+            "resident cluster pages",
+            bytemuck::cast_slice(&vec![u32::MAX; page_count.max(1)]),
+        );
+        let projection = buffer(
+            "cluster projection",
+            size_of::<Projection>() as u64,
+            Usage::UNIFORM | Usage::COPY_DST,
+        );
+        let indices = buffer(
+            "cluster indices",
+            u64::from(index_count) * 4,
+            Usage::INDEX | Usage::COPY_DST | readback,
+        );
+        if static_indices > 0 {
+            ctx.queue
+                .write_buffer(&indices, 0, bytemuck::cast_slice(&cooked.coarse_indices));
+        }
+        let indirect = Usage::STORAGE | Usage::INDIRECT | Usage::COPY_DST | Usage::COPY_SRC;
+        let commands = buffer("cluster draw commands", command_bytes, indirect);
+        let feedback = buffer("cluster counts and demand", feedback_bytes, indirect);
+        let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("cluster selection"),
+            source: wgpu::ShaderSource::Wgsl(crate::wgsl!("cluster_draw.wgsl").into()),
+        });
+        let pipeline = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("select clusters"),
+            layout: None,
+            module: &module,
+            entry_point: Some("select_clusters"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let buffers = [
+            cull,
+            &projection,
+            &clusters,
+            objects,
+            &routes,
+            &slots,
+            &commands,
+            &feedback,
+            city_counts,
+        ];
+        let entries: Vec<_> = buffers
+            .iter()
+            .enumerate()
+            .map(|(i, b)| wgpu::BindGroupEntry {
+                binding: i as u32,
+                resource: b.as_entire_binding(),
+            })
+            .collect();
+        let group = d.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("cluster selection"),
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &entries,
+        });
+        let lists = counts.map(|counts| {
+            let regions = (0..REGIONS)
+                .map(|i| counted::List {
+                    word: i as u32,
+                    draws: commands.clone(),
+                    offset: i as u64 * u64::from(cluster_count) * DRAW_ARGS_BYTES,
+                    stride: DRAW_ARGS_BYTES,
+                    max: cluster_count,
+                    floor: match i {
+                        2 => Some(0),
+                        4 | 6 | 8 | 10 | 12 | 14 => Some(i - 1),
+                        _ => None,
+                    },
+                })
+                .collect();
+            counts.register("clusters", &feedback, regions)
+        });
+        let reads = std::array::from_fn(|_| Readback {
+            buf: buffer(
+                "cluster readback",
+                feedback_bytes,
+                Usage::COPY_DST | Usage::MAP_READ,
+            ),
+            state: Arc::new(AtomicU8::new(FREE)),
+            serial: 0,
+            bytes: 0,
+        });
+        let stats = ClusterStats {
+            objects: cooked.object_ids.len() as u32,
+            clusters: static_clusters as u32,
+            pages: static_pages as u32,
+            slots: slot_count as u32,
+            pinned_index_bytes: u64::from(pool_first) * 4,
+            buffer_bytes: indices.size()
+                + commands.size()
+                + clusters.size()
+                + routes.size()
+                + projection.size()
+                + slots.size()
+                + feedback.size()
+                + reads.iter().map(|r| r.buf.size()).sum::<u64>(),
+            cache_hit: cooked.cache_hit,
+            ..Default::default()
+        };
+        cooked.pages.resize_with(page_count, Vec::new);
+        let stream = Mutex::new(Stream {
+            residency: Residency::new(page_count, slot_count),
+            stats,
+            reads,
+            snapshot: Vec::new(),
+            kit: kit::Roster::default(),
+            samples,
+            pages: cooked.pages,
+        });
+        Ok(Self {
+            routes,
+            projection,
+            commands,
+            feedback,
+            indices,
+            slots,
+            pipeline,
+            group,
+            lists,
+            kit_config: cooked.stream_kit,
+            metadata: clusters,
+            static_clusters,
+            static_objects: cooked.object_ids.len(),
+            static_cache: cooked.cache_id,
+            static_indices,
+            static_pages,
+            page_count,
+            stream,
+            cluster_count,
+            object_count,
+            max_uploads,
+            tolerance_px,
+            pool_first,
+            indirect_count: ctx.indirect_count,
+            diagnostics: std::sync::atomic::AtomicBool::new(false),
+            sample_stride: stride as u32,
+        })
+    }
+
+    /// After reading a still or clip frame, before encoding the next one.
+    /// Gameplay never waits on staging. Its saturated ring can drop the
+    /// final copy of a capture, even after every submitted command finished.
+    /// Recover that frame from the intact counters, not an older camera.
+    pub fn capture_feedback(&self, ctx: &GpuContext) {
+        if self.diagnostics.load(Ordering::Relaxed) {
+            let mut stream = self.stream.lock().unwrap();
+            let serial = stream.stats.submitted_serial;
+            let ready = |r: &Readback| r.state.load(Ordering::Acquire) == READY;
+            if serial > stream.stats.consumed_serial
+                && !stream.reads.iter().any(|r| r.serial == serial && ready(r))
+            {
+                // Reuse an older staging slot. Do not process its demand or
+                // advance the serial, pages or camera a second time.
+                if let Some(slot) = stream
+                    .reads
+                    .iter_mut()
+                    .find(|r| r.state.load(Ordering::Acquire) != PENDING)
+                {
+                    if ready(slot) {
+                        slot.buf.unmap();
+                    }
+                    let mut enc = ctx.device.create_command_encoder(&Default::default());
+                    self.copy_feedback(&mut enc, slot, serial);
+                    ctx.queue.submit([enc.finish()]);
+                }
+                // A device or map failure leaves the serial stale and is
+                // rejected by the capture validator.
+                let _ = ctx.device.poll(wgpu::PollType::wait_indefinitely());
+            }
+        }
+        self.take_feedback(&ctx.queue);
+    }
+
+    /// Copy completed frame feedback without stalling the render thread.
+    /// Late readbacks may arrive out of order. Never undo more recent demand.
+    pub fn take_feedback(&self, queue: &wgpu::Queue) {
+        let mut stream = self.stream.lock().unwrap();
+        let next = stream
+            .reads
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.state.load(Ordering::Acquire) == READY)
+            .max_by_key(|(_, r)| r.serial)
+            .map(|(i, _)| i);
+        let Some(next) = next else {
+            return;
+        };
+        let serial = stream.reads[next].serial;
+        let words = if serial > stream.stats.consumed_serial {
+            stream.reads[next]
+                .buf
+                .slice(..stream.reads[next].bytes)
+                .get_mapped_range()
+                .ok()
+                .map(|v| bytemuck::pod_collect_to_vec::<u8, u32>(&v))
+        } else {
+            None
+        };
+        for r in &stream.reads {
+            if r.serial <= serial && r.state.load(Ordering::Acquire) == READY {
+                r.buf.unmap();
+                r.state.store(FREE, Ordering::Release);
+            }
+        }
+        let Some(words) = words else {
+            return;
+        };
+        stream.stats.consumed_serial = serial;
+        let (priority, samples) = words[HEADER_WORDS..].split_at(self.page_count);
+        stream.snapshot.clear();
+        for (index, entry) in samples.chunks_exact(2).enumerate() {
+            let sample = stream.samples[index];
+            if let Some(offset) = (sample.cluster_id as usize).checked_sub(self.static_clusters) {
+                if !stream.kit.current(offset / kit::CLUSTERS, serial) {
+                    continue;
+                }
+            }
+            let selected = match entry[0] {
+                1 => "coarse",
+                2 => "fine",
+                3 => "fallback",
+                4 => "pinned",
+                _ => continue,
+            };
+            stream.snapshot.push(ClusterSample {
+                selected,
+                error_px: f32::from_bits(entry[1]),
+                ..sample
+            });
+        }
+        let mut requests: Vec<_> = priority
+            .iter()
+            .enumerate()
+            .filter(|(id, p)| {
+                **p > 0
+                    && id
+                        .checked_sub(self.static_pages)
+                        .is_none_or(|offset| stream.kit.current(offset / kit::PAGES, serial))
+            })
+            .map(|(i, _)| i as u32)
+            .collect();
+        requests.sort_unstable_by_key(|&id| (std::cmp::Reverse(priority[id as usize]), id));
+        let missing = requests
+            .iter()
+            .filter(|&&id| stream.residency.slots()[id as usize] == u32::MAX)
+            .count();
+        let uploads = stream.residency.update(&requests, self.max_uploads);
+        for upload in &uploads {
+            let offset =
+                (self.pool_first as u64 + u64::from(upload.slot) * PAGE_INDICES as u64) * 4;
+            let data = bytemuck::cast_slice(&stream.pages[upload.page as usize]);
+            queue.write_buffer(&self.indices, offset, data);
+            stream.stats.uploaded_bytes += data.len() as u64;
+        }
+        if !uploads.is_empty() {
+            queue.write_buffer(
+                &self.slots,
+                0,
+                bytemuck::cast_slice(stream.residency.slots()),
+            );
+        }
+        let resident = stream
+            .residency
+            .slots()
+            .iter()
+            .filter(|&&s| s != u32::MAX)
+            .count();
+        let stats = &mut stream.stats;
+        stats.evicted_pages +=
+            (stats.resident_pages + uploads.len() as u32).saturating_sub(resident as u32) as u64;
+        stats.resident_pages = resident as u32;
+        stats.kit_visible = words[20];
+        stats.kit_fine = words[21];
+        stats.kit_triangles = words[22];
+        stats.kit_source_triangles = words[23];
+        stats.kit_parent_triangles = words[24];
+        stats.peak_resident_pages = stats.peak_resident_pages.max(stats.resident_pages);
+        stats.requested_pages = requests.len() as u32;
+        stats.missing_pages = missing as u32;
+        stats.uploaded_pages = uploads.len() as u32;
+        stats.visible = words[15];
+        stats.fine = words[16];
+        stats.coarse = words[15] - words[16];
+        stats.fallback = words[17];
+        stats.triangles = words[18];
+        stats.max_error_millipx = (f32::from_bits(words[19]) * 1000.0).round() as u32;
+    }
+
+    pub fn update(&self, queue: &wgpu::Queue, cam: &Camera, height_px: u32) {
+        self.take_feedback(queue);
+        if self.kit_config.is_some() {
+            self.advance_kit(queue, cam);
+        }
+        let p = Projection {
+            forward: cam.forward().to_array(),
+            focal_px: height_px.max(1) as f32 * 0.5 / (cam.fov_y_deg.to_radians() * 0.5).tan(),
+            near_m: cam.near.max(f32::EPSILON),
+            tolerance_px: self.tolerance_px,
+            pool_first: self.pool_first,
+            page_indices: PAGE_INDICES as u32,
+            sample_info: [
+                if self.diagnostics.load(Ordering::Relaxed) {
+                    self.sample_stride
+                } else {
+                    0
+                },
+                (HEADER_WORDS + self.page_count) as u32,
+                self.static_clusters as u32,
+                0,
+            ],
+        };
+        queue.write_buffer(&self.projection, 0, bytemuck::bytes_of(&p));
+    }
+
+    /// Enable before update. Without diagnostics, no sample data crosses to the CPU.
+    pub fn set_diagnostics(&self, enabled: bool) {
+        self.diagnostics.store(enabled, Ordering::Relaxed);
+    }
+    pub fn snapshot(&self) -> Vec<ClusterSample> {
+        self.stream.lock().unwrap().snapshot.clone()
+    }
+
+    pub fn stats(&self) -> ClusterStats {
+        self.stream.lock().unwrap().stats
+    }
+
+    // Clear once for both culls. A late pass writes to distinct regions.
+    pub fn clear(&self, enc: &mut wgpu::CommandEncoder) {
+        enc.clear_buffer(&self.feedback, 0, None);
+        // Count emulation clears each registered list to its draw bound.
+        // Only fixed-count draws require clearing the entire command slab.
+        if !self.indirect_count && self.lists.is_none() {
+            enc.clear_buffer(&self.commands, 0, None);
+        }
+    }
+    pub fn encode(&self, pass: &mut wgpu::ComputePass<'_>) {
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &self.group, &[]);
+        pass.dispatch_workgroups(self.cluster_count.div_ceil(64), 1, 1);
+    }
+    pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>, city_offset: u64, original: &Buffer) {
+        let region = city_offset / (self.object_count * DRAW_ARGS_BYTES);
+        if region == 1 {
+            return;
+        } // glass stays on the original blended path
+        let offset = region * u64::from(self.cluster_count) * DRAW_ARGS_BYTES;
+        pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
+        if self.indirect_count || self.lists.is_some() {
+            counted::draw_indexed(
+                pass,
+                self.lists.as_ref(),
+                region as usize,
+                &self.commands,
+                offset,
+                &self.feedback,
+                4 * region,
+                self.cluster_count,
+            );
+        } else {
+            pass.multi_draw_indexed_indirect(&self.commands, offset, self.cluster_count);
+        }
+        pass.set_index_buffer(original.slice(..), wgpu::IndexFormat::Uint32);
+    }
+    pub fn feedback(&self, enc: &mut wgpu::CommandEncoder) {
+        let mut stream = self.stream.lock().unwrap();
+        stream.stats.submitted_serial += 1;
+        let serial = stream.stats.submitted_serial;
+        let Some(r) = stream
+            .reads
+            .iter_mut()
+            .find(|r| r.state.load(Ordering::Acquire) == FREE)
+        else {
+            stream.stats.missed_copies += 1;
+            return;
+        };
+        self.copy_feedback(enc, r, serial);
+    }
+    fn copy_feedback(&self, enc: &mut wgpu::CommandEncoder, r: &mut Readback, serial: u64) {
+        r.serial = serial;
+        r.state.store(PENDING, Ordering::Release);
+        r.bytes = if self.diagnostics.load(Ordering::Relaxed) {
+            self.feedback.size()
+        } else {
+            ((HEADER_WORDS + self.page_count) * 4) as u64
+        };
+        enc.copy_buffer_to_buffer(&self.feedback, 0, &r.buf, 0, r.bytes);
+        let state = Arc::clone(&r.state);
+        enc.map_buffer_on_submit(&r.buf, wgpu::MapMode::Read, ..r.bytes, move |res| {
+            state.store(if res.is_ok() { READY } else { FREE }, Ordering::Release);
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cluster_geometry::Cluster;
+    use crate::scene::GpuObject;
+    use bytemuck::Zeroable;
+
+    #[test]
+    fn city_cull_and_cluster_shaders_validate() {
+        let source = crate::wgsl!("cull.wgsl");
+        assert_eq!(cull_source(source, false).as_ref(), source);
+        let city = format!(
+            "{}\n{}{}{}{}",
+            cull_source(source, true),
+            crate::occlusion::OCCLUSION_WGSL,
+            crate::landmarks::cull_constants_wgsl(),
+            crate::hlod::cull_constants_wgsl(),
+            crate::CityClasses::cull_wgsl()
+        );
+        for src in [city.as_str(), crate::wgsl!("cluster_draw.wgsl")] {
+            use wgpu::naga;
+            let m = naga::front::wgsl::parse_str(src)
+                .unwrap_or_else(|e| panic!("{}", e.emit_to_string(src)));
+            naga::valid::Validator::new(
+                naga::valid::ValidationFlags::all(),
+                naga::valid::Capabilities::all(),
+            )
+            .validate(&m)
+            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(src)));
+        }
+        assert_eq!(size_of::<Cluster>(), 64);
+        assert_eq!(size_of::<Projection>(), 48);
+    }
+
+    // Two coarse parts exceed one pixel at 100 px height. The third stays
+    // below one pixel. A fourth lies behind the eye. The last is pinned.
+    fn fixture() -> Cooked {
+        let part = |id: u32, z: f32, error_m: f32, page: u32| Cluster {
+            min: [-0.25, -0.25, z - 0.5],
+            max: [0.25, 0.25, z],
+            object_id: 1,
+            error_m,
+            page,
+            coarse_first: id * 3,
+            coarse_count: 3,
+            fine_first: if page == 1 { 3 } else { 0 },
+            fine_count: if page == u32::MAX { 0 } else { 6 },
+            _pad: [0; 3],
+        };
+        Cooked {
+            object_ids: vec![1],
+            clusters: vec![
+                part(0, -4., 0.4, 0),
+                part(1, -10., 0.4, 1),
+                part(2, -20., 0.1, 0),
+                part(3, 5., 1., 1),
+                part(4, -5., 0., u32::MAX),
+            ],
+            coarse_indices: [2, 3, 4].repeat(5),
+            pages: vec![vec![2, 3, 4, 4, 3, 5], vec![2, 2, 2, 2, 3, 5, 5, 3, 4]],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn gpu_cluster_starvation_mixed_detail_and_recovery() {
+        let opts = crate::GpuOptions::default();
+        let ctx = match GpuContext::new(GpuContext::create_instance(&opts), None, opts) {
+            Ok(ctx) => ctx,
+            Err(e) if e.to_string().contains("no GPU adapter") => {
+                eprintln!("SKIP cluster GPU readback: {e}");
+                return;
+            }
+            Err(e) => panic!("{e}"),
+        };
+        let d = &ctx.device;
+        let mut cam = Camera::new(glam::Vec3::ZERO, 0., 0., 1.);
+        cam.fov_y_deg = 90.;
+        let mut cull = crate::CullParams::zeroed();
+        cull.planes = crate::frustum_planes(cam.view_proj()).map(|v| v.to_array());
+        let mut objects = [GpuObject::zeroed(); 2];
+        objects[1].base_vertex = -2;
+        objects[1].kind = 5;
+        let init = |contents: &[u8], usage| {
+            d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: None,
+                contents,
+                usage,
+            })
+        };
+        let ob = init(bytemuck::cast_slice(&objects), Usage::STORAGE);
+        let params = init(bytemuck::bytes_of(&cull), Usage::UNIFORM | Usage::COPY_DST);
+        let counts = init(
+            bytemuck::cast_slice(&[0u32; crate::COUNTER_WORDS]),
+            Usage::STORAGE,
+        );
+        let read = d.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: DRAW_ARGS_BYTES * 4,
+            usage: Usage::COPY_DST | Usage::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let make = |slots| {
+            ClusterDraw::new(&ctx, fixture(), &ob, &params, &counts, slots, 1, 1., None).unwrap()
+        };
+        let draw = |pass: &ClusterDraw, route: u32, height: u32, expected: u32| {
+            pass.update(&ctx.queue, &cam, height);
+            // Inject the parent decision only. Culling, demand, paging and
+            // indirect vertices all use the production pipeline.
+            ctx.queue
+                .write_buffer(&pass.routes, 4, bytemuck::bytes_of(&route));
+            let mut enc = d.create_command_encoder(&Default::default());
+            pass.clear(&mut enc);
+            {
+                let mut compute = enc.begin_compute_pass(&Default::default());
+                pass.encode(&mut compute);
+            }
+            pass.feedback(&mut enc);
+            let offset = u64::from(route.saturating_sub(2)) * 5 * DRAW_ARGS_BYTES;
+            enc.copy_buffer_to_buffer(&pass.commands, offset, &read, 0, read.size());
+            ctx.queue.submit([enc.finish()]);
+            let mut draws: Vec<[u32; 5]> =
+                bytemuck::pod_collect_to_vec(&crate::read_mapped(&ctx, &read).unwrap());
+            pass.take_feedback(&ctx.queue);
+            let stats = pass.stats();
+            assert_eq!(stats.submitted_serial, stats.consumed_serial);
+            assert_eq!(stats.visible, expected);
+            draws.truncate(stats.visible as usize);
+            for cmd in &draws {
+                assert_eq!((cmd[1], cmd[3] as i32, cmd[4]), (1, -2, 1));
+            }
+            draws.sort_by_key(|v| v[2]);
+            (
+                stats,
+                draws.into_iter().map(|v| (v[0], v[2])).collect::<Vec<_>>(),
+            )
+        };
+
+        let frame = |pass: &ClusterDraw, route, height| {
+            draw(pass, route, height, if route == 1 { 0 } else { 4 })
+        };
+        // Encode four requests in one submission so all three staging
+        // buffers are occupied. A dropped copy must be distinguishable
+        // from a fresh selection even if the camera is stationary.
+        let saturated = make(0);
+        let mut enc = d.create_command_encoder(&Default::default());
+        saturated.clear(&mut enc);
+        for _ in 0..4 {
+            saturated.feedback(&mut enc);
+        }
+        ctx.queue.submit([enc.finish()]);
+        d.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        saturated.take_feedback(&ctx.queue);
+        let late = saturated.stats();
+        assert_eq!(
+            (
+                late.submitted_serial,
+                late.consumed_serial,
+                late.missed_copies
+            ),
+            (4, 3, 1)
+        );
+        let (caught_up, _) = frame(&saturated, 2, 100);
+        assert_eq!(
+            (
+                caught_up.submitted_serial,
+                caught_up.consumed_serial,
+                caught_up.missed_copies
+            ),
+            (5, 5, 1)
+        );
+
+        // A capture reports the actual missed frame, including its
+        // unique demand. The three earlier empty copies cannot stand in
+        // for the final selection or consume its single-upload budget.
+        let capture = make(1);
+        capture.set_diagnostics(true);
+        capture.update(&ctx.queue, &cam, 100);
+        ctx.queue
+            .write_buffer(&capture.routes, 4, bytemuck::bytes_of(&2u32));
+        let mut enc = d.create_command_encoder(&Default::default());
+        capture.clear(&mut enc);
+        for _ in 0..3 {
+            capture.feedback(&mut enc);
+        }
+        {
+            let mut compute = enc.begin_compute_pass(&Default::default());
+            capture.encode(&mut compute);
+        }
+        capture.feedback(&mut enc);
+        ctx.queue.submit([enc.finish()]);
+        d.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        capture.capture_feedback(&ctx);
+        let copied = capture.stats();
+        assert_eq!(
+            (
+                copied.submitted_serial,
+                copied.consumed_serial,
+                copied.missed_copies
+            ),
+            (4, 4, 1)
+        );
+        assert_eq!((copied.visible, copied.uploaded_pages), (4, 1));
+        assert_eq!(capture.snapshot().len(), 4);
+        capture.capture_feedback(&ctx);
+        assert_eq!(capture.stats().uploaded_bytes, copied.uploaded_bytes);
+        frame(&capture, 2, 100);
+
+        // A tile can complete after launch and the same arena object can
+        // be reused at another address in world space after its eviction.
+        let kit = ClusterDraw::new(
+            &ctx,
+            Cooked {
+                stream_kit: Some(KitConfig { cache_dir: None }),
+                ..Default::default()
+            },
+            &ob,
+            &params,
+            &counts,
+            2,
+            1,
+            1.,
+            None,
+        )
+        .unwrap();
+        kit.set_diagnostics(true);
+        let (empty, _) = draw(&kit, 2, 100, 0);
+        assert_eq!(
+            (empty.kit_objects, empty.kit_visible, empty.objects),
+            (0, 0, 0)
+        );
+        let offer = |tile| {
+            kit.offer_kit(
+                tile,
+                1,
+                1,
+                vec![kit::Candidate {
+                    object: 0,
+                    vertex_start: 0,
+                    vertex_count: 6,
+                    min: glam::Vec3::splat(-1.),
+                    max: glam::Vec3::ONE,
+                    mesh: Arc::new(fixture()),
+                }],
+            );
+        };
+        for tile in [112, 425] {
+            offer(tile);
+            let (initial, _) = frame(&kit, 2, 100);
+            assert_eq!((initial.fallback, initial.missing_pages), (2, 2));
+            assert_eq!(
+                (initial.kit_objects, initial.kit_tiles, initial.kit_visible),
+                (1, 1, 4)
+            );
+            assert_eq!(initial.kit_parent_triangles, 9);
+            assert_eq!(
+                (initial.kit_source_triangles, initial.kit_triangles),
+                (7, 4)
+            );
+            let (partial, _) = frame(&kit, 2, 100);
+            assert_eq!((partial.kit_fine, partial.fallback), (1, 1));
+            let (complete, commands) = frame(&kit, 2, 100);
+            assert_eq!(
+                (complete.kit_fine, complete.fallback, complete.kit_triangles),
+                (2, 0, 6)
+            );
+            assert!(commands.contains(&(6, (kit::BANKS * kit::WORDS) as u32)));
+            assert!(kit.snapshot().iter().all(|s| s.object_id == 1));
+            kit.remove_kit(&ctx.queue, tile);
+            let (removed, _) = draw(&kit, 2, 100, 0);
+            assert_eq!(
+                (removed.kit_tiles, removed.objects, removed.resident_pages),
+                (0, 0, 0)
+            );
+            assert_eq!(removed.evicted_pages, removed.kit_switches * 2);
+            assert!(kit.snapshot().is_empty());
+            eprintln!("qualified kit draw {complete:?}, retired tile {tile} {removed:?}");
+        }
+
+        let starving = make(0);
+        for _ in 0..2 {
+            let (s, commands) = frame(&starving, 2, 100);
+            assert_eq!(
+                (s.requested_pages, s.fallback, s.resident_pages, s.triangles),
+                (2, 2, 0, 4)
+            );
+            assert_eq!(commands, [(3, 0), (3, 3), (3, 6), (3, 12)]);
+        }
+        assert!(starving.snapshot().is_empty());
+        let stream = make(2);
+        stream.set_diagnostics(true);
+        let (s, _) = frame(&stream, 2, 100);
+        assert_eq!((s.missing_pages, s.uploaded_pages, s.fallback), (2, 1, 2));
+        let (s, commands) = frame(&stream, 2, 100);
+        assert_eq!((s.fine, s.fallback, s.triangles), (1, 1, 5));
+        assert_eq!(commands, [(3, 3), (3, 6), (3, 12), (6, 15)]);
+        let samples = stream.snapshot();
+        assert_eq!(
+            samples
+                .iter()
+                .map(|s| (s.cluster_id, s.selected))
+                .collect::<Vec<_>>(),
+            [(0, "fine"), (1, "fallback"), (2, "coarse"), (4, "pinned")]
+        );
+        assert!((samples[0].error_px - 5.).abs() < 1e-4);
+        let (s, commands) = frame(&stream, 4, 100); // late opaque region
+        assert_eq!((s.fine, s.coarse, s.fallback, s.triangles), (2, 2, 0, 6));
+        assert_eq!(
+            commands,
+            [(3, 6), (3, 12), (6, 15), (6, 18 + PAGE_INDICES as u32)]
+        );
+        let (s, _) = frame(&stream, 2, 10);
+        assert_eq!((s.visible, s.fine, s.requested_pages), (4, 0, 0));
+        let (s, _) = frame(&stream, 1, 100);
+        assert!(stream.snapshot().is_empty());
+        assert_eq!(s.peak_resident_pages, 2);
+        assert_eq!(s.pinned_index_bytes, 15 * 4);
+        assert_eq!(
+            (s.visible, s.fine, s.requested_pages, s.triangles),
+            (0, 0, 0, 0)
+        );
+
+        // Evict a physical slot twice. Read its contents and owners back from
+        // the GPU, so an unchanged indirect offset cannot mask stale indices.
+        let single = make(1);
+        let mut beyond = cull;
+        beyond.planes[4] = [0., 0., -1., -6.];
+        let probe = d.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("cluster slot and owner readback"),
+            size: 32,
+            usage: Usage::MAP_READ | Usage::COPY_DST,
+            mapped_at_creation: false,
+        });
+        for (owner, total) in [(0, 24), (1, 60), (0, 84)] {
+            let (planes, visible, offset, wanted) = if owner == 1 {
+                (&beyond, 2, 18u32, 1)
+            } else {
+                (&cull, 4, 15u32, 2)
+            };
+            ctx.queue
+                .write_buffer(&params, 0, bytemuck::bytes_of(planes));
+            let (miss, original) = draw(&single, 2, 100, visible);
+            assert_eq!(miss.requested_pages, wanted);
+            assert_eq!(miss.uploaded_pages, 1);
+            assert_eq!(miss.uploaded_bytes, total);
+            assert_eq!(miss.missing_pages, miss.fallback);
+            assert!(original.contains(&(3, owner * 3)));
+            assert!(!original.contains(&(6, offset)));
+            let (hit, commands) = draw(&single, 2, 100, visible);
+            assert_eq!(
+                (hit.fine, hit.uploaded_pages, hit.peak_resident_pages),
+                (1, 0, 1)
+            );
+            assert_eq!(hit.fallback, wanted - 1);
+            assert!(commands.contains(&(6, offset)));
+            let mut copy = d.create_command_encoder(&Default::default());
+            copy.copy_buffer_to_buffer(&single.slots, 0, &probe, 0, 8);
+            copy.copy_buffer_to_buffer(&single.indices, u64::from(offset) * 4, &probe, 8, 24);
+            ctx.queue.submit([copy.finish()]);
+            let words: Vec<u32> =
+                bytemuck::pod_collect_to_vec(&crate::read_mapped(&ctx, &probe).unwrap());
+            assert_eq!(words[owner as usize], 0);
+            assert_eq!(words[1 - owner as usize], u32::MAX);
+            let first = (offset - 15) as usize;
+            assert_eq!(
+                words[2..],
+                fixture().pages[owner as usize][first..first + 6]
+            );
+            eprintln!(
+                "cluster page {owner}, misses {}, bytes {total}, GPU slot {words:?}",
+                miss.missing_pages
+            );
+        }
+    }
+}

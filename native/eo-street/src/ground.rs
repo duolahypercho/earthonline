@@ -498,7 +498,7 @@ impl StreetWorld {
     /// vertical `CurbFace` slab cliffs so `ground_overlay` stitches the entire plaza flush to the
     /// surrounding sidewalks.
     pub(crate) fn flanked_plaza_side(&self, p: [f64; 2], y: f64, out: [f64; 2], own: Option<usize>) -> bool {
-        if !self.o.sidewalk_blend || !street_ground_on() {
+        if !self.o.blend_sidewalk_edges() || !street_ground_on() {
             return false;
         }
         let probe = self.o.walk_probe_m.max(self.o.frontage_step).max(0.05);
@@ -791,7 +791,7 @@ impl StreetWorld {
     /// decks/tunnels and include live walkable `Layer::Verge` graded aprons so the 2 m
     /// ground-overlay lattice snaps flush to the apron's outer foot with zero overlap.
     fn low_paving_layer(&self, x: f64, z: f64) -> Option<(f64, Layer)> {
-        if !self.o.sidewalk_blend && !self.o.switchback_streets {
+        if !self.o.blend_sidewalk_edges() && !self.o.switchback_streets {
             let (p, l) = self
                 .paved_layers(x, z)
                 .into_iter()
@@ -800,7 +800,7 @@ impl StreetWorld {
             return (p - self.street_ground(x, z) < CLEAR_M).then_some((p, l));
         }
         let sg = self.street_ground(x, z);
-        let gap = if self.o.sidewalk_blend { level_gap_m() } else { CLEAR_M };
+        let gap = if self.o.blend_sidewalk_edges() { level_gap_m() } else { CLEAR_M };
         let mut paved: Option<(f64, Layer)> = None;
         let mut verge: Option<f64> = None;
         for (p, l) in self.paved_layers(x, z) {
@@ -853,6 +853,74 @@ impl StreetWorld {
         self.overlay_cache.insert(key, self.build_overlay_grid(key).map(Arc::new))
     }
 
+    // Two ground vertices snapped to different edges can leave an inside
+    // corner of the sidewalk exposed. Recover the actual corner from a
+    // paving triangle touching a snapped endpoint. Never invent a height
+    // or extend the ground outside the empty part of the lattice cell.
+    fn snapped_walk_corner(
+        &self,
+        surfaces: &crate::SurfaceTile,
+        tri: [[f64; 3]; 3],
+        layers: [Option<Layer>; 3],
+        empty_half: Option<[[f64; 3]; 3]>,
+    ) -> Option<[f64; 3]> {
+        let [a, b, c] = tri;
+        // The exposed edge may span several sidewalk triangles. Prefer
+        // the corner that closes the whole opening to an intermediate
+        // vertex along the straight run.
+        let mut best = None;
+        let mut best_area = MIN_TRI_AREA2;
+        for (p, layer) in [(a, layers[0]), (b, layers[1])] {
+            if !matches!(layer, Some(Layer::Sidewalk | Layer::Verge)) {
+                continue;
+            }
+            let col = ((p[0] - surfaces.origin[0]) / surfaces.cell).floor() as usize;
+            let row = ((p[2] - surfaces.origin[1]) / surfaces.cell).floor() as usize;
+            if row >= surfaces.n || col >= surfaces.n {
+                continue;
+            }
+            for &id in &surfaces.grid[row * surfaces.n + col] {
+                if Some(surfaces.layers[id as usize]) != layer {
+                    continue;
+                }
+                let v = surfaces.tris[id as usize];
+                let face = [0, 3, 6].map(|k| [v[k] as f64, v[k + 1] as f64, v[k + 2] as f64]);
+                if !tri_height(&face, p[0], p[2]).is_some_and(|y| (p[1] - y).abs() <= EDGE_TUCK_M) {
+                    continue;
+                }
+                for q in face {
+                    let area = (b[2] - a[2]) * (q[0] - a[0]) - (b[0] - a[0]) * (q[2] - a[2]);
+                    if area <= best_area
+                        || (q[0] - c[0]).hypot(q[2] - c[2]) > FINE_STEP_M * std::f64::consts::SQRT_2
+                        || (tri_height(&tri, q[0], q[2]).is_none()
+                            && empty_half.as_ref().is_none_or(|half| tri_height(half, q[0], q[2]).is_none()))
+                        || !surfaces.hits_at(q[0], q[2]).any(|(l, y)| l == Layer::Sidewalk && (y - q[1]).abs() <= EDGE_TUCK_M)
+                        || self.buildings.contains(q[0], q[2])
+                        || self.cut_floor(q[0], q[2]).is_some()
+                    {
+                        continue;
+                    }
+                    let mut open = false;
+                    let pokes = GAP_SAMPLES.iter().any(|bc| {
+                        let at = |k: usize| bc[0] * a[k] + bc[1] * b[k] + bc[2] * q[k];
+                        match self.low_paving(at(0), at(2)) {
+                            Some(y) => at(1) > y + 0.005,
+                            None => {
+                                open = true;
+                                false
+                            }
+                        }
+                    });
+                    if open && !pokes {
+                        best_area = area;
+                        best = Some(q);
+                    }
+                }
+            }
+        }
+        best
+    }
+
     fn build_overlay_grid(&self, key: (i32, i32)) -> Option<OverlayGrid> {
         let tm = crate::STREET_TILE_M;
         let n = (tm / FINE_STEP_M).round() as i64;
@@ -870,7 +938,7 @@ impl StreetWorld {
         let at = |i: i64, j: i64| (i as f64 * FINE_STEP_M, j as f64 * FINE_STEP_M);
         // the paving under the lattice, out to the islands' window
         let islands_on = street_islands();
-        let blend = self.o.sidewalk_blend;
+        let blend = self.o.blend_sidewalk_edges();
         let wr = if islands_on || blend { R + ISLAND_WINDOW } else { pe_r };
         let we = side + 2 * wr as usize;
         let mut wmin = vec![f64::INFINITY; we * we];
@@ -1732,6 +1800,46 @@ impl StreetWorld {
                 }
             }
         }
+        // Use only an unused, buried lattice vertex opposite a drawn
+        // ground edge. This leaves every existing triangle in place, and
+        // keeps drawing, collision and overlay_height on the same mesh.
+        if self.o.streetscape && self.o.surveyed_frontages {
+            let surfaces = self.surface_tile(key);
+            for j in 1..gcell - 1 {
+                for i in 1..gcell - 1 {
+                    let cell = j * gcell + i;
+                    for t in 0..2 {
+                        if drawable[cell][t] {
+                            continue;
+                        }
+                        let ids = tri_of(i, j, t).map(|(x, z)| z * ge + x);
+                        let Some(apex) = ids.iter().position(|&k| under[k] && nacc[k][1] == 0.0) else {
+                            continue;
+                        };
+                        let adjacent = if t == 0 {
+                            [cell + gcell, cell, cell - 1]
+                        } else {
+                            [cell + 1, cell - gcell, cell]
+                        };
+                        if !drawable[adjacent[apex]][1 - t] || ids.iter().any(|&k| in_traced[k] || kerb_at[k].is_finite()) {
+                            continue;
+                        }
+                        let [a, b, c] = [1, 2, 0].map(|d| ids[(apex + d) % 3]);
+                        let face = [a, b, c].map(|k| pos[k]);
+                        let layers = [a, b, c].map(|k| edge_layer[k]);
+                        let empty_half = (!drawable[cell][1 - t]).then(|| tri_of(i, j, 1 - t).map(|(x, z)| pos[z * ge + x]));
+                        let Some(q) = self.snapped_walk_corner(&surfaces, face, layers, empty_half) else {
+                            continue;
+                        };
+                        pos[c] = q;
+                        drawable[cell][t] = true;
+                        let u = [0, 1, 2].map(|k| pos[a][k] - q[k]);
+                        let v = [0, 1, 2].map(|k| pos[b][k] - q[k]);
+                        nacc[c] = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+                    }
+                }
+            }
+        }
         if blend {
             for _pass in 0..2 {
                 let pre_plaza = plaza_stitch_g.clone();
@@ -2039,7 +2147,7 @@ impl StreetWorld {
             & 0x00ff_ffff)
             | (PLAZA_GROUND_MARK << 24);
         let mut index = vec![u32::MAX; side * side];
-        let mut index_plaza = vec![u32::MAX; if self.o.sidewalk_blend { side * side } else { 0 }];
+        let mut index_plaza = vec![u32::MAX; if self.o.blend_sidewalk_edges() { side * side } else { 0 }];
         let mut vert = |m: &mut TileMesh, i: usize, j: usize, plaza: bool| -> u32 {
             let k = j * side + i;
             let slot = if plaza { &mut index_plaza[k] } else { &mut index[k] };
@@ -2053,7 +2161,7 @@ impl StreetWorld {
             }
             *slot
         };
-        let sb_sw = (self.o.sidewalk_blend && self.o.switchback_streets)
+        let sb_sw = (self.o.blend_sidewalk_edges() && self.o.switchback_streets)
             .then(|| self.streetscape_tile(key))
             .flatten()
             .filter(|sw| !sw.switchbacks.is_empty());
@@ -2064,7 +2172,7 @@ impl StreetWorld {
                     if !g.drawn[j * ncell + i][t] {
                         continue;
                     }
-                    let mut is_plaza = self.o.sidewalk_blend
+                    let mut is_plaza = self.o.blend_sidewalk_edges()
                         && tri.iter().all(|&(a, b)| g.plaza_stitch[b * side + a]);
                     if is_plaza {
                         if let Some(ref sw) = sb_sw {

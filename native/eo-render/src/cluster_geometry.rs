@@ -1,0 +1,977 @@
+//! Bounded, two-level triangle clusters for static opaque scene objects.
+//!
+//! Every cluster has one pinned index range and, if it can be reduced, a finer
+//! range in a streamable page. A kit worker may append attribute-preserving
+//! corner copies for the pinned level. Fine indices are always original.
+//! A missing page therefore changes accuracy, never coverage. The caller keeps
+//! the source material, base vertex and ordinary object/LOD visibility tests.
+//! Cook only the selected objects of a resident tile or upload batch.
+
+use crate::scene::{BLEND_BIT, GpuObject, Vertex};
+use anyhow::{Result, ensure};
+use bytemuck::{Pod, Zeroable};
+use glam::DVec3;
+use sha2::{Digest, Sha256};
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+
+pub const PAGE_INDICES: usize = 4096; // 16 KiB per GPU slot, no cluster straddles a page.
+pub const CLUSTER_TRIANGLES: usize = 128;
+pub const MISSING: u32 = u32::MAX;
+
+/// GPU layout. `fine_first` is relative to the beginning of its page.
+/// `page == MISSING` means the pinned range is already the original mesh.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
+pub struct Cluster {
+    pub min: [f32; 3],
+    pub object_id: u32,
+    pub max: [f32; 3],
+    pub error_m: f32,
+    pub coarse_first: u32,
+    pub coarse_count: u32,
+    pub fine_first: u32,
+    pub fine_count: u32,
+    pub page: u32,
+    pub _pad: [u32; 3],
+}
+
+/// Runtime configuration kept out of the serialized mesh. Its cache key
+/// never contains temporary object identities or arena offsets.
+#[derive(Clone, Debug)]
+pub struct KitConfig {
+    pub cache_dir: Option<std::path::PathBuf>,
+}
+
+#[derive(Default, Debug)]
+pub struct Cooked {
+    pub stream_kit: Option<KitConfig>,
+    /// Only kit workers can append hard-edge corners at a new position.
+    pub extra_vertices: Vec<Vertex>,
+    pub clusters: Vec<Cluster>,
+    pub coarse_indices: Vec<u32>,
+    pub pages: Vec<Vec<u32>>,
+    /// Only these object IDs can be replaced in the original camera pass.
+    pub object_ids: Vec<u32>,
+    pub cache_hit: bool,
+    pub cache_id: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Upload {
+    pub page: u32,
+    pub slot: u32,
+}
+
+/// CPU mirror of the GPU page table. Retain resident pages outside the
+/// current view until a higher priority request needs their space.
+pub struct Residency {
+    slots: Vec<u32>,
+    owners: Vec<u32>,
+    touched: Vec<u64>,
+    seen: Vec<u64>,
+    frame: u64,
+}
+
+impl Residency {
+    pub fn new(page_count: usize, slots: usize) -> Self {
+        let n = slots.min(page_count);
+        Self {
+            slots: vec![MISSING; page_count],
+            owners: vec![MISSING; n],
+            touched: vec![0; n],
+            seen: vec![0; page_count],
+            frame: 0,
+        }
+    }
+
+    pub fn slots(&self) -> &[u32] {
+        &self.slots
+    }
+
+    /// Remove both directions of an arena slot before recycling its logical pages.
+    pub(crate) fn invalidate(&mut self, range: std::ops::Range<usize>) -> u32 {
+        let mut n = 0;
+        for page in range {
+            let slot = std::mem::replace(&mut self.slots[page], MISSING);
+            if slot != MISSING {
+                self.owners[slot as usize] = MISSING;
+                self.touched[slot as usize] = 0;
+                n += 1;
+            }
+        }
+        n
+    }
+
+    /// Requests are page IDs in descending priority. Protect the whole
+    /// working set before evicting: a late hit must never evict an early
+    /// miss or vice versa. Submit the returned copies before this table.
+    pub fn update(&mut self, requests: &[u32], max_uploads: usize) -> Vec<Upload> {
+        self.frame += 1;
+        let mut missing = Vec::new();
+        let mut wanted = 0;
+        for &page in requests {
+            if wanted == self.owners.len() {
+                break;
+            }
+            let Some(seen) = self.seen.get_mut(page as usize) else {
+                continue;
+            };
+            if *seen == self.frame {
+                continue;
+            }
+            *seen = self.frame;
+            wanted += 1;
+            let slot = self.slots[page as usize];
+            if slot != MISSING {
+                self.touched[slot as usize] = self.frame;
+            } else if missing.len() < max_uploads {
+                missing.push(page);
+            }
+        }
+        if missing.is_empty() {
+            return Vec::new();
+        }
+        let mut victims: Vec<usize> = (0..self.owners.len())
+            .filter(|&s| self.touched[s] != self.frame)
+            .collect();
+        victims.sort_unstable_by_key(|&s| (self.touched[s], s));
+        missing
+            .into_iter()
+            .zip(victims)
+            .map(|(page, slot)| {
+                let old = self.owners[slot];
+                if old != MISSING {
+                    self.slots[old as usize] = MISSING;
+                }
+                self.owners[slot] = page;
+                self.slots[page as usize] = slot as u32;
+                self.touched[slot] = self.frame;
+                Upload {
+                    page,
+                    slot: slot as u32,
+                }
+            })
+            .collect()
+    }
+}
+
+struct Part<'a> {
+    id: u32,
+    object: &'a GpuObject,
+    vertices: &'a [Vertex],
+    indices: &'a [u32],
+}
+
+impl Part<'_> {
+    fn vertex(&self, i: u32) -> Vertex {
+        self.vertices[i.checked_add_signed(self.object.base_vertex).unwrap() as usize]
+    }
+}
+
+/// Validate the whole object before emitting its first cluster. Invalid or
+/// empty source ranges never end up on the replacement list.
+fn select<'a>(
+    vertices: &'a [Vertex],
+    indices: &'a [u32],
+    objects: &'a [GpuObject],
+    ids: &[u32],
+) -> Vec<Part<'a>> {
+    let mut seen = HashSet::new();
+    ids.iter()
+        .copied()
+        .filter_map(|id| {
+            let object = objects.get(id as usize)?;
+            if object.kind & BLEND_BIT != 0
+                || object.index_count < 12
+                || object.index_count % 3 != 0
+                || !seen.insert(id)
+            {
+                return None;
+            }
+            let end = object.first_index.checked_add(object.index_count)?;
+            let indices = indices.get(object.first_index as usize..end as usize)?;
+            for &index in indices {
+                let v = vertices.get(index.checked_add_signed(object.base_vertex)? as usize)?;
+                if !v.pos.iter().all(|x| x.is_finite()) {
+                    return None;
+                }
+            }
+            Some(Part {
+                id,
+                object,
+                vertices,
+                indices,
+            })
+        })
+        .collect()
+}
+
+// Interleave ten bits per axis. Sorting by centroid gives neighbouring
+// triangles similar keys even on exports whose material order is spatially
+// incoherent. The original triangle offset breaks ties deterministically.
+fn spread(mut n: u32) -> u32 {
+    n = (n | (n << 16)) & 0x0300_00ff;
+    n = (n | (n << 8)) & 0x0300_f00f;
+    n = (n | (n << 4)) & 0x030c_30c3;
+    (n | (n << 2)) & 0x0924_9249
+}
+
+fn partition(part: &Part<'_>) -> Vec<(u32, usize)> {
+    let n = part.indices.len() / 3;
+    if n <= CLUSTER_TRIANGLES {
+        return (0..n).map(|i| (0, i * 3)).collect();
+    }
+    let lo = DVec3::from(part.object.min.map(f64::from));
+    let hi = DVec3::from(part.object.max.map(f64::from));
+    let scale = DVec3::splat(1023.0) / (hi - lo).max(DVec3::splat(f64::EPSILON));
+    let mut order: Vec<_> = part
+        .indices
+        .chunks_exact(3)
+        .enumerate()
+        .map(|(i, t)| {
+            let p = |j: usize| DVec3::from(part.vertex(t[j]).pos.map(f64::from));
+            let q = ((p(0) + p(1) + p(2)) / 3.0 - lo) * scale;
+            let [x, y, z] = q.to_array().map(|v| spread(v.clamp(0.0, 1023.0) as u32));
+            (x | (y << 1) | (z << 2), i * 3)
+        })
+        .collect();
+    order.sort_unstable();
+    order
+}
+
+#[derive(Default)]
+struct Site {
+    key: [u32; 5],
+    index: u32,
+    pos: DVec3,
+    // (next site, previous site) around this vertex in each incident face
+    arcs: std::ops::Range<usize>,
+}
+
+/// A geometric or material boundary, disconnected fan or non-manifold
+/// junction never qualifies. The oriented link must be one simple cycle.
+fn ring(arcs: &[(usize, usize)], ordered: &mut Vec<usize>) -> bool {
+    ordered.clear();
+    if !(3..=32).contains(&arcs.len()) {
+        return false;
+    }
+    let mut next = arcs[0].0;
+    for _ in 0..arcs.len() {
+        if ordered.contains(&next) {
+            return false;
+        }
+        ordered.push(next);
+        let Some((_, b)) = arcs.iter().find(|&&(a, _)| a == next) else {
+            return false;
+        };
+        next = *b;
+    }
+    next == ordered[0]
+}
+
+fn acceptable(
+    sites: &[Site],
+    arcs: &[(usize, usize)],
+    center: usize,
+    dest: usize,
+    link: &[usize],
+) -> bool {
+    let from = sites[center].pos;
+    let to = sites[dest].pos;
+    // Opposite sides of the contracted edge must be its only common
+    // neighbours. Otherwise this would pinch a handle or double a face.
+    let mut common = 0;
+    for &i in link {
+        if arcs[sites[dest].arcs.clone()]
+            .iter()
+            .any(|&(a, b)| a == i || b == i)
+        {
+            common += 1;
+        }
+    }
+    if common != 2 {
+        return false;
+    }
+    for &(a, b) in &arcs[sites[center].arcs.clone()] {
+        if a == dest || b == dest {
+            continue;
+        }
+        if arcs[sites[dest].arcs.clone()]
+            .iter()
+            .any(|&(x, y)| (a == x && b == y) || (a == y && b == x))
+        {
+            return false;
+        }
+        let (u, v) = (sites[a].pos, sites[b].pos);
+        let before = (u - from).cross(v - from);
+        let after = (u - to).cross(v - to);
+        if before.dot(after) <= 0.0 {
+            return false;
+        }
+    }
+    true
+}
+
+/// Contract independent interior stars to existing corners. A simplex
+/// follows its vertices by barycentric interpolation, so its displacement
+/// is bounded by the largest moved vertex. Each of the two disappearing
+/// triangles maps to a surviving edge of the ring. No vertex moves twice.
+fn reduce(
+    part: &Part<'_>,
+    fine: &[u32],
+    order: &[usize],
+    coarse: &mut Vec<u32>,
+    mut extras: Option<&mut Vec<Vertex>>,
+) -> f32 {
+    // At most 384 input corners. The hash chooses a starting slot
+    // only. Exact packed equality decides identity even on collisions.
+    const SLOTS: usize = 1024;
+    const _: () = assert!(CLUSTER_TRIANGLES * 3 < SLOTS);
+    let mut map = [0u16; SLOTS];
+    let mut sites = Vec::<Site>::with_capacity(fine.len());
+    // Static meshes can only reference existing corners. The kit worker
+    // can append per-face copies, so its geometric link may cross a split
+    // normal. Never weld a material or packed metadata discontinuity.
+    let ids: Vec<_> = fine
+        .iter()
+        .map(|&index| {
+            let mut v = part.vertex(index);
+            if extras.is_some() && v.normal >> 24 == 0 {
+                v.normal = 0;
+            }
+            let key: [u32; 5] = bytemuck::cast(v);
+            let mut h = 0u32;
+            for word in key {
+                h = (h.rotate_left(5) ^ word).wrapping_mul(0x9e37_79b9);
+            }
+            let mut slot = (h >> (u32::BITS - SLOTS.trailing_zeros())) as usize;
+            loop {
+                let entry = map[slot];
+                if entry == 0 {
+                    let id = sites.len();
+                    sites.push(Site {
+                        key,
+                        index,
+                        pos: DVec3::from(v.pos.map(f64::from)),
+                        arcs: 0..0,
+                    });
+                    map[slot] = id as u16 + 1;
+                    break id;
+                }
+                let id = usize::from(entry - 1);
+                if sites[id].key == key {
+                    break id;
+                }
+                slot = (slot + 1) & (SLOTS - 1);
+            }
+        })
+        .collect();
+    // One flat adjacency buffer, in original face order. First count
+    // incident arcs per site, then give each site its disjoint span.
+    let mut arcs = vec![(0usize, 0usize); ids.len()];
+    for &i in &ids {
+        sites[i].arcs.end += 1;
+    }
+    let mut start = 0;
+    for site in &mut sites {
+        let count = site.arcs.end;
+        site.arcs = start..start;
+        start += count;
+    }
+    for t in ids.chunks_exact(3) {
+        for j in 0..3 {
+            let span = &mut sites[t[j]].arcs;
+            arcs[span.end] = (t[(j + 1) % 3], t[(j + 2) % 3]);
+            span.end += 1;
+        }
+    }
+    let mut taken = vec![false; sites.len()];
+    let mut replacement = vec![None; sites.len()];
+    let mut link = Vec::new();
+    let mut max_move = 0.0_f64;
+    for (i, site) in sites.iter().enumerate() {
+        if taken[i]
+            || !ring(&arcs[site.arcs.clone()], &mut link)
+            || link.iter().any(|&j| taken[j] || i == j)
+        {
+            continue;
+        }
+        let v = part.vertex(site.index);
+        // Keep one large feature from dominating a whole kit patch.
+        let mut best = if extras.is_some() {
+            0.12
+        } else {
+            f64::INFINITY
+        };
+        let mut dst = None;
+        for &j in &link {
+            let target = part.vertex(sites[j].index);
+            // Keep material words, UVs packed into colour and normal metadata.
+            if target.color != v.color || (target.normal ^ v.normal) & 0xff00_0000 != 0 {
+                continue;
+            }
+            let d = site.pos.distance(sites[j].pos);
+            if d > 0.0 && d < best && acceptable(&sites, &arcs, i, j, &link) {
+                best = d;
+                dst = Some(j);
+            }
+        }
+        if let Some(j) = dst {
+            replacement[i] = Some(j);
+            max_move = max_move.max(best);
+            taken[i] = true;
+            for &k in &link {
+                taken[k] = true;
+            }
+        }
+    }
+    if max_move == 0.0 || max_move >= f32::MAX as f64 {
+        for &i in order {
+            coarse.extend_from_slice(&fine[3 * i..3 * i + 3]);
+        }
+        return 0.0;
+    }
+    let mut moved = HashMap::<[u32; 5], u32>::new();
+    for &i in order {
+        let t = &fine[3 * i..3 * i + 3];
+        let s = &ids[3 * i..3 * i + 3];
+        let mut tri = [t[0], t[1], t[2]];
+        let mut vanished = false;
+        for k in 0..3 {
+            if let Some(j) = replacement[s[k]] {
+                vanished = s.contains(&j);
+                tri[k] = sites[j].index;
+                if !vanished && let Some(extra) = extras.as_deref_mut() {
+                    let dst = part.vertex(tri[k]);
+                    let v = Vertex {
+                        pos: dst.pos,
+                        ..part.vertex(t[k])
+                    };
+                    if v != dst {
+                        tri[k] = *moved.entry(bytemuck::cast(v)).or_insert_with(|| {
+                            let index = part.vertices.len() + extra.len();
+                            extra.push(v);
+                            index as u32
+                        });
+                    }
+                }
+                break;
+            }
+        }
+        if !vanished {
+            coarse.extend_from_slice(&tri);
+        }
+    }
+    // Round up when converting the geometric bound to the GPU representation.
+    (max_move as f32).next_up()
+}
+
+fn build(parts: &[Part<'_>], kit: bool) -> Result<Cooked> {
+    let mut out = Cooked::default();
+    let mut fine = Vec::with_capacity(3 * CLUSTER_TRIANGLES);
+    for p in parts {
+        for block in partition(p).chunks(CLUSTER_TRIANGLES) {
+            fine.clear();
+            let mut min = [f32::INFINITY; 3];
+            let mut max = [f32::NEG_INFINITY; 3];
+            for &(_, offset) in block {
+                for &i in &p.indices[offset..offset + 3] {
+                    let xyz = p.vertex(i).pos;
+                    for a in 0..3 {
+                        min[a] = min[a].min(xyz[a]);
+                        max[a] = max[a].max(xyz[a]);
+                    }
+                    fine.push(i);
+                }
+            }
+            let coarse_first = u32::try_from(out.coarse_indices.len())?;
+            // Spatial order decides membership and contraction only. At
+            // snapped shared edges equal depth is first-wins, so both
+            // index ranges must replay surviving faces in source order.
+            let mut order = std::array::from_fn::<_, CLUSTER_TRIANGLES, _>(|i| i);
+            let order = &mut order[..block.len()];
+            order.sort_unstable_by_key(|&i| block[i].1);
+            let error_m = reduce(
+                p,
+                &fine,
+                order,
+                &mut out.coarse_indices,
+                kit.then_some(&mut out.extra_vertices),
+            );
+            let coarse_count = u32::try_from(out.coarse_indices.len())? - coarse_first;
+            ensure!(
+                coarse_count > 0 && coarse_count % 3 == 0,
+                "empty cluster fallback"
+            );
+            let mut cluster = Cluster {
+                min,
+                max,
+                object_id: p.id,
+                error_m,
+                coarse_first,
+                coarse_count,
+                fine_first: 0,
+                fine_count: 0,
+                page: MISSING,
+                _pad: [0; 3],
+            };
+            if error_m > 0.0 {
+                if out
+                    .pages
+                    .last()
+                    .is_none_or(|page| page.len() + fine.len() > PAGE_INDICES)
+                {
+                    out.pages.push(Vec::with_capacity(PAGE_INDICES));
+                }
+                cluster.page = u32::try_from(out.pages.len() - 1)?;
+                let page = out.pages.last_mut().unwrap();
+                cluster.fine_first = page.len() as u32;
+                cluster.fine_count = fine.len() as u32;
+                for &i in order.iter() {
+                    page.extend_from_slice(&fine[3 * i..3 * i + 3]);
+                }
+            }
+            out.clusters.push(cluster);
+        }
+        out.object_ids.push(p.id);
+    }
+    Ok(out)
+}
+
+pub fn cook(
+    vertices: &[Vertex],
+    indices: &[u32],
+    objects: &[GpuObject],
+    object_ids: &[u32],
+) -> Result<Cooked> {
+    build(&select(vertices, indices, objects, object_ids), false)
+}
+
+fn key(parts: &[Part<'_>]) -> [u8; 32] {
+    let mut h = Sha256::new();
+    h.update(include_bytes!("cluster_geometry.rs"));
+    h.update(if cfg!(target_endian = "little") {
+        b"LE"
+    } else {
+        b"BE"
+    });
+    for p in parts {
+        h.update(p.id.to_le_bytes());
+        h.update(bytemuck::bytes_of(p.object));
+        h.update(bytemuck::cast_slice::<u32, u8>(p.indices));
+        // Keep identical content order while hashing full blocks
+        // instead of one 20-byte record per compression call.
+        let mut batch = [Vertex::zeroed(); 256];
+        for chunk in p.indices.chunks(batch.len()) {
+            for (v, &i) in batch.iter_mut().zip(chunk) {
+                *v = p.vertex(i);
+            }
+            h.update(bytemuck::cast_slice::<_, u8>(&batch[..chunk.len()]));
+        }
+    }
+    h.finalize().into()
+}
+
+fn encode(cooked: &Cooked, key: &[u8; 32]) -> Vec<u8> {
+    let mut bytes = key.to_vec();
+    fn write<T: Pod>(buf: &mut Vec<u8>, data: &[T]) {
+        buf.extend_from_slice(&(data.len() as u64).to_le_bytes());
+        buf.extend_from_slice(bytemuck::cast_slice(data));
+    }
+    write(&mut bytes, &cooked.object_ids);
+    write(&mut bytes, &cooked.clusters);
+    write(&mut bytes, &cooked.coarse_indices);
+    if !cooked.extra_vertices.is_empty() {
+        // Cannot be a page length. Static records stay byte compatible.
+        bytes.extend_from_slice(&u64::MAX.to_le_bytes());
+        write(&mut bytes, &cooked.extra_vertices);
+    }
+    for page in &cooked.pages {
+        write(&mut bytes, page);
+    }
+    let digest = Sha256::digest(&bytes);
+    bytes.extend_from_slice(&digest);
+    bytes
+}
+
+fn decode(bytes: &[u8], key: &[u8; 32]) -> Option<Cooked> {
+    let (body, digest) = bytes.split_at_checked(bytes.len().checked_sub(32)?)?;
+    if Sha256::digest(body).as_slice() != digest {
+        return None;
+    }
+    let mut buf = body.strip_prefix(key)?;
+    fn read<T: Pod>(buf: &mut &[u8]) -> Option<Vec<T>> {
+        let n = usize::try_from(u64::from_le_bytes(buf.split_off(..8)?.try_into().ok()?)).ok()?;
+        let raw = buf.split_off(..n.checked_mul(size_of::<T>())?)?;
+        Some(bytemuck::pod_collect_to_vec(raw))
+    }
+    let object_ids = read(&mut buf)?;
+    let clusters: Vec<Cluster> = read(&mut buf)?;
+    let coarse_indices = read(&mut buf)?;
+    let extra_vertices = if let Some(rest) = buf.strip_prefix(&u64::MAX.to_le_bytes()) {
+        buf = rest;
+        read(&mut buf)?
+    } else {
+        Vec::new()
+    };
+    let mut pages = Vec::new();
+    while !buf.is_empty() {
+        let page: Vec<u32> = read(&mut buf)?;
+        if page.is_empty() || page.len() > PAGE_INDICES {
+            return None;
+        }
+        pages.push(page);
+    }
+    for c in &clusters {
+        let valid = |first: u32, count: u32, len: usize| {
+            count != 0
+                && count % 3 == 0
+                && first
+                    .checked_add(count)
+                    .is_some_and(|end| end as usize <= len)
+        };
+        if !valid(c.coarse_first, c.coarse_count, coarse_indices.len()) {
+            return None;
+        }
+        if c.page == MISSING {
+            if c.error_m != 0.0 || c.fine_count != 0 {
+                return None;
+            }
+        } else if !valid(
+            c.fine_first,
+            c.fine_count,
+            pages.get(c.page as usize)?.len(),
+        ) || c.error_m <= 0.0
+            || !c.error_m.is_finite()
+        {
+            return None;
+        }
+    }
+    Some(Cooked {
+        clusters,
+        coarse_indices,
+        pages,
+        object_ids,
+        cache_hit: true,
+        cache_id: Some(key.iter().map(|b| format!("{b:02x}")).collect()),
+        stream_kit: None,
+        extra_vertices,
+    })
+}
+
+/// Optional per-batch content cache. An unreadable, incomplete or stale file
+/// is a miss. A read-only cache directory does not prevent rendering.
+pub fn cook_cached(
+    vertices: &[Vertex],
+    indices: &[u32],
+    objects: &[GpuObject],
+    object_ids: &[u32],
+    cache_dir: Option<&Path>,
+) -> Result<Cooked> {
+    cook_cached_inner(vertices, indices, objects, object_ids, cache_dir, false)
+}
+
+pub(crate) fn cook_kit_cached(
+    vertices: &[Vertex],
+    indices: &[u32],
+    object: GpuObject,
+    cache_dir: Option<&Path>,
+) -> Result<Cooked> {
+    ensure!(
+        object.base_vertex == 0
+            && object.first_index == 0
+            && vertices.len() <= u32::MAX as usize / 2,
+        "kit cluster input must be a local building"
+    );
+    cook_cached_inner(vertices, indices, &[object], &[0], cache_dir, true)
+}
+
+fn cook_cached_inner(
+    vertices: &[Vertex],
+    indices: &[u32],
+    objects: &[GpuObject],
+    object_ids: &[u32],
+    cache_dir: Option<&Path>,
+    kit: bool,
+) -> Result<Cooked> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SERIAL: AtomicU64 = AtomicU64::new(0);
+    let Some(dir) = cache_dir else {
+        return build(&select(vertices, indices, objects, object_ids), kit);
+    };
+    let parts = select(vertices, indices, objects, object_ids);
+    if parts.is_empty() {
+        return Ok(Cooked::default());
+    }
+    let mut key = key(&parts);
+    if kit {
+        let mut h = Sha256::new();
+        h.update(b"kit-local");
+        h.update((vertices.len() as u64).to_le_bytes());
+        h.update(key);
+        key = h.finalize().into();
+    }
+    let hex: String = key.iter().map(|b| format!("{b:02x}")).collect();
+    let path = dir.join(format!("clusters-{hex}.bin"));
+    if let Ok(bytes) = std::fs::read(&path)
+        && let Some(cooked) = decode(&bytes, &key)
+        && cooked
+            .object_ids
+            .iter()
+            .copied()
+            .eq(parts.iter().map(|part| part.id))
+    {
+        return Ok(cooked);
+    }
+    let mut cooked = build(&parts, kit)?;
+    cooked.cache_id = Some(hex);
+    if std::fs::create_dir_all(dir).is_ok() {
+        let tmp = path.with_extension(format!(
+            "{}.{}.tmp",
+            std::process::id(),
+            SERIAL.fetch_add(1, Ordering::Relaxed)
+        ));
+        if std::fs::write(&tmp, encode(&cooked, &key))
+            .and_then(|_| std::fs::rename(&tmp, &path))
+            .is_err()
+        {
+            let _ = std::fs::remove_file(&tmp);
+        }
+    }
+    Ok(cooked)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scene::ObjectKind;
+    use std::collections::BTreeMap;
+
+    fn grid(n: u32) -> (Vec<Vertex>, Vec<u32>, GpuObject) {
+        // A slight ridge along the centre; indices local to a non-zero base.
+        let mut vs = vec![Vertex::zeroed()];
+        let mut ix = vec![u32::MAX; 3];
+        for y in 0..=n {
+            for x in 0..=n {
+                let z = if x == n / 2 { 0.25 } else { 0.0 };
+                vs.push(Vertex {
+                    pos: [x as f32, y as f32, z],
+                    normal: 0,
+                    color: 0x12,
+                });
+                if x < n && y < n {
+                    let i = y * (n + 1) + x;
+                    let j = i + n + 1;
+                    ix.extend([i, i + 1, j + 1, i, j + 1, j]);
+                }
+            }
+        }
+        let obj = GpuObject::new(
+            ObjectKind::Model,
+            [0.0; 3],
+            [n as f32, n as f32, 0.25],
+            3,
+            ix.len() as u32 - 3,
+            1,
+        );
+        (vs, ix, obj)
+    }
+
+    fn pinned<'a>(data: &'a Cooked, cluster: &Cluster) -> &'a [u32] {
+        &data.coarse_indices
+            [cluster.coarse_first as usize..(cluster.coarse_first + cluster.coarse_count) as usize]
+    }
+
+    fn detail<'a>(data: &'a Cooked, cluster: &Cluster) -> &'a [u32] {
+        if cluster.page == MISSING {
+            return pinned(data, cluster);
+        }
+        &data.pages[cluster.page as usize]
+            [cluster.fine_first as usize..(cluster.fine_first + cluster.fine_count) as usize]
+    }
+
+    fn outline(ix: &[u32]) -> BTreeMap<(u32, u32), i32> {
+        let mut edges = BTreeMap::new();
+        for tri in ix.chunks_exact(3) {
+            for k in 0..3 {
+                let (a, b) = (tri[k], tri[(k + 1) % 3]);
+                *edges.entry((a.min(b), a.max(b))).or_insert(0) += if a < b { 1 } else { -1 };
+            }
+        }
+        edges.retain(|_, count| *count != 0);
+        edges
+    }
+
+    #[test]
+    fn cluster_geometry_mixed_pages_preserve_patch_boundaries_and_exact_detail() {
+        let (vs, ix, obj) = grid(40);
+        let data = cook(&vs, &ix, &[obj], &[0, 0]).unwrap();
+        assert_eq!(data.object_ids, [0]);
+        assert_eq!(size_of::<Cluster>(), 64);
+        assert!(data.pages.len() > 1);
+        assert!(data.pages.iter().all(|p| p.len() <= PAGE_INDICES));
+        assert!(data.coarse_indices.len() < obj.index_count as usize);
+        let mut mixed = Vec::new();
+        let mut fine = Vec::new();
+        for (i, c) in data.clusters.iter().enumerate() {
+            let (a, b) = (pinned(&data, c), detail(&data, c));
+            assert_eq!(outline(a), outline(b));
+            assert_eq!(c.error_m > 0.0, a.len() < b.len());
+            assert!(b.len() <= CLUSTER_TRIANGLES * 3);
+            for &index in b {
+                let v = vs[index as usize + 1];
+                assert!((0..3).all(|j| (c.min[j]..=c.max[j]).contains(&v.pos[j])));
+            }
+            mixed.extend_from_slice(if i % 2 == 0 { a } else { b });
+            fine.extend_from_slice(b);
+        }
+        let sorted = |v: &[u32]| {
+            let mut tris: Vec<_> = v.chunks_exact(3).map(|t| [t[0], t[1], t[2]]).collect();
+            tris.sort_unstable();
+            tris
+        };
+        assert_eq!(sorted(&fine), sorted(&ix[3..]));
+        assert_eq!(outline(&mixed), outline(&ix[3..]));
+    }
+
+    #[test]
+    fn cluster_geometry_bounds_displacement_and_rejects_open_fans() {
+        let vs = [
+            [0., 0., 0.25],
+            [1., 0., 0.],
+            [0., 1., 0.],
+            [-1., 0., 0.],
+            [0., -1., 0.],
+        ]
+        .map(|pos| Vertex {
+            pos,
+            normal: 0,
+            color: 0x12,
+        });
+        let ix = [0, 1, 2, 0, 2, 3, 0, 3, 4, 0, 4, 1];
+        let obj = GpuObject::new(ObjectKind::Kit, [-1., -1., 0.], [1., 1., 0.25], 0, 12, 0);
+        let data = cook(&vs, &ix, &[obj], &[0]).unwrap();
+        let c = data.clusters[0];
+        assert_eq!(c.coarse_count, 6);
+        let displacement = 1.0625_f64.sqrt();
+        assert!((c.error_m as f64) >= displacement && (c.error_m as f64) < displacement + 1e-6);
+        assert_eq!(outline(pinned(&data, &c)), outline(&ix));
+        // The same centre, split at a material seam, must stay pinned.
+        let mut split = vs.to_vec();
+        split.push(Vertex {
+            color: 0x13,
+            ..vs[0]
+        });
+        let mut open = ix;
+        open[0] = 5;
+        let data = cook(&split, &open, &[obj], &[0]).unwrap();
+        assert!(data.pages.is_empty());
+        assert_eq!(data.coarse_indices, open);
+        assert_eq!(data.clusters[0].page, MISSING);
+    }
+
+    #[test]
+    fn cluster_geometry_emits_original_face_order_on_both_lods() {
+        // More than one spatial patch. A reversed raster scan makes
+        // source order different from the spatial order even on a plane.
+        let (vs, mut ix, obj) = grid(18);
+        let scan: Vec<_> = ix[3..].chunks_exact(3).rev().flatten().copied().collect();
+        ix[3..].copy_from_slice(&scan);
+        let data = cook(&vs, &ix, &[obj], &[0]).unwrap();
+        let parts = select(&vs, &ix, std::slice::from_ref(&obj), &[0]);
+        let partitioned = partition(&parts[0]);
+        assert!(partitioned.windows(2).any(|w| w[0].1 > w[1].1));
+        assert!(!data.pages.is_empty());
+        for (patch, c) in partitioned.chunks(CLUSTER_TRIANGLES).zip(&data.clusters) {
+            let mut offsets: Vec<_> = patch.iter().map(|p| p.1).collect();
+            offsets.sort_unstable();
+            let expected: Vec<_> = offsets
+                .iter()
+                .flat_map(|&i| &scan[i..i + 3])
+                .copied()
+                .collect();
+            assert_eq!(detail(&data, c), expected);
+            // At most one corner of a surviving triangle moves. Its two
+            // unchanged corners identify it in the original face stream.
+            let mut original = expected.chunks_exact(3);
+            for face in pinned(&data, c).chunks_exact(3) {
+                assert!(
+                    original.any(|t| { t.iter().zip(face).filter(|(a, b)| a == b).count() >= 2 }),
+                    "coarse faces are not a source-ordered subsequence"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn cluster_geometry_starvation_and_recovery_keep_pinned_fallback() {
+        let (vs, ix, obj) = grid(50);
+        let data = cook(&vs, &ix, &[obj], &[0]).unwrap();
+        let mut resident = Residency::new(data.pages.len(), 2);
+        let requests = [0, 0, MISSING, 1, 2];
+        assert!(resident.update(&requests, 0).is_empty());
+        assert!(resident.slots().iter().all(|&slot| slot == MISSING));
+        assert_eq!(resident.update(&requests, 1), [Upload { page: 0, slot: 0 }]);
+        assert_eq!(resident.update(&requests, 1), [Upload { page: 1, slot: 1 }]);
+        assert!(resident.update(&requests, 2).is_empty());
+        assert_eq!(resident.update(&[2, 0], 1), [Upload { page: 2, slot: 1 }]);
+        assert_eq!(resident.slots()[1], MISSING);
+        assert_eq!(resident.update(&[1, 2], 2), [Upload { page: 1, slot: 0 }]);
+        let mut selected = Vec::new();
+        for c in &data.clusters {
+            let fine = c.page != MISSING && resident.slots()[c.page as usize] != MISSING;
+            selected.extend_from_slice(if fine {
+                detail(&data, c)
+            } else {
+                pinned(&data, c)
+            });
+        }
+        assert_eq!(outline(&selected), outline(&ix[3..]));
+        assert!(Residency::new(3, 0).update(&[0], 1).is_empty());
+    }
+
+    #[test]
+    fn cluster_geometry_passes_through_malformed_blend_and_unselected_objects() {
+        let (vs, ix, obj) = grid(4);
+        let mut objects = [obj; 6];
+        objects[1].kind |= BLEND_BIT;
+        objects[2].index_count -= 1;
+        objects[3].first_index = u32::MAX;
+        objects[4].base_vertex = -1;
+        objects[5].index_count = 3;
+        let data = cook(&vs, &ix, &objects, &[1, 2, 3, 4, 5, 999]).unwrap();
+        assert!(data.object_ids.is_empty() && data.clusters.is_empty());
+        let mut corrupt = vs;
+        corrupt[1].pos[0] = f32::NAN;
+        assert!(
+            cook(&corrupt, &ix, &objects, &[0])
+                .unwrap()
+                .object_ids
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn cluster_geometry_cache_is_local_and_corruption_is_a_miss() {
+        let (mut vs, ix, obj) = grid(12);
+        let objects = [obj];
+        let k = key(&select(&vs, &ix, &objects, &[0]));
+        let built = cook(&vs, &ix, &objects, &[0]).unwrap();
+        let mut bytes = encode(&built, &k);
+        let read = decode(&bytes, &k).unwrap();
+        assert!(read.cache_hit);
+        assert_eq!(read.clusters, built.clusters);
+        assert_eq!(read.pages, built.pages);
+        assert_eq!(read.coarse_indices, built.coarse_indices);
+        vs[0].color ^= 1; // outside the selected range
+        assert_eq!(key(&select(&vs, &ix, &objects, &[0])), k);
+        vs[1].normal ^= 1;
+        let changed = key(&select(&vs, &ix, &objects, &[0]));
+        assert_ne!(changed, k);
+        assert!(decode(&bytes, &changed).is_none());
+        assert!(decode(&bytes[..20], &k).is_none());
+        bytes[50] ^= 1;
+        assert!(decode(&bytes, &k).is_none());
+    }
+}

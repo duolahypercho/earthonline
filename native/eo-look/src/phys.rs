@@ -468,4 +468,24 @@ mod tests {
         let ratio = lit / luminance(es);
         assert!((3.0..9.0).contains(&ratio), "sunlit / shadowed {ratio}");
     }
+
+    #[test]
+    fn open_shade_and_sunlight_are_daylight_illuminants() {
+        // The shade card's hour (14:00, day 265, clear). Blue/red in linear sRGB of the
+        // CIE daylight illuminants (CIE 15, chromaticity from the colour temperature):
+        // D50 0.613, D60 0.874, D70 1.118, D120 1.983, D250 2.839. A sunlit ground's light
+        // (sun and sky) lies between D50 and D60. An open shade's light (the sky alone) is
+        // bluer than the camera makers' shade presets, 7000 K and 8000 K, which include a
+        // street's warm return, and stays on the CIE daylight locus, which CIE 15 defines
+        // up to 25000 K. Measured horizontal daylight (sun and sky, 2600 spectra over two
+        // years) reached 34573 K (Hernandez-Andres et al. 2001, JOSA A 18(6) 1325), so the
+        // sky alone may lie anywhere up to the locus's end.
+        let s = crate::sun::sun_at(265.0, 14.0);
+        let d = Daylight::new(s.dir(), 1.0, 1.0);
+        let up = d.face_split([0.0, 1.0, 0.0]);
+        let lit = (up.sun[2] + up.sky[2]) / (up.sun[0] + up.sky[0]);
+        let shade = up.sky[2] / up.sky[0];
+        assert!((0.613..0.874).contains(&lit), "sunlit blue/red {lit}");
+        assert!((1.118..2.839).contains(&shade), "open shade blue/red {shade}");
+    }
 }

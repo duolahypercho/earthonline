@@ -24,6 +24,22 @@ struct FlParams {
 @group(2) @binding(0) var<storage, read> fl_lamps: array<FarLamp>;
 @group(2) @binding(1) var<uniform> fl: FlParams;
 
+// sf:LAMP_OWNERSHIP+
+// (`--lamp-ownership`, with `--source-lighting`) one lens per lamp: the sky
+// gather's bit for each static lamp whose near lens is the lamp's this frame
+// (sky_lights.wgsl `lt_far_lens`: the lens, while it shows more of the lamp
+// than this sprite; then this sprite, so the lamp is as bright as its
+// brighter draw was before the switch).
+@group(2) @binding(2) var<storage, read> fl_claims: array<u32>;
+
+// The near gather marks individual source indices, not a distance band.
+// The short binding has only the indirect header when FX cannot run.
+fn fl_has_core(index: u32) -> bool {
+    let word = 8u + (index >> 5u);
+    return word < arrayLength(&fl_claims) && (fl_claims[word] & (1u << (index & 31u))) != 0u;
+}
+
+// sf:end
 struct FlOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) uv: vec2<f32>,
@@ -50,6 +66,9 @@ fn far_lamp_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32)
     if (d < fl.range.x || z < 1.0) {
         return out;
     }
+// sf:LAMP_OWNERSHIP+
+    if (fl_has_core(ii)) { return out; }
+// sf:end
     let fade = smoothstep(fl.range.x, fl.range.y, d);
     // The metres one pixel spans at this depth; the sprite's radius in metres.
     let px_m = z * fl.px.x;

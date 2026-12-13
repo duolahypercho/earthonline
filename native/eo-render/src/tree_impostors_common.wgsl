@@ -79,7 +79,13 @@ fn ti_dither(p: vec2<f32>) -> f32 {
 // A view's texel at p (the view's plane, -1..1 across its square; outside: nothing), at a
 // level of `side` px a view (its texels' half kept inside the view, so no neighbour bleeds in).
 fn ti_view_uv(g: vec2<f32>, p: vec2<f32>, lod: f32, side: f32) -> vec2<f32> {
+    return ti_page_uv(g, p, lod, side, 1.0);
+}
+
+// Each page contains a smaller grid of larger views. Its individual
+// frames are still isolated at both levels of a trilinear sample.
+fn ti_page_uv(g: vec2<f32>, p: vec2<f32>, lod: f32, side: f32, scale: f32) -> vec2<f32> {
     let uv = vec2<f32>(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
-    let half = 0.5 * exp2(ceil(lod)) / side; // (the coarser of the two levels a fractional one blends)
-    return (g + clamp(uv, vec2<f32>(half), vec2<f32>(1.0 - half))) / f32(TI_GRID);
+    let half = 0.5 * exp2(ceil(lod)) / (side * scale); // (the coarser of the two levels a fractional one blends)
+    return (g + clamp(uv, vec2<f32>(half), vec2<f32>(1.0 - half))) * scale / f32(TI_GRID);
 }

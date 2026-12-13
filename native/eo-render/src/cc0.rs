@@ -211,8 +211,8 @@ fn set_a_loaded() -> impl Iterator<Item = &'static ac::SetDef> {
 /// track walls take (loaded here only when set A has not loaded it), the 4K brushed stainless
 /// steel (`Metal009`) for transit hardware, the 4K yellow ADA truncated-dome platform warning
 /// tiles (`TactilePaving003`), and the 4K raw architectural cast concrete (`Concrete042A`) for
-/// William Mitchell's brutalist wall reliefs and platform coping edges. Off: none loaded, the
-/// arrays as before.
+/// William Mitchell's brutalist wall reliefs and platform coping edges. Granite001B
+/// is also used on its own by City Hall with `--dome-cladding`.
 pub use ac::STATION_SETS;
 
 static STATION_ON: AtomicBool = AtomicBool::new(false);
@@ -226,9 +226,36 @@ pub fn station_sets_on() -> bool {
     STATION_ON.load(Ordering::Relaxed)
 }
 
-/// The stations' loaded sets, in layer order (none already in set A's).
+const DRESSED_GRANITE: &str = "Granite001B";
+
+/// City Hall's Raymond granite (towers3.rs). The honed scan has no baked
+/// block seams across shafts and mouldings. A base-only CC0 installation
+/// still has granite_wall. Choose once so array sizes, uploads and material
+/// indices agree even if optional downloads finish while the city is open.
+fn city_hall_granite() -> Option<&'static str> {
+    static SET: OnceLock<Option<&'static str>> = OnceLock::new();
+    *SET.get_or_init(|| {
+        if !eo_landmarks::towers::dome_cladding_enabled() {
+            return None;
+        }
+        let present = ac::root().is_some_and(|root| {
+            ac::Cc0Manifest::get().asset(DRESSED_GRANITE).is_some_and(|a| {
+                a.files.iter().filter(|f| f.role != "archive").all(|f| {
+                    std::fs::metadata(root.join(&f.path)).is_ok_and(|m| m.is_file() && m.len() == f.bytes)
+                })
+            })
+        });
+        Some(if present { DRESSED_GRANITE } else { "granite_wall" })
+    })
+}
+
+/// Share just the granite with City Hall when station textures are off.
+fn station_scans(set_a: u32, on: bool, hall: Option<&'static str>) -> impl Iterator<Item = &'static ac::SetDef> {
+    STATION_SETS.iter().filter(move |d| (on || Some(d.id) == hall) && !set_a_loaded_for(set_a).any(|a| a.id == d.id))
+}
+
 fn station_loaded_for(set_a: u32, on: bool) -> impl Iterator<Item = &'static ac::SetDef> {
-    STATION_SETS.iter().filter(move |d| on && !set_a_loaded_for(set_a).any(|a| a.id == d.id))
+    station_scans(set_a, on, city_hall_granite())
 }
 
 fn station_loaded() -> impl Iterator<Item = &'static ac::SetDef> {
@@ -273,9 +300,37 @@ pub fn gas_station_sets_on() -> bool {
     GAS_STATION_ON.load(Ordering::Relaxed)
 }
 
+// The cool dome shares the unjointed micrograin, never the other
+// machinery maps. Choose the optional layer before building any tables.
+const CLADDING_GRAIN: &str = "Metal029";
+static CLADDING_GRAIN_ON: AtomicBool = AtomicBool::new(false);
+
+pub fn set_cladding_grain(on: bool) {
+    let present = on && ac::root().is_some_and(|root| {
+        ac::Cc0Manifest::get().asset(CLADDING_GRAIN).is_some_and(|a| {
+            a.files.iter().filter(|f| f.role != "archive").all(|f| {
+                std::fs::metadata(root.join(&f.path)).is_ok_and(|m| m.is_file() && m.len() == f.bytes)
+            })
+        })
+    });
+    CLADDING_GRAIN_ON.store(present, Ordering::Relaxed);
+}
+
+fn machinery_scans(station: bool, grain: bool) -> impl Iterator<Item = &'static ac::SetDef> {
+    GAS_STATION_SETS.iter().filter(move |d| station || (grain && d.id == CLADDING_GRAIN))
+}
+
 fn gas_station_loaded() -> impl Iterator<Item = &'static ac::SetDef> {
-    let on = gas_station_sets_on();
-    GAS_STATION_SETS.iter().filter(move |_| on)
+    machinery_scans(gas_station_sets_on(), CLADDING_GRAIN_ON.load(Ordering::Relaxed))
+}
+
+#[test]
+fn cladding_grain_is_independent_of_machinery_and_not_duplicated() {
+    let ids = |s, g| machinery_scans(s, g).map(|d| d.id).collect::<Vec<_>>();
+    assert!(ids(false, false).is_empty());
+    assert_eq!(ids(false, true), vec!["Metal029"]);
+    assert_eq!(ids(true, false), ids(true, true));
+    assert_eq!(ids(true, true).iter().filter(|id| **id == CLADDING_GRAIN).count(), 1);
 }
 
 fn terrain_layers() -> usize {
@@ -669,12 +724,16 @@ pub fn structure_class_for(key: &str, flags: u32) -> Option<ClassUse> {
     {
         return Some(cu("blue_metal_plate", None, MODE_PAINTED, DRIVE_NONE, 0.50, 0.0, 0.18, 0.65));
     }
+    // The thin exposed rafters need a square wood scan with a roughness map.
+    if key == "structure:dragon-gate:wood" {
+        return Some(cu("Planks010", None, MODE_DETAIL, DRIVE_NONE, 0.95, 0.0, 0.22, 0.72));
+    }
     // Tagged architectural stone, granite, masonry, stucco, and timber.
     if key.ends_with(":granite") || key.contains(":granite:") {
         return Some(cu("granite_wall", None, MODE_DETAIL, DRIVE_NONE, 0.90, 0.0, 0.35, 0.85));
     }
     if key.ends_with(":stone") || key.contains(":stone:") {
-        return Some(cu("white_sandstone_blocks_02", None, MODE_DETAIL, DRIVE_NONE, 0.85, 0.0, 0.32, 0.82));
+        return Some(architectural_stone(key, city_hall_granite()));
     }
     if key.ends_with(":brick") || key.contains(":brick:") {
         return Some(cu("red_bricks_04", None, MODE_DETAIL, DRIVE_NONE, 1.00, 0.0, 0.40, 0.88));
@@ -724,6 +783,15 @@ pub fn structure_class_for(key: &str, flags: u32) -> Option<ClassUse> {
 /// layer and drawn by the street material: cc0.wgsl `cc0_street_concrete`.)
 pub fn structure_class(key: &str) -> Option<ClassUse> {
     structure_class_for(key, 0)
+}
+
+fn architectural_stone(key: &str, hall: Option<&'static str>) -> ClassUse {
+    // MODE_DETAIL normalises each channel to retain the model's cool grey.
+    let scan = match (key, hall) {
+        ("landmark:city-hall:stone", Some(scan)) => scan,
+        _ => "white_sandstone_blocks_02",
+    };
+    cu(scan, None, MODE_DETAIL, DRIVE_NONE, 0.85, 0.0, 0.32, 0.82)
 }
 
 /// The scans' measures, per layer.
@@ -1054,14 +1122,25 @@ pub fn wgsl_constants(scoring_m: f32) -> String {
         // (a layer index past the arrays when the terrain's sets are off: never sampled then, GG3_MATERIALS false)
         s.push_str(&format!("const CC0_L_{}: i32 = {};\n", d.id.to_uppercase(), ac::MATERIAL_SETS.len() + k));
     }
-    // (set A) a loaded set's layer; a set not loaded is -1, read only by code its use compiles in
-    if set_a_uses() != 0 {
-        for (_, d) in SET_A_SETS.iter() {
-            s.push_str(&format!("const CC0_L_{}: i32 = {};\n", d.id.to_uppercase(), layer_of(d.id).map_or(-1, |l| l as i32)));
-        }
+    // WGSL resolves names even in disabled branches of the shared draw
+    // module. Keep unloaded layers at the same -1 sentinel as partial sets.
+    for (_, d) in SET_A_SETS.iter() {
+        s.push_str(&format!("const CC0_L_{}: i32 = {};\n", d.id.to_uppercase(), layer_of(d.id).map_or(-1, |l| l as i32)));
+    }
+    // Optional station scans may follow terrain and set A. The railway
+    // uses their resolved indices, never a fixed layer or a duplicate array.
+    for id in ["Marble012", "Metal009", "Concrete042A", "TactilePaving003", "Rubber004"] {
+        let layer = layer_of(id).map_or(-1, |i| i as i32);
+        s.push_str(&format!("const RAIL_{}: i32 = {layer};\n", id.to_uppercase()));
     }
     // (`--gas-station`) opt-in wash-cloth layer constant (-1 when gas-station sets are off).
     s.push_str(&format!("const CC0_L_FABRIC030: i32 = {};\n", layer_of("Fabric030").map_or(-1, |l| l as i32)));
+    let grain = if CLADDING_GRAIN_ON.load(Ordering::Relaxed) {
+        layer_of(CLADDING_GRAIN).map_or(-1, |l| l as i32)
+    } else {
+        -1
+    };
+    s.push_str(&format!("const CC0_L_CLADDING_GRAIN: i32 = {grain};\n"));
     s.push_str(&format!("const CC0_MAT_LAYERS: u32 = {}u;\n", material_layers()));
     s.push_str(&format!(
         "const CC0_SLOT_SIDE: i32 = {SLOT_SIDE};\nconst CC0_SLOTS: u32 = {SLOTS}u;\nconst CC0_CELLS: u32 = {}u;\nconst CC0_MAX_DECALS: u32 = {}u;\nconst CC0_TILE_M: f32 = {:.1};\n",
@@ -1587,6 +1666,19 @@ mod tests {
     }
 
     #[test]
+    fn chinatown_materials_use_registered_scans() {
+        let mut set = eo_landmarks::LandmarkSet::default();
+        eo_landmarks::dragon_gate::add(&mut set, &|_, _| 0.0);
+        for s in set.structures {
+            let class = match &s.kit {
+                Some(name) => kit_class(name),
+                None => structure_class(&format!("structure:{}", s.name)),
+            }.expect("gate finish");
+            assert!(layer_of(class.a).is_some(), "{}: {}", s.name, class.a);
+        }
+    }
+
+    #[test]
     fn every_class_names_a_set() {
         for name in [
             "painted-clapboard",
@@ -1617,6 +1709,32 @@ mod tests {
         assert!(wgsl_constants(0.914).contains("const GG2_SAND: bool"));
         assert_eq!(slot_of((-1, -1)), 63);
         assert_eq!(slot_of((8, 0)), 0);
+    }
+
+    #[test]
+    fn city_hall_dressed_granite_is_opt_in_and_shared() {
+        let key = "landmark:city-hall:stone";
+        let granite = Some(DRESSED_GRANITE);
+        assert_eq!(architectural_stone(key, None).a, "white_sandstone_blocks_02");
+        assert_eq!(architectural_stone("structure:wall:stone", granite).a, "white_sandstone_blocks_02");
+        let stone = architectural_stone(key, granite);
+        assert_eq!((stone.a, stone.mode), ("Granite001B", MODE_DETAIL));
+        let alone: Vec<_> = station_scans(0, false, granite).map(|s| s.id).collect();
+        assert_eq!(alone, [stone.a]);
+        for set_a in [0, SET_A_STUCCO_WEAR] {
+            let shared: Vec<_> = station_scans(set_a, true, granite).map(|s| s.id).collect();
+            assert_eq!(shared, station_scans(set_a, true, None).map(|s| s.id).collect::<Vec<_>>());
+            assert_eq!(shared.iter().filter(|&&id| id == stone.a).count(), 1);
+        }
+        let fallback = Some("granite_wall");
+        assert_eq!(station_scans(0, false, fallback).count(), 0);
+        let fallback_stone = architectural_stone(key, fallback);
+        assert_eq!(fallback_stone.a, "granite_wall");
+        assert!(ac::MATERIAL_SETS.iter().any(|d| d.id == fallback_stone.a));
+        let scan = ac::Cc0Manifest::get().asset(stone.a).unwrap();
+        for role in ["albedo", "normal", "height", "roughness"] {
+            assert!(ac::is_4k_resolution(&scan.file(role).expect(role).resolution));
+        }
     }
 
     #[test]
@@ -1652,6 +1770,9 @@ mod tests {
         // Parks, plazas, seawalls & shared tag conventions
         check("structure:ggp:park", 0, "Grass004", MODE_DETAIL);
         check("structure:ggp:grass", 0, "Grass004", MODE_DETAIL);
+        check("structure:palace-of-fine-arts:granite", 0, "granite_wall", MODE_DETAIL);
+        check("structure:palace-of-fine-arts:grass", 0, "Grass004", MODE_DETAIL);
+        check("structure:palace-of-fine-arts:wood", 0, "WoodSiding009", MODE_DETAIL);
         check("structure:ocean-beach-seawall:planting", 0, "park_dirt", MODE_DETAIL);
         check("structure:ocean-beach-seawall:concrete", 0, "wood_textured_concrete", MODE_DETAIL);
         check("structure:civic:plaza", 0, "patterned_concrete_pavers", MODE_PLAZA);

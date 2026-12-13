@@ -1,0 +1,650 @@
+//! Bounded extension of the static draw for buildings that arrive after
+//! launch. Worker output is local to a building. Only the resident callback
+//! knows the live object offset. No moving leaf, glass split or room range
+//! participates in the replacement.
+use super::{Camera, Cluster, ClusterDraw, ClusterSample, Cooked, KitConfig, Stream, Zeroable};
+use crate::{
+    cluster_geometry::{CLUSTER_TRIANGLES, MISSING, PAGE_INDICES, cook_kit_cached},
+    kit::{PackArrival, RUNG_NEAR},
+    scene::{GpuObject, ObjectKind, Vertex},
+};
+use glam::Vec3;
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+pub(super) const BANKS: usize = 16;
+pub(super) const CLUSTERS: usize = 128;
+pub(super) const WORDS: usize = CLUSTERS * CLUSTER_TRIANGLES * 3;
+pub(super) const PAGES: usize = CLUSTERS.div_ceil(PAGE_INDICES / (3 * CLUSTER_TRIANGLES));
+const PER_TILE: usize = 4;
+const OFFERS: usize = BANKS * 4;
+
+pub(crate) struct Candidate {
+    pub(super) object: u32,
+    pub(super) vertex_start: u32,
+    pub(super) vertex_count: u32,
+    pub(super) min: Vec3,
+    pub(super) max: Vec3,
+    pub(super) mesh: Arc<Cooked>,
+}
+
+impl Candidate {
+    fn score(&self, r: &Roster) -> (bool, u32) {
+        let d = r.eye.clamp(self.min, self.max) - r.eye;
+        let outside = !crate::camera::aabb_visible(&r.planes, self.min, self.max);
+        (outside, (1. + d.length_squared()).to_bits())
+    }
+}
+
+/// Order a pack's eligible opaque parents before cooking any of them.
+/// Keep the worker's widened pitch and aim for the actual horizontal
+/// view first. The view never enters the building's bake or cache key.
+fn priority(view: Option<&crate::view_detail::ViewCone>, min: Vec3, max: Vec3) -> (bool, u32) {
+    let Some(view) = view.filter(|v| !v.blind) else {
+        return (false, 0);
+    };
+    let distance = view.eye.distance(view.eye.clamp(min, max));
+    let outside = !view.sees_box(min, max) || view.off_centre(min, max) > view.half_h;
+    (outside, view.importance(min, max, distance).to_bits())
+}
+
+/// Runs on the kit worker after the exact opaque/glass partition. Counts
+/// use the same order as KitRuntime::make_job. A cache miss or unsupported
+/// layout always leaves the original draw available.
+pub(crate) fn prepare(
+    a: &PackArrival,
+    config: &KitConfig,
+    view: Option<&crate::view_detail::ViewCone>,
+) -> Vec<Candidate> {
+    if a.pack.rung != RUNG_NEAR {
+        return Vec::new();
+    }
+    let (Ok(vertices), Ok(indices)) = (
+        bytemuck::try_cast_slice::<u8, Vertex>(&a.vbytes),
+        bytemuck::try_cast_slice::<u8, u32>(&a.ibytes),
+    ) else {
+        return Vec::new();
+    };
+    let mut offsets = Vec::with_capacity(PER_TILE);
+    let mut object = 0;
+    for (bi, b) in a.pack.buildings.iter().enumerate() {
+        let glass = a.opaque_glass_counts.get(bi).copied().unwrap_or(0);
+        let count = b
+            .index_count
+            .saturating_sub(b.tier_a_index_count)
+            .saturating_sub(glass);
+        if b.door_count == 0 && (CLUSTER_TRIANGLES * 3 * 2..=WORDS).contains(&(count as usize)) {
+            let key = (
+                priority(view, b.min.into(), b.max.into()),
+                std::cmp::Reverse(count),
+                object,
+                bi,
+            );
+            let rank = offsets.partition_point(|v| v < &key);
+            if rank < PER_TILE {
+                if offsets.len() == PER_TILE {
+                    offsets.pop();
+                }
+                offsets.insert(rank, key);
+            }
+        }
+        object += u32::from(count > 0) + u32::from(glass > 0) + u32::from(b.tier_a_index_count > 0);
+    }
+    offsets
+        .into_iter()
+        .filter_map(|(_, size, object, bi)| {
+            let b = &a.pack.buildings[bi];
+            let v = vertices
+                .get(b.vertex_start as usize..)?
+                .get(..b.vertex_count as usize)?;
+            let i = indices
+                .get(b.index_start as usize..)?
+                .get(..size.0 as usize)?;
+            let parent = GpuObject::new(ObjectKind::Kit, b.min, b.max, 0, size.0, 0);
+            let mesh = cook_kit_cached(v, i, parent, config.cache_dir.as_deref()).ok()?;
+            if mesh.object_ids != [0]
+                || mesh.clusters.is_empty()
+                || mesh.clusters.len() > CLUSTERS
+                || mesh.coarse_indices.len() > WORDS
+                || mesh.pages.len() > PAGES
+                || mesh.extra_vertices.len() > 2048
+                || mesh.clusters.iter().any(|c| c.coarse_count == 0)
+            {
+                return None;
+            }
+            Some(Candidate {
+                object,
+                vertex_start: b.vertex_start,
+                vertex_count: b.vertex_count,
+                min: b.min.into(),
+                max: b.max.into(),
+                mesh: Arc::new(mesh),
+            })
+        })
+        .collect()
+}
+
+/// Keep the original pack indices, door and RT ranges unchanged. Coarse
+/// corner copies share the ordinary per-frame kit vertex upload budget.
+pub(crate) fn pack_corners(a: &mut PackArrival, candidates: &mut [Candidate]) {
+    for candidate in candidates {
+        let mesh = Arc::get_mut(&mut candidate.mesh).expect("the kit worker owns the fresh cook");
+        if mesh.extra_vertices.is_empty() {
+            continue;
+        }
+        let offset = a.nv - candidate.vertex_start - candidate.vertex_count;
+        for index in &mut mesh.coarse_indices {
+            if *index >= candidate.vertex_count {
+                *index += offset;
+            }
+        }
+        a.vbytes
+            .extend_from_slice(bytemuck::cast_slice(&mesh.extra_vertices));
+        a.nv += mesh.extra_vertices.len() as u32;
+        mesh.extra_vertices = Vec::new();
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Roster {
+    // Only resident near tiles, keyed by the live GPU object address.
+    candidates: BTreeMap<u32, (u32, Candidate)>,
+    active: [Option<u32>; BANKS],
+    // Feedback from a previous owner cannot fault in pages or identify
+    // samples for its successor, even if both have the same object ID.
+    born: [u64; BANKS],
+    eye: Vec3,
+    planes: [glam::Vec4; 6],
+}
+
+impl Roster {
+    pub(super) fn current(&self, bank: usize, serial: u64) -> bool {
+        self.active[bank].is_some() && self.born[bank] <= serial
+    }
+
+    fn next(&self) -> Option<(usize, u32)> {
+        let score = |id: u32| self.candidates[&id].1.score(self);
+        let candidate = self
+            .candidates
+            .keys()
+            .copied()
+            .filter(|&id| !self.active.contains(&Some(id)))
+            .min_by_key(|&id| (score(id), id))?;
+        if let Some(bank) = self.active.iter().position(Option::is_none) {
+            return Some((bank, candidate));
+        }
+        let (bank, victim) = self
+            .active
+            .iter()
+            .enumerate()
+            .map(|(i, id)| (i, id.unwrap()))
+            .max_by_key(|&(_, id)| (score(id), id))?;
+        // Avoid repeatedly admitting equally distant neighbors while walking.
+        let (new_outside, new_distance) = score(candidate);
+        let (old_outside, old_distance) = score(victim);
+        (new_outside < old_outside
+            || (new_outside == old_outside
+                && f32::from_bits(new_distance) * 1.25 < f32::from_bits(old_distance)))
+        .then_some((bank, candidate))
+    }
+}
+
+impl ClusterDraw {
+    /// Bind dynamic GPU IDs to immutable bake records for independent
+    /// replay. The bank layout is fixed even while the active counts vary.
+    pub fn roster(&self) -> serde_json::Value {
+        use serde_json::json;
+        let stream = self.stream.lock().unwrap();
+        let r = &stream.kit;
+        let active: Vec<_> = r.active.iter().enumerate().filter_map(|(bank, id)| {
+            let id = (*id)?;
+            let (tile, parent) = &r.candidates[&id];
+            let mesh = &parent.mesh;
+            Some(json!({
+                "bank": bank, "tile": tile, "object": id, "first_serial": r.born[bank],
+                "clusters": mesh.clusters.len(), "pages": mesh.pages.len(), "cache": mesh.cache_id,
+            }))
+        }).collect();
+        json!({
+            "static_objects": self.static_objects, "static_clusters": self.static_clusters,
+            "static_pages": self.static_pages, "static_cache": self.static_cache,
+            "banks": if self.kit_config.is_some() { BANKS } else { 0 },
+            "active": active, "sample_stride": self.sample_stride,
+            "cluster_capacity": self.cluster_count, "page_capacity": self.page_count,
+        })
+    }
+
+    pub(crate) fn offer_kit(&self, tile: u32, base: u32, count: u32, candidates: Vec<Candidate>) {
+        if self.kit_config.is_none() || u64::from(base) + u64::from(count) > self.object_count {
+            return;
+        }
+        let mut stream = self.stream.lock().unwrap();
+        let r = &mut stream.kit;
+        for c in candidates {
+            if c.object >= count {
+                continue;
+            }
+            let id = base + c.object;
+            r.candidates.entry(id).or_insert((tile, c));
+            if r.candidates.len() > OFFERS {
+                let victim = r
+                    .candidates
+                    .iter()
+                    .filter(|&(id, _)| !r.active.contains(&Some(*id)))
+                    .max_by_key(|(id, (_, c))| (c.score(r), **id))
+                    .map(|(&id, _)| id)
+                    .unwrap();
+                r.candidates.remove(&victim);
+            }
+        }
+    }
+
+    pub(crate) fn remove_kit(&self, queue: &wgpu::Queue, tile: u32) {
+        if self.kit_config.is_none() {
+            return;
+        }
+        let mut s = self.stream.lock().unwrap();
+        for (bank, active) in s.kit.active.into_iter().enumerate() {
+            if active.is_some_and(|id| s.kit.candidates[&id].0 == tile) {
+                self.detach(queue, &mut s, bank);
+            }
+        }
+        s.kit.candidates.retain(|_, (owner, _)| *owner != tile);
+    }
+
+    fn count_tiles(s: &Stream) -> u32 {
+        let mut tiles = [0u32; BANKS];
+        let mut n = 0;
+        for id in s.kit.active.iter().flatten() {
+            let tile = s.kit.candidates[id].0;
+            if !tiles[..n].contains(&tile) {
+                tiles[n] = tile;
+                n += 1;
+            }
+        }
+        n as u32
+    }
+
+    fn detach(&self, queue: &wgpu::Queue, s: &mut Stream, bank: usize) {
+        let Some(id) = s.kit.active[bank].take() else {
+            return;
+        };
+        let mesh = &s.kit.candidates[&id].1.mesh;
+        let page = self.static_pages + bank * PAGES;
+        let cluster = self.static_clusters + bank * CLUSTERS;
+        // Clear metadata too: the object arena may recycle this ID before
+        // another building is assigned to this particular bank.
+        queue.write_buffer(&self.routes, u64::from(id) * 4, bytemuck::bytes_of(&0u32));
+        queue.write_buffer(
+            &self.metadata,
+            (cluster * size_of::<Cluster>()) as u64,
+            bytemuck::cast_slice(&[Cluster::zeroed(); CLUSTERS]),
+        );
+        let removed = s.residency.invalidate(page..page + PAGES);
+        queue.write_buffer(
+            &self.slots,
+            (page * 4) as u64,
+            bytemuck::cast_slice(&[MISSING; PAGES]),
+        );
+        for p in &mut s.pages[page..page + PAGES] {
+            p.clear();
+        }
+        s.stats.resident_pages -= removed;
+        s.stats.evicted_pages += u64::from(removed);
+        s.stats.objects -= 1;
+        s.stats.kit_objects -= 1;
+        s.stats.clusters -= mesh.clusters.len() as u32;
+        s.stats.pages -= mesh.pages.len() as u32;
+        s.stats.kit_tiles = Self::count_tiles(s);
+    }
+
+    pub(super) fn advance_kit(&self, queue: &wgpu::Queue, cam: &Camera) {
+        let mut s = self.stream.lock().unwrap();
+        s.kit.eye = cam.eye;
+        // Subpixel temporal jitter must never churn the roster.
+        s.kit.planes = crate::camera::frustum_planes(
+            Camera {
+                jitter: [0.; 2],
+                ..*cam
+            }
+            .view_proj(),
+        );
+        let Some((bank, id)) = s.kit.next() else {
+            return;
+        };
+        self.detach(queue, &mut s, bank);
+        let mesh = s.kit.candidates[&id].1.mesh.clone();
+        let cluster = self.static_clusters + bank * CLUSTERS;
+        let page = self.static_pages + bank * PAGES;
+        let first = self.static_indices + bank * WORDS;
+        let mut data = [Cluster::zeroed(); CLUSTERS];
+        for (i, &c) in mesh.clusters.iter().enumerate() {
+            let mut patch = c;
+            patch.object_id = id;
+            patch.coarse_first += first as u32;
+            if patch.page != MISSING {
+                patch.page += page as u32;
+            }
+            data[i] = patch;
+            let stride = self.sample_stride as usize;
+            if (cluster + i) % stride == 0 {
+                let sample: &mut ClusterSample = &mut s.samples[(cluster + i) / stride];
+                sample.object_id = id;
+                sample.min = patch.min;
+                sample.max = patch.max;
+            }
+        }
+        for (i, src) in mesh.pages.iter().enumerate() {
+            s.pages[page + i].clone_from(src);
+        }
+        // At most one bounded fallback per frame. Admission is atomic from
+        // the next submitted camera pass. The old full draw remains active
+        // until all pinned triangles have been uploaded.
+        let bytes = bytemuck::cast_slice(&mesh.coarse_indices);
+        queue.write_buffer(&self.indices, (first * 4) as u64, bytes);
+        queue.write_buffer(
+            &self.metadata,
+            (cluster * size_of::<Cluster>()) as u64,
+            bytemuck::cast_slice(&data),
+        );
+        queue.write_buffer(&self.routes, u64::from(id) * 4, bytemuck::bytes_of(&1u32));
+        s.kit.active[bank] = Some(id);
+        s.kit.born[bank] = s.stats.submitted_serial + 1;
+        s.stats.kit_coarse_bytes += bytes.len() as u64;
+        s.stats.kit_cache_hits += u64::from(mesh.cache_hit);
+        s.stats.kit_switches += 1;
+        s.stats.objects += 1;
+        s.stats.kit_objects += 1;
+        s.stats.clusters += mesh.clusters.len() as u32;
+        s.stats.pages += mesh.pages.len() as u32;
+        s.stats.kit_tiles = Self::count_tiles(&s);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn view_prioritizes_a_small_visible_frontage_and_keeps_it_stable() {
+    let view = crate::view_detail::ViewCone {
+        eye: Vec3::ZERO,
+        yaw: 0.,
+        pitch: 0.,
+        left: 1.4,
+        right: 1.4,
+        up: 1.,
+        down: 1.,
+        half_h: 0.6,
+        blind: false,
+        t: 0.,
+        hold_s: 1.,
+    };
+    let make = |x, z| {
+        let min = Vec3::new(x, -1., z);
+        Candidate {
+            object: 0,
+            vertex_start: 0,
+            vertex_count: 0,
+            min,
+            max: min + Vec3::splat(2.),
+            mesh: Arc::new(Cooked::default()),
+        }
+    };
+    let near_side = make(7., -4.);
+    let behind = make(0., 1.);
+    let street = make(-1., -40.);
+    let key = |c: &Candidate, triangles| {
+        (
+            priority(Some(&view), c.min, c.max),
+            std::cmp::Reverse(triangles),
+        )
+    };
+    assert!(key(&street, 300) < key(&near_side, 15000));
+    assert!(key(&street, 300) < key(&behind, 15000));
+    assert_eq!(
+        priority(None, street.min, street.max),
+        priority(None, behind.min, behind.max)
+    );
+    let mut r = Roster::default();
+    r.planes = crate::camera::frustum_planes(Camera::new(view.eye, 0., 0., 1.).view_proj());
+    for i in 0..BANKS {
+        r.active[i] = Some(i as u32);
+        r.candidates.insert(i as u32, (1, make(-1., -39.)));
+    }
+    r.candidates.insert(99, (1, street));
+    assert!(
+        r.next().is_none(),
+        "similar distance must not churn a full roster"
+    );
+    r.candidates.insert(0, (1, near_side));
+    assert_eq!(
+        r.next(),
+        Some((0, 99)),
+        "offscreen bank should release first"
+    );
+    r.active[0] = Some(99);
+    assert!(r.next().is_none());
+}
+
+#[cfg(test)]
+#[test]
+fn dense_blocks_keep_source_ranges_and_every_patch_boundary() {
+    use crate::{
+        authored::MaterialTable,
+        kit::{CookContext, KitSet, load_pack},
+    };
+    use eo_assets::kit::KitLibrary;
+    use eo_kit::city::KitCity;
+    use std::collections::HashSet;
+    let paths = eo_data::DataPaths::discover().unwrap();
+    let city = eo_data::City::load(&paths).unwrap();
+    let elev = eo_data::ElevationGrid::load(&paths).unwrap();
+    let mut excluded: HashSet<String> = eo_assets::load_blender_buildings(&paths.repo_root)
+        .unwrap()
+        .iter()
+        .map(|b| b.record_key().to_string())
+        .collect();
+    for id in eo_kit::city::load_exclusions() {
+        excluded.insert(id.trim_start_matches("sf-building-").to_owned());
+    }
+    let set = Arc::new(KitSet::prepare(
+        &city,
+        &elev,
+        &excluded,
+        0,
+        &mut MaterialTable::new(),
+        &KitLibrary::load().unwrap(),
+    ));
+    let tenancy = eo_kit::tenancy::Tenancy::load(&paths.repo_root).unwrap();
+    let ctx = CookContext {
+        city: Arc::new(KitCity::build(
+            &city,
+            &tenancy,
+            &eo_kit::city::load_exclusions(),
+        )),
+        set: set.clone(),
+        cache_dir: None,
+        inputs_key: String::new(),
+    };
+    let geo = eo_data::geo::GeoFrame::of_city(&city.meta);
+    let cache = std::env::temp_dir().join(format!(
+        "eo-dense-kit-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let config = KitConfig {
+        cache_dir: Some(cache.clone()),
+    };
+    for (name, lat, lon) in [
+        ("Sacramento", 37.794584, -122.397095),
+        ("Grant", 37.79296735, -122.40609),
+    ] {
+        let [x, z] = geo.plan_xz(lat, lon);
+        let pos = Vec3::new(x as f32, 0., z as f32);
+        let mut tiles = (0..set.tiles.len()).collect::<Vec<_>>();
+        tiles.sort_unstable_by_key(|&i| (set.tile_distance(i, pos).to_bits(), i));
+        let (mut parents, mut patches, mut pages, mut before, mut after) = (0, 0, 0, 0, 0);
+        for tile in tiles.into_iter().take(4) {
+            let mut a = load_pack(&ctx, tile as u32, RUNG_NEAR)
+                .into_upload_for_glass(Some(&set.palette_glass));
+            let indices: &[u32] = bytemuck::cast_slice(&a.ibytes);
+            let vertices: &[Vertex] = bytemuck::cast_slice(&a.vbytes);
+            let mut sources = BTreeMap::new();
+            let mut owner = 0;
+            for (bi, b) in a.pack.buildings.iter().enumerate() {
+                let g = a.opaque_glass_counts[bi];
+                let n = b.index_count - b.tier_a_index_count - g;
+                if n > 0 {
+                    sources.insert(owner, (b, &indices[b.index_start as usize..][..n as usize]));
+                    owner += 1;
+                }
+                if g > 0 {
+                    owner += 1;
+                }
+                if b.tier_a_index_count > 0 {
+                    owner += 1;
+                }
+            }
+            let cold_start = std::time::Instant::now();
+            let cold = prepare(&a, &config, None);
+            let cold_ms = cold_start.elapsed().as_secs_f64() * 1000.;
+            let warm_start = std::time::Instant::now();
+            let mut warm = prepare(&a, &config, None);
+            let warm_ms = warm_start.elapsed().as_secs_f64() * 1000.;
+            eprintln!(
+                "{name} tile {tile} {} records, {} offered, {cold_ms:.2}ms cold {warm_ms:.2}ms warm",
+                a.pack.buildings.len(),
+                cold.len()
+            );
+            assert_eq!(cold.len(), warm.len());
+            for (first, candidate) in cold.iter().zip(&warm) {
+                let mesh = &candidate.mesh;
+                assert!(mesh.cache_hit);
+                assert_eq!(first.object, candidate.object);
+                assert_eq!(first.mesh.coarse_indices, mesh.coarse_indices);
+                let (b, original) = sources[&candidate.object];
+                assert_eq!(b.door_count, 0);
+                let verts = &vertices[b.vertex_start as usize..][..b.vertex_count as usize];
+                let local = |i: u32| {
+                    if i < b.vertex_count {
+                        verts[i as usize]
+                    } else {
+                        mesh.extra_vertices[(i - b.vertex_count) as usize]
+                    }
+                };
+                let boundary = |indices: &[u32], split: bool| {
+                    let key = |i: u32| {
+                        let mut v = local(i);
+                        if !split && v.normal >> 24 == 0 {
+                            v.normal = 0;
+                        }
+                        bytemuck::cast::<Vertex, [u32; 5]>(v)
+                    };
+                    let mut edges = BTreeMap::new();
+                    for t in indices.chunks_exact(3) {
+                        for k in 0..3 {
+                            let a = key(t[k]);
+                            let b = key(t[(k + 1) % 3]);
+                            if a != b {
+                                *edges.entry((a.min(b), a.max(b))).or_insert(0i32) +=
+                                    if a < b { 1 } else { -1 };
+                            }
+                        }
+                    }
+                    edges.retain(|_, n| *n != 0);
+                    edges
+                };
+                // The immutable variant must preserve even split-normal
+                // boundaries. Worker variants must preserve all outer and
+                // material boundaries plus the attributes of every corner.
+                let parent =
+                    GpuObject::new(ObjectKind::Kit, b.min, b.max, 0, original.len() as u32, 0);
+                let old = crate::cluster_geometry::cook(verts, original, &[parent], &[0]).unwrap();
+                for c in &old.clusters {
+                    if c.page != MISSING {
+                        let coarse = &old.coarse_indices[c.coarse_first as usize..]
+                            [..c.coarse_count as usize];
+                        let fine = &old.pages[c.page as usize][c.fine_first as usize..]
+                            [..c.fine_count as usize];
+                        assert_eq!(boundary(fine, true), boundary(coarse, true));
+                    }
+                }
+                let mut restored: Vec<[u32; 3]> = Vec::new();
+                for c in &mesh.clusters {
+                    let coarse =
+                        &mesh.coarse_indices[c.coarse_first as usize..][..c.coarse_count as usize];
+                    let fine = if c.page == MISSING {
+                        coarse
+                    } else {
+                        let fine = &mesh.pages[c.page as usize][c.fine_first as usize..]
+                            [..c.fine_count as usize];
+                        assert_eq!(boundary(fine, false), boundary(coarse, false));
+                        for &index in coarse {
+                            let dst = local(index);
+                            assert!(fine.iter().any(|&i| {
+                                let src = local(i);
+                                src.color == dst.color
+                                    && src.normal == dst.normal
+                                    && Vec3::from(src.pos).distance(dst.pos.into()) <= c.error_m
+                            }));
+                        }
+                        fine
+                    };
+                    restored.extend(fine.chunks_exact(3).map(|t| [t[0], t[1], t[2]]));
+                }
+                let mut full: Vec<_> = original
+                    .chunks_exact(3)
+                    .map(|t| [t[0], t[1], t[2]])
+                    .collect();
+                full.sort_unstable();
+                restored.sort_unstable();
+                assert_eq!(restored, full);
+                parents += 1;
+                patches += mesh.clusters.len();
+                pages += mesh.pages.len();
+                before += original.len() / 3;
+                after += mesh.coarse_indices.len() / 3;
+            }
+            let old = a.vbytes.clone();
+            let old_indices = a.ibytes.clone();
+            pack_corners(&mut a, &mut warm);
+            assert_eq!(old_indices, a.ibytes);
+            assert_eq!(old, &a.vbytes[..old.len()]);
+            let arena: &[Vertex] = bytemuck::cast_slice(&a.vbytes);
+            assert_eq!(arena.len(), a.nv as usize);
+            assert!(a.vbytes.len() - old.len() <= PER_TILE * 2048 * size_of::<Vertex>());
+            for (original, live) in cold.iter().zip(&warm) {
+                assert!(live.mesh.extra_vertices.is_empty());
+                assert_eq!(original.mesh.pages, live.mesh.pages);
+                let n = original.vertex_count;
+                let base = original.vertex_start as usize;
+                for (&from, &to) in original
+                    .mesh
+                    .coarse_indices
+                    .iter()
+                    .zip(&live.mesh.coarse_indices)
+                {
+                    if from < n {
+                        assert_eq!(from, to);
+                    } else {
+                        assert!(base + to as usize >= old.len() / size_of::<Vertex>());
+                        assert_eq!(
+                            arena[base + to as usize],
+                            original.mesh.extra_vertices[(from - n) as usize]
+                        );
+                    }
+                }
+            }
+        }
+        eprintln!(
+            "{name} {parents} buildings, {patches} patches, {pages} faultable pages, {before} -> {after} triangles"
+        );
+        assert!(parents >= 2 && patches > parents);
+        assert!(
+            pages > 32 && before > after,
+            "each district must exercise detail pressure"
+        );
+    }
+    std::fs::remove_dir_all(cache).unwrap();
+}

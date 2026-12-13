@@ -52,8 +52,16 @@ pub struct Assets {
     pub exterior: AssetRef,
 }
 
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct BuildReport {
+    #[serde(default)]
+    pub ground: Option<String>,
+}
+
 #[derive(Clone, Debug, Deserialize)]
 pub struct BlenderBuilding {
+    #[serde(default)]
+    pub report: Option<BuildReport>,
     pub id: String,
     pub slug: String,
     pub pass: String,

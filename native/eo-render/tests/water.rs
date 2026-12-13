@@ -62,6 +62,18 @@ fn test_field() -> ShoreField {
 }
 
 fn setup(ctx: &GpuContext, water_optics: bool) -> (Renderer, eo_water::WaterData) {
+    setup_profiles(ctx, water_optics, false)
+}
+
+fn setup_profiles(ctx: &GpuContext, water_optics: bool, water_profiles: bool) -> (Renderer, eo_water::WaterData) {
+    setup_view(ctx, water_optics, water_profiles, false)
+}
+
+fn setup_view(ctx: &GpuContext, water_optics: bool, water_profiles: bool, clear_water: bool) -> (Renderer, eo_water::WaterData) {
+    setup_detail(ctx, water_optics, water_profiles, clear_water, false)
+}
+
+fn setup_detail(ctx: &GpuContext, water_optics: bool, water_profiles: bool, clear_water: bool, wave_optics: bool) -> (Renderer, eo_water::WaterData) {
     let (mut v, mut i, mut o) = (vec![], vec![], vec![]);
     let sand = 0xff60_7080;
     boxed(&mut v, &mut i, &mut o, ObjectKind::Terrain, Vec3::new(-400.0, -8.0, -400.0), Vec3::new(400.0, -6.0, 400.0), sand);
@@ -77,7 +89,14 @@ fn setup(ctx: &GpuContext, water_optics: bool) -> (Renderer, eo_water::WaterData
     o.push(GpuObject::new(ObjectKind::Sea, [-400.0, sea, -400.0], [400.0, sea, 400.0], first, 6, base));
     let mut r = Renderer::from_parts(ctx, &v, &i, &o, wgpu::TextureFormat::Rgba8UnormSrgb, 1).unwrap();
     // No screen-space occlusion pass: it reads the HDR the water changes.
-    r.look.set_options(&ctx.device, eo_render::look::LookOptions { ao: false, water_optics, ..r.look.options });
+    r.look.set_options(&ctx.device, eo_render::look::LookOptions {
+        ao: false,
+        water_optics,
+        water_profiles,
+        clear_water,
+        wave_optics,
+        ..r.look.options
+    });
     let data = eo_water::WaterData { field: test_field(), field_from_cache: false, ms: 0.0 };
     r.attach_water(ctx, &eo_render::water::WaterInit { data: &data, extent: [-400.0, -400.0, 400.0, 400.0] });
     (r, data)
@@ -393,6 +412,114 @@ fn whitecaps_form_on_the_gpu() {
     }
     assert!(got[0].0 > got[0].1 / 3.0 && got[0].0 < got[0].1 * 3.0, "afternoon foam cover {:?}", got[0]);
     assert!(got[1].0 < 1e-3, "foam on a calm morning {:?}", got[1]);
+}
+
+#[test]
+fn profiles_change_the_water_only() {
+    let ctx = ctx();
+    let render = |enabled| {
+        let (r, _) = setup_profiles(&ctx, false, enabled);
+        let water = r.water.get().unwrap();
+        water.set_always(true);
+        water.set_time(2.0);
+        // Look down across the waterline, with the test block to the left.
+        let cam = Camera::new(Vec3::new(-100.0, 25.0, 0.0), 0.0, -1.25, W as f32 / H as f32);
+        let (image, counts) = frame(&ctx, &r, &cam, 3);
+        assert!(counts[0] > 0);
+        image
+    };
+    let old = render(false);
+    let new = render(true);
+    let delta = |x: u32| {
+        let mut total = 0;
+        for y in H / 4..3 * H / 4 {
+            for xx in x..x + W / 4 {
+                let i = ((y * W + xx) * 4) as usize;
+                total += (0..3).map(|k| old[i + k].abs_diff(new[i + k]) as u32).sum::<u32>();
+            }
+        }
+        total as f64 / (W * H / 8 * 3) as f64
+    };
+    let land = delta(W / 8);
+    let sea = delta(5 * W / 8);
+    assert!(land < 1.0, "dry land changed by {land}");
+    assert!(sea > 1.0, "missed the water profile, mean difference {sea}");
+
+    // High particle scattering must not extinguish Snell's window as if the
+    // entire sky were a narrow beam. Look up inside and outside the cone.
+    let (r, _) = setup_profiles(&ctx, true, true);
+    let sky = submerged_light(&ctx, &r, 0.8, 1.2);
+    let reflected = submerged_light(&ctx, &r, 0.8, 0.18);
+    assert!(sky > reflected + 5.0, "sky {sky}, reflected water {reflected}");
+}
+
+fn submerged_light(ctx: &GpuContext, r: &Renderer, depth: f32, pitch: f32) -> f32 {
+    let eye = Vec3::new(-70.0, eo_water::SEA_LEVEL_Y as f32 - depth, 0.0);
+    let cam = Camera::new(eye, 0.0, pitch, W as f32 / H as f32);
+    let (image, _) = frame(ctx, r, &cam, 2);
+    let mut sum = 0u32;
+    for y in H / 2 - 4..H / 2 + 4 {
+        for x in W / 2 - 4..W / 2 + 4 {
+            let i = ((y * W + x) * 4) as usize;
+            sum += image[i..i + 3].iter().map(|&v| v as u32).sum::<u32>();
+        }
+    }
+    sum as f32 / (64.0 * 3.0)
+}
+
+// Recovering forward-scattered light near the camera must still respect
+// the critical angle and the loss of daylight with increasing depth.
+#[test]
+fn clear_water_preserves_snells_window_and_attenuation() {
+    let ctx = ctx();
+    for optics in [false, true] {
+        let (r, _) = setup_view(&ctx, optics, true, true);
+        let shallow = submerged_light(&ctx, &r, 0.35, 1.2);
+        let deep = submerged_light(&ctx, &r, 2.0, 1.2);
+        let grazing = submerged_light(&ctx, &r, 0.35, 0.18);
+        assert!(shallow > deep + 5.0, "optics {optics}, shallow {shallow}, deep {deep}");
+        assert!(shallow > grazing + 5.0, "optics {optics}, sky {shallow}, reflected {grazing}");
+    }
+}
+
+#[test]
+fn wave_optics_filters_submerged_optics() {
+    let ctx = ctx();
+    // A level water surface has a circular window whose rim makes this
+    // angle above the horizon. A finite pixel must preserve the two sides
+    // of that rim, even when the eye lies deep enough to lose fine waves.
+    let rim = (1.0 / eo_water::optics::IOR).acos() as f32;
+    for optics in [false, true] {
+        let (r, _) = setup_detail(&ctx, optics, true, true, true);
+        let water = r.water.get().unwrap();
+        water.set_time(2.0);
+        let sky = submerged_light(&ctx, &r, 0.35, rim + 0.30);
+        let reflected = submerged_light(&ctx, &r, 0.35, rim - 0.30);
+        let deep = submerged_light(&ctx, &r, 2.0, rim + 0.30);
+        assert!(sky > reflected + 5.0, "optics {optics}, sky {sky}, reflected {reflected}");
+        assert!(sky > deep + 5.0, "optics {optics}, shallow {sky}, deep {deep}");
+        // Well inside the window, no single black or blown-out pinholes
+        // should interrupt an otherwise smooth patch of sky.
+        let eye = Vec3::new(-70.0, eo_water::SEA_LEVEL_Y as f32 - 0.35, 0.0);
+        let cam = Camera::new(eye, 0.0, 1.30, W as f32 / H as f32);
+        let (image, _) = frame(&ctx, &r, &cam, 2);
+        let luma = |x: u32, y: u32| {
+            let i = ((y * W + x) * 4) as usize;
+            (image[i] as i32 + 2 * image[i + 1] as i32 + image[i + 2] as i32) / 4
+        };
+        for y in H / 3..2 * H / 3 {
+            for x in W / 3..2 * W / 3 {
+                let mid = luma(x, y);
+                let sides = [luma(x - 1, y), luma(x + 1, y), luma(x, y - 1), luma(x, y + 1)];
+                let low = *sides.iter().min().unwrap();
+                let high = *sides.iter().max().unwrap();
+                assert!(
+                    (low - 64..=high + 64).contains(&mid),
+                    "optics {optics}, isolated outlier at ({x}, {y}): {mid} against {sides:?}"
+                );
+            }
+        }
+    }
 }
 
 #[test]

@@ -33,7 +33,7 @@ const RC_VIS_PIXELS: u32 = 144u;  // 12 * 12
 // bindings its entry point actually references).
 @group(2) @binding(0) var<uniform> rc_stage_u: RcUniform;
 @group(2) @binding(1) var<storage, read> rc_reset_list: array<u32>;
-@group(2) @binding(2) var<storage, read_write> rc_state_rw: array<vec4<f32>>;
+@group(2) @binding(2) var<storage, read_write> rc_state_rw: array<RcProbe>;
 @group(2) @binding(3) var<storage, read> rc_update_list: array<vec4<u32>>;
 @group(2) @binding(4) var<storage, read_write> rc_ray_scratch: array<vec4<f32>>;
 @group(2) @binding(5) var<storage, read> rc_ray_in: array<vec4<f32>>;
@@ -83,7 +83,40 @@ fn rc_probe_flat_idx_u(u: RcUniform, cascade: u32, tcoord: vec3<u32>) -> u32 {
     return d.w + (tcoord.z * d.y + tcoord.y) * d.x + tcoord.x;
 }
 
-// Sanitize a 3-channel radiance/irradiance value for safe `Rgba16Float` storage (eliminates NaN/Inf).
+// sf:DYNAMIC_LIGHTING+
+// A diffuse hit can return at most the energy it received. Convert the
+// previous irradiance integral to radiance exactly once per cached bounce.
+fn rc_diffuse_return(irr: vec4f, albedo: vec3f, gain: f32) -> vec3f {
+    return irr.rgb * (clamp(albedo, vec3f(0.0), vec3f(1.0)) / LK_PI)
+        * (clamp(gain, 0.0, 1.0) * clamp(irr.a, 0.0, 1.0));
+}
+
+fn rc_history_weight(old: vec3f, fresh: vec3f, prior: f32) -> f32 {
+    let change = abs(fresh - old);
+    let peak = max(fresh, old);
+    let scale = max(max(peak.r, peak.g), max(peak.b, 1e-5));
+    let relative = max(max(change.r, change.g), change.b) / scale;
+    return prior * (1.0 - smoothstep(0.35, 1.0, relative));
+}
+// sf:end
+// A persistent field is shared by all views. Bound outliers relative to
+// incident lighting, so merely entering a bore cannot dim a stationary probe.
+fn rc_limit_hit(input_rgb: vec3f, key: vec4f) -> vec3f {
+    var rad = input_rgb;
+// sf:DYNAMIC_LIGHTING+
+    let rad_cap = max(6., lk_luma(key.rgb));
+// sf:DYNAMIC_LIGHTING-
+    let rad_cap = 6.0 / max(key.w, 0.1);
+// sf:end
+    let rad_lum = lk_luma(rad);
+    if (rad_lum > rad_cap) {
+        let compressed = rad_cap + rad_cap * 0.5 * (rad_lum - rad_cap) / (rad_lum + rad_cap * 0.5);
+        rad = rad * (compressed / max(rad_lum, 1e-5));
+    }
+    return rad;
+}
+
+// Sanitize a 3-channel radiance/irradiance value for safe Rgba16Float storage.
 fn rc_sanitize_rgb(c: vec3<f32>) -> vec3<f32> {
     let rx = select(0.0, c.x, c.x >= 0.0 && c.x <= 60000.0);
     let ry = select(0.0, c.y, c.y >= 0.0 && c.y <= 60000.0);
@@ -117,13 +150,36 @@ fn rc_gutter_src(l: vec2<u32>, oct_res: u32) -> vec2<u32> {
 // Stage 0: Reset freshly scrolled probe states (offset = 0, age = 0).
 // ---------------------------------------------------------------------------
 
+// Relocation is a proposal for the next trace, which may be several
+// frames away. Publish the offset used by this trace until then.
+fn rc_trace_state(state: RcProbe) -> vec4f {
+// sf:DYNAMIC_LIGHTING+
+    return state.queued;
+// sf:DYNAMIC_LIGHTING-
+    return state.published;
+// sf:end
+}
+
+fn rc_publish_probe(current: vec4f, next_off: vec3f, spacing: f32) -> RcProbe {
+    let age = min(current.w + 1.0, 255.0);
+// sf:DYNAMIC_LIGHTING+
+    // Do not blend irradiance or moments from another origin once the
+    // displacement exceeds the visibility filter's distance uncertainty.
+    let shift = next_off - current.xyz;
+    let next_age = select(age, 0.0, dot(shift, shift) > rc_min_variance(spacing));
+    return RcProbe(vec4f(current.xyz, age), vec4f(next_off, next_age));
+// sf:DYNAMIC_LIGHTING-
+    return RcProbe(vec4f(next_off, age));
+// sf:end
+}
+
 @compute @workgroup_size(64, 1, 1)
 fn rc_reset_probes(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (gid.x >= rc_reset_u.x) {
         return;
     }
     let pidx = rc_reset_list[gid.x];
-    rc_state_rw[pidx] = vec4<f32>(0.0);
+    rc_state_rw[pidx] = RcProbe();
 }
 
 // ---------------------------------------------------------------------------
@@ -150,7 +206,7 @@ fn rc_trace(
     let tcoord = entry.yzw;
     let spacing = rc.origin_spacing[cascade].w;
     let pidx = rc_probe_flat_idx(cascade, tcoord);
-    let pstate = rc_probe_state[pidx];
+    let pstate = rc_trace_state(rc_probe_state[pidx]);
     let o = rc_probe_base_world_u(rc, cascade, tcoord) + pstate.xyz;
     let d = rc_ray_dir(ray_idx, rays_per_probe, rc.frame_rot);
     let max_reach = clamp(spacing * 24.0, 60.0, 360.0);
@@ -166,9 +222,11 @@ fn rc_trace(
 
     if (!h.hit) {
         // Miss: physical sky / night dome matching `rt_rig_irradiance` units.
-        let phys = clamp(look.hemi_sky.w, 0.0, 1.0);
-        let env_i = mix(look.ambient.w * look.env_class.x, 1.0, phys);
-        let sky_rad = rt_hemi_radiance(d) + (rt_sh(d) * env_i) / LK_PI;
+        var sky_rad = rt_open_radiance(d);
+// sf:ENCLOSED_LIGHT+
+        let escape = rt_escape(o);
+        sky_rad = escape.rgb + sky_rad * escape.a;
+// sf:end
         rc_ray_scratch[out_idx] = vec4<f32>(rc_sanitize_rgb(sky_rad), max_reach);
         return;
     }
@@ -178,24 +236,29 @@ fn rc_trace(
     let prev_irr = rc_sample_irradiance(hit_p, h.n, -d);
     // Gentle cold-start sky fill only while the cache at `hit_p` has low confidence;
     // once converged (`prev_irr.a -> 1`), all indirect sky & multi-bounce flows recursively.
+// sf:DYNAMIC_LIGHTING+
+    // A new cell receives sky through escaping rays only.
+    let rc_hit_sky = 0.0;
+// sf:DYNAMIC_LIGHTING-
     let rc_hit_sky = 0.25 * (1.0 - prev_irr.a);
+// sf:end
     let shadow_reach = min(max_reach * 1.5, 380.0);
+// sf:SOURCE_LIGHTING+
+    rt_lamp_sequence = rt_pcg(pidx ^ rt_pcg(ray_idx ^ rt_pcg(rc.update_counts.z)));
+// sf:end
 // sf:RT_REFINE-
     let direct = rt_hit_light_ex(h, o, d, rc_hit_sky, shadow_reach, false);
 // sf:RT_REFINE+
     let direct = rt_hit_light_ex(h, o, d, rc_hit_sky, shadow_reach, 0.65, false);
 // sf:end
+// sf:DYNAMIC_LIGHTING+
+    let bounce = rc_diffuse_return(prev_irr, h.albedo, rc.params.w);
+// sf:DYNAMIC_LIGHTING-
     let bounce = prev_irr.rgb * (h.albedo / LK_PI) * rc.params.w;
+// sf:end
     var rad = rc_sanitize_rgb(direct + bounce);
 
-    // Exposure-normalized smooth C1 soft shoulder prevents single-ray fireflies while
-    // preserving sunlit facade bounce and vivid nighttime neon/storefront color bleed.
-    let rad_cap = 6.0 / max(look.key.w, 0.1);
-    let rad_lum = lk_luma(rad);
-    if (rad_lum > rad_cap) {
-        let compressed = rad_cap + rad_cap * 0.5 * (rad_lum - rad_cap) / (rad_lum + rad_cap * 0.5);
-        rad = rad * (compressed / max(rad_lum, 1e-5));
-    }
+    rad = rc_limit_hit(rad, look.key);
 
     rc_ray_scratch[out_idx] = vec4<f32>(rad, h.t);
 }
@@ -230,7 +293,7 @@ fn rc_blend_irr(
     let tcoord = entry.yzw;
     let dims = rc.dims_pad[cascade].xyz;
     let pidx = rc_probe_flat_idx(cascade, tcoord);
-    let age = rc_probe_state[pidx].w;
+    let age = rc_trace_state(rc_probe_state[pidx]).w;
 
     let uv = (vec2<f32>(lid.xy) + 0.5) / f32(RC_IRR_OCT);
     let tex_dir = rc_oct_decode(uv);
@@ -271,6 +334,10 @@ fn rc_blend_irr(
                 hyst = min(hyst, 0.72);
             }
         }
+// sf:DYNAMIC_LIGHTING+
+        // A moving lamp may change colour with no luminance change.
+        hyst = rc_history_weight(prev.rgb, new_irr, hyst);
+// sf:end
         let blended = mix(new_irr, prev.rgb, hyst);
         let valid = mix(1.0, prev.a, hyst);
         out_val = vec4<f32>(rc_sanitize_rgb(blended), clamp(valid, 0.0, 1.0));
@@ -314,7 +381,7 @@ fn rc_blend_vis(
         wg_vis_dirs[lidx] = rc_ray_dir(lidx, rc_stage_u.update_counts.y, rc_stage_u.frame_rot);
     }
     if (lidx == 0u) {
-        wg_vis_state = rc_state_rw[pidx];
+        wg_vis_state = rc_trace_state(rc_state_rw[pidx]);
     }
     workgroupBarrier();
 
@@ -378,6 +445,13 @@ fn rc_blend_vis(
     if (age < 0.5 || prev.a < 0.01) {
         hyst = 0.0;
     }
+// sf:DYNAMIC_LIGHTING+
+    // Discard stale visibility immediately when a wall moves across a
+    // probe's support. Blend sub-cell jitter at the ordinary rate.
+    if (abs(new_d - prev.x) > spacing || abs(new_bf - prev.z) > 0.5) {
+        hyst = 0.0;
+    }
+// sf:end
     let mean_d = clamp(mix(new_d, prev.x, hyst), 0.0, max_d);
     let mean_d2 = clamp(mix(new_d2, prev.y, hyst), 0.0, min(max_d * max_d, 60000.0));
     let bf_frac = clamp(mix(new_bf, prev.z, hyst), 0.0, 1.0);
@@ -447,8 +521,7 @@ fn rc_blend_vis(
         if (off_len > max_off) {
             next_off = next_off * (max_off / max(off_len, 1e-6));
         }
-        let next_age = min(age + 1.0, 255.0);
-        rc_state_rw[pidx] = vec4<f32>(next_off, next_age);
+        rc_state_rw[pidx] = rc_publish_probe(pstate, next_off, spacing);
     }
 }
 

@@ -55,6 +55,9 @@ struct WaterU {
     // (water-look) the open Pacific's water as the diver sees it (eo-water `dive::Channels::pack`):
     // c (1/m, w the visibility in m), b, Kd, the radiance looking down, level and up per unit Ed
     dive: array<vec4<f32>, 6>,
+    // Local lake level, distance to bank (zero when dry), openness, drawn floor.
+    inland: vec4f,
+    inland_bed: vec4f, // linear terrain colour, focal length / near plane
 };
 
 // (iteration 3) the extra field (eo-water extra.rs, RGBA16F; a 1 x 1 zero texel

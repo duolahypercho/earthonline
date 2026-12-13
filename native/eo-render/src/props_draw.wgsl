@@ -137,6 +137,10 @@ fn pr_vs_core(pos: vec3<f32>, normal: vec4<f32>, uv: vec2<f32>, color: vec4<f32>
     out.clip = frame.view_proj * vec4<f32>(world, 1.0);
     out.world = world;
     var nw = pr_rot(inst.yaw, pr_local_dir(inst, normal.xyz / max(inst.scale, vec3<f32>(1e-3))));
+    if (PR_BOX_MODEL != PR_NONE && inst.model == PR_BOX_MODEL && is_leaf && sway <= -2.0) {
+        // Blade offsets and normals are rigid in the attachment frame.
+        nw = pr_rot(inst.yaw, normal.xyz);
+    }
     if (PR_BIRDS && inst.model == PR_HUMMINGBIRD && sway > 0.5) {
         nw = pr_rot(inst.yaw, pr_bird_stroke(inst, sign(pos.x), normal.xyz));
     }
@@ -196,6 +200,11 @@ fn pr_vs_core(pos: vec3<f32>, normal: vec4<f32>, uv: vec2<f32>, color: vec4<f32>
 // sf:end
 // sf:CROWN|LEAF_SHADE+
     out.sway = sway;
+    if (is_leaf && sway <= -1.0) {
+        // Crown shading expects the original leaf height response.
+        let height_sq = select((-1.0 - sway) / 0.6, pos.y * pos.y * 0.01, PR_BOX_MODEL != PR_NONE && inst.model == PR_BOX_MODEL);
+        out.sway = 0.15 + 0.85 * pow(clamp(height_sq, 0.0, 1.0), 0.75);
+    }
 // sf:end
     return out;
 }
@@ -298,6 +307,35 @@ fn pr_face_tile(variant: u32) -> vec4<f32> {
 fn pr_face_uv(tile: vec4<f32>, local: vec3<f32>) -> vec2<f32> {
     let s = clamp(local.xy + vec2<f32>(0.5), vec2<f32>(0.0), vec2<f32>(1.0));
     return vec2<f32>(tile.x + s.x * tile.z, 1.0 - (tile.y + s.y * tile.w));
+}
+
+// --ref-lookdev. Oxidation, rust, soot and chalking on the fallback plates.
+// The modelled SFMTA signs have their own maps (build-street-signs-v1.py).
+fn pr_sign_wear(local: vec3<f32>, facing: vec2<f32>, p_seed: f32, grain: f32, sheeting: f32) -> vec4<f32> {
+    // Mast-arm D3-1 blades already carry fade and streaks in their atlas
+    // (sign_atlas::arm_name_signs), and hang from brackets behind the face.
+    if (sheeting < 1.0) {
+        return vec4<f32>(0.0);
+    }
+    let age_s = 0.30 + 0.70 * p_seed;
+    // The cuboid's +Z face has V up. Match the artwork's V down so rain
+    // starts at the upper rim and steel hardware stains the sheet below.
+    let uv_c = pr_face_uv(vec4<f32>(0.0, 0.0, 1.0, 1.0), local);
+    let edge_d = min(min(uv_c.x, 1.0 - uv_c.x), min(uv_c.y, 1.0 - uv_c.y));
+    let edge_ox = (1.0 - smoothstep(0.015, 0.068, edge_d)) * smoothstep(0.34, 0.78, grain) * age_s;
+    // Rust from the two fasteners on the post centreline.
+    let bx = 1.0 - smoothstep(0.014, 0.055, abs(uv_c.x - 0.5));
+    let d_b1 = uv_c.y - 0.14;
+    let d_b2 = uv_c.y - 0.86;
+    let drip1 = bx * smoothstep(-0.015, 0.015, d_b1) * exp(-max(d_b1, 0.0) * 5.8);
+    let drip2 = bx * smoothstep(-0.015, 0.015, d_b2) * exp(-max(d_b2, 0.0) * 8.5);
+    let bolt_rust = clamp((drip1 + drip2 * 0.75) * (0.55 + 0.45 * grain) * age_s, 0.0, 1.0);
+    let soot = exp(-uv_c.y * 4.2) * smoothstep(0.40, 0.84, st_noise(vec2<f32>(uv_c.x * 18.0 + p_seed * 6.0, uv_c.y * 2.5))) * 0.48 * age_s;
+    // Use the same cumulative exposure as SF facade paint (FP_SUN_FACE,
+    // facade_age.wgsl). The plate's +Z axis is fixed across day and night.
+    let exposure = clamp(0.55 + 0.45 * dot(facing, vec2<f32>(-0.37, 0.93)), 0.15, 1.0);
+    let uv_fade = exposure * (1.0 - uv_c.y * 0.55) * 0.18 * age_s;
+    return vec4<f32>(edge_ox, bolt_rust, soot, uv_fade);
 }
 
 // ---- tree basins (eo-props `basins.rs`, `--tree-basins`) ----
@@ -2396,6 +2434,16 @@ fn pr_aged_sign_post(
 }
 // sf:end
 
+// sf:PALACE_GARDEN+
+// Keep the card's veins, gradients and canopy occlusion. Mown blades
+// show pale yellow-green tips, woody foliage a deeper olive. Mask out
+// cured straw, blossom and autumn reds before adjusting reflectance.
+fn pr_garden_colour(c: vec3<f32>, grass: bool) -> vec3<f32> {
+    let green = smoothstep(0.04, 0.40, (c.g - max(c.b, 0.83 * c.r)) / max(c.g, 0.012));
+    let olive = select(vec3<f32>(0.64, 0.60, 0.059), vec3<f32>(0.85, 1.09, 0.33), grass);
+    return mix(c, c.g * olive, green * select(0.67, 0.47, grass));
+}
+// sf:end
 fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
 // sf:PROP_FAR+
     lk_far_vertex = in.far_sun; // (`--prop-far-shadow`)
@@ -2463,6 +2511,12 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
         // the species' leaf albedo.
         albedo_tex = vec4<f32>(vec3<f32>(dot(albedo_tex.rgb, vec3<f32>(0.2126, 0.7152, 0.0722)) * m.params.w), albedo_tex.a);
     }
+// lsh:on+
+    if (pr_lsh.x > 0.0) {
+        // (`--leaf-shapes`) a drawn leaf or stem (`pr_lsh_cut`): the species' colour, its surface below
+        albedo_tex = vec4<f32>(1.0);
+    }
+// lsh:end
     let v = normalize(frame.cam_pos.xyz - in.world);
     var n = normalize(in.normal);
     if (dot(in.normal, in.normal) < 1e-8) {
@@ -2473,11 +2527,67 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
     }
     var s: Surface;
     s.albedo = in.color * m.base.rgb * albedo_tex.rgb;
+    let box_tree = PR_BOX_MODEL != PR_NONE && inst.model == PR_BOX_MODEL;
+    let box_leaf = box_tree && (m.flags & PR_LEAF) != 0u;
+    var leaf_through = 1.0;
+    if ((m.flags & (PR_BIG | PR_LEAF)) == (PR_BIG | PR_LEAF) && m.layer == 3) {
+        // Layer 3 is the optional survey spray atlas. Scale is a size
+        // proxy, not a surveyed age. Inner, older shoots are less translucent.
+        let mature = clamp((inst.scale.y - 0.42) * 1.05, 0.0, 1.0);
+        let interior = clamp(1.12 - 0.12 * in.local.y, 0.0, 1.0);
+        leaf_through = m.params.z * (1.04 - mature * 0.08 - interior * 0.12);
+        s.albedo *= mix(vec3<f32>(0.96, 1.03, 0.97), vec3<f32>(1.05, 0.96, 0.93), mature);
+    }
     s.rough = m.params.x;
     s.metal = m.params.y;
     s.ao = 1.0;
     s.n = n;
     s.alpha = 1.0;
+// lsh:on+
+    if (pr_lsh.x > 0.0) {
+        // (`--leaf-shapes`) the drawn leaf's faces, veins and tilt (props_leaf_shapes.wgsl)
+        pr_lsh_surface(&s, &leaf_through, n, dot(in.normal, v) < 0.0, dpx, dpy, duvx, duvy);
+    } else
+// lsh:end
+    if (box_leaf) {
+        // The waxy upper cuticle is darker and smoother. The lower surface
+        // scatters more light. Keep vein thickness attached to each leaf UV.
+        let under = dot(in.normal, v) < 0.0;
+        let blade = clamp((fract(in.uv * 4.0) - 0.01171875) / 0.9765625, vec2<f32>(0.0), vec2<f32>(1.0));
+        let vein = 1.0 - smoothstep(0.0, 0.045, abs(blade.y - 0.5));
+        let thin = smoothstep(0.15, 0.46, abs(blade.y - 0.5));
+        let pigment = select(vec3<f32>(0.93,0.94,0.96), vec3<f32>(1.32,1.24,1.35), under);
+        s.albedo *= pigment * (1.0 + 0.14 * vein);
+        s.rough = select(0.37, 0.58, under) + 0.08 * vein;
+        leaf_through *= (0.88 + 0.18 * thin - 0.42 * vein);
+        if (PR_BOX_GROWTH) {
+            // A tight specular lobe on a single triangular facet reflects
+            // the solar disc as a white patch. Average the cuticle's slopes
+            // over the footprint, keeping the underside more diffuse.
+            let span = max(dot(duvx, duvx), dot(duvy, duvy));
+            let detail = 1.0 - smoothstep(0.000003, 0.000080, span);
+            s.rough = select(0.56, 0.68, under) + 0.055 * vein + 0.06 * (1.0 - detail);
+            if (detail > 0.0) {
+                // Veins follow the midrib towards the tip and curl along the
+                // margin. Fade them before the spacing falls below two pixels.
+                let side = blade.y - 0.5;
+                let u = blade.x - abs(side) * (0.21 + 0.22 * abs(side)) + side * 0.043;
+                let phase = fract(u * (8.5 + 1.8 * u) + 0.5) - 0.5;
+                let rib = (1.0 - smoothstep(0.018, 0.128, abs(phase))) * detail *
+                    (1.0 - thin) * smoothstep(0.04, 0.19, u);
+                let ridge = (0.12 * vein + 0.05 * rib) * select(1.0, -1.0, under);
+                s.n = pr_uv_bump(n, dpx, dpy, duvx, duvy,
+                    -0.055 * rib * sign(phase), -sign(side) * ridge * detail);
+                s.albedo *= vec3<f32>(1.0) + vec3<f32>(0.17, 0.105, 0.036) * (rib + vein * detail);
+                leaf_through *= 1.0 - 0.18 * rib;
+            }
+        }
+    } else if (box_tree) {
+        // Fibrous lower bole grades into smooth, pink-brown bark on limbs.
+        let upper = smoothstep(1.7, 4.8, in.local.y + in.normal.y * 0.28);
+        s.rough = mix(0.88, 0.55, upper);
+        s.albedo *= mix(vec3<f32>(0.88,0.76,0.68), vec3<f32>(1.36,1.09,1.01), upper);
+    }
     var bot_trans = 0.0;
     if ((m.flags & PR_GLB_MAPS) != 0u) {
         // glTF metallic-roughness: G roughness, B metalness (+ park botanical / 4K hero R baked-AO, A translucency, normal.A micro-AO).
@@ -2500,13 +2610,17 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
         s.rough = orm.g;
         s.metal = orm.b;
         let nt = n_samp.xyz * 2.0 - 1.0;
+        let n_str = select(1.0, 0.62, is_park_bark);
+// sf:CONTINUOUS_SURFACES+
+        let nm = uv_relief(n, dpx, dpy, dux, duy, nt, n_str);
+// sf:CONTINUOUS_SURFACES-
         let r1 = cross(dpy, n);
         let r2 = cross(n, dpx);
         let t = r1 * dux.x + r2 * duy.x;
         let b = r1 * dux.y + r2 * duy.y;
         let inv = inverseSqrt(max(max(dot(t, t), dot(b, b)), 1e-20));
-        let n_str = select(1.0, 0.62, is_park_bark);
         let nm = normalize((t * inv * nt.x - b * inv * nt.y) * n_str + n * max(nt.z, 0.05));
+// sf:end
         if (all(nm == nm)) {
             s.n = nm;
         }
@@ -2521,8 +2635,8 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
         // atlas where there is one); the back is the bare sheet.
         let f = u32(pr.lens.w);
         let k = min(inst.variant, max(f, 1u) - 1u);
-        let facing = dot(pr_rot(inst.yaw, vec3<f32>(0.0, 0.0, 1.0)), v) > 0.0;
-        if (facing) {
+        let plate_axis = pr_rot(inst.yaw, vec3<f32>(0.0, 0.0, 1.0));
+        if (dot(plate_axis, v) > 0.0) {
             s.albedo = srgb_decode(pr_faces[k].rgb);
             let tile = pr_face_tile(inst.variant);
             if (tile.z > 0.0 && in.local.z > -0.001) {
@@ -2532,6 +2646,24 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
                 s.albedo = textureSampleGrad(pr_big, kit_sampler, uv, 1, vec2<f32>(du.x, -du.y), vec2<f32>(dv.x, -dv.y)).rgb;
                 // a face's own sheeting roughness rides its colour's alpha (arm name signs; 1: none)
                 s.rough = select(0.45, pr_faces[k].a, pr_faces[k].a < 1.0);
+                // props_city_source folds SF_AAA_DETAIL out. Weather the sampled
+                // sheeting here, before lighting, without adding camera emission.
+                if (SF_REF_LOOKDEV) {
+                    let grain = st_noise(in.world.xz * 14.0 + vec2<f32>(in.world.y * 9.5, 1.3));
+                    let p_seed = st_noise(inst.pos.xz * 0.37 + vec2<f32>(f32(inst.variant) * 0.71, 2.3));
+                    let wear = pr_sign_wear(in.local, plate_axis.xz, p_seed, grain, pr_faces[k].a);
+                    let edge_ox = wear.x;
+                    let bolt_rust = wear.y;
+                    let soot = wear.z;
+                    let uv_fade = wear.w;
+                    let lum_s = dot(s.albedo, vec3<f32>(0.2126, 0.7152, 0.0722));
+                    s.albedo = mix(s.albedo, vec3<f32>(min(1.0, lum_s * 1.15 + 0.05)), uv_fade);
+                    s.albedo = s.albedo * (1.0 - 0.40 * soot);
+                    s.albedo = mix(s.albedo, vec3<f32>(0.58, 0.60, 0.62), edge_ox * 0.76);
+                    s.albedo = mix(s.albedo, vec3<f32>(0.24, 0.085, 0.025), bolt_rust * 0.82);
+                    s.metal = mix(s.metal, 0.34, edge_ox) * (1.0 - bolt_rust);
+                    s.rough = mix(mix(s.rough + uv_fade * 0.42, 0.58, soot), 0.86, max(edge_ox, bolt_rust));
+                }
             }
         } else {
             s.albedo = srgb_decode(pr_faces[f].rgb);
@@ -3408,7 +3540,7 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
         }
         if ((m.flags & PR_LEAF) != 0u) {
             // (`--leaf-palette`, `SF_AAA_LEAF_PALETTE`; look.rs `AAA_LEAF_PALETTE`)
-            if (SF_AAA_LEAF_PALETTE) {
+            if (SF_AAA_LEAF_PALETTE && !box_leaf) {
                 // Coastal California botanical palette for near/mid street & park trees:
                 // natural deep olive/cypress/eucalyptus/plane tones that stay rich and grounded
                 // inside shaded skyscraper canyons (`04`) and hillside streets (`05a`, `05b`).
@@ -3498,8 +3630,9 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
             let base_grime = (1.0 - smoothstep(0.0, 0.55, max(in.local.y * inst.scale.y, 0.0))) * 0.22;
             let mid = inst.model;
             if ((m.flags & PR_PLATE) != 0u || mid == PR_SIGN_PLATE) {
-                let sign_front = dot(pr_rot(inst.yaw, vec3<f32>(0.0, 0.0, 1.0)), v) > 0.0;
-                if (sign_front) {
+                let plate_axis = pr_rot(inst.yaw, vec3<f32>(0.0, 0.0, 1.0));
+                let sign_front = dot(plate_axis, v) > 0.0;
+                if (sign_front && !SF_REF_LOOKDEV) {
                     let fa = pr_faces[min(inst.variant, max(u32(pr.lens.w), 1u) - 1u)].a;
                     var sr = select(0.34 + 0.08 * weather, fa + 0.08 * (weather - 0.5), fa < 1.0);
                     var wear_retro = 0.0;
@@ -3538,12 +3671,14 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
                     // (`--no-retro-viewer` off) an arm name sign (its own roughness, fa < 1) returns
                     // light only to a lamp at the viewer, and the camera carries none: no glow of its own.
                     // When `SF_AGED_SIGNS` is on, wear-modulated retroreflection runs in `pr_aged_sign_front`.
+// sf:AAA_DETAIL&!SOURCE_LIGHTING+
                     let retro_viewer = fa < 1.0 && (pr.mode.z & PR_F_RETRO_VIEWER) != 0u;
                     if (!SF_AGED_SIGNS && skyu.night.x > 0.05 && !retro_viewer) {
                         let retro = pow(max(dot(s.n, v), 0.0), 5.0) * smoothstep(55.0, 6.0, distance(in.world, frame.cam_pos.xyz)) * (1.0 - 0.72 * wear_retro);
                         m.emissive = vec4<f32>(m.emissive.rgb + s.albedo * (retro * 0.24 * skyu.night.x / max(lk_practical_gain(), 1e-4)), m.emissive.w);
                     }
-                } else {
+// sf:AAA_DETAIL+
+                } else if (!sign_front) {
                     // Mill-finish brushed aluminum sign back; (`--no-sign-back-aged` off) an arm
                     // name sign's weathered dull, rough and grey (the plates' own: as before)
                     let fb = pr_faces[min(inst.variant, max(u32(pr.lens.w), 1u) - 1u)].a;
@@ -3857,10 +3992,31 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
     if ((m.flags & PR_LEAF) != 0u) {
         // (`--crown-light`) a measured leaf's chroma, the sky through the leaves above
         let lum = dot(s.albedo, vec3<f32>(0.2126, 0.7152, 0.0722));
-        s.albedo = mix(s.albedo, PR_LEAF_CHROMA * lum, 0.5);
+        if (!box_leaf) { s.albedo = mix(s.albedo, PR_LEAF_CHROMA * lum, 0.5); }
         let f = pow(clamp((in.sway - 0.15) / 0.85, 0.0, 1.0), 0.6667);
         pr_crown_sky = exp(-PR_CROWN_KL * (1.0 - f));
         s.ao = s.ao * pr_crown_sky;
+    }
+// sf:end
+// sf:PALACE_GARDEN+
+    // Apply the same pigment to reflected and transmitted blade light.
+    // The clipped turf models sit outside the usual PR_VEG tint range.
+    let turf = inst.model >= PR_WORN_TURF_BASE && inst.model < PR_WORN_TURF_BASE + 5u;
+    let meadow = (m.flags & PR_MEADOW) != 0u && (m.flags & PR_MEADOW_SOIL) == 0u
+              && (m.flags & (PR_MEADOW_LIVE | PR_MEADOW_MAT)) != 0u;
+    let card = inst.model >= PR_VEG_BASE + PR_VEG_GRASS && inst.model < PR_VEG_BASE + PR_VEG_ROCK;
+    let woody = (m.flags & (PR_CROWN | PR_LEAF)) != 0u || is_park_leaf || (inst.model == PR_PALM && in.uv.x >= 0.5);
+    if (turf || card || meadow || woody) {
+        if (turf && inst.lamp != 0u) {
+            s.albedo *= srgb_decode(unpack4x8unorm(inst.lamp).rgb) * 4.0;
+        }
+        let sward = inst.model >= PR_VEG_BASE + PR_VEG_MEADOW && inst.model < PR_VEG_BASE + PR_VEG_MOUND;
+        let grass = turf || card || sward || inst.model == PR_VEG_BASE + PR_VEG_ANNUAL;
+        let before = s.albedo;
+        if (!box_tree) { s.albedo = pr_garden_colour(before, grass); }
+        if (meadow) {
+            blade_t *= s.albedo / max(before, vec3<f32>(0.001));
+        }
     }
 // sf:end
 // sf:LEAF_SHADE+
@@ -3931,13 +4087,23 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
         let v_exp = smoothstep(0.18, 0.88, max(in.color.r, max(in.color.g, in.color.b)));
         let fw_lf = length(dpx) + length(dpy);
         let lf_ultra = 1.0 - smoothstep(0.0012, 0.014, fw_lf);
-        if (lf_ultra > 0.01) {
+        if (lf_ultra > 0.01 && !box_leaf) {
             // 4K close-up botanical card micro-normal relief: breaks up flat shrub/tea-tree/willow cards.
             let l_micro = pr_noise3(in.world * 64.0 + vec3<f32>(2.3, 5.7, 1.9));
             let l_vein = sin((in.uv.x * 38.0 + in.uv.y * 26.0) + l_micro * 3.0);
             s.n = pr_uv_bump(s.n, dpx, dpy, duvx, duvy, (l_micro - 0.5) * 0.26 * lf_ultra, l_vein * 0.14 * lf_ultra);
         }
-        if (SF_DOLORES_OPTICS) {
+        if (box_leaf) {
+            // Use the folded blade's own normals. Filter the highlight as
+            // the surface footprint approaches an entire leaf.
+            let blur = smoothstep(0.004, 0.060, max(length(dpx), length(dpy)));
+            if (PR_BOX_GROWTH) {
+                let cuticle = mix(0.56, 0.72, blur) + 0.14 * back_glare;
+                s.rough = max(s.rough, mix(0.44, cuticle, dry_w));
+            } else {
+                s.rough = max(s.rough, mix(0.37, 0.65, blur) * dry_w);
+            }
+        } else if (SF_DOLORES_OPTICS) {
             let tok_lf = smoothstep(0.010, 0.11, max(length(dpx), length(dpy)));
             let root_bushes = smoothstep(-0.04, 0.48, in.local.y);
             if (is_park_leaf) {
@@ -4000,7 +4166,7 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
         // (the light through the leaf rides on the emission, which look_light takes at the
         // practicals' gain with `--night-photometry`: it is light, not a practical, so it
         // is carried over that gain, as the lenses' radiance is above)
-        let leaf_g = leaf / lk_practical_gain();
+        let leaf_g = leaf * leaf_through / lk_practical_gain();
         let leaf_tr = pr_foliage(s.albedo, n, v, in.world, leaf_sh) * leaf_g;
         let tr_w = select(1.0, bot_trans, is_park_leaf);
         var tr_boost = select(
@@ -4035,7 +4201,7 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
             }
         }
         m.emissive = vec4<f32>(m.emissive.rgb + leaf_tr_col, m.emissive.w);
-        if (SF_PHOTO_TONEMAP && ((m.flags & PR_LEAF) != 0u || is_park_leaf)) {
+        if (SF_PHOTO_TONEMAP && !box_leaf && ((m.flags & PR_LEAF) != 0u || is_park_leaf)) {
             // (`--photo-tonemap`) Warm golden-olive midday sunlit street-tree crown transmission
             // and canopy bounce on direct-sun outer leaves (0 in cast shadows, overcast, golden
             // hour, and low ground shrubs so shaded interiors retain crisp dark contrast).
@@ -4065,6 +4231,9 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
         // (`--foliage-photoreal`) Multi-bounce canopy internal scattering, warm sunlit ground
         // bounce onto palm frond undersides, dual-sided backlit leaf translucency, and grazing
         // sky-blue waxy cuticle Fresnel sheen (F0 = 0.035) on upper leaf surfaces.
+        // The folded blade receives its own specular and transmission
+        // lobes. Reserve the additional sky sheen for aggregate foliage.
+        if (!(PR_BOX_GROWTH && box_leaf)) {
         let fp_day = smoothstep(-0.04, 0.10, look.sun.y);
         let fp_l = look.key_dir.xyz;
         let fp_cloud = sky_cloud_transmittance(in.world);
@@ -4083,6 +4252,7 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
         let fp_sky_c = (look.hemi_sky.xyz * 0.76 + look.ambient.xyz * 0.42) * vec3<f32>(0.88, 0.95, 1.08);
         let fp_sheen = fp_sky_c * (0.32 * fp_fres * fp_up * smoothstep(0.22, 0.88, s.ao) * (1.0 - 0.48 * s.rough) * fp_day / LK_PI);
         m.emissive = vec4<f32>(m.emissive.rgb + (fp_sss + fp_gnd + fp_mb + fp_sheen) * leaf_g, m.emissive.w);
+        }
 // sf:end
 // sf:FOLIAGE+
         // The street's lamps light the leaves from every side: what falls on
@@ -4099,7 +4269,21 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
     if (SF_GAME_CINEMATIC && gc_prop_s2 > 0.0) {
         s.rough = sqrt(clamp(s.rough * s.rough + gc_prop_s2, 0.0009, 1.0));
     }
+// sf:SOURCE_LIGHTING+
+    // Passive sheeting redirects only incident direct light. Keep this state
+    // local to one surface, including fragments which evaluate several layers.
+    sky_retroreflector = false;
+    if (((m.flags & PR_PLATE) != 0u || inst.model == PR_SIGN_PLATE)
+        && (m.flags & (PR_LENS | PR_PED_HAND | PR_PED_WALK | PR_LAMP_GLOW | PR_LEAF)) == 0u
+        && in.local.z > -0.001) {
+        let plate_front = pr_rot(inst.yaw, vec3<f32>(0.0, 0.0, 1.0));
+        sky_retroreflector = dot(plate_front, v) > 0.0;
+    }
+// sf:end
     var c = look_light(s, m, v, in.world, n_light, 0u);
+// sf:SOURCE_LIGHTING+
+    sky_retroreflector = false;
+// sf:end
 // sf:FOLIAGE-
     if (((m.flags & PR_LEAF) != 0u || is_park_leaf) && (pr.mode.z & PR_F_LEAF) != 0u) {
         // back-lit leaves. A thin leaf passes part of the sun it does not
@@ -4114,7 +4298,7 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
         let fog = select(lk_smooth(look.fog.x, look.fog.y, vd), lk_fog_out, SF_AAA_DETAIL);
         // (`--leaf-tint`, `SF_AAA_LEAF_TINT`; look.rs `AAA_LEAF_TINT`)
         let t_col = select(s.albedo, s.albedo * vec3<f32>(0.86, 0.96, 0.38), SF_AAA_DETAIL && SF_AAA_LEAF_TINT);
-        let trans = look.key.xyz * t_col * (through * 0.35 + lobe * 0.6) * sh / LK_PI;
+        let trans = look.key.xyz * t_col * (through * 0.35 + lobe * 0.6) * sh * leaf_through / LK_PI;
         c = vec4<f32>(c.rgb + trans * (1.0 - fog), c.a);
     }
 // sf:end
@@ -4205,6 +4389,12 @@ fn pr_cut(in: PrOut) {
         }
     } else if ((m.flags & PR_BIG) != 0u) {
         let vm = pr_instances[in.inst].model;
+// lsh:on+
+        // (`--leaf-shapes`) a survey tree's blade polygon: its kind's leaves, cut here
+        if (pr_lsh_cut(in.uv, duvx, duvy, in.clip.xy, m.flags, m.layer, vm)) {
+            return;
+        }
+// lsh:end
         if (pr_is_veg(vm)) {
             // the vegetation's cards (leaf sprigs, grass blades): alpha from a
             // sharper level (a quarter of the footprint, two mips finer) so thin

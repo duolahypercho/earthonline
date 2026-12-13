@@ -159,9 +159,8 @@ pub fn init_capture_layout(elevation: &ElevationGrid) {
 }
 
 /// Upload dynamic hero faregate door-leaf angles & emerald Clipper tap-confirmation beacon pulses
-/// matching the deterministic commuter roster at `sim_time_s` (used only by action showcase stills
-/// in `bench/shots.rs` when a shot explicitly requests `"agent_sim_time_s"`, or reset cleanly via
-/// `sim_time_s = None`).
+/// matching the commuter roster at a still's `agent_sim_time_s` or a clip's
+/// `rail_time_s` plus elapsed time. Passing `None` resets the gates.
 pub fn sync_capture_faregates(
     queue: &eo_render::wgpu::Queue,
     renderer: &eo_render::Renderer,
@@ -1140,8 +1139,52 @@ impl CommuterRoute {
     }
 }
 
+/// Reuse the actual station deck without cooking the layout a second time.
+pub(crate) fn rail_station() -> Option<(eo_landmarks::trains::Datum, Vec<Well>)> {
+    let roster = CAPTURE_ROSTER.get()?.read().ok()?;
+    let station = roster.as_ref()?;
+    Some((station.rail_datum, station.rail_wells.clone()))
+}
+
+pub(crate) fn rail_waiters() -> Option<Vec<(Vec3, f32)>> {
+    Some(CAPTURE_ROSTER.get()?.read().ok()?.as_ref()?.rail_waiters.clone())
+}
+
+/// The exchange path stays in the narrow, level strip immediately behind
+/// the tactile paving. Test it against the same circulation routes as the
+/// waiting places, including the full extent of each escalator.
+pub(crate) fn rail_lane_clear(level: i32, samples: &[Vec3]) -> bool {
+    let Some(guard) = CAPTURE_ROSTER.get().and_then(|r| r.read().ok()) else { return false };
+    let Some(roster) = guard.as_ref() else { return false };
+    roster.lane_clear(level, samples)
+}
+
+impl SubwayRoster {
+    pub(super) fn lane_clear(&self, level: i32, samples: &[Vec3]) -> bool {
+        samples.iter().all(|q| {
+            let p = [q.x as f64, q.z as f64];
+            !self.rail_ramps.iter().filter(|r| r.upper == level || r.lower == level).any(|r| {
+                r.line.windows(2).any(|w|
+                    seg_dist_2d(p, [w[0][0], w[0][2]], [w[1][0], w[1][2]]) < r.width * 0.5 + 0.62)
+            }) && !self.concourse.benches.iter().any(|b| b.level == level && inside_bench_margin(p, b, 0.78))
+                && !self.routes.iter().filter(|r| r.level == level).any(|r| {
+                    r.segments.iter().any(|s| match s {
+                        Segment::Walk { a, b, .. } | Segment::RideEscalator { a, b, .. } =>
+                            seg_dist_2d(p, [a.x, a.z], [b.x, b.z]) < 0.85,
+                        Segment::Dwell { pos, .. } | Segment::Transition { pos, .. } =>
+                            (p[0] - pos.x).hypot(p[1] - pos.z) < 0.85,
+                    })
+                })
+        })
+    }
+}
+
 /// Complete deterministic Embarcadero commuter & station-agent roster plus layout.
 pub struct SubwayRoster {
+    rail_datum: eo_landmarks::trains::Datum,
+    rail_wells: Vec<Well>,
+    rail_waiters: Vec<(Vec3, f32)>,
+    rail_ramps: Vec<eo_landmarks::subway_deck::Ramp>,
     pub center_xz: [f64; 2],
     pub concourse: ConcourseLayout,
     lift_cores: Vec<LiftCoreMeta>,
@@ -1198,6 +1241,10 @@ const AGENT_AVATARS: &[&str] = &[
     "male-adult-02",
     "female-adult-15",
 ];
+
+pub(crate) fn commuter_pool(lib: &Library) -> Vec<(usize, u32)> {
+    resolve_pool(lib, COMMUTER_AVATARS)
+}
 
 fn resolve_pool(lib: &Library, preferred: &[&str]) -> Vec<(usize, u32)> {
     let mut out = Vec::with_capacity(preferred.len());
@@ -1392,12 +1439,12 @@ impl SubwayRoster {
         if lib.meta.people_models.is_empty() {
             return;
         }
-        let commuters = resolve_pool(lib, COMMUTER_AVATARS);
+        let commuters = commuter_pool(lib);
         let agents = resolve_pool(lib, AGENT_AVATARS);
         let mo = &lib.meta.motion;
         out.reserve(self.routes.len() + 12);
 
-        for route in &self.routes {
+        for (index, route) in self.routes.iter().enumerate() {
             let s = route.sample(time_s);
             let pool = if route.is_agent { &agents } else { &commuters };
             let (pool_idx, model_id) = pool[route.avatar_slot % pool.len()];
@@ -1408,7 +1455,7 @@ impl SubwayRoster {
                 pos: [s.pos.x as f32, s.pos.y as f32, s.pos.z as f32],
                 model: model_id,
                 rot: Quat::from_rotation_y(s.yaw).to_array(),
-                color: 0xffff_ffff,
+                color: lib.generator.map_or(u32::MAX, |g| g.subway(index)),
                 flags: 0,
                 anim: 0.0,
                 steer: 0.0,
@@ -2873,6 +2920,44 @@ fn build_platform_routes(
     routes
 }
 
+/// Reserve space behind both boarding strips for people waiting for a
+/// train. Keep the station's walking routes free along their entire length.
+fn waiting_places(
+    built: &StationBuild,
+    levels: &BTreeMap<i32, LevelGeo>,
+    concourse: &ConcourseLayout,
+    routes: &[CommuterRoute],
+) -> Vec<(Vec3, f32)> {
+    let mut places = Vec::new();
+    for level in [-3, -2] {
+        let Some(g) = levels.get(&level) else { continue };
+        let benches: Vec<_> = concourse.benches.iter().filter(|b| b.level == level).collect();
+        let (lo, hi) = g.floor_u;
+        for (edge, sign) in [(g.floor_v.0, -1.), (g.floor_v.1, 1.)] {
+            let mut u = lo + if sign > 0. { 8. } else { 13. };
+            while u < hi - 4. {
+                let drift = (u * 0.81).sin();
+                let p = g.to_xz([u, edge - sign * (1.68 + drift * 0.18)]);
+                let conflict = routes.iter().filter(|r| r.level == level).any(|route| {
+                    route.segments.iter().any(|s| match s {
+                        Segment::Walk { a, b, .. } | Segment::RideEscalator { a, b, .. } =>
+                            seg_dist_2d(p, [a.x, a.z], [b.x, b.z]) < 0.92,
+                        Segment::Dwell { pos, .. } | Segment::Transition { pos, .. } =>
+                            (p[0] - pos.x).hypot(p[1] - pos.z) < 0.92,
+                    })
+                });
+                if !conflict && platform_segment_clear(built, levels, level, p, p, &benches) {
+                    let yaw = yaw_toward(sign * g.v[0], sign * g.v[1]) + (0.45 * drift) as f32;
+                    places.push((Vec3::new(p[0] as f32, g.y as f32, p[1] as f32), yaw));
+                    u += 10. + 3. * drift;
+                }
+                u += 2.6;
+            }
+        }
+    }
+    places
+}
+
 /// Build Embarcadero Station's complete deterministic commuter roster + concourse layout.
 pub fn build_embarcadero_roster(street_y: &dyn Fn(f64, f64) -> f64) -> Result<SubwayRoster> {
     let dims = eo_landmarks::subway::dimensions()?;
@@ -2909,7 +2994,12 @@ pub fn build_roster_from_station(
     routes.extend(build_interior_connector_routes(built, &levels, &conveyors, esc_speed, &mut next_slot));
     routes.extend(build_platform_routes(built, &levels, &concourse, &lift_cores, &mut next_slot));
 
-    SubwayRoster { center_xz, concourse, lift_cores, routes }
+    let rail_waiters = if crate::trains::riders_enabled() {
+        waiting_places(built, &levels, &concourse, &routes)
+    } else {
+        vec![]
+    };
+    SubwayRoster { rail_datum: eo_landmarks::trains::Datum::from_deck(built), rail_wells: built.wells.clone(), rail_waiters, rail_ramps: built.ramps.clone(), center_xz, concourse, lift_cores, routes }
 }
 
 // ---------------------------------------------------------------------------
@@ -4259,6 +4349,28 @@ mod tests {
         life.clipper_balance_cents = 1000;
         let _ = life.step(0.05, unpaid_pos, true, false, &mut cw);
         assert_eq!(life.clipper_balance_cents, 1000, "stepping out to unpaid side after paid exit must NOT charge");
+    }
+
+    #[test]
+    fn train_waiters_keep_both_embarcadero_platforms_clear_along_the_track() {
+        let dims = eo_landmarks::subway::dimensions().unwrap();
+        let station = eo_landmarks::subway::station(crate::station::STATION).unwrap();
+        let built = eo_landmarks::subway_deck::build(station, dims, &|_, _| 0.).unwrap();
+        let roster = build_roster_from_station(&built, dims);
+        let levels = parse_levels_from_layout(&built.layout());
+        let waiting = waiting_places(&built, &levels, &roster.concourse, &roster.routes);
+        for level in [-2, -3] {
+            let g = &levels[&level];
+            let mut n = 0;
+            for &(pos, yaw) in &waiting {
+                if (pos.y as f64 - g.y).abs() > 0.01 { continue }
+                let p = [pos.x as f64, pos.z as f64];
+                assert!(yaw.is_finite() && built.component(level, p[0], p[1]).is_some());
+                assert!(g.track_edges.iter().all(|e| seg_dist_2d(p, [e[0], e[1]], [e[2], e[3]]) > 1.44));
+                n += 1;
+            }
+            assert!(n >= 2, "only {n} usable waiting places at level {level}");
+        }
     }
 
     #[test]

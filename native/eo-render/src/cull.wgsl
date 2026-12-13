@@ -570,6 +570,7 @@ fn cull(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
     let o = objects[i];
+    // CLUSTER_RESET
     let ls = lod_select(i, o);
     let blend = (o.kind & BLEND_BIT) != 0u;
     if (ls.x == 1u && params.guard.z == 1.0) {
@@ -594,6 +595,7 @@ fn cull(@builtin(global_invocation_id) gid: vec3<u32>) {
             atomicAdd(&counters[12], count / 3u);
         }
         let c = select(volume_class(city_class(o), o), 0u, blend);
+        // CLUSTER_EARLY
         var slot = 0u;
         if (c != 0u) {
             slot = atomicAdd(&counters[class_word(c, false)], 1u) + class_base(c, false);
@@ -602,6 +604,7 @@ fn cull(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
         write_cmd(slot, count, 1u, first, o.base_vertex, i);
     } else {
+        // CLUSTER_FIXED
         // Slot i in the opaque list, slot i - blend_first in the transparent
         // one; only the object's own list may draw it.
         write_cmd(i, count, select(0u, 1u, visible && !blend), first, o.base_vertex, i);
@@ -630,6 +633,7 @@ fn cull_late(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
     let o = objects[i];
+    // CLUSTER_RESET
     let lf = lod_and_frustum(i, o);
     let was = visible_last[i];
     if (lf.x == 0u) {
@@ -658,6 +662,7 @@ fn cull_late(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     var slot = 0u;
     let c = select(volume_class(city_class(o), o), 0u, blend);
+    // CLUSTER_LATE
     if (blend) {
         slot = atomicAdd(&counters[1], 1u) + params.blend_base;
     } else if (c != 0u) {

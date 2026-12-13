@@ -20,6 +20,7 @@ pub mod clipper;
 pub mod contrast; // WCAG 2.2 text contrast: the play HUD halo's derivation and a frame's measure
 pub mod draw;
 pub mod icons;
+pub mod light_switches; // the critic-gated lighting switches: the one table of the tiers that turn each on
 pub mod map;
 pub mod map_palette; // the map marks' palettes, from the design system's tokens (`MapPois::palette`)
 pub mod photo; // the photo mode panel
@@ -1612,7 +1613,8 @@ impl Ui {
     }
 
     fn toggle_player_setting(&mut self, key: &str) {
-        if matches!(key, "dof" | "motionBlur") {
+        // (and the lighting switches' rows, light_switches.rs: a feature toggle each)
+        if matches!(key, "dof" | "motionBlur") || light_switches::index_of_key(key).is_some() {
             let tier = self.settings.performance.lighting.clone();
             self.settings.features.toggle(key, &tier, self.play_defaults);
             return;

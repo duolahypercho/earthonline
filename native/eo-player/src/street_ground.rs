@@ -143,6 +143,10 @@ impl GroundProvider for StreetGround {
         self.world.carpet_y(x, z)
     }
 
+    fn hard_paving_y(&self, x: f64, z: f64) -> Option<f64> {
+        self.world.paved_hard_at(x, z)
+    }
+
     fn arrival_road_y(&self, x: f64, z: f64, near_y: f64) -> Option<f64> {
         self.world.carriageway_near(x, z, near_y)
     }

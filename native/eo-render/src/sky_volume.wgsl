@@ -110,43 +110,8 @@ fn vol_atmo_sky(d: vec3<f32>) -> vec3<f32> {
             }
         }
     }
-    // the three-channel tables lead with green in the low sky at golden hour
-    // (olive-khaki, where the eye sees peach or lavender-grey): green's excess over
-    // red and blue goes to them.
-    // green-led hues (reddened sun x the Rayleigh blue peaks in green: an olive band
-    // between the blue and the warm low sky) go toward a warm neutral of the same luminance,
-    // not into red and blue (that shift drew a magenta stripe).
-    // The lowest 4 deg of sky rise at most 25 % over the sky at 4 deg in the same azimuth: the long
-    // aerosol path near the horizon drew a clipped white band ~1 deg tall running ~30 deg either
-    // side of a low sun with no fall-off.
-    if (d.y > -0.02 && d.y < 0.0698) {
-        let hd4 = sqrt(max(1.0 - d.y * d.y, 1e-6));
-        let d4 = vec3<f32>(d.x / hd4 * 0.99756, 0.0698, d.z / hd4 * 0.99756);
-        let l4 = dot(textureSampleLevel(vol_at_view, vol_lin, at_view_uv(d4, skyu.atmo.xyz), 0.0).rgb * gs, vec3<f32>(0.2126, 0.7152, 0.0722));
-        let lh = dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
-        let cap = 1.25 * l4;
-        if (lh > cap) {
-            c = c * mix(cap / lh, 1.0, smoothstep(0.035, 0.0698, d.y));
-        }
-    }
-    let lc = dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
-    let gex = clamp((c.g - max(c.r, c.b)) / max(c.g, 1e-6) * 12.0, 0.0, 0.9);
-    c = mix(c, lc * vec3<f32>(1.08, 0.99, 0.86), gex);
-    if (SF_PHOTOREAL) {
-        // (`--photoreal`) Natural California coastal Rayleigh sky: keep clear midday sky crisp
-        // without pale cyan washout (card1), while moderating zenith saturation into coastal
-        // blue-slate under partly-cloudy coastal cumulus (`skyu.cloud0.z` / `skyu.prev_eye.w`).
-        let clear_day = smoothstep(0.35, 0.65, skyu.atmo.y) * (1.0 - clamp(skyu.atmo3.x * 4.0, 0.0, 1.0)) * smoothstep(0.03, 0.26, d.y);
-        if (clear_day > 0.001) {
-            let cu_cov = clamp(max(skyu.cloud0.z, skyu.prev_eye.w), 0.0, 1.0);
-            let cu_k = smoothstep(0.15, 0.65, cu_cov);
-            let l_sky = dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
-            let c_cob = c * mix(vec3<f32>(0.68, 0.95, 1.26), vec3<f32>(0.84, 0.96, 1.12), cu_k);
-            let l_cob = max(dot(c_cob, vec3<f32>(0.2126, 0.7152, 0.0722)), 1e-6);
-            let c_deep = c_cob * ((l_sky * mix(0.73, 0.86, cu_k)) / l_cob);
-            c = mix(c, c_deep, clear_day * mix(0.78, 0.56, cu_k));
-        }
-    }
+    c = at_view_color(vol_at_view, vol_lin, c, d, skyu.atmo.xyz, gs,
+                      skyu.atmo3.x, max(skyu.cloud0.z, skyu.prev_eye.w), SF_PHOTOREAL);
     // no shift of green's excess into red and blue (it drew a magenta stripe over a
     // khaki one); the aerosol's colour in the tables fixes the cause.
     // the Earth's shadow and the pink belt over it, opposite a sun from 3 deg up

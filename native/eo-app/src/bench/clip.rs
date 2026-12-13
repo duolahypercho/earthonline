@@ -23,6 +23,9 @@
 //! warm-up). Without `weather` the clip is clear, as before. The eye and the target run
 //! through the keys on a Catmull-Rom spline (uniform in key index, timed by
 //! `t`), so the camera's speed is continuous through each key.
+//! With `"train_car":{"line":"BART","direction":0,"car":0}`, both vectors
+//! are metres from that car's centre at rail height, +X to the right when
+//! looking toward its nose (+Z), +Y up. Cars count from the front at zero.
 
 use super::shots::{self, Io, WATER_CLOCK_S};
 use super::{read_color, write_png};
@@ -31,6 +34,7 @@ use eo_render::camera::Camera;
 use eo_render::sky::WeatherMode;
 use eo_sky::Kind;
 use glam::DVec3;
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -39,6 +43,13 @@ struct Key {
     t: f64,
     eye: DVec3,
     at: DVec3,
+}
+
+#[derive(Deserialize, serde::Serialize)]
+struct TrainCar {
+    line: String,
+    direction: u8,
+    car: usize,
 }
 
 struct Clip {
@@ -55,6 +66,9 @@ struct Clip {
     weather: WeatherMode,
     /// The world clock at the first frame, s (`world_time_s`; `--world-time` without it).
     world_time: Option<f64>,
+    /// Optional cut into the same railway timetable as a still's agent_sim_time_s.
+    rail_time: Option<f64>,
+    train_car: Option<TrainCar>,
     keys: Vec<Key>,
     /// (`ride`) A lift ride seen from the rider's eye: the lift's id, up from its bottom stop or down from its
     /// top, the seconds stood at the stop before interact; the keys are then the ride's (none needed).
@@ -171,6 +185,21 @@ fn parse(v: Value) -> Result<Vec<Clip>> {
             None | Some(Value::Null) => None,
             Some(t) => Some(t.as_f64().filter(|t| (0.0..=1.0e9).contains(t)).ok_or_else(|| anyhow!("clip {name}: world_time_s is not 0 to 1e9 s"))?),
         };
+        let train_car = match c.get("train_car") {
+            None | Some(Value::Null) => None,
+            Some(v @ Value::Object(_)) => {
+                let target = TrainCar::deserialize(v).with_context(|| format!("clip {name}: invalid train_car"))?;
+                if target.line.trim().is_empty() || target.direction > 1 {
+                    bail!("clip {name}: train_car requires a service name and direction 0 or 1");
+                }
+                Some(target)
+            }
+            Some(_) => bail!("clip {name}: train_car must be an object with line, direction and car"),
+        };
+        let rail_time = match c.get("rail_time_s") {
+            None | Some(Value::Null) => train_car.as_ref().map(|_| 0.0),
+            Some(t) => Some(t.as_f64().filter(|t| (0.0..=1.0e9).contains(t)).ok_or_else(|| anyhow!("clip {name}: rail_time_s is not 0 to 1e9 s"))?),
+        };
         let flush_at_s = match c.get("flush_at_s") {
             None | Some(Value::Null) => None,
             Some(t) => Some(t.as_f64().filter(|t| t.is_finite() && *t >= 0.0).ok_or_else(|| anyhow!("clip {name}: flush_at_s must be a non-negative number"))?),
@@ -206,7 +235,10 @@ fn parse(v: Value) -> Result<Vec<Clip>> {
             Some(Value::String(s)) if matches!(s.as_str(), "conservatory_wing" | "conservatory_dome" | "rustic_bridge" | "north_bank") => Some(s.clone()),
             Some(_) => bail!("clip {name}: anchor must be conservatory_wing, conservatory_dome, rustic_bridge, or north_bank"),
         };
-        out.push(Clip { name, seconds: seconds.clamp(0.1, 600.0), fps: f("fps", 10.0).clamp(1.0, 60.0), hour: f("time_of_day", 13.0), fov: f("fov", eo_render::camera::GAME_FOV_Y_DEG as f64), day, sky, weather, world_time, keys, ride, flush_at_s, track_creature, liquid_impulses, anchor });
+        if train_car.is_some() && (ride.is_some() || anchor.is_some() || track_creature.is_some()) {
+            bail!("clip {name}: train_car cannot be combined with ride, anchor or track_creature");
+        }
+        out.push(Clip { name, seconds: seconds.clamp(0.1, 600.0), fps: f("fps", 10.0).clamp(1.0, 60.0), hour: f("time_of_day", 13.0), fov: f("fov", eo_render::camera::GAME_FOV_Y_DEG as f64), day, sky, weather, world_time, rail_time, train_car, keys, ride, flush_at_s, track_creature, liquid_impulses, anchor });
     }
     Ok(out)
 }
@@ -223,9 +255,18 @@ fn sample(keys: &[Key], t: f64, pick: impl Fn(&Key) -> DVec3) -> DVec3 {
     0.5 * ((2.0 * p1) + (p2 - p0) * u + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * u2 + (3.0 * p1 - p0 - 3.0 * p2 + p3) * u3)
 }
 
-fn camera_at(c: &Clip, t: f64, far: f32, aspect: f32) -> Camera {
+fn camera_at(c: &Clip, t: f64, far: f32, aspect: f32, car: Option<eo_agents::GpuAgent>) -> Camera {
     let eye = sample(&c.keys, t, |k| k.eye);
     let at = sample(&c.keys, t, |k| k.at);
+    let (eye, at) = if let Some(car) = car {
+        let center = DVec3::from(car.pos.map(f64::from));
+        let rot = glam::DQuat::from_array(car.rot.map(f64::from)).normalize();
+        // The mesh has +X on the left when facing +Z. Camera keys use right.
+        let world = |p: DVec3| center + rot * DVec3::new(-p.x, p.y, p.z);
+        (world(eye), world(at))
+    } else {
+        (eye, at)
+    };
     let d = (at - eye).normalize_or(DVec3::NEG_Z);
     let (yaw, pitch) = (d.x.atan2(-d.z), d.y.clamp(-0.999, 0.999).asin());
     shots::camera(eye, yaw, pitch, c.fov, far, aspect)
@@ -233,7 +274,9 @@ fn camera_at(c: &Clip, t: f64, far: f32, aspect: f32) -> Camera {
 
 /// The camera the bench streams in at: the first clip's first frame.
 pub fn first_camera(path: &Path, far: f32, aspect: f32) -> Result<Option<Camera>> {
-    Ok(load(path)?.first().map(|c| camera_at(c, c.keys[0].t, far, aspect)))
+    // Trains load with the agent library, after this provisional stream-in.
+    // Settle at the real first car pose in one() before any frame is written.
+    Ok(load(path)?.first().filter(|c| c.train_car.is_none()).map(|c| camera_at(c, c.keys[0].t, far, aspect, None)))
 }
 
 pub fn run(io: &mut Io, path: &PathBuf, dir: &Path, timeout: f64) -> Result<()> {
@@ -272,7 +315,8 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
         let at = eye + base_cam.forward().as_dvec3() * 12.0;
         (eye, at)
     });
-    let cam_at = |i: usize| {
+    let rail_at = |i: usize| c.rail_time.unwrap_or_default() + i as f64 / 60.0;
+    let cam_at = |i: usize, trains: Option<&crate::trains::Network>| -> Result<Camera> {
         let mut cam = match ride_at(i) {
             Some((l, r)) => {
                 let def = &world.lift_defs[l];
@@ -291,15 +335,24 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
                     let (yaw, pitch) = (d.x.atan2(-d.z), d.y.clamp(-0.999, 0.999).asin());
                     shots::camera(eye, yaw, pitch, c.fov, far, aspect)
                 }
-                None => camera_at(c, t0k + i as f64 / 60.0, far, aspect),
+                None => {
+                    let car = if let Some(target) = &c.train_car {
+                        let network = trains.with_context(|| format!("clip {}: train_car requires --subway --trains and agents", c.name))?;
+                        Some(network.clip_car(&target.line, target.direction, target.car, rail_at(i), rail_at(frames))
+                            .with_context(|| format!("clip {}: train_car", c.name))?)
+                    } else {
+                        None
+                    };
+                    camera_at(c, t0k + i as f64 / 60.0, far, aspect, car)
+                }
             },
         };
         crate::ocean_habitat::dive_lens(world, &mut cam);
-        cam
+        Ok(cam)
     };
+    let cam0 = cam_at(0, io.agents.trains.as_ref())?;
     let seq = dir.join(&c.name);
     std::fs::create_dir_all(&seq)?;
-    let cam0 = cam_at(0);
     eprintln!("clip: {}: {frames} frames at 60 Hz, writing every {every}", c.name);
     // the clip's date and sky (a still's, shots.rs); absent, the state is left as it is (the game's date)
     if (c.day.is_some() || c.sky.is_some()) && shots::apply_day_and_sky(c.day, c.sky, None, &io.renderer.look.sky.weather()) {
@@ -310,6 +363,9 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
     let base = c.world_time.unwrap_or(io.args.look.sky.world_time_s);
     io.renderer.look.sky.set_clock(base, 0.0); // the clip's weather while it settles
     let focus = crate::agents::AgentRuntime::focus_of(cam0.eye, cam0.forward());
+    // Set the requested pose before temporal history is warmed. Frame
+    // indices then drive the same display-time override as still cameras.
+    io.agents.rail_view_time = c.rail_time;
     let agents = io.place_agents(focus);
     io.agents.set_fauna_player(None);
     let settle = io.settle(&cam0, timeout)?;
@@ -365,8 +421,14 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
         if i >= 2 {
             io.ctx.device.poll(eo_render::wgpu::PollType::Wait { submission_index: Some(subs[i - 2].clone()), timeout: None }).map_err(|e| anyhow!("{e}"))?;
         }
-        let mut cam = cam_at(i);
+        let mut cam = cam_at(i, io.agents.trains.as_ref())?;
         let clip_t = i as f64 / 60.0;
+        if c.rail_time.is_some() {
+            io.agents.rail_view_time = Some(rail_at(i));
+            crate::subway_life::sync_capture_faregates(
+                &io.ctx.queue, io.renderer, &world.hero_faregate_leaves, &world.hero_faregate_beacons, io.agents.rail_view_time,
+            );
+        }
         if let Some(flush_t) = c.flush_at_s {
             if clip_t >= flush_t {
                 io.agents.set_fauna_player(Some([cam.eye.x as f64, cam.eye.y as f64, cam.eye.z as f64]));
@@ -482,11 +544,27 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
             let n = i / every;
             let rgba = read_color(io.ctx, io.color)?;
             tx.send((seq.join(format!("{n:04}.png")), rgba)).map_err(|_| anyhow!("the PNG writers stopped"))?;
-            records.push(json!({
+            let mut record = json!({
                 "frame": n, "file": format!("{}/{n:04}.png", c.name), "sim_frame": i, "t_s": i as f64 / 60.0,
                 "eye": cam.eye.to_array(), "yaw_rad": cam.yaw, "pitch_rad": cam.pitch,
                 "uploads_pending": io.models.uploads.pending(), "streaming_settled": io.models.settled(), "bytes_uploaded": pf.bytes, "late_ms": late,
-            }));
+            });
+            if let Some(c) = &io.renderer.cluster_draw {
+                c.capture_feedback(io.ctx);
+            }
+            if let Some(c) = crate::cluster_scene::stats(io.renderer) {
+                record["cluster_geometry"] = c;
+            }
+            if let Some(c) = io.renderer.radiance_cache() {
+                record["radiance_cache"] = c.stats().json(c.target_bytes());
+            }
+            if let Some(samples) = io.renderer.light_samples.get() {
+                record["light_samples"] = samples.read(io.ctx)?;
+                record["lighting_state"] = io.renderer.look.sky.lighting_state();
+                record["light_sources"] = super::light_sources(&io.renderer.look);
+                record["drawn_exposure"] = json!(io.renderer.look.sky.drawn_exposure());
+            }
+            records.push(record);
         }
     }
     io.ctx.device.poll(eo_render::wgpu::PollType::wait_indefinitely()).map_err(|e| anyhow!("{e}"))?;
@@ -495,6 +573,12 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
         wr.join().map_err(|_| anyhow!("a PNG writer panicked"))??;
     }
     io.agents.set_fauna_player(None);
+    io.agents.rail_view_time = None;
+    if c.rail_time.is_some() {
+        crate::subway_life::sync_capture_faregates(
+            &io.ctx.queue, io.renderer, &world.hero_faregate_leaves, &world.hero_faregate_beacons, None,
+        );
+    }
     if io.renderer.look.options.liquid_physics {
         io.renderer.set_liquid_impulses(&[]);
     }
@@ -526,6 +610,12 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
         }),
     );
     m.insert("world_time_s".into(), json!(base));
+    if let Some(start) = c.rail_time {
+        m.insert("rail_time_s".into(), json!(start));
+    }
+    if let Some(target) = &c.train_car {
+        m.insert("train_car".into(), json!(target));
+    }
     m.insert("sky".into(), super::sky_shots::describe(io.renderer));
     m.insert("agents".into(), agents);
     m.insert("settle_at_start".into(), settle);
@@ -541,6 +631,63 @@ mod tests {
     use super::*;
 
     const KEYS: &str = r#""keys": [{"t": 0, "eye": [0, 2, 0], "look_at": [0, 2, -1]}, {"t": 1, "eye": [0, 2, 0], "look_at": [1, 2, -1]}]"#;
+
+    #[test]
+    fn train_clip_requires_an_unambiguous_car_and_clock() {
+        let mut spec: Value = serde_json::from_str(&format!(r#"{{"name":"ride",{KEYS}}}"#)).unwrap();
+        spec["train_car"] = json!({"line":"BART", "direction":0, "car":5});
+        let clip = parse(spec.clone()).unwrap().remove(0);
+        assert_eq!(clip.rail_time, Some(0.0));
+        assert_eq!(json!(clip.train_car), spec["train_car"]);
+        spec["rail_time_s"] = json!(63.5);
+        assert_eq!(parse(spec.clone()).unwrap()[0].rail_time, Some(63.5));
+        for field in ["line", "direction", "car"] {
+            let mut bad = spec.clone();
+            bad["train_car"].as_object_mut().unwrap().remove(field);
+            assert!(parse(bad).is_err(), "missing {field}");
+        }
+        for (field, value) in [("line", json!(" ")), ("direction", json!(2)), ("car", json!(-1)), ("car", json!(0.5))] {
+            let mut bad = spec.clone();
+            bad["train_car"][field] = value;
+            assert!(parse(bad).is_err(), "invalid {field}");
+        }
+        spec["anchor"] = json!("north_bank");
+        assert!(parse(spec).is_err());
+    }
+
+    #[test]
+    fn train_clip_follows_the_cab_with_right_positive_keys_even_in_reverse() {
+        let c = parse(json!({
+            "name": "window", "train_car": {"line":"BART", "direction":0, "car":0},
+            "keys": [
+                {"t":0, "eye":[0.25, 2, 0], "look_at":[0.25, 2, 4]},
+                {"t":1, "eye":[0.75, 2, 2], "look_at":[0.75, 2, 6]}
+            ]
+        })).unwrap().remove(0);
+        for (yaw, sign) in [(0.0, 1.0), (std::f32::consts::PI, -1.0)] {
+            let car = eo_agents::GpuAgent {
+                pos: [10., 5., -20.],
+                rot: glam::Quat::from_rotation_y(yaw).to_array(),
+                ..Default::default()
+            };
+            let cam = camera_at(&c, 0.5, 1000., 1., Some(car));
+            assert!(cam.eye.distance(glam::Vec3::new(10. - 0.5 * sign, 7., -20. + sign)) < 1e-5);
+            assert!(cam.forward().distance(glam::Vec3::Z * sign) < 1e-5);
+            assert!(cam.right().distance(glam::Vec3::NEG_X * sign) < 1e-5);
+        }
+    }
+
+    #[test]
+    fn train_clip_can_cut_to_arrival_independently_of_weather() {
+        let v: Value = serde_json::from_str(&format!(r#"[{{"name":"one","rail_time_s":4.4,"world_time_s":7200,{KEYS}}},{{"name":"two",{KEYS}}}]"#)).unwrap();
+        let c = parse(v).unwrap();
+        assert_eq!((c[0].rail_time, c[0].world_time), (Some(4.4), Some(7200.)));
+        assert!(c[1].rail_time.is_none());
+        for t in [json!(-1.), json!("morning"), json!(1e10)] {
+            let v: Value = serde_json::from_str(&format!(r#"[{{"name":"bad","rail_time_s":{t},{KEYS}}}]"#)).unwrap();
+            assert!(parse(v).is_err());
+        }
+    }
 
     #[test]
     fn a_clip_names_its_day_and_its_sky() {

@@ -283,6 +283,7 @@ struct ReefSurface { colour:vec3f, n:vec3f, ao:f32, rough:f32 };
     var sky_k=1.;
     var sun_k=1.;
     var bed_crest=0.;
+    var coverage=1.;
     if i.kind==255u {
         // Fine sediment and asymmetric crests use world metres. An irregular
         // phase and patches of quiet mud break up the wave trains.
@@ -315,7 +316,17 @@ struct ReefSurface { colour:vec3f, n:vec3f, ao:f32, rough:f32 };
         let sand=mix(vec3f(.16,.145,.098),vec3f(.34,.291,.183),clamp(i.color.g*.60+i.color.b*.29,0.,1.));
         let grain_band=exp(-78.*footprint);
         alb=sand*(.76+.22*mud+.10*crest*relief*4.+.36*grain_band*(grain(floor(world*290.))-.5));
-        if i.color.r>.5 && d>7. && grain(floor(world*21.))<smoothstep(7.,15.,d){discard;}
+        // The red channel marks terrain backed by the city grid. Offshore
+        // the sediment itself is the floor, so it must remain opaque.
+        if i.color.r>.5 && d>7. {
+            let fade=smoothstep(7.,15.,d);
+            if SEDIMENT_BLEND {
+                // The mean coverage of the old 1/21 m dither, evaluated
+                // continuously so grazing rays cannot resolve its cells.
+                coverage=1.-fade;
+                if coverage<=0. { discard; }
+            } else if grain(floor(world*21.))<fade { discard; }
+        }
     } else {
         let dither=grain(floor(world*74.));
         if KELP_FOREST && i.fade.x>.5 {
@@ -491,5 +502,5 @@ struct ReefSurface { colour:vec3f, n:vec3f, ao:f32, rough:f32 };
         radiance += alb * vec3f(1.0, 0.80, 0.43)
             * (0.11*light.sky.rgb + 0.18*backside*light.key.rgb);
     }
-    return vec4f(max(radiance,vec3f(0.)),1.);
+    return vec4f(max(radiance,vec3f(0.)),coverage);
 }

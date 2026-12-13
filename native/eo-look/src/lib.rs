@@ -13,6 +13,7 @@ pub mod atmosphere;
 pub mod blend;
 pub mod bounce;
 pub mod cinematic;
+pub mod contact; // the near-field sky visibility at a contact (`--contact-visibility`)
 pub mod ephemeris; // the real sun from a UTC instant (`--real-sun`, plan LI1)
 pub mod features;
 pub mod golden;

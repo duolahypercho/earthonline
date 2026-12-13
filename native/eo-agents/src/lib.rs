@@ -27,6 +27,8 @@ pub mod creatures; // (`--npc-life` dogs, `--pigeons`) animals skinned from clip
 pub mod feed;
 pub mod gait;
 pub mod interp; // (eo-app `--no-agent-interp`) the movers drawn at the display time between the feed's builds
+pub mod wardrobe;
+pub mod humans;
 pub mod human_dna; // (`--npc-hero`, `--player-dna`) the unified digital-human pack: identities, skins, wardrobe, strand grooms
 pub mod library;
 pub mod morphs; // (`--npc-hero`) the 67 facial blendshapes (ARKit + visemes) and the facial controller
@@ -38,6 +40,8 @@ pub mod people;
 pub mod pose_edit; // the players' emotes, edited at the bake
 pub mod pose_pool; // (`--npc-hero`) the near-field live pose pool: IK, upper-body layers, car entry and exit, seated drivers
 pub mod props; // (`--npc-life`) socketed handheld props (bag, basket, cart, coffee, briefcase, phone, umbrella) and the companion dog
+pub mod rail;
+pub mod rail_geometry;
 pub mod remote; // other players' bodies (online)
 pub mod rig; // where a drawn body's head and hands are (name tags, the selfie's phone)
 pub mod rocketbox; // people
@@ -136,6 +140,9 @@ pub const LODS: usize = 4;
 pub struct GpuModel {
     pub meshes: [u32; LODS],
     /// Vehicles: wheel pivots FL, FR, RL, RR in the body frame (xyz).
+    /// Generated people (`--shared-skeleton`): `wheel[0].xyz` is the head's
+    /// move from the generated rest frame onto the crowd skeleton (zero
+    /// otherwise), which the generated shader takes off its rest positions.
     pub wheel: [[f32; 4]; 4],
     /// Bounding sphere in the body frame.
     pub center: [f32; 3],
@@ -161,7 +168,8 @@ pub struct GpuAgent {
     pub model: u32,
     /// Orientation quaternion (x, y, z, w).
     pub rot: [f32; 4],
-    /// Paint (vehicles) as linear-encoded sRGB bytes; unused.
+    /// Paint on vehicles. Generated people carry the inverted outfit code in the
+    /// low 24 bits. The high byte remains available for the pedestrian fade.
     pub color: u32,
     /// `eo_sim::output::FLAG_*` in the low 16 bits; `AGENT_*` above.
     pub flags: u32,

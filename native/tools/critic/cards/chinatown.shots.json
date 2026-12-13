@@ -1,0 +1,20 @@
+[
+  {"name": "gate", "what": "00:10 Dragon Gate from Bush", "geo_eye": {"lat": 37.7905165, "lon": -122.40557511, "height_m": 1.65, "heading": 353, "pitch": 9, "fov": 42}},
+  {"name": "gate-east", "what": "00:16 East passage, guardian and inscribed beam", "geo_eye": {"lat": 37.79062503, "lon": -122.40554556, "height_m": 1.65, "heading": 327, "pitch": 26, "fov": 65}},
+  {"name": "gate-carving", "what": "West guardian from the Bush Street approach", "geo_eye": {"lat": 37.79065985, "lon": -122.4056424, "height_m": 1.65, "heading": 341, "pitch": -20, "fov": 50}},
+  {"name": "grant-south", "what": "00:44 Overhead lantern rows toward Pine", "geo_eye": {"lat": 37.79083303, "lon": -122.40559671, "height_m": 1.65, "heading": 352, "pitch": 8, "fov": 53}},
+  {"name": "pine", "what": "02:21 Pine crossing toward California", "geo_eye": {"lat": 37.79147514, "lon": -122.40569331, "height_m": 1.65, "heading": 343, "pitch": 6, "fov": 49}},
+  {"name": "pagodas", "what": "California looking west between the two pagodas", "geo_eye": {"lat": 37.79245186, "lon": -122.40586379, "height_m": 1.65, "heading": 260, "pitch": 27, "fov": 67}},
+  {"name": "cathedral", "what": "04:27 California frontage and clock tower", "geo_eye": {"lat": 37.79237951, "lon": -122.40603427, "height_m": 1.65, "heading": 39, "pitch": 22, "fov": 60}},
+  {"name": "cafe", "what": "05:55 Far East Cafe projecting sign", "geo_eye": {"lat": 37.79287692, "lon": -122.40601154, "height_m": 1.65, "heading": 311, "pitch": 14, "fov": 56}},
+  {"name": "bazaars", "what": "06:19 West and east storefronts looking to Sacramento", "geo_eye": {"lat": 37.79296735, "lon": -122.40610247, "height_m": 1.65, "heading": 347, "pitch": 13, "fov": 62}},
+  {"name": "bakery", "what": "Commercial and Grant, east side", "geo_eye": {"lat": 37.79360041, "lon": -122.40621612, "height_m": 1.65, "heading": 31, "pitch": 8, "fov": 58}},
+  {"name": "clay", "what": "09:24 Toward Clay", "geo_eye": {"lat": 37.79422443, "lon": -122.40628431, "height_m": 1.65, "heading": 351, "pitch": 8, "fov": 49}},
+  {"name": "trade", "what": "Trade Center upper balconies and Peking Bazaar", "geo_eye": {"lat": 37.7946947, "lon": -122.40644343, "height_m": 1.65, "heading": 56, "pitch": 28, "fov": 68}},
+  {"name": "washington", "what": "11:20 Washington corner", "geo_eye": {"lat": 37.79511071, "lon": -122.40644343, "height_m": 1.65, "heading": 298, "pitch": 13, "fov": 54}},
+  {"name": "theatre", "what": "14:03 Theatre blade approaching Pacific", "geo_eye": {"lat": 37.79627735, "lon": -122.4067503, "height_m": 1.65, "heading": 331, "pitch": 18, "fov": 51}},
+  {"name": "theatre-enamel", "what": "Projecting lettering and weathering above the west storefront", "geo_eye": {"lat": 37.79632076, "lon": -122.40677985, "height_m": 1.65, "heading": 335, "pitch": 43, "fov": 54}},
+  {"name": "kerouac", "what": "16:27 Jack Kerouac Alley entrance", "geo_eye": {"lat": 37.79747112, "lon": -122.4069776, "height_m": 1.65, "heading": 78, "pitch": 2, "fov": 60}},
+  {"name": "broadway", "what": "19:07 Broadway approach", "geo_eye": {"lat": 37.79769722, "lon": -122.40694351, "height_m": 1.65, "heading": 348, "pitch": 5, "fov": 51}},
+  {"name": "square", "what": "22:45 Portsmouth Square, separate walk after the cut", "geo_eye": {"lat": 37.79462235, "lon": -122.40538645, "height_m": 1.65, "heading": 260, "pitch": 7, "fov": 55}}
+]

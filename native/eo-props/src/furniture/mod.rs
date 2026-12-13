@@ -998,7 +998,7 @@ impl Furniture {
         };
         // (`--tree-sizes`, `--tree-species`, `--species-table`) the list trees joined to the current
         // records, with `--allometry-fix` and `--young-trees`' corrections to their sizes.
-        if f.tree_sizes || f.tree_species || f.species_table {
+        if f.tree_sizes || f.tree_species || f.species_table || crate::survey_models::survey_required() {
             match eo_data::DataPaths::discover().and_then(|p| eo_data::tree_sizes::TreeSizes::load(&p)) {
                 Ok(table) => {
                     let t1 = std::time::Instant::now();
@@ -1127,6 +1127,9 @@ impl Furniture {
     /// The walk's own placement replaces it once a tile holding it is planned
     /// (`TilePlacement::trees`).
     pub fn tree_estimate(&self, w: &PropsWorld, id: u32) -> Option<crate::Prop> {
+        if crate::survey_models::survey_required() && self.tree_join.as_ref().is_some_and(|j| j.vacant(id)) {
+            return None;
+        }
         let t = self.tree(w, id);
         if t.form == "palm" {
             return None;
@@ -3341,6 +3344,11 @@ impl<'a> Walk<'a> {
                 continue;
             }
             if !self.owns(Layer::Tree, id, [t.x, t.z]) {
+                continue;
+            }
+            // Empty basins and paved sites have no living tree, even with --tree-keep.
+            if crate::survey_models::survey_required() && self.f.tree_join.as_ref().is_some_and(|j| j.vacant(id)) {
+                dropped.push(TreeFate { id, why: "vacant", at: [f64::NAN; 2], variant: 0, scale: [0.0; 2] });
                 continue;
             }
             // (`--tree-keep`) the survey wins over an observed absence.

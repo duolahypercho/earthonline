@@ -1,0 +1,163 @@
+[
+  {
+    "name": "01-city",
+    "what": "San Francisco from the south. The Pacific, the hills and the bay.",
+    "geo": {"lat": 37.773, "lon": -122.439, "alt": 56, "range": 9700, "heading": 354, "tilt": 40, "fov": 55},
+    "far": 20000,
+    "time_of_day": 7.75,
+    "day_of_year": 265,
+    "weather": "clear",
+    "sky": "cirrus",
+    "sky_oktas": 2
+  },
+  {
+    "name": "02-peaks",
+    "what": "From Twin Peaks toward Market Street and the Bay Bridge.",
+    "geo_eye": {"lat": 37.754561, "lon": -122.446364, "height_m": 1.67, "heading": 56, "pitch": -4, "fov": 23},
+    "time_of_day": 17.7,
+    "day_of_year": 265,
+    "weather": "clear",
+    "sky": "cirrus",
+    "sky_oktas": 2,
+    "photo": {"grade": "neutral", "ev": -0.3, "grain": 0.08, "focus": 350, "f_number": 8},
+    "far": 13000
+  },
+  {
+    "name": "03-mission",
+    "what": "At Third on Mission, across the painted lines toward the reflected facades.",
+    "geo_eye": {"lat": 37.786333, "lon": -122.401923, "height_m": 1.5, "heading": 47, "pitch": 2, "fov": 41},
+    "time_of_day": 10.3,
+    "day_of_year": 265,
+    "weather": "clear",
+    "sky": "cirrus",
+    "sky_oktas": 2,
+    "photo": {"grade": "neutral", "ev": -0.12, "grain": 0.08, "focus": 14, "f_number": 5.6}
+  },
+  {
+    "name": "04-valencia",
+    "what": "Valencia at the cycle lane. Look along the tree basins and gutter.",
+    "geo_eye": {"lat": 37.761788, "lon": -122.421684, "height_m": 1.32, "heading": 351, "pitch": -9, "fov": 39},
+    "time_of_day": 15.75,
+    "day_of_year": 167,
+    "weather": "clear",
+    "sky": "cirrus",
+    "sky_oktas": 2,
+    "photo": {"grade": "neutral", "ev": -0.18, "grain": 0.08, "focus": 6.5, "f_number": 4}
+  },
+  {
+    "name": "05-elizabeth",
+    "what": "Elizabeth Street in Noe Valley, close to the aggregate and pavement joints.",
+    "geo_eye": {"lat": 37.752178, "lon": -122.43214, "height_m": 0.86, "heading": 86, "pitch": -32, "fov": 41},
+    "time_of_day": 16.4,
+    "day_of_year": 265,
+    "weather": "clear",
+    "sky": "cirrus",
+    "sky_oktas": 2,
+    "photo": {"grade": "neutral", "ev": -0.1, "grain": 0.08, "focus": 1.64, "f_number": 5.6}
+  },
+  {
+    "name": "06-sunset",
+    "what": "Front gardens and driveway edges in the Sunset District.",
+    "geo_eye": {"lat": 37.753625, "lon": -122.493553, "height_m": 1.52, "heading": 356, "pitch": -3, "fov": 40},
+    "time_of_day": 10.35,
+    "day_of_year": 265,
+    "weather": "marine",
+    "photo": {"grade": "neutral", "ev": -0.08, "grain": 0.08, "focus": 10, "f_number": 5.6}
+  },
+  {
+    "name": "07-union",
+    "what": "Looking along the Geary sidewalk on the south side of Union Square.",
+    "geo_eye": {"lat": 37.787571, "lon": -122.4072, "height_m": 1.52, "heading": 81, "pitch": -6, "fov": 42},
+    "time_of_day": 15.8,
+    "day_of_year": 265,
+    "weather": "clear",
+    "sky": "cirrus",
+    "sky_oktas": 2,
+    "photo": {"grade": "neutral", "ev": -0.2, "grain": 0.08, "focus": 7, "f_number": 4}
+  },
+  {
+    "name": "08-financial",
+    "what": "The north sidewalk on Sacramento Street in the Financial District.",
+    "geo_eye": {"lat": 37.794584, "lon": -122.397095, "height_m": 1.58, "heading": 258, "pitch": 3, "fov": 44},
+    "time_of_day": 16.45,
+    "day_of_year": 265,
+    "weather": "clear",
+    "sky": "cirrus",
+    "sky_oktas": 2,
+    "photo": {"grade": "neutral", "ev": -0.18, "grain": 0.08, "focus": 10, "f_number": 4}
+  },
+  {
+    "name": "09-grant",
+    "what": "On Grant Avenue in Chinatown, angled up toward the hanging signs.",
+    "geo_eye": {"lat": 37.79296735, "lon": -122.40609, "height_m": 1.56, "heading": 353, "pitch": 10, "fov": 42},
+    "time_of_day": 17.24,
+    "day_of_year": 265,
+    "weather": "clear",
+    "sky": "cirrus",
+    "sky_oktas": 2,
+    "photo": {"grade": "neutral", "ev": -0.15, "grain": 0.08, "focus": 9, "f_number": 3.5}
+  },
+  {
+    "name": "10-commercial",
+    "what": "Grant near Commercial after rain. Street lights and dark shop fronts.",
+    "geo_eye": {"lat": 37.793764, "lon": -122.40625, "height_m": 1.53, "heading": 354, "pitch": 4, "fov": 38},
+    "time_of_day": 18.95,
+    "day_of_year": 265,
+    "weather": "damp",
+    "photo": {"grade": "neutral", "ev": -0.25, "grain": 0.08, "focus": 7.5, "f_number": 2.8}
+  },
+  {
+    "name": "11-mission-bay",
+    "what": "Long Bridge Street in Mission Bay, headlights in drizzle.",
+    "geo_eye": {"lat": 37.772568, "lon": -122.392591, "height_m": 1.48, "heading": 44.9, "pitch": -2, "fov": 38},
+    "time_of_day": 19.55,
+    "day_of_year": 265,
+    "weather": "drizzle",
+    "photo": {"grade": "neutral", "ev": -0.22, "grain": 0.08, "focus": 9, "f_number": 2.8}
+  },
+  {
+    "name": "12-crossing",
+    "what": "Evening pedestrians, traffic and glass. Looking down the canyon toward the setting sun.",
+    "geo_eye": {"lat": 37.793514, "lon": -122.398147, "height_m": 1.62, "heading": 261, "pitch": 5, "fov": 38},
+    "time_of_day": 18.37,
+    "day_of_year": 265,
+    "weather": "clear",
+    "sky": "cirrus",
+    "sky_oktas": 2,
+    "photo": {"grade": "neutral", "ev": -0.2, "grain": 0.08, "focus": 6, "f_number": 3.5}
+  },
+  {
+    "name": "13-waterfront",
+    "what": "At the Embarcadero, the Bay Bridge and the light on the water.",
+    "geo_eye": {"lat": 37.793083, "lon": -122.391404, "height_m": 1.62, "heading": 83.8, "pitch": -1.7, "fov": 29},
+    "time_of_day": 7.1,
+    "day_of_year": 265,
+    "weather": "clear",
+    "sky": "cirrus",
+    "sky_oktas": 2,
+    "photo": {"grade": "neutral", "ev": -0.23, "grain": 0.08, "focus": 120, "f_number": 8},
+    "far": 12000
+  },
+  {
+    "name": "14-gate",
+    "what": "From the Presidio across the Golden Gate toward the headlands.",
+    "geo": {"lat": 37.8118, "lon": -122.4775, "alt": 70, "range": 2350, "heading": 344, "tilt": 76, "fov": 34},
+    "far": 20000,
+    "time_of_day": 17.95,
+    "day_of_year": 265,
+    "weather": "clear",
+    "sky": "cirrus",
+    "sky_oktas": 2
+  },
+  {
+    "name": "15-skyline",
+    "what": "The downtown waterfront and hillside silhouette seen from the bay.",
+    "geo": {"lat": 37.791, "lon": -122.401, "alt": 80, "range": 3550, "heading": 265, "tilt": 82, "fov": 20},
+    "far": 20000,
+    "time_of_day": 18.88,
+    "day_of_year": 265,
+    "weather": "clear",
+    "sky": "cirrus",
+    "sky_oktas": 2
+  }
+]

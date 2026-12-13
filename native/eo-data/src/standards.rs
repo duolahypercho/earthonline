@@ -757,6 +757,10 @@ pub struct RulebookMeta {
     pub sign_style: SignStyleFamily,
     #[serde(default)]
     pub bike_strip_order: BikeStripOrderPolicy,
+    /// Whether class minimums include the curb top. Widths supplied by
+    /// surveys are normalized separately by the street importer.
+    #[serde(default)]
+    pub sidewalk_width_includes_curb: bool,
 }
 
 #[derive(Deserialize)]
@@ -1287,6 +1291,8 @@ impl Rulebook {
             turn_on_red_allowed: true,
             sign_style: SignStyleFamily::UsMutcd,
             bike_strip_order: BikeStripOrderPolicy::SurveyOrClassIvCurbside,
+            // SF Better Streets, Sidewalk Width, "as measured from the face of the curb".
+            sidewalk_width_includes_curb: true,
         }
     }
 

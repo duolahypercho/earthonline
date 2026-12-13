@@ -72,10 +72,14 @@ pub fn triangles_for_part(part: &Part) -> usize {
 
 /// `reducePlanToLod(plan, rung)` for rungs 0-3.
 pub fn reduce_plan_to_lod(plan: &Plan, frame: &Frame, rung: u32) -> Vec<Part> {
+    // The Grant blades and the bakery valance are part of the silhouette.
+    // Keep their mounts and lettering with the case when a mid pack draws
+    // while the near tile loads. Fine surface wear remains near-only.
+    let grant_sign = |p: &Part| matches!(p.kind.as_str(), "blade-sign" | "blade-bracket") && p.slot.starts_with("grant-");
     match rung {
         0 => plan.parts.clone(),
-        1 => collapse_wall_bands(plan.parts.iter().filter(|p| !lod1_drops(&p.kind)).cloned().collect()),
-        2 => collapse_wall_bands(plan.parts.iter().filter(|p| !lod2_drops(&p.kind)).cloned().collect()),
+        1 => collapse_wall_bands(plan.parts.iter().filter(|p| !lod1_drops(&p.kind) || grant_sign(p)).cloned().collect()),
+        2 => collapse_wall_bands(plan.parts.iter().filter(|p| !lod2_drops(&p.kind) || grant_sign(p)).cloned().collect()),
         _ => envelope_parts(plan, frame),
     }
 }

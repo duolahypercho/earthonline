@@ -1999,15 +1999,21 @@ impl Region {
                 flags |= FLAG_FAR;
             }
             // (`--people-groups`) a member of a social group, and its place in it.
+            let mut activity = w.activity;
             if let Some(p) = w.party.filter(|p| p.size > 1) {
                 flags |= FLAG_PARTY | (((p.slot as u16) << FLAG_PARTY_SLOT_SHIFT) & FLAG_PARTY_SLOT_MASK);
+                // With --npc-life the party shares its leader's schedule, but a call
+                // belongs to the leader alone. Use the same choice for the pose and prop.
+                if self.cfg.npc_social && p.slot != 0 && activity == Activity::Phone {
+                    activity = if w.ground_speed > 0.0 { Activity::Walk } else { Activity::Stand };
+                }
             }
             out.walkers.push(AgentInstance {
                 pos: [(self.crowd.x[i] - origin[0]) as f32, 0.0, (self.crowd.z[i] - origin[1]) as f32],
                 heading: w.yaw as f32,
                 speed: w.ground_speed as f32,
                 anim: (w.gait % std::f64::consts::TAU) as f32,
-                kind: KIND_WALKER_BASE + w.activity as u16,
+                kind: KIND_WALKER_BASE + activity as u16,
                 flags,
                 id: w.key,
             });
@@ -2025,7 +2031,7 @@ impl Region {
                 let rain = self.cfg.rain_intensity > 0.15;
                 let held_prop = if rain {
                     HeldPropKind::Umbrella
-                } else if w.activity == Activity::Phone {
+                } else if activity == Activity::Phone {
                     HeldPropKind::Phone
                 } else {
                     HeldPropKind::None
@@ -2100,6 +2106,55 @@ mod tests {
         let mut net = source.new_network();
         net.add(source.build(&crate::native::tiles_around(0.0, 0.0, 600.0)));
         net
+    }
+
+    #[test]
+    fn npc_social_party_shares_the_walk_but_only_one_phone_call() {
+        use crate::pedestrians::Party;
+
+        let net = passing_street();
+        let mut cfg = RegionConfig::js_pool(0, 0);
+        cfg.vehicle_pool = 0;
+        cfg.groups = true;
+        let mut region = Region::new(&net, 0, cfg, Focus { x: 0.0, z: 0.0, yaw: 0.0 });
+        // The first three share a party schedule. The fourth is an independent caller.
+        for key in 0..4 {
+            let mut w = Walker::new(key, 0, 0.0, 1, 1.0, 0.0, 1, key < 3, 0.0);
+            w.activity = Activity::Phone;
+            w.ground_speed = w.speed;
+            w.party = (key < 3).then_some(Party {
+                leader: 0, slot: key as u8, size: 3, at: [0.0; 2], frame: 0.0, yaw: 0.0,
+            });
+            region.crowd.push(w);
+            region.ambient_social.insert(key, SocialDirective::default());
+        }
+        let kind = |a: Activity| KIND_WALKER_BASE + a as u16;
+        region.write_output(&net, 0.0);
+        assert!(region.out.walkers.iter().all(|w| w.kind == kind(Activity::Phone)));
+
+        region.cfg.npc_social = true;
+        for (speed, companion) in [(1.0, Activity::Walk), (0.0, Activity::Stand)] {
+            for w in &mut region.crowd.walkers {
+                w.ground_speed = speed;
+            }
+            region.write_output(&net, 0.0);
+            assert_eq!(region.out.npc_rich.len(), 4);
+            for (i, w) in region.out.walkers.iter().enumerate() {
+                let caller = i == 0 || i == 3;
+                assert_eq!(w.kind, kind(if caller { Activity::Phone } else { companion }));
+                assert_eq!(region.out.npc_rich[i].held_prop, if caller { HeldPropKind::Phone } else { HeldPropKind::None });
+                assert_eq!(w.speed, speed as f32);
+            }
+            assert!(region.crowd.walkers.iter().all(|w| w.activity == Activity::Phone));
+        }
+        for activity in [Activity::Walk, Activity::Wait, Activity::Talk, Activity::Browse, Activity::Stand, Activity::Carry] {
+            for w in &mut region.crowd.walkers {
+                w.activity = activity;
+            }
+            region.write_output(&net, 0.0);
+            assert!(region.out.walkers.iter().all(|w| w.kind == kind(activity)));
+            assert!(region.out.npc_rich.iter().all(|w| w.held_prop == HeldPropKind::None));
+        }
     }
 
     #[test]

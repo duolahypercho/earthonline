@@ -12,6 +12,8 @@ pub enum VehicleModel {
     Sedan,
     Hatchback,
     DeliveryVan,
+    // Wire code 4 is reserved as invalid in the checkpoint reader.
+    EmeraldLuxe = 5,
 }
 
 impl VehicleModel {
@@ -21,6 +23,7 @@ impl VehicleModel {
             1 => Some(Self::Sedan),
             2 => Some(Self::Hatchback),
             3 => Some(Self::DeliveryVan),
+            5 => Some(Self::EmeraldLuxe),
             _ => None,
         }
     }
@@ -30,6 +33,7 @@ impl VehicleModel {
             Self::CatalogueSedan | Self::Sedan => "sedan",
             Self::Hatchback => "compactHatch",
             Self::DeliveryVan => "deliveryVan",
+            Self::EmeraldLuxe => "sedanLuxe",
         }
     }
 
@@ -39,7 +43,8 @@ impl VehicleModel {
             "hatchback" => Ok(Self::Hatchback),
             "van" => Ok(Self::DeliveryVan),
             "catalogue-sedan" => Ok(Self::CatalogueSedan),
-            _ => anyhow::bail!("vehicle must be sedan, hatchback, van, or catalogue-sedan"),
+            "emerald-luxe" | "sedanLuxe" => Ok(Self::EmeraldLuxe),
+            _ => anyhow::bail!("vehicle must be sedan, emerald-luxe, hatchback, van, or catalogue-sedan"),
         }
     }
 }
@@ -56,7 +61,7 @@ impl VehicleConfig {
         let limit = match self.model {
             VehicleModel::CatalogueSedan => 0,
             VehicleModel::Hatchback => 400,
-            VehicleModel::Sedan => 450,
+            VehicleModel::Sedan | VehicleModel::EmeraldLuxe => 450,
             VehicleModel::DeliveryVan => 1500,
         };
         ensure!(
@@ -70,7 +75,8 @@ impl VehicleConfig {
         let mut s = VehicleSpec::sedan();
         let reference = match self.model {
             VehicleModel::CatalogueSedan => return s,
-            VehicleModel::Sedan => &SEDAN,
+            // The Luxe rig shares the sedan's axle centres, tracks and tyre radius.
+            VehicleModel::Sedan | VehicleModel::EmeraldLuxe => &SEDAN,
             VehicleModel::Hatchback => &HATCH,
             VehicleModel::DeliveryVan => &VAN,
         };

@@ -124,7 +124,12 @@ pub fn load_prop_body(repo_root: &Path, kind: HeldPropKind) -> CookedBody {
 /// Parse a verified static PBR prop GLB into a `CookedBody`.
 pub fn load_prop_glb(path: &Path) -> Result<CookedBody> {
     let bytes = read_verified_glb(path)?;
-    let gltf = gltf::Gltf::from_slice(&bytes).map_err(|e| anyhow!("glTF parse: {e}"))?;
+    cook_static_glb(&bytes, false)
+}
+
+/// Convert an already hash-verified, rigid GLB to the shared agent buffers.
+pub(crate) fn cook_static_glb(bytes: &[u8], use_uv0: bool) -> Result<CookedBody> {
+    let gltf = gltf::Gltf::from_slice(bytes).map_err(|e| anyhow!("glTF parse: {e}"))?;
     let blob = gltf.blob.as_deref();
     let doc = &gltf.document;
     let scene = doc.default_scene().or_else(|| doc.scenes().next()).ok_or_else(|| anyhow!("no scene"))?;
@@ -178,6 +183,7 @@ pub fn load_prop_glb(path: &Path) -> Result<CookedBody> {
             };
             let blend = out.materials[local as usize].flags & F_BLEND != 0;
             let base = out.vertices.len() as u32;
+            let mut uv = if use_uv0 { reader.read_tex_coords(0).map(|coords| coords.into_f32()) } else { None };
             for (i, p3) in positions.iter().enumerate() {
                 let wp = world.transform_point3(Vec3::from(*p3));
                 mn = mn.min(wp);
@@ -186,7 +192,8 @@ pub fn load_prop_glb(path: &Path) -> Result<CookedBody> {
                 out.vertices.push(AgentVertex {
                     pos: wp.to_array(),
                     normal: pack_normal(n),
-                    uv: [0, 0],
+                    uv: uv.as_mut().and_then(|v| v.next()).unwrap_or_default()
+                        .map(|u| (u.clamp(0., 1.) * 65535.).round() as u16),
                     joints: [0; 4],
                     weights: [0; 4],
                     tag: tag(local, 0),

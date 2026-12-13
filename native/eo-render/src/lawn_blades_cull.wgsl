@@ -121,6 +121,11 @@ fn lb_rim_palm_bare_guard(p: vec2<f32>) -> f32 {
     return smoothstep(3.2, 6.2, d_min);
 }
 
+// sf:NATURAL_GRASS+
+// A compute invocation owns one cell. Its blades and nearby sub-tufts
+// share the same broad growth state, with independent seed variation.
+var<private> lb_growth: GrassField;
+// sf:end
 // Evaluate the root fields after reserving a visible slot, once for all
 // four blades. The fragment shader still samples at its own world point.
 fn lb_make_tuft(pos_h: vec4<f32>, packed: u32, lush: f32, scale: f32, seed: f32) -> LbTuft {
@@ -132,9 +137,20 @@ fn lb_make_tuft(pos_h: vec4<f32>, packed: u32, lush: f32, scale: f32, seed: f32)
     t.seed = seed;
     let p = pos_h.xz;
     let q = lb_warp(p);
+// sf:NATURAL_GRASS-
     let dry_f = lb_field(q, 21.0, 6.0);
     t.dry_k = smoothstep(0.66, 0.88, dry_f);
     t.straw_f = lb_field(q, 6.5, 6.0);
+// sf:end
+// sf:NATURAL_GRASS+
+    let g = lb_growth;
+    let cure = clamp(0.58 * (1.0 - g.moisture) + 0.39 * g.wear + 0.12 * seed - 0.18 * clamp(lush, 0.0, 1.0), 0.0, 1.0);
+    // A constant integer per triangle. Leave mantissa headroom for the
+    // perspective interpolator and round at the pixel before unpacking.
+    let rgb = vec3<u32>(round(grass_tint(g) * 20.0));
+    t.pigment = rgb.x | (rgb.y << 5u) | (rgb.z << 10u) | (u32(round(cure * 31.0)) << 15u);
+    t.growth = pack4x8unorm(vec4<f32>(g.grain, g.mow, g.clump));
+// sf:end
     if (LB_LAWN_PHOTOREAL) {
         t.clover_p = smoothstep(0.58, 0.80, lb_field(q, 4.8, 2.0));
         let p4 = unpack4x8snorm(packed);
@@ -170,6 +186,9 @@ fn lb_make_tuft(pos_h: vec4<f32>, packed: u32, lush: f32, scale: f32, seed: f32)
         t.stalk_col = smoothstep(0.62, 0.84, lb_noise2(p / 4.4 + vec2<f32>(11.8, 3.6)) * 0.54 + lb_noise2(p / 1.30 + vec2<f32>(7.2, 12.1)) * 0.46);
         t.leaf_drift = smoothstep(0.24, 0.78, lb_noise2(p / 1.45 + vec2<f32>(5.7, 9.3)));
     }
+// sf:NATURAL_GRASS+
+    t.wear = max(t.wear, vec2<f32>(g.wear, g.soil) * (1.0 - 0.55 * clamp(lush, 0.0, 1.0)));
+// sf:end
     return t;
 }
 
@@ -728,6 +747,17 @@ fn cull(@builtin(global_invocation_id) id: vec3<u32>) {
         }
     }
 
+// sf:NATURAL_GRASS+
+    // After terrain, paving, tree and visibility tests. This extra stable
+    // rank only removes roots; it cannot add grass outside the mapped lawn.
+    lb_growth = grass_field(root.xz);
+    let shelter = clamp(max(lush_ring, max(wall_k, edge_clump_k)), 0.0, 1.0);
+    let rank = lb_hash_cell(wx_i, wz_i, ring_salt ^ 0xe7037ed1u);
+    if (rank > grass_keep(lb_growth, shelter)) {
+        return;
+    }
+    wear_h_mul *= grass_height(lb_growth, shelter);
+// sf:end
     // Living manicured park grass height (6..16 cm across open/trampled/lush/border zones),
     // tapering smoothly at lawn margins and across ring crossfades.
     let edge_k = select(

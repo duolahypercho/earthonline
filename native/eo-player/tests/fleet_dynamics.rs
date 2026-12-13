@@ -1038,12 +1038,30 @@ fn a_sedan_and_a_walker_exchange_momentum_then_the_walker_recovers_on_the_ground
 }
 
 #[test]
+fn emerald_luxe_uses_the_sedan_rig_and_payload_limits() {
+    let mut config = VehicleConfig {
+        model: VehicleModel::parse("emerald-luxe").unwrap(),
+        occupants_kg: 100,
+        cargo_kg: 350,
+    };
+    let spec = config.validated().unwrap().spec();
+    assert_eq!(spec.config.model.body(), "sedanLuxe");
+    assert_eq!(VehicleModel::from_code(config.model as u8), Some(config.model));
+    assert_eq!(VehicleModel::from_code(4), None);
+    assert!((spec.wheelbase - 2.82).abs() < 1e-6);
+    assert_eq!(spec.wheel_radius, 0.34);
+    config.cargo_kg += 1;
+    assert!(config.validated().is_err());
+}
+
+#[test]
 fn held_service_brakes_stop_and_hold_each_vehicle_in_both_directions() {
     for model in [
         VehicleModel::Hatchback,
         VehicleModel::Sedan,
         VehicleModel::DeliveryVan,
         VehicleModel::CatalogueSedan,
+        VehicleModel::EmeraldLuxe,
     ] {
         for (grade, speed) in [(0.0, 8.0), (0.0, -5.0), (0.12, 8.0), (0.12, -5.0), (-0.12, 8.0), (-0.12, -5.0)] {
             let (mut p, mut world) = car(model, 0, grade);

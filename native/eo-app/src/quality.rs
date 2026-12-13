@@ -182,6 +182,15 @@ pub struct NpcLifeOptions {
     pub fur: bool,
     /// (`--player-dna`) the unified digital-human pack.
     pub human_dna: bool,
+    /// Runtime cast seed. Does not affect the simulated population.
+    pub human_generator: Option<u64>,
+    /// Fitted silhouettes for the original cast. No simulation or network bit.
+    pub human_body: eo_agents::humans::BodyStyle,
+    /// (`--shared-skeleton`, with `--human-generator`) the original cast on
+    /// the crowd's own skeletons, moved by the crowd's clips. No simulation or
+    /// network bit.
+    pub human_skeleton: bool,
+    pub no_human_cache: bool,
     /// (`--player-dna`) the digital humans' strand hair.
     pub strand_hair: bool,
     /// (`--npc-hero`) the hero's street reflection and bounce probe.
@@ -211,6 +220,10 @@ impl NpcLifeOptions {
             wrinkles: mask & NPC_WRINKLES != 0,
             fur: mask & NPC_FUR != 0,
             human_dna: mask & NPC_HUMAN_DNA != 0,
+            human_generator: None,
+            human_body: eo_agents::humans::BodyStyle::Original,
+            human_skeleton: false,
+            no_human_cache: false,
             strand_hair: mask & NPC_STRAND_HAIR != 0,
             hero_probe: mask & NPC_HERO_PROBE != 0,
             portrait_dof: mask & NPC_PORTRAIT_DOF != 0,
@@ -639,8 +652,18 @@ pub struct Switches {
     npc_hero: Option<bool>,
     portrait_dof: Option<bool>,
     player_dna: Option<(bool, Option<String>)>,
+    human_generator: Option<u64>,
+    human_body: eo_agents::humans::BodyStyle,
+    human_sculpt: bool,
+    human_closeup: bool,
+    human_skeleton: bool,
+    no_human_cache: bool,
     // (`--photoreal` / `--no-photoreal`; opt-in everywhere, no tier or play-look sets it)
     photoreal: Option<bool>,
+    // the critic-gated lighting switches the line named (eo-ui light_switches: `--sky-transport`,
+    // `--source-lighting`, ...), and of them the ones it turned on; each wins over the table's tier.
+    light_given: eo_ui::light_switches::LightSet,
+    light_on: eo_ui::light_switches::LightSet,
     // existing switches a tier also sets, seen on the line (the tier then leaves them).
     shadow_map_given: bool,
     ssr_given: bool,
@@ -699,6 +722,13 @@ impl Switches {
     /// `--no-contact-shadows`, `--sky-quality` and `--no-sky` are noted (the
     /// tier then leaves what they set) and left to the caller.
     pub fn take(&mut self, flag: &str, next: Option<&str>) -> Result<Option<usize>> {
+        // (eo-ui light_switches) a critic-gated lighting switch: noted, the last of its pair winning
+        // over the table's tier wherever it stands (`apply`); every parser's own arm for it is passed by.
+        if let Some((i, on)) = eo_ui::light_switches::parse_flag(flag) {
+            self.light_given = self.light_given.with(i, true);
+            self.light_on = self.light_on.with(i, on);
+            return Ok(Some(0));
+        }
         let high = Quality::High.tier().lighting;
         let taken = match flag {
             "--quality" => {
@@ -1240,6 +1270,45 @@ impl Switches {
                 self.tunnels = Some(flag == "--tunnels");
                 0
             }
+            "--human-generator" => {
+                if let Some(v) = next.filter(|s| !s.starts_with("--")) {
+                    self.human_generator = Some(v.parse().map_err(|_| anyhow!("--human-generator expects an unsigned integer seed"))?);
+                    1
+                } else {
+                    self.human_generator = Some(42);
+                    0
+                }
+            }
+            "--no-human-generator" => {
+                self.human_generator = None;
+                0
+            }
+            "--human-body" | "--no-human-body" | "--human-training" | "--no-human-training" => {
+                use eo_agents::humans::BodyStyle;
+                self.human_body = match flag {
+                    "--human-training" => BodyStyle::Training,
+                    "--no-human-body" => BodyStyle::Original,
+                    "--no-human-training" if self.human_body != BodyStyle::Training => self.human_body,
+                    _ => BodyStyle::Fitted,
+                };
+                0
+            }
+            "--human-closeup" | "--no-human-closeup" => {
+                self.human_closeup = flag == "--human-closeup";
+                0
+            }
+            "--human-sculpt" | "--no-human-sculpt" => {
+                self.human_sculpt = flag == "--human-sculpt";
+                0
+            }
+            "--shared-skeleton" | "--no-shared-skeleton" => {
+                self.human_skeleton = flag == "--shared-skeleton";
+                0
+            }
+            "--no-human-generator-cache" => {
+                self.no_human_cache = true;
+                0
+            }
             "--npc-hero" | "--no-npc-hero" => {
                 self.npc_hero = Some(flag == "--npc-hero");
                 0
@@ -1548,8 +1617,32 @@ impl Switches {
         let no_dogs = a.npc.no_dogs;
         a.npc = NpcLifeOptions::from_mask((a.npc.mask() & !NPC_HERO_ALL) | hero);
         a.npc.no_dogs = no_dogs;
+        a.npc.human_generator = self.human_generator;
+        if self.human_generator.is_some() {
+            a.npc.human_body = self.human_body.with_sculpt(self.human_sculpt).with_closeup(self.human_closeup);
+            a.npc.human_skeleton = self.human_skeleton;
+        }
+        a.npc.no_human_cache = self.no_human_cache;
         a.player_dna = self.player_dna.as_ref().filter(|(on, _)| *on).and_then(|(_, spec)| spec.clone());
+        // (eo-ui light_switches) the critic-gated lighting switches: the table's for this tier (the
+        // play look's is High's), the line's `--X` / `--no-X` over them. What an earlier pass took
+        // from the line stays (ui.rs re-applies a stored tier with a fresh `Switches`).
+        a.light.defaults = eo_ui::light_switches::tier_set(q.name());
+        a.light = a.light.over(self.light_given, self.light_on);
+        settle_light(a);
     }
+}
+
+/// (eo-ui light_switches) The two lighting switches `LookOptions` carries (`--shop-luminance`,
+/// `--lit-windows`), as the choice resolves them: written by `Switches::apply` and again over
+/// the stored Settings (ui.rs `apply_feature_overrides`). The rest are read where the shader
+/// features are chosen (models.rs). The shop rooms' rule compiles in only beside the hybrid
+/// rooms (eo-render `ShaderFeatures::of`), which the play look turns on after the tier.
+pub fn settle_light(a: &mut Args) {
+    use eo_ui::light_switches::{LIT_WINDOWS, SHOP_LUMINANCE};
+    let on = a.light.effective();
+    a.look.shop_luminance = on.has(SHOP_LUMINANCE);
+    a.look.lit_windows = on.has(LIT_WINDOWS);
 }
 
 /// The bench JSON's top-level `lighting` object: the tier and every `LightingOptions` field.
@@ -1626,6 +1719,24 @@ pub fn lighting_json(args: &Args) -> serde_json::Value {
 /// Last explicit occurrence of `on` or `off` in `raw` (`None` if neither appeared).
 fn switch_last(raw: &[String], on: &str, off: &str) -> Option<bool> {
     raw.iter().rev().find(|s| *s == on || *s == off).map(|s| s == on)
+}
+
+/// Request secondary visibility, with screen lighting available on adapters without ray queries.
+pub fn apply_dynamic_lighting(raw: &[String], a: &mut Args) {
+    if crate::last_switch_in(raw, "dynamic-lighting") != Some(true) {
+        return;
+    }
+    // Respect individual path overrides. Screen lighting also runs without
+    // native ray queries and fills gaps during cache warm-up.
+    let allowed = |name| crate::last_switch_in(raw, name) != Some(false);
+    a.look.dynamic_lighting = true;
+    a.look.screen_gi = allowed("screen-gi");
+    a.look.sky.ssr = allowed("ssr");
+    a.look.hybrid_reflect = allowed("hybrid-reflect") && a.look.sky.ssr;
+    a.look.lighting.rt_reflect = allowed("rt-reflect");
+    a.look.radiance_cache = allowed("radiance-cache");
+    a.look.rt_refine = allowed("rt-refine");
+    a.look.rt_local_lights = allowed("rt-local-lights");
 }
 
 /// (`--photoreal`) Expand the photorealism bundle over `a` (after `Switches::apply` and
@@ -2191,6 +2302,60 @@ mod tests {
         assert!(parse(&[]).animal_sounds && parse(&["--quality", "low"]).animal_sounds);
         assert!(!parse(&["--pigeons", "--no-animal-sounds"]).animal_sounds);
         assert!(parse(&["--no-animal-sounds", "--animal-sounds"]).animal_sounds);
+    }
+
+    #[test]
+    fn human_generator_body_is_opt_in_and_does_not_change_the_seed_or_life_mask() {
+        let prior = parse(&["--human-generator", "17", "--npc-life"]);
+        let next = parse(&["--human-body", "--human-generator", "17", "--npc-life"]);
+        use eo_agents::humans::BodyStyle;
+        assert_eq!(prior.npc.human_body, BodyStyle::Original);
+        assert_eq!(next.npc.human_body, BodyStyle::Fitted);
+        assert_eq!(parse(&["--human-generator", "--human-training"]).npc.human_body, BodyStyle::Training);
+        assert_eq!(parse(&["--human-generator", "--human-training", "--no-human-training"]).npc.human_body, BodyStyle::Fitted);
+        let sculpt = parse(&["--human-sculpt", "--human-body", "--human-generator", "17", "--npc-life"]);
+        assert_eq!(sculpt.npc.human_body, BodyStyle::Sculpted);
+        let detail = parse(&["--human-generator", "17", "--human-closeup", "--human-sculpt", "--human-training"]);
+        assert_eq!(detail.npc.human_body, BodyStyle::CloseupTraining);
+        assert_eq!(detail.npc.human_generator, Some(17));
+        assert_eq!(parse(&["--human-generator", "--human-sculpt", "--human-training", "--human-closeup", "--no-human-closeup"]).npc.human_body, BodyStyle::SculptedTraining);
+        assert_eq!(parse(&["--human-generator", "--human-body", "--human-sculpt", "--human-closeup"]).npc.human_body, BodyStyle::Closeup);
+        assert_eq!(parse(&["--human-generator", "--human-closeup", "--no-human-sculpt", "--human-body"]).npc.human_body, BodyStyle::Fitted);
+        assert_eq!(sculpt.npc.mask(), next.npc.mask());
+        assert_eq!(parse(&["--human-generator", "--human-training", "--human-sculpt"]).npc.human_body, BodyStyle::SculptedTraining);
+        assert_eq!(parse(&["--human-generator", "--human-sculpt", "--human-training", "--no-human-sculpt"]).npc.human_body, BodyStyle::Training);
+        assert_eq!(parse(&["--human-generator", "--human-sculpt", "--no-human-body"]).npc.human_body, BodyStyle::Original);
+        assert_eq!(prior.npc.mask(), next.npc.mask());
+        assert_eq!(next.npc.human_generator, Some(17));
+        assert_eq!(parse(&["--human-body", "--human-generator", "17", "--no-human-body", "--npc-life"]).npc, prior.npc);
+        assert_eq!(parse(&["--human-body", "--no-human-generator"]).npc, NpcLifeOptions::OFF);
+    }
+
+    #[test]
+    fn shared_skeleton_is_opt_in_with_the_generator_and_changes_no_life_bit() {
+        let prior = parse(&["--human-generator", "17", "--human-body", "--npc-life"]);
+        let next = parse(&["--human-generator", "17", "--human-body", "--npc-life", "--shared-skeleton"]);
+        assert!(!prior.npc.human_skeleton);
+        assert!(next.npc.human_skeleton);
+        assert_eq!(prior.npc.mask(), next.npc.mask());
+        assert_eq!(prior.npc.human_body, next.npc.human_body);
+        assert_eq!(parse(&["--human-generator", "--shared-skeleton", "--no-shared-skeleton"]).npc, parse(&["--human-generator"]).npc);
+        // Without the generator there is no cast to put on it.
+        assert_eq!(parse(&["--shared-skeleton"]).npc, NpcLifeOptions::OFF);
+    }
+
+    #[test]
+    fn human_generator_keeps_simulation_and_explicit_player_choices() {
+        let a = parse(&["--npc-life", "--human-generator", "0", "--player-dna", "4"]);
+        assert_eq!(a.npc.human_generator, Some(0));
+        assert_eq!(a.npc.mask(), NPC_LIFE_SIM_MASK | NPC_PLAYER_DNA_MASK);
+        assert_eq!(a.player_dna.as_deref(), Some("4"));
+        let a = parse(&["--human-generator", "--no-human-generator-cache"]);
+        assert_eq!(a.npc.human_generator, Some(42));
+        assert!(a.npc.no_human_cache);
+        assert_eq!(parse(&["--human-generator", "1", "--no-human-generator"]).npc, NpcLifeOptions::OFF);
+        assert_eq!(parse(&["--human-generator", "--no-human-generator", "--player-dna"]).npc.mask(), NPC_PLAYER_DNA_MASK);
+        assert!(crate::parse_args_from(&["--human-generator".into(), "bad".into()]).is_err());
     }
 
     #[test]
@@ -3093,5 +3258,193 @@ mod tests {
         // Restore process-wide globals to default off after parsing `--photoreal` in this test.
         eo_render::shade_fix::set_enabled(false);
         eo_render::light_balance::set_enabled(false);
+    }
+}
+
+/// (eo-ui light_switches) The critic-gated lighting switches' one table, read by `--quality`,
+/// the play look and the Settings presets, under the line's `--X` / `--no-X`. Each test sets
+/// its own copy of the table on its thread (`TableGuard`), so none depends on today's verdicts.
+#[cfg(test)]
+mod light_switch_tests {
+    use super::*;
+    use eo_ui::light_switches::{self as ls, LightSet, TableGuard, Tiers};
+    use eo_ui::settings::{FEATURE_PRESETS, Settings};
+
+    fn raw(line: &[&str]) -> Vec<String> {
+        line.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// The `--shots` / `--bench` parser (main.rs), with `--play-look` the play look.
+    fn line(l: &[&str]) -> Args {
+        crate::parse_args_from(&raw(l)).unwrap_or_else(|e| panic!("{l:?}: {e:#}"))
+    }
+
+    /// `--play`'s own parser (play.rs).
+    fn play(l: &[&str]) -> Args {
+        crate::play::parse_play_for_test(&raw(&[&["--play"][..], l].concat())).unwrap_or_else(|e| panic!("--play {l:?}: {e:#}"))
+    }
+
+    fn settings(preset: &str) -> Settings {
+        let mut s = Settings::default();
+        s.apply_feature_preset(preset);
+        s
+    }
+
+    /// The `--ui` window: the stored tier under the line, then the stored features
+    /// (ui.rs `Flags::parse_with`).
+    fn ui(s: &Settings, l: &[&str]) -> Args {
+        let mut a = line(&[&["--quality", s.performance.lighting.as_str()][..], l].concat());
+        crate::ui::apply_feature_overrides(s, &raw(l), &mut a, false);
+        a
+    }
+
+    /// `--play` under stored settings, as ui.rs `apply_play_settings` and the live path of
+    /// `apply_live_settings` apply them (without the process-wide switches, which other tests read).
+    fn play_with(s: &Settings, l: &[&str]) -> Args {
+        let mut a = play(l);
+        let mut sw = Switches::default();
+        sw.take("--quality", Some(s.performance.lighting.as_str())).unwrap();
+        sw.apply(&mut a);
+        crate::ui::apply_feature_overrides(s, &raw(l), &mut a, false);
+        a
+    }
+
+    /// The switches on before the table: each as the line named it, the last of its pair winning
+    /// (models.rs read `last_switch(..).unwrap_or(false)`, the parsers' arms the night windows').
+    fn named(l: &[&str]) -> LightSet {
+        let r = raw(l);
+        ls::LIGHT_SWITCHES.iter().enumerate().fold(LightSet::NONE, |v, (i, s)| v.with(i, crate::last_switch_in(&r, s.flag).unwrap_or(false)))
+    }
+
+    fn on(a: &Args) -> LightSet {
+        a.light.effective()
+    }
+
+    const TIERS: [&[&str]; 7] = [&[], &["--quality", "low"], &["--quality", "medium"], &["--quality", "high"], &["--quality", "hyper"], &["--play-look"], &["--play-look", "--quality", "hyper"]];
+    const EXTRAS: [&[&str]; 6] = [&[], &["--sky-transport"], &["--night-sky", "--no-night-sky"], &["--no-shade-tone", "--shade-tone", "--lit-windows"], &["--lamp-ownership"], &["--source-lighting", "--true-lamp-colour", "--shop-luminance", "--contact-visibility", "--shadow-grain"]];
+
+    /// (a) With the table all off, every tier, the play look and every Settings preset give the
+    /// switches the line names and nothing else: the frame before the table.
+    #[test]
+    fn the_table_all_off_leaves_every_tier_preset_and_the_play_look_as_before() {
+        let _t = TableGuard::all_off();
+        for extra in EXTRAS {
+            let want = named(extra);
+            for tier in TIERS {
+                let a = line(&[tier, extra].concat());
+                assert_eq!(on(&a), want, "{tier:?} {extra:?}");
+                assert_eq!((a.look.shop_luminance, a.look.lit_windows), (want.has(ls::SHOP_LUMINANCE), want.has(ls::LIT_WINDOWS)), "{tier:?} {extra:?}");
+            }
+            let p = play(extra);
+            assert_eq!(on(&p), want, "--play {extra:?}");
+            assert_eq!((p.look.shop_luminance, p.look.lit_windows), (want.has(ls::SHOP_LUMINANCE), want.has(ls::LIT_WINDOWS)), "--play {extra:?}");
+            for preset in FEATURE_PRESETS.iter().map(|p| p.key) {
+                let s = settings(preset);
+                assert_eq!(on(&ui(&s, extra)), want, "--ui {preset} {extra:?}");
+                assert_eq!(on(&play_with(&s, extra)), want, "--play {preset} {extra:?}");
+                for sw in ls::LIGHT_SWITCHES {
+                    assert!(!s.features.effective_bool(sw.key, &s.performance.lighting, false), "{preset}: {}", sw.flag);
+                    assert!(!s.features.effective_bool(sw.key, &s.performance.lighting, true), "{preset} in play: {}", sw.flag);
+                }
+            }
+        }
+        for sw in ls::LIGHT_SWITCHES {
+            assert!(!Settings::default().features.effective_bool(sw.key, "medium", true), "a fresh install's play: {}", sw.flag);
+        }
+    }
+
+    /// (b) A switch the table turns on for High and Hyper is on in High, Hyper, the play look and
+    /// Max Cinematic, off in Low and Medium (and their presets); `--no-X` turns it off anywhere,
+    /// `--X` turns it on anywhere, and a Settings toggle wins over its preset.
+    #[test]
+    fn a_switch_on_for_high_and_hyper_in_the_table_is_on_there_in_play_and_max_cinematic() {
+        let _t = TableGuard::with(&[(ls::SKY_TRANSPORT, Tiers::HIGH_UP), (ls::LIT_WINDOWS, Tiers::HIGH_UP)]);
+        let both = LightSet::NONE.with(ls::SKY_TRANSPORT, true).with(ls::LIT_WINDOWS, true);
+        let cases: [(&[&str], LightSet); 11] = [
+            (&[], LightSet::NONE),
+            (&["--quality", "low"], LightSet::NONE),
+            (&["--quality", "medium"], LightSet::NONE),
+            (&["--quality", "high"], both),
+            (&["--quality", "hyper"], both),
+            (&["--play-look"], both),
+            (&["--play-look", "--quality", "medium"], LightSet::NONE),
+            (&["--quality", "hyper", "--no-sky-transport"], LightSet::NONE.with(ls::LIT_WINDOWS, true)),
+            (&["--no-sky-transport", "--no-lit-windows", "--play-look"], LightSet::NONE),
+            (&["--play-look", "--sky-transport", "--no-sky-transport"], LightSet::NONE.with(ls::LIT_WINDOWS, true)),
+            (&["--quality", "low", "--sky-transport"], LightSet::NONE.with(ls::SKY_TRANSPORT, true)),
+        ];
+        for (l, want) in cases {
+            let a = line(l);
+            assert_eq!(on(&a), want, "{l:?}");
+            assert_eq!(a.look.lit_windows, want.has(ls::LIT_WINDOWS), "{l:?}: the look carries it");
+        }
+        assert_eq!(on(&play(&[])), both, "--play");
+        assert!(play(&[]).look.lit_windows);
+        assert_eq!(on(&play(&["--no-lit-windows", "--no-sky-transport"])), LightSet::NONE, "--play --no-X");
+        assert_eq!(on(&play(&["--quality", "low"])), LightSet::NONE, "--play --quality low");
+        for (preset, want) in [("low", LightSet::NONE), ("medium", LightSet::NONE), ("high", both), ("hyper", both), ("maxCinematic", both)] {
+            let s = settings(preset);
+            assert_eq!(on(&ui(&s, &[])), want, "--ui {preset}");
+            assert_eq!(on(&play_with(&s, &[])), want, "--play {preset}");
+            assert_eq!(on(&play_with(&s, &["--no-sky-transport", "--no-lit-windows"])), LightSet::NONE, "--play {preset} --no-X");
+            assert_eq!(on(&ui(&s, &["--sky-transport"])), want.with(ls::SKY_TRANSPORT, true), "--ui {preset} --sky-transport");
+            assert_eq!(play_with(&s, &[]).look.lit_windows, want.has(ls::LIT_WINDOWS), "--play {preset}: the look carries it");
+            for (i, sw) in ls::LIGHT_SWITCHES.iter().enumerate() {
+                assert_eq!(s.features.effective_bool(sw.key, &s.performance.lighting, false), want.has(i), "the {preset} preset's row: {}", sw.flag);
+            }
+        }
+        // a Settings toggle wins over its preset, and the line over both
+        let mut s = settings("maxCinematic");
+        s.features.toggle("skyTransport", &s.performance.lighting.clone(), false);
+        assert_eq!(s.features.preset.as_deref(), Some("custom"));
+        assert_eq!(on(&ui(&s, &[])), LightSet::NONE.with(ls::LIT_WINDOWS, true), "toggled off under Max Cinematic");
+        assert_eq!(on(&ui(&s, &["--sky-transport"])), both, "the line over the toggle");
+        let mut s = settings("low");
+        s.features.set_bool("skyTransport", Some(true));
+        assert_eq!(on(&play_with(&s, &[])), LightSet::NONE.with(ls::SKY_TRANSPORT, true), "toggled on under Low");
+        assert_eq!(on(&play_with(&s, &["--no-sky-transport"])), LightSet::NONE, "--no-X over the toggle");
+        // a fresh install: the play look's tier; the `--ui` window's default tier (medium) leaves it off
+        let fresh = Settings::default();
+        assert!(fresh.features.effective_bool("skyTransport", &fresh.performance.lighting, true));
+        assert!(!fresh.features.effective_bool("skyTransport", &fresh.performance.lighting, false));
+    }
+
+    /// (c) A switch on in the table without what it stands on stays off: the source lighting's
+    /// four without it (a `--no-source-lighting` takes them with it), the shop rooms' luminance
+    /// without the hybrid rooms. Given on the line, each stays as given, as before.
+    #[test]
+    fn the_lighting_switches_stand_on_what_they_need() {
+        let lamps = LightSet::NONE.with(ls::LAMP_OWNERSHIP, true).with(ls::POOL_RETURN, true).with(ls::CLUSTER_FIT, true).with(ls::TRUE_LAMP_COLOUR, true);
+        {
+            let _t = TableGuard::with(&[(ls::LAMP_OWNERSHIP, Tiers::HIGH_UP), (ls::POOL_RETURN, Tiers::HIGH_UP), (ls::CLUSTER_FIT, Tiers::HIGH_UP), (ls::TRUE_LAMP_COLOUR, Tiers::HIGH_UP)]);
+            assert_eq!(on(&line(&["--quality", "hyper"])), LightSet::NONE, "without the source lighting");
+            assert_eq!(on(&line(&["--quality", "hyper", "--source-lighting"])), lamps.with(ls::SOURCE_LIGHTING, true), "with it from the line");
+            assert_eq!(on(&ui(&settings("maxCinematic"), &[])), LightSet::NONE, "Max Cinematic without it");
+        }
+        {
+            let _t = TableGuard::with(&[(ls::SOURCE_LIGHTING, Tiers::HIGH_UP), (ls::LAMP_OWNERSHIP, Tiers::HIGH_UP), (ls::POOL_RETURN, Tiers::HIGH_UP), (ls::CLUSTER_FIT, Tiers::HIGH_UP), (ls::TRUE_LAMP_COLOUR, Tiers::HIGH_UP)]);
+            assert_eq!(on(&play(&[])), lamps.with(ls::SOURCE_LIGHTING, true));
+            assert_eq!(on(&play(&["--no-source-lighting"])), LightSet::NONE, "--no-source-lighting takes its four with it");
+            assert_eq!(on(&play(&["--no-source-lighting", "--pool-return"])), LightSet::NONE.with(ls::POOL_RETURN, true), "given: as given (inert, `pool_return_active`)");
+            let mut s = settings("hyper");
+            s.features.set_bool("sourceLighting", Some(false));
+            assert_eq!(on(&play_with(&s, &[])), LightSet::NONE, "a Settings toggle off takes them too");
+        }
+        {
+            let _t = TableGuard::with(&[(ls::SHOP_LUMINANCE, Tiers::HIGH_UP)]);
+            let compiled = |a: &Args| (a.look.shop_luminance, eo_render::look::ShaderFeatures::of(&a.look, false, false, false).shop_luminance);
+            assert_eq!(compiled(&line(&["--quality", "high"])), (true, false), "no tier sets the hybrid rooms: nothing compiled in");
+            assert_eq!(compiled(&line(&["--quality", "high", "--hybrid-rooms"])), (true, true));
+            assert_eq!(compiled(&line(&["--play-look"])), (true, true), "beside the play look's hybrid rooms");
+            assert_eq!(compiled(&play(&["--no-hybrid-rooms"])), (true, false));
+            assert_eq!(compiled(&play(&["--no-shop-luminance"])), (false, false));
+        }
+    }
+
+    /// The play look draws at the table's `PLAY_TIER` (play.rs `play_tier`).
+    #[test]
+    fn the_play_look_draws_at_the_tables_play_tier() {
+        assert_eq!(line(&["--play-look"]).quality.name(), ls::PLAY_TIER);
+        assert_eq!(play(&[]).quality.name(), ls::PLAY_TIER);
     }
 }
