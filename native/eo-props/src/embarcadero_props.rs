@@ -471,8 +471,54 @@ pub(crate) fn apply_entry_promenade(
     }
 }
 
+/// Non-vegetation everyday life furniture stations along the Ferry Building western promenade
+/// (`(u_surveyed, v_surveyed, yaw_offset_rad, model)`), strictly clear of the Ribbon of Light
+/// (`v = 12.15..14.30`), open sandstone arch walkways, north-wing benches, south-wing café patios
+/// (`u = 149.3..191.3, v = 1.25..3.78`), crosswalk guide rails, wayfinding pylons, teal lamps,
+/// and curbside tree grates.
+#[derive(Clone, Copy, Debug)]
+pub struct PromenadeFurnitureStation {
+    pub u_surveyed: f64,
+    pub v_surveyed: f64,
+    pub yaw_offset_rad: f64,
+    pub half_u_m: f64,
+    pub half_v_m: f64,
+    pub model: Model,
+}
+
+pub const PROMENADE_FURNITURE_STATIONS: [PromenadeFurnitureStation; 20] = [
+    // Litter bins (`Model::WasteBin`, 0.59 x 0.58 m) beside north-wing benches, flanking the central
+    // plaza furnishing line, beside the south café patio approach, and along the outer promenade.
+    PromenadeFurnitureStation { u_surveyed: 14.2, v_surveyed: 3.2, yaw_offset_rad: 0.0, half_u_m: 0.34, half_v_m: 0.34, model: Model::WasteBin },
+    PromenadeFurnitureStation { u_surveyed: 42.5, v_surveyed: 3.2, yaw_offset_rad: 0.0, half_u_m: 0.34, half_v_m: 0.34, model: Model::WasteBin },
+    PromenadeFurnitureStation { u_surveyed: 75.6, v_surveyed: 15.25, yaw_offset_rad: 0.0, half_u_m: 0.34, half_v_m: 0.34, model: Model::WasteBin },
+    PromenadeFurnitureStation { u_surveyed: 123.6, v_surveyed: 15.25, yaw_offset_rad: 0.0, half_u_m: 0.34, half_v_m: 0.34, model: Model::WasteBin },
+    PromenadeFurnitureStation { u_surveyed: 146.5, v_surveyed: 2.8, yaw_offset_rad: 0.0, half_u_m: 0.34, half_v_m: 0.34, model: Model::WasteBin },
+    PromenadeFurnitureStation { u_surveyed: 170.5, v_surveyed: 15.25, yaw_offset_rad: 0.0, half_u_m: 0.34, half_v_m: 0.34, model: Model::WasteBin },
+    // Surveyed commuter & marketplace bike racks (`Model::BikeRack`, 1.90 x 0.74 m) aligned cleanly
+    // along the outer promenade furnishing strip west of the Ribbon of Light.
+    PromenadeFurnitureStation { u_surveyed: 13.5, v_surveyed: 15.25, yaw_offset_rad: 0.0, half_u_m: 0.98, half_v_m: 0.40, model: Model::BikeRack },
+    PromenadeFurnitureStation { u_surveyed: 39.5, v_surveyed: 15.25, yaw_offset_rad: 0.0, half_u_m: 0.98, half_v_m: 0.40, model: Model::BikeRack },
+    PromenadeFurnitureStation { u_surveyed: 44.5, v_surveyed: 15.25, yaw_offset_rad: 0.0, half_u_m: 0.98, half_v_m: 0.40, model: Model::BikeRack },
+    PromenadeFurnitureStation { u_surveyed: 150.5, v_surveyed: 15.25, yaw_offset_rad: 0.0, half_u_m: 0.98, half_v_m: 0.40, model: Model::BikeRack },
+    PromenadeFurnitureStation { u_surveyed: 155.5, v_surveyed: 15.25, yaw_offset_rad: 0.0, half_u_m: 0.98, half_v_m: 0.40, model: Model::BikeRack },
+    // Café & marketplace A-frame menu boards (`Model::SandwichBoard`, 0.50 x 0.61 m) adding organic
+    // micro-variety beside select south-wing dining bays & north-wing marketplace arches.
+    PromenadeFurnitureStation { u_surveyed: 66.4, v_surveyed: 2.2, yaw_offset_rad: -0.16, half_u_m: 0.32, half_v_m: 0.36, model: Model::SandwichBoard },
+    PromenadeFurnitureStation { u_surveyed: 149.8, v_surveyed: 4.35, yaw_offset_rad: 0.18, half_u_m: 0.32, half_v_m: 0.36, model: Model::SandwichBoard },
+    PromenadeFurnitureStation { u_surveyed: 162.0, v_surveyed: 4.35, yaw_offset_rad: -0.14, half_u_m: 0.32, half_v_m: 0.36, model: Model::SandwichBoard },
+    PromenadeFurnitureStation { u_surveyed: 178.6, v_surveyed: 4.35, yaw_offset_rad: 0.22, half_u_m: 0.32, half_v_m: 0.36, model: Model::SandwichBoard },
+    // Classic San Francisco promenade & Harry Bridges Plaza newspaper box banks (`Model::NewsBox`, 0.58 x 0.44 m).
+    PromenadeFurnitureStation { u_surveyed: 78.2, v_surveyed: 15.25, yaw_offset_rad: std::f64::consts::PI, half_u_m: 0.32, half_v_m: 0.26, model: Model::NewsBox },
+    PromenadeFurnitureStation { u_surveyed: 79.0, v_surveyed: 15.25, yaw_offset_rad: std::f64::consts::PI, half_u_m: 0.32, half_v_m: 0.26, model: Model::NewsBox },
+    PromenadeFurnitureStation { u_surveyed: 119.5, v_surveyed: 55.2, yaw_offset_rad: 0.0, half_u_m: 0.32, half_v_m: 0.26, model: Model::NewsBox },
+    PromenadeFurnitureStation { u_surveyed: 120.25, v_surveyed: 55.2, yaw_offset_rad: 0.0, half_u_m: 0.32, half_v_m: 0.26, model: Model::NewsBox },
+    PromenadeFurnitureStation { u_surveyed: 121.0, v_surveyed: 55.2, yaw_offset_rad: 0.0, half_u_m: 0.32, half_v_m: 0.26, model: Model::NewsBox },
+];
+
 /// Pin ④: place modular Ferry Building south-wing arcade outdoor café patios (`Model::FerryCafePatio`)
-/// for 128 m tile `key`, deterministic per tile with zero cross-ribbon duplication.
+/// and grounded non-vegetation everyday promenade furniture (`WasteBin`, `BikeRack`, `SandwichBoard`,
+/// `NewsBox`) for 128 m tile `key`, deterministic per tile with zero cross-ribbon duplication.
 pub(crate) fn plan_tile_cafes(w: &PropsWorld, key: (i32, i32), out: &mut TilePlacement) {
     if !enabled() {
         return;
@@ -497,6 +543,30 @@ pub(crate) fn plan_tile_cafes(w: &PropsWorld, key: (i32, i32), out: &mut TilePla
             yaw,
             scale: [1.0, 1.0, 1.0],
             variant: 0,
+            live: Live::None,
+        });
+    }
+    for (idx, st) in PROMENADE_FURNITURE_STATIONS.iter().enumerate() {
+        let [x, z] = ferry_xz(st.u_surveyed * s, st.v_surveyed * s);
+        if eo_street::tile_key(x, z) != key {
+            continue;
+        }
+        let rad = st.half_u_m.max(st.half_v_m) * s;
+        if w.street.buildings.contains(x, z) || w.roadway.hit(x, z, rad).is_some() {
+            continue;
+        }
+        // Seat flush on the drawn street sidewalk where present, else on the Ferry Building forecourt apron.
+        let y = w.street.paved_at(x, z).unwrap_or_else(|| w.street.ground(x, z) + w.street.o.footway_lift);
+        let variant = match st.model {
+            Model::NewsBox | Model::SandwichBoard => (idx % 3) as u16,
+            _ => 0,
+        };
+        out.props.push(Prop {
+            model: st.model,
+            pos: [x, y, z],
+            yaw: yaw + st.yaw_offset_rad,
+            scale: [1.0, 1.0, 1.0],
+            variant,
             live: Live::None,
         });
     }

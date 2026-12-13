@@ -1260,7 +1260,12 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             }
             "--no-landmarks2" => a.landmarks2 = false,
             "--no-rail-tunnel-filter" => eo_landmarks::features::set_rail_tunnel_filter(false), // underground rail ways drawn in the street, as before
-            "--transit-stops" => eo_landmarks::features::set_transit_stops(true), // the street rail stops' boarding islands (opt-in; off: none, as before)
+            "--transit-stops" | "--no-transit-stops" => if !play_look { eo_landmarks::features::set_transit_stops(s == "--transit-stops"); }, // the street rail stops' boarding islands
+            "--transit-stop-furniture" | "--no-transit-stop-furniture" => if !play_look { eo_landmarks::features::set_transit_stop_furniture(s == "--transit-stop-furniture"); }, // citywide platform tactile strips, curved glass shelters, benches, guardrails & stop pylons
+            "--ferry-architecture" | "--no-ferry-architecture" => if !play_look { eo_landmarks::features::set_ferry_architecture(s == "--ferry-architecture"); }, // authentic Ferry Building Beaux-Arts pavilion, diamond tracery, rooftop sign & bay mezzanine
+            "--ferry-interior" | "--no-ferry-interior" => if !play_look { eo_landmarks::features::set_ferry_interior(s == "--ferry-interior"); }, // walkable 200 m Ferry Building Great Nave interior, vaulted skylight trusses, 2F 1898 marble mosaic & artisan stalls
+            "--corridor-plaza-arch" | "--no-corridor-plaza-arch" => if !play_look { eo_landmarks::features::set_corridor_plaza_arch(s == "--corridor-plaza-arch"); }, // Harry Bridges Plaza beacon towers, granite slabs, spherical bollards, guide rails, pylons, benches & hatches
+            "--anamorphic-lens" | "--no-anamorphic-lens" => if !play_look { eo_render::cine_post::set_anamorphic_lens(s == "--anamorphic-lens"); }, // cinema-grade horizontal anamorphic streak flare, coated oval ghosts & bounded film halation
             "--bus-sign" => *BUS_SIGN_ROUTE.lock().unwrap_or_else(|e| e.into_inner()) = Some(BUS_SIGN_DEFAULT_ROUTE.to_string()), // the bus's destination sign as an LED matrix with a feed route (opt-in; off: the model's lettering, as before)
             "--bus-sign-route" => *BUS_SIGN_ROUTE.lock().unwrap_or_else(|e| e.into_inner()) = Some(val()?), // (`--bus-sign` with this route_short_name)
             "--no-bus-sign" => *BUS_SIGN_ROUTE.lock().unwrap_or_else(|e| e.into_inner()) = None,
@@ -3946,6 +3951,21 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
         eo_render::escalators::set_belts(set.access.as_ref().map(|a| a.decks.iter().flat_map(|d| d.conveyors.iter().cloned()).collect()).unwrap_or_default());
         if keep_footways {
             footway_decks = agents::footway_decks(&set.structures);
+            // Include the Ferry Building's open arcade gallery floor & western forecourt slab so
+            // promenade/arcade pedestrians ground flush on `ferry-building:floor` with zero sink/float.
+            if eo_landmarks::features::corridor_plaza_arch() {
+                if let Some(fb) = set.landmarks.iter().find(|l| l.id == "ferry-building") {
+                    for dr in fb.draws.iter().filter(|d| d.key == "floor" && d.role == eo_landmarks::set::Role::Near) {
+                        let p = &dr.mesh.positions;
+                        let v = |i: u32| -> Option<[f32; 3]> { let k = 3 * i as usize; p.get(k..k + 3).map(|x| [x[0], x[1], x[2]]) };
+                        for t in dr.mesh.indices.chunks_exact(3) {
+                            if let (Some(a), Some(b), Some(c)) = (v(t[0]), v(t[1]), v(t[2])) {
+                                footway_decks.push([a, b, c]);
+                            }
+                        }
+                    }
+                }
+            }
             let sea = eo_landmarks::LandmarksJs::get().sea_level_y;
             footway_decks.extend(eo_landmarks::floating_docks::walkable(&set.docks, sea));
             if args.props && args.props2.boats && args.props2.features & eo_render::props::F_AFLOAT != 0 {

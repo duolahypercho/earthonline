@@ -572,6 +572,85 @@ pub fn structure_class_for(key: &str, flags: u32) -> Option<ClassUse> {
     if key.contains("ferry-pier-deck") {
         return Some(cu("concrete_wall_008", None, MODE_DETAIL, DRIVE_NONE, 0.8, 0.0, 0.3, 0.8));
     }
+    // Ferry Building night-floodlit masonry & painted-tower structures (`--ferry-architecture`):
+    // bind their exact 4K CC0 PBR sets so daytime sandstone/trim/tower matches the kit finishes
+    // 1:1 while `F_LM_FLOOD` (`lm_flood3`) sculpts the columns, arches, wings & clock shaft at night.
+    if key.starts_with("structure:ferry-building:") && key.ends_with(":flood") {
+        if key == "structure:ferry-building:stone:flood" {
+            return Some(cu("white_sandstone_blocks_02", None, MODE_DETAIL, DRIVE_NONE, 0.21, 0.002, 0.16, 0.24));
+        }
+        if key == "structure:ferry-building:trim:flood" || key == "structure:ferry-building:tower-trim:flood" {
+            return Some(cu("concrete_wall_008", None, MODE_DETAIL, DRIVE_NONE, 0.50, 0.0, 0.20, 0.45));
+        }
+        if key == "structure:ferry-building:tower:flood" || key == "structure:ferry-building:sash:flood" {
+            return Some(cu("white_stucco", None, MODE_PAINTED, DRIVE_NONE, 0.45, 0.0, 0.16, 0.35));
+        }
+    }
+    // Walkable 200 m Ferry Building Great Nave Interior (`--ferry-interior`, `ferry_interior.rs`):
+    // route each merged architectural bucket to its exact 4K CC0 PBR scan, preferring loaded
+    // station sets (`Concrete042A`, `Marble012`, `Metal009`, `plastered_wall_02`) when active and
+    // falling back seamlessly to always-resident 4K `MATERIAL_SETS` in `MODE_PAINTED` so:
+    // - polished 1F dark-slate concrete (`floor-concrete`) & warm 2F 1898 speckled marble mosaic
+    //   (`floor-marble`) bypass both `cc0_promenade_scoring` AND `cc0.wgsl` Dolores Park curb darkening
+    //   (`mode == CC0_MODE_DETAIL`), preserving sleek `0.15..0.19` cubemap probe reflections;
+    // - 1F/2F buff Roman brick (`brick`) uses clean uniform `brick_wall_006` at gentle `0.32` normal /
+    //   `1 mm` POM instead of chunky rough `yellow_bricks` stone blocks;
+    // - honey-oak handrails & slats (`wood`) use continuous-grain `WoodSiding009` with zero plank
+    //   butt-joint seam notches across round cylindrical handrails.
+    if key.starts_with("structure:ferry-interior:") {
+        if key.ends_with(":floor-concrete") {
+            let set = if layer_of("Concrete042A").is_some() { "Concrete042A" } else { "white_stucco" };
+            return Some(cu(set, None, MODE_PAINTED, DRIVE_NONE, 0.12, 0.0, 0.04, 0.24));
+        }
+        if key.ends_with(":floor-marble") {
+            let set = if layer_of("Marble012").is_some() { "Marble012" } else { "white_stucco" };
+            return Some(cu(set, None, MODE_PAINTED, DRIVE_NONE, 0.14, 0.0, 0.04, 0.28));
+        }
+        if key.ends_with(":brick") {
+            return Some(cu("brick_wall_006", None, MODE_PAINTED, DRIVE_NONE, 0.32, 0.001, 0.08, 0.42));
+        }
+        if key.ends_with(":vault-plaster") {
+            let set = if layer_of("plastered_wall_02").is_some() { "plastered_wall_02" } else { "concrete_wall_008" };
+            return Some(cu(set, None, MODE_PAINTED, DRIVE_NONE, 0.38, 0.0, 0.10, 0.36));
+        }
+        if key.ends_with(":steel") {
+            let set = if layer_of("Metal009").is_some() { "Metal009" } else { "blue_metal_plate" };
+            return Some(cu(set, None, MODE_PAINTED, DRIVE_NONE, 0.48, 0.0, 0.18, 0.62));
+        }
+        if key.ends_with(":wood") {
+            return Some(cu("WoodSiding009", None, MODE_PAINTED, DRIVE_NONE, 0.38, 0.0, 0.06, 0.44));
+        }
+        if key.ends_with(":tile-accent") {
+            return Some(cu("rectangular_facade_tiles", None, MODE_PAINTED, DRIVE_NONE, 0.44, 0.002, 0.08, 0.44));
+        }
+        if key.ends_with(":pendant-opal") {
+            return Some(cu("white_stucco", None, MODE_PAINTED, DRIVE_NONE, 0.08, 0.0, 0.0, 0.10));
+        }
+        return None;
+    }
+    // Harry Bridges Plaza civic furniture & Embarcadero transit boarding island architectural materials:
+    // route each specialized surface to its authentic 4K CC0 PBR scan rather than coarse generic fallbacks.
+    if key.contains("corridor-plaza:") {
+        if key.ends_with(":granite") {
+            return Some(cu("granite_wall", None, MODE_DETAIL, DRIVE_NONE, 0.88, 0.0, 0.30, 0.80));
+        }
+        if key.ends_with(":concrete") {
+            // Smooth fluted architectural cast concrete (beacon shafts), not board-formed timber shuttering.
+            return Some(cu("concrete_wall_008", None, MODE_DETAIL, DRIVE_NONE, 0.84, 0.0, 0.30, 0.78));
+        }
+        if key.ends_with(":wood") {
+            // Oiled hardwood bench slats (`Planks010`), not house clapboard siding.
+            return Some(cu("Planks010", None, MODE_DETAIL, DRIVE_NONE, 0.95, 0.0, 0.24, 0.76));
+        }
+    }
+    if key.contains("transit:tactile-warning") {
+        // Federal Yellow ADA truncated-dome tactile strips: matte textured mineral/elastomer micro-relief
+        // (`gravel_floor_03`), never board-formed wood concrete.
+        return Some(cu("gravel_floor_03", None, MODE_DETAIL, DRIVE_NONE, 0.95, 0.0, 0.18, 0.48));
+    }
+    if key.contains("transit:bench-wood") {
+        return Some(cu("Planks010", None, MODE_DETAIL, DRIVE_NONE, 0.95, 0.0, 0.24, 0.76));
+    }
     // Golden Gate Bridge, Bay Bridge (West & East Span), Sutro Tower, and road-bridge painted steel.
     if surf == SURFACE_PAINTED_STEEL
         || key.ends_with(":orange")
@@ -745,7 +824,10 @@ pub fn material_table(mt: &MaterialTable, kit_means: &[[f32; 3]], layers: &[Laye
             continue;
         }
         // (`<finish>*<k>~<c>`: a kit finish drawn k times larger, its scan's variation times c.)
-        let (base, rep, contrast) = crate::authored::kit_repeat(name.split('@').next().unwrap_or(""));
+        let (base, mut rep, contrast) = crate::authored::kit_repeat(name.split('@').next().unwrap_or(""));
+        if name == "structure:ferry-building:stone:flood" {
+            rep = eo_landmarks::ferry_building::spec().detail.ashlar_scale();
+        }
         let (rep, contrast) = (rep as f32, contrast as f32);
         let textured_kit = g.flags & F_TEXTURED != 0 && g.flags & F_GLASS == 0 && g.layer >= 0;
         let optic_tag = if g.flags & F_VERTEX_COLOUR != 0 { structure_optic_tag(name) } else { -1.0 };
@@ -790,8 +872,19 @@ pub fn material_table(mt: &MaterialTable, kit_means: &[[f32; 3]], layers: &[Laye
         v[i * MAT_VEC4 + 1] = [ma[0], ma[1], ma[2], (c.mode | c.drive << 4) as f32];
         // (A scaled finish is dressed stone at a larger course, not a larger rough
         // block: its relief keeps the scan's height, so its slopes ease by the scale.)
-        v[i * MAT_VEC4 + 2] = [mb[0], mb[1], mb[2], c.normal / rep.sqrt()];
-        v[i * MAT_VEC4 + 3] = [c.pom_m, c.grime, c.contrast * contrast, lb.map(|l| 1.0 / (layers[l as usize].size_m[0] * rep)).unwrap_or(0.0)];
+        // Under `--ferry-architecture`, the Ferry Building's scaled Colusa sandstone
+        // (`limestone-ashlar*3.300~...`, `rep > 2.5`) is smooth dressed architectural
+        // ashlar with fine hairline joints rather than rough rock-faced quarry blocks.
+        let dressed_ferry_stone = base == "limestone-ashlar"
+            && rep > 2.5
+            && eo_landmarks::features::ferry_architecture();
+        let (eff_normal, eff_pom, eff_grime) = if dressed_ferry_stone {
+            ((c.normal / rep.sqrt()) * 0.42, 0.002_f32, 0.16_f32)
+        } else {
+            (c.normal / rep.sqrt(), c.pom_m, c.grime)
+        };
+        v[i * MAT_VEC4 + 2] = [mb[0], mb[1], mb[2], eff_normal];
+        v[i * MAT_VEC4 + 3] = [eff_pom, eff_grime, c.contrast * contrast, lb.map(|l| 1.0 / (layers[l as usize].size_m[0] * rep)).unwrap_or(0.0)];
         mapped += 1;
     }
     (v, mapped)
@@ -1835,5 +1928,103 @@ mod tests {
         assert_eq!(c.unmapped(), base + 3);
         let buckets = c.vertex_excluded + c.kit_no_scan.values().sum::<usize>() + c.vertex_no_scan.values().sum::<usize>() + c.flat.values().sum::<usize>() + c.uv0_own_maps;
         assert_eq!(buckets, c.unmapped(), "every unmapped row is in one bucket");
+    }
+
+    #[test]
+    fn ferry_corridor_and_transit_structures_route_to_4k_cc0_sets() {
+        for (key, want_set, want_mode) in [
+            ("structure:corridor-plaza:granite", "granite_wall", MODE_DETAIL),
+            ("structure:corridor-plaza:concrete", "concrete_wall_008", MODE_DETAIL),
+            ("structure:corridor-plaza:steel", "blue_metal_plate", MODE_PAINTED),
+            ("structure:corridor-plaza:metal", "blue_metal_plate", MODE_PAINTED),
+            ("structure:corridor-plaza:wood", "Planks010", MODE_DETAIL),
+            ("structure:transit:tactile-warning:concrete", "gravel_floor_03", MODE_DETAIL),
+            ("structure:transit:shelter-frame:steel", "blue_metal_plate", MODE_PAINTED),
+            ("structure:transit:shelter-roof:metal", "blue_metal_plate", MODE_PAINTED),
+            ("structure:transit:bench-wood:wood", "Planks010", MODE_DETAIL),
+            ("structure:transit:stop-sign:metal", "blue_metal_plate", MODE_PAINTED),
+            ("landmark:waterfront-agriculture-bldg:facade:brick", "red_bricks_04", MODE_DETAIL),
+            ("landmark:waterfront-agriculture-bldg:roof:precast", "concrete_wall_008", MODE_DETAIL),
+            ("structure:ferry-building:stone:flood", "white_sandstone_blocks_02", MODE_DETAIL),
+            ("structure:ferry-building:trim:flood", "concrete_wall_008", MODE_DETAIL),
+            ("structure:ferry-building:tower:flood", "white_stucco", MODE_PAINTED),
+            ("structure:ferry-building:tower-trim:flood", "concrete_wall_008", MODE_DETAIL),
+            ("structure:ferry-building:sash:flood", "white_stucco", MODE_PAINTED),
+        ] {
+            let c = structure_class(key).unwrap_or_else(|| panic!("missing 4K CC0 class for {key}"));
+            assert_eq!(c.a, want_set, "{key}");
+            assert_eq!(c.mode, want_mode, "{key}");
+            assert!(layer_of(c.a).is_some(), "{key}: layer_of({}) missing", c.a);
+        }
+        // Glass windscreens & ribbon glass blocks are excluded by design (F_GLASS / smooth dielectric).
+        for key in ["structure:corridor-plaza:glass", "structure:transit:shelter-glass", "structure:ferry-building:ribbon-glass:glass-block"] {
+            assert!(structure_class(key).is_none(), "{key} must stay excluded");
+        }
+        // Ferry Building kit finishes all bind 4K CC0 sets cleanly.
+        for kit in ["limestone-ashlar", "cast-stone-trim", "cast-stone", "painted-white", "painted-steel", "asphalt-roof"] {
+            let c = kit_class(kit).unwrap_or_else(|| panic!("missing kit_class for {kit}"));
+            assert!(layer_of(c.a).is_some(), "{kit}: layer_of({}) missing", c.a);
+        }
+        // Dressed Colusa sandstone calibration applies ONLY to Ferry Building's scaled ashlar
+        // (`rep > 2.5`) when `--ferry-architecture` is enabled; standard `limestone-ashlar`
+        // and `--no-ferry-architecture` keep exact baseline normal/POM/grime.
+        let mut mt = MaterialTable::new();
+        let mut kit_m = crate::authored::GpuMaterial::vertex_colour();
+        kit_m.flags = F_TEXTURED;
+        kit_m.layer = 0;
+        let idx_ferry = mt.named("limestone-ashlar*3.300~0.240", kit_m) as usize;
+        let idx_std = mt.named("limestone-ashlar", kit_m) as usize;
+        let kit_means = vec![[0.55f32, 0.50, 0.42]];
+        let infos = vec![LayerInfo { mean_rgb: [0.5; 3], mean_rough: 0.8, mean_ao: 0.9, mean_height: 0.5, size_m: [2.0, 2.0] }; material_layers()];
+
+        eo_landmarks::features::set_ferry_architecture(false);
+        let (off_t, _) = material_table(&mt, &kit_means, &infos);
+        eo_landmarks::features::set_ferry_architecture(true);
+        let (on_t, _) = material_table(&mt, &kit_means, &infos);
+        eo_landmarks::features::set_ferry_architecture(false);
+
+        assert!(on_t[idx_ferry * MAT_VEC4 + 2][3] < off_t[idx_ferry * MAT_VEC4 + 2][3] * 0.5, "dressed sandstone normal should ease under --ferry-architecture");
+        assert!((on_t[idx_ferry * MAT_VEC4 + 3][0] - 0.002).abs() < 1e-6, "dressed sandstone POM should ease to 2 mm");
+        assert!((on_t[idx_ferry * MAT_VEC4 + 3][1] - 0.16).abs() < 1e-6, "dressed sandstone grime should ease to 0.16");
+        assert_eq!(on_t[idx_std * MAT_VEC4 + 2], off_t[idx_std * MAT_VEC4 + 2], "unrelated limestone-ashlar buildings must remain unchanged");
+        assert_eq!(on_t[idx_std * MAT_VEC4 + 3], off_t[idx_std * MAT_VEC4 + 3], "unrelated limestone-ashlar POM/grime must remain unchanged");
+    }
+
+    #[test]
+    fn ferry_interior_buckets_route_to_resident_4k_cc0_sets() {
+        // Without optional station sets (`--subway-art` off), every opaque interior bucket resolves
+        // cleanly to an always-loaded 4K `MATERIAL_SETS` layer (and never trips promenade scoring on floors).
+        for (key, want_set, want_mode) in [
+            ("structure:ferry-interior:floor-concrete", "white_stucco", MODE_PAINTED),
+            ("structure:ferry-interior:floor-marble", "white_stucco", MODE_PAINTED),
+            ("structure:ferry-interior:brick", "brick_wall_006", MODE_PAINTED),
+            ("structure:ferry-interior:vault-plaster", "concrete_wall_008", MODE_PAINTED),
+            ("structure:ferry-interior:steel", "blue_metal_plate", MODE_PAINTED),
+            ("structure:ferry-interior:wood", "WoodSiding009", MODE_PAINTED),
+            ("structure:ferry-interior:tile-accent", "rectangular_facade_tiles", MODE_PAINTED),
+            ("structure:ferry-interior:pendant-opal", "white_stucco", MODE_PAINTED),
+        ] {
+            let c = structure_class(key).unwrap_or_else(|| panic!("missing 4K CC0 class for {key}"));
+            assert_eq!(c.a, want_set, "{key}");
+            assert_eq!(c.mode, want_mode, "{key}");
+            assert!(layer_of(c.a).is_some(), "{key}: layer_of({}) missing", c.a);
+        }
+        // When optional 4K station sets are enabled, concrete/marble/plaster/steel upgrade seamlessly.
+        let _switches = crate::garage_lights::SWITCHES.lock().unwrap_or_else(|e| e.into_inner());
+        set_station_sets(true);
+        for (key, want_set) in [
+            ("structure:ferry-interior:floor-concrete", "Concrete042A"),
+            ("structure:ferry-interior:floor-marble", "Marble012"),
+            ("structure:ferry-interior:vault-plaster", "plastered_wall_02"),
+            ("structure:ferry-interior:steel", "Metal009"),
+        ] {
+            let c = structure_class(key).unwrap_or_else(|| panic!("missing station-upgraded class for {key}"));
+            assert_eq!(c.a, want_set, "{key}");
+            assert!(layer_of(c.a).is_some(), "{key}: layer_of({}) missing", c.a);
+        }
+        set_station_sets(false);
+        // Clear glass skylight / balustrades / pastry cases stay excluded (blended Schlick Fresnel glazing).
+        assert!(structure_class("structure:ferry-interior:clear-glass").is_none());
+        assert!(structure_class_for("structure:ferry-interior:clear-glass", F_GLASS | F_BLEND).is_none());
     }
 }

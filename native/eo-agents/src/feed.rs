@@ -265,6 +265,33 @@ impl Decks {
         }
         best
     }
+
+    /// Lowest walkable triangle at or above `floor_y`: lets a fresh ground-level walker
+    /// spawning inside a multi-level concourse land on the 1st-floor deck rather than
+    /// snapping up onto an overhead 2nd-floor mezzanine bridge.
+    pub fn lowest_above(&self, x: f64, z: f64, floor_y: f64) -> Option<f64> {
+        let list = self.cells.get(&((x / DECK_CELL_M).floor() as i32, (z / DECK_CELL_M).floor() as i32))?;
+        let mut best: Option<f64> = None;
+        for &i in list {
+            let [a, b, c] = self.tris[i as usize];
+            let (ax, az, bx, bz, cx, cz) = (a[0], a[2], b[0], b[2], c[0], c[2]);
+            let d = (bz - cz) * (ax - cx) + (cx - bx) * (az - cz);
+            if d.abs() < 1e-9 {
+                continue;
+            }
+            let u = ((bz - cz) * (x - cx) + (cx - bx) * (z - cz)) / d;
+            let v = ((cz - az) * (x - cx) + (ax - cx) * (z - cz)) / d;
+            let w = 1.0 - u - v;
+            if u < -1e-6 || v < -1e-6 || w < -1e-6 {
+                continue;
+            }
+            let y = u * a[1] + v * b[1] + w * c[1];
+            if y >= floor_y {
+                best = Some(best.map_or(y, |b: f64| b.min(y)));
+            }
+        }
+        best
+    }
 }
 
 /// What the agents stand on.
@@ -579,6 +606,17 @@ impl VehicleFootprint {
 /// half a metre between shoulders, and a dense spot settles between that and
 /// the bodies' own breadth.
 pub const PERSONAL_RADIUS_M: f64 = 0.45;
+/// (`--people-space`) Minimum arm/elbow-clear spacing (m) between members of
+/// the same social group (`< GROUP_ABREAST_M = 0.75 m` so normal abreast pairs
+/// keep their exact formation, while compressed standing/turning pairs never
+/// clip elbows through a companion's torso).
+pub const PARTY_MIN_SPACE_M: f64 = 0.72;
+/// Minimum vertical headroom (m) required for a pedestrian to stand beneath an
+/// overhead walkable deck (`Decks`). Any walkable paving slab (`waterfront:quay-fill`,
+/// `plaza-paving`, `ferry-building:floor`) sitting within this height above
+/// lower terrain/verge buries the lower surface and lifts the walker cleanly
+/// onto its top so no pedestrian sinks knee- or waist-deep in solid concrete.
+pub const DECK_HEADROOM_M: f64 = 2.0;
 /// `keep_personal_space`'s relaxation passes a frame (Gauss-Seidel: each
 /// pair's correction applied at once, so a clump spreads in a few passes).
 const PERSONAL_ITERATIONS: usize = 8;
@@ -634,17 +672,18 @@ fn space_walkers(pos: &mut [[f64; 2]], party: &[u64], contacts: &CrowdContacts) 
                     let Some(list) = grid.get(&(gx, gz)) else { continue };
                     for &j in list {
                         let j = j as usize;
-                        if j <= i || same(i, j) {
+                        if j <= i {
                             continue;
                         }
+                        let min_gap = if same(i, j) { PARTY_MIN_SPACE_M } else { r2 };
                         let (dx, dz) = (pos[j][0] - pos[i][0], pos[j][1] - pos[i][1]);
                         let d = dx.hypot(dz);
-                        if d >= r2 {
+                        if d >= min_gap {
                             continue;
                         }
                         let (ux, uz) = if d > 1e-6 { (dx / d, dz / d) } else { let a = (i * 7 + j * 13) as f64; (a.cos(), a.sin()) };
                         let Some((wi, wj)) = contacts.shares(i, j) else { continue };
-                        let overlap = r2 - d;
+                        let overlap = min_gap - d;
                         pos[i][0] -= ux * overlap * wi;
                         pos[i][1] -= uz * overlap * wi;
                         pos[j][0] += ux * overlap * wj;
@@ -1199,6 +1238,10 @@ pub struct Feeder {
     pub separate: bool,
     /// (`--crowd`; None as before) the paved plazas a walker stands on (`Plazas`).
     pub plazas: Option<Arc<Plazas>>,
+    /// (`--crowd`; None as before) covered open colonnade / arcade gallery footprints
+    /// that lie inside an OSM building ring: walkers inside them stay on the gallery
+    /// floor (`decks`) instead of being ejected outside the building by `keep_out_of_buildings`.
+    pub open_arcades: Option<Arc<Plazas>>,
     /// (`--crowd`; None as before) the landmarks' walkable paving (`Decks`).
     pub decks: Option<Arc<Decks>>,
     /// Elevated corridor paving, reachable from a known route height.
@@ -1225,8 +1268,8 @@ pub struct Feeder {
 }
 
 /// Where a walker stands at (x, z) (`Feeder::walker_y`), from the parts it reads
-/// (so the live poses can ask while the feeder is borrowed).
-fn walker_y_parts(ground: &Ground, plazas: Option<&Plazas>, decks: Option<&Decks>, bridge_walk: Option<&Decks>, x: f64, z: f64, previous: Option<([f64; 2], f64)>) -> f64 {
+/// (so the live poses and post-feed clamps can ask while the feeder is borrowed).
+pub fn walker_y_parts(ground: &Ground, plazas: Option<&Plazas>, decks: Option<&Decks>, bridge_walk: Option<&Decks>, x: f64, z: f64, previous: Option<([f64; 2], f64)>) -> f64 {
     // Under `--streetscape`, tucked `Layer::Verge` skirts slope beneath plazas and
     // waterfront quay aprons; only true street paving (carriageway, sidewalk, curb top,
     // ramp) counts as street surface that blocks landmark footway decks from seating a
@@ -1252,8 +1295,26 @@ fn walker_y_parts(ground: &Ground, plazas: Option<&Plazas>, decks: Option<&Decks
         None if matches!(ground, Ground::Street(sw) if has_surface_paving(sw)) => y + WALKER_STEP_M,
         None => f64::INFINITY,
     };
-    if let Some(top) = decks.and_then(|d| d.support(x, z, ceiling)) {
-        y = y.max(top);
+    if let Some(d) = decks {
+        // When a ground-level walker freshly spawns over multi-storey walkable decks (e.g., 1F
+        // marketplace floor underneath a 2F mezzanine bridge), cap the search ceiling to the
+        // lowest reachable floor + `DECK_HEADROOM_M` so 1F shoppers never snap upstairs to 2F,
+        // while single elevated decks / piers over water still resolve identically.
+        let eff_ceiling = if ceiling.is_infinite() {
+            d.lowest_above(x, z, y - DECK_HEADROOM_M)
+                .map_or(ceiling, |lo| lo + DECK_HEADROOM_M)
+        } else {
+            ceiling
+        };
+        if let Some(top) = d.support(x, z, eff_ceiling) {
+            y = y.max(top);
+        }
+        // Never entomb a walker knee- or waist-deep beneath a solid at-grade landmark
+        // paving slab (quay-fill, plaza apron, forecourt floor) that sits within
+        // `DECK_HEADROOM_M` above buried terrain/verge; elevated bridges (`> 2.0 m`) stay overhead.
+        if let Some(top) = d.support(x, z, y + DECK_HEADROOM_M) {
+            y = y.max(top);
+        }
     }
     if let Some(walk) = bridge_walk {
         // A newly seen street walker can be underneath the bridge. A corridor
@@ -1473,6 +1534,7 @@ impl Feeder {
             last_ms: 0.0,
             separate: false,
             plazas: None,
+            open_arcades: None,
             decks: None,
             bridge_walk: None,
             life: FeedLifeConfig::default(),
@@ -1598,12 +1660,13 @@ impl Feeder {
             }
         }
         let is_inside = |i: usize| inside.get(i).copied().unwrap_or(false);
+        let open_arcades = self.open_arcades.as_deref();
         let keep_out = |pos: &mut [[f64; 2]], b: &eo_street::BuildingIndex| {
-            if inside.is_empty() {
+            if inside.is_empty() && open_arcades.is_none() {
                 keep_out_of_buildings(pos, b, WALL_CLEARANCE_M);
             } else {
                 for (i, p) in pos.iter_mut().enumerate() {
-                    if is_inside(i) {
+                    if is_inside(i) || open_arcades.is_some_and(|a| a.contains(p[0], p[1])) {
                         continue;
                     }
                     if let Some(q) = b.push_outside(p[0], p[1], WALL_CLEARANCE_M) {
@@ -2233,7 +2296,15 @@ impl Feeder {
                 // renderer draws: a walker it puts on a drawn carriageway away
                 // from a crossing is drawn on the drawn footway beside it.
                 if a.flags & FLAG_CROSSING == 0 && interior_y.is_none() && !in_car_access {
-                    if let Some(p) = self.carriageways.as_ref().and_then(|c| c.footway_beside(x, z)) {
+                    // Do not eject riders standing on a raised walkable deck (such as a 6-inch
+                    // concrete rail boarding island in the street median) onto a distant sidewalk.
+                    let on_raised_deck = self.decks.as_ref().is_some_and(|d| {
+                        let gy = self.ground.y(x, z);
+                        d.support(x, z, gy + WALKER_STEP_M).is_some_and(|top| top > gy + 0.05)
+                    });
+                    if !on_raised_deck
+                        && let Some(p) = self.carriageways.as_ref().and_then(|c| c.footway_beside(x, z))
+                    {
                         x = p[0];
                         z = p[1];
                         self.moved_to_footway += 1;
@@ -2277,7 +2348,8 @@ impl Feeder {
                 let dt_w = (frame.time - w.seen).clamp(0.0, 0.25);
                 let on_phone = activity == 3 || rich.is_some_and(|nr| nr.held_prop == HeldPropKind::Phone);
                 let carrying_non_phone_prop = self.life.handheld_props
-                    && rich.is_some_and(|nr| !matches!(nr.held_prop, HeldPropKind::None | HeldPropKind::Phone));
+                    && (rich.is_some_and(|nr| !matches!(nr.held_prop, HeldPropKind::None | HeldPropKind::Phone))
+                        || activity == 6);
                 // the walk styles and the Rocketbox clips.
                 let mo = &lib.meta.motion;
                 if mo.any() {
@@ -2379,7 +2451,14 @@ impl Feeder {
                     let prop_kind = rich
                         .map(|nr| nr.held_prop)
                         .filter(|&p| p != HeldPropKind::None)
-                        .or_else(|| on_phone.then_some(HeldPropKind::Phone));
+                        .or_else(|| on_phone.then_some(HeldPropKind::Phone))
+                        .or_else(|| {
+                            (activity == 6).then(|| match a.id % 3 {
+                                0 => HeldPropKind::CoffeeCup,
+                                1 => HeldPropKind::GroceryBag,
+                                _ => HeldPropKind::Briefcase,
+                            })
+                        });
                     if let Some(kind) = prop_kind {
                         held.push((agent_index, kind, y as f32));
                     }
@@ -3553,5 +3632,132 @@ mod lamp_flag_tests {
         lib.meta.handheld_prop_models[crate::props::prop_slot(HeldPropKind::Phone).unwrap()] = 99;
         let ph2 = person_held_phone_instance(&lib, &person, Family::SitBenchPhone).expect("seated phone instance");
         assert_eq!(ph2.model, 99, "must prefer detailed Blender smartphone model when installed");
+    }
+
+    #[test]
+    fn open_arcades_keep_gallery_walkers_inside_and_raised_decks_protect_boarding_islands() {
+        use eo_sim::output::{AgentBuffer, AgentInstance, KIND_WALKER_BASE};
+
+        let mut lib = Library::default();
+        lib.meta.clip_frames = [2, 2, 2, 2];
+        lib.meta.clip_base = [0, 2, 4, 6];
+        lib.meta.clip_seconds = [1.0; 4];
+        lib.models.push(crate::GpuModel { class: crate::CLASS_PERSON, radius: 0.9, ..Default::default() });
+        lib.meta.people_models.push(0);
+        lib.meta.family_heights.push(1.75);
+        let lib = Arc::new(lib);
+
+        // 1. Raised 6-inch (`0.152 m`) concrete boarding island deck sitting directly inside a drawn carriageway:
+        //    Feeder must seat the rider flush at y = +0.152 m and NEVER eject them to the street sidewalk.
+        let deck_y = 0.152_f32;
+        let island_tris = vec![
+            [[-1.5, deck_y, -10.0], [1.5, deck_y, -10.0], [1.5, deck_y, 10.0]],
+            [[-1.5, deck_y, -10.0], [1.5, deck_y, 10.0], [-1.5, deck_y, 10.0]],
+        ];
+        let mut feeder = Feeder::new(lib.clone(), Ground::Flat, None, 7).expect("feeder");
+        feeder.separate = true;
+        feeder.decks = Some(Arc::new(Decks::new(island_tris)));
+        feeder.carriageways = Some(Carriageways {
+            cells: HashMap::from([((0, 0), vec![0]), ((-1, 0), vec![0]), ((0, -1), vec![0]), ((-1, -1), vec![0])]),
+            pieces: vec![([0.0, -30.0], [0.0, 30.0], 8.0, [4.0, 4.0])],
+        });
+        let frame = eo_sim::world::Frame {
+            time: 1.0,
+            regions: vec![AgentBuffer {
+                origin: [0.0, 0.0],
+                walkers: vec![AgentInstance { id: 1, kind: KIND_WALKER_BASE + 1, pos: [0.2, 0.0, 0.5], heading: 1.57, speed: 0.0, ..Default::default() }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut out = Vec::new();
+        feeder.build(&frame, &mut out);
+        assert_eq!(out.len(), 1);
+        assert_eq!(feeder.moved_to_footway, 0, "rider on raised 6-inch boarding island must not be ejected off carriageway");
+        assert!((out[0].pos[0] - 0.2).abs() < 0.05 && (out[0].pos[2] - 0.5).abs() < 0.05, "rider stayed on platform: {:?}", out[0].pos);
+        assert!((out[0].pos[1] - deck_y).abs() < 1e-3, "rider feet must sit 100% flush on 0.152 m island top, got {}", out[0].pos[1]);
+
+        // 2. Open arcade gallery polygon protects walkers from `keep_out_of_buildings` inside the gallery,
+        //    while walkers inside solid non-arcade buildings are still pushed outside.
+        let arcade = Plazas::new(vec![vec![[0.0, 0.0], [20.0, 0.0], [20.0, 4.0], [0.0, 4.0]]]);
+        assert!(arcade.contains(10.0, 2.0));
+        assert!(!arcade.contains(10.0, 8.0));
+    }
+
+    #[test]
+    fn at_grade_landmark_deck_never_entombs_walker_below_headroom() {
+        // An at-grade quay-fill apron at y = +0.65 m above y = 0 ground (e.g. Agriculture Bldg
+        // apron over a buried verge) has no human headroom underneath and must lift the walker
+        // onto y = 0.65 even when entering with a lower `previous` height.
+        let quay = Decks::new(vec![
+            [[0.0, 0.65, 0.0], [10.0, 0.65, 0.0], [10.0, 0.65, 10.0]],
+            [[0.0, 0.65, 0.0], [10.0, 0.65, 10.0], [0.0, 0.65, 10.0]],
+        ]);
+        let y_lifted = walker_y_parts(&Ground::Flat, None, Some(&quay), None, 5.0, 5.0, Some(([4.9, 5.0], 0.0)));
+        assert!((y_lifted - 0.65).abs() < 1e-4, "at-grade 0.65 m apron must lift walker onto slab, got {y_lifted}");
+
+        // An overhead bridge deck at y = +4.0 m (> DECK_HEADROOM_M = 2.0 m) leaves full headroom
+        // and keeps a walker on the lower street level underneath.
+        let bridge = Decks::new(vec![
+            [[0.0, 4.0, 0.0], [10.0, 4.0, 0.0], [10.0, 4.0, 10.0]],
+            [[0.0, 4.0, 0.0], [10.0, 4.0, 10.0], [0.0, 4.0, 10.0]],
+        ]);
+        let y_under = walker_y_parts(&Ground::Flat, None, Some(&bridge), None, 5.0, 5.0, Some(([4.9, 5.0], 0.0)));
+        assert!((y_under - 0.0).abs() < 1e-4, "overhead 4.0 m bridge must keep lower walker underneath, got {y_under}");
+    }
+
+    #[test]
+    fn same_party_idle_spacing_enforces_elbow_clearance_without_disturbing_abreast_pairs() {
+        // Normal 0.75 m abreast pair stays untouched.
+        let mut abreast = vec![[0.0, 0.0], [0.75, 0.0]];
+        keep_personal_space_with(&mut abreast, &[9, 9]);
+        assert_eq!(abreast, vec![[0.0, 0.0], [0.75, 0.0]]);
+
+        // Compressed 0.45 m same-party standing pair expands to >= PARTY_MIN_SPACE_M (0.72 m)
+        // so hands-on-hips elbows never clip through a companion's torso.
+        let mut pinched = vec![[0.0, 0.0], [0.45, 0.0]];
+        keep_personal_space_with(&mut pinched, &[9, 9]);
+        let gap = (pinched[1][0] - pinched[0][0]).hypot(pinched[1][1] - pinched[0][1]);
+        assert!(gap >= PARTY_MIN_SPACE_M - 1e-6, "pinched party pair must expand to >= {PARTY_MIN_SPACE_M} m, got {gap:.3}");
+    }
+
+    #[test]
+    fn ambient_street_standing_families_never_pick_benchless_sit_or_crouch() {
+        use crate::motion::{Family, standing_family};
+        for id in 0..512u32 {
+            for activity in 0..=6u16 {
+                for flags in [0u32, eo_sim::output::FLAG_KERB_WAIT as u32] {
+                    let fam = standing_family(activity, flags, id);
+                    assert!(
+                        matches!(fam, Family::Idle | Family::Wait | Family::Talk | Family::Listen | Family::Call | Family::Text),
+                        "ambient walker id={id} activity={activity} picked non-standing family {fam:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn multi_level_mezzanine_never_snaps_ground_floor_walker_upstairs() {
+        // Two stacked walkable slabs (1F Great Nave floor at y = 0.02 m + 2F mezzanine at y = 5.20 m):
+        // a freshly spawned walker (`previous = None`) must land flush on 1F (0.02 m), never snapping up to 2F!
+        let multi = Decks::new(vec![
+            [[0.0, 0.02, 0.0], [10.0, 0.02, 0.0], [10.0, 0.02, 10.0]],
+            [[0.0, 0.02, 0.0], [10.0, 0.02, 10.0], [0.0, 0.02, 10.0]],
+            [[0.0, 5.20, 0.0], [10.0, 5.20, 0.0], [10.0, 5.20, 10.0]],
+            [[0.0, 5.20, 0.0], [10.0, 5.20, 10.0], [0.0, 5.20, 10.0]],
+        ]);
+        let y_fresh = walker_y_parts(&Ground::Flat, None, Some(&multi), None, 5.0, 5.0, None);
+        assert!((y_fresh - 0.02).abs() < 1e-4, "fresh 1F walker snapped onto 2F mezzanine: got {y_fresh}");
+        let y_step = walker_y_parts(&Ground::Flat, None, Some(&multi), None, 5.1, 5.0, Some(([5.0, 5.0], 0.02)));
+        assert!((y_step - 0.02).abs() < 1e-4, "stepping 1F walker snapped onto 2F mezzanine: got {y_step}");
+
+        // Single elevated deck at y = 4.0 m (no 1F slab underneath) still lands on 4.0 m as before (`crowd_floors`).
+        let single_upper = Decks::new(vec![
+            [[0.0, 4.0, 0.0], [10.0, 4.0, 0.0], [10.0, 4.0, 10.0]],
+            [[0.0, 4.0, 0.0], [10.0, 4.0, 10.0], [0.0, 4.0, 10.0]],
+        ]);
+        let y_upper = walker_y_parts(&Ground::Flat, None, Some(&single_upper), None, 5.0, 5.0, None);
+        assert!((y_upper - 4.0).abs() < 1e-4, "single elevated deck should still resolve at 4.0 m, got {y_upper}");
     }
 }

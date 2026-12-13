@@ -207,6 +207,35 @@ fn embarcadero_promenade_clears_weeds_and_places_lamps_cafes_trees_and_grates() 
     println!("card5 nearest teal lamp distance: {min_c5_dist:.2} m");
     assert!(min_c5_dist >= 13.5, "Card 5 foreground teal lamp too close ({min_c5_dist:.2} m < 13.5 m); twin globes would clip top frame edge");
 
+    // Non-vegetation everyday promenade life props (`WasteBin`, `BikeRack`, `SandwichBoard`, `NewsBox`)
+    // placed by `plan_tile_cafes`: grounded cleanly, zero building/roadway/café overlap, zero vegetation.
+    let mut extra_keys = keys.clone();
+    for u in (100..=140).step_by(20) {
+        let [x, z] = ferry_xz(u as f64 * s, 55.0 * s);
+        extra_keys.insert(eo_street::tile_key(x, z));
+    }
+    let mut matched_stations = 0usize;
+    for st in &embarcadero_props::PROMENADE_FURNITURE_STATIONS {
+        assert!(
+            matches!(st.model, Model::WasteBin | Model::BikeRack | Model::SandwichBoard | Model::NewsBox),
+            "promenade everyday furniture must remain strictly non-vegetation"
+        );
+        let [sx, sz] = ferry_xz(st.u_surveyed * s, st.v_surveyed * s);
+        let tk = eo_street::tile_key(sx, sz);
+        let tp = w.plan_tile(tk);
+        let hit = tp.props.iter().find(|p| p.model == st.model && (p.pos[0] - sx).hypot(p.pos[2] - sz) < 0.05);
+        let p = hit.unwrap_or_else(|| panic!("missing promenade {:?} at u={:.1} v={:.2}", st.model, st.u_surveyed, st.v_surveyed));
+        let expect_y = w.street.paved_at(sx, sz).unwrap_or_else(|| w.street.ground(sx, sz) + w.street.o.footway_lift);
+        assert!((p.pos[1] - expect_y).abs() < 0.01, "{:?} at u={:.1} floating/sunk: y={:.3} vs {expect_y:.3}", st.model, st.u_surveyed, p.pos[1]);
+        assert!(!w.street.buildings.contains(p.pos[0], p.pos[2]), "{:?} inside building", st.model);
+        assert!(w.roadway.hit(p.pos[0], p.pos[2], 0.25).is_none(), "{:?} encroaches on roadway", st.model);
+        // Must never clip inside south-wing café patios (`u = 149.3..191.3, v = 1.25..3.78`).
+        let inside_cafe = (149.3..=191.3).contains(&st.u_surveyed) && (1.25..=3.78).contains(&st.v_surveyed);
+        assert!(!inside_cafe, "{:?} at u={:.1} v={:.2} clips café patio", st.model, st.u_surveyed, st.v_surveyed);
+        matched_stations += 1;
+    }
+    assert_eq!(matched_stations, embarcadero_props::PROMENADE_FURNITURE_STATIONS.len());
+
     embarcadero_props::set_enabled(None);
     eo_props::arbor::set_enabled(false);
     eo_props::basins::set_tree_basins(false);

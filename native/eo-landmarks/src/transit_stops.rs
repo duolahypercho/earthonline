@@ -413,6 +413,496 @@ pub const KERBS: &str = "transit:island-kerbs";
 /// The islands' tops inside the kerb band: laid in the street's footway layer
 /// (a footway structure), the sidewalk's own concrete and walkable.
 pub const TOPS: &str = "transit:island-tops";
+/// CA/SF standard Federal Yellow truncated-dome detectable warning edge strips (`:concrete`).
+pub const TACTILE: &str = "transit:tactile-warning:concrete";
+/// Architectural dark-bronze/charcoal steel shelter frames, columns, ribs, guardrails, bench legs, stop poles (`:steel`).
+pub const SHELTER_FRAME: &str = "transit:shelter-frame:steel";
+/// Curved ribbed bronze/pewter transit shelter canopy panels (`:metal`).
+pub const SHELTER_ROOF: &str = "transit:shelter-roof:metal";
+/// Tempered safety glass shelter windscreens (`facade-glass`).
+pub const SHELTER_GLASS: &str = "transit:shelter-glass";
+/// Slatted oiled-wood platform benches (`:wood`).
+pub const BENCH_WOOD: &str = "transit:bench-wood:wood";
+/// Transit stop flag blades and vitrine headers (`:metal`).
+pub const STOP_SIGN: &str = "transit:stop-sign:metal";
+
+/// CA street-standards values read for reusable rail platform architecture (`CaStandards`).
+#[derive(Clone, Copy, Debug)]
+pub struct PlatformStandards {
+    /// Truncated-dome detectable warning depth (`detectable-warning-size` [depthMin], 3 ft = 0.914 m).
+    pub detectable_depth_m: f64,
+    /// Max gap at each side of a detectable warning band (`detectable-warning-size` [widthGapEachSideMax], 1 in = 0.025 m).
+    pub warning_gap_m: f64,
+    /// Pedestrian guard rail height (CBC 1015.3, 42 in = 1.067 m, matching `waterfront::PIER_GUARD_M`).
+    pub guard_height_m: f64,
+}
+
+impl PlatformStandards {
+    pub fn load(ca: &eo_data::CaStandards) -> Result<Self> {
+        let detectable_depth_m = ca.metric_key("detectable-warning-size", "depthMin")?;
+        let warning_gap_m = ca.metric_key("detectable-warning-size", "widthGapEachSideMax")?;
+        Ok(Self {
+            detectable_depth_m,
+            warning_gap_m,
+            guard_height_m: crate::waterfront::PIER_GUARD_M,
+        })
+    }
+}
+
+/// Reusable citywide transit boarding island architectural dressing (empty when `--no-transit-stop-furniture`).
+pub struct IslandDressing {
+    pub tactile: Frozen,
+    pub frame: Frozen,
+    pub roof: Frozen,
+    pub glass: Frozen,
+    pub wood: Frozen,
+    pub sign: Frozen,
+    pub lights: Vec<crate::LandmarkLight>,
+    pub shelters: usize,
+    pub benches: usize,
+    pub tactile_strips: usize,
+}
+
+impl IslandDressing {
+    pub fn empty() -> Self {
+        Self {
+            tactile: MeshArrays::new(TACTILE).freeze(),
+            frame: MeshArrays::new(SHELTER_FRAME).freeze(),
+            roof: MeshArrays::new(SHELTER_ROOF).freeze(),
+            glass: MeshArrays::new(SHELTER_GLASS).freeze(),
+            wood: MeshArrays::new(BENCH_WOOD).freeze(),
+            sign: MeshArrays::new(STOP_SIGN).freeze(),
+            lights: Vec::new(),
+            shelters: 0,
+            benches: 0,
+            tactile_strips: 0,
+        }
+    }
+
+    pub fn triangles(&self) -> usize {
+        self.tactile.triangles()
+            + self.frame.triangles()
+            + self.roof.triangles()
+            + self.glass.triangles()
+            + self.wood.triangles()
+            + self.sign.triangles()
+    }
+}
+
+/// Oriented local frame of any mapped rectangular/trapezoidal rail boarding island.
+struct PlatformFrame {
+    origin: [f64; 2],
+    u: [f64; 2],
+    v: [f64; 2],
+    len: f64,
+    wid: f64,
+}
+
+impl PlatformFrame {
+    fn from_ring(ring: &[[f64; 2]]) -> Option<Self> {
+        if ring.len() < 3 {
+            return None;
+        }
+        // Longest edge sets the longitudinal axis `u` along the tracks.
+        let mut best_l = 0.0;
+        let mut u = [1.0, 0.0];
+        let n = ring.len();
+        for i in 0..n {
+            let (a, b) = (ring[i], ring[(i + 1) % n]);
+            let (dx, dz) = (b[0] - a[0], b[1] - a[1]);
+            let l = dx.hypot(dz);
+            if l > best_l {
+                best_l = l;
+                u = [dx / l, dz / l];
+            }
+        }
+        if best_l < 0.5 {
+            return None;
+        }
+        let v = [-u[1], u[0]];
+        let (mut u0, mut u1, mut v0, mut v1) = (f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY);
+        for &p in ring {
+            let pu = p[0] * u[0] + p[1] * u[1];
+            let pv = p[0] * v[0] + p[1] * v[1];
+            u0 = u0.min(pu);
+            u1 = u1.max(pu);
+            v0 = v0.min(pv);
+            v1 = v1.max(pv);
+        }
+        let len = u1 - u0;
+        let wid = v1 - v0;
+        if len < 1.2 || wid < 0.8 {
+            return None;
+        }
+        let uc = 0.5 * (u0 + u1);
+        let vc = 0.5 * (v0 + v1);
+        let origin = [u[0] * uc + v[0] * vc, u[1] * uc + v[1] * vc];
+        Some(Self { origin, u, v, len, wid })
+    }
+
+    fn at(&self, lu: f64, lv: f64) -> [f64; 2] {
+        [
+            self.origin[0] + self.u[0] * lu + self.v[0] * lv,
+            self.origin[1] + self.u[1] * lu + self.v[1] * lv,
+        ]
+    }
+}
+
+/// Determine which long edge(s) (`+1.0` for `+v`, `-1.0` for `-v`) of platform `pf` face an adjacent
+/// rail track (within 4.8 m of the platform edge). Returns `(board_pos_v, board_neg_v)`.
+fn boarding_sides(pf: &PlatformFrame, track_ways: &[Vec<[f64; 2]>]) -> (bool, bool) {
+    if track_ways.is_empty() {
+        return (true, pf.wid >= 3.2);
+    }
+    let probe_pos = pf.at(0.0, pf.wid * 0.5 + 1.4);
+    let probe_neg = pf.at(0.0, -pf.wid * 0.5 - 1.4);
+    let min_dist = |pt: [f64; 2]| -> f64 {
+        let mut best = f64::INFINITY;
+        for way in track_ways {
+            for seg in way.windows(2) {
+                let (a, b) = (seg[0], seg[1]);
+                let (dx, dz) = (b[0] - a[0], b[1] - a[1]);
+                let l2 = dx * dx + dz * dz;
+                let t = if l2 > 1e-9 { (((pt[0] - a[0]) * dx + (pt[1] - a[1]) * dz) / l2).clamp(0.0, 1.0) } else { 0.0 };
+                let d = (pt[0] - (a[0] + dx * t)).hypot(pt[1] - (a[1] + dz * t));
+                if d < best {
+                    best = d;
+                }
+            }
+        }
+        best
+    };
+    let (dp, dn) = (min_dist(probe_pos), min_dist(probe_neg));
+    let (bp, bn) = (dp < 4.5, dn < 4.5);
+    if !bp && !bn {
+        if dp <= dn { (true, false) } else { (false, true) }
+    } else {
+        (bp, bn)
+    }
+}
+
+/// Build reusable citywide rail platform architectural dressing (tactile warning strips, curved
+/// bronze-ribbed glass shelters, slatted benches, back-edge safety guardrails, Muni stop flag
+/// pylons, and warm shelter night lights) from `Platform` attributes and `CaStandards`.
+pub fn build_dressing(
+    islands: &[Platform],
+    track_ways: &[Vec<[f64; 2]>],
+    surface_at: &dyn Fn(f64, f64) -> f64,
+    kerb: Kerb,
+    stds: PlatformStandards,
+) -> IslandDressing {
+    if !crate::features::transit_stop_furniture() {
+        return IslandDressing::empty();
+    }
+    use crate::geometry::Faces;
+    let mut tactile = MeshArrays::new(TACTILE);
+    let mut frame = MeshArrays::new(SHELTER_FRAME);
+    let mut roof = MeshArrays::new(SHELTER_ROOF);
+    let mut glass = MeshArrays::new(SHELTER_GLASS);
+    let mut wood = MeshArrays::new(BENCH_WOOD);
+    let mut sign = MeshArrays::new(STOP_SIGN);
+    let mut lights = Vec::new();
+    let (mut shelters, mut benches, mut tactile_strips) = (0usize, 0usize, 0usize);
+
+    // Federal Yellow FS 595B #33538 (`detectable-warning-color-sf`, linear RGB), slightly weathered for photorealism.
+    let yellow_base: Rgb = [0.76, 0.49, 0.022];
+    let yellow_seam: Rgb = [0.42, 0.28, 0.018];
+    let steel_dark: Rgb = [0.115, 0.110, 0.105];
+    let bronze_roof: Rgb = [0.30, 0.26, 0.21];
+    let bronze_rib: Rgb = [0.16, 0.14, 0.12];
+    let glass_col: Rgb = [0.06, 0.085, 0.095];
+    let wood_col: Rgb = [0.37, 0.23, 0.12];
+    let sign_red: Rgb = [0.52, 0.08, 0.06];
+    let sign_white: Rgb = [0.78, 0.77, 0.74];
+    let up: V3 = [0.0, 1.0, 0.0];
+
+    let push_quad_up = |m: &mut MeshArrays, pts: [[f64; 3]; 4], col: Rgb| {
+        let base = m.vertex_count();
+        for p in pts {
+            m.vertex(p, up, col);
+        }
+        let a = [pts[0][0], pts[0][2]];
+        let b = [pts[1][0], pts[1][2]];
+        let c = [pts[2][0], pts[2][2]];
+        if tri_area(a, b, c) <= 0.0 {
+            m.tri_idx(base, base + 1, base + 2);
+            m.tri_idx(base, base + 2, base + 3);
+        } else {
+            m.tri_idx(base, base + 2, base + 1);
+            m.tri_idx(base, base + 3, base + 2);
+        }
+    };
+
+    for p in islands {
+        let Some(pf) = PlatformFrame::from_ring(&p.ring) else { continue };
+        let top_y = |q: [f64; 2]| surface_at(q[0], q[1]) + kerb.height;
+        let (board_pos, board_neg) = boarding_sides(&pf, track_ways);
+        let primary_sign: f64 = if board_pos && !board_neg { 1.0 } else if board_neg && !board_pos { -1.0 } else { 1.0 };
+        let back_sign = -primary_sign;
+        let half_l = pf.len * 0.5;
+        let half_w = pf.wid * 0.5;
+
+        // 1. CA/SF Detectable Warning Yellow Tactile Strip along track-facing boarding edge(s).
+        let want_tactile = p.tactile == 1 || p.modes.contains("tram") || p.modes.contains("light_rail");
+        if want_tactile {
+            let strip_w = stds.detectable_depth_m.min((pf.wid - 2.0 * kerb.top_width) * 0.36).max(0.42);
+            let u_end = (half_l - kerb.top_width - stds.warning_gap_m - 0.15).max(0.2);
+            if u_end > 0.35 && strip_w >= 0.40 {
+                for (side_on, sgn) in [(board_pos, 1.0_f64), (board_neg, -1.0_f64)] {
+                    if !side_on {
+                        continue;
+                    }
+                    let v_out = sgn * (half_w - kerb.top_width - stds.warning_gap_m);
+                    let v_in = v_out - sgn * strip_w;
+                    let tiles = ((2.0 * u_end) / stds.detectable_depth_m).round().max(2.0) as usize;
+                    let du = (2.0 * u_end) / tiles as f64;
+                    for ti in 0..tiles {
+                        let ua = -u_end + du * ti as f64;
+                        let ub = ua + du - 0.015;
+                        let pts = [
+                            pf.at(ua, v_in),
+                            pf.at(ub, v_in),
+                            pf.at(ub, v_out),
+                            pf.at(ua, v_out),
+                        ];
+                        let tone = if ti % 2 == 0 { 1.0 } else { 0.95 };
+                        let col = [yellow_base[0] * tone, yellow_base[1] * tone, yellow_base[2] * tone];
+                        let q3 = pts.map(|q| [q[0], top_y(q) + 0.004, q[1]]);
+                        push_quad_up(&mut tactile, q3, col);
+                        // Crisp dark tile joint seam between 3 ft tactile plates.
+                        if ti + 1 < tiles {
+                            let spts = [pf.at(ub, v_in), pf.at(ub + 0.015, v_in), pf.at(ub + 0.015, v_out), pf.at(ub, v_out)];
+                            let sq3 = spts.map(|q| [q[0], top_y(q) + 0.0035, q[1]]);
+                            push_quad_up(&mut tactile, sq3, yellow_seam);
+                        }
+                    }
+                    tactile_strips += 1;
+                }
+            }
+        }
+
+        // Yaw aligning local +X along platform `u` and local +Z toward the primary boarding edge (`primary_sign * v`).
+        let yaw_along = (-pf.u[1]).atan2(pf.u[0]);
+
+        // 2. Architectural Curved Bronze-Ribbed Glass Transit Shelter (where `p.shelter == 1` & full island).
+        let has_shelter = p.shelter == 1 && pf.len >= 6.5 && pf.wid >= 1.85;
+        let shelter_half_l = if has_shelter {
+            ((pf.len * 0.56).clamp(4.4, 21.0)) * 0.5
+        } else {
+            0.0
+        };
+        if has_shelter {
+            let v_back = back_sign * (half_w - kerb.top_width - 0.24);
+            let shelter_depth = (pf.wid * 0.62).clamp(1.35, 2.25);
+            let v_front = v_back + primary_sign * shelter_depth;
+            let bays = ((2.0 * shelter_half_l) / 2.65).round().max(2.0) as usize;
+            let pitch = (2.0 * shelter_half_l) / bays as f64;
+            let (h_back, h_crown, h_front) = (2.48, 2.86, 2.52);
+
+            // Structural columns along the rear spine (and front edge on wide islands >= 3.6 m), curved ribs & roof vault.
+            let arc_segs = 5usize;
+            let vault_pt = |lu: f64, f: f64| -> [f64; 3] {
+                let lv = v_back + (v_front - v_back) * f;
+                let xy = pf.at(lu, lv);
+                let arch = (f * std::f64::consts::PI).sin();
+                let y = top_y(xy) + h_back + (h_front - h_back) * f + (h_crown - 0.5 * (h_back + h_front)) * arch;
+                [xy[0], y, xy[1]]
+            };
+
+            for k in 0..=bays {
+                let lu = -shelter_half_l + pitch * k as f64;
+                let pb = pf.at(lu, v_back);
+                let yb = top_y(pb);
+                // Rear vertical steel column + bolted cast-iron plinth flange.
+                frame.beam_up([pb[0], yb - 0.03, pb[1]], [pb[0], yb + h_back, pb[1]], 0.11, 0.11, steel_dark, None);
+                frame.box_(pb[0], pb[1], yb - 0.02, yb + 0.06, 0.13, 0.13, yaw_along, steel_dark, Faces { top: true, bottom: false });
+                // Curved overhead architectural bronze-steel rib arching across the platform.
+                for a in 0..arc_segs {
+                    let p0 = vault_pt(lu, a as f64 / arc_segs as f64);
+                    let p1 = vault_pt(lu, (a + 1) as f64 / arc_segs as f64);
+                    frame.beam_up(p0, p1, 0.095, 0.13, bronze_rib, None);
+                }
+                // Cantilever diagonal knee brace from rear post up into vault arch.
+                let knee0 = [pb[0], yb + h_back - 0.52, pb[1]];
+                let knee1 = vault_pt(lu, 0.34);
+                frame.beam_up(knee0, knee1, 0.065, 0.065, steel_dark, None);
+
+                // Between bay posts: curved roof vault skin, longitudinal purlins, and rear glass windscreen.
+                if k < bays {
+                    let lu_n = -shelter_half_l + pitch * (k + 1) as f64;
+                    let roof_col = if k % 2 == 0 { bronze_roof } else { [bronze_roof[0] * 0.84, bronze_roof[1] * 0.84, bronze_roof[2] * 0.84] };
+                    for a in 0..arc_segs {
+                        let f0 = a as f64 / arc_segs as f64;
+                        let f1 = (a + 1) as f64 / arc_segs as f64;
+                        let (q00, q10, q11, q01) = (vault_pt(lu, f0), vault_pt(lu_n, f0), vault_pt(lu_n, f1), vault_pt(lu, f1));
+                        // Upper roof face + lower soffit face (solid architectural canopy from both aerial & eye-level!).
+                        roof.quad(q00, q10, q11, q01, roof_col);
+                        let soffit_c = [roof_col[0] * 0.55, roof_col[1] * 0.55, roof_col[2] * 0.55];
+                        let drop = |pt: [f64; 3]| [pt[0], pt[1] - 0.045, pt[2]];
+                        roof.quad(drop(q01), drop(q11), drop(q10), drop(q00), soffit_c);
+                    }
+                    // Longitudinal fascia edge beams at front and rear eaves.
+                    for ef in [0.0_f64, 1.0_f64] {
+                        frame.beam_up(vault_pt(lu, ef), vault_pt(lu_n, ef), 0.075, 0.11, steel_dark, None);
+                    }
+                    // Rear glass windscreen bay (`y = 0.22 .. 2.25 m`, held cleanly off platform deck for drainage).
+                    let pbn = pf.at(lu_n, v_back);
+                    let ybn = top_y(pbn);
+                    let g0 = [pb[0], yb + 0.22, pb[1]];
+                    let g1 = [pbn[0], ybn + 0.22, pbn[1]];
+                    let g2 = [pbn[0], ybn + 2.24, pbn[1]];
+                    let g3 = [pb[0], yb + 2.24, pb[1]];
+                    // Single-sided pane (`DRAW_GLASS_PANE` blended pipeline draws with `cull_mode: None`,
+                    // avoiding double-blended overdraw while keeping clear reflections from both sides).
+                    glass.quad(g0, g1, g2, g3, glass_col);
+                    // Horizontal windscreen frame rails (bottom & top glazing channel).
+                    frame.beam_up(g0, g1, 0.055, 0.055, steel_dark, None);
+                    frame.beam_up(g3, g2, 0.055, 0.055, steel_dark, None);
+                }
+            }
+            // End-cap transit map/timetable vitrine box at the boarding end of the shelter.
+            let vit_xy = pf.at(shelter_half_l - 0.12, v_back + primary_sign * 0.55);
+            let vit_y = top_y(vit_xy);
+            frame.box_(vit_xy[0], vit_xy[1], vit_y + 0.18, vit_y + 2.22, 0.10, 0.54, yaw_along, steel_dark, Faces { top: true, bottom: true });
+            sign.box_(vit_xy[0], vit_xy[1], vit_y + 0.42, vit_y + 1.98, 0.115, 0.44, yaw_along, sign_white, Faces { top: false, bottom: false });
+
+            // Warm interior ceiling soffit downlights (1–2 per shelter so transit stops glow warmly at night).
+            let n_lights = if 2.0 * shelter_half_l > 12.0 { 2usize } else { 1usize };
+            let colour = crate::lights::unit_luminance(0xffd79a);
+            for li in 0..n_lights {
+                let frac = (li as f64 + 0.5) / n_lights as f64;
+                let lu = -shelter_half_l + (2.0 * shelter_half_l) * frac;
+                let pt = vault_pt(lu, 0.48);
+                lights.push(crate::lights::light(
+                    [pt[0], pt[1] - 0.10, pt[2]],
+                    [pt[0], pt[1] - 2.6, pt[2]],
+                    colour,
+                    240.0,
+                    7.5,
+                    72.0_f64.to_radians(),
+                    0.45,
+                ));
+            }
+            shelters += 1;
+        }
+
+        // 3. Slatted Timber & Cast-Iron Platform Benches (where `p.bench == 1` or inside a shelter).
+        if (p.bench == 1 || has_shelter) && pf.len >= 5.0 && pf.wid >= 1.85 {
+            let v_bench = back_sign * (half_w - kerb.top_width - 0.62);
+            let n_benches = if has_shelter && shelter_half_l >= 6.5 { 2usize } else { 1usize };
+            for bi in 0..n_benches {
+                let lu = if n_benches == 1 {
+                    0.0
+                } else {
+                    (-shelter_half_l * 0.48) + (shelter_half_l * 0.96) * bi as f64
+                };
+                let bc = pf.at(lu, v_bench);
+                let by = top_y(bc);
+                // Three cast-iron bench leg frames & backrest uprights.
+                for lx in [-0.88, 0.0, 0.88] {
+                    let pf_pt = pf.at(lu + lx, v_bench + primary_sign * 0.20);
+                    let pb_pt = pf.at(lu + lx, v_bench - primary_sign * 0.20);
+                    frame.beam_up([pf_pt[0], by - 0.02, pf_pt[1]], [pf_pt[0], by + 0.44, pf_pt[1]], 0.045, 0.045, steel_dark, None);
+                    frame.beam_up([pb_pt[0], by - 0.02, pb_pt[1]], [pb_pt[0], by + 0.84, pb_pt[1]], 0.045, 0.05, steel_dark, None);
+                    frame.beam_up([pf_pt[0], by + 0.42, pf_pt[1]], [pb_pt[0], by + 0.42, pb_pt[1]], 0.04, 0.04, steel_dark, None);
+                }
+                // Warm timber seat & backrest slats.
+                for dv in [-0.14, -0.02, 0.10, 0.20] {
+                    let spt = pf.at(lu, v_bench + primary_sign * dv);
+                    wood.box_(spt[0], spt[1], by + 0.43, by + 0.468, 0.98, 0.042, yaw_along, wood_col, Faces { top: true, bottom: true });
+                }
+                for (ry, dv) in [(0.58, -0.20), (0.72, -0.22)] {
+                    let spt = pf.at(lu, v_bench + primary_sign * dv);
+                    wood.box_(spt[0], spt[1], by + ry, by + ry + 0.085, 0.98, 0.024, yaw_along, wood_col, Faces { top: true, bottom: true });
+                }
+                benches += 1;
+            }
+        }
+
+        // 4. Back-Edge Tubular Steel Safety Guardrail on single-sided boarding islands (separating waiting
+        //    riders from adjacent auto traffic lanes; height = CBC 1015.3 42 in = `stds.guard_height_m`).
+        if board_pos ^ board_neg && pf.len >= 5.0 {
+            let v_guard = back_sign * (half_w - kerb.top_width - 0.14);
+            let run_end = (half_l - 1.35).max(0.5);
+            // Leave the shelter's rear glass wall unbroken; run guardrails cleanly on the exposed ends!
+            let segments: Vec<(f64, f64)> = if has_shelter {
+                vec![(-run_end, -shelter_half_l - 0.15), (shelter_half_l + 0.15, run_end)]
+            } else {
+                vec![(-run_end, run_end)]
+            };
+            for (ua, ub) in segments {
+                if ub - ua < 1.1 {
+                    continue;
+                }
+                let spans = ((ub - ua) / 1.75).round().max(1.0) as usize;
+                let mut pts = Vec::with_capacity(spans + 1);
+                for i in 0..=spans {
+                    let lu = ua + (ub - ua) * (i as f64 / spans as f64);
+                    let xy = pf.at(lu, v_guard);
+                    let y = top_y(xy);
+                    pts.push([xy[0], y, xy[1]]);
+                    frame.beam_up([xy[0], y - 0.02, xy[1]], [xy[0], y + stds.guard_height_m, xy[1]], 0.048, 0.048, steel_dark, None);
+                }
+                for seg in pts.windows(2) {
+                    for (ry, rsz) in [(stds.guard_height_m - 0.02, 0.048), (stds.guard_height_m * 0.55, 0.036)] {
+                        frame.beam_up([seg[0][0], seg[0][1] + ry, seg[0][2]], [seg[1][0], seg[1][1] + ry, seg[1][2]], rsz, rsz, steel_dark, None);
+                    }
+                }
+            }
+        }
+
+        // 5. Muni Transit Stop Flag Pylon at the platform boarding head.
+        if pf.len >= 3.5 {
+            let pole_xy = pf.at(half_l - 0.95, back_sign * (half_w - kerb.top_width - 0.28));
+            let py = top_y(pole_xy);
+            frame.beam_up([pole_xy[0], py - 0.02, pole_xy[1]], [pole_xy[0], py + 3.10, pole_xy[1]], 0.075, 0.075, steel_dark, None);
+            // Crisp transit route flag blade (warm Muni crimson header + white schedule plate).
+            let blade_xy = pf.at(half_l - 0.95, back_sign * (half_w - kerb.top_width - 0.28) + primary_sign * 0.22);
+            sign.box_(blade_xy[0], blade_xy[1], py + 2.48, py + 2.98, 0.035, 0.24, yaw_along, sign_red, Faces { top: true, bottom: true });
+            sign.box_(blade_xy[0], blade_xy[1], py + 2.02, py + 2.46, 0.030, 0.22, yaw_along, sign_white, Faces { top: true, bottom: true });
+        }
+    }
+
+    IslandDressing {
+        tactile: tactile.freeze(),
+        frame: frame.freeze(),
+        roof: roof.freeze(),
+        glass: glass.freeze(),
+        wood: wood.freeze(),
+        sign: sign.freeze(),
+        lights,
+        shelters,
+        benches,
+        tactile_strips,
+    }
+}
+
+/// Reusable citywide pedestrian walkway polylines along mapped rail boarding islands (`len >= 5.5 m`),
+/// positioned cleanly on the boarding throughway (clear of shelter back walls & guardrails) so
+/// transit riders stroll and gather along every platform citywide.
+pub fn platform_walk_paths(islands: &[Platform], track_ways: &[Vec<[f64; 2]>]) -> Vec<(String, Vec<[f64; 2]>)> {
+    let mut out = Vec::new();
+    for p in islands {
+        let Some(pf) = PlatformFrame::from_ring(&p.ring) else { continue };
+        if pf.len < 5.5 || pf.wid < 1.6 {
+            continue;
+        }
+        let (board_pos, board_neg) = boarding_sides(&pf, track_ways);
+        let primary_sign: f64 = if board_pos && !board_neg { 1.0 } else if board_neg && !board_pos { -1.0 } else { 1.0 };
+        let half_l = (pf.len * 0.5 - 1.1).max(1.5);
+        // Walk centerline sits 20% toward the boarding edge, leaving full clearance past shelter/benches.
+        let walk_v = primary_sign * (pf.wid * 0.14);
+        let segs = ((2.0 * half_l) / 4.5).round().max(2.0) as usize;
+        let pts: Vec<[f64; 2]> = (0..=segs)
+            .map(|i| {
+                let lu = -half_l + (2.0 * half_l) * (i as f64 / segs as f64);
+                pf.at(lu, walk_v)
+            })
+            .collect();
+        out.push((format!("transit-platform-{}", p.id), pts));
+    }
+    out
+}
 
 /// The islands' meshes: `kerbs` the face and the kerb top band, `tops` the top inside it.
 pub struct Islands {
@@ -456,6 +946,8 @@ fn tri_area(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> f64 {
 pub fn build(islands: &[Platform], surface_at: &dyn Fn(f64, f64) -> f64, kerb: Kerb, tints: Tints) -> Islands {
     let mut kerbs = MeshArrays::new(KERBS);
     let mut tops = MeshArrays::new(TOPS);
+    let tag_tops = crate::features::transit_stop_furniture();
+    let mut top_tags: Vec<i8> = Vec::new();
     let (face_c, band_c, top_c): (Rgb, Rgb, Rgb) = (crate::geometry::srgb_hex(tints.curb_face), crate::geometry::srgb_hex(tints.curb_top), crate::geometry::srgb_hex(tints.top));
     let h = kerb.height;
     let up: V3 = [0.0, 1.0, 0.0];
@@ -507,9 +999,22 @@ pub fn build(islands: &[Platform], surface_at: &dyn Fn(f64, f64) -> f64, kerb: K
         };
         let mut idx: Vec<u32> = vec![];
         earcut::Earcut::<f64>::new().earcut(fill.iter().copied(), &[] as &[u32], &mut idx);
+        let pf = PlatformFrame::from_ring(&ring);
         let base = tops.vertex_count();
         for q in &fill {
             tops.vertex([q[0], top_y(*q), q[1]], up, if inner_ok { top_c } else { band_c });
+            if tag_tops {
+                // Kerb-distance coordinate along the island's transverse axis (`pf.v`), unlocking
+                // real SF 3-ft scored sidewalk slabs & subtle kerb-edge weathering on boarding decks.
+                let kd = match &pf {
+                    Some(f) => {
+                        let dv = (q[0] - f.origin[0]) * f.v[0] + (q[1] - f.origin[1]) * f.v[1];
+                        (dv + f.wid * 0.5).clamp(kerb.top_width.max(0.15), 6.20)
+                    }
+                    None => 1.0,
+                };
+                top_tags.push(((kd / 6.35).min(1.0) * 127.0).round().clamp(3.0, 124.0) as i8);
+            }
         }
         for t in idx.chunks_exact(3) {
             let (a, b, c) = (t[0] as usize, t[1] as usize, t[2] as usize);
@@ -522,5 +1027,59 @@ pub fn build(islands: &[Platform], surface_at: &dyn Fn(f64, f64) -> f64, kerb: K
         }
         count += 1;
     }
-    Islands { kerbs: kerbs.freeze(), tops: tops.freeze(), count }
+    let mut tops_frozen = tops.freeze();
+    if tag_tops && top_tags.len() == tops_frozen.vertices() && !top_tags.is_empty() {
+        tops_frozen.tags = Some(top_tags);
+    }
+    Islands { kerbs: kerbs.freeze(), tops: tops_frozen, count }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn transit_island_dressing_builds_citywide_shelters_tactile_benches_and_kills_cleanly() {
+        let ca = eo_data::CaStandards::bundled().unwrap();
+        let kerb = Kerb::standard(&ca).unwrap();
+        let stds = PlatformStandards::load(&ca).unwrap();
+        assert!((stds.detectable_depth_m - 0.914).abs() < 0.01);
+        let (_, all) = platforms().unwrap();
+        let centre = crate::ferry_building::spec().tower.centre_surveyed;
+        let (islands, _) = corridor_platforms(&all, centre, 250.0);
+        assert!(islands.len() >= 4, "expected Embarcadero boarding islands near Ferry Building, got {}", islands.len());
+
+        crate::features::set_transit_stop_furniture(false);
+        let off = build_dressing(&islands, &[], &|_, _| 2.4, kerb, stds);
+        let off_slabs = build(&islands, &|_, _| 2.4, kerb, Tints { curb_face: 0xc2c4c4, curb_top: 0xd0d2d2, top: 0xeceeef });
+        assert_eq!(off.triangles(), 0);
+        assert!(off.lights.is_empty());
+        assert!(off_slabs.tops.tags.is_none(), "off switch must keep island tops untagged");
+
+        crate::features::set_transit_stop_furniture(true);
+        let on = build_dressing(&islands, &[], &|_, _| 2.4, kerb, stds);
+        let on_slabs = build(&islands, &|_, _| 2.4, kerb, Tints { curb_face: 0xc2c4c4, curb_top: 0xd0d2d2, top: 0xeceeef });
+        let top_tags = on_slabs.tops.tags.as_ref().expect("island tops must carry kd scoring tags when furniture is enabled");
+        assert_eq!(top_tags.len(), on_slabs.tops.vertices());
+        assert!(top_tags.iter().all(|&t| (3..=124).contains(&t)), "unexpected island top kd tags");
+        assert!(on.shelters >= 2, "expected >=2 Ferry Building shelters from OSM shelter=1, got {}", on.shelters);
+        assert!(on.benches >= 2, "expected >=2 platform benches, got {}", on.benches);
+        assert!(on.tactile_strips >= 4, "expected tactile strips on rail platforms, got {}", on.tactile_strips);
+        assert!(!on.tactile.is_empty() && !on.frame.is_empty() && !on.roof.is_empty() && !on.glass.is_empty() && !on.wood.is_empty() && !on.sign.is_empty());
+        assert!(on.triangles() > 1_000 && on.triangles() < 25_000, "unexpected dressing tris: {}", on.triangles());
+        assert!(!on.lights.is_empty());
+        // Strict vertical grounding: every column/leg/post anchors into platform top (`2.4 + kerb.height`).
+        let top_y = 2.4 + kerb.height;
+        assert!(on.frame.min_y <= top_y + 1e-3 && on.frame.min_y >= top_y - 0.12, "shelter/bench legs must ground cleanly on deck: min_y={}", on.frame.min_y);
+        assert!(on.tactile.min_y >= top_y - 0.01 && on.tactile.max_y <= top_y + 0.03, "tactile warning mat must sit flush on deck");
+        eprintln!(
+            "transit-stop-dressing (<=250m): islands={}, shelters={}, benches={}, tactile_strips={}, tris={}, lights={}",
+            islands.len(),
+            on.shelters,
+            on.benches,
+            on.tactile_strips,
+            on.triangles(),
+            on.lights.len(),
+        );
+    }
 }

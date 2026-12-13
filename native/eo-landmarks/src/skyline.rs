@@ -460,10 +460,11 @@ pub const FACADE_ROWS: usize = 6;
 
 /// Each facade style as six rows of the WGSL table.
 pub fn facade_rows_at(level: u8) -> Vec<[f32; 4 * FACADE_ROWS]> {
+    let ferry_arch = crate::features::ferry_architecture();
     data_at(level)
         .facades
-        .values()
-        .map(|f| {
+        .iter()
+        .map(|(name, f)| {
             let mut g = hex_linear(&f.glass_srgb);
             let mut metal = 0.85;
             if f.reflectance > 0.0 {
@@ -475,6 +476,15 @@ pub fn facade_rows_at(level: u8) -> Vec<[f32; 4 * FACADE_ROWS]> {
                 metal = m;
             }
             let pattern = if f.pattern == "screen" { 1.0 } else { 0.0 };
+            // Under `--ferry-architecture`, keep `sf-beacon-red` (`PORT OF SAN FRANCISCO` rooftop
+            // neon) in AgX's high-chroma sweet spot (`window_cd = 1.25` -> `R = 4.50, G = 0.38,
+            // B = 0.27 cd/m2` instead of `R = 57.6 cd/m2`, which clipped/desaturated to cream-white
+            // `#8e8074` in `corridor7`), preserving vivid crimson-red neon (`H ~ 2..8 deg`, `S >= 50%`).
+            let window_cd = if ferry_arch && name == "sf-beacon-red" {
+                1.25
+            } else {
+                f.window_cd
+            };
             [
                 f.module_m,
                 f.storey_m,
@@ -491,7 +501,7 @@ pub fn facade_rows_at(level: u8) -> Vec<[f32; 4 * FACADE_ROWS]> {
                 metal,
                 f.jitter_deg.to_radians(),
                 f.bay_modules,
-                f.window_cd,
+                window_cd,
                 f.spandrel_tone,
                 f.reveal_shadow,
                 f.polish_share,
@@ -581,6 +591,39 @@ fn roof_trim_material() -> Material {
         wire: false,
         surface_options: Some(json!({ "bayM": 0.0, "storeyM": 0.0 })),
     }
+}
+
+/// Smooth matte stone / architectural precast trim material (`surface: None`, paired with draw
+/// key `"roof:precast"`) that routes directly through `eo_render::cc0::structure_class_for`
+/// (`:precast` -> 4K CC0 `concrete_wall_008`) without triggering `landmarks_surface.wgsl`'s
+/// `bayM == 0 -> 0.1 m` checkered V-groove clamp under `--play-look`.
+fn dressed_trim_material() -> Material {
+    plain_material(0.86, 0.0, "facade-masonry", None)
+}
+
+/// True when a 2D ring is strictly convex (all turns have the same sign), so bounding-box
+/// roof pediments sit over solid footprint masonry and never float over concave L-notches.
+fn is_convex_ring(ring: &[[f64; 2]]) -> bool {
+    let n = ring.len();
+    if n < 3 {
+        return false;
+    }
+    let mut sign = 0.0_f64;
+    for i in 0..n {
+        let a = ring[i];
+        let b = ring[(i + 1) % n];
+        let c = ring[(i + 2) % n];
+        let cross = (b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0]);
+        if cross.abs() < 1e-4 {
+            continue;
+        }
+        if sign == 0.0 {
+            sign = cross.signum();
+        } else if cross * sign < 0.0 {
+            return false;
+        }
+    }
+    sign != 0.0
 }
 
 /// The skyline entries' footprint records (`detailBuildings` of sf-city.json, by id), unscaled.
@@ -1423,26 +1466,30 @@ fn emit_beaux_arts_relief(
     h: f64,
     style: &FacadeStyle,
     stone: Rgb,
+    trim_override: Option<Rgb>,
     plinth_m: f64,
     belt_frac: f64,
     window_trim: bool,
+    rib_bay_spacing: Option<f64>,
 ) {
     if ring.len() < 3 {
         return;
     }
     let c = ring_centroid(ring);
     let fc = ring_centroid(far_ring);
-    let plinth_c = [stone[0] * 0.74, stone[1] * 0.75, stone[2] * 0.77];
-    let trim_c = stone.map(|v| (v * 1.06).min(0.86));
-    let trim_dark = stone.map(|v| v * 0.62);
+    let trim_base = trim_override.unwrap_or(stone);
+    let plinth_c = [trim_base[0] * 0.74, trim_base[1] * 0.75, trim_base[2] * 0.77];
+    let trim_c = trim_base.map(|v| (v * 1.06).min(0.86));
+    let trim_dark = trim_base.map(|v| v * 0.62);
 
     // 1. Rusticated stone water-table plinth + projecting bevelled stone water-table ledge.
     if plinth_m > 0.25 {
         let y_pl = (base + plinth_m).min(base + h * 0.45);
         let pn = scale_about(ring, c, 1.012);
         let pf = scale_about(far_ring, fc, 1.014);
-        walls(&mut ms.roof_near, &pn, base - 0.5, y_pl, plinth_c);
-        walls(&mut ms.roof_far, &pf, base - 0.5, y_pl, plinth_c);
+        let plinth_bot = if rib_bay_spacing.is_some() { base - 1.25 } else { base - 0.5 };
+        walls(&mut ms.roof_near, &pn, plinth_bot, y_pl, plinth_c);
+        walls(&mut ms.roof_far, &pf, plinth_bot, y_pl, plinth_c);
         let ledge_n = scale_about(ring, c, 1.024);
         let ledge_f = scale_about(far_ring, fc, 1.024);
         walls(&mut ms.roof_near, &ledge_n, y_pl - 0.14, y_pl + 0.14, trim_c);
@@ -1478,7 +1525,8 @@ fn emit_beaux_arts_relief(
             }
             let (nx, nz) = (-dz / len, dx / len);
             let yaw = dz.atan2(dx);
-            if len > 48.0 {
+            let hero_max_len = if crate::features::ferry_architecture() { 56.0 } else { 48.0 };
+            if len > hero_max_len {
                 // Long 100-240 m pier shed side walls: continuous projecting stone sill & lintel mouldings + pilaster capitals.
                 let mx = (p[0] + q[0]) * 0.5 + nx * 0.14;
                 let mz = (p[1] + q[1]) * 0.5 + nz * 0.14;
@@ -1503,7 +1551,13 @@ fn emit_beaux_arts_relief(
             }
             // Compact hero Beaux-Arts facades (Agriculture Bldg, Audiffred, Hills Bros, Embarcadero pier frontages):
             // sculpted individual window sills, dark glossy sky-reflecting recessed glass panes, projecting lintel hoods & keystones!
-            let bays = ((len / mod_m).floor() as usize).clamp(1, 6);
+            let bays = if let Some(rib_sp) = rib_bay_spacing.filter(|&s| s > 0.1) {
+                // Match `emit_ribs`'s exact `(len / spacing_m).round()` bay count so every window
+                // centers cleanly between adjacent classical pilasters with zero overlap.
+                (len / rib_sp).round().clamp(1.0, 14.0) as usize
+            } else {
+                ((len / mod_m).floor() as usize).clamp(1, 6)
+            };
             let win_w = (mod_m * style.glaze_x).clamp(1.1, 2.3);
             let (tx, tz) = (dx / len, dz / len);
             for b in 0..bays {
@@ -2148,11 +2202,16 @@ fn emit_crown(
             }
 
             // 4. Optional classical Beaux-Arts triangular entry pediment / dormer projecting over the two main facades.
-            if cr["pediment"].as_bool().unwrap_or(false) {
+            // Guard against concave/L-shaped footprints (e.g. Agriculture Bldg 104599975) so a
+            // bounding-box pediment never overhangs thin air over a concave notch.
+            if cr["pediment"].as_bool().unwrap_or(false) && is_convex_ring(top_plan) {
                 for sgn in [-1.0, 1.0] {
                     let ped_u = (pf_near.half_u() * 0.24).clamp(4.5, 9.5);
                     let ped_v = 1.6;
                     let ped_c = pf_near.at(pf_near.u_mid(), pf_near.v_mid() + sgn * (pf_near.half_v() * 0.94));
+                    if !in_ring(top_plan, ped_c[0], ped_c[1]) {
+                        continue;
+                    }
                     let pring = rect_ring(ped_c, ped_u, ped_v, pf_near.yaw());
                     let y0 = top_y - 0.1;
                     let y1 = y0 + (roof_h * 0.62).clamp(1.8, 3.2);
@@ -2597,7 +2656,15 @@ pub fn build_tower(e: &Entry, points: &[f64], ground_at: &dyn Fn(f64, f64) -> f6
     // Optional Beaux-Arts / classical relief (rusticated plinth, mid-story belt course, window sills/keystones/capitals).
     if e.plinth_m > 0.25 || (e.belt_frac > 0.08 && e.belt_frac < 0.92) || e.window_trim {
         if let Some((base_near, base_far, _, base_y1)) = plans.first() {
-            emit_beaux_arts_relief(&mut ms, base_near, base_far, base, (base_y1 - base).max(3.0), style, stone, e.plinth_m, e.belt_frac, e.window_trim);
+            // (`--ferry-architecture`, 01_Port_of_San_Francisco_-_panoramio_2.jpg): Agriculture Building
+            // (`104599975`) pairs dark red-brown tapestry brick walls with contrasting warm tan Colusa
+            // sandstone plinth, belt course, quoins, window sills & keystones.
+            let trim_override = (e.record == "104599975" && crate::features::ferry_architecture())
+                .then(|| hex_linear("#bfa782"));
+            let rib_bay_spacing = (e.record == "104599975" && crate::features::ferry_architecture())
+                .then(|| e.ribs.as_ref().map(|r| r.spacing_m))
+                .flatten();
+            emit_beaux_arts_relief(&mut ms, base_near, base_far, base, (base_y1 - base).max(3.0), style, stone, trim_override, e.plinth_m, e.belt_frac, e.window_trim, rib_bay_spacing);
         }
     }
 
@@ -2628,9 +2695,23 @@ pub fn build_tower(e: &Entry, points: &[f64], ground_at: &dyn Fn(f64, f64) -> f6
         }
     }
     if let Some(sh) = &e.sunshades {
-        let sy0 = (base + h * sh.from_frac).max(shaft_y0);
-        let sy1 = (base + h * sh.to_frac).min(shaft_y1);
-        emit_sunshades(&mut ms, shaft_ring, shaft_far_ring, sy0, sy1, style.storey_m, sh, stone);
+        // (`--corridor-plaza-arch`): Hyatt Regency San Francisco (`28319370`) wraps cantilevered concrete
+        // balcony bands across all 6 stepped ziggurat tiers, preventing flat blank side walls in corridor4.
+        if e.record == "28319370" && crate::features::corridor_plaza_arch() {
+            let req_y0 = base + h * sh.from_frac;
+            let req_y1 = base + h * sh.to_frac;
+            for (tr, tfr, ty0, ty1) in &plans {
+                let sy0 = req_y0.max(*ty0);
+                let sy1 = req_y1.min(*ty1);
+                if sy1 > sy0 + style.storey_m {
+                    emit_sunshades(&mut ms, tr, tfr, sy0, sy1, style.storey_m, sh, stone);
+                }
+            }
+        } else {
+            let sy0 = (base + h * sh.from_frac).max(shaft_y0);
+            let sy1 = (base + h * sh.to_frac).min(shaft_y1);
+            emit_sunshades(&mut ms, shaft_ring, shaft_far_ring, sy0, sy1, style.storey_m, sh, stone);
+        }
     }
     if let Some(b) = &e.braces {
         // Diagonal braces across every long face, one X per `storeysPerBay` storeys (preserved in both Near AND Far!).
@@ -2747,15 +2828,33 @@ pub fn build_tower(e: &Entry, points: &[f64], ground_at: &dyn Fn(f64, f64) -> f6
     // Assemble Near and Far Draw records cleanly.
     let mut draws = Vec::new();
     let primary_key = TowerMeshes::key(&e.facade, e.stone_roughness);
+    let ag_brick_4k = e.record == "104599975" && crate::features::ferry_architecture();
+    let dressed_trim_4k = ag_brick_4k
+        || ((e.record == "132238425" || e.record == "28319370") && crate::features::corridor_plaza_arch());
+    let trim_mat = if dressed_trim_4k { dressed_trim_material() } else { roof_trim_material() };
+    let roof_near_key = if dressed_trim_4k { "roof:precast" } else { "roof" };
     for ((st_name, r_milli), mesh) in ms.facades_near {
         if mesh.indices.is_empty() {
             continue;
         }
-        let key = if (st_name.as_str(), r_milli) == (primary_key.0.as_str(), primary_key.1) { "facade".to_string() } else { format!("facade-{st_name}") };
-        draws.push(Draw { key, role: Role::Near, material: facade_material_at(&st_name, r_milli as f64 / 1000.0, 0.0, base), mesh: mesh.freeze() });
+        let is_primary = (st_name.as_str(), r_milli) == (primary_key.0.as_str(), primary_key.1);
+        if ag_brick_4k && is_primary {
+            // Agriculture Building (`104599975`): route exterior walls through real 4K CC0
+            // `red_bricks_04` (`:brick`, matte 0.92 roughness) rather than smooth `SURFACE_AUTHORED`,
+            // eliminating flat grey grazing glare while 3D `ms.glass_near` windows provide crisp glazing.
+            draws.push(Draw {
+                key: "facade:brick".to_string(),
+                role: Role::Near,
+                material: plain_material(0.92, 0.0, "facade-masonry", None),
+                mesh: mesh.freeze(),
+            });
+        } else {
+            let key = if is_primary { "facade".to_string() } else { format!("facade-{st_name}") };
+            draws.push(Draw { key, role: Role::Near, material: facade_material_at(&st_name, r_milli as f64 / 1000.0, 0.0, base), mesh: mesh.freeze() });
+        }
     }
     if !ms.roof_near.indices.is_empty() {
-        draws.push(Draw { key: "roof".into(), role: Role::Near, material: roof_trim_material(), mesh: ms.roof_near.freeze() });
+        draws.push(Draw { key: roof_near_key.into(), role: Role::Near, material: trim_mat.clone(), mesh: ms.roof_near.freeze() });
     }
     let metal_mat = if crate::towers4_on() {
         metal_surface_material(METAL4_ROUGHNESS, METAL4_METALNESS, "facade-metal", None)
@@ -2812,7 +2911,7 @@ pub fn build_tower(e: &Entry, points: &[f64], ground_at: &dyn Fn(f64, f64) -> f6
         draws.push(Draw { key, role: Role::Far, material: facade_material_at(&st_name, r_milli as f64 / 1000.0, 0.0, base), mesh: mesh.freeze() });
     }
     if !ms.roof_far.indices.is_empty() {
-        draws.push(Draw { key: "far-roof".into(), role: Role::Far, material: roof_trim_material(), mesh: ms.roof_far.freeze() });
+        draws.push(Draw { key: "far-roof".into(), role: Role::Far, material: trim_mat, mesh: ms.roof_far.freeze() });
     }
     if !ms.metal_far.indices.is_empty() {
         draws.push(Draw { key: "far-metal".into(), role: Role::Far, material: metal_mat, mesh: ms.metal_far.freeze() });
@@ -3090,6 +3189,15 @@ pub fn build_all(repo_root: &std::path::Path, height_at: &(dyn Fn(f64, f64) -> O
     };
     let entries = d_all.buildings.len() + d_all.waterfront.len();
     for e in d_all.buildings.iter().chain(d_all.waterfront.iter()) {
+        // When `--ferry-architecture` is active, the Ferry Building's own bayward cantilevered
+        // glass mezzanine & open arcade (`ferry_building.rs`) supersedes OSM way 1189071405
+        // (`waterfront-ferry-plaza-canopy`, building=roof along v = -50..-47.2 m).
+        if e.record == "1189071405"
+            && crate::features::ferry_building()
+            && crate::features::ferry_architecture()
+        {
+            continue;
+        }
         let Some(points) = recs.get(&e.record) else { continue };
         let ring = ring_of(points);
         if ring.len() < 3 {
@@ -3129,6 +3237,57 @@ pub fn build_all(repo_root: &std::path::Path, height_at: &(dyn Fn(f64, f64) -> O
                 }
                 None => misses.push(format!("{} (record {}: no whole-footprint lidar)", e.id, e.record)),
             }
+        }
+        // (`--ferry-architecture`, photo-verified against 18_sign_towaway_ferry_south.jpg &
+        // 01_Port_of_San_Francisco_-_panoramio_2.jpg):
+        // The Agriculture Building (101 The Embarcadero, record 104599975) is warm red-brown
+        // terracotta tapestry brick (`#da9c86` vertex tint over 4K CC0 `red_bricks_04` so shaded
+        // & sunlit brick walls match real vlog `18` `#72534c, Y ~ 89` instead of dark charcoal)
+        // with tan sandstone quoins/belt course & weathered terracotta Mission tile hipped roof
+        // (`--no-ferry-architecture` restores the prior table entry).
+        let e_photo: Entry;
+        if e.record == "104599975" && crate::features::ferry_architecture() {
+            let mut patched = e.clone();
+            patched.facade = "sf-waterfront-brick".into();
+            patched.stone_srgb = "#da9c86".into();
+            patched.stone_roughness = 0.92;
+            patched.roof_srgb = "#6c4a3c".into();
+            if let Some(obj) = patched.crown.as_object_mut() {
+                obj.insert("roofSrgb".into(), json!("#6c4a3c"));
+                obj.insert("pediment".into(), json!(false));
+            }
+            e_photo = patched;
+            e = &e_photo;
+        } else if e.record == "28319370" && crate::features::corridor_plaza_arch() {
+            // (`--corridor-plaza-arch`, corridor4 Hyatt Regency San Francisco): deepen travertine concrete
+            // tone slightly so 18:25 golden sun never clips to flat white, and express Portman's vertical
+            // precast balcony fins + horizontal balcony bands across all 6 stepped ziggurat tiers.
+            let mut patched = e.clone();
+            patched.stone_srgb = "#b5aea0".into();
+            patched.stone_roughness = 0.82;
+            if let Some(ribs) = patched.ribs.as_mut() {
+                ribs.corners_only = false;
+                ribs.spacing_m = 4.6;
+                ribs.width_m = 0.52;
+                ribs.depth_m = 0.48;
+                ribs.srgb = Some("#b0a899".into());
+                ribs.all_tiers = true;
+            }
+            if let Some(sh) = patched.sunshades.as_mut() {
+                sh.srgb = Some("#b8b0a1".into());
+            }
+            e_photo = patched;
+            e = &e_photo;
+        } else if e.record == "132238425" && crate::features::corridor_plaza_arch() {
+            // (`--corridor-plaza-arch`, corridor4 Southern Pacific Building): extend Beaux-Arts pilasters
+            // down onto the ground podium so grazing golden-hour corners show sculpted vertical relief.
+            let mut patched = e.clone();
+            if let Some(ribs) = patched.ribs.as_mut() {
+                ribs.from_frac = 0.0;
+                ribs.all_tiers = true;
+            }
+            e_photo = patched;
+            e = &e_photo;
         }
         if let Some(mut b) = build_tower(e, points, &ground) {
             if let Some(f) = b.shop_front.clone() {
@@ -3287,7 +3446,15 @@ pub fn build_ferry_night_illumination(height_at: &(dyn Fn(f64, f64) -> Option<f6
         let face_pt = |off_t: f64, y: f64, off_n: f64| at_frame(tc[0] + td[0] * off_t + nd[0] * off_n, tc[1] + td[1] * off_t + nd[1] * off_n, y);
         let segs = 16usize;
         let ctr = face_pt(0.0, dial_y, h0 + 0.138);
-        for dst in [&mut clock_near, &mut clock_far] {
+        // Under `--ferry-architecture`, `ferry-building:dial` (`LM_FERRY_CLOCK_DIAL` at `d = 0.12`)
+        // provides balanced warm amber-ivory night backlighting without clipping our crisp black
+        // Roman numerals & hands (`d = 0.245..0.34`, matching `01_Ferry_Building_at_night.jpg` &
+        // `sheet_04` frames 35/36). Keep `clock_far` for the 1.15 km Bay Bridge skyline view (`06a`).
+        let emit_near_clock = !crate::features::ferry_architecture();
+        for (is_near, dst) in [(true, &mut clock_near), (false, &mut clock_far)] {
+            if is_near && !emit_near_clock {
+                continue;
+            }
             for k in 0..segs {
                 let a0 = 2.0 * PI * k as f64 / segs as f64;
                 let a1 = 2.0 * PI * (k + 1) as f64 / segs as f64;
@@ -3303,9 +3470,10 @@ pub fn build_ferry_night_illumination(height_at: &(dyn Fn(f64, f64) -> Option<f6
                 }
             }
         }
-        // 2. Giralda clock tower belfry & lantern open-arch glowing interiors (`sf-ferry-arcade-glow` 12.5 cd/m2 warm amber!).
-        // Near sits at d=-0.44 (inside -0.55 Back::Void, dark shadowed recess by day in `08`);
-        // Far sits at d=-0.26 so every tower belfry & lantern arch shines unobstructed from 1.15 km across the Bay in `06a`!
+        // 2. Giralda clock tower belfry & lantern open-arch glowing interiors:
+        // Keep all stages in `arcade_near` (`sf-ferry-arcade-glow`: matte dark `#1c1916` recess
+        // by day with ZERO daytime red paint in `corridor2`/`corridor6`, and warm 2500K golden-amber
+        // architectural glow at night). Keep `arcade_far` for the 1.15 km Bay skyline (`06a`).
         let mut sy = shaft_top;
         for stg in st.iter().skip(1) {
             let hs = stg.side_m * 0.5;
@@ -3330,16 +3498,92 @@ pub fn build_ferry_night_illumination(height_at: &(dyn Fn(f64, f64) -> Option<f6
     let bay_n = [n[0] * -1.0, 0.0, n[1] * -1.0];
     let plaza_n = [n[0], 0.0, n[1]];
     let (u0, u1) = (4.5, length - 4.5);
-    // Near: deeply recessed behind the 4.0 m open colonnade & shopfront mullions (`v = -5.12 m`,
-    // upper arched transom band `3.2..6.1 m`) so daytime ground-floor glazed marketplace shopfronts
-    // (`0..3.2 m`) and the full colonnade gallery depth remain unobstructed, while glowing warm at night.
-    let back_glaze = inf.wall_m + inf.gallery_depth_m + 0.22;
-    push_q(&mut arcade_near, at_frame(u0, -depth + back_glaze, base + 3.2), at_frame(u1, -depth + back_glaze, base + 3.2), at_frame(u1, -depth + back_glaze, base + 6.1), at_frame(u0, -depth + back_glaze, base + 6.1), bay_n, arcade_col);
-    if pu0 > 8.0 {
-        push_q(&mut arcade_near, at_frame(4.5, -back_glaze, base + 3.2), at_frame(pu0 - 2.0, -back_glaze, base + 3.2), at_frame(pu0 - 2.0, -back_glaze, base + 6.1), at_frame(4.5, -back_glaze, base + 6.1), plaza_n, arcade_col);
+    // Near: under `--no-ferry-architecture`, recessed arcade glow quads stand at `-back_glaze`;
+    // under `--ferry-architecture`, omit those daytime-opaque `#1c1916` quads in Near so the warm
+    // travertine central portals and lit side-arcade shopfronts stay 100% unobstructed by day while
+    // physical `ferry_building::arcade_lights` + `plaza_architecture` lights illuminate them at night.
+    // (`Role::Far` `arcade_far` below keeps the 1.15 km Bay Bridge skyline glow unchanged.)
+    if !crate::features::ferry_architecture() {
+        let back_glaze = inf.wall_m + inf.gallery_depth_m + 0.22;
+        push_q(&mut arcade_near, at_frame(u0, -depth + back_glaze, base + 3.2), at_frame(u1, -depth + back_glaze, base + 3.2), at_frame(u1, -depth + back_glaze, base + 6.1), at_frame(u0, -depth + back_glaze, base + 6.1), bay_n, arcade_col);
+        if pu0 > 8.0 {
+            push_q(&mut arcade_near, at_frame(4.5, -back_glaze, base + 3.2), at_frame(pu0 - 2.0, -back_glaze, base + 3.2), at_frame(pu0 - 2.0, -back_glaze, base + 6.1), at_frame(4.5, -back_glaze, base + 6.1), plaza_n, arcade_col);
+        }
+        if length - pu1 > 8.0 {
+            push_q(&mut arcade_near, at_frame(pu1 + 2.0, -back_glaze, base + 3.2), at_frame(length - 4.5, -back_glaze, base + 3.2), at_frame(length - 4.5, -back_glaze, base + 6.1), at_frame(pu1 + 2.0, -back_glaze, base + 6.1), plaza_n, arcade_col);
+        }
     }
-    if length - pu1 > 8.0 {
-        push_q(&mut arcade_near, at_frame(pu1 + 2.0, -back_glaze, base + 3.2), at_frame(length - 4.5, -back_glaze, base + 3.2), at_frame(length - 4.5, -back_glaze, base + 6.1), at_frame(pu1 + 2.0, -back_glaze, base + 6.1), plaza_n, arcade_col);
+    // (`--ferry-architecture`) Night-only vivid crimson-neon tubing centered on the recessed rooftop
+    // `PORT OF SAN FRANCISCO` open-lattice letters (`v = -20.5 m`, `y = 21.15..23.60 m`, peeking
+    // modestly above both wing parapets in `corridor1`/`corridor7` like vlogs `23`/`35`, with
+    // double-sided tubes standing 100% proud of the steel channels at `v = -20.66` east AND
+    // `v = -20.28` west so vivid `#FF241E` crimson neon shines unobstructed from BOTH sides!).
+    if crate::features::ferry_architecture() {
+        let sign_v = -20.5;
+        let sign_y0 = base + 21.15;
+        let sign_h = 2.45;
+        let port_u0 = (pu1 + 7.0).min(length - 20.0);
+        let port_u1 = (pu1 + 27.5).min(length - 6.0);
+        let sf_u0 = (pu0 - 38.5).max(6.0);
+        let sf_u1 = (pu0 - 6.5).max(sf_u0 + 22.0);
+        let mut emit_neon_run = |text: &str, u_start: f64, u_end: f64| {
+            let chars: Vec<char> = text.chars().collect();
+            let step = (u_end - u_start) / chars.len() as f64;
+            let lw = (step * 0.72).min(1.65);
+            let st = (lw * 0.22).clamp(0.18, 0.28);
+            for (idx, ch) in chars.into_iter().enumerate() {
+                if ch == ' ' {
+                    continue;
+                }
+                let u_left = u_end - step * (idx as f64 + 0.5) + lw * 0.5;
+                let strokes: &[[f64; 4]] = match ch {
+                    'P' => &[[0.0, 0.0, 0.0, 1.0], [0.0, 1.0, 0.85, 1.0], [0.85, 1.0, 0.85, 0.52], [0.0, 0.52, 0.85, 0.52]],
+                    'O' => &[[0.05, 0.0, 0.05, 1.0], [0.95, 0.0, 0.95, 1.0], [0.05, 1.0, 0.95, 1.0], [0.05, 0.0, 0.95, 0.0]],
+                    'R' => &[[0.0, 0.0, 0.0, 1.0], [0.0, 1.0, 0.85, 1.0], [0.85, 1.0, 0.85, 0.54], [0.0, 0.54, 0.85, 0.54], [0.48, 0.54, 0.95, 0.0]],
+                    'T' => &[[0.0, 1.0, 1.0, 1.0], [0.5, 0.0, 0.5, 1.0]],
+                    'F' => &[[0.05, 0.0, 0.05, 1.0], [0.05, 1.0, 0.95, 1.0], [0.05, 0.52, 0.78, 0.52]],
+                    'S' => &[[0.92, 1.0, 0.08, 1.0], [0.08, 1.0, 0.08, 0.52], [0.08, 0.52, 0.92, 0.52], [0.92, 0.52, 0.92, 0.0], [0.92, 0.0, 0.08, 0.0]],
+                    'A' => &[[0.0, 0.0, 0.5, 1.0], [1.0, 0.0, 0.5, 1.0], [0.22, 0.36, 0.78, 0.36]],
+                    'N' => &[[0.05, 0.0, 0.05, 1.0], [0.95, 0.0, 0.95, 1.0], [0.05, 1.0, 0.95, 0.0]],
+                    'C' => &[[0.95, 1.0, 0.08, 1.0], [0.08, 1.0, 0.08, 0.0], [0.08, 0.0, 0.95, 0.0]],
+                    'I' => &[[0.5, 0.0, 0.5, 1.0], [0.22, 1.0, 0.78, 1.0], [0.22, 0.0, 0.78, 0.0]],
+                    _ => &[],
+                };
+                for &[ax, ay, bx, by] in strokes {
+                    // East (bayward) crimson neon tubes proud of the white letter face (`v = -20.66`).
+                    let pa_e = at_frame(u_left - ax * lw, sign_v - 0.16, sign_y0 + ay * sign_h);
+                    let pb_e = at_frame(u_left - bx * lw, sign_v - 0.16, sign_y0 + by * sign_h);
+                    beacon_red_near.beam_up(pa_e, pb_e, st * 0.42, 0.055, red_col, Some(bay_n));
+                    beacon_red_far.beam_up(pa_e, pb_e, st * 0.85, 0.08, red_col, Some(bay_n));
+                    // West (Harry Bridges Plaza) crimson neon tubes standing 100% proud of the steel
+                    // letter channel (`v = -20.58..-20.42`) & truss (`-20.55..-20.45`) at `v = -20.28`,
+                    // ensuring vivid crimson `#FF241E` rooftop neon in `corridor7` (matching vlog `35`).
+                    let pa_w = at_frame(u_left - ax * lw, sign_v + 0.22, sign_y0 + ay * sign_h);
+                    let pb_w = at_frame(u_left - bx * lw, sign_v + 0.22, sign_y0 + by * sign_h);
+                    beacon_red_near.beam_up(pa_w, pb_w, st * 0.56, 0.075, red_col, Some(plaza_n));
+                }
+            }
+        };
+        emit_neon_run("PORT OF", port_u0, port_u1);
+        emit_neon_run("SAN FRANCISCO", sf_u0, sf_u1);
+    }
+    // (`--corridor-plaza-arch`) Luminous frosted-glass lantern cores inside the twin Harry Bridges
+    // Plaza light-beacon towers (`sf-ferry-clock-glow`: frosted warm-ivory by day, 16 cd/m2 glowing
+    // beacon column at night, matching 01_Ferry_Building_at_night.jpg).
+    if crate::features::corridor_plaza_arch() {
+        for bu in [68.0_f64, 131.2_f64] {
+            let p = at_frame(bu * s, 58.5 * s, 0.0);
+            // Match `drawn_ground` (elevation + road/footway lift) and tuck ends into opaque plinth/crown collars.
+            let gy = height_at(p[0], p[2]).unwrap_or(base) + crate::LandmarksJs::get().default_road_lift_m + 0.15;
+            let prof = [
+                [0.56, gy + 5.38],
+                [0.60, gy + 7.20],
+                [0.84, gy + 9.45],
+                [0.88, gy + 9.88],
+            ];
+            clock_near.lathe(p[0], p[2], &prof, 10, dial_col, None, None);
+            clock_far.lathe(p[0], p[2], &prof, 8, dial_col, None, None);
+        }
     }
     // Far (`06a_night_skyline` at 1.15 km, 0% drawn in `08` Near!): unoccluded warm marketplace arches & upper nave arches
     // cleanly set 22 cm inside the bay-side wall (`-depth + 0.22`) so stone arcade piers frame the warm golden light across all 22 bays!
@@ -3999,5 +4243,75 @@ mod record_height_tests {
             assert!(f.converged, "{f:?}");
             assert!((f.fitted_median_m - med).abs() <= LIDAR_CELL_M * 0.5, "{f:?}");
         }
+    }
+
+    #[test]
+    fn ferry_corridor_agriculture_bldg_and_night_portals_respect_kill_switch() {
+        let _g = crate::ferry_building::tests::PASSES.lock().unwrap_or_else(|e| e.into_inner());
+        eo_data::groundscale::pin(1.0);
+        let paths = eo_data::DataPaths::discover().unwrap();
+        let g = eo_data::ElevationGrid::load(&paths).unwrap();
+        let recs = load_records(&paths.repo_root).unwrap();
+        let ground = |x: f64, z: f64| g.sample(x, z).unwrap_or(0.0);
+        let d = data();
+        let ag = d.waterfront.iter().find(|b| b.id == "waterfront-agriculture-bldg").expect("agriculture entry");
+        let pts = recs.get(&ag.record).expect("104599975 footprint");
+        let ring = ring_of(pts);
+
+        // Concave L-shaped footprint must be detected so bounding-box pier-shed pediments never overhang thin air.
+        assert!(!is_convex_ring(&ring), "Agriculture Building footprint should be concave L-shaped");
+        assert!(is_convex_ring(&[[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]]));
+
+        // Baseline (`--no-ferry-architecture`): keeps exact prior `"facade"` + `"roof"` (`Some("precast")`).
+        crate::features::set_ferry_architecture(false);
+        let base_built = build_tower(ag, pts, &ground).expect("baseline agriculture");
+        assert!(base_built.landmark.draws.iter().any(|dr| dr.role == Role::Near && dr.key == "facade"));
+        let base_roof = base_built.landmark.draws.iter().find(|dr| dr.role == Role::Near && dr.key == "roof").expect("baseline roof");
+        assert_eq!(base_roof.material.surface.as_deref(), Some("precast"));
+        let base_glass = base_built.landmark.draws.iter().find(|dr| dr.role == Role::Near && dr.key == "glass").expect("baseline glass");
+        let base_night = build_ferry_night_illumination(&|x, z| g.sample(x, z)).expect("baseline night");
+        let base_arcade_tris = base_night.draws.iter().find(|dr| dr.role == Role::Near && dr.key == "arcade-night").map(|dr| dr.mesh.triangles()).unwrap_or(0);
+
+        // Upgraded (`--ferry-architecture`): 4K CC0 `:brick` walls, smooth `:precast` trim (`surface: None`),
+        // 3D windows extended onto the 50.8 m Embarcadero west wall, and zero daytime-blocking portal quads.
+        crate::features::set_ferry_architecture(true);
+        let mut ag_v2 = ag.clone();
+        ag_v2.facade = "sf-waterfront-brick".into();
+        ag_v2.stone_srgb = "#da9c86".into();
+        ag_v2.stone_roughness = 0.92;
+        ag_v2.roof_srgb = "#6c4a3c".into();
+        if let Some(obj) = ag_v2.crown.as_object_mut() {
+            obj.insert("roofSrgb".into(), json!("#6c4a3c"));
+            obj.insert("pediment".into(), json!(false));
+        }
+        let v2_built = build_tower(&ag_v2, pts, &ground).expect("v2 agriculture");
+        let v2_night = build_ferry_night_illumination(&|x, z| g.sample(x, z)).expect("v2 night");
+        crate::features::set_ferry_architecture(false);
+
+        let v2_brick = v2_built.landmark.draws.iter().find(|dr| dr.role == Role::Near && dr.key == "facade:brick").expect("v2 4K brick facade");
+        assert!(v2_brick.material.surface.is_none(), "facade:brick must not use SURFACE_AUTHORED");
+        assert!((v2_brick.material.roughness - 0.92).abs() < 1e-6);
+        let v2_roof = v2_built.landmark.draws.iter().find(|dr| dr.role == Role::Near && dr.key == "roof:precast").expect("v2 smooth 4K precast trim");
+        assert!(v2_roof.material.surface.is_none(), "roof:precast must bypass lm_precast 0.1m clamp");
+        let v2_glass = v2_built.landmark.draws.iter().find(|dr| dr.role == Role::Near && dr.key == "glass").expect("v2 3D windows");
+        assert!(v2_glass.mesh.triangles() > base_glass.mesh.triangles() + 20, "expected 3D windows added along 50.8 m west wall ({} -> {})", base_glass.mesh.triangles(), v2_glass.mesh.triangles());
+
+        // Night illumination omits daytime-blocking ground arcade/portal slabs in Near while preserving Far skyline glow,
+        // keeps clock-tower belfry arches in `arcade-night` (no daytime red belfry), and emits double-sided rooftop crimson neon.
+        let v2_arcade_tris = v2_night.draws.iter().find(|dr| dr.role == Role::Near && dr.key == "arcade-night").map(|dr| dr.mesh.triangles()).unwrap_or(0);
+        assert!(v2_arcade_tris < base_arcade_tris, "expected Near arcade-night to omit daytime-blocking ground quads ({base_arcade_tris} -> {v2_arcade_tris})");
+        assert!(v2_night.draws.iter().any(|dr| dr.role == Role::Far && dr.key == "far-arcade-night" && dr.mesh.triangles() > 0));
+        let v2_red = v2_night.draws.iter().find(|dr| dr.role == Role::Near && dr.key == "beacon-red").expect("beacon-red draw");
+        assert!(v2_red.mesh.triangles() > 400, "expected double-sided rooftop crimson neon in beacon-red, got {}", v2_red.mesh.triangles());
+        assert!(v2_red.mesh.max_y < 32.0, "beacon-red must stay on piers/rooftop sign (max_y={:.2}), never daytime red belfry", v2_red.mesh.max_y);
+        // AgX-safe crimson rooftop neon intensity when ON vs exact baseline when OFF.
+        let red_idx = facade_index("sf-beacon-red").expect("sf-beacon-red facade index");
+        crate::features::set_ferry_architecture(false);
+        let off_cd = facade_rows_at(4)[red_idx][15];
+        crate::features::set_ferry_architecture(true);
+        let on_cd = facade_rows_at(4)[red_idx][15];
+        crate::features::set_ferry_architecture(false);
+        assert!((off_cd - 16.0).abs() < 1e-3, "OFF sf-beacon-red window_cd={off_cd} != 16.0");
+        assert!((on_cd - 1.25).abs() < 1e-3, "ON sf-beacon-red window_cd={on_cd} != 1.25 (AgX crimson)");
     }
 }

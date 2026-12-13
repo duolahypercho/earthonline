@@ -810,9 +810,13 @@ impl Region {
             return 0;
         }
         let first = self.crowd.walkers.len();
+        let role = f.activity.role;
+        let on_platform = role == WalkwayRole::TransitPlatform;
+        let on_counter = role == WalkwayRole::MarketCounter;
         let as_group = rng.next_f64() < GROUP_SHARE;
         let members = if as_group {
-            GROUP_SIZE[1].min(GROUP_SIZE[0] + (rng.next_f64() * (GROUP_SIZE[1] - GROUP_SIZE[0] + 1) as f64) as u32)
+            let max_m = if on_platform || on_counter { 2 } else { GROUP_SIZE[1] };
+            max_m.min(GROUP_SIZE[0] + (rng.next_f64() * (GROUP_SIZE[1] - GROUP_SIZE[0] + 1) as f64) as u32)
         } else {
             1
         };
@@ -829,10 +833,22 @@ impl Region {
         let speed = pedestrian_cruise_speed(rng.next_f64());
         let side = f.road_side as f64;
         for m in 0..members {
-            let lateral = if members > 1 {
+            let raw_lateral = if members > 1 {
                 ((m as f64 - (members - 1) as f64 / 2.0) * 0.38 + rng.next_f64() * 0.14) * side
             } else {
                 (rng.next_f64() * 0.90 - 0.38) * side
+            };
+            let lateral = match role {
+                WalkwayRole::TransitPlatform => {
+                    (raw_lateral * 0.25).clamp(-PLATFORM_LATERAL_LIMIT_M, PLATFORM_LATERAL_LIMIT_M)
+                }
+                WalkwayRole::MarketCounter => {
+                    (raw_lateral * 0.45).clamp(-MARKET_COUNTER_LATERAL_LIMIT_M, MARKET_COUNTER_LATERAL_LIMIT_M)
+                }
+                WalkwayRole::ScenicWaterfront => {
+                    (raw_lateral * 1.45).clamp(-WATERFRONT_LATERAL_LIMIT_M, WATERFRONT_LATERAL_LIMIT_M)
+                }
+                WalkwayRole::Standard | WalkwayRole::CivicMarketplace => raw_lateral,
             };
             let solo = if as_group { None } else { Some(rng.next_f64()) };
             let _cadence = rng.next_f64();
@@ -859,8 +875,25 @@ impl Region {
         if self.cfg.groups && members > 1 {
             let leader = self.crowd.walkers[first].key;
             let mean = self.crowd.walkers[first..].iter().map(|w| w.lateral).sum::<f64>() / members as f64;
+            // On wide waterfront piers & public marketplace concourses (leaving `Standard` bit-identical),
+            // give each social party a deterministic lateral lane anchor across the walkway width so
+            // consecutive couples/families pass naturally instead of lining up dead-center shoulder-to-shoulder.
+            let party_lat = match role {
+                WalkwayRole::ScenicWaterfront => {
+                    let spread = (crate::rng::walker_draw_salt(leader, "wf-lat") * 2.0 - 1.0) * 1.05;
+                    (mean * 0.35 + spread).clamp(-WATERFRONT_LATERAL_LIMIT_M + 0.18, WATERFRONT_LATERAL_LIMIT_M - 0.18)
+                }
+                WalkwayRole::CivicMarketplace => {
+                    let spread = (crate::rng::walker_draw_salt(leader, "mkt-lat") * 2.0 - 1.0) * 0.48;
+                    (mean + spread).clamp(-WALKER_LATERAL_LIMIT_M + 0.18, WALKER_LATERAL_LIMIT_M - 0.18)
+                }
+                WalkwayRole::MarketCounter => {
+                    mean.clamp(-MARKET_COUNTER_LATERAL_LIMIT_M + 0.10, MARKET_COUNTER_LATERAL_LIMIT_M - 0.10)
+                }
+                WalkwayRole::Standard | WalkwayRole::TransitPlatform => mean,
+            };
             self.crowd.walkers[first].s = base;
-            self.crowd.walkers[first].lateral = mean;
+            self.crowd.walkers[first].lateral = party_lat;
             for (k, w) in self.crowd.walkers[first..].iter_mut().enumerate() {
                 w.party = Some(crate::pedestrians::Party { leader, slot: k as u8, size: members as u8, at: [f64::NAN; 2], frame: f64::NAN, yaw: f64::NAN });
             }

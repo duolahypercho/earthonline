@@ -313,7 +313,15 @@ pub fn plan_surveyed(k: &PlazaConsts, greens: &[Area], water: &[Area], building_
             continue;
         }
         let tagged = k.surface_style.get(&g.surface.to_lowercase()).and_then(|v| v.as_str()).map(|s| s.to_string());
-        let survey = surveyed.iter().find(|s| s.id == g.id);
+        // Harry Bridges Plaza (`osm-green-r13012670`, immediately east of `osm-green-w27146063` facing
+        // the Ferry Building) shares the exact granite slab grid measured from `Ferry_Building_1_2024-02-29.jpeg`
+        // when `--corridor-plaza-arch` is active (`--no-corridor-plaza-arch` restores the hash style).
+        let survey = surveyed.iter().find(|s| {
+            s.id == g.id
+                || (crate::features::corridor_plaza_arch()
+                    && s.id == "osm-green-w27146063"
+                    && g.id == "osm-green-r13012670")
+        });
         let style = match survey {
             Some(s) => s.style.clone(),
             None => tagged.unwrap_or_else(|| k.styles[(hash32(&format!("plaza-style:{}", g.id)) as usize) % k.styles.len()].clone()),
@@ -780,7 +788,7 @@ pub fn footprint_bounds(ring: &[[f64; 2]]) -> Bounds {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn test_consts() -> PlazaConsts {
@@ -896,8 +904,12 @@ mod tests {
         assert_eq!((l.band_run_half_courses, l.band_split_half_courses), ([4, 5], [2, 3]));
     }
 
+    pub(crate) static PLAZA_ARCH_SWITCH_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn the_foot_of_market_plaza_is_laid_in_slabs_only_with_its_survey() {
+        let _g = PLAZA_ARCH_SWITCH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        crate::features::set_corridor_plaza_arch(false);
         let root = eo_data::DataPaths::discover().unwrap().repo_root;
         let (greens, water) = load_areas(&root).unwrap();
         let k = &crate::data::LandmarksJs::get().open_space.plaza;
@@ -920,6 +932,26 @@ mod tests {
                 assert_eq!((&a.style, a.slab_survey), (&b.style, None), "{}", a.id);
             }
         }
+    }
+
+    #[test]
+    fn harry_bridges_plaza_shares_granite_slab_survey_under_corridor_plaza_arch() {
+        let _g = PLAZA_ARCH_SWITCH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let root = eo_data::DataPaths::discover().unwrap().repo_root;
+        let (greens, water) = load_areas(&root).unwrap();
+        let k = &crate::data::LandmarksJs::get().open_space.plaza;
+        let hb_id = "osm-green-r13012670";
+
+        crate::features::set_corridor_plaza_arch(true);
+        let on = plan_surveyed(k, &greens, &water, None, surveys());
+        crate::features::set_corridor_plaza_arch(false);
+        let off = plan_surveyed(k, &greens, &water, None, surveys());
+
+        let hb_on = on.plazas.iter().find(|p| p.id == hb_id).expect("Harry Bridges Plaza planned");
+        let hb_off = off.plazas.iter().find(|p| p.id == hb_id).expect("Harry Bridges Plaza planned");
+        assert_eq!(hb_on.style, "stone");
+        assert_eq!(hb_on.slab_survey, Some(0), "Harry Bridges Plaza must bind plaza-paving-slabs:0 granite bands under --corridor-plaza-arch");
+        assert_eq!(hb_off.slab_survey, None, "Harry Bridges Plaza reverts cleanly without --corridor-plaza-arch");
     }
 
     #[test]

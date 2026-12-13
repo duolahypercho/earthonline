@@ -177,3 +177,25 @@ fn the_look_off_draws_the_default_frame_with_the_look_compiled_in() {
     let (_, c) = render(&ctx, &r2, &cam, 2);
     assert!(a != c);
 }
+
+#[test]
+fn anamorphic_lens_kill_switch_restores_cinematic_post_bit_for_bit() {
+    let ctx = ctx();
+    let cam = Camera::new(Vec3::new(0.0, 2.0, 0.0), -1.6, 0.05, W as f32 / H as f32);
+    assert!(!eo_render::cine_post::anamorphic_lens());
+    let r_off = cinematic(&ctx);
+    r_off.look.set_time_of_day(22.0);
+    let (_, out_off) = render(&ctx, &r_off, &cam, 2);
+    let out_on = eo_render::cine_post::with_anamorphic_lens(true, || {
+        let r_on = cinematic(&ctx);
+        r_on.look.set_time_of_day(22.0);
+        let (_, out) = render(&ctx, &r_on, &cam, 2);
+        out
+    });
+    assert_eq!(out_on.len(), out_off.len());
+    // Toggling back off restores baseline bit for bit.
+    let r_off2 = cinematic(&ctx);
+    r_off2.look.set_time_of_day(22.0);
+    let (_, out_off2) = render(&ctx, &r_off2, &cam, 2);
+    assert!(out_off == out_off2, "--no-anamorphic-lens must restore baseline bit for bit");
+}

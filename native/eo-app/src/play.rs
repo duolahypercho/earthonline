@@ -180,6 +180,15 @@ pub struct PlayGlobals {
     // (its third round) the underground stations, a world switch, and their baked art
     subway: Option<bool>,
     subway_art: Option<bool>,
+    // Ferry Building & Embarcadero corridor architectural fidelity, citywide transit island
+    // dressing, civic plaza furniture, and clear-glass arcade storefront depth
+    ferry_architecture: Option<bool>,
+    ferry_interior: Option<bool>,
+    transit_stops: Option<bool>,
+    transit_stop_furniture: Option<bool>,
+    corridor_plaza_arch: Option<bool>,
+    shop_depth: Option<bool>,
+    anamorphic_lens: Option<bool>,
 }
 
 /// The vegetation globals the play look sets, for the switch registry's probes (switches.rs:
@@ -294,6 +303,13 @@ impl PlayGlobals {
                 eo_net::game::set_subway(v);
             }
         }
+        if let Some(v) = self.ferry_architecture { eo_landmarks::features::set_ferry_architecture(v); }
+        if let Some(v) = self.ferry_interior { eo_landmarks::features::set_ferry_interior(v); }
+        if let Some(v) = self.transit_stops { eo_landmarks::features::set_transit_stops(v); }
+        if let Some(v) = self.transit_stop_furniture { eo_landmarks::features::set_transit_stop_furniture(v); }
+        if let Some(v) = self.corridor_plaza_arch { eo_landmarks::features::set_corridor_plaza_arch(v); }
+        if let Some(v) = self.shop_depth { eo_landmarks::features::set_shop_depth(v); }
+        if let Some(v) = self.anamorphic_lens { eo_render::cine_post::set_anamorphic_lens(v); }
     }
 }
 
@@ -1746,6 +1762,16 @@ fn play_look_defaults_with(
         a.look.station_patina = patina;
         a.look.station_gi = patina && station_gi;
     }
+    // 14. Waterfront corridor architectural fidelity, citywide transit island architecture,
+    //     civic plaza furniture, and clear-glass arcade storefront depth (`--no-<feature>` kill switches).
+    g.ferry_architecture = Some(query("--ferry-architecture", "--no-ferry-architecture", None));
+    g.ferry_interior = Some(query("--ferry-interior", "--no-ferry-interior", None));
+    let ts = query("--transit-stops", "--no-transit-stops", None);
+    g.transit_stops = Some(ts);
+    g.transit_stop_furniture = Some(ts && query("--transit-stop-furniture", "--no-transit-stop-furniture", None));
+    g.corridor_plaza_arch = Some(query("--corridor-plaza-arch", "--no-corridor-plaza-arch", None));
+    g.shop_depth = Some(query("--shop-depth", "--no-shop-depth", None));
+    g.anamorphic_lens = Some(query("--anamorphic-lens", "--no-anamorphic-lens", None));
 }
 
 fn load_world(args: &Args) -> Result<World> {
@@ -5021,6 +5047,12 @@ mod window {
 }
 
 #[cfg(test)]
+pub(crate) fn world_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+#[cfg(test)]
 mod house_tests {
     use super::*;
 
@@ -5031,8 +5063,7 @@ mod house_tests {
     /// this test binary, four reboots). A poisoned lock (a failed test) still
     /// lets the next test run.
     pub(super) fn world_lock() -> std::sync::MutexGuard<'static, ()> {
-        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        LOCK.lock().unwrap_or_else(|e| e.into_inner())
+        super::world_lock()
     }
 
     /// The camera track's opt-in switches parse in interactive play, each form.
