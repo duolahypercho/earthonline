@@ -119,21 +119,25 @@ fn ana_streak_tint(col: vec3<f32>, wing: f32) -> vec3<f32> {
     return mix(ch, wing_col, 0.78 + 0.20 * clamp(wing, 0.0, 1.0));
 }
 
-/// Restrained coated-prime vertical-oval anamorphic ghost (`ANA_GHOST_OVAL` aspect) with
-/// subtle radial chromatic caustic rim and fast AABB early-out.
+/// Restrained coated-prime translucent vertical-oval anamorphic bokeh disc (`ANA_GHOST_OVAL`
+/// aspect): soft filled Gaussian optical core with a whisper-subtle radial chromatic outer
+/// feather (monotonically brightest at center — zero hollow dark-centered O-rings).
 fn ana_oval_ghost(pos: vec2<f32>, gc: vec2<f32>, ry: f32, base_tint: vec3<f32>) -> vec3<f32> {
     let d = pos - gc;
     let rx = max(ry / ANA_GHOST_OVAL, 1.0);
-    if (abs(d.x) > rx * 1.45 || abs(d.y) > ry * 1.45) {
+    if (abs(d.x) > rx * 1.65 || abs(d.y) > ry * 1.65) {
         return vec3<f32>(0.0);
     }
     let u = length(vec2<f32>(d.x / rx, d.y / max(ry, 1.0)));
-    let body = (1.0 - smoothstep(0.68, 1.12, u)) * (0.45 + 0.55 * smoothstep(0.0, 0.85, u));
-    let dr = u - 1.03;
-    let dg = u - 0.99;
-    let db = u - 0.94;
-    let rim = vec3<f32>(exp(-(dr * dr) / 0.016), exp(-(dg * dg) / 0.015), exp(-(db * db) / 0.016));
-    return base_tint * (0.36 * body + 0.64 * rim);
+    let u2 = u * u;
+    let mask = 1.0 - smoothstep(0.82, 1.58, u);
+    let core = exp(-u2 * 1.75) * mask;
+    let feather = vec3<f32>(
+        exp(-u2 * 0.92),
+        exp(-u2 * 1.12),
+        exp(-u2 * 1.38),
+    ) * mask;
+    return base_tint * (0.68 * vec3<f32>(core) + 0.32 * feather);
 }
 
 /// Elliptical `cos^4` anamorphic optical fall-off (strictly scalar R=G=B: zero neutral-grey drift).
@@ -177,7 +181,9 @@ fn ana_screen_streak(uv: vec2<f32>, dims: vec2<f32>, b_center: vec4<f32>) -> vec
         }
     }
     let night_w = clamp(max(skyu.night.x, skyu.night.z), 0.0, 1.0);
-    let gain = mix(ANA_SCREEN_STREAK_GAIN.y, ANA_SCREEN_STREAK_GAIN.x, night_w);
+    let golden_w = (1.0 - night_w) * (1.0 - smoothstep(0.14, 0.44, skyu.atmo.y)) * smoothstep(-0.04, 0.06, skyu.atmo.y);
+    let day_gain = mix(ANA_SCREEN_STREAK_GAIN.y, ANA_SCREEN_STREAK_GOLDEN_GAIN, golden_w);
+    let gain = mix(day_gain, ANA_SCREEN_STREAK_GAIN.x, night_w);
     let s = acc * (0.256358 * gain);
     let max_c = max(s.r, max(s.g, s.b));
     let sc = select(1.0, ANA_SCREEN_STREAK_CAP / (ANA_SCREEN_STREAK_CAP + max_c), max_c > 1e-6);

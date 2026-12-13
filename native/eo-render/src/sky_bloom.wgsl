@@ -167,11 +167,14 @@ fn bl_karis_cam_down13(uv: vec2<f32>, t: vec2<f32>, e_exp: f32) -> vec3<f32> {
 /// headlights, crimson neon signs, glowing beacon towers, and backlit clock dials.
 fn bl_ana_energy(c: vec3<f32>, e_exp: f32) -> f32 {
     let night_w = clamp(max(skyu.night.x, skyu.night.z), 0.0, 1.0);
+    let golden_w = (1.0 - night_w) * (1.0 - smoothstep(0.14, 0.44, skyu.atmo.y)) * smoothstep(-0.04, 0.06, skyu.atmo.y);
     let l_exp = dot(c, vec3<f32>(0.2126, 0.7152, 0.0722)) * e_exp;
     let m_exp = max(c.r, max(c.g, c.b)) * e_exp;
     let l_eff = max(l_exp, ANA_STREAK_PEAK_K * m_exp);
-    let thr_lo = mix(ANA_STREAK_THR_DAY.x, ANA_STREAK_THR_NIGHT.x, night_w);
-    let thr_hi = mix(ANA_STREAK_THR_DAY.y, ANA_STREAK_THR_NIGHT.y, night_w);
+    let day_lo = mix(ANA_STREAK_THR_DAY.x, ANA_STREAK_THR_GOLDEN.x, golden_w);
+    let day_hi = mix(ANA_STREAK_THR_DAY.y, ANA_STREAK_THR_GOLDEN.y, golden_w);
+    let thr_lo = mix(day_lo, ANA_STREAK_THR_NIGHT.x, night_w);
+    let thr_hi = mix(day_hi, ANA_STREAK_THR_NIGHT.y, night_w);
     let gate = smoothstep(thr_lo, thr_hi, l_eff);
     let over = max(l_eff - thr_lo, 0.0) * gate;
     return select(over, ANA_STREAK_SOFT_CAP * (1.0 + log(over / ANA_STREAK_SOFT_CAP)), over > ANA_STREAK_SOFT_CAP);
