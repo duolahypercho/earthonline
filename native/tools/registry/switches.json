@@ -9,7 +9,7 @@
   "kill_only": 306,
   "opt_in_only": 140,
   "both_forms": 707,
-  "play_look_on": 225,
+  "play_look_on": 227,
   "refused": 39,
   "other_program": 14,
   "accepted_unread": 30,
@@ -14371,11 +14371,13 @@
    ],
    "files": [
     "native/eo-app/src/main.rs",
-    "native/eo-app/src/play.rs"
+    "native/eo-app/src/net.rs",
+    "native/eo-app/src/play.rs",
+    "native/eo-app/src/ui.rs"
    ],
    "read": true,
    "read_by": "direct",
-   "play_look_default": null,
+   "play_look_default": "on",
    "added": "2026-12-13",
    "added_commit": "26851835",
    "parser": {
@@ -14383,15 +14385,15 @@
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",
-     "net": "unknown",
-     "ui": "unknown"
+     "net": "accepted",
+     "ui": "accepted"
     },
     "--no-hero-locomotion": {
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",
-     "net": "unknown",
-     "ui": "unknown"
+     "net": "accepted",
+     "ui": "accepted"
     }
    },
    "status": []
@@ -21884,11 +21886,13 @@
    ],
    "files": [
     "native/eo-app/src/main.rs",
-    "native/eo-app/src/play.rs"
+    "native/eo-app/src/net.rs",
+    "native/eo-app/src/play.rs",
+    "native/eo-app/src/ui.rs"
    ],
    "read": true,
    "read_by": "direct",
-   "play_look_default": null,
+   "play_look_default": "on",
    "added": "2026-12-13",
    "added_commit": "26851835",
    "parser": {
@@ -21896,15 +21900,15 @@
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",
-     "net": "unknown",
-     "ui": "unknown"
+     "net": "accepted",
+     "ui": "accepted"
     },
     "--no-npc-hero-gait": {
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",
-     "net": "unknown",
-     "ui": "unknown"
+     "net": "accepted",
+     "ui": "accepted"
     }
    },
    "status": []
