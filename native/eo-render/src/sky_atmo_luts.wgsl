@@ -18,7 +18,87 @@
 // The coastal aerosol scatters and absorbs more of the blue than the red (the
 // Angstrom factor): grey aerosol over a reddened sun mixed with the Rayleigh blue
 // into an olive-khaki low sky at golden hour.
+/// (`--cloud-sculpt`) Carried in `skyu.cirrus.z` (`3.0` or `4.0` when on, `<= 2.0` when off).
+fn at_cloud_sculpt_on() -> bool {
+    return skyu.cirrus.z > 2.5;
+}
+
+/// (`--cloud-sculpt`) Clean coastal-air weight (`0..1`): full on physical coastal daylight and
+/// sunset (`atmo_m.x >= 0.042`), zero on legacy/storm/night tables (`atmo_m.x <= 0.012`),
+/// depending strictly on `skyu.atmo_m` (part of `sky.rs`'s `atmo_medium` LUT rebuild key).
+fn at_cs_clean_w() -> f32 {
+    return select(0.0, smoothstep(0.012, 0.042, skyu.atmo_m.x), at_cloud_sculpt_on());
+}
+
+/// (`--cloud-sculpt`) Homogeneous broadband CIE coastal sky calibration applied identically to
+/// `at_view_main` and `at_ap_main` so sky dome, `cl_sky_light()`, Bay reflections, and horizon
+/// aerial perspective stay 1:1 unified:
+///  * Midday & afternoon: compensates 3-band `[680, 550, 440]` nm + `at_spectral(0.8)`
+///    desaturation and clean-aerosol luminance drop for luminous California coastal cerulean-azure
+///    tapering smoothly to crisp pale cyan-ivory at the horizon.
+///  * Golden hour & sunset: purifies upper/off-sun dome into clean velvety cobalt/twilight-indigo
+///    (eliminating olive-brown wash) and cleans the low sunward band into warm golden-apricot/coral.
+fn at_cs_grade(c_in: vec3<f32>, dir: vec3<f32>, sun: vec3<f32>) -> vec3<f32> {
+    let cw = at_cs_clean_w();
+    if (cw <= 0.001) {
+        return c_in;
+    }
+    var c = c_in;
+    let lw = vec3<f32>(0.2126, 0.7152, 0.0722);
+    let el = max(dir.y, 0.0);
+    let cth = clamp(dot(dir, sun), -1.0, 1.0);
+
+    // (1) Daytime luminous coastal cerulean-azure & pale cyan-ivory horizon.
+    let day_w = smoothstep(0.08, 0.42, sun.y) * cw;
+    if (day_w > 0.001) {
+        let el_up = smoothstep(0.02, 0.34, el);
+        let blue_w = smoothstep(1.04, 1.80, c.b / max(c.r, 1e-6));
+        let gain_col = mix(vec3<f32>(0.93, 1.02, 1.06), vec3<f32>(0.70, 1.04, 1.18), el_up);
+        let c_cer = c * mix(vec3<f32>(1.0), gain_col, blue_w);
+        let l0 = dot(c, lw);
+        let l1 = max(dot(c_cer, lw), 1e-9);
+        let lum_lift = mix(1.08, 1.28, el_up);
+        let c_day = c_cer * ((l0 * lum_lift) / l1);
+        c = mix(c, c_day, day_w);
+    }
+
+    // (2) Golden-hour & twilight purification: velvety cobalt/indigo upper dome + clean warm
+    // golden-apricot / coral horizon band along solar azimuth.
+    let low_sun_w = smoothstep(0.36, 0.04, sun.y) * smoothstep(-0.14, -0.01, sun.y) * cw;
+    if (low_sun_w > 0.001) {
+        let l0 = dot(c, lw);
+        let twi_up = smoothstep(0.06, 0.32, el);
+        let away_sun = smoothstep(0.95, 0.58, cth);
+        let cobalt_w = low_sun_w * clamp(max(twi_up * (0.45 + 0.55 * away_sun), away_sun * smoothstep(0.02, 0.15, el)), 0.0, 1.0);
+        let c_cob = c * mix(vec3<f32>(1.0), vec3<f32>(0.74, 0.90, 1.26), cobalt_w);
+        let hor_sun = low_sun_w * smoothstep(0.28, 0.01, abs(dir.y)) * smoothstep(0.35, 0.92, cth);
+        let c_pur = c_cob * mix(vec3<f32>(1.0), vec3<f32>(1.06, 0.94, 0.95), hor_sun);
+        let l1 = max(dot(c_pur, lw), 1e-9);
+        let twi_lift = 1.0 + 0.14 * cobalt_w * smoothstep(0.14, 0.01, sun.y);
+        c = c_pur * ((l0 * twi_lift) / l1);
+    }
+
+    return max(c, vec3<f32>(0.0));
+}
+
 fn at_medium(h: f32) -> AtMedium {
+    let cw = at_cs_clean_w();
+    if (cw > 0.001) {
+        // (`--cloud-sculpt`) Clean Pacific maritime coastal air (AOD_550 ~ 0.034, marine boundary
+        // layer ~0.76 km, coastal Chappuis ozone ~360 DU): keeps midday sky crisp cerulean-azure
+        // and twilight upper sky velvety cobalt-indigo instead of dusty beige haze wash.
+        let m = vec4<f32>(
+            skyu.atmo_m.x * mix(1.0, 0.42, cw),
+            skyu.atmo_m.y * mix(1.0, 0.46, cw),
+            skyu.atmo_m.z * mix(1.0, 0.76, cw),
+            skyu.atmo_m.w,
+        );
+        let oz = vec4<f32>(
+            skyu.atmo_o.rgb * mix(vec3<f32>(1.0), vec3<f32>(1.36, 1.26, 1.0), cw),
+            skyu.atmo_o.w,
+        );
+        return at_medium_of(h, m, skyu.atmo_s, skyu.atmo_r, oz);
+    }
     return at_medium_of(h, skyu.atmo_m, skyu.atmo_s, skyu.atmo_r, skyu.atmo_o);
 }
 
@@ -144,7 +224,8 @@ fn at_ap_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let r0 = AT_R + max(skyu.eye.y, 1.0) * 0.001;
     let cth = dot(dir, sun);
     let p_ray = at_rayleigh_phase(cth);
-    let p_mie = at_mie_phase(cth);
+    let cw = at_cs_clean_w();
+    let p_mie = select(at_mie_phase(cth), mix(at_mie_phase(cth), at_mie_phase_cs(cth), cw), cw > 0.001);
     let reach = skyu.atmo_s.w;
     // (`--sky-fit`) the in-scattered light takes the sky's own gain in its direction, so far
     // ground fades into the fitted sky (the full march's gain on every slice: a stand-in).
@@ -176,7 +257,11 @@ fn at_ap_main(@builtin(global_invocation_id) gid: vec3<u32>) {
             trans = trans * st;
         }
         t_prev = t_end;
-        textureStore(at_ap_in, vec3<u32>(gid.xy, k), vec4<f32>(lum * fit_g, 1.0));
+        var out_lum = lum * fit_g;
+        if (cw > 0.001) {
+            out_lum = at_cs_grade(out_lum, dir, sun);
+        }
+        textureStore(at_ap_in, vec3<u32>(gid.xy, k), vec4<f32>(out_lum, 1.0));
         textureStore(at_ap_tr, vec3<u32>(gid.xy, k), vec4<f32>(trans, 1.0));
     }
 }
@@ -197,7 +282,8 @@ fn at_view_march(r: f32, dir: vec3<f32>, sun: vec3<f32>) -> vec3<f32> {
     var trans = vec3<f32>(1.0);
     let cth = dot(dir, sun);
     let p_ray = at_rayleigh_phase(cth);
-    let p_mie = at_mie_phase(cth);
+    let cw = at_cs_clean_w();
+    let p_mie = select(at_mie_phase(cth), mix(at_mie_phase(cth), at_mie_phase_cs(cth), cw), cw > 0.001);
     var t_prev = 0.0;
     for (var i = 0; i < steps; i = i + 1) {
         // Denser near the eye.
@@ -260,6 +346,9 @@ fn at_view_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     var lum = at_view_march(r, dir, sun);
     if (at_fit_on()) {
         lum = lum * at_fit_gain(r, dir, sun, lum);
+    }
+    if (at_cloud_sculpt_on()) {
+        lum = at_cs_grade(lum, dir, sun);
     }
     textureStore(at_out, vec2<i32>(gid.xy), vec4<f32>(lum, 1.0));
 }

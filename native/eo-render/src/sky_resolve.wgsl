@@ -455,10 +455,14 @@ fn rs_far_pull_back(vol_in: vec4<f32>, w: f32, sunward: f32) -> vec4<f32> {
     if (w <= 0.0) {
         return vol_in;
     }
+    let cs_on = skyu.cirrus.z > 2.5;
     let low_sun = smoothstep(0.45, 0.05, skyu.atmo.y);
-    let spec_tint = mix(vec3<f32>(0.78, 0.96, 1.22), mix(vec3<f32>(1.06, 0.98, 0.88), vec3<f32>(1.20, 0.96, 0.72), low_sun), sunward);
-    let lift_scale = mix(1.0, mix(0.44, 0.52, sunward), w);
-    let trans = mix(vol_in.a, pow(clamp(vol_in.a, 0.0, 1.0), 0.54), w);
+    let sun_warm = select(vec3<f32>(1.20, 0.96, 0.72), vec3<f32>(1.06, 0.98, 0.90), cs_on);
+    let spec_tint = mix(vec3<f32>(0.78, 0.96, 1.22), mix(vec3<f32>(1.06, 0.98, 0.88), sun_warm, low_sun), sunward);
+    let sun_lift = select(0.52, mix(0.46, 0.34, low_sun), cs_on);
+    let lift_scale = mix(1.0, mix(0.44, sun_lift, sunward), w);
+    let tr_pow = select(0.54, mix(0.54, 0.44, low_sun), cs_on);
+    let trans = mix(vol_in.a, pow(clamp(vol_in.a, 0.0, 1.0), tr_pow), w);
     let ins = vol_in.rgb * mix(vec3<f32>(1.0), spec_tint, w * 0.72) * lift_scale;
     return vec4<f32>(ins, trans);
 }
@@ -583,7 +587,7 @@ fn rs_aaa_vol(vol_in: vec4<f32>, uv: vec2<f32>, dist: f32, ray: vec3<f32>, d: f3
     // by pulling back excessive near-range milky warm/grey veil while converging smoothly to full
     // volume haze on far hills (8.2+ km) and horizon sky.
     let near_skyline = 1.0 - smoothstep(2200.0, 8200.0, dist);
-    let day_a = smoothstep(-0.02, 0.10, skyu.atmo.y);
+    let day_a = select(smoothstep(-0.02, 0.10, skyu.atmo.y), smoothstep(-0.05, 0.012, skyu.atmo.y), skyu.cirrus.z > 2.5);
     if (near_skyline <= 0.001 || day_a <= 0.001) {
         return vol_in;
     }
@@ -1028,12 +1032,15 @@ fn resolve_fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
                         sun_td = select(0.0, clamp(-sz - 1.0, 0.0, 1.0), sz < 0.0);
                     }
                 }
+                let cs_on = skyu.cirrus.z > 2.5;
                 let corona_td = mix(raw_td * 0.40, max(sun_td, raw_td * 0.30), smoothstep(0.06, 0.006, ang)) * beam_vis;
                 let rim_ang = max(ang - r * 0.85, 0.0);
-                let inner = exp(-rim_ang / 0.0055) * 0.075;
-                let mid = exp(-rim_ang / 0.026) * 0.0075;
-                let outer = exp(-rim_ang / 0.085) * 0.0011 * smoothstep(0.22, 0.08, ang);
-                let sun_col = mix(tr / max(lk_luma(tr), 1e-4), vec3<f32>(1.0), 0.35 * smoothstep(0.0, 0.18, su.y));
+                // (`--cloud-sculpt`) Compact optical diffraction aureole so golden-hour and sunset
+                // sun discs radiate cleanly without flooding the surrounding sky in milky beige glare.
+                let inner = exp(-rim_ang / select(0.0055, 0.0040, cs_on)) * select(0.075, 0.052, cs_on);
+                let mid = exp(-rim_ang / select(0.026, 0.0135, cs_on)) * select(0.0075, 0.0036, cs_on);
+                let outer = exp(-rim_ang / select(0.085, 0.038, cs_on)) * select(0.0011, 0.00028, cs_on) * smoothstep(select(0.22, 0.115, cs_on), select(0.08, 0.035, cs_on), ang);
+                let sun_col = mix(tr / max(lk_luma(tr), 1e-4), vec3<f32>(1.0), select(0.35, 0.22, cs_on) * smoothstep(0.0, 0.18, su.y));
                 c = c + sun_col * dl * (inner + mid + outer) * corona_td * smoothstep(-0.012, 0.004, el_s);
             }
         }

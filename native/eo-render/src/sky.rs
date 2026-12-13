@@ -3404,7 +3404,7 @@ impl SkyGpu {
         } else {
             atmo_g
         };
-        s.atmo_medium =[[atmo_m[0], atmo_m[1], atmo_m[2], 0.0], atmo_s, atmo_r, atmo_o, atmo_g];
+        s.atmo_medium =[[atmo_m[0], atmo_m[1], atmo_m[2], if o.cloud_sculpt { 1.0 } else { 0.0 }], atmo_s, atmo_r, atmo_o, atmo_g];
         let atmo_r0 = 6360.0_f32 + cam.eye.y.max(1.0) * 0.001_f32;
         s.atmo_view_key = Some((s.atmo_medium, [(m.sun.x as f32).to_bits(), (m.sun.y as f32).to_bits(), (m.sun.z as f32).to_bits()], atmo_r0.to_bits()));
         // (`--haze-medium`) how much the cinematic haze is the tables' medium: the physical

@@ -194,6 +194,15 @@ fn vol_veil_scale() -> f32 {
     return mix(1.0, 0.35, clamp(skyu.cloud3.x / 0.00435, 0.0, 1.0));
 }
 
+/// (`--cloud-sculpt`) Continuous heavy-rain / storm factor (0 in clear, fog, marine, drizzle,
+/// overcast; ramps cleanly over 6..16 mm/h under continuous decks so `weather=fog` stays untouched).
+fn vol_cs_storm() -> f32 {
+    if (!cl_cloud_sculpt_on()) {
+        return 0.0;
+    }
+    return smoothstep(6.0, 16.0, skyu.wet.z) * smoothstep(0.78, 0.94, skyu.cloud0.z);
+}
+
 /// Shared 2D San Francisco geographic marine-layer advection field (matches `lit_fog.wgsl`
 /// and `sky_resolve.wgsl` 1:1; zero extra texture binds).
 /// `sh_b` is the rolling top sheet value in `[0, 1]` (`0.5` when no sheet is bound).
@@ -581,11 +590,25 @@ fn vol_air_aerial(dir: vec3<f32>, dist: f32, eye_y: f32, has_veil: bool, wv: f32
     let urban = VOL_AIR_URBAN_EXT_KM * 0.001 * vol_air_mean_exp(eye_y * 0.001, (eye_y + dir.y * dl) * 0.001, VOL_AIR_URBAN_H_KM);
     let golden = skyu.atmo3.y * VOL_CINE_GOLDEN_GAIN * vol_cine_low_sun() * vol_cine_density(eye_y, eye_y + dir.y * dl);
     let near_ap = select(1.0, smoothstep(35.0, 260.0, dl), SF_PHOTOREAL);
-    let tau_x = select((urban + golden) * dl, (0.45 * urban + 0.55 * golden) * dl * near_ap, SF_PHOTOREAL);
+    var tau_x = select((urban + golden) * dl, (0.45 * urban + 0.55 * golden) * dl * near_ap, SF_PHOTOREAL);
+    let cs_clean = cl_cloud_sculpt_on() && !has_veil;
+    if (cs_clean) {
+        // (`--cloud-sculpt`) Keep `--air-lens` golden/urban delta light & complementary to the
+        // purified aerial LUT so low-sun foreground silhouettes (`02`, `07`, `08`) stay crisp.
+        tau_x = (0.30 * urban + 0.22 * golden) * dl * smoothstep(220.0, 1800.0, dl);
+    }
     if (tau_x > 1e-5) {
         let tg = exp(-tau_x * skyu.atmo_s.rgb);
         let col = vol_air_cine_sky(dir);
-        let lg = mix(col, vol_cine_direct(dir, col) * beam + col * VOL_CINE_SKY_SHARE, VOL_CINE_DIRECT_SHARE * vol_cine_day());
+        var lg = mix(col, vol_cine_direct(dir, col) * beam + col * VOL_CINE_SKY_SHARE, VOL_CINE_DIRECT_SHARE * vol_cine_day());
+        if (cs_clean) {
+            let cs_mu = dot(dir, skyu.atmo.xyz);
+            var cs_dir = skyu.sun_rad.xyz * sky_hg(cs_mu, 0.87) * smoothstep(0.42, 0.94, cs_mu) * beam;
+            let ld_cs = dot(cs_dir, vec3<f32>(0.2126, 0.7152, 0.0722));
+            let cap_cs = 1.05 * dot(col, vec3<f32>(0.2126, 0.7152, 0.0722));
+            cs_dir = select(cs_dir, cs_dir * (cap_cs / max(ld_cs, 1e-12)), ld_cs > cap_cs);
+            lg = mix(col, cs_dir + col * 0.25, 0.24 * vol_cine_day());
+        }
         ins = ins * tg + lg * (vec3<f32>(1.0) - tg);
         tr = tr * tg;
     }
@@ -607,6 +630,10 @@ fn vol_air_aerial(dir: vec3<f32>, dist: f32, eye_y: f32, has_veil: bool, wv: f32
     let cl = dot(lk_sky_dome(dh_dir), vec3<f32>(0.2126, 0.7152, 0.0722));
     let ph_ov_d = smoothstep(0.04, 0.18, skyu.atmo.y);
     var colw = mix(cw0, vec3<f32>(cl) * select(vec3<f32>(0.98, 1.0, 1.02), vec3<f32>(0.97, 0.995, 1.03), SF_PHOTOREAL), 0.7) * select(0.6, mix(0.60, 0.78, ph_ov_d), SF_PHOTOREAL);
+    let cs_storm = vol_cs_storm();
+    if (cs_storm > 0.001) {
+        colw = colw * mix(vec3<f32>(1.0), vec3<f32>(0.42, 0.48, 0.58), cs_storm);
+    }
     if (above_top > 0.0) {
         colw = mix(colw, mix(vec3<f32>(cl), vol_atmo_sky(dh_dir), skyu.atmo2.y), above_top);
     }
@@ -642,6 +669,8 @@ fn vol_spectral_air_ins(t: vec3<f32>, tl: f32) -> vec3<f32> {
 fn vol_aerial(dir: vec3<f32>, dist: f32, eye_y: f32) -> vec4<f32> {
     let dh = dir.y * dist;
     let cine = vol_cine_on();
+    let cs_on = cl_cloud_sculpt_on();
+    let cs_storm = vol_cs_storm();
     // the weather's own extinction lives under its deck or marine layer: none for an
     // eye 200 m over the low deck's top (the fog sea seen from above went hazy blue)
     // 1 (the eye's height no longer switches it off): the in-layer share of the path
@@ -664,7 +693,11 @@ fn vol_aerial(dir: vec3<f32>, dist: f32, eye_y: f32) -> vec4<f32> {
         let hi_y = max(eye_y, y1);
         let inside = select(clamp((ptop - lo_y) / max(hi_y - lo_y, 1e-3), 0.0, 1.0), 1.0, hi_y <= ptop);
         let drizzle_near = select(1.0, smoothstep(18.0, 85.0, dist), SF_PHOTOREAL && skyu.atmo3.w > 1200.0);
-        wv = skyu.atmo3.x * wk * vol_veil_scale() * drizzle_near * (1.0 - exp(-3.0 * dist * inside / max(skyu.atmo3.w, 1.0)));
+        let vis_far = max(skyu.atmo3.w, 1.0) * mix(1.0, 3.4, cs_storm);
+        wv = skyu.atmo3.x * wk * vol_veil_scale() * drizzle_near * (1.0 - exp(-3.0 * dist * inside / vis_far));
+        if (cs_storm > 0.001) {
+            wv = wv * mix(1.0, 0.72, cs_storm);
+        }
         if (SF_PHOTOREAL && skyu.wet.x > 0.02 && skyu.atmo.y > 0.02) {
             // Subtle cool coastal drizzle mist veil on far Embarcadero skyline (`dist > 105 m`
             // so midground median palm trunks/crowns stay crisp dark wet olive; Card 5 Pin 9).
@@ -691,6 +724,9 @@ fn vol_aerial(dir: vec3<f32>, dist: f32, eye_y: f32) -> vec4<f32> {
         let cl = dot(lk_sky_dome(dh_dir), vec3<f32>(0.2126, 0.7152, 0.0722));
         let ph_ov_d = smoothstep(0.04, 0.18, skyu.atmo.y);
         var colw = mix(cw0, vec3<f32>(cl) * select(vec3<f32>(0.98, 1.0, 1.02), vec3<f32>(0.99, 1.00, 1.015), SF_PHOTOREAL), 0.7) * select(0.6, mix(0.60, 0.86, ph_ov_d), SF_PHOTOREAL);
+        if (cs_storm > 0.001) {
+            colw = colw * mix(vec3<f32>(1.0), vec3<f32>(0.42, 0.48, 0.58), cs_storm);
+        }
         if (above_top > 0.0) {
             let cs = vol_atmo_sky(dh_dir);
             colw = mix(colw, mix(vec3<f32>(cl), cs, skyu.atmo2.y), above_top);
@@ -715,7 +751,12 @@ fn vol_aerial(dir: vec3<f32>, dist: f32, eye_y: f32) -> vec4<f32> {
     var aer = skyu.atmo3.y;
     if (cine) {
         dens = vol_cine_density(eye_y, eye_y + dh);
-        aer = vol_cine_aerosol();
+        aer = select(vol_cine_aerosol(), skyu.atmo3.y * (1.0 + 0.14 * vol_cine_low_sun()), cs_on && !has_veil);
+        if (cs_on && !has_veil) {
+            // Preserve crisp architectural contrast on near-to-mid skyline & Bay Bridge (`< 3.5 km`)
+            // while staying complementary to `rs_aaa_vol` and converging to full coastal horizon haze.
+            aer = aer * mix(0.68, 1.0, smoothstep(700.0, 4600.0, dist));
+        }
     }
     let ray = AT_RAY * 0.001 * exp(-max(eye_y + 0.5 * dh, 0.0) / 8000.0);
     // (`--spectral-air`) the aerosol by its Angstrom law in each channel (`atmo_s`, 1 at 550 nm)
@@ -735,18 +776,34 @@ fn vol_aerial(dir: vec3<f32>, dist: f32, eye_y: f32) -> vec4<f32> {
         let ta = aer * dens * dist;
         let tr = dot(ray, vec3<f32>(0.2126, 0.7152, 0.0722)) * dist;
         let share = ta / max(ta + tr, 1e-12);
-        var direct = vol_cine_direct(dir, col);
-        if (SF_AIR_LENS) {
-            // (`--air-lens`) the key's phase in the haze by the beam through the deck (`cloud1.w`):
-            // capped under the sky's 2.5 x, a veiled sun drew a flat white disc in the haze
-            // before the drizzle deck.
-            direct = direct * clamp(skyu.cloud1.w, 0.0, 1.0);
-        }
-        // x the path's transmittance: a far point hazed out meets the sky drawn behind it (the
-        // sky pixels take no phase term; at full weight the far land stood darker than the sky
-        // above it away from the sun, a line along the horizon from the air).
         let tv = dot(t, vec3<f32>(0.2126, 0.7152, 0.0722));
-        col = mix(col, direct + col * VOL_CINE_SKY_SHARE, VOL_CINE_DIRECT_SHARE * share * vol_cine_day() * tv);
+        if (cs_on && !has_veil) {
+            // (`--cloud-sculpt`) Tight-forward coastal aerosol glow: eliminates the wide 2.5x milky
+            // beige/peach glare veil over the Bay Bridge anchorage tower (`08`), skyline (`02`, `07`),
+            // and backlit clouds while preserving seamless horizon blending.
+            let cs_mu = dot(dir, skyu.atmo.xyz);
+            var cs_dir = skyu.sun_rad.xyz * sky_hg(cs_mu, 0.87) * smoothstep(0.35, 0.94, cs_mu);
+            let ld_cs = dot(cs_dir, vec3<f32>(0.2126, 0.7152, 0.0722));
+            let cap_cs = 1.10 * dot(col, vec3<f32>(0.2126, 0.7152, 0.0722));
+            cs_dir = select(cs_dir, cs_dir * (cap_cs / max(ld_cs, 1e-12)), ld_cs > cap_cs);
+            if (SF_AIR_LENS) {
+                cs_dir = cs_dir * clamp(skyu.cloud1.w, 0.0, 1.0);
+            }
+            let near_gr = select(1.0, smoothstep(450.0, 1800.0, dist), vol_god_rays_on());
+            col = mix(col, cs_dir + col * 0.25, 0.28 * share * vol_cine_day() * tv * near_gr);
+        } else {
+            var direct = vol_cine_direct(dir, col);
+            if (SF_AIR_LENS) {
+                // (`--air-lens`) the key's phase in the haze by the beam through the deck (`cloud1.w`):
+                // capped under the sky's 2.5 x, a veiled sun drew a flat white disc in the haze
+                // before the drizzle deck.
+                direct = direct * clamp(skyu.cloud1.w, 0.0, 1.0);
+            }
+            // x the path's transmittance: a far point hazed out meets the sky drawn behind it (the
+            // sky pixels take no phase term; at full weight the far land stood darker than the sky
+            // above it away from the sun, a line along the horizon from the air).
+            col = mix(col, direct + col * VOL_CINE_SKY_SHARE, VOL_CINE_DIRECT_SHARE * share * vol_cine_day() * tv);
+        }
     }
     let tl = dot(t, vec3<f32>(0.2126, 0.7152, 0.0722));
     // (`--spectral-air`) the in-scatter's weight in each channel, 1 - T(lambda): the far air's
@@ -781,6 +838,9 @@ fn vol_aerial(dir: vec3<f32>, dist: f32, eye_y: f32) -> vec4<f32> {
     // it stood dark against it.
     let ph_ov_d = smoothstep(0.04, 0.18, skyu.atmo.y);
     var colw = mix(cw0, vec3<f32>(cl) * select(vec3<f32>(0.98, 1.0, 1.02), vec3<f32>(0.97, 0.995, 1.03), SF_PHOTOREAL), 0.7) * select(0.6, mix(0.60, 0.78, ph_ov_d), SF_PHOTOREAL);
+    if (cs_storm > 0.001) {
+        colw = colw * mix(vec3<f32>(1.0), vec3<f32>(0.42, 0.48, 0.58), cs_storm);
+    }
     // seen from above, the fog is its sunlit top: the dome's low-sky brightness, neutral
     if (skyu.atmo2.x > 0.5) {
         // the sky's own horizon colour (its blue-white), so the fog sea meets the sky with no hue step
@@ -1345,9 +1405,15 @@ fn vol_main(@builtin(global_invocation_id) gid: vec3<u32>) {
             let s1 = min(dist, VOL_CINE_SHADE_FAR_M);
             if (s1 > s0 + 1.0) {
                 let alt_deg = asin(clamp(skyu.atmo.y, -1.0, 1.0)) * 57.29578;
-                let gr_gain = mix(0.28, 0.62, smoothstep(28.0, 6.0, alt_deg) * smoothstep(-3.0, 0.5, alt_deg)) * smoothstep(-3.0, 1.5, alt_deg);
+                let cs_on_gr = cl_cloud_sculpt_on();
+                let cs_clear_air = cs_on_gr && skyu.atmo3.x < 0.5 && skyu.cloud3.x <= 0.0002;
+                let cs_beam_ok = select(1.0, smoothstep(0.04, 0.25, skyu.cloud1.w), cs_on_gr && skyu.wet.z > 6.0);
+                let gr_gain = mix(0.28, 0.62, smoothstep(28.0, 6.0, alt_deg) * smoothstep(-3.0, 0.5, alt_deg))
+                    * smoothstep(-3.0, 1.5, alt_deg) * cs_beam_ok * select(1.0, 0.28, cs_clear_air);
                 if (gr_gain > 0.001) {
-                    let ph_sun = min(0.80 * sky_hg(cos_sun, 0.78) + 0.20 * sky_hg(cos_sun, -0.25), 2.8);
+                    let ph_base = min(0.80 * sky_hg(cos_sun, 0.78) + 0.20 * sky_hg(cos_sun, -0.25), 2.8);
+                    let ph_cs = min(sky_hg(cos_sun, 0.88), 2.2) * smoothstep(0.45, 0.94, cos_sun);
+                    let ph_sun = select(ph_base, ph_cs, cs_clear_air);
                     let sun_cap = max(lk_luma(key), 0.1) * 1.45;
                     var tr_far = 1.0;
                     if (s0 > 0.0) {
@@ -1481,6 +1547,7 @@ fn vol_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 
     let above = eye.y > skyu.cloud0.y;
+    let cs_storm = vol_cs_storm();
     // (B) The marine layer: a bank whose top rolls over the hills.
     let top_max = skyu.cloud3.y + skyu.cloud3.z + select(0.0, 45.0, marine_on);
     if (sky_on(bits, SKY_FOG) && (skyu.cloud3.x > 0.0 || skyu.cloud3.w > 0.0)) {
@@ -1535,6 +1602,9 @@ fn vol_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                     let fq = textureSampleLevel(vol_noise, vol_rep, (p + vec3<f32>(skyu.cloud4.x, 0.0, skyu.cloud4.y)) / 600.0, 1.0);
                     sig = mp.x * smoothstep(top, top - mp.z, p.y) * (0.55 + 0.9 * s.a) * (0.30 + 1.15 * fq.r) * (0.72 + 0.56 * fq.g);
                 }
+                if (cs_storm > 0.001) {
+                    sig = sig * mix(1.0, 0.18, cs_storm);
+                }
                 if (sig > 0.0) {
                     let below = max(top - p.y, 0.0);
                     let tau = sig * below / max(vol_l.y, 0.035);
@@ -1549,7 +1619,10 @@ fn vol_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                     }
                     let sun = key * vol_ms(tau, cos_sun) * 2.5 * vol_cloud_t(p) * shade * mix(0.24, 1.0, shadow_v);
                     let fr = clamp(1.0 - below / 250.0, 0.0, 1.0);
-                    let amb = (mix(skyu.amb_base.xyz, skyu.amb_top.xyz, fr) + vol_extra_amb(p, dir)) * (0.45 + 0.55 * fr);
+                    var amb = (mix(skyu.amb_base.xyz, skyu.amb_top.xyz, fr) + vol_extra_amb(p, dir)) * (0.45 + 0.55 * fr);
+                    if (cs_storm > 0.001) {
+                        amb = amb * mix(vec3<f32>(1.0), vec3<f32>(0.44, 0.50, 0.60), cs_storm);
+                    }
                     let a = 1.0 - exp(-sig * dt);
                     L = L + T * (sun + amb) * a;
                     T = T * (1.0 - a);
@@ -1580,8 +1653,8 @@ fn vol_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
         if (t1 > 0.0 && eye.y < base) {
             let storm_r = smoothstep(10.0, 22.0, rate);
-            let sig_r = 3.912 / mix(6200.0, 2100.0, clamp(rate / 22.0, 0.0, 1.0));
-            let flash_r = clamp(skyu.wind.w + select(0.0, 0.16, rate >= 19.0), 0.0, 1.0);
+            let sig_r = 3.912 / mix(6200.0, 2100.0, clamp(rate / 22.0, 0.0, 1.0)) * mix(1.0, 0.30, cs_storm);
+            let flash_r = clamp(skyu.wind.w + select(select(0.0, 0.16, rate >= 19.0), 0.0, cl_cloud_sculpt_on()), 0.0, 1.0);
             let amb = mix(skyu.amb_base.xyz, skyu.amb_top.xyz, 0.5) * 0.90
                 * (vec3<f32>(1.0) + vec3<f32>(0.55, 0.74, 1.25) * flash_r * 1.15);
             let wdir = normalize(skyu.wind.xy + vec2<f32>(1e-4, 0.0));
@@ -1605,14 +1678,20 @@ fn vol_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                 // Low wind-driven mist sheets hugging street canyons & Bay during heavy downpours/storms.
                 let mist_h = exp(-max(q.y, 0.0) / 170.0) * smoothstep(6.0, 18.0, rate);
                 let mist_n = textureSampleLevel(vol_sheet, vol_rep, (q.xz + skyu.cloud2.xy * 1.15) / 960.0, 2.0).g;
-                let mist_sig = (0.00055 * mist_h) * smoothstep(0.22, 0.78, mist_n) * smoothstep(35.0, 240.0, tt);
-                let up = mix(1.0, mix(0.46, 0.26, storm_r), smoothstep(0.04, 0.22, dir.y));
+                let mist_sig = (0.00055 * mist_h) * smoothstep(0.22, 0.78, mist_n) * smoothstep(35.0, 240.0, tt) * mix(1.0, 0.12, cs_storm);
+                let up_hi = mix(mix(0.46, 0.26, storm_r), 0.08, cs_storm);
+                let up = mix(1.0, up_hi, smoothstep(select(0.04, 0.03, cs_storm > 0.001), select(0.22, 0.18, cs_storm > 0.001), dir.y));
                 let sig = sig_r * (0.12 + 2.05 * cell * cell) * up * smoothstep(base, base - 140.0, q.y) + mist_sig;
                 if (sig > 1e-6) {
                     let a = 1.0 - exp(-sig * dt);
                     let mist_share = mist_sig / sig;
-                    let shaft_col = mix(vec3<f32>(0.94, 0.99, 1.06), vec3<f32>(0.60, 0.67, 0.78), cell * (0.72 + 0.28 * storm_r));
-                    let mist_col = vec3<f32>(0.86, 0.92, 1.00);
+                    var shaft_col = mix(vec3<f32>(0.94, 0.99, 1.06), vec3<f32>(0.60, 0.67, 0.78), cell * (0.72 + 0.28 * storm_r));
+                    var mist_col = vec3<f32>(0.86, 0.92, 1.00);
+                    if (cs_storm > 0.001) {
+                        let st_shaft = mix(vec3<f32>(0.46, 0.52, 0.62), vec3<f32>(0.22, 0.27, 0.36), cell);
+                        shaft_col = mix(shaft_col, st_shaft, cs_storm);
+                        mist_col = mix(mist_col, vec3<f32>(0.42, 0.48, 0.58), cs_storm);
+                    }
                     L = L + T * amb * mix(shaft_col, mist_col, mist_share * 0.65) * a;
                     T = T * (1.0 - a);
                 }
@@ -1887,6 +1966,9 @@ fn vol_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                 }
             }
         }
+        let cs_t_pre = T;
+        var cs_march_tm = 18000.0;
+        var cs_march_a = 0.0;
         if (march && vc_on) {
             // ---- `--volumetric-clouds` physical multi-bounce ambient & outer-skin-refined raymarch ----
             // Respect partial high-veil solar attenuation on broken rain/sunshower decks (`beam < 1.0`,
@@ -1967,7 +2049,17 @@ fn vol_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                 // ---- `--cloud-sculpt`: tightened surface-shell raymarch + 3D radiance cache ----
                 let cs_sig_max = skyu.cloud1.x * skyu.cloud0.w * CS_DENSITY * mix(1.0, 0.64, night_w * (1.0 - strat * 0.7));
                 let cs_max_steps = select(select(min(base_budget + 24, 112), (base_budget * 3) / 4 + 12, t0 > 16000.0), base_budget / 2 + 8, t0 > 34000.0);
-                let cs_steps = select(select(cs_max_steps, min(cs_max_steps, 46), night_w > 0.5), min(cs_max_steps, 36), strat > 0.45);
+                // Continuous storm/fog stratus decks saturate cleanly in <= 28 steps (`fog_elevated_sweep`/`rain_street_walk`).
+                let cs_steps = select(select(cs_max_steps, min(cs_max_steps, 46), night_w > 0.5), min(cs_max_steps, 28), strat > 0.45);
+                let cs_strat_step = mix(1.0, 1.38, smoothstep(0.45, 0.85, strat));
+                // Luminous cool periwinkle-slate sky-bounce floor for backlit golden-hour cloud bellies
+                // (`02`, `07`): prevents crushed charcoal-black undersides while leaving storm (`strat=1`)
+                // and post-sunset twilight (`08`) dramatic and deep.
+                let cs_back_gold = low_sun * smoothstep(-0.015, 0.06, skyu.atmo.y) * (1.0 - strat * 0.90) * (1.0 - night_w) * (0.35 + 0.65 * back_w);
+                let cs_bot_fill = mix(sk_amb, vc_side, 0.45) * vec3<f32>(0.88, 0.94, 1.14) * (0.28 * cs_back_gold);
+                let cs_vc_top = vc_top * mix(1.0, 1.06, day_hi * (1.0 - strat));
+                let cs_vc_side = vc_side * mix(1.0, 1.04, day_hi * (1.0 - strat));
+                let cs_vc_bot = vc_bot + cs_bot_fill;
                 var col_held = vec3<f32>(-1.0);
                 for (var i = 0; i < cs_steps; i = i + 1) {
                     if (t >= t1) {
@@ -1975,7 +2067,7 @@ fn vol_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                     }
                     let dt_skip = clamp(24.0 + 0.0065 * t + 0.0150 * max(t - 12000.0, 0.0), 24.0, 1100.0);
                     // Tightened surface-shell step resolves crisp 25-80 m cauliflower teeth & backlit wisps.
-                    let dt_hit = clamp(13.0 + 0.0033 * t + 0.0092 * max(t - 10000.0, 0.0), 13.0, 460.0);
+                    let dt_hit = clamp(13.0 + 0.0033 * t + 0.0092 * max(t - 10000.0, 0.0), 13.0, 460.0) * cs_strat_step;
                     let dt = select(dt_skip, dt_hit, fine > 0);
                     let pp = eye + dir * t;
                     let ht = t * hl;
@@ -2015,7 +2107,7 @@ fn vol_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                     }
                     var d_val = mf.x;
                     var cav = 0.5 + 0.45 * mf.z;
-                    let want_f = Tc > 0.20 && (is_day_lit || low_sun > 0.04 || t < 14000.0);
+                    let want_f = Tc > 0.20 && !(strat > 0.65 && t > 6000.0) && (is_day_lit || low_sun > 0.04 || t < 14000.0);
                     if (d_val > -skirt && d_val < 0.48) {
                         let bd = cs_boundary_detail(pc, d_val, mf.y, mf.z, strat, t, fp, want_f);
                         d_val = bd.x;
@@ -2051,7 +2143,7 @@ fn vol_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                             );
                             col = cs_scatter(
                                 pc, cl_l, cl_cs, rho, mf.y, mf.z, cav, t, fp, lod,
-                                cs_sig_max, e_sun, vc_top + alpen, vc_side + alpen * 0.76, vc_bot + extra_a,
+                                cs_sig_max, e_sun, cs_vc_top + alpen, cs_vc_side + alpen * 0.76, cs_vc_bot + extra_a,
                                 sun_under, spike_w, low_sun, night_w, strat, Tc > 0.18 && night_w < 0.5, veil_bs,
                             );
                             col_held = col;
@@ -2212,24 +2304,38 @@ fn vol_main(@builtin(global_invocation_id) gid: vec3<u32>) {
             }
             let t_m = select(t0, tw / max(twt, 1e-6), twt > 1e-6);
             let alpha = 1.0 - Tc;
-                // (`--cloud-sculpt`) Subtle 3D volumetric cloud-shadow air shafts through clear air
-                // sampled directly from `cl_light3d.r`.
-                if (cl_cloud_sculpt_on() && sky_on(bits, SKY_SHAFTS) && atmo_on && !above) {
-                    let travel_air = min(select(18000.0, t_m, alpha > 0.05), dist);
-                    let sh3 = cs_air_shafts(eye, dir, cl_l, cl_cs, travel_air, jit, heavy, low_sun, strat);
-                    cl_sh_att = sh3.a;
-                    Lc = Lc * sh3.a;
-                    if (!cl_defer) {
-                        L = L * sh3.a + T * sh3.rgb;
-                    } else {
-                        L = L * sh3.a + T * sh3.rgb * (1.0 - alpha);
-                        Lc = Lc + sh3.rgb * alpha;
-                    }
-                }
+            cs_march_tm = t_m;
+            cs_march_a = alpha;
             if (alpha > 0.0005) {
                 let cie = 0.72 * (1.0 + 1.8 * clamp(dir.y, 0.0, 1.0)) / 2.8;
                 Lc = Lc * mix(1.0, max(cie, 0.34), select(strat, 0.0, above));
                 if (!above && strat > 0.0) {
+                    if (cl_cloud_sculpt_on() && cs_storm > 0.001) {
+                        // (`--cloud-sculpt`) Preserve 3D volumetric convective storm bank relief from
+                        // `cs_macro_sdf`/`cs_scatter` without 2D `roll_b` stripes or bright flat `deck`
+                        // washout. Add gentle isotropic mesoscale charcoal depth + cool silver-slate
+                        // coastal light breaks near the low horizon (`06_storm_sf.jpg`).
+                        let pb = eye + dir * t0;
+                        let wb = pb.xz + skyu.cloud2.xy;
+                        let lod_b = clamp(log2(max(vol_footprint(t0), 1.0) / 32.0), 1.0, 3.2);
+                        let nb = textureSampleLevel(cl_base, vol_rep, vec3<f32>(wb.x, base * 0.6, wb.y) / 4200.0, lod_b);
+                        let meso = smoothstep(0.24, 0.78, 0.65 * nb.r + 0.35 * nb.g);
+                        let gl = dot(Lc, vec3<f32>(0.2126, 0.7152, 0.0722));
+                        let storm_col = vec3<f32>(0.84, 0.90, 1.04);
+                        let hor_break = (1.0 - smoothstep(0.02, 0.22, dir.y)) * (0.55 + 0.45 * (1.0 - meso));
+                        let ov_dark = mix(0.68, 0.48, smoothstep(0.08, 0.32, dir.y)) * mix(1.08, 0.78, meso);
+                        let st_gain = mix(ov_dark, 0.98, hor_break * 0.52);
+                        Lc = mix(Lc, gl * storm_col, 0.36 * cs_storm) * mix(1.0, st_gain, cs_storm);
+                        // Live thunderstorm sheet lightning ONLY when a real flash fires (`wind.w > 0.02`).
+                        let live_f = skyu.wind.w;
+                        if (skyu.wet.z >= 19.0 && live_f > 0.02) {
+                            let lu = mix(skyu.amb_base.xyz, skyu.amb_top.xyz, 0.5) * 0.75;
+                            let f_m = clamp(1.0 - meso, 0.06, 1.0);
+                            let fissure = f_m * f_m;
+                            let flash_col = vec3<f32>(0.54, 0.78, 1.48) * max(lk_luma(lu), 0.045);
+                            Lc = Lc + alpha * flash_col * fissure * live_f * 3.8;
+                        }
+                    } else {
                     // Dry overcast, rain & storm cumulonimbus base sculpture: multi-scale brooding
                     // thunderhead cores + 3.2:1 wind-sheared shelf/arcus roll bands + hanging mammatus
                     // convective pouches alternating with luminous silver-steel storm rifts.
@@ -2280,6 +2386,7 @@ fn vol_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                         let flash_col = vec3<f32>(0.52, 0.78, 1.52) * max(lk_luma(lu), 0.055);
                         Lc = Lc + alpha * flash_col * cell_glow * fissure * sheet_e * mix(1.0, 2.4, smoothstep(0.05, 0.5, live_f));
                     }
+                    }
                 }
                 // (`--deck-law`) a dry continuous deck from below: not the march's light (its
                 // long low paths gathered as much as the short one overhead, and the dome came
@@ -2313,7 +2420,7 @@ fn vol_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                         let scud_rate = smoothstep(5.0, 20.0, skyu.wet.z) * smoothstep(0.04, 0.16, dir.y);
                         let wdir_s = normalize(skyu.wind.xy + vec2<f32>(1.0, 0.35) * 0.25);
                         let wperp_s = vec2<f32>(-wdir_s.y, wdir_s.x);
-                        let base_scud = mix(skyu.amb_base.xyz, skyu.amb_top.xyz, 0.25) * 0.85;
+                        let base_scud = mix(skyu.amb_base.xyz, skyu.amb_top.xyz, 0.25) * 0.85 * mix(1.0, 0.65, cs_storm);
                         let scud_core = base_scud * mix(vec3<f32>(0.24, 0.28, 0.36), vec3<f32>(0.15, 0.19, 0.28), scud_rate)
                             * (1.0 + vec3<f32>(0.55, 0.75, 1.35) * skyu.wind.w * 2.0);
                         let scud_edge = base_scud * mix(vec3<f32>(0.32, 0.37, 0.46), vec3<f32>(0.22, 0.27, 0.37), scud_rate);
@@ -2377,6 +2484,13 @@ fn vol_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                     // sky's horizon luminance (Koschmieder 1924: the air light of an infinite path is
                     // the horizon sky's), Lz / phi(0) of the law (a third of the zenith).
                     behind = mix(behind, vec3<f32>(law_lz * vol_deck_gradation(0.0)), law_w);
+                    if (cl_cloud_sculpt_on() && cs_storm > 0.001) {
+                        // Replace unveiled clear-sky solar glare behind distant storm clouds with
+                        // glare-free brooding coastal storm horizon radiance (cool silver-slate).
+                        let st_lum = max(lk_luma(mix(skyu.amb_base.xyz, skyu.amb_top.xyz, 0.45)), 0.035);
+                        let st_hz = vec3<f32>(st_lum) * vec3<f32>(0.50, 0.56, 0.68) * (0.72 + 0.28 * (1.0 - smoothstep(0.0, 0.25, dir.y)));
+                        behind = mix(behind, st_hz, cs_storm);
+                    }
                     if (cl_cloud_sculpt_on() && atmo_on && skyu.atmo3.x < 0.5 && law_w < 0.01) {
                         // Exact physical elevated-path `[0, t_m]` aerial perspective matching `cl_defer` 1:1
                         // across `dir.y = 0` so clouds sit naturally inside Earth Online's real atmosphere!
@@ -2565,107 +2679,195 @@ fn vol_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                 T = T * (1.0 - alpha);
             }
         }
+        // (`--cloud-sculpt`) 3D volumetric crepuscular air shafts & cool shadow corridors:
+        // single call site covering both open sky gaps AND below-base Bay/skyline sightlines.
+        if (vc_on && cl_cloud_sculpt_on() && sky_on(bits, SKY_SHAFTS) && atmo_on && !above) {
+            let travel_air = min(mix(18000.0, cs_march_tm, smoothstep(0.04, 0.35, cs_march_a)), dist);
+            let low_sun_sh = smoothstep(0.42, 0.04, skyu.atmo.y) * smoothstep(-0.08, 0.02, skyu.atmo.y);
+            let sh3 = cs_air_shafts(eye, dir, cl_l, cl_cs, travel_air, jit, heavy, low_sun_sh, strat);
+            cl_sh_att = sh3.a;
+            if (!cl_defer) {
+                L = L * sh3.a + cs_t_pre * sh3.rgb;
+            } else {
+                L = L * sh3.a + cs_t_pre * sh3.rgb * (1.0 - cl_a);
+                cl_rad = cl_rad * sh3.a + sh3.rgb * cl_a;
+            }
+        }
         // (D) The high deck: one sheet at its altitude, sky only; lit by the same
         // sun as the low deck (the atmosphere's transmittance at its own height, the same
         // phase and octaves), so the two layers agree and the high one keeps the sun longest.
         if (high && vc_on && cl_cloud_sculpt_on()) {
-            // (`--cloud-sculpt`) Real-world gossamer cirrostratus & feathery cirrus fibratus
-            // (`9.5 km` ice deck, exact 51.2 km wrap, zero low-res 64^3 smudges, zero ridged worms):
-            //  * Broad sparse synoptic systems (`vol_sheet.b` lattice-4 at 51.2 km) leave 75-85% pure sky.
-            //  * Soft, curl-draped milky gossamer veils (`vol_sheet.g` lattice-6 at 51.2 x 25.6 km)
-            //    frayed into fine feathery ice wisps (`vc_weather.b` 512^2 + `vol_sheet.a`).
-            //  * True thin-cirrus optical depth (`0.04..0.18`), strong forward ice scattering so
-            //    twilight cirrus glows softly near the sun and whispers quietly into dark dusk away.
-            if (T > 0.004 && dir.y > 0.03) {
+            // (`--cloud-sculpt`) Two-tier high-altitude clouds (strict Beer-Lambert, ZERO 64^3
+            // `vc_detail` smudges, ZERO parallel ridged worms, ZERO bright anti-solar twilight blotches):
+            //  * Layer D1 (6.5 km, golden hour & twilight ONLY): crisp perspective-foreshortened
+            //    sunset altocumulus/cirrostratus ribbons toward the solar horizon (`07`, `08`).
+            //  * Layer D2 (9.5 km): feathery wind-combed cirrus fibratus / uncinus powered by
+            //    512^2 `vc_weather.a` ice silk + 256^2 `vol_sheet` + 128^2 `cl_curl` (`01`, `02`, `04`, `05`, `08`).
+            if (T > 0.004 && dir.y > 0.012) {
                 let night_d = smoothstep(0.08, 0.52, skyu.night.z);
                 let low_sun_d = (1.0 - smoothstep(-0.02, 0.36, skyu.atmo.y)) * smoothstep(-0.12, -0.01, skyu.atmo.y);
                 let fair_c = (1.0 - smoothstep(0.20, 0.65, strat)) * (1.0 - 0.90 * night_d);
                 if (fair_c > 0.005) {
-                    let ci2_active = vol_ci2_on() && skyu.cirrus.y > 0.0;
-                    let ci_amt = clamp(skyu.cirrus.y, 0.0, 1.0);
-                    let ci_alt = select(max(skyu.cloud1.y, 9200.0), max(skyu.cirrus.x, 9500.0), ci2_active);
-                    let t = cl_hit(eye.y, dir, ci_alt, false);
-                    if (t > 0.0 && t < 245000.0) {
-                        let p = eye + dir * t;
-                        let qh = p.xz + skyu.cloud2.zw;
-                        // SW -> NE Pacific jet axis (exact 51.2 km periodic wrap on u, v).
-                        let ax = vec2<f32>(0.70710678, -0.70710678);
-                        let u = qh.x - qh.y;
-                        let v = qh.x + qh.y;
-                        let dh = dir.xz / max(length(dir.xz), 1e-4);
-                        let endon = abs(dot(dh, ax));
-                        let side = 1.0 - smoothstep(0.74, 0.95, endon);
-                        let f0 = max(vol_footprint(t) * 0.5, 1.0);
-                        let fv = f0 * max(endon, sqrt(max(1.0 - endon * endon, 0.0)) / max(abs(dir.y), 0.05));
+                    let w_len = length(skyu.wind.xy);
+                    let w_unit = select(vec2<f32>(0.70710678, -0.70710678), skyu.wind.xy / max(w_len, 1e-4), w_len > 0.2);
+                    let jet_ax = normalize(mix(vec2<f32>(0.70710678, -0.70710678), w_unit, 0.35));
+                    let jet_px = vec2<f32>(-jet_ax.y, jet_ax.x);
+                    let l_xz = normalize(vec2<f32>(cl_l.x, cl_l.z) + vec2<f32>(1e-5, 0.0));
 
-                        // Broad synoptic patch mask (lattice-4 `vol_sheet.b` over 51.2 km -> ~13 km systems):
-                        // keeps 75-85% of the sky completely clean and open.
-                        let l_env = clamp(log2(max(fv, 1.0) * 256.0 / 51200.0), 0.5, 3.5);
-                        let env_s = textureSampleLevel(vol_sheet, vol_rep, vec2<f32>(u / 51200.0, v / 51200.0) + vec2<f32>(0.23, 0.67), l_env);
-                        let env_raw = 0.72 * env_s.b + 0.28 * env_s.g;
-                        let lo_e = select(0.58, mix(0.76, 0.44, ci_amt), ci2_active);
-                        let env = smoothstep(lo_e, lo_e + 0.34, env_raw);
-                        if (env > 0.004) {
-                            // Organic 2-scale divergence-free curl advection bends wisps naturally without repetition.
-                            let curl1 = textureSampleLevel(cl_curl, vol_rep, vec2<f32>(u / 51200.0, v / 25600.0) + vec2<f32>(0.11, 0.37), clamp(log2(max(fv, 1.0) * 128.0 / 25600.0), 0.5, 3.0)).rg - 0.5;
-                            let curl2 = textureSampleLevel(cl_curl, vol_rep, vec2<f32>(u / 12800.0, v / 12800.0) + vec2<f32>(0.53, 0.19), clamp(log2(max(fv, 1.0) * 128.0 / 12800.0), 0.0, 3.0)).rg - 0.5;
-                            let uf = u + (curl1.x * 3200.0 + curl2.x * 780.0) * side;
-                            let vf = v + (curl1.y * 2200.0 + curl2.y * 540.0) * side;
+                    // ---- Layer D1: 6.5 km sunset altocumulus / cirrostratus ribbons (low sun / twilight only) ----
+                    let sunset_band = smoothstep(0.20, 0.03, skyu.atmo.y) * smoothstep(-0.085, -0.008, skyu.atmo.y) * fair_c;
+                    let az_sun = smoothstep(-0.08, 0.56, cl_cs);
+                    let el_band = smoothstep(0.012, 0.055, dir.y) * (1.0 - smoothstep(0.24, 0.44, dir.y));
+                    if (sunset_band > 0.01 && az_sun > 0.01 && el_band > 0.01 && T > 0.008) {
+                        let t_ac = cl_hit(eye.y, dir, 6500.0, false);
+                        if (t_ac > 0.0 && t_ac < 225000.0) {
+                            let p_ac = eye + dir * t_ac;
+                            let qa = p_ac.xz + skyu.cloud2.zw * 0.72;
+                            // Orient ribbons naturally across the sunset horizon with gentle wind coupling.
+                            let rib_ax = normalize(vec2<f32>(-l_xz.y, l_xz.x) * 0.82 + jet_ax * 0.18);
+                            let rib_px = vec2<f32>(-rib_ax.y, rib_ax.x);
+                            let ua = dot(qa, rib_ax);
+                            let va = dot(qa, rib_px);
+                            let f_ac = max(vol_footprint(t_ac) * 0.55, 1.0);
+                            let l_env_a = clamp(log2(f_ac * 256.0 / 42000.0), 0.4, 3.6);
+                            let env_a_s = textureSampleLevel(vol_sheet, vol_rep, vec2<f32>(ua / 42000.0, va / 26000.0) + vec2<f32>(0.31, 0.17), l_env_a);
+                            let env_a = smoothstep(0.36, 0.80, 0.66 * env_a_s.b + 0.34 * env_a_s.g) * az_sun * el_band;
+                            if (env_a > 0.004) {
+                                let ca = textureSampleLevel(cl_curl, vol_rep, vec2<f32>(ua / 22000.0, va / 14000.0) + vec2<f32>(0.21, 0.49), clamp(log2(f_ac * 128.0 / 16000.0), 0.2, 3.0)).rg - 0.5;
+                                let uaw = ua + ca.x * 1650.0;
+                                let vaw = va + ca.y * 920.0;
+                                let l_r1 = clamp(log2(f_ac * 512.0 / 9500.0), 0.0, 4.2);
+                                let rib_uv = vec2<f32>(uaw / 19500.0, vaw / 6800.0) + vec2<f32>(0.47, 0.23);
+                                let r1_s = textureSampleLevel(vc_weather, vol_rep, rib_uv, l_r1);
+                                let puff_uv = vec2<f32>(uaw / 7600.0, vaw / 3600.0) + vec2<f32>(0.13, 0.71);
+                                let l_pf = clamp(log2(f_ac * 256.0 / 3800.0), 0.0, 4.5);
+                                let pf_s = textureSampleLevel(vol_sheet, vol_rep, puff_uv, l_pf);
+                                let rib_body = smoothstep(0.24, 0.78, 0.58 * r1_s.r + 0.42 * r1_s.g);
+                                let puff_cut = mix(0.62, smoothstep(0.20, 0.84, 0.56 * pf_s.a + 0.44 * r1_s.g), 1.0 - smoothstep(2.6, 4.4, l_pf));
+                                let ac_d = env_a * rib_body * puff_cut;
+                                let tau_ac = ac_d * 0.82 * sunset_band;
+                                let a_ac = clamp(1.0 - exp(-tau_ac), 0.0, 0.62);
+                                if (a_ac > 0.002) {
+                                    // 1-tap directional sun offset: separates incandescent sunlit lower-edges
+                                    // from cool dusky slate-indigo shaded altocumulus cores/tops.
+                                    let step_ac = l_xz * 680.0;
+                                    let dua = dot(step_ac, rib_ax);
+                                    let dva = dot(step_ac, rib_px);
+                                    let r_sun = textureSampleLevel(vc_weather, vol_rep, rib_uv + vec2<f32>(dua / 19500.0, dva / 6800.0), l_r1 + 0.25);
+                                    let ac_sun = smoothstep(0.24, 0.78, 0.58 * r_sun.r + 0.42 * r_sun.g);
+                                    let edge_ac = clamp((rib_body - ac_sun) * 1.85 + 0.48, 0.0, 1.0);
+                                    let thick_ac = smoothstep(0.18, 0.80, ac_sun * env_a);
 
-                            // Broad, soft, airy cirrostratus / fibratus sheet (2:1 gentle stretch, ~4.3 km soft clouds).
-                            let l_veil = clamp(log2(max(fv, 1.0) * 256.0 / 25600.0) + 0.25, 0.0, 4.5);
-                            let veil_uv = vec2<f32>(uf / 51200.0, vf / 25600.0) + vec2<f32>(0.41, 0.19);
-                            let veil_s = textureSampleLevel(vol_sheet, vol_rep, veil_uv, l_veil);
-                            let veil = smoothstep(0.28, 0.90, 0.68 * veil_s.g + 0.32 * veil_s.r);
+                                    let e_ac = cl_sun(6500.0) * heavy;
+                                    let fwd_ac = cl_hg(cl_cs, 0.72);
+                                    let ph_ac = (0.55 * (fwd_ac / (1.0 + 0.55 * fwd_ac)) + 0.45 * cl_hg(cl_cs, 0.24));
+                                    let fire_tint = mix(vec3<f32>(1.22, 0.92, 0.56), vec3<f32>(1.32, 0.78, 0.44), smoothstep(0.06, -0.02, skyu.atmo.y));
+                                    let sun_ac = e_ac * fire_tint * exp(-0.65 * tau_ac - 0.85 * thick_ac) * (ph_ac * mix(0.65, 1.38, edge_ac) + 0.14 / 12.566371) * (VC_SUN_GAIN * 0.78);
+                                    let twi_ac = skyu.twi.xyz * fire_tint * smoothstep(0.05, 0.82, cl_cs) * (0.28 + 0.72 * edge_ac) * (1.0 - 0.58 * thick_ac) * 0.92;
+                                    let shade_ac = mix(a_top, a_side, 0.35 + 0.35 * edge_ac) * vec3<f32>(0.42, 0.48, 0.72) * mix(0.88, 0.48, thick_ac);
+                                    let c_ac = sun_ac + twi_ac + shade_ac;
 
-                            // Feathery brushed-silk micro-wisps (512^2 `vc_weather.br` + `vol_sheet.a`, NO ridged worms):
-                            // gently tapered 4:1 ice plumes that dissolve transparently into pure sky.
-                            let l_w1 = clamp(log2(max(fv, 1.0) * 512.0 / 6400.0), 0.0, 4.0);
-                            let w1_s = textureSampleLevel(vc_weather, vol_rep, vec2<f32>(uf / 25600.0, vf / 6400.0) + vec2<f32>(0.17, 0.63), l_w1);
-                            let w1 = smoothstep(0.24, 0.88, 0.62 * w1_s.b + 0.38 * w1_s.r);
+                                    let fh_ac = exp(-t_ac * (1.0 - 0.86 * abs(dir.y)) / 72000.0) * (1.0 - smoothstep(145000.0, 225000.0, t_ac));
+                                    let a_ac_vis = a_ac * fh_ac;
+                                    L = L + T * a_ac_vis * c_ac;
+                                    T = T * (1.0 - a_ac_vis);
+                                }
+                            }
+                        }
+                    }
 
-                            let l_w2 = clamp(log2(max(fv, 1.0) * 256.0 / 6400.0), 0.0, 4.5);
-                            let w2 = smoothstep(0.22, 0.86, textureSampleLevel(vol_sheet, vol_rep, vec2<f32>(uf / 25600.0, vf / 6400.0) + vec2<f32>(0.73, 0.29), l_w2).a);
+                    // ---- Layer D2: 9.5 km feathery wind-combed cirrus fibratus / uncinus ----
+                    if (T > 0.004 && dir.y > 0.025) {
+                        let ci2_active = vol_ci2_on() && skyu.cirrus.y > 0.0;
+                        let ci_amt = clamp(skyu.cirrus.y, 0.0, 1.0);
+                        let ci_alt = select(max(skyu.cloud1.y, 9200.0), max(skyu.cirrus.x, 9500.0), ci2_active);
+                        let t = cl_hit(eye.y, dir, ci_alt, false);
+                        if (t > 0.0 && t < 245000.0) {
+                            let p = eye + dir * t;
+                            let qh = p.xz + skyu.cloud2.zw;
+                            let u = dot(qh, jet_ax);
+                            let v = dot(qh, jet_px);
+                            let dh = dir.xz / max(length(dir.xz), 1e-4);
+                            let endon = abs(dot(dh, jet_ax));
+                            let side = 1.0 - smoothstep(0.74, 0.95, endon);
+                            let f0 = max(vol_footprint(t) * 0.5, 1.0);
+                            let fv = f0 * max(endon, sqrt(max(1.0 - endon * endon, 0.0)) / max(abs(dir.y), 0.05));
 
-                            let wisp_vis = (1.0 - smoothstep(2.6, 4.5, l_w1)) * mix(0.40, 1.0, side);
-                            let feather = mix(0.68, 0.58 * w1 + 0.42 * w2, wisp_vis);
-                            let raw_shape = env * veil * mix(0.32 + 0.68 * feather, 0.62 + 0.38 * feather, smoothstep(0.45, 0.92, veil));
-                            // Soft power curve dissolves cloud margins imperceptibly into sky (zero chalk edges).
-                            let shape = raw_shape * sqrt(max(raw_shape, 0.0));
+                            // Broad sparse synoptic patch mask (`vol_sheet.bg` over 51.2 km):
+                            // keeps ~72-80% open azure sky while framing airy mare's-tail sweeps.
+                            let l_env = clamp(log2(max(fv, 1.0) * 256.0 / 51200.0), 0.4, 3.5);
+                            let env_s = textureSampleLevel(vol_sheet, vol_rep, vec2<f32>(u / 51200.0, v / 51200.0) + vec2<f32>(0.19, 0.61), l_env);
+                            let env_raw = 0.68 * env_s.b + 0.32 * env_s.g;
+                            let lo_e = select(0.50, mix(0.72, 0.38, ci_amt), ci2_active);
+                            let twi_corner_quiet = mix(1.0, mix(0.32, 1.0, smoothstep(-0.35, 0.45, cl_cs)), low_sun_d);
+                            let env = smoothstep(lo_e, lo_e + 0.36, env_raw) * twi_corner_quiet;
+                            if (env > 0.004) {
+                                // Organic 2-scale divergence-free curl advection creates hooked uncinus sweeps.
+                                let curl1 = textureSampleLevel(cl_curl, vol_rep, vec2<f32>(u / 51200.0, v / 25600.0) + vec2<f32>(0.11, 0.37), clamp(log2(max(fv, 1.0) * 128.0 / 25600.0), 0.4, 3.0)).rg - 0.5;
+                                let curl2 = textureSampleLevel(cl_curl, vol_rep, vec2<f32>(u / 14000.0, v / 14000.0) + vec2<f32>(0.53, 0.19), clamp(log2(max(fv, 1.0) * 128.0 / 14000.0), 0.0, 3.0)).rg - 0.5;
+                                let uf = u + (curl1.x * 3400.0 + curl2.x * 860.0) * side;
+                                let vf = v + (curl1.y * 2300.0 + curl2.y * 580.0) * side;
 
-                            // True thin-cirrus visible optical depth (`0.04..0.20`, Sassen & Cho 1992).
-                            let ci_tau_scale = select(max(skyu.cloud1.z, 0.10) * 0.58, VOL_CI2_TAU * mix(0.42, 0.88, ci_amt), ci2_active);
-                            let tau = shape * ci_tau_scale * fair_c * smoothstep(0.03, 0.18, dir.y);
-                            let a = clamp(1.0 - exp(-tau), 0.0, 0.24);
-                            if (a > 0.0015) {
-                                // Subtle 1-tap directional sun-offset veil relief.
-                                let l_xz = normalize(vec2<f32>(cl_l.x, cl_l.z) + vec2<f32>(1e-5, 0.0));
-                                let sun_step = l_xz * mix(900.0, 1500.0, low_sun_d);
-                                let du_s = sun_step.x - sun_step.y;
-                                let dv_s = sun_step.x + sun_step.y;
-                                let veil_sun = smoothstep(0.28, 0.90, textureSampleLevel(vol_sheet, vol_rep, veil_uv + vec2<f32>(du_s / 51200.0, dv_s / 25600.0), l_veil + 0.2).g);
-                                let sun_edge = clamp((veil - veil_sun) * 1.45 + 0.48, 0.0, 1.0);
-                                let tau_sun = max(0.0, 0.55 * tau + 0.65 * veil_sun * ci_tau_scale);
+                                // Soft translucent cirrostratus bed (`vol_sheet.gr`, 48 x 22 km).
+                                let l_veil = clamp(log2(max(fv, 1.0) * 256.0 / 22000.0) + 0.15, 0.0, 4.4);
+                                let veil_uv = vec2<f32>(uf / 48000.0, vf / 22000.0) + vec2<f32>(0.41, 0.19);
+                                let veil_s = textureSampleLevel(vol_sheet, vol_rep, veil_uv, l_veil);
+                                let veil = smoothstep(0.24, 0.86, 0.64 * veil_s.g + 0.36 * veil_s.r);
 
-                                let e_sun = cl_sun(ci_alt) * heavy;
-                                let fwd_ice = cl_hg(cl_cs, 0.78);
-                                let halo_ice = fwd_ice / (1.0 + 0.55 * fwd_ice);
-                                // Forward-peaked twilight ice scatter: glows softly toward the sunset while
-                                // anti-solar dusk cirrus stays muted and atmospheric (zero glowing cream patches).
-                                let anti_mute = mix(1.0, mix(0.28, 1.0, smoothstep(-0.25, 0.68, cl_cs)), low_sun_d);
-                                let ice_phase = (0.56 * halo_ice + 0.30 * cl_hg(cl_cs, 0.30) + 0.14 * cl_hg(cl_cs, -0.18)) * anti_mute;
-                                let iso_ice = mix(0.18, 0.05, low_sun_d) * exp(-0.25 * tau_sun) / 12.566371;
-                                let sun_lit = e_sun * (exp(-tau_sun) * ice_phase * mix(0.76, 1.18, sun_edge) + iso_ice) * (VC_SUN_GAIN * mix(0.62, 0.48, low_sun_d));
-                                let amb_ice = mix(a_top * mix(0.64, 0.40, low_sun_d), a_side * mix(0.76, 0.46, low_sun_d), 0.30 + 0.42 * sun_edge);
-                                let twi_dir = smoothstep(0.05, 0.88, cl_cs) * (0.35 + 0.65 * sun_edge);
-                                let twi_h = skyu.twi.xyz * twi_dir * mix(0.25, 0.55, low_sun_d);
-                                let c = sun_lit + amb_ice + twi_h;
+                                // Hair-fine wind-combed mare's-tail ice silk (512^2 `vc_weather.a`,
+                                // pre-sheared & multi-octave curved filaments) at two slightly offset jet scales
+                                // so falling ice crystal virga trail naturally off curled uncinus tufts.
+                                let l_f1 = clamp(log2(max(fv, 1.0) * 512.0 / 16000.0), 0.0, 4.2);
+                                let f1 = textureSampleLevel(vc_weather, vol_rep, vec2<f32>(uf / 30000.0, vf / 16000.0) + vec2<f32>(0.17, 0.63), l_f1).a;
+                                let uf2 = uf * 0.94 + vf * 0.34;
+                                let vf2 = -uf * 0.34 + vf * 0.94;
+                                let l_f2 = clamp(log2(max(fv, 1.0) * 512.0 / 9500.0), 0.0, 4.4);
+                                let f2 = textureSampleLevel(vc_weather, vol_rep, vec2<f32>(uf2 / 15500.0, vf2 / 9500.0) + vec2<f32>(0.61, 0.29), l_f2).a;
+                                let l_w2 = clamp(log2(max(fv, 1.0) * 256.0 / 11000.0), 0.0, 4.4);
+                                let f_soft = smoothstep(0.22, 0.86, textureSampleLevel(vol_sheet, vol_rep, vec2<f32>(uf / 24000.0, vf / 11000.0) + vec2<f32>(0.73, 0.29), l_w2).a);
 
-                                // Strict energy-conserving Beer-Lambert blend + seamless horizon sky fade.
-                                let fh = exp(-t * (1.0 - 0.85 * abs(dir.y)) / 78000.0) * (1.0 - smoothstep(155000.0, 240000.0, t));
-                                let a_vis = a * fh;
-                                L = L + T * a_vis * c;
-                                T = T * (1.0 - a_vis);
+                                let streak_field = clamp(0.56 * smoothstep(0.06, 0.72, f1) + 0.32 * smoothstep(0.08, 0.76, f2) + 0.12 * f_soft, 0.0, 1.0);
+                                let wisp_vis = (1.0 - smoothstep(2.8, 4.6, l_f1)) * mix(0.45, 1.0, side);
+                                let wisps = mix(0.48 * veil, mix(veil * 0.30, 1.0, streak_field) * (0.28 + 0.72 * veil), wisp_vis);
+                                let raw_shape = env * wisps;
+                                let shape = pow(max(raw_shape, 0.0), 1.18);
+
+                                // Real visible cirrus fibratus optical depth (`0.12..0.46`, Sassen & Cho 1992).
+                                let ci_tau_scale = select(clamp(skyu.cloud1.z * 4.2, 0.28, 0.52), VOL_CI2_TAU * mix(0.65, 1.45, ci_amt), ci2_active);
+                                let tau = shape * ci_tau_scale * fair_c * smoothstep(0.025, 0.14, dir.y);
+                                let a = clamp(1.0 - exp(-tau), 0.0, 0.44);
+                                if (a > 0.0015) {
+                                    // 1-tap directional sun-offset veil relief.
+                                    let sun_step = l_xz * mix(900.0, 1500.0, low_sun_d);
+                                    let du_s = dot(sun_step, jet_ax);
+                                    let dv_s = dot(sun_step, jet_px);
+                                    let veil_sun = smoothstep(0.24, 0.86, textureSampleLevel(vol_sheet, vol_rep, veil_uv + vec2<f32>(du_s / 48000.0, dv_s / 22000.0), l_veil + 0.2).g);
+                                    let sun_edge = clamp((veil - veil_sun) * 1.45 + 0.48, 0.0, 1.0);
+                                    let tau_sun = max(0.0, 0.55 * tau + 0.65 * veil_sun * ci_tau_scale);
+
+                                    let e_sun = cl_sun(ci_alt) * heavy;
+                                    let fwd_ice = cl_hg(cl_cs, 0.78);
+                                    let halo_ice = fwd_ice / (1.0 + 0.50 * fwd_ice);
+                                    // Forward-peaked twilight ice scatter: luminous coral-gold toward sunset while
+                                    // anti-solar dusk wisps drop cleanly into quiet twilight slate-indigo.
+                                    let anti_mute = mix(1.0, mix(0.18, 1.0, smoothstep(-0.20, 0.62, cl_cs)), low_sun_d);
+                                    let ice_phase = (0.48 * halo_ice + 0.34 * cl_hg(cl_cs, 0.28) + 0.18 * cl_hg(cl_cs, -0.22)) * anti_mute;
+                                    // Hexagonal ice crystal broad side/back scatter keeps midday cirrus pure white.
+                                    let iso_ice = mix(0.58, 0.06, low_sun_d) * exp(-0.22 * tau_sun) / 12.566371;
+                                    let sun_tint_ci = mix(vec3<f32>(1.01, 1.01, 1.02), vec3<f32>(1.26, 0.92, 0.62), low_sun_d * smoothstep(-0.10, 0.70, cl_cs));
+                                    let sun_lit = e_sun * sun_tint_ci * (exp(-tau_sun) * ice_phase * mix(0.78, 1.24, sun_edge) + iso_ice) * (VC_SUN_GAIN * mix(0.92, 0.68, low_sun_d));
+                                    let day_amb_w = mix(vec3<f32>(0.96, 0.99, 1.04), vec3<f32>(0.58, 0.66, 0.92), low_sun_d);
+                                    let amb_ice = mix(a_top * mix(0.88, 0.36, low_sun_d), a_side * mix(0.98, 0.44, low_sun_d), 0.35 + 0.40 * sun_edge) * day_amb_w;
+                                    let twi_dir = smoothstep(0.05, 0.85, cl_cs) * (0.32 + 0.68 * sun_edge);
+                                    let twi_h = skyu.twi.xyz * vec3<f32>(1.20, 0.92, 0.66) * twi_dir * mix(0.20, 0.68, low_sun_d);
+                                    let c = sun_lit + amb_ice + twi_h;
+
+                                    // Strict energy-conserving Beer-Lambert blend + seamless horizon sky fade.
+                                    let fh = exp(-t * (1.0 - 0.85 * abs(dir.y)) / 82000.0) * (1.0 - smoothstep(160000.0, 240000.0, t));
+                                    let a_vis = a * fh;
+                                    L = L + T * a_vis * c;
+                                    T = T * (1.0 - a_vis);
+                                }
                             }
                         }
                     }
@@ -2917,6 +3119,14 @@ fn vol_main(@builtin(global_invocation_id) gid: vec3<u32>) {
             let hz_tint = mix(vec3<f32>(0.48, 0.58, 0.74), vec3<f32>(0.68, 0.68, 0.78), low_hz);
             ap = vec4<f32>(ap.rgb * mix(vec3<f32>(1.0), hz_tint, vc_haze_shade), ap.a);
         }
+        if (cl_cloud_sculpt_on() && cl_sh_att < 0.999) {
+            // (`--cloud-sculpt`) Carve cool cloud-shadow corridors through coastal aerial haze
+            // (`cl_sh_att` in `[0.58, 1.0]` from `cs_air_shafts()`).
+            let sh_w = clamp((1.0 - cl_sh_att) * 2.1, 0.0, 0.86);
+            let low_hz = smoothstep(0.32, 0.04, skyu.atmo.y);
+            let hz_tint = mix(vec3<f32>(0.50, 0.60, 0.76), vec3<f32>(0.64, 0.68, 0.82), low_hz);
+            ap = vec4<f32>(ap.rgb * mix(vec3<f32>(1.0), hz_tint, sh_w), ap.a);
+        }
         if (cine) {
             ap = vec4<f32>(max(ap.rgb - cine_shade, vec3<f32>(0.0)), ap.a); // (stage L4) the shade in the haze
         }
@@ -2970,6 +3180,19 @@ fn vol_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                 let sk_tint = mix(vec3<f32>(0.72, 0.77, 0.86), vec3<f32>(0.82, 0.84, 0.94), low_sk);
                 a = a * mix(vec3<f32>(1.0), sk_tint, vc_sky_shade);
             }
+            if (cl_cloud_sculpt_on() && cl_sh_att < 0.999) {
+                // (`--cloud-sculpt`) Cool shadow corridors in low/mid sky dome between crepuscular sunbeams.
+                let sk_sh = clamp((1.0 - cl_sh_att) * 1.65, 0.0, 0.62) * smoothstep(0.42, 0.02, dir.y);
+                let sk_tint = mix(vec3<f32>(0.68, 0.75, 0.88), vec3<f32>(0.76, 0.80, 0.94), low_sk);
+                a = a * mix(vec3<f32>(1.0), sk_tint, sk_sh);
+            }
+            if (cl_cloud_sculpt_on() && cs_storm > 0.001) {
+                // Keep exposed coastal horizon sky breaks under a storm deck cool silver-slate
+                // (never unveiled clear-sky solar glare), matching storm veil & storm clouds seamlessly.
+                let st_lum = max(lk_luma(mix(skyu.amb_base.xyz, skyu.amb_top.xyz, 0.45)), 0.035);
+                let st_sky = vec3<f32>(st_lum) * vec3<f32>(0.56, 0.62, 0.74) * mix(0.95, 0.68, smoothstep(0.02, 0.28, dir.y));
+                a = mix(a, st_sky, cs_storm * 0.88);
+            }
         }
         tdisc = T * w;
         L = L + T * w * a;
@@ -3000,7 +3223,7 @@ fn vol_main(@builtin(global_invocation_id) gid: vec3<u32>) {
             T = T * (1.0 - dark_w);
         }
         // (`--photoreal`) Luminous neutral silver-white SF coastal overcast sky under dry daytime decks.
-        let ov_sky = clamp(look.wx.x, 0.0, 1.0) * smoothstep(0.06, 0.22, skyu.atmo.y) * smoothstep(0.35, 0.80, skyu.cloud0.z);
+        let ov_sky = clamp(look.wx.x, 0.0, 1.0) * smoothstep(0.06, 0.22, skyu.atmo.y) * smoothstep(0.35, 0.80, skyu.cloud0.z) * (1.0 - cs_storm);
         if (ov_sky > 0.001) {
             let ll = lk_luma(L);
             L = mix(L, vec3<f32>(ll) * vec3<f32>(0.99, 1.00, 1.015), 0.42 * ov_sky) * mix(1.0, 1.62, ov_sky);

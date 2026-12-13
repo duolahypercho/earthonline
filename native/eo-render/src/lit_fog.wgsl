@@ -292,8 +292,10 @@ fn lf_sun_scatter(p: vec3<f32>, vd: f32, dir: vec3<f32>, sigma: f32, marine_sig:
     if (skyu.cam_fwd.w <= 0.5 || !sky_on(skyu.flags.x, SKY_SHAFTS) || look.key_dir.w <= 0.0 || skyu.sun_rad.w >= 0.5 || skyu.atmo.y <= -0.05) {
         return vec3<f32>(0.0);
     }
+    let cs_on = skyu.cirrus.z > 2.5;
+    let cs_storm_kill = select(1.0, smoothstep(0.04, 0.25, skyu.cloud1.w), cs_on && skyu.wet.z > 6.0);
     let alt_deg = asin(clamp(skyu.atmo.y, -1.0, 1.0)) * 57.29578;
-    let day_sun = smoothstep(-3.0, 1.5, alt_deg);
+    let day_sun = smoothstep(-3.0, 1.5, alt_deg) * cs_storm_kill;
     if (day_sun <= 0.0) {
         return vec3<f32>(0.0);
     }
@@ -323,7 +325,12 @@ fn lf_sun_scatter(p: vec3<f32>, vd: f32, dir: vec3<f32>, sigma: f32, marine_sig:
     }
     // (`--photoreal`) Keep clear-air near-camera foreground (0..24 m) free of golden-hour
     // fog smear over glass storefronts while preserving marine/fog shafts and canyon beams.
-    let near_clean = select(1.0, smoothstep(12.0, 36.0, vd), SF_PHOTOREAL && skyu.cloud3.x <= 0.0002 && skyu.atmo3.x <= 0.15);
+    let cs_clear = cs_on && skyu.cloud3.x <= 0.0002 && skyu.atmo3.x <= 0.15;
+    let near_clean = select(
+        select(1.0, smoothstep(12.0, 36.0, vd), SF_PHOTOREAL && skyu.cloud3.x <= 0.0002 && skyu.atmo3.x <= 0.15),
+        smoothstep(28.0, 110.0, vd) * 0.36,
+        cs_clear,
+    );
     var in_scat = sun_rgb * (sigma * near_clean);
 
     // Cinematic strictly forward-scattered crepuscular sun shafts + soft coastal Mie solar/horizon
@@ -338,18 +345,29 @@ fn lf_sun_scatter(p: vec3<f32>, vd: f32, dir: vec3<f32>, sigma: f32, marine_sig:
 
             // (1) Delicate forward-scattered crepuscular sun shafts (`vd = 2 .. 68 m`),
             // strictly gated to `cos_sun > 0.45` so outdoor air away from the sun stays crystal clear.
-            let fwd_ray = smoothstep(0.45, 0.88, cs);
+            let fwd_ray = select(smoothstep(0.45, 0.88, cs), smoothstep(0.62, 0.94, cs), cs_clear);
             let ray_in = select(smoothstep(2.0, 7.0, vd), smoothstep(24.0, 58.0, vd), SF_PHOTOREAL);
             let ray_dist = ray_in * (1.0 - smoothstep(38.0, 68.0, vd)) * alt_damp;
             let ph_ray = min(lf_hg(cs, 0.82), 2.6) * fwd_ray;
-            let sig_ray = select(mix(0.00018, 0.00072, low_sun), mix(0.00009, 0.00028, low_sun), SF_PHOTOREAL) * ray_dist * clear_air;
+            let sig_ray = select(mix(0.00018, 0.00072, low_sun), mix(0.00009, 0.00028, low_sun), SF_PHOTOREAL) * ray_dist * clear_air * select(1.0, 0.55, cs_clear);
 
             // (2) Soft coastal Mie forward-scattered sunlight glow around the sun & horizon (`vd > 14 m`).
+            // Under `--cloud-sculpt` clear air, tightly focus the aureole so the wide synthetic peach
+            // fog pancake never washes out foreground silhouettes (`02`, `07`, `08`).
             let ang_gate = smoothstep(0.0, 0.24, cs);
-            let mie_fwd = (pow(cs, 4.5) * 0.28 + min(lf_hg(cs, 0.84), 2.2) * 0.13) * ang_gate;
-            let hz_glow = exp(-max(dir.y, 0.0) * 6.5) * (0.28 + 0.72 * low_sun) * pow(cs, 2.2) * 0.18 * ang_gate;
+            let cs_ang_gate = smoothstep(0.55, 0.90, cs);
+            let mie_fwd = select(
+                (pow(cs, 4.5) * 0.28 + min(lf_hg(cs, 0.84), 2.2) * 0.13) * ang_gate,
+                (pow(cs, 14.0) * 0.14 + min(lf_hg(cs, 0.90), 1.8) * 0.06) * cs_ang_gate,
+                cs_clear,
+            );
+            let hz_glow = select(
+                exp(-max(dir.y, 0.0) * 6.5) * (0.28 + 0.72 * low_sun) * pow(cs, 2.2) * 0.18 * ang_gate,
+                exp(-max(dir.y, 0.0) * 10.0) * (0.20 + 0.80 * low_sun) * pow(cs, 12.0) * 0.06 * cs_ang_gate,
+                cs_clear,
+            );
             let mie_dist = select(smoothstep(14.0, 75.0, vd), smoothstep(45.0, 140.0, vd), SF_PHOTOREAL) * alt_damp;
-            let sig_mie = select(mix(0.00013, 0.00038, low_sun), mix(0.00008, 0.00022, low_sun), SF_PHOTOREAL) * mie_dist * clear_air;
+            let sig_mie = select(mix(0.00013, 0.00038, low_sun), mix(0.00008, 0.00022, low_sun), SF_PHOTOREAL) * mie_dist * clear_air * select(1.0, 0.22, cs_clear);
 
             let total_phase_sig = ph_ray * sig_ray + (mie_fwd + hz_glow) * sig_mie;
             if (total_phase_sig > 0.0) {

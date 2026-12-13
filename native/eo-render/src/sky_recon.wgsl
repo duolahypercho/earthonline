@@ -197,7 +197,13 @@ fn rc_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (any(res != res) || any(abs(res) > vec4<f32>(1e5))) {
         res = vec4<f32>(0.0, 0.0, 0.0, 1.0);
     }
-    textureStore(rc_out, p, max(res, vec4<f32>(0.0)));
+    // (`--cloud-sculpt`) Thin full-resolution geometry (bridge cables, lattice bars, poles, spires)
+    // whose 4 half-res volume texels all hit sky (`nbox < 0.5`) must not write sky radiance at
+    // `z = dist` (which prevents `sky_resolve.wgsl::rs_volume` from falling back to exact analytical
+    // aerial fog and halos thin sunset cables in bright sky). Mark sentinel `z = 0.0` so sky pixels
+    // ignore it (`z >= 0`) while `rs_volume` sees `agree < 0.05` and calls `rs_fallback_fog`.
+    let thin_miss = skyu.cirrus.z > 2.5 && geo && nbox < 0.5 && dist > 3.0;
+    textureStore(rc_out, p, select(max(res, vec4<f32>(0.0)), vec4<f32>(0.0, 0.0, 0.0, 1.0), thin_miss));
     let tdisc = select(0.0, disc / max(dn, 1.0), dn > 0.0);
-    textureStore(rc_zout, p, vec4<f32>(select(-1.0 - tdisc, dist, geo)));
+    textureStore(rc_zout, p, vec4<f32>(select(select(-1.0 - tdisc, dist, geo), 0.0, thin_miss)));
 }
