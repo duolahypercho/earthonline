@@ -26,13 +26,13 @@ pub const SWITCH_OFF: &str = "--no-anamorphic-lens";
 pub const SWITCHES: [&str; 2] = [SWITCH, SWITCH_OFF];
 
 /// Horizontal point-source diffraction streak intensity scale (exposed linear units).
-pub const ANAM_STAR_GAIN: f64 = 0.68;
+pub const ANAM_STAR_GAIN: f64 = 0.54;
 /// Horizontal point-source streak length multiplier over `cam_stars` radial spike length.
 pub const ANAM_STAR_LEN_SCALE: f64 = 2.05;
 /// Clamp range `[min_px, max_px]` (at 1080p) for point-source horizontal streaks.
 pub const ANAM_STAR_LEN_PX: [f64; 2] = [32.0, 220.0];
 /// Point-source streak core vertical half-width `[base_px, spread_per_px]` at 1080p.
-pub const ANAM_STAR_WIDTH: [f64; 2] = [1.20, 0.0045];
+pub const ANAM_STAR_WIDTH: [f64; 2] = [1.05, 0.0038];
 /// Point-source streak horizontal falloff `[r0_px, power]` (`(r0 / (r0 + r))^power`).
 pub const ANAM_STAR_FALLOFF: [f64; 2] = [16.0, 1.65];
 /// Wavelength stretch `[R, G, B]` along horizontal cylindrical diffraction axis.
@@ -44,12 +44,13 @@ pub const ANAM_COAT_MIX: f64 = 0.34;
 
 /// Continuous HDR bloom horizontal streak threshold `[knee_lo, knee_hi]` in exposed linear
 /// bloom-pyramid luminance (`bloom_tex * e_exp`, where `cam_bloom_part` passes ~0.0018 of
-/// sunlit walls/skies vs ~0.06..0.55 of intense practicals, neon, headlights, and chrome glints).
-/// Keeps flat sunlit concrete, asphalt, and skies at exact zero.
-pub const ANAM_BLOOM_KNEE: [f64; 2] = [0.055, 0.22];
+/// sunlit walls/skies and ~0.03..0.065 of warmly floodlit architectural stone vs ~0.10..0.55
+/// of intense practicals, neon, headlights, and chrome glints).
+/// Keeps flat sunlit concrete, asphalt, skies, and Ferry Building stone floodlights free of washout.
+pub const ANAM_BLOOM_KNEE: [f64; 2] = [0.068, 0.23];
 /// Continuous HDR bloom horizontal streak gain (exposed linear units; restrained so
-/// `cam_anamorphic_bloom` stays continuous while `cam_anamorphic_stars` carries crisp long streaks).
-pub const ANAM_BLOOM_GAIN: f64 = 0.65;
+/// `cam_anamorphic_bloom` stays silky around intense lamps without washing out night facades).
+pub const ANAM_BLOOM_GAIN: f64 = 0.42;
 /// Dense overlapping symmetric horizontal tap offsets (px at 1080p) into the half-res HDR bloom
 /// texture (`steps <= 4.5 px`, strictly inside compact lamp core FWHM so near twin-globe lamps,
 /// headlights, taillights, and chrome glints form a silky continuous streak with zero ghost beading).
@@ -67,8 +68,9 @@ pub const ANAM_SUN_LEN_PX: f64 = 420.0;
 pub const ANAM_SUN_WIDTH_PX: f64 = 4.2;
 /// Cylindrical lateral chromatic dispersion anisotropy `[x_scale, y_scale]` in `cam_lens`.
 pub const ANAM_CA_ANISO: [f64; 2] = [1.28, 0.78];
-/// Upper cap on added scene-linear anamorphic energy per pixel (prevents artificial laser blowout).
-pub const ANAM_MAX_ADD: f64 = 1.65;
+/// Upper cap on added scene-linear anamorphic energy per pixel (prevents highlight blowout
+/// on Ferry Building night floodlights, illuminated clock dials, and clustered streetlamps).
+pub const ANAM_MAX_ADD: f64 = 1.15;
 
 fn smoothstep(e0: f64, e1: f64, x: f64) -> f64 {
     let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
@@ -105,7 +107,8 @@ pub fn star_streak_rgb(dx: f64, dy: f64, intensity: f64, spike_len_px: f64, src_
         let rc = along / ANAM_DISPERSION[c];
         let fall = (r0 / (r0 + rc)).powf(p) / ANAM_DISPERSION[c];
         let tint = src_rgb[c] + (ANAM_COAT_TINT[c] - src_rgb[c]) * coat_w;
-        out[c] = (tint * intensity * ANAM_STAR_GAIN * v_prof * fall * taper).clamp(0.0, ANAM_MAX_ADD);
+        let raw = (tint * intensity * ANAM_STAR_GAIN * v_prof * fall * taper).max(0.0);
+        out[c] = (raw / (1.0 + raw / ANAM_MAX_ADD)).clamp(0.0, ANAM_MAX_ADD);
     }
     out
 }

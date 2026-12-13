@@ -40,6 +40,9 @@ const SUBWAY_CLEARANCE_M: f64 = 9.5;
 // 0 = follow `market_street_detail::enabled() && props_v2::active().is_some()`, 1 = force off, 2 = force on.
 static OVERRIDE: AtomicU8 = AtomicU8::new(0);
 
+#[cfg(test)]
+pub(crate) static OVERRIDE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// Explicitly override Market Street props activation (for deterministic unit tests).
 pub fn set_enabled(on: Option<bool>) {
     OVERRIDE.store(
@@ -246,6 +249,7 @@ mod tests {
             .find(|(_, e)| is_market_corridor_entry(&w, e) && e.s1() - e.s0() >= 25.0)
             .expect("Market Street entry");
 
+        let _guard = OVERRIDE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         // Kill switch OFF: no upgrades applied.
         set_enabled(Some(false));
         let mut props_off = vec![Prop {

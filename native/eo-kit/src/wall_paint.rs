@@ -329,6 +329,27 @@ const APARTMENT: [Entry; 12] = [
     ([140, 144, 141], 0.6, Tone::Deep),
 ];
 
+/// Calibrated muted coastal SF hillside apartment palette (`--kit-detail` only):
+/// eliminates overly uniform chalk-white blocks in Russian Hill / North Beach / Telegraph Hill
+/// with authentic sage-green (Lombard & Leavenworth), slate-blue, warm cream, charcoal,
+/// eucalyptus olive, weathered terracotta, and dusty rose — all under `PRIMER_SRGB` and CIELAB C* <= 25.
+const APARTMENT_COASTAL: [Entry; 14] = [
+    ([228, 225, 217], 2.0, Tone::Pale),   // soft coastal off-white
+    ([226, 217, 198], 2.4, Tone::Pale),   // warm SF cream
+    ([194, 198, 199], 1.8, Tone::Pale),   // fog grey
+    ([176, 189, 174], 2.4, Tone::Pastel), // Lombard muted sage-green
+    ([168, 184, 196], 2.0, Tone::Pastel), // coastal slate-blue mist
+    ([212, 186, 188], 1.4, Tone::Pastel), // muted dusty rose
+    ([224, 212, 176], 1.2, Tone::Pastel), // weathered butter cream
+    ([208, 194, 172], 1.6, Tone::Earth),  // warm limestone putty
+    ([188, 176, 156], 1.3, Tone::Earth),  // weathered sandstone tan
+    ([138, 158, 174], 2.2, Tone::Deep),   // Russian Hill slate-blue
+    ([116, 122, 130], 1.6, Tone::Deep),   // coastal charcoal-slate
+    ([152, 160, 144], 1.8, Tone::Deep),   // eucalyptus sage
+    ([178, 136, 118], 1.5, Tone::Deep),   // muted SF terracotta
+    ([186, 152, 154], 1.2, Tone::Deep),   // weathered dusty rose-mauve
+];
+
 /// Shopfront and civic painted walls.
 const COMMERCIAL: [Entry; 11] = [
     ([232, 232, 229], 3.5, Tone::Pale),
@@ -380,10 +401,18 @@ fn unit(seed: u32, salt: &str) -> f32 {
     (hash_seed(&format!("{seed}|wall-paint|{salt}")) % 1_000_003) as f32 / 1_000_003.0
 }
 
-/// One building's wall paint: a weighted draw from the palette with the
-/// district's bias, its value moved by -18 % to -2 % (weathering; a bake's grooves take a little more).
-pub fn pick(palette: &[Entry], district: Option<&str>, seed: u32) -> [f32; 3] {
-    let bias = district_bias(district);
+fn district_bias_for(district: Option<&str>, detail_on: bool) -> [f32; 4] {
+    if detail_on {
+        if let Some(d) = district {
+            if matches!(d, "Russian Hill" | "North Beach" | "Telegraph Hill" | "Nob Hill") {
+                return [0.72, 1.38, 1.18, 1.38];
+            }
+        }
+    }
+    district_bias(district)
+}
+
+fn pick_with_bias(palette: &[Entry], bias: [f32; 4], seed: u32) -> [f32; 3] {
     let total: f32 = palette.iter().map(|e| e.1 * bias[tone_index(e.2)]).sum();
     let mut at = unit(seed, "pick") * total;
     let mut c = palette[palette.len() - 1].0;
@@ -396,6 +425,12 @@ pub fn pick(palette: &[Entry], district: Option<&str>, seed: u32) -> [f32; 3] {
     }
     let v = 0.82 + 0.16 * unit(seed, "value");
     lin(c).map(|x| x * v)
+}
+
+/// One building's wall paint: a weighted draw from the palette with the
+/// district's bias, its value moved by -18 % to -2 % (weathering; a bake's grooves take a little more).
+pub fn pick(palette: &[Entry], district: Option<&str>, seed: u32) -> [f32; 3] {
+    pick_with_bias(palette, district_bias(district), seed)
 }
 
 /// The tint that draws `target` on the primer.
@@ -433,8 +468,17 @@ pub fn apply(c: &Classified, materials: &BTreeMap<String, String>, own_tints: bo
     }
     if PAINTED_FINISHES.contains(&wall_base.as_str()) {
         let own = finish_colour(&wall_base).unwrap_or(lin(PRIMER_SRGB));
-        let mut t = match palette {
-            Some(p) if !chinatown || accent_on_trim => on_primer(pick(p, district, c.seed)),
+        let detail_on = crate::typology::detail_enabled();
+        let detail_palette = if detail_on
+            && matches!(c.archetype, "bay-window-apartment" | "stucco-row" | "cottage-garage" | "midcentury-stucco")
+            && matches!(district.unwrap_or(""), "Russian Hill" | "North Beach" | "Telegraph Hill" | "Nob Hill")
+        {
+            Some(&APARTMENT_COASTAL[..])
+        } else {
+            palette
+        };
+        let mut t = match detail_palette {
+            Some(p) if !chinatown || accent_on_trim => on_primer(pick_with_bias(p, district_bias_for(district, detail_on), c.seed)),
             None if period_primer() => {
                 // The period paint as the colour it names, its value moved as a palette draw's.
                 let paint = tints.get(&wall_base).copied().map(hex_linear).unwrap_or([1.0; 3]);
@@ -504,12 +548,24 @@ mod tests {
 
     #[test]
     fn every_palette_colour_fits_under_the_primer() {
-        for p in [&STUCCO[..], &APARTMENT[..], &COMMERCIAL[..]] {
+        for p in [&STUCCO[..], &APARTMENT[..], &APARTMENT_COASTAL[..], &COMMERCIAL[..]] {
             for e in p {
                 for k in 0..3 {
                     assert!(e.0[k] <= PRIMER_SRGB[k], "{:?} over the primer", e.0);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn russian_hill_detail_mode_shifts_away_from_all_white() {
+        let base_rh = district_bias_for(Some("Russian Hill"), false);
+        let detail_rh = district_bias_for(Some("Russian Hill"), true);
+        assert!(base_rh[0] > 1.2, "baseline Russian Hill pale weight unchanged: {base_rh:?}");
+        assert!(detail_rh[0] < base_rh[0] && detail_rh[1] > base_rh[1] && detail_rh[3] > base_rh[3], "detail mode should shift Russian Hill toward muted coastal hues: {detail_rh:?}");
+        for &(srgb, _, _) in APARTMENT_COASTAL.iter() {
+            let lab = cielab(lin(srgb));
+            assert!(lab[1].hypot(lab[2]) <= WALL_CHROMA_MAX as f32 + 1.0, "coastal swatch {srgb:?} over chroma cap: {lab:?}");
         }
     }
 

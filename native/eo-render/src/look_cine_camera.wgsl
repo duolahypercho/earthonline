@@ -848,13 +848,13 @@ fn cam_filmic_halation(
     );
     let ex_hal = max(mix(b, b_wide, 0.50) - part, vec3<f32>(0.0));
     let ex_hal_y = dot(ex_hal, CAM_LW) * e_bloom;
-    if (!(ex_hal_y > 0.08)) {
+    if (!(ex_hal_y > 0.10)) {
         return vec3<f32>(0.0);
     }
     let cur_y = dot(c, CAM_LW) * e_bloom;
-    let dark_edge = 1.0 - smoothstep(0.18, 0.95, cur_y);
-    let hal_gate = smoothstep(0.10, 0.42, ex_hal_y);
-    let hal_e = min(ex_hal_y * (0.14 * hal_gate * dark_edge), 0.12);
+    let dark_edge = 1.0 - smoothstep(0.18, 0.92, cur_y);
+    let hal_gate = smoothstep(0.12, 0.46, ex_hal_y);
+    let hal_e = min(ex_hal_y * (0.11 * hal_gate * dark_edge), 0.095);
     return vec3<f32>(1.0, 0.28, 0.06) * (hal_e / e_bloom);
 // sf:PHOTOREAL|OPTICS_PBR_ALL-
     let excess = max(b - part, vec3<f32>(0.0));

@@ -384,6 +384,9 @@ pub const SWITCHES: &[Switch] = &[
     row("--foliage-photoreal", "--no-foliage-photoreal", C::PlayGlobals, L::Query, false, true, "eo-render props_lib2::foliage_photoreal (props_leaf_pbr.wgsl, props_draw.wgsl)", "multi-bounce foliage light, backlit leaf translucency and cuticle sheen")
         .probe(|a, r| pg(a, crate::play::PlayGlobals::foliage_photoreal).or(Some(eo_render::props_lib2::foliage_photoreal_in_args(r))))
         .calls(&["set_foliage_photoreal(", "foliage_photoreal_enabled("]),
+    row("--corridor-grass", "--no-corridor-grass", C::PlayGlobals, L::Query, false, true, "eo-landmarks ground_cover::corridor_grass (lawn_blades, ground_plants, vegetation, filbert_foliage)", "corridor hillside 3D grass blades, Market Street open-parcel coastal ground cover and Filbert/Embarcadero garden understory")
+        .probe(|a, r| pg(a, crate::play::PlayGlobals::corridor_grass).or(Some(eo_landmarks::ground_cover::corridor_grass_last_given(r).unwrap_or(false))))
+        .calls(&["set_corridor_grass(", "corridor_grass("]),
     // (`--no-turf` is this row's group because eo-render lawn_blades.rs `enabled` reads it too)
     row("", "--no-lawn-blades", C::CommandLine, L::Leaves, true, true, "eo-render lawn_blades::enabled", "the near 3D lawn blades (drawn only with --turf)")
         .group("--no-turf"),
@@ -853,6 +856,7 @@ mod tests {
         lawn_mask_threads: bool,
         lawn: [bool; 3],
         foliage_photoreal: bool,
+        corridor_grass: bool,
         tree_impostors: [bool; 2],
         render: [bool; 5],
         agents: [bool; 3],
@@ -867,6 +871,7 @@ mod tests {
                 lawn_mask_threads: eo_render::lawn_blades::lawn_mask_threads(),
                 lawn: [sw::lawn_mix_enabled(), sw::lawn_kinds_enabled(), sw::lawn_photoreal_enabled()],
                 foliage_photoreal: eo_render::props_lib2::foliage_photoreal_enabled(),
+                corridor_grass: eo_landmarks::ground_cover::corridor_grass(),
                 tree_impostors: [ti::requested(), ti::shadows()],
                 render: [eo_render::rt_scene::wanted(), eo_render::shade_fix::enabled(), eo_render::hybrid_rooms::enabled(), eo_render::light_balance::enabled(), eo_render::optics_pbr::enabled()],
                 agents: [ag::npc_fade(), ag::people_contact(), ag::people_capsules()],
@@ -884,6 +889,7 @@ mod tests {
             sw::set_lawn_kinds(self.lawn[1]);
             sw::set_lawn_photoreal(self.lawn[2]);
             eo_render::props_lib2::set_foliage_photoreal(self.foliage_photoreal);
+            eo_landmarks::ground_cover::set_corridor_grass(self.corridor_grass);
             ti::set_enabled(self.tree_impostors[0]);
             ti::set_shadows(self.tree_impostors[1]);
             eo_render::rt_scene::set_wanted(self.render[0]);
