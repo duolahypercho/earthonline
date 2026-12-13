@@ -327,12 +327,29 @@ fn should_clear_lens_agent(
 pub fn footway_decks(structures: &[eo_landmarks::set::Structure]) -> Vec<[[f32; 3]; 3]> {
     let mut out = vec![];
     for s in structures.iter().filter(|s| {
-        s.footway || s.name.contains("ribbon-glass") || s.name == "ferry-interior:floor-concrete"
+        s.footway
+            || s.name.contains("ribbon-glass")
+            || s.name == "ferry-interior:floor-concrete"
+            || s.name == "ferry-interior:floor-marble"
     }) {
         let p = &s.mesh.positions;
+        // `ferry-interior:floor-marble` shares its bucket with 1F Carrara marble stall
+        // countertops (`+0.98 m`) and the 2F marble mosaic deck (`+5.20 m`); keep only the
+        // elevated 2F floor plane (`>= max_y - 0.50 m`) so 1F countertops never enter `Decks`.
+        let min_y = if s.name == "ferry-interior:floor-marble" {
+            let max_y = p.chunks_exact(3).map(|v| v[1]).fold(f32::NEG_INFINITY, f32::max);
+            Some(max_y - 0.50)
+        } else {
+            None
+        };
         let v = |i: u32| -> Option<[f32; 3]> { let k = 3 * i as usize; p.get(k..k + 3).map(|x| [x[0], x[1], x[2]]) };
         for t in s.mesh.indices.chunks_exact(3) {
             if let (Some(a), Some(b), Some(c)) = (v(t[0]), v(t[1]), v(t[2])) {
+                if let Some(lo) = min_y
+                    && (a[1] < lo || b[1] < lo || c[1] < lo)
+                {
+                    continue;
+                }
                 out.push([a, b, c]);
             }
         }
@@ -932,6 +949,18 @@ impl FerryFrameGeom {
             })
             .collect()
     }
+
+    fn uv_strip(&self, u0: f64, v0: f64, u1: f64, v1: f64, half_w_s: f64) -> Vec<[f64; 2]> {
+        let (du, dv) = (u1 - u0, v1 - v0);
+        let len = du.hypot(dv).max(1e-6);
+        let (pu, pv) = (-dv / len * half_w_s, du / len * half_w_s);
+        vec![
+            self.at_uv(u0 - pu, v0 - pv),
+            self.at_uv(u1 - pu, v1 - pv),
+            self.at_uv(u1 + pu, v1 + pv),
+            self.at_uv(u0 + pu, v0 + pv),
+        ]
+    }
 }
 
 fn ferry_sb_center_v(qu: f64) -> f64 {
@@ -1036,14 +1065,20 @@ fn build_corridor_arch_obstacle_zones(interior_open: bool) -> Vec<SubwayOpeningZ
     ] {
         push_ring(fg.uv_box(bu - 1.08, bu + 1.08, bv - 0.34, bv + 0.34));
     }
-    // 5b. Bay-side overhang outdoor café clusters (`v = -49.15 m`, `plaza_architecture.rs`)
-    //     and weathered sage-teal X-braced quay guardrails (`v = -56.80 m`).
+    // 5b. Bay-side overhang outdoor café clusters (`v = -49.15 m`, `plaza_architecture.rs`),
+    //     bayfront oyster-bar patio pergolas/tables/umbrellas (`u = 42, 62, 128, 148, 168, v = -48.2 m`),
+    //     and weathered sage-teal X-braced quay guardrails (north quay + pier north edge).
     for cu in [32.0_f64, 48.0, 64.0, 80.0, 108.0, 124.0, 140.0, 156.0, 172.0, 184.0] {
         push_ring(fg.uv_box(cu - 2.20, cu + 2.20, -50.45, -47.20));
+    }
+    for pu in [42.0_f64, 62.0, 128.0, 148.0, 168.0] {
+        push_ring(fg.uv_box(pu - 3.40, pu + 3.40, -50.85, -47.18));
     }
     for (u0, u1) in [(4.0_f64, 42.2), (52.8, 117.4)] {
         push_ring(fg.uv_box(u0, u1, -56.94, -56.66));
     }
+    push_ring(fg.uv_strip(117.75, -57.25, 119.25, -69.90, 0.18));
+    push_ring(fg.uv_strip(119.25, -69.90, 122.20, -94.00, 0.18));
     // 6. Ferry Building west sandstone arcade piers (exact solid spans between open arches)
     //    and gallery end walls.
     let half_a = fg.arch_w_s * 0.5;
@@ -1087,16 +1122,18 @@ fn build_corridor_arch_obstacle_zones(interior_open: bool) -> Vec<SubwayOpeningZ
         //   (`81.6..87.8` & `111.8..118.0`), and inter-portal piers remain blocked.
         push_ring(fg.uv_box(0.0, 5.8, -fg.depth_s, back_v));
         push_ring(fg.uv_box(195.0, fg.length_s, -fg.depth_s, back_v));
-        // West merchant stall bays (`v = -17.25..back_v`) + Grand Stone Staircase flanks.
-        push_ring(fg.uv_box(0.0, 87.8, -17.25, back_v));
-        push_ring(fg.uv_box(111.8, fg.length_s, -17.25, back_v));
-        // East merchant stall bays (`v = -depth_s..-25.75`) flanking the East Cross-Hall.
-        push_ring(fg.uv_box(0.0, 84.8, -fg.depth_s, -25.75));
-        push_ring(fg.uv_box(111.2, fg.length_s, -fg.depth_s, -25.75));
+        // West merchant stall bays (`v = -17.17..back_v`, flush with 4K `ferryMarketStall-v1.glb`
+        // counter fronts at `-16.45 ± 0.72 m`) + Grand Stone Staircase flanks.
+        push_ring(fg.uv_box(0.0, 87.8, -17.17, back_v));
+        push_ring(fg.uv_box(111.8, fg.length_s, -17.17, back_v));
+        // East merchant stall bays (`v = -depth_s..-25.83`, flush with 4K `ferryMarketStall-v1.glb`
+        // counter fronts at `-26.55 ± 0.72 m`) flanking the East Cross-Hall.
+        push_ring(fg.uv_box(0.0, 84.8, -fg.depth_s, -25.83));
+        push_ring(fg.uv_box(111.2, fg.length_s, -fg.depth_s, -25.83));
         // Central west entrance pavilion solid flanks (covering both Grand Stone Staircases)
         // and solid inter-portal piers between the 3 opened `4.30 m` west portals (`±2.15 m`).
-        push_ring(fg.uv_box(fg.pu0_s, 87.8, -17.25, fg.pd_s));
-        push_ring(fg.uv_box(111.8, fg.pu1_s, -17.25, fg.pd_s));
+        push_ring(fg.uv_box(fg.pu0_s, 87.8, -17.17, fg.pd_s));
+        push_ring(fg.uv_box(111.8, fg.pu1_s, -17.17, fg.pd_s));
         let wp = fg.west_central_portals();
         let portal_half = 2.15;
         let mut cur_w = 87.8;
@@ -1144,6 +1181,48 @@ fn corridor_arch_obstacle_zones() -> &'static [SubwayOpeningZone] {
             .get_or_init(|| build_corridor_arch_obstacle_zones(false))
             .as_slice()
     }
+}
+
+/// 2F Great Nave Mezzanine elevated-deck exclusion zones (`y = base_y + 5.20 m`):
+/// - California Great Seal mosaic medallion (`u = 100.40, v = -21.50, r = 2.80 m`) so visitors
+///   admire around its perimeter and never stand dead-center on top of the medallion.
+/// - All 4 triple-height light-well voids (`v = -26.20..-16.80`) bounded by glass balustrades.
+/// - Outer 2F nave perimeter walls (`v = -14.60` West, `v = -28.40` East, `u = 4.60 / 196.20` ends).
+/// Strictly separated from 1F obstacle zones so 2F visitors stay on 2F and 1F shoppers stay on 1F.
+/// Empty when `--no-ferry-interior` or `--no-corridor-plaza-arch` is active.
+fn ferry_mezzanine_obstacle_zones() -> &'static [SubwayOpeningZone] {
+    static ZONES: std::sync::OnceLock<Vec<SubwayOpeningZone>> = std::sync::OnceLock::new();
+    if !ferry_interior_life_enabled() {
+        return &[];
+    }
+    ZONES
+        .get_or_init(|| {
+            let fg = FerryFrameGeom::compute();
+            let mut zones = Vec::new();
+            let mut push_ring = |ring: Vec<[f64; 2]>| {
+                if let Some(z) = SubwayOpeningZone::from_ring(ring) {
+                    zones.push(z);
+                }
+            };
+            // State of California Great Seal medallion (`r = 2.80 m` clear of its `2.75 m` inlay).
+            push_ring(fg.uv_circle(100.40, -21.50, 2.80, 16));
+            // 4 triple-height open light-well voids (`ferry_interior.rs`: bays 2..5, 6..11, 15..20, 21..24).
+            for (u0, u1) in [
+                (19.34_f64, 41.45_f64),
+                (48.82, 85.66),
+                (115.14, 151.98),
+                (159.35, 181.46),
+            ] {
+                push_ring(fg.uv_box(u0, u1, -26.20, -16.80));
+            }
+            // Outer 2F brick perimeter walls (`v = -14.60` West, `v = -28.40` East) and nave ends.
+            push_ring(fg.uv_box(4.60, 196.20, -14.60, -13.00));
+            push_ring(fg.uv_box(4.60, 196.20, -30.00, -28.40));
+            push_ring(fg.uv_box(3.00, 4.60, -28.40, -14.60));
+            push_ring(fg.uv_box(196.20, 197.80, -28.40, -14.60));
+            zones
+        })
+        .as_slice()
 }
 
 /// South-wing outdoor café patio exclusion box (`u = 149.3..191.3, v = 1.25..3.78 m`) and
@@ -1275,6 +1354,7 @@ pub fn transit_platform_walk_paths(
             view_side,
             shop_share: 0.0,
             place_weight: 0.0,
+            deck_height_m: 0.0,
         });
     }
     out
@@ -1302,14 +1382,16 @@ pub fn ferry_corridor_walk_paths() -> Vec<eo_sim::native::PathWay> {
             })
             .collect()
     };
-    let push_chain_with_hw = |out: &mut Vec<eo_sim::native::PathWay>,
-                              prefix: &str,
-                              highway: &str,
-                              pts_uv: &[(f64, f64)],
-                              step: f64,
-                              role: eo_sim::consts::WalkwayRole,
-                              view_side: i8,
-                              shop_share: f32| {
+    let push_chain_full = |out: &mut Vec<eo_sim::native::PathWay>,
+                           prefix: &str,
+                           highway: &str,
+                           pts_uv: &[(f64, f64)],
+                           step: f64,
+                           role: eo_sim::consts::WalkwayRole,
+                           view_side: i8,
+                           shop_share: f32,
+                           place_weight: f32,
+                           deck_height_m: f32| {
         for (k, w) in pts_uv.windows(2).enumerate() {
             let pts = line(w[0].0, w[0].1, w[1].0, w[1].1, step);
             out.push(eo_sim::native::PathWay {
@@ -1319,9 +1401,20 @@ pub fn ferry_corridor_walk_paths() -> Vec<eo_sim::native::PathWay> {
                 role,
                 view_side,
                 shop_share,
-                place_weight: 0.0,
+                place_weight,
+                deck_height_m,
             });
         }
+    };
+    let push_chain_with_hw = |out: &mut Vec<eo_sim::native::PathWay>,
+                              prefix: &str,
+                              highway: &str,
+                              pts_uv: &[(f64, f64)],
+                              step: f64,
+                              role: eo_sim::consts::WalkwayRole,
+                              view_side: i8,
+                              shop_share: f32| {
+        push_chain_full(out, prefix, highway, pts_uv, step, role, view_side, shop_share, 0.0, 0.0);
     };
     let push_chain = |out: &mut Vec<eo_sim::native::PathWay>,
                       prefix: &str,
@@ -1348,7 +1441,7 @@ pub fn ferry_corridor_walk_paths() -> Vec<eo_sim::native::PathWay> {
     let interior_open = ferry_interior_life_enabled();
 
     let mut out = Vec::new();
-    use eo_sim::consts::WalkwayRole::{CivicMarketplace, MarketCounter, ScenicWaterfront};
+    use eo_sim::consts::WalkwayRole::{CivicMarketplace, MarketCounter, MezzanineGallery, ScenicWaterfront, TransitPlatform};
 
     // 1. Main western Ferry Building forecourt promenade (Ribbon of Light, `v = 11.4`),
     //    split at every archway connector & the 3 central pavilion portals so walkers turn smoothly.
@@ -1444,80 +1537,172 @@ pub fn ferry_corridor_walk_paths() -> Vec<eo_sim::native::PathWay> {
         0,
         0.80,
     );
-    // 5. Bayfront Ferry Plaza pier promenade:
-    //    - `ferry-bayfront-overhang` (`v = -52.0`, CivicMarketplace facing West into bay-side cafés,
-    //      1.55 m clear of overhang café stanchions at `-50.45`).
-    //    - `ferry-bayfront-pier-north` (`v = -54.5`, ScenicWaterfront along north quay `u = 8..118`,
-    //      1.31 m clear of north waterfront benches at `-55.81`).
-    //    - `ferry-bayfront-pier-south` (`v = -61.8`) & `ferry-bayfront-pier-outer` (`v = -69.5`)
-    //      fanning naturally across the wide sunlit Ferry Plaza pier apron (`u = 122..196`, clear
-    //      of south benches at `-57.8` and off the `corridor5` `v = -55.0` sightline axis!).
+    // 5. Bayfront Ferry Plaza pier promenade (`corridor5`):
+    //    - `ferry-bayfront-overhang` (`v = -52.45`, CivicMarketplace facing West into bayfront
+    //      oyster-bar patio pergolas at `u = 42, 62, 128, 148, 168, v = -48.2` — 1.60 m clear of
+    //      pergola/umbrella footprints ending at `-50.85`).
+    //    - `ferry-bayfront-pier-north` (`v = -54.50`, ScenicWaterfront along the pine-teal quay
+    //      railing `u = 8..116`, sightseers & couples pausing facing East toward the Bay Bridge).
+    //    - Ferry Boarding Gates B (`u = 47.5`), C (`u = 126.5..144.0` outside Golden Gate Ferry
+    //      Terminal at `v = -64.8`), and south gates E (`233.8`), F (`284.0`), G (`334.0`) with
+    //      commuters walking briskly toward & queuing neatly on `TransitPlatform` boarding fingers.
+    //    - `ferry-bayfront-pier-south` (`v = -61.80`) & `ferry-bayfront-pier-outer` (`v = -69.50`,
+    //      starting cleanly at `u = 160.0` south of Golden Gate Ferry Terminal `u = 124.3..155.4`).
     push_chain(
         &mut out,
         "ferry-bayfront-overhang",
         &[
-            (18.0, -52.0), (24.0, -52.0), (70.0, -52.0),
-            (ep[1], -52.0), (103.6, -52.0),
-            (128.0, -52.0), (160.0, -52.0), (184.0, -52.0),
+            (18.0, -52.45), (23.0, -52.45), (52.5, -52.45), (70.0, -52.45),
+            (ep[1], -52.45), (103.6, -52.45),
+            (121.5, -52.45), (143.0, -52.45), (160.0, -52.45), (184.0, -52.45),
         ],
         8.0,
         CivicMarketplace,
-        -1, // -normal faces west into the bayfront café windows & mezzanine overhang seating
+        -1, // -normal faces west into the oyster-bar patio pergolas & bayfront cafés
         0.90,
     );
     push_chain(
         &mut out,
         "ferry-bayfront-pier-north",
-        &[(8.0, -54.5), (28.0, -54.5), (74.0, -54.5), (100.0, -54.5), (118.0, -54.5)],
+        &[(8.0, -54.50), (28.0, -54.50), (47.5, -54.50), (74.5, -54.50), (100.5, -54.50), (116.0, -54.50)],
         8.5,
         ScenicWaterfront,
         1, // +normal faces east directly out over San Francisco Bay & the Bay Bridge
         0.0,
     );
+    // Ferry Boarding Gate B finger (`u = 47.5`, through open rail gap `42.2..52.8` onto pier finger).
+    push_chain_full(
+        &mut out,
+        "ferry-bayfront-gate-b",
+        "footway",
+        &[(47.5, -54.50), (47.5, -66.50)],
+        6.0,
+        TransitPlatform,
+        0,
+        0.0,
+        0.12,
+        0.0,
+    );
     push_chain(
         &mut out,
         "ferry-bayfront-pier-south",
-        &[(122.0, -61.8), (128.0, -61.8), (160.0, -61.8), (184.0, -61.8), (196.0, -61.8)],
+        &[(121.5, -61.80), (143.0, -61.80), (150.0, -61.80), (160.0, -61.80), (184.0, -61.80), (196.0, -61.80)],
         8.5,
         ScenicWaterfront,
         1,
         0.0,
     );
-    push_chain_with_hw(
+    // Ferry Boarding Gate C waiting apron (`u = 126.5..144.0, v = -63.10`, facing Golden Gate Ferry Terminal).
+    push_chain_full(
+        &mut out,
+        "ferry-bayfront-gate-c",
+        "footway",
+        &[(126.5, -63.10), (144.0, -63.10)],
+        6.0,
+        TransitPlatform,
+        1, // faces east toward the Golden Gate Ferry Terminal doors (`v = -64.8`)
+        0.0,
+        0.12,
+        0.0,
+    );
+    push_chain_full(
         &mut out,
         "ferry-bayfront-pier-outer",
         "footway",
-        &[(128.0, -69.5), (160.0, -69.5), (184.0, -69.5), (194.0, -69.5)],
+        &[(160.0, -69.50), (184.0, -69.50), (196.0, -69.50)],
         8.5,
         ScenicWaterfront,
         1,
         0.0,
+        0.18,
+        0.0,
     );
-    // Connected bayfront cross-links (every segment >= 4.7 m so `native.rs` keeps 100% of them).
-    for (label, a, b) in [
-        ("bn1", (24.0, -52.0), (28.0, -54.5)),
-        ("bn2", (70.0, -52.0), (74.0, -54.5)),
-        ("bn3", (ep[1], -52.0), (100.0, -54.5)),
-        ("btr", (118.0, -54.5), (122.0, -61.8)),
-    ] {
-        push_chain_with_hw(&mut out, &format!("ferry-bayfront-link-{label}"), "footway", &[a, b], 4.5, ScenicWaterfront, 0, 0.0);
+    // South Ferry Plaza bayfront promenade & Boarding Gates E, F, G (strictly inside `ferryPier.outline`
+    // and clear of Gate E ramp structure `ds8789` at `v <= -62.0`).
+    push_chain_full(
+        &mut out,
+        "ferry-bayfront-south-gates",
+        "footway",
+        &[(184.0, -52.45), (196.0, -53.80), (233.8, -53.80), (284.0, -53.80), (334.0, -53.80)],
+        9.0,
+        ScenicWaterfront,
+        1,
+        0.0,
+        0.18,
+        0.0,
+    );
+    for (label, gu, v_tip) in [("e", 233.8_f64, -60.50_f64), ("f", 284.0, -66.50), ("g", 334.0, -66.50)] {
+        push_chain_full(
+            &mut out,
+            &format!("ferry-bayfront-gate-{label}"),
+            "footway",
+            &[(gu, -53.80), (gu, v_tip)],
+            6.0,
+            TransitPlatform,
+            0,
+            0.0,
+            0.12,
+            0.0,
+        );
     }
-    for (label, lu) in [("bs1", 128.0), ("bs2", 160.0), ("bs3", 184.0)] {
-        push_chain_with_hw(
+    // Connected bayfront cross-links (every segment >= 4.9 m so `native.rs` keeps 100% of them,
+    // routing cleanly around the north-edge quay rail and all 5 oyster-bar patio pergolas).
+    for (label, a, b) in [
+        ("bn1", (23.0, -52.45), (28.0, -54.50)),
+        ("bgb", (52.5, -52.45), (47.5, -54.50)),
+        ("bn2", (70.0, -52.45), (74.5, -54.50)),
+        ("bn3", (ep[1], -52.45), (100.5, -54.50)),
+        ("btr", (116.0, -54.50), (121.5, -52.45)),
+        ("bgc0", (121.5, -61.80), (126.5, -63.10)),
+        ("bgc1", (144.0, -63.10), (150.0, -61.80)),
+    ] {
+        push_chain_full(&mut out, &format!("ferry-bayfront-link-{label}"), "footway", &[a, b], 4.5, ScenicWaterfront, 0, 0.0, 0.08, 0.0);
+    }
+    for (label, lu) in [("bs0", 121.5_f64), ("bs1", 143.0)] {
+        push_chain_full(
             &mut out,
             &format!("ferry-bayfront-link-{label}"),
             "footway",
-            &[(lu, -69.5), (lu, -61.8), (lu, -52.0)],
+            &[(lu, -61.80), (lu, -52.45)],
             6.0,
             ScenicWaterfront,
             0,
             0.0,
+            0.08,
+            0.0,
         );
     }
+    for (label, lu) in [("bs2", 160.0_f64), ("bs3", 184.0)] {
+        push_chain_full(
+            &mut out,
+            &format!("ferry-bayfront-link-{label}"),
+            "footway",
+            &[(lu, -69.50), (lu, -61.80), (lu, -52.45)],
+            6.0,
+            ScenicWaterfront,
+            0,
+            0.0,
+            0.08,
+            0.0,
+        );
+    }
+    push_chain_full(
+        &mut out,
+        "ferry-bayfront-link-bs4",
+        "footway",
+        &[(196.0, -69.50), (196.0, -61.80), (196.0, -53.80)],
+        6.0,
+        ScenicWaterfront,
+        0,
+        0.0,
+        0.08,
+        0.0,
+    );
     // 5b. Walkable 200 m Ferry Building Great Nave Interior Marketplace (`--ferry-interior`):
-    //     - Twin concourse strolling lanes (`v = -20.2` & `-22.8`, `u = 10..191`, `CivicMarketplace`).
-    //     - West & east artisan stall counter browsing/queue lanes (`v = -18.4` facing west stalls,
-    //       `v = -24.6` facing east stalls, `MarketCounter`, clear of central crossing `u = 85..116`).
+    //     - Twin central 1F concourse strolling lanes (`v = -20.30` & `-22.70`, `u = 10..191`, `CivicMarketplace`).
+    //     - West & east 4K artisan stall counter browsing/queue lanes (`v = -17.90`, `±0.26 m` ->
+    //       `-18.11..-17.69` facing west stalls `-16.45 ± 0.72`; `v = -25.10`, `±0.26 m` ->
+    //       `-25.31..-24.89` facing east stalls `-26.55 ± 0.72`; `MarketCounter`, zero counter clipping).
     //     - Open west (`u = 91.22, 99.62, 108.02`) & east (`u = 95.91, 104.84`) central portal
     //       cross-passages linking Embarcadero promenade -> Great Nave -> Bayfront Ferry Plaza pier.
     if interior_open {
@@ -1525,9 +1710,9 @@ pub fn ferry_corridor_walk_paths() -> Vec<eo_sim::native::PathWay> {
             &mut out,
             "ferry-nave-concourse-west",
             &[
-                (10.0, -20.2), (46.0, -20.2), (83.0, -20.2),
-                (wp[0], -20.2), (wp[1], -20.2), (wp[2], -20.2),
-                (117.0, -20.2), (154.0, -20.2), (191.0, -20.2),
+                (10.0, -20.30), (46.0, -20.30), (83.0, -20.30),
+                (wp[0], -20.30), (wp[1], -20.30), (wp[2], -20.30),
+                (117.0, -20.30), (154.0, -20.30), (191.0, -20.30),
             ],
             7.5,
             CivicMarketplace,
@@ -1538,29 +1723,29 @@ pub fn ferry_corridor_walk_paths() -> Vec<eo_sim::native::PathWay> {
             &mut out,
             "ferry-nave-concourse-east",
             &[
-                (10.0, -22.8), (46.0, -22.8), (83.0, -22.8),
-                (ep[1], -22.8), (ep[2], -22.8),
-                (117.0, -22.8), (154.0, -22.8), (191.0, -22.8),
+                (10.0, -22.70), (46.0, -22.70), (83.0, -22.70),
+                (ep[1], -22.70), (ep[2], -22.70),
+                (117.0, -22.70), (154.0, -22.70), (191.0, -22.70),
             ],
             7.5,
             CivicMarketplace,
             1, // +normal faces east (-v) toward east artisan merchant stalls
             0.95,
         );
-        // Artisan stall counter browsing & queuing lanes (facing directly into west/east booths).
+        // Artisan stall counter browsing & queuing lanes (facing directly into west/east 4K counters).
         push_chain(
             &mut out,
             "ferry-nave-stalls-west-north",
-            &[(12.0, -18.4), (48.0, -18.4), (82.0, -18.4)],
+            &[(12.0, -17.90), (48.0, -17.90), (82.0, -17.90)],
             7.0,
             MarketCounter,
-            -1, // faces west (+v) into west merchant stalls (`v >= -17.25`)
+            -1, // faces west (+v) into west 4K merchant stalls (`v >= -17.17`)
             1.0,
         );
         push_chain(
             &mut out,
             "ferry-nave-stalls-west-south",
-            &[(118.0, -18.4), (152.0, -18.4), (189.0, -18.4)],
+            &[(118.0, -17.90), (152.0, -17.90), (189.0, -17.90)],
             7.0,
             MarketCounter,
             -1,
@@ -1569,22 +1754,22 @@ pub fn ferry_corridor_walk_paths() -> Vec<eo_sim::native::PathWay> {
         push_chain(
             &mut out,
             "ferry-nave-stalls-east-north",
-            &[(12.0, -24.6), (48.0, -24.6), (82.0, -24.6)],
+            &[(12.0, -25.10), (48.0, -25.10), (82.0, -25.10)],
             7.0,
             MarketCounter,
-            1, // faces east (-v) into east merchant stalls (`v <= -25.75`)
+            1, // faces east (-v) into east 4K merchant stalls (`v <= -25.83`)
             1.0,
         );
         push_chain(
             &mut out,
             "ferry-nave-stalls-east-south",
-            &[(118.0, -24.6), (152.0, -24.6), (189.0, -24.6)],
+            &[(118.0, -25.10), (152.0, -25.10), (189.0, -25.10)],
             7.0,
             MarketCounter,
             1,
             1.0,
         );
-        // Cross-nave aisles (`>= 4.5 m` each, lighter `footway` connector weight so shoppers
+        // Cross-nave aisles (`>= 4.8 m` each, lighter `footway` connector weight so shoppers
         // concentrate on the main strolling lanes & stall counters without starving exterior zones).
         for (label, cu, su) in [
             ("n0", 10.0, 12.0), ("n1", 46.0, 48.0), ("n2", 83.0, 82.0),
@@ -1594,8 +1779,8 @@ pub fn ferry_corridor_walk_paths() -> Vec<eo_sim::native::PathWay> {
                 &mut out,
                 &format!("ferry-nave-cross-{label}"),
                 "footway",
-                &[(su, -24.6), (su, -18.4)],
-                6.2,
+                &[(su, -25.10), (su, -17.90)],
+                7.2,
                 CivicMarketplace,
                 0,
                 0.25,
@@ -1604,8 +1789,8 @@ pub fn ferry_corridor_walk_paths() -> Vec<eo_sim::native::PathWay> {
                 &mut out,
                 &format!("ferry-nave-diag-e-{label}"),
                 "footway",
-                &[(cu, -20.2), (su, -24.6)],
-                4.8,
+                &[(cu, -20.30), (su, -25.10)],
+                5.0,
                 CivicMarketplace,
                 0,
                 0.25,
@@ -1614,8 +1799,8 @@ pub fn ferry_corridor_walk_paths() -> Vec<eo_sim::native::PathWay> {
                 &mut out,
                 &format!("ferry-nave-diag-w-{label}"),
                 "footway",
-                &[(cu, -22.8), (su, -18.4)],
-                4.8,
+                &[(cu, -22.70), (su, -17.90)],
+                5.0,
                 CivicMarketplace,
                 0,
                 0.25,
@@ -1626,19 +1811,19 @@ pub fn ferry_corridor_walk_paths() -> Vec<eo_sim::native::PathWay> {
             push_chain(
                 &mut out,
                 &format!("ferry-portal-west-{k}"),
-                &[(pu, -20.2), (pu, 11.4)],
+                &[(pu, -20.30), (pu, 11.4)],
                 6.0,
                 CivicMarketplace,
                 0,
                 0.85,
             );
         }
-        // Central crossing fan linking west portals (`v = -20.2`) to east bay portals (`v = -22.8`).
+        // Central crossing fan linking west portals (`v = -20.30`) to east bay portals (`v = -22.70`).
         for (label, a, b) in [
-            ("c0", (wp[0], -20.2), (ep[1], -22.8)),
-            ("c1", (wp[1], -20.2), (ep[1], -22.8)),
-            ("c2", (wp[1], -20.2), (ep[2], -22.8)),
-            ("c3", (wp[2], -20.2), (ep[2], -22.8)),
+            ("c0", (wp[0], -20.30), (ep[1], -22.70)),
+            ("c1", (wp[1], -20.30), (ep[1], -22.70)),
+            ("c2", (wp[1], -20.30), (ep[2], -22.70)),
+            ("c3", (wp[2], -20.30), (ep[2], -22.70)),
         ] {
             push_chain(&mut out, &format!("ferry-crossing-fan-{label}"), &[a, b], 5.0, CivicMarketplace, 0, 0.90);
         }
@@ -1646,7 +1831,7 @@ pub fn ferry_corridor_walk_paths() -> Vec<eo_sim::native::PathWay> {
         push_chain(
             &mut out,
             "ferry-portal-east-0",
-            &[(ep[1], -52.0), (ep[1], -22.8)],
+            &[(ep[1], -52.45), (ep[1], -22.70)],
             6.0,
             CivicMarketplace,
             0,
@@ -1655,11 +1840,168 @@ pub fn ferry_corridor_walk_paths() -> Vec<eo_sim::native::PathWay> {
         push_chain(
             &mut out,
             "ferry-portal-east-1",
-            &[(103.6, -52.0), (ep[2], -47.2), (ep[2], -22.8)],
+            &[(103.6, -52.45), (ep[2], -47.2), (ep[2], -22.70)],
             6.0,
             CivicMarketplace,
             0,
             0.85,
+        );
+
+        // 5c. 2F Historic Grand Nave Mezzanine & California Great Seal Visitors (`y = base_y + 5.20 m`,
+        //     `interior4` & `interior5`):
+        //     - Topologically isolated elevated `MezzanineGallery` network (`deck_height_m = 5.20`).
+        //     - Central Mosaic Plaza perimeter paths (`v = -17.40` West & `-25.60` East) ring the
+        //       `r = 2.80 m` California Great Seal medallion at `(100.40, -21.50)` so visitors pause
+        //       to admire/photograph it without ever standing on top of the medallion.
+        //     - North & South glass-balustrade viewing galleries (`u = 87.05` & `113.75`) where
+        //       visitors overlook the sunlit 1F Great Nave below.
+        //     - Outer office-door promenades (`v = -15.66` & `-27.34`) past the honey-oak Port of SF
+        //       doors (`u = 89.34, 104.08`), connected to the side balconies and twin 2F bridges.
+        const MEZZ_Y: f32 = 5.20;
+        push_chain_full(
+            &mut out,
+            "ferry-2f-plaza-west-seal",
+            "pedestrian",
+            &[(87.05, -15.66), (93.80, -17.40), (100.40, -17.40), (107.00, -17.40), (113.75, -15.66)],
+            6.5,
+            MezzanineGallery,
+            1, // +normal faces east (-v) directly toward the California Great Seal medallion
+            0.0,
+            0.95,
+            MEZZ_Y,
+        );
+        push_chain_full(
+            &mut out,
+            "ferry-2f-plaza-east-seal",
+            "pedestrian",
+            &[(87.05, -27.34), (93.80, -25.60), (100.40, -25.60), (107.00, -25.60), (113.75, -27.34)],
+            6.5,
+            MezzanineGallery,
+            -1, // -normal faces west (+v) directly toward the California Great Seal medallion
+            0.0,
+            0.95,
+            MEZZ_Y,
+        );
+        push_chain_full(
+            &mut out,
+            "ferry-2f-balustrade-south",
+            "pedestrian",
+            &[(113.75, -27.34), (113.75, -21.50), (113.75, -15.66)],
+            5.8,
+            MezzanineGallery,
+            1, // path along +v -> +normal faces south (+u) over the glass balustrade onto 1F
+            0.0,
+            1.0,
+            MEZZ_Y,
+        );
+        push_chain_full(
+            &mut out,
+            "ferry-2f-balustrade-north",
+            "pedestrian",
+            &[(87.05, -27.34), (87.05, -21.50), (87.05, -15.66)],
+            5.8,
+            MezzanineGallery,
+            -1, // path along +v -> -normal faces north (-u) over the glass balustrade onto 1F
+            0.0,
+            0.75,
+            MEZZ_Y,
+        );
+        push_chain_full(
+            &mut out,
+            "ferry-2f-plaza-doors-west",
+            "pedestrian",
+            &[(87.05, -15.66), (100.40, -15.66), (113.75, -15.66)],
+            6.5,
+            MezzanineGallery,
+            -1, // faces west (+v) toward Port of SF oak office doors
+            0.0,
+            0.55,
+            MEZZ_Y,
+        );
+        push_chain_full(
+            &mut out,
+            "ferry-2f-plaza-doors-east",
+            "pedestrian",
+            &[(87.05, -27.34), (100.40, -27.34), (113.75, -27.34)],
+            6.5,
+            MezzanineGallery,
+            1, // faces east (-v) toward Port of SF oak office doors
+            0.0,
+            0.55,
+            MEZZ_Y,
+        );
+        // Side balconies (`v = -15.66` West & `-27.34` East) and twin 2F bridges (`u = 45.14`, `155.67`).
+        push_chain_full(
+            &mut out,
+            "ferry-2f-balcony-west-n",
+            "footway",
+            &[(45.14, -15.66), (87.05, -15.66)],
+            8.0,
+            MezzanineGallery,
+            1, // faces east over side balcony balustrade into north triple-height light well
+            0.0,
+            0.16,
+            MEZZ_Y,
+        );
+        push_chain_full(
+            &mut out,
+            "ferry-2f-balcony-west-s",
+            "footway",
+            &[(113.75, -15.66), (155.67, -15.66)],
+            8.0,
+            MezzanineGallery,
+            1,
+            0.0,
+            0.16,
+            MEZZ_Y,
+        );
+        push_chain_full(
+            &mut out,
+            "ferry-2f-balcony-east-n",
+            "footway",
+            &[(45.14, -27.34), (87.05, -27.34)],
+            8.0,
+            MezzanineGallery,
+            -1, // faces west over side balcony balustrade into north triple-height light well
+            0.0,
+            0.16,
+            MEZZ_Y,
+        );
+        push_chain_full(
+            &mut out,
+            "ferry-2f-balcony-east-s",
+            "footway",
+            &[(113.75, -27.34), (155.67, -27.34)],
+            8.0,
+            MezzanineGallery,
+            -1,
+            0.0,
+            0.16,
+            MEZZ_Y,
+        );
+        push_chain_full(
+            &mut out,
+            "ferry-2f-bridge-north",
+            "footway",
+            &[(45.14, -27.34), (45.14, -15.66)],
+            5.8,
+            MezzanineGallery,
+            1, // faces south down the sunlit north light well
+            0.0,
+            0.25,
+            MEZZ_Y,
+        );
+        push_chain_full(
+            &mut out,
+            "ferry-2f-bridge-south",
+            "footway",
+            &[(155.67, -27.34), (155.67, -15.66)],
+            5.8,
+            MezzanineGallery,
+            -1, // faces north toward the Central Mosaic Plaza & sunlit south light well
+            0.0,
+            0.30,
+            MEZZ_Y,
         );
     }
     // 6. Harry Bridges Plaza pedestrian promenade spine (`v = 52.0`, centered cleanly between
@@ -1738,21 +2080,28 @@ fn building_blocker<'a>(ground: &'a Ground, open_arcades: Option<&'a eo_agents::
     }
 }
 
-fn deflect_frame_with_zones_and_arcades(
+fn deflect_frame_layer(
     frame: &mut eo_sim::world::Frame,
     zones: &[SubwayOpeningZone],
     margin: f64,
     ground: &Ground,
     open_arcades: Option<&eo_agents::feed::Plazas>,
+    elevated_only: bool,
 ) {
     if zones.is_empty() {
         return;
     }
-    let blocked = building_blocker(ground, open_arcades);
+    let ground_blocked = building_blocker(ground, open_arcades);
+    let no_blocked = |_: f64, _: f64| false;
+    let blocked: &dyn Fn(f64, f64) -> bool = if elevated_only { &no_blocked } else { &ground_blocked };
     for r in &mut frame.regions {
         let [ox, oz] = r.origin;
         for w in &mut r.walkers {
             if !w.pos[0].is_finite() || !w.pos[2].is_finite() {
+                continue;
+            }
+            let is_elevated = eo_sim::output::level_of_flags(w.flags) > 0;
+            if is_elevated != elevated_only {
                 continue;
             }
             if !r.npc_rich.is_empty()
@@ -1761,17 +2110,20 @@ fn deflect_frame_with_zones_and_arcades(
                 continue;
             }
             let (wx, wz) = (ox + f64::from(w.pos[0]), oz + f64::from(w.pos[2]));
-            if let Some([nx, nz]) = deflect_xz_around_zones(zones, wx, wz, margin, &blocked) {
+            if let Some([nx, nz]) = deflect_xz_around_zones(zones, wx, wz, margin, blocked) {
                 w.pos[0] = (nx - ox) as f32;
                 w.pos[2] = (nz - oz) as f32;
             }
         }
     }
+    if elevated_only {
+        return;
+    }
     for c in &mut frame.corridor {
         if c.kind < eo_sim::output::KIND_WALKER_BASE || !c.pos[0].is_finite() || !c.pos[2].is_finite() {
             continue;
         }
-        if let Some([nx, nz]) = deflect_xz_around_zones(zones, f64::from(c.pos[0]), f64::from(c.pos[2]), margin, &blocked) {
+        if let Some([nx, nz]) = deflect_xz_around_zones(zones, f64::from(c.pos[0]), f64::from(c.pos[2]), margin, blocked) {
             c.pos[0] = nx as f32;
             c.pos[2] = nz as f32;
             c.pos[1] = ground.y(nx, nz) as f32;
@@ -1780,7 +2132,7 @@ fn deflect_frame_with_zones_and_arcades(
 }
 
 fn deflect_frame_with_zones(frame: &mut eo_sim::world::Frame, zones: &[SubwayOpeningZone], margin: f64, ground: &Ground) {
-    deflect_frame_with_zones_and_arcades(frame, zones, margin, ground, None);
+    deflect_frame_layer(frame, zones, margin, ground, None, false);
 }
 
 fn deflect_frame_around_subway_openings(
@@ -1788,13 +2140,14 @@ fn deflect_frame_around_subway_openings(
     ground: &Ground,
     open_arcades: Option<&eo_agents::feed::Plazas>,
 ) {
-    deflect_frame_with_zones_and_arcades(frame, subway_opening_zones(), SUBWAY_WELL_PRE_MARGIN_M, ground, open_arcades);
-    deflect_frame_with_zones_and_arcades(frame, corridor_arch_obstacle_zones(), CORRIDOR_OBSTACLE_PRE_MARGIN_M, ground, open_arcades);
-    deflect_frame_with_zones_and_arcades(frame, corridor_cafe_obstacle_zones(), CORRIDOR_OBSTACLE_PRE_MARGIN_M, ground, open_arcades);
+    deflect_frame_layer(frame, subway_opening_zones(), SUBWAY_WELL_PRE_MARGIN_M, ground, open_arcades, false);
+    deflect_frame_layer(frame, corridor_arch_obstacle_zones(), CORRIDOR_OBSTACLE_PRE_MARGIN_M, ground, open_arcades, false);
+    deflect_frame_layer(frame, corridor_cafe_obstacle_zones(), CORRIDOR_OBSTACLE_PRE_MARGIN_M, ground, open_arcades, false);
+    deflect_frame_layer(frame, ferry_mezzanine_obstacle_zones(), CORRIDOR_OBSTACLE_PRE_MARGIN_M, ground, open_arcades, true);
 }
 
 #[allow(clippy::too_many_arguments)]
-fn clamp_fed_output_with_surfaces(
+fn clamp_fed_output_with_surfaces_layer(
     agents: &mut Arc<Vec<GpuAgent>>,
     walkers: &mut [eo_agents::feed::WalkerSlot],
     hero: &mut Option<Arc<eo_agents::HeroFrameOutput>>,
@@ -1806,11 +2159,14 @@ fn clamp_fed_output_with_surfaces(
     bridge_walk: Option<&eo_agents::feed::Decks>,
     zones: &[SubwayOpeningZone],
     margin: f64,
+    elevated_only: bool,
 ) {
     if zones.is_empty() || agents.is_empty() {
         return;
     }
-    let blocked = building_blocker(ground, open_arcades);
+    let ground_blocked = building_blocker(ground, open_arcades);
+    let no_blocked = |_: f64, _: f64| false;
+    let blocked: &dyn Fn(f64, f64) -> bool = if elevated_only { &no_blocked } else { &ground_blocked };
     let is_exterior_walker_or_dog = |a: &GpuAgent| -> bool {
         if a.flags & eo_agents::AGENT_PLAYER != 0 {
             return false;
@@ -1820,14 +2176,28 @@ fn clamp_fed_output_with_surfaces(
             None => false,
         }
     };
+    let resolve_y = |nx: f64, nz: f64, ox: f64, oz: f64, cur_y: f64| -> f32 {
+        if elevated_only {
+            decks
+                .and_then(|d| d.support(nx, nz, cur_y + 0.40))
+                .filter(|&top| (top - cur_y).abs() <= 0.40)
+                .unwrap_or(cur_y) as f32
+        } else {
+            eo_agents::feed::walker_y_parts(ground, plazas, decks, bridge_walk, nx, nz, Some(([ox, oz], cur_y))) as f32
+        }
+    };
     let mut shifts: Vec<(usize, [f32; 3], [f32; 3])> = Vec::new();
     for (idx, a) in agents.iter().enumerate() {
         if !is_exterior_walker_or_dog(a) || !a.pos[0].is_finite() || !a.pos[2].is_finite() {
             continue;
         }
         let (wx, wz) = (f64::from(a.pos[0]), f64::from(a.pos[2]));
-        if let Some([nx, nz]) = deflect_xz_around_zones(zones, wx, wz, margin, &blocked) {
-            let ny = eo_agents::feed::walker_y_parts(ground, plazas, decks, bridge_walk, nx, nz, Some(([wx, wz], f64::from(a.pos[1])))) as f32;
+        let is_elevated = f64::from(a.pos[1]) > ground.y(wx, wz) + 2.5;
+        if is_elevated != elevated_only {
+            continue;
+        }
+        if let Some([nx, nz]) = deflect_xz_around_zones(zones, wx, wz, margin, blocked) {
+            let ny = resolve_y(nx, nz, wx, wz, f64::from(a.pos[1]));
             shifts.push((idx, a.pos, [nx as f32, ny, nz as f32]));
         }
     }
@@ -1881,7 +2251,7 @@ fn clamp_fed_output_with_surfaces(
         }
         if pushed {
             let old = list[idx].pos;
-            let ny = eo_agents::feed::walker_y_parts(ground, plazas, decks, bridge_walk, p[0], p[1], Some(([f64::from(old[0]), f64::from(old[2])], py))) as f32;
+            let ny = resolve_y(p[0], p[1], f64::from(old[0]), f64::from(old[2]), py);
             list[idx].pos = [p[0] as f32, ny, p[1] as f32];
             if let Some(slot) = walkers.iter_mut().find(|s| s.index == idx) {
                 slot.feet = list[idx].pos;
@@ -1929,7 +2299,7 @@ fn clamp_fed_output_with_zones(
     zones: &[SubwayOpeningZone],
     margin: f64,
 ) {
-    clamp_fed_output_with_surfaces(agents, walkers, hero, lib, ground, None, None, None, None, zones, margin);
+    clamp_fed_output_with_surfaces_layer(agents, walkers, hero, lib, ground, None, None, None, None, zones, margin, false);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1942,23 +2312,38 @@ fn clamp_posed_walkers_around_subway_openings(
     decks: Option<&eo_agents::feed::Decks>,
     bridge_walk: Option<&eo_agents::feed::Decks>,
 ) {
-    let blocked = building_blocker(ground, open_arcades);
-    for (zones, margin) in [
-        (subway_opening_zones(), SUBWAY_WELL_CLEARANCE_M),
-        (corridor_arch_obstacle_zones(), CORRIDOR_OBSTACLE_CLEARANCE_M),
-        (corridor_cafe_obstacle_zones(), CORRIDOR_OBSTACLE_CLEARANCE_M),
+    let ground_blocked = building_blocker(ground, open_arcades);
+    let no_blocked = |_: f64, _: f64| false;
+    for (zones, margin, elevated_only) in [
+        (subway_opening_zones(), SUBWAY_WELL_CLEARANCE_M, false),
+        (corridor_arch_obstacle_zones(), CORRIDOR_OBSTACLE_CLEARANCE_M, false),
+        (corridor_cafe_obstacle_zones(), CORRIDOR_OBSTACLE_CLEARANCE_M, false),
+        (ferry_mezzanine_obstacle_zones(), CORRIDOR_OBSTACLE_CLEARANCE_M, true),
     ] {
         if zones.is_empty() {
             continue;
         }
+        let blocked: &dyn Fn(f64, f64) -> bool = if elevated_only { &no_blocked } else { &ground_blocked };
         for slot in walkers {
             let Some(a) = agents.get_mut(slot.index) else { continue };
             if a.flags & eo_agents::AGENT_PLAYER != 0 {
                 continue;
             }
             let (wx, wz) = (f64::from(a.pos[0]), f64::from(a.pos[2]));
-            if let Some([nx, nz]) = deflect_xz_around_zones(zones, wx, wz, margin, &blocked) {
-                let ny = eo_agents::feed::walker_y_parts(ground, plazas, decks, bridge_walk, nx, nz, Some(([wx, wz], f64::from(a.pos[1])))) as f32;
+            let is_elevated = f64::from(a.pos[1]) > ground.y(wx, wz) + 2.5;
+            if is_elevated != elevated_only {
+                continue;
+            }
+            if let Some([nx, nz]) = deflect_xz_around_zones(zones, wx, wz, margin, blocked) {
+                let cur_y = f64::from(a.pos[1]);
+                let ny = if elevated_only {
+                    decks
+                        .and_then(|d| d.support(nx, nz, cur_y + 0.40))
+                        .filter(|&top| (top - cur_y).abs() <= 0.40)
+                        .unwrap_or(cur_y) as f32
+                } else {
+                    eo_agents::feed::walker_y_parts(ground, plazas, decks, bridge_walk, nx, nz, Some(([wx, wz], cur_y))) as f32
+                };
                 a.pos = [nx as f32, ny, nz as f32];
             }
         }
@@ -3179,12 +3564,13 @@ impl AgentRuntime {
         let mut last_hero = (feeder.hero.live_pose && !feeder.hero_output.instances.is_empty()).then(|| Arc::new(std::mem::take(&mut feeder.hero_output)));
         let mut last = Arc::new(instances);
         let plazas = self.plazas.lock().unwrap().clone();
-        for (zones, margin) in [
-            (subway_opening_zones(), SUBWAY_WELL_CLEARANCE_M),
-            (corridor_arch_obstacle_zones(), CORRIDOR_OBSTACLE_CLEARANCE_M),
-            (corridor_cafe_obstacle_zones(), CORRIDOR_OBSTACLE_CLEARANCE_M),
+        for (zones, margin, elevated_only) in [
+            (subway_opening_zones(), SUBWAY_WELL_CLEARANCE_M, false),
+            (corridor_arch_obstacle_zones(), CORRIDOR_OBSTACLE_CLEARANCE_M, false),
+            (corridor_cafe_obstacle_zones(), CORRIDOR_OBSTACLE_CLEARANCE_M, false),
+            (ferry_mezzanine_obstacle_zones(), CORRIDOR_OBSTACLE_CLEARANCE_M, true),
         ] {
-            clamp_fed_output_with_surfaces(&mut last, &mut self.walker_slots, &mut last_hero, self.lib.as_deref(), &self.ground, plazas.as_deref(), self.open_arcades.as_deref(), self.decks.as_deref(), self.bridge_walk.as_deref(), zones, margin);
+            clamp_fed_output_with_surfaces_layer(&mut last, &mut self.walker_slots, &mut last_hero, self.lib.as_deref(), &self.ground, plazas.as_deref(), self.open_arcades.as_deref(), self.decks.as_deref(), self.bridge_walk.as_deref(), zones, margin, elevated_only);
         }
         self.last_hero = last_hero;
         self.hero_on_gpu = false;
@@ -3663,12 +4049,13 @@ impl AgentRuntime {
             if let Some((mut o, seq)) = out {
                 self.feed_taken = seq;
                 let plazas = self.plazas.lock().unwrap().clone();
-                for (zones, margin) in [
-                    (subway_opening_zones(), SUBWAY_WELL_CLEARANCE_M),
-                    (corridor_arch_obstacle_zones(), CORRIDOR_OBSTACLE_CLEARANCE_M),
-                    (corridor_cafe_obstacle_zones(), CORRIDOR_OBSTACLE_CLEARANCE_M),
+                for (zones, margin, elevated_only) in [
+                    (subway_opening_zones(), SUBWAY_WELL_CLEARANCE_M, false),
+                    (corridor_arch_obstacle_zones(), CORRIDOR_OBSTACLE_CLEARANCE_M, false),
+                    (corridor_cafe_obstacle_zones(), CORRIDOR_OBSTACLE_CLEARANCE_M, false),
+                    (ferry_mezzanine_obstacle_zones(), CORRIDOR_OBSTACLE_CLEARANCE_M, true),
                 ] {
-                    clamp_fed_output_with_surfaces(&mut o.agents, &mut o.walkers, &mut o.hero, self.lib.as_deref(), &self.ground, plazas.as_deref(), self.open_arcades.as_deref(), self.decks.as_deref(), self.bridge_walk.as_deref(), zones, margin);
+                    clamp_fed_output_with_surfaces_layer(&mut o.agents, &mut o.walkers, &mut o.hero, self.lib.as_deref(), &self.ground, plazas.as_deref(), self.open_arcades.as_deref(), self.decks.as_deref(), self.bridge_walk.as_deref(), zones, margin, elevated_only);
                 }
                 self.walker_slots = o.walkers;
                 self.dog_slots = o.dogs;
@@ -6234,12 +6621,15 @@ mod tests {
         let open_arcades = Arc::new(eo_agents::feed::Plazas::new(ferry_open_arcade_rings()));
         let arch_zones = corridor_arch_obstacle_zones();
         let cafe_zones = corridor_cafe_obstacle_zones();
+        let mezz_zones = ferry_mezzanine_obstacle_zones();
+        assert!(!mezz_zones.is_empty(), "2F mezzanine obstacle zones must be active when ferry_interior is ON");
         let ground = Ground::Street(sw.clone());
         let focus_ext = fg.at_uv(100.0, 14.0);
         let focus_nave = fg.at_uv(100.0, -21.5);
+        let focus_mezz = fg.at_uv(88.97, -21.47);
 
-        // Synthetic 1F Great Nave floor (+0.02 m above base) + 2F mezzanine (+5.20 m) deck
-        // to verify zero indoor shoppers ever sink or snap upstairs to 2F.
+        // Synthetic 1F Great Nave floor (+0.02 m above base) + 2F mezzanine marble slab (+5.20 m)
+        // to verify zero 1F shoppers snap upstairs to 2F AND zero 2F visitors ever fall to 1F.
         let base_y = sw.ground(focus_nave[0], focus_nave[1]) + lift;
         let mk_quad = |u0: f64, u1: f64, v0: f64, v1: f64, y: f32| -> [[[f32; 3]; 3]; 2] {
             let p00 = fg.at_uv(u0, v0);
@@ -6253,15 +6643,17 @@ mod tests {
             [[a, b, c], [a, c, d]]
         };
         let mut nave_tris = Vec::new();
-        nave_tris.extend_from_slice(&mk_quad(4.5, 196.5, -26.5, -16.5, (base_y + 0.02) as f32));
+        nave_tris.extend_from_slice(&mk_quad(4.5, 196.5, -33.0, -10.2, (base_y + 0.02) as f32));
         nave_tris.extend_from_slice(&mk_quad(84.0, 116.0, -48.0, 10.0, (base_y + 0.02) as f32));
-        nave_tris.extend_from_slice(&mk_quad(4.5, 196.5, -26.5, -16.5, (base_y + 5.20) as f32));
+        nave_tris.extend_from_slice(&mk_quad(4.5, 196.5, -28.4, -14.6, (base_y + 5.20) as f32));
         let nave_decks = eo_agents::feed::Decks::new(nave_tris);
 
         for (label, hour, focus_xy, is_interior_focus) in [
             ("day-14h", 14.0_f64, focus_ext, false),
+            ("evening-20h30", 20.5_f64, focus_nave, true),
             ("night-21h", 21.0_f64, focus_ext, false),
             ("nave-13h", 13.0_f64, focus_nave, true),
+            ("mezzanine-13h30", 13.5_f64, focus_mezz, true),
         ] {
             let mut cfg = RegionConfig::game_default(SEED_INT);
             cfg.hour = hour;
@@ -6292,12 +6684,31 @@ mod tests {
             let mut z7_browsing = 0usize;
             let mut z7_cross = 0usize;
             let mut z7_bad_y = 0usize;
+            let mut z8_mezz = 0usize;
+            let mut z8_plaza = 0usize;
+            let mut z8_bad_y = 0usize;
+            let mut z8_clipped = 0usize;
             let mut clipped = 0usize;
             let mut bay_v_min = f64::INFINITY;
             let mut bay_v_max = f64::NEG_INFINITY;
             for wk in &frame.regions[0].walkers {
                 let (wx, wz) = (ox + f64::from(wk.pos[0]), oz + f64::from(wk.pos[2]));
                 let (us, vs) = to_uv_s(wx, wz);
+                let is_2f = eo_sim::output::level_of_flags(wk.flags) > 0;
+                if is_2f {
+                    z8_mezz += 1;
+                    if (85.5..=115.5).contains(&us) && (-28.4..=-14.6).contains(&vs) {
+                        z8_plaza += 1;
+                    }
+                    if mezz_zones.iter().any(|z| z.contains_with_margin(wx, wz, CORRIDOR_OBSTACLE_CLEARANCE_M)) {
+                        z8_clipped += 1;
+                    }
+                    let wy = eo_agents::feed::walker_y_elevated(&ground, None, Some(&nave_decks), wx, wz, f64::from(wk.pos[1]));
+                    if (wy - (base_y + 5.20)).abs() > 0.15 {
+                        z8_bad_y += 1;
+                    }
+                    continue;
+                }
                 if (0.0..=201.0).contains(&us) && (-76.0..=75.0).contains(&vs) {
                     if arch_zones.iter().any(|z| z.contains_with_margin(wx, wz, CORRIDOR_OBSTACLE_CLEARANCE_M))
                         || cafe_zones.iter().any(|z| z.contains_with_margin(wx, wz, CORRIDOR_OBSTACLE_CLEARANCE_M))
@@ -6351,19 +6762,35 @@ mod tests {
                 }
             }
             eprintln!(
-                "Ferry corridor {label}: total={} (expected {:.0}, shops={:.2}) | Z1-plaza={z1_plaza}, Z2-islands={z2_islands} (wait={z2_waiting}), Z3-promenade={z3_promenade}, Z4-arcades={z4_arcades}, Z5-cafes={z5_cafes}, Z6-bayfront={z6_bayfront} (gaze={z6_gazing}, v={bay_v_min:.1}..{bay_v_max:.1}), Z7-nave={z7_nave} (browse={z7_browsing}, cross={z7_cross}, bad_y={z7_bad_y}) | clipped={clipped}",
+                "Ferry corridor {label}: total={} (expected {:.0}, shops={:.2}) | Z1-plaza={z1_plaza}, Z2-islands={z2_islands} (wait={z2_waiting}), Z3-promenade={z3_promenade}, Z4-arcades={z4_arcades}, Z5-cafes={z5_cafes}, Z6-bayfront={z6_bayfront} (gaze={z6_gazing}, v={bay_v_min:.1}..{bay_v_max:.1}), Z7-nave={z7_nave} (browse={z7_browsing}, cross={z7_cross}, bad_y={z7_bad_y}), Z8-2f-mezz={z8_mezz} (plaza={z8_plaza}, bad_y={z8_bad_y}, clip={z8_clipped}) | clipped={clipped}",
                 r.crowd.walkers.len(),
                 census.people,
                 census.shops,
             );
-            assert_eq!(clipped, 0, "{label}: {clipped} walkers clipped into corridor/interior obstacles");
-            assert_eq!(z7_bad_y, 0, "{label}: {z7_bad_y} Great Nave walkers sunk or snapped onto 2F mezzanine");
+            assert_eq!(clipped, 0, "{label}: {clipped} ground/1F walkers clipped into corridor/stall/patio obstacles");
+            assert_eq!(z7_bad_y, 0, "{label}: {z7_bad_y} 1F Great Nave walkers sunk or snapped onto 2F mezzanine");
+            assert_eq!(z8_clipped, 0, "{label}: {z8_clipped} 2F mezzanine visitors clipped into Great Seal / light wells / walls");
+            assert_eq!(z8_bad_y, 0, "{label}: {z8_bad_y} 2F mezzanine visitors fell to 1F or drifted off 5.20 m deck");
             assert!(r.crowd.walkers.len() <= eo_sim::consts::CROWD_MAX_BODIES);
             assert!(census.shops >= 0.12, "{label}: expected marketplace shops share >= 0.12 (vs baseline 0.04..0.08), got {:.2}", census.shops);
-            assert!(z7_nave >= 20, "{label}: Great Nave interior needs >=20 active shoppers & portal commuters, got {z7_nave}");
+            if label == "evening-20h30" {
+                assert!(z7_nave >= 30, "{label}: evening Great Nave (20:30) needs >=30 active interior NPCs, got {z7_nave}");
+            } else {
+                assert!(z7_nave >= 20, "{label}: Great Nave interior needs >=20 active shoppers & portal commuters, got {z7_nave}");
+            }
             assert!(z7_browsing >= 6, "{label}: Great Nave needs shoppers browsing/queuing at artisan stalls, got {z7_browsing}/{z7_nave}");
             assert!(z6_bayfront >= 4, "{label}: bayfront Ferry Plaza pier needs strollers & bay-gazers, got {z6_bayfront}");
             assert!(bay_v_max - bay_v_min >= 5.0, "{label}: bayfront walkers should spread across overhang & open pier apron, got v={bay_v_min:.1}..{bay_v_max:.1}");
+            if hour < 18.0 {
+                assert!(
+                    (6..=16).contains(&z8_mezz),
+                    "{label}: expected 6..=16 natural 2F mezzanine visitors during daytime, got {z8_mezz} (plaza={z8_plaza})"
+                );
+                assert!(
+                    z8_plaza >= 4,
+                    "{label}: expected >=4 visitors strolling/admiring on 2F Central Mosaic Plaza, got {z8_plaza}/{z8_mezz}"
+                );
+            }
             if !is_interior_focus {
                 assert!(z1_plaza >= 4, "{label}: Harry Bridges Plaza needs active pedestrians, got {z1_plaza}");
                 assert!(z2_islands >= 4, "{label}: F-Market boarding islands need waiting riders, got {z2_islands}");
@@ -6377,15 +6804,29 @@ mod tests {
             }
         }
 
-        // Kill-switch parity: turning corridor_plaza_arch / ferry_interior OFF removes all custom walkways,
+        // Kill-switch parity (`--no-ferry-interior`): keeps exterior plaza/pier life while
+        // emitting ZERO 1F/2F interior walkways or 2F mezzanine obstacle zones.
+        eo_landmarks::features::set_ferry_interior(false);
+        assert!(ferry_mezzanine_obstacle_zones().is_empty(), "--no-ferry-interior must emit zero 2F mezzanine zones");
+        let ext_paths = ferry_corridor_walk_paths();
+        assert!(
+            ext_paths.iter().all(|p| p.deck_height_m == 0.0
+                && p.role != eo_sim::consts::WalkwayRole::MezzanineGallery
+                && p.role != eo_sim::consts::WalkwayRole::MarketCounter
+                && !p.id.starts_with("ferry-nave-")
+                && !p.id.starts_with("ferry-2f-")),
+            "--no-ferry-interior must emit zero 1F/2F interior walkways"
+        );
+
+        // Kill-switch parity (`--no-corridor-plaza-arch`): removes all custom walkways,
         // open-arcade overrides, and obstacle zones cleanly.
         eo_props::embarcadero_props::set_enabled(None);
         eo_landmarks::features::set_transit_stops(false);
-        eo_landmarks::features::set_ferry_interior(false);
         eo_landmarks::features::set_corridor_plaza_arch(false);
         assert!(ferry_open_arcade_rings().is_empty());
         assert!(corridor_arch_obstacle_zones().is_empty());
         assert!(corridor_cafe_obstacle_zones().is_empty());
+        assert!(ferry_mezzanine_obstacle_zones().is_empty());
         assert!(ferry_corridor_walk_paths().is_empty());
     }
 
@@ -6504,6 +6945,39 @@ mod tests {
         assert!(should_clear_lens_agent(&close_person, focus, Some(&lib), SHOT_LENS_PERSON_CLEAR_M));
         assert!(!should_clear_lens_agent(&mid_person, focus, Some(&lib), SHOT_LENS_PERSON_CLEAR_M));
         assert!(!should_clear_lens_agent(&close_car, focus, Some(&lib), SHOT_LENS_PERSON_CLEAR_M));
+
+        // 4. Real LandmarkSet 1F concrete (`+0.02 m`) vs 2F marble (`+5.20 m`) stacked decks:
+        //    including `ferry-interior:floor-marble` in `footway_decks` must NEVER pull 1F shoppers
+        //    up to 2F, and `walker_y_elevated` must seat 2F visitors flush on the real 2F marble slab.
+        let [cx, cz] = fg.at_uv(100.40, -21.50);
+        let y_1f_center = eo_agents::feed::walker_y_parts(&ground, None, Some(&decks), None, cx, cz, None);
+        let y_2f_center = eo_agents::feed::walker_y_elevated(&ground, None, Some(&decks), cx, cz, 5.20);
+        assert!(
+            ((y_2f_center - y_1f_center) - 5.18).abs() < 0.08,
+            "real LandmarkSet 2F marble must sit ~5.18 m above 1F concrete (1F={y_1f_center:.3}, 2F={y_2f_center:.3})"
+        );
+        for &(us, vs) in &[
+            (93.80_f64, -17.40_f64),
+            (107.00, -25.60),
+            (113.75, -21.50),
+            (87.05, -15.66),
+            (45.14, -21.50),
+            (155.67, -21.50),
+            (65.00, -15.66),
+            (135.00, -27.34),
+        ] {
+            let [x, z] = fg.at_uv(us, vs);
+            let y1 = eo_agents::feed::walker_y_parts(&ground, None, Some(&decks), None, x, z, None);
+            let y2 = eo_agents::feed::walker_y_elevated(&ground, None, Some(&decks), x, z, 5.20);
+            assert!(
+                (y1 - y_1f_center).abs() < 0.15,
+                "1F shopper snapped off 1F at ({us:.1},{vs:.1}): y1={y1:.3} vs center={y_1f_center:.3}"
+            );
+            assert!(
+                (y2 - y_2f_center).abs() < 0.05,
+                "2F visitor missed real floor-marble slab at ({us:.1},{vs:.1}): y2={y2:.3} vs center={y_2f_center:.3}"
+            );
+        }
 
         eo_landmarks::features::set_corridor_plaza_arch(false);
         eo_landmarks::features::set_ferry_architecture(false);

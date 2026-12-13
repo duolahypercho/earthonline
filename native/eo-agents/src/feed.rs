@@ -1411,6 +1411,36 @@ pub fn walker_y_parts(ground: &Ground, plazas: Option<&Plazas>, decks: Option<&D
     y
 }
 
+/// Ground height for a walker explicitly riding an elevated walkway deck (such as a 2F
+/// Great Nave mezzanine gallery at `deck_offset_m` above the ground/1F floor).
+/// Snaps flush onto a matching elevated walkable deck slab when one exists within `±0.60 m`
+/// of the expected elevation, and otherwise preserves the elevated target so upper-level
+/// visitors never drop to 1F while 1F shoppers stay locked to `walker_y_parts`.
+pub fn walker_y_elevated(
+    ground: &Ground,
+    plazas: Option<&Plazas>,
+    decks: Option<&Decks>,
+    x: f64,
+    z: f64,
+    deck_offset_m: f64,
+) -> f64 {
+    let base_floor = walker_y_parts(ground, plazas, None, None, x, z, None);
+    let mut target = base_floor + deck_offset_m;
+    if let Some(d) = decks {
+        if let Some(lo) = d.lowest_above(x, z, base_floor - DECK_HEADROOM_M)
+            && (lo - base_floor).abs() <= DECK_HEADROOM_M
+        {
+            target = lo + deck_offset_m;
+        }
+        if let Some(top) = d.support(x, z, target + 0.60)
+            && (top - target).abs() <= 0.60
+        {
+            return top;
+        }
+    }
+    target
+}
+
 fn fract(x: f64) -> f64 {
     x - x.floor()
 }
@@ -2486,12 +2516,15 @@ impl Feeder {
                 let (mut x, mut z) = (sx, sz);
                 // (`--npc-life`) a resident inside a walkable interior, or getting into or out of its car.
                 let interior_y = rich.map(|nr| nr.interior_y).filter(|y| y.is_finite());
+                // Elevated upper-storey walkway deck (e.g., 2F Great Nave mezzanine gallery).
+                let deck_offset = (level_of_flags(a.flags) > 0 && a.pos[1].is_finite() && a.pos[1] > 0.5)
+                    .then_some(f64::from(a.pos[1]));
                 let in_car_access = rich.is_some_and(|nr| matches!(nr.car_access, CarAccessPhase::EnterCar | CarAccessPhase::ExitCar));
                 // The simulation's footways come from the class street model
                 // (eo-sim `native`), narrower than the surveyed street the
                 // renderer draws: a walker it puts on a drawn carriageway away
                 // from a crossing is drawn on the drawn footway beside it.
-                if a.flags & FLAG_CROSSING == 0 && interior_y.is_none() && !in_car_access {
+                if a.flags & FLAG_CROSSING == 0 && interior_y.is_none() && deck_offset.is_none() && !in_car_access {
                     // Do not eject riders standing on a raised walkable deck (such as a 6-inch
                     // concrete rail boarding island in the street median) onto a distant sidewalk.
                     let on_raised_deck = self.decks.as_ref().is_some_and(|d| {
@@ -2506,9 +2539,10 @@ impl Feeder {
                         self.moved_to_footway += 1;
                     }
                 }
-                let y = match interior_y {
-                    Some(iy) => f64::from(iy),
-                    None => {
+                let y = match (interior_y, deck_offset) {
+                    (Some(iy), _) => f64::from(iy),
+                    (None, Some(off)) => walker_y_elevated(&self.ground, self.plazas.as_deref(), self.decks.as_deref(), x, z, off),
+                    (None, None) => {
                         let previous = w.support_y.filter(|_| (sx-w.at[0]).hypot(sz-w.at[1]) < 4.0).map(|h| (w.at,h));
                         self.walker_y(x, z, previous)
                     }
@@ -2521,7 +2555,7 @@ impl Feeder {
                     } else {
                         0
                     };
-                    crowd.add_walker(&lib, w, y as f32, party, interior_y.is_some());
+                    crowd.add_walker(&lib, w, y as f32, party, interior_y.is_some() || deck_offset.is_some());
                 }
                 let activity = a.kind.saturating_sub(KIND_WALKER_BASE);
                 let clip = match activity {
@@ -2548,7 +2582,7 @@ impl Feeder {
                         || activity == 6);
                 // (`--no-corridor-life`) Sample local terrain grade along walking heading for
                 // slope-adapted uphill/downhill posture and natural uphill pace reduction.
-                let (slope_grade, slope_pace) = if self.corridor_life && interior_y.is_none() && !in_car_access && out_speed > 0.15 {
+                let (slope_grade, slope_pace) = if self.corridor_life && interior_y.is_none() && deck_offset.is_none() && !in_car_access && out_speed > 0.15 {
                     let (sy, cy) = (out_yaw as f64).sin_cos();
                     let y_ahead = self.walker_y(x + 0.55 * sy, z + 0.55 * cy, Some(([x, z], y)));
                     let y_behind = self.walker_y(x - 0.55 * sy, z - 0.55 * cy, Some(([x, z], y)));
@@ -2738,8 +2772,8 @@ impl Feeder {
                     model: w.model,
                     rot,
                     color: walker_color,
-                    // (the social group's bits are the feed's, not the renderer's.)
-                    flags: (a.flags & !(FLAG_PARTY | FLAG_PARTY_SLOT_MASK)) as u32,
+                    // (the social group and elevated-deck level bits are the feed's, not the renderer's.)
+                    flags: (a.flags & !(FLAG_PARTY | FLAG_PARTY_SLOT_MASK | FLAG_LEVEL_MASK)) as u32,
                     anim,
                     steer,
                     speed: drawn_speed,
@@ -4278,5 +4312,86 @@ mod lamp_flag_tests {
         feeder_off.build(&mk_frame(uphill_yaw), &mut out_off);
         assert_eq!(feeder_off.walker_slots[0].style, 0, "off mode must keep Neutral walk");
         assert!((out_off[0].speed - 1.30).abs() < 1e-4, "off mode must preserve speed");
+    }
+
+    #[test]
+    fn feeder_elevated_mezzanine_walker_lands_on_2f_without_affecting_1f_shopper() {
+        let stacked = Arc::new(Decks::new(vec![
+            // 1F concrete concourse at y = 0.02 m
+            [[0.0, 0.02, 0.0], [20.0, 0.02, 0.0], [20.0, 0.02, 20.0]],
+            [[0.0, 0.02, 0.0], [20.0, 0.02, 20.0], [0.0, 0.02, 20.0]],
+            // 2F marble mosaic mezzanine at y = 5.20 m directly overhead
+            [[0.0, 5.20, 0.0], [20.0, 5.20, 0.0], [20.0, 5.20, 20.0]],
+            [[0.0, 5.20, 0.0], [20.0, 5.20, 20.0], [0.0, 5.20, 20.0]],
+        ]));
+
+        // Direct elevation checks: 1F stays on 0.02, 2F snaps flush onto 5.20.
+        assert!((walker_y_parts(&Ground::Flat, None, Some(&stacked), None, 10.0, 10.0, None) - 0.02).abs() < 1e-4);
+        assert!((walker_y_elevated(&Ground::Flat, None, Some(&stacked), 10.0, 10.0, 5.20) - 5.20).abs() < 1e-4);
+
+        // Single upper deck with no 1F slab underneath must NOT double-count deck_offset_m.
+        let upper_only = Decks::new(vec![
+            [[0.0, 5.20, 0.0], [20.0, 5.20, 0.0], [20.0, 5.20, 20.0]],
+            [[0.0, 5.20, 0.0], [20.0, 5.20, 20.0], [0.0, 5.20, 20.0]],
+        ]);
+        assert!((walker_y_elevated(&Ground::Flat, None, Some(&upper_only), 10.0, 10.0, 5.20) - 5.20).abs() < 1e-4);
+
+        let mut lib = Library::default();
+        lib.models.push(crate::GpuModel { class: crate::CLASS_PERSON, ..Default::default() });
+        lib.meta.people_models.push(0);
+        lib.meta.family_heights.push(1.75);
+        lib.meta.clip_seconds = [1.0; crate::CLIPS];
+        let mut feeder = Feeder::new(Arc::new(lib), Ground::Flat, None, 7).unwrap();
+        feeder.decks = Some(stacked);
+        feeder.separate = true;
+
+        // Place a 1F shopper and a 2F mezzanine visitor at the EXACT same (x, z) = (10, 10)
+        // plus a second 2F visitor 0.25 m away on 2F to verify 3D separation works per floor.
+        let mut frame = eo_sim::world::Frame { time: 2.0, ..Default::default() };
+        let mut reg = eo_sim::output::AgentBuffer { origin: [0.0, 0.0], ..Default::default() };
+        reg.walkers.push(eo_sim::output::AgentInstance {
+            id: 1,
+            kind: KIND_WALKER_BASE,
+            pos: [10.0, 0.0, 10.0],
+            heading: 0.0,
+            speed: 0.0,
+            anim: 0.0,
+            flags: 0,
+        });
+        reg.walkers.push(eo_sim::output::AgentInstance {
+            id: 2,
+            kind: KIND_WALKER_BASE,
+            pos: [10.0, 5.20, 10.0],
+            heading: 1.5,
+            speed: 0.0,
+            anim: 0.0,
+            flags: eo_sim::output::level_flags(1),
+        });
+        reg.walkers.push(eo_sim::output::AgentInstance {
+            id: 3,
+            kind: KIND_WALKER_BASE,
+            pos: [10.25, 5.20, 10.0],
+            heading: -1.5,
+            speed: 0.0,
+            anim: 0.0,
+            flags: eo_sim::output::level_flags(1),
+        });
+        frame.regions.push(reg);
+
+        let mut out = vec![];
+        feeder.build(&frame, &mut out);
+        assert_eq!(out.len(), 3);
+        // 1F shopper stays on 0.02 m and is NOT pushed laterally by the 2F visitor overhead!
+        assert!((out[0].pos[1] - 0.02).abs() < 1e-3, "1F shopper must stay at 0.02 m, got {}", out[0].pos[1]);
+        assert!((out[0].pos[0] - 10.0).abs() < 1e-3 && (out[0].pos[2] - 10.0).abs() < 1e-3, "2F visitor must not push 1F shopper below");
+        // Both 2F visitors stay flush on 5.20 m, have FLAG_LEVEL_MASK stripped, and separate from each other on 2F.
+        assert!((out[1].pos[1] - 5.20).abs() < 1e-3, "2F visitor 1 must land at 5.20 m, got {}", out[1].pos[1]);
+        assert!((out[2].pos[1] - 5.20).abs() < 1e-3, "2F visitor 2 must land at 5.20 m, got {}", out[2].pos[1]);
+        assert_eq!(out[1].flags & (FLAG_LEVEL_MASK as u32), 0, "FLAG_LEVEL_MASK must be stripped from GpuAgent::flags");
+        let dist_2f = (out[1].pos[0] - out[2].pos[0]).hypot(out[1].pos[2] - out[2].pos[2]);
+        assert!(
+            dist_2f >= (2.0 * BODY_RADIUS_M) as f32 - 1e-3,
+            "two co-located 2F visitors must still separate on 2F (got {dist_2f:.3} m)"
+        );
     }
 }
