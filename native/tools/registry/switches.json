@@ -4,11 +4,11 @@
  "rule": 2,
  "note": "Generated from committed code; no line numbers are stored. added = author date of the oldest non-test line naming the switch when the row was first written, kept after (git blame moves it later whenever a line is edited). stream_by name/crate is a keyword rule, not an owner's assignment. play_look_default comes from eo-app's play_look_defaults; tiers set fields, not names, and are not listed yet. documented: names a README gives that no code names.",
  "counts": {
-  "features": 1055,
-  "names": 1683,
-  "kill_only": 290,
+  "features": 1058,
+  "names": 1688,
+  "kill_only": 291,
   "opt_in_only": 137,
-  "both_forms": 628,
+  "both_forms": 630,
   "play_look_on": 209,
   "refused": 62,
   "other_program": 12,
@@ -20,7 +20,7 @@
   "AU": 4,
   "BU": 154,
   "CA": 55,
-  "CH": 31,
+  "CH": 34,
   "DA": 2,
   "GA": 276,
   "LF": 19,
@@ -13194,6 +13194,73 @@
    "status": []
   },
   {
+   "feature": "hero-locomotion",
+   "on": "--hero-locomotion",
+   "off": "--no-hero-locomotion",
+   "form": "both",
+   "stream": "CH",
+   "stream_by": "name",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/main.rs",
+    "native/eo-app/src/play.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-13",
+   "added_commit": "26851835",
+   "parser": {
+    "--hero-locomotion": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "unknown",
+     "ui": "unknown"
+    },
+    "--no-hero-locomotion": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "unknown",
+     "ui": "unknown"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "hero-motions-cache",
+   "on": null,
+   "off": "--no-hero-motions-cache",
+   "form": "kill",
+   "stream": "CH",
+   "stream_by": "name",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/main.rs",
+    "native/eo-app/src/play.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-13",
+   "added_commit": "26851835",
+   "parser": {
+    "--no-hero-motions-cache": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "unknown",
+     "ui": "unknown"
+    }
+   },
+   "status": []
+  },
+  {
    "feature": "high",
    "on": "--high",
    "off": "--no-high",
@@ -20061,6 +20128,43 @@
      "play": "accepted",
      "net": "accepted",
      "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "npc-hero-gait",
+   "on": "--npc-hero-gait",
+   "off": "--no-npc-hero-gait",
+   "form": "both",
+   "stream": "CH",
+   "stream_by": "name",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/main.rs",
+    "native/eo-app/src/play.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-13",
+   "added_commit": "26851835",
+   "parser": {
+    "--npc-hero-gait": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "unknown",
+     "ui": "unknown"
+    },
+    "--no-npc-hero-gait": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "unknown",
+     "ui": "unknown"
     }
    },
    "status": []
