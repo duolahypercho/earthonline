@@ -1752,6 +1752,36 @@ impl LandmarkSet {
         Some(tris)
     }
 
+    /// The Embarcadero corridor architectural waterfront detail (`embarcadero_detail.rs`):
+    /// raised concrete median palm planters, Harry Bridges Plaza granite planters & civic
+    /// foreground, F-Market Ferry Terminal & Washington boarding canopies/bollards/tactile
+    /// strips, Pier 7 weathered timber deck + Victorian X-lattice railings & lanterns,
+    /// Herb Caen Way linear trench drain, benches, bins, kiosks, plaques, mooring bollards,
+    /// median banner lamps, and bay-side rooftop sign gantry. Nothing when `--no-embarcadero-detail`.
+    pub fn add_embarcadero_detail(
+        &mut self,
+        ground_at: &dyn Fn(f64, f64) -> f64,
+        building_at: &dyn Fn(f64, f64) -> bool,
+    ) -> Option<usize> {
+        if !crate::embarcadero_detail::enabled() {
+            return None;
+        }
+        let probe = crate::embarcadero_detail::pier7_probe_xz();
+        let pier7_deck_y = self.press.as_ref().and_then(|p| p.pier_deck_at(probe[0], probe[1]));
+        let ed = crate::embarcadero_detail::build(ground_at, building_at, pier7_deck_y);
+        let tris = ed.triangles;
+        self.structures.extend(ed.structures);
+        self.lights.extend(ed.lights);
+        if !ed.walk_faces.is_empty() || !ed.barrier_faces.is_empty() {
+            self.promenade_surfaces.push(crate::promenade::Surfaces {
+                name: "The Embarcadero",
+                walk: ed.walk_faces,
+                barrier: ed.barrier_faces,
+            });
+        }
+        Some(tris)
+    }
+
     /// Mission Dolores Park sunlit picnic life (dolores_life.rs: terrain-draped
     /// woven blankets, backpacks/totes/coolers, shade tents, and parked bicycles)
     /// seated on the drawn ground (`ground_at`). Nothing when `--no-dolores-life`.

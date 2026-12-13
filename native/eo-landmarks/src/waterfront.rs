@@ -959,6 +959,19 @@ impl ShorePress {
         &self.edges
     }
 
+    /// Exact drawn pier deck elevation at `(x, z)` when `(x, z)` lies inside a built pier ring.
+    pub fn pier_deck_at(&self, x: f64, z: f64) -> Option<f64> {
+        let key = ((x / self.cell).floor() as i64, (z / self.cell).floor() as i64);
+        let list = self.pier_cells.get(&key)?;
+        for &i in list {
+            let (ring, mn, mx, deck) = &self.piers[i as usize];
+            if x >= mn[0] && x <= mx[0] && z >= mn[1] && z <= mx[1] && point_in_ring(ring, x, z) {
+                return Some(*deck);
+            }
+        }
+        None
+    }
+
 
     pub fn new(sea: f64, edges: &[ShoreEdge], piers: &[Pier]) -> Self {
         let cell = 32.0;
@@ -1296,7 +1309,9 @@ pub fn build_meshes_with(
         let p_mid = [(p.min[0] + p.max[0]) * 0.5, (p.min[1] + p.max[1]) * 0.5];
         let fb_dist = (p_mid[0] - fb_c[0]).hypot(p_mid[1] - fb_c[1]);
         // Narrow public Embarcadero promenade piers (e.g. Pier 14, Gate floats) get maritime railings & lamp stanchions.
-        let is_prom_pier = !is_municipal && fb_dist < prom_reach && p.area_m2 < 3_000.0 * gs * gs;
+        // Pier 7 yields its generic railings to `embarcadero_detail` (Victorian X-lattice railings & lanterns) when enabled.
+        let is_pier7_detailed = crate::embarcadero_detail::enabled() && crate::embarcadero_detail::is_pier7(p_mid[0], p_mid[1]);
+        let is_prom_pier = !is_municipal && !is_pier7_detailed && fb_dist < prom_reach && p.area_m2 < 3_000.0 * gs * gs;
         let inward = if signed_area(&p.ring) > 0.0 { 1.0 } else { -1.0 };
         for i in 0..p.ring.len() {
             let (a, b) = (p.ring[i], p.ring[(i + 1) % p.ring.len()]);
