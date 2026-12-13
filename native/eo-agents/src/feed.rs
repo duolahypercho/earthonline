@@ -2395,14 +2395,16 @@ impl Feeder {
                                 active_slot = Some((lout.active_style, lout.phase as f32, lout.stride_m));
                             } else if let Some(st) = corridor_override {
                                 let gait = (a.anim as f64 / std::f64::consts::TAU).rem_euclid(1.0);
-                                let pace = (drawn_speed as f64).max(0.05);
+                                let sim_pace = (out_speed as f64).max(0.05);
                                 if !ws.motion.seen {
                                     ws.motion.phase = gait;
                                     ws.motion.seen = true;
                                 } else {
                                     let dc = (gait - ws.motion.last_gait).rem_euclid(1.0);
                                     if dc < 0.9 {
-                                        let sim_stride = crate::gait::stride(pace, crate::gait::REFERENCE_HEIGHT_M);
+                                        // `eo-sim` generated `dc` at `out_speed`; keep `sim_stride` matched to `out_speed`
+                                        // so baked stride odometer matches actual ground displacement without foot sliding.
+                                        let sim_stride = crate::gait::stride(sim_pace, crate::gait::REFERENCE_HEIGHT_M);
                                         let s = mo.walk_of(w.pool, st)[0] as f64 * w.scale as f64;
                                         ws.motion.phase = (ws.motion.phase + dc * sim_stride / s.max(0.2)).rem_euclid(1.0);
                                     }
