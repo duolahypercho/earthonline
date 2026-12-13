@@ -1407,6 +1407,7 @@ fn rt_eval_local_lights(p: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
     return vec4<f32>(sum, f32(hits));
 }
 
+// LIGHT-LEDGER(stand-in-lamp-grid)
 // Deterministic night streetlamp pools (28 m SF cobra/historic streetlamp grid) used as fallback
 // when `--no-rt-local-lights` is active or strictly outside `lt_frame`'s behind-camera frustum.
 fn rt_night_streetlamps(p: vec3<f32>, n: vec3<f32>, night_w: f32) -> vec3<f32> {

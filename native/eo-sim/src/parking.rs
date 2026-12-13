@@ -538,7 +538,8 @@ fn build_park_plan(
         | ParkingBayKind::AngledCurbBay60
         | ParkingBayKind::PerpendicularBay90
         | ParkingBayKind::SurfaceLotStall
-        | ParkingBayKind::DrivewayPad => {
+        | ParkingBayKind::DrivewayPad
+        | ParkingBayKind::AccessibleStall => {
             // Forward single-arc circular Ackerman turn from the aisle/lane directly into the stall,
             // followed by a short straight pull to center in the bay.
             let turn_delta = geom::wrap_pi(bay.heading_rad - lane_heading_rad);
@@ -635,7 +636,8 @@ fn build_unpark_plan(
         | ParkingBayKind::AngledCurbBay60
         | ParkingBayKind::PerpendicularBay90
         | ParkingBayKind::SurfaceLotStall
-        | ParkingBayKind::DrivewayPad => {
+        | ParkingBayKind::DrivewayPad
+        | ParkingBayKind::AccessibleStall => {
             let turn_delta = geom::wrap_pi(bay_heading_rad - lane_heading_rad);
             let abs_delta = turn_delta.abs().max(0.1);
             let r = r_min;
@@ -744,6 +746,7 @@ mod tests {
             adjacent_lane_id: 1,
             entry_s: 20.0,
             exit_s: 60.0,
+            back_in: false,
         }
     }
 

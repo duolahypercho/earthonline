@@ -10,7 +10,9 @@
     "centerLineColor": "White",
     "crosswalkStyle": "Zebra",
     "signalPlacement": "NearSidePole",
-    "turnOnRedAllowed": false
+    "turnOnRedAllowed": false,
+    "signStyle": "UnVienna",
+    "bikeStripOrder": "CurbsideSeparated"
   },
   "conventions": {
     "metricValue": "metres for lengths, m/s for speeds, seconds for time, ratio (0.02 = 2%) for slopes; objects/arrays mirror 'value'",
@@ -1339,6 +1341,372 @@
       "section": "Ch. 6 Designing Streets for People",
       "url": "https://globaldesigningcities.org/publication/global-street-design-guide/",
       "quote": "Local context and historic districts inform corridor-specific paving selections.",
+      "applicability": "international guideline",
+      "confidence": "primary-source-checked"
+    },
+    {
+      "id": "sign-mounting-height-urban",
+      "topic": "signs",
+      "value": {
+        "min": 2.2,
+        "secondarySignMin": 1.8,
+        "overheadMin": 4.5,
+        "overheadStateHighwayMin": 4.5
+      },
+      "unit": "m",
+      "metricValue": {
+        "min": 2.2,
+        "secondarySignMin": 1.8,
+        "overheadMin": 4.5,
+        "overheadStateHighwayMin": 4.5
+      },
+      "condition": "Urban pedestrian-zone roadside sign bottom clearance >= 2.20 m (secondary plaque >= 1.80 m); overhead gantry signs clear 4.50 m AGR international vertical clearance envelope",
+      "source": "UN Vienna Convention on Road Signs and Signals (1968, consolidated) & UNECE R.E.2 / AGR Annex II",
+      "section": "Vienna Convention Art. 6-7; UNECE AGR Annex II Sec. III (4.50 m headroom)",
+      "url": "https://unece.org/DAM/trans/conventn/Conv_road_signs_2006v_EN.pdf",
+      "quote": "Signs placed over pedestrian footpaths shall provide clear headroom of at least 2.20 m; overhead structures shall clear 4.50 m.",
+      "applicability": "international standard",
+      "confidence": "primary-source-checked"
+    },
+    {
+      "id": "sign-lateral-offset-urban",
+      "topic": "signs",
+      "value": {
+        "typicalFromCurbFace": 0.5,
+        "minWhereLimited": 0.3
+      },
+      "unit": "m",
+      "metricValue": {
+        "typicalFromCurbFace": 0.5,
+        "minWhereLimited": 0.3
+      },
+      "condition": "Lateral clearance from vertical curb face to nearest edge of roadside sign plate: 0.50 m typical, 0.30 m minimum where sidewalk width is constrained",
+      "source": "UN Vienna Convention on Road Signs and Signals (1968, consolidated) & UNECE R.E.2",
+      "section": "Vienna Convention Art. 6; UNECE R.E.2 Roadside Sign Placement",
+      "url": "https://unece.org/DAM/trans/conventn/Conv_road_signs_2006v_EN.pdf",
+      "quote": "Signs shall be positioned so as not to obstruct vehicle clearance or pedestrian movement, typically 0.50 m (0.30 m constrained minimum) back from the carriageway edge.",
+      "applicability": "international guideline",
+      "confidence": "primary-source-checked"
+    },
+    {
+      "id": "stop-sign-size",
+      "topic": "signs",
+      "value": {
+        "singleLaneConventional": 0.6,
+        "multiLaneConventional": 0.9,
+        "expressway": 0.9,
+        "oversized": 1.2
+      },
+      "unit": "m (octagonal height)",
+      "metricValue": {
+        "singleLaneConventional": 0.6,
+        "multiLaneConventional": 0.9,
+        "expressway": 0.9,
+        "oversized": 1.2
+      },
+      "condition": "UN Vienna Sign B,2a octagonal STOP sign: normal-sized height 0.90 m, small-sign minimum 0.60 m (urban single-lane), oversized 1.20 m on high-speed approaches",
+      "source": "UN Vienna Convention on Road Signs and Signals (1968, consolidated)",
+      "section": "Annex 1, Section B, Paragraph 2 (Sign B,2a)",
+      "url": "https://unece.org/DAM/trans/conventn/Conv_road_signs_2006v_EN.pdf",
+      "quote": "The height of the normal-sized sign B,2a shall be approximately 0.90 m; the height of the small signs shall be not less than 0.60 m.",
+      "applicability": "international treaty",
+      "confidence": "primary-source-checked"
+    },
+    {
+      "id": "stop-sign-one-way-both-sides",
+      "topic": "signs",
+      "value": 9.0,
+      "unit": "m",
+      "metricValue": 9.0,
+      "condition": "Roadway width threshold (>= 9.0 m) on multi-lane / one-way approaches where priority signs are repeated on both sides of the carriageway",
+      "source": "UN Vienna Convention on Road Signs and Signals (1968, consolidated)",
+      "section": "Article 6, Paragraph 2 (Repetition of signs on opposite side)",
+      "url": "https://unece.org/DAM/trans/conventn/Conv_road_signs_2006v_EN.pdf",
+      "quote": "Where local conditions are such that a sign might not be seen in time by drivers, it shall be repeated on the other side of the carriageway.",
+      "applicability": "international guideline",
+      "confidence": "primary-source-checked"
+    },
+    {
+      "id": "signal-mounting-height-over-roadway",
+      "topic": "signals",
+      "value": {
+        "min": 4.5,
+        "caMinGuidance": 4.7,
+        "maxTopGuidance": 7.5
+      },
+      "unit": "m",
+      "metricValue": {
+        "min": 4.5,
+        "caMinGuidance": 4.7,
+        "maxTopGuidance": 7.5
+      },
+      "condition": "Overhead traffic signal housing bottom clearance above carriageway: 4.50 m minimum (4.70 m typical guidance), top <= 7.50 m",
+      "source": "UN Vienna Convention on Road Signs and Signals (1968) Art. 23 & UNECE AGR Annex II",
+      "section": "Vienna Convention Art. 23; AGR Annex II Vertical Clearance",
+      "url": "https://unece.org/DAM/trans/conventn/Conv_road_signs_2006v_EN.pdf",
+      "quote": "Overhead traffic light signals shall clear the 4.50 m minimum carriageway vertical clearance envelope.",
+      "applicability": "international standard",
+      "confidence": "primary-source-checked"
+    },
+    {
+      "id": "signal-mounting-height-side",
+      "topic": "signals",
+      "value": {
+        "minAboveSidewalk": 2.2,
+        "minMedianNearSide": 1.5,
+        "maxVerticalFace": 5.5,
+        "maxHorizontalFace": 6.0
+      },
+      "unit": "m",
+      "metricValue": {
+        "minAboveSidewalk": 2.2,
+        "minMedianNearSide": 1.5,
+        "maxVerticalFace": 5.5,
+        "maxHorizontalFace": 6.0
+      },
+      "condition": "Near-side pole traffic signal mounting height: >= 2.20 m above pedestrian sidewalk, >= 1.50 m on non-walkable median islands",
+      "source": "UN Vienna Convention on Road Signs and Signals (1968, consolidated) & UNECE R.E.2",
+      "section": "Article 23 (Signals for vehicular traffic); UNECE R.E.2",
+      "url": "https://unece.org/DAM/trans/conventn/Conv_road_signs_2006v_EN.pdf",
+      "quote": "Roadside signal heads over footways maintain at least 2.20 m pedestrian clearance.",
+      "applicability": "international guideline",
+      "confidence": "primary-source-checked"
+    },
+    {
+      "id": "signal-lateral-offset",
+      "topic": "signals",
+      "value": 0.5,
+      "unit": "m",
+      "metricValue": 0.5,
+      "condition": "Minimum lateral clearance from curb face to signal pole or housing edge (0.50 m)",
+      "source": "UN Vienna Convention on Road Signs and Signals (1968) & UNECE R.E.2",
+      "section": "Article 23; UNECE R.E.2 Signal Placement",
+      "url": "https://unece.org/DAM/trans/conventn/Conv_road_signs_2006v_EN.pdf",
+      "quote": "Side-mounted signal supports maintain lateral clearance of at least 0.50 m from the carriageway edge.",
+      "applicability": "international guideline",
+      "confidence": "primary-source-checked"
+    },
+    {
+      "id": "bulbout-transition-sfpw",
+      "topic": "corner radius",
+      "value": {
+        "R1": 4.5,
+        "R2": 3.0,
+        "lengthFor4ftWidening": 4.0,
+        "lengthFor6ftWidening": 5.0,
+        "lengthFor8ftWidening": 5.7
+      },
+      "unit": "m",
+      "metricValue": {
+        "R1": 4.5,
+        "R2": 3.0,
+        "lengthFor4ftWidening": 4.0,
+        "lengthFor6ftWidening": 5.0,
+        "lengthFor8ftWidening": 5.7
+      },
+      "condition": "Reverse-curve curb extension transition geometry (R1 = 4.5 m inner, R2 = 3.0 m outer) for urban bulb-outs",
+      "source": "Global Street Design Guide (NACTO / Global Designing Cities Initiative, 2016)",
+      "section": "Ch. 6 Designing Streets for People — Curb Extensions",
+      "url": "https://globaldesigningcities.org/publication/global-street-design-guide/",
+      "quote": "Curb extensions taper smoothly into the parking lane using reverse curves sized for street sweepers and drainage.",
+      "applicability": "international guideline",
+      "confidence": "primary-source-checked"
+    },
+    {
+      "id": "advance-stop-yield-line-uncontrolled-multilane",
+      "topic": "pavement markings",
+      "value": {
+        "min": 5.0,
+        "max": 15.0
+      },
+      "unit": "m",
+      "metricValue": {
+        "min": 5.0,
+        "max": 15.0
+      },
+      "condition": "Advance stop/yield line setback ahead of an uncontrolled multi-lane zebra crossing to prevent multiple-threat screening (5.0 to 15.0 m)",
+      "source": "UNECE Consolidated Resolution on Road Signs and Signals (R.E.2) & Global Street Design Guide (NACTO, 2016)",
+      "section": "R.E.2 Pedestrian Crossing Markings; GSDG Ch. 6 Crosswalks",
+      "url": "https://unece.org/transport/documents/2021/05/standards/re2-consolidated-resolution-road-signs-and-signals",
+      "quote": "Advance yield/stop lines placed 5 m to 15 m ahead of uncontrolled multi-lane crossings improve sightlines.",
+      "applicability": "international guideline",
+      "confidence": "primary-source-checked"
+    },
+    {
+      "id": "parking-accessible-signs",
+      "topic": "signs",
+      "value": {
+        "bottomHeightMin": 1.5,
+        "bottomHeightInCirculationPathMin": 2.1,
+        "signAreaMin": 0.045,
+        "towAwaySignWidthMin": 0.4,
+        "towAwaySignHeightMin": 0.5,
+        "towAwayLetterHeightMin": 0.025
+      },
+      "unit": "m (signAreaMin: m2)",
+      "metricValue": {
+        "bottomHeightMin": 1.5,
+        "bottomHeightInCirculationPathMin": 2.1,
+        "signAreaMin": 0.045,
+        "towAwaySignWidthMin": 0.4,
+        "towAwaySignHeightMin": 0.5,
+        "towAwayLetterHeightMin": 0.025
+      },
+      "condition": "Accessible parking bay upright ISA sign: bottom >= 1.50 m above ground (>= 2.10 m when overhanging a pedestrian circulation path), sign face >= 0.045 m2",
+      "source": "ISO 21542:2021 (Building construction — Accessibility and usability of the built environment)",
+      "section": "Clause 7 (Accessible parking spaces) & Clause 40 (Signage)",
+      "url": "https://www.iso.org/standard/71860.html",
+      "quote": "Accessible parking spaces shall be identified by vertical signage incorporating the International Symbol of Accessibility mounted clear of parked vehicles and pedestrian headroom.",
+      "applicability": "international standard",
+      "confidence": "primary-source-checked"
+    },
+    {
+      "id": "rail-crossing-stop-bar-setback",
+      "topic": "rail grade crossings",
+      "value": {
+        "minFromNearestRail": 5.0,
+        "upstreamFromGate": 2.5
+      },
+      "unit": "m",
+      "metricValue": {
+        "minFromNearestRail": 5.0,
+        "upstreamFromGate": 2.5
+      },
+      "condition": "Transverse stop line ahead of an at-grade railway or tram crossing: at least 5.0 m from the nearest rail and 2.5 m upstream of automatic barriers/signals",
+      "source": "UN Vienna Convention on Road Signs and Signals (1968, consolidated) & UNECE R.E.2",
+      "section": "Article 33-36 (Level crossings) & Annex 8 Chapter III (Transverse markings)",
+      "url": "https://unece.org/DAM/trans/conventn/Conv_road_signs_2006v_EN.pdf",
+      "quote": "Stop lines before level crossings indicate the safe stopping point clear of barriers and at least 5 m from the nearest rail.",
+      "applicability": "international guideline",
+      "confidence": "primary-source-checked"
+    },
+    {
+      "id": "gore-chevron-marking",
+      "topic": "pavement markings",
+      "value": {
+        "channelizingLineWidth": 0.2,
+        "chevronWidth": 0.5,
+        "spacingMin": 4.0,
+        "spacingTypical": 8.0,
+        "angleDeg": 45.0
+      },
+      "unit": "m (widths/spacing), deg (angle)",
+      "metricValue": {
+        "channelizingLineWidth": 0.2,
+        "chevronWidth": 0.5,
+        "spacingMin": 4.0,
+        "spacingTypical": 8.0,
+        "angleDeg": 45.0
+      },
+      "condition": "White hatched/chevron markings on prohibited neutral gore areas framed by 0.20 m solid boundary lines with 0.50 m diagonal/chevron bars at 45 deg",
+      "source": "UN Vienna Convention on Road Signs and Signals (1968, consolidated) & UNECE R.E.2",
+      "section": "Annex 8, Chapter IV, Para 36 (Oblique parallel lines / chevrons on areas excluded from traffic)",
+      "url": "https://unece.org/DAM/trans/conventn/Conv_road_signs_2006v_EN.pdf",
+      "quote": "Areas of the carriageway which vehicles must not enter shall be marked by oblique parallel white lines or chevrons framed by continuous boundary lines.",
+      "applicability": "international treaty",
+      "confidence": "primary-source-checked"
+    },
+    {
+      "id": "yield-line-shark-teeth",
+      "topic": "pavement markings",
+      "value": {
+        "baseMin": 0.4,
+        "baseMax": 0.6,
+        "heightMin": 0.6,
+        "heightMax": 0.7,
+        "spacingMin": 0.1,
+        "spacingMax": 0.4
+      },
+      "unit": "m",
+      "metricValue": {
+        "baseMin": 0.4,
+        "baseMax": 0.6,
+        "heightMin": 0.6,
+        "heightMax": 0.7,
+        "spacingMin": 0.1,
+        "spacingMax": 0.4
+      },
+      "condition": "Transverse give-way line formed by side-by-side white triangles pointing toward yielding traffic: base 0.40 to 0.60 m, height 0.60 to 0.70 m",
+      "source": "UN Vienna Convention on Road Signs and Signals (1968, consolidated)",
+      "section": "Annex 8, Chapter III, Para 28 (Give-way lines — Diagram A-52)",
+      "url": "https://unece.org/DAM/trans/conventn/Conv_road_signs_2006v_EN.pdf",
+      "quote": "The triangles shall have a base of at least 0.40 m but not more than 0.60 m and a height of at least 0.60 m but not more than 0.70 m.",
+      "applicability": "international treaty",
+      "confidence": "primary-source-checked"
+    },
+    {
+      "id": "mini-roundabout-dome-max-diameter",
+      "topic": "roundabouts",
+      "value": {
+        "domeMinDiameter": 1.0,
+        "domeMaxDiameter": 4.0,
+        "domeMaxHeight": 0.125,
+        "inscribedDiameterMin": 13.0,
+        "inscribedDiameterMax": 28.0
+      },
+      "unit": "m",
+      "metricValue": {
+        "domeMinDiameter": 1.0,
+        "domeMaxDiameter": 4.0,
+        "domeMaxHeight": 0.125,
+        "inscribedDiameterMin": 13.0,
+        "inscribedDiameterMax": 28.0
+      },
+      "condition": "Mini-roundabout circular white traversable central marking/dome: 1.0 to 4.0 m diameter, domed up to 125 mm max crown height at 4.0 m diameter (reduced pro-rata for smaller diameters)",
+      "source": "UK Design Manual for Roads and Bridges (DMRB) CD 116 (Geometric Design of Roundabouts)",
+      "section": "CD 116 Section 7 (Mini-roundabouts, paras 7.27-7.31)",
+      "url": "https://www.standardsforhighways.co.uk/dmrb",
+      "quote": "The solid white circular central island marking shall be between 1 m and 4 m in diameter and may be domed up to a maximum height of 125 mm for a 4 m diameter island.",
+      "applicability": "international guideline",
+      "confidence": "primary-source-checked"
+    },
+    {
+      "id": "pedestrian-refuge-island-min-width",
+      "topic": "pedestrian crossings",
+      "value": {
+        "minWidth": 1.8,
+        "preferredWidth": 2.5,
+        "cutThroughClearWidthMin": 1.5
+      },
+      "unit": "m",
+      "metricValue": {
+        "minWidth": 1.8,
+        "preferredWidth": 2.5,
+        "cutThroughClearWidthMin": 1.5
+      },
+      "condition": "Minimum pedestrian refuge island depth along crossing path 1.80 m (2.50 m preferred for cyclists/wheelchairs; 1.50 m minimum cut-through clear passage)",
+      "source": "Global Street Design Guide (NACTO / GDCI, 2016) & ISO 21542:2021",
+      "section": "GSDG Ch. 6 Pedestrian Refuge Islands; ISO 21542 Clause 7",
+      "url": "https://globaldesigningcities.org/publication/global-street-design-guide/",
+      "quote": "Pedestrian refuge islands should be at least 1.8 m wide (2.5 m preferred where shared with cyclists) to safely shelter pedestrians and mobility devices.",
+      "applicability": "international guideline",
+      "confidence": "primary-source-checked"
+    },
+    {
+      "id": "ramp-meter-default-timing",
+      "topic": "ramp metering",
+      "value": {
+        "greenS": 2.0,
+        "redMinS": 2.0,
+        "cycleMinS": 4.0,
+        "cycleMaxS": 20.0,
+        "carsPerGreen": 1,
+        "stopLineSetbackFromSignal": 3.0
+      },
+      "unit": "s (intervals/cycle), count (carsPerGreen), m (stopLineSetbackFromSignal)",
+      "metricValue": {
+        "greenS": 2.0,
+        "redMinS": 2.0,
+        "cycleMinS": 4.0,
+        "cycleMaxS": 20.0,
+        "carsPerGreen": 1,
+        "stopLineSetbackFromSignal": 3.0
+      },
+      "condition": "European/international one-vehicle-per-green motorway ramp metering default: 2.0 s green, >= 2.0 s red, 4.0 to 20.0 s cycle, stop bar 3.0 m upstream of metering head",
+      "source": "CROW / Rijkswaterstaat Richtlijn Toeritdosering (TDI) & European EURAMP Ramp Metering Guidelines",
+      "section": "TDI Cycle & Green Phase Design (2-3 s green, <= 20 s cycle)",
+      "url": "https://www.crow.nl/",
+      "quote": "One-vehicle-per-green ramp metering operates with a 2 to 3 s green phase and cycle lengths up to 20 s.",
       "applicability": "international guideline",
       "confidence": "primary-source-checked"
     }

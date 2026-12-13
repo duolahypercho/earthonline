@@ -12,11 +12,16 @@
 //! * static cells (`RtKey::Cell`, 256 m): the terrain, the street's flat far
 //!   strips and the plazas, the grade-separated roads' static level, the
 //!   landmarks' near and always-drawn meshes, from the renderer's initial
-//!   object table; built when the camera comes within `scene_radius_m`;
+//!   object table; built when the camera comes within `scene_radius_m`
+//!   (with `--rt-near-streets`, the default, each street tile's far strips are
+//!   their own source, `RtKey::StreetFar`, not traced where the tile's near
+//!   pack is);
 //! * kit packs (`RtKey::Kit`): each resident rung of a 128 m kit tile, as
 //!   kit.rs reports it resident or evicted, one geometry a building; the near
 //!   rung stands in for the mid one where both are built;
-//! * streamed near street tiles (`RtKey::Street`), far building stand-in boxes
+//! * streamed near street tiles (`RtKey::Street`: street.rs adds a tile's near
+//!   pack, the carriageway, kerbs, walks, paint and the street ground overlay,
+//!   when it is resident and removes it when evicted), far building stand-in boxes
 //!   (`RtKey::FarBox`, `RtKey::FarAuthored`), and hand-built models (`RtKey::Model`,
 //!   `RtKey::StaticModel`);
 //! * dynamic instanced street trees, palms, shrubs, street furniture, signs,
@@ -474,8 +479,12 @@ pub enum RtKey {
     Model(u32),
     /// (`--supermarket`) A chunk of the initial table's traced static models (`set_traced_models`).
     StaticModel(u32),
-    /// A streamed near street tile (`LOD_STREET_NEAR`: kerbs, sidewalks, crosswalks, paint).
+    /// A streamed near street tile by its LOD group (`LOD_STREET_NEAR`: the cambered
+    /// carriageway, kerbs, sidewalks, crosswalks, paint, banks and the street ground).
     Street(u32),
+    /// (`--rt-near-streets`) A street tile's static far strips by the same LOD group
+    /// (`LOD_STREET_FAR`; suppressed where `RtKey::Street` of the group is built).
+    StreetFar(u32),
     /// A 128 m cell of `LOD_KIT_BOX` far building stand-ins (suppressed where `RtKey::Kit` is built).
     FarBox(i32, i32),
     /// An authored building's `LOD_FAR` stand-in box by `lod_group` (suppressed where `RtKey::Model` is built).
@@ -523,6 +532,11 @@ pub struct RtSceneStats {
     pub dyn_indices_used: u32,
     pub dyn_geos_used: u32,
     pub dyn_dropped_models: u64,
+    /// (`--rt-near-streets`) the last TLAS's near street packs, their triangles, and the
+    /// street tiles' far strips traced (`RtKey::StreetFar` not hidden by a built pack).
+    pub street_instances: usize,
+    pub street_triangles: u64,
+    pub street_far_instances: usize,
 }
 
 impl RtSceneStats {
@@ -536,6 +550,8 @@ impl RtSceneStats {
             "dyn_people": self.dyn_people,
             "dyn_verts_used": self.dyn_verts_used, "dyn_indices_used": self.dyn_indices_used,
             "dyn_geos_used": self.dyn_geos_used, "dyn_dropped_models": self.dyn_dropped_models,
+            "street_instances": self.street_instances, "street_triangles": self.street_triangles,
+            "street_far_instances": self.street_far_instances,
         })
     }
 }
@@ -822,7 +838,24 @@ fn cell_of(min: [f32; 3], max: [f32; 3]) -> (i32, i32) {
 /// join too, in `RtKey::StaticModel` chunks: spans over 10 m by the static cell,
 /// the rest by an 8 m cell, each chunk capped in geometries and triangles.
 pub fn static_cells(objects: &[GpuObject], indices: &[u32], vertex_capacity: u32, models: std::ops::Range<usize>) -> Vec<(RtKey, Vec<RtGeom>, Vec3, Vec3)> {
+    static_cells_split(objects, indices, vertex_capacity, models, false)
+}
+
+/// Whether a static object is a street tile's far level (its own `RtKey::StreetFar`
+/// source with `--rt-near-streets`): the street surface or its paint, or a
+/// grade-separated road's deck or concrete, at the far level (street.rs and
+/// structures.rs trace their near packs as `RtKey::Street` of the same LOD group).
+fn is_street_far_strip(o: &GpuObject) -> bool {
+    matches!(o.kind & 255, 6 | 7 | 11 | 12) && o.lod_role == LOD_STREET_FAR
+}
+
+/// `static_cells`, with `split_street_far` (`--rt-near-streets`) each street tile's
+/// far strips in their own source by LOD group (`RtKey::StreetFar`), so the scene
+/// can stop tracing them where the tile's near pack is built; off, they join the
+/// cells as before.
+pub fn static_cells_split(objects: &[GpuObject], indices: &[u32], vertex_capacity: u32, models: std::ops::Range<usize>, split_street_far: bool) -> Vec<(RtKey, Vec<RtGeom>, Vec3, Vec3)> {
     let mut cells: HashMap<(i32, i32), (Vec<RtGeom>, Vec3, Vec3)> = HashMap::new();
+    let mut street_far: HashMap<u32, (Vec<RtGeom>, Vec3, Vec3)> = HashMap::new();
     let mut model_buckets: BTreeMap<(i32, i32, i32), Vec<(RtGeom, Vec3, Vec3)>> = BTreeMap::new();
     for (i, o) in objects.iter().enumerate() {
         let model = models.contains(&i) && o.kind & 255 == 4 && o.lod_role == LOD_ALWAYS && o.kind & BLEND_BIT == 0;
@@ -854,12 +887,17 @@ pub fn static_cells(objects: &[GpuObject], indices: &[u32], vertex_capacity: u32
             model_buckets.entry(key).or_default().push((g, mn, mx));
             continue;
         }
-        let e = cells.entry(cell_of(o.min, o.max)).or_insert_with(|| (vec![], Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)));
+        let e = if split_street_far && is_street_far_strip(o) {
+            street_far.entry(o.lod_group).or_insert_with(|| (vec![], Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)))
+        } else {
+            cells.entry(cell_of(o.min, o.max)).or_insert_with(|| (vec![], Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)))
+        };
         e.0.push(g);
         e.1 = e.1.min(Vec3::from(o.min));
         e.2 = e.2.max(Vec3::from(o.max));
     }
     let mut out: Vec<_> = cells.into_iter().map(|(k, (g, mn, mx))| (RtKey::Cell(k.0, k.1), g, mn, mx)).collect();
+    out.extend(street_far.into_iter().map(|(grp, (g, mn, mx))| (RtKey::StreetFar(grp), g, mn, mx)));
     let mut chunk = 0u32;
     for items in model_buckets.into_values() {
         let (mut geoms, mut mn, mut mx, mut tris) = (Vec::new(), Vec3::splat(f32::MAX), Vec3::splat(f32::MIN), 0u64);
@@ -1530,14 +1568,14 @@ impl RtScene {
         }
     }
 
-    /// Register or replace a streamed near street tile (`LOD_STREET_NEAR`).
-    pub fn sync_near_streets(&self, tile: u32, geoms: Vec<RtGeom>, min: Vec3, max: Vec3) {
-        self.add(RtKey::Street(tile), geoms, min, max);
+    /// Register or replace a streamed near street tile (`LOD_STREET_NEAR`) by its LOD group.
+    pub fn sync_near_streets(&self, group: u32, geoms: Vec<RtGeom>, min: Vec3, max: Vec3) {
+        self.add(RtKey::Street(group), geoms, min, max);
     }
 
-    /// Remove an evicted near street tile from the traced scene.
-    pub fn remove_near_street(&self, tile: u32) {
-        self.remove(RtKey::Street(tile));
+    /// Remove an evicted near street tile (by its LOD group) from the traced scene.
+    pub fn remove_near_street(&self, group: u32) {
+        self.remove(RtKey::Street(group));
     }
 
     /// Upload cooked prop models (trees, palms, shrubs, streetlamps, poles, shelters, signs, boats, yard fences) into the dynamic RT pool.
@@ -2121,6 +2159,9 @@ impl RtScene {
                     let e = &st.entries[k];
                     !authored_covered(&model_boxes, e.min, e.max)
                 }
+                // (`--rt-near-streets`) a tile's far strips only where its near pack is not built
+                // (they stay built, so an evicted pack falls back to them at once)
+                RtKey::StreetFar(g) => !is_built(&st, &RtKey::Street(g)),
                 _ => true,
             })
             .take(MAX_INSTANCES as usize)
@@ -2278,6 +2319,9 @@ impl RtScene {
             let dyn_tris: u64 = placed.iter().map(|p| st.dyn_models[&p.model_key].triangles).sum();
             st.stats.instances = total_inst;
             st.stats.instance_triangles = inst.iter().map(|k| st.entries[k].triangles).sum::<u64>() + dyn_tris;
+            st.stats.street_instances = inst.iter().filter(|k| matches!(k, RtKey::Street(_))).count();
+            st.stats.street_triangles = inst.iter().filter(|k| matches!(k, RtKey::Street(_))).map(|k| st.entries[k].triangles).sum();
+            st.stats.street_far_instances = inst.iter().filter(|k| matches!(k, RtKey::StreetFar(_))).count();
             st.instances = inst;
             st.dyn_count = placed.len();
         }
@@ -2332,6 +2376,34 @@ mod tests {
         let b = cells.iter().find(|c| c.0 == RtKey::Cell(1, 0)).unwrap();
         assert_eq!(b.1.len(), 1, "the far strip only");
         assert_eq!((b.1[0].base_vertex, b.1[0].vertex_count, b.1[0].kind), (4, 3, ObjectKind::Street as u32));
+    }
+
+    /// (`--rt-near-streets`) A street tile's far strips (surface and paint) become their own
+    /// source by LOD group, so its near pack can stand in for them; the near level and other
+    /// kinds stay where they were, and without the split the cells are exactly as before.
+    #[test]
+    fn street_far_strips_split_by_their_lod_group() {
+        let mut objs = vec![];
+        let mut t = GpuObject::new(ObjectKind::Terrain, [300.0, 0.0, 0.0], [310.0, 1.0, 10.0], 0, 6, 0);
+        t.lod_role = crate::scene::LOD_TERRAIN;
+        objs.push(t);
+        for (kind, group) in [(ObjectKind::Street, 7u32), (ObjectKind::StreetPaint, 7), (ObjectKind::Street, 8)] {
+            let mut f = GpuObject::new(kind, [300.0, 0.0, 0.0], [310.0, 1.0, 10.0], 6, 3, 4);
+            f.lod_role = LOD_STREET_FAR;
+            f.lod_group = group;
+            objs.push(f);
+        }
+        let indices = [0, 1, 2, 2, 3, 0, 0, 1, 2];
+        let before = static_cells(&objs, &indices, 64, 0..0);
+        assert_eq!(before.len(), 1, "{before:?}");
+        assert_eq!(before[0].1.len(), 4, "the terrain and three strips in one cell");
+        let split = static_cells_split(&objs, &indices, 64, 0..0, true);
+        assert_eq!(split.len(), 3, "{split:?}");
+        let cell = split.iter().find(|c| c.0 == RtKey::Cell(1, 0)).unwrap();
+        assert_eq!(cell.1.len(), 1, "the terrain stays in its cell");
+        let g7 = split.iter().find(|c| c.0 == RtKey::StreetFar(7)).unwrap();
+        assert_eq!(g7.1.len(), 2, "the tile's surface and paint");
+        assert!(split.iter().any(|c| c.0 == RtKey::StreetFar(8) && c.1.len() == 1));
     }
 
     #[test]

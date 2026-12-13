@@ -106,18 +106,88 @@ beside it and again under `EO_CRITIC_DIR/photoref-backup/`.
 
 ## Poses
 
-- `cards/veg-cards.shots.json`: the vegetation cards, game poses only (no
-  photo identities). `_place` holds each card's latitude, longitude,
-  heading, pitch and field of view; `capture_round.py place-eyes` renders a
-  probe per card and puts the eye 1.6 m over the probe's
-  `resolved.eye_geodetic.drawn_ground_y`.
-- `pose_from_photo.py`: EXIF to `_place`: GPS, `GPSImgDirection`, the
-  vertical field of view from the 35 mm-equivalent focal length for the
-  photo cut to the capture's aspect, the hour and day converted to the
-  game's fixed UTC−7.
+- `cards/veg-cards.shots.json` (v2): the vegetation cards as latitude and
+  longitude poses, no photo identities. `geo_eye` (eye `height_m` over the
+  drawn street surface, compass heading, pitch, field of view) for a stand,
+  `geo` (target, range, heading, tilt) for the aerial. One card per row of
+  the card table of Docs/VEGETATION-PLAN.md section 2.2 (`_class`: near
+  leaf, single tree, street row, park interior, forest edge, hill, lawn at
+  1 m and 4 m, backlight, overcast, aerial, trunk, blossom, bare winter,
+  wet, night under a lamp) and the 13 species cards of the first set
+  (`species`, `re-approve`). Every card pins `time_of_day`, `day_of_year`,
+  `weather`, `world_time_s` and `water_clock`, and says why (`_light`).
+  `sky` is not pinned until an approved photograph's METAR names it:
+  eo-app draws the clear day's sky from the month's statistics of
+  `day_of_year` for game day 0 (`_light` says so). `_status` is `approved`,
+  `candidate photo`, `needs photo` or `re-approve`; every card names its
+  subject: `_subject_trees` are DataSF street-tree ids, `_subject_points`
+  latitude and longitude points, each with the `source` it stands for in
+  the data on disk (an OpenStreetMap green, a Golden Gate Park crown, a
+  surveyed lamp, kerb or tree, a surveyed building's wall, a peak of the
+  OpenStreetMap snapshot); `_pose_source` says where each number came from,
+  and marks what is INFERRED. The two clips of the table (wind,
+  walk-through) are not stills and are not here.
+- `cards/make_veg_cards.py`: writes that file from the data on disk
+  (public/data/sf, the deck table, the Dolores Park lamps the game draws,
+  the first set at its commit through `git show`, two peaks of the
+  OpenStreetMap snapshot in `external/osm`). `--write` writes it when every
+  card passes cards_check; `--check` exits 1 when the file differs from
+  what it writes. Edit the generator, never the file.
+- `cards_check.py`: before a capture, from the data on disk (no GPU): each
+  pose's eye is above the surveyed ground and outside every surveyed
+  footprint (`sf-city.json.gz`, `sf-footprints.json.gz`,
+  `sf-footprint-supplement.json`; the ground as eo-data loads it, roof
+  decks lowered), every card names a subject (the lawn cards' is their
+  ground measure), each subject is in the 16:9 frame (trees sized by the
+  allometry as eo-data sizes them) and its source still holds in the data,
+  a wrong tree id or species (genus and epithet) fails, and the class holds
+  (distance band, eight trees in a row, the season's days, the weather, the
+  sun: up in front of a backlight card and on at least one subject crown
+  past the surveyed buildings and ground, past civil twilight for night).
+  `cards_check.py manifests DIR` checks a capture: every card's manifest
+  there, no refusing note, the resolved eye where the card puts it and
+  above the drawn ground, an aerial's resolved range in its band, the
+  subjects in the resolved frame. Exit 1 on any failure.
+- `pose_from_photo.py`: EXIF to `geo_eye` and `_place`: GPS,
+  `GPSImgDirection`, the vertical field of view from the 35 mm-equivalent
+  focal length for the photo cut to the capture's aspect, the hour and day
+  converted to the game's fixed UTC−7; the eye at the card's own
+  `height_m`, else the gate's 1.7 m (cards_check.EYE_HEIGHT_M); a card's
+  top-level `fov` before its pose's, as eo-app reads them (pose_fit too).
+- `capture_round.py place-eyes`: for a card with `_place`, renders a probe
+  and writes an `eye` pose `_place.height_m` (1.6 m without it) over the probe's
+  `resolved.eye_geodetic.drawn_ground_y` (the v2 cards need no probe).
 - `pose_fit.py`: edge-chamfer grid search, ±8 m, ±12° heading, ±5° pitch,
   ±10 % field of view at 480p, leaves and sky masked out; one wide render
-  per eye offset, rotations by exact reprojection.
+  per eye offset, rotations by exact reprojection. A `geo_eye` card moves
+  its latitude and longitude by the city's plan frame.
+
+## Noise floor
+
+```sh
+python3 -I capture_round.py noise --round N                 # noise-warmup (discarded), noise-a, noise-b, noise-c
+python3 -I metrics.py noise A.png B.png --out FILE.json     # one pair
+python3 -I metrics.py round R --noise N                     # before/after against the floor of round N
+```
+
+Two captures of one binary, one switch set and one pose differ by what the
+renderer does not hold fixed; a before/after shows nothing below that.
+`noise` captures every card after one warm-up side, then compares every
+pair of the same-binary sides (refused if the binary, the switch set, the
+size, the `EO_*` environment or a card's resolved pose differs) and keeps,
+per card and region, the largest value of each statistic as the floor
+(`metrics/noise.json`, with the card's digest and resolved pose). Per
+region (frame, sky, leaves, sunlit and shaded leaves; both frames' masks
+united): the mean absolute difference of the 8-bit sRGB-encoded values in
+codes (0-255) and 0-1, the largest-channel difference's p50/p95/p99 and the
+share of pixels over 0, 1 and 4 codes, the per-pixel EV (log2 of the
+display-linear luminance ratio, eps one code over black) as its mean and
+p50/p95/p99 magnitude, and each image's region mean and median luminance
+with their EV. `round --noise` labels each before/after statistic within or
+beyond the card's floor; a card whose noise round had another card (pose,
+light, clocks) or resolved another pose than the before side gets no floor
+(`floor_mismatch` says why), and the summary records whether the floor's
+binary, environment and cards file are the before side's.
 
 ## Tests
 
@@ -128,6 +198,13 @@ python3 -I -m unittest discover -s native/tools/critic/tests -v
 No GPU and no network: colour maths against published values (Oklab,
 CIEDE2000), masks, ratios, colour-space labels, DoG bands, SSIM, bands,
 the worktree guard, the lock and its watcher, play-look refusal, the cards
-file, blind packing and label hiding, form validation and locking,
-Krippendorff's α against Krippendorff's worked example, the sentinel rule,
-licences, the UTC−7 clock, field of view and the pose search.
+file against eo-app's shots keys, the framing check on the data on disk
+(every card passes; a turned row, a wrong species, an eye in a building,
+night at noon, a card with no subject, a subject its data no longer holds,
+a lost manifest, an aerial out of range fail; the deck table, the grid walk,
+the sun's ray over the hills), the noise measures (zero for equal frames,
+1 EV for a doubled light, the floor the largest pair, another binary or
+environment refused, a floor of another card or pose not applied), blind
+packing and label hiding, form validation and locking, Krippendorff's α
+against Krippendorff's worked example, the sentinel rule, licences, the
+UTC−7 clock, field of view and the pose search.

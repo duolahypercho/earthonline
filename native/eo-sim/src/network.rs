@@ -20,15 +20,17 @@
 //! changes a route), and a removed lane is tombstoned (`alive == false`) so
 //! an agent riding it is respawned by its region before the slot is reused.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use eo_data::sim_source::TrafficTurn;
 
 use crate::consts::{APPROACH_COMFORT_DECEL, TURN_LATERAL_ACCEL, TURN_RADIUS_MIN};
 use crate::contract::{
-    ContractLaneRole, DrivingSide, DrivingSideExt, EmergencyCorridorRule, IntersectionSignalPlan,
-    MergePriority, ParkingMap, PedCrosswalkBand, StreetContract, TaperKind,
+    ApproachControl, ContractLaneRole, CrossbikeBand, DrivingSide, DrivingSideExt,
+    EmergencyCorridorRule, IntersectionSignalPlan, KeepClearBox, MergePriority, ParkingMap,
+    PedCrosswalkBand, QueueLoopSpec, RailCrossingControl, RampMeterSpec, StreetContract,
+    TaperKind,
 };
 use crate::geom::{self, LaneRole, Movement, P2, Plan, SiblingExit};
 use crate::signals::{JunctionInput, SignalJunction};
@@ -81,12 +83,30 @@ fn source_way(key: &str) -> Option<&str> {
     key.strip_prefix('n')?.split_once(':').map(|(way, _)| way)
 }
 
+/// Deterministic operating phase of a highway-rail / light-rail level crossing gate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RailGatePhase {
+    Clear,
+    Warning,
+    Active,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ControlKind {
     None,
     Stop { enforced: bool, all_way: bool, hold_s: f64 },
     MappedStop { id: u64, all_way: bool, stop_offset_m: f64, bar_depth_m: f64 },
-    Signal { junction: JunctionId, axis: u8, stop_offset_m: f64, bar_depth_m: f64, drawn: bool },
+    Signal {
+        junction: JunctionId,
+        axis: u8,
+        stop_offset_m: f64,
+        bar_depth_m: f64,
+        drawn: bool,
+        turn_on_red: bool,
+    },
+    Yield { stop_offset_m: f64, to_ring: bool, roundabout_id: u64 },
+    RampMeter { meter_id: u64, stop_offset_m: f64 },
+    RailGate { crossing_id: u64, stop_offset_m: f64 },
 }
 
 // ---------------------------------------------------------------- build input
@@ -223,6 +243,27 @@ impl VehicleEnvelope {
     }
 }
 
+/// Per-lane contract metadata transferred from `StreetContract::traffic_graph` into `Lane`.
+#[derive(Clone, Debug, Default)]
+pub struct LaneContractMeta {
+    pub contract_id: u64,
+    pub contract_junction_id: Option<u64>,
+    pub in_roundabout: bool,
+    pub roundabout_id: Option<u64>,
+    pub no_lane_change_zones: Vec<[f64; 2]>,
+    pub yields_to_crosswalks: Vec<u64>,
+    pub yields_to_crossbikes: Vec<u64>,
+}
+
+/// Per-arc contract metadata preserved across relinks and cross-tile stitching.
+#[derive(Clone, Debug)]
+struct ContractArcMeta {
+    legal: bool,
+    yields_to_crosswalks: Vec<u64>,
+    yields_to_crossbikes: Vec<u64>,
+    protected_arrow_only: bool,
+}
+
 /// One delivery of network content: the lanes, footways, junctions and carriageways of some tiles.
 #[derive(Clone, Debug, Default)]
 pub struct NetworkBuild {
@@ -281,6 +322,8 @@ pub struct NetworkBuild {
     pub emergency_shoulders: Vec<(LaneId, RuntimeShoulder)>,
     /// 2D building wall segments `[a, b]` for off-sight spawn occlusion checks (`--npc-life`).
     pub occluders: Vec<[P2; 2]>,
+    /// Optional per-lane `StreetContract` traffic-law metadata (roundabout, solid zones, yielding).
+    pub lane_contract_meta: Vec<(LaneId, LaneContractMeta)>,
 }
 
 // ---------------------------------------------------------------- runtime
@@ -296,6 +339,12 @@ pub struct Link {
     /// The way into a lane that opens beside this lane's through
     /// continuation (`Network::open_added_lanes`); replanned as one.
     pub opening: bool,
+    /// Crosswalk IDs from `TurnArc::yields_to_crosswalks` that this movement yields to.
+    pub yields_to_crosswalks: Vec<u64>,
+    /// Protected-intersection crossbike IDs from `TurnArc::yields_to_crossbikes` that this movement yields to.
+    pub yields_to_crossbikes: Vec<u64>,
+    /// True when `TurnArc::protected_arrow_only` prohibits permissive / turn-on-red entry.
+    pub protected_arrow_only: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -349,6 +398,20 @@ pub struct Lane {
     pub zipper_merge: Option<ZipperMerge>,
     /// Dropping lanes whose 2->1 zipper merge feeds into this continuing lane.
     pub incoming_merges: Vec<LaneId>,
+    /// Original `StreetContract` `DrivableLane::id`, when created via `Network::add_contract`.
+    pub contract_id: Option<u64>,
+    /// Shared `StreetContract` junction ID (for trimmed-mouth sibling approach resolution).
+    pub contract_junction_id: Option<u64>,
+    /// True when this lane is a circulating lane inside a roundabout ring.
+    pub in_roundabout: bool,
+    /// Roundabout ID matching `ApproachControl::YieldToRing::roundabout_id`.
+    pub roundabout_id: Option<u64>,
+    /// Longitudinal `[s_lo, s_hi]` intervals where lane changes are prohibited (Turbo curbs / solid gores).
+    pub no_lane_change_zones: Vec<[f64; 2]>,
+    /// Crosswalk IDs this lane's legal turning movements yield to.
+    pub yields_to_crosswalks: Vec<u64>,
+    /// Protected-intersection crossbike IDs this lane's legal turning movements yield to.
+    pub yields_to_crossbikes: Vec<u64>,
 }
 
 #[derive(Clone, Debug)]
@@ -368,6 +431,19 @@ impl Lane {
     #[inline]
     pub fn allows_vehicle(&self, kind: u16, length: f64, width: f64) -> bool {
         self.role.allows_vehicle_kind(kind) && self.fits_vehicle(length, width)
+    }
+
+    /// True when station `arc` lies inside any solid-line / spiral-curb `no_lane_change_zones` interval.
+    #[inline]
+    pub fn in_no_lane_change_zone(&self, arc: f64) -> bool {
+        self.no_lane_change_zones.iter().any(|&[lo, hi]| arc >= lo && arc <= hi)
+    }
+
+    /// True when longitudinal interval `[s0, s1]` overlaps any `no_lane_change_zones` interval.
+    #[inline]
+    pub fn overlaps_no_lane_change_zone(&self, s0: f64, s1: f64) -> bool {
+        let (a, b) = if s0 <= s1 { (s0, s1) } else { (s1, s0) };
+        self.no_lane_change_zones.iter().any(|&[lo, hi]| a <= hi && b >= lo)
     }
 
     /// Junction setback hold for any vehicle kind (`0..=8`, safe across two-wheelers & emergency units).
@@ -684,6 +760,25 @@ pub struct Network {
     pub contract_signal_plans: Vec<IntersectionSignalPlan>,
     /// Crosswalk bands from `StreetContract` (exact lengths for FDW & permissive yielding).
     pub contract_crosswalks: Vec<PedCrosswalkBand>,
+    /// Protected-intersection crossbike bands from `StreetContract`.
+    pub contract_crossbikes: Vec<CrossbikeBand>,
+    /// Highway-rail / light-rail level crossing controls from `StreetContract`.
+    pub rail_crossings: Vec<RailCrossingControl>,
+    /// Don't-block-the-box / yellow box keep-clear zones from `StreetContract`.
+    pub keep_clear_boxes: Vec<KeepClearBox>,
+    /// Freeway entrance ramp meter controls from `StreetContract`.
+    pub ramp_meters: Vec<RampMeterSpec>,
+    /// Drive-through / garage queue circulation loops from `StreetContract`.
+    pub queue_loops: Vec<QueueLoopSpec>,
+    /// O(1) lookup indices for contract crosswalks and crossbikes by ID.
+    contract_crosswalk_idx: HashMap<u64, usize>,
+    contract_crossbike_idx: HashMap<u64, usize>,
+    /// Sibling approach lanes grouped by `StreetContract` `junction_id`.
+    contract_junction_approaches: HashMap<u64, Vec<LaneId>>,
+    /// Per-arc contract metadata keyed by `(from_cid, to_cid)`.
+    contract_arc_meta: HashMap<(u64, u64), ContractArcMeta>,
+    /// Conflicting directed contract `(from_cid, to_cid)` pairs from `TurnConflict`.
+    contract_turn_conflicts: HashSet<((u64, u64), (u64, u64))>,
     /// Mapping from `StreetContract` `u64` lane IDs to runtime `LaneId`s.
     contract_lanes: HashMap<u64, LaneId>,
     /// Directed `(from_cid, to_cid)` contract turn arcs stored so cross-tile arcs wire up
@@ -733,9 +828,93 @@ impl Network {
             parking_map: ParkingMap::default(),
             contract_signal_plans: Vec::new(),
             contract_crosswalks: Vec::new(),
+            contract_crossbikes: Vec::new(),
+            rail_crossings: Vec::new(),
+            keep_clear_boxes: Vec::new(),
+            ramp_meters: Vec::new(),
+            queue_loops: Vec::new(),
+            contract_crosswalk_idx: HashMap::new(),
+            contract_crossbike_idx: HashMap::new(),
+            contract_junction_approaches: HashMap::new(),
+            contract_arc_meta: HashMap::new(),
+            contract_turn_conflicts: HashSet::new(),
             contract_lanes: HashMap::new(),
             pending_contract_arcs: Vec::new(),
         }
+    }
+
+    pub fn contract_crosswalk(&self, id: u64) -> Option<&PedCrosswalkBand> {
+        self.contract_crosswalk_idx
+            .get(&id)
+            .and_then(|&idx| self.contract_crosswalks.get(idx))
+    }
+
+    pub fn contract_crossbike(&self, id: u64) -> Option<&CrossbikeBand> {
+        self.contract_crossbike_idx
+            .get(&id)
+            .and_then(|&idx| self.contract_crossbikes.get(idx))
+    }
+
+    pub fn rail_crossing(&self, crossing_id: u64) -> Option<&RailCrossingControl> {
+        self.rail_crossings.iter().find(|rc| rc.id == crossing_id)
+    }
+
+    /// Deterministic operating phase of rail level crossing `crossing_id` at simulation `time`.
+    /// `[0, warning_s)` = `Warning`, `[warning_s, warning_s + active_s)` = `Active`, remainder = `Clear`.
+    pub fn rail_gate_phase(&self, crossing_id: u64, time: f64) -> RailGatePhase {
+        let Some(rc) = self.rail_crossing(crossing_id) else {
+            return RailGatePhase::Clear;
+        };
+        if !(rc.cycle_s > 0.0 && rc.cycle_s.is_finite()) {
+            return RailGatePhase::Clear;
+        }
+        let phase = time.rem_euclid(rc.cycle_s);
+        let warn = rc.warning_s.max(0.0);
+        let active = rc.active_s.max(0.0);
+        if phase < warn {
+            RailGatePhase::Warning
+        } else if phase < warn + active {
+            RailGatePhase::Active
+        } else {
+            RailGatePhase::Clear
+        }
+    }
+
+    /// True while rail crossing `crossing_id` is in its `Warning` or `Active` gate-down window.
+    #[inline]
+    pub fn rail_gate_closed(&self, crossing_id: u64, time: f64) -> bool {
+        self.rail_gate_phase(crossing_id, time) != RailGatePhase::Clear
+    }
+
+    pub fn ramp_meter(&self, meter_id: u64) -> Option<&RampMeterSpec> {
+        self.ramp_meters.iter().find(|m| m.id == meter_id)
+    }
+
+    /// Deterministic ramp-meter cycle state: `(cycle_index, is_green, cars_per_green)`.
+    pub fn ramp_meter_cycle(&self, meter_id: u64, time: f64) -> Option<(u64, bool, u8)> {
+        let meter = self.ramp_meter(meter_id)?;
+        let green_s = meter.green_s.max(0.1);
+        let red_s = meter.red_s.max(0.1);
+        let cycle_s = green_s + red_s;
+        let t = time.max(0.0);
+        let cycle_idx = (t / cycle_s).floor() as u64;
+        let phase = t - cycle_idx as f64 * cycle_s;
+        Some((cycle_idx, phase < green_s, meter.cars_per_green.max(1)))
+    }
+
+    /// Sibling contract approach lanes sharing `junction_id` (may have distinct trimmed-mouth nodes).
+    pub fn junction_approaches(&self, junction_id: u64) -> &[LaneId] {
+        self.contract_junction_approaches
+            .get(&junction_id)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+    }
+
+    /// True when `StreetContract::traffic_graph.conflicts` recorded a direct conflict between
+    /// directed contract lane transitions `(from_a -> to_a)` and `(from_b -> to_b)`.
+    pub fn contract_arcs_conflict(&self, from_a: u64, to_a: u64, from_b: u64, to_b: u64) -> bool {
+        self.contract_turn_conflicts.contains(&((from_a, to_a), (from_b, to_b)))
+            || self.contract_turn_conflicts.contains(&((from_b, to_b), (from_a, to_a)))
     }
 
     pub fn with_driving_side(mut self, side: DrivingSide) -> Self {
@@ -959,13 +1138,16 @@ impl Network {
             let mid = lb.points[lb.points.len() / 2];
             let tile = lb.tile.unwrap_or_else(|| TileKey::of(mid[0], mid[1]));
             let control = match lb.control {
-                ControlKind::Signal { junction, axis, stop_offset_m, bar_depth_m, drawn } => ControlKind::Signal {
-                    junction: junction_ids[junction as usize],
-                    axis,
-                    stop_offset_m,
-                    bar_depth_m,
-                    drawn,
-                },
+                ControlKind::Signal { junction, axis, stop_offset_m, bar_depth_m, drawn, turn_on_red } => {
+                    ControlKind::Signal {
+                        junction: junction_ids[junction as usize],
+                        axis,
+                        stop_offset_m,
+                        bar_depth_m,
+                        drawn,
+                        turn_on_red,
+                    }
+                }
                 other => other,
             };
             let lane = Lane {
@@ -1006,6 +1188,13 @@ impl Network {
                 split_pockets: Vec::new(),
                 zipper_merge: None,
                 incoming_merges: Vec::new(),
+                contract_id: None,
+                contract_junction_id: None,
+                in_roundabout: false,
+                roundabout_id: None,
+                no_lane_change_zones: Vec::new(),
+                yields_to_crosswalks: Vec::new(),
+                yields_to_crossbikes: Vec::new(),
             };
             let id = if let Some(free) = self.free_lanes.pop() {
                 self.lanes[free as usize] = lane;
@@ -1084,6 +1273,23 @@ impl Network {
             let inc = &mut self.lanes[continuing_lane as usize].incoming_merges;
             if !inc.contains(&dropping_lane) {
                 inc.push(dropping_lane);
+            }
+        }
+        for (source, meta) in build.lane_contract_meta {
+            let id = ids[source as usize];
+            let lane = &mut self.lanes[id as usize];
+            lane.contract_id = Some(meta.contract_id);
+            lane.contract_junction_id = meta.contract_junction_id;
+            lane.in_roundabout = meta.in_roundabout;
+            lane.roundabout_id = meta.roundabout_id;
+            lane.no_lane_change_zones = meta.no_lane_change_zones;
+            lane.yields_to_crosswalks = meta.yields_to_crosswalks;
+            lane.yields_to_crossbikes = meta.yields_to_crossbikes;
+            if let Some(jid) = meta.contract_junction_id {
+                let list = self.contract_junction_approaches.entry(jid).or_default();
+                if !list.contains(&id) {
+                    list.push(id);
+                }
             }
         }
         // Node in/out lists for the new lanes, then relink everything touching them.
@@ -1194,6 +1400,55 @@ impl Network {
         let mut local_idx: HashMap<u64, LaneId> = HashMap::new();
         let mut contract_keys: Vec<(u64, String)> = Vec::new();
         let mut lane_meta: Vec<(u64, u64, i8, i8, bool, bool, f64, f64)> = Vec::new();
+        let mut approach_controls: Vec<ApproachControl> = Vec::new();
+        let mut lane_cids: Vec<u64> = Vec::new();
+
+        // Pre-index TurnArc metadata (junction_id, yields_to_crosswalks, yields_to_crossbikes,
+        // legal, protected_arrow_only) and TurnConflict pairs before building lanes so `relink_nodes`
+        // immediately sees every law.
+        let mut arc_junction_by_from: HashMap<u64, u64> = HashMap::new();
+        let mut lane_cw_yields: HashMap<u64, Vec<u64>> = HashMap::new();
+        let mut lane_cb_yields: HashMap<u64, Vec<u64>> = HashMap::new();
+        let mut arc_endpoints_by_id: HashMap<u64, (u64, u64)> = HashMap::new();
+        for arc in &contract.traffic_graph.turn_arcs {
+            if arc.id != 0 {
+                arc_endpoints_by_id.insert(arc.id, (arc.from_lane_id, arc.to_lane_id));
+            }
+            if arc.junction_id != 0 {
+                arc_junction_by_from.entry(arc.from_lane_id).or_insert(arc.junction_id);
+            }
+            if arc.legal {
+                let cws = lane_cw_yields.entry(arc.from_lane_id).or_default();
+                for &cw in &arc.yields_to_crosswalks {
+                    if !cws.contains(&cw) {
+                        cws.push(cw);
+                    }
+                }
+                let cbs = lane_cb_yields.entry(arc.from_lane_id).or_default();
+                for &cb in &arc.yields_to_crossbikes {
+                    if !cbs.contains(&cb) {
+                        cbs.push(cb);
+                    }
+                }
+            }
+            self.contract_arc_meta.insert(
+                (arc.from_lane_id, arc.to_lane_id),
+                ContractArcMeta {
+                    legal: arc.legal,
+                    yields_to_crosswalks: arc.yields_to_crosswalks.clone(),
+                    yields_to_crossbikes: arc.yields_to_crossbikes.clone(),
+                    protected_arrow_only: arc.protected_arrow_only,
+                },
+            );
+        }
+        for c in &contract.traffic_graph.conflicts {
+            if let (Some(&pair_a), Some(&pair_b)) = (
+                arc_endpoints_by_id.get(&c.arc_a),
+                arc_endpoints_by_id.get(&c.arc_b),
+            ) {
+                self.contract_turn_conflicts.insert((pair_a, pair_b));
+            }
+        }
 
         for dl in &contract.traffic_graph.lanes {
             if dl.centerline_3d.len() < 2 || dl.role == ContractLaneRole::EmergencyShoulder {
@@ -1226,12 +1481,56 @@ impl Network {
             if !build.tiles.contains(&tile) {
                 build.tiles.push(tile);
             }
+            let initial_control = match dl.approach_control {
+                ApproachControl::Stop { all_way, stop_offset_m } => ControlKind::MappedStop {
+                    id: dl.id,
+                    all_way,
+                    stop_offset_m: stop_offset_m.max(0.0),
+                    bar_depth_m: dims.limit_line_width_m,
+                },
+                ApproachControl::Yield { stop_offset_m } => ControlKind::Yield {
+                    stop_offset_m: stop_offset_m.max(0.0),
+                    to_ring: false,
+                    roundabout_id: 0,
+                },
+                ApproachControl::YieldToRing { roundabout_id, stop_offset_m } => ControlKind::Yield {
+                    stop_offset_m: stop_offset_m.max(0.0),
+                    to_ring: true,
+                    roundabout_id,
+                },
+                ApproachControl::RampMeter { meter_id, stop_offset_m } => ControlKind::RampMeter {
+                    meter_id,
+                    stop_offset_m: stop_offset_m.max(0.0),
+                },
+                ApproachControl::RailGate { crossing_id, stop_offset_m } => ControlKind::RailGate {
+                    crossing_id,
+                    stop_offset_m: stop_offset_m.max(0.0),
+                },
+                ApproachControl::Uncontrolled | ApproachControl::Signal { .. } => ControlKind::None,
+            };
+            let contract_junction_id = match dl.approach_control {
+                ApproachControl::Signal { junction_id, .. } if junction_id != 0 => Some(junction_id),
+                _ => arc_junction_by_from.get(&dl.id).copied(),
+            };
+            build.lane_contract_meta.push((
+                idx,
+                LaneContractMeta {
+                    contract_id: dl.id,
+                    contract_junction_id,
+                    in_roundabout: dl.in_roundabout,
+                    roundabout_id: dl.roundabout_id,
+                    no_lane_change_zones: dl.no_lane_change_zones.clone(),
+                    yields_to_crosswalks: lane_cw_yields.remove(&dl.id).unwrap_or_default(),
+                    yields_to_crossbikes: lane_cb_yields.remove(&dl.id).unwrap_or_default(),
+                },
+            ));
             build.lanes.push(LaneBuild {
                 key: key.clone(),
                 segment: format!("corridor:{}", dl.corridor_id),
                 street,
                 highway: match dl.kind {
-                    crate::contract::StripKind::Ramp => "motorway_link",
+                    crate::contract::StripKind::Ramp
+                    | crate::contract::StripKind::AccelerationLane => "motorway_link",
                     crate::contract::StripKind::SharedStreet
                     | crate::contract::StripKind::SharedYield
                     | crate::contract::StripKind::Alley => "living_street",
@@ -1245,7 +1544,7 @@ impl Network {
                 end_node: *points.last().unwrap(),
                 points,
                 max_speed: dl.speed_limit_mps.max(1.0),
-                control: ControlKind::None,
+                control: initial_control,
                 outgoing: None,
                 legal: None,
                 tile: Some(tile),
@@ -1253,6 +1552,8 @@ impl Network {
             });
             local_idx.insert(dl.id, idx);
             contract_keys.push((dl.id, key));
+            approach_controls.push(dl.approach_control);
+            lane_cids.push(dl.id);
             lane_meta.push((
                 dl.id,
                 dl.corridor_id,
@@ -1265,17 +1566,58 @@ impl Network {
             ));
         }
 
-        // Wire explicit turn arcs from the contract graph.
+        // Wire explicit turn arcs from the contract graph (honoring `TurnArc::legal`).
         let mut arcs_by_from: HashMap<LaneId, Vec<(LaneId, bool)>> = HashMap::new();
         for arc in &contract.traffic_graph.turn_arcs {
             if let (Some(&from), Some(&to)) = (local_idx.get(&arc.from_lane_id), local_idx.get(&arc.to_lane_id)) {
-                arcs_by_from.entry(from).or_default().push((to, true));
+                arcs_by_from.entry(from).or_default().push((to, arc.legal));
             }
         }
         for (from, list) in arcs_by_from {
             let (out, leg): (Vec<u32>, Vec<bool>) = list.into_iter().unzip();
             build.lanes[from as usize].outgoing = Some(out);
             build.lanes[from as usize].legal = Some(leg);
+        }
+
+        // Wire `RailCrossingControl::controlled_lane_ids` and `RampMeterSpec::lane_ids` for lanes
+        // that did not redundantly populate `ApproachControl` (never overriding HOV bypass lanes).
+        for rc in &contract.traffic_graph.rail_crossings {
+            for &cid in &rc.controlled_lane_ids {
+                if let Some(&idx) = local_idx.get(&cid)
+                    && matches!(build.lanes[idx as usize].control, ControlKind::None)
+                    && matches!(approach_controls[idx as usize], ApproachControl::Uncontrolled)
+                {
+                    build.lanes[idx as usize].control = ControlKind::RailGate {
+                        crossing_id: rc.id,
+                        stop_offset_m: rc.stop_line_setback_m.max(0.0),
+                    };
+                }
+            }
+        }
+        for meter in &contract.traffic_graph.ramp_meters {
+            for &cid in &meter.lane_ids {
+                if meter.hov_bypass_lane_id == Some(cid) {
+                    continue;
+                }
+                if let Some(&idx) = local_idx.get(&cid)
+                    && matches!(build.lanes[idx as usize].control, ControlKind::None)
+                    && matches!(approach_controls[idx as usize], ApproachControl::Uncontrolled)
+                {
+                    let len = geom::cumulative(&build.lanes[idx as usize].points)
+                        .last()
+                        .copied()
+                        .unwrap_or(0.0);
+                    let stop_offset_m = if meter.stop_s > 0.0 && meter.stop_s <= len {
+                        (len - meter.stop_s).max(0.0)
+                    } else {
+                        0.0
+                    };
+                    build.lanes[idx as usize].control = ControlKind::RampMeter {
+                        meter_id: meter.id,
+                        stop_offset_m,
+                    };
+                }
+            }
         }
 
         // Passing links between adjacent same-corridor, same-direction travel lanes on both sides.
@@ -1350,7 +1692,7 @@ impl Network {
                 .copied()
                 .unwrap_or(0.0);
             match taper.kind {
-                TaperKind::Split1To2 | TaperKind::TurnPocket => {
+                TaperKind::Split1To2 | TaperKind::TurnPocket | TaperKind::DecelLane => {
                     let taper_len = if taper.length_m > 0.0 { taper.length_m } else { dims.turn_bay_taper_m };
                     let preselect_start_s = taper.start_s.clamp(0.0, from_len);
                     let solid_line_s = (preselect_start_s + taper_len).clamp(preselect_start_s, from_len);
@@ -1370,7 +1712,7 @@ impl Network {
                         }
                     }
                 }
-                TaperKind::Drop2To1 => {
+                TaperKind::Drop2To1 | TaperKind::ParallelAccelLane => {
                     if !merged_drops.contains(&from_idx)
                         && let Some(&to_idx) = taper.to_lane_ids.first().and_then(|id| local_idx.get(id))
                     {
@@ -1392,6 +1734,7 @@ impl Network {
                         });
                     }
                 }
+                TaperKind::WidthChange => {}
             }
         }
 
@@ -1410,16 +1753,129 @@ impl Network {
             }
         }
 
-        // Wire `ControlKind::Signal` + `JunctionInput` from `contract.signal_plans` so vehicles
-        // obey real synchronized signal phases at signalized intersections!
+        // Wire `ControlKind::Signal` + `JunctionInput`:
+        // 1. Authoritative direct matching by `ApproachControl::Signal { junction_id, stop_offset_m, turn_on_red_allowed }`.
+        // 2. Backward-compat spatial matching fallback ONLY for `ApproachControl::Uncontrolled` lanes
+        //    when a `signal_plan` has no explicit `ApproachControl::Signal` approaches.
+        let mut explicit_sig_by_jid: HashMap<u64, Vec<(usize, f64, bool)>> = HashMap::new();
+        for (li, &ac) in approach_controls.iter().enumerate() {
+            if let ApproachControl::Signal { junction_id, stop_offset_m, turn_on_red_allowed } = ac {
+                explicit_sig_by_jid
+                    .entry(junction_id)
+                    .or_default()
+                    .push((li, stop_offset_m.max(0.0), turn_on_red_allowed));
+            }
+        }
+
+        let wire_signal_group = |build: &mut NetworkBuild,
+                                 junction_id: u64,
+                                 centre: P2,
+                                 approaches: Vec<(usize, f64, Option<f64>, bool, bool)>| {
+            // Tuple: (lane_idx, bearing, explicit_stop_offset_opt, turn_on_red, drawn)
+            if approaches.is_empty() {
+                return;
+            }
+            let base_b = approaches[0].1;
+            let mut ax0 = Vec::new();
+            let mut ax1 = Vec::new();
+            for entry in approaches {
+                let mut d = (entry.1 - base_b).abs() % std::f64::consts::PI;
+                if d > std::f64::consts::FRAC_PI_2 {
+                    d = std::f64::consts::PI - d;
+                }
+                if d <= std::f64::consts::FRAC_PI_4 {
+                    ax0.push(entry);
+                } else {
+                    ax1.push(entry);
+                }
+            }
+            let axis_groups: Vec<(f64, Vec<(usize, f64, Option<f64>, bool, bool)>)> = if ax1.is_empty() {
+                vec![(base_b, ax0)]
+            } else {
+                vec![
+                    (base_b, ax0),
+                    ((base_b + std::f64::consts::FRAC_PI_2).rem_euclid(std::f64::consts::PI), ax1),
+                ]
+            };
+            let j_idx = build.junctions.len() as JunctionId;
+            let mut axes = Vec::with_capacity(axis_groups.len());
+            let mut crossing_m = Vec::with_capacity(axis_groups.len());
+            for (ai, (bearing, members_entries)) in axis_groups.into_iter().enumerate() {
+                let mut members = Vec::with_capacity(members_entries.len());
+                let mut span = 0.0f64;
+                for (li, _, explicit_stop, turn_on_red, drawn) in members_entries {
+                    let lane_len = geom::cumulative(&build.lanes[li].points).last().copied().unwrap_or(0.0);
+                    let stop_offset = explicit_stop.unwrap_or_else(|| {
+                        (dims.crosswalk_m + dims.limit_line_setback_m).min((lane_len * 0.30).max(0.5))
+                    });
+                    build.lanes[li].control = ControlKind::Signal {
+                        junction: j_idx,
+                        axis: ai as u8,
+                        stop_offset_m: stop_offset,
+                        bar_depth_m: dims.limit_line_width_m,
+                        drawn,
+                        turn_on_red,
+                    };
+                    span += build.lanes[li].width;
+                    members.push(crate::signals::MemberInput {
+                        lane: li as u32,
+                        highway: build.lanes[li].highway.clone(),
+                        posted_mps: build.lanes[li].max_speed,
+                        recorded_mps: Some(build.lanes[li].max_speed),
+                        stop_offset_m: stop_offset,
+                        carriageway_half_m: Some(build.lanes[li].width),
+                    });
+                }
+                axes.push(crate::signals::AxisInput { bearing, members });
+                crossing_m.push(span.max(dims.city_lane_m * 2.0));
+            }
+            let j_tile = TileKey::of(centre[0], centre[1]);
+            build.junctions.push(JunctionInput {
+                signal_ids: vec![format!("contract-sig:{junction_id}")],
+                centre,
+                phase_offset: 0.0,
+                orphan: false,
+                axes,
+                crossing_m,
+                tile: Some((j_tile.x, j_tile.z)),
+            });
+        };
+
+        let lane_bearing = |lb: &LaneBuild| -> Option<f64> {
+            if lb.points.len() < 2 {
+                return None;
+            }
+            let p_end = lb.points[lb.points.len() - 1];
+            let p_prev = lb.points[lb.points.len() - 2];
+            let dx = p_end[0] - p_prev[0];
+            let dz = p_end[1] - p_prev[1];
+            if dx.hypot(dz) < 1e-4 {
+                return None;
+            }
+            Some(dx.atan2(dz).rem_euclid(std::f64::consts::PI))
+        };
+
         for sp in &contract.signal_plans {
             if sp.phases.is_empty() {
                 continue;
             }
             let c = sp.center_xz;
-            let mut approaches: Vec<(usize, f64, f64)> = Vec::new();
+            if let Some(explicit_lanes) = explicit_sig_by_jid.remove(&sp.junction_id) {
+                let approaches: Vec<_> = explicit_lanes
+                    .into_iter()
+                    .filter_map(|(li, stop_off, tor)| {
+                        let b = lane_bearing(&build.lanes[li])?;
+                        Some((li, b, Some(stop_off), tor, true))
+                    })
+                    .collect();
+                wire_signal_group(&mut build, sp.junction_id, c, approaches);
+                continue;
+            }
+            // Backward-compatibility spatial fallback: ONLY for `ApproachControl::Uncontrolled` lanes.
+            let mut approaches = Vec::new();
             for (li, lb) in build.lanes.iter().enumerate() {
-                if lb.level != 0
+                if !matches!(approach_controls[li], ApproachControl::Uncontrolled)
+                    || lb.level != 0
                     || lb.role == LaneRole::BikeOnly
                     || !matches!(lb.control, ControlKind::None)
                     || lb.points.len() < 2
@@ -1444,81 +1900,104 @@ impl Network {
                     continue;
                 }
                 let bearing = dx.atan2(dz).rem_euclid(std::f64::consts::PI);
-                approaches.push((li, bearing, dist_c));
+                approaches.push((li, bearing, None, sp.turn_on_red_allowed, false));
             }
-            if approaches.is_empty() {
-                continue;
-            }
-            let base_b = approaches[0].1;
-            let mut ax0: Vec<usize> = Vec::new();
-            let mut ax1: Vec<usize> = Vec::new();
-            for &(li, b, _) in &approaches {
-                let mut d = (b - base_b).abs() % std::f64::consts::PI;
-                if d > std::f64::consts::FRAC_PI_2 {
-                    d = std::f64::consts::PI - d;
-                }
-                if d <= std::f64::consts::FRAC_PI_4 {
-                    ax0.push(li);
-                } else {
-                    ax1.push(li);
+            if approaches.len() >= 2 {
+                // Spatial fallback requires 2 distinct crossing axes (same as legacy contract ingest).
+                let base_b = approaches[0].1;
+                let has_cross = approaches.iter().any(|&(_, b, ..)| {
+                    let mut d = (b - base_b).abs() % std::f64::consts::PI;
+                    if d > std::f64::consts::FRAC_PI_2 {
+                        d = std::f64::consts::PI - d;
+                    }
+                    d > std::f64::consts::FRAC_PI_4
+                });
+                if has_cross {
+                    wire_signal_group(&mut build, sp.junction_id, c, approaches);
                 }
             }
-            if ax0.is_empty() || ax1.is_empty() {
-                continue;
-            }
-            let j_idx = build.junctions.len() as JunctionId;
-            let mut axes = Vec::with_capacity(2);
-            let mut crossing_m = Vec::with_capacity(2);
-            for (ai, members_idx) in [ax0, ax1].into_iter().enumerate() {
-                let bearing = if ai == 0 {
-                    base_b
-                } else {
-                    (base_b + std::f64::consts::FRAC_PI_2).rem_euclid(std::f64::consts::PI)
-                };
-                let mut members = Vec::with_capacity(members_idx.len());
-                let mut span = 0.0f64;
-                for li in members_idx {
-                    let lane_len = geom::cumulative(&build.lanes[li].points).last().copied().unwrap_or(0.0);
-                    let stop_offset = (dims.crosswalk_m + dims.limit_line_setback_m).min((lane_len * 0.30).max(0.5));
-                    build.lanes[li].control = ControlKind::Signal {
-                        junction: j_idx,
-                        axis: ai as u8,
-                        stop_offset_m: stop_offset,
-                        bar_depth_m: dims.limit_line_width_m,
-                        drawn: false,
-                    };
-                    span += build.lanes[li].width;
-                    members.push(crate::signals::MemberInput {
-                        lane: li as u32,
-                        highway: build.lanes[li].highway.clone(),
-                        posted_mps: build.lanes[li].max_speed,
-                        recorded_mps: Some(build.lanes[li].max_speed),
-                        stop_offset_m: stop_offset,
-                        carriageway_half_m: Some(build.lanes[li].width),
-                    });
-                }
-                axes.push(crate::signals::AxisInput { bearing, members });
-                crossing_m.push(span.max(dims.city_lane_m * 2.0));
-            }
-            let j_tile = TileKey::of(c[0], c[1]);
-            build.junctions.push(JunctionInput {
-                signal_ids: vec![format!("contract-sig:{}", sp.junction_id)],
-                centre: c,
-                phase_offset: 0.0,
-                orphan: false,
-                axes,
-                crossing_m,
-                tile: Some((j_tile.x, j_tile.z)),
-            });
         }
 
+        // Any explicit `ApproachControl::Signal` whose `junction_id` had no `IntersectionSignalPlan`
+        // still gets a synchronized controller so its stop line and `turn_on_red` policy are enforced.
+        if !explicit_sig_by_jid.is_empty() {
+            let mut leftover: Vec<(u64, Vec<(usize, f64, bool)>)> = explicit_sig_by_jid.into_iter().collect();
+            leftover.sort_by_key(|(jid, _)| *jid);
+            for (jid, explicit_lanes) in leftover {
+                let mut sum_x = 0.0;
+                let mut sum_z = 0.0;
+                let mut count = 0usize;
+                let mut approaches = Vec::new();
+                for (li, stop_off, tor) in explicit_lanes {
+                    if let Some(b) = lane_bearing(&build.lanes[li]) {
+                        let p_end = *build.lanes[li].points.last().unwrap();
+                        sum_x += p_end[0];
+                        sum_z += p_end[1];
+                        count += 1;
+                        approaches.push((li, b, Some(stop_off), tor, true));
+                    }
+                }
+                if count > 0 {
+                    let centre = [sum_x / count as f64, sum_z / count as f64];
+                    wire_signal_group(&mut build, jid, centre, approaches);
+                }
+            }
+        }
+
+        let _ = lane_cids;
         self.add(build);
 
-        // Merge contract-level parking, crosswalks, and synchronized signal plans.
-        self.parking_map.bays.extend(contract.parking_map.bays.iter().cloned());
-        self.parking_map.no_park_masks.extend(contract.parking_map.no_park_masks.iter().cloned());
-        self.contract_crosswalks.extend(contract.pedestrian_graph.crosswalks.iter().cloned());
-        self.contract_signal_plans.extend(contract.signal_plans.iter().cloned());
+        // Merge contract-level parking, crosswalks, crossbikes, signal plans, rail crossings,
+        // keep-clear boxes, ramp meters, and queue loops (deduped by ID).
+        for bay in &contract.parking_map.bays {
+            if !self.parking_map.bays.iter().any(|b| b.id == bay.id) {
+                self.parking_map.bays.push(bay.clone());
+            }
+        }
+        for mask in &contract.parking_map.no_park_masks {
+            if !self.parking_map.no_park_masks.iter().any(|m| m.id == mask.id) {
+                self.parking_map.no_park_masks.push(mask.clone());
+            }
+        }
+        for cw in &contract.pedestrian_graph.crosswalks {
+            if !self.contract_crosswalk_idx.contains_key(&cw.id) {
+                let idx = self.contract_crosswalks.len();
+                self.contract_crosswalks.push(cw.clone());
+                self.contract_crosswalk_idx.insert(cw.id, idx);
+            }
+        }
+        for cb in &contract.pedestrian_graph.crossbikes {
+            if !self.contract_crossbike_idx.contains_key(&cb.id) {
+                let idx = self.contract_crossbikes.len();
+                self.contract_crossbikes.push(cb.clone());
+                self.contract_crossbike_idx.insert(cb.id, idx);
+            }
+        }
+        for sp in &contract.signal_plans {
+            if !self.contract_signal_plans.iter().any(|p| p.junction_id == sp.junction_id) {
+                self.contract_signal_plans.push(sp.clone());
+            }
+        }
+        for rc in &contract.traffic_graph.rail_crossings {
+            if !self.rail_crossings.iter().any(|x| x.id == rc.id) {
+                self.rail_crossings.push(rc.clone());
+            }
+        }
+        for kcb in &contract.traffic_graph.keep_clear_boxes {
+            if !self.keep_clear_boxes.iter().any(|x| x.id == kcb.id) {
+                self.keep_clear_boxes.push(kcb.clone());
+            }
+        }
+        for rm in &contract.traffic_graph.ramp_meters {
+            if !self.ramp_meters.iter().any(|x| x.id == rm.id) {
+                self.ramp_meters.push(rm.clone());
+            }
+        }
+        for ql in &contract.traffic_graph.queue_loops {
+            if !self.queue_loops.iter().any(|x| x.id == ql.id) {
+                self.queue_loops.push(ql.clone());
+            }
+        }
 
         let mut mapped = HashMap::with_capacity(contract_keys.len());
         for (cid, key) in contract_keys {
@@ -1528,7 +2007,7 @@ impl Network {
             }
         }
 
-        // Stitch cross-tile `turn_arcs` cleanly as neighboring tiles arrive!
+        // Stitch cross-tile `turn_arcs` cleanly as neighboring tiles arrive (preserving `legal`).
         for arc in &contract.traffic_graph.turn_arcs {
             if !self.pending_contract_arcs.contains(&(arc.from_lane_id, arc.to_lane_id)) {
                 self.pending_contract_arcs.push((arc.from_lane_id, arc.to_lane_id));
@@ -1545,11 +2024,12 @@ impl Network {
             if !self.lanes[from_id as usize].alive || !self.lanes[to_id as usize].alive {
                 continue;
             }
+            let arc_legal = self.contract_arc_meta.get(&(from_cid, to_cid)).map_or(true, |m| m.legal);
             let to_key = format!("contract:{to_cid}");
             let explicit = self.lanes[from_id as usize].explicit.get_or_insert_with(Vec::new);
             let had_key = explicit.iter().any(|(k, _)| k == &to_key);
             if !had_key {
-                explicit.push((to_key, Some(true)));
+                explicit.push((to_key, Some(arc_legal)));
             }
             let already_linked = self.lanes[from_id as usize].links.iter().any(|l| l.to == to_id);
             if !had_key || !already_linked {
@@ -1826,10 +2306,49 @@ impl Network {
                     }
                 }
             }
-            let drivable = plan.as_ref().is_none_or(|p| p.drivable());
-            let legal = legal.unwrap_or_else(|| signed_continuation || lane.role.allows(movement));
+            let mut drivable = plan.as_ref().is_none_or(|p| p.drivable());
+            let mut legal = legal.unwrap_or_else(|| signed_continuation || lane.role.allows(movement));
+            // TWLTL cannot be used as a continuous through-travel lane (neither exiting
+            // straight through nor entering straight through from an upstream block).
+            if movement == Movement::Through
+                && (lane.role == LaneRole::TwoWayLeftTurn || o.role == LaneRole::TwoWayLeftTurn)
+            {
+                legal = false;
+                if lane.contract_id.is_some() {
+                    drivable = false;
+                }
+            }
+            let (yields_to_crosswalks, yields_to_crossbikes, protected_arrow_only) =
+                if let (Some(from_cid), Some(to_cid)) = (lane.contract_id, o.contract_id) {
+                    if let Some(meta) = self.contract_arc_meta.get(&(from_cid, to_cid)) {
+                        if !meta.legal {
+                            legal = false;
+                            drivable = false;
+                        }
+                        (
+                            meta.yields_to_crosswalks.clone(),
+                            meta.yields_to_crossbikes.clone(),
+                            meta.protected_arrow_only,
+                        )
+                    } else {
+                        (Vec::new(), Vec::new(), false)
+                    }
+                } else {
+                    (Vec::new(), Vec::new(), false)
+                };
             let weight = if legal { lane.role.route_weight(movement) } else { 0.0 };
-            links.push(Link { to: *to, movement, legal, weight, drivable, plan, opening: false });
+            links.push(Link {
+                to: *to,
+                movement,
+                legal,
+                weight,
+                drivable,
+                plan,
+                opening: false,
+                yields_to_crosswalks,
+                yields_to_crossbikes,
+                protected_arrow_only,
+            });
             curb_fits.push(curb_fit);
         }
         // Multi-lane outer-lane discipline (CVC §22100 / worldwide equivalent):
@@ -2362,7 +2881,11 @@ impl Network {
     #[inline]
     pub fn stop_offset(&self, lane: LaneId) -> f64 {
         match self.lanes[lane as usize].control {
-            ControlKind::Signal { stop_offset_m, .. } | ControlKind::MappedStop { stop_offset_m, .. } => stop_offset_m,
+            ControlKind::Signal { stop_offset_m, .. }
+            | ControlKind::MappedStop { stop_offset_m, .. }
+            | ControlKind::Yield { stop_offset_m, .. }
+            | ControlKind::RampMeter { stop_offset_m, .. }
+            | ControlKind::RailGate { stop_offset_m, .. } => stop_offset_m,
             _ => crate::consts::LEGACY_STOP_LINE,
         }
     }

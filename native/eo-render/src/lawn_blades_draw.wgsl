@@ -5,23 +5,9 @@
 // Group 1: the look's main bind group (`look_light`, shadows, sky, AO, fog).
 // Group 2: `lb_tufts` storage buffer emitted by `lawn_blades_cull.wgsl`.
 //
-// Each tuft draws 60 vertices (20 triangles = 4 fanned gracefully arched
+// Each tuft draws 60 indices (20 triangles = 4 fanned gracefully arched
 // 3-segment curved blades; within 24 m inside organic sweeping clover drifts
 // or rare sunny dandelion pockets, blade 3 blooms into a cupped 5-petal blossom).
-
-struct LbTuft {
-    // xyz = root world position, w = tuft blade height (m)
-    pos_h: vec4<f32>,
-    // default: pack2x16snorm(vec2(n.x, n.z));
-    // LB_LAWN_PHOTOREAL: pack4x8snorm(vec4(n.x, n.z, edge_lean.x, edge_lean.y))
-    norm_xz: u32,
-    // 0..1 lush tree/canopy moisture & walkway-border richness
-    lush_ring: f32,
-    // anti-aliased distance width scale
-    w_scale: f32,
-    // deterministic tuft seed in [0, 1)
-    seed: f32,
-};
 
 @group(2) @binding(0) var<storage, read> lb_tufts: array<LbTuft>;
 
@@ -43,93 +29,6 @@ struct LbOut {
     // x = flush_edge_w (0..1), y = wall_k (0..1) — zero when !LB_LAWN_PHOTOREAL
     @location(5) edge_info: vec2<f32>,
 };
-
-fn lb_turn(q: vec2<f32>, a: f32) -> vec2<f32> {
-    let c = cos(a);
-    let s = sin(a);
-    return vec2<f32>(q.x * c - q.y * s, q.x * s + q.y * c);
-}
-
-fn lb_hash2(p: vec2<f32>) -> f32 {
-    let q = fract(p * vec2<f32>(0.1031, 0.1030));
-    let d = dot(q, q.yx + 33.33);
-    return fract((q.x + q.y) * d);
-}
-
-fn lb_noise2(p: vec2<f32>) -> f32 {
-    let i = floor(p);
-    let f = fract(p);
-    let u = f * f * (3.0 - 2.0 * f);
-    let a = lb_hash2(i);
-    let b = lb_hash2(i + vec2<f32>(1.0, 0.0));
-    let c = lb_hash2(i + vec2<f32>(0.0, 1.0));
-    let d = lb_hash2(i + vec2<f32>(1.0, 1.0));
-    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
-}
-
-fn lb_field(q: vec2<f32>, s0: f32, seed: f32) -> f32 {
-    let a = lb_noise2(lb_turn(q / s0, 0.64 + seed) + vec2<f32>(seed * 3.1, seed * 1.7));
-    let b = lb_noise2(lb_turn(q / (s0 * 0.37), 1.07 + seed) + vec2<f32>(seed * 5.3, 2.9));
-    return a * 0.65 + b * 0.35;
-}
-
-// Shared deterministic world-space aged lawn wear & bare-earth clearing field (mirrored bit-for-bit
-// in `lawn_blades_cull.wgsl` & `landmarks_surface.wgsl` under `LB_LAWN_PHOTOREAL`).
-fn lb_wear_hash2(p: vec2<f32>) -> f32 {
-    let q = fract(p * vec2<f32>(0.1031, 0.1030));
-    let d = dot(q, q.yx + 33.33);
-    return fract((q.x + q.y) * d);
-}
-
-fn lb_wear_noise2(p: vec2<f32>) -> f32 {
-    let i = floor(p);
-    let f = fract(p);
-    let u = f * f * (3.0 - 2.0 * f);
-    let a = lb_wear_hash2(i);
-    let b = lb_wear_hash2(i + vec2<f32>(1.0, 0.0));
-    let c = lb_wear_hash2(i + vec2<f32>(0.0, 1.0));
-    let d = lb_wear_hash2(i + vec2<f32>(1.0, 1.0));
-    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
-}
-
-fn lb_lawn_wear(p: vec2<f32>) -> vec2<f32> {
-    let w_rot = vec2<f32>(p.x * 0.8660254 - p.y * 0.5, p.x * 0.5 + p.y * 0.8660254);
-    let warp = vec2<f32>(
-        lb_wear_noise2(w_rot / 2.1 + vec2<f32>(3.7, 11.3)),
-        lb_wear_noise2(w_rot / 2.1 + vec2<f32>(14.1, 5.9)),
-    ) - 0.5;
-    let pw = p + warp * 0.65;
-    let r1 = vec2<f32>(pw.x * 0.7583619 - pw.y * 0.6518338, pw.x * 0.6518338 + pw.y * 0.7583619);
-    let r2 = vec2<f32>(pw.x * -0.3516244 - pw.y * 0.9361412, pw.x * 0.9361412 + pw.y * -0.3516244);
-    let n_mac = lb_wear_noise2(r1 / 4.2 + vec2<f32>(4.2, 9.1));
-    let n_mid = lb_wear_noise2(r2 / 1.55 + vec2<f32>(12.7, 3.4));
-    let n_fin = lb_wear_noise2(pw / 0.56 + vec2<f32>(6.3, 15.8));
-    let n_isl = lb_wear_noise2(pw / 0.30 + vec2<f32>(19.4, 7.2));
-    let f = n_mac * 0.22 + n_mid * 0.42 + n_fin * 0.24 + n_isl * 0.12;
-    let thin_w = smoothstep(0.568, 0.720, f);
-    let bare_w = smoothstep(0.680, 0.785, f);
-    return vec2<f32>(thin_w, bare_w);
-}
-
-// Smoothly suppress open-hillside `bare_w` around Dolores Park foreground SW rim palm bases
-// (`golden_park` & `golden_park_exact`; mirrored 1:1 with `lawn_blades_cull.wgsl` & `landmarks_surface.wgsl`).
-fn lb_rim_palm_bare_guard(p: vec2<f32>) -> f32 {
-    if (p.x < -716.0 || p.x > -682.0 || p.y < 2084.0 || p.y > 2144.0) {
-        return 1.0;
-    }
-    var rim_palms = array<vec2<f32>, 10>(
-        vec2<f32>(-695.75, 2090.57), vec2<f32>(-696.94, 2096.90),
-        vec2<f32>(-700.38, 2102.83), vec2<f32>(-696.20, 2104.18),
-        vec2<f32>(-695.74, 2109.58), vec2<f32>(-701.39, 2111.92),
-        vec2<f32>(-708.26, 2112.38), vec2<f32>(-704.46, 2114.50),
-        vec2<f32>(-692.69, 2126.44), vec2<f32>(-691.86, 2131.18),
-    );
-    var d_min = 100.0;
-    for (var i = 0u; i < 10u; i = i + 1u) {
-        d_min = min(d_min, distance(p, rim_palms[i]));
-    }
-    return smoothstep(3.2, 6.2, d_min);
-}
 
 @vertex
 fn lawn_vs(
@@ -192,8 +91,7 @@ fn lawn_vs(
     let t2 = cross(up, t1);
 
     let p = root.xz;
-    let wp = lb_turn(p / 29.0, 0.4);
-    let q = p + (vec2<f32>(lb_noise2(wp + vec2<f32>(1.7, 9.2)), lb_noise2(wp + vec2<f32>(6.3, 2.8))) - 0.5) * 14.0;
+    let q = lb_warp(p);
     let dist = distance(root, frame.cam_pos.xyz);
 
     // Sweeping natural white clover / daisy ribbons & rare tiny golden dandelion flecks (0..26 m).
@@ -254,6 +152,31 @@ fn lawn_vs(
         return out;
     }
 
+    // Skip blades that have faded out before evaluating their shape and wear.
+    // The legacy flower fan above has its own visibility rule.
+    var kept_share = 1.0;
+    var rank_keep = 1.0;
+    if (LB_LAWN_KINDS || LB_LAWN_PHOTOREAL) {
+        // TAA-safe sub-pixel stability: deterministic per-cell hash rank, density thinning with
+        // distance, 1/sqrt(kept_share) width widening, and smooth coverage fade before drop.
+        let b_rank = (bf + s0) * 0.25;
+        let pr_thin_start = select(9.5, 14.5, flush_edge_w > 0.25 || wall_k > 0.25);
+        let thin_start = select(5.5, pr_thin_start, LB_LAWN_PHOTOREAL);
+        let thin_exp = select(0.72, 0.85, LB_LAWN_PHOTOREAL);
+        kept_share = clamp(pow(thin_start / max(dist, thin_start), thin_exp), 0.25, 1.0);
+        rank_keep = clamp((kept_share - b_rank) / 0.16, 0.0, 1.0);
+        if (rank_keep <= 0.001) {
+            out.clip = vec4<f32>(0.0, 0.0, 2.0, 1.0);
+            out.world = vec3<f32>(0.0);
+            out.n_terr = vec3<f32>(0.0, 1.0, 0.0);
+            out.n_blade = vec3<f32>(0.0, 1.0, 0.0);
+            out.blade = vec4<f32>(0.0);
+            out.extra = vec4<f32>(0.0);
+            out.edge_info = vec2<f32>(0.0);
+            return out;
+        }
+    }
+
     // Smooth 3-segment (5-triangle) gracefully arched grass blade tapering organically to a fine tip.
     var t_v = 0.0;
     var side_u = 0.0;
@@ -293,21 +216,11 @@ fn lawn_vs(
     var crown_r = s1;
     let tuft_sp = lb_noise2(p / 0.68 + vec2<f32>(3.4, 7.1));
     let fade_far = smoothstep(14.0, 32.0, dist);
-    var wear_thin = 0.0;
-    var wear_bare = 0.0;
+    let wear_thin = tuft.wear.x;
+    let wear_bare = tuft.wear.y;
     var is_med_vs = false;
     if (LB_LAWN_PHOTOREAL) {
-        is_med_vs = p.x > -588.0 && p.x < -556.0 && p.y > 1845.0 && p.y < 2175.0;
-        let w_slope_g = smoothstep(0.76, 0.93, n_terr.y) * select(1.0, 0.0, is_wall_foot);
-        if (w_slope_g > 0.01 && !is_med_vs) {
-            let rw = lb_lawn_wear(p);
-            let palm_g = lb_rim_palm_bare_guard(p);
-            let seam_n = lb_wear_noise2(p / 0.85 + vec2<f32>(7.3, 4.1)) * 0.60
-                + lb_wear_noise2(p / 0.32 + vec2<f32>(13.5, 2.9)) * 0.40;
-            let seam_k = smoothstep(0.28, 0.78, seam_n) * smoothstep(0.04, 0.45, flush_edge_w);
-            wear_thin = clamp(rw.x * w_slope_g + seam_k * 0.55 * w_slope_g, 0.0, 1.0);
-            wear_bare = clamp(rw.y * w_slope_g * palm_g + seam_k * 0.28 * w_slope_g * palm_g, 0.0, 1.0);
-        }
+        is_med_vs = lb_is_median(p);
         // Terrain-tangent near root placement with shallow 8 mm sink (scaling to 22 mm at distance)
         // so the full arched blade base and low curled thatch sit cleanly above the earthy soil floor.
         let off_pr = mix(0.008, 0.036, s1) * min(w_scale, 1.55);
@@ -318,15 +231,7 @@ fn lawn_vs(
         // Domain-warped organic tuft crown clumping (~0.19 m cells): pull roots gently toward each
         // jittered tuft crown so natural inter-tuft thatch pockets open organically, and fan outer
         // rim blades radially outward into lush overarching tufts.
-        let cw = vec2<f32>(
-            lb_noise2(p / 0.65 + vec2<f32>(3.7, 8.2)),
-            lb_noise2(p / 0.65 + vec2<f32>(9.1, 2.5)),
-        ) - 0.5;
-        let p_warp = p + cw * 0.10;
-        let tc_id = floor(p_warp / 0.19);
-        let tc_j = vec2<f32>(lb_hash2(tc_id + vec2<f32>(1.3, 7.1)), lb_hash2(tc_id + vec2<f32>(5.9, 2.4)));
-        let tc_center = (tc_id + 0.18 + 0.64 * tc_j) * 0.19;
-        let to_crown = tc_center - p_warp;
+        let to_crown = tuft.to_crown;
         let c_dist = length(to_crown);
         crown_r = clamp(c_dist / 0.11, 0.0, 1.0);
         // Pull blade root gently toward tuft crown (strictly tangent to terrain plane).
@@ -381,8 +286,7 @@ fn lawn_vs(
     }
 
     // Organic 3.8 m / 9.5 m growth-cluster height wave + lush-vs-trampled length variety (6..16 cm).
-    let dry_f = lb_field(q, 21.0, 6.0);
-    let dry_k = smoothstep(0.66, 0.88, dry_f);
+    let dry_k = tuft.dry_k;
     let h_wave = mix(0.78, 1.24, lb_noise2(p / 3.8 + vec2<f32>(2.1, 6.7)) * 0.65 + lb_noise2(p / 9.5 + vec2<f32>(8.3, 1.9)) * 0.35);
     var h = tuft_h * h_wave * mix(0.70, 1.18, s2) * mix(1.0, 0.68, dry_k);
     var half_w = mix(0.0062, 0.0098, s3) * w_scale;
@@ -412,24 +316,6 @@ fn lawn_vs(
     }
     var blade_kind = 0.0; // 0.0 live, 3.0 straw wisp, 4.0 curled thatch, 5.0 weed rosette, 6.0 clover cluster, 7.0 dandelion, 8.0 daisy/puffball, 9.0 wild seed-stalk
     if (LB_LAWN_KINDS || LB_LAWN_PHOTOREAL) {
-        // TAA-safe sub-pixel stability: deterministic per-cell hash rank, density thinning with
-        // distance, 1/sqrt(kept_share) width widening, and smooth coverage fade before drop.
-        let b_rank = (bf + s0) * 0.25;
-        let pr_thin_start = select(9.5, 14.5, flush_edge_w > 0.25 || wall_k > 0.25);
-        let thin_start = select(5.5, pr_thin_start, LB_LAWN_PHOTOREAL);
-        let thin_exp = select(0.72, 0.85, LB_LAWN_PHOTOREAL);
-        let kept_share = clamp(pow(thin_start / max(dist, thin_start), thin_exp), 0.25, 1.0);
-        let rank_keep = clamp((kept_share - b_rank) / 0.16, 0.0, 1.0);
-        if (rank_keep <= 0.001) {
-            out.clip = vec4<f32>(0.0, 0.0, 2.0, 1.0);
-            out.world = vec3<f32>(0.0);
-            out.n_terr = vec3<f32>(0.0, 1.0, 0.0);
-            out.n_blade = vec3<f32>(0.0, 1.0, 0.0);
-            out.blade = vec4<f32>(0.0);
-            out.extra = vec4<f32>(0.0);
-            out.edge_info = vec2<f32>(0.0);
-            return out;
-        }
         let cov_scale = 1.0 / sqrt(kept_share);
         let smooth_grow = sqrt(rank_keep);
         h = h * smooth_grow;
@@ -438,8 +324,8 @@ fn lawn_vs(
         // Per-cell/tuft botanical kind selection (world-locked hash + organic wind-seeded colonies).
         let kind_h = fract(t_seed * 19.37 + bf * 0.1731);
         let weed_p = smoothstep(0.64, 0.86, lb_noise2(p / 4.2 + vec2<f32>(8.1, 2.7)));
-        let clover_p = smoothstep(0.58, 0.80, lb_field(q, 4.8, 2.0));
-        let straw_f_v = lb_field(q, 6.5, 6.0);
+        let clover_p = tuft.clover_p;
+        let straw_f_v = tuft.straw_f;
         let straw_cut = select(
             clamp(0.18 + 0.34 * smoothstep(0.42, 0.80, straw_f_v), 0.16, 0.52),
             clamp(0.085 + 0.035 * smoothstep(0.38, 0.82, straw_f_v) + wear_thin * 0.12 + wear_bare * 0.34, 0.085, 0.48),
@@ -451,10 +337,10 @@ fn lawn_vs(
             // Organic wind-seeded wildflower colonies (~14-16% total area in natural groups of 2-6 stems,
             // NEVER uniform confetti), kept cleanly away from retaining-wall bases (`wall_k < 0.15`).
             let fl_fade_pr = (1.0 - smoothstep(16.0, 22.0, dist)) * smoothstep(0.76, 0.88, n_terr.y) * select(1.0, 0.0, wall_k >= 0.15);
-            let dan_col = smoothstep(0.688, 0.840, lb_wear_noise2(p / 5.2 + vec2<f32>(1.9, 8.3)) * 0.52 + lb_wear_noise2(p / 1.15 + vec2<f32>(9.4, 2.7)) * 0.48);
-            let dai_col = smoothstep(0.670, 0.830, lb_wear_noise2(p / 5.6 + vec2<f32>(13.2, 4.1)) * 0.52 + lb_wear_noise2(p / 1.25 + vec2<f32>(5.1, 11.6)) * 0.48);
-            let weed_col = smoothstep(0.60, 0.82, lb_wear_noise2(p / 3.8 + vec2<f32>(6.4, 14.2)) * 0.50 + lb_wear_noise2(p / 1.10 + vec2<f32>(2.3, 9.7)) * 0.50);
-            let stalk_col = smoothstep(0.62, 0.84, lb_wear_noise2(p / 4.4 + vec2<f32>(11.8, 3.6)) * 0.54 + lb_wear_noise2(p / 1.30 + vec2<f32>(7.2, 12.1)) * 0.46);
+            let dan_col = tuft.dan_col;
+            let dai_col = tuft.dai_col;
+            let weed_col = tuft.weed_col;
+            let stalk_col = tuft.stalk_col;
             let dan_dist_prob = mix(0.010, 0.056, smoothstep(3.0, 14.0, dist)) * select(1.0, 0.35, is_med_vs);
             let dai_dist_prob = mix(0.024, 0.115, smoothstep(3.0, 14.0, dist));
             let tuft_h_dan = fract(t_seed * 37.91 + 0.137);
@@ -470,7 +356,7 @@ fn lawn_vs(
             let stalk_site = clamp(stalk_col * 0.85 + wall_k * 0.85 + flush_edge_w * 0.30, 0.0, 1.35);
             let is_stalk_blade = !is_dan_tuft && !is_dai_tuft && !is_weed_tuft && (blade_idx == 2u) && dist < 20.0 && stalk_site > 0.18 && tuft_h_stalk < (mix(0.032, 0.105, smoothstep(3.0, 12.0, dist)) * stalk_site);
             // Crisp scattered dried fallen leaves nestled in park-to-sidewalk seams, tree drip lines & worn patches.
-            let leaf_drift = smoothstep(0.24, 0.78, lb_wear_noise2(p / 1.45 + vec2<f32>(5.7, 9.3)));
+            let leaf_drift = tuft.leaf_drift;
             let med_leaf_gate = select(1.0, select(0.16, 0.70, flush_edge_w > 0.08 || lush_ring > 0.34), is_med_vs);
             let leaf_site = clamp(
                 flush_edge_w * 0.95 + wall_k * 0.45 + smoothstep(0.18, 0.56, lush_ring) * 0.72 + wear_thin * 0.55 + wear_bare * 0.65,
@@ -768,8 +654,7 @@ fn lb_shade(in: LbOut, front: bool) -> vec4<f32> {
     var alb = mix(dol_base, ggp_base, ggp_w);
     let fw_lb = length(dpdx(in.world)) + length(dpdy(in.world));
     let ultra_lb = 1.0 - smoothstep(0.0005, 0.0055, fw_lb);
-    let wp = lb_turn(p / 29.0, 0.4);
-    let q = p + (vec2<f32>(lb_noise2(wp + vec2<f32>(1.7, 9.2)), lb_noise2(wp + vec2<f32>(6.3, 2.8))) - 0.5) * 14.0;
+    let q = lb_warp(p);
 
     // Broad irrigation & soil vigor swaths (mirrored 1:1 with `nt_lawn_pattern`).
     let lush = (lb_field(q, 34.0, 0.0) - 0.5) * 2.0;

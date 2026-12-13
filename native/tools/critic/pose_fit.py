@@ -4,8 +4,9 @@
   pose_fit.py --card CARD.json --photo PHOTO.jpg [--write FITTED.json] [--binary PATH]
               [--range 8 --step 4] [--heading 12] [--pitch 5] [--fov 0.10] [--height 480]
 
-The search: eye offsets within +-8 m (east and south, game metres) on a
-grid, heading +-12 deg, pitch +-5 deg, vertical field of view +-10 %, all at
+The search: eye offsets within +-8 m (east and south, game metres; a
+`geo_eye` card's latitude and longitude moved by the city's plan frame, the
+eye kept `height_m` over the drawn ground) on a grid, heading +-12 deg, pitch +-5 deg, vertical field of view +-10 %, all at
 480p, with leaves and sky masked out of both edge maps (they move, and the
 sky has no edges worth matching). Each eye offset is one wide render (one
 eo-app process for the whole grid, under the GPU lock); every heading, pitch
@@ -232,6 +233,56 @@ def fit_rotation(target, wide, yaw0, pitch0, vfov0, dh=12.0, dp=5.0, dfov=0.10):
 # ---------------------------------------------------------------------------
 # The command.
 
+# The card's light and clocks, carried into every wide render.
+LIGHT_KEYS = ("day_of_year", "world_time_s", "water_clock", "sky", "sky_oktas")
+
+
+def card_pose(card):
+    """(yaw, pitch, vertical fov) of an `eye` card or a `geo_eye` card; the fov in eo-app's order (shots.rs: the
+    top-level `fov`, then the pose's)."""
+    if "geo_eye" in card:
+        g = card["geo_eye"]
+        return g["heading"], g.get("pitch", 0.0), card.get("fov", g.get("fov", 52.0))
+    if "eye" in card:
+        return card["yaw"], card.get("pitch", 0.0), card.get("fov", 52.0)
+    common.die(f"{card.get('name')}: pose_fit needs an `eye` or a `geo_eye` pose")
+
+
+def wide_shots(card, offs, wide_v_deg, frame=None):
+    """One wide render per (east, south) eye offset in metres: an `eye` card moves in game metres, a
+    `geo_eye` card's latitude and longitude move by `frame` (cards_check.plan_frame)."""
+    yaw0, pitch0, _ = card_pose(card)
+    light = {"time_of_day": card.get("time_of_day", 12.5), "weather": card.get("weather", "clear"), **{k: card[k] for k in LIGHT_KEYS if k in card}}
+    shots = []
+    for dx in offs:
+        for dz in offs:
+            s = {"name": f"o{dx:+.0f}_{dz:+.0f}".replace("+", "p").replace("-", "m")}
+            if "geo_eye" in card:
+                g = card["geo_eye"]
+                x, z = frame.xz(g["lat"], g["lon"])
+                lat, lon = frame.latlon(x + dx, z + dz)
+                s["geo_eye"] = {**g, "lat": round(lat, 8), "lon": round(lon, 8), "heading": yaw0, "pitch": pitch0, "fov": wide_v_deg}
+            else:
+                eye = card["eye"]
+                s.update({"eye": [eye[0] + dx, eye[1], eye[2] + dz], "yaw": yaw0, "pitch": pitch0, "fov": wide_v_deg})
+            s.update(light)
+            s["_off"] = [dx, dz]
+            shots.append(s)
+    return shots
+
+
+def fitted_card(card, best):
+    """The card with the best offset's pose."""
+    out = dict(card)
+    if "geo_eye" in card:
+        out["geo_eye"] = {**best["geo_eye"], "heading": best["yaw"], "pitch": best["pitch"], "fov": best["fov"]}
+        if "fov" in card:
+            # eo-app reads the top-level fov first: the fitted one goes there too
+            out["fov"] = best["fov"]
+    else:
+        out.update({"eye": best["eye"], "yaw": best["yaw"], "pitch": best["pitch"], "fov": best["fov"]})
+    return out
+
 
 def prepare_photo(path, aspect, height):
     img = im.open_image(path)
@@ -249,7 +300,7 @@ def prepare_photo(path, aspect, height):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--card", required=True, help="a one-card shots file with eye, yaw, pitch and fov")
+    ap.add_argument("--card", required=True, help="a one-card shots file with geo_eye (or eye, yaw, pitch) and fov")
     ap.add_argument("--photo", required=True)
     ap.add_argument("--write")
     ap.add_argument("--binary", default=os.path.join(common.REPO, "native", "target", "release", "eo-app"))
@@ -266,7 +317,7 @@ def main(argv=None):
     aspect = aw / ah
     card = common.load_json(a.card)
     card = card[0] if isinstance(card, list) else card
-    eye, yaw0, pitch0, vfov0 = card["eye"], card["yaw"], card.get("pitch", 0.0), card.get("fov", 52.0)
+    yaw0, pitch0, vfov0 = card_pose(card)
     photo = prepare_photo(a.photo, aspect, a.height)
     pe = edge_mask(photo)
     target = Target(pe, photo.size[0], photo.size[1])
@@ -280,12 +331,11 @@ def main(argv=None):
     work = os.path.join(common.critic_dir(), "pose-fit", f"{card['name']}-{time.strftime('%Y%m%d-%H%M%S')}")
     os.makedirs(work)
     offs = frange(0.0, a.range, a.step)
-    shots = []
-    for dx in offs:
-        for dz in offs:
-            shots.append({"name": f"o{dx:+.0f}_{dz:+.0f}".replace("+", "p").replace("-", "m"), "eye": [eye[0] + dx, eye[1], eye[2] + dz],
-                          "yaw": yaw0, "pitch": pitch0, "fov": wide_v_deg, "time_of_day": card.get("time_of_day", 12.5),
-                          "weather": card.get("weather", "clear"), **({"day_of_year": card["day_of_year"]} if "day_of_year" in card else {}), "_off": [dx, dz]})
+    frame = None
+    if "geo_eye" in card:
+        import cards_check
+        frame = cards_check.plan_frame()
+    shots = wide_shots(card, offs, wide_v_deg, frame)
     sf = os.path.join(work, "wide.shots.json")
     common.save_json(sf, shots)
     cmd = [os.path.abspath(a.binary), "--shots", sf, "--out", work, "--width", str(ww), "--height", str(wh)] + a.switch
@@ -306,7 +356,8 @@ def main(argv=None):
         wimg = Image.open(png).convert("RGB")
         wide = Wide(edge_mask(wimg), wimg.size[0], wimg.size[1], yaw0, pitch0, wide_v_deg)
         sc, y, p, f = fit_rotation(target, wide, yaw0, pitch0, vfov0, a.heading, a.pitch, a.fov)
-        results.append({"offset_m": s["_off"], "eye": s["eye"], "score_px": round(sc, 3), "yaw": round(y, 2), "pitch": round(p, 2), "fov": round(f, 2)})
+        results.append({"offset_m": s["_off"], **({"geo_eye": s["geo_eye"]} if "geo_eye" in s else {"eye": s["eye"]}),
+                        "score_px": round(sc, 3), "yaw": round(y, 2), "pitch": round(p, 2), "fov": round(f, 2)})
         print(f"offset {s['_off']}: chamfer {sc:.2f} px at heading {y:.1f}, pitch {p:.1f}, fov {f:.1f}")
     results.sort(key=lambda r: r["score_px"])
     best = results[0]
@@ -317,8 +368,7 @@ def main(argv=None):
     print(f"best: {best} (start {base['score_px']} px); {work}/fit.json")
     if a.write:
         common.check_outside_worktrees(a.write, "--write")
-        out = dict(card)
-        out.update({"eye": best["eye"], "yaw": best["yaw"], "pitch": best["pitch"], "fov": best["fov"]})
+        out = fitted_card(card, best)
         out["_fit"] = {"score_px": best["score_px"], "start_score_px": base["score_px"], "report": os.path.join(work, "fit.json")}
         common.save_json(a.write, [out])
     return 0

@@ -17,15 +17,20 @@
 //! This test, with every optional part on, counts 766 before them and 1212 with them. On
 //! 2026-12-08 the park's plants took eo-app's library to 1294, past the cap of 1280 then;
 //! this test counted 1190 without the park and 1272 with it (it leaves out a few of eo-app's
-//! optional models), so keep the cap well clear of its count.
+//! optional models), so keep the cap well clear of its count. On 2026-12-09 the rear yards
+//! went on through their setter (the `EO_YARD_DETAIL` variable this test set had been read by
+//! nothing since the typed setters replaced it): 1269 without the park, 1351 with it.
 use eo_render::props_lib::PropLibrary;
 use eo_render::props_lib2::{self as lib2, LibExtras};
 
+/// The ground plants' and the rear yards' switches (`eo_props::ground_plants::set_switches`,
+/// `eo_props::yards::set_enabled`) are process-wide: a test of this binary that sets them
+/// holds this lock (`veg_family.rs` cooks them too).
+pub static PROPS_LIBRARY_SWITCHES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[test]
 fn the_play_look_library_fits_the_mesh_cap() {
-    // the rear yards as the play look turns them on (eo-app play.rs `PlayGlobals::apply`); the
-    // only test of this binary, so no other thread reads the environment
-    unsafe { std::env::set_var("EO_YARD_DETAIL", "on") };
+    let _switches = PROPS_LIBRARY_SWITCHES.lock().unwrap_or_else(|e| e.into_inner());
     let paths = eo_data::DataPaths::discover().expect("repo data");
     let js = eo_props::JsProps::load().unwrap();
     let ca = eo_data::CaStandards::load(&paths).unwrap();
@@ -60,10 +65,14 @@ fn the_play_look_library_fits_the_mesh_cap() {
         ..Default::default()
     };
     let with_arbor = LibExtras { arbor: Some(&arbor), leaf_pbr: true, ..base };
+    // the rear yards as the play look turns them on (eo-app play.rs `PlayGlobals::apply`,
+    // `eo_props::yards::set_enabled`), on for each cook only
     let meshes = |x: &LibExtras, plants: u32| {
+        eo_props::yards::set_enabled(true);
         eo_props::ground_plants::set_switches(plants);
         let n = PropLibrary::cook_full(&paths.repo_root, &js, lens, x, dome).unwrap().meshes.len() as u32;
         eo_props::ground_plants::set_switches(0);
+        eo_props::yards::set_enabled(false);
         n
     };
     let all = eo_props::ground_plants::ALL;

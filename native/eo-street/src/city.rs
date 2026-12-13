@@ -136,6 +136,7 @@ struct RawCity {
     continental: Vec<f64>,
 }
 
+#[derive(Default)]
 pub struct StreetCity {
     pub segments: Vec<Segment>,
     pub intersections: Vec<Intersection>,

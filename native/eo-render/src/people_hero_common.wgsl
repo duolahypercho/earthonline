@@ -633,7 +633,8 @@ fn hero_ggx(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, f0: vec3<f32>, rough: f32)
     let gl = nv * sqrt(a2 + (1.0 - a2) * nl * nl);
     let vis = 0.5 / max(gv + gl, 1e-5);
     let f = f0 + (vec3<f32>(1.0) - f0) * pow(1.0 - vh, 5.0);
-    return f * (d * vis);
+    // (`--ms-ggx`, brdf.rs) the shared multiple-scattering term (1 when off)
+    return f * (d * vis) * lk_ms_comp(f0, nv, rough);
 }
 
 // Charlie sheen for clothing microfibers & vellus peach-fuzz grazing backscatter.

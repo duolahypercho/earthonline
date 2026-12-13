@@ -19,7 +19,7 @@
 
 struct LbParams {
     planes: array<vec4<f32>, 6>,
-    // xyz = camera eye, w = curated tree/palm ring count
+    // xyz = camera eye
     cam: vec4<f32>,
     view_proj: mat4x4<f32>,
     // xy = chunk grid world origin (x0, z0), z = chunk size (m), w = vertex step (m)
@@ -40,20 +40,6 @@ struct LbVert {
     packed: u32,
 };
 
-struct LbTuft {
-    // xyz = root world position, w = tuft blade height (m)
-    pos_h: vec4<f32>,
-    // default: pack2x16snorm(vec2(n.x, n.z));
-    // LB_LAWN_PHOTOREAL: pack4x8snorm(vec4(n.x, n.z, edge_lean.x, edge_lean.y))
-    norm_xz: u32,
-    // 0..1 lush tree/canopy moisture & walkway-border richness
-    lush_ring: f32,
-    // anti-aliased distance width scale
-    w_scale: f32,
-    // deterministic tuft seed in [0, 1)
-    seed: f32,
-};
-
 const LB_MASK_SIDE: u32 = select(256u, 512u, LB_LAWN_PHOTOREAL);
 const LB_MASK_SIDE_I: i32 = i32(LB_MASK_SIDE);
 const LB_MASK_SIDE_F: f32 = f32(LB_MASK_SIDE);
@@ -68,11 +54,12 @@ const LB_WALL_SIDE_I: i32 = 128;
 const LB_WALL_WORDS: u32 = 512u;
 
 @group(0) @binding(0) var<uniform> lb: LbParams;
+// Chunk IDs followed by each chunk's first tree index and one end sentinel.
 @group(0) @binding(1) var<storage, read> lb_grid: array<u32>;
 @group(0) @binding(2) var<storage, read> lb_verts: array<LbVert>;
 @group(0) @binding(3) var<storage, read> lb_mask: array<u32>;
-// DrawIndirectArgs: [vertex_count (60), instance_count, first_vertex (0), first_instance (0)]
-@group(0) @binding(4) var<storage, read_write> lb_args: array<atomic<u32>, 4>;
+// DrawIndexedIndirectArgs: only the instance count at word 1 changes.
+@group(0) @binding(4) var<storage, read_write> lb_args: array<atomic<u32>, 5>;
 @group(0) @binding(5) var<storage, read_write> lb_tufts: array<LbTuft>;
 // Park tree/palm positions: (wx, wz, trunk_r, canopy_r)
 @group(0) @binding(6) var<storage, read> lb_trees: array<vec4<f32>>;
@@ -94,56 +81,20 @@ fn lb_hash_cell(cx: i32, cz: i32, salt: u32) -> f32 {
     return f32(h & 0x00ffffffu) * (1.0 / 16777216.0);
 }
 
-fn lb_cull_hash2(p: vec2<f32>) -> f32 {
-    let q = fract(p * vec2<f32>(0.1031, 0.1030));
-    let d = dot(q, q.yx + 33.33);
-    return fract((q.x + q.y) * d);
-}
-
-fn lb_cull_noise2(p: vec2<f32>) -> f32 {
-    let i = floor(p);
-    let f = fract(p);
-    let u = f * f * (3.0 - 2.0 * f);
-    let a = lb_cull_hash2(i);
-    let b = lb_cull_hash2(i + vec2<f32>(1.0, 0.0));
-    let c = lb_cull_hash2(i + vec2<f32>(0.0, 1.0));
-    let d = lb_cull_hash2(i + vec2<f32>(1.0, 1.0));
-    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
-}
-
-// Shared deterministic world-space aged lawn wear & bare-earth clearing field (mirrored bit-for-bit
-// in `lawn_blades_draw.wgsl` & `landmarks_surface.wgsl` under `LB_LAWN_PHOTOREAL`).
-// Returns vec2(thin_w, bare_w) in [0, 1]: ~17-22% soft organic density variation, ~3-4% small soft worn pockets.
-fn lb_wear_hash2(p: vec2<f32>) -> f32 {
-    let q = fract(p * vec2<f32>(0.1031, 0.1030));
-    let d = dot(q, q.yx + 33.33);
-    return fract((q.x + q.y) * d);
-}
-
-fn lb_wear_noise2(p: vec2<f32>) -> f32 {
-    let i = floor(p);
-    let f = fract(p);
-    let u = f * f * (3.0 - 2.0 * f);
-    let a = lb_wear_hash2(i);
-    let b = lb_wear_hash2(i + vec2<f32>(1.0, 0.0));
-    let c = lb_wear_hash2(i + vec2<f32>(0.0, 1.0));
-    let d = lb_wear_hash2(i + vec2<f32>(1.0, 1.0));
-    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
-}
-
+// Wear and bare earth match the ground in landmarks_surface.wgsl.
 fn lb_lawn_wear(p: vec2<f32>) -> vec2<f32> {
     let w_rot = vec2<f32>(p.x * 0.8660254 - p.y * 0.5, p.x * 0.5 + p.y * 0.8660254);
     let warp = vec2<f32>(
-        lb_wear_noise2(w_rot / 2.1 + vec2<f32>(3.7, 11.3)),
-        lb_wear_noise2(w_rot / 2.1 + vec2<f32>(14.1, 5.9)),
+        lb_noise2(w_rot / 2.1 + vec2<f32>(3.7, 11.3)),
+        lb_noise2(w_rot / 2.1 + vec2<f32>(14.1, 5.9)),
     ) - 0.5;
     let pw = p + warp * 0.65;
     let r1 = vec2<f32>(pw.x * 0.7583619 - pw.y * 0.6518338, pw.x * 0.6518338 + pw.y * 0.7583619);
     let r2 = vec2<f32>(pw.x * -0.3516244 - pw.y * 0.9361412, pw.x * 0.9361412 + pw.y * -0.3516244);
-    let n_mac = lb_wear_noise2(r1 / 4.2 + vec2<f32>(4.2, 9.1));
-    let n_mid = lb_wear_noise2(r2 / 1.55 + vec2<f32>(12.7, 3.4));
-    let n_fin = lb_wear_noise2(pw / 0.56 + vec2<f32>(6.3, 15.8));
-    let n_isl = lb_wear_noise2(pw / 0.30 + vec2<f32>(19.4, 7.2));
+    let n_mac = lb_noise2(r1 / 4.2 + vec2<f32>(4.2, 9.1));
+    let n_mid = lb_noise2(r2 / 1.55 + vec2<f32>(12.7, 3.4));
+    let n_fin = lb_noise2(pw / 0.56 + vec2<f32>(6.3, 15.8));
+    let n_isl = lb_noise2(pw / 0.30 + vec2<f32>(19.4, 7.2));
     let f = n_mac * 0.22 + n_mid * 0.42 + n_fin * 0.24 + n_isl * 0.12;
     let thin_w = smoothstep(0.568, 0.720, f);
     let bare_w = smoothstep(0.680, 0.785, f);
@@ -151,7 +102,7 @@ fn lb_lawn_wear(p: vec2<f32>) -> vec2<f32> {
 }
 
 // Smoothly suppress open-hillside `bare_w` around Dolores Park foreground SW rim palm bases
-// (`golden_park` & `golden_park_exact`; mirrored 1:1 in `lawn_blades_draw.wgsl` & `landmarks_surface.wgsl`).
+// (`golden_park` & `golden_park_exact`; mirrored 1:1 in `landmarks_surface.wgsl`).
 fn lb_rim_palm_bare_guard(p: vec2<f32>) -> f32 {
     if (p.x < -716.0 || p.x > -682.0 || p.y < 2084.0 || p.y > 2144.0) {
         return 1.0;
@@ -168,6 +119,58 @@ fn lb_rim_palm_bare_guard(p: vec2<f32>) -> f32 {
         d_min = min(d_min, distance(p, rim_palms[i]));
     }
     return smoothstep(3.2, 6.2, d_min);
+}
+
+// Evaluate the root fields after reserving a visible slot, once for all
+// four blades. The fragment shader still samples at its own world point.
+fn lb_make_tuft(pos_h: vec4<f32>, packed: u32, lush: f32, scale: f32, seed: f32) -> LbTuft {
+    var t: LbTuft;
+    t.pos_h = pos_h;
+    t.norm_xz = packed;
+    t.lush_ring = lush;
+    t.w_scale = scale;
+    t.seed = seed;
+    let p = pos_h.xz;
+    let q = lb_warp(p);
+    let dry_f = lb_field(q, 21.0, 6.0);
+    t.dry_k = smoothstep(0.66, 0.88, dry_f);
+    t.straw_f = lb_field(q, 6.5, 6.0);
+    if (LB_LAWN_PHOTOREAL) {
+        t.clover_p = smoothstep(0.58, 0.80, lb_field(q, 4.8, 2.0));
+        let p4 = unpack4x8snorm(packed);
+        let ny = sqrt(max(1.0 - dot(p4.xy, p4.xy), 0.01));
+        let n_terr = normalize(vec3<f32>(p4.x, ny, p4.y));
+        let is_wall_foot = lush > 1.5;
+        let flush_edge_w = select(clamp(length(p4.zw), 0.0, 1.0), 0.0, is_wall_foot);
+        var wear_thin = 0.0;
+        var wear_bare = 0.0;
+        let w_slope_g = smoothstep(0.76, 0.93, n_terr.y) * select(1.0, 0.0, is_wall_foot);
+        if (w_slope_g > 0.01 && !lb_is_median(p)) {
+            let rw = lb_lawn_wear(p);
+            let palm_g = lb_rim_palm_bare_guard(p);
+            let seam_n = lb_noise2(p / 0.85 + vec2<f32>(7.3, 4.1)) * 0.60
+                + lb_noise2(p / 0.32 + vec2<f32>(13.5, 2.9)) * 0.40;
+            let seam_k = smoothstep(0.28, 0.78, seam_n) * smoothstep(0.04, 0.45, flush_edge_w);
+            wear_thin = clamp(rw.x * w_slope_g + seam_k * 0.55 * w_slope_g, 0.0, 1.0);
+            wear_bare = clamp(rw.y * w_slope_g * palm_g + seam_k * 0.28 * w_slope_g * palm_g, 0.0, 1.0);
+        }
+        t.wear = vec2<f32>(wear_thin, wear_bare);
+        let cw = vec2<f32>(
+            lb_noise2(p / 0.65 + vec2<f32>(3.7, 8.2)),
+            lb_noise2(p / 0.65 + vec2<f32>(9.1, 2.5)),
+        ) - 0.5;
+        let p_warp = p + cw * 0.10;
+        let tc_id = floor(p_warp / 0.19);
+        let tc_j = vec2<f32>(lb_hash2(tc_id + vec2<f32>(1.3, 7.1)), lb_hash2(tc_id + vec2<f32>(5.9, 2.4)));
+        let tc_center = (tc_id + 0.18 + 0.64 * tc_j) * 0.19;
+        t.to_crown = tc_center - p_warp;
+        t.dan_col = smoothstep(0.688, 0.840, lb_noise2(p / 5.2 + vec2<f32>(1.9, 8.3)) * 0.52 + lb_noise2(p / 1.15 + vec2<f32>(9.4, 2.7)) * 0.48);
+        t.dai_col = smoothstep(0.670, 0.830, lb_noise2(p / 5.6 + vec2<f32>(13.2, 4.1)) * 0.52 + lb_noise2(p / 1.25 + vec2<f32>(5.1, 11.6)) * 0.48);
+        t.weed_col = smoothstep(0.60, 0.82, lb_noise2(p / 3.8 + vec2<f32>(6.4, 14.2)) * 0.50 + lb_noise2(p / 1.10 + vec2<f32>(2.3, 9.7)) * 0.50);
+        t.stalk_col = smoothstep(0.62, 0.84, lb_noise2(p / 4.4 + vec2<f32>(11.8, 3.6)) * 0.54 + lb_noise2(p / 1.30 + vec2<f32>(7.2, 12.1)) * 0.46);
+        t.leaf_drift = smoothstep(0.24, 0.78, lb_noise2(p / 1.45 + vec2<f32>(5.7, 9.3)));
+    }
+    return t;
 }
 
 fn lb_unpack_snorm8(b: u32) -> f32 {
@@ -520,11 +523,11 @@ fn cull(@builtin(global_invocation_id) id: vec3<u32>) {
     var mulch_h_mul = 1.0;
     var mulch_sum = 0.0;
     var trunk_clear = 10.0;
-    let tree_count = u32(max(lb.cam.w, 0.0));
-    let check_trees = tree_count > 0u && (canopy_moist > 0.01 || (LB_LAWN_PHOTOREAL && (canopy_moist > 0.003 || dist < 18.0)));
+    let check_trees = canopy_moist > 0.01 || (LB_LAWN_PHOTOREAL && (canopy_moist > 0.003 || dist < 18.0));
     if (check_trees) {
-        let n_trees = min(tree_count, arrayLength(&lb_trees));
-        for (var ti = 0u; ti < n_trees; ti = ti + 1u) {
+        let range_base = lb.grid_dims.x * lb.grid_dims.y + chunk;
+        let end = lb_grid[range_base + 1u];
+        for (var ti = lb_grid[range_base]; ti < end; ti = ti + 1u) {
             let tr = lb_trees[ti];
             let dx_t = wx - tr.x;
             let dz_t = wz - tr.y;
@@ -535,8 +538,8 @@ fn cull(@builtin(global_invocation_id) id: vec3<u32>) {
             let d = length(vec2<f32>(dx_t, dz_t));
             if (LB_LAWN_PHOTOREAL && tr.w >= 2.4) {
                 let ang_t = atan2(dz_t, dx_t);
-                let c_ang = lb_cull_noise2(vec2<f32>(cos(ang_t), sin(ang_t)) * 1.9 + vec2<f32>(tr.x * 0.37, tr.y * 0.53));
-                let c_loc = lb_cull_noise2(vec2<f32>(wx, wz) / 0.34 + vec2<f32>(3.1, 7.7));
+                let c_ang = lb_noise2(vec2<f32>(cos(ang_t), sin(ang_t)) * 1.9 + vec2<f32>(tr.x * 0.37, tr.y * 0.53));
+                let c_loc = lb_noise2(vec2<f32>(wx, wz) / 0.34 + vec2<f32>(3.1, 7.7));
                 let collar_n = c_ang * 0.62 + c_loc * 0.38;
                 let is_median_palm = tr.x > -588.0 && tr.x < -556.0 && tr.y > 1845.0 && tr.y < 2175.0;
                 if (is_median_palm) {
@@ -634,8 +637,8 @@ fn cull(@builtin(global_invocation_id) id: vec3<u32>) {
                 || lb_wall_bit(chunk, (imx + e_step2.x - t_step2.x) / 4, (imz + e_step2.y - t_step2.y) / 4);
             // Low-frequency organic clump noise (0.48 m + 1.35 m) breaks straight edges into
             // irregular natural rhythmic clumps (zero straight ruler line, zero uniform comb).
-            let b_clump = lb_cull_noise2(vec2<f32>(wx, wz) / 0.48 + vec2<f32>(5.3, 1.9)) * 0.56
-                + lb_cull_noise2(vec2<f32>(wx, wz) / 1.35 + vec2<f32>(11.2, 7.4)) * 0.44;
+            let b_clump = lb_noise2(vec2<f32>(wx, wz) / 0.48 + vec2<f32>(5.3, 1.9)) * 0.56
+                + lb_noise2(vec2<f32>(wx, wz) / 1.35 + vec2<f32>(11.2, 7.4)) * 0.44;
             let clump_k = smoothstep(0.20, 0.74, b_clump);
             edge_clump_k = clump_k;
             let direct_edge = smoothstep(0.22, 1.05, e_hits);
@@ -703,8 +706,8 @@ fn cull(@builtin(global_invocation_id) id: vec3<u32>) {
                     || lb_wall_bit(chunk, wmx, wmz + 1);
                 if (!seam_wall) {
                     let seam_prox = select(0.58, 1.0, flush_edge);
-                    let seam_n = lb_wear_noise2(p_w / 0.85 + vec2<f32>(7.3, 4.1)) * 0.60
-                        + lb_wear_noise2(p_w / 0.32 + vec2<f32>(13.5, 2.9)) * 0.40;
+                    let seam_n = lb_noise2(p_w / 0.85 + vec2<f32>(7.3, 4.1)) * 0.60
+                        + lb_noise2(p_w / 0.32 + vec2<f32>(13.5, 2.9)) * 0.40;
                     let seam_pocket = smoothstep(0.28, 0.78, seam_n);
                     let lip_tuft_keep = select(0.0, smoothstep(0.32, 0.70, edge_clump_k) * 0.85, hits_r1 > 0.0);
                     seam_wear_k = seam_prox * seam_pocket * (1.0 - lip_tuft_keep);
@@ -761,12 +764,12 @@ fn cull(@builtin(global_invocation_id) id: vec3<u32>) {
         // staggered per-cell jittered distance fades for a completely seamless near-to-mid transition.
         let p_xz = vec2<f32>(wx, wz);
         let cw = vec2<f32>(
-            lb_cull_noise2(p_xz / 0.72 + vec2<f32>(2.3, 6.7)),
-            lb_cull_noise2(p_xz / 0.72 + vec2<f32>(8.9, 1.4)),
+            lb_noise2(p_xz / 0.72 + vec2<f32>(2.3, 6.7)),
+            lb_noise2(p_xz / 0.72 + vec2<f32>(8.9, 1.4)),
         ) - 0.5;
         let pw = p_xz + cw * 0.18;
-        let clump_f = lb_cull_noise2(pw / 0.24 + vec2<f32>(4.1, 9.3)) * 0.62
-            + lb_cull_noise2(pw / 0.58 + vec2<f32>(11.7, 3.2)) * 0.38;
+        let clump_f = lb_noise2(pw / 0.24 + vec2<f32>(4.1, 9.3)) * 0.62
+            + lb_noise2(pw / 0.58 + vec2<f32>(11.7, 3.2)) * 0.38;
         let in_gap = clump_f < 0.33;
         let in_deep_gap = clump_f < 0.22;
 
@@ -859,14 +862,14 @@ fn cull(@builtin(global_invocation_id) id: vec3<u32>) {
             atomicMin(&lb_args[1], lb.grid_dims.z);
             return;
         }
-        lb_tufts[base_slot] = LbTuft(vec4<f32>(root, h), packed_n, out_lush, w_scale, h2);
+        lb_tufts[base_slot] = lb_make_tuft(vec4<f32>(root, h), packed_n, out_lush, w_scale, h2);
         for (var e = 0u; e < extra_n; e = e + 1u) {
             let s = base_slot + 1u + e;
             if (s >= lb.grid_dims.z) {
                 atomicMin(&lb_args[1], lb.grid_dims.z);
                 break;
             }
-            lb_tufts[s] = LbTuft(vec4<f32>(sub_pos[e], sub_h[e]), packed_n, out_lush, w_scale, sub_seed[e]);
+            lb_tufts[s] = lb_make_tuft(vec4<f32>(sub_pos[e], sub_h[e]), packed_n, out_lush, w_scale, sub_seed[e]);
         }
         return;
     }
@@ -879,7 +882,7 @@ fn cull(@builtin(global_invocation_id) id: vec3<u32>) {
         atomicMin(&lb_args[1], lb.grid_dims.z);
         return;
     }
-    lb_tufts[slot] = LbTuft(
+    lb_tufts[slot] = lb_make_tuft(
         vec4<f32>(root, h),
         packed_n,
         out_lush,

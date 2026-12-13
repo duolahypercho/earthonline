@@ -64,6 +64,17 @@ pub fn set_tram_tracks(on: bool) {
 }
 
 static RAIL_TUNNEL_FILTER: AtomicBool = AtomicBool::new(true);
+static TRANSIT_STOPS: AtomicBool = AtomicBool::new(false);
+
+/// The street-running rail stops' boarding islands (transit_stops.rs, data/sf-rail-platforms.json,
+/// checked against the transit feeds; `--transit-stops`, opt-in: off, no island, as before).
+pub fn transit_stops() -> bool {
+    TRANSIT_STOPS.load(Ordering::Relaxed)
+}
+
+pub fn set_transit_stops(on: bool) {
+    TRANSIT_STOPS.store(on, Ordering::Relaxed);
+}
 static SUBWAY: AtomicBool = AtomicBool::new(false);
 
 /// The underground stations (subway_deck.rs: Embarcadero's walkable
@@ -254,6 +265,21 @@ pub fn set_palm_detail(on: bool) {
     PALM_DETAIL.store(on, Ordering::Relaxed);
 }
 
+static PALM_LEAF_ALBEDO: AtomicBool = AtomicBool::new(false);
+
+/// (`--palm-leaf-albedo`, opt-in) The corridor palms' live leaflets at a measured leaf's
+/// reflectance (palms.rs `leaf_linear`: LOPEX93's fresh-leaf luminance, the chroma of the
+/// Embarcadero palms' leaflets in four SF photographs) and the crown's shade no longer baked into
+/// their colour (the renderer's shadow maps and screen occlusion draw it). Off: the INFERRED
+/// colours with the shade baked in, as before.
+pub fn palm_leaf_albedo() -> bool {
+    PALM_LEAF_ALBEDO.load(Ordering::Relaxed)
+}
+
+pub fn set_palm_leaf_albedo(on: bool) {
+    PALM_LEAF_ALBEDO.store(on, Ordering::Relaxed);
+}
+
 /// The Golden Gate shore-ground pass (iteration 2) and its parts, read from
 /// the command line (`eo-app --no-<name>`; main.rs passes the names through):
 /// `--no-gg2-ground` turns every part off at once, restoring the ground,
@@ -348,4 +374,32 @@ mod tests {
         assert_eq!(cache_dir_in(&args(&["eo-app"]), Some("e".into())), Some("e".into()));
         assert!(cache_dir_in(&args(&["eo-app"]), None).is_some_and(|p| p.ends_with("../cache")));
     }
+}
+
+static RECORD_HEIGHTS: AtomicBool = AtomicBool::new(false);
+
+/// (BU2) The authored skyline and waterfront buildings fitted to the building
+/// record's lidar: each one whose survey describes its whole footprint is
+/// rebuilt at the height whose top-down median, cell by 50 cm cell above the
+/// local ground, equals the survey's (skyline.rs `fit_to_lidar`). Off by
+/// default (`--record-heights`; off: the authored heights, as before).
+pub fn record_heights() -> bool {
+    RECORD_HEIGHTS.load(Ordering::Relaxed)
+}
+
+pub fn set_record_heights(on: bool) {
+    RECORD_HEIGHTS.store(on, Ordering::Relaxed);
+}
+
+static SHOP_DEPTH: AtomicBool = AtomicBool::new(false);
+
+/// (BU7/IN7) The skyline towers' arcade storefronts as clear glass over a lit
+/// sales floor (shopfront.rs). Off by default (`--shop-depth`; off: the dark
+/// tinted pane, as before).
+pub fn shop_depth() -> bool {
+    SHOP_DEPTH.load(Ordering::Relaxed)
+}
+
+pub fn set_shop_depth(on: bool) {
+    SHOP_DEPTH.store(on, Ordering::Relaxed);
 }

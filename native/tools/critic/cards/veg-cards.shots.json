@@ -1,10 +1,847 @@
 [
  {
+  "name": "veg-near-leaf-plane",
+  "geo_eye": {
+   "lat": 37.79405,
+   "lon": -122.39549,
+   "height_m": 1.7,
+   "heading": 338.3,
+   "pitch": 25.0,
+   "fov": 40.0
+  },
+  "time_of_day": 12.0,
+  "day_of_year": 265,
+  "weather": "clear",
+  "world_time_s": 0.0,
+  "water_clock": 20.0,
+  "_light": "the gate's hour (scene_cards.rs) on the game's date, 22 September (sun.rs), until an approved photograph sets day and hour; sky not pinned: eo-app draws the clear day's sky (cloudless, cirrus or fair cumulus) from day_of_year's month statistics for game day 0 (world_time_s 0; eo-sky clouds::sky_state), until an approved photograph's METAR sets `sky`",
+  "what": "leaves of the young London plane 13445, 2 m from its trunk, looking up into the crown",
+  "_class": "near_leaf",
+  "_status": "needs photo",
+  "_subject": "London plane leaves, stalks and twigs",
+  "_where": "Market Street at The Embarcadero",
+  "_species": [
+   "Platanus x hispanica"
+  ],
+  "_subject_trees": [
+   13445
+  ],
+  "_pose_source": "the V0 map's stand by tree 13418's row, facing tree 13445 (bearing from the two points); the 0.5-1 m to the leaves is fitted by a probe in the game",
+  "_brief": "A close view of the leaves, stalks and twigs of a street tree at arm's length, midday.",
+  "_search": [
+   "Platanus leaves San Francisco"
+  ]
+ },
+ {
+  "name": "veg-single-plane-market",
+  "geo_eye": {
+   "lat": 37.7940175,
+   "lon": -122.395229,
+   "height_m": 1.7,
+   "heading": 225.0,
+   "pitch": 10.0,
+   "fov": 50.0
+  },
+  "time_of_day": 12.0,
+  "day_of_year": 112,
+  "weather": "clear",
+  "world_time_s": 0.0,
+  "water_clock": 20.0,
+  "_light": "day 112: the date of the candidate photograph on disk (not approved); the gate's day hour until its hour is read; sky not pinned: eo-app draws the clear day's sky (cloudless, cirrus or fair cumulus) from day_of_year's month statistics for game day 0 (world_time_s 0; eo-sky clouds::sky_state), until an approved photograph's METAR sets `sky`",
+  "what": "London plane 13418 (DBH 40 in) on Market Street, 17 m away",
+  "_class": "single_tree",
+  "_status": "candidate photo",
+  "_subject": "a single London plane",
+  "_where": "Market Street at The Embarcadero",
+  "_species": [
+   "Platanus x hispanica"
+  ],
+  "_subject_trees": [
+   13418
+  ],
+  "_pose_source": "the V0 map's stand, 17 m from tree 13418 on its bearing",
+  "_brief": "Eye-level view of one large deciduous street tree on a downtown sidewalk, midday, clear sky.",
+  "_search": [
+   "London plane Market Street San Francisco"
+  ]
+ },
+ {
+  "name": "veg-row-market",
+  "geo_eye": {
+   "lat": 37.7939432,
+   "lon": -122.3954042,
+   "height_m": 1.7,
+   "heading": 329.0,
+   "pitch": 8.0,
+   "fov": 60.0
+  },
+  "time_of_day": 12.0,
+  "day_of_year": 265,
+  "weather": "clear",
+  "world_time_s": 0.0,
+  "water_clock": 20.0,
+  "_light": "the gate's hour (scene_cards.rs) on the game's date, 22 September (sun.rs), until an approved photograph sets day and hour; sky not pinned: eo-app draws the clear day's sky (cloudless, cirrus or fair cumulus) from day_of_year's month statistics for game day 0 (world_time_s 0; eo-sky clouds::sky_state), until an approved photograph's METAR sets `sky`",
+  "what": "London plane row on Market Street by The Embarcadero, along the kerb",
+  "_class": "street_row",
+  "_status": "needs photo",
+  "_subject": "London plane street row",
+  "_where": "Market Street at The Embarcadero",
+  "_species": [
+   "Platanus x hispanica"
+  ],
+  "_subject_trees": [
+   13438,
+   13439,
+   13440,
+   13441,
+   13442,
+   13443,
+   13444,
+   13445,
+   13446,
+   13447
+  ],
+  "_pose_source": "the before capture's stand (vegetation-fix-evidence trees.shots.json tree-market-row), 16 m off the row; subjects: the DataSF planes within 60 m of tree 13418 that this frame holds (cards_check)",
+  "_brief": "Eye-level view along a downtown sidewalk with a row of large deciduous street trees, midday, clear sky.",
+  "_search": [
+   "Market Street plane trees Embarcadero",
+   "London plane trees Market Street San Francisco"
+  ]
+ },
+ {
+  "name": "veg-palms-embarcadero",
+  "geo_eye": {
+   "lat": 37.7949633,
+   "lon": -122.3952467,
+   "height_m": 1.7,
+   "heading": 51.0,
+   "pitch": 8.0,
+   "fov": 50.0
+  },
+  "time_of_day": 12.0,
+  "day_of_year": 125,
+  "weather": "clear",
+  "world_time_s": 0.0,
+  "water_clock": 20.0,
+  "_light": "day 125: the date of the candidate photograph on disk (not approved); the gate's day hour until its hour is read; sky not pinned: eo-app draws the clear day's sky (cloudless, cirrus or fair cumulus) from day_of_year's month statistics for game day 0 (world_time_s 0; eo-sky clouds::sky_state), until an approved photograph's METAR sets `sky`",
+  "what": "the Canary Island date palms of The Embarcadero's median, 62-92 m away",
+  "_class": "street_row",
+  "_status": "candidate photo",
+  "_subject": "Canary Island date palm row",
+  "_where": "The Embarcadero at the Ferry Building",
+  "_species": [
+   "Phoenix canariensis"
+  ],
+  "_subject_trees": [
+   132118,
+   132119,
+   132120,
+   132121,
+   132122,
+   132123,
+   132124,
+   132125,
+   132126,
+   132127,
+   132128
+  ],
+  "_pose_source": "the candidate photograph's GPS position and the V0 map's heading toward tree 132124",
+  "_brief": "Eye-level view of a row of tall palms in a waterfront boulevard's median, midday, clear sky.",
+  "_search": [
+   "Embarcadero palm trees San Francisco"
+  ]
+ },
+ {
+  "name": "veg-fig-embarcadero",
+  "geo_eye": {
+   "lat": 37.7943052,
+   "lon": -122.3940716,
+   "height_m": 1.7,
+   "heading": 225.0,
+   "pitch": 8.0,
+   "fov": 60.0
+  },
+  "time_of_day": 12.0,
+  "day_of_year": 265,
+  "weather": "clear",
+  "world_time_s": 0.0,
+  "water_clock": 20.0,
+  "_light": "the gate's hour (scene_cards.rs) on the game's date, 22 September (sun.rs), until an approved photograph sets day and hour; sky not pinned: eo-app draws the clear day's sky (cloudless, cirrus or fair cumulus) from day_of_year's month statistics for game day 0 (world_time_s 0; eo-sky clouds::sky_state), until an approved photograph's METAR sets `sky`",
+  "what": "the Indian laurel fig row south of the Ferry Building, 38-56 m away",
+  "_class": "street_row",
+  "_status": "needs photo",
+  "_subject": "Indian laurel fig row",
+  "_where": "The Embarcadero south of the Ferry Building",
+  "_species": [
+   "Ficus microcarpa"
+  ],
+  "_subject_trees": [
+   190153,
+   190154,
+   190155,
+   190156,
+   190157,
+   190158,
+   190159,
+   190160,
+   190161,
+   190162
+  ],
+  "_pose_source": "INFERRED stand, the result of a stand search run once for lane C3 and recorded here (radius 10-60 m round the row's centroid in 2 m steps, bearings in 5 degree steps; the nearest stand outside every footprint, on ground above 0.5 m game y, with all ten trees in the frame and no building between, cards_check); refit to a photograph",
+  "_brief": "Eye-level view of a row of evergreen street trees on a waterfront sidewalk, midday, clear sky.",
+  "_search": [
+   "Ficus microcarpa Embarcadero San Francisco"
+  ]
+ },
+ {
+  "name": "veg-park-interior",
+  "geo_eye": {
+   "lat": 37.7562463,
+   "lon": -122.4522038,
+   "height_m": 1.7,
+   "heading": 90.0,
+   "pitch": 6.0,
+   "fov": 50.0
+  },
+  "time_of_day": 12.0,
+  "day_of_year": 278,
+  "weather": "clear",
+  "world_time_s": 0.0,
+  "water_clock": 20.0,
+  "_light": "day 278: the date of the candidate photograph on disk (not approved); the gate's day hour until its hour is read; sky not pinned: eo-app draws the clear day's sky (cloudless, cirrus or fair cumulus) from day_of_year's month statistics for game day 0 (world_time_s 0; eo-sky clouds::sky_state), until an approved photograph's METAR sets `sky`",
+  "what": "under the blue gum canopy of the Mount Sutro forest",
+  "_class": "park_interior",
+  "_status": "candidate photo",
+  "_subject": "eucalyptus forest interior",
+  "_where": "Mount Sutro",
+  "_species": [
+   "Eucalyptus globulus"
+  ],
+  "_subject_points": [
+   {
+    "lat": 37.7562463,
+    "lon": -122.4520901,
+    "height_m": 0.0,
+    "what": "the ground of OpenStreetMap wood way/1351218235, 10 m out along the heading",
+    "source": {
+     "kind": "green",
+     "osm": "way/1351218235",
+     "green_kind": "wood"
+    }
+   }
+  ],
+  "_pose_source": "the candidate photograph's GPS position; heading and pitch from the 11-28 veg-bluegum-sutro card until pose_fit sets them from the photograph; subject: the forest floor of OpenStreetMap wood way/1351218235 along the heading",
+  "_brief": "Eye-level view inside a tall eucalyptus forest on a trail, midday.",
+  "_search": [
+   "Mount Sutro forest trail"
+  ]
+ },
+ {
+  "name": "veg-forest-edge",
+  "geo_eye": {
+   "lat": 37.7698772,
+   "lon": -122.5021642,
+   "height_m": 1.7,
+   "heading": 264.6,
+   "pitch": 4.0,
+   "fov": 60.0
+  },
+  "time_of_day": 12.0,
+  "day_of_year": 265,
+  "weather": "clear",
+  "world_time_s": 0.0,
+  "water_clock": 20.0,
+  "_light": "the gate's hour (scene_cards.rs) on the game's date, 22 September (sun.rs), until an approved photograph sets day and hour; sky not pinned: eo-app draws the clear day's sky (cloudless, cirrus or fair cumulus) from day_of_year's month statistics for game day 0 (world_time_s 0; eo-sky clouds::sky_state), until an approved photograph's METAR sets `sky`",
+  "what": "Golden Gate Park's tree wall across North Lake",
+  "_class": "forest_edge",
+  "_status": "needs photo",
+  "_subject": "the park's forest edge across a lake",
+  "_where": "North Lake, Golden Gate Park",
+  "_subject_points": [
+   {
+    "lat": 37.769725,
+    "lon": -122.5026289,
+    "height_m": [
+     0.0,
+     16.9
+    ],
+    "what": "Golden Gate Park crown at (-7323, 915), 16.9 m, 44 m away",
+    "source": {
+     "kind": "park_crown",
+     "east_m": -7323,
+     "south_m": 915
+    }
+   },
+   {
+    "lat": 37.7698335,
+    "lon": -122.5026744,
+    "height_m": [
+     0.0,
+     19.9
+    ],
+    "what": "Golden Gate Park crown at (-7327, 903), 19.9 m, 45 m away",
+    "source": {
+     "kind": "park_crown",
+     "east_m": -7327,
+     "south_m": 903
+    }
+   },
+   {
+    "lat": 37.7701048,
+    "lon": -122.5026971,
+    "height_m": [
+     0.0,
+     10.6
+    ],
+    "what": "Golden Gate Park crown at (-7329, 873), 10.6 m, 53 m away",
+    "source": {
+     "kind": "park_crown",
+     "east_m": -7329,
+     "south_m": 873
+    }
+   },
+   {
+    "lat": 37.7695803,
+    "lon": -122.5026744,
+    "height_m": [
+     0.0,
+     7.6
+    ],
+    "what": "Golden Gate Park crown at (-7327, 931), 7.6 m, 56 m away",
+    "source": {
+     "kind": "park_crown",
+     "east_m": -7327,
+     "south_m": 931
+    }
+   },
+   {
+    "lat": 37.7698335,
+    "lon": -122.5028335,
+    "height_m": [
+     0.0,
+     19.7
+    ],
+    "what": "Golden Gate Park crown at (-7341, 903), 19.7 m, 59 m away",
+    "source": {
+     "kind": "park_crown",
+     "east_m": -7341,
+     "south_m": 903
+    }
+   },
+   {
+    "lat": 37.7700325,
+    "lon": -122.502879,
+    "height_m": [
+     0.0,
+     23.3
+    ],
+    "what": "Golden Gate Park crown at (-7345, 881), 23.3 m, 65 m away",
+    "source": {
+     "kind": "park_crown",
+     "east_m": -7345,
+     "south_m": 881
+    }
+   },
+   {
+    "lat": 37.7700687,
+    "lon": -122.5029699,
+    "height_m": [
+     0.0,
+     22.5
+    ],
+    "what": "Golden Gate Park crown at (-7353, 877), 22.5 m, 74 m away",
+    "source": {
+     "kind": "park_crown",
+     "east_m": -7353,
+     "south_m": 877
+    }
+   },
+   {
+    "lat": 37.7693813,
+    "lon": -122.502788,
+    "height_m": [
+     0.0,
+     32.5
+    ],
+    "what": "Golden Gate Park crown at (-7337, 953), 32.5 m, 78 m away",
+    "source": {
+     "kind": "park_crown",
+     "east_m": -7337,
+     "south_m": 953
+    }
+   }
+  ],
+  "_pose_source": "the before capture's stand (vegetation-fix-evidence trees.shots.json tree-north-lake), 3.5 m inland of the lake's shore; subjects: the 8 nearest Golden Gate Park crowns (golden-gate-park-canopy.bin.gz) wholly in the frame",
+  "_brief": "Eye-level view across a small lake to a wall of park trees and shrubs, midday.",
+  "_search": [
+   "North Lake Golden Gate Park"
+  ]
+ },
+ {
+  "name": "veg-hill-twinpeaks",
+  "geo_eye": {
+   "lat": 37.7648857,
+   "lon": -122.4393677,
+   "height_m": 1.7,
+   "heading": 209.0,
+   "pitch": 5.0,
+   "fov": 50.0
+  },
+  "time_of_day": 12.0,
+  "day_of_year": 196,
+  "weather": "clear",
+  "world_time_s": 0.0,
+  "water_clock": 20.0,
+  "_light": "day 196 (INFERRED: the middle of July, when the V0 map's hill card wants cured grass); the gate's day hour; sky not pinned: eo-app draws the clear day's sky (cloudless, cirrus or fair cumulus) from day_of_year's month statistics for game day 0 (world_time_s 0; eo-sky clouds::sky_state), until an approved photograph's METAR sets `sky`",
+  "what": "Twin Peaks' slopes from the summit of Corona Heights, 1.46 km",
+  "_class": "hill",
+  "_status": "needs photo",
+  "_subject": "a grass and scrub hill at a kilometre and a half",
+  "_where": "Corona Heights toward Twin Peaks",
+  "_subject_points": [
+   {
+    "lat": 37.7533227,
+    "lon": -122.4474225,
+    "height_m": 0.0,
+    "what": "Twin Peaks' north summit (OpenStreetMap node 11778387241, Eureka Peak)",
+    "source": {
+     "kind": "osm_node",
+     "id": 11778387241,
+     "snapshot_sha256": "adf13b0a70df1c2d0134bf305a52d7589f0e8cd2d9ef3a06646102e60346c7ef"
+    }
+   }
+  ],
+  "_pose_source": "OpenStreetMap natural=peak node 331937887 (Corona Heights) as the stand, facing node 11778387241; pitch to the summit on the elevation grid (snapshot external/osm/SanFrancisco.osm.gz, SHA-256 adf13b0a70df1c2d0134bf305a52d7589f0e8cd2d9ef3a06646102e60346c7ef)",
+  "_brief": "A view from one city hilltop to another a kilometre and a half away: grass, scrub and trees on the slopes, midday.",
+  "_search": [
+   "Twin Peaks from Corona Heights"
+  ]
+ },
+ {
+  "name": "veg-lawn-1m",
+  "geo_eye": {
+   "lat": 37.7596,
+   "lon": -122.4271,
+   "height_m": 1.7,
+   "heading": 45.0,
+   "pitch": -61.6,
+   "fov": 50.0
+  },
+  "time_of_day": 12.0,
+  "day_of_year": 265,
+  "weather": "clear",
+  "world_time_s": 0.0,
+  "water_clock": 20.0,
+  "_light": "the gate's hour (scene_cards.rs) on the game's date, 22 September (sun.rs), until an approved photograph sets day and hour; sky not pinned: eo-app draws the clear day's sky (cloudless, cirrus or fair cumulus) from day_of_year's month statistics for game day 0 (world_time_s 0; eo-sky clouds::sky_state), until an approved photograph's METAR sets `sky`",
+  "what": "Mission Dolores Park lawn, 1 m in front of the feet",
+  "_class": "lawn_1m",
+  "_status": "needs photo",
+  "_subject": "park lawn up close",
+  "_where": "Mission Dolores Park",
+  "_subject_points": [
+   {
+    "lat": 37.7596064,
+    "lon": -122.427092,
+    "height_m": 0.0,
+    "what": "the ground of OpenStreetMap grass way/1061937229, 1 m out along the heading",
+    "source": {
+     "kind": "green",
+     "osm": "way/1061937229",
+     "green_kind": "grass"
+    }
+   }
+  ],
+  "_pose_source": "the 11-28 veg-park-lawn stand and heading; pitch solved on the surveyed slope so the centre ray meets the ground 1 m away (cards_check); subject: that ground, inside the OpenStreetMap grass way/1061937229",
+  "_brief": "Looking down at a park lawn 1 m ahead at a standing eye height, midday.",
+  "_search": [
+   "Dolores Park lawn grass"
+  ]
+ },
+ {
+  "name": "veg-lawn-4m",
+  "geo_eye": {
+   "lat": 37.7596,
+   "lon": -122.4271,
+   "height_m": 1.7,
+   "heading": 45.0,
+   "pitch": -30.1,
+   "fov": 50.0
+  },
+  "time_of_day": 12.0,
+  "day_of_year": 265,
+  "weather": "clear",
+  "world_time_s": 0.0,
+  "water_clock": 20.0,
+  "_light": "the gate's hour (scene_cards.rs) on the game's date, 22 September (sun.rs), until an approved photograph sets day and hour; sky not pinned: eo-app draws the clear day's sky (cloudless, cirrus or fair cumulus) from day_of_year's month statistics for game day 0 (world_time_s 0; eo-sky clouds::sky_state), until an approved photograph's METAR sets `sky`",
+  "what": "Mission Dolores Park lawn, 4 m in front of the feet",
+  "_class": "lawn_4m",
+  "_status": "needs photo",
+  "_subject": "park lawn up close",
+  "_where": "Mission Dolores Park",
+  "_subject_points": [
+   {
+    "lat": 37.7596256,
+    "lon": -122.4270679,
+    "height_m": 0.0,
+    "what": "the ground of OpenStreetMap grass way/1061937229, 4 m out along the heading",
+    "source": {
+     "kind": "green",
+     "osm": "way/1061937229",
+     "green_kind": "grass"
+    }
+   }
+  ],
+  "_pose_source": "the 11-28 veg-park-lawn stand and heading; pitch solved on the surveyed slope so the centre ray meets the ground 4 m away (cards_check); subject: that ground, inside the OpenStreetMap grass way/1061937229",
+  "_brief": "Looking down at a park lawn 4 m ahead at a standing eye height, midday.",
+  "_search": [
+   "Dolores Park lawn grass"
+  ]
+ },
+ {
+  "name": "veg-backlight-embarcadero",
+  "geo_eye": {
+   "lat": 37.79732,
+   "lon": -122.3956041,
+   "height_m": 1.7,
+   "heading": 265.4,
+   "pitch": 8.0,
+   "fov": 50.0
+  },
+  "time_of_day": 18.5,
+  "day_of_year": 265,
+  "weather": "clear",
+  "world_time_s": 0.0,
+  "water_clock": 20.0,
+  "_light": "the gate's golden hour (scene_cards.rs GOLDEN_H) on the game's date: the game's sun 6.6 deg up at 265.4 deg; sky not pinned: eo-app draws the clear day's sky (cloudless, cirrus or fair cumulus) from day_of_year's month statistics for game day 0 (world_time_s 0; eo-sky clouds::sky_state), until an approved photograph's METAR sets `sky`",
+  "what": "London planes on The Embarcadero north of the Ferry Building against the low sun",
+  "_class": "backlight",
+  "_status": "needs photo",
+  "_subject": "street trees backlit by a low sun",
+  "_where": "The Embarcadero north of the Ferry Building",
+  "_species": [
+   "Platanus x hispanica"
+  ],
+  "_subject_trees": [
+   135575,
+   135574,
+   27884
+  ],
+  "_pose_source": "INFERRED stand 38 m from the three planes, facing them and the sun, the result of a search run once for lane C3 and recorded here (cards_check: the only planes within 300 m of the Ferry Building whose crowns the 18.5 h sun of 22 September reaches past the surveyed buildings); refit to a photograph",
+  "_brief": "Eye-level view toward a low evening sun through the crowns of street trees on a waterfront, golden hour.",
+  "_search": [
+   "Embarcadero trees sunset San Francisco"
+  ]
+ },
+ {
+  "name": "veg-overcast-row",
+  "geo_eye": {
+   "lat": 37.7939432,
+   "lon": -122.3954042,
+   "height_m": 1.7,
+   "heading": 329.0,
+   "pitch": 8.0,
+   "fov": 60.0
+  },
+  "time_of_day": 12.0,
+  "day_of_year": 265,
+  "weather": "overcast",
+  "world_time_s": 0.0,
+  "water_clock": 20.0,
+  "_light": "the gate's day hour on the game's date, overcast (the card's class); the photo sets the date; sky not pinned: eo-app draws the clear day's sky (cloudless, cirrus or fair cumulus) from day_of_year's month statistics for game day 0 (world_time_s 0; eo-sky clouds::sky_state), until an approved photograph's METAR sets `sky`",
+  "what": "the Market Street plane row under an overcast sky",
+  "_class": "overcast",
+  "_status": "needs photo",
+  "_subject": "London plane street row",
+  "_where": "Market Street at The Embarcadero",
+  "_species": [
+   "Platanus x hispanica"
+  ],
+  "_subject_trees": [
+   13438,
+   13439,
+   13440,
+   13441,
+   13442,
+   13443,
+   13444,
+   13445,
+   13446,
+   13447
+  ],
+  "_pose_source": "the veg-row-market pose",
+  "_brief": "Eye-level view along a downtown sidewalk with a row of large deciduous street trees under an overcast sky.",
+  "_search": [
+   "Market Street San Francisco trees overcast"
+  ]
+ },
+ {
+  "name": "veg-aerial-panhandle",
+  "geo": {
+   "lat": 37.7723333,
+   "lon": -122.4475099,
+   "alt": 72.2,
+   "range": 250.0,
+   "heading": 258.4,
+   "tilt": 45.0,
+   "fov": 50.0
+  },
+  "time_of_day": 12.0,
+  "day_of_year": 265,
+  "weather": "clear",
+  "world_time_s": 0.0,
+  "water_clock": 20.0,
+  "_light": "the gate's hour (scene_cards.rs) on the game's date, 22 September (sun.rs), until an approved photograph sets day and hour; sky not pinned: eo-app draws the clear day's sky (cloudless, cirrus or fair cumulus) from day_of_year's month statistics for game day 0 (world_time_s 0; eo-sky clouds::sky_state), until an approved photograph's METAR sets `sky`",
+  "what": "the Panhandle's canopy and the blocks either side, from 250 m",
+  "_class": "aerial",
+  "_status": "needs photo",
+  "_subject": "park canopy between city blocks from the air",
+  "_where": "the Panhandle",
+  "_subject_points": [
+   {
+    "lat": 37.7723333,
+    "lon": -122.4475099,
+    "height_m": 0.0,
+    "what": "the Panhandle's area centroid (OpenStreetMap way/16751151)",
+    "source": {
+     "kind": "green_centroid",
+     "osm": "way/16751151"
+    }
+   }
+  ],
+  "_pose_source": "target: the area centroid of OpenStreetMap way/16751151 (sf-lots-parks.json.gz) on the surveyed ground; heading along the park's long axis, west; range 250 m (the V0 map); tilt 45 (INFERRED: halfway between straight down and the horizon, crowns and their sides)",
+  "_brief": "An oblique aerial view over a long narrow park's tree canopy between city blocks, midday.",
+  "_search": [
+   "Panhandle Golden Gate Park aerial"
+  ]
+ },
+ {
+  "name": "veg-trunk-plane",
+  "geo_eye": {
+   "lat": 37.7939248,
+   "lon": -122.3953455,
+   "height_m": 1.7,
+   "heading": 225.0,
+   "pitch": -10.0,
+   "fov": 60.0
+  },
+  "time_of_day": 12.0,
+  "day_of_year": 112,
+  "weather": "clear",
+  "world_time_s": 0.0,
+  "water_clock": 20.0,
+  "_light": "day 112: the date of the candidate photograph on disk (not approved); the gate's day hour until its hour is read; sky not pinned: eo-app draws the clear day's sky (cloudless, cirrus or fair cumulus) from day_of_year's month statistics for game day 0 (world_time_s 0; eo-sky clouds::sky_state), until an approved photograph's METAR sets `sky`",
+  "what": "the trunk of London plane 13418, 2.5 m away, foot to 2.6 m up",
+  "_class": "trunk",
+  "_status": "candidate photo",
+  "_subject": "a London plane trunk",
+  "_where": "Market Street at The Embarcadero",
+  "_species": [
+   "Platanus x hispanica"
+  ],
+  "_subject_trees": [
+   13418
+  ],
+  "_pose_source": "the V0 map's stand 2.5 m from tree 13418; pitch -10 (the map's +10 left the trunk's foot out of the frame: the card catches flare and ground contact)",
+  "_brief": "A close view of the trunk of a large street tree from its foot, bark, flare and paving, midday.",
+  "_search": [
+   "London plane bark San Francisco"
+  ]
+ },
+ {
+  "name": "veg-blossom-hayes",
+  "geo_eye": {
+   "lat": 37.7766,
+   "lon": -122.42446,
+   "height_m": 1.7,
+   "heading": 183.5,
+   "pitch": 6.0,
+   "fov": 50.0
+  },
+  "time_of_day": 12.0,
+  "day_of_year": 125,
+  "weather": "clear",
+  "world_time_s": 0.0,
+  "water_clock": 20.0,
+  "_light": "day 125: the date of the candidate photograph of tree 138874's flowers on disk (not approved); the gate's day hour; sky not pinned: eo-app draws the clear day's sky (cloudless, cirrus or fair cumulus) from day_of_year's month statistics for game day 0 (world_time_s 0; eo-sky clouds::sky_state), until an approved photograph's METAR sets `sky`",
+  "what": "the flowering cherry rows of Octavia Boulevard in Hayes Valley in spring",
+  "_class": "blossom",
+  "_status": "candidate photo",
+  "_subject": "flowering cherry street rows",
+  "_where": "Octavia Boulevard, Hayes Valley",
+  "_species": [
+   "Prunus serrulata"
+  ],
+  "_subject_trees": [
+   105143,
+   138874,
+   138925,
+   138926,
+   138974,
+   138976,
+   138977,
+   138981,
+   139387,
+   139389
+  ],
+  "_pose_source": "INFERRED stand on the street's line between the two rows, 18 m north of the nearest, facing the ten trees' centroid (all ten in the frame, cards_check); refit to a photograph",
+  "_brief": "Eye-level view along a street lined with flowering cherry trees in spring, midday.",
+  "_search": [
+   "cherry blossom Hayes Valley San Francisco",
+   "Octavia Boulevard cherry trees"
+  ]
+ },
+ {
+  "name": "veg-bare-january",
+  "geo_eye": {
+   "lat": 37.7939432,
+   "lon": -122.3954042,
+   "height_m": 1.7,
+   "heading": 329.0,
+   "pitch": 8.0,
+   "fov": 60.0
+  },
+  "time_of_day": 12.0,
+  "day_of_year": 15,
+  "weather": "clear",
+  "world_time_s": 0.0,
+  "water_clock": 20.0,
+  "_light": "day 15 (INFERRED: the middle of January, the month the plan's card names); the gate's day hour; sky not pinned: eo-app draws the clear day's sky (cloudless, cirrus or fair cumulus) from day_of_year's month statistics for game day 0 (world_time_s 0; eo-sky clouds::sky_state), until an approved photograph's METAR sets `sky`",
+  "what": "the Market Street plane row bare in January",
+  "_class": "bare_winter",
+  "_status": "needs photo",
+  "_subject": "London plane street row",
+  "_where": "Market Street at The Embarcadero",
+  "_species": [
+   "Platanus x hispanica"
+  ],
+  "_subject_trees": [
+   13438,
+   13439,
+   13440,
+   13441,
+   13442,
+   13443,
+   13444,
+   13445,
+   13446,
+   13447
+  ],
+  "_pose_source": "the veg-row-market pose",
+  "_brief": "Eye-level view along a downtown sidewalk with a row of bare deciduous street trees in winter, midday.",
+  "_search": [
+   "Market Street San Francisco trees winter"
+  ]
+ },
+ {
+  "name": "veg-wet-market",
+  "geo_eye": {
+   "lat": 37.7939432,
+   "lon": -122.3954042,
+   "height_m": 1.7,
+   "heading": 329.0,
+   "pitch": 8.0,
+   "fov": 60.0
+  },
+  "time_of_day": 16.0,
+  "day_of_year": 265,
+  "weather": "damp",
+  "world_time_s": 0.0,
+  "water_clock": 20.0,
+  "_light": "the gate's drizzle hour (scene_cards.rs DRIZZLE_H) on the game's date; weather damp, eo-sky's street an hour after rain; sky not pinned: eo-app draws the clear day's sky (cloudless, cirrus or fair cumulus) from day_of_year's month statistics for game day 0 (world_time_s 0; eo-sky clouds::sky_state), until an approved photograph's METAR sets `sky`",
+  "what": "the Market Street plane row an hour after rain",
+  "_class": "wet",
+  "_status": "needs photo",
+  "_subject": "London plane street row",
+  "_where": "Market Street at The Embarcadero",
+  "_species": [
+   "Platanus x hispanica"
+  ],
+  "_subject_trees": [
+   13438,
+   13439,
+   13440,
+   13441,
+   13442,
+   13443,
+   13444,
+   13445,
+   13446,
+   13447
+  ],
+  "_pose_source": "the veg-row-market pose",
+  "_brief": "Eye-level view along a downtown sidewalk with a row of street trees just after rain: wet leaves, bark and paving.",
+  "_search": [
+   "Market Street San Francisco trees rain"
+  ]
+ },
+ {
+  "name": "veg-night-lamp-dolores",
+  "geo_eye": {
+   "lat": 37.7597736,
+   "lon": -122.4261141,
+   "height_m": 1.7,
+   "heading": 158.3,
+   "pitch": 18.3,
+   "fov": 60.0
+  },
+  "time_of_day": 21.0,
+  "day_of_year": 265,
+  "weather": "clear",
+  "world_time_s": 0.0,
+  "water_clock": 20.0,
+  "_light": "the gate's night hour (scene_cards.rs NIGHT_H) on the game's date; sky not pinned: eo-app draws the clear day's sky (cloudless, cirrus or fair cumulus) from day_of_year's month statistics for game day 0 (world_time_s 0; eo-sky clouds::sky_state), until an approved photograph's METAR sets `sky`",
+  "what": "the crown of southern magnolia 229291 by a Mission Dolores Park walkway lamp at night",
+  "_class": "night_lamp",
+  "_status": "needs photo",
+  "_subject": "a tree's crown by a street lamp at night",
+  "_where": "Mission Dolores Park, Dolores Street side",
+  "_species": [
+   "Magnolia grandiflora"
+  ],
+  "_subject_trees": [
+   229291
+  ],
+  "_subject_points": [
+   {
+    "lat": 37.7597064,
+    "lon": -122.4260806,
+    "height_m": [
+     0.0,
+     4.65
+    ],
+    "what": "the walkway lamp standard by tree 229291 (OpenStreetMap highway=street_lamp; the game draws a 4.65 m acorn lamp there)",
+    "source": {
+     "kind": "street_point",
+     "feature": "streetLamp"
+    }
+   }
+  ],
+  "_pose_source": "tree 229291: the DataSF tree nearest a lamp the game draws at its surveyed place (7.3 m; eo-landmarks dolores_park.rs PARK_LAMPS, height ACORN_LAMP_HEIGHT_M); the eye 8 m beyond the lamp on the line from the trunk through it (the nearest such stand that frames the lamp's head and the crown, cards_check), facing the trunk, pitched halfway between the lamp's head and the crown's centre",
+  "_brief": "Looking at a park tree's crown lit by a nearby street lamp at night, the lamp in view.",
+  "_search": [
+   "Dolores Park lamp night",
+   "Mission Dolores Park street lamp"
+  ]
+ },
+ {
   "name": "veg-plane-fidi",
+  "geo_eye": {
+   "lat": 37.794624,
+   "lon": -122.397095,
+   "height_m": 1.7,
+   "heading": 230.3,
+   "pitch": 2.0,
+   "fov": 50
+  },
   "time_of_day": 12.5,
   "day_of_year": 150,
   "weather": "clear",
+  "world_time_s": 0.0,
+  "water_clock": 20.0,
+  "_light": "the 11-28 card's (noon, day 150, clear); sky not pinned: eo-app draws the clear day's sky (cloudless, cirrus or fair cumulus) from day_of_year's month statistics for game day 0 (world_time_s 0; eo-sky clouds::sky_state), until an approved photograph's METAR sets `sky`",
   "what": "London plane street trees, Financial District",
+  "_class": "species",
+  "_status": "re-approve",
   "_subject": "London plane street trees",
   "_where": "Financial District",
   "_species": [
@@ -17,37 +854,37 @@
    "street trees Financial District San Francisco"
   ],
   "_brief": "Eye-level view along a downtown sidewalk lined with large deciduous street trees, midday, clear sky.",
-  "_place": {
-   "lat": 37.794624,
-   "lon": -122.397095,
-   "heading": 6.7,
-   "pitch": 2.0,
-   "fov": 50,
-   "height_m": 1.6,
-   "source": "inventory street block (DataSF street trees within 120 m), heading along their principal axis",
-   "probe": {
-    "drawn_ground_y": 2.694,
-    "eye_height_m": 1.6,
-    "probe_commit": "8ab8707d738c7c707248c83cb116d025cda4e6e7",
-    "eye_lat": 37.79462355180411,
-    "eye_lon": -122.39709506712653
-   }
-  },
-  "eye": [
-   2453.16,
-   4.29,
-   -2297.67
+  "_subject_trees": [
+   135405,
+   135425,
+   135426,
+   135427,
+   135428,
+   135429,
+   135430,
+   259752
   ],
-  "yaw": 6.7,
-  "pitch": 2.0,
-  "fov": 50
+  "_pose_source": "the 11-28 card's place (inventory street block (DataSF street trees within 120 m), heading along their principal axis), at the gate's eye height; the 11-28 stand turned from 6.7 to 230.3 degrees: at 6.7 every plane in the frame stood behind a surveyed building (cards_check); faces its three nearest planes"
  },
  {
   "name": "veg-fig-unionsq",
+  "geo_eye": {
+   "lat": 37.7866396,
+   "lon": -122.4071003,
+   "height_m": 1.7,
+   "heading": 230.2,
+   "pitch": 2.0,
+   "fov": 50
+  },
   "time_of_day": 12.5,
   "day_of_year": 150,
   "weather": "clear",
+  "world_time_s": 0.0,
+  "water_clock": 20.0,
+  "_light": "the 11-28 card's (noon, day 150, clear); sky not pinned: eo-app draws the clear day's sky (cloudless, cirrus or fair cumulus) from day_of_year's month statistics for game day 0 (world_time_s 0; eo-sky clouds::sky_state), until an approved photograph's METAR sets `sky`",
   "what": "Indian laurel fig street trees, Union Square",
+  "_class": "species",
+  "_status": "re-approve",
   "_subject": "Indian laurel fig street trees",
   "_where": "Union Square",
   "_species": [
@@ -59,37 +896,36 @@
    "street trees Union Square San Francisco"
   ],
   "_brief": "Eye-level view along a downtown shopping street with dense, clipped evergreen street trees, midday, clear sky.",
-  "_place": {
-   "lat": 37.786989,
-   "lon": -122.407218,
-   "heading": 62.9,
-   "pitch": 2.0,
-   "fov": 50,
-   "height_m": 1.6,
-   "source": "inventory street block (DataSF street trees within 120 m), heading along their principal axis",
-   "probe": {
-    "drawn_ground_y": 20.958,
-    "eye_height_m": 1.6,
-    "probe_commit": "8ab8707d738c7c707248c83cb116d025cda4e6e7",
-    "eye_lat": 37.786988794410306,
-    "eye_lon": -122.40721850533865
-   }
-  },
-  "eye": [
-   1339.76,
-   22.56,
-   -1242.41
+  "_subject_trees": [
+   127535,
+   127536,
+   127537,
+   127538,
+   127539,
+   127540,
+   127541
   ],
-  "yaw": 62.9,
-  "pitch": 2.0,
-  "fov": 50
+  "_pose_source": "the 11-28 card's place (inventory street block (DataSF street trees within 120 m), heading along their principal axis), at the gate's eye height; the 11-28 stand stood inside surveyed building 32863633: moved 40 m (a stand search run once for lane C3 and recorded here, 2 m steps, the nearest stand outside every footprint with three figs clear in the frame), facing its three nearest figs"
  },
  {
   "name": "veg-box-soma",
+  "geo_eye": {
+   "lat": 37.772568,
+   "lon": -122.392591,
+   "height_m": 1.7,
+   "heading": 44.9,
+   "pitch": 2.0,
+   "fov": 50
+  },
   "time_of_day": 12.5,
   "day_of_year": 150,
   "weather": "clear",
+  "world_time_s": 0.0,
+  "water_clock": 20.0,
+  "_light": "the 11-28 card's (noon, day 150, clear); sky not pinned: eo-app draws the clear day's sky (cloudless, cirrus or fair cumulus) from day_of_year's month statistics for game day 0 (world_time_s 0; eo-sky clouds::sky_state), until an approved photograph's METAR sets `sky`",
   "what": "Brisbane box street trees, SoMa",
+  "_class": "species",
+  "_status": "re-approve",
   "_subject": "Brisbane box street trees",
   "_where": "SoMa",
   "_species": [
@@ -101,37 +937,42 @@
    "Mission Bay street trees"
   ],
   "_brief": "Eye-level view along a wide city street with tall evergreen street trees, midday, clear sky.",
-  "_place": {
-   "lat": 37.772568,
-   "lon": -122.392591,
-   "heading": 44.9,
-   "pitch": 2.0,
-   "fov": 50,
-   "height_m": 1.6,
-   "source": "inventory street block (DataSF street trees within 120 m), heading along their principal axis",
-   "probe": {
-    "drawn_ground_y": 2.212,
-    "eye_height_m": 1.6,
-    "probe_commit": "8ab8707d738c7c707248c83cb116d025cda4e6e7",
-    "eye_lat": 37.77256768099022,
-    "eye_lon": -122.39259140032003
-   }
-  },
-  "eye": [
-   2948.49,
-   3.81,
-   750.84
+  "_subject_trees": [
+   202725,
+   202726,
+   202727,
+   202728,
+   202729,
+   202730,
+   202777,
+   202778,
+   202779,
+   202780,
+   202781,
+   202782,
+   202783
   ],
-  "yaw": 44.9,
-  "pitch": 2.0,
-  "fov": 50
+  "_pose_source": "the 11-28 card's place (inventory street block (DataSF street trees within 120 m), heading along their principal axis), at the gate's eye height; subjects: the DataSF trees of its species within 60 m that this frame holds with no building between (cards_check)"
  },
  {
   "name": "veg-nzx-sunset",
+  "geo_eye": {
+   "lat": 37.746423,
+   "lon": -122.495047,
+   "height_m": 1.7,
+   "heading": 164.1,
+   "pitch": 2.0,
+   "fov": 50
+  },
   "time_of_day": 12.5,
   "day_of_year": 150,
   "weather": "clear",
+  "world_time_s": 0.0,
+  "water_clock": 20.0,
+  "_light": "the 11-28 card's (noon, day 150, clear); sky not pinned: eo-app draws the clear day's sky (cloudless, cirrus or fair cumulus) from day_of_year's month statistics for game day 0 (world_time_s 0; eo-sky clouds::sky_state), until an approved photograph's METAR sets `sky`",
   "what": "New Zealand Christmas trees, Outer Sunset",
+  "_class": "species",
+  "_status": "re-approve",
   "_subject": "New Zealand Christmas trees",
   "_where": "Outer Sunset",
   "_species": [
@@ -143,37 +984,42 @@
    "Outer Sunset street trees"
   ],
   "_brief": "Eye-level view along a residential street near the ocean with broad, dark-leaved evergreen street trees, midday, clear sky.",
-  "_place": {
-   "lat": 37.746423,
-   "lon": -122.495047,
-   "heading": 164.1,
-   "pitch": 2.0,
-   "fov": 50,
-   "height_m": 1.6,
-   "source": "inventory street block (DataSF street trees within 120 m), heading along their principal axis",
-   "probe": {
-    "drawn_ground_y": 56.348,
-    "eye_height_m": 1.6,
-    "probe_commit": "8ab8707d738c7c707248c83cb116d025cda4e6e7",
-    "eye_lat": 37.74642343348685,
-    "eye_lon": -122.49504715584426
-   }
-  },
-  "eye": [
-   -8319.89,
-   57.95,
-   4364.43
+  "_subject_trees": [
+   21059,
+   21060,
+   21061,
+   21062,
+   21063,
+   21064,
+   21089,
+   21091,
+   21093,
+   21094,
+   21095,
+   21096,
+   185667
   ],
-  "yaw": 164.1,
-  "pitch": 2.0,
-  "fov": 50
+  "_pose_source": "the 11-28 card's place (inventory street block (DataSF street trees within 120 m), heading along their principal axis), at the gate's eye height; subjects: the DataSF trees of its species within 60 m that this frame holds with no building between (cards_check)"
  },
  {
   "name": "veg-watergum-excelsior",
+  "geo_eye": {
+   "lat": 37.720654,
+   "lon": -122.43918,
+   "height_m": 1.7,
+   "heading": 37.2,
+   "pitch": 2.0,
+   "fov": 50
+  },
   "time_of_day": 12.5,
   "day_of_year": 150,
   "weather": "clear",
+  "world_time_s": 0.0,
+  "water_clock": 20.0,
+  "_light": "the 11-28 card's (noon, day 150, clear); sky not pinned: eo-app draws the clear day's sky (cloudless, cirrus or fair cumulus) from day_of_year's month statistics for game day 0 (world_time_s 0; eo-sky clouds::sky_state), until an approved photograph's METAR sets `sky`",
   "what": "water gum street trees, Excelsior",
+  "_class": "species",
+  "_status": "re-approve",
   "_subject": "water gum street trees",
   "_where": "Excelsior",
   "_species": [
@@ -185,37 +1031,38 @@
    "Excelsior District street"
   ],
   "_brief": "Eye-level view along a residential street with small, narrow evergreen street trees, midday, clear sky.",
-  "_place": {
-   "lat": 37.720654,
-   "lon": -122.43918,
-   "heading": 37.2,
-   "pitch": 2.0,
-   "fov": 50,
-   "height_m": 1.6,
-   "source": "inventory street block (DataSF street trees within 120 m), heading along their principal axis",
-   "probe": {
-    "drawn_ground_y": 61.33,
-    "eye_height_m": 1.6,
-    "probe_commit": "8ab8707d738c7c707248c83cb116d025cda4e6e7",
-    "eye_lat": 37.7206536400397,
-    "eye_lon": -122.43918034177831
-   }
-  },
-  "eye": [
-   -2175.5,
-   62.93,
-   7926.27
+  "_subject_trees": [
+   180017,
+   180045,
+   180046,
+   180047,
+   180048,
+   180049,
+   180050,
+   180506,
+   180507
   ],
-  "yaw": 37.2,
-  "pitch": 2.0,
-  "fov": 50
+  "_pose_source": "the 11-28 card's place (inventory street block (DataSF street trees within 120 m), heading along their principal axis), at the gate's eye height; subjects: the DataSF trees of its species within 60 m that this frame holds with no building between (cards_check)"
  },
  {
   "name": "veg-palms-dolores",
+  "geo_eye": {
+   "lat": 37.762378,
+   "lon": -122.426227,
+   "height_m": 1.7,
+   "heading": 179.6,
+   "pitch": 2.0,
+   "fov": 50
+  },
   "time_of_day": 12.5,
   "day_of_year": 150,
   "weather": "clear",
+  "world_time_s": 0.0,
+  "water_clock": 20.0,
+  "_light": "the 11-28 card's (noon, day 150, clear); sky not pinned: eo-app draws the clear day's sky (cloudless, cirrus or fair cumulus) from day_of_year's month statistics for game day 0 (world_time_s 0; eo-sky clouds::sky_state), until an approved photograph's METAR sets `sky`",
   "what": "Canary Island date palms in a median, Dolores Street",
+  "_class": "species",
+  "_status": "re-approve",
   "_subject": "Canary Island date palms in a median",
   "_where": "Dolores Street",
   "_species": [
@@ -227,37 +1074,34 @@
    "Dolores Street median"
   ],
   "_brief": "Eye-level view along a boulevard with large palms in a planted median, midday, clear sky.",
-  "_place": {
-   "lat": 37.762378,
-   "lon": -122.426227,
-   "heading": 179.6,
-   "pitch": 2.0,
-   "fov": 50,
-   "height_m": 1.6,
-   "source": "inventory street block (DataSF street trees within 120 m), heading along their principal axis",
-   "probe": {
-    "drawn_ground_y": 23.297,
-    "eye_height_m": 1.6,
-    "probe_commit": "8ab8707d738c7c707248c83cb116d025cda4e6e7",
-    "eye_lat": 37.76237844968358,
-    "eye_lon": -122.42622700408225
-   }
-  },
-  "eye": [
-   -750.85,
-   24.9,
-   2159.17
+  "_subject_trees": [
+   24998,
+   25005,
+   233942,
+   234333,
+   234334
   ],
-  "yaw": 179.6,
-  "pitch": 2.0,
-  "fov": 50
+  "_pose_source": "the 11-28 card's place (inventory street block (DataSF street trees within 120 m), heading along their principal axis), at the gate's eye height; subjects: the DataSF trees of its species within 60 m that this frame holds with no building between (cards_check)"
  },
  {
   "name": "veg-cypress-presidio",
+  "geo_eye": {
+   "lat": 37.7907,
+   "lon": -122.462,
+   "height_m": 1.7,
+   "heading": 270.0,
+   "pitch": 2.0,
+   "fov": 50
+  },
   "time_of_day": 12.5,
   "day_of_year": 150,
   "weather": "clear",
+  "world_time_s": 0.0,
+  "water_clock": 20.0,
+  "_light": "the 11-28 card's (noon, day 150, clear); sky not pinned: eo-app draws the clear day's sky (cloudless, cirrus or fair cumulus) from day_of_year's month statistics for game day 0 (world_time_s 0; eo-sky clouds::sky_state), until an approved photograph's METAR sets `sky`",
   "what": "Monterey cypress, Presidio",
+  "_class": "species",
+  "_status": "re-approve",
   "_subject": "Monterey cypress",
   "_where": "Presidio",
   "_species": [
@@ -270,37 +1114,39 @@
    "Presidio forest trail"
   ],
   "_brief": "Eye-level view along a road through a planted forest of large coastal conifers, midday, clear sky.",
-  "_place": {
-   "lat": 37.7907,
-   "lon": -122.462,
-   "heading": 270.0,
-   "pitch": 2.0,
-   "fov": 50,
-   "height_m": 1.6,
-   "source": "initial place: refine from approved photos with pose_from_photo.py and pose_fit.py",
-   "probe": {
-    "drawn_ground_y": 115.686,
-    "eye_height_m": 1.6,
-    "probe_commit": "8ab8707d738c7c707248c83cb116d025cda4e6e7",
-    "eye_lat": 37.79070000039566,
-    "eye_lon": -122.4619994308202
+  "_subject_points": [
+   {
+    "lat": 37.7909,
+    "lon": -122.462376,
+    "height_m": 0.0,
+    "what": "a surveyed tree (OpenStreetMap natural=tree, species not recorded), 40 m away",
+    "source": {
+     "kind": "street_point",
+     "feature": "tree"
+    }
    }
-  },
-  "eye": [
-   -4685.21,
-   117.29,
-   -1755.36
   ],
-  "yaw": 270.0,
-  "pitch": 2.0,
-  "fov": 50
+  "_pose_source": "the 11-28 card's place (initial place: refine from approved photos with pose_from_photo.py and pose_fit.py), at the gate's eye height; subject: the nearest surveyed tree (sf-city.json streetPoints, OpenStreetMap natural=tree) in the frame; no wood or forest green along the view"
  },
  {
   "name": "veg-pine-presidio",
+  "geo_eye": {
+   "lat": 37.7925,
+   "lon": -122.4585,
+   "height_m": 1.7,
+   "heading": 0.0,
+   "pitch": 4.0,
+   "fov": 50
+  },
   "time_of_day": 12.5,
   "day_of_year": 150,
   "weather": "clear",
+  "world_time_s": 0.0,
+  "water_clock": 20.0,
+  "_light": "the 11-28 card's (noon, day 150, clear); sky not pinned: eo-app draws the clear day's sky (cloudless, cirrus or fair cumulus) from day_of_year's month statistics for game day 0 (world_time_s 0; eo-sky clouds::sky_state), until an approved photograph's METAR sets `sky`",
   "what": "Monterey pine, Presidio",
+  "_class": "species",
+  "_status": "re-approve",
   "_subject": "Monterey pine",
   "_where": "Presidio",
   "_species": [
@@ -312,37 +1158,40 @@
    "Presidio woods"
   ],
   "_brief": "Eye-level view of tall pines beside a road in a park forest, midday, clear sky.",
-  "_place": {
-   "lat": 37.7925,
-   "lon": -122.4585,
-   "heading": 0.0,
-   "pitch": 4.0,
-   "fov": 50,
-   "height_m": 1.6,
-   "source": "initial place: refine from approved photos with pose_from_photo.py and pose_fit.py",
-   "probe": {
-    "drawn_ground_y": 94.251,
-    "eye_height_m": 1.6,
-    "probe_commit": "8ab8707d738c7c707248c83cb116d025cda4e6e7",
-    "eye_lat": 37.79249954912123,
-    "eye_lon": -122.45849999810251
+  "_subject_points": [
+   {
+    "lat": 37.7928979,
+    "lon": -122.4585,
+    "height_m": 0.0,
+    "what": "the ground of OpenStreetMap wood way/1025013013, 44 m out along the heading",
+    "source": {
+     "kind": "green",
+     "osm": "way/1025013013",
+     "green_kind": "wood"
+    }
    }
-  },
-  "eye": [
-   -4300.33,
-   95.85,
-   -2004.09
   ],
-  "yaw": 0.0,
-  "pitch": 4.0,
-  "fov": 50
+  "_pose_source": "the 11-28 card's place (initial place: refine from approved photos with pose_from_photo.py and pose_fit.py), at the gate's eye height; subject: the forest floor of OpenStreetMap wood way/1025013013 along the heading (sf-lots-parks.json.gz)"
  },
  {
   "name": "veg-bluegum-sutro",
+  "geo_eye": {
+   "lat": 37.7585,
+   "lon": -122.4575,
+   "height_m": 1.7,
+   "heading": 90.0,
+   "pitch": 6.0,
+   "fov": 50
+  },
   "time_of_day": 12.5,
   "day_of_year": 150,
   "weather": "clear",
+  "world_time_s": 0.0,
+  "water_clock": 20.0,
+  "_light": "the 11-28 card's (noon, day 150, clear); sky not pinned: eo-app draws the clear day's sky (cloudless, cirrus or fair cumulus) from day_of_year's month statistics for game day 0 (world_time_s 0; eo-sky clouds::sky_state), until an approved photograph's METAR sets `sky`",
   "what": "blue gum eucalyptus forest, Mount Sutro",
+  "_class": "species",
+  "_status": "re-approve",
   "_subject": "blue gum eucalyptus forest",
   "_where": "Mount Sutro",
   "_species": [
@@ -354,37 +1203,40 @@
    "Interior Greenbelt San Francisco"
   ],
   "_brief": "Eye-level view on a forest trail under tall eucalyptus with dense undergrowth, midday.",
-  "_place": {
-   "lat": 37.7585,
-   "lon": -122.4575,
-   "heading": 90.0,
-   "pitch": 6.0,
-   "fov": 50,
-   "height_m": 1.6,
-   "source": "initial place: refine from approved photos with pose_from_photo.py and pose_fit.py",
-   "probe": {
-    "drawn_ground_y": 323.761,
-    "eye_height_m": 1.6,
-    "probe_commit": "8ab8707d738c7c707248c83cb116d025cda4e6e7",
-    "eye_lat": 37.758500000282616,
-    "eye_lon": -122.45750056545653
+  "_subject_points": [
+   {
+    "lat": 37.7585,
+    "lon": -122.4573863,
+    "height_m": 0.0,
+    "what": "the ground of OpenStreetMap wood way/1300650498, 10 m out along the heading",
+    "source": {
+     "kind": "green",
+     "osm": "way/1300650498",
+     "green_kind": "wood"
+    }
    }
-  },
-  "eye": [
-   -4190.41,
-   325.36,
-   2695.24
   ],
-  "yaw": 90.0,
-  "pitch": 6.0,
-  "fov": 50
+  "_pose_source": "the 11-28 card's place (initial place: refine from approved photos with pose_from_photo.py and pose_fit.py), at the gate's eye height; subject: the forest floor of OpenStreetMap wood way/1300650498 along the heading (sf-lots-parks.json.gz)"
  },
  {
   "name": "veg-kerb-weeds",
+  "geo_eye": {
+   "lat": 37.7515152,
+   "lon": -122.4317782,
+   "height_m": 1.7,
+   "heading": 175.6,
+   "pitch": -50.0,
+   "fov": 50
+  },
   "time_of_day": 12.5,
   "day_of_year": 150,
   "weather": "clear",
+  "world_time_s": 0.0,
+  "water_clock": 20.0,
+  "_light": "the 11-28 card's (noon, day 150, clear); sky not pinned: eo-app draws the clear day's sky (cloudless, cirrus or fair cumulus) from day_of_year's month statistics for game day 0 (world_time_s 0; eo-sky clouds::sky_state), until an approved photograph's METAR sets `sky`",
   "what": "Oxalis and weeds at the kerb and in pavement cracks, Noe Valley",
+  "_class": "species",
+  "_status": "re-approve",
   "_subject": "Oxalis and weeds at the kerb and in pavement cracks",
   "_where": "Noe Valley",
   "_species": [
@@ -397,37 +1249,39 @@
    "Bermuda buttercup San Francisco"
   ],
   "_brief": "Close view looking down at a sidewalk edge and kerb with small weeds in the cracks, midday.",
-  "_place": {
-   "lat": 37.7516,
-   "lon": -122.4318,
-   "heading": 90.0,
-   "pitch": -50.0,
-   "fov": 50,
-   "height_m": 1.6,
-   "source": "initial place: refine from approved photos with pose_from_photo.py and pose_fit.py",
-   "probe": {
-    "drawn_ground_y": 68.167,
-    "eye_height_m": 1.6,
-    "probe_commit": "8ab8707d738c7c707248c83cb116d025cda4e6e7",
-    "eye_lat": 37.75160000076306,
-    "eye_lon": -122.43180056742759
+  "_subject_points": [
+   {
+    "lat": 37.7515019,
+    "lon": -122.4317769,
+    "height_m": 0.0,
+    "what": "the surveyed kerb (OpenStreetMap barrier=kerb, code 'L': lowered + tactile pad) by 24th Street",
+    "source": {
+     "kind": "street_point",
+     "feature": "kerb"
+    }
    }
-  },
-  "eye": [
-   -1363.85,
-   69.77,
-   3648.94
   ],
-  "yaw": 90.0,
-  "pitch": -50.0,
-  "fov": 50
+  "_pose_source": "the 11-28 card's place (initial place: refine from approved photos with pose_from_photo.py and pose_fit.py), at the gate's eye height; re-posed 11 m onto the surveyed kerb nearest the 11-28 stand (sf-city.json streetPoints kerb): the eye on its footway side, away from 24th Street's centreline, facing it at the card's pitch, the centre ray meeting the ground at the kerb (cards_check)"
  },
  {
   "name": "veg-front-gardens",
+  "geo_eye": {
+   "lat": 37.7535,
+   "lon": -122.4935,
+   "height_m": 1.7,
+   "heading": 0.0,
+   "pitch": -3.0,
+   "fov": 50
+  },
   "time_of_day": 12.5,
   "day_of_year": 150,
   "weather": "clear",
+  "world_time_s": 0.0,
+  "water_clock": 20.0,
+  "_light": "the 11-28 card's (noon, day 150, clear); sky not pinned: eo-app draws the clear day's sky (cloudless, cirrus or fair cumulus) from day_of_year's month statistics for game day 0 (world_time_s 0; eo-sky clouds::sky_state), until an approved photograph's METAR sets `sky`",
   "what": "front gardens and hedges, Outer Sunset",
+  "_class": "species",
+  "_status": "re-approve",
   "_subject": "front gardens and hedges",
   "_where": "Outer Sunset",
   "_species": [
@@ -439,37 +1293,69 @@
    "Noe Valley houses garden"
   ],
   "_brief": "Eye-level view along a residential sidewalk past small front gardens, shrubs and hedges, midday, clear sky.",
-  "_place": {
-   "lat": 37.7535,
-   "lon": -122.4935,
-   "heading": 0.0,
-   "pitch": -3.0,
-   "fov": 50,
-   "height_m": 1.6,
-   "source": "initial place: refine from approved photos with pose_from_photo.py and pose_fit.py",
-   "probe": {
-    "drawn_ground_y": 73.339,
-    "eye_height_m": 1.6,
-    "probe_commit": "8ab8707d738c7c707248c83cb116d025cda4e6e7",
-    "eye_lat": 37.75349954880329,
-    "eye_lon": -122.49349999910638
+  "_subject_points": [
+   {
+    "lat": 37.7537156,
+    "lon": -122.4933764,
+    "height_m": 0.0,
+    "what": "the wall of surveyed building ds121419 (6.6 m), 26 m away",
+    "source": {
+     "kind": "wall",
+     "building": "ds121419"
+    }
+   },
+   {
+    "lat": 37.7538233,
+    "lon": -122.4935,
+    "height_m": 0.0,
+    "what": "the wall of surveyed building ds76253 (5.9 m), 36 m away",
+    "source": {
+     "kind": "wall",
+     "building": "ds76253"
+    }
+   },
+   {
+    "lat": 37.7537692,
+    "lon": -122.4932519,
+    "height_m": 0.0,
+    "what": "the wall of surveyed building ds131501 (6.4 m), 37 m away",
+    "source": {
+     "kind": "wall",
+     "building": "ds131501"
+    }
+   },
+   {
+    "lat": 37.7538,
+    "lon": -122.4938121,
+    "height_m": 0.0,
+    "what": "the wall of surveyed building ds145587 (6.0 m), 43 m away",
+    "source": {
+     "kind": "wall",
+     "building": "ds145587"
+    }
    }
-  },
-  "eye": [
-   -8149.73,
-   74.94,
-   3386.39
   ],
-  "yaw": 0.0,
-  "pitch": -3.0,
-  "fov": 50
+  "_pose_source": "the 11-28 card's place (initial place: refine from approved photos with pose_from_photo.py and pose_fit.py), at the gate's eye height; subjects: the street-facing walls of the 4 nearest surveyed buildings in the frame, 0.25 m in front of them (the front gardens' back edge)"
  },
  {
   "name": "veg-ivy-walls",
+  "geo_eye": {
+   "lat": 37.7984843,
+   "lon": -122.4139886,
+   "height_m": 1.7,
+   "heading": 270.0,
+   "pitch": 3.0,
+   "fov": 50
+  },
   "time_of_day": 12.5,
   "day_of_year": 150,
   "weather": "clear",
+  "world_time_s": 0.0,
+  "water_clock": 20.0,
+  "_light": "the 11-28 card's (noon, day 150, clear); sky not pinned: eo-app draws the clear day's sky (cloudless, cirrus or fair cumulus) from day_of_year's month statistics for game day 0 (world_time_s 0; eo-sky clouds::sky_state), until an approved photograph's METAR sets `sky`",
   "what": "ivy-covered walls, Russian Hill",
+  "_class": "species",
+  "_status": "re-approve",
   "_subject": "ivy-covered walls",
   "_where": "Russian Hill",
   "_species": [
@@ -482,37 +1368,81 @@
    "ivy covered house San Francisco"
   ],
   "_brief": "Eye-level view along a hillside residential street with retaining walls covered in ivy and climbers, midday.",
-  "_place": {
-   "lat": 37.7985,
-   "lon": -122.414,
-   "heading": 270.0,
-   "pitch": 3.0,
-   "fov": 50,
-   "height_m": 1.6,
-   "source": "initial place: refine from approved photos with pose_from_photo.py and pose_fit.py",
-   "probe": {
-    "drawn_ground_y": 98.416,
-    "eye_height_m": 1.6,
-    "probe_commit": "8ab8707d738c7c707248c83cb116d025cda4e6e7",
-    "eye_lat": 37.79849999992935,
-    "eye_lon": -122.41399943232922
+  "_subject_points": [
+   {
+    "lat": 37.7984774,
+    "lon": -122.4140566,
+    "height_m": [
+     0.0,
+     18.0
+    ],
+    "what": "the wall of surveyed building 262480464 (18.0 m), 6 m away",
+    "source": {
+     "kind": "wall",
+     "building": "262480464"
+    }
+   },
+   {
+    "lat": 37.7983031,
+    "lon": -122.4142817,
+    "height_m": [
+     0.0,
+     3.2
+    ],
+    "what": "the wall of surveyed building ds13098 (3.2 m), 33 m away",
+    "source": {
+     "kind": "wall",
+     "building": "ds13098"
+    }
+   },
+   {
+    "lat": 37.7984903,
+    "lon": -122.4144021,
+    "height_m": [
+     0.0,
+     56.0
+    ],
+    "what": "the wall of surveyed building 262480460 (56.0 m), 37 m away",
+    "source": {
+     "kind": "wall",
+     "building": "262480460"
+    }
+   },
+   {
+    "lat": 37.798314,
+    "lon": -122.4144512,
+    "height_m": [
+     0.0,
+     20.0
+    ],
+    "what": "the wall of surveyed building 262480465 (20.0 m), 45 m away",
+    "source": {
+     "kind": "wall",
+     "building": "262480465"
+    }
    }
-  },
-  "eye": [
-   593.97,
-   100.02,
-   -2833.46
   ],
-  "yaw": 270.0,
-  "pitch": 3.0,
-  "fov": 50
+  "_pose_source": "the 11-28 card's place (initial place: refine from approved photos with pose_from_photo.py and pose_fit.py), at the gate's eye height; the 11-28 stand stood inside surveyed building 262480464: moved 2 m to the nearest stand outside every footprint (a search run once for lane C3), heading kept; subjects: the walls of the 4 nearest surveyed buildings in the frame, foot to recorded height"
  },
  {
   "name": "veg-park-lawn",
+  "geo_eye": {
+   "lat": 37.7596,
+   "lon": -122.4271,
+   "height_m": 1.7,
+   "heading": 45.0,
+   "pitch": -2.0,
+   "fov": 50
+  },
   "time_of_day": 12.5,
   "day_of_year": 150,
   "weather": "clear",
+  "world_time_s": 0.0,
+  "water_clock": 20.0,
+  "_light": "the 11-28 card's (noon, day 150, clear); sky not pinned: eo-app draws the clear day's sky (cloudless, cirrus or fair cumulus) from day_of_year's month statistics for game day 0 (world_time_s 0; eo-sky clouds::sky_state), until an approved photograph's METAR sets `sky`",
   "what": "park lawn and trees, Dolores Park",
+  "_class": "species",
+  "_status": "re-approve",
   "_subject": "park lawn and trees",
   "_where": "Dolores Park",
   "_species": [],
@@ -522,29 +1452,19 @@
    "Dolores Park grass"
   ],
   "_brief": "Eye-level view across a sloping city park lawn with scattered trees and the skyline beyond, midday, clear sky.",
-  "_place": {
-   "lat": 37.7596,
-   "lon": -122.4271,
-   "heading": 45.0,
-   "pitch": -2.0,
-   "fov": 50,
-   "height_m": 1.6,
-   "source": "initial place: refine from approved photos with pose_from_photo.py and pose_fit.py",
-   "probe": {
-    "drawn_ground_y": 36.198,
-    "eye_height_m": 1.6,
-    "probe_commit": "8ab8707d738c7c707248c83cb116d025cda4e6e7",
-    "eye_lat": 37.75959968098287,
-    "eye_lon": -122.42710040107362
+  "_subject_points": [
+   {
+    "lat": 37.7596639,
+    "lon": -122.4270196,
+    "height_m": 0.0,
+    "what": "the ground of OpenStreetMap grass way/1061937229, 10 m out along the heading",
+    "source": {
+     "kind": "green",
+     "osm": "way/1061937229",
+     "green_kind": "grass"
+    }
    }
-  },
-  "eye": [
-   -846.91,
-   37.8,
-   2543.25
   ],
-  "yaw": 45.0,
-  "pitch": -2.0,
-  "fov": 50
+  "_pose_source": "the 11-28 card's place (initial place: refine from approved photos with pose_from_photo.py and pose_fit.py), at the gate's eye height; subject: the ground of OpenStreetMap grass way/1061937229 along the heading (sf-lots-parks.json.gz)"
  }
 ]

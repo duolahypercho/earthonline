@@ -408,6 +408,12 @@ fn cam_adapt(@builtin(local_invocation_index) li: u32) {
     let centre = CAM_HIST_LO + (f32(i) + 0.5) / f32(CAM_HIST_BINS) * (CAM_HIST_HI - CAM_HIST_LO);
     wa_num[i] = inw * centre;
     wa_den[i] = inw;
+    if (SF_ONE_CAMERA) {
+        // (`--one-camera`) a reflected-light meter's reading: the arithmetic mean of the exposed
+        // luminance over the whole frame, by the meter's weights (ISO 2720: L the average luminance).
+        wa_num[i] = v * exp2(centre);
+        wa_den[i] = v;
+    }
     // the range's ends: the bin the cumulative weight crosses each share in (interpolated in it).
     if (i == 0u) {
         wa_range[0] = CAM_HIST_LO;
@@ -475,16 +481,29 @@ fn cam_adapt(@builtin(local_invocation_index) li: u32) {
         let v2 = cine.cam9.y > 0.5;
         // (`--auto-exposure-v2`) tunnel-bore awareness (`cine.cam9.x` in 0..1) grants extra
         // stop-down headroom when exiting a tunnel into bright sunlight.
-        let cut_limit = cine.cam1.w + select(0.0, 3.0 * clamp(cine.cam9.x, 0.0, 1.0), v2);
+        var cut_limit = cine.cam1.w + select(0.0, 3.0 * clamp(cine.cam9.x, 0.0, 1.0), v2);
+        // (`--one-camera`) a camera's exposure is not held near the hour's: the look's lift and cut
+        // limits are off (a numeric guard of `ONE_CAM_RANGE_EV` either way stays).
+        var lift_limit = cine.cam0.z;
+        if (SF_ONE_CAMERA) {
+            cut_limit = ONE_CAM_RANGE_EV;
+            lift_limit = ONE_CAM_RANGE_EV;
+        }
         var st = cam_state;
         var corr = 0.0;
         var held_t = 0.0; // (`--sunlit-meter`) what the hold takes off the correction
         if (wa_den[0] > 0.5) {
-            let mean = wa_num[0] / wa_den[0];
+            var mean = wa_num[0] / wa_den[0];
+            // (`--one-camera`) the average put at middle grey: no key offset, no sunlit hold.
+            var comp = cine.cam1.z;
+            if (SF_ONE_CAMERA) {
+                mean = log2(max(mean, 1e-12));
+                comp = 0.0;
+            }
             st.mean = mean;
-            let raw0 = log2(0.18) + cine.cam1.z - mean;
+            let raw0 = log2(0.18) + comp - mean;
             var raw = raw0;
-            if (SF_CAM_SUNLIT) {
+            if (SF_CAM_SUNLIT && !SF_ONE_CAMERA) {
                 // (`--sunlit-meter`) by day, never brighter than the sunlit surfaces call for,
                 // as far as the frame's surfaces are sunlit.
                 let tot = f32(atomicLoad(&cam_hist[CAM_SUNLIT_SLOT]));
@@ -513,8 +532,8 @@ fn cam_adapt(@builtin(local_invocation_index) li: u32) {
                     raw = mix(raw, min(raw, log2(0.18) + cine.cam1.z - mean_sun), hold);
                 }
             }
-            corr = clamp(raw, -cut_limit, cine.cam0.z);
-            held_t = max(clamp(raw0, -cut_limit, cine.cam0.z) - corr, 0.0);
+            corr = clamp(raw, -cut_limit, lift_limit);
+            held_t = max(clamp(raw0, -cut_limit, lift_limit) - corr, 0.0);
         }
         let target_ev = ev_hour + corr;
         // a cut (no history), the first frame, or a far jump snaps; else converge.
@@ -535,7 +554,7 @@ fn cam_adapt(@builtin(local_invocation_index) li: u32) {
                 ev = st.ev + (target_ev - st.ev) * (1.0 - exp(-dt * CAM_ADAPT_RATE));
             }
         }
-        let rel = clamp(ev - ev_hour, -cut_limit, cine.cam0.z);
+        let rel = clamp(ev - ev_hour, -cut_limit, lift_limit);
         st.ev = ev_hour + rel;
         st.gain = exp2(rel);
         if (SF_CAM_SUNLIT) {

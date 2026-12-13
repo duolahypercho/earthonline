@@ -334,6 +334,189 @@ pub fn grass2() -> Grass2 {
 /// (`--no-meadow-cover` or `--no-grass2` leave nothing for it to change).
 pub const GRASS3_SWITCHES: &[&str] = &["--no-grass3", "--no-scrub-mounds", "--no-scrub-bloom", "--no-bare-ground", "--no-meadow-breakup", "--no-mat-free-meadow", "--no-dolores-foliage"];
 
+/// The near-plant detail pass's switch names (the roll-up first); eo-app
+/// accepts them, [`PlantDetail::from_args`] reads them. `--no-plant-detail`
+/// restores every plant below as it was drawn before 2026-12-09 (the owner's
+/// "all leaves are too flat" at the North Lake bank).
+pub const PLANT_DETAIL_SWITCHES: &[&str] = &[
+    "--no-plant-detail",
+    "--fern-pinnae",
+    "--no-fern-pinnae",
+    "--ivy-albedo",
+    "--no-ivy-albedo",
+    "--verge-bark",
+    "--no-verge-bark",
+    "--bank-casters",
+    "--no-bank-casters",
+    "--shrub-leaves",
+    "--plant-cast-rule",
+    "--no-plant-cast-rule",
+    "--plant-bark",
+];
+
+/// The near-plant detail pass's features, each opt-in by its own switch with its `--no-` form
+/// (S16; [`PLANT_DETAIL_SWITCHES`]). Every one but the plant cast rule changes only
+/// the plant models the render library cooks (eo-render props_lib2) or the bank
+/// plants' sizes, and `PropLibrary::key_with` hashes that set ([`Self::key`]); the
+/// cast rule is read by the props cull each frame and changes no cooked model.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlantDetail {
+    /// `--no-fern-pinnae`: the sword fern (`BankForm::Fern`) carries the
+    /// species' own pinnae (size, count and outline from the published flora
+    /// description, each pinna with its own bent normals), slim rachises,
+    /// curled croziers, and the bank and woodland ferns stand at their real
+    /// frond length; off, the broad grass-blade pinnae and the 2.7x instances.
+    pub fern_pinnae: bool,
+    /// `--no-ivy-albedo`: the woodland ivy mats take the ivy row of the
+    /// ground-plants table (`sf-ground-plants-v1.json`) for their leaf colour
+    /// and a tint centred on 1; off, the near-black hand-set greens.
+    pub ivy_albedo: bool,
+    /// `--no-verge-bark`: the verge roots and fallen logs draw the scanned
+    /// bark of the vegetation atlas on tapered limbs; off, flat pale tubes.
+    pub verge_bark: bool,
+    /// `--no-bank-casters`: bank ferns and mossy root flares cast into the
+    /// near sun cascade, so the ground under them is shaded; off, no shadow.
+    pub bank_casters: bool,
+    /// `--shrub-leaves` (opt-in, off in every look): coyote brush's near
+    /// level is leaves on twigs instead of photo cards (the sage keeps its
+    /// cards). Held back on 2026-12-09: in the play look at the North Lake bank
+    /// the near level drew as a dark solid mass with thick, blunt shoots, worse
+    /// than the cards (vegetation-fix-evidence pairs-r2 lake-bank-0, -6).
+    pub shrub_leaves: bool,
+    /// `--no-plant-cast-rule` (G2, the plant slice of the vegetation plan's
+    /// V2a): every plant model whose own table casts into no sun cascade (ivy,
+    /// the verge's grasses and herbs, the tea-tree hedge, turf, grass bunches,
+    /// tufts, wildflowers, meadows, ground plants) casts into the near one once
+    /// its drawn height reaches two of that cascade's texels over the height its
+    /// receiver bias hides (eo-render props_lib2 `plant_cast_h0`, props_cull.wgsl
+    /// `pr_plant_casts`); plants standing in water (cattail, rush) never. Off,
+    /// each model casts as its own table says.
+    pub plant_cast_rule: bool,
+    /// `--plant-bark` (opt-in, off in every look until its blind rounds pass): one
+    /// procedural-wood path (eo-render props_lib2/wood.rs, the vegetation plan's G4) for the
+    /// bank willow's limbs and wands, the verge's roots and fallen logs (where `--verge-bark`
+    /// draws them) and the Polo Field tea-tree hedge's stems: each limb one welded surface, the atlas's scanned bark in
+    /// metres with a radius floor, the wind weights written, the tint of the plant's bark
+    /// class measured on photographs; off, each keeps its wood as drawn before.
+    pub plant_bark: bool,
+}
+
+impl PlantDetail {
+    pub const ALL: PlantDetail =
+        PlantDetail { fern_pinnae: true, ivy_albedo: true, verge_bark: true, bank_casters: true, shrub_leaves: true, plant_cast_rule: true, plant_bark: true };
+    pub const NONE: PlantDetail =
+        PlantDetail { fern_pinnae: false, ivy_albedo: false, verge_bark: false, bank_casters: false, shrub_leaves: false, plant_cast_rule: false, plant_bark: false };
+
+    pub fn from_args(args: &[String]) -> Self {
+        let has = |s: &str| args.iter().any(|a| a == s);
+        if has("--no-plant-detail") {
+            return Self::NONE;
+        }
+        // (S16) every part off unless its own switch, the last of `--<part>` and `--no-<part>`
+        // deciding, until its captures, bench and gate.
+        let last = |on: &str, off: &str| {
+            args.iter()
+                .rev()
+                .find_map(|a| if a == on { Some(true) } else if a == off { Some(false) } else { None })
+                .unwrap_or(false)
+        };
+        PlantDetail {
+            fern_pinnae: last("--fern-pinnae", "--no-fern-pinnae"),
+            ivy_albedo: last("--ivy-albedo", "--no-ivy-albedo"),
+            verge_bark: last("--verge-bark", "--no-verge-bark"),
+            bank_casters: last("--bank-casters", "--no-bank-casters"),
+            shrub_leaves: has("--shrub-leaves"),
+            plant_cast_rule: last("--plant-cast-rule", "--no-plant-cast-rule"),
+            plant_bark: has("--plant-bark"),
+        }
+    }
+
+    /// The set as bytes, for cache keys: the parts the library cooks (the plant cast
+    /// rule is a cull switch and cooks the same models on and off; `plant_bark` is
+    /// keyed on its own by eo-render `PropLibrary::key_with`, so with it off the key
+    /// is as before).
+    pub fn key(self) -> [u8; 5] {
+        [self.fern_pinnae as u8, self.ivy_albedo as u8, self.verge_bark as u8, self.bank_casters as u8, self.shrub_leaves as u8]
+    }
+}
+
+/// The near-plant detail switches of this process (read once from the command line).
+pub fn plant_detail() -> PlantDetail {
+    static S: std::sync::OnceLock<PlantDetail> = std::sync::OnceLock::new();
+    *S.get_or_init(|| PlantDetail::from_args(&std::env::args().collect::<Vec<_>>()))
+}
+
+/// A western sword fern's (*Polystichum munitum*) leaf, petiole and blade: arching, 5-18 dm
+/// (Flora of North America vol. 2,
+/// http://www.efloras.org/florataxon.aspx?flora_id=1&taxon_id=200004619).
+pub const SWORD_FERN_LEAF_M: [f32; 2] = [0.5, 1.8];
+
+/// The bank fern model's (`BankForm::Fern`, eo-render `vegetation_models.rs`) shortest and
+/// longest frond at instance scale 1 over its three levels (its centre line, crown to tip);
+/// a test there keeps this in step with the model.
+pub const FERN_MODEL_FROND_M: [f32; 2] = [0.4196, 1.0945];
+
+/// The per-axis instance scales the sword fern is drawn between under the near-plant pass:
+/// at the low end the model's shortest frond ([`FERN_MODEL_FROND_M`]) is the published
+/// leaf's shortest ([`SWORD_FERN_LEAF_M`]), at the high end its longest the longest. A line
+/// scaled by (x, y, z) is at least its least axis and at most its greatest times its own
+/// length, so with every axis in here each drawn frond is inside 5-18 dm.
+pub const SWORD_FERN_SCALE: [f32; 2] = [SWORD_FERN_LEAF_M[0] / FERN_MODEL_FROND_M[0], SWORD_FERN_LEAF_M[1] / FERN_MODEL_FROND_M[1]];
+
+/// A sword fern instance's scale under the near-plant pass. With `fern_pinnae` each axis `k`
+/// is mapped linearly from its placement's own range `range[k]` (the scale its noises give
+/// at 0 and at 1) onto [`SWORD_FERN_SCALE`], so every frond drawn stays inside the published
+/// leaf while the ferns keep their order and spread of sizes (a hard clamp piled most of
+/// them on one size). Without (`--no-fern-pinnae`), the scale as given.
+pub fn sword_fern_scale(scale: [f32; 3], range: [[f32; 2]; 3], detail: PlantDetail) -> [f32; 3] {
+    if !detail.fern_pinnae {
+        return scale;
+    }
+    let [lo, hi] = SWORD_FERN_SCALE;
+    std::array::from_fn(|k| {
+        let [a, b] = range[k];
+        // (the clamp only for the f32 rounding of a noise at its ends.)
+        lo + (hi - lo) * ((scale[k] - a) / (b - a)).clamp(0.0, 1.0)
+    })
+}
+
+/// A test's check that the sword ferns' scales `scales` under the near-plant pass keep their
+/// variety: every axis inside [`SWORD_FERN_SCALE`]; at most 1 % of them share one scale (the
+/// hard clamp put 21-26 % on one); no tenth of the range holds more than 25 % of an axis (the
+/// clamp put 57-68 % on one end); the middle 90 % of their mean scale spans at least half
+/// the range; and the fronds drawn reach both ends of the published leaf (the model's
+/// shortest frond at its least axis within 2 % of 5 dm, its longest at its greatest axis
+/// within 2 % of 18 dm).
+#[cfg(test)]
+pub(crate) fn assert_sword_fern_sizes_vary(scales: &[[f32; 3]], what: &str) {
+    let [lo, hi] = SWORD_FERN_SCALE;
+    let n = scales.len();
+    assert!(n > 100, "{what}: {n} ferns");
+    for s in scales {
+        assert!(s.iter().all(|v| (lo - 1e-6..=hi + 1e-6).contains(v)), "{what}: {s:?}");
+    }
+    let mut counts = std::collections::HashMap::new();
+    for s in scales {
+        *counts.entry(s.map(f32::to_bits)).or_insert(0usize) += 1;
+    }
+    let same = counts.values().copied().max().unwrap_or(0);
+    assert!(same * 100 <= n, "{what}: {same} of {n} ferns share one scale");
+    for k in 0..3 {
+        let mut bins = [0usize; 10];
+        for s in scales {
+            bins[(((s[k] - lo) / (hi - lo) * 10.0) as usize).min(9)] += 1;
+        }
+        assert!(bins.iter().all(|&b| b * 4 <= n), "{what}: axis {k} tenths {bins:?}");
+    }
+    let mut mean: Vec<f32> = scales.iter().map(|s| (s[0] + s[1] + s[2]) / 3.0).collect();
+    mean.sort_by(f32::total_cmp);
+    let (p05, p95) = (mean[n / 20], mean[n - 1 - n / 20]);
+    assert!(p95 - p05 >= 0.5 * (hi - lo), "{what}: mean scale 5-95 % {p05}..{p95}");
+    let shortest = scales.iter().map(|s| FERN_MODEL_FROND_M[0] * s.iter().copied().fold(f32::MAX, f32::min)).fold(f32::MAX, f32::min);
+    let longest = scales.iter().map(|s| FERN_MODEL_FROND_M[1] * s.iter().copied().fold(0.0, f32::max)).fold(0.0, f32::max);
+    assert!(shortest <= 1.02 * SWORD_FERN_LEAF_M[0] && longest >= 0.98 * SWORD_FERN_LEAF_M[1], "{what}: fronds {shortest}..{longest} m");
+}
+
 /// Kill switch restoring Mission Dolores Park's legacy random tree lattice without curated
 /// OSM/DataSF palms, mature perimeter groves, or playground border plantings.
 pub const DOLORES_FOLIAGE_SWITCH: &str = "--no-dolores-foliage";
@@ -342,6 +525,18 @@ pub const DOLORES_FOLIAGE_SWITCH: &str = "--no-dolores-foliage";
 pub fn dolores_foliage() -> bool {
     static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *S.get_or_init(|| !std::env::args().any(|a| a == DOLORES_FOLIAGE_SWITCH))
+}
+
+/// Kill switch restoring the curated Dolores palms as drawn before 2026-12-09: the rows of
+/// [`DOLORES_PARK_PLANTS`] that [`DOLORES_PALM_RECORDS`] corrects keep their hand-set kind and
+/// scale, and the park's stout fan palms keep their dry-thatch skirt (eo-render
+/// `vegetation_models.rs`; `PropLibrary::key_with` hashes the switch).
+pub const DOLORES_PALM_RECORDS_SWITCH: &str = "--no-dolores-palm-records";
+
+/// Whether the Dolores palm rows follow their records (`--no-dolores-palm-records` not set).
+pub fn dolores_palm_records() -> bool {
+    static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *S.get_or_init(|| !std::env::args().any(|a| a == DOLORES_PALM_RECORDS_SWITCH))
 }
 
 /// The third grass pass's features, each with its `--no-` switch ([`GRASS3_SWITCHES`]).
@@ -1052,7 +1247,7 @@ pub fn plant_coarse_with(x0: f64, z0: f64, x1: f64, z1: f64, site: &dyn Fn(f64, 
 /// scaled onto the drawn ground plan via `eo_data::groundscale::scale()`.
 /// Kind code: `0..17` -> `Kind::Tree(code)`, `100..109` -> `Kind::ParkSpecimen(code - 100)`.
 #[rustfmt::skip]
-const DOLORES_PARK_PLANTS: &[(f64, f64, u8, f32, f32)] = &[
+pub const DOLORES_PARK_PLANTS: &[(f64, f64, u8, f32, f32)] = &[
     (-627.02, 1845.48,   7, 1.70, 1.34),
     (-640.12, 1846.95,   7, 1.62, 1.27),
     (-634.50, 1847.50,   8, 1.54, 1.30),
@@ -1319,12 +1514,167 @@ const DOLORES_PARK_PLANTS: &[(f64, f64, u8, f32, f32)] = &[
     (-720.85, 2191.50,   7, 1.19, 1.08),
 ];
 
+/// The record a Dolores row of [`DOLORES_PALM_RECORDS`] or [`DOLORES_PALM_RECORDS_HELD`] stands on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PalmRecord {
+    /// A record of the DataSF street tree list (dataset tkzw-k3nq, San Francisco Public Works,
+    /// PDDL 1.0; `public/data/sf/sf-tree-sizes.json.gz`): its tree id, its point (1:1 metres,
+    /// the file's decimetres over 10) and its species as the list names it.
+    DataSf { treeid: u32, x: f64, z: f64, species: &'static str },
+    /// An OpenStreetMap `natural=tree` node (ODbL 1.0; the bbbike snapshot
+    /// `external/osm/SanFrancisco.osm.gz`, sha256 adf13b0a70df1c2d…): its id, latitude and
+    /// longitude, and its `species`, `leaf_type` and `height` (metres) tags.
+    Osm { node: u64, lat: f64, lon: f64, species: Option<&'static str>, leaf_type: &'static str, height_m: Option<f32> },
+}
+
+/// A latitude and longitude in the table's frame: the city's survey frame
+/// ([`eo_data::Frame::sf`], the one the list's points are in), 1:1 metres, `x` east, `z` south.
+pub fn sf_plan_xz(lat: f64, lon: f64) -> [f64; 2] {
+    let f = eo_data::Frame::sf();
+    [(lon - f.center_lon) * f.m_per_deg_lon, (f.center_lat - lat) * f.m_per_deg_lat]
+}
+
+impl PalmRecord {
+    /// The record's point in the table's frame ([`sf_plan_xz`]).
+    pub fn xz(&self) -> [f64; 2] {
+        match *self {
+            PalmRecord::DataSf { x, z, .. } => [x, z],
+            PalmRecord::Osm { lat, lon, .. } => sf_plan_xz(lat, lon),
+        }
+    }
+}
+
+/// How big a corrected Dolores row draws: a uniform scale either way.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PalmSize {
+    /// The record's height (metres): the scale that stands the model's top
+    /// ([`specimen_top_m`]) that far over the ground. Its crown is the model's at that height
+    /// (INFERRED: no record of the crown's spread).
+    Height(f32),
+    /// INFERRED, no height recorded: the scale the table gives the other rows of the record's
+    /// DataSF planting series already drawn as the new kind (their median,
+    /// [`PHOENIX_SERIES_SCALE`]). The height it gives is not a record's.
+    Series(f32),
+}
+
+/// One row of [`DOLORES_PARK_PLANTS`] corrected by its record (`--no-dolores-palm-records` off).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PalmRecordFix {
+    /// The row's surveyed point, as the table gives it.
+    pub row: [f64; 2],
+    /// The row's kind code and scale in the table (what `--no-dolores-palm-records` draws).
+    pub was: (u8, f32, f32),
+    /// The record within 1 m of the row.
+    pub record: PalmRecord,
+    /// The kind code the record's species takes (a fan palm, or the date palm: the one
+    /// feather-palm model).
+    pub code: u8,
+    pub size: PalmSize,
+}
+
+/// A Dolores row its record contradicts that [`DOLORES_PALM_RECORDS`] leaves as the table
+/// draws it until the owner decides: `why` says what the record says and why it is not followed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PalmRecordHeld {
+    /// The row's surveyed point, as the table gives it.
+    pub row: [f64; 2],
+    /// The record within 1 m of the row.
+    pub record: PalmRecord,
+    pub why: &'static str,
+}
+
+/// The date palm model's top over its base at scale 1 (eo-render `vegetation_models.rs`
+/// `date_palm`, its cook seed and near level; a test there keeps the two in step), metres.
+pub const PARK_DATE_PALM_TOP_M: f32 = 11.67;
+
+/// How far a standing park specimen's base sinks under the ground ([`plant_dolores_park`]; a hedge or flax 0.15), metres.
+const SPECIMEN_SINK_M: f64 = 0.16;
+
+/// A specimen kind code's model top at scale 1 (metres), where a record's height can size it.
+pub fn specimen_top_m(code: u8) -> Option<f32> {
+    (code == 100 + PARK_DATE_PALM).then_some(PARK_DATE_PALM_TOP_M)
+}
+
+/// The scale the table gives the Dolores St median's Canary Island date palms of DataSF
+/// planting series 234347-234358 (site `Median : Yard`, DBH 22-45 in) already drawn as the
+/// date palm: 234347 1.18, 234348 1.26, 234354 1.12, 234355 1.24, 234356 1.29, 234357 1.22 and
+/// 234358 1.29, their median (a test recomputes it from the table and the list). INFERRED: the
+/// series' other five, 234349-234353, have no recorded height and take it, a top of 14.31 m;
+/// the table's own scales for them were hand-set for the 31.75 m fan palm.
+pub const PHOENIX_SERIES_SCALE: f32 = 1.24;
+
+/// The Dolores palm rows whose kind or size their record contradicts (2026-12-09). A row's
+/// record is the DataSF list's record or OSM `natural=tree` node within 1 m of it; its species
+/// (the species table, eo-props `sf-tree-species-v1.json`, for a named species; else the
+/// node's `leaf_type`) makes it a fan palm, a feather palm or no palm, and a node's `height`
+/// tag gives its top. A row is corrected where the drawn kind is a palm or the record's is, and
+/// the two differ, or where the record's height is not the drawn top; a test joins every row
+/// of the table to both datasets and checks each such row is here or in
+/// [`DOLORES_PALM_RECORDS_HELD`]. Every other row is drawn as the table gives it.
+///
+/// * DataSF 234349-234353, Canary Island date palms (feather) on the Dolores St median, drawn
+///   as the 31 m tall fan palm (tops 25.9-37.9 m, non-uniform scales hand-set for that model):
+///   the date palm at [`PHOENIX_SERIES_SCALE`] (an INFERRED size, see there). Their OSM twins
+///   2-3 m away (9756158405-409) keep their own rows: an open question for the owner.
+/// * OSM 9756178633-636, young Chilean wine palms (*Jubaea chilensis*, feather, `height` 8 and
+///   9), drawn 12.2-12.7 m tall: the date palm (the one feather-palm model; Jubaea has none of
+///   its own, an open question for the owner) at their tagged height.
+#[rustfmt::skip]
+pub const DOLORES_PALM_RECORDS: &[PalmRecordFix] = &[
+    PalmRecordFix { row: [-572.60, 2029.10], was: (101, 1.06, 0.96), record: PalmRecord::DataSf { treeid: 234349, x: -572.6, z: 2029.1, species: "Phoenix canariensis :: Canary Island Date Palm" }, code: 100 + PARK_DATE_PALM, size: PalmSize::Series(PHOENIX_SERIES_SCALE) },
+    PalmRecordFix { row: [-572.00, 2040.90], was: (101, 1.12, 1.18), record: PalmRecord::DataSf { treeid: 234350, x: -572.0, z: 2040.9, species: "Phoenix canariensis :: Canary Island Date Palm" }, code: 100 + PARK_DATE_PALM, size: PalmSize::Series(PHOENIX_SERIES_SCALE) },
+    PalmRecordFix { row: [-570.70, 2052.00], was: (101, 0.92, 0.82), record: PalmRecord::DataSf { treeid: 234351, x: -570.7, z: 2052.0, species: "Phoenix canariensis :: Canary Island Date Palm" }, code: 100 + PARK_DATE_PALM, size: PalmSize::Series(PHOENIX_SERIES_SCALE) },
+    PalmRecordFix { row: [-569.60, 2064.90], was: (101, 1.16, 1.20), record: PalmRecord::DataSf { treeid: 234352, x: -569.6, z: 2064.9, species: "Phoenix canariensis :: Canary Island Date Palm" }, code: 100 + PARK_DATE_PALM, size: PalmSize::Series(PHOENIX_SERIES_SCALE) },
+    PalmRecordFix { row: [-568.30, 2078.90], was: (101, 1.14, 1.18), record: PalmRecord::DataSf { treeid: 234353, x: -568.3, z: 2078.9, species: "Phoenix canariensis :: Canary Island Date Palm" }, code: 100 + PARK_DATE_PALM, size: PalmSize::Series(PHOENIX_SERIES_SCALE) },
+    PalmRecordFix { row: [-595.98, 1998.18], was: (102, 1.10, 1.10), record: PalmRecord::Osm { node: 9756178636, lat: 37.759929, lon: -122.4261736, species: Some("Jubaea chilensis"), leaf_type: "palm", height_m: Some(9.0) }, code: 100 + PARK_DATE_PALM, size: PalmSize::Height(9.0) },
+    PalmRecordFix { row: [-595.92, 2004.63], was: (102, 1.10, 1.10), record: PalmRecord::Osm { node: 9756178635, lat: 37.7598707, lon: -122.4261729, species: Some("Jubaea chilensis"), leaf_type: "palm", height_m: Some(8.0) }, code: 100 + PARK_DATE_PALM, size: PalmSize::Height(8.0) },
+    PalmRecordFix { row: [-595.34, 2014.48], was: (102, 1.08, 1.08), record: PalmRecord::Osm { node: 9756178634, lat: 37.7597816, lon: -122.4261662, species: Some("Jubaea chilensis"), leaf_type: "palm", height_m: Some(8.0) }, code: 100 + PARK_DATE_PALM, size: PalmSize::Height(8.0) },
+    PalmRecordFix { row: [-594.69, 2021.10], was: (102, 1.06, 1.06), record: PalmRecord::Osm { node: 9756178633, lat: 37.7597217, lon: -122.4261589, species: Some("Jubaea chilensis"), leaf_type: "palm", height_m: Some(8.0) }, code: 100 + PARK_DATE_PALM, size: PalmSize::Height(8.0) },
+];
+
+/// The Dolores palm rows a record within 1 m contradicts that are drawn as the table gives
+/// them, with or without `--no-dolores-palm-records`, until the owner decides (2026-12-09
+/// review): following the record would take a guess the data does not settle.
+#[rustfmt::skip]
+pub const DOLORES_PALM_RECORDS_HELD: &[PalmRecordHeld] = &[
+    PalmRecordHeld {
+        row: [-583.40, 1879.80],
+        record: PalmRecord::DataSf { treeid: 25011, x: -583.4, z: 1879.8, species: "Brahea edulis :: Guadalupe Palm" },
+        why: "drawn as the date palm; the record names a fan palm, but its own trunk is a date palm's: DBH 50 in, where 85 of the list's 97 Guadalupe palms with a DBH are under 50 in (median 13 in), and it is one of the median's DataSF 25007-25015 (odd ids, site Median : Cutout) whose other four are Canary Island date palms of DBH 50-90 in; no OSM node within 3 m. Keep the date palm, or draw a fan palm?",
+    },
+    PalmRecordHeld {
+        row: [-560.49, 2045.29],
+        record: PalmRecord::Osm { node: 13083732761, lat: 37.759503, lon: -122.4257702, species: None, leaf_type: "broadleaved", height_m: None },
+        why: "drawn as the medium fan palm; the node is a broadleaf street tree with no species or height. DataSF 5473, 3.27 m away, is a Saint Mary magnolia (Magnolia grandiflora, DBH 3 in, planted 2016-06-08) that the street tree list (eo-props props-js) also holds, 6.4 m tall, so the row may double a street-walk tree, and no park kind is a magnolia. Drop the row, or draw which broadleaf at what size?",
+    },
+];
+
+/// A table row's kind code and scale: with `records`, as its record in
+/// [`DOLORES_PALM_RECORDS`] gives them, a uniform scale (a row with none as the table gives
+/// it); without (`--no-dolores-palm-records`), the table's.
+fn dolores_row(px: f64, pz: f64, code: u8, sc_xz: f32, sc_y: f32, records: bool) -> (u8, f32, f32) {
+    let Some(f) = records.then(|| DOLORES_PALM_RECORDS.iter().find(|f| f.row == [px, pz])).flatten() else {
+        return (code, sc_xz, sc_y);
+    };
+    let s = match f.size {
+        PalmSize::Height(h) => ((h as f64 + SPECIMEN_SINK_M) / specimen_top_m(f.code).expect("a sized code has a model top") as f64) as f32,
+        PalmSize::Series(s) => s,
+    };
+    (f.code, s, s)
+}
+
 /// Places the curated Mission Dolores Park trees, palms, spring blossom trees and
 /// playground-border shrubs inside `[x0, x1) x [z0, z1)` using surveyed 1:1 coordinates
 /// scaled onto the runtime ground plan. Tile ownership is decided on the canonical scaled
 /// coordinate before any small curb/median unpaved nudge, preventing duplicates across
-/// 128 m tile boundaries.
+/// 128 m tile boundaries. The rows [`DOLORES_PALM_RECORDS`] corrects follow their records
+/// unless `--no-dolores-palm-records` is given.
 fn plant_dolores_park(x0: f64, z0: f64, x1: f64, z1: f64, site: &dyn Fn(f64, f64) -> Option<Site>, out: &mut Vec<Plant>) {
+    plant_dolores_park_with(x0, z0, x1, z1, site, dolores_palm_records(), out)
+}
+
+/// [`plant_dolores_park`] with the palm rows' records on or off (`records`).
+fn plant_dolores_park_with(x0: f64, z0: f64, x1: f64, z1: f64, site: &dyn Fn(f64, f64) -> Option<Site>, records: bool, out: &mut Vec<Plant>) {
     let scale = eo_data::groundscale::scale();
     // Fast bbox reject in scaled world metres for tiles outside Mission Dolores Park + Dolores St median.
     if x1 <= -790.0 * scale || x0 >= -555.0 * scale || z1 <= 1835.0 * scale || z0 >= 2205.0 * scale {
@@ -1343,6 +1693,7 @@ fn plant_dolores_park(x0: f64, z0: f64, x1: f64, z1: f64, site: &dyn Fn(f64, f64
     ];
     let check_hardscape = crate::dolores_park::enabled();
     for (idx, &(px, pz, code, sc_xz, sc_y)) in DOLORES_PARK_PLANTS.iter().enumerate() {
+        let (code, sc_xz, sc_y) = dolores_row(px, pz, code, sc_xz, sc_y, records);
         let (wx0, wz0) = (px * scale, pz * scale);
         if wx0 < x0 || wx0 >= x1 || wz0 < z0 || wz0 >= z1 {
             continue;
@@ -1367,7 +1718,7 @@ fn plant_dolores_park(x0: f64, z0: f64, x1: f64, z1: f64, site: &dyn Fn(f64, f64
         if code >= 100 {
             let sp = (code - 100).min(PARK_SPECIMENS - 1);
             let is_low = matches!(sp, PARK_SHRUB_HEDGE | PARK_FLAX_AGAVE);
-            let sink = if is_low { 0.15 } else { 0.16 };
+            let sink = if is_low { 0.15 } else { SPECIMEN_SINK_M };
             let tint = match sp {
                 PARK_BLOSSOM_TREE => {
                     let v = 0.92 + 0.14 * h_var;
@@ -2306,6 +2657,62 @@ pub(crate) fn lattice(x0: f64, z0: f64, x1: f64, z1: f64, p: f64, salt: u32, f: 
 mod tests {
     use super::*;
 
+    #[test]
+    fn plant_detail_switches_parse_as_documented() {
+        let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        // (S16) by default every part is off; each turns on by its own switch.
+        assert_eq!(PlantDetail::from_args(&args(&[])), PlantDetail::NONE);
+        let all = ["--fern-pinnae", "--ivy-albedo", "--verge-bark", "--bank-casters", "--shrub-leaves", "--plant-cast-rule", "--plant-bark"];
+        assert_eq!(PlantDetail::from_args(&args(&all)), PlantDetail::ALL);
+        assert_eq!(PlantDetail::from_args(&args(&[&all[..], &["--no-plant-detail"]].concat())), PlantDetail::NONE);
+        assert!(PlantDetail::from_args(&args(&["--plant-bark"])).plant_bark && !PlantDetail::from_args(&args(&["--plant-bark"])).shrub_leaves);
+        let one = |s: &str| PlantDetail::from_args(&args(&[s]));
+        assert!(one("--fern-pinnae").fern_pinnae && !one("--fern-pinnae").ivy_albedo);
+        assert!(one("--ivy-albedo").ivy_albedo && one("--verge-bark").verge_bark && one("--bank-casters").bank_casters);
+        assert!(!PlantDetail::from_args(&args(&["--fern-pinnae", "--no-fern-pinnae"])).fern_pinnae, "the last form decides");
+        // the plant cast rule: off by default, on by its own switch, and outside the library's
+        // key (a cull switch: the same models cook on and off).
+        assert!(!PlantDetail::from_args(&args(&[])).plant_cast_rule && one("--plant-cast-rule").plant_cast_rule);
+        assert_eq!(PlantDetail { plant_cast_rule: false, ..one("--plant-cast-rule") }, PlantDetail::from_args(&args(&[])));
+        assert_eq!(one("--plant-cast-rule").key(), PlantDetail::from_args(&args(&[])).key());
+        // every name eo-app accepts is one the parser reads: an on form alone, an off form after
+        // every part is on.
+        for s in PLANT_DETAIL_SWITCHES {
+            let changed = if s.starts_with("--no-") {
+                PlantDetail::from_args(&args(&[&all[..], &[s]].concat())) != PlantDetail::ALL
+            } else {
+                one(s) != PlantDetail::NONE
+            };
+            assert!(changed, "{s} changes nothing");
+        }
+    }
+
+    #[test]
+    fn sword_fern_scale_keeps_the_fronds_inside_the_published_leaf() {
+        let on = PlantDetail { fern_pinnae: true, ..PlantDetail::NONE };
+        let range = [[1.1, 2.7], [1.0, 1.9], [1.1, 2.7]];
+        // off (and with only the other parts on): the scale as given, bit for bit.
+        for s in [[0.5, 0.4, 0.5], [2.7, 1.86, 2.7], [1.3, 1.2, 1.3]] {
+            assert_eq!(sword_fern_scale(s, range, PlantDetail::NONE), s);
+            assert_eq!(sword_fern_scale(s, range, PlantDetail { fern_pinnae: false, ..PlantDetail::ALL }), s);
+        }
+        // on: the range's ends onto the published leaf's scales, the middle onto the middle.
+        let [lo, hi] = SWORD_FERN_SCALE;
+        assert!((FERN_MODEL_FROND_M[0] * lo - SWORD_FERN_LEAF_M[0]).abs() < 1e-6 && (FERN_MODEL_FROND_M[1] * hi - SWORD_FERN_LEAF_M[1]).abs() < 1e-6);
+        assert_eq!(sword_fern_scale([1.1, 1.0, 1.1], range, on), [lo; 3]);
+        assert_eq!(sword_fern_scale([2.7, 1.9, 2.7], range, on), [hi; 3]);
+        let mid = sword_fern_scale([1.9, 1.45, 1.9], range, on);
+        assert!(mid.iter().all(|m| (m - 0.5 * (lo + hi)).abs() < 1e-5), "{mid:?}");
+        // monotone on each axis, and every axis inside (so every frond inside 5-18 dm).
+        let mut last = [0.0f32; 3];
+        for i in 0..=20 {
+            let t = i as f32 / 20.0;
+            let c = sword_fern_scale([1.1 + 1.6 * t, 1.0 + 0.9 * t, 1.1 + 1.6 * t], range, on);
+            assert!((0..3).all(|k| c[k] >= last[k] && (lo..=hi).contains(&c[k])), "{t}: {c:?}");
+            last = c;
+        }
+    }
+
     fn flat(cover: Cover) -> impl Fn(f64, f64) -> Option<Site> {
         move |_x, _z| Some(Site { y: 10.0, normal: [0.0, 1.0, 0.0], ground: [0.1, 0.12, 0.06], cover: Some(cover), lithology: Lithology::Chert, shore_m: 500.0, hollow_m: 0.0 })
     }
@@ -2701,6 +3108,377 @@ mod tests {
         // no mound on a face past 52 degrees, however scrubby.
         let cliff = site(55f64.to_radians().cos(), 0.0);
         assert_eq!(scrub_share(0.0, 0.0, &cliff, Cover::TallScrub, n(0.0, 0.0, 1.0), Grass3::ALL), 0.0);
+    }
+
+    /// The palm class a Dolores table kind code draws: `palm-fan` (the fan palms),
+    /// `palm-feather` (the date palm, the one feather-palm model) or `no-palm` (every other
+    /// specimen and the coastal trees).
+    fn dolores_code_palm(code: u8) -> &'static str {
+        if code < 100 {
+            return "no-palm";
+        }
+        match code - 100 {
+            PARK_DATE_PALM => "palm-feather",
+            PARK_FAN_PALM_STOUT | PARK_FAN_PALM_TALL | PARK_FAN_PALM_STOUT_B | PARK_FAN_PALM_MED | PARK_FAN_PALM_STOUT_C => "palm-fan",
+            _ => "no-palm",
+        }
+    }
+
+    /// Whether a record's palm class (`palm` for an OSM `leaf_type=palm` with no species) is
+    /// the one a row draws.
+    fn dolores_palm_agrees(drawn: &str, record: &str) -> bool {
+        if record == "palm" { drawn != "no-palm" } else { drawn == record }
+    }
+
+    /// An OSM `natural=tree` node: latitude, longitude and tags.
+    type OsmTree = (f64, f64, std::collections::HashMap<String, String>);
+
+    /// The data the Dolores palm rows are joined to, read once for every test.
+    struct DoloresData {
+        /// Every name of the species table (eo-props `sf-tree-species-v1.json`) to its palm
+        /// class: `palm-fan`, `palm-feather`, else `no-palm`.
+        species: std::collections::HashMap<String, &'static str>,
+        /// The DataSF list (`sf-tree-sizes.json.gz`).
+        list: eo_data::tree_sizes::TreeSizes,
+        /// The OSM snapshot's `natural=tree` nodes about the table (x -800..-540, z 1820..2220)
+        /// and the records' own nodes; None where `external/osm/SanFrancisco.osm.gz` is not set
+        /// up (as on CI).
+        osm: Option<std::collections::HashMap<u64, OsmTree>>,
+    }
+
+    impl DoloresData {
+        /// A record's palm class by species name (None: not in the species table).
+        fn class_of(&self, name: &str) -> Option<&'static str> {
+            self.species.get(name).copied()
+        }
+        /// An OSM node's palm class: its `species` tag's, else its `leaf_type`'s (`palm`
+        /// unspecified; `broadleaved` and `needleleaved` no palm). None: neither tag.
+        fn osm_class(&self, tags: &std::collections::HashMap<String, String>) -> Option<&'static str> {
+            if let Some(c) = tags.get("species").and_then(|s| self.class_of(s)) {
+                return Some(c);
+            }
+            match tags.get("leaf_type")?.as_str() {
+                "palm" => Some("palm"),
+                "broadleaved" | "needleleaved" => Some("no-palm"),
+                _ => None,
+            }
+        }
+        /// The records within `r` metres of a point: (name, palm class, height tag).
+        fn records_near(&self, p: [f64; 2], r: f64) -> Vec<(String, &'static str, Option<f32>)> {
+            let mut out = vec![];
+            for t in self.list.trees.iter().filter(|t| (t.x - p[0]).hypot(t.z - p[1]) <= r) {
+                if let Some(c) = self.class_of(&self.list.species[t.species as usize]) {
+                    out.push((format!("DataSF {}", t.treeid), c, None));
+                }
+            }
+            for (id, (lat, lon, tags)) in self.osm.iter().flatten() {
+                let [x, z] = sf_plan_xz(*lat, *lon);
+                if (x - p[0]).hypot(z - p[1]) <= r {
+                    if let Some(c) = self.osm_class(tags) {
+                        out.push((format!("OSM {id}"), c, tags.get("height").and_then(|h| h.parse().ok())));
+                    }
+                }
+            }
+            out
+        }
+    }
+
+    fn dolores_data() -> &'static DoloresData {
+        static D: std::sync::OnceLock<DoloresData> = std::sync::OnceLock::new();
+        D.get_or_init(|| {
+            let paths = eo_data::DataPaths::discover().unwrap();
+            let table: serde_json::Value = serde_json::from_slice(&std::fs::read(paths.repo_root.join("native/eo-props/data/sf-tree-species-v1.json")).unwrap()).unwrap();
+            let mut species = std::collections::HashMap::new();
+            for row in table["rows"].as_array().unwrap() {
+                let class = match row["leaf"]["type"].as_str().unwrap() {
+                    "palm-fan" => "palm-fan",
+                    "palm-feather" => "palm-feather",
+                    _ => "no-palm",
+                };
+                species.insert(row["key"].as_str().unwrap().to_string(), class);
+                for n in row["names"].as_array().unwrap() {
+                    species.insert(n.as_str().unwrap().to_string(), class);
+                }
+            }
+            let list = eo_data::tree_sizes::TreeSizes::load(&paths).unwrap();
+            let osm = osm_trees(&paths.repo_root.join(eo_data::external::DIR).join("osm/SanFrancisco.osm.gz"));
+            DoloresData { species, list, osm }
+        })
+    }
+
+    /// The snapshot's `natural=tree` nodes about the Dolores table and every node a record
+    /// names (None, with a note, where the git-ignored snapshot is not set up).
+    fn osm_trees(path: &std::path::Path) -> Option<std::collections::HashMap<u64, OsmTree>> {
+        use std::io::BufRead;
+        let Ok(file) = std::fs::File::open(path) else {
+            eprintln!("dolores palm records: no OSM snapshot at {} (python3 scripts/setup-assets.py); the OSM side not checked", path.display());
+            return None;
+        };
+        let named: std::collections::HashSet<u64> = DOLORES_PALM_RECORDS.iter().map(|f| f.record).chain(DOLORES_PALM_RECORDS_HELD.iter().map(|h| h.record)).filter_map(|r| match r {
+            PalmRecord::Osm { node, .. } => Some(node),
+            PalmRecord::DataSf { .. } => None,
+        }).collect();
+        let near = |lat: f64, lon: f64| {
+            let [x, z] = sf_plan_xz(lat, lon);
+            (-800.0..=-540.0).contains(&x) && (1820.0..=2220.0).contains(&z)
+        };
+        let attr = |line: &str, k: &str| -> Option<String> {
+            let i = line.find(&format!(" {k}=\""))? + k.len() + 3;
+            Some(line[i..i + line[i..].find('"')?].to_string())
+        };
+        let mut out = std::collections::HashMap::new();
+        let mut cur: Option<(u64, f64, f64, std::collections::HashMap<String, String>)> = None;
+        for line in std::io::BufReader::new(flate2::read::MultiGzDecoder::new(file)).lines() {
+            let line = line.unwrap();
+            let t = line.trim_start();
+            if let Some((_, _, _, tags)) = cur.as_mut() {
+                if t.starts_with("<tag ") {
+                    tags.insert(attr(t, "k").unwrap(), attr(t, "v").unwrap());
+                    continue;
+                }
+                let (id, lat, lon, tags) = cur.take().unwrap();
+                if tags.get("natural").map(String::as_str) == Some("tree") || named.contains(&id) {
+                    out.insert(id, (lat, lon, tags));
+                }
+            }
+            if t.starts_with("<way ") {
+                break;
+            }
+            if t.starts_with("<node ") && !t.ends_with("/>") {
+                let id: u64 = attr(t, "id").unwrap().parse().unwrap();
+                let (lat, lon): (f64, f64) = (attr(t, "lat").unwrap().parse().unwrap(), attr(t, "lon").unwrap().parse().unwrap());
+                if near(lat, lon) || named.contains(&id) {
+                    cur = Some((id, lat, lon, Default::default()));
+                }
+            }
+        }
+        Some(out)
+    }
+
+    /// The table's rows that a record within 1 m contradicts, drawn with the records on or off:
+    /// the drawn kind or the record's is a palm and the two differ, or the record's `height`
+    /// is not what the row's correction stands it at.
+    fn dolores_contradicted(records: bool) -> Vec<([f64; 2], String)> {
+        let d = dolores_data();
+        let mut out = vec![];
+        for &(px, pz, code, sc_xz, sc_y) in DOLORES_PARK_PLANTS {
+            let (now, ..) = dolores_row(px, pz, code, sc_xz, sc_y, records);
+            let drawn = dolores_code_palm(now);
+            for (name, class, height) in d.records_near([px, pz], 1.0) {
+                if drawn == "no-palm" && class == "no-palm" {
+                    continue;
+                }
+                let sized = |h: f32| records && DOLORES_PALM_RECORDS.iter().any(|f| f.row == [px, pz] && f.size == PalmSize::Height(h));
+                if !dolores_palm_agrees(drawn, class) || height.is_some_and(|h| !sized(h)) {
+                    out.push(([px, pz], format!("{name} ({class}{}) under a {drawn} row", height.map(|h| format!(", height {h}")).unwrap_or_default())));
+                }
+            }
+        }
+        out
+    }
+
+    /// Whether a record is checked here (an OSM node only where the snapshot is set up).
+    fn dolores_checked(r: &PalmRecord) -> bool {
+        matches!(r, PalmRecord::DataSf { .. }) || dolores_data().osm.is_some()
+    }
+
+    /// Every row of the table a DataSF record or OSM node within 1 m contradicts (palm against
+    /// no palm, fan against feather, or a `height` the drawn top is not) is corrected by
+    /// [`DOLORES_PALM_RECORDS`] or held by [`DOLORES_PALM_RECORDS_HELD`]; each corrected row was
+    /// contradicted before; each held one still is.
+    #[test]
+    fn dolores_palm_rows_a_record_contradicts_are_all_corrected_or_held() {
+        let rows = |v: Vec<([f64; 2], String)>| -> std::collections::BTreeMap<[u64; 2], Vec<String>> {
+            let mut m: std::collections::BTreeMap<[u64; 2], Vec<String>> = Default::default();
+            for (p, why) in v {
+                m.entry(p.map(f64::to_bits)).or_default().push(why);
+            }
+            m
+        };
+        let key = |p: [f64; 2]| p.map(f64::to_bits);
+        let held: std::collections::BTreeSet<[u64; 2]> = DOLORES_PALM_RECORDS_HELD.iter().filter(|h| dolores_checked(&h.record)).map(|h| key(h.row)).collect();
+        let fixed: std::collections::BTreeSet<[u64; 2]> = DOLORES_PALM_RECORDS.iter().filter(|f| dolores_checked(&f.record)).map(|f| key(f.row)).collect();
+        let on = rows(dolores_contradicted(true));
+        let off = rows(dolores_contradicted(false));
+        for (p, why) in &on {
+            assert!(held.contains(p), "({}, {}): {why:?}, and the row is neither corrected nor held", f64::from_bits(p[0]), f64::from_bits(p[1]));
+        }
+        for p in &held {
+            assert!(on.contains_key(p), "({}, {}) is held, but no record contradicts it", f64::from_bits(p[0]), f64::from_bits(p[1]));
+        }
+        let want_off: std::collections::BTreeSet<[u64; 2]> = held.union(&fixed).copied().collect();
+        assert_eq!(off.keys().copied().collect::<std::collections::BTreeSet<_>>(), want_off, "without the records: {off:?}");
+        eprintln!("dolores palm records: {} rows corrected, {} held, OSM {}", fixed.len(), held.len(), if dolores_data().osm.is_some() { "checked" } else { "not set up" });
+    }
+
+    /// Each corrected or held row names a DataSF record or an OSM node within 1 m of it. A
+    /// DataSF record is the list's: the same id, point and species. A corrected row's new kind
+    /// draws the record's palm class; a row sized by `height` has that record, and a row
+    /// sized by its series takes [`PHOENIX_SERIES_SCALE`], the median scale of its series' other
+    /// rows drawn as the date palm. A held row's reason states the list's numbers.
+    #[test]
+    fn dolores_palm_records_name_a_record_within_1m_of_their_kind() {
+        assert!(DOLORES_PALM_RECORDS_SWITCH.starts_with("--no-"));
+        for list in [SWITCHES, GG3_SWITCHES, GRASS3_SWITCHES, PLANT_DETAIL_SWITCHES] {
+            assert!(!list.contains(&DOLORES_PALM_RECORDS_SWITCH));
+        }
+        let d = dolores_data();
+        let tree = |id: u32| d.list.trees.iter().find(|t| t.treeid == id as i64).unwrap_or_else(|| panic!("DataSF {id} is not in the list"));
+        let check = |row: [f64; 2], record: &PalmRecord| -> Option<&'static str> {
+            let at: Vec<_> = DOLORES_PARK_PLANTS.iter().filter(|r| [r.0, r.1] == row).collect();
+            assert_eq!(at.len(), 1, "{row:?}: one table row at its point");
+            let [x, z] = record.xz();
+            let dist = (x - row[0]).hypot(z - row[1]);
+            assert!(dist <= 1.0, "{row:?}: {record:?} is {dist:.2} m from the row");
+            match *record {
+                PalmRecord::DataSf { treeid, x, z, species } => {
+                    let t = tree(treeid);
+                    assert!((t.x - x).abs() < 0.051 && (t.z - z).abs() < 0.051, "DataSF {treeid}: the list puts it at ({}, {})", t.x, t.z);
+                    assert_eq!(d.list.species[t.species as usize], species, "DataSF {treeid}");
+                    Some(d.class_of(species).unwrap_or_else(|| panic!("{species} is not in the species table")))
+                }
+                PalmRecord::Osm { species: Some(s), .. } => Some(d.class_of(s).unwrap_or_else(|| panic!("{s} is not in the species table"))),
+                PalmRecord::Osm { leaf_type, .. } => Some(match leaf_type {
+                    "palm" => "palm",
+                    _ => "no-palm",
+                }),
+            }
+        };
+        let mut seen = std::collections::HashSet::new();
+        for f in DOLORES_PALM_RECORDS {
+            assert!(seen.insert(f.row.map(f64::to_bits)), "{f:?}: one record per row");
+            let r = DOLORES_PARK_PLANTS.iter().find(|r| [r.0, r.1] == f.row).unwrap();
+            assert_eq!((r.2, r.3, r.4), f.was, "{f:?}: the table row as it was");
+            let class = check(f.row, &f.record).unwrap();
+            assert!(dolores_palm_agrees(dolores_code_palm(f.code), class), "{f:?}: its kind draws the record's {class}");
+            match (f.size, f.record) {
+                (PalmSize::Height(h), PalmRecord::Osm { height_m, .. }) => {
+                    assert_eq!(height_m, Some(h), "{f:?}: the height is the record's");
+                    assert!(specimen_top_m(f.code).is_some(), "{f:?}: the model's top is known");
+                }
+                (PalmSize::Height(_), _) => panic!("{f:?}: a height with no record of it"),
+                (PalmSize::Series(s), PalmRecord::DataSf { treeid, .. }) => {
+                    assert_eq!(s, PHOENIX_SERIES_SCALE, "{f:?}");
+                    assert!((234347..=234358).contains(&treeid) && f.code == 100 + PARK_DATE_PALM, "{f:?}: a row of the series");
+                }
+                (PalmSize::Series(_), _) => panic!("{f:?}: a series scale with no DataSF series"),
+            }
+        }
+        // the series' scale: the table's rows on its other records, drawn as the date palm.
+        let mut series: Vec<f32> = vec![];
+        for id in 234347u32..=234358 {
+            let t = tree(id);
+            assert_eq!(d.list.species[t.species as usize], "Phoenix canariensis :: Canary Island Date Palm", "DataSF {id}");
+            let r = DOLORES_PARK_PLANTS.iter().find(|r| (r.0 - t.x).hypot(r.1 - t.z) < 0.051).unwrap_or_else(|| panic!("DataSF {id}: no row"));
+            if DOLORES_PALM_RECORDS.iter().any(|f| f.row == [r.0, r.1]) {
+                continue;
+            }
+            assert_eq!((r.2, r.3), (100 + PARK_DATE_PALM, r.4), "DataSF {id}: a date palm row at a uniform scale");
+            series.push(r.4);
+        }
+        series.sort_by(f32::total_cmp);
+        assert_eq!(series.len(), 7);
+        assert_eq!(series[series.len() / 2], PHOENIX_SERIES_SCALE, "the series' median scale, {series:?}");
+        for h in DOLORES_PALM_RECORDS_HELD {
+            assert!(seen.insert(h.row.map(f64::to_bits)), "{h:?}: one record per row");
+            let r = DOLORES_PARK_PLANTS.iter().find(|r| [r.0, r.1] == h.row).unwrap();
+            let class = check(h.row, &h.record).unwrap();
+            assert!(!dolores_palm_agrees(dolores_code_palm(r.2), class), "{h:?}: the record contradicts the row");
+            assert!(!h.why.is_empty());
+        }
+        // DataSF 25011's reason: its DBH, its species' DBHs in the list, its id series.
+        let brahea = tree(25011);
+        assert_eq!(brahea.dbh_in, Some(50.0));
+        let mut dbh: Vec<f64> = d.list.trees.iter().filter(|t| d.list.species[t.species as usize] == "Brahea edulis :: Guadalupe Palm").filter_map(|t| t.dbh_in).filter(|&v| v > 0.0).collect();
+        dbh.sort_by(f64::total_cmp);
+        assert_eq!((dbh.len(), dbh.iter().filter(|&&v| v < 50.0).count(), dbh[dbh.len() / 2]), (97, 85, 13.0));
+        for id in [25007u32, 25009, 25013, 25015] {
+            let t = tree(id);
+            assert_eq!(d.list.species[t.species as usize], "Phoenix canariensis :: Canary Island Date Palm", "DataSF {id}");
+            assert!(t.dbh_in.is_some_and(|v| (50.0..=90.0).contains(&v)), "DataSF {id}: DBH {:?}", t.dbh_in);
+        }
+        // OSM 13083732761's: DataSF 5473, a Saint Mary magnolia 3.27 m away.
+        let magnolia = tree(5473);
+        let [x, z] = DOLORES_PALM_RECORDS_HELD[1].record.xz();
+        assert!(((magnolia.x - x).hypot(magnolia.z - z) - 3.27).abs() < 0.01);
+        assert_eq!(d.list.species[magnolia.species as usize], "Magnolia grandiflora 'Saint Mary' :: Saint Mary Magnolia");
+        assert_eq!((magnolia.dbh_in, magnolia.planted), (Some(3.0), Some(20160608)));
+    }
+
+    /// With the records (`--no-dolores-palm-records` off) only the corrected rows change, and
+    /// only in kind, a uniform scale and their kind's tint and sink; off restores the table
+    /// exactly. A row sized by its record stands its top at the record's height over the ground.
+    #[test]
+    fn dolores_palm_records_change_only_their_rows_and_off_restores_the_table() {
+        let scale = eo_data::groundscale::scale();
+        let ground = 35.0;
+        let flat_lawn = |_x: f64, _z: f64| {
+            Some(Site { y: ground, normal: [0.0, 1.0, 0.0], ground: [0.06, 0.10, 0.04], cover: Some(Cover::Lawn), lithology: Lithology::Sandstone, shore_m: 1500.0, hollow_m: 0.0 })
+        };
+        let (bx0, bz0, bx1, bz1) = (-960.0 * scale, 1760.0 * scale, -480.0 * scale, 2320.0 * scale);
+        let (mut off, mut on) = (Vec::new(), Vec::new());
+        plant_dolores_park_with(bx0, bz0, bx1, bz1, &flat_lawn, false, &mut off);
+        plant_dolores_park_with(bx0, bz0, bx1, bz1, &flat_lawn, true, &mut on);
+        assert_eq!(off.len(), DOLORES_PARK_PLANTS.len());
+        assert_eq!(on.len(), DOLORES_PARK_PLANTS.len());
+        let kind = |code: u8| if code >= 100 { Kind::ParkSpecimen(code - 100) } else { Kind::Tree(code) };
+        let mut changed = 0;
+        for ((row, a), b) in DOLORES_PARK_PLANTS.iter().zip(&off).zip(&on) {
+            assert_eq!(a.kind, kind(row.2), "{row:?}");
+            assert_eq!(a.scale, [row.3, row.4, row.3], "{row:?}");
+            let Some(f) = DOLORES_PALM_RECORDS.iter().find(|f| f.row == [row.0, row.1]) else {
+                assert_eq!(format!("{a:?}"), format!("{b:?}"), "{row:?}: a row with no correction draws as before");
+                continue;
+            };
+            changed += 1;
+            assert_eq!(b.kind, kind(f.code), "{row:?}");
+            assert_eq!((a.pos[0], a.pos[2], a.yaw, a.rank), (b.pos[0], b.pos[2], b.yaw, b.rank), "{row:?}: the same point, yaw and rank");
+            assert!(b.scale[0] == b.scale[1] && b.scale[1] == b.scale[2], "{row:?}: a uniform scale, {:?}", b.scale);
+            match f.size {
+                PalmSize::Series(s) => assert_eq!(b.scale[1], s, "{row:?}"),
+                PalmSize::Height(h) => {
+                    let top = b.pos[1] + (b.scale[1] * specimen_top_m(f.code).unwrap()) as f64;
+                    assert!((top - ground - h as f64).abs() < 0.01, "{row:?}: top {:.3} m over the ground, the record {h} m", top - ground);
+                }
+            }
+        }
+        assert_eq!(changed, DOLORES_PALM_RECORDS.len());
+        for h in DOLORES_PALM_RECORDS_HELD {
+            assert_eq!(dolores_row(h.row[0], h.row[1], 0, 1.0, 1.0, true), (0, 1.0, 1.0), "{h:?}: a held row is drawn as the table gives it");
+        }
+    }
+
+    /// The live placement reads the switch: in this process (no `--no-dolores-palm-records`)
+    /// `plant_dolores_park` draws the rows with their records.
+    #[test]
+    fn dolores_park_plants_follow_the_palm_records_by_default() {
+        assert!(dolores_palm_records());
+        let scale = eo_data::groundscale::scale();
+        let flat_lawn = |_x: f64, _z: f64| {
+            Some(Site { y: 35.0, normal: [0.0, 1.0, 0.0], ground: [0.06, 0.10, 0.04], cover: Some(Cover::Lawn), lithology: Lithology::Sandstone, shore_m: 1500.0, hollow_m: 0.0 })
+        };
+        let (bx0, bz0, bx1, bz1) = (-960.0 * scale, 1760.0 * scale, -480.0 * scale, 2320.0 * scale);
+        let (mut live, mut on) = (Vec::new(), Vec::new());
+        plant_dolores_park(bx0, bz0, bx1, bz1, &flat_lawn, &mut live);
+        plant_dolores_park_with(bx0, bz0, bx1, bz1, &flat_lawn, true, &mut on);
+        assert_eq!(format!("{live:?}"), format!("{on:?}"));
+    }
+
+    /// The OSM nodes [`DOLORES_PALM_RECORDS`] and [`DOLORES_PALM_RECORDS_HELD`] name are the
+    /// snapshot's (`external/osm/SanFrancisco.osm.gz`, git-ignored: where it is not set up the
+    /// test says so and checks nothing): the same point and tags.
+    #[test]
+    fn dolores_palm_records_osm_nodes_are_the_snapshots() {
+        let Some(osm) = &dolores_data().osm else { return };
+        for rec in DOLORES_PALM_RECORDS.iter().map(|f| f.record).chain(DOLORES_PALM_RECORDS_HELD.iter().map(|h| h.record)) {
+            let PalmRecord::Osm { node: id, lat: la, lon: lo, species, leaf_type, height_m } = rec else { continue };
+            let (lat, lon, tags) = osm.get(&id).unwrap_or_else(|| panic!("OSM node {id} is not in the snapshot"));
+            assert_eq!((*lat, *lon), (la, lo), "OSM node {id}");
+            assert_eq!(tags.get("natural").map(String::as_str), Some("tree"), "OSM node {id}");
+            assert_eq!(tags.get("species").map(String::as_str), species, "OSM node {id}");
+            assert_eq!(tags.get("leaf_type").map(String::as_str), Some(leaf_type), "OSM node {id}");
+            assert_eq!(tags.get("height").map(|h| h.parse::<f32>().unwrap()), height_m, "OSM node {id}");
+        }
     }
 
     #[test]

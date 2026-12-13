@@ -17,6 +17,7 @@ fn world(surveyed_first: bool) -> PropsWorld {
     let city = eo_data::City::load(&paths).unwrap();
     let street = eo_props::load_street_world(&paths).unwrap();
     let std = eo_props::Standards::load(&eo_data::CaStandards::load(&paths).unwrap()).unwrap();
+    let _switches = crate::furniture_switches();
     eo_props::furniture::set_surveyed_first(surveyed_first);
     let w = PropsWorld::new(street, Arc::new(eo_props::JsProps::load().unwrap()), std);
     w.install_furniture(&city.buildings).unwrap();

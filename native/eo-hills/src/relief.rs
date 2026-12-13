@@ -209,6 +209,66 @@ impl Relief {
     pub fn header(&self) -> &Header {
         &self.header
     }
+
+    /// The relief at plan (x, z) (surveyed metres), m: the kept block's 2 m points drawn on
+    /// each 2 m square's two triangles (the diagonal from (1, 0) to (0, 1), as [`cell_tri`]);
+    /// None outside the kept blocks (a missing block has no relief).
+    pub fn at(&self, x: f64, z: f64) -> Option<f64> {
+        let step = self.header.cell_m / self.header.steps as f64;
+        let (gx, gz) = ((x - self.header.origin_x) / step, (z - self.header.origin_z) / step);
+        if !(gx.is_finite() && gz.is_finite()) {
+            return None;
+        }
+        let (fx, fz) = (gx.floor(), gz.floor());
+        let side = (SIDE - 1) as i64;
+        let (ix, iz) = (fx as i64, fz as i64);
+        let (px, pz) = (ix.div_euclid(side), iz.div_euclid(side));
+        let b = self.block(px, pz)?;
+        let (i, j) = ((ix - px * side) as usize, (iz - pz * side) as usize);
+        let v = |i: usize, j: usize| b[j * SIDE + i] as f32 / 100.0;
+        Some(cell_tri(v(i, j), v(i + 1, j), v(i, j + 1), v(i + 1, j + 1), (gx - fx) as f32, (gz - fz) as f32) as f64)
+    }
+}
+
+/// The file's header and length, without its blocks.
+pub fn read_header(path: &Path) -> Result<(Header, u64)> {
+    use std::io::Read;
+    let mut f = std::fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
+    let len = f.metadata()?.len();
+    let mut head = [0u8; 12];
+    f.read_exact(&mut head).with_context(|| format!("reading {}", path.display()))?;
+    if &head[0..4] != MAGIC || u32::from_le_bytes(head[4..8].try_into().unwrap()) != VERSION {
+        bail!("{}: not a version {VERSION} relief file", path.display());
+    }
+    let mut json = vec![0u8; u32::from_le_bytes(head[8..12].try_into().unwrap()) as usize];
+    f.read_exact(&mut json).with_context(|| format!("{}: header cut short", path.display()))?;
+    Ok((serde_json::from_slice(&json).with_context(|| format!("{}: header", path.display()))?, len))
+}
+
+/// A sampler of the relief at game (x, z), game metres.
+pub type Sampler = std::sync::Arc<dyn Fn(f64, f64) -> Option<f64> + Send + Sync>;
+
+/// The cooked relief as the street ground reads it (eo-street `ground::set_measured_relief`,
+/// `--street-relief`): a sampler at game (x, z) at the process's ground plan and height
+/// scales (eo-data `groundscale`, read now), whose file is read on its first call and kept;
+/// and an id of the file (its header, which names every input's digest, and its length) for
+/// the street world's cache key. None where there is no relief file under `cache`.
+pub fn street_sampler(cache: &Path) -> Option<(Sampler, String)> {
+    let path = file_path(cache);
+    let (header, len) = read_header(&path).ok()?;
+    let id = format!("{}:{}:{len}:{:016x}", header.generator, header.blocks, fnv1a(&serde_json::to_vec(&header).ok()?));
+    let (plan, height) = (eo_data::groundscale::scale(), eo_data::groundscale::height_scale());
+    let file: std::sync::OnceLock<Option<Relief>> = std::sync::OnceLock::new();
+    let f = move |x: f64, z: f64| {
+        let r = file.get_or_init(|| Relief::open(&path).map_err(|e| eprintln!("street relief: not read ({e:#})")).ok()).as_ref()?;
+        r.at(x / plan, z / plan).map(|v| v * height)
+    };
+    Some((std::sync::Arc::new(f), id))
+}
+
+/// FNV-1a, 64 bits (an id, not a digest of record).
+fn fnv1a(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &b| (h ^ b as u64).wrapping_mul(0x0000_0100_0000_01b3))
 }
 
 /// One block to write.
@@ -460,6 +520,18 @@ mod tests {
         assert_eq!(r.block(4, 9).unwrap()[1088], -400);
         assert_eq!(r.block(0, 0), None);
         assert_eq!(*r.info(3, -1).unwrap(), BlockInfo { max_abs_m: 0.42, built_share: 0.25, clamped: 7 });
+        // a point: block (3, -1)'s point (2, 1) is value 35 - 500 cm; half way to (3, 1) the mean
+        let (x, z) = (-9868.0 + (3.0 * 32.0 + 2.0) * 2.0, -7508.0 + (-32.0 + 1.0) * 2.0);
+        assert!((r.at(x, z).unwrap() + 4.65).abs() < 1e-6, "{:?}", r.at(x, z));
+        assert!((r.at(x + 1.0, z).unwrap() + 4.645).abs() < 1e-6, "{:?}", r.at(x + 1.0, z));
+        assert_eq!(r.at(-9868.0 + 1.0, -7508.0 + 1.0), None, "no block: no relief");
+        // the street ground's sampler reads the same, with an id from the header
+        let (h, len) = read_header(&path).unwrap();
+        assert_eq!((h.blocks, len), (2, std::fs::metadata(&path).unwrap().len()));
+        let (f, id) = street_sampler(&dir).unwrap();
+        assert!(id.starts_with(GENERATOR) && id.contains(&format!(":2:{len}:")), "{id}");
+        assert_eq!(f(x, z), r.at(x, z));
+        assert!(street_sampler(&dir.join("none")).is_none());
         // a cut file is refused
         let bytes = std::fs::read(&path).unwrap();
         std::fs::write(&path, &bytes[..bytes.len() - 2]).unwrap();

@@ -66,6 +66,17 @@ pub const DRAW_GLASS_PANE: &str = "glass-pane";
 /// that record's slabs.
 pub const PLAZA_SLAB_W0: i8 = -126;
 
+/// The street class of a boarding island's kerb vertex (eo-landmarks
+/// `transit_stops::KERBS`) by its packed normal: the band faces up (kerb top),
+/// the face leans out on its 1:4 batter (normal y 0.24, kerb face).
+pub fn island_kerb_class(packed_normal: u32) -> u8 {
+    if eo_assets::glb::unpack_normal(packed_normal).y > 0.9 {
+        crate::street::class::KERB_TOP
+    } else {
+        crate::street::class::KERB_FACE
+    }
+}
+
 /// The normal w of the slab plaza of survey record `index` (fewer than 126 records).
 pub fn plaza_slab_w(index: usize) -> i8 {
     assert!(index < 126, "plaza survey record {index}: past the normal w's codes");
@@ -128,6 +139,8 @@ pub fn lift_finish(kind: Option<&str>) -> Option<u32> {
 const FERRY_CLOCK_DIAL_TAG: f32 = -23.0;
 /// The code of its nave clerestory and skylight (`LM_FERRY_CLERESTORY`).
 const FERRY_CLERESTORY_TAG: f32 = -24.0;
+/// (`--shop-depth`) An arcade storefront pane over its room (eo-landmarks shopfront.rs; `LM_SHOPFRONT`).
+const SHOPFRONT_TAG: f32 = -25.0;
 
 /// Map named high-detail landmark PBR surface tags (`"lm-*"`) to their negative
 /// `SURFACE_PRECAST` (`kind == 4u`) sentinel IDs in `landmarks_surface.wgsl`.
@@ -158,6 +171,7 @@ pub fn detail_surface_tag(kind: Option<&str>, options: Option<&serde_json::Value
         "park-bridge-brick" => Some(-22.0),
         "lm-ferry-clock-dial" => Some(FERRY_CLOCK_DIAL_TAG),
         "lm-ferry-clerestory" => Some(FERRY_CLERESTORY_TAG),
+        "lm-shopfront" => Some(SHOPFRONT_TAG),
         _ => None,
     }
 }
@@ -263,6 +277,14 @@ pub fn material(m: &eo_landmarks::data::Material, anchor: [f64; 2], landmark: bo
         let o = m.surface_options.as_ref();
         if let Some(tag) = detail_surface_tag(m.surface.as_deref(), o) {
             g.rough_flatten = tag;
+            if tag == SHOPFRONT_TAG {
+                // the room's ceiling (world y) and depth (m) ride in the base a vertex-colour material does not read
+                let v = |k: &str| o.and_then(|o| o[k].as_f64()).unwrap_or(0.0) as f32;
+                g.base[0] = v("ceilingY");
+                g.base[1] = v("depthM");
+                g.base[2] = v("shopShare");
+                g.base[3] = v("segmentM");
+            }
             g.thin_absorption = o
                 .and_then(|o| o.get("floorY").or_else(|| o.get("storeyM")))
                 .and_then(|v| v.as_f64())
@@ -369,6 +391,9 @@ pub fn authored_constants_wgsl() -> String {
     s.push_str("\n);\n");
     let led = eo_landmarks::skyline::led_luminance();
     s.push_str(&format!("const LM_LED_WASH_CD: f32 = {:.4};\nconst LM_LED_FIGURE_CD: f32 = {:.4};\n", led[0], led[1]));
+    s.push_str(&eo_landmarks::shopfront::wgsl()); // (`--shop-depth`) the storefront rooms' photometry
+    // radiance units per cd/m2 by day (eo-look phys, as garage_lights.rs `GL_DAY_UNITS`)
+    s.push_str(&format!("const LM_SHOP_DAY_UNITS: f32 = {:.6e};\n", 1.0 / eo_look::phys::lux_per_unit()));
     s
 }
 
@@ -524,6 +549,21 @@ pub fn append(scene: &mut Scene, set: &LandmarkSet, materials: &mut MaterialTabl
             out.objects += push_chunks(scene, next_chunks(), ObjectKind::LandmarkNoShadow, crate::scene::LOD_ALWAYS, crate::scene::NO_GROUP, mat);
             for o in &mut scene.objects[first..] {
                 o.kind |= BLEND_BIT;
+            }
+            out.always_triangles += s.mesh.triangles();
+            continue;
+        }
+        if s.name == eo_landmarks::transit_stops::KERBS {
+            // (`--transit-stops`) a boarding island's kerb: the street surface's material,
+            // the up-facing band in its kerb-top class and the battered face in its
+            // kerb-face class, at the kerb line (normal w 0), as the kerb across the lane.
+            let mat = materials.street();
+            let first = scene.objects.len();
+            out.objects += push_chunks(scene, next_chunks(), ObjectKind::Street, crate::scene::LOD_ALWAYS, crate::scene::NO_GROUP, mat);
+            let vfirst = scene.objects[first].base_vertex as usize;
+            for v in &mut scene.vertices[vfirst..] {
+                v.color = (v.color & 0x00ff_ffff) | ((island_kerb_class(v.normal) as u32) << 24);
+                v.normal &= 0x00ff_ffff;
             }
             out.always_triangles += s.mesh.triangles();
             continue;
@@ -823,6 +863,7 @@ pub fn landmarks_constants_wgsl() -> String {
         ("LM_PARK_BRIDGE_BRICK", f(-22.0)),
         ("LM_FERRY_CLOCK_DIAL", f(FERRY_CLOCK_DIAL_TAG as f64)),
         ("LM_FERRY_CLERESTORY", f(FERRY_CLERESTORY_TAG as f64)),
+        ("LM_SHOPFRONT", f(SHOPFRONT_TAG as f64)),
         ("LM_SURFACE_SHIFT", format!("{}u", SURFACE_SHIFT)),
         ("LM_SURFACE_HIGH_SHIFT", format!("{}u", SURFACE_HIGH_SHIFT)),
         ("LM_SEA_LEVEL_Y", f(js.sea_level_y)),
@@ -1497,6 +1538,16 @@ mod plaza_slab_tests {
         assert!(draw.contains(&format!("const PLAZA_SLAB_W0: f32 = {:.1};", f32::from(PLAZA_SLAB_W0))), "draw.wgsl PLAZA_SLAB_W0");
     }
 
+    #[test]
+    fn island_kerbs_split_into_the_street_kerb_classes() {
+        use eo_assets::glb::pack_normal;
+        // the band faces up; the face leans out on the 1:4 batter (transit_stops::build).
+        let tilt = 0.25f32.atan();
+        assert_eq!(island_kerb_class(pack_normal(Vec3::Y)), crate::street::class::KERB_TOP);
+        assert_eq!(island_kerb_class(pack_normal(Vec3::new(tilt.cos(), tilt.sin(), 0.0))), crate::street::class::KERB_FACE);
+        assert_eq!(island_kerb_class(pack_normal(Vec3::new(0.0, tilt.sin(), -tilt.cos()))), crate::street::class::KERB_FACE);
+    }
+
     /// cc0.wgsl's slab constants are the survey records' (plaza-surveys.json
     /// `slabs`; the courses' direction from what they run square to).
     #[test]
@@ -1643,6 +1694,7 @@ mod bridge_pavement_tests {
             ("park-bridge-brick", Some(serde_json::json!({ "floorY": 81.2 })), -22.0, 81.2),
             ("lm-ferry-clock-dial", None, -23.0, 0.0),
             ("lm-ferry-clerestory", None, -24.0, 0.0),
+            ("lm-shopfront", Some(serde_json::json!({ "floorY": 3.5, "ceilingY": 9.1, "depthM": 11.0, "shopShare": 0.75, "segmentM": 20.0 })), -25.0, 3.5),
         ];
         // no two tags share a code (`lm_conservatory_surface` dispatches on its whole number)
         for (i, a) in cases.iter().enumerate() {
@@ -1666,6 +1718,9 @@ mod bridge_pavement_tests {
             assert!((g.rough_flatten - expected_id).abs() < 1e-5, "{tag}: got {}", g.rough_flatten);
             assert!((g.thin_absorption - expected_floor).abs() < 1e-4, "{tag}: floor got {}", g.thin_absorption);
             assert!((g.params[0] - 0.62).abs() < 1e-5 && (g.params[1] - 0.25).abs() < 1e-5);
+            if tag == "lm-shopfront" {
+                assert!(g.base == [9.1, 11.0, 0.75, 20.0], "the room's ceiling, depth, shop share and tenancy ride in base");
+            }
         }
         // Existing skyline masonry trim (bayM=0) and tower precast (bayM>0) remain untouched.
         let trim = eo_landmarks::data::Material {

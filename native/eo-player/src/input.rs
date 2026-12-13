@@ -192,6 +192,10 @@ pub struct RawInput {
     pub held: HashSet<String>,
     /// Drive/Reverse key-down received between rendered frames.
     pub direction_pressed: bool,
+    /// (`ActionMap::latch_taps`) Keys and buttons that went down (not a key repeat) since the
+    /// last `resolve`, by code name, whether or not they are still held: a press and release
+    /// that both fall between two redraws is here and not in `held`.
+    pub down_since: HashSet<String>,
     /// Mouse motion since the last frame, pixels.
     pub mouse_dx: f64,
     pub mouse_dy: f64,
@@ -238,6 +242,13 @@ impl InputFrame {
 pub struct ActionMap {
     pub settings: InputSettings,
     previous: HashSet<Action>,
+    /// (eo-app `--latch-taps`; off: as before) A key in `RawInput::down_since` is a tap of
+    /// every action bound to it (this map's bindings), even when it was released before the
+    /// frame: off, such a tap is lost.
+    pub latch_taps: bool,
+    /// (`latch_taps`) Key presses this map found only in `down_since`: pressed and released
+    /// between two `resolve` calls, so absent from `held` (a counter for `play-counters.json`).
+    pub edges_between_redraws: u64,
 }
 
 impl ActionMap {
@@ -245,6 +256,9 @@ impl ActionMap {
     /// mouse motion in `raw`.
     pub fn resolve(&mut self, raw: &mut RawInput, delta: f64, aiming: bool) -> InputFrame {
         let mut f = InputFrame::default();
+        if self.latch_taps {
+            self.edges_between_redraws += raw.down_since.iter().filter(|k| !raw.held.contains(*k)).count() as u64;
+        }
         let pad = raw.gamepad.clone();
         let mut value = std::collections::HashMap::new();
         for a in ALL_ACTIONS {
@@ -263,8 +277,14 @@ impl ActionMap {
                     f.just_pressed.insert(a);
                 }
             }
+            if self.latch_taps && a.default_keys().iter().any(|k| raw.down_since.contains(*k)) && !f.just_pressed.contains(&a) {
+                // (`latch_taps`) a press since the last frame: a tap even if already released,
+                // or released and pressed again while the previous frame saw it held
+                f.just_pressed.insert(a);
+            }
             value.insert(a, if keyboard { 1.0 } else { pad_value });
         }
+        raw.down_since.clear();
         if std::mem::take(&mut raw.direction_pressed) {
             f.just_pressed.insert(Action::ShiftDirection);
         }

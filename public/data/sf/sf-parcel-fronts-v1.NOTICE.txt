@@ -1,0 +1,33 @@
+sf-parcel-fronts-v1.bin.gz - San Francisco lots and their property lines for the frontage
+
+Source dataset: DataSF "Parcels - Active and Retired" (acdm-wktn), active rows,
+City and County of San Francisco (recorded parcel geography from the San
+Francisco Public Works basemap with the Assessor's block and lot), published
+under the Open Data Commons Public Domain Dedication and License (PDDL) 1.0:
+http://opendatacommons.org/licenses/pddl/1.0/
+Dataset page:   https://data.sfgov.org/d/acdm-wktn
+Fetched:        2026-12-10T02:56:55+00:00, by native/tools/fetch-datasf.py --set parcels-citywide
+Source file:    parcels.geojson (227970 features)
+Source sha256:  897aff873c61099a9b7f725677031cdf87b233738ea2abce42c260a80701965b
+Produced by:    native/eo-kit/examples/frontage_survey.rs parcels
+Output sha256:  5dc74f47374e8ea163ddcbd283e4d308375700f9641dac1c1893ec78dba7ed29 (sf-parcel-fronts-v1.bin.gz)
+
+Contents: one record per map lot (155029 lots; a condominium's unit lots share
+their map lot's outline and are kept once), its largest polygon's outer ring
+on the surveyed 1:1 plan of sf-city.json (x east, z south, metres), and its
+open runs: the stretches of its outline that lie on no other lot's outline
+(more than 0.3 m from every other outline, sampled every 0.5 m, at
+least 1 m long), which are its street, alley or park property lines
+(158917 runs, 2686 km), each with the plan distance from its middle to the
+nearest road centre line of sf-city.json. No addresses or owners are carried.
+
+The road distances are measured to the road centre lines of sf-city.json,
+which come from OpenStreetMap (c) OpenStreetMap contributors, Open Database
+License (ODbL) 1.0, https://www.openstreetmap.org/copyright: this file is a
+Derivative Database of OpenStreetMap and is offered under the ODbL 1.0.
+
+Format (little endian, gzipped): magic "EOPFRNT1"; u32 lot count; per lot:
+u8 length + ASCII map block-lot; u16 ring vertex count, then per vertex i32 x,
+i32 z in centimetres; u8 open run count, per run: u16 point count, per point
+i32 x, i32 z in centimetres, then u16 distance to the nearest road centre line
+in decimetres (65535: none within 100 m).

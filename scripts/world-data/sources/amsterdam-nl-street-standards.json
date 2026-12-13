@@ -10,7 +10,9 @@
     "centerLineColor": "White",
     "crosswalkStyle": "Zebra",
     "signalPlacement": "NearSidePole",
-    "turnOnRedAllowed": false
+    "turnOnRedAllowed": false,
+    "signStyle": "UnVienna",
+    "bikeStripOrder": "CurbsideSeparated"
   },
   "conventions": {
     "metricValue": "metres for lengths, m/s for speeds, seconds for time, ratio (0.02 = 2%) for slopes; objects/arrays mirror 'value'",
@@ -1308,6 +1310,284 @@
       "url": "https://openresearch.amsterdam/nl/page/57161/puccinimethode",
       "quote": "In 30 km/uur-straten wordt in de rijbaan standaard gekozen voor gebakken klinkers; voor trottoirs 30x30 betontegels.",
       "applicability": "local agency standard",
+      "confidence": "primary-source-checked"
+    },
+    {
+      "id": "sign-mounting-height-urban",
+      "topic": "signs",
+      "value": {
+        "min": 2.2,
+        "secondarySignMin": 1.8,
+        "overheadMin": 4.5,
+        "overheadStateHighwayMin": 4.6
+      },
+      "unit": "m",
+      "metricValue": {
+        "min": 2.2,
+        "secondarySignMin": 1.8,
+        "overheadMin": 4.5,
+        "overheadStateHighwayMin": 4.6
+      },
+      "condition": "Dutch urban roadside traffic sign bottom height >= 2.20 m above footway/cycle track (Uitvoeringsvoorschriften BABW / CROW); overhead gantry >= 4.50 m (4.60 m motorways)",
+      "source": "Uitvoeringsvoorschriften BABW inzake verkeerstekens & CROW ASVV 2021",
+      "section": "Hoofdstuk II Paragraaf 2 (Plaatsing verkeersborden: hoogte 2,20 m boven voetpad)",
+      "url": "https://www.crow.nl/thema-s/verkeer-en-vervoer/asvv",
+      "quote": "Binnen de bebouwde kom bedraagt de vrije hoogte onder een verkeersbord boven voet- of fietspaden minimaal 2,20 m.",
+      "applicability": "binding national",
+      "confidence": "primary-source-checked"
+    },
+    {
+      "id": "sign-lateral-offset-urban",
+      "topic": "signs",
+      "value": {
+        "typicalFromCurbFace": 0.6,
+        "minWhereLimited": 0.3
+      },
+      "unit": "m",
+      "metricValue": {
+        "typicalFromCurbFace": 0.6,
+        "minWhereLimited": 0.3
+      },
+      "condition": "Lateral distance from curb face to nearest sign edge: 0.60 m standard urban offset, 0.30 m constrained minimum (BABW / CROW ASVV)",
+      "source": "Uitvoeringsvoorschriften BABW inzake verkeerstekens & CROW ASVV 2021",
+      "section": "Hoofdstuk II (Zijdelingse afstand tot rijbaan 0,60 m / min 0,30 m)",
+      "url": "https://www.crow.nl/thema-s/verkeer-en-vervoer/asvv",
+      "quote": "De afstand van de zijkant van het bord tot de rand van de verharding bedraagt binnen de bebouwde kom doorgaans 0,60 m (minimaal 0,30 m).",
+      "applicability": "national guideline",
+      "confidence": "primary-source-checked"
+    },
+    {
+      "id": "stop-sign-size",
+      "topic": "signs",
+      "value": {
+        "singleLaneConventional": 0.8,
+        "multiLaneConventional": 0.9,
+        "expressway": 0.9,
+        "oversized": 1.1
+      },
+      "unit": "m (octagonal height)",
+      "metricValue": {
+        "singleLaneConventional": 0.8,
+        "multiLaneConventional": 0.9,
+        "expressway": 0.9,
+        "oversized": 1.1
+      },
+      "condition": "Dutch RVV 1990 Bord B7 octagonal STOP sign sizes per NEN 3381: 800 mm urban (Type I/II), 900 mm arterial/distributor, 1100 mm high-speed",
+      "source": "RVV 1990 Bijlage 1 (Bord B7) & NEN 3381 (Verkeersborden)",
+      "section": "RVV 1990 Bijlage 1 Bord B7; NEN 3381 Afmetingen",
+      "url": "https://wetten.overheid.nl/BWBR0004825",
+      "quote": "Bord B7 (Stop; verleen voorrang aan bestuurders op de kruisende weg), achthoekige uitvoering 800 mm / 900 mm.",
+      "applicability": "binding national",
+      "confidence": "primary-source-checked"
+    },
+    {
+      "id": "signal-mounting-height-over-roadway",
+      "topic": "signals",
+      "value": {
+        "min": 4.5,
+        "caMinGuidance": 4.6,
+        "maxTopGuidance": 7.0
+      },
+      "unit": "m",
+      "metricValue": {
+        "min": 4.5,
+        "caMinGuidance": 4.6,
+        "maxTopGuidance": 7.0
+      },
+      "condition": "Overhead traffic signal portal bottom clearance >= 4.50 m (4.60 m design guidance) per CROW Handboek Verkeersregelinstallaties",
+      "source": "CROW Handboek Verkeersregelinstallaties (VRI) & ASVV 2021",
+      "section": "VRI Doorrijhoogte (minimaal 4,50 m / ontwerp 4,60 m)",
+      "url": "https://www.crow.nl/thema-s/verkeer-en-vervoer/asvv",
+      "quote": "Boven de rijbaan geplaatste verkeerslichten houden een vrije doorrijhoogte van minimaal 4,50 m (ontwerpwaarde 4,60 m) aan.",
+      "applicability": "national guideline",
+      "confidence": "primary-source-checked"
+    },
+    {
+      "id": "signal-mounting-height-side",
+      "topic": "signals",
+      "value": {
+        "minAboveSidewalk": 2.2,
+        "minMedianNearSide": 1.5,
+        "maxVerticalFace": 5.5,
+        "maxHorizontalFace": 6.0
+      },
+      "unit": "m",
+      "metricValue": {
+        "minAboveSidewalk": 2.2,
+        "minMedianNearSide": 1.5,
+        "maxVerticalFace": 5.5,
+        "maxHorizontalFace": 6.0
+      },
+      "condition": "Near-side traffic signal head height: >= 2.20 m above footways/cycle paths, >= 1.50 m on traffic islands",
+      "source": "CROW Handboek Verkeersregelinstallaties (VRI) & ASVV 2021",
+      "section": "VRI Plaatsing lantaarns",
+      "url": "https://www.crow.nl/thema-s/verkeer-en-vervoer/asvv",
+      "quote": "Lantaarns boven voet- en fietspaden hebben een vrije onderdoorgangshoogte van minimaal 2,20 m.",
+      "applicability": "national guideline",
+      "confidence": "primary-source-checked"
+    },
+    {
+      "id": "signal-lateral-offset",
+      "topic": "signals",
+      "value": 0.6,
+      "unit": "m",
+      "metricValue": 0.6,
+      "condition": "Lateral clearance from curb face to near-side signal mast (0.60 m urban standard per CROW VRI)",
+      "source": "CROW Handboek Verkeersregelinstallaties (VRI) & ASVV 2021",
+      "section": "VRI Zijdelingse plaatsing",
+      "url": "https://www.crow.nl/thema-s/verkeer-en-vervoer/asvv",
+      "quote": "De zijdelingse afstand van verkeerslichten tot de kant van de rijbaan bedraagt standaard 0,60 m.",
+      "applicability": "national guideline",
+      "confidence": "primary-source-checked"
+    },
+    {
+      "id": "rail-crossing-stop-bar-setback",
+      "topic": "rail grade crossings",
+      "value": {
+        "minFromNearestRail": 5.0,
+        "upstreamFromGate": 2.5
+      },
+      "unit": "m",
+      "metricValue": {
+        "minFromNearestRail": 5.0,
+        "upstreamFromGate": 2.5
+      },
+      "condition": "Stop line setback ahead of Dutch level crossing (overweg / AHOB) or tram crossing: >= 5.0 m from nearest rail and 2.5 m ahead of barrier",
+      "source": "CROW ASVV 2021 & ProRail / CROW Richtlijn Overwegen",
+      "section": "Overwegen (stopstreep en opstelruimte voor spoorwegovergang)",
+      "url": "https://www.crow.nl/thema-s/verkeer-en-vervoer/asvv",
+      "quote": "De stopstreep bij een beveiligde overweg ligt ten minste 2,5 m voor de afsluitboom en 5,0 m uit de dichtstbijzijnde spoorstaaf.",
+      "applicability": "national guideline",
+      "confidence": "primary-source-checked"
+    },
+    {
+      "id": "gore-chevron-marking",
+      "topic": "pavement markings",
+      "value": {
+        "channelizingLineWidth": 0.2,
+        "chevronWidth": 0.5,
+        "spacingMin": 4.0,
+        "spacingTypical": 6.0,
+        "angleDeg": 45.0
+      },
+      "unit": "m (widths/spacing), deg (angle)",
+      "metricValue": {
+        "channelizingLineWidth": 0.2,
+        "chevronWidth": 0.5,
+        "spacingMin": 4.0,
+        "spacingTypical": 6.0,
+        "angleDeg": 45.0
+      },
+      "condition": "Dutch gore / verdrijvingsvlak (RVV 1990 Art. 77) & puntstuk markings: 0.20 m white boundary lines with 0.50 m white oblique/chevron bars at 45 deg",
+      "source": "RVV 1990 Art. 77 & CROW Richtlijn Bebakening en Markering",
+      "section": "RVV 1990 Art. 77 (Verdrijvingsvlak); CROW Markering Puntstukken",
+      "url": "https://wetten.overheid.nl/BWBR0004825",
+      "quote": "Bestuurders mogen geen gebruik maken van een verdrijvingsvlak; markering met witte schuine strepen van 0,50 m breed onder 45 graden.",
+      "applicability": "binding national",
+      "confidence": "primary-source-checked"
+    },
+    {
+      "id": "yield-line-shark-teeth",
+      "topic": "pavement markings",
+      "value": {
+        "baseMin": 0.5,
+        "baseMax": 0.5,
+        "heightMin": 0.5,
+        "heightMax": 0.7,
+        "spacingMin": 0.5,
+        "spacingMax": 0.5
+      },
+      "unit": "m",
+      "metricValue": {
+        "baseMin": 0.5,
+        "baseMax": 0.5,
+        "heightMin": 0.5,
+        "heightMax": 0.7,
+        "spacingMin": 0.5,
+        "spacingMax": 0.5
+      },
+      "condition": "Dutch haaientanden (RVV 1990 Art. 80 & CROW): white yield triangles with 0.50 m base, 0.50 m height in built-up urban areas (0.70 m outside built-up areas), 0.50 m spacing",
+      "source": "RVV 1990 Art. 80 & CROW ASVV 2021 / Richtlijn Bebakening en Markering",
+      "section": "RVV 1990 Art. 80 (Haaientanden); CROW Afmetingen haaientanden",
+      "url": "https://www.crow.nl/thema-s/verkeer-en-vervoer/asvv",
+      "quote": "Haaientanden hebben een basis van 0,50 m en een hoogte van 0,50 m binnen de bebouwde kom (0,70 m buiten de bebouwde kom).",
+      "applicability": "binding national",
+      "confidence": "primary-source-checked"
+    },
+    {
+      "id": "mini-roundabout-dome-max-diameter",
+      "topic": "roundabouts",
+      "value": {
+        "domeMinDiameter": 2.0,
+        "domeMaxDiameter": 4.0,
+        "domeMaxHeight": 0.1,
+        "inscribedDiameterMin": 14.0,
+        "inscribedDiameterMax": 26.0
+      },
+      "unit": "m",
+      "metricValue": {
+        "domeMinDiameter": 2.0,
+        "domeMaxDiameter": 4.0,
+        "domeMaxHeight": 0.1,
+        "inscribedDiameterMin": 14.0,
+        "inscribedDiameterMax": 26.0
+      },
+      "condition": "Dutch mini-rotonde traversable central island (CROW Publicatie 126 Eenheid in rotondes / ASVV 2021): up to 4.0 m traversable dome (<= 0.10 m rise), inscribed diameter 14 to 26 m",
+      "source": "CROW Publicatie 126 (Eenheid in rotondes) & CROW ASVV 2021",
+      "section": "Mini-rotondes en overrijdbare middeneilanden",
+      "url": "https://www.crow.nl/thema-s/verkeer-en-vervoer/asvv",
+      "quote": "Bij mini-rotondes met beperkte ruimte wordt een overrijdbaar middeneiland (diameter tot 4,0 m) toegepast.",
+      "applicability": "national guideline",
+      "confidence": "primary-source-checked"
+    },
+    {
+      "id": "pedestrian-refuge-island-min-width",
+      "topic": "pedestrian crossings",
+      "value": {
+        "minWidth": 2.0,
+        "preferredWidth": 2.5,
+        "cutThroughClearWidthMin": 1.8
+      },
+      "unit": "m",
+      "metricValue": {
+        "minWidth": 2.0,
+        "preferredWidth": 2.5,
+        "cutThroughClearWidthMin": 1.8
+      },
+      "condition": "Dutch pedestrian refuge island (vluchtheuvel / middengeleider) per CROW ASVV 2021: 2.00 m minimum depth in crossing direction (2.50 m preferred where cyclists cross)",
+      "source": "CROW ASVV 2021 (Aanbevelingen voor verkeersvoorzieningen binnen de bebouwde kom)",
+      "section": "Oversteekvoorzieningen / Middengeleiders en vluchtheuvels",
+      "url": "https://www.crow.nl/thema-s/verkeer-en-vervoer/asvv",
+      "quote": "Voor een veilige opstelruimte op een vluchtheuvel geldt een minimum breedte van 2,00 m (en 2,50 m bij intensief fietsverkeer).",
+      "applicability": "national guideline",
+      "confidence": "primary-source-checked"
+    },
+    {
+      "id": "ramp-meter-default-timing",
+      "topic": "ramp metering",
+      "value": {
+        "greenS": 2.0,
+        "redMinS": 2.0,
+        "cycleMinS": 4.0,
+        "cycleMaxS": 20.0,
+        "carsPerGreen": 1,
+        "stopLineSetbackFromSignal": 3.0
+      },
+      "unit": "s (intervals/cycle), count (carsPerGreen), m (stopLineSetbackFromSignal)",
+      "metricValue": {
+        "greenS": 2.0,
+        "redMinS": 2.0,
+        "cycleMinS": 4.0,
+        "cycleMaxS": 20.0,
+        "carsPerGreen": 1,
+        "stopLineSetbackFromSignal": 3.0
+      },
+      "condition": "Dutch motorway ramp metering (Rijkswaterstaat / CROW Toeritdosering TDI): 1 vehicle per green, 2.0 s green (2-3 s range), 4.0 to 20.0 s cycle (cycles > 20 s discouraged by CROW)",
+      "source": "Rijkswaterstaat / CROW Richtlijn Toeritdosering (TDI)",
+      "section": "Doseren: groentijd (2-3 s), cyclustijd (<= 20 s), 1 voertuig per groen",
+      "url": "https://www.crow.nl/",
+      "quote": "Bij een toeritdoseerinstallatie (TDI) bedraagt de groentijd 2 tot 3 seconden voor 1 voertuig per groenfase; cyclustijden boven 20 seconden zijn onwenselijk.",
+      "applicability": "national guideline",
       "confidence": "primary-source-checked"
     }
   ]

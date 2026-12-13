@@ -1,0 +1,19 @@
+sf-rail-platforms.json - San Francisco street rail platforms (boarding islands)
+
+Contains information from OpenStreetMap, which is made available here under the
+Open Database License (ODbL) 1.0: https://opendatacommons.org/licenses/odbl/1-0/
+© OpenStreetMap contributors - https://www.openstreetmap.org/copyright
+
+Source extract: https://download.bbbike.org/osm/bbbike/SanFrancisco/SanFrancisco.osm.gz
+Source sha256:  adf13b0a70df1c2d0134bf305a52d7589f0e8cd2d9ef3a06646102e60346c7ef
+City file:      public/data/sf/sf-city.json.gz (sha256 f1f41c398c24f6636c593a1aefb14e8e4d016b0a800d8f81d0fe7ad522639f1d), for its projection
+Produced by:    scripts/world-data/build-sf-rail-platforms.py (sf-rail-platforms-v1)
+Output sha256:  dfe452771d6c909f8a4337013ecea9dc766649099e22e1415503d56c40cadc17 (sf-rail-platforms.json)
+
+This file is a Derivative Database of OpenStreetMap: the closed platform ways that serve a
+tram or light rail above ground, their shelter, bench, tactile paving, wheelchair and ref tags,
+and their rings projected into the city file's frame. No names are carried. Any public use
+must keep this attribution and share derivative databases under the ODbL.
+
+Kept: 330 platforms; 25 open platform ways and 0 with nodes
+outside the extract left out.

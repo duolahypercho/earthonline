@@ -491,6 +491,10 @@ mod tests {
                 width_m: w, speed_limit_mps: 13.0, envelope: env,
                 left_change_legal: two_lanes && side == DrivingSide::Right,
                 right_change_legal: two_lanes && side == DrivingSide::Left,
+                approach_control: Default::default(),
+                in_roundabout: false,
+                roundabout_id: None,
+                no_lane_change_zones: vec![],
             },
             DrivableLane {
                 id: 3, corridor_id: 2, way_id: "Corridor".into(), level_id: 0,
@@ -498,6 +502,10 @@ mod tests {
                 centerline_3d: vec![[260.0, 0.0, 0.0], [420.0, 0.0, 0.0]],
                 width_m: w, speed_limit_mps: 13.0, envelope: env,
                 left_change_legal: false, right_change_legal: false,
+                approach_control: Default::default(),
+                in_roundabout: false,
+                roundabout_id: None,
+                no_lane_change_zones: vec![],
             },
         ];
         if two_lanes {
@@ -508,6 +516,10 @@ mod tests {
                 centerline_3d: vec![[0.0, 0.0, -w * s], [260.0, 0.0, -w * s]],
                 width_m: w, speed_limit_mps: 13.0, envelope: env,
                 left_change_legal: false, right_change_legal: false,
+                approach_control: Default::default(),
+                in_roundabout: false,
+                roundabout_id: None,
+                no_lane_change_zones: vec![],
             });
             lanes.push(DrivableLane {
                 id: 4, corridor_id: 2, way_id: "Corridor".into(), level_id: 0,
@@ -515,6 +527,10 @@ mod tests {
                 centerline_3d: vec![[260.0, 0.0, -w * s], [420.0, 0.0, -w * s]],
                 width_m: w, speed_limit_mps: 13.0, envelope: env,
                 left_change_legal: false, right_change_legal: false,
+                approach_control: Default::default(),
+                in_roundabout: false,
+                roundabout_id: None,
+                no_lane_change_zones: vec![],
             });
         }
         let shoulders = if with_shoulder {
@@ -540,10 +556,13 @@ mod tests {
                 conflicts: vec![],
                 emergency_corridor: rule,
                 emergency_shoulders: shoulders,
+                ..Default::default()
             },
             parking_map: Default::default(),
             pedestrian_graph: Default::default(),
             signal_plans: vec![],
+            signs: vec![],
+            signal_heads: vec![],
         }
     }
 

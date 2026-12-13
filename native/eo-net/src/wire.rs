@@ -357,6 +357,10 @@ pub fn read_player_state(data: &[u8]) -> Result<PlayerState, Truncated> {
         kerb_step_lift: r.f64()?,
         kerb_hold_steps: r.u32()?,
         kerb_blocked_steps: r.u32()?,
+        // (`--jump-assist`) not on the wire: network play steps every player without the jump
+        // assist (eo-app net.rs accepts the switch and leaves it off), so both windows stay 0
+        coyote_steps: 0,
+        jump_buffer_steps: 0,
     };
     let momentum = [r.f64()?, r.f64()?, r.f64()?, r.f64()?];
     let momentum_last = opt2(&mut r)?;

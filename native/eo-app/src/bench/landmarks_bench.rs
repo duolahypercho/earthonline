@@ -22,7 +22,8 @@ fn signed(world: &World, x: f32, z: f32) -> Option<f32> {
     world.water.as_ref().map(|w| w.field.signed_at(x as f64, z as f64) as f32)
 }
 
-fn ground(world: &World, x: f32, z: f32) -> f32 {
+/// The drawn ground: the street's surface where it has one, else the elevation (the vegetation paths stand on it too).
+pub(super) fn ground(world: &World, x: f32, z: f32) -> f32 {
     match &world.street {
         Some(s) => s.world.surface_at(x as f64, z as f64, None) as f32,
         None => world.elevation.ground(x as f64, z as f64) as f32,

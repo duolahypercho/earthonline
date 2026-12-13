@@ -19,7 +19,7 @@ fn world() -> PropsWorld {
     let street = eo_props::load_street_world(&paths).unwrap();
     let std = eo_props::Standards::load(&eo_data::CaStandards::load(&paths).unwrap()).unwrap();
     let w = PropsWorld::new(street, std::sync::Arc::new(eo_props::JsProps::load().unwrap()), std);
-    w.install_furniture(&city.buildings).unwrap();
+    crate::installing(|| w.install_furniture(&city.buildings)).unwrap();
     eo_props::overhead::install(&w, eo_props::overhead::DropBuilding::from_city(&city.buildings)).unwrap();
     w
 }

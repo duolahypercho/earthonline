@@ -155,8 +155,67 @@ pub const GALVANISED_SHARE: f64 = 0.5;
 /// The size of the cells a finish is drawn by, so the poles of one junction mostly agree (m).
 pub const FINISH_CELL_M: f64 = 48.0;
 
+static CORRIDOR_FINISHES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// `--signal-corridor-finishes` (eo-app: on with `--streetscape` unless
+/// `--no-signal-corridor-finishes`; off by default): [`finish_at`] gives the two corridors the
+/// global street creator's merge named (the Embarcadero teal, the US-101 / Cesar Chavez
+/// galvanised steel) their finish by a box of plan coordinates. Off: every spot by the 48 m hash,
+/// as before the merge. The boxes are site coordinates, not a survey of the poles: a sourced
+/// finish per pole (a survey or an open photo record per corridor) is owed before this turns on
+/// outside `--streetscape`.
+pub fn set_corridor_finishes(on: bool) {
+    CORRIDOR_FINISHES.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether `--signal-corridor-finishes` is on.
+pub fn corridor_finishes() -> bool {
+    CORRIDOR_FINISHES.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+static FIT_NAME_BLADES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// `--fit-name-blades` (eo-app: on with `--streetscape` unless `--no-fit-name-blades`; off by
+/// default): a mast arm's Street Name sign too long for the gap between its heads is drawn
+/// scaled down to fit (to 0.45 of its size at the least) instead of left off. Off: left off, as
+/// before the global street creator's merge. CA MUTCD 2D.43 sizes the legend by the street's
+/// speed; a scaled blade is under that size, so it stays opt-in.
+pub fn set_fit_name_blades(on: bool) {
+    FIT_NAME_BLADES.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether `--fit-name-blades` is on.
+pub fn fit_name_blades() -> bool {
+    FIT_NAME_BLADES.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// True when `(x, z)` lies on the Embarcadero waterfront corridor where signal poles & mast arms
+/// carry SF verdigris/teal painted finish (`0 = "painted"`, rendered in verdigris teal under
+/// `--streetscape-look`).
+pub fn is_embarcadero_teal_corridor(x: f64, z: f64) -> bool {
+    let s = eo_data::groundscale::scale();
+    let (fu, fv) = crate::embarcadero_props::ferry_uv(x, z);
+    fu >= -450.0 * s && fu <= 1200.0 * s && fv >= -35.0 * s && fv <= 95.0 * s
+}
+
 /// The finish (index into [`FINISHES`]) of a pole standing at (x, z).
+///
+/// The Embarcadero waterfront corridor takes SF verdigris/teal painted signal poles & mast
+/// arms (`0 = "painted"`, `embarcadero_mission` Pin ③); the US-101 / Cesar Chavez / Bayshore
+/// freeway corridor takes bare galvanised steel (`1 = "galvanised"`, `bayshore_hairball` Pin ⑥);
+/// all other SF cells follow the deterministic 48 m spatial hash. The two corridors only with
+/// `--signal-corridor-finishes` ([`corridor_finishes`]); off, every cell by the hash.
 pub fn finish_at(x: f64, z: f64) -> u8 {
+    if corridor_finishes() {
+        let s = eo_data::groundscale::scale();
+        if is_embarcadero_teal_corridor(x, z) {
+            return 0;
+        }
+        // US-101 / Cesar Chavez / Bayshore highway corridor ("Hairball").
+        if x >= 950.0 * s && x <= 1650.0 * s && z >= 2850.0 * s && z <= 3650.0 * s {
+            return 1;
+        }
+    }
     let (cx, cz) = ((x / FINISH_CELL_M).floor() as i64, (z / FINISH_CELL_M).floor() as i64);
     let mut h = (cx as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (cz as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F);
     h ^= h >> 31;
@@ -565,11 +624,37 @@ pub fn hardware(props: &[Prop], fittings: &[crate::signals::Fitting], d: &Dims, 
         match ft {
             crate::signals::Fitting::NameSign { arm, yaw, gap, facing, legend } => {
                 let Some(ns) = o.name_signs else { continue };
-                let Some(&(face, [w, h])) = ns.faces.get(legend) else { continue };
-                let Some(&(_, a)) = arms.iter().find(|(_, a)| (a.pos[0] - arm[0]).hypot(a.pos[2] - arm[2]) < 0.05 && (a.yaw - yaw).abs() < 1e-6) else { continue };
-                if gap[1] - gap[0] < w + 2.0 * SIGN_CLEAR_M {
+                let Some(&(face, [w0, h0])) = ns.faces.get(legend) else { continue };
+                // Freestanding Caltrans highway guide (`HWY:*`) & low-clearance (`CLR:*`) plates
+                // carry their real plate `[width, height]` in `gap` and centre world `[x, y, z]` in `arm`.
+                if legend.starts_with("HWY:") || legend.starts_with("CLR:") {
+                    out.plates.push(Plate {
+                        pos: *arm,
+                        yaw: *facing,
+                        scale: [gap[0] as f32, gap[1] as f32, 1.0],
+                        face,
+                    });
                     continue;
                 }
+                let Some(&(_, a)) = arms.iter().find(|(_, a)| (a.pos[0] - arm[0]).hypot(a.pos[2] - arm[2]) < 0.05 && (a.yaw - yaw).abs() < 1e-6) else { continue };
+                let avail = gap[1] - gap[0] - 2.0 * SIGN_CLEAR_M;
+                if !fit_name_blades() && avail < w0 {
+                    continue;
+                }
+                if fit_name_blades() && avail < 0.85 {
+                    continue;
+                }
+                // (`--fit-name-blades`) Fit long corridor street-name blades (e.g. "THE
+                // EMBARCADERO") into tighter mast-arm spans rather than dropping the blade.
+                let (w, h) = if avail < w0 {
+                    let s = (avail / w0).clamp(0.45, 1.0);
+                    if w0 * s > avail + 1e-6 {
+                        continue;
+                    }
+                    (w0 * s, (h0 * s).max(0.32_f64.min(h0)))
+                } else {
+                    (w0, h0)
+                };
                 let xc = (gap[0] + gap[1]) / 2.0;
                 let (s, c) = a.yaw.sin_cos();
                 let at = |x: f64| [a.pos[0] + c * x, a.pos[2] - s * x];

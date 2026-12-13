@@ -135,6 +135,7 @@ mod occlusion_check; // occlusion
 mod sky_shots; // sky bench paths and sky metadata
 mod street_bench;
 mod structures_bench; // the grade-separated roads' paths (`--structures`)
+mod veg_bench; // the vegetation paths (`--segments veg`, VEGETATION-PLAN 8.2)
 mod view_bench;
 mod water_bench; // water
 pub(crate) use water_bench::dive_camera;
@@ -452,6 +453,7 @@ fn segments(world: &World, args: &Args, aspect: f32, far: f32) -> Vec<Segment> {
     .chain(structures_bench::freeway_drive_segment(world, frames, aspect, far)) // structures: None without built decks
     .chain(structures_bench::under_viaduct_segment(world, frames, aspect, far))
     .chain(landmarks_bench::segments(world, frames, aspect, far)) // landmarks
+    .chain(veg_bench::segments(world, args, frames, aspect, far)) // (`--segments veg` or their names) none by default
     .chain(view_bench::turn_segments(world, frames, args.warmup, aspect, far))
     .chain(subway_segment(world, frames, aspect, far)) // (`--subway`) None without the stations
     .collect()
@@ -636,11 +638,11 @@ fn settle_p(ctx: &GpuContext, renderer: &Renderer, world: &World, models: &mut M
         }
         if t.elapsed().as_secs_f64() > timeout_s {
             // say what never settled instead of passing silently.
-            eprintln!("settle: timed out after {timeout_s:.0} s at eye ({:.0}, {:.0}, {:.0}): {}, props settled {} {}", cam.eye.x, cam.eye.y, cam.eye.z, models.unsettled(), props.as_deref().is_none_or(|p| p.settled()), renderer.ambient.unsettled());
+            eprintln!("settle: timed out after {timeout_s:.0} s at eye ({:.0}, {:.0}, {:.0}): {}, props settled {}{} {}", cam.eye.x, cam.eye.y, cam.eye.z, models.unsettled(), props.as_deref().is_none_or(|p| p.settled()), props.as_deref().map(|p| p.unsettled()).unwrap_or_default(), renderer.ambient.unsettled());
             break;
         }
         if t.elapsed().as_secs_f64() > next_note_s {
-            eprintln!("settle: still waiting after {next_note_s:.0} s: {}, props settled {} {}", models.unsettled(), props.as_deref().is_none_or(|p| p.settled()), renderer.ambient.unsettled());
+            eprintln!("settle: still waiting after {next_note_s:.0} s: {}, props settled {}{} {}", models.unsettled(), props.as_deref().is_none_or(|p| p.settled()), props.as_deref().map(|p| p.unsettled()).unwrap_or_default(), renderer.ambient.unsettled());
             next_note_s += 60.0;
         }
         // Pumping faster lands sooner only what this thread writes or evicts a
@@ -662,6 +664,9 @@ fn settle_p(ctx: &GpuContext, renderer: &Renderer, world: &World, models: &mut M
 pub fn run(args: &Args, process_start: Instant) -> Result<()> {
     shots::preflight()?; // a shots file that does not parse stops here, before the world loads
     SETTLE_PACE.store(args.perf.settle_pace, std::sync::atomic::Ordering::Relaxed);
+    // (`--one-cascade C`, refused by the parser outside the timed paths) before the renderer
+    // starts: every frame after the first refreshes that sun cascade alone
+    eo_render::look::set_one_cascade(args.perf.one_cascade);
     // the render thread above normal (workers lower themselves when started).
     hitch::set_worker_priority_lowered(args.perf.thread_priority);
     let raised = args.perf.thread_priority && hitch::raise_render_thread();
@@ -721,10 +726,11 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
         None => (&color_view, None),
     };
     let aspect = w as f32 / h as f32;
+    let skip_segments = shots::requested().is_some() || args.capture_park;
     let t_s = Instant::now();
-    let mut segs = segments(&world, args, aspect, args.far);
+    let mut segs = if skip_segments { Vec::new() } else { segments(&world, args, aspect, args.far) };
     // the night, rain and fog paths (the same cameras under another hour or weather).
-    if !args.perf.occlusion_check {
+    if !skip_segments && !args.perf.occlusion_check {
         segs.extend(sky_shots::extra_segments(segments(&world, args, aspect, args.far)));
     }
     // `EO_BENCH_POSES=<pose file>` (the `EO_CAPTURE_POSES` format, or a `--shots` file such as
@@ -811,9 +817,10 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
             let cam = crate::park::roman_bridge_camera(&world, aspect, args.far);
             segs.push(Segment { name: "park_roman_bridge", description: "Close-up oblique view of the Roman Bridge across Blue Heron Lake".into(), camera: Box::new(move |_, _| cam), frames: args.frames, paced: false, streams: false });
         }
-        segs.retain(|s| only.iter().any(|o| o == s.name));
+        // (`--segments veg`) the vegetation paths by their group's name too
+        segs.retain(|s| only.iter().any(|o| o == s.name) || veg_bench::in_group(only, s.name));
     }
-    anyhow::ensure!(!segs.is_empty() || args.capture_park, "no matching benchmark path");
+    anyhow::ensure!(!segs.is_empty() || skip_segments, "no matching benchmark path");
     // `--shots` / `--scene-cards`: stream in at the first shot, not at the first path.
     let first_cam = if args.capture_park { crate::park::cameras(&world, aspect, args.far)[0].1 } else { shots::first_camera(&world, args, aspect)?.unwrap_or_else(|| (segs[0].camera)(0, args.warmup + segs[0].frames)) };
     let mut models = ModelRuntime::start(&mut world, args, bases, first_cam.eye, process_start);
@@ -2251,6 +2258,8 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
     // the quality tier and the budget the checks used; every lighting option.
     out["settings"]["quality"] = json!(args.quality.name());
     out["settings"]["budget_ms"] = json!(budget_ms);
+    // (`--one-cascade C`) the one sun cascade every frame refreshed, for every caster; null: the usual rotation
+    out["settings"]["one_cascade"] = json!(eo_render::look::one_cascade());
     out["lighting"] = crate::quality::lighting_json(args);
     out["rt"] = crate::quality::rt_json(args, &renderer); // (`--rt-gi`, `--rt-reflect`, `--glass-rt`, `--rt-shadows`) whether the passes ran, their settings and what they traced
     out["glass_rt"] = serde_json::json!(args.look.glass_rt); // true 3D hardware ray-traced glass reflections (`--glass-rt`)
@@ -2287,7 +2296,12 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
     out["road_wear"] = serde_json::json!(street_pbr_on || crate::road_wear()); // the lanes' traffic wear (`--road-wear`)
     out["pavement_age"] = serde_json::json!(street_pbr_on || crate::pavement_age()); // the pavement by the city's survey (`--pavement-age`)
     out["streetscape"] = serde_json::json!(eo_street::options::streetscape()); // worldwide streetscape layout & semantics (`--streetscape`)
+    out["streetscape_far_lod"] = serde_json::json!(eo_street::options::streetscape_far_lod()); // streetscape far/coarse static levels (`--streetscape-far-lod`)
+    out["auto_merge_gaps"] = serde_json::json!(eo_street::options::auto_merge_gaps()); // Phase I safe auto-merge (`--no-auto-merge`)
+    out["procedural_signs"] = serde_json::json!(eo_street::options::procedural_signs()); // S7/props procedural traffic signs (`--no-procedural-signs`)
+    out["streetscape_traffic_laws"] = serde_json::json!(eo_street::options::streetscape_traffic_laws()); // StreetContract traffic laws (`--no-streetscape-traffic-laws`)
     out["streetscape_look"] = serde_json::json!(crate::streetscape_look()); // layout-driven street/sidewalk PBR (`--streetscape-look`)
+    out["aged_signs"] = serde_json::json!(crate::aged_signs()); // physically weathered traffic & storefront signage (`--aged-signs`)
     out["smooth_curb_step"] = serde_json::json!(crate::smooth_curb_step()); // smooth angled pedestrian curb traversal (`--smooth-curb-step`)
     out["sidewalk_blend"] = serde_json::json!(eo_street::options::sidewalk_blend()); // walkable sidewalk-to-ground blending (`--sidewalk-blend`)
     out["driveway_cuts"] = serde_json::json!(eo_street::options::driveway_cuts()); // 3D depressed driveway & lot curb cuts (`--driveway-cuts`)
@@ -2714,7 +2728,26 @@ pub(crate) fn capture(
     for _ in 0..20 {
         draw(ctx, renderer, attach, resolve, depth, cam);
     }
-    write_capture(ctx, color, path)
+    write_capture(ctx, color, path)?;
+    write_scene_light(ctx, renderer, path).map(|_| ())
+}
+
+/// (`--scene-light-capture`, plan step CA0) Beside the PNG `png` just written, the
+/// frame's scene light (`<stem>.scene.pfm`, linear cd/m2) and its record
+/// (`<stem>.scene.json`: units, exposure, the meter); returns the record. Off:
+/// nothing is read or written (Null).
+pub(crate) fn write_scene_light(ctx: &GpuContext, renderer: &Renderer, png: &std::path::Path) -> Result<serde_json::Value> {
+    if !eo_render::scene_light::enabled() {
+        return Ok(serde_json::Value::Null);
+    }
+    let s = eo_render::scene_light::read(ctx, renderer)?;
+    let pfm = png.with_extension("scene.pfm");
+    s.write_pfm(&pfm)?;
+    let mut rec = s.record();
+    rec["png"] = serde_json::json!(png.file_name().map(|n| n.to_string_lossy().to_string()));
+    std::fs::write(png.with_extension("scene.json"), serde_json::to_string_pretty(&rec)?)?;
+    eprintln!("scene-light: {} ({}x{}, ev100_hour {:?}, gain {:?})", pfm.display(), s.width, s.height, rec["ev100_hour"], rec["cam_state"]["gain"]);
+    Ok(rec)
 }
 
 /// The offscreen colour target written to `path` as a PNG.

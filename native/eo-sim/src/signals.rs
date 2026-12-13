@@ -865,12 +865,14 @@ mod tests {
             TurnArc {
                 id: 101, junction_id: 1, from_lane_id: 1, to_lane_id: 2, movement: TurnMovement::Left,
                 points_3d: vec![[0.0, 0.0, 0.0], [10.0, 0.0, -10.0]], envelope: env,
-                yields_to_crosswalks: vec![201],
+                yields_to_crosswalks: vec![201], yields_to_crossbikes: vec![],
+                protected_arrow_only: false, legal: true,
             },
             TurnArc {
                 id: 102, junction_id: 1, from_lane_id: 3, to_lane_id: 4, movement: TurnMovement::Through,
                 points_3d: vec![[0.0, 0.0, 0.0], [0.0, 0.0, -20.0]], envelope: env,
-                yields_to_crosswalks: vec![201],
+                yields_to_crosswalks: vec![201], yields_to_crossbikes: vec![],
+                protected_arrow_only: false, legal: true,
             },
         ];
         let conflicts = vec![TurnConflict { arc_a: 101, arc_b: 102, point_xz: [0.0, -5.0] }];

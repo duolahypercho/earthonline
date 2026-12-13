@@ -73,6 +73,59 @@ fn mip_chain(base: Vec<u8>, res: usize, srgb: bool) -> Vec<Vec<u8>> {
     chain
 }
 
+/// The crack mask cooked into the asphalt set's albedo alpha (eo-render
+/// street_render.rs `--no-street-scan-cracks`): where the scan's luminance,
+/// box-averaged over `size_tiles` of its tile, is under `ratio[0]` of the
+/// scan's mean it is all crack, over `ratio[1]` none (a smoothstep between).
+/// Its coverage `w` is stored as alpha `255 - round(CRACK_ALPHA_SPAN * w)`, so
+/// the mip chain's linear average of alpha is the share of a footprint that is
+/// crack, and alpha never falls under the shader's ready gate (0.5).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CrackMask {
+    /// The mask's box (a share of the scan's tile: its size in metres over the tile's metres).
+    pub size_tiles: f64,
+    /// All crack under the first luminance ratio, none over the second.
+    pub ratio: [f32; 2],
+}
+
+/// The alpha steps a full crack takes off 255 (alpha stays at 128 or over: the ready gate is 0.5).
+pub const CRACK_ALPHA_SPAN: f32 = 127.0;
+
+/// Cooks `mask` into the alpha of `albedo` (RGBA8, sRGB, `res` x `res`, one
+/// periodic tile): the crack coverage, as `CrackMask` says.
+pub fn crack_coverage(albedo: &mut [u8], res: usize, mask: CrackMask) {
+    let lut: Vec<f64> = (0..256).map(|i| srgb_to_linear(i as f32 / 255.0) as f64).collect();
+    let n = res * res;
+    let luma: Vec<f64> = (0..n)
+        .map(|i| 0.2126 * lut[albedo[i * 4] as usize] + 0.7152 * lut[albedo[i * 4 + 1] as usize] + 0.0722 * lut[albedo[i * 4 + 2] as usize])
+        .collect();
+    let mean = luma.iter().sum::<f64>() / n as f64;
+    let k = ((mask.size_tiles * res as f64).round() as usize).clamp(1, res);
+    // a periodic box of k texels (the tile repeats): a summed-area table over the tile and k more
+    let w = res + k;
+    let mut sat = vec![0f64; (w + 1) * (w + 1)];
+    for y in 0..w {
+        let mut row = 0.0;
+        for x in 0..w {
+            row += luma[(y % res) * res + (x % res)];
+            sat[(y + 1) * (w + 1) + x + 1] = sat[y * (w + 1) + x + 1] + row;
+        }
+    }
+    let area = (k * k) as f64 * mean.max(1e-6);
+    let (lo, hi) = (mask.ratio[0] as f64, mask.ratio[1] as f64);
+    let at = |x: usize, y: usize| sat[y * (w + 1) + x];
+    for y in 0..res {
+        for x in 0..res {
+            // the box centred on the texel, its corner wrapped into the tile (the table runs k past it)
+            let (x0, y0) = ((x + res - k / 2) % res, (y + res - k / 2) % res);
+            let s = at(x0 + k, y0 + k) - at(x0, y0 + k) - at(x0 + k, y0) + at(x0, y0);
+            let t = ((s / area - lo) / (hi - lo)).clamp(0.0, 1.0);
+            let cover = 1.0 - t * t * (3.0 - 2.0 * t);
+            albedo[(y * res + x) * 4 + 3] = (255.0 - (CRACK_ALPHA_SPAN as f64 * cover).round()) as u8;
+        }
+    }
+}
+
 fn read_verified(repo_root: &Path, rel: &str, sha256: &str) -> Result<Vec<u8>> {
     let p = repo_root.join(rel);
     let bytes = std::fs::read(&p).with_context(|| format!("reading {}", p.display()))?;
@@ -151,15 +204,25 @@ pub fn load_set(repo_root: &Path, id: &str, provenance: &str, diffuse: &str, nra
 }
 
 const CACHE_VERSION: &str = "street-maps-v1";
+/// The crack cook's own version (`crack_coverage`), in the key only when a mask is cooked.
+const CRACK_COOK_VERSION: &str = "crack-coverage-v1";
 
 /// `load`, through a cache of the decoded mip chains under
 /// `cache_dir/street-maps/` keyed by the source files' digests (the files'
 /// SHA-256 are still checked against their provenance on every cook; a cache
 /// hit skips the decode). A damaged cache file is refused and re-cooked.
-pub fn load_cached(repo_root: &Path, sets: &[(&str, &str, &str, &str); 2], cache_dir: Option<&Path>) -> Result<(StreetMaps, bool)> {
+/// `cracks`: the crack mask cooked into the first set's (the asphalt's) albedo
+/// alpha, in the key with its own version; `None` keys and cooks as before.
+pub fn load_cached(repo_root: &Path, sets: &[(&str, &str, &str, &str); 2], cache_dir: Option<&Path>, cracks: Option<CrackMask>) -> Result<(StreetMaps, bool)> {
     let t = std::time::Instant::now();
     let mut key = Sha256::new();
     key.update(CACHE_VERSION.as_bytes());
+    if let Some(c) = cracks {
+        key.update(CRACK_COOK_VERSION.as_bytes());
+        key.update(c.size_tiles.to_le_bytes());
+        key.update(c.ratio[0].to_le_bytes());
+        key.update(c.ratio[1].to_le_bytes());
+    }
     let mut metas = vec![];
     for (id, prov, d, n) in sets {
         let pj: serde_json::Value = serde_json::from_slice(&std::fs::read(repo_root.join(prov)).with_context(|| format!("reading {prov}"))?)?;
@@ -182,7 +245,7 @@ pub fn load_cached(repo_root: &Path, sets: &[(&str, &str, &str, &str); 2], cache
             }
         }
     }
-    let m = load(repo_root, sets)?;
+    let m = load_with(repo_root, sets, cracks)?;
     if let Some(f) = &file {
         let _ = std::fs::create_dir_all(f.parent().unwrap());
         let mut out: Vec<u8> = vec![];
@@ -368,13 +431,23 @@ fn facade_atlas_cell_decode(repo_root: &Path, prov: &serde_json::Value, prov_pat
 
 /// Both sets as GPU-ready layers (asphalt, concrete), decoded on two threads.
 pub fn load(repo_root: &Path, sets: &[(&str, &str, &str, &str); 2]) -> Result<StreetMaps> {
+    load_with(repo_root, sets, None)
+}
+
+/// `load`, with `cracks` (if any) cooked into the first set's (the asphalt's) albedo alpha.
+pub fn load_with(repo_root: &Path, sets: &[(&str, &str, &str, &str); 2], cracks: Option<CrackMask>) -> Result<StreetMaps> {
     let t = std::time::Instant::now();
     let results: Vec<Result<(StreetMapSet, usize, Vec<Vec<u8>>, Vec<Vec<u8>>)>> = std::thread::scope(|s| {
         let hs: Vec<_> = sets
             .iter()
-            .map(|(id, prov, d, n)| {
+            .enumerate()
+            .map(|(i, (id, prov, d, n))| {
+                let cracks = cracks.filter(|_| i == 0);
                 s.spawn(move || {
-                    let (set, res, albedo, nra) = load_set(repo_root, id, prov, d, n)?;
+                    let (set, res, mut albedo, nra) = load_set(repo_root, id, prov, d, n)?;
+                    if let Some(c) = cracks {
+                        crack_coverage(&mut albedo, res, c);
+                    }
                     let (a, b) = std::thread::scope(|s2| {
                         let ha = s2.spawn(move || mip_chain(albedo, res, true));
                         let hb = s2.spawn(move || mip_chain(nra, res, false));
@@ -399,4 +472,64 @@ pub fn load(repo_root: &Path, sets: &[(&str, &str, &str, &str); 2]) -> Result<St
     }
     out.load_ms = t.elapsed().as_secs_f64() * 1e3;
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A uniform grey tile crossed by one dark vertical line `width` texels wide from column 20.
+    fn tile_with_line(res: usize, width: usize) -> Vec<u8> {
+        let (grey, dark) = (180u8, 40u8);
+        let mut albedo = vec![0u8; res * res * 4];
+        for y in 0..res {
+            for x in 0..res {
+                let v = if (20..20 + width).contains(&x) { dark } else { grey };
+                albedo[(y * res + x) * 4..][..4].copy_from_slice(&[v, v, v, 255]);
+            }
+        }
+        albedo
+    }
+
+    fn cover(a: u8) -> f32 {
+        (255.0 - a as f32) / CRACK_ALPHA_SPAN
+    }
+
+    /// At a one-texel box the cook marks a dark line all crack and the rest none, leaves the
+    /// colour alone, keeps alpha at or over the ready gate, and the mip chain's alpha averages
+    /// to the line's share of each footprint (what the shader reads as coverage).
+    #[test]
+    fn crack_coverage_marks_the_line_and_mips_average_it() {
+        let res = 64;
+        let mut albedo = tile_with_line(res, 4);
+        let rgb = |a: &[u8]| a.chunks(4).flat_map(|p| [p[0], p[1], p[2]]).collect::<Vec<u8>>();
+        let before = rgb(&albedo);
+        crack_coverage(&mut albedo, res, CrackMask { size_tiles: 1.0 / res as f64, ratio: [0.40, 0.58] });
+        assert_eq!(rgb(&albedo), before, "the colour is untouched");
+        assert!(albedo.chunks(4).all(|p| p[3] >= 128), "alpha never under the ready gate");
+        let alpha = |x: usize| albedo[(7 * res + x) * 4 + 3];
+        assert_eq!((alpha(19), alpha(20), alpha(23), alpha(24)), (255, 128, 128, 255), "the line, and only the line");
+        let chain = mip_chain(albedo, res, true);
+        // mip 2 (4 texels to one): the line fills texel 5 and none of texel 6
+        let (m2, r2) = (&chain[2], res >> 2);
+        assert!((cover(m2[(3 * r2 + 5) * 4 + 3]) - 1.0).abs() < 0.01);
+        assert!(cover(m2[(3 * r2 + 6) * 4 + 3]) < 0.01);
+        // the last mip: the line's share of the tile
+        let share = cover(chain.last().unwrap()[3]);
+        assert!((share - 4.0 / res as f32).abs() < 0.01, "the tile's coverage {share} is the line's share");
+    }
+
+    /// The mask's box sets the narrowest crack: a line as wide as the box is crack at its middle,
+    /// a line a quarter of it is averaged away (binder specks and hairlines under the box).
+    #[test]
+    fn crack_coverage_box_sets_the_narrowest_crack() {
+        let res = 64;
+        let mask = CrackMask { size_tiles: 4.0 / res as f64, ratio: [0.40, 0.58] };
+        let mut wide = tile_with_line(res, 4);
+        crack_coverage(&mut wide, res, mask);
+        assert_eq!(wide[(7 * res + 22) * 4 + 3], 128, "the box over the wide line: all crack");
+        let mut thin = tile_with_line(res, 1);
+        crack_coverage(&mut thin, res, mask);
+        assert!(thin.chunks(4).all(|p| p[3] == 255), "a line a quarter of the box is no crack");
+    }
 }

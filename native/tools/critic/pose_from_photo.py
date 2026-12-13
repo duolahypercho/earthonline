@@ -13,8 +13,10 @@
 - Hour and day: the camera's local time (with its OffsetTimeOriginal, else
   assumed US Pacific with daylight saving), or the GPS UTC stamp, converted to
   the game's fixed UTC-7 (common.GAME_UTC_OFFSET_H).
-The card written has `_place` (for capture_round.py place-eyes) and the hour
-and day; pitch defaults to the card's (EXIF has none). Refine with pose_fit.py.
+The card written has `geo_eye` (the v2 cards' pose; eo-app stands the eye
+over the drawn street surface), `_place` (for capture_round.py place-eyes)
+and the hour and day; pitch defaults to the card's (EXIF has none). Refine
+with pose_fit.py, then check the framing with cards_check.py.
 """
 
 import argparse
@@ -25,6 +27,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import cards_check  # noqa: E402
 import common  # noqa: E402
 import photoref_lib as pl  # noqa: E402
 
@@ -103,7 +106,7 @@ def exif_of_row(row):
 
 
 def pose(ex, card=None, aspect=16 / 9.0):
-    place = (card or {}).get("_place") or {}
+    place = (card or {}).get("_place") or (card or {}).get("geo_eye") or {}
     notes = []
     heading = ex.get("GPSImgDirection")
     if heading is not None:
@@ -117,7 +120,8 @@ def pose(ex, card=None, aspect=16 / 9.0):
     if ex.get("focal_35mm") and ex.get("width") and ex.get("height"):
         fov = vfov_from_35mm(ex["focal_35mm"], ex["width"], ex["height"], aspect)
     else:
-        fov = place.get("fov")
+        # eo-app's order: the card's top-level fov, then its pose's
+        fov = (card or {}).get("fov", place.get("fov"))
         notes.append("no 35 mm-equivalent focal length: the card's field of view (fit it with pose_fit.py)")
     local = pl.parse_exif_datetime(ex.get("DateTimeOriginal"))
     off = pl.parse_offset(ex.get("OffsetTimeOriginal")) if ex.get("OffsetTimeOriginal") else None
@@ -128,10 +132,14 @@ def pose(ex, card=None, aspect=16 / 9.0):
     if lat is None:
         lat, lon = place.get("lat"), place.get("lon")
         notes.append("no GPS: the card's place")
+    # the card's own eye height, else the gate's (cards_check.EYE_HEIGHT_M, eo-app bench.rs)
+    height = place.get("height_m") if isinstance(place.get("height_m"), (int, float)) else cards_check.EYE_HEIGHT_M
+    stand = {"lat": lat, "lon": lon, "heading": round(heading, 2) if heading is not None else None,
+             "pitch": place.get("pitch", 0.0), "fov": round(fov, 2) if fov else None, "height_m": height}
     return {
-        "_place": {"lat": lat, "lon": lon, "heading": round(heading, 2) if heading is not None else None,
-                   "pitch": place.get("pitch", 0.0), "fov": round(fov, 2) if fov else None, "height_m": 1.6,
-                   "source": "pose_from_photo: " + ("; ".join(notes) or "EXIF")},
+        # the v2 cards' pose (eo-app geo_eye: the eye height_m over the drawn street surface), when the photo or card gives all of it
+        **({"geo_eye": dict(stand)} if all(stand[k] is not None for k in ("lat", "lon", "heading", "fov")) else {}),
+        "_place": {**stand, "source": "pose_from_photo: " + ("; ".join(notes) or "EXIF")},
         "time_of_day": gt["hour"] if gt else (card or {}).get("time_of_day"),
         "day_of_year": gt["day_of_year"] if gt else (card or {}).get("day_of_year"),
         "_time": gt, "_notes": notes,

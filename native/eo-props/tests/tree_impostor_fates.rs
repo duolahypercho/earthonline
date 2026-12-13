@@ -17,11 +17,16 @@ fn world() -> PropsWorld {
     let city = eo_data::City::load(&paths).unwrap();
     let street = eo_props::load_street_world(&paths).unwrap();
     let std = eo_props::Standards::load(&eo_data::CaStandards::load(&paths).unwrap()).unwrap();
+    let _switches = crate::furniture_switches();
     set_tree_keep(true);
     set_tree_sizes(true);
     set_tree_species(true);
     let w = PropsWorld::new(street, Arc::new(eo_props::JsProps::load().unwrap()), std);
     w.install_furniture(&city.buildings).unwrap();
+    // read at the install: set back, so the tests run after it install as they would alone.
+    set_tree_keep(false);
+    set_tree_sizes(false);
+    set_tree_species(false);
     w
 }
 

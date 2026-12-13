@@ -25,6 +25,20 @@ lands and listed with its URL, retrieval time, bytes and SHA-256.
 Files land in <root>/<area>/ept-data/; <root>/<area>/PROVENANCE.json lists
 them. The hill builder's tree cook (`cargo run --release -p eo-hills --example
 cook -- trees`) reads those folders.
+
+A box is a ground square instead of a green: `--box NAME LAT LON HALF` (HALF
+in ground metres each way from the centre, on the plan the footprints use),
+or `--district NAME` for one of `DISTRICTS`, the street districts the
+frontage survey measures stairs, walls and garage warps in
+(investigation `frontage-design-v2.md` 12.1, row 1a). A box takes every node
+that meets it, at every depth unless `--max-depth` is given (full density:
+the stair fit needs the deepest points), and writes `manifest.json` (the
+area's centre and half side, its Web Mercator box, and per file its path,
+points, bytes and SHA-256), which `eo-kit`'s `lidar_survey`, `yard_survey`
+and `frontage_survey` read and check:
+
+    python3 -I native/tools/fetch-lidar.py --district alamo-steiner --dry-run
+    python3 -I native/tools/fetch-lidar.py --box liberty-hill 37.7570 -122.4250 150
 """
 import argparse, concurrent.futures, datetime, gzip, hashlib, json, math, os, sys, time, urllib.request
 
@@ -48,6 +62,21 @@ AREAS = {
     "lands-end": {"greens": ["r2142026"], "label": "Lands End and Lincoln Park"},
     # Golden Gate Park west of 122.49 W (the Chain of Lakes, the windmills, the bison paddock and the west woods).
     "ggp-west": {"greens": ["w158602261"], "clip": [-122.5200, 37.7600, -122.4900, 37.7800], "label": "Golden Gate Park, west end"},
+}
+
+# Street districts for the frontage survey: 300 m boxes (150 m each way) round
+# the frontage poses (investigation frontage-design-v2.md 12.1 row 1a; the
+# owner approved these seven on 2026-12-09). Centre (lat, lon), half side in
+# ground metres, and the poses each box holds.
+DISTRICT_HALF_M = 150.0
+DISTRICTS = {
+    "alamo-steiner": {"lat": 37.7762, "lon": -122.4331, "label": "Alamo Square, Steiner Street (frontage poses 01, 02)"},
+    "sunset-29th": {"lat": 37.7602, "lon": -122.4876, "label": "Sunset, 29th Avenue (frontage poses 03, 04)"},
+    "marina-beach": {"lat": 37.8039, "lon": -122.4405, "label": "Marina, Beach Street (frontage pose 05)"},
+    "noe-22nd": {"lat": 37.7549, "lon": -122.4285, "label": "Noe Valley, 22nd Street (frontage poses 06, 07)"},
+    "russian-hill-filbert": {"lat": 37.8002, "lon": -122.4180, "label": "Russian Hill, Filbert Street (frontage pose 08)"},
+    "mission-capp": {"lat": 37.7550, "lon": -122.4177, "label": "Mission, Capp Street (frontage pose 09)"},
+    "noe-24th": {"lat": 37.7514, "lon": -122.4340, "label": "Noe Valley, 24th Street (frontage pose 10)"},
 }
 
 
@@ -151,6 +180,17 @@ def ring_meets_box(ring, box):
     return any(seg_meets_box(ring[i - 1], ring[i], box) for i in range(len(ring)))
 
 
+def box_ring(lat, lon, half):
+    """The ground square of side 2 * half metres round (lat, lon) as a lon/lat
+    ring, and its Web Mercator box (the plan metres of the footprints are
+    ground metres; Mercator stretches them by 1 / cos(latitude))."""
+    k = 1.0 / math.cos(math.radians(lat))
+    cx, cy = merc(lat, lon)
+    mb = [cx - half * k, cy - half * k, cx + half * k, cy + half * k]
+    (lo0, la0), (lo1, la1) = lonlat(mb[0], mb[1]), lonlat(mb[2], mb[3])
+    return [(lo0, la0), (lo1, la0), (lo1, la1), (lo0, la1)], mb
+
+
 def area_rings(name, greens):
     a = AREAS[name]
     rings = []
@@ -170,16 +210,38 @@ def main():
     ap.add_argument("--root", default=os.environ.get("EO_LIDAR_DIR") or os.path.join(REPO, "external", "lidar"))
     ap.add_argument("--area", action="append", default=[], choices=sorted(AREAS))
     ap.add_argument("--all", action="store_true")
-    ap.add_argument("--max-depth", type=int, default=8, help="deepest octree level fetched (default 8)")
-    ap.add_argument("--margin", type=float, default=30.0, help="ground metres round each area polygon (default 30)")
+    ap.add_argument("--box", action="append", default=[], nargs=4, metavar=("NAME", "LAT", "LON", "HALF"),
+                    help="a ground square: name, centre latitude and longitude, half side in metres")
+    ap.add_argument("--district", action="append", default=[], choices=sorted(DISTRICTS),
+                    help=f"a street district box ({DISTRICT_HALF_M:.0f} m each way round its centre)")
+    ap.add_argument("--all-districts", action="store_true")
+    ap.add_argument("--max-depth", type=int, default=None,
+                    help="deepest octree level fetched (default 8 for an --area, every level for a box)")
+    ap.add_argument("--margin", type=float, default=30.0, help="ground metres round each area polygon (default 30; boxes take none)")
     ap.add_argument("--jobs", type=int, default=4)
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args()
-    names = sorted(AREAS) if a.all else a.area
-    if not names:
-        sys.exit("name an --area or pass --all")
 
-    greens = load_greens()
+    # (name, kind, rings, margin_m, max_depth, meta)
+    jobs = []
+    names = sorted(AREAS) if a.all else a.area
+    if names:
+        greens = load_greens()
+        for name in names:
+            jobs.append((name, "area", area_rings(name, greens), a.margin, 8 if a.max_depth is None else a.max_depth, AREAS[name]))
+    boxes = [(n, float(la), float(lo), float(h), None) for n, la, lo, h in a.box]
+    for n in (sorted(DISTRICTS) if a.all_districts else a.district):
+        d = DISTRICTS[n]
+        boxes.append((n, d["lat"], d["lon"], DISTRICT_HALF_M, d["label"]))
+    for n, la, lo, h, label in boxes:
+        if n in AREAS:
+            sys.exit(f"box {n}: the name is an --area's")
+        ring, mb = box_ring(la, lo, h)
+        jobs.append((n, "box", [ring], 0.0, 99 if a.max_depth is None else a.max_depth,
+                     {"lat": la, "lon": lo, "half_m": h, "mercator_box": mb, "label": label}))
+    if not jobs:
+        sys.exit("name an --area, --box or --district (or pass --all / --all-districts)")
+
     ept = json.loads(get(f"{BASE}/ept.json"))
     x0, y0, _, x1, _, _ = ept["bounds"]
     hier = {}
@@ -194,12 +256,23 @@ def main():
         s = (x1 - x0) / (1 << d)
         return x0 + x * s, y0 + y * s, x0 + (x + 1) * s, y0 + (y + 1) * s
 
+    # bytes per point of the files already on disk, for the dry run's estimate
+    bpp = []
+    for d in sorted(os.listdir(a.root)) if os.path.isdir(a.root) else []:
+        for mf in ("manifest.json", "PROVENANCE.json"):
+            mp = os.path.join(a.root, d, mf)
+            if os.path.exists(mp):
+                fs = json.load(open(mp)).get("files", [])
+                if fs:
+                    bpp.append(sum(f["bytes"] for f in fs) / max(1, sum(f["points"] for f in fs)))
+                break
+    bytes_per_point = sorted(bpp)[len(bpp) // 2] if bpp else None
+
     grand = [0, 0, 0]
-    for name in names:
-        rings = area_rings(name, greens)
+    for name, kind, rings, margin, max_depth, meta in jobs:
         lat_c = sum(p[1] for r in rings for p in r) / sum(len(r) for r in rings)
-        grow = a.margin / (R * math.cos(math.radians(lat_c))) * (180 / math.pi)  # metres -> degrees of longitude
-        grow_lat = a.margin / R * (180 / math.pi)
+        grow = margin / (R * math.cos(math.radians(lat_c))) * (180 / math.pi)  # metres -> degrees of longitude
+        grow_lat = margin / R * (180 / math.pi)
 
         def meets(key):
             bx0, by0, bx1, by1 = node_box(key)
@@ -211,7 +284,7 @@ def main():
         picked, pending = {}, ["0-0-0-0"]
         while pending:
             for key, n in hierarchy(pending.pop()).items():
-                if int(key.split("-")[0]) > a.max_depth or not meets(key):
+                if int(key.split("-")[0]) > max_depth or not meets(key):
                     continue
                 if n == -1:
                     pending.append(key)
@@ -224,10 +297,12 @@ def main():
             by_depth[d][0] += 1
             by_depth[d][1] += n
         pts = sum(picked.values())
-        print(f"{name}: {len(picked)} nodes, {pts:,} points through depth {a.max_depth}; per depth {dict(sorted(by_depth.items()))}")
+        est = f", about {pts * bytes_per_point / 1e6:.0f} MB at the {bytes_per_point:.2f} bytes a point of the files on disk" if bytes_per_point else ""
+        print(f"{name}: {len(picked)} nodes, {pts:,} points through depth {max(by_depth) if by_depth else 0}{est}; per depth {dict(sorted(by_depth.items()))}")
         if a.dry_run:
             grand[0] += len(picked)
             grand[1] += pts
+            grand[2] += pts * (bytes_per_point or 0)
             continue
 
         out = os.path.join(a.root, name)
@@ -247,10 +322,11 @@ def main():
                 data = f.read()
             return key, url, retrieved, len(data), hashlib.sha256(data).hexdigest()
 
+        prov_name = "PROVENANCE.json" if kind == "area" else "manifest.json"
+        prov_path = os.path.join(out, prov_name)
         old = {}
-        prov_path = os.path.join(out, "PROVENANCE.json")
         if os.path.exists(prov_path):
-            old = {f["path"]: f for f in json.load(open(prov_path)).get("files", [])}
+            old = {f.get("path") or f.get("file"): f for f in json.load(open(prov_path)).get("files", [])}
         files = []
         with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, a.jobs)) as ex:
             for i, (key, url, retrieved, nbytes, sha) in enumerate(ex.map(fetch, sorted(picked))):
@@ -258,26 +334,43 @@ def main():
                 prev = old.get(path)
                 if retrieved is None:
                     if prev and prev.get("sha256") == sha:
-                        retrieved = prev.get("retrieved")
+                        retrieved = prev.get("retrieved", "unknown (file present before this run)")
                     else:
                         retrieved = "unknown (file present before this run)"
-                files.append({"path": path, "url": url, "points": picked[key], "bytes": nbytes, "sha256": sha, "retrieved": retrieved})
+                rec = {"path": path, "url": url, "points": picked[key], "bytes": nbytes, "sha256": sha, "retrieved": retrieved}
+                if kind == "box":
+                    rec = {"file": path, **{k: v for k, v in rec.items() if k != "path"}}
+                files.append(rec)
                 if (i + 1) % 100 == 0:
                     print(f"  {i + 1}/{len(picked)}")
-        prov = {
+        common = {
             "source": "USGS 3D Elevation Program, CA_SanFrancisco_B23 (work unit CA_SanFrancisco_1_B23), Entwine Point Tiles on the AWS Open Data bucket usgs-lidar-public",
             "url": BASE,
-            "licence": "Public domain (U.S. Government work)",
             "attribution": "U.S. Geological Survey, 3D Elevation Program",
-            "crs": "EPSG:3857 plan; heights NAVD88 metres as delivered",
             "generator": "native/tools/fetch-lidar.py",
-            "area": {"name": name, "label": AREAS[name]["label"], "greens": AREAS[name]["greens"], "clip_lonlat": AREAS[name].get("clip"),
-                     "greens_file": "public/data/sf/sf-lots-parks.json.gz", "margin_m": a.margin, "max_depth": a.max_depth,
-                     "rings_lonlat": [[[round(p[0], 7), round(p[1], 7)] for p in r] for r in rings]},
             "ept_bounds": ept["bounds"],
             "ept_scale_offset": {s["name"]: [s.get("scale"), s.get("offset")] for s in ept["schema"] if s["name"] in ("X", "Y", "Z")},
-            "files": files,
         }
+        if kind == "area":
+            prov = {
+                **common,
+                "licence": "Public domain (U.S. Government work)",
+                "crs": "EPSG:3857 plan; heights NAVD88 metres as delivered",
+                "area": {"name": name, "label": meta["label"], "greens": meta["greens"], "clip_lonlat": meta.get("clip"),
+                         "greens_file": "public/data/sf/sf-lots-parks.json.gz", "margin_m": margin, "max_depth": max_depth,
+                         "rings_lonlat": [[[round(p[0], 7), round(p[1], 7)] for p in r] for r in rings]},
+                "files": files,
+            }
+        else:
+            # the keys lidar_survey and yard_survey read (as the Liberty Hill pilot's manifest)
+            prov = {
+                **common,
+                "license": "Public domain (U.S. Government work)",
+                "srs": "EPSG:3857 plan; heights NAVD88 metres as delivered",
+                "area": {"name": name, "label": meta["label"], "lat": meta["lat"], "lon": meta["lon"], "half_m": meta["half_m"],
+                         "mercator_box": meta["mercator_box"], "max_depth": None if max_depth >= 99 else max_depth},
+                "files": files,
+            }
         with open(prov_path + ".part", "w") as f:
             json.dump(prov, f, indent=1)
         os.replace(prov_path + ".part", prov_path)
@@ -286,7 +379,8 @@ def main():
         grand[1] += pts
         grand[2] += sum(f["bytes"] for f in files)
         print(f"  wrote {len(files)} files, {mb:.1f} MB, {prov_path}")
-    print(f"total: {grand[0]} nodes, {grand[1]:,} points" + ("" if a.dry_run else f", {grand[2] / 1e6:.1f} MB"))
+    tail = f", {grand[2] / 1e6:.1f} MB" + (" (estimate)" if a.dry_run else "")
+    print(f"total: {grand[0]} nodes, {grand[1]:,} points{tail if grand[2] else ''}")
 
 
 if __name__ == "__main__":

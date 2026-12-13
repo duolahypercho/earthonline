@@ -27,6 +27,7 @@ pub mod clutter; // facade clutter (`--facade-clutter`): fire escapes, awnings, 
 pub mod elevation;
 pub mod far_facade; // the far box's facade from the archetype's own spec
 pub mod frame;
+pub mod frontage_fit; // the street-to-house planner's datum and per-opening levels (eo-frontage)
 pub mod house_plans; // floor-plan templates for walk-in houses (`--enterable-houses`)
 pub mod interiors; // Tier A 3D interior room-slot planner (`--hybrid-rooms`)
 pub mod js;
@@ -58,6 +59,8 @@ pub fn rules_cache_tag() -> String {
         pipeline::row_front_cache_tag().to_string(),
         relief::cache_tag(),
         garages::cache_tag(),
+        archetypes::victorian_row::post_fix_cache_tag().to_string(),
+        archetypes::victorian_row::clad_basement_cache_tag().to_string(),
     ]
     .into_iter()
     .filter(|t| !t.is_empty())

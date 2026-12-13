@@ -317,7 +317,7 @@ fn record_network(
         let l = &net.lanes[id as usize];
         let (x, z, dx, dz, _) = at_arc(&l.pts, &l.cum, l.length * 0.5);
         let bar = match l.control {
-            ControlKind::Signal { junction, axis, stop_offset_m, bar_depth_m, drawn } => {
+            ControlKind::Signal { junction, axis, stop_offset_m, bar_depth_m, drawn, .. } => {
                 let (x,z,dx,dz,_) = at_arc(&l.pts,&l.cum,l.length-stop_offset_m);
                 json!({"x":x,"z":z,"dx":dx,"dz":dz,"width":l.width,"depth":bar_depth_m,"junction":junction,"axis":axis,"drawn":drawn})
             }

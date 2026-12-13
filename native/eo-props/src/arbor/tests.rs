@@ -64,10 +64,11 @@ fn cook_round_trips_every_field_and_the_side_channels() {
 #[test]
 fn a_switch_not_yet_built_changes_neither_the_cook_nor_its_key() {
     // (the wave-1 packages' switches; `--arbor2` is built and live: tests_arbor2.rs)
-    let every = CookFlags { crown_v2: true, crown_bake: true, trunk_base: true, cards_v2: true, arbor2: false };
+    // (`--arbor-fit` is built and live, with `--arbor2`: tests_fit.rs)
+    let every = CookFlags { crown_v2: true, crown_bake: true, trunk_base: true, cards_v2: true, arbor2: false, arbor_fit: false };
     let live = CookFlags::LIVE;
-    let inert = CookFlags { crown_v2: !live.crown_v2, crown_bake: !live.crown_bake, trunk_base: !live.trunk_base, cards_v2: !live.cards_v2, arbor2: false };
-    let live = CookFlags { arbor2: false, ..live };
+    let inert = CookFlags { crown_v2: !live.crown_v2, crown_bake: !live.crown_bake, trunk_base: !live.trunk_base, cards_v2: !live.cards_v2, arbor2: false, arbor_fit: false };
+    let live = CookFlags { arbor2: false, arbor_fit: false, ..live };
     assert_eq!(inert.effective(), CookFlags::OFF, "only the built switches reach the cook");
     assert_eq!(cook::cache_key(inert.effective()), cook::cache_key(CookFlags::OFF));
     assert_eq!(every.effective(), live);

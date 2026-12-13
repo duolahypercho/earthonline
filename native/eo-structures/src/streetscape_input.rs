@@ -409,6 +409,17 @@ pub struct ClearanceViolation {
     pub reason: ClearanceViolationKind,
 }
 
+/// Summary of Phase I `eo-streetscape` handoff data consumed during
+/// [`crate::build_joined_with_sections`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StreetscapeHandoffSummary {
+    pub corridors_matched: usize,
+    pub gore_joins: usize,
+    pub lower_clearance_zones: usize,
+    pub seeded_seam_landings: usize,
+    pub audit_violations: usize,
+}
+
 /// Trait implemented by `eo-streetscape` (M6) or any external corridor layout
 /// engine to supply cross-sections, gore funnels, and lower-level clearance
 /// zones directly to `eo-structures`.
@@ -568,6 +579,18 @@ impl StaticSectionSource {
             .map(LowerClearanceZone::from)
             .collect();
         Self { corridors, gores, lower_zones }
+    }
+
+    /// Adapt an authoritative Phase I [`eo_streetscape::CityStreetTopology`] directly
+    /// into a [`StructureSectionSource`] before `eo-structures` solves profiles & touchdowns.
+    pub fn from_city_topology(topo: &eo_streetscape::CityStreetTopology) -> Self {
+        Self::from_streetscape_handoff(&topo.handoff)
+    }
+}
+
+impl From<&eo_streetscape::CityStreetTopology> for StaticSectionSource {
+    fn from(topo: &eo_streetscape::CityStreetTopology) -> Self {
+        Self::from_city_topology(topo)
     }
 }
 

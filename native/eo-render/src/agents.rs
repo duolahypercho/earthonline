@@ -161,6 +161,39 @@ pub fn people_ground_pass() -> bool {
     people_capsules() || people_contact()
 }
 
+/// `--people-depth-contact` (opt-in; with `--people-capsules`): the capsules'
+/// darkening of the ground round each person reckoned on the surface the
+/// depth shows (people_contact_depth.wgsl), in the contact pass after the city
+/// pass (agents_contact.rs), in place of the city pass's ground quad, which
+/// z-fights a sloping walk and floats over a kerb's drop. Off: nothing of it
+/// is compiled, made or drawn and the frame is as before.
+static PEOPLE_DEPTH_CONTACT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_people_depth_contact(on: bool) {
+    PEOPLE_DEPTH_CONTACT.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether the depth contact is drawn (its switch and the capsules both on).
+pub fn people_depth_contact() -> bool {
+    PEOPLE_DEPTH_CONTACT.load(std::sync::atomic::Ordering::Relaxed) && people_capsules()
+}
+
+/// (`--people-depth-contact`) frames its pass drew, and frames it skipped
+/// because the depth or the target could not be read (agents_contact.rs).
+pub fn people_depth_frames() -> (u64, u64) {
+    crate::agents_contact::people_depth_frames()
+}
+
+/// (`--people-depth-contact`) the depth contact's shader, appended after
+/// `people_contact_wgsl()` and agents_contact.wgsl; empty without it.
+pub fn people_depth_contact_wgsl() -> String {
+    if people_depth_contact() {
+        crate::wgsl!("people_contact_depth.wgsl").to_string()
+    } else {
+        String::new()
+    }
+}
+
 /// `--people-lamps`: the street lamps', headlamps' and shop windows' skin,
 /// cloth and hair terms on the people (agents_draw.wgsl `pl_person`),
 /// compiled into the agents' pipelines made after this is set; off, compiled
@@ -201,6 +234,81 @@ pub fn set_car_rt(on: bool) {
 
 pub fn car_rt() -> bool {
     CAR_RT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// `--muni-livery` (off by default, in every tier and the play look): the
+/// city bus (the `cityBus` body) drawn in the Muni livery measured on a real
+/// Muni bus (agents_draw.wgsl `ag_muni_albedo`): `AgParams::cam.w` carries its
+/// model index + 1, read when the library is uploaded (`AgentsGpu::new`). Off:
+/// `cam.w` 0, as before, and every bus keeps its paint.
+static MUNI_LIVERY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_muni_livery(on: bool) {
+    MUNI_LIVERY.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn muni_livery() -> bool {
+    MUNI_LIVERY.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The body `--muni-livery` paints.
+pub const MUNI_LIVERY_BODY: &str = "cityBus";
+
+/// `--bus-sign` (off by default, in every tier and the play look): the city
+/// bus's front destination sign drawn as an LED dot matrix (agents_draw.wgsl
+/// `ag_bus_sign`) showing a route's names from the operator's feed, read at
+/// run time (eo-landmarks `transit_schedule::route_sign`). The packed text
+/// rides in `AgParams::sign`; without the switch it is all zero, and the sign
+/// keeps the model's own lettering as before.
+static BUS_SIGN: std::sync::Mutex<Option<[u32; 20]>> = std::sync::Mutex::new(None);
+
+/// Set (or clear) the text `--bus-sign` draws: `pack_bus_sign`'s words.
+pub fn set_bus_sign(words: Option<[u32; 20]>) {
+    *BUS_SIGN.lock().unwrap_or_else(|e| e.into_inner()) = words;
+}
+
+pub fn bus_sign() -> Option<[u32; 20]> {
+    *BUS_SIGN.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The body `--bus-sign` letters.
+pub const BUS_SIGN_BODY: &str = "cityBus";
+
+/// The sign font's characters in glyph order (agents_draw.wgsl `AG_SIGN_GLYPHS`);
+/// index 0, the space, is also "nothing here".
+pub const BUS_SIGN_CHARS: &str = " 0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ-&/.'+";
+/// Characters of the route number (`AG_SIGN_ROUTE_N`), and of each text line (`AG_SIGN_LINE_N`).
+pub const BUS_SIGN_ROUTE_N: usize = 3;
+pub const BUS_SIGN_LINE_N: usize = 22;
+
+/// A character's glyph in `BUS_SIGN_CHARS`: upper case; the feed's backtick
+/// apostrophe ("Fisherman`s") as the apostrophe; any other as a space.
+pub fn sign_glyph(c: char) -> u8 {
+    let c = if c == '`' { '\'' } else { c.to_ascii_uppercase() };
+    BUS_SIGN_CHARS.find(c).map_or(0, |i| i as u8)
+}
+
+/// The sign's text as `AgParams::sign` carries it, one glyph a byte (little
+/// end first): bytes 0..3 the route number, 4..26 the first line (the
+/// route's long name), 26..48 and 48..70 the second line for direction 0
+/// and 1 (their headsigns); each cut at its length. Word 19 is left for the
+/// bus's model index + 1 (`AgentsGpu::new`).
+pub fn pack_bus_sign(route: &str, long: &str, headsigns: [&str; 2]) -> [u32; 20] {
+    let mut b = [0u8; 80];
+    let mut put = |at: usize, n: usize, s: &str| {
+        for (k, c) in s.trim().chars().take(n).enumerate() {
+            b[at + k] = sign_glyph(c);
+        }
+    };
+    put(0, BUS_SIGN_ROUTE_N, route);
+    put(4, BUS_SIGN_LINE_N, long);
+    put(4 + BUS_SIGN_LINE_N, BUS_SIGN_LINE_N, headsigns[0]);
+    put(4 + 2 * BUS_SIGN_LINE_N, BUS_SIGN_LINE_N, headsigns[1]);
+    let mut w = [0u32; 20];
+    for (i, c) in b.chunks(4).enumerate() {
+        w[i] = u32::from_le_bytes([c[0], c[1], c[2], c[3]]);
+    }
+    w
 }
 
 /// `--car-rt-maps` (with `--car-rt`; off by default, in every tier and the play look):
@@ -756,6 +864,8 @@ struct AgParams {
     view_proj: [[f32; 4]; 4],
     cre_radius: [f32; 4],
     cre_cap: [u32; 4],
+    /// (`--bus-sign`) the sign's glyphs (`pack_bus_sign`), word 19 the bus's model + 1; all 0 without it.
+    sign: [[u32; 4]; 5],
 }
 
 /// draw.wgsl's `Frame`.
@@ -934,6 +1044,10 @@ pub struct AgentsGpu {
     count: AtomicU32,
     pub mesh_count: u32,
     pub model_count: u32,
+    /// (`--muni-livery`) the city bus's model index + 1 (`AgParams::cam.w`); 0 without the switch.
+    pub muni_model: u32,
+    /// (`--bus-sign`) the sign's words with the bus's model + 1 in word 19; all 0 without the switch.
+    pub bus_sign: [u32; 20],
     tiers: Tiers,
     clip_frames: [u32; 4],
     clip_base: [u32; 4],
@@ -1833,9 +1947,12 @@ impl AgentsGpu {
             ],
         });
         // (`--car-contact`) the cars' occlusion of the street, appended only with the switch on.
-        let contact_on = look.options.car_contact > 0;
+        let cars_contact_on = look.options.car_contact > 0;
+        // (`--people-depth-contact`) the people's ground contact in the same pass, on its depth
+        let people_depth_on = people_depth_contact();
+        let contact_on = cars_contact_on || people_depth_on;
         let mut draw_src = format!(
-            "{}\n{}\n{}\n{}\n{}\n{}\n{}{}\n{}",
+            "{}\n{}\n{}\n{}\n{}\n{}\n{}{}\n{}\n{}",
             // the city's full set but the single probe's lookups (their frame never names one; lighting: room for the probe grid)
             agents_city_source(),
             people_shading_wgsl(), // (`--people-shading`, `--people-bounce`) compiled out without them
@@ -1845,7 +1962,8 @@ impl AgentsGpu {
             crate::look::sf_select(crate::wgsl!("agents_draw.wgsl")),
             crate::look::sf_select(crate::wgsl!("sky_velocity.wgsl")), // sky
             if contact_on { format!("\n{}", crate::wgsl!("agents_contact.wgsl")) } else { String::new() }, // (`--car-contact`) only with it
-            people_contact_wgsl() // (`--people-contact`) only with it
+            people_contact_wgsl(), // (`--people-contact`) only with it
+            people_depth_contact_wgsl() // (`--people-depth-contact`) only with it
         );
         if npc_fade() {
             draw_src = draw_src.replacen("const SF_NPC_FADE: bool = false;", "const SF_NPC_FADE: bool = true;", 1);
@@ -1857,7 +1975,7 @@ impl AgentsGpu {
             immediate_size: 0,
         });
         let pipes = AgentPipes { device: d.clone(), module: draw_module.clone(), layout: draw_layout.clone(), sample_count, debug_ids };
-        let contact = contact_on.then(|| crate::agents_contact::Contact::new(d, &draw_module, [&draw_bgl, look.main_bind_group_layout(), &data_bgl]));
+        let contact = contact_on.then(|| crate::agents_contact::Contact::new(d, &draw_module, [&draw_bgl, look.main_bind_group_layout(), &data_bgl], cars_contact_on, people_depth_on));
         let attrs = AgentPipes::ATTRS;
         let stride = std::mem::size_of::<AgentVertex>() as u64;
         // (`--car-finish`, `--car-signals`) keep cars and people in separate compile-time
@@ -2047,7 +2165,8 @@ impl AgentsGpu {
         // (`--people-contact`) the people's ground occlusion: a quad on the
         // ground round each person within reach, multiplying the lit frame
         // (dst x src), depth-tested and not written, after the opaque agents.
-        let people_contact_pipe = people_ground_pass().then(|| {
+        // (`--people-depth-contact`: drawn in the contact pass on the depth instead)
+        let people_contact_pipe = (people_ground_pass() && !people_depth_on).then(|| {
             let color = wgpu::ColorTargetState {
                 format: crate::look::HDR_FORMAT,
                 blend: Some(wgpu::BlendState {
@@ -2159,6 +2278,14 @@ impl AgentsGpu {
             count: AtomicU32::new(0),
             mesh_count,
             model_count: lib.models.len() as u32,
+            muni_model: if muni_livery() { lib.model(MUNI_LIVERY_BODY).map_or(0, |m| m + 1) } else { 0 },
+            bus_sign: match (bus_sign(), lib.model(BUS_SIGN_BODY)) {
+                (Some(mut w), Some(m)) => {
+                    w[19] = m + 1;
+                    w
+                }
+                _ => [0; 20],
+            },
             tiers: Tiers::from_js(&js).with_car_detail(car_detail),
             clip_frames: lib.meta.clip_frames.map(|frames| frames.max(1)),
             clip_base: lib.meta.clip_base,
@@ -2618,7 +2745,7 @@ impl AgentsGpu {
         let t = self.tiers;
         let p = AgParams {
             planes,
-            cam: [cam.eye.x, cam.eye.y, cam.eye.z, 0.0],
+            cam: [cam.eye.x, cam.eye.y, cam.eye.z, self.muni_model as f32], // w: (`--muni-livery`) the bus's model + 1
             counts: [self.count(), self.mesh_count, AGENT_CAPACITY, self.model_count],
             veh_radius: t.veh_radius,
             veh_cap: t.veh_cap,
@@ -2649,6 +2776,7 @@ impl AgentsGpu {
             view_proj: vp.to_cols_array_2d(),
             cre_radius: t.cre_radius,
             cre_cap: t.cre_cap,
+            sign: bytemuck::cast(self.bus_sign),
         };
         queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&p));
         let pc = AgParams { misc: [0b0001, p.misc[1], p.misc[2], 1], ..p }; // after the pyramid, the camera (w: corridor boxes to the far plane)
@@ -3012,7 +3140,29 @@ mod tests {
         }
         assert!(types.contains(&format!("const AG_CREATURE_STRETCH: u32 = {}u;", eo_agents::CREATURE_STRETCH)), "AG_CREATURE_STRETCH");
         // planes, twelve vec4 rows, the view-projection, the creature tiers' two rows.
-        assert_eq!(std::mem::size_of::<super::AgParams>(), 6 * 16 + 12 * 16 + 64 + 2 * 16, "AgParams = agents_types.wgsl's");
+        assert_eq!(std::mem::size_of::<super::AgParams>(), 6 * 16 + 12 * 16 + 64 + 2 * 16 + 5 * 16, "AgParams = agents_types.wgsl's");
+    }
+
+    /// (`--bus-sign`) The sign's text packs one glyph a byte at the places the
+    /// shader reads (route 0..3, lines from 4, 22 each), upper case, the feed's
+    /// backtick as the apostrophe; the shader's glyph table and sizes are agents.rs'.
+    #[test]
+    fn the_bus_signs_text_packs_where_the_shader_reads_it() {
+        let w = super::pack_bus_sign("49", "Van Ness-Mission", ["City College", "Fisherman`s Wharf 1234567890"]);
+        let b: Vec<u8> = w.iter().flat_map(|x| x.to_le_bytes()).collect();
+        let text = |at: usize, n: usize| b[at..at + n].iter().map(|&g| super::BUS_SIGN_CHARS.as_bytes()[g as usize] as char).collect::<String>();
+        assert_eq!(text(0, 3), "49 ");
+        assert_eq!(text(4, 22), "VAN NESS-MISSION      ");
+        assert_eq!(text(26, 22), "CITY COLLEGE          ");
+        assert_eq!(text(48, 22), "FISHERMAN'S WHARF 1234", "cut at the line's length");
+        assert_eq!(w[19], 0, "word 19 is the model's, set by AgentsGpu::new");
+        assert_eq!(super::sign_glyph('?'), 0, "a character the font lacks is a space");
+        let src = crate::wgsl!("agents_draw.wgsl");
+        let n = super::BUS_SIGN_CHARS.chars().count();
+        assert!(src.contains(&format!("const AG_SIGN_GLYPHS: array<vec2<u32>, {n}>")), "one glyph per character");
+        assert!(src.contains(&format!("const AG_SIGN_ROUTE_N: u32 = {}u;", super::BUS_SIGN_ROUTE_N)));
+        assert!(src.contains(&format!("const AG_SIGN_LINE_N: u32 = {}u;", super::BUS_SIGN_LINE_N)));
+        assert!(src.contains(&format!("g >= {n}u")), "the glyph bound is the table's");
     }
 
     /// agents_draw.wgsl's bore constants are eo-agents' (`AGENT_IN_BORE`, the depth's shift and steps).
@@ -3123,6 +3273,47 @@ mod tests {
         super::set_people_contact(prev_contact);
         super::set_people_capsules(false);
         super::set_people_lamps(false);
+    }
+
+    /// (`--people-depth-contact`) the depth contact's shader is there only with its switch and
+    /// the capsules, and the agents' module with the cars' contact (its depth) and the capsules
+    /// validates with it, at the play look's features; off, the capsules' module is as before.
+    #[test]
+    fn the_people_depth_contact_compiles_in_and_out() {
+        let _switches = PEOPLE_SWITCHES.lock().unwrap_or_else(|e| e.into_inner());
+        let (prev_contact, prev_capsules) = (super::people_contact(), super::people_capsules());
+        for (capsules, depth) in [(false, false), (false, true), (true, false), (true, true)] {
+            super::set_people_contact(true);
+            super::set_people_capsules(capsules);
+            super::set_people_depth_contact(depth);
+            assert_eq!(super::people_depth_contact(), capsules && depth);
+            let wgsl = super::people_depth_contact_wgsl();
+            assert_eq!(wgsl.contains("fn people_depth_contact_fs"), capsules && depth);
+            for features in [crate::look::ShaderFeatures::NONE, crate::look::ShaderFeatures::ALL] {
+                crate::look::with_shader_features(features, || {
+                    let src = format!(
+                        "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+                        super::agents_city_source(),
+                        super::people_shading_wgsl(),
+                        super::car_wgsl(),
+                        crate::wgsl!("agents_types.wgsl"),
+                        crate::wgsl!("agents_common.wgsl"),
+                        crate::look::sf_select(crate::wgsl!("agents_draw.wgsl")),
+                        crate::look::sf_select(crate::wgsl!("sky_velocity.wgsl")),
+                        crate::wgsl!("agents_contact.wgsl"),
+                        super::people_contact_wgsl(),
+                        super::people_depth_contact_wgsl(),
+                    );
+                    let module = wgpu::naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("depth contact {capsules}/{depth}: {}", e.emit_to_string(&src)));
+                    wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all())
+                        .validate(&module)
+                        .unwrap_or_else(|e| panic!("depth contact {capsules}/{depth}: {e:?}"));
+                });
+            }
+        }
+        super::set_people_depth_contact(false);
+        super::set_people_contact(prev_contact);
+        super::set_people_capsules(prev_capsules);
     }
 
     #[test]

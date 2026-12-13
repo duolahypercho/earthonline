@@ -11,13 +11,18 @@ use crate::contract::StreetContract;
 use crate::geom2d::P2;
 use crate::heights::ElevationSampler;
 use crate::ingest::{
-    SourceBarrier, SourceBusStop, SourceDriveway, SourceLot, SourceNetwork, SourceTree, SourceWay,
+    ParkingSideHint, ProvenanceKind, SourceBarrier, SourceBusStop, SourceDriveway, SourceLot,
+    SourceNetwork, SourceTree, SourceWay,
 };
 use crate::mesh::{StreetscapeLod, StreetscapeTileMesh, TILE_M};
+use crate::network::Corridor;
 use crate::report::CoverageSummary;
+use crate::section::{CorridorSection, StripKind, StripSpec};
 use crate::structures_handoff::StructuresHandoff;
 use crate::validate::validate_world;
-use crate::{StreetscapeWorld, SurfaceKind, VertexSemantics};
+use crate::{
+    CityStreetTopology, StreetscapeBuildOptions, StreetscapeWorld, SurfaceKind, VertexSemantics,
+};
 use anyhow::{Context, Result, bail};
 use eo_data::standards::Rulebook;
 use flate2::Compression;
@@ -27,13 +32,22 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::io::{Read, Write};
 use std::path::Path;
+use std::time::Instant;
 
 /// Binary magic header for cooked streetscape tiles (`Earth Online Street Tile`).
 pub const TILE_BIN_MAGIC: [u8; 4] = *b"EOST";
-/// Current binary wire format version.
+/// Current binary wire format version for `EOST` legacy tile blobs.
 pub const TILE_BIN_VERSION: u32 = 1;
+/// Binary magic header for M9 versioned offline tile-cook bundles (`Earth Online Tile Bundle`).
+pub const TILE_BUNDLE_MAGIC: [u8; 4] = *b"EOTB";
+/// Current wire format version for M9 `EOTB` offline tile-cook bundles.
+pub const TILE_BUNDLE_VERSION: u32 = 1;
 /// Compression flag bit (zlib-compressed payload).
 const FLAG_ZLIB: u32 = 1 << 0;
+
+/// Fixed binary preamble length in bytes for an `EOTB` bundle:
+/// `magic(4) + version(4) + flags(4) + sha256(32) + header_json_len(4) = 48`.
+const BUNDLE_PREAMBLE_LEN: usize = 48;
 
 /// Configuration for deterministic tile-local halo cooking.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -92,6 +106,9 @@ struct ShiftedElevation<'a> {
 impl<'a> ElevationSampler for ShiftedElevation<'a> {
     fn sample_ground(&self, x: f64, z: f64) -> f64 {
         self.inner.sample_ground(x + self.origin_xz[0], z + self.origin_xz[1])
+    }
+    fn sample_street_datum(&self, x: f64, z: f64) -> f64 {
+        self.inner.sample_street_datum(x + self.origin_xz[0], z + self.origin_xz[1])
     }
 }
 
@@ -278,6 +295,12 @@ pub fn extract_tile_halo_network(
         crossings,
         bus_stops,
         overrides,
+        stops: Vec::new(),
+        turn_restrictions: Vec::new(),
+        garages: Vec::new(),
+        drive_throughs: Vec::new(),
+        rail_crossings: Vec::new(),
+        curb_zones: Vec::new(),
     };
     (local, origin)
 }
@@ -648,6 +671,854 @@ pub fn read_tile_bin(path: &Path) -> Result<CookedTile> {
     decode_tile_bin(&bytes)
 }
 
+// =============================================================================
+// M9 Offline Tile-Cook Bundle (`EOTB` v1, SHA-256 verified) & Coverage Report
+// =============================================================================
+
+/// Pure-Rust FIPS 180-4 SHA-256 digest (zero external crate dependencies).
+pub fn sha256_bytes(data: &[u8]) -> [u8; 32] {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+        0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+        0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+        0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+        0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+        0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+    ];
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+        0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+    ];
+
+    let bit_len = (data.len() as u64).wrapping_mul(8);
+    let pad_len = (data.len() + 9).div_ceil(64) * 64;
+    let mut padded = Vec::with_capacity(pad_len);
+    padded.extend_from_slice(data);
+    padded.push(0x80);
+    padded.resize(pad_len - 8, 0);
+    padded.extend_from_slice(&bit_len.to_be_bytes());
+
+    let mut w = [0u32; 64];
+    for chunk in padded.chunks_exact(64) {
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes(chunk[4 * i..4 * i + 4].try_into().unwrap());
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let temp1 = hh
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let temp2 = s0.wrapping_add(maj);
+
+            hh = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(temp1);
+            d = c;
+            c = b;
+            b = a;
+            a = temp1.wrapping_add(temp2);
+        }
+        h[0] = h[0].wrapping_add(a);
+        h[1] = h[1].wrapping_add(b);
+        h[2] = h[2].wrapping_add(c);
+        h[3] = h[3].wrapping_add(d);
+        h[4] = h[4].wrapping_add(e);
+        h[5] = h[5].wrapping_add(f);
+        h[6] = h[6].wrapping_add(g);
+        h[7] = h[7].wrapping_add(hh);
+    }
+
+    let mut out = [0u8; 32];
+    for (i, word) in h.iter().enumerate() {
+        out[4 * i..4 * i + 4].copy_from_slice(&word.to_be_bytes());
+    }
+    out
+}
+
+/// Lowercase hexadecimal FIPS 180-4 SHA-256 digest of `data`.
+pub fn sha256_hex(data: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let digest = sha256_bytes(data);
+    let mut s = String::with_capacity(64);
+    for b in digest {
+        s.push(HEX[(b >> 4) as usize] as char);
+        s.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    s
+}
+
+/// Five canonical M9 provenance buckets for corridors and strips.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum CoverageSource {
+    Override,
+    MunicipalSurvey,
+    OsmTags,
+    TopologyInference,
+    RulebookFallback,
+}
+
+/// Exact integer tallies across all five provenance buckets.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CoverageCounts {
+    pub override_count: usize,
+    pub municipal_survey: usize,
+    pub osm_tags: usize,
+    pub topology_inference: usize,
+    pub rulebook_fallback: usize,
+    pub total: usize,
+}
+
+impl CoverageCounts {
+    pub fn record(&mut self, src: CoverageSource) {
+        match src {
+            CoverageSource::Override => self.override_count += 1,
+            CoverageSource::MunicipalSurvey => self.municipal_survey += 1,
+            CoverageSource::OsmTags => self.osm_tags += 1,
+            CoverageSource::TopologyInference => self.topology_inference += 1,
+            CoverageSource::RulebookFallback => self.rulebook_fallback += 1,
+        }
+        self.total += 1;
+    }
+
+    pub fn shares(&self) -> CoverageShares {
+        if self.total == 0 {
+            return CoverageShares::default();
+        }
+        let denom = self.total as f64;
+        CoverageShares {
+            override_share: self.override_count as f64 / denom,
+            municipal_survey_share: self.municipal_survey as f64 / denom,
+            osm_tags_share: self.osm_tags as f64 / denom,
+            topology_inference_share: self.topology_inference as f64 / denom,
+            rulebook_fallback_share: self.rulebook_fallback as f64 / denom,
+        }
+    }
+}
+
+/// Normalized fractional shares (`0.0..=1.0`, summing to `1.0` when `total > 0`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct CoverageShares {
+    pub override_share: f64,
+    pub municipal_survey_share: f64,
+    pub osm_tags_share: f64,
+    pub topology_inference_share: f64,
+    pub rulebook_fallback_share: f64,
+}
+
+/// Per-region or per-tile M9 provenance coverage report (`Docs/STREET-CREATOR-PLAN.md` M9).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CoverageReport {
+    pub rulebook_id: String,
+    pub tile_key: Option<(i32, i32)>,
+    pub corridors: CoverageCounts,
+    pub corridor_shares: CoverageShares,
+    pub strips: CoverageCounts,
+    pub strip_shares: CoverageShares,
+}
+
+impl CoverageReport {
+    pub fn to_json(&self) -> Result<String> {
+        Ok(serde_json::to_string(self)?)
+    }
+
+    pub fn to_json_pretty(&self) -> Result<String> {
+        Ok(serde_json::to_string_pretty(self)?)
+    }
+
+    pub fn from_json(json: &str) -> Result<Self> {
+        Ok(serde_json::from_str(json)?)
+    }
+}
+
+fn classify_corridor_source(c: &Corridor) -> CoverageSource {
+    if c.has_override || c.provenance == ProvenanceKind::Override {
+        CoverageSource::Override
+    } else if c.provenance == ProvenanceKind::Survey {
+        CoverageSource::MunicipalSurvey
+    } else if c.topology_inferred {
+        CoverageSource::TopologyInference
+    } else if c.provenance == ProvenanceKind::OsmTag && c.has_explicit_osm_tags {
+        CoverageSource::OsmTags
+    } else {
+        CoverageSource::RulebookFallback
+    }
+}
+
+fn classify_strip_source(c: &Corridor, s: &StripSpec) -> CoverageSource {
+    if c.has_override || c.provenance == ProvenanceKind::Override {
+        return CoverageSource::Override;
+    }
+    let is_left = s.center_u() < 0.0;
+    let has_side_sw = if is_left {
+        c.sidewalk_left_m.is_some()
+    } else {
+        c.sidewalk_right_m.is_some()
+    };
+    let folded_side = !c.sidewalk_evidence.folded_footway_ids.is_empty()
+        && if is_left {
+            c.sidewalk_evidence.left_present
+        } else {
+            c.sidewalk_evidence.right_present
+        };
+
+    // Municipal survey provenance takes priority for surveyed sidewalks, bikeways, parking, and transit.
+    if c.provenance == ProvenanceKind::Survey {
+        if (s.kind.is_sidewalk_zone() && has_side_sw)
+            || matches!(
+                s.kind,
+                StripKind::BikeOnly
+                    | StripKind::BikeBuffer
+                    | StripKind::Parking
+                    | StripKind::BusOnly
+                    | StripKind::TransitPlatform
+            )
+            || (s.kind.is_drivable_motor_lane() && c.width_override_m.is_some())
+        {
+            return CoverageSource::MunicipalSurvey;
+        }
+    }
+
+    // Topology-inferred strips (merge-gore accel lanes, divided-merge medians, folded footway walks).
+    if s.kind == StripKind::AccelerationLane
+        || (s.kind == StripKind::Median && c.topology_inferred && c.divided_median_m > 0.05)
+        || (s.kind.is_sidewalk_zone() && folded_side && !has_side_sw)
+        || (s.kind.is_drivable_motor_lane() && c.topology_inferred && c.provenance != ProvenanceKind::Survey)
+    {
+        return CoverageSource::TopologyInference;
+    }
+
+    // Explicit OSM-tag-driven strips.
+    let osm_driven = match s.kind {
+        StripKind::Travel
+        | StripKind::TurnOnly
+        | StripKind::Alley
+        | StripKind::Ramp
+        | StripKind::BridgeDeck
+        | StripKind::TunnelBore => {
+            c.lanes.is_some()
+                || c.lanes_forward.is_some()
+                || c.lanes_backward.is_some()
+                || !c.turn_lanes_forward.is_empty()
+                || !c.turn_lanes_backward.is_empty()
+                || c.width_override_m.is_some()
+        }
+        StripKind::TwoWayLeftTurn => c.lanes_both_ways.is_some(),
+        StripKind::Tramway | StripKind::TransitPlatform => c.railway.is_some(),
+        StripKind::BikeOnly | StripKind::BikeBuffer => {
+            if is_left { c.bike_left } else { c.bike_right }
+        }
+        StripKind::Parking => {
+            let ph = if is_left { c.parking_left } else { c.parking_right };
+            ph != ParkingSideHint::None
+        }
+        StripKind::BusOnly => c.bus_lane || c.bus_bay_left || c.bus_bay_right,
+        StripKind::SharedStreet => c.shared_plaza,
+        StripKind::Stairway => c.stairway,
+        StripKind::Median | StripKind::RefugeIsland => c.divided_median_m > 0.05 || c.refuge_island,
+        k if k.is_sidewalk_zone() => has_side_sw,
+        _ => false,
+    };
+    if osm_driven {
+        CoverageSource::OsmTags
+    } else {
+        CoverageSource::RulebookFallback
+    }
+}
+
+fn build_coverage_report_from_indices(
+    rulebook_id: &str,
+    tile_key: Option<(i32, i32)>,
+    corridors_all: &[Corridor],
+    sections_all: &[CorridorSection],
+    indices: impl Iterator<Item = usize>,
+) -> CoverageReport {
+    let mut corridors = CoverageCounts::default();
+    let mut strips = CoverageCounts::default();
+    for ci in indices {
+        let Some(c) = corridors_all.get(ci) else {
+            continue;
+        };
+        corridors.record(classify_corridor_source(c));
+        if let Some(sec) = sections_all.get(ci) {
+            for s in &sec.strips {
+                strips.record(classify_strip_source(c, s));
+            }
+        }
+    }
+    let corridor_shares = corridors.shares();
+    let strip_shares = strips.shares();
+    CoverageReport {
+        rulebook_id: rulebook_id.to_string(),
+        tile_key,
+        corridors,
+        corridor_shares,
+        strips,
+        strip_shares,
+    }
+}
+
+/// Build an exact whole-region `CoverageReport` from a Phase I [`CityStreetTopology`].
+pub fn coverage_report(topo: &CityStreetTopology) -> CoverageReport {
+    build_coverage_report_from_indices(
+        &topo.rulebook_id,
+        None,
+        &topo.network.corridors,
+        &topo.sections,
+        0..topo.network.corridors.len(),
+    )
+}
+
+/// Build an exact per-tile `CoverageReport` for 128 m tile `key` from a Phase I [`CityStreetTopology`].
+pub fn coverage_report_for_tile(topo: &CityStreetTopology, key: (i32, i32)) -> CoverageReport {
+    let list = topo.tile_corridors.get(&key).map(|v| v.as_slice()).unwrap_or(&[]);
+    build_coverage_report_from_indices(
+        &topo.rulebook_id,
+        Some(key),
+        &topo.network.corridors,
+        &topo.sections,
+        list.iter().copied(),
+    )
+}
+
+/// Build an exact `CoverageReport` from a solved [`StreetscapeWorld`].
+pub fn coverage_report_for_world(
+    world: &StreetscapeWorld,
+    tile_key: Option<(i32, i32)>,
+) -> CoverageReport {
+    build_coverage_report_from_indices(
+        &world.rulebook_id,
+        tile_key,
+        &world.network.corridors,
+        &world.sections,
+        0..world.network.corridors.len(),
+    )
+}
+
+/// Versioned header for an M9 offline cooked tile bundle (`EOTB` v1).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CookedTileHeader {
+    pub format_version: u32,
+    pub tile_key: (i32, i32),
+    pub tile_m: f64,
+    pub halo_m: f64,
+    pub origin_xz: [f64; 2],
+    pub rulebook_id: String,
+    /// Lowercase hex SHA-256 over the canonical uncompressed content payload (independent of
+    /// `cook_duration_ms`, so independent cooks on any machine share the exact same digest).
+    pub content_sha256: String,
+    /// Wall-clock cook duration in milliseconds recorded at cook time.
+    pub cook_duration_ms: f64,
+    /// Exact total encoded `EOTB` bundle byte size.
+    pub encoded_bytes: u64,
+    /// Compressed zlib payload byte size.
+    pub compressed_payload_bytes: u64,
+    /// Uncompressed canonical payload byte size.
+    pub raw_payload_bytes: u64,
+    pub near_triangles: u32,
+    pub far_triangles: u32,
+    pub coarse_triangles: u32,
+    pub contract_lanes: u32,
+    pub validation_errors: u32,
+}
+
+/// Self-contained M9 cooked tile bundle combining versioned header, meshes, `StreetContract`,
+/// `StructuresHandoff`, and per-tile `CoverageReport`.
+#[derive(Clone, Debug)]
+pub struct CookedTileBundle {
+    pub header: CookedTileHeader,
+    pub tile: CookedTile,
+    pub coverage_report: CoverageReport,
+}
+
+/// Per-tile M9 cook duration and byte-size budget checker.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TileCookBudget {
+    pub max_cook_ms: f64,
+    pub max_encoded_bytes: usize,
+}
+
+impl Default for TileCookBudget {
+    fn default() -> Self {
+        Self {
+            max_cook_ms: 500.0,
+            max_encoded_bytes: 2 * 1024 * 1024,
+        }
+    }
+}
+
+impl TileCookBudget {
+    pub fn check(&self, header: &CookedTileHeader) -> Result<()> {
+        if header.cook_duration_ms > self.max_cook_ms {
+            bail!(
+                "tile {:?} cook duration {:.2} ms exceeds budget {:.2} ms",
+                header.tile_key,
+                header.cook_duration_ms,
+                self.max_cook_ms
+            );
+        }
+        if (header.encoded_bytes as usize) > self.max_encoded_bytes {
+            bail!(
+                "tile {:?} encoded size {} bytes exceeds budget {} bytes",
+                header.tile_key,
+                header.encoded_bytes,
+                self.max_encoded_bytes
+            );
+        }
+        Ok(())
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct BundlePayloadMetadata {
+    contract: StreetContract,
+    handoff: StructuresHandoff,
+    coverage: CoverageSummary,
+    coverage_report: CoverageReport,
+    validation_errors: u32,
+}
+
+fn encode_bundle_canonical_payload(
+    tile: &CookedTile,
+    coverage_report: &CoverageReport,
+) -> Result<Vec<u8>> {
+    let mut raw = Vec::new();
+    raw.extend_from_slice(&tile.key.0.to_le_bytes());
+    raw.extend_from_slice(&tile.key.1.to_le_bytes());
+    raw.extend_from_slice(&tile.tile_m.to_le_bytes());
+    raw.extend_from_slice(&tile.halo_m.to_le_bytes());
+    raw.extend_from_slice(&tile.origin_xz[0].to_le_bytes());
+    raw.extend_from_slice(&tile.origin_xz[1].to_le_bytes());
+    let rb_bytes = tile.rulebook_id.as_bytes();
+    raw.extend_from_slice(&(rb_bytes.len() as u32).to_le_bytes());
+    raw.extend_from_slice(rb_bytes);
+
+    write_mesh(&mut raw, Some(&tile.near));
+    write_mesh(&mut raw, tile.far.as_ref());
+    write_mesh(&mut raw, tile.coarse.as_ref());
+
+    let meta = BundlePayloadMetadata {
+        contract: tile.contract.clone(),
+        handoff: tile.handoff.clone(),
+        coverage: tile.coverage.clone(),
+        coverage_report: coverage_report.clone(),
+        validation_errors: tile.validation_errors as u32,
+    };
+    let meta_json = serde_json::to_vec(&meta)?;
+    raw.extend_from_slice(&(meta_json.len() as u32).to_le_bytes());
+    raw.extend_from_slice(&meta_json);
+    Ok(raw)
+}
+
+fn shift_mesh_to_tile_local(mesh: &mut StreetscapeTileMesh, origin_xz: [f64; 2]) {
+    let ox = origin_xz[0] as f32;
+    let oz = origin_xz[1] as f32;
+    for p in &mut mesh.positions {
+        p[0] -= ox;
+        p[2] -= oz;
+    }
+}
+
+fn finalize_cooked_bundle(
+    tile: CookedTile,
+    coverage_report: CoverageReport,
+    cook_duration_ms: f64,
+) -> Result<CookedTileBundle> {
+    let raw = encode_bundle_canonical_payload(&tile, &coverage_report)?;
+    let content_sha256 = sha256_hex(&raw);
+    let mut enc = ZlibEncoder::new(Vec::new(), Compression::default());
+    enc.write_all(&raw)?;
+    let compressed = enc.finish()?;
+
+    let mut header = CookedTileHeader {
+        format_version: TILE_BUNDLE_VERSION,
+        tile_key: tile.key,
+        tile_m: tile.tile_m,
+        halo_m: tile.halo_m,
+        origin_xz: tile.origin_xz,
+        rulebook_id: tile.rulebook_id.clone(),
+        content_sha256,
+        cook_duration_ms,
+        encoded_bytes: 0,
+        compressed_payload_bytes: compressed.len() as u64,
+        raw_payload_bytes: raw.len() as u64,
+        near_triangles: tile.near.triangles() as u32,
+        far_triangles: tile.far.as_ref().map_or(0, |m| m.triangles() as u32),
+        coarse_triangles: tile.coarse.as_ref().map_or(0, |m| m.triangles() as u32),
+        contract_lanes: tile.contract.traffic_graph.lanes.len() as u32,
+        validation_errors: tile.validation_errors as u32,
+    };
+    for _ in 0..3 {
+        let hdr_json = serde_json::to_vec(&header)?;
+        let total = (BUNDLE_PREAMBLE_LEN + hdr_json.len() + compressed.len()) as u64;
+        if header.encoded_bytes == total {
+            break;
+        }
+        header.encoded_bytes = total;
+    }
+
+    Ok(CookedTileBundle {
+        header,
+        tile,
+        coverage_report,
+    })
+}
+
+/// Cook one self-contained, SHA-256-verified M9 tile bundle directly from a `SourceNetwork` halo.
+pub fn cook_tile_bundle(
+    source: &SourceNetwork,
+    rb: &Rulebook,
+    key: (i32, i32),
+    terrain: &dyn ElevationSampler,
+    cfg: &CookConfig,
+) -> Result<CookedTileBundle> {
+    if !(cfg.tile_m > 0.0 && cfg.halo_m >= 0.0) {
+        bail!("invalid CookConfig: tile_m={} halo_m={}", cfg.tile_m, cfg.halo_m);
+    }
+    let t0 = Instant::now();
+    let (local_net, origin_xz) = extract_tile_halo_network(source, key, cfg);
+    let shifted_terrain = ShiftedElevation { inner: terrain, origin_xz };
+    let world = StreetscapeWorld::build_with_rulebook(&local_net, rb, &shifted_terrain)?;
+    let val = validate_world(&world);
+    let cov_rep = coverage_report_for_world(&world, Some(key));
+
+    let mut near = world
+        .meshes
+        .tiles
+        .get(&(0, 0))
+        .cloned()
+        .unwrap_or_else(|| StreetscapeTileMesh { key, ..Default::default() });
+    near.key = key;
+
+    let far = if cfg.build_far_lod {
+        let mut m = world
+            .build_lod_meshes(&shifted_terrain, StreetscapeLod::Far)
+            .tiles
+            .remove(&(0, 0))
+            .unwrap_or_else(|| StreetscapeTileMesh { key, ..Default::default() });
+        m.key = key;
+        Some(m)
+    } else {
+        None
+    };
+
+    let coarse = if cfg.build_coarse_lod {
+        let mut m = world
+            .build_lod_meshes(&shifted_terrain, StreetscapeLod::Coarse)
+            .tiles
+            .remove(&(0, 0))
+            .unwrap_or_else(|| StreetscapeTileMesh { key, ..Default::default() });
+        m.key = key;
+        Some(m)
+    } else {
+        None
+    };
+
+    let tile = CookedTile {
+        key,
+        tile_m: cfg.tile_m,
+        halo_m: cfg.halo_m,
+        origin_xz,
+        rulebook_id: rb.id().to_string(),
+        near,
+        far,
+        coarse,
+        contract: world.contract,
+        handoff: world.handoff,
+        coverage: world.coverage,
+        validation_errors: val.total_errors(),
+    };
+    let cook_ms = t0.elapsed().as_secs_f64() * 1e3;
+    finalize_cooked_bundle(tile, cov_rep, cook_ms)
+}
+
+/// Cook one self-contained, SHA-256-verified M9 tile bundle directly from an immutable Phase I
+/// [`CityStreetTopology`] (fast per-tile Phase II cook with frozen global IDs & coverage report).
+pub fn cook_tile_bundle_from_topology(
+    topo: &CityStreetTopology,
+    source: &SourceNetwork,
+    rb: &Rulebook,
+    key: (i32, i32),
+    terrain: &dyn ElevationSampler,
+    cfg: &CookConfig,
+    opts: StreetscapeBuildOptions<'_>,
+) -> Result<CookedTileBundle> {
+    if !(cfg.tile_m > 0.0 && cfg.halo_m >= 0.0) {
+        bail!("invalid CookConfig: tile_m={} halo_m={}", cfg.tile_m, cfg.halo_m);
+    }
+    let t0 = Instant::now();
+    let origin_xz = [key.0 as f64 * cfg.tile_m, key.1 as f64 * cfg.tile_m];
+    let world = StreetscapeWorld::build_tile_from_topology(topo, source, key, rb, terrain, opts)?;
+    let val = validate_world(&world);
+    let cov_rep = coverage_report_for_tile(topo, key);
+
+    let mut near = world
+        .meshes
+        .tiles
+        .get(&key)
+        .cloned()
+        .unwrap_or_else(|| StreetscapeTileMesh { key, ..Default::default() });
+    near.key = key;
+    shift_mesh_to_tile_local(&mut near, origin_xz);
+
+    let far = if cfg.build_far_lod {
+        let mut m = world
+            .build_lod_meshes(terrain, StreetscapeLod::Far)
+            .tiles
+            .remove(&key)
+            .unwrap_or_else(|| StreetscapeTileMesh { key, ..Default::default() });
+        m.key = key;
+        shift_mesh_to_tile_local(&mut m, origin_xz);
+        Some(m)
+    } else {
+        None
+    };
+
+    let coarse = if cfg.build_coarse_lod {
+        let mut m = world
+            .build_lod_meshes(terrain, StreetscapeLod::Coarse)
+            .tiles
+            .remove(&key)
+            .unwrap_or_else(|| StreetscapeTileMesh { key, ..Default::default() });
+        m.key = key;
+        shift_mesh_to_tile_local(&mut m, origin_xz);
+        Some(m)
+    } else {
+        None
+    };
+
+    let tile = CookedTile {
+        key,
+        tile_m: cfg.tile_m,
+        halo_m: cfg.halo_m,
+        origin_xz,
+        rulebook_id: rb.id().to_string(),
+        near,
+        far,
+        coarse,
+        contract: world.contract,
+        handoff: world.handoff,
+        coverage: world.coverage,
+        validation_errors: val.total_errors(),
+    };
+    let cook_ms = t0.elapsed().as_secs_f64() * 1e3;
+    finalize_cooked_bundle(tile, cov_rep, cook_ms)
+}
+
+/// Encode a [`CookedTileBundle`] into a deterministic, SHA-256-verified `EOTB` v1 byte stream.
+pub fn encode_tile_bundle(bundle: &CookedTileBundle) -> Result<Vec<u8>> {
+    let raw = encode_bundle_canonical_payload(&bundle.tile, &bundle.coverage_report)?;
+    let sha_bytes = sha256_bytes(&raw);
+    let sha_hex = sha256_hex(&raw);
+
+    let mut enc = ZlibEncoder::new(Vec::new(), Compression::default());
+    enc.write_all(&raw)?;
+    let compressed = enc.finish()?;
+
+    let mut hdr = bundle.header.clone();
+    hdr.format_version = TILE_BUNDLE_VERSION;
+    hdr.tile_key = bundle.tile.key;
+    hdr.tile_m = bundle.tile.tile_m;
+    hdr.halo_m = bundle.tile.halo_m;
+    hdr.origin_xz = bundle.tile.origin_xz;
+    hdr.rulebook_id = bundle.tile.rulebook_id.clone();
+    hdr.content_sha256 = sha_hex;
+    hdr.compressed_payload_bytes = compressed.len() as u64;
+    hdr.raw_payload_bytes = raw.len() as u64;
+    hdr.near_triangles = bundle.tile.near.triangles() as u32;
+    hdr.far_triangles = bundle.tile.far.as_ref().map_or(0, |m| m.triangles() as u32);
+    hdr.coarse_triangles = bundle.tile.coarse.as_ref().map_or(0, |m| m.triangles() as u32);
+    hdr.contract_lanes = bundle.tile.contract.traffic_graph.lanes.len() as u32;
+    hdr.validation_errors = bundle.tile.validation_errors as u32;
+
+    let mut hdr_json = Vec::new();
+    for _ in 0..3 {
+        hdr_json = serde_json::to_vec(&hdr)?;
+        let total = (BUNDLE_PREAMBLE_LEN + hdr_json.len() + compressed.len()) as u64;
+        if hdr.encoded_bytes == total {
+            break;
+        }
+        hdr.encoded_bytes = total;
+    }
+
+    let mut out = Vec::with_capacity(BUNDLE_PREAMBLE_LEN + hdr_json.len() + compressed.len());
+    out.extend_from_slice(&TILE_BUNDLE_MAGIC);
+    out.extend_from_slice(&TILE_BUNDLE_VERSION.to_le_bytes());
+    out.extend_from_slice(&FLAG_ZLIB.to_le_bytes());
+    out.extend_from_slice(&sha_bytes);
+    out.extend_from_slice(&(hdr_json.len() as u32).to_le_bytes());
+    out.extend_from_slice(&hdr_json);
+    out.extend_from_slice(&compressed);
+    Ok(out)
+}
+
+/// Fast header-only inspection of an `EOTB` v1 bundle without decompressing meshes.
+pub fn read_tile_bundle_header(bytes: &[u8]) -> Result<CookedTileHeader> {
+    if bytes.len() < BUNDLE_PREAMBLE_LEN {
+        bail!("cooked tile bundle too short ({} bytes)", bytes.len());
+    }
+    let mut cur = Cursor { data: bytes, pos: 0 };
+    let magic = cur.take(4)?;
+    if magic != TILE_BUNDLE_MAGIC {
+        bail!("invalid cooked tile bundle magic {:?}", magic);
+    }
+    let version = cur.u32()?;
+    if version != TILE_BUNDLE_VERSION {
+        bail!("unsupported cooked tile bundle version {version} (expected {TILE_BUNDLE_VERSION})");
+    }
+    let _flags = cur.u32()?;
+    let preamble_sha = cur.take(32)?;
+    let hdr_len = cur.u32()? as usize;
+    let hdr_bytes = cur.take(hdr_len)?;
+    let header: CookedTileHeader = serde_json::from_slice(hdr_bytes)?;
+    if header.format_version != version {
+        bail!(
+            "header format_version {} does not match bundle preamble version {}",
+            header.format_version,
+            version
+        );
+    }
+    if header.encoded_bytes as usize != bytes.len() {
+        bail!(
+            "bundle byte size mismatch (header claims {} bytes, buffer has {} bytes)",
+            header.encoded_bytes,
+            bytes.len()
+        );
+    }
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut pre_hex = String::with_capacity(64);
+    for &b in preamble_sha {
+        pre_hex.push(HEX[(b >> 4) as usize] as char);
+        pre_hex.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    if header.content_sha256 != pre_hex {
+        bail!(
+            "bundle header SHA-256 mismatch (preamble {pre_hex}, header {})",
+            header.content_sha256
+        );
+    }
+    Ok(header)
+}
+
+/// Decode and SHA-256-verify an `EOTB` v1 cooked tile bundle stream.
+pub fn decode_tile_bundle(bytes: &[u8]) -> Result<CookedTileBundle> {
+    let header = read_tile_bundle_header(bytes)?;
+    let mut cur = Cursor { data: bytes, pos: 8 };
+    let flags = cur.u32()?;
+    let preamble_sha: [u8; 32] = cur.take(32)?.try_into().unwrap();
+    let hdr_len = cur.u32()? as usize;
+    let _ = cur.take(hdr_len)?;
+    let payload = &bytes[cur.pos..];
+    if payload.len() as u64 != header.compressed_payload_bytes {
+        bail!(
+            "compressed payload size mismatch (header claims {}, actual {})",
+            header.compressed_payload_bytes,
+            payload.len()
+        );
+    }
+
+    let raw = if (flags & FLAG_ZLIB) != 0 {
+        let mut dec = ZlibDecoder::new(payload);
+        let mut buf = Vec::new();
+        dec.read_to_end(&mut buf)?;
+        buf
+    } else {
+        payload.to_vec()
+    };
+
+    if raw.len() as u64 != header.raw_payload_bytes {
+        bail!(
+            "raw payload size mismatch (header claims {}, actual {})",
+            header.raw_payload_bytes,
+            raw.len()
+        );
+    }
+    let actual_sha = sha256_bytes(&raw);
+    if actual_sha != preamble_sha {
+        bail!(
+            "cooked tile bundle SHA-256 verification failed (expected {}, got {})",
+            header.content_sha256,
+            sha256_hex(&raw)
+        );
+    }
+
+    let mut pcur = Cursor { data: &raw, pos: 0 };
+    let key = (pcur.i32()?, pcur.i32()?);
+    let tile_m = pcur.f64()?;
+    let halo_m = pcur.f64()?;
+    let origin_xz = [pcur.f64()?, pcur.f64()?];
+    let rb_len = pcur.u32()? as usize;
+    let rulebook_id = std::str::from_utf8(pcur.take(rb_len)?)?.to_string();
+
+    let near = read_mesh(&mut pcur)?
+        .ok_or_else(|| anyhow::anyhow!("cooked tile bundle missing Near LOD mesh"))?;
+    let far = read_mesh(&mut pcur)?;
+    let coarse = read_mesh(&mut pcur)?;
+
+    let meta_len = pcur.u32()? as usize;
+    let meta: BundlePayloadMetadata = serde_json::from_slice(pcur.take(meta_len)?)?;
+
+    if key != header.tile_key || rulebook_id != header.rulebook_id {
+        bail!(
+            "bundle header/payload mismatch (header {:?}/{}, payload {:?}/{})",
+            header.tile_key,
+            header.rulebook_id,
+            key,
+            rulebook_id
+        );
+    }
+
+    Ok(CookedTileBundle {
+        header,
+        tile: CookedTile {
+            key,
+            tile_m,
+            halo_m,
+            origin_xz,
+            rulebook_id,
+            near,
+            far,
+            coarse,
+            contract: meta.contract,
+            handoff: meta.handoff,
+            coverage: meta.coverage,
+            validation_errors: meta.validation_errors as usize,
+        },
+        coverage_report: meta.coverage_report,
+    })
+}
+
+/// Write an M9 `EOTB` v1 cooked tile bundle to disk, returning exact bytes written.
+pub fn write_tile_bundle(path: &Path, bundle: &CookedTileBundle) -> Result<usize> {
+    let bytes = encode_tile_bundle(bundle)?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(path, &bytes)
+        .with_context(|| format!("writing cooked tile bundle {}", path.display()))?;
+    Ok(bytes.len())
+}
+
+/// Read and SHA-256-verify an M9 `EOTB` v1 cooked tile bundle from disk.
+pub fn read_tile_bundle(path: &Path) -> Result<CookedTileBundle> {
+    let bytes = std::fs::read(path)
+        .with_context(|| format!("reading cooked tile bundle {}", path.display()))?;
+    decode_tile_bundle(&bytes)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -796,5 +1667,192 @@ mod tests {
         assert_eq!(cooked.validation_errors, 0, "synthetic UN-Vienna city must pass with 0 validation errors");
         assert_eq!(cooked.rulebook_id, "de-by-munich");
         assert!(cooked.near.triangles() > 50);
+    }
+
+    #[test]
+    fn sha256_matches_nist_fips_180_4_vectors() {
+        assert_eq!(
+            sha256_hex(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert_eq!(
+            sha256_hex(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"),
+            "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+        );
+    }
+
+    #[test]
+    fn m9_tile_bundle_deterministic_roundtrip_sha256_integrity_and_budgets() {
+        let net_a = cross_network("m9-bundle", "us-ca-sf", 64.0, 64.0);
+        let mut net_b = net_a.clone();
+        net_b.ways.reverse();
+
+        let rb = Rulebook::bundled("us-ca-sf").unwrap();
+        let cfg = CookConfig::default();
+        let bundle_a = cook_tile_bundle(&net_a, &rb, (0, 0), &FlatElevation(10.0), &cfg).unwrap();
+        let bundle_b = cook_tile_bundle(&net_b, &rb, (0, 0), &FlatElevation(10.0), &cfg).unwrap();
+
+        assert_eq!(bundle_a.header.format_version, TILE_BUNDLE_VERSION);
+        assert_eq!(bundle_a.header.tile_key, (0, 0));
+        assert_eq!(bundle_a.header.validation_errors, 0);
+        assert_eq!(bundle_a.header.content_sha256.len(), 64);
+        assert_eq!(
+            bundle_a.header.content_sha256, bundle_b.header.content_sha256,
+            "independent cooks with shuffled source ways must share bit-exact content SHA-256"
+        );
+        assert!(bundle_a.header.cook_duration_ms >= 0.0);
+        assert!(bundle_a.header.encoded_bytes > 0);
+        TileCookBudget::default().check(&bundle_a.header).unwrap();
+
+        let encoded = encode_tile_bundle(&bundle_a).unwrap();
+        assert_eq!(encoded.len() as u64, bundle_a.header.encoded_bytes);
+
+        let hdr_only = read_tile_bundle_header(&encoded).unwrap();
+        assert_eq!(hdr_only.format_version, bundle_a.header.format_version);
+        assert_eq!(hdr_only.tile_key, bundle_a.header.tile_key);
+        assert_eq!(hdr_only.content_sha256, bundle_a.header.content_sha256);
+        assert_eq!(hdr_only.encoded_bytes, bundle_a.header.encoded_bytes);
+        assert!((hdr_only.cook_duration_ms - bundle_a.header.cook_duration_ms).abs() < 1e-6);
+
+        let decoded = decode_tile_bundle(&encoded).unwrap();
+        assert_eq!(decoded.header.format_version, bundle_a.header.format_version);
+        assert_eq!(decoded.header.tile_key, bundle_a.header.tile_key);
+        assert_eq!(decoded.header.content_sha256, bundle_a.header.content_sha256);
+        assert_eq!(decoded.header.encoded_bytes, bundle_a.header.encoded_bytes);
+        assert_eq!(decoded.tile.near.positions, bundle_a.tile.near.positions);
+        assert_eq!(decoded.tile.near.indices, bundle_a.tile.near.indices);
+        assert_eq!(decoded.tile.near.semantics, bundle_a.tile.near.semantics);
+        assert_eq!(
+            decoded.tile.contract.traffic_graph.lanes.len(),
+            bundle_a.tile.contract.traffic_graph.lanes.len()
+        );
+        assert_eq!(decoded.coverage_report.corridors, bundle_a.coverage_report.corridors);
+        assert_eq!(decoded.coverage_report.strips, bundle_a.coverage_report.strips);
+
+        // Tampering with payload byte MUST fail SHA-256 verification.
+        let mut tampered_payload = encoded.clone();
+        let last = tampered_payload.len() - 1;
+        tampered_payload[last] ^= 0x55;
+        assert!(decode_tile_bundle(&tampered_payload).is_err());
+
+        // Tampering with header byte MUST fail verification.
+        let mut tampered_hdr = encoded.clone();
+        tampered_hdr[52] ^= 0x01;
+        assert!(decode_tile_bundle(&tampered_hdr).is_err());
+    }
+
+    #[test]
+    fn m9_coverage_report_multi_region_sf_tokyo_amsterdam_vienna_and_json_roundtrip() {
+        let cfg = CookConfig::default();
+        for id in ["us-ca-sf", "jp-tokyo", "nl-amsterdam", "un-vienna-baseline"] {
+            let rb = Rulebook::bundled(id).unwrap();
+            let mut net = cross_network(&format!("cov-{id}"), id, 64.0, 64.0);
+            // Add an override way, a municipal survey way, a pure rulebook fallback way, and a
+            // divided opposite pair so all 5 provenance buckets are exercised across every region!
+            let mut w_ovr = SourceWay::simple("way-ovr", "Override Way", "residential", vec![[20.0, 20.0], [100.0, 20.0]]);
+            w_ovr.provenance = ProvenanceKind::Override;
+            net.ways.push(w_ovr);
+
+            let mut w_surv = SourceWay::simple("way-surv", "Survey Ave", "tertiary", vec![[20.0, 100.0], [100.0, 100.0]]);
+            w_surv.provenance = ProvenanceKind::Survey;
+            w_surv.sidewalk_left_m = Some(3.0);
+            w_surv.sidewalk_right_m = Some(3.0);
+            w_surv.parking_right = ParkingSideHint::Parallel;
+            net.ways.push(w_surv);
+
+            let mut w_rb = SourceWay::simple("way-rb", "Fallback Ln", "residential", vec![[100.0, 20.0], [100.0, 100.0]]);
+            w_rb.provenance = ProvenanceKind::Rulebook;
+            net.ways.push(w_rb);
+
+            let mut div_a = SourceWay::simple("way-div-a", "Grand Blvd", "primary", vec![[20.0, 42.0], [100.0, 42.0]]);
+            div_a.oneway = crate::ingest::SourceOneway::Forward;
+            div_a.lanes = Some(2);
+            let mut div_b = SourceWay::simple("way-div-b", "Grand Blvd", "primary", vec![[100.0, 50.0], [20.0, 50.0]]);
+            div_b.oneway = crate::ingest::SourceOneway::Forward;
+            div_b.lanes = Some(2);
+            net.ways.push(div_a);
+            net.ways.push(div_b);
+
+            let topo = StreetscapeWorld::build_topology(&net, &rb, &FlatElevation(0.0), true).unwrap();
+            let reg_rep = coverage_report(&topo);
+            assert_eq!(reg_rep.rulebook_id, id);
+            assert_eq!(reg_rep.tile_key, None);
+            assert!(reg_rep.corridors.total > 0, "{id}");
+            assert!(reg_rep.strips.total > 0, "{id}");
+            assert_eq!(
+                reg_rep.corridors.override_count
+                    + reg_rep.corridors.municipal_survey
+                    + reg_rep.corridors.osm_tags
+                    + reg_rep.corridors.topology_inference
+                    + reg_rep.corridors.rulebook_fallback,
+                reg_rep.corridors.total,
+                "{id}: corridor bucket sum must equal total"
+            );
+            assert_eq!(
+                reg_rep.strips.override_count
+                    + reg_rep.strips.municipal_survey
+                    + reg_rep.strips.osm_tags
+                    + reg_rep.strips.topology_inference
+                    + reg_rep.strips.rulebook_fallback,
+                reg_rep.strips.total,
+                "{id}: strip bucket sum must equal total"
+            );
+            let c_sum = reg_rep.corridor_shares.override_share
+                + reg_rep.corridor_shares.municipal_survey_share
+                + reg_rep.corridor_shares.osm_tags_share
+                + reg_rep.corridor_shares.topology_inference_share
+                + reg_rep.corridor_shares.rulebook_fallback_share;
+            assert!((c_sum - 1.0).abs() < 1e-9, "{id}: corridor shares must sum to 1.0, got {c_sum}");
+            let s_sum = reg_rep.strip_shares.override_share
+                + reg_rep.strip_shares.municipal_survey_share
+                + reg_rep.strip_shares.osm_tags_share
+                + reg_rep.strip_shares.topology_inference_share
+                + reg_rep.strip_shares.rulebook_fallback_share;
+            assert!((s_sum - 1.0).abs() < 1e-9, "{id}: strip shares must sum to 1.0, got {s_sum}");
+            assert!(reg_rep.corridors.override_count >= 1, "{id}: expected Override bucket");
+            assert!(reg_rep.corridors.municipal_survey >= 1, "{id}: expected MunicipalSurvey bucket");
+            assert!(reg_rep.corridors.osm_tags >= 1, "{id}: expected OsmTags bucket");
+            assert!(reg_rep.corridors.topology_inference >= 1, "{id}: expected TopologyInference bucket");
+            assert!(reg_rep.corridors.rulebook_fallback >= 1, "{id}: expected RulebookFallback bucket");
+
+            // JSON serialization round-trip!
+            let json = reg_rep.to_json_pretty().unwrap();
+            let parsed = CoverageReport::from_json(&json).unwrap();
+            assert_eq!(parsed.rulebook_id, reg_rep.rulebook_id, "{id}");
+            assert_eq!(parsed.tile_key, reg_rep.tile_key, "{id}");
+            assert_eq!(parsed.corridors, reg_rep.corridors, "{id}");
+            assert_eq!(parsed.strips, reg_rep.strips, "{id}");
+            assert!((parsed.corridor_shares.override_share - reg_rep.corridor_shares.override_share).abs() < 1e-12, "{id}");
+            assert!((parsed.corridor_shares.municipal_survey_share - reg_rep.corridor_shares.municipal_survey_share).abs() < 1e-12, "{id}");
+            assert!((parsed.corridor_shares.osm_tags_share - reg_rep.corridor_shares.osm_tags_share).abs() < 1e-12, "{id}");
+            assert!((parsed.corridor_shares.topology_inference_share - reg_rep.corridor_shares.topology_inference_share).abs() < 1e-12, "{id}");
+            assert!((parsed.corridor_shares.rulebook_fallback_share - reg_rep.corridor_shares.rulebook_fallback_share).abs() < 1e-12, "{id}");
+
+            // Per-tile bundle cooked directly from Phase I `CityStreetTopology`!
+            let tile_rep = coverage_report_for_tile(&topo, (0, 0));
+            assert_eq!(tile_rep.tile_key, Some((0, 0)));
+            assert!(tile_rep.corridors.total > 0, "{id}: per-tile coverage must be non-empty");
+            let bundle = cook_tile_bundle_from_topology(
+                &topo,
+                &net,
+                &rb,
+                (0, 0),
+                &FlatElevation(0.0),
+                &cfg,
+                StreetscapeBuildOptions::default(),
+            )
+            .unwrap();
+            assert_eq!(bundle.header.validation_errors, 0, "{id}");
+            assert_eq!(bundle.coverage_report.corridors, tile_rep.corridors, "{id}");
+            let bin = encode_tile_bundle(&bundle).unwrap();
+            let rt = decode_tile_bundle(&bin).unwrap();
+            assert_eq!(rt.header.content_sha256, bundle.header.content_sha256, "{id}");
+            assert_eq!(rt.coverage_report.corridors, tile_rep.corridors, "{id}");
+            assert_eq!(rt.coverage_report.strips, tile_rep.strips, "{id}");
+        }
     }
 }

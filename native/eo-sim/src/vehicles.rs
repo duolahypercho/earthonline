@@ -108,6 +108,82 @@ fn is_dead_end_lane(net: &Network, lane_id: LaneId, kind: u16, len: f64, wid: f6
     })
 }
 
+/// Even-odd point-in-polygon test in XZ plan space.
+fn point_in_polygon(p: P2, ring: &[P2]) -> bool {
+    if ring.len() < 3 {
+        return false;
+    }
+    let mut inside = false;
+    let mut j = ring.len() - 1;
+    for i in 0..ring.len() {
+        let (a, b) = (ring[i], ring[j]);
+        if (a[1] > p[1]) != (b[1] > p[1])
+            && p[0] < (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]) + a[0]
+        {
+            inside = !inside;
+        }
+        j = i;
+    }
+    inside
+}
+
+/// Minimum Euclidean distance from point `p` to segment `[a, b]`.
+fn dist_to_segment(p: P2, a: P2, b: P2) -> f64 {
+    let dx = b[0] - a[0];
+    let dz = b[1] - a[1];
+    let l2 = dx * dx + dz * dz;
+    if l2 <= 1e-12 {
+        return geom::hypot(p[0] - a[0], p[1] - a[1]);
+    }
+    let t = (((p[0] - a[0]) * dx + (p[1] - a[1]) * dz) / l2).clamp(0.0, 1.0);
+    geom::hypot(a[0] + dx * t - p[0], a[1] + dz * t - p[1])
+}
+
+/// Exact `[enter_s, leave_s]` arc interval where a polyline intersects `ring` (if at all).
+fn polyline_polygon_span(pts: &[P2], cum: &[f64], ring: &[P2]) -> Option<(f64, f64)> {
+    if pts.len() < 2 || ring.len() < 3 {
+        return None;
+    }
+    let mut lo = f64::INFINITY;
+    let mut hi = f64::NEG_INFINITY;
+    let mut hit = |s: f64| {
+        lo = lo.min(s);
+        hi = hi.max(s);
+    };
+    for (i, &p) in pts.iter().enumerate() {
+        if point_in_polygon(p, ring) {
+            hit(cum[i]);
+        }
+    }
+    for (seg_idx, w) in pts.windows(2).enumerate() {
+        let (a, b) = (w[0], w[1]);
+        let seg_len = cum[seg_idx + 1] - cum[seg_idx];
+        if seg_len <= 1e-9 {
+            continue;
+        }
+        let mid = [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5];
+        if point_in_polygon(mid, ring) {
+            hit(cum[seg_idx] + seg_len * 0.5);
+        }
+        let (dx, dz) = (b[0] - a[0], b[1] - a[1]);
+        for e in 0..ring.len() {
+            let (c, d) = (ring[e], ring[(e + 1) % ring.len()]);
+            let (ex, ez) = (d[0] - c[0], d[1] - c[1]);
+            let den = dx * ez - dz * ex;
+            if den.abs() <= 1e-12 {
+                continue;
+            }
+            let (qx, qz) = (c[0] - a[0], c[1] - a[1]);
+            let t = (qx * ez - qz * ex) / den;
+            let u = (qx * dz - qz * dx) / den;
+            if (0.0..=1.0).contains(&t) && (0.0..=1.0).contains(&u) {
+                hit(cum[seg_idx] + t * seg_len);
+            }
+        }
+    }
+    (lo.is_finite() && hi.is_finite()).then_some((lo, hi))
+}
+
 mod stops;
 
 #[derive(Clone, Debug)]
@@ -297,6 +373,8 @@ pub struct Fleet {
     claims: Vec<ClaimSlot>,
     /// Last station on the holder's path that still conflicts with the proposal.
     sweep_conflicts: HashMap<[MovementFootprint; 2], Option<f64>>,
+    /// Per-(meter_id, lane_id) ramp-meter release state: `(cycle_idx, released_count, released_car_ids)`.
+    meter_releases: HashMap<(u64, LaneId), (u64, u32, Vec<u32>)>,
     gridlock_cooldown: f64,
     pub stats: FleetStats,
     weights: Vec<(u16, f64)>,
@@ -332,6 +410,8 @@ pub struct FleetStats {
     pub red_entries: u64,
     /// Entries on red by a car committed past the bar when the light changed (legal: it entered on yellow).
     pub committed_on_red: u64,
+    /// Legal curb-side turns on red completed after a full stop (`turn_on_red == true`).
+    pub turn_on_red_entries: u64,
 }
 
 /// What a car's step reads from the world besides the fleet.
@@ -413,6 +493,9 @@ impl Landing {
             }
             ControlKind::Signal { stop_offset_m, bar_depth_m, drawn: true, .. } => {
                 hold.max(stop_offset_m + bar_depth_m * 0.5 + self.len / 2.0)
+            }
+            ControlKind::RailGate { stop_offset_m, .. } => {
+                hold.max(stop_offset_m + self.len / 2.0)
             }
             _ => hold,
         }
@@ -646,6 +729,9 @@ fn overlap_escape_avail(net: &Network, car: &Car, leader_gap: f64, leader_len: f
                 ControlKind::Signal { stop_offset_m, bar_depth_m, .. }
                 | ControlKind::MappedStop { stop_offset_m, bar_depth_m, .. } => {
                     Some(stop_offset_m + bar_depth_m * 0.5 + car.len * 0.5)
+                }
+                ControlKind::RailGate { stop_offset_m, .. } => {
+                    Some(stop_offset_m + car.len * 0.5)
                 }
                 _ => None,
             };
@@ -1040,11 +1126,15 @@ impl Fleet {
         let kind = pick_kind(rng.next_f64());
         let (len, wid) = model_dimensions(net, seed_int, id, kind);
         let any_non_terminus = lanes.iter().any(|&l| !net.lanes[l as usize].terminus);
+        let any_non_twltl = lanes.iter().any(|&l| net.lanes[l as usize].role != geom::LaneRole::TwoWayLeftTurn);
         let mut placement = None;
         for attempt in 0..10 {
             let cand = if attempt == 0 { first } else { lanes[(rng.next_f64() * lanes.len() as f64) as usize] };
             let lane = &net.lanes[cand as usize];
-            if (any_non_terminus && lane.terminus) || !lane.allows_vehicle(u16::from(kind), len, wid) {
+            if (any_non_terminus && lane.terminus)
+                || (any_non_twltl && lane.role == geom::LaneRole::TwoWayLeftTurn)
+                || !lane.allows_vehicle(u16::from(kind), len, wid)
+            {
                 continue;
             }
             let segs = (lane.pts.len().saturating_sub(1)).max(1);
@@ -1064,6 +1154,7 @@ impl Fleet {
                 ControlKind::Signal { stop_offset_m, bar_depth_m, .. }
                 | ControlKind::MappedStop { stop_offset_m, bar_depth_m, .. } => Some(stop_offset_m + bar_depth_m * 0.5),
                 ControlKind::Stop { enforced: true, .. } => Some(net.stop_offset(cand)),
+                ControlKind::RailGate { stop_offset_m, .. } => Some(stop_offset_m),
                 _ => None,
             };
             if let Some(edge) = bar_edge {
@@ -2040,6 +2131,54 @@ impl Fleet {
                     }
                 }
             }
+            // Explicit `StreetContract` crosswalk yielding (`TurnArc::yields_to_crosswalks` /
+            // `Lane::yields_to_crosswalks`): yield to any pedestrian occupying a referenced
+            // `PedCrosswalkBand` even when no `Crowd` crossing `Band` was synthesized.
+            if at_grade && !net.contract_crosswalks.is_empty() && !walkers_x.is_empty() {
+                let cw_ids = self.active_yield_crosswalks(net, c);
+                for &cw_id in cw_ids {
+                    let Some(cw) = net.contract_crosswalk(cw_id) else { continue };
+                    if cw.level_id != self.level[i] {
+                        continue;
+                    }
+                    let [ca, cb] = cw.center_line;
+                    let pad = cw.width_m * 0.5 + PERSON_CAPSULE_R_M + 0.8;
+                    let mut x0 = ca[0].min(cb[0]) - pad;
+                    let mut x1 = ca[0].max(cb[0]) + pad;
+                    let mut z0 = ca[1].min(cb[1]) - pad;
+                    let mut z1 = ca[1].max(cb[1]) + pad;
+                    for &p in &cw.polygon_2d {
+                        x0 = x0.min(p[0] - PERSON_CAPSULE_R_M);
+                        x1 = x1.max(p[0] + PERSON_CAPSULE_R_M);
+                        z0 = z0.min(p[1] - PERSON_CAPSULE_R_M);
+                        z1 = z1.max(p[1] + PERSON_CAPSULE_R_M);
+                    }
+                    let mut occupied = false;
+                    walker_grid.query(x0, z0, x1, z1, |w| {
+                        if occupied {
+                            return;
+                        }
+                        let pt = [walkers_x[w as usize], walkers_z[w as usize]];
+                        let in_poly = cw.polygon_2d.len() >= 3 && point_in_polygon(pt, &cw.polygon_2d);
+                        let near_line = dist_to_segment(pt, ca, cb) <= cw.width_m * 0.5 + PERSON_CAPSULE_R_M + 0.6;
+                        if in_poly || near_line {
+                            occupied = true;
+                        }
+                    });
+                    if occupied {
+                        let mid = [(ca[0] + cb[0]) * 0.5, (ca[1] + cb[1]) * 0.5];
+                        let dist_mid = (geom::hypot(mid[0] - x, mid[1] - z) - cw.width_m * 0.5 - c.len * 0.5 - 1.2).max(0.0);
+                        let d_hold = if !c.cornering() {
+                            let lane = &net.lanes[c.lane as usize];
+                            let pre_junc = (lane.length - c.arc - lane.hold_for(c.kind).max(1.5) - c.len * 0.5).max(0.0);
+                            pre_junc.min(dist_mid)
+                        } else {
+                            dist_mid
+                        };
+                        hold = hold.min(d_hold);
+                    }
+                }
+            }
             self.crossing_hold[i] = hold;
             self.pass_clear[i] = false;
             self.pass_clear_right[i] = false;
@@ -2330,7 +2469,9 @@ impl Fleet {
                     || approach.start_node == slot.node
                     || exit.end_node == slot.node
                     || holder_lane.start_node == node
-                    || net.lanes[link.to as usize].end_node == node;
+                    || net.lanes[link.to as usize].end_node == node
+                    || (approach.contract_junction_id.is_some()
+                        && approach.contract_junction_id == holder_lane.contract_junction_id);
                 if !adjacent {
                     let slot_pos = net.nodes[slot.node as usize].pos;
                     let dx = node_pos[0] - slot_pos[0];
@@ -2476,9 +2617,21 @@ impl Fleet {
         );
         let stop_control = matches!(
             lane.control,
-            ControlKind::Stop { enforced: true, .. } | ControlKind::MappedStop { .. }
+            ControlKind::Stop { enforced: true, .. }
+                | ControlKind::MappedStop { .. }
+                | ControlKind::Yield { .. }
+        ) || matches!(
+            lane.control,
+            ControlKind::RailGate { crossing_id, .. } if net.rail_gate_closed(crossing_id, ctx.time)
+        ) || matches!(
+            lane.control,
+            ControlKind::RampMeter { meter_id, .. }
+                if net.ramp_meter_cycle(meter_id, ctx.time).is_some_and(|(_, g, _)| !g)
         );
-        let ped_hold = self.person_gap[i].is_finite() || self.crossing_hold[i].is_finite();
+        let ped_hold = self.person_gap[i].is_finite()
+            || self.crossing_hold[i].is_finite()
+            || self.crossbike_turn_conflict(net, i)
+            || self.keep_clear_box_hold_arc(net, i).is_some();
         let legit_hold = sig_red_or_yellow || stop_control || ped_hold || c.yielding_to_siren || c.parked || lane.terminus;
 
         // 1. Cut-off sudden hard-braking warning horn (external vehicle/player or crossing/merging cut-in).
@@ -2613,6 +2766,7 @@ impl Fleet {
             let lane = &net.lanes[cand as usize];
             if !lane.alive
                 || lane.terminus
+                || lane.role == geom::LaneRole::TwoWayLeftTurn
                 || !lane.allows_vehicle(u16::from(landing.kind), landing.len, landing.wid)
                 || (alive > 12 && is_dead_end_lane(net, cand, u16::from(landing.kind), landing.len, landing.wid))
             {
@@ -2814,6 +2968,9 @@ impl Fleet {
             return None;
         }
         let lane = &net.lanes[c.lane as usize];
+        if lane.in_no_lane_change_zone(c.arc) {
+            return None;
+        }
         let p = Params::with_time_gap(net.following_time_gap_s?);
         let lead_speed = self.leader_speed[i];
         let gap = self.leader_gap[i] - (c.len + self.leader_len[i]) / 2.0;
@@ -2834,7 +2991,11 @@ impl Fleet {
             }
             let Some(pass) = cand else { continue };
             let to = &net.lanes[pass.to as usize];
-            if !to.alive || !to.allows_vehicle(u16::from(c.kind), c.len, c.wid) || to.width < c.wid || lane.width < c.wid
+            if !to.alive
+                || to.role == geom::LaneRole::TwoWayLeftTurn
+                || !to.allows_vehicle(u16::from(c.kind), c.len, c.wid)
+                || to.width < c.wid
+                || lane.width < c.wid
                 || !to.links.iter().any(|l| l.legal && l.drivable && l.movement == Movement::Through)
             {
                 continue;
@@ -2845,6 +3006,7 @@ impl Fleet {
             let end = c.arc + distance;
             let junction = to.hold_for(c.kind).max(TURN_SIGNAL_DIST);
             if c.arc - buffer < pass.span[0] || end + buffer > pass.span[1]
+                || lane.overlaps_no_lane_change_zone(c.arc, end)
                 || to.length - end < junction + braking + buffer
             {
                 continue;
@@ -2994,7 +3156,10 @@ impl Fleet {
         let net = ctx.net;
         let lane_id = self.cars[i].lane;
         let lane = &net.lanes[lane_id as usize];
-        if lane.split_pockets.is_empty() || self.cars[i].claim_node != NONE {
+        if lane.split_pockets.is_empty()
+            || self.cars[i].claim_node != NONE
+            || lane.in_no_lane_change_zone(self.cars[i].arc)
+        {
             return (false, None);
         }
         let c = &self.cars[i];
@@ -3054,6 +3219,9 @@ impl Fleet {
             return (false, mandatory.then_some(hold_arc));
         }
         let shift_dist = (self.cars[i].speed * 1.5).max(min_dist).min(avail.max(min_dist));
+        if lane.overlaps_no_lane_change_zone(self.cars[i].arc, self.cars[i].arc + shift_dist) {
+            return (false, mandatory.then_some(hold_arc));
+        }
         let to_end = to_s + shift_dist;
         let min_clear_end = to.hold_for(self.cars[i].kind).min(to.length * 0.35);
         if to_end > to.length - min_clear_end - 0.5 {
@@ -3109,7 +3277,11 @@ impl Fleet {
         if c.arc >= zm.merge_start_s - TURN_SIGNAL_DIST {
             self.cars[i].turn_side = merge_side;
         }
-        if self.cars[i].arc < zm.merge_start_s || !self.shift_clear[i] || self.cars[i].claim_node != NONE {
+        if self.cars[i].arc < zm.merge_start_s
+            || !self.shift_clear[i]
+            || self.cars[i].claim_node != NONE
+            || lane.in_no_lane_change_zone(self.cars[i].arc)
+        {
             return (false, Some(taper_hold));
         }
         let remaining_taper = (zm.merge_end_s - self.cars[i].arc).max(0.0);
@@ -3578,7 +3750,7 @@ impl Fleet {
 
         // 2. Detect whether car `i` is blocked behind a bypassable stopped obstacle.
         let c = &self.cars[i];
-        if legit_hold || c.claim_node != NONE || c.speed > 0.5 {
+        if legit_hold || c.claim_node != NONE || c.speed > 0.5 || lane.in_no_lane_change_zone(c.arc) {
             let c = &mut self.cars[i];
             if legit_hold || c.speed > 1.5 {
                 c.blocked_timer = 0.0;
@@ -3669,6 +3841,7 @@ impl Fleet {
                 || other.segment != lane.segment
                 || other.end_node != lane.end_node
                 || other.level != lane.level
+                || other.role == geom::LaneRole::TwoWayLeftTurn
                 || !other.allows_vehicle(u16::from(self.cars[i].kind), self.cars[i].len, self.cars[i].wid)
             {
                 continue;
@@ -3909,8 +4082,21 @@ impl Fleet {
                     if net.junctions[junction as usize].aspect_at(axis as usize, ctx.time) != GREEN
             );
             let stop_hold = matches!(cur_lane.control, ControlKind::MappedStop { .. }) && cur.stop_arrival.is_none()
-                || matches!(cur_lane.control, ControlKind::Stop { enforced: true, .. }) && !cur.stop_released;
-            let ped_hold = self.person_gap[i].is_finite() || self.crossing_hold[i].is_finite();
+                || matches!(cur_lane.control, ControlKind::Stop { enforced: true, .. }) && !cur.stop_released
+                || matches!(cur_lane.control, ControlKind::Yield { .. })
+                || matches!(
+                    cur_lane.control,
+                    ControlKind::RailGate { crossing_id, .. } if net.rail_gate_closed(crossing_id, ctx.time)
+                )
+                || matches!(
+                    cur_lane.control,
+                    ControlKind::RampMeter { meter_id, .. }
+                        if net.ramp_meter_cycle(meter_id, ctx.time).is_some_and(|(_, g, _)| !g)
+                );
+            let ped_hold = self.person_gap[i].is_finite()
+                || self.crossing_hold[i].is_finite()
+                || self.crossbike_turn_conflict(net, i)
+                || self.keep_clear_box_hold_arc(net, i).is_some();
             let legit_hold = sig_red_or_yellow
                 || stop_hold
                 || ped_hold
@@ -3990,18 +4176,25 @@ impl Fleet {
             }
         }
 
-        // Signal / stop control. `stop_offset_m` marks the stop bar centre, so
-        // adding `bar_depth_m * 0.5` holds the front bumper behind the painted upstream edge.
+        // Signal / stop / yield / rail-gate / ramp-meter / keep-clear-box control.
+        // `stop_offset_m` marks the stop bar centre, so adding `bar_depth_m * 0.5`
+        // holds the front bumper behind the painted upstream edge.
         let nose = len / 2.0;
-        let (sig, bar_hold, bar_depth, drawn) = match lane.control {
-            ControlKind::Signal { junction, axis, stop_offset_m, bar_depth_m, drawn } => {
+        let (sig, bar_hold, bar_depth, drawn, turn_on_red) = match lane.control {
+            ControlKind::Signal { junction, axis, stop_offset_m, bar_depth_m, drawn, turn_on_red } => {
                 let a = net.junctions[junction as usize].aspect_at(axis as usize, ctx.time);
-                (Some(a), Some(stop_offset_m + bar_depth_m * 0.5 + nose), bar_depth_m, drawn)
+                (Some(a), Some(stop_offset_m + bar_depth_m * 0.5 + nose), bar_depth_m, drawn, turn_on_red)
             }
             ControlKind::MappedStop { stop_offset_m, bar_depth_m, .. } => {
-                (None, Some(stop_offset_m + bar_depth_m * 0.5 + nose), bar_depth_m, false)
+                (None, Some(stop_offset_m + bar_depth_m * 0.5 + nose), bar_depth_m, false, false)
             }
-            _ => (None, None, 0.5, false),
+            ControlKind::Yield { stop_offset_m, .. } => {
+                (None, Some(stop_offset_m + nose), 0.0, false, false)
+            }
+            ControlKind::RailGate { stop_offset_m, .. } => {
+                (None, Some(stop_offset_m + nose), 0.0, true, false)
+            }
+            _ => (None, None, 0.5, false, false),
         };
         let stop_at = bar_hold.unwrap_or(LEGACY_STOP_LINE + nose);
         let mapped = stops::stop_station(net, c);
@@ -4036,10 +4229,9 @@ impl Fleet {
             0.0
         };
         let bar_settle_margin = if bar_hold.is_some() { 0.10 } else { 0.35 };
-        // Effective stop line for red/yellow/stop-sign holds: never downstream of the
-        // junction conflict hold so vehicles waiting at a signal stay clear of cross traffic,
-        // while a vehicle that already passed this line on green/yellow is treated as
-        // committed and clears the intersection instead of stopping inside the box.
+        // Effective stop line for red/yellow/stop-sign/yield/rail-gate holds: never downstream
+        // of the junction conflict hold so waiting vehicles stay clear of cross traffic, while
+        // a vehicle that already passed this line on green/yellow is treated as committed.
         let line_stop_at = stop_at.max(entry_setback).max(approach_hold);
         // The stop line can sit well upstream of the junction on a skewed or wide
         // approach. Include the braking distance to `line_stop_at` in the horizon.
@@ -4048,14 +4240,44 @@ impl Fleet {
         } else {
             SIGNAL_LOOKAHEAD
         };
+        let rail_closed = matches!(
+            lane.control,
+            ControlKind::RailGate { crossing_id, .. } if net.rail_gate_closed(crossing_id, ctx.time)
+        );
+        let meter_hold_arc = self.ramp_meter_hold_arc(net, i, ctx.time);
+        let kcb_hold_arc = self.keep_clear_box_hold_arc(net, i);
+        let end_node = lane.end_node;
+        let prelim_movement = link.and_then(|_| net.movement_index(end_node, lane_id, next));
+        let (yield_active, yield_blocked) = match lane.control {
+            ControlKind::Yield { to_ring, roundabout_id, .. } => {
+                let blocked = prelim_movement
+                    .is_some_and(|m| !self.yield_clear(ctx, i, m, to_ring, roundabout_id));
+                (true, blocked)
+            }
+            _ => (false, false),
+        };
         let cautious_emergency_pass = self.cars[i].emergency_red_override
             && self.cars[i].emergency_strobe
             && !self.cross_gap[i].is_finite()
             && !self.person_gap[i].is_finite()
             && !self.crossing_hold[i].is_finite();
+        let legal_turn_on_red = sig == Some(RED)
+            && turn_on_red
+            && !cautious_emergency_pass
+            && self.cars[i].stop_arrival.is_some()
+            && prelim_movement.is_some_and(|m| self.turn_on_red_clear(ctx, i, m));
         let hold_at_line = mapped_hold
-            || (((matches!(sig, Some(RED | YELLOW)) && !cautious_emergency_pass) || stop_armed)
+            || ((rail_closed
+                || yield_blocked
+                || (matches!(sig, Some(RED | YELLOW)) && !cautious_emergency_pass && !legal_turn_on_red)
+                || stop_armed)
                 && remaining <= signal_lookahead);
+        if yield_active && !yield_blocked && remaining <= line_stop_at + 22.0 {
+            // Smooth YIELD / roundabout approach speed moderation (NO mandatory dead stop when clear).
+            let yield_obs_mps = 6.5_f64;
+            let dist_to_yield = (remaining - line_stop_at).max(0.0);
+            target = target.min((yield_obs_mps * yield_obs_mps + 2.0 * APPROACH_COMFORT_DECEL * dist_to_yield).sqrt());
+        }
         if cautious_emergency_pass && matches!(sig, Some(RED | YELLOW)) && remaining <= signal_lookahead {
             target = target.min(5.0);
         }
@@ -4063,7 +4285,6 @@ impl Fleet {
             target = 0.0;
         }
         // Junction claims: a stalled holder lets go (`CLAIM_STALL_S`).
-        let end_node = lane.end_node;
         self.tick_claim_stall(i, dt);
         let mut owned = self.holds(i, end_node);
         // The frontmost car on a lane goes first.
@@ -4076,7 +4297,16 @@ impl Fleet {
             let dist = remaining - line_stop_at;
             let bar_dist = remaining - stop_at;
             let braking = speed * speed / (2.0 * DECEL);
-            if dist >= 0.0 {
+            if rail_closed {
+                // Never trap a car on the railroad tracks if it already crossed `stop_at`.
+                if bar_dist < -0.25 {
+                    committed = true;
+                }
+            } else if yield_blocked {
+                if owned {
+                    committed = true;
+                }
+            } else if dist >= 0.0 {
                 if sig == Some(YELLOW) && speed > 1.0 && dist + bar_depth < braking {
                     committed = true;
                 }
@@ -4105,6 +4335,9 @@ impl Fleet {
             entry_setback = plan.map_or(0.0, |p| if remaining0 < p.entry_setback - 1e-6 { remaining0 } else { p.entry_setback });
         }
         let movement = link.and_then(|_| net.movement_index(end_node, lane_id, next));
+        let kcb_blocks_junction = kcb_hold_arc.is_some_and(|ha| lane.length - ha <= approach_hold + 2.5);
+        let meter_blocks_junction = meter_hold_arc.is_some_and(|ha| lane.length - ha <= approach_hold + 2.5);
+        let crossbike_blocked = self.crossbike_turn_conflict(net, i);
         if let (Some(link), Some(m)) = (link, movement) && !mapped_hold {
             if remaining < approach_hold + TURN_APPROACH_M && !owned {
                 let frontmost = !(self.leader_gap[i].is_finite() && self.leader_gap[i] < remaining);
@@ -4121,9 +4354,14 @@ impl Fleet {
                     && frontmost
                     && exit_clear
                     && !turn_blocked
+                    && !kcb_blocks_junction
+                    && !meter_blocks_junction
                     && !self.cyclist_curb_turn_conflict(net, i)
+                    && !crossbike_blocked
                     && (if mapped.is_some() {
                         self.mapped_stop_clear(ctx, i, m)
+                    } else if let ControlKind::Yield { to_ring, roundabout_id, .. } = lane.control {
+                        self.yield_clear(ctx, i, m, to_ring, roundabout_id)
                     } else {
                         link.movement != net.driving_side.median_turn() || !self.opposing_traffic(ctx, i, m)
                     })
@@ -4191,6 +4429,24 @@ impl Fleet {
                 target = 0.0;
             } else {
                 target = target.min((2.0 * APPROACH_COMFORT_DECEL * dist).sqrt());
+            }
+        }
+        // Ramp meter hold behind `stop_s` when red or `cars_per_green` quota is exhausted.
+        if let Some(hold_arc) = meter_hold_arc {
+            let dist = (hold_arc - self.cars[i].arc).max(0.0);
+            if dist <= 0.15 {
+                target = 0.0;
+            } else {
+                target = target.min((2.0 * DECEL * dist).sqrt());
+            }
+        }
+        // Keep-clear yellow box hold when downstream exit lane lacks `exit_clearance_m` space.
+        if let Some(hold_arc) = kcb_hold_arc {
+            let dist = (hold_arc - self.cars[i].arc).max(0.0);
+            if dist <= 0.25 {
+                target = 0.0;
+            } else {
+                target = target.min((2.0 * DECEL * dist).sqrt());
             }
         }
         // Zipper-merge 1-for-1 courtesy gap on continuing lanes.
@@ -4299,6 +4555,22 @@ impl Fleet {
                 c.braking = true;
             }
         }
+        if let Some(hold_arc) = meter_hold_arc {
+            let max_adv = (hold_arc - c.arc).max(0.0);
+            if advance >= max_adv {
+                advance = max_adv;
+                c.speed = if advance <= 1e-6 { 0.0 } else { c.speed.min(if dt > 0.0 { advance / dt } else { 0.0 }) };
+                c.braking = true;
+            }
+        }
+        if let Some(hold_arc) = kcb_hold_arc {
+            let max_adv = (hold_arc - c.arc).max(0.0);
+            if advance >= max_adv {
+                advance = max_adv;
+                c.speed = if advance <= 1e-6 { 0.0 } else { c.speed.min(if dt > 0.0 { advance / dt } else { 0.0 }) };
+                c.braking = true;
+            }
+        }
         if let Some(station) = mapped.filter(|_| mapped_hold) {
             let remaining_to_stop = (station - c.arc).max(0.0);
             if advance >= remaining_to_stop {
@@ -4347,15 +4619,18 @@ impl Fleet {
         // Begin the corner where the fillet is tangent to this lane.
         if let Some(link) = link {
             if remaining - advance <= entry_setback {
-                if (!hold_at_line || committed) && owned {
+                if (!hold_at_line || committed) && owned && !kcb_blocks_junction && !meter_blocks_junction {
                     let to_entry = (remaining - entry_setback).max(0.0);
                     if !self.cyclist_curb_turn_conflict(net, i)
+                        && !crossbike_blocked
                         && self.turn_path_clear(net, i, next as usize)
                         && self.begin_corner(net, i, link.to, to_entry, advance, dt)
                     {
                         if sig == Some(RED) {
                             if committed {
                                 self.stats.committed_on_red += 1;
+                            } else if legal_turn_on_red {
+                                self.stats.turn_on_red_entries += 1;
                             } else {
                                 self.stats.red_entries += 1;
                             }
@@ -4376,6 +4651,282 @@ impl Fleet {
             c.arc = lane.length;
             c.speed = c.speed.min(0.4);
         }
+    }
+
+    /// Active `yields_to_crosswalks` IDs for `car`'s current or upcoming movement.
+    fn active_yield_crosswalks<'a>(&self, net: &'a Network, car: &Car) -> &'a [u64] {
+        if car.cornering() && !car.passing() {
+            let from = &net.lanes[car.corner_from as usize];
+            if let Some(link) = from.links.get(car.corner_link as usize) {
+                if !link.yields_to_crosswalks.is_empty() {
+                    return &link.yields_to_crosswalks;
+                }
+                if link.movement != Movement::Through {
+                    return &from.yields_to_crosswalks;
+                }
+            }
+            return &[];
+        }
+        let lane = &net.lanes[car.lane as usize];
+        if let Some(link) = lane.links.get(car.next as usize) {
+            if !link.yields_to_crosswalks.is_empty() {
+                return &link.yields_to_crosswalks;
+            }
+            if link.movement != Movement::Through {
+                return &lane.yields_to_crosswalks;
+            }
+            return &[];
+        }
+        if lane.role.is_turn_only() {
+            &lane.yields_to_crosswalks
+        } else {
+            &[]
+        }
+    }
+
+    /// Active `yields_to_crossbikes` IDs for `car`'s current or upcoming movement.
+    fn active_yield_crossbikes<'a>(&self, net: &'a Network, car: &Car) -> &'a [u64] {
+        if car.cornering() && !car.passing() {
+            let from = &net.lanes[car.corner_from as usize];
+            if let Some(link) = from.links.get(car.corner_link as usize) {
+                if !link.yields_to_crossbikes.is_empty() {
+                    return &link.yields_to_crossbikes;
+                }
+                if link.movement != Movement::Through {
+                    return &from.yields_to_crossbikes;
+                }
+            }
+            return &[];
+        }
+        let lane = &net.lanes[car.lane as usize];
+        if let Some(link) = lane.links.get(car.next as usize) {
+            if !link.yields_to_crossbikes.is_empty() {
+                return &link.yields_to_crossbikes;
+            }
+            if link.movement != Movement::Through {
+                return &lane.yields_to_crossbikes;
+            }
+            return &[];
+        }
+        if lane.role.is_turn_only() {
+            &lane.yields_to_crossbikes
+        } else {
+            &[]
+        }
+    }
+
+    /// Protected-intersection crossbike yielding (`TurnArc::yields_to_crossbikes`):
+    /// returns `true` when any cyclist is inside or approaching a `CrossbikeBand`
+    /// that car `i`'s turning movement must yield to.
+    pub(super) fn crossbike_turn_conflict(&self, net: &Network, i: usize) -> bool {
+        if net.contract_crossbikes.is_empty() {
+            return false;
+        }
+        let c = &self.cars[i];
+        if crate::bikes::is_bicycle(c.kind) {
+            return false;
+        }
+        let cb_ids = self.active_yield_crossbikes(net, c);
+        if cb_ids.is_empty() {
+            return false;
+        }
+        for &cb_id in cb_ids {
+            let Some(cb) = net.contract_crossbike(cb_id) else { continue };
+            let [ca, cb_end] = cb.center_line;
+            let mid = [(ca[0] + cb_end[0]) * 0.5, (ca[1] + cb_end[1]) * 0.5];
+            for (j, other) in self.cars.iter().enumerate() {
+                if j == i || !crate::bikes::is_bicycle(other.kind) || self.level[j] != cb.level_id {
+                    continue;
+                }
+                let pt = [self.x[j], self.z[j]];
+                let in_poly = cb.polygon_2d.len() >= 3 && point_in_polygon(pt, &cb.polygon_2d);
+                let d_seg = dist_to_segment(pt, ca, cb_end);
+                if in_poly || d_seg <= cb.width_m * 0.5 + other.len * 0.5 + 0.8 {
+                    return true;
+                }
+                let reach = (other.speed.max(3.5) * 3.5).max(14.0);
+                if d_seg <= reach {
+                    let (ofx, ofz) = self.yaw[j].sin_cos();
+                    let ray_end = [pt[0] + ofx * reach, pt[1] + ofz * reach];
+                    let crosses = geom::segments_cross(pt, ray_end, ca, cb_end);
+                    let to_mid_d = geom::hypot(mid[0] - pt[0], mid[1] - pt[1]).max(1e-6);
+                    let heading_toward =
+                        ((mid[0] - pt[0]) * ofx + (mid[1] - pt[1]) * ofz) / to_mid_d > 0.35;
+                    if crosses || heading_toward {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// Ramp-meter enforcement: releases up to `cars_per_green` vehicles per green cycle
+    /// on metered lane `(meter_id, lane_id)` and returns `Some(hold_arc)` for the next
+    /// vehicle behind `stop_s` until a green slot opens.
+    fn ramp_meter_hold_arc(&mut self, net: &Network, i: usize, time: f64) -> Option<f64> {
+        let c = &self.cars[i];
+        let lane_id = c.lane;
+        let lane = &net.lanes[lane_id as usize];
+        let ControlKind::RampMeter { meter_id, stop_offset_m } = lane.control else {
+            return None;
+        };
+        let (cycle_idx, is_green, cars_per_green) = net.ramp_meter_cycle(meter_id, time)?;
+        let stop_s = net
+            .ramp_meter(meter_id)
+            .filter(|m| m.stop_s > 0.0 && m.stop_s <= lane.length)
+            .map_or_else(|| (lane.length - stop_offset_m).clamp(0.0, lane.length), |m| m.stop_s);
+        let hold_arc = (stop_s - c.len * 0.5).max(0.0);
+        // Vehicle already past the ramp meter bar proceeds onto the freeway.
+        if c.arc > hold_arc + 0.35 {
+            return None;
+        }
+        let car_id = c.id;
+        let car_arc = c.arc;
+        let car_speed = c.speed;
+
+        // First check if this car was already released in the current cycle.
+        {
+            let entry = self
+                .meter_releases
+                .entry((meter_id, lane_id))
+                .or_insert_with(|| (cycle_idx, 0, Vec::new()));
+            if entry.0 != cycle_idx {
+                entry.0 = cycle_idx;
+                entry.1 = 0;
+                entry.2.clear();
+            }
+            if entry.2.contains(&car_id) {
+                return None;
+            }
+            if !is_green || entry.1 >= u32::from(cars_per_green) {
+                return Some(hold_arc);
+            }
+        }
+        // Only grant a green release slot when this vehicle is in the front release zone
+        // and no earlier unreleased vehicle stands between it and `hold_arc`.
+        let release_window = (car_speed * 1.5).max(12.0);
+        if hold_arc - car_arc > release_window {
+            return Some(hold_arc);
+        }
+        let released_ids = &self.meter_releases[&(meter_id, lane_id)].2;
+        let blocked_by_ahead = self.cars.iter().enumerate().any(|(j, other)| {
+            j != i
+                && other.lane == lane_id
+                && !other.cornering()
+                && other.arc > car_arc
+                && other.arc <= hold_arc + 0.35
+                && !released_ids.contains(&other.id)
+        });
+        if blocked_by_ahead {
+            return Some(hold_arc);
+        }
+        let entry = self.meter_releases.get_mut(&(meter_id, lane_id)).unwrap();
+        entry.1 += 1;
+        entry.2.push(car_id);
+        None
+    }
+
+    /// Don't-block-the-box (`KeepClearBox`) enforcement: returns `Some(hold_arc)` before
+    /// entering the box polygon whenever the downstream exit lacks `exit_clearance_m` space.
+    fn keep_clear_box_hold_arc(&self, net: &Network, i: usize) -> Option<f64> {
+        if net.keep_clear_boxes.is_empty() {
+            return None;
+        }
+        let c = &self.cars[i];
+        let lane_id = c.lane;
+        let lane = &net.lanes[lane_id as usize];
+        let nose = c.len * 0.5;
+        let mut best_hold: Option<f64> = None;
+
+        for kcb in &net.keep_clear_boxes {
+            if kcb.level_id != lane.level || kcb.polygon_2d.len() < 3 {
+                continue;
+            }
+            let applies = lane.contract_id.is_some_and(|cid| kcb.lane_ids.contains(&cid))
+                || (kcb.junction_id.is_some() && kcb.junction_id == lane.contract_junction_id);
+            if !applies {
+                continue;
+            }
+            // Never trap a vehicle that has already entered the box polygon.
+            if point_in_polygon([self.x[i], self.z[i]], &kcb.polygon_2d) {
+                continue;
+            }
+            let need = kcb.exit_clearance_m.max(c.len + MIN_BUMPER_GAP);
+            let chosen_link = lane
+                .links
+                .get(c.next as usize)
+                .filter(|l| l.drivable && l.legal)
+                .or_else(|| lane.links.iter().find(|l| l.drivable && l.legal));
+
+            let downstream_exit_space = |exit_lane_id: LaneId| -> f64 {
+                let exit_lane = &net.lanes[exit_lane_id as usize];
+                let box_exit_s = polyline_polygon_span(&exit_lane.pts, &exit_lane.cum, &kcb.polygon_2d)
+                    .map_or(0.0, |(_, b)| b);
+                let mut space = f64::INFINITY;
+                for (j, other) in self.cars.iter().enumerate() {
+                    if j == i || !net.shares_surface(self.surface(i), self.surface(j)) {
+                        continue;
+                    }
+                    if other.lane == exit_lane_id {
+                        let rear = other.arc - other.len * 0.5;
+                        space = space.min(rear - box_exit_s);
+                    }
+                }
+                for ext in &self.external_obstacles {
+                    if ext.fleet_id == Some(c.id) || ext.obstacle.level != exit_lane.level {
+                        continue;
+                    }
+                    let (obs_s, obs_lat) = geom::project_arc(&exit_lane.pts, &exit_lane.cum, ext.obstacle.pos);
+                    if obs_lat.abs() <= (exit_lane.width + ext.obstacle.width) * 0.5 + 0.4 {
+                        space = space.min(obs_s - ext.obstacle.length * 0.5 - box_exit_s);
+                    }
+                }
+                space
+            };
+
+            if let Some((enter_s, leave_s)) = polyline_polygon_span(&lane.pts, &lane.cum, &kcb.polygon_2d) {
+                if c.arc + nose > enter_s + 0.25 {
+                    continue;
+                }
+                let mut space = f64::INFINITY;
+                for (j, other) in self.cars.iter().enumerate() {
+                    if j == i || other.lane != lane_id || other.cornering() {
+                        continue;
+                    }
+                    if other.arc > enter_s {
+                        space = space.min((other.arc - other.len * 0.5) - leave_s);
+                    }
+                }
+                for ext in &self.external_obstacles {
+                    if ext.fleet_id == Some(c.id) || ext.obstacle.level != lane.level {
+                        continue;
+                    }
+                    let (obs_s, obs_lat) = geom::project_arc(&lane.pts, &lane.cum, ext.obstacle.pos);
+                    if obs_s > enter_s && obs_lat.abs() <= (lane.width + ext.obstacle.width) * 0.5 + 0.4 {
+                        space = space.min(obs_s - ext.obstacle.length * 0.5 - leave_s);
+                    }
+                }
+                if lane.length - leave_s < need
+                    && let Some(link) = chosen_link
+                {
+                    let exit_avail = (lane.length - leave_s).max(0.0) + downstream_exit_space(link.to);
+                    space = space.min(exit_avail);
+                }
+                if space < need {
+                    let hold = (enter_s - nose - 0.35).max(0.0);
+                    best_hold = Some(best_hold.map_or(hold, |h| h.min(hold)));
+                }
+            } else if let Some(link) = chosen_link {
+                // Trimmed-mouth junction keep-clear box sitting immediately beyond `lane.end_node`.
+                let space = downstream_exit_space(link.to);
+                if space < need {
+                    let hold = (lane.length - nose - 0.35).max(0.0);
+                    best_hold = Some(best_hold.map_or(hold, |h| h.min(hold)));
+                }
+            }
+        }
+        best_hold
     }
 
     /// Curb-side turn cyclist yielding (CVC §21717 / worldwide equivalent):
@@ -4657,6 +5208,16 @@ impl Fleet {
                     return false;
                 }
             }
+            if let ControlKind::RailGate { crossing_id, .. } = approach.control
+                && net.rail_gate_closed(crossing_id, ctx.time)
+            {
+                return false;
+            }
+            if let ControlKind::RampMeter { meter_id, .. } = approach.control
+                && net.ramp_meter_cycle(meter_id, ctx.time).is_some_and(|(_, g, _)| !g)
+            {
+                return false;
+            }
             let Some(j) = self.last_on_lane(other) else { return false };
             let c = &self.cars[j];
             if c.lane != other || c.cornering()
@@ -4693,6 +5254,9 @@ impl Fleet {
                 }
                 ControlKind::Stop { enforced: true, .. } => {
                     net.stop_offset(to) + nose
+                }
+                ControlKind::RailGate { stop_offset_m, .. } => {
+                    stop_offset_m + nose
                 }
                 _ => 0.0,
             };
@@ -4867,7 +5431,7 @@ impl Fleet {
                 speed = 0.0;
             }
         }
-        // Permissive-turn exit crosswalk yielding during a corner sweep.
+        // Permissive-turn exit crosswalk & crossbike yielding during a corner sweep.
         let ch = self.crossing_hold[i];
         if !passing && ch.is_finite() && ch < 20.0 {
             let t = if ch <= 0.3 { 0.0 } else { (2.0 * PERSON_DECEL * ch).sqrt() };
@@ -4877,6 +5441,9 @@ impl Fleet {
             if t <= 0.02 && speed < 0.06 {
                 speed = 0.0;
             }
+        }
+        if !passing && self.crossbike_turn_conflict(net, i) {
+            speed = (speed - base_decel * dt).max(0.0);
         }
         let mut advance = (speed * dt).min(self.physical_advance.get(i).copied().unwrap_or(f64::INFINITY));
         if passing {
@@ -4936,6 +5503,7 @@ impl Fleet {
     pub fn network_changed(&mut self, net: &Network) {
         self.claims.clear();
         self.sweep_conflicts.clear();
+        self.meter_releases.clear();
         for i in 0..self.cars.len() {
             let c = &mut self.cars[i];
             c.claim_node = NONE;

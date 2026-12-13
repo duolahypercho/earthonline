@@ -30,6 +30,8 @@ pub mod interior_meter;
 pub mod interior_volumes;
 pub mod clouds; // the cloud noise, blue noise and cloud-shadow map
 pub mod counted; // the count-driven draws where MULTI_DRAW_INDIRECT_COUNT is missing (Metal)
+pub mod brdf; // (`--ms-ggx`) the surface model's multiple-scattering term (SU1)
+pub mod surface_ranges; // (SU1) the surface validator: drawn pavement albedos against measured classes
 pub mod cc0; // the CC0 scanned sets
 pub mod cc0_decals; // street wear decals
 pub mod devlog; // unified runtime DevLogs mode (`--devlogs` / `EO_DEVLOGS` / F9 / UI toggle)
@@ -75,7 +77,9 @@ pub mod motion_blur; // per-pixel camera & object motion blur (`--motion-blur`, 
 pub mod props; // props
 pub mod props_lib; // props
 pub mod props_lib2;
+pub mod props_leaf_vein; // (`--leaf-venation`, opt-in) the leaves' venation programs by their rows' leaf types
 pub mod props_yards; // the rear-yard fence's model (`--yard-detail`)
+pub mod veg_family; // the vegetation families: every props render model's family, or not a plant (VEGETATION-PLAN V0)
 pub mod yards; // the rear yards' ground classes in the terrain's shader (`--yard-detail`)
 pub mod probe; // facade
 pub mod probe_grid; // the reflection probes on the streets round the camera (lighting)
@@ -84,6 +88,11 @@ pub mod front_yard; // (`--front-yards`) the houses' front yards dressed: drivew
 pub mod ground_level; // (`--ground-level`) houses that meet their street: the planned fronts the yards are drawn from
 pub mod window_optics; // the playable house's traced window optics (`--house-window-optics`)
 pub mod rooms;
+pub mod scene_light; // (`--scene-light-capture`, CA0) the scene's linear light beside each capture
+pub mod one_camera; // (`--one-camera`, CA1) one metered camera with a plain response
+pub mod sensor_noise; // (`--sensor-noise`, CA1/CA2) the one camera's sensor noise in place of the display grain
+pub mod camera_colour; // (`--camera-colour`, CA1/CA7) the camera's colour rendering, fitted to the colour match
+pub mod camera_curve; // (`--camera-curve`, CA7) one display tone curve on the lightness, fitted to the colour match
 pub mod hybrid_rooms; // (`--hybrid-rooms`) Stage 2 Tier A real instanced 3D interior rooms
 pub mod light_env; // (`EO_LIGHT_*`, `EO_FLOOR_*`, `EO_SURFACE_*`, `EO_EXPOSURE_EV`) global lighting, bounce & surface env controls
 pub mod light_balance; // (`--light-balance`) indirect light of the right amount and kind
@@ -113,6 +122,7 @@ pub mod skyline_field; // citywide 2.5D skyline heightfield + horizon sky-vis / 
 mod sky_reflect; // (`--screen-reflect`) the histories' mip chain (the reflect track)
 pub mod smooth_time; // the drawn hour following the clock (`--smooth-time`)
 pub mod street;
+pub mod street_render; // the street render fixes' kill switches (`--no-rt-near-streets`, `--no-street-asphalt-4k`, ...)
 pub mod structures; // grade-separated roads (`--structures`)
 pub mod scene;
 pub mod surfaces;
@@ -1722,7 +1732,8 @@ impl Renderer {
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
-            anisotropy_clamp: 8,
+            // (`--no-street-sharp`: 8, as the JS port's) 16, as the CC0 sets'
+            anisotropy_clamp: street_render::street_anisotropy(),
             ..Default::default()
         });
         let (street_albedo, _) = texture_array(ctx, "street-albedo", wgpu::TextureFormat::Rgba8UnormSrgb, 1, 2);
@@ -1843,6 +1854,10 @@ impl Renderer {
             let build_class = |class: u32, label: &str, rt_label: &str, free: bool| {
                 let ct0 = std::time::Instant::now();
                 let raw_csrc = look::city_shader_source_class_split(class, glass_active);
+                if class == look::CITY_LANDMARK && look::landmark_trim_on() {
+                    let on = raw_csrc.contains("const SF_LANDMARK_TRIM: bool = true;");
+                    eprintln!("landmark trim: {label} compiled with SF_LANDMARK_TRIM {} (--landmark-trim)", if on { "on" } else { "off (the look has no AAA detail)" });
+                }
                 // (`VolumeClasses`) the twin for the class's objects no volume reaches
                 let raw_csrc = if free { look::volume_free(raw_csrc) } else { raw_csrc };
                 let csrc = if rt_live {
@@ -2039,8 +2054,10 @@ impl Renderer {
             s.bind_local_lights(look_gpu.sky.lights_buffer(), look_gpu.sky.light_count_buffer(), look_gpu.options.rt_local_lights);
             s.bind_interior_volumes(look_gpu.interior_volumes_buffer());
             let rt_objs = rt_static_objects(init.objects, init.materials);
-            let cells = rt_scene::static_cells(&rt_objs, init.indices, vertex_capacity, rt_scene::traced_models());
-            eprintln!("rt: scene on ({} static cells, {} triangles; {:?})", cells.len(), cells.iter().flat_map(|c| &c.1).map(|g| g.index_count as u64 / 3).sum::<u64>(), s.config);
+            // (`--rt-near-streets`) each street tile's far strips their own source, hidden where its near pack is traced
+            let near_streets = street_render::rt_near_streets();
+            let cells = rt_scene::static_cells_split(&rt_objs, init.indices, vertex_capacity, rt_scene::traced_models(), near_streets);
+            eprintln!("rt: scene on ({} static cells, {} triangles; near streets {}; {:?})", cells.len(), cells.iter().flat_map(|c| &c.1).map(|g| g.index_count as u64 / 3).sum::<u64>(), if near_streets { "traced" } else { "not traced (--no-rt-near-streets)" }, s.config);
             for (k, g, mn, mx) in cells {
                 s.add(k, g, mn, mx);
             }
@@ -3618,6 +3635,9 @@ impl Renderer {
         if look::shader_features().portrait_dof {
             self.look.set_portrait_dof_auto(self.agents.get().and_then(|a| a.nearest_hero_eye_dist(cam.eye)).map(people_hero::portrait_dof_params));
         }
+        // (`--real-tide`, WA2) the still water's level from the tide station's harmonics at the
+        // clock's instant, before anything this frame reads the sea's level (liquid, sea, surf)
+        eo_water::tide::set_clock(eo_look::sun::day_of_year(), self.look.time_of_day());
         // Unified camera-local 2D liquid SWE solver & phase memory: update before `look.update`
         // so `Look.lx[24..26]` carries this frame's window origin and active flags.
         {
@@ -4727,6 +4747,11 @@ impl Renderer {
                     timestamp_writes: Some(wgpu::ComputePassTimestampWrites { query_set: q, beginning_of_pass_write_index: Some(b + Q_WIRE_OVERLAY), end_of_pass_write_index: Some(b + Q_WIRE_OVERLAY + 1) }),
                 });
             }
+        }
+        // (`--scene-light-capture`, CA0; nothing when off) the frame the display pass reads, for the capture's scene-light record.
+        if scene_light::enabled() {
+            let src = cur_hdr.clone().or_else(|| self.look.resolved_view()).unwrap_or_else(|| hdr.clone());
+            scene_light::note_source(src.texture());
         }
         // photo mode (nothing without a photo set): depth of field and its finish over the frame post reads, read by post in its place.
         self.look.set_post_hdr_override(cur_hdr.clone());

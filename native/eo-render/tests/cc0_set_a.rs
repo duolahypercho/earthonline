@@ -86,6 +86,22 @@ fn set_a_uses_load_only_their_sets_and_their_shaders_validate() {
         ] {
             assert_eq!(city.contains(marker), bits & bit != 0, "{name}: {marker}");
         }
+        // (eo-render street_render.rs `--no-street-asphalt-4k` off) the carriageway's 4K base and
+        // aggregate read `asphalt_04` exactly where `--asphalt-cracks` loads it
+        let asphalt = bits & rc::SET_A_ASPHALT_CRACKS != 0;
+        assert_eq!(city.contains("cc0_street_asphalt_base(&f"), asphalt, "{name}: the 4K asphalt base");
+        assert_eq!(city.contains("g = cc0_street_asphalt_agg(p"), asphalt, "{name}: the 4K aggregate");
+        assert_eq!(city.contains("CC0_L_ASPHALT_04, mean, mean_rough, mean_ao)"), asphalt, "{name}: the 4K fresh patches");
+        // (`--no-street-scan-cracks` off) the 2K scan's cracks over that base, with it
+        assert_eq!(city.contains("st_scan_cracks(&f, p * k, gx * k, gy * k, in.world, mean, mean_rough, mean_ao);"), asphalt, "{name}: the scan's cracks");
+        if asphalt {
+            // and with TAAU compiled in (`--render-scale` < 1), where their reads take its bias
+            let taau = eo_render::look::ShaderFeatures { taau: true, ..eo_render::look::shader_features() };
+            let city_taau = eo_render::look::with_shader_features(taau, eo_render::look::city_shader_source);
+            assert!(city_taau.contains("fn st_crack_grad_scale() -> f32 {\n    return taau_grad_scale();"), "{name}: the cracks take the TAAU bias");
+            assert!(city.contains("fn st_crack_grad_scale() -> f32 {\n    return 1.0;"), "{name}: and none without it");
+            validate(&format!("city with TAAU ({name})"), &city_taau);
+        }
     }
 
     // back off: everything as it was, byte for byte

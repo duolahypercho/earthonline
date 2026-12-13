@@ -43,11 +43,20 @@ use std::time::Instant;
 const PLAYER_MEDIAN_BUDGET_MS: f64 = 0.5;
 const PLAYER_HITCH_BUDGET_MS: f64 = 2.0;
 
+/// (game_lane.rs test) The game lane's switches as the `--play` line's parser reads them.
+#[cfg(test)]
+pub(crate) fn parse_game(raw: &[String]) -> Result<crate::game_lane::GameSwitches> {
+    parse_full(raw).map(|(a, _, _)| a.game)
+}
+
 mod trace;
 mod boarding_bench;
 mod bicycle_bench;
 mod handling_bench;
 mod vehicle_scenes;
+mod counters; // the play window's game-lane counters (`play-counters.json`)
+mod tap_script; // (`--tap-script N`) scripted Jump taps through the play window's own key handler
+mod tap_bench; // the scripted Jump taps at 144 and 240 fps (`--segments jump_taps`, `--latch-taps`)
 mod swim_bench; // the scripted swims (`--segments swim_cove,swim_kelp,swim_surf,swim_channel,swim_reef`)
 mod swim_surge; // (`--swim-surge`) the beach surf's push on a swimmer
 mod swim_water; // what the `--swim-*` switches read from the drawn world
@@ -125,6 +134,11 @@ pub struct PlayGlobals {
     survey_parking: Option<bool>,
     midblock_crossings: Option<bool>,
     streetscape: Option<bool>,
+    streetscape_look: Option<bool>,
+    aged_signs: Option<bool>,
+    auto_merge_gaps: Option<bool>,
+    procedural_signs: Option<bool>,
+    streetscape_traffic_laws: Option<bool>,
     sidewalk_blend: Option<bool>,
     driveway_cuts: Option<bool>,
     real_paving: Option<bool>,
@@ -171,6 +185,35 @@ pub struct PlayGlobals {
     subway_art: Option<bool>,
 }
 
+/// The vegetation globals the play look sets, for the switch registry's probes (switches.rs:
+/// read-only, so a renamed field breaks the build there, not a test's string match).
+impl PlayGlobals {
+    pub(crate) fn yard_detail(&self) -> Option<bool> {
+        self.yard_detail
+    }
+    pub(crate) fn species_lod(&self) -> Option<bool> {
+        self.species_lod
+    }
+    pub(crate) fn tree_crowns(&self) -> Option<bool> {
+        self.tree_crowns
+    }
+    pub(crate) fn mown_grass(&self) -> Option<bool> {
+        self.mown_grass
+    }
+    pub(crate) fn lawn_mix(&self) -> Option<bool> {
+        self.lawn_mix
+    }
+    pub(crate) fn lawn_kinds(&self) -> Option<bool> {
+        self.lawn_kinds
+    }
+    pub(crate) fn lawn_photoreal(&self) -> Option<bool> {
+        self.lawn_photoreal
+    }
+    pub(crate) fn foliage_photoreal(&self) -> Option<bool> {
+        self.foliage_photoreal
+    }
+}
+
 impl PlayGlobals {
     pub fn apply(&self) {
         use std::sync::atomic::Ordering::Relaxed;
@@ -197,6 +240,14 @@ impl PlayGlobals {
         if let Some(v) = self.survey_parking { eo_street::options::set_survey_parking(v); }
         if let Some(v) = self.midblock_crossings { eo_street::options::set_midblock(v); }
         if let Some(v) = self.streetscape { eo_street::options::set_streetscape(v); }
+        if let Some(v) = self.streetscape_look { eo_render::street::set_streetscape_look(v); }
+        if let Some(v) = self.aged_signs {
+            eo_render::props::set_aged_signs(v);
+            eo_props::signs::set_aged_signs(v);
+        }
+        if let Some(v) = self.auto_merge_gaps { eo_street::options::set_auto_merge_gaps(v); }
+        if let Some(v) = self.procedural_signs { eo_street::options::set_procedural_signs(v); }
+        if let Some(v) = self.streetscape_traffic_laws { eo_street::options::set_streetscape_traffic_laws(v); }
         if let Some(v) = self.sidewalk_blend { eo_street::options::set_sidewalk_blend(v); }
         if let Some(v) = self.driveway_cuts { eo_street::options::set_driveway_cuts(v); }
         if let Some(v) = self.real_paving {
@@ -285,6 +336,7 @@ pub fn intercept(process_start: Instant) -> Option<Result<()>> {
 /// main.rs's defaults (`parse_args`), field by field: `Args` has no Default.
 fn base_args() -> Args {
     Args {
+        game: Default::default(),
         interior_lighting: true,
         house_finishes: false,
         house_patina: false,
@@ -452,6 +504,19 @@ fn parse(raw: &[String]) -> Result<(Args, PlayOpts)> {
     parse_full(raw).map(|(a, o, _)| (a, o))
 }
 
+/// (tests) Whether `--play`'s parser takes this line.
+#[cfg(test)]
+pub(crate) fn parse_full_for_test(raw: &[String]) -> Result<()> {
+    parse_full(raw).map(|_| ())
+}
+
+/// `parse_full`'s arguments (with the play look's globals in `Args::play_globals`), for the
+/// switch registry's census (switches.rs).
+#[cfg(test)]
+pub(crate) fn parse_args(raw: &[String]) -> Result<Args> {
+    parse_full(raw).map(|(a, ..)| a)
+}
+
 fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
     let mut a = base_args();
     a.bicycle = raw.iter().any(|s| s == "--ride-bicycle")
@@ -484,9 +549,14 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             it.by_ref().take(n).for_each(drop);
             continue;
         }
+        if let Some(n) = a.game.take(s, it.as_slice().first().map(String::as_str))? {
+            it.by_ref().take(n).for_each(drop); // (game_lane.rs) the game lane's switches
+            continue;
+        }
         let mut val = || it.next().cloned().ok_or_else(|| anyhow!("{s} needs a value"));
         match s.as_str() {
             "--play" | "--play-look" | "--ui" | "--no-settings-apply" => {}
+            "--switch-report" => {} // main.rs prints the `switch report:` line (switch_census.rs)
             "--vehicle" => o.vehicle.model = VehicleModel::parse(&val()?)?,
             "--cargo-kg" => o.vehicle.cargo_kg = val()?.parse()?,
             "--occupants-kg" => o.vehicle.occupants_kg = val()?.parse()?,
@@ -795,6 +865,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--no-models" => a.models = false,
             "--no-streets" => a.streets = false,
             "--no-pavement-repairs" => {} // main selects the geometry before loading the world
+            "--gutter-pan" => {} // main selects the gutter geometry before loading the world
             "--no-osm-way-tags" => {} // main turns the OSM road table off before loading the world
             "--no-agents" => a.agents = false, // agents
             "--no-audio" | "--audio-null" => {} // read by audio::AudioRuntime::start
@@ -843,19 +914,30 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--tree-crowns" | "--no-tree-crowns" | "--species-lod" | "--no-species-lod" => {}
             s if eo_landmarks::suspension::SWITCHES.contains(&s) => {} // eo_landmarks::suspension::features
             s if eo_landmarks::vegetation::GRASS2_SWITCHES.contains(&s) || eo_landmarks::vegetation::GRASS3_SWITCHES.contains(&s) => {} // read by its crate (the grass passes)
+            s if eo_landmarks::vegetation::PLANT_DETAIL_SWITCHES.contains(&s) => {} // read by its crate (the near-plant detail pass)
+            s if eo_render::props_leaf_vein::SWITCHES.contains(&s) => {} // read by its crate (the leaves' venation programs)
+            s if s == eo_landmarks::park_verge_life::NO_SWARD_PARK_MAP_SWITCH => {} // read by its crate (with --turf-sward, the park's open lawn in the sward's lawn map)
+            // a timing switch of the free camera's bench (main.rs); never in play
+            "--one-cascade" => anyhow::bail!("--one-cascade is bench-only (eo-app --bench), never in play"),
             "--no-aerial-ground" => {} // read by eo-render (aerial_ground.rs)
             "--no-deck-ground" => {} // read by eo-data (decks.rs)
             "--no-real-stature" => {} // read by eo-data (stature.rs)
             "--no-hill-outcrops" => {} // read by eo-landmarks (rocks/hills.rs)
             "--no-outcrop-cache" => {} // read by eo-landmarks (rocks/outcrop_cache.rs)
             "--no-dolores-park" | "--no-dolores-landmarks" | "--no-dolores-foliage" | "--no-lawn-blades" | "--no-dolores-life" | "--dolores-optics" | "--no-dolores-optics" => {} // read by their crates (Mission Dolores Park 1:1)
+            s if s == eo_landmarks::vegetation::DOLORES_PALM_RECORDS_SWITCH => {} // read by its crates (the Dolores palm rows as their records give them)
             "--no-city-canopy-trees" => {} // read by props/vegetation.rs (park_tree_canopy_ok)
             "--no-lidar-trees" => {} // read by props/lidar_trees.rs
             s if eo_render::shade_fix::SWITCHES.contains(&s) => {} // read by its crate (`--shade-fix`)
             "--no-tree-variety" => {} // read by props/lidar_trees.rs
+            "--grove-trees" | "--no-grove-trees" => {} // read by props/grove_trees.rs
+            s if s == crate::props::lidar_trees::PARK_FAR_DEDUPE_SWITCH => {} // read by props/lidar_trees.rs (the lidar far cards in the surveyed park)
             "--no-city-relief" => {} // read by eo-render (terrain_detail.rs `cooked`)
             "--no-mountain-collision" => eo_render::farshore::set_close_detail_on(false), // also read by eo-player (world_ground.rs)
+            s if eo_player::solids::SWITCHES.contains(&s) => {} // read by eo-player (solids.rs): the drawn solids' collision
+            "--no-street-near-ring" => {} // read by solids.rs `street_near_ring` (eo-render street.rs `set_collision_ring`)
             "--no-hillside-grounding" => {} // read by eo-street (grounding.rs)
+            s if eo_render::street_render::SWITCHES.contains(&s) => {} // read by eo-render (street_render.rs: the street render fixes)
             "--no-city-planting" => {} // read by props/vegetation.rs
             "--no-ground-cover" => {} // read by eo-landmarks/src/vegetation.rs
             s if s == crate::props::vegetation::CITY_LITHOLOGY_SWITCH => {} // read by props/vegetation.rs (the city's bedrock map)
@@ -872,7 +954,14 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--sun-bounce-reach" | "--no-sun-bounce-reach" => a.look.sun_bounce_reach = s == "--sun-bounce-reach",
             // (`--canopy-light`, eo-render canopy.rs) the trees' crowns over the ground; off by default everywhere
             "--canopy-light" | "--no-canopy-light" => a.look.canopy_light = s == "--canopy-light",
+            // (`--no-canopy-shade` anywhere on the line keeps the frame before: eo-look light_truth reads the same)
+            "--canopy-shade" => a.look.canopy_light |= !raw.iter().any(|s| s == "--no-canopy-shade"),
+            "--no-canopy-shade" => {}
             "--no-vol-sky-state" | "--no-measured-aerosol" | "--no-wb-high-sun" => {} // eo-look daylight crate switches
+            "--sky-fit" | "--no-sky-fit" => {} // eo-look features::sky_fit (the clear sky inside the CIE clear skies)
+            "--overcast-measured" | "--no-overcast-measured" => {} // eo-look features::overcast_measured (no display lift of a dry overcast sky)
+            "--deck-law" | "--no-deck-law" => {} // eo-look features::deck_law (a dry deck from its optical depth under the CIE overcast law)
+            "--spectral-air" | "--no-spectral-air" => {} // eo-look features::spectral_air (the clear air's aerial perspective per colour channel, Koschmieder)
             "--wet-surfaces" | "--no-wet-surfaces" => wet_surfaces = Some(s == "--wet-surfaces"),
             "--car-finish" | "--no-car-finish" => {
                 let on = s == "--car-finish";
@@ -899,6 +988,9 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--traffic-incidents" | "--no-traffic-incidents" => g.traffic_incidents = Some(s == "--traffic-incidents"),
             "--traffic-emergencies" | "--no-traffic-emergencies" => g.traffic_emergencies = Some(s == "--traffic-emergencies"),
             "--streetscape" | "--no-streetscape" => g.streetscape = Some(s == "--streetscape"),
+            "--auto-merge" | "--no-auto-merge" => g.auto_merge_gaps = Some(s == "--auto-merge"),
+            "--procedural-signs" | "--no-procedural-signs" => g.procedural_signs = Some(s == "--procedural-signs"),
+            "--streetscape-traffic-laws" | "--no-streetscape-traffic-laws" => g.streetscape_traffic_laws = Some(s == "--streetscape-traffic-laws"),
             "--smooth-curb-step" | "--no-smooth-curb-step" => o.smooth_curb_step = s == "--smooth-curb-step",
             "--real-time-clock" | "--no-real-time-clock" => o.real_time_clock = s == "--real-time-clock",
             "--sidewalk-blend" | "--no-sidewalk-blend" => g.sidewalk_blend = Some(s == "--sidewalk-blend"),
@@ -990,8 +1082,12 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--supermarket" | "--no-supermarket" => a.supermarket = s == "--supermarket",
             // (`--gas-station`; off by default, not part of the play look) the fuel station on 19th Avenue.
             "--gas-station" | "--no-gas-station" => a.gas_station = s == "--gas-station",
-            // (`--aged-signs` / `--no-aged-signs`) coastal sign-aging shader kill switch (active only with `--gas-station`).
-            "--aged-signs" | "--no-aged-signs" => a.aged_signs = s == "--aged-signs",
+            // (`--aged-signs` / `--no-aged-signs`) coastal sign-aging shader kill switch (active only with `--gas-station`),
+            // and the streetscape's weathered signage (`SF_AGED_SIGNS`, eo-props `signs::set_aged_signs`).
+            "--aged-signs" | "--no-aged-signs" => {
+                a.aged_signs = s == "--aged-signs";
+                g.aged_signs = Some(s == "--aged-signs");
+            }
             "--site-driveways" | "--no-site-driveways" => a.site_driveways = s == "--site-driveways",
             // (`--audio-cues`; off by default, not part of the play look) the procedural sound cues.
             "--audio-cues" | "--no-audio-cues" => a.audio_cues = s == "--audio-cues",
@@ -1036,10 +1132,27 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             }
             "--road-wear" | "--no-road-wear" => g.road_wear = Some(s == "--road-wear"),
             "--pavement-age" | "--no-pavement-age" => g.pavement_age = Some(s == "--pavement-age"),
-            "--streetscape-look" | "--no-streetscape-look" => {}
+            "--streetscape-look" | "--no-streetscape-look" => g.streetscape_look = Some(s == "--streetscape-look"),
+            "--streetscape-far-lod" | "--no-streetscape-far-lod" => {} // read by main's eo_street::options::set_streetscape_far_lod
+            // read by main before any mode (eo-kit `typology::set_wall_feet`, eo-props `signal_poles`, `sign_atlas::art`)
+            "--kit-wall-feet" | "--no-kit-wall-feet" | "--signal-corridor-finishes" | "--no-signal-corridor-finishes"
+            | "--fit-name-blades" | "--no-fit-name-blades" | "--sign-art-fallback" | "--no-sign-art-fallback"
+            | "--pad-cap-hull" | "--no-pad-cap-hull" | "--far-walk-yield" | "--no-far-walk-yield"
+            | "--streetscape-level-sections" | "--no-streetscape-level-sections"
+            | "--streetscape-close-kerbs" | "--no-streetscape-close-kerbs"
+            | "--streetscape-apron-ownership" | "--no-streetscape-apron-ownership"
+            | "--streetscape-verge-banks" | "--no-streetscape-verge-banks"
+            | "--streetscape-paint-over" | "--no-streetscape-paint-over" => {}
             "--facade-glass" | "--no-facade-glass" | "--far-facades" | "--no-far-facades" => {}
             "--far-city" | "--no-far-city" => {} // read by eo_render::facade::far_city_from_args (and the far plane below)
             "--night-light" | "--no-night-light" => {} // (the night-light track; off by default) read by eo_sky::night::night_light
+            // (plan LI0, LI1; opt-in) read by eo_look::light_truth::light_truth
+            "--real-sun" | "--no-real-sun" | "--true-dark" | "--no-true-dark" | "--luminance-view" | "--no-luminance-view" | "--one-lux-scale" | "--no-one-lux-scale" => {}
+            // (the corridor's date palm leaflets lit as a measured leaf; opt-in) read by eo_look::light_truth::light_truth
+            "--palm-leaf-light" | "--no-palm-leaf-light" => {}
+            "--sun-year" => {
+                val()?;
+            }
             "--traffic-street-plan" | "--no-traffic-street-plan" => g.traffic_street_plan = Some(s == "--traffic-street-plan"),
             "--no-traffic-passing" | "--no-traffic-model-footprints"
             | "--no-traffic-recycle-spread" | "--no-traffic-lane-openings"
@@ -1092,7 +1205,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             | "--window-depth" | "--no-window-depth" | "--room-atlas" | "--no-room-atlas"
             | "--street-pbr" | "--no-street-pbr" | "--street-wear" | "--no-street-wear" | "--street-glare" | "--no-street-glare"
             | "--road-wear" | "--no-road-wear" | "--pavement-age" | "--no-pavement-age" | "--street-tapers" | "--no-street-tapers" | "--bikeways" | "--no-bikeways" | "--survey-parking" | "--no-survey-parking" | "--midblock-crossings" | "--no-midblock-crossings" | "--lot-surface" | "--no-lot-surface" | "--lot-oil" | "--no-lot-oil" | "--lot-cars" | "--no-lot-cars" | "--garage-structures" | "--no-garage-structures" | "--garage-excavation" | "--no-garage-excavation" | "--garage-lights" | "--no-garage-lights" | "--garage-deck-fill" | "--no-garage-deck-fill" | "--garage-enclosure" | "--no-garage-enclosure" | "--garage-cinematic" | "--no-garage-cinematic" | "--garage-grime" | "--no-garage-grime" | "--ref-lookdev" | "--no-ref-lookdev" | "--garage-deck-finish" | "--no-garage-deck-finish" | "--garage-floor" | "--no-garage-floor" | "--garage-floor-decals" | "--no-garage-floor-decals" | "--garage-patina" | "--no-garage-patina" | "--garage-arrows" | "--no-garage-arrows" | "--garage-pillars" | "--no-garage-pillars" | "--garage-bays" | "--no-garage-bays" | "--garage-recorded-levels" | "--no-garage-recorded-levels" | "--garage-cores" | "--no-garage-cores" | "--garage-ceiling" | "--no-garage-ceiling" | "--kerb-stalls" | "--no-kerb-stalls"
-            | "--street-aggregate" | "--no-street-aggregate" | "--plaza-setts" | "--no-plaza-setts" | "--walk-relief" | "--no-walk-relief" | "--matte-wheel-paths" | "--no-matte-wheel-paths" | "--aged-aggregate" | "--no-aged-aggregate" => {}
+            | "--street-aggregate" | "--no-street-aggregate" | "--plaza-setts" | "--no-plaza-setts" | "--walk-relief" | "--no-walk-relief" | "--matte-wheel-paths" | "--no-matte-wheel-paths" | "--aged-aggregate" | "--no-aged-aggregate" | "--slab-pours" | "--no-slab-pours" | "--lane-wear" | "--no-lane-wear" | "--walk-chroma" | "--no-walk-chroma" | "--brick-tone" | "--no-brick-tone" => {}
             // the map's marks over its cartography (map_pois.rs): on by default, `--no-map-pois` leaves the map as before,
             // `--no-map-places` leaves out only the places built by hand (the landmarks, a fuel station)
             "--map-pois" | "--no-map-pois" | "--map-places" | "--no-map-places" | "--map-rail-lines" | "--no-map-rail-lines" | "--map-station-icons" | "--no-map-station-icons" | "--map-layers" | "--no-map-layers" | "--map-hide-lines" | "--no-map-hide-lines" | "--map-declutter" | "--no-map-declutter" | "--map-walk-time" | "--no-map-walk-time" | "--map-palette" | "--no-map-palette" | "--map-palette-harbor" | "--map-palette-signal" | "--map-palette-glass" => {}
@@ -1100,6 +1213,9 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             s if eo_render::cc0::SET_A_FLAGS.contains(&s) => {}
             // eo-render water.rs reads `--no-sea-ease` from the command line itself
             s if s == eo_render::water::SEA_EASE_SWITCH => {}
+            // the camera track's opt-in switches; eo-render reads each from the command line itself
+            // (scene_light, one_camera, sensor_noise, camera_colour, camera_curve)
+            "--scene-light-capture" | "--no-scene-light-capture" | "--one-camera" | "--no-one-camera" | "--sensor-noise" | "--no-sensor-noise" | "--camera-colour" | "--no-camera-colour" | "--camera-curve" | "--no-camera-curve" => {}
             // eo-data tables.rs reads `--no-live-data` (every data table from the binary's built-in copy)
             s if s == eo_data::tables::NO_LIVE_DATA_SWITCH => {}
             // the underwater environment's opt-in parts (read by apply_cove_look)
@@ -1111,12 +1227,22 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             flag if play_look_switches().iter().any(|n| n == flag) => {}
             // `--stucco-variety`, `--wall-palette-v2` (main.rs `kit_look_switch`)
             flag if crate::kit_look_switch(flag) => {}
+            // `--no-road-seams`, `--no-street-ground`, ... (main.rs `street_geometry_switch`)
+            flag if crate::street_geometry_switch(flag) => {}
+            // the terrain surface's switches (`--no-terrain-detail`, `--no-gg3-ground`, ...): read
+            // by eo-landmarks `features` from the command line, as in main.rs; the drawn 2 m
+            // relief beside the streets (and the collision that follows it) can be A/B'd in play
+            s if eo_landmarks::features::GG3_SWITCHES.contains(&s) => {}
             // (`--light-balance`, eo-render light_balance.rs) read from `raw` in `intercept`
             flag if eo_render::light_balance::is_switch(flag) => {}
             // (`--window-glass`; off by default, not in the play look) read by eo_render::hybrid_rooms::window_glass_from_args
             "--window-glass" | "--no-window-glass" => {}
+            // (`--player-stance`; off by default, not in the play look) eo-agents motion::set_player_stance
+            "--player-stance" | "--no-player-stance" => eo_agents::motion::set_player_stance(s == "--player-stance"),
             // (on; `--no-pane-reflectance` gives clear kit panes the traced windows' own F0 again) read by eo_render::rooms::RoomFixes
             "--pane-reflectance" | "--no-pane-reflectance" => {}
+            // (BU6, off by default, not in the play look) read by eo_render::rooms::RoomFixes
+            "--window-daylight" | "--no-window-daylight" => {}
             // (`--traced-windows`; off by default, not in the play look) read by eo_render::rt_reflect::traced_windows_from_args
             "--traced-windows" | "--no-traced-windows" => {}
             // (opt-in; acts only with `--glass-rt`) read by eo_render::rt_reflect::glass_reproject_from_args
@@ -1156,6 +1282,30 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
         a.play_globals = Some(g.clone());
     }
     crate::quality::apply_photoreal_bundle(raw, &mut a);
+    if crate::streetscape_look_auto_in(raw) {
+        g.streetscape_look.get_or_insert(true);
+        g.aged_signs.get_or_insert(true);
+        g.real_paving.get_or_insert(true);
+        g.matte_lane_paint.get_or_insert(true);
+        g.market_brick.get_or_insert(true);
+        let has_flag = |on: &str, off: &str| raw.iter().any(|s| s == on || s == off);
+        if !has_flag("--street-pbr", "--no-street-pbr") {
+            a.look.street_pbr = true;
+        }
+        if !has_flag("--wire-light", "--no-wire-light")
+            && raw.iter().rev().find(|s| *s == "--night-photometry" || *s == "--no-night-photometry").map(|s| s.as_str()) != Some("--no-night-photometry")
+        {
+            a.look.sky.wire_light = true;
+        }
+        if !has_flag("--lamp-streaks", "--no-lamp-streaks")
+            && raw.iter().rev().find(|s| *s == "--wet-surfaces" || *s == "--no-wet-surfaces").map(|s| s.as_str()) != Some("--no-wet-surfaces")
+        {
+            a.look.sky.lamp_streaks = true;
+        }
+        if look_defaults {
+            a.play_globals = Some(g.clone());
+        }
+    }
     if let Some(name) = &o.dive {
         anyhow::ensure!(crate::ocean_habitat::STARTS.iter().any(|s| s.0 == name), "unknown swim site {name}; choose bay, black-point, pacific, channel, east-bay, south-bay, shelf, reef or kelp");
         anyhow::ensure!(a.look.ocean_life && a.look.water, "playable dive sites require --underwater-habitats and water");
@@ -1243,6 +1393,36 @@ pub fn play_look_switches() -> &'static [String] {
     })
 }
 
+/// Every switch pair `play_look_defaults` reads, with whether the play look
+/// turns it on when neither form is given (`--switch-census`, EN12).
+pub(crate) fn play_look_default_table() -> Vec<(String, String, bool)> {
+    let mut a = base_args();
+    let mut tier = crate::quality::Switches::default();
+    if play_tier(&mut tier).is_err() {
+        return Vec::new();
+    }
+    tier.apply(&mut a);
+    let raw = vec!["--play-look".to_string()];
+    let mut rows = Vec::new();
+    play_look_defaults_with(&mut a, &mut PlayGlobals::default(), &mut |on, off, group| {
+        let on_by_default = match group {
+            Some(grp) if grp == ROUND3 => group_flag_default(&raw, on, off, grp.0, grp.1, false),
+            Some((g_on, g_off)) => group_flag_default(&raw, on, off, g_on, g_off, true),
+            None => flag_default(&raw, on, off, true),
+        };
+        rows.push((on.to_string(), off.to_string(), on_by_default));
+        true // read every pair, as `play_look_switches` does
+    });
+    rows.sort();
+    rows.dedup();
+    rows
+}
+
+/// Whether play's own parser (`--play`) takes `name`: Ok, or its error (`--switch-census`).
+pub(crate) fn census_parse(name: &str) -> Result<()> {
+    parse_full(&["--play".to_string(), name.to_string()]).map(|_| ())
+}
+
 fn play_look_defaults_with(
     a: &mut Args,
     g: &mut PlayGlobals,
@@ -1304,6 +1484,9 @@ fn play_look_defaults_with(
     a.props2.tree_keep = query("--tree-keep", "--no-tree-keep", Some(("--street-trees", "--no-street-trees")));
     a.props2.tree_sizes = query("--tree-sizes", "--no-tree-sizes", Some(("--street-trees", "--no-street-trees")));
     a.props2.tree_species = query("--tree-species", "--no-tree-species", Some(("--street-trees", "--no-street-trees")));
+    // (`--inventory-trees`, eo-props `inventory_trees`, and `--tree-walk-room`, eo-props
+    // `furniture::set_tree_walk_room`: opt-in, not the play look's until their play-look
+    // captures and bench are taken; `Props2Args::parse_flag` reads them)
     g.road_wear = Some(query("--road-wear", "--no-road-wear", Some(("--street-pbr", "--no-street-pbr"))));
     g.pavement_age = Some(query("--pavement-age", "--no-pavement-age", Some(("--street-pbr", "--no-street-pbr"))));
     g.street_tapers = Some(query("--street-tapers", "--no-street-tapers", Some(("--street-survey", "--no-street-survey"))));
@@ -1315,6 +1498,8 @@ fn play_look_defaults_with(
     g.midblock_crossings = Some(query("--midblock-crossings", "--no-midblock-crossings", Some(("--street-survey", "--no-street-survey"))));
     // Market Street's footways in the surveyed red brick herringbone (eo-street `special_paving`, HALS CA-164)
     g.market_brick = Some(query("--market-brick", "--no-market-brick", None));
+    // (TE1, S16) `--one-ground` and `--street-relief` are opt-in, not the play look's, until their
+    // captures, bench and gate; `street_geometry_switch` reads them in every parser
     // Vegetation V1/V2: each street species' own distant forms (`--species-lod`), the SF
     // species table's street forms, and the cited size corrections and young-tree sizing
     // (`--allometry-fix`, `--young-trees`, read with `--tree-sizes`). Each its own switch.
@@ -1330,6 +1515,8 @@ fn play_look_defaults_with(
     // defect of the on image alone is reported by two) the grown arbor trees (5-0 on both poses),
     // the falling leaves (2-0-3 and 0-0-5), the palms' leaflets (5-0), the crown hulls (1-1-3)
     a.props2.arbor2 = query("--arbor2", "--no-arbor2", None);
+    // (`--arbor-fit`, with `--arbor2`) not read here: opt-in (`--play --arbor-fit`, `--play-look
+    // --arbor-fit`) until matched captures and a blind review put it in the play look
     a.props2.leaf_fall = query("--leaf-fall", "--no-leaf-fall", None);
     a.palm_leaflets = query("--palm-leaflets", "--no-palm-leaflets", None);
     g.tree_crowns = Some(query("--tree-crowns", "--no-tree-crowns", None));
@@ -1573,7 +1760,9 @@ fn play_look_defaults_with(
 }
 
 fn load_world(args: &Args) -> Result<World> {
-    crate::load_world_with_footways(args, true)
+    // (`--no-street-near-ring` off) the street drawn near wherever a body collides with it (eo-render street.rs)
+    eo_render::street::set_collision_ring(pworld::LOAD_RADIUS_M as f32, crate::solids::street_near_ring());
+    crate::load_world_with_footways(args, true, true)
 }
 
 /// The collision world over the loaded city: every footprint as its JS prism
@@ -1675,8 +1864,31 @@ fn collision_world(
             decks.parts.push(part);
         }
     }
+    // the drawn solids besides the ground, the street and the prisms (solids.rs, eo-player solids.rs)
+    let mut solids: Vec<Arc<dyn eo_player::solids::SolidSource>> = vec![];
+    if let Some(ls) = &world.landmark_solids {
+        if eo_player::solids::claimed_prism_swap() {
+            let (dropped, kept) = crate::solids::drop_claimed_prisms(&world.city, &world.landmark_claims, ls, &mut buildings);
+            eprintln!("collision: {dropped} claimed records take the landmark's own walls for their prism ({kept} keep it)");
+        }
+        solids.push(ls.clone());
+    }
+    let (kit_prisms, kit_parts) = (eo_player::solids::kit_prisms(), eo_player::solids::kit_part_colliders());
+    if let Some(s) = world.street.as_ref().filter(|_| kit_prisms || kit_parts) {
+        let claimed: std::collections::HashSet<usize> = world.city.buildings.iter().enumerate()
+            .filter(|(_, b)| world.landmark_claims.contains(b.id.trim_start_matches("sf-building-")))
+            .map(|(i, _)| i)
+            .collect();
+        solids.push(Arc::new(crate::solids::KitSolids::new(world.kit_city_shared.clone(), s.world.clone(), Arc::new(claimed), kit_prisms, kit_parts)));
+    }
+    if eo_player::solids::prop_colliders() {
+        crate::solids::want_props();
+        solids.push(Arc::new(crate::solids::prop_slot().clone()));
+    }
     let ground = crate::ocean_habitat::swim_ground(world, ground);
-    let mut collision = CollisionWorld::new(ground, Arc::new(buildings.with_decks(decks)), threads);
+    let mut collision = CollisionWorld::new(ground, Arc::new(buildings.with_decks(decks).with_solids(solids)), threads);
+    // play's own world takes the late solids (kit, props) as they arrive; a lockstep one shuts them out
+    collision.buildings.open_late_solids();
     // (the door's leaf is cut from the scene's vertices: once the renderer has taken them, as
     // in the play bench's routes, there is no door to open and the doorway keeps its collision)
     let door = world.house.as_ref().filter(|_| !world.scene_released).map(|house| {
@@ -1966,6 +2178,117 @@ fn settle(g: &Gpu, world: &World, models: &mut ModelRuntime, cam: &Camera, timeo
     Ok(t.elapsed().as_secs_f64() * 1e3)
 }
 
+/// A route stalls when its body has moved under this (m, in plan) ...
+const STALL_MOVE_M: f64 = 0.5;
+/// ... for this long (s): longer than a car's stop at a stop line.
+const STALL_S: f64 = 3.0;
+/// The stall probe's rays: heights over the feet (m: a car's bumper and a
+/// walker's knee, waist, chest and head) and their reach (m: past a car's nose).
+const STALL_PROBE_HEIGHTS_M: [f64; 4] = [0.3, 0.9, 1.5, 1.75];
+const STALL_PROBE_REACH_M: f64 = 3.0;
+/// The margin round a stalled walker's capsule within which a drawn solid's box
+/// counts as touching it (m).
+const STALL_TOUCH_M: f64 = 0.1;
+
+/// What a stalled body meets (the play bench's `first_stall`): where it is, and
+/// the nearest collider (its kind, `CollisionWorld::collider_kind`, and where)
+/// along rays in eight directions at a few heights, the driven car left out.
+fn stall_probe(cw: &CollisionWorld, player: &Player, pos: DVec3, frame: usize) -> serde_json::Value {
+    let car = match player.mode {
+        Mode::Driving(k) => player.vehicles.get(k).map(|v| v.body),
+        _ => None,
+    };
+    let mut hits = vec![];
+    for h in STALL_PROBE_HEIGHTS_M {
+        for k in 0..8 {
+            let a = k as f64 * std::f64::consts::FRAC_PI_4;
+            let dir = DVec3::new(a.sin(), 0.0, a.cos());
+            let from = pos + DVec3::Y * h;
+            if let Some(hit) = cw.raycast(from, dir, STALL_PROBE_REACH_M, pworld::layer::WORLD | pworld::layer::STREET, car) {
+                let mut j = json!({"kind": cw.collider_kind(hit.collider), "height_m": h, "heading_deg": (a.to_degrees()).round(), "distance_m": (hit.distance * 100.0).round() / 100.0, "at": [hit.point.x, hit.point.y, hit.point.z]});
+                // a drawn solid: its source, and the box it met (centre, half extents, yaw)
+                if let Some(name) = cw.solid_source_name(hit.collider) {
+                    j["source"] = json!(name);
+                }
+                if let Some((c, half, yaw)) = cw.solid_box_hit(hit.collider, from, dir, STALL_PROBE_REACH_M) {
+                    j["box"] = json!({"center": c, "half": half, "yaw": yaw});
+                }
+                hits.push((hit.distance, j));
+            }
+        }
+    }
+    hits.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let near: Vec<serde_json::Value> = hits.into_iter().take(6).map(|h| h.1).collect();
+    // on foot: the drawn solids' boxes the capsule's bounds (and a hand's breadth) meet
+    let touching: Vec<serde_json::Value> = if matches!(player.mode, Mode::OnFoot) {
+        let r = eo_player::tuning::capsule::RADIUS_M + STALL_TOUCH_M;
+        let half_h = eo_player::tuning::capsule::CENTER_FROM_FEET_M + STALL_TOUCH_M;
+        cw.solid_boxes_near(pos + DVec3::Y * eo_player::tuning::capsule::CENTER_FROM_FEET_M, DVec3::new(r, half_h, r))
+            .into_iter()
+            .take(8)
+            .map(|(h, c, half, yaw)| json!({"source": cw.solid_source_name(h), "center": c, "half": half, "yaw": yaw}))
+            .collect()
+    } else {
+        vec![]
+    };
+    // every collider whose bounds meet the body's (and a hand's breadth): what it stands on and in
+    let (centre, half) = match player.mode {
+        Mode::OnFoot => {
+            let r = eo_player::tuning::capsule::RADIUS_M + STALL_TOUCH_M;
+            (pos + DVec3::Y * eo_player::tuning::capsule::CENTER_FROM_FEET_M, DVec3::new(r, eo_player::tuning::capsule::CENTER_FROM_FEET_M + STALL_TOUCH_M, r))
+        }
+        _ => (pos + DVec3::Y * STALL_PROBE_HEIGHTS_M[1], DVec3::splat(STALL_PROBE_HEIGHTS_M[1] + STALL_TOUCH_M)),
+    };
+    let around: Vec<serde_json::Value> = cw
+        .colliders_near(centre, half)
+        .into_iter()
+        .map(|(h, kind, source, lo, hi)| {
+            let mut j = json!({"kind": kind, "source": source, "min": lo, "max": hi});
+            // a traffic body (traffic_contact.rs): which, parked or driving, its target and its speed (m/s)
+            if let Some((id, parked, target)) = cw.contact_traffic.driver_of(h) {
+                let speed = cw.physics.colliders.get(h).and_then(|c| c.parent()).and_then(|b| cw.physics.bodies.get(b)).map(|b| b.linvel().length());
+                j["traffic"] = json!({"id": id, "parked": parked, "target_mps": target, "speed_mps": speed});
+            }
+            j
+        })
+        .collect();
+    eprintln!("stall: frame {frame} at ({:.1}, {:.2}, {:.1}) yaw {:.2}: {} touching {} around {}", pos.x, pos.y, pos.z, player.yaw, serde_json::to_string(&near).unwrap_or_default(), serde_json::to_string(&touching).unwrap_or_default(), serde_json::to_string(&around).unwrap_or_default());
+    json!({"frame": frame, "at": [pos.x, pos.y, pos.z], "yaw": player.yaw, "mode": format!("{:?}", player.mode), "nearest": near, "touching": touching, "around": around})
+}
+
+/// The walk pilot's feelers (the play bench): a walker steps round a solid or
+/// a car on its line as a person steps round a parked car or a pole (the pilot walks
+/// straight at its next waypoint). A ray at `FEELER_HEIGHT_M` over the feet
+/// (over a kerb, and over a stair's risers up to 45 degrees) reaching
+/// `FEELER_REACH_M` (past the capsule's radius) along the heading; where it
+/// meets a wall (a normal under `FEELER_WALL_NY` up) the heading turns by the
+/// first of `FEELER_TURNS_RAD` whose ray is clear, the side it last turned to
+/// first.
+const FEELER_HEIGHT_M: f64 = 1.0;
+const FEELER_REACH_M: f64 = 1.0;
+const FEELER_WALL_NY: f64 = 0.5;
+const FEELER_TURNS_RAD: [f64; 4] = [0.4, 0.8, 1.2, 1.6];
+
+/// The heading a walker at `feet` takes instead of `yaw` (`FEELER_HEIGHT_M`),
+/// and the side it turned to (+1 or -1; `side` kept when it walks straight on).
+fn feel_round(cw: &CollisionWorld, feet: DVec3, yaw: f64, side: f64) -> (f64, f64) {
+    let blocked = |a: f64| {
+        cw.raycast(feet + DVec3::Y * FEELER_HEIGHT_M, DVec3::new(a.sin(), 0.0, a.cos()), FEELER_REACH_M, pworld::layer::WORLD | pworld::layer::VEHICLE, None)
+            .is_some_and(|h| h.normal.y.abs() < FEELER_WALL_NY)
+    };
+    if !blocked(yaw) {
+        return (yaw, side);
+    }
+    for turn in FEELER_TURNS_RAD {
+        for s in [side, -side] {
+            if !blocked(yaw + s * turn) {
+                return (yaw + s * turn, s);
+            }
+        }
+    }
+    (yaw, side)
+}
+
 fn bench(args: &Args, opts: &PlayOpts, process_start: Instant) -> Result<()> {
     // the player steps on this thread: above normal, workers below.
     let raised = args.perf.thread_priority && eo_render::hitch::raise_render_thread();
@@ -2077,6 +2400,10 @@ fn bench(args: &Args, opts: &PlayOpts, process_start: Instant) -> Result<()> {
         let path = from_arc(&path, (steep_s - lead).max(0.0));
         let (mut cw, _door) = collision_world(&world, opts.collision_threads, args.landmark_access)?;
         cw.lockstep = recording.is_some() || replay.is_some();
+        if cw.lockstep {
+            // (a recorded or replayed route's tiles never depend on when the late solids arrived)
+            cw.buildings.late_gate.store(false, std::sync::atomic::Ordering::Relaxed);
+        }
         let mut start = DVec3::new(path[0][0], world.elevation.ground(path[0][0], path[0][1]), path[0][1]);
         let walk_from = walk_entry.as_ref().map(crate::kit_doors::walk_in_start);
         if let Some(([x, z], _)) = walk_from {
@@ -2096,6 +2423,7 @@ fn bench(args: &Args, opts: &PlayOpts, process_start: Instant) -> Result<()> {
         start.y = cw.arrival_y(start.x, start.z);
         let mut player = Player::new(start, yaw0);
         player.character.smooth_curb_step = opts.smooth_curb_step;
+        player.character.jump_assist = args.game.jump_assist; // (`--jump-assist`, game_lane.rs)
         player.spawn_config = replay.as_ref().map_or(config, |r| r.vehicle);
         if bicycle_mount {
             let q = glam::DQuat::from_rotation_y(yaw0);
@@ -2134,6 +2462,7 @@ fn bench(args: &Args, opts: &PlayOpts, process_start: Instant) -> Result<()> {
             if keyboard_drive { handling.start(&player, &mut cw, yaw0); }
         }
         let mut walk_pilot = WalkPilot::new(path.clone(), true);
+        let mut feel_side = 1.0;
         let mut drive_pilot = DrivePilot::new(path.clone(), 50.0 / 3.6);
         let dt = eo_player::tuning::FIXED_STEP_S;
         // Settle the renderer at the start.
@@ -2266,6 +2595,11 @@ fn bench(args: &Args, opts: &PlayOpts, process_start: Instant) -> Result<()> {
         let mut brake_hold_drift = 0.0_f64;
         let mut under_ground = 0usize;
         let mut first_floor_breach = None;
+        // the first stall: the pilot pushes on, the body has not moved for a while (what it meets, `stall_probe`)
+        let mut stall_anchor = (0usize, DVec3::ZERO);
+        let ring_stats = |g: &Option<GpuState>| g.as_ref().and_then(|g| g.5.street.as_ref()).map(|s| (s.stats.ring_far_tiles, s.stats.ring_far_updates, s.updates));
+        let ring0 = ring_stats(&gpu_state);
+        let mut first_stall: Option<serde_json::Value> = None;
         let mut min_gap = f64::MAX;
         let mut four_wheels = 0usize;
         let mut weather_second = None;
@@ -2383,7 +2717,10 @@ fn bench(args: &Args, opts: &PlayOpts, process_start: Instant) -> Result<()> {
             } else if driving {
                 drive_pilot.input(&player, &cw)
             } else {
-                walk_pilot.input(&mut player, &cw)
+                let input = walk_pilot.input(&mut player, &cw);
+                // (a drawn solid on the pilot's line) step round it (`feel_round`)
+                (player.yaw, feel_side) = feel_round(&cw, player.position(&cw), player.yaw, feel_side);
+                input
             };
             let second = (args.look.sky.world_time_s + i as f64 * dt).floor();
             if args.look.sky.weather_fx && weather_second != Some(second) {
@@ -2493,6 +2830,11 @@ fn bench(args: &Args, opts: &PlayOpts, process_start: Instant) -> Result<()> {
             }
             if i % 10 == 0 {
                 track.push(pos);
+            }
+            if (pos - stall_anchor.1).with_y(0.0).length() > STALL_MOVE_M || i == 0 {
+                stall_anchor = (i, pos);
+            } else if first_stall.is_none() && (i - stall_anchor.0) as f64 * dt >= STALL_S && !(crossing && crossing_stop.is_some()) {
+                first_stall = Some(stall_probe(&cw, &player, pos, i));
             }
             if let Some((ctx, renderer, color, tv, targets, models)) = &mut gpu_state {
                 let cam = if let Some(c) = dock_walk.as_ref().and_then(|w| w.camera(&cw, i, aspect, args.far)) {
@@ -2898,7 +3240,7 @@ fn bench(args: &Args, opts: &PlayOpts, process_start: Instant) -> Result<()> {
         let gpu_samples = cabin_timer.as_ref().map(|t| t.samples(&gpu_state.as_ref().unwrap().0, warmup)).transpose()?;
         verdicts.push((name, pass_med && pass_max && under_ground == 0));
         if let Some(trace) = recording { trace.save(&capture_dir)?; }
-        reports.push(json!({
+        let mut report = json!({
             "name": name,
             "frames": player_ms.len(),
             "entry_handoff_ticks": entry_handoff,
@@ -2927,6 +3269,7 @@ fn bench(args: &Args, opts: &PlayOpts, process_start: Instant) -> Result<()> {
             "min_ground_gap_m": min_gap,
             "frames_feet_under_ground": under_ground,
             "first_floor_breach": first_floor_breach,
+            "first_stall": first_stall,
             "frames_four_wheels_down": four_wheels,
             "peak_physical_walkers": peak_walker_bodies,
             "walker_vehicle_impacts": cw.walking_bodies.vehicle_impacts,
@@ -2936,7 +3279,21 @@ fn bench(args: &Args, opts: &PlayOpts, process_start: Instant) -> Result<()> {
             "player_step_off_cpu_ms": summary(&off_cpu),
             "longest_step": { "frame": worst, "wall_ms": player_ms.get(worst), "ran_ms": player_ran.get(worst), "fixed_step_ms": step_ms.get(worst), "collision_pump_ms": pump_ms.get(worst), "camera_ms": camera_ms.get(worst) },
             "thread_priority": eo_render::hitch::thread_priority(),
-        }));
+        });
+        // the drawn solids' share (eo-player solids.rs: props, kit parts; tiles cooked again once they came)
+        report["tile_cook_ms_total_worker"] = json!(cw.stats.cook_ms_total);
+        report["collision_solid_boxes_inserted"] = json!(cw.stats.solid_boxes_inserted);
+        report["collision_tiles_refreshed"] = json!(cw.stats.tiles_refreshed);
+        // the drawn solids: their triangles inserted and the cook time each source took (ms over the tiles)
+        report["collision_solid_triangles_inserted"] = json!(cw.stats.solid_triangles_inserted);
+        report["collision_solid_source_ms"] = json!(cw.buildings.solid_names().into_iter().zip(cw.stats.solid_source_ms.iter().copied()).collect::<std::collections::BTreeMap<_, _>>());
+        // (eo-render street.rs `collision_ring`) street tiles in the collision ring seen drawn as far strips
+        if let (Some(a), Some(b)) = (ring0, ring_stats(&gpu_state)) {
+            report["street_ring_far_tiles"] = json!(b.0 - a.0);
+            report["street_ring_far_updates"] = json!(b.1 - a.1);
+            report["street_updates"] = json!(b.2 - a.2);
+        }
+        reports.push(report);
     }
     // the scripted swims (swim_bench.rs), each only when `--segments` names it
     for name in swim_bench::ROUTES {
@@ -2946,6 +3303,13 @@ fn bench(args: &Args, opts: &PlayOpts, process_start: Instant) -> Result<()> {
         let capture_dir = args.out_dir.clone().unwrap_or_else(|| std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../bench-out"));
         let (report, ok) = swim_bench::run(name, args, opts, &world, &mut gpu_state, &mut agents_rt, &mut props_rt, &mut visual, &capture_dir)?;
         verdicts.push((name, ok));
+        reports.push(report);
+    }
+    // (`--latch-taps`) the scripted Jump taps (tap_bench.rs), only when `--segments` names them
+    if opts.segments.as_ref().is_some_and(|only| only.iter().any(|s| s == tap_bench::ROUTE)) {
+        let latch = args.game.latch_taps;
+        let (report, ok) = tap_bench::run(args, opts, &world, walk.path[0], latch)?;
+        verdicts.push((tap_bench::ROUTE, ok));
         reports.push(report);
     }
     let dir = args.out_dir.clone().unwrap_or_else(|| std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../bench-out"));
@@ -2962,6 +3326,9 @@ fn bench(args: &Args, opts: &PlayOpts, process_start: Instant) -> Result<()> {
     if !failed.is_empty() {
         println!("player route checks failed for {failed:?}");
         anyhow::ensure!(!args.perf.check_max, "player route checks failed for {failed:?}");
+        // (`--segments jump_taps`) a check, not a timing: its failure is the run's, with or
+        // without `--check-max`
+        anyhow::ensure!(!failed.contains(&tap_bench::ROUTE), "player route checks failed for {failed:?}");
     }
     anyhow::ensure!(reports.iter().all(|r| r["frames_feet_under_ground"].as_u64() == Some(0)),
         "character penetrated the route floor, see {}", out.display());
@@ -2970,7 +3337,6 @@ fn bench(args: &Args, opts: &PlayOpts, process_start: Instant) -> Result<()> {
 
 mod window {
     use super::*;
-    use std::collections::HashSet;
     use winit::application::ApplicationHandler;
     use winit::dpi::PhysicalSize;
     use winit::event::{DeviceEvent, DeviceId, ElementState, MouseButton, WindowEvent};
@@ -3043,6 +3409,17 @@ mod window {
         interact_requested: bool,
         lift_floor_requested: u8,
         vehicle_toggle_requested: bool,
+        /// (`--play-hud`) The HUD drawn on every frame of play, minimal unless the player chose.
+        play_hud: bool,
+        /// The game lane's counters of this run (`play-counters.json`, play/counters.rs).
+        counters: counters::PlayCounters,
+        /// (`--tap-script N`) the scripted taps fed through `key_input`, and their clock.
+        tap_script: Option<tap_script::TapScript>,
+        script_t0: Option<Instant>,
+        grab_frame: bool,
+        /// (`--tap-script`) The saved play frame and the clock's line box drawn in it
+        /// (`HudReadout::clock_box`), for the clock's contrast in `play-counters.json`.
+        grabbed: Option<(std::path::PathBuf, [f32; 4])>,
         looking: bool,
         last: Instant,
         location_notice: Option<(Instant, String)>,
@@ -3152,6 +3529,8 @@ mod window {
             player
         };
         player.character.smooth_curb_step = opts.smooth_curb_step;
+        player.latch_taps = args.game.latch_taps; // (`--latch-taps`, game_lane.rs)
+        player.character.jump_assist = args.game.jump_assist; // (`--jump-assist`, game_lane.rs)
         let event_loop = EventLoop::new()?;
         let swim_feed = swim_water::SwimWaterFeed::new(opts.swim, &world);
         let mut app = App {
@@ -3186,11 +3565,17 @@ mod window {
             subway_life,
             player,
             start_boat,
-            map: ActionMap::default(),
+            map: { let mut m = ActionMap::default(); m.latch_taps = args.game.latch_taps; m }, // (`--latch-taps`)
             raw: RawInput::default(),
             interact_requested: false,
             lift_floor_requested: 0,
             vehicle_toggle_requested: false,
+            play_hud: args.game.play_hud,
+            counters: counters::PlayCounters::default(),
+            tap_script: (args.game.tap_script > 0).then(|| tap_script::TapScript::new(args.game.tap_script)),
+            script_t0: None,
+            grab_frame: false,
+            grabbed: None,
             looking: false,
             last: Instant::now(),
             location_notice: None,
@@ -3206,13 +3591,19 @@ mod window {
             real_time_clock: opts.real_time_clock,
         };
         event_loop.run_app(&mut app)?;
-        Ok(())
+        app.write_counters()
     }
 
     impl App {
         fn init(&mut self, el: &ActiveEventLoop) -> Result<()> {
             let attrs = Window::default_attributes().with_title("Earth Online native - play").with_inner_size(PhysicalSize::new(self.args.width, self.args.height));
             let window = Arc::new(el.create_window(attrs)?);
+            if self.tap_script.is_some() {
+                // (`--tap-script`) a covered window presents nothing (wgpu Occluded): the scripted
+                // run keeps its window above the others
+                window.set_window_level(winit::window::WindowLevel::AlwaysOnTop);
+                window.focus_window();
+            }
             let opts = GpuOptions { indirect_validation: self.args.indirect_validation, force_no_indirect_count: self.args.no_indirect_count, force_no_count_emulation: self.args.no_count_emulation, bounded_draws: self.args.bounded_draws, ..Default::default() };
             let instance = GpuContext::create_instance(&opts);
             let surface = instance.create_surface(window.clone())?;
@@ -3298,6 +3689,7 @@ mod window {
                 }),
             );
             u.play_defaults = true;
+            crate::game_lane::apply_play_hud(&mut u, self.play_hud); // (`--play-hud`)
             u.map_teleport = crate::fly::map_teleport_enabled(); // the pause map's pin and teleport
             u.set_map_places(crate::map_pois::places_for_run(&self.world, &self.args)); // the places built this run (`--no-map-places`)
             if u.settings.features.is_empty()
@@ -3320,15 +3712,23 @@ mod window {
             g.ui = Some(u);
         }
 
-        fn open_pause(&mut self) {
-            self.paused = true;
-            self.set_looking(false);
+        // Clear both the latest frame and taps waiting for a physics step.
+        fn clear_play_input(&mut self) {
             self.raw.direction_pressed = false;
             self.raw.held.clear();
+            self.raw.down_since.clear();
+            self.raw.mouse_dx = 0.0;
+            self.raw.mouse_dy = 0.0;
             self.interact_requested = false;
             self.lift_floor_requested = 0;
             self.vehicle_toggle_requested = false;
-            self.player.clear_vehicle_toggle();
+            self.player.clear_pending_taps();
+        }
+
+        fn open_pause(&mut self) {
+            self.paused = true;
+            self.set_looking(false);
+            self.clear_play_input();
             self.ui_input = eo_ui::Input::default();
             self.ui_mouse_down = false;
             self.ensure_ui();
@@ -3342,12 +3742,7 @@ mod window {
         fn open_clipper_kiosk(&mut self) {
             self.clipper_kiosk_open = true;
             self.set_looking(false);
-            self.raw.direction_pressed = false;
-            self.raw.held.clear();
-            self.interact_requested = false;
-            self.lift_floor_requested = 0;
-            self.vehicle_toggle_requested = false;
-            self.player.clear_vehicle_toggle();
+            self.clear_play_input();
             self.ui_input = eo_ui::Input::default();
             self.ui_mouse_down = false;
             let (balance, has_card) = self
@@ -3378,6 +3773,325 @@ mod window {
             eo_render::devlog_msg!(eo_render::devlog::Channel::Ui, eo_render::devlog::Level::Info, "clipper kiosk closed");
         }
 
+        /// One key of the play window, as winit delivers it (`window_event`) and as the scripted
+        /// taps of `--tap-script` feed it (play/tap_script.rs): the same handler for both.
+        fn key_input(&mut self, code: KeyCode, state: ElementState, repeat: bool) {
+            let name = format!("{code:?}");
+            if self.paused || self.clipper_kiosk_open {
+                if state == ElementState::Pressed {
+                    let shift = self.raw.held.contains("ShiftLeft") || self.raw.held.contains("ShiftRight");
+                    if !repeat && crate::devlog::handle_hotkey(code, shift, self.gfx.as_mut().and_then(|g| g.ui.as_mut())) {
+                        return;
+                    }
+                    self.ui_input.keys |= match code {
+                        KeyCode::ArrowUp => eo_ui::key::UP,
+                        KeyCode::ArrowDown => eo_ui::key::DOWN,
+                        KeyCode::ArrowLeft => eo_ui::key::LEFT,
+                        KeyCode::ArrowRight => eo_ui::key::RIGHT,
+                        KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space => eo_ui::key::ENTER,
+                        KeyCode::Escape => eo_ui::key::ESCAPE,
+                        KeyCode::Tab if shift => eo_ui::key::SHIFT_TAB,
+                        KeyCode::Tab => eo_ui::key::TAB,
+                        KeyCode::KeyR => eo_ui::key::RESET,
+                        KeyCode::Digit1 => eo_ui::key::DIGIT_1,
+                        KeyCode::Digit2 => eo_ui::key::DIGIT_2,
+                        KeyCode::Digit3 => eo_ui::key::DIGIT_3,
+                        KeyCode::Digit4 => eo_ui::key::DIGIT_4,
+                        _ => 0,
+                    };
+                    self.raw.held.insert(name);
+                } else {
+                    self.raw.held.remove(&name);
+                }
+                return;
+            }
+            match state {
+                ElementState::Pressed => {
+                    let shift = self.raw.held.contains("ShiftLeft") || self.raw.held.contains("ShiftRight");
+                    if !repeat && crate::devlog::handle_hotkey(code, shift, self.gfx.as_mut().and_then(|g| g.ui.as_mut())) {
+                        return;
+                    }
+                    let photo_on = self.photo.as_ref().is_some_and(|p| p.on);
+                    if self.fly.as_ref().is_some_and(|f| f.on) {
+                        // fly mode: O or Esc lands back on the player; the clock and weather keys
+                        // work as on foot; every other key flies the camera or does nothing.
+                        if (code == crate::fly::TOGGLE || code == KeyCode::Escape) && !repeat {
+                            self.toggle_fly();
+                            return;
+                        }
+                        if code == crate::fly::TELEPORT && !repeat {
+                            self.teleport_here();
+                            return;
+                        }
+                        if !matches!(code, KeyCode::BracketLeft | KeyCode::BracketRight | KeyCode::Backslash | KeyCode::KeyK) {
+                            self.raw.held.insert(name);
+                            return;
+                        }
+                    }
+                    if (code == crate::photo::TOGGLE && !repeat && self.photo.is_some()) || (code == KeyCode::Escape && photo_on) {
+                        self.toggle_photo();
+                        return;
+                    }
+                    if photo_on && self.photo.as_mut().is_some_and(|p| p.key(code)) {
+                        return;
+                    }
+                    // (in photo mode O is the photo camera's orbit, taken above)
+                    if code == crate::fly::TOGGLE && !repeat && self.fly.is_some() {
+                        self.toggle_fly();
+                        return;
+                    }
+                    if code == KeyCode::F5 && !repeat && !photo_on && self.player.mode == Mode::OnFoot {
+                        self.first_person = !self.first_person;
+                        let label = if self.first_person { "First-person camera - " } else { "Third-person camera - " };
+                        self.location_notice = Some((Instant::now(), label.to_owned()));
+                        return;
+                    }
+                    if code == KeyCode::F8 && !repeat && !photo_on {
+                        let dir = self.args.out_dir.clone().unwrap_or_else(|| std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../bench-out"));
+                        let sky = self.gfx.as_ref().map_or(self.args.look.sky, |g| {
+                            let live = &g.renderer.look.sky;
+                            eo_render::sky::SkyOptions { world_time_s: live.world_time(), ..live.options() }
+                        });
+                        let options = trace::LocationWorld::of(&self.args, self.world.street.as_deref());
+                        let notice = match trace::Location::capture(&self.player, &self.cw, &self.world.city, options, sky, &dir) {
+                            Ok((_, street)) => format!("Location saved near {} - ", street.as_deref().unwrap_or("unnamed road")),
+                            Err(error) => {
+                                eprintln!("could not save physics location: {error:#}");
+                                "Could not save physics location - ".to_owned()
+                            }
+                        };
+                        if let Some(g) = &self.gfx { g.window.set_title(&format!("{notice}Earth Online")); }
+                        self.location_notice = Some((Instant::now(), notice));
+                        return;
+                    }
+                    // A quick tap may start and finish between redraws.
+                    // (in photo mode E flies the camera up: no interaction)
+                    if code == KeyCode::KeyE && !repeat && !photo_on {
+                        self.interact_requested = true;
+                    }
+                    // (in photo mode F belongs to the photo panel: no car)
+                    if code == KeyCode::KeyF && !repeat && !photo_on {
+                        self.vehicle_toggle_requested = true;
+                    }
+                    if code == KeyCode::Escape && !repeat {
+                        self.open_pause();
+                        return;
+                    }
+                    // (photo mode holds the player and the hour: no sleeping; nor while getting in or out of the car)
+                    if code == KeyCode::KeyR && !repeat && self.player.mode == Mode::OnFoot && !photo_on && !self.car_access.is_active() {
+                        if let (Some(house), Some(g)) = (&self.world.house, &self.gfx) {
+                            if house.by_bed(self.player.character.feet()) {
+                                g.renderer.look.set_time_of_day(7.0);
+                                self.player.character.teleport_feet(house.wake_position());
+                            }
+                        }
+                    }
+                    if code == KeyCode::KeyV && !repeat && !photo_on {
+                        self.spawn_car_ahead();
+                    }
+                    // Interactive elevator cab direct floor buttons (`1`, `2`, `3`) take priority
+                    // over emotes while standing inside a station elevator cab.
+                    if !photo_on
+                        && !repeat
+                        && self.player.mode == Mode::OnFoot
+                        && !self.car_access.is_active()
+                        && self.player.in_lift_cab(&self.cw)
+                    {
+                        let floor = match code {
+                            KeyCode::Digit1 | KeyCode::Numpad1 => Some(1),
+                            KeyCode::Digit2 | KeyCode::Numpad2 => Some(2),
+                            KeyCode::Digit3 | KeyCode::Numpad3 => Some(3),
+                            _ => None,
+                        };
+                        if let Some(f) = floor {
+                            self.lift_floor_requested = f;
+                            return;
+                        }
+                    }
+                    // Lounging & emotes on foot: L cycles relaxed ground lounging poses
+                    // (lie back -> side elbow -> stomach -> lean-back sit -> stand up);
+                    // Digit5..Digit8 pick each lounging pose directly; Digit1..Digit4 play
+                    // wave/point/crouch/selfie; Digit0 stands back up.
+                    if !photo_on
+                        && !repeat
+                        && self.player.mode == Mode::OnFoot
+                        && !self.car_access.is_active()
+                        && !self.player.is_swimming(&self.cw)
+                        && let Some(g) = &mut self.gfx
+                    {
+                        use eo_net::presence::Emote;
+                        match code {
+                            KeyCode::KeyL if self.args.lounge_motions => {
+                                g.visual.cycle_lounge();
+                                return;
+                            }
+                            KeyCode::Digit5 if self.args.lounge_motions => {
+                                g.visual.set_emote(Emote::LieBack);
+                                return;
+                            }
+                            KeyCode::Digit6 if self.args.lounge_motions => {
+                                g.visual.set_emote(Emote::LieSide);
+                                return;
+                            }
+                            KeyCode::Digit7 if self.args.lounge_motions => {
+                                g.visual.set_emote(Emote::LieStomach);
+                                return;
+                            }
+                            KeyCode::Digit8 if self.args.lounge_motions => {
+                                g.visual.set_emote(Emote::SitLounge);
+                                return;
+                            }
+                            KeyCode::Digit1 => {
+                                g.visual.set_emote(Emote::Wave);
+                                return;
+                            }
+                            KeyCode::Digit2 => {
+                                g.visual.set_emote(Emote::Point);
+                                return;
+                            }
+                            KeyCode::Digit3 => {
+                                g.visual.set_emote(Emote::Sit);
+                                return;
+                            }
+                            KeyCode::Digit4 => {
+                                g.visual.set_emote(Emote::Selfie);
+                                return;
+                            }
+                            KeyCode::Digit0 => {
+                                g.visual.clear_emote();
+                                return;
+                            }
+                            _ => {}
+                        }
+                    }
+                    if code == KeyCode::KeyM && !repeat && !photo_on
+                        && matches!(self.player.mode, Mode::Driving(_)) && !self.car_access.is_active()
+                        && let Some(g) = self.gfx.as_mut()
+                    {
+                        g.audio.cycle_radio();
+                    }
+                    // Live realistic clock & weather controls in play mode:
+                    // `[` / `]` scrub time by 30 minutes, `\` syncs to current San Francisco time,
+                    // `K` cycles weather presets and dynamic weather schedule.
+                    if !photo_on && let Some(g) = &self.gfx {
+                        if code == KeyCode::BracketLeft || code == KeyCode::BracketRight {
+                            let step = if code == KeyCode::BracketRight { 0.5 } else { -0.5 };
+                            let next = (g.renderer.look.time_of_day() + step).rem_euclid(24.0);
+                            g.renderer.look.set_time_of_day(next);
+                            return;
+                        }
+                        if code == KeyCode::Backslash && !repeat {
+                            g.renderer.look.set_time_of_day(sf_clock_hour_now());
+                            return;
+                        }
+                        if code == KeyCode::KeyK && !repeat {
+                            let mut sky = g.renderer.look.sky.options();
+                            sky.weather = next_weather(sky.weather);
+                            g.renderer.look.set_sky_options(sky);
+                            return;
+                        }
+                    }
+                    if code == KeyCode::KeyR {
+                        if photo_on { return; }
+                        self.raw.direction_pressed |= !repeat;
+                    }
+                    if !repeat {
+                        // (`--latch-taps`) a press the action map reads as a tap of every action
+                        // bound to the key, even if it is released before the next frame; the fly
+                        // camera's and photo mode's keys returned above, so they never reach it
+                        self.raw.down_since.insert(name.clone());
+                    }
+                    self.raw.held.insert(name);
+                }
+                ElementState::Released => {
+                    self.raw.held.remove(&name);
+                }
+            }
+        }
+
+        /// (`--tap-script N`) The script's keys for this frame, fed through `key_input` before
+        /// the redraw reads them.
+        fn run_tap_script(&mut self, el: &ActiveEventLoop) {
+            let Some(mut script) = self.tap_script.take() else { return };
+            let t0 = *self.script_t0.get_or_insert_with(Instant::now);
+            let seen = tap_script::Seen {
+                now_s: t0.elapsed().as_secs_f64(),
+                grounded: self.player.mode == Mode::OnFoot && self.player.character.grounded && !self.player.is_swimming(&self.cw),
+                jumps_started: self.player.jump_counts.jumps_started,
+                fly_exists: self.fly.is_some(),
+                fly_on: self.fly.as_ref().is_some_and(|f| f.on),
+                presented_frames: self.counters.presented_frames,
+                accumulator_s: self.player.accumulator_s(),
+                last_frame_s: self.counters.frame_ms.last().map_or(0.0, |ms| f64::from(*ms) / 1000.0),
+                stepless_jump_inputs: self.player.jump_counts.inputs_on_stepless_frames,
+                jump_latched: self.player.jump_latched(),
+            };
+            for act in script.before_frame(&seen) {
+                match act {
+                    tap_script::Act::Key(code, down) => {
+                        self.key_input(code, if down { ElementState::Pressed } else { ElementState::Released }, false);
+                    }
+                    tap_script::Act::Grab => self.grab_frame = true,
+                    tap_script::Act::Exit => el.exit(),
+                }
+            }
+            self.tap_script = Some(script);
+        }
+
+        /// Writes `play-counters.json` (play/counters.rs) when any game switch or `--tap-script`
+        /// was given; with `--tap-script` a failed verdict is the run's error (a non-zero exit).
+        fn write_counters(&self) -> Result<()> {
+            let game = self.args.game;
+            if game == crate::game_lane::GameSwitches::default() {
+                return Ok(());
+            }
+            let script = self.tap_script.as_ref().map(|s| s.report(game.latch_taps));
+            let hud = self.gfx.as_ref().and_then(|g| g.ui.as_ref()).map(|u| u.hud_readout());
+            let mut report = self.counters.report(game, &self.map, self.player.jump_counts, hud, script.as_ref().map(|s| s.0.clone()));
+            // the clock in the frame the window presented (`--tap-script`'s grab), measured
+            report["hud"]["clock_contrast"] = match &self.grabbed {
+                Some((path, clock_box)) => match crate::ui::read_png_rgba(path) {
+                    Ok((rgba, w, h)) => match eo_ui::contrast::measure_text(&rgba, w as usize, h as usize, *clock_box) {
+                        Some(m) => serde_json::json!({ "frame": path, "clock_box": clock_box, "glyph_px": m.glyph_px, "ring_px": m.ring_px,
+                            "pale_in_box": m.pale_in_box, "pale_in_margin": m.pale_in_margin,
+                            "glyph_luminance": m.glyph, "ring_median": m.ring_median, "ring_p90": m.ring_p90,
+                            "ratio_p90": m.ratio_p90(), "ratio_median": m.ratio_median(),
+                            "passes": m.passes(eo_ui::contrast::WCAG_TEXT_MIN) }),
+                        None => serde_json::json!({ "frame": path, "clock_box": clock_box, "error": "no glyph in the clock's box" }),
+                    },
+                    Err(e) => serde_json::json!({ "frame": path, "error": format!("{e:#}") }),
+                },
+                None => serde_json::Value::Null,
+            };
+            let feet = self.player.character.feet();
+            report["end"] = serde_json::json!({ "feet": [feet.x, feet.y, feet.z], "grounded": self.player.character.grounded,
+                "swimming": self.player.is_swimming(&self.cw), "on_foot": self.player.mode == Mode::OnFoot });
+            let dir = self.args.out_dir.clone().unwrap_or_else(|| std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../bench-out"));
+            std::fs::create_dir_all(&dir)?;
+            let path = dir.join("play-counters.json");
+            std::fs::write(&path, serde_json::to_string_pretty(&report)?)?;
+            eprintln!("play counters: {} ({})", path.display(), serde_json::to_string(&report)?);
+            if let Some((r, false)) = script {
+                anyhow::bail!("--tap-script failed: {}", r["verdict"]);
+            }
+            if game.tap_script > 0 && game.play_hud {
+                // (`--play-hud`) with the script, measured in the window a player sees: the HUD
+                // drew on the frames of play, minimal for this run's player (who never set the
+                // interface: no radar), the clock on its halo on every one of them, and the
+                // clock in the saved frame keeps 4.5:1 against the pale side of the pixels next
+                // to its ink, with no pale pixel round its line box (`contrast::measure_text`)
+                let h = &report["hud"];
+                let (drawn, radar, halo) = (h["frames_drawn"].as_u64(), h["frames_with_radar"].as_u64(), h["frames_with_clock_halo"].as_u64());
+                anyhow::ensure!(drawn > Some(0) && radar == Some(0) && halo == drawn,
+                    "--play-hud: the HUD drew {drawn:?} frames, {radar:?} with the radar, {halo:?} with the clock's halo");
+                let c = &report["hud"]["clock_contrast"];
+                anyhow::ensure!(c["passes"].as_bool() == Some(true),
+                    "--play-hud: the clock in the play frame fails WCAG 2.2 SC 1.4.3's {}:1 (ratio_p90 {}, {} pale pixels round its line box): {c}",
+                    eo_ui::contrast::WCAG_TEXT_MIN, c["ratio_p90"], c["pale_in_margin"]);
+            }
+            Ok(())
+        }
+
         fn set_looking(&mut self, on: bool) {
             self.looking = on;
             if let Some(g) = &self.gfx {
@@ -3396,7 +4110,8 @@ mod window {
             let want_hud = !self.paused
                 && !photo_on
                 && !fly_on
-                && (self.subway_life.is_some()
+                && (self.play_hud
+                    || self.subway_life.is_some()
                     || self.player.lift_hud(&self.cw).is_some()
                     || self.player.lift_prompt(&self.cw).is_some()
                     || self.player.lift_choice(&self.cw).is_some());
@@ -3413,6 +4128,7 @@ mod window {
             let frozen = photo_on || self.paused;
             // fly mode: the world runs on, the player gets no input (the keys and mouse fly the camera).
             let wdt = if frozen { 0.0 } else { dt };
+            self.counters.frame(dt, !frozen && !fly_on); // (play/counters.rs)
             // The world clock runs on the frame's real time, as the player's fixed steps do: a running
             // escalator's steps (draw.wgsl `esc_move`) then keep pace with the belt that carries the body
             // at any frame rate (at 1/60 s a frame they lagged it at under 60 fps).
@@ -3425,6 +4141,10 @@ mod window {
             let mut bench_step = crate::subway_life::BenchSitStep::default();
             let mut open_kiosk_now = false;
             let mut faregate_tapped = false;
+            if frozen || fly_on || self.clipper_kiosk_open {
+                // (`--latch-taps`) no frame of the player's reads these presses: none is kept for later
+                self.raw.down_since.clear();
+            }
             if !frozen {
                 let frame = if fly_on || self.clipper_kiosk_open { Default::default() } else { self.map.resolve(&mut self.raw, dt, false) };
                 let mut interact = if self.clipper_kiosk_open {
@@ -3748,10 +4468,12 @@ mod window {
             let surf = match acquired {
                 wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
                 _ => {
+                    self.counters.unpresented_frames += 1; // (a covered window: wgpu Occluded)
                     g.surface.configure(&g.ctx.device, &g.config);
                     return;
                 }
             };
+            self.counters.presented_frames += 1;
             let tv = surf.texture.create_view(&Default::default());
             g.models.set_camera(cam.eye);
             if let Err(e) = g.models.pump(&g.ctx, &g.renderer, &self.world, cam.eye) {
@@ -4016,9 +4738,11 @@ mod window {
                 let _ = ui.prepare(&g.ctx.device, &g.ctx.queue, &mut enc, g.config.width, g.config.height, &eo_ui::Input::default());
                 ui.update_backdrop_from_texture(&g.ctx.device, &g.ctx.queue, &mut enc, &surf.texture, None);
                 ui.draw(&g.ctx.device, &mut enc, &ui_view, ui_format, None);
-            } else if !fly_on && (hud_prompt.is_some() || self.subway_life.is_some()) {
+            } else if !fly_on && (self.play_hud || hud_prompt.is_some() || self.subway_life.is_some()) {
+                // (`--play-hud`) on every frame of play, not only with a prompt
                 // Live gameplay HUD with unmistakable on-screen contextual prompts (elevator, faregates, TVMs, agent booths, benches)
                 // and underground Clipper balance pill.
+                self.counters.hud_branch_frames += u64::from(g.ui.is_some()); // with or without the switch
                 if let Some(ui) = g.ui.as_mut() {
                     ui.set_screen(eo_ui::Screen::Hud);
                     ui.photo = None;
@@ -4085,6 +4809,19 @@ mod window {
             eo_render::hitch::timed(eo_render::hitch::Phase::Submit, || {
                 eo_render::pace::submit(&g.ctx.queue, cbs); // counted
             });
+            if std::mem::take(&mut self.grab_frame) {
+                // (`--tap-script`) the frame the player sees, HUD and all, as presented
+                let dir = self.args.out_dir.clone().unwrap_or_else(|| std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../bench-out"));
+                let path = dir.join("play-frame.png");
+                match crate::ui::save_surface_png(&g.ctx, &surf.texture, g.config.format, &path) {
+                    Ok(()) => {
+                        eprintln!("play frame: {}", path.display());
+                        let clock_box = g.ui.as_ref().map_or([0.0; 4], |u| u.hud_readout().clock_box);
+                        self.grabbed = Some((path, clock_box));
+                    }
+                    Err(e) => eprintln!("play frame: not saved: {e:#}"),
+                }
+            }
             g.window.pre_present_notify();
             g.ctx.queue.present(surf);
             g.perf.frame_end(&g.renderer, cam.eye, fg);
@@ -4267,11 +5004,7 @@ mod window {
                 let cam = to_camera(&view, aspect as f32, self.args.far);
                 ph.game_hour = g.renderer.look.time_of_day();
                 ph.enter(&cam, crate::photo::anchor_of(self.player.position(&self.cw)));
-                self.raw.direction_pressed = false;
-                self.raw.held.clear();
-                self.interact_requested = false;
-                self.lift_floor_requested = 0;
-                self.vehicle_toggle_requested = false;
+                self.clear_play_input();
             }
         }
 
@@ -4289,13 +5022,7 @@ mod window {
                 fl.enter(&to_camera(&view, aspect as f32, self.args.far));
             }
             // nothing held carries across: the flight's keys never move the player, nor the player's the camera.
-            self.raw.direction_pressed = false;
-            self.raw.held.clear();
-            self.raw.mouse_dx = 0.0;
-            self.raw.mouse_dy = 0.0;
-            self.interact_requested = false;
-            self.lift_floor_requested = 0;
-            self.vehicle_toggle_requested = false;
+            self.clear_play_input();
         }
 
         /// T in fly mode: stand the player on the spot below the camera (fly.rs `landing`),
@@ -4417,12 +5144,7 @@ mod window {
                     }
                 }
                 WindowEvent::Focused(false) => {
-                    self.raw.direction_pressed = false;
-                    self.raw.held = HashSet::new();
-                    self.interact_requested = false;
-                    self.lift_floor_requested = 0;
-                    self.vehicle_toggle_requested = false;
-                    self.player.clear_vehicle_toggle();
+                    self.clear_play_input();
                     self.set_looking(false);
                 }
                 WindowEvent::CursorMoved { position, .. } if self.paused || self.clipper_kiosk_open => {
@@ -4465,231 +5187,7 @@ mod window {
                 }
                 WindowEvent::KeyboardInput { event, .. } => {
                     if let PhysicalKey::Code(code) = event.physical_key {
-                        let name = format!("{code:?}");
-                        if self.paused || self.clipper_kiosk_open {
-                            if event.state == ElementState::Pressed {
-                                let shift = self.raw.held.contains("ShiftLeft") || self.raw.held.contains("ShiftRight");
-                                if !event.repeat && crate::devlog::handle_hotkey(code, shift, self.gfx.as_mut().and_then(|g| g.ui.as_mut())) {
-                                    return;
-                                }
-                                self.ui_input.keys |= match code {
-                                    KeyCode::ArrowUp => eo_ui::key::UP,
-                                    KeyCode::ArrowDown => eo_ui::key::DOWN,
-                                    KeyCode::ArrowLeft => eo_ui::key::LEFT,
-                                    KeyCode::ArrowRight => eo_ui::key::RIGHT,
-                                    KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space => eo_ui::key::ENTER,
-                                    KeyCode::Escape => eo_ui::key::ESCAPE,
-                                    KeyCode::Tab if shift => eo_ui::key::SHIFT_TAB,
-                                    KeyCode::Tab => eo_ui::key::TAB,
-                                    KeyCode::KeyR => eo_ui::key::RESET,
-                                    KeyCode::Digit1 => eo_ui::key::DIGIT_1,
-                                    KeyCode::Digit2 => eo_ui::key::DIGIT_2,
-                                    KeyCode::Digit3 => eo_ui::key::DIGIT_3,
-                                    KeyCode::Digit4 => eo_ui::key::DIGIT_4,
-                                    _ => 0,
-                                };
-                                self.raw.held.insert(name);
-                            } else {
-                                self.raw.held.remove(&name);
-                            }
-                            return;
-                        }
-                        match event.state {
-                            ElementState::Pressed => {
-                                let shift = self.raw.held.contains("ShiftLeft") || self.raw.held.contains("ShiftRight");
-                                if !event.repeat && crate::devlog::handle_hotkey(code, shift, self.gfx.as_mut().and_then(|g| g.ui.as_mut())) {
-                                    return;
-                                }
-                                let photo_on = self.photo.as_ref().is_some_and(|p| p.on);
-                                if self.fly.as_ref().is_some_and(|f| f.on) {
-                                    // fly mode: O or Esc lands back on the player; the clock and weather keys
-                                    // work as on foot; every other key flies the camera or does nothing.
-                                    if (code == crate::fly::TOGGLE || code == KeyCode::Escape) && !event.repeat {
-                                        self.toggle_fly();
-                                        return;
-                                    }
-                                    if code == crate::fly::TELEPORT && !event.repeat {
-                                        self.teleport_here();
-                                        return;
-                                    }
-                                    if !matches!(code, KeyCode::BracketLeft | KeyCode::BracketRight | KeyCode::Backslash | KeyCode::KeyK) {
-                                        self.raw.held.insert(name);
-                                        return;
-                                    }
-                                }
-                                if (code == crate::photo::TOGGLE && !event.repeat && self.photo.is_some()) || (code == KeyCode::Escape && photo_on) {
-                                    self.toggle_photo();
-                                    return;
-                                }
-                                if photo_on && self.photo.as_mut().is_some_and(|p| p.key(code)) {
-                                    return;
-                                }
-                                // (in photo mode O is the photo camera's orbit, taken above)
-                                if code == crate::fly::TOGGLE && !event.repeat && self.fly.is_some() {
-                                    self.toggle_fly();
-                                    return;
-                                }
-                                if code == KeyCode::F5 && !event.repeat && !photo_on && self.player.mode == Mode::OnFoot {
-                                    self.first_person = !self.first_person;
-                                    let label = if self.first_person { "First-person camera - " } else { "Third-person camera - " };
-                                    self.location_notice = Some((Instant::now(), label.to_owned()));
-                                    return;
-                                }
-                                if code == KeyCode::F8 && !event.repeat && !photo_on {
-                                    let dir = self.args.out_dir.clone().unwrap_or_else(|| std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../bench-out"));
-                                    let sky = self.gfx.as_ref().map_or(self.args.look.sky, |g| {
-                                        let live = &g.renderer.look.sky;
-                                        eo_render::sky::SkyOptions { world_time_s: live.world_time(), ..live.options() }
-                                    });
-                                    let options = trace::LocationWorld::of(&self.args, self.world.street.as_deref());
-                                    let notice = match trace::Location::capture(&self.player, &self.cw, &self.world.city, options, sky, &dir) {
-                                        Ok((_, street)) => format!("Location saved near {} - ", street.as_deref().unwrap_or("unnamed road")),
-                                        Err(error) => {
-                                            eprintln!("could not save physics location: {error:#}");
-                                            "Could not save physics location - ".to_owned()
-                                        }
-                                    };
-                                    if let Some(g) = &self.gfx { g.window.set_title(&format!("{notice}Earth Online")); }
-                                    self.location_notice = Some((Instant::now(), notice));
-                                    return;
-                                }
-                                // A quick tap may start and finish between redraws.
-                                // (in photo mode E flies the camera up: no interaction)
-                                if code == KeyCode::KeyE && !event.repeat && !photo_on {
-                                    self.interact_requested = true;
-                                }
-                                // (in photo mode F belongs to the photo panel: no car)
-                                if code == KeyCode::KeyF && !event.repeat && !photo_on {
-                                    self.vehicle_toggle_requested = true;
-                                }
-                                if code == KeyCode::Escape && !event.repeat {
-                                    self.open_pause();
-                                    return;
-                                }
-                                // (photo mode holds the player and the hour: no sleeping; nor while getting in or out of the car)
-                                if code == KeyCode::KeyR && !event.repeat && self.player.mode == Mode::OnFoot && !photo_on && !self.car_access.is_active() {
-                                    if let (Some(house), Some(g)) = (&self.world.house, &self.gfx) {
-                                        if house.by_bed(self.player.character.feet()) {
-                                            g.renderer.look.set_time_of_day(7.0);
-                                            self.player.character.teleport_feet(house.wake_position());
-                                        }
-                                    }
-                                }
-                                if code == KeyCode::KeyV && !event.repeat && !photo_on {
-                                    self.spawn_car_ahead();
-                                }
-                                // Interactive elevator cab direct floor buttons (`1`, `2`, `3`) take priority
-                                // over emotes while standing inside a station elevator cab.
-                                if !photo_on
-                                    && !event.repeat
-                                    && self.player.mode == Mode::OnFoot
-                                    && !self.car_access.is_active()
-                                    && self.player.in_lift_cab(&self.cw)
-                                {
-                                    let floor = match code {
-                                        KeyCode::Digit1 | KeyCode::Numpad1 => Some(1),
-                                        KeyCode::Digit2 | KeyCode::Numpad2 => Some(2),
-                                        KeyCode::Digit3 | KeyCode::Numpad3 => Some(3),
-                                        _ => None,
-                                    };
-                                    if let Some(f) = floor {
-                                        self.lift_floor_requested = f;
-                                        return;
-                                    }
-                                }
-                                // Lounging & emotes on foot: L cycles relaxed ground lounging poses
-                                // (lie back -> side elbow -> stomach -> lean-back sit -> stand up);
-                                // Digit5..Digit8 pick each lounging pose directly; Digit1..Digit4 play
-                                // wave/point/crouch/selfie; Digit0 stands back up.
-                                if !photo_on
-                                    && !event.repeat
-                                    && self.player.mode == Mode::OnFoot
-                                    && !self.car_access.is_active()
-                                    && !self.player.is_swimming(&self.cw)
-                                    && let Some(g) = &mut self.gfx
-                                {
-                                    use eo_net::presence::Emote;
-                                    match code {
-                                        KeyCode::KeyL if self.args.lounge_motions => {
-                                            g.visual.cycle_lounge();
-                                            return;
-                                        }
-                                        KeyCode::Digit5 if self.args.lounge_motions => {
-                                            g.visual.set_emote(Emote::LieBack);
-                                            return;
-                                        }
-                                        KeyCode::Digit6 if self.args.lounge_motions => {
-                                            g.visual.set_emote(Emote::LieSide);
-                                            return;
-                                        }
-                                        KeyCode::Digit7 if self.args.lounge_motions => {
-                                            g.visual.set_emote(Emote::LieStomach);
-                                            return;
-                                        }
-                                        KeyCode::Digit8 if self.args.lounge_motions => {
-                                            g.visual.set_emote(Emote::SitLounge);
-                                            return;
-                                        }
-                                        KeyCode::Digit1 => {
-                                            g.visual.set_emote(Emote::Wave);
-                                            return;
-                                        }
-                                        KeyCode::Digit2 => {
-                                            g.visual.set_emote(Emote::Point);
-                                            return;
-                                        }
-                                        KeyCode::Digit3 => {
-                                            g.visual.set_emote(Emote::Sit);
-                                            return;
-                                        }
-                                        KeyCode::Digit4 => {
-                                            g.visual.set_emote(Emote::Selfie);
-                                            return;
-                                        }
-                                        KeyCode::Digit0 => {
-                                            g.visual.clear_emote();
-                                            return;
-                                        }
-                                        _ => {}
-                                    }
-                                }
-                                if code == KeyCode::KeyM && !event.repeat && !photo_on
-                                    && matches!(self.player.mode, Mode::Driving(_)) && !self.car_access.is_active()
-                                    && let Some(g) = self.gfx.as_mut()
-                                {
-                                    g.audio.cycle_radio();
-                                }
-                                // Live realistic clock & weather controls in play mode:
-                                // `[` / `]` scrub time by 30 minutes, `\` syncs to current San Francisco time,
-                                // `K` cycles weather presets and dynamic weather schedule.
-                                if !photo_on && let Some(g) = &self.gfx {
-                                    if code == KeyCode::BracketLeft || code == KeyCode::BracketRight {
-                                        let step = if code == KeyCode::BracketRight { 0.5 } else { -0.5 };
-                                        let next = (g.renderer.look.time_of_day() + step).rem_euclid(24.0);
-                                        g.renderer.look.set_time_of_day(next);
-                                        return;
-                                    }
-                                    if code == KeyCode::Backslash && !event.repeat {
-                                        g.renderer.look.set_time_of_day(sf_clock_hour_now());
-                                        return;
-                                    }
-                                    if code == KeyCode::KeyK && !event.repeat {
-                                        let mut sky = g.renderer.look.sky.options();
-                                        sky.weather = next_weather(sky.weather);
-                                        g.renderer.look.set_sky_options(sky);
-                                        return;
-                                    }
-                                }
-                                if code == KeyCode::KeyR {
-                                    if photo_on { return; }
-                                    self.raw.direction_pressed |= !event.repeat;
-                                }
-                                self.raw.held.insert(name);
-                            }
-                            ElementState::Released => {
-                                self.raw.held.remove(&name);
-                            }
-                        }
+                        self.key_input(code, event.state, event.repeat);
                     }
                 }
                 WindowEvent::MouseWheel { delta, .. } => {
@@ -4711,7 +5209,10 @@ mod window {
                         });
                     }
                 }
-                WindowEvent::RedrawRequested => self.redraw(el),
+                WindowEvent::RedrawRequested => {
+                    self.run_tap_script(el);
+                    self.redraw(el);
+                }
                 _ => {}
             }
         }
@@ -4746,6 +5247,14 @@ mod house_tests {
     pub(super) fn world_lock() -> std::sync::MutexGuard<'static, ()> {
         static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
         LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The camera track's opt-in switches parse in interactive play, each form.
+    #[test]
+    fn the_camera_switches_parse_in_play() {
+        for form in ["--scene-light-capture", "--no-scene-light-capture", "--one-camera", "--no-one-camera", "--sensor-noise", "--no-sensor-noise", eo_render::camera_colour::SWITCH, eo_render::camera_colour::SWITCH_OFF, eo_render::camera_curve::SWITCH, eo_render::camera_curve::SWITCH_OFF] {
+            assert!(parse(&[form.to_string()]).is_ok(), "{form}");
+        }
     }
 
     #[test]
@@ -4969,6 +5478,37 @@ mod house_tests {
     #[test]
     fn play_accepts_the_underwater_effect_switches() {
         for name in eo_render::water::UNDERWATER_FX_SWITCHES.iter().chain(eo_render::water::UNDERWATER_FX_OPT_IN) {
+            assert!(parse(&[name.to_string()]).is_ok(), "{name}");
+        }
+    }
+
+    /// `--play` accepts the street layout fixes' switches and the kit and props gates', in
+    /// both forms (eo-street, eo-kit and eo-props read them before any world is built).
+    #[test]
+    fn play_accepts_the_street_layout_switches() {
+        for name in [
+            "pad-cap-hull",
+            "far-walk-yield",
+            "streetscape-level-sections",
+            "streetscape-close-kerbs",
+            "streetscape-apron-ownership",
+            "streetscape-verge-banks",
+            "streetscape-paint-over",
+            "kit-wall-feet",
+            "signal-corridor-finishes",
+            "fit-name-blades",
+            "sign-art-fallback",
+        ] {
+            for flag in [format!("--{name}"), format!("--no-{name}")] {
+                assert!(parse(&[flag.clone()]).is_ok(), "{flag}");
+            }
+        }
+    }
+
+    /// `--play` accepts the walk's opt-in surface switches, both ways (eo-app models.rs reads them).
+    #[test]
+    fn play_accepts_the_walk_surface_switches() {
+        for name in ["--slab-pours", "--no-slab-pours", "--lane-wear", "--no-lane-wear", "--walk-chroma", "--no-walk-chroma", "--brick-tone", "--no-brick-tone"] {
             assert!(parse(&[name.to_string()]).is_ok(), "{name}");
         }
     }
@@ -6053,6 +6593,30 @@ mod play_defaults_tests {
         flags.iter().map(|s| (*s).to_string()).collect()
     }
 
+    /// `--one-cascade` (the free camera's bench only, main.rs) is refused in play, its bench included.
+    #[test]
+    fn play_refuses_the_one_cascade_switch() {
+        for line in [&["--play", "--one-cascade", "0"][..], &["--play", "--bench", "--one-cascade", "1"]] {
+            let e = parse_full(&raw(line)).err().unwrap_or_else(|| panic!("{line:?} must be refused")).to_string();
+            assert!(e.contains("--one-cascade"), "{line:?} refused for another reason: {e}");
+        }
+    }
+
+    /// `--no-dolores-palm-records` (eo-landmarks `vegetation.rs` and eo-render
+    /// `vegetation_models.rs` read it) parses in every mode, and changes nothing the parsers keep.
+    #[test]
+    fn the_dolores_palm_records_switch_parses_in_every_mode() {
+        let flag = eo_landmarks::vegetation::DOLORES_PALM_RECORDS_SWITCH;
+        assert!(crate::parse_args_from(&raw(&[flag])).is_ok(), "free camera refuses {flag}");
+        assert!(crate::parse_args_from(&raw(&["--play-look", flag])).is_ok(), "--play-look refuses {flag}");
+        assert!(parse_full(&raw(&["--play", flag])).is_ok(), "--play refuses {flag}");
+        assert!(parse_full(&raw(&["--play", "--bench", flag])).is_ok(), "--play --bench refuses {flag}");
+        assert!(crate::net::parse_connect_for_test(&raw(&["--connect", "local", flag])).is_ok(), "--connect refuses {flag}");
+        let (a, ..) = parse_full(&raw(&["--play", flag])).unwrap();
+        let (b, ..) = parse_full(&raw(&["--play"])).unwrap();
+        assert_eq!(format!("{a:?}"), format!("{b:?}"), "{flag} is read by its crates, not the parser");
+    }
+
     /// The map's marks' switches (map_pois.rs: `--no-map-pois` every mark, `--no-map-places`
     /// only the places built by hand) parse in every mode, and neither changes the run's world.
     #[test]
@@ -6069,12 +6633,46 @@ mod play_defaults_tests {
         }
     }
 
+    /// `--no-park-far-dedupe` (props/lidar_trees.rs, read there) parses with `--play`.
+    #[test]
+    fn play_takes_the_park_far_dedupe_switch() {
+        let name = crate::props::lidar_trees::PARK_FAR_DEDUPE_SWITCH;
+        for line in [&["--play", name][..], &["--play", "--bench", name]] {
+            assert!(parse_full(&raw(line)).is_ok(), "{line:?}");
+        }
+    }
+
+    /// (`--palm-leaf-light`, opt-in; read by eo-look `light_truth`) the switch and its `--no-`
+    /// parse in every mode and change nothing of the run's arguments (the shader alone reads it).
+    #[test]
+    fn the_palm_leaf_light_switch_parses_in_every_mode() {
+        for flag in ["--palm-leaf-light", "--no-palm-leaf-light"] {
+            assert!(crate::parse_args_from(&raw(&[flag])).is_ok(), "free camera refuses {flag}");
+            assert!(crate::parse_args_from(&raw(&["--play-look", flag])).is_ok(), "--play-look refuses {flag}");
+            assert!(parse_full(&raw(&["--play", flag])).is_ok(), "--play refuses {flag}");
+            assert!(parse_full(&raw(&["--play", "--bench", flag])).is_ok(), "--play --bench refuses {flag}");
+            assert!(crate::net::parse_connect_for_test(&raw(&["--connect", "local", flag])).is_ok(), "--connect refuses {flag}");
+            let (a, ..) = parse_full(&raw(&["--play", flag])).unwrap();
+            let (b, ..) = parse_full(&raw(&["--play"])).unwrap();
+            assert_eq!(format!("{a:?}"), format!("{b:?}"), "{flag} changes nothing of the run's arguments");
+        }
+    }
+
     /// `--pane-reflectance` / `--no-pane-reflectance` (eo-render `rooms::RoomFixes`) parse with `--play`.
     #[test]
     fn play_takes_the_pane_reflectance_switch() {
         for line in [&["--play", "--no-pane-reflectance"][..], &["--play", "--no-pane-reflectance", "--pane-reflectance"], &["--play", "--bench", "--no-pane-reflectance"]] {
             assert!(parse_full(&raw(line)).is_ok(), "{line:?}");
         }
+    }
+
+    /// `--window-daylight` (eo-render `rooms::RoomFixes`) parses with `--play`; opt-in, not in the play look.
+    #[test]
+    fn play_takes_the_window_daylight_switch() {
+        for line in [&["--play", "--window-daylight"][..], &["--play", "--window-daylight", "--no-window-daylight"], &["--play", "--bench", "--window-daylight"]] {
+            assert!(parse_full(&raw(line)).is_ok(), "{line:?}");
+        }
+        assert!(!play_look_switches().iter().any(|s| s.contains("window-daylight")), "opt-in, not part of the play look");
     }
 
     /// `--traced-windows` (eo-render `rt_reflect::traced_windows_from_args`) parses with `--play`.
@@ -6124,6 +6722,17 @@ mod play_defaults_tests {
             assert!(parse_full(&raw(line)).is_ok(), "{line:?}");
         }
         assert!(!play_look_switches().iter().any(|s| s.contains("fly-mode")), "a control, not part of the play look");
+    }
+
+    #[test]
+    fn play_takes_the_drawn_solid_collision_switches() {
+        // (eo-player solids.rs) each kill switch parses in play, its bench and the capture modes
+        for flag in eo_player::solids::SWITCHES.iter().chain(&["--no-street-near-ring"]) {
+            for line in [&["--play", flag][..], &["--play", "--bench", flag]] {
+                assert!(parse_full(&raw(line)).is_ok(), "{line:?}");
+            }
+            assert!(crate::parse_args_from(&raw(&["--bench", "--play-look", flag])).is_ok(), "--bench --play-look {flag}");
+        }
     }
 
     #[test]
@@ -6371,6 +6980,10 @@ mod play_defaults_tests {
         assert_eq!((a.look.car_lamps, a.look.car_wet), (0, 0), "car-lamps/car-wet remain opt-in for Apple Metal compiler safety");
         assert!(!a.look.structure_weather && !a.look.car_signals && a.look.injury_fx, "Phase 4A switches remain opt-in with injury_fx enabled by default");
         assert_eq!(g.streetscape, None, "--streetscape remains opt-in");
+        assert_eq!(g.aged_signs, None, "--aged-signs remains opt-in");
+        assert_eq!(g.auto_merge_gaps, None);
+        assert_eq!(g.procedural_signs, None);
+        assert_eq!(g.streetscape_traffic_laws, None);
         assert_eq!(g.sidewalk_blend, None, "--sidewalk-blend remains opt-in");
         assert_eq!(g.driveway_cuts, None, "--driveway-cuts remains opt-in");
         assert_eq!(g.real_paving, None, "--real-paving remains opt-in");
@@ -6386,6 +6999,7 @@ mod play_defaults_tests {
         assert!(a_on.look.structure_weather && a_on.look.car_signals && !a_on.look.injury_fx);
         assert!(o_on.smooth_curb_step);
         assert_eq!(g_on.streetscape, Some(true));
+        assert_eq!(g_on.aged_signs, Some(true), "--streetscape + --streetscape-look auto-enables --aged-signs");
         assert_eq!(g_on.sidewalk_blend, Some(true));
         assert_eq!(g_on.driveway_cuts, Some(true));
         assert_eq!(g_on.real_paving, Some(true));
@@ -6393,10 +7007,16 @@ mod play_defaults_tests {
         assert_eq!(g_on.traffic_incidents, Some(true));
         assert_eq!(g_on.traffic_emergencies, Some(true));
         assert_eq!(g_on.injury_fx, Some(false), "--no-injury-fx must update both Track 1 agents and Track 4 look");
-        let (a_off, o_off, g_off) = parse_full(&raw(&["--play", "--streetscape", "--no-streetscape", "--smooth-curb-step", "--no-smooth-curb-step", "--sidewalk-blend", "--no-sidewalk-blend", "--driveway-cuts", "--no-driveway-cuts", "--real-paving", "--no-real-paving", "--switchback-streets", "--no-switchback-streets", "--structure-weather", "--no-structure-weather", "--car-signals", "--no-car-signals", "--traffic-incidents", "--no-traffic-incidents", "--traffic-emergencies", "--no-traffic-emergencies", "--no-injury-fx", "--injury-fx"])).unwrap();
+        let (a_off, o_off, g_off) = parse_full(&raw(&["--play", "--streetscape", "--no-streetscape", "--no-auto-merge", "--no-procedural-signs", "--no-streetscape-traffic-laws", "--smooth-curb-step", "--no-smooth-curb-step", "--sidewalk-blend", "--no-sidewalk-blend", "--driveway-cuts", "--no-driveway-cuts", "--real-paving", "--no-real-paving", "--switchback-streets", "--no-switchback-streets", "--structure-weather", "--no-structure-weather", "--car-signals", "--no-car-signals", "--traffic-incidents", "--no-traffic-incidents", "--traffic-emergencies", "--no-traffic-emergencies", "--no-injury-fx", "--injury-fx"])).unwrap();
         assert!(!a_off.look.structure_weather && !a_off.look.car_signals && a_off.look.injury_fx);
         assert!(!o_off.smooth_curb_step);
         assert_eq!(g_off.streetscape, Some(false));
+        assert_eq!(g_off.aged_signs, None);
+        assert_eq!(parse_full(&raw(&["--play", "--streetscape", "--no-aged-signs"])).unwrap().2.aged_signs, Some(false));
+        assert_eq!(parse_full(&raw(&["--play", "--aged-signs"])).unwrap().2.aged_signs, Some(true));
+        assert_eq!(g_off.auto_merge_gaps, Some(false));
+        assert_eq!(g_off.procedural_signs, Some(false));
+        assert_eq!(g_off.streetscape_traffic_laws, Some(false));
         assert_eq!(g_off.sidewalk_blend, Some(false));
         assert_eq!(g_off.driveway_cuts, Some(false));
         assert_eq!(g_off.real_paving, Some(false));
@@ -6421,6 +7041,14 @@ mod play_defaults_tests {
         assert!(g.play_street_defaults && g.play_facade_defaults);
         assert_eq!(g.yard_detail, Some(true));
         assert!(a.props2.tree_keep && a.props2.tree_sizes && a.props2.tree_species);
+        assert!(!a.props2.inventory_trees, "--inventory-trees is opt-in, not the play look's");
+        let (on, _, _) = parse_full(&raw(&["--play", "--inventory-trees"])).unwrap();
+        assert!(on.props2.inventory_trees, "--inventory-trees in play");
+        let (group, _, _) = parse_full(&raw(&["--play", "--street-trees"])).unwrap();
+        assert!(!group.props2.inventory_trees, "--street-trees leaves the opt-in off");
+        assert!(!a.props2.tree_walk_room && !group.props2.tree_walk_room, "--tree-walk-room is opt-in, not the play look's nor the group's");
+        let (on, _, _) = parse_full(&raw(&["--play", "--tree-walk-room"])).unwrap();
+        assert!(on.props2.tree_walk_room, "--tree-walk-room in play");
         assert!(a.props2.arbor && a.props2.leaf_pbr);
         assert!(a.props2.tree_impostors, "the far trees as impostors in the play look");
         assert_eq!(g.road_wear, Some(true));
@@ -6476,6 +7104,7 @@ mod play_defaults_tests {
             "--no-tree-keep",
             "--no-tree-sizes",
             "--no-tree-species",
+            "--no-inventory-trees",
             "--no-arbor",
             "--no-leaf-pbr",
             "--no-tree-impostors",
@@ -6499,6 +7128,7 @@ mod play_defaults_tests {
         assert!(!a.look.sky.cine_camera);
         assert_eq!(g.yard_detail, Some(false));
         assert!(!a.props2.tree_keep && !a.props2.tree_sizes && !a.props2.tree_species);
+        assert!(!a.props2.inventory_trees && !a.props2.tree_walk_room);
         assert!(!a.props2.arbor && !a.props2.leaf_pbr);
         assert!(!a.props2.tree_impostors);
         assert_eq!(g.road_wear, Some(false));
@@ -6522,6 +7152,24 @@ mod play_defaults_tests {
         assert_eq!(parse_full(&raw(&["--play", "--no-market-brick"])).unwrap().2.market_brick, Some(false));
         let names = play_look_switches();
         assert!(names.iter().any(|n| n == "--market-brick") && names.iter().any(|n| n == "--no-market-brick"));
+    }
+
+    /// (`--one-ground`, `--street-relief`; S16) opt-in: not the play look's, each form parses
+    /// in play; the street geometry switches parse.
+    #[test]
+    fn one_ground_and_street_relief_are_opt_in() {
+        let names = play_look_switches();
+        for f in ["--one-ground", "--no-one-ground", "--street-relief", "--no-street-relief"] {
+            assert!(!names.iter().any(|n| n == f), "{f} is not the play look's");
+        }
+        for f in ["--road-seams", "--walk-yield-strict", "--junction-ground", "--wall-coping", "--street-ground", "--street-islands", "--cut-slopes", "--street-relief", "--no-street-relief", "--one-ground", "--no-one-ground"] {
+            assert!(parse_full(&raw(&["--play", f])).is_ok(), "{f}");
+        }
+        assert!(!crate::street_geometry_switch("road-seams") && !crate::street_geometry_switch("--no-road-seam"));
+        // the terrain surface's switches (the 2 m relief beside the streets) parse in play too
+        for &f in eo_landmarks::features::GG3_SWITCHES {
+            assert!(parse_full(&raw(&["--play", f])).is_ok(), "{f}");
+        }
     }
 
     #[test]
@@ -6619,7 +7267,7 @@ mod play_defaults_tests {
         assert!(!a.beaver_house && !a.look.ocean_life && !a.look.dome_env && !a.look.sky.cine_camera);
         assert!(!g.play_street_defaults && !g.play_facade_defaults);
         assert_eq!(g.yard_detail, None);
-        assert!(!a.props2.tree_keep && !a.props2.tree_sizes && !a.props2.tree_species);
+        assert!(!a.props2.tree_keep && !a.props2.tree_sizes && !a.props2.tree_species && !a.props2.inventory_trees);
         assert!(!a.props2.arbor && !a.props2.leaf_pbr && !a.props2.tree_impostors);
         assert_eq!(g.road_wear, None);
         assert_eq!(g.pavement_age, None);
@@ -6653,6 +7301,8 @@ mod play_defaults_tests {
         assert_eq!(g.survey_parking, Some(false));
         assert_eq!(g.midblock_crossings, Some(false));
         assert!(!a.props2.tree_keep && !a.props2.tree_sizes && !a.props2.tree_species && !a.props2.tree_basins);
+        assert!(!a.props2.inventory_trees, "--no-street-trees takes the inventory's trees too");
+        assert!(!a.props2.tree_walk_room, "--no-street-trees takes the walk room too");
         assert_eq!(a.look.water_features & eo_render::water::FEAT_WIND, 0);
         assert_ne!(a.look.water_parts_off & eo_water::switches::LEAN, 0);
         assert!(!a.underwater_habitats && !a.look.ocean_life && !a.cove_detail && !a.look.water_optics);

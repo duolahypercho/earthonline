@@ -1450,6 +1450,8 @@ fn lht_mirrors_lane_offsets_passing_side_blinker_and_contract_ingestion() {
                     centerline_3d: vec![[0.0, 0.0, -w * 0.5], [260.0, 0.0, -w * 0.5]],
                     width_m: w, speed_limit_mps: 14.0, envelope: env,
                     left_change_legal: false, right_change_legal: true,
+                    approach_control: Default::default(), in_roundabout: false,
+                    roundabout_id: None, no_lane_change_zones: vec![],
                 },
                 // LHT passing lane on right (+z) traveling East (+x).
                 DrivableLane {
@@ -1458,6 +1460,8 @@ fn lht_mirrors_lane_offsets_passing_side_blinker_and_contract_ingestion() {
                     centerline_3d: vec![[0.0, 0.0, w * 0.5], [260.0, 0.0, w * 0.5]],
                     width_m: w, speed_limit_mps: 14.0, envelope: env,
                     left_change_legal: true, right_change_legal: false,
+                    approach_control: Default::default(), in_roundabout: false,
+                    roundabout_id: None, no_lane_change_zones: vec![],
                 },
                 // Downstream continuations so lanes are non-terminal.
                 DrivableLane {
@@ -1466,6 +1470,8 @@ fn lht_mirrors_lane_offsets_passing_side_blinker_and_contract_ingestion() {
                     centerline_3d: vec![[260.0, 0.0, -w * 0.5], [400.0, 0.0, -w * 0.5]],
                     width_m: w, speed_limit_mps: 14.0, envelope: env,
                     left_change_legal: false, right_change_legal: false,
+                    approach_control: Default::default(), in_roundabout: false,
+                    roundabout_id: None, no_lane_change_zones: vec![],
                 },
                 DrivableLane {
                     id: 4, corridor_id: 2, way_id: "A1".into(), level_id: 0,
@@ -1473,6 +1479,8 @@ fn lht_mirrors_lane_offsets_passing_side_blinker_and_contract_ingestion() {
                     centerline_3d: vec![[260.0, 0.0, w * 0.5], [400.0, 0.0, w * 0.5]],
                     width_m: w, speed_limit_mps: 14.0, envelope: env,
                     left_change_legal: false, right_change_legal: false,
+                    approach_control: Default::default(), in_roundabout: false,
+                    roundabout_id: None, no_lane_change_zones: vec![],
                 },
                 // BusOnly and BikeOnly lanes.
                 DrivableLane {
@@ -1481,6 +1489,8 @@ fn lht_mirrors_lane_offsets_passing_side_blinker_and_contract_ingestion() {
                     centerline_3d: vec![[0.0, 0.0, -w * 1.5], [260.0, 0.0, -w * 1.5]],
                     width_m: w, speed_limit_mps: 12.0, envelope: env,
                     left_change_legal: false, right_change_legal: false,
+                    approach_control: Default::default(), in_roundabout: false,
+                    roundabout_id: None, no_lane_change_zones: vec![],
                 },
                 DrivableLane {
                     id: 6, corridor_id: 4, way_id: "Cycleway".into(), level_id: 0,
@@ -1488,6 +1498,8 @@ fn lht_mirrors_lane_offsets_passing_side_blinker_and_contract_ingestion() {
                     centerline_3d: vec![[0.0, 0.0, -w * 2.3], [260.0, 0.0, -w * 2.3]],
                     width_m: dims.bike_lane_min_m, speed_limit_mps: 6.0, envelope: env,
                     left_change_legal: false, right_change_legal: false,
+                    approach_control: Default::default(), in_roundabout: false,
+                    roundabout_id: None, no_lane_change_zones: vec![],
                 },
             ],
             turn_arcs: vec![],
@@ -1499,10 +1511,13 @@ fn lht_mirrors_lane_offsets_passing_side_blinker_and_contract_ingestion() {
                 lane_id: 1, curb_side: -1, offset_m: w * 0.5 + dims.shoulder_left_m * 0.5,
                 width_m: dims.shoulder_left_m, level_id: 0,
             }],
+            ..Default::default()
         },
         parking_map: Default::default(),
         pedestrian_graph: Default::default(),
         signal_plans: vec![],
+        signs: vec![],
+        signal_heads: vec![],
     };
     let mut net = Network::new(timing);
     let ids = net.add_contract(&contract, &dims);
@@ -1601,6 +1616,8 @@ fn turn_pocket_preselects_upstream_and_enforces_pocket_role_in_rht_and_lht() {
                         width_m: w, speed_limit_mps: 11.0, envelope: env,
                         left_change_legal: side == DrivingSide::Right,
                         right_change_legal: side == DrivingSide::Left,
+                        approach_control: Default::default(), in_roundabout: false,
+                        roundabout_id: None, no_lane_change_zones: vec![],
                     },
                     DrivableLane {
                         id: 2, corridor_id: 1, way_id: "Main".into(), level_id: 0,
@@ -1608,6 +1625,8 @@ fn turn_pocket_preselects_upstream_and_enforces_pocket_role_in_rht_and_lht() {
                         centerline_3d: vec![[pocket_start, 0.0, pocket_z], [junc_x, 0.0, pocket_z]],
                         width_m: w, speed_limit_mps: 9.0, envelope: env,
                         left_change_legal: false, right_change_legal: false,
+                        approach_control: Default::default(), in_roundabout: false,
+                        roundabout_id: None, no_lane_change_zones: vec![],
                     },
                     DrivableLane {
                         id: 3, corridor_id: 2, way_id: "Main".into(), level_id: 0,
@@ -1615,6 +1634,8 @@ fn turn_pocket_preselects_upstream_and_enforces_pocket_role_in_rht_and_lht() {
                         centerline_3d: vec![[junc_x + 12.0, 0.0, 0.0], [junc_x + 112.0, 0.0, 0.0]],
                         width_m: w, speed_limit_mps: 11.0, envelope: env,
                         left_change_legal: false, right_change_legal: false,
+                        approach_control: Default::default(), in_roundabout: false,
+                        roundabout_id: None, no_lane_change_zones: vec![],
                     },
                     DrivableLane {
                         id: 4, corridor_id: 3, way_id: "Cross".into(), level_id: 0,
@@ -1625,6 +1646,8 @@ fn turn_pocket_preselects_upstream_and_enforces_pocket_role_in_rht_and_lht() {
                         ],
                         width_m: w, speed_limit_mps: 10.0, envelope: env,
                         left_change_legal: false, right_change_legal: false,
+                        approach_control: Default::default(), in_roundabout: false,
+                        roundabout_id: None, no_lane_change_zones: vec![],
                     },
                 ],
                 turn_arcs: vec![
@@ -1632,11 +1655,13 @@ fn turn_pocket_preselects_upstream_and_enforces_pocket_role_in_rht_and_lht() {
                         id: 10, junction_id: 1, from_lane_id: 1, to_lane_id: 3, movement: TurnMovement::Through,
                         points_3d: vec![[junc_x, 0.0, 0.0], [junc_x + 12.0, 0.0, 0.0]],
                         envelope: env, yields_to_crosswalks: vec![],
+                        yields_to_crossbikes: vec![], protected_arrow_only: false, legal: true,
                     },
                     TurnArc {
                         id: 11, junction_id: 1, from_lane_id: 2, to_lane_id: 4, movement: turn_move,
                         points_3d: vec![[junc_x, 0.0, pocket_z], [turn_exit_pts[0][0], 0.0, turn_exit_pts[0][1]]],
                         envelope: env, yields_to_crosswalks: vec![],
+                        yields_to_crossbikes: vec![], protected_arrow_only: false, legal: true,
                     },
                 ],
                 tapers: vec![TaperTransition {
@@ -1651,10 +1676,13 @@ fn turn_pocket_preselects_upstream_and_enforces_pocket_role_in_rht_and_lht() {
                 conflicts: vec![],
                 emergency_corridor: EmergencyCorridorRule::CurbPullOver,
                 emergency_shoulders: vec![],
+                ..Default::default()
             },
             parking_map: Default::default(),
             pedestrian_graph: Default::default(),
             signal_plans: vec![],
+            signs: vec![],
+            signal_heads: vec![],
         };
 
         let mut net = Network::new(timing.clone());
@@ -1738,6 +1766,8 @@ fn zipper_merge_alternates_two_lanes_into_one_with_zero_overlaps_and_no_overshoo
                         centerline_3d: vec![[0.0, 0.0, 0.0], [merge_end + 160.0, 0.0, 0.0]],
                         width_m: w, speed_limit_mps: speed, envelope: env,
                         left_change_legal: false, right_change_legal: false,
+                        approach_control: Default::default(), in_roundabout: false,
+                        roundabout_id: None, no_lane_change_zones: vec![],
                     },
                     DrivableLane {
                         id: 2, corridor_id: 1, way_id: "Arterial".into(), level_id: 0,
@@ -1746,6 +1776,8 @@ fn zipper_merge_alternates_two_lanes_into_one_with_zero_overlaps_and_no_overshoo
                         width_m: w, speed_limit_mps: speed, envelope: env,
                         left_change_legal: side == DrivingSide::Right,
                         right_change_legal: side == DrivingSide::Left,
+                        approach_control: Default::default(), in_roundabout: false,
+                        roundabout_id: None, no_lane_change_zones: vec![],
                     },
                     // Downstream continuation so continuing lane stays non-terminal.
                     DrivableLane {
@@ -1754,6 +1786,8 @@ fn zipper_merge_alternates_two_lanes_into_one_with_zero_overlaps_and_no_overshoo
                         centerline_3d: vec![[merge_end + 160.0, 0.0, 0.0], [merge_end + 320.0, 0.0, 0.0]],
                         width_m: w, speed_limit_mps: speed, envelope: env,
                         left_change_legal: false, right_change_legal: false,
+                        approach_control: Default::default(), in_roundabout: false,
+                        roundabout_id: None, no_lane_change_zones: vec![],
                     },
                 ],
                 turn_arcs: vec![],
@@ -1769,10 +1803,13 @@ fn zipper_merge_alternates_two_lanes_into_one_with_zero_overlaps_and_no_overshoo
                 conflicts: vec![],
                 emergency_corridor: EmergencyCorridorRule::CurbPullOver,
                 emergency_shoulders: vec![],
+                ..Default::default()
             },
             parking_map: Default::default(),
             pedestrian_graph: Default::default(),
             signal_plans: vec![],
+            signs: vec![],
+            signal_heads: vec![],
         };
 
         let mut net = Network::new(timing.clone());
@@ -1972,6 +2009,8 @@ fn curb_turning_car_yields_to_cyclist_on_bikeway_in_rht_and_lht() {
                         centerline_3d: vec![[0.0, 0.0, 0.0], [50.0, 0.0, 0.0]],
                         width_m: w, speed_limit_mps: 11.0, envelope: env,
                         left_change_legal: false, right_change_legal: false,
+                        approach_control: Default::default(), in_roundabout: false,
+                        roundabout_id: None, no_lane_change_zones: vec![],
                     },
                     // Adjacent curb-side BikeOnly lane heading East (+x).
                     DrivableLane {
@@ -1980,6 +2019,8 @@ fn curb_turning_car_yields_to_cyclist_on_bikeway_in_rht_and_lht() {
                         centerline_3d: vec![[0.0, 0.0, bike_z], [50.0, 0.0, bike_z]],
                         width_m: bw, speed_limit_mps: crate::bikes::BICYCLE_PROFILE.cruise_mps, envelope: bike_env,
                         left_change_legal: false, right_change_legal: false,
+                        approach_control: Default::default(), in_roundabout: false,
+                        roundabout_id: None, no_lane_change_zones: vec![],
                     },
                     // Curb-side turn exit for motor vehicle (South +z in RHT, North -z in LHT).
                     DrivableLane {
@@ -1988,6 +2029,8 @@ fn curb_turning_car_yields_to_cyclist_on_bikeway_in_rht_and_lht() {
                         centerline_3d: vec![[50.0, 0.0, 0.0], [50.0, 0.0, 60.0 * s]],
                         width_m: w, speed_limit_mps: 10.0, envelope: env,
                         left_change_legal: false, right_change_legal: false,
+                        approach_control: Default::default(), in_roundabout: false,
+                        roundabout_id: None, no_lane_change_zones: vec![],
                     },
                     // Straight bikeway continuation across the intersection.
                     DrivableLane {
@@ -1996,6 +2039,8 @@ fn curb_turning_car_yields_to_cyclist_on_bikeway_in_rht_and_lht() {
                         centerline_3d: vec![[50.0, 0.0, bike_z], [110.0, 0.0, bike_z]],
                         width_m: bw, speed_limit_mps: crate::bikes::BICYCLE_PROFILE.cruise_mps, envelope: bike_env,
                         left_change_legal: false, right_change_legal: false,
+                        approach_control: Default::default(), in_roundabout: false,
+                        roundabout_id: None, no_lane_change_zones: vec![],
                     },
                 ],
                 turn_arcs: vec![
@@ -2003,11 +2048,13 @@ fn curb_turning_car_yields_to_cyclist_on_bikeway_in_rht_and_lht() {
                         id: 10, junction_id: 1, from_lane_id: 1, to_lane_id: 3, movement: turn_move,
                         points_3d: vec![[50.0, 0.0, 0.0], [50.0, 0.0, 10.0 * s]],
                         envelope: env, yields_to_crosswalks: vec![],
+                        yields_to_crossbikes: vec![], protected_arrow_only: false, legal: true,
                     },
                     TurnArc {
                         id: 11, junction_id: 1, from_lane_id: 2, to_lane_id: 4, movement: TurnMovement::Through,
                         points_3d: vec![[50.0, 0.0, bike_z], [60.0, 0.0, bike_z]],
                         envelope: bike_env, yields_to_crosswalks: vec![],
+                        yields_to_crossbikes: vec![], protected_arrow_only: false, legal: true,
                     },
                 ],
                 tapers: vec![],
@@ -2015,10 +2062,13 @@ fn curb_turning_car_yields_to_cyclist_on_bikeway_in_rht_and_lht() {
                 conflicts: vec![],
                 emergency_corridor: EmergencyCorridorRule::CurbPullOver,
                 emergency_shoulders: vec![],
+                ..Default::default()
             },
             parking_map: Default::default(),
             pedestrian_graph: Default::default(),
             signal_plans: vec![],
+            signs: vec![],
+            signal_heads: vec![],
         };
 
         let mut net = Network::new(timing.clone());
@@ -2574,7 +2624,7 @@ fn stop_bar_holds_behind_upstream_edge_and_clamps_without_breaking_yellow_commit
                     vec![[-100.0, 2.0], [0.0, 2.0]],
                     [-100.0, 0.0],
                     [0.0, 0.0],
-                    ControlKind::Signal { junction: 0, axis: 0, stop_offset_m: stop_offset, bar_depth_m: bar_depth, drawn: true },
+                    ControlKind::Signal { junction: 0, axis: 0, stop_offset_m: stop_offset, bar_depth_m: bar_depth, drawn: true, turn_on_red: false },
                 ),
                 mk_lane("eb-out", vec![[0.0, 2.0], [80.0, 2.0]], [0.0, 0.0], [80.0, 0.0], ControlKind::None),
                 mk_lane(
@@ -2582,7 +2632,7 @@ fn stop_bar_holds_behind_upstream_edge_and_clamps_without_breaking_yellow_commit
                     vec![[2.0, 80.0], [2.0, 0.0]],
                     [0.0, 80.0],
                     [0.0, 0.0],
-                    ControlKind::Signal { junction: 0, axis: 1, stop_offset_m: stop_offset, bar_depth_m: bar_depth, drawn: true },
+                    ControlKind::Signal { junction: 0, axis: 1, stop_offset_m: stop_offset, bar_depth_m: bar_depth, drawn: true, turn_on_red: false },
                 ),
                 mk_lane("nb-out", vec![[2.0, 0.0], [2.0, -80.0]], [0.0, 0.0], [0.0, -80.0], ControlKind::None),
             ],
@@ -2883,7 +2933,7 @@ fn blocked_driver_honks_behind_player_and_stays_quiet_at_red_light() {
             mk_lane(
                 "sig-in",
                 vec![[0.0, 0.0], [100.0, 0.0]],
-                ControlKind::Signal { junction: 0, axis: 0, stop_offset_m: 10.0, bar_depth_m: 0.5, drawn: true },
+                ControlKind::Signal { junction: 0, axis: 0, stop_offset_m: 10.0, bar_depth_m: 0.5, drawn: true, turn_on_red: false },
             ),
             mk_lane("sig-out", vec![[100.0, 0.0], [180.0, 0.0]], ControlKind::None),
         ],
@@ -3272,7 +3322,7 @@ fn stopped_car_between_bar_and_larger_geometric_hold_stays_stopped_on_red() {
                 vec![[-100.0, 2.0], [0.0, 2.0]],
                 [-100.0, 0.0],
                 [0.0, 0.0],
-                ControlKind::Signal { junction: 0, axis: 0, stop_offset_m: stop_offset, bar_depth_m: bar_depth, drawn: true },
+                ControlKind::Signal { junction: 0, axis: 0, stop_offset_m: stop_offset, bar_depth_m: bar_depth, drawn: true, turn_on_red: false },
             ),
             mk_lane("eb-out", vec![[0.0, 2.0], [80.0, 2.0]], [0.0, 0.0], [80.0, 0.0], ControlKind::None),
             mk_lane("nb-out", vec![[2.0, 0.0], [2.0, -80.0]], [0.0, 0.0], [0.0, -80.0], ControlKind::None),
@@ -3281,7 +3331,7 @@ fn stopped_car_between_bar_and_larger_geometric_hold_stays_stopped_on_red() {
                 vec![[-5.4, -80.0], [-5.4, 0.0]],
                 [0.0, -80.0],
                 [0.0, 0.0],
-                ControlKind::Signal { junction: 0, axis: 1, stop_offset_m: 12.0, bar_depth_m: 0.6, drawn: true },
+                ControlKind::Signal { junction: 0, axis: 1, stop_offset_m: 12.0, bar_depth_m: 0.6, drawn: true, turn_on_red: false },
             ),
             mk_lane("sb-cross-out", vec![[-5.4, 0.0], [-5.4, 80.0]], [0.0, 0.0], [0.0, 80.0], ControlKind::None),
             mk_lane(
@@ -3289,7 +3339,7 @@ fn stopped_car_between_bar_and_larger_geometric_hold_stays_stopped_on_red() {
                 vec![[-9.0, -80.0], [-9.0, 0.0]],
                 [0.0, -80.0],
                 [0.0, 0.0],
-                ControlKind::Signal { junction: 0, axis: 1, stop_offset_m: 12.0, bar_depth_m: 0.6, drawn: true },
+                ControlKind::Signal { junction: 0, axis: 1, stop_offset_m: 12.0, bar_depth_m: 0.6, drawn: true, turn_on_red: false },
             ),
             mk_lane("sb-cross-2-out", vec![[-9.0, 0.0], [-9.0, 80.0]], [0.0, 0.0], [0.0, 80.0], ControlKind::None),
         ],

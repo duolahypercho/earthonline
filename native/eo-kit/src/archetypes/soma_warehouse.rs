@@ -359,15 +359,16 @@ pub fn detail(plan: &mut Plan, frame: &Frame, spec: &J) {
             // Heavy cast-stone water-table plinth belt along wall base outside openings
             cuts.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
             cuts.push((edge.length, edge.length));
+            let feet = crate::typology::wall_feet();
             let mut cur = 0.0;
             for (a, b) in cuts {
                 let end = a.min(edge.length);
                 if end - cur > 0.3 {
                     plan.add_box(
                         &edge.basis,
-                        PartArgs::new("water-table", "base", cur, end, base_y - 0.02, base_y + 0.24, -0.02, 0.075f64.min(allow_e))
+                        PartArgs::new("water-table", "base", cur, end, if feet { base_y - crate::typology::WALL_FOOT_BELOW_FLOOR_M } else { base_y - 0.02 }, base_y + 0.24, -0.02, 0.075f64.min(allow_e))
                             .edge(edge.index)
-                            .meta(json!({ "archetype": kind, "part": "water-table" })),
+                            .meta(if feet { json!({ "archetype": kind, "part": "water-table", "belowFloor": true }) } else { json!({ "archetype": kind, "part": "water-table" }) }),
                     );
                 }
                 cur = cur.max(b);

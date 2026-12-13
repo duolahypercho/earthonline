@@ -27,6 +27,7 @@ use eo_water::sea::{Inverse, Sample, SeaField, SeaGrid, Shore};
 use glam::{DQuat, DVec3};
 use rapier3d::parry::shape::TriMeshFlags;
 use rapier3d::prelude::*;
+use std::cell::LazyCell;
 use std::collections::HashMap;
 use std::sync::{Arc, Condvar, Mutex};
 
@@ -37,7 +38,6 @@ pub const DROP_RADIUS_M: f64 = 300.0;
 pub const SEA_STEP_S: f64 = 0.2;
 /// Sea water (kg/m3).
 pub const WATER_DENSITY: f64 = 1025.0;
-const G: f64 = 9.81;
 /// The waterplane's fill of its length x beam (a yacht's is 0.70 to 0.75). INFERRED.
 pub const WATERPLANE_COEFFICIENT: f64 = 0.72;
 /// The waterline's length against the length overall. INFERRED (the bodies' provenance: 0.86 to 0.92).
@@ -347,12 +347,18 @@ impl Sea {
         self.grids.lock().unwrap().len()
     }
 
-    /// The drawn sea at a point and world time (between its grids' times).
-    pub fn sample(self: &Arc<Self>, x: f64, z: f64, t: f64) -> Sample {
+    /// Physics waits for both grids, then samples every hull at the same time
+    /// without touching the grid mutex again.
+    fn at(self: &Arc<Self>, t: f64) -> SeaAt {
         let k = (t / SEA_STEP_S).floor();
         let f = t / SEA_STEP_S - k;
         let (a, b) = (self.grid(k as i64), self.grid(k as i64 + 1));
-        self.surface(&a, &b, f, x, z, eo_water::sea::inverse())
+        SeaAt { sea: self.clone(), a, b, f }
+    }
+
+    /// The drawn sea at a point and world time (between its grids' times).
+    pub fn sample(self: &Arc<Self>, x: f64, z: f64, t: f64) -> Sample {
+        self.at(t).sample(x, z)
     }
 }
 
@@ -365,6 +371,10 @@ pub struct SeaAt {
 }
 
 impl SeaAt {
+    fn float_pose(&self, m: &Moored, sea_y: f64) -> (DVec3, DQuat) {
+        float_pose_with(m, sea_y, |x, z| Some(self.sample(x, z).height)).expect("a waiting read")
+    }
+
     /// The drawn sea over a point (`Sea::try_sample`'s).
     pub fn sample(&self, x: f64, z: f64) -> Sample {
         self.sample_with(x, z, eo_water::sea::inverse())
@@ -382,7 +392,7 @@ impl SeaAt {
 /// pitch the waterplane's stiffness alone would give). The renderer's pose
 /// for a boat no body carries.
 pub fn float_pose(sea: &Arc<Sea>, m: &Moored, sea_y: f64, t: f64) -> (DVec3, DQuat) {
-    float_pose_with(m, sea_y, |x, z| Some(sea.sample(x, z, t).height)).expect("a waiting read")
+    sea.at(t).float_pose(m, sea_y)
 }
 
 /// `float_pose` from whatever reads the sea's height (None: not yet built).
@@ -585,6 +595,8 @@ impl Harbour {
                 physics.remove_body_with_colliders(b.body, true);
             }
         }
+        // Fetch the sea only if a newly streamed boat needs a floating pose.
+        let sea = LazyCell::new(|| self.sea.at(self.time));
         for i in 0..self.fleet.boats.len() {
             let m = self.fleet.boats[i];
             let at = self.dormant.get(&i).map_or(m.pos, |(p, _)| [p.x, p.z]);
@@ -593,7 +605,7 @@ impl Harbour {
             }
             let saved = self.dormant.remove(&i);
             let unmoored = saved.is_some();
-            let (pos, rot) = saved.unwrap_or_else(|| float_pose(&self.sea, &m, self.fleet.sea_y, self.time));
+            let (pos, rot) = saved.unwrap_or_else(|| sea.float_pose(&m, self.fleet.sea_y));
             let hull = m.hull;
             let depth = 2.0 * hull.rest_depth();
             let (fb, half_b, half_l) = (hull.freeboard(), hull.beam / 2.0, hull.loa / 2.0);
@@ -638,7 +650,9 @@ impl Harbour {
     /// mooring lines or helm; then the sea's clock moves on by the step.
     pub fn apply_forces(&mut self, physics: &mut PhysicsWorld, dt: f64) {
         let t = self.time;
+        let sea = LazyCell::new(|| self.sea.at(t));
         let sea_y = self.fleet.sea_y;
+        let weight_per_m3 = WATER_DENSITY * f64::from(-physics.gravity.y);
         let mut keys: Vec<usize> = self.bodies.keys().copied().collect();
         keys.sort_unstable(); // a fixed order on every machine
         for i in keys {
@@ -653,12 +667,12 @@ impl Harbour {
             let mut immersion = 0.0;
             for pt in hull.points() {
                 let w = pos + rot * pt;
-                let water = sea_y + self.sea.sample(w.x, w.z, t).height;
+                let water = sea_y + sea.sample(w.x, w.z).height;
                 let depth = (d0 + water - w.y).clamp(0.0, top);
                 if b.unmoored {
                     immersion += depth;
                 }
-                let f = WATER_DENSITY * G * area * depth;
+                let f = weight_per_m3 * area * depth;
                 rb.add_force_at_point(Vector::new(0.0, f as f32, 0.0), Vector::new(w.x as f32, w.y as f32, w.z as f32), true);
             }
             if b.unmoored && let Some(motor) = m.motor {
@@ -671,16 +685,15 @@ impl Harbour {
             let rest = DVec3::new(m.pos[0], sea_y, m.pos[1]);
             let k = hull.mass_kg / 2.0 * (std::f64::consts::TAU / MOORING_PERIOD_S).powi(2);
             let c = 2.0 * MOORING_DAMPING * (k * hull.mass_kg / 2.0).sqrt();
-            let lin = rb.linvel();
-            let ang = rb.angvel();
-            let (lin, ang) = (DVec3::new(lin.x as f64, lin.y as f64, lin.z as f64), DVec3::new(ang.x as f64, ang.y as f64, ang.z as f64));
             for end in [0.45, -0.45] {
                 let local = DVec3::new(0.0, 0.0, end * hull.loa);
                 let (now, want) = (pos + rot * local, rest + rest_rot * local);
-                let vel = lin + ang.cross(rot * local);
-                let mut f = (want - now) * k - vel * c;
-                f.y = 0.0;
-                rb.add_force_at_point(Vector::new(f.x as f32, 0.0, f.z as f32), Vector::new(now.x as f32, now.y as f32, now.z as f32), true);
+                // The hull rotates about its submerged mass centre, so even
+                // pure roll moves the line attachments across the water.
+                let point = Vector::new(now.x as f32, now.y as f32, now.z as f32);
+                let vel = rb.velocity_at_point(point);
+                let f = (want - now) * k - DVec3::from_array(vel.to_array().map(f64::from)) * c;
+                rb.add_force_at_point(Vector::new(f.x as f32, 0.0, f.z as f32), point, true);
             }
         }
         self.time += dt;

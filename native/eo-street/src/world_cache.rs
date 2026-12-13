@@ -462,7 +462,13 @@ world_fields! {
         ground_cut: std::sync::OnceLock::new(),
         ground_water: std::sync::OnceLock::new(),
         node_hulls: std::sync::OnceLock::new(),
-        streetscape_cache: Mutex::new(HashMap::new()),
+        default_surface_parent: None,
+        streetscape_topology: Mutex::new(None),
+        streetscape_topology_build_lock: Mutex::new(()),
+        streetscape_cache: crate::tile_cache::TileCache::new(crate::STREETSCAPE_CACHE_BYTES),
+        streetscape_inflight: Mutex::new(HashMap::new()),
+        streetscape_paved_separated: std::sync::OnceLock::new(),
+        streetscape_grade_global: Mutex::new(None),
         streetscape_poi: std::sync::OnceLock::new(),
         streetscape_paving_overlay: std::sync::OnceLock::new(),
         switchback_tile_candidates: Mutex::new(HashMap::new()),
@@ -495,6 +501,9 @@ fn switches() -> Vec<(&'static str, bool)> {
         ("URBAN_CURB_EDGES", options::urban_curb_edges()),
         ("MARKET_BRICK", options::market_brick()),
         ("STREETSCAPE", options::streetscape()),
+        // (`--streetscape-far-lod`) read by the far and coarse levels and the far-surface view, not
+        // by the build: keyed all the same (with it on, the world is built again, not shared)
+        ("STREETSCAPE_FAR_LOD", options::streetscape_far_lod()),
         ("SIDEWALK_BLEND", options::sidewalk_blend()),
         ("DRIVEWAY_CUTS", options::driveway_cuts()),
         ("REAL_PAVING", options::real_paving()),
@@ -507,6 +516,19 @@ fn switches() -> Vec<(&'static str, bool)> {
         ("BIKEWAYS", options::bikeways()),
         ("BIKE_LANE_GREEN", options::bike_lane_green()),
         ("TAPERS", options::tapers()),
+        ("PAD_CAP_HULL", options::pad_cap_hull()),
+        ("STREETSCAPE_LEVEL_SECTIONS", options::streetscape_level_sections()),
+        ("STREETSCAPE_CLOSE_KERBS", options::streetscape_close_kerbs()),
+        ("STREETSCAPE_APRON_OWNERSHIP", options::streetscape_apron_ownership()),
+        ("STREETSCAPE_VERGE_BANKS", options::streetscape_verge_banks()),
+        ("STREETSCAPE_PAINT_OVER", options::streetscape_paint_over()),
+        ("FAR_WALK_YIELD", options::far_walk_yield()),
+        // (`--one-ground`, eo-data `one_ground`) the street datum, the carpet's cap and the
+        // street ground's hold (its lifts are in the options too)
+        ("ONE_GROUND", eo_data::one_ground::on()),
+        // (`--street-relief`) the ground behind a walk cut into a hill: measured, not the
+        // inferred slope (with the one ground; the measured data's id is keyed in `key`)
+        ("STREET_RELIEF", ground::street_relief()),
     ]
 }
 
@@ -573,6 +595,10 @@ pub fn key(o: &StreetOptions, city: &StreetCity, plan: &Plan, terrain: &Terrain,
     f.all(&buildings.rings);
     for (name, on) in switches() {
         f.put(&(name, on));
+    }
+    // (`--street-relief`) the measured relief the build reads, by its data's id
+    if let Some((_, id)) = crate::ground::measured_relief() {
+        f.put(&("MEASURED_RELIEF", id));
     }
     f.put(&eo_data::groundscale::scale());
     match eo_data::DataPaths::discover() {
@@ -701,7 +727,8 @@ mod tests {
     use super::*;
 
     /// Switches the key reads through the options (`StreetOptions::load` copies them).
-    const SWITCHES_IN_OPTIONS: &[&str] = &["PAVEMENT_REPAIRS"];
+    const SWITCHES_IN_OPTIONS: &[&str] =
+        &["PAVEMENT_REPAIRS", "GUTTER_PAN", "AUTO_MERGE_GAPS", "PROCEDURAL_SIGNS", "STREETSCAPE_TRAFFIC_LAWS"];
 
     /// Switches that change how the world is built, not the world: each is
     /// left out of the key, so turning it reuses the cached world, and each

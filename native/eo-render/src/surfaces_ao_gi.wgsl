@@ -115,12 +115,26 @@ fn gi_history(world: vec3<f32>) -> vec4<f32> {
 // The frame's estimate into the history. A frame's own visibility may lie past
 // 0..1 (one slice weighted against two: the frames' mean is the weighted
 // mean); kept so in the mean, clamped where there is no history to average it.
+// sf:CANOPY_LIGHT+
+// (`--canopy-light`, canopy.rs) the share of the sky the crowns over the point hide, set at
+// the gather's end and taken after the history (`gi_store`).
+var<private> gi_cn_share: f32 = 0.0;
+// sf:end
 fn gi_store(hp: vec2<i32>, raw: vec4<f32>, world: vec3<f32>) {
     let h = gi_history(world);
     var o = vec4<f32>(raw.rgb, clamp(raw.a, 0.0, 1.0));
     if (h.w >= 0.0) {
         o = mix(h, raw, GI_HISTORY_WEIGHT);
     }
+// sf:CANOPY_LIGHT+
+    // (`--canopy-light`) the crowns' cap on the mean, not on the frame's own estimate: a
+    // frame's visibility past 1 (above) capped every frame took the open ground's mean under
+    // 1 everywhere, crowns or none (light w2r1: Mission & 3rd's shaded road 0.17 stop darker
+    // where the crowns' map is 0). Only where a crown hides some sky.
+    if (gi_cn_share > 0.0) {
+        o.a = min(o.a, 1.0 - gi_cn_share);
+    }
+// sf:end
     textureStore(ao_out, hp, o);
 }
 
@@ -406,9 +420,10 @@ fn ao_gi_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         vis = 1.0 - AO_INTENSITY * (1.0 - vis);
     }
 // sf:CANOPY_LIGHT+
-    // (`--canopy-light`, canopy.rs) the crowns over the point, as in `ao_main`.
+    // (`--canopy-light`, canopy.rs) the crowns over the point, as in `ao_main`: their scattered
+    // light into the frame's bounce, their hidden sky onto the history's mean (`gi_store`).
     let cn_over = ao_canopy(world, N);
-    vis = min(vis, 1.0 - cn_over.w);
+    gi_cn_share = cn_over.w;
     sun_b = sun_b + cn_over.rgb;
 // sf:end
     gi_store(hp, vec4<f32>(bounce + sun_b, vis), world);

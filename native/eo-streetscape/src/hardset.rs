@@ -829,6 +829,20 @@ pub const WORLD_HARD_SET: &[WorldTopologyCase] = &[
     },
 ];
 
+/// Critical zero-gap regression site IDs from the citywide SF gap audit (`#6` §3):
+/// cross-level touchdowns (Octavia, Bayshore, Rincon, Fillmore/Geary), post-trim width steps
+/// (Presidio Pkwy, Market/5th), and curved-fillet corner walk continuity (Taraval/15th, 16th/Noe).
+pub const SF_ZERO_GAP_REGRESSION_IDS: &[&str] = &[
+    "octavia-market-ramps",
+    "bayshore-us101-merge",
+    "rincon-lower-i80-inlets",
+    "fillmore-geary-trench-bridge",
+    "presidio-pkwy-5leg-taper",
+    "market-5th-diagonal",
+    "taraval-15th-6leg",
+    "sixteenth-noe-4leg",
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -844,6 +858,12 @@ mod tests {
             assert!(s.source_xz_1x[0].is_finite() && s.source_xz_1x[1].is_finite());
             assert!((s.game_xz_1_25x[0] - s.source_xz_1x[0] * 1.25).abs() < 0.05, "1.25x mismatch on {}", s.id);
             assert!((s.game_xz_1_25x[1] - s.source_xz_1x[1] * 1.25).abs() < 0.05, "1.25x mismatch on {}", s.id);
+        }
+        for &req_id in SF_ZERO_GAP_REGRESSION_IDS {
+            assert!(
+                ids.contains(req_id),
+                "missing required zero-gap regression site {req_id} in SF_HARD_SET"
+            );
         }
         for w in WORLD_HARD_SET {
             assert!(ids.insert(w.id), "duplicate world hard-set id: {}", w.id);

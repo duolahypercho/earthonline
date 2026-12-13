@@ -1,0 +1,17 @@
+{
+  "about": "The place the sun is computed for (`--real-sun`, eo-look ephemeris.rs). Place data, not code (plan law 3); it moves into the place pack with step EN2.",
+  "site": {
+    "name": "San Francisco",
+    "latitude_deg": 37.7749,
+    "longitude_deg": -122.4194,
+    "height_m": 0.0,
+    "source": "The point the old constants in sun.rs used (the city's conventional coordinate, 37.7749 N 122.4194 W). Height: sea level, not read; the camera's own height is not used yet. Neither moves the sun's direction by more than 0.0001 deg (the sun's parallax is 8.8 arcsec at most)"
+  },
+  "time_zone": {
+    "standard_offset_h": -8.0,
+    "daylight_offset_h": -7.0,
+    "daylight_start": { "month": 3, "sunday_of_month": 2, "local_hour": 2.0 },
+    "daylight_end": { "month": 11, "sunday_of_month": 1, "local_hour": 2.0 },
+    "source": "15 U.S.C. 260a as amended by the Energy Policy Act of 2005, sec. 110 (daylight time from the second Sunday of March to the first Sunday of November, 2:00 local); Pacific standard time UTC-8, 15 U.S.C. 261 and 49 CFR 71.10"
+  }
+}

@@ -111,7 +111,7 @@ fn at_ms_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         // (`--sky-ground-light`, `atmo_g`) a direction that meets the ground gathers the
         // sunlight the ground reflects there (Lambertian), as Hillaire's table does (eo-look
         // `Tables::integrate_ms`, the same term).
-        if (g > 0.0 && skyu.atmo_g.w > 0.5) {
+        if (g > 0.0 && (u32(skyu.atmo_g.w + 0.5) & 1u) != 0u) {
             let pg = vec3<f32>(0.0, r, 0.0) + dir * len;
             let rg = length(pg);
             let mu_g = dot(pg / rg, sun);
@@ -146,6 +146,12 @@ fn at_ap_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let p_ray = at_rayleigh_phase(cth);
     let p_mie = at_mie_phase(cth);
     let reach = skyu.atmo_s.w;
+    // (`--sky-fit`) the in-scattered light takes the sky's own gain in its direction, so far
+    // ground fades into the fitted sky (the full march's gain on every slice: a stand-in).
+    var fit_g = 1.0;
+    if (at_fit_on()) {
+        fit_g = at_fit_gain(r0, dir, sun, at_view_march(r0, dir, sun));
+    }
     var lum = vec3<f32>(0.0);
     var trans = vec3<f32>(1.0);
     var t_prev = 0.0;
@@ -170,23 +176,15 @@ fn at_ap_main(@builtin(global_invocation_id) gid: vec3<u32>) {
             trans = trans * st;
         }
         t_prev = t_end;
-        textureStore(at_ap_in, vec3<u32>(gid.xy, k), vec4<f32>(lum, 1.0));
+        textureStore(at_ap_in, vec3<u32>(gid.xy, k), vec4<f32>(lum * fit_g, 1.0));
         textureStore(at_ap_tr, vec3<u32>(gid.xy, k), vec4<f32>(trans, 1.0));
     }
 }
 
 /// The sky seen from the eye (Hillaire 2020, section 5.3): single scattering
-/// with the planet's shadow plus the multiple-scattering transfer, 32 steps.
-@compute @workgroup_size(8, 8)
-fn at_view_main(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let n = textureDimensions(at_out);
-    if (gid.x >= n.x || gid.y >= n.y) {
-        return;
-    }
-    let uv = (vec2<f32>(gid.xy) + 0.5) / vec2<f32>(n);
-    let sun = skyu.atmo.xyz;
-    let dir = at_view_dir(uv, sun);
-    let r = AT_R + max(skyu.eye.y, 1.0) * 0.001;
+/// with the planet's shadow plus the multiple-scattering transfer, 32 steps, from
+/// radius `r` along `dir` (eo-look `Tables::sky_radiance_raw`).
+fn at_view_march(r: f32, dir: vec3<f32>, sun: vec3<f32>) -> vec3<f32> {
     let mu = dir.y;
     var len = at_sphere(r, mu, AT_TOP);
     let g = at_sphere(r, mu, AT_R);
@@ -221,6 +219,47 @@ fn at_view_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         let k_int = (vec3<f32>(1.0) - st) / max(m.ext, vec3<f32>(1e-7));
         lum = lum + trans * (single + multi) * k_int;
         trans = trans * st;
+    }
+    return lum;
+}
+
+/// (`--sky-fit`, `atmo_g.w` bit 2) the clear sky's distribution held inside the CIE clear skies.
+fn at_fit_on() -> bool {
+    return (u32(skyu.atmo_g.w + 0.5) & 2u) != 0u;
+}
+
+/// (`--sky-fit`) the CIE clear-sky gain along `dir` (`at_cie_clear_gain`) for the march
+/// `raw` along it, against the zenith's march (eo-look `Tables::fitted`), x the level.
+fn at_fit_gain(r: f32, dir: vec3<f32>, sun: vec3<f32>, raw: vec3<f32>) -> f32 {
+    let lw = vec3<f32>(0.2126, 0.7152, 0.0722);
+    var l = dot(raw, lw);
+    if (dir.y < 0.0) {
+        let h = vec3<f32>(dir.x, 0.0, dir.z) / max(length(dir.xz), 1e-6);
+        l = dot(at_view_march(r, h, sun), lw);
+    }
+    let z = dot(at_view_march(r, vec3<f32>(0.0, 1.0, 0.0), sun), lw);
+    return at_cie_clear_gain(l / max(z, 1e-30), dir, sun) * at_fit_level();
+}
+
+/// (`--sky-fit`) the level that keeps the fitted dome's horizontal illuminance (eo-look
+/// `Tables::fit_norm`, sky.rs `sky_fit_level`): `atmo_g.w`'s fraction, 0.2 x (level - 0.5).
+fn at_fit_level() -> f32 {
+    return 0.5 + 5.0 * fract(skyu.atmo_g.w);
+}
+
+@compute @workgroup_size(8, 8)
+fn at_view_main(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let n = textureDimensions(at_out);
+    if (gid.x >= n.x || gid.y >= n.y) {
+        return;
+    }
+    let uv = (vec2<f32>(gid.xy) + 0.5) / vec2<f32>(n);
+    let sun = skyu.atmo.xyz;
+    let dir = at_view_dir(uv, sun);
+    let r = AT_R + max(skyu.eye.y, 1.0) * 0.001;
+    var lum = at_view_march(r, dir, sun);
+    if (at_fit_on()) {
+        lum = lum * at_fit_gain(r, dir, sun, lum);
     }
     textureStore(at_out, vec2<i32>(gid.xy), vec4<f32>(lum, 1.0));
 }

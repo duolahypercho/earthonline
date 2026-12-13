@@ -40,6 +40,41 @@ fn car(model: VehicleModel, cargo: u16, slope: f64) -> (Player, CollisionWorld) 
 }
 
 #[test]
+fn sideways_skid_through_puddles_loses_grip_and_displaces_water() {
+    let slide = |speed: f32, puddle_fill| {
+        let (mut player, mut world) = car(VehicleModel::Sedan, 0, 0.0);
+        let car = &mut player.vehicles[0];
+        let weather = WeatherPhysics {
+            wetness: 1.0,
+            puddle_fill,
+            ..Default::default()
+        };
+        let body = &mut world.physics.bodies[car.body];
+        body.set_linvel([speed, 0.0, 0.0].into(), true);
+        car.pre_step_with_weather(&mut world, 0.0, 0.0, 0.0, false, true, &weather);
+        let tyre_impulse: f32 = car
+            .controller
+            .wheels()
+            .iter()
+            .map(|w| w.side_impulse.abs())
+            .sum();
+        let body = &world.physics.bodies[car.body];
+        let total_loss = body.mass() * (speed.abs() - body.linvel().x.abs());
+        (tyre_impulse, total_loss - tyre_impulse)
+    };
+    for speed in [-28.0, 28.0] {
+        // The same wet film and wind in both runs isolate the standing water.
+        let (grip, air) = slide(speed, 0.0);
+        let (hydro_grip, air_and_water) = slide(speed, 1.0);
+        assert!(hydro_grip < grip, "lateral impulses {hydro_grip} vs {grip}");
+        assert!(
+            air_and_water > air,
+            "drag impulses {air_and_water} vs {air}"
+        );
+    }
+}
+
+#[test]
 fn payload_changes_axle_load_ride_height_and_acceleration_with_the_same_engine() {
     let run = |cargo| {
         let (mut p, mut w) = car(VehicleModel::DeliveryVan, cargo, 0.0);

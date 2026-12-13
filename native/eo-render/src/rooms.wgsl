@@ -337,6 +337,12 @@ var<private> rm_reveal_alb: vec3<f32>;
 var<private> rm_reveal_sun: f32 = 1.0;
 // (`SF_AAA_DETAIL`) Divided-light wood sash / meeting-rail mask on residential kit panes (0..1).
 var<private> rm_sash_cov: f32 = 0.0;
+// (`--window-daylight`, rooms.rs `RoomFixes::window_daylight`) a home's pane: the share of this pixel
+// its curtain, blind or sheer covers (0 bare), whether the pane is a home's, and a near (Tier A)
+// pane's call, which leaves the Tier B sash bars out (the kit's frames are the near window's).
+var<private> rm_cov_share: f32 = 0.0;
+var<private> rm_ws_home: bool = false;
+var<private> rm_sash_off: bool = false;
 // sf:WINDOW_SUNLIGHT+
 // (`--window-sunlight`) Real sunlight beam projection & interior daylight bounce state.
 var<private> rm_ws_sun_vis: f32 = 0.0;
@@ -691,6 +697,7 @@ fn rm_atlas_room(
     var lit = lit_in;
     if (lobby) {
         // Grand tower lobbies stay warmly lit at night (fixes dead pitch-black FiDi ground arches)
+        // LIGHT-LEDGER(lobby-lamps-on): a lobby's lamps forced on (not gated: a lamp, see the ledger row).
         lit = max(lit, select(0.88, 0.96, SF_AAA_DETAIL));
     }
     var light_rad = lamp_tint * level_in * select(0.28, 0.24, office > 0.5);
@@ -745,7 +752,12 @@ fn rm_atlas_room(
     let detail = 1.0 - rm_ss(90.0, 220.0, distance);
     let style = rm_h(seed, 30.0);
 // sf:WINDOW_SUNLIGHT+
-    let ws_cov_e = look.key.xyz * (rm_ws_sun_vis * max(rm_ws_sun_in.z, 0.0) * ws_tv_in) + rm_ws_sky_irr * (ws_tv_in * 0.55);
+    // (`--window-daylight`) a covering at the glass takes the facade's sun and whole sky through the glass's Tv
+    let ws_cov_e = select(
+        look.key.xyz * (rm_ws_sun_vis * max(rm_ws_sun_in.z, 0.0) * ws_tv_in) + rm_ws_sky_irr * (ws_tv_in * 0.55),
+        (look.key.xyz * (rm_ws_sun_vis * max(rm_ws_sun_in.z, 0.0)) + rm_ws_sky_irr) * ws_tv_in,
+        RM_WIN_DAYLIGHT,
+    );
 // sf:end
     if (!lobby && shop < 0.5) {
         if (office > 0.5) {
@@ -1198,7 +1210,7 @@ fn rm_hybrid_room(
             blind_venetian = true;
         }
     }
-    let has_sash = is_res_home && W >= 0.45 && H >= 0.55;
+    let has_sash = is_res_home && W >= 0.45 && H >= 0.55 && !rm_sash_off;
 
     // 5-wall ray-box intersection (Back, distinct Left & Right, Ceiling, Floor) — pure ALU
     let to_side = select(local.x + pad_x, W + pad_x - local.x, along >= 0.0) / max(abs(along), 1e-4);
@@ -1431,7 +1443,12 @@ fn rm_hybrid_room(
     let uy = clamp(cov_xy.y / H, 0.0, 1.0);
     let glass_fp = distance * work.y / into;
     let detail = 1.0 - rm_ss(90.0, 220.0, distance);
-    let ws_cov_e = look.key.xyz * (rm_ws_sun_vis * max(rm_ws_sun_in.z, 0.0) * tv_in) + rm_ws_sky_irr * (tv_in * 0.55);
+    // (`--window-daylight`) a covering at the glass takes the facade's sun and whole sky through the glass's Tv
+    let ws_cov_e = select(
+        look.key.xyz * (rm_ws_sun_vis * max(rm_ws_sun_in.z, 0.0) * tv_in) + rm_ws_sky_irr * (tv_in * 0.55),
+        (look.key.xyz * (rm_ws_sun_vis * max(rm_ws_sun_in.z, 0.0)) + rm_ws_sky_irr) * tv_in,
+        RM_WIN_DAYLIGHT,
+    );
     if (!lobby && shop < 0.5) {
         if (office > 0.5) {
             let covered = select(0.0, rm_ss(1.0 - blind_drop - 0.015, 1.0 - blind_drop + 0.015, uy), blind_drop > 0.04);
@@ -1457,6 +1474,7 @@ fn rm_hybrid_room(
 // sf:HYBRID_ROOMS+
                 day_room = mix(day_room, ccol * fold * 0.24, c_edge);
                 ws_rad = mix(ws_rad, (ccol * fold / LK_PI) * ws_cov_e * 0.82, c_edge);
+                rm_cov_share = c_edge;
             }
         } else if (style < 0.50) {
             let covered = rm_ss(1.0 - blind_drop - 0.015, 1.0 - blind_drop + 0.015, uy);
@@ -1470,6 +1488,7 @@ fn rm_hybrid_room(
 // sf:HYBRID_ROOMS+
                 day_room = mix(day_room, mix(bcol * 0.25, day_room * 0.58, gap), covered);
                 ws_rad = mix(ws_rad, mix((bcol / LK_PI) * ws_cov_e * 0.80, ws_rad * 0.72, gap), covered);
+                rm_cov_share = covered;
             }
         } else if (style < 0.62) {
             let fold = rm_filtered(sin(cov_xy.x * 19.0 + seed * 23.0) * 0.09, 0.0, glass_fp, 0.18) + 0.92;
@@ -1479,6 +1498,7 @@ fn rm_hybrid_room(
 // sf:HYBRID_ROOMS+
             day_room = day_room * 0.55 + vec3<f32>(0.085, 0.082, 0.076) * fold;
             ws_rad = ws_rad * 0.52 + (vec3<f32>(0.78, 0.76, 0.72) * fold / LK_PI) * ws_cov_e * 0.34;
+            rm_cov_share = 1.0;
         }
     }
 
@@ -1623,6 +1643,7 @@ fn rm_hybrid_room(
     let ws_tv_out = select(0.82, 0.56, office > 0.5 && !lobby);
     rm_ws_day_rad = ws_rad * (frame_ao * top_head_ao * (1.0 - 0.85 * sash) * transmit * ws_tv_out * (1.0 - far));
     rm_ws_f0 = select(0.082, 0.14, office > 0.5 && !lobby);
+    rm_ws_home = is_res_home;
     return o;
 }
 
@@ -2876,6 +2897,8 @@ fn rm_blender_pane(
 // `group` the building's LOD group (stage N2: its shops' fronts).
 fn rm_kit_pane(pane: vec4<f32>, pos: vec3<f32>, ng: vec3<f32>, cam: vec3<f32>, kind: u32, env: vec4<f32>, work: vec4<f32>, group: u32) -> RmOut {
     rm_sash_cov = 0.0;
+    rm_cov_share = 0.0;
+    rm_ws_home = false;
     let b = u32(round(pane.z * 255.0));
     let qw = f32(b & 127u);
     let shop_code = f32(b >> 7u);

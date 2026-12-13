@@ -296,6 +296,19 @@ impl crate::tile_cache::HeapBytes for TileMesh {
 }
 
 impl TileMesh {
+    /// Give back the capacity its buffers' pushes over-allocated (a cached tile is counted by
+    /// capacity, `HeapBytes`).
+    pub(crate) fn shrink_to_fit(&mut self) {
+        self.positions.shrink_to_fit();
+        self.normals.shrink_to_fit();
+        self.colors.shrink_to_fit();
+        self.indices.shrink_to_fit();
+        self.layers.shrink_to_fit();
+        self.kerb.shrink_to_fit();
+        self.semantics.shrink_to_fit();
+        self.edge_paving.shrink_to_fit();
+    }
+
     pub(crate) fn mark_edge_paving(&mut self, from_face: usize) {
         let len = self.layers.len();
         if from_face >= len {
@@ -3763,6 +3776,32 @@ impl StreetWorld {
             if !(w >= o.min_sidewalk_width) || g.side_clipped(i, k, h) || g.side_clipped(j.saturating_sub(1), k, h) {
                 continue;
             }
+            // (`--far-walk-yield`) a walk the near level yields (to another roadway or pad) or
+            // narrows (to a busier walk alongside) somewhere in these spans: drawn station by
+            // station as the near level draws it, so it does not lie over the other paving
+            if crate::options::far_walk_yield() && (i..j).any(|st| far_walk_cut(e, g, k, st, w)) {
+                for st in i..j {
+                    let (fa, fb) = (g.paving_frame(st), g.paving_frame(st + 1));
+                    let mid_s = (fa.s + fb.s) / 2.0;
+                    if e.walk_yield_spans[k].iter().any(|sp| mid_s >= sp[0] && mid_s <= sp[1]) || g.side_clipped(st, k, h) {
+                        continue;
+                    }
+                    let (wa, wb) = (g.walk_at(k, st, w), g.walk_at(k, st + 1, w));
+                    if wa < 1e-3 && wb < 1e-3 {
+                        continue;
+                    }
+                    let (dsa, dsb) = (g.datums[st], g.datums[st + 1]);
+                    let (hsa, hsb) = (self.half_at(ei, fa.s), self.half_at(ei, fb.s));
+                    let (ya, yb) = (o.sidewalk_surface_y(dsa, h + wa, hsa), o.sidewalk_surface_y(dsb, h + wb, hsb));
+                    m.quad(
+                        Layer::Sidewalk,
+                        [p3(fa.at(side * hsa), o.curb_top_y(dsa)), p3(fb.at(side * hsb), o.curb_top_y(dsb)), p3(fb.at(side * (h + wb)), yb), p3(fa.at(side * (h + wa)), ya)],
+                        [self.run_tints(ei).1; 4],
+                        None,
+                    );
+                }
+                continue;
+            }
             let (ya, yb) = (o.sidewalk_surface_y(da, h + w, ha), o.sidewalk_surface_y(db, h + w, hb));
             m.quad(
                 Layer::Sidewalk,
@@ -3785,8 +3824,11 @@ impl StreetWorld {
         }
         let (a, b) = (g.paving_frame(i), g.paving_frame(j));
         let (da, db) = (g.datums[i], g.datums[j]);
-        let wl = if e.walks[0] >= self.o.min_sidewalk_width { e.walks[0] } else { 0.0 };
-        let wr = if e.walks[1] >= self.o.min_sidewalk_width { e.walks[1] } else { 0.0 };
+        // (`--far-walk-yield`) a side whose walk the near level yields or narrows anywhere in
+        // these spans ends at its kerb line, not over the other paving
+        let cut = |k: usize| crate::options::far_walk_yield() && (i..j).any(|st| far_walk_cut(e, g, k, st, e.walks[k]));
+        let wl = if e.walks[0] >= self.o.min_sidewalk_width && !cut(0) { e.walks[0] } else { 0.0 };
+        let wr = if e.walks[1] >= self.o.min_sidewalk_width && !cut(1) { e.walks[1] } else { 0.0 };
         let (l, r) = (e.half + wl, -(e.half + wr));
         // (`seams`) a clipped side ends at its clip, no footway.
         let ((la, ha), (lb, hb)) = (g.clip(i, e.half), g.clip(j, e.half));
@@ -3830,6 +3872,9 @@ impl StreetWorld {
     pub(crate) fn outer_paving_segments_in_bbox(&self, min_x: f64, min_z: f64, max_x: f64, max_z: f64) -> Vec<([f64; 2], [f64; 2])> {
         if !(min_x <= max_x && min_z <= max_z) {
             return Vec::new();
+        }
+        if self.o.streetscape {
+            return self.streetscape_outer_paving_segments_in_bbox(min_x, min_z, max_x, max_z);
         }
         let o = &self.o;
         let margin = 24.0;
@@ -4436,4 +4481,12 @@ mod tests {
         // Distant bbox with no streets returns empty.
         assert!(w.sidewalk_clip_segments_in_bbox(500.0, 500.0, 520.0, 520.0).is_empty());
     }
+}
+
+/// Side `k`'s walk (`walk` wide) on span `st` of run `e` is yielded (to another roadway or
+/// pad, `walk_yield_spans`) or narrowed to a busier walk (`seams`) on the near level.
+fn far_walk_cut(e: &crate::plan::Entry, g: &EntryGeom, k: usize, st: usize, walk: f64) -> bool {
+    let (Some(a), Some(b)) = (g.stations.get(st), g.stations.get(st + 1)) else { return false };
+    let mid_s = (a.s + b.s) / 2.0;
+    e.walk_yield_spans[k].iter().any(|sp| mid_s >= sp[0] && mid_s <= sp[1]) || g.walk_met(k, st, walk) || g.walk_met(k, st + 1, walk)
 }

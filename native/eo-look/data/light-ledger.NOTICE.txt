@@ -1,0 +1,10 @@
+light-ledger.json - the light ledger (plan 5.9, step LI0.1)
+
+Written for this repository: every term in the code that adds light with no
+source, lifts shade, or caps how dark a shadow or crease may get, with the
+code's own values (first rows from plan 5.9, re-read at 46b37bbc on
+2026-12-09). It holds no third-party data.
+Licence: Apache-2.0, as the repository.
+
+Read by: eo-look light_truth.rs and eo-render look.rs; eo-look
+tests/light_ledger.rs holds each row to its LIGHT-LEDGER(<id>) marker.

@@ -1454,6 +1454,9 @@ pub struct StructuresRuntime {
     hold: crate::view_detail::ViewHold<u32>,
     pub near_out_of_view: usize,
     freed: bool,
+    /// (`--rt-near-streets`) an uploading pack's traced geometry (street.rs `rt_geoms`),
+    /// added to the traced scene in place of the static level when the pack turns resident.
+    rt_pending: HashMap<u32, (Vec<crate::rt_scene::RtGeom>, Vec3, Vec3)>,
 }
 
 impl StructuresRuntime {
@@ -1529,6 +1532,7 @@ impl StructuresRuntime {
             hold: Default::default(),
             near_out_of_view: 0,
             freed: false,
+            rt_pending: HashMap::new(),
         }
     }
 
@@ -1607,6 +1611,7 @@ impl StructuresRuntime {
                     }
                     Some(Slot::Uploading(a)) => {
                         self.free(a);
+                        self.rt_pending.remove(&k); // (`--rt-near-streets`) never traced
                         self.stats.packs_dropped_unneeded += 1;
                     }
                     _ => {}
@@ -1636,7 +1641,8 @@ impl StructuresRuntime {
                 self.stats.packs_uploaded += 1;
                 continue;
             }
-            match self.make_job(&mut pack) {
+            let rt = renderer.rt_scene_live() && crate::street_render::rt_near_streets();
+            match self.make_job(&mut pack, rt) {
                 Some((job, a)) => {
                     self.slots.insert(pack.tile, Slot::Uploading(a));
                     uploads.push(job);
@@ -1656,7 +1662,7 @@ impl StructuresRuntime {
         self.freed = true;
     }
 
-    fn make_job(&mut self, p: &mut StructurePack) -> Option<(Job, Alloc)> {
+    fn make_job(&mut self, p: &mut StructurePack, rt: bool) -> Option<(Job, Alloc)> {
         let ni = p.parts.iter().map(|q| q.1.len()).sum::<usize>() as u32;
         let objects_needed = p.parts.len() as u32;
         let v = self.vtx.alloc(p.nv)?;
@@ -1683,6 +1689,12 @@ impl StructuresRuntime {
             objects.push(ob);
             idx.extend_from_slice(list);
         }
+        if rt {
+            // (`--rt-near-streets`) the deck, barriers and concrete as the traced scene's geometries
+            if let Some(entry) = crate::street::rt_geoms(&objects, ar.vertex_base + v, p.nv, p.min, p.max) {
+                self.rt_pending.insert(p.tile, entry);
+            }
+        }
         let vs = std::mem::size_of::<Vertex>() as u64;
         let os = std::mem::size_of::<GpuObject>() as u64;
         let bulk = vec![
@@ -1703,6 +1715,9 @@ impl StructuresRuntime {
 
     fn evict(&mut self, renderer: &crate::Renderer, queue: &wgpu::Queue, tile: u32, a: Alloc) {
         crate::hitch::count(crate::hitch::Event::Eviction, 1);
+        // (`--rt-near-streets`) out of the traced set this frame, before its ranges are reused
+        renderer.rt_remove(crate::rt_scene::RtKey::Street(self.placement.group_base + tile));
+        self.rt_pending.remove(&tile);
         self.write_group(renderer, queue, tile, false);
         if a.objects > 0 {
             let zero = vec![zeroed_object(); a.objects as usize];
@@ -1738,6 +1753,10 @@ impl StructuresRuntime {
             let tile = (tag & 0xffff_ffff) as u32;
             let Some(Slot::Uploading(a)) = self.slots.remove(&tile) else { continue };
             self.slots.insert(tile, Slot::Resident(a));
+            if let Some((g, mn, mx)) = self.rt_pending.remove(&tile) {
+                // (`--rt-near-streets`) traced from the next encode, in place of the static level
+                renderer.rt_add(crate::rt_scene::RtKey::Street(self.placement.group_base + tile), g, mn, mx);
+            }
             self.write_group(renderer, queue, tile, true);
             self.account(a, true);
             self.stats.packs_uploaded += 1;

@@ -83,6 +83,154 @@ pub const SLAB_NEW_SHARE: f64 = 0.06;
 pub const SLAB_NEW_TONE: f64 = 1.2;
 pub const SLAB_STAINED_SHARE: f64 = 0.05;
 
+// ---- `--slab-pours` (SU3/SU4; street_pbr.wgsl `sp_pour_tone`) -----------------------------
+// Each walk slab's tone measured from photographs instead of the shading choices above.
+// Source: engine-loop rounds/r2/surfaces/measure-slab-model.json, from per-slab median
+// linear luminance (tools/patch_stats.py) on two Commons photographs of SF walks:
+// R2 "Sunset District homes, October 2025" (CC0, overcast, frontal; 26 slabs) and
+// B "Mission and 30th, 2026" (street-colour-check, sunlit; 11 slabs). n = 37: small.
+// The structure: SF property owners repair the walk in front of their own lot (SF Public
+// Works Code s. 706; sfpublicworks.org "Your responsibility for the sidewalk"), so the walk
+// is poured in runs one lot long; the city's historical lot is 25-30 ft wide (SF Planning,
+// Guidelines for Ground Floor Residential Design), and the run is 25 ft.
+
+/// The pooled slab tones over their mean, at the 0, 1/8 .. 8/8 quantiles (R2 + B, each
+/// photo normalised to its own median first): a run's tone and an odd slab's are drawn here.
+pub const SLAB_POUR_Q: [f64; 9] = [0.546, 0.661, 0.726, 0.876, 1.005, 1.104, 1.23, 1.375, 1.49];
+/// The share of slabs poured apart from their run (tone off the run's median by over 1.25x
+/// either way: 6 of 26 slabs in R2's three runs).
+pub const SLAB_POUR_PATCH_SHARE: f64 = 0.231;
+/// The spread of slabs within one run (coefficient of variation: R2's right run 0.147 over
+/// 8 slabs, its third 0.079 over 4; their mean), drawn uniform: half-width sqrt(3) * cv.
+pub const SLAB_POUR_RUN_CV: f64 = 0.113;
+/// One run's length along the walk: a 25 ft lot (m).
+pub const SLAB_POUR_RUN_M: f64 = 25.0 * 0.3048;
+
+// ---- `--lane-wear` (SU4; street_pbr.wgsl `sp_lane_wear`) ------------------------------------
+// A green lane's tyre marks and relief measured from a photograph instead of the inferred
+// soft wheel-path streaks of weathering.rs `AREA_TYRE`. Source: engine-loop
+// rounds/r3/surfaces/measure-c-streaks.json and measure-real-lane.jsonl, from photo C
+// "Side-running bike lane on Valencia Street, June 2025" (Wikimedia Commons,
+// Pi.1415926535, CC BY-SA 4.0; street-colour-check/real, sunlit 12:36), tools
+// streak_runs.py and lane_stats.py there. The ruler is the lane's solid white line beside
+// the streaks, 4-6 in (CA MUTCD, standards row `bike-lane-line-width`), 160 px across:
+// 6 in gives the values below (4 in would make the marks 1/3 narrower and 1/3 denser).
+// Runs of green pixels under 0.85 of their column's running mean, 3 px or longer.
+
+/// Tyre marks crossing a line across the lane, per metre (1.5 per 100 px at 1050 px/m).
+pub const LANE_STREAK_PER_M: f64 = 16.0;
+/// A mark's half-width (m): its run across, median 3-6 px of 160 px for 0.1524 m, so ~5 mm.
+pub const LANE_STREAK_HALF_M: f64 = 0.0025;
+/// A mark's luminance over the paint beside it: the runs' median 0.763 and their 10th
+/// percentile 0.595 (each mark draws its own between these).
+pub const LANE_STREAK_TONE: [f64; 2] = [0.763, 0.595];
+/// The share of a mark's measured depth (1 - tone) it is drawn at. The photograph's tones are of
+/// its dark pixels, edges and blur included; drawn at full depth, the arm's-length frame's dark
+/// pixels (rounds/r3/surfaces, l5, the same tool) came out at median 0.672 / p10 0.479 against
+/// photo C's 0.763 / 0.595, a depth 1.39x / 1.29x too deep. Calibrated against that measurement.
+pub const LANE_STREAK_DEPTH: f64 = 0.75;
+/// The marks lie along the lane in bundles, each bundle its own slight angle off the lane's
+/// axis (up to this slope; read off the photograph, where the bundles cross at a few
+/// degrees: an estimate, not a measurement) over a run of this length (m; the marks in C
+/// run through the whole 3-4 m near field).
+pub const LANE_STREAK_SLOPE: f64 = 0.08;
+pub const LANE_STREAK_RUN_M: f64 = 6.0;
+/// The lateral cell one mark occupies in each of the two bundles (m): two bundles of one
+/// mark in a share `p` of cells give 2 p / cell crossings per metre.
+pub const LANE_STREAK_CELL_M: f64 = 0.05;
+
+/// A mark's extent along its run: it starts in the first `LANE_STREAK_START` of the run and
+/// runs `LANE_STREAK_LEN` of it (uniform between the two), faded over `LANE_STREAK_FADE_M` at
+/// each end (shading choices of the model's form; the density below is held to the measurement).
+pub const LANE_STREAK_START: f64 = 0.2;
+pub const LANE_STREAK_LEN: [f64; 2] = [0.48, 0.8];
+pub const LANE_STREAK_FADE_M: f64 = 0.4;
+/// The tracks' form (estimates read off photo C, not measurements; the density and tones above
+/// are held to the measurement): a bundle sways across the lane by up to `SWAY_M` over
+/// `SWAY_L` (m), as a steered wheel does; each mark wanders off the bundle's line by up to
+/// `WANDER_M` over `WANDER_L`; its rubber thins to `LAY_MIN` of its depth in breaks about
+/// `BREAK_L` long; its width spreads 0.6-1.4 x `LANE_STREAK_HALF_M`.
+pub const LANE_STREAK_SWAY_M: f64 = 0.04;
+pub const LANE_STREAK_SWAY_L: f64 = 4.0;
+pub const LANE_STREAK_WANDER_M: f64 = 0.02;
+pub const LANE_STREAK_WANDER_L: f64 = 1.2;
+pub const LANE_STREAK_LAY_MIN: f64 = 0.35;
+pub const LANE_STREAK_BREAK_L: f64 = 0.5;
+/// The resin's aggregate grain: the share of the asphalt scan's albedo spread the paint takes,
+/// set so the paint's spread over its local mean in the arm's-length frame (l5) comes to photo
+/// C's (measure-real-lane.jsonl: CV 0.116-0.174, gradient rms 0.080-0.134; the game with marks
+/// only, 0.118 / 0.067; at 0.4, 0.238 / 0.192, so the grain's own share adds in quadrature to
+/// 0.207 / 0.180 per 0.4 and the photographs' middle, 0.145 / 0.107, needs 0.16-0.18).
+/// Calibrated against that measurement (rounds/r3/surfaces/measure-lane-proof.txt).
+pub const LANE_GRAIN: f64 = 0.17;
+
+/// The mean share of a run a mark covers (its mean length less half of each fade).
+pub fn lane_streak_extent() -> f64 {
+    0.5 * (LANE_STREAK_LEN[0] + LANE_STREAK_LEN[1]) - LANE_STREAK_FADE_M / LANE_STREAK_RUN_M
+}
+
+/// The share of lateral cells holding a mark, so that the marks crossing a line across the
+/// lane come to the measured density: two bundles, one mark a cell, over its mean extent.
+pub fn lane_streak_share() -> f64 {
+    LANE_STREAK_PER_M * LANE_STREAK_CELL_M / (2.0 * lane_streak_extent())
+}
+
+static LANE_WEAR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Enable `--lane-wear` process-wide (opt-in; set before the city shaders are made).
+pub fn set_lane_wear(on: bool) {
+    LANE_WEAR.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+thread_local! {
+    static LANE_WEAR_SCOPE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// True when `--lane-wear` is on.
+pub fn lane_wear() -> bool {
+    LANE_WEAR_SCOPE.with(|s| s.get()).unwrap_or_else(|| LANE_WEAR.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// Run `body` with `--lane-wear` forced to `on` on the current thread (tests).
+pub fn with_lane_wear<R>(on: bool, body: impl FnOnce() -> R) -> R {
+    let old = LANE_WEAR_SCOPE.with(|s| s.replace(Some(on)));
+    let r = body();
+    LANE_WEAR_SCOPE.with(|s| s.set(old));
+    r
+}
+
+static SLAB_POURS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Enable `--slab-pours` process-wide (opt-in; set before the city shaders are made).
+pub fn set_slab_pours(on: bool) {
+    SLAB_POURS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+thread_local! {
+    static SLAB_POURS_SCOPE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// True when `--slab-pours` is on.
+pub fn slab_pours() -> bool {
+    SLAB_POURS_SCOPE.with(|s| s.get()).unwrap_or_else(|| SLAB_POURS.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// Run `body` with `--slab-pours` forced to `on` on the current thread (tests).
+pub fn with_slab_pours<R>(on: bool, body: impl FnOnce() -> R) -> R {
+    let old = SLAB_POURS_SCOPE.with(|s| s.replace(Some(on)));
+    let r = body();
+    SLAB_POURS_SCOPE.with(|s| s.set(old));
+    r
+}
+
+/// The tone a slab draws from `SLAB_POUR_Q` at `u` in [0, 1] (piecewise linear, as the shader).
+pub fn slab_pour_q(u: f64) -> f64 {
+    let x = u.clamp(0.0, 1.0) * 8.0;
+    let i = (x.floor() as usize).min(7);
+    let t = x - i as f64;
+    SLAB_POUR_Q[i] * (1.0 - t) + SLAB_POUR_Q[i + 1] * t
+}
+
 // ---- `--road-wear`, `--pavement-age` (look::ROAD_WEAR, look::PAVEMENT_AGE; street_pbr.wgsl `rw_*`) ----
 //
 // Each travel lane's traffic wear as the traffic lays it, and each street's
@@ -712,6 +860,91 @@ pub const SETT_ALBEDO: f64 = 0.22;
 pub const BRICK_PAVER_ALBEDO: f64 = 0.28;
 pub const CONCRETE_PAVER_ALBEDO: f64 = 0.3;
 
+/// `--brick-tone` (SU1, material colour): the clay brick pavers' colour and lightness
+/// read against the concrete beside them in the same light, on photographs of Market
+/// Street's brick walks (engine-loop rounds/w2r2/surfaces/tools/chroma_pairs.py: each
+/// patch's mean linear RGB of the pixels within 10 % of its median luminance, the
+/// brick's over the concrete's, scaled to equal Rec. 709 luminance for the colour;
+/// measure/real-brick-over-concrete.json and real-brick-over-paint.json). J (Market St
+/// lanes, 2014, CC BY-SA 2.0): sunlit brick over the sunlit kerb top 1.880 0.821 0.625,
+/// lightness 0.609. P (Panoramax 360 at Market and Kearny, 2026-07-17 19:41 PDT,
+/// CC-BY-SA-4.0): shaded brick over the shaded kerb ramp 1.704 0.824 0.714, lightness
+/// 0.402; two shaded brick patches over the crosswalk's white paint, each divided by
+/// the ramp over the same paint, 1.564 0.856 0.795 (0.424) and 1.668 0.835 0.716
+/// (0.469). Per-channel medians below (B/R 0.424); the real brick is under half as
+/// light as its concrete (0.40-0.61, median 0.446). `BRICK_PAVER_ALBEDO`'s 0.28 is the
+/// LBNL solar reflectance, lifted by the near infrared a red brick reflects.
+pub const BRICK_OVER_CONCRETE_REAL: [f64; 3] = [1.686, 0.8295, 0.715];
+pub const BRICK_OVER_CONCRETE_Y_REAL: f64 = 0.446;
+/// The same reading on the play look with `--walk-chroma` (round w2r1's captures at
+/// 4888ecc5d; measure/ours-brick-over-kerb-w2r1.json): card1, shaded brick over the
+/// kerb top, 2.004 0.797 0.477 and 1.888 0.806 0.495; p01, sunlit, 2.236 0.691 0.354.
+/// Per-channel medians: B/R 0.238 (more orange than the real 0.424) and lightness
+/// 1.18-1.75 (lighter than its kerb, where the real brick is darker).
+pub const BRICK_OVER_KERB_OURS: [f64; 3] = [2.004, 0.797, 0.477];
+/// The same reading again with `--brick-tone`'s first pass on (round w2r2's pass-1 captures
+/// at 0419c0e0d; measure/ours-brick-over-kerb-after.json): card1 1.949 0.764 0.800 and
+/// 1.906 0.769 0.804, p01 1.783 0.781 0.803. B/R and lightness landed in the real range
+/// (0.410-0.450, 0.35-0.53), green did not move (G/R 0.39-0.44 against the real 0.49: a
+/// purple cast in the shade); the display curve's toe is not linear in the darker tone,
+/// so the second pass corrects by real over this reading, as the first did.
+pub const BRICK_OVER_KERB_OURS_PASS2: [f64; 3] = [1.906, 0.769, 0.803];
+
+/// `--brick-tone`'s brick albedo (luminance): the measured brick-over-concrete lightness
+/// times the aged walk concrete's albedo (`look::CONCRETE_AGED_ALBEDO`).
+pub fn brick_tone_albedo() -> f64 {
+    BRICK_OVER_CONCRETE_Y_REAL * crate::look::CONCRETE_AGED_ALBEDO
+}
+
+/// The plaza brick tone the street draws by (landmarks-js.json `plazaBrick`, linear;
+/// cc0.wgsl `CC0_PLAZA_BRICK`).
+pub fn plaza_brick_linear() -> [f64; 3] {
+    eo_landmarks::LandmarksJs::get().open_space.colors.get("plazaBrick").and_then(|h| eo_assets::kit::hex_to_linear(h)).unwrap_or([1.0; 3])
+}
+
+/// `--brick-tone`'s per-channel factor on the plaza brick tone: real over ours per
+/// channel at each pass (`BRICK_OVER_KERB_OURS`, then `BRICK_OVER_KERB_OURS_PASS2` read
+/// with the first pass on), scaled so the tone's luminance is kept (the lightness is
+/// set apart, by `brick_tone_albedo` in `sp_pave_cal`).
+pub fn brick_tone_fix() -> [f64; 3] {
+    let y = |c: [f64; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+    let tone = plaza_brick_linear();
+    let r: [f64; 3] = std::array::from_fn(|i| {
+        BRICK_OVER_CONCRETE_REAL[i] / BRICK_OVER_KERB_OURS[i] * BRICK_OVER_CONCRETE_REAL[i] / BRICK_OVER_KERB_OURS_PASS2[i]
+    });
+    let k = y(tone) / y(std::array::from_fn(|i| tone[i] * r[i]));
+    r.map(|v| v * k)
+}
+
+/// The brick pavers' albedo the shaders draw: measured with `--brick-tone`, else `BRICK_PAVER_ALBEDO`.
+pub fn brick_paver_albedo() -> f64 {
+    if brick_tone() { brick_tone_albedo() } else { BRICK_PAVER_ALBEDO }
+}
+
+static BRICK_TONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Enable `--brick-tone` process-wide (opt-in; set before the city shaders are made).
+pub fn set_brick_tone(on: bool) {
+    BRICK_TONE.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+thread_local! {
+    static BRICK_TONE_SCOPE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// True when `--brick-tone` is on.
+pub fn brick_tone() -> bool {
+    BRICK_TONE_SCOPE.with(|s| s.get()).unwrap_or_else(|| BRICK_TONE.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// Run `body` with `--brick-tone` forced to `on` on the current thread (tests).
+pub fn with_brick_tone<R>(on: bool, body: impl FnOnce() -> R) -> R {
+    let old = BRICK_TONE_SCOPE.with(|s| s.replace(Some(on)));
+    let r = body();
+    BRICK_TONE_SCOPE.with(|s| s.set(old));
+    r
+}
+
 /// (`--real-paving` / `--no-real-paving`) Switch names for real-life street/sidewalk paving dispatch.
 pub const REAL_PAVING_SWITCH: &str = "--real-paving";
 pub const NO_REAL_PAVING_SWITCH: &str = "--no-real-paving";
@@ -869,7 +1102,7 @@ pub fn wgsl() -> String {
         ("SP_PAINT_ROUGH", PAINT_ROUGH),
         ("SP_PAINT_ROUGH_AGED", PAINT_ROUGH_AGED),
         ("SP_SETT_ALBEDO", SETT_ALBEDO),
-        ("SP_BRICK_PAVER_ALBEDO", BRICK_PAVER_ALBEDO),
+        ("SP_BRICK_PAVER_ALBEDO", brick_paver_albedo()),
         ("SP_CONCRETE_PAVER_ALBEDO", CONCRETE_PAVER_ALBEDO),
         ("SW_WEB_CELL_M", WEAR_WEB_CELL_M),
         ("SW_WEB_ACROSS_SHARE", WEAR_WEB_ACROSS_SHARE),
@@ -1037,6 +1270,38 @@ pub fn wgsl() -> String {
     // When off (default), emits empty 1-line stubs so default/agent/prop Metal shaders pay zero IR cost.
     let rp_on = real_paving() || (crate::look::shader_features().street & crate::look::REAL_PAVING != 0);
     s.push_str(&format!("const SF_REAL_PAVING: bool = {rp_on};\n"));
+    // (`--slab-pours`) the walk's measured pours
+    s.push_str(&format!("const SF_SLAB_POURS: bool = {};\n", slab_pours()));
+    s.push_str(&format!(
+        "const SP_POUR_Q = array<f32, 9>({});\n",
+        SLAB_POUR_Q.iter().map(|v| format!("{v:.6}")).collect::<Vec<_>>().join(", ")
+    ));
+    s.push_str(&format!("const SP_POUR_PATCH_SHARE: f32 = {SLAB_POUR_PATCH_SHARE:.6};\n"));
+    s.push_str(&format!("const SP_POUR_RUN_HALF: f32 = {:.6};\n", 3f64.sqrt() * SLAB_POUR_RUN_CV));
+    s.push_str(&format!("const SP_POUR_RUN_M: f32 = {SLAB_POUR_RUN_M:.6};\n"));
+    // (`--brick-tone`) the brick pavers' measured colour (their albedo is SP_BRICK_PAVER_ALBEDO's)
+    let bf = if brick_tone() { brick_tone_fix() } else { [1.0; 3] };
+    s.push_str(&format!("const SF_BRICK_TONE: bool = {};\n", brick_tone()));
+    s.push_str(&format!("const SP_BRICK_TONE_FIX: vec3<f32> = vec3<f32>({:.6}, {:.6}, {:.6});\n", bf[0], bf[1], bf[2]));
+    // (`--lane-wear`) a green lane's measured tyre marks and relief
+    s.push_str(&format!("const SF_LANE_WEAR: bool = {};\n", lane_wear()));
+    s.push_str(&format!("const SP_LANE_STREAK_SHARE: f32 = {:.6};\n", lane_streak_share()));
+    s.push_str(&format!("const SP_LANE_STREAK_HALF_M: f32 = {LANE_STREAK_HALF_M:.6};\n"));
+    s.push_str(&format!("const SP_LANE_STREAK_TONE: vec2<f32> = vec2<f32>({:.6}, {:.6});\n", 1.0 - LANE_STREAK_DEPTH * (1.0 - LANE_STREAK_TONE[0]), 1.0 - LANE_STREAK_DEPTH * (1.0 - LANE_STREAK_TONE[1])));
+    s.push_str(&format!("const SP_LANE_STREAK_SLOPE: f32 = {LANE_STREAK_SLOPE:.6};\n"));
+    s.push_str(&format!("const SP_LANE_STREAK_RUN_M: f32 = {LANE_STREAK_RUN_M:.6};\n"));
+    s.push_str(&format!("const SP_LANE_STREAK_CELL_M: f32 = {LANE_STREAK_CELL_M:.6};\n"));
+    s.push_str(&format!("const SP_LANE_STREAK_START: f32 = {LANE_STREAK_START:.6};\n"));
+    s.push_str(&format!("const SP_LANE_STREAK_LEN: vec2<f32> = vec2<f32>({:.6}, {:.6});\n", LANE_STREAK_LEN[0], LANE_STREAK_LEN[1]));
+    s.push_str(&format!("const SP_LANE_STREAK_FADE_M: f32 = {LANE_STREAK_FADE_M:.6};\n"));
+    s.push_str(&format!("const SP_LANE_STREAK_EXTENT: f32 = {:.6};\n", lane_streak_extent()));
+    s.push_str(&format!("const SP_LANE_GRAIN: f32 = {LANE_GRAIN:.6};\n"));
+    s.push_str(&format!("const SP_LANE_STREAK_SWAY_M: f32 = {LANE_STREAK_SWAY_M:.6};\n"));
+    s.push_str(&format!("const SP_LANE_STREAK_SWAY_L: f32 = {LANE_STREAK_SWAY_L:.6};\n"));
+    s.push_str(&format!("const SP_LANE_STREAK_WANDER_M: f32 = {LANE_STREAK_WANDER_M:.6};\n"));
+    s.push_str(&format!("const SP_LANE_STREAK_WANDER_L: f32 = {LANE_STREAK_WANDER_L:.6};\n"));
+    s.push_str(&format!("const SP_LANE_STREAK_LAY_MIN: f32 = {LANE_STREAK_LAY_MIN:.6};\n"));
+    s.push_str(&format!("const SP_LANE_STREAK_BREAK_L: f32 = {LANE_STREAK_BREAK_L:.6};\n"));
     for (k, v) in [
         ("RP_PACKED_BIT", RP_PACKED_BIT),
         ("RP_MAT_CONCRETE_BROOM", RP_MAT_CONCRETE_BROOM),
@@ -1095,7 +1360,237 @@ fn rp_block_concrete_tint(s: ptr<function, Surface>, world_xz: vec2<f32>, vseed:
     (*s).rough = clamp((*s).rough + (h0 - 0.5) * 0.08 * keep, 0.48, 0.98);
 }
 
-// Single-tap 4K CC0 dispatch for all 12 canonical `PavingMaterial` classes.
+// Procedural fallback PBR result for laid masonry pavers (`BrickHerringbone`, `BrickRunningBond`,
+// `GraniteSett`, `Cobblestone`, `ConcretePavers`) when 4K `external/cc0` scans are absent.
+struct RpProc {
+    alb: vec3<f32>,
+    n_off: vec2<f32>,
+    rough: f32,
+    ao: f32,
+};
+
+// Crisp SF Market St red-terracotta clay pavers in true 45-deg 2:1 herringbone bond (~20 x 10 cm):
+// deep dark sandy-charcoal mortar crevices, brick-edge bevel normals, per-brick kiln hue/value
+// variation, fine fired-clay micro-grain roughness (0.68..0.88), and clean distance AA.
+fn rp_proc_brick_herringbone(p: vec2<f32>, fw: f32) -> RpProc {
+    let w = 0.10;
+    let inv_s2 = 0.70710678;
+    let rot = vec2<f32>(p.x + p.y, p.y - p.x) * inv_s2;
+    let q = rot / w;
+    let ix = floor(q.x);
+    let iy = floor(q.y);
+    let fx = q.x - ix;
+    let fy = q.y - iy;
+    let sum = ix + iy;
+    let s = i32(round(sum - 4.0 * floor(sum * 0.25)));
+
+    var bid = vec2<f32>(ix, iy);
+    var bu = fx;
+    var bv = fy;
+    var horiz = true;
+    if (s == 1) {
+        bid = vec2<f32>(ix - 1.0, iy);
+        bu = fx + 1.0;
+        bv = fy;
+        horiz = true;
+    } else if (s == 2) {
+        bid = vec2<f32>(ix, iy);
+        bu = fy;
+        bv = fx;
+        horiz = false;
+    } else if (s == 3) {
+        bid = vec2<f32>(ix, iy - 1.0);
+        bu = fy + 1.0;
+        bv = fx;
+        horiz = false;
+    }
+
+    let keep = 1.0 - smoothstep(0.012, 0.13, fw);
+    let wob = (st_noise(p * 26.0 + vec2<f32>(2.3, 7.1)) - 0.5) * 0.0022 * keep;
+    let du = min(bu, 2.0 - bu) * w;
+    let dv = min(bv, 1.0 - bv) * w;
+    let de = min(du, dv) + wob;
+
+    let joint = (1.0 - smoothstep(0.0038, 0.0074 + 0.65 * fw, de)) * keep;
+    let bevel = (1.0 - smoothstep(0.0064, 0.0165 + 0.60 * fw, de)) * (1.0 - joint) * keep;
+
+    let h0 = st_hash(bid + vec2<f32>(11.3, 37.9));
+    let h1 = st_hash(bid + vec2<f32>(53.7, 19.1));
+    let h2 = st_hash(bid + vec2<f32>(89.3, 61.7));
+    let h3 = st_hash(bid + vec2<f32>(29.1, 73.3));
+
+    // Authentic fired SF Market St terracotta / sienna / ochre-brick clay palette.
+    let c_terra = vec3<f32>(0.335, 0.118, 0.072);
+    let c_sienna = vec3<f32>(0.245, 0.092, 0.060);
+    let c_ochre = vec3<f32>(0.375, 0.158, 0.088);
+    let c_clinker = vec3<f32>(0.168, 0.070, 0.052);
+    var brick_c = mix(mix(c_sienna, c_terra, h0), c_ochre, h1 * 0.55);
+    if (h2 > 0.84) {
+        brick_c = mix(brick_c, c_clinker, 0.72);
+    }
+    // Fine fired-clay pore micro-grain and subtle pedestrian dusting.
+    let clay_m = st_noise(p / 0.028 + vec2<f32>(4.1, 9.7)) - 0.5;
+    let clay_f = st_noise(p / 0.010 + vec2<f32>(13.3, 2.9)) - 0.5;
+    let grain = (clay_m * 0.60 + clay_f * 0.40) * keep;
+    let macro_wear = 0.90 + 0.20 * st_noise(p / 4.8 + vec2<f32>(6.3, 1.7));
+    brick_c = brick_c * (0.92 + 0.16 * h3) * (1.0 + 0.22 * grain) * macro_wear;
+
+    let mortar_c = vec3<f32>(0.048, 0.043, 0.040) * (0.85 + 0.30 * st_noise(p * 42.0 + 3.1));
+    // Area-weighted far-field brick + mortar mean so distant sidewalks stay rich terracotta without popping.
+    let far_mean = vec3<f32>(0.265, 0.102, 0.064) * macro_wear;
+    let near_alb = mix(brick_c, mortar_c, joint);
+    let alb = mix(far_mean, near_alb, 0.20 + 0.80 * keep);
+
+    // Crisp brick-edge bevel normal rotated back from the 45-deg herringbone frame + seating tilt.
+    let gu = select(1.0, -1.0, bu < 1.0);
+    let gv = select(1.0, -1.0, bv < 0.5);
+    let edge_u = select(0.0, gu, du <= dv);
+    let edge_v = select(0.0, gv, dv < du);
+    let loc_g = select(vec2<f32>(edge_v, edge_u), vec2<f32>(edge_u, edge_v), horiz);
+    let rx = vec2<f32>(inv_s2, -inv_s2);
+    let ry = vec2<f32>(inv_s2, inv_s2);
+    let world_g = rx * loc_g.x + ry * loc_g.y;
+    let tilt = (vec2<f32>(h0, h1) - 0.5) * (0.065 * keep * (1.0 - joint));
+    let g_bump = vec2<f32>(clay_m, clay_f) * (0.12 * keep * (1.0 - joint));
+    let n_off = world_g * (0.44 * bevel) + tilt + g_bump;
+
+    let brick_r = clamp(mix(0.70, 0.86, 0.55 * (1.0 - h2) + 0.45 * h1) + 0.08 * grain, 0.68, 0.88);
+    let rough = mix(mix(0.80, brick_r, keep), 0.95, joint);
+    let ao = mix(0.92, mix(0.97, 0.30, joint) * (1.0 - 0.10 * bevel), keep);
+    return RpProc(alb, n_off, rough, ao);
+}
+
+// Staggered running-bond clay bricks (~20 x 10 cm) for `BrickRunningBond` fallback.
+fn rp_proc_brick_running_bond(p: vec2<f32>, fw: f32) -> RpProc {
+    let row = floor(p.y / 0.10);
+    let fy = fract(p.y / 0.10);
+    let stag = 0.5 * (row - 2.0 * floor(row * 0.5));
+    let col_f = p.x / 0.20 + stag;
+    let col = floor(col_f);
+    let fx = col_f - col;
+    let bid = vec2<f32>(col, row);
+    let keep = 1.0 - smoothstep(0.012, 0.13, fw);
+    let wob = (st_noise(p * 24.0 + vec2<f32>(4.7, 1.3)) - 0.5) * 0.0022 * keep;
+    let du = min(fx, 1.0 - fx) * 0.20;
+    let dv = min(fy, 1.0 - fy) * 0.10;
+    let de = min(du, dv) + wob;
+    let joint = (1.0 - smoothstep(0.0038, 0.0074 + 0.65 * fw, de)) * keep;
+    let bevel = (1.0 - smoothstep(0.0064, 0.0165 + 0.60 * fw, de)) * (1.0 - joint) * keep;
+    let h0 = st_hash(bid + vec2<f32>(17.3, 41.9));
+    let h1 = st_hash(bid + vec2<f32>(63.1, 13.7));
+    let clay_m = (st_noise(p / 0.026 + vec2<f32>(7.1, 3.3)) - 0.5) * keep;
+    let macro_wear = 0.90 + 0.20 * st_noise(p / 5.2 + vec2<f32>(2.1, 8.4));
+    let brick_c = mix(vec3<f32>(0.23, 0.088, 0.058), vec3<f32>(0.34, 0.125, 0.076), h0) * (0.90 + 0.20 * h1) * (1.0 + 0.20 * clay_m) * macro_wear;
+    let mortar_c = vec3<f32>(0.052, 0.047, 0.044);
+    let alb = mix(vec3<f32>(0.255, 0.098, 0.062) * macro_wear, mix(brick_c, mortar_c, joint), 0.20 + 0.80 * keep);
+    let gx = select(0.0, select(1.0, -1.0, fx < 0.5), du <= dv);
+    let gy = select(0.0, select(1.0, -1.0, fy < 0.5), dv < du);
+    let n_off = vec2<f32>(gx, gy) * (0.42 * bevel) + (vec2<f32>(h0, h1) - 0.5) * (0.06 * keep * (1.0 - joint));
+    let rough = mix(mix(0.80, clamp(0.72 + 0.14 * h1 + 0.06 * clay_m, 0.68, 0.88), keep), 0.95, joint);
+    let ao = mix(0.92, mix(0.97, 0.32, joint) * (1.0 - 0.09 * bevel), keep);
+    return RpProc(alb, n_off, rough, ao);
+}
+
+// Crisp Embarcadero grey granite cobblestone setts (~10 x 15 cm gently arched/staggered courses):
+// varied cool/warm Sierra grey granite stones, salt-and-pepper mineral speckle, deep dark sand-joint
+// crevices & AO, and pillowed split-granite micro-bevel normals.
+fn rp_proc_granite_sett(p: vec2<f32>, fw: f32, warm_cobble: bool) -> RpProc {
+    let keep = 1.0 - smoothstep(0.014, 0.14, fw);
+    // Gentle hand-laid fan/arch course modulation matching Embarcadero promenade & median cobbles.
+    let wave = 0.048 * sin(p.x * 1.15) * cos(p.y * 0.42);
+    let row_f = (p.y + wave) / 0.10;
+    let row = floor(row_f);
+    let fy = row_f - row;
+    let row_h = st_hash(vec2<f32>(row, 13.7));
+    let stag = 0.5 * (row - 2.0 * floor(row * 0.5)) + (row_h - 0.5) * 0.32;
+    let col_f = p.x / 0.15 + stag;
+    let col = floor(col_f);
+    let fx = col_f - col;
+    let sid = vec2<f32>(col, row);
+
+    let wob = (st_noise(p * 28.0 + vec2<f32>(5.1, 1.9)) - 0.5) * 0.0038 * keep;
+    let du = min(fx, 1.0 - fx) * 0.15;
+    let dv = min(fy, 1.0 - fy) * 0.10;
+    let de = min(du, dv) + wob;
+
+    let joint = (1.0 - smoothstep(0.0062, 0.0112 + 0.68 * fw, de)) * keep;
+    let bevel = (1.0 - smoothstep(0.0095, 0.0255 + 0.65 * fw, de)) * (1.0 - joint) * keep;
+
+    let h0 = st_hash(sid + vec2<f32>(19.3, 47.1));
+    let h1 = st_hash(sid + vec2<f32>(71.7, 23.9));
+    let h2 = st_hash(sid + vec2<f32>(37.1, 83.3));
+    let h3 = st_hash(sid + vec2<f32>(91.9, 11.7));
+
+    // Varied Sierra granite stones: cool blue-grey, neutral grey, quartz-pale, warm buff-grey, dark basaltic.
+    let c_cool = vec3<f32>(0.152, 0.168, 0.190);
+    let c_mid = vec3<f32>(0.205, 0.206, 0.202);
+    let c_pale = vec3<f32>(0.278, 0.275, 0.266);
+    let c_warm = vec3<f32>(0.232, 0.216, 0.194);
+    let c_dark = vec3<f32>(0.118, 0.122, 0.128);
+    var stone_c = mix(mix(c_cool, c_mid, h0), c_pale, smoothstep(0.45, 0.95, h1) * 0.72);
+    stone_c = mix(stone_c, c_warm, smoothstep(0.55, 0.95, h2) * select(0.55, 0.85, warm_cobble));
+    if (h3 > 0.83) {
+        stone_c = mix(stone_c, c_dark, 0.68);
+    }
+    if (warm_cobble) {
+        stone_c = stone_c * vec3<f32>(1.04, 0.98, 0.90);
+    }
+
+    // Granite salt-and-pepper mineral speckle (quartz & biotite flecks).
+    let spk_c = st_noise(p / 0.017 + vec2<f32>(8.3, 14.1)) - 0.5;
+    let spk_f = st_noise(p / 0.007 + vec2<f32>(3.7, 21.9)) - 0.5;
+    let speckle = (spk_c * 0.55 + spk_f * 0.45) * keep;
+    let macro_wear = 0.88 + 0.24 * st_noise(p / 6.0 + vec2<f32>(9.1, 4.3));
+    stone_c = stone_c * (1.0 + 0.30 * speckle) * macro_wear;
+
+    let sand_c = vec3<f32>(0.044, 0.042, 0.039) * (0.85 + 0.30 * st_noise(p * 38.0 + 1.7));
+    let far_mean = select(vec3<f32>(0.165, 0.168, 0.172), vec3<f32>(0.175, 0.165, 0.150), warm_cobble) * macro_wear;
+    let alb = mix(far_mean, mix(stone_c, sand_c, joint), 0.20 + 0.80 * keep);
+
+    // Pillowed split-granite crown & micro-bevel normal.
+    let gx = select(0.0, select(1.0, -1.0, fx < 0.5), du <= dv);
+    let gy = select(0.0, select(1.0, -1.0, fy < 0.5), dv < du);
+    let dome = vec2<f32>((fx - 0.5) * 0.14, (fy - 0.5) * 0.16) * keep * (1.0 - joint);
+    let tilt = (vec2<f32>(h0, h2) - 0.5) * (0.11 * keep * (1.0 - joint));
+    let g_bump = vec2<f32>(spk_c, spk_f) * (0.16 * keep * (1.0 - joint));
+    let n_off = vec2<f32>(gx, gy) * (0.50 * bevel) + dome + tilt + g_bump;
+
+    let crown_r = clamp(mix(0.54, 0.74, h1) + 0.08 * speckle, 0.48, 0.82);
+    let rough = mix(mix(0.72, crown_r, keep), 0.95, joint);
+    let ao = mix(0.88, mix(0.96, 0.26, joint) * (1.0 - 0.11 * bevel), keep);
+    return RpProc(alb, n_off, rough, ao);
+}
+
+// Architectural interlocking concrete pavers (~20 x 20 cm) procedural fallback.
+fn rp_proc_concrete_pavers(p: vec2<f32>, fw: f32) -> RpProc {
+    let keep = 1.0 - smoothstep(0.014, 0.15, fw);
+    let row = floor(p.y / 0.20);
+    let fy = fract(p.y / 0.20);
+    let col_f = p.x / 0.20 + 0.5 * (row - 2.0 * floor(row * 0.5));
+    let col = floor(col_f);
+    let fx = col_f - col;
+    let pid = vec2<f32>(col, row);
+    let du = min(fx, 1.0 - fx) * 0.20;
+    let dv = min(fy, 1.0 - fy) * 0.20;
+    let de = min(du, dv);
+    let joint = (1.0 - smoothstep(0.0030, 0.0062 + 0.60 * fw, de)) * keep;
+    let bevel = (1.0 - smoothstep(0.0055, 0.0135 + 0.55 * fw, de)) * (1.0 - joint) * keep;
+    let h0 = st_hash(pid + vec2<f32>(13.1, 29.7));
+    let h1 = st_hash(pid + vec2<f32>(59.3, 7.1));
+    let grain = (st_noise(p / 0.024 + vec2<f32>(3.3, 8.9)) - 0.5) * keep;
+    let paver_c = vec3<f32>(SP_CONCRETE_PAVER_ALBEDO) * mix(vec3<f32>(0.93, 0.94, 0.95), vec3<f32>(1.06, 1.04, 1.01), h0) * (1.0 + 0.16 * grain);
+    let mortar_c = vec3<f32>(0.085, 0.082, 0.078);
+    let alb = mix(vec3<f32>(SP_CONCRETE_PAVER_ALBEDO) * 0.94, mix(paver_c, mortar_c, joint), 0.20 + 0.80 * keep);
+    let gx = select(0.0, select(1.0, -1.0, fx < 0.5), du <= dv);
+    let gy = select(0.0, select(1.0, -1.0, fy < 0.5), dv < du);
+    let n_off = vec2<f32>(gx, gy) * (0.34 * bevel) + (vec2<f32>(h0, h1) - 0.5) * (0.04 * keep * (1.0 - joint));
+    let rough = mix(clamp(0.72 + 0.12 * h1 + 0.06 * grain, 0.64, 0.88), 0.94, joint);
+    let ao = mix(0.94, mix(0.98, 0.42, joint) * (1.0 - 0.07 * bevel), keep);
+    return RpProc(alb, n_off, rough, ao);
+}
+
+// Single-tap 4K CC0 dispatch (with rich procedural PBR fallback when `external/cc0` scans are absent)
+// for all 12 canonical `PavingMaterial` classes.
 fn rp_paving_apply(
     s: ptr<function, Surface>,
     world: vec3<f32>,
@@ -1117,17 +1612,17 @@ fn rp_paving_apply(
     switch (pave_id) {
         case RP_MAT_CONCRETE_BROOM: {
             la = CC0_L_DIRTY_CONCRETE;
-            base_alb = vec3<f32>(0.31, 0.305, 0.295);
+            base_alb = vec3<f32>(0.34, 0.332, 0.318);
             target_rough = 0.86;
-            n_str = 0.45;
+            n_str = 0.48;
             blend_k = 0.55;
         }
         case RP_MAT_CONCRETE_COMMERCIAL: {
             la = CC0_L_CONCRETE_FLOOR_WORN_001;
-            base_alb = vec3<f32>(0.275, 0.272, 0.265);
-            target_rough = 0.76;
-            n_str = 0.55;
-            blend_k = 0.68;
+            base_alb = vec3<f32>(0.30, 0.295, 0.285);
+            target_rough = 0.78;
+            n_str = 0.56;
+            blend_k = 0.65;
         }
         case RP_MAT_CONCRETE_PAVERS: {
             la = CC0_L_PATTERNED_CONCRETE_PAVERS;
@@ -1137,22 +1632,24 @@ fn rp_paving_apply(
         }
         case RP_MAT_BRICK_HERRINGBONE: {
             la = CC0_L_HERRINGBONE_PAVEMENT;
-            base_alb = vec3<f32>(SP_BRICK_PAVER_ALBEDO) * vec3<f32>(1.18, 0.68, 0.52);
-            target_rough = 0.74;
-            n_str = 0.90;
+            // Rich sun-baked Market St red-terracotta clay herringbone pavers.
+            base_alb = vec3<f32>(SP_BRICK_PAVER_ALBEDO) * vec3<f32>(1.18, 0.50, 0.34);
+            target_rough = 0.78;
+            n_str = 1.0;
         }
         case RP_MAT_BRICK_RUNNING_BOND: {
             la = CC0_L_RED_BRICKS_04;
-            base_alb = vec3<f32>(SP_BRICK_PAVER_ALBEDO) * vec3<f32>(1.04, 0.66, 0.50);
-            target_rough = 0.76;
+            base_alb = vec3<f32>(SP_BRICK_PAVER_ALBEDO) * vec3<f32>(1.12, 0.50, 0.36);
+            target_rough = 0.78;
             uv_scale = 1.35;
-            n_str = 0.88;
+            n_str = 0.94;
         }
         case RP_MAT_GRANITE_SETT: {
             la = CC0_L_COBBLESTONE_FLOOR_08;
-            base_alb = vec3<f32>(SP_SETT_ALBEDO) * vec3<f32>(0.96, 0.98, 1.02);
-            target_rough = 0.66;
-            n_str = 0.95;
+            // Embarcadero speckled Sierra grey granite cobblestone setts.
+            base_alb = vec3<f32>(SP_SETT_ALBEDO) * vec3<f32>(0.95, 0.98, 1.03);
+            target_rough = 0.64;
+            n_str = 1.05;
         }
         case RP_MAT_COBBLESTONE: {
             la = CC0_L_COBBLESTONE_FLOOR_08;
@@ -1220,15 +1717,59 @@ fn rp_paving_apply(
         let lx = cc0_lmisc(la);
         let rel = clamp(t.alb.rgb / max(lm.rgb, vec3<f32>(1e-3)), vec3<f32>(0.42), vec3<f32>(1.75));
         alb = alb * mix(vec3<f32>(1.0), rel, near_k);
+        let ao_ratio = t.ao / max(lx.y, 0.05);
         rough = clamp(target_rough * mix(1.0, t.rough / max(lx.x, 0.05), 0.65 * near_k), 0.28, 0.98);
-        ao = clamp(mix(1.0, t.ao / max(lx.y, 0.05), 0.75 * near_k), 0.35, 1.0);
+        ao = clamp(mix(1.0, ao_ratio, 0.82 * near_k), 0.30, 1.0);
         if (is_laid) {
+            // Enhance brick/sett masonry character (zero extra texture taps): per-unit kiln/mineral
+            // variation, deeply occluded sandy mortar joints, and foot-burnished crowns catching sun.
+            let joint_k = (1.0 - smoothstep(0.62, 0.92, ao_ratio)) * near_k;
+            let crown_k = smoothstep(0.88, 1.12, ao_ratio) * near_k;
+            let unit_n = (st_noise(world.xz / 0.17 + vec2<f32>(3.7, 9.1)) - 0.5) * 2.0 * wx_keep(0.14, fw);
+            let grain_n = (st_noise(world.xz / 0.032 + vec2<f32>(11.3, 4.7)) - 0.5) * 2.0 * wx_keep(0.03, fw);
+            let is_brick = pave_id == RP_MAT_BRICK_HERRINGBONE || pave_id == RP_MAT_BRICK_RUNNING_BOND;
+            let kiln_tint = select(
+                vec3<f32>(1.0 + unit_n * 0.05, 1.0 + unit_n * 0.04, 1.0 + unit_n * 0.03),
+                vec3<f32>(1.0 + unit_n * 0.10, 1.0 + unit_n * 0.04, 1.0 - unit_n * 0.06),
+                is_brick,
+            );
+            alb = alb * kiln_tint * (1.0 + grain_n * 0.09) * (1.0 + 0.07 * crown_k);
+            let mortar_col = select(vec3<f32>(0.24, 0.23, 0.21), vec3<f32>(0.18, 0.16, 0.14), is_brick);
+            alb = mix(alb, mortar_col, joint_k * 0.45);
+            rough = clamp(mix(rough * mix(1.0, 0.84, crown_k), 0.94, joint_k), 0.32, 0.98);
+            ao = clamp(ao * (1.0 - 0.28 * joint_k), 0.26, 1.0);
             (*s).n = normalize(n_geom + vec3<f32>(t.n.x, 0.0, -t.n.y) * (n_str * near_k));
         } else {
             sp_lean(s, vec2<f32>(t.n.x, -t.n.y) * (n_str * near_k * blend_k));
         }
     } else if (is_laid) {
-        (*s).n = n_geom;
+        if (pave_id == RP_MAT_BRICK_HERRINGBONE) {
+            let pr = rp_proc_brick_herringbone(world.xz, fw);
+            alb = pr.alb;
+            rough = pr.rough;
+            ao = pr.ao;
+            (*s).n = normalize(n_geom + vec3<f32>(pr.n_off.x, 0.0, pr.n_off.y));
+        } else if (pave_id == RP_MAT_BRICK_RUNNING_BOND) {
+            let pr = rp_proc_brick_running_bond(world.xz, fw);
+            alb = pr.alb;
+            rough = pr.rough;
+            ao = pr.ao;
+            (*s).n = normalize(n_geom + vec3<f32>(pr.n_off.x, 0.0, pr.n_off.y));
+        } else if (pave_id == RP_MAT_GRANITE_SETT || pave_id == RP_MAT_COBBLESTONE) {
+            let pr = rp_proc_granite_sett(world.xz, fw, pave_id == RP_MAT_COBBLESTONE);
+            alb = pr.alb;
+            rough = pr.rough;
+            ao = pr.ao;
+            (*s).n = normalize(n_geom + vec3<f32>(pr.n_off.x, 0.0, pr.n_off.y));
+        } else if (pave_id == RP_MAT_CONCRETE_PAVERS) {
+            let pr = rp_proc_concrete_pavers(world.xz, fw);
+            alb = pr.alb;
+            rough = pr.rough;
+            ao = pr.ao;
+            (*s).n = normalize(n_geom + vec3<f32>(pr.n_off.x, 0.0, pr.n_off.y));
+        } else {
+            (*s).n = n_geom;
+        }
     }
 
     (*s).albedo = mix((*s).albedo, alb, blend_k);
@@ -1475,6 +2016,157 @@ mod tests {
         }
     }
 
+    /// (`--lane-wear`) the mark model drawn as the shader draws it comes to the photograph's
+    /// density across the lane (16 marks a metre, photo C), each mark's tone inside the measured
+    /// pair; off by default; the city street shader validates with it on and off.
+    #[test]
+    fn lane_wear_model_matches_the_measurement() {
+        use crate::look::{CITY_STREET, ShaderFeatures, city_shader_source_class, with_shader_features};
+        let share = lane_streak_share();
+        assert!(share > 0.0 && share < 1.0, "share {share}");
+        assert!(LANE_STREAK_TONE[1] < LANE_STREAK_TONE[0] && LANE_STREAK_TONE[0] < 1.0);
+        // count marks under a line across a 1.5 m lane at random places along it: two bundles,
+        // one mark in `share` of the cells, present where its extent covers the line
+        let mut seed = 777u64;
+        let mut r = || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let (width, trials) = (1.5, 40_000);
+        let cells = (width / LANE_STREAK_CELL_M).round() as usize;
+        let mut marks = 0usize;
+        for _ in 0..trials {
+            let lu = r() * LANE_STREAK_RUN_M;
+            for _bundle in 0..2 {
+                for _ in 0..cells {
+                    if r() < share {
+                        let a0 = r() * LANE_STREAK_START * LANE_STREAK_RUN_M;
+                        let a1 = a0 + (LANE_STREAK_LEN[0] + r() * (LANE_STREAK_LEN[1] - LANE_STREAK_LEN[0])) * LANE_STREAK_RUN_M;
+                        let f = LANE_STREAK_FADE_M;
+                        let s = |e0: f64, e1: f64, x: f64| {
+                            let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+                            t * t * (3.0 - 2.0 * t)
+                        };
+                        if s(a0, a0 + f, lu) * (1.0 - s(a1 - f, a1, lu)) > 0.5 {
+                            marks += 1;
+                        }
+                    }
+                }
+            }
+        }
+        let per_m = marks as f64 / trials as f64 / width;
+        assert!((per_m - LANE_STREAK_PER_M).abs() < 1.5, "model {per_m:.2} marks/m vs measured {LANE_STREAK_PER_M}");
+        assert!(!lane_wear(), "--lane-wear is opt-in");
+        for on in [false, true] {
+            with_lane_wear(on, || {
+                assert!(wgsl().contains(&format!("const SF_LANE_WEAR: bool = {on};")));
+                with_shader_features(ShaderFeatures { street_pbr: true, ..ShaderFeatures::NONE }, || {
+                    let src = city_shader_source_class(CITY_STREET);
+                    let module = wgpu::naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("lane-wear {on}: {}", e.emit_to_string(&src)));
+                    wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all())
+                        .validate(&module)
+                        .unwrap_or_else(|e| panic!("lane-wear {on}: {e:?}"));
+                    assert!(src.contains("sp_lane_wear(&s,"));
+                });
+            });
+        }
+    }
+
+    /// (`--slab-pours`) the measured table: rising, mean 1 (the walk's mean albedo kept, so the
+    /// validator's ranges and the asphalt-to-walk ratio hold), and the model's slab-to-slab spread
+    /// near the photographs' pooled 0.275 (R2 + B); off by default; the city street shader
+    /// validates with it on and off.
+    #[test]
+    fn slab_pours_model_matches_the_measurement() {
+        use crate::look::{CITY_STREET, ShaderFeatures, WALK_RELIEF, city_shader_source_class, with_shader_features};
+        assert!(SLAB_POUR_Q.windows(2).all(|w| w[0] < w[1]));
+        let n = 200_000;
+        let mean = (0..n).map(|i| slab_pour_q((i as f64 + 0.5) / n as f64)).sum::<f64>() / n as f64;
+        assert!((mean - 1.0).abs() < 0.01, "table mean {mean}");
+        // the model drawn as the shader draws it (a cheap LCG for the hashes): runs of tones, a share apart
+        let mut seed = 12345u64;
+        let mut u = || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let half = 3f64.sqrt() * SLAB_POUR_RUN_CV;
+        let mut v = Vec::new();
+        for _ in 0..20_000 {
+            let run = slab_pour_q(u());
+            for _ in 0..5 {
+                v.push(if u() < SLAB_POUR_PATCH_SHARE { slab_pour_q(u()) } else { run * (1.0 + (2.0 * u() - 1.0) * half) });
+            }
+        }
+        let m = v.iter().sum::<f64>() / v.len() as f64;
+        let cv = (v.iter().map(|x| (x - m).powi(2)).sum::<f64>() / v.len() as f64).sqrt() / m;
+        assert!((cv - 0.275).abs() < 0.04, "model cv {cv} vs measured 0.275");
+        assert!(!slab_pours(), "--slab-pours is opt-in");
+        for on in [false, true] {
+            with_slab_pours(on, || {
+                assert!(wgsl().contains(&format!("const SF_SLAB_POURS: bool = {on};")));
+                with_shader_features(ShaderFeatures { street_pbr: true, street: WALK_RELIEF, ..ShaderFeatures::NONE }, || {
+                    let src = city_shader_source_class(CITY_STREET);
+                    let module = wgpu::naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("slab-pours {on}: {}", e.emit_to_string(&src)));
+                    wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all())
+                        .validate(&module)
+                        .unwrap_or_else(|e| panic!("slab-pours {on}: {e:?}"));
+                    assert!(src.contains("fn sp_pour_tone("));
+                });
+            });
+        }
+    }
+
+    /// (`--brick-tone`) the readings are luminance-normalised, the real brick sits in its measured
+    /// band against its concrete and ours is more orange; the fix keeps the tone's luminance and
+    /// moves its B/R by real over ours; the albedo is the measured lightness of the aged walk's;
+    /// off by default, the shader constants follow the switch and the street shader validates both ways.
+    #[test]
+    fn brick_tone_matches_the_measurement() {
+        use crate::look::{CITY_STREET, ShaderFeatures, PLAZA_SETTS, city_shader_source_class, with_shader_features};
+        let y = |c: [f64; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+        let br = |c: [f64; 3]| c[2] / c[0];
+        for c in [BRICK_OVER_CONCRETE_REAL, BRICK_OVER_KERB_OURS, BRICK_OVER_KERB_OURS_PASS2] {
+            assert!((y(c) - 1.0).abs() < 0.04, "{c:?}");
+        }
+        assert!(br(BRICK_OVER_CONCRETE_REAL) > 0.33 && br(BRICK_OVER_CONCRETE_REAL) < 0.51);
+        assert!(br(BRICK_OVER_KERB_OURS) < 0.33);
+        assert!(BRICK_OVER_CONCRETE_Y_REAL > 0.40 && BRICK_OVER_CONCRETE_Y_REAL < 0.61);
+        let t = plaza_brick_linear();
+        let x = brick_tone_fix();
+        let tx: [f64; 3] = std::array::from_fn(|i| t[i] * x[i]);
+        assert!((y(tx) - y(t)).abs() < 1e-9);
+        // each pass moves B/R and G/R by real over that pass's reading
+        let gr = |c: [f64; 3]| c[1] / c[0];
+        let want = br(t) * br(BRICK_OVER_CONCRETE_REAL) / br(BRICK_OVER_KERB_OURS) * br(BRICK_OVER_CONCRETE_REAL) / br(BRICK_OVER_KERB_OURS_PASS2);
+        let want_g = gr(t) * gr(BRICK_OVER_CONCRETE_REAL) / gr(BRICK_OVER_KERB_OURS) * gr(BRICK_OVER_CONCRETE_REAL) / gr(BRICK_OVER_KERB_OURS_PASS2);
+        assert!((gr(tx) - want_g).abs() < 1e-9, "{} vs {want_g}", gr(tx));
+        // the first pass left green short (G/R under the real's) and B/R in the real band
+        assert!(gr(BRICK_OVER_KERB_OURS_PASS2) < gr(BRICK_OVER_CONCRETE_REAL));
+        assert!((br(BRICK_OVER_KERB_OURS_PASS2) - br(BRICK_OVER_CONCRETE_REAL)).abs() < 0.03);
+        assert!((br(tx) - want).abs() < 1e-9, "{} vs {want}", br(tx));
+        assert!(br(tx) > br(t));
+        assert!((brick_tone_albedo() - BRICK_OVER_CONCRETE_Y_REAL * crate::look::CONCRETE_AGED_ALBEDO).abs() < 1e-12);
+        assert!(brick_tone_albedo() < BRICK_PAVER_ALBEDO);
+        assert!(!brick_tone(), "--brick-tone is opt-in");
+        assert_eq!(brick_paver_albedo(), BRICK_PAVER_ALBEDO);
+        for on in [false, true] {
+            with_brick_tone(on, || {
+                let w = wgsl();
+                assert!(w.contains(&format!("const SF_BRICK_TONE: bool = {on};")));
+                assert_eq!(w.contains("const SP_BRICK_TONE_FIX: vec3<f32> = vec3<f32>(1.000000, 1.000000, 1.000000);"), !on);
+                assert_eq!(brick_paver_albedo(), if on { brick_tone_albedo() } else { BRICK_PAVER_ALBEDO });
+                with_shader_features(ShaderFeatures { street_pbr: true, street: PLAZA_SETTS, ..ShaderFeatures::NONE }, || {
+                    let src = city_shader_source_class(CITY_STREET);
+                    let module = wgpu::naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("brick-tone {on}: {}", e.emit_to_string(&src)));
+                    wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all())
+                        .validate(&module)
+                        .unwrap_or_else(|e| panic!("brick-tone {on}: {e:?}"));
+                    assert!(src.contains("SP_BRICK_TONE_FIX / max(ST_CONCRETE_BASE"));
+                });
+            });
+        }
+    }
+
     #[test]
     fn real_paving_shaders_validate_on_and_off() {
         use crate::look::{
@@ -1499,6 +2191,8 @@ mod tests {
             let w = wgsl();
             assert!(w.contains("const SF_REAL_PAVING: bool = false;"), "off must emit SF_REAL_PAVING = false");
             assert!(!w.contains("switch (pave_id)"), "off must omit real-paving switch body (zero Metal IR cost)");
+            assert!(!w.contains("fn rp_proc_brick_herringbone("), "off must omit procedural brick PBR (bit-identical medium)");
+            assert!(!w.contains("fn rp_proc_granite_sett("), "off must omit procedural granite sett PBR (bit-identical medium)");
             for f in [
                 ShaderFeatures::NONE,
                 ShaderFeatures { street: STREETSCAPE_LOOK, ..ShaderFeatures::NONE },
@@ -1562,6 +2256,8 @@ mod tests {
                     ] {
                         let s = city_shader_source_class(class);
                         assert!(s.contains("fn rp_paving_apply("), "{name}: missing rp_paving_apply");
+                        assert!(s.contains("fn rp_proc_brick_herringbone("), "{name}: missing procedural herringbone brick PBR");
+                        assert!(s.contains("fn rp_proc_granite_sett("), "{name}: missing procedural granite sett PBR");
                         assert!(s.contains("fn rp_curb_apply("), "{name}: missing rp_curb_apply");
                         assert!(s.contains("switch (pave_id)"), "{name}: missing active real-paving switch");
                         validate(&format!("real-paving-on-{name}"), &s);

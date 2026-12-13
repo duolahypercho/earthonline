@@ -608,6 +608,65 @@ pub fn more_idles() -> bool {
     MORE.load(Ordering::Relaxed)
 }
 
+static PLAYER_STANCE: AtomicBool = AtomicBool::new(false);
+
+/// `--player-stance` (off by default): the player's body (and a capture's
+/// standing subject) stands in the crowd's standing repertoire (every baked
+/// `Idle` and `Wait` loop: `ROLES`' and, with `--people-idles`, `MORE_IDLES`')
+/// instead of always the first idle loop (`idle-a`). A new stance is drawn
+/// each time the body sets off walking, so it shows behind the walk-to-stand
+/// blend at the next stop (no stance-to-stance pop). Off: `idle-a`, as before.
+pub fn set_player_stance(on: bool) {
+    PLAYER_STANCE.store(on, Ordering::Relaxed);
+}
+
+pub fn player_stance() -> bool {
+    PLAYER_STANCE.load(Ordering::Relaxed)
+}
+
+static PLAYER_STANCE_N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// (`--player-stance`) The player's current stance number (`stance_loop`'s `n`):
+/// the locomotion bumps it as the body sets off, a capture sets one a shot.
+pub fn set_player_stance_n(n: u64) {
+    PLAYER_STANCE_N.store(n, Ordering::Relaxed);
+}
+
+pub fn player_stance_n() -> u64 {
+    PLAYER_STANCE_N.load(Ordering::Relaxed)
+}
+
+/// The key the player's stances are drawn under.
+pub const PLAYER_STANCE_KEY: &str = "player";
+
+/// (`--player-stance`) The player's standing loop now (slot, loop), or None
+/// with the switch off or nothing baked (the caller keeps `idle-a`).
+pub fn player_stance_loop(m: &MotionMeta) -> Option<(usize, usize)> {
+    if !player_stance() {
+        return None;
+    }
+    stance_loop(m, PLAYER_STANCE_KEY, player_stance_n())
+}
+
+/// The loops a player's stance is drawn from: every baked `Idle` and `Wait`
+/// loop (slot, loop), in table order.
+pub fn stance_loops(m: &MotionMeta) -> Vec<(usize, usize)> {
+    (1..CLIPS)
+        .flat_map(|s| m.loops[s].iter().enumerate().filter(|(_, l)| matches!(l.family, Family::Idle | Family::Wait)).map(move |(i, _)| (s, i)))
+        .collect()
+}
+
+/// (`--player-stance`) The `n`-th stance of the body keyed `key`, one of
+/// `stance_loops` drawn by `keyed_random`; None when none is baked.
+pub fn stance_loop(m: &MotionMeta, key: &str, n: u64) -> Option<(usize, usize)> {
+    let all = stance_loops(m);
+    if all.is_empty() {
+        return None;
+    }
+    let r = eo_sim::rng::keyed_random(key, &format!("player-stance-{n}"));
+    Some(all[((r * all.len() as f64) as usize).min(all.len() - 1)])
+}
+
 /// The clip files a role reads.
 pub fn clip_file(id: &str) -> String {
     format!("objects/{id}/{id}.glb")
@@ -1894,6 +1953,23 @@ mod tests {
         m.person_group = vec![0];
         m.group_walk = vec![vec![[1.4, 1.3], [1.4, 1.25], [1.4, 1.35], [0.8, 0.7], [1.3, 1.2]]];
         m
+    }
+
+    /// (`--player-stance`) The stances come only from the `Idle` and `Wait`
+    /// loops, reach every one of them over the draws, and are the same each run;
+    /// with the switch off the player keeps `idle-a` (None).
+    #[test]
+    fn player_stances_draw_the_standing_repertoire() {
+        let mut m = meta();
+        m.loops[2] = vec![LoopMeta { role: "talk".into(), family: Family::Talk, first: 0, frames: 60, seconds: 6.0, ..Default::default() }];
+        assert_eq!(stance_loops(&m), vec![(1, 0), (1, 1)]);
+        let picks: Vec<_> = (0..64).map(|n| stance_loop(&m, PLAYER_STANCE_KEY, n).unwrap()).collect();
+        assert!(picks.iter().all(|p| p.0 == 1), "a stance outside the Idle and Wait loops: {picks:?}");
+        assert!(picks.contains(&(1, 0)) && picks.contains(&(1, 1)), "a stance never drawn: {picks:?}");
+        assert_eq!(picks, (0..64).map(|n| stance_loop(&m, PLAYER_STANCE_KEY, n).unwrap()).collect::<Vec<_>>());
+        set_player_stance(false);
+        assert_eq!(player_stance_loop(&m), None);
+        assert_eq!(stance_loop(&MotionMeta::default(), PLAYER_STANCE_KEY, 0), None);
     }
 
     #[test]

@@ -101,6 +101,21 @@ impl Manifest {
     }
 }
 
+static FALLBACK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// `--sign-art-fallback` (eo-app: on with `--streetscape` unless `--no-sign-art-fallback`; off by
+/// default): without the official sign art, [`SignArt::load_default`] draws the arm name blades
+/// with the procedural fallback (system or bundled font). Off: no art, the blades not drawn, as
+/// before the global street creator's merge.
+pub fn set_fallback(on: bool) {
+    FALLBACK.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether `--sign-art-fallback` is on.
+pub fn fallback() -> bool {
+    FALLBACK.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// The art's folder this run: the one `EO_SIGN_ART_ROOT` names, else
 /// `<repo>/external/sign-art`; None when neither is known (the drawn faces stay).
 pub fn root() -> Option<PathBuf> {
@@ -144,6 +159,8 @@ pub struct SignArt {
     pub calibration: Vec<(String, String, f64)>,
     /// SHA-256 over the manifest and every file digest (part of the atlas cache key).
     pub digest: String,
+    /// True when constructed via [`SignArt::load_fallback`] without `external/sign-art`.
+    fallback: bool,
 }
 
 fn colour(s: &str) -> Result<[u8; 4]> {
@@ -186,23 +203,92 @@ impl SignArt {
         }
         let regular = font("regular")?;
         let regular_strokes = stroke_shares(&regular)?;
-        let mut art = SignArt { root: root.to_path_buf(), svgs, fonts, bold: font("bold")?, semibold: font("semibold")?, regular, regular_strokes, palette, series: HashMap::new(), calibration: vec![], digest: sha256_hex(&d) };
+        let mut art = SignArt { root: root.to_path_buf(), svgs, fonts, bold: font("bold")?, semibold: font("semibold")?, regular, regular_strokes, palette, series: HashMap::new(), calibration: vec![], digest: sha256_hex(&d), fallback: false };
         art.calibrate(&man.raw["seriesCalibration"])?;
         Ok(art)
     }
 
-    /// [`SignArt::load`] from [`root`]; None (and one line on stderr) when the
-    /// folder is missing or any file fails its check: the drawings stay.
+    /// True when this instance is the built-in procedural fallback (no `external/sign-art` SVGs).
+    pub fn is_fallback(&self) -> bool {
+        self.fallback
+    }
+
+    /// Procedural fallback [`SignArt`] using system sans-serif fonts (or the bundled fallback font)
+    /// and the tracked FHWA palette from `sign-art-manifest.json`, so overhead green CA MUTCD D3-1
+    /// street-name blades (`"The Embarcadero"`, `"Mission St"`, etc.) and highway guide/clearance
+    /// plates always render crisply even when optional `external/sign-art` downloads are absent.
+    pub fn load_fallback() -> Option<Self> {
+        const FALLBACK_FONT: &[u8] = include_bytes!("../../assets/fonts/kenpixel.ttf");
+        let (fonts, reg_bytes, bold_bytes) = match Fonts::system() {
+            Ok(f) => {
+                let rb = std::fs::read(&f.regular_file).ok()?;
+                let bb = std::fs::read(&f.bold_file).ok()?;
+                (f, rb, bb)
+            }
+            Err(_) => {
+                let f = Fonts::from_bytes(
+                    FALLBACK_FONT.to_vec(),
+                    FALLBACK_FONT.to_vec(),
+                    PathBuf::from("builtin:kenpixel.ttf"),
+                    PathBuf::from("builtin:kenpixel.ttf"),
+                )
+                .ok()?;
+                (f, FALLBACK_FONT.to_vec(), FALLBACK_FONT.to_vec())
+            }
+        };
+        let man = Manifest::get();
+        let mut palette = HashMap::new();
+        if let Some(obj) = man.raw["palette"].as_object() {
+            for (k, v) in obj {
+                if let Ok(c) = colour(v["hex"].as_str().unwrap_or_default()) {
+                    palette.insert(k.clone(), c);
+                }
+            }
+        }
+        let regular = FontVec::try_from_vec(reg_bytes).ok()?;
+        let bold = FontVec::try_from_vec(bold_bytes.clone()).ok()?;
+        let semibold = FontVec::try_from_vec(bold_bytes).ok()?;
+        let regular_strokes = stroke_shares(&regular).unwrap_or([0.12, 0.12]);
+        let digest = sha256_hex(format!("fallback:{}:{}", MANIFEST_JSON.len(), fonts.digest).as_bytes());
+        Some(SignArt {
+            root: PathBuf::from("builtin:fallback"),
+            svgs: HashMap::new(),
+            fonts,
+            bold,
+            semibold,
+            regular,
+            regular_strokes,
+            palette,
+            series: HashMap::new(),
+            calibration: vec![],
+            digest,
+            fallback: true,
+        })
+    }
+
+    /// [`SignArt::load`] from [`root`]; when the external sign-art folder is missing or unverified,
+    /// with `--sign-art-fallback` ([`set_fallback`]) returns [`SignArt::load_fallback`] so overhead
+    /// D3-1 street-name blades still cook while inventory sign atlases keep their drawn faces
+    /// (`is_fallback()`); without it None (and one line on stderr): the drawings stay, as before
+    /// the global street creator's merge.
     pub fn load_default() -> Option<Self> {
         let Some(r) = root() else {
-            eprintln!("eo-props: official sign art not used (no sign art folder: {}); the sign atlases keep the drawn faces", eo_data::external::SIGN_ART.looked_in());
-            return None;
+            if !fallback() {
+                eprintln!("eo-props: official sign art not used (no sign art folder: {}); the sign atlases keep the drawn faces", eo_data::external::SIGN_ART.looked_in());
+                return None;
+            }
+            eprintln!("eo-props: official sign art not used (no sign art folder: {}); using procedural D3-1 blade fallback", eo_data::external::SIGN_ART.looked_in());
+            return Self::load_fallback();
         };
         match Self::load(&r) {
             Ok(a) => Some(a),
-            Err(e) => {
+            Err(e) if !fallback() => {
                 eprintln!("eo-props: official sign art not used ({e:#}); the sign atlases keep the drawn faces (fetch it with `python3 scripts/setup-assets.py --only sign-art`, or point EO_SIGN_ART_ROOT at a copy)");
                 None
+            }
+            Err(e) => {
+                eprintln!("eo-props: official sign art not used ({e:#}); using procedural D3-1 blade fallback (fetch full set with `python3 scripts/setup-assets.py --only sign-art`, or point EO_SIGN_ART_ROOT at a copy)");
+                Self::load_fallback()
             }
         }
     }
@@ -663,7 +749,219 @@ impl SignArt {
         Ok([w.max(2.0 * h), h])
     }
 
+    /// Draw a Caltrans green highway guide sign (`"HWY:101 NORTH RIGHT LANE"`, `bayshore_hairball`
+    /// Pin ⑥) into `dest = [x, y, w, h]` (px): FHWA green field, crisp white rounded border,
+    /// US-101 shield with bold black `"101"`, `"NORTH"` beside the shield, `"RIGHT LANE"` and a
+    /// right-branch directional arrow below.
+    pub fn highway_guide_sign(&self, pix: &mut Pixmap, legend: &str, dest: [f64; 4]) -> Result<()> {
+        let [dx, dy, dw, dh] = dest;
+        let green = self.colour("green").unwrap_or([0, 107, 84, 255]);
+        let white = self.colour("white").unwrap_or([245, 246, 244, 255]);
+        let black = self.colour("black").unwrap_or([18, 20, 22, 255]);
+        let paint_of = |c: [u8; 4]| {
+            let mut p = Paint::default();
+            p.anti_alias = true;
+            p.set_color_rgba8(c[0], c[1], c[2], c[3]);
+            p
+        };
+        let outer_r = (dw.min(dh) * 0.08) as f32;
+        let border = dw.min(dh) * 0.036;
+        if let Some(p) = round_rect(dx as f32, dy as f32, (dx + dw) as f32, (dy + dh) as f32, outer_r, outer_r) {
+            pix.fill_path(&p, &paint_of(green), FillRule::Winding, Transform::identity(), None);
+        }
+        if let Some(p) = round_rect(
+            (dx + border * 0.55) as f32,
+            (dy + border * 0.55) as f32,
+            (dx + dw - border * 0.55) as f32,
+            (dy + dh - border * 0.55) as f32,
+            (outer_r * 0.85).max(1.0),
+            (outer_r * 0.85).max(1.0),
+        ) {
+            pix.fill_path(&p, &paint_of(white), FillRule::Winding, Transform::identity(), None);
+        }
+        if let Some(p) = round_rect(
+            (dx + border * 1.45) as f32,
+            (dy + border * 1.45) as f32,
+            (dx + dw - border * 1.45) as f32,
+            (dy + dh - border * 1.45) as f32,
+            (outer_r * 0.60).max(1.0),
+            (outer_r * 0.60).max(1.0),
+        ) {
+            pix.fill_path(&p, &paint_of(green), FillRule::Winding, Transform::identity(), None);
+        }
+
+        let body = legend.strip_prefix("HWY:").unwrap_or(legend).trim();
+        let parts: Vec<&str> = body.split_whitespace().collect();
+        let route_num = parts.first().copied().unwrap_or("101");
+        let dir_word = parts.get(1).copied().unwrap_or("NORTH");
+        let sub_line = if parts.len() > 2 { parts[2..].join(" ") } else { "RIGHT LANE".to_string() };
+
+        // Top-left white US Route shield (`101`) with black outline + bold black digits.
+        let sx = dx + dw * 0.11;
+        let sy = dy + dh * 0.12;
+        let sw = dw * 0.34;
+        let sh = dh * 0.34;
+        let mut pb = PathBuilder::new();
+        pb.move_to((sx + sw * 0.14) as f32, sy as f32);
+        pb.line_to((sx + sw * 0.50) as f32, (sy + sh * 0.10) as f32);
+        pb.line_to((sx + sw * 0.86) as f32, sy as f32);
+        pb.line_to((sx + sw) as f32, (sy + sh * 0.24) as f32);
+        pb.line_to((sx + sw * 0.94) as f32, (sy + sh * 0.72) as f32);
+        pb.line_to((sx + sw * 0.50) as f32, (sy + sh) as f32);
+        pb.line_to((sx + sw * 0.06) as f32, (sy + sh * 0.72) as f32);
+        pb.line_to(sx as f32, (sy + sh * 0.24) as f32);
+        pb.close();
+        if let Some(shield) = pb.finish() {
+            pix.fill_path(&shield, &paint_of(white), FillRule::Winding, Transform::identity(), None);
+        }
+        self.text(
+            pix,
+            route_num,
+            "bold",
+            sh * 0.46,
+            0.85,
+            None,
+            sx + sw * 0.50,
+            sy + sh * 0.27,
+            black,
+            Some(sw * 0.80),
+        );
+        // Cardinal direction (`NORTH`) beside the shield.
+        self.text(
+            pix,
+            dir_word,
+            "bold",
+            dh * 0.155,
+            0.90,
+            None,
+            dx + dw * 0.69,
+            dy + dh * 0.22,
+            white,
+            Some(dw * 0.42),
+        );
+        // Bottom action legend (`RIGHT LANE`).
+        self.text(
+            pix,
+            &sub_line,
+            "bold",
+            dh * 0.155,
+            0.88,
+            None,
+            dx + dw * 0.50,
+            dy + dh * 0.54,
+            white,
+            Some(dw * 0.82),
+        );
+        // Crisp white directional arrow pointing down-right along bottom panel.
+        let ax0 = dx + dw * 0.36;
+        let ax1 = dx + dw * 0.64;
+        let ay = dy + dh * 0.80;
+        let ah = dh * 0.048;
+        let mut apb = PathBuilder::new();
+        apb.move_to(ax0 as f32, (ay - ah * 0.55) as f32);
+        apb.line_to((ax1 - dw * 0.10) as f32, (ay - ah * 0.55) as f32);
+        apb.line_to((ax1 - dw * 0.10) as f32, (ay - ah * 1.45) as f32);
+        apb.line_to(ax1 as f32, ay as f32);
+        apb.line_to((ax1 - dw * 0.10) as f32, (ay + ah * 1.45) as f32);
+        apb.line_to((ax1 - dw * 0.10) as f32, (ay + ah * 0.55) as f32);
+        apb.line_to(ax0 as f32, (ay + ah * 0.55) as f32);
+        apb.close();
+        if let Some(arrow) = apb.finish() {
+            pix.fill_path(&arrow, &paint_of(white), FillRule::Winding, Transform::identity(), None);
+        }
+        Ok(())
+    }
+
+    /// Draw a CA MUTCD W12-2 yellow low-clearance diamond (`"CLR:15'-5\""`, `bayshore_hairball`
+    /// Pin ⑥) into `dest = [x, y, w, h]` (px): transparent exterior corners (alpha-tested cleanly),
+    /// highway-yellow diamond, black inset border, bold black clearance text, and top/bottom black
+    /// vertical clearance triangles.
+    pub fn low_clearance_sign(&self, pix: &mut Pixmap, legend: &str, dest: [f64; 4]) -> Result<()> {
+        let [dx, dy, dw, dh] = dest;
+        let yellow = self.colour("yellow").unwrap_or([242, 188, 12, 255]);
+        let black = self.colour("black").unwrap_or([18, 20, 22, 255]);
+        let paint_of = |c: [u8; 4]| {
+            let mut p = Paint::default();
+            p.anti_alias = true;
+            p.set_color_rgba8(c[0], c[1], c[2], c[3]);
+            p
+        };
+        let cx = dx + dw * 0.5;
+        let cy = dy + dh * 0.5;
+        let diamond = |scale: f64| {
+            let rx = dw * 0.48 * scale;
+            let ry = dh * 0.48 * scale;
+            let mut pb = PathBuilder::new();
+            pb.move_to(cx as f32, (cy - ry) as f32);
+            pb.line_to((cx + rx) as f32, cy as f32);
+            pb.line_to(cx as f32, (cy + ry) as f32);
+            pb.line_to((cx - rx) as f32, cy as f32);
+            pb.close();
+            pb.finish()
+        };
+        if let Some(p) = diamond(1.0) {
+            pix.fill_path(&p, &paint_of(yellow), FillRule::Winding, Transform::identity(), None);
+        }
+        if let Some(p) = diamond(0.93) {
+            pix.fill_path(&p, &paint_of(black), FillRule::Winding, Transform::identity(), None);
+        }
+        if let Some(p) = diamond(0.87) {
+            pix.fill_path(&p, &paint_of(yellow), FillRule::Winding, Transform::identity(), None);
+        }
+        // Top downward-pointing black clearance triangle + bottom upward-pointing triangle.
+        let tri_w = dw * 0.11;
+        let tri_h = dh * 0.11;
+        let mut t1 = PathBuilder::new();
+        t1.move_to((cx - tri_w) as f32, (cy - dh * 0.31) as f32);
+        t1.line_to((cx + tri_w) as f32, (cy - dh * 0.31) as f32);
+        t1.line_to(cx as f32, (cy - dh * 0.31 + tri_h) as f32);
+        t1.close();
+        if let Some(p) = t1.finish() {
+            pix.fill_path(&p, &paint_of(black), FillRule::Winding, Transform::identity(), None);
+        }
+        let mut t2 = PathBuilder::new();
+        t2.move_to((cx - tri_w) as f32, (cy + dh * 0.31) as f32);
+        t2.line_to((cx + tri_w) as f32, (cy + dh * 0.31) as f32);
+        t2.line_to(cx as f32, (cy + dh * 0.31 - tri_h) as f32);
+        t2.close();
+        if let Some(p) = t2.finish() {
+            pix.fill_path(&p, &paint_of(black), FillRule::Winding, Transform::identity(), None);
+        }
+        let body = legend.strip_prefix("CLR:").unwrap_or(legend).trim();
+        let cap_px = dh * 0.21;
+        self.text(
+            pix,
+            body,
+            "bold",
+            cap_px,
+            0.86,
+            None,
+            cx,
+            cy - cap_px * 0.50,
+            black,
+            Some(dw * 0.62),
+        );
+        Ok(())
+    }
+
     fn blade_geometry(&self) -> Result<Blade> {
+        if self.fallback {
+            // CA MUTCD / FHWA D3-1a overhead street-name blade proportions using the tracked
+            // FHWA palette (`#006f53` green field, `#ffffff` border & mixed-case legend).
+            let green = self.colour("green").unwrap_or([0, 111, 83, 255]);
+            let border = self.colour("white").unwrap_or([255, 255, 255, 255]);
+            return Ok(Blade {
+                green,
+                border,
+                inset: 0.0625,
+                outer_r: 0.125,
+                inner_r: 0.078,
+                cap: 0.56,
+                factor: 0.85,
+                margin: 0.14,
+                cap_offset: 0.0,
+            });
+        }
         let m = Manifest::get();
         let sn = &m.raw["streetName"];
         let svg = self.svg(sn["svg"].as_str().ok_or_else(|| anyhow!("streetName.svg"))?)?;

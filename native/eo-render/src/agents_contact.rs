@@ -7,20 +7,37 @@
 //! agents' module, pipelines and frame are as before.
 
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// (`--people-depth-contact`) frames the people's depth contact was drawn, and
+/// frames it was not because the depth or the target could not be read (the
+/// fallback: no contact at all, since the city pass's quad is off with it).
+static PEOPLE_DEPTH_DRAWN: AtomicU64 = AtomicU64::new(0);
+static PEOPLE_DEPTH_UNREAD: AtomicU64 = AtomicU64::new(0);
+
+/// (`--people-depth-contact`) (frames drawn, frames skipped for an unreadable depth or target).
+pub fn people_depth_frames() -> (u64, u64) {
+    (PEOPLE_DEPTH_DRAWN.load(Ordering::Relaxed), PEOPLE_DEPTH_UNREAD.load(Ordering::Relaxed))
+}
 
 /// The pass's pipeline (in the agents' draw module and layout, with the
 /// depth as group 3) and the depth's bind group, kept while the depth
 /// texture is the same.
 pub(crate) struct Contact {
-    pipeline: wgpu::RenderPipeline,
+    /// (`--car-contact`) the cars' boxes; None without it.
+    pipeline: Option<wgpu::RenderPipeline>,
+    /// (`--people-depth-contact`) the people's boxes round the feet
+    /// (people_contact_depth.wgsl); None without it.
+    people: Option<wgpu::RenderPipeline>,
     bgl: wgpu::BindGroupLayout,
     bind: Mutex<Option<(wgpu::Texture, wgpu::BindGroup)>>,
 }
 
 impl Contact {
     /// `module`: the agents' draw module with agents_contact.wgsl appended;
-    /// `groups`: its groups 0..2 (the agents' draw group, the look's, the agent data).
-    pub(crate) fn new(device: &wgpu::Device, module: &wgpu::ShaderModule, groups: [&wgpu::BindGroupLayout; 3]) -> Self {
+    /// `groups`: its groups 0..2 (the agents' draw group, the look's, the agent data);
+    /// `cars`, `people`: which of the two pipelines to make (the module holds their entry points).
+    pub(crate) fn new(device: &wgpu::Device, module: &wgpu::ShaderModule, groups: [&wgpu::BindGroupLayout; 3], cars: bool, people: bool) -> Self {
         let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("agent-contact-bgl"),
             entries: &[wgpu::BindGroupLayoutEntry {
@@ -40,24 +57,26 @@ impl Contact {
             color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::Src, operation: wgpu::BlendOperation::Add },
             alpha: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add },
         };
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("agent-contact"),
+        let make = |label: &str, vs: &str, fs: &str| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(label),
             layout: Some(&layout),
-            vertex: wgpu::VertexState { module, entry_point: Some("ag_contact_vs"), compilation_options: Default::default(), buffers: &[] },
+            vertex: wgpu::VertexState { module, entry_point: Some(vs), compilation_options: Default::default(), buffers: &[] },
             // the box's back faces: every pixel whose ray crosses the box, once, the eye inside it or not.
             primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: Some(wgpu::Face::Front), ..Default::default() },
             depth_stencil: None,
             multisample: Default::default(),
             fragment: Some(wgpu::FragmentState {
                 module,
-                entry_point: Some("ag_contact_fs"),
+                entry_point: Some(fs),
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState { format: crate::look::HDR_FORMAT, blend: Some(multiply), write_mask: wgpu::ColorWrites::ALL })],
             }),
             multiview_mask: None,
             cache: None,
         });
-        Self { pipeline, bgl, bind: Mutex::new(None) }
+        let pipeline = cars.then(|| make("agent-contact", "ag_contact_vs", "ag_contact_fs"));
+        let people = people.then(|| make("people-depth-contact", "people_depth_contact_vs", "people_depth_contact_fs"));
+        Self { pipeline, people, bgl, bind: Mutex::new(None) }
     }
 
     /// Whether the pass can read this depth (single-sample, sampleable).
@@ -70,8 +89,17 @@ impl Contact {
     /// `draw_bg` and `data_bg` the agents' groups 0 and 2 (the look binds 1).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn encode(&self, device: &wgpu::Device, enc: &mut wgpu::CommandEncoder, draw_bg: &wgpu::BindGroup, data_bg: &wgpu::BindGroup, look: &crate::look::LookGpu, hdr: &wgpu::TextureView, depth: &wgpu::TextureView, count: u32) {
-        if count == 0 || !Self::reads(depth) || hdr.texture().sample_count() != 1 {
+        if count == 0 {
             return;
+        }
+        if !Self::reads(depth) || hdr.texture().sample_count() != 1 {
+            if self.people.is_some() {
+                PEOPLE_DEPTH_UNREAD.fetch_add(1, Ordering::Relaxed);
+            }
+            return;
+        }
+        if self.people.is_some() {
+            PEOPLE_DEPTH_DRAWN.fetch_add(1, Ordering::Relaxed);
         }
         let dt = depth.texture();
         let mut bind = self.bind.lock().unwrap();
@@ -92,11 +120,14 @@ impl Contact {
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, draw_bg, &[]);
         look.bind_main(&mut pass);
         pass.set_bind_group(2, data_bg, &[]);
         pass.set_bind_group(3, &bind.as_ref().unwrap().1, &[]);
-        pass.draw(0..36, 0..count);
+        // each pipeline 36 corners an agent: its box's 12 triangles (the other class draws nothing)
+        for p in [&self.pipeline, &self.people].into_iter().flatten() {
+            pass.set_pipeline(p);
+            pass.draw(0..36, 0..count);
+        }
     }
 }

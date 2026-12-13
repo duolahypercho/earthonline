@@ -75,7 +75,15 @@ pub fn cache_tag() -> String {
         (true, true) => "front-walk-floor-v5+front-yards-v5".into(),
     };
     // (`--ground-level`; bump `ground-level-v<n>` whenever its output changes)
-    if ground_level() { format!("{tag}+ground-level-v1") } else { tag }
+    let tag = if ground_level() { format!("{tag}+ground-level-v1") } else { tag };
+    // (`--one-ground`, eo-data `one_ground`) the seats read the drawn ground; off: the key as before
+    let tag = format!("{tag}{}", eo_data::one_ground::cache_tag());
+    // (`--street-relief`) the drawn ground behind a walk cut into a hill is the measured one
+    // (bump `street-relief-v<n>` whenever it draws differently); off: the key as before
+    match crate::ground::measured_relief() {
+        Some((_, id)) => format!("{tag}+street-relief-v2:{id}"),
+        None => tag,
+    }
 }
 
 static GROUND_LEVEL: AtomicBool = AtomicBool::new(false);
@@ -435,7 +443,7 @@ impl StreetWorld {
             let mut d = self.o.walk_probe_m;
             while d <= reach + 1e-9 {
                 let (x, z) = (bx + e.n[0] * d, bz + e.n[1] * d);
-                if !self.buildings.contains(x, z) {
+                if !self.surface_owner().buildings.contains(x, z) {
                     ys.push(self.surface_at(x, z, Some(e.n)));
                     break;
                 }
@@ -494,6 +502,16 @@ impl StreetWorld {
                 // read at its foot whichever side of it a probe lands on.
                 for d in [-0.03, 0.0, 0.03, 0.07, 0.1, 0.13, p - 0.03, p, p + 0.03] {
                     let (x, z) = (q[0] + n[0] * d, q[1] + n[1] * d);
+                    if let Some(parent) = &self.default_surface_parent {
+                        let y = parent
+                            .analytic_paved_layer_and_height(x, z)
+                            .map_or_else(|| parent.carpet_y(x, z), |(h, _)| h);
+                        lo = lo.min(y);
+                        if parent.o.streetscape {
+                            lo = lo.min(parent.carpet_y(x, z)).min(parent.edge_ground(x, z));
+                        }
+                        continue;
+                    }
                     let key = crate::tile_key(x, z);
                     if tile.as_ref().is_none_or(|(k, _)| *k != key) {
                         tile = Some((key, self.surface_tile(key)));
@@ -506,8 +524,46 @@ impl StreetWorld {
                     if let Some(h) = st.heights(x, z).into_iter().reduce(f64::min) {
                         lo = lo.min(h);
                     }
+                    if self.o.streetscape {
+                        lo = lo.min(self.carpet_y(x, z)).min(self.edge_ground(x, z));
+                    }
                 }
                 lo = lo.min(self.carpet_y(q[0], q[1]));
+            }
+            // Under `--streetscape`, also probe outward along every footprint corner bisector
+            // so acute wedge buildings on sloped sidewalks/empty lots anchor their foundation
+            // skirts solidly below adjacent terrain & sidewalk grade (zero corner air gaps!).
+            if self.o.streetscape || self.default_surface_parent.as_ref().is_some_and(|par| par.o.streetscape) {
+                let prev_v = r[(i + r.len() - 1) % r.len()];
+                if let Some(n_prev) = outward(prev_v, a, sign) {
+                    let bx = n_prev[0] + n[0];
+                    let bz = n_prev[1] + n[1];
+                    let bl = bx.hypot(bz);
+                    if bl > 1e-4 {
+                        let bdir = [bx / bl, bz / bl];
+                        for d in [0.0, 0.1, p, p * 2.0] {
+                            let (x, z) = (a[0] + bdir[0] * d, a[1] + bdir[1] * d);
+                            if let Some(parent) = &self.default_surface_parent {
+                                let y = parent
+                                    .analytic_paved_layer_and_height(x, z)
+                                    .map_or_else(|| parent.carpet_y(x, z), |(h, _)| h);
+                                lo = lo.min(y).min(parent.carpet_y(x, z)).min(parent.edge_ground(x, z));
+                            } else {
+                                let key = crate::tile_key(x, z);
+                                if tile.as_ref().is_none_or(|(k, _)| *k != key) {
+                                    tile = Some((key, self.surface_tile(key)));
+                                }
+                                if let Some((_, st)) = &tile {
+                                    lo = lo.min(st.height(x, z).unwrap_or_else(|| self.carpet_y(x, z)));
+                                    if let Some(h) = st.heights(x, z).into_iter().reduce(f64::min) {
+                                        lo = lo.min(h);
+                                    }
+                                }
+                                lo = lo.min(self.carpet_y(x, z)).min(self.edge_ground(x, z));
+                            }
+                        }
+                    }
+                }
             }
         }
         lo

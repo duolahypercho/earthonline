@@ -15,7 +15,7 @@ fn world() -> Arc<PropsWorld> {
     let paths = eo_data::DataPaths::discover().unwrap();
     let w = Arc::new(eo_props::load_world(&paths).unwrap());
     let city = eo_data::City::load(&paths).unwrap();
-    w.install_furniture(&city.buildings).unwrap();
+    crate::installing(|| w.install_furniture(&city.buildings)).unwrap();
     eo_props::overhead::install(&w, eo_props::overhead::DropBuilding::from_city(&city.buildings)).unwrap();
     w
 }

@@ -1265,15 +1265,16 @@ pub fn detail(plan: &mut Plan, frame: &Frame, spec: &J) {
             cuts.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
             cuts.push((edge.length, edge.length));
             let wp = 0.065f64.min(0.03f64.max(edge.allowance - 0.03));
+            let feet = crate::typology::wall_feet();
             let mut cur = 0.0;
             for (a, b) in cuts {
                 let end = a.min(edge.length);
                 if end - cur > 0.3 {
                     plan.add_box(
                         &edge.basis,
-                        PartArgs::new("water-table", "base", cur, end, base_y - 0.02, base_y + 0.22, -0.01, wp)
+                        PartArgs::new("water-table", "base", cur, end, if feet { base_y - crate::typology::WALL_FOOT_BELOW_FLOOR_M } else { base_y - 0.02 }, base_y + 0.22, -0.01, wp)
                             .edge(edge.index)
-                            .meta(json!({ "archetype": KIND, "part": "water-table" })),
+                            .meta(if feet { json!({ "archetype": KIND, "part": "water-table", "belowFloor": true }) } else { json!({ "archetype": KIND, "part": "water-table" }) }),
                     );
                 }
                 cur = cur.max(b);

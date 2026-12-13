@@ -1,0 +1,15 @@
+trolley-overhead-gauge.json - sizes and geometry of the trolley overhead (--wire-gauge, plan PR6)
+
+Compiled for this repository from published documents. Each row names its
+source, the section and the words it rests on (short quotations for
+reference):
+- Southwire SPEC 48301, Hard-Drawn Copper Grooved Contact Wire (ASTM B47).
+- California Public Utilities Commission, General Order 95, Rule 74.3.
+- Yarra Trams, Infrastructure Overhead Network Design and Construction,
+  CE-019-ST-0032 v1.05 (published 2026-05-21).
+No San Francisco (SFMTA) overhead drawing giving these sizes was found
+(searched 2026-12-09); the rows say where a value comes from another operator.
+Licence: Apache-2.0 (this table), as the repository; each document stays its
+publisher's.
+
+Read by: eo-props overhead.rs; eo-props tests/wire_gauge.rs.

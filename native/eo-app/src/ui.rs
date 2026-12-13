@@ -374,6 +374,14 @@ pub(crate) fn apply_feature_overrides(
             args.props2.tree_species = v;
             args.props2.tree_basins = v;
         }
+        // (`--inventory-trees`, opt-in) the preset's street trees off take it off; on leaves it as given.
+        if !v && !cli_has_any(raw, &["--street-trees", "--no-street-trees", "--inventory-trees", "--no-inventory-trees"]) {
+            args.props2.inventory_trees = false;
+        }
+        // (`--tree-walk-room`, opt-in) the same.
+        if !v && !cli_has_any(raw, &["--street-trees", "--no-street-trees", "--tree-walk-room", "--no-tree-walk-room"]) {
+            args.props2.tree_walk_room = false;
+        }
     }
     if let Some(v) = f.yard_detail {
         if apply_globals && !cli_has_any(raw, &["--yard-detail", "--no-yard-detail"]) {
@@ -667,6 +675,11 @@ pub(crate) fn apply_live_settings(
     }
 }
 
+/// Whether the `--ui` parser takes `name` (no stored settings read): `--switch-census`.
+pub(crate) fn census_parse(name: &str) -> Result<()> {
+    Flags::parse_with(&["--ui".to_string(), name.to_string()], None).map(|_| ())
+}
+
 impl Flags {
     /// The UI flags if any are present (then the app's own parser is not run).
     pub fn from_env() -> Option<Result<Flags>> {
@@ -724,9 +737,16 @@ impl Flags {
                 it.by_ref().take(n).for_each(drop);
                 continue;
             }
+            if let Some(n) = args.game.take(s, it.as_slice().first().map(String::as_str))? {
+                it.by_ref().take(n).for_each(drop); // (game_lane.rs) the game lane's switches
+                continue;
+            }
             let mut val = || it.next().cloned().ok_or_else(|| anyhow!("{s} needs a value"));
             match s.as_str() {
                 "--ui" => {}
+                // (`--capture-ui hud-play`) read from the raw line by `HudBackdrop::from_env`
+                "--hud-backdrop" | "--hud-geo" => drop(val()?),
+                "--switch-report" => {} // main.rs prints the `switch report:` line (switch_census.rs)
                 "--ui-bench" => mode = Mode::Bench,
                 "--capture-ui" => {
                     let v = val()?;
@@ -887,8 +907,11 @@ impl Flags {
                 "--no-external" => {} // main's `external_flag`
                 s if s == eo_data::tables::NO_LIVE_DATA_SWITCH => {} // eo-data tables.rs: every data table from the binary's built-in copy
                 "--no-dolores-park" | "--no-dolores-landmarks" | "--no-dolores-foliage" | "--no-lawn-blades" | "--no-dolores-life" | "--dolores-optics" | "--no-dolores-optics" => {} // Mission Dolores Park 1:1
+                s if s == eo_landmarks::vegetation::DOLORES_PALM_RECORDS_SWITCH => {} // the Dolores palm rows as their records give them
                 "--lounge" | "--no-lounge" => args.lounge_motions = s == "--lounge",
                 flag if crate::kit_look_switch(flag) => {} // `--stucco-variety`, `--wall-palette-v2`
+                flag if crate::street_geometry_switch(flag) => {} // `--no-road-seams`, `--no-street-ground`, `--one-ground`, ...
+                s if eo_render::street_render::SWITCHES.contains(&s) => {} // read by eo-render (street_render.rs)
                 "--cc0-4k" | "--no-cc0-4k" => {} // main's `cc0_res_flags`
                 "--cc0-res" => {
                     val()?;
@@ -904,6 +927,13 @@ impl Flags {
         }
         Ok(Flags { mode, args, raw: raw.to_vec(), apply })
     }
+}
+
+/// `Flags::parse_with`'s arguments without stored settings, for the switch registry's census
+/// (switches.rs): the `--ui` window's parser.
+#[cfg(test)]
+pub(crate) fn parse_args(raw: &[String]) -> Result<Args> {
+    Flags::parse_with(raw, None).map(|f| f.args)
 }
 
 /// What a running renderer takes of `wanted` (the settings' look, expanded as
@@ -974,6 +1004,7 @@ pub(crate) fn live_look(start: &eo_render::look::LookOptions, wanted: &eo_render
 /// The app's defaults (`parse_args` in main.rs with no flags).
 fn default_args() -> Args {
     Args {
+        game: Default::default(),
         interior_lighting: true,
         house_finishes: false,
         house_patina: false,
@@ -1202,12 +1233,60 @@ fn offscreen(ctx: &GpuContext, w: u32, h: u32) -> Offscreen {
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format: wgpu::TextureFormat::Rgba8UnormSrgb,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::TEXTURE_BINDING,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[wgpu::TextureFormat::Rgba8Unorm],
     });
     let srgb = color.create_view(&Default::default());
     let unorm = color.create_view(&wgpu::TextureViewDescriptor { format: Some(wgpu::TextureFormat::Rgba8Unorm), ..Default::default() });
     Offscreen { color, srgb, unorm }
+}
+
+/// (game_lane.rs test) The game lane's switches as the `--ui` line's parser reads them.
+#[cfg(test)]
+pub(crate) fn parse_game(raw: &[String]) -> Result<crate::game_lane::GameSwitches> {
+    Flags::parse_with(raw, None).map(|f| f.args.game)
+}
+
+/// (`--capture-ui hud-play --hud-backdrop FRAME.png --hud-geo LAT,LON,HEADING_DEG,HOUR`) The HUD
+/// over a frame already captured in the play look (a `--shots` or `--scene-cards` PNG of the
+/// same size), at that frame's eye: the frame's pixels are kept wherever the HUD draws nothing.
+struct HudBackdrop {
+    rgba: Vec<u8>,
+    w: u32,
+    h: u32,
+    lat: f64,
+    lon: f64,
+    heading_deg: f64,
+    hour: f64,
+}
+
+impl HudBackdrop {
+    fn from_env() -> Result<Option<Self>> {
+        let raw: Vec<String> = std::env::args().collect();
+        let after = |f: &str| raw.iter().position(|s| s == f).and_then(|i| raw.get(i + 1)).cloned();
+        let Some(path) = after("--hud-backdrop") else { return Ok(None) };
+        let geo = after("--hud-geo").ok_or_else(|| anyhow!("--hud-backdrop needs --hud-geo LAT,LON,HEADING_DEG,HOUR"))?;
+        let v: Vec<f64> = geo.split(',').map(|x| x.trim().parse()).collect::<Result<_, _>>()?;
+        anyhow::ensure!(v.len() == 4, "--hud-geo LAT,LON,HEADING_DEG,HOUR");
+        let (rgba, w, h) = read_png_rgba(std::path::Path::new(&path))?;
+        Ok(Some(Self { rgba, w, h, lat: v[0], lon: v[1], heading_deg: v[2], hour: v[3] }))
+    }
+}
+
+/// An 8-bit RGB or RGBA PNG as packed RGBA rows, with its width and height.
+pub(crate) fn read_png_rgba(path: &std::path::Path) -> Result<(Vec<u8>, u32, u32)> {
+    let mut d = png::Decoder::new(std::io::BufReader::new(std::fs::File::open(path)?));
+    d.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let mut r = d.read_info()?;
+    let mut buf = vec![0; r.output_buffer_size().ok_or_else(|| anyhow!("{}: too large", path.display()))?];
+    let info = r.next_frame(&mut buf)?;
+    let px = (info.width * info.height) as usize;
+    let rgba = match info.color_type {
+        png::ColorType::Rgba => buf[..px * 4].to_vec(),
+        png::ColorType::Rgb => buf[..px * 3].chunks_exact(3).flat_map(|c| [c[0], c[1], c[2], 255]).collect(),
+        other => anyhow::bail!("{}: colour type {other:?}", path.display()),
+    };
+    Ok((rgba, info.width, info.height))
 }
 
 fn clear(enc: &mut wgpu::CommandEncoder, view: &wgpu::TextureView) {
@@ -1230,7 +1309,19 @@ fn clear_ts(enc: &mut wgpu::CommandEncoder, view: &wgpu::TextureView, ts: Option
     });
 }
 
+/// (play's `--tap-script`) A presented surface as a PNG: BGRA surfaces swapped to RGBA.
+pub(crate) fn save_surface_png(ctx: &GpuContext, tex: &wgpu::Texture, format: wgpu::TextureFormat, path: &std::path::Path) -> Result<()> {
+    anyhow::ensure!(tex.usage().contains(wgpu::TextureUsages::COPY_SRC), "the surface cannot be copied");
+    let bgra = matches!(format, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb);
+    anyhow::ensure!(bgra || matches!(format, wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Rgba8UnormSrgb), "surface format {format:?}");
+    save_png_swapped(ctx, tex, path, bgra)
+}
+
 fn save_png(ctx: &GpuContext, tex: &wgpu::Texture, path: &std::path::Path) -> Result<()> {
+    save_png_swapped(ctx, tex, path, false)
+}
+
+fn save_png_swapped(ctx: &GpuContext, tex: &wgpu::Texture, path: &std::path::Path, bgra: bool) -> Result<()> {
     let (w, h) = (tex.width(), tex.height());
     let row = (w * 4).div_ceil(256) * 256;
     let buf = ctx.device.create_buffer(&wgpu::BufferDescriptor { label: Some("ui capture"), size: row as u64 * h as u64, usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
@@ -1245,6 +1336,9 @@ fn save_png(ctx: &GpuContext, tex: &wgpu::Texture, path: &std::path::Path) -> Re
     let mut rgba = Vec::with_capacity((w * h * 4) as usize);
     for y in 0..h as usize {
         rgba.extend_from_slice(&bytes[y * row as usize..y * row as usize + w as usize * 4]);
+    }
+    if bgra {
+        rgba.chunks_exact_mut(4).for_each(|p| p.swap(0, 2));
     }
     let file = std::io::BufWriter::new(std::fs::File::create(path)?);
     let mut e = png::Encoder::new(file, w, h);
@@ -1392,11 +1486,13 @@ fn capture(args: &Args, list: &[String], process_start: Instant) -> Result<()> {
     std::fs::create_dir_all(&dir)?;
     let (cw, ch) = (args.width.max(320), args.height.max(240));
     let off = offscreen(&ctx, cw, ch);
+    // (`hud-play --hud-backdrop`) the frame given is the 3D: no world to load for it
+    let backdrop_given = std::env::args().any(|a| a == "--hud-backdrop");
     let want_3d = list.iter().any(|s| {
         s.starts_with("title")
             || s == "loading"
             || s.starts_with("settings")
-            || s.starts_with("hud")
+            || (s.starts_with("hud") && !(s == "hud-play" && backdrop_given))
             || s.starts_with("photo")
             || s.starts_with("pause")
             || s.starts_with("map")
@@ -1427,6 +1523,10 @@ fn capture(args: &Args, list: &[String], process_start: Instant) -> Result<()> {
     // the map's layers as the run starts them: each map screen starts from these (the
     // player's choice otherwise holds across the screens of one capture)
     let map_layers_start = ui.map_layers();
+    let backdrop = HudBackdrop::from_env()?;
+    if let Some(b) = &backdrop {
+        anyhow::ensure!((b.w, b.h) == (cw, ch), "--hud-backdrop is {}x{}, the capture {cw}x{ch}", b.w, b.h);
+    }
     for name in list {
         let t0 = 100.0;
         ui.set_time(t0);
@@ -1650,6 +1750,26 @@ fn capture(args: &Args, list: &[String], process_start: Instant) -> Result<()> {
                 }
                 ui.set_screen_age(0.0);
             }
+            "hud-play" => {
+                // What `--play` draws on foot with no prompt at hand, for a player who never set
+                // the interface, wired by play's own `game_lane::apply_play_hud`: off, main's HUD
+                // (it draws on every frame of play: the station life is on; visibility "full",
+                // with the radar); with `--play-hud`, the minimal HUD on its halo.
+                ui.capture_startup();
+                ui.set_screen(Screen::Hud);
+                ui.hud = HudState { player: ui.hud.player, heading: ui.hud.heading, hour: cam_hour as f32, ..HudState::default() };
+                ui.settings.player = Default::default();
+                crate::game_lane::apply_play_hud(&mut ui, args.game.play_hud);
+                if let Some(b) = &backdrop {
+                    // the frame's own eye and hour; no 3D drawn here (the frame is the 3D)
+                    ui.hud.player = gf.plan_xz(b.lat, b.lon).map(|v| v as f32);
+                    ui.hud.heading = b.heading_deg.to_radians() as f32;
+                    ui.hud.hour = b.hour as f32;
+                } else {
+                    cam_kind = Some("street");
+                }
+                ui.set_screen_age(0.0);
+            }
             "clipper" | "clipper-tap" | "clipper-ready" => {
                 ui.capture_startup();
                 ui.set_screen(Screen::Hud);
@@ -1670,7 +1790,7 @@ fn capture(args: &Args, list: &[String], process_start: Instant) -> Result<()> {
                 ui.set_screen_age(0.0);
                 cam_kind = Some("street");
             }
-            other => anyhow::bail!("--capture-ui: unknown screen {other} (title, title-exit, loading, pause, pause-quit, settings, settings-graphics, settings-display, settings-audio, settings-controls, settings-interface, settings-low, settings-hyper, pause-settings, pause-settings-display, pause-settings-audio, pause-settings-controls, pause-settings-interface, hud, hud-drive, hud-prompt, hud-clipper, hud-devlogs, clipper, clipper-tap, clipper-ready, map, map-pin, map-places, map-place, map-lines, map-no-stations, map-no-landmarks, map-no-parking, map-fuel, photo, photo-look, all)"),
+            other => anyhow::bail!("--capture-ui: unknown screen {other} (title, title-exit, loading, pause, pause-quit, settings, settings-graphics, settings-display, settings-audio, settings-controls, settings-interface, settings-low, settings-hyper, pause-settings, pause-settings-display, pause-settings-audio, pause-settings-controls, pause-settings-interface, hud, hud-drive, hud-prompt, hud-clipper, hud-devlogs, hud-play, clipper, clipper-tap, clipper-ready, map, map-pin, map-places, map-place, map-lines, map-no-stations, map-no-landmarks, map-no-parking, map-fuel, photo, photo-look, all)"),
         }
         let mut capture_devlogs_seq = 0u64;
         if eo_render::devlog::enabled() {
@@ -1752,6 +1872,16 @@ fn capture(args: &Args, list: &[String], process_start: Instant) -> Result<()> {
             if ui.needs_backdrop_blur() {
                 ui.update_backdrop_from_texture(&ctx.device, &ctx.queue, &mut enc, &off.color, Some(&off.unorm));
             }
+        } else if let (Some(b), true) = (&backdrop, name == "hud-play") {
+            ctx.queue.write_texture(
+                off.color.as_image_copy(),
+                &b.rgba,
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(b.w * 4), rows_per_image: Some(b.h) },
+                wgpu::Extent3d { width: b.w, height: b.h, depth_or_array_layers: 1 },
+            );
+            ui_frames(&ctx, &mut ui, age_t0, 3, cw, ch);
+            ui.set_time(age_t0 + 0.6);
+            ui.prepare(&ctx.device, &ctx.queue, &mut enc, cw, ch, &Input::default());
         } else {
             ui_frames(&ctx, &mut ui, age_t0, 3, cw, ch);
             clear(&mut enc, &off.unorm);
@@ -1765,6 +1895,11 @@ fn capture(args: &Args, list: &[String], process_start: Instant) -> Result<()> {
         let path = dir.join(format!("capture-ui-{name}.png"));
         save_png(&ctx, &off.color, &path)?;
         println!("wrote {}", path.display());
+        if name == "hud-play" {
+            // where `contrast::measure_text` (or rounds' measure-text.py) reads the clock
+            let r = ui.hud_readout();
+            println!("hud clock box: {:?} halo frames {} radar frames {}", r.clock_box, r.frames_with_clock_halo, r.frames_with_radar);
+        }
     }
     for (k, f) in ui.fonts() {
         println!("font {k}: {} -> {} {:?}", f.css_family, f.file.display(), f.variations);
@@ -1922,6 +2057,12 @@ fn bench(args: &Args, process_start: Instant) -> Result<()> {
     let mut ui = make_ui(&ctx, &street.world.city, land.as_ref(), &paths, None, args.structures.is_some_and(|o| o.tunnels));
     let heading = yaw_of(street.heading);
     ui.hud = demo_hud(crate::bench::spawn(), heading);
+    if args.game.play_hud {
+        // (`--play-hud`) the HUD play draws: minimal, no weapon (the game has none)
+        ui.hud = HudState { player: ui.hud.player, heading, ..HudState::default() };
+        ui.settings.player = Default::default(); // a player who never set the interface
+        crate::game_lane::apply_play_hud(&mut ui, true);
+    }
     ui.warm(&ctx.device, wgpu::TextureFormat::Rgba8Unorm);
     let cam = street.camera(0.0, 0.0, args.far, W as f32 / H as f32);
     settle(&ctx, &street.renderer, &street.world, &mut street.models, &cam, 600.0)?;
@@ -2757,6 +2898,27 @@ mod tests {
             assert!(Flags::parse_with(&line(&["--ui-bench", flag]), None).is_ok(), "--ui-bench {flag}");
             assert!(Flags::parse_with(&line(&["--capture-ui", "map-places", flag]), None).is_ok(), "--capture-ui map-places {flag}");
         }
+    }
+
+    /// (`--latch-taps`, `--play-hud`) The game-lane switches parse on the UI lines into
+    /// `Args::game` only (game_lane.rs), each off unless given; the minimal HUD is a mode the
+    /// interface screen offers.
+    #[test]
+    fn game_lane_switches_are_off_unless_given() {
+        let base = args(&["--ui"], None);
+        assert_eq!(base.game, crate::game_lane::GameSwitches::default());
+        for flag in ["--latch-taps", "--no-latch-taps", "--play-hud", "--no-play-hud"] {
+            let mut a = args(&["--ui", flag], None);
+            a.game = base.game;
+            assert!(same(&a, &base), "--ui {flag} changes only Args::game");
+            assert!(Flags::parse_with(&line(&["--capture-ui", "hud-play", flag]), None).is_ok(), "--capture-ui hud-play {flag}");
+        }
+        assert!(args(&["--ui", "--play-hud"], None).game.play_hud);
+        assert!(!args(&["--ui", "--play-hud", "--no-play-hud"], None).game.play_hud);
+        assert!(args(&["--ui", "--no-latch-taps", "--latch-taps"], None).game.latch_taps);
+        assert!(!args(&["--ui", "--play-hud"], None).game.latch_taps);
+        assert_eq!(eo_ui::settings::PLAY_HUD_VISIBILITY, "minimal");
+        assert!(eo_ui::settings::HUD_VISIBILITY_MODES.contains(&eo_ui::settings::PLAY_HUD_VISIBILITY));
     }
 
     /// All subway switches parse in `--ui`, `--ui-bench`, and `--capture-ui` without

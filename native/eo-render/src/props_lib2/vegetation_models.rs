@@ -21,6 +21,8 @@
 
 use super::*;
 
+mod shrub_leaves;
+
 /// The first vegetation model id (after the signs).
 pub const VEG_BASE: u32 = OH_SIGN_BASE + MAX_SIGN_VARIANTS;
 /// Coastal trees (`eo_props::eztree::COASTAL_TREES` order).
@@ -275,7 +277,7 @@ fn fbm(p: [f32; 3], seed: u32, octaves: u32) -> f32 {
 
 // ------------------------------------------------------------------ grass and flowers
 
-use eo_landmarks::vegetation::BankForm;
+use eo_landmarks::vegetation::{BankForm, PlantDetail};
 
 /// A curved, V-folded 3D lanceolate leaf blade (`5` vertices, `4` triangles)
 /// oriented along `dir`, arched upward mid-blade and nodding gently at the tip,
@@ -480,9 +482,93 @@ fn tag_twig_sway(b: &mut Builder, start: usize, a: [f32; 3], c: [f32; 3], sw_a: 
     }
 }
 
+/// The bank fern's crowns (`BankForm::Fern`): origin, frond scale and fronds per level.
+const FERN_CROWNS: [([f32; 3], f32, [u32; 3]); 3] = [
+    ([0.0, -0.05, 0.0], 1.00, [14, 9, 7]),
+    ([0.44, -0.06, 0.25], 0.82, [7, 4, 5]),
+    ([-0.38, -0.06, 0.32], 0.76, [6, 4, 4]),
+];
+
+/// Frond `k` of `n` in the bank fern's crown `ci`: its yaw, reach, rise, droop, base green
+/// and tier. The greens are hand-set: no measured sword-fern colour is recorded in the repo
+/// yet, so the near-plant pass (`--no-fern-pinnae`) keeps them.
+fn fern_frond(k: u32, n: u32, ci: usize, c_scale: f32, c_seed: u32) -> (f32, f32, f32, f32, [f32; 3], u8) {
+    let frac_k = k as f32 / n.max(1) as f32;
+    let yaw = k as f32 * 2.399963 + hash3(k as i32, 1, 7, c_seed) * 0.44 + ci as f32 * 1.1;
+    let tier = if frac_k < 0.38 {
+        0u8 // low spreading dark mature outer fronds hugging the hillside
+    } else if frac_k < 0.80 {
+        1u8 // vigorous mid-tier fountain sword fronds
+    } else {
+        2u8 // fresh upright inner chartreuse-emerald shoots
+    };
+    let (reach, h, droop, base_green) = match tier {
+        0 => (
+            (0.68 + 0.40 * hash3(k as i32, 2, 7, c_seed)) * c_scale,
+            (0.38 + 0.22 * hash3(k as i32, 3, 7, c_seed)) * c_scale,
+            1.52,
+            [0.038, 0.094, 0.024],
+        ),
+        1 => (
+            (0.60 + 0.38 * hash3(k as i32, 2, 7, c_seed)) * c_scale,
+            (0.58 + 0.36 * hash3(k as i32, 3, 7, c_seed)) * c_scale,
+            1.30,
+            [0.054, 0.126, 0.030],
+        ),
+        _ => (
+            (0.34 + 0.24 * hash3(k as i32, 2, 7, c_seed)) * c_scale,
+            (0.52 + 0.26 * hash3(k as i32, 3, 7, c_seed)) * c_scale,
+            0.82,
+            [0.082, 0.162, 0.038],
+        ),
+    };
+    (yaw, reach, h, droop, base_green, tier)
+}
+
+/// The sun cascades a bank plant casts into: the willow the near one; the fern too with
+/// `--no-bank-casters` off (so the ground under its fronds is shaded); the cattail and rush
+/// none (they stand in the shallow water).
+fn bank_cast(form: BankForm, detail: PlantDetail) -> u32 {
+    match form {
+        BankForm::Willow => 1,
+        BankForm::Fern if detail.bank_casters => 1,
+        _ => 0,
+    }
+}
+
+/// (`--plant-bark`) The bank willow's wood on the one procedural-wood path (props_lib2/wood.rs):
+/// its old limbs in the arroyo willow's grey limb bark, its wands and boughs in the
+/// current-year shoot's olive-yellow, each the atlas's scanned bark in metres.
+#[derive(Clone, Copy, Debug)]
+struct WillowWood {
+    limb: wood::Bark,
+    shoot: wood::Bark,
+}
+
+impl WillowWood {
+    /// The willow's wood when `on` (`detail.plant_bark`) and the library's bark `m_bark` is
+    /// textured with the atlas's cell `bark_cell`; else None (and, when on, a line in the
+    /// library's missing list: the willow keeps its pipes).
+    fn new(out: &mut Out, m_bark: u32, bark_cell: &serde_json::Value, on: bool) -> Option<Self> {
+        let limb = wood::plant_bark_with(out, m_bark, bark_cell, wood::BarkClass::WillowLimb, on)?;
+        Some(Self { limb, shoot: limb.of(wood::BarkClass::WillowShoot) })
+    }
+}
+
+/// [`bank_plant_with`] with each plant's own wood (the willow's capped pipes).
+#[cfg(test)]
+fn bank_plant(b: &mut Builder, form: BankForm, lod: usize, mats: &MeadowMats, mound: &MoundMats, sprigs: u32, detail: PlantDetail) {
+    bank_plant_with(b, form, lod, mats, mound, sprigs, detail, None);
+}
+
 /// Each instance is a colony or stool with a common root system. Keep the
 /// stems and leaf tips grouped at each LOD as individual leaves disappear.
-fn bank_plant(b: &mut Builder, form: BankForm, lod: usize, mats: &MeadowMats, mound: &MoundMats, sprigs: u32) {
+/// `detail`: the near-plant pass's switches (`eo_landmarks::vegetation::plant_detail()`).
+/// `wood` (`--plant-bark`): the willow's limbs, wands and boughs each one welded limb in its
+/// bark class ([`WillowWood`]), the wind weights written at every ring as the pipes' were;
+/// None, the capped pipes drawn before.
+#[allow(clippy::too_many_arguments)]
+fn bank_plant_with(b: &mut Builder, form: BankForm, lod: usize, mats: &MeadowMats, mound: &MoundMats, sprigs: u32, detail: PlantDetail, wood: Option<&WillowWood>) {
     use std::f32::consts::TAU;
     let seed = 371 + 23 * form as u32;
     let r = |i: u32, j: u32| hash3(i as i32, j as i32, 1, seed);
@@ -513,12 +599,20 @@ fn bank_plant(b: &mut Builder, form: BankForm, lod: usize, mats: &MeadowMats, mo
                     let p1 = [bend_a.cos() * (spread * 0.52), h * 0.56, bend_a.sin() * (spread * 0.52)];
                     let p2 = [cx * spread, h, sz * spread];
 
-                    let s0 = b.v.len();
-                    super::tube(b, mats.dead, p0, p1, 0.013, 4, bark_root);
-                    tag_twig_sway(b, s0, p0, p1, 0.0, 0.05);
-                    let s1 = b.v.len();
-                    super::tube(b, mats.dead, p1, p2, 0.007, 4, bark_mid);
-                    tag_twig_sway(b, s1, p1, p2, 0.05, 0.12);
+                    if let Some(w) = wood {
+                        // one welded limb from the soil to its tip, tapering from the lower
+                        // pipe's radius to the upper's at the knee, round (6 sides for the
+                        // pipes' 4), the pipes' wind weights at its points
+                        let pts = [p0, p1, p2].map(glam::Vec3::from);
+                        wood::limb(b, &w.limb, &pts, &[0.013, 0.007, 0.007], 6, wood::LimbEnd::Point, Some(&[0.0, 0.05, 0.12]));
+                    } else {
+                        let s0 = b.v.len();
+                        super::tube(b, mats.dead, p0, p1, 0.013, 4, bark_root);
+                        tag_twig_sway(b, s0, p0, p1, 0.0, 0.05);
+                        let s1 = b.v.len();
+                        super::tube(b, mats.dead, p1, p2, 0.007, 4, bark_mid);
+                        tag_twig_sway(b, s1, p1, p2, 0.05, 0.12);
+                    }
 
                     // 7 graceful cascading outer weeping wands reaching natural crown perimeter (r <= 1.72 m).
                     for w in 0..7u32 {
@@ -593,7 +687,16 @@ fn bank_plant(b: &mut Builder, form: BankForm, lod: usize, mats: &MeadowMats, mo
                     let sw0 = (0.08 + 0.08 * (p0[1] / 2.4).clamp(0.0, 1.0)).min(0.20);
                     let sw1 = (sw0 + if weeping { 0.10 } else { 0.06 }).min(0.30);
                     let sw2 = (sw1 + if weeping { 0.12 } else { 0.06 }).min(0.40);
-                    if weeping {
+                    if let Some(w) = wood {
+                        // one welded shoot, open inside its limb, to a point at its tip; under
+                        // the radius floor its bark is laid at its true size
+                        let pts = [p0, p1, p2].map(glam::Vec3::from);
+                        if weeping {
+                            wood::limb(b, &w.shoot, &pts, &[0.0026, 0.0014, 0.0014], 3, wood::LimbEnd::Point, Some(&[sw0, sw1, sw2]));
+                        } else {
+                            wood::limb(b, &w.shoot, &[pts[0], pts[2]], &[0.0022, 0.0022], 3, wood::LimbEnd::Point, Some(&[sw0, sw2]));
+                        }
+                    } else if weeping {
                         let st0 = b.v.len();
                         super::tube(b, mats.dead, p0, p1, 0.0026, 3, twig_col);
                         tag_twig_sway(b, st0, p0, p1, sw0, sw1);
@@ -733,8 +836,14 @@ fn bank_plant(b: &mut Builder, form: BankForm, lod: usize, mats: &MeadowMats, mo
                     let joint = [cx * spread * 0.49, h * 0.70, sz * spread * 0.49];
                     let tip = [cx * spread, h, sz * spread];
                     let bark = [92, 83, 59];
-                    super::tube(b, mats.dead, [cx * 0.21, 0.0, sz * 0.21], joint, 0.023, 5, bark);
-                    super::tube(b, mats.dead, joint, tip, 0.011, 4, bark);
+                    if let Some(w) = wood {
+                        // one welded limb (the pipes' sides; no wind weights, as the pipes')
+                        let pts = [[cx * 0.21, 0.0, sz * 0.21], joint, tip].map(glam::Vec3::from);
+                        wood::limb(b, &w.limb, &pts, &[0.023, 0.011, 0.011], [5, 5, 4][lod], wood::LimbEnd::Point, None);
+                    } else {
+                        super::tube(b, mats.dead, [cx * 0.21, 0.0, sz * 0.21], joint, 0.023, 5, bark);
+                        super::tube(b, mats.dead, joint, tip, 0.011, 4, bark);
+                    }
                     for j in 0..[8, 6, 5][lod] {
                         let f = 0.32 + 0.70 * r(k, j + 10);
                         let y = h * (1.0 - (1.0 - f) * (1.0 - f));
@@ -749,16 +858,14 @@ fn bank_plant(b: &mut Builder, form: BankForm, lod: usize, mats: &MeadowMats, mo
                 }
             }
         }
+        // the near-plant pass: the species' pinnae, stipes and croziers (`--no-fern-pinnae`
+        // draws the fern below).
+        BankForm::Fern if detail.fern_pinnae => sword_fern(b, lod, mats, seed),
         BankForm::Fern => {
             // Lush 3-crown asymmetric Western Sword-Fern (*Polystichum munitum*) mat:
             // layered low-spreading mature fronds, mid-tier arching fountain plumes,
             // fresh lime-emerald inner shoots, and scaly brown crozier fiddleheads at LOD0.
-            let crowns: [([f32; 3], f32, [u32; 3]); 3] = [
-                ([0.0, -0.05, 0.0], 1.00, [14, 9, 7]),
-                ([0.44, -0.06, 0.25], 0.82, [7, 4, 5]),
-                ([-0.38, -0.06, 0.32], 0.76, [6, 4, 4]),
-            ];
-            for (ci, &(origin, c_scale, counts)) in crowns.iter().enumerate() {
+            for (ci, &(origin, c_scale, counts)) in FERN_CROWNS.iter().enumerate() {
                 let n_fronds = counts[lod];
                 let c_seed = seed + (ci as u32) * 59;
                 if lod == 0 && ci == 0 {
@@ -773,36 +880,8 @@ fn bank_plant(b: &mut Builder, form: BankForm, lod: usize, mats: &MeadowMats, mo
                     }
                 }
                 for k in 0..n_fronds {
-                    let frac_k = k as f32 / n_fronds.max(1) as f32;
-                    let yaw = k as f32 * 2.399963 + hash3(k as i32, 1, 7, c_seed) * 0.44 + ci as f32 * 1.1;
+                    let (yaw, reach, h, droop, base_green, tier) = fern_frond(k, n_fronds, ci, c_scale, c_seed);
                     let (s, c) = yaw.sin_cos();
-                    let tier = if frac_k < 0.38 {
-                        0u8 // low spreading dark mature outer fronds hugging the hillside
-                    } else if frac_k < 0.80 {
-                        1u8 // vigorous mid-tier fountain sword fronds
-                    } else {
-                        2u8 // fresh upright inner chartreuse-emerald shoots
-                    };
-                    let (reach, h, droop, base_green) = match tier {
-                        0 => (
-                            (0.68 + 0.40 * hash3(k as i32, 2, 7, c_seed)) * c_scale,
-                            (0.38 + 0.22 * hash3(k as i32, 3, 7, c_seed)) * c_scale,
-                            1.52,
-                            [0.038, 0.094, 0.024],
-                        ),
-                        1 => (
-                            (0.60 + 0.38 * hash3(k as i32, 2, 7, c_seed)) * c_scale,
-                            (0.58 + 0.36 * hash3(k as i32, 3, 7, c_seed)) * c_scale,
-                            1.30,
-                            [0.054, 0.126, 0.030],
-                        ),
-                        _ => (
-                            (0.34 + 0.24 * hash3(k as i32, 2, 7, c_seed)) * c_scale,
-                            (0.52 + 0.26 * hash3(k as i32, 3, 7, c_seed)) * c_scale,
-                            0.82,
-                            [0.082, 0.162, 0.038],
-                        ),
-                    };
                     let green = vary(base_green, k + (ci as u32) * 31, c_seed);
                     let stem_c = [green[0] * 0.62, green[1] * 0.68, green[2] * 0.62];
                     let tip_c = [green[0] * 1.18, green[1] * 1.16, green[2] * 0.96];
@@ -913,6 +992,597 @@ fn bank_plant(b: &mut Builder, form: BankForm, lod: usize, mats: &MeadowMats, mo
                     );
                 }
             }
+        }
+    }
+}
+
+// ------------------------------------------------------------------ the sword fern (`--no-fern-pinnae`)
+//
+// Western sword fern (*Polystichum munitum*). Every size here is the published flora's:
+// * FNA: Flora of North America vol. 2, *Polystichum munitum*
+//   (http://www.efloras.org/florataxon.aspx?flora_id=1&taxon_id=200004619): leaves arching,
+//   5-18 dm; petiole 1/8-1/4 of the leaf, densely scaly, the scales red-brown to nearly
+//   black and gradually reduced distally; blade linear-lanceolate, 1-pinnate, its base
+//   slightly narrowed; pinnae narrowly lanceolate, straight to falcate, not overlapping,
+//   1-15 cm, the acroscopic auricle well developed, the margins serrulate-spiny; a shade
+//   plant's pinnae in one plane, a sun plant's twisted.
+// * M&S: Mickel and Smith 2004, The Pteridophytes of Mexico, Mem. New York Bot. Gard. 88
+//   (https://sweetgum.nybg.org/science/vh/monographs-details/?irn=27480): fronds mostly
+//   60-90 cm; stipes 3-4 mm across; blade to ca. 60 x 15 cm; pinnae to ca. 50 pairs,
+//   gradually shortened distally, mostly 6-10 x 0.8-1 cm without the deltate acroscopic
+//   auricle, which is 3-5 mm.
+// * W&D: Watson and Dallwitz, The Ferns of Britain and Ireland, *P. munitum*
+//   (https://www.delta-intkey.com/britfe/www/polymuni.htm): the pinnae alternate on the
+//   rachis, the longest near the base of the blade to around its middle.
+// The fronds' greens stay the old fern's hand-set ones (`fern_frond`): no measured
+// sword-fern colour is recorded in the repo yet.
+
+/// The petiole's share of the leaf (FNA 1/8-1/4: the middle).
+const FERN_PETIOLE: f32 = 0.1875;
+/// The longest pinna over its leaf's length. INFERRED: the ratio of FNA's two maxima (pinnae
+/// to 15 cm, leaves to 18 dm); the flora gives the two ranges, not their ratio on one leaf.
+const FERN_PINNA_OF_LEAF: f32 = 15.0 / 180.0;
+/// The shortest pinna (FNA: 1 cm).
+const FERN_PINNA_MIN_M: f32 = 0.01;
+/// A pinna's width over its length, the auricle left out (M&S 0.8-1 cm on 6-10 cm: the middles).
+const FERN_PINNA_WIDTH: f32 = 0.9 / 8.0;
+/// The acroscopic auricle's length over its pinna's (M&S 3-5 mm on 6-10 cm: the middles).
+const FERN_AURICLE: f32 = 0.4 / 8.0;
+/// Blade per pinna pair. INFERRED: the ratio of M&S's two maxima (blade to ca. 60 cm, pinnae
+/// to ca. 50 pairs), so a frond carries a pair per 1.2 cm of blade up to the 50.
+const FERN_PAIR_M: f32 = 0.60 / 50.0;
+/// The most pairs (M&S: to ca. 50 pairs).
+const FERN_PAIRS_MAX: usize = 50;
+/// The middle of the per-axis instance scales the fern is drawn at (eo-landmarks
+/// `SWORD_FERN_SCALE`, about 1.42): the model-space sizes below are the published ones there.
+const FERN_SCALE_MID: f32 = 0.5 * (eo_landmarks::vegetation::SWORD_FERN_SCALE[0] + eo_landmarks::vegetation::SWORD_FERN_SCALE[1]);
+/// The stipe's width, the rachis's at the blade's base: M&S 3-4 mm, the middle, at the middle
+/// instance scale (drawn 2.9-4.1 mm over the ferns' 1.19-1.64 scales).
+const FERN_STIPE_M: f32 = 0.0035 / FERN_SCALE_MID;
+/// A crozier's coil across: 1.5 cm at the middle instance scale (drawn 1.3-1.7 cm). No flora
+/// found gives it: INFERRED, the middle of the 1-2 cm the near-plant pass asked for (to check
+/// against a reference photo).
+const FERN_COIL_M: f32 = 0.015 / FERN_SCALE_MID;
+/// The most a pinna turns about its own axis (rad), hashed per pinna so neighbours catch the
+/// sun differently. INFERRED: FNA says only that a sun plant's pinnae are twisted (a shade
+/// plant's in one plane); +-30 degrees is the near-plant pass brief's bound, not a flora value.
+const FERN_ROLL: f32 = 30.0 * std::f32::consts::PI / 180.0;
+/// A pinna's halves folded up along the midrib: the margins' lift over the half width (the
+/// old pinna's, `fern_pinna_2tri`: 0.10 of the width at the half width).
+const FERN_FOLD: f32 = 0.2;
+/// How many runs of pinnae a side is drawn as past the near level (mid, far): the old
+/// fern's triangle budget at those levels (`FernRun`).
+const FERN_RUNS: [usize; 2] = [6, 2];
+/// The frond's rachis's wind weight over its share to the 1.5 (the old fern's rachis
+/// `blade`'s 0.60): what sits on the rachis takes the rachis's weight there.
+const FERN_RACHIS_SWAY: f32 = 0.60;
+/// The nearest a fern is seen from, for choosing the pinnae that may drop a point
+/// (`fern_pinna_simple_below`): the on-foot camera's closest follow distance (eo-player
+/// camera.rs `on_foot::AIM_DISTANCE`, 2.2 m).
+const FERN_NEAR_VIEW_M: f32 = 2.2;
+
+/// A pinna's length along the blade (`s`, 0 base .. 1 apex) over the longest: the base
+/// slightly narrowed (FNA; to 0.8, INFERRED), the longest at a quarter of the blade (W&D:
+/// near the base to the middle), then gradually shortened (M&S) to the apex of a
+/// linear-lanceolate blade (FNA; the square's fall INFERRED).
+fn fern_envelope(s: f32) -> f32 {
+    if s < 0.25 {
+        0.8 + 0.2 * s / 0.25
+    } else {
+        1.0 - ((s - 0.25) / 0.75).powi(2)
+    }
+}
+
+/// A pinna's full outline in its own plane, `len` long: x along the midrib from the rachis,
+/// y across toward the frond's apex (the acroscopic side). Base, auricle, acroscopic margin,
+/// tip, basiscopic far and near margin: narrowly lanceolate and slightly falcate (the
+/// basiscopic margin fuller toward the tip), the auricle at the acroscopic base (FNA's words;
+/// the points' places INFERRED); `FERN_PINNA_WIDTH` wide, the auricle `FERN_AURICLE` out (M&S).
+fn fern_pinna_full(len: f32) -> [[f32; 2]; 6] {
+    let hw = 0.5 * FERN_PINNA_WIDTH * len;
+    let au = FERN_AURICLE * len;
+    [[0.0, 0.0], [0.08 * len, hw + au], [0.40 * len, hw], [len, 0.0], [0.65 * len, -0.84 * hw], [0.25 * len, -hw]]
+}
+
+/// The pinna length (model space) below which a pinna drops its acroscopic margin's point
+/// and is drawn as 5 points and 3 triangles: where dropping it moves the margin (the point's
+/// distance from the auricle-to-tip chord, 0.013 of the length) by less than one row of a
+/// 4K frame (2160 rows) of the game camera (`crate::camera::GAME_FOV_Y_DEG`) at
+/// `FERN_NEAR_VIEW_M`, at the largest instance scale (eo-landmarks `SWORD_FERN_SCALE`).
+/// About 4.7 cm. INFERRED: a pixel criterion, not a flora value; every pinna is still drawn.
+fn fern_pinna_simple_below() -> f32 {
+    let [_, a, m, t, _, _] = fern_pinna_full(1.0);
+    let (dx, dy) = (t[0] - a[0], t[1] - a[1]);
+    let dev = ((m[0] - a[0]) * dy - (m[1] - a[1]) * dx).abs() / dx.hypot(dy);
+    let row = FERN_NEAR_VIEW_M * 2.0 * (0.5 * crate::camera::GAME_FOV_Y_DEG).to_radians().tan() / 2160.0;
+    row / (dev * eo_landmarks::vegetation::SWORD_FERN_SCALE[1])
+}
+
+/// A pinna's outline as drawn, `len` long, and its point count: the full outline
+/// (`fern_pinna_full`), or below `fern_pinna_simple_below` the same without the acroscopic
+/// margin's point (the auricle runs straight to the tip).
+fn fern_pinna_outline(len: f32) -> ([[f32; 2]; 6], usize) {
+    let o = fern_pinna_full(len);
+    if len < fern_pinna_simple_below() {
+        ([o[0], o[1], o[3], o[4], o[5], [0.0; 2]], 5)
+    } else {
+        (o, 6)
+    }
+}
+
+/// A pinna's leaf area (its drawn outline's), m^2.
+fn fern_pinna_area(len: f32) -> f32 {
+    let (o, n) = fern_pinna_outline(len);
+    let mut a = 0.0;
+    for i in 0..n {
+        let (p, q) = (o[i], o[(i + 1) % n]);
+        a += p[0] * q[1] - q[0] * p[1];
+    }
+    0.5 * a.abs()
+}
+
+/// A frond's centre line from its crown at `t` (0..1), `blade`'s: out `reach` along `yaw`
+/// (t^1.5) and up `h (t - droop t^2 / 2)`.
+fn fern_line(origin: [f32; 3], yaw: f32, reach: f32, h: f32, droop: f32, t: f32) -> [f32; 3] {
+    let (s, c) = yaw.sin_cos();
+    let d = reach * t * t.sqrt();
+    [origin[0] + c * d, origin[1] + h * (t - 0.5 * droop * t * t), origin[2] + s * d]
+}
+
+fn dist3(a: [f32; 3], b: [f32; 3]) -> f32 {
+    ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+}
+
+/// A frond's length (its centre line's, crown to tip) and the `t` at the share `frac` of it.
+fn fern_arc(reach: f32, h: f32, droop: f32, frac: f32) -> (f32, f32) {
+    const N: usize = 64;
+    let mut acc = [0f32; N + 1];
+    for i in 1..=N {
+        let p = fern_line([0.0; 3], 0.0, reach, h, droop, (i - 1) as f32 / N as f32);
+        let q = fern_line([0.0; 3], 0.0, reach, h, droop, i as f32 / N as f32);
+        acc[i] = acc[i - 1] + dist3(p, q);
+    }
+    let want = frac * acc[N];
+    let i = (1..=N).find(|&i| acc[i] >= want).unwrap_or(N);
+    let t = ((i - 1) as f32 + ((want - acc[i - 1]) / (acc[i] - acc[i - 1]).max(1e-9)).clamp(0.0, 1.0)) / N as f32;
+    (acc[N], t)
+}
+
+/// One pinna (near), or the midrib of a run of them (mid and far, `FernRun`).
+#[derive(Clone, Copy, Debug)]
+struct FernPinna {
+    /// Its base on the drawn rachis.
+    at: [f32; 3],
+    /// Its axis (base to tip), and the rachis's direction there (toward the apex).
+    dir: [f32; 3],
+    tan: [f32; 3],
+    /// Its length and width (the auricle left out); a run's: out to its tip, and its span
+    /// along the rachis.
+    len: f32,
+    #[cfg_attr(not(test), allow(dead_code))]
+    wid: f32,
+    /// Its turn about its own axis (rad), and the frond's share at its base.
+    roll: f32,
+    f: f32,
+}
+
+/// One run of a side's pinnae past the near level, drawn as a triangle standing on the
+/// rachis: its base spans its pinnae's slots on the blade (`corners`, basiscopic then
+/// acroscopic, at the frond's shares `cf`), so a side's runs abut in one band along the
+/// rachis; its tip lies out along its middle pinna's axis (`mid`, tip drooping as a
+/// pinna's) as far as gives the triangle its pinnae's leaf area (`area`): 2 area / the
+/// span, so the band's outer edge follows the pinnae's envelope and the frond keeps its leaf
+/// cover from level to level. Split along the midrib (`mid.at` to the tip) into its
+/// acroscopic and basiscopic halves: 4 vertices and 2 triangles, the old fern's budget.
+#[derive(Clone, Copy, Debug)]
+struct FernRun {
+    mid: FernPinna,
+    corners: [[f32; 3]; 2],
+    cf: [f32; 2],
+    #[cfg_attr(not(test), allow(dead_code))]
+    area: f32,
+}
+
+/// One frond of the sword fern at a level: its drawn centre line (the frond's share at each
+/// point), length at instance scale 1 (the centre line's), its across (horizontal), pinna
+/// pairs, pinnae (near) or runs (mid, far), and its colours.
+struct SwordFrond {
+    pts: Vec<[f32; 3]>,
+    fs: Vec<f32>,
+    #[cfg_attr(not(test), allow(dead_code))]
+    len: f32,
+    side: [f32; 3],
+    #[cfg_attr(not(test), allow(dead_code))]
+    pairs: usize,
+    pinnae: Vec<FernPinna>,
+    runs: Vec<FernRun>,
+    green: [f32; 3],
+    stem: [f32; 3],
+    tip: [f32; 3],
+}
+
+/// The point at arc length `s` along `pts` (`acc` their running lengths) and the line's direction there.
+fn fern_along(pts: &[[f32; 3]], acc: &[f32], s: f32) -> ([f32; 3], [f32; 3]) {
+    let i = (1..pts.len()).find(|&i| acc[i] >= s).unwrap_or(pts.len() - 1);
+    let u = ((s - acc[i - 1]) / (acc[i] - acc[i - 1]).max(1e-9)).clamp(0.0, 1.0);
+    let (a, b) = (pts[i - 1], pts[i]);
+    ([0, 1, 2].map(|k| a[k] + (b[k] - a[k]) * u), norm3([0, 1, 2].map(|k| b[k] - a[k])))
+}
+
+/// The wind weight of a frond's drawn rachis at its share `f` (`fs` the shares of its
+/// points, each weighted `FERN_RACHIS_SWAY f^1.5`, linear between them): a pinna's base or a
+/// run's foot takes it, so it moves with the rachis it sits on.
+fn fern_rachis_sway(fs: &[f32], f: f32) -> f32 {
+    let w = |f: f32| FERN_RACHIS_SWAY * f * f.sqrt();
+    let i = (1..fs.len()).find(|&i| fs[i] >= f).unwrap_or(fs.len() - 1);
+    let u = ((f - fs[i - 1]) / (fs[i] - fs[i - 1]).max(1e-9)).clamp(0.0, 1.0);
+    w(fs[i - 1]) + (w(fs[i]) - w(fs[i - 1])) * u
+}
+
+/// A pinna's frame: across toward the apex (`acro`, the rachis's direction `tan` square to
+/// the axis `dir`) and its face's normal (`up`, upward), both turned about the axis by `roll`.
+fn fern_frame(dir: [f32; 3], tan: [f32; 3], roll: f32) -> ([f32; 3], [f32; 3]) {
+    let d = tan[0] * dir[0] + tan[1] * dir[1] + tan[2] * dir[2];
+    let acro_raw = [0, 1, 2].map(|k| tan[k] - dir[k] * d);
+    let acro0 = if acro_raw.iter().map(|v| v * v).sum::<f32>() > 1e-8 { norm3(acro_raw) } else { norm3(cross3(dir, [0.0, 1.0, 0.0])) };
+    let mut up0 = norm3(cross3(dir, acro0));
+    if up0[1] < 0.0 {
+        up0 = up0.map(|v| -v);
+    }
+    let (sr, cr) = roll.sin_cos();
+    ([0, 1, 2].map(|k| acro0[k] * cr + up0[k] * sr), [0, 1, 2].map(|k| up0[k] * cr - acro0[k] * sr))
+}
+
+/// A pinna's midrib's rise off its plane at `x` along it, `len` long: arching up to 0.07 of
+/// the length at 0.4 of it and the tip drooping to 0.08 below, as the old pinna's.
+fn fern_midrib_z(x: f32, len: f32) -> f32 {
+    if x <= 0.40 * len {
+        0.07 * x / 0.40
+    } else {
+        0.07 * len - 0.15 * (x - 0.40 * len) / 0.60
+    }
+}
+
+fn len3(a: [f32; 3]) -> f32 {
+    (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt()
+}
+
+/// Every frond of the sword fern at level `lod`: the old fern's crowns and fronds
+/// (`FERN_CROWNS`, `fern_frond`), each with the species' pinnae (`FERN_*`).
+fn sword_fronds(lod: usize, seed: u32) -> Vec<SwordFrond> {
+    let mut out = Vec::new();
+    for (ci, &(origin, c_scale, counts)) in FERN_CROWNS.iter().enumerate() {
+        let n = counts[lod];
+        let c_seed = seed + (ci as u32) * 59;
+        for k in 0..n {
+            let (yaw, reach, h, droop, base_green, _) = fern_frond(k, n, ci, c_scale, c_seed);
+            let key = k + (ci as u32) * 31;
+            let green = vary(base_green, key, c_seed);
+            let stem = [green[0] * 0.62, green[1] * 0.68, green[2] * 0.62];
+            let tip = [green[0] * 1.18, green[1] * 1.16, green[2] * 0.96];
+            let (len, t_p) = fern_arc(reach, h, droop, FERN_PETIOLE);
+            // the centre line: near, the petiole in two segments and the blade in eight;
+            // mid and far, `blade`'s even three and two.
+            let ts: Vec<f32> = match lod {
+                0 => (0..=2).map(|i| t_p * i as f32 / 2.0).chain((1..=8).map(|i| t_p + (1.0 - t_p) * i as f32 / 8.0)).collect(),
+                1 => (0..=3).map(|i| i as f32 / 3.0).collect(),
+                _ => (0..=2).map(|i| i as f32 / 2.0).collect(),
+            };
+            let pts: Vec<[f32; 3]> = ts.iter().map(|&t| fern_line(origin, yaw, reach, h, droop, t)).collect();
+            let mut acc = vec![0.0f32; pts.len()];
+            for i in 1..pts.len() {
+                acc[i] = acc[i - 1] + dist3(pts[i - 1], pts[i]);
+            }
+            let drawn = acc[pts.len() - 1].max(1e-6);
+            let fs = acc.iter().map(|a| a / drawn).collect();
+            // a pair to every `FERN_PAIR_M` of blade or more, at most `FERN_PAIRS_MAX` (M&S);
+            // the two sides alternate (W&D).
+            let pairs = ((len * (1.0 - FERN_PETIOLE) / FERN_PAIR_M) as usize).clamp(1, FERN_PAIRS_MAX);
+            let (sy, cy) = yaw.sin_cos();
+            let side = [-sy, 0.0, cy];
+            let share = |sigma: f32| FERN_PETIOLE + (1.0 - FERN_PETIOLE) * sigma;
+            let pinna_at = |sigma: f32, side_s: f32, roll_key: u32| {
+                let f = share(sigma);
+                let (at, tan) = fern_along(&pts, &acc, f * drawn);
+                // the old fern's sweep toward the apex and its pinnae's rise and fall along the frond.
+                let sweep = 0.32 + 0.14 * f;
+                let dir = norm3([side[0] * side_s + tan[0] * sweep, 0.16 - 0.28 * f + tan[1] * 0.22, side[2] * side_s + tan[2] * sweep]);
+                let p_len = (FERN_PINNA_OF_LEAF * len * fern_envelope(sigma)).max(FERN_PINNA_MIN_M);
+                let roll = (2.0 * hash3(key as i32, roll_key as i32, 13, c_seed) - 1.0) * FERN_ROLL;
+                FernPinna { at, dir, tan, len: p_len, wid: FERN_PINNA_WIDTH * p_len, roll, f }
+            };
+            let (mut pinnae, mut runs) = (Vec::new(), Vec::new());
+            for (si, (side_s, off)) in [(-1.0f32, 0.25f32), (1.0, 0.75)].into_iter().enumerate() {
+                let one: Vec<FernPinna> = (0..pairs).map(|i| pinna_at((i as f32 + off) / pairs as f32, side_s, (2 * i + si) as u32)).collect();
+                if lod == 0 {
+                    pinnae.extend(one);
+                    continue;
+                }
+                // mid and far: the side's pinnae in runs (`FernRun`), each standing on its
+                // pinnae's slots: pinna i's is the blade's [i, i + 1) / pairs.
+                let n_runs = FERN_RUNS[lod - 1];
+                for r in 0..n_runs {
+                    let (i0, i1) = (r * pairs / n_runs, (r + 1) * pairs / n_runs);
+                    if i0 == i1 {
+                        continue;
+                    }
+                    let area: f32 = one[i0..i1].iter().map(|q| fern_pinna_area(q.len)).sum();
+                    let s = [i0 as f32 / pairs as f32, i1 as f32 / pairs as f32];
+                    let cf = s.map(share);
+                    let corners = cf.map(|f| fern_along(&pts, &acc, f * drawn).0);
+                    let mut mid = pinna_at(0.5 * (s[0] + s[1]), side_s, (1000 + 2 * r + si) as u32);
+                    // the tip at `len` along `w` (the axis, drooping as a pinna's tip): the two
+                    // halves' area is linear in it, so solve for the pinnae's area.
+                    let (_, up) = fern_frame(mid.dir, mid.tan, mid.roll);
+                    let w = [0, 1, 2].map(|k| mid.dir[k] + up[k] * fern_midrib_z(1.0, 1.0));
+                    let rel = corners.map(|c| [0, 1, 2].map(|k| c[k] - mid.at[k]));
+                    let per_len = 0.5 * (len3(cross3(rel[0], w)) + len3(cross3(w, rel[1])));
+                    mid.len = area / per_len.max(1e-9);
+                    mid.wid = dist3(corners[0], corners[1]);
+                    runs.push(FernRun { mid, corners, cf, area });
+                }
+            }
+            out.push(SwordFrond { pts, fs, len, side, pairs, pinnae, runs, green, stem, tip });
+        }
+    }
+    if lod > 0 {
+        // mid and far draw fewer fronds than near (`FERN_CROWNS` counts), so each run carries
+        // the near fern's leaf area in its share: every run's area (and so its reach, which is
+        // linear in it) times the whole fern's near pinna area over this level's run area. The
+        // band then reaches past its own pinnae by that factor, as the old fern's longer and
+        // wider far pinnae did, and the fern keeps its cover (and the cascade-0 shadow, drawn
+        // from LOD1 within 10 m, its leaf area) across the 10 m and 28 m switches.
+        let k = fern_level_cover(&out, seed);
+        for run in out.iter_mut().flat_map(|fr| fr.runs.iter_mut()) {
+            run.area *= k;
+            run.mid.len *= k;
+        }
+    }
+    out
+}
+
+/// The factor mid and far runs (`fronds`, one level's) scale their leaf area by: the near
+/// fern's drawn pinna area over the runs' own.
+fn fern_level_cover(fronds: &[SwordFrond], seed: u32) -> f32 {
+    let near: f32 = sword_fronds(0, seed).iter().flat_map(|fr| fr.pinnae.iter()).map(|p| fern_pinna_area(p.len)).sum();
+    let runs: f32 = fronds.iter().flat_map(|fr| fr.runs.iter()).map(|r| r.area).sum();
+    if runs > 0.0 { near / runs } else { 1.0 }
+}
+
+/// A pinna: its outline (`fern_pinna_outline`: 6 vertices and 4 triangles, the shortest 5 and
+/// 3), its halves folded up along the midrib (`FERN_FOLD`) and the whole turned about its axis
+/// by its roll; each margin vertex carries its half's normal and the midrib the unfolded one,
+/// so the halves and the neighbours catch the sun differently. The midrib arches and the tip
+/// droops as the old pinna's did (`fern_midrib_z`). UVs: u across (the acroscopic margin 0,
+/// the midrib 0.5), v along (the blade shader's midrib and clump light). `sway`: the base's
+/// wind weight (the rachis's there, `fern_rachis_sway`).
+fn fern_pinna(b: &mut Builder, m: u32, p: &FernPinna, c_base: [f32; 3], c_tip: [f32; 3], sway: f32) {
+    let dir = p.dir;
+    let (acro, up) = fern_frame(dir, p.tan, p.roll);
+    let len = p.len.max(1e-6);
+    let n_acro = norm3([0, 1, 2].map(|k| up[k] - acro[k] * FERN_FOLD));
+    let n_basi = norm3([0, 1, 2].map(|k| up[k] + acro[k] * FERN_FOLD));
+    let (full, count) = fern_pinna_outline(len);
+    let outline = &full[..count];
+    let sway_t = (sway + 0.04).min(0.65);
+    let first = b.v.len() as u32;
+    for &[x, y] in outline {
+        let z = fern_midrib_z(x, len) + FERN_FOLD * y.abs();
+        let pos = [0, 1, 2].map(|k| p.at[k] + dir[k] * x + acro[k] * y + up[k] * z);
+        let (n, u) = if y > 0.0 {
+            (n_acro, 0.0)
+        } else if y < 0.0 {
+            (n_basi, 1.0)
+        } else {
+            (up, 0.5)
+        };
+        let along = x / len;
+        let id = b.vert(pos, n, [u, along], lin3_to_srgb(mix3(c_base, c_tip, along)), m);
+        b.v[id as usize].pad = (sway + (sway_t - sway) * along).to_bits();
+    }
+    for k in 1..outline.len() as u32 - 1 {
+        b.tri(false, first, first + k, first + k + 1);
+    }
+}
+
+/// A run of pinnae (`FernRun`): its foot on the rachis, acroscopic corner, tip and
+/// basiscopic corner, 2 triangles fanned from the foot as a pinna's outline is. The corners
+/// carry their half's folded normal (as a pinna's margins), the foot and tip the midrib's;
+/// the foot and corners stay on the rachis (no fold lift) and take its wind weight there
+/// (`fs` the frond's shares, `fern_rachis_sway`), the tip a pinna tip's. UVs as a pinna's.
+fn fern_run(b: &mut Builder, m: u32, run: &FernRun, fs: &[f32], c_base: [f32; 3], c_tip: [f32; 3]) {
+    let p = &run.mid;
+    let (acro, up) = fern_frame(p.dir, p.tan, p.roll);
+    let n_acro = norm3([0, 1, 2].map(|k| up[k] - acro[k] * FERN_FOLD));
+    let n_basi = norm3([0, 1, 2].map(|k| up[k] + acro[k] * FERN_FOLD));
+    let tip = [0, 1, 2].map(|k| p.at[k] + p.len * (p.dir[k] + up[k] * fern_midrib_z(1.0, 1.0)));
+    let sway = fern_rachis_sway(fs, p.f);
+    let (col_b, col_t) = (lin3_to_srgb(c_base), lin3_to_srgb(c_tip));
+    let first = b.v.len() as u32;
+    for (pos, n, uv, col, w) in [
+        (p.at, up, [0.5, 0.0], col_b, sway),
+        (run.corners[1], n_acro, [0.0, 0.0], col_b, fern_rachis_sway(fs, run.cf[1])),
+        (tip, up, [0.5, 1.0], col_t, (sway + 0.04).min(0.65)),
+        (run.corners[0], n_basi, [1.0, 0.0], col_b, fern_rachis_sway(fs, run.cf[0])),
+    ] {
+        let id = b.vert(pos, n, uv, col, m);
+        b.v[id as usize].pad = w.to_bits();
+    }
+    b.tri(false, first, first + 1, first + 2);
+    b.tri(false, first, first + 2, first + 3);
+}
+
+/// A flat strip along `pts` (the frond's shares `fs`), `blade`'s faces: two vertices a point
+/// across the horizontal `side`, `FERN_STIPE_M` wide at the frond's base and tapering as
+/// `blade`'s, the last point the tip; its colour `col` and wind weight by the share
+/// (`FERN_RACHIS_SWAY`).
+fn fern_strip(b: &mut Builder, m: u32, pts: &[[f32; 3]], fs: &[f32], side: [f32; 3], col: &dyn Fn(f32) -> [f32; 3]) {
+    let first = b.v.len() as u32;
+    let segs = pts.len() as u32 - 1;
+    for i in 0..=segs as usize {
+        let (p, f) = (pts[i], fs[i]);
+        let (a, c) = if i < segs as usize { (p, pts[i + 1]) } else { (pts[i - 1], p) };
+        let mut n = norm3(cross3([c[0] - a[0], c[1] - a[1], c[2] - a[2]], side));
+        if n[1] < 0.0 {
+            n = n.map(|v| -v);
+        }
+        n[1] += 0.15;
+        let colour = lin3_to_srgb(col(f));
+        let sway = (FERN_RACHIS_SWAY * f * f.sqrt()).to_bits();
+        let v = (f - fs[0]) / (fs[segs as usize] - fs[0]).max(1e-6);
+        if i < segs as usize {
+            let hw = 0.5 * FERN_STIPE_M * (1.0 - f.powf(2.2)).max(0.0).powf(0.6);
+            let l = b.vert([p[0] - side[0] * hw, p[1], p[2] - side[2] * hw], n, [0.0, v], colour, m);
+            let r = b.vert([p[0] + side[0] * hw, p[1], p[2] + side[2] * hw], n, [1.0, v], colour, m);
+            b.v[l as usize].pad = sway;
+            b.v[r as usize].pad = sway;
+        } else {
+            let tip = b.vert(p, n, [0.5, 1.0], colour, m);
+            b.v[tip as usize].pad = sway;
+        }
+    }
+    for i in 0..segs {
+        let a = first + 2 * i;
+        if i + 1 < segs {
+            b.tri(false, a, a + 1, a + 3);
+            b.tri(false, a, a + 3, a + 2);
+        } else {
+            b.tri(false, a, a + 1, a + 2);
+        }
+    }
+}
+
+/// An open tube of `sides` faces along `pts` (radius `r[i]`, colour `col[i]`, wind weight
+/// `sway[i]`), its rings carried along the line by parallel transport: u round, v along.
+fn fern_tube(b: &mut Builder, m: u32, pts: &[[f32; 3]], r: &[f32], col: &[[u8; 3]], sway: &[f32], sides: u32) {
+    let n = pts.len();
+    let first = b.v.len() as u32;
+    let mut nrm = [0.0f32; 3];
+    for i in 0..n {
+        let (a, c) = (pts[i.saturating_sub(1)], pts[(i + 1).min(n - 1)]);
+        let tan = norm3([c[0] - a[0], c[1] - a[1], c[2] - a[2]]);
+        let along = nrm[0] * tan[0] + nrm[1] * tan[1] + nrm[2] * tan[2];
+        let carried = [0, 1, 2].map(|k| nrm[k] - tan[k] * along);
+        nrm = if i > 0 && carried.iter().map(|v| v * v).sum::<f32>() > 1e-10 {
+            norm3(carried)
+        } else {
+            norm3(cross3(tan, if tan[1].abs() < 0.9 { [0.0, 1.0, 0.0] } else { [1.0, 0.0, 0.0] }))
+        };
+        let bin = cross3(tan, nrm);
+        for k in 0..=sides {
+            let (sa, ca) = (k as f32 / sides as f32 * std::f32::consts::TAU).sin_cos();
+            let d = [0, 1, 2].map(|j| nrm[j] * ca + bin[j] * sa);
+            let id = b.vert([0, 1, 2].map(|j| pts[i][j] + d[j] * r[i]), d, [k as f32 / sides as f32, i as f32 / (n - 1) as f32], col[i], m);
+            b.v[id as usize].pad = sway[i].to_bits();
+        }
+    }
+    let row = sides + 1;
+    for i in 0..n as u32 - 1 {
+        for k in 0..sides {
+            let a = first + i * row + k;
+            let c = a + row;
+            b.tri(false, a, c, a + 1);
+            b.tri(false, a + 1, c, c + 1);
+        }
+    }
+}
+
+/// The stipes' scales (FNA: red-brown to nearly black, gradually reduced distally), linear:
+/// the recorded brown nearest the flora's words, the Tamalpais soil's 5YR 4/4 reddish brown
+/// (terrain_detail.rs `SOIL_ERODED_SRGB`, NRCS OSD). A STAND-IN: a soil colour on plant
+/// tissue, paler than the flora's red-brown to nearly black, until a measured stipe-scale
+/// colour (from open reference photos, in linear light) is recorded in the repo.
+fn fern_scale_brown() -> [f32; 3] {
+    crate::scene::terrain_detail::SOIL_ERODED_SRGB.map(|v| crate::scene::terrain_detail::srgb_lin(v) as f32)
+}
+
+/// A crozier's coil: how far round it rolls, the share of its radius its spiral closes to,
+/// and how thin its tip gets over the stalk. INFERRED, no flora gives them: a turn and a
+/// quarter, so the coil closes on itself and the tip tucks inside (the flora's "rolled only
+/// at the tip"), the spiral closing to 0.4 of its radius and the tube narrowing to 0.6 of the
+/// stalk (as a rachis narrows toward its apex); all to check against a reference photo.
+const FERN_COIL_TURNS: f32 = 1.25;
+const FERN_COIL_CLOSE: f32 = 0.4;
+const FERN_COIL_TAPER: f32 = 0.6;
+
+/// The near crown's croziers: young fronds come up doubled back, rolled (circinate) only at
+/// the tip (https://en.wikipedia.org/wiki/Polystichum_munitum, after Hitchcock and Cronquist,
+/// Flora of the Pacific Northwest, 2nd ed.): each a stalk as thick as a stipe from the old
+/// fern's crozier feet to its old knee, then a coil `FERN_COIL_M` across of `FERN_COIL_TURNS`
+/// tapering to `FERN_COIL_TAPER` of the stalk. Circinate vernation rolls a frond toward its
+/// upper (adaxial) face, which at the crown's edge faces the crown's axis, so the coil's
+/// centre is inward of the stalk and the tip curls up, over toward the axis and down. The
+/// scales' brown (`fern_scale_brown`, a stand-in) in the dead blade material, as the old
+/// croziers.
+fn fern_croziers(b: &mut Builder, m: u32, origin: [f32; 3]) {
+    let col = lin3_to_srgb(fern_scale_brown());
+    let r0 = 0.5 * FERN_COIL_M;
+    for fc in 0..4u32 {
+        let fa = fc as f32 * 1.57 + 0.42;
+        // `e` outward from the crown's axis.
+        let e = [fa.cos(), 0.0, fa.sin()];
+        let foot = [origin[0] + e[0] * 0.03, origin[1] + 0.02, origin[2] + e[2] * 0.03];
+        let knee = [origin[0] + e[0] * 0.06, origin[1] + 0.16 + 0.04 * (fc % 2) as f32, origin[2] + e[2] * 0.06];
+        let centre = [knee[0] - e[0] * r0, knee[1], knee[2] - e[2] * r0];
+        const COIL: usize = 8;
+        let turn = FERN_COIL_TURNS * std::f32::consts::TAU;
+        let mut pts = vec![foot, knee];
+        for i in 1..=COIL {
+            let th = turn * i as f32 / COIL as f32;
+            let rr = r0 * (1.0 - (1.0 - FERN_COIL_CLOSE) * i as f32 / COIL as f32);
+            pts.push([centre[0] + e[0] * rr * th.cos(), centre[1] + rr * th.sin(), centre[2] + e[2] * rr * th.cos()]);
+        }
+        let radii: Vec<f32> = (0..pts.len())
+            .map(|i| 0.5 * FERN_STIPE_M * if i < 2 { 1.0 } else { 1.0 - (1.0 - FERN_COIL_TAPER) * (i - 1) as f32 / COIL as f32 })
+            .collect();
+        fern_tube(b, m, &pts, &radii, &vec![col; pts.len()], &vec![0.0; pts.len()], 3);
+    }
+}
+
+/// The near-plant pass's sword fern (`BankForm::Fern`; `--no-fern-pinnae` draws the old one):
+/// the old fern's crowns and fronds, each frond a scaly stipe (near: a tube) and a slim
+/// rachis (`FERN_STIPE_M`, no strap) carrying the species' pinnae near and, past that, each
+/// side one band of abutting runs of them (`FernRun`), and near, the crown's croziers.
+fn sword_fern(b: &mut Builder, lod: usize, mats: &MeadowMats, seed: u32) {
+    if lod == 0 {
+        fern_croziers(b, mats.dead, FERN_CROWNS[0].0);
+    }
+    let brown = fern_scale_brown();
+    for fr in sword_fronds(lod, seed) {
+        // the scales' brown at the stipe's foot to the stem's green at the blade, then the tip's.
+        let col = |f: f32| {
+            if f < FERN_PETIOLE {
+                mix3(brown, fr.stem, f / FERN_PETIOLE)
+            } else {
+                mix3(fr.stem, fr.tip, (f - FERN_PETIOLE) / (1.0 - FERN_PETIOLE))
+            }
+        };
+        let blade_from = if lod == 0 {
+            // the petiole (`pts[..=2]`) a tube as thick as the stipe.
+            let stipe = &fr.pts[..3];
+            let cols: Vec<[u8; 3]> = fr.fs[..3].iter().map(|&f| lin3_to_srgb(col(f))).collect();
+            let sway: Vec<f32> = fr.fs[..3].iter().map(|&f| FERN_RACHIS_SWAY * f * f.sqrt()).collect();
+            fern_tube(b, mats.live, stipe, &[0.5 * FERN_STIPE_M; 3], &cols, &sway, 3);
+            2
+        } else {
+            0
+        };
+        fern_strip(b, mats.live, &fr.pts[blade_from..], &fr.fs[blade_from..], fr.side, &col);
+        // a pinna's base and tip colour at the frond's share `f` (the old fern's).
+        let g = fr.green;
+        let pinna_cols = |f: f32| {
+            (
+                [g[0] * (0.72 + 0.18 * f), g[1] * (0.76 + 0.18 * f), g[2] * (0.74 + 0.16 * f)],
+                [g[0] * (1.04 + 0.16 * f), g[1] * (1.06 + 0.14 * f), g[2] * (0.94 + 0.08 * f)],
+            )
+        };
+        for p in &fr.pinnae {
+            let (pc_b, pc_t) = pinna_cols(p.f);
+            fern_pinna(b, mats.live, p, pc_b, pc_t, fern_rachis_sway(&fr.fs, p.f));
+        }
+        for run in &fr.runs {
+            let (pc_b, pc_t) = pinna_cols(run.mid.f);
+            fern_run(b, mats.live, run, &fr.fs, pc_b, pc_t);
         }
     }
 }
@@ -1151,13 +1821,32 @@ fn rock(b: &mut Builder, m: u32, subdiv: u32, seed: u32, bedded: bool, blocky: b
 
 // ------------------------------------------------------------------ the cook
 
+/// The vegetation atlas's mean linear colour per cell, by name (props_lib2.rs
+/// `atlas_cell_means`), read only by a cook that needs it.
+pub(crate) type CellMeans<'a> = &'a dyn Fn() -> Option<std::collections::HashMap<String, [f32; 3]>>;
+
 /// Add the vegetation models (`m_bark`, `m_leaf`: the library's atlas bark
-/// and leaf materials, also the grass cards').
-pub(crate) fn cook(out: &mut Out, ez: Option<&eo_props::eztree::EzLibrary>, m_bark: u32, m_leaf: u32) {
+/// and leaf materials, also the grass cards'), under this process's near-plant
+/// detail switches.
+pub(crate) fn cook(out: &mut Out, ez: Option<&eo_props::eztree::EzLibrary>, m_bark: u32, m_leaf: u32, bark_cell: &serde_json::Value, cell_means: CellMeans) {
+    cook_with(out, ez, m_bark, m_leaf, bark_cell, eo_landmarks::vegetation::plant_detail(), cell_means);
+}
+
+/// `cook` under the near-plant detail switches `detail`.
+/// `bark_cell`: the vegetation atlas's bark cell (props-js `vegetationAtlas.bark`), the wood's
+/// with `--plant-bark` (`detail.plant_bark`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn cook_with(out: &mut Out, ez: Option<&eo_props::eztree::EzLibrary>, m_bark: u32, m_leaf: u32, bark_cell: &serde_json::Value, detail: eo_landmarks::vegetation::PlantDetail, cell_means: CellMeans) {
     let thin = |k: u32| {
         let t = THIN[(k - VEG_BASE) as usize];
         (t.0, t.1)
     };
+    // (`--shrub-leaves`) coyote brush's near leaves' and inner mass's materials (none
+    // pushed without the switch, or without the atlas's cell means: then its cards).
+    let near_mats = if detail.shrub_leaves && ez.is_some() { shrub_leaves::NearMats::push(out.materials, cell_means) } else { [None; 2] };
+    if detail.shrub_leaves && ez.is_some() && near_mats.iter().all(Option::is_none) {
+        out.missing.push("coyote brush's near leaves: the vegetation atlas's cell means did not load (its cards drawn)".into());
+    }
     // --- the coastal trees and shrubs: near, coarse, distant from the cooked builds.
     if let Some(ez) = ez {
         let trees = eo_props::eztree::COASTAL_TREES.iter().enumerate().map(|(k, id)| (V_TREE + k as u32, *id, [24.0f32, 68.0], 3u32));
@@ -1173,6 +1862,12 @@ pub(crate) fn cook(out: &mut Out, ez: Option<&eo_props::eztree::EzLibrary>, m_ba
                     None
                 };
                 match built.as_ref().or_else(|| ez.get(id, tier, 0).map(|v| &**v)) {
+                    // (`--shrub-leaves`) a coastal shrub's near level: coyote brush's leaves on twigs.
+                    Some(m) if k == 0 && (V_SHRUB..V_SHRUB + 2).contains(&model) => {
+                        let s = (model - V_SHRUB) as usize;
+                        shrub_leaves::coastal_shrub_near(&mut out.b, s, m, m_bark, m_leaf, near_mats[s], detail);
+                        ids[k] = out.finish();
+                    }
                     Some(m) => {
                         super::tree_mesh(&mut out.b, m, m_bark, m_leaf);
                         ids[k] = out.finish();
@@ -1186,6 +1881,9 @@ pub(crate) fn cook(out: &mut Out, ez: Option<&eo_props::eztree::EzLibrary>, m_ba
             }
         }
         out.sources.push(format!("coastal trees and scrub: {} ez-tree species (eo_props::eztree coastal.rs)", eo_props::eztree::COASTAL_TREES.len() + eo_props::eztree::COASTAL_SHRUBS.len()));
+        if near_mats.iter().any(Option::is_some) {
+            out.sources.push("coyote brush's near level: leaves on twigs at the Flora of North America's sizes, the sage's cards kept (props_lib2/vegetation_models/shrub_leaves.rs)".into());
+        }
     }
     if ez.is_some() {
         for (k, species) in eo_props::eztree::COASTAL_TREES.iter().enumerate().take(V_FORKS as usize) {
@@ -1299,10 +1997,13 @@ pub(crate) fn cook(out: &mut Out, ez: Option<&eo_props::eztree::EzLibrary>, m_ba
     } else {
         m_sprig
     };
+    // the near-plant pass (`detail`: `--no-plant-detail` and its parts): the fern's pinnae and
+    // casters, and (`--plant-bark`) the willow's wood.
+    let willow_wood = WillowWood::new(out, m_bark, bark_cell, detail.plant_bark);
     for (i, form) in [BankForm::Cattail, BankForm::Willow, BankForm::Fern, BankForm::Rush].into_iter().enumerate() {
         let mut ids = [NONE; 3];
         for (lod, id) in ids.iter_mut().enumerate() {
-            bank_plant(&mut out.b, form, lod, &mats, &mound_mats, bank_sprig);
+            bank_plant_with(&mut out.b, form, lod, &mats, &mound_mats, bank_sprig, detail, willow_wood.as_ref());
             *id = out.finish();
         }
         let model = V_BANK + i as u32;
@@ -1312,7 +2013,7 @@ pub(crate) fn cook(out: &mut Out, ez: Option<&eo_props::eztree::EzLibrary>, m_ba
             BankForm::Fern => [10.0, 28.0],
             _ => [14.0, 42.0],
         };
-        out.set(model, ids, [lod_edges[0], lod_edges[1], z, w], if form == BankForm::Willow { 1 } else { 0 }, 0.10);
+        out.set(model, ids, [lod_edges[0], lod_edges[1], z, w], bank_cast(form, detail), 0.10);
     }
     for k in 0..V_MEADOWS {
         if k as u8 == eo_landmarks::vegetation::MEADOW_ANNUAL {
@@ -1441,7 +2142,7 @@ pub(crate) fn cook(out: &mut Out, ez: Option<&eo_props::eztree::EzLibrary>, m_ba
     for k in 0..V_SPECIMENS {
         let mut ids = [NONE; 3];
         for (l, id) in ids.iter_mut().enumerate() {
-            park_specimen(&mut out.b, &pb, k as u8, l as u32, 1400 + k * 29);
+            cook_park_specimen(&mut out.b, &pb, k, l as u32);
             *id = out.finish();
         }
         let model = V_SPECIMEN + k;
@@ -3774,7 +4475,18 @@ fn fan_frond(
 /// `style 2` medium-tall mid-park fan palm (~15.0 m),
 /// `style 3` towering slender Dolores Street `Washingtonia robusta` (~31.5 m, bold tufted skyline crown + long shaggy skirt),
 /// `style 4` sturdy compact leaning park fan palm C (~8.1 m: distinct lean & silhouette so foreground palms never look cloned).
-fn fan_palm(b: &mut Builder, pb: &ParkBotanicalMats, style: u8, lod: u32, seed: u32) {
+///
+/// `bare`: no dry-thatch skirt (`skirt_h` 0), every other part as with it. The grove's young,
+/// stout fan palms stand on clean grey trunks in the open photographs of the park (Wikimedia
+/// Commons "Mission Dolores Park view January 2026", 4300streetcar, CC BY 4.0; "Dolores Park
+/// May 2025", Alexwennerberg, CC0); in the 2026 one the taller fan palms beyond them, mid-park
+/// right of the Mission High tower and along Dolores St at the right, keep a band of hanging
+/// dead fronds under the crown, so the medium and tall forms keep theirs. `--no-dolores-palm-records` keeps every
+/// skirt. The skirt is little of the stout palms' side view: its cards (at most 1.4 m out,
+/// the top ~1.9 m of the trunk) sit inside the crown's hanging dry fronds, which hang lower
+/// and wider and are left as they are; flat-fill side views count the same plant pixels with
+/// and without it.
+fn fan_palm(b: &mut Builder, pb: &ParkBotanicalMats, style: u8, lod: u32, seed: u32, bare: bool) {
     let (trunk_h, r_base, r_mid, r_top, bend, skirt_h, fan_scale, n_fronds) = match style {
         0 => (6.2f32, 0.40f32, 0.25f32, 0.29f32, [0.42f32, 0.18f32], 1.62f32, 1.06f32, [46u32, 32, 20][lod as usize]),
         1 => (7.4f32, 0.42f32, 0.26f32, 0.30f32, [-0.54f32, 0.28f32], 1.95f32, 1.14f32, [48u32, 34, 20][lod as usize]),
@@ -3782,6 +4494,7 @@ fn fan_palm(b: &mut Builder, pb: &ParkBotanicalMats, style: u8, lod: u32, seed: 
         3 => (27.6f32, 0.38f32, 0.22f32, 0.20f32, [1.85f32, -1.05f32], 3.65f32, 1.56f32, [48u32, 34, 22][lod as usize]),
         _ => (5.4f32, 0.39f32, 0.25f32, 0.28f32, [0.36f32, -0.32f32], 1.48f32, 1.04f32, [44u32, 30, 18][lod as usize]),
     };
+    let skirt_h = if bare { 0.0 } else { skirt_h };
     let (top, sway_top) = palm_trunk(b, pb.bark_fan, pb.bark_wood, pb.fan_dry, trunk_h, r_base, r_mid, r_top, bend, false, skirt_h, lod, seed);
     let crown_c = [top[0], top[1] + 0.62 * fan_scale, top[2]];
     let crown_r = 2.45 * fan_scale;
@@ -4374,15 +5087,25 @@ fn flax_agave(b: &mut Builder, pb: &ParkBotanicalMats, lod: u32, seed: u32) {
     }
 }
 
+/// Park specimen `k`'s level `lod` as the cook builds it: its seed, and the stout fan palms'
+/// skirts as `--no-dolores-palm-records` says.
+fn cook_park_specimen(b: &mut Builder, pb: &ParkBotanicalMats, k: u32, lod: u32) {
+    park_specimen(b, pb, k as u8, lod, 1400 + k * 29, eo_landmarks::vegetation::dolores_palm_records());
+}
+
 /// Dispatch builder for `eo_landmarks::vegetation::Kind::ParkSpecimen(kind)`.
-fn park_specimen(b: &mut Builder, pb: &ParkBotanicalMats, kind: u8, lod: u32, seed: u32) {
+///
+/// `records` (`eo_landmarks::vegetation::dolores_palm_records`): the three stout park fan
+/// palms (the grove's forms) without their dry-thatch skirt ([`fan_palm`] `bare`); off, every
+/// specimen as before.
+fn park_specimen(b: &mut Builder, pb: &ParkBotanicalMats, kind: u8, lod: u32, seed: u32, records: bool) {
     use eo_landmarks::vegetation as v;
     match kind {
-        v::PARK_FAN_PALM_STOUT => fan_palm(b, pb, 0, lod, seed),
-        v::PARK_FAN_PALM_STOUT_B => fan_palm(b, pb, 1, lod, seed + 97),
-        v::PARK_FAN_PALM_MED => fan_palm(b, pb, 2, lod, seed + 193),
-        v::PARK_FAN_PALM_TALL => fan_palm(b, pb, 3, lod, seed + 281),
-        v::PARK_FAN_PALM_STOUT_C => fan_palm(b, pb, 4, lod, seed + 373),
+        v::PARK_FAN_PALM_STOUT => fan_palm(b, pb, 0, lod, seed, records),
+        v::PARK_FAN_PALM_STOUT_B => fan_palm(b, pb, 1, lod, seed + 97, records),
+        v::PARK_FAN_PALM_MED => fan_palm(b, pb, 2, lod, seed + 193, false),
+        v::PARK_FAN_PALM_TALL => fan_palm(b, pb, 3, lod, seed + 281, false),
+        v::PARK_FAN_PALM_STOUT_C => fan_palm(b, pb, 4, lod, seed + 373, records),
         v::PARK_DATE_PALM => date_palm(b, pb, lod, seed),
         v::PARK_BLOSSOM_TREE => blossom_tree(b, pb, lod, seed),
         v::PARK_SHRUB_HEDGE => park_hedge_shrub(b, pb, lod, seed),
@@ -4434,13 +5157,14 @@ mod tests {
             bark_date: 7,
             bark_wood: 8,
         };
-        for k in 0..V_SPECIMENS {
+        // (with and without `--no-dolores-palm-records`: the stout fan palms' skirts)
+        for (records, k) in [false, true].into_iter().flat_map(|r| (0..V_SPECIMENS).map(move |k| (r, k))) {
             let mut tris = [0usize; 3];
             let mut max_y = 0.0f32;
             let mut min_y = f32::INFINITY;
             for (l, t) in tris.iter_mut().enumerate() {
                 let mut b = Builder::default();
-                park_specimen(&mut b, &pb, k as u8, l as u32, 1400 + k * 29);
+                park_specimen(&mut b, &pb, k as u8, l as u32, 1400 + k * 29, records);
                 // Every botanical specimen must emit alpha-cutout geometry at LOD 0, LOD 1 (Cascade 0 sun shadow), and LOD 2.
                 assert!(!b.cut.is_empty(), "specimen {k} lod {l} missing alpha-cutout triangles");
                 *t = (b.opaque.len() + b.cut.len()) / 3;
@@ -4460,7 +5184,7 @@ mod tests {
                     }
                 }
             }
-            assert!(tris[0] > tris[1] && tris[1] > tris[2] && tris[2] > 0, "specimen {k}: tris {tris:?}");
+            assert!(tris[0] > tris[1] && tris[1] > tris[2] && tris[2] > 0, "specimen {k} (records {records}): tris {tris:?}");
             assert!(tris[0] < 9500, "specimen {k} near lod too heavy: {}", tris[0]);
             if k as u8 == eo_landmarks::vegetation::PARK_FAN_PALM_TALL {
                 assert!(max_y > 29.0 && max_y < 36.0, "tall fan palm height {max_y}");
@@ -4479,6 +5203,76 @@ mod tests {
             } else if k as u8 == eo_landmarks::vegetation::PARK_SHRUB_HEDGE {
                 assert!(min_y <= -0.35, "hedge shrub must extend below ground for steep slopes: min_y={min_y}");
             }
+        }
+    }
+
+    /// The specimens' material ids in these tests (any distinct ids).
+    fn specimen_mats() -> ParkBotanicalMats {
+        ParkBotanicalMats { fan_live: 0, fan_dry: 1, date_frond: 2, eucalypt_curtain: 3, shrub_flower: 4, blossom_flax: 5, bark_fan: 6, bark_date: 7, bark_wood: 8 }
+    }
+
+    /// `--no-dolores-palm-records` (records off) builds every specimen as before. With the
+    /// records only the three stout fan palms change, and only by losing the dry-thatch skirt
+    /// (`palm_trunk`: tiers x cards x (nu + 1)(nv + 1) vertices of the dry-frond material): every
+    /// other vertex and triangle is the same, in the same order.
+    #[test]
+    fn dolores_palm_records_take_only_the_stout_fan_palms_skirts() {
+        use eo_landmarks::vegetation as v;
+        let pb = specimen_mats();
+        for k in 0..V_SPECIMENS {
+            let stout = matches!(k as u8, v::PARK_FAN_PALM_STOUT | v::PARK_FAN_PALM_STOUT_B | v::PARK_FAN_PALM_STOUT_C);
+            for l in 0..3u32 {
+                let build = |records| {
+                    let mut b = Builder::default();
+                    park_specimen(&mut b, &pb, k as u8, l, 1400 + k * 29, records);
+                    b
+                };
+                let (off, on) = (build(false), build(true));
+                let skirt = if stout { [4 * 14 * 9, 2 * 10 * 9, 6 * 4][l as usize] } else { 0 };
+                assert_eq!(off.v.len() - on.v.len(), skirt, "specimen {k} lod {l}");
+                let first = off.v.iter().zip(&on.v).position(|(a, b)| bytemuck::bytes_of(a) != bytemuck::bytes_of(b)).unwrap_or(on.v.len());
+                assert!(off.v[first..first + skirt].iter().all(|x| x.material == pb.fan_dry), "specimen {k} lod {l}: the cards taken are the skirt's");
+                let rest = |b: &[PropVertex]| bytemuck::cast_slice::<PropVertex, u8>(b).to_vec();
+                assert_eq!(rest(&off.v[first + skirt..]), rest(&on.v[first..]), "specimen {k} lod {l}: the crown is the same");
+                let kept = |ix: &[u32]| -> Vec<u32> {
+                    let skirt_v = |i: u32| (first..first + skirt).contains(&(i as usize));
+                    ix.chunks_exact(3).filter(|t| !t.iter().any(|&i| skirt_v(i))).flatten().map(|&i| if i as usize >= first + skirt { i - skirt as u32 } else { i }).collect()
+                };
+                assert_eq!(kept(&off.opaque), on.opaque, "specimen {k} lod {l}");
+                assert_eq!(kept(&off.cut), on.cut, "specimen {k} lod {l}");
+                assert_eq!(off.cut.len() > on.cut.len(), stout, "specimen {k} lod {l}");
+            }
+        }
+    }
+
+    /// The cook builds the specimens with the Dolores palm records as the process's switch
+    /// says: in this process (no `--no-dolores-palm-records`), the stout fan palms bare.
+    #[test]
+    fn the_cook_builds_the_specimens_with_the_dolores_palm_records() {
+        assert!(eo_landmarks::vegetation::dolores_palm_records());
+        let pb = specimen_mats();
+        for k in 0..V_SPECIMENS {
+            for l in 0..3u32 {
+                let (mut cook, mut on) = (Builder::default(), Builder::default());
+                cook_park_specimen(&mut cook, &pb, k, l);
+                park_specimen(&mut on, &pb, k as u8, l, 1400 + k * 29, true);
+                assert_eq!(bytemuck::cast_slice::<PropVertex, u8>(&cook.v), bytemuck::cast_slice::<PropVertex, u8>(&on.v), "specimen {k} lod {l}");
+                assert_eq!((&cook.opaque, &cook.cut), (&on.opaque, &on.cut), "specimen {k} lod {l}");
+            }
+        }
+    }
+
+    /// `eo_landmarks::vegetation::PARK_DATE_PALM_TOP_M` (the Dolores rows sized to a record's
+    /// height) is the date palm's top as the cook builds it (its seed, the near level).
+    #[test]
+    fn the_dolores_records_date_palm_top_is_the_model_top() {
+        use eo_landmarks::vegetation as v;
+        let k = v::PARK_DATE_PALM as u32;
+        for records in [false, true] {
+            let mut b = Builder::default();
+            park_specimen(&mut b, &specimen_mats(), k as u8, 0, 1400 + k * 29, records);
+            let top = b.v.iter().map(|x| x.pos[1]).fold(f32::MIN, f32::max);
+            assert!((top - v::PARK_DATE_PALM_TOP_M).abs() < 0.005, "date palm top {top} m, the constant {} m", v::PARK_DATE_PALM_TOP_M);
         }
     }
 
@@ -4585,6 +5379,63 @@ mod tests {
         }
     }
 
+    /// (`--plant-bark`) The bank willow's wood on the one wood path ([`WillowWood`]): at every
+    /// level no capped pipe is left (nothing on the flat wood material); every wood vertex is
+    /// on the atlas bark, inside its cell, in its class's colour at its height (the old
+    /// limbs' grey, the shoots' olive-yellow); no triangle mixes the bark with another
+    /// material; the near level's wind weights are the pipes' (0 in the soil, at most the
+    /// wands' 0.40), the far levels' none, as the pipes'; the leaves are the same vertex for
+    /// vertex; and the triangles stay within a regression cap set after measuring this change
+    /// (run with `--nocapture` for the counts).
+    #[test]
+    fn plant_bark_draws_the_willow_wood_on_the_wood_path() {
+        let mats = MeadowMats { live: 0, dead: 1, mat: 2, flesh: 3 };
+        let mound = MoundMats { leaf: 4, flower: 5 };
+        const BARK: u32 = 9;
+        // (a bark cell as props-js gives one: its values here only place the UVs)
+        let cell = serde_json::json!({"u0": 0.0, "v0": 0.0, "u1": 1.0, "v1": 0.25, "tiles": 4});
+        let limb = wood::Bark::of_class(BARK, &cell, wood::BarkClass::WillowLimb).expect("a cell");
+        let w = WillowWood { limb, shoot: limb.of(wood::BarkClass::WillowShoot) };
+        let q = 1.0 / 65535.0;
+        for lod in 0..3 {
+            let (mut old, mut new) = (Builder::default(), Builder::default());
+            bank_plant(&mut old, BankForm::Willow, lod, &mats, &mound, 6, PlantDetail::ALL);
+            bank_plant_with(&mut new, BankForm::Willow, lod, &mats, &mound, 6, PlantDetail::ALL, Some(&w));
+            let tris = |b: &Builder| (b.opaque.len() + b.cut.len()) / 3;
+            println!("willow LOD{lod}: {} -> {} tris", tris(&old), tris(&new));
+            assert!(old.v.iter().any(|v| v.material == mats.dead));
+            assert!(new.v.iter().all(|v| v.material != mats.dead), "LOD{lod}: a pipe is left");
+            let bark: Vec<&crate::props_lib::PropVertex> = new.v.iter().filter(|v| v.material == BARK).collect();
+            assert!(bark.len() > 40, "LOD{lod}: {} bark vertices", bark.len());
+            let (mut limbs, mut shoots) = (0, 0);
+            for v in &bark {
+                let c = [v.color[0], v.color[1], v.color[2]];
+                limbs += usize::from(c == w.limb.colour(v.pos[1]));
+                shoots += usize::from(c == w.shoot.colour(v.pos[1]));
+                assert!(c == w.limb.colour(v.pos[1]) || c == w.shoot.colour(v.pos[1]), "LOD{lod}: {c:?} at {:?}", v.pos);
+                let [u, t] = v.uv.map(|c| c as f32 / 65535.0);
+                assert!((-q..=1.0 + q).contains(&u) && (0.75 - q..=1.0 + q).contains(&t), "LOD{lod}: uv {u} {t}");
+                let sway = f32::from_bits(v.pad);
+                if lod == 0 {
+                    assert!((0.0..=0.40 + 1e-6).contains(&sway), "LOD{lod}: sway {sway}");
+                    if v.pos[1] < -0.17 {
+                        assert!(sway < 1e-3, "in the soil: sway {sway}");
+                    }
+                } else {
+                    assert_eq!(v.pad, 0);
+                }
+            }
+            assert!(limbs > 0 && (lod > 0 || shoots > 0), "LOD{lod}: limbs {limbs} shoots {shoots}");
+            for t in new.opaque.chunks_exact(3).chain(new.cut.chunks_exact(3)) {
+                let k = t.iter().filter(|&&i| new.v[i as usize].material == BARK).count();
+                assert!(k == 0 || k == 3, "LOD{lod}: a triangle mixes the bark with another material");
+            }
+            let rest = |b: &Builder, wood: u32| b.v.iter().filter(|v| v.material != wood).flat_map(|v| bytemuck::bytes_of(v).to_vec()).collect::<Vec<u8>>();
+            assert!(rest(&old, mats.dead) == rest(&new, BARK), "LOD{lod}: the leaves changed");
+            assert!(tris(&new) * 4 <= tris(&old) * 5, "LOD{lod}: {} -> {} tris", tris(&old), tris(&new));
+        }
+    }
+
     #[test]
     fn bank_willow_and_fern_are_true_3d_near_and_lod_decimated() {
         let mats = MeadowMats { live: 0, dead: 1, mat: 2, flesh: 3 };
@@ -4593,7 +5444,7 @@ mod tests {
         let mut w_tris = [0usize; 3];
         for (l, t) in w_tris.iter_mut().enumerate() {
             let mut b = Builder::default();
-            bank_plant(&mut b, BankForm::Willow, l, &mats, &mound, 6);
+            bank_plant(&mut b, BankForm::Willow, l, &mats, &mound, 6, PlantDetail::ALL);
             if l == 0 {
                 assert!(b.cut.is_empty(), "Willow LOD0 should use pure 3D leaves, not alpha-cutout cards");
                 assert!(b.v.iter().any(|v| v.pos[1] < -0.10), "Willow LOD0 root stool must stay grounded");
@@ -4603,20 +5454,408 @@ mod tests {
         }
         assert!(w_tris[0] < 9_500 && w_tris[0] > w_tris[1] && w_tris[1] > w_tris[2] && w_tris[2] > 0, "willow tris {w_tris:?}");
 
-        // BankForm::Fern must form a lush multi-crown 3D western sword-fern mat with lean far LOD.
-        let mut f_tris = [0usize; 3];
-        for (l, t) in f_tris.iter_mut().enumerate() {
-            let mut b = Builder::default();
-            bank_plant(&mut b, BankForm::Fern, l, &mats, &mound, 6);
-            assert!(b.cut.is_empty());
-            assert!(b.v.iter().any(|v| v.pos[1] < 0.0), "Fern LOD{l} should root below y=0 for steep slopes");
-            if l == 0 {
-                let max_r = b.v.iter().map(|v| v.pos[0].hypot(v.pos[2])).fold(0.0f32, f32::max);
-                assert!(max_r > 0.95 && max_r < 2.2, "Fern LOD0 mat radius {max_r}");
+        // BankForm::Fern must form a lush multi-crown 3D western sword-fern mat with lean far LOD;
+        // off (`--no-fern-pinnae`) the old fern's caps, on the species' pinnae: the near level
+        // carries the published count (about 2,500 pinnae of 4 triangles, the shortest 3:
+        // about 10,000), mid and far keep the old fern's budget.
+        for (detail, caps) in [(PlantDetail::NONE, [3_000, 900, 200]), (PlantDetail::ALL, [11_500, 500, 180])] {
+            let mut f_tris = [0usize; 3];
+            for (l, t) in f_tris.iter_mut().enumerate() {
+                let mut b = Builder::default();
+                bank_plant(&mut b, BankForm::Fern, l, &mats, &mound, 6, detail);
+                assert!(b.cut.is_empty());
+                assert!(b.v.iter().any(|v| v.pos[1] < 0.0), "Fern LOD{l} should root below y=0 for steep slopes");
+                assert!(b.v.iter().all(|v| v.pos.iter().all(|c| c.is_finite())));
+                if l == 0 {
+                    let max_r = b.v.iter().map(|v| v.pos[0].hypot(v.pos[2])).fold(0.0f32, f32::max);
+                    assert!(max_r > 0.95 && max_r < 2.2, "Fern LOD0 mat radius {max_r}");
+                }
+                *t = b.opaque.len() / 3;
             }
-            *t = b.opaque.len() / 3;
+            assert!(f_tris[0] < caps[0] && f_tris[1] < caps[1] && f_tris[2] < caps[2], "fern tris {f_tris:?} ({detail:?})");
+            assert!(f_tris[0] > f_tris[1] && f_tris[1] > f_tris[2] && f_tris[2] > 0, "fern tris {f_tris:?}");
         }
-        assert!(f_tris[0] < 3_000 && f_tris[1] < 900 && f_tris[2] < 200, "fern tris {f_tris:?}");
-        assert!(f_tris[0] > f_tris[1] && f_tris[1] > f_tris[2] && f_tris[2] > 0, "fern tris {f_tris:?}");
+    }
+
+    /// A builder's output summed: counts and the index order exact, the vertices' fields
+    /// summed (positions, normals, colours, UVs, wind weight and material).
+    fn bank_print(b: &Builder) -> [f64; 12] {
+        let mut s = [0f64; 12];
+        s[0] = b.v.len() as f64;
+        s[1] = b.opaque.len() as f64;
+        s[2] = b.cut.len() as f64;
+        s[3] = b.opaque.iter().chain(&b.cut).enumerate().map(|(k, &i)| ((k % 7) as f64 + 1.0) * i as f64).sum();
+        for v in &b.v {
+            for k in 0..3 {
+                s[4 + k] += v.pos[k] as f64;
+            }
+            s[7] += (v.pos[0] * v.pos[0] + v.pos[1] * v.pos[1] + v.pos[2] * v.pos[2]) as f64;
+            s[8] += v.normal[0] as f64 + 2.0 * v.normal[1] as f64 + 3.0 * v.normal[2] as f64;
+            s[9] += v.color[0] as f64 + 2.0 * v.color[1] as f64 + 3.0 * v.color[2] as f64 + 5.0 * v.color[3] as f64;
+            s[10] += v.uv[0] as f64 + 2.0 * v.uv[1] as f64;
+            s[11] += f32::from_bits(v.pad) as f64 + 1000.0 * v.material as f64;
+        }
+        s
+    }
+
+    #[test]
+    fn bank_plants_off_the_near_plant_pass_are_as_at_10f07da5() {
+        // `bank_print` of every bank model and level at 10f07da5 (before the near-plant pass).
+        let before: [[[f64; 12]; 3]; 4] = [
+            [
+                [1228.0, 2988.0, 0.0, 7337348.0, -1.71155791496858, 864.1928587280927, -265.4255638211034, 1463.519959822297, 151898.0, 2118660.0, 115210772.0, 304288.845100224],
+                [470.0, 1050.0, 0.0, 981668.0, -32.74916083458811, 358.521814963271, -106.86728918016888, 576.840053524822, 58237.0, 809327.0, 43580920.0, 190084.101126194],
+                [189.0, 405.0, 0.0, 149063.0, -22.69488758407533, 179.5288497936126, -41.831623155623674, 315.90000552125275, 21079.0, 321456.0, 17596260.0, 114021.76561206579],
+            ],
+            [
+                [17415.0, 27621.0, 0.0, 954496037.0, 2059.1124957063585, 21196.718542099, 1856.8298759455392, 40778.60860048607, 3330574.0, 29042754.0, 1643571126.0, 2514950.6507939664],
+                [2429.0, 567.0, 3276.0, 19463892.0, 133.21179532818496, 3061.6633949884854, -392.75812218058854, 9530.277999676764, 68649.0, 4013496.0, 265613908.0, 13349273.0],
+                [895.0, 405.0, 1080.0, 2823552.0, -1.507338335737586, 1156.121253549325, 137.31343208253384, 3854.7962202727795, 72454.0, 1485422.0, 96828200.0, 4495090.0],
+            ],
+            [
+                [3227.0, 6615.0, 0.0, 38783333.0, 85.6324855144776, 389.31358753028326, 392.3880463691312, 798.6122210988542, 737096.0, 5346609.0, 301234734.0, 104738.8576990068],
+                [935.0, 1479.0, 0.0, 2754480.0, 0.9696107413619757, 104.70362754748203, 147.98598759551533, 262.92035066895187, 201728.0, 1540251.0, 86521075.0, 193.02600848674774],
+                [336.0, 528.0, 0.0, 352304.0, 9.215691231423989, 38.23068164847791, 58.44794447440654, 93.54445223230869, 78881.0, 548982.0, 30639104.0, 73.77453899383545],
+            ],
+            [
+                [924.0, 2268.0, 0.0, 4190424.0, -79.35670686489902, 260.60305555164814, 124.05439104815014, 305.23691905103624, 146362.0, 1590919.0, 85326612.0, 288.8451002240181],
+                [280.0, 600.0, 0.0, 334530.0, -51.67785949388053, 70.70737460255623, 26.76610000198707, 87.78713637962937, 42854.0, 482292.0, 24903320.0, 84.10112619400024],
+                [75.0, 135.0, 0.0, 19901.0, -11.717647477984428, 17.28041335940361, 5.129828631877899, 22.759378638118505, 9949.0, 131450.0, 6389700.0, 21.765612065792084],
+            ],
+        ];
+        let mats = MeadowMats { live: 0, dead: 1, mat: 2, flesh: 3 };
+        let mound = MoundMats { leaf: 4, flower: 5 };
+        let forms = [BankForm::Cattail, BankForm::Willow, BankForm::Fern, BankForm::Rush];
+        // the fern off its own switch (the other parts on, which it does not read), the rest
+        // with every part on (they read none of them).
+        let only_fern_off = PlantDetail { fern_pinnae: false, ..PlantDetail::ALL };
+        for (form, rows) in forms.into_iter().zip(before) {
+            for detail in [PlantDetail::NONE, only_fern_off, if form == BankForm::Fern { only_fern_off } else { PlantDetail::ALL }] {
+                for (l, want) in rows.iter().enumerate() {
+                    let mut b = Builder::default();
+                    bank_plant(&mut b, form, l, &mats, &mound, 6, detail);
+                    let got = bank_print(&b);
+                    // the counts, index order, normals (i8), colours (u8) and UVs (u16) are
+                    // integer sums, exact in f64: equal; the position sums and the wind weight
+                    // (f32 sums, with the material) to their rounding.
+                    for k in [0, 1, 2, 3, 8, 9, 10] {
+                        assert_eq!(got[k], want[k], "{form:?} LOD{l} field {k}");
+                    }
+                    for k in [4, 5, 6, 7, 11] {
+                        assert!((got[k] - want[k]).abs() <= 1e-5 * want[k].abs() + 1e-3, "{form:?} LOD{l} field {k}: {} vs {}", got[k], want[k]);
+                    }
+                }
+            }
+        }
+    }
+
+    const FERN_TEST_SEED: u32 = 371 + 23 * BankForm::Fern as u32;
+
+    /// A triangle's area from the builder's vertices `a`, `b`, `c`.
+    fn tri_area(b: &Builder, i: [u32; 3]) -> f32 {
+        let [p, q, r] = i.map(|k| b.v[k as usize].pos);
+        0.5 * len3(cross3([0, 1, 2].map(|k| q[k] - p[k]), [0, 1, 2].map(|k| r[k] - p[k])))
+    }
+
+    /// The point `p`'s distance from the polyline `pts`, the segment it is nearest and its
+    /// place along it (0..1).
+    fn on_line(pts: &[[f32; 3]], p: [f32; 3]) -> (f32, usize, f32) {
+        let mut best = (f32::MAX, 0, 0.0);
+        for i in 0..pts.len() - 1 {
+            let (a, c) = (pts[i], pts[i + 1]);
+            let d = [0, 1, 2].map(|k| c[k] - a[k]);
+            let u = (((p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1] + (p[2] - a[2]) * d[2]) / (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).max(1e-12)).clamp(0.0, 1.0);
+            let e = dist3(p, [0, 1, 2].map(|k| a[k] + d[k] * u));
+            if e < best.0 {
+                best = (e, i, u);
+            }
+        }
+        best
+    }
+
+    #[test]
+    fn sword_fern_pinnae_are_the_published_size_and_count() {
+        // FNA: pinnae 1-15 cm, leaves 5-18 dm; M&S: to ca. 50 pairs, 0.8-1 cm wide on
+        // 6-10 cm (width over length 0.08-0.167), the auricle 3-5 mm (0.03-0.083 of it).
+        assert!((0.8 / 10.0..=1.0 / 6.0).contains(&FERN_PINNA_WIDTH));
+        assert!((0.3 / 10.0..=0.5 / 6.0).contains(&FERN_AURICLE));
+        let [lo, hi] = eo_landmarks::vegetation::SWORD_FERN_SCALE;
+        let fronds = sword_fronds(0, FERN_TEST_SEED);
+        assert_eq!(fronds.len(), 27);
+        let mut pinnae = 0;
+        for fr in &fronds {
+            assert!(fr.pairs <= 50 && fr.pinnae.len() == 2 * fr.pairs && fr.runs.is_empty(), "{} pairs", fr.pairs);
+            // a pair every 1.2 cm of blade at most (M&S's 50 pairs on a 60 cm blade).
+            assert!(fr.len * (1.0 - FERN_PETIOLE) / fr.pairs as f32 >= 0.0119);
+            let longest = fr.pinnae.iter().map(|p| p.len).fold(0.0, f32::max);
+            assert!((longest - FERN_PINNA_OF_LEAF * fr.len).abs() < 0.002, "{longest} on a {} m frond", fr.len);
+            for p in &fr.pinnae {
+                // at instance scale 1, and at both ends of the placement's (eo-landmarks `sword_fern_scale`).
+                for s in [1.0, lo, hi] {
+                    assert!((0.01 - 1e-4..=0.15 + 1e-4).contains(&(p.len * s)), "pinna {} m at scale {s}", p.len * s);
+                }
+                assert!((p.wid / p.len - FERN_PINNA_WIDTH).abs() < 1e-5);
+                assert!(p.roll.abs() <= FERN_ROLL + 1e-6 && (FERN_PETIOLE..=1.0).contains(&p.f));
+            }
+            // the sides alternate: no left pinna where a right one is.
+            let (l, r) = fr.pinnae.split_at(fr.pairs);
+            assert!(l.iter().zip(r).all(|(a, b)| (a.f - b.f).abs() > 1e-4));
+            pinnae += fr.pinnae.len();
+        }
+        assert!(pinnae > 2_000, "{pinnae} pinnae");
+        // rolled both ways across the fern.
+        let rolls: Vec<f32> = fronds.iter().flat_map(|f| f.pinnae.iter().map(|p| p.roll)).collect();
+        assert!(rolls.iter().any(|&r| r > 0.7 * FERN_ROLL) && rolls.iter().any(|&r| r < -0.7 * FERN_ROLL));
+
+        // the stipe (and the rachis's base) and the crozier's coil drawn at the middle instance
+        // scale are the published 3.5 mm and the asked 1.5 cm; over the ferns' scales, 2.9-4.1
+        // mm (M&S 3-4 mm; the ferns' sizes spread 1.38x, wider than M&S's 4/3) and inside 1-2 cm.
+        assert!((FERN_STIPE_M * FERN_SCALE_MID - 0.0035).abs() < 1e-7 && (FERN_COIL_M * FERN_SCALE_MID - 0.015).abs() < 1e-7);
+        for s in [lo, hi] {
+            assert!((0.0029..=0.0041).contains(&(FERN_STIPE_M * s)), "stipe {} m at scale {s}", FERN_STIPE_M * s);
+            assert!((0.01..=0.02).contains(&(FERN_COIL_M * s)), "coil {} m at scale {s}", FERN_COIL_M * s);
+        }
+
+        // one drawn pinna: as long and as wide as its spec, the auricle out by its share,
+        // 6 vertices and 4 triangles, the halves' normals folded apart about the midrib.
+        let p = FernPinna { at: [0.0; 3], dir: [1.0, 0.0, 0.0], tan: [0.3, 0.0, 0.954], len: 0.08, wid: 0.009, roll: 0.0, f: 0.5 };
+        let mut b = Builder::default();
+        fern_pinna(&mut b, 0, &p, [0.05, 0.1, 0.03], [0.06, 0.12, 0.03], 0.2);
+        assert_eq!((b.v.len(), b.opaque.len() / 3), (6, 4));
+        let v = |i: usize| b.v[i].pos;
+        assert!((dist3(v(0), v(3)) - p.len).abs() < 0.01 * p.len, "length {}", dist3(v(0), v(3)));
+        // across: the acroscopic margin (z toward the apex here) to the basiscopic one.
+        let across = v(2)[2] - v(5)[2];
+        assert!((across - p.wid).abs() < 0.05 * p.wid, "width {across}");
+        assert!((v(1)[2] - v(2)[2] - FERN_AURICLE * p.len).abs() < 0.1 * FERN_AURICLE * p.len, "auricle {}", v(1)[2] - v(2)[2]);
+        let n = |i: usize| b.v[i].normal.map(|c| c as f32 / 127.0);
+        let fold = |a: [f32; 4], c: [f32; 4]| (a[0] * c[0] + a[1] * c[1] + a[2] * c[2]).clamp(-1.0, 1.0).acos();
+        assert!((fold(n(2), n(5)) - 2.0 * FERN_FOLD.atan()).abs() < 0.03, "fold {}", fold(n(2), n(5)));
+        assert!(n(0)[1] > 0.99 && n(2)[1] < 0.99 && n(2)[2] < 0.0 && n(5)[2] > 0.0);
+        assert_eq!(b.v[0].uv[0], 32768);
+        // rolled 30 degrees, the midrib's normal turns with it.
+        let mut b = Builder::default();
+        fern_pinna(&mut b, 0, &FernPinna { roll: FERN_ROLL, ..p }, [0.05; 3], [0.06; 3], 0.2);
+        let n0 = b.v[0].normal.map(|c| c as f32 / 127.0);
+        assert!((n0[1].acos() - FERN_ROLL).abs() < 0.03, "roll {}", n0[1].acos());
+
+        // a short pinna drops its acroscopic margin's point (5 vertices, 3 triangles) and keeps
+        // its auricle; the point's move is one 4K row at the near view at the largest scale.
+        let t = fern_pinna_simple_below();
+        let row = FERN_NEAR_VIEW_M * 2.0 * (0.5 * crate::camera::GAME_FOV_Y_DEG).to_radians().tan() / 2160.0;
+        assert!((0.03..0.06).contains(&t), "simple below {t} m");
+        let [_, a, m, tip, _, _] = fern_pinna_full(t);
+        let chord = [tip[0] - a[0], tip[1] - a[1]];
+        let moved = ((m[0] - a[0]) * chord[1] - (m[1] - a[1]) * chord[0]).abs() / chord[0].hypot(chord[1]);
+        assert!((moved * hi - row).abs() < 1e-3 * row, "{moved} m at scale {hi}, a row {row} m");
+        let short = FernPinna { len: 0.02, wid: FERN_PINNA_WIDTH * 0.02, ..p };
+        let mut b = Builder::default();
+        fern_pinna(&mut b, 0, &short, [0.05; 3], [0.06; 3], 0.2);
+        assert_eq!((b.v.len(), b.opaque.len() / 3), (5, 3));
+        let au = b.v[1].pos[2] - b.v[0].pos[2];
+        assert!((au - (0.5 * FERN_PINNA_WIDTH + FERN_AURICLE) * short.len).abs() < 0.1 * FERN_AURICLE * short.len, "auricle {au}");
+        assert!((dist3(b.v[0].pos, b.v[2].pos) - short.len).abs() < 0.01 * short.len);
+    }
+
+    /// The near level as drawn: every pinna of every frond (6 or 5 vertices, 4 or 3
+    /// triangles), each with its outline's leaf area and its base on the rachis taking the
+    /// rachis's wind weight there; the croziers coiled inward.
+    #[test]
+    fn sword_fern_near_pinnae_sit_on_the_rachis_as_drawn() {
+        let mats = MeadowMats { live: 0, dead: 1, mat: 2, flesh: 3 };
+        let mound = MoundMats { leaf: 4, flower: 5 };
+        let mut b = Builder::default();
+        bank_plant(&mut b, BankForm::Fern, 0, &mats, &mound, 6, PlantDetail::ALL);
+        // the croziers first: 4 tubes of 10 rings of 4 (3 sides and the seam).
+        let (mut vc, mut tc) = (4 * 10 * 4, 4 * 9 * 3 * 2);
+        let origin = FERN_CROWNS[0].0;
+        for c in 0..4 {
+            let ring = |i: usize| {
+                let r = &b.v[c * 40 + 4 * i..c * 40 + 4 * i + 3];
+                [0, 1, 2].map(|k| r.iter().map(|v| v.pos[k]).sum::<f32>() / 3.0)
+            };
+            let out = |p: [f32; 3]| (p[0] - origin[0]).hypot(p[2] - origin[2]);
+            let knee = ring(1);
+            // the coil rises over the knee and lies inward of it, toward the crown's axis.
+            let coil: Vec<[f32; 3]> = (2..10).map(ring).collect();
+            assert!(coil.iter().any(|p| p[1] > knee[1] + 0.3 * FERN_COIL_M), "crozier {c} does not rise");
+            let inward = coil.iter().map(|&p| out(p)).sum::<f32>() / coil.len() as f32;
+            assert!(inward < out(knee) - 0.3 * FERN_COIL_M, "crozier {c}: coil {inward} m out, knee {} m", out(knee));
+        }
+        let (mut small, mut all) = (0, 0);
+        for fr in sword_fronds(0, FERN_TEST_SEED) {
+            // the stipe tube (3 rings of 4) and the blade strip (9 points: 17 vertices, 15
+            // triangles); the rachis's wind weight at each of the frond's points from them.
+            let w: Vec<f32> = (0..3).map(|i| f32::from_bits(b.v[vc + 4 * i].pad)).chain((1..8).map(|i| f32::from_bits(b.v[vc + 12 + 2 * i].pad))).chain([f32::from_bits(b.v[vc + 12 + 16].pad)]).collect();
+            assert_eq!(w.len(), fr.pts.len());
+            vc += 12 + 17;
+            tc += 12 + 15;
+            for p in &fr.pinnae {
+                let (_, count) = fern_pinna_outline(p.len);
+                let base = &b.v[vc];
+                // on the rachis, with its weight there.
+                let (d, i, u) = on_line(&fr.pts, base.pos);
+                assert!(d < 1e-5, "a pinna base {d} m off the rachis");
+                let rachis = w[i] + (w[i + 1] - w[i]) * u;
+                assert!((f32::from_bits(base.pad) - rachis).abs() < 1e-4, "pinna base sway {} on a rachis of {rachis}", f32::from_bits(base.pad));
+                // its triangles' area seen square to its face (the fold and arch lift them off
+                // it): the outline's leaf area, which the mid and far runs carry.
+                let (_, up) = fern_frame(p.dir, p.tan, p.roll);
+                let area: f32 = (0..count - 2)
+                    .map(|k| {
+                        let [a, c, e] = [vc, vc + k + 1, vc + k + 2].map(|i| b.v[i].pos);
+                        let n = cross3([0, 1, 2].map(|j| c[j] - a[j]), [0, 1, 2].map(|j| e[j] - a[j]));
+                        0.5 * (n[0] * up[0] + n[1] * up[1] + n[2] * up[2]).abs()
+                    })
+                    .sum();
+                let want = fern_pinna_area(p.len);
+                assert!((area - want).abs() < 0.01 * want, "pinna of {} m: {area} m^2 drawn, outline {want} m^2", p.len);
+                assert_eq!(&b.opaque[3 * tc..3 * tc + 3], &[vc as u32, vc as u32 + 1, vc as u32 + 2]);
+                small += usize::from(count == 5);
+                all += 1;
+                vc += count;
+                tc += count - 2;
+            }
+        }
+        assert_eq!((vc, tc), (b.v.len(), b.opaque.len() / 3));
+        assert!(small > all / 10 && small < all, "{small} of {all} pinnae drawn with 3 triangles");
+    }
+
+    #[test]
+    fn sword_fern_fronds_match_the_placement_and_drop_the_strap() {
+        // the model's shortest and longest frond (every level) is the placement's
+        // (`eo_landmarks::vegetation::FERN_MODEL_FROND_M`, which sets the instance scales).
+        let (mut lo, mut hi) = (f32::MAX, 0.0f32);
+        for lod in 0..3 {
+            for fr in sword_fronds(lod, FERN_TEST_SEED) {
+                lo = lo.min(fr.len);
+                hi = hi.max(fr.len);
+                // the drawn line is the frond (to its chords).
+                let drawn: f32 = fr.pts.windows(2).map(|w| dist3(w[0], w[1])).sum();
+                assert!(drawn <= fr.len + 1e-4 && drawn > 0.9 * fr.len, "{drawn} of {}", fr.len);
+            }
+        }
+        let want = eo_landmarks::vegetation::FERN_MODEL_FROND_M;
+        assert!((lo - want[0]).abs() < 5e-4 && (hi - want[1]).abs() < 5e-4, "fronds {lo}..{hi} m, placement {want:?}");
+        // mid and far: the slim rachis only (no 5.6 cm strap at the crowns), each side one band
+        // of abutting runs from the blade's base to the apex, each run's drawn triangles
+        // carrying its own pinnae's leaf area and its tip out along the pinnae's envelope.
+        let mats = MeadowMats { live: 0, dead: 1, mat: 2, flesh: 3 };
+        let mound = MoundMats { leaf: 4, flower: 5 };
+        for lod in 1..3 {
+            let mut b = Builder::default();
+            bank_plant(&mut b, BankForm::Fern, lod, &mats, &mound, 6, PlantDetail::ALL);
+            for (origin, _, _) in FERN_CROWNS {
+                for v in &b.v {
+                    let d = dist3(v.pos, origin);
+                    assert!(d > 0.03 || d < 0.6 * FERN_STIPE_M, "LOD{lod}: a vertex {d} m from a crown");
+                }
+            }
+            let n_runs = FERN_RUNS[lod - 1];
+            let (mut vc, mut tc) = (0usize, 0usize);
+            let mut tips = Vec::new();
+            // the level's cover factor (`fern_level_cover`): the near fern's pinna area over
+            // this level's own runs', recomputed here from the pinnae.
+            let fronds = sword_fronds(lod, FERN_TEST_SEED);
+            let near_area: f32 = sword_fronds(0, FERN_TEST_SEED).iter().flat_map(|fr| fr.pinnae.iter()).map(|p| fern_pinna_area(p.len)).sum();
+            let own_area: f32 = fronds
+                .iter()
+                .flat_map(|fr| {
+                    let off = [0.25f32, 0.75];
+                    (0..2).flat_map(move |si| {
+                        (0..n_runs).map(move |r| {
+                            let (i0, i1) = (r * fr.pairs / n_runs, (r + 1) * fr.pairs / n_runs);
+                            (i0..i1).map(|i| fern_pinna_area((FERN_PINNA_OF_LEAF * fr.len * fern_envelope((i as f32 + off[si]) / fr.pairs as f32)).max(FERN_PINNA_MIN_M))).sum::<f32>()
+                        })
+                    })
+                })
+                .sum();
+            let k = near_area / own_area;
+            assert!(k > 1.0 && k < 2.5, "LOD{lod}: cover factor {k}");
+            let mut level_drawn = 0.0f32;
+            for fr in fronds {
+                // the strip: a pair of vertices a point and the tip.
+                let segs = fr.pts.len() - 1;
+                let w: Vec<f32> = (0..=segs).map(|i| f32::from_bits(b.v[vc + 2 * i].pad)).collect();
+                vc += 2 * segs + 1;
+                tc += 2 * segs - 1;
+                assert!(fr.pinnae.is_empty() && fr.runs.len() == 2 * n_runs, "LOD{lod}: {} runs", fr.runs.len());
+                let mut acc = vec![0.0f32];
+                for p in fr.pts.windows(2) {
+                    acc.push(acc[acc.len() - 1] + dist3(p[0], p[1]));
+                }
+                let blade_base = fern_along(&fr.pts, &acc, FERN_PETIOLE * acc[acc.len() - 1]).0;
+                for (si, off) in [0.25f32, 0.75].into_iter().enumerate() {
+                    let mut last_acro: Option<[f32; 3]> = None;
+                    for r in 0..n_runs {
+                        let run = &fr.runs[si * n_runs + r];
+                        let ids = [0, 1, 2, 3].map(|k| (vc + k) as u32);
+                        assert_eq!(&b.opaque[3 * tc..3 * tc + 6], &[ids[0], ids[1], ids[2], ids[0], ids[2], ids[3]]);
+                        let pos = |k: usize| b.v[vc + k].pos;
+                        // its own pinnae (the side's slots i0..i1) and their leaf area.
+                        let (i0, i1) = (r * fr.pairs / n_runs, (r + 1) * fr.pairs / n_runs);
+                        let lens: Vec<f32> = (i0..i1).map(|i| (FERN_PINNA_OF_LEAF * fr.len * fern_envelope((i as f32 + off) / fr.pairs as f32)).max(FERN_PINNA_MIN_M)).collect();
+                        let pinnae: f32 = k * lens.iter().map(|&l| fern_pinna_area(l)).sum::<f32>();
+                        let drawn = tri_area(&b, [ids[0], ids[1], ids[2]]) + tri_area(&b, [ids[0], ids[2], ids[3]]);
+                        assert!((drawn - pinnae).abs() < 0.01 * pinnae, "LOD{lod} side {si} run {r}: drawn {drawn} m^2, pinnae x cover {pinnae} m^2");
+                        assert!((run.area - pinnae).abs() < 1e-4 * pinnae);
+                        level_drawn += drawn;
+                        // the foot and the corners on the rachis, with its wind weight there.
+                        for k in [0, 1, 3] {
+                            let (d, i, u) = on_line(&fr.pts, pos(k));
+                            assert!(d < 1e-5, "LOD{lod}: a run's foot {d} m off the rachis");
+                            let rachis = w[i] + (w[i + 1] - w[i]) * u;
+                            assert!((f32::from_bits(b.v[vc + k].pad) - rachis).abs() < 1e-4, "LOD{lod}: sway {} on a rachis of {rachis}", f32::from_bits(b.v[vc + k].pad));
+                        }
+                        // abutting: this run's basiscopic corner is the last one's acroscopic
+                        // corner; the first starts at the blade's base, the last ends at the apex.
+                        match last_acro {
+                            Some(a) => assert!(dist3(a, pos(3)) < 1e-5, "LOD{lod}: runs {} and {r} part by {} m", r - 1, dist3(a, pos(3))),
+                            None => assert!(dist3(pos(3), blade_base) < 1e-4, "LOD{lod}: the band starts {} m off the blade's base", dist3(pos(3), blade_base)),
+                        }
+                        last_acro = Some(pos(1));
+                        // its tip out from the rachis inside its longest pinna's reach times the
+                        // level's cover factor (the band never past the pinnae's envelope so
+                        // widened).
+                        let out = dist3(pos(2), pos(0));
+                        let (longest, mean) = (lens.iter().copied().fold(0.0, f32::max), lens.iter().sum::<f32>() / lens.len() as f32);
+                        assert!(out <= 1.05 * k * longest, "LOD{lod} side {si} run {r}: tip {out} m out, pinnae to {longest} m, cover x{k}");
+                        tips.push((out, mean));
+                        vc += 4;
+                        tc += 2;
+                    }
+                    assert!(dist3(last_acro.unwrap(), *fr.pts.last().unwrap()) < 1e-5, "LOD{lod}: the band ends off the apex");
+                }
+            }
+            assert_eq!((vc, tc), (b.v.len(), b.opaque.len() / 3), "LOD{lod}");
+            // the whole fern keeps the near fern's leaf area at this level (the re-review's
+            // -34 % at LOD1 and -42 % at LOD2 without the cover factor).
+            assert!((level_drawn - near_area).abs() < 0.03 * near_area, "LOD{lod}: the fern's runs draw {level_drawn} m^2, near pinnae {near_area} m^2");
+            // the band's outer edge follows the pinnae's envelope: the runs' tips go out with
+            // their pinnae's mean length (correlation over every run of the fern).
+            let n = tips.len() as f32;
+            let (mx, my) = (tips.iter().map(|t| t.0).sum::<f32>() / n, tips.iter().map(|t| t.1).sum::<f32>() / n);
+            let cov: f32 = tips.iter().map(|t| (t.0 - mx) * (t.1 - my)).sum();
+            let (vx, vy): (f32, f32) = (tips.iter().map(|t| (t.0 - mx).powi(2)).sum(), tips.iter().map(|t| (t.1 - my).powi(2)).sum());
+            let corr = cov / (vx * vy).sqrt();
+            assert!(corr > 0.9, "LOD{lod}: tips against pinnae {corr}");
+        }
+    }
+
+    #[test]
+    fn bank_casters_switch_the_fern_cast() {
+        let fern_only = PlantDetail { bank_casters: true, ..PlantDetail::NONE };
+        let all_but = PlantDetail { bank_casters: false, ..PlantDetail::ALL };
+        for d in [PlantDetail::NONE, all_but] {
+            assert_eq!(bank_cast(BankForm::Fern, d), 0);
+        }
+        for d in [PlantDetail::ALL, fern_only] {
+            assert_eq!(bank_cast(BankForm::Fern, d), 1);
+        }
+        for d in [PlantDetail::NONE, PlantDetail::ALL] {
+            assert_eq!(bank_cast(BankForm::Willow, d), 1);
+            assert_eq!(bank_cast(BankForm::Cattail, d), 0);
+            assert_eq!(bank_cast(BankForm::Rush, d), 0);
+        }
     }
 }

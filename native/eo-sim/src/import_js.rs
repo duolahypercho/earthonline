@@ -292,6 +292,7 @@ impl Oracle {
                         stop_offset_m: c.stop_offset_metres,
                         bar_depth_m: c.bar_depth_metres,
                         drawn: false,
+                        turn_on_red: false,
                     },
                     (None, Some(j)) if j.kind == "stop" => {
                         ControlKind::Stop { enforced: j.enforced, all_way: j.all_way, hold_s: j.hold_seconds }

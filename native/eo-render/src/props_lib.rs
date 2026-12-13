@@ -722,7 +722,16 @@ impl PropLibrary {
         h.update(include_bytes!("props_lib2/conservatory_models.rs"));
         if x.cycle_verge && !x.bed_edges { h.update(b"cycle clipped sod"); }
         if x.polo_hedge { h.update(include_bytes!("props_lib2/tea_tree.rs")); }
-        if x.verge_life { h.update(include_bytes!("props_lib2/conservatory_models/verge_life.rs")); }
+        if x.verge_life {
+            h.update(include_bytes!("props_lib2/conservatory_models/verge_life.rs"));
+            // (its wood is drawn by the one procedural-wood path)
+            h.update(include_bytes!("props_lib2/wood.rs"));
+            // (`--ivy-albedo`, `--verge-bark`) the ground-plants table's ivy row and the
+            // coastal trees' bark tints the verge reads (its bark cell is props-js
+            // `vegetationAtlas.bark`, hashed above).
+            h.update(eo_props::ground_plants::species::TABLE_JSON.as_bytes());
+            h.update(include_bytes!("../../eo-props/src/eztree/coastal.rs"));
+        }
         if x.turf_fibres { h.update(b"worn turf clusters"); }
         if x.bank_flowers { h.update(include_bytes!("props_lib2/monkeyflower.rs")); }
         if x.switchback_plants {
@@ -735,6 +744,23 @@ impl PropLibrary {
         h.update([crate::props_lib2::furniture_models::enabled() as u8]);
         // the meadow's materials follow `--no-blade-shading` (vegetation_models.rs).
         h.update([eo_landmarks::vegetation::grass2().blade_shading as u8]);
+        // the near-plant detail pass (`--no-plant-detail` and its parts; vegetation_models.rs, verge_life.rs).
+        h.update(eo_landmarks::vegetation::plant_detail().key());
+        // (`--plant-bark`, opt-in) the willow's, the verge's and the tea tree's wood on the one
+        // wood path and its measured bark classes (off: nothing added here).
+        if eo_landmarks::vegetation::plant_detail().plant_bark {
+            h.update(b"plant-bark-v1");
+            h.update(include_bytes!("props_lib2/wood.rs"));
+        }
+        // the Dolores stout fan palms' skirts follow `--no-dolores-palm-records` (vegetation_models.rs; off: the key as before).
+        if eo_landmarks::vegetation::dolores_palm_records() {
+            h.update(b"dolores-palm-records-v1");
+        }
+        // (coyote brush's near leaves only with them: off, the key as before. Their colour
+        // follows the atlas, already keyed above.)
+        if eo_landmarks::vegetation::plant_detail().shrub_leaves {
+            h.update(include_bytes!("props_lib2/vegetation_models/shrub_leaves.rs"));
+        }
         // the scrub's models follow the flora pass (`--no-scrub-species`, vegetation_models.rs).
         h.update([eo_landmarks::flora::flora().species as u8]);
         // (and their species' forms and colours, eo_landmarks::flora::SPECIES).
@@ -859,6 +885,15 @@ impl PropLibrary {
             }
             if x.leaf_pbr {
                 h.update(b"leaf-pbr");
+            }
+            // (`--grown-trees`) the hero levels only when given (off: the key as before)
+            if let Some(hs) = x.heroes {
+                h.update(b"grown-trees");
+                h.update(include_bytes!("props_lib2/arbor_hero.rs"));
+                h.update(include_bytes!("../../eo-props/src/arbor/hero3.rs"));
+                h.update(include_bytes!("../../eo-props/src/arbor/trunk_params.rs"));
+                h.update(eo_props::arbor::hero3::LEAVES_PROVENANCE.as_bytes());
+                h.update(eo_props::arbor::hero3::encode(hs));
             }
         }
         // (`--tree-impostors`) the street trees' camera end only when on (off: the key as before).
@@ -1493,6 +1528,17 @@ impl PropLibrary {
             }
             // (`--arbor`) the arbor trees, the library's last meshes (off: the library as before)
             let arbor = crate::props_lib2::arbor_models::cook(&mut out, repo, extras, m_bark);
+            // (`--grown-trees`) the pollarded planes' close level, after the arbor meshes (so the leaf
+            // pipeline takes its leaves); off: the library as before
+            if let (Some(_), Some(lib), Some(hs)) = (&arbor, extras.arbor, extras.heroes) {
+                match crate::props_lib2::arbor_hero::bark_cell(repo, js) {
+                    Some(bark) => crate::props_lib2::arbor_hero::cook(&mut out, repo, lib, hs, bark, extras.leaf_pbr),
+                    None => out.missing.push("grown trees: the vegetation atlas's bark cell did not load; no hero level drawn".into()),
+                }
+            }
+            // (G2) every plant model's flags and drawn height for the plant cast rule (the
+            // cull reads them only with `--no-plant-cast-rule` off: props.rs `F_PLANT_CAST`)
+            out.plant_casters();
             (info, arbor)
         };
         let (info, arbor) = info;

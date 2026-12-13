@@ -157,6 +157,9 @@ pub struct Plan {
     pub dbh_in: f64,
     pub height_m: f64,
     pub crown_m: f64,
+    /// (`--arbor-fit`) Its sizes are those of the inventory's trees it stands for (`plan_fit`):
+    /// grown as they are (a pollard not cut shorter and narrower than them).
+    pub fitted: bool,
 }
 
 /// The variants of one size class, in pool order.
@@ -196,7 +199,49 @@ pub fn plan(t: Taxon, variant: usize) -> Plan {
     };
     let dbh_in = lo + (hi - lo) * (k as f64 + 0.5) / n as f64;
     let mut jr = Rng::new(hash(&format!("arbor2-size:{}:{variant}", sp.key)));
-    Plan { size, regime, dbh_in, height_m: sp.height_m * hf * jr.range(0.94, 1.06), crown_m: sp.crown_m * cf * jr.range(0.88, 1.12) }
+    Plan { size, regime, dbh_in, height_m: sp.height_m * hf * jr.range(0.94, 1.06), crown_m: sp.crown_m * cf * jr.range(0.88, 1.12), fitted: false }
+}
+
+/// (`--arbor-fit`) Where a variant stands among its size class's trees (a place, 0..1, as
+/// `fit::class_places` places the trees): the class's members ordered so that each maintenance
+/// history is spread over the class (a history's j-th of m members at (j + 0.5) / m, ties by the
+/// species' order of histories, then by pool index), the k-th of n at (k + 0.5) / n. So the
+/// pollards (or the sheared domes) stand for small and large trees of the class alike, never only
+/// its smallest.
+pub fn fit_position(t: Taxon, variant: usize) -> f64 {
+    let size = size_class(variant);
+    let members = class_members(size);
+    let regimes: Vec<Regime> = members.iter().map(|&v| plan(t, v).regime).collect();
+    let order = |r: Regime| growth(t).regimes.iter().position(|q| q.0 == r).unwrap_or(usize::MAX);
+    let mut key: Vec<(f64, usize, usize)> = members
+        .iter()
+        .enumerate()
+        .map(|(k, _)| {
+            let r = regimes[k];
+            let j = regimes[..k].iter().filter(|&&q| q == r).count();
+            let m = regimes.iter().filter(|&&q| q == r).count();
+            ((j as f64 + 0.5) / m as f64, order(r), k)
+        })
+        .collect();
+    key.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
+    let k = members.iter().position(|&v| v == variant % super::VARIANTS).unwrap_or(0);
+    let rank = key.iter().position(|e| e.2 == k).unwrap_or(0);
+    (rank as f64 + 0.5) / members.len() as f64
+}
+
+/// (`--arbor-fit`) A variant's plan fitted to the trees it stands for: `plan`'s size class and
+/// maintenance history, and the height, diameter and crown of its size class's trees in the
+/// inventory at its place (`fit_position`; `fit::FitTable`: the drawn height, the sizing
+/// diameter and the drawn crown of the play look's list trees of its taxon and class). A class
+/// with too few trees (`fit::MIN_CLASS_TREES`) keeps `plan`'s sizes.
+pub fn plan_fit(t: Taxon, variant: usize) -> Plan {
+    let p = plan(t, variant);
+    let Some(row) = super::fit::FitTable::get().class(t, p.size) else { return p };
+    let [h, d, c] = row.at(fit_position(t, variant));
+    if !(h > 0.0 && d > 0.0 && c > 0.0) {
+        return p;
+    }
+    Plan { height_m: h, dbh_in: d, crown_m: c, fitted: true, ..p }
 }
 
 /// The crown's volume: a lobed, lumpy superellipse of revolution about an off-centre axis, one
@@ -309,16 +354,22 @@ impl Nodes {
 }
 
 /// Grow a species' variant (its plan, its own seed). `card_m`: the species' card (w, h) at size
-/// 1; `clearance`: the walk's leaf clearance (m), under which the crown grows nothing.
-pub(crate) fn grow(sp: &ArborSpecies, variant: usize, card_m: [f64; 2], clearance: f64) -> Skeleton {
-    let pl = plan(sp.taxon, variant);
+/// 1; `clearance`: the walk's leaf clearance (m), under which the crown grows nothing; `fit`
+/// (`--arbor-fit`): its plan fitted to the trees it stands for (`plan_fit`).
+pub(crate) fn grow(sp: &ArborSpecies, variant: usize, card_m: [f64; 2], clearance: f64, fit: bool) -> Skeleton {
+    let pl = if fit { plan_fit(sp.taxon, variant) } else { plan(sp.taxon, variant) };
     let g = growth(sp.taxon);
     let mut rng = Rng::new(hash(&format!("arbor2:{}:{variant}", sp.key)));
     let mut h = pl.height_m;
     let mut radius = 0.5 * pl.crown_m;
     if pl.regime == Regime::Pollard {
-        h *= rng.range(0.74, 0.84);
-        radius *= rng.range(0.72, 0.84);
+        // cut back shorter and narrower than its class's typical tree (drawn either way, so the
+        // seed's later draws stay where they were); a fitted plan's sizes are the pruned trees' own
+        let (cut_h, cut_r) = (rng.range(0.74, 0.84), rng.range(0.72, 0.84));
+        if !pl.fitted {
+            h *= cut_h;
+            radius *= cut_r;
+        }
     }
     // a young tree is pruned up only to about half its height
     let walk = clearance.min(0.5 * h);

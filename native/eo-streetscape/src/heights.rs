@@ -17,7 +17,7 @@ use crate::access::AccessAndRoadsideLayout;
 use crate::blocks::BlockLayout;
 use crate::contract::StreetContract;
 use crate::geom2d::{
-    P2, add, arc_lengths, dist, normalize, project_point_to_polyline, right_normal,
+    P2, add, arc_lengths, normalize, project_point_to_polyline, right_normal,
     sample_polyline, scale, sub,
 };
 use crate::junction::{JunctionArea, JunctionLayout};
@@ -33,6 +33,14 @@ use serde::{Deserialize, Serialize};
 /// Terrain elevation query trait (works with real SF `ElevationGrid` or worldwide synthetic terrain).
 pub trait ElevationSampler: Send + Sync {
     fn sample_ground(&self, x: f64, z: f64) -> f64;
+    /// The ground a ground-level street's paving is laid from at (x, z): by default the
+    /// ground there. A sampler may level it across the street (the ground where the
+    /// street's centreline passes, blended between the streets reaching the point) so a
+    /// carriageway falls across by its crown only and a walk by its cross slope only, the
+    /// side slope taken up past the walk (its bank or wall), not tilting the paving.
+    fn sample_street_datum(&self, x: f64, z: f64) -> f64 {
+        self.sample_ground(x, z)
+    }
 }
 
 /// Flat reference ground plane at elevation `y`.
@@ -193,13 +201,13 @@ impl HeightSolution {
         walk_slope_cap_m: f64,
         terrain: &dyn ElevationSampler,
     ) -> f64 {
-        let g_p = terrain.sample_ground(p[0], p[1]);
+        let g_p = terrain.sample_street_datum(p[0], p[1]);
         // Only clamp within `walk_slope_cap_m` (with a smooth fade from 80% to 100% of
         // `walk_slope_cap_m`), where every block/exterior-strip/driveway bbox containing `p`
         // is guaranteed to see the exact same nearest road in `local_roads` — keeping
         // `eval_sidewalk_y(p)` a pure, continuous, tile-invariant function of `p`!
         let g = if d_kerb.is_finite() && d_kerb > 1e-4 && d_kerb < walk_slope_cap_m {
-            let g_k = terrain.sample_ground(q_kerb[0], q_kerb[1]);
+            let g_k = terrain.sample_street_datum(q_kerb[0], q_kerb[1]);
             let max_cross = d_kerb * self.ramp_max_slope.max(self.sidewalk_cross_slope);
             let clamped = g_p.clamp(g_k - max_cross, g_k + max_cross);
             let fade_lo = walk_slope_cap_m * 0.80;
@@ -224,7 +232,7 @@ impl HeightSolution {
         terrain: &dyn ElevationSampler,
     ) -> f64 {
         if j.level_id == 0 {
-            return self.junction_surface_y_anchored(j, xz, terrain.sample_ground(xz[0], xz[1]) + self.road_lift_m, Some(terrain));
+            return self.junction_surface_y_anchored(j, xz, terrain.sample_street_datum(xz[0], xz[1]) + self.road_lift_m, Some(terrain));
         }
         let center_y = self.cluster_datums.get(j.cluster_idx).copied().unwrap_or(0.0);
         self.junction_surface_y_anchored(j, xz, center_y, None)
@@ -244,7 +252,7 @@ impl HeightSolution {
         jlayout: &JunctionLayout,
     ) -> f64 {
         let anchor_y = if j.level_id == 0 {
-            terrain.sample_ground(xz[0], xz[1]) + self.road_lift_m
+            terrain.sample_street_datum(xz[0], xz[1]) + self.road_lift_m
         } else {
             self.cluster_datums.get(j.cluster_idx).copied().unwrap_or(0.0)
         };
@@ -282,7 +290,7 @@ impl HeightSolution {
                 hr - f * (hl + hr)
             };
             let datum = if j.level_id == 0 {
-                terrain.sample_ground(qx, qz) + self.road_lift_m
+                terrain.sample_street_datum(qx, qz) + self.road_lift_m
             } else {
                 let s_mouth = if m.at_start {
                     prof.stations_s.first().copied().unwrap_or(0.0)
@@ -357,7 +365,7 @@ impl HeightSolution {
             let qx = m.left_pt[0] + ab[0] * t;
             let qz = m.left_pt[1] + ab[1] * t;
             let datum = if let (0, Some(terr)) = (j.level_id, terrain) {
-                terr.sample_ground(qx, qz) + self.road_lift_m
+                terr.sample_street_datum(qx, qz) + self.road_lift_m
             } else {
                 prof.datum_at_s(s_mouth)
             };
@@ -381,8 +389,101 @@ impl HeightSolution {
     }
 }
 
+/// Compute deterministic per-cluster elevation datums with full `LevelSeam` propagation
+/// (`L3 -> L2 -> L1 -> L0`, `L-2 -> L-1 -> L0`). Called once in Phase I `build_topology`
+/// so every Phase II 128 m tile inherits frozen tile-invariant cluster heights across seams.
+pub(crate) fn compute_cluster_datums(
+    net: &CleanedNetwork,
+    terrain: &dyn ElevationSampler,
+    rb: &Rulebook,
+) -> Result<Vec<f64>> {
+    let gutter_width_m = rb.gutter_width()?;
+    let gutter_slope = rb.gutter_cross_slope()?;
+    let gutter_depth_m = gutter_width_m * gutter_slope;
+    let curb_height_m = rb.curb_height()?;
+    let headroom_fwy = rb.headroom_freeway()?;
+    let deck_clearance = headroom_fwy + rb.barrier_height()?;
+    let road_lift_m = curb_height_m * 3.0 + gutter_depth_m;
+    Ok(compute_cluster_datums_inner(
+        net,
+        terrain,
+        road_lift_m,
+        deck_clearance,
+        None,
+    ))
+}
+
+fn compute_cluster_datums_inner(
+    net: &CleanedNetwork,
+    terrain: &dyn ElevationSampler,
+    road_lift_m: f64,
+    deck_clearance: f64,
+    pinned_datums: Option<&std::collections::HashMap<u64, f64>>,
+) -> Vec<f64> {
+    let mut cluster_datums: Vec<f64> = net
+        .clusters
+        .iter()
+        .map(|cl| {
+            if let Some(&pinned) = pinned_datums.and_then(|m| m.get(&cl.id)) {
+                return pinned;
+            }
+            let g = terrain.sample_ground(cl.center[0], cl.center[1]);
+            if cl.level_id == 0 {
+                g + road_lift_m
+            } else if cl.level_id > 0 {
+                g + road_lift_m + (cl.level_id as f64) * deck_clearance
+            } else {
+                g - ((-cl.level_id) as f64) * deck_clearance
+            }
+        })
+        .collect();
+
+    // Propagate `LevelSeam` elevations outward from ground (`|anchor_level| = 0, 1, 2, ...`)
+    // so multi-level chains (`L3 -> L2 -> L1 -> L0` and `L-2 -> L0`) weld cleanly in one
+    // deterministic pass.
+    let mut seam_order: Vec<usize> = (0..net.level_seams.len()).collect();
+    seam_order.sort_by_key(|&si| {
+        let s = &net.level_seams[si];
+        let anchor_lvl = net
+            .clusters
+            .get(s.cluster_idx)
+            .map(|c| c.level_id.abs())
+            .unwrap_or(0);
+        (anchor_lvl, s.id)
+    });
+    for si in seam_order {
+        let seam = &net.level_seams[si];
+        if seam.cluster_idx >= cluster_datums.len() {
+            continue;
+        }
+        let anchor_y = cluster_datums[seam.cluster_idx];
+        if seam.upper_cluster_idx < cluster_datums.len() {
+            cluster_datums[seam.upper_cluster_idx] = anchor_y;
+        }
+        if seam.lower_cluster_idx < cluster_datums.len() {
+            cluster_datums[seam.lower_cluster_idx] = anchor_y;
+        }
+    }
+    cluster_datums
+}
+
 /// Solve S8 unified 3D elevations after 2D layout is complete.
 pub fn solve_heights(
+    net: &CleanedNetwork,
+    sections: &[CorridorSection],
+    jlayout: &JunctionLayout,
+    blocks: &BlockLayout,
+    access: &AccessAndRoadsideLayout,
+    terrain: &dyn ElevationSampler,
+    rb: &Rulebook,
+) -> Result<HeightSolution> {
+    solve_heights_with_datums(net, sections, jlayout, blocks, access, terrain, rb, None)
+}
+
+/// Solve S8 unified 3D elevations, pinning any cluster whose `id` exists in `pinned_datums`
+/// to its frozen Phase I elevation datum so adjacent 128 m tiles match identically across seams.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn solve_heights_with_datums(
     net: &CleanedNetwork,
     sections: &[CorridorSection],
     jlayout: &JunctionLayout,
@@ -390,6 +491,7 @@ pub fn solve_heights(
     _access: &AccessAndRoadsideLayout,
     terrain: &dyn ElevationSampler,
     rb: &Rulebook,
+    pinned_datums: Option<&std::collections::HashMap<u64, f64>>,
 ) -> Result<HeightSolution> {
     let cross_slope = rb.carriageway_cross_slope()?;
     let gutter_width_m = rb.gutter_width()?;
@@ -409,28 +511,11 @@ pub fn solve_heights(
     // aligns with city footway/plaza datums (e.g. Harry Bridges Plaza and storefront thresholds).
     let road_lift_m = curb_height_m * 3.0 + gutter_depth_m;
 
-    // 1. Solve base cluster heights according to vertical level_id, pinning
-    //    end-to-end regime transitions (bridge<->ground abutments, ground<->tunnel
-    //    portals, bridge<->tunnel portals) to one continuous shared elevation!
-    let mut cluster_datums = Vec::with_capacity(net.clusters.len());
-    for cl in &net.clusters {
-        let g = terrain.sample_ground(cl.center[0], cl.center[1]);
-        // Detect if a ground cluster sits right at this bridge/tunnel terminal endpoint (abutment/portal).
-        let meets_ground_end = cl.level_id != 0
-            && cl.legs.len() == 1
-            && net
-                .clusters
-                .iter()
-                .any(|other| other.level_id == 0 && other.legs.len() <= 2 && dist(other.center, cl.center) < 1.0);
-        let y = if meets_ground_end || cl.level_id == 0 {
-            g + road_lift_m
-        } else if cl.level_id > 0 {
-            g + road_lift_m + (cl.level_id as f64) * deck_clearance
-        } else {
-            g - ((-cl.level_id) as f64) * deck_clearance
-        };
-        cluster_datums.push(y);
-    }
+    // 1. Solve base cluster heights according to vertical `level_id` (inheriting frozen Phase I
+    //    datums when provided), then weld ALL authoritative `net.level_seams` (`L1<->L0`,
+    //    `L-1<->L0`, `L-2<->L0`, `L2<->L1`, `L3<->L2`) so `|y_upper - y_lower| <= 0.01 m`!
+    let cluster_datums =
+        compute_cluster_datums_inner(net, terrain, road_lift_m, deck_clearance, pinned_datums);
 
     // 2. Solve smooth longitudinal profiles per corridor obeying rulebook vertical grade limits
     //    and parabolic crest/sag smoothing (fixes abrupt abutment & tunnel portal steps!).
@@ -482,21 +567,32 @@ pub fn solve_heights(
         let y_start = cluster_datums.get(c.start_cluster).copied().unwrap_or(0.0);
         let y_end = cluster_datums.get(c.end_cluster).copied().unwrap_or(0.0);
 
+        let lvl_s = c.end_levels[0] as f64;
+        let lvl_e = c.end_levels[1] as f64;
         for k in 0..=n_steps {
             let frac = k as f64 / n_steps as f64;
             let s = frac * total;
             let (pt, _) = sample_polyline(&tc.centerline, &cum, s);
             let g = terrain.sample_ground(pt[0], pt[1]);
+            let eff_lvl = lvl_s + (lvl_e - lvl_s) * frac;
             let y_target = match c.level_kind {
                 LevelKind::Ground => g + road_lift_m,
                 LevelKind::BridgeDeck | LevelKind::Ramp => {
                     let deck_line = y_start + (y_end - y_start) * frac;
-                    let min_clear = if c.level_id > 0 { g + deck_clearance * 0.85 } else { g + road_lift_m };
+                    let min_clear = if eff_lvl <= 0.0 {
+                        g + road_lift_m
+                    } else {
+                        let w_elev = eff_lvl.min(1.0);
+                        (g + road_lift_m) * (1.0 - w_elev)
+                            + (g + eff_lvl * deck_clearance * 0.85) * w_elev
+                    };
                     deck_line.max(min_clear)
                 }
                 LevelKind::TunnelBore | LevelKind::CutAndCover => {
                     let bore_line = y_start + (y_end - y_start) * frac;
-                    let max_roof = g - headroom_fwy - rb.barrier_height()?;
+                    let depth_w = (-eff_lvl).clamp(0.0, 1.0);
+                    let max_roof = (g + road_lift_m) * (1.0 - depth_w)
+                        + (g - headroom_fwy - rb.barrier_height()?) * depth_w;
                     bore_line.min(max_roof)
                 }
             };
@@ -561,12 +657,63 @@ pub fn solve_heights(
         retaining_walls: Vec::new(),
     };
 
+    let ground_road_aabbs: Vec<((P2, P2), &[P2])> = jlayout
+        .trimmed_corridors
+        .iter()
+        .filter(|otc| otc.level_id == 0)
+        .flat_map(|otc| otc.all_carriageway_polygons())
+        .map(|p| (crate::geom2d::bbox(p), p.as_slice()))
+        .chain(
+            jlayout
+                .junctions
+                .iter()
+                .filter(|j| j.level_id == 0 && j.polygon.len() >= 3)
+                .map(|j| (crate::geom2d::bbox(&j.polygon), j.polygon.as_slice())),
+        )
+        .collect();
+
+    let bank_probe_m = rb.sidewalk_width_commercial()?;
+    let bank_limit = bank_slope_max * 2.0 + curb_height_m;
+    let cut_wall_thresh = bank_limit * 2.2;
+    let pt_in_ground_road = |p: P2| -> bool {
+        ground_road_aabbs.iter().any(|&((mn, mx), poly)| {
+            p[0] >= mn[0]
+                && p[0] <= mx[0]
+                && p[1] >= mn[1]
+                && p[1] <= mx[1]
+                && crate::geom2d::point_in_polygon(p, poly)
+        })
+    };
+
     for (ci, (tc, sec)) in jlayout.trimmed_corridors.iter().zip(sections).enumerate() {
         if tc.level_id != 0 || tc.centerline.len() < 2 || net.corridors[ci].is_switchback {
             continue;
         }
         let prof = &profiles[ci];
-        let cum = arc_lengths(&tc.centerline);
+        let raw_cum = arc_lengths(&tc.centerline);
+        let raw_total = *raw_cum.last().unwrap_or(&0.0);
+        if raw_total < 0.5 {
+            continue;
+        }
+        // Subdivide long spans (`<= 6.0 m`) so deep cut trenches (e.g. Cesar Chavez under US-101)
+        // emit accurate vertical retaining walls tracking the embankment profile cleanly!
+        let mut dense_s: Vec<f64> = Vec::with_capacity(tc.centerline.len() * 2);
+        for w in raw_cum.windows(2) {
+            dense_s.push(w[0]);
+            let span = w[1] - w[0];
+            if span > 6.0 {
+                let steps = (span / 6.0).ceil() as usize;
+                for k in 1..steps {
+                    dense_s.push(w[0] + span * (k as f64 / steps as f64));
+                }
+            }
+        }
+        dense_s.push(raw_total);
+        let dense_pts: Vec<P2> = dense_s
+            .iter()
+            .map(|&s| sample_polyline(&tc.centerline, &raw_cum, s).0)
+            .collect();
+
         for side_sgn in [-1i8, 1i8] {
             let outer_off = if side_sgn > 0 {
                 sec.carriage_right_m + sec.kerb_width_right_m + sec.walk_right_m
@@ -576,68 +723,118 @@ pub fn solve_heights(
             if outer_off <= 0.5 {
                 continue;
             }
-            for wi in 0..tc.centerline.len() - 1 {
-                let p0 = tc.centerline[wi];
-                let p1 = tc.centerline[wi + 1];
+            for wi in 0..dense_pts.len() - 1 {
+                let p0 = dense_pts[wi];
+                let p1 = dense_pts[wi + 1];
+                if crate::geom2d::dist(p0, p1) < 0.2 {
+                    continue;
+                }
                 let dir = normalize(sub(p1, p0));
                 let rn = right_normal(dir);
-                let a2 = add(p0, scale(rn, (side_sgn as f64) * outer_off));
-                let b2 = add(p1, scale(rn, (side_sgn as f64) * outer_off));
-                let d0 = prof.datum_at_s(cum[wi]);
-                let d1 = prof.datum_at_s(cum[wi + 1]);
+                let out_n = scale(rn, side_sgn as f64);
+                let a2 = add(p0, scale(out_n, outer_off));
+                let b2 = add(p1, scale(out_n, outer_off));
+                let d0 = prof.datum_at_s(dense_s[wi]);
+                let d1 = prof.datum_at_s(dense_s[wi + 1]);
                 let walk_d = if side_sgn > 0 { sec.walk_right_m } else { sec.walk_left_m };
                 let g0 = terrain.sample_ground(a2[0], a2[1]);
                 let g1 = terrain.sample_ground(b2[0], b2[1]);
-                // Ground sidewalks follow `terrain(p) + road_lift_m` (mesh.rs `eval_walk_y`) rather
-                // than projecting centerline datum `d0` horizontally across steep sidehills; use
-                // the actual outer sidewalk elevation so retaining walls NEVER protrude above the walk!
-                let walk0 = if sec.has_kerb {
-                    sol_tmp.sidewalk_y(g0 + road_lift_m, walk_d)
-                } else {
-                    g0 + road_lift_m
-                };
-                let walk1 = if sec.has_kerb {
-                    sol_tmp.sidewalk_y(g1 + road_lift_m, walk_d)
-                } else {
-                    g1 + road_lift_m
-                };
-                let y0 = if sec.has_kerb { sol_tmp.sidewalk_y(d0, walk_d).min(walk0) } else { d0.min(walk0) };
-                let y1 = if sec.has_kerb { sol_tmp.sidewalk_y(d1, walk_d).min(walk1) } else { d1.min(walk1) };
+                // the walk's outer edge as `eval_sidewalk_y` lays it (from the street datum)
+                let w0 = terrain.sample_street_datum(a2[0], a2[1]);
+                let w1 = terrain.sample_street_datum(b2[0], b2[1]);
                 // Never emit a retaining wall whose midpoint cuts through a ground carriageway or junction!
                 let mid_rw = [(a2[0] + b2[0]) * 0.5, (a2[1] + b2[1]) * 0.5];
-                let cuts_road = jlayout.trimmed_corridors.iter().any(|otc| {
-                    otc.level_id == 0
-                        && otc
-                            .all_carriageway_polygons()
-                            .any(|p| crate::geom2d::point_in_polygon(mid_rw, p))
-                }) || jlayout.junctions.iter().any(|j| {
-                    j.level_id == 0
-                        && j.polygon.len() >= 3
-                        && crate::geom2d::point_in_polygon(mid_rw, &j.polygon)
-                });
-                if cuts_road {
+                if pt_in_ground_road(mid_rw) {
                     continue;
                 }
-                // Only emit a vertical retaining wall when the actual outer surface departs from the
-                // local roadbed datum (`g + road_lift_m`) by more than the steep cut/fill threshold
-                // (never along ordinary terrain-following sidewalks on Holladay Ave or Geneva Ave!).
+                // Ground sidewalks follow `terrain(p) + road_lift_m` (mesh.rs `eval_walk_y`) rather
+                // than projecting centerline datum `d0` horizontally across steep sidehills.
+                let walk0 = if sec.has_kerb {
+                    sol_tmp.sidewalk_y(w0 + road_lift_m, walk_d)
+                } else {
+                    w0 + road_lift_m
+                };
+                let walk1 = if sec.has_kerb {
+                    sol_tmp.sidewalk_y(w1 + road_lift_m, walk_d)
+                } else {
+                    w1 + road_lift_m
+                };
+                let road_edge0 = if sec.has_kerb { sol_tmp.sidewalk_y(d0, walk_d) } else { d0 };
+                let road_edge1 = if sec.has_kerb { sol_tmp.sidewalk_y(d1, walk_d) } else { d1 };
+                let y0 = road_edge0.min(walk0);
+                let y1 = road_edge1.min(walk1);
+
+                // Check for a deep CUT embankment where terrain behind the outer walk/edge rises
+                // sharply above the roadway datum (e.g. Cesar Chavez trench under US-101)!
+                let bank_a = add(a2, scale(out_n, bank_probe_m));
+                let bank_b = add(b2, scale(out_n, bank_probe_m));
+                let mid_bank = [(bank_a[0] + bank_b[0]) * 0.5, (bank_a[1] + bank_b[1]) * 0.5];
+                let bank_clear = !pt_in_ground_road(mid_bank);
+                let cut_top0 = if bank_clear {
+                    g0.max(terrain.sample_ground(bank_a[0], bank_a[1]))
+                } else {
+                    g0
+                };
+                let cut_top1 = if bank_clear {
+                    g1.max(terrain.sample_ground(bank_b[0], bank_b[1]))
+                } else {
+                    g1
+                };
+                let cut_depth0 = cut_top0 - road_edge0;
+                let cut_depth1 = cut_top1 - road_edge1;
+
                 let ref0 = g0 + road_lift_m;
                 let ref1 = g1 + road_lift_m;
-                let bank_limit = bank_slope_max * 2.0 + curb_height_m;
-                if (y0 - ref0).abs() > bank_limit * 2.5 || (y1 - ref1).abs() > bank_limit * 2.5 {
+                if cut_depth0 > cut_wall_thresh || cut_depth1 > cut_wall_thresh {
+                    // Cut retaining wall: rises from roadway/walk edge up to the top of the cut
+                    // embankment, facing INWARD toward the roadway trench!
+                    let bot0 = road_edge0.min(g0) - curb_height_m;
+                    let bot1 = road_edge1.min(g1) - curb_height_m;
+                    let top0 = cut_top0 + curb_height_m;
+                    let top1 = cut_top1 + curb_height_m;
+                    if top0 > bot0 + curb_height_m * 2.0 && top1 > bot1 + curb_height_m * 2.0 {
+                        // In `mesh.rs`, quad `[a_bot, b_bot, b_top]` has normal `(b - a) x (+Y) = (-dz, 0, dx) = right_normal(b - a)`.
+                        // Cut retaining walls must face INWARD (`-out_n`) toward the roadway trench!
+                        let d_seg = sub(b2, a2);
+                        let want_in = scale(out_n, -1.0);
+                        let (wa_top, wb_top, wa_bot, wb_bot) =
+                            if (-d_seg[1] * want_in[0] + d_seg[0] * want_in[1]) < 0.0 {
+                                ([b2[0], top1, b2[1]], [a2[0], top0, a2[1]], [b2[0], bot1, b2[1]], [a2[0], bot0, a2[1]])
+                            } else {
+                                ([a2[0], top0, a2[1]], [b2[0], top1, b2[1]], [a2[0], bot0, a2[1]], [b2[0], bot1, b2[1]])
+                            };
+                        retaining_walls.push(RetainingWallSpan {
+                            id: stable_id("retwall-cut", &format!("{}:{side_sgn}:{wi}", tc.corridor_id)),
+                            corridor_idx: ci,
+                            side: side_sgn,
+                            a_top: wa_top,
+                            b_top: wb_top,
+                            a_bot: wa_bot,
+                            b_bot: wb_bot,
+                        });
+                    }
+                } else if (y0 - ref0).abs() > bank_limit * 2.5 || (y1 - ref1).abs() > bank_limit * 2.5 {
+                    // Fill retaining wall: road sits above lower terrain slope, facing OUTWARD (`+out_n`).
                     let top0 = y0.min(walk0);
                     let bot0 = y0.min(g0) - curb_height_m;
                     let top1 = y1.min(walk1);
                     let bot1 = y1.min(g1) - curb_height_m;
                     if top0 > bot0 + 0.15 && top1 > bot1 + 0.15 {
+                        let d_seg = sub(b2, a2);
+                        let (wa_top, wb_top, wa_bot, wb_bot) =
+                            if (-d_seg[1] * out_n[0] + d_seg[0] * out_n[1]) < 0.0 {
+                                ([b2[0], top1, b2[1]], [a2[0], top0, a2[1]], [b2[0], bot1, b2[1]], [a2[0], bot0, a2[1]])
+                            } else {
+                                ([a2[0], top0, a2[1]], [b2[0], top1, b2[1]], [a2[0], bot0, a2[1]], [b2[0], bot1, b2[1]])
+                            };
                         retaining_walls.push(RetainingWallSpan {
                             id: stable_id("retwall", &format!("{}:{side_sgn}:{wi}", tc.corridor_id)),
                             corridor_idx: ci,
                             side: side_sgn,
-                            a_top: [a2[0], top0, a2[1]],
-                            b_top: [b2[0], top1, b2[1]],
-                            a_bot: [a2[0], bot0, a2[1]],
-                            b_bot: [b2[0], bot1, b2[1]],
+                            a_top: wa_top,
+                            b_top: wb_top,
+                            a_bot: wa_bot,
+                            b_bot: wb_bot,
                         });
                     }
                 }
@@ -748,6 +945,8 @@ pub fn apply_heights_to_contract(
     for gore in &mut handoff.gores {
         if let Some(cl_idx) = net.clusters.iter().position(|c| c.id == gore.node_id) {
             gore.shared_seam_y = heights.cluster_datums.get(cl_idx).copied();
+        } else if let Some(seam) = net.level_seams.iter().find(|s| s.id == gore.node_id) {
+            gore.shared_seam_y = heights.cluster_datums.get(seam.cluster_idx).copied();
         }
     }
 }

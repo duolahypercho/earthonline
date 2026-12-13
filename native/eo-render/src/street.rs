@@ -26,7 +26,7 @@ use crate::upload::{Data, Job, Target, UploadQueue, Write};
 use eo_street::{Layer, StreetWorld, TileMesh};
 use glam::Vec3;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -42,6 +42,28 @@ pub const TAG_STREET: u64 = 1 << 59;
 
 /// Camera-to-bounds radii: near enter / exit (level 0), mid enter / exit (level 1).
 pub const DEFAULT_STREET_RADII: [f32; 4] = [220.0, 238.0, 1200.0, 1296.0];
+
+/// (play) The collision ring: the camera-to-tile distance (m) within which
+/// the street a body walks and drives on is collided (eo-player
+/// `LOAD_RADIUS_M`, set by play; 0 outside play). A tile in it that the camera
+/// sees with no near pack resident is drawn as far strips while it collides
+/// as the near street (`StreetStats::ring_far_tiles`).
+static COLLISION_RING_M: AtomicU32 = AtomicU32::new(0);
+/// (play, `--no-street-near-ring` off) The tiles in the collision ring keep
+/// their near packs out of view too, so turning the camera never shows far
+/// strips where a body stands on the near street. Off: in view only, as before.
+static KEEP_RING: AtomicBool = AtomicBool::new(false);
+
+/// (play) Set the collision ring (m) and whether its tiles keep their near packs.
+pub fn set_collision_ring(m: f32, keep: bool) {
+    COLLISION_RING_M.store(m.max(0.0).to_bits(), Ordering::Relaxed);
+    KEEP_RING.store(keep && m > 0.0, Ordering::Relaxed);
+}
+
+/// The collision ring (m; 0: none) and whether its tiles keep their near packs.
+pub fn collision_ring() -> (f32, bool) {
+    (f32::from_bits(COLLISION_RING_M.load(Ordering::Relaxed)), KEEP_RING.load(Ordering::Relaxed))
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct StreetRadii {
@@ -298,6 +320,43 @@ fn vertex_class(layer: Layer, color: u32) -> (u8, bool) {
     }
 }
 
+/// (`--walk-chroma`'s count, SU1) The triangles of a tile the walk tint reaches
+/// (weathering.wgsl `wx_walk`: kerb faces, kerb tops and ramps, and walks along a
+/// kerb line; a plaza's pavers, a walk with no kerb line, are left out). A sidewalk
+/// triangle counts when all three of its corners lie on a kerb line's run (`kerb >= 0`).
+pub fn walk_concrete_triangles(m: &TileMesh) -> u32 {
+    let on_run = |t: usize| (0..3).all(|k| m.indices.get(3 * t + k).and_then(|&v| m.kerb.get(v as usize)).is_some_and(|&d| d >= 0.0));
+    m.layers
+        .iter()
+        .enumerate()
+        .filter(|&(t, layer)| match layer {
+            Layer::CurbFace | Layer::CurbTop | Layer::Ramp => true,
+            Layer::Sidewalk => on_run(t),
+            _ => false,
+        })
+        .count() as u32
+}
+
+/// (`--brick-tone`'s count, SU1) The triangles of a tile laid as brick pavers, the ones
+/// the measured brick tone reaches (cc0.wgsl `cc0_street_concrete`: a footway off a
+/// kerb line's run, all three corners `kerb < 0`, whose tone is warmer than half the
+/// plaza brick's; the shader's test on the first corner's linear tone).
+pub fn brick_paver_triangles(m: &TileMesh) -> u32 {
+    let y = |c: [f64; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+    let warm = |c: [f64; 3]| (c[0] - c[2]) / y(c).max(1e-3);
+    let line = 0.5 * warm(crate::street_pbr::plaza_brick_linear());
+    let off_run = |t: usize| (0..3).all(|k| m.indices.get(3 * t + k).and_then(|&v| m.kerb.get(v as usize)).is_some_and(|&d| d < 0.0));
+    let lin = |v: u32| eo_look::math::srgb_to_linear(v as f64 / 255.0);
+    m.layers
+        .iter()
+        .enumerate()
+        .filter(|&(t, layer)| {
+            *layer == Layer::Sidewalk
+                && off_run(t)
+                && m.indices.get(3 * t).and_then(|&v| m.colors.get(v as usize)).is_some_and(|&c| warm([lin(c & 255), lin((c >> 8) & 255), lin((c >> 16) & 255)]) > line)
+        })
+        .count() as u32
+}
 
 /// The terrain's vertex colour at a plan point (scene.rs `colour_at`, the
 /// ground tone and the land cover), for the street ground (eo-street
@@ -860,6 +919,10 @@ pub struct StreetPack {
     pub max: [f32; 3],
     pub ms: f64,
     pub triangles: u64,
+    /// (`--walk-chroma`'s count) the triangles the walk tint reaches (`walk_concrete_triangles`).
+    pub walk_triangles: u32,
+    /// (`--brick-tone`'s count) the triangles laid as brick pavers (`brick_paver_triangles`).
+    pub brick_triangles: u32,
     /// the tile's street decals (when the CC0 decal buffers are attached).
     pub decals: Option<crate::cc0_decals::TileDecals>,
     /// optional per-vertex layout semantics bytes (`--streetscape-look`, `eo-streetscape`).
@@ -874,6 +937,10 @@ struct Alloc {
     indices: u32,
     object: u32,
     objects: u32,
+    /// the pack's `walk_triangles`, kept for `StreetStats::resident_walk_triangles`.
+    walk: u32,
+    /// the pack's `brick_triangles`, kept for `StreetStats::resident_brick_triangles`.
+    brick: u32,
 }
 
 enum Slot {
@@ -895,6 +962,10 @@ pub struct StreetStats {
     pub max_cook_ms: f64,
     pub resident: usize,
     pub resident_triangles: u64,
+    /// (`--walk-chroma`'s count) of `resident_triangles`, those the walk tint reaches.
+    pub resident_walk_triangles: u64,
+    /// (`--brick-tone`'s count) of `resident_triangles`, those laid as brick pavers.
+    pub resident_brick_triangles: u64,
     pub resident_vertex_bytes: u64,
     pub resident_index_bytes: u64,
     pub group_bytes_written: u64,
@@ -902,6 +973,11 @@ pub struct StreetStats {
     pub decals_written: u64,
     pub decals_dropped: u64,
     pub decal_slot_busy: u64,
+    /// (play) Tiles in the collision ring the camera saw with no near pack
+    /// resident (drawn as far strips while collided as the near street),
+    /// summed over updates, and the updates with any (`collision_ring`).
+    pub ring_far_tiles: u64,
+    pub ring_far_updates: u64,
 }
 
 pub struct StreetRuntime {
@@ -939,10 +1015,43 @@ pub struct StreetRuntime {
     /// Reusable per-frame scratch sets (`update`) to avoid heap allocations.
     wanted_scratch: HashSet<u32>,
     gone_scratch: HashSet<u32>,
+    /// (`--rt-near-streets`) an uploading pack's traced geometry, added to the traced
+    /// scene when the pack turns resident (`after_pump`), as kit.rs does.
+    rt_pending: HashMap<u32, (Vec<crate::rt_scene::RtGeom>, Vec3, Vec3)>,
+    /// tiles drawn this run with their near pack requested inside the near zone
+    /// whatever the view (`--no-street-near-zone` off), for the bench and the log.
+    pub near_zone_requests: u64,
 }
 
 fn tag_of(tile: u32) -> u64 {
     TAG_STREET | tile as u64
+}
+
+/// (`--no-street-near-zone` off) What a near-zone tile's request rank is lowered by,
+/// so it is cooked before any tile ranked by the view (`view_detail::rank` is at
+/// most `1e6` plus a tile's distance), nearest first: an f32 step at 2e6 is 0.25 m,
+/// so the zone's distances (under `NEAR_ZONE_M`) keep their order.
+const NEAR_ZONE_RANK: f32 = 2.0e6;
+
+/// (`--rt-near-streets`) A near pack's objects as the traced scene's geometries: the
+/// pack's whole vertex range (`vertex_base`, `nv`: each part's indices point into it)
+/// and each non-empty part's index range, material and kind (street 6, paint and
+/// banks 7, the street ground 1: rt_scene.wgsl `rt_albedo` shades all three). None
+/// for a pack with nothing to trace.
+pub(crate) fn rt_geoms(objects: &[GpuObject], vertex_base: u32, nv: u32, min: [f32; 3], max: [f32; 3]) -> Option<(Vec<crate::rt_scene::RtGeom>, Vec3, Vec3)> {
+    let geoms: Vec<crate::rt_scene::RtGeom> = objects
+        .iter()
+        .filter(|o| o.index_count >= 3 && nv > 0)
+        .map(|o| crate::rt_scene::RtGeom {
+            base_vertex: vertex_base,
+            vertex_count: nv,
+            first_index: o.first_index,
+            index_count: o.index_count / 3 * 3,
+            material: o.material,
+            kind: o.kind & 255,
+        })
+        .collect();
+    (!geoms.is_empty()).then(|| (geoms, Vec3::from(min), Vec3::from(max)))
 }
 
 pub fn cook_pack(set: &StreetSet, tile: u32) -> StreetPack {
@@ -964,6 +1073,10 @@ pub fn cook_pack(set: &StreetSet, tile: u32) -> StreetPack {
         nv: verts.len() as u32,
         vbytes: bytemuck::cast_slice(&verts).to_vec(),
         triangles: (tex.len() + plain.len() + ground.len()) as u64 / 3,
+        // counted only with `--walk-chroma` on (its play counter); 0 off
+        walk_triangles: if crate::weathering::walk_chroma() { walk_concrete_triangles(&mesh) } else { 0 },
+        // counted only with `--brick-tone` on (its play counter); 0 off
+        brick_triangles: if crate::street_pbr::brick_tone() { brick_paver_triangles(&mesh) } else { 0 },
         tex,
         plain,
         ground,
@@ -998,7 +1111,12 @@ impl StreetRuntime {
                             .enumerate()
                             .map(|(k, &t)| {
                                 let (mn, mx) = set.tile_box(t as usize);
-                                (k, crate::view_detail::rank(v.as_ref(), mn, mx, set.tile_distance(t as usize, c)))
+                                let d = set.tile_distance(t as usize, c);
+                                // (`--no-street-near-zone` off) the tiles round the player first, nearest first
+                                if crate::street_render::near_zone() && d <= crate::street_render::NEAR_ZONE_M {
+                                    return (k, d - NEAR_ZONE_RANK);
+                                }
+                                (k, crate::view_detail::rank(v.as_ref(), mn, mx, d))
                             })
                             .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap());
                         best.map(|(k, _)| {
@@ -1044,6 +1162,8 @@ impl StreetRuntime {
             sem_ever_written: false,
             wanted_scratch: HashSet::new(),
             gone_scratch: HashSet::new(),
+            rt_pending: HashMap::new(),
+            near_zone_requests: 0,
         }
     }
 
@@ -1073,19 +1193,39 @@ impl StreetRuntime {
         }
         let under = self.slots.values().any(|s| matches!(s, Slot::Deferred));
         let r = self.radii;
+        let (ring, keep_ring) = collision_ring();
+        let mut ring_far = 0u64;
         let tm = eo_street::STREET_TILE_M;
         let reach = (r.near_drop as f64 / tm).ceil() as i32 + 1;
         let (cx, cz) = eo_street::tile_key(cam.x as f64, cam.z as f64);
+        let near_zone = crate::street_render::near_zone();
         self.wanted_scratch.clear();
         for tz in cz - reach..=cz + reach {
             for tx in cx - reach..=cx + reach {
                 let Some(&t) = self.set.tile_of_key.get(&(tx, tz)) else { continue };
                 let d = self.set.tile_distance(t as usize, cam);
+                let ringed = ring > 0.0 && d <= ring;
+                if ringed && !matches!(self.slots.get(&t), Some(Slot::Resident(_))) && cone.as_ref().is_none_or(|c| {
+                    let (mn, mx) = self.set.tile_box(t as usize);
+                    c.sees_box(mn, mx)
+                }) {
+                    ring_far += 1;
+                }
+                if near_zone && d <= crate::street_render::NEAR_ZONE_M {
+                    // (`--no-street-near-zone` off) under and round the player whatever the view
+                    if !self.slots.contains_key(&t) {
+                        self.near_zone_requests += 1;
+                    }
+                    self.wanted_scratch.insert(t);
+                    continue;
+                }
                 if d <= r.near_load || (!under && d <= r.near_drop && self.slots.contains_key(&t)) {
                     if let Some(c) = cone.as_ref() {
                         let (mn, mx) = self.set.tile_box(t as usize);
                         let held = self.hold.wanted(c, t, mn, mx);
-                        if !held || (under && !c.sees_box(mn, mx)) {
+                        // (play) a tile in the collision ring keeps its near pack out of view too
+                        // (`set_collision_ring`), unless the arena is short of room
+                        if !(ringed && keep_ring && !under) && (!held || (under && !c.sees_box(mn, mx))) {
                             self.near_out_of_view += 1;
                             continue;
                         }
@@ -1097,6 +1237,8 @@ impl StreetRuntime {
         if let Some(c) = cone.as_ref() {
             self.hold.prune(c);
         }
+        self.stats.ring_far_tiles += ring_far;
+        self.stats.ring_far_updates += u64::from(ring_far > 0);
         let mut evictable = 0;
         let gone: Vec<u32> = self
             .slots
@@ -1128,6 +1270,7 @@ impl StreetRuntime {
                     }
                     Some(Slot::Uploading(a)) => {
                         self.free(a);
+                        self.rt_pending.remove(&k); // (`--rt-near-streets`) never traced
                         self.stats.packs_dropped_unneeded += 1;
                     }
                     _ => {}
@@ -1155,7 +1298,8 @@ impl StreetRuntime {
                 let verts: &[Vertex] = bytemuck::cast_slice(&pack.vbytes);
                 renderer.groundcover.apply_street_pack(queue, pack.min, pack.max, verts, &pack.ground, &pack.tex);
             }
-            match self.make_job(&mut pack) {
+            let rt = renderer.rt_scene_live() && crate::street_render::rt_near_streets();
+            match self.make_job(&mut pack, rt) {
                 Some((job, a)) => {
                     self.slots.insert(pack.tile, Slot::Uploading(a));
                     uploads.push(job);
@@ -1175,7 +1319,7 @@ impl StreetRuntime {
         self.freed = true;
     }
 
-    fn make_job(&mut self, p: &mut StreetPack) -> Option<(Job, Alloc)> {
+    fn make_job(&mut self, p: &mut StreetPack, rt: bool) -> Option<(Job, Alloc)> {
         let ni = (p.tex.len() + p.plain.len() + p.ground.len()) as u32;
         let objects_needed = if p.ground.is_empty() { 2 } else { 3 };
         let v = self.vtx.alloc(p.nv)?;
@@ -1188,7 +1332,7 @@ impl StreetRuntime {
             self.idx.free(i, ni);
             return None;
         };
-        let a = Alloc { vertex: v, vertices: p.nv, index: i, indices: ni, object: o, objects: objects_needed };
+        let a = Alloc { vertex: v, vertices: p.nv, index: i, indices: ni, object: o, objects: objects_needed, walk: p.walk_triangles, brick: p.brick_triangles };
         let ar = self.arena;
         let group = self.set.group_base + p.tile;
         let base_vertex = (ar.vertex_base + v) as i32;
@@ -1200,12 +1344,19 @@ impl StreetRuntime {
             // the street ground, shaded as the terrain is (draw.wgsl: kind 1 with the vertex colour material)
             parts.push((n_tex + n_plain, p.ground.len() as u32, ObjectKind::Terrain));
         }
-        for (first, count, kind) in parts {
+        for &(first, count, kind) in &parts {
             let mut ob = GpuObject::new(kind, p.min, p.max, ar.index_base + i + first, count, base_vertex);
             ob.material = if kind == ObjectKind::Street { self.set.palette.map(|q| q.base).unwrap_or(MATERIAL_VERTEX_COLOUR) } else { MATERIAL_VERTEX_COLOUR };
             ob.lod_group = group;
             ob.lod_role = LOD_STREET_NEAR;
             objects.push(ob);
+        }
+        if rt {
+            // (`--rt-near-streets`) the pack's parts as the traced scene's geometries: its whole
+            // vertex range (every part indexes into it) and each part's index range, material and kind.
+            if let Some(entry) = rt_geoms(&objects, ar.vertex_base + v, p.nv, p.min, p.max) {
+                self.rt_pending.insert(p.tile, entry);
+            }
         }
         let mut idx = std::mem::take(&mut p.tex);
         idx.extend_from_slice(&p.plain);
@@ -1275,6 +1426,9 @@ impl StreetRuntime {
 
     fn evict(&mut self, renderer: &crate::Renderer, queue: &wgpu::Queue, tile: u32, a: Alloc) {
         crate::hitch::count(crate::hitch::Event::Eviction, 1); // hitch
+        // (`--rt-near-streets`) out of the traced set this frame, before its ranges are reused
+        renderer.rt_remove(crate::rt_scene::RtKey::Street(self.set.group_base + tile));
+        self.rt_pending.remove(&tile);
         self.write_group(renderer, queue, tile, false);
         let zero = vec![GpuObject::zeroed_street(); a.objects as usize];
         renderer.write(queue, Target::Object, (self.arena.object_base + a.object) as u64 * std::mem::size_of::<GpuObject>() as u64, bytemuck::cast_slice(&zero));
@@ -1290,11 +1444,15 @@ impl StreetRuntime {
         if add {
             self.stats.resident += 1;
             self.stats.resident_triangles += tris;
+            self.stats.resident_walk_triangles += a.walk as u64;
+            self.stats.resident_brick_triangles += a.brick as u64;
             self.stats.resident_vertex_bytes += vb;
             self.stats.resident_index_bytes += ib;
         } else {
             self.stats.resident -= 1;
             self.stats.resident_triangles -= tris;
+            self.stats.resident_walk_triangles -= a.walk as u64;
+            self.stats.resident_brick_triangles -= a.brick as u64;
             self.stats.resident_vertex_bytes -= vb;
             self.stats.resident_index_bytes -= ib;
         }
@@ -1309,6 +1467,10 @@ impl StreetRuntime {
             let Some(Slot::Uploading(a)) = self.slots.remove(&tile) else { continue };
             self.slots.insert(tile, Slot::Resident(a));
             crate::hitch::mark(crate::hitch::Mark::StreetTileResident, 1);
+            if let Some((g, mn, mx)) = self.rt_pending.remove(&tile) {
+                // (`--rt-near-streets`) traced from the next encode, in place of the tile's far strips
+                renderer.rt_add(crate::rt_scene::RtKey::Street(self.set.group_base + tile), g, mn, mx);
+            }
             self.write_group(renderer, queue, tile, true);
             self.account(a, true);
             self.stats.packs_uploaded += 1;
@@ -1358,6 +1520,57 @@ impl GpuObject {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// (`--rt-near-streets`) A near pack's traced geometry: each drawn part's index range over
+    /// the pack's vertex range, with its material and kind; an empty part is left out, and a
+    /// pack with nothing drawn has nothing to trace.
+    #[test]
+    fn a_near_pack_traces_each_drawn_part() {
+        let street = GpuObject::new(ObjectKind::Street, [0.0; 3], [1.0; 3], 120, 9, 500);
+        let mut paint = GpuObject::new(ObjectKind::StreetPaint, [0.0; 3], [1.0; 3], 129, 7, 500);
+        paint.material = 3;
+        let empty = GpuObject::new(ObjectKind::Terrain, [0.0; 3], [1.0; 3], 136, 0, 500);
+        let (g, mn, mx) = rt_geoms(&[street, paint, empty], 500, 40, [0.0, -1.0, 0.0], [128.0, 4.0, 128.0]).unwrap();
+        assert_eq!(g.len(), 2);
+        assert_eq!((g[0].base_vertex, g[0].vertex_count, g[0].first_index, g[0].index_count, g[0].kind), (500, 40, 120, 9, 6));
+        assert_eq!((g[1].first_index, g[1].index_count, g[1].material, g[1].kind), (129, 6, 3, 7), "whole triangles only");
+        assert_eq!((mn, mx), (Vec3::new(0.0, -1.0, 0.0), Vec3::new(128.0, 4.0, 128.0)));
+        assert!(rt_geoms(&[empty], 500, 40, [0.0; 3], [1.0; 3]).is_none());
+    }
+
+    /// `--walk-chroma`'s count: kerb faces, kerb tops and ramps always; a walk only
+    /// along a kerb line's run (all corners `kerb >= 0`); the carriageway, markings,
+    /// verges, the ground and a plaza's pavers (a walk with no kerb line) never.
+    #[test]
+    fn the_walk_count_takes_the_walk_concrete_the_tint_reaches() {
+        let mut m = TileMesh::default();
+        let tris = [
+            (Layer::Carriageway, [0.5, 0.5, 0.5]),
+            (Layer::CurbFace, [-1.0, -1.0, -1.0]),
+            (Layer::CurbTop, [-1.0, -1.0, -1.0]),
+            (Layer::Ramp, [-1.0, 0.2, 0.4]),
+            (Layer::Sidewalk, [0.0, 0.8, 1.6]),
+            (Layer::Sidewalk, [-1.0, -1.0, -1.0]),
+            (Layer::Sidewalk, [0.3, -1.0, 0.6]),
+            (Layer::Marking, [0.1, 0.1, 0.1]),
+            (Layer::Verge, [1.0, 1.0, 1.0]),
+            (Layer::Ground, [1.0, 1.0, 1.0]),
+        ];
+        for (layer, kerb) in tris {
+            let b = m.positions.len() as u32;
+            for (k, d) in kerb.into_iter().enumerate() {
+                m.positions.push([k as f32, 0.0, 0.0]);
+                m.normals.push([0.0, 1.0, 0.0]);
+                m.colors.push(0);
+                m.kerb.push(d);
+            }
+            m.indices.extend([b, b + 1, b + 2]);
+            m.layers.push(layer);
+        }
+        // the kerb face, the kerb top, the ramp and the one walk wholly on a kerb run
+        assert_eq!(walk_concrete_triangles(&m), 4);
+        assert_eq!(walk_concrete_triangles(&TileMesh::default()), 0);
+    }
 
     /// Two carriageway quads meeting at a ridge (a camber's two strips) and a
     /// kerb face beside them: the shared corners take the averaged normal, each
@@ -1550,38 +1763,117 @@ mod tests {
 
     #[test]
     fn streetscape_look_shaders_validate_on_and_off() {
-        use crate::look::{CITY_GENERAL, CITY_LANDMARK, CITY_STREET, PAVEMENT_AGE, ROAD_WEAR, STREETSCAPE_LOOK, ShaderFeatures, city_shader_source_class, with_shader_features};
-        let validate = |label: &str, src: &str| {
+        use crate::look::{
+            AGED_AGGREGATE, CITY_GENERAL, CITY_LANDMARK, CITY_SPECIAL, CITY_STREET, MATTE_WHEEL_PATHS,
+            PAVEMENT_AGE, PLAZA_SETTS, REAL_PAVING, ROAD_WEAR, STREETSCAPE_LOOK, STREET_AGGREGATE,
+            STREET_GLARE, STREET_WEAR, WALK_RELIEF, ShaderFeatures, city_shader_source_class,
+            with_shader_features,
+        };
+        let validate = |label: &str, src: &str, check_msl: bool| {
             let module = wgpu::naga::front::wgsl::parse_str(src).unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(src)));
-            wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all())
+            let info = wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all())
                 .validate(&module)
                 .unwrap_or_else(|e| panic!("{label}: {e:?}"));
+            // wgpu builds naga's Metal writer on Apple targets only: elsewhere the WGSL is checked alone
+            #[cfg(target_os = "macos")]
+            {
+                if check_msl {
+                    let opts = wgpu::naga::back::msl::Options { lang_version: (2, 4), ..Default::default() };
+                    wgpu::naga::back::msl::write_string(&module, &info, &opts, &wgpu::naga::back::msl::PipelineOptions::default())
+                        .unwrap_or_else(|e| panic!("{label} (msl): {e:?}"));
+                }
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = (info, check_msl);
         };
-        // Off: zero streetscape functions and zero binding 32 in default shaders.
+        let sky_lights_src = || {
+            format!(
+                "{}\n{}\nconst LT_TILE_M: f32 = {:.1};\n{}{}{}",
+                crate::wgsl!("sky_common.wgsl"),
+                crate::sky::sea_wgsl(),
+                eo_street::STREET_TILE_M,
+                crate::shop_lights::wgsl(),
+                crate::sky::cine_lamps_wgsl(false)
+                    + &crate::sky::night_photometry_wgsl()
+                    + &crate::sky::lamp_bounce_wgsl()
+                    + &crate::sky::lamp_units_wgsl(),
+                crate::look::sf_select(crate::wgsl!("sky_lights.wgsl"))
+            )
+        };
+        let wire_draw_src = || {
+            let wsrc = crate::look::sf_select(crate::wgsl!("props_wires.wgsl"));
+            let head = wsrc.split("#ifdef_cull").next().unwrap_or("");
+            let a = wsrc.find("#ifdef_draw").map(|i| i + "#ifdef_draw".len()).unwrap_or(0);
+            let b = wsrc.find("#endif_draw").unwrap_or(wsrc.len());
+            format!("{}\n{}\n{head}\n{}\n{}", crate::look::look_common_source(), crate::props::pr_types_src(), &wsrc[a..b], crate::look::LOOK_EXT_WGSL)
+        };
+        // Off (default medium): zero streetscape functions, zero binding 32, zero streaks gather, wire_light off.
         with_shader_features(ShaderFeatures::NONE, || {
             let s = city_shader_source_class(CITY_STREET);
+            assert!(s.contains("const SF_STREETSCAPE_LOOK: bool = false;"));
+            assert!(s.contains("const SF_REAL_PAVING: bool = false;"));
+            assert!(s.contains("const SF_LAMP_STREAKS: bool = false;"));
             assert!(!s.contains("fn ssl_street"), "ssl_street compiled out when off");
             assert!(!s.contains("@binding(32)"), "binding 32 compiled out when off");
-            validate("street-off", &s);
+            validate("street-off", &s, true);
+            let sl = sky_lights_src();
+            assert!(!sl.contains("fn lights_streaks("), "lights_streaks omitted when off");
+            assert!(!sl.contains("fn lights_lamp_streaks("), "lights_lamp_streaks omitted when off");
+            validate("sky-lights-off", &sl, true);
+            let wd = wire_draw_src();
+            assert!(wd.contains("const SF_WIRE_LIGHT: bool = false;"));
+            validate("wires-off", &wd, true);
         });
-        // On standalone & stacked with street_pbr + road_wear + pavement_age + grime.
-        for f in [
-            ShaderFeatures { street: STREETSCAPE_LOOK, ..ShaderFeatures::NONE },
-            ShaderFeatures { street_pbr: true, grime: true, street: STREETSCAPE_LOOK | ROAD_WEAR | PAVEMENT_AGE, ..ShaderFeatures::NONE },
+        // Standalone, mid-stack, and the full auto-enabled `--streetscape` AAA street PBR stack
+        // (including real paving, walk relief, wire lighting, and wet rear-lamp streaks without cinematic).
+        let full_streetscape = ShaderFeatures {
+            street_pbr: true,
+            grime: true,
+            wire_light: true,
+            lamp_streaks: true,
+            street: STREETSCAPE_LOOK
+                | REAL_PAVING
+                | STREET_WEAR
+                | STREET_GLARE
+                | STREET_AGGREGATE
+                | PLAZA_SETTS
+                | WALK_RELIEF
+                | MATTE_WHEEL_PATHS
+                | AGED_AGGREGATE
+                | ROAD_WEAR
+                | PAVEMENT_AGE,
+            ..ShaderFeatures::NONE
+        };
+        for (tag, f, expect_streaks, expect_wires) in [
+            ("standalone", ShaderFeatures { street: STREETSCAPE_LOOK, ..ShaderFeatures::NONE }, false, false),
+            ("stacked", ShaderFeatures { street_pbr: true, grime: true, street: STREETSCAPE_LOOK | ROAD_WEAR | PAVEMENT_AGE, ..ShaderFeatures::NONE }, false, false),
+            ("full-auto", full_streetscape, true, true),
         ] {
             with_shader_features(f, || {
-                for (name, class) in [("street", CITY_STREET), ("general", CITY_GENERAL), ("landmark", CITY_LANDMARK)] {
+                for (name, class) in [
+                    ("street", CITY_STREET),
+                    ("general", CITY_GENERAL),
+                    ("landmark", CITY_LANDMARK),
+                    ("special", CITY_SPECIAL),
+                ] {
                     let s = city_shader_source_class(class);
-                    validate(&format!("streetscape-{name}"), &s);
+                    validate(&format!("streetscape-{tag}-{name}"), &s, true);
                     if class == CITY_STREET {
-                        assert!(s.contains("const SF_STREETSCAPE_LOOK: bool = true;"), "{name}");
-                        assert!(s.contains("fn ssl_street"), "{name}");
-                        assert!(s.contains("@binding(32)"), "{name}");
+                        assert!(s.contains("const SF_STREETSCAPE_LOOK: bool = true;"), "{tag}-{name}");
+                        assert!(s.contains("fn ssl_street"), "{tag}-{name}");
+                        assert!(s.contains("@binding(32)"), "{tag}-{name}");
                     } else {
-                        assert!(s.contains("const SF_STREETSCAPE_LOOK: bool = false;"), "{name} folded false");
-                        assert!(!s.contains("@binding(32)"), "{name} omits streetscape varyings");
+                        assert!(s.contains("const SF_STREETSCAPE_LOOK: bool = false;"), "{tag}-{name} folded false");
+                        assert!(!s.contains("@binding(32)"), "{tag}-{name} omits streetscape varyings");
                     }
                 }
+                let sl = sky_lights_src();
+                assert_eq!(sl.contains("fn lights_streaks("), expect_streaks, "{tag} lights_streaks");
+                assert_eq!(sl.contains("fn lights_lamp_streaks("), expect_streaks, "{tag} lights_lamp_streaks");
+                validate(&format!("sky-lights-{tag}"), &sl, true);
+                let wd = wire_draw_src();
+                assert!(wd.contains(&format!("const SF_WIRE_LIGHT: bool = {expect_wires};")), "{tag} wire_light");
+                validate(&format!("wires-{tag}"), &wd, true);
             });
         }
     }

@@ -1,0 +1,16 @@
+tide-level.json - tide station water-level harmonic constants, datums and the year's predicted extremes
+
+Source: NOAA National Ocean Service, Center for Operational Oceanographic Products
+and Services (CO-OPS): station 9414290 San Francisco, CA: harmonic constituents
+(water level), tidal datums (epoch 1983-2001) and the 2025 high/low predictions.
+https://tidesandcurrents.noaa.gov/ , API https://api.tidesandcurrents.noaa.gov/
+Licence: public domain (a work of the United States Government, 17 U.S.C. 105).
+Retrieved: 2026-12-09
+Source sha256 harcon-9414290.json: 7129032615c5638aced9f798596e1805809ea6cb0fec29d9b99c7c034d1667eb
+Source sha256 datums-9414290.json: 7b5d1b79efb7656499fd91508fec05bce539f1eec177f42456ac6aa4b1b4c79f
+Source sha256 pred-hilo-2025-year.json: 40125bfec2fde28501e44cf36c3a780f0e7f98455c8c6c632a4eb026f5f8a191
+Produced by:   native/eo-water/data/build-tide-level.py (version 1)
+Output sha256: e227b9572b5624e08a5e8f9709606cdad1159f2bb9f4e5d922c7e1b7e3cb9fb5
+
+Kept: every constituent's amplitude, Greenwich phase and speed; the datums as
+heights above MSL; the lowest and highest predicted high/low water of 2025.

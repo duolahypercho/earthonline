@@ -7,6 +7,7 @@
 //
 //   cargo run --release -p eo-kit --example roof_survey -- plan   # writes <root>/tiles.json
 //   node native/tools/fetch-aerial.mjs <root>                     # or EO_AERIAL_DIR
+//   node native/tools/fetch-aerial.mjs <root> --dry-run           # tile counts and size estimate only
 //
 // Rules this script keeps: only imagery.nationalmap.gov; a generic
 // User-Agent and nothing about the user or the project in any request; at
@@ -29,7 +30,8 @@ import { checkTarget } from './target-folder.mjs';
 const UA = 'Mozilla/5.0 (compatible; image-tile-client/1.0)';
 const HOST = 'imagery.nationalmap.gov';
 const CAP = 3 * 1024 ** 3;
-const root = process.argv[2] || process.env.EO_AERIAL_DIR || (() => { console.error('usage: fetch-aerial.mjs <root> (or set EO_AERIAL_DIR)'); process.exit(2); })();
+const dryRun = process.argv.includes('--dry-run');
+const root = process.argv.slice(2).find((a) => !a.startsWith('--')) || process.env.EO_AERIAL_DIR || (() => { console.error('usage: fetch-aerial.mjs <root> (or set EO_AERIAL_DIR)'); process.exit(2); })();
 checkTarget(root, 'aerial');
 const plan = JSON.parse(readFileSync(join(root, 'tiles.json'), 'utf8'));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -48,9 +50,25 @@ for (const t of plan.tiles) {
 }
 
 let total = 0;
+let present = 0;
 for (const t of plan.tiles) {
   const p = join(root, t.file);
-  if (existsSync(p)) total += statSync(p).size;
+  if (existsSync(p)) {
+    total += statSync(p).size;
+    present++;
+  }
+}
+
+// --dry-run: what the plan asks for, and an estimate from the tiles already on
+// disk (else the 0.3 m square-degree set's measured 0.9 MB a tile, 2026-11-23);
+// nothing is requested.
+if (dryRun) {
+  const sets = {};
+  for (const t of plan.tiles) sets[t.file.split('/')[0]] = (sets[t.file.split('/')[0]] || 0) + 1;
+  const perTile = present ? total / present : 0.9 * 1024 ** 2;
+  const todo = plan.tiles.length - present;
+  console.log(`dry run: ${plan.tiles.length} tiles ${JSON.stringify(sets)}, ${present} present (${(total / 1024 ** 2).toFixed(0)} MB); ${todo} to fetch, about ${((todo * perTile) / 1024 ** 2).toFixed(0)} MB at ${(perTile / 1024 ** 2).toFixed(2)} MB a tile${present ? '' : ' (no tile on disk: the 2026-11-23 square-degree set measured 0.9 MB a tile)'}; cap ${(CAP / 1024 ** 3).toFixed(0)} GB`);
+  process.exit(0);
 }
 
 // The service's JPEGs end without the EOI marker; accept a JPEG start of the

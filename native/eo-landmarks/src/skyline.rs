@@ -1092,6 +1092,8 @@ struct TowerMeshes {
     metal_far: MeshArrays,
     /// Dedicated glossy reflective glass panes for compact Beaux-Arts hero windows (Near).
     glass_near: MeshArrays,
+    /// (`--shop-depth`) the arcade's storefront glass over its room (shopfront.rs).
+    shop_front: Option<crate::shopfront::Front>,
 }
 
 impl TowerMeshes {
@@ -1105,6 +1107,7 @@ impl TowerMeshes {
             metal_near: MeshArrays::new(&format!("{id}:metal")),
             metal_far: MeshArrays::new(&format!("{id}:far-metal")),
             glass_near: MeshArrays::new(&format!("{id}:glass")),
+            shop_front: None,
         }
     }
 
@@ -2249,6 +2252,8 @@ fn emit_crown(
 pub struct BuiltTower {
     pub landmark: Landmark,
     pub lights: Vec<LandmarkLight>,
+    /// (`--shop-depth`) the arcade's glazing, for `build_all` to divide by the building record.
+    pub shop_front: Option<crate::shopfront::Front>,
 }
 
 /// Emit a deeply recessed 3D ground-floor colonnade / lobby arcade in Near for tall skyline
@@ -2325,7 +2330,24 @@ fn emit_ground_arcade(ms: &mut TowerMeshes, near_ring: &[[f64; 2]], y0: f64, bas
         ms.roof_near.loft(&curb_ring, sill_y - 0.018, &lobby_ring, sill_y + 0.008, sill_wash_c, false);
     }
 
-    walls(&mut ms.glass_near, &lobby_ring, sill_y, y_lobby - 0.48, glass_c);
+    if crate::features::shop_depth() {
+        // (`--shop-depth`) clear glass over the room: its floor the street at the base, its
+        // ceiling the lintel's soffit, its depth the lobby plan's 2A/P (shopfront.rs).
+        // Each edge in the mullions' bays (below), so a tenancy's demising walls meet the glass on them.
+        let (pitch, most) = if lobby_ring.len() <= 8 { (3.0, 10) } else { (3.6, 8) };
+        let edges = (0..lobby_ring.len())
+            .map(|i| {
+                let (p, q) = (lobby_ring[i], lobby_ring[(i + 1) % lobby_ring.len()]);
+                let len = (q[0] - p[0]).hypot(q[1] - p[1]);
+                (p, q, if len < 3.0 { 1 } else { ((len / pitch).round() as usize).clamp(2, most) })
+            })
+            .filter(|e| (e.1[0] - e.0[0]).hypot(e.1[1] - e.0[1]) > 1e-3)
+            .collect();
+        let room = crate::shopfront::Room { floor_y: base, ceiling_y: y_lobby - 0.58, depth_m: crate::shopfront::room_depth(&lobby_ring), shop_share: 1.0, segment_m: 0.0 };
+        ms.shop_front = Some(crate::shopfront::Front { room, sill_y, head_y: y_lobby - 0.48, edges });
+    } else {
+        walls(&mut ms.glass_near, &lobby_ring, sill_y, y_lobby - 0.48, glass_c);
+    }
 
     // 3D beveled horizontal bronze glazing rails (3-strip closed extrusion on hero plans, 2-strip on complex plans).
     let emit_horiz_rail = |metal: &mut MeshArrays, y_bot: f64, y_top: f64, proj: f64, has_bottom: bool| {
@@ -2746,6 +2768,10 @@ pub fn build_tower(e: &Entry, points: &[f64], ground_at: &dyn Fn(f64, f64) -> f6
     if !ms.glass_near.indices.is_empty() {
         draws.push(Draw { key: "glass".into(), role: Role::Near, material: plain_material(0.05, 0.34, "facade-glass", None), mesh: ms.glass_near.freeze() });
     }
+    if let Some(f) = &ms.shop_front {
+        // with no record yet every edge one shop (`build_all` divides it by the record)
+        draws.extend(shop_draws(&e.id, f, 1.0, 0.0).0);
+    }
 
     // Bounding box over Near draws.
     let (mut mn, mut mx) = ([f32::MAX; 3], [f32::MIN; 3]);
@@ -2809,7 +2835,220 @@ pub fn build_tower(e: &Entry, points: &[f64], ground_at: &dyn Fn(f64, f64) -> f6
         stats: json!({ "baseY": base, "roofY": top_y, "tipY": tip_y, "record": e.record }),
         build_ms: t0.elapsed().as_secs_f64() * 1e3,
     };
-    Some(BuiltTower { landmark, lights })
+    Some(BuiltTower { landmark, lights, shop_front: ms.shop_front })
+}
+
+/// (`--shop-depth`) The arcade's glass over its rooms: a shop draw and a lobby draw (shopfront.rs `meshes`).
+fn shop_draws(id: &str, f: &crate::shopfront::Front, share: f64, segment_m: f64) -> (Vec<Draw>, crate::shopfront::Layout) {
+    let (shop, lobby, lay) = crate::shopfront::meshes(id, f, share, segment_m);
+    let mut out = Vec::new();
+    for (key, mesh, kind) in [("shop-glass", shop, 1.0), ("lobby-glass", lobby, 0.0)] {
+        if !mesh.indices.is_empty() {
+            let room = crate::shopfront::Room { shop_share: kind, segment_m: 0.0, ..f.room };
+            out.push(Draw { key: key.into(), role: Role::Near, material: crate::shopfront::material(room), mesh: mesh.freeze() });
+        }
+    }
+    (out, lay)
+}
+
+/// The survey's cell (DataSF footprints `hgt_cells50cm`: 50 cm first-return cells).
+pub const LIDAR_CELL_M: f64 = 0.5;
+
+fn in_ring(ring: &[[f64; 2]], x: f64, z: f64) -> bool {
+    let mut c = false;
+    let n = ring.len();
+    let mut j = n - 1;
+    for i in 0..n {
+        let (a, b) = (ring[i], ring[j]);
+        if (a[1] > z) != (b[1] > z) && x < (b[0] - a[0]) * (z - a[1]) / (b[1] - a[1]) + a[0] {
+            c = !c;
+        }
+        j = i;
+    }
+    c
+}
+
+/// A built landmark seen as the survey sees a building: the highest near
+/// surface over each 50 cm cell whose centre is inside `ring`, above the local
+/// ground there (no surface: the ground, 0 m); returns the median and the
+/// highest of those heights (the survey's `hgt_median_m` and `hgt_maxcm`) and
+/// the number of cells.
+pub fn top_down_heights(lm: &Landmark, ring: &[[f64; 2]], ground_at: &dyn Fn(f64, f64) -> f64) -> Option<(f64, f64, usize)> {
+    let cell = LIDAR_CELL_M;
+    let (mut x0, mut z0, mut x1, mut z1) = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+    for p in ring {
+        x0 = x0.min(p[0]);
+        x1 = x1.max(p[0]);
+        z0 = z0.min(p[1]);
+        z1 = z1.max(p[1]);
+    }
+    if !(x1 > x0 && z1 > z0) {
+        return None;
+    }
+    let nx = ((x1 - x0) / cell).ceil() as usize + 1;
+    let nz = ((z1 - z0) / cell).ceil() as usize + 1;
+    let mut top = vec![f64::NEG_INFINITY; nx * nz];
+    for d in lm.draws.iter().filter(|d| d.role != Role::Far) {
+        let p = &d.mesh.positions;
+        for t in d.mesh.indices.chunks_exact(3) {
+            let v = |i: u32| {
+                let i = i as usize * 3;
+                [p[i] as f64, p[i + 1] as f64, p[i + 2] as f64]
+            };
+            let (a, b, c) = (v(t[0]), v(t[1]), v(t[2]));
+            let det = (b[0] - a[0]) * (c[2] - a[2]) - (c[0] - a[0]) * (b[2] - a[2]);
+            if det.abs() < 1e-9 {
+                continue; // a wall: no area seen from above
+            }
+            let (tx0, tx1) = (a[0].min(b[0]).min(c[0]), a[0].max(b[0]).max(c[0]));
+            let (tz0, tz1) = (a[2].min(b[2]).min(c[2]), a[2].max(b[2]).max(c[2]));
+            let i0 = ((tx0 - x0) / cell - 0.5).ceil().max(0.0) as usize;
+            let i1 = ((tx1 - x0) / cell - 0.5).floor().min(nx as f64 - 1.0);
+            let k0 = ((tz0 - z0) / cell - 0.5).ceil().max(0.0) as usize;
+            let k1 = ((tz1 - z0) / cell - 0.5).floor().min(nz as f64 - 1.0);
+            if i1 < 0.0 || k1 < 0.0 {
+                continue;
+            }
+            for k in k0..=k1 as usize {
+                let z = z0 + (k as f64 + 0.5) * cell;
+                for i in i0..=i1 as usize {
+                    let x = x0 + (i as f64 + 0.5) * cell;
+                    let w1 = ((x - a[0]) * (c[2] - a[2]) - (c[0] - a[0]) * (z - a[2])) / det;
+                    let w2 = ((b[0] - a[0]) * (z - a[2]) - (x - a[0]) * (b[2] - a[2])) / det;
+                    let w0 = 1.0 - w1 - w2;
+                    if w0 < -1e-9 || w1 < -1e-9 || w2 < -1e-9 {
+                        continue;
+                    }
+                    let y = w0 * a[1] + w1 * b[1] + w2 * c[1];
+                    let s = &mut top[k * nx + i];
+                    if y > *s {
+                        *s = y;
+                    }
+                }
+            }
+        }
+    }
+    let mut hs = Vec::new();
+    for k in 0..nz {
+        let z = z0 + (k as f64 + 0.5) * cell;
+        for i in 0..nx {
+            let x = x0 + (i as f64 + 0.5) * cell;
+            if in_ring(ring, x, z) {
+                let t = top[k * nx + i];
+                hs.push(if t.is_finite() { (t - ground_at(x, z)).max(0.0) } else { 0.0 });
+            }
+        }
+    }
+    if hs.is_empty() {
+        return None;
+    }
+    hs.sort_by(|a, b| a.total_cmp(b));
+    let n = hs.len();
+    Some((hs[(n - 1) / 2], hs[n - 1], n))
+}
+
+/// One authored building fitted to the record's lidar median (`--record-heights`).
+#[derive(Clone, Debug)]
+pub struct LidarFit {
+    pub id: String,
+    pub record: String,
+    pub authored_m: f64,
+    /// The model's top-down median at the authored height.
+    pub authored_median_m: f64,
+    pub authored_max_m: f64,
+    pub lidar_median_m: f64,
+    pub lidar_max_m: Option<f64>,
+    pub fitted_m: f64,
+    pub fitted_median_m: f64,
+    pub fitted_max_m: f64,
+    pub builds: u32,
+    pub converged: bool,
+}
+
+impl LidarFit {
+    /// Whether the fit leaves the model's highest point no further from the
+    /// survey's highest return than the authored height left it (within half a
+    /// survey cell). A model whose top-down shape disagrees with the survey's
+    /// (a stepped tower drawn as one prism: median far under the highest)
+    /// cannot meet both; that is a roof-form error (BU3), and the authored
+    /// height stands rather than shrinking the tower to the median.
+    pub fn highest_no_worse(&self) -> bool {
+        match self.lidar_max_m {
+            Some(lm) => (self.fitted_max_m - lm).abs() <= (self.authored_max_m - lm).abs().max(LIDAR_CELL_M * 0.5),
+            None => true,
+        }
+    }
+
+    /// Converged on the median and no worse at the highest point.
+    pub fn accepted(&self) -> bool {
+        self.converged && self.highest_no_worse()
+    }
+}
+
+/// The `heightM` at which the built entry's top-down median above the ground
+/// equals `lidar_median` (secant on the built model: its crowns keep their
+/// metres, its tiers their fractions), within half a 50 cm survey cell.
+/// `converged` is false when the model cannot reach it between a third and
+/// three times the authored height (the caller keeps the authored height).
+pub fn fit_to_lidar(e: &Entry, points: &[f64], ground_at: &dyn Fn(f64, f64) -> f64, lidar_median: f64, lidar_max: Option<f64>) -> Option<LidarFit> {
+    let ring = ring_of(points);
+    let measure = |h: f64| -> Option<(f64, f64)> {
+        let mut e2 = e.clone();
+        e2.height_m = h;
+        let b = build_tower(&e2, points, ground_at)?;
+        top_down_heights(&b.landmark, &ring, ground_at).map(|(m, mx, _)| (m, mx))
+    };
+    let tol = LIDAR_CELL_M * 0.5;
+    let h0 = e.height_m;
+    let (m0, mx0) = measure(h0)?;
+    let (lo, hi) = (h0 / 3.0, h0 * 3.0);
+    let (mut ha, mut ma) = (h0, m0);
+    let (mut hb, mut mb, mut mxb) = (h0, m0, mx0);
+    let mut builds = 1;
+    if (m0 - lidar_median).abs() > tol {
+        hb = if m0 > 0.5 { (h0 * lidar_median / m0).clamp(lo, hi) } else { h0 };
+        (mb, mxb) = measure(hb)?;
+        builds += 1;
+    }
+    while (mb - lidar_median).abs() > tol && builds < 8 && (hb - ha).abs() > 1e-3 {
+        let slope = (mb - ma) / (hb - ha);
+        let next = if slope.abs() > 1e-6 { hb + (lidar_median - mb) / slope } else { hb * lidar_median / mb.max(0.5) };
+        ha = hb;
+        ma = mb;
+        hb = next.clamp(lo, hi);
+        (mb, mxb) = measure(hb)?;
+        builds += 1;
+    }
+    Some(LidarFit {
+        id: e.id.clone(),
+        record: e.record.clone(),
+        authored_m: h0,
+        authored_median_m: m0,
+        authored_max_m: mx0,
+        lidar_median_m: lidar_median,
+        lidar_max_m: lidar_max,
+        fitted_m: hb,
+        fitted_median_m: mb,
+        fitted_max_m: mxb,
+        builds,
+        converged: (mb - lidar_median).abs() <= tol,
+    })
+}
+
+/// The record's lidar (median, highest) for each authored entry whose survey
+/// describes its whole footprint (`eo_data::building_record`).
+pub fn record_lidar(repo_root: &std::path::Path) -> Result<BTreeMap<String, (f64, Option<f64>)>> {
+    let d = data();
+    let ids: HashSet<String> = d.buildings.iter().chain(d.waterfront.iter()).map(|b| b.record.clone()).collect();
+    let path = repo_root.join("public/data/sf").join(eo_data::building_record::FILE);
+    let (_, recs) = eo_data::building_record::load(&path, Some(&ids))?;
+    Ok(recs
+        .into_iter()
+        .filter_map(|(k, r)| {
+            let mx = r.lidar.as_ref().and_then(|l| l.max_m);
+            r.lidar_height().map(|m| (k, (m, mx)))
+        })
+        .collect())
 }
 
 /// Every skyline tower, on the drawn ground `height_at` (moved to its scaled
@@ -2820,6 +3059,36 @@ pub fn build_all(repo_root: &std::path::Path, height_at: &(dyn Fn(f64, f64) -> O
     let mut out = Vec::new();
     let mut lights = Vec::new();
     let d_all = data();
+    // (`--record-heights`, BU2) the building record's lidar per authored entry
+    let lidar = if crate::features::record_heights() {
+        match record_lidar(repo_root) {
+            Ok(l) => Some(l),
+            Err(err) => {
+                eprintln!("record heights: no building record ({err:#}); the authored heights stand");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let t_fit = std::time::Instant::now();
+    let (mut eligible, mut fitted, mut misses) = (0usize, 0usize, Vec::new());
+    let mut shops: Vec<String> = Vec::new();
+    let mut shop_total = (0usize, 0usize, 0usize, 0usize, 0usize);
+    // (`--shop-depth`) what the building record says stands behind each arcade (shopfront.rs `split`)
+    let fronts = if crate::features::shop_depth() {
+        let ids: HashSet<String> = d_all.buildings.iter().chain(d_all.waterfront.iter()).map(|e| e.record.clone()).collect();
+        match eo_data::building_record::load(&repo_root.join("public/data/sf/sf-building-record.json.gz"), Some(&ids)) {
+            Ok((_, r)) => r,
+            Err(err) => {
+                eprintln!("shop depth: no building record ({err:#}); every arcade a shop");
+                Default::default()
+            }
+        }
+    } else {
+        Default::default()
+    };
+    let entries = d_all.buildings.len() + d_all.waterfront.len();
     for e in d_all.buildings.iter().chain(d_all.waterfront.iter()) {
         let Some(points) = recs.get(&e.record) else { continue };
         let ring = ring_of(points);
@@ -2829,7 +3098,60 @@ pub fn build_all(repo_root: &std::path::Path, height_at: &(dyn Fn(f64, f64) -> O
         let c = ring_centroid(&ring);
         let d = [(s - 1.0) * c[0], (s - 1.0) * c[1]];
         let ground = |x: f64, z: f64| height_at(x + d[0], z + d[1]).unwrap_or(0.0);
+        let e_fit: Entry;
+        let mut e = e;
+        if let Some(lidar) = &lidar {
+            match lidar.get(&e.record) {
+                Some(&(med, mx)) => {
+                    eligible += 1;
+                    match fit_to_lidar(e, points, &ground, med, mx) {
+                        Some(f) if f.accepted() => {
+                            eprintln!(
+                                "record heights: {} (record {}) authored {:.2} m -> fitted {:.2} m; top-down median {:.2} -> {:.2} m against lidar {:.2} m; highest {:.2} -> {:.2} m against lidar {}; {} builds",
+                                f.id, f.record, f.authored_m, f.fitted_m, f.authored_median_m, f.fitted_median_m, f.lidar_median_m, f.authored_max_m, f.fitted_max_m,
+                                f.lidar_max_m.map(|m| format!("{m:.2} m")).unwrap_or_else(|| "-".into()), f.builds
+                            );
+                            fitted += 1;
+                            e_fit = Entry { height_m: f.fitted_m, ..e.clone() };
+                            e = &e_fit;
+                        }
+                        Some(f) if f.converged => misses.push(format!(
+                            "{} (form: median fits at {:.2} m but highest {:.2} m vs lidar {} m, authored highest {:.2} m)",
+                            f.id,
+                            f.fitted_m,
+                            f.fitted_max_m,
+                            f.lidar_max_m.map(|m| format!("{m:.2}")).unwrap_or_else(|| "-".into()),
+                            f.authored_max_m
+                        )),
+                        Some(f) => misses.push(format!("{} (no fit: median {:.2} m at {:.2} m, lidar {:.2} m)", f.id, f.fitted_median_m, f.fitted_m, f.lidar_median_m)),
+                        None => misses.push(format!("{} (did not build)", e.id)),
+                    }
+                }
+                None => misses.push(format!("{} (record {}: no whole-footprint lidar)", e.id, e.record)),
+            }
+        }
         if let Some(mut b) = build_tower(e, points, &ground) {
+            if let Some(f) = b.shop_front.clone() {
+                let (share, seg, what) = match fronts.get(&e.record) {
+                    Some(r) => {
+                        let (sh, seg) = crate::shopfront::split(r.ground.lobby.as_deref(), r.ground.units, r.ground.frontage_m, r.use_.use_.as_deref());
+                        (sh, seg, format!("lobby {}, {} units, use {}", r.ground.lobby.as_deref().unwrap_or("none"), r.ground.units, r.use_.use_.as_deref().unwrap_or("none")))
+                    }
+                    None => (1.0, 0.0, "no record: a shop".to_string()),
+                };
+                b.landmark.draws.retain(|dr| dr.key != "shop-glass" && dr.key != "lobby-glass");
+                let (draws, lay) = shop_draws(&e.id, &f, share, seg);
+                b.landmark.draws.extend(draws);
+                shop_total.0 += lay.bays;
+                shop_total.1 += lay.tenancies;
+                shop_total.2 += lay.lobbies;
+                shop_total.3 += lay.walls;
+                shop_total.4 += lay.open_bays;
+                shops.push(format!(
+                    "{} (ceiling {:.2} m, depth {:.1} m, shops {share:.2} of the front in {seg:.1} m tenancies: {what}; drawn {} bays ({} open) in {} tenancies, {} lobbies, {} demising walls)",
+                    e.id, f.room.ceiling_y - f.room.floor_y, f.room.depth_m, lay.bays, lay.open_bays, lay.tenancies, lay.lobbies, lay.walls
+                ));
+            }
             b.landmark.translate(d);
             for l in &mut b.lights {
                 l.pos[0] += d[0];
@@ -2840,6 +3162,21 @@ pub fn build_all(repo_root: &std::path::Path, height_at: &(dyn Fn(f64, f64) -> O
             lights.extend(b.lights);
             out.push(b.landmark);
         }
+    }
+    if crate::features::shop_depth() {
+        // only towers with an arcade (h >= 50 m, a plain first tier: `build_tower`) have shop glass
+        eprintln!(
+            "shop depth: {} of {entries} authored entries drew an arcade storefront over its rooms: {} bays ({} on open edges) in {} tenancies ({} lobbies), {} demising walls: [{}]",
+            shops.len(), shop_total.0, shop_total.4, shop_total.1, shop_total.2, shop_total.3, shops.join("; ")
+        );
+    }
+    if lidar.is_some() {
+        eprintln!(
+            "record heights: fitted {fitted} of {eligible} authored buildings with whole-footprint lidar ({entries} entries, {} with a footprint) in {:.0} ms; misses: [{}]",
+            recs.len(),
+            t_fit.elapsed().as_secs_f64() * 1e3,
+            misses.join("; ")
+        );
     }
     // Moored San Francisco Bay commuter ferries & harbour workboat along Ferry Plaza / Pier 14
     // (open-water berths clear of all pier rings; cleanly removed when `--no-skyline` is passed).
@@ -3582,5 +3919,85 @@ mod arcade_tests {
         }
         assert!(warm_mull_verts >= 120, "expected 3D warm-bronze vertical mullions, got {warm_mull_verts} verts");
         assert!(rail_wash_verts >= 48, "expected 3D beveled warm-bronze horizontal rails, got {rail_wash_verts} verts");
+    }
+}
+
+#[cfg(test)]
+mod record_height_tests {
+    use super::*;
+
+    fn box_landmark(x0: f64, z0: f64, x1: f64, z1: f64, y: f64) -> Landmark {
+        let mut m = MeshArrays::new("t:roof");
+        cap(&mut m, &[[x0, z0], [x1, z0], [x1, z1], [x0, z1]], y, [0.5, 0.5, 0.5]);
+        Landmark {
+            id: "t".into(),
+            name: "t".into(),
+            version: "t".into(),
+            anchor: [0.0, 0.0],
+            box_min: [0.0; 3],
+            box_max: [0.0; 3],
+            draws: vec![Draw { key: "roof".into(), role: Role::Near, material: roof_trim_material(), mesh: m.freeze() }],
+            colliders: vec![],
+            stats: json!({}),
+            build_ms: 0.0,
+        }
+    }
+
+    #[test]
+    fn record_heights_top_down_sees_a_flat_roof_and_the_open_ground_beside_it() {
+        let ring = [[0.0, 0.0], [20.0, 0.0], [20.0, 10.0], [0.0, 10.0]];
+        // a 12 m roof over the whole ring: median and highest 12 m (ground at 0)
+        let (m, mx, n) = top_down_heights(&box_landmark(0.0, 0.0, 20.0, 10.0, 12.0), &ring, &|_, _| 0.0).unwrap();
+        assert!((m - 12.0).abs() < 1e-6 && (mx - 12.0).abs() < 1e-6, "{m} {mx}");
+        assert_eq!(n, 40 * 20);
+        // planted fault: the roof over only a third of the ring leaves the median on the ground
+        let (m, mx, _) = top_down_heights(&box_landmark(0.0, 0.0, 6.0, 10.0, 12.0), &ring, &|_, _| 0.0).unwrap();
+        assert_eq!(m, 0.0);
+        assert!((mx - 12.0).abs() < 1e-6);
+        // the local ground is taken away cell by cell
+        let (m, _, _) = top_down_heights(&box_landmark(0.0, 0.0, 20.0, 10.0, 12.0), &ring, &|x, _| x * 0.1).unwrap();
+        assert!((m - (12.0 - 1.0)).abs() < 0.06, "{m}");
+    }
+
+    #[test]
+    fn record_heights_refuse_a_fit_that_moves_the_top_away_from_the_survey() {
+        let f = |authored_max: f64, fitted_max: f64| LidarFit {
+            id: "t".into(),
+            record: "t".into(),
+            authored_m: 189.0,
+            authored_median_m: 189.0,
+            authored_max_m: authored_max,
+            lidar_median_m: 84.7,
+            lidar_max_m: Some(207.1),
+            fitted_m: 85.0,
+            fitted_median_m: 84.8,
+            fitted_max_m: fitted_max,
+            builds: 3,
+            converged: true,
+        };
+        // planted fault: a stepped tower drawn as one prism (the median fits only by losing 100 m of top)
+        assert!(!f(189.0, 85.0).accepted());
+        // a fit that brings the top closer, or keeps it within half a cell, stands
+        assert!(f(189.0, 200.0).accepted());
+        assert!(f(207.0, 207.3).accepted());
+    }
+
+    #[test]
+    fn record_heights_fit_the_corridor_buildings_to_their_lidar_median() {
+        eo_data::groundscale::pin(1.0);
+        let paths = eo_data::DataPaths::discover().unwrap();
+        let g = eo_data::ElevationGrid::load(&paths).unwrap();
+        let recs = load_records(&paths.repo_root).unwrap();
+        let lidar = record_lidar(&paths.repo_root).unwrap();
+        let ground = |x: f64, z: f64| g.sample(x, z).unwrap_or(0.0);
+        let d = data();
+        for id in ["waterfront-agriculture-bldg", "waterfront-1-hotel-sf", "waterfront-audiffred", "skyline-southern-pacific"] {
+            let e = d.buildings.iter().chain(d.waterfront.iter()).find(|b| b.id == id).unwrap();
+            let pts = &recs[&e.record];
+            let (med, mx) = lidar[&e.record];
+            let f = fit_to_lidar(e, pts, &ground, med, mx).unwrap();
+            assert!(f.converged, "{f:?}");
+            assert!((f.fitted_median_m - med).abs() <= LIDAR_CELL_M * 0.5, "{f:?}");
+        }
     }
 }

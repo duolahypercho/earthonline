@@ -95,7 +95,7 @@ pub struct LotStallSpec {
 }
 
 /// One solved surface parking lot: perimeter, aisles, typed stalls, curbed end islands,
-/// and entry/exit driveway link.
+/// ADA access aisles & head-curb sign posts, and entry/exit driveway link.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ParkingLotLayout {
     pub id: u64,
@@ -107,7 +107,62 @@ pub struct ParkingLotLayout {
     pub aisles: Vec<Vec<P2>>,
     pub stalls: Vec<LotStallSpec>,
     pub end_islands: Vec<Vec<P2>>,
+    /// Striped 5–8 ft (1.524–2.438 m) ADA access aisles placed strictly beside accessible stalls.
+    #[serde(default)]
+    pub ada_access_aisles: Vec<Vec<P2>>,
+    /// Upright ADA accessible sign posts `(pos_xz, face_yaw_rad)` at the head/front curb of each
+    /// accessible stall (never in the driving aisle).
+    #[serde(default)]
+    pub ada_sign_posts: Vec<(P2, f64)>,
     pub entry_driveway_id: Option<u64>,
+}
+
+/// One solved off-street parking garage portal: depressed curb apron across level sidewalk,
+/// retaining cheek walls, overhead `MAX HT` clearance bar, center gate island, and
+/// RHT/LHT-mirrored entry/exit ramp lanes.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct GaragePortalSpec {
+    pub id: u64,
+    pub source_id: String,
+    pub corridor_idx: Option<usize>,
+    pub driveway_id: Option<u64>,
+    pub curb_point: P2,
+    pub portal_center: P2,
+    pub inward_dir: P2,
+    pub width_m: f64,
+    pub max_height_m: f64,
+    pub apron_polygon: Vec<P2>,
+    pub cheek_wall_polygons: [Vec<P2>; 2],
+    pub center_gate_island: Option<Vec<P2>>,
+    pub clearance_bar_line: [P2; 2],
+    pub entry_lane_points: Vec<P2>,
+    pub exit_lane_points: Vec<P2>,
+    pub ramp_slope: f64,
+}
+
+/// One solved commercial drive-through layout: wide flared entry/exit aprons, exit stop bar
+/// behind the level sidewalk, one-way stacking loop (CCW in RHT, CW in LHT) + outer bypass lane,
+/// and driver-side menu & pickup stations.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DriveThroughSpec {
+    pub id: u64,
+    pub source_id: String,
+    pub corridor_idx: Option<usize>,
+    pub entry_driveway_id: Option<u64>,
+    pub exit_driveway_id: Option<u64>,
+    pub entry_apron_polygon: Vec<P2>,
+    pub exit_apron_polygon: Vec<P2>,
+    pub exit_stop_bar: [P2; 2],
+    pub stacking_loop_points: Vec<P2>,
+    pub stacking_polygon: Vec<P2>,
+    pub bypass_lane_points: Vec<P2>,
+    /// Driver-side menu board station `(pos_xz, arc_s)`.
+    pub menu_zone: (P2, f64),
+    /// Driver-side pickup window station `(pos_xz, arc_s)`.
+    pub pickup_zone: (P2, f64),
+    /// True for CCW circulation (RHT driver on left), false for CW (LHT driver on right).
+    pub ccw_circulation: bool,
+    pub max_height_m: Option<f64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -164,6 +219,10 @@ pub struct CorridorRoadsideBand {
 pub struct AccessAndRoadsideLayout {
     pub driveways: Vec<DrivewaySpec>,
     pub parking_lots: Vec<ParkingLotLayout>,
+    #[serde(default)]
+    pub garage_portals: Vec<GaragePortalSpec>,
+    #[serde(default)]
+    pub drive_throughs: Vec<DriveThroughSpec>,
     pub roadside_zones: Vec<RoadsideZone>,
     pub trees: Vec<TreePlacement>,
     pub bands: Vec<CorridorRoadsideBand>,
@@ -304,6 +363,23 @@ pub fn build_access_and_roadside(
     let barrier_h = rb.barrier_height()?;
     let barrier_w = rb.barrier_base_width()?;
     let curb_h = rb.curb_height()?;
+    let stop_bar_setback = rb.limit_line_setback()?;
+    let ramp_slope_max = rb.ramp_running_slope_max()?;
+    let sign_h_urban = rb.sign_mounting_height_urban()?;
+    let garage_default_clearance_m = rb
+        .metric("parking-vertical-clearance-accessible")
+        .unwrap_or(sign_h_urban.min_m);
+    let ada_aisle_w_std = rb
+        .metric_key("parking-accessible-access-aisle", "width")
+        .unwrap_or(clear_path_min);
+    let ada_aisle_w_van = rb
+        .metric_key("parking-accessible-space", "wideAisleWidth")
+        .unwrap_or(ada_aisle_w_std);
+    let ada_stall_w = rb
+        .metric_key("parking-accessible-space", "carWidth")
+        .unwrap_or(stall_w);
+    let driving_side = rb.driving_side();
+    let side_polarity = driving_side.sign();
 
     // Commercial single-lane drive-through width strictly between residential cut and two-way lot max.
     let comm_dt_default_w = drv_std_w.max(truck_cut_max);
@@ -858,6 +934,8 @@ pub fn build_access_and_roadside(
 
         let mut stalls = Vec::new();
         let mut end_islands = Vec::new();
+        let mut ada_access_aisles = Vec::new();
+        let mut ada_sign_posts = Vec::new();
         for (ai, aisle) in aisles.iter().enumerate() {
             if aisle.len() < 2 {
                 continue;
@@ -866,8 +944,12 @@ pub fn build_access_and_roadside(
             let cn = right_normal(ad);
             let alen = dist(aisle[0], *aisle.last().unwrap());
             let usable = (alen - 2.0 * stall_w).max(0.0);
-            let count = (usable / pitch).floor() as usize;
             let base_heading = ad[1].atan2(ad[0]);
+            let sin_ang = if lot.stall_angle == LotStallAngle::Parallel {
+                1.0
+            } else {
+                angle_rad.sin().max(0.5)
+            };
 
             for side_sgn in [-1.0f64, 1.0] {
                 let row_offset = aisle_w * 0.5 + bay_depth * 0.5;
@@ -878,25 +960,85 @@ pub fn build_access_and_roadside(
                         end_islands.push(island);
                     }
                 }
-                for k in 0..count {
-                    let s = stall_w + (k as f64 + 0.5) * pitch;
-                    let sc = add(add(aisle[0], scale(ad, s)), scale(cn, side_sgn * row_offset));
+                let mut cursor_s = stall_w;
+                let mut k = 0usize;
+                let row_end_s = stall_w + usable;
+                while cursor_s + pitch <= row_end_s + 1e-4 {
+                    let is_ada = ai == 0 && side_sgn < 0.0 && k == 0;
+                    let this_w = if is_ada && lot.stall_angle != LotStallAngle::Parallel {
+                        eff_w.max(ada_stall_w)
+                    } else {
+                        eff_w
+                    };
+                    let this_pitch = match lot.stall_angle {
+                        LotStallAngle::Parallel => par_l,
+                        LotStallAngle::Deg90 => this_w,
+                        LotStallAngle::Deg45 | LotStallAngle::Deg60 => this_w / sin_ang,
+                    };
+                    if cursor_s + this_pitch > row_end_s + 1e-4 {
+                        break;
+                    }
+                    let s_mid = cursor_s + this_pitch * 0.5;
+                    let sc = add(add(aisle[0], scale(ad, s_mid)), scale(cn, side_sgn * row_offset));
                     let stall_heading = base_heading + side_sgn * angle_rad;
                     let sdir = [stall_heading.cos(), stall_heading.sin()];
-                    let spoly = rect_poly(sc, sdir, eff_l * 0.5, eff_w * 0.5);
+                    let spoly = rect_poly(sc, sdir, eff_l * 0.5, this_w * 0.5);
                     if spoly.iter().all(|&pt| point_in_polygon(pt, &poly)) {
                         stalls.push(LotStallSpec {
                             id: stable_id("lotstall", &format!("{lot_id}:{ai}:{side_sgn}:{k}")),
                             lot_id,
                             angle: lot.stall_angle,
-                            accessible: k == 0 && side_sgn < 0.0,
+                            accessible: is_ada,
                             center: sc,
                             heading_rad: stall_heading,
-                            width_m: eff_w,
+                            width_m: this_w,
                             length_m: eff_l,
                             polygon: spoly,
                         });
+                        if is_ada {
+                            // Head/front curb sign post: strictly on the far curb side of the ADA
+                            // stall away from the driving aisle (`+sdir` for 45/60/90°, `+cn*side_sgn`
+                            // for parallel), facing back toward the stall/approaching driver!
+                            let head_dir = if lot.stall_angle == LotStallAngle::Parallel {
+                                scale(cn, side_sgn)
+                            } else {
+                                sdir
+                            };
+                            let head_reach = if lot.stall_angle == LotStallAngle::Parallel {
+                                this_w * 0.5 + curb_h * 1.5
+                            } else {
+                                eff_l * 0.5 + curb_h * 1.5
+                            };
+                            let sign_pos = add(sc, scale(head_dir, head_reach));
+                            // World yaw convention `atan2(dx, dz)` facing back toward the stall (`-head_dir`).
+                            let face_yaw = (-head_dir[0]).atan2(-head_dir[1]);
+                            ada_sign_posts.push((sign_pos, face_yaw));
+
+                            // Reserve a striped 5-8 ft ADA access aisle strictly beside the ADA stall
+                            // before the next stall starts (zero overlap with stall 0 or stall 1).
+                            let want_aisle_w = if cursor_s + this_pitch + ada_aisle_w_van / sin_ang + pitch <= row_end_s {
+                                ada_aisle_w_van
+                            } else {
+                                ada_aisle_w_std
+                            };
+                            let aisle_pitch = want_aisle_w / sin_ang;
+                            if cursor_s + this_pitch + aisle_pitch <= row_end_s + 1e-4 {
+                                let a_mid = cursor_s + this_pitch + aisle_pitch * 0.5;
+                                let ac = add(add(aisle[0], scale(ad, a_mid)), scale(cn, side_sgn * row_offset));
+                                let apoly = if lot.stall_angle == LotStallAngle::Parallel {
+                                    rect_poly(ac, ad, want_aisle_w * 0.5, this_w * 0.5)
+                                } else {
+                                    rect_poly(ac, sdir, eff_l * 0.5, want_aisle_w * 0.5)
+                                };
+                                if apoly.iter().all(|&pt| point_in_polygon(pt, &poly)) {
+                                    ada_access_aisles.push(apoly);
+                                    cursor_s += aisle_pitch;
+                                }
+                            }
+                        }
                     }
+                    cursor_s += this_pitch;
+                    k += 1;
                 }
             }
         }
@@ -961,7 +1103,396 @@ pub fn build_access_and_roadside(
             aisles,
             stalls,
             end_islands,
+            ada_access_aisles,
+            ada_sign_posts,
             entry_driveway_id,
+        });
+    }
+
+    // 2b. S5 Parking Garage Portals (`source.garages`): depressed curb apron across level sidewalk,
+    //     retaining cheek walls, overhead `MAX HT` clearance bar, center gate island, and
+    //     RHT/LHT-mirrored entry/exit ramp lanes!
+    let find_nearest_ground_kerb = |pt: P2, skip_service: bool| -> Option<(usize, P2, P2, f64)> {
+        let mut best: Option<(usize, P2, P2, f64, f64)> = None;
+        for (ci, (tc, (c, sec))) in jlayout
+            .trimmed_corridors
+            .iter()
+            .zip(net.corridors.iter().zip(sections.iter()))
+            .enumerate()
+        {
+            if tc.level_id != 0 || tc.centerline.len() < 2 || c.is_pedestrian_only() {
+                continue;
+            }
+            if skip_service && c.highway == "service" {
+                continue;
+            }
+            let Some((_, u_in, _, q_cl)) = project_point_to_polyline(pt, &tc.centerline) else {
+                continue;
+            };
+            let side: i8 = if u_in >= 0.0 { 1 } else { -1 };
+            let kerb_edge = if side > 0 { &tc.right_kerb_edge } else { &tc.left_kerb_edge };
+            let walk_w = if side > 0 { sec.walk_right_m } else { sec.walk_left_m };
+            let kerb_w = if side > 0 { sec.kerb_width_right_m } else { sec.kerb_width_left_m };
+            let (k_pt, d_k) = if kerb_edge.len() >= 2 {
+                let Some((_, _, dk, kp)) = project_point_to_polyline(pt, kerb_edge) else {
+                    continue;
+                };
+                (kp, dk)
+            } else {
+                let toward = normalize(sub(pt, q_cl));
+                let kp = add(q_cl, scale(toward, sec.max_carriage_half()));
+                (kp, dist(pt, kp))
+            };
+            let max_reach = kerb_w + walk_w + lane_w * 8.0;
+            if d_k <= max_reach && best.is_none_or(|b| d_k < b.4) {
+                let mut in_dir = normalize(sub(pt, k_pt));
+                if dist(pt, k_pt) < 0.2 {
+                    in_dir = normalize(sub(k_pt, q_cl));
+                }
+                best = Some((ci, k_pt, in_dir, kerb_w + walk_w, d_k));
+            }
+        }
+        best.map(|(ci, kp, dir, wt, _)| (ci, kp, dir, wt))
+    };
+
+    for g in &source.garages {
+        let gid = stable_id("garage-portal", &g.id);
+        let host = find_nearest_ground_kerb(g.pos, true)
+            .or_else(|| find_nearest_ground_kerb(g.pos, false));
+        let (corridor_idx, curb_hint, inward_hint, fallback_walk_tot) = match host {
+            Some((ci, kp, dir, wt)) => (Some(ci), kp, dir, wt.max(drv_apron_d + clear_path_min)),
+            None => (None, g.pos, [0.0, 1.0], drv_apron_d + clear_path_min),
+        };
+        let want_w = two_way_max;
+        let inner_target = add(curb_hint, scale(inward_hint, fallback_walk_tot + lane_w * 2.5));
+        let did = stable_id("garage-drv", &g.id);
+        let (driveway_id, curb_pt, inward_dir, eff_w, host_walk_tot, apron_poly) =
+            if let Some(spec) = make_driveway_spec(
+                did,
+                format!("garage:{}", g.id),
+                DrivewayArchetype::ParkingLotEntry,
+                curb_hint,
+                inner_target,
+                want_w,
+                None,
+                None,
+            ) {
+                let c_pt = spec.curb_point;
+                let in_d = spec.outward_normal;
+                let w = spec.width_m;
+                let wt = spec.host_walk_total_m;
+                let ap = spec.apron_polygon.clone();
+                out.driveways.push(spec);
+                (Some(did), c_pt, in_d, w, wt, ap)
+            } else {
+                let ap = clip_pad_clear(rect_poly(
+                    add(curb_hint, scale(inward_hint, fallback_walk_tot + drv_apron_d * 0.5)),
+                    inward_hint,
+                    drv_apron_d * 0.5,
+                    want_w * 0.5,
+                ));
+                (None, curb_hint, inward_hint, want_w, fallback_walk_tot, ap)
+            };
+
+        let rn = right_normal(inward_dir);
+        let ramp_len = (par_l * 1.6).max(lane_w * 2.6);
+        let wall_thick = barrier_w.max(curb_h * 2.0);
+        let wall_start = host_walk_tot;
+        let wall_mid = add(curb_pt, scale(inward_dir, wall_start + ramp_len * 0.5));
+        let half_throat = eff_w * 0.5;
+        let left_cheek = clip_pad_clear(rect_poly(
+            add(wall_mid, scale(rn, -(half_throat + wall_thick * 0.5))),
+            inward_dir,
+            ramp_len * 0.5,
+            wall_thick * 0.5,
+        ));
+        let right_cheek = clip_pad_clear(rect_poly(
+            add(wall_mid, scale(rn, half_throat + wall_thick * 0.5)),
+            inward_dir,
+            ramp_len * 0.5,
+            wall_thick * 0.5,
+        ));
+
+        let center_gate_island = if eff_w >= lane_w * 1.6 {
+            let isl_len = (ramp_len * 0.45).max(curb_h * 8.0);
+            let isl_w = (curb_h * 3.0).min(eff_w * 0.14);
+            let isl_c = add(curb_pt, scale(inward_dir, wall_start + isl_len * 0.5 + 0.4));
+            let poly = clip_pad_clear(rect_poly(isl_c, inward_dir, isl_len * 0.5, isl_w * 0.5));
+            if poly.len() >= 3 { Some(poly) } else { None }
+        } else {
+            None
+        };
+
+        let bar_c = add(curb_pt, scale(inward_dir, wall_start + 0.5));
+        let clearance_bar_line = [
+            add(bar_c, scale(rn, -half_throat)),
+            add(bar_c, scale(rn, half_throat)),
+        ];
+        let max_height_m = g
+            .maxheight_m
+            .filter(|h| h.is_finite() && *h > 1.5)
+            .unwrap_or(garage_default_clearance_m);
+
+        // Mirror entry/exit ramp lanes via `DrivingSide::sign()`:
+        // RHT (`+1`): entry on right (`+rn`), exit on left (`-rn`).
+        // LHT (`-1`): entry on left (`-rn`), exit on right (`+rn`).
+        let lane_off = (half_throat * 0.5).max(curb_h * 3.0);
+        let entry_off = side_polarity * lane_off;
+        let exit_off = -side_polarity * lane_off;
+        let p_entry_0 = add(curb_pt, scale(rn, entry_off));
+        let p_entry_1 = add(p_entry_0, scale(inward_dir, wall_start + ramp_len));
+        let p_exit_1 = add(curb_pt, scale(rn, exit_off));
+        let p_exit_0 = add(p_exit_1, scale(inward_dir, wall_start + ramp_len));
+        let portal_center = add(curb_pt, scale(inward_dir, wall_start + 0.5));
+
+        out.garage_portals.push(GaragePortalSpec {
+            id: gid,
+            source_id: g.id.clone(),
+            corridor_idx,
+            driveway_id,
+            curb_point: curb_pt,
+            portal_center,
+            inward_dir,
+            width_m: eff_w,
+            max_height_m,
+            apron_polygon: apron_poly,
+            cheek_wall_polygons: [left_cheek, right_cheek],
+            center_gate_island,
+            clearance_bar_line,
+            entry_lane_points: vec![p_entry_0, p_entry_1],
+            exit_lane_points: vec![p_exit_0, p_exit_1],
+            ramp_slope: ramp_slope_max,
+        });
+    }
+
+    // 2c. S5 Commercial Drive-Throughs (`source.drive_throughs`): wide flared entry/exit aprons,
+    //     exit stop bar behind the level sidewalk, one-way stacking loop (CCW in RHT so driver's
+    //     left window faces building; CW in LHT so driver's right window faces building) + outer
+    //     bypass lane + driver-side menu & pickup stations!
+    let ccw_circulation = driving_side == eo_data::standards::DrivingSide::Right;
+    for dt in &source.drive_throughs {
+        let dt_id = stable_id("drive-through", &dt.id);
+        let host = find_nearest_ground_kerb(dt.entry_pos, true)
+            .or_else(|| find_nearest_ground_kerb(dt.entry_pos, false));
+        let (corridor_idx, entry_kerb_hint, in_n_hint, fallback_walk_tot) = match host {
+            Some((ci, kp, dir, wt)) => (Some(ci), kp, dir, wt.max(drv_apron_d + clear_path_min)),
+            None => {
+                let d = if dt.points.len() >= 2 {
+                    normalize(sub(dt.points[1], dt.points[0]))
+                } else {
+                    [0.0, 1.0]
+                };
+                (None, dt.entry_pos, d, drv_apron_d + clear_path_min)
+            }
+        };
+        let dt_lane_w = comm_dt_default_w.min(two_way_max);
+        let loop_span = (par_l * 2.4).max(lane_w * 4.5);
+        let loop_depth = (par_l * 2.2).max(lane_w * 4.0);
+        // RHT CCW turns LEFT (`left_normal(in_n)`); LHT CW turns RIGHT (`right_normal(in_n)`).
+        let turn_dir = if ccw_circulation {
+            left_normal(in_n_hint)
+        } else {
+            right_normal(in_n_hint)
+        };
+        let exit_pos_hint = dt
+            .exit_pos
+            .or_else(|| dt.points.last().copied().filter(|&p| dist(p, dt.entry_pos) > 3.0))
+            .unwrap_or_else(|| add(entry_kerb_hint, scale(turn_dir, loop_span)));
+        let exit_kerb_hint = find_nearest_ground_kerb(exit_pos_hint, true)
+            .or_else(|| find_nearest_ground_kerb(exit_pos_hint, false))
+            .map(|(_, kp, _, _)| kp)
+            .unwrap_or(exit_pos_hint);
+
+        let entry_drv_id = stable_id("dt-entry-drv", &dt.id);
+        let exit_drv_id = stable_id("dt-exit-drv", &dt.id);
+        let entry_inner_hint = add(entry_kerb_hint, scale(in_n_hint, fallback_walk_tot + lane_w));
+        let (entry_driveway_id, entry_curb, in_n, host_walk_tot, entry_apron_polygon) =
+            if let Some(spec) = make_driveway_spec(
+                entry_drv_id,
+                format!("drivethru-entry:{}", dt.id),
+                DrivewayArchetype::CommercialDriveThrough,
+                entry_kerb_hint,
+                entry_inner_hint,
+                dt_lane_w,
+                None,
+                None,
+            ) {
+                let c_pt = spec.curb_point;
+                let on = spec.outward_normal;
+                let wt = spec.host_walk_total_m;
+                let ap = spec.apron_polygon.clone();
+                out.driveways.push(spec);
+                (Some(entry_drv_id), c_pt, on, wt, ap)
+            } else {
+                let ap = clip_pad_clear(rect_poly(
+                    add(entry_kerb_hint, scale(in_n_hint, fallback_walk_tot + drv_apron_d * 0.5)),
+                    in_n_hint,
+                    drv_apron_d * 0.5,
+                    dt_lane_w * 0.5,
+                ));
+                (None, entry_kerb_hint, in_n_hint, fallback_walk_tot, ap)
+            };
+
+        let turn_n = if ccw_circulation {
+            left_normal(in_n)
+        } else {
+            right_normal(in_n)
+        };
+        let exit_inner_hint = add(exit_kerb_hint, scale(in_n, host_walk_tot + lane_w));
+        let (exit_driveway_id, exit_curb, exit_in_n, exit_walk_tot, exit_apron_polygon) =
+            if let Some(spec) = make_driveway_spec(
+                exit_drv_id,
+                format!("drivethru-exit:{}", dt.id),
+                DrivewayArchetype::CommercialDriveThrough,
+                exit_kerb_hint,
+                exit_inner_hint,
+                dt_lane_w,
+                None,
+                None,
+            ) {
+                let c_pt = spec.curb_point;
+                let on = spec.outward_normal;
+                let wt = spec.host_walk_total_m;
+                let ap = spec.apron_polygon.clone();
+                out.driveways.push(spec);
+                (Some(exit_drv_id), c_pt, on, wt, ap)
+            } else {
+                let ap = clip_pad_clear(rect_poly(
+                    add(exit_kerb_hint, scale(in_n, host_walk_tot + drv_apron_d * 0.5)),
+                    in_n,
+                    drv_apron_d * 0.5,
+                    dt_lane_w * 0.5,
+                ));
+                (None, exit_kerb_hint, in_n, host_walk_tot, ap)
+            };
+
+        // Exit stop bar strictly behind the level sidewalk clear path.
+        let stop_back = exit_walk_tot + stop_bar_setback.min(0.6).max(0.3);
+        let stop_c = add(exit_curb, scale(exit_in_n, stop_back));
+        let exit_perp = right_normal(exit_in_n);
+        let exit_stop_bar = [
+            add(stop_c, scale(exit_perp, -dt_lane_w * 0.45)),
+            add(stop_c, scale(exit_perp, dt_lane_w * 0.45)),
+        ];
+
+        // One-way stacking loop (respecting explicit points if >= 3, else rulebook-sized loop
+        // oriented CCW for RHT and CW for LHT so the building sits on the driver's window side!).
+        let stacking_loop_points = if dt.points.len() >= 3 {
+            dt.points.clone()
+        } else {
+            let p0 = add(entry_curb, scale(in_n, host_walk_tot + 0.5));
+            let p1 = add(p0, scale(in_n, loop_depth));
+            let span_eff = dist(entry_curb, exit_curb).max(loop_span);
+            let p2 = add(p1, scale(turn_n, span_eff));
+            let p3 = stop_c;
+            vec![p0, p1, p2, p3]
+        };
+
+        // Bypass / escape lane runs along the outer perimeter of the stacking loop (offset away
+        // from the building side by `lane_w` so drivers can exit without waiting in queue).
+        let outer_offset_sign = if ccw_circulation { 1.0 } else { -1.0 };
+        let bypass_lane_points = crate::geom2d::offset_polyline(
+            &stacking_loop_points,
+            outer_offset_sign * lane_w,
+        );
+
+        let loop_cum = arc_lengths(&stacking_loop_points);
+        let loop_len = *loop_cum.last().unwrap_or(&1.0);
+        let s_menu = loop_len * 0.40;
+        let s_pickup = loop_len * 0.72;
+        let (pm, dm) = sample_polyline(&stacking_loop_points, &loop_cum, s_menu);
+        let (pp, dp) = sample_polyline(&stacking_loop_points, &loop_cum, s_pickup);
+        // Driver window faces LEFT of travel in RHT (`left_normal`), RIGHT in LHT (`right_normal`).
+        let driver_normal = |tan: P2| {
+            if ccw_circulation {
+                left_normal(tan)
+            } else {
+                right_normal(tan)
+            }
+        };
+        let window_off = dt_lane_w * 0.5 + 0.45;
+        let menu_zone = (add(pm, scale(driver_normal(dm), window_off)), s_menu);
+        let pickup_zone = (add(pp, scale(driver_normal(dp), window_off)), s_pickup);
+
+        let raw_stack_poly = crate::geom2d::strip_polygon(
+            &stacking_loop_points,
+            |_| -dt_lane_w * 0.5,
+            |_| dt_lane_w * 0.5,
+        );
+        let stacking_polygon = clip_pad_clear(raw_stack_poly);
+
+        out.drive_throughs.push(DriveThroughSpec {
+            id: dt_id,
+            source_id: dt.id.clone(),
+            corridor_idx,
+            entry_driveway_id,
+            exit_driveway_id,
+            entry_apron_polygon,
+            exit_apron_polygon,
+            exit_stop_bar,
+            stacking_loop_points,
+            stacking_polygon,
+            bypass_lane_points,
+            menu_zone,
+            pickup_zone,
+            ccw_circulation,
+            max_height_m: dt.maxheight_m,
+        });
+    }
+
+    // Also emit `DriveThroughSpec` for any OSM `service=drive-through` corridor (`c.drive_through`)
+    // not already represented in `source.drive_throughs`.
+    for (ci, (tc, c)) in jlayout.trimmed_corridors.iter().zip(&net.corridors).enumerate() {
+        if !c.drive_through || tc.level_id != 0 || tc.centerline.len() < 2 {
+            continue;
+        }
+        let p_entry = tc.centerline[0];
+        if out.drive_throughs.iter().any(|existing| {
+            existing
+                .stacking_loop_points
+                .first()
+                .is_some_and(|&p| dist(p, p_entry) < lane_w * 2.0)
+        }) {
+            continue;
+        }
+        let dt_lane_w = comm_dt_default_w.min(two_way_max);
+        let loop_pts = tc.centerline.clone();
+        let loop_cum = arc_lengths(&loop_pts);
+        let loop_len = *loop_cum.last().unwrap_or(&1.0);
+        let s_menu = loop_len * 0.40;
+        let s_pickup = loop_len * 0.72;
+        let (pm, dm) = sample_polyline(&loop_pts, &loop_cum, s_menu);
+        let (pp, dp) = sample_polyline(&loop_pts, &loop_cum, s_pickup);
+        let (pe, de) = sample_polyline(&loop_pts, &loop_cum, (loop_len - stop_bar_setback).max(0.0));
+        let driver_normal = |tan: P2| {
+            if ccw_circulation {
+                left_normal(tan)
+            } else {
+                right_normal(tan)
+            }
+        };
+        let window_off = dt_lane_w * 0.5 + 0.45;
+        let exit_perp = right_normal(de);
+        let outer_offset_sign = if ccw_circulation { 1.0 } else { -1.0 };
+        out.drive_throughs.push(DriveThroughSpec {
+            id: stable_id("drive-through-corr", &c.id.to_string()),
+            source_id: c.source_way_ids.first().cloned().unwrap_or_else(|| c.id.to_string()),
+            corridor_idx: Some(ci),
+            entry_driveway_id: None,
+            exit_driveway_id: None,
+            entry_apron_polygon: Vec::new(),
+            exit_apron_polygon: Vec::new(),
+            exit_stop_bar: [
+                add(pe, scale(exit_perp, -dt_lane_w * 0.45)),
+                add(pe, scale(exit_perp, dt_lane_w * 0.45)),
+            ],
+            stacking_loop_points: loop_pts.clone(),
+            stacking_polygon: Vec::new(), // corridor carriageway already meshes this surface!
+            bypass_lane_points: crate::geom2d::offset_polyline(&loop_pts, outer_offset_sign * lane_w),
+            menu_zone: (add(pm, scale(driver_normal(dm), window_off)), s_menu),
+            pickup_zone: (add(pp, scale(driver_normal(dp), window_off)), s_pickup),
+            ccw_circulation,
+            max_height_m: c.maxheight_m,
         });
     }
 
@@ -1149,6 +1680,25 @@ pub fn build_access_and_roadside(
         if let Some(eid) = lot.entry_driveway_id {
             if let Some(&mapped) = id_remap.get(&eid) {
                 lot.entry_driveway_id = Some(mapped);
+            }
+        }
+    }
+    for gp in &mut out.garage_portals {
+        if let Some(did) = gp.driveway_id {
+            if let Some(&mapped) = id_remap.get(&did) {
+                gp.driveway_id = Some(mapped);
+            }
+        }
+    }
+    for dt in &mut out.drive_throughs {
+        if let Some(did) = dt.entry_driveway_id {
+            if let Some(&mapped) = id_remap.get(&did) {
+                dt.entry_driveway_id = Some(mapped);
+            }
+        }
+        if let Some(did) = dt.exit_driveway_id {
+            if let Some(&mapped) = id_remap.get(&did) {
+                dt.exit_driveway_id = Some(mapped);
             }
         }
     }
@@ -1404,6 +1954,99 @@ pub fn build_access_and_roadside(
             }
             s += tree_spacing;
             idx += 1;
+        }
+    }
+
+    // Planted boulevard median islands (`CityBlock::planted_median_bed`): emit explicit
+    // `RoadsideZoneKind::PlantingStrip` landscape beds + rulebook-spaced median avenue trees!
+    let med_tree_step = (tree_spacing * 0.75).max(basin_l * 3.0);
+    for b in &blocks.blocks {
+        let Some(ref bed) = b.planted_median_bed else {
+            continue;
+        };
+        if bed.len() < 3 {
+            continue;
+        }
+        out.roadside_zones.push(RoadsideZone {
+            id: stable_id("median-bed", &b.id.to_string()),
+            kind: RoadsideZoneKind::PlantingStrip,
+            corridor_idx: None,
+            level_id: 0,
+            polygon: bed.clone(),
+            height_m: 0.0,
+            provenance: ProvenanceKind::Rulebook,
+        });
+        // Find principal longitudinal axis of the planted median bed and space trees along its spine.
+        let mut best_d2 = 0.0f64;
+        let mut best_pair = (bed[0], bed[1]);
+        for i in 0..bed.len() {
+            for j in (i + 1)..bed.len() {
+                let d2 = (bed[j][0] - bed[i][0]).powi(2) + (bed[j][1] - bed[i][1]).powi(2);
+                if d2 > best_d2 {
+                    best_d2 = d2;
+                    best_pair = (bed[i], bed[j]);
+                }
+            }
+        }
+        let span = best_d2.sqrt();
+        if span < med_tree_step {
+            continue;
+        }
+        let dir = [
+            (best_pair.1[0] - best_pair.0[0]) / span,
+            (best_pair.1[1] - best_pair.0[1]) / span,
+        ];
+        let perp = right_normal(dir);
+        let mut s = med_tree_step * 0.5;
+        let mut tidx = 0usize;
+        while s < span - med_tree_step * 0.4 {
+            let base = add(best_pair.0, scale(dir, s));
+            // Find cross-section chord across `bed` at `base` perpendicular to `dir`, and center tree!
+            let mut hits: Vec<f64> = Vec::new();
+            let n = bed.len();
+            for k in 0..n {
+                let a = sub(bed[k], base);
+                let c = sub(bed[(k + 1) % n], base);
+                let sa = dot(a, dir);
+                let sc = dot(c, dir);
+                if (sa <= 0.0 && sc > 0.0) || (sc <= 0.0 && sa > 0.0) {
+                    let t = -sa / (sc - sa);
+                    let u = dot(a, perp) + t * (dot(c, perp) - dot(a, perp));
+                    hits.push(u);
+                }
+            }
+            if hits.len() >= 2 {
+                hits.sort_by(|a, b| a.total_cmp(b));
+                let u_mid = 0.5 * (hits[0] + *hits.last().unwrap());
+                let tree_pos = add(base, scale(perp, u_mid));
+                if point_in_polygon(tree_pos, bed)
+                    && is_tree_clear(tree_pos, &out.driveways)
+                    && !out
+                        .trees
+                        .iter()
+                        .any(|t| dist(t.pos, tree_pos) < med_tree_step * 0.6)
+                {
+                    let key = format!("med:{}:{tidx}", b.id);
+                    out.trees.push(TreePlacement {
+                        id: stable_id("tree", &key),
+                        pos: tree_pos,
+                        basin_width_m: basin_w,
+                        basin_length_m: basin_l,
+                        provenance: ProvenanceKind::Rulebook,
+                    });
+                    out.roadside_zones.push(RoadsideZone {
+                        id: stable_id("treewell", &key),
+                        kind: RoadsideZoneKind::TreeWell,
+                        corridor_idx: None,
+                        level_id: 0,
+                        polygon: rect_poly(tree_pos, dir, basin_l * 0.5, basin_w * 0.5),
+                        height_m: 0.0,
+                        provenance: ProvenanceKind::Rulebook,
+                    });
+                }
+            }
+            s += med_tree_step;
+            tidx += 1;
         }
     }
 

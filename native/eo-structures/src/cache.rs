@@ -148,7 +148,17 @@ fn put(h: &mut Sha256, bytes: &[u8]) {
 /// as this run reads them, since an edited table is read live without a
 /// build): 64 hex digits.
 pub fn key(streets: &StreetWorld, city: &City, options: StructureOptions) -> String {
+    key_with_sections(streets, city, options, false)
+}
+
+/// `key`, and whether the build is handed the Phase I topology's sections
+/// (`build_joined_with_sections`, `--streetscape`): with them, a key of its own
+/// (without them, `key`'s).
+pub fn key_with_sections(streets: &StreetWorld, city: &City, options: StructureOptions, sections: bool) -> String {
     let mut h = Sha256::new();
+    if sections {
+        put(&mut h, b"streetscape-section-source-v1");
+    }
     put(&mut h, FORMAT.as_bytes());
     put(&mut h, SOURCE_HASH.as_bytes());
     put(&mut h, eo_data::tables::digest().as_bytes());
@@ -287,6 +297,8 @@ pub fn read(dir: &Path, key: &str, first: &StreetWorld) -> Result<(Joined, u64),
                 s.set_road_openings(w.tiles.openings.clone());
             }
             if want_streetscape {
+                // the Phase I topology the first street world holds, carried over, not built again
+                s.copy_streetscape_topology_from(first);
                 s.set_streetscape(true);
             }
             if hand_over_loading() && join_warm() {
@@ -352,11 +364,27 @@ pub fn build_joined_cached(
     options: StructureOptions,
     cache: &CacheUse,
 ) -> anyhow::Result<(Joined, Outcome)> {
+    build_joined_cached_with_sections(streets, city, standards, landmarks, options, None, cache)
+}
+
+/// `build_joined_with_sections` (`--streetscape`: the Phase I topology's sections handed to the
+/// solve), read from the cache folder when it holds the joined structures for these inputs,
+/// else built and written there (`cache`). An entry built with a section source has its own key
+/// (`key_with_sections`); without one, the key is `build_joined_cached`'s.
+pub fn build_joined_cached_with_sections(
+    streets: &StreetWorld,
+    city: &City,
+    standards: &CaStandards,
+    landmarks: &LandmarksJs,
+    options: StructureOptions,
+    section_source: Option<&dyn crate::streetscape_input::StructureSectionSource>,
+    cache: &CacheUse,
+) -> anyhow::Result<(Joined, Outcome)> {
     let Some(dir) = cache.dir.as_deref() else {
-        return Ok((crate::build_joined(streets, city, standards, landmarks, options)?, Outcome::Uncached));
+        return Ok((crate::build_joined_with_sections(streets, city, standards, landmarks, options, section_source)?, Outcome::Uncached));
     };
     let t = Instant::now();
-    let key = key(streets, city, options);
+    let key = key_with_sections(streets, city, options, section_source.is_some());
     let key_ms = t.elapsed().as_secs_f64() * 1e3;
     let miss = if cache.read {
         let t = Instant::now();
@@ -372,7 +400,7 @@ pub fn build_joined_cached(
         Miss::Forced
     };
     let t = Instant::now();
-    let mut j = crate::build_joined(streets, city, standards, landmarks, options)?;
+    let mut j = crate::build_joined_with_sections(streets, city, standards, landmarks, options, section_source)?;
     let build_ms = t.elapsed().as_secs_f64() * 1e3;
     let t = Instant::now();
     let wrote = store(dir, &key, streets, &j);

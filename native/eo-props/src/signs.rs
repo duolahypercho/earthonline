@@ -36,6 +36,7 @@ const MERGE_YAW_DEG: f64 = 20.0;
 const BACK_TO_BACK_DEG: f64 = 150.0;
 
 static MERGE_POSTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static AGED_SIGNS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// One pole per spot: a post seated within the merge radius of one already placed hangs its
 /// plates on it (eo-app; `--no-sign-post-merge` leaves it off). Off in the library unless set.
@@ -45,6 +46,79 @@ pub fn set_merge_posts(on: bool) {
 
 pub fn merge_posts() -> bool {
     MERGE_POSTS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// (`--aged-signs` / `--no-aged-signs`) Enable subtle deterministic post lean (`<= 1.5°` max)
+/// on standalone street sign posts (never tilting signal poles or mast arms). Off by default so
+/// baseline `medium` stays bit-identical.
+pub fn set_aged_signs(on: bool) {
+    AGED_SIGNS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn aged_signs() -> bool {
+    AGED_SIGNS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Maximum standalone street-sign post lean tangent (`tan(1.5°) = 0.026186` m/m),
+/// kept strictly within CA MUTCD legibility & plumbness tolerances.
+pub const MAX_POST_LEAN_TAN: f64 = 0.0261859215654415; // 1.5 deg
+
+/// Deterministic subtle post lean `(dx_per_m, dz_per_m)` for a standalone street sign post at
+/// `(x, z)` when `--aged-signs` is enabled (zero when disabled). Never applied to signal poles
+/// or overhead mast arms.
+///
+/// ~45% of posts stay nearly plumb (`< 0.3°`), ~40% carry mild urban lean (`0.3°..1.0°`), and
+/// ~15% carry noticeable aged lean (`1.0°..1.5°`), strictly clamped to `<= 1.5°`.
+pub fn post_lean_xz(x: f64, z: f64) -> [f64; 2] {
+    if !aged_signs() {
+        return [0.0, 0.0];
+    }
+    post_lean_xz_forced(x, z)
+}
+
+/// Pure deterministic post-lean generator (used by [`post_lean_xz`] and unit tests).
+pub fn post_lean_xz_forced(x: f64, z: f64) -> [f64; 2] {
+    let qx = (x * 10.0).round() as i64 as u64;
+    let qz = (z * 10.0).round() as i64 as u64;
+    let mut h = qx.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ qz.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    h ^= h >> 30;
+    h = h.wrapping_mul(0x94D0_49BB_1331_11EB);
+    h ^= h >> 27;
+    let u_ang = ((h & 0xffff) as f64) / 65536.0;
+    let u_mag = (((h >> 16) & 0xffff) as f64) / 65536.0;
+    // Skewed distribution: most posts nearly vertical, a minority noticeably leaned up to 1.5°.
+    let deg = if u_mag < 0.45 {
+        u_mag / 0.45 * 0.28
+    } else if u_mag < 0.85 {
+        0.28 + (u_mag - 0.45) / 0.40 * 0.72
+    } else {
+        1.00 + (u_mag - 0.85) / 0.15 * 0.50
+    };
+    let mag = deg.min(1.5).to_radians().tan().min(MAX_POST_LEAN_TAN);
+    let ang = u_ang * std::f64::consts::TAU;
+    [ang.cos() * mag, ang.sin() * mag]
+}
+
+/// Pack a standalone `Model::SignPost` lean `(lx, lz)` (`|l| <= 0.03` m/m) into its unused
+/// `Prop::variant: u16` field (`0` encodes exact plumb `[0.0, 0.0]`).
+pub fn pack_post_lean_variant(lean: [f64; 2]) -> u16 {
+    if lean[0].abs() < 1e-6 && lean[1].abs() < 1e-6 {
+        return 0;
+    }
+    let q = |v: f64| -> u8 {
+        ((v / 0.03).clamp(-1.0, 1.0) * 127.0).round().clamp(-127.0, 127.0) as i8 as u8
+    };
+    (q(lean[0]) as u16) | ((q(lean[1]) as u16) << 8)
+}
+
+/// Unpack a `Model::SignPost` lean `(dx_per_m, dz_per_m)` from `Prop::variant`.
+pub fn unpack_post_lean_variant(variant: u16) -> [f32; 2] {
+    if variant == 0 {
+        return [0.0, 0.0];
+    }
+    let lx = ((variant & 0xff) as u8 as i8) as f32 / 127.0 * 0.03;
+    let lz = ((variant >> 8) as u8 as i8) as f32 / 127.0 * 0.03;
+    [lx, lz]
 }
 
 #[allow(non_snake_case)]
@@ -92,6 +166,86 @@ pub fn entry_cells(w: &PropsWorld) -> &HashMap<(i32, i32), Vec<u32>> {
     })
 }
 
+/// True when `(x, z)` lies on or at a corner of a major arterial / boulevard corridor
+/// (motorway/trunk/primary/secondary or named SF arterial) where residential speed-hump
+/// (`W17-1`) signs must never appear (`embarcadero_mission` Pin ⑥).
+pub fn is_major_arterial_at(w: &PropsWorld, x: f64, z: f64) -> bool {
+    let cells = entry_cells(w);
+    let cell = ((x / SNAP_CELL_M).floor() as i32, (z / SNAP_CELL_M).floor() as i32);
+    let Some(list) = cells.get(&cell) else {
+        return false;
+    };
+    let corner_reach = w.std.no_parking_daylighting.max(w.std.sign_lateral_typical * 4.0);
+    for &ei in list {
+        let e = &w.street.plan.entries[ei as usize];
+        let seg = w.segment_of(e);
+        let major_hw = matches!(
+            seg.highway.as_str(),
+            "motorway"
+                | "motorway_link"
+                | "trunk"
+                | "trunk_link"
+                | "primary"
+                | "primary_link"
+                | "secondary"
+                | "secondary_link"
+        );
+        let major_name = matches!(
+            seg.street_name.as_str(),
+            "The Embarcadero"
+                | "Market Street"
+                | "Van Ness Avenue"
+                | "Octavia Boulevard"
+                | "Fell Street"
+                | "Oak Street"
+                | "Mission Street"
+                | "Cesar Chavez Street"
+                | "Bayshore Boulevard"
+                | "Geary Boulevard"
+                | "19th Avenue"
+                | "Lombard Street"
+        );
+        if !major_hw && !major_name {
+            continue;
+        }
+        let max_d = e.half + e.walks[0].max(e.walks[1]) + corner_reach;
+        for seg_pts in e.points.windows(2) {
+            let (a, b) = (seg_pts[0], seg_pts[1]);
+            let (dx, dz) = (b[0] - a[0], b[1] - a[1]);
+            let len2 = dx * dx + dz * dz;
+            let t = if len2 > 1e-12 {
+                (((x - a[0]) * dx + (z - a[1]) * dz) / len2).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let px = a[0] + dx * t;
+            let pz = a[1] + dz * t;
+            if (x - px).hypot(z - pz) <= max_d {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Urban post-mounted plate dimension caps `(max_width_m, max_height_m)` read strictly
+/// from `CaStandards` (`stop-sign-size`: `multiLaneConventional` / `singleLaneConventional`).
+fn urban_post_plate_cap() -> (f64, f64) {
+    static CAP: std::sync::OnceLock<(f64, f64)> = std::sync::OnceLock::new();
+    *CAP.get_or_init(|| {
+        let ca = eo_data::CaStandards::bundled().ok();
+        let w = ca
+            .as_ref()
+            .and_then(|c| c.metric_key("stop-sign-size", "multiLaneConventional").ok())
+            .unwrap_or(0.9144);
+        let h = ca
+            .as_ref()
+            .and_then(|c| c.metric_key("stop-sign-size", "singleLaneConventional").ok())
+            .unwrap_or(0.762);
+        (w, h)
+    })
+}
+
 /// `createStreetSignKerbSnap(plan, { postRadiusM })` applied to one listed point:
 /// the seat, or None (dropped). `paved` refuses a seat with no drawn paving.
 pub fn snap(w: &PropsWorld, x: f64, z: f64, edge_m: f64, post_r: f64, paved: bool) -> Option<(f64, f64, f64)> {
@@ -108,26 +262,74 @@ pub fn snap_with(w: &PropsWorld, x: f64, z: f64, edge_m: f64, post_r: f64, paved
     let step = w.js.num("streetSigns", "snapStepM");
     let r = post_r.max(0.0);
     let edge = r.max(edge_m);
+    let ramp_r = if w.street.o.streetscape {
+        (w.std.detectable_warning_depth * 0.5).max(r)
+    } else {
+        r
+    };
     let on_planned_sidewalk = |x: f64, z: f64| -> bool {
         if !w.street.o.streetscape {
             return w.street.paved_at(x, z).is_some();
         }
-        // Under `--streetscape`, require actual `eo-streetscape` sidewalk or curb-ramp
-        // paving (never `Layer::Verge` slopes or deep building-frontage aprons) so traffic
-        // signs kerb-snap cleanly onto the sidewalk instead of drifting against building walls.
+        // Under `--streetscape`, require actual `eo-streetscape` sidewalk paving strictly
+        // outside curb ramps, tactile detectable-warning pads, and crosswalk aprons
+        // (`embarcadero_mission` Pin ⑥), and never `Layer::Verge` slopes or deep building aprons.
         w.street.streetscape_is_walk_surface_at(x, z)
     };
     let clear = |x: f64, z: f64, clear_m: f64| {
         w.roadway.hit(x, z, clear_m).is_none()
-            && !w.roadway.ramp_hit(x, z, r)
+            && !w.roadway.ramp_hit(x, z, ramp_r)
+            && (!w.street.o.streetscape
+                || !w.street.streetscape_on_curb_ramp_or_crosswalk_apron_at(x, z, ramp_r))
             && (!paved || on_planned_sidewalk(x, z))
             && !w.street.streetscape_in_stairway_at(x, z, r.max(0.15))
             && !w.street.streetscape_in_switchback_roadway_at(x, z, clear_m)
             && free(x, z)
     };
     let clear_m = edge + limited;
-    if clear(x, z, clear_m) {
+    let listed_clear = clear(x, z, clear_m);
+    if listed_clear && !w.street.o.streetscape {
         return Some((x, z, 0.0));
+    }
+    // Under `--streetscape`, keep listed urban sign posts in the curbside furnishing zone
+    // (CA MUTCD 2A.16 `sign_lateral_typical`) aligned with meters, bins, and trees rather than
+    // accepting raw geocoded points stranded inland across the pedestrian clear path (`valencia_18th`).
+    let mut inland_in_walk = false;
+    if listed_clear && w.street.o.streetscape {
+        let cells = entry_cells(w);
+        let mut nearest_d_curb = f64::INFINITY;
+        let mut nearest_walk = 0.0f64;
+        if let Some(list) = cells.get(&((x / SNAP_CELL_M).floor() as i32, (z / SNAP_CELL_M).floor() as i32)) {
+            for &ei in list {
+                let e = &w.street.plan.entries[ei as usize];
+                for seg_pts in e.points.windows(2) {
+                    let (a, b) = (seg_pts[0], seg_pts[1]);
+                    let (dx, dz) = (b[0] - a[0], b[1] - a[1]);
+                    let len2 = dx * dx + dz * dz;
+                    let t = if len2 > 1e-12 {
+                        (((x - a[0]) * dx + (z - a[1]) * dz) / len2).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    let px = a[0] + dx * t;
+                    let pz = a[1] + dz * t;
+                    let d = (x - px).hypot(z - pz);
+                    let d_curb = d - e.half;
+                    if d_curb >= 0.0 && d_curb < nearest_d_curb {
+                        let len = len2.sqrt().max(1e-9);
+                        let lat = (x - px) * (-dz / len) + (z - pz) * (dx / len);
+                        nearest_d_curb = d_curb;
+                        nearest_walk = if lat >= 0.0 { e.walks[0] } else { e.walks[1] };
+                    }
+                }
+            }
+        }
+        let furnish_max = typical + edge + limited;
+        if nearest_d_curb.is_finite() && nearest_d_curb > furnish_max && nearest_d_curb < nearest_walk {
+            inland_in_walk = true;
+        } else {
+            return Some((x, z, 0.0));
+        }
     }
     let mut best: Option<(f64, f64, f64)> = None;
     // Ribbons whose padded box reaches the point (the JS buckets them by 32 m cells).
@@ -200,6 +402,9 @@ pub fn snap_with(w: &PropsWorld, x: f64, z: f64, edge_m: f64, post_r: f64, paved
             }
         }
     }
+    if best.is_none() && inland_in_walk {
+        return Some((x, z, 0.0));
+    }
     best
 }
 
@@ -235,6 +440,7 @@ pub struct PlacedPost {
 fn mount_on(host: &mut PlacedPost, stack: &[(u16, f64, f64, i32)], top: f64, post_yaw: Option<f64>, post_r: f64, secondary_min: f64) {
     let max_yaw = MERGE_YAW_DEG.to_radians();
     let back = BACK_TO_BACK_DEG.to_radians();
+    let lean = post_lean_xz(host.seat[0], host.seat[1]);
     let mut cursor = top;
     for pl in stack {
         let h = pl.2;
@@ -256,9 +462,14 @@ fn mount_on(host: &mut PlacedPost, stack: &[(u16, f64, f64, i32)], top: f64, pos
         host.spans.push((yaw, bottom, bottom + h));
         host.plates.push((pl.0, yaw, bottom + h / 2.0));
         host.top = host.top.max(bottom + h);
+        let h_mid = bottom + h / 2.0;
         let plate = Prop {
             model: Model::SignPlate,
-            pos: [host.seat[0] + yaw.sin() * post_r, host.ground + bottom + h / 2.0, host.seat[1] + yaw.cos() * post_r],
+            pos: [
+                host.seat[0] + lean[0] * h_mid + yaw.sin() * post_r,
+                host.ground + h_mid,
+                host.seat[1] + lean[1] * h_mid + yaw.cos() * post_r,
+            ],
             yaw,
             scale: [pl.1 as f32, h as f32, 1.0],
             variant: pl.0,
@@ -298,9 +509,12 @@ pub fn plan_posts_with(w: &PropsWorld, key: (i32, i32), paved: bool, structures:
     let mut placed: Vec<PlacedPost> = vec![];
     let mut seats: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
     let max_yaw = MERGE_YAW_DEG.to_radians();
+    let warning_face = inv.faces.iter().position(|f| f == "warning").map(|p| p as u16);
+    let (cap_w, cap_h) = if w.street.o.streetscape { urban_post_plate_cap() } else { (f64::INFINITY, f64::INFINITY) };
     for i in idx {
         let o = i as usize * 4;
         let (lx, lz) = (inv.posts[o] as f64 / 10.0, inv.posts[o + 1] as f64 / 10.0);
+        let on_major_arterial = w.street.o.streetscape && is_major_arterial_at(w, lx, lz);
         let n = inv.posts[o + 3] as usize;
         let first = w.sign_plate_start[i as usize] as usize * 4;
         let mut stack = vec![];
@@ -309,14 +523,29 @@ pub fn plan_posts_with(w: &PropsWorld, key: (i32, i32), paved: bool, structures:
         for k in 0..n {
             let q = first + k * 4;
             let (face, wi, hi, code) = (inv.plates[q], inv.plates[q + 1], inv.plates[q + 2], inv.plates[q + 3]);
+            // Under `--streetscape`, never place W17-1 `"SPEED HUMP"` (`"warning"` face)
+            // signs on major arterial intersections such as The Embarcadero & Mission
+            // (`embarcadero_mission` Pin ⑥).
+            if on_major_arterial && warning_face == Some(face as u16) {
+                continue;
+            }
             if code != 255 && post_yaw.is_none() {
                 post_yaw = Some(plate_yaw(code, 0.0));
             }
-            let h = hi as f64 * INCH_M;
-            stack.push((face as u16, wi as f64 * INCH_M, h, code));
-            if k > 0 {
+            let mut pw = wi as f64 * INCH_M;
+            let mut h = hi as f64 * INCH_M;
+            // Under `--streetscape`, keep urban post-mounted corner plates within CA MUTCD
+            // urban post-mount dimensions so oversized expressway plates never dominate
+            // foreground pedestrian corners (`octavia_fell` Pin ④).
+            if w.street.o.streetscape && (pw > cap_w || h > cap_h) {
+                let s = (cap_w / pw.max(1e-6)).min(cap_h / h.max(1e-6)).min(1.0);
+                pw *= s;
+                h *= s;
+            }
+            if !stack.is_empty() {
                 lower += h;
             }
+            stack.push((face as u16, pw, h, code));
         }
         if stack.is_empty() {
             continue;
@@ -373,6 +602,7 @@ pub fn plan_posts_with(w: &PropsWorld, key: (i32, i32), paved: bool, structures:
             continue;
         }
         let ground = w.ground(x, z);
+        let lean = post_lean_xz(x, z);
         let mut cursor = top;
         let mut plates = vec![];
         let mut spans = vec![];
@@ -381,18 +611,30 @@ pub fn plan_posts_with(w: &PropsWorld, key: (i32, i32), paved: bool, structures:
             let bottom = cursor - pl.2;
             cursor = bottom;
             let yaw = plate_yaw(pl.3, post_yaw.unwrap_or(0.0));
-            plates.push((pl.0, yaw, bottom + pl.2 / 2.0));
+            let h_mid = bottom + pl.2 / 2.0;
+            plates.push((pl.0, yaw, h_mid));
             spans.push((yaw, bottom, bottom + pl.2));
             props.push(Prop {
                 model: Model::SignPlate,
-                pos: [x + yaw.sin() * post_r, ground + bottom + pl.2 / 2.0, z + yaw.cos() * post_r],
+                pos: [
+                    x + lean[0] * h_mid + yaw.sin() * post_r,
+                    ground + h_mid,
+                    z + lean[1] * h_mid + yaw.cos() * post_r,
+                ],
                 yaw,
                 scale: [pl.1 as f32, pl.2 as f32, 1.0],
                 variant: pl.0,
                 live: Live::None,
             });
         }
-        props.push(Prop { model: Model::SignPost, pos: [x, ground, z], yaw: post_yaw.unwrap_or(0.0), scale: [1.0, top as f32, 1.0], variant: 0, live: Live::None });
+        props.push(Prop {
+            model: Model::SignPost,
+            pos: [x, ground, z],
+            yaw: post_yaw.unwrap_or(0.0),
+            scale: [1.0, top as f32, 1.0],
+            variant: pack_post_lean_variant(lean),
+            live: Live::None,
+        });
         seats.entry((gx, gz)).or_default().push(placed.len());
         placed.push(PlacedPost { index: i, listed: [lx, lz], seat: [x, z], moved_m: moved, plates, spans, ground, top, props });
     }
@@ -403,4 +645,311 @@ impl PropsWorld {
     fn sign_cells_get(&self, cx: i32, cz: i32) -> Option<&Vec<u32>> {
         self.sign_cells.get(&(cx, cz))
     }
+}
+
+/// Regional sign rendering profile derived purely from `StreetContract` (`SignKind` +
+/// `SignStyleFamily`) with zero hardcoded city-name branches:
+/// - `UsMutcd`: FHWA MUTCD rectangular regulatory, diamond warning, octagonal STOP
+/// - `UnVienna`: UN Vienna circular regulatory, equilateral-triangle warning, octagonal STOP
+/// - `UkTsrgd`: UK TSRGD circular regulatory, triangular warning/give-way, LHT left-verge placement
+/// - `JapanMlit`: Japan MLIT inverted-triangle red STOP (`tomare`), circular regulatory, diamond warning
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RegionalSignProfile {
+    pub style: eo_data::street_contract::SignStyleFamily,
+    pub face: &'static str,
+    pub width_scale: f64,
+    pub height_scale: f64,
+}
+
+/// Map `(kind, style)` to the matching sign atlas face name across all 4 global style families.
+pub fn streetscape_sign_face_for_style(
+    kind: eo_data::street_contract::SignKind,
+    style: eo_data::street_contract::SignStyleFamily,
+) -> &'static str {
+    use eo_data::street_contract::{SignKind, SignStyleFamily};
+    match (kind, style) {
+        (SignKind::Stop, _) => "stop",
+        (SignKind::AllWayPlaque, _) => "allWay",
+        (SignKind::OneWay { dir }, _) if dir >= 0 => "oneWayRight",
+        (SignKind::OneWay { .. }, _) => "oneWayLeft",
+        (SignKind::DoNotEnter, _) => "doNotEnter",
+        (SignKind::NoTurnOnRed, _) => "noRightTurn",
+        (SignKind::SpeedLimit { .. }, _) => "speedLimit",
+        (SignKind::PedestrianCrossing, _) => "pedestrian",
+        (SignKind::AdaParking, _) => "disabledParking",
+        (SignKind::FreewayEntrance, _) => "guide",
+        (SignKind::KeepLeft, SignStyleFamily::UkTsrgd | SignStyleFamily::JapanMlit) => "regulatory",
+        (
+            SignKind::Yield
+            | SignKind::KeepRight
+            | SignKind::KeepLeft
+            | SignKind::TwoWayLeftTurn
+            | SignKind::LaneUse { .. },
+            _,
+        ) => "regulatory",
+        (
+            SignKind::Merge { .. }
+            | SignKind::LaneEnds { .. }
+            | SignKind::NoOutlet
+            | SignKind::RailCrossbuck
+            | SignKind::RoundaboutAhead
+            | SignKind::ClearanceMaxHeight { .. }
+            | SignKind::CurveAdvisory { .. },
+            _,
+        ) => "warning",
+    }
+}
+
+/// Resolve [`RegionalSignProfile`] purely from `SignKind` and `SignStyleFamily`.
+pub fn regional_sign_profile(
+    kind: eo_data::street_contract::SignKind,
+    style: eo_data::street_contract::SignStyleFamily,
+) -> RegionalSignProfile {
+    use eo_data::street_contract::{SignKind, SignStyleFamily};
+    let face = streetscape_sign_face_for_style(kind, style);
+    let (width_scale, height_scale) = match (style, kind) {
+        // US MUTCD: canonical rectangle/diamond/octagon plate aspect from SignSpec.
+        (SignStyleFamily::UsMutcd, _) => (1.0, 1.0),
+        // UN Vienna & UK TSRGD: circular speed/regulatory discs (1:1 aspect), triangular warnings.
+        (
+            SignStyleFamily::UnVienna | SignStyleFamily::UkTsrgd,
+            SignKind::SpeedLimit { .. } | SignKind::KeepRight | SignKind::KeepLeft | SignKind::DoNotEnter,
+        ) => (1.0, 1.0),
+        (SignStyleFamily::UnVienna | SignStyleFamily::UkTsrgd, SignKind::Yield) => (1.0, 0.88),
+        // Japan MLIT: distinctive inverted-triangle red STOP (`tomare`, 0.80 m side -> 0.88 height ratio)
+        // and compact circular regulatory / blue pedestrian discs.
+        (SignStyleFamily::JapanMlit, SignKind::Stop) => (1.0, 0.88),
+        (SignStyleFamily::JapanMlit, SignKind::SpeedLimit { .. } | SignKind::KeepLeft) => (0.92, 0.92),
+        _ => (1.0, 1.0),
+    };
+    RegionalSignProfile {
+        style,
+        face,
+        width_scale,
+        height_scale,
+    }
+}
+
+fn lookup_sign_face(w: &PropsWorld, name: &str) -> u16 {
+    w.js
+        .signs
+        .faces
+        .iter()
+        .position(|f| f == name)
+        .or_else(|| w.js.signs.faces.iter().position(|f| f == "regulatory"))
+        .unwrap_or(0) as u16
+}
+
+/// Plan procedural `eo-streetscape` traffic signs (`SignSpec`) for 128 m tile `key`.
+///
+/// Preserves SF's surveyed inventory first (`existing_posts`), filling every missing
+/// procedural STOP/YIELD/ONE WAY/DNE/MERGE/SPEED/CLEARANCE/NO OUTLET/ADA sign deduped
+/// within [`MERGE_M`] and honoring `--no-procedural-signs` (`w.street.o.procedural_signs`).
+pub fn plan_streetscape_signs(
+    w: &PropsWorld,
+    key: (i32, i32),
+    existing_posts: &[crate::P2],
+) -> Vec<Prop> {
+    plan_streetscape_signs_clear(w, None, key, existing_posts)
+}
+
+/// Like [`plan_streetscape_signs`], also checking optional `structures` clearance (`--structures`).
+pub fn plan_streetscape_signs_clear(
+    w: &PropsWorld,
+    structures: Option<&eo_structures::StructureWorld>,
+    key: (i32, i32),
+    existing_posts: &[crate::P2],
+) -> Vec<Prop> {
+    if !w.street.o.streetscape || !w.street.o.procedural_signs {
+        return Vec::new();
+    }
+    let specs = w.street.streetscape_signs(key);
+    plan_streetscape_sign_specs_with(w, structures, &specs, existing_posts)
+}
+
+/// Convert a slice of [`eo_data::street_contract::SignSpec`] into regional `Prop` hardware
+/// (`UsMutcd`, `UnVienna`, `UkTsrgd`, `JapanMlit` — including LHT left-verge coordinates and
+/// facings emitted from `Rulebook::driving_side()`).
+pub fn plan_streetscape_sign_specs(
+    w: &PropsWorld,
+    specs: &[eo_data::street_contract::SignSpec],
+    existing_posts: &[crate::P2],
+) -> Vec<Prop> {
+    plan_streetscape_sign_specs_with(w, None, specs, existing_posts)
+}
+
+fn plan_streetscape_sign_specs_with(
+    w: &PropsWorld,
+    structures: Option<&eo_structures::StructureWorld>,
+    all_specs: &[eo_data::street_contract::SignSpec],
+    existing_posts: &[crate::P2],
+) -> Vec<Prop> {
+    use eo_data::street_contract::{SignKind, SignMountKind};
+
+    // Grade-separated (`level_id != 0`) signs stay in the `StreetContract` for `eo-sim`, but
+    // their decks are not drawn on the ground street tiles (`eo-structures` owns them, at its
+    // own deck heights): a post seated at the contract's solved deck height would hang in the
+    // air over the ground street, so only ground-level signs become props.
+    let specs: Vec<_> = all_specs.iter().filter(|s| s.level_id == 0).collect();
+    if specs.is_empty() {
+        return Vec::new();
+    }
+    let post_r = w.js.consts["signPostRadiusM"].as_f64().unwrap_or(0.03);
+    let ramp_r = (w.std.detectable_warning_depth * 0.5).max(post_r);
+    let (cap_w, cap_h) = urban_post_plate_cap();
+
+    // Spatial hash of surveyed posts + placed procedural posts for O(1) MERGE_M dedup.
+    let mut occupied: HashMap<(i64, i64), Vec<[f64; 2]>> = HashMap::new();
+    let mark_occupied = |p: [f64; 2], map: &mut HashMap<(i64, i64), Vec<[f64; 2]>>| {
+        let g = ((p[0] / MERGE_M).floor() as i64, (p[1] / MERGE_M).floor() as i64);
+        map.entry(g).or_default().push(p);
+    };
+    for &p in existing_posts {
+        mark_occupied(p, &mut occupied);
+    }
+
+    let has_nearby = |p: [f64; 2], map: &HashMap<(i64, i64), Vec<[f64; 2]>>, radius: f64| -> bool {
+        let gx = (p[0] / MERGE_M).floor() as i64;
+        let gz = (p[1] / MERGE_M).floor() as i64;
+        for dj in -1..=1 {
+            for di in -1..=1 {
+                if let Some(list) = map.get(&(gx + di, gz + dj)) {
+                    if list.iter().any(|q| (q[0] - p[0]).hypot(q[1] - p[1]) <= radius) {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    };
+
+    // Place primary signs before supplemental `AllWayPlaque` plates so an ALL WAY plaque
+    // mounts cleanly onto its co-located procedural STOP pole instead of creating a second post.
+    let mut order: Vec<usize> = (0..specs.len()).collect();
+    order.sort_by_key(|&i| (matches!(specs[i].kind, SignKind::AllWayPlaque) as u8, specs[i].id));
+
+    let mut out = Vec::new();
+    let mut placed_stop_posts: Vec<([f64; 2], f64, f64)> = Vec::new(); // (xz, ground_y, bottom_m)
+
+    for idx in order {
+        let spec = specs[idx];
+        let x = spec.pos_3d[0];
+        let z = spec.pos_3d[2];
+        let is_overhead = matches!(
+            spec.mount,
+            SignMountKind::OverheadGantry | SignMountKind::MastArmMounted
+        );
+        let profile = regional_sign_profile(spec.kind, spec.style);
+        let mut pw = (spec.plate_width_m * profile.width_scale).clamp(0.25, 2.4);
+        let mut ph = (spec.plate_height_m * profile.height_scale).clamp(0.18, 1.8);
+        if !is_overhead && (pw > cap_w || ph > cap_h) {
+            let s = (cap_w / pw.max(1e-6)).min(cap_h / ph.max(1e-6)).min(1.0);
+            pw *= s;
+            ph *= s;
+        }
+        let bottom = spec.bottom_height_m.max(w.std.sign_mount_secondary_min);
+        let top = bottom + ph;
+        let raw_face_name = profile.face;
+        // Never paint W17-1 `"SPEED HUMP"` (`"warning"` art) on major arterial intersections.
+        let face_name = if raw_face_name == "warning" && is_major_arterial_at(w, x, z) {
+            "regulatory"
+        } else {
+            raw_face_name
+        };
+        let face = lookup_sign_face(w, face_name);
+        let yaw = spec.face_yaw_rad;
+
+        // Supplemental ALL WAY plaque shares its co-located procedural STOP pole.
+        if matches!(spec.kind, SignKind::AllWayPlaque) {
+            if let Some(&(sp_xz, sp_g, sp_bot)) = placed_stop_posts
+                .iter()
+                .find(|(p, _, _)| (p[0] - x).hypot(p[1] - z) <= 0.35)
+            {
+                let lean = post_lean_xz(sp_xz[0], sp_xz[1]);
+                let plaque_h = (sp_bot - ph * 0.5).max(w.std.sign_mount_secondary_min);
+                out.push(Prop {
+                    model: Model::SignPlate,
+                    pos: [
+                        sp_xz[0] + lean[0] * plaque_h + yaw.sin() * post_r,
+                        sp_g + plaque_h,
+                        sp_xz[1] + lean[1] * plaque_h + yaw.cos() * post_r,
+                    ],
+                    yaw,
+                    scale: [pw as f32, ph as f32, 1.0],
+                    variant: face,
+                    live: Live::None,
+                });
+                continue;
+            }
+        }
+
+        if !is_overhead && has_nearby([x, z], &occupied, MERGE_M) {
+            continue;
+        }
+
+        // Keep ground-mounted posts off roadways, yellow tactile curb ramps, and crosswalk aprons
+        // (`embarcadero_mission` Pin ⑥; snap cleanly into the furniture strip behind the curb).
+        let on_ramp_or_apron = !is_overhead
+            && (w.roadway.ramp_hit(x, z, ramp_r)
+                || w.street.streetscape_on_curb_ramp_or_crosswalk_apron_at(x, z, ramp_r));
+        let on_road = !is_overhead
+            && !matches!(spec.mount, SignMountKind::StallHeadPost | SignMountKind::MedianNosePost)
+            && w.roadway.hit(x, z, post_r).is_some();
+        let (sx, sz) = if on_road || on_ramp_or_apron {
+            match snap(w, x, z, pw * 0.5, post_r, true) {
+                Some((nx, nz, moved)) if moved <= 4.0 && !has_nearby([nx, nz], &occupied, MERGE_M) => {
+                    (nx, nz)
+                }
+                _ => continue,
+            }
+        } else {
+            (x, z)
+        };
+
+        let ground = w.ground(sx, sz);
+
+        if let Some(s) = structures {
+            let ext = crate::clearance::Extent {
+                x: sx,
+                z: sz,
+                r: (pw * 0.5).max(post_r),
+                y0: ground,
+                y1: ground + top,
+            };
+            if crate::clearance::blocked(s, &ext, None) {
+                continue;
+            }
+        }
+
+        let lean = if !is_overhead { post_lean_xz(sx, sz) } else { [0.0, 0.0] };
+        let h_mid = bottom + ph * 0.5;
+        out.push(Prop {
+            model: Model::SignPlate,
+            pos: [
+                sx + lean[0] * h_mid + yaw.sin() * post_r,
+                ground + h_mid,
+                sz + lean[1] * h_mid + yaw.cos() * post_r,
+            ],
+            yaw,
+            scale: [pw as f32, ph as f32, 1.0],
+            variant: face,
+            live: Live::None,
+        });
+        if !is_overhead {
+            out.push(Prop {
+                model: Model::SignPost,
+                pos: [sx, ground, sz],
+                yaw,
+                scale: [1.0, top as f32, 1.0],
+                variant: pack_post_lean_variant(lean),
+                live: Live::None,
+            });
+            mark_occupied([sx, sz], &mut occupied);
+            if matches!(spec.kind, SignKind::Stop) {
+                placed_stop_posts.push(([sx, sz], ground, bottom));
+            }
+        }
+    }
+
+    out
 }

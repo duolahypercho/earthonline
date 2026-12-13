@@ -16,7 +16,7 @@ use glam::{DQuat, DVec3};
 use rapier3d::prelude::*;
 
 use crate::camera::{self, CameraPose, CameraProbe, DriveCamera, DriveCameraVehicle, OnFootCamera, OnFootInput, ProbeHit};
-use crate::character::Character;
+use crate::character::{Character, JumpStart};
 use crate::input::{Action, InputFrame};
 use crate::momentum::{self, Momentum};
 use crate::tuning::{self, speed};
@@ -81,6 +81,25 @@ impl StepInput {
             lift_floor: 0,
         }
     }
+}
+
+/// What the on-foot Jump input did (`Player::jump_counts`): play's counters of GA1.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct JumpCounts {
+    /// Drawn frames whose input asked for a Jump tap (not a swimmer's held rise).
+    pub inputs: u64,
+    /// Of those, frames that ran no fixed step (any frame shorter than 1/60 s can).
+    pub inputs_on_stepless_frames: u64,
+    /// (`latch_taps`) Of those, taps held for the next step.
+    pub latched_on_stepless_frames: u64,
+    /// (`latch_taps`) Steps that took a tap held from an earlier frame.
+    pub taken_from_latch: u64,
+    /// Jumps the body started (the character left the ground on a Jump).
+    pub jumps_started: u64,
+    /// (`Character::jump_assist`) Of those, jumps started in the coyote window after walking
+    /// off the ground, and jumps started on landing from a press held in the jump buffer.
+    pub coyote_jumps: u64,
+    pub buffered_jumps: u64,
 }
 
 /// `Player::state` (plain data).
@@ -244,6 +263,17 @@ pub struct Player {
     accumulator: f64,
     pub(crate) pending_vehicle_toggle: bool,
     pub(crate) pending_direction_shift: bool,
+    /// (`latch_taps`) Jump, interact and lift-floor taps that arrived on a drawn frame with no
+    /// fixed step, held for the next step.
+    pending_jump: bool,
+    pending_interact: bool,
+    pending_lift_floor: u8,
+    /// (eo-app `--latch-taps`; off: as before) Keep a Jump, interact or lift-floor tap until a
+    /// fixed step runs, as the vehicle toggle is kept. Off, a tap on a drawn frame that runs no
+    /// fixed step (any frame shorter than 1/60 s, so most frames above 60 fps) is dropped.
+    pub latch_taps: bool,
+    /// What the Jump input did, counted for play's `play-counters.json` (always counted).
+    pub jump_counts: JumpCounts,
     pub(crate) last_camera_distance: f64,
     /// (eo-app `--no-player-interp` / `--no-motion-interp` leave it off: the newest step, as before)
     /// Draw the body and the cars at the frame's time: between their poses before and after the
@@ -302,6 +332,11 @@ impl Player {
             accumulator: 0.0,
             pending_vehicle_toggle: false,
             pending_direction_shift: false,
+            pending_jump: false,
+            pending_interact: false,
+            pending_lift_floor: 0,
+            latch_taps: false,
+            jump_counts: JumpCounts::default(),
             last_camera_distance: camera::on_foot::walk_distance(), // walk_distance()
             step_blend: false,
             blend: StepPoses::default(),
@@ -434,22 +469,79 @@ impl Player {
         self.pending_vehicle_toggle |= input.vehicle_toggle;
         self.pending_direction_shift |= input.shift_direction && matches!(self.mode, Mode::Driving(_));
         let mut i = *input;
+        // (`latch_taps`) a swimmer's Jump is held, not tapped (eo-app ORs the held key into it
+        // while swimming): it rises on every step it is down and is not latched, so a release
+        // never leaves a rise step behind
+        let swimming = input.jump && self.is_swimming(world);
+        let latched_before = self.pending_jump;
+        if self.latch_taps {
+            // (`latch_taps`) a tap waits for the next step; the first step takes it
+            self.pending_jump |= input.jump && !swimming;
+            self.pending_interact |= input.interact;
+            if input.lift_floor != 0 {
+                self.pending_lift_floor = input.lift_floor;
+            }
+        }
+        let mut first = true;
         while self.accumulator >= tuning::FIXED_STEP_S - 1e-9 {
             self.accumulator -= tuning::FIXED_STEP_S;
             i.vehicle_toggle = std::mem::take(&mut self.pending_vehicle_toggle);
             i.shift_direction = std::mem::take(&mut self.pending_direction_shift);
+            if self.latch_taps && first {
+                let from_latch = std::mem::take(&mut self.pending_jump);
+                self.jump_counts.taken_from_latch += u64::from(from_latch && latched_before);
+                i.jump |= from_latch;
+                i.interact |= std::mem::take(&mut self.pending_interact);
+                let floor = std::mem::take(&mut self.pending_lift_floor);
+                if i.lift_floor == 0 {
+                    i.lift_floor = floor;
+                }
+            }
+            first = false;
             self.fixed_step(world, &i);
-            if !self.is_swimming(world) { i.jump = false; }
+            i.jump = i.jump && input.jump && self.is_swimming(world);
             i.interact = false;
             i.lift_floor = 0;
             n += 1;
         }
+        if input.jump && !swimming {
+            self.jump_counts.inputs += 1;
+            self.jump_counts.inputs_on_stepless_frames += u64::from(n == 0);
+            self.jump_counts.latched_on_stepless_frames += u64::from(n == 0 && self.pending_jump);
+        }
         n
+    }
+
+    /// Discard local input when play loses focus or controls change hands.
+    pub fn clear_pending_taps(&mut self) {
+        self.clear_vehicle_toggle();
+        self.pending_direction_shift = false;
+        self.clear_latched_taps();
     }
 
     /// Cancel a deferred F press when a local animation handles the action.
     pub fn clear_vehicle_toggle(&mut self) {
         self.pending_vehicle_toggle = false;
+    }
+
+    /// (`latch_taps`) Drop latched Jump, interact and lift-floor taps (pause, photo mode, a
+    /// local animation taking the body).
+    pub fn clear_latched_taps(&mut self) {
+        self.pending_jump = false;
+        self.pending_interact = false;
+        self.pending_lift_floor = 0;
+        // (`Character::jump_assist`) a Jump held for a landing is a kept tap too
+        self.character.clear_jump_buffer();
+    }
+
+    /// Time drawn but not yet stepped, seconds (less than one fixed step between frames).
+    pub fn accumulator_s(&self) -> f64 {
+        self.accumulator
+    }
+
+    /// (`latch_taps`) Whether a Jump tap waits for the next fixed step.
+    pub fn jump_latched(&self) -> bool {
+        self.pending_jump
     }
 
     /// One 1/60 s step of the player and the physics world.
@@ -702,8 +794,11 @@ impl Player {
         let (wx_speed_scale, wx_push_x, wx_push_z) = self.weather.on_foot_modifiers(before.x, before.z, lx, lz);
         let eff_speed = target_speed * wx_speed_scale;
         let (mut dx, mut dz) = self.momentum.step(lx * eff_speed + wx_push_x, lz * eff_speed + wx_push_z, dt, input.aim || crouched, before.x, before.z);
-        if input.jump && !crouched {
-            self.character.jump(speed::JUMP_MPS);
+        // (`Character::jump_assist`; off, a Jump only from the ground as before)
+        if let Some(start) = self.character.jump_step(input.jump && !crouched, speed::JUMP_MPS) {
+            self.jump_counts.jumps_started += 1;
+            self.jump_counts.coyote_jumps += u64::from(start == JumpStart::Coyote);
+            self.jump_counts.buffered_jumps += u64::from(start == JumpStart::Buffered);
         }
         // Interactive station elevator free-walk: either walking inside/across an active cab floor,
         // or approaching from outside with closed-door safety barriers and open-doorway entry.
@@ -1075,8 +1170,7 @@ impl Player {
     pub fn set_state(&mut self, world: &mut CollisionWorld, s: &PlayerState) {
         self.release_boat(world);
         self.release_bicycle(world);
-        self.pending_vehicle_toggle = false;
-        self.pending_direction_shift = false;
+        self.clear_pending_taps();
         self.character.set_state(&s.character);
         self.momentum = Momentum { vx: s.momentum[0], vz: s.momentum[1], ax: s.momentum[2], az: s.momentum[3], last: s.momentum_last, plant_yaw: s.plant_yaw };
         self.yaw = s.yaw;
@@ -1301,7 +1395,7 @@ impl Player {
 
     /// Take control of the car selected at the start of a local entry animation.
     pub fn enter_vehicle(&mut self, i: usize) {
-        self.clear_vehicle_toggle();
+        self.clear_pending_taps();
         self.mode = Mode::Driving(i);
         self.drive_cam = DriveCamera::default();
         self.momentum.reset();
@@ -1340,7 +1434,7 @@ impl Player {
     }
 
     pub(crate) fn leave_vehicle(&mut self, feet: DVec3, yaw: f64) {
-        self.clear_vehicle_toggle();
+        self.clear_pending_taps();
         self.lift = None;
         self.active_lift_shaft = None;
         self.swim = Default::default();
@@ -1351,7 +1445,6 @@ impl Player {
         self.sprint_held_s = 0.0;
         self.sprint = 0.0;
         self.ground_speed = 0.0;
-        self.pending_direction_shift = false;
         self.mode = Mode::OnFoot;
         self.yaw = yaw;
         self.facing_yaw = yaw;
@@ -1523,6 +1616,57 @@ mod tests {
         fn surface_tile(&self, _key: TileKey) -> Option<SurfaceMesh> {
             None
         }
+    }
+
+    #[test]
+    fn advance_keeps_a_jump_tap_and_uses_the_latest_held_controls() {
+        let mut world = CollisionWorld::new(Arc::new(FlatGround), Arc::new(BuildingSet::empty()), 1);
+        world.load_blocking(DVec3::ZERO, 40.0);
+        let mut p = Player::new(DVec3::ZERO, 0.0);
+        p.latch_taps = true;
+        let dt = tuning::FIXED_STEP_S;
+        let idle = StepInput::default();
+        p.fixed_step(&mut world, &idle);
+        assert!(p.character.grounded);
+        let start = p.state(&world);
+        let tap = StepInput { jump: true, crouch: true, ..idle };
+        let walk = StepInput { move_y: 1.0, ..idle };
+        assert_eq!(p.advance(&mut world, &tap, 0.25 * dt), 0);
+        assert_eq!(p.advance(&mut world, &walk, 2.75 * dt), 3);
+        assert!(p.character.vertical_velocity > 0.0);
+        let jumped = p.state(&world);
+
+        p.set_state(&mut world, &start);
+        p.fixed_step(&mut world, &StepInput { jump: true, ..walk });
+        p.fixed_step(&mut world, &walk);
+        p.fixed_step(&mut world, &walk);
+        assert_eq!(p.state(&world), jumped);
+
+        assert_eq!(p.advance(&mut world, &tap, 0.5 * dt), 0);
+        p.set_state(&mut world, &start);
+        assert_eq!(p.advance(&mut world, &idle, 0.5 * dt), 1);
+        assert!(p.character.grounded, "a rewind replayed a stale jump");
+    }
+
+    #[test]
+    fn advance_uses_swim_up_only_while_held() {
+        struct Water;
+        impl GroundProvider for Water {
+            fn ground_y(&self, _: f64, _: f64) -> f64 { -5.0 }
+            fn water_column(&self, _: f64, _: f64) -> Option<(f64, f64)> { Some((-5.0, 0.0)) }
+        }
+        let mut world = CollisionWorld::new(Arc::new(Water), Arc::new(BuildingSet::empty()), 1);
+        let feet = DVec3::Y * -3.0;
+        world.load_blocking(feet, 40.0);
+        let mut p = Player::new(feet, 0.0);
+        p.latch_taps = true;
+        let dt = tuning::FIXED_STEP_S;
+        let up = StepInput { jump: true, ..Default::default() };
+        assert_eq!(p.advance(&mut world, &up, 0.5 * dt), 0);
+        assert_eq!(p.advance(&mut world, &StepInput::default(), 0.5 * dt), 1);
+        assert!((p.character.feet().y - feet.y).abs() < 1e-6);
+        assert_eq!(p.advance(&mut world, &up, 3.0 * dt), 3);
+        assert!((p.character.feet().y - feet.y - 3.0 * 1.35 * dt).abs() < 1e-6);
     }
 
     #[test]
@@ -1814,6 +1958,36 @@ mod tests {
         let mut cw = CollisionWorld::new(Arc::new(FlatGround), Arc::new(BuildingSet::empty().with_decks(decks)), 1);
         cw.load_blocking(stop(ys[0]), 40.0);
         (cw, ys)
+    }
+
+    #[test]
+    fn advance_buffers_interact_and_the_latest_lift_floor_tap() {
+        let (mut world, ys) = make_interactive_three_stop_station();
+        let mut p = Player::new(DVec3::Y * ys[1], 0.0);
+        p.latch_taps = true;
+        let idle = StepInput::default();
+        let dt = tuning::FIXED_STEP_S;
+        p.fixed_step(&mut world, &idle);
+        assert!(p.in_lift_cab(&world));
+        let start = p.state(&world);
+        let interact = StepInput { interact: true, ..idle };
+        assert_eq!(p.advance(&mut world, &interact, 0.5 * dt), 0);
+        assert_eq!(p.advance(&mut world, &idle, 0.5 * dt), 1);
+        assert_eq!(p.lift_shafts[0].target, 2);
+
+        p.set_state(&mut world, &start);
+        let floor = |lift_floor| StepInput { lift_floor, ..idle };
+        assert_eq!(p.advance(&mut world, &floor(3), 0.25 * dt), 0);
+        assert_eq!(p.advance(&mut world, &floor(1), 0.25 * dt), 0);
+        assert_eq!(p.advance(&mut world, &idle, 0.5 * dt), 1);
+        assert_eq!(p.lift_shafts[0].target, 0);
+
+        p.set_state(&mut world, &start);
+        p.advance(&mut world, &interact, 0.25 * dt);
+        p.advance(&mut world, &floor(1), 0.25 * dt);
+        p.clear_pending_taps();
+        assert_eq!(p.advance(&mut world, &idle, 0.5 * dt), 1);
+        assert_eq!(p.lift_shafts[0].phase, crate::lift::ShaftPhase::Idle);
     }
 
     #[test]

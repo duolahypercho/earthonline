@@ -24,7 +24,7 @@ fn world(tapers: bool) -> PropsWorld {
     let street = Arc::new(eo_street::StreetWorld::from_plan(o, sc, plan, eo_street::Terrain { grid, carpet_lift: lift }, eo_street::BuildingIndex::new(rings)));
     let std = eo_props::Standards::load(&eo_data::CaStandards::load(&paths).unwrap()).unwrap();
     let w = PropsWorld::new(street, Arc::new(eo_props::JsProps::load().unwrap()), std);
-    w.install_furniture(&city.buildings).unwrap();
+    crate::installing(|| w.install_furniture(&city.buildings)).unwrap();
     w
 }
 

@@ -194,6 +194,30 @@ mod tests {
 
     const CINE: FrameOptions = FrameOptions { smooth: false, cinematic: true };
 
+    /// Plan LI2.1 (ledger row `lamp-night-scale`): the night rig's units per
+    /// lux against the daylight's. One scale would be 1; it is about 800 by day
+    /// and twice that with the full night gain. `--one-lux-scale` puts the
+    /// emitters on the daylight's scale while the sun is up and keeps the
+    /// night rig's at night.
+    #[test]
+    fn the_lamps_scale_is_the_nights_rig_not_the_days() {
+        let day_lux_per_unit = crate::photometry::lux_per_unit();
+        let ratio = |k: f64| k * day_lux_per_unit;
+        let r_day = ratio(night::lamp_units_per_lux());
+        let r_night = ratio(lamp_units_per_lux(-12.0));
+        println!("day {day_lux_per_unit:.0} lux a unit; lamps: {r_day:.1} x the day's units per lux by day, {r_night:.1} x at night");
+        assert!((500.0..1200.0).contains(&r_day), "the measured night-rig scale moved: {r_day}");
+        assert!((r_night / r_day - full_night_gain()).abs() < 1e-9);
+        let nk = night::lamp_units_per_lux();
+        assert!((ratio(emitter_units_per_lux(nk, 0.0)) - 1.0).abs() < 1e-9, "the sun up: the day's scale");
+        assert!((emitter_units_per_lux(nk, 1.0) / nk - 1.0).abs() < 1e-9, "night: the night rig's, as before");
+        let mid = ratio(emitter_units_per_lux(nk, 0.5));
+        assert!((mid - r_day.sqrt()).abs() < 1e-6, "geometric between: {mid}");
+        for alt in [20.0, 6.5, 3.0, 0.0, -3.0] {
+            println!("  sun {alt:>5} deg: lamps on {:.3}, emitters {:.2} x the day's scale", night::lamps_on(alt), ratio(emitter_units_per_lux(lamp_units_per_lux(alt), night::lamps_on(alt))));
+        }
+    }
+
     fn frame_at(hour: f64, kind: crate::Kind, o: FrameOptions) -> (LookFrame, SkyTerms) {
         let c = Conditions { hour, weather: weather::preset(kind), moon_day: 0.0 };
         let (mut f, mut t) = frame::look_frame_with(&c, None, o);
@@ -311,4 +335,24 @@ mod tests {
         assert!((far_air_light_share(0.32, 0.16) - 0.5).abs() < 1e-12);
         assert!((far_air_light_share(1.6, 0.16) - 0.1).abs() < 1e-12);
     }
+}
+
+/// (`--one-lux-scale`, plan LI2.1, first slice) The emitters' units per lux
+/// with the frame's lamps `lamps_on` (0 by day, 1 at night) on the night
+/// rig's scale `night_k` (`night::lamp_units_per_lux` and its gain): the
+/// daylight's own units per lux (`photometry::lux_per_unit`, the clear noon
+/// calibration) while the sun is up, the night rig's at night, and between
+/// them geometric in `lamps_on`, the ramp the cars' headlamps already take
+/// (eo-render sky.rs `veh_k`). The daylight scale is the one the sun and the
+/// sky are drawn in, so a lit window by day lights what it lights in lux, not
+/// in the night rig's units: the night rig counts a lux about 800 times
+/// (`the_lamps_scale_is_the_night_rigs` in the tests). Ledger row
+/// `lamp-night-scale`: the night half stays until the night is in lux.
+pub fn emitter_units_per_lux(night_k: f64, lamps_on: f64) -> f64 {
+    let day_k = 1.0 / crate::photometry::lux_per_unit();
+    let t = lamps_on.clamp(0.0, 1.0);
+    if night_k <= day_k {
+        return night_k;
+    }
+    day_k.powf(1.0 - t) * night_k.powf(t)
 }

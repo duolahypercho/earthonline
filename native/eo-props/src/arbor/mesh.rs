@@ -837,12 +837,14 @@ pub fn build_forms_with(taxon: Taxon, variant: usize, flags: &CookFlags) -> Resu
     let optics = cards.of(taxon);
     let ez = EzData::get()?;
     let clearance = ez.street.min_leaf_clearance_m;
-    let sk = if flags.arbor2 { super::grow2::grow(sp, variant, optics.card_m, clearance) } else { grow(sp, variant, optics.card_m) };
+    let sk = if flags.arbor2 { super::grow2::grow(sp, variant, optics.card_m, clearance, flags.arbor_fit) } else { grow(sp, variant, optics.card_m) };
     let bark = [ez.bark.u0, ez.bark.v0, ez.bark.u1, ez.bark.v1];
     let height = sk.env.y1;
     let flare_phase = (variant as f64) * 1.3 + taxon as usize as f64 * 0.7;
+    // (`--arbor-fit`) the near cards no larger than the species' true leaf
+    let true_leaf = if flags.arbor_fit { super::fit::true_leaf_scale(sp, optics) } else { None };
     // the leaves' crown: its cards ranked, those under the walk's leaf clearance gone
-    let crown = Crown::new(&sk, optics, sp, ez);
+    let crown = Crown::new(&sk, optics, sp, ez, true_leaf);
     let size = SizeClass::of_height(height);
     let mut forms = vec![];
     for level in LEVELS {
@@ -860,7 +862,7 @@ pub fn build_forms_with(taxon: Taxon, variant: usize, flags: &CookFlags) -> Resu
             leaf_light: sk.leaf_light,
             card_on: vec![],
         });
-        let hung_crown = hung.as_ref().map(|h| Crown::new(h, optics, sp, ez));
+        let hung_crown = hung.as_ref().map(|h| Crown::new(h, optics, sp, ez, true_leaf));
         let (mut out, wood) = if let Some(sel) = &sel {
             let mut out = FormOut::default();
             let wood = wood2(&mut out, &sk, tr, bark, height, flare_phase, level, sel);

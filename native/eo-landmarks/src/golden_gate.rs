@@ -444,7 +444,7 @@ pub fn plan<'a>(js: &LandmarksJs, site: &'a Site, ground: &dyn Fn(f64, f64) -> f
     let (ws, wn) = (g.way_ends["south"], g.way_ends["north"]);
     let c_south = site.chainage(ws[0], ws[1]);
     let c_north = site.chainage(wn[0], wn[1]);
-    let road_lift = js.default_road_lift_m;
+    let road_lift = eo_data::one_ground::on_street(js.default_road_lift_m); // (`--one-ground`: the street's datum)
     // At an abutment the bare-earth grid samples the slope beneath the road.
     let (y_south, y_north) = if suspension::features().scale {
         (eo_data::bridge_survey::game_y(eo_data::bridge_survey::GATE_SOUTH_NAVD88_M), eo_data::bridge_survey::game_y(eo_data::bridge_survey::GATE_NORTH_NAVD88_M))

@@ -12,7 +12,7 @@ use std::io::Read;
 
 pub const PROPS_JS_GZ: &[u8] = include_bytes!("../data/props-js.json.gz");
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 pub struct TreeSurvey {
     pub stride: usize,
     pub forms: Vec<String>,
@@ -24,6 +24,11 @@ pub struct TreeSurvey {
     pub bounds: Bounds,
     pub data: Vec<i32>,
     pub source: Value,
+    /// (`--inventory-trees`) the export's own trees when the inventory's are appended after
+    /// them (`inventory_trees::append`): every list id from this one on is appended. None:
+    /// the list as exported.
+    #[serde(skip)]
+    pub exported: Option<usize>,
 }
 
 #[derive(Deserialize, Clone, Copy)]
@@ -99,6 +104,13 @@ impl JsProps {
         let mut p = Self::from_gz(PROPS_JS_GZ)?;
         crate::props_v2::apply(&mut p.street_props); // street props v2 (eo-app `--no-street-props-v2`)
         crate::signal_models::apply(&mut p.street_props); // the signal heads (eo-app `--no-signal-models`)
+        // (`--inventory-trees`) the current inventory's trees the export lacks, after its own and
+        // before the ground-plan scale (as packed). Off, or unreadable: the list as exported.
+        if crate::inventory_trees::enabled()
+            && let Err(e) = crate::inventory_trees::apply(&mut p.trees)
+        {
+            eprintln!("inventory trees: {e:#}; the list as exported");
+        }
         // groundscale (the street size, 1.25 by default): the surveyed trees and sign
         // posts stand at their scaled positions (decimetre integers, as packed).
         let gs = eo_data::groundscale::scale();

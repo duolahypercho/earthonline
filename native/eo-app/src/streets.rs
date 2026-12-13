@@ -66,7 +66,37 @@ pub fn spawn(plan: JoinHandle<Result<(StreetOptions, StreetCity, eo_street::Plan
             }
             Outcome::Uncached => eprintln!("startup: street world {ms:.0} ms after its plan"),
         }
-        Ok(Arc::new(w))
+        if eo_street::gutter_pan() {
+            // `--gutter-pan`: every carriageway run's section reads these options; the
+            // runs drawn with a kerb on at least one side are the ones it reshapes.
+            let kerbed = w.plan.entries.iter().filter(|e| e.walks[0] > 0.0 || e.walks[1] > 0.0).count();
+            eprintln!(
+                "gutter-pan: on; gutter {:.4} m wide, {:.4} m deep, road lift {:.4} m, footway lift {:.4} m; {kerbed} of {} carriageway runs kerbed",
+                w.o.gutter_width,
+                w.o.gutter_depth,
+                w.o.road_lift,
+                w.o.footway_lift,
+                w.plan.entries.len()
+            );
+        }
+        // (`--street-relief`) which ground the street world stands behind its walks
+        match eo_street::ground::measured_relief() {
+            Some((_, id)) => eprintln!("street relief: the measured ground behind walks ({id})"),
+            None => eprintln!("street relief: off (the cut slope behind walks)"),
+        }
+        let w = Arc::new(w);
+        if w.o.streetscape {
+            // Kick off Phase I `CityStreetTopology` immediately in the background so it
+            // overlaps with `KitSet::prepare`, `StreetSet::prepare`, and `build_scene` instead
+            // of stalling `street_job.join()`; any early reader coalesces on the shared build lock.
+            // (The street world cache holds no topology: a cached world builds it here too.)
+            let w_bg = w.clone();
+            let city_bg = city.clone();
+            std::thread::spawn(move || {
+                w_bg.prebuild_streetscape_topology(Some(&city_bg));
+            });
+        }
+        Ok(w)
     })
 }
 
@@ -160,7 +190,10 @@ pub fn install_semantics_provider() {
 pub fn prepare(world: Arc<StreetWorld>, group_base: u32, authored: &mut AuthoredSet, city: &City, palette: Option<StreetPalette>) -> (StreetSet, StreetStatic, Vec<Skirt>) {
     cc0_survey(city); // before any street tile places its decals
     install_semantics_provider(); // before any street tile cooks semantics (`--streetscape` + `--streetscape-look`)
-    eo_render::street::set_smooth_carriageway(crate::street_pbr()); // (`--street-pbr`) before any street tile is cooked
+    // before any street tile is cooked: the carriageway's normals smoothed in every mode
+    // (`--no-smooth-carriageway`: only with a literal `--street-pbr`, as before)
+    eo_render::street::set_smooth_carriageway(eo_render::street_render::smooth_carriageway() || crate::street_pbr());
+    eprintln!("{}", eo_render::street_render::describe());
     let t = std::time::Instant::now();
     let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(16);
     let (set, st) = StreetSet::prepare(world.clone(), group_base, palette, threads);

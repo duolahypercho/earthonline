@@ -609,6 +609,23 @@ pub const CAM_SUNLIT_SHARE: [f64; 2] = [0.10, 0.30];
 /// comes down. INFERRED from the play look at 12:30 on Hayes Street: held, the sunlit
 /// asphalt's base sits about 0 EV and its leaf shade's about -2.5 EV.
 pub const CAM_SUNLIT_SHADE_EV: [f64; 2] = [-2.5, -0.5];
+/// (`--true-dark`, plan LI0.2) one exposure for the whole frame: the camera's terms that expose
+/// parts of one frame differently, or put light under the frame, go to none. The meter, the
+/// exposure and the display curve stay (a camera is allowed: plan law 1).
+/// - LIGHT-LEDGER(local-exposure): the local exposure's compression of the shadows and the
+///   highlights, its highlight expansion and its detail gain (`cam0.xy`, `cam4.x`, `cam3.z`: 1, none);
+/// - LIGHT-LEDGER(sunlit-hold-giveback): the sunlit meter's hold, whose local exposure gives the
+///   shade back what the hold took (`cam8.z`: 0, so the meter is the whole frame's);
+/// - LIGHT-LEDGER(veiling-floor): the lens's veiling glare as a floor under every pixel (`cam5.x`: 0).
+pub fn true_dark_camera(u: &mut CineUniform) {
+    u.cam0[0] = 1.0;
+    u.cam0[1] = 1.0;
+    u.cam3[2] = 1.0;
+    u.cam4[0] = 1.0;
+    u.cam5[0] = 0.0;
+    u.cam8[2] = 0.0;
+}
+
 /// `--shade-balance` (with `--white-balance`): a second, local balance for the shade's light. The
 /// meter also takes the mean chromaticity of the frame's shaded surfaces (`CAM_SHADE_BAL_EV` at
 /// the hour's exposure) and of its sunlit ones (`CAM_SUNLIT_EV`), each a grey world as the white
@@ -653,6 +670,7 @@ pub const CAM_PHOTO_METER_EV: f64 = 0.5;
 /// (the sun cut to a tenth, measured on the Long Bridge St card: probe 11 against the
 /// physical sun) up to its key; the model's 1.3 EV stopped short and left it dark and flat
 /// (the day keys +0.5 and +1.0 EV drew the same frame). The night's lift is kept.
+/// LIGHT-LEDGER(day-meter-lift) (a whole-frame camera: kept under `--true-dark`, decision B2).
 pub const CAM_PHOTO_METER_LIFT_EV: f64 = 2.5;
 
 /// (`--photo-meter`) the day key, `EO_CAM_METER_EV` when set (a tuning sweep), else `CAM_PHOTO_METER_EV`.
@@ -2120,6 +2138,14 @@ fn later_wgsl() -> String {
         f(CAM_TONE_SHADE_EV[1]),
     );
     o += &format!("const SF_CAM_WB_LUMA: bool = {};\n", bits & CAM_BIT_WB_LUMA != 0);
+    // (`--one-camera`, CA1) one metered camera with a plain response (one_camera.rs).
+    o += &crate::one_camera::wgsl(crate::one_camera::enabled());
+    // (`--sensor-noise`, with `--one-camera`) the sensor's noise in place of the grain (sensor_noise.rs).
+    o += &crate::sensor_noise::wgsl(crate::sensor_noise::enabled());
+    // (`--camera-colour`) the camera's colour rendering after the grade (camera_colour.rs).
+    o += &crate::camera_colour::wgsl(crate::camera_colour::enabled());
+    // (`--camera-curve`) one display tone curve on the lightness, after the colour (camera_curve.rs).
+    o += &crate::camera_curve::wgsl(crate::camera_curve::enabled());
     o += &format!(
         "const SF_CAM_SHADE_BAL: bool = {};\nconst CAM_SHADE_BAL_EV: vec2<f32> = vec2<f32>({}, {});\nconst CAM_SHADE_BAL_PX_EV: vec2<f32> = vec2<f32>({}, {});\nconst CAM_SHADE_BAL_DEGREE: f32 = {};\nconst CAM_SHADE_BAL_LIMIT: f32 = {};\n",
         bits & CAM_BIT_SHADE_BAL != 0,
@@ -2786,6 +2812,14 @@ impl CineGpu {
         if camera && station_indoor > 0.0 {
             u.apply_station_indoor(station_indoor);
         }
+        if camera && eo_look::light_truth::light_truth().true_dark {
+            true_dark_camera(&mut u);
+        }
+        // (`--luminance-view`, plan LI0.5) the scene's log2 luminance in place of the picture
+        // (look_cine_camera.wgsl `cine_camera`, `cam2.z` > 1.5: before the meter and the curve).
+        if camera && eo_look::light_truth::light_truth().luminance_view {
+            u.cam2[2] = 2.0;
+        }
         // (`--npc-hero`) the portrait focus in the bloom's spare words (look_cine_camera.wgsl `cam_coc`).
         if camera && crate::look::shader_features().portrait_dof {
             if let Some((focus_m, f_num)) = *self.portrait_dof.lock().unwrap() {
@@ -3204,6 +3238,23 @@ mod tests {
             let flare = bits & CAM_BIT_FLARE != 0;
             assert_eq!(post.contains("var<storage, read> cam_stars"), flare);
             assert_eq!(camera_compute_source().contains("var<storage, read_write> cam_stars"), flare);
+            // (`--one-camera`, CA1) the pass and the meter validate with it on as well.
+            let off = crate::one_camera::wgsl(false);
+            assert!(post.contains(&off) && camera_compute_source().contains(&off));
+            validate("look_cine.wgsl + camera, --one-camera", &post.replace(&off, &crate::one_camera::wgsl(true)));
+            validate("cine_camera.wgsl, --one-camera", &camera_compute_source().replace(&off, &crate::one_camera::wgsl(true)));
+            // (`--sensor-noise`, with `--one-camera`) and with the sensor's noise on as well.
+            let sn_off = crate::sensor_noise::wgsl(false);
+            assert!(post.contains(&sn_off));
+            validate("look_cine.wgsl + camera, --one-camera --sensor-noise", &post.replace(&off, &crate::one_camera::wgsl(true)).replace(&sn_off, &crate::sensor_noise::wgsl(true)));
+            // (`--camera-colour`) and with the camera's colour rendering on.
+            let cc_off = crate::camera_colour::wgsl(false);
+            assert!(post.contains(&cc_off));
+            validate("look_cine.wgsl + camera, --camera-colour", &post.replace(&cc_off, &crate::camera_colour::wgsl(true)));
+            // (`--camera-curve`) and with the display tone curve on as well.
+            let cu_off = crate::camera_curve::wgsl(false);
+            assert!(post.contains(&cu_off));
+            validate("look_cine.wgsl + camera, --camera-colour --camera-curve", &post.replace(&cc_off, &crate::camera_colour::wgsl(true)).replace(&cu_off, &crate::camera_curve::wgsl(true)));
             let src = format!("{}\n{}\n{}", crate::wgsl!("sky_common.wgsl"), bloom_wgsl(true), crate::wgsl!("sky_bloom.wgsl"));
             assert!(src.contains(&format!("const SF_CAM_HALATION: bool = {};", bits & CAM_BIT_HALATION != 0)));
             validate("sky_bloom.wgsl + camera", &src);

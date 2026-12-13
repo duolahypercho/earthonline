@@ -92,7 +92,7 @@ fails      eo-player      test:integration  structures::a_car_left_on_a_deck_is_
 fails      eo-player      test:integration  structures::the_same_inputs_give_the_same_car_on_a_deck  # finds no freeway route over the decks
 fails      eo-player      test:integration  structures::with_structures_two_worlds_stream_the_same_tiles_into_the_same_handles  # finds no freeway route over the decks
 fails      eo-player      test:integration  tunnels::stacked_and_forked_highway_tunnels_have_room_for_a_vehicle  # solid ground through OSM way 167952621 at station 77.0
-fails      eo-props       lib               streetscape_hook_tests::streetscape_zone_hook_stays_inert_when_off_and_supplies_bands_when_on  # --streetscape drops 6 of 218 Hero Corridor trees
+fails      eo-props       lib               streetscape_hook_tests::streetscape_zone_hook_stays_inert_when_off_and_supplies_bands_when_on  # --streetscape places 216 Hero Corridor trees against 212 off, and 275 meters against 285
 fails      eo-props       test:integration  off_fingerprint::the_tile_plans_round_the_cards_match_main  # with --npc-life off the tile plans differ from main's
 fails      eo-props       test:integration  shared_poles::lamps_share_trolley_poles_and_joints_stand_one_station  # a lamp light has no post at its base
 fails      eo-props       test:integration  signal_poles_round4::round4_lowered_level_arms_and_ramp_junctions  # panics on a missing value (Option::unwrap on None)
@@ -113,8 +113,7 @@ fails      eo-sim         test:integration  off_fingerprint::defaults_at_soma_ma
 fails      eo-sim         test:integration  off_fingerprint::play_look_population_at_the_cards_matches_main  # with the life switches off the play-look population leaves main's sequence
 fails      eo-street      test:integration  geometry_gate::the_street_geometry_holds_its_scorecard  # the street geometry scorecard regressed
 fails      eo-street      test:integration  geometry_gate_ground_level::the_street_geometry_holds_its_scorecard_with_ground_level  # the street geometry scorecard regressed with ground level on
-fails      eo-street      test:integration  surface::streetscape_citywide_edge_cases_solve_cleanly_with_signals_and_zero_pokes  # tile (31, 16) does not solve through segment-AABB ingest
-fails      eo-street      test:integration  surface::streetscape_surface_is_closed_zero_fights_and_populates_semantics  # 34 footway holes in 27078
+fails      eo-street      test:integration  surface::streetscape_surface_is_closed_zero_fights_and_populates_semantics  # 2 fighting probes of 128058 (a junction pad over a gutter, a carriageway over a kerb ramp, 6 mm apart); also 241 holes, 116 footway holes in 27078
 fails      eo-street      test:integration  surface::taraval_shared_mouth_has_one_continuous_carriageway  # panics on a missing value (Option::unwrap on None)
 fails      eo-structures  test:integration  joins::full_city_highways_and_bridge_wheel_tracks_are_continuous  # 6 of 356 structure chains are neither built nor landmarks
 fails      eo-structures  test:integration  joins::the_joins_rescue_what_they_should_lose_nothing_and_leave_the_street_no_worse  # no carriageway at the Saint Charles Avenue probe

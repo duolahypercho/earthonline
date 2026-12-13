@@ -1307,11 +1307,13 @@ pub fn cine_lamps_wgsl(on: bool) -> String {
         lamp_spread_enabled(),
     );
     src += &crate::agents::car_lamps_wgsl(); // (`--car-lamps`) the cars' rear lamps, compiled out without it
-    if on {
-        // (stage L3) the streak lights' pick (sky.rs `streaks_pipe`)
+    let sf = crate::look::shader_features();
+    let streaks_on = on || (sf.lamp_streaks && (sf.street & crate::look::STREETSCAPE_LOOK) != 0);
+    if streaks_on {
+        // (stage L3 / `--streetscape-look`) the streak lights' pick (sky.rs `streaks_pipe`)
         src += &format!("const LT_STREAK_CAP: u32 = {STREAK_CAP}u;\n");
         src += crate::wgsl!("sky_streaks.wgsl");
-        if crate::look::shader_features().lamp_streaks {
+        if sf.lamp_streaks {
             src += &crate::sky_reflect::lamp_streaks_gather_wgsl(); // (`--lamp-streaks`, the reflect track)
         }
     }
@@ -1387,8 +1389,11 @@ impl SkyGpu {
         });
         let lamp_map_view = lamp_map.create_view(&wgpu::TextureViewDescriptor::default());
         // (COPY_SRC: the light shadows' tests read the frame's lights, light_shadow.rs)
-        // (`--lamp-streaks`, the reflect track) the cars' rear lamps' records past the cap, only with it compiled in.
-        let lamp_streaks = crate::look::shader_features().cinematic && crate::look::shader_features().lamp_streaks;
+        // (`--lamp-streaks`, the reflect track & `--streetscape-look` wet taillight streaks)
+        // the cars' rear lamps' records past the cap, only with streaks compiled in.
+        let sf_init = crate::look::shader_features();
+        let streaks_compiled = sf_init.cinematic || (sf_init.lamp_streaks && (sf_init.street & crate::look::STREETSCAPE_LOOK) != 0);
+        let lamp_streaks = streaks_compiled && sf_init.lamp_streaks;
         let rear = if lamp_streaks { crate::sky_reflect::lamp_streak_lamps() } else { 0 };
         let frame_lights = buffer("sky-frame-lights", (FRAME_LIGHT_CAP as u64 + rear) * 64, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
         let sprites = buffer("sky-sprites", SPRITE_CAP as u64 * 64, wgpu::BufferUsages::STORAGE);
@@ -1396,8 +1401,8 @@ impl SkyGpu {
         let counter = buffer("sky-light-counter", 32, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC);
         let ncl = (CLUSTERS[0] * CLUSTERS[1] * CLUSTERS[2]) as u64;
         // (COPY_SRC: the shop lights' tests and cards read the clusters, `lights_readback`)
-        // (`--look cinematic`, stage L3) the streak lights' count and indices after the clusters, only with the look compiled in.
-        let streak_words = if crate::look::shader_features().cinematic { 1 + STREAK_CAP as u64 } else { 0 };
+        // (`--look cinematic`, stage L3 / `--streetscape-look`) the streak lights' count and indices after the clusters.
+        let streak_words = if streaks_compiled { 1 + STREAK_CAP as u64 } else { 0 };
         // (`--lamp-streaks`) the cars' rear lamps' indices after them, only with both compiled in.
         let streak_words = streak_words + rear;
         let clusters = buffer("sky-clusters", (ncl * (1 + CLUSTER_CAP as u64) + streak_words) * 4, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC);
@@ -1483,9 +1488,9 @@ impl SkyGpu {
             compute("lights_shops", &ll, &lm, "lights_shops"), // (`--shop-light`, `--neon-lights`)
             compute("lights_rank", &ll, &lm, "lights_rank"),   // deterministic nearest-first order
         ];
-        let streaks_pipe = crate::look::shader_features().cinematic.then(|| compute("lights_streaks", &ll, &lm, "lights_streaks"));
+        let streaks_pipe = streaks_compiled.then(|| compute("lights_streaks", &ll, &lm, "lights_streaks"));
         // (`--lamp-streaks`) the cars' rear lamps' pick, after the streaks' (sky_lamp_streaks.wgsl)
-        let lamp_streaks_pipe = (crate::look::shader_features().cinematic && crate::look::shader_features().lamp_streaks).then(|| compute("lights_lamp_streaks", &ll, &lm, "lights_lamp_streaks"));
+        let lamp_streaks_pipe = lamp_streaks.then(|| compute("lights_lamp_streaks", &ll, &lm, "lights_lamp_streaks"));
 
         // Cloud noise (once).
         let (vol_src, noise_src) = crate::wgsl!("sky_volume.wgsl").split_once("// ---- noise module").expect("noise marker");
@@ -2902,7 +2907,48 @@ impl SkyGpu {
             Some(d) => { let g = d.ground_light(); [g[0] as f32, g[1] as f32, g[2] as f32, 1.0] }
             None => [0.0; 4],
         };
-        s.atmo_medium = [[atmo_m[0], atmo_m[1], atmo_m[2], 0.0], atmo_s, atmo_r, atmo_o, atmo_g];
+        // (`--sky-fit`, eo-look `features::sky_fit`) w's bit 2: the clear sky's distribution held
+        // inside the CIE clear skies (sky_atmo_luts.wgsl `at_fit_on`), with the physical daylight
+        // whose own tables take the same fit (eo-look `Tables::fit`).
+        // w's fraction carries the fit's level (`Tables::fit_norm`, the dome's horizontal
+        // illuminance kept) as 0.2 x (level - 0.5), under 0.25 so `u32(w + 0.5)` still reads the bits.
+        let atmo_g = if daylight.is_some() && o.phys_sky && eo_look::features::sky_fit() {
+            let ground = if atmo_g[3] > 0.5 { [atmo_g[0] as f64, atmo_g[1] as f64, atmo_g[2] as f64] } else { [0.0; 3] };
+            let sun = [m.sun.x as f64, m.sun.y as f64, m.sun.z as f64];
+            let level = sky_fit_level(&atm, ground, sun, cam.eye.y.max(1.0) as f64);
+            [atmo_g[0], atmo_g[1], atmo_g[2], atmo_g[3] + 2.0 + sky_fit_level_code(level)]
+        } else {
+            atmo_g
+        };
+        // (`--overcast-measured`, eo-look `features::overcast_measured`) w's bit 4: the resolve
+        // leaves a dry overcast sky at the luminance the deck and the meter give it
+        // (sky_resolve.wgsl `rs_overcast_measured`, no display lift of the sky pixels).
+        let atmo_g = if eo_look::features::overcast_measured() {
+            overcast_measured_report(f.model.sun.altitude_deg, terms.weather.profile.overcast, terms.weather.profile.beam, terms.weather.wetness);
+            [atmo_g[0], atmo_g[1], atmo_g[2], atmo_g[3] + 4.0]
+        } else {
+            atmo_g
+        };
+        // (`--deck-law`, eo-look `features::deck_law`) w's bit 8: a dry continuous deck seen from
+        // under it is drawn from its optical depth under the CIE overcast law (sky_volume.wgsl
+        // `vol_deck_law_on`), at the zenith luminance the ground's sky light (`amb_top`) gives.
+        let atmo_g = if eo_look::features::deck_law() {
+            deck_law_report(m.sun.altitude_deg, w.profile.overcast, w.wetness, amb_top, o.volumetric_clouds);
+            [atmo_g[0], atmo_g[1], atmo_g[2], atmo_g[3] + 8.0]
+        } else {
+            atmo_g
+        };
+        // (`--spectral-air`, eo-look `features::spectral_air`) w's bit 16: the clear air's aerial
+        // perspective per colour channel (sky_volume.wgsl `vol_spectral_air_on`, sky_resolve.wgsl
+        // `rs_spectral_air_on`, landmarks_wire.wgsl `lm_spectral_air_on`): Koschmieder in each
+        // channel with the tables' Rayleigh and the aerosol's Angstrom law (`atmo_r`, `atmo_s`).
+        let atmo_g = if eo_look::features::spectral_air() {
+            spectral_air_report(&atm, m.sun.altitude_deg, cam.eye.y as f64);
+            [atmo_g[0], atmo_g[1], atmo_g[2], atmo_g[3] + 16.0]
+        } else {
+            atmo_g
+        };
+        s.atmo_medium =[[atmo_m[0], atmo_m[1], atmo_m[2], 0.0], atmo_s, atmo_r, atmo_o, atmo_g];
         let atmo_r0 = 6360.0_f32 + cam.eye.y.max(1.0) * 0.001_f32;
         s.atmo_view_key = Some((s.atmo_medium, [(m.sun.x as f32).to_bits(), (m.sun.y as f32).to_bits(), (m.sun.z as f32).to_bits()], atmo_r0.to_bits()));
         // (`--haze-medium`) how much the cinematic haze is the tables' medium: the physical
@@ -2936,7 +2982,14 @@ impl SkyGpu {
         s.frame_bloom = glare > 0.;
         let (strength, radius) = (0.26, 0.22);
         let mw = if cine { eo_look::cinematic::grade::bloom_weights().map(|v| v as f32) } else if photo { eo_look::tone::PHOTO_BLOOM_WEIGHTS.map(|v| v as f32) } else { [1.0, 0.8, 0.6, 0.4, 0.2].map(|fv: f64| ((fv + (1.2 - fv - fv) * radius) * strength) as f32) };
-        let lamp_k = terms.lamp_units_per_lux;
+        // LIGHT-LEDGER(lamp-night-scale): the emitters' units per lux is the night rig's,
+        // about 800 x the daylight's (eo-sky `night::lamp_units_per_lux` against
+        // `photometry::lux_per_unit`); `--one-lux-scale` takes the daylight's while the sun is up.
+        let lamp_k = if eo_look::light_truth::light_truth().one_lux_scale {
+            eo_sky::night_photometry::emitter_units_per_lux(terms.lamp_units_per_lux, terms.lamps_on)
+        } else {
+            terms.lamp_units_per_lux
+        };
         let lamps_on = if o.lights { terms.lamps_on } else { 0.0 };
         // (`--shop-light`, `--neon-lights`) the shop windows' and glowing neon signs' lights, once
         // placed: lit with the rooms behind kit glass (rooms.rs `drive`'s dusk), at the lamps' units per candela.
@@ -3150,22 +3203,28 @@ impl SkyGpu {
         // night's ~1.6 lux calibration (`lamp_k`). Ramp smoothly on a log (EV) scale from
         // daytime physical units/lux to night's `lamp_k` as `terms.lamps_on` rises at dusk
         // so wet-weather daytime headlamps shade physically instead of blasting ~400x too bright.
-        let day_k = (1.0 / eo_sky::photometry::lux_per_unit()).min(lamp_k);
+        // (the headlamps keep their own ramp from the night rig's scale, `--one-lux-scale` or not)
+        let veh_night_k = terms.lamp_units_per_lux;
+        let day_k = (1.0 / eo_sky::photometry::lux_per_unit()).min(veh_night_k);
         let night_t = terms.lamps_on.clamp(0.0, 1.0);
         let veh_k = if night_t >= 1.0 {
-            lamp_k
+            veh_night_k
         } else if night_t <= 0.0 {
             day_k
         } else {
-            day_k.powf(1.0 - night_t) * lamp_k.powf(night_t)
+            day_k.powf(1.0 - night_t) * veh_night_k.powf(night_t)
         };
         let props_flags = (tiles_any as u32) | ((o.neon_lights as u32) << 1) | (((o.shop_light >= 2) as u32) << 2) | ((o.vehicle_signal_lights as u32) << 3);
         let tail_streak_k = if o.lamp_streaks {
             let night_tail = lamp_k * veh * lamps_on;
-            // (`--photoreal`) In daytime overcast/drizzle/rain (`u.wet[0] > 0.12`, `veh > 0`),
-            // modern LED taillights and brake lamps cast vivid crimson streaks on wet asphalt
-            // even while streetlamps remain off (`lamps_on == 0`).
-            let day_tail = if crate::look::shader_features().photoreal && u.wet[0] > 0.12 && veh > 0.0 {
+            // (`--photoreal` / `--streetscape-look`) In daytime overcast/drizzle/rain (`u.wet[0] > 0.12`,
+            // `veh > 0`), modern LED taillights and brake lamps cast subtle crimson streaks on wet
+            // asphalt even while streetlamps remain off (`lamps_on == 0`).
+            let sf_now = crate::look::shader_features();
+            let day_tail = if (sf_now.photoreal || (sf_now.street & crate::look::STREETSCAPE_LOOK) != 0)
+                && u.wet[0] > 0.12
+                && veh > 0.0
+            {
                 day_k * 13.0 * (u.wet[0] as f64).clamp(0.0, 1.0) * veh
             } else {
                 0.0
@@ -3335,13 +3394,14 @@ impl SkyGpu {
         pass.dispatch_workgroups(FRAME_LIGHT_CAP.div_ceil(64), 1, 1);
         pass.set_pipeline(&self.lights_pipes[2]);
         pass.dispatch_workgroups(ncl, 1, 1);
-        // (`--look cinematic`, stage L3) the streak lights, after the clusters
-        if let (Some(p), true) = (&self.streaks_pipe, s.opts.cinematic) {
+        // (`--look cinematic`, stage L3 / `--streetscape-look` wet streaks) the streak lights, after the clusters
+        let ssl_streaks = s.opts.lamp_streaks && (crate::look::shader_features().street & crate::look::STREETSCAPE_LOOK) != 0;
+        if let (Some(p), true) = (&self.streaks_pipe, s.opts.cinematic || ssl_streaks) {
             pass.set_pipeline(p);
             pass.dispatch_workgroups(1, 1, 1);
         }
         // (`--lamp-streaks`) the cars' rear lamps after them (none written while the switch is off)
-        if let (Some(p), true) = (&self.lamp_streaks_pipe, s.opts.cinematic) {
+        if let (Some(p), true) = (&self.lamp_streaks_pipe, s.opts.cinematic || ssl_streaks) {
             pass.set_pipeline(p);
             pass.dispatch_workgroups(1, 1, 1);
         }
@@ -3761,6 +3821,10 @@ impl SkyGpu {
                 let view = base || s.atmo_view_built != s.atmo_view_key;
                 if view {
                     s.atmo_view_built = s.atmo_view_key;
+                    // (`--sky-fit`) the reach counter: what the fit moved in this table
+                    if let Some((med, sun, r0)) = s.atmo_view_key.filter(|k| (k.0[4][3] + 0.5) as u32 & 2 != 0) {
+                        sky_fit_report(&med, sun.map(f32::from_bits), f32::from_bits(r0));
+                    }
                 }
                 let ap = o.ap_lut && (base || s.ap_built != s.atmo_view_key);
                 if ap {
@@ -4298,6 +4362,35 @@ mod tests {
         assert!(marine.profile.marine > 0.0, "Marine preset must carry coastal marine-layer extinction");
     }
 
+    /// (`--sky-fit`) the atmosphere tables' module as `SkyGpu::new` builds it (sky_common +
+    /// sky_atmo + sky_atmo_luts) parses and validates; sky_atmo.wgsl's helpers enter the
+    /// volume's module too (the test below).
+    /// (`--deck-law`) the shader's constants are the ones computed from their sources.
+    #[test]
+    fn deck_law_constants_match_their_sources() {
+        let src = crate::wgsl!("sky_volume.wgsl");
+        let c = |name: &str| -> f64 {
+            let i = src.find(&format!("const {name}: f32 = ")).unwrap_or_else(|| panic!("{name}"));
+            let rest = &src[i + name.len() + 14..];
+            rest[..rest.find(';').unwrap()].trim().parse().unwrap()
+        };
+        assert!((deck_law::k1() - deck_law::K1).abs() < 1e-4, "K1 {}", deck_law::k1());
+        assert!((c("VOL_DECK_K1") - deck_law::k1()).abs() < 1e-4);
+        assert_eq!((c("VOL_DECK_CIE_A"), c("VOL_DECK_CIE_B")), deck_law::CIE1);
+        assert!((c("VOL_DECK_TAU") - deck_law::tau_mean()).abs() < 1e-3, "tau {}", deck_law::tau_mean());
+        assert!((c("VOL_DECK_SIGMA") - deck_law::sigma()).abs() < 1e-4, "sigma {}", deck_law::sigma());
+        assert_eq!(c("VOL_DECK_G"), deck_law::G);
+        assert!((c("VOL_DECK_CELL_MEAN") - deck_law::cell_mean()).abs() < 2e-4, "cell mean {}", deck_law::cell_mean());
+        // the standard's own shape: a third of the zenith at the horizon
+        assert!((1.0 / deck_law::gradation_zenith() - 0.335).abs() < 0.001);
+    }
+
+    #[test]
+    fn sky_atmo_luts_shader_validates() {
+        let src = format!("{}\n{}\n{}", crate::wgsl!("sky_common.wgsl"), crate::wgsl!("sky_atmo.wgsl"), crate::wgsl!("sky_atmo_luts.wgsl"));
+        let _ = validate_wgsl("sky_atmo_luts.wgsl", &src);
+    }
+
     #[test]
     fn sky_volume_clouds_and_resolve_shaders_validate_and_respect_bindings() {
         let (vol_src, _) = crate::wgsl!("sky_volume.wgsl").split_once("// ---- noise module").expect("noise marker");
@@ -4444,6 +4537,74 @@ mod tests {
         let ext_km = eo_sky::frame::CLEAR_DAY_AOD_550 + 0.0137; // + Rayleigh at 550 nm (/km, sea level)
         let v_km = 3.912 / ext_km;
         assert!((36.0..42.0).contains(&v_km), "{v_km}");
+    }
+
+    /// (`--spectral-air`) the resolve's copies of the cinematic haze's height law equal the
+    /// volume's; the volume, the resolve and the bridge wires validate with the law's bit read;
+    /// and over the measured clear day the law moves the colours the way Koschmieder per channel
+    /// does: the in-scatter bluer than the luminance law's near, the same at the horizon, and the
+    /// light let through warmer.
+    #[test]
+    fn spectral_air_mirrors_the_volume_validates_and_follows_koschmieder() {
+        let vol = crate::wgsl!("sky_volume.wgsl");
+        let rs = crate::wgsl!("sky_resolve.wgsl");
+        let wire = crate::wgsl!("landmarks_wire.wgsl");
+        let konst = |src: &str, name: &str| -> f32 {
+            let line = src.lines().find(|l| l.trim_start().starts_with(&format!("const {name}: f32 = "))).unwrap_or_else(|| panic!("{name}"));
+            line.split('=').nth(1).unwrap().trim().trim_end_matches(';').parse().unwrap()
+        };
+        for (r, v) in [("RS_AIR_HAZE_DEAD_M", "VOL_CINE_HAZE_DEAD_M"), ("RS_AIR_HAZE_H_M", "VOL_CINE_HAZE_H_M"), ("RS_AIR_GOLDEN_GAIN", "VOL_CINE_GOLDEN_GAIN")] {
+            assert_eq!(konst(rs, r), konst(vol, v), "{r} vs {v}");
+        }
+        for src in [vol, rs, wire] {
+            assert!(src.contains("(u32(skyu.atmo_g.w + 0.5) & 16u) != 0u"), "the law's bit");
+        }
+        // the three-channel chroma correction: each shader's copy is the tables' (eo-look
+        // `atmosphere::RGB_CHROMA`, sky_atmo.wgsl `AT_RGB_CHROMA`), and each law uses it
+        let k = eo_look::atmosphere::RGB_CHROMA as f32;
+        for (src, name) in [(vol, "VOL_AIR_RGB_CHROMA"), (rs, "RS_AIR_RGB_CHROMA"), (wire, "LM_AIR_RGB_CHROMA"), (crate::wgsl!("sky_atmo.wgsl"), "AT_RGB_CHROMA")] {
+            assert_eq!(konst(src, name), k, "{name}");
+        }
+        assert!(vol.contains("ins_w = vol_spectral_air_ins(t, tl);"), "the volume's in-scatter");
+        assert!(rs.contains("ins_w = rs_spectral_air_ins(exp(-tau), tl);"), "the resolve's in-scatter");
+        assert!(rs.contains("(t - vec3<f32>(tlk)) * RS_AIR_RGB_CHROMA"), "the resolve's transmittance colour");
+        assert!(wire.contains("(vec3<f32>(tl) - t) * LM_AIR_RGB_CHROMA"), "the wires' in-scatter");
+        // the volume and the resolve in the play look's features (and none, and all)
+        let play = crate::look::ShaderFeatures { aaa_buildings: crate::look::AAA_ALL, cinematic: true, camera: true, camera_bits: crate::cine_post::CAM_BITS_ALL, taa_polish: true, far_haze: true, ..crate::look::ShaderFeatures::ALL };
+        let (vol_src, _) = vol.split_once("// ---- noise module").expect("noise marker");
+        for (name, f) in [("none", crate::look::ShaderFeatures::NONE), ("play", play), ("play + air lens", crate::look::ShaderFeatures { air_lens: true, ..play })] {
+            crate::look::with_shader_features(f, || {
+                let common = crate::look::look_common_source();
+                let (vm, _) = validate_wgsl(&format!("sky_volume ({name})"), &format!("{common}\n{vol_src}\n{}", crate::wgsl!("sky_clouds.wgsl")));
+                assert!(vm.entry_points.iter().any(|e| e.name == "vol_main"), "{name}");
+                let rs_src = format!("{common}\n{}", crate::look::sf_select(rs));
+                assert!(rs_src.contains("rs_spectral_air_chroma(dist, ray, vol.a)"), "{name}");
+                let (rm, _) = validate_wgsl(&format!("sky_resolve ({name})"), &rs_src);
+                assert!(rm.entry_points.iter().any(|e| e.name == "resolve_fs"), "{name}");
+            });
+        }
+        // the bridge wires, each way the overlay builds them (landmarks.rs)
+        for (joints, round, sky_vertex) in [(false, false, false), (true, true, true), (false, true, true)] {
+            let src = format!("{}\nconst LM_WIRE_JOINTS: bool = {joints};\nconst LM_WIRE_ROUND: bool = {round};\nconst LM_WIRE_AERIAL_VERTEX: bool = {sky_vertex};\n{}", crate::look::city_shader_source_wire(), wire);
+            let _ = validate_wgsl(&format!("landmarks_wire ({joints}, {round}, {sky_vertex})"), &src);
+        }
+        // the measured clear day at the waterfront's eye (AERONET 2011 day, Angstrom 1.0)
+        let atm = eo_look::atmosphere::Atmosphere::coastal_clear();
+        let ext = spectral_air_ext(&atm, 2.0);
+        assert!(ext[2] > ext[1] && ext[1] > ext[0], "{ext:?}");
+        let (near_ins, near_tr) = spectral_air_gain(ext, 2.0);
+        let (far_ins, _) = spectral_air_gain(ext, 200.0);
+        // near: the in-scatter's blue over its red well above the luminance law's 1, and the light let through warmer
+        assert!(near_ins[2] / near_ins[0] > 1.4, "{near_ins:?}");
+        assert!(near_tr[0] > 1.0 && near_tr[2] < 1.0, "{near_tr:?}");
+        // the horizon: every channel's air saturated, the horizon's own colour
+        assert!(far_ins.iter().all(|g| (g - 1.0).abs() < 0.01), "{far_ins:?}");
+        // the luminance of the air laid on is the luminance law's (the eye's brightness kept)
+        for d in [1.0, 3.0, 10.0] {
+            let (ins, _) = spectral_air_gain(ext, d);
+            let l = eo_look::math::luminance(ins);
+            assert!((l - 1.0).abs() < 1e-6, "{d} km: {l}");
+        }
     }
 
     #[test]
@@ -4762,4 +4923,257 @@ mod station_zone_tests {
             assert_eq!(enc.classify(bart_eye, &look_at(bart_eye, to_world(20.0, 0.0, -12.8))), UndergroundFrame::default());
         });
     }
+}
+
+/// (`--deck-law`) The deck law's reach, once per change of weather: the stratiform share it
+/// takes over (sky_clouds.wgsl `vc_stratus`: coverage 0.72 to 0.94, the volumetric clouds' path
+/// only), the dry share (rain keeps the march), and the zenith luminance it draws the deck at:
+/// pi x luminance(`amb_top`) / K1 (CIE type 1), in look units.
+fn deck_law_report(sun_alt_deg: f64, overcast: f64, wetness: f64, amb_top: [f64; 3], volumetric: bool) {
+    static LAST: std::sync::Mutex<Option<[i64; 3]>> = std::sync::Mutex::new(None);
+    let key = [(sun_alt_deg * 2.0) as i64, (overcast * 100.0) as i64, (wetness * 100.0) as i64];
+    {
+        let mut last = LAST.lock().unwrap();
+        if *last == Some(key) {
+            return;
+        }
+        *last = Some(key);
+    }
+    let l = eo_look::math::luminance(amb_top);
+    eprintln!(
+        "deck-law: sun el {sun_alt_deg:.1} deg, overcast {overcast:.2}, wetness {wetness:.2}, volumetric clouds {volumetric}: sky irradiance / pi {l:.4} -> deck zenith luminance {:.4} (look units), horizon {:.4}",
+        std::f64::consts::PI * l / deck_law::K1,
+        std::f64::consts::PI * l / deck_law::K1 / deck_law::gradation_zenith(),
+    );
+}
+
+/// (`--spectral-air`) The clear air's extinction per channel (1/km, red / green / blue at
+/// eo-look `atmosphere::CHANNEL_NM`) at a height (m): the tables' Rayleigh over its scale
+/// height, the aerosol (scattering and absorption at 550 nm x its Angstrom law) over the
+/// cinematic haze's dead band and the aerosol's scale height (sky_volume.wgsl
+/// `vol_cine_density_at`, with `--haze-medium` the tables' own).
+fn spectral_air_ext(atm: &eo_look::atmosphere::Atmosphere, h_m: f64) -> [f64; 3] {
+    let ray = (-h_m.max(0.0) / (atm.rayleigh_h_km * 1000.0)).exp();
+    let mie = (-(h_m - 20.0).max(0.0) / (atm.aerosol_h_km * 1000.0)).exp();
+    [0, 1, 2].map(|i| atm.rayleigh[i] * ray + (atm.aerosol_scat + atm.aerosol_abs) * mie * atm.aerosol_spectral[i])
+}
+
+/// (`--spectral-air`) Over a path of `d_km` through extinction `ext` (1/km): the in-scatter's
+/// colour against the luminance law's, (1 - T(lambda)) / (1 - T_lum), and the transmittance's,
+/// T(lambda) / T_lum (Rec. 709 luminance weights, as the shaders), each with the three-channel
+/// model's chroma correction about its luminance (eo-look `atmosphere::RGB_CHROMA`; the shaders'
+/// `VOL_AIR_RGB_CHROMA`, `RS_AIR_RGB_CHROMA`, `LM_AIR_RGB_CHROMA`).
+fn spectral_air_gain(ext: [f64; 3], d_km: f64) -> ([f64; 3], [f64; 3]) {
+    let k = eo_look::atmosphere::RGB_CHROMA;
+    let t = ext.map(|e| (-e * d_km).exp());
+    let tl = eo_look::math::luminance(t);
+    (t.map(|x| (1.0 - tl + (tl - x) * k) / (1.0 - tl).max(1e-9)), t.map(|x| (tl + (x - tl) * k) / tl.max(1e-9)))
+}
+
+/// (`--spectral-air`) The law's reach, once per change of the medium or the eye's height band:
+/// the clear air's extinction per channel at the eye and what the channels do over 1, 3 and
+/// 10 km of level path (the in-scatter's colour gain and the transmittance's), so a capture's
+/// log shows the switch on and its size.
+fn spectral_air_report(atm: &eo_look::atmosphere::Atmosphere, sun_alt_deg: f64, eye_y: f64) {
+    static LAST: std::sync::Mutex<Option<[i64; 4]>> = std::sync::Mutex::new(None);
+    let ext = spectral_air_ext(atm, eye_y);
+    let key = [(ext[1] * 1e5) as i64, (ext[2] * 1e5) as i64, (eye_y / 50.0) as i64, (sun_alt_deg / 5.0) as i64];
+    {
+        let mut last = LAST.lock().unwrap();
+        if *last == Some(key) {
+            return;
+        }
+        *last = Some(key);
+    }
+    let fmt = |v: [f64; 3]| format!("{:.2}/{:.2}/{:.2}", v[0], v[1], v[2]);
+    let parts: Vec<String> = [1.0, 3.0, 10.0]
+        .iter()
+        .map(|&d| {
+            let (ins, tr) = spectral_air_gain(ext, d);
+            format!("{d:.0} km in-scatter {} transmittance {}", fmt(ins), fmt(tr))
+        })
+        .collect();
+    eprintln!(
+        "spectral-air: sun el {sun_alt_deg:.1} deg, eye {eye_y:.0} m: clear-air extinction r/g/b {:.4}/{:.4}/{:.4} per km (visibility {:.0} km); {}",
+        ext[0],
+        ext[1],
+        ext[2],
+        3.912 / ext[1].max(1e-9),
+        parts.join("; ")
+    );
+}
+
+/// (`--deck-law`) The deck law's constants, computed from their sources; the shader's copies
+/// (sky_volume.wgsl `VOL_DECK_*`) are checked against these (the computations run in tests).
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) mod deck_law {
+    /// CIE S 011/E:2003 type 1 gradation (a, b).
+    pub const CIE1: (f64, f64) = (4.0, -0.7);
+    /// The type-1 dome's horizontal illuminance over its zenith luminance.
+    pub const K1: f64 = 2.44954;
+    /// Wood & Hartmann (2006), table 2 scene (a): mean LWP (g/m2) and mean^2 / variance.
+    pub const LWP_G_M2: f64 = 58.0;
+    pub const LWP_NU: f64 = 5.02;
+    /// Effective droplet radius (m), INFERRED (a typical marine stratocumulus value).
+    pub const R_EFF_M: f64 = 10e-6;
+    pub const G: f64 = 0.85;
+
+    pub fn phi(z: f64) -> f64 {
+        1.0 + CIE1.0 * (CIE1.1 / z.cos().max(1e-9)).exp()
+    }
+    /// phi(0): the zenith's gradation (the horizon is 1 / this).
+    pub fn gradation_zenith() -> f64 {
+        phi(0.0)
+    }
+    pub fn k1() -> f64 {
+        let n = 20000;
+        let dz = std::f64::consts::FRAC_PI_2 / n as f64;
+        (0..n).map(|i| {
+            let z = (i as f64 + 0.5) * dz;
+            phi(z) / phi(0.0) * z.cos() * z.sin() * dz
+        }).sum::<f64>() * 2.0 * std::f64::consts::PI
+    }
+    /// tau = 3 LWP / (2 rho_w r_e) (Stephens 1978).
+    pub fn tau_mean() -> f64 {
+        3.0 * LWP_G_M2 * 1e-3 / (2.0 * 1000.0 * R_EFF_M)
+    }
+    /// sigma of ln tau: CV_tau = 5/6 / sqrt(nu).
+    pub fn sigma() -> f64 {
+        let cv = 5.0 / 6.0 / LWP_NU.sqrt();
+        (1.0 + cv * cv).ln().sqrt()
+    }
+    pub fn t_diffuse(tau: f64) -> f64 {
+        1.0 / (1.0 + 0.5 * (1.0 - G) * tau)
+    }
+    /// The mean of T(tau) / T(tau mean) over the log-normal (Gauss-Hermite by a fine sum).
+    pub fn cell_mean() -> f64 {
+        let (tm, s) = (tau_mean(), sigma());
+        let n = 4000;
+        let (mut acc, mut wsum) = (0.0, 0.0);
+        for i in 0..n {
+            let z = -8.0 + 16.0 * (i as f64 + 0.5) / n as f64;
+            let w = (-0.5 * z * z).exp();
+            acc += w * t_diffuse(tm * (s * z - 0.5 * s * s).exp()) / t_diffuse(tm);
+            wsum += w;
+        }
+        acc / wsum
+    }
+}
+
+/// (`--sky-fit`) The fit's level as the fraction of `atmo_g.w`: 0.2 x (level - 0.5), held
+/// under 0.25 (levels 0.5 to 1.75; sky_atmo_luts.wgsl `at_fit_level` reads it back).
+fn sky_fit_level_code(level: f64) -> f32 {
+    (0.2 * (level - 0.5)).clamp(0.0, 0.2499) as f32
+}
+
+/// (`--sky-fit`) The level that keeps the fitted dome's horizontal illuminance (eo-look
+/// `Tables::fit_norm`) for the medium the GPU's tables take and its ground, an eye `eye_m`
+/// up. Kept while the sun stays within 0.05 deg of the sun it was taken for, the medium and
+/// the ground the same, and the eye within 10 m (the level moves slowly with each).
+fn sky_fit_level(atm: &eo_look::atmosphere::Atmosphere, ground: [f64; 3], sun: [f64; 3], eye_m: f64) -> f64 {
+    type Key = (eo_look::atmosphere::Atmosphere, [f64; 3], [f64; 3], f64);
+    static LAST: std::sync::Mutex<Option<(Key, f64)>> = std::sync::Mutex::new(None);
+    let sl = (sun[0] * sun[0] + sun[1] * sun[1] + sun[2] * sun[2]).sqrt().max(1e-9);
+    let s = sun.map(|v| v / sl);
+    if let Some(((a, g, ls, le), v)) = *LAST.lock().unwrap() {
+        if a == *atm && g == ground && (le - eye_m).abs() < 10.0 && ls[0] * s[0] + ls[1] * s[1] + ls[2] * s[2] > (0.05f64.to_radians()).cos() {
+            return v;
+        }
+    }
+    let t0 = std::time::Instant::now();
+    let v = eo_look::atmosphere::tables_fit(atm, 1.0, ground, true).fit_norm(s, eye_m);
+    static SAID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = SAID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    if n < 4 || n % 200 == 0 {
+        eprintln!("sky-fit: level x{v:.3} for the sun at el {:.2} deg (taken {:.2} ms, take {})", s[1].clamp(-1.0, 1.0).asin().to_degrees(), t0.elapsed().as_secs_f64() * 1e3, n + 1);
+    }
+    *LAST.lock().unwrap() = Some(((*atm, ground, s, eye_m), v));
+    v
+}
+
+/// (`--sky-fit`) The reach counter of the CIE clear-sky fit: each time the sky-view
+/// table is built with the fit for a sun more than half a degree from the last one
+/// reported, the CPU's mirror of the table (eo-look `Tables::sky_radiance_raw` and
+/// `atmosphere::cie_clear_fit_gain` over every other of the same 192 x 108 directions, sky_atmo.wgsl
+/// `at_view_dir`, for the medium the GPU tables take) logs how many directions the fit
+/// moved and by how much.
+fn sky_fit_report(medium: &[[f32; 4]; 5], sun: [f32; 3], r0_km: f32) {
+    use eo_look::atmosphere as at;
+    static LAST: std::sync::Mutex<Option<[f32; 3]>> = std::sync::Mutex::new(None);
+    static BUILDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = BUILDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    {
+        let mut last = LAST.lock().unwrap();
+        if last.is_some_and(|l| l[0] * sun[0] + l[1] * sun[1] + l[2] * sun[2] > 0.999_96) {
+            return;
+        }
+        *last = Some(sun);
+    }
+    let [m, sp, r, o, g] = *medium;
+    let f = |v: [f32; 4]| [v[0] as f64, v[1] as f64, v[2] as f64];
+    let atm = at::Atmosphere { rayleigh: f(r), rayleigh_h_km: r[3] as f64, aerosol_scat: m[0] as f64, aerosol_abs: m[1] as f64, aerosol_h_km: m[2] as f64, aerosol_spectral: f(sp), ozone: f(o) };
+    let ground = if (g[3] + 0.5) as u32 & 1 != 0 { f(g) } else { [0.0; 3] };
+    let t = at::tables_fit(&atm, 1.0, ground, false);
+    let sl = ((sun[0] * sun[0] + sun[1] * sun[1] + sun[2] * sun[2]) as f64).sqrt().max(1e-9);
+    let s = [sun[0] as f64 / sl, sun[1] as f64 / sl, sun[2] as f64 / sl];
+    let eye_m = ((r0_km - 6360.0) * 1000.0) as f64;
+    let lum = eo_look::math::luminance;
+    let zen = lum(t.sky_radiance_raw([0.0, 1.0, 0.0], s, eye_m));
+    let (w, h) = (192usize, 108usize);
+    let (mut moved, mut lo, mut hi, mut sum) = (0usize, f64::MAX, 0.0f64, 0.0f64);
+    // every other texel each way (a quarter of the table: the count is of those sampled)
+    let mut total = 0usize;
+    for j in (0..h).step_by(2) {
+        for i in (0..w).step_by(2) {
+            total += 1;
+            let (u, v) = ((i as f64 + 0.5) / w as f64, (j as f64 + 0.5) / h as f64);
+            let c = v * 2.0 - 1.0;
+            let el = c.signum() * c * c * std::f64::consts::FRAC_PI_2;
+            let a = (u - 0.5) * std::f64::consts::TAU + s[2].atan2(s[0]);
+            let d = [el.cos() * a.cos(), el.sin(), el.cos() * a.sin()];
+            let dh = [a.cos(), 0.0, a.sin()];
+            let l = lum(t.sky_radiance_raw(if d[1] >= 0.0 { d } else { dh }, s, eye_m));
+            let k = at::cie_clear_fit_gain(l / zen.max(1e-30), d, s);
+            if (k - 1.0).abs() > 1e-3 {
+                moved += 1;
+                lo = lo.min(k);
+                hi = hi.max(k);
+                sum += k;
+            }
+        }
+    }
+    let mean = if moved > 0 { sum / moved as f64 } else { 1.0 };
+    eprintln!(
+        "sky-fit: sky-view table build {n} with the CIE clear fit, sun el {:.1} deg: {moved} of {total} sampled directions moved (gain {:.2}..{:.2}, mean of the moved {mean:.2})",
+        s[1].clamp(-1.0, 1.0).asin().to_degrees(),
+        if moved > 0 { lo } else { 1.0 },
+        if moved > 0 { hi } else { 1.0 }
+    );
+}
+
+/// (`--overcast-measured`) The reach counter: each time the weather moves, the CPU's estimate of
+/// the resolve's overcast-lift weight (sky_resolve.wgsl `rs_photo_overcast_sky_w`: day x overcast
+/// x low beam x dry, with the profile's beam standing for the decks' `cloud1.w`) that the switch
+/// now leaves out, and the lift it would have put on the sky (x 1.38 at the horizon, x 1.58 from
+/// 27 deg up). The lift exists only with `--photo-tonemap` compiled in (the play look's).
+fn overcast_measured_report(sun_alt_deg: f64, overcast: f64, beam: f64, wetness: f64) {
+    static LAST: std::sync::Mutex<Option<[i64; 4]>> = std::sync::Mutex::new(None);
+    let key = [(sun_alt_deg * 2.0) as i64, (overcast * 100.0) as i64, (beam * 100.0) as i64, (wetness * 100.0) as i64];
+    {
+        let mut last = LAST.lock().unwrap();
+        if *last == Some(key) {
+            return;
+        }
+        *last = Some(key);
+    }
+    let ss = |e0: f64, e1: f64, x: f64| {
+        let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+    let w = ss(0.035, 0.22, sun_alt_deg.to_radians().sin()) * ss(0.55, 0.90, overcast.clamp(0.0, 1.0)) * (1.0 - ss(0.25, 0.55, beam)) * (1.0 - ss(0.05, 0.35, wetness));
+    eprintln!(
+        "overcast-measured: sun el {sun_alt_deg:.1} deg, overcast {overcast:.2}, beam {beam:.2}, wetness {wetness:.2}: the sky lift left out has weight {w:.3} (it would have been x{:.2} at the horizon, x{:.2} from 27 deg up)",
+        1.0 + 0.38 * w,
+        1.0 + 0.58 * w
+    );
 }

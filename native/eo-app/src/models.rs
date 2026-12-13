@@ -676,8 +676,18 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
             ctx.info.name, ctx.info.backend
         );
     }
+    let streetscape_on = eo_street::options::streetscape();
+    let streetscape_look = opt_street_switch(
+        "streetscape-look",
+        crate::streetscape_look() || streetscape_on,
+    );
+    let streetscape_auto = streetscape_on && streetscape_look;
     // `--street-pbr` canonical group: enables the street PBR pass and all round-2 street surface features together.
-    let street_pbr_on = opt_street_switch("street-pbr", args.look.street_pbr || PLAY_STREET_DEFAULTS.load(Ordering::Relaxed));
+    // Also auto-enabled under `--streetscape` (unless `--no-streetscape-look` or `--no-street-pbr` is passed).
+    let street_pbr_on = opt_street_switch(
+        "street-pbr",
+        args.look.street_pbr || PLAY_STREET_DEFAULTS.load(Ordering::Relaxed) || streetscape_auto,
+    );
     features.street_pbr = street_pbr_on;
     if street_pbr_on {
         features.street |= eo_render::look::STREET_WEAR
@@ -688,7 +698,7 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
             | eo_render::look::MATTE_WHEEL_PATHS
             | eo_render::look::AGED_AGGREGATE;
     }
-    // (`--road-wear`, `--pavement-age`) opt-in in bench/fly-through/online, on by default in interactive `--play`, high/hyper, or `--street-pbr` (`--no-*` overrides)
+    // (`--road-wear`, `--pavement-age`) opt-in in bench/fly-through/online, on by default in interactive `--play`, high/hyper, `--street-pbr`, or `--streetscape` (`--no-*` overrides)
     let road_wear = opt_street_switch("road-wear", PLAY_ROAD_WEAR.load(Ordering::Relaxed) || street_pbr_on || crate::street_pbr());
     let pavement_age = opt_street_switch("pavement-age", PLAY_PAVEMENT_AGE.load(Ordering::Relaxed) || street_pbr_on || crate::street_pbr());
     if road_wear {
@@ -699,19 +709,67 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
     }
     let real_paving = opt_street_switch(
         "real-paving",
-        crate::real_paving() || eo_street::options::real_paving(),
+        crate::real_paving() || eo_street::options::real_paving() || streetscape_auto,
     );
     eo_render::street_pbr::set_real_paving(real_paving);
+    // (`--slab-pours`, SU3; opt-in in every mode and the play look) the walk slabs' measured pours
+    let slab_pours = opt_street_switch("slab-pours", false);
+    eo_render::street_pbr::set_slab_pours(slab_pours);
+    if slab_pours {
+        eprintln!("slab-pours: on: walk slabs in {:.2} m runs, {:.3} poured apart, tones from {} measured quantiles (street_pbr.rs SLAB_POUR_*)", eo_render::street_pbr::SLAB_POUR_RUN_M, eo_render::street_pbr::SLAB_POUR_PATCH_SHARE, eo_render::street_pbr::SLAB_POUR_Q.len());
+    }
+    // (`--lane-wear`, SU4; opt-in in every mode and the play look) a green lane's measured tyre marks
+    let lane_wear = opt_street_switch("lane-wear", false);
+    eo_render::street_pbr::set_lane_wear(lane_wear);
+    if lane_wear {
+        eprintln!("lane-wear: on: green lanes take {:.1} tyre marks per metre across, {:.1} mm wide, tones {:.3}-{:.3} at {:.2} of their depth, in two bundles over {:.1} m runs, resin grain {:.2} (street_pbr.rs LANE_*, photo C)", eo_render::street_pbr::LANE_STREAK_PER_M, 2000.0 * eo_render::street_pbr::LANE_STREAK_HALF_M, eo_render::street_pbr::LANE_STREAK_TONE[1], eo_render::street_pbr::LANE_STREAK_TONE[0], eo_render::street_pbr::LANE_STREAK_DEPTH, eo_render::street_pbr::LANE_STREAK_RUN_M, eo_render::street_pbr::LANE_GRAIN);
+    }
+    // (`--walk-chroma`, SU1; opt-in in every mode and the play look) the walk's measured colour
+    let walk_chroma = opt_street_switch("walk-chroma", false);
+    eo_render::weathering::set_walk_chroma(walk_chroma);
+    if walk_chroma {
+        let t = eo_render::weathering::walk_chroma_tint();
+        eprintln!("walk-chroma: on: walk tint {:.3} {:.3} {:.3} (B/R {:.3}, was {:.3}), from walk over white paint on SF photographs, B/R {:.3} real vs {:.3} ours (weathering.rs WALK_OVER_PAINT_*){}", t[0], t[1], t[2], t[2] / t[0], eo_render::weathering::WALK_TINT_CLEAR[2] / eo_render::weathering::WALK_TINT_CLEAR[0], eo_render::weathering::WALK_OVER_PAINT_REAL[2] / eo_render::weathering::WALK_OVER_PAINT_REAL[0], eo_render::weathering::WALK_OVER_PAINT_OURS[2] / eo_render::weathering::WALK_OVER_PAINT_OURS[0], if args.look.photo_tonemap { "" } else { "; inert: it needs --photo-tonemap, which is off" });
+    }
+    // (`--brick-tone`, SU1; opt-in in every mode and the play look) the brick pavers' measured colour
+    let brick_tone = opt_street_switch("brick-tone", false);
+    eo_render::street_pbr::set_brick_tone(brick_tone);
+    if brick_tone {
+        let (t, x) = (eo_render::street_pbr::plaza_brick_linear(), eo_render::street_pbr::brick_tone_fix());
+        let (r, o) = (eo_render::street_pbr::BRICK_OVER_CONCRETE_REAL, eo_render::street_pbr::BRICK_OVER_KERB_OURS);
+        eprintln!("brick-tone: on: brick pavers at albedo {:.3} (was {:.3}), tone x {:.3} {:.3} {:.3} (B/R {:.3}, was {:.3}), from brick over concrete on Market St photographs, B/R {:.3} and lightness {:.3} real vs B/R {:.3} ours (street_pbr.rs BRICK_OVER_*)", eo_render::street_pbr::brick_tone_albedo(), eo_render::street_pbr::BRICK_PAVER_ALBEDO, x[0], x[1], x[2], t[2] * x[2] / (t[0] * x[0]), t[2] / t[0], r[2] / r[0], eo_render::street_pbr::BRICK_OVER_CONCRETE_Y_REAL, o[2] / o[0]);
+    }
     if real_paving {
         features.street |= eo_render::look::REAL_PAVING;
     }
+    // Re-evaluate streetscape_look if explicit `--real-paving` + `--streetscape` is given without `--no-streetscape-look`.
     let streetscape_look = opt_street_switch(
         "streetscape-look",
-        crate::streetscape_look() || (real_paving && eo_street::options::streetscape()),
+        streetscape_look || (real_paving && streetscape_on),
     );
     eo_render::street::set_streetscape_look(streetscape_look);
     if streetscape_look {
         features.street |= eo_render::look::STREETSCAPE_LOOK;
+    }
+    let aged_signs = opt_street_switch(
+        "aged-signs",
+        crate::aged_signs() || eo_render::props::aged_signs() || (streetscape_on && streetscape_look),
+    );
+    eo_render::props::set_aged_signs(aged_signs);
+    eo_props::signs::set_aged_signs(aged_signs);
+    if aged_signs {
+        features.street |= eo_render::look::AGED_SIGNS;
+    }
+    if streetscape_auto {
+        if opt_street_switch("matte-lane-paint", true) {
+            eo_render::weathering::set_matte_lane_paint(true);
+        }
+        if opt_street_switch("wire-light", opt_street_switch("night-photometry", true)) {
+            features.wire_light = true;
+        }
+        if opt_street_switch("lamp-streaks", opt_street_switch("wet-surfaces", true)) {
+            features.lamp_streaks = true;
+        }
     }
     // (the CC0 set A uses, eo-render cc0.rs `SET_A_*`: `--roof-bitumen`, `--stucco-wear`,
     // `--asphalt-cracks`, `--leaf-litter`, `--trail-ground`) opt-in in every mode, in no tier and
@@ -723,6 +781,7 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
     // and the CC0 arrays are made, which read them
     eo_render::cc0::set_station_sets(world.station_textures.is_some());
     eo_render::cc0::set_gas_station_sets(world.gas_station.is_some());
+    eo_render::cc0::set_kit_scan_gaps(args.look.kit_scan_gaps); // (`--kit-scan-gaps`) before the material table
     eo_render::look::set_aged_signs(args.aged_signs && world.gas_station.is_some());
     eo_render::cc0::set_uv4k_materials(
         world
@@ -1046,6 +1105,10 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
     }
     r.bytes.textures += crate::farshore::attach(ctx, &r, world); // the far terrain
     r.bytes.vertex += crate::structures::attach(ctx, &r, world, structures_placement, structures); // the grade-separated roads' static levels (built during the load; nothing without them)
+    // (`--canopy-shade`, plan LI5.4) the buildings' skyline the crowns' map nests the crowns in (props canopy_feed.rs)
+    if eo_look::light_truth::light_truth().canopy_shade {
+        crate::props::canopy_feed::record_city(&world.city);
+    }
     // the ambient volume (`--ambient-volume`): the sky's visibility baked round the camera and over the city (lighting).
     if args.look.lighting.ambient_volume > 0 {
         let lift = eo_assets::placement::PlacementConstants::load()?.construction_lift_m;
@@ -1403,6 +1466,45 @@ pub fn shop_light_cache(args: &Args) -> eo_render::shop_light_cache::CacheUse {
     eo_render::shop_light_cache::CacheUse { dir: cache_dir(args), read: args.shop_light_cache }
 }
 
+/// Clone a `KitSet` pointing its `streets` handle at `StreetWorld::far_surface_world()`
+/// so city-wide far sweeps (HLOD far districts & cells, city-wide shop-light placement)
+/// use the fast default street surface under `--streetscape` unless `--streetscape-far-lod`
+/// is set. Returns `Arc::clone(kit)` unchanged when `--streetscape` is off or `--streetscape-far-lod` is on.
+pub fn far_kit_set(kit: &std::sync::Arc<eo_render::kit::KitSet>) -> std::sync::Arc<eo_render::kit::KitSet> {
+    let Some(sw) = &kit.streets else {
+        return std::sync::Arc::clone(kit);
+    };
+    if !sw.o.streetscape || eo_street::options::streetscape_far_lod() {
+        return std::sync::Arc::clone(kit);
+    }
+    let far_sw = sw.far_surface_world();
+    std::sync::Arc::new(eo_render::kit::KitSet {
+        tiles: kit
+            .tiles
+            .iter()
+            .map(|t| eo_render::kit::KitTile {
+                key: t.key,
+                buildings: t.buildings.clone(),
+                group_first: t.group_first,
+                min: t.min,
+                max: t.max,
+            })
+            .collect(),
+        tile_of_key: kit.tile_of_key.clone(),
+        building_group: kit.building_group.clone(),
+        group_base: kit.group_base,
+        groups: kit.groups.clone(),
+        base_y: kit.base_y.clone(),
+        palette_base: kit.palette_base,
+        palette: kit.palette.clone(),
+        palette_index: kit.palette_index.clone(),
+        palette_glass: kit.palette_glass.clone(),
+        buildings: kit.buildings,
+        excluded: kit.excluded,
+        streets: Some(far_sw),
+    })
+}
+
 /// (`--shop-light`, `--neon-lights`) Place the shop windows' & neon signs' lights at `(level, neon)`
 /// on a thread of their own as soon as the planner's city arrives on `city`, which is handed
 /// on unchanged (the first receiver); the lights arrive on the second. The
@@ -1495,7 +1597,7 @@ impl ModelRuntime {
             });
             out
         });
-        let shop_rx = early_shops.or_else(|| shop_city_rx.zip(world.kit.clone()).map(|(rx, set)| spawn_shop_lights(rx, set, shop_key.0, shop_key.1, shop_light_cache(args)).1));
+        let shop_rx = early_shops.or_else(|| shop_city_rx.zip(world.kit.clone()).map(|(rx, set)| spawn_shop_lights(rx, far_kit_set(&set), shop_key.0, shop_key.1, shop_light_cache(args)).1));
         let hlod = match (&world.hlod, &world.kit, hlod_city_rx) {
             (Some(set), Some(kit), Some(rx)) => {
                 let opts = eo_render::hlod::HlodOptions::from_env();
@@ -1503,7 +1605,7 @@ impl ModelRuntime {
                     eo_render::hlod::HlodRuntime::start(
                         eo_render::hlod::HlodInputs {
                             set: set.clone(),
-                            kit: kit.clone(),
+                            kit: far_kit_set(kit),
                             authored: world.authored.clone(),
                             city: world.city.clone(),
                             repo_root: world.paths.repo_root.clone(),

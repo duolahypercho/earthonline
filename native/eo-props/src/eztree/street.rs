@@ -258,19 +258,36 @@ pub fn species_tree_variant(genus: &str, species: Option<&str>, variants: usize,
 /// (street-elm 8.6 m nominal, its leaves 5.9 m). Built once, on first use.
 pub fn street_crown_widths() -> &'static [f64] {
     static W: std::sync::OnceLock<Vec<f64>> = std::sync::OnceLock::new();
-    W.get_or_init(|| {
+    W.get_or_init(|| street_form_dims().iter().map(|d| d[0]).collect())
+}
+
+/// (`--arbor-fit`) The height of each street form as drawn (its near form's top, metres at scale
+/// 1), in variant order: what a placed tree's height scale multiplies to give the height it draws
+/// at (eo-app `ArborFacts`'s street form height). Built once, on first use.
+pub fn street_form_heights() -> &'static [f64] {
+    static H: std::sync::OnceLock<Vec<f64>> = std::sync::OnceLock::new();
+    H.get_or_init(|| street_form_dims().iter().map(|d| d[1]).collect())
+}
+
+/// Each street form's near form, built once: its leaves' mean extent across x and z (NaN where it
+/// does not build) and its top (0 where it does not build), metres at scale 1.
+fn street_form_dims() -> &'static [[f64; 2]] {
+    static D: std::sync::OnceLock<Vec<[f64; 2]>> = std::sync::OnceLock::new();
+    D.get_or_init(|| {
         let n = street_tree_species().map(|s| s.len()).unwrap_or(0);
         (0..n)
             .map(|v| {
-                let Ok(m) = build_street_tree_geometry(v, false, false, StreetTreeMode::default()) else { return f64::NAN };
+                let Ok(m) = build_street_tree_geometry(v, false, false, StreetTreeMode::default()) else { return [f64::NAN, 0.0] };
                 let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+                let mut top = 0.0f64;
                 for (q, &part) in m.mesh.positions.iter().zip(&m.mesh.part) {
+                    top = top.max(q[1] as f64);
                     if part != 0 {
                         lo = [lo[0].min(q[0] as f64), lo[1].min(q[2] as f64)];
                         hi = [hi[0].max(q[0] as f64), hi[1].max(q[2] as f64)];
                     }
                 }
-                0.5 * ((hi[0] - lo[0]) + (hi[1] - lo[1]))
+                [0.5 * ((hi[0] - lo[0]) + (hi[1] - lo[1])), top]
             })
             .collect()
     })

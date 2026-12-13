@@ -36,10 +36,11 @@ pub const IVY_SHARE: f32 = 0.09;
 /// drawn footprints stand a little in front of or behind the plan's line.
 pub const FACADE_REACH_M: [f64; 2] = [0.5, 1.6];
 
-/// The tree list's records (eo-data `tree_sizes`, with their site), read once.
+/// The tree list's records (eo-data `tree_sizes`, with their site), read once a process
+/// (`tree_survey::shared_records`, which `--inventory-trees` reads too).
 fn tree_sites() -> Option<&'static eo_data::tree_sizes::TreeSizes> {
-    static T: OnceLock<Option<eo_data::tree_sizes::TreeSizes>> = OnceLock::new();
-    T.get_or_init(|| eo_data::DataPaths::discover().and_then(|p| eo_data::tree_sizes::TreeSizes::load(&p)).map_err(|e| eprintln!("ground plants: sf-tree-sizes not read ({e:#}); no kerb plantings")).ok()).as_ref()
+    static SAID: OnceLock<()> = OnceLock::new();
+    crate::tree_survey::shared_records().map_err(|e| SAID.get_or_init(|| eprintln!("ground plants: sf-tree-sizes not read ({e}); no kerb plantings"))).ok()
 }
 
 /// The pavement condition table (eo-data `pavement`), read once.

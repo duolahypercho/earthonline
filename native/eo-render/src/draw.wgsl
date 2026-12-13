@@ -401,6 +401,108 @@ fn taau_grad_scale() -> f32 {
 }
 // sf:end
 
+/// The street's gradient scale for every texture read and footprint fade of the
+/// street material, its paint and its banks: the TAAU mip bias (`taau_grad_scale`)
+/// with `--no-street-sharp` off, else 1 (only the 2K scans' `st_tap` took it).
+fn street_grad_scale() -> f32 {
+    var gs = 1.0;
+// sf:TAAU&STREET_SHARP+
+    gs = taau_grad_scale();
+// sf:end
+    return gs;
+}
+
+// An object's LOD role: a street tile's near pack (scene.rs `LOD_STREET_NEAR`).
+const ST_LOD_STREET_NEAR: u32 = 7u;
+
+// sf:STREET_ASPHALT_4K&ASPHALT_CRACKS&STREET_SCAN_CRACKS+
+// (`--no-street-scan-cracks` off) The carriageway's cracks over the 4K base: the 4K `asphalt_04`
+// has none; the 2K scan it replaced (`polyhaven-asphalt-02`, 3 m tile) carries them, the
+// darkest, sharpest lines a walker sees ahead. Its albedo alpha holds their coverage (eo-assets
+// street_maps.rs `crack_coverage`: a 1.2 cm mask, street_render.rs `SCAN_CRACK_MASK_M` and
+// `SCAN_CRACK_RATIO`), so a mip's alpha is the share of a footprint that is crack. Measured
+// on the scan's diffuse and NRA maps at the mask's own footprint (8-texel blocks, its mip 3,
+// where the far blend below starts, so the far term is what the near read gives there),
+// coverage-weighted: the cracks' mean tone over the street material's mean (ST_ASPHALT_MEAN),
+// per channel (per texel, mip 0, it is 0.286, 0.293, 0.269),
+const ST_CRACK_TONE: vec3<f32> = vec3<f32>(0.368, 0.373, 0.347);
+// and their mean roughness and occlusion over its means (ST_ASPHALT_MEAN_ROUGH, _MEAN_AO).
+const ST_CRACK_ROUGH: f32 = 1.151;
+const ST_CRACK_AO: f32 = 0.898;
+// The mask's footprint (m, street_render.rs `SCAN_CRACK_MASK_M`): finer than it a crack's own
+// texels are drawn; from twice it on, its mean terms at its share of the pixel.
+const ST_CRACK_MASK_M: f32 = 0.012;
+// One step of the cooked coverage (eo-assets `CRACK_ALPHA_SPAN`: a full crack is 127 alpha
+// steps under 255); half a step or less is no crack.
+const ST_CRACK_STEP: f32 = 1.0 / 127.0;
+
+struct StCrack {
+    t: StTap,
+    cov: f32,
+};
+
+// One read of the scan's cracks at `uv` (its tiles) and gradients `gx`, `gy` scaled by `g` (the
+// TAAU bias as `st_tap` takes it): their coverage there, and the scan's terms where there is any.
+fn st_crack_read(uv: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>, g: f32) -> StCrack {
+    var o: StCrack;
+    let d = textureSampleGrad(street_albedo, street_sampler, uv, 0, gx * g, gy * g);
+    // (under the ready gate, the 1 x 1 placeholder: none)
+    o.cov = select(clamp((1.0 - d.a) * 255.0 * ST_CRACK_STEP, 0.0, 1.0), 0.0, d.a < 0.5);
+    if (o.cov > 0.5 * ST_CRACK_STEP) {
+        let m = textureSampleGrad(street_nra, street_sampler, uv, 0, gx * g, gy * g);
+        o.t.albedo = d.rgb;
+        o.t.rough = m.b;
+        o.t.ao = clamp((m.a * 255.0 - 128.0) / 127.0, 0.0, 1.0);
+        o.t.tn = m.rg * 2.0 - 1.0;
+    }
+    return o;
+}
+
+// sf:end
+// sf:STREET_ASPHALT_4K&ASPHALT_CRACKS&STREET_SCAN_CRACKS&TAAU+
+// The cracks' gradient scale: the TAAU mip bias, as the 2K scans' `st_tap` takes it.
+fn st_crack_grad_scale() -> f32 {
+    return taau_grad_scale();
+}
+// sf:end
+// sf:STREET_ASPHALT_4K&ASPHALT_CRACKS&STREET_SCAN_CRACKS&!TAAU+
+// The cracks' gradient scale (no TAAU compiled in: none).
+fn st_crack_grad_scale() -> f32 {
+    return 1.0;
+}
+// sf:end
+// sf:STREET_ASPHALT_4K&ASPHALT_CRACKS&STREET_SCAN_CRACKS+
+// The scan's cracks over a base tap `f` (the carriageway; `uv`, `gx`, `gy` in the scan's tiles as
+// `st_tap` takes them; the street material's means). Read twice, the second turned and offset
+// as the base's own second read, switched under the base's slow field (cc0.wgsl
+// `cc0_street_asphalt_base`), so the scan's 3 m repeat never lays one crack down a whole block.
+// Each read's coverage takes the base's terms toward the crack's: up close its own texels,
+// past the mask's footprint its measured mean, so a crack thins with distance by its share of
+// the pixel, as in a photograph, and never vanishes at a threshold.
+fn st_scan_cracks(f: ptr<function, StTap>, uv: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>, world: vec3<f32>, mean: vec3<f32>, mean_rough: f32, mean_ao: f32) {
+    let g = st_crack_grad_scale();
+    let far = smoothstep(1.0, 2.0, max(length(gx), length(gy)) * g * ST_ASPHALT_TILE / ST_CRACK_MASK_M);
+    let wb = clamp((st_noise(world.xz / CC0_ASPHALT_BASE_FIELD_M + 3.9) - 0.5) * CC0_ASPHALT_BASE_FIELD_GAIN + 0.5, 0.0, 1.0);
+    for (var i = 0; i < 2; i++) {
+        let second = i == 1;
+        let w = select(1.0 - wb, wb, second);
+        if (w <= 0.5 * ST_CRACK_STEP) {
+            continue;
+        }
+        let r = st_crack_read(select(uv, cc0_turn(uv) + 0.37, second), select(gx, cc0_turn(gx), second), select(gy, cc0_turn(gy), second), g);
+        let k = w * r.cov;
+        if (k <= 0.5 * ST_CRACK_STEP) {
+            continue;
+        }
+        let tn = select(r.t.tn, cc0_unturn_tn(r.t.tn), second);
+        (*f).albedo = mix((*f).albedo, mix(r.t.albedo, ST_CRACK_TONE * mean, far), k);
+        (*f).rough = mix((*f).rough, mix(r.t.rough, ST_CRACK_ROUGH * mean_rough, far), k);
+        (*f).ao = mix((*f).ao, mix(r.t.ao, ST_CRACK_AO * mean_ao, far), k);
+        (*f).tn = mix((*f).tn, tn * (1.0 - far), k);
+    }
+}
+// sf:end
+
 fn st_tap(uv: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>, layer: i32) -> StTap {
     var t: StTap;
 // sf:TAAU-
@@ -530,16 +632,21 @@ fn plaza_slab_record(aux_y: f32, cls: u32, kind: u32) -> i32 {
     return i32(w - PLAZA_SLAB_W0);
 }
 
-fn street_surface(in: VOut, n_geom: vec3<f32>, dpx: vec3<f32>, dpy: vec3<f32>) -> Surface {
+fn street_surface(in: VOut, n_geom: vec3<f32>, dpx_raw: vec3<f32>, dpy_raw: vec3<f32>) -> Surface {
     var s: Surface;
     var cls = u32(round(in.aux.x));
     if (SX_EAST_PAVING && cls == SC_EAST_SPAN_ROAD) {
         let p = vec3<f32>(in.world.xz, -1.);
         if (dot(SX_PAVING_JOINTS[0], p) >= 0. && dot(SX_PAVING_JOINTS[2], p) <= 0.) {
-            return east_span_course(in, n_geom, dpx.xz, dpy.xz, dot(SX_PAVING_JOINTS[1], p) >= 0.);
+            return east_span_course(in, n_geom, dpx_raw.xz, dpy_raw.xz, dot(SX_PAVING_JOINTS[1], p) >= 0.);
         }
         cls = SC_ASPHALT;
     }
+    // (`--no-street-sharp` off, under TAAU) the footprint at the output's resolution for every
+    // read and fade below; the 2K scans' `st_tap` takes the raw one (it scales its own).
+    let sg = street_grad_scale();
+    let dpx = dpx_raw * sg;
+    let dpy = dpy_raw * sg;
     let dist = length(frame.cam_pos.xyz - in.world);
     let concrete = cls >= SC_KERB_FACE;
     let layer = select(0, 1, concrete);
@@ -550,20 +657,20 @@ fn street_surface(in: VOut, n_geom: vec3<f32>, dpx: vec3<f32>, dpy: vec3<f32>) -
     // in the street frame; the scans are isotropic, so the street's bearing
     // does not matter).
     var p = in.world.xz;
-    var gx = dpx.xz;
-    var gy = dpy.xz;
+    var gx = dpx_raw.xz;
+    var gy = dpy_raw.xz;
     var t_axis = vec3<f32>(1.0, 0.0, 0.0);
     var b_axis = vec3<f32>(0.0, 0.0, 1.0);
     if (abs(n_geom.y) < 0.6) {
         if (abs(n_geom.x) > abs(n_geom.z)) {
             p = in.world.zy;
-            gx = dpx.zy;
-            gy = dpy.zy;
+            gx = dpx_raw.zy;
+            gy = dpy_raw.zy;
             t_axis = vec3<f32>(0.0, 0.0, 1.0);
         } else {
             p = in.world.xy;
-            gx = dpx.xy;
-            gy = dpy.xy;
+            gx = dpx_raw.xy;
+            gy = dpy_raw.xy;
         }
         b_axis = vec3<f32>(0.0, 1.0, 0.0);
     }
@@ -602,7 +709,18 @@ fn street_surface(in: VOut, n_geom: vec3<f32>, dpx: vec3<f32>, dpy: vec3<f32>) -
     let cc0_concrete = concrete && near_scan && cc0_on(CC0_RUN_STREET);
     if (cc0_concrete) {
         // (a surveyed slab plaza: the walk's concrete, not its style's pavers by its tone)
-        cc0_street_concrete(&f, p, gx, gy, in.world, cls, mean, mean_rough, mean_ao, in.color, in.aux.y >= 0.0 || slab_plaza);
+        cc0_street_concrete(&f, p, gx * sg, gy * sg, in.world, cls, mean, mean_rough, mean_ao, in.color, in.aux.y >= 0.0 || slab_plaza);
+// sf:STREET_ASPHALT_4K&ASPHALT_CRACKS+
+    } else if (!concrete && near_scan && cc0_on(CC0_RUN_STREET)) {
+        // (`--no-street-asphalt-4k` off, the play look's set A loaded) the carriageway's base: the 4K
+        // CC0 `asphalt_04` (cc0.wgsl)
+        cc0_street_asphalt_base(&f, p, gx * sg, gy * sg, in.world, mean, mean_rough, mean_ao);
+// sf:end
+// sf:STREET_ASPHALT_4K&ASPHALT_CRACKS&STREET_SCAN_CRACKS+
+        // (`--no-street-scan-cracks` off) and the 2K scan's cracks where they lay (its tile, the raw
+        // gradients: the TAAU bias as `st_tap` takes it)
+        st_scan_cracks(&f, p * k, gx * k, gy * k, in.world, mean, mean_rough, mean_ao);
+// sf:end
     } else if (near_scan) {
         f = st_tap(p * k, gx * k, gy * k, layer);
     } else {
@@ -620,7 +738,19 @@ fn street_surface(in: VOut, n_geom: vec3<f32>, dpx: vec3<f32>, dpy: vec3<f32>) -
             let puv = vec2<f32>(-uv.y, uv.x) * ST_PATCH_SCALE + ST_PATCH_OFFSET;
             let pgx = vec2<f32>(-gx.y, gx.x) * (k * ST_PATCH_SCALE);
             let pgy = vec2<f32>(-gy.y, gy.x) * (k * ST_PATCH_SCALE);
+// sf:STREET_ASPHALT_4K&ASPHALT_CRACKS-
             let q = st_tap(puv, pgx, pgy, 0);
+// sf:end
+// sf:STREET_ASPHALT_4K&ASPHALT_CRACKS+
+            // (`--no-street-asphalt-4k` off, the play look's set A loaded) the patch from the base's own
+            // 4K `asphalt_04`, the same turn, rescale and offset in metres (cc0.wgsl `cc0_asphalt_scan`)
+            var q: StTap;
+            if (cc0_on(CC0_RUN_STREET)) {
+                q = cc0_asphalt_scan(puv * tile, pgx * (tile * sg), pgy * (tile * sg), CC0_L_ASPHALT_04, mean, mean_rough, mean_ao);
+            } else {
+                q = st_tap(puv, pgx, pgy, 0);
+            }
+// sf:end
             f.albedo = mix(f.albedo, q.albedo * ST_PATCH_TONE, pm);
             f.tn = mix(f.tn, vec2<f32>(q.tn.y, -q.tn.x), pm);
             f.ao = mix(f.ao, q.ao, pm);
@@ -629,7 +759,7 @@ fn street_surface(in: VOut, n_geom: vec3<f32>, dpx: vec3<f32>, dpy: vec3<f32>) -
     }
     // cracked asphalt under a slow field, and the tile's street decals (scan stage).
     if (!concrete && near_scan && cc0_on(CC0_RUN_STREET)) {
-        cc0_street_asphalt(&f, p, gx, gy, in.world, select(-1.0, in.aux.y * 6.35, cls == SC_ASPHALT), mean, mean_rough, mean_ao);
+        cc0_street_asphalt(&f, p, gx * sg, gy * sg, in.world, select(-1.0, in.aux.y * 6.35, cls == SC_ASPHALT), mean, mean_rough, mean_ao);
     }
     // a structure's deck (kind 11) takes none of the street tile's decals below it.
     if (near_scan && (objects[in.object].kind & 255u) != 11u) {
@@ -655,7 +785,20 @@ fn street_surface(in: VOut, n_geom: vec3<f32>, dpx: vec3<f32>, dpy: vec3<f32>) -
         // The aggregate tap: the same maps at the coarse tile, a multiplier
         // round one (base fold 1), relief faded harder than the tone.
         let ka = 1.0 / ST_AGG_TILE;
+// sf:STREET_ASPHALT_4K&ASPHALT_CRACKS-
         let g = st_tap(p * ka, gx * ka, gy * ka, 0);
+// sf:end
+// sf:STREET_ASPHALT_4K&ASPHALT_CRACKS+
+        // (`--no-street-asphalt-4k` off, the play look's set A loaded) the aggregate from the base's
+        // 4K `asphalt_04` at a few of its own repeats (cc0.wgsl `cc0_street_asphalt_agg`), not the
+        // 2K scan magnified over ST_AGG_TILE
+        var g: StTap;
+        if (cc0_street) {
+            g = cc0_street_asphalt_agg(p, gx * sg, gy * sg, mean, mean_rough, mean_ao);
+        } else {
+            g = st_tap(p * ka, gx * ka, gy * ka, 0);
+        }
+// sf:end
         let gamp = ST_AGG_CONTRAST * mix(ST_AGG_FAR_CONTRAST, 1.0, st_fade(ST_AGG_NEAR, ST_AGG_FAR, dist));
         albedo_term = albedo_term * mix(vec3<f32>(1.0), clamp(g.albedo / mean, vec3<f32>(ST_AGG_ALBEDO_CLAMP.x), vec3<f32>(ST_AGG_ALBEDO_CLAMP.y)), gamp);
         rough_term = rough_term * clamp(mix(1.0, g.rough / mean_rough, ST_AGG_ROUGH_GAIN), ST_AGG_ROUGH_CLAMP.x, ST_AGG_ROUGH_CLAMP.y);
@@ -733,7 +876,7 @@ fn street_surface(in: VOut, n_geom: vec3<f32>, dpx: vec3<f32>, dpy: vec3<f32>) -
         } else if (cls == SC_GUTTER || cls == SC_ASPHALT) {
             cc0_gutter_grime(&s, in.rel, in.aux.y * 6.35, g, rx, ry);
         } else if (cls == SC_KERB_FACE) {
-            cc0_kerb_grime(&s, p, gx, gy, in.aux.y * 6.35);
+            cc0_kerb_grime(&s, p, gx * sg, gy * sg, in.aux.y * 6.35);
         }
     } else if (slab_plaza && !ssl_no_slabs && near_scan && cc0_street && cc0_p_plaza.w < 0.05) {
         // a surveyed slab plaza, in every class (the street class compiles
@@ -760,7 +903,7 @@ fn street_surface(in: VOut, n_geom: vec3<f32>, dpx: vec3<f32>, dpy: vec3<f32>) -
     // Wide Embarcadero & plaza concrete promenades (where `kd < 0` or `length(g) < 0.3` skips
     // `sp_slabs`): organic, weathered slab-to-slab tonal variation & softly ragged damp expansion
     // joints (NEVER razor-straight uniform black CAD grid lines), plus natural patchy depressions.
-    if (SF_STREET_PBR && (cls == SC_FOOTWAY || cls == SC_RAMP) && cc0_p_plaza.w < 0.05 && sky_on(skyu.flags.x, SKY_WET) && skyu.wet.x > 0.02 && sp_pond_water <= -0.9) {
+    if (SF_STREET_PBR && (cls == SC_FOOTWAY || cls == SC_RAMP) && !ssl_no_slabs && cc0_p_plaza.w < 0.05 && sky_on(skyu.flags.x, SKY_WET) && skyu.wet.x > 0.02 && sp_pond_water <= -0.9) {
         let fw_p = wx_fw(dpx, dpy);
         let pitch_p = 1.60;
         // Subtle organic jitter so joints feel hand-tooled and weathered, never laser-ruled.
@@ -976,8 +1119,11 @@ fn street_surface(in: VOut, n_geom: vec3<f32>, dpx: vec3<f32>, dpy: vec3<f32>) -
 // Street paint (`kind == 7`) and structure deck paint/joints (`kind == 11`, non-F_STREET):
 // shared by `CITY_STREET` (split path) and `CITY_ALL` (unsplit/probe path) so `CITY_GENERAL`
 // compiles out street PBR, streetscape wear and streetscape varyings completely.
-fn street_paint_surface(in: VOut, m: Material, n: vec3<f32>, dpx: vec3<f32>, dpy: vec3<f32>, paint_kind: u32) -> Surface {
+fn street_paint_surface(in: VOut, m: Material, n: vec3<f32>, dpx_raw: vec3<f32>, dpy_raw: vec3<f32>, paint_kind: u32) -> Surface {
     var s: Surface;
+    // (`--no-street-sharp` off, under TAAU) the paint's and the banks' footprint at the output's resolution
+    let dpx = dpx_raw * street_grad_scale();
+    let dpy = dpy_raw * street_grad_scale();
     s.albedo = select(m.base.rgb, in.color, (m.flags & F_VERTEX_COLOUR) != 0u);
     s.rough = m.params.x;
     s.metal = m.params.y;
@@ -1003,6 +1149,10 @@ fn street_paint_surface(in: VOut, m: Material, n: vec3<f32>, dpx: vec3<f32>, dpy
             if (wx_level() != 0u && paint_kind == 7u && !post) {
                 if (area) {
                     wx_area_paint(&s, in.world, in.aux.y * 6.35, gp, dpx, dpy);
+                    if (SF_LANE_WEAR && SF_STREET_PBR) {
+                        // (`--lane-wear`) the lane's measured tyre marks and the road's relief under it
+                        sp_lane_wear(&s, in.world, in.aux.y * 6.35, gp, dpx, dpy);
+                    }
                 } else {
                     wx_paint(&s, in.world, dpx, dpy);
                 }
@@ -1010,10 +1160,12 @@ fn street_paint_surface(in: VOut, m: Material, n: vec3<f32>, dpx: vec3<f32>, dpy
             if (SF_STREET_PBR && paint_kind == 7u && !post) {
                 sp_paint_wear(&s, in.world, in.aux.y * 6.35, dpx, dpy);
             }
-            // (`--matte-lane-paint`, weathering.rs `matte_lane_paint`) a wide coloured
-            // surfacing is an anti-skid resin with its aggregate: the road's roughness and reflection
-            if (WX_MATTE_LANE_PAINT && area) {
-                s.rough = max(s.rough, ST_ASPHALT_ROUGHNESS);
+            // (`--matte-lane-paint`, weathering.rs `matte_lane_paint`; auto-on under `--streetscape-look`)
+            // a wide coloured surfacing (green bike lane / crossbike) is an anti-skid mineral grit
+            // resin: ALWAYS on `ENV_ASPHALT` with matte roughness (`>= 0.60` dry), NEVER `ENV_PAINTED_METAL`.
+            let is_green_lane = SF_STREETSCAPE_LOOK && s.albedo.g > s.albedo.r * 1.16 && s.albedo.g > s.albedo.b * 1.04;
+            if ((WX_MATTE_LANE_PAINT && area) || is_green_lane) {
+                s.rough = max(s.rough, select(ST_ASPHALT_ROUGHNESS, max(ST_ASPHALT_ROUGHNESS, 0.62), is_green_lane));
                 s.env = ENV_ASPHALT;
             }
             if (SF_STREET_PBR && paint_kind == 7u) {
@@ -1027,9 +1179,37 @@ fn street_paint_surface(in: VOut, m: Material, n: vec3<f32>, dpx: vec3<f32>, dpy
         } else {
             s.rough = ST_CONCRETE_ROUGHNESS;
             s.env = ENV_SIDEWALK;
+// sf:STREET_BANK_PBR-
             if (SF_AAA_DETAIL && paint_kind == 7u) {
                 cc0_verge_bank(&s, in.world, n, dpx, dpy);
             }
+// sf:end
+// sf:STREET_BANK_PBR+
+            // (`--no-street-bank-pbr` off) the banks and retaining faces in their 4K sets at every tier
+            if (paint_kind == 7u) {
+                cc0_verge_bank(&s, in.world, n, dpx, dpy);
+            }
+// sf:end
+// sf:STREETSCAPE_LOOK+
+            if (SF_STREETSCAPE_LOOK && paint_kind == 7u) {
+                // Physical sidewalk↔grass/verge seam-contact shading: crevice AO, fine soil/silt/moss
+                // transition, and subtle edge micro-bevel breaking 0 mm CAD knife-edges while preserving grain.
+                let fw_v = max(length(dpx), length(dpy));
+                let keep_v = 1.0 - smoothstep(0.015, 0.14, fw_v);
+                let kd_v = max(in.aux.y * 6.35, 0.0);
+                let edge_v = 1.0 - smoothstep(0.0, 0.22, kd_v);
+                let tight_v = 1.0 - smoothstep(0.0, 0.055 + 0.5 * fw_v, kd_v);
+                let soil_n = st_noise(in.world.xz * 3.4 + vec2<f32>(4.7, 9.1)) * 0.60
+                    + st_noise(in.world.xz * 12.5 + vec2<f32>(in.world.y * 5.0, 2.3)) * 0.40;
+                let grit_v = edge_v * smoothstep(0.28, 0.78, soil_n);
+                let moss_v = edge_v * smoothstep(0.56, 0.86, st_noise(in.world.xz * 5.2 + vec2<f32>(11.3, 3.7))) * (0.55 + 0.45 * keep_v);
+                let slope_v = 1.0 - clamp(n.y, 0.0, 1.0);
+                s.albedo = s.albedo * mix(vec3<f32>(1.0), vec3<f32>(0.68, 0.64, 0.56), grit_v * 0.44)
+                    * mix(vec3<f32>(1.0), vec3<f32>(0.50, 0.62, 0.40), moss_v * 0.38);
+                s.ao = s.ao * (1.0 - 0.36 * tight_v * keep_v - 0.14 * grit_v - 0.12 * smoothstep(0.15, 0.65, slope_v));
+                s.rough = clamp(s.rough + 0.08 * grit_v + 0.06 * moss_v, 0.68, 0.98);
+            }
+// sf:end
         }
     }
     return s;
@@ -1403,6 +1583,16 @@ fn fc_glow(albedo: vec3<f32>, code: f32, world: vec3<f32>, n_raw: vec3<f32>) -> 
         let m = max(max(col.r, col.g), max(col.b, 1e-4));
         col = pow(col / m, vec3<f32>(1.28)) * max(m, 0.65);
     }
+// sf:AGED_SIGNS+
+    if (SF_AGED_SIGNS) {
+        // Per-sign coastal aging & acrylic diffuser dimming on non-lettered fascia/blade signs.
+        let sh = fract(sin(dot(floor(world.xz * 0.5), vec2<f32>(127.1, 311.7)) + k * 0.73) * 43758.5453);
+        let drip = st_noise(vec2<f32>((world.x + world.z) * 4.5 + sh * 9.0, world.y * 1.6));
+        let haze = 0.82 + 0.22 * sh;
+        col = mix(col, col * vec3<f32>(1.04, 1.00, 0.90), (1.0 - sh) * 0.18) * (1.0 - 0.16 * smoothstep(0.55, 0.88, drip));
+        col = col * haze;
+    }
+// sf:end
     g.emit = col * select(box_gain, neon_gain, neon);
     g.q = world - vec3<f32>(0.0, 1.2, 0.0);
     g.n = vec3<f32>(n_raw.x, 0.0, n_raw.z);
@@ -1578,6 +1768,39 @@ fn sgn_sign(s: ptr<function, Surface>, g: SgnCode, t: vec2<f32>, du: vec2<f32>, 
     if (g.mode == 0u) {
         o.emit = vec3<f32>(0.0);
     }
+// sf:AGED_SIGNS+
+    if (SF_AGED_SIGNS) {
+        // Physically grounded SF storefront fascia & blade sign weathering:
+        // top-rim rain-drip soot, coastal perimeter frame oxidation, dusty acrylic interior bottom lip,
+        // and per-sign roughness/diffuser variance (zero uniform noise; compiled out when off).
+        let s_age = fract(sin(f32(group & 65535u) * 12.9898 + f32(g.cell) * 78.233 + f32(g.field) * 37.719) * 43758.5453);
+        let s_phase = fract(s_age * 17.31 + 0.19);
+        let uv_c = clamp(t, vec2<f32>(0.0), vec2<f32>(1.0));
+        let d_top = max(1.0 - uv_c.y, 0.0);
+        let d_bot = uv_c.y;
+        let d_edge = min(min(uv_c.x, 1.0 - uv_c.x), min(d_top, d_bot));
+        let drip_n = st_noise(vec2<f32>(uv_c.x * 16.0 * max(aspect * 0.25, 0.6) + s_phase * 13.0, uv_c.y * 2.4)) * 0.62
+            + st_noise(vec2<f32>(uv_c.x * 42.0 + s_age * 7.0, uv_c.y * 5.2)) * 0.38;
+        let top_drip = exp(-d_top * mix(4.2, 2.4, s_age)) * smoothstep(0.32, 0.78, drip_n) * (0.45 + 0.55 * s_age);
+        let top_rim = 1.0 - smoothstep(0.0, 0.08, d_top);
+        let bot_dust = (1.0 - smoothstep(0.0, 0.16, d_bot)) * (0.45 + 0.55 * drip_n) * (0.35 + 0.65 * s_age);
+        let frame_ox = (1.0 - smoothstep(0.0, 0.06, d_edge)) * smoothstep(0.38, 0.80, st_noise(uv_c * 24.0 + s_phase * 11.0)) * (0.35 + 0.65 * s_age);
+        let grime = clamp(top_drip * 0.78 + top_rim * 0.26, 0.0, 1.0);
+        // Subtle coastal chalking & acrylic yellowing on older lightboxes while keeping lettering readable.
+        (*s).albedo = (*s).albedo * (1.0 - 0.30 * grime - 0.20 * bot_dust);
+        (*s).albedo = mix((*s).albedo, (*s).albedo * vec3<f32>(1.03, 1.00, 0.91) + vec3<f32>(0.025), frame_ox * 0.35);
+        (*s).ao = (*s).ao * (1.0 - 0.22 * top_rim - 0.16 * bot_dust);
+        // Roughness-first acrylic/enamel contrast: glossier intact panel (0.20..0.34) vs dusty/oxidized edges (0.64..0.82).
+        let base_sr = mix(0.20, 0.44, s_age) + 0.08 * (drip_n - 0.5);
+        let aged_sr = clamp(mix(base_sr, 0.68, grime * 0.72) + 0.16 * frame_ox + 0.14 * bot_dust, 0.16, 0.88);
+        (*s).rough = select(aged_sr, mix(aged_sr, (*s).rough, tube), g.mode == SGN_NEON);
+        if (g.mode != 0u) {
+            // Diffuser age & bottom-lip dust attenuation on illuminated signs.
+            let diff_k = mix(1.04, 0.78, s_age) * (1.0 - 0.26 * bot_dust - 0.18 * grime);
+            o.emit = o.emit * diff_k;
+        }
+    }
+// sf:end
     // its shop: under the box's centre, on the front the query names (a blade's
     // root, toward the wall and down to the window).
     let nf = normalize(vec3<f32>(n_raw.x, 0.0, n_raw.z) + vec3<f32>(1e-6, 0.0, 0.0));
@@ -1650,6 +1873,29 @@ fn gg3_facing_normal(n_in: vec3<f32>, v: vec3<f32>, face: vec3<f32>, rel: vec3<f
     }
     return n;
 }
+// sf:PALM_LEAF_LIGHT+
+// (`--palm-leaf-light`) The corridor's date palm leaflets (eo-landmarks
+// palms.rs) lit as a measured leaf, as the props' leaves are (props_draw.wgsl
+// `pr_foliage`). A leaflet is a thin two-sided scatterer: of the light on the
+// face the eye sees it reflects R, and of the light on its far face it passes
+// T = R x PL_LEAF_T_OVER_R through, mostly diffusely (PL_LEAF_FWD_SHARE of it
+// in a Henyey-Greenstein lobe, g PL_LEAF_FWD_G).
+// PL_LEAF_LUM: a fresh leaf's luminance reflectance, LOPEX93 broadleaf and
+// conifer leaves 0.07 to 0.11 (hlod_trees.rs `LEAF_LUM`, the far crowns'
+// bounds; the far palm card's own tint is 0.10).
+const PL_LEAF_LUM: vec2<f32> = vec2<f32>(0.07, 0.11);
+// PL_LEAF_OWN_LUM: the luminance of palms.rs `LEAF_LINEAR` (INFERRED, the live
+// leaf's colour, 0.036): palms.rs bakes the crown's shade into the vertex
+// colour below it (`tier_ao`, `inner_ao`, a leaflet root's 0.68).
+const PL_LEAF_OWN_LUM: f32 = 0.0363;
+// PL_LEAF_T_OVER_R: LOPEX93's fresh broadleaf transmittance over reflectance
+// over each display primary's band (props_draw.wgsl `PR_LEAF_T_OVER_R` under
+// `--leaf-shade`: 0.08 / 0.09 at 600 nm, 0.12-0.13 / 0.13 at 550 nm, 0.01-0.02 / 0.05 at 450 nm).
+const PL_LEAF_T_OVER_R: vec3<f32> = vec3<f32>(0.8, 0.95, 0.35);
+const PL_LEAF_FWD_G: f32 = 0.5; // props_draw.wgsl PR_LEAF_FWD_G
+const PL_LEAF_FWD_SHARE: f32 = 0.3; // props_draw.wgsl PR_LEAF_FWD_SHARE
+const PL_LUMA: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);
+// sf:end
 
 // The quarter-board probes are prefiltered separately for the scanned oak and
 // its wax. The atlas has a duplicate texel at the azimuth seam in each tile.
@@ -2929,6 +3175,19 @@ fn shade(in: VOut) -> vec4<f32> {
     let surveyed_park_ground = SF_PARK_MATERIALS && cc0_terrain && !surveyed_landing && in.aux.x > 254.5 && in.aux.y < -0.003;
     // (`--yard-detail`) a rear yard's measured ground first (yards.wgsl; false off the yards or without the switch).
     let cc0_plain = cc0_terrain && !cc0_sand && !gg3_ground && !surveyed_landing && !park_ground && !surveyed_park_ground && !yd_ground(&s, in.world, n, dpx, dpy);
+    // the ground scans' footprint (cc0.wgsl `cc0_ground`)
+    var g_dpx = dpx;
+    var g_dpy = dpy;
+// sf:STREET_BANK_PBR+
+    // (`--no-street-bank-pbr` off) a street tile's street ground (its near pack's overlay: kind 1 at
+    // LOD_STREET_NEAR, street.rs) keeps its ground scans as far as the banks beside it at every tier,
+    // read at the output's resolution under TAAU (`street_grad_scale`), as the street's own textures.
+    cc0_street_ground = cc0_plain && objects[in.object].lod_role == ST_LOD_STREET_NEAR;
+    if (cc0_street_ground) {
+        g_dpx = dpx * street_grad_scale();
+        g_dpy = dpy * street_grad_scale();
+    }
+// sf:end
     if (surveyed_landing) {
         s.albedo = in.color;
         s.rough = 0.9;
@@ -3001,12 +3260,12 @@ fn shade(in: VOut) -> vec4<f32> {
 // sf:end
 // sf:BARE-
     if (cc0_plain) {
-        cc0_ground(&s, in.world, n, dpx, dpy);
+        cc0_ground(&s, in.world, n, g_dpx, g_dpy);
     }
 // sf:end
 // sf:BARE+
     if (cc0_plain && nb_w.x < 0.999) {
-        cc0_ground(&s, in.world, n, dpx, dpy); // (`--bare-ground`) not under the bare ground and the rock: they draw their own
+        cc0_ground(&s, in.world, n, g_dpx, g_dpy); // (`--bare-ground`) not under the bare ground and the rock: they draw their own
     }
 // sf:end
 // sf:TURF+
@@ -3328,7 +3587,7 @@ fn shade(in: VOut) -> vec4<f32> {
         s.rough = mix(orm.g, m.params.x, m.rough_flatten);
         s.metal = orm.b;
         var aged_emit_tint = vec3<f32>(1.0);
-        if (SF_AGED_SIGNS && abs(n.y) < 0.55) {
+        if (SF_COASTAL_AGED_SIGNS && abs(n.y) < 0.55) {
             // (`--aged-signs`, kill-switched by `--no-aged-signs`) directional San Francisco coastal
             // weathering for vertical UV0 signs: sun-orientation UV chalking, north-side damp runoff,
             // grazing-angle salt/mineral roughness contrast, and aged backlit acrylic tube falloff.
@@ -3507,7 +3766,11 @@ fn shade(in: VOut) -> vec4<f32> {
                 }
                 s.alpha = mix(pane_abs, 1.0, tier_b_blend);
                 rm_emit = vec3<f32>(0.0);
-                if (tier_b_blend > 0.001) {
+                // (`--window-daylight`) a near home's pane also reads its Tier B window for the curtain,
+                // blind or sheer there (`rm_cov_share`), drawn over the real room; no Tier B sash bars
+                // while the near room is all there is (the kit's frames are the window's)
+                if (tier_b_blend > 0.001 || RM_WIN_DAYLIGHT) {
+                    rm_sash_off = RM_WIN_DAYLIGHT && tier_b_blend <= 0.001;
                     rm_ws_active = true;
                     rm_ws_day_rad = vec3<f32>(0.0);
                     rm_ws_f0 = tier_a_f0;
@@ -3519,17 +3782,22 @@ fn shade(in: VOut) -> vec4<f32> {
                     }
                     let r_tb = rm_kit_pane(vec4<f32>(in.color, in.aux.y), in.world, ng_out, frame.cam_pos.xyz, room, look.rooms_env, look.rooms_work, objects[in.object].lod_group);
                     rm_ws_active = false;
+                    rm_sash_off = false;
+                    // the Tier B window's weight: the far blend, and near, a home's covering over the room
+                    let tb_w = select(tier_b_blend, tier_b_blend + rm_cov_share * (1.0 - tier_b_blend), RM_WIN_DAYLIGHT && rm_ws_home);
+                    s.alpha = mix(pane_abs, 1.0, tb_w);
                     var through = 1.0;
                     if (RM_PANE_TV) {
                         let tv = f32((m.flags >> RM_PANE_TV_SHIFT) & 15u) / 15.0;
                         through = select(1.0, min(tv * tv / (RM_PANE_TV_REFERENCE * RM_PANE_TV_REFERENCE), 1.0), tv > 0.0);
                     }
-                    if (SF_WINDOW_DEPTH && max(wd_depth.x, wd_depth.y) > 0.01) {
+                    if (SF_WINDOW_DEPTH && max(wd_depth.x, wd_depth.y) > 0.01 && tb_w > 0.001) {
                         let wd = wd_pane(vec4<f32>(in.color, in.aux.y), in.world, ng_out, n_light, v, wd_depth, max(length(dpx), length(dpy)));
                         fr_sun_vis = wd.x;
                         through = through * wd.y;
                     }
-                    let ws_day_gain = select(1.0, select(0.55, 0.92, room == 2u), SF_GLASS_RT);
+                    // (`--window-daylight`) a home's room and covering keep the light the glass lets through
+                    let ws_day_gain = select(select(1.0, select(0.55, 0.92, room == 2u), SF_GLASS_RT), 1.0, RM_WIN_DAYLIGHT && rm_ws_home);
                     var tier_b_rad = (r_tb.night + rm_ws_day_rad * (through * ws_day_gain)) * tint;
                     if (rm_sash_cov > 0.005) {
                         let sash_w = rm_sash_cov * tier_b_blend;
@@ -3544,9 +3812,9 @@ fn shade(in: VOut) -> vec4<f32> {
                         let fv_a = lk_win_f0 + (1.0 - lk_win_f0) * pow(1.0 - nv_a, 4.0);
                         let fv_igu = (2.0 * fv_a) / (1.0 + fv_a);
                         let alpha_est = clamp(mix(s.alpha, 1.0, fv_igu), 0.08, 1.0);
-                        rm_emit = tier_b_rad * (tier_b_blend / alpha_est);
+                        rm_emit = tier_b_rad * (tb_w / alpha_est);
                     } else {
-                        rm_emit = tier_b_rad * tier_b_blend;
+                        rm_emit = tier_b_rad * tb_w;
                     }
                 }
                 glass_canyon = true;
@@ -3637,7 +3905,8 @@ fn shade(in: VOut) -> vec4<f32> {
                 // exterior diffuse `s.albedo`, with a single crisp Fresnel lobe (`lk_win_f0`, no blurry clearcoat).
                 // Unlit daytime residential/office rooms sit 2-3 stops darker than the sunlit outdoor sky
                 // while retail storefronts (`room == 2u`) keep full interior display clarity.
-                let ws_day_gain = select(1.0, select(0.55, 0.92, room == 2u), SF_GLASS_RT);
+                // (`--window-daylight`) a home's room and covering keep the light the glass lets through
+                let ws_day_gain = select(select(1.0, select(0.55, 0.92, room == 2u), SF_GLASS_RT), 1.0, RM_WIN_DAYLIGHT && rm_ws_home);
                 rm_emit = rm_emit + rm_ws_day_rad * (ws_scale * ws_day_gain * ws_tint);
                 s.albedo = vec3<f32>(0.0);
                 s.metal = 0.0;
@@ -4241,6 +4510,48 @@ fn shade(in: VOut) -> vec4<f32> {
     if (sl_level() != 0u && kit_object && (m.flags & F_GLASS) == 0u) {
         sl_kit_wall(&s, in.world, n, in.object, dpx, dpy); // street life (`--street-life`): graffiti, buffs, posters at the building line
     }
+// sf:STREETSCAPE_SEAMS+
+    // (`--streetscape-look`) Physical sidewalk↔building plinth seam-contact shading on kit buildings
+    // and exterior landmark walls (`SF_STREETSCAPE_SEAMS`): tight ground-contact crevice AO, fine
+    // edge grit/silt/moss transition, and 26 mm base-plinth micro-bevel breaking 0 mm CAD knife-edges
+    // without smoothing away brick/stone/stucco micro-grain. Compiled out completely when off.
+    if (SF_STREETSCAPE_SEAMS && (m.flags & F_GLASS) == 0u && !fc_on && !sgn_on && abs(n.y) < 0.45 && frame.copy_step.z < 0.5) {
+        let skind = objects[in.object].kind & 255u;
+        if (kit_object || skind == 4u || skind == 9u || skind == 10u) {
+            let ob_s = objects[in.object];
+            var base_y = ob_s.min.y;
+            if (amb_on()) {
+                base_y = amb_plane(in.world.xz + n.xz * 0.45).z;
+            }
+            let h_seam = in.world.y - base_y;
+            if (h_seam > -0.18 && h_seam < 0.58) {
+                let h_pos = max(h_seam, 0.0);
+                let fw_sm = max(length(dpx), length(dpy));
+                let keep_sm = 1.0 - smoothstep(0.012, 0.14, fw_sm);
+                let u_wall = in.world.x * n.z - in.world.z * n.x;
+                let grit_n = st_noise(vec2<f32>(u_wall * 2.4 + 3.1, h_pos * 5.5 + 1.7)) * 0.60
+                    + st_noise(vec2<f32>(u_wall * 9.5 + 7.3, h_pos * 18.0)) * 0.40;
+                let tight_ao = 1.0 - smoothstep(0.0, 0.13 + 0.4 * fw_sm, h_pos);
+                let splash_h = 0.24 + 0.26 * grit_n;
+                let splash = (1.0 - smoothstep(0.0, splash_h, h_pos)) * (0.45 + 0.55 * grit_n);
+                let moss_n = st_noise(vec2<f32>(u_wall * 1.6 + 11.7, h_pos * 7.0 + 4.3));
+                let shade_side = clamp(0.55 - 0.45 * dot(n.xz, vec2<f32>(-0.42, 0.90)), 0.15, 1.0);
+                let moss_k = (1.0 - smoothstep(0.0, 0.16, h_pos)) * smoothstep(0.58, 0.88, moss_n) * shade_side * keep_sm;
+                // Keep brick/stone/stucco texture detail sharp; modulate contact AO & fine splash silt.
+                s.albedo = s.albedo
+                    * mix(vec3<f32>(1.0), vec3<f32>(0.72, 0.70, 0.65), splash * 0.36)
+                    * mix(vec3<f32>(1.0), vec3<f32>(0.50, 0.60, 0.42), moss_k * 0.34);
+                s.ao = s.ao * (1.0 - 0.46 * tight_ao - 0.18 * splash);
+                s.rough = clamp(s.rough + 0.08 * splash + 0.06 * moss_k, 0.22, 0.98);
+                // 26 mm subtle plinth base micro-bevel catching sky/ground transition light.
+                let bev_k = (1.0 - smoothstep(0.0, 0.026 + 0.5 * fw_sm, h_pos)) * keep_sm;
+                if (bev_k > 0.005) {
+                    s.n = normalize(s.n + vec3<f32>(0.0, -0.26 * bev_k, 0.0));
+                }
+            }
+        }
+    }
+// sf:end
     if (SF_HOUSE && wall_pigment.a>.01) {
         // The source pigment already includes its scan, plaster tint and rain streaks.
         // Alpha is the coverage of the projection at material boundaries.
@@ -4813,6 +5124,45 @@ fn shade(in: VOut) -> vec4<f32> {
                 let edge_v = smoothstep(0.0, 0.22, h_lob) * smoothstep(5.35, 4.95, h_lob);
                 rm_emit = rm_emit + lob_rad * mix(0.45, 1.0, edge_v);
             }
+        }
+// sf:end
+// sf:PALM_LEAF_LIGHT&!PHOTOREAL_CITY+
+        // (`--palm-leaf-light`) The corridor's date palm leaflets (eo-landmarks palms.rs: the
+        // reference lookdev's test above, which keeps its own palm terms) lit as a measured leaf.
+        if ((lm_kind == 9u || lm_kind == 10u) && (m.flags & F_VERTEX_COLOUR) != 0u && m.params.y < 0.01 && abs(m.params.x - 0.55) < 0.015
+            && s.albedo.g > s.albedo.b * 1.32 && s.albedo.g > s.albedo.r * 0.92) {
+            // The leaflet's reflectance and the crown's shade, apart: the vertex colour's fall below
+            // the live leaf's own colour is the crown's shade baked in, and goes to the occlusion
+            // (which takes the sky's and the bounce's light, not the sun's: the shadow maps cut
+            // that); the reflectance keeps the colour's chroma at a measured leaf's luminance.
+            let pl_lum = max(dot(s.albedo, PL_LUMA), 1e-4);
+            s.ao = s.ao * clamp(pl_lum / PL_LEAF_OWN_LUM, 0.0, 1.0);
+            s.albedo = s.albedo / pl_lum * clamp(pl_lum, PL_LEAF_LUM.x, PL_LEAF_LUM.y);
+            // The light through the leaflet toward the eye (pr_foliage's): T of the sun on the far
+            // face (shadowed there, thinned by the clouds; a share forward in the lobe) and of the
+            // sky's and the ground's light on that face, occluded as the leaf is.
+            let pl_t = s.albedo * PL_LEAF_T_OVER_R;
+            let pl_b = -s.n;
+            let pl_l = look.key_dir.xyz;
+            var pl_e = vec3<f32>(0.0);
+            let pl_bl = max(dot(pl_b, pl_l), 0.0);
+            if (pl_bl > 0.0 && look.sun.y > -0.02 && any(look.key.xyz > vec3<f32>(0.0))) {
+                let pl_cs = dot(-v, pl_l);
+                let pl_g = PL_LEAF_FWD_G;
+                let pl_hg = (1.0 - pl_g * pl_g) / (4.0 * LK_PI * pow(max(1.0 + pl_g * pl_g - 2.0 * pl_g * pl_cs, 1e-4), 1.5));
+                let pl_phase = (1.0 - PL_LEAF_FWD_SHARE) / LK_PI + PL_LEAF_FWD_SHARE * pl_hg;
+                pl_e = look.key.xyz * (pl_bl * pl_phase * lk_shadow(in.world, pl_b) * sky_cloud_transmittance(in.world));
+            }
+            let pl_env = look.ambient.w * look.env_class.x;
+            var pl_irr = mix(look.hemi_ground.xyz, look.hemi_sky.xyz, pl_b.y * 0.5 + 0.5) + look.ambient.xyz + lk_sh(pl_b) * pl_env;
+            if (amb_on()) {
+                pl_irr = amb_irradiance(amb_sample(in.world, pl_b), pl_b, lk_sh(pl_b) * pl_env);
+            }
+            var pl_ao = s.ao;
+            if (frame.copy_step.z < 0.5) {
+                pl_ao = pl_ao * ao_multi_bounce(ao_fetch(in.world).a);
+            }
+            rm_emit += pl_t * (pl_e + pl_irr * pl_ao / LK_PI);
         }
 // sf:end
         // Lighting, shadows and fog: the JS game's light rig (look_light.wgsl).

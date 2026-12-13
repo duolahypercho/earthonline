@@ -625,7 +625,8 @@ fn lk_ggx(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, f0: vec3<f32>, rough: f32) -
     let gl = nv * sqrt(a2 + (1.0 - a2) * nl * nl);
     let vis = 0.5 / max(gv + gl, 1e-6);
     let f = f0 + (vec3<f32>(1.0) - f0) * pow(1.0 - vh, 5.0);
-    return f * (vis * d);
+    // (`--ms-ggx`, brdf.rs) the energy the microfacets pass between them (1 when off)
+    return f * (vis * d) * lk_ms_comp(f0, nv, rough);
 }
 
 // Analytic split-sum DFG (three's `DFGApprox`).
@@ -760,8 +761,9 @@ fn aaa_sky_with_clouds(dir: vec3<f32>, rough: f32) -> vec3<f32> {
     }
     // At night, replace muddy grey-brown sky dome reflections with deep midnight indigo-navy sky
     // (`06a_night_skyline`, `06b_night_street`) so dark glass & upper stone reflect cool blue night air.
+    // LIGHT-LEDGER(night-indigo-reflection): a constant navy put in place of the night sky's reflection.
     let night_s = smoothstep(0.55, 0.95, skyu.night.z) * (1.0 - smoothstep(-0.08, 0.02, look.sun.y));
-    if (night_s > 0.001) {
+    if (night_s > 0.001 && !SF_TRUE_DARK) {
         let nl_s = max(lk_luma(sky), 0.0018);
         let indigo = mix(vec3<f32>(0.36, 0.54, 1.25), vec3<f32>(0.18, 0.42, 1.55), smoothstep(0.04, 0.45, sky_up.y));
         sky = mix(sky, indigo * (nl_s * 1.15), night_s * 0.85);
@@ -1341,6 +1343,10 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
     let rl = look.rim_dir.xyz;
     let rnl = max(dot(n, rl), 0.0);
     var rim = look.rim.xyz * rnl * lm_rim_vis; // (a bridge's night: landmarks_surface.wgsl)
+    // LIGHT-LEDGER(rim-fill): the old table's rim light, added with no shadow test and no source.
+    if (SF_TRUE_DARK) {
+        rim = vec3<f32>(0.0);
+    }
     if (SF_GAME_CINEMATIC) {
         // (`--game-cinematic`) Zero unshadowed world rim fill on environment geometry so overcast,
         // rain, twilight, and night shadows hold authentic contrast ratios without fake back-glare
@@ -1488,7 +1494,9 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
 // sf:end
     // the playable house (`--house-*`, SF_HOUSE): inside, the room's daylight transfer
     // or its measured irradiance; outside, the measured site irradiance.
-    let indoor_field = (0.30 + 0.70 * sqrt(room_daylight)) * vec3<f32>(1.0, 0.92, 0.80);
+    // LIGHT-LEDGER(house-room-floor): a room never under 30 % of the outdoor light.
+    let hr_floor = select(0.30, 0.0, SF_TRUE_DARK);
+    let indoor_field = (hr_floor + (1.0 - hr_floor) * sqrt(room_daylight)) * vec3<f32>(1.0, 0.92, 0.80);
     if (SF_HOUSE && (measured_room || room_enclosure > 0.0 || measured_front > 0.0)) {
         irr = select(irr * mix(vec3<f32>(1.0), indoor_field, room_enclosure), room_diffuse * LK_PI, measured_room);
         irr = mix(irr, front_ambient, measured_front);
@@ -1543,7 +1551,8 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
 // sf:end
     let nv = max(dot(n, v), 1e-4);
     let dfg = lk_dfg(nv, rough);
-    let fss = f0 * dfg.x + vec3<f32>(dfg.y);
+    // (`--ms-ggx`, brdf.rs) the environment's share of the multiple-scattering term (1 when off)
+    let fss = (f0 * dfg.x + vec3<f32>(dfg.y)) * lk_ms_comp(f0, nv, rough);
     // the scene-scale occlusion and bounce (previous frame).
     var ao4 = vec4<f32>(0.0, 0.0, 0.0, 1.0);
 // sf:INTERIOR_VOLUMES+
@@ -1674,7 +1683,8 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
         day_cool = day_cool * (1.0 - iv.seal_sky);
 // sf:AAA_BUILDINGS+
         // (`--shade-fill`, `SF_AAA_SHADE_FILL`; look.rs `AAA_SHADE_FILL`)
-        if (!SF_PHOTOREAL && SF_AAA_SHADE_FILL && day_cool > 0.001) {
+        // LIGHT-LEDGER(shade-fill): a sky-coloured lift on shaded surfaces ("shadow-crush rescue").
+        if (!SF_PHOTOREAL && SF_AAA_SHADE_FILL && !SF_TRUE_DARK && day_cool > 0.001) {
             let sun_hit = smoothstep(0.0, 0.28, lk_luma(key) / max(lk_luma(look.key.xyz), 1e-4));
             let in_shade = 1.0 - sun_hit;
             let up_sky = 0.42 + 0.58 * clamp(n.y * 0.5 + 0.5, 0.0, 1.0);
@@ -1703,7 +1713,8 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
         night_cool = night_cool * (1.0 - iv.seal_sky);
 // sf:AAA_BUILDINGS+
         // (`--night-indigo`, `SF_AAA_NIGHT_INDIGO`; look.rs `AAA_NIGHT_INDIGO`)
-        if (SF_AAA_NIGHT_INDIGO && !SF_GAME_CINEMATIC && night_cool > 0.001) {
+        // LIGHT-LEDGER(night-indigo-ambient): a constant colour divided by exposure, added at night.
+        if (SF_AAA_NIGHT_INDIGO && !SF_GAME_CINEMATIC && !SF_TRUE_DARK && night_cool > 0.001) {
             if (SF_PHOTOREAL) {
                 // (`--photoreal`) Keep unlit night facades deep neutral charcoal (per SF night photo);
                 // only upward open roofs take a faint midnight sky-visibility trace.
@@ -1974,7 +1985,9 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
     }
 // sf:end
 // sf:UNIFIED_REFLECT+
-    if (ur_outdoor && ur_cls == REFL_MIRROR && (!(SF_GAME_CINEMATIC || SF_PHOTOREAL) || glass)) {
+    // LIGHT-LEDGER(mirror-spec-occlusion-floor): a mirror-class surface's reflection is never
+    // occluded under 45 %, whatever blocks it (a fin under an arcade reflects the open sky).
+    if (ur_outdoor && ur_cls == REFL_MIRROR && (!(SF_GAME_CINEMATIC || SF_PHOTOREAL) || glass) && !SF_TRUE_DARK) {
         spec_occ = mix(0.45, 1.0, spec_occ);
     }
 // sf:end

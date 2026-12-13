@@ -52,6 +52,63 @@ pub fn walk_fold() -> f64 {
     WALK_ALBEDO / crate::look::CONCRETE_AGED_ALBEDO
 }
 
+/// The walk tint `--photo-tonemap` applies (weathering.wgsl `wx_walk`): a shading choice
+/// ("warm buff-sandstone"), clear day and grey day; no reference.
+pub const WALK_TINT_CLEAR: [f64; 3] = [1.08, 0.96, 0.72];
+pub const WALK_TINT_GREY: [f64; 3] = [1.04, 0.96, 0.80];
+
+/// `--walk-chroma` (SU1, material colour): the walk concrete's colour over white
+/// marking paint in the same light, read on SF photographs (engine-loop
+/// rounds/w2r1/surfaces/tools/chroma_pairs.py: each patch's mean linear RGB of the
+/// pixels within 10 % of its median luminance, the walk's over the paint's, scaled
+/// to equal Rec. 709 luminance; measure-real-walk-chroma.json). Sunlit walk or
+/// gutter pan: B (Mission at 30th) 0.980 1.009 0.971, C (Valencia, gutter pan)
+/// 1.040 0.990 0.974, F (Lawton at 7th) 1.088 0.985 0.898 and 1.053 0.989 0.959;
+/// overcast walk against a white door trim: R2 (Sunset) 1.102 0.979 0.878. The
+/// per-channel median of the five: B/R 0.911 (range 0.80-0.99), so the real walk
+/// reads close to its white paint. Left out: C's tree-shaded walk (a phone's lifted
+/// shade under a sunlit paint patch) and R3's kerb (its only paint a worn dash).
+pub const WALK_OVER_PAINT_REAL: [f64; 3] = [1.053, 0.989, 0.959];
+/// The same reading on the play look with `WALK_TINT_CLEAR`: card7c (sunlit walk
+/// against the bike lane's buffer line; rounds/w2r1/surfaces/measure-ours-walk-chroma.json),
+/// B/R 0.754. The street-colour-check matched card gC agrees (walk 0.696 / paint 0.928 = 0.750).
+pub const WALK_OVER_PAINT_OURS: [f64; 3] = [1.089, 0.991, 0.821];
+
+/// `--walk-chroma`'s walk tint: `WALK_TINT_CLEAR` moved per channel by the measured
+/// real over ours, at `WALK_TINT_CLEAR`'s own luminance (the walk's lightness is
+/// unchanged; only its colour moves). One material colour in every weather: the
+/// grey-day tint was a second guess for the same concrete.
+pub fn walk_chroma_tint() -> [f64; 3] {
+    let y = |c: [f64; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+    let t: [f64; 3] = std::array::from_fn(|i| WALK_TINT_CLEAR[i] * WALK_OVER_PAINT_REAL[i] / WALK_OVER_PAINT_OURS[i]);
+    let k = y(WALK_TINT_CLEAR) / y(t);
+    t.map(|v| v * k)
+}
+
+static WALK_CHROMA: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Enable `--walk-chroma` process-wide (opt-in; set before the city shaders are made).
+pub fn set_walk_chroma(on: bool) {
+    WALK_CHROMA.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+thread_local! {
+    static WALK_CHROMA_SCOPE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// True when `--walk-chroma` is on.
+pub fn walk_chroma() -> bool {
+    WALK_CHROMA_SCOPE.with(|s| s.get()).unwrap_or_else(|| WALK_CHROMA.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// Run `body` with `--walk-chroma` forced to `on` on the current thread (tests).
+pub fn with_walk_chroma<R>(on: bool, body: impl FnOnce() -> R) -> R {
+    let old = WALK_CHROMA_SCOPE.with(|s| s.replace(Some(on)));
+    let r = body();
+    WALK_CHROMA_SCOPE.with(|s| s.set(old));
+    r
+}
+
 /// Per scored slab: the spread of its pour tone (+- half of it), the share of
 /// newer replacement slabs (lighter, cleaner) and of old dark ones, and their
 /// tones. INFERRED from the reference's first-hand notes (patched slabs read
@@ -534,6 +591,11 @@ pub fn wgsl() -> String {
     // (`--white-posts`) a tubular marker's side keeps its paint; (`--matte-lane-paint`) a wide coloured surfacing is matte.
     s.push_str(&format!("const WX_WHITE_POSTS: bool = {};\n", white_posts()));
     s.push_str(&format!("const WX_MATTE_LANE_PAINT: bool = {};\n", matte_lane_paint()));
+    // (`--walk-chroma`) the walk's measured colour; the shading choice's two tints without it
+    s.push_str(&format!("const WX_WALK_CHROMA: bool = {};\n", walk_chroma()));
+    s.push_str(&format!("const WX_WALK_TINT: vec3<f32> = {};\n", lin(walk_chroma_tint())));
+    s.push_str(&format!("const WX_WALK_TINT_CLEAR: vec3<f32> = {};\n", lin(WALK_TINT_CLEAR)));
+    s.push_str(&format!("const WX_WALK_TINT_GREY: vec3<f32> = {};\n", lin(WALK_TINT_GREY)));
     let a = sun_axis();
     for (k, v) in [
         ("WX_WALK_FOLD", walk_fold()),
@@ -792,6 +854,30 @@ mod tests {
     }
 
     #[test]
+    fn walk_chroma_tint_matches_the_measurement() {
+        let y = |c: [f64; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+        let br = |c: [f64; 3]| c[2] / c[0];
+        // the readings are luminance-normalised (Y 1 within rounding) and the real walk sits
+        // in its measured B/R band against white paint (0.80-0.99), ours below it.
+        for c in [WALK_OVER_PAINT_REAL, WALK_OVER_PAINT_OURS] {
+            assert!((y(c) - 1.0).abs() < 0.01, "{c:?}");
+        }
+        assert!(br(WALK_OVER_PAINT_REAL) > 0.80 && br(WALK_OVER_PAINT_REAL) < 0.99);
+        assert!(br(WALK_OVER_PAINT_OURS) < 0.80);
+        let t = walk_chroma_tint();
+        // the walk's lightness is kept; its B/R moves by real / ours, so less warm than both old tints
+        assert!((y(t) - y(WALK_TINT_CLEAR)).abs() < 1e-9);
+        let want = br(WALK_TINT_CLEAR) * br(WALK_OVER_PAINT_REAL) / br(WALK_OVER_PAINT_OURS);
+        assert!((br(t) - want).abs() < 1e-9, "{} vs {want}", br(t));
+        assert!(br(t) > br(WALK_TINT_GREY) && br(t) > br(WALK_TINT_CLEAR) && br(t) < 1.0);
+        // off by default; the switch reaches the shader constants, both ways.
+        assert!(!walk_chroma(), "--walk-chroma is opt-in");
+        for on in [false, true] {
+            with_walk_chroma(on, || assert!(wgsl().contains(&format!("const WX_WALK_CHROMA: bool = {on};"))));
+        }
+    }
+
+    #[test]
     fn the_sun_axis_points_south_and_west() {
         // +z is south, -x west in the world frame (the city's north is -z).
         let a = sun_axis();
@@ -882,7 +968,7 @@ mod tests {
 
     #[test]
     fn the_constants_parse() {
-        let src = format!("{}\nfn wx_main() -> f32 {{ return WX_WALK_FOLD + WX_SUN_AXIS.x + WX_CAR_GRIME.x; }}\n", wgsl());
+        let src = format!("{}\nfn wx_main() -> f32 {{ return WX_WALK_FOLD + WX_SUN_AXIS.x + WX_CAR_GRIME.x + WX_WALK_TINT.z + WX_WALK_TINT_GREY.z + select(0.0, WX_WALK_TINT_CLEAR.z, WX_WALK_CHROMA); }}\n", wgsl());
         wgpu::naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
     }
 }

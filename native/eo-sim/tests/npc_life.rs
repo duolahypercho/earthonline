@@ -80,6 +80,7 @@ fn synthetic_city_network(timing: SignalTiming) -> Network {
         stop_offset_m: 6.5,
         bar_depth_m: 1.5,
         drawn: true,
+        turn_on_red: false,
     };
     let sig_axis1 = ControlKind::Signal {
         junction: 0,
@@ -87,6 +88,7 @@ fn synthetic_city_network(timing: SignalTiming) -> Network {
         stop_offset_m: 6.5,
         bar_depth_m: 1.5,
         drawn: true,
+        turn_on_red: false,
     };
     let lanes = vec![
         lane("e0", vec![[0.0, 0.0], [80.0, 0.0]], sig_axis0),

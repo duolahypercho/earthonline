@@ -32,6 +32,7 @@ pub mod spectrum;
 pub mod surface;
 pub mod surf_strip; // the surf strip along the beaches
 pub mod switches; // the iteration-2 kill switches
+pub mod tide; // the water level on the clock from the tide station's harmonics (`--real-tide`)
 pub mod waves; // the sea state and the spectrum per sea and weather
 
 use anyhow::{Context, Result};

@@ -35,6 +35,9 @@ struct AgParams {
     // and the tiers' caps.
     cre_radius: vec4<f32>,
     cre_cap: vec4<u32>,
+    // (`--bus-sign`, agents.rs `pack_bus_sign`) the destination sign's
+    // glyphs, one a byte; sign[4].w the bus's model index + 1; all 0 without it.
+    sign: array<vec4<u32>, 5>,
 };
 
 struct AgAgent {

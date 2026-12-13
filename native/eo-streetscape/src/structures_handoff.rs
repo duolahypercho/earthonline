@@ -5,10 +5,13 @@
 //! cross-sections, merge/diverge gores, and lower-deck clearance envelopes directly.
 
 use crate::geom2d::P2;
-use crate::network::{CleanedNetwork, JunctionKind, LevelKind};
+use crate::heights::ElevationSampler;
+use crate::ingest::SourceOneway;
+use crate::network::{CleanedNetwork, JunctionKind, LevelKind, LevelSeamKind};
 use crate::section::{CorridorSection, StripKind};
 use eo_data::standards::Rulebook;
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum StructureRegime {
@@ -196,88 +199,246 @@ pub fn build_structures_handoff(
         });
     }
 
-    // Export GoreJoinSpecs for merge/diverge clusters and bridge<->tunnel portal joints.
+    let taper_turn_bay = rb.taper_turn_bay_urban()?;
+    let mut emitted_gores: HashSet<(u64, String, String)> = HashSet::new();
+
+    // Export GoreJoinSpecs for MergeGore / DivergeGore clusters (selecting mainline as `major_way`
+    // and `_link` ramp as `minor_way`) and same-level bridge<->tunnel portal joints.
     for cl in &net.clusters {
         if matches!(cl.kind, JunctionKind::MergeGore | JunctionKind::DivergeGore) && cl.legs.len() >= 2 {
-            let major = &net.corridors[cl.legs[0].corridor_idx];
-            let minor = &net.corridors[cl.legs[1].corridor_idx];
-            let half = sections[cl.legs[0].corridor_idx].max_carriage_half();
+            // Prefer non-`_link` (or widest) leg as `major_way`, and `_link` (or narrowest) as `minor_way`.
+            let minor_pos = cl
+                .legs
+                .iter()
+                .enumerate()
+                .min_by(|(_, a), (_, b)| {
+                    let la = net.corridors[a.corridor_idx].highway.ends_with("_link");
+                    let lb = net.corridors[b.corridor_idx].highway.ends_with("_link");
+                    lb.cmp(&la).then_with(|| {
+                        sections[a.corridor_idx]
+                            .max_carriage_half()
+                            .total_cmp(&sections[b.corridor_idx].max_carriage_half())
+                    })
+                })
+                .map(|(i, _)| i)
+                .unwrap_or(1);
+            let major_pos = cl
+                .legs
+                .iter()
+                .enumerate()
+                .filter(|&(i, _)| i != minor_pos)
+                .max_by(|(_, a), (_, b)| {
+                    sections[a.corridor_idx]
+                        .max_carriage_half()
+                        .total_cmp(&sections[b.corridor_idx].max_carriage_half())
+                })
+                .map(|(i, _)| i)
+                .unwrap_or(0);
+            let major = &net.corridors[cl.legs[major_pos].corridor_idx];
+            let minor = &net.corridors[cl.legs[minor_pos].corridor_idx];
+            let half = sections[cl.legs[major_pos].corridor_idx].max_carriage_half();
             let crown = cross_fall * half;
-            handoff.gores.push(GoreJoinSpec {
-                node_id: cl.id,
-                level_id: cl.level_id,
-                major_way: major.source_way_ids.first().cloned().unwrap_or_default(),
-                minor_way: minor.source_way_ids.first().cloned().unwrap_or_default(),
-                kind: if cl.kind == JunctionKind::MergeGore { GoreKind::Merge } else { GoreKind::Diverge },
-                gore_nose_xz: cl.center,
-                taper_start_s: 0.0,
-                taper_end_s: rb.taper_turn_bay_urban()?,
-                shared_seam_y: None,
-                abutment_cross_profile: vec![[-half, 0.0], [0.0, crown], [half, 0.0]],
-            });
+            let major_way = major.source_way_ids.first().cloned().unwrap_or_default();
+            let minor_way = minor.source_way_ids.first().cloned().unwrap_or_default();
+            if emitted_gores.insert((cl.id, major_way.clone(), minor_way.clone())) {
+                handoff.gores.push(GoreJoinSpec {
+                    node_id: cl.id,
+                    level_id: cl.level_id,
+                    major_way,
+                    minor_way,
+                    kind: if cl.kind == JunctionKind::MergeGore {
+                        GoreKind::Merge
+                    } else {
+                        GoreKind::Diverge
+                    },
+                    gore_nose_xz: cl.center,
+                    taper_start_s: 0.0,
+                    taper_end_s: taper_turn_bay,
+                    shared_seam_y: None,
+                    abutment_cross_profile: vec![[-half, 0.0], [0.0, crown], [half, 0.0]],
+                });
+            }
         } else if cl.legs.len() == 2 {
             let a = &net.corridors[cl.legs[0].corridor_idx];
             let b = &net.corridors[cl.legs[1].corridor_idx];
             let is_portal = (a.level_kind == LevelKind::TunnelBore) != (b.level_kind == LevelKind::TunnelBore);
             if is_portal {
-                let half = sections[cl.legs[0].corridor_idx].max_carriage_half();
-                let crown = cross_fall * half;
-                handoff.gores.push(GoreJoinSpec {
-                    node_id: cl.id,
-                    level_id: cl.level_id,
-                    major_way: a.source_way_ids.first().cloned().unwrap_or_default(),
-                    minor_way: b.source_way_ids.first().cloned().unwrap_or_default(),
-                    kind: GoreKind::BridgeTunnelPortal,
-                    gore_nose_xz: cl.center,
-                    taper_start_s: 0.0,
-                    taper_end_s: 0.0,
-                    shared_seam_y: None,
-                    abutment_cross_profile: vec![[-half, 0.0], [0.0, crown], [half, 0.0]],
-                });
-            }
-        }
-    }
-
-    // Cross-level portal/abutment transitions: `clean_network` isolates clusters by `level_id`,
-    // so a TunnelBore (level -1) meeting a Ground/BridgeDeck approach (level 0/+1) forms two
-    // colocated endpoint clusters; emit a `BridgeTunnelPortal` GoreJoinSpec at their shared seam.
-    let is_tunnel = |k: LevelKind| matches!(k, LevelKind::TunnelBore | LevelKind::CutAndCover);
-    for i in 0..net.clusters.len() {
-        let ca = &net.clusters[i];
-        if ca.legs.len() != 1 {
-            continue;
-        }
-        let corr_a = &net.corridors[ca.legs[0].corridor_idx];
-        for j in (i + 1)..net.clusters.len() {
-            let cb = &net.clusters[j];
-            if cb.legs.len() != 1 || ca.level_id == cb.level_id {
-                continue;
-            }
-            let d = (ca.center[0] - cb.center[0]).hypot(ca.center[1] - cb.center[1]);
-            if d > 0.5 {
-                continue;
-            }
-            let corr_b = &net.corridors[cb.legs[0].corridor_idx];
-            if is_tunnel(corr_a.level_kind) != is_tunnel(corr_b.level_kind) {
-                let half = sections[ca.legs[0].corridor_idx]
+                let half = sections[cl.legs[0].corridor_idx]
                     .max_carriage_half()
-                    .max(sections[cb.legs[0].corridor_idx].max_carriage_half());
+                    .max(sections[cl.legs[1].corridor_idx].max_carriage_half());
                 let crown = cross_fall * half;
-                handoff.gores.push(GoreJoinSpec {
-                    node_id: ca.id,
-                    level_id: corr_a.level_id.min(corr_b.level_id),
-                    major_way: corr_a.source_way_ids.first().cloned().unwrap_or_default(),
-                    minor_way: corr_b.source_way_ids.first().cloned().unwrap_or_default(),
-                    kind: GoreKind::BridgeTunnelPortal,
-                    gore_nose_xz: ca.center,
-                    taper_start_s: 0.0,
-                    taper_end_s: 0.0,
-                    shared_seam_y: None,
-                    abutment_cross_profile: vec![[-half, 0.0], [0.0, crown], [half, 0.0]],
-                });
+                let major_way = a.source_way_ids.first().cloned().unwrap_or_default();
+                let minor_way = b.source_way_ids.first().cloned().unwrap_or_default();
+                if emitted_gores.insert((cl.id, major_way.clone(), minor_way.clone())) {
+                    handoff.gores.push(GoreJoinSpec {
+                        node_id: cl.id,
+                        level_id: cl.level_id,
+                        major_way,
+                        minor_way,
+                        kind: GoreKind::BridgeTunnelPortal,
+                        gore_nose_xz: cl.center,
+                        taper_start_s: 0.0,
+                        taper_end_s: 0.0,
+                        shared_seam_y: None,
+                        abutment_cross_profile: vec![[-half, 0.0], [0.0, crown], [half, 0.0]],
+                    });
+                }
             }
         }
     }
 
+    // Export authoritative cross-level `LevelSeam` transitions (`RampTouchdown`, `BridgeAbutment`,
+    // `TunnelPortal`) directly from `net.level_seams` so `eo-structures` receives every
+    // grade-separated touchdown, abutment, and portal before `build_joined` solves!
+    for seam in &net.level_seams {
+        let Some(anchor_cl) = net.clusters.get(seam.cluster_idx) else {
+            continue;
+        };
+        let Some(upper) = net.corridors.get(seam.upper_corridor_idx) else {
+            continue;
+        };
+        let Some(lower) = net.corridors.get(seam.lower_corridor_idx) else {
+            continue;
+        };
+        let half = sections
+            .get(seam.upper_corridor_idx)
+            .map(|s| s.max_carriage_half())
+            .unwrap_or(0.0)
+            .max(
+                sections
+                    .get(seam.lower_corridor_idx)
+                    .map(|s| s.max_carriage_half())
+                    .unwrap_or(0.0),
+            );
+        let crown = cross_fall * half;
+        let kind = match seam.kind {
+            LevelSeamKind::TunnelPortal | LevelSeamKind::BridgeAbutment => {
+                GoreKind::BridgeTunnelPortal
+            }
+            LevelSeamKind::RampTouchdown => {
+                // Classify ramp touchdown direction relative to the seam (`Merge` if traffic
+                // flows from ramp into the seam, `Diverge` if leaving the seam into the ramp).
+                let (ramp_c, ramp_at_start) = if upper.level_id.abs() > lower.level_id.abs() {
+                    (upper, seam.upper_at_start)
+                } else {
+                    (lower, seam.lower_at_start)
+                };
+                match (ramp_c.oneway, ramp_at_start) {
+                    (SourceOneway::Forward, false) | (SourceOneway::Reverse, true) => {
+                        GoreKind::Merge
+                    }
+                    (SourceOneway::Forward, true) | (SourceOneway::Reverse, false) => {
+                        GoreKind::Diverge
+                    }
+                    (SourceOneway::Both, _) => GoreKind::BridgeTunnelPortal,
+                }
+            }
+        };
+        let (major_c, minor_c) = if seam.upper_level.abs() > seam.lower_level.abs() {
+            (lower, upper)
+        } else {
+            (upper, lower)
+        };
+        let major_way = major_c.source_way_ids.first().cloned().unwrap_or_default();
+        let minor_way = minor_c.source_way_ids.first().cloned().unwrap_or_default();
+        if emitted_gores.insert((anchor_cl.id, major_way.clone(), minor_way.clone())) {
+            handoff.gores.push(GoreJoinSpec {
+                node_id: anchor_cl.id,
+                level_id: seam.lower_level,
+                major_way,
+                minor_way,
+                kind,
+                gore_nose_xz: seam.pos,
+                taper_start_s: 0.0,
+                taper_end_s: if kind == GoreKind::BridgeTunnelPortal {
+                    0.0
+                } else {
+                    taper_turn_bay
+                },
+                shared_seam_y: None,
+                abutment_cross_profile: vec![[-half, 0.0], [0.0, crown], [half, 0.0]],
+            });
+        }
+    }
+
+    Ok(handoff)
+}
+
+/// Pre-populate `GoreJoinSpec::shared_seam_y` directly from terrain + rulebook during Phase I
+/// `CityStreetTopology` construction (before `eo-structures::build_joined` or S8 runs).
+pub fn populate_handoff_seam_heights(
+    handoff: &mut StructuresHandoff,
+    net: &CleanedNetwork,
+    terrain: &dyn ElevationSampler,
+    rb: &Rulebook,
+) -> anyhow::Result<()> {
+    let curb_h = rb.curb_height()?;
+    let gutter_depth = rb.gutter_width()? * rb.gutter_cross_slope()?;
+    let road_lift_m = curb_h * 3.0 + gutter_depth;
+    let deck_clearance = rb.headroom_freeway()? + rb.barrier_height()?;
+
+    // Precompute welded cluster datums matching S8's `LevelSeam` propagation.
+    let mut datums: Vec<f64> = net
+        .clusters
+        .iter()
+        .map(|cl| {
+            let g = terrain.sample_ground(cl.center[0], cl.center[1]);
+            if cl.level_id == 0 {
+                g + road_lift_m
+            } else if cl.level_id > 0 {
+                g + road_lift_m + (cl.level_id as f64) * deck_clearance
+            } else {
+                g - ((-cl.level_id) as f64) * deck_clearance
+            }
+        })
+        .collect();
+    let mut order: Vec<usize> = (0..net.level_seams.len()).collect();
+    order.sort_by_key(|&si| {
+        let s = &net.level_seams[si];
+        let anchor_lvl = net
+            .clusters
+            .get(s.cluster_idx)
+            .map(|c| c.level_id.abs())
+            .unwrap_or(0);
+        (anchor_lvl, s.id)
+    });
+    for si in order {
+        let s = &net.level_seams[si];
+        if s.cluster_idx < datums.len() {
+            let y = datums[s.cluster_idx];
+            if s.upper_cluster_idx < datums.len() {
+                datums[s.upper_cluster_idx] = y;
+            }
+            if s.lower_cluster_idx < datums.len() {
+                datums[s.lower_cluster_idx] = y;
+            }
+        }
+    }
+
+    let id_to_y: std::collections::HashMap<u64, f64> = net
+        .clusters
+        .iter()
+        .enumerate()
+        .map(|(i, cl)| (cl.id, datums[i]))
+        .collect();
+
+    for gore in &mut handoff.gores {
+        if let Some(&y) = id_to_y.get(&gore.node_id) {
+            gore.shared_seam_y = Some(y);
+        }
+    }
+    Ok(())
+}
+
+/// Build an authoritative `StructuresHandoff` directly from a Phase I [`crate::CityStreetTopology`].
+pub fn build_structures_handoff_from_topology(
+    topo: &crate::CityStreetTopology,
+    rb: &Rulebook,
+    terrain: Option<&dyn ElevationSampler>,
+) -> anyhow::Result<StructuresHandoff> {
+    let mut handoff = build_structures_handoff(&topo.network, &topo.sections, rb)?;
+    if let Some(t) = terrain {
+        populate_handoff_seam_heights(&mut handoff, &topo.network, t, rb)?;
+    }
     Ok(handoff)
 }

@@ -13,8 +13,10 @@ pub mod atmosphere;
 pub mod blend;
 pub mod bounce;
 pub mod cinematic;
+pub mod ephemeris; // the real sun from a UTC instant (`--real-sun`, plan LI1)
 pub mod features;
 pub mod golden;
+pub mod light_truth; // `--true-dark`, `--real-sun` and the light ledger (plan LI0, LI1)
 pub mod ground_field;
 pub mod look;
 pub mod math;

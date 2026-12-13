@@ -10,6 +10,10 @@ the local branch `integrate/aaa-photoreal` only, and is cited here by name
 and section until it lands). The visual gate's recorded verdict is
 **REJECT**, and nothing in this plan changes it.
 
+Since 2026-12-09, repairs and V0 slices are being built on the branch
+`claude/vegetation-flat-plants-49f21c`, which is not on `main`. Section 12
+has their status and the guide for an agent who takes the work over.
+
 How to read the numbers:
 
 - **Measured** means read in the code or data at that commit, or measured on
@@ -2191,3 +2195,172 @@ line), VO5 (the first download), VO14 (backups) and VO15 (disk). VO10 and
 VO18 are needed before V1 and V3, VO19 before V4 wave 1, and VO20 before
 VX1 runs beyond the dev machine. VO22 is needed before V3, VO23 before V4
 and VO21 before V8b.
+
+## 12. Status and handoff
+
+Updated 2026-12-09. This section changes when a step lands. The live task
+state changes with every step, so it is kept outside the repository, in
+`../vegetation-fix-evidence/HANDOFF.md` beside the main checkout. That file
+holds the running jobs and how to resume each, the worktrees, the evidence
+and the log.
+
+### 12.1 Start here
+
+An agent taking over reads, in this order:
+
+1. This section.
+2. The live handoff `../vegetation-fix-evidence/HANDOFF.md`, sections 0
+   ("Right now") and 6 ("Running jobs and how to resume them").
+3. `../vegetation-fix-evidence/global-plan.md`: the plan of the generic
+   generators (wave 2), with the citywide coverage matrix.
+4. [AGENTS.md](../AGENTS.md); in this plan, sections 2.2 (the gate),
+   4.3-4.5 (traits, leaves, wood) and 8.3 (the steps).
+
+### 12.2 The owner's instructions for this work
+
+All are from 2026-12-09. Quoted where the owner's words matter.
+
+- The work began with flat, untextured plants at the North Lake bank of
+  Golden Gate Park. The task: fix them at the cause, then work across the
+  map.
+- "Recommend you to execute the entire vegetation plan." The plan's
+  recommendations count as approved. Downloads, pushes, pull requests,
+  cache deletion and human review rounds still need the owner's word.
+- "tree looks very awk too." Trees are in scope.
+- "make sure you know it will work globally so it's not only for this type
+  of the vegetation":
+  - a fix goes into the one generator or material that every plant of its
+    kind shares;
+  - its numbers sit in species rows with sources, never in per-model
+    constants;
+  - a census test proves that every model of the kind goes through it;
+  - captures come from varied places, not only the place where the fault
+    was seen.
+- "keep the most updated tasks and context in the plan so we can hand to
+  other agent or continue". This section and the live handoff are that
+  record.
+
+### 12.3 What is built, by step
+
+These commits are on `claude/vegetation-flat-plants-49f21c`, unless a row
+says a lane branch. Base `main` is `46b37bbc`.
+
+| Step | What | Switch | State |
+| --- | --- | --- | --- |
+| Repair: near plants | The sword fern carries its own pinnae, stipes and croziers, at the published 0.5-1.8 m frond. Its far levels keep the near leaf area. Ivy takes its colour from the ground-plants table. Verge roots and logs draw the scanned bark. Bank ferns and root flares cast shade. | `--no-plant-detail` and its parts `--no-fern-pinnae`, `--no-ivy-albedo`, `--no-verge-bark`, `--no-bank-casters` | On in play. Matched pairs exist at the lake bank. The kill switch matches the before frames within 0.0003 mean difference. A bench found no GPU cost on 10 paths, but five of them still need a clean re-run. |
+| Repair: coastal shrub near leaves | Leaves on twigs in place of the photo cards | `--shrub-leaves` | Opt-in. In play it drew as a dark solid mass. |
+| T1 | No lidar far card inside the surveyed Golden Gate Park | `--no-park-far-dedupe` | On the branch. A capture from more than 300 m west is owed. |
+| T2 | arbor2 street trees fitted to their drawn height, at true leaf size | `--arbor-fit` | Opt-in, on the lane branch `veg/t2-arbor-fit`. Not yet integrated. Planes taller than 11.7 m still exceed the variant pool. |
+| T3 | The Dolores palm rows follow their DataSF or OpenStreetMap record. The stout fan palms lose the thatch skirt. | `--no-dolores-palm-records` | On the branch. Two contradicted rows are held for the owner. |
+| T4 | Inventory trees the exported list lacks; the tree walk's room on the drawn footway | `--inventory-trees`, `--tree-walk-room` | Opt-in, on the lane branch `veg/t4-valencia-trees`. Not yet integrated. |
+| V0 A1 | Switch registry `eo-app/src/switches.rs` with census tests against the three parsers | None (tests only) | On the branch. |
+| V0 B1-B3 | `eo-render/src/veg_family.rs`; the seven vegetation bench paths as `--segments veg`; `--one-cascade C` | Bench only | On the branch. |
+| V0 C2, C3 | Critic noise tool, vegetation cards v2, `cards_check.py` | Tools | On the branch. The noise floor still needs same-binary captures. |
+| V0 D1, D2 | `eo-data` `veg_cells.rs`, the eo-hills cells cook, the arbor attachment census | Tools | On the branch. The attachment census fails as expected until V3. |
+| Wave 2: G0-G5, L5 | Generic generators, section 12.5 | One per generator | In flight, each lane on its own branch with an adversarial review. Then integrated onto `veg/wave2`. |
+
+Not started:
+- V0 A2 (the look digest over registered switches), B4 (drawn counters),
+  B5 (`--veg-level`), B6 (`--veg-timers`), D3 (census), D4 (comparator);
+- VX1-VX3;
+- the noise floor and the V0 baseline;
+- V1 and every later step.
+
+### 12.4 Coverage today
+
+This census was taken in the play look, citywide, at the branch's
+`1eb1e96b`. Leaf classes:
+
+- **A:** 3D leaves sized from species data.
+- **B:** textured cards.
+- **C:** untextured straps, blades or leaf ovals.
+- **D:** no leaves.
+
+| Class | Before the branch (`46b37bbc`) | At `1eb1e96b` |
+| --- | --- | --- |
+| A | 84 | about 35,040 |
+| B | about 209,489 | about 209,489 |
+| C | about 290,052 (58 %) | about 255,096 (51 %) |
+
+- All of the repairs above reach about 146,000 instances, every one inside
+  Golden Gate Park. That is why wave 2 exists.
+- The meadows, the ground plants, the bedding and the groves are not
+  logged citywide. They are missing from these shares.
+- Of the 136,595 DataSF inventory records, 89,349 are placed in the play
+  look (65.4 %). The drops by cause are in the T4 lane's tables.
+
+### 12.5 Wave 2: one generic path per plant kind
+
+| Generator | What | Reach (instances) | Switch | Proof |
+| --- | --- | --- | --- | --- |
+| G0 | Species rows `veg-traits-v1` in `eo-data` (section 4.3's schema; every field carries a value, a tag and a source), built by `scripts/world-data/build-veg-traits.py` | Every generator below | None: pixel-equal | Medium |
+| G1 | A leaf venation program on the shared blade material, chosen by leaf type | 227,722 | `--no-leaf-venation` | Large |
+| G2 | One shadow rule for plants: a plant casts into cascade 0 when its drawn height reaches a threshold derived from the cascade's texel size (V2a's plant slice) | 247,297 | `--no-plant-cast-rule` | Large |
+| G3 | The pinnate frond as a ground-plants form, for every fern | 36,489 ferns, plus the strap ferns inside the verge instances | `--fern-pinnae` | Medium |
+| G4 | One procedural wood path (`props_lib2/wood.rs`) | 131,028, plus the hedge | `--plant-bark` | Medium |
+| G5 | A ground mat of lobed leaves sized from their rows (ivy, plantain, litter) | 119,350 | `--ground-mat` | Medium |
+| G6 | Shrub near leaves from rows | — | — | Held for V5 |
+| L5 | A generator census: every props plant model maps to exactly one generator; level cover as a ratchet | All | None | Small |
+
+### 12.6 Findings handed to other tracks
+
+- **Streets.** Survey parking narrows both footways by half a parking
+  lane. On Valencia Street that is 2.23 m, below the 2.286 m tree minimum,
+  so the furniture walk refuses real trees there. 210 records are lost
+  citywide this way.
+  - The street work is fixing it on its own branch.
+  - Vegetation code does not change street widths.
+- **Light.**
+  - The sky term for untextured plants exists only under
+    `SF_GAME_CINEMATIC` (`props_draw.wgsl`), which the play look does not
+    set.
+  - The bank meadow reads very yellow in sun. Whether that is a material
+    or a light fix is open.
+  - Both are written up for the light track, because vegetation does not
+    edit the shared lighting shaders.
+- **Tests.** `agents::tests::the_play_looks_population_runs_and_draws_as_on_main_with_the_switches_off`
+  fails without any vegetation change. It is not checked on `main` yet.
+
+### 12.7 How to take over
+
+1. Compare the branch tip with section 12.3. Read "Right now" in the live
+   handoff.
+2. To resume a stopped workflow, use its script path and run id from the
+   live handoff.
+   - First remove any empty lane worktrees it left, and their branches. A
+     lane's `git checkout -b` fails while its branch exists.
+   - Never delete a lane branch that has commits.
+3. Integrate lanes by cherry-pick in the vegetation worktree.
+   - On a conflict, keep every lane's switch, registry row, README row and
+     `PropLibrary::key_with` entry.
+   - Then run `cargo test --release -p eo-app --bins -- switches::` and
+     each lane's filtered tests.
+4. To prove a look:
+   - capture with the play look through the critic's `run-eo.sh`;
+   - use the same pose list and order before and after, and split runs
+     the same way on both sides;
+   - grep the logs for `panicked` and `props settled false`;
+   - show matched pairs and their mean difference;
+   - show the kill switch's frame matching the before frame.
+5. To prove a cost, size the proof by section 2.2 and CLAUDE.md. A large
+   change takes a `bench_ab.py` A/B: GPU serial sum and the fastest CPU
+   frame, beyond the measured noise.
+6. Keep the record current:
+   - update the live handoff whenever a step starts or ends;
+   - update this section whenever a step lands.
+7. Push, open a pull request or merge only on the owner's word.
+
+### 12.8 Open decisions for this work
+
+- **VO8:** the licence buckets for reference photographs. Many vegetation
+  cards wait on it.
+- **VO3:** the judges for the gate.
+- **VO5:** the downloads of global layers.
+- **VO14:** backups.
+- **The Dolores rows:** the 23 rows with no source, and the two rows whose
+  records contradict each other.
+- **The Market and Steuart planes:** pollarded or naturally raised crowns.
+  A matched photograph is needed before V3 sets the form.
+- **The bank meadow's yellow:** a vegetation fix or a light fix.
+- **GP_SPECIES from 20 to 32:** it shifts model ids. Recommended inside
+  V1's announced window.

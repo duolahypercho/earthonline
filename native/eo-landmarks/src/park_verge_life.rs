@@ -4,7 +4,7 @@
 use crate::park_ground_cover::GroundCoverField;
 use crate::park_margins::Margins;
 use crate::plaza::{Bounds, footprint_bounds};
-use crate::vegetation::{Kind, Plant, TIP_NONE, field, hash};
+use crate::vegetation::{Kind, Plant, PlantDetail, TIP_NONE, field, hash};
 use crate::waterfront::{point_in_ring, ring_distance};
 use flate2::read::GzDecoder;
 use serde::Deserialize;
@@ -265,6 +265,147 @@ fn in_furniture_focus_zone(x: f64, z: f64) -> bool {
         || ((-6680.0..=-6280.0).contains(&sx) && (935.0..=1140.0).contains(&sz))
 }
 
+/// A woodland ivy patch's tint from its two draws (0..1). With `--ivy-albedo` (its
+/// leaves the ground-plants table's ivy colours) the North Lake bank's ivy tint
+/// (park/north_bank.rs, its `WoodlandIvy`: shade 0.82-1.06 x [0.94, 1.04, 0.92]), on
+/// average about [0.88, 0.98, 0.86]: a little under 1, not centred on it. Off, the
+/// 0.58-0.86 shade drawn before (on average about [0.68, 0.69, 0.62]), which darkened the
+/// patch a second time over the renderer's own shadow and occlusion. The tint is the
+/// whole model's, so with `--ivy-albedo` the patch's runners and fernlets, which keep
+/// their old mesh colours, come out about 1.3-1.4x brighter too, as the North Lake bank
+/// already draws them.
+fn ivy_tint(detail: PlantDetail, shade: f64, warm: f64) -> [f32; 3] {
+    if detail.ivy_albedo {
+        let shade = (0.82 + 0.24 * shade) as f32;
+        [shade * 0.94, shade * 1.04, shade * 0.92]
+    } else {
+        let shade = (0.58 + 0.28 * shade) as f32;
+        let warm = (0.90 + 0.10 * warm) as f32;
+        [shade * warm, shade * 0.96, shade * 0.86]
+    }
+}
+
+// ---- (`--turf-sward`) the park's surveyed open lawn as the sward's lawn map ----------------
+
+/// With `--turf-sward`, Golden Gate Park's surveyed open lawn joins the sward's lawn map
+/// ([`SwardMap`], eo-landmarks `GroundCover::sward_lawn_at`, eo-render `lawn_blades.rs`) and the
+/// park's 3D lawn mats ([`Form::LawnSward`]) give way to it; this switch restores the sward of
+/// before (the mapped lawns only: OSM `landuse=grass`, gardens and tended parks, so the park,
+/// whose mapped grass is 2.3 % of its area, got no blades) and the mats.
+pub const NO_SWARD_PARK_MAP_SWITCH: &str = "--no-sward-park-map";
+
+static TURF_SWARD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static SWARD_MAP: OnceLock<SwardMap> = OnceLock::new();
+
+/// eo-app tells whether the mown sward draws (`--turf-sward`), before it builds the park.
+pub fn set_turf_sward(on: bool) {
+    TURF_SWARD.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether the park's open lawn feeds the sward's lawn map: `--turf-sward` (as eo-app told
+/// [`set_turf_sward`]) and not [`NO_SWARD_PARK_MAP_SWITCH`].
+pub fn sward_park_map() -> bool {
+    static OFF: OnceLock<bool> = OnceLock::new();
+    TURF_SWARD.load(std::sync::atomic::Ordering::Relaxed)
+        && !*OFF.get_or_init(|| std::env::args().any(|a| a == NO_SWARD_PARK_MAP_SWITCH))
+}
+
+/// The park's lawn map, once the park build installed it ([`place`] with [`sward_park_map`]).
+pub fn sward_map() -> Option<&'static SwardMap> {
+    SWARD_MAP.get()
+}
+
+/// The open-lawn thresholds the park's lawn mats were placed with (the 4 m survey,
+/// `golden-gate-park-ground.bin.gz`: overhead cover from the canopy polygons and the LiDAR
+/// surface heights, open-ground greenness from the May 2022 NAIP red and near infrared).
+pub const OPEN_LAWN_CANOPY_MAX: f32 = 0.34;
+pub const OPEN_LAWN_GREEN_MIN: f32 = 0.30;
+/// The least trail clearance byte (`Margins` red: 128 + 127 d / `Margins::TRAIL_RANGE`):
+/// about 0.33 m clear of a trail's edge.
+pub const OPEN_LAWN_TRAIL_BYTE: u8 = 142;
+
+/// The park's open-lawn test, the one its lawn mats were placed with: clear of the trails
+/// (`pixel[0]`), off the lake banks' reach (`pixel[1]` 255) and the upper running surface, not
+/// in a Conservatory bed, and under open sky on green or mown ground by the survey.
+pub fn open_lawn(pixel: [u8; 4], sample: Option<crate::park_ground_cover::GroundSample>, in_bed: bool) -> bool {
+    let on_upper_track = pixel[1] == 255 && pixel[3] != 255;
+    if on_upper_track || pixel[0] < OPEN_LAWN_TRAIL_BYTE || pixel[1] != 255 || in_bed {
+        return false;
+    }
+    let mown = pixel[2] == 0 && pixel[3] == 255;
+    sample.is_some_and(|s| s.canopy < OPEN_LAWN_CANOPY_MAX && (mown || s.green.unwrap_or(0.0) >= OPEN_LAWN_GREEN_MIN))
+}
+
+/// Golden Gate Park's open lawn ([`open_lawn`]) on a grid of two margin cells (2 m at 1.0x,
+/// 2.5 m at 1.25x: the sward's vertex step), for the sward's lawn map.
+#[derive(Clone, Debug)]
+pub struct SwardMap {
+    origin: [f64; 2],
+    cell: f64,
+    width: u32,
+    height: u32,
+    bits: Vec<u64>,
+    lawn: usize,
+    digest: u64,
+}
+
+impl SwardMap {
+    /// The map of `margins`'s extent, each cell's test at its centre: `pixel` its margin
+    /// pixel, `sample` the survey there, `in_bed` a Conservatory bed, `dry` the park's dry
+    /// ground (asked only of cells that pass the rest).
+    pub fn build(
+        margins: &Margins,
+        sample: &dyn Fn(f64, f64) -> Option<crate::park_ground_cover::GroundSample>,
+        in_bed: &dyn Fn(f64, f64) -> bool,
+        dry: &dyn Fn(f64, f64) -> bool,
+    ) -> Self {
+        let cell = 2.0 * margins.cell;
+        let (width, height) = (margins.width.div_ceil(2), margins.height.div_ceil(2));
+        let mut bits = vec![0u64; (width as usize * height as usize).div_ceil(64)];
+        let mut lawn = 0;
+        for v in 0..height {
+            for u in 0..width {
+                let x = margins.origin[0] + (f64::from(u) + 0.5) * cell;
+                let z = margins.origin[1] + (f64::from(v) + 0.5) * cell;
+                let Some(pixel) = margin_at(margins, x, z) else { continue };
+                if open_lawn(pixel, sample(x, z), in_bed(x, z)) && dry(x, z) {
+                    let i = v as usize * width as usize + u as usize;
+                    bits[i / 64] |= 1 << (i % 64);
+                    lawn += 1;
+                }
+            }
+        }
+        let digest = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            (margins.origin.map(f64::to_bits), cell.to_bits(), width, height, &bits).hash(&mut h);
+            h.finish()
+        };
+        Self { origin: margins.origin, cell, width, height, bits, lawn, digest }
+    }
+
+    /// Whether (x, z) is on the park's open lawn.
+    pub fn at(&self, x: f64, z: f64) -> bool {
+        let u = ((x - self.origin[0]) / self.cell).floor();
+        let v = ((z - self.origin[1]) / self.cell).floor();
+        if u < 0.0 || v < 0.0 || u >= f64::from(self.width) || v >= f64::from(self.height) {
+            return false;
+        }
+        let i = v as usize * self.width as usize + u as usize;
+        self.bits[i / 64] >> (i % 64) & 1 == 1
+    }
+
+    /// The open-lawn cells and their area (m2).
+    pub fn lawn_cells(&self) -> (usize, f64) {
+        (self.lawn, self.lawn as f64 * self.cell * self.cell)
+    }
+
+    /// A digest of the map (the lawn blades' cache key).
+    pub fn digest(&self) -> u64 {
+        self.digest
+    }
+}
+
 pub fn place(
     margins: &Margins,
     cover: &GroundCoverField,
@@ -272,10 +413,30 @@ pub fn place(
     dry: &dyn Fn(f64, f64) -> bool,
     mut emit: impl FnMut(Plant),
 ) -> [usize; FORMS.len()] {
+    let detail = crate::vegetation::plant_detail();
     let mut counts = [0; FORMS.len()];
     let garden = garden_exclusions();
     let scale = eo_data::groundscale::scale();
     let mut furniture_sites: Vec<(f64, f64, Form)> = Vec::new();
+    // (`--turf-sward`, unless `--no-sward-park-map`) the open lawn the mats are placed on
+    // becomes the sward's lawn map, and the sward draws it in their place.
+    let sward_map = sward_park_map();
+    if sward_map {
+        let t = std::time::Instant::now();
+        let map = SwardMap::build(
+            margins,
+            &|x, z| cover.sample(x, z),
+            &|x, z| garden.is_some_and(|g| g.contains_scaled(x, z, 0.52)),
+            dry,
+        );
+        let (cells, area) = map.lawn_cells();
+        eprintln!(
+            "park verge: sward park map: {cells} open-lawn cells, {:.2} km2, in place of the lawn mats ({:.0} ms)",
+            area * 1e-6,
+            t.elapsed().as_secs_f64() * 1e3
+        );
+        let _ = SWARD_MAP.set(map);
+    }
 
     for (i, pixel) in margins.rgba.chunks_exact(4).enumerate() {
         // Reject the separately encoded upper running surface (pixel[3] != 255 when pixel[1] == 255).
@@ -435,17 +596,20 @@ pub fn place(
                             };
                             let spread = (base_spread * edge_fit).max(0.48);
                             let height = (0.82 + 0.30 * r(9404) * (0.80 + 0.40 * f64::from(patch))) as f32;
-                            emit(Plant {
-                                kind: Kind::Verge(Form::LawnSward),
-                                pos: [x, ground(x, z), z],
-                                yaw: std::f64::consts::TAU * r(9405),
-                                scale: [spread, height, spread],
-                                rank: r(9406) as f32,
-                                tint,
-                                grad: grad.map(|g| g.clamp(-0.6, 0.6) as f32),
-                                tip: TIP_NONE,
-                            });
-                            counts[Form::LawnSward as usize] += 1;
+                            // (with the sward's park map the sward is this lawn: no mat over it)
+                            if !sward_map {
+                                emit(Plant {
+                                    kind: Kind::Verge(Form::LawnSward),
+                                    pos: [x, ground(x, z), z],
+                                    yaw: std::f64::consts::TAU * r(9405),
+                                    scale: [spread, height, spread],
+                                    rank: r(9406) as f32,
+                                    tint,
+                                    grad: grad.map(|g| g.clamp(-0.6, 0.6) as f32),
+                                    tip: TIP_NONE,
+                                });
+                                counts[Form::LawnSward as usize] += 1;
+                            }
 
                             // Occasional white clover & English daisy flecks inside sunlit lawns.
                             let forb_colony = field(x / scale, z / scale, 5.5, 9421);
@@ -519,15 +683,13 @@ pub fn place(
                                     (1.08 + 0.48 * r(9504)) as f32
                                 };
                                 let height = (0.82 + 0.42 * r(9505)) as f32;
-                                let shade = (0.58 + 0.28 * r(9506)) as f32;
-                                let warm = (0.90 + 0.10 * r(9507)) as f32;
                                 emit(Plant {
                                     kind: Kind::Verge(Form::WoodlandIvy),
                                     pos: [x, ground(x, z) - 0.025, z],
                                     yaw: std::f64::consts::TAU * r(9508),
                                     scale: [spread, height, spread],
                                     rank: r(9509) as f32,
-                                    tint: [shade * warm, shade * 0.96, shade * 0.86],
+                                    tint: ivy_tint(detail, r(9506), r(9507)),
                                     grad: grad.map(|g| g.clamp(-0.95, 0.95) as f32),
                                     tip: TIP_NONE,
                                 });
@@ -830,6 +992,33 @@ mod tests {
     }
 
     #[test]
+    fn ivy_tint_off_is_the_old_shade_and_on_is_the_north_lake_banks() {
+        let mut mean = [0.0f32; 3];
+        let n = 21;
+        for i in 0..n {
+            for j in 0..n {
+                let (s, w) = (i as f64 / (n - 1) as f64, j as f64 / (n - 1) as f64);
+                // off: exactly the tint the planting drew before (written the old way)
+                let shade = (0.58 + 0.28 * s) as f32;
+                let warm = (0.90 + 0.10 * w) as f32;
+                assert_eq!(ivy_tint(PlantDetail::NONE, s, w), [shade * warm, shade * 0.96, shade * 0.86]);
+                assert_eq!(ivy_tint(PlantDetail { ivy_albedo: false, ..PlantDetail::ALL }, s, w), ivy_tint(PlantDetail::NONE, s, w));
+                // on: the North Lake bank's ivy tint (park/north_bank.rs, written its way)
+                let shade = (0.82 + 0.24 * s) as f32;
+                let on = ivy_tint(PlantDetail::ALL, s, w);
+                assert_eq!(on, [shade * 0.94, shade * 1.04, shade * 0.92]);
+                for k in 0..3 {
+                    mean[k] += on[k] / (n * n) as f32;
+                }
+            }
+        }
+        // its mean: 0.94 x [0.94, 1.04, 0.92], under 1 in every channel
+        let want = [0.94 * 0.94, 0.94 * 1.04, 0.94 * 0.92];
+        assert!(mean.iter().zip(want).all(|(m, w)| (m - w).abs() < 1e-3), "{mean:?}");
+        assert!(mean.iter().all(|&m| m < 1.0), "{mean:?}");
+    }
+
+    #[test]
     fn conservatory_garden_exclusions_load_and_reject_bed_interiors() {
         let ex = GardenExclusions::load().expect("conservatory garden exclusions");
         assert!(!ex.beds.is_empty());
@@ -839,5 +1028,55 @@ mod tests {
         // Open lawn well west of the beds.
         let [lx, lz] = eo_data::groundscale::plan([-3650.0, 665.0]);
         assert!(!ex.contains_scaled(lx, lz, 0.25));
+    }
+
+    #[test]
+    fn the_sward_map_is_the_lawn_mats_open_lawn_test() {
+        use crate::park_ground_cover::GroundSample;
+        let s = |canopy, green| Some(GroundSample { canopy, green });
+        let clear = [255, 255, 255, 255];
+        // the survey's thresholds
+        assert!(open_lawn(clear, s(0.0, Some(0.30)), false));
+        assert!(!open_lawn(clear, s(0.0, Some(0.29)), false), "too little green");
+        assert!(!open_lawn(clear, s(0.34, Some(0.9)), false), "under the crowns");
+        assert!(!open_lawn(clear, s(0.0, None), false), "unobserved ground (closed canopy, shadow, off the park)");
+        assert!(!open_lawn(clear, None, false), "off the survey");
+        // a mown shoulder needs no green; the margins and beds keep it off trails, banks and beds
+        assert!(open_lawn([255, 255, 0, 255], s(0.0, None), false), "mown shoulder");
+        assert!(!open_lawn([141, 255, 255, 255], s(0.0, Some(0.9)), false), "within a trail's clearance");
+        assert!(open_lawn([142, 255, 255, 255], s(0.0, Some(0.9)), false));
+        assert!(!open_lawn([255, 254, 255, 255], s(0.0, Some(0.9)), false), "within a lake bank's reach");
+        assert!(!open_lawn([255, 255, 255, 254], s(0.0, Some(0.9)), false), "the upper running surface");
+        assert!(!open_lawn(clear, s(0.0, Some(0.9)), true), "a Conservatory bed");
+
+        // the map: two margin cells a cell, each tested at its centre, `dry` asked last
+        let mut margins = Margins::new(Bounds { min_x: 0.0, max_x: 40.0, min_z: 0.0, max_z: 20.0 });
+        margins.rgba.fill(255);
+        let lawn = |x: f64, _z: f64| s(0.1, Some(if x < 20.0 { 0.8 } else { 0.1 }));
+        let map = SwardMap::build(&margins, &lawn, &|_, _| false, &|x, _| x > 2.0);
+        assert_eq!(map.cell, 2.0 * margins.cell);
+        assert!(map.at(10.0, 10.0) && !map.at(30.0, 10.0), "green west, cured east");
+        assert!(!map.at(1.0, 10.0), "not dry");
+        assert!(!map.at(10.0, 1.0e4) && !map.at(-1.0e4, 10.0), "off the map");
+        let (cells, area) = map.lawn_cells();
+        assert!(cells > 0 && (area - cells as f64 * map.cell * map.cell).abs() < 1e-9);
+        // every lawn cell agrees with the test at its centre, and the digest follows the cells
+        for v in 0..map.height {
+            for u in 0..map.width {
+                let (x, z) = (map.origin[0] + (f64::from(u) + 0.5) * map.cell, map.origin[1] + (f64::from(v) + 0.5) * map.cell);
+                let want = open_lawn(margin_at(&margins, x, z).unwrap(), lawn(x, z), false) && x > 2.0;
+                assert_eq!(map.at(x, z), want, "({x}, {z})");
+            }
+        }
+        let other = SwardMap::build(&margins, &lawn, &|_, _| false, &|x, _| x > 4.0);
+        assert_ne!(map.digest(), other.digest());
+        assert_eq!(map.digest(), SwardMap::build(&margins, &lawn, &|_, _| false, &|x, _| x > 2.0).digest());
+    }
+
+    #[test]
+    fn the_sward_park_map_waits_for_the_sward() {
+        // (nothing in this crate's tests tells it the sward draws)
+        assert!(!sward_park_map());
+        assert!(sward_map().is_none());
     }
 }

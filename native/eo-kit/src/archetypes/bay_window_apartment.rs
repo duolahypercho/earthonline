@@ -463,6 +463,14 @@ fn add_bay_projections(plan: &mut Plan, frame: &Frame, spec: &J) {
                             .edge(edge.index)
                             .meta(json!({ "archetype": kind, "part": "water-table" })),
                     );
+                    if crate::typology::wall_feet() {
+                        plan.add_box(
+                            &edge.basis,
+                            PartArgs::new("water-table", "base", cur, end, plan.base_y - crate::typology::WALL_FOOT_BELOW_FLOOR_M, lift, -0.01, (wp * 0.85).max(0.03))
+                                .edge(edge.index)
+                                .meta(json!({ "archetype": kind, "part": "water-table-skirt", "belowFloor": true })),
+                        );
+                    }
                 }
                 cur = cur.max(b);
             }

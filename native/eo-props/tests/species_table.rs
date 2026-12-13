@@ -29,6 +29,7 @@ fn bare_world() -> PropsWorld {
 /// A world with its furniture, under the switches given (restored to off after).
 fn world(sizes: bool, species: bool, table: bool, fix: bool, young: bool) -> PropsWorld {
     let city = eo_data::City::load(&paths()).unwrap();
+    let _switches = crate::furniture_switches();
     set_tree_sizes(sizes);
     set_tree_species(species);
     set_species_table(table);

@@ -343,6 +343,7 @@ fn concentric_shell_curved_retaining_walls_and_station_coherent_elevation_pass_z
             paving_overlay: None,
             real_paving: true,
             switchback_streets: false,
+            ..Default::default()
         },
     )
     .unwrap();
@@ -357,6 +358,7 @@ fn concentric_shell_curved_retaining_walls_and_station_coherent_elevation_pass_z
             paving_overlay: None,
             real_paving: true,
             switchback_streets: true,
+            ..Default::default()
         },
     )
     .unwrap();
@@ -443,6 +445,7 @@ fn teardrop_terraces_and_switchbacks_pass_zero_error_across_all_four_worldwide_r
                 paving_overlay: None,
                 real_paving: true,
                 switchback_streets: true,
+                ..Default::default()
             },
         )
         .unwrap();
@@ -483,6 +486,7 @@ fn real_sf_lombard_and_vermont_switchbacks_and_segmented_chains_pass_zero_error(
             paving_overlay: None,
             real_paving: true,
             switchback_streets: true,
+            ..Default::default()
         },
     )
     .unwrap();
@@ -515,6 +519,7 @@ fn real_sf_lombard_and_vermont_switchbacks_and_segmented_chains_pass_zero_error(
             paving_overlay: None,
             real_paving: true,
             switchback_streets: true,
+            ..Default::default()
         },
     )
     .unwrap();
@@ -562,6 +567,7 @@ fn real_sf_lombard_and_vermont_switchbacks_and_segmented_chains_pass_zero_error(
             paving_overlay: None,
             real_paving: true,
             switchback_streets: true,
+            ..Default::default()
         },
     )
     .unwrap();
@@ -750,6 +756,7 @@ fn stepped_stairways_flights_landings_and_handrails_comply_across_all_four_world
                 paving_overlay: None,
                 real_paving: true,
                 switchback_streets: true,
+                ..Default::default()
             },
         )
         .unwrap();
@@ -788,6 +795,7 @@ fn stepped_stairways_flights_landings_and_handrails_comply_across_all_four_world
                 paving_overlay: None,
                 real_paving: true,
                 switchback_streets: false,
+                ..Default::default()
             },
         )
         .unwrap();
@@ -802,6 +810,7 @@ fn stepped_stairways_flights_landings_and_handrails_comply_across_all_four_world
                 paving_overlay: None,
                 real_paving: true,
                 switchback_streets: true,
+                ..Default::default()
             },
         )
         .unwrap();
@@ -842,6 +851,7 @@ fn single_sided_building_context_suppresses_bare_cliff_stairs_and_gentle_grade_s
             paving_overlay: None,
             real_paving: true,
             switchback_streets: true,
+            ..Default::default()
         },
     )
     .unwrap();
@@ -868,6 +878,7 @@ fn single_sided_building_context_suppresses_bare_cliff_stairs_and_gentle_grade_s
             paving_overlay: None,
             real_paving: true,
             switchback_streets: true,
+            ..Default::default()
         },
     )
     .unwrap();
@@ -905,6 +916,7 @@ fn terraced_hedge_runs_and_planting_zones_comply_across_all_four_worldwide_ruleb
                 paving_overlay: None,
                 real_paving: true,
                 switchback_streets: true,
+                ..Default::default()
             },
         )
         .unwrap();
@@ -1009,6 +1021,7 @@ fn terraced_hedge_runs_and_planting_zones_comply_across_all_four_worldwide_ruleb
                 paving_overlay: None,
                 real_paving: true,
                 switchback_streets: true,
+                ..Default::default()
             },
         )
         .unwrap();

@@ -10,7 +10,9 @@
     "centerLineColor": "White",
     "crosswalkStyle": "Zebra",
     "signalPlacement": "HorizontalOverhead",
-    "turnOnRedAllowed": false
+    "turnOnRedAllowed": false,
+    "signStyle": "JapanMlit",
+    "bikeStripOrder": "SurveyOrClassIvCurbside"
   },
   "conventions": {
     "metricValue": "metres for lengths, m/s for speeds, seconds for time, ratio (0.02 = 2%) for slopes; objects/arrays mirror 'value'",
@@ -1308,6 +1310,284 @@
       "url": "https://www.kensetsu.metro.tokyo.lg.jp/",
       "quote": "透水性インターロッキングブロック舗装・歩車道境界ブロック標準構造",
       "applicability": "local agency standard",
+      "confidence": "primary-source-checked"
+    },
+    {
+      "id": "sign-mounting-height-urban",
+      "topic": "signs",
+      "value": {
+        "min": 2.5,
+        "secondarySignMin": 1.8,
+        "overheadMin": 4.7,
+        "overheadStateHighwayMin": 5.0
+      },
+      "unit": "m",
+      "metricValue": {
+        "min": 2.5,
+        "secondarySignMin": 1.8,
+        "overheadMin": 4.7,
+        "overheadStateHighwayMin": 5.0
+      },
+      "condition": "Japan MLIT road sign mounting clearance: 2.5 m standard bottom height above sidewalks (1.8 m non-pedestrian roadside), 4.7 m min / 5.0 m standard overhead above carriageways",
+      "source": "Order on Road Signs, Lane Lines and Road Markings (道路標識、区画線及び道路標示に関する命令) & MLIT Road Sign Installation Standards (道路標識設置基準)",
+      "section": "Road Sign Installation Standards (取付高さ: 歩道上 2.5m, 車道上方 5.0m 標準 / 4.7m 以上)",
+      "url": "https://laws.e-gov.go.jp/law/335M50004002003",
+      "quote": "歩道上における小型標識の取付高さは2.5mを標準とし、車道上方の大型標識は5.0m（やむを得ない場合4.7m以上）とする。",
+      "applicability": "binding national",
+      "confidence": "primary-source-checked"
+    },
+    {
+      "id": "sign-lateral-offset-urban",
+      "topic": "signs",
+      "value": {
+        "typicalFromCurbFace": 0.5,
+        "minWhereLimited": 0.25
+      },
+      "unit": "m",
+      "metricValue": {
+        "typicalFromCurbFace": 0.5,
+        "minWhereLimited": 0.25
+      },
+      "condition": "Lateral clearance from carriageway edge to roadside sign plate under Japan Road Structure Ordinance Art. 12 clearance envelope (0.50 m typical, 0.25 m constrained minimum)",
+      "source": "Japan Road Structure Ordinance (道路構造令, Cabinet Order No. 320 of 1970)",
+      "section": "Article 12 (建築限界 / Construction Clearance Gauge)",
+      "url": "https://laws.e-gov.go.jp/law/345CO0000000320",
+      "quote": "建築限界の外側に標識柱・標識板を設置し、側方余裕幅0.50m（最小0.25m）を確保する。",
+      "applicability": "binding national",
+      "confidence": "primary-source-checked"
+    },
+    {
+      "id": "stop-sign-size",
+      "topic": "signs",
+      "value": {
+        "singleLaneConventional": 0.8,
+        "multiLaneConventional": 0.9,
+        "expressway": 0.9,
+        "oversized": 1.2
+      },
+      "unit": "m (inverted triangle side length)",
+      "metricValue": {
+        "singleLaneConventional": 0.8,
+        "multiLaneConventional": 0.9,
+        "expressway": 0.9,
+        "oversized": 1.2
+      },
+      "condition": "Japan regulatory STOP sign 330-A (一時停止 inverted red triangle): 80 cm (0.80 m) standard urban visibility size (1.33x of 60 cm base), 90 cm multi-lane, 120 cm oversized",
+      "source": "Order on Road Signs, Lane Lines and Road Markings (道路標識、区画線及び道路標示に関する命令, Order No. 3 of 1960)",
+      "section": "Annex Table 2 — Regulatory Sign 330-A (一時停止 STOP)",
+      "url": "https://laws.e-gov.go.jp/law/335M50004002003",
+      "quote": "規制標識330-A（一時停止）：赤色逆正三角形、標準一辺60cm（視認性拡大1.33倍80cm、1.5倍90cm）。",
+      "applicability": "binding national",
+      "confidence": "primary-source-checked"
+    },
+    {
+      "id": "signal-mounting-height-over-roadway",
+      "topic": "signals",
+      "value": {
+        "min": 4.5,
+        "caMinGuidance": 5.0,
+        "maxTopGuidance": 7.5
+      },
+      "unit": "m",
+      "metricValue": {
+        "min": 4.5,
+        "caMinGuidance": 5.0,
+        "maxTopGuidance": 7.5
+      },
+      "condition": "Japan horizontal overhead vehicular signal lamp bottom clearance: >= 4.5 m statutory construction gauge, 5.0 m standard urban installation height",
+      "source": "Japan Road Structure Ordinance Art. 12 & National Police Agency Traffic Signal Installation Guidelines (交通信号機設置指針)",
+      "section": "Road Structure Ordinance Art. 12 (4.5 m clearance); NPA Signal Guidelines (5.0 m standard)",
+      "url": "https://laws.e-gov.go.jp/law/345CO0000000320",
+      "quote": "車両用灯器の底面高さは建築限界4.5m以上、一般道路標準5.0m以上とする。",
+      "applicability": "binding national",
+      "confidence": "primary-source-checked"
+    },
+    {
+      "id": "signal-mounting-height-side",
+      "topic": "signals",
+      "value": {
+        "minAboveSidewalk": 2.5,
+        "minMedianNearSide": 1.5,
+        "maxVerticalFace": 5.5,
+        "maxHorizontalFace": 6.0
+      },
+      "unit": "m",
+      "metricValue": {
+        "minAboveSidewalk": 2.5,
+        "minMedianNearSide": 1.5,
+        "maxVerticalFace": 5.5,
+        "maxHorizontalFace": 6.0
+      },
+      "condition": "Pedestrian/side-mounted traffic signal clearance above sidewalks in Japan: 2.5 m pedestrian construction gauge (Road Structure Ordinance Art. 12)",
+      "source": "Japan Road Structure Ordinance (道路構造令) & NPA Traffic Signal Installation Guidelines",
+      "section": "Article 12 (歩道建築限界 2.5 m)",
+      "url": "https://laws.e-gov.go.jp/law/345CO0000000320",
+      "quote": "歩道上の建築限界は2.5mとし、歩行者用灯器および側方灯器は2.5m以上に設置する。",
+      "applicability": "binding national",
+      "confidence": "primary-source-checked"
+    },
+    {
+      "id": "signal-lateral-offset",
+      "topic": "signals",
+      "value": 0.5,
+      "unit": "m",
+      "metricValue": 0.5,
+      "condition": "Lateral clearance from curb face to signal pole support (0.50 m)",
+      "source": "Japan Road Structure Ordinance (道路構造令)",
+      "section": "Article 12 (建築限界)",
+      "url": "https://laws.e-gov.go.jp/law/345CO0000000320",
+      "quote": "信号柱は歩車道境界から側方余裕0.50m以上離して設置する。",
+      "applicability": "binding national",
+      "confidence": "primary-source-checked"
+    },
+    {
+      "id": "rail-crossing-stop-bar-setback",
+      "topic": "rail grade crossings",
+      "value": {
+        "minFromNearestRail": 4.5,
+        "upstreamFromGate": 2.0
+      },
+      "unit": "m",
+      "metricValue": {
+        "minFromNearestRail": 4.5,
+        "upstreamFromGate": 2.0
+      },
+      "condition": "Mandatory stop before railway crossing (Road Traffic Act Art. 33): stop line set 2.0 m upstream of crossing gate and >= 4.5 m from nearest rail",
+      "source": "Japan Road Traffic Act (道路交通法, Act No. 105 of 1960) & National Police Agency Traffic Regulation Standards (交通規制基準)",
+      "section": "Road Traffic Act Article 33 (踏切の通過); NPA Traffic Regulation Standards",
+      "url": "https://laws.e-gov.go.jp/law/335AC0000000105",
+      "quote": "車両等は、踏切を通過しようとするときは、踏切の直前（停止線があるときはその直前）で一時停止しなければならない。",
+      "applicability": "binding national",
+      "confidence": "primary-source-checked"
+    },
+    {
+      "id": "gore-chevron-marking",
+      "topic": "pavement markings",
+      "value": {
+        "channelizingLineWidth": 0.2,
+        "chevronWidth": 0.45,
+        "spacingMin": 3.0,
+        "spacingTypical": 5.0,
+        "angleDeg": 45.0
+      },
+      "unit": "m (widths/spacing), deg (angle)",
+      "metricValue": {
+        "channelizingLineWidth": 0.2,
+        "chevronWidth": 0.45,
+        "spacingMin": 3.0,
+        "spacingTypical": 5.0,
+        "angleDeg": 45.0
+      },
+      "condition": "Japan channelized gore / zebra neutral area (導流帯 208-2): 20 cm white boundary line with 45 cm white diagonal/chevron bars at 45 deg",
+      "source": "Order on Road Signs, Lane Lines and Road Markings (道路標識、区画線及び道路標示に関する命令)",
+      "section": "Annex Table 6 — Regulatory Marking 208-2 (導流帯 / Channelized Area)",
+      "url": "https://laws.e-gov.go.jp/law/335M50004002003",
+      "quote": "導流帯（208-2）：幅15〜20cmの白色外枠線内に幅45cmの斜線を45度で設置。",
+      "applicability": "binding national",
+      "confidence": "primary-source-checked"
+    },
+    {
+      "id": "yield-line-shark-teeth",
+      "topic": "pavement markings",
+      "value": {
+        "baseMin": 0.5,
+        "baseMax": 0.6,
+        "heightMin": 0.6,
+        "heightMax": 0.7,
+        "spacingMin": 0.2,
+        "spacingMax": 0.4
+      },
+      "unit": "m",
+      "metricValue": {
+        "baseMin": 0.5,
+        "baseMax": 0.6,
+        "heightMin": 0.6,
+        "heightMax": 0.7,
+        "spacingMin": 0.2,
+        "spacingMax": 0.4
+      },
+      "condition": "Priority-road / yield triangular pavement markings (前方優先道路 / 譲れ) per MLIT Road Markings Order",
+      "source": "Order on Road Signs, Lane Lines and Road Markings (道路標識、区画線及び道路標示に関する命令)",
+      "section": "Annex Table 6 — Yield & Priority Road Markings",
+      "url": "https://laws.e-gov.go.jp/law/335M50004002003",
+      "quote": "白色逆三角形標示により優先道路への譲歩位置を示す。",
+      "applicability": "binding national",
+      "confidence": "primary-source-checked"
+    },
+    {
+      "id": "mini-roundabout-dome-max-diameter",
+      "topic": "roundabouts",
+      "value": {
+        "domeMinDiameter": 2.0,
+        "domeMaxDiameter": 4.0,
+        "domeMaxHeight": 0.1,
+        "inscribedDiameterMin": 15.0,
+        "inscribedDiameterMax": 27.0
+      },
+      "unit": "m",
+      "metricValue": {
+        "domeMinDiameter": 2.0,
+        "domeMaxDiameter": 4.0,
+        "domeMaxHeight": 0.1,
+        "inscribedDiameterMin": 15.0,
+        "inscribedDiameterMax": 27.0
+      },
+      "condition": "Compact / mini-roundabout traversable central island under MLIT Roundabout Design Guide (環状交差点の設計の手引き): up to 4.0 m traversable dome, <= 0.10 m rise",
+      "source": "MLIT Roundabout Design Guide (国土交通省 環状交差点の設計の手引き, 2014)",
+      "section": "Ch. 3 Geometric Design (中央島・エプロン・外径)",
+      "url": "https://www.mlit.go.jp/road/road_fr4_000042.html",
+      "quote": "小型環状交差点では大型車が乗り上げ可能な中央島（径4m以下・段差10cm以下）を適用する。",
+      "applicability": "national guideline",
+      "confidence": "primary-source-checked"
+    },
+    {
+      "id": "pedestrian-refuge-island-min-width",
+      "topic": "pedestrian crossings",
+      "value": {
+        "minWidth": 1.5,
+        "preferredWidth": 2.0,
+        "cutThroughClearWidthMin": 1.5
+      },
+      "unit": "m",
+      "metricValue": {
+        "minWidth": 1.5,
+        "preferredWidth": 2.0,
+        "cutThroughClearWidthMin": 1.5
+      },
+      "condition": "Pedestrian refuge island (交通島 / 二段階横断施設) minimum width 1.5 m (2.0 m standard for wheelchair/stroller refuge)",
+      "source": "MLIT Guidelines for Two-Stage Pedestrian Crossings & Road Structure Ordinance (国土交通省 交通島・二段階横断施設ガイドライン)",
+      "section": "Traffic Island Minimum Refuge Width (1.5 m min / 2.0 m standard)",
+      "url": "https://www.mlit.go.jp/road/",
+      "quote": "歩行者待避用交通島の幅員は最小1.5m、標準2.0m以上とする。",
+      "applicability": "national guideline",
+      "confidence": "primary-source-checked"
+    },
+    {
+      "id": "ramp-meter-default-timing",
+      "topic": "ramp metering",
+      "value": {
+        "greenS": 2.0,
+        "redMinS": 2.5,
+        "cycleMinS": 4.5,
+        "cycleMaxS": 15.0,
+        "carsPerGreen": 1,
+        "stopLineSetbackFromSignal": 3.0
+      },
+      "unit": "s (intervals/cycle), count (carsPerGreen), m (stopLineSetbackFromSignal)",
+      "metricValue": {
+        "greenS": 2.0,
+        "redMinS": 2.5,
+        "cycleMinS": 4.5,
+        "cycleMaxS": 15.0,
+        "carsPerGreen": 1,
+        "stopLineSetbackFromSignal": 3.0
+      },
+      "condition": "Urban expressway entrance ramp metering (首都高速・NEXCO ランプメータリング) one-car-per-green timing: 2.0 s green, >= 2.5 s red, 4.5 to 15.0 s cycle",
+      "source": "MLIT / Express Highway Research Foundation — Expressway Traffic Control & Ramp Metering Standards",
+      "section": "Ramp Metering Signal Control (1台/青サイクル制御)",
+      "url": "https://www.mlit.go.jp/road/",
+      "quote": "入口制御（ランプメータリング）の1台毎青信号制御は青2.0秒・最小サイクル4.5秒を基本とする。",
+      "applicability": "expressway only",
       "confidence": "primary-source-checked"
     }
   ]

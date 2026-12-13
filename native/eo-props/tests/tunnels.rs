@@ -19,7 +19,7 @@ fn the_bores_lights_are_district_luminaires_in_their_tiles_light_lists() {
     let (on, off) = (build(true), build(false));
     let world = |s: Arc<StructureWorld>| {
         let w = PropsWorld::new(street.clone(), Arc::new(eo_props::JsProps::load().unwrap()), std.clone()).with_structures(Some(s));
-        w.install_furniture(&city.buildings).unwrap();
+        crate::installing(|| w.install_furniture(&city.buildings)).unwrap();
         eo_props::overhead::install(&w, eo_props::overhead::DropBuilding::from_city(&city.buildings)).unwrap();
         w
     };

@@ -2105,6 +2105,7 @@ impl NativeSource {
                         stop_offset_m: stop_offset,
                         bar_depth_m: bar_depth,
                         drawn: drawn.is_some(),
+                        turn_on_red: false,
                     };
                     crossing = crossing.max(2.0 * half_of(l));
                     ms.push(MemberInput {
@@ -2511,6 +2512,7 @@ pub fn stream(world: &mut crate::World, source: &NativeSource, radius: f64) -> (
                         let mut b = source.build(&[t]);
                         b.lanes.clear();
                         b.passing.clear();
+                        b.passing_right.clear();
                         b.vehicle_envelopes.clear();
                         b.lane_surfaces.clear();
                         b.lane_carriageway_spans.clear();

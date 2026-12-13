@@ -1,0 +1,330 @@
+{
+ "note": "Open provenance gaps, each by name. scripts/world-data/layer_manifest.py check fails on a gap not listed here, on an entry whose gap is fixed (delete it), and with --base on an entry the base does not list: this list only shrinks. Found by DA1 on 2026-12-09 (rule 2 widened what counts as a table in round 3); each needs its layer's builder or the owner.",
+ "open": [
+  {
+   "section": "crate_table_gaps",
+   "kind": "no_licence",
+   "layer": "native/assets/100style-manifest.json",
+   "note": "its notice (or its own licence field) names no licence the check knows (found by DA1 round 3: compiled-in, sources, src data and manifests now counted)"
+  },
+  {
+   "section": "crate_table_gaps",
+   "kind": "no_licence",
+   "layer": "native/assets/animal-sounds-owner.json",
+   "note": "its notice (or its own licence field) names no licence the check knows (found by DA1 round 3: compiled-in, sources, src data and manifests now counted)"
+  },
+  {
+   "section": "crate_table_gaps",
+   "kind": "no_licence",
+   "layer": "native/assets/people-manifest.json",
+   "note": "its notice (or its own licence field) names no licence the check knows (found by DA1 round 3: compiled-in, sources, src data and manifests now counted)"
+  },
+  {
+   "section": "crate_table_gaps",
+   "kind": "no_licence",
+   "layer": "native/assets/rocketbox-motions-manifest.json",
+   "note": "its notice (or its own licence field) names no licence the check knows (found by DA1 round 3: compiled-in, sources, src data and manifests now counted)"
+  },
+  {
+   "section": "crate_table_gaps",
+   "kind": "no_licence",
+   "layer": "native/eo-landmarks/data/plaza-surveys.json",
+   "note": "its notice (or its own licence field) names no licence the check knows (found by DA1 round 3: compiled-in, sources, src data and manifests now counted)"
+  },
+  {
+   "section": "crate_table_gaps",
+   "kind": "no_notice",
+   "layer": "native/assets/ground-green-v1.bin.gz",
+   "note": "a crate-held table with no NOTICE"
+  },
+  {
+   "section": "crate_table_gaps",
+   "kind": "no_notice",
+   "layer": "native/assets/lawn-sky-poses.json",
+   "note": "a crate-held table with no NOTICE"
+  },
+  {
+   "section": "crate_table_gaps",
+   "kind": "no_notice",
+   "layer": "native/assets/marin-image-footprints.json",
+   "note": "a crate-held table with no NOTICE"
+  },
+  {
+   "section": "crate_table_gaps",
+   "kind": "no_notice",
+   "layer": "native/assets/polo-perimeter-lidar.json",
+   "note": "a crate-held table with no NOTICE"
+  },
+  {
+   "section": "crate_table_gaps",
+   "kind": "no_notice",
+   "layer": "native/assets/roof-colours-v1.bin.gz",
+   "note": "a crate-held table with no NOTICE"
+  },
+  {
+   "section": "crate_table_gaps",
+   "kind": "no_notice",
+   "layer": "native/assets/sf-decks-v1.json",
+   "note": "a crate-held table with no NOTICE"
+  },
+  {
+   "section": "crate_table_gaps",
+   "kind": "no_notice",
+   "layer": "native/assets/test-characters-manifest.json",
+   "note": "a crate-held or compiled-in table with no NOTICE (found by DA1 round 3: compiled-in, sources, src data and manifests now counted)"
+  },
+  {
+   "section": "crate_table_gaps",
+   "kind": "no_notice",
+   "layer": "native/eo-agents/data/agents-js.json",
+   "note": "a crate-held table with no NOTICE"
+  },
+  {
+   "section": "crate_table_gaps",
+   "kind": "no_notice",
+   "layer": "native/eo-agents/data/fleet-v4.json",
+   "note": "a crate-held table with no NOTICE"
+  },
+  {
+   "section": "crate_table_gaps",
+   "kind": "no_notice",
+   "layer": "native/eo-assets/data/authored-placement.json",
+   "note": "a crate-held table with no NOTICE"
+  },
+  {
+   "section": "crate_table_gaps",
+   "kind": "no_notice",
+   "layer": "native/eo-assets/data/kit-material-specs.json",
+   "note": "a crate-held table with no NOTICE"
+  },
+  {
+   "section": "crate_table_gaps",
+   "kind": "no_notice",
+   "layer": "native/eo-kit/data/district-era-prior.data.js",
+   "note": "a crate-held table with no NOTICE"
+  },
+  {
+   "section": "crate_table_gaps",
+   "kind": "no_notice",
+   "layer": "native/eo-kit/data/kit-exclusions.json",
+   "note": "a crate-held table with no NOTICE"
+  },
+  {
+   "section": "crate_table_gaps",
+   "kind": "no_notice",
+   "layer": "native/eo-landmarks/data/ferry-building.json",
+   "note": "a crate-held table with no NOTICE"
+  },
+  {
+   "section": "crate_table_gaps",
+   "kind": "no_notice",
+   "layer": "native/eo-landmarks/data/landmarks-js.json",
+   "note": "a crate-held table with no NOTICE"
+  },
+  {
+   "section": "crate_table_gaps",
+   "kind": "no_notice",
+   "layer": "native/eo-landmarks/data/sf-subway-dimensions.json",
+   "note": "a crate-held table with no NOTICE"
+  },
+  {
+   "section": "crate_table_gaps",
+   "kind": "no_notice",
+   "layer": "native/eo-look/data/ground-field.json",
+   "note": "a crate-held table with no NOTICE"
+  },
+  {
+   "section": "crate_table_gaps",
+   "kind": "no_notice",
+   "layer": "native/eo-look/data/look-oracle.json",
+   "note": "a crate-held table with no NOTICE"
+  },
+  {
+   "section": "crate_table_gaps",
+   "kind": "no_notice",
+   "layer": "native/eo-look/data/rig-by-transfer.json",
+   "note": "a crate-held table with no NOTICE"
+  },
+  {
+   "section": "crate_table_gaps",
+   "kind": "no_notice",
+   "layer": "native/eo-props/data/eztree-js.json.gz",
+   "note": "a crate-held table with no NOTICE"
+  },
+  {
+   "section": "crate_table_gaps",
+   "kind": "no_notice",
+   "layer": "native/eo-props/data/furniture-js.json.gz",
+   "note": "a crate-held table with no NOTICE"
+  },
+  {
+   "section": "crate_table_gaps",
+   "kind": "no_notice",
+   "layer": "native/eo-props/data/overhead-js.json.gz",
+   "note": "a crate-held table with no NOTICE"
+  },
+  {
+   "section": "crate_table_gaps",
+   "kind": "no_notice",
+   "layer": "native/eo-props/data/parking-js.json.gz",
+   "note": "a crate-held table with no NOTICE"
+  },
+  {
+   "section": "crate_table_gaps",
+   "kind": "no_notice",
+   "layer": "native/eo-props/data/props-js.json.gz",
+   "note": "a crate-held table with no NOTICE"
+  },
+  {
+   "section": "crate_table_gaps",
+   "kind": "no_notice",
+   "layer": "native/eo-props/data/sign-atlas-js.json.gz",
+   "note": "a crate-held table with no NOTICE"
+  },
+  {
+   "section": "crate_table_gaps",
+   "kind": "no_notice",
+   "layer": "native/eo-props/data/veg-budget.json",
+   "note": "a crate-held table with no NOTICE"
+  },
+  {
+   "section": "crate_table_gaps",
+   "kind": "no_notice",
+   "layer": "native/eo-render/data/facade-oracle.json",
+   "note": "a crate-held table with no NOTICE"
+  },
+  {
+   "section": "crate_table_gaps",
+   "kind": "no_notice",
+   "layer": "native/eo-render/data/turf-presets.json",
+   "note": "a crate-held table with no NOTICE"
+  },
+  {
+   "section": "crate_table_gaps",
+   "kind": "no_notice",
+   "layer": "native/eo-sim/data/sf-window-oracle.json.gz",
+   "note": "a crate-held table with no NOTICE"
+  },
+  {
+   "section": "crate_table_gaps",
+   "kind": "no_notice",
+   "layer": "native/eo-street/data/street-city.json.gz",
+   "note": "a crate-held table with no NOTICE"
+  },
+  {
+   "section": "crate_table_gaps",
+   "kind": "no_notice",
+   "layer": "native/eo-street/data/street-material.json",
+   "note": "a crate-held table with no NOTICE"
+  },
+  {
+   "section": "crate_table_gaps",
+   "kind": "no_notice",
+   "layer": "native/eo-street/data/street-options.json",
+   "note": "a crate-held table with no NOTICE"
+  },
+  {
+   "section": "crate_table_gaps",
+   "kind": "no_notice",
+   "layer": "scripts/world-data/sources/amsterdam-nl-street-standards.json",
+   "note": "a crate-held or compiled-in table with no NOTICE (found by DA1 round 3: compiled-in, sources, src data and manifests now counted)"
+  },
+  {
+   "section": "crate_table_gaps",
+   "kind": "no_notice",
+   "layer": "scripts/world-data/sources/california-street-standards.json",
+   "note": "a crate-held or compiled-in table with no NOTICE (found by DA1 round 3: compiled-in, sources, src data and manifests now counted)"
+  },
+  {
+   "section": "crate_table_gaps",
+   "kind": "no_notice",
+   "layer": "scripts/world-data/sources/sf-garage-survey.json",
+   "note": "a crate-held or compiled-in table with no NOTICE (found by DA1 round 3: compiled-in, sources, src data and manifests now counted)"
+  },
+  {
+   "section": "crate_table_gaps",
+   "kind": "no_notice",
+   "layer": "scripts/world-data/sources/tokyo-jp-street-standards.json",
+   "note": "a crate-held or compiled-in table with no NOTICE (found by DA1 round 3: compiled-in, sources, src data and manifests now counted)"
+  },
+  {
+   "section": "crate_table_gaps",
+   "kind": "no_notice",
+   "layer": "scripts/world-data/sources/un-vienna-baseline-street-standards.json",
+   "note": "a crate-held or compiled-in table with no NOTICE (found by DA1 round 3: compiled-in, sources, src data and manifests now counted)"
+  },
+  {
+   "section": "gaps",
+   "kind": "builder_missing_from_repo",
+   "layer": "sf-elevation.bin.gz",
+   "note": "the notice names a builder the repository does not hold"
+  },
+  {
+   "section": "gaps",
+   "kind": "builder_missing_from_repo",
+   "layer": "sf-footprints.json.gz",
+   "note": "the notice names a builder the repository does not hold"
+  },
+  {
+   "section": "gaps",
+   "kind": "builder_missing_from_repo",
+   "layer": "sf-land-cover.bin.gz",
+   "note": "the notice names a builder the repository does not hold"
+  },
+  {
+   "section": "gaps",
+   "kind": "builder_missing_from_repo",
+   "layer": "sf-lots-parks.json.gz",
+   "note": "the notice names a builder the repository does not hold"
+  },
+  {
+   "section": "gaps",
+   "kind": "builder_missing_from_repo",
+   "layer": "sf-map-citywide.json.gz",
+   "note": "the notice names a builder the repository does not hold"
+  },
+  {
+   "section": "gaps",
+   "kind": "builder_missing_from_repo",
+   "layer": "sf-storm-drains.json.gz",
+   "note": "the notice names a builder the repository does not hold"
+  },
+  {
+   "section": "gaps",
+   "kind": "digest_differs_from_notice",
+   "layer": "sf-footprint-supplement.json",
+   "note": "the file's sha256 no longer matches the output digest its notice records; rebuild it with its builder or re-record through it (never by hand)"
+  },
+  {
+   "section": "gaps",
+   "kind": "no_licence",
+   "layer": "sf-shelf.bin.gz",
+   "note": "the notice names no licence the manifest recognises"
+  },
+  {
+   "section": "gaps",
+   "kind": "no_recorded_digest",
+   "layer": "building-metadata/v1-pack/",
+   "note": "the notice records no output digest"
+  },
+  {
+   "section": "gaps",
+   "kind": "no_recorded_digest",
+   "layer": "building-metadata/v1/",
+   "note": "the notice records no output digest"
+  },
+  {
+   "section": "gaps",
+   "kind": "no_recorded_digest",
+   "layer": "golden-gate-park-habitat.bin.gz",
+   "note": "the notice records no output digest"
+  },
+  {
+   "section": "gaps",
+   "kind": "no_recorded_digest",
+   "layer": "sf-map-citywide.json.gz",
+   "note": "the notice records no output digest"
+  }
+ ],
+ "rule": 2
+}

@@ -14,7 +14,7 @@ fn skeleton(t: Taxon, v: usize) -> super::skeleton::Skeleton {
     let sp = species(t);
     let card_m = Cards::for_flags(&ARBOR2).unwrap().of(t).card_m;
     let clearance = crate::eztree::EzData::get().unwrap().street.min_leaf_clearance_m;
-    grow2::grow(sp, v, card_m, clearance)
+    grow2::grow(sp, v, card_m, clearance, false)
 }
 
 #[test]
@@ -354,8 +354,8 @@ fn join_probe() {
 #[test]
 #[ignore]
 fn tone_probe() {
-    let today = CookFlags { arbor2: false, ..CookFlags::LIVE };
-    let grown = CookFlags::LIVE;
+    let today = CookFlags { arbor2: false, arbor_fit: false, ..CookFlags::LIVE };
+    let grown = CookFlags { arbor_fit: false, ..CookFlags::LIVE };
     for t in TAXA {
         let mut line = format!("{:<18}", species(t).key);
         for (name, f) in [("today", today), ("arbor2", grown)] {

@@ -16,7 +16,13 @@ fn main() {
     // HEAD, the branch it names and the packed refs: the commit changes only with one of them.
     let dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default());
     let branch = git(&["rev-parse", "--symbolic-full-name", "HEAD"]);
-    let mut watch = vec![git(&["rev-parse", "--git-path", "HEAD"]), git(&["rev-parse", "--git-path", "packed-refs"])];
+    // HEAD's reflog too: it changes on every commit, checkout or rebase of this worktree, also when
+    // the branch's ref was packed at build time and had no file to watch (the stamp then stayed old).
+    let mut watch = vec![
+        git(&["rev-parse", "--git-path", "HEAD"]),
+        git(&["rev-parse", "--git-path", "logs/HEAD"]),
+        git(&["rev-parse", "--git-path", "packed-refs"]),
+    ];
     if let Some(b) = branch.filter(|b| b.starts_with("refs/")) {
         watch.push(git(&["rev-parse", "--git-path", &b]));
     }

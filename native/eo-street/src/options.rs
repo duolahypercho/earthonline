@@ -187,6 +187,19 @@ pub struct StreetOptions {
     /// zones, zero-fight surface cleanup, and retaining-wall verge closure.
     /// Off by default so the legacy `eo-street` builder stays the untouched fallback.
     pub streetscape: bool,
+    /// (`--no-auto-merge`, under `--streetscape`) Automatically snap/merge converging,
+    /// building-unobstructed, grade-feasible, modal-compatible near-miss endpoints in Phase I
+    /// `CityStreetTopology`. On (`true`) by default; ignored when `--streetscape` is off.
+    pub auto_merge_gaps: bool,
+    /// (`--no-procedural-signs`, under `--streetscape`) Emit procedural traffic signs
+    /// (`SignSpec`) in S7 and fill missing signs in `eo-props` behind SF's surveyed inventory.
+    /// On (`true`) by default; ignored when `--streetscape` is off.
+    pub procedural_signs: bool,
+    /// (`--no-streetscape-traffic-laws`, under `--streetscape`) Stream full `StreetContract`
+    /// traffic laws (`ApproachControl`, signs, signal heads, rail crossings, keep-clear boxes,
+    /// ramp meters, queue loops, crossbikes) into `eo-sim` via `StreetContract::merge_from`.
+    /// On (`true`) by default; ignored when `--streetscape` is off.
+    pub streetscape_traffic_laws: bool,
     /// (`--market-brick`, crate::special_paving) Market Street's footways
     /// between the cross streets the standards table cites laid in red brick
     /// herringbone, as surveyed, instead of scored concrete. Colour and the
@@ -251,6 +264,59 @@ pub fn set_streetscape(on: bool) {
 
 pub fn streetscape() -> bool {
     STREETSCAPE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// `--streetscape-far-lod` / `--no-streetscape-far-lod` (under `--streetscape`, default: false).
+///
+/// Off (the default), the static far and coarse street levels (`far_tile_mesh`,
+/// `coarse_tile_mesh`, cooked for every tile of the city at startup) are drawn by the
+/// default street builder even under `--streetscape`; only the near level streamed round
+/// the camera is the `eo-streetscape` layout. On, the far and coarse levels are cooked from
+/// a full `eo-streetscape` Phase II tile solve each, as before: measured 2026-12-08, that
+/// cook took 268 s of `--bench` startup (`startup: street tiles`) against 0.25 s, and over
+/// 76 tiles sampled across the city its far and coarse levels held 11x and 9x the default
+/// builder's triangles.
+static STREETSCAPE_FAR_LOD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_streetscape_far_lod(on: bool) {
+    STREETSCAPE_FAR_LOD.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn streetscape_far_lod() -> bool {
+    STREETSCAPE_FAR_LOD.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// `--auto-merge` / `--no-auto-merge` (under `--streetscape`, default: true).
+static AUTO_MERGE_GAPS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub fn set_auto_merge_gaps(on: bool) {
+    AUTO_MERGE_GAPS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn auto_merge_gaps() -> bool {
+    AUTO_MERGE_GAPS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// `--procedural-signs` / `--no-procedural-signs` (under `--streetscape`, default: true).
+static PROCEDURAL_SIGNS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub fn set_procedural_signs(on: bool) {
+    PROCEDURAL_SIGNS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn procedural_signs() -> bool {
+    PROCEDURAL_SIGNS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// `--streetscape-traffic-laws` / `--no-streetscape-traffic-laws` (under `--streetscape`, default: true).
+static STREETSCAPE_TRAFFIC_LAWS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub fn set_streetscape_traffic_laws(on: bool) {
+    STREETSCAPE_TRAFFIC_LAWS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn streetscape_traffic_laws() -> bool {
+    STREETSCAPE_TRAFFIC_LAWS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// `--sidewalk-blend` / `--no-sidewalk-blend` for every street world this process builds (default: false).
@@ -352,6 +418,24 @@ pub fn kerb_stalls() -> bool {
 }
 
 /// `--bikeways` for every street world this process builds (as `set_tapers`).
+static GUTTER_PAN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// `--gutter-pan` for every street world this process builds: the gutter pan's
+/// width and depression from the standards table (`gutter-pan-state-highway`:
+/// 2 ft at 8.33 %, a 51 mm drop, the values `eo-streetscape` already builds)
+/// in place of the options file's 0.45 m and 10 mm. The road datum stays; the
+/// kerb face stays the SF 6 in over the deeper invert, so the derived walk
+/// level (`footway_lift`) comes down by the added depth (41 mm), and with it
+/// everything seated on the walk. (Raising the road instead was measured on
+/// the corridor's tiles: sunken gaps +5 %, against -6 % this way.)
+pub fn set_gutter_pan(on: bool) {
+    GUTTER_PAN.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn gutter_pan() -> bool {
+    GUTTER_PAN.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 static BIKEWAYS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub fn set_bikeways(on: bool) {
@@ -386,6 +470,138 @@ pub fn tapers() -> bool {
     TAPERS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// `--pad-cap-hull` for every street world this process builds: a
+/// junction holds the 8 m ground carpet down only under its pad (the hull of
+/// its approach mouths, `TERRAIN_CAP_MARGIN_M` past it), not over the whole
+/// disc out to its farthest mouth (a slip lane's long trim made the disc 130 m
+/// across, the ground dug 26 m under the streets crossing it). Opt-in (S16):
+/// on, the ground stands 1.9 m over Octavia Boulevard's carriageway at Market
+/// Street, where the disc held it down.
+static PAD_CAP_HULL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_pad_cap_hull(on: bool) {
+    PAD_CAP_HULL.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn pad_cap_hull() -> bool {
+    PAD_CAP_HULL.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// `--no-streetscape-level-sections` for every street world this process builds:
+/// (`--streetscape`) a ground street's paving is laid from the ground along its centreline
+/// (`StreetWorldSampler::sample_street_datum`), not the ground under each vertex, so its
+/// carriageway falls across by its crown and its walk by its cross slope only. On by
+/// default; off restores paving that follows the hillside across (roads tilted 10 % and
+/// walks 4 % on SF side slopes).
+static STREETSCAPE_LEVEL_SECTIONS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub fn set_streetscape_level_sections(on: bool) {
+    STREETSCAPE_LEVEL_SECTIONS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn streetscape_level_sections() -> bool {
+    STREETSCAPE_LEVEL_SECTIONS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// `--no-streetscape-close-kerbs` for every street world this process builds: (`--streetscape`)
+/// a kerb top or walk edge left open over the carriageway (a corner return, a ramp's flank)
+/// gets its kerb face down to the paving. On by default; off restores the open lip.
+static STREETSCAPE_CLOSE_KERBS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub fn set_streetscape_close_kerbs(on: bool) {
+    STREETSCAPE_CLOSE_KERBS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn streetscape_close_kerbs() -> bool {
+    STREETSCAPE_CLOSE_KERBS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// `--no-streetscape-apron-ownership` for every street world this process builds:
+/// (`--streetscape`) a frontage apron or bank behind a walk covers only the ground nearer its
+/// own walk edge than any walk edge facing it (across a thin lot, a corner lot, a gap between
+/// two blocks), and stops where it would run under any paving the tile draws (a lot, a
+/// junction corner, a ramp), so two never lie on one point at two levels. On by default; off
+/// restores skirts running on to their building or reach over each other and the paving.
+static STREETSCAPE_APRON_OWNERSHIP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub fn set_streetscape_apron_ownership(on: bool) {
+    STREETSCAPE_APRON_OWNERSHIP.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn streetscape_apron_ownership() -> bool {
+    STREETSCAPE_APRON_OWNERSHIP.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// `--streetscape-verge-banks` for every street world this process builds:
+/// (`--streetscape`) open ground falling away behind a walk, no further than `vergeMaxDrop`
+/// and with room, gets an earth bank at the verge grade (`gradedBankReach`, the default
+/// builder's `bank`) down to it. Opt-in (S16): off, every such edge keeps the coping cap and
+/// concrete wall the park seams are checked for (Golden Gate Park's walls became banks).
+static STREETSCAPE_VERGE_BANKS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_streetscape_verge_banks(on: bool) {
+    STREETSCAPE_VERGE_BANKS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn streetscape_verge_banks() -> bool {
+    STREETSCAPE_VERGE_BANKS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// `--no-streetscape-paint-over` for every street world this process builds: (`--streetscape`)
+/// paint lies over the paving it is painted on. A green bike crossing band through a junction
+/// is coloured pavement, which the California MUTCD treats as a marking (Part 3, Section
+/// 3H.06; standards row `green-colored-pavement-bike`), so it joins the marking layer instead
+/// of being a second carriageway sheet a few millimetres off the asphalt; and every ground
+/// marking clears the carriageway under it across its whole face (at the asphalt's own vertices
+/// and edges inside it), not only at its corners. On by default; off restores the band as a
+/// carriageway sheet 6 mm over the datum (under the drawn asphalt between its corners) and the
+/// corner-only lift.
+static STREETSCAPE_PAINT_OVER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub fn set_streetscape_paint_over(on: bool) {
+    STREETSCAPE_PAINT_OVER.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn streetscape_paint_over() -> bool {
+    STREETSCAPE_PAINT_OVER.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// `--no-far-walk-yield` for every street world this process builds: the far and coarse
+/// street levels (seen past about 220 m and 1.2 km) leave out a walk where the near level
+/// yields it (to another roadway or pad) and narrow it where the near level narrows it (to a
+/// busier walk alongside), so it does not lie over the other paving at distance. On by
+/// default; off restores every walk drawn whole at its full width there.
+static FAR_WALK_YIELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub fn set_far_walk_yield(on: bool) {
+    FAR_WALK_YIELD.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn far_walk_yield() -> bool {
+    FAR_WALK_YIELD.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The street datum's and the walk's lifts over the survey, game metres: with the
+/// one ground (`one_ground`, eo-data `one_ground`), the datum on the open ground
+/// (`open_ground_lift`) and the walk the standard kerb section over it (`section`:
+/// the gutter's depth under the datum, the kerb face over the gutter, the kerb top's
+/// fall to the walk); off, the ported `roadLift` and `footwayLiftM` as before.
+fn street_lifts(one_ground: bool, legacy_road_lift: f64, legacy_footway_lift: f64, open_ground_lift: f64, section: [f64; 3]) -> (f64, f64) {
+    let [gutter, face, fall] = section;
+    if one_ground { (open_ground_lift, open_ground_lift - gutter + face + fall) } else { (legacy_road_lift, legacy_footway_lift) }
+}
+
+/// (`--one-ground`, eo-data `one_ground`) What the landmarks and the relief read of the
+/// street's ground from the options table (`options` and `derived`): the fill the datum stood
+/// on over the open ground before (`roadLift - openGroundLiftM`) and how far the one ground
+/// holds the carpet under its datum (`gutterDepth` and `ground::UNDER_PAVING_M`,
+/// `StreetWorld::terrain_cap`).
+fn publish_one_ground(o: &Value, d: &Value) -> Result<()> {
+    eo_data::one_ground::publish_street_fill(num(o, "roadLift")? - num(d, "openGroundLiftM")?);
+    eo_data::one_ground::publish_carpet_hold(num(o, "gutterDepth")? + crate::ground::UNDER_PAVING_M);
+    Ok(())
+}
+
 fn num(v: &Value, key: &str) -> Result<f64> {
     v.get(key).and_then(|x| x.as_f64()).ok_or_else(|| anyhow!("street-options.json: no number \"{key}\""))
 }
@@ -402,6 +618,16 @@ fn set(v: &Value, key: &str) -> Result<HashSet<String>> {
 }
 
 impl StreetOptions {
+    /// (`--one-ground`) Publish the fill the street datum stood on over the open ground
+    /// (eo-data `one_ground::publish_street_fill`) from the options table, before any
+    /// landmark reads the street's lift: eo-app calls it before any world is built.
+    pub fn publish_street_fill() -> Result<()> {
+        let root: Value = serde_json::from_str(OPTIONS_JSON)?;
+        let o = root.get("options").ok_or_else(|| anyhow!("street-options.json: no options"))?;
+        let d = root.get("derived").ok_or_else(|| anyhow!("street-options.json: no derived"))?;
+        publish_one_ground(o, d)
+    }
+
     pub fn load() -> Result<Self> {
         let mut options = Self::parse(OPTIONS_JSON)?;
         if !std::env::args_os().any(|arg| arg == "--no-surveyed-junction") {
@@ -479,11 +705,19 @@ impl StreetOptions {
         let w = root.get("centreLineWarrant").ok_or_else(|| anyhow!("street-options.json: no centreLineWarrant"))?;
         let lwl = d.get("lineWidthLocalM").and_then(|x| x.as_array()).ok_or_else(|| anyhow!("no lineWidthLocalM"))?;
         let ca = CaStandards::bundled()?;
-        Ok(Self {
+        // (`--one-ground`, eo-data `one_ground`) the street datum on the open ground's own
+        // lift, and the walk its kerb over the road by the kerb's construction (the
+        // `footwayLift` rule `standards_check` holds the JSON's value to); off, as exported.
+        let open_ground_lift = num(d, "openGroundLiftM")?;
+        let legacy_road_lift = num(o, "roadLift")?;
+        publish_one_ground(o, d)?;
+        let section = [num(o, "gutterDepth")?, num(o, "curbFaceHeight")?, num(o, "curbTopFall")?];
+        let (road_lift, footway_lift) = street_lifts(eo_data::one_ground::on(), legacy_road_lift, num(d, "footwayLiftM")?, open_ground_lift, section);
+        let built = Self {
             driveway: crate::driveway::Dimensions::load(&ca)?,
             pavement_repairs: PAVEMENT_REPAIRS.load(std::sync::atomic::Ordering::Relaxed),
             surveyed_junction: None,
-            road_lift: num(o, "roadLift")?,
+            road_lift,
             cross_slope: num(o, "crossSlope")?,
             gutter_width: num(o, "gutterWidth")?,
             gutter_depth: num(o, "gutterDepth")?,
@@ -558,8 +792,8 @@ impl StreetOptions {
             centre_shall_lanes: num(w, "shallLanes")?,
             centre_traveled_way_min: num(w, "traveledWayMin")?,
             centre_may_traveled_way_min: num(w, "mayTraveledWayMin")?,
-            footway_lift: num(d, "footwayLiftM")?,
-            open_ground_lift: num(d, "openGroundLiftM")?,
+            footway_lift,
+            open_ground_lift,
             frontage_lift: num(d, "frontageLiftM")?,
             sidewalk_clear_path_min: num(d, "sidewalkClearPathMinM")?,
             twltl_solid_to_broken: num(d, "twltlSolidToBrokenSeparationM")?,
@@ -594,13 +828,30 @@ impl StreetOptions {
             lot_oil: lot_oil(),
             kerb_stalls: kerb_stalls(),
             streetscape: streetscape(),
+            auto_merge_gaps: auto_merge_gaps(),
+            procedural_signs: procedural_signs(),
+            streetscape_traffic_laws: streetscape_traffic_laws(),
             market_brick: market_brick(),
             sidewalk_blend: sidewalk_blend(),
             driveway_cuts: driveway_cuts(),
             real_paving: real_paving(),
             switchback_streets: switchback_streets(),
             urban_curb_edges: urban_curb_edges(),
-        })
+        };
+        if gutter_pan() { built.with_gutter_pan() } else { Ok(built) }
+    }
+
+    /// `--gutter-pan`: the gutter pan from the standards table (`set_gutter_pan`).
+    pub fn with_gutter_pan(mut self) -> Result<Self> {
+        let rb = eo_data::standards::Rulebook::bundled("us-ca-sf")?;
+        let width = rb.gutter_width()?;
+        let depth = width * rb.gutter_cross_slope()?;
+        // `footwayLiftM` is derived (roadLift - gutterDepth + curbFaceHeight + curbTopFall,
+        // `standards_check`): the walk follows the deeper invert down; the road stays.
+        self.footway_lift -= depth - self.gutter_depth;
+        self.gutter_width = width;
+        self.gutter_depth = depth;
+        Ok(self)
     }
 
     /// The same options with the grade-separated roads' joins (`None` and an
@@ -637,6 +888,9 @@ impl StreetOptions {
             (self.lot_surface && self.lot_oil, "lot-oil-v1"),
             (self.kerb_stalls, "kerb-stalls-v1"),
             (self.streetscape, "streetscape-v1"),
+            (self.streetscape && !self.auto_merge_gaps, "no-auto-merge-v1"),
+            (self.streetscape && !self.procedural_signs, "no-procedural-signs-v1"),
+            (self.streetscape && !self.streetscape_traffic_laws, "no-streetscape-traffic-laws-v1"),
             (self.sidewalk_blend, "sidewalk-blend-v1"),
             (self.driveway_cuts, "driveway-cuts-v1"),
             (self.real_paving, "real-paving-v1"),
@@ -785,4 +1039,54 @@ pub fn standards_check(o: &StreetOptions, ca: &CaStandards) -> Result<Vec<Standa
     eq("footwayLift", o.footway_lift, o.road_lift - o.gutter_depth + o.curb_face_height + o.curb_top_fall, "footwayLiftM(roadLift, gutterDepth, curbFaceHeight, curbTopFall)");
     eq("groundSink", o.ground_sink, -o.open_ground_lift, "openGroundSinkM = -openGroundLiftM");
     Ok(out)
+}
+
+#[cfg(test)]
+mod gutter_pan_tests {
+    use super::*;
+
+    /// `--gutter-pan`: the pan's width and drop are the standards table's
+    /// (`gutter-pan-state-highway`), the kerb face stays SF's 6 in over the new
+    /// invert, the road datum stays, and the derived walk level still obeys
+    /// `footwayLiftM` (every row of `standards_check` that held off holds on).
+    #[test]
+    fn gutter_pan_reads_the_standards_and_keeps_the_kerb() {
+        let off = StreetOptions::load().unwrap();
+        let on = off.clone().with_gutter_pan().unwrap();
+        let rb = eo_data::standards::Rulebook::bundled("us-ca-sf").unwrap();
+        let (w, s) = (rb.gutter_width().unwrap(), rb.gutter_cross_slope().unwrap());
+        assert!((on.gutter_width - w).abs() < 1e-9 && (on.gutter_depth - w * s).abs() < 1e-9);
+        assert!((w - 0.6096).abs() < 0.002 && (w * s - 0.0508).abs() < 0.001, "2 ft at 8.33 %: {w} m, {} m", w * s);
+        assert_eq!(on.road_lift, off.road_lift);
+        let datum = 10.0;
+        let kerb = |o: &StreetOptions| o.curb_top_y(datum) - o.cross_section_y(datum, 100.0, 5.0);
+        assert!((kerb(&on) - kerb(&off)).abs() < 1e-9 && (kerb(&on) - on.curb_face_height).abs() < 1e-9);
+        assert!((on.footway_lift - (off.footway_lift - (on.gutter_depth - off.gutter_depth))).abs() < 1e-9);
+        let ca = CaStandards::bundled().unwrap();
+        let held = |o: &StreetOptions| -> Vec<&'static str> {
+            standards_check(o, &ca).unwrap().into_iter().filter(|c| (c.js - c.rust).abs() < 1e-6).map(|c| c.option).collect()
+        };
+        let (h_off, h_on) = (held(&off), held(&on));
+        assert!(h_off.iter().all(|o| h_on.contains(o)), "off {h_off:?} on {h_on:?}");
+    }
+}
+
+#[cfg(test)]
+mod one_ground_tests {
+    use super::*;
+
+    /// (`--one-ground`) The datum on the open ground and the walk the kerb section over it;
+    /// off, the table's lifts unchanged. Read from the shipped table, so the walk stands the
+    /// same height over the road either way (only the fill under the street goes).
+    #[test]
+    fn the_one_ground_puts_the_datum_on_the_open_ground_and_keeps_the_kerb_section() {
+        let root: Value = serde_json::from_str(OPTIONS_JSON).unwrap();
+        let (o, d) = (&root["options"], &root["derived"]);
+        let (road, walk, open) = (num(o, "roadLift").unwrap(), num(d, "footwayLiftM").unwrap(), num(d, "openGroundLiftM").unwrap());
+        let section = [num(o, "gutterDepth").unwrap(), num(o, "curbFaceHeight").unwrap(), num(o, "curbTopFall").unwrap()];
+        assert_eq!(street_lifts(false, road, walk, open, section), (road, walk));
+        let (r1, w1) = street_lifts(true, road, walk, open, section);
+        assert_eq!(r1, open);
+        assert!(((w1 - r1) - (walk - road)).abs() < 1e-9, "the kerb section over the datum: {} against {}", w1 - r1, walk - road);
+    }
 }

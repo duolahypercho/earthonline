@@ -10,7 +10,8 @@ struct PrParams {
     // x instance slots in use (high-water mark), y meshes, z visible stride per view, w models
     counts: vec4<u32>,
     // x views this run classifies (bit per view: 0 camera, 1..3 cascades, 4..5 the camera's
-    // cross-fade pair), y views whose commands it writes, z props2 features (PR_F_*), w unused
+    // cross-fade pair), y views whose commands it writes, z props2 features (PR_F_*), w (G2) the
+    // plant cast rule's height, an f32's bits (props_cull.wgsl `pr_plant_casts`)
     mode: vec4<u32>,
     view_proj: mat4x4<f32>,
     // x lens scale (ACES scale / exposure), y alpha test, z seconds (wind), w sign face count
@@ -282,9 +283,13 @@ fn pr_veg_grad(i: PrInstance) -> vec2<f32> {
     return unpack2x16snorm(i.pad) * 4.0;
 }
 
-// A tree's lean (the coastal trees; eo-app props/lidar_trees.rs `lean_of`): the
-// horizontal shear per metre of its height, in the slope's slot (a tree takes no slope).
+// A tree's lean (the coastal trees; eo-app props/lidar_trees.rs `lean_of`), or a standalone
+// aged street sign post's subtle deterministic lean (`<= 1.5°`, eo-props `signs::post_lean_xz`,
+// `--aged-signs`): the horizontal shear per metre of its height, in `pad`.
 fn pr_tree_lean(i: PrInstance) -> vec2<f32> {
+    if (i.model == PR_SIGN_POST && i.pad != 0u) {
+        return unpack2x16snorm(i.pad) * 4.0;
+    }
     if (pr_shaped_crown(i) || !pr_is_veg(i.model) || i.model >= PR_VEG_BASE + PR_VEG_TREES) {
         return vec2<f32>(0.0);
     }

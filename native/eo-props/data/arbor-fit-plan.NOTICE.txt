@@ -1,0 +1,20 @@
+arbor-fit-plan.json - the arbor street trees' fitted plan (eo-props --arbor-fit)
+
+Inputs (sha256), the list trees sized and drawn under --tree-keep --tree-sizes --tree-species --species-table --allometry-fix --young-trees --arbor --arbor2:
+  native/eo-props/data/eztree-js.json.gz (123aabd134453c2ddec8119e275b5319a8ec7d22cced11cce0e4c1d368a41206)
+  native/eo-props/data/furniture-js.json.gz (8e66a867fe6b70aa2347ac1b9f4061d1231578264e5f32ec8f1d15cac141daaf)
+  native/eo-props/data/props-js.json.gz (af3f8639c34314b6e4d3e34f582c6c1ed3f1583a1fb00a27ac2812463643619f)
+  native/eo-props/data/sf-tree-species-v1.json (373d8e3bd81decd9c4c84f60794953ba7db12a4ceb702fd78b842fc5873d6a12)
+  public/data/sf/sf-tree-allometry.json (0d349c457acda96ce75b3f79d9b6f23970003f36d62434e732b19d461795a0fa)
+  public/data/sf/sf-tree-sizes.json.gz (f8de05d781b775e91f1e1f50819132e7cfea290b13fd32b546bb9ba49684b5e0)
+Licence: Derived facts (sizes) from the DataSF Street Tree List (tkzw-k3nq, San Francisco Public Works, Open Data Commons PDDL 1.0) through sf-tree-sizes.json.gz, and the USDA Forest Service Urban Tree Database allometry (RDS-2016-0005, a U.S. Government work) through sf-tree-allometry.json; see their NOTICE files.
+Produced by:   cargo run --release -p eo-props --example arbor_fit -- --plan <this file>
+Output sha256: e75869f821a34e77a0b4fe6fab723a1bed67f300d1138d85147614ebf6e6de15
+
+List trees per taxon and size class (small / medium / large):
+  brisbane-box        2405 /  1969 /  1777
+  indian-laurel-fig    711 /  1755 /  4284
+  london-plane        1685 /  2994 /  3959
+  nz-christmas-tree   1464 /  1915 /  3215
+  southern-magnolia   3791 /  1592 /  1048
+  water-gum           3918 /  2200 /   426

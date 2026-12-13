@@ -225,7 +225,7 @@ fn put_mesh(out: &mut Vec<u8>, m: &WoodMesh) {
     }
 }
 
-pub(super) fn encode(forms: &[HeroForm]) -> Vec<u8> {
+pub fn encode(forms: &[HeroForm]) -> Vec<u8> {
     let mut p = vec![];
     p.extend_from_slice(&(forms.len() as u32).to_le_bytes());
     for f in forms {
@@ -301,4 +301,261 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Vec<HeroForm>> {
         forms.push(HeroForm { variant, height, wood, shoots, leaves });
     }
     Ok(forms)
+}
+
+// ---------------------------------------------------------------- (`--grown-trees`) the drawn hero level
+
+/// The plane's leaf maps' provenance (`scripts/vegetation/leaf-atlas.py`, CC0, procedural): the
+/// atlas's tiles, and per map its painted stalk's foot, its blade's base and its blade's width,
+/// shares of its tile (x across the blade, y from the tip, row 0, down to the stalk). Compiled in:
+/// the props library's key hashes it with the drawn heroes (eo-render `PropLibrary::key_with`).
+pub const LEAVES_PROVENANCE: &str = include_str!("../../../../public/assets/vegetation/arbor/leaves/london-plane-leaves.provenance.json");
+
+/// One leaf map (an atlas tile) as the drawn leaves read it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LeafMap {
+    /// Its tile in the atlas (column, row; rows top first).
+    pub tile: [u32; 2],
+    /// The painted stalk's foot (x, y: shares of the tile; y from the tip).
+    pub foot: [f64; 2],
+    /// The blade's base, where the painted stalk meets the blade.
+    pub base: [f64; 2],
+    /// The blade's width (a share of the tile's).
+    pub blade_w: f64,
+    /// The share of the tile the leaf covers (alpha at least 0.5, measured on the map by the
+    /// caller): the leaf's area over the tile's, for the crown's leaf area.
+    pub opaque: f64,
+}
+
+/// The four leaf maps (0 old, 1 sun, 2 shade, 3 young: `grow3::Leaf::map`) from the provenance,
+/// each with its measured coverage `opaque[map]`.
+pub fn leaf_maps(opaque: [f64; 4]) -> Result<[LeafMap; 4]> {
+    let v: serde_json::Value = serde_json::from_str(LEAVES_PROVENANCE)?;
+    let rows = v["variants"].as_array().ok_or_else(|| anyhow!("the leaf maps' provenance has no variants"))?;
+    let pair = |r: &serde_json::Value, k: &str| -> Result<[f64; 2]> {
+        let a = r[k].as_array().filter(|a| a.len() == 2).ok_or_else(|| anyhow!("leaf map: no {k}"))?;
+        Ok([a[0].as_f64().unwrap_or(f64::NAN), a[1].as_f64().unwrap_or(f64::NAN)])
+    };
+    let mut out = [LeafMap { tile: [0; 2], foot: [0.0; 2], base: [0.0; 2], blade_w: 0.0, opaque: 0.0 }; 4];
+    for (k, m) in out.iter_mut().enumerate() {
+        let r = rows.iter().find(|r| r["variant"].as_u64() == Some(k as u64)).ok_or_else(|| anyhow!("leaf map {k} missing"))?;
+        let t = pair(r, "tile")?;
+        *m = LeafMap { tile: [t[0] as u32, t[1] as u32], foot: pair(r, "stalkFoot")?, base: pair(r, "bladeBase")?, blade_w: r["bladeWidth"].as_f64().unwrap_or(f64::NAN), opaque: opaque[k] };
+        let ok = |x: f64| x.is_finite() && (0.0..=1.0).contains(&x);
+        if !(m.foot.iter().chain(&m.base).all(|&x| ok(x)) && m.blade_w > 0.0 && ok(m.blade_w) && m.foot[1] > m.base[1] && ok(m.opaque)) {
+            bail!("leaf map {k}: {m:?} out of range");
+        }
+    }
+    Ok(out)
+}
+
+/// Half the strip that carries a leaf's painted stalk, a share of its tile across: the strip is
+/// cut from the map round the stalk's line (foot to blade base), and the alpha test leaves the
+/// stalk (a few texels wide) of it.
+pub const STALK_STRIP: f64 = 0.04;
+
+/// A pollarded plane's hero level as drawn: its welded wood and shoots (part 0, the plane's bark
+/// tint and mottle as the grown trees' bark takes them, `trunk_params.rs`) and every leaf as its
+/// own small mesh (part 1): a strip from the stalk's foot along the stalk to the blade's base,
+/// carrying the map's painted stalk, then the blade (3 rows by 3 columns of quads), folded along
+/// its midrib, curled toward its tip and twisted (`LeafInstance`). The map's stalk foot is drawn
+/// at the leaf's foot on its shoot's bark, so each leaf is attached by construction: the bottom
+/// edge of its strip (the lowest in texture space) is centred on the foot.
+#[derive(Clone, Debug, Default)]
+pub struct HeroDraw {
+    /// Tree-local, y up, m; UVs y-up within the leaf's tile (a leaf's x, 1 - y); colours linear
+    /// (the bark's tint; a leaf's crown tone times its own value jitter).
+    pub mesh: crate::eztree::EzMesh,
+    /// By vertex: a leaf's map (0-3); 0 on the wood.
+    pub map: Vec<u8>,
+    /// By vertex: a leaf's id 0-254 from its index (255, `form::NO_CARD`, on the wood).
+    pub leaf_id: Vec<u8>,
+    /// Leaves drawn.
+    pub leaves: usize,
+}
+
+/// Value noise in 3D, 0..1 (the bark's mottle, as the grown trees' `mesh::noise3`).
+fn noise3(p: V3) -> f64 {
+    let h = |x: i64, y: i64, z: i64| -> f64 {
+        let mut n = (x.wrapping_mul(73_856_093) ^ y.wrapping_mul(19_349_663) ^ z.wrapping_mul(83_492_791)) as u64;
+        n ^= n >> 13;
+        n = n.wrapping_mul(0x5bd1_e995);
+        n ^= n >> 15;
+        (n & 0xffff) as f64 / 65535.0
+    };
+    let f = [p[0].floor(), p[1].floor(), p[2].floor()];
+    let t = [p[0] - f[0], p[1] - f[1], p[2] - f[2]];
+    let s = t.map(|v| v * v * (3.0 - 2.0 * v));
+    let (x, y, z) = (f[0] as i64, f[1] as i64, f[2] as i64);
+    let mut acc = 0.0;
+    for dz in 0..2 {
+        for dy in 0..2 {
+            for dx in 0..2 {
+                let w = (if dx == 1 { s[0] } else { 1.0 - s[0] }) * (if dy == 1 { s[1] } else { 1.0 - s[1] }) * (if dz == 1 { s[2] } else { 1.0 - s[2] });
+                acc += w * h(x + dx, y + dy, z + dz);
+            }
+        }
+    }
+    acc
+}
+
+fn smooth(e0: f64, e1: f64, x: f64) -> f64 {
+    let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// The plane's bark tint at a point of the wood: the grown trees' rule (`mesh::bark_colour`:
+/// the species' bark, its mottle toward its mottle tint, darker at the foot) on the plane's
+/// parameters.
+fn bark_tint(p: V3) -> [f64; 3] {
+    let sp = super::trunk(Taxon::LondonPlane);
+    let mut c = sp.bark;
+    if sp.mottle > 0.0 {
+        let m = noise3([p[0] / 0.32, p[1] / 0.45, p[2] / 0.32]) * 0.7 + noise3([p[0] / 0.11, p[1] / 0.15, p[2] / 0.11]) * 0.3;
+        let k = smooth(0.45, 0.62, m) * sp.mottle;
+        for i in 0..3 {
+            c[i] += (sp.mottle_tint[i] - c[i]) * k;
+        }
+    }
+    let root = 0.82 + 0.18 * (p[1].max(0.0) / 1.2).min(1.0);
+    c.map(|v| v * root)
+}
+
+fn v64(p: [f32; 3]) -> V3 {
+    [p[0] as f64, p[1] as f64, p[2] as f64]
+}
+
+/// The drawn hero level of `f`, every length times `k` (the drawn tree's size over the grown
+/// one's), its leaves from `maps`.
+pub fn draw(f: &HeroForm, maps: &[LeafMap; 4], k: f64) -> HeroDraw {
+    let mut d = HeroDraw::default();
+    let m = &mut d.mesh;
+    // the wood, then the shoots: part 0
+    for w in [&f.wood, &f.shoots] {
+        let base = m.positions.len() as u32;
+        for (p, n) in w.positions.iter().zip(&w.normals) {
+            let p = mul(v64(*p), k);
+            m.positions.push(f3(p));
+            m.normals.push(*n);
+            m.uvs.push([0.5, 0.5]);
+            m.colors.push(bark_tint(p).map(|c| c as f32));
+            m.part.push(0);
+            d.map.push(0);
+            d.leaf_id.push(super::NO_CARD);
+        }
+        m.indices.extend(w.indices.iter().map(|i| base + i));
+    }
+    // each leaf's tile size (m), stalk and blade frame
+    struct Frame {
+        lm: LeafMap,
+        s: f64,
+        foot: V3,
+        base: V3,
+        x: V3,
+        n: V3,
+        a: V3,
+    }
+    let frames: Vec<Frame> = f
+        .leaves
+        .iter()
+        .map(|l| {
+            let lm = maps[l.map as usize % 4];
+            let s = l.width as f64 / lm.blade_w * k;
+            let a = norm(v64(l.axis));
+            let x = norm(cross(a, v64(l.face)));
+            let n = cross(x, a);
+            let foot = mul(v64(l.foot), k);
+            let base = add(foot, mul(norm(v64(l.stalk)), (lm.foot[1] - lm.base[1]) * s));
+            Frame { lm, s, foot, base, x, n, a }
+        })
+        .collect();
+    // the crown's light at each leaf (the grown trees' Beer-Lambert tone through the crown's own
+    // leaf area: each leaf its tile's area times the map's coverage)
+    let mids: Vec<V3> = frames.iter().map(|q| add(q.base, mul(q.a, 0.5 * q.lm.base[1] * q.s))).collect();
+    let areas: Vec<f64> = frames.iter().map(|q| q.s * q.s * q.lm.opaque).collect();
+    let light = super::crown_bake::from_leaves(&mids, &areas);
+    const ROWS: [f64; 3] = [0.0, 0.5, 1.0];
+    for (i, (l, q)) in f.leaves.iter().zip(&frames).enumerate() {
+        let tone = (light[i].tone * (1.0 + 0.5 * l.tint[2] as f64)).clamp(0.0, 1.0) as f32;
+        let id = (i % 255) as u8;
+        let first = m.positions.len() as u32;
+        let (fx, fy, bx, by) = (q.lm.foot[0], q.lm.foot[1], q.lm.base[0], q.lm.base[1]);
+        let h = STALK_STRIP;
+        let mut push = |m: &mut crate::eztree::EzMesh, p: V3, uv: [f64; 2]| {
+            m.positions.push(f3(p));
+            m.normals.push([0.0; 3]);
+            m.uvs.push([uv[0] as f32, (1.0 - uv[1]) as f32]);
+            m.colors.push([tone; 3]);
+            m.part.push(1);
+            d.map.push(l.map as u8 % 4);
+            d.leaf_id.push(id);
+        };
+        // the stalk's strip: its foot's two corners (0, 1)
+        push(m, sub(q.foot, mul(q.x, h * q.s)), [fx - h, fy]);
+        push(m, add(q.foot, mul(q.x, h * q.s)), [fx + h, fy]);
+        // the blade: 3 rows (its base, halfway, its tip) by 4 columns (its edges and the stalk
+        // strip's two sides), from 2
+        let cols = [0.0, bx - h, bx + h, 1.0];
+        for r in ROWS {
+            let y = by * (1.0 - r);
+            let dv = by - y;
+            let th = l.twist as f64 * r;
+            let (c, sn) = (th.cos(), th.sin());
+            let xr = add(mul(q.x, c), mul(q.n, sn));
+            let nr = sub(mul(q.n, c), mul(q.x, sn));
+            for u in cols {
+                let du = u - bx;
+                let lift = l.fold as f64 * du.abs() * q.s - l.curl as f64 * dv * dv * q.s;
+                let p = add(add(add(q.base, mul(xr, du * q.s)), mul(q.a, dv * q.s)), mul(nr, lift));
+                push(m, p, [u, y]);
+            }
+        }
+        let g = |r: u32, c: u32| first + 2 + r * 4 + c;
+        let mut tris = vec![[first, first + 1, g(0, 2)], [first, g(0, 2), g(0, 1)]];
+        for r in 0..2 {
+            for c in 0..3 {
+                tris.push([g(r, c), g(r, c + 1), g(r + 1, c + 1)]);
+                tris.push([g(r, c), g(r + 1, c + 1), g(r + 1, c)]);
+            }
+        }
+        // counter-clockwise seen from the upper face (the front: the leaf pipeline shows the
+        // lower face from behind); vertex normals from the faces
+        for t in &mut tris {
+            let [pa, pb, pc] = t.map(|v| v64(m.positions[v as usize]));
+            let nf = cross(sub(pb, pa), sub(pc, pa));
+            let nf = if dot(nf, q.n) < 0.0 {
+                t.swap(1, 2);
+                mul(nf, -1.0)
+            } else {
+                nf
+            };
+            for &v in t.iter() {
+                let o = &mut m.normals[v as usize];
+                *o = f3(add(v64(*o), nf));
+            }
+            m.indices.extend_from_slice(t);
+        }
+        for v in first..m.positions.len() as u32 {
+            let o = &mut m.normals[v as usize];
+            let n = v64(*o);
+            *o = f3(if len(n) > 1e-12 { norm(n) } else { q.n });
+        }
+    }
+    d.leaves = f.leaves.len();
+    d
+}
+
+/// The share of an atlas tile's texels a leaf covers (alpha at least half), `rgba` the atlas
+/// `width` texels wide, the tile `tile_px` square at column and row `tile`.
+pub fn tile_coverage(rgba: &[u8], width: usize, tile: [u32; 2], tile_px: usize) -> f64 {
+    let (x0, y0) = (tile[0] as usize * tile_px, tile[1] as usize * tile_px);
+    let mut n = 0usize;
+    for y in y0..y0 + tile_px {
+        for x in x0..x0 + tile_px {
+            if rgba.get((y * width + x) * 4 + 3).is_some_and(|&a| a >= 128) {
+                n += 1;
+            }
+        }
+    }
+    n as f64 / (tile_px * tile_px) as f64
 }

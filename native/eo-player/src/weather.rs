@@ -96,6 +96,12 @@ impl WeatherPhysics {
     /// Per-wheel `(friction_slip_scale, side_stiffness_scale)` at `(x, z)` and
     /// travel speed `speed_mps`. Dry pavement returns `(1.0, 1.0)`.
     pub fn tyre_grip_scale(&self, x: f64, z: f64, speed_mps: f64) -> (f64, f64) {
+        let depth = if speed_mps.abs() > HYDROPLANE_START_MPS { self.puddle_depth_at(x, z) } else { 0.0 };
+        self.tyre_grip_at_depth(speed_mps, depth)
+    }
+
+    /// Reuse the same water sample for grip and splash resistance.
+    pub(crate) fn tyre_grip_at_depth(&self, speed_mps: f64, depth: f64) -> (f64, f64) {
         let w = self.wetness.clamp(0.0, 1.0);
         if w <= 0.01 {
             return (1.0, 1.0);
@@ -105,9 +111,8 @@ impl WeatherPhysics {
         let mut slip = 1.0 - (0.20 * w + rain_film);
         let mut lat = 1.0 - (0.14 * w + rain_film * 0.8);
         // Standing water hydroplaning at higher road speeds.
-        let pud = self.puddle_depth_at(x, z);
-        if pud > 0.02 {
-            let hydro = smoothstep(HYDROPLANE_START_MPS, HYDROPLANE_FULL_MPS, speed_mps.abs()) * pud;
+        if depth > 0.02 {
+            let hydro = smoothstep(HYDROPLANE_START_MPS, HYDROPLANE_FULL_MPS, speed_mps.abs()) * depth;
             slip -= 0.34 * hydro;
             lat -= 0.40 * hydro;
         }

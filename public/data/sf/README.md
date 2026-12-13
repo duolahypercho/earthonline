@@ -11,6 +11,7 @@ NOTICE files with the data when you redistribute it.
 | `sf-city.json.gz` | Roads, OSM building footprints, signals, sidewalks, crossings, street points, rail ways and the land boundary, in world metres | ODbL 1.0 (© OpenStreetMap contributors); shoreline and civic street attributes from DataSF under PDDL 1.0; USGS 3DEP (public domain) for bridge ends | `sf-city.NOTICE.txt`; sources in `meta.sources` |
 | `sf-footprint-supplement.json` | 276 extra building footprints with address, height and assessor attributes | PDDL 1.0 (DataSF Building Footprints and Assessor roll) | `sf-footprint-supplement.NOTICE.txt` |
 | `sf-footprints.json.gz` | Citywide building footprints and heights the OSM extract leaves out | PDDL 1.0 (DataSF Building Footprints) | `sf-footprints.NOTICE.txt` |
+| `sf-building-record.json.gz` | One record per building footprint: lidar height and roof statistics, assessor roll, ground-floor use and frontage, each with its confidence (BU2) | ODbL 1.0 (OSM-derived keys and tags) with PDDL 1.0 (DataSF Building Footprints, Assessor roll) | `sf-building-record.NOTICE.txt` |
 | `sf-elevation.bin.gz` | Ground and seabed elevation, 8 m grid, NAVD88 | Public domain (USGS 3DEP, NOAA NCEI CUDEM) | `sf-elevation.NOTICE.txt` |
 | `golden-gate-park-relief.bin.gz` | Blue Heron Lake bare-earth elevation, 1 m grid, NAVD88 | Public domain (USGS 3DEP) | `golden-gate-park-relief.NOTICE.txt` |
 | `sf-land-cover.bin.gz` | Land-cover classes for unmapped open ground | CC BY 4.0 (ESA WorldCover), attribution required | `sf-land-cover.NOTICE.txt` |

@@ -17,6 +17,7 @@
 //! or two draw calls.
 
 pub mod clipper;
+pub mod contrast; // WCAG 2.2 text contrast: the play HUD halo's derivation and a frame's measure
 pub mod draw;
 pub mod icons;
 pub mod map;
@@ -367,6 +368,28 @@ pub(crate) struct HudMemory {
     pub weapon_at: f64,
     pub street: String,
     pub street_at: [f32; 2],
+    pub readout: HudReadout,
+}
+
+/// What the HUD drew (`Ui::hud_readout`): counted by eo-app's play window (`play-counters.json`)
+/// so a run of real play shows the HUD ran and what it showed.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct HudReadout {
+    /// Frames the HUD screen drew with its visibility not "off".
+    pub frames: u64,
+    /// Of those, frames whose street and district line was not empty.
+    pub frames_with_street_line: u64,
+    /// Of those, frames that drew the radar plate (visibility "full").
+    pub frames_with_radar: u64,
+    /// (`Ui::text_halo`) Of those, frames that drew the clock on its halo (`PLAY_TEXT_HALO`).
+    pub frames_with_clock_halo: u64,
+    /// The last frame's clock line box, x, y, w, h in the frame's pixels: where
+    /// `contrast::measure_text` reads the clock in a saved frame.
+    pub clock_box: [f32; 4],
+    /// The last frame's street and district line, clock and compass.
+    pub street_district: String,
+    pub clock: String,
+    pub compass: bool,
 }
 
 pub(crate) const HUD_MAP_SIZE: u32 = 2048;
@@ -412,6 +435,9 @@ pub struct Ui {
     /// The HUD's plates (radar, objective, clock); false leaves only the
     /// name tags (captures of a scene, a photo).
     pub hud_chrome: bool,
+    /// (eo-app `--play-hud`; off: as before) The clock and the street line get a feathered dark
+    /// halo that keeps 4.5:1 text contrast (WCAG 2.2 SC 1.4.3) over the palest play-look sky.
+    pub text_halo: bool,
     pub(crate) hud_mem: HudMemory,
     pub(crate) hits: Vec<Hit>,
     pub(crate) focus: Option<usize>,
@@ -526,6 +552,7 @@ impl Ui {
             tag_avoid: vec![],
             last_avoid: vec![],
             hud_chrome: true,
+            text_halo: false,
             hud_mem: HudMemory::default(),
             hits: Vec::with_capacity(64),
             focus: Some(0),
@@ -675,6 +702,11 @@ impl Ui {
     }
 
     /// The motion clock, seconds (the host passes its frame time).
+    /// What the HUD drew so far (`HudReadout`).
+    pub fn hud_readout(&self) -> &HudReadout {
+        &self.hud_mem.readout
+    }
+
     pub fn set_time(&mut self, now: f64) {
         self.now = now;
     }
@@ -1143,6 +1175,7 @@ impl Ui {
             scene_preview: self.scene_preview,
             preview_image: self.gpu.preview_image,
             play_defaults: self.play_defaults,
+            text_halo: self.text_halo,
             startup: self.startup.as_ref(),
             settings: &self.settings,
             loading: &self.loading,

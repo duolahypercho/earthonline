@@ -236,6 +236,45 @@ pub const REFRESH_SCHEDULE: [usize; 4] = [0, 1, 0, 2];
 /// 4-frame cadence. `--no-stable-car-shadows` restores `REFRESH_SCHEDULE`.
 pub const REFRESH_MASKS_STABLE: [u32; 4] = [0b001, 0b011, 0b001, 0b101];
 
+/// (`--one-cascade C`, eo-app's bench only; off: `u32::MAX`) the sun cascade every
+/// frame refreshes, alone (`refresh_mask`).
+static ONE_CASCADE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(u32::MAX);
+
+/// (`--one-cascade C`, VEGETATION-PLAN V0: a bench-only switch that forces one shadow
+/// cascade for the whole frame) every frame refreshes sun cascade `c` and no other, so a
+/// path's shadow cost is one cascade's on every frame, not the staggered rotation's mix.
+/// It is not a vegetation switch: every caster of the sun pass (buildings, cars, people,
+/// props, plants) draws into cascade `c` alone, since the props' casters follow
+/// `encoded_shadow_mask`; the other cascades keep the maps the first frame drew. What
+/// vegetation adds to that cascade is for the per-family counters and timers to split.
+/// None (the default, and always in play) leaves the refresh as it is. eo-app's bench sets
+/// it from `PerfArgs::one_cascade` and refuses the switch anywhere else.
+pub fn set_one_cascade(c: Option<usize>) {
+    let v = c.filter(|&c| c < CASCADES).map_or(u32::MAX, |c| c as u32);
+    ONE_CASCADE.store(v, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The cascade `--one-cascade` forces, if any.
+pub fn one_cascade() -> Option<usize> {
+    let v = ONE_CASCADE.load(std::sync::atomic::Ordering::Relaxed);
+    (v != u32::MAX).then_some(v as usize)
+}
+
+/// The cascades an update refreshes (bit c). Every cascade when the maps must all be drawn
+/// again (`force_all`: the first frame, or shadows back on), when the camera jumped or the
+/// key light turned; else the rotation's (`REFRESH_MASKS_STABLE` with `stable`,
+/// `REFRESH_SCHEDULE` without). `one` (`--one-cascade`) is that cascade alone on every
+/// frame but a `force_all` one, the jumps and turns included.
+pub fn refresh_mask(force_all: bool, jumped: bool, turned: bool, stable: bool, rotation: usize, one: Option<usize>) -> u32 {
+    let all = (1u32 << CASCADES) - 1;
+    match one {
+        Some(c) if !force_all && c < CASCADES => 1 << c,
+        _ if force_all || jumped || turned => all,
+        _ if stable => REFRESH_MASKS_STABLE[rotation % REFRESH_MASKS_STABLE.len()],
+        _ => 1u32 << REFRESH_SCHEDULE[rotation % REFRESH_SCHEDULE.len()],
+    }
+}
+
 /// The count emulation's recovery cull of the shadow lists counts every
 /// cascade, each against this update's fit (`encode_shadow_recovery_cull`):
 /// for a cascade the frame does not refresh, that is nearer the box its next
@@ -685,6 +724,12 @@ pub struct LookOptions {
     /// stair treads/nosings/risers, brushed metal grain, and baseboard grounding driven by shared
     /// CC0 material classes citywide. Opt-in only (off in all default tiers).
     pub global_patina: bool,
+    /// (`--ms-ggx` / `--no-ms-ggx`, SU1; `SF_MS_GGX`) the GGX lobe's multiple-scattering term
+    /// (Turquin 2019, `brdf.rs`): rough surfaces keep the energy single scattering drops. Opt-in.
+    pub ms_ggx: bool,
+    /// (`--kit-scan-gaps` / `--no-kit-scan-gaps`, SU2; cc0.rs `set_kit_scan_gaps`) kit finishes with
+    /// no scan take the scan class of their kind. Opt-in.
+    pub kit_scan_gaps: bool,
 }
 
 /// (`--interior-pbr`) An oriented ground-floor enclosure (the walkable market's):
@@ -911,6 +956,14 @@ pub const STREETSCAPE_LOOK: u32 = 512;
 /// planet-ready 3-tier street, sidewalk, plaza, and curb 4K CC0 paving material dispatch
 /// and per-block slab variation. Off by default (compiled out via `SF_REAL_PAVING`).
 pub const REAL_PAVING: u32 = 1024;
+/// `--aged-signs` (`SF_AGED_SIGNS`; props_draw.wgsl `pr_aged_sign_*`, draw.wgsl `sgn_sign`/`fc_glow`,
+/// eo-props `signs::set_aged_signs`): physically grounded weathered traffic, street-name, and
+/// storefront signage (substrate-accurate aluminum edge oxidation, fastener-anchored gravity rust,
+/// directional solar chalking, top-rim rain-drip soot, reach-height urban stickers/scuffs,
+/// roughness-first PBR & wear-modulated night retroreflection, brushed aluminum backs, and
+/// weathered posts). Auto-enabled under `--streetscape` (with `--streetscape-look`) unless
+/// `--no-aged-signs` is passed; off by default (`medium` compiles `SF_AGED_SIGNS` completely out).
+pub const AGED_SIGNS: u32 = 2048;
 /// Every natural-detail bit.
 pub const NATURE_ALL: u32 = NATURE_FOLIAGE | NATURE_LOD_FADE | NATURE_TURF | NATURE_PALM | NATURE_HILLS | NATURE_COVER | NATURE_BARE | NATURE_PALM_VARIETY | NATURE_CROWN | NATURE_FAR_PALMS | NATURE_PROP_FAR | NATURE_HILL_RELIEF | NATURE_LEAF_SHADE | NATURE_WET_FOLIAGE | NATURE_LAWN_ALBEDO | NATURE_LAWN_PATTERN | NATURE_LAWN_TONE | NATURE_LAWN_KEEP;
 
@@ -1000,6 +1053,8 @@ impl Default for LookOptions {
             hybrid_reflect: false,
             radiance_cache: false,
             global_patina: false,
+            ms_ggx: false,
+            kit_scan_gaps: false,
         } // + rooms, agent pyramid test, probe deferral // water // sky
     }
 }
@@ -1671,6 +1726,8 @@ pub fn city_shader_source_far() -> String {
             "SF_ROAD_WEAR",
             "SF_PAVEMENT_AGE",
             "SF_STREETSCAPE_LOOK",
+            "SF_STREETSCAPE_SEAMS",
+            "SF_AGED_SIGNS",
             "SF_REAL_PAVING",
             "SF_STRUCTURE_WEATHER",
             "SF_CAR_MATERIALS",
@@ -1727,6 +1784,8 @@ pub fn city_shader_source_wire() -> String {
             "SF_ROAD_WEAR",
             "SF_PAVEMENT_AGE",
             "SF_STREETSCAPE_LOOK",
+            "SF_STREETSCAPE_SEAMS",
+            "SF_AGED_SIGNS",
             "SF_REAL_PAVING",
             "SF_STRUCTURE_WEATHER",
             "SF_CAR_MATERIALS",
@@ -2181,6 +2240,14 @@ pub struct ShaderFeatures {
     /// Physically based game cinematography lookdev (`--game-cinematic`; `SF_GAME_CINEMATIC`,
     /// `// sf:GAME_CINEMATIC+`). Opt-in (`ALL` and `NONE` leave it false; zero cost when off).
     pub game_cinematic: bool,
+    /// (`--true-dark`, plan LI0.2; opt-in, eo-look `light_truth`) every light-ledger row with a
+    /// shader gate off (`SF_TRUE_DARK`; the rows in eo-look `data/light-ledger.json`, each marked
+    /// `LIGHT-LEDGER(<id>)` where it lives). `ALL` and `NONE` leave it false; off: compiled out.
+    pub true_dark: bool,
+    /// (`--palm-leaf-light`; opt-in, eo-look `light_truth`) the corridor's date palm leaflets lit as
+    /// a measured leaf (draw.wgsl `// sf:PALM_LEAF_LIGHT+`). `ALL` and `NONE` leave it false; off:
+    /// compiled out, the shader text as before.
+    pub palm_leaf_light: bool,
     /// Night practicals: the lamps' pools, glare and low beams (`--night-light`; `SF_NIGHT_LIGHT`,
     /// `// sf:NIGHT_LIGHT+`; eo-sky `night::night_light`). Opt-in (`ALL` and `NONE` leave it false).
     pub night_light: bool,
@@ -2249,6 +2316,8 @@ pub struct ShaderFeatures {
     /// Global material-class surface patina & stair wear (`--global-patina`; `SF_GLOBAL_PATINA`,
     /// `// sf:GLOBAL_PATINA+`, `// sf:GLOBAL_PATINA_ALL+`). Opt-in (`ALL` and `NONE` leave it false).
     pub global_patina: bool,
+    /// (`--ms-ggx`) the GGX multiple-scattering term (`SF_MS_GGX`, brdf.rs). Opt-in (`ALL` and `NONE` leave it false).
+    pub ms_ggx: bool,
 }
 
 impl ShaderFeatures {
@@ -2304,6 +2373,8 @@ impl ShaderFeatures {
         air_lens: false,
         cinematic_shaders: false,
         game_cinematic: false,
+        true_dark: false,
+        palm_leaf_light: false,
         night_light: false,
         window_glass: false,
         traced_windows: false,
@@ -2324,6 +2395,7 @@ impl ShaderFeatures {
         hybrid_reflect: false,
         radiance_cache: false,
         global_patina: false,
+        ms_ggx: false,
     };
     /// No opt-in feature compiled in (the default frame's pipelines: the
     /// features on by default, `phys_sky`, `ap_lut`, `far_facade`, `volumetric_clouds` and `weather_fx`, stay in).
@@ -2375,6 +2447,8 @@ impl ShaderFeatures {
         air_lens: false,
         cinematic_shaders: false,
         game_cinematic: false,
+        true_dark: false,
+        palm_leaf_light: false,
         night_light: false,
         window_glass: false,
         traced_windows: false,
@@ -2395,6 +2469,7 @@ impl ShaderFeatures {
         hybrid_reflect: false,
         radiance_cache: false,
         global_patina: false,
+        ms_ggx: false,
     };
 
     /// The features the look's options ask for, with the world's (`structures`,
@@ -2501,6 +2576,8 @@ impl ShaderFeatures {
             air_lens: o.look.is_cinematic() && o.air_lens,
             cinematic_shaders: o.look.is_cinematic() && o.cinematic_shaders,
             game_cinematic: o.game_cinematic,
+            true_dark: eo_look::light_truth::light_truth().true_dark,
+            palm_leaf_light: eo_look::light_truth::light_truth().palm_leaf_light,
             night_light: eo_sky::night::night_light(),
             window_glass: crate::hybrid_rooms::window_glass_from_args(),
             traced_windows: crate::rt_reflect::traced_windows_from_args(),
@@ -2521,6 +2598,7 @@ impl ShaderFeatures {
             hybrid_reflect: o.hybrid_reflect,
             radiance_cache: o.radiance_cache,
             global_patina: o.global_patina,
+            ms_ggx: o.ms_ggx,
         }
     }
 
@@ -2675,6 +2753,7 @@ impl ShaderFeatures {
         l.hybrid_reflect &= self.hybrid_reflect;
         l.radiance_cache &= self.radiance_cache;
         l.global_patina &= self.global_patina;
+        l.ms_ggx &= self.ms_ggx;
         l
     }
 
@@ -2727,6 +2806,8 @@ impl ShaderFeatures {
                 ("SF_ROAD_WEAR", self.street & ROAD_WEAR != 0),
                 ("SF_PAVEMENT_AGE", self.street & PAVEMENT_AGE != 0),
                 ("SF_STREETSCAPE_LOOK", self.street & STREETSCAPE_LOOK != 0),
+                ("SF_STREETSCAPE_SEAMS", self.street & STREETSCAPE_LOOK != 0),
+                ("SF_AGED_SIGNS", self.street & AGED_SIGNS != 0),
                 ("SF_STRUCTURE_WEATHER", self.structure_weather),
                 ("SF_CAR_SIGNALS", self.car_signals),
                 // the light track
@@ -2793,6 +2874,7 @@ impl ShaderFeatures {
                 ("SF_AIR_LENS", self.air_lens),
                 ("SF_CINEMATIC_SHADERS", self.cinematic_shaders),
                 ("SF_GAME_CINEMATIC", self.game_cinematic),
+                ("SF_TRUE_DARK", self.true_dark),
                 ("SF_NIGHT_LIGHT", self.night_light),
                 ("SF_INTERIOR_VOLUMES", self.interior_volumes_active()),
                 ("SF_LIQUID_PHYSICS", self.liquid_physics),
@@ -2805,11 +2887,12 @@ impl ShaderFeatures {
                 ("SF_HYBRID_REFLECT", self.hybrid_reflect),
                 ("SF_RADIANCE_CACHE", self.radiance_cache),
                 ("SF_GLOBAL_PATINA", self.global_patina),
+                ("SF_MS_GGX", self.ms_ggx),
             ]
             .iter()
             .map(|(name, on)| format!("const {name}: bool = {on};\n"))
             .collect::<String>(),
-            penumbra_wgsl() + &occluder_wgsl() + &crate::sky::lamp_units_wgsl_with(self.lamp_units), // (`--lamp-units`) the units' functions (LU_ON its compile flag)
+            penumbra_wgsl() + &occluder_wgsl() + &crate::brdf::wgsl() + &crate::sky::lamp_units_wgsl_with(self.lamp_units), // (`--ms-ggx`) brdf.rs; (`--lamp-units`) the units' functions (LU_ON its compile flag)
             crate::agents::rear_lamp_look_wgsl() // (`--car-lamps`) the rear lamps' kind and field, read only behind SF_CAR_LAMPS
         )
     }
@@ -2925,12 +3008,17 @@ fn sf_select_full(
         "ROAD_WEAR" => f.street & ROAD_WEAR != 0,
         "PAVEMENT_AGE" => f.street & PAVEMENT_AGE != 0,
         "STREETSCAPE_LOOK" => f.street & STREETSCAPE_LOOK != 0 && weather_fx_floor,
+        "STREETSCAPE_SEAMS" => f.street & STREETSCAPE_LOOK != 0 && weather_fx_floor,
+        "STREETSCAPE_PROPS" => f.street & STREETSCAPE_LOOK != 0,
+        "AGED_SIGNS" => f.street & AGED_SIGNS != 0,
         "STRUCTURE_WEATHER" => f.structure_weather && weather_fx_floor,
         "CAR_SIGNALS" => f.car_signals,
         // (the CC0 set A uses, cc0.rs `SET_A_*`) each use's code out of every pipeline without it
         "ROOF_BITUMEN" => crate::cc0::set_a_uses() & crate::cc0::SET_A_ROOF_BITUMEN != 0,
         "STUCCO_WEAR" => crate::cc0::set_a_uses() & crate::cc0::SET_A_STUCCO_WEAR != 0,
         "ASPHALT_CRACKS" => crate::cc0::set_a_uses() & crate::cc0::SET_A_ASPHALT_CRACKS != 0,
+        // (street_render.rs) the street render fixes, each out of every pipeline with its `--no-` switch
+        "STREET_ASPHALT_4K" | "STREET_SHARP" | "STREET_BANK_PBR" | "STREET_SCAN_CRACKS" => crate::street_render::shader_feature(name).unwrap_or(false),
         "LEAF_LITTER" => crate::cc0::set_a_uses() & crate::cc0::SET_A_LEAF_LITTER != 0,
         "TRAIL_GROUND" => crate::cc0::set_a_uses() & crate::cc0::SET_A_TRAIL_GROUND != 0,
         // (`--npc-hero`) the hero's claim on the crowd's cull and its portrait focus
@@ -3003,6 +3091,8 @@ fn sf_select_full(
         // (`--canopy-light`) the crowns over the ground at the occlusion pass's stores (canopy.rs)
         "CANOPY_LIGHT" => f.canopy_light,
         "GAME_CINEMATIC" => f.game_cinematic,
+        // (`--palm-leaf-light`) the corridor's date palm leaflets lit as a measured leaf (draw.wgsl)
+        "PALM_LEAF_LIGHT" => f.palm_leaf_light,
         "AIR_LENS" => f.air_lens,
         // (`--far-haze`) the skyline aerial's day pull-back toward the sun only (sky_resolve.wgsl)
         "FAR_HAZE" => f.far_haze,
@@ -3227,7 +3317,7 @@ thread_local! {
     static SCOPED_AGED_SIGNS: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
-/// Whether the real-time aged-sign coastal weathering pass (`SF_AGED_SIGNS`) is enabled.
+/// Whether the real-time aged-sign coastal weathering pass (`SF_COASTAL_AGED_SIGNS`) is enabled.
 pub fn aged_signs_enabled() -> bool {
     if let Some(v) = SCOPED_AGED_SIGNS.with(|s| s.get()) {
         return v;
@@ -3351,6 +3441,94 @@ pub const CITY_GLASS: u32 = 5;
 /// The city shader's class line (draw.wgsl `CITY_CLASS`): every class's surface.
 const CITY_CLASS_ALL_WGSL: &str = "const CITY_CLASS: u32 = 0u; // (look.rs city_shader_source_class)\n";
 
+/// (`--landmark-trim`, BU8) the landmark class (`CITY_LANDMARK`) draws the skyline's trim and
+/// roofs (`precast` with `bayM = 0`: arcade piers, lintels, parapets, cornices; upward precast
+/// faces) as the one shader (`CITY_ALL`) draws them. 95181b771 folded `SF_AAA_DETAIL` out of the
+/// landmark class as a dead flag, so a trim surface there falls through to the tower-panel path,
+/// whose cell clamps to 0.1 m: a 10 cm chamfered tile grid with 40 mm V-grooves. On sets
+/// landmarks_surface.wgsl `SF_LANDMARK_TRIM` (when the look has `SF_AAA_DETAIL`), which routes
+/// only that branch to `lm_aaa_roof` / `lm_aaa_masonry`; the other `SF_AAA_DETAIL` branches stay
+/// folded. Off (the default) keeps today's output.
+static LANDMARK_TRIM: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_landmark_trim(on: bool) {
+    LANDMARK_TRIM.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn landmark_trim_on() -> bool {
+    LANDMARK_TRIM.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The flags folded out of `CITY_LANDMARK`.
+fn landmark_class_folds() -> Vec<&'static str> {
+    vec![
+        // `cull.wgsl::city_class` sends only `lm_kind != 0` non-kit objects here;
+        // kit facades, street surfaces, far boxes, houses, seabed and structures never run.
+        "SF_FACADE_GLASS",
+        "SF_FACADE_WEATHER",
+        "SF_CANYON_GLASS",
+        "SF_FACADE_PATINA",
+        "SF_WINDOW_DEPTH",
+        "SF_WINDOW_SUNLIGHT",
+        "SF_HYBRID_ROOMS",
+        "SF_SHOP_LIGHT",
+        "SF_FACADE_CLUTTER",
+        "SF_STREET_LIFE",
+        "SF_ROOM_DEPTH",
+        "SF_OFFICE_FLOORS",
+        "SF_LIT_ROOMS",
+        "SF_FAR_FACADE",
+        "SF_FAR_FACADES",
+        "SF_FAR_RELIEF",
+        "SF_HOUSE",
+        "SF_STRUCTURES",
+        "SF_TUNNELS",
+        "SF_SEABED",
+        "SF_COVE_SEDIMENT",
+        "SF_STREET_PBR",
+        "SF_STREET_WEAR",
+        "SF_STREET_GLARE",
+        "SF_STREET_AGGREGATE",
+        "SF_PLAZA_SETTS",
+        "SF_WALK_RELIEF",
+        "SF_MATTE_WHEEL_PATHS",
+        "SF_AGED_AGGREGATE",
+        "SF_ROAD_WEAR",
+        "SF_PAVEMENT_AGE",
+        "SF_STREETSCAPE_LOOK",
+        "SF_AGED_SIGNS",
+        "SF_REAL_PAVING",
+        "SF_STRUCTURE_WEATHER",
+        "SF_PALM",
+        "SF_AAA_LEAF_TINT",
+        "SF_AAA_LEAF_SKY_WRAP",
+        "SF_AAA_LEAF_PALETTE",
+        "SF_CAR_MATERIALS",
+        "SF_CAR_REFLECTIONS",
+        "SF_CAR_LAMPS",
+        "SF_CAR_WET",
+        "SF_CAR_FINISH",
+        "SF_CAR_SIGNALS",
+        "SF_REAR_LAMPS",
+        "SF_WIRE_LIGHT",
+        "SF_WET_RELIEF",
+        "SF_LAMP_STREAKS",
+        "SF_AAA_DETAIL",
+        "SF_AAA_SKYLINE_FIELD",
+        "LK_INTERIOR_PBR",
+        "LK_COAT",
+        "LK_STREAKS",
+    ]
+}
+
+/// The landmark class's source with `--landmark-trim` (`trim`) applied: `SF_LANDMARK_TRIM` on
+/// when the look draws `SF_AAA_DETAIL` (read before the class folds it).
+fn landmark_class_source(s: String, trim: bool) -> String {
+    let trim = trim && s.contains("const SF_AAA_DETAIL: bool = true;");
+    let s = fold_const_false(s, &landmark_class_folds());
+    if trim { s.replacen("const SF_LANDMARK_TRIM: bool = false;", "const SF_LANDMARK_TRIM: bool = true;", 1) } else { s }
+}
+
 /// Fold a list of compile-time `const SF_*: bool = true;` flags to `false` inside a
 /// specialized pipeline variant whose objects can never reach those branches.
 fn fold_const_false(mut s: String, flags: &[&str]) -> String {
@@ -3374,6 +3552,11 @@ pub fn city_shader_source_class(class: u32) -> String {
 /// raymarching out of `CITY_GENERAL` when `glass_split` routes all opaque glass
 /// (`F_GLASS` + kit glass splits) to `CITY_GLASS`.
 pub fn city_shader_source_class_split(class: u32, glass_split: bool) -> String {
+    city_class_source(class, glass_split, landmark_trim_on())
+}
+
+/// `city_shader_source_class_split` with `--landmark-trim` (`landmark_trim`) given.
+fn city_class_source(class: u32, glass_split: bool, landmark_trim: bool) -> String {
     let f = shader_features();
     let house_v = match class {
         CITY_STREET | CITY_LANDMARK | CITY_GENERAL | CITY_GLASS => false,
@@ -3416,6 +3599,7 @@ pub fn city_shader_source_class_split(class: u32, glass_split: bool) -> String {
                 "SF_HYBRID_ROOMS",
                 "SF_SHOP_LIGHT",
                 "SF_FACADE_CLUTTER",
+                "SF_AGED_SIGNS",
                 "SF_STREET_LIFE",
                 "SF_ROOM_DEPTH",
                 "SF_OFFICE_FLOORS",
@@ -3453,66 +3637,7 @@ pub fn city_shader_source_class_split(class: u32, glass_split: bool) -> String {
             }
             fold_const_false(s, &flags)
         }
-        CITY_LANDMARK => fold_const_false(
-            s,
-            &[
-                // `cull.wgsl::city_class` sends only `lm_kind != 0` non-kit objects here;
-                // kit facades, street surfaces, far boxes, houses, seabed and structures never run.
-                "SF_FACADE_GLASS",
-                "SF_FACADE_WEATHER",
-                "SF_CANYON_GLASS",
-                "SF_FACADE_PATINA",
-                "SF_WINDOW_DEPTH",
-                "SF_WINDOW_SUNLIGHT",
-                "SF_HYBRID_ROOMS",
-                "SF_SHOP_LIGHT",
-                "SF_FACADE_CLUTTER",
-                "SF_STREET_LIFE",
-                "SF_ROOM_DEPTH",
-                "SF_OFFICE_FLOORS",
-                "SF_LIT_ROOMS",
-                "SF_FAR_FACADE",
-                "SF_FAR_FACADES",
-                "SF_FAR_RELIEF",
-                "SF_HOUSE",
-                "SF_STRUCTURES",
-                "SF_TUNNELS",
-                "SF_SEABED",
-                "SF_COVE_SEDIMENT",
-                "SF_STREET_PBR",
-                "SF_STREET_WEAR",
-                "SF_STREET_GLARE",
-                "SF_STREET_AGGREGATE",
-                "SF_PLAZA_SETTS",
-                "SF_WALK_RELIEF",
-                "SF_MATTE_WHEEL_PATHS",
-                "SF_AGED_AGGREGATE",
-                "SF_ROAD_WEAR",
-                "SF_PAVEMENT_AGE",
-                "SF_STREETSCAPE_LOOK",
-                "SF_REAL_PAVING",
-                "SF_STRUCTURE_WEATHER",
-                "SF_PALM",
-                "SF_AAA_LEAF_TINT",
-                "SF_AAA_LEAF_SKY_WRAP",
-                "SF_AAA_LEAF_PALETTE",
-                "SF_CAR_MATERIALS",
-                "SF_CAR_REFLECTIONS",
-                "SF_CAR_LAMPS",
-                "SF_CAR_WET",
-                "SF_CAR_FINISH",
-                "SF_CAR_SIGNALS",
-                "SF_REAR_LAMPS",
-                "SF_WIRE_LIGHT",
-                "SF_WET_RELIEF",
-                "SF_LAMP_STREAKS",
-                "SF_AAA_DETAIL",
-                "SF_AAA_SKYLINE_FIELD",
-                "LK_INTERIOR_PBR",
-                "LK_COAT",
-                "LK_STREAKS",
-            ],
-        ),
+        CITY_LANDMARK => landmark_class_source(s, landmark_trim),
         CITY_GENERAL => {
             let mut flags = vec![
                 // `CITY_GENERAL` draws buildings, kit, terrain and yards; `street_surface`,
@@ -3589,6 +3714,8 @@ pub fn city_shader_source_class_split(class: u32, glass_split: bool) -> String {
                 "SF_ROAD_WEAR",
                 "SF_PAVEMENT_AGE",
                 "SF_STREETSCAPE_LOOK",
+                "SF_STREETSCAPE_SEAMS",
+                "SF_AGED_SIGNS",
                 "SF_FACADE_WEATHER",
                 "SF_FACADE_CLUTTER",
                 "SF_FACADE_PATINA",
@@ -3638,6 +3765,8 @@ pub fn city_shader_source_class_split(class: u32, glass_split: bool) -> String {
                 "SF_ROAD_WEAR",
                 "SF_PAVEMENT_AGE",
                 "SF_STREETSCAPE_LOOK",
+                "SF_STREETSCAPE_SEAMS",
+                "SF_AGED_SIGNS",
                 "SF_REAL_PAVING",
                 "SF_FACADE_GLASS",
                 "SF_FACADE_WEATHER",
@@ -3705,6 +3834,8 @@ pub fn city_shader_source_blend() -> String {
             "SF_ROAD_WEAR",
             "SF_PAVEMENT_AGE",
             "SF_STREETSCAPE_LOOK",
+            "SF_STREETSCAPE_SEAMS",
+            "SF_AGED_SIGNS",
             "SF_REAL_PAVING",
             "SF_STRUCTURE_WEATHER",
             "SF_PALM",
@@ -3763,6 +3894,8 @@ pub fn city_shader_source_probe() -> String {
             "SF_COVE_SEDIMENT",
             "SF_HOUSE",
             "SF_STREETSCAPE_LOOK",
+            "SF_STREETSCAPE_SEAMS",
+            "SF_AGED_SIGNS",
             "SF_REAL_PAVING",
             "SF_CAR_SIGNALS",
             "SF_CAMERA",
@@ -3996,7 +4129,7 @@ pub fn props_city_source(src: String) -> String {
             "SF_STREET_AGGREGATE",
             "SF_PLAZA_SETTS",
             "SF_WALK_RELIEF",
-            "SF_STREETSCAPE_LOOK",
+            "SF_STREETSCAPE_SEAMS",
             "SF_REAL_PAVING",
             "SF_STRUCTURE_WEATHER",
             "SF_CAR_SIGNALS",
@@ -4343,6 +4476,8 @@ fn city_shader_source_variant_ex(ambient: crate::ambient::ShaderLevels, shadow: 
                 "SF_PLAZA_SETTS",
                 "SF_WALK_RELIEF",
                 "SF_STREETSCAPE_LOOK",
+                "SF_STREETSCAPE_SEAMS",
+                "SF_AGED_SIGNS",
                 "SF_REAL_PAVING",
                 "SF_STRUCTURE_WEATHER",
                 "SF_FACADE_GLASS",
@@ -4397,6 +4532,8 @@ fn city_shader_source_variant_ex(ambient: crate::ambient::ShaderLevels, shadow: 
             "SF_ROAD_WEAR",
             "SF_PAVEMENT_AGE",
             "SF_STREETSCAPE_LOOK",
+            "SF_STREETSCAPE_SEAMS",
+            "SF_AGED_SIGNS",
             "SF_REAL_PAVING",
             "SF_STRUCTURE_WEATHER",
             "SF_CAR_SIGNALS",
@@ -4646,8 +4783,10 @@ pub fn look_common_source() -> String {
     let sf = shader_features();
     s.push_str(&sf.wgsl()); // the features compiled in (stage P1)
     s.push_str(&format!("const SF_DOLORES_OPTICS: bool = {dolores_optics};\n"));
+    // (`--aged-signs` with `--gas-station`) the UV0 signs' coastal weathering; the streetscape's
+    // weathered signage is `SF_AGED_SIGNS` (`ShaderFeatures::street` `AGED_SIGNS`), a pass of its own
     let aged_signs = aged_signs_enabled() && sf.supermarket;
-    s.push_str(&format!("const SF_AGED_SIGNS: bool = {aged_signs};\n"));
+    s.push_str(&format!("const SF_COASTAL_AGED_SIGNS: bool = {aged_signs};\n"));
     let garage_cinematic = crate::garage_lights::cinematic() && (sf.garage_lights || eo_kit::garages::registry().is_some());
     s.push_str(&format!("const SF_GARAGE_CINEMATIC: bool = {garage_cinematic};\n"));
     let garage_grime = eo_kit::garages::grime_flag() && (sf.garage_lights || eo_kit::garages::registry().is_some());
@@ -6383,13 +6522,7 @@ impl LookGpu {
         // refresh below fits one a frame with this frame's light).
         let smooth = self.options.lighting.smooth_time;
         let turned = smooth && st.cascade_dirs.iter().any(|d| d.is_none_or(|d| crate::smooth_time::angle_deg(d, f.key_dir) > crate::smooth_time::REFIT_DEG));
-        let mask = if st.force_all || jumped || turned {
-            (1u32 << CASCADES) - 1
-        } else if self.options.stable_car_shadows {
-            REFRESH_MASKS_STABLE[st.rotation % REFRESH_MASKS_STABLE.len()]
-        } else {
-            1u32 << REFRESH_SCHEDULE[st.rotation % REFRESH_SCHEDULE.len()]
-        };
+        let mask = refresh_mask(st.force_all, jumped, turned, self.options.stable_car_shadows, st.rotation, one_cascade());
         if smooth {
             for c in 0..CASCADES {
                 if mask & (1 << c) != 0 {
@@ -6531,6 +6664,7 @@ impl LookGpu {
         // (the uniform as before) without the option or an enclosure.
         let enc = self.options.interior_pbr.then_some(self.interior_enclosure).flatten();
         let enc_lanes = enc.map_or([0.0f32; 9], |e| [1.0, e.origin_xz[0], e.origin_xz[1], e.floor_y, e.ceiling_y, e.inv_across_xz[0], e.inv_across_xz[1], e.inv_back_xz[0], e.inv_back_xz[1]]);
+        crate::scene_light::note_exposure(exposure, m.sun.altitude_deg); // (`--scene-light-capture`; nothing when off)
         let u = LookUniform {
             key_dir: v4(f.key_dir, if shadows_on { f.shadow_strength } else { 0.0 }),
             key: v4(f.key, exposure), // adapted (f.exposure with every sky stage off)
@@ -6566,7 +6700,8 @@ impl LookGpu {
             horizon: v4(m.horizon_radiance, m.profile.turbidity),
             // the street field's unlit ground x `NIGHT_GROUND_FILL` by nightness, as the
             // surfaces' night fill (eo-sky frame.rs); its lamp pools and shop spill (`field`) keep theirs.
-            ground: v4(m.ground_radiance.map(|v| v * (1.0 + (eo_sky::frame::NIGHT_GROUND_FILL - 1.0) * eo_sky::night::nightness(m.sun.altitude_deg))), if g.is_some() { 1.0 } else { 0.0 }),
+            // LIGHT-LEDGER(night-fill) (the street field's copy)
+            ground: v4(m.ground_radiance.map(|v| v * (1.0 + (eo_sky::frame::night_ground_fill() - 1.0) * eo_sky::night::nightness(m.sun.altitude_deg))), if g.is_some() { 1.0 } else { 0.0 }),
             dg0: g.map(|g| [g.weight, g.veil_luminance, g.zenith_desaturation, g.horizon_desaturation].map(|x| x as f32)).unwrap_or_default(),
             dg1: g.map(|g| [g.horizon_lift, g.dome_gain * above_gain, g.skyline_share, g.low_sun_share].map(|x| x as f32)).unwrap_or([0.0, 1.0, 0.0, 0.0]),
             dg2: [
@@ -7920,11 +8055,11 @@ mod market_shader_tests {
     fn aged_signs_switch_and_shaders_validate() {
         // Strictly off by default so default city frames never compile or pay for it.
         assert!(!aged_signs_enabled());
-        assert!(look_common_source().contains("const SF_AGED_SIGNS: bool = false;"));
+        assert!(look_common_source().contains("const SF_COASTAL_AGED_SIGNS: bool = false;"));
         with_aged_signs(true, || {
             let f_on = ShaderFeatures { supermarket: true, ..ShaderFeatures::ALL };
             with_shader_features(f_on, || {
-                assert!(look_common_source().contains("const SF_AGED_SIGNS: bool = true;"));
+                assert!(look_common_source().contains("const SF_COASTAL_AGED_SIGNS: bool = true;"));
                 for (label, src) in sources() {
                     validate(&format!("{label} (aged_signs)"), &src);
                 }
@@ -7932,13 +8067,13 @@ mod market_shader_tests {
             // Even when enabled, remains false whenever UV0 signage (`supermarket`) is compiled out.
             let f_off = ShaderFeatures { supermarket: false, ..ShaderFeatures::NONE };
             with_shader_features(f_off, || {
-                assert!(look_common_source().contains("const SF_AGED_SIGNS: bool = false;"));
+                assert!(look_common_source().contains("const SF_COASTAL_AGED_SIGNS: bool = false;"));
             });
         });
         with_aged_signs(false, || {
             let f_on = ShaderFeatures { supermarket: true, ..ShaderFeatures::ALL };
             with_shader_features(f_on, || {
-                assert!(look_common_source().contains("const SF_AGED_SIGNS: bool = false;"));
+                assert!(look_common_source().contains("const SF_COASTAL_AGED_SIGNS: bool = false;"));
             });
         });
     }
@@ -8394,6 +8529,33 @@ mod rt_shadows_tests {
         }
         assert_eq!(REFRESH_MASKS_STABLE.iter().filter(|&&m| m & 0b010 != 0).count(), 1, "cascade 1 refreshes once per 4 frames");
         assert_eq!(REFRESH_MASKS_STABLE.iter().filter(|&&m| m & 0b100 != 0).count(), 1, "cascade 2 refreshes once per 4 frames");
+    }
+
+    #[test]
+    fn the_refresh_mask_is_the_rotation_unless_one_cascade_is_forced() {
+        let all = (1u32 << CASCADES) - 1;
+        // without `--one-cascade`: the refresh as `update` chose it before the switch
+        let before = |force_all: bool, jumped: bool, turned: bool, stable: bool, rotation: usize| {
+            if force_all || jumped || turned {
+                all
+            } else if stable {
+                REFRESH_MASKS_STABLE[rotation % REFRESH_MASKS_STABLE.len()]
+            } else {
+                1u32 << REFRESH_SCHEDULE[rotation % REFRESH_SCHEDULE.len()]
+            }
+        };
+        for bits in 0..16u32 {
+            let [f, j, t, s] = [0, 1, 2, 3].map(|k| bits & (1 << k) != 0);
+            for rotation in 0..9 {
+                assert_eq!(refresh_mask(f, j, t, s, rotation, None), before(f, j, t, s, rotation), "force_all {f} jumped {j} turned {t} stable {s} rotation {rotation}");
+                for c in 0..CASCADES {
+                    let want = if f { all } else { 1 << c };
+                    assert_eq!(refresh_mask(f, j, t, s, rotation, Some(c)), want, "cascade {c}: alone, after every cascade once");
+                }
+                assert_eq!(refresh_mask(f, j, t, s, rotation, Some(CASCADES)), before(f, j, t, s, rotation), "no such cascade: as before");
+            }
+        }
+        assert_eq!(one_cascade(), None, "off unless the bench sets it");
     }
 
     #[test]
@@ -8885,5 +9047,164 @@ mod global_lighting_switch_tests {
                 }
             });
         }
+    }
+    /// (`--ms-ggx`, SU1) the city, far, props and agents shaders validate with the term on and
+    /// off, and each carries the generated `lk_ms_comp` with its compile flag.
+    #[test]
+    fn ms_ggx_variants_validate_on_and_off() {
+        for (name, f) in [("off", ShaderFeatures::NONE), ("on", ShaderFeatures { ms_ggx: true, ..ShaderFeatures::NONE }), ("on-all", ShaderFeatures { ms_ggx: true, ..ShaderFeatures::ALL })] {
+            with_shader_features(f, || {
+                for (label, src) in [
+                    ("city", city_shader_source()),
+                    ("far", city_shader_source_far()),
+                    ("props base", props_city_base_source()),
+                    ("agents", city_shader_source_variant_probes(crate::ambient::ShaderLevels::Plane, ShadowLevels::Near, false)),
+                ] {
+                    validate(&format!("ms-ggx {name}: {label}"), &src);
+                    assert!(src.contains("fn lk_ms_comp("), "{name}/{label}: the term is generated");
+                    assert!(src.contains(&format!("const SF_MS_GGX: bool = {};", f.ms_ggx)), "{name}/{label}");
+                }
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+mod palm_leaf_light_tests {
+    //! (`--palm-leaf-light`) The corridor's date palm leaflets lit as a measured leaf: out of
+    //! the city's shaders without the switch (the text as before), in them (parsing and
+    //! validating) with it, and its constants the measurements they cite.
+    use super::*;
+    use wgpu::naga;
+
+    fn validate(label: &str, src: &str) {
+        let m = naga::front::wgsl::parse_str(src).unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(src)));
+        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+            .validate(&m)
+            .unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(src)));
+    }
+
+    /// The numbers of a `const NAME: ... = ...;` line of `src`.
+    fn consts(src: &str, name: &str) -> Vec<f32> {
+        let line = src.lines().find(|l| l.starts_with(&format!("const {name}:"))).unwrap_or_else(|| panic!("no {name}"));
+        let rhs = line.split('=').nth(1).unwrap();
+        let rhs = rhs.rsplit('(').next().unwrap();
+        rhs.split(|c: char| c == ',' || c == ')' || c == ';').map(str::trim).filter(|t| !t.is_empty() && !t.starts_with("//")).map(|t| t.parse::<f32>().unwrap_or_else(|_| panic!("{name}: {t}"))).collect()
+    }
+
+    #[test]
+    fn the_palm_leaf_light_compiles_in_only_with_the_switch() {
+        for base in [ShaderFeatures::NONE, ShaderFeatures::ALL] {
+            with_shader_features(ShaderFeatures { palm_leaf_light: false, ..base }, || {
+                let city = city_shader_source();
+                assert!(!city.contains("--palm-leaf-light") && !city.contains("PL_LEAF_T_OVER_R"), "off: none of it");
+                assert!(!city.contains("sf:PALM_LEAF_LIGHT"), "a marker left");
+            });
+            with_shader_features(ShaderFeatures { palm_leaf_light: true, ..base }, || {
+                let city = city_shader_source();
+                validate("city", &city);
+                validate("far", &city_shader_source_far());
+                assert!(city.contains("PL_LEAF_T_OVER_R") && city.contains("rm_emit += pl_t * (pl_e + pl_irr * pl_ao / LK_PI);"), "on: the measured leaf");
+                assert!(!city.contains("sf:PALM_LEAF_LIGHT"), "a marker left");
+            });
+        }
+        // the reference lookdev (`--photoreal`) keeps its own palm terms
+        with_shader_features(ShaderFeatures { palm_leaf_light: true, photoreal: true, ..ShaderFeatures::ALL }, || {
+            assert!(!city_shader_source().contains("rm_emit += pl_t * (pl_e + pl_irr * pl_ao / LK_PI);"));
+        });
+        assert!(!ShaderFeatures::ALL.palm_leaf_light && !ShaderFeatures::NONE.palm_leaf_light);
+    }
+
+    #[test]
+    fn the_palm_leaf_constants_are_the_measurements_they_cite() {
+        let src = crate::wgsl!("draw.wgsl");
+        assert_eq!(consts(src, "PL_LEAF_LUM"), crate::hlod_trees::LEAF_LUM.to_vec(), "the far crowns' measured bounds");
+        let props = crate::wgsl!("props_draw.wgsl");
+        // the props' leaf under `--leaf-shade` (the second of its two ratios)
+        let pr = props.lines().filter(|l| l.starts_with("const PR_LEAF_T_OVER_R:")).last().unwrap();
+        assert_eq!(consts(src, "PL_LEAF_T_OVER_R"), consts(pr, "PR_LEAF_T_OVER_R"));
+        assert_eq!(consts(src, "PL_LEAF_T_OVER_R"), vec![0.8, 0.95, 0.35]);
+        assert_eq!(consts(src, "PL_LEAF_FWD_G"), consts(props, "PR_LEAF_FWD_G"));
+        assert_eq!(consts(src, "PL_LEAF_FWD_SHARE"), consts(props, "PR_LEAF_FWD_SHARE"));
+        let luma = [0.2126, 0.7152, 0.0722];
+        let lum = |c: [f64; 3]| c.iter().zip(luma).map(|(a, b)| a * b).sum::<f64>();
+        let own = lum(eo_landmarks::palms::LEAF_LINEAR);
+        assert!((consts(src, "PL_LEAF_OWN_LUM")[0] as f64 - own).abs() < 1e-4, "palms.rs LEAF_LINEAR's luminance {own}");
+        assert_eq!(consts(src, "PL_LUMA"), luma.map(|x| x as f32).to_vec());
+        // the far palm card's tint (hlod_trees.rs `street_tree_tint`, sRGB 78 / 96 / 52) is inside the bounds
+        let lin = |u: f64| {
+            let c = u / 255.0;
+            if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+        };
+        let far = lum([lin(78.0), lin(96.0), lin(52.0)]);
+        assert!(far > 0.07 && far < 0.11, "far palm card {far}");
+        assert!(own < crate::hlod_trees::LEAF_LUM[0] as f64, "the corridor's leaf colour lies under a measured leaf's");
+    }
+}
+
+#[cfg(test)]
+mod landmark_trim_tests {
+    //! (`--landmark-trim`, BU8) Off, the landmark class is today's; on, it differs only in
+    //! `SF_LANDMARK_TRIM` (and only when the look has `SF_AAA_DETAIL`), and validates.
+    use super::*;
+    use wgpu::naga;
+
+    #[test]
+    fn landmark_trim_sets_only_its_flag_and_validates() {
+        with_shader_features(ShaderFeatures { aaa_buildings: AAA_ALL, ..ShaderFeatures::ALL }, || {
+            let all = city_shader_source();
+            assert!(all.contains("const SF_AAA_DETAIL: bool = true;") && all.contains("const SF_LANDMARK_TRIM: bool = false;"), "the one shader takes the trim path by SF_AAA_DETAIL");
+            let off = city_class_source(CITY_LANDMARK, false, false);
+            let on = city_class_source(CITY_LANDMARK, false, true);
+            assert!(off.contains("const SF_AAA_DETAIL: bool = false;") && off.contains("const SF_LANDMARK_TRIM: bool = false;"));
+            assert!(on.contains("const SF_AAA_DETAIL: bool = false;") && on.contains("const SF_LANDMARK_TRIM: bool = true;"));
+            assert_eq!(off, on.replacen("const SF_LANDMARK_TRIM: bool = true;", "const SF_LANDMARK_TRIM: bool = false;", 1), "nothing else differs");
+            let m = naga::front::wgsl::parse_str(&on).unwrap_or_else(|e| panic!("city landmark: {}", e.emit_to_string(&on)));
+            naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                .validate(&m)
+                .unwrap_or_else(|e| panic!("city landmark: {}", e.emit_to_string(&on)));
+        });
+        // a look without the AAA detail: the switch changes nothing
+        with_shader_features(ShaderFeatures { aaa_buildings: AAA_ALL & !AAA_DETAIL, ..ShaderFeatures::ALL }, || {
+            assert_eq!(city_class_source(CITY_LANDMARK, false, false), city_class_source(CITY_LANDMARK, false, true));
+        });
+    }
+}
+
+#[cfg(test)]
+mod window_daylight_tests {
+    //! (`--window-daylight`, BU6) The switch is one shader constant (rooms.rs `RoomFixes`): off,
+    //! the city and blend shaders carry `RM_WIN_DAYLIGHT` false; on, both validate in naga with
+    //! the hybrid rooms, the traced glass and the window sunlight compiled in.
+    use super::*;
+    use wgpu::naga;
+
+    #[test]
+    fn window_daylight_is_one_constant_and_validates() {
+        let f = ShaderFeatures {
+            hybrid_rooms: true,
+            window_sunlight: true,
+            glass_rt: true,
+            rt_reflect: true,
+            unified_reflect: true,
+            aaa_buildings: AAA_ALL,
+            ..ShaderFeatures::ALL
+        };
+        with_shader_features(f, || {
+            for (name, src) in [
+                ("city", city_shader_source()),
+                ("city general", city_shader_source_class(CITY_GENERAL)),
+                ("blend", city_shader_source_blend()),
+                ("blend rt", city_shader_source_blend_rt(&crate::rt_scene::blend_trace_wgsl(2))),
+            ] {
+                assert!(src.contains("const SF_HYBRID_ROOMS: bool = true;") && src.contains("const SF_GLASS_RT: bool = true;"), "{name}: the paths the switch acts on");
+                assert!(src.contains("const RM_WIN_DAYLIGHT: bool = false;"), "{name}: off by default");
+                let on = src.replacen("const RM_WIN_DAYLIGHT: bool = false;", "const RM_WIN_DAYLIGHT: bool = true;", 1);
+                let m = naga::front::wgsl::parse_str(&on).unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(&on)));
+                naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                    .validate(&m)
+                    .unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(&on)));
+            }
+        });
     }
 }

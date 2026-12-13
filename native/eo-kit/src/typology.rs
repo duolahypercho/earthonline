@@ -62,6 +62,11 @@ pub fn pin(on: bool) {
     PINNED.store(if on { 2 } else { 1 }, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// Undo [`pin`]: the typology follows its switch again.
+pub fn unpin() {
+    PINNED.store(0, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// Sets whether high-detail modular kit geometry is enabled by the active
 /// quality tier (`Low`/`Medium` = `false`, `High`/`Hyper`/`--play` = `true`).
 /// Explicit `EO_KIT_DETAIL` env and `--kit-detail` / `--no-kit-detail` CLI
@@ -103,12 +108,41 @@ pub fn detail_enabled() -> bool {
     DETAIL_TIER.load(std::sync::atomic::Ordering::Relaxed) == 2
 }
 
+static WALL_FEET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// How far below its floor a front's base course (a water table, a shop
+/// front's kick and piers, a tower's portal plinth) is carried with
+/// `--kit-wall-feet`, metres: past the drop of a sloped walk along the front
+/// below the floor the frontage sets, so no undercut shows between the wall
+/// and the paving. The global street creator's value (merged with it on
+/// 2026-12-09): NOT sourced from a survey or a standard yet; a sourced rule
+/// (the lowest drawn paving along the front, as eo-street's foundation skirt
+/// reads the lowest ground under the outline) is owed before it turns on
+/// outside `--streetscape`.
+pub const WALL_FOOT_BELOW_FLOOR_M: f64 = 0.65;
+
+/// `--kit-wall-feet` (eo-app: on with `--streetscape` unless
+/// `--no-kit-wall-feet`; off by default): with high detail on, the fronts'
+/// base courses run `WALL_FOOT_BELOW_FLOOR_M` below the floor (eo-kit mesh
+/// `belowFloor`: not clamped at the floor). Off: they stop where they stood
+/// before the global creator's merge.
+pub fn set_wall_feet(on: bool) {
+    WALL_FEET.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether the fronts' base courses run below the floor (`--kit-wall-feet`,
+/// with high detail on).
+pub fn wall_feet() -> bool {
+    WALL_FEET.load(std::sync::atomic::Ordering::Relaxed) && detail_enabled()
+}
+
 /// A tag for the kit tile cache key (empty when off).
 pub fn cache_tag() -> String {
+    let feet = if wall_feet() { "+wall-feet-v1" } else { "" };
     if !enabled() {
         String::new()
     } else if detail_enabled() {
-        format!("typology-v{VERSION}")
+        format!("typology-v{VERSION}{feet}")
     } else {
         format!("typology-v{VERSION}-nodetail")
     }

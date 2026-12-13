@@ -1,7 +1,7 @@
 //! Survey-supported crown extents and inferred habitat patches. The dry roots
 //! and emergent stems are checked against the live street, trail and lake meshes.
 use crate::park_canopy::Crown;
-use crate::vegetation::{BankForm, Kind, Plant, TIP_NONE, field, hash};
+use crate::vegetation::{BankForm, Kind, Plant, PlantDetail, TIP_NONE, field, hash, sword_fern_scale};
 use anyhow::{Result, ensure};
 use flate2::read::GzDecoder;
 use std::{fs::File, io::Read, path::Path};
@@ -226,6 +226,21 @@ impl Habitat {
     }
 }
 
+/// The base understory fern's (form 2) scale at its noises' ends, per axis (`plant_with`:
+/// size 0.78-1.50, width the size times 0.88-1.34, both times 1.15): its range for
+/// [`sword_fern_scale`]. A test checks every fern falls inside and reaches both ends.
+const BASE_FERN_SCALE_RANGE: [[f32; 2]; 3] = {
+    let xz = [0.78 * 0.88 * 1.15, (0.78 + 0.72) * (0.88 + 0.46) * 1.15];
+    [xz, [0.78 * 1.15, (0.78 + 0.72) * 1.15], xz]
+};
+
+/// The SwordFern understory's the same (size 0.94-1.66, width the size times 1.02-1.38,
+/// times 1.18 across and the size times 1.12 up).
+const SWORD_FERN_SCALE_RANGE: [[f32; 2]; 3] = {
+    let xz = [0.94 * 1.02 * 1.18, (0.94 + 0.72) * (1.02 + 0.36) * 1.18];
+    [xz, [0.94 * 1.12, (0.94 + 0.72) * 1.12], xz]
+};
+
 pub struct PlantSite {
     x: i16,
     z: i16,
@@ -254,6 +269,12 @@ impl PlantSite {
     }
 
     pub fn plant(&self, ground: f64) -> Plant {
+        self.plant_with(ground, crate::vegetation::plant_detail())
+    }
+
+    /// [`Self::plant`] under the near-plant switches `detail` (with `fern_pinnae` the
+    /// ferns' scale is mapped into the published leaf length, [`sword_fern_scale`]).
+    pub fn plant_with(&self, ground: f64, detail: PlantDetail) -> Plant {
         let (x, z) = self.position();
         match self.understory {
             Understory::Base => {
@@ -276,11 +297,12 @@ impl PlantSite {
                 } else {
                     [shade * 0.94, shade * lush, shade * 0.88]
                 };
+                let scale = [scale_xz, scale_y, scale_xz];
                 Plant {
                     kind,
                     pos: [x, ground - sink, z],
                     yaw: self.noise(404) * std::f64::consts::TAU,
-                    scale: [scale_xz, scale_y, scale_xz],
+                    scale: if kind == Kind::Bank(BankForm::Fern) { sword_fern_scale(scale, BASE_FERN_SCALE_RANGE, detail) } else { scale },
                     rank: self.noise(409) as f32,
                     tint,
                     grad: [0.0; 2],
@@ -296,7 +318,7 @@ impl PlantSite {
                     kind: Kind::Bank(BankForm::Fern),
                     pos: [x, ground - 0.06, z],
                     yaw: self.noise(404) * std::f64::consts::TAU,
-                    scale: [width * 1.18, size * 1.12, width * 1.18],
+                    scale: sword_fern_scale([width * 1.18, size * 1.12, width * 1.18], SWORD_FERN_SCALE_RANGE, detail),
                     rank: self.noise(409) as f32,
                     tint: [shade * 0.90, shade * hue, shade * 0.84],
                     grad: [0.0; 2],
@@ -401,6 +423,66 @@ mod tests {
                     && crate::waterfront::ring_distance(&lake.polygon, x, z) <= radius
             });
             assert_eq!(at_bank, wet, "emergent margin at {id}");
+        }
+    }
+
+    /// The habitat's ferns summed (count, scale, place, tint, yaw and rank).
+    fn fern_sums(plants: impl Iterator<Item = Plant>) -> [f64; 8] {
+        let mut s = [0f64; 8];
+        for pl in plants.filter(|p| p.kind == Kind::Bank(BankForm::Fern)) {
+            s[0] += 1.0;
+            for k in 0..3 {
+                s[1 + k] += pl.scale[k] as f64;
+            }
+            s[4] += pl.pos[0] + pl.pos[1] + pl.pos[2];
+            s[5] += (pl.tint[0] + 2.0 * pl.tint[1] + 3.0 * pl.tint[2]) as f64;
+            s[6] += pl.yaw + pl.rank as f64;
+            s[7] += (pl.scale[0] * pl.scale[0] + pl.scale[1] * pl.scale[1]) as f64;
+        }
+        s
+    }
+
+    #[test]
+    fn habitat_ferns_hold_the_published_leaf_and_off_is_unchanged() {
+        let root = eo_data::DataPaths::discover().unwrap().repo_root;
+        let h = Habitat::load(&root).unwrap();
+        // `--no-fern-pinnae`: the ferns as placed at 10f07da5 (sums recorded there): the
+        // count exact, the float sums to their rounding.
+        let off = fern_sums(h.plants.iter().map(|p| p.plant_with(12.0, PlantDetail::NONE)));
+        let before = [41884.0, 70495.36665958166, 58494.9574111104, 70495.36665958166, -198930134.0121568, 210513.3612859249, 152433.98183075828, 208916.7978836298];
+        assert_eq!(off[0], before[0]);
+        for (k, (a, b)) in off.iter().zip(before).enumerate().skip(1) {
+            assert!((a - b).abs() <= 1e-6 * b.abs().max(1.0), "{k}: {a} vs {b}");
+        }
+        // on: each fern's scale is its off scale mapped from its own placement's range; every
+        // other field, and every other plant, as off.
+        let (mut sword, mut base) = (Vec::new(), Vec::new());
+        for site in &h.plants {
+            let (p, old) = (site.plant_with(12.0, PlantDetail::ALL), site.plant_with(12.0, PlantDetail::NONE));
+            assert_eq!((p.kind, p.pos, p.yaw, p.rank, p.tint, p.grad, p.tip), (old.kind, old.pos, old.yaw, old.rank, old.tint, old.grad, old.tip));
+            if p.kind != Kind::Bank(BankForm::Fern) {
+                assert_eq!(p.scale, old.scale);
+                continue;
+            }
+            let (ferns, range) = if matches!(site.understory, Understory::SwordFern) {
+                (&mut sword, SWORD_FERN_SCALE_RANGE)
+            } else {
+                (&mut base, BASE_FERN_SCALE_RANGE)
+            };
+            assert_eq!(p.scale, sword_fern_scale(old.scale, range, PlantDetail::ALL));
+            ferns.push((p.scale, old.scale));
+        }
+        assert_eq!(sword.len() + base.len(), 41884);
+        for (what, ferns, range) in [("SwordFern", &sword, SWORD_FERN_SCALE_RANGE), ("base fern", &base, BASE_FERN_SCALE_RANGE)] {
+            // each range is the placement's own: it holds every fern, and both its ends are
+            // reached (within 5 % of it), so the mapping keeps the spread.
+            for (k, [a, b]) in range.into_iter().enumerate() {
+                let min = ferns.iter().map(|f| f.1[k]).fold(f32::MAX, f32::min);
+                let max = ferns.iter().map(|f| f.1[k]).fold(0.0, f32::max);
+                assert!(min >= a - 1e-5 && max <= b + 1e-5, "{what} axis {k}: {min}..{max} outside {range:?}");
+                assert!(min - a <= 0.05 * (b - a) && b - max <= 0.05 * (b - a), "{what} axis {k}: {min}..{max} of {range:?}");
+            }
+            crate::vegetation::assert_sword_fern_sizes_vary(&ferns.iter().map(|f| f.0).collect::<Vec<_>>(), what);
         }
     }
 }

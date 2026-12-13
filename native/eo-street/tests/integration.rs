@@ -9,6 +9,8 @@ mod market_brick;
 mod sidewalk_ground_blend;
 mod street_survey;
 mod street_tapers;
+mod streetscape_invariants;
+mod streetscape_tile_seams;
 mod structure_joins;
 mod surface;
 mod switchback_streets;

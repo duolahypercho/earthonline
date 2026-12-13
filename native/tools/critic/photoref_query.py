@@ -108,7 +108,7 @@ def commons_rows(titles, card, how, topic=None):
 
 
 def commons_for_card(card, radius, limit, log):
-    place = card.get("_place") or {}
+    place = card.get("_place") or card.get("geo_eye") or card.get("geo") or {}
     lat, lon = place.get("lat"), place.get("lon")
     titles, how = [], {}
     if lat is not None:

@@ -67,6 +67,70 @@ pub fn one_cabinet() -> bool {
     ONE_CABINET.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// (`--wire-junctions`, opt-in) Trolley contact wires carried straight across a webbed junction
+/// and hung from its span wires ([`Overhead::junction_through_wires`]). Off: each approach's run
+/// stops short of the junction with its end held by nothing, as before.
+static WIRE_JUNCTIONS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_wire_junctions(on: bool) {
+    WIRE_JUNCTIONS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn wire_junctions() -> bool {
+    WIRE_JUNCTIONS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// (`--wire-gauge`, opt-in, PR6) The trolley overhead strung to its published sizes
+/// (`data/trolley-overhead-gauge.json`): contact wire, span rope and boom tube at their measured
+/// radii, and each mid-block cross span carried down to the contact wires it holds (rising from
+/// the fittings toward its poles at the standard's slope) in place of a level rope with hangers
+/// dropping from it. Off: the JS radii and spans, as before.
+static WIRE_GAUGE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_wire_gauge(on: bool) {
+    WIRE_GAUGE.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn wire_gauge() -> bool {
+    WIRE_GAUGE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// `data/trolley-overhead-gauge.json`, read once.
+#[derive(Clone, Copy, Debug)]
+pub struct TrolleyGauge {
+    /// 4/0 grooved contact wire (Southwire SPEC 48301), m.
+    pub contact_r: f64,
+    /// 8 mm span rope (Yarra Trams CE-019-ST-0032 4.15.1.1), m.
+    pub span_r: f64,
+    /// Rise of a cross span per metre from the trolley wire fitting toward its pole (4.15.1.6).
+    pub span_rise: f64,
+    /// Boom tube, 60.3 mm OD (4.16.4.2), m.
+    pub boom_r: f64,
+}
+
+impl TrolleyGauge {
+    pub fn get() -> &'static TrolleyGauge {
+        static G: std::sync::OnceLock<TrolleyGauge> = std::sync::OnceLock::new();
+        G.get_or_init(|| {
+            let v: Value = serde_json::from_str(include_str!("../data/trolley-overhead-gauge.json")).expect("trolley-overhead-gauge.json");
+            let m = |id: &str, k: &str| -> f64 {
+                v["entries"].as_array().and_then(|es| es.iter().find(|e| e["id"] == id)).and_then(|e| e["metricValue"][k].as_f64()).unwrap_or_else(|| panic!("trolley-overhead-gauge.json: {id} [{k}]"))
+            };
+            TrolleyGauge { contact_r: m("trolley-contact-wire", "radiusM"), span_r: m("trolley-span-wire", "radiusM"), span_rise: m("trolley-span-wire", "riseFromFitting"), boom_r: m("trolley-boom-tube", "radiusM") }
+        })
+    }
+}
+
+/// A loose contact-wire end counts as this junction's when it lies this near the node (m): the
+/// ribbons' trims at a junction are its kerb returns, well inside this.
+pub const THROUGH_END_REACH_M: f64 = 40.0;
+/// Two ends are joined when their runs are this near straight across (degrees off a line).
+pub const THROUGH_MAX_TURN_DEG: f64 = 25.0;
+/// ... and each lies this near the other's line (m): a lane's worth of shift across the junction.
+pub const THROUGH_MAX_LATERAL_M: f64 = 1.5;
+/// Ends left after the straight joins are joined round a turn of up to this many degrees.
+pub const THROUGH_MAX_CURVE_DEG: f64 = 100.0;
+
 /// (`--no-cabinet-model` off; eo-app sets it from the cabinet model) The cabinet as modelled
 /// (eo-props `signal_poles::Dims`): width, depth, height, its pad's height and margin (m). Set,
 /// a cabinet stands along the kerb in the furnishing zone, its back the edge zone's offset from
@@ -484,6 +548,17 @@ impl OverheadJs {
         self.consts["streetOverhead"][key].as_array().unwrap_or_else(|| panic!("overhead-js: STREET_OVERHEAD.{key}")).iter().filter_map(|v| v.as_f64()).collect()
     }
     pub fn wire_radius(&self, kind: WireKind) -> f32 {
+        if wire_gauge() {
+            // (`--wire-gauge`) the trolley overhead at its published sizes; a junction's hangers
+            // are lengths of the same span rope.
+            let g = TrolleyGauge::get();
+            match kind {
+                WireKind::Contact => return g.contact_r as f32,
+                WireKind::Span | WireKind::Hanger => return g.span_r as f32,
+                WireKind::Bracket => return g.boom_r as f32,
+                _ => {}
+            }
+        }
         self.consts["wireRadiusByKind"][kind.js_name()].as_f64().unwrap_or(0.014) as f32
     }
     /// The distant distribution pole's crossarm boxes (`createDistantUtilityPoleGeometry`): (minX, maxX, y, z) per arm.
@@ -1895,9 +1970,13 @@ impl Overhead {
         let bands = [self.fband(w, e, 1.0), self.fband(w, e, -1.0)];
         let ramps = segment_kerb_ramps(e, &w.street.o);
         let key = &self.key[ei];
-        let steel_only = self.overlay[ei].is_some_and(|o| self.overlays[o].steel_poles);
+        // Under `--streetscape`, Market Street carries historic steel transit/Path-of-Gold poles
+        // exclusively (never wooden utility poles, `market_vanness` Pin ⑤).
+        let steel_only = self.overlay[ei].is_some_and(|o| self.overlays[o].steel_poles)
+            || (w.street.o.streetscape && w.segment_of(e).street_name == "Market Street");
         let span_r = self.js.wire_radius(WireKind::Span);
         let bracket_r = self.js.wire_radius(WireKind::Bracket);
+        let contact_r = self.js.wire_radius(WireKind::Contact);
         let hanger_r = self.js.wire_radius(WireKind::Hanger);
         let mut placed: Vec<[f64; 2]> = vec![];
         for k in 0..=spans {
@@ -1965,22 +2044,41 @@ impl Overhead {
                     }
                     (((p[0] - a[0]) * dx + (p[2] - a[2]) * dz) / ww).clamp(0.0, 1.0)
                 };
-                let mut lift = 0.0f64;
-                for p in &holds {
-                    let t = t_of(p);
-                    let base = a[1] + (b[1] - a[1]) * t - sag * 4.0 * t * (1.0 - t);
-                    lift = lift.max(p[1] + h.mid_span_hanger - base);
+                if wire_gauge() {
+                    // (`--wire-gauge`) The span rope runs pole to fitting to fitting to pole: each
+                    // contact wire's ear clamps it to the rope (no hanger), and from the outermost
+                    // fitting on each side the rope rises toward its pole at the standard's slope
+                    // (CE-019-ST-0032 4.15.1.6), its pole end no higher than the JS lift allows.
+                    let g = TrolleyGauge::get();
+                    let mut fit: Vec<(f64, [f64; 3])> = holds.iter().map(|p| (t_of(p), [p[0], p[1] + contact_r as f64 + span_r as f64, p[2]])).collect();
+                    fit.sort_by(|x, y| x.0.total_cmp(&y.0));
+                    let (f0, f1) = (fit[0].1, fit[fit.len() - 1].1);
+                    let cap = |base: f64| base + h.pole_height - 0.35;
+                    let ya = (f0[1] + g.span_rise * (f0[0] - a[0]).hypot(f0[2] - a[2])).min(cap(a[1]));
+                    let yb = (f1[1] + g.span_rise * (f1[0] - b[0]).hypot(f1[2] - b[2])).min(cap(b[1]));
+                    let mut pts = vec![f3(a[0], ya, a[2])];
+                    pts.extend(fit.iter().map(|(_, p)| f3(p[0], p[1], p[2])));
+                    pts.push(f3(b[0], yb, b[2]));
+                    out.wires.push(Wire { kind: WireKind::Span, system: WireSystem::None, points: pts, radius_m: span_r });
+                    hanger_top = Box::new(|p: &[f64; 3]| *p);
+                } else {
+                    let mut lift = 0.0f64;
+                    for p in &holds {
+                        let t = t_of(p);
+                        let base = a[1] + (b[1] - a[1]) * t - sag * 4.0 * t * (1.0 - t);
+                        lift = lift.max(p[1] + h.mid_span_hanger - base);
+                    }
+                    lift = lift.min(h.pole_height - 0.35);
+                    let (ya, yb) = (a[1] + lift, b[1] + lift);
+                    let steps = 4usize.max(14usize.min((width / 3.0).round() as usize));
+                    let at = move |t: f64| [a[0] + (b[0] - a[0]) * t, ya + (yb - ya) * t - sag * 4.0 * t * (1.0 - t), a[2] + (b[2] - a[2]) * t];
+                    let pts = (0..=steps).map(|i| {
+                        let p = at(i as f64 / steps as f64);
+                        f3(p[0], p[1], p[2])
+                    });
+                    out.wires.push(Wire { kind: WireKind::Span, system: WireSystem::None, points: pts.collect(), radius_m: span_r });
+                    hanger_top = Box::new(move |p: &[f64; 3]| at(t_of(p)));
                 }
-                lift = lift.min(h.pole_height - 0.35);
-                let (ya, yb) = (a[1] + lift, b[1] + lift);
-                let steps = 4usize.max(14usize.min((width / 3.0).round() as usize));
-                let at = move |t: f64| [a[0] + (b[0] - a[0]) * t, ya + (yb - ya) * t - sag * 4.0 * t * (1.0 - t), a[2] + (b[2] - a[2]) * t];
-                let pts = (0..=steps).map(|i| {
-                    let p = at(i as f64 / steps as f64);
-                    f3(p[0], p[1], p[2])
-                });
-                out.wires.push(Wire { kind: WireKind::Span, system: WireSystem::None, points: pts.collect(), radius_m: span_r });
-                hanger_top = Box::new(move |p: &[f64; 3]| at(t_of(p)));
                 new_poles.push((a, 1));
                 new_poles.push((b, -1));
             } else {
@@ -2178,11 +2276,209 @@ impl Overhead {
                 }
             }
             out.poles = corner_poles.into_iter().flatten().collect();
+            if wire_junctions() {
+                let through = self.junction_through_wires(w, ni, &out.spans);
+                out.spans.extend(through);
+            }
         }
         if n.signalised() {
             let mut all_poles = standing;
             all_poles.extend(out.poles.iter().map(|p| [p.pos[0], p.pos[2]]));
             out.cabinet = if one_cabinet() { self.junction_cabinet(w, ni, &inputs, &all_poles) } else { self.plan_cabinet(w, ni, &inputs, &all_poles) };
+        }
+        out
+    }
+
+    /// (`--wire-junctions`) The trolley contact wires carried across a webbed junction, and the
+    /// hangers that hold them from its span wires.
+    ///
+    /// Each strung approach's contact runs stop at the ribbon's trim, short of the junction, and
+    /// nothing holds their ends. A trolley coach's poles need the wire unbroken through the
+    /// junction: the overhead runs straight across it on crossings hung from the junction's span
+    /// wires (special work). Here each loose run end at the node (its end within
+    /// [`THROUGH_END_REACH_M`] of the node, no other piece of its ribbon ending there) is paired
+    /// with the loose end of another approach that lies ahead of it, facing back along it
+    /// (directions within [`THROUGH_MAX_TURN_DEG`] of straight) and within
+    /// [`THROUGH_MAX_LATERAL_M`] of its line, nearest line first, each end once; the pair is
+    /// joined by a contact wire of the run's own system and radius. Its sag is the support span's
+    /// (`supportSagM` over `supportSpacingM`) scaled by the square of the length, a parabolic
+    /// wire's sag at one tension. Ends left over are then joined round a turn (a quadratic curve
+    /// through the crossing of their lines, the coach's right-hand wire staying on its right).
+    /// Where the new wire passes under a junction span wire it hangs from it by a hanger. Ends
+    /// still unpaired (the end of a route) stay as they were.
+    fn junction_through_wires(&self, w: &PropsWorld, ni: usize, spans: &[Wire]) -> Vec<Wire> {
+        let h = &self.h;
+        let n = &w.street.plan.nodes[ni];
+        let c = n.position;
+        // (point, unit direction into the junction in plan, system, radius, approach)
+        let mut ends: Vec<([f64; 3], [f64; 2], WireSystem, f32, usize)> = vec![];
+        let mut seen: Vec<usize> = vec![];
+        for (ai, app) in n.approaches.iter().enumerate() {
+            if seen.contains(&app.entry) {
+                continue;
+            }
+            seen.push(app.entry);
+            let sup = self.supports(w, app.entry as u32);
+            let tips: Vec<([f32; 3], [f32; 3])> = sup
+                .contact
+                .iter()
+                .filter(|wi| wi.points.len() >= 2)
+                .flat_map(|wi| {
+                    let n = wi.points.len();
+                    [(wi.points[0], wi.points[1]), (wi.points[n - 1], wi.points[n - 2])]
+                })
+                .collect();
+            for (k, (p, q)) in tips.iter().enumerate() {
+                let shared = tips.iter().enumerate().any(|(j, (o, _))| j != k && (o[0] - p[0]).hypot(o[2] - p[2]) < 0.05 && (o[1] - p[1]).abs() < 0.05);
+                if shared {
+                    continue;
+                }
+                let (px, pz) = (p[0] as f64, p[2] as f64);
+                if (px - c[0]).hypot(pz - c[1]) > THROUGH_END_REACH_M {
+                    continue;
+                }
+                let (dx, dz) = (px - q[0] as f64, pz - q[2] as f64);
+                let l = dx.hypot(dz);
+                if l < 1e-6 {
+                    continue;
+                }
+                let wire = sup.contact.iter().find(|wi| wi.points.first() == Some(p) || wi.points.last() == Some(p)).unwrap();
+                ends.push(([px, p[1] as f64, pz], [dx / l, dz / l], wire.system, wire.radius_m, ai));
+            }
+        }
+        let cos_max = (THROUGH_MAX_TURN_DEG.to_radians()).cos();
+        let mut cands: Vec<(f64, usize, usize)> = vec![];
+        for i in 0..ends.len() {
+            for j in (i + 1)..ends.len() {
+                let (a, b) = (&ends[i], &ends[j]);
+                if a.4 == b.4 || a.2 != b.2 {
+                    continue;
+                }
+                // facing each other: b's direction opposes a's
+                if -(a.1[0] * b.1[0] + a.1[1] * b.1[1]) < cos_max {
+                    continue;
+                }
+                let v = [b.0[0] - a.0[0], b.0[2] - a.0[2]];
+                let ahead_a = v[0] * a.1[0] + v[1] * a.1[1];
+                let ahead_b = -(v[0] * b.1[0] + v[1] * b.1[1]);
+                if ahead_a <= 0.0 || ahead_b <= 0.0 {
+                    continue;
+                }
+                let lat = (v[0] * a.1[1] - v[1] * a.1[0]).abs().max((v[0] * b.1[1] - v[1] * b.1[0]).abs());
+                if lat > THROUGH_MAX_LATERAL_M {
+                    continue;
+                }
+                cands.push((lat, i, j));
+            }
+        }
+        cands.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)).then(x.2.cmp(&y.2)));
+        let mut used = vec![false; ends.len()];
+        // (i, j, plan control point: None straight, Some(c) a quadratic curve through the turn)
+        let mut joins: Vec<(usize, usize, Option<[f64; 2]>)> = vec![];
+        for (_, i, j) in cands {
+            if used[i] || used[j] {
+                continue;
+            }
+            used[i] = true;
+            used[j] = true;
+            joins.push((i, j, None));
+        }
+        // Turns: an end left over meets the left-over end of another approach whose line it
+        // crosses ahead of both, turning at most THROUGH_MAX_CURVE_DEG; the wire on the coach's
+        // right going in stays on its right going out (sides from each end's pair partner).
+        let side = |i: usize| -> f64 {
+            let e = &ends[i];
+            let mut best = (f64::INFINITY, 0.0);
+            for (j, o) in ends.iter().enumerate() {
+                if j == i || o.4 != e.4 {
+                    continue;
+                }
+                let v = [o.0[0] - e.0[0], o.0[2] - e.0[2]];
+                let d = v[0].hypot(v[1]);
+                if d < best.0 && d < 2.0 * h.pair_half_gap + 0.5 {
+                    best = (d, (e.1[0] * v[1] - e.1[1] * v[0]).signum());
+                }
+            }
+            best.1
+        };
+        let cos_curve = (THROUGH_MAX_CURVE_DEG.to_radians()).cos();
+        let mut turns: Vec<(f64, usize, usize, [f64; 2])> = vec![];
+        for i in 0..ends.len() {
+            for j in (i + 1)..ends.len() {
+                let (a, b) = (&ends[i], &ends[j]);
+                if used[i] || used[j] || a.4 == b.4 || a.2 != b.2 {
+                    continue;
+                }
+                if -(a.1[0] * b.1[0] + a.1[1] * b.1[1]) < cos_curve {
+                    continue;
+                }
+                let (sa, sb) = (side(i), side(j));
+                if sa != 0.0 && sb != 0.0 && sa == sb {
+                    continue;
+                }
+                let den = a.1[0] * b.1[1] - a.1[1] * b.1[0];
+                if den.abs() < 1e-6 {
+                    continue;
+                }
+                let q = [b.0[0] - a.0[0], b.0[2] - a.0[2]];
+                let ta = (q[0] * b.1[1] - q[1] * b.1[0]) / den;
+                let tb = (q[0] * a.1[1] - q[1] * a.1[0]) / den;
+                if ta <= 0.0 || tb <= 0.0 {
+                    continue;
+                }
+                turns.push((ta + tb, i, j, [a.0[0] + a.1[0] * ta, a.0[2] + a.1[1] * ta]));
+            }
+        }
+        turns.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)).then(x.2.cmp(&y.2)));
+        for (_, i, j, cp) in turns {
+            if used[i] || used[j] {
+                continue;
+            }
+            used[i] = true;
+            used[j] = true;
+            joins.push((i, j, Some(cp)));
+        }
+        let mut out: Vec<Wire> = vec![];
+        let hanger_r = self.js.wire_radius(WireKind::Hanger);
+        for (i, j, cp) in joins {
+            let (a, b) = (ends[i].0, ends[j].0);
+            let m = cp.unwrap_or([(a[0] + b[0]) / 2.0, (a[2] + b[2]) / 2.0]);
+            let len = (m[0] - a[0]).hypot(m[1] - a[2]) + (b[0] - m[0]).hypot(b[2] - m[1]);
+            let sag = h.support_sag * (len / h.support_spacing).powi(2);
+            let steps = 2usize.max((len / h.sample_step).ceil() as usize);
+            let at = |t: f64| {
+                let (u, v, w2) = ((1.0 - t) * (1.0 - t), 2.0 * t * (1.0 - t), t * t);
+                [u * a[0] + v * m[0] + w2 * b[0], a[1] + (b[1] - a[1]) * t - sag * 4.0 * t * (1.0 - t), u * a[2] + v * m[1] + w2 * b[2]]
+            };
+            let r_pts: Vec<[f64; 3]> = (0..=steps).map(|k| at(k as f64 / steps as f64)).collect();
+            let pts: Vec<[f32; 3]> = r_pts.iter().map(|p| f3(p[0], p[1], p[2])).collect();
+            // hangers where a span wire crosses over the new wire (plan intersection, per piece)
+            for piece in r_pts.windows(2) {
+                let (a, b) = (piece[0], piece[1]);
+                for sp in spans.iter().filter(|s| s.kind == WireKind::Span) {
+                    for seg in sp.points.windows(2) {
+                        let (p0, p1) = ([seg[0][0] as f64, seg[0][2] as f64], [seg[1][0] as f64, seg[1][2] as f64]);
+                        let r = [b[0] - a[0], b[2] - a[2]];
+                        let s2 = [p1[0] - p0[0], p1[1] - p0[1]];
+                        let den = r[0] * s2[1] - r[1] * s2[0];
+                        if den.abs() < 1e-9 {
+                            continue;
+                        }
+                        let q = [p0[0] - a[0], p0[1] - a[2]];
+                        let t = (q[0] * s2[1] - q[1] * s2[0]) / den;
+                        let u = (q[0] * r[1] - q[1] * r[0]) / den;
+                        if !(0.0..1.0).contains(&t) || !(0.0..=1.0).contains(&u) {
+                            continue;
+                        }
+                        let low = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+                        let top_y = seg[0][1] as f64 + (seg[1][1] - seg[0][1]) as f64 * u;
+                        if top_y > low[1] + 0.05 {
+                            out.push(Wire { kind: WireKind::Hanger, system: WireSystem::None, points: vec![f3(low[0], low[1], low[2]), f3(low[0], top_y, low[2])], radius_m: hanger_r });
+                        }
+                    }
+                }
+            }
+            out.push(Wire { kind: WireKind::Contact, system: ends[i].2, points: pts, radius_m: ends[i].3 });
         }
         out
     }
@@ -2330,7 +2626,13 @@ impl Overhead {
             let mut es: Vec<usize> = n.approaches.iter().map(|a| a.entry).collect();
             es.sort_unstable();
             es.dedup();
-            es.iter().flat_map(|&e| w.entry_props(e as u32).props.iter().map(|p| [p.pos[0], p.pos[2]]).collect::<Vec<_>>()).collect()
+            // (and the items a switch held back, so holding them moves no cabinet)
+            es.iter()
+                .flat_map(|&e| {
+                    let ep = w.entry_props(e as u32);
+                    ep.props.iter().map(|p| [p.pos[0], p.pos[2]]).chain(ep.held.iter().copied()).collect::<Vec<_>>()
+                })
+                .collect()
         } else {
             vec![]
         };

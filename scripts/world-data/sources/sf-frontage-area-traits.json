@@ -1,0 +1,246 @@
+{
+  "title": "Frontage traits stated by the source documents of San Francisco's historic districts and context statements",
+  "generated": "2026-12-09",
+  "conventions": {
+    "page": "the page number printed on the cited page",
+    "quote": "verbatim from the cited page; a trait is a prior inside its area's polygon only, never a dimension the frontage draws without a survey or standards row",
+    "values": "numbers the quote itself states, in its own units",
+    "match": "how sf-frontage-areas-v1 finds the area's polygon: a DataSF Historic Districts record (name_1 and the Article 10 flag) or an Analysis Neighborhoods record (nhood), the latter marked approximate"
+  },
+  "documents": [
+    {
+      "document": "San Francisco Planning Department, Historic Preservation Commission Case Report, Article 10 Landmark District Nomination and Initiation, Duboce Park Landmark District (Case No. 2011.0683L), hearing date 2012-12-05",
+      "url": "https://commissions.sfplanning.org/hpcpackets/2011.0683L.pdf",
+      "id": "duboce-park-2011-0683L",
+      "match": {
+        "dataset": "63x5-g3m4",
+        "name_1": "Duboce Park Historic District",
+        "a10": "Listed"
+      },
+      "period": {
+        "years": [
+          1899,
+          1911
+        ],
+        "page": 13,
+        "quote": "The Period of Significance for the district dates from 1899 to 1911"
+      },
+      "traits": [
+        {
+          "id": "victorian-stair-run",
+          "element": "stair",
+          "page": 18,
+          "quote": "The Queen Anne buildings on interior block streets are typically accessed via a straight run flight of wood stairs.",
+          "appliesTo": "Queen Anne buildings, interior blocks"
+        },
+        {
+          "id": "victorian-stair-slope",
+          "element": "stair",
+          "page": 18,
+          "quote": "Due to the slope, stairs on the west side of these blocks are significantly longer than those on the east."
+        },
+        {
+          "id": "victorian-stair-build",
+          "element": "stair",
+          "page": 19,
+          "quote": "closed risers, solid cheek walls beneath the stairs, turned wood balustrades, and capped newel posts; and had a painted finish."
+        },
+        {
+          "id": "stair-replacements",
+          "element": "stair",
+          "page": 19,
+          "quote": "Some flights of stairs were later replaced with brick, concrete, tile, or terrazzo."
+        },
+        {
+          "id": "edwardian-stair",
+          "element": "stair",
+          "page": 19,
+          "quote": "feature wood or terrazzo steps with solid cheek walls and landings. These stairs are typically located largely within the building envelope",
+          "appliesTo": "Edwardian-era flats, particularly on Steiner Street"
+        },
+        {
+          "id": "setback-interior",
+          "element": "setback",
+          "page": 16,
+          "quote": "Buildings located along the interior blocks feature uniform front yard setbacks of approximately nine feet",
+          "values": {
+            "setbackFt": 9
+          }
+        },
+        {
+          "id": "setback-by-side",
+          "element": "setback",
+          "page": 19,
+          "quote": "Setbacks on the west side of interior blocks are generally much deeper – typically 13’ to 17’ – than the east side",
+          "values": {
+            "westFt": [
+              13,
+              17
+            ],
+            "eastFt": [
+              5,
+              13
+            ]
+          }
+        },
+        {
+          "id": "edwardian-at-walk",
+          "element": "setback",
+          "page": 19,
+          "quote": "typically Edwardian-era flats, are built out to the sidewalk, with no or minimal front yard setbacks.",
+          "appliesTo": "eastern Waller and Steiner streets"
+        },
+        {
+          "id": "site-wall",
+          "element": "wall",
+          "page": 19,
+          "quote": "Historically, front yards were bounded with low cast stone site walls and planted with vegetation."
+        },
+        {
+          "id": "yard-level",
+          "element": "yard",
+          "page": 19,
+          "quote": "the yards located within the front setback are level rather than terraced or sloped."
+        },
+        {
+          "id": "garage-insertion",
+          "element": "garage",
+          "page": 19,
+          "quote": "portions of site walls were removed and front yards partially paved in order to accommodate driveways for garages inserted in the basement"
+        }
+      ]
+    },
+    {
+      "document": "San Francisco Planning Department, Sunset District Residential Builders, 1925-1950, Historic Context Statement (2013-04-03)",
+      "url": "https://default.sfplanning.org/Preservation/sunset_survey/Adopted_SunsetHCS.pdf",
+      "id": "sunset-hcs-2013",
+      "match": {
+        "dataset": "j2bu-swwd",
+        "nhood": "Sunset/Parkside",
+        "approximate": true,
+        "why": "the context statement's own survey area is drawn only on its page 6 map (not digitized, frontage decision 12); it describes the Sunset District, 'roughly bounded by the Pacific Ocean to the west, Golden Gate Park to the north, 4th Avenue and 15th Avenue to the east, and Sloat Boulevard to the south' (page 5)"
+      },
+      "period": {
+        "years": [
+          1925,
+          1950
+        ],
+        "page": 7,
+        "quote": "focused on buildings constructed during the identified 1925–1950 period of development"
+      },
+      "traits": [
+        {
+          "id": "tract-house",
+          "element": "form",
+          "page": 35,
+          "quote": "one-story over integrated garage; a prominent, often deeply recessed garage opening; flat roof; ornamented parapet; and front yard setback"
+        },
+        {
+          "id": "entry-ground-floor",
+          "element": "entry",
+          "page": 35,
+          "quote": "Built in the early 1920s, there are relatively few examples of this entry typology in the Sunset District"
+        },
+        {
+          "id": "entry-straight-side-stair",
+          "element": "stair",
+          "page": 36,
+          "quote": "By the mid-1920s, builders had moved entry access from the ground level to the second story, which was accessed from a straight flight of side stairs."
+        },
+        {
+          "id": "entry-straight-side-stair-landing",
+          "element": "landing",
+          "page": 36,
+          "quote": "At the top of the steps is a small landing and semi-enclosed portico."
+        },
+        {
+          "id": "entry-arch",
+          "element": "stair",
+          "page": 36,
+          "quote": "This typology was primarily constructed from the late 1920s to the mid-1930s."
+        },
+        {
+          "id": "entry-transitional",
+          "element": "stair",
+          "page": 37,
+          "quote": "Commonly constructed in the early- to mid-1930s, this typology features a partially hidden staircase tucked into the side of the building."
+        },
+        {
+          "id": "entry-angled-stair",
+          "element": "stair",
+          "page": 37,
+          "quote": "This stair configuration typically featured solid cheek walls that extended into the front yard setback, toward the street."
+        },
+        {
+          "id": "entry-angled-stair-start",
+          "element": "stair",
+          "page": 37,
+          "quote": "Stairs often began at the building’s side property line to access a centrally located entry door."
+        },
+        {
+          "id": "entry-tunnel-first",
+          "element": "entry",
+          "page": 38,
+          "quote": "Within the Sunset survey area, the earliest documented Tunnel Entry was constructed in 1938.",
+          "values": {
+            "earliestYear": 1938
+          }
+        },
+        {
+          "id": "entry-tunnel-standard",
+          "element": "entry",
+          "page": 38,
+          "quote": "By 1940, the tunnel entrance was standard form for most Sunset tract houses.",
+          "values": {
+            "standardByYear": 1940
+          }
+        },
+        {
+          "id": "entry-tunnel-width",
+          "element": "form",
+          "page": 38,
+          "quote": "Tunnel Entry houses were typically built to the full width of the lot line"
+        },
+        {
+          "id": "entry-tunnel-gates",
+          "element": "entry",
+          "page": 38,
+          "quote": "today most entry openings are secured with metal gates."
+        },
+        {
+          "id": "setback",
+          "element": "setback",
+          "page": 43,
+          "quote": "Uniform front yard setbacks of approximately 10’ characterize most blocks and tracts from the 1920s to 1950",
+          "values": {
+            "setbackFt": 10
+          }
+        },
+        {
+          "id": "setback-ground",
+          "element": "yard",
+          "page": 43,
+          "quote": "Paved entry walkways and driveways were typically flanked by narrow strips of lawn."
+        },
+        {
+          "id": "setback-scoring",
+          "element": "yard",
+          "page": 43,
+          "quote": "Occasionally, the concrete walkways or driveways were scored with a curvilinear or geometric pattern."
+        },
+        {
+          "id": "park-strip",
+          "element": "walk",
+          "page": 43,
+          "quote": "An additional thin swath of lawn was often found between the sidewalk and the curb."
+        },
+        {
+          "id": "no-street-furniture",
+          "element": "fence",
+          "page": 43,
+          "quote": "the Sunset District does not contain curvilinear streets, uniform fences or tree species, alleys"
+        }
+      ]
+    }
+  ]
+}

@@ -47,6 +47,15 @@
 //! | Coit's parking loop lit at night | a post-top luminaire every 22 m round the parking circle, 1.5 m outside its edge, 4.5 m up, the street slice's pool photometry | INFERRED (the loop's lamps light the terrace and the canopy's edge round it) |
 //!
 //! `eo-app --no-grove` (or `--no-towers3`) draws none, the previous output.
+//!
+//! `eo-app --grove-trees` (opt-in; [`set_grove_trees`]) draws the fourth
+//! pass's trees of the three tree species as the hill parks' coastal tree
+//! models instead of lumps, in both tiers (eo-app props/grove_trees.rs: the
+//! near models within the props' reach, their distant cards beyond), at the
+//! positions, heights and crown widths planted here ([`coastal_model`] picks
+//! the model). The landmark keeps the tea tree's and the understory's lumps
+//! (no coastal model is a shrub) and the forest floor under every tree.
+//! Without it, or with `--no-grove-trees`, the landmark is the one before.
 
 use crate::LandmarkLight;
 use crate::geometry::{MeshArrays, Rgb, V3};
@@ -65,6 +74,85 @@ pub fn set_grove_on(on: bool) {
 /// On unless `--no-grove` disabled it (and only with the third pass).
 pub fn grove_on() -> bool {
     crate::towers3_on() && GROVE_ON.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+static GROVE_TREES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// (`eo-app --grove-trees`) Set before the landmarks are built.
+pub fn set_grove_trees(on: bool) {
+    GROVE_TREES.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether the groves' trees are drawn as coastal tree models (module notes):
+/// off unless `--grove-trees` set it, and only with the fourth pass's planting.
+pub fn grove_trees_on() -> bool {
+    crate::towers4_on() && grove_on() && GROVE_TREES.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The share of Mount Sutro's blue gums drawn as the coastal models' stand
+/// gum (the tall, narrow crown of a dense even-aged stand), the rest as the
+/// open-grown blue gum: Mount Davidson's forest mix (eo-app
+/// props/lidar_trees.rs `area_mix`: SF Recreation and Park, SNRAMP 2006,
+/// stand gum 0.71 and blue gum 0.25 of Adolph Sutro's 1880s blue gum
+/// planting), Mount Sutro's forest being his planting of the same decade
+/// (Wikipedia, Mount Sutro; UCSF, Mount Sutro Open Space Reserve).
+pub const STAND_GUM_SHARE: f64 = 0.71 / (0.71 + 0.25);
+
+/// The coastal tree model (eo-landmarks vegetation `Kind::Tree`, a second
+/// build for half the trees of a species with one: `vegetation::tree_model`)
+/// a grove tree is drawn as under `--grove-trees`: Monterey cypress the
+/// cypress, Monterey pine the pine, blue gum the stand gum or the blue gum
+/// ([`STAND_GUM_SHARE`]); None for the tea tree and the understory, which keep
+/// their lumps. Drawn by the tree's own seed.
+pub fn coastal_model(t: &Tree) -> Option<u8> {
+    let draw = |salt: u32| hash(t.seed as i64, 5, salt);
+    let base = match t.species.name {
+        "monterey-cypress" => 0,
+        "monterey-pine" => 1,
+        "blue-gum" => {
+            if draw(89) < STAND_GUM_SHARE {
+                3
+            } else {
+                2
+            }
+        }
+        _ => return None,
+    };
+    Some(crate::vegetation::tree_model(base, draw(97)))
+}
+
+/// A grove tree the coastal models draw (`--grove-trees`): as planted, and its model.
+#[derive(Clone, Copy, Debug)]
+pub struct ModelTree {
+    pub tree: Tree,
+    pub model: u8,
+}
+
+/// The last build's model trees (empty without `--grove-trees`).
+static MODEL_TREES: std::sync::RwLock<Vec<ModelTree>> = std::sync::RwLock::new(Vec::new());
+
+/// The model trees whose trunk stands in [x0, x1) x [z0, z1) (game metres).
+pub fn model_trees_in(x0: f64, z0: f64, x1: f64, z1: f64) -> Vec<ModelTree> {
+    let list = MODEL_TREES.read().unwrap_or_else(|e| e.into_inner());
+    list.iter().filter(|m| m.tree.at[0] >= x0 && m.tree.at[0] < x1 && m.tree.at[2] >= z0 && m.tree.at[2] < z1).copied().collect()
+}
+
+/// How many model trees the last build left for the coastal models.
+pub fn model_tree_count() -> usize {
+    MODEL_TREES.read().unwrap_or_else(|e| e.into_inner()).len()
+}
+
+/// A site's trees split for `--grove-trees`: the ones that keep their lumps,
+/// and the ones the coastal models draw.
+pub fn split_for_models(trees: &[Tree]) -> (Vec<Tree>, Vec<ModelTree>) {
+    let (mut lumps, mut models) = (Vec::new(), Vec::new());
+    for t in trees {
+        match coastal_model(t) {
+            Some(model) => models.push(ModelTree { tree: *t, model }),
+            None => lumps.push(*t),
+        }
+    }
+    (lumps, models)
 }
 
 /// ESA WorldCover's tree-cover class.
@@ -482,6 +570,9 @@ pub fn build_all(repo_root: &std::path::Path, height_at: &(dyn Fn(f64, f64) -> O
     let mut out = Vec::new();
     let mut lights = Vec::new();
     let v4 = crate::towers4_on();
+    // (`--grove-trees`) the trees the coastal models draw, gathered over the sites.
+    let as_models = grove_trees_on();
+    let mut model_trees = Vec::new();
     for (site, (c, reach)) in SITES.iter().zip(&centres) {
         // a ring whose bounds meet the site's square (a large green may have no vertex near it).
         let near = |r: &[[f64; 2]]| {
@@ -504,7 +595,15 @@ pub fn build_all(repo_root: &std::path::Path, height_at: &(dyn Fn(f64, f64) -> O
                 lot: summit_lot(*c, &g.lots),
             });
             let trees = plant4(site, *c, &g, summit.as_ref());
-            if let Some(l) = landmark4(site, *c, &trees, height_at) {
+            let built = if as_models {
+                let (lumps, models) = split_for_models(&trees);
+                eprintln!("grove trees: {} {} of {} trees as coastal tree models, {} as lumps (--grove-trees)", site.id, models.len(), trees.len(), lumps.len());
+                model_trees.extend(models);
+                landmark4_with(site, *c, &lumps, &trees, height_at)
+            } else {
+                landmark4(site, *c, &trees, height_at)
+            };
+            if let Some(l) = built {
                 out.push(l);
             }
             if site.landmark == "coit-tower" {
@@ -517,6 +616,7 @@ pub fn build_all(repo_root: &std::path::Path, height_at: &(dyn Fn(f64, f64) -> O
             out.push(l);
         }
     }
+    *MODEL_TREES.write().unwrap_or_else(|e| e.into_inner()) = model_trees;
     Ok((out, lights))
 }
 
@@ -853,7 +953,16 @@ pub fn forest_floor(trees: &[Tree], name: &str, height_at: &dyn Fn(f64, f64) -> 
 /// The fourth pass's grove landmark: `landmark` with the fourth pass's
 /// crowns and trunks, and the litter layer.
 pub fn landmark4(site: &Site, centre: [f64; 2], trees: &[Tree], height_at: &dyn Fn(f64, f64) -> Option<f64>) -> Option<Landmark> {
-    if trees.is_empty() {
+    landmark4_with(site, centre, trees, trees, height_at)
+}
+
+/// [`landmark4`] with the lumps (crowns, trunks, far crowns) of `trees` and
+/// the litter layer under `floor_trees` (`--grove-trees`: every tree of the
+/// site, the coastal models' too). With both the same it is `landmark4`'s
+/// landmark; with no lump left (Mount Sutro's blue gums all models) the
+/// floor alone, its bounds the floor's.
+pub fn landmark4_with(site: &Site, centre: [f64; 2], trees: &[Tree], floor_trees: &[Tree], height_at: &dyn Fn(f64, f64) -> Option<f64>) -> Option<Landmark> {
+    if trees.is_empty() && floor_trees.is_empty() {
         return None;
     }
     let t0 = std::time::Instant::now();
@@ -868,31 +977,51 @@ pub fn landmark4(site: &Site, centre: [f64; 2], trees: &[Tree], height_at: &dyn 
         trunk4(&mut trunks, t);
         crown4(&mut far, t, &far_sphere, 1);
     }
-    let floor = forest_floor(trees, &format!("{}:floor", site.id), height_at);
+    let floor = forest_floor(floor_trees, &format!("{}:floor", site.id), height_at);
     let leaf = plain_material(0.85, 0.0, "facade-masonry", None);
     let bark = plain_material(0.95, 0.0, "facade-masonry", None);
     let duff = plain_material(0.95, 0.0, "facade-masonry", None);
-    let mut draws = vec![
-        Draw { key: "crowns".into(), role: Role::Near, material: leaf.clone(), mesh: crowns.freeze() },
-        Draw { key: "trunks".into(), role: Role::Near, material: bark, mesh: trunks.freeze() },
-    ];
+    let mut draws = if trees.is_empty() {
+        vec![]
+    } else {
+        vec![
+            Draw { key: "crowns".into(), role: Role::Near, material: leaf.clone(), mesh: crowns.freeze() },
+            Draw { key: "trunks".into(), role: Role::Near, material: bark, mesh: trunks.freeze() },
+        ]
+    };
     let (mut mn, mut mx) = ([f32::MAX; 3], [f32::MIN; 3]);
-    for d in &draws {
-        for p in d.mesh.positions.chunks_exact(3) {
+    let mut grow = |positions: &[f32]| {
+        for p in positions.chunks_exact(3) {
             for k in 0..3 {
                 mn[k] = mn[k].min(p[k]);
                 mx[k] = mx[k].max(p[k]);
             }
         }
+    };
+    for d in &draws {
+        grow(&d.mesh.positions);
+    }
+    if draws.is_empty() {
+        let fp: Vec<f32> = floor.positions.iter().map(|&v| v as f32).collect();
+        grow(&fp);
     }
     if !floor.indices.is_empty() {
         // near and far alike (Role::Always): the floor is the canopy's shade at any range.
         draws.push(Draw { key: "floor".into(), role: Role::Always, material: duff, mesh: floor.freeze() });
     }
-    draws.push(Draw { key: "far".into(), role: Role::Far, material: leaf, mesh: far.freeze() });
+    if !trees.is_empty() {
+        draws.push(Draw { key: "far".into(), role: Role::Far, material: leaf, mesh: far.freeze() });
+    }
+    if draws.is_empty() {
+        return None;
+    }
     let mut species = std::collections::BTreeMap::new();
     for t in trees {
         *species.entry(t.species.name.to_string()).or_insert(0usize) += 1;
+    }
+    let mut stats = json!({ "trees": trees.len(), "species": species, "landmark": site.landmark });
+    if floor_trees.len() != trees.len() {
+        stats["model_trees"] = json!(floor_trees.len() - trees.len());
     }
     Some(Landmark {
         id: site.id.into(),
@@ -903,7 +1032,7 @@ pub fn landmark4(site: &Site, centre: [f64; 2], trees: &[Tree], height_at: &dyn 
         box_max: mx,
         draws,
         colliders: vec![],
-        stats: json!({ "trees": trees.len(), "species": species, "landmark": site.landmark }),
+        stats,
         build_ms: t0.elapsed().as_secs_f64() * 1e3,
     })
 }
@@ -938,4 +1067,65 @@ pub fn loop_lamps(centre: [f64; 2], lots: &[Vec<[f64; 2]>], height_at: &dyn Fn(f
         carry = s - len;
     }
     out
+}
+
+#[cfg(test)]
+mod grove_trees_tests {
+    use super::*;
+    use crate::vegetation::TREE_BASE_OF;
+
+    fn tree(species: Species, seed: u32) -> Tree {
+        Tree { at: [seed as f64 * 0.5, 10.0, 0.0], height: 30.0, radius: 6.0, species, seed }
+    }
+
+    #[test]
+    fn each_tree_species_has_its_coastal_model_and_the_shrubs_keep_their_lumps() {
+        let base = |t: &Tree| coastal_model(t).map(|m| TREE_BASE_OF[m as usize]);
+        for seed in 0..300 {
+            assert_eq!(base(&tree(MONTEREY_CYPRESS, seed)), Some(0), "the cypress");
+            assert_eq!(base(&tree(MONTEREY_PINE, seed)), Some(1), "the pine");
+            assert!(matches!(base(&tree(BLUE_GUM, seed)), Some(2 | 3)), "the blue gum: the blue gum or the stand gum");
+            assert_eq!(coastal_model(&tree(TEA_TREE, seed)), None, "the tea tree keeps its lumps");
+            assert_eq!(coastal_model(&tree(UNDERSTORY, seed)), None, "the understory keeps its lumps");
+        }
+        // the stand gum's share of the blue gums, and half of each species with a second build drawn as it.
+        let n = 4000u32;
+        let gums: Vec<u8> = (0..n).filter_map(|s| coastal_model(&tree(BLUE_GUM, s.wrapping_mul(7919).wrapping_add(13)))).collect();
+        let stand = gums.iter().filter(|&&m| TREE_BASE_OF[m as usize] == 3).count() as f64 / n as f64;
+        assert!((stand - STAND_GUM_SHARE).abs() < 0.03, "stand gum share {stand}, want {STAND_GUM_SHARE}");
+        let second = gums.iter().filter(|&&m| m as usize >= crate::vegetation::TREE_BASE_SPECIES).count() as f64 / n as f64;
+        assert!((second - 0.5).abs() < 0.04, "second builds {second}");
+    }
+
+    #[test]
+    fn the_split_landmark_keeps_the_floor_and_only_the_shrubs_lumps() {
+        let trees: Vec<Tree> = (0..12u32)
+            .map(|i| Tree { at: [i as f64 * 9.0, 10.0, (i % 3) as f64 * 9.0], height: 20.0 + i as f64, radius: 5.0, species: [MONTEREY_CYPRESS, MONTEREY_PINE, BLUE_GUM, TEA_TREE][i as usize % 4], seed: 1000 + i })
+            .collect();
+        let flat = |_: f64, _: f64| Some(10.0);
+        let site = &SITES[0];
+        let keys = |l: &Landmark| l.draws.iter().map(|d| d.key.clone()).collect::<Vec<_>>();
+        let mesh = |l: &Landmark, k: &str| l.draws.iter().find(|d| d.key == k).map(|d| (d.mesh.positions.clone(), d.mesh.colors.clone(), d.mesh.indices.clone()));
+        // switch off: the landmark as before (the same trees lumped and floored)
+        let before = landmark4(site, [0.0, 0.0], &trees, &flat).unwrap();
+        let same = landmark4_with(site, [0.0, 0.0], &trees, &trees, &flat).unwrap();
+        assert_eq!(keys(&before), ["crowns", "trunks", "floor", "far"]);
+        for k in ["crowns", "trunks", "floor", "far"] {
+            assert_eq!(mesh(&before, k), mesh(&same, k), "{k}");
+        }
+        assert_eq!((before.box_min, before.box_max), (same.box_min, same.box_max));
+        assert!(before.stats.get("model_trees").is_none());
+        // `--grove-trees`: the tea trees' lumps, the floor under every tree
+        let (lumps, models) = split_for_models(&trees);
+        assert_eq!((lumps.len(), models.len()), (3, 9));
+        let split = landmark4_with(site, [0.0, 0.0], &lumps, &trees, &flat).unwrap();
+        assert_eq!(mesh(&split, "floor"), mesh(&before, "floor"), "the floor under the models' trees too");
+        assert_eq!(mesh(&split, "crowns"), mesh(&landmark4(site, [0.0, 0.0], &lumps, &flat).unwrap(), "crowns"), "only the shrubs' lumps");
+        assert_eq!(split.stats["model_trees"], 9);
+        // every tree a model (Mount Sutro): the floor alone, its own bounds
+        let floor_only = landmark4_with(site, [0.0, 0.0], &[], &trees, &flat).unwrap();
+        assert_eq!(keys(&floor_only), ["floor"]);
+        assert!((0..3).all(|k| floor_only.box_min[k] <= floor_only.box_max[k]));
+        assert!(landmark4_with(site, [0.0, 0.0], &[], &[], &flat).is_none());
+    }
 }

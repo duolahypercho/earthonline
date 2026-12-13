@@ -367,8 +367,12 @@ pub fn wgsl_constants() -> String {
     s.push_str(&crate::sky::interiors_wgsl());
     // the switches of the room fixes (see `RoomFixes`).
     let f = RoomFixes::from_args();
+    if f.window_daylight {
+        static LOGGED: std::sync::Once = std::sync::Once::new();
+        LOGGED.call_once(|| eprintln!("window daylight: the rooms compiled with RM_WIN_DAYLIGHT on (--window-daylight): homes' coverings lit through the glass's Tv, no 0.55 day cut, near panes draw their covering"));
+    }
     s.push_str(&format!(
-        "const RM_FRAMES: bool = {};\nconst RM_DAY_DEPTH: f32 = {:?};\nconst RM_DAY_THROUGH: f32 = {:?};\nconst RM_BLIND_RUNS: bool = {};\nconst RM_PANE_TV: bool = {};\nconst RM_PANE_TV_SHIFT: u32 = {}u;\nconst RM_PANE_TV_REFERENCE: f32 = {:?};\nconst RM_LIT_RUNS: bool = {};\nconst RM_RUN_LIT: f32 = {:?};\nconst RM_LIT_IN_RUN: f32 = {:?};\nconst RM_ATLAS: bool = {};\nconst RM_ATLAS_FORCE: bool = {};\nconst RM_ATLAS_ROOMS: u32 = {}u;\nconst RM_PANE_PHYS: bool = {};\nconst RM_PANE_F0: f32 = {:?};\nconst RM_PANE_TAU2: f32 = {:?};\nconst RM_PANE_IGU_F0: f32 = {:?};\nconst RM_PANE_CLEAR_TV: f32 = {:?};\n",
+        "const RM_FRAMES: bool = {};\nconst RM_DAY_DEPTH: f32 = {:?};\nconst RM_DAY_THROUGH: f32 = {:?};\nconst RM_BLIND_RUNS: bool = {};\nconst RM_PANE_TV: bool = {};\nconst RM_PANE_TV_SHIFT: u32 = {}u;\nconst RM_PANE_TV_REFERENCE: f32 = {:?};\nconst RM_LIT_RUNS: bool = {};\nconst RM_RUN_LIT: f32 = {:?};\nconst RM_LIT_IN_RUN: f32 = {:?};\nconst RM_ATLAS: bool = {};\nconst RM_ATLAS_FORCE: bool = {};\nconst RM_ATLAS_ROOMS: u32 = {}u;\nconst RM_PANE_PHYS: bool = {};\nconst RM_PANE_F0: f32 = {:?};\nconst RM_PANE_TAU2: f32 = {:?};\nconst RM_PANE_IGU_F0: f32 = {:?};\nconst RM_PANE_CLEAR_TV: f32 = {:?};\nconst RM_WIN_DAYLIGHT: bool = {};\n",
         f.frames,
         if f.dim { DAY_DEPTH } else { 1.0 },
         if f.dim { DAY_THROUGH } else { 1.0 },
@@ -386,7 +390,8 @@ pub fn wgsl_constants() -> String {
         pane_surface_f0() as f32,
         pane_lite_tau2() as f32,
         pane_igu_reflectance(1.0) as f32,
-        PANE_CLEAR_TV
+        PANE_CLEAR_TV,
+        f.window_daylight
     ));
     s
 }
@@ -424,11 +429,26 @@ pub struct RoomFixes {
     /// insulating unit of real glass (`pane_igu_reflectance`), not by the ray-traced windows'
     /// own F0 (0.098-0.108 per surface, about 0.195 head-on for the unit).
     pub pane_reflectance: bool,
+    /// (`--window-daylight`, off by default and in the play look; `--no-window-daylight`) a home's
+    /// pane by day (BU6): its curtain, blind or sheer takes the facade's sun and sky through the
+    /// glass's Tv, not 0.55 of the sky; the home's room and covering are not dimmed again in the
+    /// glass (draw.wgsl `ws_day_gain` 0.55, INFERRED with no source); and a near pane (Tier A, a
+    /// real room behind clear glass) shows the covering its Tier B window has, over the room.
+    /// Measured on open photographs of SF homes (median linear luminance against the wall
+    /// beside): a covered pane 0.57 of a sunlit stucco wall (Marina, CC BY 2.0) and 2.0 of a
+    /// shaded painted wall (Scott St, CC BY-SA 4.0), a bare pane 0.12-0.30 of a sunlit wall; the
+    /// play look's panes were 0.05-0.20 of their walls.
+    pub window_daylight: bool,
 }
 
 /// Whether `args` leave `--pane-reflectance` on (neither switch: on; the last of the two wins).
 pub fn pane_reflectance_in(args: &[String]) -> bool {
     args.iter().rev().find(|a| *a == "--pane-reflectance" || *a == "--no-pane-reflectance").is_none_or(|a| a == "--pane-reflectance")
+}
+
+/// Whether `args` turn `--window-daylight` on (neither switch: off; the last of the two wins).
+pub fn window_daylight_in(args: &[String]) -> bool {
+    args.iter().rev().find(|a| *a == "--window-daylight" || *a == "--no-window-daylight").is_some_and(|a| a == "--window-daylight")
 }
 
 pub const DAY_DEPTH: f32 = 0.5;
@@ -450,6 +470,7 @@ impl RoomFixes {
             atlas: !no_atlas,
             atlas_force: force_atlas && !no_atlas,
             pane_reflectance: pane_reflectance_in(&args),
+            window_daylight: window_daylight_in(&args),
         }
     }
 
@@ -2450,6 +2471,20 @@ mod tests {
         assert!(super::pane_reflectance_in(&line(&["--play", "--play-look"])), "on by default");
         assert!(!super::pane_reflectance_in(&line(&["--play", "--no-pane-reflectance"])));
         assert!(super::pane_reflectance_in(&line(&["--no-pane-reflectance", "--pane-reflectance"])));
+    }
+
+    /// (`--window-daylight`) opt-in: off with neither switch and in the play look, on with it, the
+    /// last of the two wins; the shader constant follows the switch.
+    #[test]
+    fn the_window_daylight_switch_is_opt_in() {
+        let line = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(!super::window_daylight_in(&line(&["--play", "--play-look"])), "off by default");
+        assert!(super::window_daylight_in(&line(&["--play-look", "--window-daylight"])));
+        assert!(!super::window_daylight_in(&line(&["--window-daylight", "--no-window-daylight"])));
+        assert!(super::window_daylight_in(&line(&["--no-window-daylight", "--window-daylight"])));
+        let s = super::wgsl_constants();
+        let on = super::RoomFixes::from_args().window_daylight;
+        assert!(s.contains(&format!("const RM_WIN_DAYLIGHT: bool = {on};")), "the constant follows the switch");
     }
 
     use super::*;

@@ -1,0 +1,20 @@
+[package]
+autotests = false
+name = "eo-frontage"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+description = "Earth Online native: the street-to-house frontage planner (one FrontagePlan per building, planned per tile from data and the rulebook)"
+publish = false
+
+[dependencies]
+eo-data = { path = "../eo-data" }
+eo-kit = { path = "../eo-kit" }
+flate2 = "1.1.11"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = { version = "1.0.154", features = ["float_roundtrip"] } # store.rs: a warm tile reads back the exact plan (as eo-props, eo-sim)
+sha2 = "0.11.1" # store.rs: the digest of a tile's inputs (already in the workspace: eo-data, eo-assets)
+
+[[test]]
+name = "integration"
+path = "tests/integration.rs"

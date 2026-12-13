@@ -394,6 +394,9 @@ fn reaches_mouth(chain: &Chain, mouth: Option<&P2>) -> bool {
 /// the required grade past short stubs to the next paved run. Remove legs a
 /// short deck cannot reach, then apply any remaining clearance at its trimmed
 /// mouth. Only retained links participate in the final street and deck meshes.
+///
+/// Delegates to [`build_joined_with_sections`] with `section_source = None` so
+/// the default non-streetscape path stays 100% unchanged.
 pub fn build_joined(
     streets: &StreetWorld,
     city: &eo_data::City,
@@ -401,12 +404,29 @@ pub fn build_joined(
     landmarks: &eo_landmarks::LandmarksJs,
     options: crate::StructureOptions,
 ) -> anyhow::Result<Joined> {
+    build_joined_with_sections(streets, city, standards, landmarks, options, None)
+}
+
+/// Like [`build_joined`], accepting an optional Phase I
+/// [`crate::streetscape_input::StructureSectionSource`] (e.g. from
+/// `CityStreetTopology::handoff`) BEFORE profiles & touchdowns are solved so
+/// streetscape corridor sections, `LevelSeam` touchdown heights, and
+/// lower-clearance zones flow directly into the joined solve.
+pub fn build_joined_with_sections(
+    streets: &StreetWorld,
+    city: &eo_data::City,
+    standards: &eo_data::standards::CaStandards,
+    landmarks: &eo_landmarks::LandmarksJs,
+    options: crate::StructureOptions,
+    section_source: Option<&dyn crate::streetscape_input::StructureSectionSource>,
+) -> anyhow::Result<Joined> {
     let want_streetscape = streets.o.streetscape;
     let mut clock = Phases(Vec::new(), Some(std::time::Instant::now()));
     // Stage A6 probes structure abutment elevations across up to 10 intermediate street rebuilds.
     // Run those intermediate elevation probes on the fast base street surface (`streetscape = false`)
     // so startup stays fast (~70s instead of 300s+) and structure clearances stay deterministic,
-    // then restore `streetscape = true` on the final returned `StreetWorld` before handoff/rendering.
+    // then restore `streetscape = true` (carrying over the Phase I `CityStreetTopology` without
+    // rebuilding it!) on the final returned `StreetWorld` before handoff/rendering.
     let probe_owned = want_streetscape.then(|| {
         let joins = streets.o.structures.as_deref().cloned().unwrap_or_default();
         probe(rebuild_with_landings_mode(streets, joins, &streets.o.landings, false), None)
@@ -429,6 +449,46 @@ pub fn build_joined(
     let approach_grade = standards.metric_key("freeway-profile-grade-max", "rolling")?;
     let direct_landings = direct_landmark_landings(&first, probe_streets, approach_grade);
     let mut landings = direct_landings.clone();
+    // Direct Phase I `StructureSectionSource` touchdown seeding: consume `GoreJoinSpec`
+    // pre-welded `LevelSeam` touchdown elevations before the landing solve runs.
+    let mut seeded_seam_landings = 0usize;
+    if let Some(src) = section_source {
+        let gores = src.gore_joins();
+        if !gores.is_empty() {
+            let seam_snap = streets.o.node_snap.max(3.5);
+            for c in first.chains.iter().filter(|c| c.kind != ChainKind::Landmark) {
+                for (e, end) in c.ends.iter().enumerate() {
+                    if end.kind != EndKind::Paved {
+                        continue;
+                    }
+                    let Some(fixed) = end.fixed else { continue };
+                    let Some(grade) = (if e == 0 { c.grade_limits.first() } else { c.grade_limits.last() }).copied() else {
+                        continue;
+                    };
+                    if !(grade > 0.0) {
+                        continue;
+                    }
+                    // Match a Phase I gore/seam touchdown carrying a pre-welded `shared_seam_y`.
+                    let Some(gore) = gores.iter().find(|g| {
+                        g.shared_seam_y.is_some()
+                            && (g.gore_nose_xz[0] - end.at[0]).hypot(g.gore_nose_xz[1] - end.at[1]) <= seam_snap
+                    }) else {
+                        continue;
+                    };
+                    let Some(seam_y) = gore.shared_seam_y else { continue };
+                    // Only seed gentle touchdown rises that align a slightly low ramp mouth
+                    // onto the Phase I welded seam without overriding tall overpasses or tunnels.
+                    if seam_y > fixed + 0.02
+                        && seam_y - fixed <= 1.5
+                        && !landings.iter().any(|(p, _)| (p[0] - end.at[0]).hypot(p[1] - end.at[1]) <= 0.5)
+                    {
+                        landings.push((end.at, Rise { to: seam_y, grade }));
+                        seeded_seam_landings += 1;
+                    }
+                }
+            }
+        }
+    }
     for c in first.held() {
         for (e, end) in c.ends.iter().enumerate() {
             let Some(want) = c.end_wants[e] else { continue };
@@ -464,9 +524,12 @@ pub fn build_joined(
             });
         }
     }
-    if asked.is_empty() && direct_landings.is_empty() {
+    if asked.is_empty() && direct_landings.is_empty() && seeded_seam_landings == 0 {
         let mut w = first;
         w.attach(probe_streets, city, standards, landmarks)?;
+        if let Some(src) = section_source {
+            w.record_streetscape_handoff(src, seeded_seam_landings);
+        }
         return Ok(Joined { streets: None, structures: w, phases: clock.0 });
     }
     // Where an adjacent junction pad already covers a stub, its upper paving
@@ -625,10 +688,13 @@ pub fn build_joined(
     stats.passes = 1 + pass;
     let (mut final_streets, mut w) = if kept == asked {
         (second_streets, second)
-    } else if kept.is_empty() && direct_landings.is_empty() {
+    } else if kept.is_empty() && direct_landings.is_empty() && seeded_seam_landings == 0 {
         lend.set(true);
         let mut w = StructureWorld::solve_only(probe_streets, city, standards, landmarks, options)?;
         w.attach(probe_streets, city, standards, landmarks)?;
+        if let Some(src) = section_source {
+            w.record_streetscape_handoff(src, seeded_seam_landings);
+        }
         return Ok(Joined { streets: None, structures: w, phases: clock.0 });
     } else {
         let remaining_landings = if kept.is_empty() { &direct_landings } else { &landings };
@@ -645,11 +711,17 @@ pub fn build_joined(
     stats.note(&final_streets, &w, &first);
     clock.lap("noted");
     w.attach(&final_streets, city, standards, landmarks)?;
+    if let Some(src) = section_source {
+        w.record_streetscape_handoff(src, seeded_seam_landings);
+    }
     clock.lap("attach");
     if !w.tiles.openings.is_empty() {
         final_streets.set_road_openings(w.tiles.openings.clone());
     }
     if want_streetscape {
+        // Carry over the prebuilt Phase I `CityStreetTopology` + `SourceNetwork` so
+        // `final_streets` never rebuilds Phase I after stage A6 joins settle!
+        final_streets.copy_streetscape_topology_from(streets);
         final_streets.set_streetscape(true);
     }
     // the streets drawn and walked from here keep the play budgets, unless the

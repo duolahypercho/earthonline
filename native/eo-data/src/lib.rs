@@ -20,11 +20,13 @@ pub mod movable_spans;
 pub mod shelf;
 pub mod decks; // roof decks the bare-earth survey keeps as ground, brought down to the streets' grade (--no-deck-ground)
 pub mod detail_ground; // a finer drawn ground than the 8 m grid, when a provider is set (none yet)
+pub mod one_ground; // (`--one-ground`) one ground height for the streets, the terrain, the seats and collision (TE1)
 pub mod external; // where the optional open assets are read from (<repo>/external/<set>, or the set's variable)
 pub mod geo; // latitude, longitude and height above mean sea level to game coordinates
 pub mod stature; // the drawn adults at the mean US adult height of their sex (`--no-real-stature`)
 pub mod groundscale; // the street size (1:1 since 2026-12-03; the withdrawn 1.25 plan for A/B)
 pub mod lidar_buildings; // per-building 3D roof, setback and penthouse massing from external/lidar
+pub mod building_record; // the building record (BU2): footprint, lidar height, assessor roll, ground floor, per field with its confidence
 pub mod bikeways; // each street segment's bike facility: class, two-way, barrier, green paint (DataSF / SFMTA)
 pub mod lithology; // the city's bedrock map (USGS geologic map units as rock classes)
 pub mod pavement; // each street segment's pavement condition and last resurfacing (DataSF PCI)
@@ -32,12 +34,15 @@ pub mod places; // semantic SF place index (homes, workplaces, supermarkets, caf
 pub mod parking_census; // (parking plan P10) kerbside parking supply: census, meters, blue zones (DataSF / SFMTA)
 pub mod street_survey; // kerbside parking (regulations, meters) and mid-block signalised crossings (DataSF / SFMTA)
 pub mod roof_colours; // measured roof colours (aerial imagery)
+pub mod sf_surveys; // single-owner bundle of SF street, bikeway, parking, garage, lot, stop & turn surveys
 pub mod sim_source;
 pub mod standards;
 pub mod tables; // the crates' data/ tables read at run time, the binaries' built-in copies as fallback (--no-live-data)
+pub mod street_contract; // single-owner shared wire contract types (signs, signals, controls, multimodal)
 pub mod tree_sizes; // the street trees' trunk sizes (DataSF) and the Urban Tree Database allometry
+pub mod veg_cells; // (V0) vegetation per 100 m cell from the data on disk: cover, heights, stems (structural tools)
 pub mod way_traffic; // each drivable way's direction and lanes per direction from a pinned OSM snapshot (--no-osm-way-tags)
-pub use standards::CaStandards;
+pub use standards::{CaStandards, Rulebook};
 
 /// Where the repository's data lives.
 #[derive(Clone, Debug)]
@@ -78,6 +83,18 @@ impl DataPaths {
     pub fn sf(&self, name: &str) -> PathBuf {
         self.repo_root.join("public/data/sf").join(name)
     }
+}
+
+/// The cooked-data folder of the builders that write beside the model
+/// cache (the hill builder, `eo_hills::cache_dir`; the vegetation cells,
+/// `veg_cells::lidar_path`): `EO_NATIVE_CACHE` as set (even when empty, as
+/// `eo_assets::default_cache_dir` reads it), else `native/cache`. One rule,
+/// so a cook and its reader find the same file.
+pub fn native_cache_dir() -> PathBuf {
+    if let Ok(p) = std::env::var("EO_NATIVE_CACHE") {
+        return p.into();
+    }
+    native_dir().join("cache")
 }
 
 /// The workspace's `native/` folder: each crate's `data/` tables,

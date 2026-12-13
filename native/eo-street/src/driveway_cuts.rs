@@ -295,6 +295,86 @@ fn push_dedup_driveway(out: &mut Vec<SourceDriveway>, cand: SourceDriveway, min_
     out.push(cand);
 }
 
+/// Extract all installed building garage & loading openings (`crate::street_dress::table()`)
+/// citywide into `SourceDriveway` records for Phase I `SourceNetwork` ingestion when
+/// `--driveway-cuts` is active. Fast O(doors) via 3x3 tile-neighborhood lookup.
+pub fn extract_kit_garage_driveways(
+    world: &StreetWorld,
+    rb: &Rulebook,
+) -> Result<Vec<SourceDriveway>> {
+    let Some(doors_arc) = crate::street_dress::table() else {
+        return Ok(Vec::new());
+    };
+    if doors_arc.is_empty() {
+        return Ok(Vec::new());
+    }
+    let drv_std_w = rb.driveway_width_standard()?;
+    let res_cut_max = rb.metric_key("driveway-width-sf-bsp", "residentialCutMax")?;
+    let res_total_max = rb.metric_key("driveway-width-sf-bsp", "residentialTotalMax")?;
+    let truck_cut_max = rb.metric_key("driveway-width-sf-bsp", "truckLoadingCutMax")?;
+    let two_way_max = rb.metric_key("driveway-width-sf-bsp", "twoWayMax")?;
+    let drv_wing = rb.driveway_wing_width()?;
+    let drv_apron_d = rb.driveway_apron_depth()?;
+    let clear_min = rb.sidewalk_throughway_min()?;
+    let min_cut_w = clear_min.min(res_cut_max);
+    let dedup_sep_m = drv_wing.max(rb.metric_key("driveway-apron-sf", "fullCurbBeforeSawcutMin")?);
+    let max_door_reach = crate::mesh::FRONT_YARD_REACH_M + rb.sidewalk_width_commercial()? + drv_apron_d;
+
+    let mut host_cache: std::collections::HashMap<(i32, i32), Vec<usize>> = std::collections::HashMap::new();
+    let mut out = Vec::new();
+    for (di, door) in doors_arc.iter().enumerate() {
+        let c = door.centre();
+        let tk = crate::tile_key(c[0], c[1]);
+        let host_entries = host_cache.entry(tk).or_insert_with(|| {
+            let mut seen = HashSet::new();
+            let mut list = Vec::new();
+            for dj in -1..=1 {
+                for di_t in -1..=1 {
+                    let Some(refs) = world.tiles.get(&(tk.0 + di_t, tk.1 + dj)) else { continue };
+                    for &(ei, _) in &refs.spans {
+                        if seen.insert(ei) && is_curbed_host_entry(world, &world.plan.entries[ei as usize]) {
+                            list.push(ei as usize);
+                        }
+                    }
+                }
+            }
+            list.sort_unstable();
+            list
+        });
+        let Some((ei, side, kerb_pt, out_n, kerb_d)) =
+            nearest_host_kerb(world, host_entries, c, max_door_reach, Some(door.normal), None)
+        else {
+            continue;
+        };
+        let e = &world.plan.entries[ei];
+        if kerb_d > e.walks[side] + crate::mesh::FRONT_YARD_REACH_M + drv_apron_d || kerb_d > door.clear {
+            continue;
+        }
+        let (id, width_m) = match door.use_ {
+            DoorUse::Loading => (
+                format!("loading-door:{}:{di}", door.building),
+                door.width.clamp(min_cut_w, truck_cut_max.max(drv_std_w)),
+            ),
+            DoorUse::Garage if door.width > res_total_max => (
+                format!("res-double-garage:{}:{di}", door.building),
+                door.width.clamp(res_cut_max, two_way_max),
+            ),
+            DoorUse::Garage => (
+                format!("res-garage:{}:{di}", door.building),
+                door.width.clamp(min_cut_w, res_cut_max),
+            ),
+        };
+        let inner_d = kerb_d.max(e.walks[side] + drv_apron_d);
+        let inner_point = [kerb_pt[0] + out_n[0] * inner_d, kerb_pt[1] + out_n[1] * inner_d];
+        push_dedup_driveway(
+            &mut out,
+            SourceDriveway { id, curb_point: kerb_pt, inner_point, width_m: Some(width_m) },
+            dedup_sep_m,
+        );
+    }
+    Ok(out)
+}
+
 /// Extract all `SourceDriveway` and `SourceParkingLot` (`SourceLot`) records intersecting
 /// 128 m street tile `key` (expanded by `halo_m`) using the default installed garage-door table,
 /// `StreetWorld::lots`, and lazily cached SF static datasets (`sf-garages.json.gz`, `sf-lots-parks.json.gz`).

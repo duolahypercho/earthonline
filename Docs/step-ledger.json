@@ -1,0 +1,83 @@
+{
+ "note": "Rows for steps above rung 0 only; native/tools/step_ledger.py builds Docs/STEP-LEDGER.md from this file and the plan. A builder's rung is a claim until a confirmer runs the bundle (QA11). Evidence paths starting engine-loop/ are under the engine loop's folder, outside the repository.",
+ "steps": [
+  {
+   "id": "EN12",
+   "rung": 2,
+   "commit": "9da8a751",
+   "evidence": "engine-loop/rounds/r3/proof (switch-report-lines.txt: real play names 3 given switches read by nothing; plant-meter-highlights.txt; ci-sim.log)",
+   "built_by": "proof track r3",
+   "note": "A const list entry is no read; 30 switches wired to nothing found (22 before). The report echoes the static census; no runtime read counter yet.",
+   "reviews": [
+    {
+     "by": "engine-loop critic r1",
+     "on": "2026-12-09",
+     "rung": 2,
+     "evidence": "engine-loop/qa/proof-r1 (clean clone of 140c8715); caps/qa-proof-r1-before, -after, -planted",
+     "note": "Rung 2 reproduced from a clean clone. Faults named: the registry was stale at its commit; no check ran in CI; capture_check passed WARN.txt, no logs, no DONE, two builds and an unregistered switch."
+    },
+    {
+     "by": "engine-loop critic r2",
+     "on": "2026-12-09",
+     "rung": 2,
+     "evidence": "engine-loop/qa/proof-r2 (clean clone of 976291b5, build log qa/proof-r2-build.log); caps/qa-proof-r2-report/corridor.log"
+    }
+   ]
+  },
+  {
+   "id": "QA10",
+   "rung": 1,
+   "commit": "f0a49ab4",
+   "evidence": "Docs/STEP-LEDGER.md; native/tools/tests/test_proof_tools.py",
+   "built_by": "proof track r3",
+   "note": "Standing is the latest review; builder names compared without case or round marks."
+  },
+  {
+   "id": "QA12",
+   "rung": 2,
+   "commit": "9da8a751",
+   "evidence": "engine-loop/rounds/r3/proof (native/tools/registry/inert-census.md; qa12-dead3-pair.md; capture-check-pair-dead3.txt)",
+   "built_by": "proof track r3",
+   "note": "Static census: 30 read by nothing, 4 read by position, 32 refused; ratchet with --base. Dynamic sample: 3 dead eo-look switches, 2 of 7 shots with a matched crowd, mean diff at most 0.118 (same-binary noise 0.129). Nightly per-switch pairs not built."
+  },
+  {
+   "id": "PF2",
+   "rung": 1,
+   "commit": "4b0bf923",
+   "evidence": "native/tools/registry/pass-timers.json; python3 native/tools/pass_timer_census.py --check --base HEAD^1",
+   "built_by": "proof track r3",
+   "note": "Census: 16 timed, 58 conditional (filled only at run time), 31 untimed, 1 unknown of 106; untimed may only shrink. No timer added."
+  },
+  {
+   "id": "DA1",
+   "rung": 1,
+   "commit": "3dbab027",
+   "evidence": "public/data/sf/LAYERS.json; scripts/world-data/layer-gaps.json",
+   "built_by": "proof track r3",
+   "note": "80 crate and compiled-in tables (58 before); 54 open provenance gaps listed by name."
+  },
+  {
+   "id": "TL7",
+   "rung": 2,
+   "commit": "cf66c9da",
+   "evidence": "engine-loop/rounds/r3/proof (capture-check-plants.txt: six round-2 plants replayed on a copy of a real capture; capture-check-dead3.txt)",
+   "built_by": "proof track r3",
+   "note": "Refuses a dropped shot record, a deleted set, a deleted shot, a shared cache in a log, a panic outside a log, and given inert switches.",
+   "reviews": [
+    {
+     "by": "engine-loop critic r1",
+     "on": "2026-12-09",
+     "rung": 2,
+     "evidence": "engine-loop/qa/proof-r1 (clean clone of 140c8715); caps/qa-proof-r1-before, -after, -planted",
+     "note": "Rung 2 reproduced from a clean clone. Faults named: WARN.txt, no logs, no DONE, two builds and an unregistered switch were accepted; every real pair refused by the crowd's clock."
+    },
+    {
+     "by": "engine-loop critic r2",
+     "on": "2026-12-09",
+     "rung": 2,
+     "evidence": "engine-loop/qa/proof-r2 (clean clone of 976291b5, build log qa/proof-r2-build.log); caps/qa-proof-r2-report/corridor.log"
+    }
+   ]
+  }
+ ]
+}

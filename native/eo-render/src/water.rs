@@ -190,7 +190,7 @@ pub const CINEMATIC_SEA_LOD_M: f32 = 3_000.0;
 /// water pixel would be the fog colour, which the fogged seabed behind it
 /// already is: the sea pass draws nothing (`update`).
 pub fn sea_fogged(cam: &Camera, fog_far: f32) -> bool {
-    let sea = eo_water::SEA_LEVEL_Y as f32;
+    let sea = eo_water::tide::sea_y() as f32; // mean sea level, plus the tide with `--real-tide`
     let half_diag = ((cam.fov_y_deg.to_radians() * 0.5).tan() * (1.0 + cam.aspect * cam.aspect).sqrt()).atan();
     (cam.eye.y - sea - BOX_M).max(0.0) * half_diag.cos() >= fog_far
 }
@@ -1361,7 +1361,7 @@ impl WaterGpu {
     }
     /// Still sea surface elevation `y` (m).
     pub fn sea_level_y(&self) -> f32 {
-        eo_water::shoreline::SEA_LEVEL_Y as f32
+        eo_water::tide::sea_y() as f32 // mean sea level, plus the tide with `--real-tide` (WA2)
     }
     /// the pass may draw without multi-draw-indirect-count (`FEAT_INSTANCED`).
     /// What the sea's shaders compile in (`common_source`), for the surf
@@ -1580,7 +1580,7 @@ impl WaterGpu {
     /// Share the cove's above-water cube while swimming. Nearby receivers and
     /// their reflections still come from this frame's exact screen positions.
     pub(crate) fn cove_reflection_eye(&self, eye: glam::Vec3) -> glam::Vec3 {
-        let sea = eo_water::SEA_LEVEL_Y as f32;
+        let sea = eo_water::tide::sea_y() as f32; // mean sea level, plus the tide with `--real-tide`
         let scale = eo_data::groundscale::scale() as f32;
         let x = eye.x / scale;
         let z = eye.z / scale;
@@ -1598,7 +1598,7 @@ impl WaterGpu {
     /// submerged camera: wet there (the habitat's map where it has one, else the
     /// shore field) and deeper than `DIVE_METER_DEPTH_M` under mean sea level.
     pub(crate) fn eye_submerged(&self, cam: &Camera, mapped_wet: Option<bool>) -> bool {
-        let sea = eo_water::SEA_LEVEL_Y as f32;
+        let sea = eo_water::tide::sea_y() as f32; // mean sea level, plus the tide with `--real-tide`
         self.water_optics && self.submerged.as_ref().is_some_and(|(_, field)| {
             cam.eye.y < sea - DIVE_METER_DEPTH_M && mapped_wet.unwrap_or_else(|| field.signed_at(cam.eye.x as f64, cam.eye.z as f64) > 0.0)
         })
@@ -1679,7 +1679,7 @@ impl WaterGpu {
         let time = st.time.unwrap_or(world_time);
         st.frame += 1;
         self.poll_readbacks(&mut st);
-        let sea = eo_water::SEA_LEVEL_Y as f32;
+        let sea = eo_water::tide::sea_y() as f32; // mean sea level, plus the tide with `--real-tide`
         let height = (cam.eye.y - sea).max(0.0) as f64;
         st.radius = eo_water::grid::radius_for(height, cam.far as f64, st.radius);
         let snap = eo_water::grid::snap_for(st.radius);

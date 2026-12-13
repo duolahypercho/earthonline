@@ -289,7 +289,12 @@ impl Daylight {
     /// albedo of the ground whose reflected sunlight the air's multiple scattering takes
     /// too (`atmosphere::Tables::with_ground`); None leaves it out.
     pub fn new_with_ground_light(sun: [f64; 3], density: f64, weight: f64, ground: Rgb, air_ground: Option<Rgb>) -> Self {
-        let tables = atmosphere::tables_with_ground(&Atmosphere::coastal_clear(), density, air_ground.unwrap_or([0.0; 3]));
+        let tables = atmosphere::tables_fit(&Atmosphere::coastal_clear(), density, air_ground.unwrap_or([0.0; 3]), crate::features::sky_fit());
+        if tables.fit {
+            // (`--sky-fit`) the reach counter: the daylight's own tables take the fit (once a process)
+            static SAID: std::sync::Once = std::sync::Once::new();
+            SAID.call_once(|| eprintln!("sky-fit: the physical daylight's sky tables take the CIE clear fit (its sky light and the drawn sky alike)"));
+        }
         let l = atmosphere::sky_light(&tables, sun, ground);
         let e = e_toa_units();
         let c = atmosphere::sun_colour_toa();

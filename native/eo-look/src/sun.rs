@@ -148,19 +148,62 @@ pub fn sun_direction(hour: f64) -> Sun {
     sun_at(day_of_year(), hour)
 }
 
-/// The sun on a day of the year at a local hour.
+/// The sun on a day of the year at a local hour. `--real-sun` (eo-look
+/// `ephemeris`, plan LI1): the instant of that local time in `--sun-year`
+/// under the site's clock rule, and the sun's refracted disc there; off: the
+/// NOAA series on a common year at UTC-7 (the frame before).
 pub fn sun_at(day_of_year: f64, hour: f64) -> Sun {
+    let lt = crate::light_truth::light_truth();
+    if lt.real_sun {
+        return real_sun_at(lt.sun_year, day_of_year, hour);
+    }
+    noaa(day_of_year, wrap_hour(hour) - UTC_OFFSET_HOURS, LATITUDE_DEG, LONGITUDE_DEG)
+}
+
+/// `--real-sun`: the sun at a local day of the year and hour of `year` at the
+/// site (`ephemeris::site`). The day of a common year is kept for the date
+/// (a leap year's 29 February has no game day of its own).
+pub fn real_sun_at(year: i32, day_of_year: f64, hour: f64) -> Sun {
+    let site = crate::ephemeris::site();
     let h = wrap_hour(hour);
-    let gamma = (TAU / 365.0) * (day_of_year - 1.0 + (h - UTC_OFFSET_HOURS - 12.0) / 24.0);
+    let mut d = day_of_year;
+    if crate::ephemeris::is_leap(year) && d >= 60.0 {
+        d += 1.0;
+    }
+    let p = site.sun(site.instant(year, d, h));
+    from_az_el(p.azimuth_deg * DEG, p.elevation_deg * DEG, (if p.hour_angle_deg > 180.0 { p.hour_angle_deg - 360.0 } else { p.hour_angle_deg }) * DEG)
+}
+
+/// A `Sun` from azimuth (clockwise from north) and elevation, radians.
+fn from_az_el(az: f64, alt: f64, hour_angle: f64) -> Sun {
+    let ca = alt.cos();
+    Sun { x: az.sin() * ca, y: alt.sin(), z: -az.cos() * ca, altitude_deg: alt / DEG, azimuth_deg: az / DEG, hour_angle_deg: hour_angle / DEG }
+}
+
+/// The old NOAA series at an instant and site (for comparison with the
+/// ephemeris: eo-look `ephemeris::tests::the_old_series_is_further_off`).
+pub fn noaa_at(t: crate::ephemeris::Instant, lat_deg: f64, lon_deg: f64) -> Sun {
+    use crate::ephemeris::Instant;
+    let mut y = (2000.0 + (t.jd_ut - 2451545.0) / 365.25).floor() as i32;
+    if Instant::from_utc(y, 1, 1, 0.0).jd_ut > t.jd_ut {
+        y -= 1;
+    }
+    let days = t.jd_ut - Instant::from_utc(y, 1, 1, 0.0).jd_ut;
+    noaa(days.floor() + 1.0, days.fract() * 24.0, lat_deg, lon_deg)
+}
+
+/// The NOAA series (`computeSunDirection`): a day of the year and UTC hours.
+fn noaa(day_of_year: f64, utc_hours: f64, lat_deg: f64, lon_deg: f64) -> Sun {
+    let gamma = (TAU / 365.0) * (day_of_year - 1.0 + (utc_hours - 12.0) / 24.0);
     let eq_time = 229.18
         * (0.000075 + 0.001868 * gamma.cos() - 0.032077 * gamma.sin() - 0.014615 * (2.0 * gamma).cos() - 0.040849 * (2.0 * gamma).sin());
     let decl = 0.006918 - 0.399912 * gamma.cos() + 0.070257 * gamma.sin() - 0.006758 * (2.0 * gamma).cos() + 0.000907 * (2.0 * gamma).sin()
         - 0.002697 * (3.0 * gamma).cos()
         + 0.00148 * (3.0 * gamma).sin();
-    let time_offset = eq_time + 4.0 * LONGITUDE_DEG - 60.0 * UTC_OFFSET_HOURS;
-    let true_solar = h * 60.0 + time_offset;
+    let time_offset = eq_time + 4.0 * lon_deg;
+    let true_solar = utc_hours * 60.0 + time_offset;
     let hour_angle = (true_solar / 4.0 - 180.0) * DEG;
-    let lat = LATITUDE_DEG * DEG;
+    let lat = lat_deg * DEG;
     let cos_zenith = clamp(lat.sin() * decl.sin() + lat.cos() * decl.cos() * hour_angle.cos(), -1.0, 1.0);
     let altitude = cos_zenith.asin();
     let az_south = hour_angle.sin().atan2(hour_angle.cos() * lat.sin() - decl.tan() * lat.cos());
@@ -171,15 +214,7 @@ pub fn sun_at(day_of_year: f64, hour: f64) -> Sun {
     if az >= TAU {
         az -= TAU;
     }
-    let ca = altitude.cos();
-    Sun {
-        x: az.sin() * ca,
-        y: altitude.sin(),
-        z: -az.cos() * ca,
-        altitude_deg: altitude / DEG,
-        azimuth_deg: az / DEG,
-        hour_angle_deg: hour_angle / DEG,
-    }
+    from_az_el(az, altitude, hour_angle)
 }
 
 #[cfg(test)]

@@ -16,6 +16,9 @@
 //! `trees`: the hill parks' trees measured from the USGS 3DEP lidar (see
 //! `cook/trees.rs`).
 //!
+//! `cells`: (vegetation V0) the same lidar's canopy cover, heights and crowns
+//! per 100 m cell, an `eo_data::veg_cells` layer (see `cook/cells.rs`).
+//!
 //! `macro`: the aerial macro colour map (`eo_hills::macro_map`, stage H2)
 //! into `<cache>/hills/aerial-macro-v1.bin`, `<cache>` being
 //! `EO_NATIVE_CACHE`, else `native/cache`. Inputs: the USDA NAIP 0.3 m RGB
@@ -59,6 +62,8 @@ mod decks; // `decks`: structures the bare-earth DEM keeps as ground (stage H4)
 mod planting; // `planting`: the vegetation planting's NAIP rules counted citywide (stage H6a)
 #[path = "cook/trees.rs"]
 mod trees; // `trees`: the hill parks' trees from the USGS 3DEP lidar (stage H6c)
+#[path = "cook/cells.rs"]
+mod cells; // `cells`: (vegetation V0) the lidar's canopy per 100 m cell
 
 struct Probe {
     name: String,
@@ -80,6 +85,7 @@ fn main() {
         eprintln!("       cook decks [--survey] [--probe x0,z0,x1,z1[,step] [--dump <dir>]]   (EO_DEM1M_DIR: the 1 m DEM tiles)");
         eprintln!("       cook planting [--samples n]   (EO_AERIAL_DIR: the NAIP folder; EO_SURVEY_ROOT: the survey, to validate)");
         eprintln!("       cook trees [--area name ...] [--preview <dir>]   (EO_LIDAR_DIR: the lidar areas, default <repo>/external/lidar)");
+        eprintln!("       cook cells [--area name ...] [--out <file>]   (EO_LIDAR_DIR: the lidar areas; the vegetation cells' lidar layer)");
         std::process::exit(2)
     };
     let sub: Option<fn(&[String]) -> Result<()>> = match args.first().map(String::as_str) {
@@ -87,6 +93,7 @@ fn main() {
         Some("planting") => Some(planting::run),
         Some("decks") => Some(decks::run),
         Some("trees") => Some(trees::run),
+        Some("cells") => Some(cells::run),
         _ => None,
     };
     if let Some(run) = sub {

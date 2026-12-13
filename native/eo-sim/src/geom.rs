@@ -203,6 +203,8 @@ pub enum LaneRole {
     ThroughRight,
     BusOnly,
     BikeOnly,
+    TwoWayLeftTurn,
+    TramOnly,
 }
 
 impl LaneRole {
@@ -215,6 +217,8 @@ impl LaneRole {
             "through-right" => LaneRole::ThroughRight,
             "bus-only" | "transit-only" => LaneRole::BusOnly,
             "bike-only" | "cycle-lane" => LaneRole::BikeOnly,
+            "two-way-left-turn" | "twltl" => LaneRole::TwoWayLeftTurn,
+            "tram-only" | "tramway" => LaneRole::TramOnly,
             _ => LaneRole::Through,
         }
     }
@@ -225,18 +229,19 @@ impl LaneRole {
         match self {
             LaneRole::LeftTurn => matches!(m, Left | UTurn),
             LaneRole::RightTurn => m == Right,
-            LaneRole::ThroughOnly => m == Through,
+            LaneRole::ThroughOnly | LaneRole::TramOnly => m == Through,
             LaneRole::ThroughLeft => matches!(m, Through | Left),
             LaneRole::ThroughRight => matches!(m, Through | Right),
+            LaneRole::TwoWayLeftTurn => matches!(m, Left | Right | UTurn),
             LaneRole::Through | LaneRole::BusOnly | LaneRole::BikeOnly => true,
         }
     }
 
     /// True when this role restricts traffic strictly to one movement class
-    /// (turn-only pocket or through-only lane).
+    /// (turn-only pocket or center two-way left-turn lane).
     #[inline]
     pub const fn is_turn_only(self) -> bool {
-        matches!(self, LaneRole::LeftTurn | LaneRole::RightTurn)
+        matches!(self, LaneRole::LeftTurn | LaneRole::RightTurn | LaneRole::TwoWayLeftTurn)
     }
 
     /// Vehicle-kind bitmask permitted to occupy this lane (`1 << kind`).
@@ -246,6 +251,7 @@ impl LaneRole {
         match self {
             LaneRole::BikeOnly => kind == KIND_BICYCLE,
             LaneRole::BusOnly => matches!(kind, KIND_BUS | KIND_POLICE | KIND_AMBULANCE | KIND_TOW_TRUCK),
+            LaneRole::TramOnly => false,
             _ => kind != KIND_BICYCLE,
         }
     }
@@ -262,7 +268,7 @@ impl LaneRole {
             LaneRole::RightTurn => {
                 if m == Right { 4.0 } else { 0.0 }
             }
-            LaneRole::ThroughOnly => {
+            LaneRole::ThroughOnly | LaneRole::TramOnly => {
                 if m == Through { 4.0 } else { 0.0 }
             }
             LaneRole::ThroughLeft => match m {
@@ -274,6 +280,11 @@ impl LaneRole {
                 Through => 4.0,
                 Right => 1.6,
                 _ => 0.0,
+            },
+            LaneRole::TwoWayLeftTurn => match m {
+                Left | Right => 4.0,
+                UTurn => 0.8,
+                Through => 0.0,
             },
             LaneRole::Through | LaneRole::BusOnly | LaneRole::BikeOnly => match m {
                 Through => 4.0,

@@ -2,7 +2,9 @@ use eo_player::bicycle::{FRONT_AXLE_Z, SADDLE, WHEEL_RADIUS};
 use eo_player::input::{ActionMap, RawInput};
 use eo_player::tuning::FIXED_STEP_S;
 use eo_player::world::layer;
-use eo_player::{BuildingSet, CollisionWorld, GroundProvider, Mode, Player, StepInput};
+use eo_player::{
+    BuildingSet, CollisionWorld, GroundProvider, Mode, Player, StepInput, WeatherPhysics,
+};
 use glam::DVec3;
 use rapier3d::prelude::*;
 use std::sync::Arc;
@@ -103,6 +105,76 @@ fn local_bicycle_mount_pedal_coast_steer_brake_and_dismount() {
     assert!(p.bicycle_rider().is_none() && p.character.grounded);
     assert_eq!(p.nearby_bicycle(&w), Some(0));
     assert_eq!(p.bicycles[0].paint, 0x385f73ff);
+}
+
+#[test]
+fn coasting_drag_follows_signed_airspeed_along_the_bicycle() {
+    let (mut p, mut w) = scene(0.0);
+    let mut map = ActionMap::default();
+    mount(&mut p, &mut w, &mut map);
+    let body = p.bicycles[0].body;
+    // At 4 m/s a 10 m/s effective wind gives either 14 m/s of headwind
+    // or 6 m/s of overtaking tailwind. Only rolling loss remains at airspeed zero.
+    for (speed, wind, gust, acceleration) in [
+        (4.0, [0.0, 0.0], 1.0, -0.1174),
+        (4.0, [0.0, 4.0], 1.0, -0.055),
+        (4.0, [0.0, -8.0], 1.25, -0.8194),
+        (4.0, [0.0, 8.0], 1.25, 0.0854),
+        (-4.0, [0.0, 10.0], 1.0, 0.8194),
+        (-4.0, [0.0, -10.0], 1.0, -0.0854),
+        (4.0, [10.0, 0.0], 1.0, -0.1174),
+    ] {
+        w.physics.bodies[body].set_linvel(Vector::Z * speed as f32, true);
+        p.set_weather(WeatherPhysics {
+            wind,
+            gust,
+            ..Default::default()
+        });
+        p.fixed_step(&mut w, &StepInput::default());
+        let expected = speed + acceleration * FIXED_STEP_S;
+        let actual = p.bicycles[0].speed;
+        assert!(
+            (actual - expected).abs() < 1e-6,
+            "from {speed} m/s in wind {wind:?} with gust {gust}: {actual} vs {expected}"
+        );
+    }
+
+    // Turning east puts that same crosswind behind the rider.
+    p.set_weather(WeatherPhysics {
+        wind: [10.0, 0.0],
+        ..Default::default()
+    });
+    p.bicycles[0].yaw = std::f64::consts::FRAC_PI_2;
+    w.physics.bodies[body].set_linvel(Vector::X * 4.0, true);
+    p.fixed_step(&mut w, &StepInput::default());
+    assert!((p.bicycles[0].speed - (4.0 + 0.0854 * FIXED_STEP_S)).abs() < 1e-6);
+}
+
+#[test]
+fn wind_projects_onto_the_grade_and_brakes_hold_against_it() {
+    let slope = 0.20;
+    let coast = |wind_z| {
+        let (mut p, mut w) = scene(slope);
+        p.set_weather(WeatherPhysics {
+            wind: [0.0, wind_z],
+            ..Default::default()
+        });
+        let mut map = ActionMap::default();
+        keys(&mut p, &mut w, &mut map, &["KeyF", "KeyS"], 70);
+        assert_eq!(p.bicycle_rider().unwrap().mount_fraction, 1.0);
+        assert!(p.bicycles[0].speed.abs() < 0.01);
+        keys(&mut p, &mut w, &mut map, &[], 1);
+        p.bicycles[0].speed
+    };
+    // Both bicycles roll back. The horizontal wind's component along the
+    // climbing frame is scaled by cos(pitch), and drag is quadratic in it.
+    let expected_delta = 0.0039 * 16.0 * 16.0 / (1.0 + slope * slope) * FIXED_STEP_S;
+    let calm = coast(0.0);
+    let assisted = coast(16.0);
+    assert!(
+        assisted < 0.0 && (assisted - calm - expected_delta).abs() < 1e-4,
+        "wind {assisted} vs calm {calm}, expected a change of {expected_delta} m/s"
+    );
 }
 
 #[test]

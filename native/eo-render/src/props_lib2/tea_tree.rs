@@ -1,7 +1,11 @@
 //! Foliage inside a measured portion of the trackside hedge. Its local extents
 //! and yaw are supplied by the scan. The close shoots carry small obovate
 //! leaves, with the same bent sprays represented by cutouts at greater distance.
+//! With `--plant-bark` (opt-in) each stem is one welded limb on the one procedural-wood path
+//! (props_lib2/wood.rs) in the tea tree's own bark class, measured on a photograph of these
+//! trees near the Polo Field; off, the capped pipes drawn before.
 use super::vegetation_models::{SPRIG_LUMINANCE, sprig, sprig_cell};
+use super::wood::{Bark, BarkClass, LimbEnd, limb, plant_bark};
 use super::{Builder, Out, P_BIG, P_CUT, P_LEAF, P_TEX, TEA_TREE_BASE, push_mat, tube};
 use eo_landmarks::flora::Sprig;
 use glam::Vec3;
@@ -42,7 +46,8 @@ fn leaf(b: &mut Builder, mat: u32, base: Vec3, dir: Vec3, length: f32, tint: [u8
     }
 }
 
-fn foliage(b: &mut Builder, wood: u32, leaves: u32, form: usize, level: usize) {
+/// `stems` (`--plant-bark`): the stems' bark; None, the stems as flat pipes on `wood`.
+fn foliage(b: &mut Builder, wood: u32, leaves: u32, form: usize, level: usize, stems: Option<&Bark>) {
     let count = [20, 15, 9][level];
     let seed = form as f32 * 1.74;
     let axis = Vec3::new(seed.sin(), 0., seed.cos());
@@ -58,8 +63,14 @@ fn foliage(b: &mut Builder, wood: u32, leaves: u32, form: usize, level: usize) {
         let tip = Vec3::Y * height + radial * span + axis * share * 0.10;
         let joint = fork.lerp(tip, 0.55) - Vec3::Y * 0.08;
         if level < 2 {
-            tube(b, wood, fork.to_array(), joint.to_array(), 0.007, 4, bark);
-            tube(b, wood, joint.to_array(), tip.to_array(), 0.004, 3, bark);
+            if let Some(stems) = stems {
+                // one stem from the fork to its tip, tapering from the lower pipe's radius to
+                // the upper's at the joint (4 sides), no wind weights (as the sprays')
+                limb(b, stems, &[fork, joint, tip], &[0.007, 0.004, 0.004], 4, LimbEnd::Point, None);
+            } else {
+                tube(b, wood, fork.to_array(), joint.to_array(), 0.007, 4, bark);
+                tube(b, wood, joint.to_array(), tip.to_array(), 0.004, 3, bark);
+            }
         }
         let directions = [6, 6, 4][level];
         for i in 0..directions {
@@ -108,7 +119,10 @@ fn foliage(b: &mut Builder, wood: u32, leaves: u32, form: usize, level: usize) {
     }
 }
 
-pub(super) fn cook(out: &mut Out, wood: u32) {
+/// `wood`: the hedge's flat material; `m_bark` and `bark_cell`: the library's atlas bark and
+/// its cell (props-js `vegetationAtlas.bark`), the stems' with `--plant-bark`.
+pub(super) fn cook(out: &mut Out, wood: u32, m_bark: u32, bark_cell: &serde_json::Value) {
+    let stems = plant_bark(out, m_bark, bark_cell, BarkClass::TeaTree);
     let leaves = push_mat(
         out.materials,
         [255; 3],
@@ -120,7 +134,7 @@ pub(super) fn cook(out: &mut Out, wood: u32) {
     out.materials[leaves as usize].params[3] = 1.0 / SPRIG_LUMINANCE;
     for form in 0..3 {
         let levels = std::array::from_fn(|level| {
-            foliage(&mut out.b, wood, leaves, form, level);
+            foliage(&mut out.b, wood, leaves, form, level, stems.as_ref());
             out.finish()
         });
         out.set(
@@ -174,13 +188,46 @@ mod tests {
         for form in 0..3 {
             let counts = [0, 1, 2].map(|level| {
                 let mut b = Builder::default();
-                foliage(&mut b, 0, 1, form, level);
+                foliage(&mut b, 0, 1, form, level, None);
                 assert!(b.v.iter().all(|v| v.pos.iter().all(|c| c.is_finite())
                     && v.pos[1] > -0.05
                     && v.pos[1] < 1.3));
                 b.v.len()
             });
             assert!(counts[0] > counts[1] && counts[1] > counts[2]);
+        }
+    }
+
+    /// (`--plant-bark`) The near and middle levels' stems are welded limbs on the atlas bark in
+    /// the tea tree's class colour (the far level has no stems, as before), no triangle mixing
+    /// the bark with another material, at most 1.25x the pipes' triangles (a regression cap
+    /// set after measuring this change; `--nocapture` prints the counts).
+    #[test]
+    fn plant_bark_stems_are_welded_limbs_in_the_tea_tree_class() {
+        const BARK: u32 = 9;
+        let cell = serde_json::json!({"u0": 0.0, "v0": 0.0, "u1": 1.0, "v1": 0.25, "tiles": 4});
+        let bark = Bark::of_class(BARK, &cell, BarkClass::TeaTree).expect("a cell");
+        for form in 0..3 {
+            for level in 0..3 {
+                let (mut old, mut new) = (Builder::default(), Builder::default());
+                foliage(&mut old, 0, 1, form, level, None);
+                foliage(&mut new, 0, 1, form, level, Some(&bark));
+                let tris = |b: &Builder| (b.opaque.len() + b.cut.len()) / 3;
+                if form == 0 {
+                    println!("tea tree level {level}: {} -> {} tris", tris(&old), tris(&new));
+                }
+                let stems: Vec<_> = new.v.iter().filter(|v| v.material == BARK).collect();
+                assert_eq!(stems.is_empty(), level == 2, "form {form} level {level}");
+                assert!(stems.iter().all(|v| v.color[..3] == bark.colour(v.pos[1])));
+                for t in new.opaque.chunks_exact(3).chain(new.cut.chunks_exact(3)) {
+                    let k = t.iter().filter(|&&i| new.v[i as usize].material == BARK).count();
+                    assert!(k == 0 || k == 3);
+                }
+                assert!(tris(&new) * 4 <= tris(&old) * 5, "form {form} level {level}: {} -> {} tris", tris(&old), tris(&new));
+                if level == 2 {
+                    assert_eq!(bytemuck::cast_slice::<_, u8>(&old.v), bytemuck::cast_slice::<_, u8>(&new.v));
+                }
+            }
         }
     }
 }

@@ -636,7 +636,11 @@ impl WaterBody {
         lawson_flip_interior(&verts, &mut tris, 3);
 
         // 2. Conforming edge-bisection refinement driven by littoral bank-distance error.
+        // The edges are visited in the order the triangle list first meets them (`edges`),
+        // not in the count map's iteration order, which differs per map and so per launch:
+        // the split vertices are numbered, and at the vertex cap chosen, the same every build.
         let mut edge_counts: HashMap<(u32, u32), u8> = HashMap::new();
+        let mut edges: Vec<(u32, u32)> = Vec::new();
         let mut split_mid: HashMap<(u32, u32), u32> = HashMap::new();
 
         for _ in 0..MAX_REFINE_PASSES {
@@ -644,16 +648,21 @@ impl WaterBody {
                 break;
             }
             edge_counts.clear();
+            edges.clear();
             for &[a, b, c] in &tris {
                 for (u, v) in [(a, b), (b, c), (c, a)] {
                     let key = (u.min(v), u.max(v));
-                    let entry = edge_counts.entry(key).or_insert(0);
+                    let entry = edge_counts.entry(key).or_insert_with(|| {
+                        edges.push(key);
+                        0
+                    });
                     *entry = entry.saturating_add(1);
                 }
             }
 
             split_mid.clear();
-            for (&(u, v), &cnt) in &edge_counts {
+            for &(u, v) in &edges {
+                let cnt = edge_counts[&(u, v)];
                 if verts.len() >= MAX_BODY_VERTS {
                     break;
                 }
@@ -1235,6 +1244,25 @@ mod tests {
             let gx = (a[0] + b[0] + c[0]) / 3.0;
             let gz = (a[1] + b[1] + c[1]) / 3.0;
             assert!(body.contains(gx, gz), "triangle centroid ({gx}, {gz}) must lie in water, outside island");
+        }
+    }
+
+    /// The littoral mesh is the same, vertex for vertex and index for index, every time
+    /// it is built: the refinement once split edges in a hash map's iteration order, which
+    /// differs per map, so each launch numbered (and, at the vertex cap, chose) the split
+    /// vertices differently, and every cache keyed on the scene (eo-render's lawn blades)
+    /// missed on every run.
+    #[test]
+    fn littoral_mesh_is_the_same_every_build() {
+        let iw = InlandWater::from_areas(vec![square_with_island()], None, &|x, z| Some(if x.abs() < 10.0 && z.abs() < 10.0 { 22.5 } else { 12.5 }), false).unwrap();
+        let body = &iw.bodies()[0];
+        let first = body.littoral_mesh();
+        assert!(first.indices.len() > 3 * 64, "the test lake is refined (got {} triangles)", first.indices.len() / 3);
+        for build in 1..8 {
+            let again = body.littoral_mesh();
+            assert!(again.indices == first.indices, "build {build}: other triangles");
+            let bits = |m: &Frozen| m.positions.iter().chain(&m.colors).map(|v| v.to_bits()).collect::<Vec<_>>();
+            assert!(bits(&again) == bits(&first), "build {build}: other vertices");
         }
     }
 }

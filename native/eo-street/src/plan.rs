@@ -630,6 +630,7 @@ impl Node {
     }
 }
 
+#[derive(Default)]
 pub struct Plan {
     pub entries: Vec<Entry>,
     pub nodes: Vec<Node>,

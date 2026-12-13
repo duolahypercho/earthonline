@@ -24,7 +24,7 @@ fn round5_corner_hardware() {
     eo_props::props_v2::set_street_props_v2(true);
     let w = Arc::new(eo_props::load_world(&paths).unwrap());
     let city = eo_data::City::load(&paths).unwrap();
-    w.install_furniture(&city.buildings).unwrap();
+    crate::installing(|| w.install_furniture(&city.buildings)).unwrap();
     overhead::install(&w, overhead::DropBuilding::from_city(&city.buildings)).unwrap();
     let std = &w.std;
     // the drawn name signs (as round 4's test)

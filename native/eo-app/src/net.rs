@@ -143,6 +143,7 @@ pub fn intercept(process_start: Instant) -> Option<Result<()>> {
 /// main.rs's defaults, field by field (`Args` has no Default).
 fn base_args() -> Args {
     Args {
+        game: Default::default(),
         interior_lighting: true,
         house_finishes: false,
         house_patina: false,
@@ -297,6 +298,11 @@ pub(crate) fn parse_connect_for_test(raw: &[String]) -> Result<()> {
     parse(raw).map(|_| ())
 }
 
+/// Whether `--connect`'s parser takes `name` (`--switch-census`).
+pub(crate) fn census_parse(name: &str) -> Result<()> {
+    parse(&["--connect".to_string(), "local".to_string(), name.to_string()]).map(|_| ())
+}
+
 fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
     let mut a = base_args();
     let mut o = NetOpts { vehicle: eo_player::vehicle::VehicleConfig { model: eo_player::vehicle::VehicleModel::Sedan, ..Default::default() }, mode: Mode2::Window, connect: String::new(), name: "player".into(), spawn: None, subway_spawn: false, cond: Conditions::NONE, frames: 16_000, seconds: 40.0, bots: 0, hud: true, presence: Presence::default(), shots: None, only: None, pair_before: None, weather: 0, weather_seed: a.look.sky.seed, weather_start_tick: 0, weather_physics: true, day_rate: 1.0, people_gait: None };
@@ -310,6 +316,7 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
         let mut val = || it.next().cloned().ok_or_else(|| anyhow!("{s} needs a value"));
         match s.as_str() {
             "--connect" => o.connect = val()?,
+            "--switch-report" => {} // main.rs prints the `switch report:` line (switch_census.rs)
             "--net-bench" => o.mode = Mode2::Bench,
             "--net-capture" => o.mode = Mode2::Capture,
             "--vehicle" => o.vehicle.model = eo_player::vehicle::VehicleModel::parse(&val()?)?,
@@ -338,6 +345,13 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             "--pigeons" | "--no-pigeons" | "--crows" | "--no-crows" | "--animal-sounds" | "--no-animal-sounds" => {}
             // (`--npc-interact`) accepted, no effect online: the server's cars and walkers are not the player's to take.
             "--npc-interact" | "--no-npc-interact" => {}
+            // (`--jump-assist`, game_lane.rs) accepted, no effect online: the server steps every player
+            // without it, so the client's prediction must too or every assisted jump would be corrected.
+            "--jump-assist" | "--no-jump-assist" => {
+                if s == "--jump-assist" {
+                    eprintln!("--jump-assist: no effect with --connect (the server steps every player without the jump assist)");
+                }
+            }
             // (`--supermarket`) accepted, no effect online: the market's doors and venue run in local play only.
             "--supermarket" | "--no-supermarket" => {}
             // (`--gas-station`) accepted, no effect online: the station is drawn by the local world only.
@@ -407,6 +421,11 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             "--grade-retune" | "--no-grade-retune" => a.look.grade_retune = s == "--grade-retune",
             // the trees' crowns over the ground (render-only, opt-in; eo-render canopy.rs)
             "--canopy-light" | "--no-canopy-light" => a.look.canopy_light = s == "--canopy-light",
+            // (`--no-canopy-shade` anywhere on the line keeps the frame before: eo-look light_truth reads the same)
+            "--canopy-shade" => a.look.canopy_light |= !raw.iter().any(|s| s == "--no-canopy-shade"),
+            "--no-canopy-shade" => {}
+            // (the corridor's date palm leaflets lit as a measured leaf; opt-in) read by eo_look::light_truth::light_truth
+            "--palm-leaf-light" | "--no-palm-leaf-light" => {}
             "--stable-car-shadows" | "--no-stable-car-shadows" => a.look.stable_car_shadows = s == "--stable-car-shadows",
             "--liquid-physics" | "--no-liquid-physics" => a.look.liquid_physics = s == "--liquid-physics",
             "--liquid-micro" | "--no-liquid-micro" => a.look.liquid_micro = s == "--liquid-micro",
@@ -417,6 +436,7 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             "--bridge-detail" | "--no-bridge-detail" => {} // read by `crate::bridge_detail`
             "--traced-windows" | "--no-traced-windows" => {} // read by eo-render `rt_reflect::traced_windows_from_args`
             "--pane-reflectance" | "--no-pane-reflectance" => {} // read by eo-render `rooms::RoomFixes`
+            "--window-daylight" | "--no-window-daylight" => {} // read by eo-render `rooms::RoomFixes`
             "--glass-reproject" | "--no-glass-reproject" => {} // read by eo-render `rt_reflect::glass_reproject_from_args`
             // (`--car-rt-maps`, render-only) the near cars' traced maps (eo-render `agents::set_car_rt_maps`)
             "--car-rt-maps" | "--no-car-rt-maps" => eo_render::agents::set_car_rt_maps(s == "--car-rt-maps"),
@@ -443,8 +463,23 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             "--poster-hoardings" | "--no-poster-hoardings" => {
                 a.props2.parse_flag(s);
             }
-            // the street trees' species table and size corrections (render-only: the server needs none).
-            "--species-table" | "--no-species-table" | "--allometry-fix" | "--no-allometry-fix" | "--young-trees" | "--no-young-trees" => {
+            // (PR1) the walk's boxed pedestrian signal posts held back (eo-props `furniture::set_ped_posts_from_signals`).
+            "--ped-posts-from-signals" | "--no-ped-posts-from-signals" => {
+                a.props2.parse_flag(s);
+            }
+            // (PR1/PR2) the walk's free-standing standpipes held back (eo-props `furniture::set_standpipes_from_facades`).
+            "--standpipes-from-facades" | "--no-standpipes-from-facades" => {
+                a.props2.parse_flag(s);
+            }
+            // (PR6) the trolley overhead: contact wires carried across webbed junctions
+            // (`overhead::set_wire_junctions`), the published wire sizes (`set_wire_gauge`).
+            "--wire-junctions" | "--no-wire-junctions" | "--wire-gauge" | "--no-wire-gauge" => {
+                a.props2.parse_flag(s);
+            }
+            // the street trees' species table and size corrections, (`--inventory-trees`) the
+            // inventory's trees the exported list lacks and (`--tree-walk-room`) a list tree's
+            // through route over the drawn footway (render-only: the server needs none).
+            "--species-table" | "--no-species-table" | "--allometry-fix" | "--no-allometry-fix" | "--young-trees" | "--no-young-trees" | "--inventory-trees" | "--no-inventory-trees" | "--tree-walk-room" | "--no-tree-walk-room" => {
                 a.props2.parse_flag(s);
             }
             "--landmark-access" => a.landmark_access = true,
@@ -466,6 +501,7 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             s if eo_landmarks::suspension::SWITCHES.contains(&s) => {} // eo_landmarks::suspension::features
             "--no-external" => {} // main's `external_flag`
             "--no-dolores-park" | "--no-dolores-landmarks" | "--no-dolores-foliage" | "--no-lawn-blades" | "--no-dolores-life" | "--dolores-optics" | "--no-dolores-optics" => {} // Mission Dolores Park 1:1
+            s if s == eo_landmarks::vegetation::DOLORES_PALM_RECORDS_SWITCH => {} // the Dolores palm rows as their records give them
             "--cc0-4k" | "--no-cc0-4k" => {} // main's `cc0_res_flags`
             "--cc0-res" => {
                 val()?;
@@ -492,6 +528,7 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             s if eo_render::cc0::SET_A_FLAGS.contains(&s) => {}
             // the kit look switches (main.rs `kit_look_switch`): the client plans the buildings it draws
             flag if crate::kit_look_switch(flag) => {}
+            s if eo_render::street_render::SWITCHES.contains(&s) => {} // read by eo-render (street_render.rs)
             // the underwater environment's opt-in parts (render-only; main's `apply_cove_look` reads them)
             s if eo_render::ocean_life::is_env_switch(s) => {}
             // the underwater light and effects (render-only, eo-render `water::UNDERWATER_FX_*` reads them)
@@ -504,6 +541,9 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             "--no-pipeline-threads" | "--pipeline-threads" => eo_render::pipeline_threads::set_pipeline_threads(s == "--pipeline-threads"), // start-up only, the same pipelines
             // Underground stations (opt-in; world switch initialized at startup by main.rs `subway_flags()`).
             s if crate::SUBWAY_SWITCHES.contains(&s) => {}
+            // (`--one-ground`, off unless given here: the handshake compares it, eo-net `STREET_ONE_GROUND`;
+            // the other street geometry switches move the collision world the server does not share)
+            "--one-ground" | "--no-one-ground" => { crate::street_geometry_switch(&s); }
             // the map's marks over its cartography (map_pois.rs): on by default, `--no-map-pois` leaves the map as before
             "--map-pois" | "--no-map-pois" | "--map-places" | "--no-map-places" | "--map-rail-lines" | "--no-map-rail-lines" | "--map-station-icons" | "--no-map-station-icons" | "--map-layers" | "--no-map-layers" | "--map-hide-lines" | "--no-map-hide-lines" | "--map-declutter" | "--no-map-declutter" | "--map-walk-time" | "--no-map-walk-time" | "--map-palette" | "--no-map-palette" | "--map-palette-harbor" | "--map-palette-signal" | "--map-palette-glass" => {}
             other => anyhow::bail!("--connect: unknown argument {other} (see native/eo-app/src/net.rs)"),
@@ -2977,6 +3017,17 @@ mod tests {
         parse(&raw).expect("the online arguments parse").0.props2.poster_hoardings
     }
 
+    /// (`--jump-assist`) Online launches take the switch and leave the assist off: the server
+    /// steps every player without it, and the prediction must step as the server does.
+    #[test]
+    fn jump_assist_is_taken_online_and_left_off() {
+        for flags in [vec!["--jump-assist"], vec!["--no-jump-assist"], vec!["--no-jump-assist", "--jump-assist"]] {
+            let raw: Vec<String> = ["--connect", "local"].iter().chain(&flags).map(|s| s.to_string()).collect();
+            let (a, _) = parse(&raw).expect("the online arguments parse");
+            assert!(!a.game.jump_assist, "{flags:?}: online the jump assist stays off");
+        }
+    }
+
     /// Online launches take the poster hoarding switch as `--play` does: off by default,
     /// `--poster-hoardings` draws them, a later `--no-poster-hoardings` turns them off again.
     #[test]
@@ -2984,6 +3035,62 @@ mod tests {
         assert!(!parsed(&[]));
         assert!(parsed(&["--poster-hoardings"]));
         assert!(!parsed(&["--poster-hoardings", "--no-poster-hoardings"]));
+    }
+
+    /// Online launches take `--ped-posts-from-signals` (PR1): off by default, on when given, a
+    /// later `--no-ped-posts-from-signals` turns it off again (the only test that sets it).
+    #[test]
+    fn ped_posts_switch_online() {
+        let run = |flags: &[&str]| {
+            let raw: Vec<String> = ["--connect", "local"].iter().chain(flags).map(|s| s.to_string()).collect();
+            parse(&raw).expect("the online arguments parse");
+            eo_props::furniture::ped_posts_from_signals()
+        };
+        assert!(!eo_props::furniture::ped_posts_from_signals());
+        assert!(run(&["--ped-posts-from-signals"]));
+        assert!(!run(&["--ped-posts-from-signals", "--no-ped-posts-from-signals"]));
+    }
+
+    /// Online launches take `--wire-junctions` (PR6): off by default, on when given, a later
+    /// `--no-wire-junctions` turns it off again (the only test that sets it).
+    #[test]
+    fn wire_junctions_switch_online() {
+        let run = |flags: &[&str]| {
+            let raw: Vec<String> = ["--connect", "local"].iter().chain(flags).map(|s| s.to_string()).collect();
+            parse(&raw).expect("the online arguments parse");
+            eo_props::overhead::wire_junctions()
+        };
+        assert!(!eo_props::overhead::wire_junctions());
+        assert!(run(&["--wire-junctions"]));
+        assert!(!run(&["--wire-junctions", "--no-wire-junctions"]));
+    }
+
+    /// Online launches take `--wire-gauge` (PR6): off by default, on when given, a later
+    /// `--no-wire-gauge` turns it off again (the only test that sets it).
+    #[test]
+    fn wire_gauge_switch_online() {
+        let run = |flags: &[&str]| {
+            let raw: Vec<String> = ["--connect", "local"].iter().chain(flags).map(|s| s.to_string()).collect();
+            parse(&raw).expect("the online arguments parse");
+            eo_props::overhead::wire_gauge()
+        };
+        assert!(!eo_props::overhead::wire_gauge());
+        assert!(run(&["--wire-gauge"]));
+        assert!(!run(&["--wire-gauge", "--no-wire-gauge"]));
+    }
+
+    /// Online launches take `--standpipes-from-facades` (PR1/PR2): off by default, on when given,
+    /// a later `--no-standpipes-from-facades` turns it off again (the only test that sets it).
+    #[test]
+    fn standpipes_switch_online() {
+        let run = |flags: &[&str]| {
+            let raw: Vec<String> = ["--connect", "local"].iter().chain(flags).map(|s| s.to_string()).collect();
+            parse(&raw).expect("the online arguments parse");
+            eo_props::furniture::standpipes_from_facades()
+        };
+        assert!(!eo_props::furniture::standpipes_from_facades());
+        assert!(run(&["--standpipes-from-facades"]));
+        assert!(!run(&["--standpipes-from-facades", "--no-standpipes-from-facades"]));
     }
 
     /// Online launches take the street trees' species table and size corrections.
@@ -2997,6 +3104,24 @@ mod tests {
         assert_eq!(args(&[]), (false, false, false));
         assert_eq!(args(&["--species-table", "--allometry-fix", "--young-trees"]), (true, true, true));
         assert_eq!(args(&["--young-trees", "--no-young-trees", "--no-species-table", "--no-allometry-fix"]), (false, false, false));
+        // (`--inventory-trees`) opt-in online too, its kill switch accepted.
+        let inventory = |flags: &[&str]| {
+            let raw: Vec<String> = ["--connect", "local"].iter().chain(flags).map(|s| s.to_string()).collect();
+            parse(&raw).expect("the online arguments parse").0.props2.inventory_trees
+        };
+        assert!(!inventory(&[]));
+        assert!(inventory(&["--inventory-trees"]));
+        assert!(!inventory(&["--inventory-trees", "--no-inventory-trees"]));
+        assert!(!inventory(&["--street-trees"]), "--street-trees leaves the opt-in off");
+        // (`--tree-walk-room`) opt-in online too, its kill switch accepted.
+        let walk_room = |flags: &[&str]| {
+            let raw: Vec<String> = ["--connect", "local"].iter().chain(flags).map(|s| s.to_string()).collect();
+            parse(&raw).expect("the online arguments parse").0.props2.tree_walk_room
+        };
+        assert!(!walk_room(&[]));
+        assert!(walk_room(&["--tree-walk-room"]));
+        assert!(!walk_room(&["--tree-walk-room", "--no-tree-walk-room"]));
+        assert!(!walk_room(&["--street-trees"]), "--street-trees leaves the opt-in off");
     }
 
     /// The start-up switches parse in both launchers (`main`'s and `--connect`'s) and set
@@ -3016,6 +3141,24 @@ mod tests {
         online(&["--load-tile-hold", "--driveway-groups", "--lawn-mask-threads", "--pipeline-threads"]);
         assert_eq!(parts(), (true, true, true, true));
         crate::parse_args_from(&raw(&[eo_structures::NO_FIRST_SOLVE_WARM_SWITCH])).expect("main takes the first solve's switch (read by eo-structures)");
+    }
+
+    /// (`--canopy-shade`, plan LI5.4) the crowns' map is on with the switch and off with its
+    /// `--no-` anywhere on the line (the frame before), in both launchers; `--canopy-light`
+    /// given by name keeps it on.
+    #[test]
+    fn the_canopy_shade_kill_switch_keeps_the_frame_before_in_both_launchers() {
+        let raw = |flags: &[&str]| -> Vec<String> { flags.iter().map(|s| s.to_string()).collect() };
+        let main = |flags: &[&str]| crate::parse_args_from(&raw(flags)).expect("main's arguments parse").look.canopy_light;
+        let online = |flags: &[&str]| parse(&raw(&[&["--connect", "local"][..], flags].concat())).expect("the online arguments parse").0.look.canopy_light;
+        let launchers: [&dyn Fn(&[&str]) -> bool; 2] = [&main, &online];
+        for f in launchers {
+            assert!(!f(&[]));
+            assert!(f(&["--canopy-shade"]));
+            assert!(!f(&["--canopy-shade", "--no-canopy-shade"]));
+            assert!(!f(&["--no-canopy-shade", "--canopy-shade"]));
+            assert!(f(&["--canopy-light", "--canopy-shade", "--no-canopy-shade"]));
+        }
     }
 
     #[test]

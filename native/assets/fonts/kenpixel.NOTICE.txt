@@ -1,0 +1,11 @@
+kenpixel.ttf - the Kenney Pixel font (Kenney Fonts)
+
+Source: Kenney, https://www.kenney.nl/assets/kenney-fonts, copied byte for byte
+from the three.js distribution (examples/fonts/ttf/kenpixel.ttf, three 0.180.0).
+Licence: CC0 1.0 Universal (CC0 1.0) Public Domain Dedication,
+https://creativecommons.org/publicdomain/zero/1.0/
+Its SHA-256 and the licence as stated where it was copied from are in
+kenpixel.LICENSE.txt beside it.
+
+Read by: eo-ui text.rs (the fallback face) and eo-props sign_art.rs, which
+compiles it in as the sign art's fallback font.

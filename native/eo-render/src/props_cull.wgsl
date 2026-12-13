@@ -113,6 +113,25 @@ fn pr_mesh_at(m: PrModel, lod: u32) -> u32 {
     return m.meshes[l];
 }
 
+// (G2) One shadow rule for plants (eo-app `--no-plant-cast-rule` clears PR_F_PLANT_CAST).
+const PR_F_PLANT_CAST: u32 = 512u;
+// a model's `casts.y` bits (props_lib2.rs `CAST_PLANT`, `CAST_EMERGENT`)
+const PR_CAST_PLANT: u32 = 1u;
+const PR_CAST_EMERGENT: u32 = 2u;
+
+// The cascades an instance casts into: its model's own (`casts.x`), or (G2) at least the near
+// one for a plant whose drawn height (`casts.w`, metres: the top of its levels, props_lib2.rs
+// `plant_casters`) times the instance's largest scale and its thinning's growth reaches
+// `pr.mode.w` (props_lib2.rs `plant_cast_h0`: two of the near cascade's texels over the height
+// its receiver bias hides). A plant standing in water (emergent) keeps its own.
+fn pr_plant_casts(i: PrInstance, m: PrModel) -> u32 {
+    if ((pr.mode.z & PR_F_PLANT_CAST) == 0u || (m.casts.y & (PR_CAST_PLANT | PR_CAST_EMERGENT)) != PR_CAST_PLANT) {
+        return m.casts.x;
+    }
+    let h = bitcast<f32>(m.casts.w) * max(max(i.scale.x, i.scale.y), i.scale.z) * pr_veg_scale(i);
+    return select(m.casts.x, max(m.casts.x, 1u), h >= bitcast<f32>(pr.mode.w));
+}
+
 fn pr_take(view: u32, mesh: u32) -> u32 {
     let slot = atomicAdd(&pr_counts[view * pr.counts.y + mesh], 1u);
     return (mesh << 20u) | slot;
@@ -247,9 +266,11 @@ fn classify(@builtin(global_invocation_id) gid: vec3<u32>) {
     // coarsest level: a garden holds thousands, and a shrub's shadow is a soft mass.
     // Small props (< 1.8 m radius in cascade 1, < 3.5 m in cascade 2) are sub-texel
     // in outer cascades, and mid-range/outer-cascade casters use their coarsest LOD.
+    // A plant casts into the near cascade by its drawn height (`pr_plant_casts`).
     let yard = pr_reach(inst) < 1.0;
+    let casts = pr_plant_casts(inst, m);
     for (var c = 0u; c < 3u; c = c + 1u) {
-        if ((pr.mode.x & (2u << c)) == 0u || c >= m.casts.x || (yard && c > 0u)
+        if ((pr.mode.x & (2u << c)) == 0u || c >= casts || (yard && c > 0u)
             || (c == 1u && (s.r < 2.2 || d > 98.0)) || (c == 2u && (s.r < 4.0 || d > 145.0)) || !pr_in_cascade(c, s)) {
             continue;
         }

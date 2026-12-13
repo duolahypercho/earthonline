@@ -17,6 +17,9 @@
 //! and `--tunnels` / `--no-tunnels` (the grade-separated roads; tunnels only
 //! with structures; the last of a switch and its `--no-` form wins), as
 //! eo-app does; a client or bot with other ones is refused at the handshake.
+//! So is `--one-ground` / `--no-one-ground` (off by default: the street datum
+//! and the collision ground, eo-data `one_ground`; a `--connect` client takes
+//! the same switch).
 //!
 //! Everything binds 127.0.0.1 unless told otherwise; nothing here opens a
 //! firewall port or changes a system setting.
@@ -121,6 +124,11 @@ fn main() -> Result<()> {
         let h = eo_data::groundscale::parse_scale(&v)?;
         eo_data::groundscale::set_height_scale(h);
     }
+    // `--one-ground` (opt-in, as in a `--connect` client): one ground height for the street datum
+    // and the collision ground (eo-data `one_ground`; the handshake compares it, eo-net
+    // `structures_code`), before the subway reads the street's lift.
+    eo_street::StreetOptions::publish_street_fill()?;
+    eo_data::one_ground::set(f.switch("--one-ground", "--no-one-ground", false));
     // `--subway` (opt-in; a world switch the clients must share): the stations' decks and the stairwells opened in the street.
     eo_net::game::set_subway(f.switch("--subway", "--no-subway", false));
     let s = eo_data::groundscale::resolve()?;

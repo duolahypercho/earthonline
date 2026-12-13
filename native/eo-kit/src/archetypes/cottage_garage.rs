@@ -665,6 +665,10 @@ pub fn spec(c: &Classified, frame: &Frame) -> J {
             break;
         }
     }
+    // (frontage design v2, 3.6) the frontage draws the entry step where its fit says so.
+    if crate::frontage_fit::current(&c.record_id).is_some_and(|f| f.suppress.stoop) {
+        set(obj_mut(&mut spec, "archetype"), "frontageStoop", json!(true));
+    }
     spec
 }
 
@@ -864,7 +868,7 @@ fn add_base_detail(plan: &mut Plan, frame: &Frame, spec: &J) {
         if meta.truthy("porch") {
             porch = add_porch(plan, f, d, &meta, base_y, roof_top);
         }
-        if meta.truthy("stoop") && meta.num("level") >= 1.0 {
+        if meta.truthy("stoop") && meta.num("level") >= 1.0 && !meta.truthy("frontageStoop") {
             add_stoop(plan, f, d, &meta, base_y);
         }
     }

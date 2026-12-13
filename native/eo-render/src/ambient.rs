@@ -241,7 +241,8 @@ pub fn wgsl(levels: ShaderLevels) -> String {
         ("AMB_EDGE_FADE_M", f(EDGE_FADE_M)),
         ("AMB_NORMAL_OFFSET_M", f(NORMAL_OFFSET_M)),
         ("AMB_OPEN_RISE_M", f(OPEN_RISE_M)),
-        ("AMB_OCCLUDER", f(OCCLUDER_OVER_GROUND)),
+        // LIGHT-LEDGER(occluder-stand-in): blocked sky replaced by the ground lobe, not by what is there
+        ("AMB_OCCLUDER", f(if eo_look::light_truth::light_truth().true_dark { 0.0 } else { OCCLUDER_OVER_GROUND })),
         ("AMB_LOBE_SKY_ALBEDO", f(eo_look::bounce::LOBE_SKY_ALBEDO)),
         ("AMB_SUN_SHIFT_COT_MAX", f(SUN_SHIFT_COT_MAX)),
         ("AMB_SUN_SHIFT_MAX_M", f(SUN_SHIFT_MAX_M)),

@@ -1,0 +1,67 @@
+sf-frontage-survey-v1.bin.gz - the ground where each house meets its street, measured
+
+Sources:
+- U.S. Geological Survey, 3D Elevation Program, 1 m DEM (bare earth), projects
+  CA_SanFrancisco_B23 and CA_CaliforniaGaps_B23 (NAD83 / UTM 10N, NAVD88 m).
+  Public domain (U.S. Government work). Credit: U.S. Geological Survey.
+  PROVENANCE.json sha256 e16fdf51fe91d774d6979982d19c82d9fbddd6904a1cb6826e5a0f5a1d7d0aad; tiles (each checked before use):
+  USGS_1M_10_x54y418_CA_CaliforniaGaps_B23.tif (gap-fill) sha256 80e0f3dcb177f5749454eda17b66b6e890834f788c2f53fbe5bdbc5812b3d75a
+  USGS_1M_10_x54y418_CA_SanFrancisco_B23.tif (primary) sha256 ff3afb13eb3bc64996aa3318825efef82b34ead35ad4c8342b7136e04ca4d07f
+  USGS_1M_10_x54y419_CA_SanFrancisco_B23.tif (primary) sha256 34ade3c7249f61ac8d8eaf7973f67c9e5c3304ec9d4500dcb79d11b332cb9957
+  USGS_1M_10_x55y418_CA_CaliforniaGaps_B23.tif (gap-fill) sha256 fc84e32680626ec372b7615aaece93fef483b2614a412ffcb71930b0de72c645
+  USGS_1M_10_x55y418_CA_SanFrancisco_B23.tif (primary) sha256 a7bdf929446234f06642452bb43600cc650e93ccf8713d6f479becf848c69781
+  USGS_1M_10_x55y419_CA_SanFrancisco_B23.tif (primary) sha256 9cc9c03f4ddaf8ec6712951b980157ea02293c7723761466e6e60f21147a9424
+- The lots and their property lines: public/data/sf/sf-parcel-fronts-v1.bin.gz
+  (DataSF acdm-wktn, PDDL 1.0; road distances ODbL), sha256 5dc74f47374e8ea163ddcbd283e4d308375700f9641dac1c1893ec78dba7ed29.
+- The setback's ground class: the Liberty Hill yard survey's 0.5 m classes
+  (USGS 3DEP lidar and USDA NAIP, public domain; built by
+  eo-kit/examples/yard_survey.rs; yard-ground.bin.gz sha256 d083707da0647d4411750de61a6c3b2903b12686e60059d8475ce758fc5b57f6), else public/data/sf/sf-land-cover.bin.gz
+  (ESA WorldCover 2021, 10 m, CC BY 4.0: (c) ESA WorldCover project 2021 /
+  Contains modified Copernicus Sentinel data (2021) processed by ESA
+  WorldCover consortium), marked coarse.
+- The buildings' fronts: the kit's frames from public/data/sf/sf-city.json.gz
+  (OpenStreetMap, ODbL 1.0, and DataSF footprints, PDDL 1.0): this file is a
+  Derivative Database of OpenStreetMap, offered under the ODbL 1.0.
+Produced by: native/eo-kit/examples/frontage_survey.rs survey
+Output sha256: 8daed7f119dbc937b8b108c810cc5fe252d50d2424772550542c0f342b3906c7 (sf-frontage-survey-v1.bin.gz)
+
+Method: for every kit building with a street or service front, its front edge
+(the kit frame's, at the time of the survey) and, every 1 m along
+it, a ray out of the wall along the edge's outward normal to the first open
+run of the lot the station stands in (else the building's lot; the property line, within 30 m; a
+run's ends put back 0.8 m toward the lot's corners, the parcels step's
+sample and shared-line tolerances):
+the setback; where the wall stands past the line (a bay over the walk), the ray
+back to it, within 2 m, as a negative setback. Where the setback holds 2 DEM cells, the yard over
+the walk at the line: the DEM 1 m inside the line minus the DEM 1 m
+outside it. Every station: the facade foot (1 m out of the wall) and the yard
+profile (every metre out of the wall up to the cell inside the line, at most
+12) minus the same walk cell; a step over 0.196 m between neighbouring
+yard samples is a measured level break (a wall or terrace). Heights are
+centimetre differences within the one DEM, never absolute heights.
+
+Accuracy: the DEM's, USGS Lidar Base Specification QL1/QL2 non-vegetated
+vertical accuracy RMSE 0.10 m, 95 % 0.196 m. The DEM is bare earth: under a
+building it is interpolated, so the first cell out of a wall is read.
+
+Held (not measured; one code a station): 1 no lot, 2 no property line within
+reach along the normal, 3 setback under 2 cells (or the wall past the
+line), 4 no DEM, 5 the lot has no open line (every side shared with another lot). Held for every front in
+this version (the frontage design's lidar fields): walk warps at doors, stair
+rise/run/riser fits (to be validated against counted risers before use),
+lidar driveway profiles, fences and gates.
+
+Summary: 167262 fronts (1344 in a lidar box), 1511916 stations: property line measured at 464615 (30.7 %); held: no lot 11999, no open line on the lot 19900, no property line within 30 m along the normal 234877, setback under 2 cells 780525, no DEM 0; yard minus walk at the line p5 -0.16 p50 0.08 p95 0.58 m; level breaks over 0.196 m at 66447 stations; ground class from the yard survey at 1587, from ESA WorldCover (coarse) at 1510329, none at 0.
+
+Format (little endian, gzipped): magic "EOFRSV01"; u32 front count; per
+front: u8 length + ASCII building key; the front edge's start and end as
+i32 x, i32 z centimetres on the surveyed 1:1 plan (x east, z south); u8 flags
+(1 the lot was found, 2 inside a lidar box); u16 station count; per station
+(the station k at k x 1 m from the start): u8 held code; i16 setback cm (negative: the wall
+stands past the line);
+i16 yard minus walk at the line cm; i16 facade foot minus walk cm; u8 level
+breaks in the yard profile; u8 ground class source (0 none, 1 yard survey
+0.5 m, 2 ESA WorldCover 10 m, coarse); u8 class (yard survey: 0 not yard, 1
+lawn, 2 planting, 3 paving, 4 deck; ESA: its class code); u8 yard sample count,
+then i16 cm each (yard minus walk, 1 m apart from 1 m out of the wall). A
+centimetre field of -32768 is not measured.

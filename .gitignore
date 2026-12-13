@@ -4,6 +4,8 @@ node_modules/
 .qa/
 public/data/sf/*.json
 !public/data/sf/sf-footprint-supplement.json
+# the layer manifest (scripts/world-data/layer_manifest.py, plan DA1)
+!public/data/sf/LAYERS.json
 public/data/sf/*.json.gz
 # ...except the compact city asset the game boots from. It is 5 MB, and the
 # native build (eo-data DataPaths) finds the repo root by it and will not boot
@@ -17,6 +19,10 @@ public/data/sf/*.json.gz
 # ...and the citywide footprint pack (DataSF Building Footprints, PDDL-1.0,
 # 9.6 MB; provenance in sf-footprints.NOTICE.txt beside it).
 !public/data/sf/sf-footprints.json.gz
+# ...and the building record (BU2: lidar height and roof statistics, assessor
+# roll, ground-floor use per footprint; ODbL keys + PDDL-1.0 DataSF fields,
+# 5.7 MB; provenance in sf-building-record.NOTICE.txt beside it).
+!public/data/sf/sf-building-record.json.gz
 # ...and the city's street storm drains (DataSF jtgq-b7c5, PDDL, 0.16 MB; see
 # sf-storm-drains.NOTICE.txt).
 !public/data/sf/sf-storm-drains.json.gz
@@ -26,6 +32,10 @@ public/data/sf/*.json.gz
 # ...and the SFMTA bikeway network (DataSF ygmz-vaxd, PDDL-1.0, 0.15 MB; see
 # sf-bikeways.NOTICE.txt).
 !public/data/sf/sf-bikeways.json.gz
+# ...and the areas whose documents state street-to-house frontage traits
+# (DataSF 63x5-g3m4 public domain + j2bu-swwd PDDL-1.0, 0.25 MB; see
+# sf-frontage-areas-v1.NOTICE.txt).
+!public/data/sf/sf-frontage-areas-v1.json.gz
 # ...and street pavement condition / resurfacing ages (DataSF 5aye-4rtt +
 # 78va-8dhi, PDDL-1.0, 0.40 MB; see sf-pavement.NOTICE.txt).
 !public/data/sf/sf-pavement.json.gz

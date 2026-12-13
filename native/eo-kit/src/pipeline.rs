@@ -591,6 +591,12 @@ pub fn plan_building(rec: &LoadedRecord, world: &KitWorld, self_id: u32, base_y:
     if !garage {
         crate::shop_ground::prepare_spec(&mut spec, &frame, &c, Some(&world.occlusion), self_id);
     }
+    // (frontage design v2, 6.2) the elevation finds the building's fit by the
+    // record's key; only a building planned with a fit gets the key, so every
+    // other spec is as before
+    if crate::frontage_fit::current(&rec.id).is_some() {
+        set(&mut spec, "frontageKey", json!(rec.id));
+    }
     let mut plan = plan_elevation(&spec, &frame, base_y);
     archetypes::detail_for(c.archetype, &mut plan, &frame, &spec);
     if !garage {

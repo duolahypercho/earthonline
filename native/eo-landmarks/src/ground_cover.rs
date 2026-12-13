@@ -627,6 +627,19 @@ impl GroundCover {
         self.top(x, z).is_some_and(|g| (g.tended_lawn || (dp && g.dolores_playground)) && !g.meadow)
     }
 
+    /// (`--turf-sward`) Whether the mown sward grows at (x, z): a tended lawn
+    /// ([`Self::tended_lawn_at`]) or, once the park build installed it (unless
+    /// `--no-sward-park-map`), Golden Gate Park's surveyed open lawn
+    /// (`park_verge_life::SwardMap`, the test the park's lawn mats were placed with).
+    pub fn sward_lawn_at(&self, x: f64, z: f64) -> bool {
+        self.sward_lawn_at_with(crate::park_verge_life::sward_map(), x, z)
+    }
+
+    /// [`Self::sward_lawn_at`] with the park's map `park`.
+    pub fn sward_lawn_at_with(&self, park: Option<&crate::park_verge_life::SwardMap>, x: f64, z: f64) -> bool {
+        self.tended_lawn_at(x, z) || park.is_some_and(|m| m.at(x, z))
+    }
+
     /// Whether (x, z) lies inside Mission Dolores Park (`w23871270`).
     pub fn in_dolores_park(&self, x: f64, z: f64) -> bool {
         self.dolores_park.is_some_and(|i| self.in_green(i, x, z))
@@ -923,5 +936,24 @@ mod mown_grass_tests {
             }
         }
         assert!(saw_play_surface_off, "disabling dolores_park restores playSurface beds");
+    }
+
+    #[test]
+    fn the_sward_grows_on_the_tended_lawns_and_the_parks_open_lawn_map() {
+        // (`--turf-sward`) a wild park (no mapped grass) has no tended lawn; its open-lawn map
+        // adds its cells and nothing else; with no map the sward is the tended lawns only
+        let park = Area { polygon: vec![[0.0, 0.0], [100.0, 0.0], [100.0, 100.0], [0.0, 100.0]], ..area("osm-green-w158602261", "park", 0.0, 0.0) };
+        let lawn = Area { polygon: vec![[200.0, 0.0], [240.0, 0.0], [240.0, 40.0], [200.0, 40.0]], ..area("osm-green-g", "grass", 0.0, 0.0) };
+        let c = GroundCover::new(&[park, lawn], &[], &[]);
+        let mut margins = crate::park_margins::Margins::new(crate::plaza::Bounds { min_x: 0.0, max_x: 100.0, min_z: 0.0, max_z: 100.0 });
+        // clear of trails and banks everywhere (red 255, green 255, alpha 255)
+        margins.rgba.fill(255);
+        let open = crate::park_ground_cover::GroundSample { canopy: 0.1, green: Some(0.6) };
+        let map = crate::park_verge_life::SwardMap::build(&margins, &|x, _| (x < 50.0).then_some(open), &|_, _| false, &|_, _| true);
+        for (x, z, want) in [(20.0, 50.0, true), (80.0, 50.0, false), (220.0, 20.0, true), (300.0, 20.0, false)] {
+            assert_eq!(c.sward_lawn_at_with(Some(&map), x, z), want, "({x}, {z}) with the map");
+        }
+        assert!(!c.sward_lawn_at_with(None, 20.0, 50.0), "no map: the park's lawn is not the sward's");
+        assert!(c.sward_lawn_at_with(None, 220.0, 20.0), "no map: the tended lawn still is");
     }
 }

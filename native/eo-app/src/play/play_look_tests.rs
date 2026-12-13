@@ -227,6 +227,14 @@ fn play_look_turns_the_arbor_switches_on() {
     assert!(!off.props2.arbor && !off.props2.leaf_pbr, "the kill switches");
     assert!(!main_parse(&["--play-look", "--no-leaf-pbr"]).props2.leaf_pbr && main_parse(&["--play-look", "--no-leaf-pbr"]).props2.arbor, "one without the other");
     assert!(main_parse(&["--play-look", "--no-arbor", "--arbor"]).props2.arbor, "the last wins");
+    // (`--arbor-fit`) opt-in: off in the play look until captures and a blind review, on in
+    // both when asked, and its `--no-` form wins when last
+    assert!(!p.props2.arbor_fit && !m.props2.arbor_fit, "--arbor-fit is not in the play look");
+    let (fp, fg) = play(&["--arbor-fit"]);
+    let fm = main_parse(&["--play-look", "--arbor-fit"]);
+    assert!(fp.props2.arbor_fit && fm.props2.arbor_fit, "--play --arbor-fit and --play-look --arbor-fit");
+    assert_same_frame(&fp, &fg, &fm, "the play look with --arbor-fit");
+    assert!(!main_parse(&["--play-look", "--arbor-fit", "--no-arbor-fit"]).props2.arbor_fit && !play(&["--arbor-fit", "--no-arbor-fit"]).0.props2.arbor_fit, "--no-arbor-fit");
     let (q, h) = play(&["--no-arbor", "--no-leaf-pbr"]);
     assert_same_frame(&q, &h, &off, "--play --no-arbor --no-leaf-pbr");
     let digest = crate::bench::shots::look_digest;

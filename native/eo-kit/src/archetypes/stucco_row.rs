@@ -972,7 +972,7 @@ pub fn spec(c: &Classified, frame: &Frame) -> J {
         t
     };
     let curved = m_curved < curved_share(style, if variety() { lot_parity(frame) } else { 0 });
-    json!({
+    let mut out = json!({
         "id": format!("sf-archetype-{}", c.seed),
         "seed": c.seed,
         "height": height,
@@ -1028,7 +1028,14 @@ pub fn spec(c: &Classified, frame: &Frame) -> J {
             "pitchedRise": pitched_rise,
             "gableExtra": gable_extra,
         },
-    })
+    });
+    // (frontage design v2, 3.6) with a frontage fit, the detail pass reads the
+    // fit by the record's key: the entry's sill and whether the frontage draws
+    // the stoop. Without one the spec is as before.
+    if crate::frontage_fit::current(&c.record_id).is_some() {
+        set(obj_mut(&mut out, "archetype"), "frontageKey", json!(c.record_id));
+    }
+    out
 }
 
 // ---------------------------------------------------------------------------
@@ -1216,7 +1223,20 @@ fn record_for(plan: &Plan, index: usize) -> (Vec<BayRecord>, Vec<OpeningRecord>)
 
 /// The short stoop.
 #[allow(clippy::too_many_arguments)]
-fn add_stoop(plan: &mut Plan, entry_edge: &Edge, entry: &OpeningRecord, entry_bay: i64, risers: f64, stoop_rise: f64, recess: f64, outside: f64, entry_allowance: f64, tag: &dyn Fn(&str) -> J) {
+fn add_stoop(
+    plan: &mut Plan,
+    entry_edge: &Edge,
+    entry: &OpeningRecord,
+    entry_bay: i64,
+    risers: f64,
+    riser: f64,
+    stoop_rise: f64,
+    recess: f64,
+    outside: f64,
+    entry_allowance: f64,
+    draw_steps: bool,
+    tag: &dyn Fn(&str) -> J,
+) {
     for part in plan.parts.iter_mut() {
         if part.edge != Some(entry_edge.index) || part.storey != Some(0) || part.bay != Some(entry_bay) {
             continue;
@@ -1234,10 +1254,10 @@ fn add_stoop(plan: &mut Plan, entry_edge: &Edge, entry: &OpeningRecord, entry_ba
         }
     }
     if let Some(ap) = plan.apertures.iter_mut().find(|a| a.s("id") == Some(entry.id.as_str())) {
-        set(ap, "stoop", json!({ "risers": risers, "riser": RISER_M }));
+        set(ap, "stoop", json!({ "risers": risers, "riser": riser }));
     }
     let mut k = 1.0;
-    while k <= risers {
+    while draw_steps && k <= risers {
         let reach = if outside > 0.0 {
             outside.min((risers - k + 1.0) * TREAD_M)
         } else if k == 1.0 {
@@ -1253,8 +1273,8 @@ fn add_stoop(plan: &mut Plan, entry_edge: &Edge, entry: &OpeningRecord, entry_ba
                 "base",
                 entry.s0 - if first { 0.04 } else { 0.0 },
                 entry.s1 + if first { 0.04 } else { 0.0 },
-                entry.y0 + (k - 1.0) * RISER_M - if first { 0.02 } else { 0.0 },
-                entry.y0 + k * RISER_M,
+                entry.y0 + (k - 1.0) * riser - if first { 0.02 } else { 0.0 },
+                entry.y0 + k * riser,
                 -recess,
                 reach,
             )
@@ -1268,7 +1288,7 @@ fn add_stoop(plan: &mut Plan, entry_edge: &Edge, entry: &OpeningRecord, entry_ba
 }
 
 /// The stair porch.
-fn add_stair_porch(plan: &mut Plan, entry_edge: &Edge, entry: &OpeningRecord, entry_bay: i64, stair: &J, tag: &dyn Fn(&str) -> J) {
+fn add_stair_porch(plan: &mut Plan, entry_edge: &Edge, entry: &OpeningRecord, entry_bay: i64, stair: &J, draw_steps: bool, tag: &dyn Fn(&str) -> J) {
     let risers = stair.num("risers");
     let riser = stair.num("riser");
     let tread = stair.num("tread");
@@ -1289,7 +1309,7 @@ fn add_stair_porch(plan: &mut Plan, entry_edge: &Edge, entry: &OpeningRecord, en
     let door = stair_door();
     let head = top + door + 0.15;
     let mut k = 1.0;
-    while k <= risers {
+    while draw_steps && k <= risers {
         plan.add_box(
             &basis,
             PartArgs::new("stoop-step", "base", entry.s0, entry.s1, base + (k - 1.0) * riser - if k == 1.0 { 0.02 } else { 0.0 }, base + k * riser, -depth, -(k - 1.0) * tread)
@@ -1509,15 +1529,32 @@ pub fn detail(plan: &mut Plan, frame: &Frame, spec: &J) {
         }
         _ => risers,
     };
-    let stoop_rise = RISER_M * risers;
+    // (frontage design v2, 3.6) with a frontage fit the entry's level is the
+    // fit's: the door is lifted to the sill the frontage fixed (its floor rise
+    // replaces the kit's riser count, never adds to it), and the frontage draws
+    // the steps where it suppresses the stoop. The roof does not move.
+    let frontage = meta.s("frontageKey").and_then(crate::frontage_fit::current);
+    let fit_lift = match (&frontage, &entry) {
+        (Some(f), Some(e)) => f.opening_at(entry_edge.index, e.s0, e.s1).or_else(|| f.opening(&e.id)).and_then(|o| o.sill_y).map(|y| (y - e.y0).max(0.0)),
+        _ => None,
+    };
+    let draw_steps = !frontage.as_ref().is_some_and(|f| f.suppress.stoop);
+    let (risers, riser, stoop_rise) = match fit_lift {
+        Some(rise) if rise > 0.0 => {
+            let n = (rise / RISER_M).ceil();
+            (n, rise / n, rise)
+        }
+        Some(_) => (0.0, RISER_M, 0.0),
+        None => (risers, RISER_M, RISER_M * risers),
+    };
     let recess = meta.f("porchRecess").unwrap_or(PORCH_RECESS_M);
     let outside = meta.f("stoopOutside").unwrap_or(0.0);
     let entry_allowance = allowance_of(entry_edge);
     if let Some(entry) = &entry {
         let eb = entry_bay as i64;
         match meta.get_nn("stair").filter(|s| truthy(Some(s))) {
-            Some(stair) => add_stair_porch(plan, entry_edge, entry, eb, stair, tag),
-            None => add_stoop(plan, entry_edge, entry, eb, risers, stoop_rise, recess, outside, entry_allowance, tag),
+            Some(stair) => add_stair_porch(plan, entry_edge, entry, eb, stair, draw_steps, tag),
+            None => add_stoop(plan, entry_edge, entry, eb, risers, riser, stoop_rise, recess, outside, entry_allowance, draw_steps, tag),
         }
         if st.truthy("archedPorch") {
             arch_infill(plan, entry_edge, entry.s0, entry.s1, entry.y1, PORCH_ARCH_RISE_M, -wt, 0.005, tag("porch-arch"), 8);

@@ -57,6 +57,50 @@ pub const OLD_LEAF_LINEAR: Rgb = [0.044, 0.050, 0.019];
 pub const TRUNK_LINEAR: Rgb = [0.112, 0.095, 0.079];
 pub const BOSS_LINEAR: Rgb = [0.125, 0.092, 0.058];
 
+/// (`--palm-leaf-albedo`, `features::palm_leaf_albedo`) A fresh leaf's luminance reflectance:
+/// LOPEX93 broadleaf and conifer leaves, 0.07 to 0.11 (eo-render hlod_trees.rs `LEAF_LUM`, the
+/// far crowns' bounds). The live leaflet takes the range's middle (`leaf_linear`).
+pub const MEASURED_LEAF_LUM: [f64; 2] = [0.07, 0.11];
+/// (`--palm-leaf-albedo`) The live leaflets' linear red and blue over green, measured on the
+/// corridor's palms in four SF photographs (sf-refs Appendix A, Phoenix canariensis:
+/// iNat 115677670 x2, CC BY, the Embarcadero plaza 152 m from the tower; Commons "Phoenix
+/// canariensis SF.jpg", The Embarcadero; iNat 11919970, CC0, the Embarcadero / Market median):
+/// in each crown the green leaflet pixels (linear g >= r, g > 1.15 b: no sky, facade, dates or
+/// brown fronds) between their 25th and 90th luminance percentiles (no deep crown shade, no
+/// glint off the cuticle), the median of the per-photo medians. Per photo r/g 0.705-0.959,
+/// b/g 0.208-0.488 (engine-loop rounds/w2r2/veg-trees/work/palm-leaf-measure.json).
+pub const MEASURED_LEAF_RATIOS: [f64; 2] = [0.913, 0.418];
+/// (`--palm-leaf-albedo`) The older, yellowing leaflets' red and blue over green: the same
+/// crowns' pixels with r >= g, r < 1.3 g (yellow-olive; the brown dead fronds are past it and
+/// are `DEAD_LEAF_LINEAR`'s) and g > 1.15 b, same band, the median of three photos (the
+/// plaza's first photo left out: its crown box holds a brick facade). Per photo r/g
+/// 1.076-1.103, b/g 0.282-0.491 (palm-old-leaf-measure.json).
+pub const MEASURED_OLD_LEAF_RATIOS: [f64; 2] = [1.09, 0.458];
+
+/// The Rec. 709 luminance of a linear colour.
+pub fn luminance(c: Rgb) -> f64 {
+    0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+}
+
+/// A linear colour of luminance `lum` with red and blue over green `ratios`.
+fn of_ratios(lum: f64, ratios: [f64; 2]) -> Rgb {
+    let g = lum / luminance([ratios[0], 1.0, ratios[1]]);
+    [ratios[0] * g, g, ratios[1] * g]
+}
+
+/// (`--palm-leaf-albedo`) The live leaflet's reflectance: `MEASURED_LEAF_RATIOS` at the middle
+/// of `MEASURED_LEAF_LUM`.
+pub fn leaf_linear() -> Rgb {
+    of_ratios(0.5 * (MEASURED_LEAF_LUM[0] + MEASURED_LEAF_LUM[1]), MEASURED_LEAF_RATIOS)
+}
+
+/// (`--palm-leaf-albedo`) The older leaflet's: `MEASURED_OLD_LEAF_RATIOS`, its luminance over the
+/// live leaflet's as `OLD_LEAF_LINEAR`'s over `LEAF_LINEAR`'s (INFERRED: no measured senescent
+/// palm leaflet reflectance yet).
+pub fn old_leaf_linear() -> Rgb {
+    of_ratios(luminance(leaf_linear()) * luminance(OLD_LEAF_LINEAR) / luminance(LEAF_LINEAR), MEASURED_OLD_LEAF_RATIOS)
+}
+
 /// The palms' second pass (`features::palm_detail`; off: the first pass, as before).
 ///
 /// * Size: a record with no surveyed height or spread draws them from the
@@ -181,9 +225,15 @@ fn tube(m: &mut MeshArrays, rings: &[(V3, f64, Rgb)], seg: usize) {
 /// One palm at `site`, standing on `ground_at` (its trunk's foot sinks a little
 /// below ground so a slope never shows a gap, and its tree well aligns with The
 /// Embarcadero median and extends a solid curb skirt down into sloped kerbs).
-fn palm(trunks: &mut MeshArrays, leaves: &mut MeshArrays, site: &Site, ground_at: &dyn Fn(f64, f64) -> f64, detail: bool, leaflets: bool) {
+#[allow(clippy::too_many_arguments)]
+fn palm(trunks: &mut MeshArrays, leaves: &mut MeshArrays, site: &Site, ground_at: &dyn Fn(f64, f64) -> f64, detail: bool, leaflets: bool, measured: bool) {
     let ground = ground_at(site.x, site.z);
     let id = site.id;
+    // (`--palm-leaf-albedo`) the live and older leaflets at their measured reflectance, and the
+    // crown's shade (a tier's, a leaflet root's, the inner crown's) no longer baked into their
+    // colour: the shadow maps and the screen occlusion draw it. Off: as before.
+    let (live, old) = if measured { (leaf_linear(), old_leaf_linear()) } else { (LEAF_LINEAR, OLD_LEAF_LINEAR) };
+    let baked = |k: f64| if measured { 1.0 } else { k };
     // an unsurveyed size: the median, varied per palm with the second pass.
     let vary = |salt: u32| if detail { 0.85 + 0.3 * draw(id, salt) } else { 1.0 };
     let h = site.height_m.filter(|v| *v > 2.0).unwrap_or(DEFAULT_HEIGHT_M * vary(31));
@@ -266,10 +316,10 @@ fn palm(trunks: &mut MeshArrays, leaves: &mut MeshArrays, site: &Site, ground_at
         let sweep = (draw(id, 800 + j as u32) - 0.5) * if leaflets { 0.64 } else { 0.26 };
         let roll_max = (draw(id, 860 + j as u32) - 0.5) * 0.36;
         let len = leaf * (0.86 + 0.16 * draw(id, 300 + j as u32)) * len_tier;
-        let col = mix(LEAF_LINEAR, OLD_LEAF_LINEAR, ((age - 0.60).max(0.0) / 0.40).powf(1.2));
+        let col = mix(live, old, ((age - 0.60).max(0.0) / 0.40).powf(1.2));
         let radial = [az.cos(), 0.0, az.sin()];
         let base = add(add(c, scale(radial, r * (0.72 + 0.24 * age))), [0.0, 0.08 - 0.36 * age, 0.0]);
-        let tier_ao = 0.60 + 0.40 * (1.0 - age).powf(0.75);
+        let tier_ao = baked(0.60 + 0.40 * (1.0 - age).powf(0.75));
         // the gracefully arching rachis
         let mut pts: Vec<V3> = vec![base];
         let mut tans: Vec<V3> = Vec::new();
@@ -313,9 +363,9 @@ fn palm(trunks: &mut MeshArrays, leaves: &mut MeshArrays, site: &Site, ground_at
                 let reach_b = add(scale(dir_b, l * 0.94), [0.0, -0.23 * l, 0.0]);
                 let tone = 0.84 + 0.30 * draw(id, 1000 + (j * 64 + i * 2) as u32 + if s > 0.0 { 1 } else { 0 });
                 let lc = scale(col, tone * tier_ao);
-                let root_col = scale(lc, 0.68 * inner_ao);
-                let tip_col_a = scale(lc, 1.08 * (0.64 + 0.36 * inner_ao));
-                let tip_col_b = scale(lc, 0.96 * (0.64 + 0.36 * inner_ao));
+                let root_col = scale(lc, baked(0.68 * inner_ao));
+                let tip_col_a = scale(lc, baked(1.08 * (0.64 + 0.36 * inner_ao)));
+                let tip_col_b = scale(lc, baked(0.96 * (0.64 + 0.36 * inner_ao)));
 
                 let a0 = p0;
                 let a1 = add(p0, scale(seg, 0.56));
@@ -395,7 +445,7 @@ fn palm(trunks: &mut MeshArrays, leaves: &mut MeshArrays, site: &Site, ground_at
             let off = [a.cos() * 0.07, 0.0, a.sin() * 0.07];
             let (a0, a1) = (add(s0, off), add(s0, scale(off, -0.5)));
             let nrm = norm([off[0], 0.2, off[2]]);
-            let col = scale(LEAF_LINEAR, 1.25);
+            let col = scale(live, 1.25);
             let (i0, i1, i2) = (leaves.vertex(a0, nrm, col), leaves.vertex(a1, nrm, col), leaves.vertex(s1, nrm, scale(col, 1.15)));
             leaves.tri_idx(i0, i1, i2);
         }
@@ -583,17 +633,107 @@ pub fn build_with(sites: &[Site], ground_at: &dyn Fn(f64, f64) -> f64, detail: b
 }
 
 pub fn build_leaflets(sites: &[Site], ground_at: &dyn Fn(f64, f64) -> f64, detail: bool, leaflets: bool) -> Palms {
+    build_albedo(sites, ground_at, detail, leaflets, crate::features::palm_leaf_albedo())
+}
+
+/// `build_leaflets`, the leaflets at their measured reflectance or not (`measured`,
+/// `features::palm_leaf_albedo`).
+pub fn build_albedo(sites: &[Site], ground_at: &dyn Fn(f64, f64) -> f64, detail: bool, leaflets: bool, measured: bool) -> Palms {
     let mut trunks = MeshArrays::new("palms:trunks");
     let mut leaves = MeshArrays::new("palms:leaves");
     for s in sites {
-        palm(&mut trunks, &mut leaves, s, ground_at, detail, leaflets);
+        palm(&mut trunks, &mut leaves, s, ground_at, detail, leaflets, measured);
     }
     Palms { trunks: trunks.freeze(), leaves: leaves.freeze(), count: sites.len() }
+}
+
+/// (`--canopy-shade`, eo-render canopy.rs) A palm's crown over the ground, as its drawn
+/// fronds give it: the trunk's place, the ground, the fronds' median height (the
+/// underside the ground sees), their top, the radius holding nine in ten of the frond
+/// points, and the share of that disc the fronds cover seen from under it (their
+/// triangles rastered on a `COVER_CELL_M` grid). Each palm is drawn alone for it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PalmCrown {
+    pub x: f64,
+    pub z: f64,
+    pub ground_y: f64,
+    pub base_y: f64,
+    pub top_y: f64,
+    pub radius: f64,
+    pub cover: f64,
+}
+
+/// The cover grid's cell, m.
+pub const COVER_CELL_M: f64 = 0.1;
+
+pub fn canopy_crowns(sites: &[Site], ground_at: &dyn Fn(f64, f64) -> f64, detail: bool, leaflets: bool) -> Vec<PalmCrown> {
+    sites
+        .iter()
+        .filter_map(|site| {
+            let mut trunks = MeshArrays::new("palms:trunks");
+            let mut leaves = MeshArrays::new("palms:leaves");
+            // `measured` only colours the leaflets; the crown reads the fronds' shape
+            palm(&mut trunks, &mut leaves, site, ground_at, detail, leaflets, false);
+            let f = leaves.freeze();
+            let pts: Vec<[f64; 3]> = f.positions.chunks_exact(3).map(|v| [v[0] as f64, v[1] as f64, v[2] as f64]).collect();
+            if pts.len() < 3 {
+                return None;
+            }
+            let mut ys: Vec<f64> = pts.iter().map(|p| p[1]).collect();
+            ys.sort_by(f64::total_cmp);
+            let mut ds: Vec<f64> = pts.iter().map(|p| (p[0] - site.x).hypot(p[2] - site.z)).collect();
+            ds.sort_by(f64::total_cmp);
+            let r = ds[(ds.len() * 9) / 10];
+            let n = (2.0 * r / COVER_CELL_M).ceil() as usize + 1;
+            let mut cov = vec![false; n * n];
+            let cell = |x: f64, z: f64| -> (f64, f64) { ((x - site.x + r) / COVER_CELL_M, (z - site.z + r) / COVER_CELL_M) };
+            for t in f.indices.chunks_exact(3) {
+                let [a, b, c] = [t[0], t[1], t[2]].map(|i| { let p = pts[i as usize]; cell(p[0], p[2]) });
+                let (x0, x1) = (a.0.min(b.0).min(c.0).floor().max(0.0) as usize, (a.0.max(b.0).max(c.0).ceil() as usize).min(n - 1));
+                let (z0, z1) = (a.1.min(b.1).min(c.1).floor().max(0.0) as usize, (a.1.max(b.1).max(c.1).ceil() as usize).min(n - 1));
+                let e = |p: (f64, f64), q: (f64, f64), x: f64, z: f64| (q.0 - p.0) * (z - p.1) - (q.1 - p.1) * (x - p.0);
+                for j in z0..=z1 {
+                    for i in x0..=x1 {
+                        let (x, z) = (i as f64 + 0.5, j as f64 + 0.5);
+                        let (w0, w1, w2) = (e(a, b, x, z), e(b, c, x, z), e(c, a, x, z));
+                        if (w0 >= 0.0 && w1 >= 0.0 && w2 >= 0.0) || (w0 <= 0.0 && w1 <= 0.0 && w2 <= 0.0) {
+                            cov[j * n + i] = true;
+                        }
+                    }
+                }
+            }
+            let (mut inside, mut covered) = (0usize, 0usize);
+            for j in 0..n {
+                for i in 0..n {
+                    let (x, z) = ((i as f64 + 0.5) * COVER_CELL_M - r, (j as f64 + 0.5) * COVER_CELL_M - r);
+                    if x.hypot(z) <= r {
+                        inside += 1;
+                        covered += cov[j * n + i] as usize;
+                    }
+                }
+            }
+            let ground = ground_at(site.x, site.z);
+            Some(PalmCrown { x: site.x, z: site.z, ground_y: ground, base_y: ys[ys.len() / 2], top_y: *ys.last().unwrap(), radius: r, cover: covered as f64 / inside.max(1) as f64 })
+        })
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_palms_crown_for_the_canopy_map_is_its_drawn_fronds() {
+        let s = Site { x: 10.0, z: -5.0, height_m: Some(13.7), crown_m: Some(9.0), id: 7 };
+        let c = canopy_crowns(&[s], &|_, _| 2.0, true, true);
+        assert_eq!(c.len(), 1);
+        let c = c[0];
+        eprintln!("palm crown: {c:?}");
+        assert!((c.top_y - (2.0 + 13.7)).abs() < 1.2, "{c:?}");
+        assert!(c.base_y > 2.0 + 13.7 - 9.0 && c.base_y < c.top_y, "{c:?}");
+        assert!(c.radius > 2.0 && c.radius < 6.5, "about half the recorded spread: {c:?}");
+        assert!(c.cover > 0.1 && c.cover <= 1.0, "{c:?}");
+    }
 
     #[test]
     fn a_palm_stands_to_its_recorded_height_with_its_cited_trunk() {
@@ -647,6 +787,50 @@ mod tests {
         assert_eq!(original.trunks.positions, split.trunks.positions);
         assert_eq!(original.leaves.triangles(), split.leaves.triangles());
         assert_ne!(original.leaves.positions, split.leaves.positions);
+    }
+
+    #[test]
+    fn measured_leaflets_carry_the_measured_reflectance_without_the_baked_shade() {
+        // the measured colours: the cited luminance range's middle, the photographs' ratios.
+        let (live, old) = (leaf_linear(), old_leaf_linear());
+        let mid = 0.5 * (MEASURED_LEAF_LUM[0] + MEASURED_LEAF_LUM[1]);
+        assert!((luminance(live) - mid).abs() < 1e-12);
+        assert!((live[0] / live[1] - MEASURED_LEAF_RATIOS[0]).abs() < 1e-12 && (live[2] / live[1] - MEASURED_LEAF_RATIOS[1]).abs() < 1e-12);
+        assert!((old[0] / old[1] - MEASURED_OLD_LEAF_RATIOS[0]).abs() < 1e-12 && (old[2] / old[1] - MEASURED_OLD_LEAF_RATIOS[1]).abs() < 1e-12);
+        assert!((luminance(old) / luminance(live) - luminance(OLD_LEAF_LINEAR) / luminance(LEAF_LINEAR)).abs() < 1e-12);
+        let sites = [Site { x: 10.0, z: -5.0, height_m: Some(13.7), crown_m: Some(9.0), id: 7 }];
+        let ground = |_: f64, _: f64| 2.0;
+        for detail in [false, true] {
+            let (off, on) = (build_albedo(&sites, &ground, detail, true, false), build_albedo(&sites, &ground, detail, true, true));
+            // the switch moves only the leaves' colours: the same mesh, the same trunks.
+            assert_eq!(off.leaves.positions, on.leaves.positions);
+            assert_eq!(off.leaves.normals, on.leaves.normals);
+            assert_eq!(off.leaves.indices, on.leaves.indices);
+            assert_eq!((off.trunks.positions.clone(), off.trunks.colors.clone()), (on.trunks.positions.clone(), on.trunks.colors.clone()));
+            // off is the build as before (the process-wide switch is off by default).
+            let plain = build_leaflets(&sites, &ground, detail, true);
+            assert_eq!(off.leaves.colors, plain.leaves.colors);
+            // on: every live or older leaflet (the crown's first LEAVES x SEGMENTS x 2 x 6
+            // vertices; the dead fronds and the spear follow, unchanged) at its reflectance times
+            // its own draw (`tone`, 0.84-1.14), none darker: the crown's shade is not in its colour.
+            let lum = |c: &[f32]| 0.2126 * c[0] as f64 + 0.7152 * c[1] as f64 + 0.0722 * c[2] as f64;
+            let leaflets = LEAVES * SEGMENTS * 2 * 6;
+            assert!(on.leaves.colors.len() >= 3 * leaflets);
+            let lo = on.leaves.colors.chunks_exact(3).take(leaflets).map(lum).fold(f64::MAX, f64::min);
+            let hi = on.leaves.colors.chunks_exact(3).take(leaflets).map(lum).fold(f64::MIN, f64::max);
+            assert!(lo >= luminance(live) * 0.84 - 1e-4, "darkest leaflet {lo:.4} under the measured {:.4} x 0.84", luminance(live));
+            assert!(hi <= luminance(old).max(luminance(live)) * 1.14 + 1e-4, "brightest leaflet {hi:.4}");
+            // and every one passes the shaders' palm-leaf test (draw.wgsl: g > 1.32 b, g > 0.92 r).
+            for c in on.leaves.colors.chunks_exact(3).take(leaflets) {
+                assert!(c[1] > 1.32 * c[2] && c[1] > 0.92 * c[0], "{c:?}");
+            }
+            // off, the darkest are the baked shade's (under half the colour).
+            let lo_off = off.leaves.colors.chunks_exact(3).take(leaflets).map(lum).fold(f64::MAX, f64::min);
+            assert!(lo_off < luminance(LEAF_LINEAR) * 0.5, "{lo_off}");
+            // the dead fronds keep their colours (the spear, last: 3 blades of 3 vertices, takes the live one).
+            let spear = if detail { 3 * 3 * 3 } else { 0 };
+            assert_eq!(off.leaves.colors[3 * leaflets..off.leaves.colors.len() - spear], on.leaves.colors[3 * leaflets..on.leaves.colors.len() - spear]);
+        }
     }
 
     #[test]

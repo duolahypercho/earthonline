@@ -70,7 +70,9 @@ impl GroundCover {
     }
 
     /// Initialize the GPU near-field 3D manicured lawn blades from the static scene
-    /// (`--turf-sward`: the sward in their place, reading the aerial survey `aerial` as a wear mask).
+    /// (`--turf-sward`: the sward in their place, reading the aerial survey `aerial` as a wear mask;
+    /// unless `--no-sward-park-map`, the tufts still on the grass the sward leaves,
+    /// `lawn_blades::tufts_beside_sward`).
     #[allow(clippy::too_many_arguments)]
     pub fn init_lawn(
         &self,
@@ -84,8 +86,13 @@ impl GroundCover {
         aerial: &wgpu::TextureView,
     ) {
         if crate::lawn_blades::sward::on() {
-            let _ = self.lawn.set(None);
             let _ = self.sward.set(crate::lawn_blades::sward::SwardGpu::new(device, main_bgl, sample_count, debug_ids, aerial, objects, vertices, indices));
+            let tufts = if crate::lawn_blades::tufts_beside_sward() {
+                crate::lawn_blades::LawnBladesGpu::new(device, main_bgl, sample_count, debug_ids, objects, vertices, indices)
+            } else {
+                None
+            };
+            let _ = self.lawn.set(tufts);
             return;
         }
         let _ = self.lawn.set(crate::lawn_blades::LawnBladesGpu::new(

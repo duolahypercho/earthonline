@@ -17,7 +17,7 @@ fn world(basins: bool) -> PropsWorld {
     eo_props::basins::set_tree_basins(basins);
     let w = PropsWorld::new(street, Arc::new(eo_props::JsProps::load().unwrap()), std);
     eo_props::basins::set_tree_basins(false);
-    w.install_furniture(&city.buildings).unwrap();
+    crate::installing(|| w.install_furniture(&city.buildings)).unwrap();
     w
 }
 

@@ -139,6 +139,20 @@ fn pk_in_frustum(center: vec3<f32>, radius: f32) -> bool {
 
 @vertex
 fn agent_contact_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> PkOut {
+    return pk_vs(vi, ii, false);
+}
+
+// (`--people-depth-contact`, people_contact_depth.wgsl) the box round the feet
+// the pass after the city pass draws: `PK_DEPTH_BELOW_M` under the feet (a
+// kerb's drop, a stair's tread) to `PK_DEPTH_ABOVE_M` over them, the quad's
+// half side round. Unused (and the frame as before) without the switch.
+const PK_DEPTH_BELOW_M: f32 = 0.45;
+const PK_DEPTH_ABOVE_M: f32 = 0.45;
+
+// The capsules of agent `ii` posed and packed, and either the quad on the
+// ground (`boxed` false: the city pass's ground quad, as before) or the
+// 36 corners of the box round the feet (`boxed` true: the depth pass).
+fn pk_vs(vi: u32, ii: u32, boxed: bool) -> PkOut {
     var out: PkOut;
     out.clip = vec4<f32>(2.0, 2.0, 2.0, 1.0); // nothing drawn
     if (ii >= ag.counts.x) {
@@ -189,7 +203,23 @@ fn agent_contact_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii:
     }
     var corner = array<vec2<f32>, 6>(vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, -1.0), vec2<f32>(1.0, 1.0), vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, 1.0), vec2<f32>(-1.0, 1.0));
     let xz = q_center + corner[vi % 6u] * half;
-    let p = vec3<f32>(xz.x, a.pos.y + PK_LIFT_M, xz.y);
+    var p = vec3<f32>(xz.x, a.pos.y + PK_LIFT_M, xz.y);
+    if (boxed) {
+        // the 12 triangles of the box, outward winding (the pass draws the back faces)
+        var tri = array<u32, 6>(0u, 1u, 2u, 0u, 2u, 3u);
+        var quads = array<vec4<u32>, 6>(
+            vec4<u32>(0u, 4u, 6u, 2u), // -x
+            vec4<u32>(1u, 3u, 7u, 5u), // +x
+            vec4<u32>(0u, 1u, 5u, 4u), // -y
+            vec4<u32>(2u, 6u, 7u, 3u), // +y
+            vec4<u32>(0u, 2u, 3u, 1u), // -z
+            vec4<u32>(4u, 5u, 7u, 6u), // +z
+        );
+        let k = quads[min(vi / 6u, 5u)][tri[vi % 6u]];
+        let lo = vec3<f32>(c.x - half, a.pos.y - PK_DEPTH_BELOW_M, c.y - half);
+        let hi = vec3<f32>(c.x + half, a.pos.y + PK_DEPTH_ABOVE_M, c.y + half);
+        p = select(lo, hi, vec3<bool>((k & 1u) != 0u, (k & 2u) != 0u, (k & 4u) != 0u));
+    }
     out.clip = frame.view_proj * vec4<f32>(p, 1.0);
     out.world = vec4<f32>(p, a.pos.y);
     out.body = vec4<f32>(c.x, floor_y, c.y, half);
@@ -320,8 +350,17 @@ fn pk_factor(in: PkOut) -> f32 {
         let t = min((eye.y - in.world.w) / drop, 2.5);
         g = eye + (in.world.xyz - eye) * t;
     }
+    return pk_factor_at(in, g, up);
+}
+
+// What the person leaves of the light at ground point `g` (surface normal
+// `n`): the quad's plane point above, or (`--people-depth-contact`) the
+// surface the depth shows.
+fn pk_factor_at(in: PkOut, g: vec3<f32>, n: vec3<f32>) -> f32 {
+    let up = vec3<f32>(0.0, 1.0, 0.0);
+    let eye = frame.cam_pos.xyz;
     // the maps (lamps, the key) read at that point lifted as the quad is
-    let lifted = g + up * PK_LIFT_M;
+    let lifted = g + n * PK_LIFT_M;
     let off = g.xz - in.body.xz;
     let reach = max(abs(off.x), abs(off.y));
     let rd = length(off);
@@ -368,7 +407,7 @@ fn pk_factor(in: PkOut) -> f32 {
                         }
                         if (vis < 0.999) {
                             if (mapped) {
-                                e = e * ls_light_visibility(u32(li.pad) - 1u, lifted, up);
+                                e = e * ls_light_visibility(u32(li.pad) - 1u, lifted, n);
                             }
                             lamp_lost = lamp_lost + e * (1.0 - vis) * fade;
                         }
@@ -409,7 +448,7 @@ fn pk_factor(in: PkOut) -> f32 {
     }
     var e_key = 0.0;
     if (look.key_dir.y > 0.0 && iv_seal_sun < 0.999) {
-        e_key = lk_luma(look.key.xyz) * look.key_dir.y * lk_shadow(lifted, up) * sky_cloud_transmittance(g) * (1.0 - iv_seal_sun);
+        e_key = lk_luma(look.key.xyz) * max(dot(n, look.key_dir.xyz), 0.0) * lk_shadow(lifted, n) * sky_cloud_transmittance(g) * (1.0 - iv_seal_sun);
     }
     let vd = dot(g - look.cam_pos.xyz, look.cam_fwd.xyz);
     var fog = lk_smooth(look.fog.x, look.fog.y, vd) * (1.0 - iv_weight);

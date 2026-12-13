@@ -45,7 +45,7 @@ fn build_sf_worlds(switchback_on: bool) -> (Arc<StreetWorld>, PropsWorld) {
     let std = Standards::load(&ca).expect("props standards");
     let props = PropsWorld::new(street.clone(), js, std);
     if switchback_on {
-        props.install_furniture(&city.buildings).expect("install furniture");
+        crate::installing(|| props.install_furniture(&city.buildings)).expect("install furniture");
         eo_props::overhead::install(&props, eo_props::overhead::DropBuilding::from_city(&city.buildings))
             .expect("install overhead");
     }

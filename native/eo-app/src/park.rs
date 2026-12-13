@@ -347,6 +347,12 @@ impl Preview {
                 "park canopy: {} placed crowns",
                 tiles.values().map(Vec::len).sum::<usize>()
             );
+            // (`--canopy-shade`, plan LI5.4) the measured crowns into the occlusion pass's
+            // crowns' map (props canopy_feed.rs): the sky they hide from the ground under them
+            if eo_look::light_truth::light_truth().canopy_shade {
+                let placed: Vec<PlacedCrown> = tiles.values().flatten().copied().collect();
+                crate::props::canopy_feed::record_park(&placed);
+            }
             Some(tiles)
         } else {
             None

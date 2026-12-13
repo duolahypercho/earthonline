@@ -55,6 +55,7 @@ pub struct CardFile {
 struct RawSpecies {
     tile: usize,
     card_m: [f64; 2],
+    leaf_length_m: [f64; 2],
     opaque_fraction: Vec<f64>,
     mean_albedo_linear: Vec<[f64; 3]>,
     upper_linear: [f64; 3],
@@ -90,6 +91,9 @@ pub struct CardOptics {
     pub tile: usize,
     /// Card width and height (m) at leaf scale 1.
     pub card_m: [f64; 2],
+    /// The shortest and longest leaf baked on a card at leaf scale 1 (m; the baker's `leaf_m`, from
+    /// the species' cited leaf length).
+    pub leaf_length_m: [f64; 2],
     /// Share of a card's texels at or over the alpha test (mean of its cards).
     pub opaque_fraction: f64,
     /// Mean linear albedo of the opaque texels (as the camera sees the cards).
@@ -217,6 +221,7 @@ impl Cards {
             optics.push(CardOptics {
                 tile: s.tile,
                 card_m: s.card_m,
+                leaf_length_m: s.leaf_length_m,
                 opaque_fraction: s.opaque_fraction.iter().sum::<f64>() / n,
                 mean_albedo: mean,
                 upper: s.upper_linear,

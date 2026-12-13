@@ -17,10 +17,14 @@
 //!   sits in the buffers, so other geometry added or packed differently keeps
 //!   the key;
 //! - the ground cover (eo-landmarks `GroundCover::digest`, the greens as
-//!   loaded) and whether the lawn is the tended one (`--turf-sward`);
+//!   loaded) and whether the lawn is the tended one (`--turf-sward`), with the
+//!   park's open-lawn map when the park build installed one (eo-landmarks
+//!   `park_verge_life::SwardMap::digest`), and for the tufts beside the sward
+//!   (`tufts_beside_sward`) the same map (`--no-sward-park-map`: neither, the key as before);
 //! - the switches the build reads: the photoreal lawn's masks
-//!   (`--lawn-photoreal`), the vegetation switches and Dolores' foliage (the
-//!   park tree rings), the ground scale;
+//!   (`--lawn-photoreal`), the vegetation switches, Dolores' foliage and its
+//!   palm records (`--no-dolores-palm-records`; the park tree rings), the
+//!   ground scale;
 //! - `SOURCE_HASH` (build.rs): lawn_blades.rs, this file, the sward's, the
 //!   scene's layout (scene.rs), eo-landmarks' sources and tables, eo-data's
 //!   ground scale.
@@ -150,6 +154,25 @@ pub fn key(objects: &[GpuObject], vertices: &[Vertex], indices: &[u32], tended: 
         u8::from(super::sward::lawn_photoreal_enabled()),
         u8::from(eo_landmarks::vegetation::dolores_foliage()),
     ]);
+    // (the Dolores palm rows' kinds and sizes set their ground rings, lawn_blades.rs pass D;
+    // off: the key as before)
+    if eo_landmarks::vegetation::dolores_palm_records() {
+        h.update(b"dolores-palm-records-v1");
+    }
+    // (the sward's lawn map with the park's surveyed open lawn, `GroundCover::sward_lawn_at`;
+    // `--no-sward-park-map`, no park or not the sward: the key as before)
+    if tended
+        && cover.is_some()
+        && let Some(m) = eo_landmarks::park_verge_life::sward_map()
+    {
+        h.update(b"sward-park-map-v1");
+        h.update(m.digest().to_le_bytes());
+    }
+    // (the tufts beside the sward: the grass it leaves, `lawn_blades.rs` `tufts_beside_sward`)
+    if !tended && cover.is_some() && super::tufts_beside_sward() {
+        h.update(b"tufts-beside-sward-v1");
+        h.update(eo_landmarks::park_verge_life::sward_map().map_or(0, |m| m.digest()).to_le_bytes());
+    }
     h.update(eo_data::groundscale::scale().to_le_bytes());
     h.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }

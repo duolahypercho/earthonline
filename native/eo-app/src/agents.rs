@@ -1811,45 +1811,21 @@ impl AgentRuntime {
                     let streetscape_on = street.as_ref().is_some_and(|sw| sw.o.streetscape);
                     if let Some(sw) = street.as_ref().filter(|_| traffic_street_plan_on() || streetscape_on) {
                         source = source.with_traffic_plan(sw.traffic_plan()).with_passing(traffic_passing_on());
-                        if sw.o.streetscape {
+                        if sw.o.streetscape && sw.o.streetscape_traffic_laws {
                             let sw_c = sw.clone();
                             source = source.with_contract_provider(Arc::new(move |(tx, tz)| {
                                 // Each 256 m eo-sim tile covers 2x2 of eo-street's 128 m tiles.
+                                // Losslessly merge every traffic-law, sign, signal-head, rail,
+                                // keep-clear, ramp-meter, queue-loop, crossbike, emergency, plaza,
+                                // and stairway field via `StreetContract::merge_from`.
                                 let mut merged: Option<eo_sim::contract::StreetContract> = None;
-                                let mut seen_lanes = std::collections::HashSet::new();
-                                let mut seen_arcs = std::collections::HashSet::new();
-                                let mut seen_bays = std::collections::HashSet::new();
-                                let mut seen_plans = std::collections::HashSet::new();
                                 for dz in 0..=1 {
                                     for dx in 0..=1 {
                                         let Some(json) = sw_c.streetscape_contract_json((tx * 2 + dx, tz * 2 + dz)) else { continue };
                                         let Ok(c) = serde_json::from_str::<eo_sim::contract::StreetContract>(&json) else { continue };
-                                        let dst = merged.get_or_insert_with(|| eo_sim::contract::StreetContract {
-                                            driving_side: c.driving_side,
-                                            rulebook_id: c.rulebook_id.clone(),
-                                            traffic_graph: Default::default(),
-                                            parking_map: Default::default(),
-                                            pedestrian_graph: Default::default(),
-                                            signal_plans: Vec::new(),
-                                        });
-                                        for l in c.traffic_graph.lanes {
-                                            if seen_lanes.insert(l.id) { dst.traffic_graph.lanes.push(l); }
-                                        }
-                                        for a in c.traffic_graph.turn_arcs {
-                                            if seen_arcs.insert(a.id) { dst.traffic_graph.turn_arcs.push(a); }
-                                        }
-                                        dst.traffic_graph.tapers.extend(c.traffic_graph.tapers);
-                                        dst.traffic_graph.merges.extend(c.traffic_graph.merges);
-                                        dst.traffic_graph.conflicts.extend(c.traffic_graph.conflicts);
-                                        dst.traffic_graph.emergency_shoulders.extend(c.traffic_graph.emergency_shoulders);
-                                        for b in c.parking_map.bays {
-                                            if seen_bays.insert(b.id) { dst.parking_map.bays.push(b); }
-                                        }
-                                        dst.parking_map.no_park_masks.extend(c.parking_map.no_park_masks);
-                                        dst.pedestrian_graph.crosswalks.extend(c.pedestrian_graph.crosswalks);
-                                        dst.pedestrian_graph.curb_ramps.extend(c.pedestrian_graph.curb_ramps);
-                                        for sp in c.signal_plans {
-                                            if seen_plans.insert(sp.junction_id) { dst.signal_plans.push(sp); }
+                                        match &mut merged {
+                                            Some(dst) => dst.merge_from(c),
+                                            None => merged = Some(c),
                                         }
                                     }
                                 }
@@ -4825,5 +4801,71 @@ mod tests {
             assert_eq!(m.pad[1] as usize, eo_agents::people::CONTACT_JOINTS.len(), "corridor walker missing contact anchors");
             assert!((m.pad[0] as usize + m.pad[1] as usize) <= lib_arc.bones.len());
         }
+    }
+
+    #[test]
+    fn streetscape_2x2_tile_merge_from_preserves_traffic_laws_and_cross_tile_arcs() {
+        let paths = eo_data::DataPaths::discover().unwrap();
+        let city = eo_data::City::load(&paths).unwrap();
+        let elev = eo_data::ElevationGrid::load(&paths).unwrap();
+        let mut o = eo_street::StreetOptions::load().unwrap();
+        o.streetscape = true;
+        let lift = o.open_ground_lift;
+        let rings: Vec<Vec<[f64; 2]>> = city
+            .buildings
+            .iter()
+            .map(|b| b.ring.iter().map(|p| [p[0] as f64, p[1] as f64]).collect())
+            .collect();
+        let sw = eo_street::StreetWorld::build(
+            o,
+            eo_street::StreetCity::load().unwrap(),
+            eo_street::Terrain { grid: Arc::new(elev), carpet_lift: lift },
+            eo_street::BuildingIndex::new(rings),
+        );
+        sw.prebuild_streetscape_topology(Some(&city));
+
+        // Merge 2x2 128 m tiles forming 256 m sim cell `(0, 1)` (`(0,2)..=(1,3)`).
+        let mut merged: Option<eo_sim::contract::StreetContract> = None;
+        for dz in 0..=1 {
+            for dx in 0..=1 {
+                let Some(json) = sw.streetscape_contract_json((dx, 2 + dz)) else { continue };
+                let c: eo_sim::contract::StreetContract =
+                    serde_json::from_str(&json).expect("StreetContract JSON must deserialize cleanly");
+                match &mut merged {
+                    Some(dst) => dst.merge_from(c),
+                    None => merged = Some(c),
+                }
+            }
+        }
+        let merged = merged.expect("2x2 downtown SF tiles must yield merged StreetContract");
+        assert!(!merged.traffic_graph.lanes.is_empty());
+        assert!(!merged.traffic_graph.turn_arcs.is_empty());
+        assert!(
+            !merged.signs.is_empty(),
+            "StreetContract::merge_from must preserve procedural signs"
+        );
+        assert!(
+            !merged.signal_heads.is_empty(),
+            "StreetContract::merge_from must preserve regional signal heads"
+        );
+        let lane_set: std::collections::HashSet<u64> =
+            merged.traffic_graph.lanes.iter().map(|l| l.id).collect();
+        let unresolved = merged
+            .traffic_graph
+            .turn_arcs
+            .iter()
+            .filter(|a| !lane_set.contains(&a.from_lane_id) || !lane_set.contains(&a.to_lane_id))
+            .count();
+        assert_eq!(
+            unresolved, 0,
+            "merged 256 m eo-sim StreetContract must resolve 100% of cross-tile TurnArcs"
+        );
+        assert!(
+            merged.traffic_graph.lanes.iter().any(|l| !matches!(
+                l.approach_control,
+                eo_data::street_contract::ApproachControl::Uncontrolled
+            )),
+            "merged 256 m eo-sim StreetContract must preserve ApproachControl traffic laws"
+        );
     }
 }

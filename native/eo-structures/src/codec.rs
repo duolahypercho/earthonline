@@ -275,9 +275,10 @@ use crate::{
 };
 
 codec_struct!(StructureWorld {
-    options, chains, decks, deck_levels, levels, landmark_lanes, census, tiles, columns, clear, barrier_base, lights, cuts, cut_grid, bores, bore_grid
+    options, chains, decks, deck_levels, levels, landmark_lanes, census, tiles, columns, clear, barrier_base, lights, cuts, cut_grid, bores, bore_grid, handoff_summary
 });
 codec_struct!(StructureOptions { tunnels });
+codec_struct!(crate::streetscape_input::StreetscapeHandoffSummary { corridors_matched, gore_joins, lower_clearance_zones, seeded_seam_landings, audit_violations });
 codec_struct!(Chain {
     shoulders, id, level, class, kind, landmark, points, cum, pieces, ends, stations, heights, grade_limits, bents, bent_columns, supports, depths,
     crossings, status, merged_with, end_wants

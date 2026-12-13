@@ -30,7 +30,7 @@ pub const ARBOR_BASE: u32 = RENDER_MODEL_COUNT as u32;
 pub const ARBOR_MODELS: u32 = (TAXA.len() * VARIANTS) as u32;
 /// The bounding pad (m) for the weather wind's sway (props_cull.wgsl `pr_sphere` pads the street
 /// trees' range by the live wind; the arbor models are past it).
-const WIND_PAD_M: f32 = 1.0;
+pub(crate) const WIND_PAD_M: f32 = 1.0;
 
 /// What the arbor cook added to the library.
 #[derive(Clone, Debug, Default, PartialEq)]

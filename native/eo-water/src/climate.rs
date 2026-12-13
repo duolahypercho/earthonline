@@ -108,7 +108,7 @@ pub fn days_from_j2000(year: i32, doy: f64, hour_ut: f64) -> f64 {
 /// longitudes s (moon), h (sun), p (lunar perigee) and the hour angle T of the
 /// mean sun at Greenwich, and its nodal factor f and correction u (degrees)
 /// at the moon's node N. None for a constituent not listed.
-fn argument(name: &str, s: f64, h: f64, p: f64, n_deg: f64, t: f64) -> Option<(f64, f64, f64)> {
+pub(crate) fn argument(name: &str, s: f64, h: f64, p: f64, n_deg: f64, t: f64) -> Option<(f64, f64, f64)> {
     let n = n_deg.to_radians();
     let (c1, c2, c3) = (n.cos(), (2.0 * n).cos(), (3.0 * n).cos());
     let (s1, s2, s3) = (n.sin(), (2.0 * n).sin(), (3.0 * n).sin());
@@ -139,6 +139,28 @@ fn argument(name: &str, s: f64, h: f64, p: f64, n_deg: f64, t: f64) -> Option<(f
         "M6" => (3.0 * vm2, m2.0.powi(3), 3.0 * m2.1),
         "MK3" => (vm2 + vk1, m2.0 * k1.0, m2.1 + k1.1),
         "2MK3" => (2.0 * vm2 - vk1, m2.0 * m2.0 * k1.0, 2.0 * m2.1 - k1.1),
+        // (the water level's smaller terms, `tide.rs`: Schureman table 2 and
+        // table 14; the solar perigee p1 held at its J2000 value, 282.94 deg,
+        // which moves 1.7 deg a century)
+        "2N2" => (2.0 * t - 4.0 * s + 2.0 * h + 2.0 * p, m2.0, m2.1),
+        "MU2" => (2.0 * t - 4.0 * s + 4.0 * h, m2.0, m2.1),
+        "NU2" => (2.0 * t - 3.0 * s + 4.0 * h - p, m2.0, m2.1),
+        "LAM2" => (2.0 * t - s + p + 180.0, m2.0, m2.1),
+        "T2" => (2.0 * t - h + 282.94, 1.0, 0.0),
+        "R2" => (2.0 * t + h - 282.94 + 180.0, 1.0, 0.0),
+        "2SM2" => (2.0 * t + 4.0 * s - 4.0 * h, m2.0, -m2.1),
+        "RHO" => (t - 3.0 * s + 3.0 * h - p + 90.0, o1.0, o1.1),
+        "2Q1" => (t - 4.0 * s + h + 2.0 * p + 90.0, o1.0, o1.1),
+        "S1" => (t, 1.0, 0.0),
+        "S4" => (4.0 * t, 1.0, 0.0),
+        "S6" => (6.0 * t, 1.0, 0.0),
+        "M8" => (4.0 * vm2, m2.0.powi(4), 4.0 * m2.1),
+        "M3" => (1.5 * vm2, m2.0.powf(1.5), 1.5 * m2.1),
+        "SA" => (h, 1.0, 0.0),
+        "SSA" => (2.0 * h, 1.0, 0.0),
+        "MM" => (s - p, 1.0000 - 0.1300 * c1 + 0.0013 * c2, 0.0),
+        "MF" => (2.0 * s, 1.0429 + 0.4135 * c1 - 0.004 * c2, -23.74 * s1 + 2.68 * s2 - 0.38 * s3),
+        "MSF" => (2.0 * s - 2.0 * h, m2.0, -m2.1),
         _ => return None,
     })
 }

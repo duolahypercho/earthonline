@@ -17,10 +17,15 @@
 //! Habits are from the sources the species table cites (eo-props
 //! `sf-tree-species-v1.json`, the V2 table): NCSU Extension Gardener Plant
 //! Toolbox, SelecTree (Cal Poly), Landcare Research's NZ Myrtaceae key, RHS,
-//! Stanford's tree encyclopedia; the forms SF's street trees are pruned into
-//! (the plane pollarded: 8,881 of the list's 9,028 Platanus are recorded as
-//! "pollard") from the list. Angles and counts are modelling values read from
-//! those descriptions, not measurements.
+//! Stanford's tree encyclopedia. The plane's pollard form is the legacy street
+//! tree list's own class, not DataSF's: the list (`props-js.json.gz` `trees`,
+//! written by the earlier browser version's exporter, `data.rs`) takes its trees
+//! from DataSF but gives each a form class of the exporter's own, and 8,881 of
+//! its 9,028 Platanus are "pollard" (147 "round"); the
+//! DataSF inventory (tkzw-k3nq, `sf-tree-sizes.json.gz`) records species, DBH,
+//! plot, site and planting date, and no form; the species table gives the
+//! plane's pruning as "crown-raised". Angles and counts are modelling values
+//! read from those descriptions, not measurements.
 
 /// The hero species, in the leaf-card atlas's tile order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -121,7 +126,7 @@ static SPECIES: [ArborSpecies; 6] = [
         shell: 0.22,
         cover: 4.8,
         gaps: 0.40,
-        sources: &["https://plants.ces.ncsu.edu/plants/platanus-x-acerifolia/", "DataSF tkzw-k3nq (form 'pollard')"],
+        sources: &["https://plants.ces.ncsu.edu/plants/platanus-x-acerifolia/", "legacy street tree list props-js.json.gz (form 'pollard', the earlier browser version's exporter; DataSF tkzw-k3nq has no form)"],
     },
     ArborSpecies {
         taxon: Taxon::WaterGum,

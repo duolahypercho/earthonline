@@ -798,7 +798,15 @@ pub fn build(inp: &Inputs, materials: Option<&Materials<'_>>) -> Option<Detail> 
             o.sort_by(|a, b| a.total_cmp(b));
             o[o.len() / 2]
         };
-        let pressed: Vec<bool> = offset.iter().map(|d| (d - lift).abs() > PRESSED_M).collect();
+        // (`--one-ground`, eo-data `one_ground::carpet_hold`) the street holds the carpet that
+        // far under the open ground's level beside it on level ground (its gutter's invert and
+        // the margin under the paving): that hold is no press, as the fill's was none before
+        // (the carpet stood at the open ground's level), so the relief beside a street on level
+        // ground stays as it was. Either way round: where the held carpet is the patch's
+        // median (a patch mostly within the streets' reach), the open ground stands the hold
+        // over it. Off: 0, as before.
+        let hold = eo_data::one_ground::carpet_hold() as f32;
+        let pressed: Vec<bool> = offset.iter().map(|d| (d - lift).abs() > PRESSED_M + hold).collect();
         let vh = |cx: i64, cz: i64| hc[((cz - cz0 + 2).clamp(0, cw as i64 - 1) as usize) * cw + (cx - cx0 + 2).clamp(0, cw as i64 - 1) as usize];
         let base_at = |x: f64, z: f64| -> f32 {
             let fx = (x - l.vx(0)) / l.cell;

@@ -49,9 +49,11 @@ use rapier3d::parry::utils::Array2;
 use rapier3d::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Instant;
 
+use crate::solids::{SolidSource, TileSolids};
 use crate::tuning;
 
 pub const TILE_SIZE_M: f64 = 128.0;
@@ -78,6 +80,10 @@ fn canonical(a: &TileKey, b: &TileKey, c: (f64, f64)) -> std::cmp::Ordering {
 /// and the exit probe looks a car's width beside it: 96 m holds all of that
 /// with a margin and stays inside the `LOAD_RADIUS_M` the stream prefetches.
 pub const STEP_RADIUS_M: f64 = 96.0;
+/// Resident tiles cooked again at once when a late solid source arrives
+/// (`CollisionWorld::refresh_incomplete`): a few, so the cookers still serve
+/// the stream first.
+const REFRESH_IN_FLIGHT: usize = 2;
 
 /// Collision layers (`PHYSICS_LAYERS` in src/simulation/physics/core/layers.js, the subset used here).
 pub mod layer {
@@ -215,6 +221,16 @@ pub struct BuildingSet {
     /// can be set aside while it stands open (`CollisionWorld::open_building`).
     /// Off: a tile's prisms are one collider, as before.
     pub separate: bool,
+    /// The drawn solids besides the ground, the street and the prisms (the
+    /// landmarks' meshes, the kit's parts and prism spans, the props), asked
+    /// per tile by `cook_tile` (solids.rs). Empty: none, as before.
+    pub solids: Vec<Arc<dyn SolidSource>>,
+    /// Late sources answer (solids.rs `SolidSource::late`). Closed unless the
+    /// world's owner opens it (`open_late_solids`: play's own world); a
+    /// lockstep world closes it again (`CollisionWorld::pump`), and a fed or
+    /// server world never opens it: their tiles must not depend on when the
+    /// late inputs arrived.
+    pub late_gate: Arc<AtomicBool>,
 }
 
 /// One landmark deck's collision: walkable floors (STREET layer) and its
@@ -383,7 +399,58 @@ impl BuildingSet {
             let cz = b.ring.iter().map(|p| p[1]).sum::<f64>() / n;
             by_tile.entry(TileKey::of(cx, cz)).or_default().push(i as u32);
         }
-        Self { buildings, by_tile, ground_lift_m, decks: Arc::default(), separate: false }
+        Self { buildings, by_tile, ground_lift_m, decks: Arc::default(), separate: false, solids: Vec::new(), late_gate: Arc::new(AtomicBool::new(false)) }
+    }
+
+    /// The same buildings with these solid sources (solids.rs), asked in this
+    /// order (at most 255: a box's collider names its source in a byte).
+    pub fn with_solids(mut self, sources: Vec<Arc<dyn SolidSource>>) -> Self {
+        assert!(sources.len() < u8::MAX as usize, "too many solid sources");
+        self.solids = sources;
+        self
+    }
+
+    /// Each solid source's name, in `solids` order.
+    pub fn solid_names(&self) -> Vec<&'static str> {
+        self.solids.iter().map(|s| s.name()).collect()
+    }
+
+    /// Let the late solid sources answer (a world whose tiles may change when they arrive).
+    pub fn open_late_solids(&self) {
+        self.late_gate.store(true, Ordering::Relaxed);
+    }
+
+    /// Every solid source has its inputs (a late one: once they arrived), or the late ones are shut out.
+    pub fn solids_ready(&self) -> bool {
+        let open = self.late_gate.load(Ordering::Relaxed);
+        self.solids.iter().all(|s| (s.late() && !open) || s.ready())
+    }
+
+    /// Every source's inputs for tile `key` have arrived (a late one only while the gate is open).
+    pub fn solids_ready_for(&self, key: TileKey) -> bool {
+        let open = self.late_gate.load(Ordering::Relaxed);
+        self.solids.iter().all(|s| (s.late() && !open) || s.ready_for(key))
+    }
+
+    /// The solids of tile `key` from every source (a late one only while the gate is open).
+    pub fn solids_in(&self, key: TileKey) -> TileSolids {
+        let mut out = TileSolids::default();
+        if self.solids.is_empty() {
+            return out;
+        }
+        let ids = self.by_tile.get(&key).map_or(&[][..], |v| v.as_slice());
+        let open = self.late_gate.load(Ordering::Relaxed);
+        let mut ms = Vec::with_capacity(self.solids.len());
+        for (i, s) in self.solids.iter().enumerate() {
+            let t = Instant::now();
+            if !(s.late() && !open) {
+                out.append(s.tile(key, ids));
+                out.box_source.resize(out.boxes.len(), i as u8);
+            }
+            ms.push(t.elapsed().as_secs_f64() * 1e3);
+        }
+        out.source_ms = ms;
+        out
     }
 
     /// (`--enterable-houses`) each building's prism its own collider, so one can be
@@ -497,6 +564,15 @@ pub struct BuiltTile {
     pub prisms: Arc<Vec<Prism>>,
     pub cook_ms: f64,
     pub triangles: usize,
+    /// The solid boxes (props, kit parts) its compound colliders hold (solids.rs).
+    pub solid_boxes: usize,
+    /// The drawn solids' triangles (a landmark's meshes) in its trimesh, and
+    /// the time each solid source took to give them (ms, `BuildingSet::solids` order).
+    pub solid_triangles: usize,
+    pub solid_source_ms: Vec<f64>,
+    /// A late solid source was not ready when it was cooked: cooked again and
+    /// swapped in once it is (`CollisionWorld::pump`).
+    pub incomplete: bool,
 }
 
 fn v3(p: [f64; 3]) -> Vector {
@@ -741,6 +817,10 @@ pub fn cook_tile(key: TileKey, ground: &dyn GroundProvider, buildings: &Building
     let open_rings = cuts.iter().filter(|c| !c.canopy).map(|c| (c.ring.clone(), f64::from(c.floor as f32))).collect();
     let heights = Arc::new(TileHeights { origin: [x0, z0], spacing, n, h, cut, removed, canopy_rings, open_rings });
 
+    // The drawn solids besides the ground, the street and the prisms (solids.rs),
+    // first: a kit building's prism takes its span from them.
+    let solids = buildings.solids_in(key);
+    let spans: HashMap<u32, (f64, f64)> = solids.spans.iter().map(|&(b, lo, hi)| (b, (lo, hi))).collect();
     // Building prisms.
     let mut prisms = vec![];
     let mut building_colliders = vec![];
@@ -766,8 +846,13 @@ pub fn cook_tile(key: TileKey, ground: &dyn GroundProvider, buildings: &Building
                 lo = lo.min(g);
                 hi = hi.max(g);
             }
-            let base_y = lo - tuning::world::BUILDING_SKIRT_M;
-            let top_y = hi + buildings.ground_lift_m + b.height;
+            let (mut base_y, mut top_y) = (lo - tuning::world::BUILDING_SKIRT_M, hi + buildings.ground_lift_m + b.height);
+            // (`--no-kit-prisms` off) the kit's drawn floor and top: down to the lower of
+            // the drawn floor and the ground's skirt, up to the drawn top
+            if let Some(&(floor, top)) = spans.get(&id).filter(|s| s.0.is_finite() && s.1 > s.0) {
+                base_y = base_y.min(floor);
+                top_y = top;
+            }
             tri_out.clear();
             ear.earcut(ring.iter().map(|p| [p[0], p[1]]), &[] as &[u32], &mut tri_out);
             if tri_out.is_empty() {
@@ -848,7 +933,29 @@ pub fn cook_tile(key: TileKey, ground: &dyn GroundProvider, buildings: &Building
             add_surface_colliders(&mut colliders, list, [cx, cz], group);
         }
     }
-    BuiltTile { key, colliders, building_colliders, heights, prisms: Arc::new(prisms), cook_ms: t.elapsed().as_secs_f64() * 1e3, triangles }
+    // the drawn solids: the landmarks' meshes (WORLD, walls flagged) and the boxes (props, kit parts)
+    if !solids.triangles.is_empty() {
+        triangles += solids.triangles.len();
+        let first = colliders.len();
+        add_surface_colliders(&mut colliders, &solids.triangles, [cx, cz], layer::WORLD);
+        for c in &mut colliders[first..] {
+            c.user_data = crate::solids::solid_user_data(None);
+        }
+    }
+    colliders.extend(crate::solids::box_colliders(&solids.boxes, &solids.box_source, [cx, cz], tuning::world::BUILDING_FRICTION));
+    BuiltTile {
+        key,
+        colliders,
+        building_colliders,
+        heights,
+        prisms: Arc::new(prisms),
+        cook_ms: t.elapsed().as_secs_f64() * 1e3,
+        triangles,
+        solid_boxes: solids.boxes.len(),
+        solid_triangles: solids.triangles.len(),
+        solid_source_ms: solids.source_ms.clone(),
+        incomplete: solids.incomplete,
+    }
 }
 
 struct Queue {
@@ -944,6 +1051,8 @@ impl Drop for TileCooker {
 
 struct Resident {
     colliders: Vec<ColliderHandle>,
+    /// Cooked before a late solid source was ready (`BuiltTile::incomplete`).
+    incomplete: bool,
     /// (`BuildingSet::separate`) each building's prism collider.
     buildings: Vec<(u32, ColliderHandle)>,
     heights: Arc<TileHeights>,
@@ -963,6 +1072,14 @@ pub struct StreamStats {
     /// Longest single tile insertion / removal on the owner thread.
     pub insert_ms_max: f64,
     pub remove_ms_max: f64,
+    /// Solid boxes (props, kit parts) in the tiles inserted (solids.rs).
+    pub solid_boxes_inserted: usize,
+    /// The drawn solids' triangles in the tiles inserted, and the cook time
+    /// each solid source took over them (ms, `BuildingSet::solids` order).
+    pub solid_triangles_inserted: usize,
+    pub solid_source_ms: Vec<f64>,
+    /// Tiles cooked again and swapped in once a late solid source was ready.
+    pub tiles_refreshed: usize,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1024,6 +1141,10 @@ pub struct CollisionWorld {
     /// The open buildings' outlines and lowest floors: inside one the building owns the
     /// ground (its storey below the terrain on a sloping lot; `open_ground_at`).
     open_ground: Vec<(u32, Vec<[f64; 2]>, f64)>,
+    /// Resident tiles asked to be cooked again now that a late solid source is ready.
+    refreshing: HashSet<TileKey>,
+    /// Those cooked again, waiting to be swapped in (out of `pending`, which drops resident keys).
+    refreshed: Vec<BuiltTile>,
 }
 
 /// A freestanding box whose pose can change without recooking its city tile.
@@ -1162,13 +1283,13 @@ impl CollisionWorld {
             })
             .expect("spawn tile graveyard");
         let multi_level = ground.multi_level();
-        Self { walking_bodies: Default::default(), dog_bodies: Default::default(), contact_traffic: Default::default(), physics, ground, buildings, cooker: Some(cooker), feed: None, resident: HashMap::new(), requested: HashSet::new(), pending: vec![], stats: StreamStats::default(), insert_per_pump: 1, lockstep: false, step_wait_ms_max: 0.0, step_waits: 0, graveyard: Some(graveyard), multi_level, harbour: None, open: HashMap::new(), open_ground: Vec::new() }
+        Self { walking_bodies: Default::default(), dog_bodies: Default::default(), contact_traffic: Default::default(), physics, ground, buildings, cooker: Some(cooker), feed: None, resident: HashMap::new(), requested: HashSet::new(), pending: vec![], stats: StreamStats::default(), insert_per_pump: 1, lockstep: false, step_wait_ms_max: 0.0, step_waits: 0, graveyard: Some(graveyard), multi_level, harbour: None, open: HashMap::new(), open_ground: Vec::new(), refreshing: HashSet::new(), refreshed: Vec::new() }
     }
 
     /// a world whose tiles come from a shared feed (no threads of its own).
     pub fn fed(ground: Arc<dyn GroundProvider>, buildings: Arc<BuildingSet>, feed: Arc<dyn TileFeed>) -> Self {
         let multi_level = ground.multi_level();
-        Self { walking_bodies: Default::default(), dog_bodies: Default::default(), contact_traffic: Default::default(), physics: new_physics(&buildings.decks), ground, buildings, cooker: None, feed: Some(feed), resident: HashMap::new(), requested: HashSet::new(), pending: vec![], stats: StreamStats::default(), insert_per_pump: 1, lockstep: false, step_wait_ms_max: 0.0, step_waits: 0, graveyard: None, multi_level, harbour: None, open: HashMap::new(), open_ground: Vec::new() }
+        Self { walking_bodies: Default::default(), dog_bodies: Default::default(), contact_traffic: Default::default(), physics: new_physics(&buildings.decks), ground, buildings, cooker: None, feed: Some(feed), resident: HashMap::new(), requested: HashSet::new(), pending: vec![], stats: StreamStats::default(), insert_per_pump: 1, lockstep: false, step_wait_ms_max: 0.0, step_waits: 0, graveyard: None, multi_level, harbour: None, open: HashMap::new(), open_ground: Vec::new(), refreshing: HashSet::new(), refreshed: Vec::new() }
     }
 
     /// (x, z, y) is where a deck runs under the ground (a subway station: `Decks::underground`).
@@ -1265,6 +1386,7 @@ impl CollisionWorld {
                 self.pending.push(b);
             }
         }
+        self.refresh_incomplete((center.x, center.z));
         // Nearest first.
         self.pending.sort_by(|a, b| b.key.distance_to(center.x, center.z).partial_cmp(&a.key.distance_to(center.x, center.z)).unwrap());
         let mut inserted = 0;
@@ -1345,6 +1467,7 @@ impl CollisionWorld {
                 self.pending.push(b);
             }
         }
+        self.refresh_incomplete(c);
         if !self.lockstep {
             self.canonical_move(c);
         }
@@ -1410,6 +1533,54 @@ impl CollisionWorld {
                 return Some(b);
             }
             self.pending.push(b);
+        }
+    }
+
+    /// Tiles cooked before a late solid source (the props) was ready, cooked
+    /// again once it is and swapped in whole, one per pump (the old tile's
+    /// colliders out, the new one's in, in the same pump: no frame without
+    /// ground). Only a world with its own cookers whose late gate is open
+    /// (`BuildingSet::open_late_solids`); a lockstep world shuts the gate.
+    fn refresh_incomplete(&mut self, c: (f64, f64)) {
+        if self.lockstep {
+            self.buildings.late_gate.store(false, Ordering::Relaxed);
+            return;
+        }
+        if self.cooker.is_none() || !self.buildings.late_gate.load(Ordering::Relaxed) {
+            return;
+        }
+        let resident = &self.resident;
+        self.refreshing.retain(|k| resident.contains_key(k));
+        let mut i = 0;
+        while i < self.pending.len() {
+            if self.refreshing.contains(&self.pending[i].key) {
+                self.refreshed.push(self.pending.swap_remove(i));
+            } else {
+                i += 1;
+            }
+        }
+        let resident = &self.resident;
+        self.refreshed.retain(|b| resident.contains_key(&b.key));
+        if let Some(b) = self.refreshed.pop() {
+            self.refreshing.remove(&b.key);
+            self.remove_tile(b.key);
+            self.insert(b);
+            self.stats.tiles_refreshed += 1;
+        }
+        if self.refreshing.len() < REFRESH_IN_FLIGHT {
+            // (a tile whose sources are not all in yet waits: no cook again for nothing)
+            let mut due: Vec<TileKey> = self
+                .resident
+                .iter()
+                .filter(|(k, r)| r.incomplete && !self.refreshing.contains(k) && self.buildings.solids_ready_for(**k))
+                .map(|(k, _)| *k)
+                .collect();
+            due.sort_by(|a, b| canonical(a, b, c));
+            let ask: Vec<TileKey> = due.into_iter().take(REFRESH_IN_FLIGHT - self.refreshing.len()).collect();
+            if let (Some(cooker), false) = (&self.cooker, ask.is_empty()) {
+                self.refreshing.extend(ask.iter().copied());
+                cooker.request(&ask, c);
+            }
         }
     }
 
@@ -1543,7 +1714,15 @@ impl CollisionWorld {
         self.stats.triangles_resident += b.triangles;
         self.stats.cook_ms_total += b.cook_ms;
         self.stats.cook_ms_max = self.stats.cook_ms_max.max(b.cook_ms);
-        self.resident.insert(b.key, Resident { colliders: handles, buildings, heights: b.heights, prisms: b.prisms });
+        self.stats.solid_boxes_inserted += b.solid_boxes;
+        self.stats.solid_triangles_inserted += b.solid_triangles;
+        if self.stats.solid_source_ms.len() < b.solid_source_ms.len() {
+            self.stats.solid_source_ms.resize(b.solid_source_ms.len(), 0.0);
+        }
+        for (a, m) in self.stats.solid_source_ms.iter_mut().zip(&b.solid_source_ms) {
+            *a += m;
+        }
+        self.resident.insert(b.key, Resident { colliders: handles, incomplete: b.incomplete, buildings, heights: b.heights, prisms: b.prisms });
         self.stats.insert_ms_max = self.stats.insert_ms_max.max(t.elapsed().as_secs_f64() * 1e3);
     }
 
@@ -1943,6 +2122,95 @@ impl CollisionWorld {
                 }
             }
         }
+    }
+
+    /// What a collider is, for a report (the play bench's stall probe):
+    /// `drawn_solid_box` (a prop's, a kit part's or a parked car's box,
+    /// solids.rs), `drawn_solid_mesh` (a landmark's mesh), `terrain`, `street`
+    /// (walkable paving and decks), `prism`, `vehicle`, else `barrier` (kerb
+    /// faces, structure and deck barriers).
+    pub fn collider_kind(&self, h: ColliderHandle) -> &'static str {
+        let Some(c) = self.physics.colliders.get(h) else { return "gone" };
+        let m = c.collision_groups().memberships;
+        if crate::solids::is_solid(c.user_data) {
+            if c.shape().as_compound().is_some() { "drawn_solid_box" } else { "drawn_solid_mesh" }
+        } else if c.shape().as_heightfield().is_some() {
+            "terrain"
+        } else if m.contains(layer::STREET) {
+            "street"
+        } else if m.contains(layer::VEHICLE) {
+            "vehicle"
+        } else if c.friction() == tuning::world::BUILDING_FRICTION {
+            "prism"
+        } else {
+            "barrier"
+        }
+    }
+
+    /// The solid source a drawn solid's collider came from (`SolidSource::name`).
+    pub fn solid_source_name(&self, h: ColliderHandle) -> Option<&'static str> {
+        let c = self.physics.colliders.get(h)?;
+        self.buildings.solids.get(crate::solids::solid_source(c.user_data)?).map(|s| s.name())
+    }
+
+    /// The box of a drawn solid's compound collider `h` the ray from `origin`
+    /// along `dir` meets first within `max`: its centre, half extents and yaw
+    /// (its local +Z turned about +Y the three.js way).
+    pub fn solid_box_hit(&self, h: ColliderHandle, origin: DVec3, dir: DVec3, max: f64) -> Option<([f64; 3], [f64; 3], f64)> {
+        let c = self.physics.colliders.get(h)?;
+        let compound = c.shape().as_compound()?;
+        let ray = Ray::new(Vector::new(origin.x as f32, origin.y as f32, origin.z as f32), Vector::new(dir.x as f32, dir.y as f32, dir.z as f32));
+        let mut best: Option<(f32, Pose, &SharedShape)> = None;
+        for (pose, shape) in compound.shapes() {
+            let at = *c.position() * *pose;
+            if let Some(t) = shape.cast_ray(&at, &ray, max as f32, true)
+                && best.as_ref().is_none_or(|b| t < b.0)
+            {
+                best = Some((t, at, shape));
+            }
+        }
+        let (_, at, shape) = best?;
+        let half = shape.as_cuboid()?.half_extents;
+        let z = at.rotation * Vector::Z;
+        Some(([at.translation.x as f64, at.translation.y as f64, at.translation.z as f64], [half.x as f64, half.y as f64, half.z as f64], (z.x as f64).atan2(z.z as f64)))
+    }
+
+    /// The boxes of the drawn solids' compound colliders whose bounds meet the
+    /// box `centre` +- `half` (a report: what holds a stalled body): each one's
+    /// collider, centre, half extents and yaw (`solid_box_hit`).
+    pub fn solid_boxes_near(&self, centre: DVec3, half: DVec3) -> Vec<(ColliderHandle, [f64; 3], [f64; 3], f64)> {
+        let (lo, hi) = (centre - half, centre + half);
+        let bounds = Aabb::new(Vector::new(lo.x as f32, lo.y as f32, lo.z as f32), Vector::new(hi.x as f32, hi.y as f32, hi.z as f32));
+        let mut out = vec![];
+        for (h, c) in self.physics.intersect_aabb_conservative(bounds, QueryFilter::default()) {
+            let Some(compound) = c.shape().as_compound().filter(|_| crate::solids::is_solid(c.user_data)) else { continue };
+            for (pose, shape) in compound.shapes() {
+                let at = *c.position() * *pose;
+                let Some(cuboid) = shape.as_cuboid() else { continue };
+                if !shape.compute_aabb(&at).intersects(&bounds) {
+                    continue;
+                }
+                let z = at.rotation * Vector::Z;
+                let e = cuboid.half_extents;
+                out.push((h, [at.translation.x as f64, at.translation.y as f64, at.translation.z as f64], [e.x as f64, e.y as f64, e.z as f64], (z.x as f64).atan2(z.z as f64)));
+            }
+        }
+        out
+    }
+
+    /// Every collider whose bounds meet the box `centre` +- `half` (a report:
+    /// what holds a stalled body): its handle, its kind (`collider_kind`), its
+    /// solid source if any, and its bounds (min, max).
+    pub fn colliders_near(&self, centre: DVec3, half: DVec3) -> Vec<(ColliderHandle, &'static str, Option<&'static str>, [f64; 3], [f64; 3])> {
+        let (lo, hi) = (centre - half, centre + half);
+        let bounds = Aabb::new(Vector::new(lo.x as f32, lo.y as f32, lo.z as f32), Vector::new(hi.x as f32, hi.y as f32, hi.z as f32));
+        self.physics
+            .intersect_aabb_conservative(bounds, QueryFilter::default())
+            .filter_map(|(h, c)| {
+                let b = c.compute_aabb();
+                b.intersects(&bounds).then(|| (h, self.collider_kind(h), self.solid_source_name(h), [b.mins.x, b.mins.y, b.mins.z].map(f64::from), [b.maxs.x, b.maxs.y, b.maxs.z].map(f64::from)))
+            })
+            .collect()
     }
 
     /// A ray against the given layers. `exclude` skips a body (the driven car).

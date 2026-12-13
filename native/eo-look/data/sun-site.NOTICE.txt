@@ -1,0 +1,14 @@
+sun-site.json - the place the sun is computed for (--real-sun, eo-look ephemeris.rs)
+
+Written for this repository from:
+- The site: San Francisco's conventional coordinate, 37.7749 N 122.4194 W,
+  the point the old constants in sun.rs used; its height (sea level) is not
+  read.
+- The time zone: Pacific standard time, UTC-8 (15 U.S.C. 261; 49 CFR 71.10),
+  and daylight time from the second Sunday of March to the first Sunday of
+  November at 2:00 local (15 U.S.C. 260a, as amended by the Energy Policy Act
+  of 2005, sec. 110). United States law: public domain (a work of the United
+  States Government, 17 U.S.C. 105).
+Licence: Apache-2.0 (this table), as the repository.
+
+Read by: eo-look ephemeris.rs.

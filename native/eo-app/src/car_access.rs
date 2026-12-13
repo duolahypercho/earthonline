@@ -89,7 +89,7 @@ impl CarAccess {
             }
         }
         let Some(transfer) = &self.boarding else { return player.advance(world, &input, dt) };
-        player.clear_vehicle_toggle();
+        player.clear_pending_taps();
         let steps = player.advance(world, &crate::boarding::hold(), dt);
         if transfer.expired(player) {
             transfer.finish(player, world);
@@ -126,9 +126,9 @@ impl CarAccess {
             // no animated transfer: F enters or leaves the car at once, as without the switch.
             return player.advance(world, &input, dt);
         };
-        input.vehicle_toggle = false;
-        player.clear_vehicle_toggle();
         let Some(body) = body else {
+            input.vehicle_toggle = false;
+            player.clear_vehicle_toggle();
             self.active = None;
             return player.advance(world, &input, dt);
         };
@@ -141,6 +141,7 @@ impl CarAccess {
             handbrake: true,
             ..Default::default()
         };
+        player.clear_pending_taps();
         let steps = player.advance(world, &hold, dt);
         let duration = body.rig.seconds(transfer.clip);
         if transfer.elapsed(player.ticks) >= duration {

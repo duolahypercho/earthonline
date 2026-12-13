@@ -62,13 +62,22 @@ fn ramp_level_approved() -> bool {
     eo_data::standards::deviation("signal-arm-ramp-junction-level").is_ok()
 }
 
+/// Sentinel atlas legend for the Caltrans US-101 green guide sign (`bayshore_hairball` Pin ⑥).
+pub const HWY_101_NORTH_LEGEND: &str = "HWY:101 NORTH RIGHT LANE";
+/// Sentinel atlas legend for the CA MUTCD W12-2 yellow low-clearance diamond (`bayshore_hairball` Pin ⑥).
+pub const CLR_15_5_LEGEND: &str = "CLR:15'-5\"";
+
 /// Whether a junction is on a State route: one of its approaches is a road the data marks as
 /// one (`eo_data::standards::is_sf_state_route`: the trunk and motorway ways, Sloat and Skyline
-/// Boulevards; the standards' `stateHighwaysInSF`).
+/// Boulevards; the standards' `stateHighwaysInSF`). Under `--streetscape`, The Embarcadero's
+/// waterfront curved verdigris mast arms (`embarcadero_mission` Pin ③) also take rising arms.
 pub fn on_state_route(street: &eo_street::StreetWorld, node: &Node) -> bool {
     node.approaches.iter().any(|a| {
         let seg = &street.city.segments[street.plan.entries[a.entry].road];
         let hw = seg.highway.trim();
+        if street.o.streetscape && seg.street_name == "The Embarcadero" {
+            return true;
+        }
         // (`--no-ramp-level` off) a freeway ramp (`*_link`) does not make its junction a State
         // route's: the junction's own streets do
         eo_data::standards::is_sf_state_route(hw, &seg.street_name) && !(ramp_level() && hw.ends_with("_link") && ramp_level_approved())
@@ -522,6 +531,369 @@ fn circular_mean(a: &[f64]) -> f64 {
 /// A mast arm's prop: `variant` 0 a level arm, else 1 + its [`ArmClass`] row (it rises).
 fn arm_prop(a: &Arm) -> Prop {
     Prop { model: Model::MastArm, pos: [a.x, a.y, a.z], yaw: a.yaw, scale: [a.length as f32, 1.0, 1.0], variant: a.class.map_or(0, |c| c as u16 + 1), live: Live::None }
+}
+
+/// Plan regional `eo-streetscape` traffic signal poles, mast arms, and heads for 128 m tile `key`
+/// directly from [`eo_data::street_contract::SignalHeadSpec`] emitted by `eo-streetscape`.
+///
+/// Supports all three regional placement styles cleanly:
+/// - [`SignalPlacementStyle::FarSideMastArm`] (US): tall mast pole (`variant = 1`) + cantilevered
+///   [`Model::MastArm`] + overhead mast-mounted [`Model::SignalHead`] (`variant = 1`).
+/// - [`SignalPlacementStyle::NearSidePole`] (EU / UN Vienna / NL / UK): near-side pole
+///   (`variant = 0`, no mast arm) + pole-mounted [`Model::SignalHead`] (`variant = 2`).
+/// - [`SignalPlacementStyle::HorizontalOverhead`] (JP MLIT): tall mast pole (`variant = 1`) +
+///   [`Model::MastArm`] + horizontal-aspect overhead [`Model::SignalHead`] (`variant = 1`).
+pub fn plan_streetscape_signals(w: &PropsWorld, key: (i32, i32)) -> Vec<Prop> {
+    if !w.street.o.streetscape {
+        return Vec::new();
+    }
+    let heads = w.street.streetscape_signal_heads(key);
+    plan_streetscape_signal_specs(w, &heads)
+}
+
+/// Like [`plan_streetscape_signals`], skipping any pole within `28.0 m` of a signalized
+/// junction already planned by SF's surveyed `w.signal_nodes` in the 3x3 tile neighborhood
+/// so calibrated SF intersections never receive duplicate poles while uncovered junctions
+/// and worldwide cities get full regional signal hardware.
+#[allow(dead_code)]
+pub(crate) fn plan_streetscape_signals_uncovered(w: &PropsWorld, key: (i32, i32)) -> Vec<Prop> {
+    let mut props = Vec::new();
+    let mut fittings = Vec::new();
+    plan_streetscape_signals_uncovered_with(w, key, &mut props, &mut fittings);
+    props
+}
+
+/// Like [`plan_streetscape_signals_uncovered`], also emitting overhead green street-name blades
+/// (`Fitting::NameSign`) on every uncovered mast arm (`embarcadero_mission` Pin ③).
+pub(crate) fn plan_streetscape_signals_uncovered_with(
+    w: &PropsWorld,
+    key: (i32, i32),
+    out_props: &mut Vec<Prop>,
+    out_fittings: &mut Vec<Fitting>,
+) {
+    if !w.street.o.streetscape {
+        return;
+    }
+    let heads = w.street.streetscape_signal_heads(key);
+    if heads.is_empty() {
+        return;
+    }
+    let mut existing_nodes: Vec<P2> = Vec::new();
+    for dj in -1..=1 {
+        for di in -1..=1 {
+            if let Some(nodes) = w.signal_nodes.get(&(key.0 + di, key.1 + dj)) {
+                for &ni in nodes {
+                    if let Some(n) = w.street.plan.nodes.get(ni as usize) {
+                        existing_nodes.push(n.position);
+                    }
+                }
+            }
+        }
+    }
+    if existing_nodes.is_empty() {
+        plan_streetscape_signal_specs_with(w, &heads, out_props, out_fittings);
+        return;
+    }
+    let filtered: Vec<_> = heads
+        .into_iter()
+        .filter(|h| {
+            !existing_nodes
+                .iter()
+                .any(|c| (c[0] - h.pole_pos_3d[0]).hypot(c[1] - h.pole_pos_3d[2]) <= 28.0)
+        })
+        .collect();
+    plan_streetscape_signal_specs_with(w, &filtered, out_props, out_fittings);
+}
+
+/// Determine the overhead green street-name blade legend for a mast arm at `pos` whose
+/// traffic faces along `facing_u` (`[sin(yaw), cos(yaw)]`): pick the named street passing
+/// within 32 m whose axis is most nearly square to `facing_u` (`|dot| < cos(30 deg)`).
+fn cross_street_legend_at(w: &PropsWorld, pos: P2, facing_u: P2) -> Option<String> {
+    let tk = eo_street::tile_key(pos[0], pos[1]);
+    let mut best: Option<(f64, String)> = None;
+    let cos30 = (30.0 * DEG).cos();
+    for dz in -1..=1 {
+        for dx in -1..=1 {
+            let Some(tile) = w.street.tiles.get(&(tk.0 + dx, tk.1 + dz)) else { continue };
+            for &(ei, _) in &tile.spans {
+                let e = &w.street.plan.entries[ei as usize];
+                if e.structure_leg.is_some() || e.points.len() < 2 {
+                    continue;
+                }
+                let name = &w.street.city.segments[e.road].street_name;
+                let Some(legend) = crate::sign_atlas::normalize_street_legend(name) else {
+                    continue;
+                };
+                let Some((s, _, lat)) = crate::project(e, pos[0], pos[1]) else { continue };
+                let d = lat.abs();
+                if d > e.half + 24.0 {
+                    continue;
+                }
+                let f = crate::station_at(e, s, false);
+                let dot = (f.tx * facing_u[0] + f.tz * facing_u[1]).abs();
+                if dot >= cos30 {
+                    continue;
+                }
+                let score = dot * 10.0 + d * 0.1;
+                if best.as_ref().is_none_or(|b| score < b.0) {
+                    best = Some((score, legend));
+                }
+            }
+        }
+    }
+    best.map(|(_, l)| l)
+}
+
+/// Pure regional signal hardware layout derived strictly from a `StreetContract`
+/// [`eo_data::street_contract::SignalHeadSpec`] (zero hardcoded city-name checks):
+/// - US MUTCD (`FarSideMastArm`): tall mast pole + mast arm + vertical overhead head (`[0, 1, 2]` R-Y-G)
+/// - UN Vienna / EU & UK TSRGD (`NearSidePole`): near-side pole, no mast arm, vertical pole head (`[0, 1, 2]` R-Y-G)
+/// - Japan MLIT (`HorizontalOverhead` + `VehicleHorizontal3`): tall mast pole + mast arm + horizontal
+///   overhead head (`[2, 1, 0]` Green-left / Yellow-center / Red-right)
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RegionalSignalLayout {
+    pub is_mast: bool,
+    pub has_mast_arm: bool,
+    pub head_variant: u16,
+    pub head_scale: [f32; 3],
+    pub lens_order: [u8; 3],
+}
+
+/// Resolve [`RegionalSignalLayout`] purely from `spec` (`placement`, `kind`, `arm_length_m`, `lens_order`).
+pub fn regional_signal_layout(spec: &eo_data::street_contract::SignalHeadSpec) -> RegionalSignalLayout {
+    use eo_data::standards::SignalPlacementStyle;
+    use eo_data::street_contract::SignalHeadKind;
+
+    let is_mast = matches!(
+        spec.placement,
+        SignalPlacementStyle::FarSideMastArm | SignalPlacementStyle::HorizontalOverhead
+    ) && spec.arm_length_m > 0.3;
+    let has_mast_arm = is_mast;
+    let (head_variant, head_scale, lens_order) = match spec.kind {
+        SignalHeadKind::PedCountdown => (0u16, [1.0; 3], [0, 1, 2]),
+        SignalHeadKind::VehicleHorizontal3 => {
+            // JP MLIT horizontal 3-lens overhead head (Green-left [2], Yellow-center [1], Red-right [0]).
+            let lo = if spec.lens_order == [0, 0, 0] { [2, 1, 0] } else { spec.lens_order };
+            (1u16, [1.25, 0.72, 1.0], lo)
+        }
+        SignalHeadKind::VehicleVertical3
+        | SignalHeadKind::ProtectedArrow4
+        | SignalHeadKind::BikeHead
+        | SignalHeadKind::TransitBar
+        | SignalHeadKind::RampMeter2 => {
+            let v: u16 = match spec.placement {
+                SignalPlacementStyle::NearSidePole => 2,
+                SignalPlacementStyle::FarSideMastArm | SignalPlacementStyle::HorizontalOverhead => {
+                    if spec.arm_length_m > 0.3 { 1 } else { 0 }
+                }
+            };
+            let sc = match spec.kind {
+                SignalHeadKind::BikeHead | SignalHeadKind::RampMeter2 => [0.75, 0.75, 0.75],
+                SignalHeadKind::ProtectedArrow4 => [1.0, 1.25, 1.0],
+                _ => [1.0; 3],
+            };
+            let lo = if spec.lens_order == [0, 0, 0] { [0, 1, 2] } else { spec.lens_order };
+            (v, sc, lo)
+        }
+    };
+    RegionalSignalLayout {
+        is_mast,
+        has_mast_arm,
+        head_variant,
+        head_scale,
+        lens_order,
+    }
+}
+
+/// Convert a slice of [`eo_data::street_contract::SignalHeadSpec`] into regional `Prop` hardware.
+pub fn plan_streetscape_signal_specs(
+    w: &PropsWorld,
+    heads: &[eo_data::street_contract::SignalHeadSpec],
+) -> Vec<Prop> {
+    let mut props = Vec::new();
+    let mut fittings = Vec::new();
+    plan_streetscape_signal_specs_with(w, heads, &mut props, &mut fittings);
+    props
+}
+
+fn plan_streetscape_signal_specs_with(
+    w: &PropsWorld,
+    heads: &[eo_data::street_contract::SignalHeadSpec],
+    out: &mut Vec<Prop>,
+    fittings: &mut Vec<Fitting>,
+) {
+    use eo_data::standards::SignalPlacementStyle;
+    use eo_data::street_contract::SignalHeadKind;
+    use std::collections::BTreeMap;
+
+    if heads.is_empty() {
+        return;
+    }
+
+    // Group signal heads sharing one physical pole (quantized to 0.25 m) so each pole emits
+    // one `SignalPole` (+ one `MastArm` per distinct arm direction).
+    // Grade-separated (`level_id != 0`) signal heads stay in the `StreetContract` for `eo-sim`,
+    // but their decks are not drawn on the ground street tiles (`eo-structures` owns them, at
+    // its own deck heights): a pole seated at the contract's solved deck height would hang in
+    // the air over the ground street, so only ground-level heads become props.
+    let mut by_pole: BTreeMap<(i8, i64, i64), Vec<&eo_data::street_contract::SignalHeadSpec>> =
+        BTreeMap::new();
+    for h in heads.iter().filter(|h| h.level_id == 0) {
+        let qx = (h.pole_pos_3d[0] * 4.0).round() as i64;
+        let qz = (h.pole_pos_3d[2] * 4.0).round() as i64;
+        by_pole.entry((h.level_id, qx, qz)).or_default().push(h);
+    }
+
+    for ((_, _, _), group) in by_pole {
+        let first = group[0];
+        let px = first.pole_pos_3d[0];
+        let pz = first.pole_pos_3d[2];
+        let base_y = w.ground(px, pz);
+
+        let is_mast = group.iter().any(|h| {
+            matches!(
+                h.placement,
+                SignalPlacementStyle::FarSideMastArm | SignalPlacementStyle::HorizontalOverhead
+            ) && h.arm_length_m > 0.3
+        });
+
+        let mut max_head_rel_y = if is_mast { 5.5_f64 } else { 2.8_f64 };
+        let mut arm_tip: Option<(f64, f64, f64, f64)> = None; // (dist, hx, hz, rel_y)
+
+        for h in &group {
+            let rel_y = (h.head_pos_3d[1] - h.pole_pos_3d[1]).max(if is_mast { 4.8 } else { 2.3 });
+            max_head_rel_y = max_head_rel_y.max(rel_y);
+            if h.arm_length_m > 0.3
+                && matches!(
+                    h.placement,
+                    SignalPlacementStyle::FarSideMastArm | SignalPlacementStyle::HorizontalOverhead
+                )
+            {
+                let dx = h.head_pos_3d[0] - px;
+                let dz = h.head_pos_3d[2] - pz;
+                let dist = dx.hypot(dz).max(h.arm_length_m);
+                if arm_tip.is_none_or(|a| dist > a.0) {
+                    arm_tip = Some((dist, h.head_pos_3d[0], h.head_pos_3d[2], rel_y));
+                }
+            }
+        }
+
+        let pole_height = (max_head_rel_y + if is_mast { 0.65 } else { 0.40 }).max(3.0);
+        out.push(Prop {
+            model: Model::SignalPole,
+            pos: [px, base_y, pz],
+            yaw: 0.0,
+            scale: [1.0, pole_height as f32, 1.0],
+            variant: u16::from(is_mast),
+            live: Live::None,
+        });
+
+        if let Some((arm_len, tx, tz, arm_rel_y)) = arm_tip {
+            let dx = tx - px;
+            let dz = tz - pz;
+            let arm_yaw = if dx.hypot(dz) > 1e-4 {
+                (-dz).atan2(dx)
+            } else {
+                first.face_yaw_rad
+            };
+            let full_len = arm_len + 0.30;
+            let arm_y = base_y + arm_rel_y + 0.35;
+            out.push(Prop {
+                model: Model::MastArm,
+                pos: [px, arm_y, pz],
+                yaw: arm_yaw,
+                scale: [full_len as f32, 1.0, 1.0],
+                variant: 0,
+                live: Live::None,
+            });
+            // Mount an overhead green street-name blade (`Fitting::NameSign`) on the clearest
+            // free stretch of this mast arm (`embarcadero_mission` Pin ③).
+            let facing = group
+                .iter()
+                .find(|h| !matches!(h.kind, SignalHeadKind::PedCountdown))
+                .map_or(first.face_yaw_rad, |h| h.face_yaw_rad);
+            let facing_u = [facing.sin(), facing.cos()];
+            if let Some(legend) = cross_street_legend_at(w, [px, pz], facing_u) {
+                let u = [arm_yaw.cos(), -arm_yaw.sin()];
+                let mut cuts: Vec<(f64, f64)> = vec![
+                    (f64::NEG_INFINITY, 0.45),
+                    (full_len - 0.12, f64::INFINITY),
+                ];
+                for h in &group {
+                    if matches!(h.kind, SignalHeadKind::PedCountdown) {
+                        continue;
+                    }
+                    let vx = h.head_pos_3d[0] - px;
+                    let vz = h.head_pos_3d[2] - pz;
+                    let along = vx * u[0] + vz * u[1];
+                    if (vx * u[1] - vz * u[0]).abs() < 0.8 && (-0.05..=full_len + 0.05).contains(&along) {
+                        cuts.push((along - 0.38, along + 0.38));
+                    }
+                }
+                cuts.sort_by(|a, b| a.0.total_cmp(&b.0));
+                let mut best_gap: Option<[f64; 2]> = None;
+                let mut reach = f64::NEG_INFINITY;
+                for (c0, c1) in cuts {
+                    if c0 > reach && best_gap.is_none_or(|b| c0 - reach > b[1] - b[0]) {
+                        best_gap = Some([reach, c0]);
+                    }
+                    reach = reach.max(c1);
+                }
+                if let Some(gap) = best_gap.filter(|g| g[1] - g[0] > 0.85) {
+                    fittings.push(Fitting::NameSign {
+                        arm: [px, arm_y, pz],
+                        yaw: arm_yaw,
+                        gap,
+                        facing,
+                        legend,
+                    });
+                }
+            }
+        }
+
+        let node_xz = [px, pz];
+        for h in group {
+            let layout = regional_signal_layout(h);
+            let rel_y = (h.head_pos_3d[1] - h.pole_pos_3d[1]).max(if is_mast { 4.8 } else { 2.3 });
+            let hx = h.head_pos_3d[0];
+            let hz = h.head_pos_3d[2];
+            let bearing = (h.face_yaw_rad + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU);
+            match h.kind {
+                SignalHeadKind::PedCountdown => {
+                    out.push(Prop {
+                        model: Model::PedHead,
+                        pos: [hx, base_y + rel_y, hz],
+                        yaw: h.face_yaw_rad,
+                        scale: layout.head_scale,
+                        variant: layout.head_variant,
+                        live: Live::Pedestrian {
+                            node: node_xz,
+                            bearing,
+                            length_m: 12.0,
+                        },
+                    });
+                }
+                SignalHeadKind::VehicleHorizontal3
+                | SignalHeadKind::VehicleVertical3
+                | SignalHeadKind::ProtectedArrow4
+                | SignalHeadKind::BikeHead
+                | SignalHeadKind::TransitBar
+                | SignalHeadKind::RampMeter2 => {
+                    out.push(Prop {
+                        model: Model::SignalHead,
+                        pos: [hx, base_y + rel_y, hz],
+                        yaw: h.face_yaw_rad,
+                        scale: layout.head_scale,
+                        variant: layout.head_variant,
+                        live: Live::Vehicle {
+                            node: node_xz,
+                            bearing,
+                        },
+                    });
+                }
+            }
+        }
+    }
 }
 
 /// Plan one signalised junction and append its props.
@@ -1163,6 +1535,10 @@ pub fn name_sign_legends(street: &eo_street::StreetWorld) -> Vec<String> {
     for node in street.plan.nodes.iter().filter(|n| n.signalised()) {
         out.extend((0..node.approaches.len()).filter_map(|li| cross_street_legend(street, node, li)));
     }
+    if street.o.streetscape {
+        out.push(HWY_101_NORTH_LEGEND.into());
+        out.push(CLR_15_5_LEGEND.into());
+    }
     out.sort();
     out.dedup();
     out
@@ -1424,7 +1800,15 @@ fn name_signs(w: &PropsWorld, node: &Node, np: &mut NodePlan, h: &H) {
             })
             .collect();
         let Some(&(_, facing)) = on.first() else { continue };
-        let Some(legend) = cross_street_legend(&w.street, node, a.leg) else { continue };
+        let Some(legend) = cross_street_legend(&w.street, node, a.leg).or_else(|| {
+            w.street
+                .o
+                .streetscape
+                .then(|| cross_street_legend_at(w, [a.x, a.z], [facing.sin(), facing.cos()]))
+                .flatten()
+        }) else {
+            continue;
+        };
         let mut cuts: Vec<(f64, f64)> = on.iter().map(|(x, _)| (x - head_half_w - 0.1, x + head_half_w + 0.1)).collect();
         cuts.push((f64::NEG_INFINITY, ROOT_CLEAR_M));
         cuts.push((a.length - TIP_CLEAR_M, f64::INFINITY));

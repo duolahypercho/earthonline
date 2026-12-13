@@ -24,6 +24,8 @@ png = "0.18.1"
 sha2 = "0.11.1"
 # lidar: yard_survey and lidar_survey read USGS 3DEP LAZ files (already locked in Cargo.lock via eo-hills)
 las = { version = "0.11.2", features = ["laz"] }
+# frontage: frontage_survey reads the USGS 3DEP 1 m DEM (eo-farshore's TiledRaster and UTM 10N projection)
+eo-farshore = { path = "../eo-farshore" }
 
 [[test]]
 name = "integration"

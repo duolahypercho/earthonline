@@ -71,12 +71,16 @@ fn main() {
     if let Some(on) = env_switch("EO_SCAN_GROUND_LEVEL") {
         eo_render::ground_level::set(on);
     }
+    // (`--one-ground`, on in the play look) `EO_SCAN_ONE_GROUND=1` / `0`; unset: off, as before
+    eo_street::StreetOptions::publish_street_fill().unwrap();
+    eo_data::one_ground::set(env_switch("EO_SCAN_ONE_GROUND").unwrap_or(false));
     println!(
-        "row-front-floor {}  front-walk-floor {}  front-yards {}  ground-level {}  ground plan x{}",
+        "row-front-floor {}  front-walk-floor {}  front-yards {}  ground-level {}  one-ground {}  ground plan x{}",
         eo_kit::pipeline::row_front_floor(),
         eo_street::grounding::front_walk_floor(),
         eo_street::grounding::front_yards(),
         eo_street::grounding::ground_level(),
+        eo_data::one_ground::on(),
         eo_data::groundscale::scale()
     );
     let paths = eo_data::DataPaths::discover().unwrap();

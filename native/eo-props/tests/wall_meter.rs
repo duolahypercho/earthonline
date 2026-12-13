@@ -16,6 +16,7 @@ fn make_world(
     surveyed_first: bool,
     facade_clutter: bool,
 ) -> PropsWorld {
+    let _switches = crate::furniture_switches();
     eo_props::furniture::set_surveyed_first(surveyed_first);
     eo_props::wall_meter::set_enabled(wall_meter_on);
     eo_props::wall_meter::set_facade_clutter_active(facade_clutter);

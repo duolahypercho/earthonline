@@ -1344,7 +1344,7 @@ pub fn harbour_floors(root: &std::path::Path, elevation: &eo_data::ElevationGrid
     let mut rings = load_pier_rings(root)?;
     let line_rings = load_pier_line_rings(root, &rings)?;
     rings.extend(line_rings);
-    let piers = plan_piers(&rings, &shore, &|x,z| elevation.sample(x,z), js.sea_level_y, js.shore.road_lift);
+    let piers = plan_piers(&rings, &shore, &|x,z| elevation.sample(x,z), js.sea_level_y, eo_data::one_ground::on_street(js.shore.road_lift));
     let mut triangles = Vec::new();
     for p in &piers { pier_top(p, |t| triangles.push(t.map(|v| v.map(|f| f as f32)))); }
     let lines = crate::floating_docks::load_pier_lines(root)?;

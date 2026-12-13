@@ -112,7 +112,7 @@ carries its sources under `meta.sources`.
 - **OpenStreetMap**: © OpenStreetMap contributors, Open Database License
   (ODbL) 1.0, https://www.openstreetmap.org/copyright. Used in
   `sf-city.json.gz`, `sf-lots-parks.json.gz`, `sf-parking-osm.json.gz`, `sf-lot-survey.json.gz`, `sf-garages.json.gz`,
-  `sf-map-citywide.json.gz`, `building-metadata/`, the [traffic stop controls](native/eo-data/data/sf-traffic-stops.NOTICE.txt)
+  `sf-map-citywide.json.gz`, `building-metadata/`, `sf-parcel-fronts-v1.bin.gz` (its road distances), the [traffic stop controls](native/eo-data/data/sf-traffic-stops.NOTICE.txt)
   and the [7th & Harrison underpass site](native/eo-props/data/underpass-7th-harrison.NOTICE.txt),
   and through the street grades of `native/assets/sf-decks-v1.json`.
   These are Derivative Databases of OpenStreetMap and
@@ -134,7 +134,12 @@ carries its sources under `meta.sources`.
   (`vqzx-t7c4`) and Blue Curb Spaces (`g69s-9jxr`), with the same regulations
   and meters, in `sf-parking.json.gz`, and the San Francisco
   Plant Finder (`vmnk-skih`; its sidewalk plants' type, bloom time, flower colour
-  and size) in `native/eo-props/data/sf-ground-plants-v1.json`.
+  and size) in `native/eo-props/data/sf-ground-plants-v1.json`, and the
+  Parcels - Active and Retired (`acdm-wktn`; the active lots' outlines and
+  property lines) in `sf-parcel-fronts-v1.bin.gz`, and the Analysis
+  Neighborhoods (`j2bu-swwd`) in `sf-frontage-areas-v1.json.gz`. The same
+  file carries the Planning Department's Historic Districts (`63x5-g3m4`),
+  public domain per the dataset's metadata.
 - **USDA Forest Service, Urban Tree Database** (`sf-tree-allometry.json`):
   McPherson, E. Gregory; van Doorn, Natalie S.; Peper, Paula J. 2016. Urban
   tree database. Fort Collins, CO: Forest Service Research Data Archive.
@@ -159,6 +164,7 @@ carries its sources under `meta.sources`.
 - **Golden Gate Park tree crowns** use Kyle Kristian Kabasares’s 2 m San Francisco height-above-ground raster, v1 (2025), derived from USGS 3DEP, under CC BY 4.0. The builder masks heights with SF Planning’s Urban Tree Canopy (PDDL 1.0) and the shipped park geometry, then segments and fits crown ellipses. [Height raster](https://doi.org/10.5281/zenodo.15443630) · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) · [SF canopy polygons](https://data.sf.gov/d/ni2e-vpbg) · [Derived data notice](public/data/sf/golden-gate-park-canopy.NOTICE.txt)
 - **Conservatory Valley flowerbed outlines and mapped palm stems** are derived from OpenStreetMap. © OpenStreetMap contributors, ODbL 1.0. The Conservatory’s reconstructed glazing and joinery draw on the public preservation record and the restoration architects’ account. [Garden notice](public/data/sf/conservatory-garden.NOTICE.txt) · [SF Planning case 2014.0690A](https://commissions.sfplanning.org/hpcpackets/2014.0690A.pdf) · [Architectural Resources Group](https://www.argcreate.com/portfolio/conservatory-of-flowers/)
 - **Golden Gate Park ground cover** uses USDA FPAC-BC Geospatial Enterprise Operations’ 2022 California NAIP imagery (public domain), SF Planning's Urban Tree Canopy (ODC PDDL), and Kyle Kristian Kabasares’ USGS-derived height map (CC BY 4.0). The park outline contains © OpenStreetMap contributors’ data under ODbL 1.0. [Ground field provenance](public/data/sf/golden-gate-park-ground.NOTICE.txt) · [Ground material observations](public/data/sf/golden-gate-park-surface.NOTICE.txt) · [Overlapping crowns and habitat site provenance](public/data/sf/golden-gate-park-habitat.NOTICE.txt).
+- **Frontage survey** (`sf-frontage-survey-v1.bin.gz`) measures the ground where each house meets its street from the public-domain USGS 3DEP 1 m bare-earth DEM (projects CA_SanFrancisco_B23 and CA_CaliforniaGaps_B23), against the lots of `sf-parcel-fronts-v1.bin.gz` (DataSF, PDDL 1.0) and the kit's building fronts from OpenStreetMap contributors' data under ODbL 1.0; its setback ground classes come from ESA WorldCover 2021 (CC BY 4.0, credited below) and, at Liberty Hill, from USGS 3DEP lidar and USDA NAIP (public domain). [Sources, digests and method](public/data/sf/sf-frontage-survey-v1.NOTICE.txt)
 - **Polo Fields cycling terrain** uses the public-domain USGS 3DEP 1 m San Francisco B23 bare-earth survey in a corridor defined by OpenStreetMap contributors’ geometry, ODbL 1.0. [Elevation source and hashes](public/data/sf/golden-gate-park-cycle-grade.NOTICE.txt)
 - **Polo Fields cycling oval** uses the full centerline of two OpenStreetMap ways, © OpenStreetMap contributors, ODbL 1.0. [Coordinates, source records and hashes](public/data/sf/golden-gate-park-cycle-alignment.NOTICE.txt)
 - **Polo Fields upper running and riding track** uses OpenStreetMap contributors’ mapped boundaries under ODbL 1.0 and USDA FPAC-BC Geospatial Enterprise Operations’ 2022 NAIP observations (public domain). [Source relation](https://www.openstreetmap.org/relation/7002077) · [Derived data and attribution](public/data/sf/golden-gate-park-upper-track.NOTICE.txt). The worn verge also uses Kyle Kristian Kabasares’s USGS-derived above-ground height map under CC BY 4.0. [Wear field provenance](public/data/sf/golden-gate-park-upper-wear.NOTICE.txt)

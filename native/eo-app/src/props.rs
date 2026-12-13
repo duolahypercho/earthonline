@@ -18,7 +18,8 @@ mod hill_rock; // the hill rock's mid ring past the props tiles
 pub(crate) mod vegetation; // the Golden Gate's coastal trees, ground cover and hill rock on the props tiles
 pub(crate) mod ground_plants; // (`--basin-plants` .. `--wall-ivy`) the street's ground plants in the fine cells
 pub(crate) mod lidar_trees; // (`--no-lidar-trees`) the hill parks' trees from the USGS 3DEP lidar (eo-hills trees)
-mod canopy_feed; // (`--canopy-light`) the trees' crowns for the occlusion pass's map (eo-render canopy.rs)
+pub(crate) mod grove_trees; // (`--grove-trees`) the Mount Sutro and Pioneer Park groves as the coastal tree models
+pub(crate) mod canopy_feed; // (`--canopy-light`) the trees' crowns for the occlusion pass's map (eo-render canopy.rs)
 
 use eo_props::{Live, Model, ParkedCar, PropsWorld, TilePlacement};
 use eo_render::props::{EMPTY, GpuLampLight, GpuPropInstance, GpuWireSeg, INSTANCE_CAPACITY, LAMP_CAPACITY, LIGHT_CAPACITY, WIRE_CAPACITY};
@@ -232,6 +233,20 @@ pub struct Props2Args {
     /// `--young-trees` (off by default; with `--tree-sizes`): a placeholder DBH sized from its
     /// planting date, block or a young prior (eo-props `furniture::set_young_trees`).
     pub young_trees: bool,
+    /// `--inventory-trees` (opt-in in every mode, the play look's included, until its play-look
+    /// captures and bench are taken; `--no-inventory-trees` and `--no-street-trees` draw the list
+    /// as exported): the current DataSF inventory's trees the exported list lacks, appended to it
+    /// (eo-props `inventory_trees`). The export skipped about 5,000 young trees (that they are
+    /// its 'sapling' rows is INFERRED from their planting dates and trunks), among them the
+    /// Valencia Street hornbeam (DataSF 235591).
+    pub inventory_trees: bool,
+    /// `--tree-walk-room` (opt-in in every mode, the play look's included, until its play-look
+    /// captures and bench are taken; `--no-tree-walk-room` and `--no-street-trees` keep every
+    /// seat's through route inside the band): a list tree on a walk narrower than SF's minimum
+    /// sidewalk for a street tree (2.286 m) takes its through route on the footway the street
+    /// draws behind the band, to the first building footprint (eo-props
+    /// `furniture::set_tree_walk_room`); the Valencia Street row the survey parking narrows is placed.
+    pub tree_walk_room: bool,
     /// `--arbor` (on in the play look, off elsewhere; `--no-arbor`): a list tree of a hero species (London plane,
     /// water gum, NZ Christmas tree, Indian laurel fig, Brisbane box, southern magnolia, by its
     /// genus class) draws as that species' arbor tree (eo-props `arbor`; eo-render
@@ -244,6 +259,29 @@ pub struct Props2Args {
     /// and its tips closed (`mesh.rs` `wood2`); a surveyed tree takes a variant of its own recorded
     /// diameter's size class (`arbor::assign_variants_sized`). Off: the arbor trees as before.
     pub arbor2: bool,
+    /// `--arbor-fit` (off by default and in the play look until captures and a blind review; with
+    /// `--arbor --arbor2`; `--no-arbor-fit`): each arbor taxon's grown variants planned from the
+    /// inventory's trees of their size class (eo-props `data/arbor-fit-plan.json`,
+    /// `arbor::grow2::plan_fit`), each placed arbor tree drawn by a variant of its own size class
+    /// grown to about the height it draws at, stretched at most `eo_props::arbor::fit::FIT_RANGE`
+    /// (0.82-1.22) on any axis, its falling leaves and canopy-light crown sized from that, and its
+    /// near cards no larger than its species' true leaf (eo-props `arbor::fit`). Off: the variant
+    /// the walk tags by size class, stretched to the street form's height, as before.
+    pub arbor_fit: bool,
+    /// `--grown-trees` (off by default and in the play look until captures and a blind review; with
+    /// `--arbor --arbor2`; `--no-grown-trees`): within `HERO_RANGE_M` (20 m) a pollarded London
+    /// plane is drawn as its hero level (eo-props `arbor::hero3`, V3's first tree): its welded wood,
+    /// this year's shoots and every leaf its own mesh, the leaf map's painted stalk drawn from the
+    /// leaf's foot on its shoot's bark (attached by construction), past it the grown tree's near
+    /// form as before (eo-render `props_lib2/arbor_models.rs`). Off: no hero level, the library and
+    /// the frame as before.
+    pub grown_trees: bool,
+    /// `--palm-leaf-albedo` (off by default and in the play look until captures and a blind
+    /// review; `--no-palm-leaf-albedo`): the corridor's date palm leaflets (eo-landmarks palms.rs)
+    /// at a measured leaf's reflectance (LOPEX93's fresh-leaf luminance, the chroma measured on
+    /// the corridor's palms in four SF photographs) and the crown's shade no longer baked into
+    /// their colour (eo-landmarks `features::set_palm_leaf_albedo`). Off: as before.
+    pub palm_leaf_albedo: bool,
     /// `--leaf-fall` (off by default, on in the play look since the blind review of 2026-12-05; `--no-leaf-fall`): now and then a leaf
     /// falls from a street tree near the camera, flutters, tumbles or spins down, drifts with the
     /// wind and lies a few seconds on the ground (eo-render props_leaf_fall.wgsl), its tree's
@@ -352,8 +390,9 @@ impl VegSwitches {
     /// The arbor cook's flags (as asked; the cook keeps only those whose code is in).
     pub fn cook_flags(self) -> eo_props::arbor::CookFlags {
         let v = self.resolved();
-        // (`--arbor2` is set on its own after these: `Props2Args::arbor2`, main.rs)
-        eo_props::arbor::CookFlags { crown_v2: v.crown_v2, crown_bake: v.crown_bake, trunk_base: v.trunk_base, cards_v2: v.leaf_cards2, arbor2: false }
+        // (`--arbor2` and `--arbor-fit` are set on their own after these: `Props2Args::arbor2`,
+        // `Props2Args::arbor_fit`, main.rs)
+        eo_props::arbor::CookFlags { crown_v2: v.crown_v2, crown_bake: v.crown_bake, trunk_base: v.trunk_base, cards_v2: v.leaf_cards2, arbor2: false, arbor_fit: false }
     }
 
     /// The placement's flags.
@@ -393,7 +432,7 @@ impl VegSwitches {
 
 impl Default for Props2Args {
     fn default() -> Self {
-        Self { furniture: true, eztree: true, overhead: true, wires: true, features: eo_render::props::F_ALL, capture: false, stand_ins: false, surveyed_furniture: false, tree_basins: false, ground_plants: 0, boats: true, street_v2: true, luminaires: false, shared_poles: true, joint_dedupe: true, poster_hoardings: false, wall_meter_model: true, sign_models: true, sign_post_merge: true, sign_variants: true, signal_models: true, signal_poles: true, signal_pole_variants: true, arm_rise: true, arm_name_signs: true, push_buttons: true, arm_rise_routes: true, arm_lower: true, ramp_level: true, rise_clearance: true, arm_diameter: true, arm_far: true, pole_cut: true, signal_luminaires: true, name_sign_matte: true, signal_light: true, one_cabinet: true, cabinet_model: true, pull_boxes: true, sign_channels: true, tree_keep: false, tree_sizes: false, tree_species: false, species_table: false, allometry_fix: false, young_trees: false, arbor: false, arbor2: false, leaf_fall: false, leaf_pbr: false, veg: VegSwitches::default(), tree_impostors: false, tree_impostor_shadow: true }
+        Self { furniture: true, eztree: true, overhead: true, wires: true, features: eo_render::props::F_ALL, capture: false, stand_ins: false, surveyed_furniture: false, tree_basins: false, ground_plants: 0, boats: true, street_v2: true, luminaires: false, shared_poles: true, joint_dedupe: true, poster_hoardings: false, wall_meter_model: true, sign_models: true, sign_post_merge: true, sign_variants: true, signal_models: true, signal_poles: true, signal_pole_variants: true, arm_rise: true, arm_name_signs: true, push_buttons: true, arm_rise_routes: true, arm_lower: true, ramp_level: true, rise_clearance: true, arm_diameter: true, arm_far: true, pole_cut: true, signal_luminaires: true, name_sign_matte: true, signal_light: true, one_cabinet: true, cabinet_model: true, pull_boxes: true, sign_channels: true, tree_keep: false, tree_sizes: false, tree_species: false, species_table: false, allometry_fix: false, young_trees: false, inventory_trees: false, tree_walk_room: false, arbor: false, arbor2: false, arbor_fit: false, grown_trees: false, palm_leaf_albedo: false, leaf_fall: false, leaf_pbr: false, veg: VegSwitches::default(), tree_impostors: false, tree_impostor_shadow: true }
     }
 }
 
@@ -441,14 +480,30 @@ impl Props2Args {
     pub fn parse_flag(&mut self, s: &str) -> bool {
         match s {
             "--no-props2" => {
-                *self = Self { furniture: false, eztree: false, overhead: false, wires: false, features: 0, capture: self.capture, stand_ins: self.stand_ins, surveyed_furniture: self.surveyed_furniture, tree_basins: self.tree_basins, ground_plants: self.ground_plants, boats: false, street_v2: false, luminaires: self.luminaires, shared_poles: self.shared_poles, joint_dedupe: self.joint_dedupe, poster_hoardings: self.poster_hoardings, wall_meter_model: false, sign_models: false, sign_post_merge: self.sign_post_merge, sign_variants: self.sign_variants, signal_models: false, signal_poles: false, signal_pole_variants: self.signal_pole_variants, arm_rise: self.arm_rise, arm_name_signs: self.arm_name_signs, push_buttons: self.push_buttons, arm_rise_routes: self.arm_rise_routes, arm_lower: self.arm_lower, ramp_level: self.ramp_level, rise_clearance: self.rise_clearance, arm_diameter: self.arm_diameter, arm_far: self.arm_far, pole_cut: self.pole_cut, signal_luminaires: self.signal_luminaires, name_sign_matte: self.name_sign_matte, signal_light: false, one_cabinet: self.one_cabinet, cabinet_model: self.cabinet_model, pull_boxes: self.pull_boxes, sign_channels: self.sign_channels, tree_keep: self.tree_keep, tree_sizes: self.tree_sizes, tree_species: self.tree_species, species_table: self.species_table, allometry_fix: self.allometry_fix, young_trees: self.young_trees, arbor: self.arbor, arbor2: self.arbor2, leaf_fall: self.leaf_fall, leaf_pbr: self.leaf_pbr, veg: self.veg, tree_impostors: self.tree_impostors, tree_impostor_shadow: self.tree_impostor_shadow };
+                *self = Self { furniture: false, eztree: false, overhead: false, wires: false, features: 0, capture: self.capture, stand_ins: self.stand_ins, surveyed_furniture: self.surveyed_furniture, tree_basins: self.tree_basins, ground_plants: self.ground_plants, boats: false, street_v2: false, luminaires: self.luminaires, shared_poles: self.shared_poles, joint_dedupe: self.joint_dedupe, poster_hoardings: self.poster_hoardings, wall_meter_model: false, sign_models: false, sign_post_merge: self.sign_post_merge, sign_variants: self.sign_variants, signal_models: false, signal_poles: false, signal_pole_variants: self.signal_pole_variants, arm_rise: self.arm_rise, arm_name_signs: self.arm_name_signs, push_buttons: self.push_buttons, arm_rise_routes: self.arm_rise_routes, arm_lower: self.arm_lower, ramp_level: self.ramp_level, rise_clearance: self.rise_clearance, arm_diameter: self.arm_diameter, arm_far: self.arm_far, pole_cut: self.pole_cut, signal_luminaires: self.signal_luminaires, name_sign_matte: self.name_sign_matte, signal_light: false, one_cabinet: self.one_cabinet, cabinet_model: self.cabinet_model, pull_boxes: self.pull_boxes, sign_channels: self.sign_channels, tree_keep: self.tree_keep, tree_sizes: self.tree_sizes, tree_species: self.tree_species, species_table: self.species_table, allometry_fix: self.allometry_fix, young_trees: self.young_trees, inventory_trees: self.inventory_trees, tree_walk_room: self.tree_walk_room, arbor: self.arbor, arbor2: self.arbor2, arbor_fit: self.arbor_fit, grown_trees: self.grown_trees, palm_leaf_albedo: self.palm_leaf_albedo, leaf_fall: self.leaf_fall, leaf_pbr: self.leaf_pbr, veg: self.veg, tree_impostors: self.tree_impostors, tree_impostor_shadow: self.tree_impostor_shadow };
             }
             "--signals" => self.set_signals(true),
             "--no-signals" => self.set_signals(false),
             "--signal-light" => self.signal_light = true,
             "--no-signal-light" => self.signal_light = false,
+            // (PR1) the walk's boxed pedestrian signal posts held back; the signal plan's heads stay.
+            "--ped-posts-from-signals" => eo_props::furniture::set_ped_posts_from_signals(true),
+            "--no-ped-posts-from-signals" => eo_props::furniture::set_ped_posts_from_signals(false),
+            // (PR1/PR2) the walk's free-standing fire department connections held back; the facade
+            // kit's wall connections on 4+ storey street fronts stay.
+            "--standpipes-from-facades" => eo_props::furniture::set_standpipes_from_facades(true),
+            "--no-standpipes-from-facades" => eo_props::furniture::set_standpipes_from_facades(false),
+            // (PR6) trolley contact wires carried across webbed junctions, hung from the spans.
+            "--wire-junctions" => eo_props::overhead::set_wire_junctions(true),
+            "--no-wire-junctions" => eo_props::overhead::set_wire_junctions(false),
+            // (PR6) the trolley overhead at its published sizes, spans carried down to the fittings.
+            "--wire-gauge" => eo_props::overhead::set_wire_gauge(true),
+            "--no-wire-gauge" => eo_props::overhead::set_wire_gauge(false),
             "--poster-hoardings" => self.poster_hoardings = true,
             "--no-poster-hoardings" => self.poster_hoardings = false,
+            // (PR1) the props inventory in each shot record (reporting only).
+            "--prop-inventory" => eo_props::inventory::set_capture_inventory(true),
+            "--no-prop-inventory" => eo_props::inventory::set_capture_inventory(false),
             "--wall-meter-model" => self.wall_meter_model = true,
             "--no-wall-meter-model" => self.wall_meter_model = false,
             "--street-trees" => {
@@ -460,6 +515,8 @@ impl Props2Args {
                 self.tree_keep = false;
                 self.tree_sizes = false;
                 self.tree_species = false;
+                self.inventory_trees = false;
+                self.tree_walk_room = false;
             }
             "--tree-keep" => self.tree_keep = true,
             "--no-tree-keep" => self.tree_keep = false,
@@ -473,10 +530,20 @@ impl Props2Args {
             "--no-allometry-fix" => self.allometry_fix = false,
             "--young-trees" => self.young_trees = true,
             "--no-young-trees" => self.young_trees = false,
+            "--inventory-trees" => self.inventory_trees = true,
+            "--no-inventory-trees" => self.inventory_trees = false,
+            "--tree-walk-room" => self.tree_walk_room = true,
+            "--no-tree-walk-room" => self.tree_walk_room = false,
             "--arbor" => self.arbor = true,
             "--no-arbor" => self.arbor = false,
             "--arbor2" => self.arbor2 = true,
             "--no-arbor2" => self.arbor2 = false,
+            "--arbor-fit" => self.arbor_fit = true,
+            "--no-arbor-fit" => self.arbor_fit = false,
+            "--grown-trees" => self.grown_trees = true,
+            "--no-grown-trees" => self.grown_trees = false,
+            "--palm-leaf-albedo" => self.palm_leaf_albedo = true,
+            "--no-palm-leaf-albedo" => self.palm_leaf_albedo = false,
             "--leaf-fall" => self.leaf_fall = true,
             "--no-leaf-fall" => self.leaf_fall = false,
             "--leaf-pbr" => self.leaf_pbr = true,
@@ -614,13 +681,17 @@ const FALL_CROWN_M: f32 = 3.0;
 const FALL_REACH_M: f32 = 55.0;
 
 /// (`--leaf-fall`) A tree prop as the falling leaves take it: its foot, its height and crown (the
-/// card tree's dimensions for its street species, at its scale: the size every tree draws at), the
-/// ground's slope under it (the terrain over 2 m either way), its kind from its arbor species
-/// (else `LF_KIND_OTHER`) and its midsummer rate (`FALL_RATE`, by its crown's area).
+/// card tree's dimensions for its street species, at its scale: the size every tree draws at; with
+/// `--arbor-fit` an arbor tree's own, `ArborFacts::drawn_dims`), the ground's slope under it (the
+/// terrain over 2 m either way), its kind from its arbor species (else `LF_KIND_OTHER`) and its
+/// midsummer rate (`FALL_RATE`, by its crown's area).
 fn fall_tree(world: &PropsWorld, facts: &LibFacts, p: &eo_props::Prop) -> Option<eo_render::props::FallTree> {
     let (street, slot) = eo_props::arbor::untag_variant(p.variant);
     let d = facts.tree_dims.get(street as usize % facts.tree_dims.len().max(1)).copied().unwrap_or([9.0, 3.0]);
-    let (height, crown_r) = (d[0] * p.scale[1] as f32, d[1] * p.scale[0] as f32);
+    let (height, crown_r) = match facts.arbor.as_ref().and_then(|a| a.drawn_dims(p)) {
+        Some([h, r]) => (h, r),
+        None => (d[0] * p.scale[1] as f32, d[1] * p.scale[0] as f32),
+    };
     if !(height > 2.5 && crown_r > 0.5) {
         return None;
     }
@@ -719,10 +790,6 @@ fn far_patches(facts: &LibFacts, props: &[eo_props::Prop], trees: &[(u32, Option
     out
 }
 
-/// (`--arbor`) How far a placed arbor tree's crown may be stretched across against its height (its
-/// trunk and limbs stretch with it: their girths are the survey's medians at the grown size).
-const ARBOR_SPREAD: f32 = 1.15;
-
 #[derive(Clone)]
 /// (`--arbor`) the sizes a placed street tree's arbor model is scaled by: the street form's
 /// (the size the walk placed it at) over the arbor form's.
@@ -731,6 +798,10 @@ struct ArborFacts {
     arbor: Vec<[f32; 2]>,
     /// By street variant: near form's leaf width, height (m).
     street: Vec<[f32; 2]>,
+    /// (`--arbor-fit`) The tagged variant (which the walk picked by the drawn height) stretched
+    /// from the height it stands for, every axis inside `FIT_RANGE`, and the drawn size taken
+    /// from it (`drawn_dims`).
+    fit: bool,
 }
 
 impl ArborFacts {
@@ -751,32 +822,30 @@ impl ArborFacts {
             .map(|v| ez.street_tree(v, false, false, mode).map(|f| [leaf_width(&f.mesh), height(&f.mesh)]).unwrap_or([0.0; 2]))
             .collect();
         let arbor = arbor.forms.iter().map(|f| [f[0].crown_width_m as f32, f[0].height_m as f32]).collect();
-        ArborFacts { arbor, street }
+        ArborFacts { arbor, street, fit: eo_props::arbor::flags().arbor_fit }
     }
 
     /// A placed street tree's arbor model, scale and tint jitter (`variant` its tagged variant,
     /// `scale` the street form's instance scale, `pos` its foot), or None (untagged, or a size
-    /// missing). The size is the street form's drawn size, then the tree's own from its position
-    /// (`arbor::instance_hash`): its crown +-6 % across and along independently, its height
-    /// +-5 %, and a tint word in -1..1 (the leaf pipeline's +-6 %, props_leaf_pbr.wgsl).
+    /// missing): `eo_props::arbor::fit::place` (the tagged slot; the street form's drawn size, then
+    /// the tree's own from its position; with `--arbor-fit` stretched from the height the variant
+    /// stands for, every axis held inside `FIT_RANGE`).
     fn place(&self, variant: u16, scale: [f32; 3], pos: [f64; 3]) -> Option<(u32, [f32; 3], f32)> {
-        let (street, slot) = eo_props::arbor::untag_variant(variant);
-        let slot = slot?;
-        let a = self.arbor.get(slot)?;
-        let s = self.street.get(street as usize % self.street.len().max(1))?;
-        if !(a[0] > 0.0 && a[1] > 0.0 && s[0] > 0.0 && s[1] > 0.0) {
+        let (slot, sc, tint) = eo_props::arbor::fit::place(&self.arbor, &self.street, variant, scale, pos, self.fit)?;
+        Some((lib2::arbor_models::ARBOR_BASE + slot as u32, sc, tint))
+    }
+
+    /// (`--arbor-fit`) The height and half crown (m) a placed arbor tree draws at: its slot's grown
+    /// form's times `place`'s scale (across, the mean of its two axes). None without the fit (the
+    /// tree then draws at the street form's size, `LibFacts::tree_dims` times its scale, as the
+    /// falling leaves and the canopy map take it) or untagged.
+    fn drawn_dims(&self, p: &eo_props::Prop) -> Option<[f32; 2]> {
+        if !self.fit {
             return None;
         }
-        let h = eo_props::arbor::instance_hash(pos[0], pos[2]);
-        let u = |k: u32| ((h >> (k * 16)) & 0xffff) as f32 / 65535.0 * 2.0 - 1.0;
-        // the height the street form draws; the crown's width toward its own, its spread over its
-        // height kept within ARBOR_SPREAD of the grown tree's (a crown stretched wider than it
-        // grew would thicken its trunk and limbs with it)
-        let sy = scale[1] * s[1] / a[1];
-        let spread = |w: f32| (w * s[0] / a[0] / sy).clamp(1.0 / ARBOR_SPREAD, ARBOR_SPREAD) * sy;
-        let sx = spread(scale[0]) * (1.0 + 0.06 * u(0));
-        let sz = spread(scale[2]) * (1.0 + 0.06 * u(1));
-        Some((lib2::arbor_models::ARBOR_BASE + slot as u32, [sx, sy * (1.0 + 0.05 * u(2)), sz], u(3)))
+        let (slot, sc, _) = eo_props::arbor::fit::place(&self.arbor, &self.street, p.variant, p.scale, p.pos, true)?;
+        let [width, height] = *self.arbor.get(slot)?;
+        Some([height * sc[1], 0.25 * width * (sc[0] + sc[2])])
     }
 }
 
@@ -1175,6 +1244,19 @@ impl PropsRuntime {
                     if let Some(a) = &arbor {
                         eprintln!("props2: arbor trees {} in {:.0} ms", if a.from_cache { "from cache" } else { "baked" }, a.millis);
                     }
+                    // (`--grown-trees`) the pollarded planes' hero level, grown to the leaf (cached by its
+                    // sources; the season of the game's default date, late May)
+                    let heroes = (p2.grown_trees && p2.arbor2 && arbor.is_some())
+                        .then(|| {
+                            let t = std::time::Instant::now();
+                            let h = eo_props::arbor::hero3::cook_heroes(Some(&cache_root), eo_props::arbor::grow3::Season::May);
+                            match &h {
+                                Ok(f) => eprintln!("props2: grown trees: {} pollarded plane hero levels ({} leaves) in {:.0} ms", f.len(), f.iter().map(|x| x.leaves.len()).sum::<usize>(), t.elapsed().as_secs_f64() * 1e3),
+                                Err(e) => eprintln!("props2: grown trees not drawn ({e:#})"),
+                            }
+                            h.ok()
+                        })
+                        .flatten();
                     let extras = lib2::LibExtras {
                         ez: ez.as_deref(),
                         signs: signs.as_ref(),
@@ -1200,6 +1282,7 @@ impl PropsRuntime {
                         pole_lamps: p2.signal_poles && p2.signal_luminaires && p2.furniture,
                         rising_arm_far: p2.signal_poles && p2.arm_far,
                         arbor: arbor.as_deref(),
+                        heroes: heroes.as_deref().map(|h| h.as_slice()),
                         leaf_pbr: p2.leaf_pbr && arbor.is_some(),
                         tree_impostors: ti_on,
                         switchback_plants: street.o.switchback_streets && street.o.streetscape,
@@ -1277,6 +1360,8 @@ impl PropsRuntime {
                     eo_props::furniture::set_species_table(p2.species_table);
                     eo_props::furniture::set_allometry_fix(p2.allometry_fix);
                     eo_props::furniture::set_young_trees(p2.young_trees);
+                    // (`--tree-walk-room`) a list tree's through route over the drawn footway behind the band.
+                    eo_props::furniture::set_tree_walk_room(p2.tree_walk_room);
                     // (`--arbor`) the hero species' trees tagged for their arbor models, only where the library drew them
                     let arbor_drawn = arbor.as_ref().filter(|_| lib.arbor.is_some());
                     eo_props::arbor::set_enabled(arbor_drawn.is_some());
@@ -1381,6 +1466,15 @@ impl PropsRuntime {
                     let mut fences = crate::yards::fence_instances(&world); // `--yard-detail`
                     // the 7th & Harrison underpass's chain-link fences (`--underpass-dressing`), in the same block.
                     fences.extend(crate::underpass::instances(&world, &eo_data::geo::GeoFrame::of_city(&city.meta)));
+                    if crate::solids::props_wanted() && crate::solids::prop_solids().get().is_none() {
+                        // (play, `--no-prop-colliders` off) each model's solid profile, for the collision tiles
+                        let t = Instant::now();
+                        let ps = Arc::new(crate::solids::PropSolids::new(&lib));
+                        eprintln!("collision: prop profiles for {} of {} models in {:.0} ms", ps.solid_models(), lib.models.len(), t.elapsed().as_secs_f64() * 1e3);
+                        if crate::solids::prop_solids().set(ps.clone()).is_ok() {
+                            crate::solids::prop_slot().set(ps);
+                        }
+                    }
                     Ok(Loaded { world, lib, source, facts, wire_look, boats, fences, ti })
                 })();
                 let _ = tx.send(r.map_err(|e| format!("{e:#}")));
@@ -1457,6 +1551,15 @@ impl PropsRuntime {
                         RING_MID => hill_rock::cook_mid(facts.veg.as_deref(), key),
                         _ => cook(&world, &source, &junctions, key, &p2, &facts),
                     };
+                    if let (0, Some(ps)) = (ring, crate::solids::prop_solids().get()) {
+                        // (play) the tile's props and parked cars as collision solids (solids.rs)
+                        let veh_scale = eo_data::groundscale::vehicles();
+                        let cars = pack.parked.iter().filter_map(|c| {
+                            let s = world.js.spec(&c.car.spec)?;
+                            Some((c.car.pos, c.y as f64, c.car.yaw, [s.length * veh_scale, s.width * veh_scale, s.height * veh_scale]))
+                        });
+                        ps.publish(key, &pack.instances, cars, |x, z| world.ground(x, z));
+                    }
                     in_flight.fetch_sub(1, Ordering::SeqCst);
                     if tx.send((pack, epoch)).is_err() {
                         break;
@@ -1483,6 +1586,56 @@ impl PropsRuntime {
                 && self.ti_waiting.is_empty()
                 // (`--canopy-light`) the crowns' map rastered from the cooked tiles and written
                 && canopy_feed::settled())
+    }
+
+    /// Which part of [`settled`](Self::settled) is not true, for a settle that waits or times out
+    /// (empty when settled): each open condition with its count.
+    pub fn unsettled(&self) -> String {
+        if self.settled() {
+            return String::new();
+        }
+        let mut open: Vec<String> = vec![];
+        if self.world.is_none() {
+            open.push("world not loaded".into());
+        }
+        if !self.outbox.is_empty() {
+            open.push("outbox not flushed".into());
+        }
+        let pending = self.pending.lock().unwrap().len();
+        if pending > 0 {
+            open.push(format!("pending {pending}"));
+        }
+        let in_flight = self.in_flight.load(Ordering::SeqCst);
+        if in_flight > 0 {
+            open.push(format!("in flight {in_flight}"));
+        }
+        if self.evicting {
+            open.push("evicting".into());
+        }
+        if self.veg_epoch != veg_epoch() {
+            open.push(format!("veg epoch {} of {}", self.veg_epoch, veg_epoch()));
+        }
+        let waiting: Vec<Key> = self.slots.iter().filter(|(_, s)| !matches!(s, Slot::Resident { .. })).map(|(k, _)| *k).collect();
+        if !waiting.is_empty() {
+            open.push(format!("tiles not resident {} of {} (first {:?})", waiting.len(), self.slots.len(), &waiting[..waiting.len().min(4)]));
+        }
+        for (i, r) in self.rings.iter().enumerate() {
+            let rp = r.pending.lock().unwrap().len();
+            let rw: Vec<Key> = r.slots.iter().filter(|(_, s)| !matches!(s, Slot::Resident { .. })).map(|(k, _)| *k).collect();
+            if !r.outbox.is_empty() || rp > 0 || !rw.is_empty() {
+                open.push(format!("veg ring {}: outbox flushed {}, pending {rp}, cells not resident {} of {} (first {:?})", i + 1, r.outbox.is_empty(), rw.len(), r.slots.len(), &rw[..rw.len().min(4)]));
+            }
+        }
+        if let Some(t) = self.ti.as_ref().filter(|t| !(t.supplied && t.estimated && t.drawn)) {
+            open.push(format!("tree impostors supplied {} estimated {} drawn {}", t.supplied, t.estimated, t.drawn));
+        }
+        if !self.ti_waiting.is_empty() {
+            open.push(format!("impostor patches waiting {}", self.ti_waiting.len()));
+        }
+        if !canopy_feed::settled() {
+            open.push("canopy map not settled".into());
+        }
+        format!(" ({})", open.join(", "))
     }
 
     /// Resident tiles no longer wanted are still being evicted, a few a pump
@@ -2664,7 +2817,9 @@ fn cook(world: &PropsWorld, source: &eo_sim::native::NativeSource, junctions: &M
         // (`--no-lidar-trees`, Docs/HILLS-PLAN.md H6c) the hill parks' trees as the USGS 3DEP lidar
         // measured them (position, height, crown), in the lattice's place; the distant cards
         // (main.rs `hlod_trees`) read the same trees.
-        for p in lidar_trees::placed_in(x0, z0, x0 + t, z0 + t, &|x, z| world.ground(x, z), &blocked, true) {
+        // (`--grove-trees`) and the Mount Sutro and Pioneer Park groves' trees, as the same coastal models.
+        let groves = grove_trees::placed_in(x0, z0, x0 + t, z0 + t, &|x, z| world.ground(x, z), &blocked, true);
+        for p in lidar_trees::placed_in(x0, z0, x0 + t, z0 + t, &|x, z| world.ground(x, z), &blocked, true).into_iter().chain(groves) {
             match p.form {
                 lidar_trees::Form::Coastal(sp) => {
                     let k = 0.85 + 0.3 * p.draw as f32;
@@ -2800,7 +2955,8 @@ fn cook(world: &PropsWorld, source: &eo_sim::native::NativeSource, junctions: &M
     };
     // (`--tree-impostors`) the far trees this tile settles, from its tree props as they stand
     let far = if p2.eztree { far_patches(facts, &props, &settled) } else { vec![] };
-    canopy_feed::record(key, &facts.tree_dims, &props); // (`--canopy-light`) its crowns, as they stand
+    // (`--canopy-light`) its crowns, as they stand (with `--arbor-fit`, an arbor tree's own size)
+    canopy_feed::record(key, &facts.tree_dims, &|p| facts.arbor.as_ref().and_then(|a| a.drawn_dims(p)), &props);
     let signal_hw = facts.signal_poles.as_ref().map(|d| eo_props::signal_poles::hardware(&props, &fittings, d, &hw_options));
     for (pi, p) in props.iter().enumerate() {
         // the walk's kinds (hydrants ... signal cabinets) are `--no-furniture`'s.
@@ -2867,16 +3023,29 @@ fn cook(world: &PropsWorld, source: &eo_sim::native::NativeSource, junctions: &M
         // (`--lamp-units`, `--luminaires`) a district light's unit seed (its lights carry the same):
         // its glass is lit as its lamp is (props_draw.wgsl `pr_lamp_glass`); 0 for every other kind.
         let district = matches!(p.model, Model::LampCobra | Model::LampBanner | Model::LampHistoric | Model::LampEmbarcadero);
+        let pad = if district {
+            lamp_seed(p.pos)
+        } else if p.model == Model::SignPost && p.variant != 0 {
+            vegetation::pack_grad(eo_props::signs::unpack_post_lean_variant(p.variant))
+        } else {
+            0
+        };
         instances.push(GpuPropInstance {
             pos: [p.pos[0] as f32, p.pos[1] as f32, p.pos[2] as f32],
             yaw: yaw as f32,
             scale,
             model,
             // (`--arbor`) a tree's street form's index, its arbor tag read off
-            variant: if p.model == Model::Tree { eo_props::arbor::untag_variant(p.variant).0 as u32 } else { p.variant as u32 },
+            variant: if p.model == Model::Tree {
+                eo_props::arbor::untag_variant(p.variant).0 as u32
+            } else if p.model == Model::SignPost {
+                0
+            } else {
+                p.variant as u32
+            },
             lamp: 0,
             slope: if arbor_tint != 0.0 { arbor_tint } else { slope },
-            pad: if district { lamp_seed(p.pos) } else { 0 },
+            pad,
         });
         match p.live {
             Live::None => {}
@@ -3682,7 +3851,7 @@ mod tests {
     #[test]
     fn a_tagged_tree_takes_its_arbor_model_at_its_street_size() {
         use eo_props::arbor::{Taxon, slot, tag_variant};
-        let facts = ArborFacts { arbor: vec![[4.0, 8.0]; slot(Taxon::SouthernMagnolia, 2) + 1], street: vec![[6.0, 10.0]; 12] };
+        let facts = ArborFacts { arbor: vec![[4.0, 8.0]; slot(Taxon::SouthernMagnolia, 2) + 1], street: vec![[6.0, 10.0]; 12], fit: false };
         let v = tag_variant(3, Taxon::WaterGum, 2);
         let (model, scale, tint) = facts.place(v, [0.9, 1.1, 0.9], [10.0, 0.0, 20.0]).unwrap();
         assert_eq!(model, lib2::arbor_models::ARBOR_BASE + slot(Taxon::WaterGum, 2) as u32);
@@ -3692,15 +3861,57 @@ mod tests {
         let near = |a: f32, b: f32, k: f32| (a / b - 1.0).abs() <= k + 1e-6;
         assert!(near(scale[0], 0.9 * 6.0 / 4.0, 0.06) && near(scale[2], 0.9 * 6.0 / 4.0, 0.06) && near(scale[1], 1.1 * 10.0 / 8.0, 0.05), "{scale:?}");
         // a street form far wider than the grown crown: the width held to ARBOR_SPREAD x the height's scale
-        let wide = ArborFacts { arbor: vec![[2.0, 8.0]; 1], street: vec![[8.0, 8.0]; 1] };
+        let wide = ArborFacts { arbor: vec![[2.0, 8.0]; 1], street: vec![[8.0, 8.0]; 1], fit: false };
         let (_, ws, _) = wide.place(tag_variant(0, Taxon::LondonPlane, 0), [1.0; 3], [3.0, 0.0, 4.0]).unwrap();
-        assert!(ws[0] / ws[1] <= ARBOR_SPREAD * 1.06 / 0.95 + 1e-4, "{ws:?}");
+        assert!(ws[0] / ws[1] <= eo_props::arbor::fit::ARBOR_SPREAD * 1.06 / 0.95 + 1e-4, "{ws:?}");
         assert!((-1.0..=1.0).contains(&tint));
         // the same tree the same; its neighbour its own
         assert_eq!(facts.place(v, [0.9, 1.1, 0.9], [10.0, 0.0, 20.0]), Some((model, scale, tint)));
         assert_ne!(facts.place(v, [0.9, 1.1, 0.9], [16.0, 0.0, 20.0]).unwrap().1, scale);
         for street in 0..12u16 {
             assert!(facts.place(street, [1.0; 3], [0.0; 3]).is_none(), "untagged variant {street}");
+        }
+    }
+
+    /// (`--arbor-fit`) off by default and parsed both ways (`--no-props2` keeps it); with it a
+    /// tagged tree keeps its tagged variant (the walk picked it by the drawn height, the same at
+    /// every level and far), stretched from the height the variant stands for
+    /// (`fit::planned_heights`) and held inside `FIT_RANGE` on every axis, and the falling leaves
+    /// and the canopy map take its drawn size from it; without it the placement is as before
+    /// (stretched from the grown height) and they take the street form's.
+    #[test]
+    fn arbor_fit_parses_and_holds_the_tagged_variant() {
+        use eo_props::arbor::fit::{FIT_RANGE, planned_heights};
+        use eo_props::arbor::{Taxon, VARIANTS, slot, tag_variant};
+        let d = Props2Args::default();
+        assert!(!d.arbor_fit);
+        let mut a = Props2Args::default();
+        assert!(a.parse_flag("--no-arbor-fit") && !a.arbor_fit && a.parse_flag("--no-props2") && !a.arbor_fit && a.parse_flag("--arbor-fit") && a.arbor_fit);
+        // the water gum's variants grown 5, 6, .., 20 m
+        let mut arbor = vec![[4.0, 8.0]; slot(Taxon::SouthernMagnolia, VARIANTS - 1) + 1];
+        for v in 0..VARIANTS {
+            arbor[slot(Taxon::WaterGum, v)] = [4.0, 5.0 + v as f32];
+        }
+        for variant in [0, 5, 15] {
+            let (grown, planned) = (5.0 + variant as f32, planned_heights()[slot(Taxon::WaterGum, variant)]);
+            // a street form drawing 1.1 x its height = the height the variant stands for
+            let old = ArborFacts { arbor: arbor.clone(), street: vec![[6.0, planned / 1.1]; 12], fit: false };
+            let fit = ArborFacts { fit: true, ..old.clone() };
+            let v = tag_variant(3, Taxon::WaterGum, variant);
+            for k in 0..64 {
+                let pos = [k as f64 * 7.0, 0.0, 20.0];
+                let prop = eo_props::Prop { model: eo_props::Model::Tree, pos, yaw: 0.0, scale: [0.9, 1.1, 0.9], variant: v, live: eo_props::Live::None };
+                let (m0, s0, t0) = old.place(v, prop.scale, pos).unwrap();
+                let (m1, s1, t1) = fit.place(v, prop.scale, pos).unwrap();
+                let tagged = lib2::arbor_models::ARBOR_BASE + slot(Taxon::WaterGum, variant) as u32;
+                assert_eq!((m0, m1, t0), (tagged, tagged, t1), "the tagged variant, with the fit or without");
+                assert!((grown * s0[1] / planned - 1.0).abs() <= 0.05 + 1e-4, "without: drawn at the street form's height: {grown} x {s0:?}");
+                assert!(s1.iter().all(|s| (FIT_RANGE[0]..=FIT_RANGE[1]).contains(s)), "{s1:?} (grown {grown} m)");
+                assert!((s1[1] - 1.0).abs() <= 0.05 + 1e-4, "with: stretched from the planned {planned} m ({s1:?})");
+                assert_eq!(old.drawn_dims(&prop), None, "without: the street form's size");
+                let [h, r] = fit.drawn_dims(&prop).unwrap();
+                assert!((h - grown * s1[1]).abs() < 1e-4 && (r - 0.25 * 4.0 * (s1[0] + s1[2])).abs() < 1e-4, "with: its own ({h}, {r})");
+            }
         }
     }
 
@@ -3722,7 +3933,7 @@ mod tests {
             assert!(a.parse_flag(off) && a.veg == VegSwitches::default(), "{off}");
             *f(&mut all) = true;
         }
-        assert_eq!(all.cook_flags(), eo_props::arbor::CookFlags { crown_v2: true, crown_bake: true, trunk_base: true, cards_v2: true, arbor2: false });
+        assert_eq!(all.cook_flags(), eo_props::arbor::CookFlags { crown_v2: true, crown_bake: true, trunk_base: true, cards_v2: true, arbor2: false, arbor_fit: false });
         assert_eq!(all.variety_flags(), eo_props::arbor::variety::VarietyFlags { tree_variety: true, tree_taxa: true });
         assert_eq!(all.render_bits(), eo_render::props::VEG_ALL, "every renderer bit has its switch");
         let base = VegSwitches { baseline: true, leaf_diag: 3, ..all };
@@ -3787,6 +3998,51 @@ mod tests {
             assert!(a.parse_flag(flag), "{flag}");
         }
         assert!(!a.species_table && !a.allometry_fix && !a.young_trees);
+    }
+
+    #[test]
+    fn inventory_trees_are_off_by_default_and_their_switches_toggle_them() {
+        assert!(!Props2Args::default().inventory_trees);
+        for (flag, on) in [("--no-inventory-trees", false), ("--inventory-trees", true), ("--no-street-trees", false)] {
+            let mut a = Props2Args::default();
+            a.inventory_trees = !on;
+            assert!(a.parse_flag(flag) && a.inventory_trees == on, "{flag}");
+        }
+        // opt-in: the street-tree group turns its members on, not this one.
+        let mut a = Props2Args::default();
+        assert!(a.parse_flag("--street-trees") && a.tree_keep && !a.inventory_trees);
+        // --no-props2 leaves it as it was, as it does the other tree switches.
+        let mut a = Props2Args::default();
+        assert!(a.parse_flag("--no-inventory-trees") && a.parse_flag("--no-props2") && !a.inventory_trees);
+    }
+
+    #[test]
+    fn tree_walk_room_is_off_by_default_and_its_switches_toggle_it() {
+        assert!(!Props2Args::default().tree_walk_room);
+        for (flag, on) in [("--no-tree-walk-room", false), ("--tree-walk-room", true), ("--no-street-trees", false)] {
+            let mut a = Props2Args::default();
+            a.tree_walk_room = !on;
+            assert!(a.parse_flag(flag) && a.tree_walk_room == on, "{flag}");
+        }
+        // opt-in: the street-tree group turns its members on, not this one.
+        let mut a = Props2Args::default();
+        assert!(a.parse_flag("--street-trees") && a.tree_keep && !a.tree_walk_room);
+        // --no-props2 leaves it as it was, as it does the other tree switches.
+        let mut a = Props2Args::default();
+        assert!(a.parse_flag("--tree-walk-room") && a.parse_flag("--no-props2") && a.tree_walk_room);
+    }
+
+    #[test]
+    fn palm_leaf_albedo_is_off_by_default_and_its_switches_toggle_it() {
+        assert!(!Props2Args::default().palm_leaf_albedo);
+        for (flag, on) in [("--no-palm-leaf-albedo", false), ("--palm-leaf-albedo", true)] {
+            let mut a = Props2Args::default();
+            a.palm_leaf_albedo = !on;
+            assert!(a.parse_flag(flag) && a.palm_leaf_albedo == on, "{flag}");
+        }
+        // --no-props2 leaves it as it was (the corridor palms are landmarks, not props).
+        let mut a = Props2Args::default();
+        assert!(a.parse_flag("--palm-leaf-albedo") && a.parse_flag("--no-props2") && a.palm_leaf_albedo);
     }
 
     #[test]

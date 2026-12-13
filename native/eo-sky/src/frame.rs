@@ -166,6 +166,13 @@ pub const NIGHT_KEY_CEILING: f64 = 0.02;
 pub const TWILIGHT_FILL_OVER_SKY: f64 = 1.15;
 /// the night fill's share of the rig's (1.6 of its 4 lux on unlit ground).
 pub const NIGHT_GROUND_FILL: f64 = 0.4;
+
+/// The night fill in force: `NIGHT_GROUND_FILL`, or none under `--true-dark`
+/// (eo-look `light_truth`, ledger row `night-fill`). The lamps' scale keeps
+/// reading the constant (`night_photometry`), so they do not move with it.
+pub fn night_ground_fill() -> f64 {
+    if eo_look::light_truth::light_truth().true_dark { 0.0 } else { NIGHT_GROUND_FILL }
+}
 /// the unlit ground's albedo for the night fill's ground lobe.
 pub const NIGHT_GROUND_ALBEDO: f64 = 0.18;
 
@@ -304,7 +311,9 @@ pub fn apply_with(f: &mut LookFrame, c: &Conditions, opts: FrameOptions) -> SkyT
     // between lamps; ground lit only by the city's skyglow and spill gets ~0.5-2 lux
     // (sky ~0.02-0.05 cd/m2, x pi). The lamps keep their lux scale (`lamp_units_per_lux`
     // reads the rig unscaled), so a pool stands ~19 x the unlit ground, not 7.5 x.
-    let night_fill = (1.0 + 0.5 * (p.urban_glow / weather::CLEAR.urban_glow - 1.0)) * NIGHT_GROUND_FILL;
+    // LIGHT-LEDGER(night-fill): the old table's fill at night, standing for 1.6 lux with no source
+    // (`--true-dark`: none; the night sky's own light is plan step LI2).
+    let night_fill = (1.0 + 0.5 * (p.urban_glow / weather::CLEAR.urban_glow - 1.0)) * night_ground_fill();
     let fill_scale = p.brightness + (night_fill - p.brightness) * nightness;
     let desat = p.desaturation * 0.5 * (1.0 - nightness);
     let grade = |c: [f64; 3], s: f64| {
@@ -319,7 +328,7 @@ pub fn apply_with(f: &mut LookFrame, c: &Conditions, opts: FrameOptions) -> SkyT
     f.ambient = grade(f.ambient, fill_scale);
     // the scene probe's diffuse and the sky SH it stands in for take the same
     // `NIGHT_GROUND_FILL` by nightness (the rig's environment intensity lifts them).
-    f.rig.environment_intensity *= 1.0 + (NIGHT_GROUND_FILL - 1.0) * nightness;
+    f.rig.environment_intensity *= 1.0 + (night_ground_fill() - 1.0) * nightness;
     // Blue hour: the unlit ground is lit by the twilight sky plus a little
     // city spill, never by more. The JS rig keeps its night fill (fill
     // authority 3.4) through twilight, which made the unlit walk at sun -4
@@ -394,7 +403,10 @@ pub fn apply_with(f: &mut LookFrame, c: &Conditions, opts: FrameOptions) -> SkyT
             f.key = [0, 1, 2].map(|i| f.key[i] * (1.0 - wm) + moon_key[i]);
             f.key_dir = eo_look::blend::slerp_dir(f.key_dir, m.dir, wm);
             f.rim_dir = eo_look::blend::slerp_dir(f.rim_dir, eo_look::rig::rim_direction(m.dir), wm);
-            f.shadow_strength += (0.55 * moon_on * clear_sky - f.shadow_strength) * wm;
+            // LIGHT-LEDGER(moon-shadow-cap): a moon shadow takes at most 55 % of the moon's light
+            // (`--true-dark`: all of it).
+            let moon_shadow = if eo_look::light_truth::light_truth().true_dark { 1.0 } else { 0.55 };
+            f.shadow_strength += (moon_shadow * moon_on * clear_sky - f.shadow_strength) * wm;
         }
         moon_weight = wm;
     } else if moon_i > sun_key && moon_i > 0.0 {

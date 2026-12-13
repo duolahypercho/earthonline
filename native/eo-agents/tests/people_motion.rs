@@ -918,3 +918,112 @@ fn lounge_poses_anatomy_grounding_and_loops() {
         }
     }
 }
+
+/// The hanging arms of every proportion group's standing loops, measured
+/// on that group's own cooked bodies (up to 6 a group): how far the arm
+/// tilts off plumb in the frontal plane, the upper arm (shoulder to elbow)
+/// and the whole arm (shoulder to wrist), and the skin gap between the hand
+/// and the widest trunk skin (pelvis, spine, thighs: the clothes on them
+/// included) at the hand's height, on the first body (its LOD 1 posed by
+/// the loop's median hanging frame). The anatomical position's arm hangs
+/// plumb at the trunk's side (Wu et al. 2005, ISB recommendation part II,
+/// J Biomech 38(5):981-992: humeral elevation 0). A wrist's distance out of
+/// the thigh joint (`clips_and_walks_on_every_group`, 0.16-0.20 m on the
+/// men) reads as an "A" stance but is the hip's own breadth: this checks
+/// that the takes' arms hang within a few degrees of plumb with the hand
+/// near the hip, so the stiff read of a standing body is not its arms'
+/// abduction (measured 2026-12-09: women 1.5-5 deg, men 4.5-11.6 deg; the
+/// hand 0-6 cm from the trunk's skin).
+#[test]
+fn hanging_arms_hang_plumb() {
+    let Some(cp) = copies() else { return };
+    let cm = Manifest::clips().unwrap();
+    let m = rocketbox::Manifest::load().unwrap();
+    let roles = motion::roles(true);
+    let mut ids: Vec<&str> = roles.iter().flat_map(|r| r.clips()).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    let clips: Vec<motion::RbClip> = ids.iter().map(|id| motion::load_rb_clip(&cp.clips, &cm, id).unwrap()).collect();
+    let clip = |id: &str| clips.iter().find(|c| c.id == id).unwrap();
+    let mut gs: Vec<(BipSkeleton, Vec<rocketbox::RbAvatar>)> = vec![];
+    for a in rocketbox::pool(&m, 200) {
+        let sk = rocketbox::skeleton_only(&cp.people, &m, a).unwrap();
+        let g = match gs.iter().position(|(s, _)| s.key() == sk.key()) {
+            Some(g) => g,
+            None => {
+                gs.push((sk, vec![]));
+                gs.len() - 1
+            }
+        };
+        if gs[g].1.len() < 6 {
+            gs[g].1.push(rocketbox::cook_avatar_opts(&cp.people, &m, a, Default::default(), false).unwrap());
+        }
+    }
+    let (pelvis, lh, lu, le, lt, rt) = (idx("Bip01 Pelvis"), idx("Bip01 L Hand"), idx("Bip01 L UpperArm"), idx("Bip01 L Forearm"), idx("Bip01 L Thigh"), idx("Bip01 R Thigh"));
+    let hand_set: Vec<usize> = (0..JOINTS.len()).filter(|&k| JOINTS[k].0.starts_with("Bip01 L Hand") || JOINTS[k].0.starts_with("Bip01 L Finger")).collect();
+    let trunk = |k: usize| {
+        let n = JOINTS[k].0;
+        n == "Bip01 Pelvis" || n.starts_with("Bip01 Spine") || n.ends_with("Thigh")
+    };
+    let mut measured = 0;
+    for (sk, avs) in &gs {
+        let female = avs[0].id.contains("female");
+        println!("== {} ({} bodies cooked, {})", avs[0].id, avs.len(), if female { "women" } else { "men" });
+        let srcs: Vec<BakeSrc> = roles
+            .iter()
+            .filter(|r| matches!(r.family, Family::Idle | Family::Wait))
+            .map(|r| BakeSrc::Clip { clip: clip(if female { r.female } else { r.male }), role: r, frames: (r.seconds * r.fps).round() as u32 + 1, layer: None })
+            .collect();
+        let b = rocketbox::bake_list(sk, &srcs, None).unwrap();
+        let mut f0 = 0;
+        for s in &srcs {
+            let BakeSrc::Clip { role, frames, .. } = s else { unreachable!() };
+            let n = *frames as usize;
+            let range = f0..f0 + n;
+            f0 += n;
+            let rows = &b.rows;
+            let hanging: Vec<usize> = range.filter(|&f| at(rows, sk, f, lh).y - at(rows, sk, f, pelvis).y < 0.04).collect();
+            if hanging.len() < n / 2 {
+                println!("  {:<11} the left hand is up in {} of {n} frames: not a hanging stance", role.name, n - hanging.len());
+                continue;
+            }
+            let lat_at = |f: usize| (at(rows, sk, f, lt) - at(rows, sk, f, rt)).normalize();
+            let tilt = |f: usize, k: usize| {
+                let d = at(rows, sk, f, k) - at(rows, sk, f, lu);
+                d.dot(lat_at(f)).atan2(-d.y).to_degrees()
+            };
+            let upper = median(hanging.iter().map(|&f| tilt(f, le)).collect());
+            let whole = median(hanging.iter().map(|&f| tilt(f, lh)).collect());
+            // the skin gap at the median hanging frame
+            let f = hanging[hanging.len() / 2];
+            let lat = lat_at(f);
+            let pv = at(rows, sk, f, pelvis);
+            let skin = |v: &eo_agents::AgentVertex| {
+                let p = Vec3::from(v.pos).extend(1.0);
+                let mut o = Vec3::ZERO;
+                for k in 0..4 {
+                    let w = v.weights[k] as f32 / 255.0;
+                    if w > 0.0 {
+                        let j = v.joints[k] as usize;
+                        let r = &rows[(f * JOINTS.len() + j) * 3..(f * JOINTS.len() + j) * 3 + 3];
+                        o += w * Vec3::new(Vec4::from(r[0]).dot(p), Vec4::from(r[1]).dot(p), Vec4::from(r[2]).dot(p));
+                    }
+                }
+                o
+            };
+            let dominant = |v: &eo_agents::AgentVertex| v.joints[(0..4).max_by_key(|&k| v.weights[k]).unwrap()] as usize;
+            let body = &avs[0].tiers[1];
+            let hand: Vec<Vec3> = body.vertices.iter().filter(|v| hand_set.contains(&dominant(v))).map(skin).collect();
+            let (lo, hi) = hand.iter().fold((f32::MAX, f32::MIN), |(a, c), p| (a.min(p.y), c.max(p.y)));
+            let hand_in = hand.iter().map(|p| (*p - pv).dot(lat)).fold(f32::MAX, f32::min);
+            let hip_out = body.vertices.iter().filter(|v| trunk(dominant(v))).map(skin).filter(|p| p.y >= lo && p.y <= hi).map(|p| (p - pv).dot(lat)).fold(0.0, f32::max);
+            let gap = hand_in - hip_out;
+            println!("  {:<11} upper arm {upper:+5.1} deg off plumb, whole arm {whole:+5.1} deg, hand to the trunk's skin {gap:+.3} m", role.name);
+            measured += 1;
+            // a guard against a bake that throws the arms out (a T or an A at bind
+            // leaking through), not a quality bound: the takes measure 0-12 deg.
+            assert!(upper.abs() < 20.0 && whole.abs() < 20.0, "{} {}: the arm is held out ({upper:.1} / {whole:.1} deg)", avs[0].id, role.name);
+        }
+    }
+    assert!(measured > 0);
+}

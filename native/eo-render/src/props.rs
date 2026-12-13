@@ -84,7 +84,12 @@ pub const F_RETRO_VIEWER: u32 = 128;
 /// (eo-app `--no-sign-back-aged` clears it) An arm Street Name sign's back is weathered mill
 /// aluminium: dull and rough, not the bright metal it was.
 pub const F_SIGN_BACK_AGED: u32 = 256;
-pub const F_ALL: u32 = 31 | F_AFLOAT | F_RETRO_VIEWER | F_SIGN_BACK_AGED;
+/// (G2; cleared by eo-app `--no-plant-cast-rule`, eo-landmarks `PlantDetail::plant_cast_rule`) One
+/// shadow rule for plants: a plant whose own table casts into no cascade casts into the near one
+/// once its drawn height reaches `props_lib2::plant_cast_h0` (props_cull.wgsl `pr_plant_casts`,
+/// the height in `PrParams.mode.w`).
+pub const F_PLANT_CAST: u32 = 512;
+pub const F_ALL: u32 = 31 | F_AFLOAT | F_RETRO_VIEWER | F_SIGN_BACK_AGED | F_PLANT_CAST;
 /// A slot no instance uses (its model is out of range).
 pub const EMPTY: GpuPropInstance = GpuPropInstance { pos: [0.0; 3], yaw: 0.0, scale: [0.0; 3], model: u32::MAX, variant: 0, lamp: 0, slope: 0.0, pad: 0 };
 
@@ -209,6 +214,132 @@ fn prop_shader_validates_each_combination_using_tree_wind_weight() {
             .validate(&module)
             .unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(&src)));
     }
+}
+
+#[test]
+fn aged_signs_and_streetscape_props_shaders_validate_on_and_off() {
+    use crate::look::{
+        AGED_SIGNS, CITY_GENERAL, CITY_GLASS, CITY_LANDMARK, CITY_SPECIAL, CITY_STREET,
+        REAL_PAVING, STREETSCAPE_LOOK, ShaderFeatures, city_shader_source_blend,
+        city_shader_source_class, city_shader_source_far, city_shader_source_probe,
+        city_shader_source_wire, with_shader_features,
+    };
+    let validate_msl = |label: &str, src: &str| {
+        let module = wgpu::naga::front::wgsl::parse_str(src)
+            .unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(src)));
+        let info = wgpu::naga::valid::Validator::new(
+            wgpu::naga::valid::ValidationFlags::all(),
+            wgpu::naga::valid::Capabilities::all(),
+        )
+        .validate(&module)
+        .unwrap_or_else(|e| panic!("{label}: {e:?}"));
+        // wgpu builds naga's Metal writer on Apple targets only: elsewhere the WGSL is checked alone
+        #[cfg(target_os = "macos")]
+        {
+            let opts = wgpu::naga::back::msl::Options { lang_version: (2, 4), ..Default::default() };
+            wgpu::naga::back::msl::write_string(
+                &module,
+                &info,
+                &opts,
+                &wgpu::naga::back::msl::PipelineOptions::default(),
+            )
+            .unwrap_or_else(|e| panic!("{label} (msl): {e:?}"));
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = info;
+    };
+
+    // 1. Default `medium` (`ShaderFeatures::NONE`): `SF_AGED_SIGNS` and `SF_STREETSCAPE_SEAMS`
+    //    are strictly false and aged-sign helpers are compiled out completely.
+    with_shader_features(ShaderFeatures::NONE, || {
+        let p = prop_draw_source();
+        assert!(p.contains("const SF_AGED_SIGNS: bool = false;"));
+        assert!(p.contains("const SF_STREETSCAPE_LOOK: bool = false;"));
+        assert!(!p.contains("fn pr_aged_sign_front"), "aged-sign helpers stripped when off");
+        validate_msl("props-none", &p);
+        let lp = leaf_pbr_source();
+        assert!(!lp.contains("fn pr_aged_sign_front"));
+        validate_msl("leaf-none", &lp);
+        let cg = city_shader_source_class(CITY_GENERAL);
+        assert!(cg.contains("const SF_AGED_SIGNS: bool = false;"));
+        assert!(cg.contains("const SF_STREETSCAPE_SEAMS: bool = false;"));
+        validate_msl("city-general-none", &cg);
+    });
+
+    // 2. Standalone `--aged-signs` (without `--streetscape-look`).
+    with_shader_features(ShaderFeatures { street: AGED_SIGNS, ..ShaderFeatures::NONE }, || {
+        let p = prop_draw_source();
+        assert!(p.contains("const SF_AGED_SIGNS: bool = true;"));
+        assert!(p.contains("const SF_STREETSCAPE_LOOK: bool = false;"));
+        assert!(p.contains("fn pr_aged_sign_front"));
+        assert!(p.contains("fn pr_aged_sign_back"));
+        assert!(p.contains("fn pr_aged_sign_post"));
+        validate_msl("props-aged-standalone", &p);
+        validate_msl("leaf-aged-standalone", &leaf_pbr_source());
+
+        let cg = city_shader_source_class(CITY_GENERAL);
+        assert!(cg.contains("const SF_AGED_SIGNS: bool = true;"));
+        validate_msl("city-general-aged-standalone", &cg);
+        for (lbl, src) in [
+            ("street", city_shader_source_class(CITY_STREET)),
+            ("landmark", city_shader_source_class(CITY_LANDMARK)),
+            ("glass", city_shader_source_class(CITY_GLASS)),
+            ("special", city_shader_source_class(CITY_SPECIAL)),
+            ("far", city_shader_source_far()),
+            ("wire", city_shader_source_wire()),
+            ("blend", city_shader_source_blend()),
+            ("probe", city_shader_source_probe()),
+        ] {
+            assert!(
+                src.contains("const SF_AGED_SIGNS: bool = false;"),
+                "{lbl} must fold SF_AGED_SIGNS = false"
+            );
+        }
+    });
+
+    // 3. `--streetscape --no-aged-signs` (`STREETSCAPE_LOOK` ON, `AGED_SIGNS` OFF):
+    //    Embarcadero verdigris teal mast arms active in props, seam contact active in city,
+    //    and aged-sign helpers stripped out completely.
+    with_shader_features(
+        ShaderFeatures { street_pbr: true, street: STREETSCAPE_LOOK | REAL_PAVING, ..ShaderFeatures::NONE },
+        || {
+            let p = prop_draw_source();
+            assert!(p.contains("const SF_STREETSCAPE_LOOK: bool = true;"), "props keeps SF_STREETSCAPE_LOOK for Embarcadero teal");
+            assert!(p.contains("const SF_AGED_SIGNS: bool = false;"));
+            assert!(!p.contains("fn pr_aged_sign_front"));
+            validate_msl("props-streetscape-no-aged", &p);
+            let cg = city_shader_source_class(CITY_GENERAL);
+            assert!(cg.contains("const SF_STREETSCAPE_SEAMS: bool = true;"));
+            assert!(cg.contains("const SF_AGED_SIGNS: bool = false;"));
+            validate_msl("city-general-streetscape-no-aged", &cg);
+        },
+    );
+
+    // 4. Full `--streetscape` + `--aged-signs` (and stacked with `game_cinematic` + `ALL`).
+    let full = ShaderFeatures {
+        street_pbr: true,
+        grime: true,
+        wire_light: true,
+        lamp_streaks: true,
+        street: STREETSCAPE_LOOK | REAL_PAVING | AGED_SIGNS,
+        ..ShaderFeatures::NONE
+    };
+    with_shader_features(full, || {
+        let p = prop_draw_source();
+        assert!(p.contains("const SF_STREETSCAPE_LOOK: bool = true;"));
+        assert!(p.contains("const SF_AGED_SIGNS: bool = true;"));
+        assert!(p.contains("fn pr_aged_sign_front"));
+        validate_msl("props-streetscape-aged-full", &p);
+        validate_msl("leaf-streetscape-aged-full", &leaf_pbr_source());
+        for (lbl, cls) in [
+            ("street", CITY_STREET),
+            ("general", CITY_GENERAL),
+            ("landmark", CITY_LANDMARK),
+            ("special", CITY_SPECIAL),
+        ] {
+            validate_msl(&format!("city-{lbl}-streetscape-aged-full"), &city_shader_source_class(cls));
+        }
+    });
 }
 
 /// (`--leaf-pbr`) the leaf pipeline's module parses and validates with each nature and detail
@@ -500,12 +631,27 @@ pub(crate) fn pr_types_src() -> String {
 pub(crate) fn pr_types_src_with(birds: bool, bank_flowers: bool, verge_life: bool) -> String {
     // the chain-link fabric (props_lib2.rs `CHAIN_LINK_BASE`, `--underpass-dressing`): sheared along its length by its grade.
     // and switchback terrace botanicals (`SWITCHBACK_PLANT_BASE`, `--switchback-streets`): sheared to exact terrace slope via `pr_veg_grad`.
+    let (ferry_nw, ferry_u, ferry_n, _) = eo_props::embarcadero_props::ferry_frame();
+    let emb_scale = eo_data::groundscale::scale() as f32;
     let chain = format!(
-        "const PR_CHAIN_FABRIC: u32 = {}u;\nconst PR_CHAIN_SCREEN: u32 = {}u;\nconst PR_SB_PLANT_BASE: u32 = {}u;\nconst PR_SB_PLANT_END: u32 = {}u;\n",
+        "const PR_CHAIN_FABRIC: u32 = {}u;\nconst PR_CHAIN_SCREEN: u32 = {}u;\nconst PR_SB_PLANT_BASE: u32 = {}u;\nconst PR_SB_PLANT_END: u32 = {}u;\nconst PR_SIGN_POST: u32 = {}u;\nconst PR_SIGN_POLE: u32 = {}u;\nconst PR_SIGN_MODEL_BASE: u32 = {}u;\nconst PR_SIGN_MODEL_END: u32 = {}u;\nconst PR_SIGNAL_POLE_BASE: u32 = {}u;\nconst PR_SIGNAL_POLE_PARTS: u32 = {}u;\nconst PR_EMB_FERRY_NW: vec2<f32> = vec2<f32>({:.6}, {:.6});\nconst PR_EMB_FERRY_U: vec2<f32> = vec2<f32>({:.6}, {:.6});\nconst PR_EMB_FERRY_N: vec2<f32> = vec2<f32>({:.6}, {:.6});\nconst PR_EMB_SCALE: f32 = {:.6};\n",
         crate::props_lib2::CHAIN_LINK_BASE + crate::props_lib2::chain_link_models::FABRIC,
         crate::props_lib2::CHAIN_LINK_BASE + crate::props_lib2::chain_link_models::WINDSCREEN,
         crate::props_lib2::SWITCHBACK_PLANT_BASE,
-        crate::props_lib2::SWITCHBACK_PLANT_BASE + crate::props_lib2::switchback_plants::COUNT
+        crate::props_lib2::SWITCHBACK_PLANT_BASE + crate::props_lib2::switchback_plants::COUNT,
+        eo_props::Model::SignPost as u32,
+        eo_props::Model::SignPole as u32,
+        crate::props_lib2::SIGN_MODEL_BASE,
+        crate::props_lib2::SIGNAL_POLE_BASE,
+        crate::props_lib2::SIGNAL_POLE_BASE,
+        eo_props::signal_poles::PARTS.len(),
+        ferry_nw[0] as f32,
+        ferry_nw[1] as f32,
+        ferry_u[0] as f32,
+        ferry_u[1] as f32,
+        ferry_n[0] as f32,
+        ferry_n[1] as f32,
+        emb_scale
     );
     let boats = crate::props_lib2::BOAT_BASE..crate::props_lib2::SIGN_MODEL_BASE;
     let verge_base = crate::props_lib2::VERGE_LIFE_BASE;
@@ -542,6 +688,17 @@ pub(crate) fn pr_types_src_with(birds: bool, bank_flowers: bool, verge_life: boo
 //   inside), the sun's glint and its light on the unlit LED module (a phantom) likewise.
 
 static SIGNAL_LIGHT: AtomicBool = AtomicBool::new(true);
+static AGED_SIGNS: AtomicBool = AtomicBool::new(false);
+
+/// (`--aged-signs` / `--no-aged-signs`) Whether physically grounded weathered signage
+/// (`SF_AGED_SIGNS`) is enabled for prop/sign lookdev. Off by default (`medium` parity).
+pub fn set_aged_signs(on: bool) {
+    AGED_SIGNS.store(on, Ordering::Relaxed);
+}
+
+pub fn aged_signs() -> bool {
+    AGED_SIGNS.load(Ordering::Relaxed)
+}
 
 /// Whether the props draw module made after this call shades the signal lenses as
 /// lights (default true; eo-app `--no-signal-light` sets false: the lenses as before).
@@ -2282,6 +2439,27 @@ impl PropsGpu {
         let aces = *self.lens_scale.lock().unwrap() * lens_gain;
         let counts = [self.high_water(), self.mesh_count, INSTANCE_CAPACITY, self.model_count];
         let mut feat = self.features.load(Ordering::Relaxed);
+        // (G2) the least drawn height a plant casts into the near cascade at, from that cascade's
+        // texel and the sun (`PrParams.mode.w`); `--no-plant-cast-rule` clears the bit and the
+        // cull reads the models' own tables as before.
+        let mut plant_h0 = 0u32;
+        if feat & F_PLANT_CAST != 0 {
+            match (eo_landmarks::vegetation::plant_detail().plant_cast_rule, look.cascade_summary().first()) {
+                (true, Some(&(_, texel))) => {
+                    let h0 = crate::props_lib2::plant_cast_h0(texel, lf.model.sun.altitude_deg);
+                    plant_h0 = h0.to_bits();
+                    // the height in the log whenever it moves by 5 % (a shot's lens, the sun), so
+                    // a capture shows the rule ran and at what height
+                    static LOGGED: AtomicU32 = AtomicU32::new(0);
+                    let last = f32::from_bits(LOGGED.load(Ordering::Relaxed));
+                    if (h0 - last).abs() > 0.05 * last.max(1e-6) {
+                        LOGGED.store(plant_h0, Ordering::Relaxed);
+                        eprintln!("props2: plant cast rule (G2): near cascade texel {:.2} cm, sun {:.1} deg up, h0 {:.2} cm", texel * 100.0, lf.model.sun.altitude_deg, h0 * 100.0);
+                    }
+                }
+                _ => feat &= !F_PLANT_CAST,
+            }
+        }
         let mut t = f32::from_bits(self.time_bits.load(Ordering::Relaxed));
         let w = self.wire_look;
         // Default: a light westerly (the bay breeze), amplitude 6 cm at the crown of a 1x tree.
@@ -2309,7 +2487,7 @@ impl PropsGpu {
             planes,
             cam: [cam.eye.x, cam.eye.y, cam.eye.z, 0.0],
             counts,
-            mode: [0, 0, feat, 0],
+            mode: [0, 0, feat, plant_h0],
             view_proj: vp.to_cols_array_2d(),
             lens: [aces / exposure, self.alpha_test, t, self.face_count as f32],
             dome: self.dome,
@@ -2321,8 +2499,8 @@ impl PropsGpu {
         let cascade_bits = if shadow_in { (look.encoded_shadow_mask() & 0b111) << 1 } else { 0 };
         let cam_bits = if occlusion || !cam_in { 0 } else { 0b110001 };
         let run_s = cascade_bits | cam_bits;
-        let s = PrParams { mode: [run_s, run_s, feat, 0], ..base };
-        let c = PrParams { mode: [0b110001, 0b110001, feat, 0], ..base };
+        let s = PrParams { mode: [run_s, run_s, feat, plant_h0], ..base };
+        let c = PrParams { mode: [0b110001, 0b110001, feat, plant_h0], ..base };
         queue.write_buffer(&self.params_s, 0, bytemuck::bytes_of(&s));
         queue.write_buffer(&self.params_c, 0, bytemuck::bytes_of(&c));
         // the wire draw: 6 vertices a slot over every slot (culled slots degenerate,

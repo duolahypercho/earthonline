@@ -410,6 +410,12 @@ impl ContactTraffic {
         self.drivers.is_empty()
     }
 
+    /// The traffic body whose chassis is `collider` (a report): its id, whether
+    /// it is parked, and its target speed (m/s).
+    pub fn driver_of(&self, collider: rapier3d::prelude::ColliderHandle) -> Option<(u64, bool, f32)> {
+        self.drivers.iter().find(|(_, d)| d.car.collider == collider).map(|(id, d)| (*id, d.target.parked, d.target.speed))
+    }
+
     pub fn poses<'a>(
         &'a self,
         world: &'a CollisionWorld,

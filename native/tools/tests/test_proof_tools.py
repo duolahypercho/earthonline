@@ -1,0 +1,351 @@
+"""The proof track's tools: each check finds a planted fault (plan part 2, "every check is checked").
+
+  python3 -I -m unittest discover -s native/tools/tests -p 'test_proof_tools.py' -v
+"""
+
+import importlib.util
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[3]
+
+
+def load(name: str, path: Path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+registry = load("switch_registry", ROOT / "native/tools/switch_registry.py")
+ledger = load("step_ledger", ROOT / "native/tools/step_ledger.py")
+layers = load("layer_manifest", ROOT / "scripts/world-data/layer_manifest.py")
+passes = load("pass_timer_census", ROOT / "native/tools/pass_timer_census.py")
+
+PLANTED = '''
+fn parse(s: &str) {
+    match s {
+        "--qa-planted-inert" | "--no-qa-planted-inert" => {}
+        "--qa-live" => {}
+        _ => {}
+    }
+}
+fn live() -> bool { std::env::args().any(|a| a == "--qa-live") }
+fn helper() -> bool { last_switch(&std::env::args().collect::<Vec<_>>(), "qa-helper").unwrap_or(false) }
+fn refused() -> bool { std::env::args().any(|a| a == "--qa-refused") }
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn t() { assert!(std::env::args().any(|a| a == "--qa-test-only")); }
+}
+'''
+
+
+def accepted(name):
+    v = {"verdict": "accepted"}
+    return {"name": name, "main": v, "main_play_look": v, "play": v, "net": v, "ui": v}
+
+
+def refused(name):
+    v = {"verdict": "unknown"}
+    return {"name": name, "main": v, "main_play_look": v, "play": v, "net": v, "ui": v}
+
+
+class SwitchRegistry(unittest.TestCase):
+    def test_a_planted_inert_switch_and_a_refused_one_are_caught(self):
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "eo-qa" / "src" / "lib.rs"
+            f.parent.mkdir(parents=True)
+            f.write_text(PLANTED)
+            sites = registry.scan([f])
+            self.assertIn("--qa-planted-inert", sites)
+            self.assertIn("--qa-helper", sites)  # a bare name through a switch helper, nested call and all
+            self.assertNotIn("--qa-test-only", sites)  # test modules are left out
+            census = {"names": [accepted(n) for n in sites if n != "--qa-refused"] + [refused("--qa-refused")], "play_look_defaults": []}
+            reg, md = registry.build(None, files=[f], census=census)
+            status = {r["feature"]: r["status"] for r in reg["switches"]}
+            self.assertEqual(status["qa-planted-inert"], ["accepted_unread"])
+            self.assertEqual(status["qa-live"], [])
+            self.assertEqual(status["qa-helper"], [])
+            self.assertEqual(status["qa-refused"], ["refused"])
+            self.assertIn("qa-planted-inert", md)
+
+    def test_a_name_only_in_a_switch_list_is_read_by_nothing(self):
+        # round 2's critic: `--no-camera-style` was named only in GG3_SWITCHES, and the planted
+        # `meter_highlights: true` left the registry fresh
+        text = '''
+pub const GG3_SWITCHES: &[&str] = &["--no-qa-listed", "--no-qa-read"];
+pub fn from_args(args: &[String]) -> F {
+    let has = |s: &str| args.iter().any(|a| a == s);
+    F { read: !has("--no-qa-read"), listed: true }
+}
+pub const BIT_A: u32 = 1;
+pub const BIT_B: u32 = 2;
+pub const ALL: u32 = BIT_A | BIT_B;
+pub const SWITCHES: [(&str, u32); 2] = [
+    ("--no-qa-bit-used", BIT_A),
+    ("--no-qa-bit-unused", BIT_B),
+];
+pub fn on() -> bool { bits() & BIT_A != 0 }
+pub const VEG_SWITCHES: [(&str, &str, fn(&mut V) -> &mut bool); 2] = [
+    ("--qa-field-read", "--no-qa-field-read", |v| &mut v.field_read),
+    ("--qa-field-dead", "--no-qa-field-dead", |v| &mut v.field_dead),
+];
+pub fn flags(v: &V) -> bool { v.field_read }
+pub const FX_SWITCHES: &[&str] = &["--no-qa-by-index"];
+pub const OPT_SWITCHES: &[&str] = &["--qa-zipped"];
+const OPT_BITS: [u16; 1] = [ZIP_BIT];
+pub fn fx(args: &[String]) -> u16 {
+    let v = FX_SWITCHES.iter().enumerate().filter(|(_, s)| args.contains(s)).count() as u16;
+    for (name, b) in OPT_SWITCHES.iter().zip(OPT_BITS) { let _ = (name, b); }
+    v
+}
+pub fn zipped() -> bool { fx_on(ZIP_BIT) }
+pub fn part_in(args: &[String], name: &str) -> bool { !args.iter().any(|a| a.strip_prefix("--no-") == Some(name)) }
+pub fn part(name: &str) -> bool { part_in(&std::env::args().collect::<Vec<_>>(), name) }
+pub fn uses() -> bool { part("qa-wrapped") }
+pub fn wgsl(on: &dyn Fn(&str) -> bool) -> String { format!("{}", on("qa-closure")) }
+pub fn shader() -> String { wgsl(&|n| part(n)) }
+'''
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "eo-qa" / "src" / "lib.rs"
+            f.parent.mkdir(parents=True)
+            f.write_text(text)
+            sites = registry.scan([f])
+            census = {"names": [accepted(n) for n in sites], "play_look_defaults": []}
+            reg, md = registry.build(None, files=[f], census=census)
+            by = {r["feature"]: (r["read_by"], r["status"]) for r in reg["switches"]}
+            self.assertEqual(by["qa-listed"], (None, ["accepted_unread"]))
+            self.assertEqual(by["qa-read"], ("direct", []))
+            self.assertEqual(by["qa-bit-used"], ("carrier", []))
+            self.assertEqual(by["qa-bit-unused"], (None, ["accepted_unread"]))  # only ALL names its bit
+            self.assertEqual(by["qa-field-read"], ("carrier", []))
+            self.assertEqual(by["qa-field-dead"], (None, ["accepted_unread"]))
+            self.assertEqual(by["qa-by-index"], ("index", ["read_by_index"]))
+            self.assertEqual(by["qa-zipped"], ("carrier", []))
+            self.assertEqual(by["qa-wrapped"], ("direct", []))  # through a wrapper of a helper
+            self.assertNotIn("--qa-wrapped", sites)  # the helper reads only the --no- form
+            self.assertEqual(by["qa-closure"], ("direct", []))  # through a closure a helper fills
+            self.assertEqual(reg["census"]["accepted_unread"], ["qa-bit-unused", "qa-field-dead", "qa-listed"])
+            # the plant: wire the read switch to nothing
+            f.write_text(text.replace('read: !has("--no-qa-read")', "read: true"))
+            sites2 = registry.scan([f])
+            reg2, _ = registry.build(None, files=[f], census={"names": [accepted(n) for n in sites2], "play_look_defaults": []}, old=reg)
+            self.assertIn("qa-read", reg2["census"]["accepted_unread"])
+            self.assertTrue(any("qa-read: status" in e for e in registry.compare(reg, reg2)))
+            # and once regenerated and committed, the ratchet against the base still fails
+            grown, note = registry.ratchet(reg2, reg)
+            self.assertIsNone(note)
+            self.assertIn("qa-read: joined the census list accepted_unread", " ".join(grown))
+            self.assertEqual(registry.ratchet(reg, reg), ([], None))
+            self.assertEqual(registry.ratchet(reg2, {**reg, "rule": 1})[0], [])
+
+    def _reg(self, path, text, old=None):
+        path.write_text(text)
+        sites = registry.scan([path])
+        census = {"names": [accepted(n) for n in sites if n != "--qa-refused"] + [refused("--qa-refused")], "play_look_defaults": []}
+        return registry.build(None, files=[path], census=census, old=old)
+
+    def test_moved_lines_keep_the_registry_fresh_and_a_new_switch_makes_it_stale(self):
+        # round 1's registry stored every site's line number: any edit above a site made it stale
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "eo-qa" / "src" / "lib.rs"
+            f.parent.mkdir(parents=True)
+            reg, md = self._reg(f, PLANTED)
+            for r in reg["switches"]:
+                r["added"], r["added_commit"] = "2026-12-01", "c4d7fdcd"
+            moved, _ = self._reg(f, "\n\n// a comment\n" + PLANTED, old=reg)
+            self.assertEqual(registry.compare(reg, moved), [])
+            self.assertEqual(moved["switches"][0]["added_commit"], "c4d7fdcd")  # kept, not re-blamed
+            grown, _ = self._reg(f, PLANTED.replace('"--qa-live" => {}', '"--qa-live" => {}\n        "--qa-planted-new" => {}'), old=reg)
+            errs = " ".join(registry.compare(reg, grown))
+            self.assertIn("qa-planted-new: named in code", errs)
+
+    def test_only_switch_lists_give_bare_names(self):
+        # round 1 listed the bench's pass table rows ("cull", 0) as switches --cull and --no-cull
+        src = 'const SERIAL: &[(&str, usize)] = &[\n    ("cull", 0),\n];\nconst SET_A_SWITCHES: &[(&str, u32)] = &[\n    ("leaf-litter", SET_A_LEAF_LITTER),\n];\n'
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "eo-qa" / "src" / "lib.rs"
+            f.parent.mkdir(parents=True)
+            f.write_text(src)
+            sites = registry.scan([f])
+            self.assertNotIn("--cull", sites)
+            self.assertIn("--leaf-litter", sites)
+            self.assertIn("--no-leaf-litter", sites)
+
+    def test_streams_match_whole_words(self):
+        # round 1 put agent-density under SU because "age" is in "agent"
+        self.assertEqual(registry.stream_of("agent-density", ["eo-app"])[0], "CH")
+        self.assertEqual(registry.stream_of("aged-aggregate", ["eo-app"])[0], "ST")
+        self.assertEqual(registry.stream_of("lamps", [])[0], "LI")
+
+    def test_a_readme_edit_that_moves_lines_keeps_the_registry_fresh(self):
+        # found by a shallow-clone run of the CI step: README line numbers were stored
+        reg, _ = registry.build(None, census=registry.recorded_census(json.loads((registry.OUT_DIR / "switches.json").read_text())))
+        for d in reg["documented"]:
+            self.assertTrue(all(":" not in w for w in d["docs"]), d)
+
+    def test_the_tracked_registry_is_fresh(self):
+        self.assertEqual(registry.check(registry.OUT_DIR, None), [])
+
+
+class StepLedger(unittest.TestCase):
+    PLAN = "| Step | What |\n| --- | --- |\n| **EN12** The switch registry | x |\n| **V2a** Light under trees | y |\n| **LI0** | Truth tools: z |\n"
+
+    def test_the_plan_rows_are_read(self):
+        steps = ledger.plan_steps(self.PLAN)
+        self.assertEqual([s["id"] for s in steps], ["EN12", "V2a", "LI0"])
+        self.assertEqual(steps[1]["stream"], "VG")
+        self.assertTrue(steps[2]["title"].startswith("Truth tools"))
+
+    def test_planted_bad_rows_are_refused(self):
+        steps = ledger.plan_steps(self.PLAN)
+        bad = [
+            {"id": "XX1", "rung": 1, "commit": "a", "evidence": "e"},
+            {"id": "EN12", "rung": 2},
+            {"id": "V2a", "rung": 7, "commit": "a", "evidence": "e", "built_by": "me", "confirmed_by": "me"},
+            {"id": "LI0", "rung": 1, "commit": "a", "evidence": "e", "note": "done"},
+        ]
+        errs = " ".join(ledger.validate(steps, bad))
+        for want in ("not a step", "needs a commit", "not the builder", "name the rung"):
+            self.assertIn(want, errs)
+        self.assertEqual(ledger.validate(steps, [{"id": "EN12", "rung": 1, "commit": "a", "evidence": "e"}], commits=False), [])
+
+    def test_round_one_critics_plants_are_refused(self):
+        # each was accepted by round 1's validate
+        steps = ledger.plan_steps(self.PLAN)
+        ok = {"id": "EN12", "rung": 2, "commit": "c4d7fdcd", "evidence": "e", "built_by": "me"}
+        self.assertEqual(ledger.validate(steps, [ok]), [])
+        cases = [
+            ([ok, {**ok, "rung": 1}], "two rows for one step"),
+            ([{**ok, "rung": 3}], "needs its proof"),
+            ([{**ok, "rung": 7, "proof": "p", "confirmed_by": "other"}], "date and the confirmer's evidence"),
+            ([{**ok, "reviews": [{"by": "me", "on": "2026-12-09", "rung": 2, "evidence": "x"}]}], "not the builder"),
+            ([{**ok, "reviews": [{"by": "critic", "rung": 2}]}], "a rung, a date and its evidence"),
+        ]
+        if ledger.commit_missing("c4d7fdcd") is not None:  # a shallow clone (CI) cannot tell
+            cases.append(([{**ok, "commit": "0badc0de"}], "not in the repository"))
+        for rows, want in cases:
+            self.assertIn(want, " ".join(ledger.validate(steps, rows)), rows)
+
+    def test_a_review_sets_the_standing_rung_and_a_step_can_fall(self):
+        r = {"id": "EN12", "rung": 3}
+        self.assertEqual(ledger.standing(r), (3, "claimed"))
+        self.assertEqual(ledger.standing({**r, "reviews": [{"rung": 3}]}), (3, "reviewed"))
+        self.assertEqual(ledger.standing({**r, "reviews": [{"rung": 3}, {"rung": 2}]}), (2, "fallen"))
+
+
+class LayerManifest(unittest.TestCase):
+    def test_a_layer_without_a_notice_and_a_changed_file_are_found(self):
+        with tempfile.TemporaryDirectory() as d:
+            place = Path(d)
+            (place / "a.json").write_text("{}")
+            (place / "a.NOTICE.txt").write_text("License: PDDL 1.0\nOutput sha256: " + "0" * 64 + " (a.json)\nProduced by: scripts/x.py\n")
+            (place / "b.bin.gz").write_bytes(b"x")
+            ls = layers.layers(place)
+            self.assertEqual([(n, nt is not None) for n, _, nt in ls], [("a.json", True), ("b.bin.gz", False)])
+            r = layers.row("a.json", place / "a.json", place / "a.NOTICE.txt", [("eo-x", 'load("a.json")')], {})
+            self.assertEqual(r["licences"], ["PDDL-1.0"])
+            self.assertIs(r["digest_matches_notice"], False)
+            self.assertEqual(r["readers"], ["eo-x"])
+            self.assertIs(r["builder_in_repo"], False)
+
+    def test_a_crate_table_without_a_notice_is_listed(self):
+        with tempfile.TemporaryDirectory() as d:
+            native = Path(d)
+            data = native / "eo-qa" / "data"
+            data.mkdir(parents=True)
+            (data / "kept.json").write_text("{}")
+            (data / "kept.NOTICE.txt").write_text("CC0\n")
+            (data / "planted.json.gz").write_bytes(b"x")
+            (data / "build-kept.py").write_text("")
+            (native / "assets").mkdir()
+            (native / "assets" / "people-manifest.json").write_text("{}")
+            got = [(Path(n).name, nt is not None) for n, _, nt in layers.crate_tables(native)]
+            # round 3: an asset manifest is a table too
+            self.assertEqual(got, [("people-manifest.json", False), ("kept.json", True), ("planted.json.gz", False)])
+
+    def test_tables_compiled_in_or_planted_under_src_are_tables(self):
+        # round 2's critic: scripts/world-data/sources/*.json compiled in, native/assets/dem-manifest.json
+        # and a table planted under native/<crate>/src/ were in neither list
+        with tempfile.TemporaryDirectory() as d:
+            native = Path(d)
+            src = native / "eo-qa" / "src"
+            src.mkdir(parents=True)
+            outside = Path(d) / "elsewhere"
+            outside.mkdir()
+            (outside / "standards.json").write_text("{}")
+            (src / "lib.rs").write_text('const A: &[u8] = include_bytes!("../../elsewhere/standards.json");\nconst S: &str = include_str!("draw.wgsl");\n')
+            (src / "draw.wgsl").write_text("")
+            (src / "planted.json").write_text('{"license": "CC0-1.0"}')
+            (src / "LICENSE").write_text("MIT")
+            got = {Path(n).name: (nt is not None) for n, _, nt in layers.crate_tables(native)}
+            self.assertEqual(sorted(got), ["planted.json", "standards.json"])
+            r = layers.row("planted.json", src / "planted.json", None, [], {})
+            self.assertEqual((r["notice"], r["licences"]), ("self", ["CC0-1.0"]))
+
+    def test_the_real_sources_and_dem_manifest_are_counted(self):
+        names = {n for n, _, _ in layers.crate_tables(layers.NATIVE)}
+        self.assertIn("scripts/world-data/sources/california-street-standards.json", names)
+        self.assertIn("native/assets/dem-manifest.json", names)
+
+    def test_every_open_gap_is_listed_and_the_list_only_shrinks(self):
+        # round 1 passed a changed digest, a missing licence and missing builders, and held the
+        # crate tables under a count anyone could raise
+        man = layers.build()
+        known = layers.known_gaps(layers.KNOWN_GAPS.read_text())
+        self.assertEqual(layers.gap_errors(man, known, None), [])
+        self.assertIn(("gaps", "digest_differs_from_notice", "sf-footprint-supplement.json"), known)
+        planted = {**man, "gaps": {**man["gaps"], "no_licence": man["gaps"]["no_licence"] + ["qa-planted.json"]}}
+        self.assertIn("qa-planted.json: a provenance gap not listed", " ".join(layers.gap_errors(planted, known, None)))
+        fixed = {**man, "gaps": {**man["gaps"], "digest_differs_from_notice": []}}
+        self.assertIn("fixed: delete its entry", " ".join(layers.gap_errors(fixed, known, None)))
+        grown = known | {("gaps", "no_licence", "qa-planted.json")}
+        self.assertIn("the list only shrinks", " ".join(layers.gap_errors(planted, grown, known)))
+        self.assertEqual(man["gaps"]["no_notice"], [])
+
+
+class PassTimers(unittest.TestCase):
+    def test_the_census_counts_every_site(self):
+        c = passes.census()
+        self.assertEqual(c["counts"]["sites"], sum(c["counts"][k] for k in passes.STATES))
+        self.assertGreater(c["counts"]["sites"], 50)
+
+    def test_the_tracked_census_is_fresh_and_a_planted_untimed_pass_is_counted(self):
+        self.assertEqual(json.loads(passes.OUT.read_text()), passes.census())
+        with tempfile.TemporaryDirectory() as d:
+            src = Path(d) / "native" / "eo-qa" / "src"
+            src.mkdir(parents=True)
+            (src / "lib.rs").write_text(
+                'fn a(e: &mut E) { e.begin_render_pass(&D { label: Some("qa timed"), timestamp_writes: tw, ..Default::default() }); }\n'
+                'fn b(e: &mut E) { e.begin_compute_pass(&C { label: Some("qa planted"), timestamp_writes: None }); }\n'
+                '\n\nfn c(e: &mut E) { e.begin_render_pass(&desc); }\n'
+                'fn d(e: &mut E) { e.begin_compute_pass(&C { label: Some("qa lit"), timestamp_writes: Some(W { query_set: q }) }); }\n'
+                # round 2's critic: an Option that is always None read as timed
+                'fn f(e: &mut E) {\n    let tw = None;\n    e.begin_compute_pass(&C { label: Some("qa never filled"), timestamp_writes: tw });\n}\n')
+            root, native = passes.ROOT, passes.NATIVE
+            passes.ROOT, passes.NATIVE = Path(d), Path(d) / "native"
+            try:
+                c = passes.census()
+            finally:
+                passes.ROOT, passes.NATIVE = root, native
+            self.assertEqual(c["counts"], {"sites": 5, "timed": 1, "conditional": 1, "untimed": 2, "unknown": 1})
+            self.assertEqual([s["n"] for s in c["sites"]], [1, 2, 3, 4, 5])
+
+    def test_untimed_passes_only_shrink(self):
+        # round 2's critic: a planted untimed pass, then --write, passed --check
+        now = passes.census()
+        base = json.loads(json.dumps(now))
+        f = next(iter(now["by_file"]))
+        base["by_file"][f]["untimed"] = now["by_file"][f]["untimed"] - 1
+        self.assertIn("grew", " ".join(passes.ratchet(now, base)))
+        self.assertEqual(passes.ratchet(now, now), [])
+        self.assertEqual(passes.ratchet(now, {**base, "rule": 1}), [])  # another rule is not compared
+
+
+if __name__ == "__main__":
+    unittest.main()

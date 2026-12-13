@@ -2890,6 +2890,11 @@ pub fn player_body_with_dna(lib: &Library, dna: Option<&CitizenDna>, feet: [f64;
     } else {
         (fract(walk_phase) as f32, fract(time / secs) as f32)
     };
+    // (`--player-stance`) the crowd's standing repertoire in place of `idle-a`.
+    let (clip, clip_phase) = match mo.any().then(|| crate::motion::player_stance_loop(mo)).flatten() {
+        Some((slot, l)) => (slot as u32, mo.clip_phase(slot, l, time / mo.loop_seconds(slot, l).max(0.1))),
+        None => (CLIP_IDLE, clip_phase),
+    };
     Some(GpuAgent {
         pos: [feet[0] as f32, feet[1] as f32, feet[2] as f32],
         model,
@@ -2901,7 +2906,7 @@ pub fn player_body_with_dna(lib: &Library, dna: Option<&CitizenDna>, feet: [f64;
         speed: speed as f32,
         scale: if dna.is_some() { eo_data::groundscale::people() as f32 * dna_scale } else { lib.meta.person_scale(0) as f32 }, // the first pool person: the mean stature of its sex, or the DNA height scale, times the trial's people scale
         clip_phase,
-        clip: CLIP_IDLE,
+        clip,
     })
 }
 
@@ -2935,6 +2940,11 @@ pub fn player_body_loco(
     let secs = lib.meta.clip_seconds[CLIP_IDLE as usize].max(0.1) as f64;
     let idle_s = if mo.looped(CLIP_IDLE as usize) { mo.player_seconds[CLIP_IDLE as usize].max(0.1) as f64 } else { secs };
     let stand_phase = mo.clip_phase(CLIP_IDLE as usize, 0, time / idle_s);
+    // (`--player-stance`) the crowd's standing repertoire in place of `idle-a`.
+    let (stand_clip, stand_phase) = match crate::motion::player_stance_loop(mo) {
+        Some((slot, l)) => (slot as u32, mo.clip_phase(slot, l, time / mo.loop_seconds(slot, l).max(0.1))),
+        None => (CLIP_IDLE, stand_phase),
+    };
     let crouch_idle = mo.pick_loop(crate::motion::Family::Sit, "player-0").map(|(slot, l)| {
         let s = mo.loop_seconds(slot, l).max(0.1);
         (slot as u32, mo.clip_phase(slot, l, time / s))
@@ -2952,7 +2962,7 @@ pub fn player_body_loco(
             jog_style: mo.jog_style,
             run_style: mo.run_style,
             sprint_style: mo.sprint_style,
-            stand_clip: CLIP_IDLE,
+            stand_clip,
             stand_phase,
             crouch_idle,
             crouching,
@@ -2961,6 +2971,15 @@ pub fn player_body_loco(
             allow_lean: true,
         },
     );
+    // (`--player-stance`) a new stance each time the body is fully walking
+    // after a stand: it shows at the next stop, behind the walk-to-stand blend.
+    if crate::motion::player_stance() {
+        let walking = out.steer >= 1.99;
+        if walking && !loco.stance_walking {
+            crate::motion::set_player_stance_n(crate::motion::player_stance_n() + 1);
+        }
+        loco.stance_walking = walking;
+    }
     Some(GpuAgent {
         pos: [feet[0] as f32, feet[1] as f32, feet[2] as f32],
         model,

@@ -7,6 +7,7 @@ use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
+use crate::street_contract::{BikeStripOrderPolicy, SignStyleFamily};
 use crate::{DataPaths, Road};
 
 #[derive(Deserialize)]
@@ -398,7 +399,24 @@ pub const CALIFORNIA_STREET_DEVIATIONS: &[Deviation] = &[
         approved_by: Some("user (chat)"),
         approved_on: Some("2026-12-02"),
     },
+    // The frontage workflow (2026-12-09) relayed "guards 36 in for 1-2 unit
+    // dwellings (CRC)"; the sources read give 42 in for California dwellings,
+    // so the value is recorded here, pending the user's own word in chat.
+    Deviation {
+        id: DWELLING_GUARD_36IN_DEVIATION,
+        standard: "dwelling-stair-guard-crc",
+        also: &["guard-height-cbc-1015"],
+        game_value: 0.9144,
+        unit: "m: the guard height on a one- or two-unit dwelling's stair, landing or yard wall (36 in, the national model code's IRC R312.1.2 dwelling guard)",
+        reason: "The frontage design (frontage-design-v2.md, decision 3) asked whether dwelling guards take 42 in or the model code's 36 in; the frontage workflow's task text (2026-12-09) relayed the owner's choice as \"guards 36 in for 1-2 unit dwellings (CRC) and 42 in for 3+ units (CBC)\". The California sources read say 42 in for dwellings too: the 2025 CRC handout of a California building division (`dwelling-stair-guard-crc`) and other California CRC handouts found in a web search. Relayed text is not the user's word in chat, and the value departs from the sourced California row, so it stays pending until the user approves it in chat; until then dwelling guards are 42 in.",
+        status: DeviationStatus::Pending,
+        approved_by: None,
+        approved_on: None,
+    },
 ];
+
+/// The pending entry that would set a one- or two-unit dwelling's guard to 36 in.
+pub const DWELLING_GUARD_36IN_DEVIATION: &str = "dwelling-guard-height-36in";
 
 /// the entry that makes the terrain heights follow the ground plan.
 pub const TERRAIN_HEIGHTS_DEVIATION: &str = "ground-plan-terrain-heights";
@@ -578,6 +596,12 @@ mod deviation_tests {
                 assert!(d.reason.contains("2026-12-03"), "{}: the record says when it was withdrawn", d.id);
                 continue;
             }
+            // relayed by the frontage workflow on 2026-12-09, not yet the user's word in chat
+            if d.id == DWELLING_GUARD_36IN_DEVIATION {
+                assert_eq!(d.status, DeviationStatus::Pending, "{}", d.id);
+                assert!(d.approved_by.is_none() && d.approved_on.is_none(), "{}", d.id);
+                continue;
+            }
             assert_eq!(d.status, DeviationStatus::Approved, "{}", d.id);
             assert_eq!(d.approved_by, Some("user (chat)"), "{}", d.id);
             // the level arms at freeway-ramp junctions on 2026-11-27, the car parks' stall lines
@@ -590,7 +614,8 @@ mod deviation_tests {
             };
             assert_eq!(d.approved_on, Some(on), "{}", d.id);
         }
-        assert_eq!(CALIFORNIA_STREET_DEVIATIONS.len(), GROUND_PLAN_DEVIATIONS.len() + 6);
+        assert_eq!(CALIFORNIA_STREET_DEVIATIONS.len(), GROUND_PLAN_DEVIATIONS.len() + 7);
+        assert!(deviation(DWELLING_GUARD_36IN_DEVIATION).is_err(), "a pending entry cannot be read");
         assert_eq!(deviation("garage-bay-stencil-height").unwrap(), 0.3048, "the garages' bay words: 12 in");
         assert_eq!(deviation("garage-aisle-arrows").unwrap(), 5.4864, "the garages' aisle arrows: 18 ft");
         assert_eq!(deviation("garage-ramp-grade").unwrap(), 0.15, "the garages' ramps: 15 %");
@@ -675,6 +700,13 @@ impl DrivingSide {
     pub fn mirror_lateral(self, lateral_rht: f64) -> f64 {
         lateral_rht * self.sign()
     }
+
+    /// True when roundabouts circulate clockwise (Left-Hand Traffic, e.g. UK, Japan);
+    /// false when they circulate counter-clockwise (Right-Hand Traffic, e.g. US, NL, UN Vienna).
+    #[inline]
+    pub const fn roundabout_clockwise(self) -> bool {
+        matches!(self, DrivingSide::Left)
+    }
 }
 
 /// Regional rule for clearing an approaching emergency vehicle corridor.
@@ -721,6 +753,10 @@ pub struct RulebookMeta {
     pub crosswalk_style: CrosswalkStyle,
     pub signal_placement: SignalPlacementStyle,
     pub turn_on_red_allowed: bool,
+    #[serde(default)]
+    pub sign_style: SignStyleFamily,
+    #[serde(default)]
+    pub bike_strip_order: BikeStripOrderPolicy,
 }
 
 #[derive(Deserialize)]
@@ -755,6 +791,9 @@ impl RulebookLayer {
 
 /// Canonical ID of the international UN Vienna Convention / UNECE / ISO baseline rulebook.
 pub const UN_VIENNA_BASELINE_ID: &str = "un-vienna-baseline";
+
+/// Canonical ID of the United Kingdom / London TSRGD + DMRB + LTN 1/20 rulebook.
+pub const LONDON_UK_ID: &str = "london-uk";
 
 /// Hierarchical worldwide street rulebook (`city -> state -> country -> un-vienna-baseline`).
 /// Every lookup checks the most-specific layer first and walks up to its parent(s).
@@ -793,6 +832,204 @@ pub struct AccessibleCount {
     pub van: u32,
 }
 
+/// Cited urban roadside and overhead sign mounting clearances (`sign-mounting-height-urban`), metres.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SignMountingHeight {
+    pub min_m: f64,
+    pub secondary_sign_min_m: f64,
+    pub overhead_min_m: f64,
+    pub overhead_state_highway_min_m: f64,
+}
+
+/// Cited urban sign lateral clearances from curb face (`sign-lateral-offset-urban`), metres.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SignLateralOffset {
+    pub typical_from_curb_face_m: f64,
+    pub min_where_limited_m: f64,
+}
+
+/// Cited STOP sign plate dimensions (`stop-sign-size`), metres.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StopSignSize {
+    pub single_lane_conventional_m: f64,
+    pub multi_lane_conventional_m: f64,
+    pub expressway_m: f64,
+    pub oversized_m: f64,
+}
+
+/// Cited overhead traffic signal mounting heights above carriageway (`signal-mounting-height-over-roadway`), metres.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SignalOverheadHeight {
+    pub min_m: f64,
+    pub guidance_min_m: f64,
+    pub max_top_guidance_m: f64,
+}
+
+/// Cited side/pole traffic signal mounting heights (`signal-mounting-height-side`), metres.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SignalSideHeight {
+    pub min_above_sidewalk_m: f64,
+    pub min_median_near_side_m: f64,
+    pub max_vertical_face_m: f64,
+    pub max_horizontal_face_m: f64,
+}
+
+/// Cited curb-extension bulb-out return radii (`bulbout-return-radii-sf`), metres.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BulboutReturnRadii {
+    pub inner_m: f64,
+    pub outer_m: f64,
+    pub reduced_inner_m: f64,
+}
+
+/// Cited reverse-curve curb-extension bulb-out transition (`bulbout-transition-sfpw`), metres.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BulboutTransition {
+    pub r1_m: f64,
+    pub r2_m: f64,
+    pub length_for_4ft_widening_m: f64,
+    pub length_for_6ft_widening_m: f64,
+    pub length_for_8ft_widening_m: f64,
+}
+
+impl BulboutTransition {
+    /// Reverse-curve transition length for a bulb-out widening `widening_m` (`L = (R1+R2) sin(arccos((R1+R2-X)/(R1+R2)))`).
+    #[inline]
+    pub fn length_for_widening(&self, widening_m: f64) -> f64 {
+        let r = self.r1_m + self.r2_m;
+        if r <= 0.0 || widening_m <= 0.0 {
+            return 0.0;
+        }
+        let w = widening_m.min(r);
+        (r * r - (r - w) * (r - w)).max(0.0).sqrt()
+    }
+}
+
+/// Cited accessible parking upright ISA & tow-away sign dimensions (`parking-accessible-signs`), metres / m^2.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AccessibleSignSpec {
+    pub bottom_height_min_m: f64,
+    pub bottom_height_in_circulation_path_min_m: f64,
+    pub sign_area_min_m2: f64,
+    pub tow_away_sign_width_min_m: f64,
+    pub tow_away_sign_height_min_m: f64,
+    pub tow_away_letter_height_min_m: f64,
+}
+
+/// Cited grade-crossing transverse stop bar setback (`rail-crossing-stop-bar-setback`), metres.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RailCrossingStopBarSpec {
+    pub min_from_nearest_rail_m: f64,
+    pub upstream_from_gate_m: f64,
+}
+
+/// Cited freeway/ramp neutral gore chevron marking dimensions (`gore-chevron-marking`), metres & degrees.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GoreChevronSpec {
+    pub channelizing_line_width_m: f64,
+    pub chevron_width_m: f64,
+    pub spacing_min_m: f64,
+    pub spacing_typical_m: f64,
+    pub angle_deg: f64,
+}
+
+/// Cited yield-line / shark-teeth triangle marking dimensions (`yield-line-shark-teeth`), metres.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct YieldSharkTeethSpec {
+    pub base_min_m: f64,
+    pub base_max_m: f64,
+    pub height_min_m: f64,
+    pub height_max_m: f64,
+    pub spacing_min_m: f64,
+    pub spacing_max_m: f64,
+}
+
+/// Cited mini-roundabout traversable central dome & inscribed circle bounds (`mini-roundabout-dome-max-diameter`), metres.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MiniRoundaboutDomeSpec {
+    pub dome_min_diameter_m: f64,
+    pub dome_max_diameter_m: f64,
+    pub dome_max_height_m: f64,
+    pub inscribed_diameter_min_m: f64,
+    pub inscribed_diameter_max_m: f64,
+}
+
+/// Cited pedestrian refuge / splitter island minimum and preferred widths (`pedestrian-refuge-island-min-width`), metres.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PedestrianRefugeSpec {
+    pub min_width_m: f64,
+    pub preferred_width_m: f64,
+    pub cut_through_clear_width_min_m: f64,
+}
+
+/// Cited freeway ramp meter default timing and stop-bar setback (`ramp-meter-default-timing`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RampMeterDefaults {
+    pub green_s: f64,
+    pub red_min_s: f64,
+    pub cycle_min_s: f64,
+    pub cycle_max_s: f64,
+    pub cars_per_green: u8,
+    pub stop_line_setback_from_signal_m: f64,
+}
+
+/// Cited UK TSRGD 2016 Diag 1003A double-broken Give Way transverse marking (`uk-give-way-double-broken-line`), metres.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GiveWayDoubleBrokenSpec {
+    pub line_width_m: f64,
+    pub mark_length_m: f64,
+    pub gap_length_m: f64,
+    pub row_spacing_m: f64,
+}
+
+/// Cited UK TSRGD 2016 Diag 1023A inverted hollow Give Way road triangle (`uk-give-way-road-triangle`), metres.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GiveWayTriangleSpec {
+    pub minor_width_m: f64,
+    pub minor_length_m: f64,
+    pub urban_width_m: f64,
+    pub urban_length_m: f64,
+    pub high_speed_width_m: f64,
+    pub high_speed_length_m: f64,
+    pub setback_min_m: f64,
+    pub setback_max_m: f64,
+}
+
+/// Cited UK TSRGD 2016 Diag 1001.3 / Schedule 14 Part 2 crossing zig-zag controlled area (`uk-zebra-zigzag-controlled-area`), metres & mark counts.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ZigZagCrossingSpec {
+    pub line_width_m: f64,
+    pub mark_pitch_m: f64,
+    pub lateral_offset_m: f64,
+    pub standard_marks: u32,
+    pub standard_length_m: f64,
+    pub min_marks: u32,
+    pub min_length_m: f64,
+    pub max_marks: u32,
+    pub max_length_m: f64,
+}
+
+/// Cited UK TSRGD 2016 Diag 1043 yellow cross-hatched box junction marking (`uk-yellow-box-junction`), metres & degrees.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct YellowBoxJunctionSpec {
+    pub boundary_line_width_min_m: f64,
+    pub boundary_line_width_max_m: f64,
+    pub diagonal_line_width_min_m: f64,
+    pub diagonal_line_width_max_m: f64,
+    pub diagonal_spacing_min_m: f64,
+    pub diagonal_spacing_max_m: f64,
+    pub angle_deg: f64,
+}
+
+/// Cited UK TSRGD 2016 Schedule 14 & TSM Chapter 6 primary near-side + secondary far-side signal siting (`uk-signal-primary-secondary-placement`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct UkSignalSitingSpec {
+    pub primary_near_side: bool,
+    pub secondary_far_side: bool,
+    pub red_amber_starting_s: f64,
+    pub leaving_amber_s: f64,
+}
+
 /// Cited public stairway and continuous circular handrail dimensions read strictly from
 /// the active `Rulebook` (`stair-riser-height`, `stair-tread-depth`, `stair-landing-depth`,
 /// `stair-flight-rise-max`, `public-stair-circular-handrail`, and `ramp-running-slope-max`).
@@ -824,6 +1061,166 @@ impl StairStandards {
     #[inline]
     pub fn handrail_diameter_m(&self) -> f64 {
         0.5 * (self.handrail_diameter_min_m + self.handrail_diameter_max_m)
+    }
+}
+
+/// Who a frontage element serves, which picks its stair and guard rows: a
+/// one- or two-unit dwelling (the California Residential Code) or anything
+/// else (the California Building Code). Frontage design v2, section 7.3.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FrontageOccupancy {
+    /// One or two dwelling units (CRC).
+    Dwelling,
+    /// Three or more units, or not a dwelling (CBC).
+    Other,
+}
+
+impl FrontageOccupancy {
+    /// The occupancy of a building with `units` dwelling units (the
+    /// assessor's `residentialUnits`): one or two units are a CRC dwelling.
+    pub fn from_units(units: u32) -> Self {
+        if (1..=2).contains(&units) { FrontageOccupancy::Dwelling } else { FrontageOccupancy::Other }
+    }
+}
+
+/// The stair, landing and guard rows of one occupancy, metres.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FrontageStairRows {
+    pub riser_min_m: f64,
+    pub riser_max_m: f64,
+    pub tread_min_m: f64,
+    /// Largest difference between risers (or treads) of one flight.
+    pub variation_max_m: f64,
+    pub width_min_m: f64,
+    pub landing_depth_min_m: f64,
+    pub flight_rise_max_m: f64,
+    /// A handrail from this many risers on (dwellings); 0: every stair (CBC).
+    pub handrail_risers_min: u32,
+    pub handrail_height_m: [f64; 2],
+    pub guard_height_m: f64,
+    /// A guard on an open stair side that is also the handrail.
+    pub guard_as_handrail_m: [f64; 2],
+}
+
+/// Every standards value the frontage planner and its census read
+/// (frontage design v2, sections 7, 8 and 11), from the active `Rulebook`.
+/// A jurisdiction missing a row errors: the element that needs it is not
+/// built (P5). Measurement tolerances are not here (design 8.4).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FrontageStandards {
+    pub dwelling: FrontageStairRows,
+    pub other: FrontageStairRows,
+    /// A walking surface more than this over the grade within `guard_zone_m` needs a guard.
+    pub guard_drop_m: f64,
+    pub guard_zone_m: f64,
+    pub guard_opening_sphere_m: f64,
+    pub stair_triangle_sphere_m: f64,
+    /// A dwelling's outside landing may sit this far under its floor.
+    pub landing_drop_dwelling_m: f64,
+    pub landing_slope_max: f64,
+    pub threshold_max_m: f64,
+    pub level_change_max_m: f64,
+    /// The bottom riser on a sloping walk: its slope across the stair's width.
+    pub bottom_riser_slope_max: f64,
+    pub shop_entry_steps_max: f64,
+    pub ramp_slope_max: f64,
+    /// Sidewalk slab (the base band's embed under the walk).
+    pub walk_slab_thickness_m: f64,
+    /// The walk rises this much per unit run from the curb to the property line.
+    pub walk_cross_slope: f64,
+    /// Street grade over which the walk may be stepped.
+    pub stepped_walk_grade: f64,
+    /// Walk grade over which a rough finish is required.
+    pub rough_walk_grade: f64,
+    pub throughway_m: f64,
+    pub encroachment_width_share_max: f64,
+    pub encroachment_area_share_max: f64,
+    pub warp_rail_min_m: f64,
+    /// Stairs and landings in a front setback: share of the lot's width.
+    pub setback_stair_width_share_max: f64,
+    pub setback_railing_max_m: f64,
+    pub garage_door_red_zone_m: f64,
+}
+
+impl Rulebook {
+    /// The frontage rows (`dwelling-stair-guard-crc`, `dwelling-stair-crc`,
+    /// `stair-*`, `guard-*`, `exterior-door-landing-drop-dwelling`,
+    /// `sidewalk-*`, `minor-sidewalk-encroachment-*`,
+    /// `warped-driveway-encroachment-sf`, `front-setback-stairs-fences-sf`,
+    /// `garage-door-width-sf-rdg`). A dwelling's guard height is the
+    /// California row's unless the user approves
+    /// `DWELLING_GUARD_36IN_DEVIATION`.
+    pub fn frontage_standards(&self) -> Result<FrontageStandards> {
+        let crc = "dwelling-stair-guard-crc";
+        let hr = self.metric_range("public-stair-circular-handrail", "height")?;
+        let guard_dwelling = match deviation(DWELLING_GUARD_36IN_DEVIATION) {
+            Ok(v) => v,
+            Err(_) => self.metric_key(crc, "guardHeightMin")?,
+        };
+        let variation = self.metric_key(crc, "variationMax")?;
+        let as_handrail = [self.metric_key(crc, "guardAsHandrailHeightMin")?, self.metric_key(crc, "guardAsHandrailHeightMax")?];
+        let dwelling = FrontageStairRows {
+            riser_min_m: self.metric_key("stair-riser-height", "min")?,
+            riser_max_m: self.metric_key(crc, "riserMax")?,
+            tread_min_m: self.metric_key(crc, "treadMin")?,
+            variation_max_m: variation,
+            width_min_m: self.metric_key(crc, "widthMin")?,
+            landing_depth_min_m: self.metric_key("dwelling-stair-crc", "landingDepthMin")?,
+            flight_rise_max_m: self.metric_key("dwelling-stair-crc", "flightRiseMax")?,
+            handrail_risers_min: self.metric_key(crc, "handrailRisersMin")? as u32,
+            handrail_height_m: [self.metric_key(crc, "handrailHeightMin")?, self.metric_key(crc, "handrailHeightMax")?],
+            guard_height_m: guard_dwelling,
+            guard_as_handrail_m: as_handrail,
+        };
+        let other = FrontageStairRows {
+            riser_min_m: self.metric_key("stair-riser-height", "min")?,
+            riser_max_m: self.metric_key("stair-riser-height", "max")?,
+            tread_min_m: self.metric("stair-tread-depth")?,
+            variation_max_m: variation,
+            width_min_m: self.metric_key(crc, "widthMin")?,
+            landing_depth_min_m: self.metric("stair-landing-depth")?,
+            flight_rise_max_m: self.metric("stair-flight-rise-max")?,
+            handrail_risers_min: 0,
+            handrail_height_m: hr,
+            guard_height_m: self.metric_key("guard-height-cbc-1015", "min")?,
+            guard_as_handrail_m: [self.metric_key("guard-height-cbc-1015", "guardAsHandrailMin")?, self.metric_key("guard-height-cbc-1015", "guardAsHandrailMax")?],
+        };
+        Ok(FrontageStandards {
+            dwelling,
+            other,
+            guard_drop_m: self.metric_key("guard-required-drop", "dropTrigger")?,
+            guard_zone_m: self.metric_key("guard-required-drop", "horizontalZone")?,
+            guard_opening_sphere_m: self.metric_key(crc, "guardOpeningSphere")?,
+            stair_triangle_sphere_m: self.metric_key(crc, "stairTriangleSphere")?,
+            landing_drop_dwelling_m: self.metric_key("exterior-door-landing-drop-dwelling", "dwellingDropMax")?,
+            landing_slope_max: self.metric_key("exterior-door-landing-drop-dwelling", "exteriorLandingSlopeMax")?,
+            threshold_max_m: self.metric("door-threshold-height-max")?,
+            level_change_max_m: self.metric("level-change-vertical-max")?,
+            bottom_riser_slope_max: self.metric_key("stair-bottom-riser-sloped-walk", "slopeAcrossWidthMax")?,
+            shop_entry_steps_max: self.metric("shop-entry-steps-max")?,
+            ramp_slope_max: self.ramp_running_slope_max()?,
+            walk_slab_thickness_m: self.metric_key("sidewalk-slab-thickness-color-sf", "thickness")?,
+            walk_cross_slope: self.metric("sidewalk-cross-slope-sf-spec-204")?,
+            stepped_walk_grade: self.metric("sidewalk-stepped-steep-street-sf")?,
+            rough_walk_grade: self.metric("sidewalk-steep-rough-finish-sf")?,
+            throughway_m: self.metric_key("sidewalk-throughway-zone-sf", "default")?,
+            encroachment_width_share_max: self.metric_key("minor-sidewalk-encroachment-limits-sf", "widthShareMax")?,
+            encroachment_area_share_max: self.metric_key("minor-sidewalk-encroachment-limits-sf", "areaShareMax")?,
+            warp_rail_min_m: self.metric_key("warped-driveway-encroachment-sf", "railOrDiverterMin")?,
+            setback_stair_width_share_max: self.metric_key("front-setback-stairs-fences-sf", "stairWidthShareMax")?,
+            setback_railing_max_m: self.metric_key("front-setback-stairs-fences-sf", "railingAboveSurfaceMax")?,
+            garage_door_red_zone_m: self.metric_key("garage-door-width-sf-rdg", "redZoneEachSide")?,
+        })
+    }
+}
+
+impl FrontageStandards {
+    /// The stair, landing and guard rows of `occupancy`.
+    pub fn stair(&self, occupancy: FrontageOccupancy) -> &FrontageStairRows {
+        match occupancy {
+            FrontageOccupancy::Dwelling => &self.dwelling,
+            FrontageOccupancy::Other => &self.other,
+        }
     }
 }
 
@@ -888,6 +1285,8 @@ impl Rulebook {
             crosswalk_style: CrosswalkStyle::Continental,
             signal_placement: SignalPlacementStyle::FarSideMastArm,
             turn_on_red_allowed: true,
+            sign_style: SignStyleFamily::UsMutcd,
+            bike_strip_order: BikeStripOrderPolicy::SurveyOrClassIvCurbside,
         }
     }
 
@@ -940,8 +1339,14 @@ impl Rulebook {
         Self::from_chain_with_baseline(layers, None)
     }
 
+    /// Bundled United Kingdom / London TSRGD + DMRB + LTN 1/20 LHT rulebook
+    /// (inheriting cleanly from `un-vienna-baseline`).
+    pub fn london_uk() -> Result<Self> {
+        Self::bundled(LONDON_UK_ID)
+    }
+
     /// Load a bundled verified rulebook by jurisdiction ID
-    /// (`"us-ca-sf"`, `"jp-tokyo"`, `"nl-amsterdam"`, `"un-vienna-baseline"`).
+    /// (`"us-ca-sf"`, `"jp-tokyo"`, `"nl-amsterdam"`, `"london-uk"`, `"un-vienna-baseline"`).
     /// All bundled jurisdictions chain cleanly to `un-vienna-baseline` at the root.
     pub fn bundled(jurisdiction_id: &str) -> Result<Self> {
         match jurisdiction_id {
@@ -952,17 +1357,24 @@ impl Rulebook {
                 )?;
                 Self::from_chain_with_baseline(vec![layer], Some(Self::sf_meta()))
             }
-            "jp-tokyo" | "tokyo" => {
+            "jp-tokyo" | "tokyo-jp" | "tokyo" => {
                 let layer = RulebookLayer::from_bytes(
                     "jp-tokyo",
                     include_bytes!("../../../scripts/world-data/sources/tokyo-jp-street-standards.json"),
                 )?;
                 Self::from_chain_with_baseline(vec![layer], None)
             }
-            "nl-amsterdam" | "amsterdam" => {
+            "nl-amsterdam" | "amsterdam-nl" | "amsterdam" => {
                 let layer = RulebookLayer::from_bytes(
                     "nl-amsterdam",
                     include_bytes!("../../../scripts/world-data/sources/amsterdam-nl-street-standards.json"),
+                )?;
+                Self::from_chain_with_baseline(vec![layer], None)
+            }
+            "london-uk" | "uk-london" | "gb-london" | "london" | "gb" | "uk" => {
+                let layer = RulebookLayer::from_bytes(
+                    LONDON_UK_ID,
+                    include_bytes!("../../../scripts/world-data/sources/london-uk-street-standards.json"),
                 )?;
                 Self::from_chain_with_baseline(vec![layer], None)
             }
@@ -981,8 +1393,11 @@ impl Rulebook {
         let file_for = |id: &str| -> std::path::PathBuf {
             match id {
                 "us-ca-sf" | "sf" | "us-ca" => dir.join("california-street-standards.json"),
-                "jp-tokyo" | "tokyo" => dir.join("tokyo-jp-street-standards.json"),
-                "nl-amsterdam" | "amsterdam" => dir.join("amsterdam-nl-street-standards.json"),
+                "jp-tokyo" | "tokyo-jp" | "tokyo" => dir.join("tokyo-jp-street-standards.json"),
+                "nl-amsterdam" | "amsterdam-nl" | "amsterdam" => dir.join("amsterdam-nl-street-standards.json"),
+                "london-uk" | "uk-london" | "gb-london" | "london" | "gb" | "uk" => {
+                    dir.join("london-uk-street-standards.json")
+                }
                 "un-vienna-baseline" | "un-vienna" | "vienna" => {
                     dir.join("un-vienna-baseline-street-standards.json")
                 }
@@ -1030,6 +1445,11 @@ impl Rulebook {
         self.meta.driving_side
     }
 
+    /// True when roundabouts circulate clockwise (`DrivingSide::Left`), false when counter-clockwise.
+    pub fn roundabout_clockwise(&self) -> bool {
+        self.meta.driving_side.roundabout_clockwise()
+    }
+
     pub fn emergency_corridor_rule(&self) -> EmergencyCorridorRule {
         self.meta.emergency_corridor_rule
     }
@@ -1048,6 +1468,14 @@ impl Rulebook {
 
     pub fn turn_on_red_allowed(&self) -> bool {
         self.meta.turn_on_red_allowed
+    }
+
+    pub fn sign_style(&self) -> SignStyleFamily {
+        self.meta.sign_style
+    }
+
+    pub fn bike_strip_order(&self) -> BikeStripOrderPolicy {
+        self.meta.bike_strip_order
     }
 
     /// Which jurisdiction layer in the chain (`city -> state -> country`) supplied `id`.
@@ -1504,6 +1932,261 @@ impl Rulebook {
         self.metric("ramp-running-slope-max")
     }
 
+    // --- Signs, signals, curb extensions, rail crossings, gores, yield lines, mini-roundabouts, refuges & ramp meters ---
+
+    /// Cited urban roadside and overhead sign mounting heights (`sign-mounting-height-urban`), metres.
+    pub fn sign_mounting_height_urban(&self) -> Result<SignMountingHeight> {
+        let id = "sign-mounting-height-urban";
+        Ok(SignMountingHeight {
+            min_m: self.metric_key(id, "min")?,
+            secondary_sign_min_m: self.metric_key(id, "secondarySignMin")?,
+            overhead_min_m: self.metric_key(id, "overheadMin")?,
+            overhead_state_highway_min_m: self.metric_key(id, "overheadStateHighwayMin")?,
+        })
+    }
+
+    /// Cited urban roadside sign lateral offset from vertical curb face (`sign-lateral-offset-urban`), metres.
+    pub fn sign_lateral_offset_urban(&self) -> Result<SignLateralOffset> {
+        let id = "sign-lateral-offset-urban";
+        Ok(SignLateralOffset {
+            typical_from_curb_face_m: self.metric_key(id, "typicalFromCurbFace")?,
+            min_where_limited_m: self.metric_key(id, "minWhereLimited")?,
+        })
+    }
+
+    /// Cited STOP sign dimensions across roadway classes (`stop-sign-size`), metres.
+    pub fn stop_sign_size(&self) -> Result<StopSignSize> {
+        let id = "stop-sign-size";
+        Ok(StopSignSize {
+            single_lane_conventional_m: self.metric_key(id, "singleLaneConventional")?,
+            multi_lane_conventional_m: self.metric_key(id, "multiLaneConventional")?,
+            expressway_m: self.metric_key(id, "expressway")?,
+            oversized_m: self.metric_key(id, "oversized")?,
+        })
+    }
+
+    /// Cited one-way street width threshold at or above which STOP signs are mounted on both sides (`stop-sign-one-way-both-sides`), metres.
+    pub fn stop_sign_one_way_both_sides(&self) -> Result<f64> {
+        self.metric("stop-sign-one-way-both-sides")
+    }
+
+    /// Cited overhead traffic signal mounting heights above the carriageway (`signal-mounting-height-over-roadway`), metres.
+    pub fn signal_mounting_height_over_roadway(&self) -> Result<SignalOverheadHeight> {
+        let id = "signal-mounting-height-over-roadway";
+        Ok(SignalOverheadHeight {
+            min_m: self.metric_key(id, "min")?,
+            guidance_min_m: self.metric_key(id, "caMinGuidance")?,
+            max_top_guidance_m: self.metric_key(id, "maxTopGuidance")?,
+        })
+    }
+
+    /// Cited side/pole traffic signal mounting heights (`signal-mounting-height-side`), metres.
+    pub fn signal_mounting_height_side(&self) -> Result<SignalSideHeight> {
+        let id = "signal-mounting-height-side";
+        Ok(SignalSideHeight {
+            min_above_sidewalk_m: self.metric_key(id, "minAboveSidewalk")?,
+            min_median_near_side_m: self.metric_key(id, "minMedianNearSide")?,
+            max_vertical_face_m: self.metric_key(id, "maxVerticalFace")?,
+            max_horizontal_face_m: self.metric_key(id, "maxHorizontalFace")?,
+        })
+    }
+
+    /// Cited lateral clearance from curb face to signal support/housing (`signal-lateral-offset`), metres.
+    pub fn signal_lateral_offset(&self) -> Result<f64> {
+        self.metric("signal-lateral-offset")
+    }
+
+    /// Cited curb-extension bulb-out return radii (`bulbout-return-radii-sf`), metres.
+    pub fn bulbout_return_radii(&self) -> Result<BulboutReturnRadii> {
+        let id = "bulbout-return-radii-sf";
+        Ok(BulboutReturnRadii {
+            inner_m: self.metric_key(id, "inner")?,
+            outer_m: self.metric_key(id, "outer")?,
+            reduced_inner_m: self.metric_key(id, "reducedInner")?,
+        })
+    }
+
+    /// Cited reverse-curve curb-extension bulb-out transition geometry (`bulbout-transition-sfpw`), metres.
+    pub fn bulbout_transition_length(&self) -> Result<BulboutTransition> {
+        let id = "bulbout-transition-sfpw";
+        Ok(BulboutTransition {
+            r1_m: self.metric_key(id, "R1")?,
+            r2_m: self.metric_key(id, "R2")?,
+            length_for_4ft_widening_m: self.metric_key(id, "lengthFor4ftWidening")?,
+            length_for_6ft_widening_m: self.metric_key(id, "lengthFor6ftWidening")?,
+            length_for_8ft_widening_m: self.metric_key(id, "lengthFor8ftWidening")?,
+        })
+    }
+
+    /// Cited advance stop/yield line setback range ahead of an uncontrolled multi-lane crosswalk (`advance-stop-yield-line-uncontrolled-multilane`), `[min, max]` metres.
+    pub fn advance_stop_yield_line(&self) -> Result<[f64; 2]> {
+        let id = "advance-stop-yield-line-uncontrolled-multilane";
+        Ok([self.metric_key(id, "min")?, self.metric_key(id, "max")?])
+    }
+
+    /// Cited accessible parking upright sign dimensions (`parking-accessible-signs`), metres / m^2.
+    pub fn parking_accessible_signs(&self) -> Result<AccessibleSignSpec> {
+        let id = "parking-accessible-signs";
+        Ok(AccessibleSignSpec {
+            bottom_height_min_m: self.metric_key(id, "bottomHeightMin")?,
+            bottom_height_in_circulation_path_min_m: self.metric_key(id, "bottomHeightInCirculationPathMin")?,
+            sign_area_min_m2: self.metric_key(id, "signAreaMin")?,
+            tow_away_sign_width_min_m: self.metric_key(id, "towAwaySignWidthMin")?,
+            tow_away_sign_height_min_m: self.metric_key(id, "towAwaySignHeightMin")?,
+            tow_away_letter_height_min_m: self.metric_key(id, "towAwayLetterHeightMin")?,
+        })
+    }
+
+    /// Cited rail grade-crossing transverse stop-bar setback (`rail-crossing-stop-bar-setback`), metres.
+    pub fn rail_crossing_stop_bar_setback(&self) -> Result<RailCrossingStopBarSpec> {
+        let id = "rail-crossing-stop-bar-setback";
+        Ok(RailCrossingStopBarSpec {
+            min_from_nearest_rail_m: self.metric_key(id, "minFromNearestRail")?,
+            upstream_from_gate_m: self.metric_key(id, "upstreamFromGate")?,
+        })
+    }
+
+    /// Cited freeway/ramp neutral gore chevron marking specification (`gore-chevron-marking`), metres & degrees.
+    pub fn gore_chevron_spec(&self) -> Result<GoreChevronSpec> {
+        let id = "gore-chevron-marking";
+        Ok(GoreChevronSpec {
+            channelizing_line_width_m: self.metric_key(id, "channelizingLineWidth")?,
+            chevron_width_m: self.metric_key(id, "chevronWidth")?,
+            spacing_min_m: self.metric_key(id, "spacingMin")?,
+            spacing_typical_m: self.metric_key(id, "spacingTypical")?,
+            angle_deg: self.metric_key(id, "angleDeg")?,
+        })
+    }
+
+    /// Cited yield-line / shark-teeth triangle dimensions (`yield-line-shark-teeth`), metres.
+    pub fn yield_shark_teeth_size(&self) -> Result<YieldSharkTeethSpec> {
+        let id = "yield-line-shark-teeth";
+        Ok(YieldSharkTeethSpec {
+            base_min_m: self.metric_key(id, "baseMin")?,
+            base_max_m: self.metric_key(id, "baseMax")?,
+            height_min_m: self.metric_key(id, "heightMin")?,
+            height_max_m: self.metric_key(id, "heightMax")?,
+            spacing_min_m: self.metric_key(id, "spacingMin")?,
+            spacing_max_m: self.metric_key(id, "spacingMax")?,
+        })
+    }
+
+    /// Cited mini-roundabout traversable dome and inscribed circle limits (`mini-roundabout-dome-max-diameter`), metres.
+    pub fn mini_roundabout_max_diameter(&self) -> Result<MiniRoundaboutDomeSpec> {
+        let id = "mini-roundabout-dome-max-diameter";
+        Ok(MiniRoundaboutDomeSpec {
+            dome_min_diameter_m: self.metric_key(id, "domeMinDiameter")?,
+            dome_max_diameter_m: self.metric_key(id, "domeMaxDiameter")?,
+            dome_max_height_m: self.metric_key(id, "domeMaxHeight")?,
+            inscribed_diameter_min_m: self.metric_key(id, "inscribedDiameterMin")?,
+            inscribed_diameter_max_m: self.metric_key(id, "inscribedDiameterMax")?,
+        })
+    }
+
+    /// Cited pedestrian refuge / splitter island widths (`pedestrian-refuge-island-min-width`), metres.
+    pub fn pedestrian_refuge_min_width(&self) -> Result<PedestrianRefugeSpec> {
+        let id = "pedestrian-refuge-island-min-width";
+        Ok(PedestrianRefugeSpec {
+            min_width_m: self.metric_key(id, "minWidth")?,
+            preferred_width_m: self.metric_key(id, "preferredWidth")?,
+            cut_through_clear_width_min_m: self.metric_key(id, "cutThroughClearWidthMin")?,
+        })
+    }
+
+    /// Cited ramp meter default timing and stop-bar setback (`ramp-meter-default-timing`).
+    pub fn ramp_meter_defaults(&self) -> Result<RampMeterDefaults> {
+        let id = "ramp-meter-default-timing";
+        let cpg = self.metric_key(id, "carsPerGreen")?;
+        if !(cpg.is_finite() && cpg >= 1.0 && cpg <= 10.0) {
+            return Err(anyhow!(
+                "rulebook \"{}\" entry \"{id}\"[carsPerGreen] is out of range ({cpg})",
+                self.meta.id
+            ));
+        }
+        Ok(RampMeterDefaults {
+            green_s: self.metric_key(id, "greenS")?,
+            red_min_s: self.metric_key(id, "redMinS")?,
+            cycle_min_s: self.metric_key(id, "cycleMinS")?,
+            cycle_max_s: self.metric_key(id, "cycleMaxS")?,
+            cars_per_green: cpg.round() as u8,
+            stop_line_setback_from_signal_m: self.metric_key(id, "stopLineSetbackFromSignal")?,
+        })
+    }
+
+    /// Cited UK TSRGD 2016 Diag 1003A double-broken Give Way transverse marking (`uk-give-way-double-broken-line`), metres.
+    pub fn uk_give_way_double_broken(&self) -> Result<GiveWayDoubleBrokenSpec> {
+        let id = "uk-give-way-double-broken-line";
+        Ok(GiveWayDoubleBrokenSpec {
+            line_width_m: self.metric_key(id, "lineWidth")?,
+            mark_length_m: self.metric_key(id, "markLength")?,
+            gap_length_m: self.metric_key(id, "gapLength")?,
+            row_spacing_m: self.metric_key(id, "rowSpacing")?,
+        })
+    }
+
+    /// Cited UK TSRGD 2016 Diag 1023A inverted hollow Give Way road triangle (`uk-give-way-road-triangle`), metres.
+    pub fn uk_give_way_road_triangle(&self) -> Result<GiveWayTriangleSpec> {
+        let id = "uk-give-way-road-triangle";
+        Ok(GiveWayTriangleSpec {
+            minor_width_m: self.metric_key(id, "minorWidth")?,
+            minor_length_m: self.metric_key(id, "minorLength")?,
+            urban_width_m: self.metric_key(id, "urbanWidth")?,
+            urban_length_m: self.metric_key(id, "urbanLength")?,
+            high_speed_width_m: self.metric_key(id, "highSpeedWidth")?,
+            high_speed_length_m: self.metric_key(id, "highSpeedLength")?,
+            setback_min_m: self.metric_key(id, "setbackMin")?,
+            setback_max_m: self.metric_key(id, "setbackMax")?,
+        })
+    }
+
+    /// Cited UK TSRGD 2016 Diag 1001.3 / Schedule 14 Part 2 crossing zig-zag controlled area (`uk-zebra-zigzag-controlled-area`).
+    pub fn uk_zebra_zigzag_controlled_area(&self) -> Result<ZigZagCrossingSpec> {
+        let id = "uk-zebra-zigzag-controlled-area";
+        let to_u32 = |k: &str| -> Result<u32> {
+            let v = self.metric_key(id, k)?;
+            if !(v.is_finite() && v >= 1.0 && v <= 100.0) {
+                return Err(anyhow!("rulebook \"{}\" entry \"{id}\"[{k}] out of range ({v})", self.meta.id));
+            }
+            Ok(v.round() as u32)
+        };
+        Ok(ZigZagCrossingSpec {
+            line_width_m: self.metric_key(id, "lineWidth")?,
+            mark_pitch_m: self.metric_key(id, "markPitch")?,
+            lateral_offset_m: self.metric_key(id, "lateralOffset")?,
+            standard_marks: to_u32("standardMarks")?,
+            standard_length_m: self.metric_key(id, "standardLength")?,
+            min_marks: to_u32("minMarks")?,
+            min_length_m: self.metric_key(id, "minLength")?,
+            max_marks: to_u32("maxMarks")?,
+            max_length_m: self.metric_key(id, "maxLength")?,
+        })
+    }
+
+    /// Cited UK TSRGD 2016 Diag 1043 yellow cross-hatched box junction marking (`uk-yellow-box-junction`).
+    pub fn uk_yellow_box_junction(&self) -> Result<YellowBoxJunctionSpec> {
+        let id = "uk-yellow-box-junction";
+        Ok(YellowBoxJunctionSpec {
+            boundary_line_width_min_m: self.metric_key(id, "boundaryLineWidthMin")?,
+            boundary_line_width_max_m: self.metric_key(id, "boundaryLineWidthMax")?,
+            diagonal_line_width_min_m: self.metric_key(id, "diagonalLineWidthMin")?,
+            diagonal_line_width_max_m: self.metric_key(id, "diagonalLineWidthMax")?,
+            diagonal_spacing_min_m: self.metric_key(id, "diagonalSpacingMin")?,
+            diagonal_spacing_max_m: self.metric_key(id, "diagonalSpacingMax")?,
+            angle_deg: self.metric_key(id, "angleDeg")?,
+        })
+    }
+
+    /// Cited UK TSRGD 2016 Schedule 14 & TSM Chapter 6 primary near-side + secondary far-side signal siting (`uk-signal-primary-secondary-placement`).
+    pub fn uk_signal_siting(&self) -> Result<UkSignalSitingSpec> {
+        let id = "uk-signal-primary-secondary-placement";
+        Ok(UkSignalSitingSpec {
+            primary_near_side: self.metric_bool(id, "primaryNearSide")?,
+            secondary_far_side: self.metric_bool(id, "secondaryFarSide")?,
+            red_amber_starting_s: self.metric_key(id, "redAmberStartingS")?,
+            leaving_amber_s: self.metric_key(id, "leavingAmberS")?,
+        })
+    }
+
     /// Cited public stairway & circular handrail geometry (`stair-riser-height`,
     /// `stair-tread-depth`, `stair-landing-depth`, `stair-flight-rise-max`,
     /// `public-stair-circular-handrail`, and `ramp-running-slope-max`).
@@ -1597,6 +2280,7 @@ mod rulebook_tests {
             ("us-ca-sf", DrivingSide::Right, CenterLineColor::Yellow),
             ("jp-tokyo", DrivingSide::Left, CenterLineColor::White),
             ("nl-amsterdam", DrivingSide::Right, CenterLineColor::White),
+            ("london-uk", DrivingSide::Left, CenterLineColor::White),
             ("un-vienna-baseline", DrivingSide::Right, CenterLineColor::White),
         ] {
             let rb = Rulebook::bundled(id).unwrap_or_else(|e| panic!("{id} failed: {e}"));
@@ -1700,8 +2384,96 @@ mod rulebook_tests {
             assert!(st.handrail_diameter_min_m >= 0.025 && st.handrail_diameter_max_m <= 0.06 && st.handrail_diameter_max_m > st.handrail_diameter_min_m, "{id}: {st:?}");
             assert!(st.handrail_extension_min_m >= 0.25, "{id}: {st:?}");
             assert!(st.ramp_slope_max >= 0.05 && st.ramp_slope_max <= 0.12, "{id}: {st:?}");
+
+            // Wave 1 sign, signal, bulb-out, advance-yield, accessible-sign, and 6 new control/marking accessors
+            let smh = rb.sign_mounting_height_urban().unwrap_or_else(|e| panic!("{id} sign_mounting_height_urban: {e}"));
+            assert!(smh.min_m >= 2.0 && smh.secondary_sign_min_m >= 1.5 && smh.overhead_min_m >= 4.5 && smh.overhead_state_highway_min_m >= smh.overhead_min_m, "{id}: {smh:?}");
+            let slo = rb.sign_lateral_offset_urban().unwrap_or_else(|e| panic!("{id} sign_lateral_offset_urban: {e}"));
+            assert!(slo.typical_from_curb_face_m >= 0.4 && slo.min_where_limited_m >= 0.2 && slo.typical_from_curb_face_m >= slo.min_where_limited_m, "{id}: {slo:?}");
+            let sss = rb.stop_sign_size().unwrap_or_else(|e| panic!("{id} stop_sign_size: {e}"));
+            assert!(sss.single_lane_conventional_m >= 0.6 && sss.multi_lane_conventional_m >= sss.single_lane_conventional_m && sss.oversized_m >= sss.expressway_m, "{id}: {sss:?}");
+            assert!(rb.stop_sign_one_way_both_sides().unwrap() >= 8.0, "{id}");
+            let soh = rb.signal_mounting_height_over_roadway().unwrap_or_else(|e| panic!("{id} signal_mounting_height_over_roadway: {e}"));
+            assert!(soh.min_m >= 4.5 && soh.guidance_min_m >= soh.min_m && soh.max_top_guidance_m > soh.guidance_min_m, "{id}: {soh:?}");
+            let ssh = rb.signal_mounting_height_side().unwrap_or_else(|e| panic!("{id} signal_mounting_height_side: {e}"));
+            assert!(ssh.min_above_sidewalk_m >= 2.0 && ssh.min_median_near_side_m >= 1.2 && ssh.max_vertical_face_m > ssh.min_above_sidewalk_m, "{id}: {ssh:?}");
+            assert!(rb.signal_lateral_offset().unwrap() >= 0.4, "{id}");
+            let brr = rb.bulbout_return_radii().unwrap_or_else(|e| panic!("{id} bulbout_return_radii: {e}"));
+            assert!(brr.inner_m >= brr.reduced_inner_m && brr.reduced_inner_m > brr.outer_m && brr.outer_m >= 2.0, "{id}: {brr:?}");
+            let btl = rb.bulbout_transition_length().unwrap_or_else(|e| panic!("{id} bulbout_transition_length: {e}"));
+            assert!(btl.r1_m >= 4.0 && btl.r2_m >= 2.5 && btl.length_for_8ft_widening_m > btl.length_for_4ft_widening_m, "{id}: {btl:?}");
+            assert!(btl.length_for_widening(1.829) > 4.0, "{id}");
+            let [adv_min, adv_max] = rb.advance_stop_yield_line().unwrap_or_else(|e| panic!("{id} advance_stop_yield_line: {e}"));
+            assert!(adv_min >= 5.0 && adv_max >= 15.0 && adv_max > adv_min, "{id}: [{adv_min}, {adv_max}]");
+            let pas = rb.parking_accessible_signs().unwrap_or_else(|e| panic!("{id} parking_accessible_signs: {e}"));
+            assert!(pas.bottom_height_min_m >= 1.5 && pas.bottom_height_in_circulation_path_min_m >= 2.0 && pas.sign_area_min_m2 >= 0.04, "{id}: {pas:?}");
+
+            let rail = rb.rail_crossing_stop_bar_setback().unwrap_or_else(|e| panic!("{id} rail_crossing_stop_bar_setback: {e}"));
+            assert!(rail.min_from_nearest_rail_m >= 4.5 && rail.upstream_from_gate_m >= 2.0 && rail.min_from_nearest_rail_m > rail.upstream_from_gate_m, "{id}: {rail:?}");
+            let gore = rb.gore_chevron_spec().unwrap_or_else(|e| panic!("{id} gore_chevron_spec: {e}"));
+            assert!(gore.channelizing_line_width_m >= 0.2 && gore.chevron_width_m >= 0.4 && gore.spacing_typical_m >= gore.spacing_min_m && (gore.angle_deg - 45.0).abs() < 1e-6, "{id}: {gore:?}");
+            let yst = rb.yield_shark_teeth_size().unwrap_or_else(|e| panic!("{id} yield_shark_teeth_size: {e}"));
+            assert!(yst.base_min_m >= 0.3 && yst.base_max_m >= yst.base_min_m && yst.height_min_m >= 0.45 && yst.height_max_m >= yst.height_min_m && yst.spacing_min_m >= 0.07, "{id}: {yst:?}");
+            let mini = rb.mini_roundabout_max_diameter().unwrap_or_else(|e| panic!("{id} mini_roundabout_max_diameter: {e}"));
+            assert!(mini.dome_min_diameter_m >= 1.0 && (mini.dome_max_diameter_m - 4.0).abs() < 1e-6 && mini.dome_max_height_m <= 0.13 && mini.inscribed_diameter_max_m > mini.inscribed_diameter_min_m, "{id}: {mini:?}");
+            let refg = rb.pedestrian_refuge_min_width().unwrap_or_else(|e| panic!("{id} pedestrian_refuge_min_width: {e}"));
+            assert!(refg.min_width_m >= 1.5 && refg.preferred_width_m >= refg.min_width_m && refg.cut_through_clear_width_min_m >= 1.5, "{id}: {refg:?}");
+            let rm = rb.ramp_meter_defaults().unwrap_or_else(|e| panic!("{id} ramp_meter_defaults: {e}"));
+            assert!(rm.green_s >= 1.5 && rm.red_min_s >= 2.0 && rm.cycle_min_s >= 4.0 && rm.cycle_max_s >= 15.0 && rm.cars_per_green >= 1 && rm.stop_line_setback_from_signal_m >= 3.0, "{id}: {rm:?}");
+
             assert!(rb.metric("definitely-missing-entry").is_err(), "{id}: missing key must error");
         }
+    }
+
+    #[test]
+    fn bundled_rulebooks_expose_regional_sign_style_bike_order_and_ca_primary_values() {
+        let sf = Rulebook::bundled("us-ca-sf").unwrap();
+        let tokyo = Rulebook::bundled("jp-tokyo").unwrap();
+        let ams = Rulebook::bundled("nl-amsterdam").unwrap();
+        let uk = Rulebook::london_uk().unwrap();
+        let vienna = Rulebook::bundled("un-vienna-baseline").unwrap();
+
+        assert_eq!(sf.sign_style(), SignStyleFamily::UsMutcd);
+        assert_eq!(sf.bike_strip_order(), BikeStripOrderPolicy::SurveyOrClassIvCurbside);
+        assert_eq!(tokyo.sign_style(), SignStyleFamily::JapanMlit);
+        assert_eq!(tokyo.bike_strip_order(), BikeStripOrderPolicy::SurveyOrClassIvCurbside);
+        assert_eq!(ams.sign_style(), SignStyleFamily::UnVienna);
+        assert_eq!(ams.bike_strip_order(), BikeStripOrderPolicy::CurbsideSeparated);
+        assert_eq!(uk.sign_style(), SignStyleFamily::UkTsrgd);
+        assert_eq!(uk.bike_strip_order(), BikeStripOrderPolicy::CurbsideSeparated);
+        assert_eq!(vienna.sign_style(), SignStyleFamily::UnVienna);
+        assert_eq!(vienna.bike_strip_order(), BikeStripOrderPolicy::CurbsideSeparated);
+
+        // Verify exact CA primary-source values and that all 6 new entries resolve from each region (not fallback)
+        for id in [
+            "rail-crossing-stop-bar-setback",
+            "gore-chevron-marking",
+            "yield-line-shark-teeth",
+            "mini-roundabout-dome-max-diameter",
+            "pedestrian-refuge-island-min-width",
+            "ramp-meter-default-timing",
+        ] {
+            assert_eq!(sf.source_of(id), Some("us-ca-sf"), "CA must own {id}");
+            assert_eq!(tokyo.source_of(id), Some("jp-tokyo"), "Tokyo must own {id}");
+            assert_eq!(ams.source_of(id), Some("nl-amsterdam"), "Amsterdam must own {id}");
+            assert_eq!(uk.source_of(id), Some(LONDON_UK_ID), "London UK must own {id}");
+            assert_eq!(vienna.source_of(id), Some(UN_VIENNA_BASELINE_ID), "UN Vienna must own {id}");
+        }
+
+        // Spot-check exact CA MUTCD / Caltrans / PROWAG / CROW / MLIT distinctions
+        assert!((sf.rail_crossing_stop_bar_setback().unwrap().min_from_nearest_rail_m - 4.572).abs() < 1e-6);
+        assert!((sf.gore_chevron_spec().unwrap().chevron_width_m - 0.457).abs() < 1e-6);
+        assert!((sf.yield_shark_teeth_size().unwrap().base_min_m - 0.305).abs() < 1e-6);
+        assert!((ams.yield_shark_teeth_size().unwrap().base_min_m - 0.50).abs() < 1e-6);
+        assert!((sf.pedestrian_refuge_min_width().unwrap().min_width_m - 1.829).abs() < 1e-6);
+        assert!((ams.pedestrian_refuge_min_width().unwrap().min_width_m - 2.0).abs() < 1e-6);
+        assert!((tokyo.sign_mounting_height_urban().unwrap().min_m - 2.5).abs() < 1e-6);
+        assert!((sf.ramp_meter_defaults().unwrap().green_s - 1.5).abs() < 1e-6);
+
+        // Verify CaStandards error-on-missing-value contract remains intact
+        let ca = CaStandards::bundled().unwrap();
+        assert!(ca.metric("definitely-not-a-standard").is_err());
+        assert_eq!(ca.metric_key("rail-crossing-stop-bar-setback", "minFromNearestRail").unwrap(), 4.572);
     }
 
     #[test]
@@ -1795,20 +2567,32 @@ mod rulebook_tests {
         let sf = Rulebook::bundled("us-ca-sf").unwrap();
         let tokyo = Rulebook::bundled("jp-tokyo").unwrap();
         let ams = Rulebook::bundled("nl-amsterdam").unwrap();
+        let uk = Rulebook::london_uk().unwrap();
         let vienna = Rulebook::bundled("un-vienna-baseline").unwrap();
 
         let p_sf = sf.paving_palette().expect("us-ca-sf paving palette");
         let p_tokyo = tokyo.paving_palette().expect("jp-tokyo paving palette");
         let p_ams = ams.paving_palette().expect("nl-amsterdam paving palette");
+        let p_uk = uk.paving_palette().expect("london-uk paving palette");
         let p_vienna = vienna.paving_palette().expect("un-vienna-baseline paving palette");
 
-        // All four bundled jurisdictions must resolve distinct cited palettes
-        assert_ne!(p_sf, p_tokyo);
-        assert_ne!(p_sf, p_ams);
-        assert_ne!(p_sf, p_vienna);
-        assert_ne!(p_tokyo, p_ams);
-        assert_ne!(p_tokyo, p_vienna);
-        assert_ne!(p_ams, p_vienna);
+        // All five bundled jurisdictions must resolve pairwise-distinct cited palettes
+        let palettes = [
+            ("us-ca-sf", &p_sf),
+            ("jp-tokyo", &p_tokyo),
+            ("nl-amsterdam", &p_ams),
+            ("london-uk", &p_uk),
+            ("un-vienna-baseline", &p_vienna),
+        ];
+        for i in 0..palettes.len() {
+            for j in (i + 1)..palettes.len() {
+                assert_ne!(
+                    palettes[i].1, palettes[j].1,
+                    "{} and {} paving palettes must differ",
+                    palettes[i].0, palettes[j].0
+                );
+            }
+        }
 
         assert_eq!(p_sf.sidewalk_residential, "concrete_broom");
         assert_eq!(p_sf.sidewalk_commercial, "concrete_commercial");
@@ -1821,6 +2605,12 @@ mod rulebook_tests {
         assert_eq!(p_ams.carriageway_residential, "brick_running_bond");
         assert_eq!(p_ams.curb_standard, "granite");
         assert_eq!(p_ams.curb_shared, "flush");
+
+        assert_eq!(p_uk.carriageway_alley, "granite_sett");
+        assert_eq!(p_uk.carriageway_shared, "granite_sett");
+        assert_eq!(p_uk.curb_standard, "granite");
+        assert_eq!(uk.source_of(SPECIAL_PAVING_CORRIDORS_ID), Some(UN_VIENNA_BASELINE_ID));
+        assert!(uk.special_paving_corridors().unwrap().is_empty());
 
         assert_eq!(p_vienna.sidewalk_residential, "concrete_broom");
         assert_eq!(p_vienna.sidewalk_commercial, "concrete_pavers");
@@ -1849,5 +2639,355 @@ mod rulebook_tests {
         assert!(corridors.iter().any(|c| c.street == "Lombard Street" && c.carriageway.as_deref() == Some("brick_herringbone")));
         assert!(corridors.iter().any(|c| c.street == "Hotaling Place"));
         assert!(corridors.iter().any(|c| c.street == "Gold Street"));
+    }
+
+    #[test]
+    fn london_uk_rulebook_aliases_disk_load_inheritance_and_tsrgd_markings() {
+        let uk = Rulebook::london_uk().expect("Rulebook::london_uk()");
+        assert_eq!(uk.id(), LONDON_UK_ID);
+        assert_eq!(uk.layer_ids(), vec![LONDON_UK_ID, UN_VIENNA_BASELINE_ID]);
+
+        // All UK lookup aliases resolve identically in bundled() and load()
+        let paths = DataPaths::discover().expect("discover repo root");
+        for alias in ["london-uk", "gb", "uk", "uk-london", "gb-london", "london"] {
+            let b = Rulebook::bundled(alias).unwrap_or_else(|e| panic!("bundled({alias}) failed: {e}"));
+            let d = Rulebook::load(&paths, alias).unwrap_or_else(|e| panic!("load({alias}) failed: {e}"));
+            assert_eq!(b.id(), LONDON_UK_ID, "bundled({alias})");
+            assert_eq!(d.id(), LONDON_UK_ID, "load({alias})");
+            assert_eq!(d.layer_ids(), vec![LONDON_UK_ID, UN_VIENNA_BASELINE_ID], "load({alias}) chain");
+        }
+
+        // Core UK TSRGD / DMRB / LTN 1/20 geometric & regulatory distinctions
+        assert_eq!(uk.driving_side(), DrivingSide::Left);
+        assert!(uk.roundabout_clockwise());
+        assert_eq!(uk.metric_str("roundabout-circulation-direction", "direction").unwrap(), "clockwise");
+        assert!(uk.metric_bool("roundabout-circulation-direction", "clockwise").unwrap());
+        assert_eq!(uk.metric_str("roundabout-circulation-direction", "yieldToSide").unwrap(), "right");
+        assert_eq!(uk.sign_style(), SignStyleFamily::UkTsrgd);
+        assert_eq!(uk.signal_placement(), SignalPlacementStyle::NearSidePole);
+        assert!(!uk.turn_on_red_allowed());
+        assert!((uk.lane_width_highway().unwrap() - 3.65).abs() < 1e-6, "DMRB CD 127 3.65 m lane");
+        assert!((uk.headroom_freeway().unwrap() - 5.03).abs() < 1e-6, "DMRB CD 127 5.03 m headroom");
+        assert!((uk.curb_height().unwrap() - 0.125).abs() < 1e-6, "UK 125 mm half-battered kerb");
+        assert!((uk.carriageway_cross_slope().unwrap() - 0.025).abs() < 1e-6, "DMRB CD 127 2.5% camber");
+        assert!((uk.detectable_warning_depth().unwrap() - 0.8).abs() < 1e-6, "DfT 800 mm blister paving");
+        assert!((uk.bike_lane_separated_width().unwrap() - 2.2).abs() < 1e-6, "LTN 1/20 2.2 m separated cycle track");
+        assert!((uk.yellow_change_s(13.4).unwrap() - 3.0).abs() < 1e-6, "UK fixed 3.0 s leaving amber");
+        assert!((uk.yellow_change_s(31.3).unwrap() - 3.0).abs() < 1e-6, "UK fixed 3.0 s leaving amber at 70 mph");
+        let (pw, pl) = uk.parking_offstreet_stall().unwrap();
+        assert!((pw - 2.4).abs() < 1e-6 && (pl - 4.8).abs() < 1e-6, "UK 2.4 x 4.8 m off-street bay");
+        let (pmw, pt) = uk.parking_space_marking().unwrap();
+        assert_eq!(pmw, [0.05, 0.1]);
+        assert!((pt - 0.6).abs() < 1e-6);
+
+        // TSRGD 2016 Diag 1003A double-broken Give Way line
+        let gw = uk.uk_give_way_double_broken().expect("Diag 1003A");
+        assert!((gw.line_width_m - 0.2).abs() < 1e-6);
+        assert!((gw.mark_length_m - 0.6).abs() < 1e-6);
+        assert!((gw.gap_length_m - 0.3).abs() < 1e-6);
+        assert!((gw.row_spacing_m - 0.3).abs() < 1e-6);
+
+        // TSRGD 2016 Diag 1023A Give Way road triangle
+        let tri = uk.uk_give_way_road_triangle().expect("Diag 1023A");
+        assert!((tri.minor_width_m - 1.0).abs() < 1e-6 && (tri.minor_length_m - 2.0).abs() < 1e-6);
+        assert!((tri.urban_width_m - 1.25).abs() < 1e-6 && (tri.urban_length_m - 3.75).abs() < 1e-6);
+        assert!((tri.high_speed_width_m - 1.5).abs() < 1e-6 && (tri.high_speed_length_m - 4.5).abs() < 1e-6);
+        assert!((tri.setback_min_m - 2.0).abs() < 1e-6 && (tri.setback_max_m - 2.75).abs() < 1e-6);
+
+        // TSRGD 2016 Diag 1001.3 / Schedule 14 Part 2 Zebra zig-zag controlled area
+        let zz = uk.uk_zebra_zigzag_controlled_area().expect("Diag 1001.3");
+        assert!((zz.line_width_m - 0.1).abs() < 1e-6);
+        assert!((zz.mark_pitch_m - 2.0).abs() < 1e-6);
+        assert!((zz.lateral_offset_m - 0.5).abs() < 1e-6);
+        assert_eq!(zz.standard_marks, 8);
+        assert!((zz.standard_length_m - 17.5).abs() < 1e-6);
+        assert_eq!(zz.min_marks, 2);
+        assert!((zz.min_length_m - 5.5).abs() < 1e-6);
+        assert_eq!(zz.max_marks, 18);
+        assert!((zz.max_length_m - 37.5).abs() < 1e-6);
+
+        // TSRGD 2016 Diag 1043 Yellow Box Junction
+        let bx = uk.uk_yellow_box_junction().expect("Diag 1043");
+        assert!((bx.boundary_line_width_min_m - 0.15).abs() < 1e-6);
+        assert!((bx.boundary_line_width_max_m - 0.2).abs() < 1e-6);
+        assert!((bx.diagonal_spacing_min_m - 2.0).abs() < 1e-6);
+        assert!((bx.diagonal_spacing_max_m - 5.0).abs() < 1e-6);
+        assert!((bx.angle_deg - 45.0).abs() < 1e-6);
+
+        // TSRGD Schedule 14 & TSM Ch 6 Primary Near-Side + Secondary Far-Side signal siting
+        let sig = uk.uk_signal_siting().expect("UK signal siting");
+        assert!(sig.primary_near_side && sig.secondary_far_side);
+        assert!((sig.red_amber_starting_s - 2.0).abs() < 1e-6);
+        assert!((sig.leaving_amber_s - 3.0).abs() < 1e-6);
+
+        // DMRB CD 116 Mini-roundabout traversable dome (<= 4.0 m)
+        let mini = uk.mini_roundabout_max_diameter().expect("DMRB CD 116 mini-roundabout");
+        assert!((mini.dome_min_diameter_m - 1.0).abs() < 1e-6);
+        assert!((mini.dome_max_diameter_m - 4.0).abs() < 1e-6);
+        assert!((mini.dome_max_height_m - 0.125).abs() < 1e-6);
+        assert!((mini.inscribed_diameter_max_m - 28.0).abs() < 1e-6);
+
+        // Non-UK rulebooks must error on UK-only TSRGD entries (no silent defaults)
+        for non_uk in ["us-ca-sf", "jp-tokyo", "nl-amsterdam", "un-vienna-baseline"] {
+            let rb = Rulebook::bundled(non_uk).unwrap();
+            assert!(rb.uk_give_way_double_broken().is_err(), "{non_uk} must not silently synthesize Diag 1003A");
+            assert!(rb.uk_zebra_zigzag_controlled_area().is_err(), "{non_uk} must not silently synthesize Diag 1001.3");
+            assert!(rb.uk_yellow_box_junction().is_err(), "{non_uk} must not silently synthesize Diag 1043");
+        }
+
+        // Partial UK municipal override inherits cleanly from london-uk -> un-vienna-baseline
+        let manchester = Rulebook::from_override_bytes(
+            "gb-eng-manchester",
+            br#"{
+                "jurisdiction": {
+                    "id": "gb-eng-manchester",
+                    "name": "Manchester (Synthetic Override)",
+                    "parent": "london-uk",
+                    "drivingSide": "Left",
+                    "emergencyCorridorRule": "CurbPullOver",
+                    "centerLineColor": "White",
+                    "crosswalkStyle": "Zebra",
+                    "signalPlacement": "NearSidePole",
+                    "turnOnRedAllowed": false,
+                    "signStyle": "UkTsrgd",
+                    "bikeStripOrder": "CurbsideSeparated"
+                },
+                "entries": [
+                    { "id": "travel-lane-clearance-at-bulbout-auto-sf", "metricValue": 3.05 }
+                ]
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(manchester.layer_ids(), vec!["gb-eng-manchester", LONDON_UK_ID, UN_VIENNA_BASELINE_ID]);
+        assert!((manchester.lane_width_urban().unwrap() - 3.05).abs() < 1e-6);
+        assert_eq!(manchester.source_of(CITY_LANE_ID), Some("gb-eng-manchester"));
+        assert_eq!(manchester.source_of("uk-yellow-box-junction"), Some(LONDON_UK_ID));
+        assert_eq!(manchester.source_of(SPECIAL_PAVING_CORRIDORS_ID), Some(UN_VIENNA_BASELINE_ID));
+    }
+
+    #[test]
+    fn five_jurisdiction_matrix_contrasts_rht_lht_turn_on_red_roundabout_and_sign_family() {
+        struct Expect {
+            id: &'static str,
+            side: DrivingSide,
+            clockwise_roundabout: bool,
+            turn_on_red: bool,
+            sign_style: SignStyleFamily,
+            signal_placement: SignalPlacementStyle,
+            center_line: CenterLineColor,
+            emergency: EmergencyCorridorRule,
+        }
+        let matrix = [
+            Expect {
+                id: "us-ca-sf",
+                side: DrivingSide::Right,
+                clockwise_roundabout: false,
+                turn_on_red: true,
+                sign_style: SignStyleFamily::UsMutcd,
+                signal_placement: SignalPlacementStyle::FarSideMastArm,
+                center_line: CenterLineColor::Yellow,
+                emergency: EmergencyCorridorRule::CurbPullOver,
+            },
+            Expect {
+                id: "london-uk",
+                side: DrivingSide::Left,
+                clockwise_roundabout: true,
+                turn_on_red: false,
+                sign_style: SignStyleFamily::UkTsrgd,
+                signal_placement: SignalPlacementStyle::NearSidePole,
+                center_line: CenterLineColor::White,
+                emergency: EmergencyCorridorRule::CurbPullOver,
+            },
+            Expect {
+                id: "jp-tokyo",
+                side: DrivingSide::Left,
+                clockwise_roundabout: true,
+                turn_on_red: false,
+                sign_style: SignStyleFamily::JapanMlit,
+                signal_placement: SignalPlacementStyle::HorizontalOverhead,
+                center_line: CenterLineColor::White,
+                emergency: EmergencyCorridorRule::CurbPullOver,
+            },
+            Expect {
+                id: "nl-amsterdam",
+                side: DrivingSide::Right,
+                clockwise_roundabout: false,
+                turn_on_red: false,
+                sign_style: SignStyleFamily::UnVienna,
+                signal_placement: SignalPlacementStyle::NearSidePole,
+                center_line: CenterLineColor::White,
+                emergency: EmergencyCorridorRule::CenterRettungsgasse,
+            },
+            Expect {
+                id: "un-vienna-baseline",
+                side: DrivingSide::Right,
+                clockwise_roundabout: false,
+                turn_on_red: false,
+                sign_style: SignStyleFamily::UnVienna,
+                signal_placement: SignalPlacementStyle::NearSidePole,
+                center_line: CenterLineColor::White,
+                emergency: EmergencyCorridorRule::CenterRettungsgasse,
+            },
+        ];
+
+        for e in matrix {
+            let rb = Rulebook::bundled(e.id).unwrap_or_else(|err| panic!("{} failed: {err}", e.id));
+            assert_eq!(rb.id(), e.id);
+            assert_eq!(rb.driving_side(), e.side, "{} driving_side", e.id);
+            assert_eq!(rb.roundabout_clockwise(), e.clockwise_roundabout, "{} roundabout_clockwise", e.id);
+            assert_eq!(rb.turn_on_red_allowed(), e.turn_on_red, "{} turn_on_red", e.id);
+            assert_eq!(
+                rb.metric_bool("turn-on-red-after-stop", "right").unwrap(),
+                e.turn_on_red,
+                "{} turn-on-red-after-stop[right]",
+                e.id
+            );
+            assert_eq!(rb.sign_style(), e.sign_style, "{} sign_style", e.id);
+            assert_eq!(rb.signal_placement(), e.signal_placement, "{} signal_placement", e.id);
+            assert_eq!(rb.center_line_color(), e.center_line, "{} center_line_color", e.id);
+            assert_eq!(rb.emergency_corridor_rule(), e.emergency, "{} emergency_corridor_rule", e.id);
+        }
+    }
+
+    #[test]
+    fn all_five_rulebook_sources_have_valid_schema_and_non_empty_primary_citations() {
+        let paths = DataPaths::discover().expect("discover repo root");
+        let dir = paths.repo_root.join("scripts/world-data/sources");
+        let files = [
+            ("california-street-standards.json", false),
+            ("tokyo-jp-street-standards.json", true),
+            ("amsterdam-nl-street-standards.json", true),
+            ("london-uk-street-standards.json", true),
+            ("un-vienna-baseline-street-standards.json", true),
+        ];
+
+        for (filename, require_all_non_null) in files {
+            let full = dir.join(filename);
+            let bytes = std::fs::read(&full).unwrap_or_else(|e| panic!("reading {}: {e}", full.display()));
+            let doc: serde_json::Value =
+                serde_json::from_slice(&bytes).unwrap_or_else(|e| panic!("parsing {filename}: {e}"));
+
+            // Top-level sourceHierarchy must be non-empty with valid primary-source URLs and editions
+            let hierarchy = doc
+                .get("sourceHierarchy")
+                .and_then(|v| v.as_array())
+                .unwrap_or_else(|| panic!("{filename}: missing sourceHierarchy array"));
+            assert!(!hierarchy.is_empty(), "{filename}: sourceHierarchy cannot be empty");
+            for (idx, src) in hierarchy.iter().enumerate() {
+                for field in ["name", "edition", "url", "scope", "confidence"] {
+                    let s = src.get(field).and_then(|v| v.as_str()).unwrap_or("");
+                    assert!(
+                        !s.trim().is_empty(),
+                        "{filename}: sourceHierarchy[{idx}].{field} must be non-empty"
+                    );
+                }
+                let url = src.get("url").and_then(|v| v.as_str()).unwrap();
+                assert!(
+                    url.starts_with("https://"),
+                    "{filename}: sourceHierarchy[{idx}].url must be https://, got {url}"
+                );
+            }
+
+            let entries = doc
+                .get("entries")
+                .and_then(|v| v.as_array())
+                .unwrap_or_else(|| panic!("{filename}: missing entries array"));
+            assert!(entries.len() >= 95, "{filename}: expected full standards table, got {}", entries.len());
+
+            let mut seen_ids = HashSet::new();
+            for entry in entries {
+                let id = entry
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| panic!("{filename}: entry missing non-empty id"));
+                assert!(seen_ids.insert(id.to_string()), "{filename}: duplicate entry id \"{id}\"");
+
+                let metric = entry.get("metricValue");
+                let has_verified_metric = metric.is_some_and(|v| !v.is_null());
+                if require_all_non_null {
+                    assert!(has_verified_metric, "{filename}: entry \"{id}\" must have non-null metricValue");
+                }
+
+                // Every verified entry must carry full primary-source citation metadata
+                if has_verified_metric {
+                    for field in ["source", "section", "url", "condition", "applicability", "confidence"] {
+                        let val = entry.get(field).and_then(|v| v.as_str()).unwrap_or("");
+                        assert!(
+                            !val.trim().is_empty(),
+                            "{filename}: verified entry \"{id}\" missing non-empty \"{field}\""
+                        );
+                    }
+                    let url = entry.get("url").and_then(|v| v.as_str()).unwrap();
+                    assert!(
+                        url.starts_with("https://"),
+                        "{filename}: entry \"{id}\" url must start with https://, got {url}"
+                    );
+                    let url_lc = url.to_ascii_lowercase();
+                    assert!(
+                        !url_lc.contains("google.com") && !url_lc.contains("streetview"),
+                        "{filename}: entry \"{id}\" uses prohibited source URL {url}"
+                    );
+                    if filename == "london-uk-street-standards.json" {
+                        let uk_official = url_lc.starts_with("https://www.legislation.gov.uk/")
+                            || url_lc.starts_with("https://www.standardsforhighways.co.uk/")
+                            || url_lc.starts_with("https://www.gov.uk/")
+                            || url_lc.starts_with("https://tfl.gov.uk/")
+                            || url_lc.starts_with("https://www.orr.gov.uk/");
+                        assert!(
+                            uk_official,
+                            "{filename}: entry \"{id}\" must cite an official UK primary source URL, got {url}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn frontage_rows_resolve_from_the_sf_rulebook() {
+        let rb = Rulebook::bundled("us-ca-sf").unwrap();
+        let f = rb.frontage_standards().unwrap();
+        let inch = 0.0254;
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-3;
+        // the 2025 CRC handout and CBC 1011.5.2
+        assert!(near(f.dwelling.riser_max_m, 7.75 * inch) && near(f.dwelling.tread_min_m, 10.0 * inch));
+        assert!(near(f.other.riser_max_m, 7.0 * inch) && near(f.other.tread_min_m, 11.0 * inch));
+        assert!(near(f.dwelling.variation_max_m, 0.375 * inch));
+        assert_eq!(f.dwelling.handrail_risers_min, 4);
+        // guards: 30 in drop within 36 in; 42 in for both until the user approves the 36 in entry
+        assert!(near(f.guard_drop_m, 30.0 * inch) && near(f.guard_zone_m, 36.0 * inch));
+        assert!(near(f.other.guard_height_m, 42.0 * inch));
+        assert!(near(f.dwelling.guard_height_m, 42.0 * inch), "the pending 36 in entry is not read");
+        assert!(near(f.guard_opening_sphere_m, 4.0 * inch) && near(f.stair_triangle_sphere_m, 6.0 * inch));
+        // landings and doors
+        assert!(near(f.landing_drop_dwelling_m, 7.75 * inch) && near(f.dwelling.landing_depth_min_m, 36.0 * inch));
+        assert!(near(f.other.landing_depth_min_m, 48.0 * inch));
+        // the walk and the public way
+        assert!(near(f.walk_slab_thickness_m, 3.5 * inch));
+        assert!((f.walk_cross_slope - 0.2 / 12.0).abs() < 1e-4, "1/5 in per ft");
+        assert!(near(f.throughway_m, 6.0 * 0.3048));
+        assert!(near(f.encroachment_width_share_max, 0.25) && near(f.encroachment_area_share_max, 0.10));
+        assert!(near(f.warp_rail_min_m, 30.0 * inch));
+        assert!(near(f.stepped_walk_grade, 0.30) && near(f.rough_walk_grade, 0.10));
+        assert!(near(f.bottom_riser_slope_max, 1.0 / 12.0));
+        assert_eq!(FrontageOccupancy::from_units(2), FrontageOccupancy::Dwelling);
+        assert_eq!(FrontageOccupancy::from_units(3), FrontageOccupancy::Other);
+        assert_eq!(FrontageOccupancy::from_units(0), FrontageOccupancy::Other);
+        // every row the frontage reads carries its citation
+        let ca = CaStandards::bundled().unwrap();
+        ca.check_deviations(CALIFORNIA_STREET_DEVIATIONS).unwrap();
+        for id in [
+            "dwelling-stair-guard-crc", "guard-height-cbc-1015", "stair-bottom-riser-sloped-walk", "stair-dwelling-riser-tread-cbc",
+            "warped-driveway-encroachment-sf", "driveway-construction-sf-87171", "area-well-size", "garage-structure-in-setback-steep-sf",
+        ] {
+            assert!(rb.knows(id), "{id}");
+            assert!(rb.source_of(id).is_some_and(|s| !s.trim().is_empty()), "{id} has a source");
+        }
+        // qualitative rows: known, no number to read
+        for id in ["sidewalk-repair-by-lot-sf", "garage-floor-slope-to-door"] {
+            assert!(rb.knows(id), "{id}");
+            assert!(rb.metric_value(id).is_err(), "{id} has no number");
+        }
     }
 }

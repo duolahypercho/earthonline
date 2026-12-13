@@ -1377,9 +1377,11 @@ fn worn_sod(b: &mut Builder, material: u32, form: u32, near: bool) {
     }
 }
 
-pub(super) fn cook(out: &mut Out, extras: &LibExtras, material: u32) {
+/// `m_bark`: the library's vegetation-atlas bark and `bark_cell` its cell (props-js
+/// `vegetationAtlas.bark`; the verge's roots and logs take them, `--verge-bark`).
+pub(super) fn cook(out: &mut Out, extras: &LibExtras, material: u32, m_bark: u32, bark_cell: &serde_json::Value) {
     if extras.verge_life {
-        verge_life::cook(out, material);
+        verge_life::cook(out, material, m_bark, bark_cell, eo_landmarks::vegetation::plant_detail());
     }
     let m_leaf_wax = push_mat(out.materials, [255; 3], 0.66, 0.0, 0, 0);
     let m_petal = push_mat(out.materials, [255; 3], 0.60, 0.0, 0, 0);

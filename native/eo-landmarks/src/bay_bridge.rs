@@ -131,7 +131,7 @@ pub fn plan(js: &LandmarksJs, ground: &dyn Fn(f64, f64) -> f64) -> Plan {
     let (y_a, y_b) = if suspension::features().scale {
         (eo_data::bridge_survey::game_y(eo_data::bridge_survey::BAY_SF_NAVD88_M), eo_data::bridge_survey::game_y(eo_data::bridge_survey::BAY_ISLAND_NAVD88_M))
     } else {
-        (ground(sf.x, sf.z) + js.default_road_lift_m + sf.clearance, ground(isl.x, isl.z) + js.default_road_lift_m + isl.clearance)
+        (ground(sf.x, sf.z) + eo_data::one_ground::on_street(js.default_road_lift_m) + sf.clearance, ground(isl.x, isl.z) + eo_data::one_ground::on_street(js.default_road_lift_m) + isl.clearance)
     };
     let crest = js.sea_level_y + num(d, "clearanceM") + num(d, "trussDepthM");
     let towers = b.towers.iter().map(|t| (t.reference.clone(), t.centre, f.chainage(t.centre[0], t.centre[1]))).collect();

@@ -87,6 +87,13 @@ pub fn key(kit_inputs_key: &str, set: &KitSet, level: u8, neon: bool) -> String 
     h.update(kit_inputs_key.as_bytes());
     h.update([0u8]);
     h.update([level, neon as u8, clutter, eo_kit::typology::detail_enabled() as u8, set.streets.is_some() as u8]);
+    // (`--streetscape-far-lod`) the floors read from the streetscape world itself, not from the
+    // far-surface view eo-app hands the placement under `--streetscape` (eo-street
+    // `StreetWorld::far_surface_world`, whose switches have the streetscape off): its own key
+    // (without the streetscape, or with the far view: the key as before)
+    if set.streets.as_deref().is_some_and(|sw| sw.o.streetscape) {
+        h.update(b"streetscape-full-surface-v1");
+    }
     // the clutter plan the boards and signs are read from (planned at level 1 at least for the neon lights)
     h.update(eo_kit::clutter::tag_for(if neon { clutter.max(1) } else { clutter }).as_bytes());
     h.update([0u8]);

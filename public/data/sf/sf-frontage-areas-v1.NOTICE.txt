@@ -1,0 +1,28 @@
+sf-frontage-areas-v1.json.gz - the areas whose documents state frontage traits
+
+Sources:
+- DataSF "Historic Districts" (63x5-g3m4): Article 10 and 11, California and
+  National Register historic districts, City and County of San Francisco,
+  Planning Department. Licence per the dataset's metadata: Public Domain U.S. Government (dataset metadata licenseId USGOV_WORKS).
+  https://data.sfgov.org/d/63x5-g3m4  fetched 2026-12-10T02:54:06+00:00  sha256 730c1c412f660ad01b3525c92848c491331c71666e84409658d158c33ddd46e3
+- DataSF "Analysis Neighborhoods" (j2bu-swwd), City and County of San
+  Francisco. Licence: Open Data Commons Public Domain Dedication and License (PDDL 1.0), http://opendatacommons.org/licenses/pddl/1.0/. https://data.sfgov.org/d/j2bu-swwd
+  fetched 2026-12-10T02:54:15+00:00  sha256 dad124ab85e468a3448340d61a6900ddd616dba908eba4431fcc9ff9a0b6e875
+- The traits each source document states, quoted with the page printed on
+  the cited page: scripts/world-data/sources/sf-frontage-area-traits.json
+  (sha256 28ee85d83103c6d5ed0e2264f142e07d6ae00acc3e0e269b7640894a3c854600): the Duboce Park Landmark District case report (2011.0683L)
+  and the Sunset District Residential Builders, 1925-1950 Historic Context
+  Statement (2013), San Francisco Planning Department; short quotations
+  cited for their facts.
+Produced by: native/eo-kit/examples/frontage_survey.rs areas
+Output sha256: 5f39a7729076a6bcca97baaffd142b1047134a78973e3aa56f2b633e250b59bd (sf-frontage-areas-v1.json.gz)
+
+Contents: 207 areas: every historic district with its polygons on the
+surveyed 1:1 plan (x east, z south, metres to the centimetre), name, source
+document and its link, period of significance, adoption date and register
+status, and the dataset's own description, verbatim; the Sunset/Parkside
+analysis neighbourhood as the interim, approximate area of the Sunset context
+statement (its own survey area is drawn only on a map in the document,
+frontage decision 12). 28 traits from 2 documents, each with its page
+and quotation. A trait is a prior inside its area only: no dimension is drawn
+from it without a survey or standards row.

@@ -647,13 +647,19 @@ pub fn detail(plan: &mut Plan, frame: &Frame, spec: &J) {
                             );
                             // Grounded granite plinth base + stepped chamfer reveal on lobby portal columns
                             let plinth_p = (col_p + 0.04).min(allow);
+                            let plinth_y0 = if crate::typology::wall_feet() { ly0 - crate::typology::WALL_FOOT_BELOW_FLOOR_M } else { ly0 - 0.08 };
+                            let plinth_meta = if crate::typology::wall_feet() {
+                                json!({ "archetype": kind, "part": "lobby-portal-plinth", "belowFloor": true })
+                            } else {
+                                json!({ "archetype": kind, "part": "lobby-portal-plinth" })
+                            };
                             plan.add_box(
                                 &edge.basis,
-                                PartArgs::new("plinth", "base", (c0 - 0.035).max(0.0), (c1 + 0.035).min(edge.length), ly0 - 0.08, (ly0 + 0.52).min(ly1 - 0.8), -0.03, plinth_p)
+                                PartArgs::new("plinth", "base", (c0 - 0.035).max(0.0), (c1 + 0.035).min(edge.length), plinth_y0, (ly0 + 0.52).min(ly1 - 0.8), -0.03, plinth_p)
                                     .edge(ei)
                                     .shadow(true)
                                     .receive(true)
-                                    .meta(json!({ "archetype": kind, "part": "lobby-portal-plinth" })),
+                                    .meta(plinth_meta),
                             );
                             if col_p >= 0.12 {
                                 plan.add_box(

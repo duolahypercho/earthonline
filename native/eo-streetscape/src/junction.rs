@@ -15,10 +15,12 @@ use crate::geom2d::{
     intersect_lines, left_normal, normalize, right_normal,
     sample_polyline, scale, signed_area, slice_polyline, sub,
 };
-use crate::network::{CleanedNetwork, JunctionKind};
+use crate::ingest::SourceOneway;
+use crate::network::{CleanedNetwork, Corridor, JunctionKind};
 use crate::section::CorridorSection;
 use anyhow::Result;
 use eo_data::standards::Rulebook;
+use eo_data::street_contract::{BikeSeparationKind, RoundaboutKind};
 use serde::{Deserialize, Serialize};
 use std::f64::consts::PI;
 
@@ -107,6 +109,18 @@ pub struct JunctionArea {
     pub curb_ramps: Vec<CurbRampSpec>,
     /// Per-leg mouth geometry `(corridor_idx, at_start, trim_m, mouth_left, mouth_right)`.
     pub leg_mouths: Vec<LegMouth>,
+    /// Raised concrete corner refuge islands strictly inside the bike ring at protected intersections.
+    #[serde(default)]
+    pub corner_refuge_islands: Vec<Vec<P2>>,
+    /// Mountable circular truck-apron ring (Standard/Turbo) or traversable dome (Mini roundabout).
+    #[serde(default)]
+    pub truck_apron_ring: Option<Vec<P2>>,
+    /// Raised spiral lane-divider curbs inside CROW Turbo roundabouts.
+    #[serde(default)]
+    pub spiral_curbs: Vec<Vec<P2>>,
+    /// Roundabout geometric subtype (`None`, `Standard`, `Mini`, `Turbo`).
+    #[serde(default)]
+    pub roundabout_kind: RoundaboutKind,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -325,28 +339,13 @@ pub fn build_junctions_and_shed(
                             }
                         }
                     }
-                    // Smooth collinear width-change transitions on urban streets over a gradual
-                    // taper on the wider leg instead of an abrupt trapezoid — never crushing a
-                    // multi-lane motorway/toll plaza down to a 1-lane slip.
-                    let urban_step = !ca.is_motorway_or_ramp()
-                        && !cb.is_motorway_or_ramp()
-                        && delta_w > step_tol
-                        && delta_w <= lane_w * 1.65;
-                    let mut taper_a = 0.0f64;
-                    let mut taper_b = 0.0f64;
-                    if cos_bend < -0.85 && urban_step {
-                        let taper_len = (delta_w * 4.5).min(lane_w * 5.5);
-                        if ha_l + ha_r >= hb_l + hb_r {
-                            taper_a = taper_len.min(ca.length() * 0.35);
-                            ta_req = ta_req.max(taper_a);
-                        } else {
-                            taper_b = taper_len.min(cb.length() * 0.35);
-                            tb_req = tb_req.max(taper_b);
-                        }
-                    }
+                    // Collinear 2-leg width transitions are handled universally on the corridors
+                    // themselves by `solve_joint_tapers` (anchored post-trim for ALL road classes
+                    // including motorways and cross-class joints), so never inflate 2-leg junction
+                    // trims into abrupt straight trapezoids!
                     let margin = (lane_w * 0.15).max(curb_h * 1.5);
-                    let max_a = (bend_cap_a + margin).max(taper_a).min(ca.length() * 0.35);
-                    let max_b = (bend_cap_b + margin).max(taper_b).min(cb.length() * 0.35);
+                    let max_a = (bend_cap_a + margin).min(ca.length() * 0.35);
+                    let max_b = (bend_cap_b + margin).min(cb.length() * 0.35);
                     let ta = (ta_req + margin).min(max_a);
                     let tb = (tb_req + margin).min(max_b);
                     trims[0] = ta;
@@ -374,8 +373,11 @@ pub fn build_junctions_and_shed(
             cluster_trims.push(trims);
         }
 
+        // Anchor universal carriageway & sidewalk/verge tapers strictly to post-trim mouths!
+        crate::section::solve_joint_tapers(net, sections, &trim_start, &trim_end, rb)?;
+
         let mut trimmed_corridors = build_trimmed_corridors(net, sections, &trim_start, &trim_end);
-        let mut junctions = build_junction_areas(net, sections, &trimmed_corridors, &cluster_trims, lane_w, corner_r_min, corner_r_max, ramp_w, ramp_run);
+        let mut junctions = build_junction_areas(net, sections, &trimmed_corridors, &cluster_trims, lane_w, corner_r_min, corner_r_max, ramp_w, ramp_run, rb)?;
 
         let max_j_merge_dist = lane_w * 6.0 + corner_r_min;
         let max_j_lat_yank = lane_w * 1.65;
@@ -733,8 +735,10 @@ pub fn build_junctions_and_shed(
                     };
                 }
             }
+            // Refresh universal tapers AFTER shedding and trim pullbacks so every mouth stays welded!
+            crate::section::solve_joint_tapers(net, sections, &trim_start, &trim_end, rb)?;
             trimmed_corridors = build_trimmed_corridors(net, sections, &trim_start, &trim_end);
-            junctions = build_junction_areas(net, sections, &trimmed_corridors, &cluster_trims, lane_w, corner_r_min, corner_r_max, ramp_w, ramp_run);
+            junctions = build_junction_areas(net, sections, &trimmed_corridors, &cluster_trims, lane_w, corner_r_min, corner_r_max, ramp_w, ramp_run, rb)?;
         }
 
         if !topology_changed {
@@ -1051,6 +1055,71 @@ pub fn build_junctions_and_shed(
     Ok(JunctionLayout { trimmed_corridors: final_corridors, junctions: final_junctions })
 }
 
+fn densify_centerline_for_tapers(
+    center_pts: &[P2],
+    s0: f64,
+    sec: &CorridorSection,
+) -> Vec<P2> {
+    // Only densify carriageway centerlines for actual CARRIAGEWAY width tapers (`sec.tapers`);
+    // sidewalk-only `sec.walk_tapers` are densified independently in `blocks.rs` without adding
+    // unnecessary micro-spans to carriageway quads!
+    if center_pts.len() < 2 || sec.tapers.is_empty() {
+        return center_pts.to_vec();
+    }
+    let cum = arc_lengths(center_pts);
+    let trimmed_len = *cum.last().unwrap_or(&0.0);
+    if trimmed_len < 0.2 {
+        return center_pts.to_vec();
+    }
+    let s1 = s0 + trimmed_len;
+    let mut stations: Vec<f64> = cum.clone();
+    let min_taper_gap = 0.65;
+    let mut push_interval = |a: f64, b: f64| {
+        let lo = a.max(s0);
+        let hi = b.min(s1);
+        if hi <= lo + 0.05 {
+            return;
+        }
+        let steps = (((hi - lo) / 1.5).ceil() as usize).clamp(2, 6);
+        for k in 0..=steps {
+            let s_abs = lo + (hi - lo) * (k as f64 / steps as f64);
+            let ds = (s_abs - s0).clamp(0.0, trimmed_len);
+            // Never insert a taper sample within `min_taper_gap` of an existing centerline vertex
+            // (prevents 0.2 m micro-spans right beside polyline bends on wide boulevards!).
+            if !cum.iter().any(|&orig_s| (orig_s - ds).abs() < min_taper_gap) {
+                stations.push(ds);
+            }
+        }
+    };
+    for t in &sec.tapers {
+        push_interval(t.s_start, t.s_end);
+    }
+    stations.sort_by(|a, b| a.total_cmp(b));
+    let mut merged: Vec<f64> = Vec::with_capacity(stations.len());
+    for ds in stations {
+        if merged.last().is_none_or(|&prev| ds - prev > 0.25) {
+            merged.push(ds);
+        }
+    }
+    if merged.last().is_none_or(|&last| trimmed_len - last > 1e-4) {
+        merged.push(trimmed_len);
+    } else if let Some(last) = merged.last_mut() {
+        *last = trimmed_len;
+    }
+    merged
+        .into_iter()
+        .map(|ds| {
+            if ds <= 1e-6 {
+                center_pts[0]
+            } else if ds >= trimmed_len - 1e-6 {
+                *center_pts.last().unwrap()
+            } else {
+                sample_polyline(center_pts, &cum, ds).0
+            }
+        })
+        .collect()
+}
+
 fn build_trimmed_corridors(
     net: &CleanedNetwork,
     sections: &[CorridorSection],
@@ -1090,6 +1159,7 @@ fn build_trimmed_corridors(
                 idx += 1;
             }
         }
+        center_pts = densify_centerline_for_tapers(&center_pts, s0, sec);
         let cum_c = arc_lengths(&center_pts);
         let station_vecs = crate::geom2d::offset_station_vecs(
             &center_pts,
@@ -1158,6 +1228,38 @@ fn build_trimmed_corridors(
     trimmed_corridors
 }
 
+fn leg_has_separated_bike_on_outward_side(c: &Corridor, at_start: bool, outward_right: bool) -> bool {
+    let on_corridor_right = if at_start { outward_right } else { !outward_right };
+    let (flag, sep) = if on_corridor_right {
+        (c.bike_right, c.bike_sep_right)
+    } else {
+        (c.bike_left, c.bike_sep_left)
+    };
+    matches!(
+        sep,
+        BikeSeparationKind::ParkingProtected
+            | BikeSeparationKind::ConcreteCurb
+            | BikeSeparationKind::FlexPosts
+            | BikeSeparationKind::SidewalkLevel
+    ) || (c.bike_separated && flag)
+}
+
+fn leg_has_any_separated_bike(c: &Corridor) -> bool {
+    leg_has_separated_bike_on_outward_side(c, true, true)
+        || leg_has_separated_bike_on_outward_side(c, true, false)
+}
+
+fn circle_ring(center: P2, radius: f64, segs: usize) -> Vec<P2> {
+    let n = segs.max(8);
+    let mut ring = Vec::with_capacity(n);
+    for i in 0..n {
+        let a = 2.0 * PI * (i as f64) / (n as f64);
+        ring.push([center[0] + radius * a.cos(), center[1] + radius * a.sin()]);
+    }
+    ensure_positive_winding(&mut ring);
+    ring
+}
+
 fn build_junction_areas(
     net: &CleanedNetwork,
     sections: &[CorridorSection],
@@ -1168,7 +1270,16 @@ fn build_junction_areas(
     corner_r_max: f64,
     ramp_w: f64,
     ramp_run: f64,
-) -> Vec<JunctionArea> {
+    rb: &Rulebook,
+) -> Result<Vec<JunctionArea>> {
+    let curb_h = rb.curb_height()?;
+    let bike_w_min = rb.bike_lane_width_min()?;
+    let bike_sep_w = rb.bike_lane_separated_width()?;
+    let refuge_spec = rb.pedestrian_refuge_min_width()?;
+    let mini_spec = rb.mini_roundabout_max_diameter()?;
+    let veh_max_w = rb.vehicle_width_max()?;
+    let circ_dir_sign = -rb.driving_side().sign();
+
     let mut junctions = Vec::with_capacity(net.clusters.len());
     for (cl_idx, cl) in net.clusters.iter().enumerate() {
         let n = cl.legs.len();
@@ -1260,6 +1371,10 @@ fn build_junction_areas(
                     corner_fillets: vec![CornerFillet { leg_a: 0, leg_b: 0, radius_m: bulb_r, kerb_points: arc }],
                     curb_ramps: Vec::new(),
                     leg_mouths,
+                    corner_refuge_islands: Vec::new(),
+                    truck_apron_ring: None,
+                    spiral_curbs: Vec::new(),
+                    roundabout_kind: RoundaboutKind::None,
                 });
             }
             continue;
@@ -1332,6 +1447,10 @@ fn build_junction_areas(
                         corner_fillets: vec![f0, f1],
                         curb_ramps: Vec::new(),
                         leg_mouths,
+                        corner_refuge_islands: Vec::new(),
+                        truck_apron_ring: None,
+                        spiral_curbs: Vec::new(),
+                        roundabout_kind: RoundaboutKind::None,
                     });
                 }
             }
@@ -1419,36 +1538,52 @@ fn build_junction_areas(
                     });
                 }
             }
-
-            // Roundabout splitter island on non-roundabout approach legs.
-            if cl.kind == JunctionKind::Roundabout && !net.corridors[ma.corridor_idx].roundabout {
-                let mid = [(ma.left_pt[0] + ma.right_pt[0]) * 0.5, (ma.left_pt[1] + ma.right_pt[1]) * 0.5];
-                let w_sp = (lane_w * 0.4).min(dist(ma.left_pt, ma.right_pt) * 0.25);
-                let l_sp = lane_w * 1.5;
-                let rn = right_normal(ma.out_dir);
-                let nose = add(mid, scale(ma.out_dir, l_sp));
-                let b_l = add(mid, scale(rn, -w_sp));
-                let b_r = add(mid, scale(rn, w_sp));
-                let mut tri = vec![b_l, b_r, nose];
-                ensure_positive_winding(&mut tri);
-                splitter_islands.push(tri);
-            }
         }
 
-        // If this is a central roundabout cluster with circular approaches, add central island hole.
-        if cl.kind == JunctionKind::Roundabout && n >= 3 {
-            let min_mouth_d = leg_mouths
-                .iter()
-                .map(|m| dist(cl.center, [(m.left_pt[0] + m.right_pt[0]) * 0.5, (m.left_pt[1] + m.right_pt[1]) * 0.5]))
-                .fold(f64::INFINITY, f64::min);
-            if min_mouth_d > lane_w * 2.2 {
-                let r_island = (min_mouth_d - lane_w * 1.6).max(lane_w * 0.6);
-                let mut island = Vec::with_capacity(16);
-                for i in 0..16 {
-                    let a = 2.0 * PI * (i as f64) / 16.0;
-                    island.push([cl.center[0] + r_island * a.cos(), cl.center[1] + r_island * a.sin()]);
+        // Determine roundabout subtype from incident corridors / cluster kind.
+        let mut roundabout_kind = RoundaboutKind::None;
+        for m in &leg_mouths {
+            let rk = net.corridors[m.corridor_idx].roundabout_kind;
+            match rk {
+                RoundaboutKind::Turbo => {
+                    roundabout_kind = RoundaboutKind::Turbo;
+                    break;
                 }
-                holes.push(island);
+                RoundaboutKind::Mini => {
+                    if roundabout_kind != RoundaboutKind::Turbo {
+                        roundabout_kind = RoundaboutKind::Mini;
+                    }
+                }
+                RoundaboutKind::Standard => {
+                    if roundabout_kind == RoundaboutKind::None {
+                        roundabout_kind = RoundaboutKind::Standard;
+                    }
+                }
+                RoundaboutKind::None => {}
+            }
+        }
+        if roundabout_kind == RoundaboutKind::None
+            && (cl.kind == JunctionKind::Roundabout
+                || leg_mouths.iter().any(|m| net.corridors[m.corridor_idx].roundabout))
+        {
+            roundabout_kind = RoundaboutKind::Standard;
+        }
+
+        // Roundabout splitter islands on non-roundabout approach legs (Standard & Turbo).
+        if matches!(roundabout_kind, RoundaboutKind::Standard | RoundaboutKind::Turbo) {
+            for ma in &leg_mouths {
+                if !net.corridors[ma.corridor_idx].roundabout {
+                    let mid = [(ma.left_pt[0] + ma.right_pt[0]) * 0.5, (ma.left_pt[1] + ma.right_pt[1]) * 0.5];
+                    let w_sp = (lane_w * 0.4).min(dist(ma.left_pt, ma.right_pt) * 0.25);
+                    let l_sp = lane_w * 1.5;
+                    let rn = right_normal(ma.out_dir);
+                    let nose = add(mid, scale(ma.out_dir, l_sp));
+                    let b_l = add(mid, scale(rn, -w_sp));
+                    let b_r = add(mid, scale(rn, w_sp));
+                    let mut tri = vec![b_l, b_r, nose];
+                    ensure_positive_winding(&mut tri);
+                    splitter_islands.push(tri);
+                }
             }
         }
 
@@ -1494,6 +1629,375 @@ fn build_junction_areas(
             }
         }
 
+        let mut corner_refuge_islands: Vec<Vec<P2>> = Vec::new();
+        let mut truck_apron_ring: Option<Vec<P2>> = None;
+        let mut spiral_curbs: Vec<Vec<P2>> = Vec::new();
+
+        let min_mouth_d = leg_mouths
+            .iter()
+            .map(|m| dist(cl.center, [(m.left_pt[0] + m.right_pt[0]) * 0.5, (m.left_pt[1] + m.right_pt[1]) * 0.5]))
+            .fold(f64::INFINITY, f64::min);
+
+        // --- Multimodal S3 Geometry A: Roundabouts (`Standard`, `Mini`, `Turbo`) ---
+        if roundabout_kind != RoundaboutKind::None && n >= 3 && polygon.len() >= 3 {
+            let ring_leg_indices: Vec<usize> = leg_mouths
+                .iter()
+                .enumerate()
+                .filter(|(_, m)| net.corridors[m.corridor_idx].roundabout)
+                .map(|(k, _)| k)
+                .collect();
+            let is_ring_node = ring_leg_indices.len() == 2 && n >= 3;
+
+            match roundabout_kind {
+                RoundaboutKind::Mini => {
+                    // Traversable circular central dome (`<= mini_spec.dome_max_diameter_m = 4.0 m`):
+                    // NO non-traversable interior hole!
+                    let dome_r = (0.5 * mini_spec.dome_max_diameter_m)
+                        .min((min_mouth_d * 0.45).max(0.5 * mini_spec.dome_min_diameter_m))
+                        .min(0.5 * mini_spec.dome_max_diameter_m);
+                    truck_apron_ring = Some(circle_ring(cl.center, dome_r, 20));
+                }
+                RoundaboutKind::Standard | RoundaboutKind::Turbo => {
+                    let apron_w_target = (veh_max_w * 0.65).max(curb_h * 4.0);
+                    if !is_ring_node {
+                        // Central single-node roundabout: central island hole + mountable truck apron ring.
+                        let r_island = if min_mouth_d > lane_w * 2.2 {
+                            (min_mouth_d - lane_w * 1.6).max(lane_w * 0.6)
+                        } else {
+                            (min_mouth_d * 0.32).max(curb_h * 4.0)
+                        };
+                        if min_mouth_d > lane_w * 2.2 {
+                            holes.push(circle_ring(cl.center, r_island, 20));
+                        }
+                        let apron_w = apron_w_target
+                            .min((min_mouth_d - r_island - lane_w * 0.85).max(curb_h * 3.0))
+                            .max(curb_h * 3.0);
+                        let r_apron = r_island + apron_w;
+                        truck_apron_ring = Some(circle_ring(cl.center, r_apron, 24));
+
+                        if roundabout_kind == RoundaboutKind::Turbo {
+                            // CROW Turbo roundabout: two opposing raised Archimedean spiral lane dividers.
+                            let r_in = r_apron + lane_w * 0.25;
+                            let r_out = (min_mouth_d - lane_w * 0.35).max(r_in + lane_w * 0.55);
+                            let half_curb = curb_h;
+                            let steps = 10usize;
+                            for sp in 0..2 {
+                                let base_ang = (sp as f64) * PI;
+                                let mut spine = Vec::with_capacity(steps + 1);
+                                for i in 0..=steps {
+                                    let t = i as f64 / steps as f64;
+                                    let r = r_in + (r_out - r_in) * t;
+                                    let ang = base_ang + circ_dir_sign * (t * PI * 0.82);
+                                    spine.push([cl.center[0] + r * ang.cos(), cl.center[1] + r * ang.sin()]);
+                                }
+                                let curb_poly = crate::geom2d::strip_polygon(&spine, |_| -half_curb, |_| half_curb);
+                                if curb_poly.len() >= 3 && crate::geom2d::polygon_area(&curb_poly) >= 0.1 {
+                                    spiral_curbs.push(curb_poly);
+                                }
+                            }
+                        }
+                    } else {
+                        // Ring-segmented roundabout entry cluster (2 ring legs + 1+ approach legs):
+                        // locate the inner ring fillet facing the roundabout center and emit a mountable
+                        // truck-apron curb strip along that inner edge (plus spiral entry divider on Turbo).
+                        let m_r0 = &leg_mouths[ring_leg_indices[0]];
+                        let m_r1 = &leg_mouths[ring_leg_indices[1]];
+                        let inward_hint = normalize(add(m_r0.out_dir, m_r1.out_dir));
+                        let inner_fillet = corner_fillets
+                            .iter()
+                            .filter(|f| {
+                                ring_leg_indices.contains(&f.leg_a)
+                                    && ring_leg_indices.contains(&f.leg_b)
+                                    && f.kerb_points.len() >= 2
+                            })
+                            .max_by(|fa, fb| {
+                                let ma = fa.kerb_points[fa.kerb_points.len() / 2];
+                                let mb = fb.kerb_points[fb.kerb_points.len() / 2];
+                                dot(sub(ma, mouth_center), inward_hint)
+                                    .total_cmp(&dot(sub(mb, mouth_center), inward_hint))
+                            });
+                        if let Some(f) = inner_fillet {
+                            let pts = &f.kerb_points;
+                            let p_mid = pts[pts.len() / 2];
+                            let d0 = normalize(sub(pts[pts.len() - 1], pts[0]));
+                            let mut into_poly = left_normal(d0);
+                            if !crate::geom2d::point_in_polygon(add(p_mid, scale(into_poly, 0.25)), &polygon) {
+                                into_poly = scale(into_poly, -1.0);
+                            }
+                            let apron_w = apron_w_target.min(lane_w * 0.55);
+                            let mut strip_ring = pts.clone();
+                            for &p in pts.iter().rev() {
+                                strip_ring.push(add(p, scale(into_poly, apron_w)));
+                            }
+                            let cleaned = sanitize_simple_polygon(&strip_ring, add(p_mid, scale(into_poly, apron_w * 0.5)));
+                            let clipped = crate::geom2d::poly_intersection(&cleaned, &polygon);
+                            if let Some(best) = clipped.into_iter().max_by(|a, b| {
+                                crate::geom2d::polygon_area(&a.outer).total_cmp(&crate::geom2d::polygon_area(&b.outer))
+                            }) {
+                                if crate::geom2d::polygon_area(&best.outer) >= 0.3 {
+                                    truck_apron_ring = Some(best.outer);
+                                }
+                            }
+                        }
+                        if roundabout_kind == RoundaboutKind::Turbo {
+                            // Raised spiral lane-divider curb arcing between the two ring mouths inside `polygon`.
+                            let m0_mid = [0.5 * (m_r0.left_pt[0] + m_r0.right_pt[0]), 0.5 * (m_r0.left_pt[1] + m_r0.right_pt[1])];
+                            let m1_mid = [0.5 * (m_r1.left_pt[0] + m_r1.right_pt[0]), 0.5 * (m_r1.left_pt[1] + m_r1.right_pt[1])];
+                            let ctrl = add(mouth_center, scale(inward_hint, lane_w * 0.15));
+                            let mut spine = Vec::with_capacity(7);
+                            for i in 0..=6 {
+                                let t = i as f64 / 6.0;
+                                let omt = 1.0 - t;
+                                spine.push([
+                                    omt * omt * m0_mid[0] + 2.0 * omt * t * ctrl[0] + t * t * m1_mid[0],
+                                    omt * omt * m0_mid[1] + 2.0 * omt * t * ctrl[1] + t * t * m1_mid[1],
+                                ]);
+                            }
+                            let curb_poly = crate::geom2d::strip_polygon(&spine, |_| -curb_h, |_| curb_h);
+                            for piece in crate::geom2d::poly_intersection(&curb_poly, &polygon) {
+                                if piece.outer.len() >= 3 && crate::geom2d::polygon_area(&piece.outer) >= 0.1 {
+                                    spiral_curbs.push(piece.outer);
+                                }
+                            }
+                        }
+                    }
+                }
+                RoundaboutKind::None => {}
+            }
+        }
+
+        // --- Multimodal S3 Geometry B: Protected Intersection Corner Refuge Islands ---
+        // Emit raised concrete corner refuge islands strictly INSIDE the bike ring whenever
+        // TWO crossing separated bike tracks meet at a ground-level protected intersection
+        // (both legs bounding a turning corner carry a separated bikeway on their facing outward
+        // sides — never jutting stray concrete wedges into standard arterial intersections like
+        // Embarcadero & Mission, service alleys, or highway gores!).
+        if cl.level_id == 0
+            && n >= 3
+            && roundabout_kind == RoundaboutKind::None
+            && !matches!(
+                cl.kind,
+                JunctionKind::SlipLaneTriangle
+                    | JunctionKind::DivergingDiamond
+                    | JunctionKind::MergeGore
+                    | JunctionKind::DivergeGore
+            )
+            && polygon.len() >= 3
+        {
+            let sep_bike_legs = leg_mouths
+                .iter()
+                .filter(|m| {
+                    let c = &net.corridors[m.corridor_idx];
+                    c.highway != "service" && leg_has_any_separated_bike(c)
+                })
+                .count();
+            if sep_bike_legs >= 2 {
+                let bike_clear = bike_sep_w.max(bike_w_min);
+                let safe_inner = crate::geom2d::inset_polygon(&polygon, bike_clear * 0.85);
+                if let Some(ref inner_ring) = safe_inner {
+                    for (fi, fillet) in corner_fillets.iter().enumerate() {
+                        if fillet.kerb_points.len() < 2
+                            || fillet.leg_a >= leg_mouths.len()
+                            || fillet.leg_b >= leg_mouths.len()
+                        {
+                            continue;
+                        }
+                        let ma = &leg_mouths[fillet.leg_a];
+                        let mb = &leg_mouths[fillet.leg_b];
+                        // Protected-intersection corner refuge islands belong at actual turning
+                        // corners, never along near-straight 180-deg arterial/touchdown kerbs!
+                        if dot(ma.out_dir, mb.out_dir) < -0.75 {
+                            continue;
+                        }
+                        let ca = &net.corridors[ma.corridor_idx];
+                        let cb = &net.corridors[mb.corridor_idx];
+                        // Never emit protected-bike concrete refuge islands on a motorway /
+                        // freeway-ramp touchdown or service-alley corner.
+                        if matches!(ca.highway.as_str(), "motorway" | "motorway_link" | "service")
+                            || matches!(cb.highway.as_str(), "motorway" | "motorway_link" | "service")
+                        {
+                            continue;
+                        }
+                        if !leg_has_separated_bike_on_outward_side(ca, ma.at_start, true)
+                            || !leg_has_separated_bike_on_outward_side(cb, mb.at_start, false)
+                        {
+                            continue;
+                        }
+                        let _ = fi;
+                        let fpts = &fillet.kerb_points;
+                        let fcum = arc_lengths(fpts);
+                        let flen = *fcum.last().unwrap_or(&0.0);
+                        if flen < 0.8 {
+                            continue;
+                        }
+                        let f_mid = sample_polyline(fpts, &fcum, flen * 0.5).0;
+                        let d_center = dist(f_mid, mouth_center);
+                        let min_clearance = bike_clear + refuge_spec.min_width_m * 0.65 + lane_w * 0.5;
+                        if d_center < min_clearance {
+                            continue;
+                        }
+                        let in_dir = normalize(sub(mouth_center, f_mid));
+                        let island_depth = refuge_spec
+                            .min_width_m
+                            .min((d_center - bike_clear - lane_w * 0.55).max(0.75))
+                            .max(0.75);
+                        // Bound island chord length around `f_mid` so long oblique touchdown
+                        // fillets never stretch into 14 m razor-thin dagger slivers!
+                        let half_span = (flen * 0.32).min(refuge_spec.min_width_m * 1.65);
+                        let s_mid = flen * 0.5;
+                        let mut cand: Vec<P2> = Vec::with_capacity(6);
+                        for &off in &[-1.0, -0.35, 0.35, 1.0] {
+                            let s_q = (s_mid + off * half_span).clamp(0.0, flen);
+                            let (p, _) = sample_polyline(fpts, &fcum, s_q);
+                            let dir_in = normalize(sub(mouth_center, p));
+                            cand.push(add(p, scale(dir_in, bike_clear)));
+                        }
+                        let inner_apex = add(f_mid, scale(in_dir, bike_clear + island_depth));
+                        cand.push(inner_apex);
+                        let mut cand_clean = clean_ring(&cand, 1e-3);
+                        ensure_positive_winding(&mut cand_clean);
+                        let min_island_half = (refuge_spec.min_width_m * 0.22).max(curb_h * 2.0);
+                        for piece in crate::geom2d::poly_intersection(&cand_clean, inner_ring) {
+                            let area = crate::geom2d::polygon_area(&piece.outer);
+                            if piece.outer.len() >= 3 && area >= 0.45 {
+                                let perim = crate::geom2d::polyline_length(&piece.outer)
+                                    + dist(piece.outer[0], *piece.outer.last().unwrap());
+                                let inradius = if perim > 1e-4 { 2.0 * area / perim } else { 0.0 };
+                                let aspect_ratio = perim / area.sqrt().max(1e-4);
+                                if inradius >= min_island_half * 0.75
+                                    && aspect_ratio <= 7.0
+                                    && crate::geom2d::inset_polygon(&piece.outer, min_island_half * 0.70)
+                                        .is_some()
+                                {
+                                    corner_refuge_islands.push(piece.outer);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // --- Multimodal S3 Geometry C: Channelized Slip-Lane ("Pork-Chop") Refuge Island ---
+        if cl.kind == JunctionKind::SlipLaneTriangle && n >= 3 && polygon.len() >= 3 {
+            // Locate the acute leg pair framing the slip-lane gore.
+            let mut best_pair: Option<(usize, usize, f64)> = None;
+            for k in 0..n {
+                let next = (k + 1) % n;
+                let ang = dot(leg_mouths[k].out_dir, leg_mouths[next].out_dir)
+                    .clamp(-1.0, 1.0)
+                    .acos();
+                if best_pair.is_none_or(|b| ang < b.2) {
+                    best_pair = Some((k, next, ang));
+                }
+            }
+            if let Some((ka, kb, _)) = best_pair {
+                let ma = &leg_mouths[ka];
+                let mb = &leg_mouths[kb];
+                let bis = normalize(add(ma.out_dir, mb.out_dir));
+                let perp = right_normal(bis);
+                let gore_p0 = ma.right_pt;
+                let gore_p1 = mb.left_pt;
+                let base_mid = [0.5 * (gore_p0[0] + gore_p1[0]), 0.5 * (gore_p0[1] + gore_p1[1])];
+                let half_span = (dist(gore_p0, gore_p1) * 0.42).max(refuge_spec.min_width_m * 0.55);
+                let nose_d = (dist(base_mid, mouth_center) * 0.72).max(refuge_spec.min_width_m * 1.4);
+                let base_a = add(base_mid, scale(perp, -half_span));
+                let base_b = add(base_mid, scale(perp, half_span));
+                let nose = sub(base_mid, scale(bis, nose_d));
+                let cut_w = refuge_spec.cut_through_clear_width_min_m;
+                let clip_poly = crate::geom2d::inset_polygon(&polygon, curb_h).unwrap_or_else(|| polygon.clone());
+                let mut tri = vec![base_a, base_b, nose];
+                ensure_positive_winding(&mut tri);
+
+                // Carve an explicit ADA pedestrian cut-through channel across the pork-chop island
+                // whenever the triangle is deep enough; keep both raised refuge halves!
+                let mut emitted_porkchop = false;
+                if nose_d >= cut_w + 1.2 {
+                    let cut_center = sub(base_mid, scale(bis, nose_d * 0.45));
+                    let cut_half_l = half_span * 2.5;
+                    let cut_half_w = cut_w * 0.5;
+                    let mut cut_box = vec![
+                        add(sub(cut_center, scale(perp, cut_half_l)), scale(bis, -cut_half_w)),
+                        add(add(cut_center, scale(perp, cut_half_l)), scale(bis, -cut_half_w)),
+                        add(add(cut_center, scale(perp, cut_half_l)), scale(bis, cut_half_w)),
+                        add(sub(cut_center, scale(perp, cut_half_l)), scale(bis, cut_half_w)),
+                    ];
+                    ensure_positive_winding(&mut cut_box);
+                    for clipped in crate::geom2d::poly_intersection(&tri, &clip_poly) {
+                        for half in crate::geom2d::poly_difference(&clipped.outer, &[cut_box.clone()]) {
+                            if half.outer.len() >= 3 && crate::geom2d::polygon_area(&half.outer) >= 0.35 {
+                                splitter_islands.push(half.outer);
+                                emitted_porkchop = true;
+                            }
+                        }
+                    }
+                }
+                if !emitted_porkchop {
+                    for clipped in crate::geom2d::poly_intersection(&tri, &clip_poly) {
+                        if clipped.outer.len() >= 3 && crate::geom2d::polygon_area(&clipped.outer) >= 0.35 {
+                            splitter_islands.push(clipped.outer);
+                            emitted_porkchop = true;
+                        }
+                    }
+                }
+                if !emitted_porkchop {
+                    // Compact slip-lane gore fallback: centered triangular refuge inside `polygon`.
+                    let r_tri = (min_mouth_d * 0.35).max(refuge_spec.min_width_m * 0.5);
+                    let mut fallback = vec![
+                        add(mouth_center, scale(bis, -r_tri)),
+                        add(add(mouth_center, scale(bis, r_tri * 0.65)), scale(perp, -r_tri * 0.7)),
+                        add(add(mouth_center, scale(bis, r_tri * 0.65)), scale(perp, r_tri * 0.7)),
+                    ];
+                    ensure_positive_winding(&mut fallback);
+                    for piece in crate::geom2d::poly_intersection(&fallback, &polygon) {
+                        if piece.outer.len() >= 3 && crate::geom2d::polygon_area(&piece.outer) >= 0.25 {
+                            splitter_islands.push(piece.outer);
+                        }
+                    }
+                }
+            }
+        }
+
+        // --- Multimodal S3 Geometry D: Diverging Diamond (`DivergingDiamond`) Center Pedestrian Island ---
+        if cl.kind == JunctionKind::DivergingDiamond && n >= 4 && polygon.len() >= 3 {
+            // Find the crossover axis separating the 2 incoming one-way legs from the 2 outgoing legs.
+            let mut inc_sum = [0.0f64, 0.0f64];
+            let mut out_sum = [0.0f64, 0.0f64];
+            for m in &leg_mouths {
+                let c = &net.corridors[m.corridor_idx];
+                let flows_out = matches!(
+                    (c.oneway, m.at_start),
+                    (SourceOneway::Forward, true) | (SourceOneway::Reverse, false)
+                );
+                if flows_out {
+                    out_sum = add(out_sum, m.out_dir);
+                } else {
+                    inc_sum = add(inc_sum, m.out_dir);
+                }
+            }
+            let axis = if crate::geom2d::len(sub(out_sum, inc_sum)) > 1e-4 {
+                normalize(sub(out_sum, inc_sum))
+            } else {
+                leg_mouths[0].out_dir
+            };
+            let perp = right_normal(axis);
+            let half_w = (refuge_spec.min_width_m * 0.5).min(min_mouth_d * 0.30).max(0.6);
+            let half_l = (min_mouth_d * 0.65).max(refuge_spec.preferred_width_m);
+            let mut ddi_island = vec![
+                add(sub(mouth_center, scale(axis, half_l)), scale(perp, -half_w)),
+                add(add(mouth_center, scale(axis, half_l)), scale(perp, -half_w)),
+                add(add(mouth_center, scale(axis, half_l)), scale(perp, half_w)),
+                add(sub(mouth_center, scale(axis, half_l)), scale(perp, half_w)),
+            ];
+            ensure_positive_winding(&mut ddi_island);
+            let clip_poly = crate::geom2d::inset_polygon(&polygon, curb_h).unwrap_or_else(|| polygon.clone());
+            for piece in crate::geom2d::poly_intersection(&ddi_island, &clip_poly) {
+                if piece.outer.len() >= 3 && crate::geom2d::polygon_area(&piece.outer) >= 0.4 {
+                    splitter_islands.push(piece.outer);
+                }
+            }
+        }
+
         junctions.push(JunctionArea {
             cluster_idx: cl_idx,
             cluster_id: cl.id,
@@ -1506,6 +2010,10 @@ fn build_junction_areas(
             corner_fillets,
             curb_ramps,
             leg_mouths,
+            corner_refuge_islands,
+            truck_apron_ring,
+            spiral_curbs,
+            roundabout_kind,
         });
     }
 
@@ -1544,7 +2052,7 @@ fn build_junction_areas(
         });
     }
 
-    junctions
+    Ok(junctions)
 }
 
 /// Weld narrow grass gaps between parallel same-direction ground motorway lanes (e.g. toll-plaza

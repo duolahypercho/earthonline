@@ -1,0 +1,38 @@
+{
+  "about": "(`--wire-gauge`, PR6) Sizes and geometry of the trolley overhead's conductors and fittings, from published standards and a maker's datasheet. Every value is metric; each row names its source, section and the words it rests on. No San Francisco (SFMTA) overhead drawing was found that gives these sizes (searched 2026-12-09); the rows say where a value comes from another operator.",
+  "entries": [
+    {
+      "id": "trolley-contact-wire",
+      "value": { "diameterIn": 0.482 },
+      "metricValue": { "radiusM": 0.00612 },
+      "condition": "4/0 hard-drawn copper grooved trolley (contact) wire, the size the overhead models; CPUC GO 95 Rule 74.3 sets a floor of No. 0 solid for trolley contact conductors on public streets. Which of 2/0 to 4/0 Muni strings is not published; 4/0 is the larger.",
+      "source": "Southwire SPEC 48301, Hard-Drawn Copper Grooved Contact Wire (ASTM B47); CPUC General Order 95 Rule 74.3",
+      "section": "SPEC 48301 size table, row 4/0: approx. OD 0.482 in (12.2 mm)",
+      "url": "https://www.southwire.com/wire-cable/transit-cable/hard-drawn-copper-grooved-contact-wire/p/SPEC48301",
+      "quote": "4/0 ... 0.482",
+      "confidence": "maker datasheet; size class not confirmed for SF"
+    },
+    {
+      "id": "trolley-span-wire",
+      "value": { "diameterMm": 8.0, "riseFromFitting": 0.1 },
+      "metricValue": { "radiusM": 0.004, "riseFromFitting": 0.1 },
+      "condition": "Straight cross span: 8 mm wire rope; from the trolley wire fitting the span slopes up toward the pole or wall attachment at about 1 in 10. Another operator's standard (Melbourne tram overhead); GO 95 Rule 77.3 requires stranded galvanized steel or equal for span wires, with no size.",
+      "source": "Yarra Trams, Infrastructure Overhead Network Design and Construction, CE-019-ST-0032 v1.05 (published 21/05/2026)",
+      "section": "4.15.1.1 and 4.15.1.6",
+      "url": "https://yarratrams.com.au/media/poglwhnj/infrastructure-overhead-network-design-and-construction-1.pdf",
+      "quote": "the cross span shall slope upwards from the horizontal ... approximately 1 in 10",
+      "confidence": "other operator's published standard"
+    },
+    {
+      "id": "trolley-boom-tube",
+      "value": { "outsideDiameterMm": 60.3 },
+      "metricValue": { "radiusM": 0.03015 },
+      "condition": "The pole-mounted arm (boom tube) that holds the trolley wire where one pole carries it: welded mild steel tube.",
+      "source": "Yarra Trams, Infrastructure Overhead Network Design and Construction, CE-019-ST-0032 v1.05",
+      "section": "4.16.4.2",
+      "url": "https://yarratrams.com.au/media/poglwhnj/infrastructure-overhead-network-design-and-construction-1.pdf",
+      "quote": "Outside Diameter of 60.3mm",
+      "confidence": "other operator's published standard"
+    }
+  ]
+}

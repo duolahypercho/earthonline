@@ -25,6 +25,8 @@ pub(crate) struct MapRefs<'a> {
 }
 
 pub(crate) struct Ctx<'a> {
+    /// (`Ui::text_halo`) the clock's and street line's 4.5:1 halos
+    pub text_halo: bool,
     pub vp: Viewport,
     pub t: f32,
     pub now: f64,
@@ -2522,6 +2524,69 @@ fn edges(vp: Viewport) -> (f32, f32) {
 }
 
 /// Top-Center Floating Translucent Rounded Pill Compass + Street/District Whisper (`ref_hud_driving_v2` 1:1).
+/// (`Ui::text_halo`, eo-app `--play-hud`) A feathered dark halo under a line of HUD text,
+/// one value for the clock and the street line.
+///
+/// What is chosen and what is derived (`crate::contrast`):
+/// - Chosen: the halo's colour `rgb` (the HUD's near-black ink), its feather `sigma` and the
+///   pad round the text's line box in feathers, `pad_sigmas`.
+/// - Derived: the alpha. The text keeps WCAG 2.2 SC 1.4.3's 4.5:1 over pure white (relative
+///   luminance 1.0, the palest any frame can be, so no frame is measured) only if the pixels
+///   round its glyphs fall to `contrast::max_surround` of the text colour. The halo's
+///   coverage at the line box's corner, `pad_sigmas` feathers in from its edge, is the
+///   shader's own erf (ui.wgsl `MODE_SHADOW`), and the alpha is the least that gives that
+///   surround there (`alpha_for`). The blend in linear light is the binding case; on
+///   sRGB-encoded values the same alpha gives a darker surround.
+pub(crate) struct TextHalo {
+    pub rgb: [u8; 3],
+    pub sigma: f32,
+    pub pad_sigmas: f32,
+}
+
+/// The HUD clock's text colour.
+const CLOCK_INK: Color = theme::hex(0xf6f4ef);
+
+pub(crate) const PLAY_TEXT_HALO: TextHalo = TextHalo { rgb: [4, 8, 14], sigma: 6.0, pad_sigmas: 2.5 };
+
+impl TextHalo {
+    /// The halo under text `w` wide whose line box starts at `top` and is `line_h` tall, for
+    /// text of colour `text`.
+    fn draw(&self, p: &mut Painter, x: f32, top: f32, w: f32, line_h: f32, text: Color) {
+        let pad = self.pad_sigmas * self.sigma;
+        let r = Rect::new(x - pad, top - pad, w + 2.0 * pad, line_h + 2.0 * pad);
+        let [cr, cg, cb] = self.rgb;
+        // corners rounded by `pad`: the line box's corner is then the corner circle's centre,
+        // `pad` from the rounded edge, the same coverage as along the sides
+        p.shadow(r, pad, 0.0, self.sigma, rgba(cr, cg, cb, self.alpha_for([text.r, text.g, text.b]) as f32));
+    }
+
+    /// The shader's coverage of the halo at the line box's edges and corner: `pad_sigmas`
+    /// feathers inside the box (ui.wgsl `MODE_SHADOW`, 0.5 erfc(d / (sqrt 2 sigma)) at signed
+    /// distance d = -pad; with corners rounded by `pad` the line box's corner is the corner
+    /// circle's centre, also `pad` inside).
+    pub fn coverage_at_line_box(&self) -> f64 {
+        crate::contrast::gauss_cdf(f64::from(self.pad_sigmas))
+    }
+
+    /// The least alpha that keeps `text` at 4.5:1 over pure white at the line box's corner,
+    /// blended in linear light; at most 1.
+    pub fn alpha_for(&self, text: [u8; 3]) -> f64 {
+        let halo = crate::contrast::relative_luminance(self.rgb);
+        let need = crate::contrast::max_surround(crate::contrast::relative_luminance(text), crate::contrast::WCAG_TEXT_MIN);
+        // white (1.0) under a halo of alpha a covering c: 1 - a c (1 - halo) <= need
+        ((1.0 - need) / ((1.0 - halo) * self.coverage_at_line_box())).min(1.0)
+    }
+
+    /// The relative luminance of a pixel of `under` luminance with the halo for `text` over it
+    /// at `coverage` of its alpha, blended in linear light.
+    #[cfg(test)]
+    pub fn surround_luminance(&self, text: [u8; 3], under: f64, coverage: f64) -> f64 {
+        let halo = crate::contrast::relative_luminance(self.rgb);
+        let a = self.alpha_for(text) * coverage;
+        under * (1.0 - a) + halo * a
+    }
+}
+
 fn hud_compass_pill(p: &mut Painter, c: &mut Ctx, ey: f32, street_district: &str) {
     let vp = c.vp;
     let cx = vp.w * 0.5;
@@ -2612,8 +2677,13 @@ fn hud_compass_pill(p: &mut Painter, c: &mut Ctx, ey: f32, street_district: &str
         let loc_st = st(Stack::HudDisplay, 600, loc_sz).tracking(0.08).upper();
         let lw = p.text_width(street_district, loc_st);
         let loc_y = pill.bottom() + 9.0;
-        let halo = Rect::new(cx - lw * 0.5 - 12.0, loc_y + 1.0, lw + 24.0, loc_sz + 3.0);
-        p.shadow(halo, loc_sz * 0.5, 1.0, 11.0, rgba(4, 8, 14, 0.64));
+        if c.text_halo {
+            // (`--play-hud`) the street line on the clock's 4.5:1 halo (`PLAY_TEXT_HALO`)
+            PLAY_TEXT_HALO.draw(p, cx - lw * 0.5, loc_y, lw, loc_sz * 1.15, theme::hex(0xf8f6f1));
+        } else {
+            let halo = Rect::new(cx - lw * 0.5 - 12.0, loc_y + 1.0, lw + 24.0, loc_sz + 3.0);
+            p.shadow(halo, loc_sz * 0.5, 1.0, 11.0, rgba(4, 8, 14, 0.64));
+        }
         let lb = p.text.baseline(loc_st, loc_y, 1.15);
         p.text_shadowed(cx - lw * 0.5, lb, street_district, loc_st, theme::hex(0xf8f6f1), 0.92);
     }
@@ -2819,6 +2889,16 @@ fn hud_screen(p: &mut Painter, c: &mut Ctx) {
         format!("{} \u{b7} {}", c.mem.street, district)
     };
 
+    // What this frame draws, for eo-app's play counters (`Ui::hud_readout`).
+    let r = &mut c.mem.readout;
+    r.frames += 1;
+    r.frames_with_street_line += u64::from(pl.show_compass && !street_district.is_empty());
+    r.frames_with_radar += u64::from(pl.show_minimap && !minimal);
+    r.compass = pl.show_compass;
+    if r.street_district != street_district {
+        r.street_district.clone_from(&street_district);
+    }
+
     // 1. Top-Center: Floating Translucent Pill Compass + Street/District Whisper (`ref_hud_driving_v2` 1:1).
     if pl.show_compass {
         hud_compass_pill(p, c, ey, &street_district);
@@ -2852,7 +2932,17 @@ fn hud_screen(p: &mut Painter, c: &mut Ctx) {
     let clk_st = st(Stack::HudDisplay, 400, c.len(Len::Clamp(theme::px(15.0), theme::vw(1.15), theme::px(21.0)))).tracking(0.02);
     let clk_w = p.text_width(&clock, clk_st);
     let clk_b = p.text.baseline(clk_st, ty, 1.1);
-    p.text_shadowed(right - clk_w, clk_b, &clock, clk_st, theme::hex(0xf6f4ef), 0.78);
+    let clk_line = clk_st.size * 1.1;
+    if c.text_halo {
+        // (`--play-hud`) the clock on its 4.5:1 halo (`PLAY_TEXT_HALO`)
+        PLAY_TEXT_HALO.draw(p, right - clk_w, ty, clk_w, clk_line, CLOCK_INK);
+        c.mem.readout.frames_with_clock_halo += 1;
+    }
+    c.mem.readout.clock_box = [right - clk_w, ty, clk_w, clk_line];
+    p.text_shadowed(right - clk_w, clk_b, &clock, clk_st, CLOCK_INK, 0.78);
+    if c.mem.readout.clock != clock {
+        c.mem.readout.clock.clone_from(&clock);
+    }
     *c.fmt = clock;
 
     // 3. Bottom-Left: Sculpted Rounded Tilted Minimap + Razor-Thin Segmented Seafoam Health Bar (`ref_hud_driving_v2` 1:1).
@@ -3143,6 +3233,31 @@ pub(crate) fn devlogs_overlay(p: &mut Painter, c: &mut Ctx) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// (`PLAY_TEXT_HALO`, eo-app `--play-hud`) The halo's alpha is derived, not chosen: at the
+    /// line box's corner the clock's and the street line's text keep WCAG 2.2's 4.5:1 over
+    /// pure white, in linear light and on sRGB-encoded values; 1 % less alpha would not.
+    #[test]
+    fn the_play_text_halo_keeps_4_5_to_1_over_white() {
+        use crate::contrast::{ratio, relative_luminance, WCAG_TEXT_MIN};
+        let to_lin = |v: f64| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+        let to_srgb = |l: f64| if l <= 0.0031308 { l * 12.92 } else { 1.055 * l.powf(1.0 / 2.4) - 0.055 };
+        let h = &PLAY_TEXT_HALO;
+        let cov = h.coverage_at_line_box();
+        assert!(cov > 0.99 && cov < 1.0, "coverage {cov}");
+        for ink in [CLOCK_INK, theme::hex(0xf8f6f1)] {
+            let text = [ink.r, ink.g, ink.b];
+            let t = relative_luminance(text);
+            let a = h.alpha_for(text);
+            assert!(a > 0.8 && a < 0.9, "alpha {a}");
+            let linear = h.surround_luminance(text, 1.0, cov);
+            assert!(ratio(t, linear) >= WCAG_TEXT_MIN - 1e-9, "linear blend: {:.3}:1", ratio(t, linear));
+            let halo_srgb = f64::from(h.rgb[1]) / 255.0; // near black: its green channel stands for it
+            let encoded = to_lin(to_srgb(1.0) * (1.0 - a * cov) + halo_srgb * a * cov);
+            assert!(ratio(t, encoded) >= WCAG_TEXT_MIN, "sRGB blend: {:.2}:1", ratio(t, encoded));
+            assert!(ratio(t, h.surround_luminance(text, 1.0, cov * 0.99)) < WCAG_TEXT_MIN, "the alpha is the least, not a margin");
+        }
+    }
 
     /// The card's distance and walking time: miles to a tenth, feet under a
     /// tenth of a mile, the minutes rounded up, hours past an hour.

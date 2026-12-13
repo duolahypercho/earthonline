@@ -1,6 +1,9 @@
 # Street creator plan
 
-Status: proposal, 2026-11-26. Nothing here is built yet. Decisions that need
+Status: active implementation plan, updated 2026-12-08 (initial proposal
+2026-11-26). The `eo-streetscape` S0–S9 core and `--streetscape` opt-in path
+are implemented and wired to `eo-street`, `eo-structures` handoff, and
+`eo-sim`; the legacy builder remains the default. Decisions that still need
 the owner are listed under [Decisions needed](#decisions-needed).
 
 Build one tool of our own that turns map data into finished streets anywhere
@@ -22,9 +25,27 @@ The tool has two jobs, and the first comes before the second.
    where wheels run. A kerb is grimy because the tool knows where the gutter
    is. Without the layout, the look can only guess.
 
-## Where we start
+## Where we are now (2026-12-08 audit)
 
-The facts below come from a read of the current code on 2026-11-26.
+The original 2026-11-26 baseline is kept below for context; since then,
+[eo-streetscape](../native/eo-streetscape/src/lib.rs) has landed stages S0–S9
+behind `--streetscape` (`--streetscape-look`, `--real-paving`,
+`--switchback-streets`), four hierarchical rulebooks live in
+`scripts/world-data/sources/` (`california`, `tokyo-jp`, `amsterdam-nl`,
+`un-vienna-baseline`), and
+[eo-app/src/agents.rs](../native/eo-app/src/agents.rs) already streams
+per-tile S7 `StreetContract` payloads into
+[eo-sim](../native/eo-sim/src/network.rs). A 38-archetype 1:1 audit against
+live `eo-streetscape` builds (including real San Francisco Octavia Blvd and
+Bayshore / US-101 extracts) recorded **7 Exact Match, 6 Close, 18 Partial /
+Has Gaps, 7 Not Built / Broken, and 10 cases with flagged gaps or untapered
+width steps**.
+
+The visual gate's recorded verdict remains **REJECT**
+([VISUAL_QUALITY_GATE.md](VISUAL_QUALITY_GATE.md)). Nothing in this plan
+changes that without a new blind review.
+
+### Original starting baseline (2026-11-26)
 
 | Area | Today | What it means for a worldwide tool |
 | --- | --- | --- |
@@ -166,23 +187,219 @@ passed matched captures and the visual gate (decision D6).
   limits in the rulebook. A drive's two wheel tracks can sit at different
   heights on a hill; today's `driveway.rs` already handles that, and the rule
   carries over.
+- **Commercial drive-throughs.** Identified from OSM `service=drive-through`
+  and `drive_through=yes` ways wrapping a building footprint. Layout generates
+  wide flared entry and exit curb cuts with a level ADA sidewalk crossing
+  strip, an exit stop bar behind the sidewalk, a one-way stacking loop (with
+  optional bypass lane), and driver-side menu/speaker and pickup-window zones
+  (counter-clockwise for RHT / left-hand-drive vehicles; mirrored clockwise
+  for LHT / right-hand-drive vehicles) plus street-facing `DO NOT ENTER` at
+  the exit apron.
 - **Alleys and service drives.** These are kept as their own street class with
   their own cross-section: often no kerb, a central gutter, and a concrete or
   patched-asphalt surface.
 - **Parking lots.** These come from `amenity=parking` areas (surface lots),
-  `service=parking_aisle` ways and the rulebook.
+  `service=parking_aisle` ways, [sf-lots-parks.json.gz](../public/data/sf/sf-lots-parks.json.gz),
+  and the rulebook.
   - Aisles are laid along the mapped aisles. Where no aisles are mapped, they
-    are fitted to the lot's long axis.
+    are fitted to the lot's long axis as two-way RHT/LHT aisles.
   - Stalls are generated along each aisle at the rulebook's size and angle:
-    90°, 60° or 45°, or parallel.
+    90°, 60° or 45°, or parallel. Curbside angled stalls (45°/60°) must be
+    emitted as true rotated diagonal stall polygons slanting downstream for
+    pull-in (or explicitly tagged reverse back-in), never axis-aligned boxes.
   - Each lot gets end islands with kerbs and trees, accessible stalls with
-    their markings and access aisle, wheel stops, light poles, entry and exit
+    their markings, striped ADA access aisles (ADA §502.3), stall-head `ADA`
+    signs (never in the drive aisle), wheel stops, light poles, entry and exit
     driveways, a drainage slope to inlets, and stall-line paint with wear.
 - **Garages.** Multi-storey and underground garages (`parking=multi-storey`,
-  `parking=underground`) get their entry ramps and portals from S5 and
-  eo-structures. Their interiors are out of scope for the first pass.
-- **Parked cars** in lots and at the kerb are placed by eo-props from the
+  `parking=underground`, `amenity=parking_entrance`, and
+  [sf-garages.json.gz](../public/data/sf/sf-garages.json.gz) /
+  [sf-garage-survey.json](../scripts/world-data/sources/sf-garage-survey.json))
+  get flared sidewalk curb cuts, retaining cheek walls, overhead height
+  clearance bars (`MAX HT`), center gate islands, RHT/LHT-mirrored entry/exit
+  ramp lanes, exit stop bars, and `DO NOT ENTER` on the exit lane from S5 and
+  `eo-structures`. Their interiors remain out of scope for the first pass.
+- **Parked cars** in lots and at the kerb are placed by `eo-props` from the
   stalls and parking lanes.
+
+### Complete 38-archetype road, sidewalk, entrance & control matrix
+
+Every road, sidewalk, entrance, access, signal, and sign archetype the global
+street creator must support—with its current `eo-streetscape` status as of
+2026-12-08 and the owning stage:
+
+| # | Archetype | Primary Standard / Rule | Owning Stage | Status (2026-12-08) | Key Gap to Close |
+| --- | --- | --- | --- | --- | --- |
+| 01 | Global traffic signals (US far-side mast arm, EU near-side pole, JP horizontal G-Y-R) | CA MUTCD §4D.11 · UN Vienna · Japan Traffic Act Enforcement Order | S7 + `eo-props` | **Partial** | Phases & ped heads live; export regional 3D vehicle pole/mast-arm/horizontal heads + bike/transit/ramp-meter heads |
+| 02 | Global procedural road signs (`STOP`, `YIELD`/`GIVE WAY`, `ONE WAY`, `DNE`, `MERGE`, `SPEED`, `止まれ`) | CA MUTCD · UN Vienna · UK TSRGD · Japan MLIT 330-A | S7 + `eo-props` | **Not Built** | `eo-streetscape` emits 0 procedural signs; add `SignSpec` + regional sign shapes and verge placement (right RHT / left LHT) |
+| 03 | Bike + parking strip order (Class II painted vs Class IV parking-protected & global orders) | SFMTA `sf-bikeways` (1,804 Class II / 225 Class IV `B_PARKING`) · CROW · MLIT | S0 + S2 | **Partial** | `section.rs` hardcodes one order (`Bike` before `Parking`); drive strip order from survey/OSM `cycleway:*:separation` & rulebook policy |
+| 04 | Asymmetric one-sided bike track + one-sided parking + one-sided sidewalk | SF Better Streets · OSM `sidewalk:left/right` | S2 + S4 | **Close** | Works independently per side; allow per-side rural/park verge without concrete kerb |
+| 05 | Angled (45°/60°) curbside parking + loading zone + bus stop mix | CA MUTCD · CVC §§21458, 22514 | S2 + S7 | **Partial** | Emit true 45°/60° rotated stall polygons (pull-in downstream or tagged back-in) + yellow loading curb paint + bus pull-outs |
+| 06 | Protected intersection (NACTO / CROW) + floating bus island + Class II mixing zone | NACTO · CROW · SFMTA Class IV | S3 + S7 | **Partial** | Add raised corner refuge islands inside bike ring, aligned crossbikes, outer crosswalks, 90° yield shark's teeth, and floating bus islands |
+| 07 | Sidewalk width transitions (5 m commercial → 2.2 m residential → rural verge) | SF Better Streets · ADA | S2 + S4 | **Partial** | Taper exterior sidewalk edges smoothly across 2-leg joints instead of 90° notches |
+| 08 | Separated bikeway & 6-leg Dutch star (CROW Class IV) | Netherlands CROW | S2 + S3 + S7 | **Close** | Support parking-protected order, continuous red cycle crossings, `blokmarkering`, and white `haaientanden` |
+| 09 | Road-class & motorway width-step transitions (`primary`→`residential`, 4→2 motorway) | CA MUTCD §3B.09 · Caltrans HDM | S2 + S3 | **Partial (Step)** | Remove `section.rs` skips on motorways and cross-class joints; emit continuous curb/barrier/sidewalk tapers |
+| 10 | Unsnapped near-miss street endpoints vs connected T-road | `osm2streets` topology cleanup | S1 + S3 | **Partial (Gap)** | Add controlled T-projection snapping in S1 for converging endpoints just outside `cluster_radius` |
+| 11 | Real SF multi-way boulevard & freeway touchdown (Octavia Blvd & Market St) | Allan Jacobs multi-way · Caltrans HDM | S1 + S3 + S8 | **Partial (Gap)** | Weld `L1→L0` freeway ramp touchdowns seamlessly into surface junctions and eliminate frontage-lane slivers |
+| 12 | Real SF acute motorway merge & frontage (Bayshore Blvd & US-101) | Caltrans HDM Topic 504 · MUTCD §3B.25 | S1 + S3 + S7 | **Partial (Gap)** | Close cross-level seam; distinguish `MergeGore` from `DivergeGore`; emit acceleration lanes & upstream-pointing white V-chevrons |
+| 13 | 3→4 lane widening & 4→3 narrowing | AASHTO · CA MUTCD · OSM `placement=*` | S2 + S7 | **Exact** | Honor explicit OSM `placement=left_of:N\|right_of:N` for asymmetric reference curb |
+| 14 | Highway on-ramp merge lane (parallel accel lane + chevron gore) | Caltrans HDM Table 504.3 · MUTCD §3B.25 | S2 + S3 + S7 | **Partial (Gap)** | Add parallel acceleration lane strip, dotted extension line (2 ft/6 ft), upstream `<` V-chevron gore, and `W4-1` merge sign |
+| 15 | 1→2 lane split & dedicated turn pocket | Caltrans HDM Table 405.2A · MUTCD Fig. 3B-11 | S2 + S7 | **Exact** | Emit painted `ONLY` + curved turn arrows, overhead/median `R3-5L`, and 4-section protected left-turn signal face |
+| 16 | 2→1 lane drop & zipper merge | CA MUTCD §3B.09 / Fig. 3B-14 | S2 + S7 | **Exact** | Emit `W4-2` Lane Ends sign upstream and lane-reduction transition arrows |
+| 17 | 3+ roads converging merge (acute Y-merge / fan) | AASHTO · OpenDRIVE multi-leg | S3 + S4 | **Exact** | Preserve filleted planted gore island and unbroken outer sidewalks |
+| 18 | T-road (3-way T-junction) | SF Better Streets · CA AB 413 | S3 + S4 + S7 | **Exact** | Emit procedural `STOP` sign on minor leg and upstream 20 ft red daylighting on both approaching crosswalk curbs |
+| 19 | 4-way cross & diagonal arterial (Market St style) | SF Better Streets · CA MUTCD | S3 + S4 + S7 | **Close** | Emit median-nose `KEEP RIGHT`, skewed stop bars on all 4 legs, and far-side mast arms |
+| 20 | Multi-leg star junction (5–12+ legs, Paris Place style) | UN Vienna · CERTU | S3 + S4 + S7 | **Exact** | Add optional central monument island, circulating ring markings, and entry yield/priority signs |
+| 21 | Channelized slip lane ("pork-chop" triangular island) | Caltrans DIB-82 · NACTO | S1 + S3 + S7 | **Partial** | Preserve triangular refuge island instead of collapsing into junction pad; add ADA ped cut-through, slip crosswalk, shark's teeth & `YIELD` |
+| 22 | Diverging Diamond Interchange (DDI) & alternative intersections | FHWA DDI Guide · MUTCD §3B.08 | S1 + S3 + S7 | **Not Built** | Stop S1 from merging the two crossovers into one pad; model left-side bridge swap, NE/SW free-flow left ramps, dotted crossover guides, `DNE`, `ONE WAY` |
+| 23 | Single-ring roundabout (LHT & RHT, London / UK style) | UK TSRGD 2016 · DMRB CD 116 | S1 + S3 + S7 | **Close** | Add mountable truck apron, triangular splitter islands, UK Diag 1003 double-broken Give Way, Diag 1023 road triangles, Diag 1001.3 zig-zag zebras |
+| 24 | Multi-lane Turbo Roundabout & Mini-Roundabout | Netherlands CROW · UK CD 116 | S1 + S2 + S3 | **Not Built** | Add spiral raised mountable lane dividers forcing pre-selection (turbo) and traversable painted central domes Ø ≤ 4 m (mini) |
+| 25 | Multi-level stack / diamond interchange | AASHTO Ch. 10 · `eo-structures` | S1 + S8 + `eo-structures` | **Partial (Gap)** | Weld `L2→L1→L0` ramp terminals smoothly, add bridge bents outside clear zones, and emit upstream gore chevrons |
+| 26 | TWLTL (Two-Way Left-Turn / center turn lane) | CA MUTCD §3B.03 / Fig. 3B-7 | S0 + S2 + S7 | **Not Built** | Parse OSM `lanes:both_ways=1`; add `StripKind::TwoWayLeftTurn`, solid-outside/broken-inside yellow lines, opposing left arrows, `R3-9b`, and junction termination |
+| 27 | Streetcar / tramway median & at-grade rail level crossing | CA MUTCD Part 8 (§8B.28) · SFMTA | S0 + S2 + S7 | **Not Built** | Parse `railway=tram\|rail` + `level_crossing`; add embedded twin steel rails, raised island platforms, 15 ft stop lines, automatic gates, crossbucks, `RXR`, keep-clear box |
+| 28 | 4-zone urban sidewalk & dual directional ADA curb ramps | SF Better Streets · PROWAG · Caltrans A88A | S2 + S4 + S9 | **Exact** | Wire real survey sidewalk widths & tactile dome details citywide |
+| 29 | Corner bulb-outs, mid-block pedestrian refuge islands & raised speed-table crosswalks | NACTO · CA MUTCD §3B.26 | S2 + S3 + S7 | **Partial** | Emit geometric curb extensions at parking transitions, mid-block refuge cut-throughs (≥ 1.8 m), and dual-ramp raised crosswalk triangles |
+| 30 | Shared plaza / Woonerf & pedestrian overpass / arcade | CROW Woonerf (G5) · UN Vienna | S2 + S4 + S6 | **Close** | Keep flush cobble & bollard rows; add covered colonnade arcades and elevated pedestrian skybridges |
+| 31 | Serpentine switchback & stepped pedestrian stairways | SF Lombard St · `switchback.rs` | S1 + S8 + S9 | **Close** | Already detects hairpins + flanking stairways (`--switchback-streets`); add `W13-1P` 5 MPH plaque, `ONE WAY`, exit `DNE`, and downhill arrows |
+| 32 | Surface-to-highway on/off-ramp entrance (diamond terminal) | Caltrans HDM · Ramp Metering Manual | S1 + S3 + S7 | **Partial (Gap)** | Weld `L0→L1` touchdown, transition curb→concrete barrier, add ramp-meter signal + stop bar + green `FREEWAY ENTRANCE` / off-ramp `DNE` |
+| 33 | Bridge abutment & tunnel portal entrances (4-regime corridor) | AASHTO · `eo-structures` | S1 + S8 + `eo-structures` | **Partial (Gap)** | Weld Bridge→Hill Cut→Ground→Tunnel seams continuously; add abutment joints, stepped cut walls, portal headwall, overhead `CLEAR` sign & bore lighting |
+| 34 | Underground / multi-storey parking garage ramp portal | SF Better Streets · ITE · `sf-garages` | S5 + `eo-structures` | **Not Built** | Ingest `sf-garages.json.gz` / `amenity=parking_entrance`; build depressed curb apron, cheek walls, descending ramp, gate island, clearance bar, `DNE` |
+| 35 | Driveway curb cuts & commercial drive-through entrance | SF Better Streets · ITE | S5 + S7 | **Partial** | Residential driveway cuts exist (`--driveway-cuts`); add commercial drive-through loop, bypass lane, driver-side menu/pickup zones, exit `STOP` & street `DNE` |
+| 36 | Cul-de-sac & surface parking lot entrance (45°/60°/90°) | IFC Fire Code · ADA §502 | S3 + S5 + S7 | **Partial** | Bulb & stalls exist; add landscaped end islands, striped ADA access aisles, stall-head `ADA` signs, `NO OUTLET`, and 2-way aisle arrows |
+| 37 | Rural kerb-free road (lanes → fog line → shoulder → verge → ditch) | AASHTO Rural Two-Lane | S2 + S3 + S8 | **Partial (Notch)** | Remove interior corner notch at rural T-junctions; add white fog lines, right-shoulder speed & `W1-2` curve signs |
+| 38 | Global LHT arterials, diagonal scrambles & missing world markings | Japan MLIT · UK TSRGD · CROW | S7 + Rulebook | **Partial** | Emit Tokyo diagonal scramble zebras, UK/Asia yellow keep-clear boxes, white LHT markings, Dutch shark's teeth, and regional painted arrows |
+
+### Map identification specification (how S0–S3 detect every type)
+
+No archetype is identified by hardcoded city names or coordinate checks. S0–S3
+resolve every road and roadside feature through one deterministic 5-tier
+waterfall:
+
+1. **Hand overrides (`SourceOverride`)** keyed by deterministic stable IDs
+   (always record author, reason, and evidence).
+2. **Local municipal surveys** (registered with licence and SHA-256). In San
+   Francisco, S0 must ingest all existing shipped city datasets rather than
+   reading only `SimSource`:
+   - [sf-bikeways.json.gz](../public/data/sf/sf-bikeways.json.gz) via
+     [eo-data/src/bikeways.rs](../native/eo-data/src/bikeways.rs): preserve
+     `class` (I–IV), `B_PARKING` (triggers parking-protected strip order),
+     `B_CONCRETE`, `B_POSTS`, `B_SIDEWALK_LEVEL`, `F_RAISED`, `F_CONTRAFLOW`.
+   - [sf-parking.json.gz](../public/data/sf/sf-parking.json.gz) &
+     [sf-parking-osm.json.gz](../public/data/sf/sf-parking-osm.json.gz):
+     curbside parallel vs 45°/60° angled bays, red/yellow curb zones, bus stops.
+   - [sf-garages.json.gz](../public/data/sf/sf-garages.json.gz) &
+     [sf-lots-parks.json.gz](../public/data/sf/sf-lots-parks.json.gz):
+     garage ramp portals and surface parking lot polygons.
+   - [sf-street-survey.json.gz](../public/data/sf/sf-street-survey.json.gz):
+     surveyed carriageway, sidewalk, and paving widths.
+   - [sf-traffic-stops.json](../native/eo-data/data/sf-traffic-stops.json) &
+     [sf-traffic-turns.json](../native/eo-data/data/sf-traffic-turns.json) via
+     [eo-data/src/sim_source.rs](../native/eo-data/src/sim_source.rs):
+     mapped STOP approaches, all-way stops, and turn restrictions.
+3. **Explicit OpenStreetMap (OSM) tags** (works worldwide for any city):
+   - **Lanes & alignment:** `lanes`, `lanes:forward`, `lanes:backward`,
+     `lanes:both_ways=1` (TWLTL), `turn:lanes:*`, `change:lanes:*`,
+     `placement=left_of:N|right_of:N|transition` (asymmetric widening/drops),
+     `bus:lanes:*`.
+   - **Bikeways & parking:** `cycleway:*=lane|track|shared_lane`,
+     `cycleway:*:separation=parking_lane|kerb|flex_post|bollard`,
+     `parking:*=lane|street_side|no`, `parking:*:orientation=parallel|diagonal|perpendicular`,
+     `parking:*:restriction=loading_only|no_stopping`.
+   - **Sidewalks, surfaces & rural edges:** `sidewalk=both|left|right|no|separate`,
+     `sidewalk:*:width`, `kerb=raised|lowered|flush|no`, `surface=*`,
+     `highway=living_street|pedestrian|steps`, `crossing=marked|zebra|traffic_signals|unmarked`.
+   - **Junctions, ramps & structures:** `junction=roundabout`,
+     `highway=mini_roundabout`, `highway=*_link`, `bridge=yes`, `tunnel=yes`,
+     `layer=*`, `maxheight=*`, `noexit=yes`.
+   - **Access, rail & control:** `service=driveway|parking_aisle|drive-through|alley`,
+     `drive_through=yes`, `amenity=parking|parking_entrance`,
+     `parking=surface|underground|multi-storey`, `railway=tram|rail|level_crossing`,
+     `highway=traffic_signals|stop|give_way`, `stop=all`, `oneway=yes|-1`,
+     `maxspeed=*`.
+4. **Graph topology & terrain geometry inference** (fires automatically when
+   tags are absent):
+   - Node degree + leg angles + class hierarchy classify T-roads, 4-way,
+     skewed diagonals, 5–12 leg stars, acute 3-way Y-merges, channelized slip
+     triangles, and DDI double-crossover pairs.
+   - Collinear `lanes` deltas trigger asymmetric or symmetric tapers (including
+     motorways and class-change transitions); near-miss endpoints within snap
+     tolerance project cleanly onto wide carriageways.
+   - Polyline hairpin reversals + DEM slope trigger switchbacks
+     ([switchback.rs](../native/eo-streetscape/src/switchback.rs)); DEM cut
+     depth + `layer` classify bridge/cut/ground/tunnel regimes.
+5. **Hierarchical regional rulebook** (City → State → Country → UN Vienna
+   baseline) supplies every remaining dimension, driving side, marking style,
+   signal placement style, sign shape family, and default control rule—never a
+   silent hardcoded fallback.
+
+### Authoritative global road-creator rules & standards
+
+Every geometry, marking, signal, and sign rule in `eo-streetscape` traces to a
+primary engineering standard or open procedural specification (never Google
+Maps, Google Earth, or Street View):
+
+- **US / California (CA MUTCD 11th Ed · Caltrans HDM · AASHTO Green Book):**
+  lane-drop taper `L = W·S` (≥ 45 mph) / `W·S²/60` (< 45 mph), widening taper
+  `L/2` (MUTCD §3B.09); neutral gores bounded by solid white lines with white
+  V-chevrons pointing **upstream** into approaching traffic (§3B.25); stop bar
+  ≥ 1.2 m (4 ft) ahead of crosswalk; rail grade-crossing stop bar ≥ 4.6 m
+  (15 ft) from nearest rail (§8B.28); 6.1 m (20 ft) crosswalk daylighting
+  (CA AB 413) and 4.6 m (15 ft) fire hydrant clearance (CVC §22514); minimum
+  two far-side vertical R-Y-G faces per approach (§4D.11).
+- **NACTO · SF Better Streets · SFMTA:** protected intersection corner refuge
+  islands strictly inside the bike ring, crossbikes aligned straight with curb
+  tracks, outer crosswalks outside crossbikes, 90° turning yield zone with
+  shark's teeth; floating bus islands behind curb bike tracks; 4-zone sidewalks
+  (clear ADA throughway ≥ 1.8 m, dual directional ADA ramps per Caltrans A88A).
+- **UK TSRGD 2016 · DMRB CD 116:** LHT left-verge signage, clockwise
+  roundabouts, double broken white Give Way lines (Diag 1003) + elongated
+  painted white road triangles (Diag 1023) + UK `GIVE WAY` signs (Diag 602),
+  white zig-zag crossing zones (Diag 1001.3) + Belisha beacons, mini-roundabout
+  painted domes (Ø ≤ 4 m), yellow box junctions (Diag 1043).
+- **Netherlands CROW · UN Vienna Convention (1968):** all-white road markings,
+  near-side poles at stop lines, blank red-bordered inverted yield triangles
+  (B1 / NL B6), red-ring circular speed limits (C14), blue circular mandatory
+  signs (D-series / G11 bike), CROW red cycle tracks with priority
+  `blokmarkering` + white shark's teeth (`haaientanden`), and CROW Turbo
+  Roundabouts with spiral raised lane dividers.
+- **Japan MLIT Road Structure Ordinance (道路構造令) · Road Traffic Act:**
+  LHT left-verge signage, white lines, median-side right-turn pockets, far-side
+  horizontal traffic lights strictly **Green/Blue (青) left → Yellow (黄)
+  center → Red (赤) right** (Road Traffic Act Enforcement Order), unsignalized
+  inverted red triangle `止まれ` STOP (Sign 330-A, never co-installed with
+  active signals), and Shibuya/Shinjuku diagonal scramble crosswalks + blue
+  pedestrian crossing sign (407-A).
+- **Open procedural street-creator conventions (ASAM OpenDRIVE 1.8 &
+  `osm2streets`):** parametric reference curves, ordered left-to-right lane
+  sections with polynomial width tapers, explicit junction connecting roads
+  (no overlapping ribbons), `s/t`-placed signals/objects, parallel
+  footway/cycleway snapping, and near-miss endpoint welding.
+
+### Traffic law enforcement driven directly by the street creator (`eo-streetscape` → `eo-sim`)
+
+Vehicles and pedestrians must obey the exact rules of the street built by
+`eo-streetscape`—never a separate, divergent road graph. The runtime bridge
+already exists under `--streetscape`:
+[eo-app/src/agents.rs](../native/eo-app/src/agents.rs) passes per-tile
+`StreetContract` JSON from
+[eo-street/src/streetscape_adapter.rs](../native/eo-street/src/streetscape_adapter.rs)
+into `eo-sim`'s `with_contract_provider`
+([eo-sim/src/native.rs](../native/eo-sim/src/native.rs)) →
+`Network::add_contract`
+([eo-sim/src/network.rs](../native/eo-sim/src/network.rs)).
+
+| Traffic Law / Behaviour | `StreetContract` Field (S7) | Current `eo-sim` Status | Required Work |
+| --- | --- | --- | --- |
+| Driving side (RHT vs LHT), passing side & turn blinkers | `driving_side` | **Wired & tested** ([eo-sim/src/contract.rs](../native/eo-sim/src/contract.rs)) | Keep canonical; zero region branches |
+| Oneway direction, speed limits & vehicle size/height clearance | `DrivableLane::{direction, speed_limit_mps, envelope}` | **Wired & tested** | Populate exact `maxheight` from bridges, tunnels & garage portals |
+| Legal turns & turn-only / bus-only / bike-only lanes | `DrivableLane::role`, `TurnArc` | **Wired & tested** | Add `TwoWayLeftTurn` entry-only rule (no through driving) & bike-lane motor exclusion |
+| Passing legality, 1→2 turn-pocket pre-selection & 2→1 zipper merges | `left/right_change_legal`, `TaperTransition`, `MergeZone` | **Wired & tested** | Lock `left/right_change_legal = false` across Turbo Roundabout spiral curbs & solid gore lines |
+| Synchronized traffic signals & ped countdowns | `IntersectionSignalPlan`, `SignalPhase`, `PedSignalHead` | **Wired** (`ControlKind::Signal`) | Honor per-junction `turn_on_red_allowed` (true CA / false JP & EU) + `NO TURN ON RED` sign override; add protected left-arrow & ramp-meter phases |
+| Emergency pull-over shoulders & legal parking exclusions | `EmergencyShoulder`, `ParkingBay`, `NoParkMask` | **Wired & tested** | Add yellow loading zone & angled bay entry/exit headings |
+| **STOP / All-Way STOP / YIELD / GIVE WAY signs** | **New:** `SignSpec` + `ApproachControl` on `DrivableLane` / junction leg | **Not wired** (`add_contract` currently sets `ControlKind::None` on all unsignalized lanes) | Emit `SignSpec` + `ApproachControl` in S7 (from surveys, OSM tags & Rulebook topology); wire directly into `eo-sim`'s existing full-stop & right-of-way solver ([eo-sim/src/vehicles/stops.rs](../native/eo-sim/src/vehicles/stops.rs)) |
+| **Roundabout circulating priority** | **New:** `ApproachControl::YieldToRing` + circulating lane flag | **Not wired** | Entering lanes yield to circulating ring traffic (CW LHT / CCW RHT) |
+| **Crosswalk & protected-intersection crossbike yielding** | `TurnArc::yields_to_crosswalks` + **New:** `yields_to_crossbikes` | Emitted in S7, **not yet consumed** in `add_contract` | Wire into `eo-sim` turning-car conflict checks so turning cars yield at the 90° corner pocket |
+| **Rail level crossings, Keep-Clear yellow boxes, ramp meters & drive-thrus** | **New:** `RailCrossingControl`, `KeepClearBox`, `RampMeter`, `QueueLoop` | **Not built** | Stop 15 ft ahead of active rail gates; hold before Keep-Clear box unless exit lane has space; release 1 car/green at ramp meters; follow drive-thru & garage queues |
 
 ### Roadside: grass, trees, fences and walls
 
@@ -289,10 +506,10 @@ rulebook is a deviation, under today's rule.
 | **M1 Network and cross-sections (2D)** | `eo-streetscape` with S0–S2 for San Francisco: clusters, divided roads, roundabouts, profiles with tapers, verges and planting strips as strips. The report and the checks, behind the `--streetscape` switch. | The checks hold on the hard set; the citywide report shows no unexplained piece |
 | **M2 Junctions, blocks and sidewalks (2D)** | S3 and S4: junction areas for any number of legs, blocks, unbroken sidewalk zones, dead-end caps and turning circles | Zero overlaps and holes on the hard set and citywide; a person reviews the report for every hard-set junction |
 | **M3 Heights and mesh in the game** | S8 and S9 for ground-level streets, drawn by eo-street from the layout. Collision, LODs, welded seams. An adapter keeps props, traffic and the player working while they move over. | Matched captures against the old builder at every hard-set place; bench cost per path; today's surface tests pass |
-| **M4 Driveways, alleys, lots and plazas** | S5 | Every mapped lot and driveway in the hard set is built and checked; captures of three lots |
-| **M5 Roadside** | S6, with eo-props reading the zones: grass, trees and wells, hedges, fences, walls, guardrails, yards | Captures at residential, commercial and park-edge places; checks keep objects out of lanes, ramps and sight lines |
-| **M6 Highways, bridges and tunnels** | eo-structures built from the layout's cross-section; interchanges as merge and diverge clusters; `--structures` and `--tunnels` made the default if their cost fits | The structure tests pass; captures at the US-101 and I-80 approaches and a tunnel; bench cost per path, including the `hyper` tier with structures |
-| **M7 Markings, control and look** | S7 and S10: region-driven markings, signals and signs; wear placed from the layout; lane ids and UVs in the shader | Matched captures in play's look, then a new blind review under the gate (its verdict stays REJECT until then) |
+| **M4 Driveways, alleys, lots, garages and drive-throughs** | S5: driveways, alleys, surface parking lots (true 45°/60°/90° stalls, end islands, striped ADA aisles), underground/multi-storey garage ramp portals (`sf-garages`), and commercial drive-through loops | Every mapped lot, garage portal, and driveway in the hard set is built and checked; captures of three lots and a garage/drive-through portal |
+| **M5 Roadside and multimodal corridors** | S2 + S6: policy-driven bike/parking strip ordering (SF Class II vs Class IV `B_PARKING`), protected intersections + floating bus islands, bulb-outs/refuge islands, TWLTL, tram medians + rail crossings, and `eo-props` reading zones (grass, trees, fences, walls, guardrails, yards) | Captures at residential, commercial, Class IV protected-bike, and park-edge places; checks keep objects out of lanes, ramps and sight lines |
+| **M6 Highways, bridges, tunnels and gap closure** | Close all 4 live gap classes (cross-level `L1→L0` ramp touchdowns, motorway & road-class width tapers, near-miss endpoint snapping, smooth sidewalk edge tapers); true parallel acceleration lanes + upstream chevron gores; channelized slip lanes, DDI, turbo/mini-roundabouts; `eo-structures` built from S2 cross-sections; `--structures` and `--tunnels` made default if cost fits | Zero flagged gaps/steps on real SF Octavia & Bayshore extracts and hard set; structure tests pass; bench cost per path including `hyper` with structures |
+| **M7 Markings, procedural signs, traffic laws and look** | S7 + S10 + `eo-sim`: emit procedural global `SignSpec` + `ApproachControl` (STOP, YIELD/GIVE WAY, ONE WAY, DNE, MERGE, SPEED, CLEARANCE) and regional 3D signal poles/horizontal heads; wire STOP/YIELD, roundabout priority, regional turn-on-red, crosswalk/crossbike yielding, rail gates, keep-clear boxes, and ramp meters into `eo-sim`'s `StreetContract`; region-driven markings (UK zig-zags/triangles, Dutch `haaientanden`, scrambles) and layout-driven wear | `eo-sim` e2e traffic-law suite proves cars obey every emitted signal, STOP/YIELD sign, roundabout, turn-on-red, and crosswalk rule in RHT & LHT; matched captures in play's look, then a new blind review under the gate (its verdict stays REJECT until then) |
 | **M8 Second and third region** | One left-hand city and one European right-hand city: rulebook, kit and hard-set places. This proves the tool is worldwide. | Their hard-set places pass the checks and are reviewed in captures; no region-specific branch in code |
 | **M9 The planet** | The cook and streaming, with size and time budgets per tile, and a coverage report for each region cooked | Cook time and tile size within budget; streaming adds no frame over budget |
 
@@ -364,6 +581,17 @@ the height and look work tractable.
 
 ## The next deliverable
 
-**M0: the hard set, the layout report, and today's builder measured on it.**
-That shows, with pictures and numbers, every place the current streets go
-wrong. It becomes the test the new tool must pass.
+With S0–S9 and the live `eo-streetscape` → `eo-sim` `StreetContract` pipe
+already built behind `--streetscape`, the next highest-impact deliverables are:
+
+1. **S0 full survey & OSM tag ingestion** (wire `sf-bikeways` `B_PARKING`,
+   `sf-parking`, `sf-garages`, `sf-lots-parks`, `sf-traffic-stops`,
+   `sf-traffic-turns`, plus worldwide OSM lane/separation/placement/control
+   tags into `SourceNetwork`).
+2. **S2/S1 gap closure & strip-order policy** (fix the 4 live street-gap
+   classes on Octavia & Bayshore and support both Class II and Class IV
+   parking-protected bikeway strip orders).
+3. **S7 procedural `SignSpec` + `ApproachControl` → `eo-sim` law binding**
+   (emit global STOP, YIELD/GIVE WAY, ONE WAY, DNE, MERGE, SPEED signs and
+   wire STOP/YIELD, roundabout priority, turn-on-red, and crosswalk/crossbike
+   yielding into `eo-sim`'s `add_contract`).

@@ -148,8 +148,9 @@ use eo_street::StreetWorld;
 use eo_street::plan::{Frame, frame_at};
 
 pub use census::{Census, Extreme, Km};
-pub use joins::{JoinStats, Joined, LEG_LINE_M, RISE_MARGIN_M, build_joined, rebuild_streets, set_join_warm, NO_JOIN_WARM_SWITCH, set_first_solve_warm, NO_FIRST_SOLVE_WARM_SWITCH, set_hand_over_loading};
+pub use joins::{JoinStats, Joined, LEG_LINE_M, RISE_MARGIN_M, build_joined, build_joined_with_sections, rebuild_streets, set_join_warm, NO_JOIN_WARM_SWITCH, set_first_solve_warm, NO_FIRST_SOLVE_WARM_SWITCH, set_hand_over_loading};
 pub use clear::{BarrierPoint, ENVELOPE_PAD_M, ENVELOPE_PAD_Y_M, Obstruction, Part};
+pub use streetscape_input::{StaticSectionSource, StreetscapeHandoffSummary, StructureSectionSource};
 
 /// Target span between bents (plan metres). INFERRED, structure-only: the
 /// median of the mean spans the FHWA National Bridge Inventory records for
@@ -828,6 +829,9 @@ pub struct StructureWorld {
     /// The bores (covered stretches), gridded (`bore_at`).
     bores: Vec<Bore>,
     bore_grid: HashMap<(i32, i32), Vec<u32>>,
+    /// Summary of Phase I `eo-streetscape` handoff data consumed when built via
+    /// [`build_joined_with_sections`] with `Some(section_source)`.
+    pub(crate) handoff_summary: Option<streetscape_input::StreetscapeHandoffSummary>,
 }
 
 /// One covered stretch of a tunnel (stage A8, `--tunnels`): the bore under
@@ -1844,6 +1848,37 @@ impl StructureWorld {
         source: &dyn streetscape_input::StructureSectionSource,
     ) -> Vec<streetscape_input::ClearanceViolation> {
         self.audit_lower_clearance_zones(source.lower_clearance_zones())
+    }
+
+    /// Summary of the Phase I [`StructureSectionSource`] handoff consumed during
+    /// [`build_joined_with_sections`], or `None` when built without one.
+    pub fn streetscape_handoff_summary(
+        &self,
+    ) -> Option<streetscape_input::StreetscapeHandoffSummary> {
+        self.handoff_summary
+    }
+
+    pub(crate) fn record_streetscape_handoff(
+        &mut self,
+        source: &dyn streetscape_input::StructureSectionSource,
+        seeded_seam_landings: usize,
+    ) {
+        let mut matched_ways = std::collections::HashSet::new();
+        for c in &self.chains {
+            for p in &c.pieces {
+                if source.corridor_section(&p.way).is_some() {
+                    matched_ways.insert(p.way.clone());
+                }
+            }
+        }
+        let violations = self.audit_streetscape_source(source);
+        self.handoff_summary = Some(streetscape_input::StreetscapeHandoffSummary {
+            corridors_matched: matched_ways.len(),
+            gore_joins: source.gore_joins().len(),
+            lower_clearance_zones: source.lower_clearance_zones().len(),
+            seeded_seam_landings,
+            audit_violations: violations.len(),
+        });
     }
 
     /// Export `DeckTrafficSurface` with contiguous transverse `DeckRibbon`

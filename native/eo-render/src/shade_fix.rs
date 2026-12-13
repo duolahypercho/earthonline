@@ -331,7 +331,7 @@ mod pool_budget {
         let (mut meshes, mut v, mut i, mut materials, mut layers, mut sources, mut missing) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
         let mut models = vec![GpuPropModel { meshes: [NONE; 4], ..Default::default() }; crate::props_lib2::RENDER_MODEL_COUNT.max(eo_props::MODEL_COUNT)];
         let mut out = crate::props_lib2::Out { b: Default::default(), meshes: &mut meshes, v: &mut v, i: &mut i, models: &mut models, materials: &mut materials, layers: &mut layers, sources: &mut sources, missing: &mut missing };
-        crate::props_lib2::vegetation_models::cook(&mut out, None, 0, 0);
+        crate::props_lib2::vegetation_models::cook(&mut out, None, 0, 0, &serde_json::Value::Null, &|| None);
         let uniq = |f: u32, c: u32| out.i[f as usize..(f + c) as usize].iter().copied().collect::<std::collections::HashSet<u32>>().len();
         let mut total = 0usize;
         for k in 0..V_SPECIMENS {

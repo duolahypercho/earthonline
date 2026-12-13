@@ -29,6 +29,9 @@ fn embarcadero_provenance_matches_shipped_glbs() {
 
 #[test]
 fn embarcadero_promenade_clears_weeds_and_places_lamps_cafes_trees_and_grates() {
+    // its switches stay set while its tiles are planned (the basins, ground plants and
+    // promenade props read theirs there): held for the whole test.
+    let _switches = crate::furniture_switches();
     eo_props::furniture::set_tree_keep(true);
     eo_props::furniture::set_tree_sizes(true);
     eo_props::furniture::set_tree_species(true);

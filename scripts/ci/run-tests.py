@@ -64,6 +64,7 @@ from __future__ import annotations
 
 import argparse
 import codecs
+import errno
 import json
 import os
 import selectors
@@ -89,6 +90,10 @@ CITY_S = 60.0
 # A city-scale test alone may run this long before it counts as hung; the
 # longest that pass take about 15 minutes in CI.
 ALONE_TIMEOUT_S = 3600.0
+# Right after the kernel kills a test for memory, starting the next binary
+# has failed with ENOMEM (2026-12-10, three jobs ended there): try this many
+# times, this many seconds apart, before giving up.
+SPAWN_TRIES, SPAWN_WAIT_S = 30, 2.0
 # A pull request's run aims at about this many seconds of tests per job,
 # in at most PR_SHARDS jobs; the full run always uses FULL_SHARDS.
 PR_TARGET_S = 300.0
@@ -352,6 +357,19 @@ def rss_mib(pid: int) -> float | None:
     return None
 
 
+def spawn(cmd: list[str], b: Binary) -> subprocess.Popen:
+    for attempt in range(SPAWN_TRIES):
+        try:
+            return subprocess.Popen(cmd, cwd=b.cwd, env=test_env(b), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                    start_new_session=True, preexec_fn=killable)
+        except OSError as e:
+            if e.errno != errno.ENOMEM or attempt + 1 == SPAWN_TRIES:
+                raise
+            print(f"    cannot start it yet, out of memory ({memory_stat() or 'no cgroup'}); again in {SPAWN_WAIT_S:.0f} s", flush=True)
+            time.sleep(SPAWN_WAIT_S)
+    raise AssertionError("unreachable")
+
+
 def run_binary(b: Binary, timeout: float, threads: int | None, names: list[str] | None = None, label: str = "") -> Run:
     cmd = [b.exe, "-Z", "unstable-options", "--format", "json", "--report-time"]
     if threads:
@@ -364,9 +382,8 @@ def run_binary(b: Binary, timeout: float, threads: int | None, names: list[str] 
     ooms = oom_kills()
     started: dict[str, float] = {}
     peaks: dict[str, float] = {}
+    proc = spawn(cmd, b)
     t0 = time.monotonic()
-    proc = subprocess.Popen(cmd, cwd=b.cwd, env=test_env(b), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                            start_new_session=True, preexec_fn=killable)
     assert proc.stdout is not None
     deadline = t0 + timeout
     decode = codecs.getincrementaldecoder("utf-8")("replace")

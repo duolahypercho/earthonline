@@ -85,10 +85,13 @@ pub fn structures_code(s: Option<eo_structures::StructureOptions>) -> u8 {
     let bikes = if eo_street::options::bikeways() { STREET_BIKEWAYS } else { 0 };
     let parking = if eo_street::options::survey_parking() { STREET_SURVEY_PARKING } else { 0 };
     let mid = if eo_street::options::midblock() { STREET_MIDBLOCK } else { 0 };
+    // (`--one-ground`, eo-data `one_ground`: the street datum and the ground the players collide with)
+    let one = if eo_data::one_ground::on() { STREET_ONE_GROUND } else { 0 };
     tapers
         | bikes
         | parking
         | mid
+        | one
         | match s {
             None => 0,
             Some(o) => STRUCTURES_ON | if o.tunnels { STRUCTURES_TUNNELS } else { 0 },
@@ -102,6 +105,7 @@ pub const STREET_TAPERS: u8 = 4;
 pub const STREET_BIKEWAYS: u8 = 8;
 pub const STREET_SURVEY_PARKING: u8 = 16;
 pub const STREET_MIDBLOCK: u8 = 32;
+pub const STREET_ONE_GROUND: u8 = 64;
 
 /// A `structures_code` as the switches that give it, for messages.
 pub fn structures_switches(code: u8) -> &'static str {
@@ -112,6 +116,7 @@ pub fn structures_switches(code: u8) -> &'static str {
         STREET_TAPERS => "no --structures, --street-tapers",
         c if c == STRUCTURES_ON | STREET_TAPERS => "--structures --street-tapers",
         c if c == STRUCTURES_ON | STRUCTURES_TUNNELS | STREET_TAPERS => "--structures --tunnels --street-tapers",
+        c if c & STREET_ONE_GROUND != 0 => "a setting with --one-ground (compare --one-ground / --no-one-ground, --structures, --tunnels and the street survey switches)",
         c if c & (STREET_BIKEWAYS | STREET_SURVEY_PARKING | STREET_MIDBLOCK) != 0 => "a setting with --bikeways, --survey-parking or --midblock-crossings (compare --structures, --tunnels, --street-tapers, --bikeways, --survey-parking, --midblock-crossings)",
         _ => "an unknown structures setting",
     }

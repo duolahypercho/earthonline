@@ -1432,6 +1432,175 @@ const AG_CAR_FLAKE_METAL: f32 = 0.55;
 // the lacquer) and an old coat's chalking (a warm grey cast).
 const AG_CAR_BASE_COAT: f32 = 0.8;
 const AG_CAR_CHALK: vec3<f32> = vec3<f32>(0.96, 0.94, 0.89);
+
+// ---- (`--muni-livery`; agents.rs `set_muni_livery`: `ag.cam.w` is the city
+// bus's model index + 1, 0 without the switch, so nothing changes) The Muni
+// bus livery, silver with red bands, measured on a real Muni bus (Commons
+// "Mission and 30th Street with route 49 bus, April 2026", CC BY-SA 4.0;
+// engine-loop refs/vehicles/measure_muni_livery.py, muni-livery.json):
+// * the body's silver: the catalogue's own `silver` paint (agents-js.json
+//   paint_sets, #a6abaf), metallic as the catalogue's silvers are;
+// * the red: its chromaticity the photo's (linear G/R 0.149, B/R 0.200, the
+//   mean of the shaded lower band and the sunlit upper band), its luminance
+//   0.40 x the silver's: the geometric mean of the photo's two red-to-silver
+//   ratios, 0.648 on one shaded side panel (the metallic silver mirroring the
+//   dark street: an upper bound) and 0.25 against the sunlit roof (the roof
+//   facing the sky: a lower bound);
+// * the bands, in the body frame as fractions of the side window's height
+//   (the bus model's window 1.22-2.33 m; the photo's edges along the middle
+//   door): a red band 0.348 W tall 0.043 W over the windows' top, a red
+//   band 0.435 W tall under 0.391 W of silver below the windows' bottom.
+//   Only on the sides (the photo's front is silver).
+const AG_MUNI_SILVER_SRGB: vec3<f32> = vec3<f32>(166.0, 171.0, 175.0) / 255.0;
+const AG_MUNI_RED_CHROMA: vec3<f32> = vec3<f32>(1.0, 0.149, 0.200);
+const AG_MUNI_RED_OVER_SILVER_Y: f32 = 0.40;
+const AG_MUNI_WIN_BOTTOM: f32 = 1.22;
+const AG_MUNI_WIN_TOP: f32 = 2.33;
+const AG_MUNI_UP_GAP: f32 = 0.043;
+const AG_MUNI_UP_H: f32 = 0.348;
+const AG_MUNI_LOW_SILVER: f32 = 0.391;
+const AG_MUNI_LOW_H: f32 = 0.435;
+
+fn ag_muni_bus(model: u32) -> bool {
+    return ag.cam.w > 0.5 && u32(ag.cam.w + 0.5) == model + 1u;
+}
+
+// (`--muni-livery`) Is this body-frame point (normal `nb`) on a red band?
+fn ag_muni_red(local: vec3<f32>, nb: vec3<f32>) -> bool {
+    let w = AG_MUNI_WIN_TOP - AG_MUNI_WIN_BOTTOM;
+    let up0 = AG_MUNI_WIN_TOP + AG_MUNI_UP_GAP * w;
+    let low1 = AG_MUNI_WIN_BOTTOM - AG_MUNI_LOW_SILVER * w;
+    let side = abs(nb.x) > abs(nb.z);
+    let upper = local.y >= up0 && local.y <= up0 + AG_MUNI_UP_H * w;
+    let lower = local.y <= low1 && local.y >= low1 - AG_MUNI_LOW_H * w;
+    return side && (upper || lower);
+}
+
+// (`--muni-livery`) The livery's colour there, linear, before the base coat.
+fn ag_muni_albedo(red: bool) -> vec3<f32> {
+    let s = AG_MUNI_SILVER_SRGB;
+    let silver = select(pow((s + 0.055) / 1.055, vec3<f32>(2.4)), s / 12.92, s <= vec3<f32>(0.04045));
+    let ys = dot(silver, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let yc = dot(AG_MUNI_RED_CHROMA, vec3<f32>(0.2126, 0.7152, 0.0722));
+    return select(silver, AG_MUNI_RED_CHROMA * (AG_MUNI_RED_OVER_SILVER_Y * ys / yc), red);
+}
+// ---- (`--bus-sign`; agents.rs `set_bus_sign`/`pack_bus_sign`: `ag.sign`
+// carries the glyphs and, in sign[4].w, the city bus's model index + 1; all 0
+// without the switch, so nothing changes) The front destination sign as an
+// LED dot matrix:
+// * 16 rows x 160 columns: the published size of the transit fleet's front
+//   sign (Luminator Horizon front sign, 16 x 160), over the bus model's own
+//   lit width (DestSign_LED, x -0.96..0.96 m): a 12 mm pitch, the rows
+//   centred on its lit band (y 2.52..2.77 m);
+// * the route number in the font at twice the size on the left, then two
+//   lines: the route's long name and the trip's headsign (the feed's, read
+//   at run time), as the photographed bus's sign lays them out (route number
+//   block, two lines of text: Commons "Mission and 30th Street with route 49
+//   bus, April 2026", CC BY-SA 4.0; engine-loop refs/vehicles/muni-sign.json);
+// * colours: the photo's, each block's lit pixels less the dark board
+//   (linear G/R, B/R): the route number warm white 0.955 / 0.881, the text
+//   red 0.576 / 0.654 (the phone's 4:2:0 chroma blurs the dots into the
+//   board, so the text's red may be purer than read);
+// * a lit dot's luminance the model's own LED material's (VehicleSignLED,
+//   emissive (1, 0.5, 0.06) x 6: Y 3.447); the dot's shape is the cars' LED
+//   dot (`ag_car_led`'s 0.2-0.38 pitch radius), a pixel wider than 0.7 pitch
+//   gets the dot's mean over its cell.
+// The font: 5 x 7 dots (engine-loop rounds/r4/vehicles/tools/font5x7.py,
+// written for this; agents.rs `BUS_SIGN_CHARS` is its order), rows 0-3 in
+// .x and 4-6 in .y, 5 bits a row, bit 4 the left column.
+const AG_SIGN_GLYPHS: array<vec2<u32>, 43> = array<vec2<u32>, 43>(
+    vec2<u32>(0u, 0u), vec2<u32>(708142u, 14905u), vec2<u32>(135556u, 14468u), vec2<u32>(67118u, 32004u),
+    vec2<u32>(69727u, 14881u), vec2<u32>(600258u, 2143u), vec2<u32>(64031u, 14881u), vec2<u32>(999686u, 14897u),
+    vec2<u32>(133183u, 8456u), vec2<u32>(476718u, 14897u), vec2<u32>(509486u, 12353u), vec2<u32>(1033774u, 17969u),
+    vec2<u32>(1001022u, 31281u), vec2<u32>(541230u, 14896u), vec2<u32>(575038u, 31281u), vec2<u32>(999967u, 32272u),
+    vec2<u32>(999967u, 16912u), vec2<u32>(770606u, 15921u), vec2<u32>(1033777u, 17969u), vec2<u32>(135310u, 14468u),
+    vec2<u32>(67655u, 12866u), vec2<u32>(807505u, 18004u), vec2<u32>(541200u, 32272u), vec2<u32>(710513u, 17969u),
+    vec2<u32>(714289u, 17971u), vec2<u32>(575022u, 14897u), vec2<u32>(1001022u, 16912u), vec2<u32>(575022u, 13909u),
+    vec2<u32>(1001022u, 18004u), vec2<u32>(475663u, 30753u), vec2<u32>(135327u, 4228u), vec2<u32>(575025u, 14897u),
+    vec2<u32>(575025u, 4433u), vec2<u32>(706097u, 10933u), vec2<u32>(141873u, 17962u), vec2<u32>(141873u, 4228u),
+    vec2<u32>(133183u, 32264u), vec2<u32>(1015808u, 0u), vec2<u32>(283212u, 13909u), vec2<u32>(133152u, 520u),
+    vec2<u32>(0u, 12672u), vec2<u32>(8324u, 0u), vec2<u32>(1020032u, 132u),
+);
+const AG_SIGN_COLS: i32 = 160;
+const AG_SIGN_ROWS: i32 = 16;
+const AG_SIGN_HALF_W: f32 = 0.96;
+const AG_SIGN_MID_Y: f32 = 2.645;
+const AG_SIGN_ROUTE_N: u32 = 3u;
+const AG_SIGN_LINE_N: u32 = 22u;
+const AG_SIGN_ROUTE_RGB: vec3<f32> = vec3<f32>(1.0, 0.955, 0.881);
+const AG_SIGN_TEXT_RGB: vec3<f32> = vec3<f32>(1.0, 0.576, 0.654);
+const AG_SIGN_LED_Y: f32 = 3.447;
+// the mean of the dot (1 - smoothstep(0.2, 0.38, r)) over its unit cell.
+const AG_SIGN_DOT_MEAN: f32 = 0.2693;
+// the board between the dots: the model's VehicleSign base colour.
+const AG_SIGN_BOARD: vec3<f32> = vec3<f32>(0.010, 0.010, 0.011);
+
+fn ag_bus_sign_on(model: u32) -> bool {
+    return ag.sign[4].w != 0u && ag.sign[4].w == model + 1u;
+}
+
+fn ag_sign_byte(i: u32) -> u32 {
+    return (ag.sign[i / 16u][(i / 4u) % 4u] >> ((i % 4u) * 8u)) & 255u;
+}
+
+// Is dot (gx, gy) of glyph g lit (gx 0..4 from the left, gy 0..6 from the top)?
+fn ag_sign_glyph_dot(g: u32, gx: i32, gy: i32) -> bool {
+    if (g == 0u || g >= 43u || gx < 0 || gx > 4 || gy < 0 || gy > 6) {
+        return false;
+    }
+    let gl = AG_SIGN_GLYPHS[g];
+    let w = select(gl.y, gl.x, gy < 4);
+    let r = select(gy - 4, gy, gy < 4);
+    return ((w >> u32(r * 5 + (4 - gx))) & 1u) != 0u;
+}
+
+// (`--bus-sign`) A dot of the matrix (col 0 the viewer's left, row 0 the top):
+// x lit, y 1 for the route number's colour.
+fn ag_sign_matrix(col: i32, row: i32, dir: u32) -> vec2<f32> {
+    var nr = 0u;
+    for (var i = 0u; i < AG_SIGN_ROUTE_N; i = i + 1u) {
+        if (ag_sign_byte(i) != 0u) {
+            nr = i + 1u;
+        }
+    }
+    // the route number, each dot 2 x 2, a glyph 12 columns with its gap, rows 1-14.
+    let rw = i32(nr) * 12;
+    if (col < rw) {
+        let k = u32(col / 12);
+        let on = ag_sign_glyph_dot(ag_sign_byte(k), (col % 12) / 2, (row - 1) / 2) && row >= 1 && row <= 14;
+        return vec2<f32>(select(0.0, 1.0, on), 1.0);
+    }
+    let tc = col - rw - select(0, 3, nr > 0u);
+    if (tc < 0 || (row > 6 && row < 9)) {
+        return vec2<f32>(0.0);
+    }
+    let k = u32(tc / 6);
+    if (k >= AG_SIGN_LINE_N) {
+        return vec2<f32>(0.0);
+    }
+    let line2 = row >= 9;
+    let at = select(4u + k, 4u + AG_SIGN_LINE_N * (1u + dir) + k, line2);
+    let on = ag_sign_glyph_dot(ag_sign_byte(at), tc % 6, select(row, row - 9, line2));
+    return vec2<f32>(select(0.0, 1.0, on), 0.0);
+}
+
+// (`--bus-sign`) The sign's emission at a body-frame point of its board
+// (`local`), the pixel's footprint `px` (m), the trip's direction `dir`.
+fn ag_bus_sign(local: vec2<f32>, px: f32, dir: u32) -> vec3<f32> {
+    let pitch = 2.0 * AG_SIGN_HALF_W / f32(AG_SIGN_COLS);
+    let u = (local.x + AG_SIGN_HALF_W) / pitch;
+    let v = (AG_SIGN_MID_Y + 0.5 * f32(AG_SIGN_ROWS) * pitch - local.y) / pitch;
+    if (u < 0.0 || v < 0.0 || u >= f32(AG_SIGN_COLS) || v >= f32(AG_SIGN_ROWS)) {
+        return vec3<f32>(0.0);
+    }
+    let m = ag_sign_matrix(i32(u), i32(v), dir);
+    let c = fract(vec2<f32>(u, v)) - 0.5;
+    let spot = 1.0 - smoothstep(0.2, 0.38, length(c));
+    let keep = 1.0 - smoothstep(0.3, 0.7, px / pitch);
+    let rgb = select(AG_SIGN_TEXT_RGB, AG_SIGN_ROUTE_RGB, m.y > 0.5);
+    let y = dot(rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+    return rgb * (AG_SIGN_LED_Y / y) * m.x * mix(AG_SIGN_DOT_MEAN, spot, keep);
+}
 // A red or amber lamp's luminance (the brightest lamp, the brake at night)
 // held under this many times the exposure's white: past it the camera's
 // crosstalk (eo-look `tone::SENSOR_CROSSTALK`) whitens the core, as a real
@@ -1803,9 +1972,22 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
         (*g).m.emissive = vec4<f32>(col * i * hold * ag_car_led(face, d.px), 0.0);
         return k;
     }
+    // (`--bus-sign`) The front destination sign's board and its LEDs (not its
+    // glass, seal or the paint round it): the dot matrix, the board dark between.
+    if (ag_bus_sign_on(a.model) && (base.flags & (F_GLASS | AG_M_PAINT)) == 0u && role != AG_ROLE_TRIM
+        && local.z > 5.50 && local.y > 2.43 && local.y < 2.86 && abs(local.x) < 1.19 && nb.z > 0.5) {
+        (*g).s.albedo = AG_SIGN_BOARD; // the model's own board (VehicleSign); its lettering's amber with it
+        (*g).m.emissive = vec4<f32>(ag_bus_sign(local.xy, d.px, in.agent & 1u), 0.0);
+        return k;
+    }
     // The base coat under the lacquer: the paint's colour as its pigment
     // gives it back through the lacquer both ways (the lacquer's own
     // reflection is the coat's), older paint chalked toward a warm grey.
+    let muni = ag_muni_bus(a.model) && (base.flags & AG_M_PAINT) != 0u;
+    let muni_red = muni && ag_muni_red(local, nb);
+    if (muni) {
+        (*g).s.albedo = ag_muni_albedo(muni_red); // (`--muni-livery`) the livery in place of the instance's paint
+    }
     if ((base.flags & AG_M_PAINT) != 0u) {
         (*g).s.albedo = (*g).s.albedo * AG_CAR_BASE_COAT * mix(vec3<f32>(1.0), AG_CAR_CHALK, age);
     }
@@ -1841,6 +2023,9 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
             flake = 1.0;
         } else if (pl >= 0.6) {
             flake = 0.0;
+        }
+        if (muni) {
+            flake = select(1.0, 0.0, muni_red); // (`--muni-livery`) a metallic silver, a solid red
         }
         if (role != AG_ROLE_LIVERY) {
             (*g).s.metal = AG_CAR_FLAKE_METAL * flake;

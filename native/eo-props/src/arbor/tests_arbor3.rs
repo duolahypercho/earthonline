@@ -250,3 +250,53 @@ fn the_hero_level_is_built_and_cooked_whole() {
     assert_eq!(back[0].wood.positions, f.wood.positions);
     assert_eq!(back[0].shoots.indices, f.shoots.indices);
 }
+
+/// (`--grown-trees`) The drawn hero level: every leaf a mesh of its own whose painted stalk's foot
+/// is drawn on its shoot's drawn bark (V0's attachment check, `arbor_attach::check`, on the mesh
+/// the renderer draws: no stalk more than 5 mm from drawn wood), its blade at its grown width,
+/// its texture inside its tile and its faces toward its upper side.
+#[test]
+fn the_drawn_hero_leaves_hang_on_the_drawn_wood() {
+    use super::hero3::{build, draw, hero_variants, leaf_maps, tile_coverage};
+    let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let png = std::fs::read(repo.join("public/assets/vegetation/arbor/leaves/london-plane-leaves-albedo.png")).unwrap();
+    let mut dec = png::Decoder::new(std::io::Cursor::new(png));
+    dec.set_transformations(png::Transformations::EXPAND);
+    let mut r = dec.read_info().unwrap();
+    let mut buf = vec![0u8; r.output_buffer_size().unwrap()];
+    let info = r.next_frame(&mut buf).unwrap();
+    assert_eq!(info.color_type, png::ColorType::Rgba);
+    let tile = info.width as usize / 2;
+    let probe = leaf_maps([0.5; 4]).unwrap();
+    let cover: [f64; 4] = std::array::from_fn(|k| tile_coverage(&buf, info.width as usize, probe[k].tile, tile));
+    assert!(cover.iter().all(|c| (0.1..0.6).contains(c)), "{cover:?}");
+    let maps = leaf_maps(cover).unwrap();
+    let vs = hero_variants();
+    for v in [vs[0], vs[vs.len() - 1]] {
+        let f = build(v, Season::May);
+        let d = draw(&f, &maps, 1.0);
+        assert_eq!(d.leaves, f.leaves.len());
+        let rep = crate::arbor_attach::check(&d.mesh, None);
+        assert_eq!(rep.cards.len(), f.leaves.len(), "v{v}: one connected leaf mesh a leaf");
+        let g = rep.gaps();
+        eprintln!(
+            "v{v}: {} leaves, {} wood triangles; stalk gap p50 {:.2} mm, p90 {:.2} mm, worst {:.2} mm, {} inside the wood",
+            g.len(),
+            rep.wood_triangles,
+            g[g.len() / 2] * 1000.0,
+            g[g.len() * 9 / 10] * 1000.0,
+            rep.worst_m() * 1000.0,
+            rep.inside()
+        );
+        assert_eq!(rep.over(crate::arbor_attach::MAX_GAP_M), 0, "v{v}: {} stalks over 5 mm, worst {:.1} mm", rep.over(crate::arbor_attach::MAX_GAP_M), rep.worst_m() * 1000.0);
+        assert!(d.mesh.uvs.iter().all(|uv| uv.iter().all(|x| (0.0..=1.0).contains(x))));
+        // each leaf's blade drawn at its grown width: its base row's two edges
+        for (i, l) in f.leaves.iter().enumerate().step_by(97) {
+            let first = d.mesh.positions.len() - (f.leaves.len() - i) * 14;
+            let (a, b) = (d.mesh.positions[first + 2], d.mesh.positions[first + 5]);
+            let w = ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt();
+            let want = l.width * (1.0 / maps[l.map as usize].blade_w as f32);
+            assert!((w - want).abs() < 0.02 * want + (l.fold.abs() * want), "v{v} leaf {i}: base row {w} m across, its tile {want} m");
+        }
+    }
+}

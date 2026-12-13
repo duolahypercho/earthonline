@@ -53,7 +53,7 @@ fn props_world(structures: Option<Arc<StructureWorld>>) -> PropsWorld {
     eo_props::overhead::set_sign_legends(false);
     let r = real();
     let w = PropsWorld::new(r.street.clone(), Arc::new(eo_props::JsProps::load().unwrap()), standards()).with_structures(structures);
-    w.install_furniture(&r.city.buildings).unwrap();
+    crate::installing(|| w.install_furniture(&r.city.buildings)).unwrap();
     overhead::install(&w, overhead::DropBuilding::from_city(&r.city.buildings)).unwrap();
     w
 }
@@ -414,7 +414,7 @@ fn synthetic(street: &dyn Fn(&mut eo_street::city::Segment)) -> Synthetic {
     let sw = Arc::new(StructureWorld::build(&street, &roads_city, &ca, eo_landmarks::LandmarksJs::get(), StructureOptions::default()).unwrap());
     let make = |s: Option<Arc<StructureWorld>>| {
         let w = PropsWorld::new(street.clone(), Arc::new(eo_props::JsProps::load().unwrap()), standards()).with_structures(s);
-        w.install_furniture(&[]).unwrap();
+        crate::installing(|| w.install_furniture(&[])).unwrap();
         overhead::install(&w, vec![]).unwrap();
         w
     };

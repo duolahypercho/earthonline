@@ -251,6 +251,20 @@ pub const GAS_STATION_SETS: [ac::SetDef; 5] = [
 static GAS_STATION_ON: AtomicBool = AtomicBool::new(false);
 
 /// The gas station's 4K machinery sets on: set before the city's shaders and arrays are made.
+/// (`--kit-scan-gaps`, SU2) kit finishes that drew only their 512 px kit bake take the scan
+/// class of the kit finish of the same kind and use: `signal-red` (kind `flat`, `facade-painted`,
+/// painted trim, fascia, doors and bulkheads) draws as `painted-white` does (same kind, same
+/// envClass in kit-material-specs.json). Off: the table as before.
+static KIT_SCAN_GAPS: AtomicBool = AtomicBool::new(false);
+
+pub fn set_kit_scan_gaps(on: bool) {
+    KIT_SCAN_GAPS.store(on, Ordering::Relaxed);
+}
+
+pub fn kit_scan_gaps_on() -> bool {
+    KIT_SCAN_GAPS.load(Ordering::Relaxed)
+}
+
 pub fn set_gas_station_sets(on: bool) {
     GAS_STATION_ON.store(on, Ordering::Relaxed);
 }
@@ -390,6 +404,8 @@ pub fn kit_class(name: &str) -> Option<ClassUse> {
         // (The worn plaster scan's peeled patches read as camouflage under the paint: one stucco set.)
         "painted-stucco" | "float-finish-stucco" | "scanned-painted-plaster" => cu("white_stucco", None, MODE_PAINTED, DRIVE_NONE, 1.15, 0.005, 0.36, 1.00),
         "painted-white" => cu("white_stucco", None, MODE_PAINTED, DRIVE_NONE, 0.50, 0.002, 0.16, 0.62),
+        // (`--kit-scan-gaps`) the same paint over the same scan as `painted-white`
+        "signal-red" if kit_scan_gaps_on() => return kit_class("painted-white"),
         "painted-block" => cu("concrete_block_wall", None, MODE_PAINTED, DRIVE_NONE, 1.05, 0.007, 0.45, 0.80),
         "brick-running-bond" => cu("red_bricks_04", None, MODE_NATURAL, DRIVE_NONE, 1.15, 0.014, 0.55, 1.0),
         "brick-common-bond" => cu("brick_wall_006", None, MODE_NATURAL, DRIVE_NONE, 1.15, 0.014, 0.55, 1.0),
@@ -440,6 +456,26 @@ fn surface_kind_of(flags: u32) -> u32 {
     ((flags >> SURFACE_SHIFT) & 7) | ((flags >> SURFACE_HIGH_SHIFT) & 8)
 }
 
+/// Structure keys that never draw a scan by design: far stand-ins, skirts, wire cables,
+/// glazing/openings, night-only fixtures, and foliage.
+pub fn structure_excluded(key: &str) -> bool {
+    key.ends_with(":far")
+        || key.contains(":far-")
+        || key.ends_with("-far")
+        || key.ends_with(":skirt")
+        || key.ends_with(":cables")
+        || key.ends_with(":glass")
+        || key.contains(":glass")
+        || key.contains("-glass")
+        || key.ends_with(":windows")
+        || key.ends_with(":openings")
+        || key.ends_with("-night")
+        || key.contains(":beacon-")
+        || key.ends_with(":crowns")
+        || key.ends_with(":trunks")
+        || key.ends_with(":leaves")
+}
+
 /// Tag-driven 4K CC0 mapping for bridges, landmarks, open-space structures,
 /// parks, plazas, seawalls, and road-bridge steel (`landmarks.rs` &
 /// `structures.rs` keys + `GpuMaterial::flags`).
@@ -459,23 +495,7 @@ pub fn structure_class_for(key: &str, flags: u32) -> Option<ClassUse> {
     if matches!(surf, SURFACE_FLOODLIT_FAR | SURFACE_FIN_CURTAIN | SURFACE_AUTHORED) {
         return None;
     }
-    // Exclude far stand-ins, skirts, wire cables, glazing/openings, night-only fixtures, and foliage.
-    if key.ends_with(":far")
-        || key.contains(":far-")
-        || key.ends_with("-far")
-        || key.ends_with(":skirt")
-        || key.ends_with(":cables")
-        || key.ends_with(":glass")
-        || key.contains(":glass")
-        || key.contains("-glass")
-        || key.ends_with(":windows")
-        || key.ends_with(":openings")
-        || key.ends_with("-night")
-        || key.contains(":beacon-")
-        || key.ends_with(":crowns")
-        || key.ends_with(":trunks")
-        || key.ends_with(":leaves")
-    {
+    if structure_excluded(key) {
         return None;
     }
     // Open-space coastal sand, planting, shore armour/boulders, and ferry pier decks.
@@ -770,6 +790,71 @@ pub fn material_table(mt: &MaterialTable, kit_means: &[[f32; 3]], layers: &[Laye
         mapped += 1;
     }
     (v, mapped)
+}
+
+/// (SU2 audit) Which registered materials draw a scan and, for the rest, why not: read
+/// from the table `material_table` wrote (a row's first word >= 0 draws a scan), so the
+/// audit and the shader cannot disagree. Counts registered materials, not pixels.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Coverage {
+    pub total: usize,
+    /// A scan is drawn (kit class, structure class, or a 4K UV0 set).
+    pub mapped: usize,
+    /// Glass and blended materials: no scan by design.
+    pub glass: usize,
+    /// Kit-textured (a 512 px kit bake at `qualityResolution.high`) with no scan class: base name -> materials.
+    pub kit_no_scan: std::collections::BTreeMap<String, usize>,
+    /// Vertex-coloured, excluded by design (`structure_excluded`: far stand-ins, night, foliage, wires).
+    pub vertex_excluded: usize,
+    /// Vertex-coloured with no structure class: first two name parts -> materials.
+    pub vertex_no_scan: std::collections::BTreeMap<String, usize>,
+    /// Glb UV0 maps with no 4K layer (drawn with the model's own maps).
+    pub uv0_own_maps: usize,
+    /// Neither textured nor vertex-coloured (a flat factor colour): first two name parts -> materials.
+    pub flat: std::collections::BTreeMap<String, usize>,
+}
+
+impl Coverage {
+    pub fn unmapped(&self) -> usize {
+        self.total - self.mapped - self.glass
+    }
+    pub fn json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "total": self.total, "mapped": self.mapped, "glass": self.glass, "unmapped": self.unmapped(),
+            "kit_no_scan": self.kit_no_scan, "vertex_excluded": self.vertex_excluded, "vertex_no_scan": self.vertex_no_scan,
+            "uv0_own_maps": self.uv0_own_maps, "flat": self.flat,
+        })
+    }
+}
+
+fn coverage_group(name: &str) -> String {
+    let base = name.split('@').next().unwrap_or("");
+    base.split(':').take(2).collect::<Vec<_>>().join(":")
+}
+
+/// The coverage of a table `material_table` returned for `mt`.
+pub fn coverage(mt: &MaterialTable, table: &[[f32; 4]]) -> Coverage {
+    let mut c = Coverage { total: mt.gpu.len(), ..Default::default() };
+    for (i, g) in mt.gpu.iter().enumerate() {
+        let name = mt.names.get(i).map(|s| s.as_str()).unwrap_or("");
+        if table.get(i * MAT_VEC4).is_some_and(|e| e[0] >= 0.0) {
+            c.mapped += 1;
+        } else if g.flags & (F_GLASS | F_BLEND) != 0 {
+            c.glass += 1;
+        } else if g.flags & F_UV0_MAPS != 0 {
+            c.uv0_own_maps += 1;
+        } else if g.flags & F_TEXTURED != 0 && g.layer >= 0 {
+            let (base, _, _) = crate::authored::kit_repeat(name.split('@').next().unwrap_or(""));
+            *c.kit_no_scan.entry(base.to_string()).or_default() += 1;
+        } else if g.flags & F_VERTEX_COLOUR != 0 && structure_excluded(name.split('@').next().unwrap_or("")) {
+            c.vertex_excluded += 1;
+        } else if g.flags & F_VERTEX_COLOUR != 0 {
+            *c.vertex_no_scan.entry(name.split('@').next().unwrap_or("").to_string()).or_default() += 1;
+        } else {
+            *c.flat.entry(coverage_group(name)).or_default() += 1;
+        }
+    }
+    c
 }
 
 /// The Golden Gate tide station's high waters over mean sea level, real
@@ -1698,5 +1783,51 @@ mod tests {
         set_uv4k_materials(vec![]);
         set_gas_station_sets(false);
         assert_eq!(material_layers(), base_layers);
+    }
+
+    /// (`--kit-scan-gaps`) off: signal-red draws its kit bake; on: painted-white's class.
+    #[test]
+    fn kit_scan_gaps_is_opt_in() {
+        let _switches = crate::garage_lights::SWITCHES.lock().unwrap_or_else(|e| e.into_inner());
+        set_kit_scan_gaps(false);
+        assert!(kit_class("signal-red").is_none());
+        set_kit_scan_gaps(true);
+        let (a, b) = (kit_class("signal-red").unwrap(), kit_class("painted-white").unwrap());
+        assert_eq!((a.a, a.mode, a.normal, a.contrast), (b.a, b.mode, b.normal, b.contrast));
+        set_kit_scan_gaps(false);
+    }
+
+    /// (SU2 audit) Every registered material lands in exactly one bucket, read from the table.
+    #[test]
+    fn coverage_sorts_every_material_once() {
+        let mut mt = MaterialTable::new();
+        let base = mt.gpu.len(); // the table's own built-in rows
+        let mut kit = crate::authored::GpuMaterial::vertex_colour();
+        kit.flags = F_TEXTURED;
+        kit.layer = 0;
+        mt.named("awning-canvas@x", kit);
+        mt.named("brick-running-bond@y", kit);
+        let mut glass = kit;
+        glass.flags |= F_GLASS;
+        mt.named("glass-shop@z", glass);
+        mt.named("structure:foo:bar:baz", crate::authored::GpuMaterial::vertex_colour());
+        let mut flat = crate::authored::GpuMaterial::vertex_colour();
+        flat.flags = 0;
+        mt.named("prop:bench", flat);
+        let kit_means = vec![[0.3f32, 0.3, 0.3]];
+        let infos = vec![LayerInfo { mean_rgb: [0.3; 3], size_m: [2.0, 2.0], ..Default::default() }; material_layers()];
+        let (table, mapped) = material_table(&mt, &kit_means, &infos);
+        let c = coverage(&mt, &table);
+        assert_eq!(c.mapped, mapped);
+        assert_eq!(c.total, base + 5);
+        assert_eq!(c.mapped + c.glass + c.unmapped(), c.total);
+        assert_eq!(c.mapped, 1, "brick draws its scan");
+        assert_eq!(c.glass, 1);
+        assert_eq!(c.kit_no_scan.get("awning-canvas"), Some(&1));
+        assert_eq!(c.vertex_no_scan.get("structure:foo:bar:baz"), Some(&1));
+        assert_eq!(c.flat.get("prop:bench"), Some(&1));
+        assert_eq!(c.unmapped(), base + 3);
+        let buckets = c.vertex_excluded + c.kit_no_scan.values().sum::<usize>() + c.vertex_no_scan.values().sum::<usize>() + c.flat.values().sum::<usize>() + c.uv0_own_maps;
+        assert_eq!(buckets, c.unmapped(), "every unmapped row is in one bucket");
     }
 }

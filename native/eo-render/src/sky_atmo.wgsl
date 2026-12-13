@@ -173,3 +173,46 @@ fn at_sun(tt: texture_2d<f32>, s: sampler, h_m: f32, sun_y: f32) -> vec3<f32> {
     }
     return textureSampleLevel(tt, s, at_trans_uv(r, sun_y), 0.0).rgb;
 }
+
+/// (`--sky-fit`) The CIE standard general sky's relative luminance (eo-look
+/// `atmosphere::cie_sky_relative`, ISO 15469:2004): L / L_zenith at zenith angle
+/// `z`, `chi` from the sun, the sun at zenith angle `zs`, gradation (a, b), indicatrix (c, d, e).
+fn at_cie_rel(z: f32, chi: f32, zs: f32, a: f32, b: f32, c: f32, d: f32, e: f32) -> f32 {
+    let phi_z = 1.0 + a * exp(b / max(cos(z), 1e-6));
+    let phi_0 = 1.0 + a * exp(b);
+    let half_pi = 1.5707964;
+    let f_x = 1.0 + c * (exp(d * chi) - exp(d * half_pi)) + e * cos(chi) * cos(chi);
+    let f_s = 1.0 + c * (exp(d * zs) - exp(d * half_pi)) + e * cos(zs) * cos(zs);
+    return f_x * phi_z / (f_s * phi_0);
+}
+
+/// (`--sky-fit`) eo-look `atmosphere::cie_clear_fit_gain`: the gain that puts a sky
+/// luminance `m_rel` (over the zenith's) along `dir` inside the span of the CIE clear
+/// skies 11-13, off inside one scanner aperture (11 deg) of the sun, whole by 22 deg, and
+/// ramped in over the sun's first 5 deg; under the horizon the horizon's.
+fn at_cie_clear_gain(m_rel: f32, dir: vec3<f32>, sun: vec3<f32>) -> f32 {
+    let deg = 0.017453292;
+    let sun_el = asin(clamp(sun.y, -1.0, 1.0));
+    let w_sun = clamp(sun_el / (5.0 * deg), 0.0, 1.0);
+    if (w_sun <= 0.0 || !(m_rel > 0.0)) {
+        return 1.0;
+    }
+    var d = dir;
+    if (dir.y < 0.0) {
+        d = vec3<f32>(dir.x, 0.0, dir.z) / max(length(dir.xz), 1e-6);
+    }
+    let chi = acos(clamp(dot(d, sun), -1.0, 1.0));
+    let w = w_sun * smoothstep(11.0 * deg, 22.0 * deg, chi);
+    if (w <= 0.0) {
+        return 1.0;
+    }
+    let z = acos(clamp(d.y, -1.0, 1.0));
+    let zs = 0.5 * AT_PI - sun_el;
+    let c11 = at_cie_rel(z, chi, zs, -1.0, -0.55, 10.0, -3.0, 0.45);
+    let c12 = at_cie_rel(z, chi, zs, -1.0, -0.32, 10.0, -3.0, 0.45);
+    let c13 = at_cie_rel(z, chi, zs, -1.0, -0.32, 16.0, -3.0, 0.30);
+    let lo = min(c11, min(c12, c13));
+    let hi = max(c11, max(c12, c13));
+    let held = clamp(m_rel, lo, max(hi, lo));
+    return mix(1.0, held / m_rel, w);
+}

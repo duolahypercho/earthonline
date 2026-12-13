@@ -38,6 +38,25 @@ pub struct Structure {
     pub mesh: Frozen,
 }
 
+/// What `add_transit_stops` built and matched (the capture log's counters).
+#[derive(Clone, Debug)]
+pub struct TransitStopsReport {
+    /// Platforms in the table (the whole city).
+    pub table: usize,
+    /// Islands drawn in the corridor, of `eligible` there.
+    pub islands: usize,
+    pub eligible: usize,
+    /// Small platforms drawn into the island they overlap (OSM way ids).
+    pub merged: Vec<u64>,
+    pub triangles: usize,
+    /// Each feed rail stop in the corridor: stop id, routes, and its nearest island (OSM id, m; 0 inside).
+    pub stops: Vec<(String, String, Option<(u64, f64)>)>,
+    /// Why the feeds were not read, if they were not.
+    pub feed_error: Option<String>,
+    /// Seconds spent reading the feeds.
+    pub feed_s: f64,
+}
+
 #[derive(Clone, Debug)]
 pub struct Draw {
     /// The draw key (the registry's material key it is drawn with).
@@ -682,7 +701,56 @@ fn build_landmark_at(js: &LandmarksJs, id: &str, ground: &GroundGrid, ca: &DeckS
     }, lights))
 }
 
+/// Material surfaces that are water, not solid (`inland_water`).
+const WATER_SURFACES: &[&str] = &["inland-water", "lake-littoral"];
+
+/// A structure is a moving part (drawn per ride) when its name carries one of
+/// these (eo-render `landmarks::append` tags a lift's car and doors so, and an
+/// escapator's steps).
+const MOVING_PARTS: &[&str] = &[":lift-", ":esc-steps"];
+
+/// A grove's leaves (grove.rs draws them under this key).
+const FOLIAGE_DRAW: &str = "crowns";
+
+/// The landmark solid a body meets: not water, not a wire (drawn a pixel wide).
+fn solid_material(m: &Material) -> bool {
+    !m.wire && !m.surface.as_deref().is_some_and(|s| WATER_SURFACES.contains(&s))
+}
+
+/// Where a landmark solid mesh comes from (`LandmarkSet::solid_meshes`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SolidOf<'a> {
+    /// A structure (its name).
+    Structure(&'a str),
+    /// A landmark's near or always draw (its id).
+    Draw(&'a str),
+    /// The citywide quay wall.
+    Quay,
+}
+
 impl LandmarkSet {
+    /// The meshes as drawn that are solid to a body (eo-player solids.rs): every
+    /// structure that is not paving (the footway decks are walk decks already),
+    /// the landmarks' near and always draws, and the quay wall; left out: what
+    /// moves (`MOVING_PARTS`), water and wires (`solid_material`), a grove's
+    /// crowns, and the structures named in `skip` (Golden Gate Park's own,
+    /// whose ground is the park's collision).
+    pub fn solid_meshes<'a>(&'a self, skip: &'a std::collections::HashSet<String>) -> impl Iterator<Item = (SolidOf<'a>, &'a Frozen)> + 'a {
+        let structures = self
+            .structures
+            .iter()
+            .filter(move |s| !s.footway && !skip.contains(&s.name) && !MOVING_PARTS.iter().any(|m| s.name.contains(m)) && solid_material(&s.material))
+            .map(|s| (SolidOf::Structure(s.name.as_str()), &s.mesh));
+        let draws = self.landmarks.iter().flat_map(|l| {
+            l.draws
+                .iter()
+                .filter(|d| !matches!(d.role, Role::Far) && d.key != FOLIAGE_DRAW && solid_material(&d.material))
+                .map(move |d| (SolidOf::Draw(l.id.as_str()), &d.mesh))
+        });
+        let quay = self.walls.iter().map(|w| (SolidOf::Quay, &w.near));
+        structures.chain(draws).chain(quay)
+    }
+
     /// Fit the Municipal Pier supports once, before uploading the waterfront.
     pub fn seat_municipal_piles(&mut self, mut bed: impl FnMut(f32, f32) -> f32) {
         for (index, feet) in self.municipal_feet.drain(..) {
@@ -777,17 +845,19 @@ impl LandmarkSet {
         // The shore edge: the citywide quay wall and the Ferry Plaza pier.
         let t1 = Instant::now();
         let sh = &js.shore;
+        // (`--one-ground`, eo-data `one_ground`) the street's datum the quay, the piers and the Ferry Plaza meet
+        let road_lift = eo_data::one_ground::on_street(sh.road_lift);
         let boundary = eo_water::load_boundary(repo_root)?;
         let oracle = eo_water::shoreline::Oracle::citywide(&boundary).ok_or_else(|| anyhow::anyhow!("no shoreline rings"))?;
         let beaches = crate::shore::load_beaches(repo_root)?;
         let rule = crate::shore::BeachRule { beaches: &beaches, reach_m: sh.beach_wall_reach_m, wide_reach_m: sh.wide_foreshore_reach_m, wide_sources: &sh.wide_foreshore_sources };
         // renderer.js: crest = heightAt + roadLift + 0.04, foot = SEA_LEVEL_Y - 1.6.
-        let top_at = |x: f64, z: f64| height_at(x, z).unwrap_or(0.0) + sh.road_lift + sh.crest_above_road_m;
+        let top_at = |x: f64, z: f64| height_at(x, z).unwrap_or(0.0) + road_lift + sh.crest_above_road_m;
         let wall_colour = crate::geometry::srgb_hex(sh.wall_srgb);
         let fp = &sh.ferry_pier;
         let lift = crate::data::num(&fp.presentation, "deckLiftM");
         let thick = crate::data::num(&fp.presentation, "deckThicknessM");
-        let elev = |x: f64, z: f64| height_at(x, z).unwrap_or(0.0) + sh.road_lift;
+        let elev = |x: f64, z: f64| height_at(x, z).unwrap_or(0.0) + road_lift;
         let mut structures = Vec::new();
         if let Some(gate) = landmarks.iter_mut().find(|l| l.id == "golden-gate-bridge") {
             let key = golden_gate::safety_net::DRAW;
@@ -826,7 +896,7 @@ impl LandmarkSet {
             let line_rings = if crate::features::shore_ground("pier-lines") { wf::load_pier_line_rings(repo_root, &rings)? } else { Vec::new() };
             let first_line_pier = rings.len();
             rings.extend(line_rings.iter().cloned());
-            let piers = wf::plan_piers(&rings, &oracle, height_at, js.sea_level_y, sh.road_lift);
+            let piers = wf::plan_piers(&rings, &oracle, height_at, js.sea_level_y, road_lift);
             let (mut edges, mut c) = wf::classify_edges(&oracle, height_at, js.sea_level_y, &rule, &piers);
             if opts.cove_detail { wf::align_municipal_edges(&mut edges, &mut c, &piers); }
             let wall_edges: Vec<[f64; 4]> = edges.iter().filter(|e| e.pier.is_none()).map(|e| [e.a[0], e.a[1], e.b[0], e.b[1]]).collect();
@@ -836,7 +906,7 @@ impl LandmarkSet {
             let corridor_c = eo_data::groundscale::plan(crate::ferry_building::spec().tower.centre_surveyed);
             let corridor_r = wf::RAILING_CORRIDOR_M * eo_data::groundscale::scale();
             let corridor = crate::features::guard_detail() && crate::features::quay_railing();
-            let js_lift = sh.road_lift + sh.crest_above_road_m;
+            let js_lift = road_lift + sh.crest_above_road_m;
             let crest_at = |x: f64, z: f64| {
                 let lift = if corridor { wf::quay_lift((x - corridor_c[0]).hypot(z - corridor_c[1]), corridor_r, js_lift) } else { js_lift };
                 wf::crest_ground(height_at, x, z) + lift
@@ -1386,7 +1456,7 @@ impl LandmarkSet {
         let Some(press) = self.press.clone() else { return (0, 0) };
         let js = LandmarksJs::get();
         let sh = &js.shore;
-        let crest_at = |x: f64, z: f64| wf::crest_ground(height_at, x, z) + sh.road_lift + sh.crest_above_road_m;
+        let crest_at = |x: f64, z: f64| wf::crest_ground(height_at, x, z) + eo_data::one_ground::on_street(sh.road_lift) + sh.crest_above_road_m;
         let hex = |s: &str| crate::geometry::srgb_hex(u32::from_str_radix(s.trim_start_matches('#'), 16).unwrap_or(0x808080));
         let tone = hex(js.open_space.colors.get("path").map(|s| s.as_str()).unwrap_or("#e1e3e4"));
         let concrete = crate::geometry::srgb_hex(sh.wall_srgb);
@@ -1594,6 +1664,40 @@ impl LandmarkSet {
         Ok(Some((t.tracks, t.metres, tris)))
     }
 
+    /// The corridor's street rail stops (transit_stops.rs): each mapped boarding
+    /// island within `tram::CORRIDOR_M` of the tower as a kerbed slab on
+    /// `surface_at` (the drawn street), in the street's concrete `tints`, and
+    /// the feeds' rail stops matched to them. Nothing when `--transit-stops` is not given.
+    pub fn add_transit_stops(&mut self, repo_root: &std::path::Path, surface_at: &dyn Fn(f64, f64) -> f64, tints: crate::transit_stops::Tints) -> Result<Option<TransitStopsReport>> {
+        use crate::transit_stops as ts;
+        if !crate::features::transit_stops() {
+            return Ok(None);
+        }
+        let paths = eo_data::DataPaths::discover()?;
+        let kerb = ts::Kerb::standard(&eo_data::CaStandards::load(&paths)?)?;
+        let centre = crate::ferry_building::spec().tower.centre_surveyed;
+        let (frame, all) = ts::platforms()?;
+        let (islands, merged) = ts::corridor_platforms(&all, centre, crate::tram::CORRIDOR_M);
+        let built = ts::build(&islands, surface_at, kerb, tints);
+        let t0 = std::time::Instant::now();
+        let (stops, feed_error) = match ts::all_rail_stops(repo_root) {
+            Ok(s) => (s, None),
+            Err(e) => (vec![], Some(format!("{e:#}"))),
+        };
+        let feed_s = t0.elapsed().as_secs_f64();
+        let matched: Vec<(String, String, Option<(u64, f64)>)> = ts::match_stops(&stops, &frame, &islands, centre, crate::tram::CORRIDOR_M)
+            .into_iter()
+            .map(|(s, m)| (s.stop_id.clone(), s.routes.join("+"), m.map(|(p, d)| (p.id, d))))
+            .collect();
+        let tris = built.kerbs.triangles() + built.tops.triangles();
+        // the street's own material: the kerbs in its kerb classes (eo-render landmarks.rs by `ts::KERBS`),
+        // the tops in its footway layer (a footway structure, as the plazas), so the island's
+        // concrete is the sidewalk's and the kerb's across the lane, not a wall scan.
+        self.structures.push(Structure { cast: true, footway: false, kit: None, name: ts::KERBS.into(), material: plain_material(0.9, 0.0, "sidewalk"), mesh: built.kerbs });
+        self.structures.push(Structure { cast: false, footway: true, kit: None, name: ts::TOPS.into(), material: plain_material(0.9, 0.0, "sidewalk"), mesh: built.tops });
+        Ok(Some(TransitStopsReport { table: all.len(), islands: built.count, eligible: islands.len() + merged.len(), merged, triangles: tris, stops: matched, feed_error, feed_s }))
+    }
+
     /// The corridor's surveyed palms (palms.rs) on `ground_at` (the drawn
     /// surface); nothing when `--no-corridor-palms`. `palms` gives every palm
     /// record of the street tree list (x, z, crown m, height m, record) on the
@@ -1610,6 +1714,17 @@ impl LandmarkSet {
         // the leaves' waxy cuticle: a dielectric of moderate gloss.
         self.structures.push(Structure { cast: true, footway: false, kit: None, name: "palms:leaves".into(), material: plain_material(0.55, 0.0, "facade-painted"), mesh: p.leaves });
         Some((p.count, tris))
+    }
+
+    /// (`--canopy-shade`) the corridor palms' crowns as `add_corridor_palms` draws them
+    /// (the same sites, ground and passes; palms.rs `canopy_crowns`); none when the palms are off.
+    pub fn corridor_palm_crowns(palms: &[(f64, f64, Option<f64>, Option<f64>, u32)], ground_at: &dyn Fn(f64, f64) -> f64, blocked: &dyn Fn(f64, f64) -> bool, leaflets: bool) -> Vec<crate::palms::PalmCrown> {
+        if !crate::features::corridor_palms() {
+            return vec![];
+        }
+        let centre = eo_data::groundscale::plan(crate::ferry_building::spec().tower.centre_surveyed);
+        let sites: Vec<crate::palms::Site> = crate::palms::corridor_sites(palms, centre).into_iter().filter(|s| !blocked(s.x, s.z)).collect();
+        crate::palms::canopy_crowns(&sites, ground_at, crate::features::palm_detail(), leaflets)
     }
 
     /// Mission Dolores Park hardscape (dolores_park.rs) seated on the drawn

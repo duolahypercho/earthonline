@@ -870,7 +870,7 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: ve
 // sf:GARAGE_LIGHTS+
         if (gl_soffit_wash) {
             d2_eff = d2 + 0.38;
-            nl = max(nl, 0.48);
+            nl = max(nl, 0.48); // LIGHT-LEDGER(garage-soffit-wrap)
         }
 // sf:end
         var e = li.intensity * shape * w2 / d2_eff * nl;

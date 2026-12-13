@@ -4614,6 +4614,662 @@
       "quote": "Existing granite (granodiorite) curbs, surficial bricks, and cobblestones in historic districts must be preserved and restored in-kind.",
       "applicability": "local agency standard",
       "confidence": "primary-source-checked"
+    },
+    {
+      "id": "rail-crossing-stop-bar-setback",
+      "topic": "rail grade crossings",
+      "value": {
+        "minFromNearestRail": 15,
+        "upstreamFromGate": 8
+      },
+      "unit": "ft",
+      "metricValue": {
+        "minFromNearestRail": 4.572,
+        "upstreamFromGate": 2.438
+      },
+      "condition": "Transverse stop line at highway-rail and light-rail grade crossings: approximately 8 ft upstream from automatic gate (if present), and never closer than 15 ft in advance of the nearest rail (aligns with CVC 22451)",
+      "source": "California MUTCD 2026 Edition (FHWA MUTCD 2023 as amended for use in California), effective 2026-01-18; California Vehicle Code Sec. 22451",
+      "section": "Section 8B.28 (Stop and Yield Lines); Figure 8C-1",
+      "url": "https://dot.ca.gov/programs/safety-programs/camutcd",
+      "quote": "Stop line approximately 8 ft upstream from gate (if present), but no closer than 15 feet from nearest rail.",
+      "applicability": "binding statewide",
+      "confidence": "primary-source-checked"
+    },
+    {
+      "id": "gore-chevron-marking",
+      "topic": "pavement markings",
+      "value": {
+        "channelizingLineWidth": 12,
+        "chevronWidth": 18,
+        "spacingMin": 20,
+        "spacingTypical": 50,
+        "angleDeg": 45
+      },
+      "unit": "in (widths), ft (spacing), deg (angle)",
+      "metricValue": {
+        "channelizingLineWidth": 0.305,
+        "chevronWidth": 0.457,
+        "spacingMin": 6.096,
+        "spacingTypical": 15.24,
+        "angleDeg": 45.0
+      },
+      "condition": "Freeway exit and entrance ramp neutral gore areas: 12 in solid white channelizing lines framing the gore with 18 in wide white chevron stripes angled 45 deg pointing toward approaching traffic, typically spaced 50 ft (20 ft min in compressed gores)",
+      "source": "California MUTCD 2026 Edition (Section 3B.25) & Caltrans Revised Standard Plan RSP A20C (Traffic Lines and Pavement Markers - Typical Details)",
+      "section": "CA MUTCD Section 3B.25 (Chevron and Diagonal Markings); Caltrans RSP A20C",
+      "url": "https://dot.ca.gov/programs/safety-programs/camutcd",
+      "quote": "White chevron markings shall be placed in the neutral area of exit ramp gores; Caltrans RSP A20C specifies 12 in channelizing lines and 18 in white chevrons at 45 degrees.",
+      "applicability": "binding statewide",
+      "confidence": "primary-source-checked"
+    },
+    {
+      "id": "yield-line-shark-teeth",
+      "topic": "pavement markings",
+      "value": {
+        "baseMin": 12,
+        "baseMax": 24,
+        "heightMin": 18,
+        "heightMax": 36,
+        "spacingMin": 3,
+        "spacingMax": 12
+      },
+      "unit": "in",
+      "metricValue": {
+        "baseMin": 0.305,
+        "baseMax": 0.61,
+        "heightMin": 0.457,
+        "heightMax": 0.914,
+        "spacingMin": 0.076,
+        "spacingMax": 0.305
+      },
+      "condition": "Yield line consisting of a row of solid white isosceles triangles pointing toward approaching vehicles: base 12 to 24 in, height 1.5 times base (18 to 36 in), spacing between triangles 3 to 12 in",
+      "source": "California MUTCD 2026 Edition (FHWA MUTCD 2023 as amended for use in California), effective 2026-01-18",
+      "section": "Section 3B.19 (Stop and Yield Lines; 2009 Section 3B.16)",
+      "url": "https://dot.ca.gov/-/media/dot-media/programs/safety-programs/documents/ca-mutcd/2026/2026-camutcd-2026-3b-a11y.pdf",
+      "quote": "Individual triangles comprising a yield line should have a base of 12 to 24 inches wide and a height equal to 1.5 times the base; the space between triangles should be 3 to 12 inches.",
+      "applicability": "guidance",
+      "confidence": "primary-source-checked"
+    },
+    {
+      "id": "mini-roundabout-dome-max-diameter",
+      "topic": "roundabouts",
+      "value": {
+        "domeMinDiameter": 1.0,
+        "domeMaxDiameter": 4.0,
+        "domeMaxHeight": 0.125,
+        "inscribedDiameterMin": 13.7,
+        "inscribedDiameterMax": 27.4
+      },
+      "unit": "m",
+      "metricValue": {
+        "domeMinDiameter": 1.0,
+        "domeMaxDiameter": 4.0,
+        "domeMaxHeight": 0.125,
+        "inscribedDiameterMin": 13.7,
+        "inscribedDiameterMax": 27.4
+      },
+      "condition": "Mini-roundabout fully traversable central island dome: inscribed circle diameter 45 to 90 ft (13.7 to 27.4 m) per FHWA/NCHRP 672, with traversable domed central island up to 4.0 m diameter and 125 mm max crown height (per UK DMRB CD 116 / NCHRP 672)",
+      "source": "FHWA / NCHRP Report 672 (Roundabouts: An Informational Guide, 2nd Ed., Ch. 6) & UK DMRB CD 116 (Geometric Design of Roundabouts)",
+      "section": "NCHRP 672 Exhibit 6-9 & Sec. 6.2.1; DMRB CD 116 Sec. 7.27-7.31",
+      "url": "https://highways.dot.gov/safety/intersection-safety/intersection-types/roundabouts",
+      "quote": "Mini-roundabouts feature an inscribed circle diameter of 45 to 90 ft with a fully traversable central island; domed islands up to 4 m diameter have a maximum crown height of 125 mm.",
+      "applicability": "guidance",
+      "confidence": "primary-source-checked"
+    },
+    {
+      "id": "pedestrian-refuge-island-min-width",
+      "topic": "pedestrian crossings",
+      "value": {
+        "minWidth": 6,
+        "preferredWidth": 8,
+        "cutThroughClearWidthMin": 5
+      },
+      "unit": "ft",
+      "metricValue": {
+        "minWidth": 1.829,
+        "preferredWidth": 2.438,
+        "cutThroughClearWidthMin": 1.524
+      },
+      "condition": "Minimum pedestrian refuge / splitter island width 6 ft (72 in) along pedestrian crossing path (8 ft preferred; 60 in / 5 ft minimum clear width through cut-through pedestrian access route)",
+      "source": "Caltrans Highway Design Manual (HDM Ch. 400 Topic 405.4); U.S. Access Board PROWAG (36 CFR Part 1190, R302.3 & R305.2.4); San Francisco Better Streets Plan (2010)",
+      "section": "HDM Topic 405.4; PROWAG R302.3 / R305.2.4; SF Better Streets Plan Medians & Islands",
+      "url": "https://dot.ca.gov/programs/design/manual-highway-design-manual-hdm",
+      "quote": "The splitter island width should be a minimum of 6 feet at the pedestrian crossing to adequately provide refuge for pedestrians; PROWAG requires 72 inches minimum refuge length and 60 inches minimum clear passage.",
+      "applicability": "binding statewide",
+      "confidence": "primary-source-checked"
+    },
+    {
+      "id": "ramp-meter-default-timing",
+      "topic": "ramp metering",
+      "value": {
+        "greenS": 1.5,
+        "redMinS": 2.5,
+        "cycleMinS": 4.0,
+        "cycleMaxS": 15.0,
+        "carsPerGreen": 1,
+        "stopLineSetbackFromSignal": 12
+      },
+      "unit": "s (intervals/cycle), count (carsPerGreen), ft (stopLineSetbackFromSignal)",
+      "metricValue": {
+        "greenS": 1.5,
+        "redMinS": 2.5,
+        "cycleMinS": 4.0,
+        "cycleMaxS": 15.0,
+        "carsPerGreen": 1,
+        "stopLineSetbackFromSignal": 3.658
+      },
+      "condition": "Caltrans standard one-car-per-green freeway entrance ramp meter: 240 to 900 vph/lane (4.0 s minimum cycle = 1.5 s green + 2.5 s red, up to 15.0 s max cycle); limit line 12 ft upstream of metering signal head",
+      "source": "Caltrans Ramp Metering Design Manual (2023) & Traffic Operations Manual Chapter 215",
+      "section": "Chapter 2 (Design) & TOM Ch. 215 (Metering Rates & Intervals)",
+      "url": "https://dot.ca.gov/programs/traffic-operations/ramp-metering",
+      "quote": "Standard metering rates operate between 240 and 900 vehicles per hour per lane (4.0 s to 15.0 s cycle) at one vehicle per green with minimum green time of 1.0 to 1.5 seconds.",
+      "applicability": "state highway only",
+      "confidence": "primary-source-checked"
+    },
+    {
+      "id": "sidewalk-cross-slope-sf-spec-204",
+      "topic": "cross slope",
+      "value": 0.2,
+      "unit": "in/ft",
+      "metricValue": 0.01667,
+      "condition": "General SF concrete sidewalk, unless otherwise specified: the walk RISES from curb grade toward the property line, so the back of walk at the building face is the high edge and water runs to the gutter (ABE-2 General Note G6: positive drainage away from property lines and buildings to the street). 1/5 in/ft = 1.67%, above the RX-2 G27 design band (1-1.5%) but inside its 2% construction maximum; use RX-2 for new pedestrian access routes and this for the ordinary existing walk",
+      "source": "SF Public Works Standard Specifications, Part 2 Streets and Highways (current edition linked from sfpublicworks.org/node/21833; undated scan; cited as current by PW Order 200,405)",
+      "section": "204.04 Slope",
+      "url": "https://sfpublicworks.org/sites/default/files/Part2-StreetsAndHighways.pdf",
+      "quote": "the finished surface of the walk shall rise 1/5 inch per foot from curb grade to property line",
+      "applicability": "local agency standard",
+      "confidence": "primary-source-checked"
+    },
+    {
+      "id": "sidewalk-transverse-joint-sf",
+      "topic": "sidewalk joints",
+      "value": {
+        "spacingApprox": 30,
+        "expansionFiller": 0.0208,
+        "sawCutDepthMin": 0.1667
+      },
+      "unit": "ft",
+      "metricValue": {
+        "spacingApprox": 9.144,
+        "expansionFiller": 0.00635,
+        "sawCutDepthMin": 0.0508
+      },
+      "condition": "Transverse joints run the full width at right angles to the curb at the beginning and end of every curb return, at EVERY LOT LINE (the side property lines between parcels), and about every 30 ft; except at lot lines they sit opposite a curb construction joint. Made by 1/4 in expansion filler, a 2 in min saw cut, a 2x2x1/4 in steel tee, or a keyed cold joint. No expansion material where the walk meets the curb. The spec states no longitudinal joint at the building face",
+      "source": "SF Public Works Standard Specifications, Part 2 Streets and Highways (current edition linked from sfpublicworks.org/node/21833; undated scan; cited as current by PW Order 200,405)",
+      "section": "204.07 Joints",
+      "url": "https://sfpublicworks.org/sites/default/files/Part2-StreetsAndHighways.pdf",
+      "quote": "at the points of beginning and end of all curb returns, at lot lines, and additionally approximately 30 feet apart",
+      "applicability": "local agency standard",
+      "confidence": "primary-source-checked"
+    },
+    {
+      "id": "curb-construction-joint-sf",
+      "topic": "curb",
+      "value": {
+        "spacing": 15,
+        "returnSegmentMax": 16,
+        "returnSegmentMin": 5
+      },
+      "unit": "ft",
+      "metricValue": {
+        "spacing": 4.572,
+        "returnSegmentMax": 4.877,
+        "returnSegmentMin": 1.524
+      },
+      "condition": "Curb joints through the curb at each street property line and every 15 ft along the block, aligned with pavement dummy joints; curb returns split into equal lengths 5-16 ft on radial lines; joint edges rounded 1/8 in. Curb top edges rounded about 3/4 in (202.09). Letter 'S' stamped in the curb top over each side sewer not yet in service and 'Y' opposite each unused Y-branch (202.05)",
+      "source": "SF Public Works Standard Specifications, Part 2 Streets and Highways (current edition linked from sfpublicworks.org/node/21833; undated scan; cited as current by PW Order 200,405)",
+      "section": "202.08 Construction Joints; 202.05; 202.09",
+      "url": "https://sfpublicworks.org/sites/default/files/Part2-StreetsAndHighways.pdf",
+      "quote": "at each street property line, and at intervals of 15 feet along the block",
+      "applicability": "local agency standard",
+      "confidence": "primary-source-checked"
+    },
+    {
+      "id": "sidewalk-slab-thickness-color-sf",
+      "topic": "sidewalk paving",
+      "value": {
+        "thickness": 3.5,
+        "keyDepthFromTop": 1.75,
+        "keyHeight": 1.5
+      },
+      "unit": "in",
+      "metricValue": {
+        "thickness": 0.0889,
+        "keyDepthFromTop": 0.04445,
+        "keyHeight": 0.0381
+      },
+      "condition": "Concrete sidewalk 3-1/2 in thick, Class 5.5-2500-3/4, darkened at the mixer with 1/2-3/4 lb lampblack per cubic yard (or 10-40 oz liquid black colorant) to reduce glare, same dose for adjacent batches; never monolithic with the curb. Keyed transverse construction joint per Standard Plan 87,173 (key centred 1-3/4 in below the top, 1-1/2 in high, 1 in legs)",
+      "source": "SF Public Works Standard Specifications, Part 2 Streets and Highways (current edition linked from sfpublicworks.org/node/21833; undated scan; cited as current by PW Order 200,405); SF Public Works Standard Plan 87,173 (2007-04-30)",
+      "section": "204.01 General; Plan 87,173 Transverse Construction Joint for Concrete Sidewalk",
+      "url": "https://sfpublicworks.org/sites/default/files/Part2-StreetsAndHighways.pdf",
+      "quote": "shall be darkened by the addition thereto at the mixer of lampblack",
+      "applicability": "local agency standard",
+      "confidence": "primary-source-checked"
+    },
+    {
+      "id": "sidewalk-stepped-steep-street-sf",
+      "topic": "steep sidewalks",
+      "value": 30,
+      "unit": "%",
+      "metricValue": 0.3,
+      "condition": "Street grade above which SF Public Works may require the sidewalk itself to be stepped and built as a stairway (CBC 1011 risers 4-7 in, treads 11 in min, landings, handrails). Below it the walk follows the street grade (11B-403.3 exception)",
+      "source": "SF Public Works Standard Plan ABE-3 (File No. 112,444), Accessible Business Entrance Program, Alteration Standard for Sidewalks at Entrances to Existing Facilities, effective 2019-01-01 (adopted by PW Order 200,405)",
+      "section": "Sheet Note 9",
+      "url": "https://sfpublicworks.org/sites/default/files/ABE-3.pdf",
+      "quote": "FOR STREET SLOPES GREATER THAN 30%, THE SIDEWALK MAY BE REQUIRED TO BE STEPPED AND FOLLOW STAIRWAY REQUIREMENTS.",
+      "applicability": "local agency standard",
+      "confidence": "primary-source-checked"
+    },
+    {
+      "id": "sidewalk-steep-rough-finish-sf",
+      "topic": "steep sidewalks",
+      "value": 10,
+      "unit": "%",
+      "metricValue": 0.1,
+      "condition": "Sidewalk grade above which a rougher non-skid finish is required (wood float lifted straight up), instead of the ordinary transverse bristle-brush finish. No scoring pattern is specified for steep walks",
+      "source": "SF Public Works Standard Specifications, Part 2 Streets and Highways (current edition linked from sfpublicworks.org/node/21833; undated scan; cited as current by PW Order 200,405)",
+      "section": "204.06 Finishing",
+      "url": "https://sfpublicworks.org/sites/default/files/Part2-StreetsAndHighways.pdf",
+      "quote": "On grades over 10 percent a rougher surface will be required.",
+      "applicability": "local agency standard",
+      "confidence": "primary-source-checked"
+    },
+    {
+      "id": "minor-sidewalk-encroachment-limits-sf",
+      "topic": "sidewalk encroachments",
+      "value": {
+        "areaShareMax": 10,
+        "widthShareMax": 25
+      },
+      "unit": "%",
+      "metricValue": {
+        "areaShareMax": 0.1,
+        "widthShareMax": 0.25
+      },
+      "condition": "Private frontage structures in the public sidewalk (fences, retaining walls, steps or stairways, ramped/warped driveways, level landings, sub-sidewalk basements and hatches, raised planters, railings) need a Minor Sidewalk Encroachment permit recorded against the property and may cover at most 10% of the sidewalk area fronting the lot and 25% of the sidewalk width; the Director may waive. A 6 ft accessible throughway must remain (narrower case by case)",
+      "source": "San Francisco Public Works Code Sec. 723.2(a)-(b)(1), as amended by Ordinance No. 117-25 (finally passed 2025-07-15)",
+      "section": "Sec. 723.2(b)(1) General",
+      "url": "https://sfbos.org/sites/default/files/o0117-25.pdf",
+      "quote": "shall not occupy more than 10% of the area of the sidewalk fronting the property nor more than 25% of the width",
+      "applicability": "local agency standard",
+      "confidence": "primary-source-checked"
+    },
+    {
+      "id": "minor-sidewalk-encroachment-heights-sf",
+      "topic": "sidewalk encroachments",
+      "value": {
+        "retainingWallOrFenceUnder": 48,
+        "fenceTypicalMax": 36,
+        "planterBoxMin": 30,
+        "planterSolidBelow": 24,
+        "warpedDrivewayRailingMin": 30,
+        "throughwayClear": 72
+      },
+      "unit": "in",
+      "metricValue": {
+        "retainingWallOrFenceUnder": 1.219,
+        "fenceTypicalMax": 0.914,
+        "planterBoxMin": 0.762,
+        "planterSolidBelow": 0.61,
+        "warpedDrivewayRailingMin": 0.762,
+        "throughwayClear": 1.829
+      },
+      "condition": "Minor encroachments in the sidewalk: low fences and retaining walls under 4 ft; fences over 3 ft typically inconsistent with 723.2, up to 3 ft case by case; planter boxes at least 30 in high and solid within 24 in of the ground (cane-detectable); diverters or railings at warped driveways at least 30 in (the permit form says 2'6\" planter boxes or guard rails at ALL warped driveways); level landings and sidewalk grading per ABE plans; 6 ft unobstructed throughway",
+      "source": "SF Public Works, Minor Encroachment Permit page (sfpublicworks.org/node/35276, posted 2025-02-21) and Application for Minor Sidewalk Encroachment Permit (rev. 2025-01-30)",
+      "section": "Examples; Design Guidelines 1-5",
+      "url": "https://sfpublicworks.org/node/35276",
+      "quote": "Planter boxes must be at least 30 inches high and must be solid within 24 inches of the ground.",
+      "applicability": "local agency standard",
+      "confidence": "primary-source-checked"
+    },
+    {
+      "id": "front-setback-stairs-fences-sf",
+      "topic": "front setback",
+      "value": {
+        "stepsAboveGradeMax": 3,
+        "railingAboveSurfaceMax": 3.5,
+        "fenceMax": 3,
+        "openGrilleMax": 6,
+        "stairWidthShareMax": 0.667
+      },
+      "unit": "ft (share dimensionless)",
+      "metricValue": {
+        "stepsAboveGradeMax": 0.914,
+        "railingAboveSurfaceMax": 1.067,
+        "fenceMax": 0.914,
+        "openGrilleMax": 1.829,
+        "stairWidthShareMax": 0.667
+      },
+      "condition": "Permitted in a required front setback: steps up to 3 ft above grade; uncovered stairways and landings up to the first floor of occupancy, together no more than 2/3 of the buildable lot width along the front wall; railings up to 3 ft 6 in above any permitted step, landing or porch; solid fences up to 3 ft; decorative railings/grilles (not wire mesh) at least 75% open, up to 6 ft; retaining walls that keep approximately the pre-construction grade. Text as enacted 2011",
+      "source": "San Francisco Planning Code Sec. 136(c)(13)-(17), text in Ordinance No. 63-11 (2011)",
+      "section": "Sec. 136(c)(13), (14), (15), (16), (17)",
+      "url": "https://www.sfbos.org/ftp/uploadedfiles/bdsupvrs/ordinances11/o0063-11.pdf",
+      "quote": "Steps of any type not more than three feet above grade, and uncovered stairways and landings not extending higher than the floor level",
+      "applicability": "local agency standard",
+      "confidence": "primary-source-checked"
+    },
+    {
+      "id": "garage-door-width-sf-rdg",
+      "topic": "driveways",
+      "value": {
+        "typicalMin": 8,
+        "typicalMax": 12,
+        "pairedDoorEach": 8,
+        "pairedDoorGapMin": 1,
+        "redZoneEachSide": 2
+      },
+      "unit": "ft",
+      "metricValue": {
+        "typicalMin": 2.438,
+        "typicalMax": 3.658,
+        "pairedDoorEach": 2.438,
+        "pairedDoorGapMin": 0.305,
+        "redZoneEachSide": 0.61
+      },
+      "condition": "Residential garage doors in most SF neighbourhoods are 8-12 ft wide; two ~8 ft doors with at least 1 ft between preferred to one 16 ft door; standard curb cut 10 ft; a 2 ft red zone may be painted each side of a curb cut (costs a space where curbside length is under 14 ft). Typical lot/building width 25 ft",
+      "source": "San Francisco Planning Department, Residential Design Guidelines (adopted 2003-12-04)",
+      "section": "Garage Door Widths p. 36; Curb Cuts p. 37",
+      "url": "https://default.sfplanning.org/publications_reports/residential_design_guidelines.pdf",
+      "quote": "the width of the garage doors is between eight and twelve feet",
+      "applicability": "guidance",
+      "confidence": "primary-source-checked"
+    },
+    {
+      "id": "exterior-door-landing-drop-dwelling",
+      "topic": "step at a dwelling entrance",
+      "value": {
+        "dwellingDropMax": 7.75,
+        "otherDropMax": 7,
+        "exteriorLandingSlopeMax": 0.25
+      },
+      "unit": "in (slope in/ft)",
+      "metricValue": {
+        "dwellingDropMax": 0.197,
+        "otherDropMax": 0.178,
+        "exteriorLandingSlopeMax": 0.0208
+      },
+      "condition": "A floor or landing on each side of every door, level except exterior landings (2% max). At exterior doors of individual dwelling units in R-2/R-3 not required to be adaptable or accessible, the outside landing may sit up to 7-3/4 in below the inside floor (one riser) and the door may swing over either landing; F/H/R-2/S exterior doors up to 7 in if the door does not swing over the landing. This is why an SF house door sits one step above its stoop landing",
+      "source": "2025 California Building Code (Title 24 Part 2), as reproduced in the Division of the State Architect 2025 California Standards for Accessible Design Guide (effective 2026-01-01)",
+      "section": "1010.1.4 Floor elevation, Exceptions 2 and 3 (1010.1.5 in the 2022 CBC)",
+      "url": "https://www.corada.com/documents/2025CBCPG/1010-1-5-floor-elevation",
+      "quote": "not more than 7 ¾ inches (197 mm) below the landing on the egress side of the door",
+      "applicability": "binding statewide",
+      "confidence": "primary-source-checked"
+    },
+    {
+      "id": "guard-required-drop",
+      "topic": "guards",
+      "value": {
+        "dropTrigger": 30,
+        "horizontalZone": 36
+      },
+      "unit": "in",
+      "metricValue": {
+        "dropTrigger": 0.762,
+        "horizontalZone": 0.914
+      },
+      "condition": "Guards are required along open-sided walking surfaces, stairs, ramps and landings more than 30 in above the floor or grade below at any point within 36 in horizontally of the open edge: e.g. a stoop landing, a raised front terrace or the top of a retaining wall beside a hill sidewalk",
+      "source": "2025 California Building Code (Title 24 Part 2), as reproduced in the Division of the State Architect 2025 California Standards for Accessible Design Guide (effective 2026-01-01)",
+      "section": "1015.2 Where required",
+      "url": "https://www.corada.com/documents/2025CBCPG/1015-2-where-required",
+      "quote": "located more than 30 inches (762 mm) measured vertically to the floor or grade below",
+      "applicability": "binding statewide",
+      "confidence": "primary-source-checked"
+    },
+    {
+      "id": "dwelling-stair-crc",
+      "topic": "step at a dwelling entrance",
+      "value": {
+        "riserMax": 7.75,
+        "treadMin": 10,
+        "nosingMin": 0.75,
+        "nosingMax": 1.25,
+        "uniformityTolerance": 0.375,
+        "widthMin": 36,
+        "headroomMin": 80,
+        "landingDepthMin": 36,
+        "flightRiseMax": 147
+      },
+      "unit": "in",
+      "metricValue": {
+        "riserMax": 0.197,
+        "treadMin": 0.254,
+        "nosingMin": 0.019,
+        "nosingMax": 0.032,
+        "uniformityTolerance": 0.0095,
+        "widthMin": 0.914,
+        "headroomMin": 2.032,
+        "landingDepthMin": 0.914,
+        "flightRiseMax": 3.734
+      },
+      "condition": "Stairs serving one- and two-family dwellings (CRC R311.7): riser 7-3/4 in max, tread 10 in min, nosing 3/4-1-1/4 in (not required where treads are 11 in+), 3/8 in max variation in a flight, 36 in wide, 6 ft 8 in headroom, landings 36 in deep, 147 in max rise per flight; a handrail (34-38 in) only where a flight has 4 or more risers. SECONDARY: city job aid written for the 2016 codes; numbers not re-checked against the 2025 CRC text. The frontage planner reads only its landing depth and flight rise; the flight rise (147 in) is the 2016 job aid's and differs from the 151 in the 2022 and 2025 CRC are reported to give: recheck against the official CRC R311.7.3 text before a stair taller than 147 in is drawn",
+      "source": "City of Carmel-by-the-Sea Building Safety Division, Construction Job Aid 3 'Basic Stairs' (2016 CBC/CRC)",
+      "section": "Stairway Design Requirements table (CBC 1011 / CRC R311)",
+      "url": "https://ci.carmel.ca.us/sites/main/files/file-attachments/job_aid_03_basic_stairs.pdf",
+      "quote": "Residential 36” min. 80” Min. 7 ¾”max. 10” min.",
+      "applicability": "binding statewide",
+      "confidence": "secondary"
+    },
+    {
+      "id": "dwelling-stair-guard-crc",
+      "topic": "step at a dwelling entrance",
+      "value": {
+        "riserMax": 7.75,
+        "treadMin": 10,
+        "variationMax": 0.375,
+        "widthMin": 36,
+        "handrailProjectionMax": 4.5,
+        "stringerTrimProjectionMax": 1.5,
+        "handrailRisersMin": 4,
+        "handrailHeightMin": 34,
+        "handrailHeightMax": 38,
+        "guardDropTrigger": 30,
+        "guardHeightMin": 42,
+        "guardAsHandrailHeightMin": 34,
+        "guardAsHandrailHeightMax": 38,
+        "guardOpeningSphere": 4,
+        "stairTriangleSphere": 6
+      },
+      "unit": "in (handrailRisersMin: risers)",
+      "metricValue": {
+        "riserMax": 0.1968,
+        "treadMin": 0.254,
+        "variationMax": 0.0095,
+        "widthMin": 0.9144,
+        "handrailProjectionMax": 0.1143,
+        "stringerTrimProjectionMax": 0.0381,
+        "handrailRisersMin": 4,
+        "handrailHeightMin": 0.8636,
+        "handrailHeightMax": 0.9652,
+        "guardDropTrigger": 0.762,
+        "guardHeightMin": 1.0668,
+        "guardAsHandrailHeightMin": 0.8636,
+        "guardAsHandrailHeightMax": 0.9652,
+        "guardOpeningSphere": 0.1016,
+        "stairTriangleSphere": 0.1524
+      },
+      "condition": "Stairs, landings and porches of one- and two-family dwellings (2025 CRC): risers 7-3/4 in max, treads 10 in min, 3/8 in max variation within a flight, 36 in wide (handrails may project 4-1/2 in, stringers and trim 1-1/2 in into it); a handrail 34-38 in above the nosings, continuous, where a flight has 4 or more risers; a guard where a walking surface is more than 30 in above grade, 42 in high, or 34-38 in where the guard on an open stair side is also its handrail; openings pass no 4 in sphere, the riser-tread-rail triangle no 6 in sphere. SECONDARY: a city building division's handout of the 2025 CRC; the official CRC R311.7 and R312 text was not reachable (codes.iccsafe.org answers 403). Other California building departments' CRC handouts found in a web search (Dublin, Alameda, Santa Barbara; not read in full) give the same 42 in guard; 36 in is the national model code's (IRC R312.1.2) dwelling guard",
+      "source": "City of South San Francisco, Economic and Community Development, Building Division, 'Stair/Porch Repair, One and Two Family Residences, 2025 California Residential Code' (handout)",
+      "section": "Guardrails; Stairways; Handrails",
+      "url": "https://www.ssfca.gov/files/assets/public/v/1/economic-amp-community-development/documents/building/2025-stair-porch-repair.pdf",
+      "quote": "The steps shall not be more than 7 ¾\" tall. The tread shall not be less than 10\" in depth.",
+      "applicability": "binding statewide",
+      "confidence": "secondary"
+    },
+    {
+      "id": "guard-height-cbc-1015",
+      "topic": "guards",
+      "value": {
+        "min": 42,
+        "dwellingStairSideMin": 34,
+        "guardAsHandrailMin": 34,
+        "guardAsHandrailMax": 38
+      },
+      "unit": "in",
+      "metricValue": {
+        "min": 1.0668,
+        "dwellingStairSideMin": 0.8636,
+        "guardAsHandrailMin": 0.8636,
+        "guardAsHandrailMax": 0.9652
+      },
+      "condition": "Required guards (CBC 1015.3) 42 in high; in Group R-3 and within R-2 dwelling units, guards on the open sides of stairs may be 34 in, and a guard that is also the handrail 34-38 in. The frontage planner uses 42 in for buildings of 3 or more units (CBC occupancies); the candidate row `guard-height` (same source) is renamed to this id. SECONDARY per the frontage design (decision 2): the State Architect's guide reproduces the code; the official CBC text was not reachable",
+      "source": "2025 California Building Code (Title 24 Part 2), as reproduced in the Division of the State Architect 2025 California Standards for Accessible Design Guide (effective 2026-01-01)",
+      "section": "1015.3 Height",
+      "url": "https://www.corada.com/documents/2025CBCPG/1015-3-height",
+      "quote": "Required guards shall not be less than 42 inches (1067 mm) high",
+      "applicability": "binding statewide",
+      "confidence": "secondary"
+    },
+    {
+      "id": "stair-bottom-riser-sloped-walk",
+      "topic": "step at a public entrance",
+      "value": {
+        "slopeAcrossWidthMax": "1:12",
+        "markingStripeMin": 1,
+        "markingStripeMax": 2
+      },
+      "unit": "ratio; in",
+      "metricValue": {
+        "slopeAcrossWidthMax": 0.0833,
+        "markingStripeMin": 0.0254,
+        "markingStripeMax": 0.0508
+      },
+      "condition": "Where the bottom (or top) riser of a stair adjoins a sloping public way, walkway or driveway with an established grade that serves as the landing, that riser may be reduced along the slope to under 4 in, the variation limited to 1 unit vertical in 12 horizontal of the stair width; its nosing carries a distinctive marking stripe 1-2 in wide. The frontage planner's stair foot on a sloping walk. SECONDARY: a reproduction of the 2025 CBC, to be checked against the official text",
+      "source": "2025 California Building Code (Title 24 Part 2), as reproduced by gocodebook.com",
+      "section": "1011.5.4.1 Nonuniform height risers",
+      "url": "https://gocodebook.com/us/california/california-building-code/means-of-egress/egress-components-doors-stairs-and-signage/stairway-design-requirements",
+      "quote": "one unit vertical in 12 units horizontal",
+      "applicability": "binding statewide",
+      "confidence": "secondary"
+    },
+    {
+      "id": "stair-dwelling-riser-tread-cbc",
+      "topic": "step at a dwelling entrance",
+      "value": {
+        "riserMax": 7.75,
+        "treadMin": 10
+      },
+      "unit": "in",
+      "metricValue": {
+        "riserMax": 0.1968,
+        "treadMin": 0.254
+      },
+      "condition": "Group R-3, and within Group R-2 dwelling units not required to be accessible (CBC 1011.5.2 Exception 3): riser 7-3/4 in max, tread 10 in min (a 3/4-1-1/4 in nosing where the tread is under 11 in). The same bounds as the CRC dwelling stair. SECONDARY: a reproduction of the 2025 CBC",
+      "source": "2025 California Building Code (Title 24 Part 2), as reproduced by gocodebook.com",
+      "section": "1011.5.2 Exception 3",
+      "url": "https://gocodebook.com/us/california/california-building-code/means-of-egress/egress-components-doors-stairs-and-signage/stairway-design-requirements",
+      "quote": "the maximum riser height shall be 7 3/4 inches (197 mm)",
+      "applicability": "binding statewide",
+      "confidence": "secondary"
+    },
+    {
+      "id": "garage-floor-slope-to-door",
+      "topic": "driveways",
+      "value": "sloped to a drain or toward the main vehicle entry doorway",
+      "unit": "qualitative",
+      "metricValue": null,
+      "condition": "A garage's parking floor slopes to a drain or toward its main vehicle door, so the visible sill is the slab's low point. Qualitative: the code gives no slope. SECONDARY: a reproduction of the 2025 CRC",
+      "source": "2025 California Residential Code (Title 24 Part 2.5), as reproduced by gocodebook.com",
+      "section": "R317.1 Floor surface",
+      "url": "https://gocodebook.com/library/us/ca/ca-residential-code/chapter-3-building-planning/section-r317-garages-and-carports",
+      "quote": "shall be sloped to facilitate the movement of liquids to a drain or toward the main vehicle entry doorway",
+      "applicability": "binding statewide",
+      "confidence": "secondary"
+    },
+    {
+      "id": "area-well-size",
+      "topic": "areaways",
+      "value": {
+        "areaMin": 9,
+        "projectionMin": 36,
+        "widthMin": 36,
+        "ladderDepthAbove": 44,
+        "ladderEncroachMax": 6
+      },
+      "unit": "sq ft (areaMin); in",
+      "metricValue": {
+        "areaMin": 0.84,
+        "projectionMin": 0.9144,
+        "widthMin": 0.9144,
+        "ladderDepthAbove": 1.1176,
+        "ladderEncroachMax": 0.1524
+      },
+      "condition": "An area well at an emergency escape opening: 9 sq ft min with a horizontal projection and width of 36 in min; a permanently fixed ladder or steps where it is more than 44 in deep, which may encroach 6 in into it. The frontage planner draws an areaway only where OSM or the survey records one, at this size. SECONDARY: a reproduction of the 2025 CBC",
+      "source": "2025 California Building Code (Title 24 Part 2), as reproduced by gocodebook.com",
+      "section": "1031.5.1 Minimum size (and Exception); 1031.5.2 Ladders or steps",
+      "url": "https://gocodebook.com/library/us/ca/ca-building-code/chapter-10-means-of-egress/section-1031-emergency-escape-and-rescue",
+      "quote": "The minimum horizontal area of the area well shall be 9 square feet (0.84 m²)",
+      "applicability": "binding statewide",
+      "confidence": "secondary"
+    },
+    {
+      "id": "garage-structure-in-setback-steep-sf",
+      "topic": "driveways",
+      "value": {
+        "standardCutAtStreet": 7,
+        "transitionEachSide": 1.5
+      },
+      "unit": "ft",
+      "metricValue": {
+        "standardCutAtStreet": 2.1336,
+        "transitionEachSide": 0.4572
+      },
+      "condition": "Garages should not project from the front facade, but new garage structures in the front setback of steeply sloping lots, or in retaining walls, may be appropriate; a cut wider than standard must show special circumstances such as a severe lateral slope or a grade change in the front setback (a review trigger, not a dimension). The Department's standard curb cut: 7 ft across at street level with an 18 in transition each side (Zoning Administrator Bulletin 2), the same 10 ft as Standard Plan 87,171. No driveway slope is given",
+      "source": "San Francisco Planning Department, Guidelines for Adding Garages and Curb Cuts to Existing Buildings",
+      "section": "pp. 4-8; footnote 5",
+      "url": "https://default.sfplanning.org/publications_reports/Guidelines_for_Adding_Garages_and_Curb%20Cuts.pdf",
+      "quote": "new garage structures in the front yard setback of steeply sloping lots or in retaining walls may be appropriate",
+      "applicability": "guidance",
+      "confidence": "primary-source-checked"
+    },
+    {
+      "id": "warped-driveway-encroachment-sf",
+      "topic": "sidewalk encroachments",
+      "value": {
+        "railOrDiverterMin": 30
+      },
+      "unit": "in",
+      "metricValue": {
+        "railOrDiverterMin": 0.762
+      },
+      "condition": "A driveway or accessible entrance whose sidewalk is warped off the standard slope ('nonstandard sidewalk slopes') is a Minor Sidewalk Encroachment: its diverters or railings are at least 30 in high (some diverter designs higher), within the 10 % area and 25 % width shares and the 6 ft throughway of `minor-sidewalk-encroachment-limits-sf`. No warp slope is published: a warp is drawn only where the survey measures one",
+      "source": "SF Public Works, Minor Sidewalk Encroachment Permit page (sfpublicworks.org/node/35276)",
+      "section": "Examples of minor encroachments; Design guidelines",
+      "url": "https://sfpublicworks.org/node/35276",
+      "quote": "Diverters or railings for warped driveways must be a minimum of 30 inches high.",
+      "applicability": "local agency standard",
+      "confidence": "primary-source-checked"
+    },
+    {
+      "id": "sidewalk-repair-by-lot-sf",
+      "topic": "sidewalk paving",
+      "value": "the owner of each lot keeps and repairs the sidewalk fronting it",
+      "unit": "qualitative",
+      "metricValue": null,
+      "condition": "Property owners maintain and repair the sidewalk next to their property (California Streets and Highways Code 5610, SF Public Works Code 706, Public Works Order 177,525), so the walk's pours, ages and repairs change at lot lines. Replaces the unverified `sidewalk-maintenance-by-lot`. The repair extent within a lot and the tones are not given (held)",
+      "source": "SF Public Works, 'Your responsibility for the sidewalk' (sfpublicworks.org/node/35273)",
+      "section": "Sidewalk repair responsibility",
+      "url": "https://sfpublicworks.org/node/35273",
+      "quote": "property owners must keep the sidewalk next to their property in good condition and repair it when it's damaged",
+      "applicability": "local agency standard",
+      "confidence": "primary-source-checked"
+    },
+    {
+      "id": "driveway-construction-sf-87171",
+      "topic": "driveways",
+      "value": {
+        "walkBesideDriveSlope": 0.2
+      },
+      "unit": "in/ft",
+      "metricValue": {
+        "walkBesideDriveSlope": 0.01667
+      },
+      "condition": "Section A-A of the SF standard driveway: the sidewalk beside and adjacent to the driveway keeps a slope of 1/5 in per ft and conforms to the flag line of the existing sidewalk (the walk is not dished across the drive). The plan has no steep-street rule. The cut's width, lip, apron, flares, full curb and curb replacement are in `driveway-width-sf` and `driveway-apron-sf` (the same plan)",
+      "source": "SF Public Works Standard Plan 87,171 Driveway Construction (rev. 2012-12-10)",
+      "section": "Section A-A",
+      "url": "https://sfpublicworks.org/sites/default/files/DPW%20updated%20standard%20driveway%20plan.pdf",
+      "quote": "SLOPE 1/5\" PER FOOT",
+      "applicability": "local agency standard",
+      "confidence": "primary-source-checked"
     }
   ]
 }

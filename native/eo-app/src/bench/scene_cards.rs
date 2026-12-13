@@ -356,6 +356,8 @@ fn character(world: &World, io_lib: Option<&eo_agents::library::Library>, args: 
             let eye = pivot - f3 * d * el.cos() + DVec3::Y * d * el.sin() + right * on_foot::SHOULDER;
             let cam = Camera { far: args.far, fov_y_deg: on_foot::WALK_FOV as f32, ..Camera::new(eye.as_vec3(), yaw_of(f3.as_vec3()), -el as f32, aspect) };
             let (speed, phase) = if i == 1 { (eo_player::tuning::speed::WALK_MPS, 0.3) } else { (0.0, 0.0) };
+            // (`--player-stance`) card 7's standing and stopped bodies each draw their own stance.
+            eo_agents::motion::set_player_stance_n(7_000 + i as u64);
             let body = io_lib.and_then(|l| eo_agents::feed::player_body(l, feet.to_array(), face.x.atan2(face.y), speed, phase, 0.0));
             let what = format!(
                 "a third-person character on The Embarcadero's footway {} the Ferry Building, facing the road, {} ({back} m from the kerb edge, {:.1} m from the centreline), the on-foot camera rig behind it: boom {d:.2} m at {:.1} degrees over the pivot ({} m), shoulder {} m, lens {} degrees",

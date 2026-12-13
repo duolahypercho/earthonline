@@ -43,6 +43,18 @@ pub struct Row {
     pub trees: usize,
     /// The raw list names it covers.
     pub names: Vec<String>,
+    /// The leaf as the row's sources describe it (None: the row has none).
+    #[serde(default)]
+    pub leaf: Option<Leaf>,
+}
+
+/// A row's leaf (the table's `leaf`; only what the generator reads).
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Leaf {
+    /// The blade's length, shortest and longest (cm), as the row's sources give it (either may be
+    /// missing).
+    pub length_cm: Option<[Option<f64>; 2]>,
 }
 
 /// A cultivar whose habit differs from its row's.
@@ -131,6 +143,13 @@ impl SpeciesTable {
     pub fn archetype(&self, raw: &str) -> Option<&str> {
         let (row, cv) = self.of_name(raw)?;
         Some(cv.and_then(|c| c.archetype.as_deref()).unwrap_or(&row.archetype))
+    }
+
+    /// (`--arbor-fit`) The longest leaf (metres) of the row keyed `key` (its taxon, "Platanus x
+    /// hispanica"), where the row gives one.
+    pub fn longest_leaf_m(&self, key: &str) -> Option<f64> {
+        let l = self.rows.iter().find(|r| r.key == key)?.leaf.as_ref()?.length_cm?;
+        l[1].filter(|v| v.is_finite() && *v > 0.0).map(|v| v / 100.0)
     }
 
     /// (`--allometry-fix`) The crown-over-height range of a raw name's archetype, where it has one.

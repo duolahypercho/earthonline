@@ -864,7 +864,7 @@ impl LiquidGpu {
         let ocean_bay = (OCEAN_X_BAY_1TO1 * gs) as f32;
         let ocean_pac = (OCEAN_X_PACIFIC_1TO1 * gs) as f32;
         let bed_mod = [cx.rem_euclid(GRID as i32), cz.rem_euclid(GRID as i32), i32::from(run_micro), 0];
-        let sea_y = provider.sea_level_y();
+        let sea_y = provider.sea_level_y() + eo_water::tide::offset_m() as f32; // (`--real-tide`, WA2) the still water at the tide's level
 
         for s in 0..substeps {
             let t_now = (st.sim_time + s as f64 * sub_dt as f64) as f32;

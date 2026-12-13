@@ -12,6 +12,16 @@ use serde_json::Value;
 /// `packAppearance` (exactly, as f32: every field is a quantised value).
 #[test]
 fn kit_appearance_matches_the_js() {
+    // the kit switches below are process-wide: the tests after this one plan with their own
+    struct Restore(bool, bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            eo_kit::typology::unpin();
+            eo_kit::archetypes::stucco_row::set_storey_heights(self.0);
+            eo_kit::elevation::set_real_doors(self.1);
+        }
+    }
+    let _restore = Restore(eo_kit::archetypes::stucco_row::storey_heights(), eo_kit::elevation::real_doors());
     eo_data::groundscale::pin(1.0); // the JS game this compares with is 1:1
     eo_kit::typology::pin(false); // ... and draws the port's one window module per archetype
     // ... and has neither the measured stucco storeys nor the standard door leaves

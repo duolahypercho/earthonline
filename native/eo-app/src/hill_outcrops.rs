@@ -15,12 +15,16 @@ const SOURCE: &[u8] = include_bytes!("hill_outcrops.rs");
 
 /// Place the hills' pieces again on the drawn ground, on a thread of their own.
 pub fn spawn(g: ElevationGrid, root: PathBuf, sw: Option<Arc<StreetWorld>>) {
+    // (`--streetscape`) the paving read from the street world's far-surface view
+    // (eo-street `StreetWorld::far_surface_world`): the fast default builder's surface, not a
+    // city-wide `eo-streetscape` tile solve, unless `--streetscape-far-lod` (off: the world itself).
+    let far_sw = sw.as_ref().map(|s| s.far_surface_world());
     std::thread::spawn(move || {
         let ground = |x: f64, z: f64| {
             let grid_y = g.sample(x, z);
             let raw = eo_data::detail_ground::height(x, z).or(grid_y)?;
-            if let Some(sw) = sw.as_deref() {
-                if sw.buildings.contains(x, z) || sw.paved_at(x, z).is_some() {
+            if let (Some(sw), Some(far_sw)) = (sw.as_deref(), far_sw.as_deref()) {
+                if sw.buildings.contains(x, z) || far_sw.paved_at(x, z).is_some() {
                     return None;
                 }
                 // Exclude street-carved hillside cuts (e.g. Twin Peaks Blvd) where
@@ -33,7 +37,7 @@ pub fn spawn(g: ElevationGrid, root: PathBuf, sw: Option<Arc<StreetWorld>>) {
                     (6.0, 6.0), (-6.0, 6.0), (6.0, -6.0), (-6.0, -6.0),
                 ]
                 .into_iter()
-                .any(|(dx, dz)| sw.paved_at(x + dx, z + dz).is_some());
+                .any(|(dx, dz)| far_sw.paved_at(x + dx, z + dz).is_some());
                 if near_road {
                     let carpet = sw.carpet_y(x, z);
                     if (raw - carpet) > 0.45 || grid_y.is_some_and(|gy| (gy - carpet) > 0.45) {
@@ -74,6 +78,11 @@ fn tag(root: &Path, sw: Option<&StreetWorld>) -> String {
     t.str(eo_street::STREET_PORT_VERSION);
     t.str(eo_street::STREET_SOURCE_HASH);
     t.str(&sw.o.structures_tag());
+    // (`--streetscape-far-lod`) the paving read is the streetscape world's own, not the far view's
+    // (off, or without `--streetscape`: the key as before)
+    if sw.o.streetscape && eo_street::options::streetscape_far_lod() {
+        t.str("streetscape-far-lod-v1");
+    }
     t.str(&eo_street::grounding::cache_tag());
     t.str(&eo_street::street_dress::cache_tag());
     t.bytes(&[sw.o.pavement_repairs as u8]);

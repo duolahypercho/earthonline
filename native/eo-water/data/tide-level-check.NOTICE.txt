@@ -1,0 +1,12 @@
+tide-level-check.txt - predicted high and low waters at San Francisco, the 15th of each month of 2025
+
+Source: NOAA National Ocean Service, Center for Operational Oceanographic
+Products and Services (CO-OPS): station 9414290 San Francisco, CA, high/low
+water predictions above MSL, times in GMT, from the API
+https://api.tidesandcurrents.noaa.gov/ (datagetter product=predictions
+interval=hilo datum=MSL).
+Licence: public domain (a work of the United States Government, 17 U.S.C. 105).
+Retrieved: 2026-12-09
+
+Used only as the test truth for eo-water tide.rs, which computes the water
+level from the station's harmonics (tide-level.json).

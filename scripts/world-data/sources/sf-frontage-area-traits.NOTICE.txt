@@ -1,0 +1,16 @@
+sf-frontage-area-traits.json - frontage traits stated by the source documents of San Francisco's historic districts and context statements
+
+Compiled for this repository (2026-12-09) from San Francisco Planning
+Department documents; each trait names its document:
+- Historic Preservation Commission Case Report, Article 10 Landmark District
+  Nomination and Initiation, Duboce Park Landmark District (Case No.
+  2011.0683L), hearing date 2012-12-05,
+  https://commissions.sfplanning.org/hpcpackets/2011.0683L.pdf
+- Sunset District Residential Builders, 1925-1950, Historic Context Statement
+  (2013-04-03),
+  https://default.sfplanning.org/Preservation/sunset_survey/Adopted_SunsetHCS.pdf
+Licence: Apache-2.0 (this table), as the repository; each document stays the
+Planning Department's.
+
+Read by: native/eo-kit/examples/frontage_survey.rs (areas), which builds
+public/data/sf/sf-frontage-areas-v1.json.gz.

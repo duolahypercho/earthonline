@@ -68,6 +68,39 @@ pub fn basin_size(w: &PropsWorld, walk: f64) -> [f64; 2] {
     size
 }
 
+/// Whether ribbon `e` is an SF commercial/arterial corridor whose sidewalk street trees
+/// carry flush cast-iron tree grates inside square sidewalk tree basins (`valencia_18th`
+/// Pin ④, `market_vanness` Pin ③).
+pub fn is_commercial_grate_corridor(w: &PropsWorld, e: &Entry, walk_surveyed_m: f64) -> bool {
+    let seg = w.segment_of(e);
+    let named_corridor = matches!(
+        seg.street_name.as_str(),
+        "Valencia Street"
+            | "Market Street"
+            | "Mission Street"
+            | "Octavia Boulevard"
+            | "Polk Street"
+            | "Castro Street"
+            | "Fillmore Street"
+            | "Haight Street"
+            | "Hayes Street"
+            | "Grant Avenue"
+            | "Columbus Avenue"
+            | "Chestnut Street"
+            | "Union Street"
+            | "Irving Street"
+            | "Clement Street"
+            | "Geary Boulevard"
+            | "Van Ness Avenue"
+            | "24th Street"
+            | "18th Street"
+            | "16th Street"
+            | "Fell Street"
+            | "Oak Street"
+    );
+    named_corridor || (e.class_rank >= 2 && walk_surveyed_m >= w.std.tree_basin[0][0])
+}
+
 /// The basins of the trees and palms in `props` that stand on a footway of ribbon `e`.
 pub fn entry_basins(w: &PropsWorld, e: &Entry, props: &[Prop], out: &mut Vec<Prop>) {
     let o = &w.street.o;
@@ -89,7 +122,8 @@ pub fn entry_basins(w: &PropsWorld, e: &Entry, props: &[Prop], out: &mut Vec<Pro
         if !(walk > 0.0) || off < e.half || off > e.half + walk {
             continue;
         }
-        let [across, along] = basin_size(w, walk / scale);
+        let walk_surveyed = walk / scale;
+        let [across, along] = basin_size(w, walk_surveyed);
         let f = station_at(e, s, false);
         let side = if k == 0 { 1.0 } else { -1.0 };
         // clear of the kerb: the basin starts no nearer the street than the curb's back.
@@ -119,5 +153,21 @@ pub fn entry_basins(w: &PropsWorld, e: &Entry, props: &[Prop], out: &mut Vec<Pro
             variant: encode(slope, trunk_x),
             live: Live::None,
         });
+        // Under `--streetscape`, seat a flush cast-iron tree grate inside commercial corridor
+        // tree basins (`valencia_18th` Pin ④, `market_vanness` Pin ③), sized strictly from
+        // `street-tree-basin-sf` (`[across, along]`) relative to `TREE_GRATE_RADIUS_M`.
+        if o.streetscape && is_commercial_grate_corridor(w, e, walk_surveyed) {
+            let grate_d = 2.0 * crate::embarcadero_props::TREE_GRATE_RADIUS_M;
+            let sx = ((across * 0.92) / grate_d).clamp(0.45, 0.95) as f32;
+            let sz = ((along * 0.92) / grate_d).clamp(0.45, 0.95) as f32;
+            out.push(Prop {
+                model: Model::EmbarcaderoTreeGrate,
+                pos: [cx, y + 0.004, cz],
+                yaw,
+                scale: [sx, 1.0, sz],
+                variant: 0,
+                live: Live::None,
+            });
+        }
     }
 }

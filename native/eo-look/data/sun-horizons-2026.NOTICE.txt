@@ -1,0 +1,9 @@
+sun-horizons-2026.json: apparent topocentric azimuth and elevation of the Sun
+from the JPL Horizons On-Line Ephemeris System (Solar System Dynamics Group,
+Jet Propulsion Laboratory), API https://ssd.jpl.nasa.gov/api/horizons.api,
+COMMAND 10, CENTER coord@399, COORD_TYPE GEODETIC, QUANTITIES 4,20,
+TIME_TYPE UT, ANG_FORMAT DEG, EXTRA_PREC YES, APPARENT AIRLESS or REFRACTED.
+Fetched 2026-12-09. Raw responses: engine-loop/refs/light/horizons (local).
+Licence: United States government work (NASA/JPL), public domain; JPL asks
+for credit to the Solar System Dynamics Group.
+Used only as the test truth for eo-look ephemeris.rs (plan step LI1.7).

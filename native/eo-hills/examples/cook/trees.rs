@@ -57,11 +57,11 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 /// The grid's cell (m).
-const CELL: f64 = 1.0;
+pub(crate) const CELL: f64 = 1.0;
 /// The box round an area's rings (m): inside the 30 m the fetch adds.
 const BOX_MARGIN_M: f64 = 24.0;
 const R_MERC: f64 = 6378137.0;
-const MIN_RAISED_M: f64 = 2.0;
+pub(crate) const MIN_RAISED_M: f64 = 2.0;
 const MIN_TREE_M: f64 = 3.0;
 const MIN_CROWN_M2: f64 = 4.0;
 const CROWN_BASE_FRACTION: f64 = 0.3;
@@ -76,21 +76,21 @@ const MAX_TREE_M: f64 = 60.0;
 /// with no ground return round it before the grid's is taken (m).
 const GROUND_TRUST_M: f64 = 2.0;
 /// The share of a cell's returns that must not be the last of their pulse (the pilot's).
-const VEG_SHARE: f64 = 0.25;
+pub(crate) const VEG_SHARE: f64 = 0.25;
 /// Vegetation cells a vegetation cell needs in its 3 x 3 (itself included).
-const VEG_COMPANY: usize = 5;
+pub(crate) const VEG_COMPANY: usize = 5;
 /// Cells this near a footprint are not vegetation (eaves, walls).
-const FOOTPRINT_CLEAR_M: f64 = 1.0;
+pub(crate) const FOOTPRINT_CLEAR_M: f64 = 1.0;
 /// The ASPRS classes: ground, the two noise classes.
 const C_GROUND: u8 = 2;
 const C_NOISE: [u8; 2] = [7, 18];
 
 /// The 1 m grid over an area's box.
-struct Grid {
+pub(crate) struct Grid {
     x0: f64,
     z0: f64,
-    w: usize,
-    h: usize,
+    pub(crate) w: usize,
+    pub(crate) h: usize,
 }
 
 impl Grid {
@@ -98,7 +98,7 @@ impl Grid {
         let (i, j) = (((x - self.x0) / CELL).floor(), ((z - self.z0) / CELL).floor());
         (i >= 0.0 && j >= 0.0 && (i as usize) < self.w && (j as usize) < self.h).then(|| j as usize * self.w + i as usize)
     }
-    fn centre(&self, k: usize) -> (f64, f64) {
+    pub(crate) fn centre(&self, k: usize) -> (f64, f64) {
         (self.x0 + ((k % self.w) as f64 + 0.5) * CELL, self.z0 + ((k / self.w) as f64 + 0.5) * CELL)
     }
     fn plan_grid(&self) -> eo_hills::raster::PlanGrid {
@@ -116,13 +116,13 @@ impl Grid {
 }
 
 /// Per-cell sums of the returns.
-struct Cells {
-    ground: Vec<f32>,
+pub(crate) struct Cells {
+    pub(crate) ground: Vec<f32>,
     /// The four highest returns, highest first.
     surface: Vec<[f32; 4]>,
     /// Returns (noise left out), and those not the last of their pulse (the
     /// beam went on through leaves).
-    hits: Vec<u16>,
+    pub(crate) hits: Vec<u16>,
     through: Vec<u16>,
     ground_hits: Vec<u16>,
 }
@@ -131,7 +131,7 @@ fn hex(b: &[u8]) -> String {
     b.iter().map(|v| format!("{v:02x}")).collect()
 }
 
-fn lidar_root() -> Result<PathBuf> {
+pub(crate) fn lidar_root() -> Result<PathBuf> {
     if let Some(v) = std::env::var_os("EO_LIDAR_DIR").filter(|v| !v.is_empty()) {
         return Ok(PathBuf::from(v));
     }
@@ -153,7 +153,7 @@ fn in_ring(r: &[[f64; 2]], x: f64, z: f64) -> bool {
 
 /// The files PROVENANCE.json lists, each checked (size, SHA-256); with the
 /// SHA-256 of the provenance file and of the digests in path order.
-fn verified_files(dir: &Path) -> Result<(serde_json::Value, Vec<PathBuf>, u64, String, String)> {
+pub(crate) fn verified_files(dir: &Path) -> Result<(serde_json::Value, Vec<PathBuf>, u64, String, String)> {
     let p = dir.join("PROVENANCE.json");
     let bytes = std::fs::read(&p).with_context(|| format!("reading {} (fetch the area with native/tools/fetch-lidar.py)", p.display()))?;
     let v: serde_json::Value = serde_json::from_slice(&bytes).with_context(|| format!("parsing {}", p.display()))?;
@@ -181,7 +181,7 @@ fn verified_files(dir: &Path) -> Result<(serde_json::Value, Vec<PathBuf>, u64, S
 }
 
 /// Read every file's points into the grid (several files at once).
-fn read_points(files: &[PathBuf], grid: &Grid, frame: &PlanFrame, classes: &mut BTreeMap<String, u64>) -> Result<(Cells, u64)> {
+pub(crate) fn read_points(files: &[PathBuf], grid: &Grid, frame: &PlanFrame, classes: &mut BTreeMap<String, u64>) -> Result<(Cells, u64)> {
     let n = grid.w * grid.h;
     let mut c = Cells { ground: vec![f32::INFINITY; n], surface: vec![[f32::NEG_INFINITY; 4]; n], hits: vec![0; n], through: vec![0; n], ground_hits: vec![0; n] };
     let (tx, rx) = std::sync::mpsc::sync_channel::<Result<Vec<(u32, f32, u8, bool)>>>(eo_hills::threads() * 2);
@@ -256,7 +256,7 @@ fn read_points(files: &[PathBuf], grid: &Grid, frame: &PlanFrame, classes: &mut 
 /// Fill the ground's holes ring by ring with the mean of their filled
 /// neighbours (a hole under a crown on a slope takes its sides' mean, not
 /// the nearest side).
-fn fill_ground(grid: &Grid, ground: &mut [f32]) {
+pub(crate) fn fill_ground(grid: &Grid, ground: &mut [f32]) {
     let mut front: Vec<usize> = (0..ground.len()).filter(|&k| !ground[k].is_finite() && grid.around(k).any(|q| ground[q].is_finite())).collect();
     let mut queued = vec![false; ground.len()];
     for &k in &front {
@@ -286,15 +286,15 @@ fn fill_ground(grid: &Grid, ground: &mut [f32]) {
     }
 }
 
-struct Found {
+pub(crate) struct Found {
     /// Crown centroid x, z, the top's height (NAVD88, the top cell's surface), the crown radius.
-    trees: Vec<(f64, f64, f64, f64)>,
-    veg: Vec<bool>,
-    chm: Vec<f64>,
+    pub(crate) trees: Vec<(f64, f64, f64, f64)>,
+    pub(crate) veg: Vec<bool>,
+    pub(crate) chm: Vec<f64>,
 }
 
 /// Vegetation, tops, crowns and trees on the grid.
-fn find_trees(grid: &Grid, c: &Cells, near_fp: &[bool]) -> Found {
+pub(crate) fn find_trees(grid: &Grid, c: &Cells, near_fp: &[bool]) -> Found {
     let n = grid.w * grid.h;
     // the highest return with two more within TOP_CLUSTER_M below it; else the lowest of the four kept
     let top = |k: usize| {
@@ -386,6 +386,70 @@ fn find_trees(grid: &Grid, c: &Cells, near_fp: &[bool]) -> Found {
     Found { trees, veg, chm }
 }
 
+/// An area's rings (its mapped greens, PROVENANCE.json `area.rings_lonlat`) on the surveyed plan.
+pub(crate) fn area_rings(prov: &serde_json::Value, frame: &PlanFrame, name: &str) -> Result<Vec<Vec<[f64; 2]>>> {
+    let rings: Vec<Vec<[f64; 2]>> = prov["area"]["rings_lonlat"]
+        .as_array()
+        .context("PROVENANCE.json: area.rings_lonlat")?
+        .iter()
+        .map(|r| r.as_array().into_iter().flatten().filter_map(|p| Some((p[0].as_f64()?, p[1].as_f64()?))).map(|(lon, lat)| frame.to_plan(lon, lat)).map(|(x, z)| [x, z]).collect::<Vec<_>>())
+        .filter(|r: &Vec<[f64; 2]>| r.len() >= 3)
+        .collect();
+    if rings.is_empty() {
+        bail!("{name}: no rings");
+    }
+    Ok(rings)
+}
+
+/// The 1 m grid over an area's rings grown by `BOX_MARGIN_M`.
+pub(crate) fn area_grid(rings: &[Vec<[f64; 2]>]) -> Grid {
+    let (mut x0, mut z0, mut x1, mut z1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+    for p in rings.iter().flatten() {
+        x0 = x0.min(p[0]);
+        z0 = z0.min(p[1]);
+        x1 = x1.max(p[0]);
+        z1 = z1.max(p[1]);
+    }
+    Grid { x0: (x0 - BOX_MARGIN_M).floor(), z0: (z0 - BOX_MARGIN_M).floor(), w: ((x1 - x0 + 2.0 * BOX_MARGIN_M) / CELL).ceil() as usize + 1, h: ((z1 - z0 + 2.0 * BOX_MARGIN_M) / CELL).ceil() as usize + 1 }
+}
+
+/// The grid's cells on or within `FOOTPRINT_CLEAR_M` of a building footprint.
+pub(crate) fn near_footprints(grid: &Grid, city: &eo_data::City) -> Vec<bool> {
+    let n = grid.w * grid.h;
+    let pg = grid.plan_grid();
+    let mut fp = vec![false; n];
+    for b in &city.buildings {
+        let ring: Vec<[f64; 2]> = b.ring.iter().map(|p| [p[0] as f64, p[1] as f64]).collect();
+        let (bx0, bx1) = ring.iter().fold((f64::MAX, f64::MIN), |a, p| (a.0.min(p[0]), a.1.max(p[0])));
+        let (bz0, bz1) = ring.iter().fold((f64::MAX, f64::MIN), |a, p| (a.0.min(p[1]), a.1.max(p[1])));
+        if bx1 < grid.x0 || bx0 > grid.x0 + grid.w as f64 * CELL || bz1 < grid.z0 || bz0 > grid.z0 + grid.h as f64 * CELL {
+            continue;
+        }
+        eo_hills::raster::fill_rings(&pg, &[ring.as_slice()], |i, j| fp[j * grid.w + i] = true);
+    }
+    let grow = (FOOTPRINT_CLEAR_M / CELL).round() as usize;
+    let mut near_fp = fp;
+    for _ in 0..grow {
+        let prev = near_fp.clone();
+        for k in 0..n {
+            if !prev[k] && grid.around(k).any(|q| prev[q]) {
+                near_fp[k] = true;
+            }
+        }
+    }
+    near_fp
+}
+
+/// The grid's cells inside the rings.
+pub(crate) fn inside_rings(grid: &Grid, rings: &[Vec<[f64; 2]>]) -> Vec<bool> {
+    let pg = grid.plan_grid();
+    let mut inside = vec![false; grid.w * grid.h];
+    for r in rings {
+        eo_hills::raster::fill_rings(&pg, &[r.as_slice()], |i, j| inside[j * grid.w + i] = true);
+    }
+    inside
+}
+
 fn write_png(path: &Path, w: usize, h: usize, rgb: &[u8]) -> Result<()> {
     let f = std::fs::File::create(path).with_context(|| format!("creating {}", path.display()))?;
     let mut e = png::Encoder::new(std::io::BufWriter::new(f), w as u32, h as u32);
@@ -445,57 +509,16 @@ pub fn run(args: &[String]) -> Result<()> {
         let dir = root.join(name);
         let (prov, files, bytes, prov_sha, files_sha) = verified_files(&dir)?;
         let a = &prov["area"];
-        let rings: Vec<Vec<[f64; 2]>> = a["rings_lonlat"]
-            .as_array()
-            .context("PROVENANCE.json: area.rings_lonlat")?
-            .iter()
-            .map(|r| r.as_array().into_iter().flatten().filter_map(|p| Some((p[0].as_f64()?, p[1].as_f64()?))).map(|(lon, lat)| frame.to_plan(lon, lat)).map(|(x, z)| [x, z]).collect::<Vec<_>>())
-            .filter(|r: &Vec<[f64; 2]>| r.len() >= 3)
-            .collect();
-        if rings.is_empty() {
-            bail!("{name}: no rings");
-        }
-        let (mut x0, mut z0, mut x1, mut z1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
-        for p in rings.iter().flatten() {
-            x0 = x0.min(p[0]);
-            z0 = z0.min(p[1]);
-            x1 = x1.max(p[0]);
-            z1 = z1.max(p[1]);
-        }
-        let grid = Grid { x0: (x0 - BOX_MARGIN_M).floor(), z0: (z0 - BOX_MARGIN_M).floor(), w: ((x1 - x0 + 2.0 * BOX_MARGIN_M) / CELL).ceil() as usize + 1, h: ((z1 - z0 + 2.0 * BOX_MARGIN_M) / CELL).ceil() as usize + 1 };
+        let rings = area_rings(&prov, &frame, name)?;
+        let grid = area_grid(&rings);
         let n = grid.w * grid.h;
         let mut classes = BTreeMap::new();
         let (mut cells, points) = read_points(&files, &grid, &frame, &mut classes)?;
         let ground_returns: u64 = cells.ground_hits.iter().map(|&v| v as u64).sum();
         fill_ground(&grid, &mut cells.ground);
-        // the footprints, grown
-        let pg = grid.plan_grid();
-        let mut fp = vec![false; n];
-        for b in &city.buildings {
-            let ring: Vec<[f64; 2]> = b.ring.iter().map(|p| [p[0] as f64, p[1] as f64]).collect();
-            let (bx0, bx1) = ring.iter().fold((f64::MAX, f64::MIN), |a, p| (a.0.min(p[0]), a.1.max(p[0])));
-            let (bz0, bz1) = ring.iter().fold((f64::MAX, f64::MIN), |a, p| (a.0.min(p[1]), a.1.max(p[1])));
-            if bx1 < grid.x0 || bx0 > grid.x0 + grid.w as f64 * CELL || bz1 < grid.z0 || bz0 > grid.z0 + grid.h as f64 * CELL {
-                continue;
-            }
-            eo_hills::raster::fill_rings(&pg, &[ring.as_slice()], |i, j| fp[j * grid.w + i] = true);
-        }
-        let grow = (FOOTPRINT_CLEAR_M / CELL).round() as usize;
-        let mut near_fp = fp;
-        for _ in 0..grow {
-            let prev = near_fp.clone();
-            for k in 0..n {
-                if !prev[k] && grid.around(k).any(|q| prev[q]) {
-                    near_fp[k] = true;
-                }
-            }
-        }
+        let near_fp = near_footprints(&grid, &city);
         let found = find_trees(&grid, &cells, &near_fp);
-        // inside the rings
-        let mut inside = vec![false; n];
-        for r in &rings {
-            eo_hills::raster::fill_rings(&pg, &[r.as_slice()], |i, j| inside[j * grid.w + i] = true);
-        }
+        let inside = inside_rings(&grid, &rings);
         // the ground under each trunk (the crown's centroid): the lidar's where it
         // measured ground within a cell, else the 8 m grid's (the 1 m DEM of this
         // survey, resampled) when the filled lidar ground parts from it by more than

@@ -20,6 +20,7 @@ fn world(keep: bool, sizes: bool, species: bool) -> PropsWorld {
     let city = eo_data::City::load(&paths).unwrap();
     let street = eo_props::load_street_world(&paths).unwrap();
     let std = eo_props::Standards::load(&eo_data::CaStandards::load(&paths).unwrap()).unwrap();
+    let _switches = crate::furniture_switches();
     set_tree_keep(keep);
     set_tree_sizes(sizes);
     set_tree_species(species);

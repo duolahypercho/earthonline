@@ -78,6 +78,54 @@ pub struct Item {
     pub side: i8,
     pub station: f64,
     pub node: Option<u32>,
+    /// Which placement phase seated it (PR1 inventory: where the position comes from).
+    pub phase: Phase,
+}
+
+/// The furniture walk's placement phases, in the order a side runs them (`furnish_side`), and
+/// the corner kit (`corner_approach`). With `Item::surveyed` it says where a position comes
+/// from: a record (a phase that read a survey and marked the item surveyed), or a rule.
+/// Bookkeeping only: nothing reads it to place or draw.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Phase {
+    /// The weighted walk (`choose_kind`): the kind table's weights and gaps from the lost JS
+    /// exporter (`furniture-js.json.gz` `kinds`), no recorded source.
+    #[default]
+    Walk,
+    /// The corner kit (`corner_approach`): a sign pole, and a hashed hydrant (1 in 5) and bollard (1 in 3).
+    Corner,
+    /// `placeSurveyedTransit`: Muni stops (shelters and flags).
+    Transit,
+    /// `placeSurveyedTrees`: the DataSF street tree list.
+    Trees,
+    /// `placeSurveyedMeters`: SFMTA parking meters and pay stations.
+    Meters,
+    /// `placeSurveyedHydrants`: the hydrant points.
+    Hydrants,
+    /// `placeObservedKit`: the observed-block overlays (furniture-js `overlays`).
+    Observed,
+    /// `placeSurveyedDressing`: OSM street points and SFMTA bike racks.
+    Dressing,
+    /// `placeStreetLights`: the district lights, by the surveyed way's spacing.
+    StreetLights,
+}
+
+impl Phase {
+    pub const ALL: [Phase; 9] = [Phase::Walk, Phase::Corner, Phase::Transit, Phase::Trees, Phase::Meters, Phase::Hydrants, Phase::Observed, Phase::Dressing, Phase::StreetLights];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Phase::Walk => "walk",
+            Phase::Corner => "corner",
+            Phase::Transit => "transit",
+            Phase::Trees => "trees",
+            Phase::Meters => "meters",
+            Phase::Hydrants => "hydrants",
+            Phase::Observed => "observed",
+            Phase::Dressing => "dressing",
+            Phase::StreetLights => "street-lights",
+        }
+    }
 }
 
 /// A street light's luminaire (the JS lamp practical seated on it, at full `lampsOn`).
@@ -111,6 +159,11 @@ pub struct EntryFurniture {
     pub lights: Vec<LampLight>,
     /// What became of each list tree this ribbon owns (census).
     pub tree_fates: Vec<TreeFate>,
+    /// (x, z) of the items a switch held back from drawing (`--ped-posts-from-signals`,
+    /// `--standpipes-from-facades`): their
+    /// slots stay planned, and placements that keep clear of the drawn props keep clear of
+    /// these too, so the switch removes only the held items.
+    pub held: Vec<[f64; 2]>,
 }
 
 /// What became of one list tree a walk was offered (census, `examples/tree_fates.rs`).
@@ -518,6 +571,57 @@ pub fn surveyed_first() -> bool {
     SURVEYED_FIRST.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+static PED_POSTS_FROM_SIGNALS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static PED_POSTS_HELD: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// (eo-app `--ped-posts-from-signals`, off by default) Set before the furniture world is built.
+/// On: the walk still plans every `pedSignalPost` (its slot and its draws stay, so every other
+/// item stands where it did) but none is drawn. The walk seats them by weight at any signalised
+/// corner (`corner: 4`, no recorded source) and draws them as boxes (`props_lib2`); the
+/// pedestrian heads of a signalised junction are planned by `signals.rs`, one per crossing end
+/// (CA MUTCD 4I.05/4I.06), on the Blender pedestrian posts and mast poles of `signal_poles.rs`
+/// (Caltrans RSP ES-7), so the walk's post is a second, boxed head with no crossing.
+pub fn set_ped_posts_from_signals(on: bool) {
+    PED_POSTS_FROM_SIGNALS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn ped_posts_from_signals() -> bool {
+    PED_POSTS_FROM_SIGNALS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// How many walk `pedSignalPost` items `--ped-posts-from-signals` has held back from drawing in
+/// this process (counted as each ribbon's props are finished; the shot record's counter).
+pub fn ped_posts_held() -> usize {
+    PED_POSTS_HELD.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+static STANDPIPES_FROM_FACADES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static STANDPIPES_HELD: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// (eo-app `--standpipes-from-facades`, off by default) Set before the furniture world is built.
+/// On: the walk still plans every `standpipe` (its slot stays, so every other item stands where
+/// it did, and placements that keep clear of drawn props keep clear of it) but none is drawn.
+/// The walk seats a free-standing fire department connection at the building line every 30 m
+/// or more by street class alone (`weight [0, 2, 3, 4]`, no recorded source), in front of
+/// houses as much as towers. A standpipe system, and so its connection, is required where the
+/// highest floor stands more than 30 ft above fire department access (California Fire Code
+/// 2022 905.3.1), and the connection sits on the street side of that building (912.2); the
+/// facade kit already places it there, on the wall of street fronts of 4+ storeys
+/// (eo-kit `clutter.rs`, `fit_fdc`).
+pub fn set_standpipes_from_facades(on: bool) {
+    STANDPIPES_FROM_FACADES.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn standpipes_from_facades() -> bool {
+    STANDPIPES_FROM_FACADES.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// How many walk `standpipe` items `--standpipes-from-facades` has held back from drawing in
+/// this process (the shot record's counter).
+pub fn standpipes_held() -> usize {
+    STANDPIPES_HELD.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 static POSTER_HOARDINGS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Set before the furniture world is built (eo-app, from `--poster-hoardings`). Off (the
@@ -640,6 +744,36 @@ pub fn young_trees() -> bool {
     YOUNG_TREES.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// `--tree-walk-room` (off by default: every seat's through route ends at the band's outer
+/// edge). A list tree (the surveyed list, not the walk's hashed trees) whose seat leaves the
+/// tree kind's through route short of the band's outer edge, on a walk narrower than SF's
+/// minimum sidewalk for a street tree (`street-tree-basin-sf.minSidewalkForTrees`, 2.286 m,
+/// `Standards::tree_basin`), takes its through route on the footway the street draws behind
+/// that edge (`Furniture::drawn_walk_behind`: the street's paving, `Layer::Sidewalk` / `Ramp`,
+/// out to the first building footprint, the least across the trunk's span), at most out to
+/// that minimum. The survey puts the tree on a walk at least that wide (INFERRED from the
+/// standard, which a planting permit meets; older trees may predate it), and the drawn
+/// paving is the walk a pedestrian sees. Where the street draws no such paving the tree is
+/// still refused (`blocks-through-route`); every other seat test stands. As that room changes
+/// along the kerb, the owner test (`Furniture::tree_seats`) tries the kerb shifts as the walk
+/// does. It holds for every list tree and palm, whatever its species. Off, the seat tests and
+/// the owner test are as before.
+static TREE_WALK_ROOM: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Set before the furniture world is built (eo-app, from `--tree-walk-room`).
+pub fn set_tree_walk_room(on: bool) {
+    TREE_WALK_ROOM.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn tree_walk_room() -> bool {
+    TREE_WALK_ROOM.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// (`--tree-walk-room`) The step `Furniture::drawn_walk_behind` reads the drawn paving in, m
+/// (INFERRED: a third of the street options' `frontageStep`, 0.15 m, the step the frontage
+/// paving itself is laid out to a footprint in, so its end is found to within 5 cm).
+pub const WALK_ROOM_STEP_M: f64 = 0.05;
+
 /// (`--tree-sizes`) The model scale a DBH-sized tree's crown may take: the list's own
 /// sizes keep the walk's 0.82..1.35; a young tree's crown is far narrower than a street
 /// form's, an old plane's wider.
@@ -675,6 +809,8 @@ pub struct Furniture {
     pub species_table: bool,
     pub allometry_fix: bool,
     pub young_trees: bool,
+    /// `--tree-walk-room` (`tree_walk_room()` when the world was built): see `set_tree_walk_room`.
+    pub tree_walk_room: bool,
     /// The list trees joined to the current DataSF records (with `--tree-sizes`, `--tree-species`
     /// or `--species-table`).
     pub tree_join: Option<crate::tree_survey::TreeJoin>,
@@ -846,6 +982,7 @@ impl Furniture {
             species_table: species_table(),
             allometry_fix: allometry_fix(),
             young_trees: young_trees(),
+            tree_walk_room: tree_walk_room(),
             tree_join: None,
             arbor: crate::arbor::enabled(),
             arbor_variants: vec![],
@@ -909,7 +1046,14 @@ impl Furniture {
                     ([r.x, r.z], taxon, if arbor2 { None } else { taxon.and_then(|_| slender(i, r.height_m)) })
                 })
                 .collect();
-            f.arbor_variants = if arbor2 {
+            f.arbor_variants = if arbor2 && crate::arbor::flags().arbor_fit {
+                // (`--arbor-fit`) a tree's sizing diameter picks its variants' size class (a
+                // placeholder's from `--young-trees`), the height it draws at the variants of that
+                // class planned for about it
+                let dbh: Vec<Option<f64>> = (0..n).map(|i| if pts[i as usize].1.is_some() { f.arbor_sizing_dbh(i) } else { None }).collect();
+                let drawn: Vec<Option<f64>> = (0..n).map(|i| if pts[i as usize].1.is_some() { f.drawn_size_estimate(w, i).map(|s| s[1]) } else { None }).collect();
+                crate::arbor::assign_variants_fit(&pts, &dbh, &drawn, crate::arbor::fit::planned_heights(), crate::arbor::NEIGHBOUR_M)
+            } else if arbor2 {
                 // (`--arbor2`) a tree's recorded diameter picks its variants' size class
                 let dbh = |i: u32| -> Option<f64> {
                     let j = f.tree_join.as_ref()?;
@@ -995,6 +1139,23 @@ impl Furniture {
             None
         };
         let variant = species_variant.or_else(|| crate::eztree::surveyed_tree_variant(&t.form, variants, 0.0, t.leaf.as_deref()).ok()).unwrap_or(0);
+        let (scale, height_scale) = self.middle_scales(&t, variant);
+        let mut tagged = variant as u16;
+        if self.arbor
+            && let Some(taxon) = crate::arbor::taxon_for_genus(&t.genus)
+        {
+            tagged = crate::arbor::tag_variant(tagged, taxon, self.arbor_variants.get(id as usize).copied().unwrap_or(0) as usize);
+        }
+        let yaw = (crate::arbor::instance_hash(t.x, t.z) & 0xffff) as f64 / 65536.0 * std::f64::consts::TAU;
+        // on the terrain plus the footway's lift, as the far list stands it (`PropsWorld::ground`, the
+        // drawn street surface, takes tens of milliseconds a point: the walk's own place replaces this)
+        let y = w.street.ground(t.x, t.z) + w.street.o.footway_lift;
+        Some(crate::Prop { model: crate::Model::Tree, pos: [t.x, y, t.z], yaw, scale: [scale as f32, height_scale as f32, scale as f32], variant: tagged, live: crate::Live::None })
+    }
+
+    /// A list tree's scale and height scale as street form `variant` by `seat`'s rules, their
+    /// random parts at the middle of their spans.
+    fn middle_scales(&self, t: &TreeRec, variant: usize) -> (f64, f64) {
         let species = crate::eztree::street_tree_species().ok().and_then(|s| s.get(variant)).and_then(|id| crate::eztree::ez_species(id).ok());
         // `seat`'s scale, its random part at its middle
         let mut scale = 0.82 + 0.25;
@@ -1018,17 +1179,62 @@ impl Furniture {
             let hf = sp.height_factor.filter(|v| *v != 0.0).unwrap_or(1.0);
             height_scale = clamp(h * hf / sp.height_m, floor, ceiling);
         }
-        let mut tagged = variant as u16;
-        if self.arbor
-            && let Some(taxon) = crate::arbor::taxon_for_genus(&t.genus)
-        {
-            tagged = crate::arbor::tag_variant(tagged, taxon, self.arbor_variants.get(id as usize).copied().unwrap_or(0) as usize);
+        (scale, height_scale)
+    }
+
+    /// (`--arbor-fit`) The diameter (inches at breast height) list tree `i` is sized from, which
+    /// picks its arbor variants' size class: a recorded diameter over the list's 3.0 in
+    /// placeholder, or one `--young-trees` gave a placeholder's tree (from its planting date, its
+    /// block or the young prior). None without the DataSF join, or for a placeholder left as it is.
+    pub fn arbor_sizing_dbh(&self, i: u32) -> Option<f64> {
+        use eo_data::tree_sizes::SizeSource as S;
+        let j = self.tree_join.as_ref()?;
+        let from_young = !matches!(j.source.get(i as usize).copied().flatten(), Some(S::Dbh | S::None) | None);
+        j.dbh_in.get(i as usize).copied().flatten().filter(|d| *d > 3.0 || (from_young && *d > 0.0))
+    }
+
+    /// (`--arbor-fit`) The crown width and height (m) list tree `id` most likely draws at: its
+    /// street form as `tree_spec` picks it (the species table's form, else its species', else its
+    /// survey form's at station 0), its scale and height scale by `seat`'s rules at the middle of
+    /// their random spans, times the form's drawn crown and height (`eztree::street_crown_widths`,
+    /// `street_form_heights`; the crown NaN where the form has no leaves). None for a palm or a
+    /// form not built.
+    pub fn drawn_size_estimate(&self, w: &PropsWorld, id: u32) -> Option<[f64; 2]> {
+        let t = self.tree(w, id);
+        if t.form == "palm" {
+            return None;
         }
-        let yaw = (crate::arbor::instance_hash(t.x, t.z) & 0xffff) as f64 / 65536.0 * std::f64::consts::TAU;
-        // on the terrain plus the footway's lift, as the far list stands it (`PropsWorld::ground`, the
-        // drawn street surface, takes tens of milliseconds a point: the walk's own place replaces this)
-        let y = w.street.ground(t.x, t.z) + w.street.o.footway_lift;
-        Some(crate::Prop { model: crate::Model::Tree, pos: [t.x, y, t.z], yaw, scale: [scale as f32, height_scale as f32, scale as f32], variant: tagged, live: crate::Live::None })
+        let variants = self.variant_count(self.k("tree"));
+        let species = self.tree_join.as_ref().and_then(|j| j.species(t.id));
+        let chosen = if self.species_table {
+            species.and_then(|s| crate::arbor::species::table_tree_variant(s, variants, t.leaf.as_deref()))
+        } else if self.tree_species {
+            crate::eztree::species_tree_variant(&t.genus, species, variants, t.leaf.as_deref())
+        } else {
+            None
+        };
+        let variant = chosen.or_else(|| crate::eztree::surveyed_tree_variant(&t.form, variants, 0.0, t.leaf.as_deref()).ok()).unwrap_or(0);
+        let (scale, height_scale) = self.middle_scales(&t, variant);
+        let h = crate::eztree::street_form_heights().get(variant).copied().filter(|h| h.is_finite() && *h > 0.0)?;
+        let c = crate::eztree::street_crown_widths().get(variant).copied().filter(|c| c.is_finite() && *c > 0.0).unwrap_or(f64::NAN);
+        Some([scale * c, height_scale * h])
+    }
+
+    /// (`--arbor-fit`) Every list tree of an arbor taxon as `arbor::fit::FitTable` reads it: its
+    /// taxon, sizing diameter, drawn height and crown (`arbor_sizing_dbh`, `drawn_size_estimate`)
+    /// and position hash, in list order, those missing any left out.
+    pub fn arbor_fit_samples(&self, w: &PropsWorld) -> Vec<crate::arbor::fit::FitSample> {
+        let t = &w.js.trees;
+        let n = (t.data.len() / t.stride.max(1)) as u32;
+        (0..n)
+            .filter_map(|i| {
+                let r = self.tree(w, i);
+                let taxon = if r.form == "palm" { None } else { crate::arbor::taxon_for_genus(&r.genus) }?;
+                let d = self.arbor_sizing_dbh(i)?;
+                let [c, h] = self.drawn_size_estimate(w, i)?;
+                Some((taxon, d, h, c, crate::arbor::instance_hash(r.x, r.z)))
+            })
+            .collect()
     }
 
     /// The runtime's seed id of a ribbon: its first piece's stable key.
@@ -1153,10 +1359,64 @@ impl Furniture {
         let walk = Walk::new(w, self, None, ei as u32);
         let Some(sc) = walk.side_ctx(ei, if lateral >= 0.0 { 1.0 } else { -1.0 }) else { return false };
         let fit = walk.tree_fit(&sc, &t);
+        if self.tree_walk_room {
+            // (`--tree-walk-room`) the shifts as the walk tries them (`Walk::trees`): past the
+            // tree's own station only after a refusal the walk slides out of, since the drawn
+            // footway's room changes along the kerb; else a nearer ribbon whose walk refuses
+            // the tree at its station would take it from one that seats it.
+            for &shift in &self.js.consts.kerb_shifts {
+                let at = station + shift;
+                if at < sc.tree_s0 || at > sc.tree_s1 {
+                    continue;
+                }
+                match walk.seat(&sc, walk.tree_spec(&t, at, fit.as_ref()), false) {
+                    Ok(_) => return true,
+                    Err(why) => {
+                        let slides = why == "overlap" || (self.tree_keep && matches!(why, "in-kerb-ramp" | "in-driveway"));
+                        if shift == 0.0 && !slides {
+                            return false;
+                        }
+                    }
+                }
+            }
+            return false;
+        }
         self.js.consts.kerb_shifts.iter().any(|&shift| {
             let at = station + shift;
             at >= sc.tree_s0 && at <= sc.tree_s1 && walk.seat(&sc, walk.tree_spec(&t, at, fit.as_ref()), false).is_ok()
         })
+    }
+
+    /// (`--tree-walk-room`) The footway the street draws behind `outer` (m from run `ei`'s
+    /// centreline) on `side`, across a trunk of radius `r` at `station`: from `outer` out in
+    /// `WALK_ROOM_STEP_M` steps while the drawn top surface is the street's walk paving
+    /// (`Layer::Sidewalk` or `Ramp`: not a carriageway, kerb, bank, planted yard or bare
+    /// ground) and no building footprint (the street's drawn ones or the furniture's index)
+    /// stands there; the least of the trunk's middle and two ends, read at most `need` out (m).
+    pub fn drawn_walk_behind(&self, w: &PropsWorld, ei: usize, side: f64, station: f64, r: f64, outer: f64, need: f64) -> f64 {
+        let e = &w.street.plan.entries[ei];
+        let steps = (need / WALK_ROOM_STEP_M).ceil().max(0.0) as usize;
+        let mut room = need.max(0.0);
+        for s in [station, station - r, station + r] {
+            let st = station_at(e, s, false);
+            let (nx, nz) = (st.nx * st.miter, st.nz * st.miter);
+            let mut here = 0.0;
+            for i in 1..=steps {
+                let d = (i as f64 * WALK_ROOM_STEP_M).min(need);
+                let l = outer + d;
+                let (x, z) = (st.x + nx * side * l, st.z + nz * side * l);
+                let walk = matches!(w.street.paved_layer_at(x, z), Some(eo_street::Layer::Sidewalk | eo_street::Layer::Ramp));
+                if !walk || w.street.buildings.contains(x, z) || self.buildings.distance_within(x, z, 0.0) <= 0.0 {
+                    break;
+                }
+                here = d;
+            }
+            room = room.min(here);
+            if room <= 0.0 {
+                break;
+            }
+        }
+        room
     }
 
     /// (`--tree-keep`) Whether a trunk of radius `r` at `station` on side `side` of ribbon
@@ -1279,17 +1539,44 @@ impl Furniture {
     fn finish(&self, w: &PropsWorld, ei: usize, ids: Option<&SeedIds>, items: Vec<Item>) -> EntryFurniture {
         let mut props = vec![];
         let mut lights = vec![];
+        let mut held = vec![];
         let hoardings = poster_hoardings();
+        let ped_posts_held = ped_posts_from_signals();
+        let standpipes_held = standpipes_from_facades();
         let wall_meter_on = self.wall_meter_model;
         for it in &items {
             let Some(model) = self.model_of(it.kind) else { continue };
             if model == Model::PosterHoarding && !hoardings {
                 continue;
             }
+            // (`--ped-posts-from-signals`) the junction's pedestrian heads are the signal plan's.
+            if model == Model::PedSignalPost && ped_posts_held {
+                PED_POSTS_HELD.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                held.push([it.x, it.z]);
+                continue;
+            }
+            // (`--standpipes-from-facades`) the connections are the facade kit's, on the walls.
+            if model == Model::Standpipe && standpipes_held {
+                STANDPIPES_HELD.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                held.push([it.x, it.z]);
+                continue;
+            }
             // (`--wall-meter-model`) Real SF buildings keep surface-mounted utility meters off
             // public sidewalks; drop legacy street-walk wallMeters and place our surface &
             // recessed PG&E models in realistic San Francisco positions below.
             if model == Model::WallMeter && wall_meter_on {
+                continue;
+            }
+            // Under `--streetscape`, keep furniture `Model::SignPole` posts strictly off
+            // `eo-streetscape` yellow tactile curb ramps and crosswalk aprons (`embarcadero_mission` Pin ⑥).
+            if w.street.o.streetscape
+                && model == Model::SignPole
+                && w.street.streetscape_on_curb_ramp_or_crosswalk_apron_at(
+                    it.x,
+                    it.z,
+                    (w.std.detectable_warning_depth * 0.5).max(0.30),
+                )
+            {
                 continue;
             }
             props.push(Prop {
@@ -1309,7 +1596,163 @@ impl Furniture {
             self.residential_wall_meters(w, ei, ids, &items, &mut props);
         }
         crate::embarcadero_props::apply_entry_promenade(self, w, ei, &mut props, &mut lights);
-        EntryFurniture { items, props, lights, tree_fates: vec![] }
+        if w.street.o.streetscape {
+            self.apply_streetscape_corridor_furniture(w, ei, &mut props, &mut lights);
+        }
+        EntryFurniture { items, props, lights, tree_fates: vec![], held }
+    }
+
+    /// (`--streetscape`) SF corridor street-furniture identity:
+    /// - Market Street: Path of Gold triple-globe cast-iron lamp standards (`Model::LampHistoric`,
+    ///   never modern grey cobra/banner poles, `market_vanness` Pin ⑤).
+    /// - Octavia Boulevard: black cast-iron double-globe (twin-acorn) lamp standards
+    ///   (`Model::LampEmbarcadero`) + black domed cast-iron corner bollards (`Model::Bollard`,
+    ///   variant 0) along pedestrian corners (`octavia_fell` Pins ④, ⑤).
+    fn apply_streetscape_corridor_furniture(
+        &self,
+        w: &PropsWorld,
+        ei: usize,
+        props: &mut Vec<Prop>,
+        lights: &mut Vec<LampLight>,
+    ) {
+        let e = &w.street.plan.entries[ei];
+        let seg = w.segment_of(e);
+        let name = seg.street_name.as_str();
+        if name == "Market Street" {
+            let h_col = self.js.consts.lamp_head["column"].height_m;
+            for p in props.iter_mut() {
+                if matches!(p.model, Model::LampCobra | Model::LampBanner) {
+                    p.model = Model::LampHistoric;
+                    p.scale = [1.0, 1.0, 1.0];
+                    if let Some(l) = lights.iter_mut().find(|l| l.base == p.pos) {
+                        *l = self.luminaire([p.pos[0], p.pos[1] + h_col, p.pos[2]], p.pos, h_col, Model::LampHistoric);
+                    }
+                }
+            }
+        } else if name == "Octavia Boulevard" || name == "Octavia Street" {
+            // Upgrade Octavia Boulevard street lamps to double-globe (twin-acorn) cast-iron standards.
+            let offset_back = w.std.kerb_vertical_offset.max(w.street.o.curb_top_width + 0.25);
+            let ramp_r = (w.std.detectable_warning_depth * 0.5).max(0.30);
+            if name == "Octavia Boulevard" {
+                let lamp_h = crate::embarcadero_props::LAMP_LIGHT_HEIGHT_M;
+                let mut extra_lights = Vec::new();
+                let mut twin_count = 0usize;
+                for p in props.iter_mut() {
+                    if matches!(p.model, Model::LampCobra | Model::LampBanner | Model::LampHistoric) {
+                        p.model = Model::LampEmbarcadero;
+                        p.scale = [1.0, 1.0, 1.0];
+                        p.variant = 0;
+                        // Align twin globe cross-arm perpendicular to the corridor curb.
+                        if let Some((s, _, _)) = project(e, p.pos[0], p.pos[2]) {
+                            let f = station_at(e, s, false);
+                            p.yaw = f.tx.atan2(f.tz);
+                        }
+                        lights.retain(|l| l.base != p.pos);
+                        let (sy, cy) = p.yaw.sin_cos();
+                        for arm_x in [-0.68_f64, 0.68_f64] {
+                            let head = [p.pos[0] + cy * arm_x, p.pos[1] + lamp_h, p.pos[2] - sy * arm_x];
+                            extra_lights.push(self.luminaire(head, p.pos, lamp_h, Model::LampEmbarcadero));
+                        }
+                        twin_count += 1;
+                    }
+                }
+                // If an Octavia Boulevard entry has narrow medians or no district-light survey hits,
+                // stand rhythmic double-globe twin-acorn lamp standards along both flanking median/curb
+                // strips (`octavia_fell` Pin ④), spaced from `lamp_spacing` / `CaStandards`.
+                if twin_count == 0 && e.s1() - e.s0() >= 14.0 {
+                    let spacing = self.lamp_spacing(w, ei).unwrap_or(w.std.signal_view_min * 1.8);
+                    let mut st = e.s0() + w.street.o.ramp_width.max(w.std.throughway_min) + 3.0;
+                    while st <= e.s1() - 3.0 {
+                        let f = station_at(e, st, false);
+                        let yaw = f.tx.atan2(f.tz);
+                        for &side in &[1.0_f64, -1.0_f64] {
+                            let lat = e.half + offset_back;
+                            let x = f.x + f.nx * side * lat;
+                            let z = f.z + f.nz * side * lat;
+                            if self.roadway.hit(x, z, 0.25)
+                                || w.roadway.ramp_hit(x, z, ramp_r)
+                                || w.street.streetscape_on_curb_ramp_or_crosswalk_apron_at(x, z, ramp_r)
+                                || w.street.buildings.contains(x, z)
+                            {
+                                continue;
+                            }
+                            if props.iter().any(|p| (p.pos[0] - x).hypot(p.pos[2] - z) < 8.0 && p.model == Model::LampEmbarcadero) {
+                                continue;
+                            }
+                            let pos = [x, w.ground(x, z), z];
+                            props.push(Prop {
+                                model: Model::LampEmbarcadero,
+                                pos,
+                                yaw,
+                                scale: [1.0, 1.0, 1.0],
+                                variant: 0,
+                                live: Live::None,
+                            });
+                            let (sy, cy) = yaw.sin_cos();
+                            for arm_x in [-0.68_f64, 0.68_f64] {
+                                let head = [pos[0] + cy * arm_x, pos[1] + lamp_h, pos[2] - sy * arm_x];
+                                extra_lights.push(self.luminaire(head, pos, lamp_h, Model::LampEmbarcadero));
+                            }
+                        }
+                        st += spacing;
+                    }
+                }
+                lights.extend(extra_lights);
+            }
+            // Place neat black domed cast-iron bollards (`Model::Bollard`, variant 0) at
+            // pedestrian corners along Octavia Boulevard & Patricia's Green frontage.
+            let bollard_gap = w.std.throughway_min.max(1.22);
+            for (si, &side) in [1.0_f64, -1.0_f64].iter().enumerate() {
+                let walk = e.walks[si];
+                if walk < offset_back + 0.4 {
+                    continue;
+                }
+                let s0 = e.s0();
+                let s1 = e.s1();
+                if s1 - s0 < bollard_gap * 2.5 {
+                    continue;
+                }
+                // Corner bollard cluster near each end of the block (3 bollards behind the curb).
+                let ramp_setback = w.street.o.ramp_width.max(w.std.throughway_min);
+                let mut stations = Vec::new();
+                for k in 0..3 {
+                    let a = s0 + ramp_setback + k as f64 * bollard_gap;
+                    if a < s0 + (s1 - s0) * 0.45 {
+                        stations.push(a);
+                    }
+                    let b = s1 - ramp_setback - k as f64 * bollard_gap;
+                    if b > s0 + (s1 - s0) * 0.55 {
+                        stations.push(b);
+                    }
+                }
+                for st in stations {
+                    let f = station_at(e, st, false);
+                    let lat = e.half + offset_back;
+                    let x = f.x + f.nx * side * lat;
+                    let z = f.z + f.nz * side * lat;
+                    if self.roadway.hit(x, z, 0.35)
+                        || w.roadway.ramp_hit(x, z, ramp_r)
+                        || w.street.streetscape_on_curb_ramp_or_crosswalk_apron_at(x, z, ramp_r)
+                        || w.street.buildings.contains(x, z)
+                        || !w.street.streetscape_is_walk_surface_at(x, z)
+                    {
+                        continue;
+                    }
+                    if props.iter().any(|p| (p.pos[0] - x).hypot(p.pos[2] - z) < 0.85) {
+                        continue;
+                    }
+                    let y = w.ground(x, z);
+                    props.push(Prop {
+                        model: Model::Bollard,
+                        pos: [x, y, z],
+                        yaw: f.tx.atan2(f.tz),
+                        scale: [1.0, 1.0, 1.0],
+                        variant: 0,
+                        live: Live::None,
+                    });
+                }
+            }
+        }
     }
 
     fn is_trade_frontage(&self, x: f64, z: f64, reach: f64) -> bool {
@@ -1938,6 +2381,8 @@ struct TreeSpec {
     height_m: Option<f64>,
     /// (`--tree-sizes`) the crown and height are the DBH allometry's (`TREE_SIZED_SCALE`).
     sized: bool,
+    /// A list tree (`tree_spec`): the survey stands it here (`--tree-walk-room`).
+    listed: bool,
 }
 
 struct Spec<'k> {
@@ -1963,11 +2408,13 @@ struct Walk<'a> {
     claimed: HashSet<(Layer, u32)>,
     /// The list trees this walk was offered (census).
     tree_fates: Vec<TreeFate>,
+    /// The phase placing now (`Item::phase`).
+    phase: Phase,
 }
 
 impl<'a> Walk<'a> {
     fn new(w: &'a PropsWorld, f: &'a Furniture, ids: Option<&'a SeedIds>, owner: u32) -> Self {
-        Walk { w, f, ids, owner, occ: Occupancy::default(), items: vec![], last_rejection: "", claimed: HashSet::new(), tree_fates: vec![] }
+        Walk { w, f, ids, owner, occ: Occupancy::default(), items: vec![], last_rejection: "", claimed: HashSet::new(), tree_fates: vec![], phase: Phase::Walk }
     }
 
     fn reject(&mut self, why: &'static str) {
@@ -2130,7 +2577,7 @@ impl<'a> Walk<'a> {
         };
         let wall_reach = f.js.options.wall_reach;
         let reach_kind = KindSpec { reach: Some(wall_reach), ..kind.clone() };
-        let (lateral, limit) = self.lateral_for(&reach_kind, &band);
+        let (lateral, mut limit) = self.lateral_for(&reach_kind, &band);
         if lateral - kind.depth < band.inner - 0.05 {
             return Err("inside-curb");
         }
@@ -2139,7 +2586,20 @@ impl<'a> Walk<'a> {
                 return Err("past-property-line");
             }
             if lateral + kind.depth > limit + 1e-6 {
-                return Err("blocks-through-route");
+                // (`--tree-walk-room`) a list tree's through route runs on over the footway the
+                // street draws behind the band, as far as SF's minimum sidewalk for a street tree
+                // (and the 0.30 m the seat may still nudge out): see `set_tree_walk_room`.
+                let short = lateral + kind.depth - limit;
+                let standard = w.std.tree_basin[0][0] - band.walk;
+                let listed = f.tree_walk_room && matches!(kind_id, "tree" | "palm") && spec.tree.as_ref().is_some_and(|t| t.listed);
+                if !listed || short > standard + 1e-6 {
+                    return Err("blocks-through-route");
+                }
+                let room = f.drawn_walk_behind(w, sc.ei, side, station, kind.radius, band.outer, standard.min(short + 0.30));
+                if room + 1e-6 < short {
+                    return Err("blocks-through-route");
+                }
+                limit += room;
             }
         }
         let st = station_at(e, station, false);
@@ -2321,6 +2781,7 @@ impl<'a> Walk<'a> {
                 side: side as i8,
                 station,
                 node: if spec.forced { spec.node } else { None },
+                phase: if spec.forced { Phase::Corner } else { self.phase },
             },
             occ_r,
         ))
@@ -2426,19 +2887,29 @@ impl<'a> Walk<'a> {
         if sc.s1 - sc.s0 < 2.0 {
             // (`--tree-keep`) a ribbon too short for the walk still seats its list trees.
             if f.tree_keep && sc.tree_s1 > sc.tree_s0 {
+                self.phase = Phase::Trees;
                 self.trees(&sc, overlay, &mut HashSet::new());
+                self.phase = Phase::Walk;
             }
             return;
         }
         let mut rng = StreetRandom::new(&format!("{}:furnish:{}:{}", f.seed, sc.seg_id, int_str(side)));
         let mut suppress: HashSet<&'static str> = HashSet::new();
+        self.phase = Phase::Transit;
         self.transit(&sc, overlay, &mut suppress);
+        self.phase = Phase::Trees;
         self.trees(&sc, overlay, &mut suppress);
+        self.phase = Phase::Meters;
         self.meters(&sc, overlay, &mut suppress);
+        self.phase = Phase::Hydrants;
         self.hydrants(&sc, &mut suppress);
+        self.phase = Phase::Observed;
         self.observed_kit(&sc, overlay, &mut suppress);
+        self.phase = Phase::Dressing;
         self.dressing(&sc, overlay, &mut suppress);
+        self.phase = Phase::StreetLights;
         self.street_lights(&sc);
+        self.phase = Phase::Walk;
         // `state.signInventory`: San Francisco's signs are SFMTA's inventory.
         if !w.js.signs.posts.is_empty() {
             suppress.insert("signPole");
@@ -2878,7 +3349,10 @@ impl<'a> Walk<'a> {
             }
             out.push((id, station));
         }
-        out.sort_by(|a, b| a.1.total_cmp(&b.1));
+        // (`--inventory-trees`) the export's trees take their seats first and the appended ones
+        // after, so no listed tree loses its seat to one (off: every tree the export's, by station).
+        let appended = |id: u32| w.js.trees.exported.is_some_and(|n| id as usize >= n);
+        out.sort_by(|a, b| appended(a.0).cmp(&appended(b.0)).then(a.1.total_cmp(&b.1)));
         Some((out, dropped))
     }
 
@@ -2921,7 +3395,7 @@ impl<'a> Walk<'a> {
             fit: fit.map(|x| &x.0),
             forced: false,
             node: None,
-            tree: Some(TreeSpec { variant, form: Some(t.form.clone()), leaf: t.leaf.clone(), crown_m: t.crown_m, height_m: t.height_m, sized: t.sized }),
+            tree: Some(TreeSpec { variant, form: Some(t.form.clone()), leaf: t.leaf.clone(), crown_m: t.crown_m, height_m: t.height_m, sized: t.sized, listed: true }),
         }
     }
 
@@ -2987,6 +3461,7 @@ impl<'a> Walk<'a> {
                         crown_m: Some(win.entry.crown_m.unwrap_or(0.0)),
                         height_m: Some(win.entry.height_m.unwrap_or(0.0)),
                         sized: false,
+                        listed: false,
                     }),
                     ..self.spec(lo + nudge, tree_k)
                 };
@@ -3244,7 +3719,15 @@ impl<'a> Walk<'a> {
         let way = Furniture::way_id(seg.street_id.as_deref());
         let Some(spacing) = f.lamp_spacing(w, sc.ei) else { return };
         let code = way.and_then(|id| f.light_ways.get(&id)).map(|c| c.to_string());
-        let kind_id = code.and_then(|c| f.js.consts.street_light_kind.get(&c).cloned()).unwrap_or_else(|| "lampCobra".into());
+        let kind_id = if w.street.o.streetscape
+            && matches!(seg.street_name.as_str(), "Market Street" | "Octavia Boulevard")
+        {
+            // Market Street Path of Gold & Octavia Boulevard double-globe historic standards
+            // (Octavia upgrades to `Model::LampEmbarcadero` in `apply_streetscape_corridor_furniture`).
+            "lampHistoric".to_string()
+        } else {
+            code.and_then(|c| f.js.consts.street_light_kind.get(&c).cloned()).unwrap_or_else(|| "lampCobra".into())
+        };
         let k = f.k(&kind_id);
         let pitch = spacing * 2.0;
         let reach = (spacing / 3.0).floor() as i32;

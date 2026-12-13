@@ -106,6 +106,9 @@ const FRAME_S: f64 = 1.0 / 60.0;
 const TAA_MIN_FRAMES: usize = 48;
 const TAA_STEP: usize = 8;
 const TAA_MAX_FRAMES: usize = 320;
+/// (`--one-camera`) the frame cap while the meter converges as well (10 s at
+/// `FRAME_S`: the meter rises at `CAM_ADAPT_RATE_RISE`, 1.1 per second).
+const ONE_CAMERA_MAX_FRAMES: usize = 600;
 const TAA_RMS: f64 = 0.5;
 const TAA_STATIONARY: f64 = 0.1;
 /// A geodetic shot's far plane when neither the shot nor `--far` gives one:
@@ -229,11 +232,13 @@ pub struct Spec {
     pub subject: Option<SubjectSpec>,
     /// A person standing in the shot (the player's body): feet, game metres, and the compass heading faced.
     pub person: Option<(DVec3, f64)>,
+    /// Vehicles standing in the shot (`"vehicles"`), for a close look at a body.
+    pub vehicles: Vec<VehicleSpec>,
     /// The entry as written.
     pub input: Value,
 }
 
-const SHOT_KEYS: &[&str] = &["name", "geo", "geo_eye", "lat", "lon", "alt", "range", "heading", "tilt", "fov", "eye", "yaw", "pitch", "look_at", "far", "time_of_day", "day_of_year", "sky", "sky_oktas", "game_day", "world_time_s", "calendar", "weather", "what", "note", "water_clock", "photo", "subject", "person", "frame", "agent_sim_time_s", "lift_pose"];
+const SHOT_KEYS: &[&str] = &["name", "geo", "geo_eye", "lat", "lon", "alt", "range", "heading", "tilt", "fov", "eye", "yaw", "pitch", "look_at", "far", "time_of_day", "day_of_year", "sky", "sky_oktas", "game_day", "world_time_s", "calendar", "weather", "what", "note", "water_clock", "photo", "subject", "person", "vehicles", "frame", "agent_sim_time_s", "lift_pose"];
 
 // ---------------------------------------------------------------------------
 // Photo mode's shots.
@@ -278,6 +283,42 @@ pub struct SubjectSpec {
     pub facing_deg: Option<f64>,
     pub model: Option<usize>,
     pub walking: bool,
+}
+
+/// `"vehicles": [{"body", "lat", "lon", "heading", "paint"}]`: a body of the
+/// vehicle library standing still on the drawn street at (lat, lon), its nose
+/// toward compass `heading` (degrees), painted `paint` (a hex colour; default
+/// the livery set's as-painted white), the simulated traffic near it hidden.
+#[derive(Clone, Debug)]
+pub struct VehicleSpec {
+    pub body: String,
+    pub lat: f64,
+    pub lon: f64,
+    pub heading_deg: f64,
+    pub paint: String,
+}
+
+const VEHICLE_KEYS: &[&str] = &["body", "lat", "lon", "heading", "paint"];
+
+fn parse_vehicles(name: &str, v: &Value) -> Result<Vec<VehicleSpec>> {
+    let a = v.as_array().ok_or_else(|| anyhow!("shot \"{name}\": \"vehicles\" is not a list"))?;
+    a.iter()
+        .map(|e| {
+            let o = e.as_object().ok_or_else(|| anyhow!("shot \"{name}\": a vehicle is not an object"))?;
+            let bad = unknown_keys(o, VEHICLE_KEYS);
+            if !bad.is_empty() {
+                bail!("shot \"{name}\": unknown vehicle keys {bad:?} (known: {VEHICLE_KEYS:?})");
+            }
+            let f = |k: &str| o.get(k).and_then(Value::as_f64).filter(|x| x.is_finite()).ok_or_else(|| anyhow!("shot \"{name}\": vehicle \"{k}\" is not a number"));
+            Ok(VehicleSpec {
+                body: o.get("body").and_then(Value::as_str).ok_or_else(|| anyhow!("shot \"{name}\": vehicle \"body\" is not a string"))?.to_string(),
+                lat: f("lat")?,
+                lon: f("lon")?,
+                heading_deg: o.get("heading").and_then(Value::as_f64).unwrap_or(0.0),
+                paint: o.get("paint").and_then(Value::as_str).unwrap_or("#ffffff").to_string(),
+            })
+        })
+        .collect()
 }
 
 const PHOTO_KEYS: &[&str] = &["focal_mm", "f_number", "focus", "grade", "strength", "filter", "fade", "ev", "vignette", "grain", "letterbox", "frame_offset", "roll", "blades", "rounded", "cat_eye", "peaking"];
@@ -577,7 +618,8 @@ pub fn parse_specs(v: &Value) -> Result<Vec<Spec>> {
             }
             Some(_) => bail!("shot \"{name}\": \"person\" is not an object"),
         };
-        out.push(Spec { name, pose, fov, far, hour, day, sky, game_day, sky_oktas, world_time, live_calendar, weather, what, water_clock, photo, subject, person, input: e.clone() });
+        let vehicles = o.get("vehicles").map(|v| parse_vehicles(&name, v)).transpose()?.unwrap_or_default();
+        out.push(Spec { name, pose, fov, far, hour, day, sky, game_day, sky_oktas, world_time, live_calendar, weather, what, water_clock, photo, subject, person, vehicles, input: e.clone() });
     }
     if out.is_empty() {
         bail!("no shots");
@@ -925,6 +967,13 @@ impl Io<'_> {
         let class = |a: &GpuAgent| lib.as_ref().and_then(|l| l.models.get(a.model as usize)).map(|m| m.class);
         let people = snap.iter().filter(|a| class(a) == Some(eo_agents::CLASS_PERSON)).count();
         let vehicles = snap.iter().filter(|a| class(a) == Some(eo_agents::CLASS_VEHICLE)).count();
+        // (`--people-depth-contact`) the people the depth contact can reach: within the capsules'
+        // reach (people_capsules.wgsl `PK_REACH_M`, 90 m) of the focus (x, z), every one drawn.
+        let depth_reach = snap
+            .iter()
+            .filter(|a| class(a) == Some(eo_agents::CLASS_PERSON))
+            .filter(|a| (a.pos[0] as f64 - focus[0]).hypot(a.pos[2] as f64 - focus[1]) < 90.0)
+            .count();
         json!({
             "on": true, "ready": true, "density": self.agents.opts.density,
             "focus": focus, "steps": AGENT_STEPS, "sim_time_s": self.agents.sim_time,
@@ -932,6 +981,7 @@ impl Io<'_> {
             "people_drawable": self.people_drawable(),
             "people_source": lib.as_ref().map(|l| l.meta.people_source.clone()),
             "people_fallback": lib.as_ref().and_then(|l| l.meta.people_fallback.clone()),
+            "people_depth_contact": { "on": eo_render::agents::people_depth_contact(), "people_within_90m_of_focus": depth_reach, "frames_drawn": eo_render::agents::people_depth_frames().0, "frames_unread_depth": eo_render::agents::people_depth_frames().1, "in_pass_quad": eo_render::agents::people_ground_pass() && !eo_render::agents::people_depth_contact() },
             "rebuild_ms": t.elapsed().as_secs_f64() * 1e3,
         })
     }
@@ -996,6 +1046,10 @@ impl Io<'_> {
         let mut last = (f64::NAN, f64::NAN);
         let mut trace = vec![];
         let mut converged = None;
+        // (`--one-camera`, CA1) a still waits for the meter to reach its reading as well
+        // (`eo_render::one_camera::SETTLED_EV`), within `ONE_CAMERA_MAX_FRAMES`.
+        let one_camera = eo_render::one_camera::enabled();
+        let mut meter_gap: Option<f64> = None;
         let img = loop {
             for _ in 0..TAA_STEP {
                 draw(self.ctx, self.renderer, self.attach, self.resolve, &self.targets.depth, cam);
@@ -1008,28 +1062,39 @@ impl Io<'_> {
             if let Some(p) = &prev {
                 last = difference(p, &img);
                 trace.push((frames, last.0, last.1));
+                let mut pix = None;
                 if last.0 <= TAA_RMS {
-                    converged = Some("under the RMS");
-                    break img;
+                    pix = Some("under the RMS");
                 }
                 if let [.., a, b, c] = trace.as_slice() {
                     let spread = |x: [f64; 3]| (x.iter().fold(f64::MIN, |m, v| m.max(*v)) - x.iter().fold(f64::MAX, |m, v| m.min(*v)), (x[0] + x[1] + x[2]) / 3.0);
                     let (rs, rm) = spread([a.1, b.1, c.1]);
                     let (ss, sm) = spread([a.2, b.2, c.2]);
-                    if rs <= TAA_STATIONARY * rm && ss <= 0.5 * sm.max(1e-5) {
-                        converged = Some("stationary: what is left changes every frame");
-                        break img;
+                    if pix.is_none() && rs <= TAA_STATIONARY * rm && ss <= 0.5 * sm.max(1e-5) {
+                        pix = Some("stationary: what is left changes every frame");
                     }
                 }
+                let meter_ok = !one_camera || {
+                    meter_gap = eo_render::one_camera::meter_gap_ev(self.ctx, self.renderer)?;
+                    meter_gap.is_none_or(|g| g.abs() <= eo_render::one_camera::SETTLED_EV)
+                };
+                if let Some(by) = pix.filter(|_| meter_ok) {
+                    converged = Some(by);
+                    break img;
+                }
             }
-            if frames >= TAA_MAX_FRAMES {
+            if frames >= if one_camera { ONE_CAMERA_MAX_FRAMES } else { TAA_MAX_FRAMES } {
                 break img;
             }
             prev = Some(img);
         };
         let (w, h) = (self.color.width(), self.color.height());
         write_png(png, w, h, &img)?;
+        // (`--scene-light-capture`, CA0; nothing when off) the frame's scene light beside it.
+        let scene_light = super::write_scene_light(self.ctx, self.renderer, png)?;
         Ok(json!({
+            "scene_light": scene_light,
+            "meter_gap_ev": meter_gap,
             "frames": frames, "converged": converged.is_some(), "by": converged, "rms_8bit": last.0, "share_over_8_levels": last.1,
             "trace_frame_rms_share": trace.iter().map(|t| json!([t.0, (t.1 * 1e3).round() / 1e3, (t.2 * 1e6).round() / 1e6])).collect::<Vec<_>>(),
             "rule": format!("two frames {TAA_STEP} apart (one jitter cycle) under {TAA_RMS} RMS (8-bit), or the last three such differences within {} % of their mean RMS and half of their mean share of channels more than 8 levels apart; at least {TAA_MIN_FRAMES} and at most {TAA_MAX_FRAMES} frames, the camera still", TAA_STATIONARY * 100.0),
@@ -1164,6 +1229,10 @@ pub fn common_json(io: &Io, mode: &str) -> Map<String, Value> {
     m.insert("width".into(), json!(io.color.width()));
     m.insert("height".into(), json!(io.color.height()));
     m.insert("switches".into(), switches_json(io.args));
+    // (`--camera-colour`) whether the camera's colour rendering drew this run, and its values.
+    m.insert("camera_colour".into(), eo_render::camera_colour::record());
+    // (`--camera-curve`) whether the display tone curve drew this run, and its values.
+    m.insert("camera_curve".into(), eo_render::camera_curve::record());
     m
 }
 
@@ -1223,6 +1292,43 @@ pub fn apply_day_and_sky(day: Option<f64>, sky: Option<eo_sky::clouds::SkyState>
 /// shadow, occlusion and the material; eo-look `phys::Daylight::face_split`):
 /// the sun's beam, the sky's and the ground's diffuse light. The specular and
 /// the scene's bounce are drawn on the GPU and not split here.
+/// (plan LI0, LI1) the light-truth switches, the ledger's coverage and the sun drawn, beside
+/// the old series's sun at the same day and hour (what `--real-sun` moved).
+fn light_truth_json(hour: f64) -> Value {
+    let t = eo_look::light_truth::light_truth();
+    let (gated, open) = eo_look::light_truth::true_dark_coverage();
+    let day = eo_look::sun::day_of_year();
+    let s = eo_look::sun::sun_direction(hour);
+    let site = eo_look::ephemeris::site();
+    let o = eo_look::sun::real_sun_at(t.sun_year, day, hour);
+    // (`--one-lux-scale`) the emitters' units per lux at the drawn sun, over the daylight's
+    let nk = eo_sky::night_photometry::lamp_units_per_lux(s.altitude_deg);
+    let ek = if t.one_lux_scale { eo_sky::night_photometry::emitter_units_per_lux(nk, eo_sky::night::lamps_on(s.altitude_deg)) } else { nk };
+    let emitter_over_day = ek * eo_sky::photometry::lux_per_unit();
+    json!({
+        "true_dark": t.true_dark,
+        "luminance_view": t.luminance_view,
+        "one_lux_scale": t.one_lux_scale,
+        "canopy_shade": t.canopy_shade,
+        "palm_leaf_light": t.palm_leaf_light,
+        "canopy_crown_opacity": eo_render::canopy::crown_opacity(),
+        "canopy_palms": crate::props::canopy_feed::palm_count(),
+        // (`--canopy-shade`) the park survey's crowns kept and its palms left out; the crowns
+        // in the map's last raster by source (tree props, corridor palms, park survey)
+        "canopy_park": crate::props::canopy_feed::park_count(),
+        "canopy_in_map": crate::props::canopy_feed::in_map(),
+        "lamp_units_per_lux_night_over_day": eo_sky::night::lamp_units_per_lux() * eo_sky::photometry::lux_per_unit(),
+        "emitter_units_per_lux_over_day": emitter_over_day,
+        "ledger_open_rows": open,
+        "ledger_rows_gated": gated,
+        "real_sun": t.real_sun,
+        "sun_year": t.sun_year,
+        "day_of_year": day,
+        "sun_drawn": { "azimuth_deg": s.azimuth_deg, "altitude_deg": s.altitude_deg },
+        "sun_ephemeris": { "azimuth_deg": o.azimuth_deg, "altitude_deg": o.altitude_deg, "utc_offset_h": site.utc_offset_h(t.sun_year, day, hour) },
+    })
+}
+
 fn daylight_json(hour: f64, eye: Vec3, renderer: &eo_render::Renderer) -> Value {
     let sun = eo_look::sun::sun_direction(hour);
     let w = renderer.look.sky.weather();
@@ -1448,6 +1554,27 @@ pub fn shoot(io: &mut Io, common: &Map<String, Value>, shot: &Shot, dir: &Path, 
         io.renderer.look.set_time_of_day(shot.hour + 1e-9);
         io.renderer.look.set_time_of_day(shot.hour);
     }
+    // (`--walk-chroma`, SU1) what the measured walk colour reached as this shot is taken: the
+    // resident street tiles' walk concrete (kerb faces, kerb tops, ramps, walks along a kerb
+    // line) out of all their triangles; nothing is read or written with the switch off.
+    let walk_chroma = eo_render::weathering::walk_chroma().then(|| {
+        let st = io.models.street.as_ref().map(|r| &r.stats);
+        let (walk, all, tiles) = st.map_or((0, 0, 0), |s| (s.resident_walk_triangles, s.resident_triangles, s.resident));
+        eprintln!(
+            "shots: {}: walk-chroma: {walk} of {all} resident street triangles in {tiles} tiles are walk concrete and take the measured tint{}",
+            shot.name,
+            if io.args.look.photo_tonemap { "" } else { " (inert: no --photo-tonemap)" }
+        );
+        json!({ "walk_triangles": walk, "street_triangles": all, "street_tiles": tiles, "photo_tonemap": io.args.look.photo_tonemap })
+    });
+    // (`--brick-tone`, SU1) what the measured brick tone reached as this shot is taken: the
+    // resident street tiles' brick paver triangles; nothing is read or written with the switch off.
+    let brick_tone = eo_render::street_pbr::brick_tone().then(|| {
+        let st = io.models.street.as_ref().map(|r| &r.stats);
+        let (brick, all, tiles) = st.map_or((0, 0, 0), |s| (s.resident_brick_triangles, s.resident_triangles, s.resident));
+        eprintln!("shots: {}: brick-tone: {brick} of {all} resident street triangles in {tiles} tiles are brick pavers and take the measured tone", shot.name);
+        json!({ "brick_triangles": brick, "street_triangles": all, "street_tiles": tiles, "albedo": eo_render::street_pbr::brick_tone_albedo(), "fix": eo_render::street_pbr::brick_tone_fix() })
+    });
     let mut notes = shot.notes.clone();
     if settle["settled"] != json!(true) {
         notes.push(format!("streaming did not settle within {timeout_s} s: {}", settle["unsettled"]));
@@ -1502,6 +1629,7 @@ pub fn shoot(io: &mut Io, common: &Map<String, Value>, shot: &Shot, dir: &Path, 
     m.insert("weather".into(), json!(weather_name(shot.weather)));
     m.insert("sky".into(), super::sky_shots::describe(io.renderer));
     m.insert("daylight".into(), daylight_json(shot.hour, cam.eye, io.renderer));
+    m.insert("light_truth".into(), light_truth_json(shot.hour));
     m.insert("water_clock_s".into(), shot.info.get("water_clock_s").cloned().unwrap_or(json!(WATER_CLOCK_S)));
     m.insert("cloud_clock_s".into(), json!(io.renderer.look.sky.world_time()));
     m.insert("agents".into(), agents);
@@ -1519,7 +1647,18 @@ pub fn shoot(io: &mut Io, common: &Map<String, Value>, shot: &Shot, dir: &Path, 
         let nearest: Vec<Value> = c.nearest.iter().map(|(s, p)| json!({ "species": s, "at": p })).collect();
         m.insert("fish".into(), json!({ "window": c.window, "drawn": total, "species": c.drawn.into_iter().collect::<std::collections::BTreeMap<_, _>>(), "nearest": nearest }));
     }
+    if eo_props::inventory::capture_inventory() {
+        // (`--prop-inventory`, PR1) the resident props by model: what draws them, where their positions come from.
+        let resident = io.props.resident_counts();
+        m.insert("prop_inventory".into(), eo_props::inventory::resident_json(resident.iter()));
+    }
     m.insert("notes".into(), json!(notes));
+    if let Some(w) = walk_chroma {
+        m.insert("walk_chroma".into(), w);
+    }
+    if let Some(b) = brick_tone {
+        m.insert("brick_tone".into(), b);
+    }
     m.insert("shot_s".into(), json!(t0.elapsed().as_secs_f64()));
     // the process's memory as this shot is written (bench `process_memory`: zeros where unread).
     let (resident, peak_resident, footprint) = super::process_memory();
@@ -1528,6 +1667,55 @@ pub fn shoot(io: &mut Io, common: &Map<String, Value>, shot: &Shot, dir: &Path, 
     std::fs::write(&mp, serde_json::to_string_pretty(&Value::Object(m.clone()))?)?;
     println!("wrote {} and {} ({:.1} s){}", png.display(), mp.display(), t0.elapsed().as_secs_f64(), if notes.is_empty() { String::new() } else { format!("; notes: {}", notes.join("; ")) });
     Ok(Value::Object(m))
+}
+
+/// (`--player-stance`) A shot's stance number: a hash of its name, so a shot
+/// keeps its stance from run to run and neighbouring shots differ.
+fn stance_n(name: &str) -> u64 {
+    name.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3))
+}
+
+/// (`--player-stance`) The standing loop a drawn subject stands in, for the shot's manifest:
+/// the switch, the slot, loop and its role (`idle-a` with the switch off), out of how many.
+fn stance_json(lib: Option<&eo_agents::library::Library>, a: &GpuAgent) -> serde_json::Value {
+    let Some(mo) = lib.map(|l| &l.meta.motion) else { return json!(null) };
+    let slot = a.clip as usize;
+    let role = mo.loops.get(slot).and_then(|ls| {
+        let total = mo.slot_frames[slot].max(1) as f32;
+        let f = a.clip_phase * total;
+        ls.iter().find(|l| f >= l.first as f32 && f < (l.first + l.frames + 1) as f32).map(|l| l.role.clone())
+    });
+    json!({ "on": eo_agents::motion::player_stance(), "slot": slot, "role": role, "repertoire": eo_agents::motion::stance_loops(mo).len(), "walking": a.speed > 0.0 })
+}
+
+/// The shot's `"vehicles"`: each body standing on the drawn street, as a
+/// stopped traffic vehicle (no player flag), the simulated agents within its
+/// length hidden; the manifest says which were drawn.
+fn place_vehicles(io: &mut Io, gf: &GeoFrame, spec: &Spec, shot: &mut Shot) {
+    let mut drawn = Vec::new();
+    for v in &spec.vehicles {
+        let g = gf.to_game(v.lat, v.lon, 0.0, Some(&io.world.elevation));
+        let (x, z) = (g.p[0], g.p[2]);
+        let y = shot_ground_y(io.world, x, z);
+        let h = v.heading_deg.to_radians();
+        // eo-agents: a body's nose is its +z, turned by yaw to (sin yaw, cos yaw) in (x, z); compass north is -z.
+        let q = glam::DQuat::from_rotation_y(h.sin().atan2(-h.cos()));
+        let a = io.agents.lib.as_deref().and_then(|l| eo_agents::feed::player_car(l, &v.body, [x, y, z], q.to_array(), 0.0, 0.0, 0.0, false, &v.paint));
+        let ok = a.is_some();
+        if let Some(mut a) = a {
+            a.flags = 0;
+            // the body's own bounding radius clear of every simulated agent's
+            let r = io.agents.lib.as_deref().and_then(|l| l.models.get(a.model as usize)).map_or(3.0, |m| m.radius * a.scale.max(1.0));
+            io.agents.hide_near.push(([x as f32, y as f32, z as f32], r));
+            shot.extras.push(a);
+        } else {
+            shot.notes.push(format!("vehicle {}: not in the library", v.body));
+        }
+        drawn.push(json!({ "body": v.body, "lat": v.lat, "lon": v.lon, "datum": [x, y, z], "heading_deg": v.heading_deg, "paint": v.paint, "drawn": ok }));
+    }
+    if !drawn.is_empty() {
+        shot.info.insert("vehicles".into(), Value::Array(drawn));
+    }
 }
 
 pub fn run(io: &mut Io, mode: Mode, dir: &Path) -> Result<()> {
@@ -1551,6 +1739,10 @@ pub fn run(io: &mut Io, mode: Mode, dir: &Path) -> Result<()> {
                 // the subject: the player's body (a chosen person model), the street's people kept clear of it.
                 if let Some((feet, yaw, model, walking)) = shot.subject {
                     let lib = io.agents.lib.clone();
+                    // (`--player-stance`) each shot's subject draws its stance by the shot's name.
+                    if eo_agents::motion::player_stance() {
+                        eo_agents::motion::set_player_stance_n(stance_n(&spec.name));
+                    }
                     let body = lib.as_deref().and_then(|l| {
                         let (speed, phase) = if walking { (eo_player::tuning::speed::WALK_MPS, 0.3) } else { (0.0, 0.0) };
                         let mut a = eo_agents::feed::player_body(l, feet, yaw, speed, phase, 0.0)?;
@@ -1560,6 +1752,9 @@ pub fn run(io: &mut Io, mode: Mode, dir: &Path) -> Result<()> {
                         }
                         Some(a)
                     });
+                    if let Some(a) = &body {
+                        shot.info.insert("subject_stance".into(), stance_json(lib.as_deref(), a));
+                    }
                     match body {
                         Some(a) => shot.extras = vec![a],
                         None => shot.notes.push("no subject: the optional people assets are absent".into()),
@@ -1580,6 +1775,7 @@ pub fn run(io: &mut Io, mode: Mode, dir: &Path) -> Result<()> {
                     shot.extras.extend(body);
                     io.agents.hide_near.push((feet.as_vec3().to_array(), 0.8));
                 }
+                place_vehicles(io, &gf, spec, &mut shot);
                 shoot(io, &common, &shot, dir, timeout)?;
                 eo_render::deck_rooms::set_player(None);
                 io.agents.hide_near.clear();
@@ -1661,6 +1857,19 @@ mod tests {
                 worst = worst.max(off);
             }
             eprintln!("landmark {id}: footprint corners at most {worst:.2} m from their converted position (the building is real size on the {s} x plan)");
+        }
+    }
+
+    #[test]
+    fn a_shot_stands_vehicles_by_body_place_and_heading() {
+        let v: Value = serde_json::from_str(r#"[{"name": "a", "eye": [0, 2, 0], "yaw": 0, "pitch": 0, "vehicles": [{"body": "cityBus", "lat": 37.79, "lon": -122.39, "heading": 45}]}, {"name": "b", "eye": [0, 2, 0], "yaw": 0, "pitch": 0}]"#).unwrap();
+        let s = parse_specs(&v).unwrap();
+        assert_eq!(s[0].vehicles.len(), 1);
+        let b = &s[0].vehicles[0];
+        assert_eq!((b.body.as_str(), b.lat, b.lon, b.heading_deg, b.paint.as_str()), ("cityBus", 37.79, -122.39, 45.0, "#ffffff"));
+        assert!(s[1].vehicles.is_empty(), "no vehicles unless given");
+        for bad in [r#"[{"name": "a", "eye": [0, 2, 0], "yaw": 0, "pitch": 0, "vehicles": {"body": "x"}}]"#, r#"[{"name": "a", "eye": [0, 2, 0], "yaw": 0, "pitch": 0, "vehicles": [{"body": "x", "lat": 1}]}]"#, r#"[{"name": "a", "eye": [0, 2, 0], "yaw": 0, "pitch": 0, "vehicles": [{"body": "x", "lat": 1, "lon": 2, "colour": "red"}]}]"#] {
+            assert!(parse_specs(&serde_json::from_str(bad).unwrap()).is_err(), "{bad}");
         }
     }
 

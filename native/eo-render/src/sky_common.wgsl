@@ -93,7 +93,8 @@ struct Sky {
     cirrus: vec4<f32>,
     // (`--far-street-light`) the far streets' lamp light: rgb colour x units per lux x lamps on, w on (sky.rs)
     spare: vec4<f32>,
-    // (`--sky-ground-light`) rgb the ground's albedo under the air (`at_ms_main`), w on
+    // (`--sky-ground-light`) rgb the ground's albedo under the air (`at_ms_main`), w bit 1 on;
+    // w bit 2 (`--sky-fit`) the clear sky held inside the CIE clear skies (`at_fit_on`)
     atmo_g: vec4<f32>,
 };
 
@@ -149,6 +150,7 @@ fn sky_cshadow_at(m: texture_2d<f32>, smp: sampler, world: vec3<f32>, l: vec3<f3
     let s = textureSampleLevel(m, smp, g / (SKY_CSHADOW_RES * SKY_CSHADOW_TEXEL), 0.0).r;
     let fade = (1.0 - smoothstep(0.42, 0.48, length(g - eye.xz) / (SKY_CSHADOW_RES * SKY_CSHADOW_TEXEL))) * smoothstep(0.03, 0.09, l.y);
     // the forward-scattered light under a cumulus core keeps it from going to nothing
+    // LIGHT-LEDGER(cloud-shadow-floor) (not gated by --true-dark yet: no shared switch reaches this file)
     return mix(1.0, max(s, 0.1), fade);
 }
 

@@ -1,0 +1,16 @@
+{
+  "generated": "2026-12-09",
+  "note": "TEST FIXTURE ONLY: two values the planner reads that are not rows. Tests apply them only to model the state after each open item closes; with B1 alone (the merge state) the elements that need them are held.",
+  "dwellingGuardHeight": {
+    "value": 0.9144,
+    "unit": "m (36 in)",
+    "readAs": "eo_data::standards::deviation(\"dwelling-guard-height-36in\"), only when approved",
+    "source": "IRC/CRC R312.1.2 (36 in guards in one- and two-family dwellings); owner decision 3 as relayed by the frontage workflow on 2026-12-09. W2-1 recorded it in B1 as the Pending deviation dwelling-guard-height-36in, game value 0.9144 m: it is read once the owner approves it in chat."
+  },
+  "cbcStairWidthMin": {
+    "value": 0.9144,
+    "unit": "m (36 in)",
+    "readAs": "row stair-width-min, key other (no such row in the rulebook or in B1)",
+    "source": "CBC 1011.2 exception 1: stairways serving an occupant load under 50, not less than 36 in. Design 7.3 says 'per CBC rows (have)', but no CBC stair width row exists; W2-1 to add and check one."
+  }
+}

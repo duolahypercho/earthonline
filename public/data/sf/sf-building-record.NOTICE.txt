@@ -1,0 +1,55 @@
+sf-building-record.json.gz - the building record (plan step BU2): one row per
+runtime building footprint, joining footprint, lidar height and roof
+statistics, assessor roll, ground-floor use and street frontage, each field
+with its confidence class (rules in the file's meta.confidence).
+
+Sources:
+
+- DataSF "Building Footprints" (ynuv-fyni), City and County of San Francisco,
+  Open Data Commons Public Domain Dedication and License (PDDL) 1.0:
+  https://opendatacommons.org/licenses/pddl/1-0/
+  Fetched 2026-12-09 from https://data.sf.gov/resource/ynuv-fyni.json
+  ($select of sf16_bldgid, mblr, gnd_min_m, hgt_median_m, peak_1st_m,
+  median_1st_m, gnd1st_delta, hgt_mincm, hgt_maxcm, hgt_stdcm, hgt_rangecm,
+  hgt_cells50cm, hgt_majoritycm, data_as_of, shape; ordered by sf16_bldgid,
+  50000 rows a page; 177023 rows, data_as_of 2023-09-11). Page sha256:
+    page-000000.json 5fcd99a775a8ab12f5fffe25997eca0a1aa6d875ebafd19511667df575eb4203
+    page-050000.json df701ef95ba1bc3ab2d9118956f94afcdad2bfbe024721cccd80321194d435c8
+    page-100000.json e5cf2765febf130674d10957f339ab31b3cabb33509a2429b1121c9364c237d4
+    page-150000.json a3a78424ffe96e8a60fcd85d236dc876ca3caa89316a7d0819208997da34bc29
+
+- DataSF "Assessor Historical Secured Property Tax Rolls" (wv5m-vpq2), closed
+  roll year 2025, PDDL 1.0. Fetched 2026-12-09 from
+  https://data.sf.gov/resource/wv5m-vpq2.json ($select of parcel_number, block,
+  lot, use_code, property_class_code, number_of_stories, number_of_units,
+  year_property_built, construction_type, property_area, lot_frontage,
+  data_as_of; 211547 rows). No owner or exemption field is read. Page sha256:
+    roll2025-000000.json ad292ac38f53e3c946d18e0730824be7b0f12577eadc1919ce61ec4db6e9aa81
+    roll2025-050000.json 243369b44eec83e83c912ae587edea747e46baf6c9f1924281a6c50ba76c7168
+    roll2025-100000.json 8efde5a0245d1227eb78478c232f5be84c63764bfaf28956c86271980b87fe11
+    roll2025-150000.json 577b22fa98eb034f0044930d7a63274b705644303522f528db5d09f53330c8c5
+    roll2025-200000.json 40344d2077d83a19ccceca86226251666c5eb5c642d138bc1345e75dadf85bc6
+
+- building-metadata/v1 and v1-pack (this folder): the assessor roll and the
+  planning land-use table as joined there, ground-floor units and frontage.
+
+- The runtime footprints: sf-city.json (OpenStreetMap extract, ODbL 1.0,
+  (c) OpenStreetMap contributors: the record keys and the tagged height and
+  levels it carries are from it), sf-footprints.json and
+  sf-footprint-supplement.json (PDDL 1.0).
+
+Produced by:  scripts/world-data/build-sf-building-record.py (sf-building-record-v1)
+Output sha256: af176d87dd482763e8012680eedda856eaad9f1c2c8116e9c6b2ab2a3825b34b (sf-building-record.json.gz)
+
+Licence of this file: ODbL 1.0 for the OpenStreetMap-derived keys and tags,
+with the PDDL 1.0 DataSF fields. No names or addresses are carried.
+
+Join rules: a DataSF footprint joins the smallest runtime footprint that
+holds its centroid; a runtime record's lidar median is the area-weighted
+median of its joined footprints' medians, its highest the highest of theirs.
+A footprint a mapped bridge deck passes over (the extract's bridge ways, their
+lanes at the state highway lane width of Caltrans HDM Index 301.1 read from
+scripts/world-data/sources/california-street-standards.json) is marked
+lidar.overhead: its first returns are partly the deck.
+The roll joins through the footprint's parcel key (mblr: "SF" + block + lot;
+the trailing building letter dropped when the exact key is absent).

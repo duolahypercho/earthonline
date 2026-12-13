@@ -80,24 +80,38 @@ pub fn spawn(options: Option<StructureOptions>, streets: &Arc<StreetWorld>, city
         .spawn(move || {
             eo_render::hitch::worker_started();
             let t = Instant::now();
-            // stage A6: the street built again with the structures' joins, the structures on it (or both read back).
-            let (j, outcome) = eo_structures::cache::build_joined_cached(&streets, &city, &standards, eo_landmarks::LandmarksJs::get(), options, &cache)?;
+            // stage A6: the street built again with the structures' joins, the structures on it (or both
+            // read back). When `--streetscape` is on, pass Phase I `CityStreetTopology::handoff`
+            // directly into `build_joined_with_sections` BEFORE solving profiles & touchdowns!
+            // When `--streetscape` is off, `section_src` is `None` (100% unchanged default path).
+            let section_src = streets.o.streetscape.then(|| {
+                streets
+                    .streetscape_topology()
+                    .map(|(topo, _)| eo_structures::StaticSectionSource::from_city_topology(&topo))
+            }).flatten();
+            let (j, outcome) = eo_structures::cache::build_joined_cached_with_sections(
+                &streets,
+                &city,
+                &standards,
+                eo_landmarks::LandmarksJs::get(),
+                options,
+                section_src
+                    .as_ref()
+                    .map(|s| s as &dyn eo_structures::StructureSectionSource),
+                &cache,
+            )?;
             outcome.log();
             let laps: Vec<String> = j.phases.iter().map(|(name, ms, n)| if *n > 1 { format!("{name} {ms:.0} ms ({n}x)") } else { format!("{name} {ms:.0} ms") }).collect();
             eprintln!("startup: structures' joins steps: {}", laps.join(", "));
             crate::startup::steps("structures_joins", j.phases.iter().map(|(name, ms, _)| (*name, *ms)));
-            let active_streets = j.streets.as_ref().unwrap_or(streets.as_ref());
-            if active_streets.o.streetscape && !j.structures.is_empty() {
-                let keys = j.structures.tile_keys();
-                let handoff = active_streets.streetscape_handoff_for_keys(&keys);
-                let section_src = eo_structures::streetscape_input::StaticSectionSource::from_streetscape_handoff(&handoff);
-                let violations = j.structures.audit_streetscape_source(&section_src);
+            if let Some(summary) = j.structures.streetscape_handoff_summary() {
                 eprintln!(
-                    "startup: streetscape->structures handoff: {} corridors, {} gores, {} lower-clearance zones ({} audit violations)",
-                    handoff.corridors.len(),
-                    handoff.gores.len(),
-                    handoff.lower_clearance_zones.len(),
-                    violations.len()
+                    "startup: streetscape->structures Phase I handoff: {} matched ways, {} gores, {} lower-clearance zones, {} seeded seam landings ({} audit violations)",
+                    summary.corridors_matched,
+                    summary.gore_joins,
+                    summary.lower_clearance_zones,
+                    summary.seeded_seam_landings,
+                    summary.audit_violations
                 );
             }
             drop(streets);

@@ -310,6 +310,15 @@ fn streetscape_surface_is_closed_zero_fights_and_populates_semantics() {
 
 #[test]
 fn streetscape_verge_banks_stay_off_the_paving_zero_pokes() {
+    // the banks are opt-in and the switch is process-wide: on for this world only
+    struct Banks(bool);
+    impl Drop for Banks {
+        fn drop(&mut self) {
+            eo_street::options::set_streetscape_verge_banks(self.0);
+        }
+    }
+    let _banks = Banks(eo_street::options::streetscape_verge_banks());
+    eo_street::options::set_streetscape_verge_banks(true);
     let paths = DataPaths::discover().unwrap();
     let city = City::load(&paths).unwrap();
     let elev = ElevationGrid::load(&paths).unwrap();
@@ -371,8 +380,12 @@ fn streetscape_verge_banks_stay_off_the_paving_zero_pokes() {
             }
         }
     }
-    println!("--streetscape verge samples over paving {samples}: above it by > 1 cm {pokes}, {near_building} within 2 m of a building");
-    assert!(samples > 10_000);
+    // the drawn-paving stop (`--streetscape-apron-ownership`) keeps the banks off the paving in
+    // plan, so few of their points have paving under them (1068 of this sample's; 25813 with it
+    // off): the sample is held to the banks it checks, not to that overlap
+    let banks: usize = w.tile_keys().into_iter().step_by(20).map(|k| w.cached_mesh(k).layers.iter().filter(|l| **l == eo_street::Layer::Verge).count()).sum();
+    println!("--streetscape verge samples over paving {samples} of {banks} bank triangles: above it by > 1 cm {pokes}, {near_building} within 2 m of a building");
+    assert!(banks > 10_000, "the sample must hold verge banks to check ({banks} triangles)");
     assert_eq!(pokes, 0, "--streetscape must have 0 verge banks poking over paving");
     assert_eq!(near_building, 0, "--streetscape must have 0 verge banks over paving beside buildings");
 }
@@ -389,8 +402,14 @@ fn streetscape_citywide_edge_cases_solve_cleanly_with_signals_and_zero_pokes() {
     let w = StreetWorld::build(o, StreetCity::load().unwrap(), Terrain { grid: Arc::new(elev), carpet_lift: lift }, BuildingIndex::new(rings));
 
     // 1. Long straight segments crossing a tile with both endpoints outside the 32 m halo
-    //    must still produce a solved `StreetscapeWorld` (was 461 `None` tiles citywide).
-    for k in [(31, 16), (30, 64), (32, 27), (42, 58)] {
+    //    must still produce a solved `StreetscapeWorld` (was 461 `None` tiles citywide). The
+    //    tiles are found in the data (every ground run's segment that crosses a tile with both
+    //    ends past its halo), not named: named tiles move off their streets when the ground
+    //    plan's scale changes (the four first named here were in the bay at 1:1).
+    let crossed = long_segment_tiles(&w);
+    println!("tiles crossed by a segment with both ends past the {INGEST_HALO_M} m halo: {}", crossed.len());
+    assert!(!crossed.is_empty(), "the city has no segment crossing a tile with both ends past its halo");
+    for k in crossed.iter().step_by((crossed.len() / LONG_SEGMENT_TILES).max(1)).take(LONG_SEGMENT_TILES).copied() {
         let sw = w.streetscape_tile(k).unwrap_or_else(|| panic!("tile {k:?} must solve via segment-AABB ingest"));
         let rep = eo_streetscape::validate::validate_world(&sw);
         assert!(rep.is_zero_error(), "tile {k:?} failed validation: {rep:?}");
@@ -418,15 +437,16 @@ fn streetscape_citywide_edge_cases_solve_cleanly_with_signals_and_zero_pokes() {
     assert!(sig_plans > 0, "expected real SF signal plans around Market Street tile {mk:?}");
 
     // 3. Steep hillside tile (-45, -29) where exterior & block sidewalks meet must have 0 unwelded seams.
-    let hillside = w.streetscape_tile((-45, -29)).expect("tile (-45, -29) must solve");
+    let hk = site((-45, -29));
+    let hillside = w.streetscape_tile(hk).unwrap_or_else(|| panic!("hillside tile {hk:?} must solve"));
     let hrep = eo_streetscape::validate::validate_world(&hillside);
-    assert_eq!(hrep.unwelded_seams, 0, "hillside tile (-45, -29) had unwelded seams: {:?}", hrep.defects);
-    assert!(hrep.is_zero_error(), "hillside tile (-45, -29) had errors: {hrep:?}");
+    assert_eq!(hrep.unwelded_seams, 0, "hillside tile {hk:?} had unwelded seams: {:?}", hrep.defects);
+    assert!(hrep.is_zero_error(), "hillside tile {hk:?} had errors: {hrep:?}");
 
     // 4. Former citywide fighting-surface edge tiles (folded quads, multi-sheet stacks, verge fights)
     //    must hold 0 fights under exact 2D clip + verge anti-fight.
-    for k in [(34, 56), (-79, 11), (-49, 62), (-46, 68), (-45, 45), (23, -9)] {
-        let refs = w.tiles[&k].clone();
+    for k in [(34, 56), (-79, 11), (-49, 62), (-46, 68), (-45, 45), (23, -9)].map(site) {
+        let Some(refs) = w.tiles.get(&k).cloned() else { panic!("former fight tile {k:?} holds no street") };
         for (ei, i) in refs.spans {
             let (ei, i) = (ei as usize, i as usize);
             let e = &w.plan.entries[ei];
@@ -451,9 +471,10 @@ fn streetscape_citywide_edge_cases_solve_cleanly_with_signals_and_zero_pokes() {
     }
 
     // 5. Former single citywide verge-poke tile (27, 44) must hold 0 pokes > 1 cm over paving.
-    let center = w.cached_mesh((27, 44));
+    let vk = site((27, 44));
+    let center = w.cached_mesh(vk);
     let around: Vec<_> = (-1..=1)
-        .flat_map(|j| (-1..=1).map(move |i| (27 + i, 44 + j)))
+        .flat_map(|j| (-1..=1).map(move |i| (vk.0 + i, vk.1 + j)))
         .map(|kk| w.cached_mesh(kk))
         .collect();
     let tri_h = |m: &eo_street::TileMesh, t: usize, x: f64, z: f64| -> Option<f64> {
@@ -486,8 +507,60 @@ fn streetscape_citywide_edge_cases_solve_cleanly_with_signals_and_zero_pokes() {
                 }
             }
             if let Some(p) = paved {
-                assert!(vy <= p + 0.01, "tile (27, 44) verge poke at ({x:.1}, {z:.1}): {vy:.3} > {p:.3}");
+                assert!(vy <= p + 0.01, "tile {vk:?} verge poke at ({x:.1}, {z:.1}): {vy:.3} > {p:.3}");
             }
         }
     }
+}
+
+/// The ground-plan scale the edge-case test's named sites were picked at (2026-11-29, under
+/// the 1.25 ground-plan deviation withdrawn on 2026-12-03 for a true 1:1 city).
+const SITES_PICKED_AT_SCALE: f64 = 1.25;
+/// The halo past a tile the segment-AABB ingest case asks both segment ends to lie, metres
+/// (the case's own figure).
+const INGEST_HALO_M: f64 = 32.0;
+/// How many of the tiles a long segment crosses the ingest case solves (spread over the list).
+const LONG_SEGMENT_TILES: usize = 6;
+/// Step along a segment when listing the tiles it crosses, metres (well under a tile).
+const SEGMENT_WALK_M: f64 = 4.0;
+
+/// A site named on the scale it was picked at: the tile holding that tile's centre on
+/// today's ground plan, so the case keeps looking at the same place.
+fn site(k: (i32, i32)) -> (i32, i32) {
+    let f = eo_data::groundscale::scale() / SITES_PICKED_AT_SCALE;
+    let at = |i: i32| (i as f64 + 0.5) * eo_street::STREET_TILE_M * f;
+    eo_street::tile_key(at(k.0), at(k.1))
+}
+
+/// Every street tile a ground run's straight segment crosses with both of its ends past the
+/// tile's `INGEST_HALO_M` halo (sorted): the tiles a point-in-halo ingest would miss.
+fn long_segment_tiles(w: &StreetWorld) -> Vec<(i32, i32)> {
+    let mut out = std::collections::BTreeSet::new();
+    for e in &w.plan.entries {
+        if e.structure_leg.is_some() {
+            continue;
+        }
+        for ab in e.points.windows(2) {
+            let (a, b) = (ab[0], ab[1]);
+            let len = (b[0] - a[0]).hypot(b[1] - a[1]);
+            if len < eo_street::STREET_TILE_M {
+                continue;
+            }
+            let n = (len / SEGMENT_WALK_M).ceil() as usize;
+            for i in 0..=n {
+                let t = i as f64 / n as f64;
+                let k = eo_street::tile_key(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t);
+                if !w.tiles.contains_key(&k) {
+                    continue;
+                }
+                let (x0, z0) = (k.0 as f64 * eo_street::STREET_TILE_M - INGEST_HALO_M, k.1 as f64 * eo_street::STREET_TILE_M - INGEST_HALO_M);
+                let span = eo_street::STREET_TILE_M + 2.0 * INGEST_HALO_M;
+                let inside = |p: [f64; 2]| p[0] >= x0 && p[0] <= x0 + span && p[1] >= z0 && p[1] <= z0 + span;
+                if !inside(a) && !inside(b) {
+                    out.insert(k);
+                }
+            }
+        }
+    }
+    out.into_iter().collect()
 }

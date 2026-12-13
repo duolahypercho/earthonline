@@ -134,6 +134,10 @@ const CUT_SLOPE: f64 = 1.0 / 1.5;
 /// a walk, `TERRAIN_CAP_MARGIN_M` on the ground plan): ground rising more than
 /// the slope gains over it stands on a wall at the slope's foot.
 const CUT_BAND_M: f64 = 9.0;
+/// (`--street-relief`) The measured cut fades back to the 8 m survey over the
+/// cut band's last two lattice steps, so the band's end is no step in the
+/// drawn ground (a tolerance of the lattice, not a measured value).
+const RELIEF_FADE_M: f64 = 2.0 * FINE_STEP_M;
 
 /// A lone lattice vertex under paving is sampled this far round it: under a
 /// sliver (fewer than two of four samples paved) it is open ground.
@@ -246,7 +250,7 @@ fn tri_height(t: &[[f64; 3]; 3], x: f64, z: f64) -> Option<f64> {
 }
 
 /// Whether (x, z) lies in the counter-clockwise convex `hull` grown by `margin`.
-fn inside_convex(hull: &[[f64; 2]], x: f64, z: f64, margin: f64) -> bool {
+pub(crate) fn inside_convex(hull: &[[f64; 2]], x: f64, z: f64, margin: f64) -> bool {
     (0..hull.len()).all(|i| {
         let (a, b) = (hull[i], hull[(i + 1) % hull.len()]);
         let (ex, ez) = (b[0] - a[0], b[1] - a[1]);
@@ -337,6 +341,47 @@ pub fn cut_slopes() -> bool {
     CUT_SLOPES.load(Ordering::Relaxed)
 }
 
+/// (`--street-relief`, TE1) whether, with the one ground (eo-data `one_ground`), the
+/// ground behind a walk cut into a hill is the measured ground (`set_measured_relief`)
+/// instead of the inferred `CUT_SLOPE`. Off unless `--street-relief`.
+static STREET_RELIEF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A measured relief: how far the ground at game (x, z) stands over the 8 m survey
+/// there (the elevation grid as the carpet draws it), game metres; None where
+/// nothing is measured (eo-app installs the hill builder's cooked 2 m relief of the
+/// USGS 3DEP 1 m DEM, eo-hills `relief`).
+pub type MeasuredRelief = Arc<dyn Fn(f64, f64) -> Option<f64> + Send + Sync>;
+
+/// The installed measured relief and what identifies its data (the street world's
+/// cache key holds it while it is read).
+static MEASURED: std::sync::RwLock<Option<(MeasuredRelief, String)>> = std::sync::RwLock::new(None);
+
+/// eo-app, before the street world is built: `--street-relief` / `--no-street-relief`.
+pub fn set_street_relief(on: bool) {
+    STREET_RELIEF.store(on, Ordering::Relaxed);
+}
+
+/// Whether `--street-relief` is set (it acts only with the one ground and a measured
+/// relief installed: `measured_relief`).
+pub fn street_relief() -> bool {
+    STREET_RELIEF.load(Ordering::Relaxed)
+}
+
+/// Install (or replace) the measured relief, with an id of its data for the street
+/// world's cache key (eo-app: the cooked relief's file header).
+pub fn set_measured_relief(relief: MeasuredRelief, id: String) {
+    *MEASURED.write().unwrap_or_else(|e| e.into_inner()) = Some((relief, id));
+}
+
+/// The measured relief the street world reads: installed, `--street-relief` on and the
+/// one ground on; None otherwise (the inferred cut slope, as before).
+pub fn measured_relief() -> Option<(MeasuredRelief, String)> {
+    if !street_relief() || !eo_data::one_ground::on() {
+        return None;
+    }
+    MEASURED.read().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
 /// The share of its own height the street ground keeps at a lattice vertex
 /// `d` metres from the nearest building footprint (0 in it, 1 from `HOLD_FADE_M` on).
 fn hold_weight(d: f64) -> f64 {
@@ -412,13 +457,23 @@ impl StreetWorld {
             self.paving_cache.clear();
             self.surface_cache.clear();
             self.mesh_cache.clear();
-            self.streetscape_cache.lock().unwrap().clear();
+            self.streetscape_cache.clear();
         }
     }
 
     /// The floor of the terrain cut holding (x, z), if any.
     pub fn cut_floor(&self, x: f64, z: f64) -> Option<f64> {
         self.ground_cut.get().and_then(|c| c(x, z))
+    }
+
+    /// How low the street ground is held round a building at (x, z) (`ground_overlay`'s
+    /// hold): the 8 m carpet; with the one ground (`--one-ground`, eo-data `one_ground`), the
+    /// street's own floor where a street holds the carpet (`StreetWorld::street_floor`), the
+    /// walk a building beside it is seated on, never the carpet dug under the street (the
+    /// hold to it left a moat between the walk and the house).
+    fn hold_floor(&self, x: f64, z: f64) -> f64 {
+        let c = self.carpet_y(x, z);
+        if eo_data::one_ground::on() { self.street_floor(x, z).map_or(c, |f| f.max(c)) } else { c }
     }
 
     /// The ground the street's own banks and retaining faces meet at (x, z):
@@ -512,10 +567,15 @@ impl StreetWorld {
     fn fine_cap(&self, x: f64, z: f64) -> Option<f64> {
         let k = ((x / 32.0).floor() as i32, (z / 32.0).floor() as i32);
         let mut cap: Option<f64> = None;
-        let lift = self.terrain.carpet_lift - self.o.road_lift;
+        // (`--one-ground`: the datum on the open ground, the ground held under the run's
+        // gutter, as `StreetWorld::terrain_cap` holds the carpet)
+        let lift = if eo_data::one_ground::on() { -(self.o.gutter_depth + UNDER_PAVING_M) } else { self.terrain.carpet_lift - self.o.road_lift };
         let margin = 0.0;
         let cut = cut_slopes();
         let mut real: Option<f64> = None;
+        // (`--street-relief`) read once per call, only behind a walk
+        let mut measured_read = false;
+        let mut measured: Option<(MeasuredRelief, String)> = None;
         if let Some(list) = self.road_cells.get(&k) {
             for &id in list {
                 let (ei, a, b, _) = self.road_pieces[id as usize];
@@ -579,6 +639,27 @@ impl StreetWorld {
                 if dist > reach + margin || end_cap {
                     // past the walk: the cut slope from its back edge (`cut_slopes`)
                     if cut && dist <= reach + CUT_BAND_M {
+                        // (`--street-relief`, with the one ground) the measured ground, not an
+                        // inferred slope: the 8 m survey, lowered where the measured 2 m relief
+                        // falls under it (a cut the 8 m cell blurs), faded back to the survey
+                        // over the band's end. Where it stands over the walk, the walk's
+                        // retaining face meets it at the back edge (`edge_ground`). Only behind
+                        // a walk: a carriageway with no walk on this side has no retaining face
+                        // to meet a step (`mesh` grades a verge bank from its edge), so the
+                        // cut slope stays there (a 2 m lattice step drew a saw-toothed bank).
+                        if walk > 0.0 && !measured_read {
+                            measured = measured_relief();
+                            measured_read = true;
+                        }
+                        if let Some((m, _)) = measured.as_ref().filter(|_| walk > 0.0) {
+                            let past = dist - reach;
+                            let t = ((CUT_BAND_M - past) / RELIEF_FADE_M).clamp(0.0, 1.0);
+                            let fade = t * t * (3.0 - 2.0 * t);
+                            let r = m(x, z).filter(|r| r.is_finite()).unwrap_or(0.0).min(0.0);
+                            let y = real.get_or_insert_with(|| self.terrain.grid.ground(x, z) + self.terrain.carpet_lift).to_owned() + r * fade;
+                            cap = Some(cap.map_or(y, |c: f64| c.min(y)));
+                            continue;
+                        }
                         if let Some(d) = self.geoms.get(ei as usize).and_then(|g| self.datum_at_station(g, station)) {
                             let edge = if walk > 0.0 { self.o.sidewalk_surface_y(d, reach, e.half) } else { self.o.cross_section_y(d, half_reach, e.half) };
                             let over = (real.get_or_insert_with(|| self.terrain.grid.ground(x, z) + self.terrain.carpet_lift).to_owned() - edge - CUT_SLOPE * CUT_BAND_M).max(0.0);
@@ -637,7 +718,7 @@ impl StreetWorld {
 
 
     /// Each junction's pad outline (`StreetWorld::node_hulls`).
-    fn node_hulls(&self) -> &Vec<Vec<[f64; 2]>> {
+    pub(crate) fn node_hulls(&self) -> &Vec<Vec<[f64; 2]>> {
         self.node_hulls.get_or_init(|| {
             self.plan
                 .nodes
@@ -664,7 +745,7 @@ impl StreetWorld {
     pub fn fine_cap_sources(&self, x: f64, z: f64) -> Vec<(String, f64)> {
         let mut out = vec![];
         let k = ((x / 32.0).floor() as i32, (z / 32.0).floor() as i32);
-        let lift = self.terrain.carpet_lift - self.o.road_lift;
+        let lift = if eo_data::one_ground::on() { -(self.o.gutter_depth + UNDER_PAVING_M) } else { self.terrain.carpet_lift - self.o.road_lift };
         if let Some(list) = self.road_cells.get(&k) {
             for &id in list {
                 let (ei, a, b, _) = self.road_pieces[id as usize];
@@ -1262,7 +1343,7 @@ impl StreetWorld {
             let (bi, bj) = (i as i64 + HOLD_STEPS, j as i64 + HOLD_STEPS);
             let d = building_distance(|dx, dz| bld[((bj + dz) as usize) * be + (bi + dx) as usize]);
             if d.is_finite() || self.buildings.contains(px, pz) {
-                let c = self.carpet_y(px, pz);
+                let c = self.hold_floor(px, pz);
                 if y > c {
                     let w = if self.buildings.contains(px, pz) { 0.0 } else { hold_weight(d) };
                     return c + w * (y - c);
@@ -1328,7 +1409,7 @@ impl StreetWorld {
                 let d = building_distance(|dx, dz| bld[((bj + dz) as usize) * be + (bi + dx) as usize]);
                 let held = |px: f64, pz: f64, y: f64| -> f64 {
                     if d.is_finite() {
-                        let c = self.carpet_y(px, pz);
+                        let c = self.hold_floor(px, pz);
                         let floor_cap = if sy_k.is_finite() { c.max(sy_k) } else { c };
                         if y > floor_cap {
                             return floor_cap + hold_weight(d) * (y - floor_cap);
@@ -1513,10 +1594,31 @@ impl StreetWorld {
                     }
                     // Never sprout a gap-fill ground ramp from an elevated
                     // paving vertex standing inside a building footprint.
-                    if tri.iter().any(|&(a, b)| {
-                        under[b * ge + a]
-                            && bld[(b as i64 + HOLD_STEPS) as usize * be + (a as i64 + HOLD_STEPS) as usize]
-                    }) {
+                    // Under `--streetscape`, only drop a triangle when ALL its
+                    // under-paving vertices sit inside a building AND its centroid
+                    // lies inside a building footprint — so acute building corners
+                    // beside sidewalks never punch undrawn triangular corner pits!
+                    let skip_bld_gap = if self.o.streetscape {
+                        let cx = (pos[tri[0].1 * ge + tri[0].0][0]
+                            + pos[tri[1].1 * ge + tri[1].0][0]
+                            + pos[tri[2].1 * ge + tri[2].0][0])
+                            / 3.0;
+                        let cz = (pos[tri[0].1 * ge + tri[0].0][2]
+                            + pos[tri[1].1 * ge + tri[1].0][2]
+                            + pos[tri[2].1 * ge + tri[2].0][2])
+                            / 3.0;
+                        self.buildings.contains(cx, cz)
+                            && tri.iter().all(|&(a, b)| {
+                                !under[b * ge + a]
+                                    || bld[(b as i64 + HOLD_STEPS) as usize * be + (a as i64 + HOLD_STEPS) as usize]
+                            })
+                    } else {
+                        tri.iter().any(|&(a, b)| {
+                            under[b * ge + a]
+                                && bld[(b as i64 + HOLD_STEPS) as usize * be + (a as i64 + HOLD_STEPS) as usize]
+                        })
+                    };
+                    if skip_bld_gap {
                         continue;
                     }
                     let ps = tri.map(|(a, b)| pos[b * ge + a]);

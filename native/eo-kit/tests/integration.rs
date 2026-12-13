@@ -1,6 +1,8 @@
 mod clutter;
 mod determinism;
 mod front_doors;
+mod frontage_datum;
+mod frontage_levels;
 mod garages;
 mod ground_level_storeys;
 mod kit_relief;
@@ -11,3 +13,5 @@ mod row_front_floor;
 mod storefront_clearance;
 mod stucco_storey_heights;
 mod stucco_variety;
+mod victorian_basement;
+mod victorian_post_fix;

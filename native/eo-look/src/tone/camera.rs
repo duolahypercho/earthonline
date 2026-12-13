@@ -277,6 +277,23 @@ mod tests {
         [116.0 * fy - 16.0, 500.0 * (fx - fy), 200.0 * (fy - fz)]
     }
 
+    /// (a measuring tool, run by hand) the camera look's neutral axis, exposed scene value
+    /// (radiance x exposure) to its sRGB display value, written to `EO_NEUTRAL_CURVE_OUT`
+    /// as "scene srgb" lines, so a capture's sky can be read back in scene-referred units
+    /// (`cargo test -p eo-look --release dump_neutral_curve -- --ignored`).
+    #[test]
+    #[ignore]
+    fn dump_neutral_curve() {
+        let out = std::env::var("EO_NEUTRAL_CURVE_OUT").expect("EO_NEUTRAL_CURVE_OUT");
+        let mut s = String::new();
+        for i in 0..=1200 {
+            let v = 10f64.powf(-4.0 + i as f64 * 7.0 / 1200.0);
+            let d = display_camera([v; 3], 1.0);
+            s.push_str(&format!("{v:.6e} {:.6}\n", d[1]));
+        }
+        std::fs::write(out, s).unwrap();
+    }
+
     #[test]
     fn the_sos_point_lands_at_srgb_118() {
         let d = camera().display_srgb([SOS_SCENE_VALUE; 3]);

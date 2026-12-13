@@ -1297,6 +1297,11 @@ pub const FPS_CAPS: &[&str] = &["30", "60", "120", "unlimited"];
 pub const HUD_VISIBILITY_MODES: &[&str] = &["full", "minimal", "off"];
 pub const PERF_READOUT_MODES: &[&str] = &["off", "fps", "detailed"];
 pub const PLAYER_RESOLUTIONS: &[&str] = &["native", "2560x1440", "1920x1080", "1280x720"];
+/// (eo-app `--play-hud`) The HUD's visibility in play for a player who never set it: the
+/// compass, street and district line, clock and prompts; no radar plate and no health bar
+/// (the game has no health yet).
+pub const PLAY_HUD_VISIBILITY: &str = "minimal";
+
 pub const QUALITY_TIERS: &[&str] = &["low", "medium", "high", "hyper"];
 pub const DETAIL_TIERS: &[&str] = &["Low", "Medium", "High", "Ultra"];
 

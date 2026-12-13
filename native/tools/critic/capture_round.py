@@ -6,6 +6,7 @@
                    [--switch=--no-cine-camera ...] [--allow-dirty] [--wait-lock S]
   capture_round.py bench --round ID --side NAME [--segments a,b] [--switch=...]   # per-pass timings, under the lock
   capture_round.py place-eyes --cards SRC.json --write DST.json [--binary PATH]    # eye 1.6 m over the drawn ground
+  capture_round.py noise --round ID [--repeats 3] [--no-warmup] [--measure-only] [capture's options]
   capture_round.py show --round ID
 
 Each card runs alone: `eo-app --shots <round>/cards/<card>.shots.json
@@ -20,6 +21,14 @@ A capture whose manifest lacks `play_look: true` is refused. Until the binary
 has `--play-look` (detected from the binary), `--play-look explicit` draws
 with the play defaults spelled out (PLAY_LOOK_EXPLICIT, from play.rs at
 8ab8707d) and records the round as provisional.
+
+`noise` measures the noise floor (Docs/VEGETATION-PLAN.md section 8.3): one
+warm-up side, discarded, then `--repeats` sides of the same binary and
+switches (noise-a, noise-b, ...), each card captured as `capture` captures
+it; metrics.py noise-round then compares every pair of those sides and keeps
+the largest value of each statistic per card as its floor
+(`<round>/metrics/noise.json`). `metrics.py round --noise` sets a
+before/after against it.
 """
 
 import argparse
@@ -414,7 +423,7 @@ def cmd_place_eyes(a):
             raise common.Refused(f"{c['name']}: the probe found no drawn ground under the eye")
         h = p.get("height_m", 1.6)
         eye = [round(r["eye"][0], 2), round(g + h, 2), round(r["eye"][2], 2)]
-        card = {k: v for k, v in c.items() if k not in ("eye", "yaw", "pitch", "look_at", "geo", "fov")}
+        card = {k: v for k, v in c.items() if k not in ("eye", "yaw", "pitch", "look_at", "geo", "geo_eye", "fov")}
         card.update({"eye": eye, "yaw": p.get("heading", 0.0), "pitch": p.get("pitch", 0.0), "fov": p.get("fov", 50.0)})
         card["_place"] = {**p, "probe": {"drawn_ground_y": round(g, 3), "eye_height_m": h, "probe_commit": (m.get("build") or {}).get("commit"),
                                          "eye_lat": r["eye_geodetic"]["lat"], "eye_lon": r["eye_geodetic"]["lon"]}}
@@ -422,6 +431,42 @@ def cmd_place_eyes(a):
     common.save_json(a.write, out)
     log(f"wrote {a.write} ({sum(1 for c in src if c.get('_place'))} eyes placed; probe in {probe_dir})")
     return 0
+
+
+NOISE_PREFIX = "noise"
+
+
+def noise_sides(prefix, repeats, warmup=True):
+    """(the warm-up side or None, the measured sides): noise-warmup, then noise-a, noise-b, ..."""
+    if not 2 <= repeats <= 26:
+        raise common.Refused(f"--repeats {repeats}: 2 to 26 captures (one pair at least)")
+    return (f"{prefix}-warmup" if warmup else None), [f"{prefix}-{chr(ord('a') + i)}" for i in range(repeats)]
+
+
+def cmd_noise(a):
+    """The noise floor of a binary and switch set: a warm-up side (discarded), `--repeats` sides, then every pair compared."""
+    warm, sides = noise_sides(a.prefix, a.repeats, not a.no_warmup)
+    code = 0
+    if not a.measure_only:
+        for side in ([warm] if warm else []) + sides:
+            b = argparse.Namespace(**vars(a))
+            b.side = side
+            code = cmd_capture(b) or code
+    import metrics  # Pillow: only when measuring
+    rd = common.round_dir(a.round, create=False)
+    out = metrics.noise_round(rd, sides, a.max_edge)
+    man = load_round(rd)
+    man["noise"] = {"sides": sides, "warmup_side": warm,
+                    "warmup": "captured and discarded: the first runs fill the file and shader caches (the V0 map's noise-floor step)" if warm else "none (--no-warmup)",
+                    "file": os.path.join("metrics", "noise.json"), "made": out["made"]}
+    common.save_json(os.path.join(rd, "round.json"), man)
+    no_floor = [c for c, cs in out["cards"].items() if not cs.get("floor")]
+    for c, cs in out["cards"].items():
+        fl = (cs.get("floor") or {}).get("frame") or {}
+        log(f"noise {c}: {len(cs['pairs'])} pairs, floor (frame) MAD {fl.get('mad.u8')} codes, EV p95 {fl.get('ev.p95_abs')}" + (f"; skipped {cs['skipped']}" if cs["skipped"] else ""))
+    if no_floor:
+        log(f"no floor (fewer than two valid captures): {no_floor}")
+    return 1 if (code or no_floor) else 0
 
 
 def cmd_show(a):
@@ -437,12 +482,13 @@ def cmd_show(a):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name in ("capture", "bench", "place-eyes", "show"):
+    for name in ("capture", "bench", "place-eyes", "noise", "show"):
         p = sub.add_parser(name)
         if name != "place-eyes":
             p.add_argument("--round", required=True)
         if name in ("capture", "bench"):
             p.add_argument("--side", required=True)
+        if name in ("capture", "bench", "noise"):
             p.add_argument("--play-look", choices=["auto", "native", "explicit"], default="auto")
             p.add_argument("--switch", action="append", help="one more eo-app switch for this side (repeat; --switch=--no-x)")
         if name != "show":
@@ -451,7 +497,7 @@ def main(argv=None):
             p.add_argument("--wait-lock", type=float, default=3600.0)
             p.add_argument("--quiet", type=float, default=60.0, help="seconds with no other eo-app before each run (0: no wait)")
             p.add_argument("--queue-limit", type=float, default=QUEUE_LIMIT_S, help="seconds a run may wait for the shared runner's turn (its own limit, %d s, starts with eo-app)" % PROCESS_TIMEOUT_S)
-        if name == "capture":
+        if name in ("capture", "noise"):
             p.add_argument("--cards", default=DEFAULT_CARDS)
             p.add_argument("--only")
             p.add_argument("--width", type=int, default=1920)
@@ -459,13 +505,19 @@ def main(argv=None):
             p.add_argument("--allow-dirty", action="store_true")
             p.add_argument("--retries", type=int, default=2, help="captures again when the only problem was another eo-app overlapping")
             p.add_argument("--accept-overlap", action="store_true", help="keep a still another eo-app overlapped (recorded as overlap_accepted; never for timing)")
+        if name == "noise":
+            p.add_argument("--repeats", type=int, default=3, help="captures of each card after the warm-up (3: three pairs)")
+            p.add_argument("--no-warmup", action="store_true", help="no warm-up side")
+            p.add_argument("--measure-only", action="store_true", help="measure the sides already captured")
+            p.add_argument("--prefix", default=NOISE_PREFIX, help="side names: PREFIX-warmup, PREFIX-a, PREFIX-b, ...")
+            p.add_argument("--max-edge", type=int, default=960, help="the working size the regions are found at (metrics.py)")
         if name == "bench":
             p.add_argument("--segments")
         if name == "place-eyes":
             p.add_argument("--cards", required=True)
             p.add_argument("--write", required=True)
     a = ap.parse_args(argv)
-    fn = {"capture": cmd_capture, "bench": cmd_bench, "place-eyes": cmd_place_eyes, "show": cmd_show}[a.cmd]
+    fn = {"capture": cmd_capture, "bench": cmd_bench, "place-eyes": cmd_place_eyes, "noise": cmd_noise, "show": cmd_show}[a.cmd]
     try:
         return fn(a)
     except (common.Refused, gpu_lock.Busy) as e:

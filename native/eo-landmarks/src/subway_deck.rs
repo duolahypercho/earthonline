@@ -797,18 +797,21 @@ fn enclosed_holes(g: &Grid, in_box: &[bool], mapped: &[bool], min_cells: usize) 
 /// California street-standards table so street stairwells sit flush with Market Street's drawn
 /// red-brick footways rather than sunken underneath them).
 pub fn street_footway_lift_m() -> Result<f64> {
-    static LIFT: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
-    if let Some(&v) = LIFT.get() {
-        return Ok(v);
-    }
-    let ca = eo_data::CaStandards::bundled()?;
-    let road_lift = crate::LandmarksJs::get().default_road_lift_m;
-    let curb = ca.metric("curb-height-sf-standard")?;
-    let walk_w = ca.metric_key("sidewalk-width-sf-commercial-throughway", "recommended")?;
-    let cross_slope = ca.metric_key("sidewalk-cross-slope-sf", "constructedMax")?;
-    let lift = road_lift + curb + walk_w * cross_slope;
-    let _ = LIFT.set(lift);
-    Ok(lift)
+    // the walk's rise over the road (the standards' parts, read once): the curb and the walk's fall
+    static RISE: std::sync::OnceLock<(f64, f64)> = std::sync::OnceLock::new();
+    let (curb, fall) = match RISE.get() {
+        Some(&v) => v,
+        None => {
+            let ca = eo_data::CaStandards::bundled()?;
+            let curb = ca.metric("curb-height-sf-standard")?;
+            let walk_w = ca.metric_key("sidewalk-width-sf-commercial-throughway", "recommended")?;
+            let cross_slope = ca.metric_key("sidewalk-cross-slope-sf", "constructedMax")?;
+            *RISE.get_or_init(|| (curb, walk_w * cross_slope))
+        }
+    };
+    // (`--one-ground`, eo-data `one_ground`) over the street's datum where it now stands. Summed
+    // road first: the station's art is checked against this layout's hash bit for bit (eo-app `station`)
+    Ok(eo_data::one_ground::on_street(crate::LandmarksJs::get().default_road_lift_m) + curb + fall)
 }
 
 /// Build the station's walkable blockout over a bare-earth terrain height sampler (`elevation.sample`),

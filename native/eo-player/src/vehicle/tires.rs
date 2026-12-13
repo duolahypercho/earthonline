@@ -83,14 +83,18 @@ impl BrakePatch {
         let (x, y) = (x / ellipse, y / ellipse);
         let change =
             self.forward * (x - wheel.forward_impulse) + self.side * (y - wheel.side_impulse);
+        self.apply_impulse(bodies, chassis, change);
+        wheel.forward_impulse = x;
+        wheel.side_impulse = y;
+    }
+
+    fn apply_impulse(&self, bodies: &mut RigidBodySet, chassis: RigidBodyHandle, change: Vector) {
         bodies[chassis].apply_impulse_at_point(change, self.point, false);
         if let Some(h) = self.ground
             && bodies[h].is_dynamic()
         {
             bodies[h].apply_impulse_at_point(-change, self.point, true);
         }
-        wheel.forward_impulse = x;
-        wheel.side_impulse = y;
     }
 }
 
@@ -99,6 +103,28 @@ impl BrakePatch {
 fn mean_gravity_velocity(physics: &PhysicsWorld) -> Vector {
     let steps = physics.integration_parameters.num_solver_iterations as f32;
     physics.gravity * (physics.integration_parameters.dt * (steps + 1.0) / (2.0 * steps))
+}
+
+// Water moves with the supporting surface. A sideways skid displaces it,
+// whereas compression along the contact normal does not.
+fn wet_contact(
+    weather: &WeatherPhysics,
+    depth: f64,
+    relative: Vector,
+    normal: Vector,
+) -> ((f64, f64), Vector) {
+    if depth == 0.0 {
+        return (weather.tyre_grip_at_depth(0.0, depth), Vector::ZERO);
+    }
+    let tangent = relative - normal * relative.dot(normal);
+    let speed = f64::from(tangent.length());
+    let drag = weather.wheel_puddle_drag_n(speed, depth);
+    let force = if drag > 0.0 {
+        -tangent * (drag / speed) as f32
+    } else {
+        Vector::ZERO
+    };
+    (weather.tyre_grip_at_depth(speed, depth), force)
 }
 
 impl Vehicle {
@@ -326,6 +352,7 @@ impl Vehicle {
         // steering-preserving ABS modulation.
         let gravity_step = mean_gravity_velocity(p);
         let mut patches = [None; 4];
+        let mut splash = [Vector::ZERO; 4];
         for (i, w) in self.controller.wheels_mut().iter_mut().enumerate() {
             w.forward_impulse = 0.0;
             w.side_impulse = 0.0;
@@ -348,7 +375,9 @@ impl Vehicle {
             let longitudinal = relative.dot(forward);
             let lateral = relative.dot(side);
             let load = loads[i];
-            let (mu_x, mu_y) = weather.tyre_grip_scale(at.x.into(), at.z.into(), speed.abs());
+            let depth = weather.puddle_depth_at(at.x.into(), at.z.into());
+            let ((mu_x, mu_y), drag) = wet_contact(weather, depth, patch_vel, n);
+            splash[i] = drag * dt;
             let grip_x = (s.tyre_friction as f32 * load * mu_x as f32 * dt).max(1e-7);
             let grip_y = (s.tyre_friction as f32 * load * mu_y as f32 * dt).max(1e-7);
             let supported_mass = load / tuning::GRAVITY_MPS2 as f32;
@@ -363,10 +392,6 @@ impl Vehicle {
                 retarding +=
                     (s.engine_brake_force_n * wheel_share * coast * speed_ramp) as f32;
             }
-            retarding += weather.wheel_puddle_drag_n(
-                speed.abs(),
-                weather.puddle_depth_at(at.x.into(), at.z.into()),
-            ) as f32;
             let mut brake_imp = retarding * dt;
             // Steering-preserving ABS: under simultaneous service braking and steering
             // at speed, hold longitudinal brake demand just shy of peak grip so lateral
@@ -409,6 +434,15 @@ impl Vehicle {
             });
         }
         if patches.iter().any(Option::is_some) {
+            // Water drag is independent of the tyre friction budget. Sample
+            // all four contacts before applying it so wheel order cannot bias yaw.
+            for (patch, impulse) in patches.iter().zip(splash) {
+                if impulse != Vector::ZERO
+                    && let Some(patch) = patch
+                {
+                    patch.apply_impulse(&mut p.bodies, self.body, impulse);
+                }
+            }
             let iterations = p.integration_parameters.num_solver_iterations.max(8);
             for _ in 0..iterations {
                 for (wheel, patch) in self.controller.wheels_mut().iter_mut().zip(&patches) {
@@ -425,7 +459,6 @@ impl Vehicle {
         world: &mut CollisionWorld,
         c: Controls,
         weather: &WeatherPhysics,
-        speed: f64,
     ) {
         if c.brake == 0.0 && !c.handbrake {
             return;
@@ -454,7 +487,8 @@ impl Vehicle {
             let n = hit.contact_normal_ws;
             let side = (wheel.axle() - n * wheel.axle().dot(n)).normalize_or_zero();
             let forward = n.cross(side).normalize_or_zero();
-            let (mu_x, mu_y) = weather.tyre_grip_scale(at.x.into(), at.z.into(), speed.abs());
+            let (mu_x, mu_y) =
+                weather.tyre_grip_scale(at.x.into(), at.z.into(), relative.length().into());
             let grip = self.spec.tyre_friction as f32 * load * p.integration_parameters.dt;
             *patch = Some(BrakePatch {
                 point: at,
@@ -484,5 +518,35 @@ impl Vehicle {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wet_contact_opposes_motion_in_the_road_plane_only() {
+        let weather = WeatherPhysics {
+            wetness: 1.0,
+            puddle_fill: 1.0,
+            ..Default::default()
+        };
+        let normal = Vector::new(0.0, 0.6, 0.8);
+        let film = weather.tyre_grip_at_depth(0.0, 0.0);
+        let contact = |v| wet_contact(&weather, 1.0, v, normal);
+        assert_eq!(contact(normal * 32.0), (film, Vector::ZERO));
+        let (grip, drag) = contact(Vector::X * 20.0 + normal * 5.0);
+        assert!(grip.0 < film.0 && grip.1 < film.1);
+        assert!((drag + Vector::X * 343.2).length() < 1e-4);
+        assert_eq!(contact(Vector::NEG_X * 20.0), (grip, -drag));
+        let along = Vector::new(0.0, 0.8, -0.6);
+        let (grip_along, drag_along) = contact(along * 20.0);
+        assert_eq!(grip_along, grip);
+        assert!((drag_along + along * 343.2).length() < 1e-4);
+        assert_eq!(
+            wet_contact(&weather, 0.0, along * 30.0, normal),
+            (film, Vector::ZERO)
+        );
     }
 }

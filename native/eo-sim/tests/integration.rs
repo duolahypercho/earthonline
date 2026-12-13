@@ -5,5 +5,6 @@ mod npc_life;
 mod off_fingerprint;
 mod recycle;
 mod streetscape_contract_e2e;
+mod traffic_laws;
 mod traffic_turns;
 mod world;

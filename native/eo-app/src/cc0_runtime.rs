@@ -66,6 +66,8 @@ pub struct Cc0Stats {
     pub failed: Vec<String>,
     pub gpu_block_bytes: u64,
     pub materials_mapped: usize,
+    /// (SU2 audit) `eo_render::cc0::Coverage::json` once the table is written.
+    pub coverage: Option<serde_json::Value>,
 }
 
 type Arrival = (ac::SetKind, u32, Result<ac::CookedSet, String>);
@@ -235,6 +237,23 @@ impl Cc0Runtime {
                 let layers = rc::layer_table(&self.mats, &self.decals);
                 renderer.cc0_finish(queue, &mats, &layers);
                 self.stats.materials_mapped = mapped;
+                // (SU2 audit) which materials draw no scan, and why
+                let cov = rc::coverage(materials, &mats);
+                eprintln!(
+                    "cc0 coverage: {} of {} materials draw a scan, {} glass, {} without one (kit bakes {}, vertex colour by design {}, vertex colour with no class {}, own UV0 maps {}, flat {}); kit without a scan: {:?}",
+                    cov.mapped,
+                    cov.total,
+                    cov.glass,
+                    cov.unmapped(),
+                    cov.kit_no_scan.values().sum::<usize>(),
+                    cov.vertex_excluded,
+                    cov.vertex_no_scan.values().sum::<usize>(),
+                    cov.uv0_own_maps,
+                    cov.flat.values().sum::<usize>(),
+                    cov.kit_no_scan
+                );
+                eprintln!("cc0 coverage json: {}", cov.json());
+                self.stats.coverage = Some(cov.json());
                 self.stats.ready_at_ms = Some(self.at_ms());
                 self.finished = true;
                 eo_render::devlog_msg!(
@@ -281,7 +300,7 @@ impl Cc0Runtime {
             "sets": s.sets, "material_res": ac::material_res(), "from_cache": s.from_cache, "cooked": s.cooked, "longest_set_ms": s.longest_set_ms,
             "process_start_to_first_set_ms": s.first_set_at_ms, "process_start_to_all_sets_ms": s.all_received_at_ms,
             "process_start_to_on_ms": s.ready_at_ms, "failed": s.failed, "gpu_block_bytes": s.gpu_block_bytes,
-            "materials_mapped": s.materials_mapped, "on": self.finished,
+            "materials_mapped": s.materials_mapped, "coverage": s.coverage, "on": self.finished,
         })
     }
 }

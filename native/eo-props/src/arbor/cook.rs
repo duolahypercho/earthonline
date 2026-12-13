@@ -38,7 +38,8 @@ use std::time::Instant;
 const FORMAT: &str = "eo-props arbor cook v2";
 const MAGIC: &[u8; 8] = b"EOARBOR2";
 /// Every arbor source the cook is built from, one list (the tests and `species.rs`, the V2
-/// species table the generator does not read, are not in it).
+/// species table, are not in it: the generator reads the table only with `--arbor-fit`, whose
+/// key carries the table's digest and the fitted plan's, `fit::FIT_PLAN_JSON`).
 const SOURCES: &[&[u8]] = &[
     include_bytes!("mod.rs"),
     include_bytes!("hero.rs"),
@@ -56,6 +57,7 @@ const SOURCES: &[&[u8]] = &[
     include_bytes!("cards.rs"),
     include_bytes!("cook.rs"),
     include_bytes!("grow2.rs"),
+    include_bytes!("fit.rs"),
 ];
 
 /// The switches that change the cook (eo-app `--crown-v2`, `--crown-bake`, `--trunk-base`,
@@ -70,31 +72,40 @@ pub struct CookFlags {
     pub cards_v2: bool,
     /// (`--arbor2`, with `--arbor`; off by default) the grown trees (`grow2.rs`, `mesh.rs` `wood2`).
     pub arbor2: bool,
+    /// (`--arbor-fit`, with `--arbor2`) the grown trees planned at the sizes of the inventory's
+    /// trees they stand for (`grow2::plan_fit`, `fit::FitTable`) and their near cards no larger
+    /// than the species' true leaf (`fit.rs`, `card_geo.rs`); acted on only with `arbor2`.
+    pub arbor_fit: bool,
 }
 
 impl CookFlags {
     /// Every switch off: the base's cook.
-    pub const OFF: CookFlags = CookFlags { crown_v2: false, crown_bake: false, trunk_base: false, cards_v2: false, arbor2: false };
+    pub const OFF: CookFlags = CookFlags { crown_v2: false, crown_bake: false, trunk_base: false, cards_v2: false, arbor2: false, arbor_fit: false };
     /// The switches whose code is in the cook (each package sets its own `*_LIVE` when it lands).
-    pub const LIVE: CookFlags = CookFlags { crown_v2: super::card_geo::CROWN_V2_LIVE, crown_bake: super::crown_bake::LIVE, trunk_base: super::mesh::TRUNK_BASE_LIVE, cards_v2: super::cards::CARDS_V2_LIVE, arbor2: true };
+    pub const LIVE: CookFlags = CookFlags { crown_v2: super::card_geo::CROWN_V2_LIVE, crown_bake: super::crown_bake::LIVE, trunk_base: super::mesh::TRUNK_BASE_LIVE, cards_v2: super::cards::CARDS_V2_LIVE, arbor2: true, arbor_fit: true };
 
-    /// The flags the cook acts on: those asked for whose code is in.
+    /// The flags the cook acts on: those asked for whose code is in (`arbor_fit` only with
+    /// `arbor2`, the trees it fits).
     pub fn effective(self) -> CookFlags {
         let l = Self::LIVE;
-        CookFlags { crown_v2: self.crown_v2 && l.crown_v2, crown_bake: self.crown_bake && l.crown_bake, trunk_base: self.trunk_base && l.trunk_base, cards_v2: self.cards_v2 && l.cards_v2, arbor2: self.arbor2 && l.arbor2 }
+        let arbor2 = self.arbor2 && l.arbor2;
+        CookFlags { crown_v2: self.crown_v2 && l.crown_v2, crown_bake: self.crown_bake && l.crown_bake, trunk_base: self.trunk_base && l.trunk_base, cards_v2: self.cards_v2 && l.cards_v2, arbor2, arbor_fit: self.arbor_fit && arbor2 && l.arbor_fit }
     }
     fn bits(self) -> u8 {
-        u8::from(self.crown_v2) | u8::from(self.crown_bake) << 1 | u8::from(self.trunk_base) << 2 | u8::from(self.cards_v2) << 3 | u8::from(self.arbor2) << 4
+        u8::from(self.crown_v2) | u8::from(self.crown_bake) << 1 | u8::from(self.trunk_base) << 2 | u8::from(self.cards_v2) << 3 | u8::from(self.arbor2) << 4 | u8::from(self.arbor_fit) << 5
     }
     fn from_bits(b: u8) -> CookFlags {
-        CookFlags { crown_v2: b & 1 != 0, crown_bake: b & 2 != 0, trunk_base: b & 4 != 0, cards_v2: b & 8 != 0, arbor2: b & 16 != 0 }
+        CookFlags { crown_v2: b & 1 != 0, crown_bake: b & 2 != 0, trunk_base: b & 4 != 0, cards_v2: b & 8 != 0, arbor2: b & 16 != 0, arbor_fit: b & 32 != 0 }
     }
-    /// The key's bytes: the flags by name, so a reordered struct keys the same (`arbor2` named only
-    /// when on, so the cook without it keys as before).
+    /// The key's bytes: the flags by name, so a reordered struct keys the same (`arbor2` and
+    /// `arbor_fit` named only when on, so the cook without them keys as before).
     pub(super) fn key_text(self) -> String {
         let mut s = format!("crown_v2={} crown_bake={} trunk_base={} cards_v2={}", self.crown_v2, self.crown_bake, self.trunk_base, self.cards_v2);
         if self.arbor2 {
             s += " arbor2=true";
+        }
+        if self.arbor_fit {
+            s += " arbor_fit=true";
         }
         s
     }
@@ -114,6 +125,16 @@ pub fn set_arbor2(on: bool) {
         FLAGS.fetch_or(16, Ordering::Relaxed);
     } else {
         FLAGS.fetch_and(!16, Ordering::Relaxed);
+    }
+}
+
+/// (`--arbor-fit`, with `--arbor2`) Set the fitted grown trees on or off, leaving the other flags
+/// as they are (eo-app, after `set_arbor2`).
+pub fn set_arbor_fit(on: bool) {
+    if on {
+        FLAGS.fetch_or(32, Ordering::Relaxed);
+    } else {
+        FLAGS.fetch_and(!32, Ordering::Relaxed);
     }
 }
 
@@ -174,6 +195,13 @@ pub(super) fn cache_key(flags: CookFlags) -> String {
     h.update(Sha256::digest(super::budget::BUDGET_JSON.as_bytes()));
     h.update(Sha256::digest(super::cards::provenance_for(&flags).as_bytes()));
     h.update(crate::eztree::EZTREE_JS_GZ);
+    if flags.arbor_fit {
+        // (`--arbor-fit`) the species table's leaf lengths hold the near cards (`card_geo.rs`),
+        // and the inventory's sizes plan the variants (`fit::FitTable`, `grow2::plan_fit`)
+        h.update(Sha256::digest(super::species::SPECIES_TABLE_JSON.as_bytes()));
+        h.update(include_bytes!("species.rs"));
+        h.update(Sha256::digest(super::fit::FIT_PLAN_JSON.as_bytes()));
+    }
     h.finalize()[..16].iter().map(|b| format!("{b:02x}")).collect()
 }
 

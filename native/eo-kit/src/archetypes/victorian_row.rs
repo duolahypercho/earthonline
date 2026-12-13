@@ -68,6 +68,75 @@ const WALL_FINISHES: [&str; 6] = ["wood-siding", "wood-siding", "wood-siding", "
 const TRIM_FINISHES: [&str; 5] = ["painted-white", "painted-white", "cast-stone-trim", "painted-white", "signal-red"];
 const BAY_SHAPES: [&str; 5] = ["square", "square", "canted", "canted", "round"];
 
+/// `--victorian-post-fix` state: 0 unset (read `EO_VICTORIAN_POST_FIX`), 1 off, 2 on.
+static POST_FIX: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// `--no-victorian-post-fix` (the fix is on by default): the porch posts of a
+/// Victorian stoop run from the stoop top to the hood over the door, on any
+/// ground. Off restores the posts as they were, lifted twice by the building's
+/// base height and so up to the roof line (frontage design v2, D1), for A/B.
+/// Until eo-app wires the flag (frontage J1), `EO_VICTORIAN_POST_FIX=off` turns
+/// it off.
+pub fn set_post_fix(on: bool) {
+    POST_FIX.store(if on { 2 } else { 1 }, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether the porch post fix is on.
+pub fn post_fix() -> bool {
+    match POST_FIX.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => false,
+        2 => true,
+        _ => std::env::var("EO_VICTORIAN_POST_FIX").map(|v| v != "off").unwrap_or(true),
+    }
+}
+
+/// The post fix's tag for the kit tile cache key (`rules_cache_tag`; empty off).
+pub fn post_fix_cache_tag() -> &'static str {
+    if post_fix() { "victorian-post-fix-v1" } else { "" }
+}
+
+/// `--victorian-clad-basement` state: 0 unset (read `EO_VICTORIAN_CLAD_BASEMENT`), 1 off, 2 on.
+static CLAD_BASEMENT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// `--no-victorian-clad-basement` (on by default): the raised basement under a
+/// Victorian's street fronts (the plinth from the ground up to the main floor,
+/// `floorLevel`) is clad in the house's own wall finish and paint, as the
+/// storeys over it are. Off restores the bare cast-stone plinth, drawn as a
+/// board-formed concrete wall (frontage before frames, defect 2), for A/B.
+///
+/// References: the raised basement is a defining San Francisco Victorian
+/// trait (Duboce Park Landmark District designation 2011.0683L; SF Preservation
+/// Bulletin 18), and three open photographs show it sided like the floors over
+/// it, down to the walk or the yard: 1239-1245 Scott St (Wikimedia Commons,
+/// Sanfranman59, CC BY-SA 4.0; a garage door cut into the sided basement),
+/// Victorians in Noe Valley (Commons, Yaman32, CC BY-SA 3.0; siding under the
+/// stair) and the Westerfeld House on Fulton St (HABS CA-2218-1, public
+/// domain). No size changes, only the plinth's slot. Until eo-app wires the
+/// flag (frontage J1), `EO_VICTORIAN_CLAD_BASEMENT=off` turns it off.
+pub fn set_clad_basement(on: bool) {
+    CLAD_BASEMENT.store(if on { 2 } else { 1 }, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether the raised basement is clad in the wall finish.
+pub fn clad_basement() -> bool {
+    match CLAD_BASEMENT.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => false,
+        2 => true,
+        _ => std::env::var("EO_VICTORIAN_CLAD_BASEMENT").map(|v| v != "off").unwrap_or(true),
+    }
+}
+
+/// The cladding's tag for the kit tile cache key (`rules_cache_tag`; empty off).
+pub fn clad_basement_cache_tag() -> &'static str {
+    if clad_basement() { "victorian-clad-basement-v1" } else { "" }
+}
+
+/// The slot a street front's plinth (the raised basement) is drawn in: the
+/// wall's with the cladding on; off, none (elevation.rs falls back to `base`).
+fn basement_slot(clad: bool) -> Option<&'static str> {
+    clad.then_some("wall")
+}
+
 fn pick<'a>(random: &mut Rng, list: &[&'a str]) -> &'a str {
     list[(list.len() - 1).min((random.next() * list.len() as f64).floor() as usize)]
 }
@@ -86,6 +155,26 @@ fn storey_stack(height: f64, want_floor: f64) -> (Vec<f64>, f64, f64) {
         storeys.push(upper);
     }
     (storeys, floor_level, PARAPET_M)
+}
+
+/// The stack for a fixed storey count with the floor at `want_floor` (frontage
+/// design v2, 3.6): the frontage's floor rise moves the floor, never the
+/// building's storeys (its openings are the kit's own, planned at base 0 with
+/// the archetype's floor, F0). The storeys share the height the floor leaves;
+/// a floor that leaves less than a storey each is clamped to the highest that
+/// fits (the frontage reads `floorLevel` back).
+fn storey_stack_counted(height: f64, want_floor: f64, count: usize) -> (Vec<f64>, f64) {
+    let roof_above = PARAPET_M + COPING_M;
+    let count = count.max(1);
+    let highest = height - roof_above - GROUND_BONUS_M - count as f64 * STOREY_FLOOR_M;
+    let floor_level = 0f64.max(want_floor.min(highest));
+    let usable = STOREY_FLOOR_M.max(height - roof_above - floor_level);
+    let upper = (usable - GROUND_BONUS_M) / count as f64;
+    let mut storeys = vec![upper + GROUND_BONUS_M];
+    for _ in 1..count {
+        storeys.push(upper);
+    }
+    (storeys, floor_level)
 }
 
 /// (widths, orielIndices, entryIndex)
@@ -133,7 +222,17 @@ pub fn spec(c: &Classified, frame: &Frame) -> J {
     let dentils = random.next() < 0.55;
     let stoop_wanted = STOOP_RISE_MIN + random.next() * (STOOP_RISE_MAX - STOOP_RISE_MIN);
     let retail = c.has_retail_ground;
-    let (storeys, floor_level, parapet) = storey_stack(c.height, if retail { 0.0 } else { stoop_wanted });
+    // (frontage design v2, 3.6) the frontage's floor rise R replaces the random
+    // band, never adds to it; the band is still drawn so every later draw is
+    // the same. The height is unchanged, so the roof stands at base_y + height.
+    let fit = crate::frontage_fit::current(&c.record_id);
+    let (own_storeys, own_floor, parapet) = storey_stack(c.height, if retail { 0.0 } else { stoop_wanted });
+    let fit_floor = fit.as_ref().and_then(|f| f.floor_rise);
+    let (storeys, floor_level) = match fit_floor {
+        Some(r) => storey_stack_counted(c.height, r, own_storeys.len()),
+        None => (own_storeys, own_floor),
+    };
+    let floor_clamped = fit_floor.is_some_and(|r| (r - floor_level).abs() > 1e-9);
     let storey_count = storeys.len();
     let front_length = {
         let l = frame.edge_for_role("front").map(|e| e.length).unwrap_or(0.0);
@@ -230,6 +329,10 @@ pub fn spec(c: &Classified, frame: &Frame) -> J {
         if with_entry {
             set(&mut e, "bays", json!(bays.clone()));
         }
+        // (`--victorian-clad-basement`) the raised basement under a street front in the wall's finish
+        if let Some(slot) = basement_slot(clad_basement()) {
+            set(&mut e, "plinthSlot", json!(slot));
+        }
         e
     };
     let mut spec = json!({
@@ -297,6 +400,13 @@ pub fn spec(c: &Classified, frame: &Frame) -> J {
     if gable {
         // the gable's roof (a dark composition shingle, toward the measured roof colour).
         set(obj_mut(&mut spec, "materials"), "pitchedRoof", json!("composition-shingle"));
+    }
+    if let Some(f) = &fit {
+        let m = obj_mut(&mut spec, "archetype");
+        // the frontage draws the stoop and its porch posts (FrontageFit::suppress)
+        set(m, "frontageStoop", json!(f.suppress.stoop));
+        // the fit's floor rise did not fit under the height (the frontage reads it back)
+        set(m, "frontageFloorClamped", json!(floor_clamped));
     }
     spec
 }
@@ -508,15 +618,19 @@ pub fn detail(plan: &mut Plan, frame: &Frame, spec: &J) {
     // -- The stoop
     let entry = plan.apertures.iter().find(|a| a.f("edge").map(|e| e as usize) == Some(front.index)).cloned();
     let stoop_rise = meta.num("stoopRise");
-    if let Some(entry) = entry {
+    if let Some(entry) = entry.filter(|_| !meta.truthy("frontageStoop")) {
         if stoop_rise > 0.55 {
             let es0 = entry.num("s0");
             let es1 = entry.num("s1");
             // The kit's aperture y0 is `op.y0 + baseY`; the port's aperture
-            // record leaves it out, so read it from the opening record.
+            // record leaves it out, so read it from the opening record, whose
+            // y0 already holds base_y (elevation.rs `OpeningRecord`). Adding
+            // base_y again ran the porch posts up to the roof line on any
+            // ground above 0 (`--no-victorian-post-fix` restores it, for A/B).
             let id = entry.s("id").unwrap_or("");
             let op_y0 = plan.edges[rec].openings.iter().find(|o| o.id == id).map(|o| o.y0).unwrap_or(f64::NAN);
-            let entry_y0 = entry.f("y0").unwrap_or(op_y0 + base_y);
+            let lift_again = if post_fix() { 0.0 } else { base_y };
+            let entry_y0 = entry.f("y0").unwrap_or(op_y0 + lift_again);
             let rise = stoop_rise;
             let steps = 3f64.max(js_round(rise / 0.175));
             let riser = rise / steps;

@@ -49,6 +49,7 @@ pub mod world_cache; // the first street world on disk (`--no-street-world-cache
 pub use city::StreetCity;
 pub use mesh::TileMesh;
 pub use options::StreetOptions;
+pub use options::{gutter_pan, set_gutter_pan};
 pub use plan::Plan;
 
 use eo_data::ElevationGrid;
@@ -97,10 +98,22 @@ const SURFACE_CACHE_BYTES: usize = 288 << 20;
 const PAVING_CACHE_BYTES: usize = 128 << 20;
 const DRAWN_CACHE_BYTES: usize = 256 << 20;
 const OVERLAY_CACHE_BYTES: usize = 352 << 20;
+/// (`--streetscape`) The solved `eo-streetscape` tiles (`StreetWorld::streetscape_tile`),
+/// each kept with its own tile's mesh only. Measured over 76 tiles sampled across the city
+/// (2026-12-08): a solve that meshed the ~18 tiles its halo reaches held 6.1 MB of resident
+/// memory (4.0 MB of it those meshes, 0.44 MB its own); kept with its own mesh, 1.4 MB, and
+/// 0.9 MB (85 ms a solve) once the solve meshes its own tile only. The old map kept up to
+/// 2048 whole solves (about 12 GB) and dropped them all at once past that. 384 MB holds some
+/// 350 tiles: the near streaming ring, the props round the camera and collision several
+/// times over.
+const STREETSCAPE_CACHE_BYTES: usize = 384 << 20;
 
 pub fn tile_key(x: f64, z: f64) -> (i32, i32) {
     ((x / STREET_TILE_M).floor() as i32, (z / STREET_TILE_M).floor() as i32)
 }
+
+/// One `--streetscape` tile solve, shared by every reader asking for the tile while it runs.
+pub(crate) type StreetscapeSolve = Arc<std::sync::OnceLock<Option<Arc<eo_streetscape::StreetscapeWorld>>>>;
 
 /// What a triangle of the street surface is (STREET_SURFACE_V2_LAYERS).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -704,6 +717,11 @@ pub struct StreetWorld {
     pub bank_reach_m: f64,
     surface_cache: tile_cache::TileCache<Arc<SurfaceTile>>,
     mesh_cache: tile_cache::TileCache<Arc<TileMesh>>,
+    /// Lightweight far-surface view delegate (`far_surface_world()`): `None` on real worlds,
+    /// `Some(parent)` on a <2 KB shell that answers far-only / city-wide surface & grounding
+    /// queries via `parent`'s O(1) analytic corridor index (`road_cells`, `node_cells`, `plan`)
+    /// with zero `TileMesh`, `SurfaceTile`, `paving_cache`, or `eo-streetscape` builds.
+    pub(crate) default_surface_parent: Option<Arc<StreetWorld>>,
     road_openings: Arc<road_openings::RoadOpenings>,
     /// The street surface's openings over underground decks (`set_ground_openings`), on this world's ground.
     ground_openings: std::sync::OnceLock<road_openings::RoadOpenings>,
@@ -769,9 +787,34 @@ pub struct StreetWorld {
     /// and the marks' sizes (empty, None without the switch).
     pub kerb_stalls: Vec<[Vec<kerb_stalls::KerbStall>; 2]>,
     pub stall_dims: Option<kerb_stalls::StallDims>,
+    /// (`--streetscape`, `StreetOptions::streetscape`) Phase I citywide immutable
+    /// `CityStreetTopology` + authoritative `SourceNetwork` built once off-thread from
+    /// `SfSurveyBundle` (or `None` for synthetic non-SF unit-test worlds).
+    pub(crate) streetscape_topology: Mutex<
+        Option<
+            Option<(
+                Arc<eo_streetscape::CityStreetTopology>,
+                Arc<eo_streetscape::ingest::SourceNetwork>,
+            )>,
+        >,
+    >,
+    /// Serializes the one-time Phase I `CityStreetTopology` construction so an off-thread
+    /// prebuild and an early tile reader never duplicate S0-S2 work.
+    pub(crate) streetscape_topology_build_lock: Mutex<()>,
     /// (`--streetscape`, `StreetOptions::streetscape`) lazy per-tile `eo-streetscape`
-    /// solved world cache (empty when `--streetscape` is off).
-    pub(crate) streetscape_cache: Mutex<HashMap<(i32, i32), Option<Arc<eo_streetscape::StreetscapeWorld>>>>,
+    /// solved world cache (empty when `--streetscape` is off), byte-bounded and forgetting
+    /// idle tiles (`STREETSCAPE_CACHE_BYTES`, `tile_cache`).
+    pub(crate) streetscape_cache: tile_cache::TileCache<Option<Arc<eo_streetscape::StreetscapeWorld>>>,
+    /// (`--streetscape`) the tiles being solved now: a second reader of one waits for the
+    /// first's solve instead of solving it again beside it.
+    pub(crate) streetscape_inflight: Mutex<HashMap<(i32, i32), StreetscapeSolve>>,
+    /// (`--streetscape`) the ways of the grade-separated segments this world's plan paves
+    /// all the same (`plan::prepare`), without their `sf-street-` prefix: their decks stay in
+    /// the `--streetscape` ground tile mesh, as in the default one.
+    pub(crate) streetscape_paved_separated: std::sync::OnceLock<HashSet<String>>,
+    /// (`--streetscape`) global Phase I corridor footprint for deterministic grade-separated
+    /// ground-tile filtering (tile-border invariant across adjacent 128 m tiles).
+    pub(crate) streetscape_grade_global: Mutex<Option<Option<Arc<streetscape_adapter::GlobalGradeFootprint>>>>,
     /// Lazy tile-bucketed signal & crossing points for `--streetscape` (empty when off).
     pub(crate) streetscape_poi: std::sync::OnceLock<(HashMap<(i32, i32), Vec<[f64; 2]>>, HashMap<(i32, i32), Vec<[f64; 2]>>)>,
     /// (`--streetscape` + `--real-paving`) lazily cached SF cited special-paving corridor overlay.
@@ -1003,6 +1046,7 @@ impl StreetWorld {
             bank_reach_m,
             surface_cache: tile_cache::TileCache::new(SURFACE_CACHE_BYTES),
             mesh_cache: tile_cache::TileCache::new(MESH_CACHE_BYTES),
+            default_surface_parent: None,
             road_openings: Arc::default(),
             ground_openings: std::sync::OnceLock::new(),
             site_openings: std::sync::RwLock::new(None),
@@ -1032,7 +1076,12 @@ impl StreetWorld {
             lots: None,
             kerb_stalls: vec![],
             stall_dims: None,
-            streetscape_cache: Mutex::new(HashMap::new()),
+            streetscape_topology: Mutex::new(None),
+            streetscape_topology_build_lock: Mutex::new(()),
+            streetscape_cache: tile_cache::TileCache::new(STREETSCAPE_CACHE_BYTES),
+            streetscape_inflight: Mutex::new(HashMap::new()),
+            streetscape_paved_separated: std::sync::OnceLock::new(),
+            streetscape_grade_global: Mutex::new(None),
             streetscape_poi: std::sync::OnceLock::new(),
             streetscape_paving_overlay: std::sync::OnceLock::new(),
             switchback_tile_candidates: Mutex::new(HashMap::new()),
@@ -1148,12 +1197,17 @@ impl StreetWorld {
         self.mesh_cache.clear();
         self.drawn_cache.clear();
         self.overlay_cache.clear();
-        self.streetscape_cache.lock().unwrap().clear();
+        self.streetscape_cache.clear();
         self.switchback_tile_candidates.lock().unwrap().clear();
     }
 
+    #[inline]
+    pub(crate) fn surface_owner(&self) -> &Self {
+        self.default_surface_parent.as_deref().unwrap_or(self)
+    }
+
     pub fn ground(&self, x: f64, z: f64) -> f64 {
-        self.terrain.ground(x, z)
+        self.surface_owner().terrain.ground(x, z)
     }
 
     fn build_openings_from(&self, rings: &[Vec<[f64; 2]>]) -> road_openings::RoadOpenings {
@@ -1202,7 +1256,7 @@ impl StreetWorld {
         self.paving_cache.clear();
         self.drawn_cache.clear();
         self.overlay_cache.clear();
-        self.streetscape_cache.lock().unwrap().clear();
+        self.streetscape_cache.clear();
         self.switchback_tile_candidates.lock().unwrap().clear();
     }
 
@@ -1569,6 +1623,9 @@ impl StreetWorld {
     /// eo-render/scene.rs computes it, in f32): the terrain lifted by
     /// `openGroundLiftM`, held under any street there (`terrain_cap`).
     pub fn carpet_vertex(&self, wx: f32, wz: f32) -> f32 {
+        if let Some(parent) = &self.default_surface_parent {
+            return parent.carpet_vertex(wx, wz);
+        }
         let ground=self.base_carpet_vertex(wx,wz);
         if self.roadbed_caps.is_empty() { return ground; }
         let m=&self.terrain.grid.meta;
@@ -1598,7 +1655,7 @@ impl StreetWorld {
             self.mesh_cache.clear();
             self.drawn_cache.clear();
             self.overlay_cache.clear();
-            self.streetscape_cache.lock().unwrap().clear();
+            self.streetscape_cache.clear();
             self.switchback_tile_candidates.lock().unwrap().clear();
         }
     }
@@ -1610,6 +1667,9 @@ impl StreetWorld {
 
     /// The ground carpet as the renderer draws it (the 8 m level).
     pub fn carpet_y(&self, x: f64, z: f64) -> f64 {
+        if let Some(parent) = &self.default_surface_parent {
+            return parent.carpet_y(x, z);
+        }
         let m = &self.terrain.grid.meta;
         let cell = m.cell_size as f32;
         let (ox, oz) = (m.origin_x as f32, m.origin_z as f32);
@@ -1691,10 +1751,49 @@ impl StreetWorld {
     /// stands at the street's own datum (`datum - roadLift + openGroundLift`,
     /// ground-datum.js: the carpet sits that far under the road it borders).
     /// None away from streets.
+    ///
+    /// (`--one-ground`, eo-data `one_ground`) The datum stands on the open
+    /// ground, so there is no fill to hold the carpet under: it is held under
+    /// the run's lowest paving instead, its gutter's invert (`gutterDepth` under
+    /// the datum) and `ground::UNDER_PAVING_M` more, and in a sag lowered by the
+    /// rise of the datum's chord a terrain cell's diagonal either side along the
+    /// run over the datum (a carpet triangle spans a cell, so its chord cannot
+    /// rise through the paving; nothing on a steady grade); a junction's pad
+    /// `ground::PAD_SAFETY_M` under that again (the pad is a fan between its
+    /// approaches, not their blend).
     pub fn terrain_cap(&self, x: f64, z: f64) -> Option<f64> {
+        if eo_data::one_ground::on() {
+            let under = -(self.o.gutter_depth + ground::UNDER_PAVING_M);
+            self.street_cap(x, z, &|_, _| under, under - ground::PAD_SAFETY_M, true)
+        } else {
+            let lift = self.terrain.carpet_lift - self.o.road_lift;
+            self.street_cap(x, z, &|_, _| lift, lift, false)
+        }
+    }
+
+    /// (`--one-ground`) The street's own floor at (x, z), where the street
+    /// holds the carpet (`terrain_cap`'s reach): the top of the walk on the
+    /// point's side of each run reaching it (`sidewalk_surface_y` at the walk's
+    /// back edge; the kerb top where the run has no walk there), and a
+    /// junction's kerb top, the lowest of them. A building beside a street is
+    /// seated on its walk (`grounding`), so the street ground round it is held
+    /// no higher than this, never down to the carpet dug under the street.
+    /// None away from streets.
+    pub fn street_floor(&self, x: f64, z: f64) -> Option<f64> {
+        let o = &self.o;
+        let walk_top = |e: &plan::Entry, side: usize| o.sidewalk_surface_y(0.0, e.half + e.walks[side], e.half);
+        self.street_cap(x, z, &walk_top, o.curb_top_y(0.0), false)
+    }
+
+    /// `terrain_cap`'s reach and datums: each run whose corridor (and the cap's
+    /// margin) holds (x, z) gives its datum there plus `run_lift(entry, side)`
+    /// (the side: 0 on the run's normal, 1 opposite, as `plan` frames its
+    /// walks), each junction pad holding it its approaches' datums plus
+    /// `node_lift`; the lowest of them. `sag`: each run's datum lowered by its
+    /// chord's rise over it a terrain cell's diagonal either side along its piece.
+    fn street_cap(&self, x: f64, z: f64, run_lift: &dyn Fn(&plan::Entry, usize) -> f64, node_lift: f64, sag: bool) -> Option<f64> {
         let k = ((x / 32.0).floor() as i32, (z / 32.0).floor() as i32);
         let mut cap: Option<f64> = None;
-        let lift = self.terrain.carpet_lift - self.o.road_lift;
         if let Some(list) = self.road_cells.get(&k) {
             for &id in list {
                 let (ei, a, b, _) = self.road_pieces[id as usize];
@@ -1720,7 +1819,23 @@ impl StreetWorld {
                 if ((x - px).powi(2) + (z - pz).powi(2)).sqrt() > reach + margin {
                     continue;
                 }
-                let base = self.run_ground(ei as usize, a, t, len2, px, pz) + self.o.road_lift;
+                let side = if (x - px) * -dz + (z - pz) * dx >= 0.0 { 0 } else { 1 };
+                let lift = run_lift(e, side);
+                let mut base = self.run_ground(ei as usize, a, t, len2, px, pz) + self.o.road_lift;
+                if sag {
+                    // in a sag the chord of a carpet triangle (a cell's diagonal at most) stands
+                    // over the datum between its vertices: the datum's chord a diagonal either
+                    // side along the piece, at t, over the datum there (none on a steady grade
+                    // or a crest; four times a diagonal chord's own rise in a sag)
+                    let dt = self.terrain.grid.meta.cell_size * std::f64::consts::SQRT_2 / len2.sqrt();
+                    let (t0, t1) = ((t - dt).max(0.0), (t + dt).min(1.0));
+                    if t1 - t0 > 1e-9 {
+                        let datum = |t2: f64| self.run_ground(ei as usize, a, t2, len2, a[0] + dx * t2, a[1] + dz * t2);
+                        let (y0, y1) = (datum(t0), datum(t1));
+                        let chord = y0 + (y1 - y0) * (t - t0) / (t1 - t0);
+                        base -= (chord + self.o.road_lift - base).max(0.0);
+                    }
+                }
                 let mut y = self.surveyed_datum(e, [px, pz], base).unwrap_or(base).min(base) + lift;
                 // a stub lowered into a tunnel's approach cut (`joins`): the
                 // carpet held under the street as drawn there.
@@ -1739,11 +1854,21 @@ impl StreetWorld {
                 if ((x - n.position[0]).powi(2) + (z - n.position[1]).powi(2)).sqrt() > r {
                     continue;
                 }
+                // (`--pad-cap-hull`) its pad only, a terrain cell past it (as a run's
+                // corridor): the disc to the farthest mouth, a slip lane's long trim
+                // its radius, held the ground at the junction's datum under every
+                // street crossing it (26 m under one beside a freeway ramp).
+                if options::pad_cap_hull() {
+                    let hull = &self.node_hulls()[ni as usize];
+                    if hull.len() >= 3 && !ground::inside_convex(hull, x, z, TERRAIN_CAP_MARGIN_M * eo_data::groundscale::scale()) {
+                        continue;
+                    }
+                }
                 for app in &n.approaches {
                     let f = plan::approach_end_frame(&self.plan.entries, app);
                     // (`seams`: a run moved to meet a busier one's surface, as its pad meets it)
                     let d = self.geoms.get(app.entry).filter(|g| g.seamed).and_then(|g| self.datum_at_station(g, f.s)).unwrap_or(self.ground(f.x, f.z) + self.o.road_lift);
-                    let y = d + lift;
+                    let y = d + node_lift;
                     cap = Some(cap.map_or(y, |c: f64| c.min(y)));
                 }
             }
@@ -1843,6 +1968,9 @@ impl StreetWorld {
     /// The footway level of another run whose paved corridor (carriageway and
     /// footway) holds (x, z): terrain at its centreline + footwayLiftM.
     pub fn walk_level_beside(&self, x: f64, z: f64, own: Option<usize>) -> Option<f64> {
+        if let Some(parent) = &self.default_surface_parent {
+            return parent.walk_level_beside(x, z, own);
+        }
         let k = ((x / 32.0).floor() as i32, (z / 32.0).floor() as i32);
         let list = self.road_cells.get(&k)?;
         let mut best: Option<f64> = None;
@@ -1879,6 +2007,9 @@ impl StreetWorld {
     /// where the survey has none, within its carriageway and walk. Past it a
     /// house's front yard is its own (eo-render `front_yard`).
     pub fn in_right_of_way(&self, x: f64, z: f64) -> bool {
+        if let Some(parent) = &self.default_surface_parent {
+            return parent.in_right_of_way(x, z);
+        }
         let k = ((x / 32.0).floor() as i32, (z / 32.0).floor() as i32);
         for gz in k.1 - 1..=k.1 + 1 {
             for gx in k.0 - 1..=k.0 + 1 {
@@ -2225,7 +2356,7 @@ impl StreetWorld {
         self.mesh_cache.clear();
         self.drawn_cache.clear();
         self.overlay_cache.clear();
-        self.streetscape_cache.lock().unwrap().clear();
+        self.streetscape_cache.clear();
         self.switchback_tile_candidates.lock().unwrap().clear();
     }
 
@@ -2240,8 +2371,22 @@ impl StreetWorld {
         self.mesh_cache.clear();
         self.drawn_cache.clear();
         self.overlay_cache.clear();
-        self.streetscape_cache.lock().unwrap().clear();
+        self.streetscape_cache.clear();
         self.switchback_tile_candidates.lock().unwrap().clear();
+    }
+
+    /// The default (non-streetscape) builder's near mesh for one tile.
+    fn default_tile_mesh(&self, key: (i32, i32)) -> TileMesh {
+        let mut m = self.draw_tile(key, true);
+        if self.o.pavement_repairs {
+            self.finish_paving(key, &mut m);
+        } else {
+            m.edge_paving = Vec::new();
+        }
+        // the car parks after the street surfaces are resolved: they lie on the
+        // drawn ground, apart from the streets, and change none of them
+        self.draw_lots(key, &mut m);
+        m
     }
 
     /// The near (full) street surface of one tile.
@@ -2249,21 +2394,36 @@ impl StreetWorld {
         if self.o.streetscape {
             if let Some(mut m) = self.streetscape_native_tile_mesh(key, eo_streetscape::mesh::StreetscapeLod::Near) {
                 self.apply_surface_overlays(key, &mut m);
+                // Ensure surface parking lots render cleanly under `--streetscape` (from S5
+                // `access.parking_lots` when meshed natively, falling back to `self.draw_lots`
+                // on tiles without native S5 lots so lots never disappear behind early return).
+                let has_native_lots = m
+                    .semantics
+                    .iter()
+                    .any(|s| s.surface_kind == eo_streetscape::SurfaceKind::ParkingLot as u8);
+                if !has_native_lots {
+                    let had_sem = !m.semantics.is_empty();
+                    self.draw_lots(key, &mut m);
+                    if had_sem && m.semantics.len() < m.positions.len() {
+                        let mut lot_sem = eo_streetscape::VertexSemantics::default();
+                        lot_sem.surface_kind = eo_streetscape::SurfaceKind::ParkingLot as u8;
+                        m.semantics.resize(m.positions.len(), lot_sem);
+                    }
+                    // the lots drawn here, after the overlays: a hand-built site's lot opening cut from them too
+                    m.open_site(&self.site_openings_vol());
+                }
+                // The mesh is cached (`mesh_cache`, by its buffers' capacity) and the load's
+                // city-wide sweeps read every tile's: give back what its pushes over-allocated.
+                m.shrink_to_fit();
                 return m;
             }
         }
-        let mut m = self.draw_tile(key, true);
-        if self.o.pavement_repairs {
-            self.finish_paving(key, &mut m);
-        } else {
-            m.edge_paving = Vec::new();
-        }
+        let mut m = self.default_tile_mesh(key);
         if self.o.streetscape {
             self.apply_streetscape_tile_pass(key, &mut m);
         }
-        // the car parks after the street surfaces are resolved: they lie on the
-        // drawn ground, apart from the streets, and change none of them
-        self.draw_lots(key, &mut m);
+        // a hand-built site's lot opening cut from every layer, the car parks' included
+        // (`default_tile_mesh` draws them); the opening is cut once more over the streetscape pass
         m.open_site(&self.site_openings_vol());
         m
     }
@@ -2353,9 +2513,11 @@ impl StreetWorld {
         out
     }
 
-    /// The far level of one tile.
+    /// The far level of one tile. Under `--streetscape` it is the default builder's far level
+    /// unless `--streetscape-far-lod` (`options::streetscape_far_lod`) asks for the native
+    /// `eo-streetscape` one: every tile's far and coarse levels are cooked at startup.
     pub fn far_tile_mesh(&self, key: (i32, i32)) -> TileMesh {
-        if self.o.streetscape {
+        if self.o.streetscape && options::streetscape_far_lod() {
             if let Some(mut m) = self.streetscape_native_tile_mesh(key, eo_streetscape::mesh::StreetscapeLod::Far) {
                 self.apply_surface_overlays(key, &mut m);
                 return m;
@@ -2377,9 +2539,10 @@ impl StreetWorld {
         m
     }
 
-    /// The coarse level of one tile: every 4th station of each run anchored here.
+    /// The coarse level of one tile: every 4th station of each run anchored here (under
+    /// `--streetscape`, as `far_tile_mesh`).
     pub fn coarse_tile_mesh(&self, key: (i32, i32)) -> TileMesh {
-        if self.o.streetscape {
+        if self.o.streetscape && options::streetscape_far_lod() {
             if let Some(mut m) = self.streetscape_native_tile_mesh(key, eo_streetscape::mesh::StreetscapeLod::Coarse) {
                 self.apply_surface_overlays(key, &mut m);
                 return m;
@@ -2436,13 +2599,14 @@ impl StreetWorld {
         ]
     }
 
-    /// `tile_caches_held` as one log line.
+    /// `tile_caches_held` as one log line (with the solved `--streetscape` tiles when on).
     pub fn tile_caches_line(&self) -> String {
-        self.tile_caches_held()
-            .iter()
-            .map(|(name, h)| format!("{name} {} tiles {:.0} MB ({} read, {} built)", h.tiles, h.bytes as f64 / (1 << 20) as f64, h.hits, h.misses))
-            .collect::<Vec<_>>()
-            .join(", ")
+        let line = |name: &str, h: &tile_cache::Held| format!("{name} {} tiles {:.0} MB ({} read, {} built)", h.tiles, h.bytes as f64 / (1 << 20) as f64, h.hits, h.misses);
+        let mut parts: Vec<String> = self.tile_caches_held().iter().map(|(name, h)| line(name, h)).collect();
+        if self.o.streetscape {
+            parts.push(line("streetscape", &self.streetscape_cache.held()));
+        }
+        parts.join(", ")
     }
 
     /// (`--lot-surface`) Load and lay out the open-air car parks (`lots::LotSet`).
@@ -2519,23 +2683,183 @@ impl StreetWorld {
         });
     }
 
+    /// Lightweight zero-copy view of this `StreetWorld` that serves walking-surface and
+    /// grounding queries (`paved_at`, `surface_at`, `street_front_floor`, `foundation`, ...)
+    /// from the fast default street builder without triggering city-wide `eo-streetscape`
+    /// Phase II tile solves.
+    ///
+    /// Used by far-only / city-wide startup sweeps (HLOD far districts & cells, distant park
+    /// and LiDAR trees, city-wide shop lights, hill outcrops, corridor tram tracks & palms)
+    /// while near streaming, near/mid buildings, near props/signs/signals, collision, and
+    /// `StreetContract` stay 100% driven by `eo-streetscape`.
+    ///
+    /// Returns `Arc::clone(self)` unchanged when `--streetscape` is off (0 delta on default
+    /// `medium`) or when `--streetscape-far-lod` explicitly requests full streetscape far LOD.
+    pub fn far_surface_world(self: &Arc<Self>) -> Arc<Self> {
+        let root = match &self.default_surface_parent {
+            Some(p) => p,
+            None => self,
+        };
+        if !root.o.streetscape || options::streetscape_far_lod() {
+            return Arc::clone(root);
+        }
+        let mut o = root.o.clone();
+        o.streetscape = false;
+        Arc::new(StreetWorld {
+            o,
+            city: StreetCity::default(),
+            plan: Plan::default(),
+            geoms: Vec::new(),
+            lines: Vec::new(),
+            tiles: HashMap::new(),
+            terrain: root.terrain.clone(),
+            buildings: BuildingIndex::new(Vec::new()),
+            road_cells: HashMap::new(),
+            road_pieces: Vec::new(),
+            promenade_cells: HashMap::new(),
+            promenade_pieces: Vec::new(),
+            node_cells: HashMap::new(),
+            corner_bounds: Vec::new(),
+            ramp_running_slope_max: root.ramp_running_slope_max,
+            bank_step_m: root.bank_step_m,
+            bank_reach_m: root.bank_reach_m,
+            surface_cache: tile_cache::TileCache::new(1),
+            mesh_cache: tile_cache::TileCache::new(1),
+            default_surface_parent: Some(Arc::clone(root)),
+            road_openings: Arc::default(),
+            ground_openings: std::sync::OnceLock::new(),
+            site_openings: std::sync::RwLock::new(None),
+            driveway_openings: HashMap::new(),
+            divided_carriageways: HashMap::new(),
+            pavement_overlap: Default::default(),
+            apron: Default::default(),
+            surveyed_junction: None,
+            roadbed_caps: HashMap::new(),
+            paving_cache: tile_cache::TileCache::new(1),
+            paving_owners: HashMap::new(),
+            drawn_cache: tile_cache::TileCache::new(1),
+            joints: Vec::new(),
+            overlay_cache: tile_cache::TileCache::new(1),
+            build_ms: root.build_ms,
+            rises_ok: Vec::new(),
+            shore_press: std::sync::OnceLock::new(),
+            ground_cut: std::sync::OnceLock::new(),
+            ground_water: std::sync::OnceLock::new(),
+            pads: plan::PadIndex::default(),
+            node_hulls: std::sync::OnceLock::new(),
+            tapers: Vec::new(),
+            bikeways: Vec::new(),
+            bike_dims: None,
+            midblock: Vec::new(),
+            brick_walks: Vec::new(),
+            lots: None,
+            kerb_stalls: Vec::new(),
+            stall_dims: None,
+            streetscape_topology: Mutex::new(None),
+            streetscape_topology_build_lock: Mutex::new(()),
+            streetscape_cache: tile_cache::TileCache::new(1),
+            streetscape_inflight: Mutex::new(HashMap::new()),
+            streetscape_paved_separated: std::sync::OnceLock::new(),
+            streetscape_grade_global: Mutex::new(None),
+            streetscape_poi: std::sync::OnceLock::new(),
+            streetscape_paving_overlay: std::sync::OnceLock::new(),
+            switchback_tile_candidates: Mutex::new(HashMap::new()),
+        })
+    }
+
+    /// O(1) analytic street paving query using the prebuilt 32 m `road_cells` / `node_cells`
+    /// corridor index (zero `TileMesh`, `SurfaceTile`, `paving_cache`, or `eo-streetscape`
+    /// builds, ~50 ns/query). Used by `far_surface_world()` for city-wide far sweeps.
+    pub(crate) fn analytic_paved_layer_and_height(&self, x: f64, z: f64) -> Option<(f64, Layer)> {
+        let k = ((x / 32.0).floor() as i32, (z / 32.0).floor() as i32);
+        let mut best: Option<(f64, Layer)> = None;
+        if let Some(list) = self.road_cells.get(&k) {
+            for &id in list {
+                let (ei, a, b, half) = self.road_pieces[id as usize];
+                let e = &self.plan.entries[ei as usize];
+                let (dx, dz) = (b[0] - a[0], b[1] - a[1]);
+                let len2 = dx * dx + dz * dz;
+                if len2 < 1e-12 {
+                    continue;
+                }
+                let raw_t = ((x - a[0]) * dx + (z - a[1]) * dz) / len2;
+                let t = raw_t.clamp(0.0, 1.0);
+                let (px, pz) = (a[0] + dx * t, a[1] + dz * t);
+                let d = (x - px).hypot(z - pz);
+                let left = (x - px) * -dz + (z - pz) * dx > 0.0;
+                let walk = if left { e.walks[0] } else { e.walks[1] };
+                if d > half + walk {
+                    continue;
+                }
+                let datum = self.neighbour_datum(ei as usize, a, t * len2.sqrt(), [px, pz]);
+                let (y, layer) = if d <= half {
+                    (datum, Layer::Carriageway)
+                } else {
+                    (datum + (self.o.footway_lift - self.o.road_lift), Layer::Sidewalk)
+                };
+                if best.is_none_or(|(by, _)| y > by) {
+                    best = Some((y, layer));
+                }
+            }
+        }
+        if let Some(list) = self.node_cells.get(&k) {
+            for &ni in list {
+                let n = &self.plan.nodes[ni as usize];
+                let r = n.approaches.iter().map(|a| a.trim + a.half).fold(0.0_f64, f64::max);
+                if (x - n.position[0]).hypot(z - n.position[1]) <= r {
+                    let y = self.ground(x, z) + self.o.road_lift;
+                    if best.is_none_or(|(by, _)| y > by) {
+                        best = Some((y, Layer::Carriageway));
+                    }
+                }
+            }
+        }
+        best
+    }
+
     fn surface_tile(&self, key: (i32, i32)) -> Arc<SurfaceTile> {
+        if let Some(parent) = &self.default_surface_parent {
+            return parent.surface_tile(key);
+        }
         if let Some(s) = self.surface_cache.get(key) {
             return s;
         }
-        let meshes: Vec<Arc<TileMesh>> = (-1..=1).flat_map(|j| (-1..=1).map(move |i| (key.0 + i, key.1 + j))).map(|k| self.cached_mesh(k)).collect();
+        if self.o.streetscape {
+            // (`--streetscape`) `streetscape_native_tile_mesh` solves with a +/-128 m halo and
+            // clips all streetscape geometry, verges, and lots cleanly to tile `key`'s exact
+            // 128 m bounds (`[key.0 * 128, (key.0 + 1) * 128) x [key.1 * 128, (key.1 + 1) * 128)`),
+            // so tile `key`'s own mesh already covers every point queried via `tile_key(x, z)`.
+            // Avoiding the legacy 3 x 3 mesh fan-out cuts near-tile solves and cache churn by ~9x
+            // and prevents nested 8-thread bursts during startup.
+            let mut meshes = vec![self.cached_mesh(key)];
+            if let Some(sj) = &self.surveyed_junction {
+                if sj.owner != key && (sj.owner.0 - key.0).abs() <= 1 && (sj.owner.1 - key.1).abs() <= 1 {
+                    meshes.push(self.cached_mesh(sj.owner));
+                }
+            }
+            let refs: Vec<&TileMesh> = meshes.iter().map(|m| m.as_ref()).collect();
+            return self.surface_cache.insert(key, Arc::new(SurfaceTile::build(&refs, key)));
+        }
+        let keys: Vec<(i32, i32)> = (-1..=1).flat_map(|j| (-1..=1).map(move |i| (key.0 + i, key.1 + j))).collect();
+        let meshes: Vec<Arc<TileMesh>> = keys.into_iter().map(|k| self.cached_mesh(k)).collect();
         let refs: Vec<&TileMesh> = meshes.iter().map(|m| m.as_ref()).collect();
         self.surface_cache.insert(key, Arc::new(SurfaceTile::build(&refs, key)))
     }
 
     /// The street paving drawn at (x, z): the highest walkable street triangle, or None.
     pub fn paved_at(&self, x: f64, z: f64) -> Option<f64> {
+        if let Some(parent) = &self.default_surface_parent {
+            return parent.analytic_paved_layer_and_height(x, z).map(|(y, _)| y);
+        }
         self.surface_tile(tile_key(x, z)).height(x, z)
     }
 
     /// The hard street paving drawn at (x, z): the highest `Carriageway | CurbFace | CurbTop |
     /// Sidewalk | Ramp` triangle, explicitly excluding `Layer::Verge` and `Layer::Ground`.
     pub fn paved_hard_at(&self, x: f64, z: f64) -> Option<f64> {
+        if let Some(parent) = &self.default_surface_parent {
+            return parent.analytic_paved_layer_and_height(x, z).map(|(y, _)| y);
+        }
         self.surface_tile(tile_key(x, z)).hard_height(x, z)
     }
 
@@ -2543,17 +2867,23 @@ impl StreetWorld {
     /// `[min_x, max_x] x [min_z, max_z]`, for clipping adjacent plazas cleanly along
     /// exact sidewalk edges.
     pub fn sidewalk_clip_segments_in_bbox(&self, min_x: f64, min_z: f64, max_x: f64, max_z: f64) -> Vec<([f64; 2], [f64; 2])> {
-        self.outer_paving_segments_in_bbox(min_x, min_z, max_x, max_z)
+        self.surface_owner().outer_paving_segments_in_bbox(min_x, min_z, max_x, max_z)
     }
 
     /// what the paving at (x, z) is (carriageway, kerb top, sidewalk, ramp, verge), or None off the street.
     pub fn paved_layer_at(&self, x: f64, z: f64) -> Option<Layer> {
+        if let Some(parent) = &self.default_surface_parent {
+            return parent.analytic_paved_layer_and_height(x, z).map(|(_, l)| l);
+        }
         self.surface_tile(tile_key(x, z)).top_layer(x, z)
     }
 
     /// True only where every drawn floor at this point belongs to the road.
     /// A lower sidewalk underneath a road deck still has its own ramp fittings.
     pub fn only_carriageway_at(&self, x: f64, z: f64) -> bool {
+        if let Some(parent) = &self.default_surface_parent {
+            return matches!(parent.analytic_paved_layer_and_height(x, z), Some((_, Layer::Carriageway)));
+        }
         let tile = self.surface_tile(tile_key(x, z));
         let mut hits = tile.hits_at(x, z);
         hits.next().is_some_and(|(kind, _)| kind == Layer::Carriageway)
@@ -2562,17 +2892,29 @@ impl StreetWorld {
 
     /// The carriageway at this level when a junction also carries an upper street.
     pub fn carriageway_near(&self, x: f64, z: f64, y: f64) -> Option<f64> {
+        if let Some(parent) = &self.default_surface_parent {
+            return parent
+                .analytic_paved_layer_and_height(x, z)
+                .filter(|(_, l)| *l == Layer::Carriageway)
+                .map(|(h, _)| h);
+        }
         self.surface_tile(tile_key(x, z)).heights_on(x, z, Some(Layer::Carriageway))
             .into_iter().min_by(|a,b| (a-y).abs().total_cmp(&(b-y).abs()))
     }
 
     /// Every street surface drawn over (x, z) (walkable layers).
     pub fn paved_heights(&self, x: f64, z: f64) -> Vec<f64> {
+        if let Some(parent) = &self.default_surface_parent {
+            return parent.analytic_paved_layer_and_height(x, z).map(|(h, _)| vec![h]).unwrap_or_default();
+        }
         self.surface_tile(tile_key(x, z)).heights(x, z)
     }
 
     /// Every street surface drawn over (x, z) (walkable layers), with its layer.
     pub fn paved_layers(&self, x: f64, z: f64) -> Vec<(f64, Layer)> {
+        if let Some(parent) = &self.default_surface_parent {
+            return parent.analytic_paved_layer_and_height(x, z).map(|v| vec![v]).unwrap_or_default();
+        }
         self.surface_tile(tile_key(x, z)).layered_heights(x, z)
     }
 
@@ -2595,8 +2937,58 @@ impl StreetWorld {
             }
             return walk;
         }
-        self.carpet_y(x, z)
+        // (`--one-ground`) off the paving, the ground as drawn: the street ground, not the
+        // carpet dug under it (a seat on the dug carpet stood in a moat)
+        if eo_data::one_ground::on() { self.open_ground_at(x, z) } else { self.carpet_y(x, z) }
     }
+
+    /// (`--one-ground`, Docs/EARTH-ENGINE-PLAN.md TE1, contract 12) The ground at (x, z) and
+    /// what it is: the street's walkable paving (the highest triangle), else the open ground
+    /// (`open_ground_at`). Building seats (`surface_at`) read the ground through this one answer.
+    pub fn ground_at(&self, x: f64, z: f64) -> GroundAt {
+        if let Some(y) = self.paved_at(x, z) {
+            return GroundAt { y, class: GroundClass::Paving(self.paved_layer_at(x, z).unwrap_or(Layer::Carriageway)) };
+        }
+        let y = self.open_ground_at(x, z);
+        let class = if y > self.carpet_y(x, z) + ground::SHOW_M { GroundClass::StreetGround } else { GroundClass::Carpet };
+        GroundAt { y, class }
+    }
+
+    /// The open ground at (x, z) by the street ground's own rule, without its lattice (no
+    /// tile is built, so a city-wide sweep can read it): with the street ground on, the
+    /// street ground (`street_ground`), held round a building (`ground_overlay`'s hold, all
+    /// the way: a seat's probes stand at its walls) no higher than the street's floor
+    /// (`street_floor`) with the one ground, else the carpet; drawn only where it stands over
+    /// the 8 m carpet. With the street ground off, the carpet.
+    pub fn open_ground_at(&self, x: f64, z: f64) -> f64 {
+        if let Some(parent) = &self.default_surface_parent {
+            return parent.open_ground_at(x, z);
+        }
+        let carpet = self.carpet_y(x, z);
+        if !self.o.pavement_repairs || !ground::street_ground_on() {
+            return carpet;
+        }
+        let hold = if eo_data::one_ground::on() { self.street_floor(x, z).map_or(carpet, |f| f.max(carpet)) } else { carpet };
+        self.street_ground(x, z).min(hold).max(carpet)
+    }
+}
+
+/// What the ground at a point is (`StreetWorld::ground_at`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum GroundClass {
+    /// a walkable street triangle of this layer
+    Paving(Layer),
+    /// the street ground's lattice (`ground::ground_overlay`)
+    StreetGround,
+    /// the 8 m terrain carpet
+    Carpet,
+}
+
+/// The drawn ground at a point: its height and what it is (`StreetWorld::ground_at`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GroundAt {
+    pub y: f64,
+    pub class: GroundClass,
 }
 
 #[cfg(test)]

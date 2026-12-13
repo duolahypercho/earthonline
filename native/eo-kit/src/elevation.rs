@@ -841,6 +841,9 @@ pub struct Ctx {
     pub wall_thickness: f64,
     pub parapet: Option<J>,
     pub coping: Option<J>,
+    /// The frontage fit the building plans with (`frontage_fit::with_fit`),
+    /// whose per-opening levels place its storey-0 openings; None: as before.
+    pub fit: Option<crate::frontage_fit::FrontageFit>,
 }
 
 impl Ctx {
@@ -1574,6 +1577,29 @@ fn layout_edge(plan: &mut Plan, ctx: &Ctx, edge: &Edge, spec: &J, defaults: &J) 
         merged.push(op);
     }
 
+    // per-opening levels from the frontage fit (frontage design v2, 6.2): a
+    // grade opening (a garage, a basement door) stands at the fit's sill, its
+    // height kept and its head inside the storey; a main-level window the
+    // ground in front would bury is drawn as a blank base panel
+    let mut blank: Vec<String> = vec![];
+    if let Some(fit) = &ctx.fit {
+        for op in merged.iter_mut().filter(|o| o.storey == 0) {
+            let Some(of) = fit.opening_at(edge.index, op.s0, op.s1) else { continue };
+            match of.level {
+                crate::frontage_fit::OpeningLevel::Grade => {
+                    if let Some(sill) = of.sill_y {
+                        let top = storeys[0].y1;
+                        let dy = sill - ctx.base_y - op.y0;
+                        op.y0 += dy;
+                        op.y1 = (op.y1 + dy).min(top);
+                        op.door_top = (op.door_top + dy).min(top);
+                    }
+                }
+                crate::frontage_fit::OpeningLevel::Main if of.blank && !matches!(op.type_.as_str(), "entrance" | "storefront" | "roller") => blank.push(op.id.clone()),
+                _ => {}
+            }
+        }
+    }
     let wall_slot = elev.s("wallSlot").filter(|s| !s.is_empty()).unwrap_or("wall").to_string();
     let wt = ctx.wall_thickness;
     if ctx.floor_level > 1e-4 {
@@ -1607,6 +1633,11 @@ fn layout_edge(plan: &mut Plan, ctx: &Ctx, edge: &Edge, spec: &J, defaults: &J) 
                 band(plan, op.s0, op.s1, op.y1, storey.y1, &slot_for, "wall", Some(op.bay as i64));
             }
             cursor = cursor.max(op.s1);
+            if blank.contains(&op.id) {
+                let slot = elev.s("plinthSlot").filter(|s| !s.is_empty()).unwrap_or("base");
+                band(plan, op.s0, op.s1, op.y0, op.y1, slot, "blank-panel", Some(op.bay as i64));
+                continue;
+            }
             record.openings.push(OpeningRecord {
                 id: op.id.clone(),
                 type_: op.type_.clone(),
@@ -1622,7 +1653,7 @@ fn layout_edge(plan: &mut Plan, ctx: &Ctx, edge: &Edge, spec: &J, defaults: &J) 
             band(plan, cursor, edge.length, storey.y0, storey.y1, &slot_for, "wall", None);
         }
     }
-    for op in &merged {
+    for op in merged.iter().filter(|o| !blank.contains(&o.id)) {
         let storey = &storeys[op.storey];
         let bay = &bays[op.bay];
         emit_opening(plan, ctx, edge, op, storey, bay, &elev, defaults);
@@ -1998,7 +2029,8 @@ pub fn plan_elevation(spec: &J, frame: &Frame, base_y: f64) -> Plan {
     if (roof_top - height).abs() > 0.05 {
         plan.warnings.push(format!("storeys + parapet total {:.2} m against source height {:.2} m", roof_top, height));
     }
-    let ctx = Ctx { seed, base_y, wall_top, floor_level, wall_thickness, parapet, coping };
+    let fit = spec.s("frontageKey").and_then(crate::frontage_fit::current);
+    let ctx = Ctx { seed, base_y, wall_top, floor_level, wall_thickness, parapet, coping, fit };
     for edge in &frame.edges {
         layout_edge(&mut plan, &ctx, edge, spec, &defaults);
     }

@@ -343,48 +343,89 @@ pub fn polygons_strictly_overlap(a: &[P2], b: &[P2], tol_m: f64) -> bool {
     if !bboxes_overlap(ba, bb, -tol_m) {
         return false;
     }
-    // Check strict edge crossings with margin.
-    for i in 0..a.len() {
+    // Pre-filter edges of `b` to those overlapping `ba` so large 200-vertex city blocks
+    // avoid O(|a|*|b|) segment checks against distant edges.
+    let b_edges: Vec<(P2, P2, f64, f64, f64, f64, f64)> = (0..b.len())
+        .filter_map(|j| {
+            let b1 = b[j];
+            let b2 = b[(j + 1) % b.len()];
+            let bx0 = b1[0].min(b2[0]);
+            let bx1 = b1[0].max(b2[0]);
+            let bz0 = b1[1].min(b2[1]);
+            let bz1 = b1[1].max(b2[1]);
+            if bx1 < ba.0[0] || bx0 > ba.1[0] || bz1 < ba.0[1] || bz0 > ba.1[1] {
+                return None;
+            }
+            let lb = dist(b1, b2);
+            if lb < 1e-6 {
+                return None;
+            }
+            Some((b1, sub(b2, b1), bx0, bx1, bz0, bz1, (tol_m / lb).min(0.45)))
+        })
+        .collect();
+    // Check strict edge crossings with margin; evaluate `poly_overlap_area` at most ONCE.
+    'edges: for i in 0..a.len() {
         let a1 = a[i];
         let a2 = a[(i + 1) % a.len()];
+        let ax0 = a1[0].min(a2[0]);
+        let ax1 = a1[0].max(a2[0]);
+        let az0 = a1[1].min(a2[1]);
+        let az1 = a1[1].max(a2[1]);
+        if ax1 < bb.0[0] || ax0 > bb.1[0] || az1 < bb.0[1] || az0 > bb.1[1] {
+            continue;
+        }
         let la = dist(a1, a2);
         if la < 1e-6 {
             continue;
         }
+        let da = sub(a2, a1);
         let eps_a = (tol_m / la).min(0.45);
-        for j in 0..b.len() {
-            let b1 = b[j];
-            let b2 = b[(j + 1) % b.len()];
-            let lb = dist(b1, b2);
-            if lb < 1e-6 {
+        for &(b1, db, bx0, bx1, bz0, bz1, eps_b) in &b_edges {
+            if ax1 < bx0 || ax0 > bx1 || az1 < bz0 || az0 > bz1 {
                 continue;
             }
-            let eps_b = (tol_m / lb).min(0.45);
-            if let Some((_, ta, tb)) = intersect_lines(a1, sub(a2, a1), b1, sub(b2, b1)) {
+            if let Some((_, ta, tb)) = intersect_lines(a1, da, b1, db) {
                 if ta > eps_a && ta < 1.0 - eps_a && tb > eps_b && tb < 1.0 - eps_b {
                     if poly_overlap_area(a, b) > tol_m * tol_m {
                         return true;
                     }
+                    // Total overlap area between `a` and `b` is already known <= tol_m^2;
+                    // no need to repeat `poly_overlap_area` on further crossings.
+                    break 'edges;
                 }
             }
         }
     }
     // Check strictly interior vertices or centroids (more than `tol_m` inside).
+    let in_inner_box = |p: P2, b: (P2, P2)| -> bool {
+        p[0] > b.0[0] + tol_m
+            && p[0] < b.1[0] - tol_m
+            && p[1] > b.0[1] + tol_m
+            && p[1] < b.1[1] - tol_m
+    };
     let ca = polygon_centroid(a);
-    if point_in_polygon(ca, a) && point_in_polygon(ca, b) && distance_to_ring_boundary(ca, b) > tol_m {
+    if in_inner_box(ca, bb)
+        && point_in_polygon(ca, a)
+        && point_in_polygon(ca, b)
+        && distance_to_ring_boundary(ca, b) > tol_m
+    {
         return true;
     }
     let cb = polygon_centroid(b);
-    if point_in_polygon(cb, b) && point_in_polygon(cb, a) && distance_to_ring_boundary(cb, a) > tol_m {
+    if in_inner_box(cb, ba)
+        && point_in_polygon(cb, b)
+        && point_in_polygon(cb, a)
+        && distance_to_ring_boundary(cb, a) > tol_m
+    {
         return true;
     }
     for &v in a {
-        if point_in_polygon(v, b) && distance_to_ring_boundary(v, b) > tol_m {
+        if in_inner_box(v, bb) && point_in_polygon(v, b) && distance_to_ring_boundary(v, b) > tol_m {
             return true;
         }
     }
     for &v in b {
-        if point_in_polygon(v, a) && distance_to_ring_boundary(v, a) > tol_m {
+        if in_inner_box(v, ba) && point_in_polygon(v, a) && distance_to_ring_boundary(v, a) > tol_m {
             return true;
         }
     }
@@ -420,34 +461,51 @@ pub fn offset_station_vecs(
         })
         .collect();
     let mut vecs: Vec<P2> = Vec::with_capacity(n);
+    let mut ref_n: Vec<P2> = Vec::with_capacity(n);
     for i in 0..n {
-        let normal = if i == 0 {
-            spans[0].2
+        let (unit_n, miter_v) = if i == 0 {
+            (spans[0].2, spans[0].2)
         } else if i == n - 1 {
-            spans[n - 2].2
+            (spans[n - 2].2, spans[n - 2].2)
         } else {
             let n0 = spans[i - 1].2;
             let n1 = spans[i].2;
             let bis = add(n0, n1);
             let bl = len(bis);
             if bl < 1e-6 {
-                n0
+                (n0, n0)
             } else {
                 let unit = scale(bis, 1.0 / bl);
                 let cos_half = dot(unit, n0).clamp(0.45, 1.0);
-                scale(unit, 1.0 / cos_half)
+                (unit, scale(unit, 1.0 / cos_half))
             }
         };
-        vecs.push(normal);
+        ref_n.push(unit_n);
+        vecs.push(miter_v);
     }
 
-    for _ in 0..128 {
+    let clamp_width_safe = |v: &mut P2, rn: P2| {
+        let vn = dot(*v, rn);
+        let vt = [v[0] - vn * rn[0], v[1] - vn * rn[1]];
+        let vn_safe = vn.max(1.0);
+        let vt_len = len(vt);
+        let vt_max = vn_safe * 1.35;
+        let vt_s = if vt_len > vt_max && vt_len > 1e-9 {
+            scale(vt, vt_max / vt_len)
+        } else {
+            vt
+        };
+        *v = [rn[0] * vn_safe + vt_s[0], rn[1] * vn_safe + vt_s[1]];
+    };
+
+    for iter in 0..160 {
         let mut max_viol = 0.0f64;
-        for (i, &(l, t, _)) in spans.iter().enumerate() {
+        for (i, &(l, t, n_span)) in spans.iter().enumerate() {
             if l < 1e-6 {
                 continue;
             }
             // 1. Both outer edges must advance forward along `t`.
+            let mut span_bad = false;
             for (ua, ub) in [(-hl[i], -hl[i + 1]), (hr[i], hr[i + 1])] {
                 let denom = ua * ua + ub * ub;
                 if denom < 1e-8 {
@@ -458,6 +516,7 @@ pub fn offset_station_vecs(
                 let proj = l + ub * b_t - ua * a_t;
                 let min_proj = 0.02 * l;
                 if proj < min_proj {
+                    span_bad = true;
                     let deficit = min_proj - proj;
                     let da = -deficit * ua / denom;
                     let db = deficit * ub / denom;
@@ -465,6 +524,8 @@ pub fn offset_station_vecs(
                     vecs[i][1] += da * t[1];
                     vecs[i + 1][0] += db * t[0];
                     vecs[i + 1][1] += db * t[1];
+                    clamp_width_safe(&mut vecs[i], ref_n[i]);
+                    clamp_width_safe(&mut vecs[i + 1], ref_n[i + 1]);
                     max_viol = max_viol.max(deficit);
                 }
             }
@@ -475,23 +536,27 @@ pub fn offset_station_vecs(
             let r1 = add(pts[i + 1], scale(vecs[i + 1], hr[i + 1]));
             let o0 = orient2d(l0, l1, r1);
             let o1 = orient2d(l0, r1, r0);
-            if o0 < 1e-3 || o1 < 1e-3 {
-                // Damp tangential miter shear along `t` toward perpendicular normal `n`,
-                // and if a 180-deg hairpin flipped `vecs` across `n_span`, pull it back.
-                let a_t = dot(vecs[i], t);
-                let b_t = dot(vecs[i + 1], t);
-                vecs[i][0] -= 0.35 * a_t * t[0];
-                vecs[i][1] -= 0.35 * a_t * t[1];
-                vecs[i + 1][0] -= 0.35 * b_t * t[0];
-                vecs[i + 1][1] -= 0.35 * b_t * t[1];
-                let n_span = spans[i].2;
-                if dot(vecs[i], n_span) <= 0.05 {
-                    vecs[i][0] += 0.35 * (n_span[0] - vecs[i][0]);
-                    vecs[i][1] += 0.35 * (n_span[1] - vecs[i][1]);
-                }
-                if dot(vecs[i + 1], n_span) <= 0.05 {
-                    vecs[i + 1][0] += 0.35 * (n_span[0] - vecs[i + 1][0]);
-                    vecs[i + 1][1] += 0.35 * (n_span[1] - vecs[i + 1][1]);
+            if o0 < 1e-3 || o1 < 1e-3 || (span_bad && iter >= 24) {
+                // Smoothly align `vecs[i]` and `vecs[i + 1]` toward their shared average direction
+                // while preserving `dot(v, ref_n) >= 1.0`: on micro-spans beside a bend this spreads
+                // the rotation smoothly across neighboring spans with ZERO width collapse!
+                let avg = add(vecs[i], vecs[i + 1]);
+                let avg_u = if len(avg) > 1e-6 {
+                    scale(avg, 1.0 / len(avg))
+                } else {
+                    n_span
+                };
+                let w = if iter >= 64 { 0.65 } else { 0.45 };
+                for idx in [i, i + 1] {
+                    let target_len = (1.0 / dot(avg_u, ref_n[idx]).clamp(0.65, 1.0)).min(1.55);
+                    let target = scale(avg_u, target_len);
+                    vecs[idx][0] += w * (target[0] - vecs[idx][0]);
+                    vecs[idx][1] += w * (target[1] - vecs[idx][1]);
+                    if dot(vecs[idx], n_span) <= 0.15 {
+                        vecs[idx][0] += 0.35 * (n_span[0] - vecs[idx][0]);
+                        vecs[idx][1] += 0.35 * (n_span[1] - vecs[idx][1]);
+                    }
+                    clamp_width_safe(&mut vecs[idx], ref_n[idx]);
                 }
                 max_viol = max_viol.max((-o0).max(-o1).max(0.01));
             }

@@ -400,6 +400,57 @@ impl PavingOverlay {
         Ok(Self { rules })
     }
 
+    /// Build a Tier 2 overlay directly from a `Rulebook`'s cited `special-paving-corridors`
+    /// table by resolving every bounding cross-street intersection on `source.ways`.
+    pub fn from_rulebook_for_source(
+        rb: &Rulebook,
+        source: &crate::ingest::SourceNetwork,
+    ) -> Result<Self> {
+        Self::from_rulebook(rb, |street, cross| {
+            let st_lines: Vec<&[P2]> = source
+                .ways
+                .iter()
+                .filter(|w| w.name.trim().eq_ignore_ascii_case(street.trim()) && w.points.len() >= 2)
+                .map(|w| w.points.as_slice())
+                .collect();
+            if st_lines.is_empty() {
+                return None;
+            }
+            let near = |p: P2| -> f64 {
+                st_lines
+                    .iter()
+                    .flat_map(|l| l.windows(2))
+                    .map(|w| crate::geom2d::project_point_to_segment(p, w[0], w[1]).2)
+                    .fold(f64::INFINITY, f64::min)
+            };
+            let mut found: Vec<(P2, f64)> = Vec::new();
+            for w in &source.ways {
+                if w.name.trim().eq_ignore_ascii_case(cross.trim()) {
+                    for &p in &w.points {
+                        found.push((p, near(p)));
+                    }
+                }
+            }
+            let best = found.iter().map(|f| f.1).fold(f64::INFINITY, f64::min);
+            if !best.is_finite() || best > 35.0 {
+                return None;
+            }
+            let at: Vec<P2> = found
+                .iter()
+                .filter(|f| f.1 <= best + 0.5)
+                .map(|f| f.0)
+                .collect();
+            if at.is_empty() {
+                return None;
+            }
+            let n = at.len() as f64;
+            Some([
+                at.iter().map(|p| p[0]).sum::<f64>() / n,
+                at.iter().map(|p| p[1]).sum::<f64>() / n,
+            ])
+        })
+    }
+
     /// Find matching overlay overrides for a street segment midpoint.
     /// Later rules do not overwrite earlier specific matches; each field takes the first matching rule that specifies it.
     pub fn lookup(
@@ -473,6 +524,18 @@ pub const fn unpack_material_id(raw: u8) -> Option<(PavingMaterial, CurbMaterial
         return None;
     };
     Some((paving, curb))
+}
+
+/// Optional regional median-island paving override for historic granite-sett boulevard medians
+/// (e.g. San Francisco's Embarcadero palm medians: grey granite cobblestone setts + granite curbs).
+pub fn median_paving_override(
+    street_name: &str,
+    rulebook_id: &str,
+) -> Option<(PavingMaterial, CurbMaterial)> {
+    if rulebook_id == "us-ca-sf" && street_name.trim().eq_ignore_ascii_case("The Embarcadero") {
+        return Some((PavingMaterial::GraniteSett, CurbMaterial::GraniteCurb));
+    }
+    None
 }
 
 /// Write resolved paving/curb IDs and deterministic block variation seed into `VertexSemantics`.
