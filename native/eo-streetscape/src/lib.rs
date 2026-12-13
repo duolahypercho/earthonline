@@ -159,6 +159,7 @@ impl<'a> Default for StreetscapeBuildOptions<'a> {
         Self {
             paving_overlay: None,
             real_paving: false,
+            surveyed_frontages: false,
             switchback_streets: false,
             auto_merge_gaps: true,
             procedural_signs: true,

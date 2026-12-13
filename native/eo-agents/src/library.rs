@@ -1501,9 +1501,9 @@ fn bake_shared(b: &mut Builder, opts: CookOptions, motions: &MotionRoots) -> Res
     use crate::humans::refit;
     let binds = refit::crowd_binds()?;
     let mut motion = crate::motion::MotionMeta::default();
-    let mo = motion_sources(motions, &mut motion, opts.more_idles, opts.rich_motions, opts.lounge_motions, opts.vehicle_poses, opts.realistic_gait)?;
+    let mo = motion_sources(motions, &mut motion, opts.more_idles, opts.rich_motions, opts.lounge_motions, opts.vehicle_poses, opts.realistic_gait, opts.corridor_life)?;
     let mut missing = Vec::new();
-    let (segs, tables) = bake_groups(&[&binds[0], &binds[1]], &[true, false], &mo, &mut motion, &mut missing, opts.steady_heads, opts.rich_motions, opts.realistic_gait);
+    let (segs, tables) = bake_groups(&[&binds[0], &binds[1]], &[true, false], &mo, &mut motion, &mut missing, opts.steady_heads, opts.rich_motions, opts.realistic_gait, opts.corridor_life);
     if tables.iter().any(|t| t.is_none()) {
         bail!("the crowd's adult binds could not be baked: {}", missing.join("; "));
     }
@@ -1557,9 +1557,9 @@ pub fn export_shared_skeleton(index: usize, style: crate::humans::BodyStyle, ref
     std::fs::write(refit, serde_json::to_vec(&maps.export(rf::CROWD_BINDS[group], &old, bind))?)?;
     let mut meta = crate::motion::MotionMeta::default();
     // The rich families too, for a chair to sit on.
-    let mo = motion_sources(&MotionRoots::from_env(), &mut meta, false, true, false, false, gait)?;
+    let mo = motion_sources(&MotionRoots::from_env(), &mut meta, false, true, false, false, gait, false)?;
     let mut missing = Vec::new();
-    let (segs, tables) = bake_groups(&[bind], &[female], &mo, &mut meta, &mut missing, false, false, gait);
+    let (segs, tables) = bake_groups(&[bind], &[female], &mo, &mut meta, &mut missing, false, false, gait, false);
     let rows = tables
         .into_iter()
         .next()

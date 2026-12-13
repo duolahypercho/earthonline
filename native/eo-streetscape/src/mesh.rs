@@ -5037,7 +5037,8 @@ pub(crate) fn build_meshes_lod_full_for_tile(
             crate::geom2d::poly_difference(&ext.polygon, &sub_all)
         };
         let verge_local_roads: Vec<((P2, P2), &[P2])> = if tc.level_id == 0 {
-            ground_road_refs
+            surfaces
+                .ground_roads
                 .iter()
                 .filter(|(rbb, _)| crate::geom2d::bboxes_overlap(ext_bb, *rbb, walk_slope_cap_m + 4.0))
                 .copied()

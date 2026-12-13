@@ -43,7 +43,7 @@ pub struct SidewalkSurfaces<'a> {
     layout: &'a JunctionLayout,
     paving: Option<&'a ResolvedPavingPlan>,
     pub(super) corridor_bounds: Vec<Bounds>,
-    ground_roads: Vec<Road<'a>>,
+    pub(super) ground_roads: Vec<Road<'a>>,
     pub(super) slope_cap_m: f64,
 }
 

@@ -479,8 +479,9 @@ pub(crate) fn apply_feature_overrides(
                 args.look.look = eo_render::look::LookProfile::Cinematic;
                 args.look.sky.cinematic = true;
                 args.look.sky.cine_camera = true;
-                let keep_anam = args.look.sky.cam_bits & eo_render::cine_post::CAM_BIT_ANAMORPHIC;
-                args.look.sky.cam_bits = ALL_CAM_BITS | keep_anam;
+                let keep_opt_in = args.look.sky.cam_bits
+                    & (eo_render::cine_post::CAM_BIT_ANAMORPHIC | eo_render::cine_post::CAM_BIT_SHADE_EXPOSURE);
+                args.look.sky.cam_bits = ALL_CAM_BITS | keep_opt_in;
                 if args.look.photo_finish == 0 {
                     args.look.photo_finish = 1;
                 }
@@ -865,6 +866,8 @@ impl Flags {
                 "--no-camera-hue" => args.look.sky.cam_bits &= !eo_render::cine_post::CAM_BIT_HUE,
                 "--anamorphic-lens" => args.look.sky.cam_bits |= eo_render::cine_post::CAM_BIT_ANAMORPHIC,
                 "--no-anamorphic-lens" => args.look.sky.cam_bits &= !eo_render::cine_post::CAM_BIT_ANAMORPHIC,
+                "--shade-exposure" => args.look.sky.cam_bits |= eo_render::cine_post::CAM_BIT_SHADE_EXPOSURE,
+                "--no-shade-exposure" => args.look.sky.cam_bits &= !eo_render::cine_post::CAM_BIT_SHADE_EXPOSURE,
                 "--car-finish" => args.look.car_finish = 1,
                 "--no-car-finish" => args.look.car_finish = 0,
                 "--car-lamps" => args.look.car_lamps = 1,
