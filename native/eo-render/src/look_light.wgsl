@@ -2099,8 +2099,10 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
             let cool_mask = select(horiz_op, 0.18, dry_flat_roof);
             let fill_gain = select(0.085, 0.042, ng.y > 0.72) * select(1.0, 0.25, dry_flat_roof);
             let crevice_keep = smoothstep(0.08, 0.58, ao_vis) * s.ao;
+            let is_skin_op = lk_vis_wrap > 0.01;
+            let op_sh_tint = select(vec3<f32>(0.90, 0.99, 1.13), vec3<f32>(0.95, 0.99, 1.07), is_skin_op);
             let coastal_fill = mix(vec3<f32>(1.0), coastal_azure, cool_mask) * (sky_ref_op * fill_gain * up_sky_op * in_shade_op * day_cool) * (diffuse / LK_PI) * diffuse_share * crevice_keep;
-            indirect_d = mix(indirect_d, indirect_d * vec3<f32>(0.90, 0.99, 1.13), in_shade_op * day_cool * 0.36 * cool_mask) + coastal_fill;
+            indirect_d = mix(indirect_d, indirect_d * op_sh_tint, in_shade_op * day_cool * 0.36 * cool_mask) + coastal_fill;
             let high_sun_op = smoothstep(0.14, 0.34, look.sun.y);
             if (!glass && !is_water && sun_hit_op > 0.01 && high_sun_op > 0.01) {
                 // Unit-luminance subtle warm California daylight balance on sunlit non-glass surfaces.
@@ -2162,8 +2164,10 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
     if (SKY_CINE_FULL && (cine_on || ph_on) && lk_out_w > 0.01 && lk_is_out) {
         if (SF_PHOTOREAL) {
             let ph_ov = clamp(look.wx.x, 0.0, 1.0);
+            let is_skin_ph = lk_vis_wrap > 0.01;
             lk_micro_occ = smoothstep(0.02, mix(0.42, 0.60, ph_ov), ao4.a * s.ao);
-            indirect_d = indirect_d * mix(mix(0.62, 0.16, ph_ov), 1.0, lk_micro_occ);
+            let micro_floor = select(mix(0.62, 0.16, ph_ov), mix(0.82, 0.54, ph_ov), is_skin_ph);
+            indirect_d = indirect_d * mix(micro_floor, 1.0, lk_micro_occ);
             if (amb && ph_ov > 0.10) {
                 // Deepen recessed architectural arches & covered porches under diffuse overcast light (card5 Pin 8)
                 // without crushing recessed masonry to dead black.
@@ -2183,10 +2187,12 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
                 let sky_exp = (0.25 + 0.55 * ao_vis) * (0.35 + 0.65 * clamp(n.y * 0.5 + 0.5, 0.0, 1.0));
                 let cool_w = in_shade_c * ph_day * surf_cool * sky_exp;
                 // Keep midday clear shadows crisp cool-neutral; at golden hour, separate sky-facing
-                // cool slate from warm reflected golden-tower canyon bounce on shaded walls & soffits.
+                // cool slate from warm reflected golden-tower canyon bounce on shaded walls & soffits,
+                // while keeping shaded human skin (`is_skin_ph`) warm-lifelike against cool blue sky fill.
                 let cool_tint = mix(vec3<f32>(0.93, 0.98, 1.09), vec3<f32>(0.88, 0.96, 1.14), cine_low_sun);
                 let wall_sh = (1.0 - smoothstep(0.25, 0.75, max(n.y, 0.0))) * cine_low_sun * in_shade_c * ph_day;
-                let sh_tint = mix(cool_tint, vec3<f32>(1.28, 1.05, 0.78), clamp(wall_sh * 0.92, 0.0, 0.92));
+                let base_sh_tint = mix(cool_tint, vec3<f32>(1.28, 1.05, 0.78), clamp(wall_sh * 0.92, 0.0, 0.92));
+                let sh_tint = mix(base_sh_tint, vec3<f32>(0.96, 0.99, 1.06), select(0.0, 0.45, is_skin_ph));
                 indirect_d = mix(indirect_d, indirect_d * sh_tint, clamp(max(cool_w * 0.58, wall_sh * 0.74), 0.0, 0.78));
                 if (wall_sh > 0.01) {
                     // Warm golden indirect canyon radiosity reflected off opposing sunlit towers onto

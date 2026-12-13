@@ -9,7 +9,8 @@
 //! previous output and cache keys.
 
 use crate::library::Library;
-use crate::motion::GaitKind;
+use crate::motion::{Family, GaitKind};
+use eo_sim::output::HeldPropKind;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU8, Ordering};
 
@@ -334,6 +335,100 @@ pub fn resolve_avatar_pool(lib: &Library, names: &[&str]) -> Vec<(usize, u32)> {
     out
 }
 
+// ------------------------------------------------------------------ Citywide SF everyday life
+
+/// Deterministic everyday San Francisco handheld prop assignment for ambient
+/// simulated walkers on ANY SF street when `--corridor-life` is active.
+///
+/// Keyed stably on `walker_id` (zero frame-to-frame flicker) with gentle district
+/// awareness: Downtown / Financial District / Nob Hill leans slightly more toward
+/// briefcases and coffee cups, while neighborhood commercial streets & parks lean
+/// toward coffee cups, shopping/grocery bags, and phones. Leaves ~50% free-handed
+/// for natural Vicon walk variety and neighborhood dog walkers.
+pub fn everyday_walker_prop(walker_id: u32, world_x: f64, world_z: f64) -> Option<HeldPropKind> {
+    let key = format!("sf-city-prop-{walker_id}");
+    let r = eo_sim::rng::keyed_random(&key, "prop-kind");
+    let inv = 1.0 / eo_data::groundscale::scale().max(1e-6);
+    let (rx, rz) = (world_x * inv, world_z * inv);
+    let is_downtown = (400.0..=2350.0).contains(&rx) && (-2100.0..=-850.0).contains(&rz);
+    if is_downtown {
+        if r < 0.18 {
+            Some(HeldPropKind::CoffeeCup)
+        } else if r < 0.34 {
+            Some(HeldPropKind::Briefcase)
+        } else if r < 0.43 {
+            Some(HeldPropKind::GroceryBag)
+        } else if r < 0.53 {
+            Some(HeldPropKind::Phone)
+        } else {
+            None
+        }
+    } else if r < 0.16 {
+        Some(HeldPropKind::CoffeeCup)
+    } else if r < 0.31 {
+        Some(HeldPropKind::GroceryBag)
+    } else if r < 0.38 {
+        Some(HeldPropKind::Briefcase)
+    } else if r < 0.49 {
+        Some(HeldPropKind::Phone)
+    } else {
+        None
+    }
+}
+
+/// Whether a free-handed outdoor ambient sidewalk walker deterministically walks
+/// a leashed French bulldog (~6.5% of free-handed solo walkers citywide).
+pub fn everyday_dog_walker(walker_id: u32) -> bool {
+    let key = format!("sf-city-dog-{walker_id}");
+    eo_sim::rng::keyed_random(&key, "dog-owner") < 0.065
+}
+
+/// Citywide standing/waiting pose family for ambient pedestrians when `--corridor-life`
+/// is active: turns generic idle loops into realistic SF sidewalk moments (crosswalk
+/// waiting, phone browsing/calls, social talk/listen, occasional view admiring).
+pub fn everyday_standing_family(walker_id: u32, activity: u16, flags: u32, has_phone: bool) -> Family {
+    if flags & eo_sim::output::FLAG_KERB_WAIT as u32 != 0 {
+        if has_phone {
+            return Family::PhoneBrowse;
+        }
+        return Family::Wait;
+    }
+    match activity {
+        1 => {
+            if has_phone {
+                Family::PhoneBrowse
+            } else {
+                Family::Wait
+            }
+        }
+        2 if walker_id % 2 == 0 => Family::Talk,
+        2 => Family::Listen,
+        3 => {
+            let key = format!("sf-city-stand-{walker_id}");
+            if eo_sim::rng::keyed_random(&key, "phone-pose") < 0.52 {
+                Family::Call
+            } else {
+                Family::PhoneBrowse
+            }
+        }
+        _ => {
+            let key = format!("sf-city-stand-{walker_id}");
+            let r = eo_sim::rng::keyed_random(&key, "idle-pose");
+            if has_phone {
+                if r < 0.65 { Family::PhoneBrowse } else { Family::Call }
+            } else if r < 0.32 {
+                Family::Wait
+            } else if r < 0.46 {
+                Family::Point
+            } else if r < 0.56 {
+                Family::Photo
+            } else {
+                Family::Idle
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -422,5 +517,39 @@ mod tests {
         ] {
             assert!(!is_everyday_sf_avatar(outlier), "outlier {outlier} must be filtered");
         }
+    }
+
+    #[test]
+    fn citywide_everyday_props_dogs_and_standing_families_are_balanced() {
+        let s = eo_data::groundscale::scale();
+        let (mut dt_brief, mut nb_bag, mut coffee, mut phone, mut none, mut dogs) = (0, 0, 0, 0, 0, 0);
+        for id in 0..400u32 {
+            match everyday_walker_prop(id, 1050.0 * s, -1100.0 * s) {
+                Some(HeldPropKind::Briefcase) => dt_brief += 1,
+                Some(HeldPropKind::CoffeeCup) => coffee += 1,
+                Some(HeldPropKind::Phone) => phone += 1,
+                None => {
+                    none += 1;
+                    if everyday_dog_walker(id) {
+                        dogs += 1;
+                    }
+                }
+                _ => {}
+            }
+            if everyday_walker_prop(id, -190.0 * s, 1900.0 * s) == Some(HeldPropKind::GroceryBag) {
+                nb_bag += 1;
+            }
+        }
+        assert!(dt_brief >= 35, "downtown should carry briefcases, got {dt_brief}");
+        assert!(nb_bag >= 35, "neighborhood streets should carry shopping bags, got {nb_bag}");
+        assert!(coffee >= 40, "SF streets should carry coffee cups, got {coffee}");
+        assert!(phone >= 20, "SF streets should include phone walkers, got {phone}");
+        assert!(none >= 140, "half of walkers stay free-handed, got {none}");
+        assert!(dogs >= 4 && dogs <= 35, "natural dog-walker share expected, got {dogs}");
+
+        assert_eq!(everyday_standing_family(1, 0, eo_sim::output::FLAG_KERB_WAIT as u32, false), Family::Wait);
+        assert_eq!(everyday_standing_family(1, 0, eo_sim::output::FLAG_KERB_WAIT as u32, true), Family::PhoneBrowse);
+        assert_eq!(everyday_standing_family(2, 2, 0, false), Family::Talk);
+        assert_eq!(everyday_standing_family(3, 2, 0, false), Family::Listen);
     }
 }

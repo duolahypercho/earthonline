@@ -2585,9 +2585,29 @@ impl Feeder {
                 .to_array();
                 let mut active_slot = None;
                 let dt_w = (frame.time - w.seen).clamp(0.0, 0.25);
-                let on_phone = activity == 3 || rich.is_some_and(|nr| nr.held_prop == HeldPropKind::Phone);
-                let carrying_non_phone_prop = self.life.handheld_props
-                    && (rich.is_some_and(|nr| !matches!(nr.held_prop, HeldPropKind::None | HeldPropKind::Phone))
+                // (`--no-corridor-life`) Citywide everyday SF handheld prop enrichment on any
+                // street when the sim didn't already assign a specific prop and handheld prop
+                // models are cooked into the library.
+                let city_prop = if self.corridor_life
+                    && interior_y.is_none()
+                    && !in_car_access
+                    && !lib.meta.handheld_prop_models.is_empty()
+                    && rich.is_none_or(|nr| nr.held_prop == HeldPropKind::None)
+                    && activity != 3
+                    && activity != 6
+                {
+                    crate::corridor_life::everyday_walker_prop(a.id, x, z)
+                } else {
+                    None
+                };
+                let effective_prop = rich
+                    .map(|nr| nr.held_prop)
+                    .filter(|&p| p != HeldPropKind::None)
+                    .or(city_prop);
+                let on_phone = activity == 3 || effective_prop == Some(HeldPropKind::Phone);
+                let has_handheld_pool = self.life.handheld_props || (self.corridor_life && !lib.meta.handheld_prop_models.is_empty());
+                let carrying_non_phone_prop = has_handheld_pool
+                    && (effective_prop.is_some_and(|p| !matches!(p, HeldPropKind::None | HeldPropKind::Phone))
                         || activity == 6);
                 // (`--no-corridor-life`) Sample local terrain grade along walking heading for
                 // slope-adapted uphill/downhill posture and natural uphill pace reduction.
@@ -2608,7 +2628,7 @@ impl Feeder {
                         match crate::corridor_life::classify_slope_gait(slope_grade) {
                             Some(crate::motion::GaitKind::UphillWalk) => mo.uphill_style,
                             Some(crate::motion::GaitKind::DownhillWalk) => mo.downhill_style,
-                            _ if carrying_non_phone_prop && !on_phone => match rich.map(|nr| nr.held_prop) {
+                            _ if carrying_non_phone_prop && !on_phone => match effective_prop {
                                 Some(HeldPropKind::CoffeeCup) => mo.carry_coffee_style,
                                 Some(HeldPropKind::GroceryBag | HeldPropKind::Briefcase) => mo.carry_bag_style,
                                 _ => None,
@@ -2619,11 +2639,18 @@ impl Feeder {
                         None
                     };
                     if let Some(ws) = self.walkers.get_mut(&key) {
-                        // (`--npc-life`) a resident's standing loop from its social state and errand.
+                        // (`--npc-life`) a resident's standing loop from its social state and errand;
+                        // (`--no-corridor-life`) citywide sidewalk waiters, phone browsers & view admirers.
                         let rich_loop = rich
                             .and_then(crate::motion::MotionMeta::rich_standing_family)
                             .and_then(|fam| crate::motion::standing_for_family(mo, &mut ws.motion, fam, a.id));
-                        if let Some((slot, l)) = rich_loop.or_else(|| crate::motion::standing_with_props(mo, &mut ws.motion, activity, a.flags as u32, a.id, self.life.handheld_props)) {
+                        let city_stand = if rich_loop.is_none() && self.corridor_life && a.speed <= 0.10 {
+                            let fam = crate::corridor_life::everyday_standing_family(a.id, activity, a.flags as u32, on_phone);
+                            crate::motion::standing_for_family(mo, &mut ws.motion, fam, a.id)
+                        } else {
+                            None
+                        };
+                        if let Some((slot, l)) = rich_loop.or(city_stand).or_else(|| crate::motion::standing_with_props(mo, &mut ws.motion, activity, a.flags as u32, a.id, has_handheld_pool)) {
                             clip = slot as u32;
                             clip_phase = mo.clip_phase(slot, l, frame.time / mo.loop_seconds(slot, l).max(0.1) + w.offset as f64);
                         }
@@ -2737,10 +2764,8 @@ impl Feeder {
                 if !in_car_access {
                     self.remember_walker(key, ((ri as u64) << 32) | u64::from(a.id), agent_index, [x as f32, y as f32, z as f32], a.speed, anim, active_slot);
                 }
-                if self.life.handheld_props {
-                    let prop_kind = rich
-                        .map(|nr| nr.held_prop)
-                        .filter(|&p| p != HeldPropKind::None)
+                if has_handheld_pool {
+                    let prop_kind = effective_prop
                         .or_else(|| on_phone.then_some(HeldPropKind::Phone))
                         .or_else(|| {
                             (activity == 6).then(|| match a.id % 3 {
@@ -2751,6 +2776,46 @@ impl Feeder {
                         });
                     if let Some(kind) = prop_kind {
                         held.push((agent_index, kind, y as f32));
+                    }
+                }
+                // (`--no-corridor-life`) Citywide neighborhood dog walkers: a natural ~6.5%
+                // share of free-handed solo outdoor walkers on any SF sidewalk stroll with a
+                // grounded skinned French bulldog on a catenary leash (when sim didn't emit dogs).
+                if self.corridor_life
+                    && !self.life.skinned_dogs
+                    && dogs.len() < 6
+                    && interior_y.is_none()
+                    && !in_car_access
+                    && effective_prop.is_none()
+                    && !on_phone
+                    && activity != 6
+                    && (a.flags & FLAG_PARTY) == 0
+                    && (0.65..=1.55).contains(&drawn_speed)
+                    && crate::corridor_life::everyday_dog_walker(a.id)
+                    && lib.creature(crate::creatures::BULLDOG.name).is_some()
+                    && lib.meta.leash_model.is_some()
+                {
+                    let (sy, cy) = (out_yaw as f64).sin_cos();
+                    let (rx, rz) = (-cy, sy); // right perpendicular
+                    let pick_side = |s: f64| -> Option<[f64; 2]> {
+                        let px = x + sy * 0.42 + rx * s;
+                        let pz = z + cy * 0.42 + rz * s;
+                        let on_road = self.carriageways.as_ref().is_some_and(|c| c.footway_beside(px, pz).is_some());
+                        (!on_road).then_some([px, pz])
+                    };
+                    if let Some([dx, dz]) = pick_side(0.46).or_else(|| pick_side(-0.46)) {
+                        let dy = self.walker_y(dx, dz, Some(([x, z], y)));
+                        let dog_owner_id = 0x8000_0000u32 | (a.id & 0x7fff_ffff);
+                        owners.insert((ri, dog_owner_id), (agent_index, ((ri as u64) << 32) | u64::from(a.id)));
+                        dogs.push(PendingDog {
+                            key: (ri, dog_owner_id),
+                            owner: (ri, dog_owner_id),
+                            pos: [dx as f32, dy as f32, dz as f32],
+                            heading: out_yaw,
+                            speed: drawn_speed,
+                            state: None,
+                            origin: [ox, oz],
+                        });
                     }
                 }
                 if self.life.skinned_dogs {
@@ -4440,5 +4505,66 @@ mod lamp_flag_tests {
         feeder_off.build(&frame, &mut out_off);
         let saw_outlier = out_off.iter().any(|a| !crate::corridor_life::is_everyday_sf_avatar(&lib.meta.model_names[a.model as usize]));
         assert!(saw_outlier, "corridor_life OFF preserves legacy unfiltered pool");
+    }
+
+    #[test]
+    fn feeder_corridor_life_enriches_citywide_walkers_with_props_and_carry_gaits() {
+        let mut lib = Library::default();
+        lib.models.push(crate::GpuModel { class: crate::CLASS_PERSON, ..Default::default() });
+        lib.meta.model_names.push("female-adult-08".into());
+        lib.meta.people_models.push(0);
+        lib.meta.family_heights.push(1.72);
+        lib.meta.clip_seconds = [1.0; crate::CLIPS];
+        // Register cooked handheld prop models (CoffeeCup, Phone, Briefcase, GroceryBag)
+        for p in 1..=4u32 {
+            lib.models.push(crate::GpuModel { ..Default::default() });
+            lib.meta.model_names.push(format!("prop-{p}"));
+        }
+        lib.meta.handheld_prop_models = vec![1, 2, 3, 4, 1, 2];
+        lib.meta.motion.walk = "100style".into();
+        lib.meta.motion.walk_frames = crate::motion::WALK_FRAMES;
+        lib.meta.motion.corridor_life = true;
+        lib.meta.motion.styles = vec![
+            crate::motion::StyleMeta { name: "Neutral".into(), kind: crate::motion::GaitKind::Walk, seconds: 1.0, stride: 1.3, speed: 1.3, ..Default::default() },
+            crate::motion::StyleMeta { name: "CarryCoffeeRight".into(), kind: crate::motion::GaitKind::CarryCoffee, seconds: 1.0, stride: 1.25, speed: 1.25, ..Default::default() },
+            crate::motion::StyleMeta { name: "CarryBagRight".into(), kind: crate::motion::GaitKind::CarryBag, seconds: 1.0, stride: 1.22, speed: 1.22, ..Default::default() },
+        ];
+        lib.meta.motion.carry_coffee_style = Some(1);
+        lib.meta.motion.carry_bag_style = Some(2);
+        lib.meta.motion.person_group = vec![0];
+        lib.meta.motion.group_walk = vec![vec![[1.3, 1.3], [1.25, 1.25], [1.22, 1.22]]];
+        let lib = Arc::new(lib);
+
+        let mut frame = eo_sim::world::Frame { time: 1.0, ..Default::default() };
+        let mut reg = eo_sim::output::AgentBuffer { origin: [0.0, 0.0], ..Default::default() };
+        for id in 1..=60u32 {
+            reg.walkers.push(eo_sim::output::AgentInstance {
+                id,
+                kind: KIND_WALKER_BASE,
+                pos: [(id % 10) as f32 * 3.0, 0.0, (id / 10) as f32 * 3.0],
+                heading: 0.0,
+                speed: 1.30,
+                anim: 0.3,
+                flags: 0,
+            });
+        }
+        frame.regions.push(reg);
+
+        let mut feeder_on = Feeder::new(lib.clone(), Ground::Flat, None, 9).unwrap();
+        feeder_on.corridor_life = true;
+        let mut out_on = vec![];
+        feeder_on.build(&frame, &mut out_on);
+        let coffee_gaits = feeder_on.walker_slots.iter().filter(|w| w.style == 1).count();
+        let bag_gaits = feeder_on.walker_slots.iter().filter(|w| w.style == 2).count();
+        assert!(coffee_gaits >= 3, "citywide walkers should pick CarryCoffeeRight, got {coffee_gaits}");
+        assert!(bag_gaits >= 3, "citywide walkers should pick CarryBagRight, got {bag_gaits}");
+
+        // Kill switch OFF: zero corridor carry overrides when handheld_props is off.
+        let mut feeder_off = Feeder::new(lib, Ground::Flat, None, 9).unwrap();
+        feeder_off.corridor_life = false;
+        let mut out_off = vec![];
+        feeder_off.build(&frame, &mut out_off);
+        assert_eq!(out_off.len(), 60, "corridor_life OFF emits no extra props when handheld_props is off");
+        assert!(feeder_off.walker_slots.iter().all(|w| w.style == 0), "corridor_life OFF keeps style 0");
     }
 }
