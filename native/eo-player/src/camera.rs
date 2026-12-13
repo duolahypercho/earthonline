@@ -12,7 +12,10 @@
 //!
 //! Not ported: the drive camera's dynamics layer (src/player/drive-camera-dynamics.js,
 //! heading lag, speed pull-back, shake, look-ahead) and its obstruction recovery
-//! (drive-camera-obstruction.js); the swept near-plane box is a ray here.
+//! (drive-camera-obstruction.js); the swept near-plane box is a ray here. `--camera-feel`
+//! (eo-app, off by default) adds a dynamics layer of its own, not the JS one: heading lag, a
+//! lens spring and look-ahead (`DriveCamera::pose_feel`) and trauma shake for every camera
+//! (`feel`); off, the cameras are the port's, bit for bit.
 //!
 //! The JS has no separate first-person mode: when the boom is crushed below
 //! `bodyCullDistance` the avatar is dropped and the view reads as first person
@@ -1080,11 +1083,18 @@ impl DriveCamera {
 
     /// `driveCameraPose` for a chassis at road datum `(x, y, z)` heading `yaw`.
     pub fn pose(&self, datum: DVec3, yaw: f64, speed: f64, vehicle: Option<&DriveCameraVehicle>, aspect: f64) -> DrivePose {
+        self.pose_at(datum, yaw, None, speed, vehicle, aspect).0
+    }
+
+    /// `pose` with the boom at heading `yaw` and the lens aimed at `aim` (None: the pivot, as
+    /// `driveCameraPose`); also the aim's lift (radians) the look direction carries.
+    fn pose_at(&self, datum: DVec3, yaw: f64, aim: Option<DVec3>, speed: f64, vehicle: Option<&DriveCameraVehicle>, aspect: f64) -> (DrivePose, f64) {
         use drive as d;
         let (height_offset, frame_angle) = vehicle.map(|v| vehicle_camera_sizing(v.height_m)).unwrap_or((0.0, d::FRAME_ANGLE));
         let pitch = clamp(self.pitch, d::PITCH_MIN, d::PITCH_MAX);
         let orbit = yaw + self.orbit_yaw;
         let pivot = DVec3::new(datum.x, datum.y + 1.2, datum.z);
+        let target = aim.unwrap_or(pivot);
         let lift = clamp(frame_angle, 0.0, d::FRAME_ANGLE) * clamp(self.lift_scale, 0.0, 1.0);
         // Looking up past the old -0.12 rad floor keeps the boom safely off the road
         // and adds the remaining upward tilt to the aim so the noon sun and skyline are visible.
@@ -1096,12 +1106,353 @@ impl DriveCamera {
                 (datum.y + d::height() + pitch.sin() * d::distance() * 0.6 + height_offset.max(0.0)).max(datum.y + 0.55), // height(), distance()
                 datum.z - orbit.cos() * horizontal,
             );
-            (position, lifted_aim(position, pivot, lift + sky_lift))
+            (position, lifted_aim(position, target, lift + sky_lift))
         };
         let framing = vehicle.and_then(|v| fit_vehicle_camera_distance(d::distance(), v, aspect, d::REST_FOV, &pose_at)); // distance()
         let (position, look_dir) = pose_at(framing.unwrap_or(d::distance()));
         let fov = d::REST_FOV + (d::FAST_FOV - d::REST_FOV) * clamp(speed.abs() / d::FAST_FOV_AT_MPS, 0.0, 1.0);
-        DrivePose { pivot, position, look_dir, fov_deg: fov, framing_distance: framing }
+        (DrivePose { pivot, position, look_dir, fov_deg: fov, framing_distance: framing }, lift + sky_lift)
+    }
+
+    /// (`--camera-feel`) `pose` with the dynamics layer the port left out: the boom trails the
+    /// vehicle's heading (`feel::HEADING_OMEGA`), hangs from an anchor that rides a critically
+    /// damped spring to the datum (`feel::ANCHOR_OMEGA`), and the aim leads ahead of the vehicle
+    /// by speed and into its turn (`feel::lead`). `feel` carries the springs from frame to frame;
+    /// `dt` is the drawn frame's time. The first call (or one after a placement) gives `pose`'s
+    /// lens with the aim's lead.
+    #[allow(clippy::too_many_arguments)]
+    pub fn pose_feel(&self, feel: &mut feel::DriveFeel, datum: DVec3, yaw: f64, speed: f64, vehicle: Option<&DriveCameraVehicle>, aspect: f64, dt: f64) -> DrivePose {
+        let dt = if dt.is_finite() { dt.max(0.0) } else { 0.0 };
+        // a body that moved further than its speed explains was placed, not driven (player.rs
+        // `BLEND_JUMP_M`): the springs start afresh where it is
+        let placed = !feel.live || (datum - feel.datum).length() > feel::PLACED_M + speed.abs() * dt;
+        if placed {
+            feel.heading = yaw;
+            feel.heading_target = yaw;
+            feel.heading_rate = 0.0;
+        } else {
+            let target = feel.heading_target + wrap_angle(yaw - feel.heading_target);
+            (feel.heading, feel.heading_rate) = feel::critically_damped(feel.heading, feel.heading_rate, feel.heading_target, target, feel::HEADING_OMEGA, dt, false);
+            feel.heading_target = target;
+            if feel.heading_target.abs() > 64.0 * std::f64::consts::PI {
+                // keep the unwrapped angles small; the spring only reads their difference
+                let turns = std::f64::consts::TAU * (feel.heading_target / std::f64::consts::TAU).round();
+                feel.heading -= turns;
+                feel.heading_target -= turns;
+            }
+        }
+        let lead = feel::lead(speed, feel.heading_rate);
+        let pivot = DVec3::new(datum.x, datum.y + 1.2, datum.z);
+        let aim_heading = yaw + lead.turn;
+        let aim = pivot + DVec3::new(aim_heading.sin(), 0.0, aim_heading.cos()) * lead.ahead;
+        let (desired, lift) = self.pose_at(datum, feel.heading, Some(aim), speed, vehicle, aspect);
+        if placed {
+            // moving off at the vehicle's speed (its forward speed: a placed body has no history)
+            feel.anchor = datum;
+            feel.anchor_vel = DVec3::new(yaw.sin(), 0.0, yaw.cos()) * speed;
+        } else {
+            (feel.anchor, feel.anchor_vel) = feel::critically_damped(feel.anchor, feel.anchor_vel, feel.datum, datum, feel::ANCHOR_OMEGA, dt, true);
+            let off = feel.anchor - datum;
+            let len = off.length();
+            if len > feel::MAX_TRAIL_M {
+                // held at the leash: the part of its speed that pulls it further away is spent
+                let n = off / len;
+                feel.anchor = datum + n * feel::MAX_TRAIL_M;
+                feel.anchor_vel -= n * feel.anchor_vel.dot(n).max(0.0);
+            }
+        }
+        feel.datum = datum;
+        feel.live = true;
+        // the boom hangs from the sprung anchor; the lens keeps `pose`'s floor over the road
+        let eye = desired.position + (feel.anchor - datum);
+        let position = DVec3::new(eye.x, eye.y.max(datum.y + 0.55), eye.z);
+        DrivePose { pivot, position, look_dir: lifted_aim(position, aim, lift), fov_deg: desired.fov_deg, framing_distance: desired.framing_distance }
+    }
+}
+
+/// (`--camera-feel`, `--no-camera-shake`; eo-app) The drive camera's dynamics layer (heading
+/// lag, lens spring, look-ahead; `DriveCamera::pose_feel`) and trauma screen shake for every
+/// camera. Off, nothing here runs and the cameras are as before, bit for bit.
+pub mod feel {
+    use super::drive;
+    use glam::{DQuat, DVec3};
+
+    /// What a run turns on.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct FeelSwitches {
+        /// `--camera-feel`: the drive camera's lag and lead, and the shake.
+        pub on: bool,
+        /// `--no-camera-shake` (a comfort choice): the lag and lead without the shake.
+        pub no_shake: bool,
+    }
+
+    impl FeelSwitches {
+        /// Whether the shake runs (and the steps measure the trauma that feeds it).
+        pub fn shaking(&self) -> bool {
+            self.on && !self.no_shake
+        }
+    }
+
+    /// The boom's heading follows the vehicle's through a critically damped spring (damping
+    /// ratio 1, the quickest return that never overshoots a step: T. Lowe, "Critically Damped
+    /// Ease-In/Ease-Out Smoothing", Game Programming Gems 4, 2004). At omega = 6 rad/s a step
+    /// settles to 2 % in 5.83 / omega = 0.97 s, and a steady turn of r rad/s trails by 2 r / omega
+    /// (a 0.5 rad/s corner: 9.5 degrees), so the car turns on screen before the view follows.
+    pub const HEADING_OMEGA: f64 = 6.0;
+    /// The boom hangs from an anchor that rides a critically damped spring to the vehicle's
+    /// datum, the form that also follows the datum's own velocity (Lowe 2004), so a steady speed
+    /// leaves no gap: the lens trails by a / omega^2 while the vehicle accelerates (4 m/s^2:
+    /// 6 cm), eases bumps and kerbs out of the view, and runs on toward the car for a moment when
+    /// it stops dead (a speed change dv peaks at dv / (e omega)), then settles back without
+    /// crossing. The boom's turn is the heading spring's alone, so the lag never overshoots. At
+    /// omega = 8 rad/s a disturbance settles to 2 % in 0.73 s.
+    pub const ANCHOR_OMEGA: f64 = 8.0;
+    /// The anchor strays at most this far from the datum (a crash's run-on), so the framing and
+    /// the collision ray, which assume the lens on its boom, still hold.
+    pub const MAX_TRAIL_M: f64 = 0.6;
+    /// A datum that moved further than its speed explains by this much in a frame was placed (a
+    /// reset, a teleport), not driven: player.rs `BLEND_JUMP_M`.
+    pub const PLACED_M: f64 = 3.0;
+    /// The lead's turn is held within this (a yaw rate over a near-zero speed).
+    pub const MAX_LEAD_TURN_RAD: f64 = 0.5;
+
+    /// One step of `dt` seconds of a critically damped spring (damping ratio 1, natural frequency
+    /// `omega`) at `x` moving at `v`, toward a target that moves linearly from `target0` to
+    /// `target1` over the step: x'' = omega^2 (T - x) + 2 omega (k T' - x'), with k = 1 when
+    /// `follow_velocity` (no lag at a steady target speed) and 0 otherwise (a steady target speed
+    /// u trails by 2 u / omega). The exact solution, not an integration step, so any partition of
+    /// the same time into frames lands on the same state for the same target path (to the
+    /// target's curvature within a frame): the camera moves alike at 30, 60 and 144 fps.
+    pub fn critically_damped<T>(x: T, v: T, target0: T, target1: T, omega: f64, dt: f64, follow_velocity: bool) -> (T, T)
+    where
+        T: Copy + std::ops::Add<Output = T> + std::ops::Sub<Output = T> + std::ops::Mul<f64, Output = T>,
+    {
+        if !(dt > 0.0) {
+            return (x, v);
+        }
+        let u = (target1 - target0) * (1.0 / dt);
+        // e = x - T obeys e'' + 2 omega e' + omega^2 e = -2 omega (1 - k) u: its steady part e_p is
+        // -2 (1 - k) u / omega, and h = e - e_p decays as (h0 + (h0' + omega h0) t) e^(-omega t)
+        let ep = if follow_velocity { u * 0.0 } else { u * (-2.0 / omega) };
+        let h0 = x - target0 - ep;
+        let hd0 = v - u;
+        let b = hd0 + h0 * omega;
+        let decay = (-omega * dt).exp();
+        let h = (h0 + b * dt) * decay;
+        let hd = (hd0 - b * (omega * dt)) * decay;
+        (target1 + ep + h, u + hd)
+    }
+
+    /// The drive camera's springs between frames (`DriveCamera::pose_feel`).
+    #[derive(Clone, Debug, Default)]
+    pub struct DriveFeel {
+        pub(super) live: bool,
+        pub(super) datum: DVec3,
+        /// The boom's heading (radians, unwrapped), its rate, and the vehicle heading it follows.
+        pub(super) heading: f64,
+        pub(super) heading_rate: f64,
+        pub(super) heading_target: f64,
+        /// The point the boom hangs from (the datum through its spring) and its velocity.
+        pub(super) anchor: DVec3,
+        pub(super) anchor_vel: DVec3,
+    }
+
+    impl DriveFeel {
+        /// Forget the springs: the next pose starts afresh (a new vehicle, back on foot).
+        pub fn reset(&mut self) {
+            *self = Self::default();
+        }
+        /// The boom's heading (radians, unwrapped: compare by difference).
+        pub fn heading(&self) -> f64 {
+            self.heading
+        }
+        /// The boom's turn rate (rad/s), the vehicle's yaw rate once it settles.
+        pub fn heading_rate(&self) -> f64 {
+            self.heading_rate
+        }
+    }
+
+    /// Where the aim leads: `ahead` metres ahead of the pivot, turned `turn` radians off the
+    /// vehicle's heading (positive: toward +yaw, a left turn).
+    #[derive(Clone, Copy, Debug, Default, PartialEq)]
+    pub struct Lead {
+        pub ahead: f64,
+        pub turn: f64,
+    }
+
+    /// The aim's lead at `speed` (m/s, forward positive) and yaw rate `yaw_rate` (rad/s): the
+    /// JS rig's `TARGET_AHEAD` (4 m) at its fast-lens speed `FAST_FOV_AT_MPS` (28 m/s) and over,
+    /// in proportion below it, none at rest or in reverse; turned to the chord of the path
+    /// `LOOK_AHEAD` (8 m) ahead: on an arc of curvature k = yaw rate / speed that chord leaves
+    /// the heading at k * L / 2.
+    pub fn lead(speed: f64, yaw_rate: f64) -> Lead {
+        let share = (speed / drive::FAST_FOV_AT_MPS).clamp(0.0, 1.0);
+        if !(share > 0.0) {
+            return Lead::default();
+        }
+        let curvature = if yaw_rate.is_finite() { yaw_rate / speed.max(1.0) } else { 0.0 };
+        Lead { ahead: drive::TARGET_AHEAD * share, turn: (curvature * drive::LOOK_AHEAD * 0.5).clamp(-MAX_LEAD_TURN_RAD, MAX_LEAD_TURN_RAD) }
+    }
+
+    /// Trauma shake (S. Eiserloh, "Math for Game Programmers: Juicing Your Cameras With Math",
+    /// GDC 2016): events add trauma (0..1, held at 1), trauma falls linearly with time, and the
+    /// view turns by shake = trauma^2 times a largest angle on each axis, each axis on its own
+    /// smooth noise so the lens wanders rather than jitters, and a small knock barely shows
+    /// while a big one does. Rotation only: the lens stays where the collision ray put it.
+    /// Full trauma is gone in 1 / 1.25 = 0.8 s (the shake, trauma^2, falls to a quarter in 0.4 s).
+    pub const TRAUMA_DECAY_PER_S: f64 = 1.25;
+    /// The largest turns at full trauma (radians): yaw and pitch 2.5 degrees, roll 3.5 degrees.
+    pub const MAX_YAW_RAD: f64 = 2.5 * std::f64::consts::PI / 180.0;
+    pub const MAX_PITCH_RAD: f64 = 2.5 * std::f64::consts::PI / 180.0;
+    pub const MAX_ROLL_RAD: f64 = 3.5 * std::f64::consts::PI / 180.0;
+    /// Noise lattice points per second on each axis (the shake's pace).
+    pub const NOISE_HZ: f64 = 14.0;
+
+    /// A body meets the floor at sqrt(2 g h) after a fall of h. No trauma up to a 1 m drop
+    /// (4.4 m/s; the 0.37 m standing jump lands at 2.7 m/s, so plain jumps and kerbs never
+    /// shake), full trauma from a 6.1 m (20 ft) drop, the fall height US field triage takes as
+    /// a sign of severe injury in an adult (CDC, "Guidelines for Field Triage of Injured
+    /// Patients", MMWR 61 (RR-1), 2012), linear in the drop height (the energy) between.
+    pub const LANDING_FREE_DROP_M: f64 = 1.0;
+    pub const LANDING_FULL_DROP_M: f64 = 6.1;
+    /// A vehicle's speed change in one step past what its tyres and brakes can give is a
+    /// collision. The allowance, 2 g, is above the most the vehicles reach on their own (the
+    /// sedan's 1.3 tyre friction and its 16 m/s^2 traction ceiling, vehicle.rs; measured in
+    /// tests/camera_feel.rs), so braking, launching and sliding never shake.
+    pub const TYRE_ALLOWANCE_G: f64 = 2.0;
+    /// Trauma reaches full at a 40 km/h (11.1 m/s) speed change in a collision: the top speed of
+    /// the unbelted rigid-barrier crash test of US FMVSS No. 208 (49 CFR 571.208, 20-25 mph).
+    pub const CRASH_FULL_DV_MPS: f64 = 40.0 / 3.6;
+    /// Vertical jolts (a landing on the wheels): a vertical speed change of the body in one step
+    /// past 1 g of it adds trauma, full at the speed of a 0.5 m drop (3.1 m/s, sqrt(2 g h)),
+    /// scaled by a quarter so jolts give a small extra shake, not a crash's.
+    pub const JOLT_ALLOWANCE_G: f64 = 1.0;
+    pub const JOLT_FULL_DROP_M: f64 = 0.5;
+    pub const JOLT_SHARE: f64 = 0.25;
+    /// A kerb or a pothole struck: the suspension soaks most of it before the body moves (a
+    /// standard kerb mounted at 7 m/s changes the sedan's vertical speed by 0.11 m/s in a step,
+    /// tests/camera_feel.rs), so it is read at the wheel, as the speed the wheel is pushed up or
+    /// dropped against the body. A tyre of radius r rolling up a step of height d at speed v
+    /// climbs it over sqrt(2 r d - d^2) of road, so the wheel moves d in that distance over v
+    /// (or the step's time, if longer). Below `WHEEL_FREE_MPS` (above the most the wheels move
+    /// when the car launches, brakes, slides or settles: measured in tests/camera_feel.rs)
+    /// nothing; full jolt (times `JOLT_SHARE`) at the speed of a 0.5 m drop.
+    pub const WHEEL_FREE_MPS: f64 = 1.0;
+
+    /// The trauma of a landing at `speed` m/s downward.
+    pub fn landing_trauma(speed: f64) -> f64 {
+        let g = crate::tuning::GRAVITY_MPS2;
+        let drop = speed.max(0.0).powi(2) / (2.0 * g);
+        ((drop - LANDING_FREE_DROP_M) / (LANDING_FULL_DROP_M - LANDING_FREE_DROP_M)).clamp(0.0, 1.0)
+    }
+
+    /// The trauma of a vehicle's velocity going from `before` to `after` in one step of `dt` s.
+    pub fn impact_trauma(before: DVec3, after: DVec3, dt: f64) -> f64 {
+        let g = crate::tuning::GRAVITY_MPS2;
+        let dv = after - before;
+        let crash = (dv.x.hypot(dv.z) - TYRE_ALLOWANCE_G * g * dt).max(0.0) / CRASH_FULL_DV_MPS;
+        let jolt = (dv.y.abs() - JOLT_ALLOWANCE_G * g * dt).max(0.0) / (2.0 * g * JOLT_FULL_DROP_M).sqrt();
+        (crash + JOLT_SHARE * jolt.min(1.0)).clamp(0.0, 1.0)
+    }
+
+    /// The speed (m/s) a wheel of radius `wheel_radius` is pushed up or dropped against the body
+    /// when its suspension changes by `step_m` in one step of `dt` s at forward speed `speed`.
+    pub fn wheel_strike_speed(step_m: f64, wheel_radius: f64, speed: f64, dt: f64) -> f64 {
+        let d = step_m.abs().min(wheel_radius);
+        if !(d > 0.0) || !(dt > 0.0) {
+            return 0.0;
+        }
+        let climb_m = (2.0 * wheel_radius * d - d * d).max(0.0).sqrt();
+        d / (climb_m / speed.abs().max(1e-6)).max(dt)
+    }
+
+    /// The trauma of a wheel striking at `strike_mps` (`wheel_strike_speed`).
+    pub fn kerb_trauma(strike_mps: f64) -> f64 {
+        let full = (2.0 * crate::tuning::GRAVITY_MPS2 * JOLT_FULL_DROP_M).sqrt();
+        JOLT_SHARE * ((strike_mps - WHEEL_FREE_MPS) / (full - WHEEL_FREE_MPS)).clamp(0.0, 1.0)
+    }
+
+    /// Trauma between steps.
+    #[derive(Clone, Copy, Debug, Default, PartialEq)]
+    pub struct Shake {
+        trauma: f64,
+    }
+
+    impl Shake {
+        /// Trauma at the newest step, 0..1.
+        pub fn trauma(&self) -> f64 {
+            self.trauma
+        }
+        /// An event's trauma (the total held at 1).
+        pub fn add(&mut self, amount: f64) {
+            if amount.is_finite() && amount > 0.0 {
+                self.trauma = (self.trauma + amount).min(1.0);
+            }
+        }
+        /// `dt` seconds pass (linear fall: any split of the same time gives the same trauma).
+        pub fn decay(&mut self, dt: f64) {
+            self.trauma = (self.trauma - TRAUMA_DECAY_PER_S * dt.max(0.0)).max(0.0);
+        }
+        /// The view's turn `since` seconds after the newest step, at clock `time` (seconds): a
+        /// pure function of the two, so a frame drawn at the same moment shakes alike at any
+        /// frame rate. Zero once the trauma is gone.
+        pub fn offset(&self, since: f64, time: f64) -> ShakeOffset {
+            let trauma = (self.trauma - TRAUMA_DECAY_PER_S * since.max(0.0)).max(0.0);
+            if !(trauma > 0.0) {
+                return ShakeOffset::default();
+            }
+            let shake = trauma * trauma;
+            let x = time * NOISE_HZ;
+            ShakeOffset { yaw: MAX_YAW_RAD * shake * noise(x, 1), pitch: MAX_PITCH_RAD * shake * noise(x, 2), roll: MAX_ROLL_RAD * shake * noise(x, 3) }
+        }
+    }
+
+    /// A shake's turn of the view (radians): yaw about the world's up (toward +yaw), pitch about
+    /// the view's right (up positive), roll about the view axis (eo-render `Camera::roll`).
+    #[derive(Clone, Copy, Debug, Default, PartialEq)]
+    pub struct ShakeOffset {
+        pub yaw: f64,
+        pub pitch: f64,
+        pub roll: f64,
+    }
+
+    impl ShakeOffset {
+        pub fn is_zero(&self) -> bool {
+            self.yaw == 0.0 && self.pitch == 0.0 && self.roll == 0.0
+        }
+        /// The view direction `forward` and roll turned by the shake (unchanged when it is zero).
+        pub fn apply(&self, forward: DVec3, roll: f64) -> (DVec3, f64) {
+            if self.is_zero() {
+                return (forward, roll);
+            }
+            let right = forward.cross(DVec3::Y).normalize_or(DVec3::X);
+            let turned = DQuat::from_axis_angle(DVec3::Y, self.yaw) * (DQuat::from_axis_angle(right, self.pitch) * forward);
+            (turned.normalize_or(forward), roll + self.roll)
+        }
+    }
+
+    /// The low-bias 32-bit integer hash of C. Wellons ("Prospecting for Hash Functions", 2018).
+    fn hash(mut x: u32) -> u32 {
+        x ^= x >> 16;
+        x = x.wrapping_mul(0x7feb_352d);
+        x ^= x >> 15;
+        x = x.wrapping_mul(0x846c_a68b);
+        x ^ (x >> 16)
+    }
+
+    /// 1-D gradient noise (K. Perlin, "Improving Noise", SIGGRAPH 2002): a random slope in -1..1
+    /// at each integer, blended with the quintic fade 6t^5 - 15t^4 + 10t^3; scaled to -1..1 and
+    /// zero at the integers. `seed` picks an independent stream.
+    pub fn noise(x: f64, seed: u32) -> f64 {
+        let i = x.floor();
+        let t = x - i;
+        let slope = |k: f64| {
+            let h = hash((k as i64 as u32) ^ hash(seed.wrapping_mul(0x9e37_79b9)));
+            f64::from(h) / f64::from(u32::MAX) * 2.0 - 1.0
+        };
+        let (n0, n1) = (slope(i) * t, slope(i + 1.0) * (t - 1.0));
+        let fade = t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
+        2.0 * (n0 + (n1 - n0) * fade)
     }
 }
 
@@ -1682,6 +2033,377 @@ mod tests {
             pose = next;
         }
         assert!(pose.boom > cab_boom + 0.5, "camera should smoothly expand back toward interior boom after exit (from {cab_boom:.2} to {:.2})", pose.boom);
+    }
+
+    /// `DriveCamera::pose` as it was before `pose_at` and `pose_feel` (copied verbatim from
+    /// origin/main 1f224e743): the `--camera-feel`-off camera must stay this, bit for bit.
+    fn legacy_pose(dc: &DriveCamera, datum: DVec3, yaw: f64, speed: f64, vehicle: Option<&DriveCameraVehicle>, aspect: f64) -> DrivePose {
+        use drive as d;
+        let (height_offset, frame_angle) = vehicle.map(|v| vehicle_camera_sizing(v.height_m)).unwrap_or((0.0, d::FRAME_ANGLE));
+        let pitch = clamp(dc.pitch, d::PITCH_MIN, d::PITCH_MAX);
+        let orbit = yaw + dc.orbit_yaw;
+        let pivot = DVec3::new(datum.x, datum.y + 1.2, datum.z);
+        let lift = clamp(frame_angle, 0.0, d::FRAME_ANGLE) * clamp(dc.lift_scale, 0.0, 1.0);
+        let sky_lift = (-0.12 - pitch).max(0.0) * 0.85;
+        let pose_at = |distance: f64| {
+            let horizontal = pitch.cos() * distance;
+            let position = DVec3::new(
+                datum.x - orbit.sin() * horizontal,
+                (datum.y + d::height() + pitch.sin() * d::distance() * 0.6 + height_offset.max(0.0)).max(datum.y + 0.55),
+                datum.z - orbit.cos() * horizontal,
+            );
+            (position, lifted_aim(position, pivot, lift + sky_lift))
+        };
+        let framing = vehicle.and_then(|v| fit_vehicle_camera_distance(d::distance(), v, aspect, d::REST_FOV, &pose_at));
+        let (position, look_dir) = pose_at(framing.unwrap_or(d::distance()));
+        let fov = d::REST_FOV + (d::FAST_FOV - d::REST_FOV) * clamp(speed.abs() / d::FAST_FOV_AT_MPS, 0.0, 1.0);
+        DrivePose { pivot, position, look_dir, fov_deg: fov, framing_distance: framing }
+    }
+
+    fn sedan_at(datum: DVec3, yaw: f64) -> DriveCameraVehicle {
+        DriveCameraVehicle { length_m: 4.85, width_m: 1.84, height_m: 1.45, datum, rotation: glam::DQuat::from_rotation_y(yaw) }
+    }
+
+    fn bits(p: &DrivePose) -> [u64; 11] {
+        [
+            p.pivot.x, p.pivot.y, p.pivot.z, p.position.x, p.position.y, p.position.z, p.look_dir.x, p.look_dir.y, p.look_dir.z, p.fov_deg,
+            p.framing_distance.unwrap_or(f64::NAN),
+        ]
+        .map(f64::to_bits)
+    }
+
+    /// The camera with `--camera-feel` off is the port's `driveCameraPose`, bit for bit, over
+    /// headings, speeds, look offsets, pull-ins and vehicles of every height.
+    #[test]
+    fn camera_feel_off_drive_pose_is_the_legacy_pose_bit_for_bit() {
+        let mut n = 0;
+        for &(pitch, orbit, lift) in &[(drive::default_pitch(), 0.0, 1.0), (drive::PITCH_MIN, 0.7, 0.4), (drive::PITCH_MAX, -2.9, 0.0), (-0.3, 3.1, 0.93)] {
+            let dc = DriveCamera { orbit_yaw: orbit, pitch, lift_scale: lift, ..DriveCamera::default() };
+            for k in 0..24 {
+                let yaw = -3.2 + k as f64 * 0.29;
+                let datum = DVec3::new(1987.25 * (k as f64 * 0.37).sin(), -9.13 + k as f64 * 3.7, -1649.5 + k as f64 * 11.0);
+                for &speed in &[0.0, -6.0, 7.5, 28.0, 61.0] {
+                    for height in [None, Some(1.45), Some(2.4), Some(3.3)] {
+                        let v = height.map(|h| DriveCameraVehicle { height_m: h, length_m: 4.0 + h, ..sedan_at(datum, yaw) });
+                        let want = legacy_pose(&dc, datum, yaw, speed, v.as_ref(), 16.0 / 9.0);
+                        let got = dc.pose(datum, yaw, speed, v.as_ref(), 16.0 / 9.0);
+                        assert_eq!(bits(&got), bits(&want), "yaw {yaw} speed {speed} height {height:?} pitch {pitch}");
+                        n += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(n, 4 * 24 * 5 * 4);
+    }
+
+    /// The boom's heading (from the vehicle to the lens, as seen from above).
+    fn boom_heading(datum: DVec3, eye: DVec3) -> f64 {
+        (datum.x - eye.x).atan2(datum.z - eye.z)
+    }
+
+    /// (`--camera-feel`) A 90 degree turn of a car at rest in one frame: the boom keeps its old
+    /// heading at first (lag), turns most of the way within half a second, settles to 2 % (1.8
+    /// degrees) within 1.25 s and to 0.1 degree within 2.5 s, and never swings past the car's new
+    /// heading by more than 0.05 degree. The lens and its aim end where the plain pose puts them.
+    #[test]
+    fn camera_feel_heading_lag_trails_a_90_degree_turn_then_settles() {
+        let dc = DriveCamera::default();
+        let mut feel = feel::DriveFeel::default();
+        let datum = DVec3::new(12.0, 3.0, -40.0);
+        let dt = 1.0 / 60.0;
+        let first = dc.pose_feel(&mut feel, datum, 0.0, 0.0, Some(&sedan_at(datum, 0.0)), 16.0 / 9.0, dt);
+        assert_eq!(bits(&first), bits(&dc.pose(datum, 0.0, 0.0, Some(&sedan_at(datum, 0.0)), 16.0 / 9.0)), "the first frame (and at rest) is the plain pose");
+        let turn = std::f64::consts::FRAC_PI_2;
+        let v = sedan_at(datum, turn);
+        let (mut peak, mut settled_2pct, mut settled_fine) = (f64::MIN, None, None);
+        let mut at = Vec::new();
+        let mut last = first;
+        for f in 1..=240 {
+            let t = f as f64 * dt;
+            let p = dc.pose_feel(&mut feel, datum, turn, 0.0, Some(&v), 16.0 / 9.0, dt);
+            let h = boom_heading(datum, p.position);
+            peak = peak.max(h);
+            let err = (turn - h).abs();
+            if err > 0.02 * turn {
+                settled_2pct = None;
+            } else if settled_2pct.is_none() {
+                settled_2pct = Some(t);
+            }
+            if err > 0.1f64.to_radians() {
+                settled_fine = None;
+            } else if settled_fine.is_none() {
+                settled_fine = Some(t);
+            }
+            at.push((t, h));
+            last = p;
+        }
+        let deg = |r: f64| r.to_degrees();
+        let h_at = |t: f64| at.iter().find(|(s, _)| (s - t).abs() < 1e-9).map(|&(_, h)| h).unwrap();
+        eprintln!("90 deg turn: boom at 1/60 s {:.2} deg, 0.25 s {:.1}, 0.5 s {:.1}, 1 s {:.2}; 2 % at {settled_2pct:?} s, 0.1 deg at {settled_fine:?} s, peak {:.3}", deg(h_at(dt)), deg(h_at(0.25)), deg(h_at(0.5)), deg(h_at(1.0)), deg(peak));
+        assert!(deg(h_at(dt)) < 2.0, "lags at first: {:.2} deg after one frame", deg(h_at(dt)));
+        assert!(deg(h_at(0.25)) < 60.0, "still trailing at 0.25 s: {:.1} deg", deg(h_at(0.25)));
+        assert!(deg(h_at(0.5)) > 45.0, "most of the way at 0.5 s: {:.1} deg", deg(h_at(0.5)));
+        assert!(settled_2pct.is_some_and(|t| t <= 1.25), "2 % settle at {settled_2pct:?} s");
+        assert!(settled_fine.is_some_and(|t| t <= 2.5), "0.1 degree settle at {settled_fine:?} s");
+        assert!(deg(peak - turn) < 0.05, "overshoot {:.3} deg", deg(peak - turn));
+        let plain = dc.pose(datum, turn, 0.0, Some(&v), 16.0 / 9.0);
+        assert!(last.position.distance(plain.position) < 1e-3, "settles on the plain lens: {:?} vs {:?}", last.position, plain.position);
+        assert!(last.look_dir.angle_between(plain.look_dir) < 1e-3);
+    }
+
+    /// (`--camera-feel`) The aim leads ahead of the vehicle by speed (none at rest or in reverse,
+    /// growing to `TARGET_AHEAD` at `FAST_FOV_AT_MPS`) and turns into a turn.
+    #[test]
+    fn camera_feel_lead_grows_with_speed_and_is_zero_at_rest() {
+        assert_eq!(feel::lead(0.0, 0.4), feel::Lead::default(), "none at rest, even turning");
+        assert_eq!(feel::lead(-8.0, 0.4), feel::Lead::default(), "none in reverse");
+        let mut last = 0.0;
+        for s in [2.0, 5.0, 10.0, 20.0, 28.0] {
+            let l = feel::lead(s, 0.0);
+            assert!(l.ahead > last, "{s} m/s: {} m", l.ahead);
+            assert_eq!(l.turn, 0.0);
+            last = l.ahead;
+        }
+        assert_eq!(feel::lead(40.0, 0.0).ahead, drive::TARGET_AHEAD, "held at TARGET_AHEAD past the fast-lens speed");
+        let left = feel::lead(15.0, 0.4);
+        assert!(left.turn > 0.0 && feel::lead(15.0, -0.4).turn == -left.turn, "into the turn: {left:?}");
+        assert!((left.turn - 0.4 / 15.0 * drive::LOOK_AHEAD / 2.0).abs() < 1e-12, "the chord {} m ahead", drive::LOOK_AHEAD);
+
+        // on the pose: the look tilts toward the road ahead by more as the speed grows, and the
+        // first frame at rest aims exactly where the plain pose does
+        let dc = DriveCamera::default();
+        let datum = DVec3::new(-3.0, 1.0, 7.0);
+        let v = sedan_at(datum, 0.4);
+        let plain = dc.pose(datum, 0.4, 0.0, Some(&v), 16.0 / 9.0);
+        let mut last_angle = -1.0;
+        for s in [0.0, 5.0, 12.0, 28.0] {
+            let p = dc.pose_feel(&mut feel::DriveFeel::default(), datum, 0.4, s, Some(&v), 16.0 / 9.0, 1.0 / 60.0);
+            let angle = p.look_dir.angle_between(plain.look_dir);
+            if s == 0.0 {
+                assert_eq!(angle, 0.0);
+            } else {
+                assert!(angle > last_angle + 1e-4 && p.look_dir.y > plain.look_dir.y, "{s} m/s: {angle} rad");
+            }
+            last_angle = angle;
+        }
+    }
+
+    /// The drive camera's springs land on the same lens at the same moment whatever the frame
+    /// rate: a car swinging through 90 degrees in 0.3 s while it accelerates, then along a steady
+    /// curve over a wavy road, drawn at 30, 60 and 144 fps, sampled every 1/6 s (a whole number
+    /// of frames at each).
+    #[test]
+    fn camera_feel_drive_camera_is_frame_rate_independent() {
+        let path = |t: f64| -> (DVec3, f64, f64) {
+            // 4 m/s, then from 0.5 s 3 m/s^2 up to 22 m/s; the heading swings 90 degrees between
+            // 0.5 s and 0.8 s (smoothstep), then turns at 0.35 rad/s
+            let speed = (4.0 + 3.0 * (t - 0.5).max(0.0)).min(22.0);
+            let dist = 4.0 * t + 1.5 * (t - 0.5).max(0.0).powi(2);
+            let s = ((t - 0.5) / 0.3).clamp(0.0, 1.0);
+            let yaw = std::f64::consts::FRAC_PI_2 * s * s * (3.0 - 2.0 * s) + 0.35 * (t - 0.8).max(0.0);
+            (DVec3::new(3.0 * (0.4 * t).sin() + 0.5 * t * t, 0.2 * (2.0 * t).sin(), dist), yaw, speed)
+        };
+        let dc = DriveCamera::default();
+        let run = |fps: f64| -> Vec<(DVec3, DVec3)> {
+            let mut feel = feel::DriveFeel::default();
+            let frames = (4.0 * fps).round() as usize;
+            let per_sample = (fps / 6.0).round() as usize;
+            let mut out = Vec::new();
+            for f in 0..=frames {
+                let t = f as f64 / fps;
+                let (datum, yaw, speed) = path(t);
+                let p = dc.pose_feel(&mut feel, datum, yaw, speed, Some(&sedan_at(datum, yaw)), 16.0 / 9.0, 1.0 / fps);
+                if f % per_sample == 0 {
+                    out.push((p.position, p.look_dir));
+                }
+            }
+            out
+        };
+        let (a, b, c) = (run(30.0), run(60.0), run(144.0));
+        assert_eq!((a.len(), b.len(), c.len()), (25, 25, 25));
+        let (mut worst_m, mut worst_deg) = (0.0f64, 0.0f64);
+        for i in 0..a.len() {
+            for (other, fps) in [(&a, 30), (&c, 144)] {
+                let d = other[i].0.distance(b[i].0);
+                let ang = other[i].1.angle_between(b[i].1).to_degrees();
+                worst_m = worst_m.max(d);
+                worst_deg = worst_deg.max(ang);
+                assert!(d < 0.03 && ang < 0.3, "sample {i} ({} s) at {fps} fps: lens {d:.4} m, aim {ang:.3} deg from 60 fps", i as f64 / 6.0);
+            }
+        }
+        eprintln!("30/144 fps vs 60 fps over 4 s: lens within {worst_m:.4} m, aim within {worst_deg:.4} deg");
+        // and it is not trivially still: the springs moved the lens off the plain pose mid-turn
+        let (datum, yaw, speed) = path(1.0);
+        let plain = dc.pose(datum, yaw, speed, Some(&sedan_at(datum, yaw)), 16.0 / 9.0);
+        assert!(b[6].0.distance(plain.position) > 0.5, "at 1 s the lens trails the plain one: {:.3} m", b[6].0.distance(plain.position));
+    }
+
+    /// (`--camera-feel`) The boom's anchor keeps up with a steady speed (no gap), trails a little
+    /// while the car accelerates, and when the car stops dead runs on toward it (at most
+    /// `MAX_TRAIL_M`), then settles back.
+    #[test]
+    fn camera_feel_anchor_keeps_up_at_speed_and_runs_on_at_a_dead_stop() {
+        let dc = DriveCamera::default();
+        let mut feel = feel::DriveFeel::default();
+        let dt = 1.0 / 60.0;
+        let yaw: f64 = 0.3;
+        let fwd = DVec3::new(yaw.sin(), 0.0, yaw.cos());
+        let mut datum = DVec3::new(5.0, 0.0, 5.0);
+        let gap = |feel: &mut feel::DriveFeel, datum: DVec3, speed: f64| {
+            let p = dc.pose_feel(feel, datum, yaw, speed, Some(&sedan_at(datum, yaw)), 16.0 / 9.0, dt);
+            let plain = dc.pose_at(datum, yaw, Some(p.pivot + fwd * feel::lead(speed, 0.0).ahead), speed, Some(&sedan_at(datum, yaw)), 16.0 / 9.0).0;
+            (p.position - plain.position).dot(fwd)
+        };
+        // 15 m/s steady from the first frame: no gap at all
+        for _ in 0..120 {
+            datum += fwd * 15.0 * dt;
+            let g = gap(&mut feel, datum, 15.0);
+            assert!(g.abs() < 1e-9, "steady speed leaves a gap of {g} m");
+        }
+        // 4 m/s^2 for 2 s: it trails by about a / omega^2
+        let mut speed = 15.0;
+        let mut trail = 0.0;
+        for _ in 0..120 {
+            speed += 4.0 * dt;
+            datum += fwd * speed * dt;
+            trail = gap(&mut feel, datum, speed);
+        }
+        let want = -4.0 / feel::ANCHOR_OMEGA.powi(2);
+        assert!((trail - want).abs() < 0.01, "accelerating trail {trail:.4} m, a/omega^2 = {want:.4}");
+        // a dead stop in one frame: the lens runs on toward the car, held at the leash, then back
+        let (mut most, mut back_at) = (0.0f64, None);
+        for f in 1..=120 {
+            let g = gap(&mut feel, datum, 0.0);
+            most = most.max(g);
+            if back_at.is_none() && f > 5 && g.abs() < 0.01 {
+                back_at = Some(f as f64 * dt);
+            }
+            assert!(g > -1e-9, "frame {f}: settles back without crossing behind ({g} m)");
+        }
+        assert!((most - feel::MAX_TRAIL_M).abs() < 1e-9, "runs on {most:.3} m, held at {} m", feel::MAX_TRAIL_M);
+        assert!(back_at.is_some_and(|t| t < 1.2), "back within 1 cm at {back_at:?} s");
+    }
+
+    /// The exact spring step equals a fine integration of its equation, and splitting a time into
+    /// frames does not change where it lands for a steadily moving target.
+    #[test]
+    fn camera_feel_critically_damped_step_is_exact() {
+        for follow in [false, true] {
+            let (omega, total) = (6.0, 0.7);
+            let (t0, u) = (2.0, -3.0);
+            let (mut x, mut v) = (5.0f64, 1.5f64);
+            let n = 70_000;
+            let h = total / n as f64;
+            let k = if follow { 1.0 } else { 0.0 };
+            for i in 0..n {
+                let target = t0 + u * (i as f64 * h);
+                let a = omega * omega * (target - x) + 2.0 * omega * (k * u - v);
+                v += a * h;
+                x += v * h;
+            }
+            let (ex, ev) = feel::critically_damped(5.0, 1.5, t0, t0 + u * total, omega, total, follow);
+            assert!((ex - x).abs() < 1e-3 && (ev - v).abs() < 1e-3, "follow {follow}: exact ({ex}, {ev}) vs integrated ({x}, {v})");
+            let (mut sx, mut sv) = (5.0, 1.5);
+            for i in 0..7 {
+                let a = t0 + u * (i as f64 * 0.1);
+                (sx, sv) = feel::critically_damped(sx, sv, a, a + u * 0.1, omega, 0.1, follow);
+            }
+            assert!((sx - ex).abs() < 1e-12 && (sv - ev).abs() < 1e-12, "follow {follow}: split ({sx}, {sv}) vs whole ({ex}, {ev})");
+        }
+    }
+
+    /// (`--camera-feel`) Trauma shake: an impact's trauma shakes the view, falls linearly to zero in
+    /// 1 / `TRAUMA_DECAY_PER_S` s (any split of the time alike) and leaves no offset after; the
+    /// shake is trauma^2 (half the trauma, a quarter of the turn); `--no-camera-shake` turns it off.
+    #[test]
+    fn camera_feel_trauma_shake_decays_to_zero() {
+        let mut s = feel::Shake::default();
+        assert!(s.offset(0.0, 3.21).is_zero(), "no trauma, no shake");
+        s.add(0.8);
+        s.add(0.5);
+        assert_eq!(s.trauma(), 1.0, "held at 1");
+        let mut split = s;
+        for _ in 0..6 {
+            split.decay(0.1);
+        }
+        let mut whole = s;
+        whole.decay(0.6);
+        assert!((split.trauma() - whole.trauma()).abs() < 1e-12 && (whole.trauma() - 0.25).abs() < 1e-12);
+        // the largest roll it reaches in the first 0.1 s, then the same moments at half the trauma
+        let peak = |sh: &feel::Shake| (0..100).map(|i| sh.offset(0.0, i as f64 * 1e-3).roll.abs()).fold(0.0f64, f64::max);
+        let full = peak(&s);
+        assert!(full > 0.2 * feel::MAX_ROLL_RAD && full <= feel::MAX_ROLL_RAD, "full trauma rolls up to {full} rad");
+        let mut half = feel::Shake::default();
+        half.add(0.5);
+        assert!((peak(&half) - 0.25 * full).abs() < 1e-12, "shake = trauma^2");
+        assert!(!s.offset(0.79, 0.79).is_zero(), "still shaking just before 0.8 s");
+        for since in [0.8, 0.81, 2.0] {
+            assert!(s.offset(since, since).is_zero(), "gone at {since} s");
+        }
+        whole.decay(0.2);
+        assert_eq!(whole.trauma(), 0.0);
+        assert!(whole.offset(0.0, 1.0).is_zero());
+        let (fwd, roll) = whole.offset(0.0, 1.0).apply(DVec3::new(0.3, -0.1, 0.9).normalize(), 0.0);
+        assert_eq!((fwd, roll), (DVec3::new(0.3, -0.1, 0.9).normalize(), 0.0), "a zero shake leaves the view bit for bit");
+        // the switches
+        assert!(!feel::FeelSwitches::default().shaking(), "off unless --camera-feel");
+        assert!(feel::FeelSwitches { on: true, no_shake: false }.shaking());
+        assert!(!feel::FeelSwitches { on: true, no_shake: true }.shaking(), "--no-camera-shake");
+    }
+
+    /// The trauma sources' scales: a 1 m drop on foot is free and 6.1 m full; a crash's trauma
+    /// grows with the speed lost past the tyres' 2 g and is full at 40 km/h; a wheel struck is a
+    /// quarter at most, nothing below its free speed, and faster at speed and on a taller step.
+    #[test]
+    fn camera_feel_trauma_sources_scale() {
+        let g = crate::tuning::GRAVITY_MPS2;
+        let drop = |h: f64| (2.0 * g * h).sqrt();
+        assert_eq!(feel::landing_trauma(drop(0.99)), 0.0);
+        assert!((feel::landing_trauma(drop(6.1)) - 1.0).abs() < 1e-9 && feel::landing_trauma(drop(20.0)) == 1.0);
+        let dt = 1.0 / 60.0;
+        let v = DVec3::new(0.0, 0.0, 15.0);
+        assert_eq!(feel::impact_trauma(v, v - DVec3::new(0.0, 0.0, 2.0 * g * dt * 0.99), dt), 0.0, "tyre braking is free");
+        let (a, b) = (feel::impact_trauma(v, v * 0.7, dt), feel::impact_trauma(v, v * 0.3, dt));
+        assert!(0.0 < a && a < b && b <= 1.0, "{a} < {b}");
+        assert_eq!(feel::impact_trauma(v, DVec3::ZERO - v, dt), 1.0);
+        let r = 0.33;
+        let (slow, fast) = (feel::wheel_strike_speed(0.15, r, 3.0, dt), feel::wheel_strike_speed(0.15, r, 9.0, dt));
+        assert!(slow < fast && feel::wheel_strike_speed(0.05, r, 9.0, dt) < fast);
+        assert_eq!(feel::wheel_strike_speed(0.0, r, 9.0, dt), 0.0);
+        assert_eq!(feel::kerb_trauma(feel::WHEEL_FREE_MPS * 0.99), 0.0);
+        assert!(feel::kerb_trauma(fast) > 0.0 && feel::kerb_trauma(100.0) == feel::JOLT_SHARE);
+    }
+
+    /// The shake's noise is smooth (no jump between nearby moments), stays in -1..1, and its
+    /// streams differ.
+    #[test]
+    fn camera_feel_noise_is_smooth_and_bounded() {
+        let mut prev = feel::noise(0.0, 1);
+        let mut max_step = 0.0f64;
+        let mut same = 0;
+        for i in 1..20_000 {
+            let x = i as f64 * 1e-3;
+            let n = feel::noise(x, 1);
+            assert!((-1.0..=1.0).contains(&n), "{x}: {n}");
+            max_step = max_step.max((n - prev).abs());
+            prev = n;
+            same += usize::from((feel::noise(x, 2) - n).abs() < 1e-9);
+        }
+        assert!(max_step < 0.01, "a 1 ms step moves the noise at most {max_step}");
+        assert!(same < 100, "streams 1 and 2 match at {same} points");
+    }
+
+    /// The shake's turn: yaw about the world's up, pitch up about the view's right, roll added.
+    #[test]
+    fn camera_feel_shake_offset_turns_the_view() {
+        let f = DVec3::Z;
+        let (yawed, _) = feel::ShakeOffset { yaw: 0.1, ..Default::default() }.apply(f, 0.0);
+        assert!((yawed - DVec3::new(0.1f64.sin(), 0.0, 0.1f64.cos())).length() < 1e-12, "{yawed}");
+        let (pitched, _) = feel::ShakeOffset { pitch: 0.1, ..Default::default() }.apply(f, 0.0);
+        assert!((pitched - DVec3::new(0.0, 0.1f64.sin(), 0.1f64.cos())).length() < 1e-12, "{pitched}");
+        let (same, rolled) = feel::ShakeOffset { roll: 0.05, ..Default::default() }.apply(f, 0.02);
+        assert_eq!(same, f);
+        assert!((rolled - 0.07).abs() < 1e-15);
     }
 
     #[test]

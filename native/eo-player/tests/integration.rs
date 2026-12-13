@@ -2,6 +2,7 @@ mod bicycle;
 mod boat_control;
 mod bridge_shore_to_shore;
 mod bridge_survey_drive;
+mod camera_feel;
 mod citywide_approach_drives;
 mod collision;
 mod crest;

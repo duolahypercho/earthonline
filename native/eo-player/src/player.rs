@@ -281,6 +281,28 @@ pub struct Player {
     /// `drawn_vehicle_pose`; the cameras read them). Physics is unchanged. Off by default.
     pub step_blend: bool,
     blend: StepPoses,
+    /// (eo-app `--camera-feel`, `--no-camera-shake`; off: the cameras as before, bit for bit)
+    /// The drive camera's heading lag, lens spring and look-ahead (`DriveCamera::pose_feel`),
+    /// and trauma shake on every camera, fed by the steps' hard landings and vehicle impacts.
+    pub camera_feel: camera::feel::FeelSwitches,
+    drive_feel: camera::feel::DriveFeel,
+    drive_feel_body: Option<RigidBodyHandle>,
+    shake: camera::feel::Shake,
+}
+
+/// (`camera_feel`) What a fixed step started from, for the trauma it adds.
+#[derive(Clone, Copy, Debug)]
+struct JoltStart {
+    mode: Mode,
+    body: Option<RigidBodyHandle>,
+    velocity: DVec3,
+    position: DVec3,
+    grounded: bool,
+    vertical_velocity: f64,
+    /// Carried or floating (a lift ride, swimming): its landings are not falls.
+    held: bool,
+    /// The driven car's suspension lengths at its newest ray cast (NaN: off the ground), up to 8 wheels.
+    wheels: [f64; 8],
 }
 
 /// (`Player::step_blend`) The poses before the newest fixed step.
@@ -340,6 +362,94 @@ impl Player {
             last_camera_distance: camera::on_foot::walk_distance(), // walk_distance()
             step_blend: false,
             blend: StepPoses::default(),
+            camera_feel: Default::default(),
+            drive_feel: Default::default(),
+            drive_feel_body: None,
+            shake: Default::default(),
+        }
+    }
+
+    /// (`camera_feel`) The shake's trauma at the newest step, 0..1 (0 with the shake off).
+    pub fn camera_trauma(&self) -> f64 {
+        self.shake.trauma()
+    }
+
+    /// (`camera_feel`) The drive camera's springs (its heading lag, `DriveCamera::pose_feel`).
+    pub fn drive_feel(&self) -> &camera::feel::DriveFeel {
+        &self.drive_feel
+    }
+
+    /// (`camera_feel`) What this step starts from, for `jolt_trauma`.
+    fn jolt_start(&self, world: &CollisionWorld) -> JoltStart {
+        let body = match self.mode {
+            Mode::OnFoot => None,
+            Mode::Driving(i) => self.vehicles.get(i).map(|v| v.body),
+            Mode::Cycling(i) => self.bicycles.get(i).map(|b| b.body),
+            Mode::Boating(_) => self.piloted_boat(world).map(|b| b.body),
+        };
+        JoltStart {
+            mode: self.mode,
+            body,
+            velocity: body.and_then(|b| world.physics.bodies.get(b)).map_or(DVec3::ZERO, |b| DVec3::from_array(b.linvel().to_array().map(f64::from))),
+            position: self.position(world),
+            grounded: self.character.grounded,
+            vertical_velocity: self.character.vertical_velocity,
+            held: self.lift.is_some() || self.active_lift_shaft.is_some() || self.is_swimming(world),
+            wheels: self.wheel_lengths(),
+        }
+    }
+
+    /// (`camera_feel`) The driven car's suspension lengths (NaN: a wheel off the ground or absent).
+    fn wheel_lengths(&self) -> [f64; 8] {
+        let mut out = [f64::NAN; 8];
+        if let Mode::Driving(i) = self.mode
+            && let Some(v) = self.vehicles.get(i)
+        {
+            for (o, w) in out.iter_mut().zip(v.controller.wheels()) {
+                let r = w.raycast_info();
+                if r.is_in_contact {
+                    *o = f64::from(r.suspension_length);
+                }
+            }
+        }
+        out
+    }
+
+    /// (`camera_feel`) The trauma the step from `start` added: a hard landing on foot
+    /// (`feel::landing_trauma`), the controlled vehicle's sudden speed change
+    /// (`feel::impact_trauma`: a collision, a landing on its wheels), or a car's wheel struck up
+    /// or dropped (`feel::kerb_trauma`: a kerb, a pothole). None when the step changed what the
+    /// player controls (boarding, leaving) or placed the body.
+    fn jolt_trauma(&self, world: &CollisionWorld, start: JoltStart) -> f64 {
+        let dt = tuning::FIXED_STEP_S;
+        if self.mode != start.mode {
+            return 0.0;
+        }
+        match self.mode {
+            Mode::OnFoot => {
+                if start.grounded || !self.character.grounded || start.held || self.lift.is_some() || self.active_lift_shaft.is_some() || self.is_swimming(world) {
+                    return 0.0;
+                }
+                // the speed it met the floor at: the step's start plus the gravity it took
+                camera::feel::landing_trauma(tuning::GRAVITY_MPS2 * dt - start.vertical_velocity)
+            }
+            Mode::Driving(_) | Mode::Cycling(_) | Mode::Boating(_) => {
+                let Some(body) = start.body.and_then(|b| world.physics.bodies.get(b)) else { return 0.0 };
+                let velocity = DVec3::from_array(body.linvel().to_array().map(f64::from));
+                let moved = self.position(world) - start.position;
+                if (moved - (start.velocity + velocity) * (0.5 * dt)).length() > BLEND_JUMP_M {
+                    return 0.0; // placed (a reset, a recovery), not driven
+                }
+                let kerb = match self.mode {
+                    Mode::Driving(i) => {
+                        let step = start.wheels.iter().zip(self.wheel_lengths()).filter(|(a, b)| a.is_finite() && b.is_finite()).map(|(a, b)| (b - a).abs()).fold(0.0, f64::max);
+                        let v = &self.vehicles[i];
+                        camera::feel::kerb_trauma(camera::feel::wheel_strike_speed(step, v.spec.wheel_radius, v.forward_speed(world), dt))
+                    }
+                    _ => 0.0,
+                };
+                camera::feel::impact_trauma(start.velocity, velocity, dt) + kerb
+            }
         }
     }
 
@@ -560,7 +670,14 @@ impl Player {
             water.advance(self, world, dt);
             world.water_motion = Some(water);
         }
+        // (`camera_feel` with the shake) the trauma this step adds, measured across it
+        let jolt = self.camera_feel.shaking().then(|| self.jolt_start(world));
         self.fixed_step_inner(world, input, dt);
+        if let Some(start) = jolt {
+            self.shake.decay(dt);
+            let trauma = self.jolt_trauma(world, start);
+            self.shake.add(trauma);
+        }
         // the swimmer's sea clock moves on with the step (swim.rs)
         if let Some(w) = &mut self.swim_water {
             w.time += dt;
@@ -1538,6 +1655,27 @@ impl Player {
     }
 
     fn rig_camera(&mut self, world: &CollisionWorld, swimming: bool, frame_dt: f64, aspect: f64, interior: bool, ceiling_y: Option<f64>) -> CameraView {
+        let view = self.rig_camera_unshaken(world, swimming, frame_dt, aspect, interior, ceiling_y);
+        if !self.camera_feel.on {
+            return view;
+        }
+        if !matches!(self.mode, Mode::Driving(_) | Mode::Cycling(_) | Mode::Boating(_)) {
+            // the drive camera's springs start afresh at the next vehicle
+            self.drive_feel_body = None;
+        }
+        if !self.camera_feel.shaking() {
+            return view;
+        }
+        // (`--camera-feel`) the shake at the frame's time: the newest step's trauma less the
+        // accumulator's part of a step, on the clock of steps plus that part, so a frame drawn
+        // at the same moment shakes alike at any frame rate
+        let since = self.accumulator;
+        let off = self.shake.offset(since, self.ticks as f64 * tuning::FIXED_STEP_S + since);
+        let (forward, roll) = off.apply(view.forward, view.roll);
+        CameraView { forward, roll, ..view }
+    }
+
+    fn rig_camera_unshaken(&mut self, world: &CollisionWorld, swimming: bool, frame_dt: f64, aspect: f64, interior: bool, ceiling_y: Option<f64>) -> CameraView {
         if swimming {
             if self.swim_options.motion {
                 let mut view = self.walk_camera(world, frame_dt, interior, ceiling_y);
@@ -1626,7 +1764,16 @@ impl Player {
     ) -> CameraView {
         let direction = vehicle.rotation * DVec3::Z;
         let yaw = direction.x.atan2(direction.z);
-        let pose = self.drive_cam.pose(vehicle.datum, yaw, speed, Some(&vehicle), aspect);
+        let pose = if self.camera_feel.on {
+            // (`--camera-feel`) the boom trails, the lens springs, the aim leads
+            if self.drive_feel_body != Some(body) {
+                self.drive_feel.reset();
+                self.drive_feel_body = Some(body);
+            }
+            self.drive_cam.pose_feel(&mut self.drive_feel, vehicle.datum, yaw, speed, Some(&vehicle), aspect, frame_dt)
+        } else {
+            self.drive_cam.pose(vehicle.datum, yaw, speed, Some(&vehicle), aspect)
+        };
         let mut probe = WorldProbe { world, exclude: Some(body), filter: layer::WORLD | layer::STREET | layer::BOAT };
         let lens = camera::resolve_camera_collision(&mut probe, pose.pivot, pose.position, camera::drive::MIN_STANDOFF, true);
         let full = (pose.position - pose.pivot).length();
