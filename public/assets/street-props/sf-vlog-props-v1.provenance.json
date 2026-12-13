@@ -1,0 +1,702 @@
+{
+  "version": "sf-vlog-props-v1",
+  "note": "San Francisco citywide street-vlog hero street furniture modelled from parameters by scripts/assets/build-sf-vlog-props-v1.py in Blender: no imported, generated or traced geometry and no downloaded imagery. Frame: glTF Y up, origin at ground center y = 0.0, +X along street/curb frontage, -Z toward roadway/front, +Z toward sidewalk/building back. Every GLB embeds ONE shared 4K (4096x4096) baseline JPEG PBR triple (sRGB albedo, OpenGL +Y tangent-space normal, linear ORM R=AO G=rough B=metal) reused across explicit semantic material slots carrying extras.shaderTag / extras.surfaceClass / extras.surfaceTagId.",
+  "assets": {
+    "recologyCartCluster": {
+      "path": "public/assets/street-props/recologyCartCluster-v1.glb",
+      "url": "/assets/street-props/recologyCartCluster-v1.glb",
+      "sha256": "83cc2ddbc54854638d99501b3da978e12b60d5756bdd6ac3cf191bcc8b6159df",
+      "bytes": 3200764,
+      "triangles": 5928,
+      "triangleBudget": 6500,
+      "dimensionsM": [
+        1.8627,
+        1.06,
+        0.7878
+      ],
+      "boundsM": {
+        "min": [
+          -0.9465,
+          -0.0,
+          -0.3833
+        ],
+        "max": [
+          0.9162,
+          1.06,
+          0.4045
+        ]
+      },
+      "scale": 1.0,
+      "materials": [
+        "recology_hdpe_bins:painted-metal",
+        "recology_wheels_rubber:rubber",
+        "recology_steel_hardware:steel"
+      ],
+      "materialTags": {
+        "recology_hdpe_bins:painted-metal": {
+          "shaderTag": "painted-metal",
+          "surfaceClass": "painted-metal",
+          "surfaceTagId": 1
+        },
+        "recology_wheels_rubber:rubber": {
+          "shaderTag": "rubber",
+          "surfaceClass": "generic",
+          "surfaceTagId": 0
+        },
+        "recology_steel_hardware:steel": {
+          "shaderTag": "steel",
+          "surfaceClass": "cast-iron",
+          "surfaceTagId": 3
+        }
+      },
+      "atlasPx": 4096,
+      "images": [
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            4096,
+            4096
+          ],
+          "bytes": 344359
+        },
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            4096,
+            4096
+          ],
+          "bytes": 920739
+        },
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            4096,
+            4096
+          ],
+          "bytes": 1668799
+        }
+      ],
+      "source": {
+        "generator": "procedural Blender model and 4K Cycles-baked PBR weathering atlas (this script); no imported, generated or traced geometry",
+        "script": "scripts/assets/build-sf-vlog-props-v1.py",
+        "scriptSha256": "eaf477afc6884d9d96bda7415c127127279716fb14bcfa4e1e8962ff56e2706e",
+        "blender": "5.3.0",
+        "license": "authored for this repository"
+      },
+      "front": "-Z (roadway/curb)",
+      "cartCount": 3,
+      "streams": [
+        "blue-recycling-64gal",
+        "green-compost-32gal",
+        "black-landfill-32gal"
+      ]
+    },
+    "sfAwssHydrant": {
+      "path": "public/assets/street-props/sfAwssHydrant-v1.glb",
+      "url": "/assets/street-props/sfAwssHydrant-v1.glb",
+      "sha256": "fd2f216a9e182dd9e5919d111231fe97a0425c39716b2545cbed11e30f0720dd",
+      "bytes": 2734364,
+      "triangles": 4674,
+      "triangleBudget": 5500,
+      "dimensionsM": [
+        0.523,
+        0.93,
+        0.4779
+      ],
+      "boundsM": {
+        "min": [
+          -0.2613,
+          -0.05,
+          -0.2729
+        ],
+        "max": [
+          0.2617,
+          0.88,
+          0.205
+        ]
+      },
+      "scale": 1.0,
+      "materials": [
+        "hydrant_white_enamel:painted-metal",
+        "hydrant_bonnet_accent:painted-metal",
+        "hydrant_chains_iron:cast-iron",
+        "hydrant_brass_nut:brass"
+      ],
+      "materialTags": {
+        "hydrant_white_enamel:painted-metal": {
+          "shaderTag": "painted-metal",
+          "surfaceClass": "painted-metal",
+          "surfaceTagId": 1
+        },
+        "hydrant_bonnet_accent:painted-metal": {
+          "shaderTag": "painted-metal",
+          "surfaceClass": "painted-metal",
+          "surfaceTagId": 1
+        },
+        "hydrant_chains_iron:cast-iron": {
+          "shaderTag": "cast-iron",
+          "surfaceClass": "cast-iron",
+          "surfaceTagId": 3
+        },
+        "hydrant_brass_nut:brass": {
+          "shaderTag": "brass",
+          "surfaceClass": "bare-metal",
+          "surfaceTagId": 2
+        }
+      },
+      "atlasPx": 4096,
+      "images": [
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            4096,
+            4096
+          ],
+          "bytes": 295922
+        },
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            4096,
+            4096
+          ],
+          "bytes": 1044702
+        },
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            4096,
+            4096
+          ],
+          "bytes": 1188398
+        }
+      ],
+      "source": {
+        "generator": "procedural Blender model and 4K Cycles-baked PBR weathering atlas (this script); no imported, generated or traced geometry",
+        "script": "scripts/assets/build-sf-vlog-props-v1.py",
+        "scriptSha256": "eaf477afc6884d9d96bda7415c127127279716fb14bcfa4e1e8962ff56e2706e",
+        "blender": "5.3.0",
+        "license": "authored for this repository"
+      },
+      "front": "-Z (4.5-inch steamer nozzle toward roadway)",
+      "heightM": 0.88,
+      "skirtBottomY": -0.05,
+      "bonnetAccent": "SF AWSS high-pressure cobalt blue"
+    },
+    "sfBigbellyBin": {
+      "path": "public/assets/street-props/sfBigbellyBin-v1.glb",
+      "url": "/assets/street-props/sfBigbellyBin-v1.glb",
+      "sha256": "1c4e63f687c09207a66592c3295dda34fbc05a2b43c0a53759bb200210bd1dfd",
+      "bytes": 2463352,
+      "triangles": 2372,
+      "triangleBudget": 4500,
+      "dimensionsM": [
+        1.298,
+        1.3593,
+        0.7645
+      ],
+      "boundsM": {
+        "min": [
+          -0.649,
+          -0.06,
+          -0.4203
+        ],
+        "max": [
+          0.649,
+          1.2993,
+          0.3442
+        ]
+      },
+      "scale": 1.0,
+      "materials": [
+        "bigbelly_body_steel:painted-metal",
+        "bigbelly_stainless:stainless",
+        "bigbelly_solar_glass:clear-glass",
+        "bigbelly_base_iron:cast-iron"
+      ],
+      "materialTags": {
+        "bigbelly_body_steel:painted-metal": {
+          "shaderTag": "painted-metal",
+          "surfaceClass": "painted-metal",
+          "surfaceTagId": 1
+        },
+        "bigbelly_stainless:stainless": {
+          "shaderTag": "stainless",
+          "surfaceClass": "bare-metal",
+          "surfaceTagId": 2
+        },
+        "bigbelly_solar_glass:clear-glass": {
+          "shaderTag": "clear-glass",
+          "surfaceClass": "emissive-glass",
+          "surfaceTagId": 4
+        },
+        "bigbelly_base_iron:cast-iron": {
+          "shaderTag": "cast-iron",
+          "surfaceClass": "cast-iron",
+          "surfaceTagId": 3
+        }
+      },
+      "atlasPx": 4096,
+      "images": [
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            4096,
+            4096
+          ],
+          "bytes": 284650
+        },
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            4096,
+            4096
+          ],
+          "bytes": 890740
+        },
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            4096,
+            4096
+          ],
+          "bytes": 1165694
+        }
+      ],
+      "source": {
+        "generator": "procedural Blender model and 4K Cycles-baked PBR weathering atlas (this script); no imported, generated or traced geometry",
+        "script": "scripts/assets/build-sf-vlog-props-v1.py",
+        "scriptSha256": "eaf477afc6884d9d96bda7415c127127279716fb14bcfa4e1e8962ff56e2706e",
+        "blender": "5.3.0",
+        "license": "authored for this repository"
+      },
+      "front": "-Z (trash compactor pull handle/foot pedal left, blue recycling slot right)",
+      "heightM": 1.28,
+      "skirtBottomY": -0.06,
+      "streams": [
+        "landfill-solar-compactor",
+        "recycling-solar-station"
+      ]
+    },
+    "sfCafeParklet": {
+      "path": "public/assets/street-props/sfCafeParklet-v1.glb",
+      "url": "/assets/street-props/sfCafeParklet-v1.glb",
+      "sha256": "f4b3bbcfec300f73708c910dddcbddce1223ea18cd4727035881e56626544750",
+      "bytes": 4748736,
+      "triangles": 12356,
+      "triangleBudget": 12500,
+      "dimensionsM": [
+        5.4,
+        2.86,
+        2
+      ],
+      "boundsM": {
+        "min": [
+          -2.7,
+          -0.24,
+          -1
+        ],
+        "max": [
+          2.7,
+          2.62,
+          1
+        ]
+      },
+      "scale": 1.0,
+      "materials": [
+        "parklet_redwood:wood",
+        "parklet_steel_frame:painted-metal",
+        "parklet_galvanized_planter:metal",
+        "parklet_soil:soil",
+        "parklet_foliage:foliage",
+        "parklet_string_bulbs:emissive-glass"
+      ],
+      "materialTags": {
+        "parklet_redwood:wood": {
+          "shaderTag": "wood",
+          "surfaceClass": "wood",
+          "surfaceTagId": 6
+        },
+        "parklet_steel_frame:painted-metal": {
+          "shaderTag": "painted-metal",
+          "surfaceClass": "painted-metal",
+          "surfaceTagId": 1
+        },
+        "parklet_galvanized_planter:metal": {
+          "shaderTag": "metal",
+          "surfaceClass": "bare-metal",
+          "surfaceTagId": 2
+        },
+        "parklet_soil:soil": {
+          "shaderTag": "soil",
+          "surfaceClass": "soil-mulch",
+          "surfaceTagId": 8
+        },
+        "parklet_foliage:foliage": {
+          "shaderTag": "foliage",
+          "surfaceClass": "foliage",
+          "surfaceTagId": 7
+        },
+        "parklet_string_bulbs:emissive-glass": {
+          "shaderTag": "emissive-glass",
+          "surfaceClass": "emissive-glass",
+          "surfaceTagId": 4
+        }
+      },
+      "atlasPx": 4096,
+      "images": [
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            4096,
+            4096
+          ],
+          "bytes": 353517
+        },
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            4096,
+            4096
+          ],
+          "bytes": 1398016
+        },
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            4096,
+            4096
+          ],
+          "bytes": 2378057
+        }
+      ],
+      "source": {
+        "generator": "procedural Blender model and 4K Cycles-baked PBR weathering atlas (this script); no imported, generated or traced geometry",
+        "script": "scripts/assets/build-sf-vlog-props-v1.py",
+        "scriptSha256": "eaf477afc6884d9d96bda7415c127127279716fb14bcfa4e1e8962ff56e2706e",
+        "blender": "5.3.0",
+        "license": "authored for this repository"
+      },
+      "front": "-Z (roadway barrier wall; +Z open sidewalk dining entry)",
+      "lights": [
+        [
+          -1.596,
+          2.374,
+          -0.964
+        ],
+        [
+          -0.532,
+          2.304,
+          -0.964
+        ],
+        [
+          0.532,
+          2.304,
+          -0.964
+        ],
+        [
+          1.596,
+          2.374,
+          -0.964
+        ]
+      ],
+      "deckTopY": 0.044,
+      "skirtBottomY": -0.24,
+      "heightM": 2.62
+    },
+    "sfGamewellBox": {
+      "path": "public/assets/street-props/sfGamewellBox-v1.glb",
+      "url": "/assets/street-props/sfGamewellBox-v1.glb",
+      "sha256": "0dc0b96fed4a1964dff5a4643afdc35d0c410b0917b8e765272de6e3fbac18cf",
+      "bytes": 2464584,
+      "triangles": 3156,
+      "triangleBudget": 4500,
+      "dimensionsM": [
+        0.368,
+        2.11,
+        0.3511
+      ],
+      "boundsM": {
+        "min": [
+          -0.184,
+          -0.05,
+          -0.1755
+        ],
+        "max": [
+          0.184,
+          2.06,
+          0.1755
+        ]
+      },
+      "scale": 1.0,
+      "materials": [
+        "gamewell_red_enamel:painted-metal",
+        "gamewell_pedestal_iron:cast-iron",
+        "gamewell_brass_handle:brass",
+        "gamewell_beacon_glass:emissive-glass"
+      ],
+      "materialTags": {
+        "gamewell_red_enamel:painted-metal": {
+          "shaderTag": "painted-metal",
+          "surfaceClass": "painted-metal",
+          "surfaceTagId": 1
+        },
+        "gamewell_pedestal_iron:cast-iron": {
+          "shaderTag": "cast-iron",
+          "surfaceClass": "cast-iron",
+          "surfaceTagId": 3
+        },
+        "gamewell_brass_handle:brass": {
+          "shaderTag": "brass",
+          "surfaceClass": "bare-metal",
+          "surfaceTagId": 2
+        },
+        "gamewell_beacon_glass:emissive-glass": {
+          "shaderTag": "emissive-glass",
+          "surfaceClass": "emissive-glass",
+          "surfaceTagId": 4
+        }
+      },
+      "atlasPx": 4096,
+      "images": [
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            4096,
+            4096
+          ],
+          "bytes": 305348
+        },
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            4096,
+            4096
+          ],
+          "bytes": 816646
+        },
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            4096,
+            4096
+          ],
+          "bytes": 1196919
+        }
+      ],
+      "source": {
+        "generator": "procedural Blender model and 4K Cycles-baked PBR weathering atlas (this script); no imported, generated or traced geometry",
+        "script": "scripts/assets/build-sf-vlog-props-v1.py",
+        "scriptSha256": "eaf477afc6884d9d96bda7415c127127279716fb14bcfa4e1e8962ff56e2706e",
+        "blender": "5.3.0",
+        "license": "authored for this repository"
+      },
+      "front": "-Z (pull door & brass handle toward street/pedestrian)",
+      "lights": [
+        [
+          0.0,
+          1.88,
+          0.0
+        ]
+      ],
+      "heightM": 2.06,
+      "skirtBottomY": -0.05
+    },
+    "sfKioskJCDecaux": {
+      "path": "public/assets/street-props/sfKioskJCDecaux-v1.glb",
+      "url": "/assets/street-props/sfKioskJCDecaux-v1.glb",
+      "sha256": "89790955ff8d707e233895deb3d7c06bd5a8d3dcf4bcf20f7d0dea8d53027e4a",
+      "bytes": 3066704,
+      "triangles": 7232,
+      "triangleBudget": 7500,
+      "dimensionsM": [
+        1.574,
+        4.23,
+        1.574
+      ],
+      "boundsM": {
+        "min": [
+          -0.787,
+          -0.08,
+          -0.787
+        ],
+        "max": [
+          0.787,
+          4.15,
+          0.787
+        ]
+      },
+      "scale": 1.0,
+      "materials": [
+        "kiosk_hunter_green:painted-metal",
+        "kiosk_base_iron:cast-iron",
+        "kiosk_brass_trim:brass",
+        "kiosk_poster_glass:emissive-glass"
+      ],
+      "materialTags": {
+        "kiosk_hunter_green:painted-metal": {
+          "shaderTag": "painted-metal",
+          "surfaceClass": "painted-metal",
+          "surfaceTagId": 1
+        },
+        "kiosk_base_iron:cast-iron": {
+          "shaderTag": "cast-iron",
+          "surfaceClass": "cast-iron",
+          "surfaceTagId": 3
+        },
+        "kiosk_brass_trim:brass": {
+          "shaderTag": "brass",
+          "surfaceClass": "bare-metal",
+          "surfaceTagId": 2
+        },
+        "kiosk_poster_glass:emissive-glass": {
+          "shaderTag": "emissive-glass",
+          "surfaceClass": "emissive-glass",
+          "surfaceTagId": 4
+        }
+      },
+      "atlasPx": 4096,
+      "images": [
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            4096,
+            4096
+          ],
+          "bytes": 414159
+        },
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            4096,
+            4096
+          ],
+          "bytes": 1061575
+        },
+        {
+          "mime": "image/jpeg",
+          "baseline": true,
+          "size": [
+            4096,
+            4096
+          ],
+          "bytes": 1310292
+        }
+      ],
+      "source": {
+        "generator": "procedural Blender model and 4K Cycles-baked PBR weathering atlas (this script); no imported, generated or traced geometry",
+        "script": "scripts/assets/build-sf-vlog-props-v1.py",
+        "scriptSha256": "eaf477afc6884d9d96bda7415c127127279716fb14bcfa4e1e8962ff56e2706e",
+        "blender": "5.3.0",
+        "license": "authored for this repository"
+      },
+      "front": "-Z (primary curved backlit poster bay toward roadway/crosswalk)",
+      "lights": [
+        [
+          0.0,
+          1.58,
+          0.0
+        ]
+      ],
+      "heightM": 4.15,
+      "baseRadiusM": 0.68,
+      "corniceRadiusM": 0.78,
+      "skirtBottomY": -0.08
+    }
+  },
+  "dimensionSources": [
+    {
+      "id": "sf-recology-carts",
+      "value": "San Francisco Recology residential 3-stream curbside rollout carts (64-gal blue recycling ~0.61 x 0.71 x 1.06 m, 32-gal green compost and 32-gal black landfill ~0.51 x 0.61 x 0.96 m, rotational-molded ribbed HDPE, hinged lids, rear handle & 8-10 in rubber wheels)",
+      "url": "https://www.recology.com/recology-san-francisco/your-three-carts/",
+      "usedFor": "recologyCartCluster-v1.glb cart proportions, tapered ribbed bodies, hinged lids, rear wheel/axle geometry and SF blue/green/black color coding"
+    },
+    {
+      "id": "sf-gamewell-fire-alarm-box",
+      "value": "San Francisco Fire Department historic cast-iron Gamewell auxiliary fire alarm call box on fluted cast-iron street pedestal (~2.06 m overall, cottage-roof red cast-iron housing ~0.33 x 0.24 x 0.54 m, white enameled pedestal ID stripe, recessed brass pull door, ribbed amber-red glass beacon dome)",
+      "url": "https://sf-fire.org/services/fire-alarm-boxes",
+      "usedFor": "sfGamewellBox-v1.glb pedestal height, fluted shaft, gabled cottage box, corner pilasters, brass pull lever, white stripe and top beacon dome"
+    },
+    {
+      "id": "sf-jcdecaux-street-kiosk",
+      "value": "San Francisco Public Works / JCDecaux cylindrical dark hunter-green street advertising kiosk (~4.15 m overall, ~1.36 m fluted cast-iron base plinth, 3 curved backlit glazed poster bays, scalloped 1.56 m cornice eaves, stepped ribbed dome cupola and finial)",
+      "url": "https://sfpublicworks.org/services/street-furniture",
+      "usedFor": "sfKioskJCDecaux-v1.glb cylindrical proportions, fluted plinth, 3 curved display bays, scalloped Beaux-Arts cornice, dome and finial"
+    },
+    {
+      "id": "sf-shared-spaces-parklet",
+      "value": "San Francisco Shared Spaces Manual curbside commercial cafe parklet (1 standard parking stall 5.40 m x 2.00 m, flush deck with recessed curb/slope leveling skirt, 0.92-1.06 m slatted guardrail barrier with corner safety reflectors, end planters, bistro dining sets, overhead string-light posts)",
+      "url": "https://www.sf.gov/departments/shared-spaces",
+      "usedFor": "sfCafeParklet-v1.glb 5.40 m x 2.00 m footprint, -0.24 m slope skirt, redwood deck & slats, open sidewalk entry, galvanized end planters, bistro sets and string-light posts"
+    },
+    {
+      "id": "sf-awss-high-pressure-hydrant",
+      "value": "San Francisco Auxiliary Water Supply System (AWSS) 1909-pattern high-pressure cast-iron fire hydrant (~0.88 m tall, heavy 8-bolt flange base, 12-flute white painted cast-iron barrel, color-coded ribbed bonnet, 4.5 in front steamer + twin 3 in chained pentagon side nozzles, pentagon stem nut)",
+      "url": "https://www.sfpuc.gov/about-us/our-systems/auxiliary-water-supply-system",
+      "usedFor": "sfAwssHydrant-v1.glb height (0.88 m), bolted flange base, fluted barrel, cobalt-blue ribbed bonnet, 3 pentagon nozzles, hanging iron chains and top pentagon stem nut"
+    },
+    {
+      "id": "sf-bigbelly-hc5-duo",
+      "value": "San Francisco Bigbelly HC5 dual-stream solar compactor trash & recycling station (~1.30 m twin width x 0.70 m depth x 1.28 m height, dark hunter-green/charcoal powder-coated steel cabinets, stainless steel hopper pull handle & foot pedal, blue recycling aperture, angled photovoltaic solar panel roof)",
+      "url": "https://sfpublicworks.org/services/public-trash-cans",
+      "usedFor": "sfBigbellyBin-v1.glb dual cabinet dimensions, toe-kick plinth, stainless hopper handle & pedal, recycling aperture and angled 4x6 solar panel roof"
+    }
+  ],
+  "surfaceTagRegistry": {
+    "0": "generic",
+    "1": "painted-metal",
+    "2": "bare-metal",
+    "3": "cast-iron/steel",
+    "4": "emissive-glass",
+    "5": "fabric",
+    "6": "wood",
+    "7": "foliage",
+    "8": "soil-mulch",
+    "9": "stone-concrete",
+    "10": "glass-block"
+  },
+  "materialNames": {
+    "recology_hdpe_bins:painted-metal": "weathered SF blue recycling, green compost & black landfill rotational-molded HDPE rollout carts (ORM.B=0 dielectric)",
+    "recology_wheels_rubber:rubber": "matte dusty molded black rubber cart wheels & treads",
+    "recology_steel_hardware:steel": "galvanized steel wheel axles, hub caps & front hydraulic lifter catch bars",
+    "gamewell_red_enamel:painted-metal": "SFFD deep crimson-vermilion enameled cast-iron cottage call box & white pedestal identification stripe",
+    "gamewell_pedestal_iron:cast-iron": "fluted charcoal-grey cast-iron street pedestal, base bolts & beacon weather cap",
+    "gamewell_brass_handle:brass": "patinated turned brass quick-action pull lever, door hinges, escutcheon & gable emblem",
+    "gamewell_beacon_glass:emissive-glass": "16-flute Fresnel ribbed translucent amber-red glass beacon dome (optional night glow)",
+    "kiosk_hunter_green:painted-metal": "deep Parisian/SF hunter-green painted cast-iron fluted pilasters, scalloped cornice & ribbed dome",
+    "kiosk_base_iron:cast-iron": "fluted charcoal-green cast-iron circular base plinth & hill skirt",
+    "kiosk_brass_trim:brass": "weathered brass sill trim, header frieze rings, lock plates & finial collar",
+    "kiosk_poster_glass:emissive-glass": "3 curved glazed backlit SF civic/cultural exhibition poster display bays",
+    "parklet_redwood:wood": "weathered California coastal redwood beveled deck planks, privacy slats & top drink rail",
+    "parklet_steel_frame:painted-metal": "matte charcoal-black steel posts, slope curb skirt, bistro furniture & SFMTA corner safety reflectors",
+    "parklet_galvanized_planter:metal": "spangled corrugated galvanized zinc-steel end planters",
+    "parklet_soil:soil": "dark moist organic potting soil beds inside end planters",
+    "parklet_foliage:foliage": "layered coastal rosemary/olive/boxwood planter greenery",
+    "parklet_string_bulbs:emissive-glass": "warm 2400 K vintage Edison festoon string-light glass bulbs",
+    "hydrant_white_enamel:painted-metal": "multi-coat municipal SF off-white cast-iron hydrant barrel with downward bolt rust streaks & edge chips",
+    "hydrant_bonnet_accent:painted-metal": "SF AWSS high-pressure cobalt-blue ribbed bonnet & domed nozzle caps",
+    "hydrant_chains_iron:cast-iron": "oxidized iron retaining chains, chain lugs & flange hex bolts",
+    "hydrant_brass_nut:brass": "weathered brass 5-sided pentagon top operating nut, nozzle nuts & threaded collars",
+    "bigbelly_body_steel:painted-metal": "hunter-green & charcoal powder-coated steel dual compactor cabinets with SF blue recycling accent",
+    "bigbelly_stainless:stainless": "brushed stainless-steel pull hopper handle, foot pedal, aperture collars & solar frame",
+    "bigbelly_solar_glass:clear-glass": "angled monocrystalline 4x6 photovoltaic silicon wafer solar roof panel under clear glazing",
+    "bigbelly_base_iron:cast-iron": "scuffed charcoal steel toe-kick leveling plinth, hill skirt & recessed chute cavities"
+  }
+}
