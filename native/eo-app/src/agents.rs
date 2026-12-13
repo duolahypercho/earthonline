@@ -2650,7 +2650,7 @@ impl AgentRuntime {
                     base
                 };
                 let dolores_on = !self.hide_people && crate::dolores_visitors::active_near(focus);
-                let corridor_on = !self.hide_people && crate::corridor_life::active_near(focus);
+                let corridor_on = !self.hide_people && !self.remote_mode && crate::corridor_life::active_near(focus);
                 let subway_extra_on = !self.hide_people && !self.extra_people.is_empty();
                 let subway_capture_on = !self.hide_people && !subway_extra_on && crate::subway_life::active_near(focus);
                 let list: &[GpuAgent] = if self.extras.is_empty() && self.parked.is_empty() && self.hide_near.is_empty() && self.remap_people.is_empty() && !dolores_on && !corridor_on && !subway_extra_on && !subway_capture_on { // + parked; + hide_near; + remap_people; + dolores_visitors; + corridor_life; + subway_life

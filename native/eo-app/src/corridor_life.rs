@@ -190,19 +190,42 @@ fn sample_polyline(pts: &[[f64; 2]], dist_m: f64, reverse: bool) -> ([f64; 2], [
     (p, [1.0, 0.0], [0.0, 1.0])
 }
 
-/// Ping-pong distance along a bounded polyline of length `total` (leaving `margin` m at ends).
-fn ping_pong_along(pts: &[[f64; 2]], speed_m_s: f64, time_s: f64, seed_frac: f64, margin_m: f64) -> ([f64; 2], [f64; 2], [f64; 2], f64, bool) {
+/// Continuous piecewise-constant ping-pong along `pts` with distinct constant
+/// forward (`fwd_speed`) and reverse (`rev_speed`) speeds (e.g. slower uphill,
+/// brisker downhill). Position and cumulative odometer `travel` are 100%
+/// continuous in `time_s` with zero jumps across turnarounds or large timestamps.
+fn asymmetric_ping_pong_along(
+    pts: &[[f64; 2]],
+    fwd_speed: f64,
+    rev_speed: f64,
+    time_s: f64,
+    seed_frac: f64,
+    margin_m: f64,
+) -> ([f64; 2], [f64; 2], [f64; 2], f64, f64, bool) {
     let total = polyline_len(pts).max(2.0);
     let span = (total - 2.0 * margin_m).max(1.0);
-    let period = 2.0 * span;
-    let travel = time_s * speed_m_s + seed_frac * period;
-    let cyc = travel.rem_euclid(period);
-    let (s, rev) = if cyc <= span {
-        (margin_m + cyc, false)
+    let vf = fwd_speed.max(0.20);
+    let vr = rev_speed.max(0.20);
+    let t_fwd = span / vf;
+    let t_rev = span / vr;
+    let period = t_fwd + t_rev;
+    let total_t = time_s + seed_frac * period;
+    let cycles = (total_t / period).floor();
+    let t_cyc = total_t - cycles * period;
+    let (s, travel, cur_speed, rev) = if t_cyc <= t_fwd {
+        let d = t_cyc * vf;
+        (margin_m + d, cycles * (2.0 * span) + d, vf, false)
     } else {
-        (margin_m + (period - cyc), true)
+        let d = (t_cyc - t_fwd) * vr;
+        (margin_m + (span - d).clamp(0.0, span), cycles * (2.0 * span) + span + d, vr, true)
     };
     let (p, fwd, right) = sample_polyline(pts, if rev { total - s } else { s }, rev);
+    (p, fwd, right, travel, cur_speed, rev)
+}
+
+/// Ping-pong distance along a bounded polyline of length `total` (leaving `margin` m at ends).
+fn ping_pong_along(pts: &[[f64; 2]], speed_m_s: f64, time_s: f64, seed_frac: f64, margin_m: f64) -> ([f64; 2], [f64; 2], [f64; 2], f64, bool) {
+    let (p, fwd, right, travel, _, rev) = asymmetric_ping_pong_along(pts, speed_m_s, speed_m_s, time_s, seed_frac, margin_m);
     (p, fwd, right, travel, rev)
 }
 
@@ -210,17 +233,32 @@ fn polyline_len(pts: &[[f64; 2]]) -> f64 {
     pts.windows(2).map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1])).sum()
 }
 
-/// Exact drawn ground/deck height at `(wx, wz)`.
-/// When `prefer_deck` is true (Embarcadero Ferry Plaza / quay aprons and Filbert Steps
-/// `promenade_surfaces`), reads `Decks::top` first, falling back to `detail_ground` / `Ground::y`.
+/// Exact drawn ground/deck height at `(wx, wz)`, matching `eo_agents::feed::walker_y_parts`:
+/// - On paved streets (`StreetWorld::paved_at`), reads `ground.y(wx, wz)` directly so
+///   terrain relief patches never undercut drawn sidewalks; on unpaved ground, falls back
+///   to `detail_ground::height` -> `ground.y`.
+/// - Always queries walkable `decks` (`Decks::support`): uses a `base + 14.0 m` ceiling
+///   when `prefer_deck` is true (elevated Filbert Steps piers & Embarcadero quay aprons),
+///   and a tight `base + 1.5 m` ceiling on streets so walkers ground cleanly on Muni
+///   boarding islands and stepped Russian Hill sidewalk stair flights without snapping
+///   to overhead viaducts or roofs.
 #[inline]
 fn surface_y(ground: &Ground, decks: Option<&Decks>, wx: f64, wz: f64, prefer_deck: bool) -> f64 {
-    let base = eo_data::detail_ground::height(wx, wz).unwrap_or_else(|| ground.y(wx, wz));
-    if prefer_deck {
-        if let Some(top) = decks.and_then(|d| d.top(wx, wz)) {
-            if top >= base - 1.5 && top <= base + 14.0 {
-                return top;
+    let paved_street = matches!(ground, Ground::Street(sw) if sw.paved_at(wx, wz).is_some());
+    let base = if paved_street {
+        ground.y(wx, wz)
+    } else {
+        eo_data::detail_ground::height(wx, wz).unwrap_or_else(|| ground.y(wx, wz))
+    };
+    if let Some(d) = decks {
+        if prefer_deck {
+            if let Some(top) = d.support(wx, wz, base + 14.0) {
+                if top >= base - 1.5 {
+                    return top;
+                }
             }
+        } else if let Some(top) = d.support(wx, wz, base + 1.5) {
+            return base.max(top);
         }
     }
     base
@@ -414,14 +452,53 @@ fn emit_standing(
     Some(idx)
 }
 
+/// Pick a clear position for a leashed dog beside/ahead of its owner, strictly
+/// verifying camera near-plane clearance, zero building-footprint overlap, and
+/// (on street sidewalks) zero carriageway intrusion.
+fn clear_dog_pos(
+    ground: &Ground,
+    focus: [f64; 3],
+    owner_raw: [f64; 2],
+    fwd: [f64; 2],
+    right: [f64; 2],
+    lateral_m: f64,
+    prefer_deck: bool,
+) -> Option<[f64; 2]> {
+    let candidates = [
+        [owner_raw[0] + fwd[0] * 0.90 + right[0] * lateral_m, owner_raw[1] + fwd[1] * 0.90 + right[1] * lateral_m],
+        [owner_raw[0] + fwd[0] * 0.90 - right[0] * lateral_m, owner_raw[1] + fwd[1] * 0.90 - right[1] * lateral_m],
+        [owner_raw[0] + fwd[0] * 0.96, owner_raw[1] + fwd[1] * 0.96],
+    ];
+    for cand in candidates {
+        let [wx, wz] = plan(cand);
+        if (wx - focus[0]).hypot(wz - focus[1]) < EYE_CLEAR_M {
+            continue;
+        }
+        if let Ground::Street(sw) = ground {
+            if sw.buildings.contains(wx, wz) {
+                continue;
+            }
+            if !prefer_deck && matches!(sw.paved_layer_at(wx, wz), Some(eo_street::Layer::Carriageway)) {
+                continue;
+            }
+        }
+        return Some(cand);
+    }
+    None
+}
+
 /// Emit a skinned French bulldog trotting beside its owner on an 8-segment catenary leash.
 #[allow(clippy::too_many_arguments)]
 fn emit_leashed_dog(
     lib: &Library,
     ground: &Ground,
     decks: Option<&Decks>,
+    focus: [f64; 3],
     owner_idx: usize,
-    dog_raw_pos: [f64; 2],
+    owner_raw: [f64; 2],
+    fwd: [f64; 2],
+    right: [f64; 2],
+    lateral_m: f64,
     dog_yaw: f32,
     speed_m_s: f64,
     travel_m: f64,
@@ -429,6 +506,7 @@ fn emit_leashed_dog(
     out: &mut Vec<GpuAgent>,
 ) {
     let Some(dog) = lib.creature(eo_agents::creatures::BULLDOG.name) else { return };
+    let Some(dog_raw_pos) = clear_dog_pos(ground, focus, owner_raw, fwd, right, lateral_m, prefer_deck) else { return };
     let [dx, dz] = plan(dog_raw_pos);
     let dy = surface_y(ground, decks, dx, dz, prefer_deck);
     let scale = dog.game_scale * eo_data::groundscale::people() as f32;
@@ -586,8 +664,7 @@ fn append_embarcadero(
             lib, ground, decks, focus, &casual, 14 + di, &key, pos,
             yaw, speed, travel, walk_neutral, None, true, CROWD_CLEAR_M, placed, out,
         ) {
-            let dog_raw = [pos[0] + fwd[0] * 0.92 + right[0] * 0.56, pos[1] + fwd[1] * 0.92 + right[1] * 0.56];
-            emit_leashed_dog(lib, ground, decks, owner_idx, dog_raw, yaw, speed, travel, true, out);
+            emit_leashed_dog(lib, ground, decks, focus, owner_idx, pos, fwd, right, 0.56, yaw, speed, travel, true, out);
         }
     }
 
@@ -722,23 +799,25 @@ fn append_russian_hill(
     let downhill_st = style_or(lib, &["DownhillWalk", "Neutral"]);
     let flat_st = style_or(lib, &["Neutral"]);
 
-    // Helper: emit a hill walker automatically selecting UphillWalk / DownhillWalk + pace reduction from real sampled grade!
+    // Helper: emit a hill walker with continuous piecewise-constant uphill/downhill
+    // half-cycle durations (zero teleportation across turnarounds or grade changes)
+    // and local grade-gated UphillWalk / DownhillWalk / Neutral posture selection.
     let mut emit_hill_walker = |slot: usize, key: &str, pts: &[[f64; 2]], base_speed: f64, seed_f: f64, prop: Option<HeldPropKind>, with_dog: bool| {
-        let (pos0, fwd0, _, _, _) = ping_pong_along(pts, base_speed, time_s, seed_f, 4.0);
-        let [wx, wz] = plan(pos0);
-        let y_ahead = surface_y(ground, decks, wx + 0.75 * fwd0[0], wz + 0.75 * fwd0[1], false);
-        let y_behind = surface_y(ground, decks, wx - 0.75 * fwd0[0], wz - 0.75 * fwd0[1], false);
-        let grade = ((y_ahead - y_behind) / 1.50) as f32;
-        let pace = base_speed * slope_pace_factor(grade) as f64;
-        // Recompute travel at slope-adjusted pace for coherent foot-to-ground odometer.
-        let (pos, fwd, right, travel, _) = ping_pong_along(pts, pace, time_s, seed_f, 4.0);
-        let [wx2, wz2] = plan(pos);
-        let y_a2 = surface_y(ground, decks, wx2 + 0.75 * fwd[0], wz2 + 0.75 * fwd[1], false);
-        let y_b2 = surface_y(ground, decks, wx2 - 0.75 * fwd[0], wz2 - 0.75 * fwd[1], false);
-        let grade2 = ((y_a2 - y_b2) / 1.50) as f32;
-        let st = if grade2 >= 0.08 {
+        let total = polyline_len(pts).max(1.0);
+        let [x0, z0] = plan(*pts.first().unwrap());
+        let [x1, z1] = plan(*pts.last().unwrap());
+        let avg_grade = ((surface_y(ground, decks, x1, z1, false) - surface_y(ground, decks, x0, z0, false)) / total) as f32;
+        let fwd_speed = base_speed * slope_pace_factor(avg_grade) as f64;
+        let rev_speed = base_speed * slope_pace_factor(-avg_grade) as f64;
+        let (pos, fwd, right, travel, cur_speed, _) =
+            asymmetric_ping_pong_along(pts, fwd_speed, rev_speed, time_s, seed_f, 4.0);
+        let [wx, wz] = plan(pos);
+        let y_ahead = surface_y(ground, decks, wx + 0.75 * fwd[0], wz + 0.75 * fwd[1], false);
+        let y_behind = surface_y(ground, decks, wx - 0.75 * fwd[0], wz - 0.75 * fwd[1], false);
+        let local_grade = ((y_ahead - y_behind) / 1.50) as f32;
+        let st = if local_grade >= 0.08 {
             uphill_st
-        } else if grade2 <= -0.08 {
+        } else if local_grade <= -0.08 {
             downhill_st
         } else {
             flat_st
@@ -746,11 +825,10 @@ fn append_russian_hill(
         let yaw = yaw_toward(fwd[0], fwd[1]);
         if let Some(owner_idx) = emit_walker(
             lib, ground, decks, focus, &casual, slot, key, pos,
-            yaw, pace, travel, st, prop, false, CROWD_CLEAR_M, placed, out,
+            yaw, cur_speed, travel, st, prop, false, CROWD_CLEAR_M, placed, out,
         ) {
             if with_dog {
-                let dog_raw = [pos[0] + fwd[0] * 0.88 + right[0] * 0.42, pos[1] + fwd[1] * 0.88 + right[1] * 0.42];
-                emit_leashed_dog(lib, ground, decks, owner_idx, dog_raw, yaw, pace, travel, false, out);
+                emit_leashed_dog(lib, ground, decks, focus, owner_idx, pos, fwd, right, 0.42, yaw, cur_speed, travel, false, out);
             }
         }
     };
@@ -796,6 +874,22 @@ fn append_russian_hill(
 
 // ------------------------------------------------------------------ Corridor 4: Filbert Steps
 
+/// Minimum sampled grade along a Filbert Steps segment to play baked `±38%` stair
+/// cycles; shallower landings (e.g. Grace Marchant Garden dogleg, Napier/Darrell
+/// landings) smoothly use flat `Neutral` walking so neither foot hovers or sinks.
+const STAIR_CYCLE_GRADE_MIN: f32 = 0.14;
+
+#[inline]
+fn select_stair_style(local_grade: f32, climb_st: usize, descend_st: usize, flat_st: usize) -> usize {
+    if local_grade >= STAIR_CYCLE_GRADE_MIN {
+        climb_st
+    } else if local_grade <= -STAIR_CYCLE_GRADE_MIN {
+        descend_st
+    } else {
+        flat_st
+    }
+}
+
 fn append_filbert_steps(
     lib: &Library,
     ground: &Ground,
@@ -808,15 +902,20 @@ fn append_filbert_steps(
     let casual = resolve_avatar_pool(lib, SF_CASUAL_AVATARS);
     let climb_st = style_or(lib, &["StairClimb", "UphillWalk", "Neutral"]);
     let descend_st = style_or(lib, &["StairDescend", "DownhillWalk", "Neutral"]);
+    let flat_st = style_or(lib, &["Neutral"]);
 
     // Helper for climbing/descending one Filbert Steps flight along exact `@filbert-steps` #14 waypoints.
-    // Right-hand side offset (`+0.34 m`) lets ascending & descending walkers pass naturally on the 1.85-2.10 m treads!
+    // Right-hand side offset (`+0.34 m`) lets ascending & descending walkers pass naturally on the 1.85-2.10 m treads,
+    // and local grade gating switches to flat `Neutral` walk across level landings!
     let mut emit_stair_walker = |slot: usize, key: &str, pts: &[[f64; 2]], speed: f64, seed_f: f64, prop: Option<HeldPropKind>| {
-        let (pos, fwd, right, travel, rev) = ping_pong_along(pts, speed, time_s, seed_f, 1.5);
-        // Waypoints are ordered East -> West (uphill), so `!rev` is ascending and `rev` is descending!
-        let st = if !rev { climb_st } else { descend_st };
+        let (pos, fwd, right, travel, _) = ping_pong_along(pts, speed, time_s, seed_f, 1.5);
         let lat = 0.34; // Keep right along travel direction so climbers and descenders share stairs cleanly.
         let raw = [pos[0] + right[0] * lat, pos[1] + right[1] * lat];
+        let [wx, wz] = plan(raw);
+        let y_ahead = surface_y(ground, decks, wx + 0.60 * fwd[0], wz + 0.60 * fwd[1], true);
+        let y_behind = surface_y(ground, decks, wx - 0.60 * fwd[0], wz - 0.60 * fwd[1], true);
+        let local_grade = ((y_ahead - y_behind) / 1.20) as f32;
+        let st = select_stair_style(local_grade, climb_st, descend_st, flat_st);
         let yaw = yaw_toward(fwd[0], fwd[1]);
         emit_walker(
             lib, ground, decks, focus, &casual, slot, key, raw,
@@ -1031,13 +1130,32 @@ mod tests {
                 "{name}: expected >= {min_people} people, got {}",
                 people_agents.len()
             );
-            let has_dog = out
+            let dog_agents: Vec<&GpuAgent> = out
                 .iter()
-                .any(|a| lib.creature(eo_agents::creatures::BULLDOG.name).is_some_and(|d| d.model == a.model));
+                .filter(|a| lib.creature(eo_agents::creatures::BULLDOG.name).is_some_and(|d| d.model == a.model))
+                .collect();
             if expect_dog {
-                assert!(has_dog, "{name}: expected skinned bulldog on leash");
+                assert!(!dog_agents.is_empty(), "{name}: expected skinned bulldog on leash");
                 let has_leash = out.iter().any(|a| Some(a.model) == lib.meta.leash_model);
                 assert!(has_leash, "{name}: expected catenary leash segments");
+            }
+            for d in &dog_agents {
+                assert!(d.pos.iter().all(|v| v.is_finite()), "{name}: finite dog pos");
+                let qlen = (d.rot[0] * d.rot[0] + d.rot[1] * d.rot[1] + d.rot[2] * d.rot[2] + d.rot[3] * d.rot[3]).sqrt();
+                assert!((qlen - 1.0).abs() < 1e-3, "{name}: unit dog quaternion {qlen}");
+                let gy = surface_y(&ground, None, d.pos[0] as f64, d.pos[2] as f64, false) as f32;
+                assert!(
+                    (d.pos[1] - gy).abs() < 0.02,
+                    "{name}: bulldog grounded at y={:.3} vs ground={:.3}",
+                    d.pos[1],
+                    gy
+                );
+                assert!(
+                    !bldgs.contains(d.pos[0] as f64, d.pos[2] as f64),
+                    "{name}: bulldog at ({:.1}, {:.1}) must not sit inside a building footprint",
+                    d.pos[0],
+                    d.pos[2]
+                );
             }
             for a in &people_agents {
                 assert!(a.pos.iter().all(|v| v.is_finite()), "{name}: finite pos");
@@ -1076,5 +1194,70 @@ mod tests {
             assert!(out.is_empty(), "--no-corridor-life must emit zero agents");
         }
         clear_override();
+    }
+
+    #[test]
+    fn russian_hill_asymmetric_ping_pong_stays_continuous_across_turnarounds_at_large_time() {
+        let base_speed = 1.26f64;
+        let up_speed = base_speed * slope_pace_factor(0.19) as f64;
+        let dn_speed = base_speed * slope_pace_factor(-0.19) as f64;
+        let dt = 0.1f64;
+        for &pts in &[HYDE_WEST_LOWER, HYDE_EAST_LOWER, HYDE_EAST_UPPER, HYDE_WEST_UPPER] {
+            let mut prev = asymmetric_ping_pong_along(pts, up_speed, dn_speed, 450.0, 0.22, 4.0);
+            for step in 1..=2500 {
+                let t = 450.0 + step as f64 * dt;
+                let cur = asymmetric_ping_pong_along(pts, up_speed, dn_speed, t, 0.22, 4.0);
+                let dist = (cur.0[0] - prev.0[0]).hypot(cur.0[1] - prev.0[1]);
+                let dtravel = (cur.3 - prev.3).abs();
+                assert!(
+                    dist <= base_speed * dt * 1.15,
+                    "teleport detected at t={t:.1}s: dist={dist:.3} m (max {:.3} m)",
+                    base_speed * dt * 1.15
+                );
+                assert!(
+                    dtravel <= base_speed * dt * 1.15,
+                    "odometer jump at t={t:.1}s: dtravel={dtravel:.3} m"
+                );
+                prev = cur;
+            }
+        }
+    }
+
+    #[test]
+    fn filbert_steps_selects_flat_walk_on_level_landings_and_stair_cycles_on_flights() {
+        assert_eq!(select_stair_style(0.0, 10, 11, 0), 0, "level Grace Marchant landing uses flat walk");
+        assert_eq!(select_stair_style(0.09, 10, 11, 0), 0, "shallow ramp uses flat walk");
+        assert_eq!(select_stair_style(-0.08, 10, 11, 0), 0, "shallow landing descent uses flat walk");
+        assert_eq!(select_stair_style(0.33, 10, 11, 0), 10, "ascending wooden stairs uses StairClimb");
+        assert_eq!(select_stair_style(-0.33, 10, 11, 0), 11, "descending wooden stairs uses StairDescend");
+    }
+
+    #[test]
+    fn surface_y_grounds_on_decks_for_all_corridors_without_snapping_to_high_viaducts() {
+        // Synthetic flat street at y=10.0 with a Muni boarding island / stepped stair deck at y=10.35
+        // and an overhead freeway deck at y=22.0.
+        let flat = Ground::Flat;
+        let island_tri = [
+            [-5.0f32, 0.35, -5.0],
+            [5.0f32, 0.35, -5.0],
+            [0.0f32, 0.35, 5.0],
+        ];
+        let decks = Decks::new(vec![island_tri]);
+        // Street mode (`prefer_deck = false`) still snaps cleanly onto +0.35 m island/stair deck!
+        assert!(
+            (surface_y(&flat, Some(&decks), 0.0, 0.0, false) - 0.35).abs() < 1e-4,
+            "street corridors must ground onto Muni islands and stepped sidewalk flights"
+        );
+        // Overhead viaduct at y=12.0 m is ignored in street mode (`ceiling = base + 1.5 m`).
+        let high_tri = [
+            [-5.0f32, 12.0, -5.0],
+            [5.0f32, 12.0, -5.0],
+            [0.0f32, 12.0, 5.0],
+        ];
+        let high_decks = Decks::new(vec![high_tri]);
+        assert!(
+            surface_y(&flat, Some(&high_decks), 0.0, 0.0, false).abs() < 1e-4,
+            "street corridors must never snap to overhead viaducts"
+        );
     }
 }
