@@ -12,6 +12,7 @@ static ALLOC: eo_render::alloc::EoAlloc = eo_render::alloc::EoAlloc;
 
 mod agents; // agents
 mod dolores_visitors;
+mod market_street; // Market Street 1:1 corridor detail (`--no-market-street-detail`)
 mod test_characters;
 mod car_access;
 mod bicycle;
@@ -1451,6 +1452,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             "--no-outcrop-cache" => {} // read by eo-landmarks (rocks/outcrop_cache.rs: the hills' rock placed on the ground read again, its cache written again)
             "--no-dolores-park" | "--no-dolores-landmarks" | "--no-dolores-foliage" | "--no-lawn-blades" | "--no-dolores-life" | "--dolores-optics" | "--no-dolores-optics" => {} // read by their crates (Mission Dolores Park 1:1)
             "--no-embarcadero-detail" => {} // read by eo-landmarks (embarcadero_detail.rs) & eo-props (embarcadero_props.rs)
+            "--market-street-detail" | "--no-market-street-detail" | "--no-market-street-detail-cache" => {} // read by eo-landmarks & eo-props (Market Street 1:1 corridor)
             s if s == eo_landmarks::vegetation::DOLORES_PALM_RECORDS_SWITCH => {} // read by its crates (the Dolores palm rows as their records give them, eo-landmarks and eo-render)
             "--no-deck-ground" => {} // read by eo-data (decks.rs: the roof decks the survey keeps as ground, Moscone South's, down to the streets' grade)
             "--no-real-stature" => {} // read by eo-data (stature.rs: the drawn adults at their authored size)
@@ -2755,7 +2757,8 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
     // seawalls on the drawn land and beach (the carpet), beside the rest of the load.
     let plaza_job = match (&street_world, args.landmarks) {
         (Some(sw), true) => {
-            let (sw, city, root) = (sw.clone(), city.clone(), paths.repo_root.clone());
+            let (sw, city, root, standards, plaza_cache) = (sw.clone(), city.clone(), paths.repo_root.clone(), standards.clone(), cache_dir(args));
+            let authored_records: HashSet<String> = authored.group_of_record.keys().cloned().collect();
             let bay_tones = args.landmarks2;
             Some(std::thread::spawn(move || -> Result<(eo_landmarks::LandmarkSet, eo_landmarks::set::PlazaReport, [(usize, usize); 2])> {
                 let mut laps = startup::Laps::new();
@@ -2964,8 +2967,9 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
                             Err(e) => eprintln!("warning: corridor palms not built ({e:#})"),
                         }
                     }
+                    market_street::add(&mut s, &root, &standards, &sw, &city, &authored_records, plaza_cache.as_deref(), lift);
                 }
-                laps.lap("plazas: corridor palms");
+                laps.lap("plazas: corridor palms, market street detail");
                 Ok((s, r, pr))
             }))
         }
@@ -3919,6 +3923,7 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
         let _pr = if let Some(job) = plaza_job {
             let (plazas, _r, pr) = job.join().map_err(|_| anyhow::anyhow!("plaza thread panicked"))??;
             set.structures.extend(plazas.structures);
+            set.lights.extend(plazas.lights);
             set.promenade_surfaces.extend(plazas.promenade_surfaces);
             pr
         } else {

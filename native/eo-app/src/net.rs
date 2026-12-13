@@ -505,6 +505,7 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             "--no-external" => {} // main's `external_flag`
             "--no-dolores-park" | "--no-dolores-landmarks" | "--no-dolores-foliage" | "--no-lawn-blades" | "--no-dolores-life" | "--dolores-optics" | "--no-dolores-optics" => {} // Mission Dolores Park 1:1
             "--no-embarcadero-detail" => {} // The Embarcadero corridor 1:1 detail
+            "--market-street-detail" | "--no-market-street-detail" | "--no-market-street-detail-cache" => {} // Market Street 1:1 corridor
             s if s == eo_landmarks::vegetation::DOLORES_PALM_RECORDS_SWITCH => {} // the Dolores palm rows as their records give them
             "--cc0-4k" | "--no-cc0-4k" => {} // main's `cc0_res_flags`
             "--cc0-res" => {
