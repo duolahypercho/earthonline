@@ -430,6 +430,9 @@ pub(super) fn hang_points(sk: &super::skeleton::Skeleton, sel: &Sel2) -> Vec<Opt
 /// (`tests_arbor2::connect_probe`): leaves in the air over bare limbs.
 pub(super) fn rehome(sk: &super::skeleton::Skeleton, sel: &Sel2) -> Vec<super::foliage::Card> {
     let hung = hang_points(sk, sel);
+    // Scale bark attachment reach snugly to crown size so young/compact street trees keep every
+    // re-hung leaf cluster tight on drawn twigs (~0.10-0.18 m) instead of floating 0.35 m away.
+    let reach = (REHOME_REACH_M * (sk.env.radius / 2.8).clamp(0.28, 0.65)).min(REHOME_REACH_M);
     let mut out = Vec::with_capacity(sk.cards.len());
     for (c, h) in sk.cards.iter().zip(&hung) {
         let Some((b, k, moved)) = *h else {
@@ -453,7 +456,7 @@ pub(super) fn rehome(sk: &super::skeleton::Skeleton, sel: &Sel2) -> Vec<super::f
         let (a, r) = (on, br.radii[k]);
         let o = sub(c.at, a);
         let d = len(o);
-        let at = if d > 1e-9 { add(a, mul(o, d.min(r + REHOME_REACH_M) / d)) } else { a };
+        let at = if d > 1e-9 { add(a, mul(o, d.min(r + reach) / d)) } else { a };
         out.push(super::foliage::Card { at, ..c.clone() });
     }
     out
