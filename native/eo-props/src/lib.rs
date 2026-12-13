@@ -223,6 +223,15 @@ pub struct Prop {
 /// https://waterpowersewer.wordpress.com/2019/11/14/a-look-back-in-history-chinatown-decorative-streetlights/
 pub const GRANT_LAMP_VARIANT: u16 = u16::MAX;
 
+/// Ferry Building corridor & interior true-4K hero GLB variants dispatched through
+/// `Model::FerryCafePatio` (`variant == 0` remains the south-arcade `ferryCafePatio-v1.glb`).
+/// Mirrors `GRANT_LAMP_VARIANT` and `wall_meter::VARIANT_RECESSED` so `MODEL_COUNT` stays stable.
+pub const FERRY_GREAT_SEAL_VARIANT: u16 = 1;
+pub const FERRY_MARKET_STALL_VARIANT: u16 = 2;
+pub const FERRY_DEPARTURES_SIGN_VARIANT: u16 = 3;
+pub const FERRY_BAY_PATIO_VARIANT: u16 = 4;
+pub const FERRY_BRONZE_PLAQUE_VARIANT: u16 = 5;
+
 fn grant_lamp_way(id: Option<&str>) -> bool {
     // sf-city.json.gz, Grant Avenue from Bush to Broadway, south to north.
     matches!(id, Some(

@@ -23,9 +23,10 @@ use crate::props_lib2::arbor_models::{ARBOR_BASE, ARBOR_MODELS};
 use crate::props_lib2::ground_plant_models::GROUND_PLANT_BASE;
 use crate::props_lib2::vegetation_models as vm;
 use crate::props_lib2::{
-    BEDDING_BASE, BOAT_BASE, CHAIN_LINK_BASE, CUT_TURF, EMBARCADERO_TREE_GRATE, FERRY_CAFE_PATIO, HUMMINGBIRD, LAMP_EMBARCADERO, MALLARD_BASE, MONKEYFLOWER_BASE, OH_BASE,
-    RENDER_MODEL_COUNT, SIGN_MODEL_BASE, SIGNAL_LAMP_BASE, SIGNAL_POLE_BASE, SWITCHBACK_PLANT_BASE, TEA_TREE_BASE, TREE_BASE, VERGE_LIFE_BASE, WALL_METER_RECESSED,
-    WORN_TURF_BASE, YARD_BACK_BASE, YARD_FENCE, YARD_ITEM_BASE,
+    BEDDING_BASE, BOAT_BASE, CHAIN_LINK_BASE, CUT_TURF, EMBARCADERO_TREE_GRATE, FERRY_BAY_PATIO, FERRY_BRONZE_PLAQUE, FERRY_CAFE_PATIO,
+    FERRY_DEPARTURES_SIGN, FERRY_GREAT_SEAL, FERRY_MARKET_STALL, GRANT_LAMP, HUMMINGBIRD, LAMP_EMBARCADERO, MALLARD_BASE, MONKEYFLOWER_BASE,
+    OH_BASE, SIGN_MODEL_BASE, SIGNAL_LAMP_BASE, SIGNAL_POLE_BASE, SWITCHBACK_PLANT_BASE, TEA_TREE_BASE, TREE_BASE,
+    VERGE_LIFE_BASE, WALL_METER_RECESSED, WORN_TURF_BASE, YARD_BACK_BASE, YARD_FENCE, YARD_ITEM_BASE,
 };
 use eo_landmarks::flora;
 use eo_landmarks::park_verge_life::Form;
@@ -239,7 +240,13 @@ pub const ROWS: &[Row] = &[
     row(verge(Form::WoodlandIvy), verge(Form::Cock), Some(ForestFloor), "woodland ivy, fallen logs, leaf and bark litter, mossy root flares"),
     row(verge(Form::Cock), CHAIN_LINK_BASE, None, "Brewer's blackbirds, the park's benches, lampposts and bollards"),
     row(CHAIN_LINK_BASE, SWITCHBACK_PLANT_BASE, None, "the chain-link fence"),
-    row(SWITCHBACK_PLANT_BASE, RENDER_MODEL_COUNT as u32, Some(Shrub), "the switchback terraces' hedges, hydrangeas and hillside shrubs"),
+    row(SWITCHBACK_PLANT_BASE, GRANT_LAMP, Some(Shrub), "the switchback terraces' hedges, hydrangeas and hillside shrubs"),
+    one(GRANT_LAMP, None, "the decorative Grant Avenue column light"),
+    one(FERRY_GREAT_SEAL, None, "the Ferry Building 2F Great Seal marble mosaic medallion"),
+    one(FERRY_MARKET_STALL, None, "the Ferry Building 1F artisan marketplace stall"),
+    one(FERRY_DEPARTURES_SIGN, None, "the Ferry Building Central Crossing overhead departures signboard"),
+    one(FERRY_BAY_PATIO, None, "the Ferry Building bayfront East Pier waterfront dining pergola patio"),
+    one(FERRY_BRONZE_PLAQUE, None, "the Ferry Building 1898 historic cast-bronze landmark plaque"),
     row(ARBOR_BASE, MODEL_END, Some(StreetTree), "the arbor street trees (`--arbor`)"),
 ];
 
@@ -262,6 +269,7 @@ pub fn is_vegetation(model: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::props_lib2::RENDER_MODEL_COUNT;
 
     #[test]
     fn rows_cover_every_model_once_in_order() {
@@ -298,7 +306,10 @@ mod tests {
         for m in [eo_props::Model::SignalPole, eo_props::Model::Hydrant, eo_props::Model::Bench, eo_props::Model::TreeBasin, eo_props::Model::SignalCabinet] {
             assert_eq!(family_of(m as u32), None, "{m:?}");
         }
-        for m in [vm::V_ROCK, vm::V_ROCK + vm::V_ROCKS - 1, HUMMINGBIRD, MALLARD_BASE, MALLARD_BASE + 1, YARD_FENCE, YARD_ITEM_BASE, BOAT_BASE, CHAIN_LINK_BASE] {
+        for m in [
+            vm::V_ROCK, vm::V_ROCK + vm::V_ROCKS - 1, HUMMINGBIRD, MALLARD_BASE, MALLARD_BASE + 1, YARD_FENCE, YARD_ITEM_BASE, BOAT_BASE,
+            CHAIN_LINK_BASE, GRANT_LAMP, FERRY_GREAT_SEAL, FERRY_MARKET_STALL, FERRY_DEPARTURES_SIGN, FERRY_BAY_PATIO, FERRY_BRONZE_PLAQUE,
+        ] {
             assert_eq!(family_of(m), None, "model {m}");
         }
         assert_eq!(family_of(vm::V_TREE), Some(ParkTree));

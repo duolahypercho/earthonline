@@ -202,7 +202,17 @@ pub const CHAIN_LINK_BASE: u32 = VERGE_LIFE_BASE + eo_landmarks::park_verge_life
 pub const SWITCHBACK_PLANT_BASE: u32 = CHAIN_LINK_BASE + chain_link_models::COUNT;
 /// The decorative Grant Avenue variant of the historic column light.
 pub const GRANT_LAMP: u32 = SWITCHBACK_PLANT_BASE + switchback_plants::COUNT;
-pub const RENDER_MODEL_COUNT: usize = GRANT_LAMP as usize + 1;
+/// 1898 2F Grand Nave circular State of California Great Seal marble mosaic (`ferryGreatSeal-v1.glb`).
+pub const FERRY_GREAT_SEAL: u32 = GRANT_LAMP + 1;
+/// 1F Great Nave open-alcove artisan marketplace stall (`ferryMarketStall-v1.glb`).
+pub const FERRY_MARKET_STALL: u32 = FERRY_GREAT_SEAL + 1;
+/// Central Crossing overhead double-sided amber-LED departures signboard (`ferryDeparturesSign-v1.glb`).
+pub const FERRY_DEPARTURES_SIGN: u32 = FERRY_MARKET_STALL + 1;
+/// Bayfront East Pier weathered cedar waterfront dining pergola (`ferryBayPatio-v1.glb`).
+pub const FERRY_BAY_PATIO: u32 = FERRY_DEPARTURES_SIGN + 1;
+/// Ornate 1898 cast-bronze Ferry Building historic landmark plaque & sandstone plinth (`ferryBronzePlaque-v1.glb`).
+pub const FERRY_BRONZE_PLAQUE: u32 = FERRY_BAY_PATIO + 1;
+pub const RENDER_MODEL_COUNT: usize = FERRY_BRONZE_PLAQUE as usize + 1;
 /// A pole lamp leaves out the triangles of its light's mesh wholly below this (m over its foot):
 /// the district lights' base cover (`lampCobra-v2`, `lampBanner-v2`: 0.185 m round to 0.39 m
 /// up, wider than the mast pole). The post (one tube from 0.3 m inside the cover to its top)
@@ -1405,6 +1415,11 @@ pub(crate) fn cook_extras(out: &mut Out, repo: &std::path::Path, js: &JsProps, x
         load_emb("lampEmbarcadero", &emb.lamp, LAMP_EMBARCADERO, [40.0, 90.0, 0.0, near], cascades_for(5.45), x.luminaires, None, Some(14.0));
         load_emb("ferryCafePatio", &emb.cafe_patio, FERRY_CAFE_PATIO, [28.0, 70.0, 0.0, near], cascades_for(2.58), false, Some(26.0), Some(11.0));
         load_emb("embarcaderoTreeGrate", &emb.tree_grate, EMBARCADERO_TREE_GRATE, [24.0, 55.0, 0.0, 80.0], 0, false, None, None);
+        load_emb("ferryGreatSeal", &emb.great_seal, FERRY_GREAT_SEAL, [45.0, 90.0, 0.0, 120.0], 0, false, None, None);
+        load_emb("ferryMarketStall", &emb.market_stall, FERRY_MARKET_STALL, [36.0, 75.0, 0.0, 120.0], cascades_for(2.65), false, Some(26.0), None);
+        load_emb("ferryDeparturesSign", &emb.departures_sign, FERRY_DEPARTURES_SIGN, [40.0, 85.0, 0.0, 120.0], cascades_for(1.25), false, None, None);
+        load_emb("ferryBayPatio", &emb.bay_patio, FERRY_BAY_PATIO, [34.0, 80.0, 0.0, near], cascades_for(2.75), false, Some(24.0), Some(11.0));
+        load_emb("ferryBronzePlaque", &emb.bronze_plaque, FERRY_BRONZE_PLAQUE, [30.0, 65.0, 0.0, 90.0], cascades_for(0.85), false, None, None);
     }
     // pedestrian signal post
     {
