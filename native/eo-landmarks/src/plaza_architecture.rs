@@ -177,28 +177,67 @@ pub fn emit_beacon_tower(m: &mut PlazaMeshes, cx: f64, cz: f64, y0: f64, yaw: f6
     m.metal.loft(&crown_rim, y0 + 11.02, &crown_top, y0 + 11.28, metal_crown, false);
     m.steel.prism(&crown_top, y0 + 11.28, y0 + 11.42, steel_dark, true, false);
 
-    // 6. Warm architectural plaza luminaire inside the frosted lantern collar (downward plaza wash +
-    //    upward wash illuminating the frosted cylinder & inverted octagonal crown at dusk/night, matching
+    // 6. Warm ~2650K architectural plaza luminaires inside the frosted lantern collar (wide warm wash
+    //    lighting Harry Bridges Plaza granite slabs & spherical bollards at dusk/night, matching
     //    01_Ferry_Building_at_night.jpg & 35_night_pavilion_uplights_flare.jpg).
-    let colour = crate::lights::unit_luminance(0xffe1b0);
+    let colour = crate::lights::unit_luminance(0xffba6e);
     m.lights.push(crate::lights::light(
         [cx, y0 + 9.45, cz],
         [cx, y0 + 0.2, cz],
         colour,
-        1850.0,
-        32.0,
-        78.0_f64.to_radians(),
-        0.52,
+        3_800.0,
+        46.0,
+        82.0_f64.to_radians(),
+        0.58,
     ));
-    let crown_col = crate::lights::unit_luminance(0xfff4e0);
+    let plinth_col = crate::lights::unit_luminance(0xffbe74);
     m.lights.push(crate::lights::light(
-        [cx, y0 + 6.20, cz],
-        [cx, y0 + 11.20, cz],
-        crown_col,
-        520.0,
-        9.0,
-        72.0_f64.to_radians(),
-        0.55,
+        [cx, y0 + 5.80, cz],
+        [cx, y0 + 0.0, cz],
+        plinth_col,
+        1_450.0,
+        24.0,
+        82.0_f64.to_radians(),
+        0.60,
+    ));
+}
+
+/// Reusable San Francisco civic plaza pedestrian lamp standard (`h = 5.6 m`, grounded cast-iron
+/// stepped plinth, tapered dark-steel shaft, frosted lantern globe & warm ~2600K downward wash,
+/// matching real Harry Bridges Plaza lamps in `35_night_pavilion_uplights_flare.jpg`).
+pub fn emit_plaza_lamp_standard(m: &mut PlazaMeshes, cx: f64, cz: f64, y0: f64) {
+    let steel_dark: Rgb = [0.16, 0.17, 0.18];
+    let metal_cap: Rgb = [0.34, 0.36, 0.38];
+    let glass_warm: Rgb = [0.84, 0.81, 0.74];
+    let shaft = [
+        [0.19, y0 - 0.04],
+        [0.19, y0 + 0.18],
+        [0.13, y0 + 0.34],
+        [0.11, y0 + 0.95],
+        [0.075, y0 + 1.12],
+        [0.058, y0 + 5.15],
+        [0.12, y0 + 5.26],
+        [0.12, y0 + 5.34],
+    ];
+    m.steel.lathe(cx, cz, &shaft, 10, steel_dark, None, None);
+    let globe = [
+        [0.11, y0 + 5.34],
+        [0.19, y0 + 5.52],
+        [0.19, y0 + 5.74],
+        [0.12, y0 + 5.88],
+    ];
+    m.glass.lathe(cx, cz, &globe, 10, glass_warm, None, None);
+    let cap = [[0.16, y0 + 5.86], [0.06, y0 + 5.96], [0.015, y0 + 6.06]];
+    m.metal.lathe(cx, cz, &cap, 8, metal_cap, None, None);
+    let colour = crate::lights::unit_luminance(0xffb460);
+    m.lights.push(crate::lights::light(
+        [cx, y0 + 5.58, cz],
+        [cx, y0 + 0.0, cz],
+        colour,
+        3_000.0,
+        36.0,
+        82.0_f64.to_radians(),
+        0.62,
     ));
 }
 
@@ -472,6 +511,14 @@ pub fn build_ferry_corridor_with_bay(ground_at: &dyn Fn(f64, f64) -> f64, bay_de
         emit_beacon_tower(&mut m, p[0], p[1], ground_at(p[0], p[1]), yaw_face_ferry);
     }
 
+    // 1b. Two civic plaza pedestrian light standards flanking the central Market St approach on
+    //     Harry Bridges Plaza (`u = 86.0 / 119.5, v = 58.5`, clear of walkways, beacons, pylons &
+    //     bollards), casting warm ~2600K pools across the granite checkerboard (`corridor7` Pin #4).
+    for lu in [86.0_f64, 119.5_f64] {
+        let p = at_uv(lu, 58.5);
+        emit_plaza_lamp_standard(&mut m, p[0], p[1], ground_at(p[0], p[1]));
+    }
+
     // 2. Tubular steel pedestrian crosswalk guide rails flanking the central Ferry Building crosswalk
     //    (`u = 100.4..101.2`): on Harry Bridges Plaza west of the F-Market tracks (`v = 50.2`) and on
     //    the bayside promenade east of the cycleway (`v = 16.4`, clearing both Ribbon of Light `v = 13.3`
@@ -714,7 +761,7 @@ mod tests {
         crate::features::set_corridor_plaza_arch(false);
 
         assert!(on.triangles > 3_000 && on.triangles < 35_000, "unexpected plaza arch tris: {}", on.triangles);
-        assert_eq!(on.lights.len(), 4, "expected 4 Harry Bridges Plaza twin beacon tower lights");
+        assert_eq!(on.lights.len(), 6, "expected 4 Harry Bridges Plaza twin beacon lights + 2 civic plaza lamp standards");
         assert!(!on.bay_floor.is_empty() && on.bay_floor.tags.is_some(), "bayfront concrete pier slabs must carry orthogonal SF scoring tags");
         assert!(!on.granite.is_empty() && !on.steel.is_empty() && !on.wood.is_empty() && !on.metal.is_empty() && !on.glass.is_empty());
         // Check vertical grounding: all vertices between y0 - 0.25 and y0 + 12.0 m, and every
