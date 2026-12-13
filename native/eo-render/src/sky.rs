@@ -165,6 +165,8 @@ pub const STREAK_CAP: u32 = 48;
 pub const NEON_LIGHT_KIND: u32 = crate::shop_lights::NEON_LIGHT_KIND;
 /// (`--weather damp`, stage L3) sky_common.wgsl `SKY_DAMP`.
 pub const SKY_DAMP_BIT: u32 = 1 << 18;
+/// (`--weather snow`) Explicit winter snowfall bit in `skyu.flags.x` (`SKY_SNOW` in `sky_common.wgsl`).
+pub const SKY_SNOW_BIT: u32 = 1 << 15;
 /// (`--wet-surfaces`) the wet surfaces' runtime bit (sky_light.wgsl `SKY_WET_SURFACES`).
 pub const SKY_WET_SURFACES_BIT: u32 = 1 << 23;
 /// (`--screen-reflect`) the reflection's runtime bit (sky_light.wgsl `SKY_SCREEN_REFLECT`).
@@ -3418,10 +3420,11 @@ impl SkyGpu {
         let right = cam.right();
         let up = right.cross(fwd);
         let haze_sigma = if o.shafts { (3.912 / 30000.0) * (1.0 + 8.0 * w.profile.haze) } else { 0.0 };
+        let is_snow = w.kind == eo_sky::Kind::Snow;
         let rate = w.rain_mm_h;
-        let fall = (3.5 + 1.9 * (1.0 + rate).ln()).clamp(3.5, 9.5);
-        let live_near = 0.1 + 0.9 * (rate / 25.0).sqrt();
-        let live_far = ((rate - 1.5) / 18.0).clamp(0.0, 1.0);
+        let fall = if is_snow { 1.35 } else { (3.5 + 1.9 * (1.0 + rate).ln()).clamp(3.5, 9.5) };
+        let live_near = if is_snow { 0.86 } else { 0.1 + 0.9 * (rate / 25.0).sqrt() };
+        let live_far = if is_snow { 0.72 } else { ((rate - 1.5) / 18.0).clamp(0.0, 1.0) };
         // (`--look cinematic`, stage L1) the look's bloom (eo-look `cinematic::grade`): a lower,
         // softer threshold, a higher ceiling, the levels' weights summing to the share the
         // cinematic post pass takes off each pixel (energy kept); over the photo finish's too
@@ -3596,7 +3599,7 @@ impl SkyGpu {
             // starts at and, negative (the look's mark), its EV range: sky_fx.wgsl `fx_glare`.)
             bloom_w: if cine { glare_params(out_size.1) } else { [mw[0], mw[1], mw[2], mw[3]] },
             bloom_w2: [mw[4], if cine { eo_look::cinematic::grade::CINE_BLOOM_CEILING as f32 } else if photo { eo_look::tone::PHOTO_BLOOM_CEILING as f32 } else { 4.0 }, lamp_k as f32, w.profile.lamp_haze as f32],
-            flags: [o.bits() | shop_bits | if damp_on { SKY_DAMP_BIT } else { 0 }, s.frame, (o.ssr && s.history_valid && !cut) as u32, volume_ok as u32],
+            flags: [o.bits() | shop_bits | if damp_on { SKY_DAMP_BIT } else { 0 } | if is_snow { SKY_SNOW_BIT } else { 0 }, s.frame, (o.ssr && s.history_valid && !cut) as u32, volume_ok as u32],
             // yzw: `--smooth-time`'s light direction for the volume (0 without it).
             beam: if smooth { [eff_beam as f32, vol_dir[0] as f32, vol_dir[1] as f32, vol_dir[2] as f32] } else { [eff_beam as f32, 0.0, 0.0, 0.0] },
             twi: v4(twi, bore_units),

@@ -5304,7 +5304,7 @@ mod window {
         ((secs / 3600.0) + eo_look::sun::UTC_OFFSET_HOURS).rem_euclid(24.0)
     }
 
-    pub(super) const WEATHER_CYCLE: [eo_render::sky::WeatherMode; 12] = [
+    pub(super) const WEATHER_CYCLE: [eo_render::sky::WeatherMode; 13] = [
         eo_render::sky::WeatherMode::Preset(eo_sky::Kind::Clear),
         eo_render::sky::WeatherMode::Preset(eo_sky::Kind::Marine),
         eo_render::sky::WeatherMode::Preset(eo_sky::Kind::SunRain),
@@ -5316,6 +5316,7 @@ mod window {
         eo_render::sky::WeatherMode::Preset(eo_sky::Kind::HeavyRain),
         eo_render::sky::WeatherMode::Preset(eo_sky::Kind::Storm),
         eo_render::sky::WeatherMode::Preset(eo_sky::Kind::Damp),
+        eo_render::sky::WeatherMode::Preset(eo_sky::Kind::Snow),
         eo_render::sky::WeatherMode::Schedule,
     ];
 
@@ -5338,6 +5339,7 @@ mod window {
             eo_render::sky::WeatherMode::Preset(eo_sky::Kind::HeavyRain) => "heavy-rain",
             eo_render::sky::WeatherMode::Preset(eo_sky::Kind::Storm) => "storm",
             eo_render::sky::WeatherMode::Preset(eo_sky::Kind::Damp) => "damp",
+            eo_render::sky::WeatherMode::Preset(eo_sky::Kind::Snow) => "snow",
         }
     }
 
