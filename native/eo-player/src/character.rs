@@ -117,8 +117,29 @@ pub struct Character {
     /// (`--smooth-curb-step`; false by default) smooth angled curb traversal without
     /// jumping or airborne step-down hitches; off restores exact legacy curb behavior.
     pub smooth_curb_step: bool,
+    /// (`--jump-assist`; false by default) coyote time and a jump buffer (`jump_step`,
+    /// `tuning::jump_assist`); off, a Jump starts only from the ground on the step it is
+    /// pressed, as before, and the two windows below stay 0.
+    pub jump_assist: bool,
+    /// (`jump_assist`) Fixed steps in the air left in which a body that walked off its ground
+    /// without jumping may still jump; refilled while it stands, 0 after a jump.
+    coyote_steps: u32,
+    /// (`jump_assist`) Fixed steps left in which a Jump pressed in the air still starts on
+    /// landing.
+    jump_buffer_steps: u32,
     /// The shoves queued during `step_before_physics`, applied before the world steps.
     pending_ped_pushes: Vec<(ColliderHandle, RigidBodyHandle, Vector, f32)>,
+}
+
+/// How a Jump started (`Character::jump_step`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JumpStart {
+    /// From the ground on the step it was pressed: the only kind with `jump_assist` off.
+    Pressed,
+    /// (`jump_assist`) In the coyote window, after the body walked off its ground.
+    Coyote,
+    /// (`jump_assist`) On landing, from a press held in the jump buffer.
+    Buffered,
 }
 
 /// `Character::state` (plain data: a network peer sends it, a client rewinds to it).
@@ -135,6 +156,9 @@ pub struct CharacterState {
     pub kerb_step_lift: f64,
     pub kerb_hold_steps: u32,
     pub kerb_blocked_steps: u32,
+    /// (`jump_assist`) the coyote window and the jump buffer, fixed steps left (0 with it off).
+    pub coyote_steps: u32,
+    pub jump_buffer_steps: u32,
 }
 
 /// Crouched half height: `Math.min(0.25, halfHeightM)`.
@@ -175,6 +199,9 @@ impl Character {
             last_kerb_rise_m: 0.0,
             push_pedestrians: false,
             smooth_curb_step: false,
+            jump_assist: false,
+            coyote_steps: 0,
+            jump_buffer_steps: 0,
             pending_ped_pushes: Vec::new(),
         };
         c.teleport_feet(feet);
@@ -198,6 +225,9 @@ impl Character {
         self.kerb_step_lift = 0.0;
         self.kerb_hold_steps = 0;
         self.perched_steps = 0;
+        // (`jump_assist`) a placed body has no ledge it walked off and no press to land on
+        self.coyote_steps = 0;
+        self.jump_buffer_steps = 0;
     }
 
     /// Stand upright and relocate the capsule to a verified landing,
@@ -228,6 +258,8 @@ impl Character {
         self.perched_steps = 0;
         self.kerb_step_lift = 0.;
         self.kerb_hold_steps = 0;
+        self.coyote_steps = 0;
+        self.jump_buffer_steps = 0;
     }
 
     fn shape(&self) -> Capsule {
@@ -252,6 +284,8 @@ impl Character {
             kerb_step_lift: self.kerb_step_lift,
             kerb_hold_steps: self.kerb_hold_steps,
             kerb_blocked_steps: self.kerb_blocked_steps,
+            coyote_steps: self.coyote_steps,
+            jump_buffer_steps: self.jump_buffer_steps,
         }
     }
 
@@ -268,6 +302,8 @@ impl Character {
         self.kerb_step_lift = s.kerb_step_lift;
         self.kerb_hold_steps = s.kerb_hold_steps;
         self.kerb_blocked_steps = s.kerb_blocked_steps;
+        self.coyote_steps = s.coyote_steps;
+        self.jump_buffer_steps = s.jump_buffer_steps;
     }
 
     /// `jump(speed)`: only from the ground, never crouched.
@@ -275,10 +311,61 @@ impl Character {
         if !self.grounded || self.crouched || !(speed > 0.0) {
             return false;
         }
+        self.launch(speed);
+        true
+    }
+
+    /// (`jump_assist`) Drop a press held for a landing (the player's latched taps are dropped
+    /// with it: a pause, a hand-off of the controls).
+    pub fn clear_jump_buffer(&mut self) {
+        self.jump_buffer_steps = 0;
+    }
+
+    fn launch(&mut self, speed: f64) {
         self.grounded = false;
         self.vertical_velocity = speed + self.support_velocity.y;
         self.support_velocity.y = 0.0;
-        true
+        // (`jump_assist`) a jump closes both windows, so no second jump starts in the air
+        self.coyote_steps = 0;
+        self.jump_buffer_steps = 0;
+    }
+
+    /// One fixed step's Jump, called once per walking step before the body moves; `pressed` is
+    /// the step's Jump tap (the caller refuses it while crouched). Off (`jump_assist`): `jump`,
+    /// as before. On, counted in fixed steps (`tuning::jump_assist`):
+    /// - coyote time: a body that walked off its ground without jumping may still jump on its
+    ///   first `COYOTE_STEPS` steps in the air;
+    /// - the jump buffer: a press that cannot start a jump is held for `BUFFER_STEPS` steps and
+    ///   starts the jump on the first step that can, the step after the landing, as a press on
+    ///   that step would.
+    pub fn jump_step(&mut self, pressed: bool, speed: f64) -> Option<JumpStart> {
+        use tuning::jump_assist::{BUFFER_STEPS, COYOTE_STEPS};
+        if !self.jump_assist {
+            return (pressed && self.jump(speed)).then_some(JumpStart::Pressed);
+        }
+        // full while the body stands; each step in the air spends one
+        let coyote = if self.grounded {
+            self.coyote_steps = COYOTE_STEPS;
+            false
+        } else {
+            let open = self.coyote_steps > 0;
+            self.coyote_steps = self.coyote_steps.saturating_sub(1);
+            open
+        };
+        let buffered = !pressed && self.jump_buffer_steps > 0;
+        if (pressed || buffered) && (self.grounded || coyote) && !self.crouched && speed > 0.0 {
+            let start = if !self.grounded {
+                JumpStart::Coyote
+            } else if buffered {
+                JumpStart::Buffered
+            } else {
+                JumpStart::Pressed
+            };
+            self.launch(speed);
+            return Some(start);
+        }
+        self.jump_buffer_steps = if pressed { BUFFER_STEPS } else { self.jump_buffer_steps.saturating_sub(1) };
+        None
     }
 
     /// `setCrouched`: the capsule shortens about its feet; standing up again

@@ -345,7 +345,7 @@ pub struct Args {
     /// car doors with `--npc-life`, the market's doors, checkout, trolleys and room
     /// tone with `--supermarket`; silent without either.
     pub audio_cues: bool,
-    /// (game_lane.rs) The game lane's switches: `--latch-taps`, `--play-hud`, `--tap-script N`.
+    /// (game_lane.rs) The game lane's switches: `--latch-taps`, `--play-hud`, `--jump-assist`, `--tap-script N`.
     pub game: game_lane::GameSwitches,
 }
 
@@ -1596,6 +1596,7 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --no-cut-slopes      No graded cut slope behind a walk cut into a hill (on by default)\n\
     --street-relief      With --one-ground: the measured ground behind a walk cut into a hill (the survey and the cooked 2 m relief of the 1 m DEM), not the inferred 1V:1.5H cut slope (opt-in; --no-street-relief: as before)\n\
     --smooth-curb-step   Smooth angled pedestrian curb traversal without jumping (opt-in; --no-smooth-curb-step)\n\
+    --jump-assist        In --play: coyote time and a jump buffer on foot, a Jump still starting just after walking off a kerb or ledge and a Jump pressed just before landing starting on landing (opt-in; --no-jump-assist: as before; no effect with --connect)\n\
     --no-real-time-clock In --play: the world clock (water, clouds, escalator steps) advances 1/60 s a frame as before, not by the real frame time\n\
     --sidewalk-blend     Automatic walkable sidewalk-to-ground blending & urban plaza stitching (opt-in; --no-sidewalk-blend)\n\
     --driveway-cuts      3D depressed driveway, drive-through, and parking-lot curb cuts in --streetscape (opt-in; --no-driveway-cuts)\n\

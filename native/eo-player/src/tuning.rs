@@ -1,7 +1,9 @@
 //! Tuning values ported from the JS game. Every number here is read from the
 //! JS source named beside it; `tests/js_oracle.rs` compares each one with the
 //! value `tools/export-player-oracle.mjs` extracts from that source, so a
-//! change on either side fails the test instead of drifting.
+//! change on either side fails the test instead of drifting. `jump_assist` is
+//! the exception: the JS game had no jump assist, and its values cite their
+//! own sources.
 
 /// `PHYSICS_FIXED_STEP_SECONDS` (src/simulation/physics/core/constants.js).
 pub const FIXED_STEP_S: f64 = 1.0 / 60.0;
@@ -56,6 +58,27 @@ pub mod speed {
     pub const JUMP_MPS: f64 = 2.7;
     /// Crouched or aiming walk speed (`stance.crouched || aiming ? 1.25`).
     pub const CROUCH_AIM_MPS: f64 = 1.25;
+}
+
+/// (`--jump-assist`, `Character::jump_assist`; the Earth engine plan's GA2 F4) Coyote time and a
+/// jump buffer, which the JS game did not have. Both are standard platformer forgiveness
+/// techniques, described by M. Thorson (2020) for a 60 fps platformer: coyote time lets a jump
+/// still start for a moment after the feet leave an edge, and the buffer starts a jump pressed
+/// just before landing on the landing. Practitioner write-ups put coyote time at about
+/// 60-120 ms and the buffer at 100-200 ms (bugnet.io, "Coyote time and input buffering
+/// explained"; 80-150 ms is the common span of both); the plan proposes 100 ms and 120 ms
+/// until play tests set them (GA6). Counted in fixed steps, never wall time, so a step depends
+/// only on the state and its input and a replay (eo-net's prediction) gives the same body.
+pub mod jump_assist {
+    /// The coyote window, s.
+    pub const COYOTE_S: f64 = 0.100;
+    /// The jump buffer, s.
+    pub const BUFFER_S: f64 = 0.120;
+    /// Fixed steps in the air in which a jump still starts after the body walked off its
+    /// ground without jumping: 6 (100 ms at 60 Hz).
+    pub const COYOTE_STEPS: u32 = (COYOTE_S / super::FIXED_STEP_S + 0.5) as u32;
+    /// Fixed steps a Jump pressed in the air is held for a landing: 7 (117 ms at 60 Hz).
+    pub const BUFFER_STEPS: u32 = (BUFFER_S / super::FIXED_STEP_S + 0.5) as u32;
 }
 
 /// World collider construction (src/simulation/physics/world/world-physics.js).

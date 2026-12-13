@@ -2408,6 +2408,7 @@ fn bench(args: &Args, opts: &PlayOpts, process_start: Instant) -> Result<()> {
         start.y = cw.arrival_y(start.x, start.z);
         let mut player = Player::new(start, yaw0);
         player.character.smooth_curb_step = opts.smooth_curb_step;
+        player.character.jump_assist = args.game.jump_assist; // (`--jump-assist`, game_lane.rs)
         player.spawn_config = replay.as_ref().map_or(config, |r| r.vehicle);
         if bicycle_mount {
             let q = glam::DQuat::from_rotation_y(yaw0);
@@ -3317,6 +3318,7 @@ mod window {
         };
         player.character.smooth_curb_step = opts.smooth_curb_step;
         player.latch_taps = args.game.latch_taps; // (`--latch-taps`, game_lane.rs)
+        player.character.jump_assist = args.game.jump_assist; // (`--jump-assist`, game_lane.rs)
         let event_loop = EventLoop::new()?;
         let swim_feed = swim_water::SwimWaterFeed::new(opts.swim, &world);
         let mut app = App {

@@ -4,11 +4,11 @@
  "rule": 2,
  "note": "Generated from committed code; no line numbers are stored. added = author date of the oldest non-test line naming the switch when the row was first written, kept after (git blame moves it later whenever a line is edited). stream_by name/crate is a keyword rule, not an owner's assignment. play_look_default comes from eo-app's play_look_defaults; tiers set fields, not names, and are not listed yet. documented: names a README gives that no code names.",
  "counts": {
-  "features": 1054,
-  "names": 1681,
+  "features": 1055,
+  "names": 1683,
   "kill_only": 290,
   "opt_in_only": 137,
-  "both_forms": 627,
+  "both_forms": 628,
   "play_look_on": 209,
   "refused": 62,
   "other_program": 12,
@@ -22,7 +22,7 @@
   "CA": 55,
   "CH": 31,
   "DA": 2,
-  "GA": 275,
+  "GA": 276,
   "LF": 19,
   "LI": 106,
   "ON": 8,
@@ -15308,6 +15308,42 @@
    "status": [
     "refused"
    ]
+  },
+  {
+   "feature": "jump-assist",
+   "on": "--jump-assist",
+   "off": "--no-jump-assist",
+   "form": "both",
+   "stream": "GA",
+   "stream_by": "crate",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/net.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-13",
+   "added_commit": "66416072",
+   "parser": {
+    "--jump-assist": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-jump-assist": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
   },
   {
    "feature": "kerb-plantings",
