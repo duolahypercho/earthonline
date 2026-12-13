@@ -1771,6 +1771,9 @@ pub const WEATHER_CACHE_TAG: &str = "|facade-weather-v1";
 pub const WINDOW_DEPTH_CACHE_TAG: &str = "|window-depth-v2";
 /// What `--hybrid-rooms` adds to the kit tile cache key (Tier A glass split + planned rooms; off: unchanged).
 pub const HYBRID_ROOMS_CACHE_TAG: &str = "|hybrid-rooms-v2";
+/// What `--skirt-normals` adds to the kit tile cache key (the skirts' outward normals,
+/// scene.rs `skirt_quads_cut`; off: unchanged). The far layer reads only the skirts' positions.
+pub const SKIRT_NORMALS_CACHE_TAG: &str = "|skirt-normals-v1";
 
 /// The kit tile cache folder for the planner's inputs key: the key itself,
 /// or with the facade clutter on (`eo_kit::clutter::cache_tag`, `--facade-clutter`)
@@ -1786,6 +1789,9 @@ pub fn tile_cache_key(inputs_key: &str) -> String {
     }
     if crate::hybrid_rooms::enabled() {
         tag.push_str(HYBRID_ROOMS_CACHE_TAG); // (`--hybrid-rooms`) Tier A rooms & split glass cook into their own folder
+    }
+    if crate::scene::skirt_normals() {
+        tag.push_str(SKIRT_NORMALS_CACHE_TAG); // (`--skirt-normals`) the skirts' normals cook into their own folder
     }
     if tag.is_empty() {
         return inputs_key.to_string();
