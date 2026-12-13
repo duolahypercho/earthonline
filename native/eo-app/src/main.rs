@@ -11,6 +11,7 @@
 static ALLOC: eo_render::alloc::EoAlloc = eo_render::alloc::EoAlloc;
 
 mod agents; // agents
+mod corridor_life;
 mod dolores_visitors;
 mod market_street; // Market Street 1:1 corridor detail (`--no-market-street-detail`)
 mod test_characters;
@@ -1455,6 +1456,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             "--market-street-detail" | "--no-market-street-detail" | "--no-market-street-detail-cache" => {} // read by eo-landmarks & eo-props (Market Street 1:1 corridor)
             "--no-russian-hill-detail" | "--no-russian-hill-detail-cache" => {} // read by eo-landmarks (russian_hill_detail.rs)
             "--no-filbert-steps" | "--no-filbert-steps-cache" => {} // read by eo-landmarks (filbert_steps.rs: Telegraph Hill Filbert Street Steps 1:1)
+            "--corridor-life" | "--no-corridor-life" => {} // read by eo-agents & eo-app (corridor_life.rs: 4-corridor SF street life)
             s if s == eo_landmarks::vegetation::DOLORES_PALM_RECORDS_SWITCH => {} // read by its crates (the Dolores palm rows as their records give them, eo-landmarks and eo-render)
             "--no-deck-ground" => {} // read by eo-data (decks.rs: the roof decks the survey keeps as ground, Moscone South's, down to the streets' grade)
             "--no-real-stature" => {} // read by eo-data (stature.rs: the drawn adults at their authored size)

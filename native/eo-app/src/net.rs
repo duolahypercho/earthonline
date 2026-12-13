@@ -508,6 +508,7 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             "--market-street-detail" | "--no-market-street-detail" | "--no-market-street-detail-cache" => {} // Market Street 1:1 corridor
             "--no-russian-hill-detail" | "--no-russian-hill-detail-cache" => {} // Russian Hill steep streetscape detail
             "--no-filbert-steps" | "--no-filbert-steps-cache" => {} // Filbert Street Steps 1:1
+            "--corridor-life" | "--no-corridor-life" => {} // 4-corridor SF street life
             s if s == eo_landmarks::vegetation::DOLORES_PALM_RECORDS_SWITCH => {} // the Dolores palm rows as their records give them
             "--cc0-4k" | "--no-cc0-4k" => {} // main's `cc0_res_flags`
             "--cc0-res" => {

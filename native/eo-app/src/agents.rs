@@ -1651,6 +1651,8 @@ impl AgentRuntime {
             lounge_motions: args.lounge_motions,
             // (`--npc-life` dogs, `--pigeons`, `--crows`) the animals' models, appended after loading.
             creatures: opts.npc.dogs() || opts.pigeons || opts.crows,
+            // (`--no-corridor-life`) SF outdoor human atlas calibration, slope/stair/carry gaits, and corridor props/dogs.
+            corridor_life: eo_agents::corridor_life::enabled(),
         };
         let footprints_slot = rt.model_footprints.clone();
         let (tx, rx) = std::sync::mpsc::channel();
@@ -2024,6 +2026,7 @@ impl AgentRuntime {
         feeder.life.handheld_props = self.opts.npc.props; // (`--npc-life`)
         feeder.life.skinned_dogs = self.opts.npc.dogs(); // (`--npc-life`, `--no-npc-dogs`)
         feeder.life.npc_fade = eo_render::agents::npc_fade(); // (`--npc-fade`)
+        feeder.corridor_life = eo_agents::corridor_life::enabled(); // (`--no-corridor-life`)
         if self.opts.npc.any_hero() {
             // (`--npc-hero`, `--player-dna`) the live poses near the camera, 24 at once (64 on hyper).
             let n = &self.opts.npc;
@@ -2647,9 +2650,10 @@ impl AgentRuntime {
                     base
                 };
                 let dolores_on = !self.hide_people && crate::dolores_visitors::active_near(focus);
+                let corridor_on = !self.hide_people && crate::corridor_life::active_near(focus);
                 let subway_extra_on = !self.hide_people && !self.extra_people.is_empty();
                 let subway_capture_on = !self.hide_people && !subway_extra_on && crate::subway_life::active_near(focus);
-                let list: &[GpuAgent] = if self.extras.is_empty() && self.parked.is_empty() && self.hide_near.is_empty() && self.remap_people.is_empty() && !dolores_on && !subway_extra_on && !subway_capture_on { // + parked; + hide_near; + remap_people; + dolores_visitors; + subway_life
+                let list: &[GpuAgent] = if self.extras.is_empty() && self.parked.is_empty() && self.hide_near.is_empty() && self.remap_people.is_empty() && !dolores_on && !corridor_on && !subway_extra_on && !subway_capture_on { // + parked; + hide_near; + remap_people; + dolores_visitors; + corridor_life; + subway_life
                     base
                 } else {
                     self.scratch.clear();
@@ -2683,6 +2687,11 @@ impl AgentRuntime {
                     if dolores_on {
                         if let Some(lib) = self.lib.as_deref() {
                             crate::dolores_visitors::append_visitors(lib, &self.ground, self.decks.as_deref(), focus, pose_time, &mut self.scratch);
+                        }
+                    }
+                    if corridor_on {
+                        if let Some(lib) = self.lib.as_deref() {
+                            crate::corridor_life::append_people(lib, &self.ground, self.decks.as_deref(), focus, pose_time, &mut self.scratch);
                         }
                     }
                     if subway_extra_on {
