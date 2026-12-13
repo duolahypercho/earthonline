@@ -317,6 +317,20 @@ fn style_or(lib: &Library, names: &[&str]) -> usize {
     0
 }
 
+/// Prefer PR #127 Vicon 120 Hz HOLD NPC archetypes (`--npc-hero-gait`) when cooked,
+/// falling back cleanly to legacy 100STYLE names when `--no-npc-hero-gait` is set.
+fn style_prefer_vicon(lib: &Library, vicon: &[&str], legacy: &[&str]) -> usize {
+    let mo = &lib.meta.motion;
+    if mo.npc_hero_gait {
+        for &n in vicon {
+            if let Some(i) = mo.style_index(n) {
+                return i;
+            }
+        }
+    }
+    style_or(lib, legacy)
+}
+
 /// Pick a standing `(clip_slot, clip_phase)` for `family` with graceful fallback.
 fn standing_pose(lib: &Library, fam: Family, key: &str, time_s: f64, phase_off: f64) -> (u32, f32) {
     let mo = &lib.meta.motion;
@@ -395,7 +409,12 @@ fn emit_walker(
         color: 0xffffffff,
         flags: 0,
         anim,
-        steer: 1.0,
+        // Keep `steer: 0.0` (never `1.0`, which `agents_common.wgsl` decodes as explicit
+        // `ww = clamp(steer - 1.0, 0, 1) = 0.0` standing idle while `sky_velocity.wgsl`
+        // evaluates `smoothstep(0.15, 0.60, speed) = 1.0`!). All corridor walkers move at
+        // `>= 0.62 m/s`, so both current and previous pose stay 100% gait-active and
+        // velocity-coherent with zero TAA/motion-blur smear.
+        steer: 0.0,
         speed: speed_m_s as f32,
         scale,
         clip_phase,
@@ -589,13 +608,13 @@ fn append_embarcadero(
 ) {
     let joggers = resolve_avatar_pool(lib, SF_JOGGER_AVATARS);
     let casual = resolve_avatar_pool(lib, SF_CASUAL_AVATARS);
-    let jog_a = style_or(lib, &["NeutralJog", "ProudJog", "Rushed"]);
-    let jog_b = style_or(lib, &["ProudJog", "NeutralJog", "Rushed"]);
-    let walk_neutral = style_or(lib, &["Neutral"]);
-    let walk_proud = style_or(lib, &["Proud", "Neutral"]);
-    let walk_coffee = style_or(lib, &["CarryCoffeeRight", "Neutral"]);
-    let walk_phone = style_or(lib, &["OnPhoneRight", "OnPhoneLeft", "Neutral"]);
-    let walk_pockets = style_or(lib, &["HandsInPockets", "Neutral"]);
+    let jog_a = style_prefer_vicon(lib, &["HoldRunEasyJog", "HoldRunTempoJog"], &["NeutralJog", "ProudJog", "Rushed"]);
+    let jog_b = style_prefer_vicon(lib, &["HoldRunTempoJog", "HoldRunEasyJog"], &["ProudJog", "NeutralJog", "Rushed"]);
+    let walk_stroll = style_prefer_vicon(lib, &["HoldWalkStroll", "HoldWalkEveryday"], &["Neutral"]);
+    let walk_everyday = style_prefer_vicon(lib, &["HoldWalkEveryday", "HoldWalkConfident"], &["Proud", "Neutral"]);
+    let walk_coffee = style_or(lib, &["CarryCoffeeRight", "HoldWalkEveryday", "Neutral"]);
+    let walk_phone = style_or(lib, &["OnPhoneRight", "OnPhoneLeft", "HoldWalkEveryday", "Neutral"]);
+    let walk_pockets = style_or(lib, &["HandsInPockets", "HoldWalkStroll", "Neutral"]);
 
     // 1. Waterfront joggers running along the wide Ferry Plaza / Herb Caen Way promenade:
     //    Ferry Building central pavilion (u=78..121 m) projects to v=8.9 m and Ribbon of Light
@@ -603,10 +622,10 @@ fn append_embarcadero(
     //    promenade) and v=15.8..19.5 m (outer Ferry Plaza / Herb Caen Way).
     let jogger_lanes: [(f64, f64, f64, f64, bool, usize); 5] = [
         (10.2, -20.0, 235.0, 2.85, false, jog_a),
-        (11.1, -15.0, 240.0, 2.65, true, jog_b),
-        (16.2, -10.0, 225.0, 3.05, false, jog_a),
-        (18.0, 10.0, 215.0, 2.72, true, jog_b),
-        (10.6, 128.0, 245.0, 2.92, false, jog_a), // south-wing promenade sprint
+        (11.1, -15.0, 240.0, 2.65, true, jog_a),
+        (16.2, -10.0, 225.0, 3.05, false, jog_b),
+        (18.0, 10.0, 215.0, 2.72, true, jog_a),
+        (10.6, 128.0, 245.0, 2.95, false, jog_b), // south-wing promenade tempo jog
     ];
     for (i, &(v_lane, u0, u1, speed, rev_init, style)) in jogger_lanes.iter().enumerate() {
         let pts = [ferry_uv_raw(u0, v_lane), ferry_uv_raw(u1, v_lane)];
@@ -637,9 +656,9 @@ fn append_embarcadero(
             let (st, prop) = if ci == 0 && side > 0.0 {
                 (walk_coffee, Some(HeldPropKind::CoffeeCup))
             } else if side < 0.0 {
-                (walk_neutral, None)
+                (walk_stroll, None)
             } else {
-                (walk_proud, None)
+                (walk_everyday, None)
             };
             // Allow couples to stay 0.72 m abreast while still avoiding unrelated crowd overlap.
             emit_walker(
@@ -654,7 +673,7 @@ fn append_embarcadero(
         (10.8, 60.0, 185.0, 1.24, 0.08, walk_coffee, Some(HeldPropKind::CoffeeCup)),
         (11.3, 20.0, 225.0, 1.32, 0.44, walk_phone, Some(HeldPropKind::Phone)),
         (6.8, 130.0, 235.0, 1.16, 0.71, walk_pockets, None), // south wing promenade
-        (17.5, 65.0, 145.0, 1.22, 0.33, walk_neutral, None), // Harry Bridges Plaza forecourt
+        (17.5, 65.0, 145.0, 1.22, 0.33, walk_everyday, None), // Harry Bridges Plaza forecourt
     ];
     for (i, &(v_lane, u0, u1, speed, seed_f, st, prop)) in strollers.iter().enumerate() {
         let pts = [ferry_uv_raw(u0, v_lane), ferry_uv_raw(u1, v_lane)];
@@ -678,7 +697,7 @@ fn append_embarcadero(
         let key = format!("emb-dogwalker-{di}");
         if let Some(owner_idx) = emit_walker(
             lib, ground, decks, focus, &casual, 14 + di, &key, pos,
-            yaw, speed, travel, walk_neutral, None, true, CROWD_CLEAR_M, placed, out,
+            yaw, speed, travel, walk_stroll, None, true, CROWD_CLEAR_M, placed, out,
         ) {
             emit_leashed_dog(lib, ground, decks, focus, owner_idx, pos, fwd, right, 0.56, yaw, speed, travel, true, out);
         }
@@ -722,12 +741,12 @@ fn append_market_street(
     out: &mut Vec<GpuAgent>,
 ) {
     let commuters = resolve_avatar_pool(lib, SF_COMMUTER_AVATARS);
-    let walk_rushed = style_or(lib, &["Rushed", "Proud", "Neutral"]);
-    let walk_proud = style_or(lib, &["Proud", "Neutral"]);
-    let walk_neutral = style_or(lib, &["Neutral"]);
-    let walk_bag = style_or(lib, &["CarryBagRight", "Neutral"]);
-    let walk_coffee = style_or(lib, &["CarryCoffeeRight", "Neutral"]);
-    let walk_phone_r = style_or(lib, &["OnPhoneRight", "OnPhoneLeft", "Neutral"]);
+    let walk_rushed = style_prefer_vicon(lib, &["HoldWalkBrisk", "HoldWalkConfident"], &["Rushed", "Proud", "Neutral"]);
+    let walk_proud = style_prefer_vicon(lib, &["HoldWalkConfident", "HoldWalkEveryday"], &["Proud", "Neutral"]);
+    let walk_neutral = style_prefer_vicon(lib, &["HoldWalkEveryday", "HoldWalkStroll"], &["Neutral"]);
+    let walk_bag = style_or(lib, &["CarryBagRight", "HoldWalkEveryday", "Neutral"]);
+    let walk_coffee = style_or(lib, &["CarryCoffeeRight", "HoldWalkEveryday", "Neutral"]);
+    let walk_phone_r = style_or(lib, &["OnPhoneRight", "OnPhoneLeft", "HoldWalkEveryday", "Neutral"]);
 
     // 1. Brisk commuters with varied stride speeds (1.32-1.66 m/s) along wide Market St brick sidewalks.
     struct CommuterSpec {
@@ -813,7 +832,7 @@ fn append_russian_hill(
     let casual = resolve_avatar_pool(lib, SF_CASUAL_AVATARS);
     let uphill_st = style_or(lib, &["UphillWalk", "Neutral"]);
     let downhill_st = style_or(lib, &["DownhillWalk", "Neutral"]);
-    let flat_st = style_or(lib, &["Neutral"]);
+    let flat_st = style_prefer_vicon(lib, &["HoldWalkEveryday", "HoldWalkStroll"], &["Neutral"]);
 
     // Helper: emit a hill walker with continuous piecewise-constant uphill/downhill
     // half-cycle durations (zero teleportation across turnarounds or grade changes)
@@ -936,7 +955,7 @@ fn append_filbert_steps(
     let casual = resolve_avatar_pool(lib, SF_CASUAL_AVATARS);
     let climb_st = style_or(lib, &["StairClimb", "UphillWalk", "Neutral"]);
     let descend_st = style_or(lib, &["StairDescend", "DownhillWalk", "Neutral"]);
-    let flat_st = style_or(lib, &["Neutral"]);
+    let flat_st = style_prefer_vicon(lib, &["HoldWalkStroll", "HoldWalkEveryday"], &["Neutral"]);
 
     // Helper for climbing/descending one Filbert Steps flight along exact `@filbert-steps` #14 waypoints.
     // Right-hand side offset (`+0.34 m`) lets ascending & descending walkers pass naturally on the 1.85-2.10 m treads,
@@ -1117,6 +1136,7 @@ mod tests {
             more_idles: true,
             realistic_gait: true,
             corridor_life: true,
+            npc_hero_gait: true,
             ..Default::default()
         };
         let lib = eo_agents::library::Library::load_opts(
@@ -1203,11 +1223,26 @@ mod tests {
                     a.pos[0],
                     a.pos[2]
                 );
-                // Curated SF avatars must never include traditional robes or reserved sports uniforms.
+                // Every moving corridor walker must keep `steer == 0.0` (never >= 1.0) so `ag_pose`
+                // and `sky_velocity.wgsl::ag_prev_world` stay 100% velocity-coherent (zero TAA smear)
+                // and active gait weights apply cleanly.
+                assert!(
+                    a.steer == 0.0,
+                    "{name}: person must emit steer=0.0 for active gait & zero TAA smear (got steer={}, speed={})",
+                    a.steer,
+                    a.speed
+                );
+                if a.speed > 0.0 {
+                    assert!(
+                        a.speed >= 0.60,
+                        "{name}: moving walker speed {:.2} m/s must stay >= 0.60 for full walk weight",
+                        a.speed
+                    );
+                }
+                // Curated SF avatars must never include traditional robes, neon outliers, or sports uniforms.
                 let mname = lib.meta.model_names.get(a.model as usize).map(String::as_str).unwrap_or("");
                 assert!(
-                    !matches!(mname, "female-adult-10" | "male-adult-15" | "male-adult-19" | "male-adult-21")
-                        && !mname.starts_with("sports-"),
+                    eo_agents::corridor_life::is_everyday_sf_avatar(mname),
                     "{name}: unexpected avatar {mname}"
                 );
             }
@@ -1383,5 +1418,29 @@ mod tests {
             deck_surface_y(&flat, Some(&decks), bx, bz).is_none(),
             "off-deck seam point must return None from deck_surface_y so it is skipped"
         );
+    }
+
+    #[test]
+    fn style_prefer_vicon_uses_hold_archetypes_when_npc_hero_gait_is_on_and_falls_back_when_off() {
+        let mut lib = Library::default();
+        lib.meta.motion.styles = vec![
+            eo_agents::motion::StyleMeta { name: "Neutral".into(), ..Default::default() },
+            eo_agents::motion::StyleMeta { name: "NeutralJog".into(), ..Default::default() },
+            eo_agents::motion::StyleMeta { name: "Rushed".into(), ..Default::default() },
+            eo_agents::motion::StyleMeta { name: "HoldWalkStroll".into(), ..Default::default() },
+            eo_agents::motion::StyleMeta { name: "HoldWalkBrisk".into(), ..Default::default() },
+            eo_agents::motion::StyleMeta { name: "HoldRunEasyJog".into(), ..Default::default() },
+        ];
+        // When `--npc-hero-gait` is off, corridor walkers fall back to legacy 100STYLE names.
+        lib.meta.motion.npc_hero_gait = false;
+        assert_eq!(style_prefer_vicon(&lib, &["HoldWalkStroll"], &["Neutral"]), 0);
+        assert_eq!(style_prefer_vicon(&lib, &["HoldRunEasyJog"], &["NeutralJog", "Rushed"]), 1);
+        assert_eq!(style_prefer_vicon(&lib, &["HoldWalkBrisk"], &["Rushed", "Neutral"]), 2);
+
+        // When `--npc-hero-gait` is on, corridor walkers select the Vicon 120 Hz HOLD archetypes.
+        lib.meta.motion.npc_hero_gait = true;
+        assert_eq!(style_prefer_vicon(&lib, &["HoldWalkStroll"], &["Neutral"]), 3);
+        assert_eq!(style_prefer_vicon(&lib, &["HoldWalkBrisk"], &["Rushed", "Neutral"]), 4);
+        assert_eq!(style_prefer_vicon(&lib, &["HoldRunEasyJog"], &["NeutralJog", "Rushed"]), 5);
     }
 }
