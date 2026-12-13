@@ -241,6 +241,7 @@ async function main() {
 
   const manifest = {
     schema: 'earthonline-motion-manifest-v2',
+    license: 'Creative Commons Attribution 4.0 International (CC BY 4.0); jump supplement LicenseRef-CMU-Mocap',
     source: {
       dataset: `https://github.com/${HOLD_REPO}`,
       revision: HOLD_REVISION,

@@ -1,5 +1,6 @@
 {
  "schema": "earthonline-motion-manifest-v2",
+ "license": "Creative Commons Attribution 4.0 International (CC BY 4.0); jump supplement LicenseRef-CMU-Mocap",
  "source": {
   "dataset": "https://github.com/rai-opensource/hold",
   "revision": "f80b04d384d4ec8922c88deada878c88597a3cf9",
