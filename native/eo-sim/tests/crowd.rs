@@ -1148,6 +1148,7 @@ fn transit_platform_riders_wait_facing_track_and_stay_inside_curb() {
             view_side: 1,
             shop_share: 0.0,
             place_weight: 1.0,
+            deck_height_m: 0.0,
         }]);
     let mut net = Network::new(src.timing.clone());
     net.add(src.build(&tiles));
@@ -1201,7 +1202,7 @@ fn transit_platform_riders_wait_facing_track_and_stay_inside_curb() {
 #[test]
 fn scenic_waterfront_strollers_pause_facing_view_and_civic_marketplace_boosts_footfall() {
     use eo_sim::consts::{FootActivity, WalkwayRole, footway_density_with};
-    let std_act = FootActivity { shops: 0.0, night: 0.0, storeys: 0.0, place: 1.0, shop_fronts: 0, role: WalkwayRole::Standard, view_side: 0 };
+    let std_act = FootActivity { shops: 0.0, night: 0.0, storeys: 0.0, place: 1.0, shop_fronts: 0, role: WalkwayRole::Standard, view_side: 0, deck_height_m: 0.0 };
     let wf_act = FootActivity { role: WalkwayRole::ScenicWaterfront, view_side: 1, ..std_act };
     let mk_act = FootActivity { shops: 0.9, shop_fronts: u64::MAX, role: WalkwayRole::CivicMarketplace, view_side: 1, ..std_act };
     let pf_act = FootActivity { role: WalkwayRole::TransitPlatform, view_side: 1, ..std_act };
@@ -1225,6 +1226,7 @@ fn scenic_waterfront_strollers_pause_facing_view_and_civic_marketplace_boosts_fo
             view_side: 1,
             shop_share: 0.0,
             place_weight: 1.0,
+            deck_height_m: 0.0,
         }]);
     let mut net = Network::new(src.timing.clone());
     net.add(src.build(&tiles));
@@ -1257,7 +1259,7 @@ fn scenic_waterfront_strollers_pause_facing_view_and_civic_marketplace_boosts_fo
 #[test]
 fn market_counter_shoppers_browse_facing_stalls_and_parties_do_not_clone_phone_calls() {
     use eo_sim::consts::{Activity, FootActivity, MARKET_COUNTER_LATERAL_LIMIT_M, WalkwayRole, footway_density_with};
-    let std_act = FootActivity { shops: 0.0, night: 0.0, storeys: 0.0, place: 1.0, shop_fronts: 0, role: WalkwayRole::Standard, view_side: 0 };
+    let std_act = FootActivity { shops: 0.0, night: 0.0, storeys: 0.0, place: 1.0, shop_fronts: 0, role: WalkwayRole::Standard, view_side: 0, deck_height_m: 0.0 };
     let ctr_act = FootActivity { shops: 1.0, shop_fronts: u64::MAX, role: WalkwayRole::MarketCounter, view_side: -1, ..std_act };
     assert!(footway_density_with(1.15, ctr_act, 13.0, true) > footway_density_with(1.15, std_act, 13.0, true) * 2.0);
 
@@ -1273,6 +1275,7 @@ fn market_counter_shoppers_browse_facing_stalls_and_parties_do_not_clone_phone_c
             view_side: -1, // faces -X into the artisan stall counter
             shop_share: 1.0,
             place_weight: 1.0,
+            deck_height_m: 0.0,
         }]);
     let mut net = Network::new(src.timing.clone());
     net.add(src.build(&tiles));
@@ -1300,5 +1303,106 @@ fn market_counter_shoppers_browse_facing_stalls_and_parties_do_not_clone_phone_c
         if w.party.is_some_and(|p| p.slot > 0) {
             assert_ne!(w.activity, Activity::Phone, "companion in party must not clone leader's phone call");
         }
+    }
+}
+
+#[test]
+fn mezzanine_gallery_visitors_stay_isolated_elevated_and_face_view_balustrades() {
+    use eo_sim::consts::{Activity, FootActivity, MEZZANINE_LATERAL_LIMIT_M, WalkwayRole, footway_density_with};
+    use eo_sim::output::level_of_flags;
+
+    let mezz_act = FootActivity { place: 1.0, role: WalkwayRole::MezzanineGallery, view_side: 1, deck_height_m: 5.20, ..Default::default() };
+    let mezz_low = FootActivity { place: 0.25, ..mezz_act };
+    assert!(footway_density_with(1.0, mezz_act, 13.5, true) > footway_density_with(1.0, mezz_low, 13.5, true) * 3.0);
+    assert!(footway_density_with(1.0, mezz_act, 13.5, true) > footway_density_with(1.0, mezz_act, 21.0, true));
+
+    // Stack a 1F marketplace concourse and a 2F mezzanine gallery at the EXACT same (x, z)
+    // endpoints to prove 100% topological isolation (ZERO 1F<->2F crossover) and elevated output.
+    let tiles = native::tiles_around(SOMA[0], SOMA[1], 180.0);
+    let span = vec![[SOMA[0], SOMA[1] - 50.0], [SOMA[0], SOMA[1] + 50.0]];
+    let src = native::load(&eo_data::DataPaths::discover().unwrap())
+        .unwrap()
+        .with_paths(vec![
+            PathWay {
+                id: "test-1f-concourse".into(),
+                highway: "pedestrian".into(),
+                points: span.clone(),
+                role: WalkwayRole::CivicMarketplace,
+                view_side: -1,
+                shop_share: 0.9,
+                place_weight: 1.0,
+                deck_height_m: 0.0,
+            },
+            PathWay {
+                id: "test-2f-mezzanine".into(),
+                highway: "pedestrian".into(),
+                points: span,
+                role: WalkwayRole::MezzanineGallery,
+                view_side: 1, // faces +X toward balustrade / medallion view
+                shop_share: 0.0,
+                place_weight: 1.0,
+                deck_height_m: 5.20,
+            },
+        ]);
+    let mut net = Network::new(src.timing.clone());
+    net.add(src.build(&tiles));
+    let f1_id = net
+        .alive_footways()
+        .find(|&id| net.footways[id as usize].activity.role == WalkwayRole::CivicMarketplace)
+        .expect("1F concourse footway");
+    let f2_id = net
+        .alive_footways()
+        .find(|&id| net.footways[id as usize].activity.role == WalkwayRole::MezzanineGallery)
+        .expect("2F mezzanine footway");
+    assert_ne!(f1_id, f2_id);
+    assert_eq!(net.footways[f1_id as usize].activity.deck_height_m, 0.0);
+    assert!((net.footways[f2_id as usize].activity.deck_height_m - 5.20).abs() < 1e-4);
+
+    // Endpoints of 1F and 2F must NEVER share foot_nodes!
+    for end in 0..2 {
+        let n1 = net.footways[f1_id as usize].ends[end].node;
+        let n2 = net.footways[f2_id as usize].ends[end].node;
+        assert_ne!(n1, n2, "1F and 2F stacked footways must use disjoint foot_nodes");
+        let node2 = &net.foot_nodes[n2 as usize];
+        assert!(
+            node2.ends.iter().all(|&(fid, _)| net.footways[fid as usize].activity.deck_height_m > 1.5),
+            "2F foot node {} must never link to a ground/1F footway",
+            node2.key
+        );
+    }
+
+    let mut cfg = RegionConfig::js_pool(31, 0);
+    cfg.vehicle_pool = 0;
+    cfg.hour = 13.5;
+    cfg.crowd = Some(CrowdDensity { evening: true, ..CrowdDensity::standard(1.0) });
+    cfg.groups = true;
+    cfg.windows = true;
+    cfg.stagger = true;
+    let mut r = Region::new(&net, 0, cfg, Focus { x: SOMA[0], z: SOMA[1], yaw: 0.0 });
+    for s in 1..=600 {
+        r.step(&net, s as f64 / 60.0, 1.0 / 60.0);
+    }
+
+    let visitors_2f: Vec<&eo_sim::pedestrians::Walker> = r.crowd.walkers.iter().filter(|w| w.footway == f2_id).collect();
+    assert!(visitors_2f.len() >= 3, "expected 2F mezzanine visitors on 100 m gallery, got {}", visitors_2f.len());
+    let admiring = visitors_2f.iter().filter(|w| w.ground_speed <= 0.01 && w.yaw.sin() > 0.70).count();
+    assert!(admiring >= 1, "expected 2F visitors pausing facing view_side (+X), got {admiring}/{}", visitors_2f.len());
+    for w in &visitors_2f {
+        assert!(w.lateral.abs() <= MEZZANINE_LATERAL_LIMIT_M + 1e-6, "2F visitor lateral {:.2} exceeded mezzanine rail limit", w.lateral);
+        if w.party.is_some_and(|p| p.slot > 0) {
+            assert_ne!(w.activity, Activity::Phone, "2F mezzanine companion must not clone leader phone call");
+        }
+    }
+
+    // Verify AgentInstance output flags & elevated pos[1] = 5.20 ONLY on 2F visitors (0.0 on 1F).
+    let elevated_out: Vec<_> = r.out.walkers.iter().filter(|a| level_of_flags(a.flags) > 0).collect();
+    let ground_out: Vec<_> = r.out.walkers.iter().filter(|a| level_of_flags(a.flags) == 0).collect();
+    assert_eq!(elevated_out.len(), visitors_2f.len(), "every 2F visitor must emit level_flags(1)");
+    assert!(!ground_out.is_empty(), "1F/ground walkers must still emit level 0");
+    for a in &elevated_out {
+        assert!((a.pos[1] - 5.20).abs() < 1e-3, "2F visitor must emit deck_height_m = 5.20, got {}", a.pos[1]);
+    }
+    for a in &ground_out {
+        assert_eq!(a.pos[1], 0.0, "ground/1F walker must keep pos[1] == 0.0");
     }
 }

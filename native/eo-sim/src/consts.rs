@@ -436,6 +436,10 @@ pub enum WalkwayRole {
     /// shoppers pause and queue facing the stall counter (`view_side`) along a
     /// narrow counter-front strip clear of the adjacent strolling aisle.
     MarketCounter = 4,
+    /// Elevated indoor/outdoor architectural mezzanine promenade or viewing gallery:
+    /// unhurried strolling, conversational pauses near gallery doors, and admiring pauses
+    /// facing balustrades, central mosaics, or sunlit halls below (`view_side`).
+    MezzanineGallery = 5,
 }
 
 /// Additional citywide destination footfall (people/hour equivalent) for
@@ -445,12 +449,15 @@ pub enum WalkwayRole {
 /// * `ScenicWaterfront`: leisurely bayfront pier strollers and horizon gazers.
 /// * `CivicMarketplace`: flagship public marketplaces, open colonnades, and civic plazas.
 /// * `MarketCounter`: artisan marketplace stalls, espresso bars, and bakery queues.
+/// * `MezzanineGallery`: elevated architectural viewing galleries & mosaic plazas.
 pub const CROWD_FLOW_TRANSIT_PLATFORM_PPH: f64 = 1950.0;
 pub const CROWD_FLOW_WATERFRONT_PPH: f64 = 360.0;
 pub const CROWD_FLOW_CIVIC_PLAZA_PPH: f64 = 320.0;
 pub const CROWD_FLOW_CIVIC_EVENING_PPH: f64 = 140.0;
 pub const CROWD_FLOW_MARKET_COUNTER_PPH: f64 = 220.0;
 pub const CROWD_FLOW_MARKET_COUNTER_EVENING_PPH: f64 = 90.0;
+pub const CROWD_FLOW_MEZZANINE_PPH: f64 = 275.0;
+pub const CROWD_FLOW_MEZZANINE_EVENING_PPH: f64 = 40.0;
 
 /// Role-specific walk-leg and pause durations (seconds) for citywide `WalkwayRole` paths.
 pub const TRANSIT_WALK_LEG_SECONDS: [f64; 2] = [3.0, 9.0];
@@ -460,12 +467,17 @@ pub const WATERFRONT_GAZE_SECONDS: [f64; 2] = [8.0, 22.0];
 pub const MARKETPLACE_WALK_LEG_SECONDS: [f64; 2] = [10.0, 36.0];
 pub const MARKET_COUNTER_WALK_LEG_SECONDS: [f64; 2] = [6.0, 18.0];
 pub const MARKET_COUNTER_PAUSE_SECONDS: [f64; 2] = [10.0, 26.0];
+pub const MEZZANINE_WALK_LEG_SECONDS: [f64; 2] = [8.0, 22.0];
+pub const MEZZANINE_PAUSE_SECONDS: [f64; 2] = [10.0, 26.0];
 /// Tighter lateral half-envelope (m) on raised rail boarding islands so riders
 /// remain well inside the 6-inch curb and clear of shelters/benches.
 pub const PLATFORM_LATERAL_LIMIT_M: f64 = 0.32;
 /// Neat counter-front lateral half-envelope (m) for marketplace stall queues & browsers
 /// so shoppers stand parallel to counters without clipping stalls or blocking main aisles.
-pub const MARKET_COUNTER_LATERAL_LIMIT_M: f64 = 0.42;
+pub const MARKET_COUNTER_LATERAL_LIMIT_M: f64 = 0.26;
+/// Graceful lateral half-envelope (m) on elevated mezzanine galleries & side balconies
+/// so visitors stay clear of glass balustrades, walls, and central floor medallions.
+pub const MEZZANINE_LATERAL_LIMIT_M: f64 = 0.34;
 /// Wider open-pier lateral half-envelope (m) on scenic waterfront promenades so strollers
 /// and couples scatter naturally across wide concrete piers instead of marching single-file.
 pub const WATERFRONT_LATERAL_LIMIT_M: f64 = 1.30;
@@ -492,6 +504,9 @@ pub struct FootActivity {
     /// Preferred viewing/boarding side relative to the footway's right-hand normal
     /// (`0` = default street facing, `+1` = along `+normal`, `-1` = along `-normal`).
     pub view_side: i8,
+    /// Elevated floor height offset above local ground/1F datum in metres (`0.0` at grade —
+    /// bit-for-bit baseline; `> 0.0` for multi-level mezzanines and viewing balconies).
+    pub deck_height_m: f32,
 }
 
 /// The stretches `FootActivity::shop_fronts` divides a walking line into.
@@ -526,17 +541,32 @@ pub fn footway_density_with(class_weight: f64, a: FootActivity, hour: f64, eveni
         WalkwayRole::Standard => {}
         WalkwayRole::TransitPlatform => {
             let commuter = 0.55 * day + 0.45 * shop_footfall(hour);
-            flow += CROWD_FLOW_TRANSIT_PLATFORM_PPH * commuter;
+            let weight = if a.place > 0.0 {
+                (f64::from(a.place) / f64::from(PLACE_PEDESTRIAN)).clamp(0.20, 1.0)
+            } else {
+                1.0
+            };
+            flow += CROWD_FLOW_TRANSIT_PLATFORM_PPH * commuter * weight;
         }
         WalkwayRole::ScenicWaterfront => {
             let scenic = 0.50 * day + 0.50 * shop_footfall(hour);
-            flow += CROWD_FLOW_WATERFRONT_PPH * scenic;
+            let weight = if a.place > 0.0 {
+                (f64::from(a.place) / f64::from(PLACE_PEDESTRIAN)).clamp(0.20, 1.0)
+            } else {
+                1.0
+            };
+            flow += CROWD_FLOW_WATERFRONT_PPH * scenic * weight;
         }
         WalkwayRole::CivicMarketplace => {
             flow += CROWD_FLOW_CIVIC_PLAZA_PPH * shops + CROWD_FLOW_CIVIC_EVENING_PPH * night_footfall(hour);
         }
         WalkwayRole::MarketCounter => {
             flow += CROWD_FLOW_MARKET_COUNTER_PPH * shops + CROWD_FLOW_MARKET_COUNTER_EVENING_PPH * night_footfall(hour);
+        }
+        WalkwayRole::MezzanineGallery => {
+            let gallery = 0.55 * day + 0.45 * shop_footfall(hour);
+            let weight = (a.place as f64).clamp(0.05, 1.0);
+            flow += (CROWD_FLOW_MEZZANINE_PPH * gallery + CROWD_FLOW_MEZZANINE_EVENING_PPH * night_footfall(hour)) * weight;
         }
     }
     flow / (3600.0 * PED_CRUISE_MODE)
