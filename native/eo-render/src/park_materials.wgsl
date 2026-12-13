@@ -351,6 +351,9 @@ fn park_soil(s: ptr<function, Surface>, p: vec3<f32>, n: vec3<f32>, dx: vec3<f32
         (*s).n = normalize(mix((*s).n, p4.n, wood_w * 0.88));
         (*s).rough = mix((*s).rough, clamp(p4.rough, 0.78, 0.98), wood_w * 0.85);
         (*s).ao = clamp((*s).ao * mix(1.0, mix(0.55, 1.0, p4.ao) * mix(1.0, p4.self_sh, 0.40), wood_w * 0.80), 0.22, 1.0);
+// sf:MICRO_SHADOW+
+        lk_mat_ao_set(mix(1.0, mix(0.55, 1.0, p4.ao), wood_w * 0.80)); // (`--micro-shadow`)
+// sf:end
         if (wood_w > 0.85) { return; }
     }
     if (!cc0_on(CC0_RUN_GROUND)) {
@@ -395,6 +398,9 @@ fn park_observed_soil(s: ptr<function, Surface>, p: vec3<f32>, n: vec3<f32>, dx:
         (*s).n = normalize(mix((*s).n, p4.n, wood4k_w * 0.88));
         (*s).rough = mix((*s).rough, clamp(p4.rough, 0.78, 0.98), wood4k_w * 0.85);
         (*s).ao = clamp((*s).ao * mix(1.0, mix(0.55, 1.0, p4.ao) * mix(1.0, p4.self_sh, 0.40), wood4k_w * 0.80), 0.22, 1.0);
+// sf:MICRO_SHADOW+
+        lk_mat_ao_set(mix(1.0, mix(0.55, 1.0, p4.ao), wood4k_w * 0.80)); // (`--micro-shadow`)
+// sf:end
         if (wood4k_w > 0.85) { return; }
     }
     if (!cc0_on(CC0_RUN_GROUND)) {
@@ -561,6 +567,9 @@ fn park_trail(s: ptr<function, Surface>, p: vec3<f32>, n: vec3<f32>, dx: vec3<f3
         (*s).n = normalize(mix(n, p4.n, near * 0.90));
         (*s).rough = mix((*s).rough, clamp(p4.rough, 0.58, 0.98), near * 0.88);
         (*s).ao = clamp((*s).ao * mix(1.0, mix(0.48, 1.0, p4.ao) * mix(1.0, p4.self_sh, 0.45), near * 0.85), 0.20, 1.0);
+// sf:MICRO_SHADOW+
+        lk_mat_ao_set(mix(1.0, mix(0.48, 1.0, p4.ao), near * 0.85)); // (`--micro-shadow`)
+// sf:end
         return;
     }
     if (!cc0_on(CC0_RUN_GROUND)) {
@@ -706,6 +715,9 @@ fn park_masonry(s: ptr<function, Surface>, world: vec3<f32>, n: vec3<f32>, dpx: 
         var alb = p4.alb * vec3<f32>(1.04, 0.98, 0.93) * v_shade * (0.88 + 0.22 * macro_p);
         var rough = clamp(p4.rough + (0.5 - macro_p) * 0.06, 0.54, 0.98);
         var ao = (*s).ao * mix(0.46, 1.0, p4.ao);
+// sf:MICRO_SHADOW+
+        lk_mat_ao_set(mix(0.46, 1.0, p4.ao)); // (`--micro-shadow`)
+// sf:end
 
         let moss_col = mix(vec3<f32>(0.028, 0.064, 0.019), vec3<f32>(0.062, 0.112, 0.028), macro_p);
         let crevice_moss = smoothstep(0.42, 0.76, moss_n + 0.30 * crevice + select(0.0, 0.16, n.y > 0.65)) * (0.28 + 0.56 * crevice);
@@ -863,6 +875,9 @@ fn park_masonry(s: ptr<function, Surface>, world: vec3<f32>, n: vec3<f32>, dpx: 
         alb = alb * mix(vec3<f32>(1.0), tap.alb.rgb, 0.42 * amount);
         rough = clamp(rough * mix(1.0, tap.rough, 0.34 * amount), 0.28, 0.98);
         ao = clamp(ao * mix(1.0, tap.ao, 0.36 * amount), 0.18, 1.0);
+// sf:MICRO_SHADOW+
+        lk_mat_ao_set(mix(1.0, tap.ao, 0.36 * amount)); // (`--micro-shadow`)
+// sf:end
         bn = lm_blend_cc0_normal(bn, fr.t, fr.b, tap.n, 0.48 * amount);
     }
 
@@ -894,6 +909,9 @@ fn park_lake_stone(s: ptr<function, Surface>, world: vec3<f32>, n: vec3<f32>, dp
         alb = mix(alb, vec3<f32>(0.13, 0.145, 0.082), lichen * 0.22);
         var rough = clamp(p4.rough + (0.5 - macro_r) * 0.06, 0.52, 0.98);
         var ao = (*s).ao * mix(0.45, 1.0, p4.ao);
+// sf:MICRO_SHADOW+
+        lk_mat_ao_set(mix(0.45, 1.0, p4.ao)); // (`--micro-shadow`)
+// sf:end
 
         if (SF_PARK_MARGINS) {
             let margin = park_margin_sample(wp.xz);

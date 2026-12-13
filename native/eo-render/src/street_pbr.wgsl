@@ -2373,6 +2373,9 @@ fn sp_lane_wear(s: ptr<function, Surface>, world: vec3<f32>, an: f32, g: vec2<f3
     let k = 1.0 / ST_ASPHALT_TILE;
     let t = st_tap(world.xz * k, dpx.xz * k, dpy.xz * k, 0);
     (*s).ao = (*s).ao * mix(1.0, min(1.0, t.ao / ST_ASPHALT_MEAN_AO), ST_ASPHALT_AO_STRENGTH);
+// sf:MICRO_SHADOW+
+    lk_mat_ao_set(mix(1.0, min(1.0, t.ao / ST_ASPHALT_MEAN_AO), ST_ASPHALT_AO_STRENGTH)); // (`--micro-shadow`)
+// sf:end
     (*s).n = normalize((*s).n + vec3<f32>(t.tn.x, 0.0, t.tn.y) * ST_ASPHALT_NORMAL);
     // and the anti-skid aggregate in the resin shows as grain: the scan's albedo over its mean,
     // at the share that brings the paint's own spread to the photograph's (street_pbr.rs LANE_GRAIN)
@@ -4742,6 +4745,9 @@ fn ssl_retaining_wall(
         let rough_b = clamp(tb.rough / max(cc0_lmisc(lb).x, 0.05), 0.68, 1.22);
         (*s).albedo = (*s).albedo * mix(vec3<f32>(1.0), rel, 0.78 * near_k);
         (*s).ao = (*s).ao * mix(1.0, mix(ao_a, ao_b, wm * 0.24), 0.62 * near_k);
+// sf:STREETSCAPE_LOOK&MICRO_SHADOW+
+        lk_mat_ao_set(mix(1.0, mix(ao_a, ao_b, wm * 0.24), 0.62 * near_k)); // (`--micro-shadow`)
+// sf:STREETSCAPE_LOOK+
         (*s).rough = clamp((*s).rough * mix(1.0, mix(rough_a, rough_b, wm * 0.24), 0.68 * near_k), 0.60, 0.95);
 
         // Perturb shading normal along exact curved wall tangent + vertical up axis (or horizontal
@@ -4858,6 +4864,9 @@ fn ssl_handrail(
     var rough = clamp(0.34 - 0.14 * wet + 0.04 * patina, 0.16, 0.52);
     var metal = 0.85;
     var ao = 1.0;
+// sf:STREETSCAPE_LOOK&MICRO_SHADOW+
+    lk_mat_ao = 1.0; // (`--micro-shadow`) steel, not the walk's concrete scan the street surface read under it
+// sf:STREETSCAPE_LOOK+
     if (SF_GAME_CINEMATIC) {
         // (`--game-cinematic`) Anthropogenic handrail wear: burnished top hand-grasp polish vs
         // dusty matte underside & stanchion post-socket base grime/cavity AO.

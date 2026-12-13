@@ -1775,6 +1775,9 @@ fn lm_conservatory_floor(
 
         (*s).albedo = final_col;
         (*s).ao = clamp((*s).ao * mix(0.42, 1.0, p4.ao) * mix(1.0, p4.self_sh, 0.52), 0.18, 1.0);
+// sf:MICRO_SHADOW+
+        lk_mat_ao_set(mix(0.42, 1.0, p4.ao)); // (`--micro-shadow`)
+// sf:end
         (*s).n = bn;
         (*s).rough = final_rough;
         (*s).metal = 0.0;
@@ -2174,6 +2177,9 @@ fn lm_forged_iron(
         alb = alb * mix(vec3<f32>(1.0), tap.alb.rgb, 0.24 * keep_med);
         rough = clamp(rough * mix(1.0, tap.rough, 0.30 * keep_med), 0.16, 0.92);
         ao = clamp(ao * mix(1.0, tap.ao, 0.25 * keep_med), 0.25, 1.0);
+// sf:MICRO_SHADOW+
+        lk_mat_ao_set(mix(1.0, tap.ao, 0.25 * keep_med)); // (`--micro-shadow`)
+// sf:end
         bn = lm_blend_cc0_normal(bn, ft, fb, tap.n, 0.22 * keep_med);
     }
     (*s).albedo = alb;
@@ -2343,6 +2349,9 @@ fn lm_carved_limestone(
         // Calibrate dry limestone roughness matte (`0.70..0.96`; raw sandstone scan has mean 0.53).
         var rough = clamp(mix(0.70, 0.96, p4.rough) + 0.08 * crevice, 0.64, 0.97);
         var ao = (*s).ao * mix(0.46, 1.0, p4.ao);
+// sf:MICRO_SHADOW+
+        lk_mat_ao_set(mix(0.46, 1.0, p4.ao)); // (`--micro-shadow`)
+// sf:end
 
         if (has_floor) {
             let y_ref = wp.y - floor_y;
@@ -2499,6 +2508,9 @@ fn lm_carved_limestone(
         alb = alb * mix(vec3<f32>(1.0), tap.alb.rgb, 0.36 * near_s);
         rough = clamp(rough * mix(1.0, tap.rough, 0.32 * near_s), 0.30, 0.97);
         ao = clamp(ao * mix(1.0, tap.ao, 0.35 * near_s), 0.20, 1.0);
+// sf:MICRO_SHADOW+
+        lk_mat_ao_set(mix(1.0, tap.ao, 0.35 * near_s)); // (`--micro-shadow`)
+// sf:end
         bn = lm_blend_cc0_normal(bn, ft, fb, tap.n, 0.42 * near_s);
     }
 
@@ -2613,6 +2625,9 @@ fn lm_oak_vertical(
         // Calibrate oiled historic oak satin ridges vs matte dusty vertical seasoning checks.
         var rough = clamp(mix(0.48, 0.88, p4.rough) + 0.16 * check_crevice + 0.10 * peg_ring, 0.44, 0.96);
         var ao = (*s).ao * mix(0.40, 1.0, p4.ao) * (1.0 - 0.34 * peg_ring) * mix(1.0, p4.self_sh, 0.52);
+// sf:MICRO_SHADOW+
+        lk_mat_ao_set(mix(0.40, 1.0, p4.ao)); // (`--micro-shadow`)
+// sf:end
 
         if (has_floor) {
             let base_d = 1.0 - lm_ss(-0.05, 0.48, wp.y - floor_y);
@@ -2869,6 +2884,9 @@ fn lm_timber_plank(
         let base_r = select(mix(0.56, 0.86, p4.rough), mix(mix(0.54, 0.82, p4.rough), 0.36, lm_ss(0.32, 0.78, wear)), is_floor);
         var rough = clamp(mix(base_r + 0.22 * groove, 0.36, nail_head), 0.30, 0.96);
         var ao = (*s).ao * mix(0.45, 1.0, p4.ao) * (1.0 - 0.42 * groove - 0.35 * nail_head) * mix(1.0, p4.self_sh, 0.50);
+// sf:MICRO_SHADOW+
+        lk_mat_ao_set(mix(0.45, 1.0, p4.ao)); // (`--micro-shadow`)
+// sf:end
 
         let has_floor = abs(floor_y) > 0.01;
         if (!is_floor && has_floor) {
@@ -3022,6 +3040,9 @@ fn lm_timber_plank(
         alb = alb * mix(vec3<f32>(1.0), tap.alb.rgb, 0.38 * keep_med);
         rough = clamp(rough * mix(1.0, tap.rough, 0.32 * keep_med), 0.32, 0.96);
         ao = clamp(ao * mix(1.0, tap.ao, 0.30 * keep_med), 0.20, 1.0);
+// sf:MICRO_SHADOW+
+        lk_mat_ao_set(mix(1.0, tap.ao, 0.30 * keep_med)); // (`--micro-shadow`)
+// sf:end
         bn = lm_blend_cc0_normal(bn, ft, fb, tap.n, 0.40 * keep_med);
     }
 
@@ -3109,6 +3130,9 @@ fn lm_lime_plaster(
         alb = alb * mix(vec3<f32>(1.0), tap.alb.rgb, 0.42 * keep_med);
         rough = clamp(rough * mix(1.0, tap.rough, 0.34 * keep_med), 0.74, 0.98);
         ao = clamp(ao * mix(1.0, tap.ao, 0.35 * keep_med), 0.25, 1.0);
+// sf:MICRO_SHADOW+
+        lk_mat_ao_set(mix(1.0, tap.ao, 0.35 * keep_med)); // (`--micro-shadow`)
+// sf:end
         bn = lm_blend_cc0_normal(bn, ft, fb, tap.n, 0.48 * keep_med);
     }
 
@@ -3272,6 +3296,9 @@ fn lm_cedar_shingle(
         alb = alb * mix(vec3<f32>(1.0), tap.alb.rgb, 0.34 * keep_shingle);
         rough = clamp(rough * mix(1.0, tap.rough, 0.30 * keep_shingle), 0.66, 0.98);
         ao = clamp(ao * mix(1.0, tap.ao, 0.30 * keep_shingle), 0.18, 1.0);
+// sf:MICRO_SHADOW+
+        lk_mat_ao_set(mix(1.0, tap.ao, 0.30 * keep_shingle)); // (`--micro-shadow`)
+// sf:end
         bn = lm_blend_cc0_normal(bn, ft, fb, tap.n, 0.36 * keep_shingle);
     }
 
@@ -3335,6 +3362,9 @@ fn lm_basalt_rockery(
         let alb = mix(basalt_rock * mix(1.0, 0.74, wet_mist), moss_col, moss_mask * 0.88) * mix(1.0, p4.self_sh, 0.64);
         let rough = clamp(mix(mix(p4.rough * 0.72, 0.20, wet_mist), 0.88, moss_mask), 0.18, 0.96);
         let ao = clamp((*s).ao * mix(0.42, 1.0, p4.ao) * mix(1.0, p4.self_sh, 0.52), 0.18, 1.0);
+// sf:MICRO_SHADOW+
+        lk_mat_ao_set(mix(0.42, 1.0, p4.ao)); // (`--micro-shadow`)
+// sf:end
 
         (*s).albedo = alb;
         (*s).rough = rough;
@@ -3653,6 +3683,9 @@ fn lm_park_concrete(
         var alb = (*s).albedo * rel_alb * (1.0 + 0.08 * macro_c + bay_v);
         var rough = clamp(mix(0.70, 0.95, p4.rough) + 0.08 * joint, 0.60, 0.97);
         var ao = (*s).ao * mix(0.55, 1.0, p4.ao) * (1.0 - 0.34 * joint);
+// sf:MICRO_SHADOW+
+        lk_mat_ao_set(mix(0.55, 1.0, p4.ao)); // (`--micro-shadow`)
+// sf:end
 
         if (is_tread) {
             let traffic = lm_ss(-0.25, 0.55, lm_noise(wp * vec3<f32>(0.55, 0.5, 0.55) + vec3<f32>(1.2, 0.0, 5.4)));
@@ -3755,6 +3788,9 @@ fn lm_park_concrete(
         alb = alb * mix(vec3<f32>(1.0), tap.alb.rgb, 0.42 * keep_med);
         rough = clamp(rough * mix(1.0, tap.rough, 0.34 * keep_med), 0.62, 0.97);
         ao = clamp(ao * mix(1.0, tap.ao, 0.36 * keep_med), 0.22, 1.0);
+// sf:MICRO_SHADOW+
+        lk_mat_ao_set(mix(1.0, tap.ao, 0.36 * keep_med)); // (`--micro-shadow`)
+// sf:end
         bn = lm_blend_cc0_normal(bn, ft, fb, tap.n, 0.46 * keep_med);
     }
 
@@ -3818,6 +3854,9 @@ fn lm_aged_brick(
         var alb = mix(p4.alb, (*s).albedo * rel_alb, 0.32) * (0.86 + 0.24 * soot);
         var rough = clamp(p4.rough - select(0.0, 0.12 * soot, is_floor), 0.56, 0.97);
         var ao = (*s).ao * mix(0.46, 1.0, p4.ao);
+// sf:MICRO_SHADOW+
+        lk_mat_ao_set(mix(0.46, 1.0, p4.ao)); // (`--micro-shadow`)
+// sf:end
 
         if (!is_floor && abs(floor_y) > 0.01) {
             let base_d = 1.0 - lm_ss(-0.05, 0.45, wp.y - floor_y);
@@ -3946,6 +3985,9 @@ fn lm_aged_brick(
         alb = alb * mix(vec3<f32>(1.0), tap.alb.rgb, 0.36 * keep_b);
         rough = clamp(rough * mix(1.0, tap.rough, 0.30 * keep_b), 0.60, 0.97);
         ao = clamp(ao * mix(1.0, tap.ao, 0.32 * keep_b), 0.18, 1.0);
+// sf:MICRO_SHADOW+
+        lk_mat_ao_set(mix(1.0, tap.ao, 0.32 * keep_b)); // (`--micro-shadow`)
+// sf:end
         bn = lm_blend_cc0_normal(bn, ft, fb, tap.n, 0.42 * keep_b);
     }
 
@@ -4211,6 +4253,9 @@ fn lm_bridge_rustic(
     var alb = p4.alb * chert_tint * v_shade * (0.90 + 0.18 * med_p);
     var rough = clamp(p4.rough + (0.5 - med_p) * 0.06, 0.54, 0.98);
     var ao = (*s).ao * mix(0.45, 1.0, p4.ao);
+// sf:MICRO_SHADOW+
+    lk_mat_ao_set(mix(0.45, 1.0, p4.ao)); // (`--micro-shadow`)
+// sf:end
 
     // Height-guided velvet coastal moss thriving inside real scanned mortar crevices & boulder capstone crowns.
     let crevice = 1.0 - lm_ss(0.10, 0.44, p4.h);
@@ -4345,6 +4390,9 @@ fn lm_bridge_roman(
     var alb = leveled_alb * roman_tint * v_shade * (0.86 + 0.16 * broad_p + 0.12 * med_p) * (0.93 + 0.14 * rain_wash);
     var rough = clamp(p4.rough + (0.5 - med_p) * 0.05, 0.58, 0.98);
     var ao = (*s).ao * mix(0.50, 1.0, p4.ao);
+// sf:MICRO_SHADOW+
+    lk_mat_ao_set(mix(0.50, 1.0, p4.ao)); // (`--micro-shadow`)
+// sf:end
 
     // Subtle weathered coastal lichen/moss in real scanned ashlar joints and coping ledges.
     let crevice = 1.0 - lm_ss(0.12, 0.44, p4.h);
@@ -4426,6 +4474,9 @@ fn lm_bridge_cobble(
     // Subtle satin foot-traffic polish on raised cobble crowns vs matte mossy damp earth in deep crevices.
     var rough = clamp(p4.rough - 0.18 * crown - 0.12 * damp_p * crown + 0.10 * joint, 0.42, 0.98);
     var ao = (*s).ao * mix(0.46, 1.0, p4.ao);
+// sf:MICRO_SHADOW+
+    lk_mat_ao_set(mix(0.46, 1.0, p4.ao)); // (`--micro-shadow`)
+// sf:end
 
     let wl = park_bridge_water_level(wp, floor_y);
     if (wl.y > 0.5) {
@@ -4500,6 +4551,9 @@ fn lm_bridge_brick(
     alb = mix(alb, vec3<f32>(0.42, 0.40, 0.36), efflor * 0.24);
     var rough = clamp(p4.rough + (0.5 - soot_n) * 0.06, 0.56, 0.98);
     var ao = (*s).ao * mix(0.48, 1.0, p4.ao);
+// sf:MICRO_SHADOW+
+    lk_mat_ao_set(mix(0.48, 1.0, p4.ao)); // (`--micro-shadow`)
+// sf:end
 
     let wl = park_bridge_water_level(wp, floor_y);
     if (wl.y > 0.5) {

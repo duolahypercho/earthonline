@@ -616,6 +616,9 @@ fn sx_concrete(in: VOut, m: Material, n: vec3<f32>, dpx: vec3<f32>, dpy: vec3<f3
             albedo = albedo * mix(vec3<f32>(1.0), detail, k);
             rough = rough * mix(1.0, clamp(t.rough / max(cc0_lmisc(la).x, 0.05), 0.75, 1.25), k);
             ao = mix(1.0, clamp(t.ao / max(cc0_lmisc(la).y, 0.05), 0.5, 1.0), k);
+// sf:MICRO_SHADOW+
+            lk_mat_ao_set(ao); // (`--micro-shadow`) the formwork scan's occlusion over the key light
+// sf:end
             tn = tn + vec2<f32>(t.n.x, -t.n.y) * (0.8 * k);
         }
     } else if (fade > 0.0) {
