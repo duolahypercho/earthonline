@@ -1954,16 +1954,16 @@ fn pr_aged_bolt_rust(pm: vec2<f32>, bolt: vec2<f32>, h_m: f32, seed: vec4<f32>, 
     let head = (1.0 - smoothstep(0.0052, 0.0092 + fw * 0.4, r)) * keep;
     let washer = smoothstep(0.0072, 0.0095, r) * (1.0 - smoothstep(0.0115, 0.0145 + fw * 0.4, r)) * keep;
     let dy = bolt.y - pm.y;
-    let wig = (st_noise(vec2<f32>(pm.y * 28.0 + seed.z * 19.0, bolt.x * 13.7 + seed.y * 7.0)) - 0.5) * 0.011;
-    let len_m = mix(0.055, min(0.28, h_m * 0.48), seed.y * (0.55 + 0.45 * pr_aged_hash(vec2<f32>(bolt.x * 17.0, seed.z * 41.0))));
+    let wig = (st_noise(vec2<f32>(pm.y * 28.0 + seed.z * 19.0, bolt.x * 13.7 + seed.y * 7.0)) - 0.5) * 0.006;
+    let len_m = mix(0.038, min(0.18, h_m * 0.34), seed.y * (0.55 + 0.45 * pr_aged_hash(vec2<f32>(bolt.x * 17.0, seed.z * 41.0))));
     let t_y = clamp(dy / max(len_m, 0.02), 0.0, 1.0);
-    let hw = mix(0.0095, 0.024, t_y);
+    let hw = mix(0.0055, 0.0125, t_y);
     let sn = st_noise(vec2<f32>((pm.x + wig) * 64.0 + seed.z * 11.0, pm.y * 13.0)) * 0.62
         + st_noise(vec2<f32>((pm.x + wig) * 142.0 + seed.x * 5.0, pm.y * 34.0)) * 0.38;
-    let v_taper = smoothstep(-0.005, 0.006, dy) * exp(-max(dy, 0.0) / max(len_m * 0.48, 0.02));
-    let h_taper = 1.0 - smoothstep(hw * 0.28, hw * 1.45, abs(d.x + wig));
-    let collar = (1.0 - smoothstep(0.009, 0.024, r)) * (0.45 + 0.55 * sn);
-    let rust = clamp(max(v_taper * h_taper * smoothstep(0.18, 0.70, sn + 0.28 * (1.0 - t_y)), collar * 0.68 * seed.y), 0.0, 1.0);
+    let v_taper = smoothstep(-0.004, 0.005, dy) * exp(-max(dy, 0.0) / max(len_m * 0.44, 0.02));
+    let h_taper = 1.0 - smoothstep(hw * 0.25, hw * 1.35, abs(d.x + wig));
+    let collar = (1.0 - smoothstep(0.0075, 0.0165, r)) * (0.45 + 0.55 * sn);
+    let rust = clamp(max(v_taper * h_taper * smoothstep(0.22, 0.72, sn + 0.26 * (1.0 - t_y)), collar * 0.62 * seed.y), 0.0, 1.0);
     // Subtle radial bolt-torque stress cracks radiating 1.2..4.4 cm from tightened bolt holes.
     let ang = atan2(d.y, select(d.x, 1e-5, abs(d.x) + abs(d.y) < 1e-5));
     let ray_s = abs(sin(ang * 4.0 + seed.z * 12.56 + st_noise(pm * 55.0) * 1.4));
@@ -2044,7 +2044,7 @@ fn pr_aged_sign_front(
     // 2. Substrate-accurate aluminum perimeter chipping & coastal SF salt haze (chalky matte light-grey/white, NEVER orange).
     let en = st_noise(pm * 25.0 + vec2<f32>(seed.z * 19.0, seed.x * 7.0)) * 0.58
         + st_noise(pm * 72.0 + vec2<f32>(seed.y * 13.0, seed.w * 29.0)) * 0.42;
-    let chip_w = (0.005 + 0.017 * seed.x) * (0.42 + 0.98 * smoothstep(0.28, 0.78, en));
+    let chip_w = (0.004 + 0.013 * seed.x) * (0.42 + 0.98 * smoothstep(0.28, 0.78, en));
     let edge_ox = (1.0 - smoothstep(0.0018, chip_w + fw * 0.5, edge_m)) * (0.48 + 0.52 * keep);
     let peel_lip = smoothstep(0.18, 0.52, edge_ox) * (1.0 - smoothstep(0.52, 0.86, edge_ox)) * keep;
     let fresh_al = smoothstep(0.76, 0.91, en) * (1.0 - smoothstep(0.0, 0.0048 + fw * 0.4, edge_m)) * keep;
@@ -2069,12 +2069,12 @@ fn pr_aged_sign_front(
     let bolt_craze = clamp(max(br1.z, br2.z), 0.0, 1.0);
     let rust_n = st_noise(pm * 56.0 + seed.z * 7.0);
     let rust_col = mix(vec3<f32>(0.30, 0.098, 0.028), vec3<f32>(0.16, 0.048, 0.017), rust_n);
-    // Soften bolt-rust streak opacity (~30%) on bright white regulatory plates and keep black
-    // MUTCD typography razor-sharp underneath translucent downward iron-oxide drips.
-    let rust_white_k = mix(1.0, 0.70, is_white_field);
-    let rust_ink_k = mix(0.22, 1.0, ink_guard);
+    // Soften bolt-rust streak opacity on bright white regulatory plates and keep black
+    // MUTCD typography razor-sharp underneath crisp gravity-aligned iron-oxide drips.
+    let rust_white_k = mix(1.0, 0.56, is_white_field);
+    let rust_ink_k = mix(0.18, 1.0, ink_guard);
     let rust_vis = rust * rust_white_k;
-    let rust_str = select(0.58, 0.84, paint_bolts) * rust_ink_k;
+    let rust_str = select(0.52, 0.74, paint_bolts) * rust_ink_k;
     alb = mix(alb, rust_col, rust_vis * rust_str);
     if (paint_bolts) {
         alb = mix(alb, vec3<f32>(0.54, 0.53, 0.49), bolt_wash * 0.72);
@@ -2101,10 +2101,10 @@ fn pr_aged_sign_front(
     //    + occasional top-edge chalky bird-dropping smear on older signs.
     let drip_n = st_noise(vec2<f32>(pm.x * 28.0 + seed.z * 17.0, pm.y * 2.6)) * 0.62
         + st_noise(vec2<f32>(pm.x * 76.0 + seed.x * 11.0, pm.y * 6.2)) * 0.38;
-    let top_drip = exp(-d_top / max(0.055 + 0.15 * seed.z, 0.035)) * smoothstep(0.30, 0.78, drip_n) * (0.42 + 0.58 * seed.x);
-    let top_rim = (1.0 - smoothstep(0.0, 0.016 + fw * 0.5, d_top)) * (0.42 + 0.58 * drip_n);
-    let grime = clamp(top_drip * 0.82 + top_rim * 0.44, 0.0, 1.0);
-    alb = alb * mix(1.0, 0.55, grime * 0.68);
+    let top_drip = exp(-d_top / max(0.032 + 0.085 * seed.z, 0.025)) * smoothstep(0.32, 0.78, drip_n) * (0.38 + 0.54 * seed.x);
+    let top_rim = (1.0 - smoothstep(0.0, 0.014 + fw * 0.5, d_top)) * (0.42 + 0.58 * drip_n);
+    let grime = clamp(top_drip * 0.74 + top_rim * 0.44, 0.0, 1.0);
+    alb = alb * mix(1.0, mix(0.62, 0.78, is_white_field), grime * 0.56);
 
     var bird = 0.0;
     if (seed.w > 0.82) {

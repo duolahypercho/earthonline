@@ -4380,6 +4380,29 @@ const BLEND_GLASS_RT_HOOK: &str = r#"    // (`--glass-rt`) inline 3D hardware ra
 // sf:RT_REFINE+
                 b_rad = rt_hit_light(b_hit, b_orig, b_dir, 0.72, 760.0, 1.0);
 // sf:end
+// sf:OPTICS_PBR+
+                // (`--optics-pbr`) Porous leafy-canopy sky transmission & cool-olive scatter floor
+                // for inline glass-reflected tree crowns (`RT_HF_FOLIAGE`): closed low-poly BVH
+                // tree hulls otherwise shade downward/back faces to pitch black (`~0.002`) against
+                // bright sky, producing binary cow-spot cutouts on bay windows (`r2_08`). Real
+                // leafy canopies filter overhead coastal sky & canopy bounce through leaf gaps
+                // while staying dark at night (`b_day_fol == 0`).
+                if ((b_hit.flags & RT_HF_FOLIAGE) != 0u) {
+                    let b_day_fol = smoothstep(-0.02, 0.14, look.sun.y);
+                    if (b_day_fol > 0.001) {
+                        let b_sky_up = normalize(vec3<f32>(b_dir.x, max(b_dir.y, 0.12), b_dir.z) + vec3<f32>(1e-5, 0.0, 0.0));
+                        let b_sky_ref = aaa_building_env(b_sky_up, 0.18, world, ng, false) * env_s;
+                        let b_hit_p = b_orig + b_dir * b_hit.t;
+                        let b_gap = rt_vnoise3(b_hit_p * 4.2) * 0.65 + rt_vnoise3(b_hit_p * 11.5 + vec3<f32>(7.3, 19.1, 3.7)) * 0.35;
+                        let b_fol_alb = max(b_hit.albedo, vec3<f32>(0.042, 0.068, 0.030));
+                        let b_canopy_amb = rt_rig_irradiance(vec3<f32>(0.0, 1.0, 0.0)) * vec3<f32>(0.84, 0.98, 1.06) * (b_fol_alb * (0.72 / LK_PI));
+                        let b_fol_base = max(b_rad, b_canopy_amb * (0.85 + 0.35 * b_gap) * b_day_fol) + b_canopy_amb * (0.28 * b_day_fol);
+                        let b_edge_open = clamp(0.18 + 0.28 * (1.0 - abs(dot(b_hit.n, b_dir))) + 0.20 * smoothstep(0.35, 0.78, b_gap), 0.0, 0.56);
+                        let b_sky_filt = b_sky_ref * mix(vec3<f32>(0.34, 0.44, 0.36), vec3<f32>(0.56, 0.64, 0.58), b_gap);
+                        b_rad = mix(b_fol_base, max(b_fol_base, b_sky_filt), b_edge_open * b_day_fol);
+                    }
+                }
+// sf:end
             } else {
                 // BVH already traced 380 m of real 3D buildings/FarBoxes/near water; check shore-masked
                 // far Bay/Pacific water past 380 m before falling back to physical sky + live clouds.
@@ -4412,8 +4435,17 @@ const BLEND_GLASS_RT_HOOK: &str = r#"    // (`--glass-rt`) inline 3D hardware ra
             textureStore(lk_glass_hit, b_px, vec4<f32>(b_vd + b_img, 0.0, 0.0, 0.0));
 // sf:end
             // Double-pane IGU Fresnel (`2R / (1 + R)`); real 3D rays already resolve geometric occlusion.
+// sf:OPTICS_PBR-
             let b_r1 = f0 + (vec3<f32>(1.0) - f0) * pow(1.0 - max(dot(n, v), 1e-3), 4.0);
+// sf:OPTICS_PBR+
+            let b_r1 = f0 + (vec3<f32>(1.0) - f0) * pow(1.0 - max(dot(n, v), 1e-3), 5.0);
+// sf:end
             var b_igu = (2.0 * b_r1) / (vec3<f32>(1.0) + b_r1);
+// sf:WINDOW_GLASS&OPTICS_PBR+
+            let b_wg_r1 = 0.04 + 0.96 * pow(1.0 - max(dot(n, v), 1e-3), 5.0);
+            let b_wg_sg = min((2.0 * b_wg_r1) / (1.0 + b_wg_r1), 0.72);
+            b_igu = mix(b_igu, min(b_igu, vec3<f32>(b_wg_sg)), wg_single);
+// sf:end
             if (RM_PANE_PHYS && lk_pane_clear) {
                 // (`--pane-reflectance`) a clear pane: the clear unit's reflectance from its glass (rooms.wgsl `rm_pane_igu`)
                 b_igu = vec3<f32>(rm_pane_igu(max(dot(n, v), 1e-3)));

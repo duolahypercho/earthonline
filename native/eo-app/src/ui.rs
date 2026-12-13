@@ -848,6 +848,7 @@ impl Flags {
                 "--lawn-kinds" | "--no-lawn-kinds" => {}
                 "--lawn-photoreal" | "--no-lawn-photoreal" => {}
                 "--foliage-photoreal" | "--no-foliage-photoreal" => {}
+                "--corridor-grass" | "--no-corridor-grass" => {}
                 "--optics-pbr" | "--no-optics-pbr" => {}
                 "--volumetric-clouds" => args.look.sky.volumetric_clouds = true,
                 "--no-volumetric-clouds" => args.look.sky.volumetric_clouds = false,
