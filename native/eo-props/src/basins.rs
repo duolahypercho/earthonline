@@ -159,8 +159,16 @@ pub fn entry_basins(w: &PropsWorld, e: &Entry, props: &[Prop], out: &mut Vec<Pro
         let market_grate = crate::market_street_props::enabled() && crate::market_street_props::is_market_corridor_entry(w, e);
         if (o.streetscape && is_commercial_grate_corridor(w, e, walk_surveyed)) || market_grate {
             let grate_d = 2.0 * crate::embarcadero_props::TREE_GRATE_RADIUS_M;
-            let sx = ((across * 0.92) / grate_d).clamp(0.45, 0.95) as f32;
-            let sz = ((along * 0.92) / grate_d).clamp(0.45, 0.95) as f32;
+            let (sx, sz) = if market_grate {
+                // Keep circular Market Street cast-iron tree grates 1:1 circular inside `street-tree-basin-sf`.
+                let s_circ = ((across.min(along) * 0.94) / grate_d).clamp(0.45, 0.95) as f32;
+                (s_circ, s_circ)
+            } else {
+                (
+                    ((across * 0.92) / grate_d).clamp(0.45, 0.95) as f32,
+                    ((along * 0.92) / grate_d).clamp(0.45, 0.95) as f32,
+                )
+            };
             out.push(Prop {
                 model: Model::EmbarcaderoTreeGrate,
                 pos: [cx, y + 0.004, cz],
@@ -170,5 +178,42 @@ pub fn entry_basins(w: &PropsWorld, e: &Entry, props: &[Prop], out: &mut Vec<Pro
                 live: Live::None,
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn market_street_tree_grates_stay_circular_and_within_basin_standard() {
+        let paths = eo_data::DataPaths::discover().expect("repo root");
+        let w = crate::load_world(&paths).expect("props world");
+        let e = w
+            .street
+            .plan
+            .entries
+            .iter()
+            .find(|e| crate::market_street_props::is_market_corridor_entry(&w, e) && e.walks[0] >= 2.5)
+            .expect("Market Street entry with sidewalk");
+        let fr = station_at(e, 0.5 * e.length, false);
+        let lat = e.half + w.street.o.curb_top_width + 0.95;
+        let x = fr.x + fr.nx * lat;
+        let z = fr.z + fr.nz * lat;
+        let tree = Prop {
+            model: Model::Tree,
+            pos: [x, w.ground(x, z), z],
+            yaw: 0.0,
+            scale: [1.0; 3],
+            variant: 0,
+            live: Live::None,
+        };
+        crate::market_street_props::set_enabled(Some(true));
+        let mut out = vec![];
+        entry_basins(&w, e, &[tree], &mut out);
+        crate::market_street_props::set_enabled(None);
+        let grate = out.iter().find(|p| p.model == Model::EmbarcaderoTreeGrate).expect("Market Street tree grate");
+        assert!((grate.scale[0] - grate.scale[2]).abs() < 1e-6, "circular grate must keep 1:1 x/z scale: {:?}", grate.scale);
+        assert!((0.45..=0.95).contains(&grate.scale[0]), "grate scale out of range: {:?}", grate.scale);
     }
 }
