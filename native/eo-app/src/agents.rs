@@ -5678,6 +5678,21 @@ mod tests {
 
     #[test]
     fn ferry_corridor_ribbon_and_ag_apron_have_zero_sunk_pedestrians() {
+        let _world = crate::play::world_lock();
+        struct Guard {
+            ferry: bool,
+            corridor: bool,
+        }
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                eo_landmarks::features::set_corridor_plaza_arch(self.corridor);
+                eo_landmarks::features::set_ferry_architecture(self.ferry);
+            }
+        }
+        let _guard = Guard {
+            ferry: eo_landmarks::features::ferry_architecture(),
+            corridor: eo_landmarks::features::corridor_plaza_arch(),
+        };
         eo_landmarks::features::set_ferry_architecture(true);
         eo_landmarks::features::set_corridor_plaza_arch(true);
         let paths = eo_data::DataPaths::discover().unwrap();
