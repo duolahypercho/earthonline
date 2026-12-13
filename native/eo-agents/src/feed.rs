@@ -579,6 +579,17 @@ impl VehicleFootprint {
 /// half a metre between shoulders, and a dense spot settles between that and
 /// the bodies' own breadth.
 pub const PERSONAL_RADIUS_M: f64 = 0.45;
+/// (`--people-space`) Minimum arm/elbow-clear spacing (m) between members of
+/// the same social group (`< GROUP_ABREAST_M = 0.75 m` so normal abreast pairs
+/// keep their exact formation, while compressed standing/turning pairs never
+/// clip elbows through a companion's torso).
+pub const PARTY_MIN_SPACE_M: f64 = 0.72;
+/// Minimum vertical headroom (m) required for a pedestrian to stand beneath an
+/// overhead walkable deck (`Decks`). Any walkable paving slab (`waterfront:quay-fill`,
+/// `plaza-paving`, `ferry-building:floor`) sitting within this height above
+/// lower terrain/verge buries the lower surface and lifts the walker cleanly
+/// onto its top so no pedestrian sinks knee- or waist-deep in solid concrete.
+pub const DECK_HEADROOM_M: f64 = 2.0;
 /// `keep_personal_space`'s relaxation passes a frame (Gauss-Seidel: each
 /// pair's correction applied at once, so a clump spreads in a few passes).
 const PERSONAL_ITERATIONS: usize = 8;
@@ -634,17 +645,18 @@ fn space_walkers(pos: &mut [[f64; 2]], party: &[u64], contacts: &CrowdContacts) 
                     let Some(list) = grid.get(&(gx, gz)) else { continue };
                     for &j in list {
                         let j = j as usize;
-                        if j <= i || same(i, j) {
+                        if j <= i {
                             continue;
                         }
+                        let min_gap = if same(i, j) { PARTY_MIN_SPACE_M } else { r2 };
                         let (dx, dz) = (pos[j][0] - pos[i][0], pos[j][1] - pos[i][1]);
                         let d = dx.hypot(dz);
-                        if d >= r2 {
+                        if d >= min_gap {
                             continue;
                         }
                         let (ux, uz) = if d > 1e-6 { (dx / d, dz / d) } else { let a = (i * 7 + j * 13) as f64; (a.cos(), a.sin()) };
                         let Some((wi, wj)) = contacts.shares(i, j) else { continue };
-                        let overlap = r2 - d;
+                        let overlap = min_gap - d;
                         pos[i][0] -= ux * overlap * wi;
                         pos[i][1] -= uz * overlap * wi;
                         pos[j][0] += ux * overlap * wj;
@@ -1256,8 +1268,16 @@ pub fn walker_y_parts(ground: &Ground, plazas: Option<&Plazas>, decks: Option<&D
         None if matches!(ground, Ground::Street(sw) if has_surface_paving(sw)) => y + WALKER_STEP_M,
         None => f64::INFINITY,
     };
-    if let Some(top) = decks.and_then(|d| d.support(x, z, ceiling)) {
-        y = y.max(top);
+    if let Some(d) = decks {
+        if let Some(top) = d.support(x, z, ceiling) {
+            y = y.max(top);
+        }
+        // Never entomb a walker knee- or waist-deep beneath a solid at-grade landmark
+        // paving slab (quay-fill, plaza apron, forecourt floor) that sits within
+        // `DECK_HEADROOM_M` above buried terrain/verge; elevated bridges (`> 2.0 m`) stay overhead.
+        if let Some(top) = d.support(x, z, y + DECK_HEADROOM_M) {
+            y = y.max(top);
+        }
     }
     if let Some(walk) = bridge_walk {
         // A newly seen street walker can be underneath the bridge. A corridor
@@ -3625,5 +3645,58 @@ mod lamp_flag_tests {
         let arcade = Plazas::new(vec![vec![[0.0, 0.0], [20.0, 0.0], [20.0, 4.0], [0.0, 4.0]]]);
         assert!(arcade.contains(10.0, 2.0));
         assert!(!arcade.contains(10.0, 8.0));
+    }
+
+    #[test]
+    fn at_grade_landmark_deck_never_entombs_walker_below_headroom() {
+        // An at-grade quay-fill apron at y = +0.65 m above y = 0 ground (e.g. Agriculture Bldg
+        // apron over a buried verge) has no human headroom underneath and must lift the walker
+        // onto y = 0.65 even when entering with a lower `previous` height.
+        let quay = Decks::new(vec![
+            [[0.0, 0.65, 0.0], [10.0, 0.65, 0.0], [10.0, 0.65, 10.0]],
+            [[0.0, 0.65, 0.0], [10.0, 0.65, 10.0], [0.0, 0.65, 10.0]],
+        ]);
+        let y_lifted = walker_y_parts(&Ground::Flat, None, Some(&quay), None, 5.0, 5.0, Some(([4.9, 5.0], 0.0)));
+        assert!((y_lifted - 0.65).abs() < 1e-4, "at-grade 0.65 m apron must lift walker onto slab, got {y_lifted}");
+
+        // An overhead bridge deck at y = +4.0 m (> DECK_HEADROOM_M = 2.0 m) leaves full headroom
+        // and keeps a walker on the lower street level underneath.
+        let bridge = Decks::new(vec![
+            [[0.0, 4.0, 0.0], [10.0, 4.0, 0.0], [10.0, 4.0, 10.0]],
+            [[0.0, 4.0, 0.0], [10.0, 4.0, 10.0], [0.0, 4.0, 10.0]],
+        ]);
+        let y_under = walker_y_parts(&Ground::Flat, None, Some(&bridge), None, 5.0, 5.0, Some(([4.9, 5.0], 0.0)));
+        assert!((y_under - 0.0).abs() < 1e-4, "overhead 4.0 m bridge must keep lower walker underneath, got {y_under}");
+    }
+
+    #[test]
+    fn same_party_idle_spacing_enforces_elbow_clearance_without_disturbing_abreast_pairs() {
+        // Normal 0.75 m abreast pair stays untouched.
+        let mut abreast = vec![[0.0, 0.0], [0.75, 0.0]];
+        keep_personal_space_with(&mut abreast, &[9, 9]);
+        assert_eq!(abreast, vec![[0.0, 0.0], [0.75, 0.0]]);
+
+        // Compressed 0.45 m same-party standing pair expands to >= PARTY_MIN_SPACE_M (0.72 m)
+        // so hands-on-hips elbows never clip through a companion's torso.
+        let mut pinched = vec![[0.0, 0.0], [0.45, 0.0]];
+        keep_personal_space_with(&mut pinched, &[9, 9]);
+        let gap = (pinched[1][0] - pinched[0][0]).hypot(pinched[1][1] - pinched[0][1]);
+        assert!(gap >= PARTY_MIN_SPACE_M - 1e-6, "pinched party pair must expand to >= {PARTY_MIN_SPACE_M} m, got {gap:.3}");
+    }
+
+    #[test]
+    fn ambient_street_standing_families_never_pick_benchless_sit_or_crouch() {
+        use crate::motion::{Family, standing_family};
+        for id in 0..512u32 {
+            for activity in 0..=6u16 {
+                for flags in [0u32, eo_sim::output::FLAG_KERB_WAIT as u32] {
+                    let fam = standing_family(activity, flags, id);
+                    assert!(
+                        matches!(fam, Family::Idle | Family::Wait | Family::Talk | Family::Listen | Family::Call | Family::Text),
+                        "ambient walker id={id} activity={activity} picked non-standing family {fam:?}"
+                    );
+                }
+            }
+        }
     }
 }
