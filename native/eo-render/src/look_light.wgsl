@@ -2906,16 +2906,16 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
     if (SF_GLASS_RT && glass && !kitchen && !(SF_HOUSE && room_enclosure > 0.5) && abs(ng.y) < 0.72 && rough <= 0.20) {
         // Double-pane insulated glazing unit (IGU) multi-interface Fresnel: `2R / (1 + R)` gives
         // physical ~18-32% oblique reflectance on residential/storefront panes and 30-45% on coated office glass.
-        let r1_g = f0 + (vec3<f32>(1.0) - f0) * pow(1.0 - max(dot(n, v), 1e-3), 4.0);
-        let igu_f = (2.0 * r1_g) / (vec3<f32>(1.0) + r1_g);
+        let r1_g = glass_schlick3(f0, max(dot(n, v), 1e-3), 4.0);
+        let igu_f = glass_igu3(r1_g);
         lk_rt_n = n;
-        lk_rt_fss = max(fss, igu_f) * mix(0.86, 1.0, spec_occ);
+        lk_rt_fss = max(fss, igu_f) * glass_trace_occ(spec_occ);
         lk_rt_is_glass = true;
 // sf:WINDOW_GLASS+
         // (`--window-glass`, rooms.wgsl `wg_single`, `wg_film`) a home's single glazing (two faces of
         // F0 0.04, Schlick) in place of the sealed unit, and the old glass's film
-        let wg_r1 = 0.04 + 0.96 * pow(1.0 - max(dot(n, v), 1e-3), 4.0);
-        let wg_sg = (2.0 * wg_r1) / (1.0 + wg_r1) * mix(0.86, 1.0, spec_occ);
+        let wg_r1 = glass_schlick(0.04, max(dot(n, v), 1e-3), 4.0);
+        let wg_sg = glass_igu(wg_r1) * glass_trace_occ(spec_occ);
         lk_rt_fss = mix(lk_rt_fss, min(lk_rt_fss, vec3<f32>(wg_sg)), wg_single) * (1.0 - WG_FILM_REFL * wg_dirt);
 // sf:end
     }
@@ -3194,7 +3194,7 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
         let lf0 = select(vec3<f32>(0.18, 0.20, 0.21), vec3<f32>(0.135, 0.148, 0.158), SF_PHOTOREAL);
         let lfres = lf0 + (vec3<f32>(1.0) - lf0) * pow(1.0 - lnv, 3.6);
         lk_rt_rough = min(rough, 0.035);
-        lk_rt_fss = lfres * mix(0.86, 1.0, spec_occ);
+        lk_rt_fss = lfres * glass_trace_occ(spec_occ);
         lk_rt_n = ln_g;
         lk_rt_is_glass = true;
 // sf:PHOTOREAL_CITY+
@@ -3217,7 +3217,7 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
 // sf:end
     } else if (SF_GLASS_RT && !lk_rt_is_glass && !aaa_bldg_on && lm_glaze > 0.35 && rough <= 0.14 && abs(ng.y) < 0.72) {
         lk_rt_n = n;
-        lk_rt_fss = fss * mix(0.86, 1.0, spec_occ);
+        lk_rt_fss = fss * glass_trace_occ(spec_occ);
         lk_rt_is_glass = true;
     }
 // sf:INTERIOR_VOLUMES+
@@ -3635,7 +3635,7 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
 // sf:end
     }
     if (glass) {
-        let fv = 0.04 + 0.96 * pow(1.0 - nv, 5.0);
+        let fv = glass_schlick(0.04, nv, 5.0);
         alpha = mix(alpha, 1.0, fv);
         if (SF_GLASS_RT && (m.flags & F_BLEND) != 0u && !kitchen && (m.flags & F_THIN_GLASS) == 0u) {
             // (`--glass-rt`) Physically conserved Fresnel reflection + background transmission under

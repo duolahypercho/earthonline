@@ -182,10 +182,7 @@ fn fb_glass_sky(n: vec3<f32>, v: vec3<f32>, f0: vec3<f32>, cov: f32) -> vec3<f32
     if (cov <= 0.0) {
         return vec3<f32>(0.0);
     }
-    let nv = max(dot(n, v), 1e-3);
-    let fres = pow(1.0 - nv, 5.0);
-    let f = f0 + (vec3<f32>(1.0) - f0) * fres;
-    let extra = max(f - vec3<f32>(0.04 + 0.96 * fres), vec3<f32>(0.0));
+    let extra = glass_far_extra(f0, max(dot(n, v), 1e-3));
     let r = reflect(-v, n);
     // One sky read where only one side of the horizon shows (most pixels), two in the band between.
     let w = smoothstep(-0.02, 0.2, -r.y);

@@ -184,7 +184,7 @@ fn ag_rt_coat(orig: vec3<f32>, sky: vec3<f32>) -> vec3<f32> {
 // (look.rs `BLEND_GLASS_RT_HOOK`), the open sky `sky` (the layer's own along its reflection,
 // before the volume's occlusion) for the share of it that was sky.
 fn ag_rt_base(orig: vec3<f32>, sky: vec3<f32>, rough: f32, fss: vec3<f32>, so: f32) -> vec3<f32> {
-    let occ = mix(0.86, 1.0, so);
+    let occ = glass_trace_occ(so);
     if (ag_rt_mode == 1u) {
         return mix(orig, (ag_rt_base_map.rgb + sky * ag_rt_base_map.a) * fss * occ, ag_rt_w);
     }
