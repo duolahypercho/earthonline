@@ -617,6 +617,9 @@ pub struct Switches {
     pbr_soft_given: bool,
     pbr_ao_off: bool,
     pbr_foliage_off: bool,
+    // (`--ground-contact-blend` / `--no-ground-contact-blend`) the scanned rock's foot blended into the
+    // soil or lawn it stands on (eo-render ground_contact.rs; opt-in, off in all tiers).
+    ground_contact_blend: Option<bool>,
     // (`--kit-scan-gaps` / `--no-kit-scan-gaps`, SU2) kit finishes with no scan take their kind's scan class (eo-render cc0.rs; opt-in).
     kit_scan_gaps: Option<bool>,
     subway_seen: bool,
@@ -1200,6 +1203,10 @@ impl Switches {
             }
             "--ms-ggx" | "--no-ms-ggx" => {
                 self.ms_ggx = Some(flag == "--ms-ggx");
+                0
+            }
+            "--ground-contact-blend" | "--no-ground-contact-blend" => {
+                self.ground_contact_blend = Some(flag == "--ground-contact-blend");
                 0
             }
             "--kit-scan-gaps" | "--no-kit-scan-gaps" => {
@@ -2028,6 +2035,7 @@ impl Switches {
             }
         }
         a.look.ms_ggx = self.ms_ggx.unwrap_or(false); // (`--ms-ggx`) opt-in on every tier and the play look
+        a.look.ground_contact_blend = self.ground_contact_blend.unwrap_or(false); // (`--ground-contact-blend`) opt-in on every tier and the play look
         a.look.kit_scan_gaps = self.kit_scan_gaps.unwrap_or(false); // (`--kit-scan-gaps`) opt-in on every tier and the play look
         a.structures = self.structures.unwrap_or(false).then(|| eo_structures::StructureOptions { tunnels: self.tunnels.unwrap_or(false) });
         // (`--npc-hero`, `--player-dna`, `--portrait-dof`, granular `--people-*` / `--hero-probe`)
@@ -2139,6 +2147,7 @@ pub fn lighting_json(args: &Args) -> serde_json::Value {
         m.insert("global_patina".into(), args.look.global_patina.into());
         m.insert("ms_ggx".into(), args.look.ms_ggx.into());
         m.insert("pbr_features".into(), args.look.pbr.0.into());
+        m.insert("ground_contact_blend".into(), args.look.ground_contact_blend.into());
         m.insert("kit_scan_gaps".into(), args.look.kit_scan_gaps.into());
         m.insert("taa".into(), args.look.sky.taa.into());
         m.insert("tsr".into(), args.look.sky.tsr.into());
@@ -2969,6 +2978,21 @@ mod tests {
         assert!(!parse(&["--ms-ggx", "--no-ms-ggx"]).look.ms_ggx);
         assert!(parse(&["--no-ms-ggx", "--ms-ggx"]).look.ms_ggx);
         assert_eq!(lighting_json(&parse(&["--play-look", "--ms-ggx"]))["ms_ggx"], true);
+    }
+
+    /// (`--ground-contact-blend`) off on every tier and the play look; the switch and its `--no-`
+    /// form parse, the last wins, and `--connect` takes both.
+    #[test]
+    fn ground_contact_blend_is_opt_in() {
+        for line in [&[][..], &["--quality", "hyper"], &["--play-look"], &["--play-look", "--quality", "hyper"]] {
+            assert!(!parse(line).look.ground_contact_blend, "{line:?}");
+        }
+        assert!(parse(&["--play-look", "--ground-contact-blend"]).look.ground_contact_blend);
+        assert!(!parse(&["--ground-contact-blend", "--no-ground-contact-blend"]).look.ground_contact_blend);
+        assert!(parse(&["--no-ground-contact-blend", "--ground-contact-blend"]).look.ground_contact_blend);
+        assert_eq!(lighting_json(&parse(&["--play-look", "--ground-contact-blend"]))["ground_contact_blend"], true);
+        assert_eq!(lighting_json(&parse(&["--play-look"]))["ground_contact_blend"], false);
+        assert!(crate::net::parse_connect_for_test(&["--connect", "local", "--ground-contact-blend", "--no-ground-contact-blend"].map(String::from)).is_ok());
     }
 
     /// (`--kit-scan-gaps`, SU2) off on every tier and the play look; the last of the pair wins.

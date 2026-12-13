@@ -1961,6 +1961,7 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --gltf-materials     Import and shade glTF material extensions (opt-in, --no-gltf-materials resets)\n\
     --rough-diffuse      Oren-Nayar diffuse response under sunlight (opt-in, --no-rough-diffuse resets)\n\
     --ms-ggx             The GGX lobe's multiple-scattering term (Turquin 2019; SU1; opt-in; --no-ms-ggx: off)\n\
+    --ground-contact-blend  Scanned rock's foot blended into the soil or lawn it stands on: ground tone, splashed soil, damp band (opt-in; --no-ground-contact-blend: off)\n\
     --slab-pours         Walk slabs poured in lot-long runs, their tones from photographs of SF walks (SU3; opt-in; --no-slab-pours: off)\n\
     --lane-wear          Green lanes' tyre marks and road relief measured from a photograph of Valencia St (SU4; opt-in; --no-lane-wear: off)\n\
     --walk-chroma        Walk concrete's colour measured against white paint on SF photographs, needs --photo-tonemap (SU1; opt-in; --no-walk-chroma: off)\n\
