@@ -444,6 +444,7 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             "--lawn-kinds" | "--no-lawn-kinds" => {}
             "--lawn-photoreal" | "--no-lawn-photoreal" => {}
             "--foliage-photoreal" | "--no-foliage-photoreal" => {}
+            "--corridor-grass" | "--no-corridor-grass" => {}
             "--optics-pbr" | "--no-optics-pbr" => {} // applied at startup in net::intercept
             "--anamorphic-lens" => a.look.sky.cam_bits |= eo_render::cine_post::CAM_BIT_ANAMORPHIC,
             "--no-anamorphic-lens" => a.look.sky.cam_bits &= !eo_render::cine_post::CAM_BIT_ANAMORPHIC,

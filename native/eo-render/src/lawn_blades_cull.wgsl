@@ -668,7 +668,7 @@ fn cull(@builtin(global_invocation_id) id: vec3<u32>) {
                 wall_foot = true;
                 wall_k = wall_edge * mix(0.45, 1.0, clump_k);
                 edge_lean = e_dir * wall_k;
-                let wall_h = mix(1.30, 2.02, clump_k) * mix(0.92, 1.18, h3);
+                let wall_h = mix(1.30, select(2.02, 2.18, LB_CORRIDOR_GRASS), clump_k) * mix(0.92, 1.18, h3);
                 h_boost = max(h_boost, mix(1.0, wall_h, wall_edge));
                 lush_ring = max(lush_ring, mix(0.55, 0.96, clump_k) * wall_edge);
             } else {
@@ -758,6 +758,16 @@ fn cull(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     wear_h_mul *= grass_height(lb_growth, shelter);
 // sf:end
+    if (LB_CORRIDOR_GRASS) {
+        // Multi-height California coastal hillside turf (Russian Hill, Telegraph Hill):
+        // gently expands organic clump height contrast on sloped banks while leaving flat lawns even.
+        let hill_slope = smoothstep(0.985, 0.78, n.y);
+        if (hill_slope > 0.01) {
+            let hill_clump = lb_noise2(vec2<f32>(wx, wz) / 1.45 + vec2<f32>(4.7, 9.2)) * 0.58
+                + lb_noise2(vec2<f32>(wx, wz) / 0.44 + vec2<f32>(12.3, 2.8)) * 0.42;
+            h_boost = h_boost * mix(1.0, mix(0.88, 1.42, hill_clump), hill_slope);
+        }
+    }
     // Living manicured park grass height (6..16 cm across open/trampled/lush/border zones),
     // tapering smoothly at lawn margins and across ring crossfades.
     let edge_k = select(

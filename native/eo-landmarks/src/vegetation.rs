@@ -2047,6 +2047,148 @@ pub fn plant_fine_with(x0: f64, z0: f64, x1: f64, z1: f64, site: &dyn Fn(f64, f6
     });
 }
 
+/// (`--corridor-grass`) Layered urban open-parcel ground cover across Market Street's
+/// surveyed vacant/unbuilt parcels (`in_market_vacant_parcel`): compacted earth/gravel
+/// micro-detail mats (`MEADOW_BARE`), curled dry thatch (`MEADOW_THATCH`), and curb/wall-
+/// hugging dry California grasses (`MEADOW_FESCUE`, `MEADOW_OATS`, `MEADOW_SEED_STALKS`).
+/// Strictly GPU-instanced botanical models, gated by `ground_cover::corridor_grass()`,
+/// with `O(1)` early return outside the surveyed Market Street parcels.
+///
+/// `site(x, z)` returns `Some((ground_y, grad, near_hardscape_edge))` only for open unpaved
+/// parcel ground clear of buildings, sidewalks, curbs, roadways, and mapped grass lawns.
+pub fn plant_corridor_vacant_ground(
+    x0: f64,
+    z0: f64,
+    x1: f64,
+    z1: f64,
+    site: &dyn Fn(f64, f64) -> Option<(f64, [f32; 2], bool)>,
+    day_of_year: f64,
+    out: &mut Vec<Plant>,
+) {
+    if !crate::ground_cover::corridor_grass() {
+        return;
+    }
+    let s = eo_data::groundscale::scale();
+    // Fast bbox reject against Market Street open/vacant parcels (raw x in 1730..2012, z in -1542..-1240).
+    if x1 < 1730.0 * s || x0 > 2012.0 * s || z1 < -1542.0 * s || z0 > -1240.0 * s {
+        return;
+    }
+    // Unwatered urban coastal lot dryness (0.56 in spring -> 0.84 in late summer/autumn).
+    let summer = smoothstep(95.0, 225.0, day_of_year) * (1.0 - smoothstep(295.0, 345.0, day_of_year));
+    let base_cured = 0.56 + 0.28 * summer;
+    let step = 1.15;
+    let ix0 = (x0 / step).floor() as i64;
+    let ix1 = (x1 / step).ceil() as i64;
+    let iz0 = (z0 / step).floor() as i64;
+    let iz1 = (z1 / step).ceil() as i64;
+    for iz in iz0..iz1 {
+        for ix in ix0..ix1 {
+            let x = (ix as f64 + 0.14 + 0.72 * hash(ix, iz, 701)) * step;
+            let z = (iz as f64 + 0.14 + 0.72 * hash(ix, iz, 702)) * step;
+            if x < x0 || x >= x1 || z < z0 || z >= z1 || !crate::ground_cover::in_market_vacant_parcel(x, z) {
+                continue;
+            }
+            let Some((y, grad, near_edge)) = site(x, z) else { continue };
+            let colony = 0.62 * warped(x, z, 3.6, 709) + 0.38 * field(x, z, 1.7, 711);
+            let r = hash(ix, iz, 703);
+            let yaw = hash(ix, iz, 704) * std::f64::consts::TAU;
+            let rank = hash(ix, iz, 705) as f32;
+            let gain = 0.86 + 0.26 * hash(ix, iz, 706) as f32;
+            let cured = (base_cured + (hash(ix, iz, 707) - 0.5) * 0.18).clamp(0.42, 0.94);
+
+            if near_edge {
+                // Curb & building-wall seam: dense layered California dry grasses & thatch hugging the edge.
+                let kind = if r < 0.44 {
+                    MEADOW_FESCUE
+                } else if r < 0.72 {
+                    MEADOW_OATS
+                } else if r < 0.90 {
+                    MEADOW_THATCH
+                } else {
+                    MEADOW_BARE
+                };
+                let sc_xz = 0.58 + 0.34 * hash(ix, iz, 708) as f32;
+                let sc_y = sc_xz * (0.68 + 0.34 * hash(ix, iz, 712) as f32);
+                out.push(Plant {
+                    kind: Kind::Meadow(kind),
+                    pos: [x, y - GRASS_SINK_M * 0.75, z],
+                    yaw,
+                    scale: [sc_xz, sc_y, sc_xz],
+                    rank,
+                    tint: meadow_patch_tint(kind, cured, gain),
+                    grad,
+                    tip: TIP_NONE,
+                });
+                // Occasional slender coastal dry seed-stalks rising from taller curb-hugging clumps.
+                if (kind == MEADOW_FESCUE || kind == MEADOW_OATS) && hash(ix, iz, 713) < 0.24 {
+                    let k_st = crate::flora::MEADOW_SEED_STALKS;
+                    let ssc = 0.52 + 0.30 * hash(ix, iz, 714) as f32;
+                    out.push(Plant {
+                        kind: Kind::Meadow(k_st),
+                        pos: [x, y - GRASS_SINK_M * 0.75, z],
+                        yaw: hash(ix, iz, 715) * std::f64::consts::TAU,
+                        scale: [ssc, ssc * 0.85, ssc],
+                        rank,
+                        tint: meadow_patch_tint(k_st, (cured + 0.08).min(0.96), gain),
+                        grad,
+                        tip: TIP_NONE,
+                    });
+                }
+            } else if colony > 0.56 {
+                // Cohesive interior California dry-grass / coastal weed colony core.
+                let kind = if r < 0.46 {
+                    MEADOW_FESCUE
+                } else if r < 0.74 {
+                    MEADOW_THATCH
+                } else {
+                    MEADOW_OATS
+                };
+                let sc_xz = 0.54 + 0.36 * hash(ix, iz, 708) as f32;
+                let sc_y = sc_xz * (0.58 + 0.32 * hash(ix, iz, 712) as f32);
+                out.push(Plant {
+                    kind: Kind::Meadow(kind),
+                    pos: [x, y - GRASS_SINK_M * 0.75, z],
+                    yaw,
+                    scale: [sc_xz, sc_y, sc_xz],
+                    rank,
+                    tint: meadow_patch_tint(kind, cured, gain),
+                    grad,
+                    tip: TIP_NONE,
+                });
+            } else if colony > 0.34 {
+                // Transition apron: low curled dry thatch & compacted gravel/earth patches.
+                if r < 0.72 {
+                    let kind = if r < 0.40 { MEADOW_THATCH } else { MEADOW_BARE };
+                    let sc = 0.62 + 0.38 * hash(ix, iz, 708) as f32;
+                    out.push(Plant {
+                        kind: Kind::Meadow(kind),
+                        pos: [x, y - GRASS_SINK_M * 0.75, z],
+                        yaw,
+                        scale: [sc, sc * 0.72, sc],
+                        rank,
+                        tint: meadow_patch_tint(kind, (cured + 0.10).min(0.96), gain * 0.94),
+                        grad,
+                        tip: TIP_NONE,
+                    });
+                }
+            } else if r < 0.42 {
+                // Compacted earth/gravel interior lanes: low bare-earth pebble/soil micro-detail.
+                let sc = 0.58 + 0.36 * hash(ix, iz, 708) as f32;
+                out.push(Plant {
+                    kind: Kind::Meadow(MEADOW_BARE),
+                    pos: [x, y - GRASS_SINK_M * 0.75, z],
+                    yaw,
+                    scale: [sc, sc * 0.65, sc],
+                    rank,
+                    tint: meadow_patch_tint(MEADOW_BARE, (cured + 0.12).min(0.96), gain * 0.92),
+                    grad,
+                    tip: TIP_NONE,
+                });
+            }
+        }
+    }
+}
+
 /// The meadow patch types (`Kind::Meadow`), in the render models' order
 /// (eo-render props_lib2/vegetation_models.rs `V_MEADOW`). Each patch is a
 /// matted mat of dead thatch and short sward about 1.6 m across (the cells are
@@ -3570,6 +3712,39 @@ mod tests {
                 assert!(p.pos[0] >= SHRUB_CLEARANCE_M - 1e-9, "fine shrub too close to hardscape: kind={:?} x={}", p.kind, p.pos[0]);
             }
         }
+    }
+
+    #[test]
+    fn corridor_vacant_ground_populates_market_parcel_and_respects_kill_switch() {
+        let s = eo_data::groundscale::scale();
+        let (x0, z0) = (1750.0 * s, -1500.0 * s);
+        let (x1, z1) = (1800.0 * s, -1450.0 * s);
+        let open_site = |x: f64, z: f64| -> Option<(f64, [f32; 2], bool)> {
+            let near_edge = (x - x0).abs() < 2.0 || (z - z0).abs() < 2.0;
+            Some((12.0, [0.0, 0.0], near_edge))
+        };
+
+        let mut off = Vec::new();
+        crate::ground_cover::with_corridor_grass(false, || {
+            plant_corridor_vacant_ground(x0, z0, x1, z1, &open_site, 180.0, &mut off);
+        });
+        assert!(off.is_empty(), "corridor_grass OFF must emit zero vacant-ground plants");
+
+        let mut on = Vec::new();
+        crate::ground_cover::with_corridor_grass(true, || {
+            plant_corridor_vacant_ground(x0, z0, x1, z1, &open_site, 180.0, &mut on);
+        });
+        assert!(on.len() >= 100, "expected rich Market St vacant-parcel ground cover, got {}", on.len());
+        assert!(
+            on.iter().all(|p| matches!(p.kind, Kind::Meadow(_))),
+            "vacant-parcel ground cover must use GPU-instanced Kind::Meadow models only"
+        );
+        // Non-corridor cell emits nothing even when ON.
+        let mut far = Vec::new();
+        crate::ground_cover::with_corridor_grass(true, || {
+            plant_corridor_vacant_ground(0.0, 0.0, 64.0 * s, 64.0 * s, &open_site, 180.0, &mut far);
+        });
+        assert!(far.is_empty(), "non-corridor cells must stay untouched");
     }
 
 }

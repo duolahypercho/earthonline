@@ -2820,8 +2820,42 @@ fn cook_fine(world: &PropsWorld, veg: Option<&vegetation::VegGround>, key: Key) 
     if let Some(v) = veg.filter(|v| v.switches.ground_cover) {
         let c = vegetation::FINE_CELL_M;
         let (x0, z0) = (key.0 as f64 * c, key.1 as f64 * c);
+        let day = eo_look::sun::day_of_year();
         let mut plants = vec![];
-        eo_landmarks::vegetation::plant_fine_with(x0, z0, x0 + c, z0 + c, &|x, z| v.site(x, z), eo_look::sun::day_of_year(), v.switches, &v.extra(), &mut plants);
+        eo_landmarks::vegetation::plant_fine_with(x0, z0, x0 + c, z0 + c, &|x, z| v.site(x, z), day, v.switches, &v.extra(), &mut plants);
+        if eo_landmarks::ground_cover::corridor_grass() {
+            let cover = eo_landmarks::ground_cover::installed();
+            let sw = &world.street;
+            let vacant_site = |x: f64, z: f64| -> Option<(f64, [f32; 2], bool)> {
+                if sw.buildings.contains(x, z)
+                    || sw.paved_at(x, z).is_some()
+                    || eo_props::embarcadero_props::in_ferry_plaza_exclusion(x, z)
+                {
+                    return None;
+                }
+                if cover.is_some_and(|gc| gc.tone_name_at(x, z).is_some_and(|t| matches!(t, "grass" | "water" | "court" | "playSurface"))) {
+                    return None;
+                }
+                // Keep 0.36 m clearance from paved sidewalks/curbs/roadways and buildings.
+                for (dx, dz) in [(0.36, 0.0), (-0.36, 0.0), (0.0, 0.36), (0.0, -0.36)] {
+                    if sw.paved_at(x + dx, z + dz).is_some() || sw.buildings.contains(x + dx, z + dz) {
+                        return None;
+                    }
+                }
+                let y = world.ground(x, z);
+                if !y.is_finite() || y <= eo_water::SEA_LEVEL_Y + 0.5 {
+                    return None;
+                }
+                let d = 0.4;
+                let gx = ((world.ground(x + d, z) - world.ground(x - d, z)) / (2.0 * d)).clamp(-0.5, 0.5) as f32;
+                let gz = ((world.ground(x, z + d) - world.ground(x, z - d)) / (2.0 * d)).clamp(-0.5, 0.5) as f32;
+                let near_edge = [(1.15, 0.0), (-1.15, 0.0), (0.0, 1.15), (0.0, -1.15), (0.85, 0.85), (-0.85, 0.85), (0.85, -0.85), (-0.85, -0.85)]
+                    .into_iter()
+                    .any(|(dx, dz)| sw.paved_at(x + dx, z + dz).is_some() || sw.buildings.contains(x + dx, z + dz));
+                Some((y, [gx, gz], near_edge))
+            };
+            eo_landmarks::vegetation::plant_corridor_vacant_ground(x0, z0, x0 + c, z0 + c, &vacant_site, day, &mut plants);
+        }
         if eo_landmarks::palace::garden() {
             v.palace_verge(x0, z0, c, &mut plants);
         }

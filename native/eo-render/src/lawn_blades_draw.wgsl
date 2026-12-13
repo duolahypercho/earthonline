@@ -234,7 +234,12 @@ fn lawn_vs(
     let flow_vec = (lay - up * dot(up, lay)) * (2.0 * growth.z - 1.0);
 // sf:end
     let wind_t = skyu.wet.w;
-    let wind_wave = sin(wind_t * 2.1 + dot(p, vec2<f32>(0.42, 0.29)) + s0 * 2.0) * 0.015;
+    var wind_wave = sin(wind_t * 2.1 + dot(p, vec2<f32>(0.42, 0.29)) + s0 * 2.0) * 0.015;
+    if (LB_CORRIDOR_GRASS) {
+        // Traveling coastal hillside breeze gust (frozen cleanly in --shots when wind_t is static).
+        let gust = sin(wind_t * 1.45 + dot(p, vec2<f32>(0.21, 0.29))) * cos(wind_t * 0.72 + dot(p, vec2<f32>(-0.16, 0.24)));
+        wind_wave = wind_wave + gust * (0.012 + 0.016 * smoothstep(0.985, 0.76, n_terr.y));
+    }
 
     // Varied organic clump splay (high radial splay + soft wind sweep -> zero uniform diagonal comb ticks).
     var raw_lean = off_dir * 0.84 + flow_vec * 0.38;
@@ -295,7 +300,8 @@ fn lawn_vs(
             let w_dir2 = edge_lean / max(edge_w, 1e-4);
             let w_tan2 = vec2<f32>(-w_dir2.y, w_dir2.x);
             let tan_sign = select(-1.0, 1.0, s0 >= 0.5);
-            let w_lean2 = normalize(w_tan2 * (tan_sign * mix(0.65, 1.0, s1)) + w_dir2 * mix(-0.35, 0.24, s2));
+            let wall_push = select(mix(-0.35, 0.24, s2), mix(-0.48, 0.04, s2), LB_CORRIDOR_GRASS);
+            let w_lean2 = normalize(w_tan2 * (tan_sign * mix(0.65, 1.0, s1)) + w_dir2 * wall_push);
             let w_lean3 = normalize(vec3<f32>(w_lean2.x, 0.10, w_lean2.y));
             raw_lean = mix(raw_lean, w_lean3, wall_k * 0.78);
         }
@@ -341,7 +347,8 @@ fn lawn_vs(
         let h_clump = 0.25 + tuft_sp * 0.50;
 // sf:end
         let h_var = mix(0.72, 1.38, h_clump) * mix(1.16, 0.80, crown_r * crown_r);
-        h = tuft_h * h_var * mix(0.84, 1.18, s2) * mix(1.0, 0.74, dry_k);
+        let hill_k = select(0.0, smoothstep(0.985, 0.76, n_terr.y), LB_CORRIDOR_GRASS);
+        h = tuft_h * h_var * mix(0.84, 1.18, s2) * mix(1.0, mix(0.84, 1.30, s2), hill_k) * mix(1.0, 0.74, dry_k);
         // Natural lush turf blade width tapering cleanly to fine tips; widens subtly with distance.
         let near_w_mul = mix(0.96, 1.24, fade_far);
         half_w = half_w * mix(0.96, 1.22, s0) * near_w_mul * (1.0 + 0.28 * flush_edge_w + 0.20 * wall_k);
@@ -406,7 +413,9 @@ fn lawn_vs(
             let leaf_drift = tuft.leaf_drift;
             let med_leaf_gate = select(1.0, select(0.16, 0.70, flush_edge_w > 0.08 || lush_ring > 0.34), is_med_vs);
             let leaf_site = clamp(
-                flush_edge_w * 0.95 + wall_k * 0.45 + smoothstep(0.18, 0.56, lush_ring) * 0.72 + wear_thin * 0.55 + wear_bare * 0.65,
+                flush_edge_w * select(0.95, 1.32, LB_CORRIDOR_GRASS)
+                    + wall_k * select(0.45, 0.96, LB_CORRIDOR_GRASS)
+                    + smoothstep(0.18, 0.56, lush_ring) * 0.72 + wear_thin * 0.55 + wear_bare * 0.65,
                 0.0,
                 1.35,
             ) * (0.45 + 0.65 * leaf_drift) * med_leaf_gate;
@@ -979,6 +988,14 @@ fn lb_shade(in: LbOut, front: bool) -> vec4<f32> {
             tip_tint = mix(tt_ov, mix(tt_sh, tt_su, s_vis), sun_contrast_pr);
         }
         alb = alb * mix(root_tint, tip_tint, smoothstep(0.0, 0.86, t_v));
+        if (LB_CORRIDOR_GRASS) {
+            // Multi-tone California coastal lawn variation: deep shaded humus-olive root base,
+            // olive-sage mid-blades, and sun-warmed straw tips on coastal hillside turf.
+            let cg_hill = smoothstep(0.985, 0.78, n_terr.y);
+            let cg_base = mix(vec3<f32>(0.74, 0.76, 0.58), vec3<f32>(1.0), smoothstep(0.0, 0.34, t_v));
+            let cg_tip = mix(vec3<f32>(1.0), vec3<f32>(1.16, 1.10, 0.76), smoothstep(0.58, 0.98, t_v) * (0.35 + 0.65 * cg_hill) * s_vis * sun_contrast_pr);
+            alb = alb * mix(vec3<f32>(1.0), cg_base, 0.48 + 0.34 * cg_hill) * cg_tip;
+        }
 
         // Individual blade diversity & Stage 5 botanical kinds (scaled by local base luminance so
         // straw/thatch blades match the terrain material 1:1 under both fair sun and overcast):
@@ -1127,11 +1144,20 @@ fn lb_shade(in: LbOut, front: bool) -> vec4<f32> {
             let tuft_occ = mix(mix(0.99, mix(sh_tuft_fl, su_tuft_fl, s_vis), sun_contrast_pr), 1.02, smoothstep(0.0, 0.52, crown_r * 0.48 + t_v * 0.82));
             let midrib_ao = 1.0 - mix(0.02, 0.05, sun_contrast_pr) * (1.0 - smoothstep(0.0, 0.28, abs(side_u)));
             // Subtle dark root-trim AO crease beneath overhanging flush-edge tufts & tight damp contact AO at vertical walls:
-            let lip_ao = 1.0 - flush_edge_w * 0.34 * (1.0 - smoothstep(0.0, 0.42, t_v));
-            let wall_ao = 1.0 - wall_k * 0.46 * (1.0 - smoothstep(0.0, 0.50, t_v));
+            let lip_ao = 1.0 - flush_edge_w * select(0.34, 0.44, LB_CORRIDOR_GRASS) * (1.0 - smoothstep(0.0, 0.42, t_v));
+            let wall_ao = 1.0 - wall_k * select(0.46, 0.54, LB_CORRIDOR_GRASS) * (1.0 - smoothstep(0.0, 0.50, t_v));
             let ao_near = clamp(ao_vert * tuft_occ * midrib_ao * trunk_ao * lip_ao * wall_ao, 0.24, 1.24);
             let ao_far = mix(mix(0.98, 0.92, sun_contrast_pr), mix(1.04, 1.10, sun_contrast_pr), smoothstep(0.0, 0.45, t_v));
             ao = mix(ao_near, ao_far, fade_far);
+            if (LB_CORRIDOR_GRASS) {
+                // Warm humus soil / bark-mulch root collar blend at curb & retaining-wall seams
+                // (eliminates sharp painted-green texture edge where sloped turf meets concrete).
+                let seam_m = max(flush_edge_w, wall_k);
+                if (seam_m > 0.04) {
+                    let root_mulch = (1.0 - smoothstep(0.0, 0.52, t_v)) * seam_m * 0.58;
+                    alb = mix(alb, vec3<f32>(blade_lum) * vec3<f32>(0.92, 0.70, 0.42), root_mulch);
+                }
+            }
             // Darker richer unmowed chlorophyll tone along vertical concrete retaining wall bases (`day_edge` Pin 3):
             if (wall_k > 0.01 && !is_straw_tuft && !is_seed_stalk_pr) {
                 let wall_tone = mix(vec3<f32>(0.54, 0.68, 0.52), vec3<f32>(0.68, 0.80, 0.62), smoothstep(0.15, 0.90, t_v));

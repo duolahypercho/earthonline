@@ -1249,6 +1249,7 @@ impl LawnBladesData {
 
         // (the tufts beside the sward) the grass the sward leaves
         let beside_sward = !tended && tufts_beside_sward();
+        let corridor_grass = !tended && eo_landmarks::ground_cover::corridor_grass();
         let is_mapped_park_lawn = |wx: f32, wz: f32| -> bool {
             match &park_cover {
                 // (the sward) the tended lawns and the park's surveyed open lawn (`--no-sward-park-map`: the tended only)
@@ -1256,6 +1257,17 @@ impl LawnBladesData {
                 Some(c) => c.tone_name_at(wx as f64, wz as f64) == Some("grass") && !(beside_sward && c.sward_lawn_at(wx as f64, wz as f64)),
                 None => true,
             }
+        };
+        // (`--corridor-grass`) Unmapped green hillside/verge turf inside the four surveyed SF
+        // focus corridors (e.g. Russian Hill slopes north of Lombard, Filbert Steps terraces):
+        // only activates genuinely green terrain vertices (`lw > 0.14`) and never overrides a
+        // mapped non-grass tone (`wornDirt`, `bareEarth`, `court`, `sand`, `water`).
+        let is_corridor_hill_turf = |wx: f32, wz: f32, lw: f32, y: f32| -> bool {
+            corridor_grass
+                && lw > 0.14
+                && y > eo_data::SEA_LEVEL_Y as f32 + 0.5
+                && eo_landmarks::ground_cover::in_corridor_turf_zone(wx as f64, wz as f64)
+                && !park_cover.is_some_and(|c| c.tone_name_at(wx as f64, wz as f64).is_some_and(|t| t != "grass"))
         };
         // (`tended`) the mask at a chunk's 33 x 33 vertices from (x0, z0) by `step`: corners first
         let mask_table = |x0: f32, z0: f32, step: f32| -> Vec<bool> {
@@ -1312,9 +1324,10 @@ impl LawnBladesData {
                     'scan: for j in 0..=8 {
                         for i in 0..=8 {
                             let v = tv[(gz0 + j) * CHUNK_SIDE + (gx0 + i)];
-                            if vertex_lawn_weight(v.color, v.pos[1]) > 0.12 {
+                            let v_lw = vertex_lawn_weight(v.color, v.pos[1]);
+                            if v_lw > 0.12 {
                                 has_green = true;
-                                if has_park_lawn || is_mapped_park_lawn(v.pos[0], v.pos[2]) {
+                                if has_park_lawn || is_mapped_park_lawn(v.pos[0], v.pos[2]) || is_corridor_hill_turf(v.pos[0], v.pos[2], v_lw, v.pos[1]) {
                                     has_park_lawn = true;
                                     break 'scan;
                                 }
@@ -1365,13 +1378,25 @@ impl LawnBladesData {
                     let sub_x0 = tv[gz0 * CHUNK_SIDE + gx0].pos[0];
                     let sub_z0 = tv[gz0 * CHUNK_SIDE + gx0].pos[2];
                     let table = if tended { mask_table(sub_x0, sub_z0, patch_step) } else { Vec::new() };
-                    let mapped_pr = if photoreal && park_cover.is_some() {
-                        let mut m = vec![false; CHUNK_VERTS];
+                    let mapped_pr = if (photoreal || corridor_grass) && park_cover.is_some() {
+                        let mut m = vec![0u8; CHUNK_VERTS]; // 0 none, 1 mapped park lawn, 2 corridor unmapped green hill
                         for lz in 0..CHUNK_SIDE {
+                            let cz = (lz / 4).min(7);
+                            let fv = (lz - cz * 4) as f32 * 0.25;
                             let wz = sub_z0 + lz as f32 * patch_step;
                             for lx in 0..CHUNK_SIDE {
+                                let cx = (lx / 4).min(7);
+                                let fu = (lx - cx * 4) as f32 * 0.25;
                                 let wx = sub_x0 + lx as f32 * patch_step;
-                                m[lz * CHUNK_SIDE + lx] = is_mapped_park_lawn(wx, wz);
+                                if is_mapped_park_lawn(wx, wz) {
+                                    m[lz * CHUNK_SIDE + lx] = 1;
+                                } else if corridor_grass {
+                                    let y = cell_tri(c_y[cz][cx], c_y[cz][cx + 1], c_y[cz + 1][cx], c_y[cz + 1][cx + 1], fu, fv);
+                                    let lw = cell_tri(c_lw[cz][cx], c_lw[cz][cx + 1], c_lw[cz + 1][cx], c_lw[cz + 1][cx + 1], fu, fv);
+                                    if is_corridor_hill_turf(wx, wz, lw, y) {
+                                        m[lz * CHUNK_SIDE + lx] = 2;
+                                    }
+                                }
                             }
                         }
                         m
@@ -1389,29 +1414,31 @@ impl LawnBladesData {
                             let wx = sub_x0 + lx as f32 * patch_step;
                             let y = cell_tri(c_y[cz][cx], c_y[cz][cx + 1], c_y[cz + 1][cx], c_y[cz + 1][cx + 1], fu, fv);
                             let mut lw = cell_tri(c_lw[cz][cx], c_lw[cz][cx + 1], c_lw[cz + 1][cx], c_lw[cz + 1][cx + 1], fu, fv);
-                            let mapped = if tended {
-                                table[lz * CHUNK_SIDE + lx]
+                            let kind = if tended {
+                                u8::from(table[lz * CHUNK_SIDE + lx])
                             } else if !mapped_pr.is_empty() {
                                 mapped_pr[lz * CHUNK_SIDE + lx]
                             } else {
-                                is_mapped_park_lawn(wx, wz)
+                                u8::from(is_mapped_park_lawn(wx, wz))
                             };
-                            if !mapped {
-                                // Under photoreal, keep green perimeter vertices within 1 fine step (2 m)
-                                // of mapped park lawn active (e.g. narrow median curbs where the park
-                                // polygon stops ~1.3 m short of the street curb; `mask` cuts the exact curb).
+                            if kind == 0 {
+                                // Under photoreal or corridor-grass, keep green perimeter vertices within 1 fine step (2 m)
+                                // of active lawn active (e.g. narrow median curbs or hillside borders; `mask` cuts the exact curb).
                                 let keep_border = !mapped_pr.is_empty()
                                     && lw > 0.06
                                     && y > eo_data::SEA_LEVEL_Y as f32 + 0.5
-                                    && ((lx > 0 && mapped_pr[lz * CHUNK_SIDE + (lx - 1)])
-                                        || (lx + 1 < CHUNK_SIDE && mapped_pr[lz * CHUNK_SIDE + (lx + 1)])
-                                        || (lz > 0 && mapped_pr[(lz - 1) * CHUNK_SIDE + lx])
-                                        || (lz + 1 < CHUNK_SIDE && mapped_pr[(lz + 1) * CHUNK_SIDE + lx]));
+                                    && ((lx > 0 && mapped_pr[lz * CHUNK_SIDE + (lx - 1)] != 0)
+                                        || (lx + 1 < CHUNK_SIDE && mapped_pr[lz * CHUNK_SIDE + (lx + 1)] != 0)
+                                        || (lz > 0 && mapped_pr[(lz - 1) * CHUNK_SIDE + lx] != 0)
+                                        || (lz + 1 < CHUNK_SIDE && mapped_pr[(lz + 1) * CHUNK_SIDE + lx] != 0));
                                 if keep_border {
                                     lw = lw.max(0.75);
                                 } else {
                                     lw = 0.0;
                                 }
+                            } else if kind == 2 {
+                                // Unmapped corridor green hillside: smoothly lift genuine green vertices without touching grey paving.
+                                lw = (lw * 1.45).min(0.95);
                             } else if park_cover.is_some() && y > eo_data::SEA_LEVEL_Y as f32 + 0.5 {
                                 // Keep mapped park lawn vertices active even right beside a darkened perimeter edge.
                                 lw = lw.max(0.85);
@@ -1443,41 +1470,57 @@ impl LawnBladesData {
                 chunks_map.contains_key(&(cx, cz)) || pv.iter().zip(&table).any(|(v, &m)| m && vertex_lawn_weight(v.color, v.pos[1]) > 0.12)
             } else {
                 chunks_map.contains_key(&(cx, cz))
-                    || pv.iter().any(|v| vertex_lawn_weight(v.color, v.pos[1]) > 0.12 && is_mapped_park_lawn(v.pos[0], v.pos[2]))
+                    || pv.iter().any(|v| {
+                        let lw = vertex_lawn_weight(v.color, v.pos[1]);
+                        lw > 0.12 && (is_mapped_park_lawn(v.pos[0], v.pos[2]) || is_corridor_hill_turf(v.pos[0], v.pos[2], lw, v.pos[1]))
+                    })
             };
             if !has_lawn {
                 continue;
             }
-            let mapped_pr = if photoreal && park_cover.is_some() {
-                pv.iter().map(|v| is_mapped_park_lawn(v.pos[0], v.pos[2])).collect::<Vec<bool>>()
+            let mapped_pr = if (photoreal || corridor_grass) && park_cover.is_some() {
+                pv.iter()
+                    .map(|v| {
+                        if is_mapped_park_lawn(v.pos[0], v.pos[2]) {
+                            1u8
+                        } else if corridor_grass {
+                            let lw = vertex_lawn_weight(v.color, v.pos[1]);
+                            u8::from(is_corridor_hill_turf(v.pos[0], v.pos[2], lw, v.pos[1])) * 2
+                        } else {
+                            0u8
+                        }
+                    })
+                    .collect::<Vec<u8>>()
             } else {
                 Vec::new()
             };
             let mut raw = [RawVert { y: 0.0, n: [0.0, 1.0, 0.0], has_n: false, lw: 0.0 }; CHUNK_VERTS];
             for (k, v) in pv.iter().enumerate() {
                 let mut lw = vertex_lawn_weight(v.color, v.pos[1]);
-                let mapped = if tended {
-                    table[k]
+                let kind = if tended {
+                    u8::from(table[k])
                 } else if !mapped_pr.is_empty() {
                     mapped_pr[k]
                 } else {
-                    is_mapped_park_lawn(v.pos[0], v.pos[2])
+                    u8::from(is_mapped_park_lawn(v.pos[0], v.pos[2]))
                 };
-                if !mapped {
+                if kind == 0 {
                     let lx = k % CHUNK_SIDE;
                     let lz = k / CHUNK_SIDE;
                     let keep_border = !mapped_pr.is_empty()
                         && lw > 0.06
                         && v.pos[1] > eo_data::SEA_LEVEL_Y as f32 + 0.5
-                        && ((lx > 0 && mapped_pr[lz * CHUNK_SIDE + (lx - 1)])
-                            || (lx + 1 < CHUNK_SIDE && mapped_pr[lz * CHUNK_SIDE + (lx + 1)])
-                            || (lz > 0 && mapped_pr[(lz - 1) * CHUNK_SIDE + lx])
-                            || (lz + 1 < CHUNK_SIDE && mapped_pr[(lz + 1) * CHUNK_SIDE + lx]));
+                        && ((lx > 0 && mapped_pr[lz * CHUNK_SIDE + (lx - 1)] != 0)
+                            || (lx + 1 < CHUNK_SIDE && mapped_pr[lz * CHUNK_SIDE + (lx + 1)] != 0)
+                            || (lz > 0 && mapped_pr[(lz - 1) * CHUNK_SIDE + lx] != 0)
+                            || (lz + 1 < CHUNK_SIDE && mapped_pr[(lz + 1) * CHUNK_SIDE + lx] != 0));
                     if keep_border {
                         lw = lw.max(0.75);
                     } else {
                         lw = 0.0;
                     }
+                } else if kind == 2 {
+                    lw = (lw * 1.45).min(0.95);
                 } else if park_cover.is_some() && v.pos[1] > eo_data::SEA_LEVEL_Y as f32 + 0.5 {
                     lw = lw.max(0.85);
                 }
@@ -1898,6 +1941,10 @@ fn photoreal_blades() -> bool {
     sward::lawn_photoreal_enabled() && (crate::look::shader_features().nature & crate::look::NATURE_TURF) != 0
 }
 
+fn corridor_grass_blades() -> bool {
+    eo_landmarks::ground_cover::corridor_grass() && (crate::look::shader_features().nature & crate::look::NATURE_TURF) != 0
+}
+
 // Culling computes root tint. Only the sward floor also samples this field while drawing.
 fn grass_compute_source() -> &'static str {
     if crate::look::shader_features().natural_grass { crate::wgsl!("grass_field.wgsl") } else { "" }
@@ -1905,9 +1952,10 @@ fn grass_compute_source() -> &'static str {
 
 fn cull_feature_consts() -> String {
     let photoreal = photoreal_blades();
+    let corridor_grass = corridor_grass_blades();
     let grass = grass_compute_source();
     let shared = crate::look::sf_select(crate::wgsl!("lawn_blades_shared.wgsl"));
-    format!("const LB_LAWN_PHOTOREAL: bool = {photoreal};\n{grass}{shared}")
+    format!("const LB_LAWN_PHOTOREAL: bool = {photoreal};\nconst LB_CORRIDOR_GRASS: bool = {corridor_grass};\n{grass}{shared}")
 }
 
 pub fn cull_plain_wgsl() -> String {
@@ -1960,7 +2008,12 @@ pub fn draw_wgsl() -> String {
         )
     })
     .replacen("const SF_REF_LOOKDEV: bool = true;", "const SF_REF_LOOKDEV: bool = false;", 1);
-    format!("{lighting}\n{}{}", crate::look::sf_select(crate::wgsl!("lawn_blades_shared.wgsl")), crate::look::sf_select(crate::wgsl!("lawn_blades_draw.wgsl")))
+    let corridor_grass = corridor_grass_blades();
+    format!(
+        "{lighting}\nconst LB_CORRIDOR_GRASS: bool = {corridor_grass};\n{}{}",
+        crate::look::sf_select(crate::wgsl!("lawn_blades_shared.wgsl")),
+        crate::look::sf_select(crate::wgsl!("lawn_blades_draw.wgsl"))
+    )
 }
 
 struct LawnMutableState {
@@ -3274,5 +3327,94 @@ fn sample_park(@builtin(global_invocation_id) id: vec3<u32>) {
         // Case 2 (x = 24.20, z = 12.0): true retaining wall with no steep Ground skirt MUST trigger wall_mask!
         let (m_wall, w_wall, _) = sample(24.20, 12.0);
         assert!(m_wall && w_wall, "elevated retaining wall without Ground skirt must set mask and wall_mask");
+    }
+
+    #[test]
+    fn corridor_grass_extracts_unmapped_russian_hill_turf_and_respects_kill_switch() {
+        let s = eo_data::groundscale::scale() as f32;
+        // Surveyed Russian Hill slope north of Lombard (unmapped in GroundCover):
+        // left half green hillside turf, right half grey concrete paving.
+        let x0 = 60.0 * s;
+        let z0 = -2720.0 * s;
+        let green = pack_rgba(74, 92, 56, 255);
+        let grey = pack_rgba(122, 122, 117, 255);
+        let mut verts = Vec::with_capacity(CHUNK_VERTS);
+        for z in 0..CHUNK_SIDE {
+            for x in 0..CHUNK_SIDE {
+                let wx = x0 + x as f32 * 8.0;
+                let wz = z0 + z as f32 * 8.0;
+                verts.push(Vertex {
+                    pos: [wx, 45.0 + (x as f32) * 0.4, wz],
+                    normal: eo_assets::glb::pack_normal(glam::Vec3::new(-0.22, 0.975, 0.0).normalize()),
+                    color: if x < 16 { green } else { grey },
+                });
+            }
+        }
+        let tile = GpuObject::new(ObjectKind::Terrain, [x0, 45.0, z0], [x0 + 256.0, 60.0, z0 + 256.0], 0, 0, 0);
+        let cover = eo_landmarks::ground_cover::GroundCover::new(&[], &[], &[]);
+
+        // Kill switch OFF: unmapped terrain yields zero chunks when a GroundCover is installed.
+        let off = eo_landmarks::ground_cover::with_corridor_grass(false, || {
+            sward::with_lawn_photoreal(true, || LawnBladesData::build_with(&[tile], &verts, &[], false, Some(&cover)))
+        });
+        assert!(off.is_none(), "corridor_grass OFF must leave unmapped Russian Hill terrain unchanged");
+
+        // Kill switch ON: green hillside vertices activate, while grey paving stays 0.
+        let on = eo_landmarks::ground_cover::with_corridor_grass(true, || {
+            sward::with_lawn_photoreal(true, || LawnBladesData::build_with(&[tile], &verts, &[], false, Some(&cover)))
+        })
+        .expect("corridor_grass ON must extract unmapped Russian Hill green hillside");
+        let active_verts = on.verts.iter().filter(|v| ((v.packed >> 24) & 0xff) > 40).count();
+        let zero_verts = on.verts.iter().filter(|v| ((v.packed >> 24) & 0xff) == 0).count();
+        assert!(active_verts > 200, "expected active hillside grass vertices, got {active_verts}");
+        assert!(zero_verts > 100, "grey concrete vertices must stay lw == 0, got {zero_verts}");
+
+        // Cache key changes when corridor_grass toggles.
+        let k_off = eo_landmarks::ground_cover::with_corridor_grass(false, || cache::key(&[tile], &verts, &[], false, Some(&cover)));
+        let k_on = eo_landmarks::ground_cover::with_corridor_grass(true, || cache::key(&[tile], &verts, &[], false, Some(&cover)));
+        assert_ne!(k_off, k_on, "cache key must isolate corridor_grass ON vs OFF");
+    }
+
+    #[test]
+    fn corridor_grass_shaders_validate_in_wgsl_and_msl() {
+        let mut features = crate::look::ShaderFeatures::NONE;
+        features.nature |= crate::look::NATURE_TURF;
+        for corridor in [false, true] {
+            for photoreal in [false, true] {
+                eo_landmarks::ground_cover::with_corridor_grass(corridor, || {
+                    sward::with_lawn_photoreal(photoreal, || {
+                        crate::look::with_shader_features(features, || {
+                            for (label, src) in [
+                                ("cull_plain", cull_plain_wgsl()),
+                                ("cull_hzb", cull_hzb_wgsl()),
+                                ("draw", draw_wgsl()),
+                            ] {
+                                let module = wgpu::naga::front::wgsl::parse_str(&src)
+                                    .unwrap_or_else(|e| panic!("{label} (corridor={corridor}, pr={photoreal}) WGSL parse: {}", e.emit_to_string(&src)));
+                                let info = wgpu::naga::valid::Validator::new(
+                                    wgpu::naga::valid::ValidationFlags::all(),
+                                    wgpu::naga::valid::Capabilities::all(),
+                                )
+                                .validate(&module)
+                                .unwrap_or_else(|e| panic!("{label} (corridor={corridor}, pr={photoreal}) WGSL validate: {e}"));
+                                #[cfg(target_os = "macos")]
+                                {
+                                    let opts = wgpu::naga::back::msl::Options { lang_version: (2, 4), ..Default::default() };
+                                    wgpu::naga::back::msl::write_string(
+                                        &module,
+                                        &info,
+                                        &opts,
+                                        &wgpu::naga::back::msl::PipelineOptions::default(),
+                                    )
+                                    .unwrap_or_else(|e| panic!("{label} (corridor={corridor}, pr={photoreal}) MSL 2.4 translate: {e}"));
+                                }
+                                #[cfg(not(target_os = "macos"))]
+                                let _ = info;
+                            }
+                        })
+                    })
+                });
+            }
+        }
     }
 }
