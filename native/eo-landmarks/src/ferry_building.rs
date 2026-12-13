@@ -3848,6 +3848,8 @@ pub(crate) mod tests {
 
     #[test]
     fn arcade_volumes_probes_and_recessed_lights_align_with_the_galleries() {
+        let _g = PASSES.lock().unwrap_or_else(|e| e.into_inner());
+        crate::features::set_ferry_interior(false);
         let base_y = 3.0;
         let vols = interior_volumes(base_y);
         let probes = interior_probes(base_y);
