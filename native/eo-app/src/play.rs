@@ -1202,6 +1202,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             // (`--natural-ground`; off by default, not part of the play look) the hills' natural ground as a canopy (eo-render terrain_cover.rs)
             "--natural-ground" | "--no-natural-ground" => a.look.natural_ground = s == "--natural-ground",
             "--natural-grass" | "--no-natural-grass" => a.look.natural_grass = s == "--natural-grass",
+            "--clump-sward" | "--no-clump-sward" => a.look.clump_sward = s == "--clump-sward",
             "--camera-hue" => a.look.sky.cam_bits |= eo_render::cine_post::CAM_BIT_HUE,
             "--no-camera-hue" => a.look.sky.cam_bits &= !eo_render::cine_post::CAM_BIT_HUE,
             "--anamorphic-lens" => a.look.sky.cam_bits |= eo_render::cine_post::CAM_BIT_ANAMORPHIC,
@@ -7047,6 +7048,31 @@ mod play_defaults_tests {
         }
         let plain = crate::parse_args_from(&[]).unwrap();
         let off = crate::parse_args_from(&raw(&["--natural-grass", "--no-natural-grass"])).unwrap();
+        assert_eq!(plain.look.nature, off.look.nature);
+    }
+
+    #[test]
+    fn clump_sward_is_opt_in_across_play_and_captures() {
+        for (flags, enabled) in [
+            (&[][..], false),
+            (&["--clump-sward"], true),
+            (&["--clump-sward", "--no-clump-sward"], false),
+            (&["--no-clump-sward", "--clump-sward"], true),
+        ] {
+            let args = |prefix: &[&str]| raw(&[prefix, flags].concat());
+            let play = parse_full(&args(&["--play"])).unwrap().0;
+            let capture = crate::parse_args_from(&args(&["--play-look"])).unwrap();
+            let plain = crate::parse_args_from(&args(&[])).unwrap();
+            for a in [&play, &capture, &plain] {
+                assert_eq!(a.look.clump_sward, enabled, "{flags:?}");
+                if enabled {
+                    assert_ne!(a.look.nature & eo_render::look::NATURE_TURF, 0);
+                }
+            }
+            crate::net::parse_connect_for_test(&args(&["--connect", "local"])).unwrap();
+        }
+        let plain = crate::parse_args_from(&[]).unwrap();
+        let off = crate::parse_args_from(&raw(&["--clump-sward", "--no-clump-sward"])).unwrap();
         assert_eq!(plain.look.nature, off.look.nature);
     }
 

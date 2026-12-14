@@ -530,6 +530,13 @@ fn apply_natural_grass(args: &mut Args, raw: &[String]) {
             args.look.nature |= eo_render::look::NATURE_TURF;
         }
     }
+    if args.look.clump_sward {
+        if raw.iter().any(|s| s == "--no-turf" || s == "--no-foliage-light") {
+            args.look.clump_sward = false;
+        } else {
+            args.look.nature |= eo_render::look::NATURE_TURF;
+        }
+    }
 }
 
 fn configure_survey_foliage(a: &Args) -> Result<()> {
@@ -1241,6 +1248,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             // (`--natural-ground`; off by default, not part of the play look) the hills' natural ground as a canopy (eo-render terrain_cover.rs)
             "--natural-ground" | "--no-natural-ground" => a.look.natural_ground = s == "--natural-ground",
             "--natural-grass" | "--no-natural-grass" => a.look.natural_grass = s == "--natural-grass",
+            "--clump-sward" | "--no-clump-sward" => a.look.clump_sward = s == "--clump-sward",
             // `--fog`/`--no-fog`, `--shafts`/`--no-shafts`, `--god-rays`/`--no-god-rays`, `--marine-fog`/`--no-marine-fog`,
             // `--taa`/`--no-taa`, `--tsr`/`--no-tsr`, `--cmaa2`/`--no-cmaa2`, `--aniso-16x`/`--no-aniso-16x`,
             // `--procedural-aa`/`--no-procedural-aa`, `--taa-polish`/`--no-taa-polish`,
@@ -3620,8 +3628,8 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
         let (filled, tried) = ls.add_quay_fill(&|x, z| elevation.sample(x, z), &walk_at, &|x, z| sw.buildings.contains(x, z), &|x, z| sw.carpet_y(x, z), sw.ramp_running_slope_max);
         eprintln!("quay fill: {filled} of {tried} stations along the quay walls paved on to the street's walk ({:.0} ms)", t.elapsed().as_secs_f64() * 1e3);
     }
-    // (`--turf-sward`, unless `--no-sward-park-map`) the park's open lawn feeds the sward's lawn map
-    eo_landmarks::park_verge_life::set_turf_sward(args.look.turf_sward);
+    // (`--turf-sward` or `--clump-sward`, unless `--no-sward-park-map`) the park's open lawn feeds the sward's lawn map
+    eo_landmarks::park_verge_life::set_turf_sward(args.look.turf_sward || args.look.clump_sward);
     let (park, park_structures) = if args.golden_gate_park && landmark_set.is_some() {
         let (site, structures) = park::Preview::build(&paths.repo_root, &city, &elevation, land.as_deref(), street_world.as_deref(), park::SiteOptions {
             water: args.look.water,

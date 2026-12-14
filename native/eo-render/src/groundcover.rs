@@ -21,7 +21,7 @@ mod rock;
 use crate::camera::Camera;
 use crate::look::LookGpu;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 pub use rock::{CAST_DISTANCE_M, MAX_DISTANCE_M, MIN_PX, drawn_rocks};
 
@@ -39,6 +39,9 @@ pub struct GroundCover {
     /// Whether the city pass writes the debug ids target (0 not told: read
     /// from the command line; 1 no; 2 yes), `set_debug_ids`.
     debug_ids: AtomicU8,
+    /// Dynamic entity bend impulses (player feet, NPCs, vehicles) forwarded from
+    /// `Renderer::set_liquid_impulses` for live radial grass parting under `--clump-sward`.
+    bend_impulses: Mutex<Vec<crate::liquid::LiquidImpulse>>,
 }
 
 /// Whether this run's renderer writes the debug ids (the only eo-app path
@@ -106,6 +109,13 @@ impl GroundCover {
         ));
     }
 
+    /// (`--clump-sward`) Share the resident 4K CC0 arrays with the lawn cull pass once ready.
+    pub fn bind_lawn_cc0(&self, device: &wgpu::Device, mat: &[wgpu::TextureView; 3], sampler: &wgpu::Sampler) {
+        if let Some(l) = self.lawn() {
+            l.bind_cc0(device, mat, sampler);
+        }
+    }
+
     /// Sync newly streamed street `ground_overlay` heights and street paving masks
     /// into overlapping lawn blade chunks (no-op when off or outside park lawns).
     pub(crate) fn apply_street_pack(
@@ -138,6 +148,14 @@ impl GroundCover {
     pub fn remove_lawn_patches(&self, key: u64) {
         if let Some(s) = self.sward() {
             s.remove_lawn_patches(key);
+        }
+    }
+
+    /// Store per-frame dynamic entity impulses (player shoes, NPCs, vehicles) for radial grass parting.
+    pub fn set_bend_impulses(&self, impulses: &[crate::liquid::LiquidImpulse]) {
+        if let Ok(mut guard) = self.bend_impulses.lock() {
+            guard.clear();
+            guard.extend_from_slice(impulses);
         }
     }
 
@@ -215,7 +233,8 @@ impl GroundCover {
             r.report_stats(&look.device, queue);
         }
         if let Some(l) = self.lawn() {
-            l.update(queue, cam, occlusion);
+            let impulses = self.bend_impulses.lock().map(|g| g.clone()).unwrap_or_default();
+            l.update(queue, cam, occlusion, &impulses);
         }
         if let Some(s) = self.sward() {
             s.update(queue, cam, look, occlusion);

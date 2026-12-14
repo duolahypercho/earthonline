@@ -1290,6 +1290,20 @@ fn ft_shade2(in: FtOut) -> vec4<f32> {
     s.rough = 0.92;
     s.metal = 0.0;
     s.ao = ao;
+// sf:end
+// sf:CROWN&CLUMP_SWARD|FAR_PALMS&CLUMP_SWARD+
+    // (`--clump-sward`) Match distant hill trees, surveyed park woodland & far palms to the
+    // grounded DSLR olive-cypress palette so horizon trees never pop neon lime above far turf.
+    if (crown || baked || palm) {
+        let cs_ft_l = dot(s.albedo, vec3<f32>(0.2126, 0.7152, 0.0722));
+        let cs_ft_k = mix(vec3<f32>(0.74, 0.76, 0.92), vec3<f32>(0.54, 0.58, 0.82), smoothstep(0.04, 0.14, cs_ft_l));
+        s.albedo = s.albedo * cs_ft_k;
+        albedo = s.albedo;
+        sun = sun * cs_ft_k * 0.72;
+        s.ao = pow(clamp(s.ao, 0.06, 1.0), 1.32);
+    }
+// sf:end
+// sf:CROWN|FAR_PALMS+
     s.n = n;
     s.alpha = 1.0;
     s.env = -1;
