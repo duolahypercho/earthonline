@@ -5855,20 +5855,20 @@ impl LookGpu {
         let main_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("look-bgl"),
             entries: &[
-                entry(0, vf, ubuf),
+                entry(0, vf | cs, ubuf),
                 entry(1, fs, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Depth, view_dimension: wgpu::TextureViewDimension::D2Array, multisampled: false }),
                 entry(2, far_map_stages(), wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison)),
                 // occlusion + bounce result, its depth, a clamped linear sampler.
                 entry(3, fs, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }),
-                entry(4, fs, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: false }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }),
-                entry(5, fs, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
+                entry(4, fs | cs, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: false }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }),
+                entry(5, fs | cs, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
                 // the sky uniform (the agents' velocity vertex shader reads it too), the
                 // cloud sheet, the frame's lights and clusters, the previous resolved frame, a repeat sampler.
-                entry(6, vf, ubuf),
+                entry(6, vf | cs, ubuf),
                 entry(7, fs, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }),
                 entry(8, fs, sbuf(true)),
                 entry(9, fs, sbuf(true)),
-                entry(10, fs, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }),
+                entry(10, fs | cs, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }),
                 entry(11, fs, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
                 // the lighting additions (look_ext.wgsl), fragment only: far shadow
                 // map, ambient volume and plane, probe grid and its table, light
@@ -8258,6 +8258,12 @@ impl LookGpu {
 
     pub fn bind_main(&self, pass: &mut wgpu::RenderPass<'_>) {
         let bg = self.main_bg.lock().unwrap()[self.sky.parity()].clone(); // the previous frame for this parity
+        pass.set_bind_group(1, &bg, &[]);
+    }
+
+    /// Bind group 1 of `LookGpu` for compute passes reading `look`, `lk_ao_z`, `lk_ao_samp`, `skyu`, `sky_prev`.
+    pub fn bind_main_compute(&self, pass: &mut wgpu::ComputePass<'_>) {
+        let bg = self.main_bg.lock().unwrap()[self.sky.parity()].clone();
         pass.set_bind_group(1, &bg, &[]);
     }
 

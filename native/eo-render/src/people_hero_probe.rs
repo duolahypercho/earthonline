@@ -24,11 +24,11 @@ use std::sync::Mutex;
 pub const HERO_PROBE_SIZE: u32 = 64;
 pub const HERO_PROBE_MIPS: u32 = 5; // 64 -> 32 -> 16 -> 8 -> 4
 pub const HERO_PROBE_NEAR_M: f32 = 0.22;
-pub const HERO_PROBE_FAR_M: f32 = 140.0;
+pub const HERO_PROBE_FAR_M: f32 = 90.0;
 pub const HERO_PROBE_KIT_BOX_M: f32 = 45.0;
-pub const HERO_PROBE_HYSTERESIS_M: f32 = 6.0;
-pub const HERO_PROBE_CUT_M: f32 = 10.0;
-pub const HERO_PROBE_DRAW_CAP: u32 = 2048;
+pub const HERO_PROBE_HYSTERESIS_M: f32 = 16.0;
+pub const HERO_PROBE_CUT_M: f32 = 24.0;
+pub const HERO_PROBE_DRAW_CAP: u32 = 512;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -400,6 +400,23 @@ impl HeroProbeGpu {
         let mut s = self.state.lock().unwrap();
         s.front_pos = None;
         s.capturing = None;
+        s.pending_faces.clear();
+        s.finish_pos = None;
+    }
+
+    /// Defer this frame's hero-probe face capture to the next frame when sun cascades,
+    /// far shadows, or the main scene probe already run (never defers cold start so
+    /// initial captures and still warmups complete on frame 6).
+    pub fn defer_this_frame(&self) {
+        let mut s = self.state.lock().unwrap();
+        if s.front_pos.is_none() || s.pending_faces.is_empty() {
+            return;
+        }
+        let first_face = s.pending_faces[0];
+        let pos = s.finish_pos.or_else(|| s.capturing.map(|(p, _)| p));
+        if let Some(p) = pos {
+            s.capturing = Some((p, first_face));
+        }
         s.pending_faces.clear();
         s.finish_pos = None;
     }

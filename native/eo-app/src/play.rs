@@ -1513,16 +1513,18 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
 }
 
 /// `--play`'s tier before the switches are read: High, with the grade-separated
-/// roads, tunnels, Real-Time GI (`--realtime-gi`), and ReSTIR DI / MegaLights
-/// (`--restir-di`); any explicit `--quality`, `--no-structures`, `--no-tunnels`,
-/// `--no-realtime-gi`, `--no-restir-di` / `--no-megalights`, or individual GI
-/// kill switch later on the line overrides it. Shared with main.rs for `--play-look`.
+/// roads, tunnels, Real-Time GI (`--realtime-gi`), ReSTIR DI / MegaLights
+/// (`--restir-di`), and near-field hero people (`--npc-hero`); any explicit
+/// `--quality`, `--no-structures`, `--no-tunnels`, `--no-realtime-gi`,
+/// `--no-restir-di` / `--no-megalights`, `--no-npc-hero`, or granular kill
+/// switch later on the line overrides it. Shared with main.rs for `--play-look`.
 pub fn play_tier(tier: &mut crate::quality::Switches) -> Result<()> {
     tier.take("--quality", Some("high"))?;
     tier.take("--structures", None)?;
     tier.take("--tunnels", None)?;
     tier.take("--realtime-gi", None)?;
     tier.take("--restir-di", None)?;
+    tier.take("--npc-hero", None)?;
     Ok(())
 }
 
@@ -7386,12 +7388,26 @@ mod play_defaults_tests {
     }
 
     #[test]
-    fn npc_hero_and_player_dna_are_off_in_play_and_every_tier_until_asked_for() {
-        use crate::quality::{NPC_HERO_MASK, NPC_LIFE_SIM_MASK, NPC_PLAYER_DNA_MASK, NPC_PORTRAIT_DOF};
-        for line in [&["--play"][..], &["--play", "--bench"], &["--play", "--bench", "--play-look"], &["--play", "--quality", "hyper"], &["--play", "--npc-life"], &["--play", "--play-look", "--portrait-dof"]] {
+    fn npc_hero_is_on_in_play_and_player_dna_stays_opt_in() {
+        use crate::quality::{NPC_HERO_MASK, NPC_HERO_PROBE, NPC_LIFE_SIM_MASK, NPC_PLAYER_DNA_MASK, NPC_PORTRAIT_DOF, NPC_SSS};
+        // `--play` and `--play-look` enable `--npc-hero` by default; `--player-dna` and `--portrait-dof` stay opt-in.
+        for line in [&["--play"][..], &["--play", "--bench", "--play-look"], &["--play", "--quality", "hyper"]] {
             let a = parse_full(&raw(line)).unwrap().0;
-            assert!(!a.npc.any_hero() && a.player_dna.is_none(), "{line:?}");
+            assert_eq!(a.npc.mask(), NPC_HERO_MASK, "{line:?}");
+            assert!(a.player_dna.is_none(), "{line:?}");
         }
+        // `--play --bench` without `--play-look` stays untouched (no hero).
+        let pb = parse_full(&raw(&["--play", "--bench"])).unwrap().0;
+        assert!(!pb.npc.any_hero() && pb.player_dna.is_none(), "--play --bench without --play-look");
+        // `--no-npc-hero` cleanly disables the hero renderer in `--play`.
+        assert!(!parse_full(&raw(&["--play", "--no-npc-hero"])).unwrap().0.npc.any_hero());
+        assert!(!parse_full(&raw(&["--play", "--npc-hero", "--no-npc-hero"])).unwrap().0.npc.any_hero());
+        // Granular kill switches disable individual hero features while keeping the rest on.
+        assert_eq!(parse_full(&raw(&["--play", "--no-people-sss"])).unwrap().0.npc.mask(), NPC_HERO_MASK & !NPC_SSS);
+        assert_eq!(parse_full(&raw(&["--play", "--no-hero-probe"])).unwrap().0.npc.mask(), NPC_HERO_MASK & !NPC_HERO_PROBE);
+        // `--npc-life` combines with `--play`'s default `--npc-hero`.
+        let a = parse_full(&raw(&["--play", "--npc-life"])).unwrap().0;
+        assert_eq!(a.npc.mask(), NPC_HERO_MASK | NPC_LIFE_SIM_MASK);
         let a = parse_full(&raw(&["--play", "--npc-hero", "--npc-life"])).unwrap().0;
         assert_eq!(a.npc.mask(), NPC_HERO_MASK | NPC_LIFE_SIM_MASK);
         let a = parse_full(&raw(&["--play", "--player-dna", "3", "--npc-hero"])).unwrap().0;
@@ -7399,18 +7415,17 @@ mod play_defaults_tests {
         // (round 3, `--play-round3`) the residents come with the play look, beside the hero renderer
         let a = parse_full(&raw(&["--play", "--play-round3", "--player-dna", "3", "--npc-hero"])).unwrap().0;
         assert_eq!((a.npc.mask(), a.player_dna.as_deref()), (NPC_HERO_MASK | NPC_PLAYER_DNA_MASK | NPC_LIFE_SIM_MASK, Some("3")));
-        assert!(!parse_full(&raw(&["--play", "--npc-hero", "--no-npc-hero"])).unwrap().0.npc.any_hero());
         let a = parse_full(&raw(&["--play", "--play-look", "--npc-hero"])).unwrap().0;
         assert_eq!(a.npc.mask(), NPC_HERO_MASK, "the hero does not bring the portrait focus");
+        let a = parse_full(&raw(&["--play", "--play-look", "--portrait-dof"])).unwrap().0;
+        assert_eq!(a.npc.mask(), NPC_HERO_MASK | NPC_PORTRAIT_DOF, "--portrait-dof opts in alongside --play's hero");
         let a = parse_full(&raw(&["--play", "--npc-hero", "--portrait-dof"])).unwrap().0;
         assert_eq!(a.npc.mask(), NPC_HERO_MASK | NPC_PORTRAIT_DOF);
         assert!(
             !play_look_switches().iter().any(|s| {
-                matches!(s.as_str(), "--npc-hero" | "--no-npc-hero")
-                    || s.contains("player-dna")
-                    || s.contains("portrait-dof")
+                s.contains("player-dna") || s.contains("portrait-dof")
             }),
-            "not part of the play look"
+            "player-dna and portrait-dof are not part of the play look"
         );
         assert!(crate::parse_args_from(&raw(&["--npc-hero", "--player-dna"])).is_ok());
         let online = crate::net::parse_connect_for_test(&raw(&["--connect", "local", "--npc-hero", "--player-dna", "7"]));
@@ -7521,18 +7536,27 @@ mod play_defaults_tests {
 
     #[test]
     fn npc_life_is_off_in_play_and_every_tier_until_asked_for() {
-        use crate::quality::NpcLifeOptions;
-        for line in [&["--play"][..], &["--play", "--bench"], &["--play", "--bench", "--play-look"], &["--play", "--quality", "hyper"], &["--play", "--quality", "low"], &["--play", "--play-round3", "--no-npc-life"]] {
-            assert_eq!(parse_full(&raw(line)).unwrap().0.npc, NpcLifeOptions::OFF, "{line:?}");
+        use crate::quality::{NPC_HERO_MASK, NPC_LIFE_SIM_MASK, NpcLifeOptions};
+        assert_eq!(parse_full(&raw(&["--play", "--bench"])).unwrap().0.npc, NpcLifeOptions::OFF);
+        for line in [&["--play"][..], &["--play", "--bench", "--play-look"], &["--play", "--quality", "hyper"], &["--play", "--quality", "low"], &["--play", "--play-round3", "--no-npc-life"]] {
+            let npc = parse_full(&raw(line)).unwrap().0.npc;
+            assert!(!npc.any_sim() && !npc.props && !npc.dogs(), "residents off on {line:?}");
+            assert_eq!(npc.mask(), NPC_HERO_MASK, "hero on by default in play {line:?}");
         }
-        // (the blind review's round 3) on in the play look with `--play-round3`
+        assert_eq!(parse_full(&raw(&["--play", "--no-npc-hero"])).unwrap().0.npc, NpcLifeOptions::OFF);
+        // (the blind review's round 3) on in the play look with `--play-round3`, alongside the hero renderer
         for line in [&["--play", "--play-round3"][..], &["--play", "--bench", "--play-look", "--play-round3"], &["--play", "--quality", "hyper", "--play-round3"]] {
-            assert_eq!(parse_full(&raw(line)).unwrap().0.npc, NpcLifeOptions::life(true), "{line:?}");
+            let npc = parse_full(&raw(line)).unwrap().0.npc;
+            assert_eq!(npc.mask(), NPC_LIFE_SIM_MASK | NPC_HERO_MASK, "{line:?}");
+            assert!(npc.dogs(), "{line:?}");
         }
+        assert_eq!(parse_full(&raw(&["--play", "--play-round3", "--no-npc-hero"])).unwrap().0.npc, NpcLifeOptions::life(true));
         let on = parse_full(&raw(&["--play", "--npc-life"])).unwrap().0.npc;
-        assert_eq!(on, NpcLifeOptions::life(true));
+        assert_eq!(on.mask(), NPC_LIFE_SIM_MASK | NPC_HERO_MASK);
         assert!(on.routines && on.vehicles && on.social && on.props && on.any_sim());
-        assert_eq!(parse_full(&raw(&["--play", "--npc-life", "--no-npc-life"])).unwrap().0.npc, NpcLifeOptions::OFF);
+        let off_life = parse_full(&raw(&["--play", "--npc-life", "--no-npc-life"])).unwrap().0.npc;
+        assert!(!off_life.any_sim() && off_life.mask() == NPC_HERO_MASK);
+        assert_eq!(parse_full(&raw(&["--play", "--npc-life", "--no-npc-life", "--no-npc-hero"])).unwrap().0.npc, NpcLifeOptions::OFF);
         assert!(play_look_switches().iter().any(|s| s == "--play-round3"), "--npc-life is part of round 3 in the play look");
         assert!(crate::net::parse_connect_for_test(&raw(&["--connect", "local", "--npc-life"])).is_ok(), "--connect accepts it");
     }
