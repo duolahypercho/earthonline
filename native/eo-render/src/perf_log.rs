@@ -324,10 +324,13 @@ pub fn log_pipeline_build(label: &str, kind: &str, build_ms: f64, queued_ms: f64
 
 const MAIN_Q: u32 = QUERIES_PER_FRAME;
 const LIGHT_Q: u32 = lighting::QUERIES_PER_FRAME;
-/// `wgpu::QUERY_RESOLVE_BUFFER_ALIGNMENT` is 256 bytes; 40 * 8 = 320 -> 512.
-const LIGHT_RESOLVE_OFFSET: u64 = 512;
+const QUERY_RESOLVE_ALIGN: u64 = wgpu::QUERY_RESOLVE_BUFFER_ALIGNMENT;
+const MAIN_BYTES: u64 = MAIN_Q as u64 * 8;
 const LIGHT_BYTES: u64 = LIGHT_Q as u64 * 8;
-const SLOT_BUF_BYTES: u64 = LIGHT_RESOLVE_OFFSET + 256; // 768 bytes (256-aligned)
+/// `wgpu::QUERY_RESOLVE_BUFFER_ALIGNMENT` is 256 bytes; round up from `MAIN_BYTES` and `LIGHT_BYTES`.
+const LIGHT_RESOLVE_OFFSET: u64 = MAIN_BYTES.div_ceil(QUERY_RESOLVE_ALIGN) * QUERY_RESOLVE_ALIGN;
+const SLOT_BUF_BYTES: u64 =
+    LIGHT_RESOLVE_OFFSET + LIGHT_BYTES.div_ceil(QUERY_RESOLVE_ALIGN) * QUERY_RESOLVE_ALIGN;
 const RING_SLOTS: usize = 6;
 
 const STATE_FREE: u8 = 0;
@@ -367,16 +370,16 @@ pub struct GpuFrameSample {
     pub frame_id: u64,
     /// Full span from cull begin to post end (includes gaps / external GPU preemption).
     pub total_ms: f64,
-    /// Sum of serial shares across the 21 core passes.
+    /// Sum of serial shares across `SERIAL_PASSES`.
     pub serial_sum_ms: f64,
     /// `total_ms - serial_sum_ms` clamped at 0 (preemption / untimed gap indicator).
     pub gap_ms: f64,
     /// Serial shares per `SERIAL_PASSES` entry.
-    pub serial_ms: [f64; 21],
+    pub serial_ms: [f64; SERIAL_PASSES.len()],
     /// Direct begin→end pass durations for key passes (`SERIAL_PASSES` order).
-    pub direct_ms: [f64; 21],
+    pub direct_ms: [f64; SERIAL_PASSES.len()],
     /// Direct begin→end pass durations for `lighting::PASSES` (far_shadow, probe_grid, light_shadows, etc.).
-    pub lighting_ms: [f64; 10],
+    pub lighting_ms: [f64; lighting::PASSES.len()],
 }
 
 impl GpuFrameSample {
@@ -577,8 +580,8 @@ impl LiveGpuTimer {
         if !total_ms.is_finite() || total_ms > 10_000.0 {
             return None;
         }
-        let mut serial_ms = [0.0f64; 21];
-        let mut direct_ms = [0.0f64; 21];
+        let mut serial_ms = [0.0f64; SERIAL_PASSES.len()];
+        let mut direct_ms = [0.0f64; SERIAL_PASSES.len()];
         let mut prev = start;
         let mut serial_sum = 0.0;
         for (k, &(_, q)) in SERIAL_PASSES.iter().enumerate() {
@@ -590,7 +593,7 @@ impl LiveGpuTimer {
             serial_sum += s;
             prev = prev.max(e);
         }
-        let mut lighting_ms = [0.0f64; 10];
+        let mut lighting_ms = [0.0f64; lighting::PASSES.len()];
         for (k, &(_, q)) in lighting::PASSES.iter().enumerate() {
             let b = lx[q as usize];
             let e = lx[q as usize + 1];
@@ -655,8 +658,65 @@ fn shade() -> vec4<f32> {
 
     #[test]
     fn resolve_buffer_layout_respects_256_byte_alignment() {
-        assert_eq!(LIGHT_RESOLVE_OFFSET % 256, 0);
-        assert!(LIGHT_RESOLVE_OFFSET >= MAIN_Q as u64 * 8);
+        assert_eq!(LIGHT_RESOLVE_OFFSET % QUERY_RESOLVE_ALIGN, 0);
+        assert_eq!(SLOT_BUF_BYTES % QUERY_RESOLVE_ALIGN, 0);
+        assert!(LIGHT_RESOLVE_OFFSET >= MAIN_BYTES);
         assert!(SLOT_BUF_BYTES >= LIGHT_RESOLVE_OFFSET + LIGHT_BYTES);
+    }
+
+    #[test]
+    fn decode_and_format_top_cover_all_serial_and_lighting_passes() {
+        let period_ns = 1_000.0; // 1 us per tick -> 100 ticks = 0.1 ms
+        let mut ts = vec![0u64; MAIN_Q as usize];
+        let mut cursor = 10_000u64;
+        for (k, &(_, q)) in SERIAL_PASSES.iter().enumerate() {
+            let dur = (k as u64 + 1) * 100;
+            ts[q as usize] = cursor;
+            cursor += dur;
+            ts[q as usize + 1] = cursor;
+        }
+        let mut lx = vec![0u64; LIGHT_Q as usize];
+        let mut lx_cursor = 50_000u64;
+        for (k, &(_, q)) in lighting::PASSES.iter().enumerate() {
+            let dur = (k as u64 + 1) * 100;
+            lx[q as usize] = lx_cursor;
+            lx_cursor += dur;
+            lx[q as usize + 1] = lx_cursor;
+        }
+
+        let sample = LiveGpuTimer::decode(period_ns, 42, &ts, &lx)
+            .expect("synthetic timestamps should decode");
+        assert_eq!(sample.frame_id, 42);
+        assert_eq!(sample.serial_ms.len(), SERIAL_PASSES.len());
+        assert_eq!(sample.direct_ms.len(), SERIAL_PASSES.len());
+        assert_eq!(sample.lighting_ms.len(), lighting::PASSES.len());
+
+        let mut expected_total = 0.0;
+        for k in 0..SERIAL_PASSES.len() {
+            let expected = (k + 1) as f64 * 0.1;
+            expected_total += expected;
+            assert!((sample.direct_ms[k] - expected).abs() < 1e-6, "serial pass {k} direct_ms");
+            assert!((sample.serial_ms[k] - expected).abs() < 1e-6, "serial pass {k} serial_ms");
+        }
+        assert!((sample.total_ms - expected_total).abs() < 1e-6);
+        assert!((sample.serial_sum_ms - expected_total).abs() < 1e-6);
+        assert!(sample.gap_ms < 1e-6);
+
+        for k in 0..lighting::PASSES.len() {
+            let expected = (k + 1) as f64 * 0.1;
+            assert!(
+                (sample.lighting_ms[k] - expected).abs() < 1e-6,
+                "lighting pass {k} ({})",
+                lighting::PASSES[k].0
+            );
+        }
+
+        let top = sample.format_top(8);
+        assert!(top.contains(SERIAL_PASSES.last().unwrap().0), "top missing heaviest serial pass: {top}");
+        assert!(top.contains("| lx:"), "top missing lighting breakdown: {top}");
+        assert!(
+            top.contains(lighting::PASSES.last().unwrap().0),
+            "top missing heaviest lighting pass: {top}"
+        );
     }
 }
