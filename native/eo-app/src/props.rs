@@ -1369,6 +1369,7 @@ impl PropsRuntime {
                         tree_impostors: ti_on,
                         switchback_plants: (street.o.switchback_streets && street.o.streetscape) || !russian_hill_plants.is_empty(),
                         vlog_street_assets: eo_props::vlog_street_props::enabled(),
+                        street_props_4k: eo_assets::street_props_4k::enabled(),
                     };
                     eo_props::wall_meter::set_enabled(p2.wall_meter_model && p2.furniture);
                     let tree_cache = if p2.photoreal_trees && !p2.photoreal_trees_cache { None } else { cache.as_deref() };

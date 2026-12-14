@@ -249,6 +249,8 @@ pub struct RtCompositeView {
     pub shadow: [f32; 4],
     /// (`--rt-shadows`) x EO_RT_SHADOW_DEBUG (0 off, 1 vis_rt, 2 vis_csm, 3 diff, 4 blocker dist), yzw spare.
     pub shadow_dbg: [f32; 4],
+    /// (`--underwater-gi-atten`) x sea_level_y (m), y active (1/0), z waterline blend half-width (m), w scatter gain.
+    pub water_gi: [f32; 4],
     /// (`--interior-pbr`) the market's enclosure (rt_scene.rs `pack_interior_box`'s rows: xy origin,
     /// zw extent; the inverse basis; floor, ceiling, 1 when set), zero without it. Written only
     /// with its code compiled in (`RtComposite::view_len`): the uniform as before without it.
@@ -900,6 +902,8 @@ impl RtComposite {
         );
         let glass_on = if glass_bound.is_some() { 1.0 } else { 0.0 };
         let gi_mode = if gi.is_some() { if path_trace { 2.0 } else { 1.0 } } else { 0.0 };
+        let uw_gi_atten = crate::look::shader_features().underwater_gi_atten;
+        let sea_level_y = eo_data::SEA_LEVEL_Y as f32 + eo_water::tide::offset_m() as f32;
         let v = RtCompositeView {
             gi: gi.as_ref().map(|r| [r.keep, r.weight, r.fade.0, r.fade.1]).unwrap_or([0.0; 4]),
             refl: refl.as_ref().map(|r| [glass_on, r.weight, r.fade.0, r.fade.1]).unwrap_or([0.0; 4]),
@@ -912,6 +916,7 @@ impl RtComposite {
                 if rc_active { if self.rc_compact { 2.0 } else { 1.0 } } else { 0.0 },
                 if rc_dbg_active > 0 { rc_dbg_active as f32 } else if use_rc_half { -1.0 } else { 0.0 },
             ],
+            water_gi: [sea_level_y, if uw_gi_atten { 1.0 } else { 0.0 }, 0.25, 0.45],
             int_origin_extent: interior.map_or([0.0; 4], |b| b[0]),
             int_inv_basis: interior.map_or([0.0; 4], |b| b[1]),
             int_y_active: interior.map_or([0.0; 4], |b| b[2]),
@@ -1287,6 +1292,60 @@ fn check_lake(@builtin(global_invocation_id) id: vec3u) {
         wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all())
             .validate(&em)
             .unwrap_or_else(|e| panic!("rc_eval_half validate: {e:?}"));
+    }
+
+    #[test]
+    fn underwater_gi_atten_composite_gating_and_validation() {
+        for (name, f) in [
+            ("rc_only_uw_off", crate::look::ShaderFeatures { radiance_cache: true, underwater_gi_atten: false, ..crate::look::ShaderFeatures::NONE }),
+            ("rc_only_uw_on", crate::look::ShaderFeatures { radiance_cache: true, underwater_gi_atten: true, ..crate::look::ShaderFeatures::NONE }),
+            ("rt_gi_uw_on", crate::look::ShaderFeatures { rt_gi: true, underwater_gi_atten: true, ..crate::look::ShaderFeatures::NONE }),
+            ("pt_uw_on", crate::look::ShaderFeatures { path_trace: true, underwater_gi_atten: true, ..crate::look::ShaderFeatures::NONE }),
+            (
+                "unified_play_look",
+                crate::look::ShaderFeatures {
+                    radiance_cache: true,
+                    underwater_gi_atten: true,
+                    interior_volumes: true,
+                    rt_reflect: true,
+                    glass_rt: true,
+                    rt_refine: true,
+                    surface_lighting: true,
+                    ..crate::look::ShaderFeatures::ALL
+                },
+            ),
+            (
+                "realtime_gi_play_look",
+                crate::look::ShaderFeatures {
+                    rt_gi: true,
+                    radiance_cache: true,
+                    underwater_gi_atten: true,
+                    hybrid_reflect: true,
+                    interior_volumes: true,
+                    station_patina: true,
+                    rt_reflect: true,
+                    glass_rt: true,
+                    rt_shadows: true,
+                    rt_refine: true,
+                    surface_lighting: true,
+                    ..crate::look::ShaderFeatures::ALL
+                },
+            ),
+        ] {
+            crate::look::with_shader_features(f, || {
+                let src = shader_source();
+                assert_eq!(src.contains("fn rc_underwater_gi_atten("), f.underwater_gi_atten, "{name}: underwater GI helper gating");
+                if f.rt_gi && f.radiance_cache {
+                    assert!(src.contains("var rt_gi_applied = false;"), "{name}: missing hybrid rt_gi_applied no-double-count guard");
+                    assert!(src.contains("!rt_gi_applied && rc_view.misc.x <= 1.5"), "{name}: missing DDGI silhouette fallback guard");
+                }
+                let m = wgpu::naga::front::wgsl::parse_str(&src)
+                    .unwrap_or_else(|e| panic!("{name}: parse:\n{}", e.emit_to_string(&src)));
+                wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all())
+                    .validate(&m)
+                    .unwrap_or_else(|e| panic!("{name}: validate: {e:?}"));
+            });
+        }
     }
 }
 

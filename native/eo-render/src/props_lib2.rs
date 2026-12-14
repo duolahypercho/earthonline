@@ -350,6 +350,10 @@ pub struct LibExtras<'a> {
     /// Recology 3-bin cluster, Gamewell call box, JCDecaux kiosk, SF cafe parklet, AWSS hydrant,
     /// and Bigbelly solar bin duo. Off on default `medium` (0 extra meshes/BC7 layers, `.eopl` key unchanged).
     pub vlog_street_assets: bool,
+    /// (eo-app `--street-props-4k`) Cycles-baked 4K PBR hero upgrades for the 10 highest-visibility
+    /// recurring sidewalk furniture assets (`sf-street-props-4k-v1`). Off on default `medium`
+    /// (exact `street-props-v2` parity, 0 extra BC7 VRAM, `.eopl` key unchanged).
+    pub street_props_4k: bool,
 }
 
 /// The street trees' mid level's end (m, the props' 3D distance to the bounding sphere): their
@@ -1193,9 +1197,84 @@ pub(crate) fn cook_extras(out: &mut Out, repo: &std::path::Path, js: &JsProps, x
     } else {
         None
     };
+    let props_4k = x.street_props_4k.then(|| eo_assets::street_props_4k::try_load(repo)).flatten();
+    let flat_n_4k = flat_layer([128, 128, 255, 255], AUX_RES);
+    let flat_orm_4k = flat_layer([255, 255, 0, 255], AUX_RES);
+    let white_4k = flat_layer([255; 4], ALBEDO_RES);
     for (name, model, lod, h) in glbs {
         let glow = x.luminaires && matches!(model, Model::LampCobra | Model::LampBanner | Model::LampHistoric);
         let flange = matches!(model, Model::LampCobra | Model::LampBanner).then_some(m_metal);
+        if let Some(entry) = props_4k.and_then(|m| m.get(name)) {
+            let prop = eo_props::data::StreetProp {
+                path: entry.path.clone(),
+                sha256: entry.sha256.clone(),
+                bytes: entry.bytes,
+                triangles: Some(entry.triangles),
+                dimensions_m: Some(entry.dimensions_m.to_vec()),
+            };
+            if let Ok(g) = read_glb(repo, &prop) {
+                let map = |k: usize, res: u32, d: &Vec<u8>| match &g.maps[k] {
+                    Some((w, h, rgb)) => resample(*w, *h, rgb, 3, res),
+                    None => d.clone(),
+                };
+                out.layers.push([map(0, ALBEDO_RES, &white_4k), map(1, AUX_RES, &flat_n_4k), map(2, AUX_RES, &flat_orm_4k)]);
+                out.sources.push(format!("{name}-4k: {} (sha256 {})", entry.path, &entry.sha256[..12]));
+                let layer = out.layers.len() as i32 - 1;
+                info.hero_pbr.push(HeroPbrAsset {
+                    label: format!("{name}-4k"),
+                    path: entry.path.clone(),
+                    sha256: entry.sha256.clone(),
+                    bytes: entry.bytes,
+                });
+                let hero_param = info.hero_pbr.len() as f32;
+                let glow_4k = glow || (x.luminaires && matches!(model, Model::TransitShelter));
+                let sockets = if glow_4k { crate::props_lib::luminaire_sockets(&crate::props_lib::glow_parts(&g)) } else { vec![] };
+                let glow_params = sockets.first().map(|(_, params)| *params);
+                let mut mat_cache: std::collections::HashMap<(u32, bool), u32> = std::collections::HashMap::new();
+                let mut mat_for = |tag: u32, is_glow: bool| -> u32 {
+                    *mat_cache.entry((tag, is_glow)).or_insert_with(|| {
+                        let k = glb_mat(out.materials, layer);
+                        let mat = &mut out.materials[k as usize];
+                        mat.params[3] = hero_param;
+                        mat.flags |= surface_tag_flags(tag);
+                        if is_glow {
+                            if let Some(params) = glow_params {
+                                mat.flags |= crate::props_lib::P_LAMP_GLOW;
+                                mat.emissive = params;
+                            }
+                        }
+                        k
+                    })
+                };
+                let fallback_mat = mat_for(SURFACE_TAG_GENERIC, false);
+                let mut vmat = vec![fallback_mat; g.positions.len()];
+                for (pname, first, count) in &g.parts {
+                    let tag = surface_tag_for_material(pname);
+                    let end = (*first + *count).min(g.positions.len() as u32);
+                    for k in *first..end {
+                        let is_glow = glow_params.is_some() && g.glow.iter().any(|&(gf, gn)| k >= gf && k < gf + gn);
+                        vmat[k as usize] = mat_for(tag, is_glow);
+                    }
+                }
+                let (mut mn, mut mx) = ([f32::MAX; 3], [f32::MIN; 3]);
+                for p in &g.positions {
+                    for a in 0..3 {
+                        mn[a] = mn[a].min(p[a]);
+                        mx[a] = mx[a].max(p[a]);
+                    }
+                }
+                let diag = ((mx[0] - mn[0]).powi(2) + (mx[1] - mn[1]).powi(2) + (mx[2] - mn[2]).powi(2)).sqrt().max(0.1);
+                add_mesh_glow_multi(&mut out.b, &g, &vmat, glow_params);
+                let m0 = out.finish();
+                // Keep crisp full m0 beveled geometry & baked 4K UVs through LOD1; cluster at LOD2.
+                let m1 = m0;
+                let (p2, n2, u2, vm2, i2) = cluster_with_mats(&g, diag / 11.0, &vmat);
+                add_mesh_multi(&mut out.b, &p2, &n2, &u2, &vm2, &i2);
+                let m2 = out.finish();
+                out.set(model as u32, [m0, m1, m2], lod, cascades_for(h), 0.0);
+                continue;
+            }
+        }
         if !glb_model(out, repo, js, name, model as u32, lod, cascades_for(h), glow, flange) {
             let drawn = x.stand_ins && {
                 let (pm, cx) = stand_kit(&mut stand, out, js, x, [m_paint, m_metal, m_matte]);

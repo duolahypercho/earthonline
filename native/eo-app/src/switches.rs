@@ -414,6 +414,12 @@ pub const SWITCHES: &[Switch] = &[
     row("--vlog-street-assets", "--no-vlog-street-assets", C::PlayGlobals, L::Query, false, true, "eo-props vlog_street_props::enabled (eo-props vlog_street_props, eo-render props_lib/props_lib2, eo-app props)", "citywide San Francisco street-vlog 4K hero props (Recology carts, Gamewell boxes, JCDecaux kiosks, cafe parklets, AWSS hydrants, Bigbelly bins) and shipped prop reuse")
         .probe(|a, r| pg(a, crate::play::PlayGlobals::vlog_street_assets).or(Some(eo_props::vlog_street_props::last_given(r).unwrap_or(false))))
         .calls(&["vlog_street_props::set_enabled(", "vlog_street_props::enabled("]),
+    row("--street-props-4k", "--no-street-props-4k", C::PlayGlobals, L::Query, false, true, "eo-assets street_props_4k::enabled (eo-render props_lib/props_lib2, eo-app props)", "Cycles-baked 4K PBR hero upgrades for 10 recurring San Francisco sidewalk street props (transit shelter, bench, historic lamp, parking meter, pay station, mailbox, newsbox, bike rack, cafe set, sandwich board)")
+        .probe(|a, r| pg(a, crate::play::PlayGlobals::street_props_4k).or(Some(eo_assets::street_props_4k::last_given(r).unwrap_or(false))))
+        .calls(&["street_props_4k::set_enabled(", "street_props_4k::enabled("]),
+    row("--frontage-paths", "--no-frontage-paths", C::PlayGlobals, L::Query, false, true, "eo-render front_yard::frontage_paths (eo-render front_yard, eo-render kit)", "4K CC0 masonry/stone residential entry paths, beveled path curbing, recessed storefront entry vestibules, and narrow between-building side passages")
+        .probe(|a, r| pg(a, crate::play::PlayGlobals::frontage_paths).or(Some(eo_render::front_yard::frontage_paths_last_given(r).unwrap_or(false))))
+        .calls(&["front_yard::set_frontage_paths(", "front_yard::frontage_paths("]),
     // (`--no-turf` is this row's group because eo-render lawn_blades.rs `enabled` reads it too)
     row("", "--no-lawn-blades", C::CommandLine, L::Leaves, true, true, "eo-render lawn_blades::enabled", "the near 3D lawn blades (drawn only with --turf)")
         .group("--no-turf"),
@@ -709,6 +715,8 @@ pub const NOT_VEGETATION: &[(&str, &str)] = &[
     ("--no-front-yards", "as --front-yards"),
     ("--canopy-shade", "the trees' and the corridor palms' crowns shading the ground with measured crown optics (eo-look light_truth canopy_shade, LI5.4): light"),
     ("--no-canopy-shade", "as --canopy-shade"),
+    ("--rt-canopy", "lightweight tree-crown canopy proxy hulls in RtScene for DDGI radiance-cache occlusion and bounce (eo-render rt_scene.rs): light"),
+    ("--no-rt-canopy", "as --rt-canopy"),
     ("--palm-leaf-light", "the sun and sky through a palm leaflet as a measured leaf passes them (eo-look light_truth palm_leaf_light, draw.wgsl PL_LEAF_LUM): light"),
     ("--no-palm-leaf-light", "as --palm-leaf-light"),
     ("--fit-name-blades", "a mast arm's Street Name sign scaled down to fit between its heads (eo-props signal_poles.rs, CA MUTCD 2D.43): signs"),
@@ -896,10 +904,12 @@ mod tests {
         foliage_photoreal: bool,
         corridor_grass: bool,
         vlog_street_assets: bool,
+        street_props_4k: bool,
+        frontage_paths: bool,
         tree_impostors: [bool; 2],
         survey_models: [bool; 7],
         impostor_bake: [bool; 3],
-        render: [bool; 5],
+        render: [bool; 8],
         agents: [bool; 3],
     }
 
@@ -915,10 +925,21 @@ mod tests {
                 foliage_photoreal: eo_render::props_lib2::foliage_photoreal_enabled(),
                 corridor_grass: eo_landmarks::ground_cover::corridor_grass(),
                 vlog_street_assets: eo_props::vlog_street_props::enabled(),
+                street_props_4k: eo_assets::street_props_4k::enabled(),
+                frontage_paths: eo_render::front_yard::frontage_paths(),
                 tree_impostors: [ti::requested(), ti::shadows()],
                 survey_models: [sm::natural_leaves(), sm::enabled(), sm::survey_required(), sm::leaf_geometry(), sm::botanical_box(), sm::box_growth(), sm::leaf_shapes::enabled()],
                 impostor_bake: [ib::photoreal(), ib::geometry_impostors(), ib::plane_crowns()],
-                render: [eo_render::rt_scene::wanted(), eo_render::shade_fix::enabled(), eo_render::hybrid_rooms::enabled(), eo_render::light_balance::enabled(), eo_render::optics_pbr::enabled()],
+                render: [
+                    eo_render::rt_scene::wanted(),
+                    eo_render::shade_fix::enabled(),
+                    eo_render::hybrid_rooms::enabled(),
+                    eo_render::light_balance::enabled(),
+                    eo_render::optics_pbr::enabled(),
+                    eo_render::rt_scene::rt_canopy(),
+                    eo_render::rt_scene::rt_underground(),
+                    eo_render::rt_scene::rt_emissive_bounce(),
+                ],
                 agents: [ag::npc_fade(), ag::people_contact(), ag::people_capsules()],
             }
         }
@@ -937,6 +958,8 @@ mod tests {
             eo_render::props_lib2::set_foliage_photoreal(self.foliage_photoreal);
             eo_landmarks::ground_cover::set_corridor_grass(self.corridor_grass);
             eo_props::vlog_street_props::set_enabled(self.vlog_street_assets);
+            eo_assets::street_props_4k::set_enabled(self.street_props_4k);
+            eo_render::front_yard::set_frontage_paths(self.frontage_paths);
             ti::set_enabled(self.tree_impostors[0]);
             ti::set_shadows(self.tree_impostors[1]);
             sm::set_natural_leaves(self.survey_models[0]);
@@ -953,6 +976,9 @@ mod tests {
             eo_render::hybrid_rooms::set_enabled(self.render[2]);
             eo_render::light_balance::set_enabled(self.render[3]);
             eo_render::optics_pbr::set_enabled(self.render[4]);
+            eo_render::rt_scene::set_rt_canopy(self.render[5]);
+            eo_render::rt_scene::set_rt_underground(self.render[6]);
+            eo_render::rt_scene::set_rt_emissive_bounce(self.render[7]);
             ag::set_npc_fade(self.agents[0]);
             ag::set_people_contact(self.agents[1]);
             ag::set_people_capsules(self.agents[2]);

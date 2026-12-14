@@ -25,8 +25,111 @@
 use crate::lighting;
 use crate::rt_scene::RtScene;
 use glam::{Mat4, Vec3};
-use std::sync::Mutex;
+use std::cell::Cell;
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{Mutex, OnceLock};
 use wgpu::util::DeviceExt;
+
+/// CLI switch enabling Lumen-style Screen-Trace-First + importance guidance + variance-guided denoising in RTGI.
+pub const RT_SCREEN_TRACE_SWITCH: &str = "--rt-screen-trace";
+/// CLI kill switch disabling Screen-Trace-First (restores pure hardware-RTGI baseline for A/B).
+pub const NO_RT_SCREEN_TRACE_SWITCH: &str = "--no-rt-screen-trace";
+pub const RT_SCREEN_TRACE_SWITCHES: [&str; 2] = [RT_SCREEN_TRACE_SWITCH, NO_RT_SCREEN_TRACE_SWITCH];
+
+// 0 = unset (resolve from CLI / auto-enable), 1 = forced off, 2 = forced on.
+static RT_SCREEN_TRACE_EXPLICIT: AtomicU8 = AtomicU8::new(0);
+static PROCESS_ARGS: OnceLock<Vec<String>> = OnceLock::new();
+
+thread_local! {
+    static RT_SCREEN_TRACE_SCOPED: Cell<Option<bool>> = const { Cell::new(None) };
+}
+
+fn process_args() -> &'static [String] {
+    PROCESS_ARGS.get_or_init(|| std::env::args().collect())
+}
+
+/// Process-wide override for `--rt-screen-trace` / `--no-rt-screen-trace`.
+pub fn set_rt_screen_trace(on: bool) {
+    RT_SCREEN_TRACE_EXPLICIT.store(if on { 2 } else { 1 }, Ordering::Relaxed);
+}
+
+/// Clear any process-wide override (restores CLI / auto-enable resolution).
+pub fn clear_rt_screen_trace_override() {
+    RT_SCREEN_TRACE_EXPLICIT.store(0, Ordering::Relaxed);
+}
+
+/// Thread-local scoped override (for unit tests).
+pub fn with_rt_screen_trace<R>(on: bool, body: impl FnOnce() -> R) -> R {
+    let old = RT_SCREEN_TRACE_SCOPED.with(|s| s.replace(Some(on)));
+    struct Restore(Option<bool>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            RT_SCREEN_TRACE_SCOPED.with(|s| s.set(self.0));
+        }
+    }
+    let _restore = Restore(old);
+    body()
+}
+
+/// Last-wins parser for `--rt-screen-trace` / `--no-rt-screen-trace`.
+pub fn rt_screen_trace_last_given<S: AsRef<str>>(args: &[S]) -> Option<bool> {
+    args.iter()
+        .rev()
+        .map(|a| a.as_ref())
+        .find(|a| *a == RT_SCREEN_TRACE_SWITCH || *a == NO_RT_SCREEN_TRACE_SWITCH)
+        .map(|a| a == RT_SCREEN_TRACE_SWITCH)
+}
+
+/// Resolve whether Screen-Trace-First is active: strictly off when `rt_gi_active` is false
+/// (so `medium` / `--no-realtime-gi` stays byte-for-byte identical), and auto-on whenever
+/// `--rt-gi` is active unless `--no-rt-screen-trace` is the last given switch.
+pub fn resolve_rt_screen_trace<S: AsRef<str>>(args: &[S], rt_gi_active: bool) -> bool {
+    if !rt_gi_active {
+        return false;
+    }
+    rt_screen_trace_last_given(args).unwrap_or(true)
+}
+
+/// Active Screen-Trace-First state for the current process / scoped test override.
+pub fn rt_screen_trace_enabled(rt_gi_active: bool) -> bool {
+    if !rt_gi_active {
+        return false;
+    }
+    if let Some(scoped) = RT_SCREEN_TRACE_SCOPED.with(|s| s.get()) {
+        return scoped;
+    }
+    match RT_SCREEN_TRACE_EXPLICIT.load(Ordering::Relaxed) {
+        1 => false,
+        2 => true,
+        _ => resolve_rt_screen_trace(process_args(), true),
+    }
+}
+
+/// Strip `// st:SCREEN_TRACE+` / `// st:SCREEN_TRACE-` / `// st:end` conditional blocks in `rt_gi.wgsl`.
+fn strip_screen_trace(src: &str, on: bool) -> String {
+    let mut out = String::with_capacity(src.len());
+    let mut keep = true;
+    for line in src.lines() {
+        let trimmed = line.trim();
+        if trimmed == "// st:SCREEN_TRACE+" {
+            keep = on;
+            continue;
+        }
+        if trimmed == "// st:SCREEN_TRACE-" {
+            keep = !on;
+            continue;
+        }
+        if trimmed == "// st:end" {
+            keep = true;
+            continue;
+        }
+        if keep {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
+}
 
 /// The result's format (rgb irradiance, a the environment's open share) and its depth's.
 pub const GI_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
@@ -92,6 +195,7 @@ impl RtGiConfig {
 struct RtTrace {
     cam: [f32; 4],
     fwd: [f32; 4],
+    cur_vp: [[f32; 4]; 4],
     prev_vp: [[f32; 4]; 4],
     prev_cam: [f32; 4],
     prev_fwd: [f32; 4],
@@ -127,6 +231,68 @@ struct Cam {
     prev_half: Option<(u32, u32)>,
 }
 
+/// Snapshot of the global lighting state used to detect sharp time-of-day or
+/// weather shifts and shorten per-pixel RT-GI temporal history without ghosting.
+#[derive(Clone, Copy, Debug)]
+struct LightingSnapshot {
+    key_dir: Vec3,
+    sun_luma: f32,
+    sky_luma: f32,
+}
+
+impl LightingSnapshot {
+    fn from_frame(f: &eo_look::LookFrame) -> Self {
+        let luma = |c: eo_look::math::Rgb| (0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]).max(0.0) as f32;
+        Self {
+            key_dir: Vec3::new(f.key_dir[0] as f32, f.key_dir[1] as f32, f.key_dir[2] as f32).normalize_or_zero(),
+            sun_luma: luma(f.key),
+            sky_luma: luma(f.hemi_sky) + luma(f.ambient),
+        }
+    }
+}
+
+/// Adaptive temporal responsiveness tracker: keeps steady-state history at exact
+/// `base_max_frames` (zero extra noise), and drops effective max frames down to
+/// `MIN_ADAPTIVE_FRAMES` during sharp sun/sky shifts so per-pixel GI converges
+/// rapidly without ghosting, then exponentially recovers back to `base_max_frames`.
+#[derive(Clone, Copy, Debug, Default)]
+struct TemporalResponsiveness {
+    prev: Option<LightingSnapshot>,
+    shift_heat: f32,
+}
+
+impl TemporalResponsiveness {
+    const MIN_ADAPTIVE_FRAMES: f32 = 3.0;
+    const DECAY: f32 = 0.80;
+
+    fn step(&mut self, base_max_frames: f32, cur: LightingSnapshot) -> f32 {
+        let stim = if let Some(prev) = self.prev {
+            let cos_a = prev.key_dir.dot(cur.key_dir).clamp(-1.0, 1.0);
+            let angle_delta = (1.0 - cos_a).max(0.0).sqrt();
+            let sun_rel = (cur.sun_luma - prev.sun_luma).abs() / cur.sun_luma.max(prev.sun_luma).max(1e-3);
+            let sky_rel = (cur.sky_luma - prev.sky_luma).abs() / cur.sky_luma.max(prev.sky_luma).max(1e-3);
+            if sun_rel < 0.04 && sky_rel < 0.04 && angle_delta < 0.025 {
+                0.0
+            } else {
+                ((sun_rel - 0.04) * 2.5)
+                    .max((sky_rel - 0.04) * 2.5)
+                    .max((angle_delta - 0.025) * 6.0)
+                    .clamp(0.0, 1.0)
+            }
+        } else {
+            0.0
+        };
+        self.prev = Some(cur);
+        self.shift_heat = (self.shift_heat * Self::DECAY).max(stim);
+        if self.shift_heat < 0.01 {
+            self.shift_heat = 0.0;
+            return base_max_frames;
+        }
+        let min_frames = Self::MIN_ADAPTIVE_FRAMES.min(base_max_frames);
+        base_max_frames + (min_frames - base_max_frames) * self.shift_heat
+    }
+}
+
 /// The half-resolution targets and their bind groups (per history parity).
 struct Targets {
     size: (u32, u32),
@@ -138,13 +304,16 @@ struct Targets {
     bytes: u64,
 }
 
+type FrameBgKey = (wgpu::Texture, wgpu::Texture, Option<wgpu::Texture>, Option<wgpu::Texture>);
+
 struct State {
     frame: u32,
     /// The camera the history in the targets was made with.
     made: Option<Cam>,
+    temporal_resp: TemporalResponsiveness,
     targets: Option<Targets>,
-    /// The G-buffer may be reallocated independently of the depth texture.
-    frame_bg: Option<((wgpu::Texture, wgpu::Texture, Option<wgpu::Texture>), wgpu::BindGroup)>,
+    /// Cached per-parity frame bind groups (two slots so ping-ponging `prev_hdr` creates zero bind groups after warm-up).
+    frame_bg: [Option<(FrameBgKey, wgpu::BindGroup)>; 2],
     /// Active DRS sub-rectangle inside the full-size targets (`None` when DRS is off).
     active_size: Option<(u32, u32)>,
     stats: RtGiStats,
@@ -154,6 +323,7 @@ struct State {
 pub struct RtGi {
     pub config: RtGiConfig,
     has_radiance_cache: bool,
+    pub screen_trace: bool,
     pub(crate) directional: bool,
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -173,8 +343,10 @@ pub struct RtGi {
 
 /// The trace's shader source (compiled with ray queries).
 pub fn shader_source() -> String {
-    let mut pass = String::from(crate::wgsl!("rt_gi.wgsl"));
-    if crate::look::shader_features().radiance_cache {
+    let features = crate::look::shader_features();
+    let screen_trace = rt_screen_trace_enabled(features.rt_gi);
+    let mut pass = strip_screen_trace(crate::wgsl!("rt_gi.wgsl"), screen_trace);
+    if features.radiance_cache {
         pass = format!("{}\n{}", crate::radiance_cache::sample_wgsl_at(3), pass);
     }
     crate::rt_scene::module_source(&pass)
@@ -209,7 +381,9 @@ impl RtGi {
         rc_bgl: Option<&wgpu::BindGroupLayout>,
     ) -> Self {
         let config = RtGiConfig::from_env();
-        let has_radiance_cache = crate::look::shader_features().radiance_cache && rc_bgl.is_some();
+        let features = crate::look::shader_features();
+        let has_radiance_cache = features.radiance_cache && rc_bgl.is_some();
+        let screen_trace = rt_screen_trace_enabled(features.rt_gi);
         let uni = wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST;
         let trace_buf = device.create_buffer(&wgpu::BufferDescriptor { label: Some("rt-gi-trace"), size: std::mem::size_of::<RtTrace>() as u64, usage: uni, mapped_at_creation: false });
         // the a-trous steps (x the step, y 1 on the last pass, z the pass).
@@ -228,10 +402,13 @@ impl RtGi {
         let tex = wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: false }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false };
         let depth_tex = wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Depth, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false };
         let store = |format| wgpu::BindingType::StorageTexture { access: wgpu::StorageTextureAccess::WriteOnly, format, view_dimension: wgpu::TextureViewDimension::D2 };
-        let directional = crate::look::shader_features().surface_lighting;
+        let directional = features.surface_lighting;
         let mut frame_entries = vec![e(0, ubuf), e(1, depth_tex), e(2, tex)];
         if directional {
             frame_entries.push(e(3, tex));
+        }
+        if screen_trace {
+            frame_entries.push(e(4, tex));
         }
         let bgl_frame = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("rt-gi-bgl-frame"), entries: &frame_entries });
         // An independent directional moment reuses the existing cosine rays.
@@ -267,6 +444,7 @@ impl RtGi {
         Self {
             config,
             has_radiance_cache,
+            screen_trace,
             directional,
             device: device.clone(),
             queue: queue.clone(),
@@ -279,7 +457,7 @@ impl RtGi {
             trace,
             temporal,
             atrous,
-            state: Mutex::new(State { frame: 0, made: None, targets: None, frame_bg: None, active_size: None, stats: RtGiStats::default() }),
+            state: Mutex::new(State { frame: 0, made: None, temporal_resp: TemporalResponsiveness::default(), targets: None, frame_bg: [None, None], active_size: None, stats: RtGiStats::default() }),
             bytes: 512,
         }
     }
@@ -412,8 +590,11 @@ impl RtGi {
         // GI-only configurations have no specular target and never consume
         // the angular component. Reuse the normal binding in that case.
         let finish = self.directional.then(|| finish.unwrap_or(gb_n));
-        let key = (dt.clone(), gb_n.texture().clone(), finish.map(|v| v.texture().clone()));
-        if st.frame_bg.as_ref().is_none_or(|(k, _)| *k != key) {
+        let sky_p = look.sky.parity();
+        let prev_hdr = self.screen_trace.then(|| look.sky.history_view(1 - sky_p).unwrap_or_else(|| look.sky.dummy_hist.clone()));
+        let bg_slot = if self.screen_trace { sky_p & 1 } else { 0 };
+        let key: FrameBgKey = (dt.clone(), gb_n.texture().clone(), finish.map(|v| v.texture().clone()), prev_hdr.as_ref().map(|v| v.texture().clone()));
+        if st.frame_bg[bg_slot].as_ref().is_none_or(|(k, _)| *k != key) {
             crate::hitch::mark(crate::hitch::Mark::BindGroupCreated, 1);
             let mut entries = vec![
                 wgpu::BindGroupEntry { binding: 0, resource: self.trace_buf.as_entire_binding() },
@@ -423,18 +604,23 @@ impl RtGi {
             if let Some(view) = finish {
                 entries.push(wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(view) });
             }
+            if let Some(view) = &prev_hdr {
+                entries.push(wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(view) });
+            }
             let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("rt-gi-bg-frame"),
                 layout: &self.bgl_frame,
                 entries: &entries,
             });
-            st.frame_bg = Some((key, bg));
+            st.frame_bg[bg_slot] = Some((key, bg));
         }
         st.frame = st.frame.wrapping_add(1);
         let prev = st.made;
+        let max_frames = st.temporal_resp.step(cfg.max_frames, LightingSnapshot::from_frame(&look.frame()));
         let tr = RtTrace {
             cam: [eye.x, eye.y, eye.z, (st.frame % (1 << 23)) as f32],
             fwd: [fwd.x, fwd.y, fwd.z, cfg.reach_m],
+            cur_vp: vp.to_cols_array_2d(),
             prev_vp: prev.map(|p| p.vp.to_cols_array_2d()).unwrap_or([[0.0; 4]; 4]),
             prev_cam: prev.map(|p| p.eye.extend(1.0).to_array()).unwrap_or([0.0; 4]),
             prev_fwd: prev
@@ -443,7 +629,7 @@ impl RtGi {
                     p.fwd.extend(packed).to_array()
                 })
                 .unwrap_or([0.0; 4]),
-            params: [cfg.origin_m, cfg.origin_per_m, cfg.hit_sky, cfg.max_frames],
+            params: [cfg.origin_m, cfg.origin_per_m, cfg.hit_sky, max_frames],
             fade: [cfg.fade_start_m, cfg.fade_end_m, cfg.normal_power, cfg.plane_m],
             size: [size.0, size.1, size_full.0, size_full.1],
         };
@@ -454,7 +640,7 @@ impl RtGi {
             let groups = (size.0.div_ceil(8), size.1.div_ceil(8));
             let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("rt-gi"), timestamp_writes: lighting::compute_writes(ts, lighting::Q_RT_GI) });
             pass.set_bind_group(0, scene.bind_group(), &[]);
-            pass.set_bind_group(1, &st.frame_bg.as_ref().unwrap().1, &[]);
+            pass.set_bind_group(1, &st.frame_bg[bg_slot].as_ref().unwrap().1, &[]);
             pass.set_pipeline(&self.trace);
             pass.set_bind_group(2, &t.trace[p], &[]);
             if self.has_radiance_cache {
@@ -521,5 +707,170 @@ mod tests {
         let s = crate::rt_scene::RtSceneConfig::default();
         assert!(c.fade_start_m < c.fade_end_m && c.fade_end_m <= s.scene_radius_m, "the traced light fades out inside the traced set");
         assert!(c.reach_m <= s.scene_radius_m);
+    }
+
+    #[test]
+    fn adaptive_temporal_responsiveness_holds_steady_state_and_flushes_on_lighting_shift() {
+        let base = RtGiConfig::default().max_frames;
+        let noon = LightingSnapshot { key_dir: Vec3::new(0.2, 0.96, 0.2).normalize(), sun_luma: 10.0, sky_luma: 2.5 };
+        let dusk = LightingSnapshot { key_dir: Vec3::new(-0.85, 0.15, 0.5).normalize(), sun_luma: 1.2, sky_luma: 0.4 };
+        let mut resp = TemporalResponsiveness::default();
+
+        // Steady-state frames preserve exact base_max_frames (24.0).
+        for _ in 0..8 {
+            assert_eq!(resp.step(base, noon), base);
+        }
+
+        // Sharp time-of-day jump drops effective max_frames immediately to avoid ghosting.
+        let jumped = resp.step(base, dusk);
+        assert!(jumped <= 4.0, "expected rapid history flush on noon->dusk shift, got {jumped}");
+
+        // Calm frames smoothly recover monotonically back to exact steady-state base_max_frames.
+        let mut prev = jumped;
+        for _ in 0..30 {
+            let cur = resp.step(base, dusk);
+            assert!(cur >= prev, "recovery must be monotonic: {prev} -> {cur}");
+            prev = cur;
+        }
+        assert_eq!(prev, base, "steady-state must recover back to exact base_max_frames");
+    }
+
+    #[test]
+    fn hybrid_radiance_cache_rt_gi_variants_validate_and_conserve_energy() {
+        for (name, f) in [
+            ("rt_gi_only", crate::look::ShaderFeatures { rt_gi: true, ..crate::look::ShaderFeatures::NONE }),
+            ("rt_gi_rc", crate::look::ShaderFeatures { rt_gi: true, radiance_cache: true, ..crate::look::ShaderFeatures::NONE }),
+            (
+                "realtime_gi_play_look",
+                crate::look::ShaderFeatures {
+                    rt_gi: true,
+                    radiance_cache: true,
+                    rt_refine: true,
+                    underwater_gi_atten: true,
+                    hybrid_reflect: true,
+                    interior_volumes: true,
+                    station_patina: true,
+                    surface_lighting: true,
+                    ..crate::look::ShaderFeatures::ALL
+                },
+            ),
+        ] {
+            let src = crate::look::with_shader_features(f, shader_source);
+            let m = wgpu::naga::front::wgsl::parse_str(&src)
+                .unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(&src)));
+            wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all())
+                .validate(&m)
+                .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+            if f.radiance_cache {
+                assert!(src.contains("let rc_w = clamp(rc_mb.a, 0.0, 1.0);"), "{name}: missing clamped DDGI confidence");
+                assert!(src.contains("clamp(h.albedo, vec3<f32>(0.0), vec3<f32>(0.92))"), "{name}: missing energy-conserved multi-bounce albedo clamp");
+            } else {
+                assert!(!src.contains("rc_sample_irradiance"), "{name}: off-state must not sample radiance cache");
+            }
+        }
+    }
+
+    #[test]
+    fn screen_trace_switch_resolution_and_off_state_parity() {
+        // Strictly off when `--rt-gi` is inactive (medium / `--no-realtime-gi` parity),
+        // even if `--rt-screen-trace` is passed explicitly.
+        assert!(!resolve_rt_screen_trace::<&str>(&[], false));
+        assert!(!resolve_rt_screen_trace(&["--rt-screen-trace"], false));
+        assert!(!rt_screen_trace_enabled(false));
+
+        // Auto-on whenever `--rt-gi` is active unless `--no-rt-screen-trace` is last.
+        assert!(resolve_rt_screen_trace::<&str>(&[], true));
+        assert!(resolve_rt_screen_trace(&["--play-look"], true));
+        assert!(!resolve_rt_screen_trace(&["--play-look", "--no-rt-screen-trace"], true));
+        assert!(resolve_rt_screen_trace(&["--no-rt-screen-trace", "--rt-screen-trace"], true));
+        assert!(!resolve_rt_screen_trace(&["--rt-screen-trace", "--no-rt-screen-trace"], true));
+
+        // Scoped override works when rt_gi is active and never overrides rt_gi=false.
+        with_rt_screen_trace(true, || {
+            assert!(rt_screen_trace_enabled(true));
+            assert!(!rt_screen_trace_enabled(false));
+        });
+        with_rt_screen_trace(false, || {
+            assert!(!rt_screen_trace_enabled(true));
+            assert!(!rt_screen_trace_enabled(false));
+        });
+
+        // Off-state shader parity: `ShaderFeatures::NONE` (`rt_gi = false`) omits screen-trace
+        // bindings and code identically regardless of `--rt-screen-trace`.
+        let none_off = crate::look::with_shader_features(crate::look::ShaderFeatures::NONE, || {
+            with_rt_screen_trace(false, shader_source)
+        });
+        let none_on = crate::look::with_shader_features(crate::look::ShaderFeatures::NONE, || {
+            with_rt_screen_trace(true, shader_source)
+        });
+        assert_eq!(none_off, none_on, "rt_gi=false shader must be byte-for-byte identical regardless of screen-trace flag");
+        assert!(!none_off.contains("rt_prev_hdr"));
+        assert!(!none_off.contains("fn rt_screen_trace("));
+    }
+
+    #[test]
+    fn screen_trace_importance_guidance_and_variance_denoiser_validate_on_and_off() {
+        let variants = [
+            ("rt_gi_only", crate::look::ShaderFeatures { rt_gi: true, ..crate::look::ShaderFeatures::NONE }),
+            ("rt_gi_rc", crate::look::ShaderFeatures { rt_gi: true, radiance_cache: true, ..crate::look::ShaderFeatures::NONE }),
+            (
+                "realtime_gi_play_look",
+                crate::look::ShaderFeatures {
+                    rt_gi: true,
+                    radiance_cache: true,
+                    rt_refine: true,
+                    underwater_gi_atten: true,
+                    hybrid_reflect: true,
+                    interior_volumes: true,
+                    station_patina: true,
+                    surface_lighting: true,
+                    ..crate::look::ShaderFeatures::ALL
+                },
+            ),
+            (
+                "realtime_gi_dynamic_lighting",
+                crate::look::ShaderFeatures {
+                    rt_gi: true,
+                    radiance_cache: true,
+                    dynamic_lighting: true,
+                    rt_refine: true,
+                    surface_lighting: true,
+                    ..crate::look::ShaderFeatures::NONE
+                },
+            ),
+        ];
+
+        for (name, f) in variants {
+            for screen_trace in [false, true] {
+                let src = crate::look::with_shader_features(f, || {
+                    with_rt_screen_trace(screen_trace, shader_source)
+                });
+                let m = wgpu::naga::front::wgsl::parse_str(&src)
+                    .unwrap_or_else(|e| panic!("{name} (screen_trace={screen_trace}): {}", e.emit_to_string(&src)));
+                wgpu::naga::valid::Validator::new(
+                    wgpu::naga::valid::ValidationFlags::all(),
+                    wgpu::naga::valid::Capabilities::all(),
+                )
+                .validate(&m)
+                .unwrap_or_else(|e| panic!("{name} (screen_trace={screen_trace}): {e:?}"));
+
+                let (_, ty) = m.types.iter().find(|(_, t)| t.name.as_deref() == Some("RtTrace")).expect("RtTrace");
+                let wgpu::naga::TypeInner::Struct { span, .. } = ty.inner else { panic!("RtTrace struct") };
+                assert_eq!(span as usize, std::mem::size_of::<RtTrace>(), "{name}: RtTrace layout mismatch");
+
+                if screen_trace {
+                    assert!(src.contains("var rt_prev_hdr: texture_2d<f32>;"), "{name}: missing rt_prev_hdr binding");
+                    assert!(src.contains("fn rt_screen_trace("), "{name}: missing rt_screen_trace");
+                    assert!(src.contains("fn rt_guide_lobe("), "{name}: missing rt_guide_lobe");
+                    assert!(src.contains("fn rt_sample_guided("), "{name}: missing rt_sample_guided");
+                    assert!(src.contains("let noise_level ="), "{name}: missing variance-guided spatial denoiser");
+                } else {
+                    assert!(!src.contains("rt_prev_hdr"), "{name}: --no-rt-screen-trace must omit rt_prev_hdr");
+                    assert!(!src.contains("fn rt_screen_trace("), "{name}: --no-rt-screen-trace must omit rt_screen_trace");
+                    assert!(!src.contains("fn rt_guide_lobe("), "{name}: --no-rt-screen-trace must omit rt_guide_lobe");
+                    assert!(!src.contains("let noise_level ="), "{name}: --no-rt-screen-trace must restore baseline atrous");
+                }
+            }
+        }
     }
 }

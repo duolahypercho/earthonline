@@ -1,0 +1,966 @@
+{
+  "version": "sf-street-props-4k-v1",
+  "note": "San Francisco 4K PBR upgrades for the 10 highest-visibility recurring sidewalk street furniture assets, modelled from parameters by scripts/assets/build-sf-street-props-4k-v1.py in Blender: smooth beveled geometry, verified UV0 in [0,1], explicit semantic shader tags, and one shared 4K (4096x4096) baseline JPEG PBR triple (sRGB albedo, OpenGL +Y tangent normal, linear ORM R=AO G=rough B=metal) per GLB.",
+  "assets": {
+    "bench": {
+      "path": "public/assets/street-props/bench-4k-v1.glb",
+      "url": "/assets/street-props/bench-4k-v1.glb",
+      "sha256": "e7ed2c9a2e4977b740fa040783adaedfdfe707816f6483515910f122c98b5913",
+      "bytes": 3030676,
+      "script": "scripts/assets/build-sf-street-props-4k-v1.py",
+      "scriptSha256": "e8644b334e3e97e962ebc0638b4889fef5cf74cc218fab1760457693d097a48b",
+      "blenderVersion": "5.3.0",
+      "triangles": 3840,
+      "triangleBudget": 5500,
+      "dimensionsM": [
+        1.08,
+        0.8589,
+        0.5959
+      ],
+      "boundsM": {
+        "min": [
+          -0.54,
+          -0.012,
+          -0.308
+        ],
+        "max": [
+          0.54,
+          0.8469,
+          0.2879
+        ]
+      },
+      "scale": 1.0,
+      "materials": [
+        "bench_frame_iron:cast-iron",
+        "bench_redwood_slats:wood",
+        "bench_carriage_bolts:stainless"
+      ],
+      "materialTags": {
+        "bench_frame_iron:cast-iron": {
+          "shaderTag": "cast-iron",
+          "surfaceClass": "cast-iron",
+          "surfaceTagId": 3
+        },
+        "bench_redwood_slats:wood": {
+          "shaderTag": "wood",
+          "surfaceClass": "wood",
+          "surfaceTagId": 6
+        },
+        "bench_carriage_bolts:stainless": {
+          "shaderTag": "stainless",
+          "surfaceClass": "bare-metal",
+          "surfaceTagId": 2
+        }
+      },
+      "textures": {
+        "resolution": "4096x4096",
+        "format": "JPEG (SOF0 baseline)",
+        "channels": [
+          "baseColor (sRGB)",
+          "normal (OpenGL +Y tangent)",
+          "ORM (R=AO, G=roughness, B=metalness)"
+        ],
+        "embedded": [
+          {
+            "mime": "image/jpeg",
+            "baseline": true,
+            "size": [
+              4096,
+              4096
+            ],
+            "bytes": 303782
+          },
+          {
+            "mime": "image/jpeg",
+            "baseline": true,
+            "size": [
+              4096,
+              4096
+            ],
+            "bytes": 935183
+          },
+          {
+            "mime": "image/jpeg",
+            "baseline": true,
+            "size": [
+              4096,
+              4096
+            ],
+            "bytes": 1611763
+          }
+        ]
+      }
+    },
+    "bikeRack": {
+      "path": "public/assets/street-props/bikeRack-4k-v1.glb",
+      "url": "/assets/street-props/bikeRack-4k-v1.glb",
+      "sha256": "34807e5a25a2bfc37a19e6994fcc74b811943de3f4cf4445d150e42947597860",
+      "bytes": 2011724,
+      "script": "scripts/assets/build-sf-street-props-4k-v1.py",
+      "scriptSha256": "e8644b334e3e97e962ebc0638b4889fef5cf74cc218fab1760457693d097a48b",
+      "blenderVersion": "5.3.0",
+      "triangles": 2452,
+      "triangleBudget": 4500,
+      "dimensionsM": [
+        1.94,
+        0.954,
+        0.718
+      ],
+      "boundsM": {
+        "min": [
+          -0.97,
+          -0.015,
+          -0.359
+        ],
+        "max": [
+          0.97,
+          0.939,
+          0.359
+        ]
+      },
+      "scale": 1.0,
+      "materials": [
+        "bikerack_galvanized:stainless",
+        "bikerack_flange_iron:cast-iron"
+      ],
+      "materialTags": {
+        "bikerack_galvanized:stainless": {
+          "shaderTag": "stainless",
+          "surfaceClass": "bare-metal",
+          "surfaceTagId": 2
+        },
+        "bikerack_flange_iron:cast-iron": {
+          "shaderTag": "cast-iron",
+          "surfaceClass": "cast-iron",
+          "surfaceTagId": 3
+        }
+      },
+      "textures": {
+        "resolution": "4096x4096",
+        "format": "JPEG (SOF0 baseline)",
+        "channels": [
+          "baseColor (sRGB)",
+          "normal (OpenGL +Y tangent)",
+          "ORM (R=AO, G=roughness, B=metalness)"
+        ],
+        "embedded": [
+          {
+            "mime": "image/jpeg",
+            "baseline": true,
+            "size": [
+              4096,
+              4096
+            ],
+            "bytes": 287356
+          },
+          {
+            "mime": "image/jpeg",
+            "baseline": true,
+            "size": [
+              4096,
+              4096
+            ],
+            "bytes": 641438
+          },
+          {
+            "mime": "image/jpeg",
+            "baseline": true,
+            "size": [
+              4096,
+              4096
+            ],
+            "bytes": 991093
+          }
+        ]
+      }
+    },
+    "cafeSet": {
+      "path": "public/assets/street-props/cafeSet-4k-v1.glb",
+      "url": "/assets/street-props/cafeSet-4k-v1.glb",
+      "sha256": "2ae36d33dfaab8877030c03af42af906e28705f47434bdc8d4531d19e6a9510e",
+      "bytes": 2447912,
+      "script": "scripts/assets/build-sf-street-props-4k-v1.py",
+      "scriptSha256": "e8644b334e3e97e962ebc0638b4889fef5cf74cc218fab1760457693d097a48b",
+      "blenderVersion": "5.3.0",
+      "triangles": 2736,
+      "triangleBudget": 8500,
+      "dimensionsM": [
+        1.6615,
+        0.8859,
+        0.692
+      ],
+      "boundsM": {
+        "min": [
+          -0.8312,
+          -0.0094,
+          -0.346
+        ],
+        "max": [
+          0.8303,
+          0.8766,
+          0.346
+        ]
+      },
+      "scale": 1.0,
+      "materials": [
+        "cafeset_wood_top:wood",
+        "cafeset_brass_rim:brass",
+        "cafeset_iron_frame:cast-iron"
+      ],
+      "materialTags": {
+        "cafeset_wood_top:wood": {
+          "shaderTag": "wood",
+          "surfaceClass": "wood",
+          "surfaceTagId": 6
+        },
+        "cafeset_brass_rim:brass": {
+          "shaderTag": "brass",
+          "surfaceClass": "bare-metal",
+          "surfaceTagId": 2
+        },
+        "cafeset_iron_frame:cast-iron": {
+          "shaderTag": "cast-iron",
+          "surfaceClass": "cast-iron",
+          "surfaceTagId": 3
+        }
+      },
+      "textures": {
+        "resolution": "4096x4096",
+        "format": "JPEG (SOF0 baseline)",
+        "channels": [
+          "baseColor (sRGB)",
+          "normal (OpenGL +Y tangent)",
+          "ORM (R=AO, G=roughness, B=metalness)"
+        ],
+        "embedded": [
+          {
+            "mime": "image/jpeg",
+            "baseline": true,
+            "size": [
+              4096,
+              4096
+            ],
+            "bytes": 300021
+          },
+          {
+            "mime": "image/jpeg",
+            "baseline": true,
+            "size": [
+              4096,
+              4096
+            ],
+            "bytes": 775357
+          },
+          {
+            "mime": "image/jpeg",
+            "baseline": true,
+            "size": [
+              4096,
+              4096
+            ],
+            "bytes": 1254801
+          }
+        ]
+      }
+    },
+    "lampHistoric": {
+      "path": "public/assets/street-props/lampHistoric-4k-v1.glb",
+      "url": "/assets/street-props/lampHistoric-4k-v1.glb",
+      "sha256": "daad1dccd4bffdd338bedbfdf08271e91c90a6d7aba4f1e98b033eea8f4a13ec",
+      "bytes": 2593268,
+      "script": "scripts/assets/build-sf-street-props-4k-v1.py",
+      "scriptSha256": "e8644b334e3e97e962ebc0638b4889fef5cf74cc218fab1760457693d097a48b",
+      "blenderVersion": "5.3.0",
+      "triangles": 3972,
+      "triangleBudget": 8500,
+      "dimensionsM": [
+        3.136,
+        7.66,
+        0.55
+      ],
+      "boundsM": {
+        "min": [
+          -1.568,
+          -0.04,
+          -0.275
+        ],
+        "max": [
+          1.568,
+          7.62,
+          0.275
+        ]
+      },
+      "scale": 1.0,
+      "materials": [
+        "lamp_column_iron:cast-iron",
+        "lamp_brass_finial:brass",
+        "lamp_glass:lamp-glass"
+      ],
+      "materialTags": {
+        "lamp_column_iron:cast-iron": {
+          "shaderTag": "cast-iron",
+          "surfaceClass": "cast-iron",
+          "surfaceTagId": 3
+        },
+        "lamp_brass_finial:brass": {
+          "shaderTag": "brass",
+          "surfaceClass": "bare-metal",
+          "surfaceTagId": 2
+        },
+        "lamp_glass:lamp-glass": {
+          "shaderTag": "lamp-glass",
+          "surfaceClass": "emissive-glass",
+          "surfaceTagId": 4
+        }
+      },
+      "textures": {
+        "resolution": "4096x4096",
+        "format": "JPEG (SOF0 baseline)",
+        "channels": [
+          "baseColor (sRGB)",
+          "normal (OpenGL +Y tangent)",
+          "ORM (R=AO, G=roughness, B=metalness)"
+        ],
+        "embedded": [
+          {
+            "mime": "image/jpeg",
+            "baseline": true,
+            "size": [
+              4096,
+              4096
+            ],
+            "bytes": 318479
+          },
+          {
+            "mime": "image/jpeg",
+            "baseline": true,
+            "size": [
+              4096,
+              4096
+            ],
+            "bytes": 946360
+          },
+          {
+            "mime": "image/jpeg",
+            "baseline": true,
+            "size": [
+              4096,
+              4096
+            ],
+            "bytes": 1174400
+          }
+        ]
+      }
+    },
+    "mailbox": {
+      "path": "public/assets/street-props/mailbox-4k-v1.glb",
+      "url": "/assets/street-props/mailbox-4k-v1.glb",
+      "sha256": "4cbd6d902149833777805dfc68ac2846f98629dca03de25a49e6423e3a73b70b",
+      "bytes": 1971224,
+      "script": "scripts/assets/build-sf-street-props-4k-v1.py",
+      "scriptSha256": "e8644b334e3e97e962ebc0638b4889fef5cf74cc218fab1760457693d097a48b",
+      "blenderVersion": "5.3.0",
+      "triangles": 1336,
+      "triangleBudget": 4800,
+      "dimensionsM": [
+        0.562,
+        1.225,
+        0.5374
+      ],
+      "boundsM": {
+        "min": [
+          -0.281,
+          -0.025,
+          -0.2884
+        ],
+        "max": [
+          0.281,
+          1.2,
+          0.249
+        ]
+      },
+      "scale": 1.0,
+      "materials": [
+        "mailbox_usps_blue:painted-metal",
+        "mailbox_legs_iron:cast-iron",
+        "mailbox_handle_stainless:stainless"
+      ],
+      "materialTags": {
+        "mailbox_usps_blue:painted-metal": {
+          "shaderTag": "painted-metal",
+          "surfaceClass": "painted-metal",
+          "surfaceTagId": 1
+        },
+        "mailbox_legs_iron:cast-iron": {
+          "shaderTag": "cast-iron",
+          "surfaceClass": "cast-iron",
+          "surfaceTagId": 3
+        },
+        "mailbox_handle_stainless:stainless": {
+          "shaderTag": "stainless",
+          "surfaceClass": "bare-metal",
+          "surfaceTagId": 2
+        }
+      },
+      "textures": {
+        "resolution": "4096x4096",
+        "format": "JPEG (SOF0 baseline)",
+        "channels": [
+          "baseColor (sRGB)",
+          "normal (OpenGL +Y tangent)",
+          "ORM (R=AO, G=roughness, B=metalness)"
+        ],
+        "embedded": [
+          {
+            "mime": "image/jpeg",
+            "baseline": true,
+            "size": [
+              4096,
+              4096
+            ],
+            "bytes": 298520
+          },
+          {
+            "mime": "image/jpeg",
+            "baseline": true,
+            "size": [
+              4096,
+              4096
+            ],
+            "bytes": 698313
+          },
+          {
+            "mime": "image/jpeg",
+            "baseline": true,
+            "size": [
+              4096,
+              4096
+            ],
+            "bytes": 911717
+          }
+        ]
+      }
+    },
+    "newsBox": {
+      "path": "public/assets/street-props/newsBox-4k-v1.glb",
+      "url": "/assets/street-props/newsBox-4k-v1.glb",
+      "sha256": "229c3739038745d6f6efd0061d827ebb8443231a56f01ae2c1f96849ee6f2bb9",
+      "bytes": 1778304,
+      "script": "scripts/assets/build-sf-street-props-4k-v1.py",
+      "scriptSha256": "e8644b334e3e97e962ebc0638b4889fef5cf74cc218fab1760457693d097a48b",
+      "blenderVersion": "5.3.0",
+      "triangles": 576,
+      "triangleBudget": 4500,
+      "dimensionsM": [
+        0.6,
+        1.205,
+        0.4814
+      ],
+      "boundsM": {
+        "min": [
+          -0.3,
+          -0.025,
+          -0.2654
+        ],
+        "max": [
+          0.3,
+          1.18,
+          0.216
+        ]
+      },
+      "scale": 1.0,
+      "materials": [
+        "newsbox_base_iron:cast-iron",
+        "newsbox_enamel:painted-metal",
+        "newsbox_chrome:stainless",
+        "newsbox_window_glass:clear-glass"
+      ],
+      "materialTags": {
+        "newsbox_base_iron:cast-iron": {
+          "shaderTag": "cast-iron",
+          "surfaceClass": "cast-iron",
+          "surfaceTagId": 3
+        },
+        "newsbox_enamel:painted-metal": {
+          "shaderTag": "painted-metal",
+          "surfaceClass": "painted-metal",
+          "surfaceTagId": 1
+        },
+        "newsbox_chrome:stainless": {
+          "shaderTag": "stainless",
+          "surfaceClass": "bare-metal",
+          "surfaceTagId": 2
+        },
+        "newsbox_window_glass:clear-glass": {
+          "shaderTag": "clear-glass",
+          "surfaceClass": "emissive-glass",
+          "surfaceTagId": 4
+        }
+      },
+      "textures": {
+        "resolution": "4096x4096",
+        "format": "JPEG (SOF0 baseline)",
+        "channels": [
+          "baseColor (sRGB)",
+          "normal (OpenGL +Y tangent)",
+          "ORM (R=AO, G=roughness, B=metalness)"
+        ],
+        "embedded": [
+          {
+            "mime": "image/jpeg",
+            "baseline": true,
+            "size": [
+              4096,
+              4096
+            ],
+            "bytes": 301135
+          },
+          {
+            "mime": "image/jpeg",
+            "baseline": true,
+            "size": [
+              4096,
+              4096
+            ],
+            "bytes": 633309
+          },
+          {
+            "mime": "image/jpeg",
+            "baseline": true,
+            "size": [
+              4096,
+              4096
+            ],
+            "bytes": 813728
+          }
+        ]
+      }
+    },
+    "parkingMeter": {
+      "path": "public/assets/street-props/parkingMeter-4k-v1.glb",
+      "url": "/assets/street-props/parkingMeter-4k-v1.glb",
+      "sha256": "d94d3f446cbed0f358a6f52800197f4f99014cbe9944055d49a13dcf2c722203",
+      "bytes": 1761852,
+      "script": "scripts/assets/build-sf-street-props-4k-v1.py",
+      "scriptSha256": "e8644b334e3e97e962ebc0638b4889fef5cf74cc218fab1760457693d097a48b",
+      "blenderVersion": "5.3.0",
+      "triangles": 1022,
+      "triangleBudget": 4500,
+      "dimensionsM": [
+        0.208,
+        1.3014,
+        0.1889
+      ],
+      "boundsM": {
+        "min": [
+          -0.104,
+          -0.04,
+          -0.1049
+        ],
+        "max": [
+          0.104,
+          1.2614,
+          0.084
+        ]
+      },
+      "scale": 1.0,
+      "materials": [
+        "meter_post_steel:steel",
+        "meter_head_enamel:painted-metal",
+        "meter_face_stainless:stainless",
+        "meter_solar_glass:clear-glass"
+      ],
+      "materialTags": {
+        "meter_post_steel:steel": {
+          "shaderTag": "steel",
+          "surfaceClass": "cast-iron",
+          "surfaceTagId": 3
+        },
+        "meter_head_enamel:painted-metal": {
+          "shaderTag": "painted-metal",
+          "surfaceClass": "painted-metal",
+          "surfaceTagId": 1
+        },
+        "meter_face_stainless:stainless": {
+          "shaderTag": "stainless",
+          "surfaceClass": "bare-metal",
+          "surfaceTagId": 2
+        },
+        "meter_solar_glass:clear-glass": {
+          "shaderTag": "clear-glass",
+          "surfaceClass": "emissive-glass",
+          "surfaceTagId": 4
+        }
+      },
+      "textures": {
+        "resolution": "4096x4096",
+        "format": "JPEG (SOF0 baseline)",
+        "channels": [
+          "baseColor (sRGB)",
+          "normal (OpenGL +Y tangent)",
+          "ORM (R=AO, G=roughness, B=metalness)"
+        ],
+        "embedded": [
+          {
+            "mime": "image/jpeg",
+            "baseline": true,
+            "size": [
+              4096,
+              4096
+            ],
+            "bytes": 282749
+          },
+          {
+            "mime": "image/jpeg",
+            "baseline": true,
+            "size": [
+              4096,
+              4096
+            ],
+            "bytes": 591001
+          },
+          {
+            "mime": "image/jpeg",
+            "baseline": true,
+            "size": [
+              4096,
+              4096
+            ],
+            "bytes": 838953
+          }
+        ]
+      }
+    },
+    "payStation": {
+      "path": "public/assets/street-props/payStation-4k-v1.glb",
+      "url": "/assets/street-props/payStation-4k-v1.glb",
+      "sha256": "1b9a37caafc5216f17c45e4337081b60287c42d9ef95041d46bfc757c7cef0c7",
+      "bytes": 1811744,
+      "script": "scripts/assets/build-sf-street-props-4k-v1.py",
+      "scriptSha256": "e8644b334e3e97e962ebc0638b4889fef5cf74cc218fab1760457693d097a48b",
+      "blenderVersion": "5.3.0",
+      "triangles": 732,
+      "triangleBudget": 4800,
+      "dimensionsM": [
+        0.36,
+        1.5421,
+        0.314
+      ],
+      "boundsM": {
+        "min": [
+          -0.18,
+          -0.04,
+          -0.172
+        ],
+        "max": [
+          0.18,
+          1.5021,
+          0.142
+        ]
+      },
+      "scale": 1.0,
+      "materials": [
+        "pay_base_iron:cast-iron",
+        "pay_body_enamel:painted-metal",
+        "pay_face_stainless:stainless",
+        "pay_solar_glass:clear-glass"
+      ],
+      "materialTags": {
+        "pay_base_iron:cast-iron": {
+          "shaderTag": "cast-iron",
+          "surfaceClass": "cast-iron",
+          "surfaceTagId": 3
+        },
+        "pay_body_enamel:painted-metal": {
+          "shaderTag": "painted-metal",
+          "surfaceClass": "painted-metal",
+          "surfaceTagId": 1
+        },
+        "pay_face_stainless:stainless": {
+          "shaderTag": "stainless",
+          "surfaceClass": "bare-metal",
+          "surfaceTagId": 2
+        },
+        "pay_solar_glass:clear-glass": {
+          "shaderTag": "clear-glass",
+          "surfaceClass": "emissive-glass",
+          "surfaceTagId": 4
+        }
+      },
+      "textures": {
+        "resolution": "4096x4096",
+        "format": "JPEG (SOF0 baseline)",
+        "channels": [
+          "baseColor (sRGB)",
+          "normal (OpenGL +Y tangent)",
+          "ORM (R=AO, G=roughness, B=metalness)"
+        ],
+        "embedded": [
+          {
+            "mime": "image/jpeg",
+            "baseline": true,
+            "size": [
+              4096,
+              4096
+            ],
+            "bytes": 295678
+          },
+          {
+            "mime": "image/jpeg",
+            "baseline": true,
+            "size": [
+              4096,
+              4096
+            ],
+            "bytes": 638582
+          },
+          {
+            "mime": "image/jpeg",
+            "baseline": true,
+            "size": [
+              4096,
+              4096
+            ],
+            "bytes": 837791
+          }
+        ]
+      }
+    },
+    "sandwichBoard": {
+      "path": "public/assets/street-props/sandwichBoard-4k-v1.glb",
+      "url": "/assets/street-props/sandwichBoard-4k-v1.glb",
+      "sha256": "ae7876baa064c141cdb0b3f5b47af6455161e78c9d40c127afdc37c0102c70fc",
+      "bytes": 2416752,
+      "script": "scripts/assets/build-sf-street-props-4k-v1.py",
+      "scriptSha256": "e8644b334e3e97e962ebc0638b4889fef5cf74cc218fab1760457693d097a48b",
+      "blenderVersion": "5.3.0",
+      "triangles": 880,
+      "triangleBudget": 3800,
+      "dimensionsM": [
+        0.511,
+        1.013,
+        0.5814
+      ],
+      "boundsM": {
+        "min": [
+          -0.2555,
+          -0.006,
+          -0.2907
+        ],
+        "max": [
+          0.2555,
+          1.007,
+          0.2907
+        ]
+      },
+      "scale": 1.0,
+      "materials": [
+        "board_cedar_frame:wood",
+        "board_slate_panel:painted-metal",
+        "board_brass_hardware:brass"
+      ],
+      "materialTags": {
+        "board_cedar_frame:wood": {
+          "shaderTag": "wood",
+          "surfaceClass": "wood",
+          "surfaceTagId": 6
+        },
+        "board_slate_panel:painted-metal": {
+          "shaderTag": "painted-metal",
+          "surfaceClass": "painted-metal",
+          "surfaceTagId": 1
+        },
+        "board_brass_hardware:brass": {
+          "shaderTag": "brass",
+          "surfaceClass": "bare-metal",
+          "surfaceTagId": 2
+        }
+      },
+      "textures": {
+        "resolution": "4096x4096",
+        "format": "JPEG (SOF0 baseline)",
+        "channels": [
+          "baseColor (sRGB)",
+          "normal (OpenGL +Y tangent)",
+          "ORM (R=AO, G=roughness, B=metalness)"
+        ],
+        "embedded": [
+          {
+            "mime": "image/jpeg",
+            "baseline": true,
+            "size": [
+              4096,
+              4096
+            ],
+            "bytes": 296081
+          },
+          {
+            "mime": "image/jpeg",
+            "baseline": true,
+            "size": [
+              4096,
+              4096
+            ],
+            "bytes": 848026
+          },
+          {
+            "mime": "image/jpeg",
+            "baseline": true,
+            "size": [
+              4096,
+              4096
+            ],
+            "bytes": 1225531
+          }
+        ]
+      }
+    },
+    "transitShelter": {
+      "path": "public/assets/street-props/transitShelter-4k-v1.glb",
+      "url": "/assets/street-props/transitShelter-4k-v1.glb",
+      "sha256": "efad4c11fb3fe8809a6066ee55b0b99d539c6dba3f2b7711803527b8bc23ff03",
+      "bytes": 4086492,
+      "script": "scripts/assets/build-sf-street-props-4k-v1.py",
+      "scriptSha256": "e8644b334e3e97e962ebc0638b4889fef5cf74cc218fab1760457693d097a48b",
+      "blenderVersion": "5.3.0",
+      "triangles": 4592,
+      "triangleBudget": 9500,
+      "dimensionsM": [
+        3.58,
+        2.6502,
+        1.31
+      ],
+      "boundsM": {
+        "min": [
+          -1.77,
+          -0.025,
+          -0.68
+        ],
+        "max": [
+          1.81,
+          2.6252,
+          0.63
+        ]
+      },
+      "scale": 1.0,
+      "materials": [
+        "shelter_structure:cast-iron",
+        "shelter_roof_steel:metallic",
+        "shelter_glass:clear-glass",
+        "ad_panel:emissive-glass"
+      ],
+      "materialTags": {
+        "shelter_structure:cast-iron": {
+          "shaderTag": "cast-iron",
+          "surfaceClass": "cast-iron",
+          "surfaceTagId": 3
+        },
+        "shelter_roof_steel:metallic": {
+          "shaderTag": "metallic",
+          "surfaceClass": "bare-metal",
+          "surfaceTagId": 2
+        },
+        "shelter_glass:clear-glass": {
+          "shaderTag": "clear-glass",
+          "surfaceClass": "emissive-glass",
+          "surfaceTagId": 4
+        },
+        "ad_panel:emissive-glass": {
+          "shaderTag": "emissive-glass",
+          "surfaceClass": "emissive-glass",
+          "surfaceTagId": 4
+        }
+      },
+      "textures": {
+        "resolution": "4096x4096",
+        "format": "JPEG (SOF0 baseline)",
+        "channels": [
+          "baseColor (sRGB)",
+          "normal (OpenGL +Y tangent)",
+          "ORM (R=AO, G=roughness, B=metalness)"
+        ],
+        "embedded": [
+          {
+            "mime": "image/jpeg",
+            "baseline": true,
+            "size": [
+              4096,
+              4096
+            ],
+            "bytes": 519707
+          },
+          {
+            "mime": "image/jpeg",
+            "baseline": true,
+            "size": [
+              4096,
+              4096
+            ],
+            "bytes": 1246414
+          },
+          {
+            "mime": "image/jpeg",
+            "baseline": true,
+            "size": [
+              4096,
+              4096
+            ],
+            "bytes": 2094314
+          }
+        ]
+      }
+    }
+  },
+  "dimensionSources": [
+    {
+      "id": "sf-muni-shelter",
+      "value": "SFMTA / Clear Channel wave-roof Muni shelter (~3.60 x 2.60 x 1.31 m)",
+      "url": "https://sfpublicworks.org/services/street-furniture"
+    },
+    {
+      "id": "sf-bench-redwood",
+      "value": "SF cast-iron scroll-arm & redwood-slat bench (1.09 x 0.844 x 0.611 m)",
+      "url": "https://sfpublicworks.org/services/street-furniture"
+    },
+    {
+      "id": "sf-historic-lamp",
+      "value": "SF fluted cast-iron twin-globe boulevard lamp (3.146 x 7.62 x 0.554 m)",
+      "url": "https://sfpuc.gov/programs/streetlights"
+    },
+    {
+      "id": "sfmta-parking-meter",
+      "value": "SFMTA IPS single-space smart solar parking meter (0.325 x 1.251 x 0.222 m)",
+      "url": "https://www.sfmta.com/getting-around/drive-park/parking-meters"
+    },
+    {
+      "id": "sfmta-pay-station",
+      "value": "SFMTA multi-space solar Pay-by-Plate kiosk (~0.36 x 1.48 x 0.29 m)",
+      "url": "https://www.sfmta.com/getting-around/drive-park/parking-meters"
+    },
+    {
+      "id": "usps-collection-box",
+      "value": "USPS 1033A deep-blue cast-steel curved-hood street mailbox (0.57 x 1.20 x 0.49 m)",
+      "url": "https://www.usps.com"
+    },
+    {
+      "id": "sf-news-box",
+      "value": "SF enameled sidewalk newsrack dispenser (0.604 x 1.18 x 0.436 m)",
+      "url": "https://sfpublicworks.org/services/newsracks"
+    },
+    {
+      "id": "sfmta-bike-rack",
+      "value": "SFMTA sidewalk galvanized tubular dual inverted-U bike rack (1.952 x 0.92 x 0.727 m)",
+      "url": "https://www.sfmta.com/getting-around/bike/bike-parking"
+    },
+    {
+      "id": "sf-bistro-cafe-set",
+      "value": "SF sidewalk round bistro table & twin chairs (1.721 x 0.86 x 0.743 m)",
+      "url": "https://sf.gov/shared-spaces"
+    },
+    {
+      "id": "sf-aframe-board",
+      "value": "SF sidewalk wooden A-frame chalkboard menu sign (0.503 x 1.00 x 0.609 m)",
+      "url": "https://sfpublicworks.org"
+    }
+  ]
+}

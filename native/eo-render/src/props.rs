@@ -280,9 +280,24 @@ pub(crate) fn prop_draw_source() -> String {
     prop_draw_source_with(&pr_types_src())
 }
 
+#[cfg(test)]
 fn prop_draw_source_with(prop_types: &str) -> String {
     format!("{}\n{}\n{}", crate::look::props_city_base_source(), prop_types,
         signal_light_select(&crate::look::sf_select(&crate::props_yards::draw_wgsl())))
+}
+
+/// Lean split prop shader source (`opaque = true` for `prop-opaque`/`prop-opaque-fade`/`marine-glass`,
+/// `opaque = false` for `prop-cutout`/`prop-cutout-fade`). Strips opaque-only code (including
+/// `--signal-light` helpers, yards, chain-link, tactile pads, rocks) from cutout pipelines and
+/// cutout-only code (`--leaf-shapes`, `--tree-crowns`) from opaque pipelines.
+fn prop_draw_source_split(prop_types: &str, opaque: bool) -> String {
+    let draw = crate::look::sf_select(&crate::props_yards::draw_wgsl_split(opaque));
+    let draw = if opaque {
+        signal_light_select(&draw)
+    } else {
+        marker_select(&draw, "sl", false)
+    };
+    format!("{}\n{}\n{}", crate::look::props_city_base_source(), prop_types, draw)
 }
 
 #[test]
@@ -554,6 +569,113 @@ fn leaf_shapes_prop_pipelines_build_on_the_gpu() {
         }
     }
     eo_props::survey_models::leaf_shapes::set(false);
+}
+
+/// (`--play-look` + `--radiance-cache`) Regression test: every prop pipeline (`prop-opaque`,
+/// `prop-cutout`, `prop-opaque-fade`, `prop-cutout-fade`, `prop-leaf-pbr`, `prop-leaf-fall`)
+/// must compile cleanly on the real GPU (including Apple Metal `AGXMetalG17X` under parallel
+/// `pipeline_threads::defer`) with the full `--play-look` switch set (`--yard-detail`,
+/// `--tree-crowns`, `--leaf-shapes`, `--foliage-photoreal`, `--screen-gi`, `--photoreal`,
+/// `--radiance-cache`). Runs in its own process because prop switches are process-global.
+#[test]
+fn play_look_prop_pipelines_build_on_the_gpu() {
+    const KEY: &str = "EO_TEST_PLAY_LOOK_PROPS_GPU";
+    if std::env::var_os(KEY).is_none() {
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "props::play_look_prop_pipelines_build_on_the_gpu", "--nocapture", "--test-threads=1"])
+            .env(KEY, "1")
+            .output()
+            .unwrap();
+        let log = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success(), "{log}");
+        for line in log.lines().filter(|l| l.starts_with("play-look props gpu:")) {
+            eprintln!("{line}");
+        }
+        return;
+    }
+    use crate::look::ShaderFeatures;
+    use crate::scene::{GpuObject, ObjectKind, Vertex};
+    let opts = crate::GpuOptions::default();
+    let Ok(ctx) = crate::GpuContext::new(crate::GpuContext::create_instance(&opts), None, opts) else {
+        eprintln!("play-look props gpu: no adapter, nothing built");
+        return;
+    };
+    crate::pipeline_threads::set_pipeline_threads(true);
+    set_leaf_fall(true);
+    eo_props::yards::set_enabled(true);
+    eo_props::eztree::crown::set_tree_crowns_enabled(true);
+    eo_props::underpass::set_enabled(true);
+    crate::props_lib2::set_foliage_photoreal(true);
+    eo_props::survey_models::configure(true, true);
+    eo_props::survey_models::set_natural_leaves(true);
+    eo_props::survey_models::set_leaf_geometry(true);
+    eo_props::survey_models::set_botanical_box(true);
+    eo_props::survey_models::set_box_growth(true);
+    eo_props::survey_models::leaf_shapes::set(true);
+    let (mut v, mut i) = (vec![], vec![]);
+    for k in 0..8 {
+        let p = [if k & 1 != 0 { 20.0 } else { -20.0 }, if k & 2 != 0 { 0.0 } else { -1.0 }, if k & 4 != 0 { 20.0 } else { -20.0 }];
+        v.push(Vertex { pos: p, normal: 0, color: 0xff80_8080 });
+    }
+    for f in [[0, 1, 3, 2], [4, 6, 7, 5], [0, 4, 5, 1], [2, 3, 7, 6], [0, 2, 6, 4], [1, 5, 7, 3]] {
+        i.extend_from_slice(&[f[0], f[1], f[2], f[0], f[2], f[3]]);
+    }
+    let o = [GpuObject::new(ObjectKind::Terrain, [-20.0, -1.0, -20.0], [20.0, 0.0, 20.0], 0, 36, 0)];
+    let paths = eo_data::DataPaths::discover().expect("repo data");
+    let js = eo_props::JsProps::load().unwrap();
+    let lens = eo_data::CaStandards::load(&paths).unwrap().metric_key("signal-lens-size", "circularNewFaces").unwrap();
+    let lib = PropLibrary::cook(&paths.repo_root, &js, lens).unwrap();
+
+    let play_look = ShaderFeatures {
+        cinematic: true,
+        cinematic_shaders: true,
+        game_cinematic: true,
+        taa_polish: true,
+        photoreal: true,
+        photo_tonemap: true,
+        night_light: true,
+        station_patina: true,
+        interior_volumes: true,
+        street_pbr: true,
+        street: crate::look::STREETSCAPE_LOOK | crate::look::ROAD_WEAR | crate::look::PAVEMENT_AGE | crate::look::AGED_SIGNS,
+        aaa_buildings: crate::look::AAA_ALL,
+        nature: crate::look::NATURE_ALL,
+        ..ShaderFeatures::ALL
+    };
+    let play_look_rc = ShaderFeatures {
+        radiance_cache: true,
+        global_gi: true,
+        hybrid_reflect: true,
+        ..play_look
+    };
+    // Build Renderer once with minimal features (+ NATURE_PROP_FAR so group 1 binding 2 has VERTEX
+    // visibility in `main_bgl`), then switch `ShaderFeatures` for each `PropsGpu::new` build under test.
+    crate::look::set_shader_features(ShaderFeatures { nature: crate::look::NATURE_PROP_FAR, ..ShaderFeatures::NONE });
+    let r = crate::Renderer::from_parts(&ctx, &v, &i, &o, wgpu::TextureFormat::Rgba8UnormSrgb, 1).unwrap();
+    let init = r.props_init(&ctx);
+    for (label, features) in [("play-look", play_look), ("play-look+radiance-cache", play_look_rc)] {
+        crate::look::set_shader_features(features);
+        let base = crate::look::props_city_base_source();
+        for dead in [
+            "SF_AAA_BUILDINGS",
+            "SF_STATION_PATINA",
+            "SF_GLOBAL_GI",
+            "SF_HYBRID_REFLECT",
+            "SF_RADIANCE_CACHE",
+            "SF_ENCLOSED_LIGHT",
+            "SF_FAR_CITY",
+        ] {
+            assert!(
+                base.contains(&format!("const {dead}: bool = false;")),
+                "{label}: props_city_base_source must fold {dead} = false"
+            );
+        }
+        let t = std::time::Instant::now();
+        let built = crate::pipeline_threads::defer(|| PropsGpu::new(&init, &lib));
+        ctx.device.poll(wgpu::PollType::wait_indefinitely()).ok();
+        eprintln!("play-look props gpu: {label}: built in {:.1} s", t.elapsed().as_secs_f64());
+        assert!(built.is_ok(), "{label}: {:?}", built.err());
+    }
 }
 
 /// (`--leaf-pbr`) the leaf pipeline's module parses and validates with each nature and detail
@@ -2164,8 +2286,10 @@ impl PropsGpu {
             cc0_layers: empty("prop-cc0-layers-stand-in", 64, U::STORAGE),
         };
         let draw_bg = draw_parts.bind(d, "prop-draw-bg", None);
-        let draw_src = prop_draw_source_with(&prop_types); // (`--signal-light`: its blocks or the old ones, `signal_light_select`)
-        let draw_mod = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("props_draw.wgsl"), source: wgpu::ShaderSource::Wgsl(draw_src.into()) });
+        let opaque_src = prop_draw_source_split(&prop_types, true);
+        let cutout_src = prop_draw_source_split(&prop_types, false);
+        let opaque_mod = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("props_draw_opaque.wgsl"), source: wgpu::ShaderSource::Wgsl(opaque_src.as_str().into()) });
+        let cutout_mod = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("props_draw_cutout.wgsl"), source: wgpu::ShaderSource::Wgsl(cutout_src.into()) });
         let draw_layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("prop-draw-layout"),
             bind_group_layouts: &[Some(&draw_bgl), Some(&pi.main_bgl), Some(&data_bgl)],
@@ -2218,16 +2342,15 @@ impl PropsGpu {
                 cache: None,
             })
         };
-        let make = |label: &str, fs_entry: &str| make_in(&draw_mod, label, fs_entry, false);
-        let boat_glass = (glass_commands > 0).then(|| (make_in(&draw_mod, "marine-glass", "prop_fs_marine_glass", true), glass_commands));
+        let boat_glass = (glass_commands > 0).then(|| (make_in(&opaque_mod, "marine-glass", "prop_fs_marine_glass", true), glass_commands));
         let prop_t0 = std::time::Instant::now();
-        let opaque = make("prop-opaque", "prop_fs");
+        let opaque = make_in(&opaque_mod, "prop-opaque", "prop_fs", false);
         if crate::perf_log::tag_on(crate::perf_log::Tag::Shader) {
-            crate::perf_log::log_shader("prop-opaque", &prop_draw_source_with(&prop_types), prop_t0.elapsed().as_secs_f64() * 1e3);
+            crate::perf_log::log_shader("prop-opaque", &opaque_src, prop_t0.elapsed().as_secs_f64() * 1e3);
         }
-        let cutout = make("prop-cutout", "prop_fs_cut");
-        let opaque_fade = make("prop-opaque-fade", "prop_fs_fade");
-        let cutout_fade = make("prop-cutout-fade", "prop_fs_cut_fade");
+        let cutout = make_in(&cutout_mod, "prop-cutout", "prop_fs_cut", false);
+        let opaque_fade = make_in(&opaque_mod, "prop-opaque-fade", "prop_fs_fade", false);
+        let cutout_fade = make_in(&cutout_mod, "prop-cutout-fade", "prop_fs_cut_fade", false);
         // (`--leaf-pbr`) the leaf pipeline and its fade pair, in a module of their own
         let leaf_pbr = lp_first.map(|first| {
             let lp_t0 = std::time::Instant::now();

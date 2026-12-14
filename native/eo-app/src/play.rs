@@ -157,6 +157,8 @@ pub struct PlayGlobals {
     foliage_photoreal: Option<bool>,
     corridor_grass: Option<bool>,
     vlog_street_assets: Option<bool>,
+    street_props_4k: Option<bool>,
+    frontage_paths: Option<bool>,
     car_density: Option<bool>,
     car_panels: Option<bool>,
     car_rt: Option<bool>,
@@ -234,6 +236,12 @@ impl PlayGlobals {
     pub(crate) fn vlog_street_assets(&self) -> Option<bool> {
         self.vlog_street_assets
     }
+    pub(crate) fn street_props_4k(&self) -> Option<bool> {
+        self.street_props_4k
+    }
+    pub(crate) fn frontage_paths(&self) -> Option<bool> {
+        self.frontage_paths
+    }
 }
 
 impl PlayGlobals {
@@ -292,6 +300,8 @@ impl PlayGlobals {
         if let Some(v) = self.foliage_photoreal { eo_render::props_lib2::set_foliage_photoreal(v); }
         if let Some(v) = self.corridor_grass { eo_landmarks::ground_cover::set_corridor_grass(v); }
         if let Some(v) = self.vlog_street_assets { eo_props::vlog_street_props::set_enabled(v); }
+        if let Some(v) = self.street_props_4k { eo_assets::street_props_4k::set_enabled(v); }
+        if let Some(v) = self.frontage_paths { eo_render::front_yard::set_frontage_paths(v); }
         if let Some(v) = self.car_density { crate::agents::set_car_density(v); }
         if let Some(v) = self.car_panels { eo_render::agents::set_car_panels(v); }
         if let Some(v) = self.car_rt { eo_render::agents::set_car_rt(v); }
@@ -354,6 +364,8 @@ pub fn intercept(process_start: Instant) -> Option<Result<()>> {
         eo_render::props_lib2::set_foliage_photoreal(eo_render::props_lib2::foliage_photoreal_in_args(&raw));
         eo_landmarks::ground_cover::set_corridor_grass_from_args(&raw);
         eo_props::vlog_street_props::set_from_args(&raw);
+        eo_assets::street_props_4k::set_from_args(&raw);
+        eo_render::front_yard::set_frontage_paths_from_args(&raw);
         globals.apply();
         if settings_apply {
             if let Some(p) = eo_ui::settings::default_path() {
@@ -370,6 +382,9 @@ pub fn intercept(process_start: Instant) -> Option<Result<()>> {
         eo_kit::typology::set_detail(args.kit_detail);
         eo_street::options::set_urban_curb_edges(args.urban_curb_edges);
         eo_render::rt_scene::set_wanted(args.look.lighting.rt_gi || args.look.lighting.rt_reflect || args.look.lighting.path_trace || args.look.glass_rt || args.look.rt_shadows || args.look.radiance_cache);
+        eo_render::rt_scene::set_rt_canopy(eo_render::rt_scene::rt_canopy_last_given(&raw).unwrap_or(args.look.radiance_cache));
+        eo_render::rt_scene::set_rt_underground(eo_render::rt_scene::rt_underground_last_given(&raw).unwrap_or(args.look.radiance_cache));
+        eo_render::rt_scene::set_rt_emissive_bounce(eo_render::rt_scene::rt_emissive_bounce_resolved(&raw, args.look.radiance_cache || args.look.lighting.rt_gi));
         eo_render::shade_fix::set_enabled(crate::quality::photoreal_shade_fix(&raw, args.look.photoreal)); // (`--shade-fix` / `--photoreal`) before any pipeline or the traced library
         eo_render::hybrid_rooms::set_enabled(args.look.hybrid_rooms);
         eo_render::light_balance::set_enabled(crate::quality::photoreal_light_balance(&raw, args.look.photoreal)); // (`--light-balance` / `--photoreal`)
@@ -1013,6 +1028,9 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--no-city-canopy-trees" => {} // read by props/vegetation.rs (park_tree_canopy_ok)
             "--no-lidar-trees" => {} // read by props/lidar_trees.rs
             s if eo_render::shade_fix::SWITCHES.contains(&s) => {} // read by its crate (`--shade-fix`)
+            s if eo_render::rt_scene::RT_CANOPY_SWITCHES.contains(&s) => {} // read by its crate (`--rt-canopy` / `--no-rt-canopy`)
+            s if eo_render::rt_scene::RT_UNDERGROUND_SWITCHES.contains(&s) => {} // read by its crate (`--rt-underground` / `--no-rt-underground`)
+            s if eo_render::rt_scene::RT_EMISSIVE_BOUNCE_SWITCHES.contains(&s) => {} // read by its crate (`--rt-emissive-bounce` / `--no-rt-emissive-bounce`)
             "--no-tree-variety" => {} // read by props/lidar_trees.rs
             "--grove-trees" | "--no-grove-trees" => {} // read by props/grove_trees.rs
             s if s == crate::props::lidar_trees::PARK_FAR_DEDUPE_SWITCH => {} // read by props/lidar_trees.rs (the lidar far cards in the surveyed park)
@@ -1155,6 +1173,10 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--no-corridor-grass" => g.corridor_grass = Some(false),
             "--vlog-street-assets" => g.vlog_street_assets = Some(true),
             "--no-vlog-street-assets" => g.vlog_street_assets = Some(false),
+            "--street-props-4k" => g.street_props_4k = Some(true),
+            "--no-street-props-4k" => g.street_props_4k = Some(false),
+            "--frontage-paths" => g.frontage_paths = Some(true),
+            "--no-frontage-paths" => g.frontage_paths = Some(false),
             "--optics-pbr" => g.optics_pbr = Some(true),
             "--no-optics-pbr" => g.optics_pbr = Some(false),
             "--lawn-pattern" => a.look.nature |= eo_render::look::NATURE_LAWN_PATTERN,
@@ -1473,13 +1495,14 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
 }
 
 /// `--play`'s tier before the switches are read: High, with the grade-separated
-/// roads and tunnels; any explicit `--quality`, `--no-structures` or
-/// `--no-tunnels` later on the line overrides it. Shared with main.rs for
-/// `--play-look`.
+/// roads, tunnels, and Real-Time GI (`--realtime-gi`); any explicit `--quality`,
+/// `--no-structures`, `--no-tunnels`, `--no-realtime-gi`, or individual GI kill
+/// switch later on the line overrides it. Shared with main.rs for `--play-look`.
 pub fn play_tier(tier: &mut crate::quality::Switches) -> Result<()> {
     tier.take("--quality", Some("high"))?;
     tier.take("--structures", None)?;
     tier.take("--tunnels", None)?;
+    tier.take("--realtime-gi", None)?;
     Ok(())
 }
 
@@ -1697,7 +1720,7 @@ fn play_look_defaults_with(
     a.look.screen_gi = query("--screen-gi", "--no-screen-gi", None);
     a.look.soft_shadows = query("--soft-shadows", "--no-soft-shadows", None);
     a.look.rt_contact = query("--rt-contact", "--no-rt-contact", None);
-    a.look.radiance_cache = query("--radiance-cache", "--no-radiance-cache", None);
+    a.look.radiance_cache = a.look.radiance_cache && query("--radiance-cache", "--no-radiance-cache", Some(("--realtime-gi", "--no-realtime-gi")));
     // 5. Reflect track (`--wet-surfaces`)
     a.look.sky.wet_surfaces = query("--wet-surfaces", "--no-wet-surfaces", None);
     a.look.sky.screen_reflect = query("--screen-reflect", "--no-screen-reflect", Some(("--wet-surfaces", "--no-wet-surfaces")));
@@ -1798,6 +1821,10 @@ fn play_look_defaults_with(
     g.corridor_grass = Some(query("--corridor-grass", "--no-corridor-grass", None));
     // (`--vlog-street-assets`) citywide SF street-vlog 4K hero props & maximized shipped street-prop reuse
     g.vlog_street_assets = Some(query("--vlog-street-assets", "--no-vlog-street-assets", None));
+    // (`--street-props-4k`) Cycles-baked 4K PBR hero upgrades for recurring sidewalk street furniture
+    g.street_props_4k = Some(query("--street-props-4k", "--no-street-props-4k", None));
+    // (`--frontage-paths`) 4K CC0 residential/commercial entry paths, beveled path curbs, and narrow between-building side passages
+    g.frontage_paths = Some(query("--frontage-paths", "--no-frontage-paths", None));
     // (`--optics-pbr`, `--aged-signs`) remain opt-in until reviewed under the visual gate (AGENTS.md).
     // V8. The street's ground plants (eo-props `ground_plants`; the owner's word of 2026-11-29:
     // default in the game): every part on, each `--no-<part>` turning its part off and

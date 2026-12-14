@@ -966,10 +966,33 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: ve
             let is_shaft_glow = li.cos_outer < -0.7;
             let is_conc_fix = li.pos.y > -0.5;
             let baffle_cone = select(smoothstep(-0.02, 0.58, ca), smoothstep(-0.14, 0.46, ca), is_conc_fix);
-            let cone_dir = select(baffle_cone, smoothstep(-0.24, 0.44, ca), is_shaft_glow);
+            var cone_dir = select(baffle_cone, smoothstep(-0.24, 0.44, ca), is_shaft_glow);
+            if ((SF_RADIANCE_CACHE || SF_HYBRID_REFLECT) && !is_shaft_glow) {
+                // IES-like parabolic louver beam shaping: concentrates nadir energy into distinct
+                // pools beneath each overhead fixture with natural falloff between fixtures on floors,
+                // while preserving soft grazing wall scallops on vertical surfaces.
+                let ca_p = clamp(ca, 0.0, 1.0);
+                let ies_pool = pow(ca_p, 2.15) * 1.42 * smoothstep(0.02, 0.30, ca);
+                let floor_w = smoothstep(0.55, 0.80, n.y);
+                let wall_ies = mix(cone_dir * 0.86, ies_pool, 0.45);
+                cone_dir = mix(wall_ies, ies_pool, floor_w);
+            }
             e = li.intensity * cone_dir * w2 / d2_eff * nl;
+        } else if ((SF_RADIANCE_CACHE || SF_HYBRID_REFLECT) && interior_diffuser && li.dir.y < -0.5 && li.cos_outer >= -0.7) {
+            // IES parabolic downlight shaping for non-station interior diffusers (lobbies, arcades,
+            // retail bays) so horizontal floors receive rhythmic pools rather than a flat wash.
+            let ca_p = clamp(ca, 0.0, 1.0);
+            let ies_pool = pow(ca_p, 2.05) * 1.38 * smoothstep(0.02, 0.32, ca);
+            let floor_w = smoothstep(0.55, 0.80, n.y);
+            let shaped = mix(shape, ies_pool, floor_w * 0.82);
+            e = li.intensity * shaped * w2 / d2_eff * nl;
         }
 // sf:end
+        if ((SF_RADIANCE_CACHE || SF_HYBRID_REFLECT) && li.kind == 3u && li.dir.y < -0.5 && n.y > 0.65) {
+            // Subtle IES axial focus for downward street & covered-street spot luminaires on floors.
+            let ca_p = clamp(ca, 0.0, 1.0);
+            e = e * mix(0.74, 1.28, pow(ca_p, 1.9));
+        }
 // sf:INTERIOR_PBR|INTERIOR_VOLUMES+
         if (!SF_SOURCE_LIGHTING && interior_diffuser && e < 0.012) {
             continue;
@@ -1068,22 +1091,36 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: ve
                 }
 // sf:INTERIOR_PBR|INTERIOR_VOLUMES+
                 let half_len = clamp(li.size, 0.06, 2.5);
-                let floor_r_lim = select(0.22, 0.44, SF_STATION_PATINA && li.pos.y < 1.5);
-                let is_floor = n.y > 0.85 && rough < floor_r_lim;
-                let floor_tube_r = select(0.055, 0.28, SF_STATION_PATINA && li.pos.y > -0.5 && li.pos.y < 1.5);
+                let gi_fl_spec = SF_RADIANCE_CACHE || SF_HYBRID_REFLECT;
+                let floor_r_lim = select(select(0.22, 0.44, SF_STATION_PATINA && li.pos.y < 1.5), 0.56, gi_fl_spec);
+                let is_floor = n.y > select(0.85, 0.75, gi_fl_spec) && rough < floor_r_lim;
+                let floor_tube_r = select(
+                    select(0.055, 0.28, SF_STATION_PATINA && li.pos.y > -0.5 && li.pos.y < 1.5),
+                    select(0.16, 0.24, li.pos.y < 1.5),
+                    gi_fl_spec
+                );
                 let tube_r = select(select(0.075, floor_tube_r, is_floor), 0.040, li.cos_outer < -0.8);
                 let rep = sky_tube_rep(world, r_refl, li.pos, t_axis, half_len, tube_r);
                 let l_spec = rep.xyz;
                 let d_spec = rep.w;
                 let nl_spec = max(dot(n, l_spec), 0.0);
                 let re_tube = sqrt(min(rough * rough + tube_r / (2.0 * d_spec), 1.0));
-                let scale_max = select(1.5, select(2.6, 3.8, SF_STATION_PATINA && li.pos.y > -0.5 && li.pos.y < 1.5), is_floor || sm_bs > 0.25);
+                let fl_scale_max = select(
+                    select(2.6, 3.8, SF_STATION_PATINA && li.pos.y > -0.5 && li.pos.y < 1.5),
+                    select(3.6, 3.8, SF_STATION_PATINA && li.pos.y > -0.5 && li.pos.y < 1.5),
+                    gi_fl_spec
+                );
+                let scale_max = select(1.5, fl_scale_max, is_floor || sm_bs > 0.25);
                 let spec_scale = clamp((d2 / max(d_spec * d_spec, 0.08)) * (nl_spec / max(nl, 0.05)), 0.0, scale_max);
                 let is_clear_glass = !is_floor && !sm_has_coat && rough < 0.14 && f0.r < 0.06;
                 // Flat display glass capped at 0.22 (no glare bar); round bottles sparkle up to 4.4;
                 // polished marble & honed Carnelian granite floors take smooth linear ceiling reflections.
                 let glass_cap = mix(0.22, 4.4, sm_bs);
-                let floor_cap = mix(6.8, 2.6, smoothstep(0.18, 0.42, rough));
+                let floor_cap = select(
+                    mix(6.8, 2.6, smoothstep(0.18, 0.42, rough)),
+                    mix(7.2, 2.4, smoothstep(0.18, 0.54, rough)),
+                    gi_fl_spec
+                );
                 let opaque_cap = select(1.4, floor_cap, is_floor);
                 let spec_cap = select(opaque_cap, glass_cap, is_clear_glass);
                 spec = min(lk_ggx(n, v, l_spec, f0, re_tube) * spec_scale, vec3<f32>(spec_cap));
@@ -2091,7 +2128,7 @@ fn sky_surface_reflection(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, rough: f
     let wet_road_ssr = !lake && sky_on(skyu.flags.x, SKY_WET) && skyu.wet.x > 0.02 && n.y > 0.85;
 // sf:INTERIOR_VOLUMES+
     let iv_int_ssr = iv_ssr_interior && !lake;
-    let iv_fl_hi = SF_STATION_PATINA && iv_int_ssr && n.y > 0.70;
+    let iv_fl_hi = (SF_STATION_PATINA || SF_RADIANCE_CACHE || SF_HYBRID_REFLECT) && iv_int_ssr && n.y > 0.70;
     let ssr_rough_max = select(select(0.36, 0.42, wet_road_ssr), 0.48, iv_fl_hi);
 // sf:INTERIOR_VOLUMES-
     let ssr_rough_max = select(0.36, 0.42, wet_road_ssr);
@@ -2277,7 +2314,7 @@ fn sky_ssr_cine_uv(p: vec3<f32>) -> vec3<f32> {
 
 fn sky_ssr_cine(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, rough: f32) -> vec4<f32> {
 // sf:INTERIOR_VOLUMES+
-    let iv_fl_hi = SF_STATION_PATINA && iv_ssr_interior && n.y > 0.70;
+    let iv_fl_hi = (SF_STATION_PATINA || SF_RADIANCE_CACHE || SF_HYBRID_REFLECT) && iv_ssr_interior && n.y > 0.70;
     // (`--photoreal`) the wider glossy window (0.36 .. 0.58) takes precedence when on.
     let cine_r_max = select(select(SKY_CINE_SSR_ROUGH.y, 0.52, iv_fl_hi), 0.58, SF_PHOTOREAL);
 // sf:INTERIOR_VOLUMES-
@@ -3561,7 +3598,7 @@ fn sky_sr_ssr(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, rough: f32) -> vec4<
     sky_sr_hit = 0.0;
 // sf:INTERIOR_VOLUMES+
     let iv_int_ssr = iv_ssr_interior;
-    let iv_fl_hi = SF_STATION_PATINA && iv_int_ssr && n.y > 0.70;
+    let iv_fl_hi = (SF_STATION_PATINA || SF_RADIANCE_CACHE || SF_HYBRID_REFLECT) && iv_int_ssr && n.y > 0.70;
     let sr_rough_max = select(SKY_CINE_SSR_ROUGH.y, 0.52, iv_fl_hi);
 // sf:INTERIOR_VOLUMES-
     let iv_int_ssr = false;
