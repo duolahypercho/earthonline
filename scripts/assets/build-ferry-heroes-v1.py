@@ -2380,8 +2380,7 @@ def build_ferry_bay_patio(m):
     for sy in (0.30, 0.46, 0.62, 0.74):
         box_uv(m, (-2.30, sy, 0.765), (2.30, sy + 0.055, 0.795), uv_cedar_plank, 'bay_patio_cedar:wood')
 
-    # 2. Octagonal Navy & Cream Striped Sunbrella Market Umbrella (`cx = -0.30, cz = -0.68`)
-    _build_bay_umbrella(m, -0.30, -0.68, uv_canvas, uv_cedar_plank, uv_iron)
+    # (Omitted redundant market umbrella under the already-valanced cedar pergola — clean open bayfront dining bay!)
 
     # 3. Two Parisian Bistro Tables + Four Slatted Bent-Metal Chairs
     _build_bay_bistro_table(m, -1.18, -0.58, 4.0, uv_bistro, uv_iron)
@@ -2570,9 +2569,10 @@ def build_ferry_gourmet_counter(m):
     lathe_uv(m, hopper_prof, 14, uv_glass, 'gourmet_vitrine_glass:clear-glass', at=(-1.54, 0.96, -0.26), caps=(False, False))
 
     # 5. Back Credenza, Glazed White Ceramic Subway-Tile Wall, Framed `BAY BAKERY & ESPRESSO` Chalkboard
-    #    & Warm Honey-Oak Gourmet Pantry Shelving (`z = +0.36..+0.70 m`)
-    box_uv(m, (-1.80, 0.00, 0.36), (1.80, 0.90, 0.70), uv_oak_plain, 'gourmet_honey_oak:wood')
-    box_uv(m, (-1.80, 0.90, 0.35), (1.80, 0.96, 0.70), uv_marble, 'gourmet_marble_tile:stone')
+    #    & Warm Honey-Oak Gourmet Pantry Shelving (`z = +0.46..+0.70 m`, leaving a clean `0.40 m` barista
+    #    aisle `z = +0.06..+0.46 m` directly behind the pastry & espresso counter for live serving staff!).
+    box_uv(m, (-1.80, 0.00, 0.46), (1.80, 0.90, 0.70), uv_oak_plain, 'gourmet_honey_oak:wood')
+    box_uv(m, (-1.80, 0.90, 0.45), (1.80, 0.96, 0.70), uv_marble, 'gourmet_marble_tile:stone')
     # Solid rear structural wall backing (`z = +0.62..+0.70, y = 0.96..2.68`)
     box_uv(m, (-1.82, 0.96, 0.62), (1.82, 2.68, 0.70), uv_bronze, 'gourmet_bronze_canopy:bronze')
 
@@ -2606,13 +2606,15 @@ def build_ferry_gourmet_counter(m):
     for cx_can in (-0.32, -0.46):
         lathe_uv(m, [(0.044, 0.0), (0.044, 0.145), (0.040, 0.158)], 10, uv_brass, 'gourmet_stainless_brass:metal', at=(cx_can, 1.476, 0.415), caps=(False, True))
 
-    # 6. Dark-Bronze Architectural Canopy Header Rail, Framing Pilasters & Twin+Center Recessed Brass Soffit Spotlights (`y = 2.66..2.85 m`)
+    # 6. Dark-Bronze Architectural Canopy Header Rail, Cantilevered Side Tie Beams & Recessed Brass Spotlights (`y = 2.66..2.85 m`)
+    #    Side pilasters sit flush at the rear counter line (`z = -0.04..+0.04` & `+0.56..+0.70`) so NO front corner
+    #    post ever bisects `BAY BAKERY & ESPRESSO` from oblique nave camera angles!
     for sx in (-1.0, 1.0):
         x0, x1 = (sx * 1.77, sx * 1.85) if sx > 0 else (sx * 1.85, sx * 1.77)
         box_uv(m, (x0, 0.00, 0.56), (x1, 2.70, 0.70), uv_bronze, 'gourmet_bronze_canopy:bronze')
-        box_uv(m, (x0, 0.00, -0.68), (x1, 2.70, -0.60), uv_bronze, 'gourmet_bronze_canopy:bronze')
-        # Slim side overhead bronze tie rail connecting front & back pilasters
-        box_uv(m, (x0, 2.62, -0.68), (x1, 2.70, 0.70), uv_bronze, 'gourmet_bronze_canopy:bronze')
+        box_uv(m, (x0, 0.00, -0.04), (x1, 2.70, 0.04), uv_bronze, 'gourmet_bronze_canopy:bronze')
+        # Cantilevered side overhead bronze tie beam supporting the forward canopy fascia cleanly out to `z = -0.70`
+        box_uv(m, (x0, 2.62, -0.70), (x1, 2.70, 0.70), uv_bronze, 'gourmet_bronze_canopy:bronze')
     # Full-width dark-bronze architectural canopy header beam (`x in [-1.85, +1.85], z in [-0.70, +0.70], y in [2.68, 2.85]`)
     box_uv(m, (-1.85, 2.70, -0.70), (1.85, 2.85, 0.70), uv_bronze, 'gourmet_bronze_canopy:bronze')
     # Recessed warm honey-oak canopy soffit underside (`y = 2.665..2.70`) + brass cornice accent rule
@@ -2803,8 +2805,8 @@ def build_ferry_bistro_set(m):
     uv_crema     = (0.632, 0.008, 0.742, 0.118)
     uv_vase      = (0.758, 0.008, 0.992, 0.118)
 
-    # 1. Square Veined Carrara Marble Bistro Café Table (`0.78 m x 0.78 m`, `y = 0.74 m`, centered at `tx = +0.28, tz = +0.01`)
-    tx, tz = 0.28, 0.01
+    # 1. Square Veined Carrara Marble Bistro Café Table (`0.78 m x 0.78 m`, `y = 0.74 m`, centered at `tx = +0.34, tz = +0.01`)
+    tx, tz = 0.34, 0.01
     sq_tbl = superellipse(7.0)
     # Beveled Carrara marble tabletop slab (`0.77 m x 0.77 m`, `y = 0.720..0.748 m`)
     slab_prof = [(0.370, 0.720), (0.382, 0.724), (0.384, 0.742), (0.378, 0.748)]
@@ -2931,13 +2933,13 @@ def build_ferry_bistro_set(m):
         sweep_uv(m, h_pts, [0.0045], 5, uv_porcelain, 'bistro_carrara_marble:stone', caps=False)
 
     # 4. Two Sculpted Parisian Woven French Rattan Bistro Chairs placed cleanly on the `+X` flanks of the
-    #    table (`x_min >= +0.26`, `>46 cm` clear of the `-X` A-frame chalkboard at `x_max = -0.26`, ZERO clipping
+    #    table (`x_min >= +0.32`, `>62 cm` clear of the `-X` A-frame chalkboard at `x = -0.62`, ZERO clipping
     #    or visual crowding from either left or right nave camera angles!).
-    _build_parisian_rattan_chair(m, tx + 0.24, tz + 0.37, -152.0, uv_rattan, uv_oak)
-    _build_parisian_rattan_chair(m, tx + 0.23, tz - 0.36, 28.0, uv_rattan, uv_oak)
+    _build_parisian_rattan_chair(m, tx + 0.16, tz + 0.42, -162.0, uv_rattan, uv_oak)
+    _build_parisian_rattan_chair(m, tx + 0.16, tz - 0.40, 18.0, uv_rattan, uv_oak)
 
-    # 5. Companion Standing Wooden A-Frame Chalkboard Menu Sign offset cleanly on `-X` flank (`x = -0.56, z = +0.08`, yaw `+4 deg`)
-    _build_bistro_aframe_sign(m, -0.56, 0.08, 4.0, uv_chalk, uv_oak, uv_brass, uv_iron)
+    # 5. Companion Standing Wooden A-Frame Chalkboard Menu Sign offset cleanly on `-X` flank (`x = -0.62, z = +0.10`, yaw `+12 deg`)
+    _build_bistro_aframe_sign(m, -0.62, 0.10, 12.0, uv_chalk, uv_oak, uv_brass, uv_iron)
 
     return {
         'front': '-Z (faces into Great Nave walking spine; strictly clear of v in [-24.4, -18.6])',

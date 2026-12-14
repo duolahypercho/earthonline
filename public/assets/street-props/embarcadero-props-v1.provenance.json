@@ -95,9 +95,9 @@
     "ferryBayPatio": {
       "path": "public/assets/street-props/ferryBayPatio-v1.glb",
       "url": "/assets/street-props/ferryBayPatio-v1.glb",
-      "sha256": "2712a0bb364a9d2c1ed8376d7fe3e000bb8f85b3a1f1f398624981ec8c7a0186",
-      "bytes": 5293856,
-      "triangles": 3348,
+      "sha256": "d46925b8404b2ee8505a4c9370298e5b001fb0f0c29ae81dd9382b1af90530a1",
+      "bytes": 5268816,
+      "triangles": 2852,
       "triangleBudget": 5500,
       "dimensionsM": [
         5.2,
@@ -184,7 +184,7 @@
       "source": {
         "generator": "procedural Blender 5.3.0 hero model and original 4K PBR texture atlas (CC0-1.0); zero third-party meshes or scraped photos",
         "script": "scripts/assets/build-ferry-heroes-v1.py",
-        "scriptSha256": "b5bafd090e7c2574c5b904840e23ea82820eb039228e9fa67d5cf90bb5cfb8dd",
+        "scriptSha256": "d57c0807db13156f106708c5d5c0f94afb83a3e6d5ed10c2277f17e4c8682d28",
         "blender": "5.3.0",
         "license": "CC0-1.0"
       },
@@ -198,25 +198,25 @@
     "ferryBistroSet": {
       "path": "public/assets/street-props/ferryBistroSet-v1.glb",
       "url": "/assets/street-props/ferryBistroSet-v1.glb",
-      "sha256": "4bf7b8e35a7f4dfa8369f7be7c298bf357bcdd671a689577b1710763de643156",
-      "bytes": 5143052,
+      "sha256": "1ac82a5b2304c61a69a9d339648a71be69ec11ad653d313d4551e78bf78f026e",
+      "bytes": 5143044,
       "triangles": 4012,
       "triangleBudget": 4500,
       "dimensionsM": [
-        1.6685,
+        1.7157,
         1.094,
-        1.3397
+        1.4006
       ],
       "boundsM": {
         "min": [
-          -0.8462,
+          -0.9324,
           -0.0027,
-          -0.6548
+          -0.6803
         ],
         "max": [
-          0.8222,
+          0.7833,
           1.0913,
-          0.6848
+          0.7203
         ]
       },
       "scale": 1.0,
@@ -305,7 +305,7 @@
       "source": {
         "generator": "procedural Blender 5.3.0 hero model and original 4K PBR texture atlas (CC0-1.0); zero third-party meshes or scraped photos",
         "script": "scripts/assets/build-ferry-heroes-v1.py",
-        "scriptSha256": "7afe1ebbcaaf87971e1dae0c9f4d0d124c9a5c240d2cb7526d518dc0356a098d",
+        "scriptSha256": "d57c0807db13156f106708c5d5c0f94afb83a3e6d5ed10c2277f17e4c8682d28",
         "blender": "5.3.0",
         "license": "CC0-1.0"
       },
@@ -598,7 +598,7 @@
     "ferryGourmetCounter": {
       "path": "public/assets/street-props/ferryGourmetCounter-v1.glb",
       "url": "/assets/street-props/ferryGourmetCounter-v1.glb",
-      "sha256": "af8bf2e05a4e95709f61cdf58e20022cac6e96fba6d39ca639ad5700d0992a36",
+      "sha256": "dda7cfae18f6af961a45a1df0ab0d54d99c3693c410532cf6e9d08be98af5d39",
       "bytes": 4367020,
       "triangles": 2398,
       "triangleBudget": 5500,
@@ -699,7 +699,7 @@
       "source": {
         "generator": "procedural Blender 5.3.0 hero model and original 4K PBR texture atlas (CC0-1.0); zero third-party meshes or scraped photos",
         "script": "scripts/assets/build-ferry-heroes-v1.py",
-        "scriptSha256": "b76ae1315af08ee232783c36267ddc353a838e1db6f9a3444b52c726d41b5c24",
+        "scriptSha256": "d57c0807db13156f106708c5d5c0f94afb83a3e6d5ed10c2277f17e4c8682d28",
         "blender": "5.3.0",
         "license": "CC0-1.0"
       },
