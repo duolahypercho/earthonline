@@ -302,11 +302,11 @@ pub fn spec(c: &Classified, frame: &Frame) -> J {
         ground_plan.insert(edge.index.to_string(), json!({ "specialBay": special_bay, "kind": kind, "endPier": end_pier }));
         let detail_on = crate::typology::detail_enabled();
         let storefront_spec = if prewar {
-            json!({ "stallRiser": 0.7, "mullionSpacing": 2.0, "transom": 1.0, "pier": 0.5, "headClear": 0.9, "frameWidth": 0.1, "frameDepth": 0.14, "setback": 0.2, "mullionCap": detail_on, "capProjection": if detail_on { 0.08 } else { 0.04 } })
+            json!({ "stallRiser": 0.7, "mullionSpacing": 2.0, "transom": 1.0, "pier": 0.5, "headClear": 0.9, "frameWidth": 0.1, "frameDepth": if detail_on { 0.18 } else { 0.14 }, "setback": if detail_on { 0.28 } else { 0.2 }, "mullionCap": detail_on, "capProjection": if detail_on { 0.09 } else { 0.04 } })
         } else if retail {
-            json!({ "stallRiser": 0.52, "mullionSpacing": 3.0, "transom": 0.7, "pier": 0.22, "headClear": 1.0, "frameWidth": 0.1, "frameDepth": 0.14, "setback": 0.16, "mullionCap": detail_on, "capProjection": if detail_on { 0.08 } else { 0.04 } })
+            json!({ "stallRiser": 0.52, "mullionSpacing": 3.0, "transom": 0.7, "pier": 0.22, "headClear": 1.0, "frameWidth": 0.1, "frameDepth": if detail_on { 0.18 } else { 0.14 }, "setback": if detail_on { 0.28 } else { 0.16 }, "mullionCap": detail_on, "capProjection": if detail_on { 0.09 } else { 0.04 } })
         } else {
-            json!({ "stallRiser": 0.62, "mullionSpacing": 4.2, "transom": 0, "pier": 0.3, "headClear": 1.1, "frameWidth": 0.11, "frameDepth": 0.16, "setback": 0.2, "mullionCap": detail_on, "capProjection": if detail_on { 0.08 } else { 0.04 } })
+            json!({ "stallRiser": 0.62, "mullionSpacing": 4.2, "transom": 0, "pier": 0.3, "headClear": 1.1, "frameWidth": 0.11, "frameDepth": if detail_on { 0.18 } else { 0.16 }, "setback": if detail_on { 0.26 } else { 0.2 }, "mullionCap": detail_on, "capProjection": if detail_on { 0.08 } else { 0.04 } })
         };
         let mut entrance_spec = json!({
             "width": 3.6, "height": 3.0, "recess": 1.0, "transom": 1.2, "leaf": "double-glass", "frameWidth": 0.09,
@@ -407,6 +407,11 @@ pub fn spec(c: &Classified, frame: &Frame) -> J {
         let party = if family_key == "prewar-masonry" { "brick-common-bond" } else { "concrete-precast" };
         set(obj_mut(&mut spec, "materials"), "party", json!(party));
     }
+    if crate::typology::detail_enabled() {
+        set(obj_mut(&mut spec, "materials"), "glassBlind", json!("glass-louvre"));
+        set(obj_mut(&mut spec, "materials"), "glassShade", json!("glass-dark"));
+        set(obj_mut(&mut spec, "archetype"), "reveal", jn(fam.reveal));
+    }
     spec
 }
 
@@ -460,6 +465,9 @@ pub fn detail(plan: &mut Plan, frame: &Frame, spec: &J) {
     let is_stone_fin = matches!(system_name, "precast-fin" | "precast-punched" | "masonry-pier" | "granite-bay") || family_name == "prewar-masonry";
     let wants_sunshades = detail_on && matches!(system_name, "curtain-mullion" | "ribbon-band" | "precast-fin" | "precast-punched");
     let mech_floor = if detail_on && floors >= 12.0 { Some((floors * 0.56).round()) } else { None };
+    let belt_step: i64 = if is_stone_fin { 5 } else { 6 };
+    let rev_glass = meta.f("reveal").unwrap_or(0.22).min(0.34);
+    let mut blind_budget: usize = 180;
 
     for &index in &facade_edges {
         let Some(edge) = frame.edges.get(index) else { continue };
@@ -474,6 +482,10 @@ pub fn detail(plan: &mut Plan, frame: &Frame, spec: &J) {
             let line = shaft_y0 + floor_height * i;
             let y0 = line - band * 0.58;
             let y1 = line + band * 0.42;
+            let floor_i = i as i64;
+            let is_belt = detail_on
+                && floors >= 7.0
+                && (floor_i % belt_step == 0 || floor_i == (floors as i64 - 2) || mech_floor.is_some_and(|mf| (i - (mf - 1.0)).abs() < 0.5));
             if !(y0 < ribbon_bottom - 0.05 || y1 > (ribbon_top + 0.05).min(roof_top)) {
                 plan.add_box(
                     &basis,
@@ -483,6 +495,40 @@ pub fn detail(plan: &mut Plan, frame: &Frame, spec: &J) {
                         .receive(true)
                         .meta(json!({ "archetype": kind, "part": "floor-band", "floor": i })),
                 );
+                // Stepped horizontal architectural belt course / cornice relief breaking up repetitive tower grids
+                if is_belt && edge.length >= 4.0 {
+                    let belt_p = (band_w + if is_stone_fin { 0.16 } else { 0.11 }).min(allow);
+                    if belt_p > band_w + 0.03 {
+                        plan.add_profile(
+                            &basis,
+                            PartArgs::profile("belt-course", "trim", 0.0, edge.length, trim_profile_d("stepped", belt_p, 0.30, y0 - 0.03))
+                                .edge(index)
+                                .shadow(true)
+                                .receive(true)
+                                .meta(json!({ "archetype": kind, "part": "belt-course", "floor": i })),
+                        );
+                    }
+                }
+                // Subtle recessed under-sill drip & rain-weathering shadow lip on stone/precast spandrels
+                if detail_on && is_stone_fin && y1 + 0.02 < ribbon_top && band_w >= 0.05 {
+                    let sill_p = (band_w + 0.045).min(allow);
+                    plan.add_box(
+                        &basis,
+                        PartArgs::new("sill", "trim", 0.0, edge.length, y1 - 0.08, y1 + 0.03, -rev_glass + 0.02, sill_p)
+                            .edge(index)
+                            .shadow(false)
+                            .receive(true)
+                            .meta(json!({ "archetype": kind, "part": "spandrel-sill", "floor": i, "faces": 17 })),
+                    );
+                    plan.add_box(
+                        &basis,
+                        PartArgs::new("sill-drip", "frame", 0.04, (edge.length - 0.04).max(0.1), y1 - 0.135, y1 - 0.08, band_w - 0.01, sill_p - 0.01)
+                            .edge(index)
+                            .shadow(false)
+                            .receive(true)
+                            .meta(json!({ "archetype": kind, "part": "sill-drip", "floor": i, "faces": 33 })),
+                    );
+                }
                 // Expressed horizontal sunshade / brise-soleil eyebrow above vision glass
                 if wants_sunshades && y0 > ribbon_bottom + 0.4 {
                     let shade_w = (band_w + if is_curtain { 0.24 } else { 0.16 }).min(allow);
@@ -525,6 +571,7 @@ pub fn detail(plan: &mut Plan, frame: &Frame, spec: &J) {
 
         let width = meta.num("pierWidth");
         let pier_top = shaft_y1.min(roof_top);
+        let mut pier_positions: Vec<f64> = Vec::new();
         if pier_top - shaft_y0 > 1.0 {
             let pier_spacing = meta.num("pierSpacing");
             let span = 0f64.max(edge.length - width);
@@ -577,6 +624,80 @@ pub fn detail(plan: &mut Plan, frame: &Frame, spec: &J) {
                             .receive(true)
                             .meta(json!({ "archetype": kind, "part": "fin" })),
                     );
+                }
+            }
+            pier_positions = positions;
+        }
+
+        // Expressed dark recessed window sub-mullions & per-floor/per-bay interior blind variation
+        // (breaks up uniform repeating tower window grids at only 2 tris per shaded blind cell!)
+        if detail_on && pier_positions.len() >= 2 && pier_top - shaft_y0 > 2.5 {
+            let mull_w0 = -rev_glass + 0.004;
+            let mull_w1 = (-rev_glass + 0.085).min(band_w * 0.65);
+            for bay_pair in pier_positions.windows(2) {
+                let bs0 = bay_pair[0] + width;
+                let bs1 = bay_pair[1];
+                let bw = bs1 - bs0;
+                if bw < 1.85 {
+                    continue;
+                }
+                let subs = if bw >= 3.4 { 3usize } else { 2usize };
+                for si in 1..subs {
+                    let ms = bs0 + bw * (si as f64 / subs as f64);
+                    plan.add_box(
+                        &basis,
+                        PartArgs::new("mullion", "frame", ms - 0.028, ms + 0.028, ribbon_bottom, ribbon_top.min(roof_top), mull_w0, mull_w1)
+                            .edge(index)
+                            .shadow(false)
+                            .receive(true)
+                            .meta(json!({ "archetype": kind, "part": "bay-sub-mullion", "faces": 13 })),
+                    );
+                }
+            }
+            if blind_budget > 0 && plan.materials.contains_key("glassBlind") {
+                let mut brng = Rng::new(&format!("{}|tower-blinds|{}", plan.seed, index));
+                let max_f = (floors as usize).min(28);
+                let mut fi = 1usize;
+                while fi < max_f && blind_budget > 0 {
+                    if mech_floor == Some(fi as f64) {
+                        fi += 1;
+                        continue;
+                    }
+                    let wy0 = shaft_y0 + floor_height * fi as f64 + band * 0.44;
+                    let wy1 = (shaft_y0 + floor_height * (fi as f64 + 1.0) - band * 0.60).min(ribbon_top);
+                    if wy1 - wy0 > 0.9 {
+                        let floor_bias = brng.next();
+                        for bay_pair in pier_positions.windows(2) {
+                            if blind_budget == 0 {
+                                break;
+                            }
+                            let roll = brng.next();
+                            let drop_r = brng.next();
+                            let kind_r = brng.next();
+                            let bs0 = bay_pair[0] + width + 0.04;
+                            let bs1 = bay_pair[1] - 0.04;
+                            if bs1 - bs0 < 0.75 {
+                                continue;
+                            }
+                            // ~34% of bays vary with partial blinds or shaded dark-office glazing
+                            if roll < 0.24 + 0.18 * floor_bias {
+                                let dark_shade = kind_r < 0.42;
+                                let drop = if dark_shade { 0.58 + 0.40 * drop_r } else { 0.24 + 0.44 * drop_r };
+                                let by0 = wy1 - (wy1 - wy0) * drop;
+                                let slot = if dark_shade { "glassShade" } else { "glassBlind" };
+                                plan.add_box(
+                                    &basis,
+                                    PartArgs::new("window-blind", slot, bs0, bs1, by0, wy1, -rev_glass + 0.008, -rev_glass + 0.016)
+                                        .edge(index)
+                                        .shadow(false)
+                                        .receive(true)
+                                        .meta(json!({ "archetype": kind, "part": "window-blind", "faces": 1 })),
+                                );
+                                blind_budget -= 1;
+                            }
+                        }
+                    }
+                    fi += 1;
                 }
             }
         }

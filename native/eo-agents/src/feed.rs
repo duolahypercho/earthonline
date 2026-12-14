@@ -1699,6 +1699,31 @@ impl Feeder {
         (roof > 0.0).then_some(roof)
     }
 
+    /// (`--corridor-life`) Keep simulated street walkers inside everyday SF street
+    /// attire (no repeated traditional robes, neon hoodies, or sports uniforms) while
+    /// preserving exact prior draws when `--no-corridor-life` is active or `generator`
+    /// supplies custom outfits.
+    fn everyday_sf_pool(&self, lib: &Library, key: &str, pool: usize) -> usize {
+        if !self.corridor_life || lib.generator.is_some() {
+            return pool;
+        }
+        let fams = &lib.meta.people_models;
+        let ok = |i: usize| {
+            fams.get(i)
+                .and_then(|&m| lib.meta.model_names.get(m as usize))
+                .map_or(true, |n| crate::corridor_life::is_everyday_sf_avatar(n))
+        };
+        if ok(pool) {
+            return pool;
+        }
+        let count = (0..fams.len()).filter(|&i| ok(i)).count();
+        if count == 0 {
+            return pool;
+        }
+        let target = ((eo_sim::rng::keyed_random(key, "sf-everyday-avatar") * count as f64) as usize).min(count - 1);
+        (0..fams.len()).filter(|&i| ok(i)).nth(target).unwrap_or(pool)
+    }
+
     /// (`--npc-life`) A resident's person model and pool index: its avatar override
     /// when the sim sets one, else a keyed draw on its citizen id (stable across
     /// walking, driving and venues). (`--npc-hero`) A hero candidate with no
@@ -1717,14 +1742,16 @@ impl Feeder {
             let pool = g.model(outfit, fams.len());
             return Some((fams[pool], pool));
         }
+        let k = format!("citizen-{citizen_id}");
         if self.hero.hero_cast && hero_candidate && !lib.meta.hero_cast_models.is_empty() {
             let hc = &lib.meta.hero_cast_models;
             let m = hc[(citizen_id as usize) % hc.len()];
-            let pool = fams.iter().position(|&pm| pm == m).unwrap_or(0);
-            return Some((m, pool));
+            let raw_pool = fams.iter().position(|&pm| pm == m).unwrap_or(0);
+            let pool = self.everyday_sf_pool(lib, &k, raw_pool);
+            return Some((fams[pool], pool));
         }
-        let k = format!("citizen-{citizen_id}");
-        let pool = ((eo_sim::rng::keyed_random(&k, "civilian-family") * fams.len() as f64) as usize).min(fams.len() - 1);
+        let raw_pool = ((eo_sim::rng::keyed_random(&k, "civilian-family") * fams.len() as f64) as usize).min(fams.len() - 1);
+        let pool = self.everyday_sf_pool(lib, &k, raw_pool);
         Some((fams[pool], pool))
     }
 
@@ -1772,9 +1799,18 @@ impl Feeder {
                 }
             }
         }
+        let everyday_ok = |i: usize| {
+            !self.corridor_life
+                || self.lib.meta.model_names
+                    .get(models[i] as usize)
+                    .map_or(true, |n| crate::corridor_life::is_everyday_sf_avatar(n))
+        };
         let salt = eo_sim::rng::Key::new().str(key).sep().str("civilian-family-");
         for n in 1..TWIN_DRAWS {
             let i = (salt.int(u64::from(n)).draw() * models.len() as f64) as usize;
+            if !everyday_ok(i) {
+                continue;
+            }
             let available = if space_outfits { distances[outfits[i]] == radius_sq } else { !near((models[i], i)) };
             if available {
                 return (models[i], i);
@@ -1788,6 +1824,9 @@ impl Feeder {
         // as possible. Break ties from the walker's initial choice in pool order.
         let mut best = first.1;
         for i in (first.1 + 1..models.len()).chain(0..first.1) {
+            if !everyday_ok(i) {
+                continue;
+            }
             if distances[outfits[i]] > distances[outfits[best]] {
                 best = i;
                 if distances[outfits[i]] == radius_sq {
@@ -1992,21 +2031,25 @@ impl Feeder {
 
     /// The corridor walker drawn for `key`: family, clothing, height and clip offset.
     fn walker_entry(&mut self, lib: &Library, key: (usize, u32), id: u32) -> Walker {
-        *self.walkers.entry(key).or_insert_with(|| {
-            let k = format!("ambient-{}", id);
-            let fams = &lib.meta.people_models;
-            let outfit = Person::corridor(lib, id).outfit;
-            let f = lib.generator.map_or_else(
-                || ((eo_sim::rng::keyed_random(&k, "civilian-family") * fams.len() as f64) as usize).min(fams.len() - 1),
-                |g| g.model(outfit, fams.len()),
-            );
-            // `NPC_HEIGHT_SHAPE_RANGE`: height x (1 +- 0.04 shape).
-            let shape = eo_sim::rng::keyed_random(&k, "civilian-height") * 2.0 - 1.0;
-            let mut loco = crate::locomotion::LocomotionState::default();
-            let offset = eo_sim::rng::keyed_random(&k, "civilian-clip") as f32;
-            loco.seed_phase(offset as f64);
-            Walker { model: fams[f], outfit, scale: ((1.0 + 0.04 * shape) * lib.meta.person_scale(f)) as f32, offset, pool: f, motion: Default::default(), loco, at: [0.0; 2], support_y: None, seen: 0.0, first_seen: -10.0, vis_yaw: None, vis_speed: None, vis_bank: 0.0 } // * person_scale: the mean stature of its sex, times the trial's people scale
-        })
+        if let Some(&w) = self.walkers.get(&key) {
+            return w;
+        }
+        let k = format!("ambient-{}", id);
+        let fams = &lib.meta.people_models;
+        let outfit = Person::corridor(lib, id).outfit;
+        let raw_f = lib.generator.map_or_else(
+            || ((eo_sim::rng::keyed_random(&k, "civilian-family") * fams.len() as f64) as usize).min(fams.len() - 1),
+            |g| g.model(outfit, fams.len()),
+        );
+        let f = self.everyday_sf_pool(lib, &k, raw_f);
+        // `NPC_HEIGHT_SHAPE_RANGE`: height x (1 +- 0.04 shape).
+        let shape = eo_sim::rng::keyed_random(&k, "civilian-height") * 2.0 - 1.0;
+        let mut loco = crate::locomotion::LocomotionState::default();
+        let offset = eo_sim::rng::keyed_random(&k, "civilian-clip") as f32;
+        loco.seed_phase(offset as f64);
+        let w = Walker { model: fams[f], outfit, scale: ((1.0 + 0.04 * shape) * lib.meta.person_scale(f)) as f32, offset, pool: f, motion: Default::default(), loco, at: [0.0; 2], support_y: None, seen: 0.0, first_seen: -10.0, vis_yaw: None, vis_speed: None, vis_bank: 0.0 }; // * person_scale: the mean stature of its sex, times the trial's people scale
+        self.walkers.insert(key, w);
+        w
     }
 
     fn remember_walker(&mut self, key: (usize, u32), id: u64, index: usize, feet: [f32; 3], speed: f32, anim: f32, active: Option<(usize, f32, f32)>) {
@@ -2423,7 +2466,7 @@ impl Feeder {
                     let fams = &lib.meta.people_models;
                     let pick = |salt: &str| ((eo_sim::rng::keyed_random(&k, salt) * fams.len() as f64) as usize).min(fams.len() - 1);
                     let outfit = lib.generator.map_or(u32::MAX, |g| g.walker(ri, a.id));
-                    let mut f = lib.generator.map_or_else(|| pick("civilian-family"), |g| g.model(outfit, fams.len()));
+                    let mut f = lib.generator.map_or_else(|| self.everyday_sf_pool(&lib, &k, pick("civilian-family")), |g| g.model(outfit, fams.len()));
                     if self.separate && lib.generator.is_none() {
                         f = self.crowd_model(ri, [sx, sz], &k, (fams[f], f)).1;
                     }
@@ -3202,7 +3245,7 @@ pub fn player_body_with_dna(lib: &Library, dna: Option<&CitizenDna>, feet: [f64;
     let mo = &lib.meta.motion;
     let (anim, clip_phase) = if mo.any() {
         let idle_s = if mo.looped(CLIP_IDLE as usize) { mo.player_seconds[CLIP_IDLE as usize].max(0.1) as f64 } else { secs };
-        (mo.walk_anim(0, walk_phase), mo.clip_phase(CLIP_IDLE as usize, 0, time / idle_s))
+        (mo.walk_anim(mo.player_walk_style(), walk_phase), mo.clip_phase(CLIP_IDLE as usize, 0, time / idle_s))
     } else {
         (fract(walk_phase) as f32, fract(time / secs) as f32)
     };
@@ -3247,9 +3290,13 @@ pub fn player_body_loco(
     }
     let model = lib.meta.player_model;
     let pool = if lib.generator.is_some() { lib.meta.people_models.iter().position(|&m| m == model).unwrap_or(0) } else { 0 };
-    let scale = eo_data::groundscale::people() as f32;
+    let scale = if lib.generator.is_some() {
+        lib.meta.model_scale(model) as f32
+    } else {
+        lib.meta.person_scale(0) as f32
+    };
     let mo = &lib.meta.motion;
-    if !mo.realistic_gait || !mo.styled() {
+    if !(mo.realistic_gait || mo.npc_hero_gait) || !mo.styled() {
         let h = lib.meta.family_heights.get(pool).copied().unwrap_or(crate::gait::REFERENCE_HEIGHT_M as f32) as f64;
         loco.phase = crate::gait::advance_phase(loco.phase, speed, dt, h);
         return player_body(lib, feet, yaw, speed, loco.phase, time);
@@ -3275,10 +3322,10 @@ pub fn player_body_loco(
             dt,
             scale,
             pool,
-            walk_style: 0,
-            jog_style: mo.jog_style,
-            run_style: mo.run_style,
-            sprint_style: mo.sprint_style,
+            walk_style: mo.player_walk_style(),
+            jog_style: mo.player_jog_style(),
+            run_style: mo.player_run_style(),
+            sprint_style: mo.player_sprint_style(),
             stand_clip,
             stand_phase,
             crouch_idle,
@@ -4278,5 +4325,120 @@ mod lamp_flag_tests {
         feeder_off.build(&mk_frame(uphill_yaw), &mut out_off);
         assert_eq!(feeder_off.walker_slots[0].style, 0, "off mode must keep Neutral walk");
         assert!((out_off[0].speed - 1.30).abs() < 1e-4, "off mode must preserve speed");
+    }
+
+    #[test]
+    fn player_body_loco_and_fallback_use_hold_vicon_gaits_when_npc_hero_gait_enabled() {
+        let mut lib = Library::default();
+        lib.models.push(crate::GpuModel { class: crate::CLASS_PERSON, ..Default::default() });
+        lib.meta.people_models.push(0);
+        lib.meta.player_model = 0;
+        lib.meta.family_heights.push(1.75);
+        lib.meta.clip_seconds = [1.0; crate::CLIPS];
+        lib.meta.motion.walk = "100style".into();
+        lib.meta.motion.walk_frames = crate::motion::WALK_FRAMES;
+        lib.meta.motion.styles = vec![
+            crate::motion::StyleMeta { name: "Neutral".into(), kind: crate::motion::GaitKind::Walk, seconds: 1.0, stride: 1.30, speed: 1.30, ..Default::default() },
+            crate::motion::StyleMeta { name: "HoldWalkStroll".into(), kind: crate::motion::GaitKind::Walk, seconds: 1.15, stride: 1.18, speed: 1.03, ..Default::default() },
+            crate::motion::StyleMeta { name: "HoldWalkEveryday".into(), kind: crate::motion::GaitKind::Walk, seconds: 1.02, stride: 1.34, speed: 1.31, ..Default::default() },
+            crate::motion::StyleMeta { name: "HoldRunEasyJog".into(), kind: crate::motion::GaitKind::Jog, seconds: 0.72, stride: 1.85, speed: 2.57, ..Default::default() },
+            crate::motion::StyleMeta { name: "HoldRunUrgent".into(), kind: crate::motion::GaitKind::Run, seconds: 0.58, stride: 2.45, speed: 4.22, ..Default::default() },
+            crate::motion::StyleMeta { name: "HoldRunSprint".into(), kind: crate::motion::GaitKind::Sprint, seconds: 0.50, stride: 3.10, speed: 6.20, ..Default::default() },
+        ];
+        lib.meta.motion.person_group = vec![0];
+        lib.meta.motion.group_walk = vec![vec![[1.30, 1.30], [1.18, 1.03], [1.34, 1.31], [1.85, 2.57], [2.45, 4.22], [3.10, 6.20]]];
+        lib.meta.motion.npc_walk_styles = vec![1, 2];
+        lib.meta.motion.jog_styles = vec![3];
+        lib.meta.motion.run_styles = vec![4];
+        lib.meta.motion.sprint_styles = vec![5];
+
+        // Off: keeps style 0 on player_body_with_dna.
+        lib.meta.motion.npc_hero_gait = false;
+        assert_eq!(lib.meta.motion.player_walk_style(), 0);
+        let b_off = player_body_with_dna(&lib, None, [0.0; 3], 0.0, 1.3, 0.25, 1.0).unwrap();
+        assert!((b_off.anim - lib.meta.motion.walk_anim(0, 0.25)).abs() < 1e-6);
+
+        // On: selects HoldWalkEveryday (style 2) on both player_body_with_dna and player_body_loco,
+        // even when realistic_gait is off!
+        lib.meta.motion.npc_hero_gait = true;
+        lib.meta.motion.realistic_gait = false;
+        assert_eq!(lib.meta.motion.player_walk_style(), 2);
+        assert_eq!(lib.meta.motion.player_jog_style(), Some(3));
+        assert_eq!(lib.meta.motion.player_run_style(), Some(4));
+        assert_eq!(lib.meta.motion.player_sprint_style(), Some(5));
+        let b_on = player_body_with_dna(&lib, None, [0.0; 3], 0.0, 1.3, 0.25, 1.0).unwrap();
+        assert!((b_on.anim - lib.meta.motion.walk_anim(2, 0.25)).abs() < 1e-6);
+
+        let mut loco = crate::locomotion::LocomotionState::default();
+        let mut last = None;
+        for i in 0..30 {
+            last = player_body_loco(&lib, &mut loco, [0.0, 0.0, i as f64 * 0.02], 0.0, 1.35, false, false, i as f64 / 60.0, 1.0 / 60.0);
+        }
+        let b_loco = last.expect("player_body_loco runs with npc_hero_gait alone");
+        let style_span = 1.0 / lib.meta.motion.styles.len() as f32;
+        let lo = 2.0 * style_span;
+        let hi = 3.0 * style_span;
+        assert!(
+            b_loco.anim >= lo && b_loco.anim <= hi,
+            "expected HoldWalkEveryday band [{lo:.3}, {hi:.3}], got anim={:.4}",
+            b_loco.anim
+        );
+    }
+
+    #[test]
+    fn feeder_corridor_life_filters_robe_and_neon_outliers_from_simulated_crowds() {
+        let mut lib = Library::default();
+        let names = [
+            "female-adult-08",
+            "male-adult-07",
+            "male-adult-19",
+            "male-adult-21",
+            "female-adult-12",
+            "business-male-02",
+        ];
+        for (i, &nm) in names.iter().enumerate() {
+            lib.models.push(crate::GpuModel { class: crate::CLASS_PERSON, ..Default::default() });
+            lib.meta.model_names.push(nm.into());
+            lib.meta.people_models.push(i as u32);
+            lib.meta.family_heights.push(1.74);
+        }
+        lib.meta.clip_seconds = [1.0; crate::CLIPS];
+        let lib = Arc::new(lib);
+
+        let mut frame = eo_sim::world::Frame { time: 1.0, ..Default::default() };
+        let mut reg = eo_sim::output::AgentBuffer { origin: [0.0, 0.0], ..Default::default() };
+        for id in 1..=48u32 {
+            reg.walkers.push(eo_sim::output::AgentInstance {
+                id,
+                kind: KIND_WALKER_BASE,
+                pos: [(id % 8) as f32 * 2.5, 0.0, (id / 8) as f32 * 2.5],
+                heading: 0.0,
+                speed: 1.35,
+                anim: 0.2,
+                flags: 0,
+            });
+        }
+        frame.regions.push(reg);
+
+        let mut feeder_on = Feeder::new(lib.clone(), Ground::Flat, None, 7).unwrap();
+        feeder_on.corridor_life = true;
+        let mut out_on = vec![];
+        feeder_on.build(&frame, &mut out_on);
+        assert_eq!(out_on.len(), 48);
+        for a in &out_on {
+            let nm = &lib.meta.model_names[a.model as usize];
+            assert!(
+                crate::corridor_life::is_everyday_sf_avatar(nm),
+                "corridor_life ON must exclude outlier {nm} from simulated crowd"
+            );
+        }
+
+        // Kill switch (`corridor_life = false`): all models remain eligible as before.
+        let mut feeder_off = Feeder::new(lib.clone(), Ground::Flat, None, 7).unwrap();
+        feeder_off.corridor_life = false;
+        let mut out_off = vec![];
+        feeder_off.build(&frame, &mut out_off);
+        let saw_outlier = out_off.iter().any(|a| !crate::corridor_life::is_everyday_sf_avatar(&lib.meta.model_names[a.model as usize]));
+        assert!(saw_outlier, "corridor_life OFF preserves legacy unfiltered pool");
     }
 }

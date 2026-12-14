@@ -458,9 +458,10 @@ fn vic_face_basis(basis: &Basis, a: [f64; 2], b: [f64; 2]) -> (f64, Basis) {
 
 #[allow(clippy::too_many_arguments)]
 fn bay_front_sash(plan: &mut Plan, basis: &Basis, edge: usize, s0: f64, s1: f64, y0: f64, y1: f64, w: f64, kind: &str) {
+    let detail_on = crate::typology::detail_enabled();
     let f = 0.075;
     let wf0 = w - 0.02;
-    let wf1 = w + 0.045;
+    let wf1 = if detail_on { w + 0.076 } else { w + 0.045 };
     let meta = json!({ "archetype": kind });
     let b = |s0: f64, s1: f64, y0: f64, y1: f64, w0: f64, w1: f64| {
         PartArgs::new("bay-sash", "frame", s0, s1, y0, y1, w0, w1).edge(edge).meta(meta.clone())
@@ -485,6 +486,14 @@ fn bay_front_sash(plan: &mut Plan, basis: &Basis, edge: usize, s0: f64, s1: f64,
     } else {
         let mid = (s0 + s1) / 2.0;
         plan.add_box(basis, b(mid - 0.026, mid + 0.026, y0, y1, wf0 + 0.01, wf1 - 0.01));
+        if detail_on && y1 - y0 >= 1.1 {
+            let rail = y0 + (y1 - y0) * 0.55;
+            plan.add_box(basis, b(s0 + f * 0.5, s1 - f * 0.5, rail - 0.022, rail + 0.022, wf0 + 0.01, wf1 - 0.012));
+        }
+    }
+    if detail_on && y1 - y0 >= 1.55 {
+        let tr = y1 - (y1 - y0) * 0.24;
+        plan.add_box(basis, b(s0 + f * 0.5, s1 - f * 0.5, tr - 0.018, tr + 0.018, wf0 + 0.012, wf1 - 0.015));
     }
     plan.add_box(
         basis,
@@ -493,6 +502,29 @@ fn bay_front_sash(plan: &mut Plan, basis: &Basis, edge: usize, s0: f64, s1: f64,
             .meta(meta.clone())
             .shadow(false),
     );
+    if detail_on && s1 - s0 >= 0.45 && y1 - y0 >= 0.9 {
+        let h = ((edge as u64).wrapping_mul(0x9e37_79b9)
+            ^ ((s0 * 100.0).round() as i64 as u64).wrapping_mul(0x517c_c1b7)
+            ^ ((y0 * 100.0).round() as i64 as u64).wrapping_mul(0x2545_f491))
+            >> 8;
+        if h % 5 < 2 {
+            plan.materials.entry("glassBlind".into()).or_insert_with(|| "glass-louvre".into());
+            plan.materials.entry("glassShade".into()).or_insert_with(|| "glass-dark".into());
+            let slot = if (h & 4) == 0 { "glassBlind" } else { "glassShade" };
+            let drop = 0.36 + ((h >> 3) % 4) as f64 * 0.11;
+            let by1 = y1 - f * 0.7;
+            let by0 = (by1 - (y1 - y0 - f * 1.4) * drop).max(y0 + f * 0.8);
+            if by1 - by0 > 0.22 {
+                plan.add_box(
+                    basis,
+                    PartArgs::new("window-blind", slot, s0 + f * 0.75, s1 - f * 0.75, by0, by1, w + 0.015, w + 0.021)
+                        .edge(edge)
+                        .shadow(false)
+                        .meta(json!({ "archetype": kind, "part": "bay-blind", "faces": 1 })),
+                );
+            }
+        }
+    }
 }
 
 pub fn detail(plan: &mut Plan, frame: &Frame, spec: &J) {
@@ -602,14 +634,38 @@ pub fn detail(plan: &mut Plan, frame: &Frame, spec: &J) {
                     }
                 }
             } else if bay_shape == "square" {
-                for (c0, c1) in [(s0 - 0.014, s0 - 0.004), (s1 + 0.004, s1 + 0.014)] {
-                    plan.add_box(
-                        &basis,
-                        PartArgs::new("glass", "glass", c0, c1, wy0, wy1, 0.16, p - 0.09)
-                            .edge(front.index)
-                            .shadow(false)
-                            .meta(json!({ "archetype": kind, "face": "cheek" })),
-                    );
+                if crate::typology::detail_enabled() && p >= 0.42 {
+                    // Framed double-hung cheek sashes on both sides of square Victorian bays
+                    for (a, b) in [([s0, 0.0], [s0, p]), ([s1, p], [s1, 0.0])] {
+                        let (clen, cbasis) = vic_face_basis(&basis, a, b);
+                        let cs0 = 0.12;
+                        let cs1 = clen - 0.08;
+                        if cs1 - cs0 >= 0.24 {
+                            bay_front_sash(plan, &cbasis, front.index, cs0, cs1, wy0, wy1, 0.0, &kind);
+                            plan.add_box(
+                                &cbasis,
+                                PartArgs::new("sill", "trim", cs0 - 0.04, cs1 + 0.04, wy0 - 0.08, wy0 + 0.01, -0.01, 0.09)
+                                    .edge(front.index)
+                                    .meta(json!({ "archetype": kind, "face": "cheek" })),
+                            );
+                            plan.add_box(
+                                &cbasis,
+                                PartArgs::new("window-head", "trim", cs0 - 0.04, cs1 + 0.04, wy1 + 0.02, wy1 + 0.12, -0.01, 0.08)
+                                    .edge(front.index)
+                                    .meta(json!({ "archetype": kind, "face": "cheek" })),
+                            );
+                        }
+                    }
+                } else {
+                    for (c0, c1) in [(s0 - 0.014, s0 - 0.004), (s1 + 0.004, s1 + 0.014)] {
+                        plan.add_box(
+                            &basis,
+                            PartArgs::new("glass", "glass", c0, c1, wy0, wy1, 0.16, p - 0.09)
+                                .edge(front.index)
+                                .shadow(false)
+                                .meta(json!({ "archetype": kind, "face": "cheek" })),
+                        );
+                    }
                 }
             }
         }

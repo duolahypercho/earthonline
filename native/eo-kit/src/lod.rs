@@ -22,7 +22,7 @@ const LOD1_DROP: &[&str] = &[
 /// LOD1 (65-170 m) so street & hillside buildings keep crisp sculpted depth.
 const LOD1_DETAIL_DROP: &[&str] = &[
     "dentil", "fire-escape-ladder", "slat", "blade-bracket", "gate-picket",
-    "roof-solar-rack", "shop-detail", "sign-lamp", "stoop-tread", "roller-hardware",
+    "roof-solar-rack", "shop-detail", "sign-lamp", "stoop-tread", "roller-hardware", "sill-drip",
     "ceiling-pipe", "pipe-coupling", "pipe-hanger", "ceiling-conduit", "junction-box",
     "garage-litter", "garage-prop",
 ];
@@ -37,7 +37,7 @@ const LOD2_EXTRA_DROP: &[&str] = &[
 /// canopies, awnings, rooftop water tanks, penthouses, HVAC yards, chimneys, and
 /// parapet rails stay while fine sub-decimeter trim is dropped.
 const LOD2_DETAIL_EXTRA_DROP: &[&str] = &[
-    "frame", "mullion", "transom", "bay-sash", "door-leaf", "threshold", "signband", "blade-sign", "sign-text", "canopy-rod",
+    "frame", "mullion", "transom", "bay-sash", "window-blind", "door-leaf", "threshold", "signband", "blade-sign", "sign-text", "canopy-rod",
     "fire-escape-rail", "gate-rail", "gate-post", "roof-vent", "roof-plant-detail", "roof-solar-step",
     "pier-bevel", "bmu-track", "roof-deck-rail", "stoop-rail", "stoop-tread", "roller-hardware", "porch-lantern",
     // (`--garage-deck-finish`) a garage deck's stall lines: past 170 m, under a pixel

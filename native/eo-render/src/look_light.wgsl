@@ -2084,6 +2084,30 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
             // Subtle cool-sky chromaticity cleanup on shaded walls so stone/stucco/clapboard avoids muddy khaki or crushed black (`04`, `05a`, `09`).
             indirect_d = mix(indirect_d, indirect_d * vec3<f32>(0.94, 1.00, 1.09), in_shade * day_cool * 0.30 * roof_cool_w) + shade_fill;
         }
+// sf:AAA_BUILDINGS&OPTICS_PBR+
+        // (`--optics-pbr`) Authentic San Francisco coastal daylight calibration: bright warm
+        // California sunlight contrasted against clean cool blue-slate skylight bounce in
+        // building & tree canyon shadows (strictly `ao_vis`-gated so contact crevices stay deep,
+        // horizontal asphalt & flat roofs stay clean slate rather than cyan, and interiors stay untouched).
+        if (!SF_SOURCE_LIGHTING && !SF_PHOTOREAL && !SF_TRUE_DARK && day_cool > 0.001) {
+            let sun_hit_op = smoothstep(0.0, 0.28, lk_luma(key) / max(lk_luma(look.key.xyz), 1e-4));
+            let in_shade_op = 1.0 - sun_hit_op;
+            let up_sky_op = 0.40 + 0.60 * clamp(n.y * 0.5 + 0.5, 0.0, 1.0);
+            let sky_ref_op = max(lk_luma(look.hemi_sky.xyz + lk_sh(vec3<f32>(0.0, 1.0, 0.0)) * env_i), 0.05);
+            let coastal_azure = vec3<f32>(0.82, 0.95, 1.18);
+            let horiz_op = select(1.0, 0.42, ng.y > 0.72);
+            let cool_mask = select(horiz_op, 0.18, dry_flat_roof);
+            let fill_gain = select(0.085, 0.042, ng.y > 0.72) * select(1.0, 0.25, dry_flat_roof);
+            let crevice_keep = smoothstep(0.08, 0.58, ao_vis) * s.ao;
+            let coastal_fill = mix(vec3<f32>(1.0), coastal_azure, cool_mask) * (sky_ref_op * fill_gain * up_sky_op * in_shade_op * day_cool) * (diffuse / LK_PI) * diffuse_share * crevice_keep;
+            indirect_d = mix(indirect_d, indirect_d * vec3<f32>(0.90, 0.99, 1.13), in_shade_op * day_cool * 0.36 * cool_mask) + coastal_fill;
+            let high_sun_op = smoothstep(0.14, 0.34, look.sun.y);
+            if (!glass && !is_water && sun_hit_op > 0.01 && high_sun_op > 0.01) {
+                // Unit-luminance subtle warm California daylight balance on sunlit non-glass surfaces.
+                direct_d = mix(direct_d, direct_d * vec3<f32>(1.018, 1.000, 0.964), sun_hit_op * day_cool * high_sun_op);
+            }
+        }
+// sf:AAA_BUILDINGS+
         // Subtle cool midnight-indigo skylight ambient at night so unlit upper facades, roofs & asphalt
         // read photographic midnight-navy instead of flat brown-black (`06a`, `06b`).
 // sf:AAA_BUILDINGS&!INTERIOR_PBR+
@@ -2703,9 +2727,19 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
     var indirect_s = sky_sr_spec(rad_e, ssr, fss, spec_occ); // (`--screen-reflect`) the occlusion on what the trace did not find
     indirect_s = indirect_s + gl_runway_add;
     // BLEND_GLASS_RT_HOOK
-// sf:WINDOW_GLASS+
+// sf:OPTICS_PBR+
+    if (glass && !kitchen && abs(ng.y) < 0.72 && rough <= 0.20) {
+        // (`--optics-pbr`) Subtle architectural low-iron float-glass reflection tint on blended & raster glazing.
+        indirect_s = indirect_s * vec3<f32>(0.96, 0.995, 1.015);
+    }
+// sf:end
+// sf:WINDOW_GLASS&!OPTICS_PBR+
     if (glass) {
         indirect_s = indirect_s * (1.0 - WG_FILM_REFL * wg_dirt); // (`--window-glass`, rooms.wgsl `wg_film`) the old glass's film
+    }
+// sf:WINDOW_GLASS&OPTICS_PBR+
+    if (glass) {
+        indirect_s = indirect_s * (1.0 - (WG_FILM_REFL * 0.30) * wg_dirt); // (`--optics-pbr`) restrain cow-spot reflection cutouts
     }
 // sf:end
     if (SF_HOUSE && measured_wall > 0.0) {
@@ -2889,7 +2923,11 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
 // sf:end
     if ((SF_GLASS_RT || LK_RT_OPAQUE_REFL) && !SF_GAME_CINEMATIC && !glass && !kitchen && ng.y > 0.7 && sky_streak_w > 0.05 && rough <= 0.45) {
         // Hardware RT traces real curb/car/building occlusion; keep wet puddle/rut reflections crisp near curbs.
+// sf:OPTICS_PBR-
         lk_rt_fss = fss * mix(spec_occ, 1.0, select(0.55, 0.14, SF_PHOTOREAL) * clamp(sky_streak_w, 0.0, 1.0));
+// sf:OPTICS_PBR+
+        lk_rt_fss = fss * mix(spec_occ, 1.0, 0.14 * clamp(sky_streak_w, 0.0, 1.0));
+// sf:end
     }
     if (gc_wet_film) {
         lk_rt_rough = 1.0;
@@ -2906,17 +2944,33 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
     if (SF_GLASS_RT && glass && !kitchen && !(SF_HOUSE && room_enclosure > 0.5) && abs(ng.y) < 0.72 && rough <= 0.20) {
         // Double-pane insulated glazing unit (IGU) multi-interface Fresnel: `2R / (1 + R)` gives
         // physical ~18-32% oblique reflectance on residential/storefront panes and 30-45% on coated office glass.
+// sf:OPTICS_PBR-
         let r1_g = glass_schlick3(f0, max(dot(n, v), 1e-3), 4.0);
+// sf:OPTICS_PBR+
+        let r1_g = glass_schlick3(f0, max(dot(n, v), 1e-3), 5.0);
+// sf:end
         let igu_f = glass_igu3(r1_g);
         lk_rt_n = n;
         lk_rt_fss = max(fss, igu_f) * glass_trace_occ(spec_occ);
         lk_rt_is_glass = true;
-// sf:WINDOW_GLASS+
+// sf:OPTICS_PBR+
+        // (`--optics-pbr`) Subtle architectural low-iron float-glass reflection tint so downtown SF
+        // storefront plate glass reads as crisp dark-backed architectural mirrors.
+        lk_rt_fss = lk_rt_fss * vec3<f32>(0.96, 0.995, 1.015);
+// sf:end
+// sf:WINDOW_GLASS&!OPTICS_PBR+
         // (`--window-glass`, rooms.wgsl `wg_single`, `wg_film`) a home's single glazing (two faces of
         // F0 0.04, Schlick) in place of the sealed unit, and the old glass's film
         let wg_r1 = glass_schlick(0.04, max(dot(n, v), 1e-3), 4.0);
         let wg_sg = glass_igu(wg_r1) * glass_trace_occ(spec_occ);
         lk_rt_fss = mix(lk_rt_fss, min(lk_rt_fss, vec3<f32>(wg_sg)), wg_single) * (1.0 - WG_FILM_REFL * wg_dirt);
+// sf:WINDOW_GLASS&OPTICS_PBR+
+        // (`--optics-pbr`) Physical Schlick exponent 5.0, soft grazing reflectance cap on residential
+        // single-sash glass, and restrained `wg_dirt` reflection-hole carving so bay windows keep
+        // natural weathered reflections without harsh binary sky-vs-foliage contrast at grazing angles.
+        let wg_r1 = 0.04 + 0.96 * pow(1.0 - max(dot(n, v), 1e-3), 5.0);
+        let wg_sg = min((2.0 * wg_r1) / (1.0 + wg_r1), 0.72) * mix(0.86, 1.0, spec_occ);
+        lk_rt_fss = mix(lk_rt_fss, min(lk_rt_fss, vec3<f32>(wg_sg)), wg_single) * (1.0 - (WG_FILM_REFL * 0.30) * wg_dirt);
 // sf:end
     }
 // sf:AAA_BUILDINGS+
@@ -3128,19 +3182,21 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
                 let ph_far_b = select(1.0, smoothstep(85.0, 230.0, sf_dist), SF_PHOTOREAL);
                 indirect_d = indirect_d + (dir_bounce + sky_aniso) * (diffuse / LK_PI) * ao_d * (wall_w * vert * day_b * ph_far_b);
                 // Crisp vertical grazing Fresnel bevel/rim separation & warm backlit atmospheric edge bleed.
+// sf:AAA_BUILDINGS&!OPTICS_PBR+
                 if (!SF_GAME_CINEMATIC && !SF_PHOTOREAL) {
                     let rim_nv = max(dot(ng, v), 0.0);
                     let rim_f = pow(1.0 - rim_nv, 2.75) * vert * day_b;
                     let back_l = smoothstep(-0.15, 0.76, dot(v, -look.sun.xyz));
-// sf:AAA_BUILDINGS&VISIBLE_BOUNCE+
+// sf:AAA_BUILDINGS&VISIBLE_BOUNCE&!OPTICS_PBR+
                     // Use the shadowed surface key, including contact and clouds.
                     let sun_rim = key * (0.19 * clamp(skyu.beam.x, 0.0, 1.0));
-// sf:AAA_BUILDINGS&!VISIBLE_BOUNCE+
+// sf:AAA_BUILDINGS&!VISIBLE_BOUNCE&!OPTICS_PBR+
                     let sun_rim = look.key.xyz * (0.19 * clamp(skyu.beam.x, 0.0, 1.0));
-// sf:AAA_BUILDINGS+
+// sf:AAA_BUILDINGS&!OPTICS_PBR+
                     let rim_col = mix(face_sky * 0.56, sun_rim + face_sky * 0.72, back_l);
                     indirect_s = indirect_s + rim_col * (rim_f * mix(0.26, 0.68, back_l) * spec_occ * mix(0.62, 1.32, sf_sky_vis));
                 }
+// sf:AAA_BUILDINGS+
             }
         }
     } else if (SF_AAA_BRDF && !glass && (kind == 0u || kind == 4u) && lm_kind(m.flags) != 0u && abs(ng.y) < 0.45 && rough <= 0.14 && s.metal <= 0.42 && s.env <= 0 && (!SF_HOUSE || (objects[object].kind & 0xfffffe00u) == 0u)) {
@@ -3242,7 +3298,25 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
         indirect_s = indirect_s * le_spec;
         lk_rt_fss = lk_rt_fss * le_spec;
     }
+// sf:OPTICS_PBR-
     let rm_emit_out = select(rm_emit, rm_emit * max(vec3<f32>(1.0) - lk_rt_fss, vec3<f32>(0.0)), SF_GLASS_RT && glass && (m.flags & F_BLEND) == 0u && !kitchen && rough <= 0.20);
+// sf:OPTICS_PBR+
+    var rm_emit_out = select(rm_emit, rm_emit * max(vec3<f32>(1.0) - lk_rt_fss, vec3<f32>(0.0)), SF_GLASS_RT && glass && (m.flags & F_BLEND) == 0u && !kitchen && rough <= 0.20);
+    // (`--optics-pbr`) Daytime architectural glass depth & anti-blotch calibration: real SF
+    // storefront plate glass and residential bay windows read as crisp dark-backed mirrors over
+    // low-contrast recessed daytime interiors, eliminating milky sunlit `wg_dirt` cow-spot glare
+    // while keeping dusk and night lit interiors at 100% strength.
+    if (SF_GLASS_RT && glass && (m.flags & F_BLEND) == 0u && !kitchen && rough <= 0.20 && lk_rt_is_glass) {
+        let op_day_g = smoothstep(0.03, 0.18, look.sun.y) * (1.0 - clamp(look.rooms_env.x, 0.0, 1.0));
+        if (op_day_g > 0.001) {
+            var op_int_k = mix(1.0, 0.62, op_day_g);
+// sf:OPTICS_PBR&WINDOW_GLASS+
+            op_int_k = op_int_k * mix(1.0, 0.34, wg_dirt * op_day_g);
+// sf:OPTICS_PBR+
+            rm_emit_out = rm_emit_out * op_int_k;
+        }
+    }
+// sf:end
     let le_emit = select(1.0, EO_LIGHT_EMISSIVE_GAIN, EO_LIGHT_ENV_ACTIVE);
 // sf:SUPERMARKET-
     var lit = direct_d + direct_s + indirect_d + indirect_s + bounce + (m.emissive.rgb + rm_emit_out) * le_emit; // + the room

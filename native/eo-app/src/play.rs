@@ -155,6 +155,7 @@ pub struct PlayGlobals {
     lawn_kinds: Option<bool>,
     lawn_photoreal: Option<bool>,
     foliage_photoreal: Option<bool>,
+    corridor_grass: Option<bool>,
     car_density: Option<bool>,
     car_panels: Option<bool>,
     traffic_street_plan: Option<bool>,
@@ -224,6 +225,9 @@ impl PlayGlobals {
     pub(crate) fn foliage_photoreal(&self) -> Option<bool> {
         self.foliage_photoreal
     }
+    pub(crate) fn corridor_grass(&self) -> Option<bool> {
+        self.corridor_grass
+    }
 }
 
 impl PlayGlobals {
@@ -280,6 +284,7 @@ impl PlayGlobals {
         if let Some(v) = self.lawn_kinds { eo_render::lawn_blades::sward::set_lawn_kinds(v); }
         if let Some(v) = self.lawn_photoreal { eo_render::lawn_blades::sward::set_lawn_photoreal(v); }
         if let Some(v) = self.foliage_photoreal { eo_render::props_lib2::set_foliage_photoreal(v); }
+        if let Some(v) = self.corridor_grass { eo_landmarks::ground_cover::set_corridor_grass(v); }
         if let Some(v) = self.car_density { crate::agents::set_car_density(v); }
         if let Some(v) = self.car_panels { eo_render::agents::set_car_panels(v); }
         if let Some(v) = self.traffic_street_plan { crate::agents::set_traffic_street_plan(v); }
@@ -338,6 +343,7 @@ pub fn intercept(process_start: Instant) -> Option<Result<()>> {
         eo_render::lawn_blades::sward::set_lawn_kinds_from_args(&raw);
         eo_render::lawn_blades::sward::set_lawn_photoreal_from_args(&raw);
         eo_render::props_lib2::set_foliage_photoreal(eo_render::props_lib2::foliage_photoreal_in_args(&raw));
+        eo_landmarks::ground_cover::set_corridor_grass_from_args(&raw);
         globals.apply();
         if settings_apply {
             if let Some(p) = eo_ui::settings::default_path() {
@@ -1133,6 +1139,8 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--no-lawn-photoreal" => g.lawn_photoreal = Some(false),
             "--foliage-photoreal" => g.foliage_photoreal = Some(true),
             "--no-foliage-photoreal" => g.foliage_photoreal = Some(false),
+            "--corridor-grass" => g.corridor_grass = Some(true),
+            "--no-corridor-grass" => g.corridor_grass = Some(false),
             "--optics-pbr" => g.optics_pbr = Some(true),
             "--no-optics-pbr" => g.optics_pbr = Some(false),
             "--lawn-pattern" => a.look.nature |= eo_render::look::NATURE_LAWN_PATTERN,
@@ -1188,6 +1196,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
                 g.people_motion = Some(on);
                 g.people_idles = Some(on);
                 g.people_gait = Some(on);
+                g.npc_hero_gait = Some(on);
             }
             "--street-survey" | "--no-street-survey" => {
                 let on = s == "--street-survey";
@@ -1711,6 +1720,8 @@ fn play_look_defaults_with(
     g.people_motion = Some(query("--people-motion", "--no-people-motion", Some(("--crowd", "--no-crowd"))));
     g.people_idles = Some(query("--people-idles", "--no-people-idles", Some(("--crowd", "--no-crowd"))));
     g.people_gait = Some(query("--people-gait", "--no-people-gait", Some(("--crowd", "--no-crowd"))));
+    g.hero_locomotion = Some(query("--hero-locomotion", "--no-hero-locomotion", None));
+    g.npc_hero_gait = Some(query("--npc-hero-gait", "--no-npc-hero-gait", Some(("--crowd", "--no-crowd"))));
     // 8. Night photometry, lit interiors, luminaires & signal spill (`--night-photometry`, `--signals`)
     a.look.sky.night_photometry = query("--night-photometry", "--no-night-photometry", None);
     a.look.sky.lamp_bounce = query("--lamp-bounce", "--no-lamp-bounce", Some(("--night-photometry", "--no-night-photometry")));
@@ -1763,6 +1774,8 @@ fn play_look_defaults_with(
     g.lawn_kinds = Some(query("--lawn-kinds", "--no-lawn-kinds", None));
     g.lawn_photoreal = Some(query("--lawn-photoreal", "--no-lawn-photoreal", None));
     g.foliage_photoreal = Some(query("--foliage-photoreal", "--no-foliage-photoreal", None));
+    // (`--corridor-grass`) photorealistic corridor hillside grass blades, Market St open-parcel ground cover & Filbert/Embarcadero understory
+    g.corridor_grass = Some(query("--corridor-grass", "--no-corridor-grass", None));
     // (`--optics-pbr`, `--aged-signs`) remain opt-in until reviewed under the visual gate (AGENTS.md).
     // V8. The street's ground plants (eo-props `ground_plants`; the owner's word of 2026-11-29:
     // default in the game): every part on, each `--no-<part>` turning its part off and
@@ -7243,7 +7256,14 @@ mod play_defaults_tests {
         assert_eq!(a.npc.mask(), NPC_HERO_MASK, "the hero does not bring the portrait focus");
         let a = parse_full(&raw(&["--play", "--npc-hero", "--portrait-dof"])).unwrap().0;
         assert_eq!(a.npc.mask(), NPC_HERO_MASK | NPC_PORTRAIT_DOF);
-        assert!(!play_look_switches().iter().any(|s| s.contains("npc-hero") || s.contains("player-dna") || s.contains("portrait-dof")), "not part of the play look");
+        assert!(
+            !play_look_switches().iter().any(|s| {
+                matches!(s.as_str(), "--npc-hero" | "--no-npc-hero")
+                    || s.contains("player-dna")
+                    || s.contains("portrait-dof")
+            }),
+            "not part of the play look"
+        );
         assert!(crate::parse_args_from(&raw(&["--npc-hero", "--player-dna"])).is_ok());
         let online = crate::net::parse_connect_for_test(&raw(&["--connect", "local", "--npc-hero", "--player-dna", "7"]));
         assert!(online.is_ok(), "--connect accepts them");
