@@ -100,4 +100,40 @@ fn front_yards_are_paved_dressed_on_the_paving_and_off_restores_them() {
     let changed = floors_on.iter().zip(&off).filter(|(a, b)| (*a - *b).abs() > 1e-9).count();
     eprintln!("floors moved by the yards: {changed} of {}", picks.len());
     eo_street::grounding::set_front_yards(true);
+
+    // `--frontage-paths`: upgrades entry paths, vestibules & narrow between-building side passages
+    // with 4K CC0 materials and beveled border curbs while keeping all geometric invariants intact.
+    let k_off = eo_render::kit::tile_cache_key("deadbeef");
+    eo_render::front_yard::set_frontage_paths(true);
+    let k_on = eo_render::kit::tile_cache_key("deadbeef");
+    assert_ne!(k_off, k_on, "frontage_paths must salt kit tile cache key");
+    let (mut rich_paths, mut passages, mut rich_quads) = (0usize, 0usize, 0usize);
+    for &b in &picks {
+        let (floor, _, _) = kit_floor(&kc, &sw, b as u32);
+        let Some(p) = eo_kit::pipeline::plan_building(&kc.records[b], &kc.world, b as u32, floor.y) else { continue };
+        let Some(d) = eo_render::front_yard::plan(&p, &sw, b as u32) else { continue };
+        rich_paths += d.paths;
+        passages += d.side_passages;
+        for q in &d.quads {
+            rich_quads += 1;
+            for c in &q.corners {
+                let (x, z) = (c[0], c[2]);
+                let own = sw.buildings.at(x, z).is_none_or(|k| k as usize == b);
+                assert!(own, "{}: frontage-path piece inside another building at ({x:.2}, {z:.2})", kc.records[b].id);
+                let probe_in = (0..4).all(|k| {
+                    let a = k as f64 * std::f64::consts::FRAC_PI_2;
+                    sw.in_right_of_way(x + 0.025 * a.cos(), z + 0.025 * a.sin())
+                });
+                assert!(!probe_in, "{}: frontage-path piece inside public right of way at ({x:.2}, {z:.2})", kc.records[b].id);
+                if let Some(top) = sw.paved_at(x, z) {
+                    assert!(c[1] >= top - ON_PAVING_TOL_M && c[1] <= top + TALLEST_M + ON_PAVING_TOL_M, "{}: frontage-path piece at {:.3} over paving at {top:.3}", kc.records[b].id, c[1]);
+                }
+            }
+        }
+    }
+    eprintln!("frontage-paths: {rich_paths} entry paths, {passages} narrow between-building passages, {rich_quads} pieces");
+    assert!(rich_paths >= paths_n, "frontage-paths should preserve/expand entry paths ({rich_paths} vs {paths_n})");
+    assert!(passages > 0, "expected narrow between-building side passages in Sunset/Mission blocks");
+    assert!(rich_quads > quads, "expected beveled path curbs, aprons, and side passages to add pieces");
+    eo_render::front_yard::set_frontage_paths(false);
 }

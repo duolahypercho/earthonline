@@ -479,6 +479,11 @@ fn play_look_draws_the_sky_tracks_features() {
     assert_eq!(g_no_p4k.street_props_4k, Some(false));
     let (_, g_re_p4k) = play(&["--no-street-props-4k", "--street-props-4k"]);
     assert_eq!(g_re_p4k.street_props_4k, Some(true));
+    assert_eq!(g_on.frontage_paths, Some(true));
+    let (_, g_no_fp) = play(&["--no-frontage-paths"]);
+    assert_eq!(g_no_fp.frontage_paths, Some(false));
+    let (_, g_re_fp) = play(&["--no-frontage-paths", "--frontage-paths"]);
+    assert_eq!(g_re_fp.frontage_paths, Some(true));
     assert!(plain.play_globals.is_none());
 }
 

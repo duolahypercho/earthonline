@@ -1638,6 +1638,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             s if eo_landmarks::ground_cover::CORRIDOR_GRASS_SWITCHES.contains(&s) => {} // read by its crate (`--corridor-grass`; play look sets it via PlayGlobals)
             s if eo_props::vlog_street_props::SWITCHES.contains(&s) => {} // read by its crate (`--vlog-street-assets`; play look sets it via PlayGlobals)
             s if eo_assets::street_props_4k::SWITCHES.contains(&s) => {} // read by its crate (`--street-props-4k`; play look sets it via PlayGlobals)
+            s if eo_render::front_yard::SWITCHES.contains(&s) => {} // read by its crate (`--frontage-paths`; play look sets it via PlayGlobals)
             s if eo_render::optics_pbr::SWITCHES.contains(&s) => {} // read by its crate (`--optics-pbr`; play look sets it via PlayGlobals)
             s if crate::ROAD_REVIEW_SWITCHES.contains(&s) => {}
             s if eo_landmarks::suspension::AGING_SWITCHES.contains(&s) => {} // read by its crate (the Golden Gate's aging)
@@ -2040,6 +2041,7 @@ Display, world, capture, streaming & hardware:\n\
     eo_landmarks::ground_cover::set_corridor_grass_from_args(raw);
     eo_props::vlog_street_props::set_from_args(raw);
     eo_assets::street_props_4k::set_from_args(raw);
+    eo_render::front_yard::set_frontage_paths_from_args(raw);
     eo_render::optics_pbr::set_from_args(raw);
     // (`--hybrid-rooms`) Tier A instanced 3D rooms & near-rung kit glass partition.
     eo_render::hybrid_rooms::set_enabled(a.look.hybrid_rooms);
