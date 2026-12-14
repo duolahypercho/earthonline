@@ -910,6 +910,10 @@ impl Flags {
                 "--no-ground-light" => args.look.sky.ground_light = false,
                 "--cloud-fringe" => args.look.sky.cloud_fringe = true,
                 "--no-cloud-fringe" => args.look.sky.cloud_fringe = false,
+                "--cloud-sculpt" => args.look.sky.cloud_sculpt = true,
+                "--no-cloud-sculpt" => args.look.sky.cloud_sculpt = false,
+                "--spectral-sky" => args.look.sky.spectral_sky = true,
+                "--no-spectral-sky" => args.look.sky.spectral_sky = false,
                 "--photo-tonemap" => args.look.photo_tonemap = true,
                 "--no-photo-tonemap" => args.look.photo_tonemap = false,
                 "--hyper-tonemap" => args.look.hyper_tonemap = true,
@@ -917,6 +921,7 @@ impl Flags {
                 "--lawn-mix" | "--no-lawn-mix" => {}
                 "--lawn-kinds" | "--no-lawn-kinds" => {}
                 "--lawn-photoreal" | "--no-lawn-photoreal" => {}
+                "--clump-sward" | "--no-clump-sward" => args.look.clump_sward = s == "--clump-sward",
                 "--foliage-photoreal" | "--no-foliage-photoreal" => {}
                 "--corridor-grass" | "--no-corridor-grass" => {}
                 "--vlog-street-assets" | "--no-vlog-street-assets" => {}

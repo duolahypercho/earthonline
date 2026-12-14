@@ -945,6 +945,30 @@ pub fn with_brick_tone<R>(on: bool, body: impl FnOnce() -> R) -> R {
     r
 }
 
+static MARKET_CORRIDOR_LOOK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Enable `--market-corridor-look` shader calibration process-wide (opt-in; off by default).
+pub fn set_market_corridor_look(on: bool) {
+    MARKET_CORRIDOR_LOOK.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+thread_local! {
+    static MARKET_CORRIDOR_LOOK_SCOPE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// True when `--market-corridor-look` is active.
+pub fn market_corridor_look() -> bool {
+    MARKET_CORRIDOR_LOOK_SCOPE.with(|s| s.get()).unwrap_or_else(|| MARKET_CORRIDOR_LOOK.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// Run `body` with `--market-corridor-look` forced to `on` on the current thread (tests).
+pub fn with_market_corridor_look<R>(on: bool, body: impl FnOnce() -> R) -> R {
+    let old = MARKET_CORRIDOR_LOOK_SCOPE.with(|s| s.replace(Some(on)));
+    let r = body();
+    MARKET_CORRIDOR_LOOK_SCOPE.with(|s| s.set(old));
+    r
+}
+
 /// (`--real-paving` / `--no-real-paving`) Switch names for real-life street/sidewalk paving dispatch.
 pub const REAL_PAVING_SWITCH: &str = "--real-paving";
 pub const NO_REAL_PAVING_SWITCH: &str = "--no-real-paving";
@@ -1283,6 +1307,8 @@ pub fn wgsl() -> String {
     let bf = if brick_tone() { brick_tone_fix() } else { [1.0; 3] };
     s.push_str(&format!("const SF_BRICK_TONE: bool = {};\n", brick_tone()));
     s.push_str(&format!("const SP_BRICK_TONE_FIX: vec3<f32> = vec3<f32>({:.6}, {:.6}, {:.6});\n", bf[0], bf[1], bf[2]));
+    // (`--market-corridor-look`) 1:1 vlog-referenced Market Street brick, asphalt & grazing facade calibration
+    s.push_str(&format!("const SF_MARKET_CORRIDOR_LOOK: bool = {};\n", market_corridor_look()));
     // (`--lane-wear`) a green lane's measured tyre marks and relief
     s.push_str(&format!("const SF_LANE_WEAR: bool = {};\n", lane_wear()));
     s.push_str(&format!("const SP_LANE_STREAK_SHARE: f32 = {:.6};\n", lane_streak_share()));
@@ -2314,6 +2340,49 @@ mod tests {
                         .unwrap_or_else(|e| panic!("brick-tone {on}: {e:?}"));
                     assert!(src.contains("SP_BRICK_TONE_FIX / max(ST_CONCRETE_BASE"));
                 });
+            });
+        }
+    }
+
+    #[test]
+    fn market_corridor_look_shaders_validate_on_and_off() {
+        use crate::look::{
+            CITY_GENERAL, CITY_LANDMARK, CITY_STREET, PLAZA_SETTS, ShaderFeatures,
+            city_shader_source_class, with_shader_features,
+        };
+        assert!(!market_corridor_look(), "--market-corridor-look is opt-in");
+        for on in [false, true] {
+            with_market_corridor_look(on, || {
+                let w = wgsl();
+                assert!(w.contains(&format!("const SF_MARKET_CORRIDOR_LOOK: bool = {on};")));
+                with_shader_features(
+                    ShaderFeatures {
+                        street_pbr: true,
+                        aaa_buildings: 3,
+                        glass_rt: true,
+                        street: PLAZA_SETTS,
+                        ..ShaderFeatures::NONE
+                    },
+                    || {
+                        for class in [CITY_STREET, CITY_LANDMARK, CITY_GENERAL] {
+                            let src = city_shader_source_class(class);
+                            if class == CITY_GENERAL {
+                                assert!(
+                                    src.contains("const SF_MARKET_CORRIDOR_LOOK: bool = false;"),
+                                    "CITY_GENERAL must fold SF_MARKET_CORRIDOR_LOOK out for zero city-wide GPU cost"
+                                );
+                            }
+                            let module = wgpu::naga::front::wgsl::parse_str(&src)
+                                .unwrap_or_else(|e| panic!("market-corridor-look {on} class {class}: {}", e.emit_to_string(&src)));
+                            wgpu::naga::valid::Validator::new(
+                                wgpu::naga::valid::ValidationFlags::all(),
+                                wgpu::naga::valid::Capabilities::all(),
+                            )
+                            .validate(&module)
+                            .unwrap_or_else(|e| panic!("market-corridor-look {on} class {class}: {e:?}"));
+                        }
+                    },
+                );
             });
         }
     }

@@ -82,6 +82,27 @@ pub fn is_market_corridor_entry(w: &PropsWorld, e: &Entry) -> bool {
     (-0.02..=1.02).contains(&t)
 }
 
+/// Whether `(x, z)` lies inside the Financial District / downtown Market Street
+/// hardscape corridor (Embarcadero to 3rd St, including Embarcadero Center, Hyatt
+/// Regency, One Market, and Federal Reserve granite forecourts) where wild coastal
+/// verge weeds and crack grass must not sprout when `--market-corridor-look` is active.
+pub fn in_market_hardscape_exclusion(x: f64, z: f64) -> bool {
+    if !eo_landmarks::features::market_corridor_look() || !enabled() {
+        return false;
+    }
+    let s = eo_data::groundscale::scale();
+    let a = eo_data::groundscale::plan(MARKET_START_SURVEYED);
+    let b = eo_data::groundscale::plan(MARKET_END_SURVEYED);
+    let (dx, dz) = (b[0] - a[0], b[1] - a[1]);
+    let len = dx.hypot(dz).max(1.0);
+    let (ux, uz) = (dx / len, dz / len);
+    let (nx, nz) = (uz, -ux);
+    let (rx, rz) = (x - a[0], z - a[1]);
+    let along = rx * ux + rz * uz;
+    let perp = rx * nx + rz * nz;
+    along >= -45.0 * s && along <= 1150.0 * s && perp.abs() <= 72.0 * s
+}
+
 fn subway_openings() -> &'static [[f64; 2]] {
     static PTS: OnceLock<Vec<[f64; 2]>> = OnceLock::new();
     PTS.get_or_init(|| {
@@ -271,5 +292,25 @@ mod tests {
         apply_entry_corridor(&f, &w, ei, &mut props_on, &mut lights_on);
         set_enabled(None);
         assert_eq!(props_on[0].model, Model::LampHistoric, "Market St must upgrade cobra lamps to Path of Gold LampHistoric");
+    }
+
+    #[test]
+    fn market_hardscape_exclusion_respects_kill_switch() {
+        let prev_mcl = eo_landmarks::features::market_corridor_look();
+        set_enabled(Some(true));
+        // Embarcadero Center / Hyatt Regency forecourt beside Market & Spear.
+        let forecourt = eo_data::groundscale::plan([2055.0, -1755.0]);
+        // Golden Gate Park far from Market Street.
+        let park = eo_data::groundscale::plan([-5200.0, 900.0]);
+
+        eo_landmarks::features::set_market_corridor_look(false);
+        assert!(!in_market_hardscape_exclusion(forecourt[0], forecourt[1]));
+
+        eo_landmarks::features::set_market_corridor_look(true);
+        assert!(in_market_hardscape_exclusion(forecourt[0], forecourt[1]));
+        assert!(!in_market_hardscape_exclusion(park[0], park[1]));
+
+        eo_landmarks::features::set_market_corridor_look(prev_mcl);
+        set_enabled(None);
     }
 }

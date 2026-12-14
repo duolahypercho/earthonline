@@ -889,6 +889,12 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
     // (`--brick-tone`, SU1; opt-in in every mode and the play look) the brick pavers' measured colour
     let brick_tone = opt_street_switch("brick-tone", false);
     eo_render::street_pbr::set_brick_tone(brick_tone);
+    let market_corridor_look = opt_street_switch("market-corridor-look", eo_landmarks::features::market_corridor_look());
+    eo_landmarks::features::set_market_corridor_look(market_corridor_look);
+    eo_render::street_pbr::set_market_corridor_look(market_corridor_look);
+    if market_corridor_look {
+        eprintln!("market-corridor-look: on: Market Street 1:1 vlog-referenced brick, granite plazas, kiosk, weed exclusion & tower frame alignment");
+    }
     if brick_tone {
         let (t, x) = (eo_render::street_pbr::plaza_brick_linear(), eo_render::street_pbr::brick_tone_fix());
         let (r, o) = (eo_render::street_pbr::BRICK_OVER_CONCRETE_REAL, eo_render::street_pbr::BRICK_OVER_KERB_OURS);
@@ -947,13 +953,19 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
     eo_render::cc0::set_kit_scan_gaps(args.look.kit_scan_gaps); // (`--kit-scan-gaps`) before the material table
     eo_render::cc0::set_cladding_grain(features.continuous_surfaces);
     eo_render::look::set_aged_signs(args.aged_signs && world.gas_station.is_some());
-    eo_render::cc0::set_uv4k_materials(
-        world
-            .gas_station
-            .as_ref()
-            .map(|g| g.uv4k_specs().iter().map(|s| s.material_key.clone()).collect())
-            .unwrap_or_default(),
-    );
+    let mut uv4k_keys: Vec<String> = world
+        .gas_station
+        .as_ref()
+        .map(|g| g.uv4k_specs().iter().map(|s| s.material_key.clone()).collect())
+        .unwrap_or_default();
+    if args.look.clump_sward {
+        uv4k_keys.extend(
+            crate::cc0_runtime::clump_sward_uv4k_specs(&world.paths.repo_root)
+                .into_iter()
+                .map(|s| s.material_key),
+        );
+    }
+    eo_render::cc0::set_uv4k_materials(uv4k_keys);
     if let Some(t) = &world.station_textures {
         let (axis, table) = t.resolve(|set| eo_render::cc0::layer_of(set));
         eprintln!("subway: {} of {} station materials textured from the CC0 sets", table.len(), t.sets().count());
@@ -2180,11 +2192,14 @@ impl ModelRuntime {
         }
         // cooked sets into the queue (two at a time), the tables once every layer is on the GPU.
         if self.cc0.is_none() && renderer.cc0.attached() {
-            let uv4k = world
+            let mut uv4k = world
                 .gas_station
                 .as_ref()
                 .map(|g| g.uv4k_specs().to_vec())
                 .unwrap_or_default();
+            if eo_render::look::shader_features().clump_sward {
+                uv4k.extend(crate::cc0_runtime::clump_sward_uv4k_specs(&world.paths.repo_root));
+            }
             self.cc0 = Some(crate::cc0_runtime::Cc0Runtime::start(self.cc0_cache.clone(), self.started, uv4k));
         }
         if let Some(c) = &mut self.cc0 {

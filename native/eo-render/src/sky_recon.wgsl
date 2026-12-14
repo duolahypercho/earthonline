@@ -89,17 +89,22 @@ fn rc_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         let bw = select(1.0 - f.x, f.x, o.x == 1) * select(1.0 - f.y, f.y, o.y == 1);
         let z = textureLoad(rc_volz, q, 0).r;
         var dw = 0.001;
+        let s = textureLoad(rc_vol, q, 0);
         if (!geo) {
             dw = select(0.001, 1.0, z < 0.0);
+            if (skyu.cirrus.z > 2.5 && z > 120000.0 && s.a < 0.05) {
+                dw = max(dw, 0.5);
+            }
         } else if (z >= 0.0) {
             dw = exp(-abs(z - dist) / (0.04 * dist + 0.5)) + 0.001;
             // and only within a factor of 2 of the pixel's own depth, as in sky_resolve, so a tower
             // 3-5 km off does not take the land 10+ km behind it
-            if (dist > 3000.0 && z > 3000.0 && z < 2.0 * dist && dist < 2.0 * z) {
+            if (dist > 3000.0 && z > 3000.0 && ((z < 2.0 * dist && dist < 2.0 * z) || (skyu.cirrus.z > 2.5 && dist > 25000.0 && z > 25000.0))) {
                 dw = max(dw, 0.5);
             }
+        } else if (skyu.cirrus.z > 2.5 && dist > 120000.0 && s.a < 0.05) {
+            dw = max(dw, 0.5);
         }
-        let s = textureLoad(rc_vol, q, 0);
         let w = (bw + 0.05) * dw;
         acc = acc + s * w;
         wsum = wsum + w;
@@ -129,17 +134,18 @@ fn rc_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         own_s = textureLoad(rc_vol, clamp(p / 2, vec2<i32>(0), vd - 1), 0);
         // `--volumetric-clouds` preserves razor-crisp native 1080p fluid billows & wispy edges
         // on every traced pixel, plus zero-ringing contrast refinement bounded inside `[lo, hi]`.
-        let blend = select(mix(0.5, 0.8, edge), mix(0.02, 0.10, edge), vc_on);
+        let cs_on = skyu.cirrus.z > 2.5;
+        let blend = select(mix(0.5, 0.8, edge), select(mix(0.02, 0.10, edge), mix(0.012, 0.06, edge), cs_on), vc_on);
         cur = mix(own_s, spatial, blend);
         if (vc_on && nbox > 1.5 && (1.0 - spatial.a) > 0.02) {
-            let crisp = own_s + (own_s - spatial) * 0.16;
+            let crisp = own_s + (own_s - spatial) * select(0.16, 0.19, cs_on);
             cur = clamp(mix(cur, crisp, 0.85), lo, hi);
         }
     }
 
     var res = cur;
     if (skyu.taa.y > 0.5) {
-        let wp = select(eye + dir * 1e5, eye + dir * dist, geo);
+        let wp = select(eye + dir * 1e5, eye + dir * min(dist, select(dist, 1e5, skyu.cirrus.z > 2.5)), geo);
         let pc = skyu.prev_vp * vec4<f32>(wp, 1.0);
         if (pc.w > 1e-3) {
             let puv = vec2<f32>(pc.x / pc.w * 0.5 + 0.5, 0.5 - pc.y / pc.w * 0.5);
@@ -147,7 +153,17 @@ fn rc_main(@builtin(global_invocation_id) gid: vec3<u32>) {
 // sf:DRS-
                 let hd = vec2<i32>(textureDimensions(rc_prevz));
                 let hz = textureLoad(rc_prevz, clamp(vec2<i32>(puv * vec2<f32>(hd)), vec2<i32>(0), hd - 1), 0).r;
-                let same = select((hz < 0.0), (hz >= 0.0) && (abs(hz - dist) < 0.05 * dist + 1.0), geo);
+                var same = select((hz < 0.0), (hz >= 0.0) && (abs(hz - dist) < 0.05 * dist + 1.0), geo);
+                if (skyu.cirrus.z > 2.5 && !same) {
+                    // Near an elevated sea horizon (`eye.y > 500 m`), grazing sea distance
+                    // `eye.y / (-dir.y)` swings >5% per sub-pixel jitter and crosses `dir.y = -1e-4`
+                    // between frames; keep temporal history locked across far-horizon (>25 km) sea/sky.
+                    if (geo && hz > 25000.0 && dist > 25000.0) {
+                        same = true;
+                    } else if ((geo && dist > 120000.0 && hz < 0.0) || (!geo && hz > 120000.0)) {
+                        same = true;
+                    }
+                }
                 if (same) {
                     var h = textureSampleLevel(rc_prev, rc_lin, puv, 0.0);
 // sf:DRS+
@@ -206,7 +222,13 @@ fn rc_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (any(res != res) || any(abs(res) > vec4<f32>(1e5))) {
         res = vec4<f32>(0.0, 0.0, 0.0, 1.0);
     }
-    textureStore(rc_out, p, max(res, vec4<f32>(0.0)));
+    // (`--cloud-sculpt`) Thin full-resolution geometry (bridge cables, lattice bars, poles, spires)
+    // whose 4 half-res volume texels all hit sky (`nbox < 0.5`) must not write sky radiance at
+    // `z = dist` (which prevents `sky_resolve.wgsl::rs_volume` from falling back to exact analytical
+    // aerial fog and halos thin sunset cables in bright sky). Mark sentinel `z = 0.0` so sky pixels
+    // ignore it (`z >= 0`) while `rs_volume` sees `agree < 0.05` and calls `rs_fallback_fog`.
+    let thin_miss = skyu.cirrus.z > 2.5 && geo && nbox < 0.5 && dist > 3.0;
+    textureStore(rc_out, p, select(max(res, vec4<f32>(0.0)), vec4<f32>(0.0, 0.0, 0.0, 1.0), thin_miss));
     let tdisc = select(0.0, disc / max(dn, 1.0), dn > 0.0);
-    textureStore(rc_zout, p, vec4<f32>(select(-1.0 - tdisc, dist, geo)));
+    textureStore(rc_zout, p, vec4<f32>(select(select(-1.0 - tdisc, dist, geo), 0.0, thin_miss)));
 }
