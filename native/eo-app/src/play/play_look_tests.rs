@@ -368,7 +368,8 @@ fn play_look_draws_the_sky_tracks_features() {
             && on.look.sky.deck_sun
             && on.look.sky.ground_light
             && on.look.sky.cloud_fringe
-            && on.look.photo_tonemap,
+            && on.look.photo_tonemap
+            && on.look.hyper_tonemap,
         "the play look draws them"
     );
     let m = main_parse(&["--play-look"]);
@@ -380,6 +381,7 @@ fn play_look_draws_the_sky_tracks_features() {
             && m.look.sky.ground_light
             && m.look.sky.cloud_fringe
             && m.look.photo_tonemap
+            && m.look.hyper_tonemap
     );
     for (flag, get) in [
         ("--no-fair-cumulus", (|a: &Args| a.look.sky.fair_cumulus) as fn(&Args) -> bool),
@@ -389,6 +391,7 @@ fn play_look_draws_the_sky_tracks_features() {
         ("--no-ground-light", |a: &Args| a.look.sky.ground_light),
         ("--no-cloud-fringe", |a: &Args| a.look.sky.cloud_fringe),
         ("--no-photo-tonemap", |a: &Args| a.look.photo_tonemap),
+        ("--no-hyper-tonemap", |a: &Args| a.look.hyper_tonemap),
     ] {
         let off = main_parse(&["--play-look", flag]);
         assert!(!get(&off), "{flag}");
@@ -403,6 +406,7 @@ fn play_look_draws_the_sky_tracks_features() {
         back.sky.ground_light = true;
         back.sky.cloud_fringe = true;
         back.photo_tonemap = true;
+        back.hyper_tonemap = true;
         assert_eq!(format!("{back:?}"), format!("{:?}", m.look), "{flag} changes only its feature");
     }
     let plain = main_parse(&["--shots", "cards.json", "--out", "caps"]);
@@ -413,7 +417,8 @@ fn play_look_draws_the_sky_tracks_features() {
             && !plain.look.sky.deck_sun
             && !plain.look.sky.ground_light
             && !plain.look.sky.cloud_fringe
-            && !plain.look.photo_tonemap,
+            && !plain.look.photo_tonemap
+            && !plain.look.hyper_tonemap,
         "off without the play look"
     );
     let asked = main_parse(&[
@@ -428,6 +433,7 @@ fn play_look_draws_the_sky_tracks_features() {
         "--ground-light",
         "--cloud-fringe",
         "--photo-tonemap",
+        "--hyper-tonemap",
     ]);
     assert!(
         asked.look.sky.fair_cumulus
@@ -436,7 +442,8 @@ fn play_look_draws_the_sky_tracks_features() {
             && asked.look.sky.deck_sun
             && asked.look.sky.ground_light
             && asked.look.sky.cloud_fringe
-            && asked.look.photo_tonemap,
+            && asked.look.photo_tonemap
+            && asked.look.hyper_tonemap,
         "asked for without the play look"
     );
     // Stage 4-5 lawn & foliage switches: on in play look, each `--no-` disables its own, off on plain medium

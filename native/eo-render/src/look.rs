@@ -814,10 +814,10 @@ pub struct LookOptions {
     /// hue-preserving highlight roll-off, and sky-suppressed ground-weighted overcast exposure
     /// metering (`ShaderFeatures::photo_tonemap`, `SF_PHOTO_TONEMAP`). Off: previous output bit for bit.
     pub photo_tonemap: bool,
-    /// (`--hyper-tonemap` / `--no-hyper-tonemap`; opt-in everywhere, off by default in all tiers
-    /// and `--play-look`) Unified global physical exposure, strict `f(0) = 0` black anchor, single
-    /// C1 sensitometric AgX inset/outset tone mapper with high luminous highlight headroom,
-    /// neutral-safe bimodal Oklab color rendering, and ISO-coupled luminance sensor noise
+    /// (`--hyper-tonemap` / `--no-hyper-tonemap`; on in `--play` / `--play-look`, off by default in
+    /// plain runs and every quality tier) Unified global physical exposure, strict `f(0) = 0` black
+    /// anchor, single C1 sensitometric AgX inset/outset tone mapper with high luminous highlight
+    /// headroom, neutral-safe bimodal Oklab color rendering, and ISO-coupled luminance sensor noise
     /// (`ShaderFeatures::hyper_tonemap`, `// sf:HYPER_TONEMAP+`). Off: compiles out completely.
     pub hyper_tonemap: bool,
     /// Realistic station wear, scratches of time, worn multi-walk stairs, damp reflective recesses,

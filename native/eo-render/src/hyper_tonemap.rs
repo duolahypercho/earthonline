@@ -38,8 +38,9 @@
 //!    compatibility in exposed scene-linear HDR pre-tonemap, and physical
 //!    ISO-coupled luminance sensor noise in place of colored film grain.
 //!
-//! Strictly opt-in (`false` in `Default`, `ShaderFeatures::ALL`,
-//! `ShaderFeatures::NONE`, all quality tiers, and `--play-look`): when off,
+//! On by default in `--play` and `--play-look` (owner-reviewed matched captures);
+//! `false` in `LookOptions::default()`, `ShaderFeatures::ALL`,
+//! `ShaderFeatures::NONE`, plain runs, and all quality tiers: when off,
 //! every `// sf:HYPER_TONEMAP+` region is stripped before compilation so
 //! baseline and `medium` builds stay bit-identical (`0.000 ms`).
 
