@@ -1513,14 +1513,16 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
 }
 
 /// `--play`'s tier before the switches are read: High, with the grade-separated
-/// roads, tunnels, and Real-Time GI (`--realtime-gi`); any explicit `--quality`,
-/// `--no-structures`, `--no-tunnels`, `--no-realtime-gi`, or individual GI kill
-/// switch later on the line overrides it. Shared with main.rs for `--play-look`.
+/// roads, tunnels, Real-Time GI (`--realtime-gi`), and ReSTIR DI / MegaLights
+/// (`--restir-di`); any explicit `--quality`, `--no-structures`, `--no-tunnels`,
+/// `--no-realtime-gi`, `--no-restir-di` / `--no-megalights`, or individual GI
+/// kill switch later on the line overrides it. Shared with main.rs for `--play-look`.
 pub fn play_tier(tier: &mut crate::quality::Switches) -> Result<()> {
     tier.take("--quality", Some("high"))?;
     tier.take("--structures", None)?;
     tier.take("--tunnels", None)?;
     tier.take("--realtime-gi", None)?;
+    tier.take("--restir-di", None)?;
     Ok(())
 }
 
