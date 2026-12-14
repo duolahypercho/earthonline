@@ -2803,8 +2803,8 @@ def build_ferry_bistro_set(m):
     uv_crema     = (0.632, 0.008, 0.742, 0.118)
     uv_vase      = (0.758, 0.008, 0.992, 0.118)
 
-    # 1. Square Veined Carrara Marble Bistro Café Table (`0.78 m x 0.78 m`, `y = 0.74 m`, centered at `tx = +0.26, tz = +0.01`)
-    tx, tz = 0.26, 0.01
+    # 1. Square Veined Carrara Marble Bistro Café Table (`0.78 m x 0.78 m`, `y = 0.74 m`, centered at `tx = +0.28, tz = +0.01`)
+    tx, tz = 0.28, 0.01
     sq_tbl = superellipse(7.0)
     # Beveled Carrara marble tabletop slab (`0.77 m x 0.77 m`, `y = 0.720..0.748 m`)
     slab_prof = [(0.370, 0.720), (0.382, 0.724), (0.384, 0.742), (0.378, 0.748)]
@@ -2931,13 +2931,13 @@ def build_ferry_bistro_set(m):
         sweep_uv(m, h_pts, [0.0045], 5, uv_porcelain, 'bistro_carrara_marble:stone', caps=False)
 
     # 4. Two Sculpted Parisian Woven French Rattan Bistro Chairs placed cleanly on the `+X` flanks of the
-    #    table (`x_min >= +0.16`, `>33 cm` clear of the `-X` A-frame chalkboard at `x_max = -0.175`, ZERO clipping!)
-    #    while keeping the total footprint strictly inside `1.55 m W x 1.32 m D` (`Z in [-0.63, +0.65]`)!
-    _build_parisian_rattan_chair(m, tx + 0.22, tz + 0.38, -148.0, uv_rattan, uv_oak)
-    _build_parisian_rattan_chair(m, tx + 0.15, tz - 0.38, 18.0, uv_rattan, uv_oak)
+    #    table (`x_min >= +0.26`, `>46 cm` clear of the `-X` A-frame chalkboard at `x_max = -0.26`, ZERO clipping
+    #    or visual crowding from either left or right nave camera angles!).
+    _build_parisian_rattan_chair(m, tx + 0.24, tz + 0.37, -152.0, uv_rattan, uv_oak)
+    _build_parisian_rattan_chair(m, tx + 0.23, tz - 0.36, 28.0, uv_rattan, uv_oak)
 
-    # 5. Companion Standing Wooden A-Frame Chalkboard Menu Sign offset cleanly on `-X` flank (`x = -0.475, z = +0.08`, yaw `+8 deg`)
-    _build_bistro_aframe_sign(m, -0.475, 0.08, 8.0, uv_chalk, uv_oak, uv_brass, uv_iron)
+    # 5. Companion Standing Wooden A-Frame Chalkboard Menu Sign offset cleanly on `-X` flank (`x = -0.56, z = +0.08`, yaw `+4 deg`)
+    _build_bistro_aframe_sign(m, -0.56, 0.08, 4.0, uv_chalk, uv_oak, uv_brass, uv_iron)
 
     return {
         'front': '-Z (faces into Great Nave walking spine; strictly clear of v in [-24.4, -18.6])',
