@@ -124,6 +124,7 @@ pub mod cluster_draw;
 pub mod light_samples;
 pub mod cluster_geometry;
 pub mod radiance_cache; // cascaded world-space multi-bounce DDGI radiance cache (`--radiance-cache`)
+pub mod restir_di; // ReSTIR DI / MegaLights-style stochastic many-light shadowing (`--restir-di`)
 pub mod rt_composite; // the ray-traced passes' G-buffer and deferred composite (`--rt-gi`, `--rt-reflect`, `--rt-shadows`)
 pub mod rt_dynamic_lights; // dynamic moving-vehicle headlights & taillights for RTGI/DDGI (`--rt-dynamic-lights`)
 pub mod rt_gi; // ray-traced one-bounce diffuse light (`--rt-gi`)

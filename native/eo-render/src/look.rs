@@ -845,6 +845,10 @@ pub struct LookOptions {
     /// 3-cascade toroidal probe volume feeding `rt_gi`, `rt_reflect`, and `rt_composite`. Requires
     /// hardware ray queries (falls back gracefully when unavailable). Opt-in only.
     pub radiance_cache: bool,
+    /// ReSTIR DI / MegaLights-style stochastic many-light shadowing (`--restir-di` /
+    /// `--no-restir-di`; `SF_RESTIR_DI`, `// sf:RESTIR_DI+`): half-resolution RIS + hardware RT
+    /// shadow ray + spatiotemporal reservoir reuse over `rt_local_lights`. Opt-in only.
+    pub restir_di: bool,
     /// Beer-Lambert RGB underwater medium attenuation for deferred GI (`--underwater-gi-atten` /
     /// `--no-underwater-gi-atten`; `// sf:UNDERWATER_GI_ATTEN+`): attenuates dry-air indirect
     /// irradiance and DDGI probe rays below `sea_level_y` (excluding sealed interior volumes) and
@@ -1208,6 +1212,7 @@ impl Default for LookOptions {
             global_gi: false,
             hybrid_reflect: false,
             radiance_cache: false,
+            restir_di: false,
             underwater_gi_atten: false,
             dynamic_lighting: false,
             global_patina: false,
@@ -2708,6 +2713,9 @@ pub struct ShaderFeatures {
     /// Real-time world-space cascaded DDGI multi-bounce radiance cache (`--radiance-cache`;
     /// `SF_RADIANCE_CACHE`, `// sf:RADIANCE_CACHE+`). Opt-in (`ALL` and `NONE` leave it false).
     pub radiance_cache: bool,
+    /// ReSTIR DI / MegaLights-style stochastic many-light shadowing (`--restir-di`;
+    /// `SF_RESTIR_DI`, `// sf:RESTIR_DI+`). Opt-in (`ALL` and `NONE` leave it false).
+    pub restir_di: bool,
     /// Beer-Lambert RGB underwater medium attenuation for deferred GI (`--underwater-gi-atten`;
     /// `// sf:UNDERWATER_GI_ATTEN+`). Opt-in (`ALL` and `NONE` leave it false; inert when off).
     pub underwater_gi_atten: bool,
@@ -2838,6 +2846,7 @@ impl ShaderFeatures {
         global_gi: false,
         hybrid_reflect: false,
         radiance_cache: false,
+        restir_di: false,
         underwater_gi_atten: false,
         dynamic_lighting: false,
         global_patina: false,
@@ -2954,6 +2963,7 @@ impl ShaderFeatures {
         global_gi: false,
         hybrid_reflect: false,
         radiance_cache: false,
+        restir_di: false,
         underwater_gi_atten: false,
         dynamic_lighting: false,
         global_patina: false,
@@ -3126,6 +3136,7 @@ impl ShaderFeatures {
             global_gi: o.global_gi,
             hybrid_reflect: o.hybrid_reflect,
             radiance_cache: o.radiance_cache,
+            restir_di: o.restir_di,
             underwater_gi_atten: o.underwater_gi_atten,
             dynamic_lighting: o.dynamic_lighting,
             global_patina: o.global_patina,
@@ -3342,6 +3353,7 @@ impl ShaderFeatures {
         l.global_gi &= self.global_gi;
         l.hybrid_reflect &= self.hybrid_reflect;
         l.radiance_cache &= self.radiance_cache;
+        l.restir_di &= self.restir_di;
         l.underwater_gi_atten &= self.underwater_gi_atten;
         l.global_patina &= self.global_patina;
         l.ms_ggx &= self.ms_ggx;
@@ -3486,6 +3498,7 @@ impl ShaderFeatures {
                 ("SF_GLOBAL_GI", self.global_gi),
                 ("SF_HYBRID_REFLECT", self.hybrid_reflect),
                 ("SF_RADIANCE_CACHE", self.radiance_cache),
+                ("SF_RESTIR_DI", self.restir_di),
                 ("SF_GLOBAL_PATINA", self.global_patina),
                 ("SF_MS_GGX", self.ms_ggx),
                 ("SF_SSAA", self.ssaa),
@@ -3797,6 +3810,7 @@ fn sf_select_full(
         "GLOBAL_GI" => f.global_gi,
         "HYBRID_REFLECT" => f.hybrid_reflect,
         "RADIANCE_CACHE" => f.radiance_cache,
+        "RESTIR_DI" => f.restir_di,
         "UNDERWATER_GI_ATTEN" => f.underwater_gi_atten,
         "DYNAMIC_LIGHTING" => f.dynamic_lighting && f.radiance_cache,
         "GLOBAL_PATINA" => f.global_patina && weather_fx_floor,
@@ -4922,6 +4936,7 @@ pub fn props_city_source(src: String) -> String {
             "SF_GLOBAL_GI",
             "SF_HYBRID_REFLECT",
             "SF_RADIANCE_CACHE",
+            "SF_RESTIR_DI",
             "SF_ENCLOSED_LIGHT",
             "SF_GARAGE_CINEMATIC",
             "SF_GARAGE_GRIME",
