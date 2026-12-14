@@ -311,7 +311,6 @@ const PARKLET_CORRIDORS: &[&str] = &[
     "Clement Street",
     "Haight Street",
     "Irving Street",
-    "Market Street",
     "Castro Street",
     "18th Street",
     "19th Street",
@@ -788,6 +787,29 @@ pub(crate) fn plan_tile(
     let daylighting = w.std.no_parking_daylighting;
     let corner_setback = w.street.o.ramp_width.max(throughway) + 1.35;
 
+    let tile_m = eo_street::STREET_TILE_M;
+    let (tx0, tz0) = (key.0 as f64 * tile_m, key.1 as f64 * tile_m);
+    let (tx1, tz1) = (tx0 + tile_m, tz0 + tile_m);
+    let near_tile = |x: f64, z: f64, pad: f64| {
+        x >= tx0 - pad && x <= tx1 + pad && z >= tz0 - pad && z <= tz1 + pad
+    };
+
+    // Collect surveyed/ribbon WasteBins across the 3x3 neighborhood so Pass 1 / Pass 2D(2) / Pass 3
+    // never place back-to-back Bigbelly duos within 16 m even across 128 m tile boundaries
+    // (e.g. Market & Fremont, x = 1920 m).
+    let mut nearby_waste_bins: Vec<[f64; 2]> = Vec::new();
+    for &ei in &entries {
+        for p in &w.entry_props(ei).props {
+            if p.model == Model::WasteBin
+                && near_tile(p.pos[0], p.pos[2], 24.0)
+                && !has_point_near(&nearby_waste_bins, p.pos[0], p.pos[2], 0.08)
+            {
+                nearby_waste_bins.push([p.pos[0], p.pos[2]]);
+            }
+        }
+    }
+    let mut planned_bigbellies: Vec<[f64; 2]> = Vec::new();
+
     // -----------------------------------------------------------------------
     // Pass 1: In-place hero upgrades of surveyed hydrants -> SF AWSS hydrants
     //         and eligible commercial WasteBins -> SF Bigbelly solar duos.
@@ -835,6 +857,20 @@ pub(crate) fn plan_tile(
                 if !commercial || near_subway(x, z) {
                     continue;
                 }
+                // Dedupe adjacent WasteBin upgrades within 16 m (same-tile AND across 128 m tile
+                // boundaries via deterministic lexicographic tie-break on neighbor-tile WasteBins).
+                if has_model_near_except(&out.props, Some(i), x, z, 16.0, |m| m == Model::SfBigbellyBin) {
+                    continue;
+                }
+                let q_self = ((x * 100.0).round() as i64, (z * 100.0).round() as i64);
+                let yields_cross_tile = nearby_waste_bins.iter().any(|q| {
+                    eo_street::tile_key(q[0], q[1]) != key
+                        && (q[0] - x).hypot(q[1] - z) < 16.5
+                        && ((q[0] * 100.0).round() as i64, (q[1] * 100.0).round() as i64) < q_self
+                });
+                if yields_cross_tile {
+                    continue;
+                }
                 let ep = w.entry_props(ei);
                 // Orient `-Z` hopper chute handle & recycling slot toward sidewalk pedestrians.
                 let yaw = facing + PI;
@@ -851,7 +887,9 @@ pub(crate) fn plan_tile(
                     if (e.half + e.walks[si]) - (lat_c.abs() + FP_BIGBELLY.half_z) < throughway {
                         continue;
                     }
-                    if has_model_near_except(&out.props, Some(i), cx, cz, 22.0, |m| m == Model::SfBigbellyBin) {
+                    if has_model_near_except(&out.props, Some(i), cx, cz, 16.0, |m| m == Model::SfBigbellyBin)
+                        || has_point_near(&planned_bigbellies, cx, cz, 16.0)
+                    {
                         continue;
                     }
                     let Some(y) = ground_on_sidewalk(w, clear, cx, cz, yaw, FP_BIGBELLY, true) else {
@@ -876,6 +914,7 @@ pub(crate) fn plan_tile(
                         out.props[i].yaw = yaw;
                         out.props[i].scale = [1.0, 1.0, 1.0];
                         out.props[i].variant = 0;
+                        planned_bigbellies.push([cx, cz]);
                         break;
                     }
                 }
@@ -884,8 +923,9 @@ pub(crate) fn plan_tile(
         }
     }
 
-    // Track parklet centers so any overlapping static parked car in `out.parked` is removed cleanly.
-    let mut curbside_parklet_boxes: Vec<([f64; 2], f64)> = Vec::new();
+    // Track curbside parklet boxes `(center, car_radius, sin_yaw, cos_yaw)` so any overlapping
+    // static parked car or converted-bay parking meter is removed cleanly at end of tile plan.
+    let mut curbside_parklet_boxes: Vec<([f64; 2], f64, f64, f64)> = Vec::new();
 
     // -----------------------------------------------------------------------
     // Pass 2: District-aware, survey-grounded placement along each ribbon.
@@ -1262,9 +1302,11 @@ pub(crate) fn plan_tile(
                             }
                             let fr = station_at(e, st, false);
                             let (x, z) = (fr.x + fr.nx * side * lat, fr.z + fr.nz * side * lat);
-                            if eo_street::tile_key(x, z) != key
+                            if !near_tile(x, z, 36.0)
+                                || has_point_near(&planned_bigbellies, x, z, 34.0)
+                                || has_point_near(&nearby_waste_bins, x, z, 16.0)
                                 || has_model_near(&out.props, x, z, 34.0, |m| m == Model::SfBigbellyBin)
-                                || has_model_near(&out.props, x, z, 10.0, |m| m == Model::WasteBin)
+                                || has_model_near(&out.props, x, z, 16.0, |m| m == Model::WasteBin)
                             {
                                 continue;
                             }
@@ -1272,14 +1314,17 @@ pub(crate) fn plan_tile(
                             let yaw = (side * fr.nx).atan2(side * fr.nz) + PI;
                             if let Some(y) = ground_on_sidewalk(w, clear, x, z, yaw, FP_BIGBELLY, true) {
                                 if spot_clear_sidewalk(w, clear, x, z, yaw, FP_BIGBELLY, 0.45, &out.props, &ep.props, &overhead, None, y) {
-                                    out.props.push(Prop {
-                                        model: Model::SfBigbellyBin,
-                                        pos: [x, y, z],
-                                        yaw,
-                                        scale: [1.0, 1.0, 1.0],
-                                        variant: 0,
-                                        live: Live::None,
-                                    });
+                                    planned_bigbellies.push([x, z]);
+                                    if eo_street::tile_key(x, z) == key {
+                                        out.props.push(Prop {
+                                            model: Model::SfBigbellyBin,
+                                            pos: [x, y, z],
+                                            yaw,
+                                            scale: [1.0, 1.0, 1.0],
+                                            variant: 0,
+                                            live: Live::None,
+                                        });
+                                    }
                                     break;
                                 }
                             }
@@ -1288,15 +1333,15 @@ pub(crate) fn plan_tile(
                 }
 
                 // (3) SF Shared Spaces Redwood Cafe Parklet (`sfCafeParklet-v1.glb`).
-                //     Mode A (preferred on wide sidewalks >= 4.25 m, e.g. Valencia/Market/Clement/
-                //     Fillmore/Irving/Castro): seated 100% on `Layer::Sidewalk` furnishing zone so
-                //     bike lanes, Muni rails, and parked cars stay untouched while keeping the
-                //     full `CaStandards::throughway_min` ADA pedestrian path open.
-                //     Mode B (narrower dining corridors with dedicated non-bike parking lane, e.g.
-                //     Columbus/Green/Grant/Union/Stockton/18th-24th/Chestnut): seated flush at curb
-                //     in parking bay, strictly clear of bike lanes, Muni rail streets, hydrants,
-                //     bus zones, overhead poles & driveways.
-                if (parklet_corridor || commercial_corridor) && s1 - s0 >= 20.0 {
+                //     Restricted to neighborhood dining corridors (never on Market Street's transit
+                //     boulevard, where `market_street_detail` places Morris kiosks & boarding islands).
+                //     Mode A (wide dining sidewalks >= 4.06 m, e.g. Valencia/18th/Clement/Fillmore/
+                //     Irving/Castro): seated 100% on `Layer::Sidewalk` behind the curb top, preserving
+                //     full `CaStandards::throughway_min` ADA pedestrian path with zero bike-lane contact.
+                //     Mode B (narrower dining corridors with dedicated non-kerbside-bike parking lane,
+                //     e.g. Columbus/Green/Grant/Union/Stockton/18th-24th/Chestnut): seated flush at curb
+                //     in parking bay, removing displaced parked cars & converted-bay parking meters.
+                if parklet_corridor && name != "Market Street" && s1 - s0 >= 20.0 {
                     let span_lo = s0 + daylighting + FP_PARKLET.half_x + 1.5;
                     let span_hi = s1 - daylighting - FP_PARKLET.half_x - 1.5;
                     if span_hi > span_lo {
@@ -1461,7 +1506,7 @@ pub(crate) fn plan_tile(
                                         variant: 0,
                                         live: Live::None,
                                     });
-                                    curbside_parklet_boxes.push(([x, z], FP_PARKLET.half_x + 2.8));
+                                    curbside_parklet_boxes.push(([x, z], FP_PARKLET.half_x + 2.8, sy, cy));
                                     break;
                                 }
                             }
@@ -1567,7 +1612,9 @@ pub(crate) fn plan_tile(
         .map(|p| (p.pos[0], p.pos[2]))
         .collect();
     for (sx, sz) in stop_anchors {
-        if has_model_near(&out.props, sx, sz, 18.0, |m| m == Model::SfBigbellyBin) {
+        if has_model_near(&out.props, sx, sz, 18.0, |m| m == Model::SfBigbellyBin)
+            || has_point_near(&planned_bigbellies, sx, sz, 18.0)
+        {
             continue;
         }
         let Some((facing, _, ei, si)) = nearest_curb_facing(w, &entries, sx, sz) else { continue };
@@ -1589,13 +1636,16 @@ pub(crate) fn plan_tile(
             let fr = station_at(e, st, false);
             let (x, z) = (fr.x + fr.nx * side * lat, fr.z + fr.nz * side * lat);
             if eo_street::tile_key(x, z) != key
-                || has_model_near(&out.props, x, z, 8.0, |m| m == Model::WasteBin)
+                || has_point_near(&planned_bigbellies, x, z, 16.0)
+                || has_point_near(&nearby_waste_bins, x, z, 16.0)
+                || has_model_near(&out.props, x, z, 16.0, |m| matches!(m, Model::SfBigbellyBin | Model::WasteBin))
             {
                 continue;
             }
             let yaw = facing + PI;
             if let Some(y) = ground_on_sidewalk(w, clear, x, z, yaw, FP_BIGBELLY, true) {
                 if spot_clear_sidewalk(w, clear, x, z, yaw, FP_BIGBELLY, 0.45, &out.props, &ep.props, &overhead, None, y) {
+                    planned_bigbellies.push([x, z]);
                     out.props.push(Prop {
                         model: Model::SfBigbellyBin,
                         pos: [x, y, z],
@@ -1610,12 +1660,24 @@ pub(crate) fn plan_tile(
         }
     }
 
-    // Remove any static parked car displaced by a curbside Shared Spaces parklet.
+    // Remove any static parked car and converted-bay parking meter displaced by a curbside
+    // Shared Spaces parklet so meters never overhang the redwood top rail at the curb lip.
     if !curbside_parklet_boxes.is_empty() {
         out.parked.retain(|c| {
             !curbside_parklet_boxes
                 .iter()
-                .any(|(center, r)| (c.pos[0] - center[0]).hypot(c.pos[2] - center[1]) < *r)
+                .any(|(center, r, _, _)| (c.pos[0] - center[0]).hypot(c.pos[2] - center[1]) < *r)
+        });
+        out.props.retain(|p| {
+            if p.model != Model::ParkingMeter {
+                return true;
+            }
+            !curbside_parklet_boxes.iter().any(|(center, _, sy, cy)| {
+                let (dx, dz) = (p.pos[0] - center[0], p.pos[2] - center[1]);
+                let lx = (dx * cy - dz * sy).abs();
+                let lz = (dx * sy + dz * cy).abs();
+                lx < FP_PARKLET.half_x + 0.35 && lz < FP_PARKLET.half_z + 0.90
+            })
         });
     }
 }
@@ -1659,7 +1721,7 @@ mod tests {
         let frame = eo_data::Frame::sf();
         let gscale = eo_data::groundscale::scale();
         let districts: &[(&str, [f64; 2], &[&str])] = &[
-            ("Market St", [37.7895, -122.4015], &["Market Street"]),
+            ("Market St", [37.7910, -122.3976], &["Market Street"]),
             ("Valencia / Mission", [37.7615, -122.4215], &["Valencia Street", "18th Street", "24th Street"]),
             ("North Beach", [37.7995, -122.4090], &["Columbus Avenue", "Green Street", "Grant Avenue", "Union Street"]),
             ("Russian Hill", [37.8015, -122.4195], &["Hyde Street", "Lombard Street", "Filbert Street"]),
@@ -1735,14 +1797,26 @@ mod tests {
         let mut totals: BTreeMap<Model, usize> = BTreeMap::new();
         let mut per_tile: BTreeMap<(i32, i32), BTreeMap<Model, usize>> = BTreeMap::new();
         let mut samples: BTreeMap<Model, Vec<(&'static str, f64, f64, f64)>> = BTreeMap::new();
+        let mut all_bigbellies: Vec<[f64; 2]> = Vec::new();
         with_enabled(true, || {
             for &tk in &ordered_tiles {
                 let tp = w.plan_tile(tk);
                 let ov = crate::overhead::tile_footprints(&w, tk);
+                let parklet_n = tp.props.iter().filter(|p| p.model == Model::SfCafeParklet).count();
                 assert!(
-                    tp.props.len() >= off_counts[&tk],
-                    "ON must not drop baseline tile props in {tk:?}"
+                    tp.props.len() + parklet_n * 4 >= off_counts[&tk],
+                    "ON must not drop baseline tile props beyond converted parklet-bay meters in {tk:?}"
                 );
+                let mut tile_entries: Vec<u32> = Vec::new();
+                for dz in -1..=1 {
+                    for dx in -1..=1 {
+                        if let Some(t) = w.street.tiles.get(&(tk.0 + dx, tk.1 + dz)) {
+                            tile_entries.extend(t.spans.iter().map(|s| s.0));
+                        }
+                    }
+                }
+                tile_entries.sort_unstable();
+                tile_entries.dedup();
                 for (pi, p) in tp.props.iter().enumerate() {
                     if !matches!(
                         p.model,
@@ -1804,7 +1878,33 @@ mod tests {
                             p.pos
                         );
                     }
-                    // Verify Round 3B collision & CVC 22514 invariants:
+                    // Verify Round 3B & 3C collision, CVC 22514, Market St & Bigbelly dedup invariants:
+                    if p.model == Model::SfBigbellyBin {
+                        all_bigbellies.push([p.pos[0], p.pos[2]]);
+                    }
+                    if p.model == Model::SfCafeParklet {
+                        if let Some((_, _, ei, _)) = nearest_curb_facing(&w, &tile_entries, p.pos[0], p.pos[2]) {
+                            let sname = &w.segment_of(&w.street.plan.entries[ei as usize]).street_name;
+                            assert_ne!(
+                                sname, "Market Street",
+                                "SfCafeParklet must not be placed on Market Street ({lat:.6},{lon:.6})"
+                            );
+                        }
+                        let (sy, cy) = p.yaw.sin_cos();
+                        let hits_meter = tp.props.iter().any(|q| {
+                            if q.model != Model::ParkingMeter {
+                                return false;
+                            }
+                            let (dx, dz) = (q.pos[0] - p.pos[0], q.pos[2] - p.pos[2]);
+                            let lx = (dx * cy - dz * sy).abs();
+                            let lz = (dx * sy + dz * cy).abs();
+                            lx < FP_PARKLET.half_x + 0.35 && lz < FP_PARKLET.half_z + 0.90
+                        });
+                        assert!(
+                            !hits_meter,
+                            "SfCafeParklet has overhanging curb-bay ParkingMeter at {lat:.6},{lon:.6}"
+                        );
+                    }
                     if p.model == Model::SfKioskJCDecaux {
                         assert!(
                             !has_point_near(&ov.poles, p.pos[0], p.pos[2], 3.45),
@@ -1904,6 +2004,25 @@ mod tests {
                 eprintln!("  hero-closeup {model:?} [{dist}]: lat={lat:.6}, lon={lon:.6}, yaw={yaw_deg:.1}deg");
             }
         }
+        // Cross-tile & same-tile Bigbelly dedup invariant: zero pairs within 16.0 m anywhere.
+        for a in 0..all_bigbellies.len() {
+            for b in (a + 1)..all_bigbellies.len() {
+                let d = (all_bigbellies[a][0] - all_bigbellies[b][0])
+                    .hypot(all_bigbellies[a][1] - all_bigbellies[b][1]);
+                assert!(
+                    d >= 15.9,
+                    "back-to-back SfBigbellyBin pair {:.2} m apart (< 16 m): {:?} vs {:?}",
+                    d,
+                    frame.unproject(all_bigbellies[a][0] / gscale, all_bigbellies[a][1] / gscale),
+                    frame.unproject(all_bigbellies[b][0] / gscale, all_bigbellies[b][1] / gscale),
+                );
+            }
+        }
+        assert_eq!(
+            district_totals["Market St"].get(&Model::SfCafeParklet).copied().unwrap_or(0),
+            0,
+            "expected zero SfCafeParklet on Market St"
+        );
         assert!(totals.get(&Model::RecologyCartCluster).copied().unwrap_or(0) >= 4, "expected Recology clusters in residential SF");
         assert!(totals.get(&Model::SfGamewellBox).copied().unwrap_or(0) > 0, "expected Gamewell call boxes at SF corners");
         assert!(totals.get(&Model::SfAwssHydrant).copied().unwrap_or(0) > 0, "expected AWSS hydrants across SF");
