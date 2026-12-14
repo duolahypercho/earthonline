@@ -9,7 +9,7 @@
   "kill_only": 306,
   "opt_in_only": 140,
   "both_forms": 712,
-  "play_look_on": 232,
+  "play_look_on": 236,
   "refused": 39,
   "other_program": 14,
   "accepted_unread": 30,
@@ -4768,7 +4768,7 @@
    ],
    "read": true,
    "read_by": "direct",
-   "play_look_default": null,
+   "play_look_default": "on",
    "added": "2026-12-03",
    "added_commit": "a7becba8",
    "parser": {
@@ -4806,7 +4806,7 @@
    ],
    "read": true,
    "read_by": "direct",
-   "play_look_default": null,
+   "play_look_default": "on",
    "added": "2026-12-07",
    "added_commit": "993d01dd",
    "parser": {
@@ -27266,11 +27266,12 @@
     "eo-app"
    ],
    "files": [
+    "native/eo-app/src/play.rs",
     "native/eo-app/src/quality.rs"
    ],
    "read": true,
    "read_by": "direct",
-   "play_look_default": null,
+   "play_look_default": "on",
    "added": "2026-12-08",
    "added_commit": "1804d185",
    "parser": {
@@ -29211,7 +29212,7 @@
    ],
    "read": true,
    "read_by": "direct",
-   "play_look_default": null,
+   "play_look_default": "on",
    "added": "2026-12-03",
    "added_commit": "63f69529",
    "parser": {
