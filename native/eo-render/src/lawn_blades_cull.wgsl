@@ -121,7 +121,12 @@ fn lb_desire_path(p: vec2<f32>) -> vec2<f32> {
     let occ = smoothstep(0.46, 0.74, lb_noise2(lb_turn(p / 43.1, 1.17) + vec2<f32>(8.4, 21.7)));
     let edge_jag = 0.72 + 0.56 * lb_noise2(p / 1.45 + vec2<f32>(4.9, 12.1));
     let path_k = clamp(ribbon * occ * edge_jag, 0.0, 1.0);
-    return vec2<f32>(smoothstep(0.18, 0.72, path_k) * 0.68, smoothstep(0.48, 0.92, path_k) * 0.42);
+    // Keep open park lawns & fog-irrigated Golden Gate Park fields lush without patchy-bald ridges
+    // (~35% softer bare thinning across open parks, gentler still in GGP Polo Fields / meadows).
+    let ggp_park = smoothstep(-2400.0, -2750.0, p.x) * smoothstep(250.0, 480.0, p.y) * (1.0 - smoothstep(1450.0, 1750.0, p.y));
+    let thin_amp = mix(0.44, 0.28, ggp_park);
+    let bare_amp = mix(0.26, 0.14, ggp_park);
+    return vec2<f32>(smoothstep(0.22, 0.78, path_k) * thin_amp, smoothstep(0.54, 0.95, path_k) * bare_amp);
 }
 
 // Smoothly suppress open-hillside `bare_w` around Dolores Park foreground SW rim palm bases

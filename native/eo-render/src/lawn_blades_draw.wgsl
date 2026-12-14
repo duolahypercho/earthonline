@@ -1038,25 +1038,32 @@ fn lb_shade(in: LbOut, front: bool) -> vec4<f32> {
             let clay_fix = (1.0 - smoothstep(1.01, 1.14, alb.g / max(alb.r, 1e-4))) * cg_hill;
             alb = mix(alb, vec3<f32>(min(cg_lum, 0.14)) * vec3<f32>(0.76, 1.02, 0.52), clay_fix * 0.86);
 
-            // Sun-dried golden-straw patches (stronger on upper tips & sunlit swells, never muddy grey).
+            // Sun-dried patches: warm golden-straw on sunny east-SF hills (Alamo Square, Dolores),
+            // calibrated cooler toward fog-irrigated SF olive-emerald in Golden Gate Park (`ggp_w`)
+            // so Polo Fields & Conservatory lawns keep rich non-tiling mottling without drought-yellow cast.
             let dry_lum = dot(alb, vec3<f32>(0.2126, 0.7152, 0.0722));
-            let dry_gold = vec3<f32>(dry_lum) * mix(vec3<f32>(1.28, 1.06, 0.52), vec3<f32>(1.52, 1.24, 0.56), smoothstep(0.25, 0.92, t_v));
-            let dry_w_cg = cg_dry_patch * mix(0.24, 0.54, smoothstep(0.18, 0.90, t_v)) * (1.0 - 0.35 * cg_emerald_zone);
+            let dry_gold_east = vec3<f32>(dry_lum) * mix(vec3<f32>(1.28, 1.06, 0.52), vec3<f32>(1.52, 1.24, 0.56), smoothstep(0.25, 0.92, t_v));
+            let dry_olive_ggp = vec3<f32>(dry_lum) * mix(vec3<f32>(0.92, 1.06, 0.66), vec3<f32>(1.06, 1.12, 0.66), smoothstep(0.25, 0.92, t_v));
+            let dry_gold = mix(dry_gold_east, dry_olive_ggp, ggp_w * 0.82);
+            let dry_w_cg = cg_dry_patch * mix(0.24, 0.54, smoothstep(0.18, 0.90, t_v)) * mix(1.0, 0.60, ggp_w) * (1.0 - 0.35 * cg_emerald_zone);
             alb = mix(alb, dry_gold, dry_w_cg);
 
             // Rich irrigated deep-emerald zones (cooler chlorophyll depth in swales & watered turf).
             let emerald_tint = mix(vec3<f32>(0.74, 0.92, 0.78), vec3<f32>(0.84, 0.98, 0.82), smoothstep(0.20, 0.88, t_v));
-            alb = alb * mix(vec3<f32>(1.0), emerald_tint, cg_emerald_zone * 0.62);
+            alb = alb * mix(vec3<f32>(1.0), emerald_tint, cg_emerald_zone * mix(0.62, 0.76, ggp_w));
 
             // Shaded clover pockets & deep humus-olive root darkening (eliminates flat lime carpet).
             let clover_tint = mix(vec3<f32>(0.70, 0.84, 0.74), vec3<f32>(0.84, 0.94, 0.80), smoothstep(0.15, 0.85, t_v));
             alb = alb * mix(vec3<f32>(1.0), clover_tint, cg_clover_dark * 0.44);
 
-            // Organic worn foot-desire paths (warm compacted loam & dry-thatch show-through).
+            // Organic worn foot-desire paths (subtler olive-tan wear on irrigated GGP park turf
+            // so wide fields never develop stark brown bald ridges).
             if (cg_desire_wear > 0.01) {
                 let dp_lum = dot(alb, vec3<f32>(0.2126, 0.7152, 0.0722));
-                let dp_loam = vec3<f32>(dp_lum) * mix(vec3<f32>(1.26, 0.96, 0.50), vec3<f32>(1.56, 1.26, 0.64), smoothstep(0.15, 0.85, t_v));
-                alb = mix(alb, dp_loam, cg_desire_wear * 0.56);
+                let dp_loam_east = vec3<f32>(dp_lum) * mix(vec3<f32>(1.26, 0.96, 0.50), vec3<f32>(1.56, 1.26, 0.64), smoothstep(0.15, 0.85, t_v));
+                let dp_loam_ggp = vec3<f32>(dp_lum) * mix(vec3<f32>(0.98, 1.02, 0.62), vec3<f32>(1.14, 1.12, 0.66), smoothstep(0.15, 0.85, t_v));
+                let dp_loam = mix(dp_loam_east, dp_loam_ggp, ggp_w * 0.80);
+                alb = mix(alb, dp_loam, cg_desire_wear * mix(0.46, 0.24, ggp_w));
             }
 
             // Organic humus/mulch soil root darkening at blade base & along curb/wall seams.
