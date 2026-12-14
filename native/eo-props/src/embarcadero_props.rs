@@ -113,12 +113,16 @@ pub const BAY_PATIO_U_SURVEYED: [f64; 5] = [42.0, 62.0, 128.0, 148.0, 168.0];
 pub const BAY_PATIO_V_SURVEYED: f64 = -48.2;
 
 /// Historic 1898 cast-bronze Ferry Building landmark plaques (`ferryBronzePlaque-v1.glb`) mounted
-/// flush against the outer central west pavilion sandstone piers (Pier 0 `u = 87.02` & Pier 3
-/// `u = 112.22`, strictly clear of the 3 entrance portals `[88.42..94.02]`, `[96.82..102.42]`,
-/// `[105.22..110.82]`, projecting `+0.20 m` west of the `pd ≈ 8.93 m` pavilion face so the plaque
-/// back seats cleanly against the `0.14 m` stone plinth facing West toward Harry Bridges Plaza).
-pub const BRONZE_PLAQUE_U_SURVEYED: [f64; 2] = [87.02, 112.22];
-pub const BRONZE_PLAQUE_PAVILION_OFFSET_M: f64 = 0.20;
+/// dead-flush on the recessed front die panels of the `P2` (`u = 85.77 m`) and `P5` (`u = 113.47 m`)
+/// Corinthian column pedestals (`mid_pav = 99.62 ± 13.85 m`, `proud = 0.0..0.95 m`, `half_u = 1.05 m`,
+/// die panel `y = 0.38..1.62 m`, cap `1.62..1.85 m`). At `v = pd + 0.99 m`, the GLB back (`+0.05 m`)
+/// seats watertight at `pd + 0.94 m` while the relief face (`-0.06 m`) projects cleanly to `pd + 1.05 m`
+/// facing West toward Harry Bridges Plaza; at bottom-origin `y = base_y + 0.695 m`, the `0.85 m`-tall
+/// plaque spans `0.695..1.545 m` (visual center at eye-level `1.12 m`, strictly inside the `0.38..1.62 m`
+/// die panel with zero cornice-cap clipping).
+pub const BRONZE_PLAQUE_U_SURVEYED: [f64; 2] = [85.77, 113.47];
+pub const BRONZE_PLAQUE_PAVILION_OFFSET_M: f64 = 0.99;
+pub const BRONZE_PLAQUE_Y_REL_M: f64 = 0.695;
 
 #[derive(Clone, Debug)]
 pub struct EmbarcaderoAssets {
@@ -939,9 +943,9 @@ pub(crate) fn plan_tile_cafes(w: &PropsWorld, key: (i32, i32), out: &mut TilePla
             });
         }
 
-        // 5. 2 Historic 1898 cast-bronze Ferry Building landmark plaques flanking the central west
-        //    pavilion piers (Pier 0 `u = 87.02` & Pier 3 `u = 112.22`), mounted cleanly at eye level
-        //    (`y = base_y + 1.48 m`) on the dressed sandstone pier above the granite plinth, facing West.
+        // 5. 2 Historic 1898 cast-bronze Ferry Building landmark plaques centered dead-flush on the
+        //    P2 (`u = 85.77`) & P5 (`u = 113.47`) Corinthian column pedestals (`v = pd + 0.99 m`,
+        //    bottom-origin `y = base_y + 0.695 m` -> visual center `1.12 m` inside `0.38..1.62 m` die panel).
         let v_plaque = ferry_pavilion_v_surveyed() + BRONZE_PLAQUE_PAVILION_OFFSET_M;
         for &u_plaque in &BRONZE_PLAQUE_U_SURVEYED {
             let [qx, qz] = ferry_xz(u_plaque * s, v_plaque * s);
@@ -950,7 +954,7 @@ pub(crate) fn plan_tile_cafes(w: &PropsWorld, key: (i32, i32), out: &mut TilePla
             }
             out.props.push(Prop {
                 model: Model::FerryCafePatio,
-                pos: [qx, get_base_y() + 1.48, qz],
+                pos: [qx, get_base_y() + BRONZE_PLAQUE_Y_REL_M, qz],
                 yaw,
                 scale: [1.0, 1.0, 1.0],
                 variant: crate::FERRY_BRONZE_PLAQUE_VARIANT,

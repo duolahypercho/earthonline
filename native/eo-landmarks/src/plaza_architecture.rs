@@ -9,7 +9,7 @@
 //! explicit 4K CC0 PBR semantic suffixes (`:granite`, `:concrete`, `:steel`,
 //! `:wood`, `:metal`), and grounds every foot strictly on `ground_at(x, z)`.
 
-use crate::geometry::{Faces, Frozen, MeshArrays, Rgb};
+use crate::geometry::{Faces, Frozen, MeshArrays, Rgb, srgb_hex};
 use crate::waterfront::PIER_GUARD_M;
 use crate::LandmarkLight;
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
@@ -239,6 +239,104 @@ pub fn emit_plaza_lamp_standard(m: &mut PlazaMeshes, cx: f64, cz: f64, y0: f64) 
         82.0_f64.to_radians(),
         0.62,
     ));
+}
+
+/// Reusable Port of San Francisco vertical civic light-pole banner standard (`h = 4.92 m`):
+/// grounded stepped cast-iron plinth, smooth tapered dark-steel mast, ornamental brushed-metal
+/// finial, twin dark-steel horizontal banner arms (`y = 2.60..4.10 m`), and double-sided matte
+/// vertical banner (`#d6a424` golden-yellow upper header over `#1b385c` deep maritime navy body
+/// with crisp typographic/emblem bars, matching `04_San_Francisco_Ferry_Building_night.jpg`).
+pub fn emit_port_banner_pole(
+    m: &mut PlazaMeshes,
+    cx: f64,
+    cz: f64,
+    y0: f64,
+    u_axis: [f64; 2],
+    banner_dir_sign: f64,
+    yaw_u: f64,
+) {
+    let steel_dark: Rgb = [0.11, 0.125, 0.135];
+    let metal_trim: Rgb = [0.42, 0.44, 0.46];
+    let banner_gold: Rgb = srgb_hex(0xd6a424);
+    let banner_navy: Rgb = srgb_hex(0x1b385c);
+    let banner_cream: Rgb = srgb_hex(0xe8e5da);
+
+    // 1. Grounded stepped cast-iron plinth & smooth tapered cylindrical dark-steel pole (`-0.04..4.68 m`).
+    let pole_prof = [
+        [0.145, y0 - 0.04],
+        [0.145, y0 + 0.16],
+        [0.105, y0 + 0.30],
+        [0.088, y0 + 0.88],
+        [0.064, y0 + 1.02],
+        [0.052, y0 + 4.62],
+        [0.072, y0 + 4.68],
+    ];
+    m.steel.lathe(cx, cz, &pole_prof, 8, steel_dark, None, None);
+    let finial_prof = [
+        [0.068, y0 + 4.68],
+        [0.078, y0 + 4.76],
+        [0.050, y0 + 4.83],
+        [0.012, y0 + 4.92],
+    ];
+    m.metal.lathe(cx, cz, &finial_prof, 8, metal_trim, None, None);
+
+    // 2. Upper (`y = 4.10 m`) and lower (`y = 2.60 m`) dark-steel horizontal cantilever banner arms
+    //    plus brushed-metal pole clamp collars and outer arm end caps.
+    let tip_u = banner_dir_sign * 0.82;
+    let tip = [cx + u_axis[0] * tip_u, cz + u_axis[1] * tip_u];
+    for arm_y in [2.60_f64, 4.10_f64] {
+        m.steel.beam_up([cx, y0 + arm_y, cz], [tip[0], y0 + arm_y, tip[1]], 0.036, 0.036, steel_dark, None);
+        m.metal.box_(cx, cz, y0 + arm_y - 0.045, y0 + arm_y + 0.045, 0.072, 0.072, yaw_u, metal_trim, Faces { top: true, bottom: true });
+        m.metal.box_(tip[0], tip[1], y0 + arm_y - 0.028, y0 + arm_y + 0.028, 0.024, 0.024, yaw_u, metal_trim, Faces { top: true, bottom: true });
+    }
+
+    // 3. Double-sided matte vertical `PORT OF SAN FRANCISCO` banner (`y = 2.62..4.08 m`, width `0.68 m`)
+    //    parallel to the Ferry Building facade (`yaw_u`), facing West toward Harry Bridges Plaza & East.
+    let mid_u = banner_dir_sign * 0.44;
+    let bx = cx + u_axis[0] * mid_u;
+    let bz = cz + u_axis[1] * mid_u;
+    // Top & bottom dark-steel sleeve hems clasping the banner arms.
+    m.steel.box_(bx, bz, y0 + 4.06, y0 + 4.13, 0.345, 0.020, yaw_u, steel_dark, Faces { top: true, bottom: true });
+    m.steel.box_(bx, bz, y0 + 2.57, y0 + 2.64, 0.345, 0.020, yaw_u, steel_dark, Faces { top: true, bottom: true });
+    // Golden-yellow upper header (`#d6a424`, `3.66..4.06 m`), crisp cream rule (`3.62..3.66 m`),
+    // and deep maritime navy-blue lower body (`#1b385c`, `2.64..3.62 m`) on matte dielectric fabric.
+    m.concrete.box_(bx, bz, y0 + 3.66, y0 + 4.06, 0.34, 0.012, yaw_u, banner_gold, Faces { top: false, bottom: false });
+    m.concrete.box_(bx, bz, y0 + 3.62, y0 + 3.66, 0.34, 0.013, yaw_u, banner_cream, Faces { top: false, bottom: false });
+    m.concrete.box_(bx, bz, y0 + 2.64, y0 + 3.62, 0.34, 0.012, yaw_u, banner_navy, Faces { top: false, bottom: false });
+    // Subtle proud typographic & civic emblem bands on both faces (`half_z = 0.015 m`, zero z-fighting).
+    m.concrete.box_(bx, bz, y0 + 3.84, y0 + 3.94, 0.24, 0.015, yaw_u, banner_navy, Faces { top: false, bottom: false });
+    m.concrete.box_(bx, bz, y0 + 3.73, y0 + 3.79, 0.28, 0.015, yaw_u, banner_navy, Faces { top: false, bottom: false });
+    m.concrete.box_(bx, bz, y0 + 3.24, y0 + 3.31, 0.22, 0.015, yaw_u, banner_gold, Faces { top: false, bottom: false });
+    m.concrete.box_(bx, bz, y0 + 3.04, y0 + 3.10, 0.26, 0.015, yaw_u, banner_cream, Faces { top: false, bottom: false });
+    m.concrete.box_(bx, bz, y0 + 2.86, y0 + 2.91, 0.20, 0.015, yaw_u, banner_cream, Faces { top: false, bottom: false });
+}
+
+/// Reusable sleek low-profile pedestrian crosswalk curb stanchion (`h = 1.19 m`) with a recessed
+/// brushed-aluminum bezel and crisp cool-blue LED indicator lens (`F_GLASS | F_BLEND`) flanking
+/// the central pavilion crosswalk edge (`04_San_Francisco_Ferry_Building_night.jpg`).
+pub fn emit_crosswalk_curb_stanchion(m: &mut PlazaMeshes, cx: f64, cz: f64, y0: f64, yaw_u: f64) {
+    let steel_dark: Rgb = [0.11, 0.125, 0.135];
+    let metal_bezel: Rgb = [0.46, 0.48, 0.50];
+    let led_blue_core: Rgb = srgb_hex(0x32a8ff);
+    let led_blue_glass: Rgb = srgb_hex(0x2898ff);
+
+    let post_prof = [
+        [0.105, y0 - 0.04],
+        [0.105, y0 + 0.05],
+        [0.072, y0 + 0.11],
+        [0.062, y0 + 1.14],
+    ];
+    m.steel.lathe(cx, cz, &post_prof, 8, steel_dark, None, None);
+    let cap_prof = [
+        [0.066, y0 + 1.14],
+        [0.054, y0 + 1.175],
+        [0.014, y0 + 1.19],
+    ];
+    m.metal.lathe(cx, cz, &cap_prof, 8, metal_bezel, None, None);
+    // Brushed-aluminum indicator bezel + cool-blue LED accent behind reflective `glass-pane` lens.
+    m.metal.box_(cx, cz, y0 + 0.86, y0 + 1.09, 0.074, 0.068, yaw_u, metal_bezel, Faces { top: true, bottom: true });
+    m.concrete.box_(cx, cz, y0 + 0.89, y0 + 1.06, 0.056, 0.071, yaw_u, led_blue_core, Faces { top: false, bottom: false });
+    m.glass.box_(cx, cz, y0 + 0.885, y0 + 1.065, 0.060, 0.076, yaw_u, led_blue_glass, Faces { top: false, bottom: false });
 }
 
 /// Reusable iconic SF Embarcadero spherical granite plaza bollard (`0.72 m` diameter sphere seated
@@ -849,7 +947,8 @@ pub fn build_ferry_corridor_with_bay(ground_at: &dyn Fn(f64, f64) -> f64, bay_de
         let (lu, lv) = (lu_s * s, lv_s * s);
         [nw[0] + u[0] * lu + n[0] * lv, nw[1] + u[1] * lu + n[1] * lv]
     };
-    // Yaw whose local +X runs along `u` (NW -> SW) and +Z runs along `-n` (east toward Ferry Building).
+    // Yaw whose local +X runs along `u` (NW -> SW) and +Z runs along `+n` (west toward Harry Bridges Plaza).
+    let yaw_u = u[1].atan2(u[0]);
     let yaw_face_ferry = (-u[1]).atan2(u[0]);
     let yaw_face_plaza = (u[1]).atan2(-u[0]);
 
@@ -903,6 +1002,27 @@ pub fn build_ferry_corridor_with_bay(ground_at: &dyn Fn(f64, f64) -> f64, bay_de
         (107.2, 16.4, 113.4, 16.4),
     ] {
         emit_crosswalk_guide_rail(&mut m, at_uv(u0, v0), at_uv(u1, v1), ground_at);
+    }
+
+    // 2b. Flanking yellow-and-blue `PORT OF SAN FRANCISCO` vertical light-pole banners (`y = 2.6..4.1 m`,
+    //     Sheet A-01 / `04_San_Francisco_Ferry_Building_night.jpg`) at `u = 75.5` & `123.7`, `v = 13.8 m`
+    //     (cleanly clear of sidewalk travel lanes, Ribbon glass blocks, waste bins & crosswalks).
+    for (bu, dir_sgn) in [(75.5_f64, -1.0_f64), (123.7_f64, 1.0_f64)] {
+        let p = at_uv(bu, 13.8);
+        emit_port_banner_pole(&mut m, p[0], p[1], ground_at(p[0], p[1]), u, dir_sgn, yaw_u);
+    }
+
+    // 2c. Four sleek low-profile pedestrian crosswalk curb stanchions with crisp cool-blue LED
+    //     indicator lenses flanking the central pavilion crosswalk edges (strictly clear of guide
+    //     rail posts, roadway/cycleway, and the `v = 38.5..44.2` streetcar trackbed).
+    for (su, sv) in [
+        (93.5_f64, 16.65_f64),
+        (106.9_f64, 16.65_f64),
+        (93.3_f64, 49.95_f64),
+        (107.7_f64, 49.95_f64),
+    ] {
+        let p = at_uv(su, sv);
+        emit_crosswalk_curb_stanchion(&mut m, p[0], p[1], ground_at(p[0], p[1]), yaw_u);
     }
 
     // 3. Iconic spherical pale granite bollards curving gracefully along Harry Bridges Plaza's
@@ -1201,11 +1321,12 @@ pub fn bayfront_pier_night_pools(base_y: f64) -> Vec<LandmarkLight> {
         .collect()
 }
 
-/// (`--corridor-plaza-arch`) Warm ~2600K Harry Bridges Plaza twin-beacon and civic plaza lamp
-/// pools routed through `covered_road: true` (`lt_interior_shop`) so they bypass `sky_lights.wgsl`'s
-/// resident-props-tile fallback lamp suppression (`if (lt_props_tile(l.pos)) return;`) and softly
-/// illuminate the foreground granite checkerboard at night (`Y ~ 48..65`, `< 0.1%` in daylight,
-/// zero extra lights when `--no-corridor-plaza-arch`).
+/// (`--corridor-plaza-arch`) Warm `2700K` golden-amber Harry Bridges Plaza twin-beacon, civic plaza
+/// lamp, and pavilion crosswalk-mouth apron pools routed through `covered_road: true`
+/// (`lt_interior_shop`) so they bypass `sky_lights.wgsl`'s resident-props-tile fallback lamp
+/// suppression (`if (lt_props_tile(l.pos)) return;`) and illuminate the entire granite checkerboard
+/// and Ferry Building west sidewalk apron richly golden at night (Sheet A-01 target `Y = 97..133`,
+/// `R/G = 1.25, B/G = 0.66`, `< 0.1%` in daylight, zero extra lights when `--no-corridor-plaza-arch`).
 pub fn harry_bridges_plaza_night_pools(base_y: f64) -> Vec<LandmarkLight> {
     if !crate::features::corridor_plaza_arch() {
         return Vec::new();
@@ -1225,14 +1346,16 @@ pub fn harry_bridges_plaza_night_pools(base_y: f64) -> Vec<LandmarkLight> {
         let (lu, lv) = (lu_s * s, lv_s * s);
         [nw[0] + u[0] * lu + n[0] * lv, nw[1] + u[1] * lu + n[1] * lv]
     };
-    let colour = crate::lights::unit_luminance(0xffb45e);
-    let specs: [(f64, f64, f64, f64, f64); 6] = [
-        (68.0, 58.5, 7.0, 2_200.0, 20.0),  // North Harry Bridges Plaza twin beacon tower
-        (86.0, 58.5, 5.6, 2_200.0, 20.0),  // North civic plaza lamp standard
-        (101.2, 54.0, 5.6, 1_900.0, 19.5), // Central Market St crosswalk granite approach
-        (105.0, 64.5, 5.6, 2_000.0, 20.0), // Foreground Harry Bridges Plaza granite center
-        (119.5, 58.5, 5.6, 2_300.0, 20.0), // South civic plaza lamp standard (`corridor7` Pin #4)
-        (131.2, 58.5, 7.0, 2_200.0, 20.0), // South Harry Bridges Plaza twin beacon tower
+    let colour = crate::lights::unit_luminance(0xffb454);
+    let specs: [(f64, f64, f64, f64, f64); 8] = [
+        (68.0, 58.5, 7.2, 5_200.0, 24.5),  // North Harry Bridges Plaza twin beacon tower
+        (86.0, 58.5, 6.4, 5_200.0, 24.5),  // North civic plaza lamp standard
+        (101.2, 54.0, 6.2, 4_800.0, 24.5), // Central Market St crosswalk granite approach
+        (105.0, 64.5, 6.4, 5_000.0, 24.5), // Foreground Harry Bridges Plaza granite center
+        (119.5, 58.5, 6.4, 5_600.0, 24.5), // South civic plaza lamp standard (`corridor7` Pin #4)
+        (131.2, 58.5, 7.2, 5_200.0, 24.5), // South Harry Bridges Plaza twin beacon tower
+        (86.0, 22.0, 5.8, 4_200.0, 22.0),  // North pavilion crosswalk-mouth & west sidewalk apron
+        (113.5, 22.0, 5.8, 4_200.0, 22.0), // South pavilion crosswalk-mouth & west sidewalk apron
     ];
     specs
         .into_iter()
@@ -1331,8 +1454,9 @@ mod tests {
         let bay_pools = bayfront_pier_night_pools(2.5);
         crate::features::set_corridor_plaza_arch(false);
 
-        assert_eq!(pools.len(), 6, "expected 6 covered_road Harry Bridges Plaza night pools");
-        assert!(pools.iter().all(|l| l.covered_road && l.intensity > 0.0 && l.range_m <= 20.0));
+        assert_eq!(pools.len(), 8, "expected 8 covered_road 2700K Harry Bridges Plaza & pavilion apron night pools");
+        let min_plaza_int = (4_199.0 * eo_sky::night::lamp_units_per_lux()) as f32;
+        assert!(pools.iter().all(|l| l.covered_road && l.intensity >= min_plaza_int && l.range_m <= 24.5));
         assert_eq!(bay_pools.len(), 12, "expected 12 covered_road 2700K bayfront pier & gate night pools");
         assert!(bay_pools.iter().all(|l| l.covered_road && l.intensity > 0.0 && l.range_m <= 20.0));
 
@@ -1390,6 +1514,12 @@ mod tests {
                     assert!(
                         !((lu - plaque_u).hypot(lv - 2.35) < 2.2),
                         "plaza arch vertex overlaps Lane A ferryBronzePlaque-v1.glb at u={plaque_u}: u={lu:.1}, v={lv:.1}"
+                    );
+                }
+                for plaque_u in [85.77_f64, 113.47] {
+                    assert!(
+                        !((lu - plaque_u).hypot(lv - 9.92) < 2.0),
+                        "plaza arch vertex overlaps Sheet A-01 P2/P5 bronze plaque at u={plaque_u}: u={lu:.1}, v={lv:.1}"
                     );
                 }
             }

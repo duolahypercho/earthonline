@@ -348,7 +348,7 @@ fn ferry_hero_glbs_respect_kill_switches_placement_and_clearances() {
     eo_landmarks::features::set_corridor_plaza_arch(true);
     let ext_heroes = collect_heroes();
     let bay_patios: Vec<_> = ext_heroes.iter().filter(|(p, _, _)| p.variant == eo_props::FERRY_BAY_PATIO_VARIANT).collect();
-    let plaques: Vec<_> = ext_heroes.iter().filter(|(p, _, _)| p.variant == eo_props::FERRY_BRONZE_PLAQUE_VARIANT).collect();
+    let mut plaques: Vec<_> = ext_heroes.iter().filter(|(p, _, _)| p.variant == eo_props::FERRY_BRONZE_PLAQUE_VARIANT).collect();
     assert_eq!(bay_patios.len(), 5, "expected 5 East Pier waterfront dining patios");
     assert_eq!(plaques.len(), 2, "expected 2 central west pavilion 1898 bronze plaques");
     assert_eq!(ext_heroes.len(), 7, "corridor-only mode must not emit interior heroes");
@@ -363,10 +363,26 @@ fn ferry_hero_glbs_respect_kill_switches_placement_and_clearances() {
         assert!(d_cam > 15.0, "bay patio u={us:.1} too close ({d_cam:.1} m) to corridor5 camera");
         assert!(embarcadero_props::has_ferry_hero_tile(eo_street::tile_key(p.pos[0], p.pos[2])));
     }
-    for (p, us, vs) in &plaques {
-        assert!(*vs > 8.93, "bronze plaque at u={us:.2} v={vs:.2} must sit OUTSIDE the 8.93 m central pavilion wall");
-        assert!((p.pos[1] - (base_y + 1.48)).abs() < 1e-4);
+    plaques.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let expected_v = embarcadero_props::ferry_pavilion_v_surveyed() + embarcadero_props::BRONZE_PLAQUE_PAVILION_OFFSET_M;
+    for (idx, (p, us, vs)) in plaques.iter().enumerate() {
+        let expect_u = embarcadero_props::BRONZE_PLAQUE_U_SURVEYED[idx];
+        assert!((*us - expect_u).abs() < 0.05, "bronze plaque {idx} u={us:.2} != expected P2/P5 pedestal {expect_u:.2}");
+        assert!((*vs - expected_v).abs() < 0.05, "bronze plaque {idx} v={vs:.2} != expected pd+0.99 ({expected_v:.2})");
+        assert!(*vs > embarcadero_props::ferry_pavilion_v_surveyed() + 0.95, "bronze plaque must sit proud of 0.95 m pedestal face");
+        assert!(
+            (p.pos[1] - (base_y + embarcadero_props::BRONZE_PLAQUE_Y_REL_M)).abs() < 1e-4,
+            "bronze plaque {idx} y={:.3} != base_y+{:.3}",
+            p.pos[1],
+            embarcadero_props::BRONZE_PLAQUE_Y_REL_M
+        );
+        // Verify full 0.85 m plaque height sits strictly inside the 0.38..1.62 m pedestal die panel (center 1.12 m).
+        let rel_bot = p.pos[1] - base_y;
+        let rel_top = rel_bot + 0.85;
+        assert!(rel_bot >= 0.38 && rel_top <= 1.62, "bronze plaque span {rel_bot:.3}..{rel_top:.3} must stay inside 0.38..1.62 m die panel");
+        assert!(((rel_bot + rel_top) * 0.5 - 1.12).abs() < 0.01, "bronze plaque visual center must sit at eye-level 1.12 m");
         assert!(!w.street.buildings.contains(p.pos[0], p.pos[2]), "bronze plaque at u={us:.2} inside building footprint");
+        assert!(embarcadero_props::has_ferry_hero_tile(eo_street::tile_key(p.pos[0], p.pos[2])));
     }
 
     eo_landmarks::features::set_ferry_interior(prev_interior);

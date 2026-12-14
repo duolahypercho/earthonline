@@ -878,6 +878,7 @@ struct FerryFrameGeom {
     u: [f64; 2],
     n: [f64; 2],
     s: f64,
+    ferry_arch: bool,
     length_s: f64,
     depth_s: f64,
     pu0_s: f64,
@@ -939,17 +940,22 @@ impl FerryFrameGeom {
             .map(|c| pu1_s + c)
             .collect();
         let bay_bays_s = bays(0.0, length_s, pitch_s, 2.2);
+        let ferry_arch = eo_landmarks::features::ferry_architecture();
+        // Sheet A-01 1:1 measured west central pavilion pitch (`9.23 m` -> Left 90.39, Center 99.62,
+        // Right 108.85) when `--ferry-architecture` is ON; legacy `8.40 m` pitch when OFF.
+        let pav_pitch_s = if ferry_arch { 9.23 } else { inf.pavilion_arch_pitch_m };
         Self {
             nw,
             u,
             n,
             s,
+            ferry_arch,
             length_s,
             depth_s,
             pu0_s,
             pu1_s,
             pd_s,
-            pav_pitch_s: inf.pavilion_arch_pitch_m,
+            pav_pitch_s,
             wall_t_s,
             gallery_s,
             arch_w_s,
@@ -963,6 +969,12 @@ impl FerryFrameGeom {
     fn west_central_portals(&self) -> [f64; 3] {
         let mid = 0.5 * (self.pu0_s + self.pu1_s);
         [mid - self.pav_pitch_s, mid, mid + self.pav_pitch_s]
+    }
+
+    /// Clear half-width (m) of the 3 west central entrance portals (`6.60 m` wide under Sheet A-01
+    /// `--ferry-architecture`, vs legacy `4.30 m` wide when OFF).
+    fn west_portal_half_w(&self) -> f64 {
+        if self.ferry_arch { 3.30 } else { 2.15 }
     }
 
     /// Surveyed `u` centers (m) of the 3 central east bayfront wall portals opened for the Great Nave.
@@ -1100,7 +1112,8 @@ fn build_corridor_arch_obstacle_zones(interior_open: bool) -> Vec<SubwayOpeningZ
     for bu in [48.0, 54.0, 60.0, 66.0, 72.0, 78.0, 84.0, 90.0, 117.0, 123.0, 129.0, 135.0, 141.0, 147.0, 153.0] {
         push_ring(fg.uv_circle(bu, ferry_sb_center_v(bu) - 7.2, 0.36, 6));
     }
-    // 3. Tubular steel pedestrian crosswalk guide rails.
+    // 3. Tubular steel pedestrian crosswalk guide rails, flanking `PORT OF SAN FRANCISCO` vertical
+    //    banner poles (`u = 75.5 / 123.7, v = 13.8 m`), and 4 crosswalk curb stanchions.
     for (u0, v0, u1, v1) in [
         (85.0, 50.2, 93.0, 50.2),
         (108.0, 50.2, 115.5, 50.2),
@@ -1108,6 +1121,27 @@ fn build_corridor_arch_obstacle_zones(interior_open: bool) -> Vec<SubwayOpeningZ
         (107.2, 16.4, 113.4, 16.4),
     ] {
         push_ring(fg.uv_box(u0, u1, v0 - 0.14, v1 + 0.14));
+    }
+    for bu in [75.5_f64, 123.7_f64] {
+        push_ring(fg.uv_circle(bu, 13.8, 0.28, 6));
+    }
+    for (su, sv) in [
+        (93.5_f64, 16.65_f64),
+        (106.9_f64, 16.65_f64),
+        (93.3_f64, 49.95_f64),
+        (107.7_f64, 49.95_f64),
+    ] {
+        push_ring(fg.uv_circle(su, sv, 0.18, 6));
+    }
+    // 3b. (`--ferry-architecture`, Sheet A-01) Six full-height Corinthian column-pair sidewalk
+    //     pedestals (`P1..P6` at `mid_pav + [-20.66, -13.85, -4.62, 4.62, 13.85, 20.66]`,
+    //     `±1.10 u`, `v = pd .. pd + 1.02 m`) so ZERO pedestrians ever clip any pedestal or bronze plaque.
+    if fg.ferry_arch {
+        let mid_pav = 0.5 * (fg.pu0_s + fg.pu1_s);
+        for off in [-20.66_f64, -13.85, -4.62, 4.62, 13.85, 20.66] {
+            let pu = mid_pav + off;
+            push_ring(fg.uv_box(pu - 1.10, pu + 1.10, fg.pd_s, fg.pd_s + 1.02));
+        }
     }
     // 4. Port of SF brushed-steel wayfinding pylons.
     for (pu, pv) in [(74.8, 10.2), (124.4, 10.2), (83.5, 53.5), (116.5, 53.5)] {
@@ -1226,31 +1260,55 @@ fn build_corridor_arch_obstacle_zones(interior_open: bool) -> Vec<SubwayOpeningZ
         push_ring(fg.uv_box(0.0, 84.8, -fg.depth_s, -25.83));
         push_ring(fg.uv_box(111.2, fg.length_s, -fg.depth_s, -25.83));
         // Central west entrance pavilion solid flanks (covering both Grand Stone Staircases)
-        // and solid inter-portal piers between the 3 opened `4.30 m` west portals (`±2.15 m`).
-        push_ring(fg.uv_box(fg.pu0_s, 87.8, -17.17, fg.pd_s));
-        push_ring(fg.uv_box(111.8, fg.pu1_s, -17.17, fg.pd_s));
+        // and solid inter-portal piers between the opened west portals.
         let wp = fg.west_central_portals();
-        let portal_half = 2.15;
-        let mut cur_w = 87.8;
-        for c in wp {
-            let lo = (c - portal_half).max(cur_w);
-            if lo > cur_w + 0.15 {
-                push_ring(fg.uv_box(cur_w, lo, 5.23, fg.pd_s));
+        let portal_half = fg.west_portal_half_w();
+        if fg.ferry_arch {
+            // Sheet A-01 (`--ferry-architecture`): 9.23 m portal pitch (`90.39, 99.62, 108.85`),
+            // `6.60 m` wide openings (`±3.30 m`). Left (`90.39`) & Center (`99.62`, `MARKETPLACE AND
+            // FERRIES`) stay 100% open walkable 1F pass-throughs; Right (`108.85`) hosts the visible
+            // 1898 Grand Stone Staircase rising behind `v < pd - 1.8 m`.
+            push_ring(fg.uv_box(fg.pu0_s, 87.8, -17.17, 5.23));
+            push_ring(fg.uv_box(111.8, fg.pu1_s, -17.17, 5.23));
+            let mut cur_w = fg.pu0_s;
+            for c in wp {
+                let lo = (c - portal_half).max(cur_w);
+                if lo > cur_w + 0.15 {
+                    push_ring(fg.uv_box(cur_w, lo, 5.23, fg.pd_s));
+                }
+                cur_w = (c + portal_half).min(fg.pu1_s);
             }
-            cur_w = (c + portal_half).min(111.8);
-        }
-        if 111.8 > cur_w + 0.15 {
-            push_ring(fg.uv_box(cur_w, 111.8, 5.23, fg.pd_s));
+            if fg.pu1_s > cur_w + 0.15 {
+                push_ring(fg.uv_box(cur_w, fg.pu1_s, 5.23, fg.pd_s));
+            }
+            // Right-bay 1898 Grand Stone Staircase obstacle box over the rising stair steps
+            // (`u = 105.5..112.2, v = -17.17..pd - 1.8 m`) so ZERO walkers clip through the stairs.
+            push_ring(fg.uv_box(105.5, 112.2, -17.17, fg.pd_s - 1.8));
+        } else {
+            push_ring(fg.uv_box(fg.pu0_s, 87.8, -17.17, fg.pd_s));
+            push_ring(fg.uv_box(111.8, fg.pu1_s, -17.17, fg.pd_s));
+            let mut cur_w = 87.8;
+            for c in wp {
+                let lo = (c - portal_half).max(cur_w);
+                if lo > cur_w + 0.15 {
+                    push_ring(fg.uv_box(cur_w, lo, 5.23, fg.pd_s));
+                }
+                cur_w = (c + portal_half).min(111.8);
+            }
+            if 111.8 > cur_w + 0.15 {
+                push_ring(fg.uv_box(cur_w, 111.8, 5.23, fg.pd_s));
+            }
         }
         // Solid east bayfront wall piers between the 3 opened `4.30 m` bay portals (`86.99, 95.91, 104.84`).
         let ep = fg.east_central_portals();
+        let east_portal_half = 2.15;
         let mut cur_e = 84.8;
         for c in ep {
-            let lo = (c - portal_half).max(cur_e);
+            let lo = (c - east_portal_half).max(cur_e);
             if lo > cur_e + 0.15 {
                 push_ring(fg.uv_box(cur_e, lo, -fg.depth_s, -42.29));
             }
-            cur_e = (c + portal_half).min(111.2);
+            cur_e = (c + east_portal_half).min(111.2);
         }
         if 111.2 > cur_e + 0.15 {
             push_ring(fg.uv_box(cur_e, 111.2, -fg.depth_s, -42.29));
@@ -1262,20 +1320,21 @@ fn build_corridor_arch_obstacle_zones(interior_open: bool) -> Vec<SubwayOpeningZ
 /// Architectural plaza, promenade, arcade-pier, bayfront, and Great Nave interior exclusion
 /// zones around the Ferry Building & Harry Bridges Plaza (`--corridor-plaza-arch`). Empty when OFF.
 fn corridor_arch_obstacle_zones() -> &'static [SubwayOpeningZone] {
-    static ZONES_EXTERIOR: std::sync::OnceLock<Vec<SubwayOpeningZone>> = std::sync::OnceLock::new();
-    static ZONES_WITH_INTERIOR: std::sync::OnceLock<Vec<SubwayOpeningZone>> = std::sync::OnceLock::new();
+    static ZONES: [std::sync::OnceLock<Vec<SubwayOpeningZone>>; 4] = [
+        std::sync::OnceLock::new(),
+        std::sync::OnceLock::new(),
+        std::sync::OnceLock::new(),
+        std::sync::OnceLock::new(),
+    ];
     if !eo_landmarks::features::corridor_plaza_arch() {
         return &[];
     }
-    if ferry_interior_life_enabled() {
-        ZONES_WITH_INTERIOR
-            .get_or_init(|| build_corridor_arch_obstacle_zones(true))
-            .as_slice()
-    } else {
-        ZONES_EXTERIOR
-            .get_or_init(|| build_corridor_arch_obstacle_zones(false))
-            .as_slice()
-    }
+    let interior_open = ferry_interior_life_enabled();
+    let ferry_arch = eo_landmarks::features::ferry_architecture();
+    let slot = ((interior_open as usize) << 1) | (ferry_arch as usize);
+    ZONES[slot]
+        .get_or_init(|| build_corridor_arch_obstacle_zones(interior_open))
+        .as_slice()
 }
 
 /// 2F Great Nave Mezzanine elevated-deck exclusion zones (`y = base_y + 5.20 m`):
@@ -1539,16 +1598,25 @@ pub fn ferry_corridor_walk_paths() -> Vec<eo_sim::native::PathWay> {
     use eo_sim::consts::WalkwayRole::{CivicMarketplace, MarketCounter, MezzanineGallery, ScenicWaterfront, TransitPlatform};
 
     // 1. Main western Ferry Building forecourt promenade (Ribbon of Light, `v = 11.4`),
-    //    split at every archway connector & the 3 central pavilion portals so walkers turn smoothly.
+    //    split at every archway connector & the active central pavilion portals so walkers turn smoothly.
     if interior_open {
-        push_chain(
-            &mut out,
-            "ferry-promenade-west-outer",
-            &[
+        let outer_pts: Vec<(f64, f64)> = if fg.ferry_arch {
+            vec![
+                (n1, 11.4), (n3, 11.4), (n6, 11.4), (n8, 11.4),
+                (wp[0], 11.4), (wp[1], 11.4),
+                (s1, 11.4), (s2, 11.4), (s8, 11.4),
+            ]
+        } else {
+            vec![
                 (n1, 11.4), (n3, 11.4), (n6, 11.4), (n8, 11.4),
                 (wp[0], 11.4), (wp[1], 11.4), (wp[2], 11.4),
                 (s1, 11.4), (s2, 11.4), (s8, 11.4),
-            ],
+            ]
+        };
+        push_chain(
+            &mut out,
+            "ferry-promenade-west-outer",
+            &outer_pts,
             8.0,
             CivicMarketplace,
             1, // +normal faces east toward the Ferry Building
@@ -1801,14 +1869,23 @@ pub fn ferry_corridor_walk_paths() -> Vec<eo_sim::native::PathWay> {
     //     - Open west (`u = 91.22, 99.62, 108.02`) & east (`u = 95.91, 104.84`) central portal
     //       cross-passages linking Embarcadero promenade -> Great Nave -> Bayfront Ferry Plaza pier.
     if interior_open {
-        push_chain(
-            &mut out,
-            "ferry-nave-concourse-west",
-            &[
+        let nave_west_pts: Vec<(f64, f64)> = if fg.ferry_arch {
+            vec![
+                (10.0, -20.30), (46.0, -20.30), (83.0, -20.30),
+                (wp[0], -20.30), (wp[1], -20.30),
+                (117.0, -20.30), (154.0, -20.30), (191.0, -20.30),
+            ]
+        } else {
+            vec![
                 (10.0, -20.30), (46.0, -20.30), (83.0, -20.30),
                 (wp[0], -20.30), (wp[1], -20.30), (wp[2], -20.30),
                 (117.0, -20.30), (154.0, -20.30), (191.0, -20.30),
-            ],
+            ]
+        };
+        push_chain(
+            &mut out,
+            "ferry-nave-concourse-west",
+            &nave_west_pts,
             7.5,
             CivicMarketplace,
             -1, // -normal faces west (+v) toward west artisan merchant stalls
@@ -1901,8 +1978,11 @@ pub fn ferry_corridor_walk_paths() -> Vec<eo_sim::native::PathWay> {
                 0.25,
             );
         }
-        // West central entrance cross-passages through all 3 opened `MARKETPLACE AND FERRIES` portals.
-        for (k, pu) in wp.into_iter().enumerate() {
+        // West central entrance cross-passages: under `--ferry-architecture` (Sheet A-01), Left
+        // (`90.39`) and Center (`99.62`, `MARKETPLACE AND FERRIES`) stay open 1F pass-throughs while
+        // Right (`108.85`) holds the visible 1898 Grand Stone Staircase; when OFF, all 3 legacy portals pass.
+        let active_wp: &[f64] = if fg.ferry_arch { &wp[..2] } else { &wp[..] };
+        for (k, &pu) in active_wp.iter().enumerate() {
             push_chain(
                 &mut out,
                 &format!("ferry-portal-west-{k}"),
@@ -1913,13 +1993,16 @@ pub fn ferry_corridor_walk_paths() -> Vec<eo_sim::native::PathWay> {
                 0.85,
             );
         }
-        // Central crossing fan linking west portals (`v = -20.30`) to east bay portals (`v = -22.70`).
-        for (label, a, b) in [
+        // Central crossing fan linking active west portals (`v = -20.30`) to east bay portals (`v = -22.70`).
+        let mut fan = vec![
             ("c0", (wp[0], -20.30), (ep[1], -22.70)),
             ("c1", (wp[1], -20.30), (ep[1], -22.70)),
             ("c2", (wp[1], -20.30), (ep[2], -22.70)),
-            ("c3", (wp[2], -20.30), (ep[2], -22.70)),
-        ] {
+        ];
+        if !fg.ferry_arch {
+            fan.push(("c3", (wp[2], -20.30), (ep[2], -22.70)));
+        }
+        for (label, a, b) in fan {
             push_chain(&mut out, &format!("ferry-crossing-fan-{label}"), &[a, b], 5.0, CivicMarketplace, 0, 0.90);
         }
         // East bayfront cross-passages through the 2 café-clear central bay portals (`95.91, 104.84`).
@@ -6674,6 +6757,7 @@ mod tests {
     fn ferry_corridor_populates_all_six_zones_with_zero_obstacle_clipping() {
         let _world = crate::play::world_lock();
         struct Guard {
+            ferry: bool,
             corridor: bool,
             transit: bool,
             interior: bool,
@@ -6684,14 +6768,17 @@ mod tests {
                 eo_landmarks::features::set_transit_stops(self.transit);
                 eo_landmarks::features::set_corridor_plaza_arch(self.corridor);
                 eo_landmarks::features::set_ferry_interior(self.interior);
+                eo_landmarks::features::set_ferry_architecture(self.ferry);
             }
         }
         let _guard = Guard {
+            ferry: eo_landmarks::features::ferry_architecture(),
             corridor: eo_landmarks::features::corridor_plaza_arch(),
             transit: eo_landmarks::features::transit_stops(),
             interior: eo_landmarks::features::ferry_interior(),
         };
 
+        eo_landmarks::features::set_ferry_architecture(false);
         eo_landmarks::features::set_corridor_plaza_arch(false);
         eo_landmarks::features::set_ferry_interior(false);
         assert!(ferry_corridor_walk_paths().is_empty());
@@ -7107,8 +7194,32 @@ mod tests {
             (49.95, -59.20, "GATE B south granite pier"),
             (163.55, -81.00, "GATE G north granite pier"),
             (168.45, -81.00, "GATE G south granite pier"),
+            // Sheet A-01: 2 flanking PORT OF SAN FRANCISCO banner poles & 4 crosswalk curb stanchions.
+            (75.50, 13.80, "north PORT OF SF banner pole"),
+            (123.70, 13.80, "south PORT OF SF banner pole"),
+            (93.50, 16.65, "pavilion crosswalk north stanchion"),
+            (106.90, 16.65, "pavilion crosswalk south stanchion"),
+            (93.30, 49.95, "plaza crosswalk north stanchion"),
+            (107.70, 49.95, "plaza crosswalk south stanchion"),
+            // Sheet A-01: 6 Corinthian column-pair pedestals (`P1..P6`) & Right-bay 1898 Grand Stone Staircase.
+            (78.96, fg.pd_s + 0.50, "P1 Corinthian pedestal"),
+            (85.77, fg.pd_s + 0.50, "P2 Corinthian pedestal"),
+            (95.00, fg.pd_s + 0.50, "P3 Corinthian pedestal"),
+            (104.24, fg.pd_s + 0.50, "P4 Corinthian pedestal"),
+            (113.47, fg.pd_s + 0.50, "P5 Corinthian pedestal"),
+            (120.28, fg.pd_s + 0.50, "P6 Corinthian pedestal"),
+            (108.85, 0.00, "right-bay 1898 Grand Stone Staircase lower run"),
+            (108.85, -10.00, "right-bay 1898 Grand Stone Staircase upper run"),
         ] {
             assert!(in_obs(bu, bv), "{label} at ({bu:.2}, {bv:.2}) missing from corridor obstacle zones");
+        }
+        // Left (90.39) & Center (99.62) portals must stay 100% obstacle-free pass-throughs into the Great Nave.
+        let wp_a01 = fg.west_central_portals();
+        assert!((wp_a01[0] - 90.39).abs() < 0.02 && (wp_a01[1] - 99.62).abs() < 0.02 && (wp_a01[2] - 108.85).abs() < 0.02);
+        for &(pu, label) in &[(wp_a01[0], "Left portal 90.39"), (wp_a01[1], "Center portal 99.62")] {
+            for sv in [-18.0_f64, -10.0, 0.0, 6.5, fg.pd_s + 0.5, 11.4] {
+                assert!(!in_obs(pu, sv), "{label} unexpectedly blocked at v={sv:.2}");
+            }
         }
 
         // 3c. Night off-frustum vehicle headlight suppression keeps visible & nearby forward-shining
@@ -7165,5 +7276,158 @@ mod tests {
 
         eo_landmarks::features::set_corridor_plaza_arch(false);
         eo_landmarks::features::set_ferry_architecture(false);
+    }
+
+    #[test]
+    fn ferry_corridor_sheet_a01_portals_pedestals_and_stairs_aligned() {
+        let _world = crate::play::world_lock();
+        struct Guard {
+            ferry: bool,
+            corridor: bool,
+            interior: bool,
+            transit: bool,
+        }
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                eo_props::embarcadero_props::set_enabled(None);
+                eo_landmarks::features::set_transit_stops(self.transit);
+                eo_landmarks::features::set_ferry_interior(self.interior);
+                eo_landmarks::features::set_corridor_plaza_arch(self.corridor);
+                eo_landmarks::features::set_ferry_architecture(self.ferry);
+            }
+        }
+        let _guard = Guard {
+            ferry: eo_landmarks::features::ferry_architecture(),
+            corridor: eo_landmarks::features::corridor_plaza_arch(),
+            interior: eo_landmarks::features::ferry_interior(),
+            transit: eo_landmarks::features::transit_stops(),
+        };
+
+        // 1. Kill-switch parity (`ferry_architecture == false`): legacy 8.40 m pitch, 3 west portal links,
+        //    ZERO P1..P6 pedestal boxes and ZERO right-bay stair block at (108.85, 0.0).
+        eo_landmarks::features::set_corridor_plaza_arch(true);
+        eo_landmarks::features::set_ferry_interior(true);
+        eo_landmarks::features::set_ferry_architecture(false);
+        let fg_off = FerryFrameGeom::compute();
+        let wp_off = fg_off.west_central_portals();
+        assert!((wp_off[1] - wp_off[0] - 8.40).abs() < 0.02, "legacy pitch must stay 8.40 m");
+        let off_paths = ferry_corridor_walk_paths();
+        assert!(off_paths.iter().any(|p| p.id.starts_with("ferry-portal-west-2-")), "legacy mode keeps 3rd west portal link");
+        let off_zones = corridor_arch_obstacle_zones();
+        let [p2x, p2z] = fg_off.at_uv(85.77, fg_off.pd_s + 0.50);
+        assert!(
+            !off_zones.iter().any(|z| z.contains_with_margin(p2x, p2z, 0.0)),
+            "legacy mode must not emit P2 pedestal obstacle"
+        );
+        let [stx, stz] = fg_off.at_uv(108.02, 0.0);
+        assert!(
+            !off_zones.iter().any(|z| z.contains_with_margin(stx, stz, 0.0)),
+            "legacy mode must keep right portal pass-through unobstructed"
+        );
+
+        // 2. Sheet A-01 ON (`ferry_architecture == true`): 9.23 m pitch (90.39, 99.62, 108.85),
+        //    6 Corinthian column-pair pedestals blocked, Right-bay 1898 Grand Stone Staircase blocked,
+        //    Left (90.39) & Center (99.62) portals open, and ZERO simulated walkers clip any obstacle.
+        eo_landmarks::features::set_ferry_architecture(true);
+        eo_landmarks::features::set_transit_stops(true);
+        eo_props::embarcadero_props::set_enabled(Some(true));
+        let fg_on = FerryFrameGeom::compute();
+        let wp_on = fg_on.west_central_portals();
+        assert!((wp_on[0] - 90.39).abs() < 0.02 && (wp_on[1] - 99.62).abs() < 0.02 && (wp_on[2] - 108.85).abs() < 0.02);
+        let on_paths = ferry_corridor_walk_paths();
+        assert!(on_paths.iter().any(|p| p.id.starts_with("ferry-portal-west-0-")));
+        assert!(on_paths.iter().any(|p| p.id.starts_with("ferry-portal-west-1-")));
+        assert!(
+            !on_paths.iter().any(|p| p.id.starts_with("ferry-portal-west-2-")),
+            "Sheet A-01 must route crossing walkers through Left & Center portals, never right-bay stairs"
+        );
+
+        let paths = eo_data::DataPaths::discover().unwrap();
+        let city = eo_data::City::load(&paths).unwrap();
+        let elev = eo_data::ElevationGrid::load(&paths).unwrap();
+        let o = eo_street::StreetOptions::load().unwrap();
+        let sc = eo_street::StreetCity::load().unwrap();
+        let plan = eo_street::plan::build_plan(&sc, &o);
+        let rings: Vec<Vec<[f64; 2]>> = city.buildings.iter().map(|b| b.ring.iter().map(|p| [p[0] as f64, p[1] as f64]).collect()).collect();
+        let lift = o.open_ground_lift;
+        let sw = Arc::new(eo_street::StreetWorld::from_plan(
+            o,
+            sc,
+            plan,
+            eo_street::Terrain { grid: Arc::new(elev), carpet_lift: lift },
+            eo_street::BuildingIndex::new(rings),
+        ));
+        let prings = plaza_rings(&paths.repo_root, &sw);
+        let base_src = eo_sim::native::load(&paths).unwrap();
+        let inset = base_src.dims.frontage_zone_m + 0.5 * base_src.dims.throughway_m;
+        let mut walks = walk_paths(&paths, &city);
+        let mut ppaths = plaza_paths(&prings, inset);
+        ppaths = prune_paths_around_zones(ppaths, corridor_arch_obstacle_zones(), PLAZA_PATH_OBSTACLE_CLEARANCE_M);
+        ppaths = prune_paths_around_zones(ppaths, corridor_cafe_obstacle_zones(), PLAZA_PATH_OBSTACLE_CLEARANCE_M);
+        walks.extend(ppaths);
+        walks.extend(on_paths);
+
+        let src = base_src
+            .with_frontage(frontage_edges(&city))
+            .with_paths(walks)
+            .with_sections(drawn_sections(&sw))
+            .with_crossings(crossing_points(&paths))
+            .with_zebras(drawn_zebras(&sw));
+        let open_arcades = Arc::new(eo_agents::feed::Plazas::new(ferry_open_arcade_rings()));
+        let arch_zones = corridor_arch_obstacle_zones();
+        let cafe_zones = corridor_cafe_obstacle_zones();
+        let ground = Ground::Street(sw.clone());
+        let focus = fg_on.at_uv(99.62, 10.0);
+        let to_uv_s = |x: f64, z: f64| -> (f64, f64) {
+            let (dx, dz) = (x - fg_on.nw[0], z - fg_on.nw[1]);
+            ((dx * fg_on.u[0] + dz * fg_on.u[1]) / fg_on.s, (dx * fg_on.n[0] + dz * fg_on.n[1]) / fg_on.s)
+        };
+
+        let mut cfg = RegionConfig::game_default(SEED_INT);
+        cfg.hour = 14.0;
+        cfg.crowd = Some(eo_sim::consts::CrowdDensity { evening: true, ..eo_sim::consts::CrowdDensity::standard(1.0) });
+        cfg.groups = true;
+        cfg.windows = true;
+        cfg.stagger = true;
+        let w = build_sim_with(&src, [focus[0], focus[1], 0.0], 1, Some(14.0), cfg, None, WARMUP_STEPS, &LifeContext::default());
+        let r = &w.regions[0];
+        let mut frame = eo_sim::world::Frame {
+            time: w.time,
+            regions: vec![r.out.clone()],
+            ..Default::default()
+        };
+        deflect_frame_around_subway_openings(&mut frame, &ground, Some(&open_arcades));
+
+        let [ox, oz] = frame.regions[0].origin;
+        let mut clipped = 0usize;
+        let mut stair_clipped = 0usize;
+        let mut pedestal_clipped = 0usize;
+        let mid_pav = 0.5 * (fg_on.pu0_s + fg_on.pu1_s);
+        for wk in &frame.regions[0].walkers {
+            if eo_sim::output::level_of_flags(wk.flags) > 0 {
+                continue;
+            }
+            let (wx, wz) = (ox + f64::from(wk.pos[0]), oz + f64::from(wk.pos[2]));
+            let (us, vs) = to_uv_s(wx, wz);
+            if (0.0..=201.0).contains(&us) && (-76.0..=75.0).contains(&vs) {
+                if arch_zones.iter().any(|z| z.contains_with_margin(wx, wz, CORRIDOR_OBSTACLE_CLEARANCE_M))
+                    || cafe_zones.iter().any(|z| z.contains_with_margin(wx, wz, CORRIDOR_OBSTACLE_CLEARANCE_M))
+                {
+                    clipped += 1;
+                }
+                if (105.5..=112.2).contains(&us) && (-17.17..=(fg_on.pd_s - 1.8)).contains(&vs) {
+                    stair_clipped += 1;
+                }
+                for off in [-20.66_f64, -13.85, -4.62, 4.62, 13.85, 20.66] {
+                    let pu = mid_pav + off;
+                    if (us - pu).abs() <= 1.10 && (fg_on.pd_s..=(fg_on.pd_s + 1.02)).contains(&vs) {
+                        pedestal_clipped += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(clipped, 0, "Sheet A-01: {clipped} ground/1F walkers clipped obstacles");
+        assert_eq!(stair_clipped, 0, "Sheet A-01: {stair_clipped} walkers clipped right-bay 1898 Grand Stone Staircase");
+        assert_eq!(pedestal_clipped, 0, "Sheet A-01: {pedestal_clipped} walkers clipped 6 Corinthian column pedestals");
     }
 }
