@@ -528,8 +528,8 @@ impl Batches {
         push(self.storefront_metal, true, false, None, plain_material(0.40, 0.35, "painted-metal"));
         push(self.storefront_awning, true, false, None, plain_material(0.90, 0.0, "fabric"));
         push(self.storefront_glass, false, false, None, glass_mat(0.38));
-        push(self.forecourt_granite, false, false, None, plain_material(0.48, 0.0, "sidewalk"));
-        push(self.forecourt_mortar, false, false, None, plain_material(0.68, 0.0, "sidewalk"));
+        push(self.forecourt_granite, false, false, None, plain_material(0.64, 0.0, "sidewalk"));
+        push(self.forecourt_mortar, false, false, None, plain_material(0.72, 0.0, "sidewalk"));
 
         out
     }

@@ -57,7 +57,7 @@ pub(crate) fn add(
         o.open_ground_lift,
     );
     if eo_landmarks::features::market_corridor_look() {
-        cache_tag.push_str(";mcl=3");
+        cache_tag.push_str(";mcl=4");
     }
 
     let surface_at = |x: f64, z: f64| sw.surface_at(x, z, None);

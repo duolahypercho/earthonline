@@ -5595,11 +5595,8 @@ fn lm_authored4(s: ptr<function, Surface>, m: Material, world: vec3<f32>, n: vec
     let depth = r2.w;
     let gx_raw = r0.z - depth * abs(dot(view.xz, t)) / vn / module_m;
     let gy_raw = r0.w - depth * abs(view.y) / vn / storey_m;
-    // (`--market-corridor-look`) Preserve recessed Beaux-Arts/precast window apertures at grazing
-    // street angles so facades like Southern Pacific (1 Market) show deep shadowed stone reveals
-    // instead of collapsing into solid blank plaster with hairline slits.
-    let gx = max(gx_raw, select(0.0, r0.z * 0.72, SF_MARKET_CORRIDOR_LOOK));
-    let gy = max(gy_raw, select(0.0, r0.w * 0.72, SF_MARKET_CORRIDOR_LOOK));
+    let gx = max(gx_raw, 0.0);
+    let gy = max(gy_raw, 0.0);
     let pu = mix(lm_pulse(u, fu, gx), gx, lm_ss(0.5, 1.0, fu));
     let pv = mix(lm_pulse(v, fv, gy), gy, lm_ss(0.5, 1.0, fv));
     let glass = pu * pv * vertical;
@@ -5675,6 +5672,22 @@ fn lm_authored4(s: ptr<function, Surface>, m: Material, world: vec3<f32>, n: vec
             (*s).rough = mix((*s).rough, 0.22, curtain_w * 0.85);
             (*s).metal = mix((*s).metal, 0.78, curtain_w * 0.85);
         }
+        // (`--market-corridor-look`) Preserve deep shadowed punched window reveals on grazing
+        // masonry/precast facades (e.g. Southern Pacific 1 Market) without promoting occluded
+        // stone jambs into RT-traced mirror glass (`rough >= 0.72` stays above `rt_reflect`'s 0.60 cutoff).
+        if (SF_MARKET_CORRIDOR_LOOK && curtain_w < 0.58 && (gx < r0.z * 0.66 || gy < r0.w * 0.66)) {
+            let gx_o = max(gx, r0.z * 0.66);
+            let gy_o = max(gy, r0.w * 0.66);
+            let pu_o = mix(lm_pulse(u, fu, gx_o), gx_o, lm_ss(0.5, 1.0, fu));
+            let pv_o = mix(lm_pulse(v, fv, gy_o), gy_o, lm_ss(0.5, 1.0, fv));
+            let cavity = clamp(pu_o * pv_o * vertical - glass, 0.0, 1.0);
+            if (cavity > 0.01) {
+                let jamb_c = mix((*s).albedo * 0.18, r1.xyz * 0.35 + vec3<f32>(0.014, 0.018, 0.024), 0.55);
+                (*s).albedo = mix((*s).albedo, jamb_c, cavity);
+                (*s).rough = max((*s).rough, mix(0.0, 0.74, cavity));
+                (*s).ao = clamp((*s).ao * mix(1.0, 0.34, cavity), 0.18, 1.0);
+            }
+        }
         // Recessed 3D window reveal jambs, top shadowed soffit & sunlit bottom sill normal catches
         // (breaks flat 2D painted rectangles on stone/precast/Beaux-Arts landmark towers!).
         let far_k = lm_ss(0.40, 1.35, max(fu, fv));
@@ -5708,9 +5721,9 @@ fn lm_authored4(s: ptr<function, Surface>, m: Material, world: vec3<f32>, n: vec
         let g_lum = max(dot(r1.xyz, vec3<f32>(0.2126, 0.7152, 0.0722)), 1e-3);
         let g_hue = mix(vec3<f32>(1.0), clamp(r1.xyz / g_lum, vec3<f32>(0.68), vec3<f32>(1.28)), 0.55);
         let raw_f0 = mix(vec3<f32>(0.04), r1.xyz, r3.x);
-        let min_f0 = select(mix(0.055, 0.14, curtain_w), mix(0.20, select(0.28, 0.36, SF_MARKET_CORRIDOR_LOOK), curtain_w), SF_GLASS_RT) * g_hue;
+        let min_f0 = select(mix(0.055, 0.14, curtain_w), mix(0.20, 0.28, curtain_w), SF_GLASS_RT) * g_hue;
         let mac_batch = (st_noise(wave_a * 1.35 + vec2<f32>(3.3, 1.9)) * 2.0 - 1.0) * 0.085;
-        let pane_f0 = clamp(max(raw_f0 * mix(0.90, 1.15, curtain_w), min_f0), vec3<f32>(select(0.055, 0.18, SF_GLASS_RT)), vec3<f32>(select(0.24, select(0.38, 0.46, SF_MARKET_CORRIDOR_LOOK), SF_GLASS_RT)));
+        let pane_f0 = clamp(max(raw_f0 * mix(0.90, 1.15, curtain_w), min_f0), vec3<f32>(select(0.055, 0.18, SF_GLASS_RT)), vec3<f32>(select(0.24, 0.38, SF_GLASS_RT)));
         let suite_i = floor(v / 3.0);
         let suite_v = st_hash(vec2<f32>(suite_i * 1.93, 4.7) + seed);
         // Close-range architectural glazing breakup: footprint-filtered internal transom bar,
