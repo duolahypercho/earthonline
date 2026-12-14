@@ -271,24 +271,55 @@ fn at_sp_agx_grade(c_in: vec3<f32>, dir: vec3<f32>, sun: vec3<f32>, el_h: f32) -
     let sun_y = sun.y;
 
     let day_w = smoothstep(0.08, 0.35, sun_y);
+    let strat_w = smoothstep(3500.0, 9500.0, skyu.eye.y);
+    let day_ground = day_w * (1.0 - strat_w);
     let sunset_w = smoothstep(-0.04, 0.010, sun_y) * (1.0 - smoothstep(0.045, 0.115, sun_y));
     let twi_w = (1.0 - smoothstep(-0.02, 0.03, sun_y)) * smoothstep(-0.18, -0.04, sun_y);
     let blue_hr_w = (1.0 - smoothstep(-0.072, -0.045, sun_y)) * smoothstep(-0.18, -0.085, sun_y);
 
-    // 1) Luminance-preserving inverse-AgX inset chroma recovery (counters ~8% AgX m_in bleed).
-    let boost = 1.44 + 0.06 * day_w + 0.10 * sunset_w + 0.14 * twi_w;
+    // 1) Luminance-preserving inverse-AgX inset chroma recovery: full strength for sunset,
+    // twilight, Belt of Venus, blue hour, and 12 km stratosphere (`strat_w`), kept natural (`1.04`)
+    // in ground-level clear daylight so coastal air never clips red to neon cyan.
+    let boost_base = 1.44 + 0.06 * day_w + 0.10 * sunset_w + 0.14 * twi_w;
+    let boost = mix(boost_base, 1.04, day_ground);
     let c_exp = max(vec3<f32>(l0) + (c_in - vec3<f32>(l0)) * boost, vec3<f32>(0.015 * l0));
     var c = c_exp * (l0 / max(dot(c_exp, lw), 1e-12));
 
-    // 2) Daylight Pacific coastal cerulean & luminous sky-blue horizon (01, 02 off-sun, 06 limb).
-    if (day_w > 0.001) {
+    // 2a) Stratospheric limb (`eye.y > 3.5 km`, `06-stratosphere-limb`): preserve electric NASA cyan-cobalt.
+    let day_strat = day_w * strat_w;
+    if (day_strat > 0.001) {
         let el_up = smoothstep(0.02, 0.32, el);
         let blue_dom = smoothstep(1.05, 1.85, c.b / max(c.r, 1e-6));
         let g_day = mix(vec3<f32>(0.84, 1.00, 1.14), vec3<f32>(0.50, 1.00, 1.28), el_up);
         let cd0 = c * mix(vec3<f32>(1.0), g_day, blue_dom);
         let hor_hold = mix(0.74, 1.12, smoothstep(0.01, 0.28, el));
         let cd = cd0 * ((l0 * hor_hold) / max(dot(cd0, lw), 1e-12));
-        c = mix(c, cd, day_w);
+        c = mix(c, cd, day_strat);
+    }
+
+    // 2b) Ground-level San Francisco coastal daylight (`day_ground`): natural bright airy
+    // blue-white marine air (calibrated to unedited SF street, Ferry Bldg, Golden Gate, and
+    // Bay Bridge photos: luminous silver-blue-white horizon S~0.12..0.24, pale white-blue
+    // solar hemisphere S~0.14..0.26, soft airy mid-sky S~0.32..0.46 / V~0.88..0.97, and true
+    // royal sky blue Hue~207..211 deg high overhead away from the sun).
+    if (day_ground > 0.001) {
+        let l_pre = max(dot(c, lw), 1e-12);
+        // Clean California sky-blue hue balance (~206-210 deg: avoids both cyan-teal and purple-slate).
+        let c_hue = c * vec3<f32>(0.93, 1.02, 1.09);
+        let c_bal = c_hue * (l_pre / max(dot(c_hue, lw), 1e-12));
+        // Physical Pacific marine boundary-layer Mie scatter: strongest near the horizon and
+        // across the forward-scattering solar hemisphere, clearing smoothly high off-sun.
+        let hor_mie = exp(-el / 0.155);
+        let sun_cos = max(cth, 0.0);
+        let sun_mie = pow(sun_cos, 2.0) * 0.65 + pow(sun_cos, 6.0) * 0.35;
+        let desat_w = clamp(0.20 + 0.50 * hor_mie + 0.42 * sun_mie, 0.0, 0.85);
+        let air_white = vec3<f32>(l_pre) * vec3<f32>(0.975, 0.996, 1.028);
+        let cd0 = mix(c_bal, air_white, desat_w);
+        // Luminous airy daytime sky brightness (V ~ 0.82..0.94 under AgX + street exposure,
+        // matching real unedited Ferry Bldg, Market & Kearny, and Golden Gate daylight photos).
+        let day_lift = mix(1.62, 1.78, smoothstep(0.02, 0.38, el)) * (1.0 + 0.14 * sun_mie);
+        let cd = cd0 * ((l_pre * day_lift) / max(dot(cd0, lw), 1e-12));
+        c = mix(c, cd, day_ground);
     }
 
     // 3) Sunset fiery tangerine-coral horizon + clean cobalt-indigo upper twilight (03).
