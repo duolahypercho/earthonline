@@ -23,7 +23,7 @@ use glam::{Quat, Vec3};
 use crate::hero_locomotion::write_skin_rows_exact;
 use crate::library::Library;
 use crate::pose_pool::{
-    BipPose, J_HEAD, J_L_CALF, J_L_FARM, J_L_FOOT, J_L_HAND, J_L_THIGH, J_L_TOE, J_L_UARM, J_NECK, J_PELVIS, J_R_CALF, J_R_CLAV, J_R_FARM, J_R_FOOT, J_R_HAND, J_R_THIGH, J_R_TOE, J_R_UARM, J_SPINE, J_SPINE1, J_SPINE2, LIVE_POSE_JOINTS, sample_baked_slot, solve_two_bone_ik,
+    BipPose, J_HEAD, J_L_CALF, J_L_CLAV, J_L_FARM, J_L_FINGER1, J_L_FINGER2, J_L_FINGER4, J_L_FOOT, J_L_HAND, J_L_THIGH, J_L_TOE, J_L_UARM, J_NECK, J_PELVIS, J_R_CALF, J_R_CLAV, J_R_FARM, J_R_FINGER1, J_R_FINGER2, J_R_FINGER4, J_R_FOOT, J_R_HAND, J_R_THIGH, J_R_TOE, J_R_UARM, J_SPINE, J_SPINE1, J_SPINE2, LIVE_POSE_JOINTS, sample_baked_slot, solve_two_bone_ik,
 };
 
 /// Dedicated 55-joint live palette clone of the player model (no external mocap DB required).
@@ -91,9 +91,10 @@ pub struct PlayerRigInput {
 pub struct PlayerRigState {
     smooth_grade: f32,
     smooth_stair_w: f32,
+    smooth_speed: f32,
     smooth_pelvis_y: f32,
     smooth_foot_dy: [f32; 2],
-    /// Accumulated stair cadence phase (0..1) driven directly by distance moved on stairs.
+    /// Accumulated stair cadence phase (0..1) driven smoothly at realistic human stair cadence.
     stair_phase: f32,
 }
 
@@ -144,16 +145,18 @@ impl PlayerRigState {
         let raw_stair_w = smoothstep(0.16, 0.40, inp.stair_grade.abs());
         self.smooth_grade = damp(self.smooth_grade, inp.stair_grade.clamp(-1.2, 1.2), 10.0, dt);
         self.smooth_stair_w = damp(self.smooth_stair_w, raw_stair_w, 12.0, dt);
+        self.smooth_speed = damp(self.smooth_speed, inp.ground_speed.clamp(0.0, 3.5), 10.0, dt);
 
         if !self.wants_live_rig(inp) {
             return None;
         }
 
-        // Advance stair cadence smoothly from actual travel speed (~0.56 m per full 2-tread stride).
-        if self.smooth_stair_w > 0.02 && inp.ground_speed > 0.04 {
-            let stride_m = 0.58f32;
-            self.stair_phase = (self.stair_phase + (inp.ground_speed * dt) / stride_m).rem_euclid(1.0);
-        } else if inp.ground_speed <= 0.04 {
+        // Advance stair cadence at authentic human stair pace (~1.05-1.18 full 2-step strides/sec,
+        // i.e. ~0.45 s per step at normal WALK_MPS = 1.6 m/s — never frantic 6+ steps/sec blurring!).
+        if self.smooth_stair_w > 0.02 && self.smooth_speed > 0.04 {
+            let cadence_hz = (self.smooth_speed / 1.48).clamp(0.0, 1.18);
+            self.stair_phase = (self.stair_phase + cadence_hz * dt).rem_euclid(1.0);
+        } else if self.smooth_speed <= 0.04 {
             self.stair_phase = (inp.walk_phase as f32).rem_euclid(1.0);
         }
 
@@ -166,7 +169,10 @@ impl PlayerRigState {
         let idle_phase = lib.meta.motion.clip_phase(crate::CLIP_IDLE as usize, 0, inp.time as f64);
         let mut pose = sample_baked_slot(lib, base_offset, base_joints, crate::CLIP_IDLE as usize, idle_phase, bind);
 
-        let walk_blend = smoothstep(0.06, 0.45, inp.ground_speed);
+        // On flat ground blend in the baked Rocketbox walk clip; on stairs crossfade smoothly back to
+        // the relaxed `CLIP_IDLE` anatomical base so the flat-walk arm/pelvis frequency never fights
+        // our phase-locked stair cadence and FK 3-link arm pendulum.
+        let walk_blend = smoothstep(0.06, 0.45, inp.ground_speed) * (1.0 - self.smooth_stair_w);
         if walk_blend > 0.005 && !matches!(inp.action, PlayerActionPose::Sit { blend, .. } if blend > 0.5) {
             let walk_pose = sample_baked_slot(lib, base_offset, base_joints, inp.clip as usize, inp.clip_phase, bind);
             pose.blend_uniform(&walk_pose, bind, walk_blend);
@@ -193,7 +199,7 @@ impl PlayerRigState {
                         self.smooth_stair_w,
                         self.smooth_grade,
                         self.stair_phase,
-                        inp.ground_speed,
+                        self.smooth_speed,
                         self.smooth_foot_dy,
                         inp.handrail_side,
                         &mut self.smooth_pelvis_y,
@@ -218,7 +224,17 @@ impl PlayerRigState {
     }
 }
 
-/// Apply realistic stair-climbing & stair-descending biomechanics on top of the base Rocketbox pose.
+/// Apply realistic, frame-by-frame reference-matched stair-climbing & stair-descending
+/// biomechanics on top of the relaxed Rocketbox `CLIP_IDLE` base pose:
+/// - Legs: raycasted per-foot tread planting, high riser-clearing swing arch going up,
+///   controlled eccentric stance flexion & forefoot-first reach going down.
+/// - Pelvis & spine: lateral weight transfer over the planted stance leg, subtle pelvic list &
+///   yaw counter-rotated cleanly by the thoracic spine, ~11° forward climb lean going up vs
+///   stacked upright descent posture with calm downward tread gaze.
+/// - Arms & hands (pure FK 3-link damped pendulum, zero stiff IK chicken-wings):
+///   exact 180° counter-phase with the legs, relaxed hanging shoulders, phase-delayed elbow
+///   flexion (~10° backswing -> ~30° forward UP / ~24° forward DOWN), and secondary
+///   phase-delayed wrist/hand follow-through & subtle pronation/finger softness.
 #[allow(clippy::too_many_arguments)]
 pub fn apply_stair_ik(
     pose: &mut BipPose,
@@ -228,7 +244,7 @@ pub fn apply_stair_ik(
     phase: f32,
     ground_speed: f32,
     foot_dy: [f32; 2],
-    handrail_side: i8,
+    _handrail_side: i8,
     smooth_pelvis_y: &mut f32,
     dt: f32,
 ) {
@@ -241,43 +257,81 @@ pub fn apply_stair_ik(
     let tau = std::f32::consts::TAU;
     let theta = phase * tau;
 
-    // Alternating left / right swing envelopes in 0..1 (left swings during 0..0.5, right during 0.5..1.0).
+    // Alternating left / right swing envelopes in 0..1:
+    // - phase 0.00 (theta = 0): right foot forward contact, left foot trailing push-off
+    // - phase 0.25 (theta = pi/2): right mid-stance, left leg peak swing
+    // - phase 0.50 (theta = pi): left foot forward contact, right foot trailing push-off
+    // - phase 0.75 (theta = 3pi/2): left mid-stance, right leg peak swing
     let l_swing = theta.sin().max(0.0);
     let r_swing = (-theta.sin()).max(0.0);
-    // Stride fore/aft sweep in body-local +Z (m in authored height space).
-    let step_len = if up { 0.20 } else { 0.19 } * move_w;
-    let l_z_off = -theta.cos() * step_len;
-    let r_z_off = theta.cos() * step_len;
+    let cos_t = theta.cos();
+    let step_len = if up { 0.20 } else { 0.185 } * move_w;
+    let l_z_off = -cos_t * step_len;
+    let r_z_off = cos_t * step_len;
 
-    // Pelvis vertical dip so the lower leg reaches the tread cleanly without locking the knee straight.
+    // 1. Center-of-mass vertical wave & lateral weight transfer directly over the stance leg.
     let lowest_foot_dy = foot_dy[0].min(foot_dy[1]).min(0.0);
-    let base_drop = if up { -0.052 } else { -0.068 };
-    let bob = (2.0 * theta).cos() * if up { 0.024 } else { 0.018 } * move_w;
-    let target_pelvis_y = (base_drop + lowest_foot_dy * 0.45 + bob) * w;
+    let base_drop = if up { -0.045 } else { -0.040 };
+    let bob = if up {
+        // Asymmetric stair climb lift peaking as the stance leg extends through mid-stance.
+        (2.0 * theta - 0.55).sin() * 0.024 * move_w
+    } else {
+        // Soft eccentric dip on forefoot weight absorption.
+        -(2.0 * theta).cos() * 0.018 * move_w
+    };
+    let target_pelvis_y = (base_drop + lowest_foot_dy * 0.35 + bob) * w;
     *smooth_pelvis_y = damp(*smooth_pelvis_y, target_pelvis_y, 16.0, dt);
 
-    // Subtle lateral weight shift over the stance foot.
-    let hip_sway_x = (r_swing - l_swing) * 0.024 * move_w * w;
+    // Lateral weight shift over stance foot (+X is body left: shifts +X when right leg swings).
+    let hip_sway_x = (r_swing - l_swing) * if up { 0.032 } else { 0.028 } * move_w * w;
     for p in &mut pose.pos {
         p.y += *smooth_pelvis_y;
         p.x += hip_sway_x;
     }
 
-    // Torso pitch & head gaze compensation:
-    // - Climbing UP: lean ~12 deg forward (+X rotation in +Z forward / +Y up / +X left frame),
-    //   head counter-tilts slightly back so eyes look smoothly up the steps.
-    // - Walking DOWN: upright / gently braced -4 deg torso pitch, head looks ~13 deg downward
-    //   watching the treads ahead.
-    let spine_pitch = if up { 0.21 } else { -0.07 } * w;
-    let head_pitch = if up { -0.10 } else { 0.23 } * w;
-    let spine_twist = (l_swing - r_swing) * 0.075 * move_w * w;
-    pose.rotate_subtree(J_SPINE, Quat::from_rotation_x(spine_pitch * 0.42) * Quat::from_rotation_y(spine_twist * 0.5));
-    pose.rotate_subtree(J_SPINE1, Quat::from_rotation_x(spine_pitch * 0.34));
-    pose.rotate_subtree(J_SPINE2, Quat::from_rotation_x(spine_pitch * 0.24) * Quat::from_rotation_y(spine_twist * 0.5));
-    pose.rotate_subtree(J_NECK, Quat::from_rotation_x(head_pitch * 0.45));
-    pose.rotate_subtree(J_HEAD, Quat::from_rotation_x(head_pitch * 0.55));
+    // Subtle pelvic list:
+    // - UP: swing-side hip hikes slightly (+3.5 deg) to help clear the next stair riser.
+    // - DOWN: swing-side hip lowers slightly (-3.0 deg) as the reaching foot steps down to the lower tread.
+    let pelvis_roll = if up {
+        (l_swing - r_swing) * 0.058 * move_w * w
+    } else {
+        (r_swing - l_swing) * 0.050 * move_w * w
+    };
+    let pelvis_yaw = cos_t * if up { 0.095 } else { 0.068 } * move_w * w;
+    pose.rotate_subtree(J_PELVIS, Quat::from_rotation_y(pelvis_yaw) * Quat::from_rotation_z(pelvis_roll));
 
-    // Per-foot analytical 2-bone leg IK onto the stair treads.
+    // 2. Spine forward climb lean / upright descent stack + counter-rotating shoulders & real tread gaze.
+    //    - UP: ~11 deg natural forward climb lean.
+    //    - DOWN: stacked upright torso with natural ~18 deg downward gaze at the treads ahead.
+    let spine_pitch = if up { 0.19 } else { 0.03 } * w;
+    let step_nod = (2.0 * theta - 0.45).sin() * 0.032 * move_w;
+    let head_pitch = (if up { -0.05 } else { 0.32 } + step_nod) * w;
+    let spine_counter_yaw = -cos_t * if up { 0.175 } else { 0.125 } * move_w * w;
+    let spine_counter_roll = -pelvis_roll * 0.78;
+    pose.rotate_subtree(
+        J_SPINE,
+        Quat::from_rotation_x(spine_pitch * 0.40)
+            * Quat::from_rotation_y(spine_counter_yaw * 0.35)
+            * Quat::from_rotation_z(spine_counter_roll * 0.45),
+    );
+    pose.rotate_subtree(
+        J_SPINE1,
+        Quat::from_rotation_x(spine_pitch * 0.35)
+            * Quat::from_rotation_y(spine_counter_yaw * 0.35)
+            * Quat::from_rotation_z(spine_counter_roll * 0.35),
+    );
+    pose.rotate_subtree(
+        J_SPINE2,
+        Quat::from_rotation_x(spine_pitch * 0.25)
+            * Quat::from_rotation_y(spine_counter_yaw * 0.30)
+            * Quat::from_rotation_z(spine_counter_roll * 0.20),
+    );
+    // Stabilize head gaze smoothly forward along the flight (cancels torso yaw oscillation).
+    let head_stab_yaw = -(pelvis_yaw + spine_counter_yaw) * 0.85;
+    pose.rotate_subtree(J_NECK, Quat::from_rotation_x(head_pitch * 0.45) * Quat::from_rotation_y(head_stab_yaw * 0.45));
+    pose.rotate_subtree(J_HEAD, Quat::from_rotation_x(head_pitch * 0.55) * Quat::from_rotation_y(head_stab_yaw * 0.55));
+
+    // 3. Per-foot analytical 2-bone leg IK onto the stair treads with real forefoot/push-off ankle roll.
     let legs = [
         (0usize, J_L_THIGH, J_L_CALF, J_L_FOOT, J_L_TOE, l_swing, l_z_off, 1.0f32),
         (1usize, J_R_THIGH, J_R_CALF, J_R_FOOT, J_R_TOE, r_swing, r_z_off, -1.0f32),
@@ -286,35 +340,41 @@ pub fn apply_stair_ik(
         let bind_foot = Vec3::from(bind[foot]);
         let base_ankle_y = bind_foot.y;
         let tread_dy = foot_dy[idx];
+        let norm_z = (z_off / step_len.max(0.05)).clamp(-1.0, 1.0);
 
-        // Swing lift clears the 18.5 cm stair riser cleanly going up, and clears the nosing cleanly going down.
         let swing_arch = if up {
-            // High forward knee lift peaking at mid-swing + forward reach onto the next tread up!
-            let lift = 0.22 * swing.powf(0.82) * move_w;
-            let step_climb_y = if z_off > 0.0 { 0.14 * (z_off / step_len.max(0.05)).clamp(0.0, 1.0) } else { -0.06 * (-z_off / step_len.max(0.05)).clamp(0.0, 1.0) };
+            let lift = 0.22 * swing.powf(0.84) * move_w;
+            let step_climb_y = if norm_z > 0.0 { 0.145 * norm_z } else { -0.055 * (-norm_z) };
             lift + step_climb_y * move_w
         } else {
-            // Controlled toe-first drop onto the lower tread ahead, trailing foot stays up on upper tread!
-            let nosing_clear = 0.085 * swing * move_w;
-            let step_drop_y = if z_off > 0.0 { -0.15 * (z_off / step_len.max(0.05)).clamp(0.0, 1.0) } else { 0.10 * (-z_off / step_len.max(0.05)).clamp(0.0, 1.0) };
+            // Trailing foot stays cleanly UP on the upper tread; leading foot clears the nosing
+            // and lands right ON TOP of the lower tread without ever sinking into the tread box.
+            let nosing_clear = 0.115 * swing.powf(0.85) * move_w;
+            let step_drop_y = if norm_z > 0.0 { -0.052 * norm_z } else { 0.135 * (-norm_z) };
             nosing_clear + step_drop_y * move_w
         };
 
-        let target_x = bind_foot.x + x_sign * 0.015 * w;
-        let target_y = (base_ankle_y + (tread_dy * (1.0 - swing * 0.65) + swing_arch)).max(base_ankle_y - 0.26);
+        let min_ankle_y = if up { base_ankle_y - 0.12 } else { base_ankle_y - 0.068 };
+        let target_x = bind_foot.x + x_sign * 0.012 * w;
+        let target_y = (base_ankle_y + (tread_dy * (1.0 - swing * 0.65) + swing_arch)).max(min_ankle_y);
         let target_z = bind_foot.z + z_off;
         let stair_target = Vec3::new(target_x, target_y, target_z);
         let blended_target = pose.pos[foot].lerp(stair_target, w);
 
-        // Knee always tracks cleanly forward (+Z) with tiny natural outward track so knees never cross.
-        let knee_pole = Vec3::new(x_sign * 0.12, 0.15, 0.98).normalize();
+        let knee_pole = Vec3::new(x_sign * 0.11, 0.14, 0.98).normalize();
         solve_two_bone_ik(pose, thigh, calf, foot, blended_target, knee_pole);
 
-        // Foot / ankle pitch: dorsiflex gently while lifting up, plantarflex toe-first while descending.
+        // Authentic ankle roll:
+        // - UP: dorsiflex clearing riser during swing, plantarflex rolling onto toes on trailing push-off.
+        // - DOWN: forefoot-first plantarflexion reaching down onto the lower tread, then flat loading.
         let ankle_pitch = if up {
-            -0.18 * swing * move_w * w
+            let push_off = (-norm_z).max(0.0) * (1.0 - swing) * 0.26;
+            let clear_dorsi = -0.18 * swing;
+            let lead_dorsi = -0.07 * norm_z.max(0.0) * (1.0 - swing);
+            (push_off + clear_dorsi + lead_dorsi) * move_w * w
         } else {
-            0.22 * swing * move_w * w
+            let reach_forefoot = (0.24 * swing + 0.15 * norm_z.max(0.0) * swing) - 0.06 * (-norm_z).max(0.0);
+            reach_forefoot * move_w * w
         };
         if ankle_pitch.abs() > 1e-3 {
             pose.rotate_subtree(foot, Quat::from_rotation_x(ankle_pitch));
@@ -322,33 +382,96 @@ pub fn apply_stair_ik(
         }
     }
 
-    // Arm biomechanics on stairs: natural bent-elbow climb pump + subtle handrail glide when beside a wall rail.
+    // 4. Natural 3-link damped-pendulum FK arm & hand animation (Clavicle -> UpperArm -> Forearm -> Wrist/Hand).
+    //    Exact 180-deg counter-phase to legs:
+    //    - theta = 0 (right foot forward): LEFT arm forward (+cos_t), RIGHT arm back (-cos_t).
+    //    - Soft resting elbow curve (~18-20 deg backswing -> ~38-44 deg forward swing — never stiff
+    //      straight planks and never 90-deg chicken wings!).
+    //    - Forearm lags ~32 deg behind upper arm; relaxed wrist/hand lags ~62 deg behind upper arm
+    //      plus a subtle 2x foot-strike vertical impulse ripple for organic, alive "hand wiggle".
     let arms = [
-        (J_L_UARM, J_L_FARM, J_L_HAND, 1.0f32, r_swing - l_swing, handrail_side < 0),
-        (J_R_UARM, J_R_FARM, J_R_HAND, -1.0f32, l_swing - r_swing, handrail_side > 0),
+        (J_L_CLAV, J_L_UARM, J_L_FARM, J_L_HAND, [J_L_FINGER1, J_L_FINGER2, J_L_FINGER2 + 3, J_L_FINGER4], 1.0f32),
+        (J_R_CLAV, J_R_UARM, J_R_FARM, J_R_HAND, [J_R_FINGER1, J_R_FINGER2, J_R_FINGER2 + 3, J_R_FINGER4], -1.0f32),
     ];
-    for (uarm, farm, hand, x_sign, opp_swing, on_rail) in arms {
-        let shoulder = pose.pos[uarm];
-        let want_hand = if on_rail {
-            // Light relaxed hand glide near waist-height wall handrail (0.90 m above tread).
-            Vec3::new(
-                shoulder.x + x_sign * 0.14,
-                (0.92 + *smooth_pelvis_y + if up { 0.06 } else { -0.05 }).clamp(0.74, 1.15),
-                shoulder.z + 0.24 + opp_swing * 0.04 * move_w,
-            )
-        } else {
-            // Natural bent-elbow climb/descent counterbalance swing.
-            let swing_z = opp_swing * if up { 0.18 } else { 0.11 } * move_w;
-            let elbow_lift = if up { 0.12 } else { 0.06 } * move_w;
-            Vec3::new(
-                shoulder.x + x_sign * if up { 0.06 } else { 0.10 },
-                shoulder.y - 0.42 + elbow_lift + swing_z.max(0.0) * 0.35,
-                shoulder.z + 0.14 + swing_z,
-            )
-        };
-        let target = pose.pos[hand].lerp(want_hand, w * (0.45 + 0.55 * move_w));
-        let elbow_pole = Vec3::new(x_sign * 0.45, -0.45, -0.78).normalize();
-        solve_two_bone_ik(pose, uarm, farm, hand, target, elbow_pole);
+    let am = w * move_w;
+    let impact_wave = (2.0 * theta - 0.95).sin();
+    for (clav, uarm, farm, hand, fingers, x_sign) in arms {
+        // Primary shoulder swing (exact 180-deg counter-phase with legs).
+        let uarm_wave = x_sign * cos_t;
+        // Secondary forearm pendulum (~32 deg lag behind upper arm).
+        let theta_farm = theta - 0.56;
+        let farm_wave = x_sign * theta_farm.cos();
+        // Tertiary relaxed wrist/hand pendulum (~62 deg lag behind upper arm, ~30 deg behind forearm).
+        let theta_hand = theta - 1.08;
+        let hand_wave = x_sign * theta_hand.cos();
+        let hand_vel = -x_sign * theta_hand.sin();
+
+        // Link 1: Clavicle protraction/retraction & soft shoulder float.
+        let clav_yaw = -x_sign * uarm_wave * if up { 0.072 } else { 0.048 } * am;
+        let clav_roll = x_sign * uarm_wave * if up { 0.036 } else { 0.026 } * am;
+        pose.rotate_subtree(clav, Quat::from_rotation_y(clav_yaw) * Quat::from_rotation_z(clav_roll));
+
+        // Link 2: Upper arm gravity pendulum from the shoulder.
+        //   Hanging arm points -Y, so `from_rotation_x(-a)` swings forward (+Z) and `+a` swings back (-Z).
+        //   Counter-compensate most of the 11-deg forward torso lean when climbing UP so arms hang
+        //   plumb with gravity beside the outer hips and swing cleanly both forward & back!
+        let gravity_hang_bias = if up { 0.15 * w } else { 0.04 * w };
+        let swing_amp_fwd = if up { 0.44 } else { 0.32 };
+        let swing_amp_back = if up { 0.34 } else { 0.22 };
+        let uarm_fwd = gravity_hang_bias
+            + if uarm_wave >= 0.0 {
+                uarm_wave * swing_amp_fwd * am
+            } else {
+                uarm_wave * swing_amp_back * am
+            };
+        // Natural outer-hip clearance (slightly wider relaxed balance poise on descent) + gentle inward arc forward.
+        let uarm_abduct = x_sign
+            * if up {
+                0.042 + 0.032 * uarm_wave.abs()
+            } else {
+                0.058 + 0.038 * uarm_wave.abs()
+            }
+            * am;
+        let uarm_inward_yaw = -x_sign * uarm_wave.max(0.0) * if up { 0.14 } else { 0.12 } * am;
+        pose.rotate_subtree(
+            uarm,
+            Quat::from_rotation_y(uarm_inward_yaw)
+                * Quat::from_rotation_x(-uarm_fwd)
+                * Quat::from_rotation_z(uarm_abduct),
+        );
+
+        // Link 3: Phase-delayed natural elbow curve (on top of Rocketbox `CLIP_IDLE`'s ~8 deg hang):
+        //   UP: ~18 deg relaxed backswing -> ~39 deg smooth forward swing (belt/hip height, zero chicken-wings).
+        //   DOWN: ~19 deg natural balance bend -> ~36 deg smooth forward swing.
+        let farm_t = ((farm_wave + 1.0) * 0.5).clamp(0.0, 1.0).powf(1.25);
+        let elbow_delta = if up { 0.18 + 0.36 * farm_t } else { 0.20 + 0.28 * farm_t } * am;
+        // Organic forearm pronation/supination along the forearm bone axis so palms stay softly turned in.
+        let farm_axis = (pose.pos[hand] - pose.pos[farm]).normalize_or(Vec3::NEG_Y);
+        let pronate = x_sign * (0.14 * farm_wave - 0.06) * am;
+        pose.rotate_subtree(
+            farm,
+            Quat::from_axis_angle(farm_axis, pronate) * Quat::from_rotation_x(-elbow_delta),
+        );
+
+        // Link 4: Expressive tertiary wrist/hand follow-through ("natural hand wiggle").
+        //   Gravity-weighted pitch lag + 2x step-impact micro-bounce + lateral sway + soft wrist roll.
+        let wrist_pitch = (if up { 0.28 } else { 0.24 } * hand_wave + if up { 0.095 } else { 0.085 } * impact_wave) * am;
+        let wrist_sway = x_sign * (if up { 0.135 } else { 0.115 }) * (theta_hand + 0.35).sin() * am;
+        let wrist_roll = x_sign * (if up { 0.14 } else { 0.12 }) * hand_vel * am;
+        let hand_axis = (pose.pos[hand] - pose.pos[farm]).normalize_or(Vec3::NEG_Y);
+        pose.rotate_subtree(
+            hand,
+            Quat::from_axis_angle(hand_axis, wrist_roll)
+                * Quat::from_rotation_x(-wrist_pitch)
+                * Quat::from_rotation_z(wrist_sway),
+        );
+
+        // Relaxed semi-curled fingers gently flexing/unfolding with the wrist pendulum across all 4 fingers.
+        let f_curl = (0.14 + 0.14 * ((hand_wave + 1.0) * 0.5)) * am;
+        for f_joint in fingers {
+            pose.rotate_subtree(f_joint, Quat::from_rotation_z(-x_sign * f_curl));
+            pose.rotate_subtree(f_joint + 1, Quat::from_rotation_z(-x_sign * f_curl * 0.65));
+        }
     }
 
     let _ = pose.pos[J_PELVIS];
@@ -487,13 +610,24 @@ mod tests {
         b[J_SPINE2] = [0.0, 1.36, 0.0];
         b[J_NECK] = [0.0, 1.48, 0.0];
         b[J_HEAD] = [0.0, 1.60, 0.0];
+        b[J_L_CLAV] = [0.08, 1.44, 0.0];
         b[J_L_UARM] = [0.18, 1.42, 0.0];
         b[J_L_FARM] = [0.22, 1.14, 0.02];
         b[J_L_HAND] = [0.24, 0.88, 0.05];
+        for f in [J_L_FINGER1, J_L_FINGER2, J_L_FINGER2 + 3, J_L_FINGER4] {
+            b[f] = [0.24, 0.81, 0.06];
+            b[f + 1] = [0.24, 0.78, 0.06];
+            b[f + 2] = [0.24, 0.75, 0.06];
+        }
         b[J_R_CLAV] = [-0.08, 1.44, 0.0];
         b[J_R_UARM] = [-0.18, 1.42, 0.0];
         b[J_R_FARM] = [-0.22, 1.14, 0.02];
         b[J_R_HAND] = [-0.24, 0.88, 0.05];
+        for f in [J_R_FINGER1, J_R_FINGER2, J_R_FINGER2 + 3, J_R_FINGER4] {
+            b[f] = [-0.24, 0.81, 0.06];
+            b[f + 1] = [-0.24, 0.78, 0.06];
+            b[f + 2] = [-0.24, 0.75, 0.06];
+        }
         b[J_L_THIGH] = [0.095, 0.92, 0.0];
         b[J_L_CALF] = [0.095, 0.50, 0.02];
         b[J_L_FOOT] = [0.095, 0.08, 0.0];
@@ -519,6 +653,93 @@ mod tests {
         let l1_now = (pose.pos[J_L_CALF] - pose.pos[J_L_THIGH]).length();
         let l2_now = (pose.pos[J_L_FOOT] - pose.pos[J_L_CALF]).length();
         assert!((l1_now - l1_orig).abs() < 1e-3 && (l2_now - l2_orig).abs() < 1e-3, "bone lengths drifted");
+    }
+
+    #[test]
+    fn stair_arms_swing_in_counter_phase_with_relaxed_hanging_hands() {
+        let bind = test_bind();
+        let u_orig = (Vec3::from(bind[J_L_FARM]) - Vec3::from(bind[J_L_UARM])).length();
+        let f_orig = (Vec3::from(bind[J_L_HAND]) - Vec3::from(bind[J_L_FARM])).length();
+
+        // Phase 0.0: right foot forward -> left arm must swing forward, right arm back.
+        let mut p0 = BipPose::bind(&bind);
+        let mut py0 = 0.0;
+        apply_stair_ik(&mut p0, &bind, 1.0, 0.65, 0.0, 1.2, [0.0, 0.10], 0, &mut py0, 0.016);
+        assert!(
+            p0.pos[J_L_HAND].z > p0.pos[J_R_HAND].z + 0.18,
+            "at phase=0 (right foot forward), left hand must lead right hand: L={:.3}, R={:.3}",
+            p0.pos[J_L_HAND].z,
+            p0.pos[J_R_HAND].z
+        );
+        // Hands must hang relaxed near hip/thigh height (NOT pulled up to chest/T-Rex height!).
+        assert!(
+            (0.70..=1.06).contains(&p0.pos[J_L_HAND].y) && (0.70..=1.06).contains(&p0.pos[J_R_HAND].y),
+            "hands should hang near outer hips/thighs, got L.y={:.3}, R.y={:.3}",
+            p0.pos[J_L_HAND].y,
+            p0.pos[J_R_HAND].y
+        );
+
+        // Phase 0.5: left foot forward -> right arm must swing forward, left arm back.
+        let mut p5 = BipPose::bind(&bind);
+        let mut py5 = 0.0;
+        apply_stair_ik(&mut p5, &bind, 1.0, 0.65, 0.5, 1.2, [0.10, 0.0], 0, &mut py5, 0.016);
+        assert!(
+            p5.pos[J_R_HAND].z > p5.pos[J_L_HAND].z + 0.18,
+            "at phase=0.5 (left foot forward), right hand must lead left hand: L={:.3}, R={:.3}",
+            p5.pos[J_L_HAND].z,
+            p5.pos[J_R_HAND].z
+        );
+
+        // Exact arm bone length preservation through FK pendulum.
+        let u_now = (p0.pos[J_L_FARM] - p0.pos[J_L_UARM]).length();
+        let f_now = (p0.pos[J_L_HAND] - p0.pos[J_L_FARM]).length();
+        assert!((u_now - u_orig).abs() < 1e-3 && (f_now - f_orig).abs() < 1e-3, "arm bone lengths drifted");
+    }
+
+    #[test]
+    fn stair_descent_has_softer_arm_swing_and_wrist_phase_lag() {
+        let bind = test_bind();
+        let sample = |grade: f32, phase: f32| {
+            let mut p = BipPose::bind(&bind);
+            let mut py = 0.0;
+            apply_stair_ik(&mut p, &bind, 1.0, grade, phase, 1.2, [0.0, -0.10], 0, &mut py, 0.016);
+            p
+        };
+        let up_0 = sample(0.65, 0.0);
+        let up_5 = sample(0.65, 0.5);
+        let dn_0 = sample(-0.65, 0.0);
+        let dn_5 = sample(-0.65, 0.5);
+
+        let up_span = (up_0.pos[J_L_HAND].z - up_5.pos[J_L_HAND].z).abs();
+        let dn_span = (dn_0.pos[J_L_HAND].z - dn_5.pos[J_L_HAND].z).abs();
+        assert!(
+            dn_span > 0.12 && dn_span < up_span * 0.85,
+            "stair descent arm swing should be noticeably softer than climb: up={up_span:.3}m, down={dn_span:.3}m"
+        );
+
+        // Verify organic relative wrist-to-forearm follow-through varies smoothly across the stride.
+        let wrist_rel = |p: &BipPose| (p.dq[J_L_FARM].inverse() * p.dq[J_L_HAND]).normalize();
+        let q0 = wrist_rel(&dn_0);
+        let q25 = wrist_rel(&sample(-0.65, 0.25));
+        let q50 = wrist_rel(&dn_5);
+        let d01 = q0.angle_between(q25);
+        let d12 = q25.angle_between(q50);
+        assert!(
+            d01 > 0.10 && d12 > 0.10,
+            "wrist/hand must show organic phase-delayed wiggle across stride: d01={d01:.3}, d12={d12:.3}"
+        );
+
+        // Verify descent feet never sink below the tread surface across a full stride cycle.
+        for k in 0..8 {
+            let p = sample(-0.65, k as f32 / 8.0);
+            assert!(
+                p.pos[J_L_FOOT].y >= bind[J_L_FOOT][1] - 0.075 && p.pos[J_R_FOOT].y >= bind[J_R_FOOT][1] - 0.075,
+                "descent feet must stay on top of treads at phase {:.2}: L={:.3}, R={:.3}",
+                k as f32 / 8.0,
+                p.pos[J_L_FOOT].y,
+                p.pos[J_R_FOOT].y
+            );
+        }
     }
 
     #[test]

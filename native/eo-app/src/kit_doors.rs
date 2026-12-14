@@ -898,15 +898,29 @@ pub fn showcase_camera(
             let len = ds.hypot(dw).max(0.5);
             let (us, uw) = (ds / len, dw / len);
             let t_along = (((fs - fl.foot[0]) * us + (fw - fl.foot[1]) * uw) / len).clamp(0.0, 1.0);
-            let cam_t = (t_along + 0.30).min(0.94);
-            let cam_s = fl.foot[0] + ds * cam_t;
-            let cam_w = fl.foot[1] + dw * cam_t;
             let lo_y = e.interior.floors.get(fl.lo).map_or(e.floor, |f| f.0);
             let hi_y = e.interior.floors.get(fl.hi).map_or(e.sill, |f| f.0);
-            let stair_y_at_cam = lo_y + (hi_y - lo_y) * cam_t;
-            let cam_y = (stair_y_at_cam + 1.48).min(hi_y + 1.42);
+            // Frame the character HEAD-TO-TOE looking UP the honey-oak staircase (matching real front-view
+            // stair descent references so arm swing, relaxed hands, knees, and forefoot tread contacts all
+            // read unmistakably!). While she is on the upper/mid flight, sit just past the lower doorway
+            // header inside the clean white-walled stairwell (zero soffit beam blocking the top edge),
+            // then smoothly dolly back into the lower landing as she steps off the bottom treads.
+            let pull_t = ((0.36 - t_along) / 0.36).clamp(0.0, 1.0);
+            let pull_s = pull_t * pull_t * (3.0 - 2.0 * pull_t);
+            let offset_along = 0.28 - pull_s * 0.86;
+            let (ps, pw) = (-uw, us);
+            let mut cam_s = fl.foot[0] + us * offset_along + ps * 0.12;
+            let mut cam_w = fl.foot[1] + uw * offset_along + pw * 0.12;
+            if offset_along < 0.0 {
+                if let Some(bot) = e.interior.rooms.iter().find(|r| r.storey == fl.lo && r.id == fl.bottom) {
+                    let m = 0.24f64.min((bot.rect[1] - bot.rect[0]) * 0.25).min((bot.rect[3] - bot.rect[2]) * 0.25);
+                    cam_s = cam_s.clamp(bot.rect[0] + m, bot.rect[1] - m);
+                    cam_w = cam_w.clamp(bot.rect[2] + m, bot.rect[3] - m);
+                }
+            }
+            let cam_y = (lo_y + 1.22 + (1.0 - pull_s) * 0.12).min(hi_y + 0.85);
             let (ex, ez) = bs.at(cam_s, cam_w);
-            (DVec3::new(ex, cam_y, ez), feet + DVec3::Y * 1.05, 58.0f32, -2)
+            (DVec3::new(ex, cam_y, ez), feet + DVec3::Y * 0.94, 56.0f32, -2)
         } else {
             let best_room = e
                 .interior
