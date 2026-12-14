@@ -247,6 +247,28 @@ fn vol_cs_storm() -> f32 {
     return smoothstep(6.0, 16.0, skyu.wet.z) * smoothstep(0.78, 0.94, skyu.cloud0.z);
 }
 
+/// (`--spectral-sky`) High-altitude non-tiling marine-layer sheet lookup (`eye.y > 2.2 km`, zero
+/// extra fetches at street/waterfront/bridge altitudes): domain-warps two rotated Golden-Ratio
+/// marine scales (`15.4 km` @ 31 deg & `25.1 km` @ -59 deg) so 12 km stratospheric overlooks show
+/// organic Pacific stratus banks with zero 9.6 km checkerboard tiling.
+fn vol_marine_sheet(pxz: vec2<f32>, lod: f32) -> vec4<f32> {
+    let base_uv = (pxz + skyu.cloud4.xy) / SKY_MARINE_TILE;
+    let s0 = textureSampleLevel(vol_sheet, vol_rep, base_uv, lod);
+    if (!at_spectral_sky_on(skyu.atmo_g.w) || skyu.eye.y <= 2200.0) {
+        return s0;
+    }
+    let hi_w = smoothstep(2200.0, 6200.0, skyu.eye.y);
+    let q = pxz + skyu.cloud4.xy;
+    let sw_uv = vec2<f32>(0.8 * q.x + 0.6 * q.y, -0.6 * q.x + 0.8 * q.y) / 38400.0 + vec2<f32>(0.23, 0.61);
+    let sw = textureSampleLevel(vol_sheet, vol_rep, sw_uv, max(lod, 2.0));
+    let qw = q + (vec2<f32>(sw.g, sw.b) - 0.5) * 6200.0;
+    let uv1 = vec2<f32>(0.857 * qw.x + 0.515 * qw.y, -0.515 * qw.x + 0.857 * qw.y) / 15400.0 + vec2<f32>(0.11, 0.37);
+    let uv2 = vec2<f32>(0.515 * qw.x - 0.857 * qw.y, 0.857 * qw.x + 0.515 * qw.y) / 25100.0 + vec2<f32>(0.73, 0.19);
+    let s1 = textureSampleLevel(vol_sheet, vol_rep, uv1, lod);
+    let s2 = textureSampleLevel(vol_sheet, vol_rep, uv2, max(lod, 1.0));
+    return mix(s0, mix(s1, s2, 0.52), hi_w);
+}
+
 /// Shared 2D San Francisco geographic marine-layer advection field (matches `lit_fog.wgsl`
 /// and `sky_resolve.wgsl` 1:1; zero extra texture binds).
 /// `sh_b` is the rolling top sheet value in `[0, 1]` (`0.5` when no sheet is bound).
@@ -1712,23 +1734,33 @@ fn vol_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                     if (sig0 <= 0.0) {
                         continue;
                     }
-                    let s = textureSampleLevel(vol_sheet, vol_rep, (p.xz + skyu.cloud4.xy) / SKY_MARINE_TILE, clamp(log2(max(vol_footprint(t), 1.0) / 37.5), 0.0, 6.0));
+                    let s = vol_marine_sheet(p.xz, clamp(log2(max(vol_footprint(t), 1.0) / 37.5), 0.0, 6.0));
                     top = skyu.cloud3.y + skyu.cloud3.z * (s.b * 2.0 - 1.0);
                     if (skyu.cloud3.x <= 0.0) {
                         top = top * 0.55;
                     }
-                    let fq = textureSampleLevel(vol_noise, vol_rep, (p + vec3<f32>(skyu.cloud4.x, 0.0, skyu.cloud4.y)) / 600.0, 1.0);
+                    let hi_mar = select(0.0, smoothstep(2200.0, 6200.0, eye.y), at_spectral_sky_on(skyu.atmo_g.w));
+                    let fq = mix(
+                        textureSampleLevel(vol_noise, vol_rep, (p + vec3<f32>(skyu.cloud4.x, 0.0, skyu.cloud4.y)) / 600.0, 1.0),
+                        vec4<f32>(0.5),
+                        hi_mar,
+                    );
                     let roll_m = mix(70.0, 180.0, off);
                     let top_f = select(smoothstep(top, top - roll_m, p.y), 1.0 - smoothstep(top - roll_m, top, p.y), cs_mar_on);
                     sig = sig0 * top_f * (0.55 + 0.9 * s.a) * (0.35 + 1.3 * fq.r);
                 } else {
-                    let s = textureSampleLevel(vol_sheet, vol_rep, (p.xz + skyu.cloud4.xy) / SKY_MARINE_TILE, clamp(log2(max(vol_footprint(t), 1.0) / 37.5), 0.0, 6.0));
+                    let s = vol_marine_sheet(p.xz, clamp(log2(max(vol_footprint(t), 1.0) / 37.5), 0.0, 6.0));
                     let mp = vol_sf_marine_params(p.xz, s.b);
                     if (mp.x <= 0.0) {
                         continue;
                     }
                     top = mp.y;
-                    let fq = textureSampleLevel(vol_noise, vol_rep, (p + vec3<f32>(skyu.cloud4.x, 0.0, skyu.cloud4.y)) / 600.0, 1.0);
+                    let hi_mar = select(0.0, smoothstep(2200.0, 6200.0, eye.y), at_spectral_sky_on(skyu.atmo_g.w));
+                    let fq = mix(
+                        textureSampleLevel(vol_noise, vol_rep, (p + vec3<f32>(skyu.cloud4.x, 0.0, skyu.cloud4.y)) / 600.0, 1.0),
+                        vec4<f32>(0.5),
+                        hi_mar,
+                    );
                     // Strictly ascending smoothstep under `--cloud-sculpt` preserves silky rolling marine tops on Apple Metal.
                     let top_f = select(smoothstep(top, top - mp.z, p.y), 1.0 - smoothstep(top - mp.z, top, p.y), cs_mar_on);
                     sig = mp.x * top_f * (0.55 + 0.9 * s.a) * (0.30 + 1.15 * fq.r) * (0.72 + 0.56 * fq.g);

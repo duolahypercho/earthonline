@@ -454,7 +454,11 @@ fn sky_color(ndc: vec2<f32>) -> vec4<f32> {
             }
         }
     }
-    if (skyu.moon.w > 0.0) {
+    // (`--spectral-sky`) Full-resolution physical Moon disc, phases, maria & atmospheric halo
+    // live in `sky_resolve.wgsl::rs_spectral_moon` (visible across day, twilight, Belt of Venus
+    // & night behind exact cloud transmittance `T_cloud`); skip legacy dome Moon to avoid doubling.
+    let spec_sky_moon = (u32(max(skyu.atmo_g.w, 0.0) + 0.5) & 32u) != 0u;
+    if (skyu.moon.w > 0.0 && !spec_sky_moon) {
         // a moon in a bright sky is a pale disc (its contrast with
         // the daylight or twilight sky is low), not a lamp: faded as the sky
         // behind it brightens.

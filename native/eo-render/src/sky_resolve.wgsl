@@ -822,6 +822,187 @@ fn rs_history(uv: vec2<f32>) -> vec3<f32> {
     return max(r / wsum, vec3<f32>(0.0));
 }
 
+/// (`--spectral-sky`, `atmo_g.w` bit 32) Full-resolution physical sky optics: exposure-calibrated
+/// radiant solar disc & halo (unlocking optical glare/light-wrap at character eye level) and
+/// full-resolution astronomical Moon (visible across day, golden hour, Belt of Venus, blue hour & night).
+fn rs_spectral_sky_on() -> bool {
+    return (u32(max(skyu.atmo_g.w, 0.0) + 0.5) & 32u) != 0u;
+}
+
+fn rs_moon_hash(p: vec3<i32>) -> f32 {
+    let q = u32(p.x) * 374761393u + u32(p.y) * 668265263u + u32(p.z) * 2147483647u;
+    let h = (q ^ (q >> 13u)) * 1274126177u;
+    return f32(h ^ (h >> 16u)) * (1.0 / 4294967296.0);
+}
+
+fn rs_moon_vnoise3(p: vec3<f32>) -> f32 {
+    let i = vec3<i32>(floor(p));
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    let n000 = rs_moon_hash(i + vec3<i32>(0, 0, 0));
+    let n100 = rs_moon_hash(i + vec3<i32>(1, 0, 0));
+    let n010 = rs_moon_hash(i + vec3<i32>(0, 1, 0));
+    let n110 = rs_moon_hash(i + vec3<i32>(1, 1, 0));
+    let n001 = rs_moon_hash(i + vec3<i32>(0, 0, 1));
+    let n101 = rs_moon_hash(i + vec3<i32>(1, 0, 1));
+    let n011 = rs_moon_hash(i + vec3<i32>(0, 1, 1));
+    let n111 = rs_moon_hash(i + vec3<i32>(1, 1, 1));
+    let nx00 = mix(n000, n100, u.x);
+    let nx10 = mix(n010, n110, u.x);
+    let nx01 = mix(n001, n101, u.x);
+    let nx11 = mix(n011, n111, u.x);
+    return mix(mix(nx00, nx10, u.y), mix(nx01, nx11, u.y), u.z);
+}
+
+/// Exact bilinear cloud transmittance `T_cloud = clamp(vol.a + tdisc, 0, 1)` over sky pixels,
+/// invariant across day (`atmo2.y == 1`) and deep night (`atmo2.y == 0`).
+fn rs_sky_cloud_t(uv: vec2<f32>) -> f32 {
+    let vd = vec2<i32>(textureDimensions(rs_volz));
+    let hv = uv * vec2<f32>(vd) - 0.5;
+    let bi = vec2<i32>(floor(hv));
+    let bf = fract(hv);
+    var ct_acc = 0.0;
+    var ct_w = 0.0;
+    for (var k = 0; k < 4; k = k + 1) {
+        let o = vec2<i32>(k & 1, k >> 1);
+        let qp = clamp(bi + o, vec2<i32>(0), vd - 1);
+        let zv = textureLoad(rs_volz, qp, 0).r;
+        if (zv < 0.0) {
+            let va = textureLoad(rs_vol, qp, 0).a;
+            let tc = clamp(va + clamp(-zv - 1.0, 0.0, 1.0), 0.0, 1.0);
+            let bw = select(1.0 - bf.x, bf.x, o.x == 1) * select(1.0 - bf.y, bf.y, o.y == 1);
+            ct_acc = ct_acc + tc * bw;
+            ct_w = ct_w + bw;
+        }
+    }
+    return select(1.0, ct_acc / ct_w, ct_w > 1e-4);
+}
+
+/// (`--spectral-sky`) Full-resolution physical Moon disc + volcanic maria + Lommel-Seeliger phase +
+/// earthshine + 12-band atmospheric reddening + twilight/night diffraction corona & 22 deg ice halo.
+/// Rendered in `resolve_fs` behind `T_cloud` so the Moon appears authentically across daylight,
+/// golden hour, Belt of Venus twilight, blue hour, and deep night (never erased by `atmo2.y == 1`).
+fn rs_spectral_moon(ray: vec3<f32>, uv: vec2<f32>, sky_bg: vec3<f32>) -> vec3<f32> {
+    let m_raw = normalize(skyu.moon.xyz);
+    // Bennett atmospheric refraction on the Moon's apparent elevation (matches solar disc).
+    let el_t = asin(clamp(m_raw.y, -1.0, 1.0)) * 57.29578;
+    let refr = 1.0 / tan((max(el_t, -1.5) + 7.31 / (max(el_t, -1.5) + 4.4)) * 0.0174533) / 60.0;
+    let el_m = (el_t + refr) * 0.0174533;
+    let mh_len = max(length(m_raw.xz), 1e-6);
+    let m = vec3<f32>(m_raw.x / mh_len * cos(el_m), sin(el_m), m_raw.z / mh_len * cos(el_m));
+    let cos_m = clamp(dot(ray, m), -1.0, 1.0);
+    let ang_rad = acos(cos_m);
+    let ang_deg = ang_rad * 57.29578;
+    if (ang_deg > 28.5 || el_m < -0.012) {
+        return vec3<f32>(0.0);
+    }
+    let cloud_t = rs_sky_cloud_t(uv);
+    let hor_vis = smoothstep(-0.008, 0.018, ray.y) * smoothstep(-0.010, 0.014, el_m);
+    if (hor_vis <= 0.001) {
+        return vec3<f32>(0.0);
+    }
+    // 12-band atmospheric transmittance along the Moon's sightline (natural honey-gold harvest tint near horizon).
+    let tr_m = at_sun(rs_trans, rs_lin, skyu.eye.y, max(sin(el_m), 0.004));
+    let tr_l = max(lk_luma(tr_m), 1e-4);
+    let tr_tint = mix(vec3<f32>(1.0), clamp(tr_m / tr_l, vec3<f32>(0.35), vec3<f32>(1.65)), 0.78);
+    let tr_att = clamp(tr_l, 0.14, 1.0);
+    let inv_exp = 1.0 / max(look.key.w, 0.04);
+    let phase_scale = clamp(skyu.moon.w / 4.2, 0.25, 1.25);
+    let twi_night_w = 1.0 - smoothstep(-0.035, 0.095, look.sun.y);
+    let deep_night_w = smoothstep(0.32, 0.85, skyu.night.z) * (1.0 - smoothstep(-0.14, -0.045, look.sun.y));
+    let sky_l = max(lk_luma(sky_bg), 1e-5);
+
+    var out = vec3<f32>(0.0);
+    // (A) Crisp full-resolution lunar disc (0.5181 deg angular diameter; subtle perceptual boost to 0.56 deg
+    //     so maria & phase terminator stay unmistakably legible at wide-angle 50-56 deg FOV).
+    let rad = 0.28 * 0.0174533;
+    let px_aa = 0.018 * 0.0174533;
+    if (ang_rad < rad + px_aa) {
+        let right = normalize(cross(m, vec3<f32>(0.0, 1.0, 0.0)) + vec3<f32>(1e-5, 0.0, 0.0));
+        let up = cross(right, m);
+        let x = dot(ray - m * cos_m, right) / sin(rad);
+        let y = dot(ray - m * cos_m, up) / sin(rad);
+        let r2 = x * x + y * y;
+        if (r2 < 1.05) {
+            let z = sqrt(max(1.0 - min(r2, 1.0), 0.0));
+            let n = right * x + up * y - m * z;
+            let nl = dot(n, normalize(look.sun.xyz));
+            let lit = smoothstep(-0.04, 0.09, nl);
+            // Powdery Lommel-Seeliger regolith reflectance (flat bright disc, crisp limb).
+            let regolith = mix(0.76, 1.0, sqrt(max(z, 0.0))) * (0.72 + 0.28 * clamp(nl, 0.0, 1.0));
+            // Sculpted volcanic maria basins (Imbrium, Procellarum, Serenitatis, Tranquillitatis, Crisium, Nubium)
+            // + multi-octave cratered highland detail & Tycho ray crater.
+            let s_pt = vec3<f32>(x, y, z);
+            var mare_mask = 0.0;
+            mare_mask = max(mare_mask, 1.0 - smoothstep(0.18, 0.38, length(vec2<f32>(x + 0.22, y - 0.30))));
+            mare_mask = max(mare_mask, (1.0 - smoothstep(0.20, 0.44, length(vec2<f32>((x + 0.44) * 0.85, (y - 0.02) * 0.62)))) * 0.88);
+            mare_mask = max(mare_mask, (1.0 - smoothstep(0.12, 0.26, length(vec2<f32>(x - 0.16, y - 0.26)))) * 0.85);
+            mare_mask = max(mare_mask, (1.0 - smoothstep(0.14, 0.30, length(vec2<f32>(x - 0.34, y - 0.04)))) * 0.90);
+            mare_mask = max(mare_mask, (1.0 - smoothstep(0.08, 0.17, length(vec2<f32>(x - 0.64, y - 0.16)))) * 0.82);
+            mare_mask = max(mare_mask, (1.0 - smoothstep(0.14, 0.28, length(vec2<f32>(x + 0.18, y + 0.34)))) * 0.70);
+            let crater_n = rs_moon_vnoise3(s_pt * 5.2 + vec3<f32>(1.4, 2.7, 0.9)) * 0.65
+                + rs_moon_vnoise3(s_pt * 11.5 + vec3<f32>(6.1, 0.4, 3.8)) * 0.35;
+            let tycho = (1.0 - smoothstep(0.04, 0.16, length(vec2<f32>(x + 0.10, y + 0.56)))) * 0.16;
+            let albedo = clamp(mix(0.98, 0.54, mare_mask * (0.72 + 0.42 * crater_n)) + (crater_n - 0.5) * 0.15 + tycho, 0.44, 1.14);
+            let mare_col = mix(vec3<f32>(0.99, 0.97, 0.93), vec3<f32>(0.74, 0.79, 0.88), mare_mask * 0.58) * tr_tint;
+            // Additive physical visibility across day (chalky white over blue sky), twilight/Belt of Venus
+            // (luminous pearl-ivory), and night (crisp craters without white-blob bloom blowout).
+            let day_rad = max(sky_l * 0.72, 0.28 * inv_exp) * tr_att;
+            let twi_rad = max(sky_l * 2.8, 1.15 * inv_exp) * tr_att;
+            let night_rad = 1.85 * phase_scale * inv_exp * tr_att;
+            let disc_lvl = mix(mix(day_rad, twi_rad, twi_night_w), night_rad, deep_night_w);
+            let disc_rad = mare_col * (albedo * regolith * disc_lvl);
+            let earthshine = vec3<f32>(0.42, 0.54, 0.80) * (0.022 * (1.0 - skyu.stars.z) * inv_exp * twi_night_w * tr_att);
+            let edge = 1.0 - smoothstep(rad - px_aa, rad + px_aa, ang_rad);
+            out = out + mix(earthshine, disc_rad, lit) * (edge * cloud_t);
+        }
+    }
+
+    // (B) Atmospheric lunar diffraction corona (twilight & night) + 22 deg hexagonal ice-crystal halo (night cirrus).
+    let corona_gate = clamp(twi_night_w * 0.42 + deep_night_w * 0.78, 0.0, 1.0) * smoothstep(0.18, 0.82, skyu.stars.z);
+    if (corona_gate > 0.005) {
+        var moon_t = cloud_t;
+        let mclip = skyu.vp * vec4<f32>(skyu.eye.xyz + m * 1e5, 1.0);
+        if (mclip.w > 1e-3) {
+            let muv = vec2<f32>(mclip.x / mclip.w * 0.5 + 0.5, 0.5 - mclip.y / mclip.w * 0.5);
+            if (all(muv >= vec2<f32>(0.0)) && all(muv <= vec2<f32>(1.0))) {
+                moon_t = rs_sky_cloud_t(muv);
+            }
+        }
+        let rim_deg = max(ang_deg - 0.28, 0.0);
+        let near_m = 1.0 - smoothstep(0.4, 5.5, ang_deg);
+        let corona_vis = mix(cloud_t * 0.55, max(moon_t, cloud_t * 0.45), near_m);
+        let c_inner = exp(-rim_deg / 0.68) * 0.24;
+        let c_mid = exp(-rim_deg / 2.75) * 0.052;
+        let c_broad = exp(-rim_deg / 8.8) * 0.013 * (1.0 - smoothstep(9.0, 21.0, ang_deg));
+        let c_tint = mix(vec3<f32>(0.96, 0.97, 1.02) * tr_tint, vec3<f32>(0.66, 0.82, 1.08), smoothstep(0.35, 4.5, ang_deg));
+        var halo = c_tint * ((c_inner + c_mid + c_broad) * corona_vis);
+
+        let ice_veil = smoothstep(0.015, 0.16, skyu.cirrus.y + skyu.cloud1.z) * deep_night_w;
+        if (ice_veil > 0.001 && ang_deg > 20.6 && ang_deg < 28.2) {
+            let outer_cut = 1.0 - smoothstep(24.8, 28.0, ang_deg);
+            let hr = smoothstep(21.10, 21.90, ang_deg) * exp(-max(ang_deg - 21.75, 0.0) / 1.45) * outer_cut;
+            let hg = smoothstep(21.40, 22.20, ang_deg) * exp(-max(ang_deg - 22.05, 0.0) / 1.55) * outer_cut;
+            let hb = smoothstep(21.75, 22.55, ang_deg) * exp(-max(ang_deg - 22.40, 0.0) / 1.65) * outer_cut;
+            let prism_raw = vec3<f32>(hr, hg, hb);
+            let prism_l = lk_luma(prism_raw);
+            let halo_col = mix(vec3<f32>(prism_l) * vec3<f32>(0.84, 0.90, 1.02), prism_raw, 0.30);
+            let m_r = normalize(cross(m, vec3<f32>(0.0, 1.0, 0.0)) + vec3<f32>(1e-5, 0.0, 0.0));
+            let m_u = cross(m_r, m);
+            let perp = ray - m * cos_m;
+            let az = atan2(dot(perp, m_u), dot(perp, m_r));
+            let veil_mod = 0.68 + 0.20 * sin(az * 2.0 + 0.7) + 0.12 * cos(az * 3.0 - 1.2) + 0.08 * sin(az * 5.0 + 2.1);
+            let horiz = abs(sin(az));
+            let da_dog = (ang_deg - 22.2) / 1.15;
+            let moon_dog = (1.0 - smoothstep(0.06, 0.28, horiz)) * exp(-da_dog * da_dog) * 0.34;
+            let halo_vis = smoothstep(0.08, 0.68, cloud_t) * smoothstep(0.10, 0.65, moon_t);
+            halo = halo + halo_col * ((veil_mod + moon_dog) * ice_veil * halo_vis * 0.017);
+        }
+        out = out + halo * (corona_gate * phase_scale * tr_att * inv_exp);
+    }
+    return out * hor_vis;
+}
+
 /// (`--cloud-sculpt`) Physical night lunar diffraction corona + whisper-subtle 22 deg hexagonal
 /// ice-crystal lunar halo (`11-night-stars-moon`, `11_night_moon_halo.jpg`), modulated by exact
 /// sky-altitude-invariant bilinear cloud transmittance `T_cloud = clamp(vol.a + tdisc, 0, 1)`.
@@ -1121,6 +1302,10 @@ fn resolve_fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     // resolution, behind the share of it the volume lets through (its depth texel
     // stores -1 - that share over the sky): drawn in the volume at half resolution
     // and blended over frames it was a soft smudge, and at sunset it was gone.
+    // (`--spectral-sky`) `sun_opt` tracks the added solar disc + atmospheric halo
+    // so TAA's 3x3 variance box preserves full solar HDR radiance (driving natural
+    // bloom, halation, veiling glare, starburst, and building-edge light wrap).
+    var sun_opt = vec3<f32>(0.0);
     if (d <= 0.0 && sea_t >= 1e8 && skyu.atmo2.x > 0.5) {
         let r = 0.2667 * 0.0174533;
         let px = 0.035 * 0.0174533;
@@ -1138,8 +1323,10 @@ fn resolve_fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         let fl = mix(0.82, 1.0, smoothstep(0.0, 0.06, su.y));
         let ang = sqrt(dz * dz + (dv / fl) * (dv / fl));
         let vol_clouds = sky_vol_clouds_on(skyu.cirrus);
+        let spec_sky_sun = rs_spectral_sky_on();
         let beam_vis = smoothstep(0.15, 0.6, skyu.cloud1.w);
-        if (ang < r + px || (vol_clouds && ang < 0.22 && el_s > -0.015 && beam_vis > 0.001)) {
+        let sun_halo_reach = select(0.22, 0.44, spec_sky_sun);
+        if (ang < r + px || ((vol_clouds || spec_sky_sun) && ang < sun_halo_reach && el_s > -0.015 && beam_vis > 0.001)) {
             let vd = vec2<i32>(textureDimensions(rs_volz));
             let q = clamp(vec2<i32>(uv * vec2<f32>(vd)), vec2<i32>(0), vd - 1);
             // Smooth 2x2 bilinear sky transmittance when `--volumetric-clouds` is on so the sun disc
@@ -1176,7 +1363,17 @@ fn resolve_fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
                 var dc2 = dc * (max(dl, 80.0 * lk_luma(c)) / max(dl, 1e-6));
                 let pk = max(max(dc2.r, dc2.g), dc2.b);
                 dc2 = mix(dc2, vec3<f32>(pk), 0.55 * (1.0 - smoothstep(0.3, 0.9, x)));
-                if (skyu.cirrus.z > 2.5 && su.y > 0.04) {
+                if (spec_sky_sun) {
+                    // (`--spectral-sky`) Exposure-calibrated radiant solar disc (~34..115x exposed
+                    // above middle grey, attenuated by physical atmospheric transmittance `tr`):
+                    // shines authentically bright at character/street eye level and drives
+                    // `cam_flare()` veiling glare, starburst, `cam_spikes()`, and building-edge
+                    // light wrap whenever the disc is unobstructed (auto-zero behind buildings).
+                    let inv_exp_s = 1.0 / max(look.key.w, 0.02);
+                    let atten_s = clamp(lk_luma(tr) / 110.0, 0.22, 1.0);
+                    let target_pk = mix(34.0, 115.0, smoothstep(0.03, 0.25, su.y)) * atten_s * inv_exp_s;
+                    dc2 = dc2 * (target_pk / max(pk, 1e-6));
+                } else if (skyu.cirrus.z > 2.5 && su.y > 0.04) {
                     // (`--cloud-sculpt`) Soft-cap unoccluded golden-hour sun disc peak HDR radiance
                     // (~14 HDR units) so the disc renders crisp pure white with a tight optical rim
                     // instead of blasting a 500px 6-mip bloom + halation ball (`08` twilight untouched).
@@ -1184,11 +1381,18 @@ fn resolve_fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
                     let soft_pk = 14.0 * pk / max(14.0 + pk, 1e-6);
                     dc2 = dc2 * mix(1.0, soft_pk / max(pk, 1e-6), disc_w);
                 }
-                c = c + select(dc2, vec3<f32>(0.0), dl <= 0.0) * limb * smoothstep(r + px, r - px, ang) * td;
+                // Strictly ascending smoothstep under `--spectral-sky` avoids Apple Metal MSL UB
+                // on `smoothstep(r + px, r - px, ang)` which otherwise zeroes the solar disc & `sun_e`.
+                let disc_edge = select(smoothstep(r + px, r - px, ang), 1.0 - smoothstep(r - px, r + px, ang), spec_sky_sun);
+                let disc_add = select(dc2, vec3<f32>(0.0), dl <= 0.0) * limb * disc_edge * td;
+                if (spec_sky_sun) {
+                    sun_opt = sun_opt + disc_add;
+                }
+                c = c + disc_add;
             }
-            if (vol_clouds && dl > 0.0) {
-                // (`--volumetric-clouds`) Physical atmospheric Mie solar corona anchored strictly to
-                // solar transmittance `dc` (never amplified by horizon luminance, preventing white-out bands).
+            if ((vol_clouds || spec_sky_sun) && dl > 0.0) {
+                // Physical atmospheric Mie solar corona & diffraction halo anchored to solar
+                // transmittance `dc` (strictly occluded behind clouds & buildings via `sun_td`).
                 let su_h = max(length(su.xz), 1e-6);
                 let sun_app = vec3<f32>(su.x / su_h * cos(el_s), sin(el_s), su.z / su_h * cos(el_s));
                 var sun_td = raw_td;
@@ -1201,26 +1405,64 @@ fn resolve_fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
                         sun_td = select(0.0, clamp(-sz - 1.0, 0.0, 1.0), sz < 0.0);
                     }
                 }
-                let cs_on = skyu.cirrus.z > 2.5;
-                let c_ang_w = select(smoothstep(0.06, 0.006, ang), 1.0 - smoothstep(0.006, 0.06, ang), cs_on);
-                let corona_td = mix(raw_td * 0.40, max(sun_td, raw_td * 0.30), c_ang_w) * beam_vis;
-                let rim_ang = max(ang - r * 0.85, 0.0);
-                // (`--cloud-sculpt`) Compact optical diffraction aureole so golden-hour and sunset
-                // sun discs radiate cleanly without flooding the surrounding sky or bloom pyramid.
-                let cs_hi_tame = select(1.0, mix(1.0, 0.24, smoothstep(0.05, 0.18, su.y)), cs_on);
-                let inner = exp(-rim_ang / select(0.0055, 0.0032, cs_on)) * select(0.075, 0.036 * cs_hi_tame, cs_on);
-                let mid = exp(-rim_ang / select(0.026, 0.0095, cs_on)) * select(0.0075, 0.0018 * cs_hi_tame, cs_on);
-                let outer_fade = select(smoothstep(0.22, 0.08, ang), 1.0 - smoothstep(0.018, 0.062, ang), cs_on);
-                let outer = exp(-rim_ang / select(0.085, 0.022, cs_on)) * select(0.0011, 0.00008 * cs_hi_tame, cs_on) * outer_fade;
-                let sun_col = mix(tr / max(lk_luma(tr), 1e-4), vec3<f32>(1.0), select(0.35, 0.20, cs_on) * smoothstep(0.0, 0.18, su.y));
-                c = c + sun_col * dl * (inner + mid + outer) * corona_td * smoothstep(-0.012, 0.004, el_s);
+                if (spec_sky_sun) {
+                    // (`--spectral-sky`) Luminous 3-lobe atmospheric solar halo + subtle 22 deg
+                    // cirrus ice-crystal halo so looking toward the sun at street/character level
+                    // feels genuinely radiant and dazzling without washing out golden-hour/sunset sky.
+                    let c_ang_w = 1.0 - smoothstep(0.008, 0.085, ang);
+                    let corona_td = mix(raw_td * 0.48, max(sun_td, raw_td * 0.35), c_ang_w) * beam_vis;
+                    let rim_ang = max(ang - r * 0.85, 0.0);
+                    let hi_sun_w = smoothstep(0.05, 0.30, su.y);
+                    let inner = exp(-rim_ang / mix(0.0048, 0.0068, hi_sun_w)) * mix(0.11, 0.24, hi_sun_w);
+                    let mid = exp(-rim_ang / mix(0.018, 0.032, hi_sun_w)) * mix(0.0095, 0.025, hi_sun_w);
+                    let outer_fade = 1.0 - smoothstep(0.11, 0.26, ang);
+                    let outer = exp(-rim_ang / 0.092) * mix(0.0009, 0.0028, hi_sun_w) * outer_fade;
+                    let inv_exp_h = 1.0 / max(look.key.w, 0.02);
+                    let dl_halo = clamp(dl, 7.0 * inv_exp_h, 22.0 * inv_exp_h);
+                    let sun_col = mix(tr / max(lk_luma(tr), 1e-4), vec3<f32>(1.0), mix(0.28, 0.74, hi_sun_w));
+                    var halo_add = sun_col * (dl_halo * (inner + mid + outer));
+                    // Whisper-subtle 22 deg hexagonal ice-crystal solar halo when high cirrus is present.
+                    let ang_deg_s = ang * 57.29578;
+                    let ice_s = smoothstep(0.06, 0.28, skyu.cirrus.y + skyu.cloud1.z) * smoothstep(0.08, 0.30, su.y);
+                    if (ice_s > 0.001 && ang_deg_s > 20.4 && ang_deg_s < 25.8) {
+                        let o_cut = 1.0 - smoothstep(23.2, 25.8, ang_deg_s);
+                        let hr = smoothstep(20.8, 21.8, ang_deg_s) * exp(-max(ang_deg_s - 21.75, 0.0) / 1.55) * o_cut;
+                        let hg = smoothstep(21.15, 22.15, ang_deg_s) * exp(-max(ang_deg_s - 22.05, 0.0) / 1.65) * o_cut;
+                        let hb = smoothstep(21.5, 22.5, ang_deg_s) * exp(-max(ang_deg_s - 22.4, 0.0) / 1.75) * o_cut;
+                        let pr_s = vec3<f32>(hr, hg, hb);
+                        let h_col = mix(vec3<f32>(lk_luma(pr_s)), pr_s, 0.32);
+                        halo_add = halo_add + h_col * (ice_s * 0.022 * inv_exp_h * smoothstep(0.15, 0.75, sun_td));
+                    }
+                    let halo_term = halo_add * (corona_td * smoothstep(-0.012, 0.005, el_s));
+                    sun_opt = sun_opt + halo_term;
+                    c = c + halo_term;
+                } else {
+                    let cs_on = skyu.cirrus.z > 2.5;
+                    let c_ang_w = select(smoothstep(0.06, 0.006, ang), 1.0 - smoothstep(0.006, 0.06, ang), cs_on);
+                    let corona_td = mix(raw_td * 0.40, max(sun_td, raw_td * 0.30), c_ang_w) * beam_vis;
+                    let rim_ang = max(ang - r * 0.85, 0.0);
+                    // (`--cloud-sculpt`) Compact optical diffraction aureole so golden-hour and sunset
+                    // sun discs radiate cleanly without flooding the surrounding sky or bloom pyramid.
+                    let cs_hi_tame = select(1.0, mix(1.0, 0.24, smoothstep(0.05, 0.18, su.y)), cs_on);
+                    let inner = exp(-rim_ang / select(0.0055, 0.0032, cs_on)) * select(0.075, 0.036 * cs_hi_tame, cs_on);
+                    let mid = exp(-rim_ang / select(0.026, 0.0095, cs_on)) * select(0.0075, 0.0018 * cs_hi_tame, cs_on);
+                    let outer_fade = select(smoothstep(0.22, 0.08, ang), 1.0 - smoothstep(0.018, 0.062, ang), cs_on);
+                    let outer = exp(-rim_ang / select(0.085, 0.022, cs_on)) * select(0.0011, 0.00008 * cs_hi_tame, cs_on) * outer_fade;
+                    let sun_col = mix(tr / max(lk_luma(tr), 1e-4), vec3<f32>(1.0), select(0.35, 0.20, cs_on) * smoothstep(0.0, 0.18, su.y));
+                    c = c + sun_col * dl * (inner + mid + outer) * corona_td * smoothstep(-0.012, 0.004, el_s);
+                }
             }
         }
     }
     var lunar_opt = vec3<f32>(0.0);
-    if (skyu.cirrus.z > 2.5 && d <= 0.0 && sea_t >= 1e8 && skyu.moon.w > 0.0 && skyu.night.z > 0.35 && skyu.moon.y > 0.02 && ray.y > 0.0) {
-        lunar_opt = rs_lunar_optics_cs(ray, uv);
-        c = c + lunar_opt;
+    if (d <= 0.0 && sea_t >= 1e8 && skyu.moon.w > 0.0) {
+        if (rs_spectral_sky_on() && skyu.moon.y > -0.025 && ray.y > -0.02) {
+            lunar_opt = rs_spectral_moon(ray, uv, c);
+            c = c + lunar_opt;
+        } else if (skyu.cirrus.z > 2.5 && skyu.night.z > 0.35 && skyu.moon.y > 0.02 && ray.y > 0.0) {
+            lunar_opt = rs_lunar_optics_cs(ray, uv);
+            c = c + lunar_opt;
+        }
     }
     // Full-resolution forked sky lightning channel (`--volumetric-clouds` during active live
     // storm strikes `skyu.wind.w > 0.05`; zero cost outside active thunderstorm flashes).
@@ -1303,7 +1545,7 @@ fn resolve_fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
             if (SF_PHOTO_TONEMAP && dn <= 0.0 && sea_t >= 1e8) {
                 sn_rgb = rs_photo_sky(sn_rgb, ray);
             }
-            let s = rs_ycocg(rs_tm(sn_rgb + lit + select(vec3<f32>(0.0), lunar_opt, dn <= 0.0)));
+            let s = rs_ycocg(rs_tm(sn_rgb + lit + select(vec3<f32>(0.0), lunar_opt + sun_opt, dn <= 0.0)));
             m1 = m1 + s;
             m2 = m2 + s * s;
             if (abs(ox) + abs(oy) <= 1) {
@@ -1468,7 +1710,7 @@ fn resolve_fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         if (SF_PHOTO_TONEMAP && dn_sky && sea_t >= 1e8) {
             sn_rgb = rs_photo_sky(sn_rgb, ray);
         }
-        let s = rs_ycocg(rs_tm(sn_rgb + lit + select(vec3<f32>(0.0), lunar_opt, dn_sky)));
+        let s = rs_ycocg(rs_tm(sn_rgb + lit + select(vec3<f32>(0.0), lunar_opt + sun_opt, dn_sky)));
         m1 = m1 + s;
         m2 = m2 + s * s;
     }

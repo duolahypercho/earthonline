@@ -3678,7 +3678,20 @@ impl SkyGpu {
             cam_right: right.extend(if !o.marine_fog { 0.0 } else if w.kind == eo_sky::Kind::Marine { 2.0 } else { 1.0 }).to_array(),
             cam_up: up.extend(porch_lens).to_array(),
             night: [lamps_on as f32, terms.dusk as f32, terms.nightness as f32, veh as f32],
-            moon: v4(moon.dir, if o.moon_stars { terms.moon_disc } else { 0.0 }),
+            moon: v4(
+                moon.dir,
+                if o.moon_stars {
+                    if o.spectral_sky {
+                        eo_sky::moon::FULL_RADIANCE
+                            * eo_sky::moon::disc_factor(moon.phase_angle_deg)
+                            * eo_look::math::smoothstep(-1.1, -0.2, moon.altitude_deg)
+                    } else {
+                        terms.moon_disc
+                    }
+                } else {
+                    0.0
+                },
+            ),
             // (`--night-sky`) x the scale at which a star's drawn core carries its own flux
             stars: [if o.moon_stars { if ns_on { (terms.star_level * eo_sky::night_sky::star_flux_scale(lamp_k)) as f32 } else { terms.star_level as f32 } } else { 0.0 }, (f.hour * 15.041 * std::f64::consts::PI / 180.0) as f32, moon.illuminated as f32, if moon.waxing { 1.0 } else { 0.0 }],
             // (`--look cinematic`: z the lamp glare's angle, rad; the default's z 1 is read by nothing)

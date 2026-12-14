@@ -62,6 +62,11 @@ fn cl_cloud_sculpt_on() -> bool {
     return skyu.cirrus.z > 2.5;
 }
 
+/// (`--spectral-sky`) Carried in `skyu.atmo_g.w` bit 32.
+fn cl_spectral_sky_on() -> bool {
+    return (u32(max(skyu.atmo_g.w, 0.0) + 0.5) & 32u) != 0u;
+}
+
 const CL_EARTH_R: f32 = 6371000.0;
 /// The base-shape noise's tile (m): divides the low deck's drift wrap (3.2 km), so a wrap is seamless.
 const CL_BASE_TILE: f32 = 1600.0;
@@ -536,19 +541,45 @@ fn vc_weather_at(wxz: vec2<f32>, world_xz: vec2<f32>, fp: f32, pad: f32) -> vec4
     let lod0 = clamp(log2(max(fp, 1.0) / 25.0), 0.0, 4.0);
     let lod1 = clamp(log2(max(fp, 1.0) / 100.0), 0.0, 4.0);
     let uv0 = wxz / VC_WEATHER_TILE;
-    let wm = textureSampleLevel(vc_weather, vol_rep, uv0, lod0);
+    var wm = textureSampleLevel(vc_weather, vol_rep, uv0, lod0);
     // Transposed 51.2 km synoptic modulation breaks large-scale repetition across a 135 km horizon
     // while wrapping with exact period 51.2 km (zero drift pop).
     let macro_uv = vec2<f32>(wxz.y, -wxz.x) / VC_MACRO_TILE + vec2<f32>(0.37, 0.19);
     let ms = textureSampleLevel(vc_weather, vol_rep, macro_uv, lod1);
     let st = vc_stratus();
-    let ms_r = clamp(ms.r + select(0.0, 0.055, pad > 0.0), 0.0, 1.0);
+    var ms_r = clamp(ms.r + select(0.0, 0.055, pad > 0.0), 0.0, 1.0);
+    // (`--spectral-sky`) High-altitude / stratospheric non-tiling Pacific synoptic cloud field
+    // (`eye.y > 2.2 km`, zero cost at ground/street/bridge altitudes): domain-warps two mutually
+    // rotated Golden-Ratio-spaced lattices (`(3,2)/(-2,3)` = 14.2 km @ 33.7 deg & `(1,-2)/(2,1)` =
+    // 22.9 km @ -63.4 deg, both exact integer-periodic on 51.2 km) plus curved mesoscale coastal
+    // fronts so 12 km overlooks show organic sweeping marine cloud bands with zero checkerboard grid.
+    let high_alt_w = select(0.0, smoothstep(2200.0, 6200.0, skyu.eye.y), cl_spectral_sky_on());
+    var hi_front_mul = 1.0;
+    if (high_alt_w > 0.001) {
+        let sw1 = vc_tri_wave(dot(world_xz, vec2<f32>(0.78, -0.62)) * (1.0 / 73000.0) + 0.17);
+        let sw2 = vc_tri_wave(dot(world_xz, vec2<f32>(0.53, 0.85)) * (1.0 / 117000.0) + 0.61);
+        let sw3 = vc_tri_wave(dot(world_xz, vec2<f32>(-0.91, 0.41)) * (1.0 / 163000.0) + 0.43);
+        let warp_hi = (vec2<f32>(ms.g, ms.b) - 0.5) * 9600.0 + vec2<f32>(sw1 - sw2, sw2 + sw3) * 4200.0;
+        let wxz_w = wxz + warp_hi;
+        let uv_a = vec2<f32>(3.0 * wxz_w.x + 2.0 * wxz_w.y, -2.0 * wxz_w.x + 3.0 * wxz_w.y) / VC_MACRO_TILE + vec2<f32>(0.13, 0.41);
+        let uv_b = vec2<f32>(wxz_w.x - 2.0 * wxz_w.y, 2.0 * wxz_w.x + wxz_w.y) / VC_MACRO_TILE + vec2<f32>(0.67, 0.29);
+        let wm_a = textureSampleLevel(vc_weather, vol_rep, uv_a, lod0);
+        let wm_b = textureSampleLevel(vc_weather, vol_rep, uv_b, max(lod0, lod1));
+        let mix_ab = 0.5 + 0.34 * sw1;
+        let wm_hi = mix(wm_a, wm_b, mix_ab);
+        wm = mix(wm, wm_hi, high_alt_w);
+        let syn_band = 0.44 * sw1 + 0.34 * sw2 + 0.22 * sw3;
+        let ms_hi = clamp(mix(ms.r, 0.55 * wm_b.r + 0.45 * (0.5 + 0.5 * syn_band), 0.65) + select(0.0, 0.08, pad > 0.0), 0.0, 1.0);
+        ms_r = mix(ms_r, ms_hi, high_alt_w);
+        let band_raw = mix(0.16, 1.24, smoothstep(-0.52, 0.62, syn_band));
+        hi_front_mul = mix(1.0, select(band_raw, max(band_raw, 1.05), pad > 0.0), high_alt_w);
+    }
     // Broad coastal cloud corridors alternating with open blue-sky vistas while keeping individual
     // cumulus clouds realistically scaled overhead and sculpted across the Bay and horizon.
     let front_raw = vc_synoptic_front(world_xz);
     let front_w = select(front_raw, max(front_raw, 1.0), pad > 0.0);
     let macro_lo = select(0.26, 0.54, cl_cloud_fringe_on() && st < 0.5);
-    let macro_mod = mix(macro_lo, 1.38, smoothstep(0.10, 0.85, ms_r)) * mix(front_w, 1.0, st);
+    let macro_mod = mix(macro_lo, 1.38, smoothstep(0.10, 0.85, ms_r)) * mix(front_w * hi_front_mul, 1.0, st);
     let eff_cov = clamp(skyu.cloud0.z * macro_mod, 0.0, 0.94);
     let thr = 1.0 - eff_cov;
     let pad_r = select(0.0, pad * 0.95 + 0.09, pad > 0.0);
