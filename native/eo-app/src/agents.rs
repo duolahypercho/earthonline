@@ -1313,6 +1313,9 @@ fn build_corridor_arch_obstacle_zones(interior_open: bool) -> Vec<SubwayOpeningZ
         if 111.2 > cur_e + 0.15 {
             push_ring(fg.uv_box(cur_e, 111.2, -fg.depth_s, -42.29));
         }
+        // Central Crossing NE Info / Espresso Kiosk (`ferry_interior.rs`: `u = 89.60..92.80, v = -35.00..-29.60`,
+        // padded 0.15 m for counter lip) so commuters route cleanly through open East portals (`95.91, 104.84`).
+        push_ring(fg.uv_box(89.45, 92.95, -35.15, -29.45));
     }
     zones
 }
@@ -1374,20 +1377,29 @@ fn ferry_mezzanine_obstacle_zones() -> &'static [SubwayOpeningZone] {
             push_ring(fg.uv_box(4.60, 196.20, -30.00, -28.40));
             push_ring(fg.uv_box(3.00, 4.60, -28.40, -14.60));
             push_ring(fg.uv_box(196.20, 197.80, -28.40, -14.60));
+            // Twin 2F communal honey-oak tables + tucked chairs (`ferry_interior.rs`: North bridge
+            // `u = 42.95, v = -21.5, len_v = 2.70` and South overlook `u = 110.10, v = -21.5, len_v = 3.00`).
+            push_ring(fg.uv_box(42.05, 43.85, -22.95, -20.05));
+            push_ring(fg.uv_box(109.20, 111.00, -23.10, -19.90));
             zones
         })
         .as_slice()
 }
 
-/// South-wing outdoor café patio exclusion box (`u = 149.3..191.3, v = 1.25..3.78 m`) and
+/// South-wing outdoor café patio exclusion box (`u = 149.3..191.3, v = 1.25..3.78 m`),
 /// grounded promenade everyday furniture footprints (`WasteBin`, `BikeRack`, `SandwichBoard`,
-/// `NewsBox`), active when `corridor_plaza_arch()` and `embarcadero_props::enabled()` are both on.
+/// `NewsBox`), and (when `--ferry-interior` is ON) all 8 interior 1F Parisian bistro sets
+/// (`ferryBistroSet-v1.glb`), active when `corridor_plaza_arch()` and `embarcadero_props::enabled()` are on.
 fn corridor_cafe_obstacle_zones() -> &'static [SubwayOpeningZone] {
-    static ZONES: std::sync::OnceLock<Vec<SubwayOpeningZone>> = std::sync::OnceLock::new();
+    static ZONES: [std::sync::OnceLock<Vec<SubwayOpeningZone>>; 2] = [
+        std::sync::OnceLock::new(),
+        std::sync::OnceLock::new(),
+    ];
     if !eo_landmarks::features::corridor_plaza_arch() || !eo_props::embarcadero_props::enabled() {
         return &[];
     }
-    ZONES
+    let interior_on = ferry_interior_life_enabled();
+    ZONES[usize::from(interior_on)]
         .get_or_init(|| {
             let fg = FerryFrameGeom::compute();
             let u0 = eo_props::embarcadero_props::CAFE_BAY_U_SURVEYED[0]
@@ -1405,6 +1417,22 @@ fn corridor_cafe_obstacle_zones() -> &'static [SubwayOpeningZone] {
                     st.v_surveyed + st.half_v_m,
                 )) {
                     out.push(z);
+                }
+            }
+            if interior_on {
+                // 8 interior 1F Parisian bistro seating sets (`ferryBistroSet-v1.glb`, 1.58 x 1.32 m)
+                // beside open shop alcove flanks so walking shoppers clear every table, chair & A-frame.
+                for &bay in &eo_props::embarcadero_props::WEST_BISTRO_BAYS {
+                    let bu = eo_props::embarcadero_props::market_stall_bay_u(bay);
+                    if let Some(z) = SubwayOpeningZone::from_ring(fg.uv_box(bu - 0.86, bu + 0.86, -18.65, -17.17)) {
+                        out.push(z);
+                    }
+                }
+                for &bay in &eo_props::embarcadero_props::EAST_BISTRO_BAYS {
+                    let bu = eo_props::embarcadero_props::market_stall_bay_u(bay);
+                    if let Some(z) = SubwayOpeningZone::from_ring(fg.uv_box(bu - 0.86, bu + 0.86, -25.83, -24.35)) {
+                        out.push(z);
+                    }
                 }
             }
             out
@@ -1904,20 +1932,21 @@ pub fn ferry_corridor_walk_paths() -> Vec<eo_sim::native::PathWay> {
             1, // +normal faces east (-v) toward east artisan merchant stalls
             0.95,
         );
-        // Artisan stall counter browsing & queuing lanes (facing directly into west/east 4K counters).
+        // Artisan stall counter browsing & queuing lanes (facing directly into west/east 4K counters,
+        // clearing all 8 Parisian bistro sets at `v = -18.65..-17.17` & `-25.83..-24.35` with >= 0.60 m margin!).
         push_chain(
             &mut out,
             "ferry-nave-stalls-west-north",
-            &[(12.0, -17.90), (48.0, -17.90), (82.0, -17.90)],
+            &[(12.0, -19.25), (48.0, -19.25), (82.0, -19.25)],
             7.0,
             MarketCounter,
-            -1, // faces west (+v) into west 4K merchant stalls (`v >= -17.17`)
+            -1, // faces west (+v) into west 4K merchant stalls & gourmet counters (`v >= -17.17`)
             1.0,
         );
         push_chain(
             &mut out,
             "ferry-nave-stalls-west-south",
-            &[(118.0, -17.90), (152.0, -17.90), (189.0, -17.90)],
+            &[(118.0, -19.25), (152.0, -19.25), (189.0, -19.25)],
             7.0,
             MarketCounter,
             -1,
@@ -1926,33 +1955,33 @@ pub fn ferry_corridor_walk_paths() -> Vec<eo_sim::native::PathWay> {
         push_chain(
             &mut out,
             "ferry-nave-stalls-east-north",
-            &[(12.0, -25.10), (48.0, -25.10), (82.0, -25.10)],
+            &[(12.0, -23.75), (48.0, -23.75), (82.0, -23.75)],
             7.0,
             MarketCounter,
-            1, // faces east (-v) into east 4K merchant stalls (`v <= -25.83`)
+            1, // faces east (-v) into east 4K merchant stalls & gourmet counters (`v <= -25.83`)
             1.0,
         );
         push_chain(
             &mut out,
             "ferry-nave-stalls-east-south",
-            &[(118.0, -25.10), (152.0, -25.10), (189.0, -25.10)],
+            &[(118.0, -23.75), (152.0, -23.75), (189.0, -23.75)],
             7.0,
             MarketCounter,
             1,
             1.0,
         );
-        // Cross-nave aisles (`>= 4.8 m` each, lighter `footway` connector weight so shoppers
+        // Cross-nave aisles (`>= 4.5 m` each, lighter `footway` connector weight so shoppers
         // concentrate on the main strolling lanes & stall counters without starving exterior zones).
         for (label, cu, su) in [
-            ("n0", 10.0, 12.0), ("n1", 46.0, 48.0), ("n2", 83.0, 82.0),
-            ("s0", 117.0, 118.0), ("s1", 154.0, 152.0), ("s2", 191.0, 189.0),
+            ("n0", 10.0, 13.5), ("n1", 46.0, 49.5), ("n2", 83.0, 79.5),
+            ("s0", 117.0, 120.5), ("s1", 154.0, 150.5), ("s2", 191.0, 187.5),
         ] {
             push_chain_with_hw(
                 &mut out,
                 &format!("ferry-nave-cross-{label}"),
                 "footway",
-                &[(su, -25.10), (su, -17.90)],
-                7.2,
+                &[(su, -23.75), (su, -19.25)],
+                4.5,
                 CivicMarketplace,
                 0,
                 0.25,
@@ -1961,7 +1990,7 @@ pub fn ferry_corridor_walk_paths() -> Vec<eo_sim::native::PathWay> {
                 &mut out,
                 &format!("ferry-nave-diag-e-{label}"),
                 "footway",
-                &[(cu, -20.30), (su, -25.10)],
+                &[(cu, -20.30), (su, -23.75)],
                 5.0,
                 CivicMarketplace,
                 0,
@@ -1971,7 +2000,7 @@ pub fn ferry_corridor_walk_paths() -> Vec<eo_sim::native::PathWay> {
                 &mut out,
                 &format!("ferry-nave-diag-w-{label}"),
                 "footway",
-                &[(cu, -22.70), (su, -17.90)],
+                &[(cu, -22.70), (su, -19.25)],
                 5.0,
                 CivicMarketplace,
                 0,

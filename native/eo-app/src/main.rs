@@ -53,6 +53,7 @@ mod farshore; // the far terrain's load and attach
 mod ground_tone; // the terrain's vertex tone and the far land (the scene build's closures)
 mod hill_outcrops; // the hills' scanned rock placed again on the drawn ground (`--no-outcrop-cache`)
 mod fade; // the landmark lift's fade and prompt
+mod ferry_clock; // live moving 4-face Ferry Building clock hands (`--ferry-architecture`), moved in scene vertices
 mod lifts; // the lifts' cars on a ride (eo-player lift.rs), moved in the scene's vertices
 mod models;
 mod net; // net
@@ -2630,6 +2631,8 @@ pub struct World {
     /// the scene's vertices while it holds them: the clip bench's rides (`"ride"`).
     pub lift_defs: Vec<eo_player::LiftDef>,
     pub lift_cars: Option<std::sync::Mutex<lifts::LiftVisuals>>,
+    /// (`--ferry-architecture`) Live 4-face Ferry Building tower clock hands animated to `time_of_day`.
+    pub ferry_clock: Option<std::sync::Mutex<ferry_clock::FerryClockVisuals>>,
     pub house_vertex_base: usize,
     pub house: Option<Arc<house::House>>,
     pub park: Option<Arc<park::Preview>>,
@@ -4150,7 +4153,7 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
     let mut promenades = Vec::new();
     let mut russian_hill_plants = Vec::new();
     let mut landmark_solids = None;
-    let (mut lift_defs, mut lift_cars) = (vec![], None);
+    let (mut lift_defs, mut lift_cars, mut ferry_clock) = (vec![], None, None);
     let landmarks = if let Some(mut set) = landmark_set {
         let _ = landmark_wait_ms;
         // (the park's own structures are its ground's collision: solids.rs)
@@ -4329,6 +4332,17 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
                 scene.vertices[at as usize..at as usize + v.len()].copy_from_slice(&v);
             }
         }
+        // (`--ferry-architecture`) Live 4-face Ferry Building clock hands synchronized to initial `args.time_of_day`
+        // before GPU upload so every mode (`play`, `net`, `--shots`, `--clip`, `--bench`) starts on exact time.
+        ferry_clock = lm
+            .ferry_clock_hands
+            .and_then(|(at, count)| ferry_clock::FerryClockVisuals::new(&scene.vertices, at, count, lm.ferry_base_y))
+            .map(std::sync::Mutex::new);
+        if let Some(Ok(mut clock)) = ferry_clock.as_ref().map(|c| c.lock())
+            && let Some((at, v)) = clock.update(args.time_of_day)
+        {
+            scene.vertices[at as usize..at as usize + v.len()].copy_from_slice(&v);
+        }
         Some(Arc::new(lm))
     } else {
         None
@@ -4462,7 +4476,7 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
     if args.shader_lab {
         shader_lab::append(&mut scene, &mut authored.materials, shader_lab::center());
     }
-    let mut world = World { landmark_solids, landmark_claims, kit_city_shared, farshore, park, places, terrain_grid: None, scene_released: false, marine_floor: None, house_layer_count, supermarket_layer_count, park_aaa_layer_count, hero_uv0_layer_count, supermarket, supermarket_handles, gas_station_objects, station_objects, station_vertex_base, station, station_zone, station_textures, hero_faregate_leaves, hero_faregate_beacons, lift_defs, lift_cars, house_vertex_base, house, paths, city, elevation, scene, authored: Arc::new(authored), kit_rx, kit: kit_set, kit_city_rx, shop_lights, street, load_ms, street_maps, facade_detail, water, dive_sites, landmarks, inland_water, hlod, hlod_trees, structures, structures_drawn, berths: Arc::new(berths), pier_piles, fleet, fleet_bodies, boat_interiors, dock_walls, footway_decks: Arc::new(footway_decks), garage_cuts, bridge_walk, promenades, russian_hill_plants: Arc::new(russian_hill_plants), gas_station_layer_count, gas_station }; // hlod
+    let mut world = World { landmark_solids, landmark_claims, kit_city_shared, farshore, park, places, terrain_grid: None, scene_released: false, marine_floor: None, house_layer_count, supermarket_layer_count, park_aaa_layer_count, hero_uv0_layer_count, supermarket, supermarket_handles, gas_station_objects, station_objects, station_vertex_base, station, station_zone, station_textures, hero_faregate_leaves, hero_faregate_beacons, lift_defs, lift_cars, ferry_clock, house_vertex_base, house, paths, city, elevation, scene, authored: Arc::new(authored), kit_rx, kit: kit_set, kit_city_rx, shop_lights, street, load_ms, street_maps, facade_detail, water, dive_sites, landmarks, inland_water, hlod, hlod_trees, structures, structures_drawn, berths: Arc::new(berths), pier_piles, fleet, fleet_bodies, boat_interiors, dock_walls, footway_decks: Arc::new(footway_decks), garage_cuts, bridge_walk, promenades, russian_hill_plants: Arc::new(russian_hill_plants), gas_station_layer_count, gas_station }; // hlod
     let marine = args.look.ocean_life && args.look.water;
     // the vegetation's (props.rs) and the ocean floor's ground, copied before the scene's vertices are freed.
     if marine || eo_landmarks::vegetation::switches().any() {

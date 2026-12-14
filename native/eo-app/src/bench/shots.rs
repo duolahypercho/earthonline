@@ -981,6 +981,13 @@ impl Io<'_> {
             self.renderer.look.set_sky_options(SkyOptions { weather, ..base });
         }
         set_world_clock(self.renderer, base.world_time_s, 0.0);
+        // (`--ferry-architecture`) Synchronize live 4-face Ferry Building clock hands to the shot's hour.
+        if let Some(clock) = self.world.ferry_clock.as_ref()
+            && let Ok(mut clock) = clock.lock()
+            && let Some((at, v)) = clock.update(hour)
+        {
+            self.renderer.write_vertices(&self.ctx.queue, at, &v);
+        }
     }
 
     /// The traffic and people rebuilt round `focus` from the simulation's

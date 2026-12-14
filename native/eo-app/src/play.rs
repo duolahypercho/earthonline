@@ -4825,6 +4825,13 @@ mod window {
                     g.renderer.write_vertices(&g.ctx.queue, at, &v);
                 }
             }
+            // (`--ferry-architecture`) Live 4-face Ferry Building clock hands synced to `time_of_day`
+            if let Some(clock) = &self.world.ferry_clock
+                && let Ok(mut clock) = clock.lock()
+                && let Some((at, v)) = clock.update(g.renderer.look.time_of_day())
+            {
+                g.renderer.write_vertices(&g.ctx.queue, at, &v);
+            }
             eo_render::hitch::timed(eo_render::hitch::Phase::CameraUpdate, || {
                 g.renderer.update(&g.ctx.queue, &cam);
             });
