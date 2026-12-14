@@ -4805,21 +4805,21 @@ fn lm_ferry_concrete_floor(
         return;
     }
 
-    // Calibrated cool dark honed charcoal-slate concrete base (`#525a60`-`#646e74` rendered sheen,
-    // matched to real 4K Ferry Building `sheet_05 #02` & `sheet_07 #25-30`) with rich multi-scale
-    // power-trowel mottling & cool mineral aggregate variation (never flat khaki/beige!).
+    // Calibrated deep cool charcoal-slate honed concrete (`#525a60`-`#646e74` rendered sheen,
+    // matched 1:1 to real 4K Ferry Building `sheet_05 #02` & `sheet_07 #25-30`) with rich cloudy
+    // multi-scale power-trowel mottling & cool slate-blue mineral aggregate (zero khaki/beige cast!).
     let slab_id = floor(p_uv / 3.0);
     let slab_h = lm_ferry_hash2(slab_id + vec2<f32>(3.1, 7.9));
     let m_macro = lm_ferry_vnoise(p_uv * 0.14 + vec2<f32>(5.7, 1.9));
     let m_broad = lm_ferry_vnoise(p_uv * 0.38 + vec2<f32>(2.3, 6.1));
     let m_med = lm_ferry_vnoise(p_uv * 1.45 + vec2<f32>(9.4, 3.7));
     let m_fine = lm_ferry_vnoise(p_uv * 6.20 + vec2<f32>(14.2, 8.5));
-    let trowel = m_macro * 0.28 + m_broad * 0.36 + m_med * 0.24 + m_fine * 0.12;
+    let trowel = m_macro * 0.30 + m_broad * 0.36 + m_med * 0.22 + m_fine * 0.12;
     let fine_keep = 1.0 - lm_ss(0.015, 0.085, fp);
-    let mineral = mix(vec3<f32>(0.88, 0.96, 1.08), vec3<f32>(1.04, 1.01, 0.96), m_med);
+    let mineral = mix(vec3<f32>(0.84, 0.95, 1.12), vec3<f32>(1.00, 1.01, 1.02), m_med);
     let slab_var = 1.0 + (slab_h.y - 0.5) * 0.12;
-    var alb = (*s).albedo * vec3<f32>(0.54, 0.65, 0.78) * mineral * slab_var
-        * (0.78 + 0.42 * trowel) * (1.0 + (m_fine - 0.5) * 0.12 * fine_keep);
+    var alb = (*s).albedo * vec3<f32>(0.42, 0.56, 0.72) * mineral * slab_var
+        * (0.76 + 0.46 * trowel) * (1.0 + (m_fine - 0.5) * 0.12 * fine_keep);
 
     // High-polish traffic-burnished central concourse (`0.065-0.125`, catching crisp skylight,
     // pedestrian, lattice-gate & warm shopfront reflections) grading to `0.13-0.20` near piers.
@@ -4930,24 +4930,27 @@ fn lm_ferry_concrete_floor(
     let night_w = clamp(skyu.night.x, 0.0, 1.0);
     let day_w = 1.0 - night_w;
 
-    // Project reflected ray to vaulted skylight (`y_rel = 17.8 m`) and lower shop/pendant band (`y_rel = 3.8 m`).
-    let t_sky = 17.8 / max(r_fl.y, 0.055);
+    // Project reflected ray to vaulted skylight (`y_rel = 17.8 m`) with GGX rough-lobe spread so
+    // the daytime skylight reflection forms a BROAD, SILKY, CONTINUOUS cool blue-silver wash across
+    // the honed central slate aisle (matching `sheet_05 #02`, NEVER a narrow dashed runway stripe!).
+    let t_sky = 17.8 / max(r_fl.y, 0.16);
     let hit_sky = p_uv + r_uv * t_sky;
-    let in_sky_strip = 1.0 - lm_ss(2.6, 5.2, abs(hit_sky.y));
-    let out_crossing = lm_ss(12.5, 18.0, abs(hit_sky.x));
-    let out_bridge = lm_ss(2.8, 5.6, abs(abs(hit_sky.x) - 55.3));
-    let truss_mod = 0.72 + 0.28 * lm_ss(-0.25, 0.45, cos(hit_sky.x * 0.8526));
-    let sky_band = in_sky_strip * out_crossing * out_bridge * truss_mod;
+    let aisle_sky = 1.0 - lm_ss(1.8, 5.2, abs(p_uv.y));
+    let lobe_sky = 1.0 - lm_ss(4.5, 19.0, abs(hit_sky.y));
+    let out_crossing = lm_ss(11.5, 17.5, abs(p_uv.x));
+    let out_bridge = lm_ss(2.6, 5.8, abs(abs(p_uv.x) - 55.3));
+    let truss_mod = 0.88 + 0.12 * cos(hit_sky.x * 0.8526);
+    let sky_band = (0.52 * aisle_sky + 0.48 * lobe_sky) * out_crossing * out_bridge * truss_mod;
 
-    let t_low = 3.8 / max(r_fl.y, 0.075);
+    let t_low = 3.8 / max(r_fl.y, 0.12);
     let hit_low = p_uv + r_uv * t_low;
-    let shop_flank = lm_ss(1.1, 4.6, abs(hit_low.y)) * (1.0 - lm_ss(7.2, 10.5, abs(hit_low.y)));
-    let bay_pulse = 0.52 + 0.48 * lm_ss(-0.35, 0.55, cos(hit_low.x * 0.8526));
-    let cross_pend = (1.0 - lm_ss(10.0, 17.0, abs(p_uv.x))) * (0.45 + 0.55 * lm_ss(0.15, 0.85, cos(hit_low.x * 0.58) * cos(hit_low.y * 0.58)));
+    let shop_flank = lm_ss(1.0, 4.4, abs(p_uv.y)) * (1.0 - lm_ss(6.5, 10.5, abs(p_uv.y)));
+    let bay_pulse = 0.64 + 0.36 * lm_ss(-0.35, 0.55, cos(hit_low.x * 0.8526));
+    let cross_pend = (1.0 - lm_ss(10.0, 17.0, abs(p_uv.x))) * (0.55 + 0.45 * lm_ss(0.10, 0.85, cos(hit_low.x * 0.58) * cos(hit_low.y * 0.58)));
 
-    let day_sky_refl = vec3<f32>(0.25, 0.34, 0.46) * (fres * sky_band * day_w * gloss_w * mix(0.68, 1.18, trowel));
-    let day_shop_refl = vec3<f32>(0.10, 0.076, 0.046) * (fres * (shop_flank * bay_pulse * 0.65 + cross_pend * 0.55) * day_w * gloss_w);
-    let night_amber_refl = vec3<f32>(0.29, 0.145, 0.042) * (fres * (0.28 + 0.72 * shop_flank * bay_pulse + 0.55 * cross_pend) * night_w * gloss_w * mix(0.70, 1.16, trowel));
+    let day_sky_refl = vec3<f32>(0.20, 0.29, 0.40) * (fres * sky_band * day_w * gloss_w * mix(0.72, 1.18, trowel));
+    let day_shop_refl = vec3<f32>(0.085, 0.068, 0.044) * (fres * (shop_flank * bay_pulse * 0.60 + cross_pend * 0.50) * day_w * gloss_w);
+    let night_amber_refl = vec3<f32>(0.36, 0.185, 0.052) * (fres * (0.34 + 0.66 * shop_flank * bay_pulse + 0.58 * cross_pend) * night_w * gloss_w * mix(0.72, 1.18, trowel));
     rm_emit = rm_emit + day_sky_refl + day_shop_refl + night_amber_refl;
 }
 
