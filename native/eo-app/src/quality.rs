@@ -999,6 +999,8 @@ impl Switches {
             }
             // (`--rt-dynamic-lights` / `--no-rt-dynamic-lights`): accepted across all CLI parsers; read via eo-render's atomic/process switch.
             "--rt-dynamic-lights" | "--no-rt-dynamic-lights" => 0,
+            // (`--rt-screen-trace` / `--no-rt-screen-trace`): accepted across all CLI parsers; read via eo-render's `rt_gi::rt_screen_trace_enabled()`.
+            "--rt-screen-trace" | "--no-rt-screen-trace" => 0,
             "--rail-lighting" | "--no-rail-lighting" | "--train-platform-light" | "--no-train-platform-light" => {
                 self.rail_lighting = Some(flag == "--rail-lighting" || flag == "--train-platform-light");
                 0
@@ -2275,6 +2277,7 @@ mod tests {
             "--unified-gi", "--no-unified-gi",
             "--realtime-gi", "--no-realtime-gi",
             "--rt-dynamic-lights", "--no-rt-dynamic-lights",
+            "--rt-screen-trace", "--no-rt-screen-trace",
             "--global-patina", "--no-global-patina",
         ].map(String::from)).is_ok());
 
@@ -2353,7 +2356,7 @@ mod tests {
                 && rgi.look.hybrid_reflect
                 && rgi.look.rail_lighting
         );
-        assert!(eo_render::rt_scene::rt_canopy() && eo_render::rt_scene::rt_underground());
+        assert!(eo_render::rt_scene::rt_canopy() && eo_render::rt_scene::rt_underground() && eo_render::rt_scene::rt_emissive_bounce());
         assert_eq!(lighting_json(&rgi)["rt_gi"], true);
         assert_eq!(lighting_json(&rgi)["radiance_cache"], true);
         // Individual kill switches override `--realtime-gi` in either argument order.
@@ -2368,10 +2371,17 @@ mod tests {
         assert!(!parse(&["--realtime-gi", "--no-rail-lighting"]).look.rail_lighting);
         let rgi_no_ugi = parse(&["--realtime-gi", "--no-unified-gi"]);
         assert!(rgi_no_ugi.look.lighting.rt_gi && !rgi_no_ugi.look.radiance_cache && !rgi_no_ugi.look.hybrid_reflect);
-        // `--no-realtime-gi` restores baseline identically, and `--rt-dynamic-lights` / `--no-rt-dynamic-lights` parse cleanly.
+        // `--no-realtime-gi` restores baseline identically, and `--rt-dynamic-lights` / `--rt-screen-trace` / `--rt-emissive-bounce` parse cleanly.
         let rgi_off = parse(&["--realtime-gi", "--no-realtime-gi"]);
         assert!(same(&rgi_off, &parse(&[])));
         assert!(same(&parse(&["--rt-dynamic-lights", "--no-rt-dynamic-lights"]), &parse(&[])));
+        assert!(same(&parse(&["--rt-screen-trace", "--no-rt-screen-trace"]), &parse(&[])));
+        assert!(same(&parse(&["--rt-emissive-bounce", "--no-rt-emissive-bounce"]), &parse(&[])));
+        assert!(!eo_render::rt_scene::rt_emissive_bounce_resolved(&["--rt-emissive-bounce", "--no-rt-emissive-bounce"], false));
+        assert!(eo_render::rt_scene::rt_emissive_bounce_resolved(&["--rt-emissive-bounce"], false));
+        assert!(!eo_render::rt_scene::rt_emissive_bounce_resolved(&["--realtime-gi", "--no-rt-emissive-bounce"], true));
+        assert!(!eo_render::rt_gi::resolve_rt_screen_trace(&["--realtime-gi", "--no-rt-screen-trace"], true));
+        assert!(eo_render::rt_gi::resolve_rt_screen_trace(&["--realtime-gi"], true));
         let play_rgi = parse(&["--play-look", "--realtime-gi"]);
         assert!(play_rgi.look.lighting.rt_gi && play_rgi.look.radiance_cache && play_rgi.look.hybrid_reflect && play_rgi.look.rt_refine);
         // Reset global rt_canopy / rt_underground to default after test.

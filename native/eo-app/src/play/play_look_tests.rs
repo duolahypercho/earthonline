@@ -772,13 +772,21 @@ fn play_look_enables_realtime_gi_by_default_with_kill_switches() {
     let no_rail = play(&["--no-rail-lighting"]).0;
     assert!(no_rail.look.lighting.rt_gi && !no_rail.look.rail_lighting);
     // Process-level RT switches parse cleanly on `--play` and `--play-look` and honor `--no-*`.
-    for flag in ["--no-rt-dynamic-lights", "--no-rt-canopy", "--no-rt-underground"] {
+    for flag in [
+        "--no-rt-dynamic-lights",
+        "--no-rt-canopy",
+        "--no-rt-underground",
+        "--no-rt-emissive-bounce",
+        "--no-rt-screen-trace",
+    ] {
         assert!(parse_full(&raw(&["--play", flag])).is_ok(), "--play {flag}");
         assert!(crate::parse_args_from(&raw(&["--play-look", flag])).is_ok(), "--play-look {flag}");
     }
     assert_eq!(eo_render::rt_scene::rt_canopy_last_given(&raw(&["--play", "--no-rt-canopy"])), Some(false));
     assert_eq!(eo_render::rt_scene::rt_underground_last_given(&raw(&["--play", "--no-rt-underground"])), Some(false));
+    assert_eq!(eo_render::rt_scene::rt_emissive_bounce_last_given(&raw(&["--play", "--no-rt-emissive-bounce"])), Some(false));
     assert!(!eo_render::rt_dynamic_lights::resolve_rt_dynamic_lights(&["--play", "--no-rt-dynamic-lights"], true, true));
+    assert!(!eo_render::rt_gi::resolve_rt_screen_trace(&["--play", "--no-rt-screen-trace"], true));
 
     // Plain `eo-app` (`medium`), `--quality` tiers, `--bench`, `--play --bench`, and `--connect` stay 100% unchanged.
     for line in [

@@ -856,7 +856,7 @@ mod tests {
         lawn: [bool; 3],
         foliage_photoreal: bool,
         tree_impostors: [bool; 2],
-        render: [bool; 7],
+        render: [bool; 8],
         agents: [bool; 3],
     }
 
@@ -878,6 +878,7 @@ mod tests {
                     eo_render::optics_pbr::enabled(),
                     eo_render::rt_scene::rt_canopy(),
                     eo_render::rt_scene::rt_underground(),
+                    eo_render::rt_scene::rt_emissive_bounce(),
                 ],
                 agents: [ag::npc_fade(), ag::people_contact(), ag::people_capsules()],
             }
@@ -903,6 +904,7 @@ mod tests {
             eo_render::optics_pbr::set_enabled(self.render[4]);
             eo_render::rt_scene::set_rt_canopy(self.render[5]);
             eo_render::rt_scene::set_rt_underground(self.render[6]);
+            eo_render::rt_scene::set_rt_emissive_bounce(self.render[7]);
             ag::set_npc_fade(self.agents[0]);
             ag::set_people_contact(self.agents[1]);
             ag::set_people_capsules(self.agents[2]);
