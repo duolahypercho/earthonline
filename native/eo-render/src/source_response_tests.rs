@@ -349,7 +349,8 @@ fn night_fixture_source(source_lighting: bool) -> String {
         for (text, names) in [
             (&city, &["lk_luma", "lk_smooth", "lk_fex", "lk_sky_upper", "lk_band", "lk_ground_field",
                 "lk_sky_sample", "lk_phys", "sky_vol_clouds_on", "sky_on", "aaa_hemi_oct_encode",
-                "aaa_sky_with_clouds", "aaa_building_env", "lk_unified_env"][..]),
+                "aaa_sky_with_clouds", "aaa_building_env", "lk_unified_env",
+                "glass_schlick", "glass_igu"][..]),
             (&rays, &["rt_sh", "rt_rig_irradiance", "rr_hemi_oct", "rr_miss_sky", "rr_eval_miss",
                 "wg_hash3", "wg_lamp", "wg_window_hit"][..]),
         ] {
