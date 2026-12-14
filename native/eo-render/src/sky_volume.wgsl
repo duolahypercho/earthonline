@@ -1262,6 +1262,7 @@ fn vol_dir(ndc: vec2<f32>) -> vec3<f32> {
 
 @compute @workgroup_size(8, 8)
 fn vol_main(@builtin(global_invocation_id) gid: vec3<u32>) {
+// sf:DRS-
     let od = vec2<i32>(textureDimensions(vol_out));
     let hp = vec2<i32>(gid.xy);
     if (hp.x >= od.x || hp.y >= od.y) {
@@ -1270,6 +1271,19 @@ fn vol_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let dd = vec2<i32>(textureDimensions(vol_depth));
     // the depth texel this volume texel stands for (full or half resolution)
     let sc = max(dd.x / max(od.x, 1), 1);
+// sf:DRS+
+    let od_alloc = vec2<i32>(textureDimensions(vol_out));
+    let dd_alloc = vec2<i32>(textureDimensions(vol_depth));
+    let sc_alloc = max(dd_alloc.x / max(od_alloc.x, 1), 1);
+    let dd = select(dd_alloc, clamp(max(vec2<i32>(skyu.drs.xy), vec2<i32>(1)), vec2<i32>(1), dd_alloc), skyu.drs.x > 0.5);
+    let od = select(od_alloc, clamp(max(dd / sc_alloc, vec2<i32>(1)), vec2<i32>(1), od_alloc), skyu.drs.x > 0.5);
+    let hp = vec2<i32>(gid.xy);
+    if (hp.x >= od.x || hp.y >= od.y) {
+        return;
+    }
+    // the depth texel this volume texel stands for (full or half resolution)
+    let sc = max(dd.x / max(od.x, 1), 1);
+// sf:end
     // at half resolution, this frame's pixel of the 2 x 2 block (the four in turn,
     // sky_recon.wgsl `rc_offset`), traced at its own position; the reconstruction keeps
     // each pixel's samples, so the clouds resolve at full resolution over four frames.
@@ -2819,11 +2833,20 @@ fn vol_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         if (pc.w > 1e-3) {
             let puv = vec2<f32>(pc.x / pc.w * 0.5 + 0.5, 0.5 - pc.y / pc.w * 0.5);
             if (all(puv >= vec2<f32>(0.0)) && all(puv <= vec2<f32>(1.0))) {
+// sf:DRS-
                 let pd = vec2<i32>(textureDimensions(vol_prevz));
                 let hz = textureLoad(vol_prevz, clamp(vec2<i32>(puv * vec2<f32>(pd)), vec2<i32>(0), pd - 1), 0).r;
                 let same = select(hz >= 0.0 && abs(hz - dist) < 0.05 * dist + 1.0, hz < 0.0, d <= 0.0);
                 if (same) {
                     let h = textureSampleLevel(vol_prev, vol_lin, puv, 0.0);
+// sf:DRS+
+                let pd_alloc = vec2<i32>(textureDimensions(vol_prevz));
+                let pd = select(pd_alloc, clamp(max(vec2<i32>(skyu.drs.zw) / sc_alloc, vec2<i32>(1)), vec2<i32>(1), pd_alloc), skyu.drs.z > 0.5);
+                let hz = textureLoad(vol_prevz, clamp(vec2<i32>(puv * vec2<f32>(pd)), vec2<i32>(0), pd - 1), 0).r;
+                let same = select(hz >= 0.0 && abs(hz - dist) < 0.05 * dist + 1.0, hz < 0.0, d <= 0.0);
+                if (same) {
+                    let h = textureSampleLevel(vol_prev, vol_lin, drs_clamp_uv(puv, vec2<f32>(pd), vec2<f32>(pd_alloc)), 0.0);
+// sf:end
                     if (all(h == h)) {
                         // 0.2 -> 0.12 (the march's grain averaged over ~16 frames); an even
                         // average over the frames since a cut until then (`taa.y`).

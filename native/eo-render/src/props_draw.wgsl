@@ -2483,7 +2483,12 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
         }
     }
     var albedo_tex = vec4<f32>(1.0);
-// sf:PHOTOREAL+
+// sf:MIP_BIAS+
+    let gs_pr = taau_grad_scale();
+    let gdux = dux * gs_pr;
+    let gduy = duy * gs_pr;
+// sf:end
+// sf:PHOTOREAL&!MIP_BIAS+
     let use_hero_4k = pr.extra.w != 0u && (m.flags & PR_GLB_MAPS) != 0u && (m.flags & PR_LEAF) == 0u && m.params.w >= 0.5;
     let hero_layer = min(i32(m.params.w + 0.5) - 1, max(i32(pr.extra.w) - 1, 0));
     if ((m.flags & PR_TEX) != 0u) {
@@ -2496,12 +2501,34 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
         }
     }
 // sf:end
-// sf:PHOTOREAL-
+// sf:PHOTOREAL&MIP_BIAS+
+    let use_hero_4k = pr.extra.w != 0u && (m.flags & PR_GLB_MAPS) != 0u && (m.flags & PR_LEAF) == 0u && m.params.w >= 0.5;
+    let hero_layer = min(i32(m.params.w + 0.5) - 1, max(i32(pr.extra.w) - 1, 0));
+    if ((m.flags & PR_TEX) != 0u) {
+        if (use_hero_4k) {
+            albedo_tex = textureSampleGrad(pr_hero_albedo, kit_sampler, uv_s, hero_layer, gdux, gduy);
+        } else if ((m.flags & PR_BIG) != 0u) {
+            albedo_tex = textureSampleGrad(pr_big, kit_sampler, uv_s, m.layer, gdux, gduy);
+        } else {
+            albedo_tex = textureSampleGrad(kit_albedo, kit_sampler, uv_s, m.layer, gdux, gduy);
+        }
+    }
+// sf:end
+// sf:!PHOTOREAL&!MIP_BIAS+
     if ((m.flags & PR_TEX) != 0u) {
         if ((m.flags & PR_BIG) != 0u) {
             albedo_tex = textureSampleGrad(pr_big, kit_sampler, uv_s, m.layer, dux, duy);
         } else {
             albedo_tex = textureSampleGrad(kit_albedo, kit_sampler, uv_s, m.layer, dux, duy);
+        }
+    }
+// sf:end
+// sf:!PHOTOREAL&MIP_BIAS+
+    if ((m.flags & PR_TEX) != 0u) {
+        if ((m.flags & PR_BIG) != 0u) {
+            albedo_tex = textureSampleGrad(pr_big, kit_sampler, uv_s, m.layer, gdux, gduy);
+        } else {
+            albedo_tex = textureSampleGrad(kit_albedo, kit_sampler, uv_s, m.layer, gdux, gduy);
         }
     }
 // sf:end
@@ -2591,7 +2618,7 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
     var bot_trans = 0.0;
     if ((m.flags & PR_GLB_MAPS) != 0u) {
         // glTF metallic-roughness: G roughness, B metalness (+ park botanical / 4K hero R baked-AO, A translucency, normal.A micro-AO).
-// sf:PHOTOREAL+
+// sf:PHOTOREAL&!MIP_BIAS+
         var orm: vec4<f32>;
         var n_samp: vec4<f32>;
         if (use_hero_4k) {
@@ -2603,9 +2630,25 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
             n_samp = textureSampleGrad(kit_normal, kit_sampler, uv_s, m.layer, dux, duy);
         }
 // sf:end
-// sf:PHOTOREAL-
+// sf:PHOTOREAL&MIP_BIAS+
+        var orm: vec4<f32>;
+        var n_samp: vec4<f32>;
+        if (use_hero_4k) {
+            orm = textureSampleGrad(pr_hero_orm, kit_sampler, uv_s, hero_layer, gdux, gduy);
+            n_samp = textureSampleGrad(pr_hero_normal, kit_sampler, uv_s, hero_layer, gdux, gduy);
+            s.ao = s.ao * mix(0.32, 1.0, orm.r);
+        } else {
+            orm = textureSampleGrad(kit_orm, kit_sampler, uv_s, m.layer, gdux, gduy);
+            n_samp = textureSampleGrad(kit_normal, kit_sampler, uv_s, m.layer, gdux, gduy);
+        }
+// sf:end
+// sf:!PHOTOREAL&!MIP_BIAS+
         let orm = textureSampleGrad(kit_orm, kit_sampler, uv_s, m.layer, dux, duy);
         let n_samp = textureSampleGrad(kit_normal, kit_sampler, uv_s, m.layer, dux, duy);
+// sf:end
+// sf:!PHOTOREAL&MIP_BIAS+
+        let orm = textureSampleGrad(kit_orm, kit_sampler, uv_s, m.layer, gdux, gduy);
+        let n_samp = textureSampleGrad(kit_normal, kit_sampler, uv_s, m.layer, gdux, gduy);
 // sf:end
         s.rough = orm.g;
         s.metal = orm.b;
@@ -2641,8 +2684,13 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
             let tile = pr_face_tile(inst.variant);
             if (tile.z > 0.0 && in.local.z > -0.001) {
                 let uv = pr_face_uv(tile, in.local);
+// sf:MIP_BIAS-
                 let du = dlx.xy * tile.zw;
                 let dv = dly.xy * tile.zw;
+// sf:MIP_BIAS+
+                let du = dlx.xy * (tile.zw * gs_pr);
+                let dv = dly.xy * (tile.zw * gs_pr);
+// sf:end
                 s.albedo = textureSampleGrad(pr_big, kit_sampler, uv, 1, vec2<f32>(du.x, -du.y), vec2<f32>(dv.x, -dv.y)).rgb;
                 // a face's own sheeting roughness rides its colour's alpha (arm name signs; 1: none)
                 s.rough = select(0.45, pr_faces[k].a, pr_faces[k].a < 1.0);
@@ -4407,6 +4455,7 @@ fn pr_cut(in: PrOut) {
             if (vm >= PR_VEG_BASE + PR_VEG_GRASS && vm < PR_VEG_BASE + PR_VEG_ROCK) {
                 k = mix(0.25, 1.0, smoothstep(10.0, 40.0, distance(in.world, pr.cam.xyz)));
             }
+// sf:MIP_BIAS-
             a = textureSampleGrad(pr_big, kit_sampler, in.uv, m.layer, duvx * k, duvy * k).a;
         } else {
             a = textureSampleGrad(pr_big, kit_sampler, in.uv, m.layer, duvx, duvy).a;
@@ -4418,6 +4467,23 @@ fn pr_cut(in: PrOut) {
     } else {
         a = textureSampleGrad(kit_albedo, kit_sampler, in.uv, m.layer, duvx, duvy).a;
     }
+// sf:MIP_BIAS+
+            let gs_c = taau_grad_scale();
+            a = textureSampleGrad(pr_big, kit_sampler, in.uv, m.layer, duvx * (k * gs_c), duvy * (k * gs_c)).a;
+        } else {
+            let gs_c = taau_grad_scale();
+            a = textureSampleGrad(pr_big, kit_sampler, in.uv, m.layer, duvx * gs_c, duvy * gs_c).a;
+        }
+    } else if ((m.flags & PR_PARK_BOT) != 0u) {
+        // Sharpen alpha lookup by 1 mip (`0.5`, matching `props_leaf_pbr.wgsl`) alongside
+        // coverage-preserving mips so fine palm fingers & lance leaves stay crisp from 1 m to 250 m.
+        let gs_c = taau_grad_scale() * 0.5;
+        a = textureSampleGrad(kit_albedo, kit_sampler, in.uv, m.layer, duvx * gs_c, duvy * gs_c).a;
+    } else {
+        let gs_c = taau_grad_scale();
+        a = textureSampleGrad(kit_albedo, kit_sampler, in.uv, m.layer, duvx * gs_c, duvy * gs_c).a;
+    }
+// sf:end
     if (a < pr.lens.y) {
         discard;
     }

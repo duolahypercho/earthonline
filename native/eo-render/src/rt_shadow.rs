@@ -130,6 +130,7 @@ struct Cam {
     eye: Vec3,
     fwd: Vec3,
     hour: f64,
+    prev_half: Option<(u32, u32)>,
 }
 
 struct Targets {
@@ -149,6 +150,8 @@ struct State {
     made: Option<Cam>,
     targets: Option<Targets>,
     frame_bg: Option<((wgpu::Texture, wgpu::Texture), wgpu::BindGroup)>,
+    /// Active DRS sub-rectangle inside the full-size targets (`None` when DRS is off).
+    active_size: Option<(u32, u32)>,
     stats: RtShadowStats,
 }
 
@@ -287,8 +290,14 @@ impl RtShadow {
             temporal,
             atrous,
             refine,
-            state: Mutex::new(State { frame: 0, made: None, targets: None, frame_bg: None, stats: RtShadowStats::default() }),
+            state: Mutex::new(State { frame: 0, made: None, targets: None, frame_bg: None, active_size: None, stats: RtShadowStats::default() }),
         }
+    }
+
+    /// Set the active DRS render sub-rectangle (`None` when DRS is off or at full scale).
+    /// Targets stay allocated at the full depth size (zero reallocation).
+    pub fn set_active_size(&self, active: Option<(u32, u32)>) {
+        self.state.lock().unwrap().active_size = active;
     }
 
     pub fn stats(&self) -> RtShadowStats {
@@ -370,23 +379,25 @@ impl RtShadow {
         let st: &mut State = &mut guard;
         st.stats.frames += 1;
         let dt = depth.texture();
-        let size_full = (dt.width(), dt.height());
+        let alloc_full = (dt.width(), dt.height());
         let usable = dt.sample_count() == 1
             && dt.usage().contains(wgpu::TextureUsages::TEXTURE_BINDING)
             && dt.format() == crate::DEPTH_FORMAT
-            && gb_n.texture().width() == size_full.0
-            && gb_n.texture().height() == size_full.1;
+            && gb_n.texture().width() == alloc_full.0
+            && gb_n.texture().height() == alloc_full.1;
         let Some((vp, eye, fwd, _)) = look.current_camera().filter(|_| usable && scene.live()) else {
             st.made = None;
             lighting::empty_span(enc, ts, lighting::Q_RT_SHADOW, "rt-shadow (idle)");
             return None;
         };
         let cfg = self.config;
-        let size = ((size_full.0 / 2).max(1), (size_full.1 / 2).max(1));
-        if st.targets.as_ref().map(|t| t.size) != Some(size) {
-            st.targets = Some(self.make_targets(size));
+        let alloc_half = ((alloc_full.0 / 2).max(1), (alloc_full.1 / 2).max(1));
+        if st.targets.as_ref().map(|t| t.size) != Some(alloc_half) {
+            st.targets = Some(self.make_targets(alloc_half));
             st.made = None;
         }
+        let size_full = st.active_size.map_or(alloc_full, |(w, h)| (w.clamp(1, alloc_full.0.max(1)), h.clamp(1, alloc_full.1.max(1))));
+        let size = ((size_full.0 / 2).max(1), (size_full.1 / 2).max(1));
         let key = (dt.clone(), gb_n.texture().clone());
         if st.frame_bg.as_ref().is_none_or(|(k, _)| *k != key) {
             crate::hitch::mark(crate::hitch::Mark::BindGroupCreated, 1);
@@ -411,7 +422,12 @@ impl RtShadow {
             fwd: [fwd.x, fwd.y, fwd.z, cfg.reach_m],
             prev_vp: prev.map(|p| p.vp.to_cols_array_2d()).unwrap_or([[0.0; 4]; 4]),
             prev_cam: prev.map(|p| p.eye.extend(1.0).to_array()).unwrap_or([0.0; 4]),
-            prev_fwd: prev.map(|p| p.fwd.extend(0.0).to_array()).unwrap_or([0.0; 4]),
+            prev_fwd: prev
+                .map(|p| {
+                    let packed = p.prev_half.map_or(0.0, |(w, h)| (w.min(4095) + h.min(4095) * 4096) as f32);
+                    p.fwd.extend(packed).to_array()
+                })
+                .unwrap_or([0.0; 4]),
             params: [cfg.origin_m, cfg.origin_per_m, tan_half, cfg.max_frames],
             limits: [cfg.fade_start_m, cfg.fade_end_m, cfg.weight, cfg.debug as f32],
             size: [size.0, size.1, size_full.0, size_full.1],
@@ -445,7 +461,7 @@ impl RtShadow {
             }
         }
         let out = (t.out_view.clone(), t.z_view.clone());
-        st.made = Some(Cam { vp, eye, fwd, hour });
+        st.made = Some(Cam { vp, eye, fwd, hour, prev_half: st.active_size.map(|_| size) });
         st.stats.traced_frames += 1;
         let ms = t0.elapsed().as_secs_f64() * 1e3;
         st.stats.encode_ms_sum += ms;

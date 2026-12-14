@@ -523,6 +523,8 @@ struct State {
     /// work but the clock): the FFT step template, the uniform's four vec4, the
     /// spectrum parameters.
     plan_gpu: Option<PlanGpu>,
+    /// Active DRS sub-rectangle inside the output-sized HDR/depth targets (`None` when DRS is off).
+    active_size: Option<(u32, u32)>,
     /// (sea ease) the plan's numbers as drawn this frame (`plan_gpu` once eased in),
     /// the seconds of easing left, the drawn spectrum not yet the plan's, and
     /// this frame's share for `spectrum_ease` (None: no dispatch).
@@ -1273,7 +1275,10 @@ impl WaterGpu {
                 entry(2, cs, wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: false }, has_dynamic_offset: false, min_binding_size: None }),
             ],
         });
-        let ppr_module = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("water_ppr.wgsl"), source: wgpu::ShaderSource::Wgsl(format!("{common}\n{}", crate::wgsl!("water_ppr.wgsl")).into()) });
+        let ppr_module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("water_ppr.wgsl"),
+            source: wgpu::ShaderSource::Wgsl(format!("{common}\n{}", crate::look::sf_select(crate::wgsl!("water_ppr.wgsl"))).into()),
+        });
         let ppr_layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("water-ppr"), bind_group_layouts: &[Some(&ppr_bgl)], immediate_size: 0 });
         let ppr_pipe = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some("ppr_project"), layout: Some(&ppr_layout), module: &ppr_module, entry_point: Some("ppr_project"), compilation_options: Default::default(), cache: None });
         let draw_src = draw_source(&common, &look.options);
@@ -1465,6 +1470,7 @@ impl WaterGpu {
                 south_m: 0.0,
                 active: false,
                 always: false,
+                active_size: None,
                 stats: Default::default(),
                 slot: None,
                 sea_in: SeaInput::Weather { hour: 16.0, wind: [0.0, 0.0], severity: 0.0 },
@@ -1986,7 +1992,14 @@ impl WaterGpu {
             wv_bay: pg.wv[0],
             wv_pac: pg.wv[1],
             wv_sea: pg.wv[2],
-            wv_misc: pg.wv[3],
+            wv_misc: {
+                let mut m = pg.wv[3];
+                if let Some((aw, ah)) = st.active_size {
+                    m[2] = aw as f32;
+                    m[3] = ah as f32;
+                }
+                m
+            },
             wv_mss: pg.wv[4],
             wv_expo: self.expo_frame,
             wv_gg2: [current as f32, self.gg2 as f32, self.expo_on as u32 as f32, self.slopes_on as u32 as f32],
@@ -2112,6 +2125,13 @@ impl WaterGpu {
     }
 
     /// The frame copy (when water was seen lately) and the water pass; `then`
+    /// Set the active DRS render sub-rectangle (`None` when DRS is off or at full scale).
+    /// Call before [`Self::update`] so `WaterUniform.wv_misc.zw` matches the copy, PPR dispatch,
+    /// and draw viewport without reallocating `water-frame-copy` or `water-ppr`.
+    pub fn set_active_size(&self, active: Option<(u32, u32)>) {
+        self.state.lock().unwrap().active_size = active;
+    }
+
     /// draws more into the same pass after the water (the city's and the
     /// agents' glass: their pipelines test depth without writing it, so they
     /// share the pass's read-only depth).
@@ -2129,12 +2149,13 @@ impl WaterGpu {
         then: impl FnOnce(&mut wgpu::RenderPass<'_>),
     ) {
         let ppr_tw = ts_ppr.map(|(q, b)| wgpu::ComputePassTimestampWrites { query_set: q, beginning_of_pass_write_index: Some(b), end_of_pass_write_index: Some(b + 1) });
-        let (copy, slot, fogged, spray, sea_copy) = {
+        let (copy, slot, fogged, spray, sea_copy, active_size) = {
             let st = self.state.lock().unwrap();
-            (st.copy, st.slot, st.fogged, st.spray, st.fft)
+            (st.copy, st.slot, st.fogged, st.spray, st.fft, st.active_size)
         };
         let ht = hdr.texture();
         let (w, h) = (ht.width(), ht.height());
+        let (aw, ah) = active_size.map_or((w, h), |(x, y)| (x.clamp(1, w.max(1)), y.clamp(1, h.max(1))));
         let scene_view = {
             let mut sc = self.scene.lock().unwrap();
             if sc.as_ref().is_none_or(|s| s.0 != w || s.1 != h) {
@@ -2153,13 +2174,14 @@ impl WaterGpu {
             }
             let s = sc.as_ref().unwrap();
             if copy {
-                enc.copy_texture_to_texture(ht.as_image_copy(), s.2.as_image_copy(), wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 });
+                enc.copy_texture_to_texture(ht.as_image_copy(), s.2.as_image_copy(), wgpu::Extent3d { width: aw, height: ah, depth_or_array_layers: 1 });
             }
             (s.2.clone(), s.3.clone())
         };
         // (ppr) the target buffer at the depth's size (16 bytes while the feature is off)
         let ppr_on = self.features & FEAT_PPR != 0;
         let (dw, dh) = (depth.texture().width(), depth.texture().height());
+        let (adw, adh) = active_size.map_or((dw, dh), |(x, y)| (x.clamp(1, dw.max(1)), y.clamp(1, dh.max(1))));
         let ppr_buf = {
             let mut pb = self.ppr.lock().unwrap();
             if pb.as_ref().is_none_or(|p| p.0 != dw || p.1 != dh) {
@@ -2192,7 +2214,7 @@ impl WaterGpu {
             let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("water-ppr"), timestamp_writes: ppr_tw });
             pass.set_pipeline(&self.ppr_pipe);
             pass.set_bind_group(0, &pbg, &[]);
-            pass.dispatch_workgroups(dw.div_ceil(8), dh.div_ceil(8), 1);
+            pass.dispatch_workgroups(adw.div_ceil(8), adh.div_ceil(8), 1);
         } else if ppr_tw.is_some() {
             enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("water-ppr (none)"), timestamp_writes: ppr_tw });
         }
@@ -2256,6 +2278,10 @@ impl WaterGpu {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
+            if (aw, ah) != (w, h) {
+                pass.set_viewport(0.0, 0.0, aw as f32, ah as f32, 0.0, 1.0);
+                pass.set_scissor_rect(0, 0, aw, ah);
+            }
             if !fogged {
                 pass.set_pipeline(if sea_copy { &self.draw_copy } else { &self.draw_blend });
                 pass.set_bind_group(0, &bg, &[]);

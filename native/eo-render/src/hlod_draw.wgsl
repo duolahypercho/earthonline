@@ -1602,7 +1602,12 @@ fn hl_shade(in: HlOut) -> vec4<f32> {
     let dpy = dpdy(in.world);
     let duvx = dpdx(in.uv);
     let duvy = dpdy(in.uv);
+// sf:MIP_BIAS-
     let tex = textureSampleGrad(hl_pages, hl_sampler, in.uv, max(in.layer, 0), duvx, duvy);
+// sf:MIP_BIAS+
+    let gs = taau_grad_scale();
+    let tex = textureSampleGrad(hl_pages, hl_sampler, in.uv, max(in.layer, 0), duvx * gs, duvy * gs);
+// sf:end
     let face = normalize(cross(dpx, dpy));
     let v = normalize(frame.cam_pos.xyz - in.world);
     var n = face;

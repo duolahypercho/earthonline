@@ -1117,11 +1117,11 @@ fn sp_hex(uv: vec2<f32>) -> SpHex {
 // The tiles' heights at `uv` (only those `m` keeps; the rest read 0).
 fn sp_hex_hs(uv: vec2<f32>, hx: SpHex, m: vec3<f32>, la: i32, gx: vec2<f32>, gy: vec2<f32>) -> vec3<f32> {
     var h = vec3<f32>(0.0);
-// sf:TAAU-
+// sf:MIP_BIAS-
     let sgx = gx;
     let sgy = gy;
 // sf:end
-// sf:TAAU+
+// sf:MIP_BIAS+
     let gs_hx = taau_grad_scale();
     let sgx = gx * gs_hx;
     let sgy = gy * gs_hx;
@@ -1175,11 +1175,11 @@ struct SpTaps {
 
 fn sp_pave_taps(uv: vec2<f32>, hx: SpHex, stochastic: bool, la: i32, ugx: vec2<f32>, ugy: vec2<f32>) -> SpTaps {
     var t: SpTaps;
-// sf:TAAU-
+// sf:MIP_BIAS-
     let gx_p = ugx;
     let gy_p = ugy;
 // sf:end
-// sf:TAAU+
+// sf:MIP_BIAS+
     let gs_p = taau_grad_scale();
     let gx_p = ugx * gs_p;
     let gy_p = ugy * gs_p;

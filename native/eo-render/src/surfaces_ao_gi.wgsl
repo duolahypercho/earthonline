@@ -102,10 +102,17 @@ fn gi_history(world: vec3<f32>) -> vec4<f32> {
     if (any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0))) {
         return none;
     }
-// sf:GI_VISIBILITY+
+// sf:GI_VISIBILITY&!DRS+
     let expect = dot(world - look.ao_cam.xyz, look.ao_fwd.xyz);
     return gi_visible_bilinear(uv, expect, 0.04 * expect + 0.12, gi_hist, gi_hist_z, gi_samp);
-// sf:GI_VISIBILITY-
+// sf:GI_VISIBILITY&DRS+
+    let expect = dot(world - look.ao_cam.xyz, look.ao_fwd.xyz);
+    let alloc_d = textureDimensions(gi_hist_z);
+    let active_f = vec2<f32>(drs_ao_dims(alloc_d));
+    let alloc_f = max(vec2<f32>(alloc_d), vec2<f32>(1.0));
+    let uv_c = min(drs_clamp_uv(uv, active_f, alloc_f), max(active_f - vec2<f32>(0.501), vec2<f32>(0.0)) / alloc_f);
+    return gi_visible_bilinear(uv_c, expect, 0.04 * expect + 0.12, gi_hist, gi_hist_z, gi_samp);
+// sf:!GI_VISIBILITY&!DRS+
     let dims = vec2<i32>(textureDimensions(gi_hist_z));
     let tp = clamp(vec2<i32>(uv * vec2<f32>(dims)), vec2<i32>(0), dims - 1);
     let z = textureLoad(gi_hist_z, tp, 0).r;
@@ -114,6 +121,17 @@ fn gi_history(world: vec3<f32>) -> vec4<f32> {
         return none;
     }
     return textureSampleLevel(gi_hist, gi_samp, uv, 0.0);
+// sf:!GI_VISIBILITY&DRS+
+    let alloc_d = textureDimensions(gi_hist_z);
+    let dims = drs_ao_dims(alloc_d);
+    let tp = clamp(vec2<i32>(uv * vec2<f32>(dims)), vec2<i32>(0), dims - 1);
+    let z = textureLoad(gi_hist_z, tp, 0).r;
+    let expect = dot(world - look.ao_cam.xyz, look.ao_fwd.xyz);
+    if (z < 0.0 || abs(z - expect) > 0.04 * expect + 0.12) {
+        return none;
+    }
+    let uv_c = drs_clamp_uv(uv, vec2<f32>(dims), vec2<f32>(alloc_d));
+    return textureSampleLevel(gi_hist, gi_samp, uv_c, 0.0);
 // sf:end
 }
 
@@ -145,12 +163,21 @@ fn gi_store(hp: vec2<i32>, raw: vec4<f32>, world: vec3<f32>) {
 
 @compute @workgroup_size(8, 8)
 fn ao_gi_main(@builtin(global_invocation_id) gid: vec3<u32>) {
+// sf:DRS-
     let half_dims = vec2<i32>(textureDimensions(ao_out));
     let hp = vec2<i32>(gid.xy);
     if (hp.x >= half_dims.x || hp.y >= half_dims.y) {
         return;
     }
     let dims = vec2<i32>(textureDimensions(ao_depth_in));
+// sf:DRS+
+    let dims = drs_active_dims(textureDimensions(ao_depth_in));
+    let half_dims = min(max(dims / 2, vec2<i32>(1)), vec2<i32>(textureDimensions(ao_out)));
+    let hp = vec2<i32>(gid.xy);
+    if (hp.x >= half_dims.x || hp.y >= half_dims.y) {
+        return;
+    }
+// sf:end
     let px = hp * 2;
     let c = ao_pos(px, dims);
     let fwd = look.cam_fwd.xyz;

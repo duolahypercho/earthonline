@@ -362,6 +362,13 @@ impl SurfGpu {
 
     /// The strip's pass, after the water pass (`water` holds this frame's group-0 bind group).
     pub fn encode(&self, enc: &mut wgpu::CommandEncoder, water: &crate::water::WaterGpu, look: &crate::look::LookGpu, hdr: &wgpu::TextureView, probe_front: usize) {
+        let ht = hdr.texture();
+        self.encode_active(enc, water, look, hdr, probe_front, (ht.width(), ht.height()));
+    }
+
+    /// DRS-aware variant restricting rasterization to `(0..active_size.0, 0..active_size.1)` inside `hdr`
+    /// while keeping `surf-depth` allocated at `hdr`'s full dimensions (zero reallocation).
+    pub fn encode_active(&self, enc: &mut wgpu::CommandEncoder, water: &crate::water::WaterGpu, look: &crate::look::LookGpu, hdr: &wgpu::TextureView, probe_front: usize, active_size: (u32, u32)) {
         let vis = self.visible.lock().unwrap();
         if vis.is_empty() || water.surf_fogged() {
             return;
@@ -369,6 +376,8 @@ impl SurfGpu {
         let Some(wbg) = water.surf_bind_group(probe_front) else { return };
         let ht = hdr.texture();
         let (w, h) = (ht.width(), ht.height());
+        let aw = active_size.0.clamp(1, w.max(1));
+        let ah = active_size.1.clamp(1, h.max(1));
         let depth = {
             let mut dd = self.depth.lock().unwrap();
             if dd.as_ref().is_none_or(|x| x.0 != w || x.1 != h) {
@@ -398,6 +407,10 @@ impl SurfGpu {
             occlusion_query_set: None,
             multiview_mask: None,
         });
+        if (aw, ah) != (w, h) {
+            pass.set_viewport(0.0, 0.0, aw as f32, ah as f32, 0.0, 1.0);
+            pass.set_scissor_rect(0, 0, aw, ah);
+        }
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &wbg, &[]);
         look.bind_main(&mut pass);

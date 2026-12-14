@@ -124,6 +124,7 @@ struct Cam {
     vp: Mat4,
     eye: Vec3,
     fwd: Vec3,
+    prev_half: Option<(u32, u32)>,
 }
 
 /// The half-resolution targets and their bind groups (per history parity).
@@ -144,6 +145,8 @@ struct State {
     targets: Option<Targets>,
     /// The G-buffer may be reallocated independently of the depth texture.
     frame_bg: Option<((wgpu::Texture, wgpu::Texture, Option<wgpu::Texture>), wgpu::BindGroup)>,
+    /// Active DRS sub-rectangle inside the full-size targets (`None` when DRS is off).
+    active_size: Option<(u32, u32)>,
     stats: RtGiStats,
 }
 
@@ -276,9 +279,15 @@ impl RtGi {
             trace,
             temporal,
             atrous,
-            state: Mutex::new(State { frame: 0, made: None, targets: None, frame_bg: None, stats: RtGiStats::default() }),
+            state: Mutex::new(State { frame: 0, made: None, targets: None, frame_bg: None, active_size: None, stats: RtGiStats::default() }),
             bytes: 512,
         }
+    }
+
+    /// Set the active DRS render sub-rectangle (`None` when DRS is off or at full scale).
+    /// Targets stay allocated at the full depth size (zero reallocation).
+    pub fn set_active_size(&self, active: Option<(u32, u32)>) {
+        self.state.lock().unwrap().active_size = active;
     }
 
     pub fn stats(&self) -> RtGiStats {
@@ -382,22 +391,24 @@ impl RtGi {
         let st: &mut State = &mut guard;
         st.stats.frames += 1;
         let dt = depth.texture();
-        let size_full = (dt.width(), dt.height());
-        let usable = dt.sample_count() == 1 && dt.usage().contains(wgpu::TextureUsages::TEXTURE_BINDING) && dt.format() == crate::DEPTH_FORMAT && gb_n.texture().width() == size_full.0 && gb_n.texture().height() == size_full.1;
+        let alloc_full = (dt.width(), dt.height());
+        let usable = dt.sample_count() == 1 && dt.usage().contains(wgpu::TextureUsages::TEXTURE_BINDING) && dt.format() == crate::DEPTH_FORMAT && gb_n.texture().width() == alloc_full.0 && gb_n.texture().height() == alloc_full.1;
         let cam = look.current_camera().filter(|_| usable && scene.live());
         let Some((vp, eye, fwd, _)) = cam else {
             st.made = None;
             lighting::empty_span(enc, ts, lighting::Q_RT_GI, "rt-gi (idle)");
             return None;
         };
-        let cur = Cam { vp, eye, fwd };
         let cfg = self.config;
 
-        let size = ((size_full.0 / 2).max(1), (size_full.1 / 2).max(1));
-        if st.targets.as_ref().map(|t| t.size) != Some(size) {
-            st.targets = Some(self.make_targets(size));
+        let alloc_half = ((alloc_full.0 / 2).max(1), (alloc_full.1 / 2).max(1));
+        if st.targets.as_ref().map(|t| t.size) != Some(alloc_half) {
+            st.targets = Some(self.make_targets(alloc_half));
             st.made = None;
         }
+        let size_full = st.active_size.map_or(alloc_full, |(w, h)| (w.clamp(1, alloc_full.0.max(1)), h.clamp(1, alloc_full.1.max(1))));
+        let size = ((size_full.0 / 2).max(1), (size_full.1 / 2).max(1));
+        let cur = Cam { vp, eye, fwd, prev_half: st.active_size.map(|_| size) };
         // GI-only configurations have no specular target and never consume
         // the angular component. Reuse the normal binding in that case.
         let finish = self.directional.then(|| finish.unwrap_or(gb_n));
@@ -426,7 +437,12 @@ impl RtGi {
             fwd: [fwd.x, fwd.y, fwd.z, cfg.reach_m],
             prev_vp: prev.map(|p| p.vp.to_cols_array_2d()).unwrap_or([[0.0; 4]; 4]),
             prev_cam: prev.map(|p| p.eye.extend(1.0).to_array()).unwrap_or([0.0; 4]),
-            prev_fwd: prev.map(|p| p.fwd.extend(0.0).to_array()).unwrap_or([0.0; 4]),
+            prev_fwd: prev
+                .map(|p| {
+                    let packed = p.prev_half.map_or(0.0, |(w, h)| (w.min(4095) + h.min(4095) * 4096) as f32);
+                    p.fwd.extend(packed).to_array()
+                })
+                .unwrap_or([0.0; 4]),
             params: [cfg.origin_m, cfg.origin_per_m, cfg.hit_sky, cfg.max_frames],
             fade: [cfg.fade_start_m, cfg.fade_end_m, cfg.normal_power, cfg.plane_m],
             size: [size.0, size.1, size_full.0, size_full.1],

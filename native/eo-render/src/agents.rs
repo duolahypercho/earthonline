@@ -188,7 +188,7 @@ pub fn people_depth_frames() -> (u64, u64) {
 /// `people_contact_wgsl()` and agents_contact.wgsl; empty without it.
 pub fn people_depth_contact_wgsl() -> String {
     if people_depth_contact() {
-        crate::wgsl!("people_contact_depth.wgsl").to_string()
+        crate::look::sf_select(crate::wgsl!("people_contact_depth.wgsl"))
     } else {
         String::new()
     }
@@ -2241,7 +2241,7 @@ impl AgentsGpu {
             crate::wgsl!("agents_common.wgsl"),
             rail_variant(draw_source(lib.generator.is_some()), has_rail),
             crate::look::sf_select(crate::wgsl!("sky_velocity.wgsl")), // sky
-            if contact_on { format!("\n{}", crate::wgsl!("agents_contact.wgsl")) } else { String::new() }, // (`--car-contact`) only with it
+            if contact_on { format!("\n{}", crate::look::sf_select(crate::wgsl!("agents_contact.wgsl"))) } else { String::new() }, // (`--car-contact`) only with it
             people_contact_wgsl(), // (`--people-contact`) only with it
             people_depth_contact_wgsl() // (`--people-depth-contact`) only with it
         );
@@ -3267,6 +3267,13 @@ impl AgentsGpu {
         }
     }
 
+    /// DRS-aware variant of [`Self::encode_hero_ssss`].
+    pub fn encode_hero_ssss_active(&self, enc: &mut wgpu::CommandEncoder, look: &LookGpu, hdr: &wgpu::TextureView, depth: &wgpu::TextureView, active_size: (u32, u32)) {
+        if let Some(h) = self.hero.as_ref().filter(|_| self.enabled()) {
+            h.encode_ssss_active(enc, look, hdr, depth, active_size);
+        }
+    }
+
     /// (`--car-contact`) After the city pass: the street round each car near
     /// the eye multiplied by what its body leaves of the light (agents_contact.wgsl).
     /// Nothing without the switch or without agents this frame.
@@ -3276,6 +3283,15 @@ impl AgentsGpu {
             return;
         }
         c.encode(&self.pipes.device, enc, &self.draw_bg, &self.data_bg, look, hdr, depth, self.count());
+    }
+
+    /// DRS-aware variant of [`Self::encode_contact`].
+    pub fn encode_contact_active(&self, enc: &mut wgpu::CommandEncoder, look: &LookGpu, hdr: &wgpu::TextureView, depth: &wgpu::TextureView, active_size: (u32, u32)) {
+        let Some(c) = &self.contact else { return };
+        if !self.active.load(Ordering::Relaxed) {
+            return;
+        }
+        c.encode_active(&self.pipes.device, enc, &self.draw_bg, &self.data_bg, look, hdr, depth, self.count(), active_size);
     }
 
     /// the agent instances, the model table and how many agents are live (the lights' gather reads them).
@@ -3597,7 +3613,7 @@ mod tests {
                         crate::wgsl!("agents_common.wgsl"),
                         crate::look::sf_select(crate::wgsl!("agents_draw.wgsl")),
                         crate::look::sf_select(crate::wgsl!("sky_velocity.wgsl")),
-                        crate::wgsl!("agents_contact.wgsl"),
+                        crate::look::sf_select(crate::wgsl!("agents_contact.wgsl")),
                         super::people_contact_wgsl(),
                         super::people_depth_contact_wgsl(),
                     );
@@ -4403,7 +4419,7 @@ mod tests {
                     crate::wgsl!("agents_common.wgsl"),
                     crate::look::sf_select(crate::wgsl!("agents_draw.wgsl")),
                     crate::look::sf_select(crate::wgsl!("sky_velocity.wgsl")),
-                    crate::wgsl!("agents_contact.wgsl"),
+                    crate::look::sf_select(crate::wgsl!("agents_contact.wgsl")),
                 );
                 validate(&format!("agents-draw-contact-soft-{soft}"), &draw_contact_src);
             });
