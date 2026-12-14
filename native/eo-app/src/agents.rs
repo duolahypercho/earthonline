@@ -4411,7 +4411,7 @@ impl AgentRuntime {
                                 while i < self.scratch.len() {
                                     let a = &self.scratch[i];
                                     let too_close_lens = corridor_lens_clear
-                                        && should_clear_lens_agent(a, focus, Some(lib), SHOT_LENS_PERSON_CLEAR_M);
+                                        && should_clear_lens_agent(a, focus, Some(lib), 2.15_f32);
                                     let in_hide_near = hide.iter().any(|(p, r)| {
                                         let body_r = lib.models.get(a.model as usize).map(|m| m.radius * a.scale.max(1.0)).unwrap_or(0.45);
                                         (a.pos[0] - p[0]).hypot(a.pos[2] - p[2]) < *r + body_r

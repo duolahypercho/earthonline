@@ -821,19 +821,21 @@ fn append_ferry_interior_life(
     let commuters = resolve_avatar_pool(lib, SF_COMMUTER_AVATARS);
     let bay_u = eo_props::embarcadero_props::market_stall_bay_u;
 
-    // 1. 10 Working Shop Vendors behind open procedural 1F counters & NE Crossing Info/Espresso Kiosk
-    //    (standing squarely inside the 1.6..2.8 m behind-counter workspaces facing out into the nave).
-    let vendors: [(&str, f64, f64, f64, f64, Family, Option<HeldPropKind>); 10] = [
+    // 1. 12 Working Shop Vendors behind open procedural 1F counters, 4K stall side passes & NE Info Kiosk
+    //    (standing squarely inside the behind-counter/side-pass workspaces facing out into the nave).
+    let vendors: [(&str, f64, f64, f64, f64, Family, Option<HeldPropKind>); 12] = [
         // West procedural counters (facing East `-v` into Great Nave)
         ("vendor-w1-bakery",   bay_u(1),  -14.55, bay_u(1),  -21.50, Family::Talk, None),
         ("vendor-w5-wine",     bay_u(5),  -13.35, bay_u(5),  -21.50, Family::Idle, None),
         ("vendor-w9-grill",    bay_u(9),  -14.55, bay_u(9),  -21.50, Family::Wait, None),
         ("vendor-w18-coffee",  bay_u(18), -14.55, bay_u(18), -21.50, Family::Talk, Some(HeldPropKind::CoffeeCup)),
         ("vendor-w22-oyster",  bay_u(22), -14.55, bay_u(22), -21.50, Family::Idle, None),
-        // East procedural counters (facing West `+v` into Great Nave)
+        // East procedural counters & Bay 3/17 stall side-passes (facing West `+v` into Great Nave)
         ("vendor-e1-coffee",   bay_u(1),  -28.45, bay_u(1),  -21.50, Family::Talk, Some(HeldPropKind::CoffeeCup)),
+        ("vendor-e3-barista",  bay_u(3) + 2.15, -26.45, bay_u(3) + 0.4, -21.50, Family::Talk, Some(HeldPropKind::CoffeeCup)),
         ("vendor-e4-grill",    bay_u(4),  -28.45, bay_u(4),  -21.50, Family::Wait, None),
         ("vendor-e8-wine",     bay_u(8),  -29.65, bay_u(8),  -21.50, Family::Idle, None),
+        ("vendor-e17-host",    bay_u(17) - 2.15, -26.45, bay_u(17), -21.50, Family::Talk, Some(HeldPropKind::GroceryBag)),
         ("vendor-e18-pantry",  bay_u(18), -28.45, bay_u(18), -21.50, Family::Talk, None),
         // NE Central Crossing Info / Espresso Kiosk attendant beside open bay-side service flank
         ("vendor-crossing-info", 93.45, -31.80, 96.50, -28.00, Family::Talk, Some(HeldPropKind::CoffeeCup)),
