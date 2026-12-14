@@ -1,14 +1,17 @@
 // ReSTIR DI / MegaLights-style stochastic many-light shadowing (`--restir-di`, restir_di.rs):
 // Half-resolution 4-stage compute pipeline over `RtScene`'s unified `rt_local_lights` buffer:
-//   1. `restir_initial`   — Weighted Reservoir Sampling (RIS, M_init = 8) + 1 hardware RT shadow ray
-//                           with normal-offset + distance-adaptive slope bias (anti-light-leak).
+//   1. `restir_initial`   — Workgroup-shared 8x8 tile AABB light culling (`var<workgroup>`, up to
+//                           64 lights/tile): exact RIS over all tile lights when `<= 16`, `M = 16`
+//                           tile-culled RIS when `17..64`, clamped fallback on overflow, + 1
+//                           hardware RT shadow ray with normal-offset + slope bias.
 //   2. `restir_temporal`  — Reprojected temporal reservoir reuse via `prev_vp`, disocclusion
 //                           rejection (`rel_depth > 0.05` or `dot(n, prev_n) < 0.85`), history
 //                           clamp `M <= 20`, and unbiased MIS weighting.
 //   3. `restir_spatial`   — Spatial reservoir reuse with 3 R2/blue-noise disk neighbors
 //                           (`radius = 12..16 px`) rejecting depth/normal edges, plus final
 //                           physically-based shadowed local-light irradiance (`Rgba16Float`).
-//   4. `restir_bilateral` — Fast 3x3 edge-preserving bilateral pass smoothing residual 1-spp noise.
+//   4. `restir_bilateral` — Fast 3x3 edge-preserving bilateral pass with 3x3 neighborhood
+//                           firefly clamp smoothing residual 1-spp noise.
 //
 // Prepended by `rt_scene::module_source(&pass)`, which supplies:
 //   @group(0) @binding(0)  look: Look
@@ -43,6 +46,16 @@ struct RestirUniform {
 
 const RDI_INVALID_LIGHT: u32 = 0xFFFFFFFFu;
 const RDI_SURF_NONE: f32 = -1.0;
+const RDI_TILE_MAX_LIGHTS: u32 = 64u;
+const RDI_TILE_EXACT_MAX: u32 = 16u;
+const RDI_TILE_STOCHASTIC_M: u32 = 16u;
+const RDI_OVERFLOW_W_CLAMP: f32 = 24.0;
+
+// Workgroup-shared tile AABB and culled light list for `restir_initial` (8x8 = 64 threads).
+var<workgroup> rdi_tile_min: array<vec3<f32>, 64>;
+var<workgroup> rdi_tile_max: array<vec3<f32>, 64>;
+var<workgroup> rdi_tile_lights: array<u32, 64>;
+var<workgroup> rdi_tile_count: atomic<u32>;
 
 // Group 1: per-frame inputs (uniform + full-res G-buffer & depth).
 @group(1) @binding(0) var<uniform> rdi: RestirUniform;
@@ -249,53 +262,160 @@ fn rdi_visibility_ray(world: vec3<f32>, n: vec3<f32>, view_dist: f32, li: RtLoca
 }
 
 // ---------------------------------------------------------------------------
-// Pass 1: Initial Weighted Reservoir Sampling (M_init = 8) + 1 RT Shadow Ray
+// Pass 1: Workgroup Tile Light Culling + Initial RIS + 1 RT Shadow Ray
 // ---------------------------------------------------------------------------
 
 @compute @workgroup_size(8, 8)
-fn restir_initial(@builtin(global_invocation_id) gid: vec3<u32>) {
-    if (gid.x >= rdi.size.x || gid.y >= rdi.size.y) {
-        return;
-    }
+fn restir_initial(
+    @builtin(global_invocation_id) gid: vec3<u32>,
+    @builtin(local_invocation_index) tid: u32,
+) {
+    let in_bounds = gid.x < rdi.size.x && gid.y < rdi.size.y;
     let hp = vec2<i32>(gid.xy);
-    let idx = rdi_flat_idx(gid.xy);
-    let surf = rdi_load_surface(hp);
-    if (!surf.valid) {
-        rdi_res_out[idx] = rdi_empty_reservoir();
-        textureStore(rdi_surf_out, hp, vec4<f32>(0.0, 1.0, 0.0, RDI_SURF_NONE));
+    var surf = RdiSurface(vec3<f32>(0.0), vec3<f32>(0.0, 1.0, 0.0), RDI_SURF_NONE, 0.0, false);
+    if (in_bounds) {
+        surf = rdi_load_surface(hp);
+        if (surf.valid) {
+            textureStore(rdi_surf_out, hp, vec4<f32>(surf.n, surf.view_dist));
+        } else {
+            textureStore(rdi_surf_out, hp, vec4<f32>(0.0, 1.0, 0.0, RDI_SURF_NONE));
+        }
+    }
+
+    // Build workgroup tile world-space AABB across all valid pixels in the 8x8 tile.
+    let big = 1e30;
+    if (surf.valid) {
+        rdi_tile_min[tid] = surf.world;
+        rdi_tile_max[tid] = surf.world;
+    } else {
+        rdi_tile_min[tid] = vec3<f32>(big);
+        rdi_tile_max[tid] = vec3<f32>(-big);
+    }
+    if (tid == 0u) {
+        atomicStore(&rdi_tile_count, 0u);
+    }
+    workgroupBarrier();
+
+    // 64-thread parallel tree reduction to `rdi_tile_min[0]` / `rdi_tile_max[0]`.
+    for (var stride = 32u; stride > 0u; stride = stride >> 1u) {
+        if (tid < stride) {
+            rdi_tile_min[tid] = min(rdi_tile_min[tid], rdi_tile_min[tid + stride]);
+            rdi_tile_max[tid] = max(rdi_tile_max[tid], rdi_tile_max[tid + stride]);
+        }
+        workgroupBarrier();
+    }
+
+    // Collaboratively cull `rt_local_lights[0..n_lights]` against the tile AABB.
+    let tile_min = rdi_tile_min[0];
+    let tile_max = rdi_tile_max[0];
+    let tile_has_surf = tile_min.x <= tile_max.x;
+    let n_lights = rdi_light_count();
+    if (tile_has_surf && n_lights > 0u) {
+        for (var l_idx = tid; l_idx < n_lights; l_idx = l_idx + 64u) {
+            let li = rt_local_lights[l_idx];
+            if (li.kind == 5u || li.kind == 6u || li.kind == 10u || li.range <= 0.1 || li.intensity <= 0.0) {
+                continue;
+            }
+            let closest = clamp(li.pos, tile_min, tile_max);
+            let d = li.pos - closest;
+            if (dot(d, d) < li.range * li.range) {
+                let slot = atomicAdd(&rdi_tile_count, 1u);
+                if (slot < RDI_TILE_MAX_LIGHTS) {
+                    rdi_tile_lights[slot] = l_idx;
+                }
+            }
+        }
+    }
+    workgroupBarrier();
+
+    if (!in_bounds) {
         return;
     }
-    textureStore(rdi_surf_out, hp, vec4<f32>(surf.n, surf.view_dist));
+    let idx = rdi_flat_idx(gid.xy);
+    if (!surf.valid || n_lights == 0u) {
+        rdi_res_out[idx] = rdi_empty_reservoir();
+        return;
+    }
 
-    let n_lights = rdi_light_count();
-    if (n_lights == 0u) {
+    let tile_count = atomicLoad(&rdi_tile_count);
+    if (tile_count == 0u) {
         rdi_res_out[idx] = rdi_empty_reservoir();
         return;
     }
 
     var rng = rdi_seed(gid.xy, rdi.params.x, 1u);
-    let m_init = max(rdi.params.y, 1u);
-    let inv_source_pdf = f32(n_lights);
-
     var res = rdi_empty_reservoir();
-    for (var k = 0u; k < m_init; k = k + 1u) {
-        let cand_idx = rdi_next_u32(&rng) % n_lights;
-        let li = rt_local_lights[cand_idx];
-        let p_hat = rdi_eval_p_hat(surf.world, surf.n, surf.albedo_luma, li);
-        let w_i = p_hat * inv_source_pdf;
-        res.weight_sum = res.weight_sum + w_i;
-        res.m = res.m + 1u;
-        if (w_i > 0.0 && rdi_next_f32(&rng) * res.weight_sum < w_i) {
-            res.light_idx = cand_idx;
-            res.p_hat = p_hat;
-            res.light_pos_x = li.pos.x;
-            res.light_pos_y = li.pos.y;
-            res.light_pos_z = li.pos.z;
+    var w_norm_denom = 1.0;
+    var clamp_w = false;
+
+    if (tile_count <= RDI_TILE_EXACT_MAX) {
+        // Exact RIS over every light overlapping the tile (`inv_source_pdf = 1.0`):
+        // zero missed lights, zero variance in `W`, zero firefly spikes.
+        for (var k = 0u; k < tile_count; k = k + 1u) {
+            let cand_idx = rdi_tile_lights[k];
+            let li = rt_local_lights[cand_idx];
+            let p_hat = rdi_eval_p_hat(surf.world, surf.n, surf.albedo_luma, li);
+            let w_i = p_hat;
+            res.weight_sum = res.weight_sum + w_i;
+            if (w_i > 0.0 && rdi_next_f32(&rng) * res.weight_sum < w_i) {
+                res.light_idx = cand_idx;
+                res.p_hat = p_hat;
+                res.light_pos_x = li.pos.x;
+                res.light_pos_y = li.pos.y;
+                res.light_pos_z = li.pos.z;
+            }
         }
+        res.m = max(rdi.params.y, 1u);
+        w_norm_denom = 1.0;
+    } else if (tile_count <= RDI_TILE_MAX_LIGHTS) {
+        // Dense tile (17..64 lights): draw M = 16 candidates strictly from the tile list.
+        let m_draws = RDI_TILE_STOCHASTIC_M;
+        let inv_source_pdf = f32(tile_count);
+        for (var k = 0u; k < m_draws; k = k + 1u) {
+            let cand_idx = rdi_tile_lights[rdi_next_u32(&rng) % tile_count];
+            let li = rt_local_lights[cand_idx];
+            let p_hat = rdi_eval_p_hat(surf.world, surf.n, surf.albedo_luma, li);
+            let w_i = p_hat * inv_source_pdf;
+            res.weight_sum = res.weight_sum + w_i;
+            if (w_i > 0.0 && rdi_next_f32(&rng) * res.weight_sum < w_i) {
+                res.light_idx = cand_idx;
+                res.p_hat = p_hat;
+                res.light_pos_x = li.pos.x;
+                res.light_pos_y = li.pos.y;
+                res.light_pos_z = li.pos.z;
+            }
+        }
+        res.m = max(rdi.params.y, 1u);
+        w_norm_denom = f32(m_draws);
+    } else {
+        // Rare overflow (>64 lights overlapping one 8x8 tile): fall back to full list with clamped W.
+        let m_draws = RDI_TILE_STOCHASTIC_M;
+        let inv_source_pdf = f32(n_lights);
+        for (var k = 0u; k < m_draws; k = k + 1u) {
+            let cand_idx = rdi_next_u32(&rng) % n_lights;
+            let li = rt_local_lights[cand_idx];
+            let p_hat = rdi_eval_p_hat(surf.world, surf.n, surf.albedo_luma, li);
+            let w_i = p_hat * inv_source_pdf;
+            res.weight_sum = res.weight_sum + w_i;
+            if (w_i > 0.0 && rdi_next_f32(&rng) * res.weight_sum < w_i) {
+                res.light_idx = cand_idx;
+                res.p_hat = p_hat;
+                res.light_pos_x = li.pos.x;
+                res.light_pos_y = li.pos.y;
+                res.light_pos_z = li.pos.z;
+            }
+        }
+        res.m = max(rdi.params.y, 1u);
+        w_norm_denom = f32(m_draws);
+        clamp_w = true;
     }
 
     if (res.light_idx != RDI_INVALID_LIGHT && res.p_hat > 1e-8 && res.m > 0u) {
-        res.w = res.weight_sum / (f32(res.m) * res.p_hat);
+        var w_val = res.weight_sum / (w_norm_denom * res.p_hat);
+        if (clamp_w) {
+            w_val = min(w_val, RDI_OVERFLOW_W_CLAMP);
+        }
+        res.w = w_val;
         let winner = rt_local_lights[res.light_idx];
         let vis = rdi_visibility_ray(surf.world, surf.n, surf.view_dist, winner);
         if (vis < 0.5) {
@@ -589,16 +709,18 @@ fn restir_bilateral(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 
     let half_dims = vec2<i32>(rdi.size.xy);
-    let l0 = lk_luma(c0.rgb);
-    let luma_sigma = max(0.35 * l0, 0.05);
     let kern = array<f32, 3>(0.25, 0.5, 0.25);
 
-    var sum_rgb = vec3<f32>(0.0);
-    var sum_a = 0.0;
-    var w_sum = 0.0;
+    var nb_col: array<vec4<f32>, 9>;
+    var nb_w_geom: array<f32, 9>;
+    var nb_luma_sum = 0.0;
+    var nb_luma_count = 0.0;
 
     for (var dy = -1; dy <= 1; dy = dy + 1) {
         for (var dx = -1; dx <= 1; dx = dx + 1) {
+            let slot = (dy + 1) * 3 + (dx + 1);
+            nb_col[slot] = vec4<f32>(0.0);
+            nb_w_geom[slot] = 0.0;
             let q = hp + vec2<i32>(dx, dy);
             if (any(q < vec2<i32>(0)) || any(q >= half_dims)) {
                 continue;
@@ -613,18 +735,51 @@ fn restir_bilateral(@builtin(global_invocation_id) gid: vec3<u32>) {
                 continue;
             }
             let cq = textureLoad(rdi_rad_in, q, 0);
-            let lq = lk_luma(cq.rgb);
             let w_spatial = kern[dx + 1] * kern[dy + 1];
             let w_norm = pow(ndot, 32.0);
             let w_depth = exp(-rel_depth / max(rdi.tuning.y * 0.5, 1e-4));
-            let w_luma = exp(-abs(lq - l0) / luma_sigma);
-            let w = w_spatial * w_norm * w_depth * w_luma;
-            sum_rgb = sum_rgb + cq.rgb * w;
-            sum_a = sum_a + cq.a * w;
-            w_sum = w_sum + w;
+            nb_col[slot] = cq;
+            nb_w_geom[slot] = w_spatial * w_norm * w_depth;
+            if (dx != 0 || dy != 0) {
+                nb_luma_sum = nb_luma_sum + lk_luma(cq.rgb);
+                nb_luma_count = nb_luma_count + 1.0;
+            }
         }
     }
 
-    let out_val = select(c0, vec4<f32>(sum_rgb / w_sum, sum_a / w_sum), w_sum > 1e-6);
+    // 3x3 neighborhood firefly clamp: cap isolated single-pixel spikes to
+    // `max(3x3_neighbor_mean * 3.5, 0.5)` before bilateral weighting and output.
+    let l0_raw = lk_luma(c0.rgb);
+    let nb_mean_luma = select(l0_raw, nb_luma_sum / nb_luma_count, nb_luma_count > 0.0);
+    let luma_cap = max(nb_mean_luma * 3.5, 0.5);
+    let c0_scale = select(1.0, luma_cap / max(l0_raw, 1e-6), l0_raw > luma_cap);
+    let c0_clamped = vec4<f32>(c0.rgb * c0_scale, c0.a);
+    nb_col[4] = c0_clamped;
+
+    let l0 = min(l0_raw, luma_cap);
+    let luma_sigma = max(0.35 * l0, 0.05);
+
+    var sum_rgb = vec3<f32>(0.0);
+    var sum_a = 0.0;
+    var w_sum = 0.0;
+    for (var i = 0; i < 9; i = i + 1) {
+        let wg = nb_w_geom[i];
+        if (wg <= 0.0) {
+            continue;
+        }
+        let cq = nb_col[i];
+        let lq = lk_luma(cq.rgb);
+        let w_luma = exp(-abs(lq - l0) / luma_sigma);
+        let w = wg * w_luma;
+        sum_rgb = sum_rgb + cq.rgb * w;
+        sum_a = sum_a + cq.a * w;
+        w_sum = w_sum + w;
+    }
+
+    var out_val = select(c0_clamped, vec4<f32>(sum_rgb / w_sum, sum_a / w_sum), w_sum > 1e-6);
+    let out_luma = lk_luma(out_val.rgb);
+    if (out_luma > luma_cap) {
+        out_val = vec4<f32>(out_val.rgb * (luma_cap / max(out_luma, 1e-6)), out_val.a);
+    }
     textureStore(rdi_rad_out, hp, out_val);
 }

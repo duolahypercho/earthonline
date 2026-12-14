@@ -5,18 +5,20 @@
 //! BART doorway spill lights, and up to 32 moving vehicle headlights/taillights
 //! in physical candela units):
 //!
-//! 1. `restir_initial`: Weighted Reservoir Sampling (`M_init = 8` stochastic candidates
-//!    per half-res pixel) + 1 hardware ray query (`rayQueryInitialize`/`rayQueryProceed`)
-//!    against `rt_acc` with normal-offset + distance-adaptive slope bias to prevent
-//!    light leaking through thin walls, doors, and ceilings.
+//! 1. `restir_initial`: Workgroup-shared 8x8 tile AABB light culling (`var<workgroup>`, up to
+//!    64 lights/tile): exact RIS over every overlapping light when `tile_count <= 16`,
+//!    `M = 16` tile-culled RIS when `17..=64`, clamped fallback on overflow, + 1 hardware
+//!    ray query (`rayQueryInitialize`/`rayQueryProceed`) against `rt_acc` with normal-offset
+//!    + distance-adaptive slope bias to prevent light leaking through thin walls, doors, and
+//!    ceilings.
 //! 2. `restir_temporal`: Temporal reservoir reuse via `prev_vp` reprojection,
 //!    disocclusion rejection (`rel_depth > 0.05` or `dot(n, prev_n) < 0.85`),
 //!    history clamp `M <= 20`, and unbiased 2-domain MIS weighting.
 //! 3. `restir_spatial`: Spatial reservoir reuse across 3 R2 low-discrepancy disk
 //!    neighbors (`radius = 12..16 px`) with depth/normal edge rejection and
 //!    final shadowed diffuse irradiance (`Rgba16Float`, `a = confidence`).
-//! 4. `restir_bilateral`: Fast 3x3 edge-preserving bilateral filter smoothing
-//!    residual 1-spp noise while keeping crisp shadow boundaries.
+//! 4. `restir_bilateral`: Fast 3x3 edge-preserving bilateral filter with a 3x3 neighborhood
+//!    firefly clamp smoothing residual 1-spp noise while keeping crisp shadow boundaries.
 //!
 //! Reuses `RtScene`'s `@group(0)` (`look`, `rt_acc`, `rt_local_lights`, `rt_local_count`)
 //! with zero extra light-buffer VRAM duplication.
@@ -38,6 +40,14 @@ pub const DEPTH_REL_TOL: f32 = 0.05;
 pub const NORMAL_DOT_MIN: f32 = 0.85;
 /// Base outward normal offset (m) for thin-wall anti-light-leak visibility rays.
 pub const NORMAL_BIAS_M: f32 = 0.025;
+/// Maximum culled lights stored per 8x8 workgroup tile in `restir_initial`.
+pub const TILE_MAX_LIGHTS: u32 = 64;
+/// Exact-enumeration threshold per 8x8 tile: evaluate every light when `tile_count <= 16`.
+pub const TILE_EXACT_MAX: u32 = 16;
+/// Stochastic candidate draws per pixel when `tile_count > 16`.
+pub const TILE_STOCHASTIC_M: u32 = 16;
+/// Safety clamp on `W` in the rare `tile_count > 64` overflow fallback.
+pub const OVERFLOW_W_CLAMP: f32 = 24.0;
 /// Sentinel index for an empty reservoir.
 pub const INVALID_LIGHT: u32 = u32::MAX;
 
@@ -586,6 +596,90 @@ pub fn cpu_ris_sample(p_hats: &[f32], m_init: u32, rng_state: &mut u64) -> DiRes
     res
 }
 
+/// CPU mirror of `restir_di.wgsl::restir_initial` workgroup tile-culled RIS sampling.
+///
+/// `all_p_hats` holds target PDFs for every light in the city-wide list (`0..n_lights`);
+/// `tile_lights` holds the indices of lights whose bounding sphere overlaps the 8x8 tile AABB.
+pub fn cpu_tile_culled_ris_sample(
+    all_p_hats: &[f32],
+    tile_lights: &[usize],
+    rng_state: &mut u64,
+) -> DiReservoir {
+    let n_lights = all_p_hats.len();
+    let tile_count = tile_lights.len();
+    if n_lights == 0 || tile_count == 0 {
+        return DiReservoir::default();
+    }
+    let next_u64 = |s: &mut u64| -> u64 {
+        *s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        *s
+    };
+    let mut res = DiReservoir::default();
+    let w_norm_denom: f32;
+    let clamp_w: bool;
+
+    if tile_count <= TILE_EXACT_MAX as usize {
+        for &cand_idx in tile_lights {
+            let p_hat = all_p_hats[cand_idx].max(0.0);
+            res.weight_sum += p_hat;
+            let u = ((next_u64(rng_state) >> 40) as f32) * (1.0 / 16777216.0);
+            if p_hat > 0.0 && u * res.weight_sum < p_hat {
+                res.light_idx = cand_idx as u32;
+                res.p_hat = p_hat;
+            }
+        }
+        res.m = M_INIT;
+        w_norm_denom = 1.0;
+        clamp_w = false;
+    } else if tile_count <= TILE_MAX_LIGHTS as usize {
+        let m_draws = TILE_STOCHASTIC_M;
+        let inv_source_pdf = tile_count as f32;
+        for _ in 0..m_draws {
+            let cand_idx = tile_lights[(next_u64(rng_state) >> 32) as usize % tile_count];
+            let p_hat = all_p_hats[cand_idx].max(0.0);
+            let w_i = p_hat * inv_source_pdf;
+            res.weight_sum += w_i;
+            let u = ((next_u64(rng_state) >> 40) as f32) * (1.0 / 16777216.0);
+            if w_i > 0.0 && u * res.weight_sum < w_i {
+                res.light_idx = cand_idx as u32;
+                res.p_hat = p_hat;
+            }
+        }
+        res.m = M_INIT;
+        w_norm_denom = m_draws as f32;
+        clamp_w = false;
+    } else {
+        let m_draws = TILE_STOCHASTIC_M;
+        let inv_source_pdf = n_lights as f32;
+        for _ in 0..m_draws {
+            let cand_idx = (next_u64(rng_state) >> 32) as usize % n_lights;
+            let p_hat = all_p_hats[cand_idx].max(0.0);
+            let w_i = p_hat * inv_source_pdf;
+            res.weight_sum += w_i;
+            let u = ((next_u64(rng_state) >> 40) as f32) * (1.0 / 16777216.0);
+            if w_i > 0.0 && u * res.weight_sum < w_i {
+                res.light_idx = cand_idx as u32;
+                res.p_hat = p_hat;
+            }
+        }
+        res.m = M_INIT;
+        w_norm_denom = m_draws as f32;
+        clamp_w = true;
+    }
+
+    if res.light_idx != INVALID_LIGHT && res.p_hat > 1e-8 && res.m > 0 {
+        let mut w_val = res.weight_sum / (w_norm_denom * res.p_hat);
+        if clamp_w {
+            w_val = w_val.min(OVERFLOW_W_CLAMP);
+        }
+        res.w = w_val;
+    } else {
+        res.w = 0.0;
+        res.weight_sum = 0.0;
+    }
+    res
+}
+
 /// CPU mirror of temporal reservoir MIS merge with `M <= MAX_TEMPORAL_M` clamping.
 pub fn cpu_temporal_merge(
     cur: DiReservoir,
@@ -690,13 +784,17 @@ mod tests {
                     lang_version: (2, 4),
                     ..Default::default()
                 };
-                wgpu::naga::back::msl::write_string(
+                let (msl, _) = wgpu::naga::back::msl::write_string(
                     &module,
                     &info,
                     &opts,
                     &wgpu::naga::back::msl::PipelineOptions::default(),
                 )
                 .unwrap_or_else(|e| panic!("{name}: Metal MSL translation failed: {e:?}"));
+                assert!(
+                    msl.contains("threadgroup_barrier") && msl.contains("rdi_tile_lights"),
+                    "{name}: expected workgroup-shared tile culling in Metal 2.4 MSL output"
+                );
             }
             let _ = info;
         }
@@ -798,6 +896,88 @@ mod tests {
             let origin_front = cpu_shadow_origin(receiver, n, to_front / dist_front, view_dist, dist_front);
             assert!(origin_front.x > receiver.x, "origin must lift off receiver to avoid self-intersection");
             assert!(origin_front.x < light_front.x, "origin must not overshoot front light");
+        }
+    }
+
+    #[test]
+    fn tile_culled_ris_eliminates_outdoor_firefly_variance_and_handles_overflow() {
+        // Outdoor night scenario (like Geary Underpass / Kerouac Alley):
+        // 1024 city-wide lights, only 4 within range of this 8x8 tile.
+        let mut all_p_hats = vec![0.0f32; 1024];
+        all_p_hats[17] = 12.0;
+        all_p_hats[104] = 3.5;
+        all_p_hats[512] = 1.2;
+        all_p_hats[889] = 0.3;
+        let tile_sparse = vec![17usize, 104, 512, 889];
+        let exact_sparse: f64 = tile_sparse.iter().map(|&i| all_p_hats[i] as f64).sum();
+
+        let trials = 10_000usize;
+        let mut rng_naive = 0x1111_2222_3333_4444u64;
+        let mut rng_tile = 0x1111_2222_3333_4444u64;
+        let mut naive_sq_err = 0.0f64;
+        let mut naive_max_spike = 0.0f64;
+        let mut tile_max_err = 0.0f64;
+
+        for _ in 0..trials {
+            let r_naive = cpu_ris_sample(&all_p_hats, M_INIT, &mut rng_naive);
+            let est_naive = if r_naive.light_idx != INVALID_LIGHT {
+                all_p_hats[r_naive.light_idx as usize] as f64 * r_naive.w as f64
+            } else {
+                0.0
+            };
+            naive_sq_err += (est_naive - exact_sparse).powi(2);
+            naive_max_spike = naive_max_spike.max(est_naive);
+
+            let r_tile = cpu_tile_culled_ris_sample(&all_p_hats, &tile_sparse, &mut rng_tile);
+            assert_ne!(r_tile.light_idx, INVALID_LIGHT, "exact tile RIS must never miss active tile lights");
+            let est_tile = all_p_hats[r_tile.light_idx as usize] as f64 * r_tile.w as f64;
+            tile_max_err = tile_max_err.max((est_tile - exact_sparse).abs());
+        }
+        let naive_rms = (naive_sq_err / trials as f64).sqrt();
+        assert!(
+            naive_max_spike > exact_sparse * 20.0 && naive_rms > exact_sparse * 2.0,
+            "sanity check: naive uniform RIS over 1024 lights produces huge fireflies (max={naive_max_spike:.1}, rms={naive_rms:.1})"
+        );
+        assert!(
+            tile_max_err < 1e-4,
+            "exact tile RIS (<=16 lights) must have zero luminance variance: max_err={tile_max_err}"
+        );
+
+        // Dense tile (40 overlapping lights out of 1024): M = 16 stochastic draws from tile list.
+        let mut dense_p_hats = vec![0.0f32; 1024];
+        let tile_dense: Vec<usize> = (0..40).map(|k| k * 23).collect();
+        for (k, &idx) in tile_dense.iter().enumerate() {
+            dense_p_hats[idx] = if k < 4 { 10.0 } else if k < 16 { 2.5 } else { 0.4 };
+        }
+        let exact_dense: f64 = tile_dense.iter().map(|&i| dense_p_hats[i] as f64).sum();
+        let mut dense_sum = 0.0f64;
+        let dense_trials = 40_000usize;
+        for _ in 0..dense_trials {
+            let r = cpu_tile_culled_ris_sample(&dense_p_hats, &tile_dense, &mut rng_tile);
+            if r.light_idx != INVALID_LIGHT {
+                dense_sum += dense_p_hats[r.light_idx as usize] as f64 * r.w as f64;
+            }
+        }
+        let dense_mean = dense_sum / dense_trials as f64;
+        let dense_rel_err = (dense_mean - exact_dense).abs() / exact_dense;
+        assert!(
+            dense_rel_err < 0.02,
+            "dense tile RIS (17..64 lights) biased: mean={dense_mean:.4}, exact={exact_dense:.4}, rel_err={dense_rel_err:.4}"
+        );
+
+        // Rare overflow (>64 lights overlapping one tile): fallback clamps W <= 24.0.
+        let mut overflow_p_hats = vec![0.0f32; 1024];
+        let tile_overflow: Vec<usize> = (0..80).collect();
+        for &idx in &tile_overflow {
+            overflow_p_hats[idx] = 1.0;
+        }
+        for _ in 0..2_000 {
+            let r = cpu_tile_culled_ris_sample(&overflow_p_hats, &tile_overflow, &mut rng_tile);
+            assert!(
+                r.w <= OVERFLOW_W_CLAMP + 1e-6,
+                "overflow fallback must clamp W <= {OVERFLOW_W_CLAMP}, got {}",
+                r.w
+            );
         }
     }
 
