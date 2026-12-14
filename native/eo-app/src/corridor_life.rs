@@ -43,6 +43,22 @@ const RUSSIAN_HILL_RADIUS_M: f64 = 380.0;
 const FILBERT_STEPS_CENTER_RAW: [f64; 2] = [1325.0, -2655.0];
 const FILBERT_STEPS_RADIUS_M: f64 = 290.0;
 
+// Citywide signature SF neighborhood corridors (strictly clear of Folsom/Castro/Geary bench paths).
+const VALENCIA_CENTER_RAW: [f64; 2] = [-185.0, 1890.0];
+const VALENCIA_RADIUS_M: f64 = 220.0;
+
+const ALAMO_SQUARE_CENTER_RAW: [f64; 2] = [-1290.0, 175.0];
+const ALAMO_SQUARE_RADIUS_M: f64 = 250.0;
+
+const NORTH_BEACH_CENTER_RAW: [f64; 2] = [825.0, -2495.0];
+const NORTH_BEACH_RADIUS_M: f64 = 230.0;
+
+const NOB_HILL_CENTER_RAW: [f64; 2] = [620.0, -1515.0];
+const NOB_HILL_RADIUS_M: f64 = 220.0;
+
+const UNION_SQUARE_CENTER_RAW: [f64; 2] = [1055.0, -1085.0];
+const UNION_SQUARE_RADIUS_M: f64 = 210.0;
+
 /// Never place a corridor person inside the camera near plane.
 const EYE_CLEAR_M: f64 = 1.85;
 /// Minimum horizontal spacing from any already-emitted pedestrian in `out`.
@@ -116,6 +132,36 @@ const HYDE_EAST_LOWER: &[[f64; 2]] = &[[-27.4, -2750.8], [-13.3, -2663.9]];
 const HYDE_EAST_UPPER: &[[f64; 2]] = &[[-10.9, -2646.4], [2.3, -2560.4], [4.8, -2545.4], [19.3, -2458.1]];
 const HYDE_WEST_UPPER: &[[f64; 2]] = &[[-27.2, -2645.6], [-12.8, -2560.9], [-11.5, -2542.8], [1.8, -2455.6]];
 
+/// Surveyed Valencia St / Mission sidewalks (`sf-city.json.gz` `sidewalkWays`).
+const VALENCIA_WEST: &[[f64; 2]] = &[[-201.3, 1811.3], [-197.4, 1867.9], [-193.0, 1929.2], [-191.4, 1966.4]];
+const VALENCIA_EAST: &[[f64; 2]] = &[[-183.0, 1810.0], [-182.2, 1820.2], [-175.8, 1906.0], [-170.3, 1969.9]];
+const VALENCIA_19TH: &[[f64; 2]] = &[[-190.1, 1986.6], [-273.9, 1991.3], [-301.7, 1992.9]];
+
+/// Surveyed Alamo Square / Painted Ladies perimeter sidewalks (`sf-city.json.gz` `sidewalkWays`).
+const STEINER_PARK_NORTH: &[[f64; 2]] = &[[-1225.0, 66.8], [-1211.1, 151.3]];
+const STEINER_LADIES_EAST: &[[f64; 2]] = &[[-1208.7, 63.7], [-1193.9, 147.8]];
+const STEINER_PARK_SOUTH: &[[f64; 2]] = &[[-1194.8, 253.8], [-1208.3, 167.4]];
+const ALAMO_NORTH_FULTON: &[[f64; 2]] = &[[-1225.9, 66.2], [-1352.4, 85.9]];
+const ALAMO_SOUTH_HAYES: &[[f64; 2]] = &[[-1320.9, 274.7], [-1195.5, 254.7]];
+
+/// Surveyed North Beach / Columbus Ave & Washington Square sidewalks (`sf-city.json.gz`).
+const COLUMBUS_SW: &[[f64; 2]] = &[[801.5, -2458.7], [886.1, -2385.6]];
+const COLUMBUS_NE: &[[f64; 2]] = &[[832.0, -2460.2], [896.8, -2404.0]];
+const WASH_SQ_SOUTH: &[[f64; 2]] = &[[813.2, -2478.0], [838.3, -2482.3], [858.1, -2482.9], [888.3, -2488.0]];
+const WASH_SQ_NORTH: &[[f64; 2]] = &[[873.9, -2576.2], [816.2, -2566.9], [780.1, -2561.6], [745.9, -2555.7]];
+
+/// Surveyed Nob Hill steep sidewalks (`sf-city.json.gz`: California St & Taylor St).
+const CALIFORNIA_SOUTH: &[[f64; 2]] = &[[615.3, -1520.7], [642.5, -1525.1], [672.7, -1530.2], [741.6, -1541.7]];
+const CALIFORNIA_NORTH: &[[f64; 2]] = &[[618.1, -1498.3], [745.5, -1518.5]];
+const CALIFORNIA_WEST: &[[f64; 2]] = &[[470.2, -1498.3], [567.1, -1513.7], [597.0, -1517.8]];
+const TAYLOR_HILL: &[[f64; 2]] = &[[631.9, -1411.7], [618.1, -1498.3]];
+
+/// Surveyed Downtown / Union Square sidewalks (`sf-city.json.gz`: Post, Geary, Powell, Stockton).
+const UNION_SQ_POST: &[[f64; 2]] = &[[992.0, -1130.4], [1038.5, -1138.2], [1086.8, -1146.2]];
+const UNION_SQ_GEARY: &[[f64; 2]] = &[[1113.0, -1068.4], [1053.5, -1059.8], [992.1, -1050.3]];
+const UNION_SQ_POWELL: &[[f64; 2]] = &[[957.5, -1130.2], [972.9, -1043.0]];
+const UNION_SQ_STOCKTON: &[[f64; 2]] = &[[1117.5, -1052.3], [1132.0, -963.2]];
+
 #[inline]
 fn plan(raw: [f64; 2]) -> [f64; 2] {
     eo_data::groundscale::plan(raw)
@@ -138,8 +184,8 @@ fn within(focus: [f64; 3], center_raw: [f64; 2], radius_m: f64) -> bool {
     (focus[0] - c[0]).hypot(focus[1] - c[1]) <= r
 }
 
-/// Fast O(1) check used by `AgentRuntime::pump` to skip all corridor street-life
-/// work outside the 4 SF corridors or when `--no-corridor-life` is set.
+/// Fast O(1) check used by `AgentRuntime::pump` to skip all curated neighborhood
+/// street-life work outside the 9 surveyed SF corridors or when `--no-corridor-life` is set.
 pub fn active_near(focus: [f64; 3]) -> bool {
     if !enabled() {
         return false;
@@ -148,6 +194,11 @@ pub fn active_near(focus: [f64; 3]) -> bool {
         || within(focus, MARKET_CENTER_RAW, MARKET_RADIUS_M)
         || within(focus, RUSSIAN_HILL_CENTER_RAW, RUSSIAN_HILL_RADIUS_M)
         || within(focus, FILBERT_STEPS_CENTER_RAW, FILBERT_STEPS_RADIUS_M)
+        || within(focus, VALENCIA_CENTER_RAW, VALENCIA_RADIUS_M)
+        || within(focus, ALAMO_SQUARE_CENTER_RAW, ALAMO_SQUARE_RADIUS_M)
+        || within(focus, NORTH_BEACH_CENTER_RAW, NORTH_BEACH_RADIUS_M)
+        || within(focus, NOB_HILL_CENTER_RAW, NOB_HILL_RADIUS_M)
+        || within(focus, UNION_SQUARE_CENTER_RAW, UNION_SQUARE_RADIUS_M)
 }
 
 /// Convert local Ferry Building `(u, v)` (where `u` runs NW -> SW along the west
@@ -1032,10 +1083,434 @@ fn append_filbert_steps(
     }
 }
 
-/// Append grounded, lively corridor pedestrians, handheld props, and leashed dogs
-/// for whichever of the 4 SF corridors lies within range of `focus`.
+// ------------------------------------------------------------------ Corridor 5: Valencia / Mission
+
+fn append_valencia(
+    lib: &Library,
+    ground: &Ground,
+    decks: Option<&Decks>,
+    focus: [f64; 3],
+    time_s: f64,
+    placed: &mut Vec<[f32; 2]>,
+    out: &mut Vec<GpuAgent>,
+) {
+    let casual = resolve_avatar_pool(lib, SF_CASUAL_AVATARS);
+    let joggers = resolve_avatar_pool(lib, SF_JOGGER_AVATARS);
+    let jog_easy = style_prefer_vicon(lib, &["HoldRunEasyJog", "HoldRunTempoJog"], &["Jog", "Neutral"]);
+    let walk_stroll = style_prefer_vicon(lib, &["HoldWalkStroll", "HoldWalkEveryday"], &["Neutral"]);
+    let walk_everyday = style_prefer_vicon(lib, &["HoldWalkEveryday", "HoldWalkConfident"], &["Neutral"]);
+    let walk_coffee = style_or(lib, &["CarryCoffeeRight", "HoldWalkEveryday", "Neutral"]);
+    let walk_bag = style_or(lib, &["CarryBagRight", "HoldWalkEveryday", "Neutral"]);
+    let walk_phone = style_or(lib, &["OnPhoneRight", "OnPhoneLeft", "HoldWalkEveryday", "Neutral"]);
+
+    // 1. Morning/afternoon Mission jogger on Valencia west sidewalk.
+    let (jpos, jfwd, _, jtrav, _) = ping_pong_along(VALENCIA_WEST, 2.38, time_s, 0.19, 3.0);
+    emit_walker(
+        lib, ground, decks, focus, &joggers, 0, "val-jogger-0", jpos,
+        yaw_toward(jfwd[0], jfwd[1]), 2.38, jtrav, jog_easy, None, false, CROWD_CLEAR_M, placed, out,
+    );
+
+    // 2. Everyday Valencia shoppers, coffee walkers & phone walkers on both sidewalks.
+    let walkers: [(&[[f64; 2]], f64, f64, usize, Option<HeldPropKind>); 6] = [
+        (VALENCIA_WEST, 1.24, 0.09, walk_coffee, Some(HeldPropKind::CoffeeCup)),
+        (VALENCIA_WEST, 1.30, 0.54, walk_bag, Some(HeldPropKind::GroceryBag)),
+        (VALENCIA_EAST, 1.28, 0.21, walk_phone, Some(HeldPropKind::Phone)),
+        (VALENCIA_EAST, 1.36, 0.67, walk_bag, Some(HeldPropKind::GroceryBag)),
+        (VALENCIA_EAST, 1.18, 0.86, walk_stroll, None),
+        (VALENCIA_19TH, 1.26, 0.38, walk_coffee, Some(HeldPropKind::CoffeeCup)),
+    ];
+    for (i, &(pts, speed, seed_f, st, prop)) in walkers.iter().enumerate() {
+        let (pos, fwd, _, travel, _) = ping_pong_along(pts, speed, time_s, seed_f, 3.0);
+        let key = format!("val-walk-{i}");
+        emit_walker(
+            lib, ground, decks, focus, &casual, i, &key, pos,
+            yaw_toward(fwd[0], fwd[1]), speed, travel, st, prop, false, CROWD_CLEAR_M, placed, out,
+        );
+    }
+
+    // 3. Strolling Mission couple along Valencia east sidewalk.
+    let (cc, cfwd, cright, ctrav, _) = ping_pong_along(VALENCIA_EAST, 1.14, time_s, 0.41, 4.0);
+    let cyaw = yaw_toward(cfwd[0], cfwd[1]);
+    for (si, side) in [-1.0f64, 1.0f64].into_iter().enumerate() {
+        let raw = [cc[0] + cright[0] * (side * 0.36), cc[1] + cright[1] * (side * 0.36)];
+        let (st, prop) = if si == 0 { (walk_coffee, Some(HeldPropKind::CoffeeCup)) } else { (walk_everyday, None) };
+        emit_walker(
+            lib, ground, decks, focus, &casual, 8 + si, &format!("val-couple-{si}"), raw,
+            cyaw, 1.14, ctrav, st, prop, false, 0.58, placed, out,
+        );
+    }
+
+    // 4. Local dog walker with leashed French bulldog along Valencia west sidewalk.
+    let (dpos, dfwd, dright, dtrav, _) = ping_pong_along(VALENCIA_WEST, 1.06, time_s, 0.77, 4.0);
+    let dyaw = yaw_toward(dfwd[0], dfwd[1]);
+    if let Some(owner_idx) = emit_walker(
+        lib, ground, decks, focus, &casual, 12, "val-dogwalker-0", dpos,
+        dyaw, 1.06, dtrav, walk_stroll, None, false, CROWD_CLEAR_M, placed, out,
+    ) {
+        emit_leashed_dog(lib, ground, decks, focus, owner_idx, dpos, dfwd, dright, 0.44, dyaw, 1.06, dtrav, false, out);
+    }
+
+    // 5. Crosswalk corner waiters & cafe-front chatting pairs on Valencia sidewalks.
+    let spots: [([f64; 2], [f64; 2], Family, Option<HeldPropKind>); 6] = [
+        ([-196.2, 1884.0], [-196.0, 1885.4], Family::Talk, Some(HeldPropKind::CoffeeCup)),
+        ([-196.0, 1885.4], [-196.2, 1884.0], Family::Listen, None),
+        ([-174.6, 1920.0], [-174.4, 1921.5], Family::Talk, None),
+        ([-174.4, 1921.5], [-174.6, 1920.0], Family::Listen, Some(HeldPropKind::GroceryBag)),
+        ([-181.2, 1833.0], [-197.4, 1833.0], Family::Wait, Some(HeldPropKind::CoffeeCup)),
+        ([-192.2, 1954.0], [-175.0, 1954.0], Family::PhoneBrowse, Some(HeldPropKind::Phone)),
+    ];
+    for (si, &(raw, look_raw, fam, prop)) in spots.iter().enumerate() {
+        let yaw = yaw_toward(look_raw[0] - raw[0], look_raw[1] - raw[1]);
+        emit_standing(
+            lib, ground, decks, focus, &casual, 14 + si, &format!("val-spot-{si}"), raw,
+            yaw, fam, time_s, prop, false, CROWD_CLEAR_M, placed, out,
+        );
+    }
+}
+
+// ------------------------------------------------------------------ Corridor 6: Alamo Square
+
+fn append_alamo_square(
+    lib: &Library,
+    ground: &Ground,
+    decks: Option<&Decks>,
+    focus: [f64; 3],
+    time_s: f64,
+    placed: &mut Vec<[f32; 2]>,
+    out: &mut Vec<GpuAgent>,
+) {
+    let casual = resolve_avatar_pool(lib, SF_CASUAL_AVATARS);
+    let joggers = resolve_avatar_pool(lib, SF_JOGGER_AVATARS);
+    let jog_easy = style_prefer_vicon(lib, &["HoldRunEasyJog", "HoldRunTempoJog"], &["Jog", "Neutral"]);
+    let jog_tempo = style_prefer_vicon(lib, &["HoldRunTempoJog", "HoldRunEasyJog"], &["Jog", "Neutral"]);
+    let walk_stroll = style_prefer_vicon(lib, &["HoldWalkStroll", "HoldWalkEveryday"], &["Neutral"]);
+    let walk_coffee = style_or(lib, &["CarryCoffeeRight", "HoldWalkEveryday", "Neutral"]);
+    let uphill_st = style_or(lib, &["UphillWalk", "Neutral"]);
+    let downhill_st = style_or(lib, &["DownhillWalk", "Neutral"]);
+
+    // 1. Neighborhood joggers looping Alamo Square perimeter (Steiner, Fulton, Hayes).
+    for (ji, &(pts, speed, seed_f, st)) in [
+        (STEINER_PARK_NORTH, 2.42, 0.14, jog_easy),
+        (ALAMO_SOUTH_HAYES, 2.60, 0.62, jog_tempo),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let (pos, fwd, _, travel, _) = ping_pong_along(pts, speed, time_s, seed_f, 3.0);
+        emit_walker(
+            lib, ground, decks, focus, &joggers, ji, &format!("alamo-jog-{ji}"), pos,
+            yaw_toward(fwd[0], fwd[1]), speed, travel, st, None, false, CROWD_CLEAR_M, placed, out,
+        );
+    }
+
+    // 2. Slope-adapted walkers along Alamo Square hill streets (Steiner & Hayes/Fulton).
+    let hill_paths: [(&[[f64; 2]], f64, f64, Option<HeldPropKind>, bool); 5] = [
+        (STEINER_PARK_NORTH, 1.20, 0.35, Some(HeldPropKind::CoffeeCup), false),
+        (STEINER_LADIES_EAST, 1.26, 0.72, None, false),
+        (STEINER_PARK_SOUTH, 1.12, 0.28, None, true), // dog walker along Alamo Square park!
+        (ALAMO_NORTH_FULTON, 1.24, 0.48, Some(HeldPropKind::GroceryBag), false),
+        (ALAMO_SOUTH_HAYES, 1.16, 0.84, Some(HeldPropKind::CoffeeCup), true),
+    ];
+    for (hi, &(pts, base_speed, seed_f, prop, with_dog)) in hill_paths.iter().enumerate() {
+        let total = polyline_len(pts).max(1.0);
+        let [x0, z0] = plan(*pts.first().unwrap());
+        let [x1, z1] = plan(*pts.last().unwrap());
+        let avg_grade = ((surface_y(ground, decks, x1, z1, false) - surface_y(ground, decks, x0, z0, false)) / total) as f32;
+        let (pos, fwd, right, travel, cur_speed, _) = asymmetric_ping_pong_along(
+            pts,
+            base_speed * slope_pace_factor(avg_grade) as f64,
+            base_speed * slope_pace_factor(-avg_grade) as f64,
+            time_s,
+            seed_f,
+            3.5,
+        );
+        let [wx, wz] = plan(pos);
+        let local_grade = ((surface_y(ground, decks, wx + 0.75 * fwd[0], wz + 0.75 * fwd[1], false)
+            - surface_y(ground, decks, wx - 0.75 * fwd[0], wz - 0.75 * fwd[1], false))
+            / 1.50) as f32;
+        let st = if local_grade >= 0.08 {
+            uphill_st
+        } else if local_grade <= -0.08 {
+            downhill_st
+        } else if prop == Some(HeldPropKind::CoffeeCup) {
+            walk_coffee
+        } else {
+            walk_stroll
+        };
+        let yaw = yaw_toward(fwd[0], fwd[1]);
+        if let Some(owner_idx) = emit_walker(
+            lib, ground, decks, focus, &casual, hi, &format!("alamo-walk-{hi}"), pos,
+            yaw, cur_speed, travel, st, prop, false, CROWD_CLEAR_M, placed, out,
+        ) {
+            if with_dog {
+                emit_leashed_dog(lib, ground, decks, focus, owner_idx, pos, fwd, right, 0.46, yaw, cur_speed, travel, false, out);
+            }
+        }
+    }
+
+    // 3. Sightseers & locals along Steiner St photographing the Painted Ladies & chatting.
+    let ladies_view = [-1175.0, 140.0];
+    let spots: [([f64; 2], [f64; 2], Family, Option<HeldPropKind>); 6] = [
+        ([-1219.5, 100.0], ladies_view, Family::Photo, Some(HeldPropKind::Phone)),
+        ([-1218.2, 108.0], ladies_view, Family::Point, None),
+        ([-1202.2, 206.0], ladies_view, Family::Photo, Some(HeldPropKind::Phone)),
+        ([-1201.4, 211.0], [-1202.2, 206.0], Family::Talk, Some(HeldPropKind::CoffeeCup)),
+        ([-1260.0, 265.0], [-1258.5, 264.8], Family::Talk, None),
+        ([-1258.5, 264.8], [-1260.0, 265.0], Family::Listen, Some(HeldPropKind::CoffeeCup)),
+    ];
+    for (si, &(raw, look_raw, fam, prop)) in spots.iter().enumerate() {
+        let yaw = yaw_toward(look_raw[0] - raw[0], look_raw[1] - raw[1]);
+        emit_standing(
+            lib, ground, decks, focus, &casual, 10 + si, &format!("alamo-spot-{si}"), raw,
+            yaw, fam, time_s, prop, false, CROWD_CLEAR_M, placed, out,
+        );
+    }
+}
+
+// ------------------------------------------------------------------ Corridor 7: North Beach / Columbus
+
+fn append_north_beach(
+    lib: &Library,
+    ground: &Ground,
+    decks: Option<&Decks>,
+    focus: [f64; 3],
+    time_s: f64,
+    placed: &mut Vec<[f32; 2]>,
+    out: &mut Vec<GpuAgent>,
+) {
+    let casual = resolve_avatar_pool(lib, SF_CASUAL_AVATARS);
+    let joggers = resolve_avatar_pool(lib, SF_JOGGER_AVATARS);
+    let jog_easy = style_prefer_vicon(lib, &["HoldRunEasyJog", "HoldRunTempoJog"], &["Jog", "Neutral"]);
+    let walk_stroll = style_prefer_vicon(lib, &["HoldWalkStroll", "HoldWalkEveryday"], &["Neutral"]);
+    let walk_everyday = style_prefer_vicon(lib, &["HoldWalkEveryday", "HoldWalkConfident"], &["Neutral"]);
+    let walk_coffee = style_or(lib, &["CarryCoffeeRight", "HoldWalkEveryday", "Neutral"]);
+    let walk_bag = style_or(lib, &["CarryBagRight", "HoldWalkEveryday", "Neutral"]);
+    let walk_phone = style_or(lib, &["OnPhoneRight", "OnPhoneLeft", "HoldWalkEveryday", "Neutral"]);
+
+    // 1. Morning jogger along Washington Square perimeter.
+    let (jpos, jfwd, _, jtrav, _) = ping_pong_along(WASH_SQ_NORTH, 2.40, time_s, 0.25, 3.0);
+    emit_walker(
+        lib, ground, decks, focus, &joggers, 2, "nb-jogger-0", jpos,
+        yaw_toward(jfwd[0], jfwd[1]), 2.40, jtrav, jog_easy, None, false, CROWD_CLEAR_M, placed, out,
+    );
+
+    // 2. Columbus Ave espresso/bakery strollers & neighborhood shoppers.
+    let specs: [(&[[f64; 2]], f64, f64, usize, Option<HeldPropKind>); 5] = [
+        (COLUMBUS_SW, 1.24, 0.12, walk_coffee, Some(HeldPropKind::CoffeeCup)),
+        (COLUMBUS_SW, 1.32, 0.58, walk_bag, Some(HeldPropKind::GroceryBag)),
+        (COLUMBUS_NE, 1.28, 0.34, walk_phone, Some(HeldPropKind::Phone)),
+        (COLUMBUS_NE, 1.20, 0.78, walk_everyday, None),
+        (WASH_SQ_SOUTH, 1.18, 0.44, walk_coffee, Some(HeldPropKind::CoffeeCup)),
+    ];
+    for (i, &(pts, speed, seed_f, st, prop)) in specs.iter().enumerate() {
+        let (pos, fwd, _, travel, _) = ping_pong_along(pts, speed, time_s, seed_f, 3.0);
+        emit_walker(
+            lib, ground, decks, focus, &casual, i, &format!("nb-walk-{i}"), pos,
+            yaw_toward(fwd[0], fwd[1]), speed, travel, st, prop, false, CROWD_CLEAR_M, placed, out,
+        );
+    }
+
+    // 3. Strolling couple & dog walker along Washington Square south promenade.
+    let (cc, cfwd, cright, ctrav, _) = ping_pong_along(WASH_SQ_SOUTH, 1.10, time_s, 0.16, 3.5);
+    let cyaw = yaw_toward(cfwd[0], cfwd[1]);
+    for (si, side) in [-1.0f64, 1.0f64].into_iter().enumerate() {
+        let raw = [cc[0] + cright[0] * (side * 0.36), cc[1] + cright[1] * (side * 0.36)];
+        emit_walker(
+            lib, ground, decks, focus, &casual, 7 + si, &format!("nb-couple-{si}"), raw,
+            cyaw, 1.10, ctrav, if si == 0 { walk_coffee } else { walk_stroll },
+            if si == 0 { Some(HeldPropKind::CoffeeCup) } else { None }, false, 0.58, placed, out,
+        );
+    }
+    let (dpos, dfwd, dright, dtrav, _) = ping_pong_along(WASH_SQ_NORTH, 1.04, time_s, 0.68, 3.5);
+    let dyaw = yaw_toward(dfwd[0], dfwd[1]);
+    if let Some(owner_idx) = emit_walker(
+        lib, ground, decks, focus, &casual, 10, "nb-dogwalker-0", dpos,
+        dyaw, 1.04, dtrav, walk_stroll, None, false, CROWD_CLEAR_M, placed, out,
+    ) {
+        emit_leashed_dog(lib, ground, decks, focus, owner_idx, dpos, dfwd, dright, 0.44, dyaw, 1.04, dtrav, false, out);
+    }
+
+    // 4. Locals chatting & crosswalk waiters along Columbus Ave & Washington Square.
+    let spots: [([f64; 2], [f64; 2], Family, Option<HeldPropKind>); 6] = [
+        ([844.0, -2422.0], [845.1, -2421.0], Family::Talk, Some(HeldPropKind::CoffeeCup)),
+        ([845.1, -2421.0], [844.0, -2422.0], Family::Listen, None),
+        ([862.0, -2434.0], [840.0, -2422.0], Family::Wait, Some(HeldPropKind::Phone)),
+        ([838.3, -2482.3], [830.0, -2520.0], Family::Photo, Some(HeldPropKind::Phone)),
+        ([858.1, -2482.9], [859.6, -2483.2], Family::Talk, None),
+        ([859.6, -2483.2], [858.1, -2482.9], Family::Listen, Some(HeldPropKind::CoffeeCup)),
+    ];
+    for (si, &(raw, look_raw, fam, prop)) in spots.iter().enumerate() {
+        let yaw = yaw_toward(look_raw[0] - raw[0], look_raw[1] - raw[1]);
+        emit_standing(
+            lib, ground, decks, focus, &casual, 12 + si, &format!("nb-spot-{si}"), raw,
+            yaw, fam, time_s, prop, false, CROWD_CLEAR_M, placed, out,
+        );
+    }
+}
+
+// ------------------------------------------------------------------ Corridor 8: Nob Hill
+
+fn append_nob_hill(
+    lib: &Library,
+    ground: &Ground,
+    decks: Option<&Decks>,
+    focus: [f64; 3],
+    time_s: f64,
+    placed: &mut Vec<[f32; 2]>,
+    out: &mut Vec<GpuAgent>,
+) {
+    let commuters = resolve_avatar_pool(lib, SF_COMMUTER_AVATARS);
+    let casual = resolve_avatar_pool(lib, SF_CASUAL_AVATARS);
+    let uphill_st = style_or(lib, &["UphillWalk", "Neutral"]);
+    let downhill_st = style_or(lib, &["DownhillWalk", "Neutral"]);
+    let walk_everyday = style_prefer_vicon(lib, &["HoldWalkEveryday", "HoldWalkConfident"], &["Neutral"]);
+    let walk_bag = style_or(lib, &["CarryBagRight", "HoldWalkEveryday", "Neutral"]);
+    let walk_coffee = style_or(lib, &["CarryCoffeeRight", "HoldWalkEveryday", "Neutral"]);
+
+    // Steep Nob Hill California St & Taylor St climbers/descenders with slope gait + pace!
+    let hill_specs: [(&[[f64; 2]], f64, f64, Option<HeldPropKind>, bool, bool); 8] = [
+        (CALIFORNIA_SOUTH, 1.30, 0.08, Some(HeldPropKind::Briefcase), false, true),
+        (CALIFORNIA_SOUTH, 1.24, 0.56, Some(HeldPropKind::CoffeeCup), false, true),
+        (CALIFORNIA_NORTH, 1.34, 0.22, None, false, true),
+        (CALIFORNIA_NORTH, 1.16, 0.71, None, true, false), // dog walker on Nob Hill!
+        (CALIFORNIA_WEST, 1.26, 0.15, Some(HeldPropKind::Briefcase), false, true),
+        (CALIFORNIA_WEST, 1.22, 0.64, Some(HeldPropKind::GroceryBag), false, false),
+        (TAYLOR_HILL, 1.20, 0.31, Some(HeldPropKind::CoffeeCup), false, false),
+        (TAYLOR_HILL, 1.26, 0.80, None, false, true),
+    ];
+    for (hi, &(pts, base_speed, seed_f, prop, with_dog, is_commuter)) in hill_specs.iter().enumerate() {
+        let total = polyline_len(pts).max(1.0);
+        let [x0, z0] = plan(*pts.first().unwrap());
+        let [x1, z1] = plan(*pts.last().unwrap());
+        let avg_grade = ((surface_y(ground, decks, x1, z1, false) - surface_y(ground, decks, x0, z0, false)) / total) as f32;
+        let (pos, fwd, right, travel, cur_speed, _) = asymmetric_ping_pong_along(
+            pts,
+            base_speed * slope_pace_factor(avg_grade) as f64,
+            base_speed * slope_pace_factor(-avg_grade) as f64,
+            time_s,
+            seed_f,
+            3.5,
+        );
+        let [wx, wz] = plan(pos);
+        let local_grade = ((surface_y(ground, decks, wx + 0.75 * fwd[0], wz + 0.75 * fwd[1], false)
+            - surface_y(ground, decks, wx - 0.75 * fwd[0], wz - 0.75 * fwd[1], false))
+            / 1.50) as f32;
+        let st = if local_grade >= 0.08 {
+            uphill_st
+        } else if local_grade <= -0.08 {
+            downhill_st
+        } else if prop == Some(HeldPropKind::CoffeeCup) {
+            walk_coffee
+        } else if matches!(prop, Some(HeldPropKind::Briefcase | HeldPropKind::GroceryBag)) {
+            walk_bag
+        } else {
+            walk_everyday
+        };
+        let pool = if is_commuter { &commuters } else { &casual };
+        let yaw = yaw_toward(fwd[0], fwd[1]);
+        if let Some(owner_idx) = emit_walker(
+            lib, ground, decks, focus, pool, hi, &format!("nob-hill-{hi}"), pos,
+            yaw, cur_speed, travel, st, prop, false, CROWD_CLEAR_M, placed, out,
+        ) {
+            if with_dog {
+                emit_leashed_dog(lib, ground, decks, focus, owner_idx, pos, fwd, right, 0.42, yaw, cur_speed, travel, false, out);
+            }
+        }
+    }
+
+    // Neighbors chatting, crosswalk waiters, and cable-car crest photographers on California St.
+    let spots: [([f64; 2], [f64; 2], Family, Option<HeldPropKind>); 6] = [
+        ([642.5, -1525.1], [741.6, -1541.7], Family::Photo, Some(HeldPropKind::Phone)),
+        ([644.0, -1525.4], [741.6, -1541.7], Family::Point, None),
+        ([672.7, -1530.2], [674.2, -1530.5], Family::Talk, Some(HeldPropKind::CoffeeCup)),
+        ([674.2, -1530.5], [672.7, -1530.2], Family::Listen, Some(HeldPropKind::Briefcase)),
+        ([618.1, -1498.3], [615.3, -1520.7], Family::Wait, Some(HeldPropKind::Briefcase)),
+        ([567.1, -1513.7], [567.1, -1495.0], Family::PhoneBrowse, Some(HeldPropKind::Phone)),
+    ];
+    for (si, &(raw, look_raw, fam, prop)) in spots.iter().enumerate() {
+        let yaw = yaw_toward(look_raw[0] - raw[0], look_raw[1] - raw[1]);
+        emit_standing(
+            lib, ground, decks, focus, &commuters, 10 + si, &format!("nob-spot-{si}"), raw,
+            yaw, fam, time_s, prop, false, CROWD_CLEAR_M, placed, out,
+        );
+    }
+}
+
+// ------------------------------------------------------------------ Corridor 9: Downtown / Union Square
+
+fn append_union_square(
+    lib: &Library,
+    ground: &Ground,
+    decks: Option<&Decks>,
+    focus: [f64; 3],
+    time_s: f64,
+    placed: &mut Vec<[f32; 2]>,
+    out: &mut Vec<GpuAgent>,
+) {
+    let commuters = resolve_avatar_pool(lib, SF_COMMUTER_AVATARS);
+    let casual = resolve_avatar_pool(lib, SF_CASUAL_AVATARS);
+    let walk_brisk = style_prefer_vicon(lib, &["HoldWalkBrisk", "HoldWalkConfident"], &["Rushed", "Neutral"]);
+    let walk_confident = style_prefer_vicon(lib, &["HoldWalkConfident", "HoldWalkEveryday"], &["Proud", "Neutral"]);
+    let walk_everyday = style_prefer_vicon(lib, &["HoldWalkEveryday", "HoldWalkStroll"], &["Neutral"]);
+    let walk_bag = style_or(lib, &["CarryBagRight", "HoldWalkEveryday", "Neutral"]);
+    let walk_coffee = style_or(lib, &["CarryCoffeeRight", "HoldWalkEveryday", "Neutral"]);
+    let walk_phone = style_or(lib, &["OnPhoneRight", "OnPhoneLeft", "HoldWalkEveryday", "Neutral"]);
+
+    // 1. Brisk downtown commuters & Union Square shoppers on Post, Geary, Powell & Stockton.
+    let specs: [(&[[f64; 2]], f64, f64, usize, Option<HeldPropKind>, bool); 8] = [
+        (UNION_SQ_POST, 1.54, 0.09, walk_brisk, None, true),
+        (UNION_SQ_POST, 1.40, 0.52, walk_bag, Some(HeldPropKind::GroceryBag), false),
+        (UNION_SQ_GEARY, 1.48, 0.17, walk_bag, Some(HeldPropKind::Briefcase), true),
+        (UNION_SQ_GEARY, 1.34, 0.63, walk_coffee, Some(HeldPropKind::CoffeeCup), false),
+        (UNION_SQ_POWELL, 1.44, 0.25, walk_phone, Some(HeldPropKind::Phone), true),
+        (UNION_SQ_POWELL, 1.38, 0.74, walk_confident, None, true),
+        (UNION_SQ_STOCKTON, 1.50, 0.36, walk_bag, Some(HeldPropKind::Briefcase), true),
+        (UNION_SQ_STOCKTON, 1.32, 0.81, walk_coffee, Some(HeldPropKind::CoffeeCup), false),
+    ];
+    for (i, &(pts, speed, seed_f, st, prop, is_commuter)) in specs.iter().enumerate() {
+        let (pos, fwd, _, travel, _) = ping_pong_along(pts, speed, time_s, seed_f, 3.0);
+        let pool = if is_commuter { &commuters } else { &casual };
+        emit_walker(
+            lib, ground, decks, focus, pool, i, &format!("usq-walk-{i}"), pos,
+            yaw_toward(fwd[0], fwd[1]), speed, travel, st, prop, false, CROWD_CLEAR_M, placed, out,
+        );
+    }
+
+    // 2. Lunch-walk pair along Post St north side of Union Square.
+    let (cc, cfwd, cright, ctrav, _) = ping_pong_along(UNION_SQ_POST, 1.24, time_s, 0.77, 4.0);
+    let cyaw = yaw_toward(cfwd[0], cfwd[1]);
+    for (si, side) in [-1.0f64, 1.0f64].into_iter().enumerate() {
+        let raw = [cc[0] + cright[0] * (side * 0.38), cc[1] + cright[1] * (side * 0.38)];
+        emit_walker(
+            lib, ground, decks, focus, &commuters, 10 + si, &format!("usq-pair-{si}"), raw,
+            cyaw, 1.24, ctrav, if si == 0 { walk_coffee } else { walk_everyday },
+            if si == 0 { Some(HeldPropKind::CoffeeCup) } else { None }, false, 0.60, placed, out,
+        );
+    }
+
+    // 3. Crosswalk waiters, phone calls & plaza photographers around Union Square.
+    let plaza_center = [1047.0, -1100.0];
+    let spots: [([f64; 2], [f64; 2], Family, Option<HeldPropKind>); 6] = [
+        ([1038.5, -1138.2], plaza_center, Family::Photo, Some(HeldPropKind::Phone)),
+        ([1053.5, -1059.8], plaza_center, Family::Wait, Some(HeldPropKind::Briefcase)),
+        ([1051.8, -1059.5], [1053.5, -1059.8], Family::Talk, Some(HeldPropKind::CoffeeCup)),
+        ([992.1, -1050.3], [972.9, -1043.0], Family::Wait, Some(HeldPropKind::GroceryBag)),
+        ([1117.5, -1052.3], [1113.0, -1068.4], Family::Call, Some(HeldPropKind::Phone)),
+        ([1086.8, -1146.2], plaza_center, Family::PhoneBrowse, Some(HeldPropKind::Phone)),
+    ];
+    for (si, &(raw, look_raw, fam, prop)) in spots.iter().enumerate() {
+        let yaw = yaw_toward(look_raw[0] - raw[0], look_raw[1] - raw[1]);
+        emit_standing(
+            lib, ground, decks, focus, &commuters, 14 + si, &format!("usq-spot-{si}"), raw,
+            yaw, fam, time_s, prop, false, CROWD_CLEAR_M, placed, out,
+        );
+    }
+}
+
+/// Append grounded, lively neighborhood pedestrians, handheld props, and leashed dogs
+/// for whichever of the 9 surveyed SF corridors lies within range of `focus`.
 ///
-/// No-op when `--no-corridor-life` is set or when `focus` is outside all 4 corridors.
+/// No-op when `--no-corridor-life` is set or when `focus` is outside all 9 corridors.
 pub fn append_people(
     lib: &Library,
     ground: &Ground,
@@ -1051,7 +1526,12 @@ pub fn append_people(
     let in_mkt = within(focus, MARKET_CENTER_RAW, MARKET_RADIUS_M);
     let in_rh = within(focus, RUSSIAN_HILL_CENTER_RAW, RUSSIAN_HILL_RADIUS_M);
     let in_fs = within(focus, FILBERT_STEPS_CENTER_RAW, FILBERT_STEPS_RADIUS_M);
-    if !(in_emb || in_mkt || in_rh || in_fs) {
+    let in_val = within(focus, VALENCIA_CENTER_RAW, VALENCIA_RADIUS_M);
+    let in_alamo = within(focus, ALAMO_SQUARE_CENTER_RAW, ALAMO_SQUARE_RADIUS_M);
+    let in_nb = within(focus, NORTH_BEACH_CENTER_RAW, NORTH_BEACH_RADIUS_M);
+    let in_nob = within(focus, NOB_HILL_CENTER_RAW, NOB_HILL_RADIUS_M);
+    let in_usq = within(focus, UNION_SQUARE_CENTER_RAW, UNION_SQUARE_RADIUS_M);
+    if !(in_emb || in_mkt || in_rh || in_fs || in_val || in_alamo || in_nb || in_nob || in_usq) {
         return;
     }
 
@@ -1074,6 +1554,21 @@ pub fn append_people(
     if in_fs {
         append_filbert_steps(lib, ground, decks, focus, time_s, &mut placed, out);
     }
+    if in_val {
+        append_valencia(lib, ground, decks, focus, time_s, &mut placed, out);
+    }
+    if in_alamo {
+        append_alamo_square(lib, ground, decks, focus, time_s, &mut placed, out);
+    }
+    if in_nb {
+        append_north_beach(lib, ground, decks, focus, time_s, &mut placed, out);
+    }
+    if in_nob {
+        append_nob_hill(lib, ground, decks, focus, time_s, &mut placed, out);
+    }
+    if in_usq {
+        append_union_square(lib, ground, decks, focus, time_s, &mut placed, out);
+    }
 }
 
 #[cfg(test)]
@@ -1089,6 +1584,11 @@ mod tests {
             MARKET_CENTER_RAW,
             RUSSIAN_HILL_CENTER_RAW,
             FILBERT_STEPS_CENTER_RAW,
+            VALENCIA_CENTER_RAW,
+            ALAMO_SQUARE_CENTER_RAW,
+            NORTH_BEACH_CENTER_RAW,
+            NOB_HILL_CENTER_RAW,
+            UNION_SQUARE_CENTER_RAW,
         ] {
             let c = plan(c_raw);
             assert!(active_near([c[0], c[1], 0.0]), "should activate at {c_raw:?}");
@@ -1105,6 +1605,11 @@ mod tests {
             MARKET_CENTER_RAW,
             RUSSIAN_HILL_CENTER_RAW,
             FILBERT_STEPS_CENTER_RAW,
+            VALENCIA_CENTER_RAW,
+            ALAMO_SQUARE_CENTER_RAW,
+            NORTH_BEACH_CENTER_RAW,
+            NOB_HILL_CENTER_RAW,
+            UNION_SQUARE_CENTER_RAW,
         ] {
             let c = plan(c_raw);
             assert!(!active_near([c[0], c[1], 0.0]), "inactive when --no-corridor-life is set");
@@ -1184,6 +1689,11 @@ mod tests {
             ("market_street", MARKET_CENTER_RAW, 14usize, false),
             ("russian_hill", RUSSIAN_HILL_CENTER_RAW, 12usize, true),
             ("filbert_steps", FILBERT_STEPS_CENTER_RAW, 12usize, false),
+            ("valencia", VALENCIA_CENTER_RAW, 12usize, true),
+            ("alamo_square", ALAMO_SQUARE_CENTER_RAW, 11usize, true),
+            ("north_beach", NORTH_BEACH_CENTER_RAW, 12usize, true),
+            ("nob_hill", NOB_HILL_CENTER_RAW, 12usize, true),
+            ("union_square", UNION_SQUARE_CENTER_RAW, 12usize, false),
         ];
         for (name, center_raw, min_people, expect_dog) in corridors {
             let c = plan(center_raw);
@@ -1271,7 +1781,17 @@ mod tests {
 
         // Kill switch `--no-corridor-life` emits zero agents everywhere.
         set_enabled(false);
-        for center_raw in [EMBARCADERO_CENTER_RAW, MARKET_CENTER_RAW, RUSSIAN_HILL_CENTER_RAW, FILBERT_STEPS_CENTER_RAW] {
+        for center_raw in [
+            EMBARCADERO_CENTER_RAW,
+            MARKET_CENTER_RAW,
+            RUSSIAN_HILL_CENTER_RAW,
+            FILBERT_STEPS_CENTER_RAW,
+            VALENCIA_CENTER_RAW,
+            ALAMO_SQUARE_CENTER_RAW,
+            NORTH_BEACH_CENTER_RAW,
+            NOB_HILL_CENTER_RAW,
+            UNION_SQUARE_CENTER_RAW,
+        ] {
             let c = plan(center_raw);
             let mut out = Vec::new();
             append_people(&lib, &ground, None, [c[0], c[1], 0.0], 2.5, &mut out);

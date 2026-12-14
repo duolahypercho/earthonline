@@ -1045,6 +1045,50 @@ fn add_shade(plan: &mut Plan, edge: &Edge, s0: f64, s1: f64, o: &ShadeArgs) -> b
                     .shadow(false),
             );
         }
+        if crate::typology::detail_enabled() {
+            // Wrought-iron awning front valance hem bar & twin wall-to-front support struts
+            // (all parts stay strictly above `clearance` and within `p <= FITTING_PROJECTION_ALLOWANCE`).
+            plan.add_box(
+                &basis,
+                PartArgs::new(
+                    "canopy-rod",
+                    "metal",
+                    s0 + 0.03,
+                    s1 - 0.03,
+                    y_top - fall - valance,
+                    y_top - fall - valance + 0.022,
+                    p - 0.018,
+                    p + 0.004,
+                )
+                .edge(edge.index)
+                .shadow(false)
+                .meta(json!({ "part": "awning-hem" })),
+            );
+            let y_arm_wall = (y_top - fall - valance + 0.06).max(clearance + 0.02);
+            let y_arm_front = (y_top - fall - 0.03).max(clearance + 0.02);
+            for (sa, sb) in [(s0 + 0.045, s0 + 0.075), (s1 - 0.075, s1 - 0.045)] {
+                if sb > sa + 0.005 && sb <= edge.length {
+                    plan.add_profile(
+                        &basis,
+                        PartArgs::profile(
+                            "canopy-rod",
+                            "metal",
+                            sa,
+                            sb,
+                            vec![
+                                [0.0, y_arm_wall],
+                                [0.0, y_arm_wall + 0.032],
+                                [p - 0.02, y_arm_front + 0.028],
+                                [p - 0.02, y_arm_front],
+                            ],
+                        )
+                        .edge(edge.index)
+                        .shadow(false)
+                        .meta(json!({ "part": "awning-arm" })),
+                    );
+                }
+            }
+        }
         return true;
     }
     if o.shade == "canopy" {
@@ -1339,6 +1383,58 @@ pub fn add_with(plan: &mut Plan, frame: &Frame, spec: &J, frontages: Option<&J>)
                             .meta(json!({ "part": "riser-field", "tenancy": tenancy_index })),
                     );
                 }
+                if detail_on {
+                    // Projecting cast-stone / moulded display-window sill ledge crowning the stall riser.
+                    let sill_p = edge.allowance.min(0.082);
+                    if sill_p >= 0.045 {
+                        plan.add_box(
+                            &basis,
+                            PartArgs::new(
+                                SHOP_DETAIL_KIND,
+                                "shopPier",
+                                a.max(0.0),
+                                b.min(edge.length),
+                                riser_top - 0.012,
+                                riser_top + 0.042,
+                                -0.02,
+                                sill_p,
+                            )
+                            .edge(index)
+                            .shadow(false)
+                            .meta(json!({ "part": "stall-sill", "tenancy": tenancy_index })),
+                        );
+                    }
+                    // Divided-light historic SF storefront transom muntins across upper transom glazing.
+                    let glz_h = op.y1 - op.y0;
+                    let glz_w = op.s1 - op.s0;
+                    if glz_h >= 2.15 && glz_w >= 1.45 {
+                        let transom_h = 0.38f64.min(glz_h * 0.17);
+                        let ty0 = op.y1 - transom_h;
+                        let ty1 = op.y1 - 0.04;
+                        let count = ((glz_w / 0.68).round() as usize).clamp(2, 8);
+                        if ty1 > ty0 + 0.16 {
+                            for mi in 1..count {
+                                let ms = op.s0 + glz_w * (mi as f64 / count as f64);
+                                plan.add_box(
+                                    &basis,
+                                    PartArgs::new(
+                                        SHOP_DETAIL_KIND,
+                                        "metal",
+                                        ms - 0.016,
+                                        ms + 0.016,
+                                        ty0,
+                                        ty1,
+                                        -0.21,
+                                        -0.145,
+                                    )
+                                    .edge(index)
+                                    .shadow(false)
+                                    .meta(json!({ "part": "transom-muntin", "tenancy": tenancy_index })),
+                                );
+                            }
+                        }
+                    }
+                }
                 let mut max_room_depth = 0.0;
                 let mut depth = 1.0;
                 while depth <= 3.01 {
@@ -1362,6 +1458,88 @@ pub fn add_with(plan: &mut Plan, frame: &Frame, spec: &J, frontages: Option<&J>)
                     "text": text,
                     "basis": { "origin": basis.origin, "u": basis.u, "n": basis.n },
                 }));
+            }
+
+            // Recessed shadowed storefront entry vestibules (terrazzo/stone threshold floor slab,
+            // dark shadowed alcove ceiling lintel beam, and centered vestibule downlight housing).
+            if crate::typology::detail_enabled() {
+                let feet = crate::typology::wall_feet();
+                let thresh_foot = if feet { floor_y - crate::typology::WALL_FOOT_BELOW_FLOOR_M } else { floor_y - m::SKIRT };
+                let thresh_out = edge.allowance.min(0.045);
+                for op in &tenancy.openings {
+                    if op.type_ != "entrance" {
+                        continue;
+                    }
+                    let rec_d = plan
+                        .apertures
+                        .iter()
+                        .find(|a| a.f("edge").map(|e| e as usize) == Some(index) && a.s("id") == Some(op.id.as_str()))
+                        .and_then(|a| a.f("recess"))
+                        .unwrap_or(0.0);
+                    let ew = op.s1 - op.s0;
+                    if rec_d < 0.35 || ew < 0.85 {
+                        continue;
+                    }
+                    let ea = op.s0.max(0.0);
+                    let eb = op.s1.min(edge.length);
+                    if eb <= ea + 0.5 {
+                        continue;
+                    }
+                    plan.add_box(
+                        &basis,
+                        PartArgs::new(
+                            SHOP_DETAIL_KIND,
+                            "base",
+                            ea,
+                            eb,
+                            thresh_foot,
+                            floor_y + 0.022,
+                            -rec_d,
+                            thresh_out,
+                        )
+                        .edge(index)
+                        .receive(true)
+                        .meta(if feet {
+                            json!({ "part": "entry-vestibule-floor", "tenancy": tenancy_index, "belowFloor": true })
+                        } else {
+                            json!({ "part": "entry-vestibule-floor", "tenancy": tenancy_index })
+                        }),
+                    );
+                    plan.add_box(
+                        &basis,
+                        PartArgs::new(
+                            SHOP_DETAIL_KIND,
+                            "shopPier",
+                            ea,
+                            eb,
+                            op.y1 - 0.055,
+                            op.y1 + 0.015,
+                            -rec_d,
+                            0.02f64.min(edge.allowance),
+                        )
+                        .edge(index)
+                        .shadow(true)
+                        .meta(json!({ "part": "entry-vestibule-soffit", "tenancy": tenancy_index })),
+                    );
+                    let emid = 0.5 * (ea + eb);
+                    let wmid = -0.5 * rec_d;
+                    plan.add_box(
+                        &basis,
+                        PartArgs::new(
+                            SHOP_DETAIL_KIND,
+                            "metal",
+                            emid - 0.09,
+                            emid + 0.09,
+                            op.y1 - 0.095,
+                            op.y1 - 0.05,
+                            wmid - 0.09,
+                            wmid + 0.09,
+                        )
+                        .edge(index)
+                        .shadow(false)
+                        .meta(json!({ "part": "entry-vestibule-lamp", "tenancy": tenancy_index })),
+                    );
+                }
             }
 
             // Shade.

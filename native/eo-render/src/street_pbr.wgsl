@@ -64,8 +64,9 @@ fn sp_lean(s: ptr<function, Surface>, d: vec2<f32>) {
 }
 
 // sf:OPTICS_PBR+
-// (`--optics-pbr`) Set by `sp_pave` when the fragment uses Market Street clay herringbone brick
-// (`CC0_L_HERRINGBONE_PAVEMENT`), avoiding color heuristics that could punch through mortar joints.
+// (`--optics-pbr` / `--play-look`) Set by `sp_pave` when the fragment uses Market Street clay
+// herringbone brick (`CC0_L_HERRINGBONE_PAVEMENT`), avoiding color heuristics that could punch
+// through mortar joints.
 var<private> sp_is_herringbone_opt: bool = false;
 
 // (`--optics-pbr`) Pure, side-effect-free proximity to an adjacent vertical building facade or
@@ -129,7 +130,7 @@ fn sp_kerb_paint_wear_opt(
     granite: f32,
     fw: f32,
 ) {
-    if (face && kd >= 0.0) {
+    if (!SF_STREETSCAPE_LOOK && face && kd >= 0.0) {
         let curb_toe = 1.0 - smoothstep(0.0, 0.065, kd);
         let toe_n = st_noise(vec2<f32>(along * 3.8 + 4.1, kd * 22.0 + 1.9)) * 0.62
             + st_noise(vec2<f32>(along * 13.0, kd * 48.0 + 7.3)) * 0.38;
@@ -145,19 +146,46 @@ fn sp_kerb_paint_wear_opt(
     let alb = (*s).albedo;
     let red_chroma = clamp((alb.r - max(alb.g, alb.b) * 1.32) / max(alb.r, 0.04), 0.0, 1.0);
     let yel_chroma = clamp((min(alb.r, alb.g * 1.12) - alb.b * 1.55) / max(alb.r, 0.04), 0.0, 1.0) * (1.0 - red_chroma);
-    let paint_sig = max(red_chroma, yel_chroma);
-    let paint_w = clamp(max(cc0_p_alb.w * smoothstep(0.05, 0.25, paint_sig), smoothstep(0.18, 0.52, paint_sig)), 0.0, 1.0);
+    let blu_chroma = clamp((alb.b - max(alb.r, alb.g) * 1.28) / max(alb.b, 0.04), 0.0, 1.0) * (1.0 - red_chroma) * (1.0 - yel_chroma);
+    // White CVC 21458(c) passenger-loading paint is detected ONLY when an explicit curb-paint
+    // decal/vertex paint signal (`cc0_p_alb.w > 0.05`) lifts high-luma low-chroma paint above bare stone.
+    let wht_luma = dot(alb, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let wht_chroma = select(
+        0.0,
+        smoothstep(0.46, 0.70, wht_luma) * (1.0 - max(max(red_chroma, yel_chroma), blu_chroma)),
+        cc0_p_alb.w > 0.05,
+    );
+    let paint_sig = max(max(red_chroma, yel_chroma), max(blu_chroma, wht_chroma));
+    let paint_w = clamp(max(cc0_p_alb.w * smoothstep(0.05, 0.25, paint_sig), smoothstep(0.18, 0.52, max(max(red_chroma, yel_chroma), blu_chroma))), 0.0, 1.0);
     if (paint_w <= 0.01) {
         return;
+    }
+    // 0 = red (no stopping/bus), 1 = yellow (commercial loading), 2 = white (passenger loading), 3 = blue (disabled)
+    var zone_kind = 0u;
+    if (yel_chroma > red_chroma && yel_chroma >= blu_chroma && yel_chroma >= wht_chroma) {
+        zone_kind = 1u;
+    } else if (blu_chroma > red_chroma && blu_chroma > yel_chroma && blu_chroma >= wht_chroma) {
+        zone_kind = 3u;
+    } else if (wht_chroma > red_chroma && wht_chroma > yel_chroma && wht_chroma > blu_chroma) {
+        zone_kind = 2u;
     }
 
     let block_age = st_noise(world.xz / 7.5 + vec2<f32>(3.1, 8.7));
     let local_fade = clamp(0.32 + 0.52 * block_age + (st_noise(world.xz / 1.9 + 5.3) - 0.5) * 0.32, 0.0, 1.0);
-    // Physically weathered SF CVC 21458 traffic paint: sun-chalked iron-oxide crimson & dusty ochre
-    // yellow (replaces bright neon-saturated curb paint).
+    // Physically weathered SF CVC 21458 traffic paint: sun-chalked crimson red, dusty ochre yellow,
+    // matte chalk white, and weathered traffic cobalt blue (all linear dielectric albedo).
     let weathered_red = mix(vec3<f32>(0.215, 0.036, 0.032), vec3<f32>(0.295, 0.102, 0.088), local_fade);
     let weathered_yel = mix(vec3<f32>(0.360, 0.245, 0.042), vec3<f32>(0.425, 0.330, 0.118), local_fade);
-    let target_paint = select(weathered_red, weathered_yel, yel_chroma > red_chroma);
+    let weathered_wht = mix(vec3<f32>(0.545, 0.538, 0.515), vec3<f32>(0.420, 0.414, 0.396), local_fade);
+    let weathered_blu = mix(vec3<f32>(0.034, 0.112, 0.268), vec3<f32>(0.082, 0.175, 0.335), local_fade);
+    var target_paint = weathered_red;
+    if (zone_kind == 1u) {
+        target_paint = weathered_yel;
+    } else if (zone_kind == 2u) {
+        target_paint = weathered_wht;
+    } else if (zone_kind == 3u) {
+        target_paint = weathered_blu;
+    }
 
     let stone_m = st_noise(vec2<f32>(along * 6.5, e * 18.0) + vec2<f32>(2.1, 9.4));
     let keep_p = wx_keep(0.028, fw);
@@ -447,6 +475,101 @@ fn sp_market_brick_opt(s: ptr<function, Surface>, world: vec3<f32>, fw: f32) {
                 let rib_lean = vec2<f32>(sign(fract(d_uv.x) - 0.5), sign(fract(d_uv.y) - 0.5)) * (0.18 * rib * inside);
                 (*s).n = normalize(mix((*s).n, vec3<f32>(0.0, 1.0, 0.0), 0.80 * inside) + vec3<f32>(rib_lean.x, 0.0, rib_lean.y));
             }
+        }
+    }
+}
+
+// (`--optics-pbr` / `--play-look`) Citywide flush cast-iron SFPUC water-meter boxes & PG&E utility
+// pull-box hatches set into concrete sidewalks along the curb utility strip (`0.26..1.50 m` from
+// curb), masked cleanly off decals and building plinths.
+fn sp_concrete_utility_opt(
+    s: ptr<function, Surface>,
+    world: vec3<f32>,
+    along: f32,
+    across: f32,
+    tan: vec2<f32>,
+    nrm: vec2<f32>,
+    wall_prox: f32,
+    fw: f32,
+) {
+    if (cc0_p_alb.w >= 0.05 || wall_prox > 0.26 || across < 0.24 || across > 1.55) {
+        return;
+    }
+    let dist = length(frame.cam_pos.xyz - world);
+    let far_u = 1.0 - smoothstep(30.0, 50.0, dist);
+    if (far_u <= 0.01) {
+        return;
+    }
+    let cell_a = 11.5;
+    let ca = floor(along / cell_a);
+    let curb_xz = world.xz - nrm * across;
+    let side_id = floor(dot(curb_xz, nrm) / 4.5);
+    let hh0 = st_hash(vec2<f32>(ca, side_id) + vec2<f32>(37.9, 19.3));
+    if (hh0 >= 0.34) {
+        return;
+    }
+    let hh1 = st_hash(vec2<f32>(ca, side_id) + vec2<f32>(71.3, 53.7));
+    let hh2 = st_hash(vec2<f32>(ca, side_id) + vec2<f32>(11.9, 89.1));
+    let hh3 = st_hash(vec2<f32>(ca, side_id) + vec2<f32>(63.1, 41.3));
+    let is_vault = hh1 >= 0.56;
+    let hlen = select(0.42 + 0.08 * hh2, 0.60 + 0.14 * hh2, is_vault);
+    let hwid = select(0.28 + 0.06 * hh3, 0.38 + 0.08 * hh3, is_vault);
+    let collar_w = 0.055;
+    let x0 = mix(1.4, cell_a - hlen - 1.4, hh3);
+    let y0 = mix(0.36, 0.96, hh2);
+    let la = along - ca * cell_a;
+    let ex0 = la - x0;
+    let ex1 = (x0 + hlen) - la;
+    let ey0 = across - y0;
+    let ey1 = (y0 + hwid) - across;
+    let lid_edge = min(min(ex0, ex1), min(ey0, ey1));
+    let outer_edge = lid_edge + collar_w;
+    if (outer_edge <= -0.025 - fw) {
+        return;
+    }
+    let wet_u = select(0.0, smoothstep(0.02, 0.35, skyu.wet.x), sky_on(skyu.flags.x, SKY_WET));
+    // Precast concrete vault collar surrounding the cast-iron cover.
+    let in_outer = smoothstep(-0.003 - 0.5 * fw, 0.004 + 0.5 * fw, outer_edge) * far_u;
+    let outer_seam = wx_band(abs(outer_edge), 0.0055, fw) * far_u;
+    let in_lid = smoothstep(-0.003 - 0.5 * fw, 0.004 + 0.5 * fw, lid_edge) * far_u;
+    let rim_seam = wx_band(abs(lid_edge), 0.0050, fw) * far_u;
+    let keep_h = wx_keep(0.015, fw);
+    let collar_only = max(in_outer - in_lid, 0.0);
+    if (collar_only > 0.01) {
+        let c_grit = st_noise(world.xz * 26.0 + vec2<f32>(4.7, 9.1));
+        let collar_col = vec3<f32>(0.295, 0.292, 0.282) * (0.92 + 0.16 * c_grit) * mix(1.0, SP_CONCRETE_WET_DARKEN, wet_u);
+        (*s).albedo = mix((*s).albedo, collar_col, collar_only * 0.85);
+        (*s).rough = mix((*s).rough, mix(0.88, 0.52, wet_u), collar_only * 0.75);
+    }
+    (*s).albedo = (*s).albedo * (1.0 - 0.48 * outer_seam);
+    (*s).ao = (*s).ao * (1.0 - 0.44 * outer_seam);
+    if (in_lid > 0.01 || rim_seam > 0.01) {
+        let rim = smoothstep(0.0, 0.004 + fw, lid_edge) * (1.0 - smoothstep(0.022, 0.028 + fw, lid_edge)) * in_lid;
+        let d_uv = vec2<f32>(la + across, la - across) * 30.0;
+        let d_f = abs(fract(d_uv) - 0.5);
+        let rib = (1.0 - smoothstep(0.08, 0.19, min(d_f.x, d_f.y))) * (1.0 - rim) * keep_h;
+        let mid_x = abs(la - (x0 + hlen * 0.5));
+        let mid_y = abs(across - (y0 + hwid * 0.5));
+        let slot = (1.0 - smoothstep(0.006, 0.011 + fw, mid_x)) * (1.0 - smoothstep(0.022, 0.030 + fw, mid_y)) * keep_h * in_lid;
+        let rust_n = smoothstep(0.56, 0.84, st_noise(world.xz * 8.0 + hh2 * 13.0));
+        let base_iron = vec3<f32>(0.056, 0.060, 0.066) * (0.90 + 0.20 * st_noise(world.xz * 14.0 + 3.1));
+        let worn_top = vec3<f32>(0.102, 0.106, 0.114);
+        var iron_col = mix(base_iron, worn_top, rib * 0.72 + rim * 0.30);
+        iron_col = mix(iron_col, vec3<f32>(0.110, 0.056, 0.034), rust_n * (0.40 * rim + 0.22 * (1.0 - rib)) * (1.0 - 0.35 * wet_u));
+        iron_col = iron_col * (1.0 - 0.65 * slot) * mix(1.0, 0.90, wet_u);
+        let dry_r = mix(0.76, 0.38, rib * 0.85 + rim * 0.35);
+        let iron_r = mix(dry_r, clamp(dry_r * 0.55, 0.22, 0.46), wet_u);
+        let iron_m = mix(0.66, 0.80, rib * 0.7 + rim * 0.3) * (1.0 - 0.5 * rust_n * (1.0 - rib));
+        (*s).albedo = mix((*s).albedo, iron_col, in_lid);
+        (*s).rough = mix((*s).rough, iron_r, in_lid);
+        (*s).metal = mix((*s).metal, iron_m, in_lid);
+        (*s).ao = mix((*s).ao, mix(0.82, 1.0, rib) * (1.0 - 0.55 * slot), in_lid);
+        (*s).albedo = (*s).albedo * (1.0 - 0.58 * rim_seam);
+        (*s).ao = (*s).ao * (1.0 - 0.52 * rim_seam);
+        if (in_lid > 0.1) {
+            let rx = sign(fract(d_uv.x) - 0.5);
+            let ry = sign(fract(d_uv.y) - 0.5);
+            sp_lean(s, (tan * rx + nrm * ry) * (0.16 * rib * in_lid));
         }
     }
 }
@@ -989,7 +1112,7 @@ fn sp_gutter(s: ptr<function, Surface>, world: vec3<f32>, kd: f32, tint: vec3<f3
     let dip = SP_GUTTER_DIP_M * (1.0 - clamp(max(kd, 0.0) / ST_GUTTER_WIDTH, 0.0, 1.0)) * reach;
     let lid = select(0.0, clamp(cc0_p_alb.w, 0.0, 1.0), SF_PHOTO_TONEMAP);
 // sf:OPTICS_PBR+
-    // (`--optics-pbr`) Grounded curb-to-gutter flow-line crevice AO, 24 mm gutter-toe micro-bevel,
+    // (`--optics-pbr` / `--play-look`) Grounded curb-to-gutter flow-line crevice AO, 24 mm gutter-toe micro-bevel,
     // capillary silt/leaf-grit strictly inside the gutter crease, dried mineral tide-line rim,
     // and oily drainage apron wear approaching storm-drain grates (`lid` / `cc0_p_grate_throat`).
     {
@@ -1349,7 +1472,7 @@ fn sp_slabs(s: ptr<function, Surface>, world: vec3<f32>, rel: vec3<f32>, kd: f32
     let dj = min(min(pl.x, pitch - pl.x), min(pl.y, pitch - pl.y));
 // sf:PHOTOREAL_CITY|OPTICS_PBR+
     // Clean pale architectural SF promenade concrete in dry daylight under `--photoreal` (emb_2761 Pin 7);
-    // under both `--photoreal` and `--optics-pbr`, drive per-slab foot-traffic roughness contrast (worn
+    // under `--photoreal`, `--optics-pbr`, and `--play-look`, drive per-slab foot-traffic roughness contrast (worn
     // walk center catching grazing golden-hour light vs matte expansion joints) + deeply water-soaked
     // organic expansion joints in rain/drizzle.
     let wet_sp = select(0.0, skyu.wet.x, sky_on(skyu.flags.x, SKY_WET));
@@ -1386,10 +1509,10 @@ fn sp_slabs(s: ptr<function, Surface>, world: vec3<f32>, rel: vec3<f32>, kd: f32
         (*s).rough = min(1.0, (*s).rough + select(0.1, 0.09, SF_PHOTO_TONEMAP) * jk);
     }
 // sf:OPTICS_PBR+
-    // (`--optics-pbr`) Photoreal SF concrete sidewalks: neutralize flat yellow-beige cast, add
+    // (`--optics-pbr` / `--play-look`) Photoreal SF concrete sidewalks: neutralize flat yellow-beige cast, add
     // lot-run & per-slab concrete pour hue/roughness contrast, directional transverse broom-scoring
     // striations with NDF specular AA, gutter-edge rain/oil stains, expansion-joint dirt & sparse
-    // sheltered micro-weeds/moss, and grounded base-of-wall contact grime.
+    // sheltered micro-weeds/moss, flush utility hatches, and grounded base-of-wall contact grime.
     let opt_dist = length(frame.cam_pos.xyz - world);
     let opt_wall = sp_wall_proximity_opt(world, opt_dist);
     {
@@ -1446,8 +1569,9 @@ fn sp_slabs(s: ptr<function, Surface>, world: vec3<f32>, rel: vec3<f32>, kd: f32
             (*s).ao = (*s).ao * (1.0 - 0.18 * j_dirt - 0.28 * j_weed);
             (*s).rough = min(0.98, (*s).rough + 0.08 * j_dirt + 0.10 * j_weed);
         }
-        // 5. Grounded ambient-occlusion base-of-wall contact grime.
+        // 5. Grounded ambient-occlusion base-of-wall contact grime & flush citywide utility boxes.
         sp_apply_wall_contact_opt(s, world, opt_wall, fw);
+        sp_concrete_utility_opt(s, world, r.along, kd, tan, nrm, opt_wall, fw);
     }
 // sf:end
     if (keep <= 0.0) {
@@ -1509,7 +1633,7 @@ fn sp_slabs(s: ptr<function, Surface>, world: vec3<f32>, rel: vec3<f32>, kd: f32
     }
     crack = crack * keep;
 // sf:OPTICS_PBR+
-    // (`--optics-pbr`) Fine secondary shrinkage & settlement hairline cracks on older slabs
+    // (`--optics-pbr` / `--play-look`) Fine secondary shrinkage & settlement hairline cracks on older slabs
     // (~12% extra non-replaced slabs + subtle branching forks and grit-filled lips).
     var crack_lip = 0.0;
     if (h4 >= SP_SLAB_CRACK_SHARE && h4 < SP_SLAB_CRACK_SHARE + 0.12 && h6 <= 1.0 - SP_SLAB_NEW_SHARE) {
@@ -2592,7 +2716,7 @@ fn sw_gum(q: vec2<f32>, fw: f32, kd: f32, act: f32, clean: f32) -> vec2<f32> {
     // (an alley's kerb is no bus stop: at most a third of the cells hold a disc even where people wait)
     var dens = clamp(0.02 + 0.32 * max(patches, 0.7 * wait), 0.0, 1.0) * (1.0 - 0.75 * clean) * select(0.5, 1.0, kd >= 0.0) * select(1.0, 0.52, SF_PHOTO_TONEMAP);
 // sf:OPTICS_PBR+
-    // (`--optics-pbr`) Restore subtle clustered trodden gum specks near SF curb wait zones & busy walks.
+    // (`--optics-pbr` / `--play-look`) Restore subtle clustered trodden gum specks near SF curb wait zones & busy walks.
     if (SF_PHOTO_TONEMAP) {
         dens = clamp(dens * 1.45, 0.0, 0.42);
     }
@@ -3359,7 +3483,7 @@ fn wr_joints(s: ptr<function, Surface>, world: vec3<f32>, n_geom: vec3<f32>, al:
     (*s).ao = (*s).ao * occ;
     (*s).rough = min(1.0, (*s).rough + 0.12 * (1.0 - occ));
 // sf:OPTICS_PBR+
-    // (`--optics-pbr`) Organic packed-grit depth variation along expansion joints (kills uniform CAD lines).
+    // (`--optics-pbr` / `--play-look`) Organic packed-grit depth variation along expansion joints (kills uniform CAD lines).
     if (occ < 0.98) {
         let j_occ_inv = 1.0 - occ;
         let grit_j = st_noise(world.xz * 5.2 + vec2<f32>(3.3, 9.7)) * 0.65 + st_noise(world.xz * 19.0 + 4.1) * 0.35;
@@ -4273,14 +4397,26 @@ fn ssl_kerb(
         let paint_r = mix(0.74 + 0.08 * fade, 0.60, tire_rubber * 0.55);
         (*s).rough = mix((*s).rough, paint_r, cover);
     }
+// sf:STREETSCAPE_LOOK&OPTICS_PBR+
+    if (red_mask <= 0.02 && cc0_p_alb.w > 0.05) {
+        let along_ssl = select(world.x + world.z, uv_wp.x, has_sem);
+        let e_ssl = select(max(kd, 0.0), max(CC0_CURB_H - kd, 0.0), face);
+        let seg_l_ssl = max(CC0_SCORING_M * WR_KERB_SQUARES, 1.2);
+        let dj_ssl = abs(along_ssl - round(along_ssl / seg_l_ssl) * seg_l_ssl);
+        sp_kerb_paint_wear_opt(s, world, face, kd, along_ssl, e_ssl, dj_ssl, 0.0, granite, fw);
+    }
+// sf:STREETSCAPE_LOOK+
 
     // Curb-face bottom toe contact crevice AO & capillary silt transition into the gutter pan.
     if (face && kd >= 0.0) {
         let curb_toe = 1.0 - smoothstep(0.0, 0.060, kd);
         let toe_grit = (1.0 - smoothstep(0.0, 0.11, kd)) * (0.55 + 0.45 * st_noise(world.xz * 7.5 + 3.1));
-        (*s).albedo = (*s).albedo * mix(vec3<f32>(1.0), vec3<f32>(0.72, 0.70, 0.64), toe_grit * 0.42);
-        (*s).ao = (*s).ao * (1.0 - 0.44 * curb_toe - 0.12 * toe_grit);
-        (*s).rough = min(0.98, (*s).rough + 0.08 * toe_grit);
+        let inlet_wear = smoothstep(0.02, 0.65, cc0_p_grate_throat) * (1.0 - smoothstep(0.0, CC0_CURB_H * 0.85, kd));
+        (*s).albedo = (*s).albedo
+            * mix(vec3<f32>(1.0), vec3<f32>(0.72, 0.70, 0.64), toe_grit * 0.42)
+            * (1.0 - 0.28 * inlet_wear);
+        (*s).ao = (*s).ao * (1.0 - 0.44 * curb_toe - 0.12 * toe_grit - 0.24 * inlet_wear);
+        (*s).rough = min(0.98, (*s).rough + 0.08 * toe_grit + 0.06 * inlet_wear);
     }
 
     // Wet kerb splash darkening (`SP_KERB_WET_DARKEN = 0.72`), curb-top grazing sheen,
@@ -4723,8 +4859,9 @@ fn ssl_walk(
         let sand_m = st_noise(world.xz / 0.026 + vec2<f32>(8.1, 3.7));
         let sand_f = st_noise(world.xz / 0.011 + vec2<f32>(13.9, 6.2));
         let grain = ((broom_s - 0.5) * 0.42 + (sand_m - 0.5) * 0.34 + (sand_f - 0.5) * 0.24) * keep_b;
-        (*s).albedo = (*s).albedo * vec3<f32>(1.05, 1.035, 1.00) * (1.0 + 0.18 * grain);
-        (*s).rough = clamp((*s).rough + 0.09 * grain, 0.64, 0.98);
+        let concrete_tint = select(vec3<f32>(1.05, 1.035, 1.00), vec3<f32>(1.01, 1.005, 1.00), SF_STREET_PBR && SF_OPTICS_PBR);
+        (*s).albedo = (*s).albedo * concrete_tint * (1.0 + 0.18 * grain);
+        (*s).rough = clamp((*s).rough + 0.09 * grain, select(0.64, 0.52, SF_STREET_PBR && SF_OPTICS_PBR), 0.98);
         if (keep_b > 0.01) {
             let gxb = (st_noise(world.xz / 0.026 + vec2<f32>(8.35, 3.7)) - sand_m) * 0.55
                 + (st_noise(vec2<f32>(along * 46.0 + 0.28, across * 4.5) + vec2<f32>(4.3, 1.7)) - broom_s) * 0.45;
@@ -4873,6 +5010,16 @@ fn ssl_walk(
             sp_lean(s, -nrm * (0.20 * lip_bev));
         }
     }
+// sf:STREETSCAPE_LOOK&OPTICS_PBR+
+    if (!is_driveway && !is_stair_surf && (!SF_STREET_PBR || gl <= 0.3)) {
+        let ssl_dist = length(frame.cam_pos.xyz - world);
+        let ssl_wall = sp_wall_proximity_opt(world, ssl_dist);
+        sp_apply_wall_contact_opt(s, world, ssl_wall, fw);
+        if (!rp_laid_paver && has_frame) {
+            sp_concrete_utility_opt(s, world, along, max(across, 0.0), tan, nrm, ssl_wall, fw);
+        }
+    }
+// sf:STREETSCAPE_LOOK+
 
     // 3. Joint-anchored damp concrete darkening & rough wet broom finish (NO random mid-slab puddles).
     let wet = ssl_wet_factor();

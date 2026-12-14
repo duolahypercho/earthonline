@@ -411,6 +411,9 @@ pub const SWITCHES: &[Switch] = &[
     row("--corridor-grass", "--no-corridor-grass", C::PlayGlobals, L::Query, false, true, "eo-landmarks ground_cover::corridor_grass (lawn_blades, ground_plants, vegetation, filbert_foliage)", "corridor hillside 3D grass blades, Market Street open-parcel coastal ground cover and Filbert/Embarcadero garden understory")
         .probe(|a, r| pg(a, crate::play::PlayGlobals::corridor_grass).or(Some(eo_landmarks::ground_cover::corridor_grass_last_given(r).unwrap_or(false))))
         .calls(&["set_corridor_grass(", "corridor_grass("]),
+    row("--vlog-street-assets", "--no-vlog-street-assets", C::PlayGlobals, L::Query, false, true, "eo-props vlog_street_props::enabled (eo-props vlog_street_props, eo-render props_lib/props_lib2, eo-app props)", "citywide San Francisco street-vlog 4K hero props (Recology carts, Gamewell boxes, JCDecaux kiosks, cafe parklets, AWSS hydrants, Bigbelly bins) and shipped prop reuse")
+        .probe(|a, r| pg(a, crate::play::PlayGlobals::vlog_street_assets).or(Some(eo_props::vlog_street_props::last_given(r).unwrap_or(false))))
+        .calls(&["vlog_street_props::set_enabled(", "vlog_street_props::enabled("]),
     // (`--no-turf` is this row's group because eo-render lawn_blades.rs `enabled` reads it too)
     row("", "--no-lawn-blades", C::CommandLine, L::Leaves, true, true, "eo-render lawn_blades::enabled", "the near 3D lawn blades (drawn only with --turf)")
         .group("--no-turf"),
@@ -892,6 +895,7 @@ mod tests {
         lawn: [bool; 3],
         foliage_photoreal: bool,
         corridor_grass: bool,
+        vlog_street_assets: bool,
         tree_impostors: [bool; 2],
         survey_models: [bool; 7],
         impostor_bake: [bool; 3],
@@ -910,6 +914,7 @@ mod tests {
                 lawn: [sw::lawn_mix_enabled(), sw::lawn_kinds_enabled(), sw::lawn_photoreal_enabled()],
                 foliage_photoreal: eo_render::props_lib2::foliage_photoreal_enabled(),
                 corridor_grass: eo_landmarks::ground_cover::corridor_grass(),
+                vlog_street_assets: eo_props::vlog_street_props::enabled(),
                 tree_impostors: [ti::requested(), ti::shadows()],
                 survey_models: [sm::natural_leaves(), sm::enabled(), sm::survey_required(), sm::leaf_geometry(), sm::botanical_box(), sm::box_growth(), sm::leaf_shapes::enabled()],
                 impostor_bake: [ib::photoreal(), ib::geometry_impostors(), ib::plane_crowns()],
@@ -931,6 +936,7 @@ mod tests {
             sw::set_lawn_photoreal(self.lawn[2]);
             eo_render::props_lib2::set_foliage_photoreal(self.foliage_photoreal);
             eo_landmarks::ground_cover::set_corridor_grass(self.corridor_grass);
+            eo_props::vlog_street_props::set_enabled(self.vlog_street_assets);
             ti::set_enabled(self.tree_impostors[0]);
             ti::set_shadows(self.tree_impostors[1]);
             sm::set_natural_leaves(self.survey_models[0]);

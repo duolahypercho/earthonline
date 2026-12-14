@@ -1266,6 +1266,16 @@ fn add_stoop(
             -0.02
         };
         let first = k == 1.0;
+        let feet = first && crate::typology::wall_feet();
+        let step_y0 = if feet {
+            entry.y0 - crate::typology::WALL_FOOT_BELOW_FLOOR_M
+        } else {
+            entry.y0 + (k - 1.0) * riser - if first { 0.02 } else { 0.0 }
+        };
+        let mut sm = tag("stoop");
+        if feet {
+            set(&mut sm, "belowFloor", json!(true));
+        }
         plan.add_box(
             &entry_edge.basis,
             PartArgs::new(
@@ -1273,7 +1283,7 @@ fn add_stoop(
                 "base",
                 entry.s0 - if first { 0.04 } else { 0.0 },
                 entry.s1 + if first { 0.04 } else { 0.0 },
-                entry.y0 + (k - 1.0) * riser - if first { 0.02 } else { 0.0 },
+                step_y0,
                 entry.y0 + k * riser,
                 -recess,
                 reach,
@@ -1281,7 +1291,7 @@ fn add_stoop(
             .edge(entry_edge.index)
             .storey(0)
             .bay(entry_bay)
-            .meta(tag("stoop")),
+            .meta(sm),
         );
         k += 1.0;
     }
@@ -1310,13 +1320,23 @@ fn add_stair_porch(plan: &mut Plan, entry_edge: &Edge, entry: &OpeningRecord, en
     let head = top + door + 0.15;
     let mut k = 1.0;
     while draw_steps && k <= risers {
+        let feet = k == 1.0 && crate::typology::wall_feet();
+        let step_y0 = if feet {
+            base - crate::typology::WALL_FOOT_BELOW_FLOOR_M
+        } else {
+            base + (k - 1.0) * riser - if k == 1.0 { 0.02 } else { 0.0 }
+        };
+        let mut sm = tag("stair");
+        if feet {
+            set(&mut sm, "belowFloor", json!(true));
+        }
         plan.add_box(
             &basis,
-            PartArgs::new("stoop-step", "base", entry.s0, entry.s1, base + (k - 1.0) * riser - if k == 1.0 { 0.02 } else { 0.0 }, base + k * riser, -depth, -(k - 1.0) * tread)
+            PartArgs::new("stoop-step", "base", entry.s0, entry.s1, step_y0, base + k * riser, -depth, -(k - 1.0) * tread)
                 .edge(ei)
                 .storey(0)
                 .bay(entry_bay)
-                .meta(tag("stair")),
+                .meta(sm),
         );
         k += 1.0;
     }

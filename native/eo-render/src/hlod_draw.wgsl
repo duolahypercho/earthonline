@@ -1745,6 +1745,146 @@ fn hl_shade(in: HlOut) -> vec4<f32> {
     if (roofish || abs(n.y) >= 0.40) {
         // Keep HLOD flat & pitched roofs strictly matte and apply skyline-field canyon AO.
         s.rough = max(s.rough, 0.78);
+        if (SF_AAA_DETAIL) {
+            // (`NOW.md` #4) Far-city roof legibility (O(1) analytic, loop-free, Metal-safe):
+            // breaks flat white boxes across hills (Twin Peaks / Nob Hill / Castro / Mission / Sunset)
+            // into distinct SF roof materials (tar-gravel, terracotta, coastal slate, buff aggregate,
+            // weathered elastomeric), parapet coping lines + interior sunward parapet shadow,
+            // rooftop penthouses / skylights / HVAC blocks with O(1) directional sun shadows, and
+            // pitched-roof shingle/tile grain.
+            let fw_r = max(length(dpx.xz) + length(dpy.xz), 1e-3);
+            let sun_xz = normalize(look.key_dir.xz + vec2<f32>(1e-5, 0.0));
+            let sun_day = smoothstep(0.04, 0.30, look.key_dir.y) * (1.0 - 0.65 * clamp(look.wx.x, 0.0, 1.0));
+            let is_pitched = abs(n.y) < 0.95;
+            // On merged district blocks, break roofs into authentic ~7.6 m (25-ft) SF house lots.
+            let lot_sz = 7.62;
+            let lot_c = vec2<i32>(floor(in.world.xz / lot_sz));
+            let lot_f = fract(in.world.xz / lot_sz);
+            let lot_salt = select(0u, u32(lot_c.x * 73 + lot_c.y * 197), district && (in.flags & HL_TOWER) == 0u);
+            let rm_h = hl_h3(in.group ^ lot_salt, 11, 81u);
+            let rm_v = hl_h3(in.group ^ lot_salt, 17, 82u);
+
+            // Authentic SF roof material palette (linear dielectric albedos).
+            var roof_mat = vec3<f32>(0.145, 0.140, 0.134); // weathered dark tar-and-gravel
+            var roof_r = 0.91;
+            if (rm_h < 0.36) {
+                roof_mat = mix(vec3<f32>(0.105, 0.102, 0.098), vec3<f32>(0.175, 0.168, 0.158), rm_v);
+                roof_r = 0.92;
+            } else if (rm_h < 0.58) {
+                // Warm California terracotta / crushed clay aggregate / cedar-brown composition
+                roof_mat = mix(vec3<f32>(0.225, 0.132, 0.096), vec3<f32>(0.295, 0.188, 0.134), rm_v);
+                roof_r = 0.88;
+            } else if (rm_h < 0.78) {
+                // Cool coastal slate / dark charcoal composition shingle
+                roof_mat = mix(vec3<f32>(0.118, 0.130, 0.148), vec3<f32>(0.184, 0.194, 0.208), rm_v);
+                roof_r = 0.87;
+            } else if (rm_h < 0.92) {
+                // Buff sand-pebble built-up gravel
+                roof_mat = mix(vec3<f32>(0.255, 0.236, 0.204), vec3<f32>(0.325, 0.300, 0.260), rm_v);
+                roof_r = 0.90;
+            } else {
+                // Weathered elastomeric silver/white cap-sheet (muted, never flat glowing white)
+                roof_mat = mix(vec3<f32>(0.355, 0.362, 0.368), vec3<f32>(0.425, 0.430, 0.434), rm_v);
+                roof_r = 0.84;
+            }
+            // Pull pale/washed-out flat roofs cleanly toward authentic SF roof value while preserving
+            // aerial hue hints on already distinct roofs.
+            let roof_luma = dot(s.albedo, vec3<f32>(0.2126, 0.7152, 0.0722));
+            let mat_mix = select(0.46, mix(0.42, 0.68, smoothstep(0.24, 0.52, roof_luma)), !ff_on());
+            var r_alb = mix(s.albedo, roof_mat, mat_mix);
+            var r_rough = mix(s.rough, roof_r, 0.65);
+
+            // Multi-scale tar-membrane & gravel weathering breakup (survives out to 3.5 km).
+            let m_keep = 1.0 - smoothstep(2.4, 9.5, fw_r);
+            let patch_n = st_noise(in.world.xz / 10.5 + vec2<f32>(3.1, 7.7)) * 0.62
+                + st_noise(in.world.xz / 3.4 + vec2<f32>(9.3, 2.5)) * 0.38;
+            let tar_patch = smoothstep(0.60, 0.82, patch_n) * m_keep;
+            r_alb = r_alb * mix(0.86, 1.14, patch_n) * (1.0 - 0.20 * tar_patch);
+
+            if (is_pitched) {
+                // Pitched/gable/mansard roofs: shingle course grain & subtle ridge/valley contrast.
+                let sh_keep = 1.0 - smoothstep(0.22, 1.25, fw_r);
+                let course = hl_pulse(in.world.y / 0.36, 0.48, (abs(dpx.y) + abs(dpy.y)) / 0.36);
+                let rib_grain = (st_noise(in.world.xz * 1.4 + vec2<f32>(in.world.y * 2.2, 4.1)) - 0.5) * 0.14 * sh_keep;
+                r_alb = r_alb * (0.90 + 0.16 * course * sh_keep + rib_grain);
+                r_rough = max(r_rough, 0.84);
+            } else {
+                // Flat roofs: (a) 25-ft lot parapet coping rim + directional interior parapet shadow,
+                // (b) O(1) analytic rooftop penthouses, stair bulkheads, skylights & HVAC units with
+                // directional drop shadows cast away from `look.key_dir.xz`.
+                let lot_keep = 1.0 - smoothstep(1.1, 4.2, fw_r);
+                if (district && (in.flags & HL_TOWER) == 0u && lot_keep > 0.01) {
+                    let edge_d = min(min(lot_f.x, 1.0 - lot_f.x), min(lot_f.y, 1.0 - lot_f.y)) * lot_sz;
+                    let coping_w = (1.0 - smoothstep(0.18, 0.48 + fw_r * 0.45, edge_d)) * lot_keep;
+                    let coping_col = clamp(mix(in.color, vec3<f32>(0.42, 0.41, 0.39), 0.35), vec3<f32>(0.12), vec3<f32>(0.68));
+                    r_alb = mix(r_alb, coping_col, coping_w * 0.62);
+                    // Sunward parapet interior shadow band (~0.95 m inside roof edges facing the sun).
+                    let sx_d = select(1.0 - lot_f.x, lot_f.x, sun_xz.x > 0.0) * lot_sz;
+                    let sz_d = select(1.0 - lot_f.y, lot_f.y, sun_xz.y > 0.0) * lot_sz;
+                    let p_sh = max(
+                        (1.0 - smoothstep(0.28, 1.25 + fw_r * 0.5, sx_d)) * abs(sun_xz.x),
+                        (1.0 - smoothstep(0.28, 1.25 + fw_r * 0.5, sz_d)) * abs(sun_xz.y),
+                    ) * (1.0 - coping_w) * lot_keep;
+                    r_alb = r_alb * (1.0 - 0.30 * p_sh * (0.45 + 0.55 * sun_day));
+                    s.ao = s.ao * (1.0 - 0.22 * p_sh);
+                }
+
+                // Rooftop mechanical penthouses, stair bulkheads & skylights on 5.2 m cells (legible
+                // from Twin Peaks at 1.5-3.5 km, zero raymarch loops).
+                let u_sz = select(5.2, 7.2, (in.flags & HL_TOWER) != 0u);
+                let u_fw = fw_r / u_sz;
+                let u_keep = 1.0 - smoothstep(0.32, 1.15, u_fw);
+                if (u_keep > 0.01) {
+                    let up = in.world.xz / u_sz;
+                    let uc = vec2<i32>(floor(up));
+                    let uf = fract(up);
+                    let u_h0 = hl_h3(in.group, uc.x * 389 + uc.y * 977, 83u);
+                    let u_share = select(0.26, 0.44, (in.flags & HL_TOWER) != 0u);
+                    let has_u = u_h0 < u_share;
+                    let u_h1 = hl_h3(in.group, uc.x * 193 + uc.y * 541, 84u);
+                    let u_h2 = hl_h3(in.group, uc.x * 709 + uc.y * 131, 85u);
+                    let bx0 = 0.14 + 0.16 * u_h1;
+                    let bx1 = bx0 + 0.28 + 0.24 * u_h2;
+                    let by0 = 0.16 + 0.16 * u_h2;
+                    let by1 = by0 + 0.26 + 0.24 * u_h1;
+                    let in_u = select(
+                        0.0,
+                        smoothstep(bx0 - u_fw * 0.5, bx0 + u_fw * 0.5, uf.x)
+                            * (1.0 - smoothstep(bx1 - u_fw * 0.5, bx1 + u_fw * 0.5, uf.x))
+                            * smoothstep(by0 - u_fw * 0.5, by0 + u_fw * 0.5, uf.y)
+                            * (1.0 - smoothstep(by1 - u_fw * 0.5, by1 + u_fw * 0.5, uf.y)),
+                        has_u,
+                    ) * u_keep;
+                    // O(1) directional sun-shadow shifted away from the sun along `-sun_xz`.
+                    let sh_p = uf + sun_xz * 0.24;
+                    let sh_u = select(
+                        0.0,
+                        smoothstep(bx0 - u_fw * 0.6, bx0 + u_fw * 0.6, sh_p.x)
+                            * (1.0 - smoothstep(bx1 - u_fw * 0.6, bx1 + u_fw * 0.6, sh_p.x))
+                            * smoothstep(by0 - u_fw * 0.6, by0 + u_fw * 0.6, sh_p.y)
+                            * (1.0 - smoothstep(by1 - u_fw * 0.6, by1 + u_fw * 0.6, sh_p.y)),
+                        has_u,
+                    ) * (1.0 - in_u) * u_keep;
+                    if (sh_u > 0.01) {
+                        r_alb = r_alb * (1.0 - 0.42 * sh_u * (0.35 + 0.65 * sun_day));
+                        s.ao = s.ao * (1.0 - 0.28 * sh_u);
+                    }
+                    if (in_u > 0.01) {
+                        // Mix of pale stucco stair penthouses, oxidized HVAC boxes & dark skylight wells.
+                        let is_skylight = u_h1 > 0.72 && (in.flags & HL_TOWER) == 0u;
+                        let u_col = select(
+                            mix(vec3<f32>(0.22, 0.23, 0.24), vec3<f32>(0.44, 0.43, 0.40), step(0.45, u_h2)),
+                            vec3<f32>(0.055, 0.068, 0.084),
+                            is_skylight,
+                        );
+                        r_alb = mix(r_alb, u_col, in_u * 0.88);
+                        r_rough = mix(r_rough, select(0.74, 0.36, is_skylight), in_u);
+                    }
+                }
+            }
+            s.albedo = clamp(r_alb, vec3<f32>(0.03), vec3<f32>(0.78));
+            s.rough = clamp(r_rough, 0.34, 0.96);
+        }
         aaa_bldg_on = SF_AAA_SKYLINE_FIELD;
         aaa_glass_cov = 0.0;
     } else if (!roofish && abs(n.y) < 0.40) {
@@ -1830,18 +1970,76 @@ fn hl_shade(in: HlOut) -> vec4<f32> {
                 }
             }
 
-            // (2) Architectural podium tone break, parapet cap, base plinth soot & rain-wash weathering.
-            if (b_h > 10.0) {
+            // (2) Architectural podium tone break, parapet cap, under-cornice shadow, base plinth
+            //     soot, 25-ft SF lot separation, and distant window-band legibility (all heights
+            //     `b_h > 4.5` so low-rise SF hills read clearly from Twin Peaks, not flat white boxes).
+            if (b_h > 4.5) {
                 if (b_h > 26.0) {
                     let podium = 1.0 - smoothstep(9.0, 16.0, y_rel);
                     wall_albedo = wall_albedo * mix(vec3<f32>(1.0), vec3<f32>(0.87, 0.86, 0.84), podium * 0.65);
                 }
-                let coping = smoothstep(1.8 + fy_m, 0.4, depth_top) * step(14.0, b_h);
-                wall_albedo = mix(wall_albedo, min(wall_albedo * 1.14, vec3<f32>(0.76)), coping * 0.55);
-                let base_g = mix(0.80, 1.0, smoothstep(0.0, 6.0, y_rel));
+                let coping_w = select(0.95, 1.65, b_h > 14.0);
+                let coping = smoothstep(coping_w + fy_m, 0.28, depth_top);
+                wall_albedo = mix(wall_albedo, min(wall_albedo * 1.12, vec3<f32>(0.76)), coping * 0.50);
+                // Crisp dark cornice / eave overhang shadow right below the parapet cap on ALL buildings.
+                let eave_sh = smoothstep(0.18, 0.55, depth_top) * (1.0 - smoothstep(0.65, 1.75 + fy_m * 0.6, depth_top));
+                wall_albedo = wall_albedo * (1.0 - 0.24 * eave_sh);
+                s.ao = s.ao * (1.0 - 0.22 * eave_sh);
+                let base_h = select(3.6, 6.0, b_h > 10.0);
+                let base_g = mix(0.76, 1.0, smoothstep(0.0, base_h, y_rel));
                 let drip_n = 0.55 + 0.45 * hl_h3(gf, i32(floor(along_m / 12.0)), 51u);
-                let top_g = 1.0 - 0.14 * drip_n * smoothstep(10.0, 0.0, depth_top);
+                let top_g = 1.0 - 0.14 * drip_n * smoothstep(min(b_h * 0.45, 10.0), 0.0, depth_top);
                 wall_albedo = wall_albedo * (base_g * top_g);
+            }
+            // Break wide merged district rowhouse faces into 25-ft (~7.62 m) SF lot fronts with
+            // authentic coastal/Victorian/Edwardian paint shifts & vertical party-wall seams.
+            if (district && !is_tower) {
+                let lot_w = 7.62;
+                let lot_keep = 1.0 - smoothstep(0.45, 1.45, fx_m / lot_w);
+                if (lot_keep > 0.01) {
+                    let lot_i = i32(floor(along_m / lot_w));
+                    let lot_f = fract(along_m / lot_w);
+                    let lh1 = hl_h3(gf, lot_i, 86u);
+                    let lh2 = hl_h3(gf, lot_i, 87u);
+                    // Authentic muted SF neighborhood palette: warm ochre, sage, coastal slate,
+                    // terracotta-blush, warm sandstone, pale cream.
+                    var lot_tint = vec3<f32>(1.02, 1.00, 0.96);
+                    if (lh1 < 0.20) {
+                        lot_tint = vec3<f32>(0.90, 0.95, 0.89); // Victorian sage
+                    } else if (lh1 < 0.40) {
+                        lot_tint = vec3<f32>(1.08, 0.97, 0.86); // warm sandstone / ochre
+                    } else if (lh1 < 0.60) {
+                        lot_tint = vec3<f32>(0.88, 0.94, 1.03); // coastal blue-slate
+                    } else if (lh1 < 0.78) {
+                        lot_tint = vec3<f32>(1.06, 0.92, 0.88); // dusty rose / terracotta stucco
+                    } else {
+                        lot_tint = vec3<f32>(0.98, 0.97, 0.93); // weathered ivory
+                    }
+                    let lot_val = 0.82 + 0.30 * lh2;
+                    wall_albedo = wall_albedo * mix(vec3<f32>(1.0), lot_tint * lot_val, 0.56 * lot_keep);
+                    // Crisp vertical party-wall shadow seam between neighboring 25-ft SF houses.
+                    let seam_d = min(lot_f, 1.0 - lot_f) * lot_w;
+                    let seam_k = (1.0 - smoothstep(0.12, 0.34 + fx_m * 0.4, seam_d)) * lot_keep;
+                    wall_albedo = wall_albedo * (1.0 - 0.34 * seam_k);
+                    s.ao = s.ao * (1.0 - 0.24 * seam_k);
+                }
+            }
+            // Distant window-band & spandrel-course readability (1-3.5 km): preserve horizontal
+            // storey window-row contrast & recessed dark openings even as single bays blur under
+            // a pixel, fading smoothly before Nyquist (`fy_m / grid.y -> 1.45`) for zero shimmer.
+            if (in.glass > 0.04 && FL_GLASS) {
+                let fy_s = fy_m / max(grid.y, 2.2);
+                let band_keep = smoothstep(0.18, 0.48, max(fx_m / max(grid.x, 1.5), fy_s)) * (1.0 - smoothstep(0.85, 1.45, fy_s));
+                if (band_keep > 0.01) {
+                    let wh_b = select(0.48, 0.60, is_tower);
+                    let v_band = hl_pulse(in.world.y / grid.y - in.phase, wh_b, fy_s * 0.75);
+                    let band_cov = clamp(v_band * clamp(in.glass * 1.45, 0.22, 0.86), 0.0, 0.92);
+                    glass_cov = mix(glass_cov, max(glass_cov, band_cov), band_keep * 0.68);
+                    // Sunlit spandrel / sill course between dark recessed window bands.
+                    let spandrel = (1.0 - v_band) * band_keep;
+                    wall_albedo = wall_albedo * (1.0 + 0.08 * spandrel - 0.14 * v_band * band_keep);
+                    room_albedo = room_albedo * mix(1.0, 0.74, band_keep);
+                }
             }
             let broad_g = 0.92 + 0.16 * hl_h3(gf, i32(floor(along_m / 18.0)) * 73 + i32(floor(in.world.y / 38.0)), 52u);
             let bld_val = 0.90 + 0.22 * hl_h3(in.group, 3, 53u);

@@ -3025,6 +3025,51 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
                         s.n = bump;
                     }
                 }
+// sf:FOLIAGE_PHOTOREAL+
+                // (`--foliage-photoreal`) Non-blob shrub & hedge cores (Polo Fields tea-tree
+                // hedges, Twin Peaks coastal scrub mounds/species, neighborhood hedges): replace
+                // solid charcoal sphere shading with fine multi-frequency leaf-cluster breakup,
+                // perturbed twiggy micro-normals, porous AO floor, and backlit subsurface leaf
+                // translucency (`blade_t`). Strictly skipped on grass mats (`PR_MEADOW_MAT`),
+                // blades (`PR_BLADE_PBR`), and wildflower blooms (`m.params.x < 0.72`).
+                if ((m.flags & PR_BLADE_PBR) == 0u && m.params.x >= 0.72) {
+                    let fw_sh = length(dpx) + length(dpy);
+                    let k_fine = 1.0 - smoothstep(0.008, 0.065, fw_sh);
+                    let k_mid = 1.0 - smoothstep(0.035, 0.24, fw_sh);
+                    let k_mac = 1.0 - smoothstep(0.16, 0.85, fw_sh);
+                    let n_lf = pr_noise3(in.world * 22.0 + vec3<f32>(3.7, 9.1, 2.3));
+                    let n_cl = pr_noise3(in.world * 7.4 + vec3<f32>(11.3, 4.7, 8.9));
+                    let n_pf = pr_noise3(in.world * 2.4 + vec3<f32>(6.1, 13.7, 5.2));
+                    let leaf_grain = mix(0.5, n_lf, k_fine) * 0.44 + mix(0.5, n_cl, k_mid) * 0.36 + mix(0.5, n_pf, k_mac) * 0.20;
+                    let porous_open = smoothstep(0.24, 0.78, leaf_grain);
+                    // Rescue over-crushed baked core vertex darkness into living shaded olive foliage.
+                    let sh_lum = dot(s.albedo, vec3<f32>(0.2126, 0.7152, 0.0722));
+                    if (sh_lum < 0.056) {
+                        let lift_k = smoothstep(0.056, 0.008, sh_lum);
+                        let olive_floor = vec3<f32>(0.048, 0.068, 0.032);
+                        s.albedo = mix(s.albedo, max(s.albedo * 1.55, olive_floor), lift_k * 0.78);
+                    }
+                    let tip_hue = mix(vec3<f32>(0.78, 0.88, 0.82), vec3<f32>(1.18, 1.16, 0.78), porous_open);
+                    s.albedo = s.albedo * tip_hue * (0.76 + 0.48 * porous_open);
+                    let up_wrap = clamp(s.n.y * 0.5 + 0.5, 0.0, 1.0);
+                    s.ao = max(s.ao, 0.52) * mix(0.80, 1.04, porous_open * 0.65 + up_wrap * 0.35);
+                    s.rough = clamp(mix(0.84, 0.62, porous_open * k_mid), 0.56, 0.90);
+                    if (k_mid > 0.02) {
+                        let es = 0.022;
+                        let gx_s = pr_noise3((in.world + vec3<f32>(es, 0.0, 0.0)) * 13.5) - pr_noise3(in.world * 13.5);
+                        let gy_s = pr_noise3((in.world + vec3<f32>(0.0, es, 0.0)) * 13.5) - pr_noise3(in.world * 13.5);
+                        let gz_s = pr_noise3((in.world + vec3<f32>(0.0, 0.0, es)) * 13.5) - pr_noise3(in.world * 13.5);
+                        let g_s = vec3<f32>(gx_s, gy_s, gz_s) / es;
+                        let nb_s = normalize(s.n - (g_s - s.n * dot(g_s, s.n)) * 0.14 * k_mid);
+                        if (all(nb_s == nb_s)) {
+                            s.n = nb_s;
+                        }
+                    }
+                    // Calibrated backlit chlorophyll translucency so sunlit & backlit shrubs glow warmly.
+                    blade_t = max(s.albedo, vec3<f32>(0.028, 0.042, 0.016)) * vec3<f32>(1.10, 1.24, 0.38) * mix(0.50, 1.08, porous_open);
+                    blade_velvet = vec3<f32>(0.18, 0.24, 0.09) * (0.35 + 0.65 * porous_open);
+                }
+// sf:end
             } else {
                 // dead straw: its own colour, each patch a little lighter or darker.
                 s.albedo = in.color * (0.9 + 0.2 * f32(inst.variant & 255u) / 255.0);
@@ -3184,6 +3229,11 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
                 } else if (sb_core) {
                     s.ao = s.ao * mix(0.24, 0.68, smoothstep(-0.05, 0.42, in.local.y));
                     s.rough = mix(0.92, 0.58, sb_wet);
+// sf:FOLIAGE_PHOTOREAL+
+                    // Keep switchback hedge cores airy & backlit rather than crushed black mass.
+                    s.ao = max(s.ao, mix(0.46, 0.82, smoothstep(-0.05, 0.42, in.local.y)));
+                    blade_t = max(blade_t, max(s.albedo, vec3<f32>(0.028, 0.042, 0.016)) * vec3<f32>(1.04, 1.18, 0.36) * 0.72);
+// sf:end
                 }
                 if (sb_wet > 0.03) {
                     s.albedo = s.albedo * mix(1.0, 0.78, sb_wet);
@@ -4142,17 +4192,28 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
         }
 // sf:end
 // sf:FOLIAGE&FOLIAGE_PHOTOREAL+
-        // (`--foliage-photoreal`) Organic botanical cluster & frond vitality variation and
-        // multi-bounce AO floor so shadowed palm crowns & broadleaf interiors never crush to black.
+        // (`--foliage-photoreal`) Organic botanical cluster & frond vitality variation, fine
+        // high-frequency shrub/hedge leaf breakup, and multi-bounce AO floor so shadowed palm
+        // crowns, Polo Fields hedges, Twin Peaks scrub, and garden shrubs never crush to black.
         let fp_vit = pr_noise3(in.world * 0.52 + vec3<f32>(3.1, 1.7, 5.3));
         let fp_tip = pr_noise3(in.world * 2.2 + vec3<f32>(7.3, 2.9, 1.1));
+        let fp_shrub_h = max(in.local.y * inst.scale.y, 0.0);
+        let fp_low_shrub = (1.0 - smoothstep(1.8, 3.6, fp_shrub_h)) * select(1.0, 0.0, inst.model == PR_PALM);
+        let fp_fw = length(dpx) + length(dpy);
+        let fp_hf_k = (1.0 - smoothstep(0.012, 0.14, fp_fw)) * fp_low_shrub;
+        let fp_hf = pr_noise3(in.world * 14.5 + vec3<f32>(5.9, 2.3, 11.7));
         let fp_outer = clamp(0.45 * s.ao + 0.55 * v_exp, 0.0, 1.0);
         let fp_shoot = smoothstep(0.48, 0.92, fp_outer) * smoothstep(0.42, 0.84, fp_vit);
         let fp_dry = smoothstep(0.76, 0.95, fp_vit * 0.68 + fp_tip * 0.32);
         let fp_lum = dot(s.albedo, vec3<f32>(0.2126, 0.7152, 0.0722));
-        let fp_var = mix(vec3<f32>(0.93, 0.98, 0.92), vec3<f32>(1.09, 1.07, 0.84), fp_shoot) * (0.94 + 0.12 * fp_tip);
+        let fp_var = mix(vec3<f32>(0.93, 0.98, 0.92), vec3<f32>(1.09, 1.07, 0.84), fp_shoot)
+            * (0.94 + 0.12 * fp_tip)
+            * mix(1.0, 0.80 + 0.42 * fp_hf, fp_hf_k);
         s.albedo = mix(s.albedo * fp_var, vec3<f32>(fp_lum) * vec3<f32>(1.24, 1.08, 0.62), fp_dry * 0.18 * leaf);
-        s.ao = mix(0.34, 1.0, clamp(s.ao, 0.0, 1.0));
+        // Rescue low shrubs/hedges from `crown_h`/`root_bushes` double-AO crush while keeping
+        // deep grounded inner-canopy depth on tall street trees.
+        let fp_ao_floor = mix(0.34, 0.52, fp_low_shrub);
+        s.ao = mix(fp_ao_floor, 1.0, clamp(s.ao, 0.0, 1.0));
 // sf:end
 // sf:FOLIAGE+
         // it passes the light on its far face (in the emissive slot: look_light
@@ -4240,18 +4301,36 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
         let fp_shell = smoothstep(0.28, 0.90, s.ao * (0.45 + 0.55 * v_exp));
         let fp_back = pow(clamp(dot(-v, fp_l), 0.0, 1.0), 3.0);
         let fp_wrap = clamp((dot(-s.n, fp_l) + 0.38) / 1.38, 0.0, 1.0);
-        let fp_sss = look.key.xyz * (s.albedo * vec3<f32>(1.18, 1.24, 0.42)) * ((fp_back * 0.72 + fp_wrap * 0.26) * leaf_sh * fp_cloud * (0.30 + 0.70 * fp_shell) * tr_w / LK_PI);
+        let fp_shrub_sss = mix(1.0, 1.46, fp_low_shrub);
+        let fp_sss = look.key.xyz * (s.albedo * vec3<f32>(1.18, 1.24, 0.42)) * ((fp_back * 0.72 + fp_wrap * 0.26) * leaf_sh * fp_cloud * (0.30 + 0.70 * fp_shell) * fp_shrub_sss * tr_w / LK_PI);
         let fp_down = smoothstep(0.2, -0.8, s.n.y);
         let fp_gnd_sun = look.key.xyz * max(fp_l.y, 0.0) * fp_cloud * vec3<f32>(0.25, 0.28, 0.16);
         let fp_gnd = (look.hemi_ground.xyz * 0.92 + fp_gnd_sun) * s.albedo * (0.52 * fp_down * fp_day / LK_PI);
         let fp_deep = mix(1.0, 0.34, smoothstep(0.36, 0.92, s.ao));
-        let fp_env = look.hemi_sky.xyz * 0.46 + look.hemi_ground.xyz * 0.38 + look.ambient.xyz * 0.68 + look.key.xyz * max(fp_l.y, 0.0) * fp_cloud * 0.14;
-        let fp_mb = fp_env * (s.albedo * vec3<f32>(0.84, 1.08, 0.42)) * (0.32 * fp_deep * fp_day / LK_PI);
+        // Include physical SH sky irradiance (`lk_sh * fp_env_i`) because `--phys-sky` fades
+        // legacy `hemi_sky`/`ambient` toward zero, preventing shadowed Twin Peaks scrub from
+        // collapsing into a near-black silhouette when `leaf_sh < 0.25`.
+        let fp_env_i = sky_w2_env(mix(look.ambient.w * look.env_class.x, 1.0, lk_phys()));
+        let fp_sh_sky = max(lk_sh(vec3<f32>(0.0, 1.0, 0.0)) * fp_env_i, vec3<f32>(0.0));
+        let fp_sh_gnd = max(lk_sh(vec3<f32>(0.0, -1.0, 0.0)) * fp_env_i, vec3<f32>(0.0));
+        let fp_env = look.hemi_sky.xyz * 0.46 + look.hemi_ground.xyz * 0.38 + look.ambient.xyz * 0.68
+            + (fp_sh_sky * 0.48 + fp_sh_gnd * 0.32)
+            + look.key.xyz * max(fp_l.y, 0.0) * fp_cloud * 0.14;
+        let fp_in_sh = 1.0 - smoothstep(0.06, 0.32, leaf_sh);
+        let fp_mb = fp_env * (s.albedo * vec3<f32>(0.86, 1.10, 0.46)) * (0.32 * fp_deep * mix(1.0, 1.55, fp_low_shrub * fp_in_sh) * fp_day / LK_PI);
+        // Porous ambient coastal sky-wrap modulation on low shrubs/hedges (especially on shaded
+        // lower scrub halves `leaf_sh < 0.25`, modulated by fine leaf-cluster grain so rim bushes
+        // read as textured dark-olive foliage rather than black silhouettes).
+        let fp_sky_open = (0.44 + 0.56 * clamp(s.n.y * 0.5 + 0.5, 0.0, 1.0)) * (0.66 + 0.52 * fp_hf);
+        let fp_sky_dome = look.hemi_sky.xyz * 0.62 + look.ambient.xyz * 0.80 + fp_sh_sky * 0.82
+            + look.key.xyz * max(fp_l.y, 0.0) * fp_cloud * (0.10 * fp_in_sh);
+        let fp_sky_k = mix(0.36, 0.78, fp_in_sh);
+        let fp_sky_wrap = fp_sky_dome * (max(s.albedo, vec3<f32>(0.036, 0.052, 0.024)) * vec3<f32>(0.88, 1.04, 0.90)) * (fp_sky_k * fp_low_shrub * fp_sky_open * fp_day / LK_PI);
         let fp_up = smoothstep(-0.15, 0.65, s.n.y);
         let fp_fres = 0.035 + 0.965 * pow(1.0 - clamp(dot(s.n, v), 0.0, 1.0), 5.0);
         let fp_sky_c = (look.hemi_sky.xyz * 0.76 + look.ambient.xyz * 0.42) * vec3<f32>(0.88, 0.95, 1.08);
         let fp_sheen = fp_sky_c * (0.32 * fp_fres * fp_up * smoothstep(0.22, 0.88, s.ao) * (1.0 - 0.48 * s.rough) * fp_day / LK_PI);
-        m.emissive = vec4<f32>(m.emissive.rgb + (fp_sss + fp_gnd + fp_mb + fp_sheen) * leaf_g, m.emissive.w);
+        m.emissive = vec4<f32>(m.emissive.rgb + (fp_sss + fp_gnd + fp_mb + fp_sky_wrap + fp_sheen) * leaf_g, m.emissive.w);
         }
 // sf:end
 // sf:FOLIAGE+
@@ -4333,7 +4412,28 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
         let blade_day = select(1.0, smoothstep(-0.04, 0.08, look.sun.y), SF_AAA_DETAIL);
         let sss_term = through * 0.82 + back_sss * 1.15 + wrap_front * select(0.14, 0.34, SF_GAME_CINEMATIC);
         let velvet_rim = blade_velvet * fres * (0.26 + 0.74 * clamp(dot(v, -l) * 0.5 + 0.5, 0.0, 1.0)) * (0.30 + 0.70 * wrap_front);
-        let sky_trans = select(vec3<f32>(0.0), blade_t * look.hemi_sky.xyz * (0.20 * s.ao * blade_day / LK_PI), SF_GAME_CINEMATIC);
+        var sky_trans = select(vec3<f32>(0.0), blade_t * look.hemi_sky.xyz * (0.20 * s.ao * blade_day / LK_PI), SF_GAME_CINEMATIC);
+// sf:FOLIAGE_PHOTOREAL+
+        // (`--foliage-photoreal`) Physical coastal sky-wrap & multi-bounce shadow floor on shaded
+        // near-field scrub/shrub cores (`sh < 0.25`): reads real SH sky irradiance (`lk_sh`) so
+        // `--phys-sky` frames keep textured dark-olive leaf clusters on Twin Peaks rim bushes
+        // instead of collapsing to near-black silhouettes.
+        if ((m.flags & PR_MEADOW_LIVE) != 0u) {
+            let sh_env_i = sky_w2_env(mix(look.ambient.w * look.env_class.x, 1.0, lk_phys()));
+            let sh_sky_b = max(lk_sh(normalize(vec3<f32>(sh_n.x * 0.35, 0.85, sh_n.z * 0.35))) * sh_env_i, vec3<f32>(0.0));
+            let in_sh_b = 1.0 - smoothstep(0.05, 0.32, sh);
+            let sky_wrap_dome = look.hemi_sky.xyz * vec3<f32>(0.86, 0.98, 1.06)
+                + look.ambient.xyz * 0.72
+                + sh_sky_b * vec3<f32>(0.88, 1.00, 1.04) * 0.88
+                + look.key.xyz * max(l.y, 0.0) * sky_cloud_transmittance(in.world) * (0.11 * in_sh_b);
+            let up_wrap_b = 0.42 + 0.58 * clamp(sh_n.y * 0.5 + 0.5, 0.0, 1.0);
+            let b_grain = 0.68 + 0.56 * pr_noise3(in.world * 13.5 + vec3<f32>(2.1, 6.3, 4.7));
+            let wrap_gain = mix(0.28, 0.74, in_sh_b);
+            let sky_leaf = max(blade_t, vec3<f32>(0.036, 0.052, 0.022));
+            let fp_sky_t = sky_leaf * sky_wrap_dome * (wrap_gain * up_wrap_b * b_grain * max(s.ao, 0.48) * blade_day / LK_PI);
+            sky_trans = max(sky_trans, fp_sky_t);
+        }
+// sf:end
         let trans = look.key.xyz * (blade_t * sss_term + s.albedo * velvet_rim) * sh * blade_day / LK_PI + sky_trans;
         c = vec4<f32>(c.rgb + trans * (1.0 - fog), c.a);
     }

@@ -65,6 +65,7 @@ pub mod veg_instance; // the vegetation programme's instance words and region-gr
 pub mod veg_region; // the place layer: regional look for every plant (R1; empty in the base)
 pub mod veg_traits; // the one trait database for every plant (T1; empty in the base)
 pub mod veg_wind; // one wind for every plant: pivots and sway (W2; empty in the base)
+pub mod vlog_street_props; // citywide SF street-vlog hero props & shipped prop reuse (`--vlog-street-assets`)
 pub mod wall_meter; // Blender PG&E wall-mounted electric meter models & realistic SF placement (`--no-wall-meter-model`)
 pub mod yards; // rear-yard fences and ground measured from parcels, lidar and aerial (eo-app `--yard-detail`)
 pub mod underpass; // the 7th & Harrison underpass dressing (`--underpass-dressing`)
@@ -150,12 +151,30 @@ pub enum Model {
     /// Circular cast-iron Embarcadero tree grate (`embarcaderoTreeGrate-v1.glb`).
     /// Dispatched to `eo_render::props_lib2::EMBARCADERO_TREE_GRATE`.
     EmbarcaderoTreeGrate = 38,
+    /// SF residential Recology 3-bin wheeled cart cluster (`recologyCartCluster-v1.glb`).
+    /// Dispatched to `eo_render::props_lib2::RECOLOGY_CART_CLUSTER`.
+    RecologyCartCluster = 39,
+    /// Historic SF red cast-iron Gamewell fire-alarm call box (`sfGamewellBox-v1.glb`).
+    /// Dispatched to `eo_render::props_lib2::SF_GAMEWELL_BOX`.
+    SfGamewellBox = 40,
+    /// SF hunter-green domed cylindrical JCDecaux street kiosk (`sfKioskJCDecaux-v1.glb`).
+    /// Dispatched to `eo_render::props_lib2::SF_KIOSK_JCDECAUX`.
+    SfKioskJCDecaux = 41,
+    /// SF Shared Spaces redwood curbside cafe parklet (`sfCafeParklet-v1.glb`).
+    /// Dispatched to `eo_render::props_lib2::SF_CAFE_PARKLET`.
+    SfCafeParklet = 42,
+    /// SF high-pressure white cast-iron AWSS fire hydrant (`sfAwssHydrant-v1.glb`).
+    /// Dispatched to `eo_render::props_lib2::SF_AWSS_HYDRANT`.
+    SfAwssHydrant = 43,
+    /// SF Bigbelly solar compactor trash/recycling duo (`sfBigbellyBin-v1.glb`).
+    /// Dispatched to `eo_render::props_lib2::SF_BIGBELLY_BIN`.
+    SfBigbellyBin = 44,
 }
 
 /// Number of base `Model` variants mapped 1:1 into render indices `0..BASE_MODEL_COUNT`
 /// (before `eo_render::props_lib2::TREE_BASE = 36`, matching `props_types.wgsl` `PR_TREE_BASE`).
 pub const BASE_MODEL_COUNT: usize = 36;
-pub const MODEL_COUNT: usize = 39;
+pub const MODEL_COUNT: usize = 45;
 
 impl Model {
     /// The model a street-furniture kind (`STREET_FURNITURE_KINDS` id) draws as; None for the
@@ -750,6 +769,8 @@ impl PropsWorld {
                 None => out.props.extend(signs::plan_tile(self, key)),
             }
         }
+        // (`--vlog-street-assets`) citywide SF street-vlog hero props & maximized shipped prop reuse.
+        vlog_street_props::plan_tile(self, key, clear, &mut out);
         if self.street.o.switchback_streets && self.street.has_switchback_candidate_tile(key) {
             out.props.retain(|p| {
                 let clear_r = match p.model {

@@ -3134,6 +3134,7 @@ impl AgentRuntime {
         feeder.bridge_walk = self.bridge_walk.clone();
         feeder.life.handheld_props = self.opts.npc.props; // (`--npc-life`)
         feeder.life.skinned_dogs = self.opts.npc.dogs(); // (`--npc-life`, `--no-npc-dogs`)
+        feeder.life.no_npc_dogs = self.opts.npc.no_dogs;
         feeder.life.npc_fade = eo_render::agents::npc_fade(); // (`--npc-fade`)
         feeder.corridor_life = eo_agents::corridor_life::enabled(); // (`--no-corridor-life`)
         if self.opts.npc.any_hero() {

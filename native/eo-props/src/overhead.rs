@@ -3557,6 +3557,86 @@ pub fn install(w: &PropsWorld, buildings: Vec<DropBuilding>) -> Result<Arc<Overh
     Ok(o)
 }
 
+/// Return the already-installed overhead index for `w` without triggering a cold build.
+pub(crate) fn try_shared(w: &PropsWorld) -> Option<Arc<Overhead>> {
+    let id = Arc::as_ptr(&w.street) as usize;
+    let r = registry().lock().unwrap();
+    r.iter().find(|(k, _)| *k == id).map(|(_, o)| o.clone())
+}
+
+/// Foot `[x, z]` positions of overhead utility/trolley/distribution poles, controller cabinets,
+/// and kerbside sign pickets near one 128 m tile.
+#[derive(Default)]
+pub(crate) struct TileOverheadFootprints {
+    pub poles: Vec<[f64; 2]>,
+    pub pickets: Vec<[f64; 2]>,
+}
+
+/// Overhead footprints near 128 m tile `key` (returns empty when `overhead::install` has not been
+/// run on `w` and overhead was never initialized).
+pub(crate) fn tile_footprints(w: &PropsWorld, key: (i32, i32)) -> TileOverheadFootprints {
+    let Some(o) = try_shared(w) else { return TileOverheadFootprints::default() };
+    let t = eo_street::STREET_TILE_M;
+    let (x0, z0) = (key.0 as f64 * t - 5.0, key.1 as f64 * t - 5.0);
+    let (x1, z1) = ((key.0 + 1) as f64 * t + 5.0, (key.1 + 1) as f64 * t + 5.0);
+    let near = |x: f64, z: f64| x >= x0 && x <= x1 && z >= z0 && z <= z1;
+    let mut entries: Vec<u32> = Vec::new();
+    let mut nodes: Vec<u32> = Vec::new();
+    for dz in -1..=1 {
+        for dx in -1..=1 {
+            if let Some(tile) = w.street.tiles.get(&(key.0 + dx, key.1 + dz)) {
+                entries.extend(tile.spans.iter().map(|s| s.0));
+                nodes.extend(tile.nodes.iter().copied());
+            }
+        }
+    }
+    entries.sort_unstable();
+    entries.dedup();
+    nodes.sort_unstable();
+    nodes.dedup();
+    let mut out = TileOverheadFootprints::default();
+    for &ei in &entries {
+        let s = o.supports(w, ei);
+        for p in &s.poles {
+            if near(p.pos[0], p.pos[2]) {
+                out.poles.push([p.pos[0], p.pos[2]]);
+            }
+        }
+        let r = o.rest(w, ei);
+        for p in &r.picket {
+            if near(p.pos[0], p.pos[2]) {
+                out.pickets.push([p.pos[0], p.pos[2]]);
+            }
+        }
+        if o.dist[ei as usize].is_some() {
+            let d = cached(&o.dist_wire_cache, ei, 16384, || {
+                let (mut poles, mut wires) = (vec![], vec![]);
+                o.dist_wires(w, ei as usize, &mut poles, &mut wires);
+                (poles, wires)
+            });
+            for p in &d.0 {
+                if near(p.pos[0], p.pos[2]) {
+                    out.poles.push([p.pos[0], p.pos[2]]);
+                }
+            }
+        }
+    }
+    for &ni in &nodes {
+        let np = o.node(w, ni);
+        for p in &np.poles {
+            if near(p.pos[0], p.pos[2]) {
+                out.poles.push([p.pos[0], p.pos[2]]);
+            }
+        }
+        if let Some(c) = &np.cabinet {
+            if near(c.pos[0], c.pos[2]) {
+                out.poles.push([c.pos[0], c.pos[2]]);
+            }
+        }
+    }
+    out
+}
+
 /// The overhead index of a props world (built on first use; service drops
 /// need [`install`] with the city's buildings, else the loader's are read here).
 pub fn shared(w: &PropsWorld) -> Arc<Overhead> {

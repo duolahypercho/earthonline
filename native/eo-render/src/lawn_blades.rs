@@ -694,10 +694,13 @@ fn apply_street_pack_into(
         let tri_cx = (a[0] + b[0] + c[0]) * (1.0 / 3.0);
         let tri_cy = (a[1] + b[1] + c[1]) * (1.0 / 3.0);
         let tri_cz = (a[2] + b[2] + c[2]) * (1.0 / 3.0);
+        let in_core_corridor = eo_landmarks::ground_cover::in_corridor_turf_zone(tri_cx as f64, tri_cz as f64);
+        let in_city_verge = in_core_corridor
+            || eo_landmarks::ground_cover::in_citywide_hillside_verge_zone(tri_cx as f64, tri_cz as f64);
         let corridor_hill_tri = corridor_grass
             && tri_cy > eo_data::SEA_LEVEL_Y as f32 + 0.5
-            && eo_landmarks::ground_cover::in_corridor_turf_zone(tri_cx as f64, tri_cz as f64)
-            && (tri_max_lw > 0.04 || face_n[1] < 0.97)
+            && in_city_verge
+            && (tri_max_lw > 0.04 || face_n[1] < if in_core_corridor { 0.97 } else { 0.92 })
             && !park_cover
                 .as_ref()
                 .is_some_and(|cov| cov.tone_name_at(tri_cx as f64, tri_cz as f64).is_some_and(|t| t != "grass"));
@@ -1400,17 +1403,21 @@ impl LawnBladesData {
                 None => true,
             }
         };
-        // (`--corridor-grass`) Unmapped hillside turf strictly inside the two surveyed SF hillside
-        // corridors (Russian Hill & Telegraph Hill / Filbert Steps): activates genuinely green
-        // vertices (`lw > 0.14`) AND steep unpaved hillside banks (`ny < 0.94`, covering upper
-        // Lombard mounds & steep clay banks where 8 m `yard_tone` rolled tan-grey; `mask` cuts all
+        // (`--corridor-grass`) Unmapped hillside turf across surveyed SF hillside corridors
+        // (Russian Hill, Telegraph Hill / Filbert Steps) and citywide neighborhood hillside
+        // verges (Alamo Square slopes, Nob Hill, Pacific Heights, Corona/Twin Peaks, Bernal/Potrero):
+        // activates genuinely green vertices (`lw > 0.14`) AND steep unpaved hillside banks
+        // (`ny < 0.94` in core corridors, `ny < 0.90` on wider residential hills; `mask` cuts all
         // buildings, sidewalks, curbs, stairs & walls to 0.125 m). Never overrides a mapped non-grass tone.
         let is_corridor_hill_turf = |wx: f32, wz: f32, lw: f32, ny: f32, y: f32| -> bool {
-            corridor_grass
-                && (lw > 0.14 || ny < 0.94)
-                && ny >= 0.28
-                && y > eo_data::SEA_LEVEL_Y as f32 + 0.5
-                && eo_landmarks::ground_cover::in_corridor_turf_zone(wx as f64, wz as f64)
+            if !corridor_grass || ny < 0.28 || y <= eo_data::SEA_LEVEL_Y as f32 + 0.5 {
+                return false;
+            }
+            let in_core = eo_landmarks::ground_cover::in_corridor_turf_zone(wx as f64, wz as f64);
+            let in_verge = in_core
+                || eo_landmarks::ground_cover::in_citywide_hillside_verge_zone(wx as f64, wz as f64);
+            in_verge
+                && (lw > 0.14 || ny < if in_core { 0.94 } else { 0.90 })
                 && !park_cover.is_some_and(|c| c.tone_name_at(wx as f64, wz as f64).is_some_and(|t| t != "grass"))
         };
         // (`tended`) the mask at a chunk's 33 x 33 vertices from (x0, z0) by `step`: corners first
@@ -3615,6 +3622,37 @@ fn sample_park(@builtin(global_invocation_id) id: vec3<u32>) {
         let k_off = eo_landmarks::ground_cover::with_corridor_grass(false, || cache::key(&[tile], &verts, &[], false, Some(&cover)));
         let k_on = eo_landmarks::ground_cover::with_corridor_grass(true, || cache::key(&[tile], &verts, &[], false, Some(&cover)));
         assert_ne!(k_off, k_on, "cache key must isolate corridor_grass ON vs OFF");
+
+        // Citywide neighborhood hillside verges (e.g. Nob Hill / Alamo Square slopes) also extract
+        // unmapped green and steep banks under --corridor-grass while keeping flat grey paving zero.
+        let ax0 = -1340.0 * s;
+        let az0 = 160.0 * s;
+        let mut averts = Vec::with_capacity(CHUNK_VERTS);
+        for z in 0..CHUNK_SIDE {
+            for x in 0..CHUNK_SIDE {
+                let wx = ax0 + x as f32 * 8.0;
+                let wz = az0 + z as f32 * 8.0;
+                let (y, n, col) = if x < 10 {
+                    (55.0 + (x as f32) * 0.4, glam::Vec3::new(-0.20, 0.98, 0.0).normalize(), green)
+                } else if x < 20 {
+                    (59.0 + ((x - 10) as f32) * 4.5, glam::Vec3::new(-0.55, 0.83, 0.0).normalize(), grey)
+                } else {
+                    (104.0, glam::Vec3::Y, grey)
+                };
+                averts.push(Vertex { pos: [wx, y, wz], normal: eo_assets::glb::pack_normal(n), color: col });
+            }
+        }
+        let atile = GpuObject::new(ObjectKind::Terrain, [ax0, 55.0, az0], [ax0 + 256.0, 105.0, az0 + 256.0], 0, 0, 0);
+        let a_off = eo_landmarks::ground_cover::with_corridor_grass(false, || {
+            sward::with_lawn_photoreal(true, || LawnBladesData::build_with(&[atile], &averts, &[], false, Some(&cover)))
+        });
+        assert!(a_off.is_none(), "Alamo Square verge stays untouched when corridor_grass is OFF");
+        let a_on = eo_landmarks::ground_cover::with_corridor_grass(true, || {
+            sward::with_lawn_photoreal(true, || LawnBladesData::build_with(&[atile], &averts, &[], false, Some(&cover)))
+        })
+        .expect("Alamo Square hillside verge extracts under corridor_grass ON");
+        assert!(a_on.verts.iter().filter(|v| ((v.packed >> 24) & 0xff) > 40).count() > 400);
+        assert!(a_on.verts.iter().filter(|v| ((v.packed >> 24) & 0xff) == 0).count() > 200);
     }
 
     #[test]

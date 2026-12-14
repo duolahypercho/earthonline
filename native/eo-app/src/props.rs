@@ -674,6 +674,9 @@ struct LibFacts {
     wall_meter_recessed: bool,
     /// Whether the 3 Embarcadero hero GLBs cooked: `[LAMP_EMBARCADERO, FERRY_CAFE_PATIO, EMBARCADERO_TREE_GRATE]`.
     embarcadero_models: [bool; 3],
+    /// (`--vlog-street-assets`) whether the 6 SF street-vlog hero GLBs cooked:
+    /// `[RECOLOGY_CART_CLUSTER, SF_GAMEWELL_BOX, SF_KIOSK_JCDECAUX, SF_CAFE_PARKLET, SF_AWSS_HYDRANT, SF_BIGBELLY_BIN]`.
+    vlog_models: [bool; 6],
     /// GPU-instanced Russian Hill botanicals (`eo-landmarks::russian_hill_detail`) partitioned by 128 m tile key.
     russian_hill_plants: HashMap<Key, Vec<eo_landmarks::russian_hill_detail::CorridorPlant>>,
 }
@@ -1365,6 +1368,7 @@ impl PropsRuntime {
                         leaf_pbr: p2.leaf_pbr && arbor.is_some(),
                         tree_impostors: ti_on,
                         switchback_plants: (street.o.switchback_streets && street.o.streetscape) || !russian_hill_plants.is_empty(),
+                        vlog_street_assets: eo_props::vlog_street_props::enabled(),
                     };
                     eo_props::wall_meter::set_enabled(p2.wall_meter_model && p2.furniture);
                     let tree_cache = if p2.photoreal_trees && !p2.photoreal_trees_cache { None } else { cache.as_deref() };
@@ -1488,7 +1492,16 @@ impl PropsRuntime {
                     let wall_meter_recessed = lib.models.get(lib2::WALL_METER_RECESSED as usize).is_some_and(|m| m.meshes[0] != eo_render::props_lib::NONE);
                     let embarcadero_models = [lib2::LAMP_EMBARCADERO, lib2::FERRY_CAFE_PATIO, lib2::EMBARCADERO_TREE_GRATE]
                         .map(|slot| lib.models.get(slot as usize).is_some_and(|m| m.meshes[0] != eo_render::props_lib::NONE));
-                    let facts = LibFacts { park_trees, park, species: lib.tree_species.len(), tree_dims: lib.tree_dims.clone(), sign_variants: overhead_js.as_ref().map(|o| o.sign_variants.len()).unwrap_or(0), veg, sockets, sign_faces, signal_poles, signal_pole_variants: p2.signal_pole_variants, name_signs, push_buttons: p2.push_buttons, pole_cut: p2.pole_cut, level_arm_diameter: p2.arm_diameter, cabinet_model, pull_boxes: p2.pull_boxes, sign_channels: p2.sign_channels, arbor: arbor_drawn.zip(ez.as_deref()).map(|(a, e)| ArborFacts::new(e, a, lib.tree_species.len())), ti: ti_facts, supermarket, gas_station_exclusions, wall_meter_recessed, embarcadero_models, russian_hill_plants };
+                    let vlog_models = [
+                        lib2::RECOLOGY_CART_CLUSTER,
+                        lib2::SF_GAMEWELL_BOX,
+                        lib2::SF_KIOSK_JCDECAUX,
+                        lib2::SF_CAFE_PARKLET,
+                        lib2::SF_AWSS_HYDRANT,
+                        lib2::SF_BIGBELLY_BIN,
+                    ]
+                    .map(|slot| lib.models.get(slot as usize).is_some_and(|m| m.meshes[0] != eo_render::props_lib::NONE));
+                    let facts = LibFacts { park_trees, park, species: lib.tree_species.len(), tree_dims: lib.tree_dims.clone(), sign_variants: overhead_js.as_ref().map(|o| o.sign_variants.len()).unwrap_or(0), veg, sockets, sign_faces, signal_poles, signal_pole_variants: p2.signal_pole_variants, name_signs, push_buttons: p2.push_buttons, pole_cut: p2.pole_cut, level_arm_diameter: p2.arm_diameter, cabinet_model, pull_boxes: p2.pull_boxes, sign_channels: p2.sign_channels, arbor: arbor_drawn.zip(ez.as_deref()).map(|(a, e)| ArborFacts::new(e, a, lib.tree_species.len())), ti: ti_facts, supermarket, gas_station_exclusions, wall_meter_recessed, embarcadero_models, vlog_models, russian_hill_plants };
                     // (`--tree-impostors`) the set baked (or read from the cache) and every list tree's far
                     // record estimated, each on a thread of its own
                     let ti = match (&facts.ti, &ez) {
@@ -3203,6 +3216,38 @@ fn cook(world: &PropsWorld, source: &eo_sim::native::NativeSource, junctions: &M
                 }
                 (lib2::EMBARCADERO_TREE_GRATE, p.scale)
             }
+            Model::RecologyCartCluster => {
+                if !facts.vlog_models[0] {
+                    continue;
+                }
+                (lib2::RECOLOGY_CART_CLUSTER, p.scale)
+            }
+            Model::SfGamewellBox => {
+                if !facts.vlog_models[1] {
+                    continue;
+                }
+                (lib2::SF_GAMEWELL_BOX, p.scale)
+            }
+            Model::SfKioskJCDecaux => {
+                if !facts.vlog_models[2] {
+                    continue;
+                }
+                (lib2::SF_KIOSK_JCDECAUX, p.scale)
+            }
+            Model::SfCafeParklet => {
+                if !facts.vlog_models[3] {
+                    continue;
+                }
+                (lib2::SF_CAFE_PARKLET, p.scale)
+            }
+            Model::SfAwssHydrant => (
+                if facts.vlog_models[4] { lib2::SF_AWSS_HYDRANT } else { Model::Hydrant as u32 },
+                p.scale,
+            ),
+            Model::SfBigbellyBin => (
+                if facts.vlog_models[5] { lib2::SF_BIGBELLY_BIN } else { Model::WasteBin as u32 },
+                p.scale,
+            ),
             _ => (p.model as u32, p.scale),
         };
         // a signal pole or mast arm drawn as its part (its own yaw: the pole turned to its arm)

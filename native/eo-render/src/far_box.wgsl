@@ -157,6 +157,35 @@ fn fb_roof(s: ptr<function, Surface>, ob: Object, object: u32, world: vec3<f32>,
     (*s).albedo = roof * factor;
     (*s).rough = 0.9;
     (*s).metal = 0.0;
+// sf:AAA_BUILDINGS+
+    if (SF_AAA_DETAIL) {
+        // (`NOW.md` #4) Match HLOD far-city roof variety & O(1) directional rooftop-unit sun shadows
+        // so far boxes never read as flat pale caps before handing off to HLOD.
+        let r_h = fb_h(object, vec2<i32>(11, 29), 73u);
+        let r_v = fb_h(object, vec2<i32>(17, 31), 74u);
+        var r_mat = mix(vec3<f32>(0.115, 0.112, 0.108), vec3<f32>(0.180, 0.172, 0.162), r_v);
+        if (r_h >= 0.36 && r_h < 0.58) {
+            r_mat = mix(vec3<f32>(0.230, 0.138, 0.100), vec3<f32>(0.295, 0.188, 0.136), r_v);
+        } else if (r_h >= 0.58 && r_h < 0.78) {
+            r_mat = mix(vec3<f32>(0.125, 0.136, 0.154), vec3<f32>(0.190, 0.200, 0.214), r_v);
+        } else if (r_h >= 0.78 && r_h < 0.92) {
+            r_mat = mix(vec3<f32>(0.260, 0.242, 0.210), vec3<f32>(0.330, 0.305, 0.265), r_v);
+        } else if (r_h >= 0.92) {
+            r_mat = mix(vec3<f32>(0.360, 0.366, 0.372), vec3<f32>(0.425, 0.430, 0.434), r_v);
+        }
+        let r_luma = dot((*s).albedo, vec3<f32>(0.2126, 0.7152, 0.0722));
+        let r_mix = mix(0.28, 0.56, smoothstep(0.26, 0.52, r_luma));
+        let m_n = st_noise(world.xz / 9.5 + vec2<f32>(4.1, 8.3)) * 0.6 + st_noise(world.xz / 3.1 + vec2<f32>(7.9, 2.1)) * 0.4;
+        (*s).albedo = mix((*s).albedo, r_mat * factor, r_mix) * mix(0.88, 1.12, m_n);
+        // O(1) directional sun shadow cast by rooftop units away from `look.key_dir.xz`.
+        let sun_xz = normalize(look.key_dir.xz + vec2<f32>(1e-5, 0.0));
+        let sun_day = smoothstep(0.04, 0.30, look.key_dir.y) * (1.0 - 0.65 * clamp(look.wx.x, 0.0, 1.0));
+        let sf = f + sun_xz * 0.22;
+        let sh_in = select(0.0, fb_span(sf.x, 0.2, 0.8, fw) * fb_span(sf.y, 0.25, 0.75, fw), h < share) * (1.0 - unit) * fade;
+        (*s).albedo = (*s).albedo * (1.0 - 0.38 * sh_in * (0.35 + 0.65 * sun_day));
+        (*s).ao = (*s).ao * (1.0 - 0.24 * sh_in);
+    }
+// sf:end
     // The coping band (far_box.rs: byte 0 its width in 0.1 m, byte 1 the
     // edge weight, 31 on the roof's edge): the coping in the wall's finish
     // with its flashing, the parapet's inner face in shade, the roof's foot
@@ -601,7 +630,10 @@ fn fb_apply(s: ptr<function, Surface>, in: VOut, n: vec3<f32>, v: vec3<f32>, dpx
         let top_drip_n = 0.55 + 0.45 * fb_h(in.object, vec2<i32>(i32(floor(bay_x * 0.25)), 91), 63u);
         let top_drip = 1.0 - 0.14 * top_drip_n * smoothstep(wall_top - 9.0, wall_top, y);
         let broad_w = 0.93 + 0.14 * fb_h(in.object, vec2<i32>(i32(floor(bay_x * 0.18)), i32(floor(y / 28.0))), 64u);
-        aaa_wall_c = aaa_wall_c * (base_soot * top_drip * broad_w);
+        // Crisp cornice overhang shadow right below `wall_top` on all buildings (including 2-3 storey SF rows).
+        let eave_sh = smoothstep(0.15, 0.50, wall_top - y) * (1.0 - smoothstep(0.55, 1.55 + fy * 0.5, wall_top - y));
+        aaa_wall_c = aaa_wall_c * (base_soot * top_drip * broad_w * (1.0 - 0.22 * eave_sh));
+        (*s).ao = (*s).ao * (1.0 - 0.20 * eave_sh);
         // (3) Coherent multi-storey tenant suite blind/luminance stratification (survives at 3 km!).
         let suite_h = mix(9.5, 14.5, fb_h(in.object, vec2<i32>(3, 5), 65u));
         let suite_i = i32(floor(y / suite_h));

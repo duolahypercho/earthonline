@@ -450,6 +450,37 @@ pub fn in_corridor_turf_zone(x: f64, z: f64) -> bool {
     in_russian_hill_turf_zone(x, z) || in_filbert_turf_zone(x, z)
 }
 
+/// Citywide San Francisco residential hillside & park-verge zones eligible for
+/// `--corridor-grass` unmapped hillside verge blade extraction (in addition to all
+/// OSM-mapped SF parks such as Alamo Square, Golden Gate Park, Dolores Park, Alta Plaza,
+/// Lafayette Park, Washington Square, and Huntington Park):
+/// - Russian Hill & Telegraph Hill / Filbert Steps (`in_corridor_turf_zone`),
+/// - Alamo Square / Western Addition surrounding residential slopes,
+/// - Nob Hill & North Beach / Telegraph western slopes,
+/// - Pacific Heights / Alta Plaza / Lafayette slopes (strictly north of Geary),
+/// - Buena Vista / Corona Heights / Twin Peaks residential verges (strictly west of Castro),
+/// - Bernal Heights / Potrero Hill residential slopes (strictly south of Folsom).
+/// Keeps Downtown BART/arcades and the Folsom/Castro/Geary bench paths strictly clear.
+#[inline]
+pub fn in_citywide_hillside_verge_zone(x: f64, z: f64) -> bool {
+    if in_corridor_turf_zone(x, z) {
+        return true;
+    }
+    let (rx, rz) = surveyed_xz(x, z);
+    // Alamo Square / Painted Ladies hillside verges
+    ((-1520.0..=-1140.0).contains(&rx) && (-20.0..=380.0).contains(&rz))
+        // Nob Hill slopes (Huntington Park, California/Sacramento/Mason/Taylor hills)
+        || ((380.0..=920.0).contains(&rx) && (-1820.0..=-1320.0).contains(&rz))
+        // North Beach / western Telegraph Hill residential slopes
+        || ((620.0..=1180.0).contains(&rx) && (-2780.0..=-2340.0).contains(&rz))
+        // Pacific Heights / Alta Plaza / Lafayette slopes (north of Geary z ~ -1000)
+        || ((-1820.0..=-540.0).contains(&rx) && (-2100.0..=-1320.0).contains(&rz))
+        // Buena Vista / Corona Heights / Twin Peaks verges (west of Castro x ~ -1381)
+        || ((-2780.0..=-1540.0).contains(&rx) && (620.0..=3150.0).contains(&rz))
+        // Bernal Heights / Potrero Hill slopes (south of Folsom z ~ -387)
+        || ((160.0..=1920.0).contains(&rx) && (1780.0..=4050.0).contains(&rz))
+}
+
 /// Union of all four surveyed focus corridors for street tree-well basin enrichment.
 #[inline]
 pub fn in_corridor_basin_zone(x: f64, z: f64) -> bool {
@@ -1156,5 +1187,19 @@ mod mown_grass_tests {
         assert_eq!(c.tone_name_for_with(1754.0 * s, -1447.0 * s, false, true), Some("grass"), "mapped grass preserved");
         assert_eq!(c.tone_name_for_with(1970.0 * s, -1505.0 * s, false, false), None);
         assert_eq!(c.tone_name_for_with(1970.0 * s, -1505.0 * s, false, true), Some("urbanLot"));
+
+        // Citywide SF neighborhood hillside verge coverage: Alamo Square, Nob Hill, Pacific Heights,
+        // Twin Peaks, Bernal/Potrero, Russian Hill & Filbert activate while Downtown/bench paths stay clear.
+        assert!(in_citywide_hillside_verge_zone(-1337.0 * s, 188.0 * s), "Alamo Square slopes");
+        assert!(in_citywide_hillside_verge_zone(642.0 * s, -1548.0 * s), "Nob Hill slopes");
+        assert!(in_citywide_hillside_verge_zone(-1390.0 * s, -1824.0 * s), "Pacific Heights slopes");
+        assert!(in_citywide_hillside_verge_zone(-2490.0 * s, 2919.0 * s), "Twin Peaks slopes");
+        assert!(in_citywide_hillside_verge_zone(405.0 * s, 3837.0 * s), "Bernal Heights slopes");
+        assert!(in_citywide_hillside_verge_zone(92.0 * s, -2684.0 * s), "Russian Hill preserved");
+        assert!(!in_citywide_hillside_verge_zone(2058.6 * s, -1737.8 * s), "Embarcadero BART stays clear");
+        assert!(!in_citywide_hillside_verge_zone(2134.5 * s, -1852.1 * s), "Market arcade stays clear");
+        assert!(!in_citywide_hillside_verge_zone(1539.0 * s, -366.0 * s), "Folsom bench stays clear");
+        assert!(!in_citywide_hillside_verge_zone(-1348.0 * s, 2246.0 * s), "Castro bench stays clear");
+        assert!(!in_citywide_hillside_verge_zone(-900.0 * s, -980.0 * s), "Geary flat corridor stays clear");
     }
 }
