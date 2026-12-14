@@ -703,7 +703,8 @@ fn play_look_enables_rt_and_hybrid_rooms_with_kill_switches() {
     assert!(p.look.glass_rt && p.look.lighting.rt_reflect && p.look.unified_reflect && p.look.window_sunlight, "--play enables --glass-rt");
     assert!(!p.look.rt_shadows, "--play leaves --rt-shadows off");
     assert!(p.look.hybrid_rooms, "--play enables --hybrid-rooms");
-    assert!(p.look.rt_refine && !p.look.lighting.rt_gi, "--play turns --rt-refine on (the blind review of 2026-12-05), not --rt-gi");
+    assert!(p.look.rt_refine && p.look.lighting.rt_gi, "--play turns --rt-refine and --realtime-gi (--rt-gi) on");
+    assert!(!play(&["--no-realtime-gi"]).0.look.lighting.rt_gi, "--no-realtime-gi turns --rt-gi off");
 
     let m = main_parse(&["--play-look"]);
     assert_same_frame(&p, &g, &m, "--play-look RT and hybrid rooms");
@@ -739,6 +740,108 @@ fn play_look_enables_rt_and_hybrid_rooms_with_kill_switches() {
     }
     let (b, _, _) = parse_full(&raw(&["--play", "--bench"])).unwrap();
     assert!(!b.look.glass_rt && !b.look.rt_shadows && !b.look.hybrid_rooms, "--play --bench without --play-look stays off");
+}
+
+/// Real-Time GI (`--realtime-gi`) is ON by default in interactive `--play` and `--play-look`,
+/// while plain runs (`medium`), `--quality` tiers, `--bench`, `--play --bench` (without
+/// `--play-look`), and `--connect` stay 100% unchanged. Every kill switch overrides cleanly.
+#[test]
+fn play_look_enables_realtime_gi_by_default_with_kill_switches() {
+    let (p, g) = play(&[]);
+    assert!(
+        p.look.lighting.rt_gi
+            && p.look.radiance_cache
+            && p.look.hybrid_reflect
+            && p.look.underwater_gi_atten
+            && p.look.rt_local_lights
+            && p.look.rail_lighting,
+        "--play enables full --realtime-gi bundle"
+    );
+    let m = main_parse(&["--play-look"]);
+    assert!(
+        m.look.lighting.rt_gi
+            && m.look.radiance_cache
+            && m.look.hybrid_reflect
+            && m.look.underwater_gi_atten
+            && m.look.rt_local_lights
+            && m.look.rail_lighting,
+        "--play-look enables full --realtime-gi bundle"
+    );
+    assert_same_frame(&p, &g, &m, "--play vs --play-look with default --realtime-gi");
+
+    // `--no-realtime-gi` cleanly restores the previous `--play-look` without RTGI/DDGI.
+    let (p_off, g_off) = play(&["--no-realtime-gi"]);
+    let m_off = main_parse(&["--play-look", "--no-realtime-gi"]);
+    assert_same_frame(&p_off, &g_off, &m_off, "--no-realtime-gi restores old play-look");
+    assert!(
+        !p_off.look.lighting.rt_gi
+            && !p_off.look.radiance_cache
+            && !p_off.look.hybrid_reflect
+            && !p_off.look.underwater_gi_atten
+            && !p_off.look.rail_lighting,
+        "--play --no-realtime-gi disables the realtime-gi bundle"
+    );
+    assert!(p_off.look.screen_gi && p_off.look.glass_rt && p_off.look.rt_refine, "rest of play-look stays intact");
+
+    // Individual sub-switch kill switches override cleanly on `--play` and `--play-look`.
+    let no_ugi = play(&["--no-unified-gi"]).0;
+    assert!(no_ugi.look.lighting.rt_gi && !no_ugi.look.radiance_cache && !no_ugi.look.hybrid_reflect && !no_ugi.look.underwater_gi_atten && !no_ugi.look.rail_lighting);
+    let no_rtgi = play(&["--no-rt-gi"]).0;
+    assert!(!no_rtgi.look.lighting.rt_gi && no_rtgi.look.radiance_cache && no_rtgi.look.hybrid_reflect);
+    let no_rc = play(&["--no-radiance-cache"]).0;
+    assert!(no_rc.look.lighting.rt_gi && !no_rc.look.radiance_cache && !no_rc.look.underwater_gi_atten && no_rc.look.hybrid_reflect);
+    let no_hr = play(&["--no-hybrid-reflect"]).0;
+    assert!(no_hr.look.lighting.rt_gi && no_hr.look.radiance_cache && !no_hr.look.hybrid_reflect);
+    let no_uw = play(&["--no-underwater-gi-atten"]).0;
+    assert!(no_uw.look.lighting.rt_gi && no_uw.look.radiance_cache && !no_uw.look.underwater_gi_atten);
+    let no_ll = play(&["--no-rt-local-lights"]).0;
+    assert!(no_ll.look.lighting.rt_gi && !no_ll.look.rt_local_lights);
+    let no_rail = play(&["--no-rail-lighting"]).0;
+    assert!(no_rail.look.lighting.rt_gi && !no_rail.look.rail_lighting);
+    // Process-level RT switches parse cleanly on `--play` and `--play-look` and honor `--no-*`.
+    for flag in [
+        "--no-rt-dynamic-lights",
+        "--no-rt-canopy",
+        "--no-rt-underground",
+        "--no-rt-emissive-bounce",
+        "--no-rt-screen-trace",
+    ] {
+        assert!(parse_full(&raw(&["--play", flag])).is_ok(), "--play {flag}");
+        assert!(crate::parse_args_from(&raw(&["--play-look", flag])).is_ok(), "--play-look {flag}");
+    }
+    assert_eq!(eo_render::rt_scene::rt_canopy_last_given(&raw(&["--play", "--no-rt-canopy"])), Some(false));
+    assert_eq!(eo_render::rt_scene::rt_underground_last_given(&raw(&["--play", "--no-rt-underground"])), Some(false));
+    assert_eq!(eo_render::rt_scene::rt_emissive_bounce_last_given(&raw(&["--play", "--no-rt-emissive-bounce"])), Some(false));
+    assert!(!eo_render::rt_dynamic_lights::resolve_rt_dynamic_lights(&["--play", "--no-rt-dynamic-lights"], true, true));
+    assert!(!eo_render::rt_gi::resolve_rt_screen_trace(&["--play", "--no-rt-screen-trace"], true));
+
+    // Plain `eo-app` (`medium`), `--quality` tiers, `--bench`, `--play --bench`, and `--connect` stay 100% unchanged.
+    for line in [
+        &[][..],
+        &["--quality", "low"],
+        &["--quality", "medium"],
+        &["--quality", "high"],
+        &["--quality", "hyper"],
+        &["--bench"],
+    ] {
+        let a = main_parse(line);
+        assert!(
+            !a.look.lighting.rt_gi
+                && !a.look.radiance_cache
+                && !a.look.hybrid_reflect
+                && !a.look.underwater_gi_atten
+                && !a.look.rail_lighting,
+            "non-play-look line must stay unchanged: {line:?}"
+        );
+    }
+    let (pb, _, _) = parse_full(&raw(&["--play", "--bench"])).unwrap();
+    assert!(
+        !pb.look.lighting.rt_gi && !pb.look.radiance_cache && !pb.look.hybrid_reflect && !pb.look.underwater_gi_atten && !pb.look.rail_lighting,
+        "--play --bench without --play-look stays unchanged"
+    );
+    assert!(crate::net::parse_connect_for_test(&raw(&["--connect", "local"])).is_ok());
+    // Reset global rt_canopy / rt_underground after `--play-look` parses above.
+    let _ = main_parse(&[]);
 }
 
 /// (`--far-haze`, `--far-filter`) on in the play look (`--play`, and `--play-look` on any

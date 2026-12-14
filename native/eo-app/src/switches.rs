@@ -715,6 +715,8 @@ pub const NOT_VEGETATION: &[(&str, &str)] = &[
     ("--no-front-yards", "as --front-yards"),
     ("--canopy-shade", "the trees' and the corridor palms' crowns shading the ground with measured crown optics (eo-look light_truth canopy_shade, LI5.4): light"),
     ("--no-canopy-shade", "as --canopy-shade"),
+    ("--rt-canopy", "lightweight tree-crown canopy proxy hulls in RtScene for DDGI radiance-cache occlusion and bounce (eo-render rt_scene.rs): light"),
+    ("--no-rt-canopy", "as --rt-canopy"),
     ("--palm-leaf-light", "the sun and sky through a palm leaflet as a measured leaf passes them (eo-look light_truth palm_leaf_light, draw.wgsl PL_LEAF_LUM): light"),
     ("--no-palm-leaf-light", "as --palm-leaf-light"),
     ("--fit-name-blades", "a mast arm's Street Name sign scaled down to fit between its heads (eo-props signal_poles.rs, CA MUTCD 2D.43): signs"),
@@ -907,7 +909,7 @@ mod tests {
         tree_impostors: [bool; 2],
         survey_models: [bool; 7],
         impostor_bake: [bool; 3],
-        render: [bool; 5],
+        render: [bool; 8],
         agents: [bool; 3],
     }
 
@@ -928,7 +930,16 @@ mod tests {
                 tree_impostors: [ti::requested(), ti::shadows()],
                 survey_models: [sm::natural_leaves(), sm::enabled(), sm::survey_required(), sm::leaf_geometry(), sm::botanical_box(), sm::box_growth(), sm::leaf_shapes::enabled()],
                 impostor_bake: [ib::photoreal(), ib::geometry_impostors(), ib::plane_crowns()],
-                render: [eo_render::rt_scene::wanted(), eo_render::shade_fix::enabled(), eo_render::hybrid_rooms::enabled(), eo_render::light_balance::enabled(), eo_render::optics_pbr::enabled()],
+                render: [
+                    eo_render::rt_scene::wanted(),
+                    eo_render::shade_fix::enabled(),
+                    eo_render::hybrid_rooms::enabled(),
+                    eo_render::light_balance::enabled(),
+                    eo_render::optics_pbr::enabled(),
+                    eo_render::rt_scene::rt_canopy(),
+                    eo_render::rt_scene::rt_underground(),
+                    eo_render::rt_scene::rt_emissive_bounce(),
+                ],
                 agents: [ag::npc_fade(), ag::people_contact(), ag::people_capsules()],
             }
         }
@@ -965,6 +976,9 @@ mod tests {
             eo_render::hybrid_rooms::set_enabled(self.render[2]);
             eo_render::light_balance::set_enabled(self.render[3]);
             eo_render::optics_pbr::set_enabled(self.render[4]);
+            eo_render::rt_scene::set_rt_canopy(self.render[5]);
+            eo_render::rt_scene::set_rt_underground(self.render[6]);
+            eo_render::rt_scene::set_rt_emissive_bounce(self.render[7]);
             ag::set_npc_fade(self.agents[0]);
             ag::set_people_contact(self.agents[1]);
             ag::set_people_capsules(self.agents[2]);

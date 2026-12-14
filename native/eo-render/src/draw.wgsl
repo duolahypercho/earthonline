@@ -5546,6 +5546,7 @@ fn shade(in: VOut) -> vec4<f32> {
         var st_unified = false;
         var st_decal_ok = false;
         var st_conc_walk = false;
+        var st_plat_walk = false;
 // sf:STATION+
         if ((CITY_CLASS == CITY_ALL || CITY_CLASS == CITY_SPECIAL) && st_is_sign(in)) {
             return st_sign_light(s, m, in.material, v, n, in.world, in.color, in.ft, scan_dx, scan_dy);
@@ -5607,7 +5608,9 @@ fn shade(in: VOut) -> vec4<f32> {
             // Walkable marble/granite floors: human commuter wear lanes, anisotropic micro-scratches,
             // darkened 1.22 m hairline stone joints, and damp reflective recesses catching SSR/RT light.
             let st_is_walk_floor = !st_is_esc && st_s.metal < 0.15 && st_s.alpha > 0.95 && n.y > 0.80 && st_dy_floor < 0.18;
-            if (st_is_walk_floor && st_s.rough < 0.72) {
+            let st_is_tactile = !st_on_conc && st_dy_floor < 0.14 && m.base.r > 0.55 && m.base.g > 0.30 && m.base.b < 0.15;
+            let st_gi_plat_floor = (SF_RADIANCE_CACHE || SF_HYBRID_REFLECT) && !st_on_conc && !st_is_tactile;
+            if (st_is_walk_floor && (st_s.rough < 0.72 || (st_gi_plat_floor && st_s.rough < 0.96))) {
                 let st_lane = select(
                     smoothstep(0.6, 1.6, abs(st_across)) * (1.0 - smoothstep(2.6, 3.6, abs(st_across))),
                     smoothstep(0.3, 1.2, abs(st_across)) * (1.0 - smoothstep(4.5, st_half_w, abs(st_across))),
@@ -5682,10 +5685,31 @@ fn shade(in: VOut) -> vec4<f32> {
                         // Dry satin-waxed white Vermont marble concourse floor (`corridor.jpg` left): clean
                         // satin sheen (`0.20..0.30`) with zero puddle spots.
                         fl_r = clamp(mix(fl_r, 0.235 + 0.045 * (st_sc - 0.5) - 0.025 * foot_polish + 0.050 * j_grime, 0.78), 0.20, 0.30 + 0.04 * j_grime);
+                    } else if (st_gi_plat_floor) {
+                        // Burnished/worn commuter boarding & walk lanes (~0.23..0.32) vs matte platform borders
+                        // and column bases (~0.56..0.68) so overhead luminaire pools, tube specular, and train
+                        // doorway spill catch physically across real station concrete/granite slabs.
+                        let edge_in = max(st_half_w - 0.85, 2.8);
+                        let walk_band = smoothstep(0.55, 1.45, abs(st_across)) * (1.0 - smoothstep(edge_in - 0.75, edge_in + 0.15, abs(st_across)));
+                        let burnish_n = clamp(0.65 * st_sm + 0.35 * st_sf, 0.0, 1.0);
+                        let burnish_w = clamp(walk_band * (0.55 + 0.45 * smoothstep(0.22, 0.78, burnish_n)), 0.0, 1.0);
+                        let plat_matte_r = mix(0.56, 0.68, st_sc);
+                        let plat_burnish_r = mix(0.23, 0.32, 1.0 - burnish_n);
+                        let plat_target_r = mix(plat_matte_r, plat_burnish_r, burnish_w) + 0.06 * heel_scuff + 0.12 * j_grime;
+                        fl_r = clamp(mix(fl_r, plat_target_r, 0.86), 0.21, 0.72);
                     }
                     fl_r = mix(fl_r, 0.21 + 0.06 * st_sf, damp_w);
                     st_s.rough = clamp(fl_r, 0.19, 0.92);
                     st_s.ao = st_s.ao * (1.0 - select(0.26, 0.16, st_on_conc) * damp_w) * (1.0 - select(0.22, 0.07, st_on_conc) * j_grime) * (1.0 - 0.06 * heel_scuff);
+                } else if (st_gi_plat_floor) {
+                    let edge_in = max(st_half_w - 0.85, 2.8);
+                    let walk_band = smoothstep(0.55, 1.45, abs(st_across)) * (1.0 - smoothstep(edge_in - 0.75, edge_in + 0.15, abs(st_across)));
+                    let burnish_n = clamp(0.65 * st_sm + 0.35 * st_sf, 0.0, 1.0);
+                    let burnish_w = clamp(walk_band * (0.55 + 0.45 * smoothstep(0.22, 0.78, burnish_n)), 0.0, 1.0);
+                    let plat_matte_r = mix(0.56, 0.68, st_sc);
+                    let plat_burnish_r = mix(0.23, 0.32, 1.0 - burnish_n);
+                    st_s.rough = clamp(mix(st_s.rough, mix(plat_matte_r, plat_burnish_r, burnish_w), 0.86), 0.21, 0.72);
+                    st_s.albedo = st_s.albedo * (1.0 - 0.045 * walk_band * st_sc);
                 } else {
                     st_s.rough = clamp(st_s.rough + (st_sc - 0.35) * st_sg * (0.35 + 0.65 * st_lane), 0.10, 0.75);
                     st_s.albedo = st_s.albedo * (1.0 - 0.045 * st_lane * st_sc);
@@ -5922,6 +5946,7 @@ fn shade(in: VOut) -> vec4<f32> {
             st_unified = true;
             st_decal_ok = !st_is_esc && s.alpha > 0.95 && (m.flags & F_GLASS) == 0u;
             st_conc_walk = SF_STATION_PATINA && st_on_conc && n.y > 0.80 && st_s.metal < 0.15 && st_s.alpha > 0.95;
+            st_plat_walk = st_gi_plat_floor && st_is_walk_floor;
         }
 // sf:end
 // sf:WORLD_DECALS_STATION+
@@ -5934,6 +5959,9 @@ fn shade(in: VOut) -> vec4<f32> {
                 // matte rectangular decal cutouts interrupting glossy reflections.
                 s.rough = clamp(s.rough, st_pre_decal_r - 0.025, min(st_pre_decal_r + 0.055, 0.34));
                 s.albedo = mix(st_pre_decal_a, s.albedo, 0.45);
+            } else if (st_plat_walk) {
+                // Preserve burnished commuter walk-lane sheen under station decals while keeping subtle wear.
+                s.rough = clamp(s.rough, st_pre_decal_r - 0.03, min(st_pre_decal_r + 0.10, 0.72));
             }
         }
 // sf:end

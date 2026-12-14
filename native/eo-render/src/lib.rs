@@ -123,6 +123,7 @@ pub mod light_samples;
 pub mod cluster_geometry;
 pub mod radiance_cache; // cascaded world-space multi-bounce DDGI radiance cache (`--radiance-cache`)
 pub mod rt_composite; // the ray-traced passes' G-buffer and deferred composite (`--rt-gi`, `--rt-reflect`, `--rt-shadows`)
+pub mod rt_dynamic_lights; // dynamic moving-vehicle headlights & taillights for RTGI/DDGI (`--rt-dynamic-lights`)
 pub mod rt_gi; // ray-traced one-bounce diffuse light (`--rt-gi`)
 pub mod rt_path_trace; // opt-in multi-bounce path tracer (`--path-trace`)
 pub mod rt_reflect; // ray-traced reflections (`--rt-reflect`)
@@ -1900,7 +1901,8 @@ impl Renderer {
                 },
                 Some(look_gpu.sky.cloud_refl_view()),
             );
-            s.bind_local_lights(look_gpu.sky.lights_buffer(), look_gpu.sky.light_count_buffer(), look_gpu.options.rt_local_lights);
+            let dyn_lights_on = rt_dynamic_lights::rt_dynamic_lights_enabled(rt_features.radiance_cache, look_gpu.options.rt_local_lights);
+            s.bind_local_lights_with_dynamic(look_gpu.sky.lights_buffer(), look_gpu.sky.light_count_buffer(), look_gpu.options.rt_local_lights, dyn_lights_on);
             s.bind_interior_volumes(look_gpu.interior_volumes_buffer());
             if rt_shad_on {
                 // Every-frame dynamic TLAS rebuild so primary RT shadows track rolling wheels and walking feet with zero lag.
@@ -2191,7 +2193,7 @@ impl Renderer {
             let rt_objs = rt_static_objects(init.objects, init.materials);
             // (`--rt-near-streets`) each street tile's far strips their own source, hidden where its near pack is traced
             let near_streets = street_render::rt_near_streets();
-            let cells = rt_scene::static_cells_split(&rt_objs, init.indices, vertex_capacity, rt_scene::traced_models(), near_streets);
+            let cells = rt_scene::static_cells_ranges(&rt_objs, init.indices, vertex_capacity, &rt_scene::traced_model_ranges(), near_streets);
             eprintln!("rt: scene on ({} static cells, {} triangles; near streets {}; {:?})", cells.len(), cells.iter().flat_map(|c| &c.1).map(|g| g.index_count as u64 / 3).sum::<u64>(), if near_streets { "traced" } else { "not traced (--no-rt-near-streets)" }, s.config);
             for (k, g, mn, mx) in cells {
                 s.add(k, g, mn, mx);
@@ -2249,7 +2251,7 @@ impl Renderer {
         });
         let rt_gi = rt_scene.as_ref().filter(|_| rt_features.rt_gi && !rt_features.path_trace).map(|s| {
             let r = rt_gi::RtGi::new_with_radiance_cache(d, &ctx.queue, s, rc_bgl);
-            eprintln!("rt-gi: on (radiance_cache={}, {:?})", rc_bgl.is_some(), r.config);
+            eprintln!("rt-gi: on (radiance_cache={}, screen_trace={}, {:?})", rc_bgl.is_some(), r.screen_trace, r.config);
             r
         });
         let rt_reflect = rt_scene.as_ref().filter(|_| rt_refl_on).map(|s| {
@@ -4240,6 +4242,7 @@ impl Renderer {
                         scene.sync_agents_from(a, eye);
                         scene.sync_people_from(a, eye);
                     }
+                    scene.sync_dynamic_lights(enc, self.agents.get(), eye, &self.look);
                     scene.update(enc, eye);
                 }
             }
@@ -4608,7 +4611,7 @@ impl Renderer {
             // `rt_gi`, `rt_reflect`, and `rt_composite` sample it this frame.
             if let (Some(rc), Some((_, eye, _, _))) = (&self.radiance_cache, self.look.current_camera()) {
                 let frame_idx = self.rc_frame.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                rc.encode(&self.queue, enc, eye, scene, frame_idx);
+                rc.encode_with_look(&self.queue, enc, eye, scene, &self.look, ug.below_street, frame_idx);
             }
             let rc_bg = self.radiance_cache.as_ref().map(|rc| rc.sample_bind_group());
             let rc_debug = self.radiance_cache.as_ref().map_or(0, |rc| rc.config.debug_mode);

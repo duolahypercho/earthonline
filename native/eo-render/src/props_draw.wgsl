@@ -2544,7 +2544,7 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
     s.n = n;
     s.alpha = 1.0;
 // lsh:on+
-    if (pr_lsh.x > 0.0) {
+    if (allow_cut && pr_lsh.x > 0.0) {
         // (`--leaf-shapes`) the drawn leaf's faces, veins and tilt (props_leaf_shapes.wgsl)
         pr_lsh_surface(&s, &leaf_through, n, dot(in.normal, v) < 0.0, dpx, dpy, duvx, duvy);
     } else
@@ -2669,7 +2669,11 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
             s.albedo = srgb_decode(pr_faces[f].rgb);
         }
     }
-    if (inst.model == PR_TACTILE_PAD && (pr.mode.z & PR_F_DOMES) != 0u && pr.dome.z > 0.0) {
+    // Tactile warning pads, rear-yard fences/items, signal/pedestrian heads, and luminaire glass
+    // are strictly opaque (`allow_cut == false`). Guarding them with `!allow_cut` lets Apple Metal's
+    // LLVM optimizer eliminate ~800 lines of opaque-only IR from `prop-cutout` / `prop-cutout-fade`.
+// op:on+
+    if (!allow_cut && inst.model == PR_TACTILE_PAD && (pr.mode.z & PR_F_DOMES) != 0u && pr.dome.z > 0.0) {
         // the truncated dome grid (DETECTABLE_WARNING_PAD: pitch, base, height),
         // as a normal detail in the pad's own metres, faded out where a pixel spans a pitch.
         let lm = vec2<f32>(in.local.x * inst.scale.x, in.local.z * inst.scale.z);
@@ -2704,14 +2708,15 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
             }
         }
     }
+// op:end
     if (inst.model == PR_TREE_BASIN) {
         pr_basin(&s, inst, in.local, in.world, dlx, dly, dpx, dpy);
     }
 // yd:on+
-    if (inst.model == PR_YARD_FENCE) {
+    if (!allow_cut && inst.model == PR_YARD_FENCE) {
         pr_fence(&s, inst, in.local, dlx, dly); // a rear-yard fence's boards (props_yards.wgsl, `--yard-detail`)
     }
-    if (inst.model >= PR_YARD_ITEM_BASE && inst.model < PR_YARD_ITEM_END) {
+    if (!allow_cut && inst.model >= PR_YARD_ITEM_BASE && inst.model < PR_YARD_ITEM_END) {
         pr_yard_item(&s, inst, m.params.w, in.local, in.uv, dlx, dly); // the yards' objects and back stairs (props_yards.wgsl)
     }
 // yd:end
@@ -2727,11 +2732,15 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
     }
 // cl:end
     m.emissive = vec4<f32>(0.0);
+// op:on+
 // sl:on+
     // (`--signal-light`) a lens's, a face's or a lit visor's pixel, marked for the bounce (`PR_SL_AO_MARK`).
     // Collapse the mutually-exclusive lens / ped-face / visor paths into a single `pr_sl_hot` and
     // single `pr_sl_glass` call site so `pr_shade` stays well under Apple's Metal IR limit.
     var sl_mark = false;
+// sl:end
+    if (!allow_cut) {
+// sl:on+
     var sl_hot_c = vec3<f32>(0.0);
     var sl_hot_f = 1.0;
     var sl_hot_mix = 0.0;
@@ -2863,6 +2872,8 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
         m.emissive = vec4<f32>(in.color, 0.0); // (the division below takes look_light's gain back off)
         s.albedo = m.base.rgb * albedo_tex.rgb * 0.3;
     }
+    } // !allow_cut (opaque-only signals, visors, luminaires)
+// op:end
     // (`--night-photometry`) a lens's radiance is solved in display terms (x 1 / exposure):
     // look_light's practicals' gain does not apply to it (it lit the dark aspects).
     m.emissive = vec4<f32>(m.emissive.rgb / lk_practical_gain(), 0.0);
@@ -3419,7 +3430,8 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
             s.rough = clamp(s.rough + 0.08 * (cast_g - 0.5) + base_grime * 0.45, 0.28, 0.82);
         }
     }
-    if ((m.flags & PR_ROCK) != 0u) {
+// op:on+
+    if (!allow_cut && (m.flags & PR_ROCK) != 0u) {
         // rock grain: two octaves of value noise in world metres (mottle and
         // pitting), on the albedo and as a bump on the normal, faded out where
         // a pixel spans more than its cell.
@@ -3545,6 +3557,7 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
         s.albedo = s.albedo * mix(vec3<f32>(0.94, 0.96, 1.00), vec3<f32>(1.06, 1.02, 0.94), bseed) * mix(0.88, 1.0, root_f);
         s.rough = clamp(s.rough, 0.78, 0.98);
     }
+// op:end
 // sf:FOLIAGE|PALM+
     var palm_leaf = -1.0;
 // sf:end
@@ -4437,14 +4450,16 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
         let trans = look.key.xyz * (blade_t * sss_term + s.albedo * velvet_rim) * sh * blade_day / LK_PI + sky_trans;
         c = vec4<f32>(c.rgb + trans * (1.0 - fog), c.a);
     }
+// op:on+
 // sl:on+
-    if (PR_SIGNAL_LIGHT && sl_mark) {
+    if (!allow_cut && PR_SIGNAL_LIGHT && sl_mark) {
         // (`--signal-light`) the screen-space bounce (surfaces_ao.wgsl) takes this pixel's light no
         // brighter than the display's white: gathered from a few samples, a lit lens or visor many
         // times the white speckled the walls round it (its light on them is the spill's, `--signal-spill`)
         c = vec4<f32>(c.rgb, PR_SL_AO_MARK);
     }
 // sl:end
+// op:end
     return c;
 }
 

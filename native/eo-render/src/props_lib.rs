@@ -1965,6 +1965,35 @@ impl PropLibrary {
             }
             let Some(gm) = chosen else { continue };
             let is_tree = is_rt_tree_model(mid);
+            let use_lightweight_canopy_proxy = is_rt_canopy_proxy_model(mid) && !crate::shade_fix::extra_traced_tree(mid);
+            if use_lightweight_canopy_proxy {
+                let mut verts: Vec<Vertex> = Vec::new();
+                let mut parts = Vec::new();
+                let trunk_idx = build_rt_trunk_proxy(&self.vertices, &self.indices, gm, &mut verts);
+                if trunk_idx.len() >= 3 {
+                    parts.push((trunk_idx, RT_DYN_PART_OPAQUE));
+                }
+                let crown_idx = build_rt_tree_canopy_ex(
+                    &self.vertices,
+                    &self.indices,
+                    &self.materials,
+                    &layer_means,
+                    &big_means,
+                    gm,
+                    mid,
+                    &mut verts,
+                    8,
+                    false,
+                    true,
+                );
+                if crown_idx.len() >= 3 {
+                    parts.push((crown_idx, RT_DYN_PART_FOLIAGE));
+                }
+                if !parts.is_empty() && !verts.is_empty() {
+                    models.push(RtDynModel { model_id: mid, vertices: verts, parts, radius: m.radius.max(0.5) });
+                }
+                continue;
+            }
             let mut remap: HashMap<u32, u32> = HashMap::new();
             let mut verts: Vec<Vertex> = Vec::new();
             let mut push_range = |first: u32, count: u32, is_cut: bool| -> Vec<u32> {
@@ -2177,6 +2206,114 @@ fn build_rt_tree_canopy(
     model_id: u32,
     out_verts: &mut Vec<crate::scene::Vertex>,
 ) -> Vec<u32> {
+    build_rt_tree_canopy_ex(src_verts, src_indices, materials, layer_means, big_means, gm, model_id, out_verts, 16, true, false)
+}
+
+/// Build a tiny 6-sided opaque trunk prism (12 vertices, 12 triangles) from the lower half of a
+/// park tree's opaque wood mesh so DDGI probes at pedestrian height under forked grove trees and
+/// palms get trunk occlusion without uploading 5k-6.5k LOD1 wood vertices into `rt_dyn`.
+fn build_rt_trunk_proxy(
+    src_verts: &[PropVertex],
+    src_indices: &[u32],
+    gm: &GpuPropMesh,
+    out_verts: &mut Vec<crate::scene::Vertex>,
+) -> Vec<u32> {
+    use crate::rt_scene::RT_DYN_VTAG_OPAQUE;
+    use crate::scene::Vertex;
+
+    if gm.count < 3 {
+        return Vec::new();
+    }
+    let f = gm.first as usize;
+    let c = (gm.count / 3 * 3) as usize;
+    let Some(slice) = src_indices.get(f..f + c) else { return Vec::new() };
+    let mut y_min = f32::MAX;
+    let mut y_max = f32::MIN;
+    let mut pts: Vec<[f32; 3]> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for &raw in slice {
+        let abs_v = gm.base_vertex + raw as i32;
+        if abs_v < 0 || (abs_v as usize) >= src_verts.len() {
+            continue;
+        }
+        if seen.insert(abs_v as u32) {
+            let p = src_verts[abs_v as usize].pos;
+            y_min = y_min.min(p[1]);
+            y_max = y_max.max(p[1]);
+            pts.push(p);
+        }
+    }
+    let height = y_max - y_min;
+    if pts.len() < 3 || height < 1.5 {
+        return Vec::new();
+    }
+    // Fit the trunk prism to the lower 55% of wood height so spreading upper branches do not bloat trunk radius.
+    let y_top = y_min + height * 0.55;
+    let mut cx = 0.0f64;
+    let mut cz = 0.0f64;
+    let mut n = 0u64;
+    for p in &pts {
+        if p[1] <= y_top {
+            cx += p[0] as f64;
+            cz += p[2] as f64;
+            n += 1;
+        }
+    }
+    if n < 3 {
+        return Vec::new();
+    }
+    let cx = (cx / n as f64) as f32;
+    let cz = (cz / n as f64) as f32;
+    let mut r_sum = 0.0f64;
+    for p in &pts {
+        if p[1] <= y_top {
+            r_sum += ((p[0] - cx).hypot(p[2] - cz)) as f64;
+        }
+    }
+    let r = ((r_sum / n as f64) as f32 * 0.95).clamp(0.10, 0.55);
+    let base = out_verts.len() as u32;
+    let bark = u32::from_le_bytes([78, 60, 46, RT_DYN_VTAG_OPAQUE]);
+    const SIDES: u32 = 6;
+    for ring in 0..2u32 {
+        let y = if ring == 0 { y_min } else { y_top };
+        let rr = if ring == 0 { r } else { r * 0.78 };
+        for s in 0..SIDES {
+            let a = (s as f32) * std::f32::consts::TAU / (SIDES as f32);
+            let (sn, cs) = a.sin_cos();
+            let n_pack = pack_n([cs, 0.0, sn]);
+            out_verts.push(Vertex {
+                pos: [cx + cs * rr, y, cz + sn * rr],
+                normal: u32::from_le_bytes(n_pack.map(|b| b as u8)),
+                color: bark,
+            });
+        }
+    }
+    let mut out_idx = Vec::with_capacity((SIDES * 6) as usize);
+    for s in 0..SIDES {
+        let s1 = (s + 1) % SIDES;
+        let b0 = base + s;
+        let b1 = base + s1;
+        let t0 = base + SIDES + s;
+        let t1 = base + SIDES + s1;
+        out_idx.extend_from_slice(&[b0, b1, t1, b0, t1, t0]);
+    }
+    out_idx
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_rt_tree_canopy_ex(
+    src_verts: &[PropVertex],
+    src_indices: &[u32],
+    materials: &[PropMaterial],
+    layer_means: &[[f32; 3]],
+    big_means: &[[f32; 3]],
+    gm: &GpuPropMesh,
+    model_id: u32,
+    out_verts: &mut Vec<crate::scene::Vertex>,
+    max_lobes: usize,
+    subdivide: bool,
+    use_opaque_fallback: bool,
+) -> Vec<u32> {
     use crate::rt_scene::RT_DYN_VTAG_FOLIAGE;
     use crate::scene::Vertex;
 
@@ -2190,8 +2327,13 @@ fn build_rt_tree_canopy(
         (s.clamp(0.0, 1.0) * 255.0).round() as u8
     }
 
-    let f = gm.cut_first as usize;
-    let c = (gm.cut_count / 3 * 3) as usize;
+    let (f, c) = if gm.cut_count >= 3 {
+        (gm.cut_first as usize, (gm.cut_count / 3 * 3) as usize)
+    } else if use_opaque_fallback && gm.count >= 3 {
+        (gm.first as usize, (gm.count / 3 * 3) as usize)
+    } else {
+        return Vec::new();
+    };
     let Some(slice) = src_indices.get(f..f + c) else { return Vec::new() };
     let mut pts: Vec<[f32; 3]> = Vec::new();
     let mut seen = std::collections::HashSet::new();
@@ -2301,7 +2443,7 @@ fn build_rt_tree_canopy(
         .map(|(i, b)| (i, b.len()))
         .collect();
     ranked.sort_by(|a, b| b.1.cmp(&a.1));
-    ranked.truncate(16);
+    ranked.truncate(max_lobes.max(1));
 
     for (ci, _) in ranked {
         let b = &cells[ci];
@@ -2396,27 +2538,32 @@ fn build_rt_tree_canopy(
         [3, 9, 4], [3, 4, 2], [3, 2, 6], [3, 6, 8], [3, 8, 9],
         [4, 9, 5], [2, 4, 11], [6, 2, 10], [8, 6, 7], [9, 8, 1],
     ];
-    let mut mid_cache: std::collections::HashMap<(u32, u32), u32> = std::collections::HashMap::new();
-    let mut mid_of = |a: u32, b: u32, verts: &mut Vec<[f32; 3]>| -> u32 {
-        let key = if a < b { (a, b) } else { (b, a) };
-        *mid_cache.entry(key).or_insert_with(|| {
-            let va = verts[a as usize];
-            let vb = verts[b as usize];
-            let idx = verts.len() as u32;
-            verts.push(norm3([va[0] + vb[0], va[1] + vb[1], va[2] + vb[2]]));
-            idx
-        })
+    let ico_tris: Vec<[u32; 3]> = if subdivide {
+        let mut mid_cache: std::collections::HashMap<(u32, u32), u32> = std::collections::HashMap::new();
+        let mut mid_of = |a: u32, b: u32, verts: &mut Vec<[f32; 3]>| -> u32 {
+            let key = if a < b { (a, b) } else { (b, a) };
+            *mid_cache.entry(key).or_insert_with(|| {
+                let va = verts[a as usize];
+                let vb = verts[b as usize];
+                let idx = verts.len() as u32;
+                verts.push(norm3([va[0] + vb[0], va[1] + vb[1], va[2] + vb[2]]));
+                idx
+            })
+        };
+        let mut tris = Vec::with_capacity(80);
+        for [a, b, c2] in base_tris {
+            let ab = mid_of(a, b, &mut ico_v);
+            let bc = mid_of(b, c2, &mut ico_v);
+            let ca = mid_of(c2, a, &mut ico_v);
+            tris.push([a, ab, ca]);
+            tris.push([b, bc, ab]);
+            tris.push([c2, ca, bc]);
+            tris.push([ab, bc, ca]);
+        }
+        tris
+    } else {
+        base_tris.to_vec()
     };
-    let mut ico_tris: Vec<[u32; 3]> = Vec::with_capacity(80);
-    for [a, b, c2] in base_tris {
-        let ab = mid_of(a, b, &mut ico_v);
-        let bc = mid_of(b, c2, &mut ico_v);
-        let ca = mid_of(c2, a, &mut ico_v);
-        ico_tris.push([a, ab, ca]);
-        ico_tris.push([b, bc, ab]);
-        ico_tris.push([c2, ca, bc]);
-        ico_tris.push([ab, bc, ca]);
-    }
 
     // Calibrated coastal San Francisco olive/cypress/eucalyptus linear foliage palette derived from
     // this species' real leaf texture mean (with deep interior self-occlusion so shoreline shrubs and
@@ -2494,6 +2641,23 @@ fn build_rt_tree_canopy(
     out_idx
 }
 
+/// (`--rt-canopy`, default off; enabled automatically with `--radiance-cache` unless
+/// `--no-rt-canopy`) Whether `model` is one of the park/canopy tree models (park specimens,
+/// forked park grove trees, tea-tree hedges) that joins `RtScene` as a lightweight canopy proxy.
+pub fn is_rt_canopy_proxy_model(model: u32) -> bool {
+    if !crate::rt_scene::rt_canopy() {
+        return false;
+    }
+    use crate::props_lib2::{
+        TEA_TREE_BASE,
+        vegetation_models::{V_FORK, V_SPECIMEN, V_SPECIMENS},
+    };
+    use crate::shade_fix::{FORK_MODELS, TEA_TREE_MODELS};
+    (V_SPECIMEN..V_SPECIMEN + V_SPECIMENS).contains(&model)
+        || (V_FORK..V_FORK + FORK_MODELS).contains(&model)
+        || (TEA_TREE_BASE..TEA_TREE_BASE + TEA_TREE_MODELS).contains(&model)
+}
+
 /// Whether a prop render model is a tree / palm / shrub / canopy model (foliage shading in RT).
 pub fn is_rt_tree_model(model: u32) -> bool {
     use crate::props_lib2::{
@@ -2511,6 +2675,8 @@ pub fn is_rt_tree_model(model: u32) -> bool {
         || model >= ARBOR_BASE
         // (`--shade-fix`) the park specimens (shade_fix.rs; the forked park trees and tea trees stay out)
         || crate::shade_fix::extra_traced_tree(model)
+        // (`--rt-canopy`) lightweight canopy proxies for park specimens, forked grove trees, and tea trees
+        || is_rt_canopy_proxy_model(model)
 }
 
 /// Whether a prop render model should join the RT TLAS (trees, palms, shrubs, streetlamps,
@@ -3139,6 +3305,75 @@ mod atlas_tests {
         let _ = std::fs::remove_file(&tmp);
         assert_eq!(reloaded.hero_pbr, lib.hero_pbr);
         assert_eq!(reloaded.materials.len(), lib.materials.len());
+    }
+
+    #[test]
+    fn rt_canopy_adds_lightweight_proxies_for_park_specimens_forked_and_tea_trees_and_off_is_baseline() {
+        use crate::props_lib2::{
+            TEA_TREE_BASE,
+            vegetation_models::{V_FORK, V_SPECIMEN, V_SPECIMENS},
+        };
+        use crate::rt_scene::{RT_DYN_PART_FOLIAGE, RT_DYN_VTAG_FOLIAGE, with_rt_canopy};
+        use crate::shade_fix::{FORK_MODELS, TEA_TREE_MODELS, with_enabled as with_shade_fix};
+
+        // Off: zero change to baseline RT tree membership.
+        with_shade_fix(false, || {
+            with_rt_canopy(false, || {
+                for m in (V_SPECIMEN..V_SPECIMEN + V_SPECIMENS)
+                    .chain(V_FORK..V_FORK + FORK_MODELS)
+                    .chain(TEA_TREE_BASE..TEA_TREE_BASE + TEA_TREE_MODELS)
+                {
+                    assert!(!is_rt_canopy_proxy_model(m));
+                    assert!(!is_rt_tree_model(m));
+                    assert!(!is_rt_prop_model(m));
+                }
+            });
+        });
+
+        // On: park specimens, forked grove trees, and tea trees all join as RT canopy proxy models.
+        with_shade_fix(false, || {
+            with_rt_canopy(true, || {
+                for m in (V_SPECIMEN..V_SPECIMEN + V_SPECIMENS)
+                    .chain(V_FORK..V_FORK + FORK_MODELS)
+                    .chain(TEA_TREE_BASE..TEA_TREE_BASE + TEA_TREE_MODELS)
+                {
+                    assert!(is_rt_canopy_proxy_model(m), "model {m} should be an RT canopy proxy");
+                    assert!(is_rt_tree_model(m), "model {m} should be an RT tree");
+                    assert!(is_rt_prop_model(m), "model {m} should be an RT prop");
+                }
+            });
+        });
+
+        // Verify lightweight canopy + trunk proxy vertex count stays ultra-compact (<= 108 verts/model).
+        let mut src_verts = Vec::new();
+        let mut src_indices = Vec::new();
+        // Synthetic trunk (0..6) + crown cutout cards (6..30).
+        for i in 0..6u32 {
+            let a = i as f32 * std::f32::consts::TAU / 6.0;
+            src_verts.push(PropVertex { pos: [a.cos() * 0.25, if i < 3 { 0.0 } else { 4.0 }, a.sin() * 0.25], normal: [0, 127, 0, 0], uv: [0; 2], color: [90, 70, 50, 255], material: 0, pad: 0 });
+        }
+        src_indices.extend_from_slice(&[0, 1, 2, 3, 4, 5]);
+        let cut_first = src_indices.len() as u32;
+        for i in 0..24u32 {
+            let a = i as f32 * 0.618 * std::f32::consts::TAU;
+            let r = 1.5 + (i % 3) as f32 * 0.6;
+            let y = 3.5 + (i % 4) as f32 * 0.9;
+            src_verts.push(PropVertex { pos: [a.cos() * r, y, a.sin() * r], normal: [0, 127, 0, 0], uv: [0; 2], color: [52, 98, 38, 255], material: 0, pad: 0 });
+            src_indices.push(6 + i);
+        }
+        let gm = GpuPropMesh { first: 0, count: 6, base_vertex: 0, cut_first, cut_count: 24, glass_slot: 0, glass_count: 0, pad: 0 };
+        let mats = [PropMaterial { base: [1.0, 1.0, 1.0, 1.0], emissive: [0.0; 4], params: [0.8, 0.0, 0.0, 0.0], layer: -1, flags: P_LEAF, rough_flatten: 0.0, thin_absorption: 0.0 }];
+        let mut out_verts = Vec::new();
+        let trunk_idx = build_rt_trunk_proxy(&src_verts, &src_indices, &gm, &mut out_verts);
+        let trunk_verts = out_verts.len();
+        let crown_idx = build_rt_tree_canopy_ex(&src_verts, &src_indices, &mats, &[], &[], &gm, V_FORK, &mut out_verts, 8, false, true);
+        let crown_verts = out_verts.len() - trunk_verts;
+        assert_eq!(trunk_verts, 12, "6-sided trunk prism should be 12 vertices");
+        assert_eq!(trunk_idx.len(), 36, "6-sided trunk prism should be 12 triangles");
+        assert!(crown_idx.len() >= 60, "canopy proxy must emit foliage triangles");
+        assert!(crown_verts <= 8 * 12, "lightweight canopy proxy must stay <= 96 vertices, got {crown_verts}");
+        assert!(out_verts[trunk_verts..].iter().all(|v| v.color.to_le_bytes()[3] == RT_DYN_VTAG_FOLIAGE));
+        assert_eq!(RT_DYN_PART_FOLIAGE, 2);
     }
 
     #[test]
