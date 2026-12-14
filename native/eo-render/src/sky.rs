@@ -4262,9 +4262,14 @@ impl SkyGpu {
     /// history, non-history `post_hdr`, reflect pyramid, and bloom live at native `out_size`.
     /// Returns whether targets were (re)created.
     pub(crate) fn ensure_targets_scaled(&self, render_size: (u32, u32), out_size: (u32, u32), hdr_format: wgpu::TextureFormat) -> bool {
-        // Under DRS (`drs_compiled`), pre-allocate volume/recon/vel at `out_size` once so dynamic
-        // scale changes (`<= 1.0`) never reallocate textures; allow `render_size > out_size` for SSAA.
-        let alloc_render_size = if self.drs_compiled && render_size.0 <= out_size.0 && render_size.1 <= out_size.1 {
+        // When DRS is active (`drs_compiled && drs_target_fps > 0 && taa`), keep volume/recon/vel
+        // at `out_size` so dynamic sub-rect scale changes (`<= 1.0`) never reallocate textures;
+        // when DRS is off, match `hdr_target_scaled`'s exact `render_size` (fixed `< 1.0` or SSAA `> 1.0`).
+        let drs_on = {
+            let o = &self.state.lock().unwrap().opts;
+            self.drs_compiled && o.drs_target_fps > 0.0 && o.taa
+        };
+        let alloc_render_size = if drs_on && render_size.0 <= out_size.0 && render_size.1 <= out_size.1 {
             out_size
         } else {
             render_size

@@ -217,6 +217,22 @@ fn rs_mitchell(x_in: f32) -> f32 {
     return ((-7.0 / 3.0) * x3 + 12.0 * x2 - 20.0 * x + (32.0 / 3.0)) / 6.0;
 }
 // sf:end
+// sf:TAAU|DRS+
+
+/// Spatial Lanczos2 reconstruction kernel (`a = 2`, support `[-2, 2]`) used when
+/// non-temporal modes (`CMAA2` / `Off`) upscale from `render_scale < 1.0`.
+fn rs_lanczos2(x_in: f32) -> f32 {
+    let x = abs(x_in);
+    if (x < 1e-4) {
+        return 1.0;
+    }
+    if (x >= 2.0) {
+        return 0.0;
+    }
+    let px = 3.14159265 * x;
+    return (sin(px) / px) * (sin(0.5 * px) / (0.5 * px));
+}
+// sf:end
 
 /// Analytical marine-layer parameters matching `sky_volume.wgsl::vol_sf_marine_params`
 /// and `lit_fog.wgsl` 1:1 (zero texture fetches, used only for thin-geometry fallback).
@@ -1431,51 +1447,118 @@ fn rs_resolve_impl(pos: vec4<f32>, out_conf: ptr<function, vec2<f32>>) -> vec4<f
     let chroma_delta = c - c_before_chroma;
 // sf:end
 // sf:TAAU|DRS+
-    if (taau_on && !tsr_on_flag) {
-        // Legacy TAAU path (`--taau --no-tsr`): jitter-aware 3x3 Gaussian upsample centered on
-        // this native output pixel's unjittered render-space coordinate. Skipped when TSR is on.
-        let jit_px = vec2<f32>(skyu.jitter.x * 0.5, -skyu.jitter.y * 0.5) * vec2<f32>(dims);
-        var u_acc = vec3<f32>(0.0);
-        var u_w = 0.0;
-        var w_peak = 0.0;
-        for (var k = 0; k < 9; k = k + 1) {
-            let o = vec2<i32>(k % 3 - 1, k / 3 - 1);
-            let q = clamp(p + o, vec2<i32>(0), dims - 1);
-            let q_pos = vec2<f32>(q) + 0.5 - jit_px;
-            let delta = q_pos - scene_f;
-            let kw = exp(-2.2 * dot(delta, delta));
-            let dn = textureLoad(rs_depth, q, 0);
-            var dw = 1.0;
-            if ((dn > 0.0) != (d > 0.0)) {
-                dw = 0.08;
-            } else if (d > 0.0 && dn > 0.0) {
-                let rel_d = abs(dn - d) / max(max(dn, d), 1e-5);
-                dw = exp(-rel_d * 6.0);
-            }
-            var vn = vol;
-            if (skyu.flags.w == 1u && (dn > 0.0) != (d > 0.0)) {
-                let d_n = select(-1.0, dist, dn > 0.0);
-                let uv_n = (vec2<f32>(q) + 0.5) / vec2<f32>(dims);
-                vn = rs_aaa_vol(rs_volume(uv_n, d_n, ray), uv_n, d_n, ray, dn, sea_t);
-                vn = rs_photo_golden_vol(vn, d_n, ray, dn, sea_t);
-                if (dn > 0.0 && gl_in > 0.0) {
-                    let gl_keep_n = mix(1.0, smoothstep(180.0, 420.0, d_n), gl_in);
-                    vn = vec4<f32>(vn.rgb * gl_keep_n, mix(1.0, vn.a, gl_keep_n));
+    if (taau_on && !(tsr_on_flag && skyu.taa.x >= 0.5)) {
+        if (skyu.taa.x < 0.5) {
+            // Non-temporal spatial upscale (`CMAA2` / `Off` at `render_scale < 1.0`):
+            // 12-tap EASU-shaped Lanczos2 filter in Karis-tonemapped space with depth-edge
+            // weighting and strict 2x2 bilinear bounding-box anti-ringing clamp.
+            let base_s = vec2<i32>(floor(scene_f - vec2<f32>(0.5)));
+            var s_acc = vec3<f32>(0.0);
+            var s_w = 0.0;
+            var lo2 = vec3<f32>(1e6);
+            var hi2 = vec3<f32>(-1e6);
+            var has_core = false;
+            for (var oy = -1; oy <= 2; oy = oy + 1) {
+                for (var ox = -1; ox <= 2; ox = ox + 1) {
+                    let outer_corner = (ox == -1 || ox == 2) && (oy == -1 || oy == 2);
+                    if (outer_corner) {
+                        continue;
+                    }
+                    let q = clamp(base_s + vec2<i32>(ox, oy), vec2<i32>(0), dims - 1);
+                    let q_pos = vec2<f32>(q) + 0.5;
+                    let delta = q_pos - scene_f;
+                    let kw = rs_lanczos2(delta.x) * rs_lanczos2(delta.y);
+                    let dn = textureLoad(rs_depth, q, 0);
+                    var dw = 1.0;
+                    if ((dn > 0.0) != (d > 0.0)) {
+                        dw = 0.06;
+                    } else if (d > 0.0 && dn > 0.0) {
+                        let rel_d = abs(dn - d) / max(max(dn, d), 1e-5);
+                        dw = exp(-rel_d * 6.0);
+                    }
+                    var vn = vol;
+                    if (skyu.flags.w == 1u && (dn > 0.0) != (d > 0.0)) {
+                        let d_n = select(-1.0, dist, dn > 0.0);
+                        let uv_n = (vec2<f32>(q) + 0.5) / vec2<f32>(dims);
+                        vn = rs_aaa_vol(rs_volume(uv_n, d_n, ray), uv_n, d_n, ray, dn, sea_t);
+                        vn = rs_photo_golden_vol(vn, d_n, ray, dn, sea_t);
+                        if (dn > 0.0 && gl_in > 0.0) {
+                            let gl_keep_n = mix(1.0, smoothstep(180.0, 420.0, d_n), gl_in);
+                            vn = vec4<f32>(vn.rgb * gl_keep_n, mix(1.0, vn.a, gl_keep_n));
+                        }
+                    }
+                    var sc = rs_scene(q, dims, vn);
+                    if (SF_PHOTO_TONEMAP && dn <= 0.0 && sea_t >= 1e8) {
+                        sc = rs_photo_sky(sc, ray);
+                    }
+                    let s_tm = rs_tm(sc);
+                    let w = kw * dw;
+                    s_acc = s_acc + s_tm * w;
+                    s_w = s_w + w;
+                    if (ox >= 0 && ox <= 1 && oy >= 0 && oy <= 1) {
+                        lo2 = min(lo2, s_tm);
+                        hi2 = max(hi2, s_tm);
+                        has_core = true;
+                    }
                 }
             }
-            var sc = rs_scene(q, dims, vn);
-            if (SF_PHOTO_TONEMAP && dn <= 0.0 && sea_t >= 1e8) {
-                sc = rs_photo_sky(sc, ray);
+            if (s_w > 1e-5) {
+                var s_res = s_acc / s_w;
+                if (has_core) {
+                    s_res = clamp(s_res, lo2, hi2);
+                }
+                let c_up = rs_itm(max(s_res, vec3<f32>(0.0)));
+                if (!any(c_up != c_up)) {
+                    c = c_up;
+                }
             }
-            let w = kw * dw;
-            u_acc = u_acc + rs_tm(sc) * w;
-            u_w = u_w + w;
-            w_peak = max(w_peak, kw);
+            taau_conf = 1.0;
+        } else {
+            // Legacy TAAU path (`--taau --no-tsr`): jitter-aware 3x3 Gaussian upsample centered on
+            // this native output pixel's unjittered render-space coordinate. Skipped when TSR is on.
+            let jit_px = vec2<f32>(skyu.jitter.x * 0.5, -skyu.jitter.y * 0.5) * vec2<f32>(dims);
+            var u_acc = vec3<f32>(0.0);
+            var u_w = 0.0;
+            var w_peak = 0.0;
+            for (var k = 0; k < 9; k = k + 1) {
+                let o = vec2<i32>(k % 3 - 1, k / 3 - 1);
+                let q = clamp(p + o, vec2<i32>(0), dims - 1);
+                let q_pos = vec2<f32>(q) + 0.5 - jit_px;
+                let delta = q_pos - scene_f;
+                let kw = exp(-2.2 * dot(delta, delta));
+                let dn = textureLoad(rs_depth, q, 0);
+                var dw = 1.0;
+                if ((dn > 0.0) != (d > 0.0)) {
+                    dw = 0.08;
+                } else if (d > 0.0 && dn > 0.0) {
+                    let rel_d = abs(dn - d) / max(max(dn, d), 1e-5);
+                    dw = exp(-rel_d * 6.0);
+                }
+                var vn = vol;
+                if (skyu.flags.w == 1u && (dn > 0.0) != (d > 0.0)) {
+                    let d_n = select(-1.0, dist, dn > 0.0);
+                    let uv_n = (vec2<f32>(q) + 0.5) / vec2<f32>(dims);
+                    vn = rs_aaa_vol(rs_volume(uv_n, d_n, ray), uv_n, d_n, ray, dn, sea_t);
+                    vn = rs_photo_golden_vol(vn, d_n, ray, dn, sea_t);
+                    if (dn > 0.0 && gl_in > 0.0) {
+                        let gl_keep_n = mix(1.0, smoothstep(180.0, 420.0, d_n), gl_in);
+                        vn = vec4<f32>(vn.rgb * gl_keep_n, mix(1.0, vn.a, gl_keep_n));
+                    }
+                }
+                var sc = rs_scene(q, dims, vn);
+                if (SF_PHOTO_TONEMAP && dn <= 0.0 && sea_t >= 1e8) {
+                    sc = rs_photo_sky(sc, ray);
+                }
+                let w = kw * dw;
+                u_acc = u_acc + rs_tm(sc) * w;
+                u_w = u_w + w;
+                w_peak = max(w_peak, kw);
+            }
+            if (u_w > 1e-5) {
+                c = rs_itm(u_acc / u_w);
+            }
+            taau_conf = clamp(w_peak, 0.0, 1.0);
         }
-        if (u_w > 1e-5) {
-            c = rs_itm(u_acc / u_w);
-        }
-        taau_conf = clamp(w_peak, 0.0, 1.0);
     }
 // sf:end
     if (skyu.cirrus.z > 2.5 && d > 0.0 && sea_t > dist) {
