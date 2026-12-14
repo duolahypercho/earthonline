@@ -641,8 +641,9 @@ pub struct SkyOptions {
     /// clipping, anti-flicker stability, per-agent previous-frame motion, non-history wire overlays,
     /// and Tokuyoshi-Kaplanyan specular AA on curbs/walls/windows. Off by default (`medium` unchanged).
     pub taa_polish: bool,
-    /// (`--render-scale <0.5..=1.0>`) TAAU internal scene render scale (`1.0` = native / OFF;
-    /// `< 0.999` enables scaled scene render + temporal upsampling to native output). Default `1.0`.
+    /// (`--render-scale <0.5..=2.0>` / `--ssaa [1.0..=2.0]`) Internal scene render scale
+    /// (`1.0` = native / OFF; `< 0.999` enables TAAU upscaling; `> 1.001` enables gameplay SSAA
+    /// supersampling with Mitchell-Netravali downsample). Default `1.0`.
     pub render_scale: f32,
     /// (`--rcas` / `--no-rcas`) Standalone post-TAA Robust Contrast-Adaptive Sharpening in post.
     /// Off by default (`medium` unchanged).
@@ -690,6 +691,9 @@ pub struct SkyOptions {
     /// (`--drs-min <0.5..=1.0>`) Minimum internal scale floor for dynamic resolution scaling.
     /// Default `0.50`.
     pub drs_min_scale: f32,
+    /// (`--cmaa2` / `--no-cmaa2`) Pure-WGSL compute CMAA2 non-temporal spatial anti-aliasing
+    /// (`cmaa2.rs` / `cmaa2.wgsl`). Strictly off by default everywhere (`0` bytes / `0` ms).
+    pub cmaa2: bool,
 }
 
 impl Default for SkyOptions {
@@ -771,6 +775,7 @@ impl Default for SkyOptions {
             tsr: false,
             drs_target_fps: 0.0,
             drs_min_scale: 0.50,
+            cmaa2: false,
         }
     }
 }
@@ -826,16 +831,17 @@ impl SkyOptions {
             || self.bloom
             || self.rain
             || self.sprites
-            || self.render_scale < 0.999
+            || (self.render_scale - 1.0).abs() > 0.001
+            || self.cmaa2
             || self.tsr
             || self.drs_target_fps > 0.0
             || self.dof
             || self.motion_blur
     }
     /// Whether a separate non-history post-resolve HDR target (`post_hdr`) is needed so wire overlays,
-    /// DoF, or Motion Blur operate cleanly before bloom without contaminating next frame's TAA history.
+    /// CMAA2, DoF, or Motion Blur operate cleanly before bloom without contaminating next frame's TAA history.
     pub(crate) fn needs_post_hdr(&self) -> bool {
-        self.taa_polish || self.tsr || self.drs_target_fps > 0.0 || self.dof || self.motion_blur || self.render_scale < 0.999
+        self.taa_polish || self.tsr || self.drs_target_fps > 0.0 || self.dof || self.motion_blur || (self.render_scale - 1.0).abs() > 0.001 || self.cmaa2
     }
     pub fn needs_volume(&self) -> bool {
         self.clouds || self.fog || self.shafts
@@ -1653,7 +1659,7 @@ fn make_post_hdr(device: &wgpu::Device, size: (u32, u32), format: wgpu::TextureF
 }
 
 /// Halton jitter cycle length scaled for TAAU (`ceil(8 / scale^2)`, clamped `8..=32`;
-/// exact `8` when `render_scale >= 0.999` so native / `medium` is bit-identical).
+/// exact `8` when `render_scale >= 0.999` so native / SSAA / `medium` keeps standard phase count).
 pub(crate) fn taau_halton_phases(render_scale: f32) -> u32 {
     let s = render_scale.clamp(0.5, 1.0);
     if s < 0.999 {
@@ -4112,13 +4118,18 @@ impl SkyGpu {
         self.ensure_targets_scaled(size, size, hdr_format)
     }
 
-    /// Size-dependent targets for TAAU (`render_size <= out_size`): volume, recon, and velocity
-    /// live at `render_size` while history, non-history `post_hdr`, reflect pyramid, and bloom
-    /// live at native `out_size`. Returns whether targets were (re)created.
+    /// Size-dependent targets for TAAU (`render_size < out_size`) and gameplay SSAA
+    /// (`render_size > out_size`): volume, recon, and velocity live at `render_size` while
+    /// history, non-history `post_hdr`, reflect pyramid, and bloom live at native `out_size`.
+    /// Returns whether targets were (re)created.
     pub(crate) fn ensure_targets_scaled(&self, render_size: (u32, u32), out_size: (u32, u32), hdr_format: wgpu::TextureFormat) -> bool {
         // Under DRS (`drs_compiled`), pre-allocate volume/recon/vel at `out_size` once so dynamic
-        // scale changes never reallocate textures or rebuild bind groups.
-        let alloc_render_size = if self.drs_compiled { out_size } else { render_size };
+        // scale changes (`<= 1.0`) never reallocate textures; allow `render_size > out_size` for SSAA.
+        let alloc_render_size = if self.drs_compiled && render_size.0 <= out_size.0 && render_size.1 <= out_size.1 {
+            out_size
+        } else {
+            render_size
+        };
         let mut t = self.targets.lock().unwrap();
         if t.as_ref().is_some_and(|t| t.render_size == alloc_render_size && t.size == out_size && t.hdr_format == hdr_format) {
             return false;

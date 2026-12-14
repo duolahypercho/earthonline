@@ -4,12 +4,12 @@
  "rule": 2,
  "note": "Generated from committed code; no line numbers are stored. added = author date of the oldest non-test line naming the switch when the row was first written, kept after (git blame moves it later whenever a line is edited). stream_by name/crate is a keyword rule, not an owner's assignment. play_look_default comes from eo-app's play_look_defaults; tiers set fields, not names, and are not listed yet. documented: names a README gives that no code names.",
  "counts": {
-  "features": 1172,
-  "names": 1897,
+  "features": 1176,
+  "names": 1905,
   "kill_only": 306,
   "opt_in_only": 141,
-  "both_forms": 725,
-  "play_look_on": 239,
+  "both_forms": 729,
+  "play_look_on": 241,
   "refused": 39,
   "other_program": 14,
   "accepted_unread": 30,
@@ -22,7 +22,7 @@
   "CA": 58,
   "CH": 36,
   "DA": 2,
-  "GA": 314,
+  "GA": 318,
   "LF": 19,
   "LI": 127,
   "ON": 8,
@@ -706,6 +706,43 @@
      "play": "accepted",
      "net": "accepted",
      "ui": "unknown"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "aniso-16x",
+   "on": "--aniso-16x",
+   "off": "--no-aniso-16x",
+   "form": "both",
+   "stream": "GA",
+   "stream_by": "crate",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/play.rs",
+    "native/eo-app/src/quality.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": "on",
+   "added": "2026-12-14",
+   "added_commit": "a018a7b8",
+   "parser": {
+    "--aniso-16x": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-aniso-16x": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
     }
    },
    "status": []
@@ -6390,6 +6427,43 @@
      "play": "accepted",
      "net": "accepted",
      "ui": "unknown"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "cmaa2",
+   "on": "--cmaa2",
+   "off": "--no-cmaa2",
+   "form": "both",
+   "stream": "GA",
+   "stream_by": "crate",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/quality.rs",
+    "native/eo-app/src/ui.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-14",
+   "added_commit": "a018a7b8",
+   "parser": {
+    "--cmaa2": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-cmaa2": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
     }
    },
    "status": []
@@ -27090,6 +27164,43 @@
    "status": []
   },
   {
+   "feature": "procedural-aa",
+   "on": "--procedural-aa",
+   "off": "--no-procedural-aa",
+   "form": "both",
+   "stream": "GA",
+   "stream_by": "crate",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/play.rs",
+    "native/eo-app/src/quality.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": "on",
+   "added": "2026-12-14",
+   "added_commit": "a018a7b8",
+   "parser": {
+    "--procedural-aa": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-procedural-aa": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
    "feature": "procedural-signs",
    "on": "--procedural-signs",
    "off": "--no-procedural-signs",
@@ -32973,6 +33084,43 @@
      "play": "accepted",
      "net": "unknown",
      "ui": "unknown"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "ssaa",
+   "on": "--ssaa",
+   "off": "--no-ssaa",
+   "form": "both",
+   "stream": "GA",
+   "stream_by": "crate",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/quality.rs",
+    "native/eo-app/src/ui.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-14",
+   "added_commit": "a018a7b8",
+   "parser": {
+    "--ssaa": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-ssaa": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
     }
    },
    "status": []

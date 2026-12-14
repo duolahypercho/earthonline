@@ -152,6 +152,8 @@ needs-gpu  eo-render  test:integration  city_classes::the_special_class_draws_ho
 needs-gpu  eo-render  test:integration  city_classes::the_split_classes_draw_the_frame_the_one_pipeline_draws
 needs-gpu  eo-render  test:integration  clouds::the_cloud_noise_fills_its_range_tiles_and_has_no_layers
 needs-gpu  eo-render  test:integration  clouds::the_volumetric_cloud_noise_fills_its_range_tiles_and_is_isotropic
+needs-gpu  eo-render  test:integration  cmaa2_ssaa::gpu_cmaa2_smooths_diagonals_preserves_flat_1px_strokes_and_alpha
+needs-gpu  eo-render  test:integration  cmaa2_ssaa::gpu_ssaa_renders_1_5x_and_2_0x_across_tsr_taa_and_off_cleanly
 needs-gpu  eo-render  test:integration  count_cuts::a_cut_starts_the_read_back_window_afresh
 needs-gpu  eo-render  test:integration  count_cuts::turning_the_occlusion_off_is_a_cut
 needs-gpu  eo-render  test:integration  count_overflow_window::an_overflow_outside_a_cut_waits_for_no_recovery_cull

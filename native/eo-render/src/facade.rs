@@ -20,9 +20,48 @@
 //! WGSL constants below are generated from it.
 
 use serde_json::Value;
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
+
+/// Maximum anisotropic filtering clamp applied when `--aniso-16x` is active.
+pub const ANISO_16X_CLAMP: u16 = 16;
+
+static ANISO_16X: AtomicBool = AtomicBool::new(false);
+
+thread_local! {
+    static ANISO_16X_SCOPED: Cell<Option<bool>> = const { Cell::new(None) };
+}
+
+/// Set the process-wide `--aniso-16x` toggle before renderer samplers are created.
+pub fn set_aniso_16x(on: bool) {
+    ANISO_16X.store(on, Ordering::Relaxed);
+}
+
+/// Whether `--aniso-16x` is active on this thread (scoped override, else process global).
+pub fn aniso_16x_enabled() -> bool {
+    ANISO_16X_SCOPED.with(|s| s.get()).unwrap_or_else(|| ANISO_16X.load(Ordering::Relaxed))
+}
+
+/// Run `body` with `--aniso-16x` forced to `on` on this thread only (safe for parallel tests).
+pub fn with_aniso_16x<R>(on: bool, body: impl FnOnce() -> R) -> R {
+    let old = ANISO_16X_SCOPED.with(|s| s.replace(Some(on)));
+    struct Restore(Option<bool>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            ANISO_16X_SCOPED.with(|s| s.set(self.0));
+        }
+    }
+    let _restore = Restore(old);
+    body()
+}
+
+/// Sampler anisotropy clamp: `16` when `--aniso-16x` is enabled, else the exact `legacy` clamp.
+#[inline]
+pub fn aniso_clamp(legacy: u16) -> u16 {
+    if aniso_16x_enabled() { ANISO_16X_CLAMP } else { legacy }
+}
 
 /// The oracle the JS export wrote (tables, kit appearance sample, authored weathering).
 pub fn oracle() -> &'static Value {
@@ -424,7 +463,7 @@ impl FacadeGpu {
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
-            anisotropy_clamp: 4,
+            anisotropy_clamp: aniso_clamp(4),
             ..Default::default()
         });
         Self { age_buf, weather_buf, weather_capacity, detail: std::sync::Mutex::new(detail), detail_sampler, bytes: age_bytes + weather_capacity as u64 * WEATHER_RECORD_BYTES }
@@ -697,5 +736,295 @@ mod switch_tests {
         // every switch bit together still round-trips through the frame's f32
         let all = others | RUN_FACADE_GLASS | RUN_FAR_FACADES | RUN_FACADE_WEATHER | RUN_CANYON_GLASS;
         assert_eq!((all as f32) as u32, all);
+    }
+
+    #[test]
+    fn aniso_16x_clamp_preserves_legacy_when_off_and_upgrades_to_16_when_on() {
+        use super::{ANISO_16X_CLAMP, aniso_16x_enabled, aniso_clamp, with_aniso_16x};
+        assert_eq!(ANISO_16X_CLAMP, 16);
+        let before = aniso_16x_enabled();
+        with_aniso_16x(false, || {
+            assert!(!aniso_16x_enabled());
+            assert_eq!(aniso_clamp(4), 4);
+            assert_eq!(aniso_clamp(8), 8);
+            with_aniso_16x(true, || {
+                assert!(aniso_16x_enabled());
+                assert_eq!(aniso_clamp(4), 16);
+                assert_eq!(aniso_clamp(8), 16);
+            });
+            assert!(!aniso_16x_enabled());
+            assert_eq!(aniso_clamp(4), 4);
+            assert_eq!(aniso_clamp(8), 8);
+        });
+        assert_eq!(aniso_16x_enabled(), before);
+    }
+
+    #[test]
+    fn procedural_aa_analytic_helpers_are_sharp_near_and_converge_to_exact_mean_past_nyquist() {
+        fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
+            let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        }
+        fn fract(x: f32) -> f32 {
+            x - x.floor()
+        }
+        fn aa_smooth_step(edge: f32, x: f32, fw: f32) -> f32 {
+            ((x - edge) / fw.max(1e-4) + 0.5).clamp(0.0, 1.0)
+        }
+        fn aa_filtered_stripe(coord: f32, duty: f32, fw: f32) -> f32 {
+            let d = duty.clamp(0.0, 1.0);
+            if d <= 0.0 {
+                return 0.0;
+            }
+            if d >= 1.0 {
+                return 1.0;
+            }
+            let w = fw.max(1e-4);
+            let u = fract(coord);
+            let x0 = u - 0.5 * w;
+            let x1 = u + 0.5 * w;
+            let i0 = x0.floor() * d + fract(x0).min(d);
+            let i1 = x1.floor() * d + fract(x1).min(d);
+            let box_avg = ((i1 - i0) / w).clamp(0.0, 1.0);
+            let s = smoothstep(0.75, 1.5, w);
+            box_avg * (1.0 - s) + d * s
+        }
+        fn aa_filtered_line(coord: f32, line_w: f32, fw: f32) -> f32 {
+            let d = line_w.clamp(0.0, 1.0);
+            aa_filtered_stripe(coord + 0.5 * d, d, fw)
+        }
+        fn aa_filtered_grid(cx: f32, cy: f32, wx: f32, wy: f32, fwx: f32, fwy: f32) -> f32 {
+            let lx = aa_filtered_line(cx, wx, fwx);
+            let ly = aa_filtered_line(cy, wy, fwy);
+            lx + ly - lx * ly
+        }
+        fn aa_filtered_sin(phase: f32, fw_phase: f32) -> f32 {
+            let fw = fw_phase.clamp(0.0, 32.0);
+            phase.sin() * (-0.125 * fw * fw).exp()
+        }
+
+        // 1. aa_smooth_step: sharp at small fw, 0.5 at edge, exact box span [0, 1].
+        assert_eq!(aa_smooth_step(0.5, 0.49, 1e-3), 0.0);
+        assert_eq!(aa_smooth_step(0.5, 0.51, 1e-3), 1.0);
+        assert!((aa_smooth_step(0.5, 0.5, 0.25) - 0.5).abs() < 1e-6);
+        let subpx_span = aa_smooth_step(0.0, 0.5, 2.0) - aa_smooth_step(1.0, 0.5, 2.0);
+        assert!((subpx_span - 0.5).abs() < 1e-6, "sub-pixel stripe integrates to 1/fw");
+
+        // 2. aa_filtered_stripe: sharp near, DC-conserving at all fw, exact duty past Nyquist.
+        assert!((aa_filtered_stripe(0.15, 0.30, 1e-3) - 1.0).abs() < 1e-4);
+        assert!(aa_filtered_stripe(0.65, 0.30, 1e-3).abs() < 1e-4);
+        assert_eq!(aa_filtered_stripe(0.25, 0.0, 0.1), 0.0);
+        assert_eq!(aa_filtered_stripe(0.25, 1.0, 0.1), 1.0);
+        for duty in [0.05_f32, 0.22, 0.50, 0.80] {
+            for fw in [0.01_f32, 0.25, 0.6, 1.0, 1.5, 4.0] {
+                let n = 1000;
+                let mean: f32 = (0..n).map(|i| aa_filtered_stripe(i as f32 / n as f32, duty, fw)).sum::<f32>() / n as f32;
+                assert!((mean - duty).abs() < 2e-3, "DC conservation duty={duty} fw={fw}: mean={mean}");
+            }
+            for coord in [0.0_f32, 0.17, 0.5, 0.89, 5000.37, -123.45] {
+                let far = aa_filtered_stripe(coord, duty, 1.5);
+                assert!((far - duty).abs() < 1e-6, "exact Nyquist mean duty={duty} coord={coord}: {far}");
+            }
+        }
+
+        // 3. aa_filtered_line: centered on integers, exact width past Nyquist.
+        assert!((aa_filtered_line(0.0, 0.10, 1e-3) - 1.0).abs() < 1e-4);
+        assert!((aa_filtered_line(3.0, 0.10, 1e-3) - 1.0).abs() < 1e-4);
+        assert!((aa_filtered_line(-2.0, 0.10, 1e-3) - 1.0).abs() < 1e-4);
+        assert!(aa_filtered_line(0.5, 0.10, 1e-3).abs() < 1e-4);
+        assert!((aa_filtered_line(4321.13, 0.08, 2.0) - 0.08).abs() < 1e-6);
+
+        // 4. aa_filtered_grid: sharp on grid lines, anisotropic grazing preserves perpendicular line,
+        //    converges to exact 2D area union `wx + wy - wx * wy` past Nyquist.
+        assert!((aa_filtered_grid(0.0, 0.5, 0.05, 0.05, 1e-3, 1e-3) - 1.0).abs() < 1e-4);
+        assert!((aa_filtered_grid(0.5, 0.0, 0.05, 0.05, 1e-3, 1e-3) - 1.0).abs() < 1e-4);
+        assert!(aa_filtered_grid(0.5, 0.5, 0.05, 0.05, 1e-3, 1e-3).abs() < 1e-4);
+        // Grazing along X (fwx = 2.0) while Y remains sharp (fwy = 1e-3):
+        assert!((aa_filtered_grid(0.37, 0.5, 0.06, 0.04, 2.0, 1e-3) - 0.06).abs() < 1e-4);
+        assert!((aa_filtered_grid(0.37, 0.0, 0.06, 0.04, 2.0, 1e-3) - 1.0).abs() < 1e-4);
+        // Both axes past Nyquist:
+        let (wx, wy) = (0.06_f32, 0.04_f32);
+        let expected_2d = wx + wy - wx * wy;
+        assert!((aa_filtered_grid(0.23, 0.71, wx, wy, 2.0, 2.0) - expected_2d).abs() < 1e-6);
+
+        // 5. aa_filtered_sin: matches sin near, damps cleanly past Nyquist, finite even at huge fw.
+        let ph = 1.23_f32;
+        assert!((aa_filtered_sin(ph, 1e-3) - ph.sin()).abs() < 1e-5);
+        assert!(aa_filtered_sin(ph, std::f32::consts::TAU).abs() < 0.01);
+        let huge = aa_filtered_sin(ph, 1e9);
+        assert!(huge.is_finite() && huge.abs() < 1e-10);
+    }
+
+    #[test]
+    fn procedural_aa_validates_all_touched_shaders_in_naga_and_msl_on_and_off() {
+        use crate::look::{AAA_ALL, STREETSCAPE_LOOK, ShaderFeatures, with_shader_features};
+
+        let validate_msl = |name: &str, src: &str| {
+            let module = wgpu::naga::front::wgsl::parse_str(src)
+                .unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(src)));
+            let info = wgpu::naga::valid::Validator::new(
+                wgpu::naga::valid::ValidationFlags::all(),
+                wgpu::naga::valid::Capabilities::all(),
+            )
+            .validate(&module)
+            .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+            #[cfg(target_os = "macos")]
+            {
+                let opts = wgpu::naga::back::msl::Options { lang_version: (2, 4), ..Default::default() };
+                wgpu::naga::back::msl::write_string(
+                    &module,
+                    &info,
+                    &opts,
+                    &wgpu::naga::back::msl::PipelineOptions::default(),
+                )
+                .unwrap_or_else(|e| panic!("{name} (msl): {e:?}"));
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = info;
+        };
+
+        // Workspace-isolated directive resolver: rewrites `PROCEDURAL_AA` / `PROCEDURAL_AA_ALL`
+        // tokens to enabled so all 8 touched WGSL files can be validated with procedural AA ON
+        // both before and after `look.rs` wires `ShaderFeatures::procedural_aa`.
+        let enable_procaa_directives = |raw: &str| -> String {
+            let mut out = String::with_capacity(raw.len());
+            let mut skip_neg = false;
+            for line in raw.split_inclusive('\n') {
+                let trim = line.trim();
+                if let Some(rest) = trim.strip_prefix("// sf:") {
+                    skip_neg = false;
+                    if rest == "PROCEDURAL_AA+" || rest == "PROCEDURAL_AA_ALL+" {
+                        out.push_str("// sf:end\n");
+                        continue;
+                    }
+                    if rest == "PROCEDURAL_AA-" || rest == "PROCEDURAL_AA_ALL-" {
+                        skip_neg = true;
+                        continue;
+                    }
+                    if rest.contains("PROCEDURAL_AA") {
+                        let suffix = rest.chars().last().unwrap_or('+');
+                        let body = &rest[..rest.len() - 1];
+                        let rewritten_arms: Vec<String> = body
+                            .split('|')
+                            .filter_map(|arm| {
+                                let terms: Vec<&str> = arm.split('&').collect();
+                                if terms.iter().any(|t| *t == "!PROCEDURAL_AA" || *t == "!PROCEDURAL_AA_ALL") {
+                                    return None;
+                                }
+                                let kept: Vec<&str> = terms
+                                    .into_iter()
+                                    .filter(|t| *t != "PROCEDURAL_AA" && *t != "PROCEDURAL_AA_ALL")
+                                    .collect();
+                                Some(kept.join("&"))
+                            })
+                            .collect();
+                        if rewritten_arms.is_empty() {
+                            skip_neg = true;
+                        } else if rewritten_arms.iter().any(|a| a.is_empty()) {
+                            out.push_str("// sf:end\n");
+                        } else {
+                            out.push_str(&format!("// sf:{}{suffix}\n", rewritten_arms.join("|")));
+                        }
+                        continue;
+                    }
+                }
+                if !skip_neg {
+                    out.push_str(line);
+                }
+            }
+            out
+        };
+
+        // 1. Default `medium` (`ShaderFeatures::NONE`): every `aa_*` helper & block stripped cleanly.
+        crate::optics_pbr::with_enabled(false, || {
+            with_shader_features(ShaderFeatures::NONE, || {
+                let common = crate::look::look_common_source();
+                assert!(!common.contains("fn aa_filtered_stripe"), "look_common omits aa_* on medium");
+                let city = crate::look::city_shader_source();
+                assert!(!city.contains("aa_filtered_"), "city omits procedural AA on medium");
+                assert!(!city.contains("aa_smooth_step"), "city omits aa_smooth_step on medium");
+                validate_msl("city-medium-procaa-off", &city);
+
+                let hr = crate::hybrid_rooms::draw_source();
+                assert!(!hr.contains("aa_filtered_"), "hybrid_rooms omits procedural AA on medium");
+                assert!(!hr.contains("hr_fw_lp"), "hybrid_rooms omits hr_fw_lp on medium");
+                validate_msl("hybrid-rooms-medium-procaa-off", &hr);
+            });
+        });
+
+        // 2. High/Hyper full feature set with procedural AA OFF, then spliced ON across all 8 WGSL files.
+        let full_features = ShaderFeatures {
+            aaa_buildings: AAA_ALL,
+            photoreal: true,
+            street: STREETSCAPE_LOOK,
+            structure_weather: true,
+            station: true,
+            taau: true,
+            taa_polish: true,
+            ..ShaderFeatures::ALL
+        };
+        crate::optics_pbr::with_enabled(true, || {
+            with_shader_features(full_features, || {
+                let city_off = crate::look::city_shader_source();
+                assert!(!city_off.contains("aa_filtered_"), "city_off omits procedural AA when off");
+                validate_msl("city-full-procaa-off", &city_off);
+
+                let mut city_on = city_off.clone();
+                let draw_raw = crate::wgsl!("draw.wgsl");
+                let draw_tail_idx = draw_raw
+                    .find("fn street_surface(")
+                    .expect("draw.wgsl contains street_surface");
+                let chunks: [(&str, &str); 7] = [
+                    ("look_common.wgsl", crate::wgsl!("look_common.wgsl")),
+                    ("draw.wgsl", &draw_raw[draw_tail_idx..]),
+                    ("far_box.wgsl", crate::wgsl!("far_box.wgsl")),
+                    ("facade_age.wgsl", crate::wgsl!("facade_age.wgsl")),
+                    ("street_pbr.wgsl", crate::wgsl!("street_pbr.wgsl")),
+                    ("weathering.wgsl", crate::wgsl!("weathering.wgsl")),
+                    ("structures.wgsl", crate::wgsl!("structures.wgsl")),
+                ];
+                for (name, raw) in chunks {
+                    let off_sel = crate::look::sf_select(raw);
+                    let on_sel = crate::look::sf_select(&enable_procaa_directives(raw));
+                    assert!(
+                        city_on.contains(&off_sel),
+                        "{name} sf_select chunk must match composed city_shader_source"
+                    );
+                    assert_ne!(off_sel, on_sel, "{name} must change when PROCEDURAL_AA is enabled");
+                    city_on = city_on.replacen(&off_sel, &on_sel, 1);
+                }
+                for helper in [
+                    "fn aa_smooth_step(",
+                    "fn aa_filtered_stripe(",
+                    "fn aa_filtered_line(",
+                    "fn aa_filtered_grid(",
+                    "fn aa_filtered_sin(",
+                    "aa_smooth_step(",
+                    "aa_filtered_stripe(",
+                    "aa_filtered_line(",
+                    "aa_filtered_grid(",
+                    "aa_filtered_sin(",
+                ] {
+                    assert!(city_on.contains(helper), "city_on must use {helper}");
+                }
+                validate_msl("city-full-procaa-on", &city_on);
+
+                // Also validate `hybrid_rooms_draw.wgsl` with `PROCEDURAL_AA_ALL` enabled on top of
+                // `props_city_base_source()` with the `look_common.wgsl` helpers enabled.
+                let hr_off = crate::hybrid_rooms::draw_source();
+                assert!(!hr_off.contains("aa_filtered_"), "hybrid_rooms_off omits procedural AA");
+                validate_msl("hybrid-rooms-full-procaa-off", &hr_off);
+
+                let lc_off = crate::look::sf_select(crate::wgsl!("look_common.wgsl"));
+                let lc_on = crate::look::sf_select(&enable_procaa_directives(crate::wgsl!("look_common.wgsl")));
+                let hr_wgsl_off = crate::look::sf_select(crate::wgsl!("hybrid_rooms_draw.wgsl"));
+                let hr_wgsl_on = crate::look::sf_select(&enable_procaa_directives(crate::wgsl!("hybrid_rooms_draw.wgsl")));
+                assert!(hr_off.contains(&lc_off), "hybrid_rooms contains look_common chunk");
+                assert!(hr_off.contains(&hr_wgsl_off), "hybrid_rooms contains hybrid_rooms_draw chunk");
+                let hr_on = hr_off.replacen(&lc_off, &lc_on, 1).replacen(&hr_wgsl_off, &hr_wgsl_on, 1);
+                assert!(hr_on.contains("hr_fw_lp") && hr_on.contains("aa_filtered_grid("));
+                validate_msl("hybrid-rooms-full-procaa-on", &hr_on);
+            });
+        });
     }
 }
